@@ -39,6 +39,7 @@ import {
   BzRareIcons,
   BzRuleSelect,
   BzSourceGlyph,
+  type BzRuleOption,
   RULE_NEW,
   RULE_NONE,
   alreadySays,
@@ -56,9 +57,9 @@ import { legPairsOf, netOn } from '../../components/Buchungszeile/legs';
 import { ReceiptMark } from '../../components/Buchungszeile/ReceiptMark';
 import { attachIdsOf, receiptMissing, receiptStateOf } from '../../components/Buchungszeile/receipt';
 import { LineReceiptPeek } from './LineReceiptPeek';
-import { ruleColumnWords, ruleDisplayName, ruleMatchWords } from '../../components/Buchungszeile/ruleEffect';
+import { ruleColumnWords, ruleDisplayName, ruleHintWords, ruleMatchWords } from '../../components/Buchungszeile/ruleEffect';
 import type { BankInboxLine, BankStandard, DraftTarget, LineVorschlag, RowDraft } from './model';
-import { VAT_ACCOUNT_NUMBERS, absAmount, accountsKey, bookTargetOf, composeVerdictError, draftTargetOf, isBookable, isCredit, isPayoutTarget, lineDate, lineRuleIds, needsRuleChoice, parseMoneyInput, payoutBreakdownOf, proposalTarget } from './model';
+import { VAT_ACCOUNT_NUMBERS, absAmount, accountsKey, bookTargetOf, composeVerdictError, draftTargetOf, isBookable, isCredit, isPayoutTarget, lineDate, lineRuleIds, needsRuleChoice, parseMoneyInput, payoutChoiceOf, payoutBreakdownOf, payoutRuleIdOf, proposalTarget } from './model';
 import type { ProposalPrecedence } from './useProposalPrecedence';
 import { payoutRefusalWords } from './payoutWarning';
 import type { Lookups } from './lookups';
@@ -152,11 +153,22 @@ export interface BankLedgerLineProps {
   onSplitChange: (next: SplitDraft) => void;
   /** An editor the line cannot hold in its legs (Abgleichen, a rule's amounts, Ignorieren with a note), and a refusal. */
   panel: ReactNode | null;
+  /** The possible-duplicate question of a flagged line (it locks Buchen), with its two answers; null when none. */
+  question: ReactNode | null;
   refusal: ReactNode | null;
   /** "Beleg lesen": the receipt with its figures to confirm (the line's LineBeleg). */
   reader: ReactNode;
   /** The one captured receipt that fits the line, assigned on a click (A41.1), or null. */
   onAssignCandidate: (() => void) | null;
+  /**
+   * A42 section 19: the chooser of payouts for a line the book asks about (`PayoutChooser`), above the booking; null
+   * for every other line.
+   */
+  chooser?: ReactNode | null;
+  /** The provider's number of the payout a person chose for this line in the chooser, for the closed row's words. */
+  chosenPayout?: string | null;
+  /** Why the line asks, for the closed row's hover: «3 Auszahlungen über 1'240.00, 2 Bankzeilen». */
+  payoutWhy?: string | null;
   /**
    * D224 (`bank.line_view = pendenzen`, the default): the line is the Pendenzen line of D218: the row never changes
    * when it opens, the text and rule fields open above the booking, the booking reads as steps (`BzBooking`), the
@@ -194,12 +206,15 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
   const payout = isPayoutTarget(target) ? target : null;
   const payoutFacts = payoutBreakdownOf(line);
   const payoutRefused = target === null && payoutFacts !== null ? payoutFacts.refused : null;
+  const payoutAsk = payoutChoiceOf(line);
+  const chooser = p.chooser ?? null;
   const duplicate = duplicateFlagOf(line);
   const open = p.selected && p.inArea !== true;
   // D224: the person's view of the open booking, D218's keys (each a setting, the owner's pick the default).
   const pilot = p.pilot === true;
   const [multiPref] = usePref<string>('lines.multi_view');
   const [startPref] = usePref<string>('lines.multi_start');
+  const [allPlacePref] = usePref<string>('lines.multi_all_place');
   const [partFieldsPref] = usePref<string>('lines.part_fields');
   const [vatMarkPref] = usePref<string>('lines.vat_mark');
   const [namesPref] = usePref<string>('lines.account_names');
@@ -207,16 +222,16 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
   const [bankTextPref] = usePref<string>('lines.bank_text');
   const [partNamesPref] = usePref<string>('lines.part_names');
   const [, , ruleSaveMeta] = usePref<string>('lines.rule_save');
-  const bookingView = useBookingView(multiPref, startPref, partFieldsPref, vatMarkPref, namesPref);
+  const bookingView = useBookingView(multiPref, startPref, partFieldsPref, vatMarkPref, namesPref, allPlacePref);
   const detailsPlace: 'left' | 'right' | 'top' = detailsPref === 'right' || detailsPref === 'top' ? detailsPref : 'left';
-  const payoutMatch = usePayoutMatch(p.workspaceId, line.bankTxnId, pilot && open && payout !== null);
+  const payoutMatch = usePayoutMatch(p.workspaceId, line.bankTxnId, pilot && open && payout !== null, payout?.settlement.payoutEventId ?? null);
   const amountWords = formatMoney(absAmount(line), line.currency);
   const accountOf = (id: string) => {
     const a = lookups.chartById.get(id);
     return a === undefined ? undefined : { number: a.number, name: a.name };
   };
   const taxKind = (code: string) => lookups.taxByCode.get(code)?.kind;
-  const ruleShape = (rule: BankStandard) => ({ outcome: rule.outcome, legs: rule.legs, viaAccountId: rule.viaAccountId, label: rule.label, counterpartyLabel: rule.counterpartyLabel });
+  const ruleShape = (rule: BankStandard) => ({ outcome: rule.outcome, legs: rule.legs, viaAccountId: rule.viaAccountId, label: rule.label, counterpartyLabel: rule.counterpartyLabel, direction: rule.direction, matchText: rule.matchText });
   const ruleName = (rule: BankStandard) => ruleDisplayName(t, p.ruleNameMode, ruleShape(rule), accountOf, taxKind);
   // D262 round 3, item 1 (`lines.account_room`): in the row's "Buchen auf" column a one-account rule shows its account.
   const room = useBzRoom();
@@ -252,9 +267,17 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
   const appliedRule = appliedRuleId === null ? undefined : lookups.standardById.get(appliedRuleId);
   const parts = targetParts(t, lookups, line, target);
   const ruleGone = target?.kind === 'rule' && lookups.standardById.size > 0 && lookups.standardById.get(target.standardId) === undefined;
+  // 20.12.2026 (`lines.missing_mark`, default on): an open line a person can book that lacks its account is marked.
+  const [missingPref] = usePref<string>('lines.missing_mark');
+  const markMissing = missingPref !== 'off' && p.canPost;
   const books: BzBooks = ((): BzBooks => {
-    if (target === null) return { words: t(choosing ? 'bankInbox.rules.chooser.placeholder' : 'lines.chooseAccount'), source: null, empty: true };
-    if (payout !== null) return { words: t('bankInbox.reason.payout_breakdown'), source: pilot ? 'payout' : 'new', sourceTip: pilot ? t('lines.source.payout') : t('bankInbox.payoutPlan.tip') };
+    // A42 section 19: a line the book asks about says so, with the warn mark, until a person chose.
+    if (target === null && payoutAsk !== null && !payoutAsk.saidNone) return { words: t('bankInbox.payoutChooser.choose'), source: null, empty: true, missing: true, missingMark: 'triangle', ...(p.payoutWhy != null ? { missingTip: p.payoutWhy } : {}) };
+    // The line a person called no payout says so until an account stands on it.
+    if (target === null && payoutAsk?.saidNone === true && !choosing) return { words: t('bankInbox.payoutChooser.none'), source: null, none: true };
+    if (target === null) return { words: t(choosing ? 'bankInbox.rules.chooser.placeholder' : 'lines.chooseAccount'), source: null, empty: true, ...(markMissing && !choosing ? { missing: true } : {}) };
+    if (payout !== null && payoutAsk !== null && p.chosenPayout != null) return { words: t('bankInbox.payoutChooser.chosen', { number: p.chosenPayout }), source: pilot ? 'payout' : 'new', sourceTip: t('bankInbox.payoutChooser.chosenTip'), wordsTip: t('bankInbox.payoutChooser.chosenTip'), figures: true };
+    if (payout !== null) return { words: t('bankInbox.reason.payout_breakdown'), source: pilot ? 'payout' : 'new', sourceTip: payoutAsk !== null ? t('bankInbox.payoutChooser.chosenTip') : pilot ? t('lines.source.payout') : t('bankInbox.payoutPlan.tip') };
     if (appliedRule !== undefined) return { ...ruleColumn(appliedRule), source: 'rule', sourceTip: t('lines.rule.ruleTip', { match: ruleMatchWords(t, appliedRule) }) };
     // D216 Z7: a rule the draft names that is no longer live: the cell still shows an account (what the engine
     // proposes for the line now), and "changed" is said once, by the glyph before the date.
@@ -262,7 +285,7 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
       const now = proposal !== null && proposal.kind !== 'rule' ? targetParts(t, lookups, line, proposal) : null;
       return now !== null && now.name !== ''
         ? { code: now.code !== '' ? now.code : null, words: now.name, source: draft?.source === 'agent' ? 'agent' : null }
-        : { words: t('lines.chooseAccount'), source: draft?.source === 'agent' ? 'agent' : null, empty: true };
+        : { words: t('lines.chooseAccount'), source: draft?.source === 'agent' ? 'agent' : null, empty: true, ...(markMissing ? { missing: true } : {}) };
     }
     if (preset !== null) return { words: preset.name, source: null };
     if (p.splitState !== null) return { words: t('lines.rule.effectMany', { count: new Set(p.split?.legs.map((l) => l.accountId).filter((x) => x !== '')).size }), source: null };
@@ -364,6 +387,14 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
   const agentTarget = p.vorschlag !== undefined && p.vorschlag.actionTool === 'book_bank_line' ? draftTargetOf(p.vorschlag.payload.target) : null;
   const showBoth = (p.precedence ?? 'show_both') === 'show_both' && proposingRule !== undefined && agentTarget !== null && accountsKey(agentTarget) !== accountsKey(proposal);
   const ruleValue = target?.kind === 'rule' ? `rule:${target.standardId}` : appliedRule !== undefined ? `rule:${appliedRule.id}` : RULE_NONE;
+  // 20.12.2026: the rule the line was made by is named even when it is not in the line's own list.
+  const appliedOption = ((): BzRuleOption | null => {
+    const id = ruleValue.startsWith('rule:') && ruleValue !== RULE_NONE && ruleValue !== RULE_NEW ? ruleValue.slice(5) : null;
+    const r = id === null ? undefined : lookups.standardById.get(id);
+    return r === undefined ? null : { id: r.id, name: ruleName(r), match: ruleHintWords(t, p.ruleNameMode, ruleShape(r), accountOf, taxKind) };
+  })();
+  // A payout made by a D221 payout rule (`reasonParams.payoutRuleId`, never read before): its field names that rule.
+  const payoutRule = payout !== null ? lookups.standardById.get(payoutRuleIdOf(line) ?? '') : undefined;
   // Buchen books the agent's draft: the rule's proposal is the other one; otherwise the agent's is.
   const booksAgent = showBoth && agentTarget !== null && target !== null && accountsKey(target) === accountsKey(agentTarget);
   // Judge round 4 (Z2): the rule is named once, in its field. Its caption at the head of the legs only says
@@ -395,16 +426,17 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
   const ruleField = payout !== null ? (
     <span className="bz-plain bz-payout-words" data-payout-words="">
       <BzSourceGlyph source={pilot ? 'payout' : 'new'} tip={t('bankInbox.payoutPlan.tip')} pilot={pilot} />
-      <span>{t('bankInbox.reason.payout_breakdown')}</span>
+      <span>{payoutRule !== undefined ? ruleName(payoutRule) : t('bankInbox.reason.payout_breakdown')}</span>
     </span>
   ) : (
     <BzRuleSelect
       party={party}
       rules={ruleIds.flatMap((id) => {
         const r = lookups.standardById.get(id);
-        return r === undefined ? [] : [{ id, name: ruleName(r), match: ruleMatchWords(t, r) }];
+        return r === undefined ? [] : [{ id, name: ruleName(r), match: ruleHintWords(t, p.ruleNameMode, ruleShape(r), accountOf, taxKind) }];
       })}
       value={ruleValue}
+      applied={appliedOption}
       // Review item 5: always in the list (so the person learns where it lives), disabled with its reason until the
       // line books one account.
       newRule={p.starMode ? null : p.onSaveRule !== null && p.ruleSaveWords !== null ? { offered: true, hint: newRuleHint(p.ruleSaveWords) } : { offered: true, disabled: true, hint: t('lines.rule.newNeedsAccount') }}
@@ -448,13 +480,20 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
         open={picker === key}
         onOpenChange={(o) => setPicker(o ? key : null)}
         disabled={busy}
-        className={`bz-picker${a === undefined && preset === null ? ' bz-picker--empty' : ''}`}
+        className={`bz-picker${a === undefined && preset === null ? ' bz-picker--empty' : ''}${a === undefined && preset === null && markMissing ? ' bz-picker--missing' : ''}`}
         width={360}
       >
         {preset !== null && withModel ? (
           <span className="picker-trigger__name">{preset.name}</span>
         ) : a === undefined ? (
-          <span className="picker-trigger__placeholder">{t('lines.chooseAccount')}</span>
+          <>
+            {markMissing && (
+              <span className="bz-missing" data-missing="" title={t('lines.chooseAccount')}>
+                <StatusWarnGlyph size={16} />
+              </span>
+            )}
+            <span className="picker-trigger__placeholder">{t('lines.chooseAccount')}</span>
+          </>
         ) : (
           <>
             <span className="picker-trigger__code t-num">{a.number}</span>
@@ -912,7 +951,7 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
             <span>
               <Tooltip content={t('bankInbox.inline.assignCandidate')}>
                 <button type="button" className="bz-qv" onClick={p.onAssignCandidate}>
-                  {candidate.filename}
+                  {candidate.filename ?? t('belegPreview.unnamed')}
                 </button>
               </Tooltip>
             </span>
@@ -952,6 +991,8 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
         onToggle={p.onToggle}
         date={bzListDate(lineDate(line), p.listDate ?? 'short')}
         party={party}
+        // A refused line says its cause while it is closed (a batch leaves its lines closed); open, the strip does.
+        state={p.selected ? null : p.refusal}
         partyMark={
           duplicate !== null ? (
             <span className="bank-dup-mark" role="img" aria-label={t('bankInbox.duplicate.mark')} data-duplicate="">
@@ -988,7 +1029,15 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
         }
         // D216 Z2 B: the rare actions in the actions column, under the row's buttons at the last leg.
         rare={!pilot && (p.rarePlace ?? 'actions_column') === 'actions_column' && p.rareMode === 'icons' ? <BzRareIcons mode="icons" actions={rare} /> : null}
-        legs={p.panel !== null ? null : pilot ? bookingNode : legs}
+        // A42 section 19: the chooser stands above the booking; until a person answered it there is no booking to show.
+        legs={
+          p.panel !== null ? null : chooser !== null ? (
+            <>
+              {chooser}
+              {target !== null || payoutAsk?.saidNone === true ? (pilot ? bookingNode : legs) : null}
+            </>
+          ) : pilot ? bookingNode : legs
+        }
         stable={pilot}
         detailsPlace={detailsPlace}
         below={
@@ -1028,6 +1077,7 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
                 <IconButton icon="close" small context={t('lines.rule.new')} onClick={() => setRuleAsk(null)} />
               </div>
             )}
+            {p.question}
             {p.panel}
             {p.refusal}
           </>

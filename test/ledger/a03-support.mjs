@@ -29,12 +29,13 @@ const AT = '2026-07-16T00:00:00.000Z';
  *   actor?: string,
  *   baseCurrency?: string,
  *   ctxOverrides?: Record<string, unknown>,
+ *   at?: string,
  * }} [opts]
  */
-export function setup({ fiscalYearStart = '01-01', actor = 'user_1', baseCurrency, ctxOverrides = {} } = {}) {
-  const store = new SqliteStore({ clock: fixedClock(AT) });
+export function setup({ fiscalYearStart = '01-01', actor = 'user_1', baseCurrency, ctxOverrides = {}, at = AT } = {}) {
+  const store = new SqliteStore({ clock: fixedClock(at) });
   const ids = sequenceIdGen();
-  const clock = fixedClock(AT);
+  const clock = fixedClock(at);
 
   const minted = createWorkspace(
     { store, clock, ids },

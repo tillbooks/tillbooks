@@ -51,7 +51,7 @@ function world() {
   process.env.TILL_DB_PATH = mainDb;
 
   const store = new SqliteStore({ location: mainDb, clock: fixedClock(AT) });
-  const deps = { store, clock: fixedClock(AT), ids: sequenceIdGen(), actor: 'agent', supportDir: join(dir, 'support'), backupDir: join(dir, 'backups') };
+  const deps = { store, clock: fixedClock(AT), ids: sequenceIdGen(), actor: 'agent', supportDir: join(dir, 'support'), backupDir: join(dir, 'backups'), embedder: /** @type {true} */ (true) }; // clause 5 re-cut 10.2
   const a = mintWorkspace(deps, 'Muster Treuhand AG', 'ws-a').workspaceId;
   const b = mintWorkspace(deps, 'Beispiel GmbH', 'ws-b').workspaceId;
 

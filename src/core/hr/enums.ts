@@ -125,3 +125,33 @@ export function expenseCategoryDef(category: unknown): ExpenseCategoryDef | unde
  *  `POST_ENTRY_SOURCES` (the agent-facing allow-list on `post_entry`), so P3 is structural: a caller
  *  cannot mint an entry claiming to be an expense-claim posting without a claim behind it. */
 export const EXPENSE_CLAIM_SOURCE = 'expense_claim';
+
+/**
+ * The right the AHV number is written and read under (AHVG Art. 50e, revDSG Art. 5). Named once: the employee
+ * module's own gate and mask and the personnel field table (`agent/personnelNeeds.ts`) both read it.
+ */
+export const AHV_NUMBER_RIGHT = 'hr.sensitive' as const;
+
+/**
+ * Every key `hr_employee_upsert` reads of its `employee` object (`EmployeeInput`, `employees.ts`; the type makes the
+ * list complete). The personnel field table withholds an `employee` that carries any other key: a value the verb does
+ * not read is a value no field rule names, so it is never shown as if harmless (US-A24.15, critic v2-r1 F2).
+ */
+const EMPLOYEE_INPUT_KEY_MAP: Record<keyof import('./employees.js').EmployeeInput, true> = {
+  id: true,
+  contactId: true,
+  actorRef: true,
+  firstName: true,
+  lastName: true,
+  ahvNr: true,
+  employmentPct: true,
+  employmentPctFrom: true,
+  startsOn: true,
+  endsOn: true,
+  employmentChange: true,
+  createContact: true,
+  approverActor: true,
+  defaultCostCenterId: true,
+  defaultProjectId: true,
+};
+export const EMPLOYEE_INPUT_KEYS: readonly string[] = Object.freeze(Object.keys(EMPLOYEE_INPUT_KEY_MAP));

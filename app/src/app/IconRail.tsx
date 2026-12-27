@@ -47,6 +47,7 @@ import {
 } from './nav';
 import { NavIcon } from './nav-icons';
 import { useRail } from './nav-prefs';
+import { LockMark, useLockShown } from './LockMark';
 import { usePref } from '../lib/prefs';
 import { useKeepInView } from '../lib/useKeepInView';
 import { attentionBadgeName, useAttentionBadge, useGroupCount, useRouteCount, type AttentionBadgeState } from './chrome';
@@ -158,7 +159,8 @@ function IconEntryRow({
   const label = entry.kind === 'link' && entry.label !== undefined ? entry.label : t(entry.labelKey);
   // The count is part of the NAME ("Pendenzen, 3 offen"), never a corner number alone.
   const badgeName = badge === undefined ? null : attentionBadgeName(t, badge);
-  const name = badgeName === null ? label : `${label}, ${badgeName}`;
+  const lockShown = useLockShown(entry.kind === 'link' ? entry.navId : undefined);
+  const name = lockShown ? `${label}, ${t('states.permission.title')}` : badgeName === null ? label : `${label}, ${badgeName}`;
 
   const placed = inPlace && entry.kind === 'group';
   const flyoutRef = useRef<HTMLDivElement | null>(null);
@@ -228,6 +230,7 @@ function IconEntryRow({
         {/* D214 M1: the icon in one fixed cell (its count pinned to the cell), the label beside it when open. */}
         <span className="rail-icon-cell">
           <NavIcon name={entry.icon} className="rail-icon" />
+          {entry.kind === 'link' && <LockMark navId={entry.navId} className="lock-mark--corner" />}
           {badge !== undefined && badge.kind !== 'none' && (
             <span className={badge.kind === 'error' ? 'rail-icon-count rail-icon-count--warn' : 'rail-icon-count'} aria-hidden="true">
               {badge.kind === 'error' ? '!' : badge.shown}
@@ -265,6 +268,7 @@ function IconEntryRow({
               onClick={() => onNavigate(d.path)}
             >
               {t(d.labelKey)}
+              <LockMark navId={d.navId} />
             </button>
           ))}
         </div>
@@ -300,6 +304,7 @@ function IconEntryRow({
                   onClick={() => onNavigate(d.path)}
                 >
                   {t(d.labelKey)}
+                  <LockMark navId={d.navId} />
                 </button>
               ))}
             </>

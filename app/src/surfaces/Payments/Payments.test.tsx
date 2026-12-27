@@ -28,6 +28,7 @@ import Payments from './index';
 
 import listPayments from './list-payments.fixture.json';
 import getPayment from './get-payment.fixture.json';
+import getPaymentPlain from './get-payment-plain.fixture.json';
 import suggestMatches from './suggest-matches.fixture.json';
 import previewPayment from './preview-payment.fixture.json';
 import previewBlocked from './preview-blocked.fixture.json';
@@ -41,7 +42,7 @@ import listBankAccounts from '../BankAccounts/list-bank-accounts.fixture.json';
 // The books' base currency, which the Konto default needs (critic F2): the Setup recording, pinned to the
 // live engine by `test/setup/profile-fixture.test.mjs`.
 import companyProfile from '../Setup/company-profile.fixture.json';
-import type { BankAccountOption } from './model';
+import type { BankAccountOption, Payment, PaymentAllocation } from './model';
 
 type Canned = Record<string, RestResponse | ((input: Record<string, unknown>) => RestResponse)>;
 
@@ -92,6 +93,12 @@ const ACCOUNTS = ok(listAccounts);
 const _accountsMatchTheReadModel: BankAccountOption[] = listAccounts.accounts;
 void _accountsMatchTheReadModel;
 
+/** The same pin for the nulls of an ordinary payment (payments-1): the type must admit what the engine answers. */
+const _plainReference: Payment['reference'] = getPaymentPlain.payment.reference;
+const _plainTarget: PaymentAllocation['targetNumber'] = getPaymentPlain.payment.allocations[0].targetNumber;
+void _plainReference;
+void _plainTarget;
+
 const CONTACTS = ok({
   contacts: [
     { id: 'contact_1', name: 'Muster AG' },
@@ -111,13 +118,18 @@ const HAPPY: Canned = {
   get_company_profile: ok(companyProfile),
 };
 
-/**
- * K-26: the whole row opens the payment in the drawer (no per-row expander any more). Click the first
- * payment row, named by its date and amount, and wait for the drawer.
- */
+/** payments-1: a click on the row opens the payment below that row. Answers the opened row. */
 async function openFirstPayment(): Promise<HTMLElement> {
-  await userEvent.click(screen.getAllByRole('row', { name: /^Zahlung vom / })[0]!);
-  return screen.findByRole('dialog', { name: /^Zahlung vom / });
+  const row = (await paymentRows())[0]!;
+  await userEvent.click(row);
+  await waitFor(() => expect(row).toHaveAttribute('data-open'));
+  return row.nextElementSibling as HTMLElement;
+}
+
+/** The payment rows, without the head and without an opened row. */
+async function paymentRows(): Promise<HTMLElement[]> {
+  await screen.findAllByRole('button', { name: /^Zahlung vom .*: (Aufklappen|Zuklappen)$/ });
+  return [...document.querySelectorAll<HTMLElement>('.data-table-row')];
 }
 
 function renderPayments(canned: Canned = HAPPY, transport?: Transport, route = '/payments') {
@@ -192,7 +204,9 @@ describe('S1: the Zahlungen list, in all five states', () => {
     renderPayments();
     expect(await screen.findByText('Muster AG')).toBeInTheDocument();
     expect(screen.getByText('19.07.2026')).toBeInTheDocument();
-    expect(screen.getByText("CHF 1'100.00")).toBeInTheDocument();
+    // One currency in every row stands once, in the head (D311).
+    expect(screen.getByText("1'100.00")).toBeInTheDocument();
+    expect(within(screen.getByRole('table')).getByRole('columnheader', { name: /Betrag/ })).toHaveTextContent('CHF');
   });
 
   it('keeps the status word-only, with Guthaben as a CHIP that never replaces it', async () => {
@@ -217,19 +231,23 @@ describe('S1: the Zahlungen list, in all five states', () => {
     expect(await axe(container)).toHaveNoViolations();
   });
 
-  it('K-26: one line per payment on the shared table, the detail in a drawer, the rest in one overflow', async () => {
+  it('K-26: one line per payment on the shared table, the detail below it, the rest in one overflow', async () => {
     renderPayments();
     await screen.findByText('Muster AG');
     // The Guthaben is a note in the row, not a second row under it.
-    const row = screen.getAllByRole('row', { name: /^Zahlung vom / })[0]!;
+    const row = (await paymentRows())[0]!;
     expect(within(row).getByText('Guthaben CHF 19.00')).toBeInTheDocument();
     // The status is the shared Status word.
     expect(within(row).getByText('Gebucht').closest('.status-word')).toHaveAttribute('data-kind', 'success');
     // No expander glyph and no raw ISO date in the row (K-38).
     expect(row.textContent ?? '').not.toMatch(/\d{4}-\d{2}-\d{2}/);
-    // The row opens its detail in the drawer.
-    const drawer = await openFirstPayment();
-    expect(await within(drawer).findByRole('link', { name: 'R-2026-0001' })).toBeInTheDocument();
+    // The row opens below itself: no window covers the list, and a second click closes it.
+    const detail = await openFirstPayment();
+    expect(await within(detail).findByRole('link', { name: 'R-2026-0001' })).toBeInTheDocument();
+    expect(detail).toHaveClass('data-table-detail-row');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await userEvent.click(row);
+    await waitFor(() => expect(document.querySelector('.data-table-detail-row')).toBeNull());
   });
 
   it('A39 (critic M3): a payment a bank line holds offers that line, never a Storno that could only refuse', async () => {
@@ -319,6 +337,52 @@ describe('S3: the payment detail', () => {
     expect(
       screen.queryByRole('link', { name: 'R-2026-0001 Mahngebühr Stufe 1' }),
     ).not.toBeInTheDocument();
+  });
+
+  it('payments-1: opens an ordinary payment, which carries no reference (`reference: null`)', async () => {
+    // Most payments: nobody typed a reference, so the engine answers null and not an object. Reading `.display`
+    // off it threw, and the whole page went («Dieser Bildschirm funktioniert nicht mehr»). The payload is the
+    // live engine's (`get-payment-plain.fixture.json`, pinned in studio-payments-fixture.test.mjs).
+    const plain = getPaymentPlain.payment;
+    renderPayments({ ...HAPPY, list_payments: ok({ ...listPayments, payments: [plain] }), get_payment: ok(getPaymentPlain) });
+    const row = (await paymentRows())[0]!;
+    // The bill it paid has no invoice number of its own: the row says what it is, never an empty cell.
+    expect(within(row).getByText('Kreditorenrechnung')).toBeInTheDocument();
+    const detail = await openFirstPayment();
+    expect(await within(detail).findByRole('link', { name: 'Kreditorenrechnung' })).toHaveAttribute('href', '/bills?bill=vbill_1');
+    expect(within(detail).getByRole('link', { name: 'Buchung ansehen' })).toBeInTheDocument();
+    expect(within(detail).getByText('Quelle: Manuell')).toBeInTheDocument();
+    // The account the money moved on, by number and name.
+    expect(within(detail).getByText(`${plain.bankAccount.number} ${plain.bankAccount.label}`)).toBeInTheDocument();
+  });
+
+  it('payments-1: a link to a payment opens its row, and a cancelled one leads to its Storno', async () => {
+    const cancelled = { ...getPayment.payment, status: 'reversed' as const, reversalEntryId: 'entry_9', reversedAt: '2026-07-20' };
+    renderPayments(
+      { ...HAPPY, list_payments: ok({ ...listPayments, payments: [cancelled] }), get_payment: ok({ ...getPayment, payment: cancelled }) },
+      undefined,
+      `/payments?payment=${cancelled.id}`,
+    );
+    expect(await screen.findByRole('link', { name: 'Storno vom 20.07.2026 ansehen' })).toHaveAttribute('href', '/journal?entry=entry_9');
+    expect((await paymentRows())[0]).toHaveAttribute('data-open');
+  });
+
+  it('payments-1: the Storno question names a bill without a number in words, never "null"', async () => {
+    renderPayments({ ...HAPPY, list_payments: ok({ ...listPayments, payments: [getPaymentPlain.payment] }) });
+    await userEvent.click(await screen.findByRole('button', { name: /^Aktionen für die Zahlung vom / }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Stornieren' }));
+    expect(await screen.findByText(/und die Kreditorenrechnung ist danach wieder offen\./)).toBeInTheDocument();
+  });
+
+  it('US-A14.25: the detail says why more was paid back than was there, and nothing when nobody was asked', async () => {
+    const refund = { ...getPaymentPlain.payment, refundReason: 'Kulanz vereinbart' };
+    const { unmount } = renderPayments({ ...HAPPY, list_payments: ok({ ...listPayments, payments: [refund] }), get_payment: ok({ ...getPaymentPlain, payment: refund }) });
+    expect(await within(await openFirstPayment()).findByText('Grund: Kulanz vereinbart')).toBeInTheDocument();
+    unmount();
+    renderPayments({ ...HAPPY, list_payments: ok({ ...listPayments, payments: [getPaymentPlain.payment] }), get_payment: ok(getPaymentPlain) });
+    const plain = await openFirstPayment();
+    await within(plain).findByText('Quelle: Manuell');
+    expect(within(plain).queryByText(/^Grund/)).not.toBeInTheDocument();
   });
 
   it('humanises the manual source and never leaks the raw enum', async () => {
@@ -721,7 +785,7 @@ describe('P9: the confirmation dialog is presentation, and the intent is contrac
     expect(await within(dialog).findByText(/Periode 2026-07 ist gesperrt/)).toBeInTheDocument();
     // The amount survives, so the user retries rather than retypes money (A10-G9's class).
     expect(within(dialog).getByLabelText('Betrag')).toHaveValue('500');
-    expect(within(dialog).getByRole('link', { name: 'Perioden öffnen' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('link', { name: 'Abschluss öffnen' })).toBeInTheDocument();
   });
 });
 
@@ -762,7 +826,7 @@ describe('the idempotency key is derived from the question, not minted at mount'
     return dialog;
   }
 
-  it('mints a NEW key once the allocation changes, so a lost response cannot replay the first plan', async () => {
+  it('keeps the key when the allocation changes after a lost response, so the engine can refuse a second payment', async () => {
     const sent: Array<{ allocations: unknown; idempotencyKey: unknown }> = [];
     const dialog = await openWithAllocation({
       ...HAPPY,
@@ -791,9 +855,9 @@ describe('the idempotency key is derived from the question, not minted at mount'
     expect(
       sent.map((call) => (call.allocations as { amountMinor: number }[])[0].amountMinor),
     ).toEqual([50000, 25000]);
-    // Under one key the second is a replay: the engine answers `ok` with the CHF 500.00 allocation
-    // and the drawer closes reporting a success on a split nobody chose.
-    expect(sent[1].idempotencyKey).not.toBe(sent[0].idempotencyKey);
+    // Under one key the engine refuses the second plan if the first is booked (`idempotency_key_conflict`), and
+    // books it if not. A key per plan booked both.
+    expect(sent[1].idempotencyKey).toBe(sent[0].idempotencyKey);
   });
 
   it('keeps ONE key across a retry of the SAME question, so a transport failure cannot post twice', async () => {
@@ -816,5 +880,57 @@ describe('the idempotency key is derived from the question, not minted at mount'
 
     expect(typeof keys[0]).toBe('string');
     expect(keys[1]).toBe(keys[0]);
+  });
+});
+
+// --- D311: sort and filter on the shared table ----------------------------------------------------
+
+describe('S1: the list sorts and filters, and its acts hit the row on screen', () => {
+  const first = listPayments.payments[0]!;
+  const two = ok({
+    ...listPayments,
+    payments: [first, { ...first, id: 'pay_2', date: '2026-07-01', amountMinor: 5000, onAccountMinor: 0, counterparty: { kind: 'customer', id: 'contact_2', name: 'Beispiel GmbH' } }],
+    total: 2,
+  });
+  const names = async () => (await paymentRows()).map((row) => (row.textContent ?? '').match(/Muster AG|Beispiel GmbH/)?.[0]);
+
+  async function filterAmount(term: string) {
+    await userEvent.click(screen.getByRole('button', { name: 'Filter Betrag' }));
+    await userEvent.type(within(screen.getByRole('group', { name: 'Filter Betrag' })).getByRole('textbox'), term);
+    await userEvent.keyboard('{Enter}');
+  }
+
+  it('sorts by amount and filters by it; Stornieren then names the payment left on screen', async () => {
+    const reversed: unknown[] = [];
+    renderPayments({ ...HAPPY, list_payments: two, reverse_payment: (input) => (reversed.push(input), ok({})) });
+    await screen.findByText('Muster AG');
+    expect(await names()).toEqual(['Muster AG', 'Beispiel GmbH']);
+    await userEvent.click(screen.getByRole('button', { name: /^Betrag/ }));
+    await waitFor(async () => expect(await names()).toEqual(['Beispiel GmbH', 'Muster AG']));
+    await filterAmount('<100');
+    await waitFor(async () => expect(await names()).toEqual(['Beispiel GmbH']));
+    await userEvent.click(screen.getByRole('button', { name: /^Aktionen für die Zahlung vom / }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Stornieren' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Stornieren' }));
+    await waitFor(() => expect(reversed).toHaveLength(1));
+    expect(reversed[0]).toMatchObject({ paymentId: 'pay_2' });
+  });
+
+  it('a link to a payment opens it although a column filter kept from before would hide it', async () => {
+    renderPayments({ ...HAPPY, list_payments: two });
+    await screen.findByText('Muster AG');
+    await filterAmount('<100');
+    await waitFor(() => expect(screen.queryByText('Muster AG')).toBeNull());
+    cleanup();
+    renderPayments({ ...HAPPY, list_payments: two }, undefined, '/payments?payment=pay_1');
+    expect(await screen.findByText('Muster AG')).toBeInTheDocument();
+  });
+
+  it('a search that leaves nothing says so and offers the way back', async () => {
+    renderPayments({ ...HAPPY, list_payments: two });
+    await screen.findByText('Muster AG');
+    await userEvent.type(screen.getByRole('searchbox'), 'zzz');
+    await userEvent.click(await screen.findByRole('button', { name: 'Filter zurücksetzen' }));
+    expect(await screen.findByText('Muster AG')).toBeInTheDocument();
   });
 });

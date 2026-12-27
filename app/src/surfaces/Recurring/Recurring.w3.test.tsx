@@ -3,7 +3,7 @@
  * read through the catalogue.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -88,15 +88,56 @@ const renderIt = (canned: Canned) =>
   );
 
 describe('Serien, W3: the preview and the next runs (US-A12.27)', () => {
-  it('the detail shows the next invoice with its VAT and total, and the next runs with a skipped one', async () => {
+  it('the open Serie shows the next invoice with its VAT and total, then three dates, a skipped one in words', async () => {
+    const user = userEvent.setup();
+    const later = ['2026-11-01', '2026-12-01', '2027-01-01'].map((day) => ({ periodKey: day, dueOn: day, outcome: 'due', amountMinor: 42000, periodText: '' }));
+    renderIt(base({ get_recurring_schedule: ok({ schedule: SCHEDULE, runs: [], upcoming: [...UPCOMING, ...later] }) }));
+    await user.click(await screen.findByRole('button', { name: 'Gartenpflege Lindenhof: Aufklappen' }));
+    const preview = await screen.findByRole('group', { name: de.recurring.preview.title });
+    expect(within(preview).getByText('Nächste Rechnung 01.09.2026')).toBeInTheDocument();
+    expect(within(preview).getByText('Gartenpflege, September 2026')).toBeInTheDocument();
+    expect(within(preview).getByText('34.02')).toBeInTheDocument();
+    expect(within(preview).getByText('Total, zahlbar bis 01.10.2026')).toBeInTheDocument();
+    expect(within(preview).getByText('CHF 454.02')).toBeInTheDocument();
+    // The next invoice's own day is not said again, and three dates are enough.
+    const after = screen.getByText(de.recurring.upcoming.after).closest('p');
+    expect(after?.textContent).toMatch(/^Danach01\.10\.2026 Ausgelassen01\.11\.2026 420\.0001\.12\.2026 420\.00$/);
+    // Nothing ran yet, so no heading stands over an empty list.
+    expect(screen.queryByText(de.recurring.history.title)).toBeNull();
+  });
+
+  it('a period whose document is made already is no date to come', async () => {
+    const user = userEvent.setup();
+    const made = [
+      { periodKey: '2026-06-01', dueOn: '2026-06-01', outcome: 'discarded' },
+      { periodKey: '2026-07-01', dueOn: '2026-07-01', outcome: 'issued', documentId: 'document_1' },
+      { periodKey: '2026-08-01', dueOn: '2026-08-01', outcome: 'due', waiting: true, amountMinor: 47000, documentId: 'document_2' },
+    ];
+    renderIt(base({ get_recurring_schedule: ok({ schedule: SCHEDULE, runs: [], upcoming: [...made, ...UPCOMING] }) }));
+    await user.click(await screen.findByRole('button', { name: 'Gartenpflege Lindenhof: Aufklappen' }));
+    const after = (await screen.findByText(de.recurring.upcoming.after)).closest('p');
+    expect(after?.textContent).toBe('Danach01.10.2026 Ausgelassen');
+  });
+
+  it('runs of one amount say it once', async () => {
+    const user = userEvent.setup();
+    const runs = ['2026-09-01', '2026-10-01', '2026-11-01'].map((day) => ({ periodKey: day, dueOn: day, outcome: 'due', amountMinor: 42000, periodText: '' }));
+    renderIt(base({ get_recurring_schedule: ok({ schedule: SCHEDULE, runs: [], upcoming: runs }) }));
+    await user.click(await screen.findByRole('button', { name: 'Gartenpflege Lindenhof: Aufklappen' }));
+    expect(await screen.findByText('420.00 netto je Rechnung')).toBeInTheDocument();
+  });
+
+  it('pause, skip and copy are icons with their words, on the open Serie only', async () => {
     const user = userEvent.setup();
     renderIt(base());
-    await user.click(await screen.findByRole('button', { name: 'Gartenpflege Lindenhof' }));
-    const preview = await screen.findByRole('region', { name: de.recurring.preview.title });
-    expect(within(preview).getByText('Gartenpflege, September 2026')).toBeInTheDocument();
-    expect(within(preview).getByText(/454\.02/)).toBeInTheDocument();
-    expect(screen.getByText('September 2026')).toBeInTheDocument();
-    expect(screen.getByText(de.recurring.upcoming.skipped)).toBeInTheDocument();
+    await screen.findByText('Gartenpflege Lindenhof');
+    expect(screen.queryByRole('button', { name: /^(Pausieren|Überspringen|Duplizieren)$|Aktionen für/ })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Gartenpflege Lindenhof: Aufklappen' }));
+    for (const name of ['Pausieren', 'Überspringen', 'Duplizieren']) {
+      const button = await screen.findByRole('button', { name });
+      expect(button.querySelector('svg')).not.toBeNull();
+      expect(button.textContent).toBe('');
+    }
   });
 
   it('US-A12.16: a never-run Serie offers Delete, one that ran does not; Duplicate sends a keyed copy', async () => {
@@ -108,20 +149,23 @@ describe('Serien, W3: the preview and the next runs (US-A12.27)', () => {
         duplicate_recurring_schedule: (input) => (sent.push(input), ok({ schedule: SCHEDULE, duplicatedFrom: 'rsched_1' })),
       }),
     );
-    const menus = await screen.findAllByRole('button', { name: /Aktionen für/ });
-    await user.click(menus[0] as HTMLElement);
+    await user.click(await screen.findByRole('button', { name: 'Gartenpflege Lindenhof: Aufklappen' }));
+    await user.click(await screen.findByRole('button', { name: /Aktionen für/ }));
     expect(screen.queryByRole('menuitem', { name: de.recurring.action.delete })).toBeNull();
-    await user.click(screen.getByRole('menuitem', { name: de.recurring.action.duplicate }));
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: de.recurring.action.duplicate }));
+    await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ scheduleId: 'rsched_1' });
     expect(typeof sent[0]?.idempotencyKey).toBe('string');
-    await user.click((await screen.findAllByRole('button', { name: /Aktionen für/ }))[1] as HTMLElement);
+    await user.click(await screen.findByRole('button', { name: 'Neu, nie gelaufen: Aufklappen' }));
+    await user.click(await screen.findByRole('button', { name: 'Aktionen für Neu, nie gelaufen' }));
     expect(screen.getByRole('menuitem', { name: de.recurring.action.delete })).toBeInTheDocument();
   });
 
   it('a refused preview says why instead of a figure', async () => {
     const user = userEvent.setup();
     renderIt(base({ preview_recurring_invoice: { status: 400, body: { ok: false, error: 'invalid_input', field: 'lines[1].taxCode' } } }));
-    await user.click(await screen.findByRole('button', { name: 'Gartenpflege Lindenhof' }));
+    await user.click(await screen.findByRole('button', { name: 'Gartenpflege Lindenhof: Aufklappen' }));
     const preview = await screen.findByRole('region', { name: de.recurring.preview.title });
     expect(within(preview).getByRole('alert')).toBeInTheDocument();
   });

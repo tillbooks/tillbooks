@@ -1,0 +1,58 @@
+/* The magnifier in the page head and the field it opens, in the same row. */
+.head-search {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.head-search__field {
+  flex: 0 1 auto;
+  width: 18rem;
+}
+
+/* The height the head stood in before the search opened; HeadSearch.tsx sets it on the head while the field is open. */
+.surface-header {
+  --head-rest-height: 0px;
+}
+
+/* On a narrow head the open field takes the place of the title, in the same row, and a head that stood in two rows keeps
+   its height (HeadSearch.tsx measures it before it opens, global.css holds the same minimum for a page's own head), so
+   nothing under the head moves. The title keeps its indent (the hamburger's, global.css), its height and its name for a
+   reader; only its width goes. */
+@media (max-width: 767px) {
+  .surface-header:has(.head-search__field) {
+    min-height: var(--head-rest-height, 0px);
+    align-content: flex-start;
+    column-gap: var(--t-space-1);
+  }
+
+  .surface-header:has(.head-search__field) .surface-header-titleline > .tooltip-wrap,
+  .surface-header:has(.head-search__field) .surface-header-title {
+    flex: 0 0 1px;
+    max-width: none;
+    overflow: hidden;
+    white-space: nowrap;
+    /* The row's gap already stands before the field. */
+    margin-right: calc(-1 * var(--t-space-1) - 1px);
+  }
+
+  .surface-header:has(.head-search__field) :is(.surface-header-count, .surface-header-help, .surface-header-name .overflow-menu) {
+    display: none;
+  }
+
+  .surface-header:has(.head-search__field) > .surface-header-actions {
+    /* A basis of its own, or the break that ends the row would still fit into it. */
+    flex: 1 1 50%;
+    flex-wrap: nowrap;
+  }
+
+  .head-search:has(.head-search__field) {
+    flex: 1 1 0;
+  }
+
+  .head-search__field {
+    flex: 1 1 0;
+    width: auto;
+    max-width: none;
+  }
+}

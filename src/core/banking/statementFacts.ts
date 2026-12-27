@@ -32,6 +32,7 @@
 
 import type { WorkspaceContext } from '../context.js';
 import type Database from 'better-sqlite3';
+import { fixedPattern } from '../text/pattern.js';
 
 export type FactSource = 'camt053' | 'camt054' | 'mt940' | 'csv';
 export type FactOrigin = 'structured' | 'text';
@@ -413,7 +414,7 @@ export function parseFxText(
   const rateMatch = /\b(?:Kurs|Wechselkurs|exchange {1,3}rate|rate|cours|taux) {0,3}:? {0,3}(\d{1,6}[.,]\d{1,12})(?![\d.,]\d)/iu.exec(text);
   if (rateMatch === null) return none;
   const rate = (rateMatch[1] as string).replace(',', '.');
-  const feeRe = new RegExp(
+  const feeRe = fixedPattern(
     String.raw`\b(?:Kommission|Bearbeitungsgeb(?:ü|ue)hr|Auslandsgeb(?:ü|ue)hr|Fremdw(?:ä|ae)hrungsgeb(?:ü|ue)hr|Geb(?:ü|ue)hr|commission|fee|frais) {0,3}:? {0,3}([A-Z]{3}) {0,3}(${AMOUNT_RE})`,
     'iu',
   );
@@ -428,7 +429,7 @@ export function parseFxText(
     }
   }
   // The foreign amount: the last ISO 4217 pair in another currency BEFORE the settlement clause.
-  const pairRe = new RegExp(String.raw`\b([A-Z]{3}) {0,3}(${AMOUNT_RE})`, 'gu');
+  const pairRe = fixedPattern(String.raw`\b([A-Z]{3}) {0,3}(${AMOUNT_RE})`, 'gu');
   let pick: MoneyFact | null = null;
   let m: RegExpExecArray | null;
   while ((m = pairRe.exec(text)) !== null && m.index < settledMatch.index) {
@@ -715,7 +716,7 @@ export function corroboratedTextFx(
 ): { instructed: MoneyFact; exchange: ExchangeFact } | null {
   if (text === null || text.trim() === '' || line.amountMinor <= 0) return null;
   const t = text.slice(0, FX_TEXT_MAX_CHARS);
-  const pairRe = new RegExp(String.raw`\b([A-Z]{3}) {0,3}(${AMOUNT_RE})`, 'gu');
+  const pairRe = fixedPattern(String.raw`\b([A-Z]{3}) {0,3}(${AMOUNT_RE})`, 'gu');
   const pairs = new Map<string, MoneyFact>();
   let m: RegExpExecArray | null;
   while ((m = pairRe.exec(t)) !== null) {

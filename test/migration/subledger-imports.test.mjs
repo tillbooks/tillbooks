@@ -84,7 +84,7 @@ function commitGated(deps, wid, s, key) {
   const first = call(deps, 'migration_commit_step', { workspaceId: wid, planId: s.planId, stepId: s.stepId, idempotencyKey: key });
   if (first.ok !== true || first.staged !== true) return first;
   grantRealBackup(deps, s.planId);
-  must(call(deps, 'migration_record_approval', { workspaceId: wid, planId: s.planId, stepId: s.stepId, checkHash: first.checkHash, idempotencyKey: `${key}-appr` }), 'approval');
+  must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId: s.planId, stepId: s.stepId, checkHash: first.checkHash, idempotencyKey: `${key}-appr` }), 'approval');
   return call(deps, 'migration_commit_step', { workspaceId: wid, planId: s.planId, stepId: s.stepId, idempotencyKey: key });
 }
 
@@ -242,6 +242,9 @@ test('fixed_assets: commit posts NOTHING (I1), ties both control accounts, and a
   assert.deepEqual([after.asset, after.atxn], [before.asset + 2, before.atxn + 2]);
   const rec = must(call(deps, 'asset_reconciliation_report', { workspaceId: wid, asOf: '2026-01-01' }), 'reconciliation');
   assert.ok(rec.accounts.length >= 2 && rec.accounts.every((a) => a.deltaRappen === 0), JSON.stringify(rec.accounts));
+  // The takeover re-dates the asset; its purchase date stays, so a later correction of the life counts from it.
+  const starts = deps.store.db.prepare('SELECT life_started_on AS d, acquisition_date AS a FROM asset WHERE workspace_id = ?').all(wid);
+  assert.ok(starts.every((r) => typeof r.d === 'string' && r.d < r.a), JSON.stringify(starts));
 
   const txn = deps.store.db.prepare("SELECT id, asset_id FROM asset_transaction WHERE workspace_id = ? AND type = 'opening' LIMIT 1").get(wid);
   const reversed = call(deps, 'asset_transaction_reverse', { workspaceId: wid, assetId: txn.asset_id, transactionId: txn.id, reason: 'Test', idempotencyKey: 'fa1-rev' });

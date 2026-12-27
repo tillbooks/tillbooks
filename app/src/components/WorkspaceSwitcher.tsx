@@ -39,6 +39,7 @@ import { useNavigate } from 'react-router-dom';
 
 import { useClient } from '../lib/client-context';
 import { isErr } from '../lib/client';
+import { useSettingsEpoch } from '../lib/useSetting';
 import { useWorkspaceId } from '../app/workspace';
 import { useMenuButton } from '../app/useMenuButton';
 import { useT, formatDate } from '../i18n';
@@ -124,6 +125,8 @@ function SwitcherMenu({ workspaceId }: { workspaceId: string }) {
   const [state, setState] = useState<ListState>({ kind: 'loading' });
   /** Bumped by the error state's retry, so a failed list read is not a dead end. */
   const [reloadNonce, setReloadNonce] = useState(0);
+  /** A company renamed, added or archived, in this window or outside it. */
+  const companyEpoch = useSettingsEpoch('company');
   const [counts, setCounts] = useState<Record<string, Count>>({});
   // The ids whose count read is in flight or done, so a re-render never fires a second read.
   const requested = useRef<Set<string>>(new Set());
@@ -133,14 +136,14 @@ function SwitcherMenu({ workspaceId }: { workspaceId: string }) {
 
   // Load the list on mount and again whenever the workspace changes: adopting a workspace that was
   // just created is exactly when the cached list is stale. A refetch KEEPS the list it has until the
-  // answer lands (K-02): only the very first read starts from `loading`.
+  // answer lands, and also when it is refused (K-02): only the very first read starts from `loading`.
   useEffect(() => {
     let cancelled = false;
     setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'loading' }));
     void client.call('list_workspaces', {}).then((resp) => {
       if (cancelled) return;
       if (isErr(resp.body)) {
-        setState({ kind: 'error' });
+        setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
         return;
       }
       const { workspaces } = resp.body as unknown as { workspaces?: WorkspaceSummary[] };
@@ -151,7 +154,7 @@ function SwitcherMenu({ workspaceId }: { workspaceId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [client, workspaceId, reloadNonce]);
+  }, [client, workspaceId, reloadNonce, companyEpoch]);
 
   const workspaces = state.kind === 'ready' ? state.workspaces : [];
   // K-02: the live list's name, else the last known one, else nothing (never the raw id).

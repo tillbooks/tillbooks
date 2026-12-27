@@ -48,6 +48,8 @@
  * refused with its row number and a code, left out of the document, and named in its warnings.
  */
 
+import { readingOfMapping, readingRefsOf, tableReadingOf } from './readingKeys.js';
+import { ReadingBook, readingsHeldOf } from './readings.js';
 import { createHash } from 'node:crypto';
 
 import type { WorkspaceContext } from '../context.js';
@@ -779,19 +781,27 @@ function dayOf(raw: string, format: TableDateFormat, container: TableContainer):
   return csvDate(v, format);
 }
 
+/** The longest cell `wholeDayOf` reads as a day with a time (see there). */
+export const WHOLE_DAY_CELL_MAX = 200;
+
 /**
  * D206, THE DAY OF A WHOLE-DAY ROW (critic r1 H1, amended D206 point 8): a cell that carries a time AND an explicit
  * zone (`Z`, `UTC`, `GMT`, `+02:00`, `+0200`, `-05`) is one instant, so it is converted to the company's day
  * (Europe/Zurich) before its day is taken: the same sale exported in another zone lands on the same day. A cell
  * without a zone (or an XLSX serial, which carries none) keeps its written date. A 12-hour time (`AM` / `PM`) is
  * read as such. Critic r2 L-B: any OTHER text after the time (`CEST`, `GMT+2`, `+2`, `+0000 (UTC)`) is a zone this
- * reader does not know, so the cell is unreadable (null) rather than taken for a cell without one. Column mode
- * never calls this.
+ * reader does not know, so the cell is unreadable (null) rather than taken for a cell without one.
+ * 24.12.2026: a table with id columns asks this too (`companyDayOf`), for the day it books on, never for the id.
  */
 export function wholeDayOf(raw: string, format: TableDateFormat, container: TableContainer): string | null {
   const day = dayOf(raw, format, container);
   if (day === null) return null;
-  const timed = /(\d{1,2}):(\d{2})(?::(\d{2}))?(?:[.,]\d+)?(?:\s*(AM|PM))?(?:\s*(\S.*?))?\s*$/i.exec(raw.trim());
+  // A day, a time and a zone fit in far less than 200 characters. A longer cell is not read as one: the pattern below
+  // tries every time in the cell against every blank after it, and one cell of 20,000 characters held the process for
+  // minutes (D361).
+  const cell = raw.trim();
+  if (cell.length > WHOLE_DAY_CELL_MAX) return null;
+  const timed = /(\d{1,2}):(\d{2})(?::(\d{2}))?(?:[.,]\d+)?(?:\s*(AM|PM))?(?:\s*(\S.*?))?\s*$/i.exec(cell);
   if (timed === null) return day;
   const [h12, m, s] = [Number(timed[1]), Number(timed[2]), Number(timed[3] ?? '0')];
   const ampm = timed[4]?.toUpperCase();
@@ -813,6 +823,18 @@ export function wholeDayOf(raw: string, format: TableDateFormat, container: Tabl
   const [y, mo, d] = day.split('-').map(Number) as [number, number, number];
   const instant = Date.UTC(y, mo - 1, d, h, m, s) - offsetMin * 60_000;
   return zurichParts(instant).date;
+}
+
+/**
+ * The booking day of a row whose id comes from columns: a time with a zone is one instant, so the sale of 22:30 UTC on
+ * 30.06. is one of 01.07. in Zurich, in the quarter that belongs to it. The row's ID keeps the day as written, so nothing
+ * booked before gets a new one. Text after the time this reader does not know keeps the written day, and is named.
+ */
+function companyDayOf(raw: string, format: TableDateFormat, container: TableContainer): { day: string | null; zoneUnknown: boolean } {
+  const day = wholeDayOf(raw, format, container);
+  if (day !== null) return { day, zoneUnknown: false };
+  const written = dayOf(raw, format, container);
+  return { day: written, zoneUnknown: written !== null };
 }
 
 /** Integer Rappen as the exact decimal text the reader takes (`-12.3` never, `-12.30` always). */
@@ -965,6 +987,8 @@ export function tableToSettlement(
   const idTextAsNumber = new Set<string>();
   // Every event carries the hash of the recipe that minted its id, kept with the booked event (L3).
   const recipeHash = idRecipeHashOf(mapping);
+  // A43 §2a: which reading of the source the event came through.
+  const readingHash = tableReadingOf(mapping);
   const col = {
     day: h('day'),
     amount: h('amount'),
@@ -998,6 +1022,8 @@ export function tableToSettlement(
   // D243 R03 ka-use-rate-column: read once per conversion, fail-closed (anything unreadable is the default refuse).
   const rateCheckMode = getSetting<string>(ctx, 'settlement.table_rate_check') === 'warn' ? 'warn' : 'refuse';
   const rateWarnings: string[] = [];
+  /** Rows whose time carries a zone this reader does not know: booked on the day as written. */
+  const zonesUnknown: number[] = [];
 
   table.records.forEach((record, i) => {
     const rowNumber = table.rowNumbers[i] ?? i + 2;
@@ -1034,8 +1060,12 @@ export function tableToSettlement(
     const dayCell = cell(col.day);
     if (dayCell === '') return refuse('not_a_movement');
     // D206 point 8 (amended): a whole-day row's day is the company's day of a zoned time, as its id reads it.
-    const day = dayMode ? wholeDayOf(dayCell, mapping.dateFormat, table.container) : dayOf(dayCell, mapping.dateFormat, table.container);
+    // 24.12.2026: a row with an id of its own is booked on the company's day too; only its id keeps the written one.
+    const { day, zoneUnknown } = dayMode
+      ? { day: wholeDayOf(dayCell, mapping.dateFormat, table.container), zoneUnknown: false }
+      : companyDayOf(dayCell, mapping.dateFormat, table.container);
     if (day === null) return refuse('unreadable_day');
+    if (zoneUnknown) zonesUnknown.push(rowNumber);
     rowDays.set(rowNumber, day);
     const stated = money(col.amount);
     if (stated === 'foreign') return refuse('currency_mismatch');
@@ -1137,7 +1167,7 @@ export function tableToSettlement(
       ...(docNumber !== undefined ? { document: { number: docNumber.slice(0, SETTLEMENT_ID_MAX) } } : {}),
       ...(counterparty !== undefined ? { counterparty } : {}),
       ...(description !== undefined ? { description } : {}),
-      refs: { tableIdRecipe: recipeHash, ...(payoutId !== undefined ? { payoutId } : {}) },
+      refs: { tableIdRecipe: recipeHash, tableReading: readingHash, ...(payoutId !== undefined ? { payoutId } : {}) },
     });
     amountMinor += amount;
     parsed.set(rowNumber, { id, day, kind, amountMinor: amount });
@@ -1165,7 +1195,7 @@ export function tableToSettlement(
         net: decimalOf(feeNet),
         vat: feeVat,
         ...(description !== undefined ? { description: `fee: ${description}`.slice(0, SETTLEMENT_TEXT_MAX) } : {}),
-        refs: { feeOf: id, tableIdRecipe: recipeHash, ...(payoutId !== undefined ? { payoutId } : {}) },
+        refs: { feeOf: id, tableIdRecipe: recipeHash, tableReading: readingHash, ...(payoutId !== undefined ? { payoutId } : {}) },
       });
       amountMinor += feeSigned;
       feeMinor += feeSigned;
@@ -1256,6 +1286,9 @@ export function tableToSettlement(
   }
   for (const h of idTextAsNumber) {
     warnings.push(`Excel turned the id column ${JSON.stringify(h)} into a number: leading zeros or long ids may differ from the CSV export`);
+  }
+  if (zonesUnknown.length > 0) {
+    warnings.push(`${zonesUnknown.length} rows (table row ${zonesUnknown.slice(0, 5).join(', ')}${zonesUnknown.length > 5 ? ' and more' : ''}) carry a time this reader cannot place: they stand on the day as written`);
   }
   for (const w of rateWarnings.slice(0, WARNING_ROWS_MAX)) warnings.push(w.slice(0, SETTLEMENT_TEXT_MAX));
   // D243 R03 ka-card-gross: a day booked net of the card fee (MWSTV Art. 46).
@@ -1365,6 +1398,20 @@ export function bookedRecipesOf(ctx: WorkspaceContext, system: string, processor
   return new Set(rows.map((x) => x.r).filter((r): r is string => typeof r === 'string' && r.length > 0));
 }
 
+/** The readings of a source, once the events on its books have said which recipe is which reading. */
+function heldReadings(ctx: WorkspaceContext, system: string, processor: string): ReadingBook {
+  const book = new ReadingBook(ctx, system, processor);
+  book.held();
+  return book;
+}
+
+/** Does the mapping mint ids as one of the recipes did? The delimiter and the header row make no other id. */
+function bookedUnder(ctx: WorkspaceContext, system: string, processor: string, recipes: ReadonlySet<string>, mapping: TableMapping): boolean {
+  if (recipes.has(idRecipeHashOf(mapping))) return true;
+  const { keys } = heldReadings(ctx, system, processor);
+  return [...recipes].some((recipe) => keys.of({ reading: null, recipe }) === readingOfMapping(mapping));
+}
+
 /**
  * Re-critic round 3, L2: the id recipes (`refs.tableIdRecipe`) a document's events carry that the source has not
  * booked under and that no saved mapping holds. The saved mapping's recipe counts as confirmed: a save that changed it
@@ -1373,22 +1420,20 @@ export function bookedRecipesOf(ctx: WorkspaceContext, system: string, processor
  * source has booked no table event (nothing to differ from).
  */
 export function unconfirmedRecipesOf(ctx: WorkspaceContext, system: string, processor: string, refsJsons: readonly (string | null)[]): string[] {
-  const inDoc = new Set<string>();
+  // Recipes that differ only in the delimiter or the header row are one reading (A43 §2a) and mint the same ids.
+  const { keys } = heldReadings(ctx, system, processor);
+  const inDoc = new Map<string, string>();
   for (const r of refsJsons) {
-    if (r === null) continue;
-    try {
-      const v = (JSON.parse(r) as Record<string, unknown>)['tableIdRecipe'];
-      if (typeof v === 'string' && v.length > 0) inDoc.add(v);
-    } catch {
-      // refs that are not JSON carry no recipe
-    }
+    const refs = readingRefsOf(r);
+    if (refs.recipe !== null) keys.learn(refs);
+    if (refs.recipe !== null) inDoc.set(refs.recipe, keys.of(refs));
   }
   if (inDoc.size === 0) return [];
-  const booked = bookedRecipesOf(ctx, system, processor);
+  const booked = new Set([...bookedRecipesOf(ctx, system, processor)].map((recipe) => keys.of({ reading: null, recipe })));
   if (booked.size === 0) return [];
   const saved = readStoredTableMapping(ctx, system, processor);
-  if (saved !== null) booked.add(idRecipeHashOf({ ...saved.mapping, idScheme: saved.mapping.idScheme ?? 1 }));
-  return [...inDoc].filter((r) => !booked.has(r));
+  if (saved !== null) booked.add(readingOfMapping(saved.mapping));
+  return [...inDoc].filter(([, reading]) => !booked.has(reading)).map(([recipe]) => recipe);
 }
 
 /**
@@ -1483,14 +1528,14 @@ function prepareSetMapping(ctx: WorkspaceContext, input: SetSettlementTableMappi
   const idChange: string[] = [];
   const saved = readStoredTableMapping(ctx, s.system, s.processor);
   if (saved !== null) {
-    if (idRecipeOf(saved.mapping) !== idRecipeOf(mapping)) idChange.push('id_recipe');
+    if (tableReadingOf(saved.mapping) !== tableReadingOf(mapping)) idChange.push('id_recipe');
     const diff = headerDiff(saved.headers, headers);
     if (diff.missing.length > 0 || diff.added.length > 0) idChange.push('headers');
   } else {
     // L3: no mapping saved, but events booked from a table (a profile or a given mapping): the first save is
     // checked against the recipe those events were minted with.
     const booked = bookedRecipesOf(ctx, s.system, s.processor);
-    if (booked.size > 0 && !booked.has(idRecipeHashOf(mapping))) idChange.push('id_recipe');
+    if (booked.size > 0 && !bookedUnder(ctx, s.system, s.processor, booked, mapping)) idChange.push('id_recipe');
   }
   const booked = idChange.length > 0 ? bookedEventsOf(ctx, s.system, s.processor) : 0;
   if (booked === 0) idChange.length = 0;
@@ -1803,11 +1848,16 @@ function applyDayRules(
   table: TableRead,
   conversion: TableConversion,
   confirmed: readonly string[],
+  reading: string,
 ): { days: DayVerdictView[]; edgeDays: SettlementFromTableOk['edgeDays']; sameDayRows: { eventId: string; row: number }[] } {
   const allDays = [...new Set(conversion.rowDays.values())].sort();
   // Critic r3 H-1: every calendar day of the file's range, so a held day the file is silent on is seen too.
   const rangeDays = conversion.dayMode && allDays.length > 0 ? daysBetween(allDays[0] as string, allDays[allDays.length - 1] as string) : allDays;
-  const observed = observedByDay(ctx, source.system, source.processor, rangeDays);
+  // A43 §2a: a day is compared with what ITS OWN reading showed of it; another reading's day is a question of its own.
+  const book = new ReadingBook(ctx, source.system, source.processor);
+  const heldOn = (days: readonly string[]): Map<string, DayEvent[]> =>
+    book.hold ? book.shownByDay(reading, days) : observedByDay(ctx, source.system, source.processor, days);
+  const observed = heldOn(rangeDays);
   const rowsOfDay = new Map<string, number[]>();
   for (const [row, d] of conversion.rowDays) rowsOfDay.set(d, [...(rowsOfDay.get(d) ?? []), row]);
   const views: DayVerdictView[] = [];
@@ -1896,7 +1946,7 @@ function applyDayRules(
       const last = docDays[docDays.length - 1] as string;
       edgeDays = { mode, first, last, confirmed: confirmed.filter((d) => docDays.includes(d)) };
       // Critic r4 H-1: the same read the import makes (`nearHeldOf` on every new day), so both answer alike.
-      const around = observedByDay(ctx, source.system, source.processor, daysBetween(shiftDay(first, -1), shiftDay(last, 1)));
+      const around = heldOn(daysBetween(shiftDay(first, -1), shiftDay(last, 1)));
       for (const v of views) {
         if (v.day === first || v.day === last) v.edge = first === last ? 'both' : v.day === first ? 'first' : 'last';
         if (v.status !== 'new') continue;
@@ -1923,6 +1973,7 @@ function bookedOf(
   ctx: WorkspaceContext,
   system: string,
   processor: string,
+  reading: string,
   rows: readonly { eventId: string; row: number }[],
   events: readonly Record<string, unknown>[],
 ): { same: { eventId: string; row: number }[]; other: { eventId: string; row: number }[] } {
@@ -1932,8 +1983,12 @@ function bookedOf(
     ctx.store.db.prepare(
       `SELECT event_id, kind, day, amount_minor, net_minor, vat_minor FROM settlement_event WHERE workspace_id = ? AND source_system = ? AND source_processor = ? AND event_id IN (${Array(n).fill('?').join(',')})`,
     );
-  for (let i = 0; i < rows.length; i += 400) {
-    const ids = rows.slice(i, i + 400).map((r) => r.eventId);
+  // A43 §2a: the id an event of this reading has on the books; the same id text of another reading is another event.
+  const book = new ReadingBook(ctx, system, processor);
+  const storedId = new Map(rows.map((r) => [r.eventId, book.hold ? book.knownId(reading, r.eventId) : (book.knownId(reading, r.eventId) ?? r.eventId)]));
+  const stored = [...storedId.values()].filter((id): id is string => id !== null);
+  for (let i = 0; i < stored.length; i += 400) {
+    const ids = stored.slice(i, i + 400);
     for (const r of stmt(ids.length).all(ctx.workspaceId, system, processor, ...ids) as { event_id: string; kind: string; day: string; amount_minor: number; net_minor: number; vat_minor: number | null }[]) booked.set(r.event_id, r);
   }
   const byId = new Map(events.map((e) => [e['id'] as string, e]));
@@ -1941,7 +1996,7 @@ function bookedOf(
   const same: { eventId: string; row: number }[] = [];
   const other: { eventId: string; row: number }[] = [];
   for (const r of rows) {
-    const b = booked.get(r.eventId);
+    const b = booked.get(storedId.get(r.eventId) ?? '');
     const e = byId.get(r.eventId);
     if (b === undefined || e === undefined) continue;
     const vat = e['vat'] === null || e['vat'] === undefined ? null : minor((e['vat'] as Record<string, unknown>)['amount']);
@@ -2071,7 +2126,7 @@ export function settlementFromTable(ctx: WorkspaceContext, input: SettlementFrom
     const booked = bookedEventsOf(ctx, system, processor);
     if (booked > 0) {
       const recipes = stored === null ? bookedRecipesOf(ctx, system, processor) : new Set([idRecipeHashOf(stored.mapping)]);
-      if (recipes.size > 0 && !recipes.has(idRecipeHashOf(mapping))) {
+      if (recipes.size > 0 && !bookedUnder(ctx, system, processor, recipes, mapping)) {
         return err('event_id_derivation_changed', {
           system,
           processor,
@@ -2103,8 +2158,8 @@ export function settlementFromTable(ctx: WorkspaceContext, input: SettlementFrom
       });
     }
   }
-  const dayRules = applyDayRules(ctx, { system, processor }, table, conversion, confirmedEdges);
-  const booked = bookedOf(ctx, system, processor, conversion.eventRows, conversion.document['events'] as Record<string, unknown>[]);
+  const dayRules = applyDayRules(ctx, { system, processor }, table, conversion, confirmedEdges, readingOfMapping(mapping));
+  const booked = bookedOf(ctx, system, processor, readingOfMapping(mapping), conversion.eventRows, conversion.document['events'] as Record<string, unknown>[]);
   // D206: in the whole-day mode the verdict is per day: every row of a day already in the books is the same as booked.
   const sameAsBooked = [...booked.same, ...dayRules.sameDayRows].sort((a, b) => a.row - b.row);
   const sameIdOtherFigures = booked.other;
@@ -2113,7 +2168,9 @@ export function settlementFromTable(ctx: WorkspaceContext, input: SettlementFrom
     ctx.store.db.prepare('SELECT 1 AS x FROM settlement_source WHERE workspace_id = ? AND source_system = ? AND source_processor = ?').get(ctx.workspaceId, system, processor) !== undefined;
   if (feedSaved) {
     (conversion.document['warnings'] as string[]).push(
-      'This source also has a settlement feed: the feed and the table derive event ids differently, so the same money arriving through both books twice; use one door per source',
+      readingsHeldOf(ctx)
+        ? 'This source also has a settlement feed: the feed and the table derive event ids differently, so what the table shows waits until somebody says which days it counts for (state_settlement_reading)'
+        : 'This source also has a settlement feed: the feed and the table derive event ids differently, so the same money arriving through both books twice; use one door per source',
     );
   }
   if (sameAsBooked.length > 0) {

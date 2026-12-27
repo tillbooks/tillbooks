@@ -37,6 +37,9 @@ import type { SqliteStore } from '../store/sqlite-store.js';
 import { PRE_UPGRADE_BACKUP_ENV, PRE_UPGRADE_DIR, preUpgradeBackupMode } from '../store/pre-upgrade-backup.js';
 import type { PreUpgradeBackupMode } from '../store/pre-upgrade-backup.js';
 import { isEmptyGap, schemaShapeOf, shapeGap } from '../store/schemaShape.js';
+import { bundleFileState } from './portability.js';
+import { restoreNames } from './restoreName.js';
+import type { RestoreNameDeps } from './restoreName.js';
 import type { SchemaShape } from '../store/schemaShape.js';
 
 export interface RestorableBackup {
@@ -58,6 +61,14 @@ export interface RestorableBackup {
   schemaFingerprint?: string;
   /** Tables and `table.column`s the bundle holds that this book has no place for (a newer TILL's). */
   unknownSchema?: string[];
+  /** The company's name, null for a caller who may not open it (`restoreName.ts`). */
+  workspaceName: string | null;
+  /** What a restore calls the copy when no name is given: the company with the day and the time, never one that is taken. */
+  proposedName: string | null;
+  /** Who made it, null when the caller may not list that company's backups or the company is not here. */
+  createdBy: string | null;
+  /** True when the schedule made it, null when `createdBy` cannot be told. */
+  bySchedule: boolean | null;
 }
 
 /** What this TILL does before it upgrades a book an older TILL wrote. Read-only: the process was started with it. */
@@ -76,6 +87,7 @@ interface ManifestFacts {
   schemaVersion?: unknown;
   tillVersion?: unknown;
   workspaceId?: unknown;
+  workspaceName?: unknown;
   createdAt?: unknown;
   entryCount?: unknown;
   schemaShape?: unknown;
@@ -102,10 +114,14 @@ function recordedShape(value: unknown): SchemaShape | undefined {
   return value as SchemaShape;
 }
 
-export function listRestorableBackups(deps: { backupDir: string; store?: SqliteStore; env?: NodeJS.ProcessEnv }): Result {
+export function listRestorableBackups(
+  deps: { backupDir: string; store?: SqliteStore; env?: NodeJS.ProcessEnv } & Partial<Omit<RestoreNameDeps, 'store'>>,
+): Result {
   const directory = deps.backupDir;
   const backups: RestorableBackup[] = [];
   const here = deps.store === undefined ? undefined : schemaShapeOf(deps.store.db);
+  const { store, actor, clock, ids, identitySource } = deps;
+  const names = store && actor !== undefined && clock && ids ? restoreNames({ store, actor, clock, ids, identitySource }) : undefined;
   if (existsSync(directory)) {
     for (const name of readdirSync(directory)) {
       if (!name.endsWith('.tillbackup')) continue;
@@ -122,15 +138,24 @@ export function listRestorableBackups(deps: { backupDir: string; store?: SqliteS
       // names only what a restore could take. (verify_backup still answers `backup_corrupt` for it
       // if the person types its path by hand.)
       if (m === null || m.format !== 'sqlite_snapshot' || typeof m.schemaVersion !== 'number') continue;
+      // Nor one whose books are gone from it or cannot be read.
+      if (bundleFileState(source) !== 'there') continue;
       const shape = recordedShape(m.schemaShape);
       const gap = shape === undefined || here === undefined ? undefined : shapeGap(here, shape);
+      const workspaceId = typeof m.workspaceId === 'string' ? m.workspaceId : '';
+      const createdAt = typeof m.createdAt === 'string' ? m.createdAt : '';
+      const made = names?.madeBy(workspaceId, source) ?? null;
       backups.push({
         source,
-        createdAt: typeof m.createdAt === 'string' ? m.createdAt : '',
+        createdAt,
         schemaVersion: m.schemaVersion,
         tillVersion: typeof m.tillVersion === 'string' ? m.tillVersion : '',
         entryCount: typeof m.entryCount === 'number' ? m.entryCount : 0,
-        workspaceId: typeof m.workspaceId === 'string' ? m.workspaceId : '',
+        workspaceId,
+        workspaceName: names?.companyName(workspaceId, m.workspaceName) ?? null,
+        proposedName: names?.proposed(workspaceId, m.workspaceName, createdAt) ?? null,
+        createdBy: made?.actor ?? null,
+        bySchedule: made?.bySchedule ?? null,
         compatible: m.schemaVersion === SCHEMA_GENERATION && (gap === undefined || isEmptyGap(gap)),
         ...(typeof m.schemaFingerprint === 'string' ? { schemaFingerprint: m.schemaFingerprint } : {}),
         ...(gap === undefined || isEmptyGap(gap) ? {} : { unknownSchema: [...gap.tables, ...gap.columns] }),

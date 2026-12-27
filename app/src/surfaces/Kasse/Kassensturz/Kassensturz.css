@@ -100,24 +100,50 @@
   display: grid;
   gap: var(--t-space-3);
 }
+/* One field per note and coin, all the same width, as many in a row as fit (three on the phone). */
 .kassensturz__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr));
+  grid-template-columns: repeat(auto-fill, 6.5rem);
   gap: var(--t-space-2);
+  min-width: 0;
   border: 0;
   padding: 0;
   margin: 0;
 }
+/* The group's name stands over its first field, not 2px beside it. */
+.kassensturz__grid legend {
+  padding: 0;
+}
 .kassensturz__grid label {
   display: grid;
   gap: var(--t-space-1);
+  min-width: 0;
 }
+/* A number field is as wide as the browser likes (some 200px) unless told otherwise: it then ran over its
+   neighbours and hid what was typed there. */
 .kassensturz__grid input {
+  width: 100%;
+  min-width: 0;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
+/* What was counted and what to do with it, on one line: the figures, the reason while there is a difference, the acts. */
+.kassensturz__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-3);
+  align-items: end;
+}
+.kassensturz__reason {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.kassensturz__acts--form {
+  margin-inline-start: auto;
+}
 .kassensturz__sums {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--t-space-4);
   margin: 0;
 }

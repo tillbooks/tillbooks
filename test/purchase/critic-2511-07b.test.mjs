@@ -105,6 +105,33 @@ test('S1: the planned Skonto carries its Vorsteuer (a 1081.00 bill at VST-M, Sko
   assert.deepEqual(allocationOf(t, bill.vendorBillId), [{ amount: 105938, skonto: 2000, skontoVat: 162 }]);
 });
 
+test('S1: the planned Skonto of a bill with several VAT codes counts what the settlement books on each code', () => {
+  const t = world();
+  const vendor = must(createContact(t.ctx, { partyRole: 'vendor', name: 'Synthetica Papier AG', idempotencyKey: 'v-s1m' })).contact.id;
+  const made = must(
+    createVendorBill(t.ctx, {
+      vendorId: vendor, billDate: '2026-07-01', dueDate: '2026-07-20', vendorReference: 'S1M', idempotencyKey: 'bill-s1m',
+      lines: [{ text: 'Papier', amountMinor: 108100, taxCode: 'VST-M', accountId: t.acc('6500') }, { text: 'Gebühr', amountMinor: 10000, taxCode: 'none', accountId: t.acc('6500') }],
+    }),
+  );
+  must(postVendorBill(t.ctx, { vendorBillId: made.vendorBillId, idempotencyKey: 'post-s1m' }));
+  payable(t, { vendorId: vendor, vendorBillId: made.vendorBillId }, 's1m');
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, items: [{ vendorBillId: made.vendorBillId, skontoMinor: 2000 }], executionDate: '2026-07-20', idempotencyKey: 's1m-b' }));
+  must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: 's1m-g' }));
+  // Net 1'000.00 taxed and 100.00 not: 18.18 of the 20.00 is taxed, 1.47 Vorsteuer with it.
+  const over = creditOn(t, made.vendorBillId, 118100 - 2147 + 1, 's1m-over');
+  assert.equal(over.error, 'over_credit', JSON.stringify(over));
+  assert.equal(over.plannedSkontoMinor, 2147);
+  assert.equal(over.availableMinor, 118100 - 2147);
+  const lines = [{ text: 'Papier', amountMinor: 108100 - 2147, taxCode: 'VST-M', accountId: t.acc('6500') }, { text: 'Gebühr', amountMinor: 10000, taxCode: 'none', accountId: t.acc('6500') }];
+  // D341: a bill of several codes takes a Skonto or a credit, never both. The run holds a Skonto, so even a credit that fits waits.
+  const fit = createVendorCredit(t.ctx, { correctsBillId: made.vendorBillId, creditDate: '2026-07-21', lines, idempotencyKey: 's1m-fit' });
+  assert.deepEqual([fit.error, fit.reason], ['unsupported', 'skonto_on_several_codes']);
+  const paid = markPaid(t, batch.batchId, 's1m-p');
+  assert.equal(paid.ok, true, JSON.stringify(paid));
+  assert.deepEqual(allocationOf(t, made.vendorBillId).map((a) => [a.skonto, a.skontoVat]), [[2000, 147]]);
+});
+
 test('S1: a run taken back (discarded) frees its planned Skonto for a credit', () => {
   const { t, bill, batchId } = runAtBank('s1d');
   assert.equal(creditOn(t, bill.vendorBillId, 99000, 's1d-a').error, 'over_credit');

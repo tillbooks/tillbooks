@@ -319,7 +319,7 @@ export interface SetupStepDef {
   /** The facts an inline step asks for, in the person's words. */
   readonly fields?: readonly SetupFieldDef[];
   /** Shown on the step, never left out silently (what TILL cannot do here). */
-  readonly note?: 'no_mail_transport' | 'fixed_numbers' | 'agent_only' | 'payroll_handoff' | 'no_import' | 'check_not_recorded';
+  readonly note?: 'no_mail_transport' | 'fixed_numbers' | 'agent_only' | 'payroll_handoff' | 'no_import';
   /** Not possible in TILL today: shown with a dash, never counted. */
   readonly unavailable?: true;
   /** A mover's step this replaces (the master data comes from the old system). */
@@ -388,6 +388,7 @@ export const SETUP_STEPS: readonly SetupStepDef[] = [
     fields: [
       F('name', 'Bezeichnung', 'Name', tx('Wie heisst das Konto?', 'What is the account called?')),
       F('iban', 'IBAN', 'IBAN', tx('Welche IBAN hat dein Geschäftskonto?', 'What is the IBAN of your business account?')),
+      F('ledgerAccountId', 'Verknüpftes Konto', 'Linked account', tx('Welches Geldkonto im Kontenplan gehört dazu, zum Beispiel 1020?', 'Which money account of the chart belongs to it, for example 1020?')),
     ],
   }),
   STEP({ id: 'Z2', area: 'bank', label: tx('Kontoauszug einlesen', 'Read a bank statement'), unlocks: ['bank_lines', 'auto_match'], needs: ['Z1'], relevant: always, kind: 'link', route: '/bank', verb: 'import_bank_statement', agent: 'may_do' }),
@@ -408,15 +409,15 @@ export const SETUP_STEPS: readonly SetupStepDef[] = [
   STEP({ id: 'E7', area: 'betrieb', label: tx('Korrespondenz', 'Correspondence'), unlocks: [], needs: [], relevant: (a) => a.areas.has('korrespondenz') || a.connect.has('mail'), kind: 'link', route: '/correspondence', verb: 'mail_connect', agent: 'may_do' }),
 
   // B. Buchhaltung; MWST last.
-  STEP({ id: 'B1', area: 'buchhaltung', label: tx('Geschäftsjahr', 'Fiscal year'), unlocks: ['post'], needs: [], relevant: always, hasDefault: true, kind: 'link', route: '/periods', verb: 'set_fiscal_config', agent: 'may_do' }),
+  STEP({ id: 'B1', area: 'buchhaltung', label: tx('Geschäftsjahr', 'Fiscal year'), unlocks: ['post'], needs: [], relevant: always, hasDefault: true, kind: 'link', route: '/abschluss', verb: 'set_fiscal_config', agent: 'may_do' }),
   STEP({ id: 'B2', area: 'buchhaltung', label: tx('Basiswährung', 'Base currency'), unlocks: ['post'], needs: [], relevant: always, hasDefault: true, kind: 'link', route: '/setup', verb: 'set_fiscal_config', agent: 'may_do' }),
   STEP({ id: 'B3', area: 'buchhaltung', label: tx('Kontenplan', 'Chart of accounts'), unlocks: ['post', 'invoice'], needs: [], relevant: always, hasDefault: true, kind: 'link', route: '/accounts', verb: 'create_account', agent: 'may_do', fromMigration: true }),
   STEP({ id: 'B4', area: 'buchhaltung', label: tx('Kostenstellen', 'Cost centres'), unlocks: [], needs: ['B3'], relevant: (a) => a.costCentres === 'yes', kind: 'link', route: '/accounts', verb: 'create_cost_center', agent: 'may_do' }),
   // Contract of the opening-balance agent: route `/opening-balance`, verbs set_opening_balances / import_opening_balances.
   STEP({ id: 'B5', area: 'buchhaltung', label: tx('Eröffnungsbilanz', 'Opening balance sheet'), unlocks: ['opening'], needs: ['B3'], relevant: (a) => a.source === 'existing', kind: 'link', route: '/opening-balance', verb: 'set_opening_balances', agent: 'may_do' }),
-  STEP({ id: 'B6', area: 'buchhaltung', label: tx('Fremdwährungen', 'Foreign currencies'), unlocks: ['fx'], needs: [], relevant: (a) => a.currencies === 'chf_eur' || a.currencies === 'more', kind: 'link', route: '/fx', verb: 'record_exchange_rate', agent: 'may_do' }),
+  STEP({ id: 'B6', area: 'buchhaltung', label: tx('Fremdwährungen', 'Foreign currencies'), unlocks: ['fx'], needs: [], relevant: (a) => a.currencies === 'chf_eur' || a.currencies === 'more', kind: 'link', route: '/wechselkurse', verb: 'record_exchange_rate', agent: 'may_do' }),
   STEP({ id: 'B10', area: 'buchhaltung', label: tx('Anlagen', 'Fixed assets'), unlocks: [], needs: ['B3'], relevant: (a) => a.assets === 'yes', kind: 'link', route: '/assets', verb: 'asset_create', agent: 'may_do', note: 'no_import' }),
-  STEP({ id: 'B11', area: 'buchhaltung', label: tx('Abschluss-Checklisten', 'Closing checklists'), unlocks: [], needs: [], relevant: always, hasDefault: true, kind: 'link', route: '/checklisten', verb: 'checklist_start', agent: 'may_do' }),
+  STEP({ id: 'B11', area: 'buchhaltung', label: tx('Abschluss-Checklisten', 'Closing checklists'), unlocks: [], needs: [], relevant: always, hasDefault: true, kind: 'link', route: '/abschluss', verb: 'checklist_start', agent: 'may_do' }),
   STEP({ id: 'B7', area: 'buchhaltung', label: tx('MWST', 'VAT'), unlocks: [], needs: [], relevant: always, kind: 'question', route: '/vat', verb: 'settings_set', agent: 'person_only' }),
   STEP({ id: 'B8', area: 'buchhaltung', label: tx('MWST-Methode und Nummer', 'VAT method and number'), unlocks: ['vat'], needs: ['B7'], relevant: (a) => a.vatLiable === 'yes', kind: 'link', route: '/vat', verb: 'vat_configure', agent: 'person_only' }),
   STEP({ id: 'B9', area: 'buchhaltung', label: tx('MWST-Codes', 'VAT codes'), unlocks: ['vat'], needs: ['B8'], relevant: (a) => a.vatLiable === 'yes', hasDefault: true, kind: 'link', route: '/vat', verb: 'vat_seed_defaults', agent: 'may_do' }),
@@ -430,8 +431,8 @@ export const SETUP_STEPS: readonly SetupStepDef[] = [
   STEP({ id: 'T6', area: 'team', label: tx('Andere Software', 'Other software'), unlocks: [], needs: [], relevant: (a) => a.connect.has('till') || a.connect.has('payroll'), kind: 'link', route: '/umsatz', verb: 'set_settlement_source', agent: 'may_do' }),
 
   // S. Sicherheit und Daten
-  STEP({ id: 'S1', area: 'sicherheit', label: tx('Backup', 'Backup'), unlocks: ['backup'], needs: [], relevant: always, kind: 'act', route: '/operations', verb: 'create_backup', agent: 'may_do' }),
-  STEP({ id: 'S2', area: 'sicherheit', label: tx('Backup geprüft', 'Backup verified'), unlocks: [], needs: ['S1'], relevant: always, kind: 'link', route: '/operations', verb: 'verify_backup', agent: 'may_do', note: 'check_not_recorded', unavailable: true }),
+  STEP({ id: 'S1', area: 'sicherheit', label: tx('Backup', 'Backup'), unlocks: ['backup'], needs: [], relevant: always, kind: 'act', route: '/operations/backups', verb: 'create_backup', agent: 'may_do' }),
+  STEP({ id: 'S2', area: 'sicherheit', label: tx('Backup geprüft', 'Backup verified'), unlocks: [], needs: ['S1'], relevant: always, kind: 'link', route: '/operations/backups', verb: 'check_backup', agent: 'may_do' }),
   STEP({ id: 'S3', area: 'sicherheit', label: tx('Dateien', 'Files'), unlocks: [], needs: [], relevant: always, hasDefault: true, kind: 'link', route: '/files', verb: null, agent: 'may_do' }),
   STEP({ id: 'S4', area: 'sicherheit', label: tx('Updates', 'Updates'), unlocks: [], needs: [], relevant: always, hasDefault: true, kind: 'link', route: '/operations', verb: null, agent: 'person_only' }),
 
@@ -511,7 +512,6 @@ export const SETUP_NOTES: Readonly<Record<NonNullable<SetupStepDef['note']>, Set
   agent_only: tx('Nur über den Agenten', 'Through the agent only'),
   payroll_handoff: tx('TILL bucht und zahlt, was dein Lohnanbieter berechnet', 'TILL books and pays what your payroll provider computed'),
   no_import: tx('Von Hand: kein Import aus dem alten System', 'By hand: no import from the old system'),
-  check_not_recorded: tx('TILL speichert die Prüfung nicht: prüfe ein Backup unter Betrieb', 'TILL does not record the check: verify a backup under Operations'),
 };
 
 // --- the Betriebsart, read back from the areas --------------------------------------------------------------

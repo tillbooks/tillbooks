@@ -25,6 +25,8 @@ import { homedir } from 'node:os';
 import type { Readable, Writable } from 'node:stream';
 
 import { SqliteStore } from '../core/store/sqlite-store.js';
+import type { ParentHold } from '../core/store/hold.js';
+import { hostOrigin, retireOrigin, seatOrigin } from '../core/origin.js';
 import { hostBeforeUpgrade } from './pre-upgrade-backup.js';
 import { anyWorkspaceHoldsSetting } from '../core/settings/settings.js';
 import { systemClock } from '../core/clock.js';
@@ -41,6 +43,7 @@ import {
   templateForPrompt,
   type ChecklistRunView,
 } from '../core/checklists/index.js';
+import { resolveSupportDir } from './db-path.js';
 import { ACTIONS, getAction, wiredContext } from './registry.js';
 import { bookToday } from '../core/time/day.js';
 import type { ActionDef } from './registry.js';
@@ -50,10 +53,14 @@ import { runGoverned, runGovernedAsync } from './agent-gate.js';
 import { shapeRefusal } from './refusal-shape.js';
 import { bookZoneStamp } from './rest.js';
 import { advertisedRequired, keyIsOptional, refuseKeylessAgentCall } from './idempotency-contract.js';
-import { resolveSessionActor, type ServedIdentity } from './session.js';
+import { resolveSessionActor, STUDIO_ACTOR, type ServedIdentity } from './session.js';
+import { noteAgent, noteAgentMade, publishLocalPresence } from './agent-presence.js';
 import { makeDiagnosticsPort } from './support-actions.js';
 import { resolveEbicsRuntime, type HostEbicsPorts } from './host-runtime.js';
 import { resolveOutboundHostPorts } from './outbound-host-ports.js';
+import { sweepBookLeftovers } from '../core/data/bookScratch.js';
+import { shadowTidy } from '../core/payroll/inhouse/shadowStore.js';
+import { takeOverSealedPeriods } from '../core/vat/keptTakeOver.js';
 import { startShopDailySweep, sweepShopAtStart } from '../core/shop/retention.js';
 import {
   SETTLEMENT_FORMAT_RESOURCE,
@@ -408,6 +415,8 @@ export const REVERSIBILITY_META_KEY = 'tillbooks/reversibility';
 export const DESTRUCTIVE_DESPITE_CLASS: Readonly<Record<string, string>> = {
   transition_document:
     "its quote `accepted` edge is quotes_accept, which the D161 map classes final (the quote binds both sides), and its `cancelled` edge on a draft deletes the draft",
+  sales_order_confirm:
+    'it promises the goods to the customer, and `sales_order_unconfirm` takes it back only while nothing followed: after a delivery note, an invoice or the filed Auftragsbestätigung it stands',
 };
 
 /**
@@ -418,6 +427,7 @@ export const DESTRUCTIVE_DESPITE_CLASS: Readonly<Record<string, string>> = {
  */
 export const OPEN_WORLD_BEYOND_OUTBOUND: Readonly<Record<string, string>> = {
   bank_sync: 'it talks EBICS to the bank (the host transport, `syncBankChannel`)',
+  load_exchange_rates: 'it asks the federal customs office for the published rates (`core/fx/rateFeedHost.ts`)',
   pull_settlement: "it fetches the settlement feed from the source's own server (the host feed port, `settlement/source.ts`)",
 };
 
@@ -674,10 +684,29 @@ export function readBriefResource(deps: ApiDeps, uri: string): { uri: string; mi
  * the Studio seat needs the key, every other session is the governed `agent` seat, and a declared
  * client name is a trace label only. The residue (a local program that can read the served Studio
  * page) is stated in the A35 spec's threat model.
+ *
+ * `holdsStudioKey`: the host checked the Studio key of THIS connection and no served identity stands over it, so the person at
+ * this machine's Studio speaks, as on the REST door (`studioRestDeps`): the identity is named `local_client`, which the copy judge
+ * needs beside the host's local-file grant (`isFileHolder`). Absent for an agent, for stdio and for every served session.
  */
+/** Remember what a local agent set up, read off the answer it was given (`./agent-presence.ts`). Never throws. */
+function rememberMade(deps: ApiDeps, tool: string, args: Record<string, unknown>, result: CallToolResult, startedAt: string): void {
+  const nested = tool === 'call_tool';
+  const verb = nested ? args.name : tool;
+  const input = nested ? args.args : args;
+  const first = result.content?.[0];
+  if (typeof verb !== 'string' || first === undefined || first.type !== 'text') return;
+  try {
+    const answer = JSON.parse(first.text) as Record<string, unknown>;
+    noteAgentMade(deps.store, verb, (input ?? {}) as Record<string, unknown>, answer, startedAt);
+  } catch {
+    // An answer that is no JSON made nothing the first start follows.
+  }
+}
+
 export function buildMcpServer(
   deps: ApiDeps,
-  opts: { pinnedActor?: string; servedIdentity?: ServedIdentity; profile?: ToolProfile; connectionless?: boolean } = {},
+  opts: { pinnedActor?: string; holdsStudioKey?: boolean; servedIdentity?: ServedIdentity; profile?: ToolProfile; connectionless?: boolean } = {},
 ): Server {
   const profile = opts.profile ?? 'full';
   const server = new Server(
@@ -713,9 +742,11 @@ export function buildMcpServer(
     return {
       ...deps,
       actor,
+      // G24 K6b: the seat origin of this session's request (one mint row: the MCP transport).
+      origin: seatOrigin(actor, 'mcp'),
       ...(transportKey !== undefined ? { agentTransportKey: transportKey } : {}),
       ...(typeof clientInfo?.name === 'string' ? { agentClientLabel: clientInfo.name } : {}),
-      ...(served !== undefined ? { subject: served.subject, identitySource: served.identitySource } : {}),
+      ...(served !== undefined ? { subject: served.subject, identitySource: served.identitySource } : opts.holdsStudioKey === true ? { identitySource: 'local_client' as const } : {}),
     };
   };
 
@@ -775,12 +806,19 @@ export function buildMcpServer(
     ],
   }));
 
-  server.setRequestHandler('tools/list', () => ({
+  /** The first start's «Dein Agent» row: a local agent seat only, never a served person and never the Studio. */
+  const presenceOf = (seat: ApiDeps): boolean => opts.servedIdentity === undefined && seat.actor !== STUDIO_ACTOR;
+
+  server.setRequestHandler('tools/list', (_request, ctx) => {
+    const seat = sessionDeps(ctx);
+    if (presenceOf(seat)) noteAgent(deps.store, seat.agentClientLabel, deps.clock.now());
+    return {
     // N01 US-N01.9: the process's profile decides what is LISTED; every verb still answers a call.
     // `toolFor` builds the wire `Tool` from the registry (its JSON Schema is the action's own, passed
     // through untouched); the SDK's `Tool` type is the shape it already is.
     tools: actionsForProfile(profile).map(toolFor) as unknown as Tool[],
-  }));
+    };
+  });
 
   server.setRequestHandler('tools/call', async (request, ctx) => {
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
@@ -797,12 +835,25 @@ export function buildMcpServer(
     // All of that is `sessionDeps()`, shared with the prompt handler.
     // Our content-only shape is a valid `CallToolResult`. No tool declares an `outputSchema`, so the SDK's
     // per-era projection (`projectCallToolResult`) is the identity here and is not called.
-    const result: CallToolResult = await callToolAsync(sessionDeps(ctx), request.params.name, args);
-    return result;
+    // G24 K6b (US-G24.46): the seat origin minted for this request lives only for it; a copy of these deps kept past
+    // the request is refused by every gated verb (`origin_retired`).
+    const seat = sessionDeps(ctx);
+    try {
+      const startedAt = deps.clock.now();
+      if (presenceOf(seat)) noteAgent(deps.store, seat.agentClientLabel, startedAt);
+      const result: CallToolResult = await callToolAsync(seat, request.params.name, args);
+      if (presenceOf(seat)) rememberMade(deps, request.params.name, args, result, startedAt);
+      return result;
+    } finally {
+      retireOrigin(seat.origin);
+    }
   });
 
   return server;
 }
+
+/** A payroll test file's leftover counts as abandoned when nobody wrote it for this long. */
+export const SHADOW_TIDY_AFTER_MS = 6 * 60 * 60 * 1000;
 
 /**
  * Open a store and assemble the per-server `ApiDeps` (agent actor, system clock/ids).
@@ -818,6 +869,8 @@ export function makeApiDeps(
   // D198: the settlement feed's Keychain and fetch, and P00 S1: the shop channel's Keychain and calls,
   // when the host wired them. A host takes both from `resolveOutboundHostPorts` (E07: with their notes).
   extra: { settlementFeed?: SettlementFeedPort | undefined; shopChannel?: ShopChannelPort | undefined } = {},
+  /** O01 §2e: the TILL that started this one holds the book until it says so (`till up` alone passes it). */
+  parentHold?: ParentHold,
 ): { deps: ApiDeps; store: SqliteStore } {
   // The copy before a database upgrade (`./pre-upgrade-backup.ts`). This is the one place every host
   // opens the real book, and the store calls `beforeUpgrade` at the last moment the old book is still
@@ -826,7 +879,16 @@ export function makeApiDeps(
   const store = new SqliteStore({
     location: dbPath ?? ':memory:',
     beforeUpgrade: hostBeforeUpgrade(),
+    parentHold,
   });
+  // Lohn L2 (R-L55): what a killed restore left of a payroll test file is finished or cleared when the book opens.
+  // Held by the TILL that started this one, nothing beside the book is touched either: `till up` tidies on the release.
+  if (parentHold?.held !== true) shadowTidy(store, SHADOW_TIDY_AFTER_MS);
+  // The copy of a book a killed restore or try left in the temporary folder.
+  sweepBookLeftovers();
+  // US-A07.33: a VAT period sealed before TILL kept returns gets its row now, before any verb is served; on a held book at
+  // the release, for the same reason.
+  if (parentHold?.held !== true) takeOverSealedPeriods(store, { clock: systemClock, ids: systemIdGen });
   // G08 §4: the host is the ONLY thing that wires `DiagnosticsPort`, and until it did, `guarded()`'s
   // `deps.diagnostics?.record(...)` was permanently undefined. The port itself records nothing while
   // the user's `capture` preference is off, which is the opt-in, so wiring it here is not a default
@@ -836,6 +898,9 @@ export function makeApiDeps(
     clock: systemClock,
     ids: systemIdGen,
     actor: 'agent',
+    // G24 K6b: the host's base deps, before any request: admitted by no gated verb (one mint row). Each request
+    // of a session re-mints its seat (`sessionDeps`), each REST request its own (`local-http.ts`).
+    origin: hostOrigin(),
     diagnostics: makeDiagnosticsPort(),
     ...(hostPorts.ebicsTransport !== undefined ? { ebicsTransport: hostPorts.ebicsTransport } : {}),
     ...(hostPorts.ebicsKeystore !== undefined ? { ebicsKeystore: hostPorts.ebicsKeystore } : {}),
@@ -864,6 +929,8 @@ export async function startMcpServer(
     profile?: ToolProfile;
     protocol?: McpProtocolMode;
     stdio?: { stdin: Readable; stdout: Writable };
+    /** Where this process keeps its presence file (default: the install's support directory). */
+    supportDir?: string;
   } = {},
 ): Promise<{ store: SqliteStore; close: () => Promise<void> }> {
   // D108: attach the private live bank wire when the operator configured one; otherwise the EBICS
@@ -878,10 +945,15 @@ export async function startMcpServer(
   // N02 (D183): stdio is a LOCAL door (the agent runs on this computer), so it may hand TILL a receipt by
   // path, confined to `files.source_roots`. `till serve` builds its deps through `makeApiDeps` too and
   // never gets this grant.
-  const deps: ApiDeps = { ...opened.deps, localFiles: { home: homedir() } };
+  // `updateCacheDir` (O01 §2d): this agent reads what the Studio's TILL last heard from npm, a warning above all; it asks nothing.
+  const deps: ApiDeps = { ...opened.deps, localFiles: { home: homedir() }, updateCacheDir: resolveSupportDir() };
   // F12: the stdio door IS the agent door (the Studio never speaks stdio), so the seat is pinned
   // from the transport and a client-declared `till-studio` name cannot shed the dial or the trace.
   const build = (): Server => buildMcpServer(deps, { pinnedActor: 'agent', ...(opts.profile !== undefined ? { profile: opts.profile } : {}) });
+  // The Studio is another process on this book: this one tells it, beside `up.lock`, that its agent is here
+  // (`agent-presence.ts`). From the agent's first list or call on, until this process ends.
+  const openedPath = (store.db as unknown as { name?: unknown }).name;
+  const stopPresence = publishLocalPresence(store, { supportDir: opts.supportDir ?? resolveSupportDir(), dbPath: typeof openedPath === 'string' ? openedPath : ':memory:', now: () => deps.clock.now() });
   const transport = opts.stdio === undefined ? new StdioServerTransport() : new StdioServerTransport(opts.stdio.stdin, opts.stdio.stdout);
   if ((opts.protocol ?? DEFAULT_MCP_PROTOCOL_MODE) === '2025-11-25') {
     const server = build();
@@ -890,6 +962,7 @@ export async function startMcpServer(
       store,
       close: () => {
         stopShopSweep();
+        stopPresence();
         return server.close();
       },
     };
@@ -899,6 +972,7 @@ export async function startMcpServer(
     store,
     close: () => {
       stopShopSweep();
+      stopPresence();
       return handle.close();
     },
   };

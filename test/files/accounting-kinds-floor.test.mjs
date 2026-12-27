@@ -125,6 +125,15 @@ const POSTED = {
     assert.equal(res.ok, true, JSON.stringify(res));
     return input.assetId;
   },
+  // F01: a report run that was filed (`retain`); one only downloaded is no record (test/reportbuilder/retained-run).
+  report_run: (fx) => {
+    const call = (name, input) => getAction(name).run(fx.deps, { workspaceId: fx.workspaceId, ...input });
+    const saved = call('reports_save', { name: 'Offene Posten', source: 'ar_open_items', columns: ['openMinor'], idempotencyKey: 'rr-save' });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    const res = call('reports_run', { reportId: saved.report.id, retain: true, idempotencyKey: 'rr-run' });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    return res.artifactRef;
+  },
 };
 
 test('every accounting kind has an end-to-end case here, and the two Wave 0 kinds are in the list', () => {

@@ -20,6 +20,7 @@ import {
   voidSupplierPrepayment,
   listSupplierPrepayments,
 } from '../../dist/core/purchase/index.js';
+import { openPrepaymentsOfVendors } from '../../dist/core/purchase/supplierPrepayment.js';
 import { reverseEntry } from '../../dist/core/ledger/reverseEntry.js';
 import { createAccount } from '../../dist/core/accounts/accounts.js';
 
@@ -104,4 +105,18 @@ test('kr-cr-prepay: a refund clears 1190; above the open amount, another supplie
   const clean = createSupplierPrepayment(t.ctx, { vendorId: vendor, amountMinor: 5000, date: '2026-06-21', bankAccountId: t.acc('1020'), idempotencyKey: 'r-3' });
   assert.equal(voidSupplierPrepayment(t.ctx, { supplierPrepaymentId: clean.supplierPrepaymentId, date: '2026-06-22', idempotencyKey: 'r-4' }).ok, true);
   tied(t);
+});
+
+test('the open total and the list hold every Anzahlung, past a thousand of them, and equal account 1190; the payment run sees the oldest open one', () => {
+  const { t, vendor } = world();
+  const old = createSupplierPrepayment(t.ctx, { vendorId: vendor, amountMinor: 70_000, date: '2026-01-05', bankAccountId: t.acc('1020'), idempotencyKey: 'old' });
+  assert.equal(old.ok, true, JSON.stringify(old));
+  for (let i = 0; i < 1000; i += 1) {
+    const r = createSupplierPrepayment(t.ctx, { vendorId: vendor, amountMinor: 100, date: '2026-06-20', bankAccountId: t.acc('1020'), idempotencyKey: `n-${i}` });
+    assert.equal(r.ok, true, JSON.stringify(r));
+  }
+  const all = listSupplierPrepayments(t.ctx, {});
+  assert.deepEqual([all.prepayments.length, all.total, all.openMinor], [1001, 1001, 170_000]);
+  assert.equal(all.openMinor, accountBalance(t.store, t.workspaceId, '1190'));
+  assert.ok(openPrepaymentsOfVendors(t.ctx, [vendor]).some((p) => p.prepaymentId === old.supplierPrepaymentId), 'the oldest open one is offered to the payment run');
 });

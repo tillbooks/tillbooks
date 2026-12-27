@@ -79,6 +79,23 @@ export const DISPATCH_DEFAULT_TEXTS: Readonly<Record<string, Readonly<Record<str
   });
 
 /**
+ * The built-in subject of a second and a third (last) reminder: the debtor reads in the mailbox which one it is. A saved
+ * text says it by `{{dunning_level}}`.
+ */
+const LATER_REMINDERS: Readonly<Record<string, readonly [string, string]>> = Object.freeze({
+  'de-CH': ['2. Mahnung von {{company_name}}', '3. und letzte Mahnung von {{company_name}}'],
+  'fr-CH': ['Deuxième rappel de {{company_name}}', 'Troisième et dernier rappel de {{company_name}}'],
+  'it-CH': ['Secondo sollecito da {{company_name}}', 'Terzo e ultimo sollecito da {{company_name}}'],
+  en: ['Second reminder from {{company_name}}', 'Third and final reminder from {{company_name}}'],
+});
+
+/** The built-in subject of a reminder at this level. */
+export function dunningDefaultSubject(locale: string, level: number): string {
+  if (level < 2) return dispatchDefaultText('dunning_run', locale).subject;
+  return (LATER_REMINDERS[locale] ?? LATER_REMINDERS['de-CH']!)[level === 2 ? 0 : 1];
+}
+
+/**
  * The built-in text for one slot: an unknown kind falls back to the invoice text and an unknown
  * locale to de-CH, exactly the fallback `resolveDispatchText` has always applied.
  */

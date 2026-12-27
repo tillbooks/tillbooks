@@ -4,7 +4,8 @@
  *
  *  - «Methode des Artikels» (the default) values every item under its own J03 method: Berechnen drafts a J06 run
  *    (`inventory_valuation_create` with no method), Prüfen shows the run, Buchen posts it after the statutory
- *    confirm (`inventory_valuation_post`). The figure on top is J06's last POSTED run: what the books carry.
+ *    confirm (`inventory_valuation_post`). A lower value of an item (OR 960c, J06 §11.10) is given on the first step, in
+ *    the table shared with the runs surface, and Prüfen names what it takes off. The figure on top is J06's last POSTED run: what the books carry.
  *  - FIFO and Gewichteter Durchschnitt are what-ifs (`inventory_valuation_report` with the method): they show a
  *    figure and post nothing, so the Buchen step is absent for them (Stetigkeit, OR 958c).
  *  - Abstimmung is `inventory_reconciliation_report` for the cut-off's month: the sub-ledger, the account, the gap.
@@ -24,8 +25,14 @@ import { Select } from '../../components/Select';
 import { DateField } from '../../components/DateField';
 import { Modal } from '../../components/Modal';
 import { Status } from '../../components/Status';
-import { ErrorBanner, refusalText } from '../../components/states';
+import { ErrorBanner } from '../../components/states';
 import { bookToday } from '../../lib/bookDay';
+import { WriteDownNotes, writeDownNotes } from '../../components/WriteDownNotes';
+import { changePartsOf, type ChangePart } from '../../lib/changeParts';
+import { laterRunRefusal, laterRunsOf, type LaterRun } from '../../lib/laterRuns';
+import { ChangeReasons, StockEntriesQuestion, type StockEntryAnswer } from '../ValuationRuns/ChangeReasons';
+import { useDraftBefore } from '../ValuationRuns/draftBefore';
+import { LowerValuesTable, runRefusal, useLowerValues, WriteDownReason, WrittenDown } from '../ValuationRuns/LowerValues';
 
 const ALERT_DIALOG = 'alertdialog' as const;
 const today = (): string => bookToday();
@@ -39,8 +46,14 @@ interface Run {
   asOf: string;
   status: string;
   totalValueRappen: number;
-  deltaRappen: number;
+  /** What a posted run booked, what a draft would book now; null on a draft the post refuses as out of date. */
+  deltaRappen: number | null;
+  stale: boolean;
   lineCount: number;
+  /** What the change is made of beside the goods, each part with its reason (J06 §12). */
+  parts: ChangePart[];
+  laterRunAsOf: string | null;
+  runsToReverse: LaterRun[];
 }
 interface Figure {
   kind: 'run' | 'whatIf';
@@ -48,7 +61,9 @@ interface Figure {
   totalValueRappen: number;
   deltaRappen: number | null;
   writeDownRappen: number | null;
-  writeDownLines: number;
+  /** The lines of a drafted run: what it writes down, by item. */
+  lines?: unknown;
+  notes?: ReturnType<typeof writeDownNotes>;
 }
 interface ReconAccount {
   accountId: string;
@@ -67,12 +82,13 @@ function asRun(v: unknown): Run | null {
     asOf: String(r.asOf ?? ''),
     status: String(r.status ?? 'draft'),
     totalValueRappen: typeof r.totalValueRappen === 'number' ? r.totalValueRappen : 0,
-    deltaRappen: typeof r.deltaRappen === 'number' ? r.deltaRappen : 0,
+    deltaRappen: typeof r.deltaRappen === 'number' ? r.deltaRappen : null,
+    stale: r.stale === true,
     lineCount: typeof r.lineCount === 'number' ? r.lineCount : 0,
+    parts: changePartsOf(r),
+    laterRunAsOf: typeof r.laterRunAsOf === 'string' ? r.laterRunAsOf : null,
+    runsToReverse: laterRunsOf(r),
   };
-}
-function writeDowns(lines: unknown): number {
-  return Array.isArray(lines) ? lines.filter((l) => (l as { isMarketWriteDown?: unknown })?.isMarketWriteDown === true).length : 0;
 }
 
 export function ValuationSteps({ currency }: { currency: string }) {
@@ -90,6 +106,8 @@ export function ValuationSteps({ currency }: { currency: string }) {
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const lower = useLowerValues(workspaceId, asOf, step === 'calc' && method === 'item');
+  const before = useDraftBefore(workspaceId);
 
   const loadPosted = useCallback(async () => {
     if (workspaceId === null) return;
@@ -103,23 +121,28 @@ export function ValuationSteps({ currency }: { currency: string }) {
     void loadPosted();
   }, [loadPosted]);
 
-  const calculate = async () => {
-    if (workspaceId === null) return;
+  const calculate = async (stockEntries: StockEntryAnswer[] = []) => {
+    if (workspaceId === null || (method === 'item' && lower.given === null)) return;
     setBusy(true);
     setError(null);
     setDone(null);
     if (method === 'item') {
-      const res = await client.call('inventory_valuation_create', { workspaceId, asOf, idempotencyKey: newKey() });
+      const res = await client.call('inventory_valuation_create', { workspaceId, asOf, ...lower.given, ...before.named(asOf), ...(stockEntries.length > 0 ? { stockEntries } : {}), idempotencyKey: newKey() });
       setBusy(false);
-      if (isErr(res.body)) return setError(res.body);
+      if (isErr(res.body)) {
+        if (res.body.error === 'reason_required') lower.askReason();
+        return setError(res.body);
+      }
       const run = asRun(res.body.run);
+      before.made(asOf, run);
       setFigure({
         kind: 'run',
         run,
         totalValueRappen: run?.totalValueRappen ?? 0,
-        deltaRappen: run?.deltaRappen ?? 0,
+        deltaRappen: run?.deltaRappen ?? null,
         writeDownRappen: null,
-        writeDownLines: writeDowns(res.body.lines),
+        lines: res.body.lines,
+        notes: writeDownNotes(res.body),
       });
     } else {
       const res = await client.call('inventory_valuation_report', { workspaceId, asOf, method });
@@ -131,10 +154,32 @@ export function ValuationSteps({ currency }: { currency: string }) {
         totalValueRappen: typeof res.body.totalValueRappen === 'number' ? res.body.totalValueRappen : 0,
         deltaRappen: null,
         writeDownRappen: typeof res.body.totalWriteDownRappen === 'number' ? res.body.totalWriteDownRappen : null,
-        writeDownLines: writeDowns(res.body.lines),
       });
     }
     setStep('rev');
+  };
+
+  /** The post would refuse this draft (out of date, or dropped by somebody): say so on the step that makes a new one. */
+  const outdated = (error = 'stale_draft') => {
+    setFigure(null);
+    setStep('calc');
+    setError({ ok: false, error });
+  };
+
+  // The question names what is booked NOW: another run or a movement may have come in since «Berechnen».
+  const ask = async () => {
+    if (workspaceId === null || figure?.run === null || figure?.run === undefined) return;
+    setBusy(true);
+    setError(null);
+    const res = await client.call('inventory_valuation_get', { workspaceId, runId: figure.run.id });
+    setBusy(false);
+    if (isErr(res.body)) return setError(res.body);
+    const run = asRun(res.body.run);
+    if (run?.status === 'discarded') return outdated('run_discarded');
+    if (run === null || run.stale) return outdated();
+    setFigure({ ...figure, run, deltaRappen: run.deltaRappen });
+    if (run.runsToReverse.length > 0) return setError(laterRunRefusal(run.runsToReverse));
+    setConfirm(true);
   };
 
   const post = async () => {
@@ -144,9 +189,11 @@ export function ValuationSteps({ currency }: { currency: string }) {
     setError(null);
     const res = await client.call('inventory_valuation_post', { workspaceId, runId: figure.run.id, idempotencyKey: newKey() });
     setBusy(false);
-    if (isErr(res.body)) return setError(res.body);
+    if (isErr(res.body)) return res.body.error === 'stale_draft' || res.body.error === 'run_discarded' ? outdated(res.body.error) : setError(res.body);
     setDone(t('lager.val.posted'));
     setFigure(null);
+    lower.reset();
+    before.forget();
     setStep('rec');
     await loadPosted();
   };
@@ -157,7 +204,6 @@ export function ValuationSteps({ currency }: { currency: string }) {
     const res = await client.call('inventory_reconciliation_report', { workspaceId, period: asOf.slice(0, 7) });
     if (isErr(res.body)) {
       setError(res.body);
-      setRecon([]);
       return;
     }
     setRecon(Array.isArray(res.body.accounts) ? (res.body.accounts as ReconAccount[]) : []);
@@ -187,7 +233,8 @@ export function ValuationSteps({ currency }: { currency: string }) {
         ))}
       </div>
 
-      {error !== null ? <ErrorBanner error={error} message={refusalText(t, error, { own: 'stock.error' })} /> : null}
+      {error !== null ? <ErrorBanner error={error} message={runRefusal(t, error, lower.goods?.items)} /> : null}
+      <StockEntriesQuestion error={error} busy={busy} onAnswer={(answers) => void calculate(answers)} />
       {done !== null ? (
         <p role="status" className="lager__done">
           <Status kind="success" label={done} />
@@ -212,6 +259,7 @@ export function ValuationSteps({ currency }: { currency: string }) {
           <Field label={t('stock.method.label')} size="name">
             <Select
               value={method}
+              disabled={busy}
               onChange={(v) => {
                 setMethod(v as ValuationChoice);
                 setFigure(null);
@@ -221,12 +269,29 @@ export function ValuationSteps({ currency }: { currency: string }) {
             />
           </Field>
           <Field label={t('stock.valuation.as_of')} size="date">
-            <DateField value={asOf} onChange={(iso) => setAsOf(iso ?? '')} ariaLabel={t('stock.valuation.as_of')} />
+            <DateField
+              draft
+              disabled={busy}
+              value={asOf}
+              onChange={(iso) => {
+                setAsOf(iso ?? '');
+                setFigure(null); // a figure is for its day
+              }}
+              ariaLabel={t('stock.valuation.as_of')}
+            />
           </Field>
-          <button type="button" className="btn btn--secondary" onClick={() => void calculate()} disabled={busy || asOf === ''}>
+          <button type="button" className="btn btn--secondary" onClick={() => void calculate()} disabled={busy || asOf === '' || (method === 'item' && lower.given === null)}>
             {t('lager.val.calculate')}
           </button>
         </div>
+      ) : null}
+
+      {step === 'calc' && method === 'item' ? (
+        <>
+          {lower.error !== null && error === null ? <ErrorBanner error={lower.error} message={runRefusal(t, lower.error, lower.goods?.items)} onRetry={lower.goods === null ? lower.refresh : undefined} /> : null}
+          <WriteDownReason edit={lower} disabled={busy} />
+          <LowerValuesTable edit={lower} disabled={busy} onEdit={() => setFigure(null)} />
+        </>
       ) : null}
 
       {(step === 'rev' || step === 'post') && figure !== null ? (
@@ -238,7 +303,7 @@ export function ValuationSteps({ currency }: { currency: string }) {
             </div>
             <div>
               <span className="lager__k">{t('stock.valuation.as_of')}</span>
-              <span className="lager__v">{formatDate(asOf)}</span>
+              <span className="lager__v">{formatDate(figure.run?.asOf ?? asOf)}</span>
             </div>
             <div>
               <span className="lager__k">{t('stock.valuation.total')}</span>
@@ -255,13 +320,11 @@ export function ValuationSteps({ currency }: { currency: string }) {
                 <span className="lager__k">{t('lager.val.writeDown')}</span>
                 <span className="lager__v t-money">{money(figure.writeDownRappen)}</span>
               </div>
-            ) : figure.writeDownLines > 0 ? (
-              <div>
-                <span className="lager__k">{t('lager.val.writeDown')}</span>
-                <span className="lager__v">{t('lager.val.writeDownLines', { n: String(figure.writeDownLines) })}</span>
-              </div>
             ) : null}
           </div>
+          <WrittenDown lines={figure.lines} />
+          {figure.run !== null ? <ChangeReasons parts={figure.run.parts} laterRunAsOf={figure.run.laterRunAsOf} runsToReverse={figure.run.runsToReverse} /> : null}
+          <WriteDownNotes notes={figure.notes ?? []} />
           <div className="lager__acts">
             {step === 'rev' && canBook ? (
               <button type="button" className="btn btn--secondary" onClick={() => setStep('post')}>
@@ -269,7 +332,7 @@ export function ValuationSteps({ currency }: { currency: string }) {
               </button>
             ) : null}
             {step === 'post' && canBook ? (
-              <button type="button" className="btn btn--accent" data-money-commit="inventory_valuation_post" onClick={() => setConfirm(true)} disabled={busy}>
+              <button type="button" className="btn btn--accent" data-money-commit="inventory_valuation_post" onClick={() => void ask()} disabled={busy}>
                 {t('lager.val.book')}
               </button>
             ) : null}
@@ -295,6 +358,7 @@ export function ValuationSteps({ currency }: { currency: string }) {
                 <span className="lager__k">{t('lager.val.gap')}</span>
                 <span className="lager__v t-money">{money(a.deltaRappen)}</span>
               </div>
+              <ChangeReasons parts={changePartsOf(a)} />
               <div>
                 <span className="lager__k">{t('lager.val.state')}</span>
                 <span className="lager__v">
@@ -324,9 +388,11 @@ export function ValuationSteps({ currency }: { currency: string }) {
           </>
         }
       >
-        <p id="lager-val-confirm">
-          {t('lager.val.confirmBody', { value: money(figure?.totalValueRappen ?? 0), change: money(figure?.deltaRappen ?? 0), date: formatDate(asOf) })}
-        </p>
+        <div id="lager-val-confirm">
+          <p>{t('lager.val.confirmBody', { value: money(figure?.totalValueRappen ?? 0), change: money(figure?.deltaRappen ?? 0), date: formatDate(figure?.run?.asOf ?? asOf) })}</p>
+          <WrittenDown lines={figure?.lines} />
+          {figure?.run != null ? <ChangeReasons parts={figure.run.parts} laterRunAsOf={figure.run.laterRunAsOf} runsToReverse={figure.run.runsToReverse} /> : null}
+        </div>
       </Modal>
     </section>
   );

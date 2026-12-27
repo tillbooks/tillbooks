@@ -2,8 +2,8 @@
  * D239 (area 09, B01): the Zeit screen's picks, one test per row id. The harness is the Time suite's own (a canned
  * transport, the catalogue for every string). All names are synthetic.
  */
-import { describe, it, expect } from 'vitest';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { fireEvent, render, renderHook, screen, within, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -12,8 +12,11 @@ import { TillClient, type RestResponse, type Transport } from '../../lib/client'
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import Time from './index';
+import { useKeptForm } from '../../lib/useKeptForm';
+import { EntryForm } from './EntryForm';
 import { RateCards } from './RateCards';
 import de from './messages.de-CH.json';
+import { useMountedLists } from '../../lib/columnLayout';
 
 type CannedHandler = (input: Record<string, unknown>) => RestResponse | Promise<RestResponse>;
 type Canned = Record<string, RestResponse | CannedHandler>;
@@ -52,6 +55,9 @@ const ENTRY = (over: Record<string, unknown> = {}) => ({
   frozenBy: null,
   ...over,
 });
+
+/** The lists the page's gear offers columns for. */
+const columnsInGear = () => renderHook(() => useMountedLists()).result.current.map((l) => l.api.id);
 
 const base = (): Canned => ({
   time_list: ok({ entries: [ENTRY()], totalMinutes: 60, billableMinor: 15000 }),
@@ -133,6 +139,27 @@ describe('D239, Zeit', () => {
     await userEvent.click(within(form).getByRole('button', { name: de.time.editor.save }));
     await waitFor(() => expect(calls(asked, 'time_log').length).toBe(1));
     expect(calls(asked, 'time_log')[0]?.input.minutes).toBe(90);
+  });
+
+  it('M-P4: a saved entry that overlaps another one says so, one that does not says nothing', async () => {
+    let warnings: unknown[] = [{ code: 'entries_overlap', entryId: 'te_1' }];
+    const asked = renderTime({ ...base(), time_log: () => ok({ entry: ENTRY(), warnings }) });
+    await screen.findAllByText(/P-0001/);
+    const save = async (times: number) => {
+      await userEvent.click(screen.getByRole('button', { name: de.time.action.log }));
+      const form = screen.getByRole('form', { name: de.time.action.log });
+      await userEvent.click(within(form).getByRole('combobox', { name: de.time.field.project }));
+      await userEvent.click(screen.getByRole('option', { name: 'P-0001 Umbau Atelier' }));
+      await userEvent.type(within(form).getByLabelText(de.time.field.date), '10.07.2026{Tab}');
+      await userEvent.type(within(form).getByLabelText(de.time.field.duration), '1,5');
+      await userEvent.click(within(form).getByRole('button', { name: de.time.editor.save }));
+      await waitFor(() => expect(calls(asked, 'time_log').length).toBe(times));
+    };
+    await save(1);
+    expect(await screen.findByText(de.time.savedOverlap)).toBeInTheDocument();
+    warnings = [];
+    await save(2);
+    await waitFor(() => expect(screen.queryByText(de.time.savedOverlap)).toBeNull());
   });
 
   it('pj-task-activity: the activity picker offers services, never products', async () => {
@@ -239,4 +266,100 @@ describe('D239, Zeit', () => {
     await waitFor(() => expect(calls(asked, 'time_approve').length).toBe(1));
     expect(calls(asked, 'time_approve')[0]?.input.entryIds).toEqual(['te_1', 'te_2']);
   });
+
+  it('the head counts and sums the entries on the page, and the gear offers no columns of a sheet that is away', async () => {
+    renderTime({
+      ...base(),
+      time_list: ok({
+        entries: [ENTRY({ minutes: 90, notes: 'lang', valueMinor: 20000 }), ENTRY({ id: 'te_2', minutes: 30, notes: 'kurz', valueMinor: 7500 }), ENTRY({ id: 'te_3', minutes: 15, notes: 'kurz gratis', billable: false, valueMinor: 3000 })],
+        totalMinutes: 135,
+        billableMinor: 27500,
+      }),
+    });
+    await screen.findAllByText(/P-0001/);
+    const head = () => document.querySelector('.time-head-sum')?.textContent;
+    expect(head()).toContain('2:15');
+    expect(head()).toContain('275.00');
+    await userEvent.type(screen.getByRole('searchbox'), 'kurz');
+    expect(head()).toContain('0:45');
+    expect(head()).toContain('75.00');
+    expect(head()).not.toContain('275.00');
+    expect(columnsInGear()).toEqual(['time.entries']);
+    await userEvent.click(screen.getByRole('tab', { name: de.time.tabs.bill }));
+    expect(columnsInGear()).toEqual([]);
+  });
+
+  it('the duration head sorts, and a bulk act takes no tick the search hides', async () => {
+    const asked = renderTime({
+      ...base(),
+      settings_list: ok({ settings: [{ key: 'time.bulk_actions', value: 'on' }] }),
+      time_list: ok({
+        entries: [ENTRY({ status: 'submitted', minutes: 90, notes: 'lang' }), ENTRY({ id: 'te_2', status: 'submitted', minutes: 30, notes: 'kurz' })],
+        totalMinutes: 120,
+        billableMinor: 30000,
+      }),
+      time_approve: ok({ approvedEntryIds: ['te_2'], approvedCount: 1 }),
+    });
+    await screen.findAllByText(/P-0001/);
+    const notes = () => screen.getAllByRole('row').slice(1).map((row) => row.querySelector('.time-cell--notes')?.textContent);
+    expect(notes()).toEqual(['lang', 'kurz']);
+    await userEvent.click(screen.getByRole('button', { name: de.time.col.duration }));
+    expect(notes()).toEqual(['kurz', 'lang']);
+    await userEvent.click(screen.getByRole('checkbox', { name: de.time.bulk.selectAll }));
+    await userEvent.type(screen.getByRole('searchbox'), 'kurz');
+    await userEvent.click(screen.getByRole('button', { name: de.time.bulk.approve }));
+    await waitFor(() => expect(calls(asked, 'time_approve').length).toBe(1));
+    expect(calls(asked, 'time_approve')[0]?.input.entryIds).toEqual(['te_2']);
+  });
 });
+
+describe('Zeit, a half-typed entry (D315)', () => {
+  it('survives a change of page and is gone once logged', async () => {
+    const canned = { ...base(), time_log: ok({ entry: ENTRY() }) };
+    const open = async () => {
+      cleanup();
+      renderTime(canned);
+      await screen.findAllByText(/P-0001/);
+      await userEvent.click(screen.getByRole('button', { name: de.time.action.log }));
+      return within(screen.getByRole('form', { name: de.time.action.log }));
+    };
+    let form = await open();
+    await userEvent.type(form.getByPlaceholderText('1:30'), '1,5');
+    form = await open();
+    expect(form.getByPlaceholderText('1:30')).toHaveValue('1,5');
+    await userEvent.type(form.getByRole('textbox', { name: de.time.field.date }), '10.07.2026');
+    await userEvent.tab();
+    await userEvent.click(form.getByRole('button', { name: de.time.editor.save }));
+    await waitFor(() => expect(screen.queryByRole('form', { name: de.time.action.log })).toBeNull());
+    form = await open();
+    expect(form.getByPlaceholderText('1:30')).toHaveValue('');
+  });
+
+  it('a field that holds something shows and is sent, also when its group is off by then', async () => {
+    const sent = vi.fn();
+    const open = (groups: string[]) =>
+      render(
+        <I18nProvider>
+          <TillClientProvider client={new TillClient(async () => ({ status: 200, body: { ok: true } }))}>
+            <Kept groups={new Set(groups)} onSubmit={sent} />
+          </TillClientProvider>
+        </I18nProvider>,
+      );
+    open(['notes', 'external', 'travel', 'activity']);
+    await userEvent.type(screen.getByLabelText(de.time.field.externalRef), 'T-12');
+    await userEvent.type(screen.getByLabelText(de.time.field.travelKm), '14');
+    await userEvent.type(screen.getByPlaceholderText('1:30'), '1:00');
+    await userEvent.type(screen.getByRole('textbox', { name: de.time.field.date }), '10.07.2026');
+    await userEvent.tab();
+    cleanup();
+    const { container } = open([]);
+    expect(screen.getByLabelText(de.time.field.externalRef)).toHaveValue('T-12');
+    fireEvent.submit(container.querySelector('form') as HTMLFormElement);
+    expect(sent.mock.calls[0]?.[0]).toMatchObject({ externalRef: 'T-12', travelKm: 14 });
+  });
+});
+
+function Kept({ groups, onSubmit }: { groups: Set<string>; onSubmit: (payload: Record<string, unknown>) => void }) {
+  const kept = useKeptForm('ws_test', 'time.entry.new');
+  return <EntryForm workspaceId="ws_test" mode="log" projects={[]} activities={[]} contacts={[]} groups={groups} saving={false} onSubmit={onSubmit} onCancel={() => undefined} kept={kept} />;
+}

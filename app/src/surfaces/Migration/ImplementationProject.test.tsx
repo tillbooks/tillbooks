@@ -24,6 +24,7 @@ import { I18nProvider } from '../../i18n';
 import { CapabilitiesContext, type Capabilities } from '../../lib/capabilities';
 import { ImplementationProject, IMPL_PROJECT_SKIPPED_KEY_PREFIX } from './ImplementationProject';
 import de from './messages.de-CH.json';
+import en from './messages.en.json';
 
 const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200, body: { ok: true, ...data } });
 const errRes = (error: string): RestResponse => ({ status: 200, body: { ok: false, error } });
@@ -80,6 +81,14 @@ describe('ImplementationProject', () => {
     expect(await screen.findByText(de.implProject.empty)).toBeTruthy();
     expect(screen.getByRole('button', { name: de.implProject.create })).toBeTruthy();
     expect(screen.getByRole('button', { name: de.implProject.continueWithout })).toBeTruthy();
+    // The VAT method in words, not the engine's value.
+    expect(screen.getByRole('combobox', { name: de.implProject.createField.mwstMethod })).toHaveTextContent('Effektiv');
+  });
+
+  it('names every VAT method in both languages', () => {
+    expect(Object.keys(de.implProject.vatMethod)).toEqual(['effektiv', 'saldo']);
+    expect(en.implProject.vatMethod.effektiv).toBe('Effective');
+    expect(en.implProject.vatMethod.saldo).toBe('Flat tax rate (Saldo)');
   });
 
   // P0.4c: the escape used to be a <p>; clicking it changed nothing on the one screen that decides

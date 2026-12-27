@@ -215,24 +215,33 @@ function remapStructured(value: string, ids: IdLookup): string | undefined {
   return changed ? out : undefined;
 }
 
-/** A minted-shape run inside an id-shaped token (`pain001-item-<itemId>`), bounded by the token or `-`. */
-const MINTED_RUN = /[A-Za-z][A-Za-z0-9_]*_(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)/g;
+/**
+ * The parts of an id-shaped token between its hyphens, and which runs of them can be an id at all (D361). An id has the
+ * shape of `MINTED_ID` and its prefix holds no hyphen, so it is ONE part (`<prefix>_<n>`) or FIVE (`<prefix>_<uuid>`),
+ * and no other run is asked for. Every run of every length was asked once: `a-a-a...` of 1,600 parts held a restore for
+ * eight seconds, one of 10,000 for half an hour.
+ */
+const UUID_PARTS = 5;
+/** Five parts that begin with an id of a uuid, whatever follows the uuid. */
+const UUID_ID_FIRST = /^[A-Za-z][A-Za-z0-9_]*_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 
 /** Note every minted-shape run of `token` (the whole token included) that names no row of the backup. */
 function noteUnmappedRuns(token: string, ids: IdLookup): void {
-  for (const m of token.matchAll(MINTED_RUN)) {
-    const start = m.index ?? 0;
-    const end = start + m[0].length;
-    if (start > 0 && token.charAt(start - 1) !== '-') continue;
-    if (end < token.length && token.charAt(end) !== '-') continue;
-    if (!ids.known(m[0])) ids.note(m[0]);
+  const parts = token.split('-');
+  for (let i = 0; i < parts.length; i += 1) {
+    const five = parts[i]!.includes('_') ? parts.slice(i, i + UUID_PARTS).join('-') : '';
+    const first = UUID_ID_FIRST.exec(five);
+    const run = first === null ? parts[i]! : five;
+    if (first !== null) i += UUID_PARTS - 1;
+    // With more signs behind it a uuid is no id, and none of its parts alone is one either.
+    if (first !== null && first[0] !== five) continue;
+    if (MINTED_ID.test(run) && !ids.known(run)) ids.note(run);
   }
 }
 
 /**
  * One id-shaped token: the restored id when the token IS a source id, else the token with every
- * hyphen-joined run that is a minted source id (it contains `_`) replaced, longest run first, or
- * undefined when it names none.
+ * hyphen-joined run that is a minted source id replaced, longest run first, or undefined when it names none.
  */
 function remapToken(token: string, ids: IdLookup): string | undefined {
   if (ids.known(token)) return ids.lookup(token);
@@ -241,21 +250,15 @@ function remapToken(token: string, ids: IdLookup): string | undefined {
   const out: string[] = [];
   let changed = false;
   for (let i = 0; i < parts.length; ) {
-    let hit = -1;
-    for (let j = parts.length - 1; j >= i; j -= 1) {
-      const run = parts.slice(i, j + 1).join('-');
-      if (run.includes('_') && ids.known(run)) {
-        out.push(ids.lookup(run) ?? run);
-        hit = j;
-        changed = true;
-        break;
-      }
-    }
-    if (hit === -1) {
-      out.push(parts[i] as string);
-      i += 1;
+    const long = parts[i]!.includes('_') && i + UUID_PARTS <= parts.length ? parts.slice(i, i + UUID_PARTS).join('-') : undefined;
+    const run = long !== undefined && ids.known(long) ? long : parts[i]!;
+    if (ids.known(run)) {
+      out.push(ids.lookup(run) ?? run);
+      changed = true;
+      i += run === long ? UUID_PARTS : 1;
     } else {
-      i = hit + 1;
+      out.push(run);
+      i += 1;
     }
   }
   return changed ? out.join('-') : undefined;

@@ -41,6 +41,8 @@
  * the engine's refusal remains the real gate and renders with its cause and fix (outcome 5).
  */
 import { PAYOUT_REFUSALS, payoutEventsLeftOpenWords, payoutRefusalWords } from './payoutWarning';
+import { PayoutChooser } from './PayoutChooser';
+import { chooserLayoutOf } from './payoutChoice';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
@@ -92,6 +94,7 @@ import {
   isBookable,
   isCredit,
   isPayoutTarget,
+  payoutChoiceOf,
   lineDate,
   isSureAndUntouched,
   isUntouched,
@@ -107,7 +110,7 @@ import {
   proposalTarget,
   targetKey,
 } from './model';
-import { EMPTY_LOOKUPS, accountLabel, bookedToPhrase, buildLookups, entryDateOf, lineDateLong, partyOf, plural, targetPhrase, vatPickerShows, type Lookups } from './lookups';
+import { EMPTY_LOOKUPS, accountLabel, besideNote, bookedToPhrase, buildLookups, entryDateOf, lineDateLong, partyOf, plural, targetPhrase, vatPickerShows, type Lookups } from './lookups';
 import { useEntries } from './panelData';
 import { taxCodeFieldName } from '../../components/TaxCodeCombobox';
 import { DecidedRow, OpenRow } from './InboxRow';
@@ -156,12 +159,13 @@ import { useBulkBookScope, useRowApproveMode, type FocusNav } from './BookingMod
 import { useIgnoreDefaultReason } from './useIgnoreDefaultReason';
 import { useProposalPrecedence } from './useProposalPrecedence';
 import { LinesGear } from '../Attention/LinesGear';
+import { parseBatchAnswer } from '../Attention/Batch';
 import { VIEW_PREF_KEYS } from '../Attention/viewKeys';
 import './Bank.css';
 
 /** D224: the Bank gear, the line choice first, then D218's line keys, the receipt filter and the title's chip. */
 // D271: the pick's three view choices first (the two groups, the receipt column, what the menu counts).
-const BANK_VIEW_KEYS: readonly string[] = ['bank.list_model', 'bank.receipt_column', 'nav.bank_count', 'bank.line_view', ...VIEW_PREF_KEYS, 'bank.receipt_filter', 'bank.status_chip'];
+const BANK_VIEW_KEYS: readonly string[] = ['bank.list_model', 'bank.receipt_column', 'nav.bank_count', 'bank.line_view', ...VIEW_PREF_KEYS, 'bank.receipt_filter', 'bank.status_chip', 'bank.payout_chooser'];
 
 type Tab = 'open' | 'booked' | 'ignored';
 
@@ -354,6 +358,8 @@ export function Bank() {
 
   const canRead = useCan(CAP.readSales);
   const canPost = useCan(CAP.post);
+  /** A42 section 19: the provider's number of the payout a person chose per line in the chooser (the closed row says it). */
+  const [chosenPayouts, setChosenPayouts] = useState<Record<string, string>>({});
   const canPay = useCan(CAP.pay);
   const canDecideVorschlag = useCan('manage_agent_dial');
   // D178 point 9: the person's booking view and, in focus, whether the list steps aside.
@@ -427,6 +433,7 @@ export function Bank() {
   // D224 (owner's pick A, 22.11.2026): the Bank line is the Pendenzen line (`pendenzen`, the default); `ledger` keeps
   // the D215/D216 line. "Ohne Beleg" finds open lines too (`bank.receipt_filter = open_and_booked`, the default).
   const [lineViewPref] = usePref<string>('bank.line_view');
+  const [payoutChooserPref] = usePref<string>('bank.payout_chooser');
   const [receiptFilterPref] = usePref<string>('bank.receipt_filter');
   // D271 (owner's pick B "Zwei Stapel"): the open lines in two groups (`groups`, the default) or one list (`tabs`).
   const [listModelPref] = usePref<string>('bank.list_model');
@@ -576,7 +583,8 @@ export function Bank() {
   const [presets, setPresets] = useState<readonly TurnoverPreset[]>([]);
   // D175: the rules link shows once the seat could read the rules; the sheet opens over the inbox.
   const [rulesReadable, setRulesReadable] = useState(false);
-  const [rulesOpen, setRulesOpen] = useState(false);
+  // `?rules=open`: another page leads to the rules (a refused right of the agent, «Zur Regel»).
+  const [rulesOpen, setRulesOpen] = useState(() => params.get('rules') === 'open');
   const [reloadNonce, setReloadNonce] = useState(0);
   const [optionsNonce, setOptionsNonce] = useState(0);
   const reload = useCallback(() => {
@@ -749,7 +757,9 @@ export function Bank() {
       readCandidates(client, workspaceId),
       // D195 (v12): the settlement sources' templates are the turnover presets of the row's account picker.
       read('get_settlement_template'),
-    ]).then(([chart, tax, items, bills, drafted, dial, standards, batches, autopilotRead, templates]) => {
+      // The legal form: a company nobody owns is offered no private account. A refused read is "not known".
+      read('get_company_profile'),
+    ]).then(([chart, tax, items, bills, drafted, dial, standards, batches, autopilotRead, templates, company]) => {
       if (!live) return;
       setPresets(parsePresets(t, templates));
       // A41.5: the banner's first source, the rule miner's pending drafts, from the same Vorschläge read.
@@ -766,8 +776,9 @@ export function Bank() {
           bankAccounts: accounts ?? [],
           vorschlaege: parseVorschlaege(drafted),
           dial: dialLevels,
-          standards: parseStandards(standards),
+          standards: parseStandards(standards, { payout: true }),
           batches: parseBatches(batches),
+          legalForm: ((company as { profile?: { legalForm?: string | null } } | null)?.profile?.legalForm) ?? null,
         }),
       );
     });
@@ -1333,14 +1344,40 @@ export function Bank() {
 
   const bookPicked = async () => {
     // A41.6: the Vorschläge the engine evidence backs are approved in ONE batch first (approve_drafted_actions).
+    // The batch answers line by line: only a line it says went through is counted as booked, every other one keeps
+    // its own cause on its line (the whole call refused: that one cause on each). A line somebody else approved in the
+    // meantime left the list, so it is said apart: no line could show its cause. A correctness fix, no setting (D172).
     let approved = 0;
-    const ids = approvablePicked.map((l) => lookups.vorschlaege.get(l.bankTxnId)?.[0]?.actionId).filter((id): id is string => typeof id === 'string');
-    if (workspaceId !== null && ids.length > 0) {
-      const res = await client.call('approve_drafted_actions', { workspaceId, ids });
-      if (!isErr(res.body)) approved = ids.length;
-    }
+    let settledBefore = 0;
     // D195: said before the write, while the picks still stand (the write clears them).
     const skipped = skippedWords();
+    const lineOf = new Map(approvablePicked.map((l) => [lookups.vorschlaege.get(l.bankTxnId)?.[0]?.actionId, l.bankTxnId] as const).filter((x): x is [string, string] => typeof x[0] === 'string'));
+    const ids = [...lineOf.keys()];
+    if (workspaceId !== null && ids.length > 0) {
+      setBulkBusy(true);
+      const body = (await client.call('approve_drafted_actions', { workspaceId, ids })).body;
+      const { done: went, failed: notRun } = isErr(body) ? { done: [], failed: ids.map((id) => ({ id, refusal: body })) } : parseBatchAnswer(body, ids);
+      const failed = notRun.filter(({ refusal }) => !(refusal.error === 'already_resolved' && (refusal as Err & { status?: unknown }).status === 'executed'));
+      approved = went.length;
+      settledBefore = notRun.length - failed.length;
+      const causes = new Map(failed.map((f) => [lineOf.get(f.id), f.refusal]));
+      setRefusals((r) => {
+        const next = { ...r };
+        for (const lineId of lineOf.values()) {
+          const cause = causes.get(lineId);
+          if (cause === undefined) delete next[lineId];
+          else next[lineId] = cause;
+        }
+        return next;
+      });
+      setBulkBusy(false);
+      // `runPicked` clears the picks and reads the list again; with nothing left for it, this does.
+      if (readyPicked.length === 0) {
+        setPicked(new Set());
+        reload();
+        reloadOptions();
+      }
+    }
     const result = await runPicked(readyPicked, 'book_bank_line', (line) => {
       const target = pickedDraft(line)?.target ?? null;
       if (target === null) return null;
@@ -1350,10 +1387,10 @@ export function Bank() {
       return { target: bookTargetOf(sent), ...(text !== undefined ? { text } : {}) };
     });
     const done = result.done + approved;
-    const refused = result.refused + (ids.length - approved);
-    const detail = [refused > 0 ? plural(t, 'bankInbox.ack.bulkRefused', refused) : '', skipped !== null ? t('bankInbox.ack.pickedSkipped', { list: skipped }) : ''].filter((x) => x !== '').join(' ');
+    const refused = result.refused + (ids.length - approved - settledBefore);
+    const detail = [refused > 0 ? plural(t, 'bankInbox.ack.bulkRefused', refused) : '', settledBefore > 0 ? plural(t, 'bankInbox.ack.bulkSettled', settledBefore) : '', skipped !== null ? t('bankInbox.ack.pickedSkipped', { list: skipped }) : ''].filter((x) => x !== '').join(' ');
     say({
-      tone: refused > 0 || skipped !== null ? 'warn' : 'success',
+      tone: refused > 0 || settledBefore > 0 || skipped !== null ? 'warn' : 'success',
       message: plural(t, 'bankInbox.ack.pickedBooked', done),
       ...(detail !== '' ? { detail } : {}),
       quiet: true,
@@ -1639,7 +1676,7 @@ export function Bank() {
             reload();
           }
           return again;
-        })
+        }, 'attach')
       ) {
         asked = true;
         continue;
@@ -1863,6 +1900,8 @@ export function Bank() {
     settle(line.bankTxnId);
     say({ tone: 'success', message: t('bankInbox.duplicate.ackDistinct', { party }), quiet: true });
     ackLine(line.bankTxnId);
+    // Answered in the open line, the buttons leave with the question: the focus stays on the line.
+    if (inline && !focusMovedAway(line.bankTxnId)) (rowElement(line.bankTxnId) ?? document.querySelector<HTMLElement>(`.bz[data-line="${CSS.escape(line.bankTxnId)}"] .bz-toggle`))?.focus();
     reload();
     reloadOptions();
   };
@@ -2249,9 +2288,107 @@ export function Bank() {
     select(null);
     if (lineId !== null) focusRequest.current = { lineId, orList: true };
   };
+  /**
+   * The question that locks a flagged line's Buchen («Zuerst entscheiden: Duplikat?») with its two answers, or null.
+   * It is drawn where the line is open: in the detail area under the facts, else in the open line itself (the
+   * standard list and the phone have no area). A correctness fix, no setting (D172): a lock without its answer is
+   * no choice.
+   */
+  const duplicateCheckFor = (line: BankInboxLine) => {
+    const duplicate = duplicateFlagOf(line);
+    if (duplicate === null) return null;
+    return (
+      <DuplicateCheck
+        line={line}
+        flag={duplicate}
+        busy={busyLine === line.bankTxnId}
+        canDecide={canPost}
+        onDecide={(decision, other) => void resolveDuplicate(line, decision, other)}
+        onShowLine={(id) => setLinkTarget(id)}
+      />
+    );
+  };
+  /**
+   * A42 section 19: the chooser of payouts for a line the book asks about, or that a person called no payout
+   * (`bank.payout_chooser`: rows, the owner's pick of 26.12.2026, a field, or all pairs at once). Null otherwise.
+   */
+  /** Why a line asks, from what the inbox already answered (no read): the offered payouts and the lines that ask alike. */
+  const payoutWhyFor = (line: BankInboxLine): string | null => {
+    const ask = payoutChoiceOf(line);
+    if (ask === null || ask.saidNone) return null;
+    const offered = (line.proposal?.reasonParams as { pickPayoutEventIds?: unknown } | undefined)?.pickPayoutEventIds;
+    if (!Array.isArray(offered)) return null;
+    const alike = lines.filter((l) => l.amountMinor === line.amountMinor && l.currency === line.currency && payoutChoiceOf(l)?.saidNone === false).length;
+    const amount = formatMoney(Math.abs(line.amountMinor), line.currency).replace(/^[A-Z]{3}\s*/, '');
+    return `${plural(t, 'bankInbox.payoutChooser.why.payouts', offered.length, { amount })}, ${plural(t, 'bankInbox.payoutChooser.why.lines', alike)}`;
+  };
+  const chooserFor = (line: BankInboxLine) => {
+    const ask = payoutChoiceOf(line);
+    if (ask === null || workspaceId === null) return null;
+    const target = effectiveDraft(line)?.target ?? null;
+    const asking = lines.filter((l) => l.amountMinor === line.amountMinor && l.currency === line.currency && payoutChoiceOf(l)?.saidNone === false);
+    return (
+      <PayoutChooser
+        workspaceId={workspaceId}
+        line={line}
+        layout={chooserLayoutOf(payoutChooserPref)}
+        chosen={isPayoutTarget(target) ? target.settlement.payoutEventId : null}
+        saidNone={ask.saidNone}
+        draft={drafts[line.bankTxnId]}
+        onRestore={(l, draft) =>
+          setDrafts((d) => {
+            const next = { ...d };
+            if (draft === undefined) delete next[l.bankTxnId];
+            else next[l.bankTxnId] = draft as (typeof d)[string];
+            return next;
+          })
+        }
+        heldElsewhere={asking.flatMap((l) => {
+          if (l.bankTxnId === line.bankTxnId) return [];
+          const held = effectiveDraft(l)?.target ?? null;
+          return isPayoutTarget(held) ? [held.settlement.payoutEventId] : [];
+        })}
+        siblings={asking.some((l) => l.bankTxnId === line.bankTxnId) ? asking : [line, ...asking]}
+        canPost={canPost}
+        busy={busyLine === line.bankTxnId}
+        onTake={(l, next, number) => {
+          setChosenPayouts((c) => ({ ...c, [l.bankTxnId]: number }));
+          setDrafts((d) => ({ ...d, [l.bankTxnId]: { target: next, source: 'edited' } }));
+        }}
+        onClear={(l) => setDrafts((d) => ({ ...d, [l.bankTxnId]: { target: null, source: 'edited' } }))}
+        onChanged={reload}
+        onSaid={(message, undo) => say({ tone: 'success', message, ...(undo !== undefined ? { action: undo } : {}), quiet: true })}
+        onRefused={(l, body) => refuse(l.bankTxnId, body as Parameters<typeof refuse>[1])}
+        onBookAll={async (pairs) => {
+          let done = 0;
+          for (const pair of pairs) {
+            if (!(await book(pair.line, pair.target))) break;
+            done += 1;
+          }
+          return done;
+        }}
+      />
+    );
+  };
+  /**
+   * What the open line says or asks before it is booked: an equal booking beside its reference, a possible duplicate,
+   * and (`withChooser`, for the layouts that have no place of their own for it) the chooser of payouts.
+   */
+  const notesFor = (line: BankInboxLine, withChooser = true) => {
+    const beside = besideNote(t, line);
+    const duplicate = duplicateCheckFor(line);
+    const chooser = withChooser ? chooserFor(line) : null;
+    if (beside === null && chooser === null) return duplicate;
+    return (
+      <>
+        {chooser}
+        {beside !== null && <p className="bank-mode__warn" data-beside-for={line.bankTxnId}>{beside}</p>}
+        {duplicate}
+      </>
+    );
+  };
   /** The facts card for a line (A39 §18.4), at the top of the area's scrolling middle. */
   const factsFor = (line: BankInboxLine) => {
-    const duplicate = duplicateFlagOf(line);
     return (
       <>
         <FactsCard line={line} lookups={lookups} titleId={factsTitleId} showAccount={accounts.length > 1} onReceipts={() => openReceipts(line)} />
@@ -2268,16 +2405,7 @@ export function Bank() {
         )}
         {/* N00 (US-N00.4): the counterparty's house rule, under the facts. */}
         {workspaceId !== null && <HouseRuleLine line={line} workspaceId={workspaceId} />}
-        {duplicate !== null && (
-          <DuplicateCheck
-            line={line}
-            flag={duplicate}
-            busy={busyLine === line.bankTxnId}
-            canDecide={canPost}
-            onDecide={(decision, other) => void resolveDuplicate(line, decision, other)}
-            onShowLine={(id) => setLinkTarget(id)}
-          />
-        )}
+        {notesFor(line)}
       </>
     );
   };
@@ -2338,6 +2466,20 @@ export function Bank() {
    * Ignorieren with a note, a rule's form, Stornieren) and every decided line show the Details' editor beside
    * the facts; otherwise the strip holds only context.
    */
+  const refusalNote = (line: BankInboxLine, refusal: Err) => (
+    <RefusalNote error={refusal} context={{ currency: line.currency, lineState: line.state }} onAction={(action) => onRefusalAction(line, action)} />
+  );
+  /** A closed table row's refusal, in a row right under it: a batch leaves its lines closed, and each says its cause. */
+  const refusalRow = (line: BankInboxLine) => {
+    const refusal = refusals[line.bankTxnId];
+    if (refusal === undefined) return null;
+    return (
+      <tr className="bank-refusal-row" data-refusal-for={line.bankTxnId}>
+        <td colSpan={panelOpen ? 1 : 2} />
+        <td colSpan={panelOpen ? 5 : inline ? 6 : 8}>{refusalNote(line, refusal)}</td>
+      </tr>
+    );
+  };
   const stripFor = (line: BankInboxLine, lead: number) => {
     const draft = effectiveDraft(line);
     const target = draft?.target ?? null;
@@ -2358,6 +2500,7 @@ export function Bank() {
         vorschlag={lineVorschlag(line, lookups.vorschlaege)}
         presetActive={activePreset(presets, target) !== null}
         lead={lead}
+        question={notesFor(line)}
         panel={panel}
         refusal={refusals[line.bankTxnId] ?? null}
         onRefusalAction={(action) => onRefusalAction(line, action)}
@@ -2557,8 +2700,12 @@ export function Bank() {
               onSplit={() => beginSplit(line)}
               onSplitChange={(next) => setSplits((x) => ({ ...x, [line.bankTxnId]: next }))}
               onAssignCandidate={line.state === 'open' && assigner.canAssign ? () => void attachCandidate(line) : null}
+              question={!listInArea && isSel ? notesFor(line, false) : null}
+              chooser={!listInArea && isSel ? chooserFor(line) : null}
+              chosenPayout={chosenPayouts[line.bankTxnId] ?? null}
+              payoutWhy={payoutWhyFor(line)}
               panel={panel}
-              refusal={refusal === null ? null : <RefusalNote error={refusal} context={{ currency: line.currency, lineState: line.state }} onAction={(action) => onRefusalAction(line, action)} />}
+              refusal={refusal === null ? null : refusalNote(line, refusal)}
               reader={
                 <LineBeleg
                   workspaceId={workspaceId}
@@ -2758,7 +2905,7 @@ export function Bank() {
               const canSetRule = accountsTarget !== null && accountsTarget.legs.length > 0 && accountsTarget.legs.every((l) => l.accountId !== '') && (splitState === null || splitState.complete);
               const recipeShaped = accountsTarget !== null && (accountsTarget.legs.length > 1 || (accountsTarget.viaAccountId ?? '') !== '');
               const standardId = line.standardId ?? null;
-              const strip = isSel ? stripFor(line, 2) : null;
+              const strip = isSel ? stripFor(line, 2) : refusalRow(line);
               return (
                 <InlineRow
                   key={line.bankTxnId}
@@ -2877,7 +3024,7 @@ export function Bank() {
               const draft = effectiveDraft(line);
               const split = splits[line.bankTxnId];
               const splitState = split === undefined ? null : splitStateOf(line, split);
-              const after =
+              const splitRows =
                 split === undefined || splitState === null ? undefined : (
                   <SplitRows
                     line={line}
@@ -2952,7 +3099,12 @@ export function Bank() {
                   onTogglePick={() => togglePick(line.bankTxnId)}
                   split={splitState}
                   compact={panelOpen}
-                  after={after}
+                  after={
+                    <>
+                      {splitRows}
+                      {!isSel && refusalRow(line)}
+                    </>
+                  }
                 />
               );
             }
@@ -3398,8 +3550,10 @@ const KNOWN_WARNINGS: ReadonlySet<string> = new Set([
   'accepted_difference',
   'reversal_line',
   'batch_payments_kept',
+  'refund_over_credit',
   'not_day_end_statement',
   'statement_number_jump',
+  'batch_kept_as_one_line',
   // D178 point 19 (A20 §11.4): what an import flagged for the person's answer.
   'possible_cross_format_duplicate',
   'overlap_same_movement',

@@ -677,11 +677,14 @@ describe('the bank inbox (B2)', () => {
     expect(spy.mock.calls[0]?.[0]).not.toHaveProperty('date');
   });
 
-  it('a sealed period offers to ignore the line as booked elsewhere', async () => {
-    renderBank(fakeTransport(happy({ book_bank_line: refuse('period_locked', { period: '2026-09', kind: 'hard', reason: 'vat_filed' }) })));
+  it.each([
+    ['year_close', /September 2026 gehört zu einem abgeschlossenen Jahr/],
+    ['vat_filed', /MWST-Abrechnung für September 2026 ist eingereicht/],
+  ])('a period sealed by %s offers to ignore the line as booked elsewhere', async (reason, sentence) => {
+    renderBank(fakeTransport(happy({ book_bank_line: refuse('period_locked', { period: '2026-09', kind: 'hard', reason }) })));
     const kafi = await findRow(/Coworking Kafi AG/);
     await userEvent.click(await findBookOf(kafi));
-    expect(await screen.findByText(/September 2026 ist abgeschlossen/)).toBeInTheDocument();
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Zeile ignorieren' }));
     expect(await screen.findByRole('heading', { name: 'Zeile ignorieren' })).toBeInTheDocument();
   });
@@ -868,8 +871,8 @@ describe('the bank inbox (B2)', () => {
     expect(book.mock.calls[0]?.[0]).toMatchObject({ bankTxnId: 'bt_kafi' });
   });
 
-  it("says an import's warning in words: a file that is not the day-end statement", async () => {
-    const importCamt = vi.fn<Handler>(() => ok({ statementId: 'st_2', txnCount: 2, duplicate: false, skipped: [], warnings: ['not_day_end_statement'] }));
+  it("says an import's warnings in words: not the day-end statement, a batch kept as one line", async () => {
+    const importCamt = vi.fn<Handler>(() => ok({ statementId: 'st_2', txnCount: 2, duplicate: false, skipped: [], warnings: ['not_day_end_statement', 'batch_kept_as_one_line'] }));
     renderBank(fakeTransport(happy({ import_camt: importCamt })));
     await settledRows();
     const menu = await openHeaderMenu('Kontoauszug holen');
@@ -880,7 +883,7 @@ describe('the bank inbox (B2)', () => {
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Importieren' }));
     await waitFor(() => expect(importCamt).toHaveBeenCalledTimes(1));
     expect(importCamt.mock.calls[0]?.[0]).not.toHaveProperty('allowDuplicateEntries');
-    expect(await screen.findByText(/Das ist kein Tagesendauszug/)).toBeInTheDocument();
+    expect(await screen.findByText(/Das ist kein Tagesendauszug.*Mindestens eine Sammelbuchung ist nur als eine Zeile importiert/)).toBeInTheDocument();
   });
 
   it('the lines an import brings land once with the Commit moment\'s tint, beside the dot that marks them (D122 D-I)', async () => {
@@ -1236,6 +1239,25 @@ describe('the toolbar: facets, direction, and the Übersicht band\'s doors (D142
     expect(await screen.findByRole('heading', { name: 'Belege' })).toBeInTheDocument();
     await waitFor(() => expect(calls.some((c) => c.action === 'files_list_linked' && c.input.entityKind === 'bank_txn' && c.input.entityId === 'bt_wr')).toBe(true));
   });
+
+  it('lists the file on a record behind the entry the line booked', async () => {
+    const { transport, calls } = recording(
+      happy({
+        list_bank_inbox: inboxFor([NO_RECEIPT, WITH_RECEIPT]),
+        list_drafted_actions: ok({ actions: [] }),
+        get_entry: ok({ entry: { id: 'je_wr', date: '2026-09-23', description: 'Bank' }, lines: [], receiptRecords: [{ kind: 'journal_entry', id: 'je_wr' }, { kind: 'bank_txn', id: 'bt_wr' }, { kind: 'asset', id: 'as_1' }] }),
+        files_list_linked: ok({ files: [], truncated: false }),
+      }),
+    );
+    renderBank(transport, '/bank?tab=booked');
+    const row = await findRow(/Post CH/);
+    await userEvent.click(within(row).getByRole('button', { name: 'Belege, Post CH' }));
+    await screen.findByRole('heading', { name: 'Belege' });
+    await waitFor(() => {
+      const asked = new Set(calls.filter((c) => c.action === 'files_list_linked').map((c) => `${String(c.input.entityKind)}:${String(c.input.entityId)}`));
+      expect([...asked].sort()).toEqual(['asset:as_1', 'bank_txn:bt_wr', 'journal_entry:je_wr']);
+    });
+  });
 });
 
 describe('Belege on bank lines (D142 in B2)', () => {
@@ -1290,7 +1312,7 @@ describe('Belege on bank lines (D142 in B2)', () => {
     fireEvent.drop(row, { dataTransfer: { files: [file], types: ['Files'], dropEffect: 'none' } });
     const ask = await screen.findByRole('alertdialog', { name: 'Beleg schon gebucht' });
     expect(within(ask).getByText('Kreditorenrechnung')).toBeInTheDocument();
-    fireEvent.click(within(ask).getByRole('button', { name: 'Trotzdem buchen' }));
+    fireEvent.click(within(ask).getByRole('button', { name: 'Trotzdem anhängen' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     const links = calls.filter((c) => c.action === 'assign_beleg_file');
     expect(links).toHaveLength(2);

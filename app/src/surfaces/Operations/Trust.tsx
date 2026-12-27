@@ -38,6 +38,7 @@ import { InfoGlyph } from '../../components/states/glyphs';
 import { useSyncSignal } from './sync-signal';
 import { Link } from 'react-router-dom';
 import './Trust.css';
+import { PageExplain } from '../../components/PageExplain';
 
 interface Offender {
   kind: string;
@@ -54,7 +55,7 @@ type SelfTestOutcome =
 const LIMIT_KEYS = ['os', 'machine', 'disk', 'sockets', 'connections', 'lsof', 'trust_us'] as const;
 
 /** The connections a person can set up, as `egress_status.connections` names them (the engine's closed set). */
-const CONNECTION_KINDS = ['settlement', 'shop', 'bank', 'updates'] as const;
+const CONNECTION_KINDS = ['settlement', 'shop', 'bank', 'updates', 'rates'] as const;
 type ConnectionKind = (typeof CONNECTION_KINDS)[number];
 
 /** One connection this TILL has used since it started: what `egress_status.connections` holds per row. */
@@ -256,12 +257,20 @@ export function Trust() {
           {t('egress.panel.title')}
         </h2>
         <EgressIndicator state={indicator} label={indicatorLabel} />
-        <span className="trust-info">
-          <Tooltip placement="bottom" content={<TrustCard served={served} location={location} promptId={promptId} />}>
-            <button type="button" className="btn btn--ghost btn--icon trust-info-trigger" aria-label={t('egress.info.label')}>
-              <InfoGlyph size={16} />
-            </button>
-          </Tooltip>
+        <PageExplain
+          of="offlineProof"
+          draw={() => (
+            <span className="trust-info">
+              <Tooltip placement="bottom" content={<TrustCard served={served} location={location} />}>
+                <button type="button" className="btn btn--ghost btn--icon trust-info-trigger" aria-label={t('egress.info.label')}>
+                  <InfoGlyph size={16} />
+                </button>
+              </Tooltip>
+            </span>
+          )}
+        />
+        <span id={promptId} className="visually-hidden">
+          {t('egress.setup.prompt')}
         </span>
         <button
           type="button"
@@ -283,9 +292,9 @@ export function Trust() {
         {served ? (
           <>
             <span>{t('journey.location.served')}</span>{' '}
-            <a className="trust-location-link" href="#data-title">
+            <Link className="trust-location-link" to="/operations/backups">
               {t('journey.location.backupLink')}
-            </a>{' '}
+            </Link>{' '}
             <a className="trust-location-link" href="#sync-exit">
               {t('journey.location.exitLink')}
             </a>
@@ -300,9 +309,9 @@ export function Trust() {
         ) : location.kind === 'known' ? (
           <>
             <span className="trust-location-value">{t('journey.location.short', { path: shortPath(location.path ?? '') })}</span>{' '}
-            <a className="trust-location-link" href="#data-title">
+            <Link className="trust-location-link" to="/operations/backups">
               {t('journey.location.backupLink')}
-            </a>{' '}
+            </Link>{' '}
             <a className="trust-location-link" href="#sync-title">
               {t('journey.location.hostingLink')}
             </a>
@@ -392,12 +401,9 @@ export function Trust() {
 function TrustCard({
   served,
   location,
-  promptId,
 }: {
   served: boolean;
   location: { kind: 'pending' | 'known' | 'unknown'; path: string | null };
-  /** The wifi instruction's id: "Jetzt prüfen" names it as its description. */
-  promptId: string;
 }) {
   const t = useT();
   return (
@@ -406,7 +412,7 @@ function TrustCard({
       {!served && location.kind === 'known' && (
         <span className="trust-card-para">{t('journey.location.local', { path: location.path ?? '' })}</span>
       )}
-      <span id={promptId} className="trust-card-para">
+      <span className="trust-card-para">
         {t('egress.setup.prompt')}
       </span>
       <span className="trust-card-title">

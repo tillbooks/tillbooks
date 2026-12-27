@@ -5,6 +5,8 @@
  * everything else (the registry boundary, the twelve in-engine `ctx.capabilities.assert(...)` call
  * sites, the Studio's pre-disabling) is a caller of it. A second resolver is the one thing §6b
  * forbids outright, because two resolvers drift the first time only one is corrected.
+ * One question is answered before it is asked here: the scheduler's own step may start the due rules, as `system`, which is
+ * no member (`clockMayAsk` in `core/automation/timedRules.ts`, one verb and one capability, M01 US-M01.7).
  *
  * THE RESOLUTION ORDER IS THE DESIGN, so it is written as a list and not as a paragraph:
  *
@@ -53,6 +55,7 @@ import { AGENT_ACTOR, credentialNow, isTokenActor, SERVED_MEMBER_ACTOR_PREFIX, S
 import { isPluginCallActor } from '../plugins/callScope.js';
 import type { IdentitySource } from './actors.js';
 import type { Capability } from './capabilities.js';
+import { roleViewOf } from './roleView.js';
 import {
   CAPABILITY_IDS,
   OWNER_ROLE,
@@ -68,6 +71,47 @@ export interface MemberBinding {
   userId: string;
   role: string;
   accepted: boolean;
+  /** D278 V1 (US-M01.13): paused by someone with `manage_members`. A paused membership holds nothing. */
+  suspended: boolean;
+  /** D278 V1 (US-A24.39): its last day (`expires_on`) has passed. A lapsed membership holds nothing. */
+  expired: boolean;
+}
+
+/** The wall-clock day a membership's `expires_on` is compared with (the API-token precedent, `credentialNow`). */
+export function membershipToday(): string {
+  // A last day is a Swiss calendar day (critic minor, 17.12.2026): «bis 31.03.» ends at midnight in Zurich, not UTC.
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Zurich', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(credentialNow()));
+}
+
+/** Is a membership with this last day past it today? NULL never lapses (today's behaviour). */
+export function membershipLapsed(expiresOn: string | null | undefined): boolean {
+  return typeof expiresOn === 'string' && expiresOn.length > 0 && expiresOn < membershipToday();
+}
+
+/** Raw membership columns, as the two binding readers select them. */
+interface BindingRow {
+  member_id: string;
+  user_id: string;
+  role: string;
+  accepted_at: string | null;
+  suspended_at: string | null;
+  expires_on: string | null;
+}
+
+function toBinding(row: BindingRow): MemberBinding {
+  return {
+    memberId: row.member_id,
+    userId: row.user_id,
+    role: row.role,
+    accepted: row.accepted_at !== null,
+    suspended: row.suspended_at !== null,
+    expired: membershipLapsed(row.expires_on),
+  };
+}
+
+/** Does this binding hold its role right now (accepted, not paused, not lapsed)? */
+export function bindingActive(member: MemberBinding | undefined): member is MemberBinding {
+  return member !== undefined && member.accepted && !member.suspended && !member.expired;
 }
 
 /**
@@ -101,21 +145,14 @@ export function memberFor(
 ): MemberBinding | undefined {
   const row = store.db
     .prepare(
-      `SELECT m.id AS member_id, m.user_id, m.role, m.accepted_at
+      `SELECT m.id AS member_id, m.user_id, m.role, m.accepted_at, m.suspended_at, m.expires_on
          FROM workspace_member m
          JOIN user u ON u.id = m.user_id
         WHERE m.workspace_id = ? AND u.actor_id = ?`,
     )
-    .get(workspaceId, actor) as
-    | { member_id: string; user_id: string; role: string; accepted_at: string | null }
-    | undefined;
+    .get(workspaceId, actor) as BindingRow | undefined;
   if (row === undefined) return isTokenActor(actor) ? tokenMemberFor(store, workspaceId, actor) : undefined;
-  return {
-    memberId: row.member_id,
-    userId: row.user_id,
-    role: row.role,
-    accepted: row.accepted_at !== null,
-  };
+  return toBinding(row);
 }
 
 /**
@@ -128,16 +165,14 @@ export function memberFor(
 function tokenMemberFor(store: SqliteStore, workspaceId: string, actor: string): MemberBinding | undefined {
   const row = store.db
     .prepare(
-      `SELECT m.id AS member_id, m.user_id, m.role, m.accepted_at
+      `SELECT m.id AS member_id, m.user_id, m.role, m.accepted_at, m.suspended_at, m.expires_on
          FROM api_token t
          JOIN workspace_member m ON m.workspace_id = t.workspace_id AND m.user_id = t.user_id
         WHERE t.id = ? AND t.workspace_id = ? AND t.revoked_at IS NULL AND t.expires_at > ?`,
     )
-    .get(actor.slice(TOKEN_ACTOR_PREFIX.length), workspaceId, credentialNow()) as
-    | { member_id: string; user_id: string; role: string; accepted_at: string | null }
-    | undefined;
+    .get(actor.slice(TOKEN_ACTOR_PREFIX.length), workspaceId, credentialNow()) as BindingRow | undefined;
   if (row === undefined) return undefined;
-  return { memberId: row.member_id, userId: row.user_id, role: row.role, accepted: row.accepted_at !== null };
+  return toBinding(row);
 }
 
 /**
@@ -265,8 +300,29 @@ export function isGovernedSeat(store: SqliteStore, actor: string): boolean {
   return row?.kind === 'agent';
 }
 
-/** The decision, in the order the module note lists. */
+/**
+ * The decision, in the order the module note lists. US-A24.32: while the calling seat looks at the book as a role, its own
+ * yes also needs the role's (`roleView.ts`); a view never turns a no into a yes.
+ */
 export function capabilityFor(
+  store: SqliteStore,
+  workspaceId: string,
+  actor: string,
+  capability: string,
+  identitySource?: IdentitySource,
+  governorDelegated = false,
+): boolean {
+  if (!heldCapabilityFor(store, workspaceId, actor, capability, identitySource, governorDelegated)) return false;
+  const view = roleViewOf(workspaceId, actor);
+  if (view === null) return true;
+  return view !== 'elsewhere' && resolveCapabilities(store, workspaceId, view.roleId).includes(capability as Capability);
+}
+
+/**
+ * What `actor` holds by their own seat, a view (`roleView.ts`) left aside: for a question about a named PERSON (who switched
+ * this on and may they still, who can approve), never for what the caller of a read may see.
+ */
+export function heldCapabilityFor(
   store: SqliteStore,
   workspaceId: string,
   actor: string,
@@ -317,7 +373,10 @@ export function capabilityFor(
   if (!isProvisioned(store, workspaceId)) return identitySource !== 'served_subject';
 
   const member = memberFor(store, workspaceId, actor);
-  if (member === undefined || !member.accepted) return false;
+  // D278 V1: a PAUSED or LAPSED membership resolves exactly like a pending one, to nothing, BEFORE the
+  // owner step, so a paused owner holds nothing either (the `last_owner` rail keeps one active owner).
+  // A token of that person rides the same binding (`tokenMemberFor`), so it stops with her.
+  if (!bindingActive(member)) return false;
 
   if (member.role === OWNER_ROLE) return true;
   // NOT a flat `false` any more. Reads are gated as of D50, so a viewer that resolved to nothing
@@ -344,9 +403,14 @@ export function assertCapability(
 ): Result {
   if (capabilityFor(store, workspaceId, actor, capability, identitySource, governorDelegated)) return ok();
   const member = memberFor(store, workspaceId, actor);
+  const view = roleViewOf(workspaceId, actor);
+  if (view !== null && view !== 'elsewhere') return err('permission_denied', { capability, role: view.roleId });
   return err('permission_denied', {
     capability,
     role: member !== undefined && member.accepted ? member.role : null,
+    // D278 V1: why a seated member holds nothing, so a client can say "paused" instead of "no right".
+    ...(member !== undefined && member.accepted && member.suspended ? { memberState: 'suspended' } : {}),
+    ...(member !== undefined && member.accepted && !member.suspended && member.expired ? { memberState: 'expired' } : {}),
   });
 }
 

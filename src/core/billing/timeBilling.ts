@@ -23,7 +23,7 @@
  *    a locked hour is locked again). Every give-back writes a `time_billing_release` row.
  *  - THE SINGLE ROUNDING POINT is the time entry (P2). `value = entryValueMinor(billedMinutes, rate)`, B01's
  *    round-once helper, so preview == time_list == invoice line == WIP to the Rappen. Every line is an INTEGER SUM
- *    of entry values. A line is priced `hours x rate` only when A10's `lineTotal` returns exactly that sum
+ *    of entry values. A line is priced `hours x rate` only when `lineGross` returns exactly that sum
  *    (`billing.line_style = hours_rate`, n9); otherwise it is qty 1 at the summed value, hours and rate in its text.
  *  - THE LINE BOOKS RIGHT (D239 P1). Each entry resolves its account (the activity item's, else
  *    `billing.time_revenue_account`, 3400 for new books) and its VAT code (the activity's, else the account's
@@ -31,6 +31,10 @@
  *    without a code (`vat_code_missing`). A line never merges two projects, accounts, codes, VAT rates or (priced
  *    by the hour) two rates, and names its service period from its entries' Swiss days (MWSTG Art. 26 Abs. 2
  *    lit. c).
+ *  - A KOSTENDACH HOLDS (US-B02.35, `projects/ceiling.ts`). Hours of a project with a ceiling are billed up to what is
+ *    left of it. `billing.project_ceiling` says what happens to the rest: `cut` bills the hours and takes the rest off
+ *    their lines as a discount the customer sees, `hold` leaves them in the pile, `warn` bills them all and says so.
+ *    What is left is read again inside the transaction, so two drafts never share one rest.
  *  - §H-TENANT. Every read and write scopes to `ctx.workspaceId`.
  *
  * THE TX-ATOMICITY DISCIPLINE: `ctx.store.tx` and `rememberIdempotent` roll back ONLY on a throw. Every refusable
@@ -41,16 +45,19 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { entryValueMinor, billedMinutesOf } from '../time/index.js';
+import { entryValueMinor, billedMinutesOf, overlapPairs } from '../time/index.js';
 import { workDayOf, throughDayUtc, dayStartUtc } from '../time/day.js';
 import { resolveTax } from '../vat/index.js';
-import { isVatRegisteredBook, hasTaxCode } from '../vat/generatedLineTax.js';
+import { isVatRegisteredBook, hasTaxCode, vatCodeOfTheDay } from '../vat/generatedLineTax.js';
+import { methodOn } from '../vat/saldoGenerations.js';
 import { createDocument, passWarnings } from '../sales/document.js';
 import type { DocumentLineInput } from '../sales/document.js';
 import { getSetting } from '../settings/settings.js';
+import { setAccountOverride } from '../sales/writtenAccount.js';
 import { mandateCoverage } from '../retainers/coverage.js';
 import { isMandateInvoice } from '../retainers/voidDraft.js';
 import { claimTimeEntries, type TimeClaim } from '../time/claim.js';
+import { tryMoveStatus } from '../customization/process/statusDoor.js';
 import {
   captureRebill,
   openRebillItems,
@@ -60,6 +67,14 @@ import {
   releaseRebillOnLines,
   type RebillItem,
 } from './rebill.js';
+import { goodsGivenBackBy, takeBackGoods } from './stockGoods.js';
+import { lineGross } from '../sales/lineAmount.js';
+import { apportionNet } from '../sales/apportion.js';
+import { isGovernedSeat } from '../access/capability.js';
+import { ceilingBilled, ceilingMinorOf, ceilingStanding, HOURS_LINES_SQL } from '../projects/ceiling.js';
+import type { CeilingProject } from '../projects/ceiling.js';
+import { creditsQuantity, givenBackSql } from '../sales/creditLine.js';
+import { fixedPattern } from '../text/pattern.js';
 
 /** How a generated invoice groups its source entries into lines (pj-bill-group). */
 export const BILLING_GROUP_BY = ['project', 'phase', 'activity', 'person', 'day', 'entry'] as const;
@@ -114,6 +129,9 @@ export interface BillableRow {
   minutes: number | null;
   billable_minutes?: number | null;
   item_id?: string | null;
+  travel_minutes?: number | null;
+  travel_km?: number | null;
+  travel_cost_minor?: number | null;
   billable: number;
   notes: string | null;
   status: string;
@@ -128,6 +146,68 @@ export interface BillableRow {
 /** Abort the transaction so a partial write rolls back and nothing is memoised (the A10 pattern). */
 class BillingAbort {
   constructor(public readonly result: Result) {}
+}
+
+/** What an invoice does with hours beyond the Kostendach of their project (US-B02.35). */
+export const PROJECT_CEILING_MODES = ['cut', 'hold', 'warn'] as const;
+export type ProjectCeilingMode = (typeof PROJECT_CEILING_MODES)[number];
+
+/** The Kostendach of one project beside the hours somebody wants to bill. */
+interface CeilingPlan {
+  projectId: string;
+  currency: string;
+  ceilingMinor: number;
+  /** On invoices and drafts already. */
+  billedMinor: number;
+  /** What can still be billed. */
+  restMinor: number;
+  /** What the hours of this selection come to. */
+  selectedMinor: number;
+  /** The part of the selection beyond the rest. */
+  overMinor: number;
+}
+
+/** The plans of the projects in `rows` that have a Kostendach, and by project the entries priced in another currency than theirs. */
+function ceilingPlans(ctx: WorkspaceContext, rows: readonly BillableRow[]): { plans: CeilingPlan[]; foreign: { projectId: string; entryIds: string[] }[] } {
+  const plans: CeilingPlan[] = [];
+  const foreign: { projectId: string; entryIds: string[] }[] = [];
+  for (const projectId of new Set(rows.map((r) => r.project_id))) {
+    const project = ctx.store.db
+      .prepare('SELECT id, currency, billing_method, ceiling_minor FROM project WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, projectId) as CeilingProject;
+    const ceilingMinor = ceilingMinorOf(ctx, project);
+    if (ceilingMinor === null) continue;
+    const own = rows.filter((r) => r.project_id === projectId);
+    const otherwise = own.filter((r) => r.rate_currency !== project.currency).map((r) => r.id);
+    if (otherwise.length > 0) foreign.push({ projectId, entryIds: otherwise });
+    const billedMinor = ceilingBilled(ctx, project).billedMinor;
+    const restMinor = Math.max(0, ceilingMinor - billedMinor);
+    const selectedMinor = own.filter((r) => r.rate_currency === project.currency).reduce((sum, r) => sum + valueOf(ctx, r), 0);
+    plans.push({ projectId, currency: project.currency, ceilingMinor, billedMinor, restMinor, selectedMinor, overMinor: Math.max(0, selectedMinor - restMinor) });
+  }
+  return { plans, foreign };
+}
+
+/**
+ * The entries that stay in the pile. `hold`: what does not fit under each ceiling, oldest first, whole entries only.
+ * `cut`: the hours of a project with nothing left; there is no part of them to bill, and a line of 0.00 would write
+ * them off for good, so an addition agreed later could not bill them.
+ */
+function heldBack(ctx: WorkspaceContext, rows: readonly BillableRow[], plans: readonly CeilingPlan[], mode: string): string[] {
+  const held: string[] = [];
+  for (const plan of plans) {
+    if (mode === 'warn' || plan.overMinor === 0 || (mode === 'cut' && plan.restMinor > 0)) continue;
+    let left = plan.restMinor;
+    let full = false;
+    const own = rows.filter((r) => r.project_id === plan.projectId).sort((a, b) => (a.started_at === b.started_at ? (a.id < b.id ? -1 : 1) : a.started_at < b.started_at ? -1 : 1));
+    for (const row of own) {
+      const value = valueOf(ctx, row);
+      full ||= value > left;
+      if (full) held.push(row.id);
+      else left -= value;
+    }
+  }
+  return held;
 }
 
 /** The statuses an hour may be billed from (e2): approved, and locked unless the book says otherwise. */
@@ -207,6 +287,30 @@ function valueOf(ctx: WorkspaceContext, row: BillableRow): number {
   return entryValueMinor(billedMinutesOf(ctx, row), row.rate_minor);
 }
 
+/** Travel written on an entry (pj-te-travel). An invoice from hours has no line for it, so the answer says what it leaves out. */
+export interface TravelLeftOut {
+  minutes: number;
+  km: number;
+  /** As typed on the entries, which name no currency for it. Null over hours of two currencies: never one sum. */
+  costMinor: number | null;
+  entryIds: string[];
+}
+
+function travelLeftOut(rows: readonly BillableRow[]): TravelLeftOut | null {
+  const out = { minutes: 0, km: 0, costMinor: 0, entryIds: [] as string[] };
+  const currencies = new Set<string>();
+  for (const row of rows) {
+    const [minutes, km, cost] = [row.travel_minutes ?? 0, row.travel_km ?? 0, row.travel_cost_minor ?? 0];
+    if (minutes === 0 && km === 0 && cost === 0) continue;
+    out.minutes += minutes;
+    out.km += km;
+    out.costMinor += cost;
+    if (cost !== 0) currencies.add(row.rate_currency);
+    out.entryIds.push(row.id);
+  }
+  return out.entryIds.length === 0 ? null : { ...out, costMinor: currencies.size > 1 ? null : out.costMinor };
+}
+
 /** One total per currency, never a sum across currencies (pj-bill-currency). */
 function totalsByCurrency(items: readonly { currency: string | null; value: number }[]): { currency: string | null; totalRappen: number }[] {
   const map = new Map<string, { currency: string | null; totalRappen: number }>();
@@ -253,7 +357,7 @@ export function unbilledPreview(ctx: WorkspaceContext, input: UnbilledPreviewInp
     ...(input.throughDate !== undefined ? { through: input.throughDate } : {}),
   });
 
-  interface PreviewEntry { id: string; startedAt: string; day: string; userId: string; itemId: string | null; minutes: number; billedMinutes: number; notes: string | null; status: string; valueRappen: number }
+  interface PreviewEntry { id: string; startedAt: string; day: string; userId: string; itemId: string | null; minutes: number; billedMinutes: number; notes: string | null; status: string; valueRappen: number; travel?: Omit<TravelLeftOut, 'entryIds'> }
   interface PhaseGroup { phaseId: string | null; entries: PreviewEntry[]; subtotalRappen: number }
   interface ProjectGroup { projectId: string; currency: string; phases: Map<string, PhaseGroup>; subtotalRappen: number }
   interface ContactGroup { contactId: string | null; projects: Map<string, ProjectGroup>; values: { currency: string; value: number }[] }
@@ -286,6 +390,7 @@ export function unbilledPreview(ctx: WorkspaceContext, input: UnbilledPreviewInp
       p.phases.set(phKey, ph);
     }
     ph.subtotalRappen += value;
+    const travel = travelLeftOut([row]);
     ph.entries.push({
       id: row.id,
       startedAt: row.started_at,
@@ -297,6 +402,7 @@ export function unbilledPreview(ctx: WorkspaceContext, input: UnbilledPreviewInp
       notes: row.notes,
       status: row.status,
       valueRappen: value,
+      ...(travel !== null ? { travel: { minutes: travel.minutes, km: travel.km, costMinor: travel.costMinor } } : {}),
     });
   }
 
@@ -322,8 +428,13 @@ export function unbilledPreview(ctx: WorkspaceContext, input: UnbilledPreviewInp
     ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
     ...(input.fromDate !== undefined ? { from: input.fromDate } : {}),
     ...(input.throughDate !== undefined ? { through: input.throughDate } : {}),
-  }).map((item) => ({ ...item, priceMinor: rebillPriceOf(ctx, item).totalMinor }));
-  const expenseTotals = totalsByCurrency(expenses.map((x) => ({ currency: x.currency, value: x.priceMinor })));
+  }).map((item) => ({ ...item, priceMinor: item.sale?.noPrice === undefined ? rebillPriceOf(ctx, item).totalMinor : null }));
+  const expenseTotals = totalsByCurrency(expenses.flatMap((x) => (x.priceMinor === null ? [] : [{ currency: x.currency, value: x.priceMinor }])));
+  const travelNotBilled = travelLeftOut(rows);
+  const overlaps = overlapPairs(ctx, rows);
+  const { plans: ceilings, foreign: ceilingForeign } = ceilingPlans(ctx, rows);
+  const ceilingMode = getSetting<string>(ctx, 'billing.project_ceiling');
+  const heldEntryIds = heldBack(ctx, rows, ceilings, ceilingMode);
   return ok({
     groups,
     totals,
@@ -331,16 +442,32 @@ export function unbilledPreview(ctx: WorkspaceContext, input: UnbilledPreviewInp
     entryCount: rows.length,
     expenses,
     expenseTotals,
+    ...(travelNotBilled !== null ? { travelNotBilled } : {}),
+    ...(overlaps.length > 0 ? { overlaps } : {}),
+    ...(ceilings.length > 0 ? { ceilings, ceilingMode } : {}),
+    ...(heldEntryIds.length > 0 ? { heldEntryIds } : {}),
+    ...(ceilingForeign.length > 0 ? { ceilingForeign } : {}),
     drafts: draftsHoldingHours(ctx, input.contactId),
     credited: creditNotesHoldingHours(ctx, input.contactId),
   });
+}
+
+interface DraftHolding {
+  invoiceId: string;
+  contactId: string | null;
+  currency: string;
+  entryCount: number;
+  valueRappen: number;
+  /** US-B02.36: goods on the draft and what their lines bill, when there are any. */
+  expenseCount?: number;
+  expenseRappen?: number;
 }
 
 /**
  * US-B02.12 (pj-bill-release-ui): the DRAFT invoices that hold hours, so the person can give them back by hand.
  * One row per draft: its number (null while a draft), contact, the count and the integer sum of its entries.
  */
-function draftsHoldingHours(ctx: WorkspaceContext, contactId?: string): { invoiceId: string; contactId: string | null; currency: string; entryCount: number; valueRappen: number }[] {
+function draftsHoldingHours(ctx: WorkspaceContext, contactId?: string): DraftHolding[] {
   const rows = ctx.store.db
     .prepare(
       `SELECT d.id AS invoiceId, d.contact_id AS contactId, d.currency AS currency, te.minutes, te.billable_minutes_value AS bm, te.rate_minor
@@ -353,7 +480,7 @@ function draftsHoldingHours(ctx: WorkspaceContext, contactId?: string): { invoic
         ORDER BY d.created_at, d.id`.replace('te.billable_minutes_value AS bm', hasColumn(ctx, 'time_entry', 'billable_minutes') ? 'te.billable_minutes AS bm' : 'NULL AS bm'),
     )
     .all(ctx.workspaceId, ...(contactId !== undefined ? [contactId] : [])) as { invoiceId: string; contactId: string | null; currency: string; minutes: number | null; bm: number | null; rate_minor: number }[];
-  const byDoc = new Map<string, { invoiceId: string; contactId: string | null; currency: string; entryCount: number; valueRappen: number }>();
+  const byDoc = new Map<string, DraftHolding>();
   for (const r of rows) {
     let d = byDoc.get(r.invoiceId);
     if (d === undefined) {
@@ -362,6 +489,20 @@ function draftsHoldingHours(ctx: WorkspaceContext, contactId?: string): { invoic
     }
     d.entryCount += 1;
     d.valueRappen += entryValueMinor(billedMinutesOf(ctx, { minutes: r.minutes, billable_minutes: r.bm }), r.rate_minor);
+  }
+  const goods = ctx.store.db
+    .prepare(
+      `SELECT d.id AS invoiceId, d.contact_id AS contactId, d.currency AS currency, COUNT(*) AS n, SUM(dl.line_total_minor) AS total
+         FROM stock_movement_billing b
+         JOIN document_line dl ON dl.id = b.invoice_line_id AND dl.workspace_id = b.workspace_id
+         JOIN document d ON d.id = dl.document_id AND d.workspace_id = dl.workspace_id
+        WHERE b.workspace_id = ? AND b.released_at IS NULL AND d.status = 'draft' ${contactId !== undefined ? 'AND d.contact_id = ?' : ''}
+        GROUP BY d.id ORDER BY d.created_at, d.id`,
+    )
+    .all(ctx.workspaceId, ...(contactId !== undefined ? [contactId] : [])) as { invoiceId: string; contactId: string | null; currency: string; n: number; total: number }[];
+  for (const g of goods) {
+    const d = byDoc.get(g.invoiceId) ?? { invoiceId: g.invoiceId, contactId: g.contactId, currency: g.currency, entryCount: 0, valueRappen: 0 };
+    byDoc.set(g.invoiceId, { ...d, expenseCount: g.n, expenseRappen: g.total });
   }
   return [...byDoc.values()];
 }
@@ -377,7 +518,11 @@ interface Resolver {
   accountById(id: string): AccountFacts | undefined;
   hoursAccount: AccountFacts | undefined;
   defaultAccount: AccountFacts | undefined;
-  registered: boolean;
+  /** By the day of the hour, the expense or the fee: a book can enter or leave the MWST between the work and its invoice. */
+  registeredOn(day: string): boolean;
+  codeOn(code: string | null, day: string): string | null;
+  /** Whether a VAT method governs the day. */
+  vatOn(day: string): boolean;
   abroad: boolean;
   abroadCode: string | null;
   rateOf(code: string, day: string): Result;
@@ -400,7 +545,6 @@ function makeResolver(ctx: WorkspaceContext, contactId: string): Resolver {
     .prepare('SELECT address_country FROM contact WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, contactId) as { address_country: string | null } | undefined;
   const country = (contact?.address_country ?? '').trim().toUpperCase();
-  const registered = isVatRegisteredBook(ctx);
   const abroad = country.length > 0 && !SWISS_VAT_TERRITORY.has(country) && getSetting<string>(ctx, 'billing.foreign_customer_vat') === 'export_code';
   const abroadRow = ctx.store.db
     .prepare('SELECT code FROM tax_code WHERE workspace_id = ? AND code = ?')
@@ -430,7 +574,9 @@ function makeResolver(ctx: WorkspaceContext, contactId: string): Resolver {
     },
     hoursAccount: accountByNumberFacts(ctx, getSetting<string>(ctx, 'billing.time_revenue_account'), true),
     defaultAccount: accountByNumberFacts(ctx, getSetting<string>(ctx, 'invoices.default_revenue_account'), false),
-    registered,
+    registeredOn: (day) => isVatRegisteredBook(ctx, day),
+    codeOn: (code, day) => vatCodeOfTheDay(ctx, code, day),
+    vatOn: (day) => methodOn(ctx, day).method !== 'none',
     abroad,
     abroadCode: abroadRow?.code ?? null,
     rateOf(code, day) {
@@ -453,8 +599,8 @@ interface LineFacts {
   taxCode: string | null;
 }
 
-/** pj-acct-revenue, pj-acct-vat-line, pj-acct-vat-place: one entry's account and code. */
-function lineFactsOf(r: Resolver, row: { item_id?: string | null }): LineFacts {
+/** pj-acct-revenue, pj-acct-vat-line, pj-acct-vat-place: one entry's account and its code on the day of the work. */
+function lineFactsOf(r: Resolver, row: { item_id?: string | null }, day: string): LineFacts {
   const itemId = typeof row.item_id === 'string' && row.item_id.length > 0 ? row.item_id : null;
   const item = itemId === null ? undefined : r.item(itemId);
   let account: AccountFacts | undefined;
@@ -467,7 +613,8 @@ function lineFactsOf(r: Resolver, row: { item_id?: string | null }): LineFacts {
   if (account === undefined) account = r.defaultAccount;
   let taxCode: string | null = hasTaxCode(item?.default_tax_code) ? (item?.default_tax_code as string) : (account?.vat_code_default ?? null);
   if (!hasTaxCode(taxCode)) taxCode = null;
-  if (r.abroad && r.registered && r.abroadCode !== null) taxCode = r.abroadCode;
+  if (r.abroad && r.registeredOn(day) && r.abroadCode !== null) taxCode = r.abroadCode;
+  taxCode = r.codeOn(taxCode, day);
   return { itemId: item === undefined ? null : itemId, overrideAccountId, accountNumber: account?.number ?? null, taxCode };
 }
 
@@ -475,11 +622,11 @@ function lineFactsOf(r: Resolver, row: { item_id?: string | null }): LineFacts {
 
 type LineLang = 'de' | 'fr' | 'it' | 'en';
 
-const WORDS: Record<LineLang, { work: string; unit: string; at: string; ref: string; fee: string; rest: string }> = {
-  de: { work: 'Arbeitszeit', unit: 'Std.', at: 'à', ref: 'Ihre Referenz', fee: 'Pauschalhonorar', rest: 'Resthonorar' },
-  fr: { work: 'Temps de travail', unit: 'h', at: 'à', ref: 'Votre référence', fee: 'Honoraires forfaitaires', rest: 'Solde des honoraires' },
-  it: { work: 'Tempo di lavoro', unit: 'ore', at: 'a', ref: 'Vostro riferimento', fee: 'Onorario forfettario', rest: 'Saldo onorario' },
-  en: { work: 'Working time', unit: 'h', at: 'at', ref: 'Your reference', fee: 'Fixed fee', rest: 'Remaining fee' },
+const WORDS: Record<LineLang, { work: string; unit: string; at: string; ref: string; fee: string; rest: string; project: string; ceiling: string; notBilled: string }> = {
+  de: { work: 'Arbeitszeit', unit: 'Std.', at: 'à', ref: 'Ihre Referenz', fee: 'Pauschalhonorar', rest: 'Resthonorar', project: 'Projekt', ceiling: 'Kostendach', notBilled: 'nicht verrechnet' },
+  fr: { work: 'Temps de travail', unit: 'h', at: 'à', ref: 'Votre référence', fee: 'Honoraires forfaitaires', rest: 'Solde des honoraires', project: 'Projet', ceiling: 'Plafond convenu', notBilled: 'non facturé' },
+  it: { work: 'Tempo di lavoro', unit: 'ore', at: 'a', ref: 'Vostro riferimento', fee: 'Onorario forfettario', rest: 'Saldo onorario', project: 'Progetto', ceiling: 'Tetto massimo', notBilled: 'non fatturato' },
+  en: { work: 'Working time', unit: 'h', at: 'at', ref: 'Your reference', fee: 'Fixed fee', rest: 'Remaining fee', project: 'Project', ceiling: 'Agreed ceiling', notBilled: 'not billed' },
 };
 
 function lineLangOf(ctx: WorkspaceContext, contactId: string): LineLang {
@@ -518,7 +665,12 @@ export interface GenerateInvoiceInput {
   groupBy?: string;
   fromDate?: string;
   throughDate?: string;
+  /** US-B02.35: another answer to a Kostendach than `billing.project_ceiling` for this one draft, with its reason. */
+  ceilingMode?: string;
+  ceilingReason?: string;
   actor?: string;
+  /** D343: why a blocked, paused or no longer active customer is billed (audited). */
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
@@ -580,6 +732,19 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
   if (input.fromDate !== undefined && !isDay(input.fromDate)) return err('invalid_input', { field: 'fromDate' });
   if (input.throughDate !== undefined && !isDay(input.throughDate)) return err('invalid_input', { field: 'throughDate' });
   const contactId = input.contactId;
+  const ceilingDefault = getSetting<string>(ctx, 'billing.project_ceiling') as ProjectCeilingMode;
+  if (input.ceilingMode !== undefined && !(PROJECT_CEILING_MODES as readonly string[]).includes(input.ceilingMode)) {
+    return err('invalid_input', { field: 'ceilingMode', known: PROJECT_CEILING_MODES });
+  }
+  const ceilingMode = (input.ceilingMode ?? ceilingDefault) as ProjectCeilingMode;
+  const ceilingReason = typeof input.ceilingReason === 'string' ? input.ceilingReason.trim() : '';
+  if (ceilingMode !== ceilingDefault && ceilingReason.length === 0) {
+    return err('invalid_input', { field: 'ceilingReason', reason: 'another answer than billing.project_ceiling needs a reason' });
+  }
+  // The setting is a person's (humanOnly), so its answer for one invoice is too.
+  if (ceilingMode !== ceilingDefault && isGovernedSeat(ctx.store, ctx.actor)) {
+    return err('human_only', { field: 'ceilingMode', reason: 'only a person answers a Kostendach differently than billing.project_ceiling; propose it to them' });
+  }
 
   // §H-TENANT: the debtor must be THIS tenant's contact.
   const contact = ctx.store.db.prepare('SELECT id FROM contact WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, contactId) as
@@ -632,6 +797,12 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
   const foreignExpense = rebillItems.filter((x) => x.contactId !== contactId).map((x) => ({ source: x.source, id: x.id }));
   if (foreignExpense.length > 0) return err('mixed_contacts', { items: foreignExpense, contactId });
 
+  // US-B02.36: goods without a sale price are named, never billed at a guess.
+  const unpriced = rebillItems.filter((x) => x.sale?.noPrice !== undefined);
+  if (unpriced.length > 0) {
+    return err('goods_without_price', { items: unpriced.map((x) => ({ source: x.source, id: x.id, itemId: x.sale?.itemId, name: x.description, reason: x.sale?.noPrice })) });
+  }
+
   const eligible = eligibleEntries(ctx, { ids });
   const eligibleById = new Map(eligible.map((r) => [r.id, r]));
   const alreadyBilled: string[] = [];
@@ -650,14 +821,31 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
   if (notFound.length > 0) return err('entry_not_found', { entryIds: notFound });
   if (notEligible.length > 0) return err('not_billable', { entryIds: notEligible });
 
-  const rows = ids.map((id) => eligibleById.get(id) as BillableRow);
+  const selected = ids.map((id) => eligibleById.get(id) as BillableRow);
 
-  const mixed = rows.filter((r) => r.project_contact_id !== contactId).map((r) => r.id);
+  const mixed = selected.filter((r) => r.project_contact_id !== contactId).map((r) => r.id);
   if (mixed.length > 0) return err('mixed_contacts', { entryIds: mixed, contactId });
 
-  const currencies = [...new Set([...rows.map((r) => r.rate_currency), ...rebillItems.map((x) => x.currency)])];
-  if (currencies.length > 1) return err('currency_mismatch', { entryIds: rows.map((r) => r.id), currencies });
+  const currencies = [...new Set([...selected.map((r) => r.rate_currency), ...rebillItems.map((x) => x.currency)])];
+  if (currencies.length > 1) return err('currency_mismatch', { entryIds: selected.map((r) => r.id), currencies });
   const currency = currencies[0] as string;
+
+  // US-B02.35: the Kostendach of each project in the selection. `warn` holds nothing against it and only says so.
+  const { plans, foreign } = ceilingPlans(ctx, selected);
+  if (foreign.length > 0 && ceilingMode !== 'warn') {
+    return err('ceiling_other_currency', { entryIds: foreign.flatMap((f) => f.entryIds), reason: 'these hours are priced in another currency than the Kostendach of their project, so it cannot be held' });
+  }
+  const over = plans.filter((plan) => plan.overMinor > 0);
+  const heldEntryIds = heldBack(ctx, selected, over, ceilingMode);
+  const rows = heldEntryIds.length === 0 ? selected : selected.filter((r) => !heldEntryIds.includes(r.id));
+  const cut = ceilingMode === 'cut' ? over.filter((plan) => plan.restMinor > 0) : [];
+  if (heldEntryIds.length > 0 && rows.length === 0 && rebillItems.length === 0) {
+    return err('ceiling_reached', {
+      ceilings: over,
+      wayOut: ['project_addition_add', 'ceilingMode'],
+      message: 'Das Kostendach ist verrechnet. Erfasse einen Nachtrag, wenn mehr vereinbart ist, oder setze die Stunden auf nicht verrechenbar.',
+    });
+  }
 
   // Resolve each entry's account and code, and the VAT rate of its own day (pj-bill-supply: VAT at the time of the
   // work). A registered book never bills an hour without a code (pj-acct-vat-missing). All before any write.
@@ -670,9 +858,9 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
   const order: string[] = [];
   let totalRappen = 0;
   for (const row of rows) {
-    const facts = lineFactsOf(resolver, row);
     const day = workDayOf(ctx, row.started_at);
-    if (facts.taxCode === null && resolver.registered) {
+    const facts = lineFactsOf(resolver, row, day);
+    if (facts.taxCode === null && resolver.registeredOn(day)) {
       missing.push(row.id);
       continue;
     }
@@ -737,25 +925,32 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
   // purchase rate, a pass-through item without VAT. A registered book never bills a taxable expense uncoded.
   const vatMode = getSetting<string>(ctx, 'billing.expense_vat_code');
   const notTaxable = ctx.store.db.prepare("SELECT code FROM tax_code WHERE workspace_id = ? AND code = 'none'").get(ctx.workspaceId) as { code: string } | undefined;
-  const baseFacts = lineFactsOf(resolver, {});
   interface ExpenseLine { item: RebillItem; quantityMilli: number; unitPriceMinor: number; totalMinor: number; taxCode: string | null; overrideAccountId: string | null }
   const expenseLines: ExpenseLine[] = [];
   const uncoded: { source: string; id: string }[] = [];
   for (const item of rebillItems) {
     const priced = rebillPriceOf(ctx, item);
+    const baseFacts = lineFactsOf(resolver, {}, item.day);
     let taxCode: string | null;
     if (item.passThrough) taxCode = notTaxable?.code ?? null;
-    else {
-      const withHours = lineGroups.find((g) => g.projectId === item.projectId)?.facts.taxCode ?? baseFacts.taxCode;
+    else if (item.sale !== undefined) {
+      // A supply of its own (MWSTG Art. 19 Abs. 1), not a cost of the hours: the article's code, on the day it was taken.
+      taxCode = resolver.codeOn(item.sale.taxCode, item.day);
+      if (taxCode === null && resolver.registeredOn(item.day)) uncoded.push({ source: item.source, id: item.id });
+    } else {
+      // The code of the project's hours, of hours from the same side of a change into or out of the MWST.
+      const withHours = lineGroups.find((g) => g.projectId === item.projectId && resolver.vatOn(g.firstDay) === resolver.vatOn(item.day))?.facts.taxCode ?? baseFacts.taxCode;
       taxCode = vatMode === 'purchase_rate' ? (outputCodeAtPurchaseRate(ctx, item.purchaseTaxCode) ?? withHours) : withHours;
-      if (resolver.abroad && resolver.registered && resolver.abroadCode !== null) taxCode = resolver.abroadCode;
-      if (taxCode === null && resolver.registered) uncoded.push({ source: item.source, id: item.id });
+      if (resolver.abroad && resolver.registeredOn(item.day) && resolver.abroadCode !== null) taxCode = resolver.abroadCode;
+      taxCode = resolver.codeOn(taxCode, item.day);
+      if (taxCode === null && resolver.registeredOn(item.day)) uncoded.push({ source: item.source, id: item.id });
     }
     if (taxCode !== null) {
       const resolved = resolver.rateOf(taxCode, item.day);
       if (!resolved.ok) return resolved;
     }
-    expenseLines.push({ item, ...priced, taxCode, overrideAccountId: baseFacts.overrideAccountId });
+    // A11 books an article's line on the article's revenue account.
+    expenseLines.push({ item, ...priced, taxCode, overrideAccountId: item.sale === undefined ? baseFacts.overrideAccountId : null });
     totalRappen += priced.totalMinor;
   }
   if (uncoded.length > 0) {
@@ -795,19 +990,38 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
     return `${base}${dayPart}${notePart}`;
   };
 
+  // `cut`: what is beyond the ceiling comes off the project's hours lines in proportion, so each VAT code carries its share.
+  const cutOf = new Map<LineGroup, number>();
+  for (const { projectId, overMinor: minor } of cut) {
+    const own = lineGroups.filter((g) => g.projectId === projectId);
+    apportionNet(minor, own.map((g) => g.valueRappen)).forEach((part, i) => cutOf.set(own[i] as LineGroup, part));
+    totalRappen -= minor;
+  }
+  const ceilingNote = (g: LineGroup): string => {
+    const minor = cutOf.get(g) ?? 0;
+    const plan = cut.find((x) => x.projectId === g.projectId);
+    return minor === 0 || plan === undefined ? '' : `\n${words.ceiling} ${moneyText(plan.ceilingMinor, currency, lang)}: ${moneyText(minor, currency, lang)} ${words.notBilled}`;
+  };
+
   const run = (): Result => {
+    // Another writer may have agreed a ceiling, or billed against it, since it was read: nothing is drafted on an old figure.
+    const now = ceilingPlans(ctx, selected);
+    if (JSON.stringify(now) !== JSON.stringify({ plans, foreign })) {
+      throw new BillingAbort(err('ceiling_changed_meanwhile', { ceilings: now.plans, retryable: true, reason: 'the Kostendach or what is billed against it changed since it was read; nothing was drafted' }));
+    }
     const lines: (DocumentLineInput & { _group: LineGroup })[] = lineGroups.map((g) => {
       // pj-bill-text (e7, n9): hours x rate only when exact: one rate, a three-decimal quantity, and A10's
-      // lineTotal returning the entries' integer sum. Otherwise qty 1 at the sum, hours and rate in the text.
+      // lineGross returning the entries' integer sum. Otherwise qty 1 at the sum, hours and rate in the text.
       const rate = g.rates.size === 1 ? ([...g.rates][0] as number) : null;
       const qtyExact = (g.billedMinutes * 1000) % 60 === 0;
       const qtyMilli = qtyExact ? (g.billedMinutes * 1000) / 60 : 0;
-      const exact = style === 'hours_rate' && rate !== null && qtyExact && qtyMilli > 0 && Math.round((qtyMilli * rate) / 1000) === g.valueRappen;
+      const exact = style === 'hours_rate' && rate !== null && qtyExact && qtyMilli > 0 && lineGross(qtyMilli, rate) === g.valueRappen;
       return {
-        description: describe(g, exact),
+        description: `${describe(g, exact)}${ceilingNote(g)}`,
         quantityMilli: exact ? qtyMilli : 1000,
         unitPriceMinor: exact ? (rate as number) : g.valueRappen,
         taxCode: g.facts.taxCode,
+        ...((cutOf.get(g) ?? 0) > 0 ? { discount: { amountMinor: cutOf.get(g) as number, grows: false } } : {}),
         ...(g.facts.itemId !== null ? { itemId: g.facts.itemId } : {}),
         // pj-bill-supply (MWSTG Art. 26 Abs. 2 lit. c): the line's service period from its entries' Swiss days.
         supplyDate: g.firstDay,
@@ -815,13 +1029,22 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
         _group: g,
       };
     });
-    const notes = refs.length > 0 ? `Zeitabrechnung, ${words.ref}: ${refs.join(', ')}` : 'Zeitabrechnung';
+    // D285 wo-doc-project (D239 pj-use-document): `billing.document_project` on names the draft's project(s) in its
+    // note, where the document carries its other references. off (default) keeps the note as it was.
+    const projectNames = getSetting<string>(ctx, 'billing.document_project') === 'on' ? [...new Set(lineGroups.map((g) => g.projectName))] : [];
+    const parts = [
+      'Zeitabrechnung',
+      ...(projectNames.length > 0 ? [`${words.project}: ${projectNames.join(', ')}`] : []),
+      ...(refs.length > 0 ? [`${words.ref}: ${refs.join(', ')}`] : []),
+    ];
+    const notes = parts.join(', ');
     const expenseInputs: DocumentLineInput[] = expenseLines.map((x) => ({
       description: x.item.unitLabel !== undefined ? `${x.item.description} (${x.item.unitLabel})` : x.item.description,
       quantityMilli: x.quantityMilli,
       unitPriceMinor: x.unitPriceMinor,
       taxCode: x.taxCode,
       supplyDate: x.item.day,
+      ...(x.item.sale === undefined ? {} : { itemId: x.item.sale.itemId }),
     }));
     const created = createDocument(ctx, {
       type: 'invoice',
@@ -829,22 +1052,22 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
       currency,
       lines: [...lines.map(({ _group: _g, ...line }) => line), ...expenseInputs],
       notes,
-      overrideReason: 'Fortsetzung: Zeitabrechnung erfasster Stunden',
-    });
+      ...(input.overrideReason !== undefined ? { overrideReason: input.overrideReason } : {}),
+      // D343: the work is done, so late and over the limit are told and ask for nothing.
+    }, { continuation: 'Fortsetzung: Zeitabrechnung erfasster Stunden', tellOnly: true });
     if (!created.ok) throw new BillingAbort(created);
     const invoice = created as unknown as { document: { id: string }; lines: { id: string }[] };
     const invoiceId = invoice.document.id;
     const lineIds: string[] = [];
     const billedEntryIds: string[] = [];
     const claims: TimeClaim[] = [];
-    const stamp = ctx.store.db.prepare('UPDATE document_line SET account_override_id = ? WHERE workspace_id = ? AND id = ?');
     const lineReport: unknown[] = [];
     lines.forEach((line, index) => {
       const lineId = invoice.lines[index]?.id;
       if (lineId === undefined) throw new BillingAbort(err('invoice_line_missing', { position: index + 1 }));
       const g = line._group;
       lineIds.push(lineId);
-      if (g.facts.itemId === null && g.facts.overrideAccountId !== null) stamp.run(g.facts.overrideAccountId, ctx.workspaceId, lineId);
+      if (g.facts.itemId === null && g.facts.overrideAccountId !== null) setAccountOverride(ctx, lineId, g.facts.overrideAccountId);
       for (const entryId of g.entryIds) {
         claims.push({ entryId, invoiceLineId: lineId });
         billedEntryIds.push(entryId);
@@ -854,6 +1077,7 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
         projectId: g.projectId,
         entryIds: g.entryIds,
         valueRappen: g.valueRappen,
+        ...((cutOf.get(g) ?? 0) > 0 ? { ceilingCutRappen: cutOf.get(g) as number } : {}),
         workedMinutes: g.workedMinutes,
         billedMinutes: g.billedMinutes,
         writedownMinutes: g.workedMinutes - g.billedMinutes,
@@ -872,7 +1096,7 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
       const lineId = invoice.lines[lines.length + index]?.id;
       if (lineId === undefined) throw new BillingAbort(err('invoice_line_missing', { position: lines.length + index + 1 }));
       lineIds.push(lineId);
-      if (x.overrideAccountId !== null) stamp.run(x.overrideAccountId, ctx.workspaceId, lineId);
+      if (x.overrideAccountId !== null) setAccountOverride(ctx, lineId, x.overrideAccountId);
       const list = bySource.get(x.item.source) ?? [];
       list.push({ id: x.item.id, invoiceLineId: lineId });
       bySource.set(x.item.source, list);
@@ -882,7 +1106,33 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
       const taken = rebillSource(name)?.claim(ctx, list) ?? list.map((l) => l.id);
       if (taken.length > 0) throw new BillingAbort(err('already_billed', { items: taken.map((id) => ({ source: name, id })), reason: 'these expenses were billed by another draft since they were read; nothing was drafted' }));
     }
-    return ok({ invoiceId, lineIds, billedEntryIds, billedExpenses, totalRappen, currency, lines: lineReport, ...passWarnings(created) });
+    // An hour once billed leaves every open list, so what the invoice does not carry is said here (pj-te-travel).
+    const travel = travelLeftOut(rows);
+    if (ceilingMode !== ceilingDefault) {
+      for (const projectId of new Set([...over, ...foreign].map((plan) => plan.projectId))) {
+        const at = ctx.clock.now();
+        ctx.store.db
+          .prepare('INSERT INTO project_ceiling_override (id, workspace_id, project_id, invoice_id, mode, reason, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(ctx.ids.next('project_ceiling_override'), ctx.workspaceId, projectId, invoiceId, ceilingMode, ceilingReason, ctx.actor, at);
+        ctx.audit.record({ entityKind: 'project', entityId: projectId, action: 'ceiling_override', actor: ctx.actor, at });
+      }
+    }
+    return ok({
+      invoiceId,
+      lineIds,
+      billedEntryIds,
+      billedExpenses,
+      totalRappen,
+      currency,
+      lines: lineReport,
+      ...(heldEntryIds.length > 0 ? { heldEntryIds } : {}),
+      ...passWarnings(created, [
+        ...over.map((plan) => ({ code: ceilingMode === 'warn' ? 'over_ceiling' : cut.includes(plan) ? 'ceiling_cut' : 'ceiling_held', ...plan })),
+        ...foreign.map((f) => ({ code: 'ceiling_other_currency', ...f, currency })),
+        ...(travel !== null ? [{ code: 'travel_not_billed', ...travel }] : []),
+        ...overlapPairs(ctx, rows).map((pair) => ({ code: 'entries_overlap', ...pair })),
+      ]),
+    });
   };
 
   try {
@@ -898,7 +1148,17 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
 
 // --- the one give-back (US-B02.3, D239 P0) -------------------------------------------------------------
 
-export type ReleaseCause = 'manual' | 'draft_cancel' | 'draft_rewrite' | 'credit_note';
+/**
+ * What of an entry sets the line that bills it: the amount, the project it is for, its activity (account and VAT code) and
+ * its day. Kept with every give-back (`time_billing_release.billed_as`): nobody can edit a billed entry, so it stands
+ * there as it was billed.
+ */
+const BILLED_FACTS = ['project_id', 'minutes', 'billable', 'billable_minutes', 'rate_minor', 'rate_currency', 'item_id', 'started_at'] as const;
+
+const billedFactsOf = (ctx: WorkspaceContext, row: Record<string, unknown>): string =>
+  JSON.stringify(BILLED_FACTS.map((f) => (f === 'started_at' && typeof row[f] === 'string' ? workDayOf(ctx, row[f]) : (row[f] ?? null))));
+
+export type ReleaseCause = 'manual' | 'draft_cancel' | 'draft_rewrite' | 'credit_note' | 'invoice_cancel';
 
 /**
  * Critic 2511 (area 09, finding 1): a document that carries live Mandat draws, as a SQL condition on `doc` (a
@@ -906,7 +1166,7 @@ export type ReleaseCause = 'manual' | 'draft_cancel' | 'draft_rewrite' | 'credit
  * (the draws stay live, so a give-back would bill them twice); the correction is the credit note plus a manual
  * invoice. Every give-back of billed time reads this, here at the chokepoint and in the lists that offer one.
  */
-function mandateDocSql(ws: string, doc: string): string {
+export function mandateDocSql(ws: string, doc: string): string {
   return `EXISTS (SELECT 1 FROM retainer_draws_live mdr WHERE mdr.workspace_id = ${ws} AND mdr.invoice_id = ${doc})`;
 }
 
@@ -926,29 +1186,34 @@ export function releaseEntriesOnLines(
   if (lineIds.length === 0) return [];
   const rows = ctx.store.db
     .prepare(
-      `SELECT te.id, te.invoice_line_id, te.billed_from_status FROM time_entry te
+      `SELECT te.* FROM time_entry te
         WHERE te.workspace_id = ? AND te.status = 'billed' AND te.invoice_line_id IN (${lineIds.map(() => '?').join(', ')})
           AND NOT EXISTS (
             SELECT 1 FROM document_line gl
              WHERE gl.workspace_id = te.workspace_id AND gl.id = te.invoice_line_id AND ${mandateDocSql('gl.workspace_id', 'gl.document_id')})`,
     )
-    .all(ctx.workspaceId, ...lineIds) as { id: string; invoice_line_id: string; billed_from_status: string | null }[];
+    .all(ctx.workspaceId, ...lineIds) as ({ id: string; project_id: string; invoice_line_id: string; billed_from_status: string | null } & Record<string, unknown>)[];
   const now = ctx.clock.now();
-  const revert = ctx.store.db.prepare(
-    "UPDATE time_entry SET status = ?, invoice_line_id = NULL, billed_from_status = NULL, updated_at = ? WHERE workspace_id = ? AND id = ? AND status = 'billed'",
-  );
   const audit = ctx.store.db.prepare(
-    `INSERT INTO time_billing_release (id, workspace_id, time_entry_id, invoice_id, invoice_line_id, credit_note_id, cause, restored_status, released_at, actor)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO time_billing_release (id, workspace_id, time_entry_id, project_id, invoice_id, invoice_line_id, credit_note_id, cause, restored_status, released_at, actor, billed_as)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const released: string[] = [];
   for (const row of rows) {
     const restored = row.billed_from_status === 'locked' ? 'locked' : 'approved';
-    if (revert.run(restored, now, ctx.workspaceId, row.id).changes !== 1) continue;
+    const back = tryMoveStatus(ctx, {
+      family: 'time_entry',
+      id: row.id,
+      from: 'billed',
+      to: restored,
+      set: { invoice_line_id: null, billed_from_status: null, updated_at: now },
+    });
+    if (!back.moved) continue;
     audit.run(
       ctx.ids.next('time_billing_release'),
       ctx.workspaceId,
       row.id,
+      row.project_id,
       extra.invoiceId ?? null,
       row.invoice_line_id,
       extra.creditNoteId ?? null,
@@ -956,6 +1221,7 @@ export function releaseEntriesOnLines(
       restored,
       now,
       extra.actor ?? null,
+      billedFactsOf(ctx, row),
     );
     released.push(row.id);
   }
@@ -1094,7 +1360,8 @@ export function releaseCreditedTime(ctx: WorkspaceContext, input: ReleaseCredite
   }
   const run = (): Result => {
     const released = releaseEntriesOnLines(ctx, full, 'credit_note', { invoiceId, creditNoteId, actor: input.actor ?? null });
-    return ok({ creditNoteId, invoiceId, releasedEntryIds: released, releasedCount: released.length, partialLines: partial });
+    const expenses = releaseRebillOnLines(ctx, full, { creditNoteId });
+    return ok({ creditNoteId, invoiceId, releasedEntryIds: released, releasedCount: released.length, partialLines: partial, ...(expenses.length > 0 ? { releasedExpenseIds: expenses } : {}) });
   };
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'billing_release_credited_time', run);
@@ -1125,23 +1392,25 @@ function creditedLines(ctx: WorkspaceContext, creditNoteId: string, issuing: boo
   if (credit.credited_document_id === null) return err('credit_note_unattributed', { creditNoteId: credit.id });
   const invoiceId = credit.credited_document_id;
   const creditLines = ctx.store.db
-    .prepare('SELECT credited_line_position, quantity_milli, unit_price_minor FROM document_line WHERE workspace_id = ? AND document_id = ? AND credited_line_position IS NOT NULL')
-    .all(ctx.workspaceId, credit.id) as { credited_line_position: number; quantity_milli: number; unit_price_minor: number }[];
+    .prepare(`SELECT credited_line_position, quantity_milli, unit_price_minor, ${givenBackSql('l')} AS given_back, price_origin FROM document_line l WHERE workspace_id = ? AND document_id = ? AND credited_line_position IS NOT NULL`)
+    .all(ctx.workspaceId, credit.id) as { credited_line_position: number; quantity_milli: number; unit_price_minor: number; given_back: number; price_origin: string | null }[];
+  // D04.3a: what the lines come to, less their discounts, on both sides. US-A13.10: and with what a Skonto had taken.
   const creditedByPosition = new Map<number, number>();
   for (const l of creditLines) {
-    const gross = Math.abs(Math.round((l.quantity_milli * l.unit_price_minor) / 1000));
-    creditedByPosition.set(l.credited_line_position, (creditedByPosition.get(l.credited_line_position) ?? 0) + gross);
+    creditedByPosition.set(l.credited_line_position, (creditedByPosition.get(l.credited_line_position) ?? 0) + l.given_back);
   }
   const invoiceLines = ctx.store.db
-    .prepare('SELECT id, position, quantity_milli, unit_price_minor FROM document_line WHERE workspace_id = ? AND document_id = ?')
-    .all(ctx.workspaceId, invoiceId) as { id: string; position: number; quantity_milli: number; unit_price_minor: number }[];
+    .prepare('SELECT id, position, quantity_milli, unit_price_minor, line_total_minor, discount_kind FROM document_line WHERE workspace_id = ? AND document_id = ?')
+    .all(ctx.workspaceId, invoiceId) as { id: string; position: number; quantity_milli: number; unit_price_minor: number; line_total_minor: number; discount_kind: string | null }[];
   const full: string[] = [];
   const partial: number[] = [];
   for (const line of invoiceLines) {
     const credited = creditedByPosition.get(line.position);
     if (credited === undefined) continue;
-    const gross = Math.abs(Math.round((line.quantity_milli * line.unit_price_minor) / 1000));
-    if (credited >= gross) full.push(line.id);
+    // A line a discount brought to 0.00 has no money that runs out: the quantities credited decide.
+    const free = line.discount_kind !== null && line.line_total_minor === 0;
+    const back = free ? creditLines.filter((l) => l.credited_line_position === line.position && creditsQuantity({ quantityMilli: l.quantity_milli, unitPriceMinor: l.unit_price_minor, priceOrigin: l.price_origin }, { quantityMilli: line.quantity_milli, unitPriceMinor: line.unit_price_minor })).reduce((n, l) => n + l.quantity_milli, 0) : credited;
+    if (back >= (free ? line.quantity_milli : Math.abs(line.line_total_minor))) full.push(line.id);
     else partial.push(line.position);
   }
   return ok({ creditNoteId: credit.id, invoiceId, full, partial });
@@ -1156,25 +1425,27 @@ export function creditNoteIssuedHours(ctx: WorkspaceContext, documentId: string)
   // Critic 2511 finding 1: a Mandat invoice's hours stay billed (the chokepoint skips them too).
   if (isMandateInvoice(ctx, invoiceId)) return;
   releaseEntriesOnLines(ctx, full, 'credit_note', { invoiceId, creditNoteId });
+  releaseRebillOnLines(ctx, full, { creditNoteId });
 }
 
 /**
  * US-B02.10 under `ask`: the issued credit notes whose fully credited lines still hold billed hours, so the
  * person decides (the preview lists them). Empty under `never` and `always`.
  */
-function creditNotesHoldingHours(ctx: WorkspaceContext, contactId?: string): { creditNoteId: string; invoiceId: string; contactId: string | null; entryCount: number }[] {
+function creditNotesHoldingHours(ctx: WorkspaceContext, contactId?: string): { creditNoteId: string; invoiceId: string; contactId: string | null; entryCount: number; expenseCount?: number }[] {
   if (getSetting<string>(ctx, 'billing.credit_note_time') !== 'ask') return [];
   const notes = ctx.store.db
     .prepare(
       `SELECT DISTINCT cn.id AS id, cn.contact_id AS contactId FROM document cn
          JOIN document_line dl ON dl.document_id = cn.credited_document_id AND dl.workspace_id = cn.workspace_id
-         JOIN time_entry te ON te.invoice_line_id = dl.id AND te.workspace_id = dl.workspace_id AND te.status = 'billed'
         WHERE cn.workspace_id = ? AND cn.type = 'credit_note' AND cn.status NOT IN ('draft', 'cancelled')
+          AND (EXISTS (SELECT 1 FROM time_entry te WHERE te.workspace_id = dl.workspace_id AND te.invoice_line_id = dl.id AND te.status = 'billed')
+               OR EXISTS (SELECT 1 FROM stock_movement_billing b WHERE b.workspace_id = dl.workspace_id AND b.invoice_line_id = dl.id AND b.released_at IS NULL))
           AND NOT ${mandateDocSql('cn.workspace_id', 'cn.credited_document_id')}
           ${contactId !== undefined ? 'AND cn.contact_id = ?' : ''}`,
     )
     .all(ctx.workspaceId, ...(contactId !== undefined ? [contactId] : [])) as { id: string; contactId: string | null }[];
-  const out: { creditNoteId: string; invoiceId: string; contactId: string | null; entryCount: number }[] = [];
+  const out: { creditNoteId: string; invoiceId: string; contactId: string | null; entryCount: number; expenseCount?: number }[] = [];
   for (const n of notes) {
     const plan = creditedLines(ctx, n.id, false);
     if (!plan.ok) continue;
@@ -1185,7 +1456,8 @@ function creditNotesHoldingHours(ctx: WorkspaceContext, contactId?: string): { c
         .prepare(`SELECT COUNT(*) AS n FROM time_entry WHERE workspace_id = ? AND status = 'billed' AND invoice_line_id IN (${full.map(() => '?').join(', ')})`)
         .get(ctx.workspaceId, ...full) as { n: number }
     ).n;
-    if (count > 0) out.push({ creditNoteId: n.id, invoiceId, contactId: n.contactId, entryCount: count });
+    const expenses = captureRebill(ctx, full).length;
+    if (count + expenses > 0) out.push({ creditNoteId: n.id, invoiceId, contactId: n.contactId, entryCount: count, ...(expenses > 0 ? { expenseCount: expenses } : {}) });
   }
   return out;
 }
@@ -1194,12 +1466,17 @@ function creditNotesHoldingHours(ctx: WorkspaceContext, contactId?: string): { c
 
 interface CapturedLine {
   lineId: string;
-  position: number;
-  description: string | null;
-  unitPriceMinor: number;
   accountOverrideId: string | null;
   entryIds: string[];
   rebill: { source: string; id: string }[];
+}
+
+/** Whether billed hours or a rebilled expense hang on this line. */
+export function lineCarriesHours(ctx: WorkspaceContext, lineId: string): boolean {
+  return (
+    ctx.store.db.prepare("SELECT 1 AS one FROM time_entry WHERE workspace_id = ? AND status = 'billed' AND invoice_line_id = ? LIMIT 1").get(ctx.workspaceId, lineId) !== undefined ||
+    captureRebill(ctx, [lineId]).length > 0
+  );
 }
 
 /** A pure read: under `billing.release_on_draft_change = refuse` a draft holding hours refuses the change. */
@@ -1218,8 +1495,8 @@ export function draftHoursGuard(ctx: WorkspaceContext, documentId: string, chang
 /** What a draft's lines carry (billed hours, rebilled expenses), read before a rewrite deletes them. */
 export function captureDraftHours(ctx: WorkspaceContext, documentId: string): CapturedLine[] {
   const lines = ctx.store.db
-    .prepare('SELECT id, position, description, unit_price_minor, account_override_id FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position')
-    .all(ctx.workspaceId, documentId) as { id: string; position: number; description: string | null; unit_price_minor: number; account_override_id: string | null }[];
+    .prepare('SELECT id, account_override_id FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position')
+    .all(ctx.workspaceId, documentId) as { id: string; account_override_id: string | null }[];
   if (lines.length === 0) return [];
   const ids = lines.map((l) => l.id);
   const entries = ctx.store.db
@@ -1229,9 +1506,6 @@ export function captureDraftHours(ctx: WorkspaceContext, documentId: string): Ca
   return lines
     .map((l) => ({
       lineId: l.id,
-      position: l.position,
-      description: l.description,
-      unitPriceMinor: l.unit_price_minor,
       accountOverrideId: l.account_override_id,
       entryIds: entries.filter((e) => e.invoice_line_id === l.id).map((e) => e.id),
       rebill: rebill.filter((r) => r.invoiceLineId === l.id).map((r) => ({ source: r.source, id: r.id })),
@@ -1240,37 +1514,25 @@ export function captureDraftHours(ctx: WorkspaceContext, documentId: string): Ca
 }
 
 /**
- * After a draft's lines were rewritten (new ids): what each old line carried follows the new line with the same
- * text (the same position first, then any), else the line at the same position with the same price; an old line
- * with no match gives its hours and expenses back. Returns a `time_released` warning when anything went back.
+ * After a draft's lines were rewritten: what a line carried stays with the line that kept its id (D315; which stored line
+ * a line sent without an id is was decided before the write, `draftLineMatch.ts`). A line that is gone gives its hours and
+ * expenses back. Returns a `time_released` warning when anything went back.
  */
 export function repointDraftHours(ctx: WorkspaceContext, documentId: string, captured: unknown): unknown[] {
+  return [...giveBackLeftLines(ctx, documentId, captured), ...pastCeilingWarnings(ctx, documentId), ...ceilingNotesThatDiffer(ctx, documentId)];
+}
+
+function giveBackLeftLines(ctx: WorkspaceContext, documentId: string, captured: unknown): unknown[] {
   const old = Array.isArray(captured) ? (captured as CapturedLine[]) : [];
   if (old.length === 0) return [];
-  const lines = ctx.store.db
-    .prepare('SELECT id, position, description, unit_price_minor FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position')
-    .all(ctx.workspaceId, documentId) as { id: string; position: number; description: string | null; unit_price_minor: number }[];
-  const claimed = new Set<string>();
-  const moveEntry = ctx.store.db.prepare("UPDATE time_entry SET invoice_line_id = ?, updated_at = ? WHERE workspace_id = ? AND id = ? AND status = 'billed'");
-  const stamp = ctx.store.db.prepare('UPDATE document_line SET account_override_id = ? WHERE workspace_id = ? AND id = ?');
-  const now = ctx.clock.now();
+  const lines = new Set(documentLineIds(ctx, documentId));
   const toRelease: string[] = [];
   const expensesBack: { source: string; id: string }[] = [];
   for (const o of old) {
-    const free = (l: (typeof lines)[number]) => !claimed.has(l.id);
-    const match =
-      lines.find((l) => free(l) && l.position === o.position && l.description === o.description) ??
-      lines.find((l) => free(l) && l.description === o.description) ??
-      lines.find((l) => free(l) && l.position === o.position && l.unit_price_minor === o.unitPriceMinor);
-    if (match === undefined) {
+    if (!lines.has(o.lineId)) {
       toRelease.push(o.lineId);
       expensesBack.push(...o.rebill);
-      continue;
-    }
-    claimed.add(match.id);
-    for (const entryId of o.entryIds) moveEntry.run(match.id, now, ctx.workspaceId, entryId);
-    for (const r of o.rebill) rebillSource(r.source)?.repoint(ctx, r.id, match.id);
-    if (o.accountOverrideId !== null) stamp.run(o.accountOverrideId, ctx.workspaceId, match.id);
+    } else if (o.accountOverrideId !== null) setAccountOverride(ctx, o.lineId, o.accountOverrideId);
   }
   // The old lines are gone; their entries still point at the dead ids until released here.
   const released = releaseEntriesOnLines(ctx, toRelease, 'draft_rewrite', { invoiceId: documentId });
@@ -1292,9 +1554,106 @@ export function releaseDraftHours(ctx: WorkspaceContext, documentId: string): un
     : [];
 }
 
+interface GivenBackHour {
+  entryId: string;
+  invoiceLineId: string;
+  /** The status it stands in now; null when it was deleted. */
+  status: string | null;
+  /** Whether it is still what was billed. */
+  asBilled: boolean;
+}
+
+/** The hours a credit note gave back, with the invoice line each came from and how each stands now. */
+function hoursGivenBackBy(ctx: WorkspaceContext, creditNoteId: string): GivenBackHour[] {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT r.time_entry_id AS entryId, r.invoice_line_id AS invoiceLineId, r.billed_as AS billedAs, r.released_at AS releasedAt, te.*
+         FROM time_billing_release r LEFT JOIN time_entry te ON te.workspace_id = r.workspace_id AND te.id = r.time_entry_id
+        WHERE r.workspace_id = ? AND r.credit_note_id = ? AND r.invoice_line_id IS NOT NULL ORDER BY r.time_entry_id`,
+    )
+    .all(ctx.workspaceId, creditNoteId) as ({ entryId: string; invoiceLineId: string; billedAs: string | null; releasedAt: string; status: string | null } & Record<string, unknown>)[];
+  return rows.map((r) => ({
+    entryId: r.entryId,
+    invoiceLineId: r.invoiceLineId,
+    status: r.status,
+    asBilled: r.billedAs !== null ? r.billedAs === billedFactsOf(ctx, r) : !editedSince(ctx, r.entryId, r.releasedAt),
+  }));
+}
+
+/** Whether the entry's own history holds an edit of what sets its bill, on or after an instant (give-backs from before `billed_as`). */
+function editedSince(ctx: WorkspaceContext, entryId: string, at: string): boolean {
+  const events = ctx.store.db
+    .prepare('SELECT changes FROM time_entry_event WHERE workspace_id = ? AND entry_id = ? AND at >= ? AND changes IS NOT NULL')
+    .all(ctx.workspaceId, entryId, at) as { changes: string }[];
+  return events.some((e) => {
+    const changed = JSON.parse(e.changes) as Record<string, unknown>;
+    return BILLED_FACTS.some((f) => f in changed);
+  });
+}
+
+/** An hour can stand on its invoice again from the statuses hours are billed from: a month locked meanwhile changes nothing. */
+const mayBeBilled = (h: GivenBackHour): h is GivenBackHour & { status: string } => h.status === 'approved' || h.status === 'locked';
+
+/**
+ * US-B02.37: a credit note is not cancelled when its hours or goods were billed again (its invoice would bill them a second
+ * time), nor when they are no longer what that invoice billed. A pure read; anything but such a credit note passes.
+ */
+export function rebilledSinceCredit(ctx: WorkspaceContext, documentId: string): Result | null {
+  const hours = hoursGivenBackBy(ctx, documentId);
+  const goods = goodsGivenBackBy(ctx, documentId);
+  const refuse = (error: string, message: string, entries: GivenBackHour[], moved: typeof goods): Result | null =>
+    entries.length + moved.length === 0 ? null : err(error, { documentId, entryIds: entries.map((h) => h.entryId), movementIds: moved.map((g) => g.movementId), message });
+  return (
+    refuse(
+      'billed_again',
+      'Zeit oder Ware dieser Gutschrift ist inzwischen neu verrechnet: nimm sie zuerst von der neuen Rechnung.',
+      hours.filter((h) => h.status === 'billed'),
+      goods.filter((g) => g.billedAgain),
+    ) ??
+    refuse(
+      'changed_since_credit',
+      'Zeit oder Ware dieser Gutschrift ist nicht mehr so, wie sie verrechnet wurde: stelle sie wieder so her oder lass die Gutschrift stehen.',
+      hours.filter((h) => !mayBeBilled(h) || !h.asBilled),
+      goods.filter((g) => g.stillOut < g.qty),
+    )
+  );
+}
+
+/**
+ * US-B02.37, in the cancel's own transaction. A cancelled invoice bills nothing any more, so what stood on it is open
+ * again; a cancelled credit note credits nothing any more, so what it gave back stands on its invoice again.
+ */
+export function cancelledHours(ctx: WorkspaceContext, documentId: string): void {
+  const doc = ctx.store.db.prepare('SELECT type FROM document WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, documentId) as { type: string } | undefined;
+  if (doc?.type === 'invoice') {
+    const lineIds = documentLineIds(ctx, documentId);
+    releaseEntriesOnLines(ctx, lineIds, 'invoice_cancel', { invoiceId: documentId, actor: ctx.actor });
+    releaseRebillOnLines(ctx, lineIds);
+    return;
+  }
+  if (doc?.type !== 'credit_note') return;
+  const now = ctx.clock.now();
+  for (const h of hoursGivenBackBy(ctx, documentId)) {
+    if (!mayBeBilled(h)) continue;
+    tryMoveStatus(ctx, {
+      family: 'time_entry',
+      id: h.entryId,
+      from: h.status,
+      to: 'billed',
+      // As the claim keeps it: an hour locked meanwhile is locked again when it is freed.
+      set: { invoice_line_id: h.invoiceLineId, billed_from_status: h.status, updated_at: now },
+    });
+  }
+  takeBackGoods(ctx, documentId);
+}
+
 export function duplicateHoursWarnings(ctx: WorkspaceContext, sourceId: string): unknown[] {
   const n = billedEntryCount(ctx, sourceId);
-  return n > 0 ? [{ code: 'time_already_billed', count: n, reason: 'the copy carries no hours: they stay billed on the original' }] : [];
+  const expenses = captureRebill(ctx, documentLineIds(ctx, sourceId)).length;
+  return [
+    ...(n > 0 ? [{ code: 'time_already_billed', count: n, reason: 'the copy carries no hours: they stay billed on the original' }] : []),
+    ...(expenses > 0 ? [{ code: 'expense_already_billed', count: expenses, reason: 'the copy bills no expenses or goods again: they stay billed on the original' }] : []),
+  ];
 }
 
 // --- US-B02.28, .29: fixed fee and milestone fee (pj-bill-fixed, pj-bill-milestone) ----------------------
@@ -1354,10 +1713,11 @@ function draftFeeLine(
   fee: { amountMinor: number; description: string; kind: 'fixed' | 'milestone'; phaseId: string | null; supplyDate: string },
   idempotencyKey: string | undefined,
   op: string,
+  overrideReason: string | undefined,
 ): Result {
   const resolver = makeResolver(ctx, project.contact_id);
-  const facts = lineFactsOf(resolver, {});
-  if (facts.taxCode === null && resolver.registered) {
+  const facts = lineFactsOf(resolver, {}, fee.supplyDate);
+  if (facts.taxCode === null && resolver.registeredOn(fee.supplyDate)) {
     return err('vat_code_missing', { account: facts.accountNumber, reason: 'a VAT-registered book bills a fee only with a VAT code' });
   }
   if (facts.taxCode !== null) {
@@ -1373,14 +1733,12 @@ function draftFeeLine(
       currency: project.currency,
       lines: [{ description: fee.description, quantityMilli: 1000, unitPriceMinor: fee.amountMinor, taxCode: facts.taxCode, supplyDate: fee.supplyDate }],
       notes: fee.kind === 'fixed' ? 'Pauschalhonorar' : 'Meilenstein',
-      overrideReason: 'Fortsetzung: Honorar eines Projekts',
-    });
+      ...(overrideReason !== undefined ? { overrideReason } : {}),
+    }, { continuation: 'Fortsetzung: Honorar eines Projekts', tellOnly: true });
     if (!created.ok) throw new BillingAbort(created);
     const invoice = created as unknown as { document: { id: string }; lines: { id: string }[] };
     const lineId = invoice.lines[0]?.id as string;
-    if (facts.overrideAccountId !== null) {
-      ctx.store.db.prepare('UPDATE document_line SET account_override_id = ? WHERE workspace_id = ? AND id = ?').run(facts.overrideAccountId, ctx.workspaceId, lineId);
-    }
+    if (facts.overrideAccountId !== null) setAccountOverride(ctx, lineId, facts.overrideAccountId);
     ctx.store.db
       .prepare(
         `INSERT INTO project_fee_billing (id, workspace_id, project_id, phase_id, kind, invoice_id, invoice_line_id, amount_minor, created_at)
@@ -1403,6 +1761,8 @@ export interface FixedFeeInput {
   /** `rest` (default): the fee minus what fee lines already billed; `amount`: a part of the rest. */
   mode?: string;
   amountMinor?: number;
+  /** D343: why a blocked, paused or no longer active customer is billed (audited). */
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
@@ -1436,11 +1796,14 @@ export function generateFixedFee(ctx: WorkspaceContext, input: FixedFeeInput): R
     { amountMinor: amount, description: `${label} ${project.name}`, kind: 'fixed', phaseId: null, supplyDate: today(ctx) },
     input.idempotencyKey,
     'billing_generate_fixed_fee',
+    input.overrideReason,
   );
 }
 
 export interface MilestoneFeeInput {
   phaseId?: string;
+  /** D343: why a blocked, paused or no longer active customer is billed (audited). */
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
@@ -1468,6 +1831,7 @@ export function generateMilestoneFee(ctx: WorkspaceContext, input: MilestoneFeeI
     { amountMinor: phase.fee_minor, description: `${project.name}, ${phase.name}`, kind: 'milestone', phaseId: phase.id, supplyDate: workDayOf(ctx, phase.done_at) },
     input.idempotencyKey,
     'billing_generate_milestone',
+    input.overrideReason,
   );
 }
 
@@ -1509,12 +1873,16 @@ export function wipReport(ctx: WorkspaceContext, input: WipReportInput = {}): Re
     if (w.oldestDay === null || day < w.oldestDay) w.oldestDay = day;
   }
 
+  // US-B02.35: what a Kostendach no longer pays is named beside the value, so nobody books it as work the customer owes.
+  const plans = ceilingPlans(ctx, rows).plans;
+  const beyond = (w: WipRow): number => plans.find((plan) => plan.projectId === w.projectId && plan.currency === w.currency)?.overMinor ?? 0;
   const asOfMs = Date.parse(`${asOf}T00:00:00Z`);
   const wipRows = [...byProject.values()].map((w) => ({
     projectId: w.projectId,
     contactId: w.contactId,
     currency: w.currency,
     wipRappen: w.wipRappen,
+    ...(beyond(w) > 0 ? { overCeilingRappen: beyond(w) } : {}),
     minutes: w.minutes,
     entryCount: w.entryCount,
     oldestEntryDate: w.oldestDay,
@@ -1522,6 +1890,116 @@ export function wipReport(ctx: WorkspaceContext, input: WipReportInput = {}): Re
   }));
   const totals = totalsByCurrency(wipRows.map((w) => ({ currency: w.currency, value: w.wipRappen })));
   return ok({ rows: wipRows, totals, totalRappen: singleTotal(totals), asOf });
+}
+
+/**
+ * What closing a project leaves to bill (US-B02.10): approved hours nobody billed, by currency, and the open billable
+ * expenses. Closing stays free: the hours can be billed from the closed project. The value is shown to `billing.read`.
+ */
+export function unbilledOnClose(ctx: WorkspaceContext, projectId: string): Record<string, unknown> | undefined {
+  const rows = eligibleEntries(ctx, { projectId });
+  const openExpenses = openRebillItems(ctx, { projectId }).length;
+  if (rows.length === 0 && openExpenses === 0) return undefined;
+  const totals = totalsByCurrency(rows.map((row) => ({ currency: row.rate_currency, value: valueOf(ctx, row) })));
+  return {
+    entryCount: rows.length,
+    minutes: rows.reduce((sum, row) => sum + billedMinutesOf(ctx, row), 0),
+    openExpenses,
+    ...(ctx.capabilities.assert('billing.read').ok ? { totals } : {}),
+  };
+}
+
+// --- US-B02.35: the Kostendach of the projects -----------------------------------------------------------
+
+/**
+ * The projects whose Kostendach an invoice passes as it stands: a person changed the draft, or an addition was
+ * withdrawn since. What `billing_generate_invoice` drafts never does; a change by hand is a person's, so it is said, at
+ * the change and at the issue, never refused. A pure read. Mandat invoices do not count.
+ */
+export function pastCeilingWarnings(ctx: WorkspaceContext, documentId: string): unknown[] {
+  if (ctx.store.db.prepare('SELECT 1 FROM project WHERE workspace_id = ? AND ceiling_minor IS NOT NULL LIMIT 1').get(ctx.workspaceId) === undefined) return [];
+  if (isMandateInvoice(ctx, documentId)) return [];
+  const projects = ctx.store.db
+    .prepare(
+      `SELECT DISTINCT p.id, p.code, p.name, p.currency, p.billing_method, p.ceiling_minor FROM document_line dl
+         JOIN document d ON d.id = dl.document_id AND d.workspace_id = dl.workspace_id
+         JOIN (${HOURS_LINES_SQL}) h ON h.line_id = dl.id
+         JOIN project p ON p.id = h.project_id AND p.workspace_id = dl.workspace_id
+        WHERE dl.workspace_id = ? AND dl.document_id = ? AND p.ceiling_minor IS NOT NULL AND d.type = 'invoice' AND d.currency = p.currency
+        ORDER BY p.code`,
+    )
+    .all(ctx.workspaceId, ctx.workspaceId, ctx.workspaceId, documentId) as (CeilingProject & { code: string; name: string })[];
+  return projects.flatMap((project) => {
+    const ceilingMinor = ceilingMinorOf(ctx, project);
+    const { billedMinor } = ceilingBilled(ctx, project);
+    if (ceilingMinor === null || billedMinor <= ceilingMinor) return [];
+    return [{ code: 'past_ceiling', projectId: project.id, projectCode: project.code, projectName: project.name, currency: project.currency, ceilingMinor, billedMinor, pastMinor: billedMinor - ceilingMinor }];
+  });
+}
+
+/**
+ * US-B02.35: lines whose sentence about the Kostendach, as `cut` wrote it, no longer says what the line leaves out. The
+ * text is the person's once drafted, so it is never edited here: the save and the issue say it. A sentence somebody
+ * reworded is not recognised. A pure read (docs/planning/lane-rulings/kostendach-sentence-design.md).
+ */
+export function ceilingNotesThatDiffer(ctx: WorkspaceContext, documentId: string): unknown[] {
+  const lines = ctx.store.db
+    .prepare(
+      `SELECT dl.id, dl.position, dl.description, dl.quantity_milli, dl.unit_price_minor, dl.line_total_minor, d.currency
+         FROM document_line dl JOIN document d ON d.id = dl.document_id AND d.workspace_id = dl.workspace_id
+        WHERE dl.workspace_id = ? AND dl.document_id = ? AND d.type = 'invoice' ORDER BY dl.position`,
+    )
+    .all(ctx.workspaceId, documentId) as { id: string; position: number; currency: string; description: string | null; quantity_milli: number; unit_price_minor: number; line_total_minor: number }[];
+  // Known by its words and its amounts, whatever spaces or line breaks a person put around or into it.
+  const plain = (text: string): string => text.replace(/\s+/g, ' ');
+  const digits = (text: string): string => text.replace(/\D/g, '');
+  const AMOUNT = "[A-Z]{3} \\d(?: ?[\\d'’.,])*";
+  return lines.flatMap((line) => {
+    const leftOutMinor = lineGross(line.quantity_milli, line.unit_price_minor) - line.line_total_minor;
+    for (const lang of Object.keys(WORDS) as LineLang[]) {
+      const { ceiling, notBilled } = WORDS[lang];
+      const said = [...plain(line.description ?? '').matchAll(fixedPattern(`${ceiling} ${AMOUNT} ?: ?(${AMOUNT}) ${notBilled}`, 'g'))].map((m) => m[1] as string);
+      if (said.length === 0) continue;
+      const is = digits(moneyText(leftOutMinor, line.currency, lang));
+      const own = said.every((x) => x.startsWith(line.currency));
+      // Two texts joined on one line name two parts: together they have to say what the line leaves out.
+      const fits = leftOutMinor >= 0 && own && (said.every((x) => digits(x) === is) || said.reduce((sum, x) => sum + Number(digits(x)), 0) === Number(is));
+      return fits ? [] : [{ code: 'ceiling_note_differs', lineId: line.id, position: line.position, says: said.join(', '), leftOutMinor, currency: line.currency }];
+    }
+    return [];
+  });
+}
+
+/** The issue of an invoice past the Kostendach: said in the answer, and kept in the project's history. */
+export function invoiceIssuedPastCeiling(ctx: WorkspaceContext, documentId: string): unknown[] {
+  const past = pastCeilingWarnings(ctx, documentId);
+  for (const w of past as { projectId: string }[]) ctx.audit.record({ entityKind: 'project', entityId: w.projectId, action: 'ceiling_passed', actor: ctx.actor, at: ctx.clock.now() });
+  return [...past, ...ceilingNotesThatDiffer(ctx, documentId)];
+}
+
+/**
+ * Where each Kostendach stands: billed (drafts named apart), recorded and not billed, what is left, what the ceiling
+ * no longer pays, and the invoices that answered it differently with their reason. One project, or every project that
+ * is not closed; `reachedOnly` keeps those at `billing.ceiling_alert_percent`. A pure read.
+ */
+export function ceilingStatus(ctx: WorkspaceContext, input: { projectId?: string; reachedOnly?: boolean } = {}): Result {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT id, code, name, status, currency, billing_method, ceiling_minor FROM project
+        WHERE workspace_id = ? AND ${input.projectId !== undefined ? 'id = ?' : "status <> 'closed' AND ceiling_minor IS NOT NULL AND COALESCE(is_template, 0) = 0"} ORDER BY code`,
+    )
+    .all(ctx.workspaceId, ...(input.projectId !== undefined ? [input.projectId] : [])) as (CeilingProject & { code: string; name: string; status: string })[];
+  if (input.projectId !== undefined && rows.length === 0) return err('project_not_found', { projectId: input.projectId });
+  const percent = getSetting<number>(ctx, 'billing.ceiling_alert_percent');
+  const overrides = ctx.store.db.prepare('SELECT invoice_id AS invoiceId, mode, reason, actor, at FROM project_ceiling_override WHERE workspace_id = ? AND project_id = ? ORDER BY at, id');
+  const ceilings = rows.flatMap((row) => {
+    const standing = ceilingStanding(ctx, row);
+    if (standing === null) return [];
+    const reached = percent > 0 && standing.usedBp >= percent * 100;
+    if (input.reachedOnly === true && !reached) return [];
+    return [{ code: row.code, name: row.name, status: row.status, ...standing, reached, overrides: overrides.all(ctx.workspaceId, row.id) }];
+  });
+  return ok({ ceilings, alertPercent: percent, mode: getSetting<string>(ctx, 'billing.project_ceiling') });
 }
 
 // --- why an entry is locked (pj-appr-why, the billing half) --------------------------------------------

@@ -45,6 +45,7 @@ const SHORT_OF_REASON: Readonly<Record<string, string>> = {
   vendor_bill_amount: 'amount',
   own_account_transfer: 'transfer',
   own_account_transfer_booked: 'transfer',
+  own_account_transfer_other_currency: 'transfer',
   history: 'history',
   journal_history: 'journal',
   model_suggested: 'model',

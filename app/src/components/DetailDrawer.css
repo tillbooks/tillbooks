@@ -90,10 +90,12 @@
   border-top: 1px solid var(--t-border);
 }
 
-/* Actions pinned to the foot, primary at the right edge. */
+/* Actions pinned to the foot, primary at the right edge. More acts than the panel is wide take a second
+   row: the row is right-aligned, so without the wrap the first button left the panel at its left edge. */
 .drawer-foot {
   flex: 0 0 auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--t-space-1);

@@ -273,6 +273,8 @@ export function mergeDeals(
     // Every other row that names the deal moves too: documents linked by deal_id (quotes, orders, invoices), filed
     // files, and own field values the survivor does not carry itself (the survivor's own value wins and the merged
     // one is dropped, named in fieldsDropped). The merged deal's own history stays: it is append-only (schema.ts).
+    // A draft of the merged deal is written here, so it is another version (US-A10.31); an issued document keeps its own.
+    db.prepare("UPDATE document SET draft_version = draft_version + 1 WHERE workspace_id = ? AND deal_id = ? AND status = 'draft'").run(ctx.workspaceId, merged.id);
     const movedDocuments = db.prepare('UPDATE document SET deal_id = ? WHERE workspace_id = ? AND deal_id = ?').run(survivor.id, ctx.workspaceId, merged.id).changes;
     const movedFiles = db.prepare(`UPDATE stored_file SET entity_id = ? WHERE workspace_id = ? AND entity_kind = 'deal' AND entity_id = ?`).run(survivor.id, ctx.workspaceId, merged.id).changes;
     const fieldsDropped = (db

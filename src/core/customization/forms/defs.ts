@@ -94,7 +94,16 @@ export const FORM_DEFS: readonly FormDef[] = [
           field('revenue_account', 'Ertragskonto', 'Revenue account', { requirable: true }),
         ],
       },
-      { key: 'purchase', label: { en: 'Purchase', 'de-CH': 'Einkauf' }, fields: [field('cost_price', 'Einstandspreis', 'Cost price', { requirable: true })] },
+      {
+        key: 'purchase',
+        label: { en: 'Purchase', 'de-CH': 'Einkauf' },
+        fields: [
+          field('cost_price', 'Einstandspreis', 'Cost price', { requirable: true }),
+          // US-D00.14a
+          field('input_tax_code', 'MWST-Code Einkauf', 'Input VAT code', { requirable: true }),
+          field('expense_account', 'Aufwandkonto', 'Expense account', { requirable: true }),
+        ],
+      },
       {
         key: 'stock',
         label: { en: 'Stock', 'de-CH': 'Lager' },
@@ -113,6 +122,19 @@ export const FORM_DEFS: readonly FormDef[] = [
       // D00 S4a (US-D00.18): the components of a set, on in the owner's standard layout and shown only on a set
       // (presence `set`); appended, so no shipped key moves.
       { key: 'set_components', label: { en: 'Set', 'de-CH': 'Set' }, presence: 'set', fields: [field('components', 'Bestandteile', 'Components')] },
+      // D00 slice G3 (US-D00.41, .46): the stock type, sold and purchased, the sale block. Off by default (D278: a
+      // one-person book draws no new group); appended, so no shipped key moves.
+      {
+        key: 'type',
+        label: { en: 'Type', 'de-CH': 'Typ' },
+        defaultHidden: true,
+        fields: [
+          field('stock_type', 'Lagerart', 'Stock type'),
+          field('is_sold', 'Wird verkauft', 'Sold'),
+          field('is_purchased', 'Wird eingekauft', 'Purchased'),
+          field('sale_block', 'Verkaufssperre', 'Sale block'),
+        ],
+      },
     ],
     // The editor's first seven groups (G23 at 0da623de5) fold into the owner's Verkauf and Einkauf (23.11.2026):
     // the price, the currency and unit, the VAT code and the revenue account are Verkauf; the cost price moved to

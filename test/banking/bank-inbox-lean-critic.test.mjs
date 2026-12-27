@@ -424,6 +424,7 @@ test('re-critic L5: a line whose EndToEndId names a run item that is no candidat
   // Line A takes item 0's payment; A2 names item 0 too, so its only candidate is item 1's payment.
   must(bookBankLine(t.ctx, { bankTxnId: lines.A, target: { kind: 'existing_entry', entryId: items[0].entryId }, idempotencyKey: 'rl5-a' }));
   const p = lineOf(must(listBankInbox(t.ctx, { status: 'open' })), lines.A2).proposal;
-  assert.equal(p.target?.entryId, items[1].entryId);
+  // A39 §4.3 (23.12.2026): the line names item 0, and the sibling is another supplier's money: named, not offered.
+  assert.deepEqual([p.target, p.reasonParams.entryId, p.reasonParams.undecided], [null, items[1].entryId, true]);
   assert.notEqual(p.certainty, 'sure', 'the line names another payment: the sibling is not proven');
 });

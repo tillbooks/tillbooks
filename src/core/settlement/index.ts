@@ -20,6 +20,8 @@ export {
   readStoredTemplate,
 } from './template.js';
 export type { KindRule, SettlementTemplate, SetSettlementTemplateOk, GetSettlementTemplateOk } from './template.js';
+export { settlementClearingOffers, settlementClearingQuestion } from './clearingQuestion.js';
+export type { SettlementClearingOffersOk, SettlementClearingQuestionOk } from './clearingQuestion.js';
 export {
   importSettlement,
   prevalidateImportSettlement,
@@ -102,13 +104,67 @@ export type { ResolveSettlementEventOk, ResolveSettlementEventInput, TestResolut
 // A42, the Umsatz review.
 export { handledOutsideOf, latestInclusionsOf } from './overrides.js';
 export type { InclusionRow } from './overrides.js';
+export {
+  stateSettlementReading,
+  answerSettlementRows,
+  settlementReadings,
+  prevalidateStateSettlementReading,
+  prevalidateAnswerSettlementRows,
+  READING_REFUSALS,
+} from './readingAnswer.js';
+export type { StateSettlementReadingOk, AnswerSettlementRowsOk, SettlementReadingsOk } from './readingAnswer.js';
+export { READING_ANSWERS } from './readings.js';
+export {
+  answerSettlementSale,
+  stateSettlementNumbers,
+  settlementSaleQuestions,
+  prevalidateAnswerSettlementSale,
+  prevalidateStateSettlementNumbers,
+  SALE_REFUSALS,
+} from './saleAnswer.js';
+export type { AnswerSettlementSaleOk, StateSettlementNumbersOk, SettlementSaleQuestionsOk } from './saleAnswer.js';
+export { NUMBERS_ANSWERS, SALE_ANSWERS } from './saleInvoice.js';
+export { bookSettlementSales, prevalidateBookSettlementSales } from './saleBooking.js';
+export type { BookSettlementSalesOk } from './saleBooking.js';
+export { PAIR_ANSWERS } from './salePair.js';
+export { prevalidateStateSettlementPair, settlementPairQuestions, stateSettlementPair } from './pairAnswer.js';
+export type { SettlementPairQuestionsOk, StateSettlementPairOk } from './pairAnswer.js';
+export type { ReadingFinding } from './readingFindings.js';
+export type { SaleFinding } from './saleFindings.js';
 export { setSettlementEventIgnored, prevalidateSetSettlementEventIgnored, INCLUSION_REFUSALS, INCLUSION_REASON_MAX } from './inclusion.js';
 export type { SetSettlementEventIgnoredOk, SetSettlementEventIgnoredInput } from './inclusion.js';
 export { settlementReview, periodAround, periodPartOf, reviewPeriodOf, emailOf, REVIEW_PERIODS } from './review.js';
 export type { SettlementReviewOk, SettlementReviewInput, ReviewRow, ReviewTotals, PayoutCheck } from './review.js';
 // D203, the turnover from the books and the periods' booking state.
-export { turnoverSummary, settlementPeriods, compareWindowOf, TURNOVER_COMPARE, TURNOVER_MAX_DAYS, TURNOVER_TOP_MAX } from './turnover.js';
-export type { TurnoverSummaryOk, TurnoverSummaryInput, TurnoverFigures, TurnoverSourceFigure, TurnoverMonth, TurnoverCustomer, SettlementPeriodsOk, SettlementPeriodsInput, SettlementPeriod, SettlementPeriodState } from './turnover.js';
+export {
+  turnoverSummary,
+  turnoverEntries,
+  settlementPeriods,
+  compareWindowOf,
+  TURNOVER_COMPARE,
+  TURNOVER_MAX_DAYS,
+  TURNOVER_TOP_MAX,
+  TURNOVER_FIGURES,
+  TURNOVER_ENTRIES_MAX,
+} from './turnover.js';
+export type { TurnoverEntriesOk, TurnoverEntriesInput, TurnoverEntry, TurnoverFigure, TurnoverSummaryOk, TurnoverSummaryInput, TurnoverFigures, TurnoverSourceFigure, TurnoverMonth, TurnoverCustomer, SettlementPeriodsOk, SettlementPeriodsInput, SettlementPeriod, SettlementPeriodState } from './turnover.js';
+// turnover-2, the person's Umsatz board: its charts, their figures and the bookings behind each.
+export {
+  turnoverBoardGet,
+  turnoverChartData,
+  turnoverEntriesOf,
+  turnoverAsk,
+  turnoverChartAdd,
+  turnoverChartUpdate,
+  turnoverChartRemove,
+  turnoverBoardArrange,
+  turnoverBoardReset,
+  turnoverBoardRestore,
+  turnoverMarksClear,
+  turnoverSeatRefusal,
+  turnoverStartSet,
+} from './turnoverBoard.js';
+export { TURNOVER_MEASURES, TURNOVER_GROUPINGS, TURNOVER_SPLITS, TURNOVER_TYPES, TURNOVER_PERIODS, TURNOVER_ROWS_MAX } from './turnoverSpec.js';
 export { derivationOf } from './derivation.js';
 export type { SettlementDerivation, PlatformFeeWaiverReason } from './derivation.js';
 // A43 §2, the table door: a CSV or XLSX export to a till-settlement/v1 document, and its per-source mapping.

@@ -16,9 +16,16 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { daysBetween } from './calendar.js';
+import { dueExtensions, effectiveDueDay } from '../debtors/dueDay.js';
+import { liveAllocation } from '../payments/allocationLive.js';
 
 /** The fewest samples a customer needs before their own history is used (else the pool). */
 export const MIN_SAMPLES = 3;
+
+/** The quantile a caller may ask for, in percent, and the one used when it names none. */
+export const DELAY_QUANTILE_MIN = 50;
+export const DELAY_QUANTILE_MAX = 95;
+export const DELAY_QUANTILE_DEFAULT = 80;
 
 /** The nearest-rank quantile (`q` in percent, 1..99) of `samples`, or null when empty. */
 export function nearestRank(samples: readonly number[], q: number): number | null {
@@ -71,10 +78,10 @@ export interface DelayHistory {
 export function readDelayHistory(ctx: WorkspaceContext, asOf: string): DelayHistory {
   const rows = ctx.store.db
     .prepare(
-      `SELECT d.contact_id AS customer, d.due_date AS due, MAX(p.date) AS settled
+      `SELECT d.id AS id, d.contact_id AS customer, d.due_date AS due, MAX(p.date) AS settled
          FROM document d
          JOIN payment_allocation a
-           ON a.workspace_id = d.workspace_id AND a.target_kind = 'document' AND a.target_id = d.id
+           ON a.workspace_id = d.workspace_id AND a.target_kind = 'document' AND a.target_id = d.id AND ${liveAllocation('a')}
          JOIN payment p
            ON p.workspace_id = a.workspace_id AND p.id = a.payment_id AND p.status = 'posted'
         WHERE d.workspace_id = ? AND d.type = 'invoice' AND d.status = 'settled'
@@ -82,15 +89,34 @@ export function readDelayHistory(ctx: WorkspaceContext, asOf: string): DelayHist
         GROUP BY d.id
         ORDER BY d.id`,
     )
-    .all(ctx.workspaceId, asOf) as { customer: string; due: string; settled: string }[];
+    .all(ctx.workspaceId, asOf) as { id: string; customer: string; due: string; settled: string }[];
+  // D344 (US-A16.22): a customer who paid on the agreed day paid on time.
+  const agreed = dueExtensions(ctx, asOf);
   const byCustomer = new Map<string, number[]>();
   const pooled: number[] = [];
   for (const r of rows) {
-    const s = daysBetween(r.due, r.settled);
+    const s = daysBetween(effectiveDueDay(agreed, r.id, r.due) as string, r.settled);
     pooled.push(s);
     const list = byCustomer.get(r.customer) ?? [];
     list.push(s);
     byCustomer.set(r.customer, list);
   }
   return { byCustomer, pooled };
+}
+
+/** The invoices whose last standing payment lies in the window, with the day they were issued: the same join, for the days to payment of the dashboard (F00). */
+export function paidInvoicesBetween(ctx: WorkspaceContext, w: { readonly from: string; readonly to: string }): { issued: string; settled: string }[] {
+  return ctx.store.db
+    .prepare(
+      `SELECT d.issue_date AS issued, MAX(p.date) AS settled
+         FROM document d
+         JOIN payment_allocation a
+           ON a.workspace_id = d.workspace_id AND a.target_kind = 'document' AND a.target_id = d.id AND ${liveAllocation('a')}
+         JOIN payment p
+           ON p.workspace_id = a.workspace_id AND p.id = a.payment_id AND p.status = 'posted'
+        WHERE d.workspace_id = ? AND d.type = 'invoice' AND d.status = 'settled' AND d.issue_date IS NOT NULL
+        GROUP BY d.id
+       HAVING MAX(p.date) >= ? AND MAX(p.date) <= ?`,
+    )
+    .all(ctx.workspaceId, w.from, w.to) as { issued: string; settled: string }[];
 }

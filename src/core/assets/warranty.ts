@@ -97,6 +97,7 @@ export const warrantyDueTickSource: TickSource = {
         // A tick occurrence has no verb, so the asset rides `result` (what a template reads) and its own field.
         payload: { input: {}, result: { asset }, asset },
         eventRef: `asset.warranty_due:${row.id}:${asset.warrantyUntil}`,
+        emittedBy: '',
       };
     });
   },

@@ -29,56 +29,11 @@
   color: var(--t-text);
 }
 
-.chk-group summary.chk-group-title {
-  cursor: pointer;
-  color: var(--t-text-dim);
-}
-
 .chk-group-empty {
   margin: 0;
   color: var(--t-text-dim);
 }
 
-.chk-runs {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-1);
-}
-
-.chk-run-link {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--t-space-1) var(--t-space-3);
-  align-items: baseline;
-  padding: var(--t-space-2) var(--t-space-3);
-  border-radius: var(--t-radius-md);
-  background: var(--t-bg-elev);
-  color: var(--t-text);
-  text-decoration: none;
-}
-
-/* A card row is chrome: its hover is the soft fill, never an underline (A2). */
-.chk-run-link:hover {
-  background: var(--t-bg-soft);
-  color: var(--t-text);
-  text-decoration: none;
-}
-
-.chk-run-link:focus-visible {
-  outline: none;
-  box-shadow: var(--t-focus-ring);
-  border-color: var(--t-focus-border);
-}
-
-.chk-run-title {
-  font-weight: 500;
-}
-
-.chk-run-range,
-.chk-run-status,
 .chk-run-progress {
   font-size: var(--t-font-body);
   line-height: var(--t-lh-body);
@@ -96,53 +51,24 @@
   gap: var(--t-space-2);
 }
 
-.chk-detail-period {
-  margin: 0;
-  color: var(--t-text-dim);
-  font-variant-numeric: tabular-nums;
-}
-
-.chk-detail-status {
-  color: var(--t-text);
-}
-
-.chk-detail-abandoned,
-.chk-detail-done {
+.chk-detail-abandoned {
   margin: 0;
   color: var(--t-text-dim);
 }
 
 .chk-journey {
+  container: chk-journey / inline-size;
   list-style: none;
   padding: 0;
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--t-space-1);
-}
-
-.chk-check-glyph {
-  display: inline-flex;
-   color: var(--t-text-dim);
-   cursor: help;
-}
-
-.chk-check-glyph:focus-visible {
-  outline: none;
-  box-shadow: var(--t-focus-ring);
-  border-color: var(--t-focus-border);
-  border-radius: var(--t-radius-sm);
 }
 
 .chk-disabled-reason {
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
   color: var(--t-text-dim);
-}
-
-.chk-detail-footer {
-  display: flex;
-  justify-content: flex-end;
 }
 
 .chk-dialog-form {
@@ -176,7 +102,6 @@
 
 /* Leg 2 (D129, design A): the row bodies that open inline under an open row. */
 
-.chk-detail-counts,
 .chk-detail-provenance {
   font-size: var(--t-font-body);
   line-height: var(--t-lh-body);
@@ -187,19 +112,11 @@
   margin: 0;
 }
 
-.chk-run-auto {
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-text-dim);
-}
-
 .chk-body {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: var(--t-space-2);
-  margin-top: var(--t-space-2);
-  padding: var(--t-space-2) var(--t-space-3);
-  border-left: 2px solid var(--t-border);
 }
 
 .chk-body-actions,
@@ -217,6 +134,21 @@
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+/* A plain yes or no stands on one line; answers that bring steps with them say so below each other. */
+.chk-choice[data-plain] {
+  flex-direction: row;
+  gap: var(--t-space-3);
+}
+
+/* An answer that stores itself leaves no act behind: no empty line for it. */
+.chk-line__acts:has(> .chk-line__owner:only-child:empty) {
+  display: none;
+}
+
+.chk-missing-rates {
+  margin: var(--t-space-1) 0 0;
 }
 
 .chk-choice legend {
@@ -303,6 +235,70 @@
   text-align: right;
 }
 
+/* Without room for its columns a preview says each one on a line of its own, its head beside it. */
+.chk-table-frame--stack {
+  container-type: inline-size;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+@container (max-width: 640px) {
+  .chk-table-frame--stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .chk-table-frame--stack :is(tbody, tfoot, tr) {
+    display: block;
+  }
+
+  .chk-table-frame--stack tbody tr {
+    padding-block: var(--t-space-1);
+    border-bottom: 1px solid var(--t-border);
+  }
+
+  .chk-table-frame--stack tbody td {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--t-space-2);
+    padding: var(--t-space-0-5) var(--t-space-2);
+    border-bottom: 0;
+    overflow-wrap: anywhere;
+    text-align: right;
+  }
+
+  .chk-table-frame--stack td[data-label]::before {
+    content: attr(data-label);
+    color: var(--t-text-dim);
+    text-align: left;
+  }
+
+  /* The row's own words are its title. */
+  .chk-table-frame--stack tbody td:not([data-label]) {
+    font-weight: 500;
+    text-align: left;
+  }
+
+  .chk-table-frame--stack tfoot {
+    position: sticky;
+    bottom: 0;
+    background: var(--t-bg-elev);
+  }
+
+  .chk-table-frame--stack tfoot tr {
+    display: flex;
+    justify-content: space-between;
+  }
+
+  .chk-table-frame--stack tfoot :is(th, td) {
+    padding: var(--t-space-1) var(--t-space-2);
+    border-top: 0;
+  }
+}
+
 .chk-figures {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
@@ -365,4 +361,128 @@
 
 .chk-dialog-lead {
   color: var(--t-text);
+}
+
+/* --- one line per step (closing-2) ---------------------------------------------------------------- */
+
+.chk-line {
+  border-top: 1px solid var(--t-border);
+}
+
+.chk-line:first-child {
+  border-top: 0;
+}
+
+.chk-line__head {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1.4fr) minmax(0, 1fr) 190px 16px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chk-line__head svg {
+  color: var(--t-text-dim);
+}
+
+.chk-line__head .chk-line__ok {
+  color: var(--t-success);
+}
+
+.chk-line__head:focus-visible {
+  outline: none;
+  border-radius: var(--t-radius-sm);
+  box-shadow: var(--t-focus-ring);
+}
+
+.chk-line__title {
+  font-weight: 500;
+}
+
+.chk-line__state,
+.chk-line__due {
+  color: var(--t-text-dim);
+}
+
+.chk-line[data-status='open'] .chk-line__state {
+  color: var(--t-text);
+}
+
+.chk-line__due[data-late] {
+  color: var(--t-warn);
+}
+
+.chk-line[data-expanded] .chk-line__chev {
+  transform: rotate(90deg);
+}
+
+.chk-line__body {
+  display: grid;
+  gap: var(--t-space-1);
+  padding: 0 0 var(--t-space-2) 26px;
+}
+
+.chk-line__note {
+  margin: 0;
+  color: var(--t-text-dim);
+}
+
+.chk-line__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.chk-line__owner {
+  margin-left: auto;
+  color: var(--t-text-dim);
+}
+
+/* The room of the list decides, not the window's: beside the menu and the periods it is as narrow as on a phone. Without
+   room for the columns the state stands under the title, and the date at its end. */
+@container chk-journey (max-width: 699px) {
+  .chk-line__head {
+    grid-template-columns: 16px minmax(0, 1fr) auto 16px;
+    row-gap: 0;
+    min-height: 52px;
+    padding-block: var(--t-space-0-5);
+  }
+
+  .chk-line__title {
+    grid-column: 2 / 4;
+    overflow-wrap: break-word;
+    hyphens: auto;
+  }
+
+  .chk-line__state {
+    grid-area: 2 / 2;
+  }
+
+  .chk-line__due {
+    grid-area: 2 / 3;
+    text-align: right;
+  }
+
+  .chk-line__chev {
+    grid-area: 1 / 4 / 3;
+  }
+}
+
+@container chk-journey (max-width: 480px) {
+  .chk-line__due {
+    display: none;
+  }
+
+  .chk-line__body {
+    padding-left: 0;
+  }
 }

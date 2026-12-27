@@ -171,6 +171,8 @@ export function addCustomer(ctx, name, key) {
 /**
  * Create AND issue an invoice, returning its row. `netMinor` defaults to the canonical 1'000.00, so
  * the default invoice is exactly the design's gross 1'081.00.
+ * @param {any} ctx
+ * @param {{ contactId?: string, netMinor?: number, taxCode?: string, key?: string, dueDate?: string, currency?: string }} [opts]
  */
 export function issueInvoice(
   ctx,

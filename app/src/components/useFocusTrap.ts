@@ -26,6 +26,9 @@
  *   - A key pressed inside ANOTHER modal is that modal's business (the feedback dialog opened from a
  *     drawer's error banner, a confirm nested in an editor): the trap neither pulls its Tab back nor
  *     answers its Escape. The topmost modal owns the keyboard.
+ *   - A control that is disabled or removed WHILE it holds focus never strands focus on <body> (see
+ *     `keepFocusInside`): a save button goes disabled while its write is in flight, and the browser then
+ *     drops focus onto the page behind the scrim and never gives it back.
  *   - On deactivation or unmount, focus returns to whatever held it before the trap opened, so the
  *     control that opened the modal is where the user lands when it closes.
  */
@@ -115,6 +118,62 @@ export function focusFirstInvalid(container: HTMLElement): boolean {
   return true;
 }
 
+/** The modal an element belongs to, or null when it sits in none. */
+function modalOf(element: Element): Element | null {
+  return element.closest('[aria-modal="true"]');
+}
+
+/**
+ * Hold focus inside `node` when the control that has it goes away, and return the function that stops.
+ *
+ * Browsers move focus off a control that can no longer hold it at the next RENDER, and onto <body>. So
+ * every save button that is disabled while its write is in flight lost focus as soon as the answer took
+ * longer than a frame, and a refused save left the keyboard user on the page behind the scrim. The DOM
+ * change is what is watched, not `blur`: browsers do not agree on firing it here.
+ *
+ *   - Focus moves to `node` before that render, so it is never on <body> in between.
+ *   - When the control can hold focus again (the save was refused) and focus still rests on `node`, the
+ *     control gets it back. A person who has moved on in the meantime is left where they are.
+ *   - A control in a modal nested inside `node` is that modal's business while it is open.
+ */
+function keepFocusInside(node: HTMLElement, self: Element | null): () => void {
+  let held: { element: Element; owner: Element | null } | null = null;
+  let waiting: HTMLElement | null = null;
+
+  const note = (element: Element | null) => {
+    held = element !== null && node.contains(element) ? { element, owner: modalOf(element) } : null;
+    if (element !== node) waiting = null;
+  };
+  const canHold = (element: Element) => element.isConnected && !element.matches(':disabled');
+
+  const onFocusIn = (event: FocusEvent) => note(event.target instanceof Element ? event.target : null);
+
+  const settle = () => {
+    if (!node.isConnected) return;
+    const current = document.activeElement;
+    if (current === node) {
+      if (waiting !== null && canHold(waiting)) waiting.focus({ preventScroll: true });
+      return;
+    }
+    // Focus is somewhere real, or the control that had it last could still hold it (a plain blur).
+    if (current !== null && current !== document.body && canHold(current)) return;
+    if (held === null || canHold(held.element)) return;
+    if (held.owner !== self && held.owner !== null && held.owner.isConnected) return;
+    const lost = held.element;
+    node.focus({ preventScroll: true });
+    waiting = lost.isConnected && lost instanceof HTMLElement ? lost : null;
+  };
+
+  note(document.activeElement);
+  document.addEventListener('focusin', onFocusIn);
+  const observer = new MutationObserver(settle);
+  observer.observe(node, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled'] });
+  return () => {
+    observer.disconnect();
+    document.removeEventListener('focusin', onFocusIn);
+  };
+}
+
 export interface FocusTrapOptions {
   /** Escape inside the trap calls this. The caller owns what "close" means. */
   onEscape?: () => void;
@@ -184,12 +243,14 @@ export function useFocusTrap(
       // confirm over an editor) or stacked beside it (the feedback dialog, portaled to the body). The
       // topmost modal owns the keyboard; this trap neither answers its Escape nor pulls its Tab back.
       const target = event.target instanceof Element ? event.target : null;
-      const owner = target?.closest('[aria-modal="true"]') ?? null;
+      const owner = target === null ? null : modalOf(target);
       if (owner !== null && owner !== self) return;
       if (event.key === 'Escape') {
         // K-29: an open popup inside the trap takes Escape first and closes itself. The trap only
         // closes the dialog once nothing inside it is open.
         if (hasOpenPopup(node)) return;
+        // So does a value that is being typed in place (`InPlace`): Escape puts the stored one back, and the drawer stays.
+        if (target?.closest('[data-holds-escape]') != null) return;
         const handler = onEscapeRef.current;
         if (handler !== undefined) {
           event.preventDefault();
@@ -223,6 +284,10 @@ export function useFocusTrap(
     };
 
     document.addEventListener('keydown', onKey, true);
-    return () => document.removeEventListener('keydown', onKey, true);
+    const release = keepFocusInside(node, self);
+    return () => {
+      release();
+      document.removeEventListener('keydown', onKey, true);
+    };
   }, [ref, active]);
 }

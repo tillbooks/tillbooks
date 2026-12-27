@@ -1,0 +1,58 @@
+{
+  "surfaces/Documents/CreditNoteDialog.tsx#CreditNoteDialog:table:1": {
+    "what": "positions to credit",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an entry form: a tick and a typed quantity per position of one invoice, in the invoice's order"
+  },
+  "surfaces/Documents/DocumentEditor.tsx#DocumentEditorBody:table:1": {
+    "what": "positions of one document, typed in",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an editor grid, the order is the document's"
+  },
+  "surfaces/Documents/DocumentEditor.tsx#DocumentEditorBody:table:2": {
+    "what": "sums of one document",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "net, MWST, total"
+  },
+  "surfaces/Documents/Documents.tsx#Documents:datatable:1": {
+    "what": "Dokumente",
+    "role": "main",
+    "todo": "done",
+    "loads": "cut:1000 of n",
+    "why": "list_documents answers truncated and total"
+  },
+  "surfaces/Documents/EntryPreview.tsx#Shown:table:1": {
+    "what": "lines of the booking a draft would make",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one booking, in the order it books"
+  },
+  "surfaces/Documents/page/OpenEntries.tsx#OpenList:rows:1": {
+    "what": "what is typed on the page and not stored yet",
+    "role": "state",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a handful of open entries of one document, each with its place on the page"
+  },
+  "surfaces/Documents/page/AfterIssue.tsx#AfterIssue:table:1": {
+    "what": "the words of an issued invoice that were corrected later",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "The corrections of one issued invoice (picked 24.12.2026): a handful of lines in the order they were made, read like a history; nothing to sort or filter."
+  },
+  "surfaces/Documents/page/MissingContainers.tsx#ContainersCard:aria-table:1": {
+    "what": "the containers missing on one draft, in the card under its chip",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a handful of containers of one document with their sum, as picked: a short card, nothing to sort"
+  }
+}

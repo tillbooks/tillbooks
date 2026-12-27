@@ -11,13 +11,13 @@
  *  2. **The what-gets-recorded disclosure.** This is the in-product revDSG Art. 19 disclosure and it
  *     renders HERE, in the product, beside the control that enables it, rather than in a linked
  *     document. §6b marks the copy fixed, so the strings are used verbatim and never paraphrased.
- *  3. **The live journal**, a real table rendering each entry with the same field names
+ *  3. **The live journal**, the shared list (D311: it sorts, filters and sets its columns) rendering each entry with the same field names
  *     `renderReport` uses (Code, Exception, Action, Screen, Fields, Where), so what a user reads
  *     here is what would travel. TWO DISTINCT EMPTY STATES: "not recording" and "recording, nothing
  *     yet" are different facts, and one of them is the user's own setting. Collapsing them would
  *     tell someone who opted in that the feature is off. The cap is stated, because a capped log
  *     that presents as complete is a lie by omission.
- *  4. **The report log**, newest first, every row reading "Prepared". NO ROW EVER READS "sent":
+ *  4. **The report log**, the shared list, newest first, every row reading "Prepared". NO ROW EVER READS "sent":
  *     TILL hands a report to the mail client and cannot observe what happens next, and a tick the
  *     product did not earn is exactly what E07 forbids for the trust indicator.
  *
@@ -32,7 +32,7 @@
  * so A24 can resolve capabilities (§H-TENANT). `diagnostics.scope` says that on screen rather than
  * letting a user assume a workspace boundary protects a file that it does not.
  */
-import { useCallback, useEffect, useId, useState, type ReactNode, type SVGProps } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode, type SVGProps } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { IconButton } from '../../components/IconButton';
@@ -41,8 +41,12 @@ import { SettingRow } from '../../components/SettingRow';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatDate, type I18n } from '../../i18n';
-import { ErrorBanner, PermissionDenied, Skeleton, useRevealAfterDelay } from '../../components/states';
+import { ErrorBanner, PermissionDenied, Skeleton } from '../../components/states';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
 import { Modal } from '../../components/Modal';
+import { PageExplain } from '../../components/PageExplain';
+import type { PageExplainKey } from '../../components/pageExplains';
 import './Diagnostics.css';
 
 /** The Clear now confirmation is a consequential dialog. Held as a value so the Modal role travels as
@@ -103,12 +107,12 @@ const KIND_TITLE_TO_MEMBER: Record<string, string> = {
 /** §H-ENUM, mirrored from `src/core/support/redact.ts`. */
 const ENTRY_KINDS = ['verb_error', 'unhandled_exception', 'transport_error'] as const;
 
-/**
- * The report log paginates here (§6, "at scale"). Client-side view state, deliberately NOT a
- * `saved_views` row: that table is workspace-scoped and keyed on a registered `entity_kind`, and
- * this spec has neither by construction.
- */
-const PAGE_SIZE = 20;
+const NO_ENTRIES: readonly DiagnosticEntry[] = [];
+const NO_REPORTS: readonly FeedbackRow[] = [];
+/** A journal entry has no id of its own: two of one instant are told apart by what they say. */
+const entryKey = (entry: DiagnosticEntry): string =>
+  `${entry.at} ${entry.kind} ${entry.code ?? ''} ${entry.name ?? ''} ${entry.action ?? ''} ${entry.surface ?? ''} ${(entry.frames ?? []).join(' ')}`;
+const reportKey = (report: FeedbackRow): string => report.feedbackId;
 
 function isDenied(error: Err): boolean {
   return error.error === 'permission_denied' || error.error === 'forbidden';
@@ -191,7 +195,7 @@ function ClearConfirm({ onConfirm, onCancel }: { onConfirm: () => void; onCancel
 }
 
 /** A panel shell matching the other operational panels' own, so they read as one screen. */
-function Panel({ title, info, children }: { title: string; info?: string; children: ReactNode }) {
+function Panel({ title, explain, children }: { title: string; explain?: PageExplainKey; children: ReactNode }) {
   const headingId = useId();
   return (
     <section className="setup-panel diag-panel" aria-labelledby={headingId}>
@@ -199,103 +203,61 @@ function Panel({ title, info, children }: { title: string; info?: string; childr
         <h2 id={headingId} className="setup-panel-title">
           {title}
         </h2>
-        {info !== undefined && <IconButton icon="info" small context={info} />}
+        {explain !== undefined && <PageExplain of={explain} />}
       </div>
       {children}
     </section>
   );
 }
 
-const JOURNAL_COLUMNS = ['at', 'kind', 'code', 'name', 'action', 'surface', 'detailKeys', 'frames'] as const;
-
-/**
- * The journal's loading state: the table's own shape (the real head strip over placeholder rows),
- * never a spinner (DESIGN.md). K-34 (D137): it is invisible for the first 200ms, so a local read
- * that answers in ten milliseconds never flashes it.
- */
-function JournalSkeleton() {
+/** The journal's columns: one per field of an entry, in the words a report uses. */
+function useJournalColumns(): TableColumn<DiagnosticEntry>[] {
   const t = useT();
-  const revealRef = useRevealAfterDelay();
-  return (
-    <div ref={revealRef} className="diag-table-wrap skeleton-region" role="status" aria-busy="true" aria-live="polite" data-pending="">
-      <span className="visually-hidden">{t('states.loading.label')}</span>
-      <table className="diag-table">
-        <caption className="visually-hidden">{t('diagnostics.journal.title')}</caption>
-        <thead>
-          <tr>
-            {JOURNAL_COLUMNS.map((column) => (
-              <th key={column} scope="col">
-                {t(`diagnostics.col.${column}`)}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {[0, 1, 2].map((row) => (
-            <tr key={row}>
-              {JOURNAL_COLUMNS.map((column) => (
-                <td key={column}>
-                  <span className="skeleton diag-skeleton-cell" />
-                </td>
+  return useMemo(() => {
+    const none = t('diagnostics.value.none');
+    const header = (key: string) => t(`diagnostics.col.${key}`);
+    return [
+      {
+        key: 'at',
+        header: header('at'),
+        kind: 'date',
+        name: true,
+        value: (entry) => entry.at.slice(0, 10),
+        // P11: the visible date goes through the shared formatter and never inlines a separator;
+        // the machine-readable ISO instant stays on the element itself.
+        render: (entry) => <time dateTime={entry.at}>{formatDate(entry.at)}</time>,
+      },
+      { key: 'kind', header: header('kind'), kind: 'category', value: (entry) => labelFor(t, ENTRY_KINDS, 'diagnostics.kind', entry.kind) },
+      { key: 'code', header: header('code'), value: (entry) => entry.code ?? null, render: (entry) => entry.code ?? none },
+      { key: 'name', header: header('name'), value: (entry) => entry.name ?? null, render: (entry) => entry.name ?? none },
+      { key: 'action', header: header('action'), value: (entry) => entry.action ?? null, render: (entry) => entry.action ?? none },
+      { key: 'surface', header: header('surface'), value: (entry) => entry.surface ?? null, render: (entry) => entry.surface ?? none },
+      {
+        key: 'detailKeys',
+        header: header('detailKeys'),
+        value: (entry) => (entry.detailKeys ?? []).join(', '),
+        render: (entry) => (entry.detailKeys ?? []).join(', ') || none,
+      },
+      {
+        key: 'frames',
+        header: header('frames'),
+        fill: true,
+        value: (entry) => (entry.frames ?? []).join(', '),
+        render: (entry) =>
+          (entry.frames ?? []).length === 0 ? (
+            none
+          ) : (
+            <ul className="diag-frames">
+              {(entry.frames ?? []).map((frame) => (
+                <li key={frame}>
+                  <code>{frame}</code>
+                </li>
               ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-/** The journal itself: one row per entry, in the order a report would carry them. */
-function JournalTable({ entries }: { entries: readonly DiagnosticEntry[] }) {
-  const t = useT();
-  const none = t('diagnostics.value.none');
-  return (
-    <div className="diag-table-wrap">
-      <table className="diag-table">
-        <caption className="visually-hidden">{t('diagnostics.journal.title')}</caption>
-        <thead>
-          <tr>
-            {JOURNAL_COLUMNS.map((column) => (
-              <th key={column} scope="col">
-                {t(`diagnostics.col.${column}`)}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {entries.map((entry, index) => (
-            <tr key={`${entry.at}-${index}`}>
-              <td>
-                {/* P11: the visible date goes through the shared formatter and never inlines a
-                    separator; the machine-readable ISO instant stays on the element itself. */}
-                <time dateTime={entry.at}>{formatDate(entry.at)}</time>
-              </td>
-              <td>{labelFor(t, ENTRY_KINDS, 'diagnostics.kind', entry.kind)}</td>
-              <td>{entry.code ?? none}</td>
-              <td>{entry.name ?? none}</td>
-              <td>{entry.action ?? none}</td>
-              <td>{entry.surface ?? none}</td>
-              <td>{(entry.detailKeys ?? []).join(', ') || none}</td>
-              <td>
-                {(entry.frames ?? []).length === 0 ? (
-                  none
-                ) : (
-                  <ul className="diag-frames">
-                    {(entry.frames ?? []).map((frame) => (
-                      <li key={frame}>
-                        <code>{frame}</code>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
+            </ul>
+          ),
+      },
+    ];
+  }, [t]);
 }
 
 type JournalState =
@@ -313,6 +275,16 @@ function DiagnosticsPanel({ workspaceId }: { workspaceId: string }) {
   const [busy, setBusy] = useState(false);
   const [writeError, setWriteError] = useState<Err | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const columns = useJournalColumns();
+  // The order a report would carry them in; `get_diagnostics` keeps the last 20 by design.
+  const journal = useTableList<DiagnosticEntry>({
+    id: 'diagnostics-journal',
+    name: t('diagnostics.journal.title'),
+    columns,
+    rows: state.kind === 'ready' ? state.entries : NO_ENTRIES,
+    rowKey: entryKey,
+    loads: 'all',
+  });
 
   const load = useCallback(async () => {
     setState({ kind: 'loading' });
@@ -381,16 +353,8 @@ function DiagnosticsPanel({ workspaceId }: { workspaceId: string }) {
     />
   );
 
-  /** The fixed Art. 19 disclosure, one hover away in every state: it explains the control, not the data. */
-  const disclosureInfo = [
-    t('diagnostics.scope'),
-    `${t('diagnostics.captured.title')}: ${t('diagnostics.captured.list')}`,
-    t('diagnostics.captured.never'),
-    t('diagnostics.at_rest'),
-  ].join(' ');
-
   return (
-    <Panel title={t('diagnostics.title')} info={disclosureInfo}>
+    <Panel title={t('diagnostics.title')} explain="diagnostics">
       {/* §H-TENANT stated on screen: these files are machine-scope, and the workspace every call
           carries is there only so A24 can resolve capabilities. The scope sentence and the Art. 19
           disclosure sit behind the (i) beside the title. */}
@@ -402,7 +366,7 @@ function DiagnosticsPanel({ workspaceId }: { workspaceId: string }) {
         <SettingRow
           label={t('diagnostics.capture.label')}
           labelId={`${captureId}-name`}
-          note={t('diagnostics.capture.hint')}
+          warning={t('diagnostics.capture.hint')}
           dataKey="diagnostics-capture"
         >
           <input
@@ -412,7 +376,7 @@ function DiagnosticsPanel({ workspaceId }: { workspaceId: string }) {
             checked={state.capture}
             disabled={busy}
             aria-labelledby={`${captureId}-name`}
-            aria-describedby={`${captureId}-name-note`}
+            aria-describedby={`${captureId}-name-warning`}
             onChange={(event) => void onToggle(event.target.checked)}
           />
         </SettingRow>
@@ -438,10 +402,8 @@ function DiagnosticsPanel({ workspaceId }: { workspaceId: string }) {
 
       <div className="diag-panel-head">
         <h3 className="diag-subtitle">{t('diagnostics.journal.title')}</h3>
-        <IconButton icon="info" small context={t('diagnostics.cap')} />
+        <PageExplain of="diagnosticsCap" />
       </div>
-
-      {state.kind === 'loading' && <JournalSkeleton />}
 
       {state.kind === 'denied' && (
         /* The padlock, with Clear now still in the panel foot below it. Reading what was recorded
@@ -464,17 +426,19 @@ function DiagnosticsPanel({ workspaceId }: { workspaceId: string }) {
         />
       )}
 
+      {(state.kind === 'loading' || (state.kind === 'ready' && state.entries.length > 0)) && (
+        <DataTable list={journal} caption={t('diagnostics.journal.title')} loading={state.kind === 'loading'} skeletonRows={3} />
+      )}
+
       {state.kind === 'ready' &&
-        (state.entries.length > 0 ? (
-          <JournalTable entries={state.entries} />
-        ) : (
+        state.entries.length === 0 && (
           /* TWO distinct empty states from two distinct predicates. Capture off names the switch as
              its next action; capture on says nothing has happened since. One sentence for both
              would tell a user who opted in that the feature is off. */
           <p className="diag-empty" role="status">
             {state.capture ? t('diagnostics.empty.on') : t('diagnostics.empty.off')}
           </p>
-        ))}
+        )}
 
       <div className="diag-journal-foot">{clearButton}</div>
 
@@ -489,14 +453,11 @@ type LogState =
   | { kind: 'error'; error: Err }
   | { kind: 'ready'; reports: FeedbackRow[] };
 
-const LOG_COLUMNS = ['subject', 'kind', 'at', 'state', 'actions'] as const;
-
 /** Panel 2: the reports already written, newest first, none of them claiming to have been sent. */
 function FeedbackLogPanel({ workspaceId }: { workspaceId: string }) {
   const t = useT();
   const client = useClient();
   const [state, setState] = useState<LogState>({ kind: 'loading' });
-  const [page, setPage] = useState(0);
   const [copied, setCopied] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -508,7 +469,6 @@ function FeedbackLogPanel({ workspaceId }: { workspaceId: string }) {
     }
     const body = resp.body as { reports?: FeedbackRow[] };
     setState({ kind: 'ready', reports: body.reports ?? [] });
-    setPage(0);
   }, [client, workspaceId]);
 
   useEffect(() => {
@@ -531,14 +491,79 @@ function FeedbackLogPanel({ workspaceId }: { workspaceId: string }) {
     }
   }
 
-  const reports = state.kind === 'ready' ? state.reports : [];
-  const pageCount = Math.max(1, Math.ceil(reports.length / PAGE_SIZE));
-  const current = Math.min(page, pageCount - 1);
-  const from = current * PAGE_SIZE;
-  const visible = reports.slice(from, from + PAGE_SIZE);
+  const reports = state.kind === 'ready' ? state.reports : NO_REPORTS;
+  const columns = useMemo<TableColumn<FeedbackRow>[]>(
+    () => [
+      {
+        key: 'subject',
+        header: t('feedback.log.col.subject'),
+        name: true,
+        fill: true,
+        render: (report) => (
+          <>
+            <span className="diag-log-subject">{report.subject}</span>
+            <code className="diag-log-path">{report.path}</code>
+          </>
+        ),
+      },
+      {
+        key: 'kind',
+        header: t('feedback.log.col.kind'),
+        kind: 'category',
+        value: (report) => labelFor(t, FEEDBACK_KINDS, 'feedback.kind', KIND_TITLE_TO_MEMBER[report.kind] ?? report.kind),
+      },
+      {
+        key: 'at',
+        header: t('feedback.log.col.at'),
+        kind: 'date',
+        value: (report) => report.at.slice(0, 10),
+        render: (report) => <time dateTime={report.at}>{formatDate(report.at)}</time>,
+      },
+      {
+        key: 'state',
+        header: t('feedback.log.col.state'),
+        kind: 'status',
+        value: () => t('feedback.log.state.prepared'),
+        render: () => (
+          /* Glyph plus text, never colour alone, and the only state there is. */
+          <span className="diag-state">
+            <DocumentGlyph />
+            {t('feedback.log.state.prepared')}
+          </span>
+        ),
+      },
+      {
+        key: 'actions',
+        header: t('feedback.log.col.actions'),
+        control: true,
+        render: (report) => (
+          /* The accessible name STARTS with the visible label (WCAG 2.5.3), so a voice-control user can
+             say what they read while a screen reader still hears which report the button belongs to. */
+          <IconButton
+            icon="copy"
+            small
+            name={t('feedback.log.copyPathFor', { subject: report.subject })}
+            context={t('feedback.action.copy_path')}
+            onClick={() => void copyPath(report.path)}
+          />
+        ),
+      },
+    ],
+    [t],
+  );
+  // `list_feedback` answers every report, newest first.
+  const list = useTableList<FeedbackRow>({
+    id: 'diagnostics-reports',
+    name: t('feedback.log.title'),
+    columns,
+    rows: reports,
+    rowKey: reportKey,
+    loads: 'all',
+    defaultSort: { key: 'at', dir: 'desc' },
+  });
 
   return (
-    <Panel title={t('feedback.log.title')} info={t('feedback.log.cannot_confirm')}>
+    <Panel title={t('feedback.log.title')} explain="sentReports">
       {/* The honesty rule, stated once and unconditionally (behind the (i) beside the title): no row
           below claims a send, because the handoff to the mail client is fire and forget and TILL
           never observes it. */}
@@ -558,92 +583,11 @@ function FeedbackLogPanel({ workspaceId }: { workspaceId: string }) {
           </p>
         ) : (
           <>
-            <div className="diag-table-wrap">
-              <table className="diag-table">
-                <caption className="visually-hidden">{t('feedback.log.title')}</caption>
-                <thead>
-                  <tr>
-                    {LOG_COLUMNS.map((column) => (
-                      <th key={column} scope="col">
-                        {t(`feedback.log.col.${column}`)}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.map((report) => (
-                    <tr key={report.feedbackId}>
-                      <td>
-                        <span className="diag-log-subject">{report.subject}</span>
-                        <code className="diag-log-path">{report.path}</code>
-                      </td>
-                      <td>
-                        {labelFor(
-                          t,
-                          FEEDBACK_KINDS,
-                          'feedback.kind',
-                          KIND_TITLE_TO_MEMBER[report.kind] ?? report.kind,
-                        )}
-                      </td>
-                      <td>
-                        <time dateTime={report.at}>{formatDate(report.at)}</time>
-                      </td>
-                      <td>
-                        {/* Glyph plus text, never colour alone, and the only state there is. */}
-                        <span className="diag-state">
-                          <DocumentGlyph />
-                          {t('feedback.log.state.prepared')}
-                        </span>
-                      </td>
-                      <td>
-                        {/* The accessible name STARTS with the visible label (WCAG 2.5.3), so a
-                            voice-control user can say what they read while a screen reader still
-                            hears which report the button belongs to. */}
-                        <IconButton
-                          icon="copy"
-                          small
-                          name={t('feedback.log.copyPathFor', { subject: report.subject })}
-                          context={t('feedback.action.copy_path')}
-                          onClick={() => void copyPath(report.path)}
-                        />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable list={list} caption={t('feedback.log.title')} />
 
             <p className="field-hint" role="status">
               {copied !== null ? t('feedback.log.copied') : ''}
             </p>
-
-            {reports.length > PAGE_SIZE && (
-              <div className="diag-pager">
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--sm"
-                  disabled={current === 0}
-                  onClick={() => setPage(current - 1)}
-                >
-                  {t('feedback.log.page.prev')}
-                </button>
-                <p className="field-hint">
-                  {t('feedback.log.page.status', {
-                    from: from + 1,
-                    to: from + visible.length,
-                    total: reports.length,
-                  })}
-                </p>
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--sm"
-                  disabled={current >= pageCount - 1}
-                  onClick={() => setPage(current + 1)}
-                >
-                  {t('feedback.log.page.next')}
-                </button>
-              </div>
-            )}
           </>
         ))}
     </Panel>

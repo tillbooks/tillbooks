@@ -12,6 +12,8 @@ import { getAction } from '../../dist/api/registry.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { handleDropCall } from '../../dist/api/drop-face.js';
 import { makeContext } from '../../dist/core/context.js';
+// G24 K6b: an agent files a Vorschlag through its own seat; a bare context is the host, which files none for an origin-gated verb.
+import { seatOrigin } from '../../dist/core/origin.js';
 import { enqueueDraftedAction } from '../../dist/core/agent/draftedActions.js';
 import { grantRuleAutobook, autobookDigest } from '../../dist/core/banking/autobook.js';
 import { settingsSet } from '../../dist/core/settings/settings.js';
@@ -34,7 +36,7 @@ function world() {
   const agent = (name, input) => handleRest(name, { workspaceId: t.workspaceId, ...input }, { ...t.deps, actor: 'agent' }).body;
   const person = (name, input, actor = 'user_1') => getAction(name).run({ ...t.deps, actor }, { workspaceId: t.workspaceId, ...input });
   const approve = (actionId) => must(getAction('approve_drafted_action').run({ ...t.deps, actor: 'studio' }, { workspaceId: t.workspaceId, actionId }), 'approve');
-  const agentCtx = makeContext(t.store, { workspaceId: t.workspaceId, actor: 'agent', clock: t.clock, ids: t.ids });
+  const agentCtx = makeContext(t.store, { workspaceId: t.workspaceId, actor: 'agent', clock: t.clock, ids: t.ids, origin: seatOrigin('agent', 'mcp') });
   const draft = (tool, payload, k) => {
     const d = enqueueDraftedAction(agentCtx, { actionTool: tool, payload: { workspaceId: t.workspaceId, ...payload }, dialCapability: null, idempotencyKey: `${tag}-dr-${k}` });
     assert.equal(d.ok, true, `precondition: a draft of ${tool}`);

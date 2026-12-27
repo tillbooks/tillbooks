@@ -46,11 +46,12 @@ import { consequenceSentence } from '../../lib/approval-tiers';
 import { SignedAmount } from '../../components/SignedAmount';
 import { Status } from '../../components/Status';
 import { ActionFeedback } from '../../components/ActionFeedback';
-import { AgentMarkGlyph, CashInGlyph, CashOutGlyph, ChevronDownGlyph, ChevronRightGlyph, KIND_GLYPHS, PayoutGlyph, PercentGlyph, VOCABULARY, type GlyphProps } from '../../components/icons';
+import { AgentMarkGlyph, CashInGlyph, CashOutGlyph, ChevronDownGlyph, ChevronRightGlyph, KIND_GLYPHS, PayoutGlyph, PercentGlyph, UndoGlyph, VOCABULARY, type GlyphProps } from '../../components/icons';
 import type { ReactNode } from 'react';
 import { ErrorBanner, PermissionDenied, Skeleton, refusalText, useSkeletonHold } from '../../components/states';
 import { businessDate, parseVorschlaege, recordRouteOf, rowFacts, type RowFacts, type VorschlagItem } from '../Agent/vorschlagView';
 import { accountsPhrase, readbackRows } from '../Agent/vorschlagDetails';
+import { noFileWords } from '../Agent/noFileWords';
 import { PendenzLine, type LineCommit, type OpenLineSpec } from '../Attention/PendenzLine';
 import { booksLike, draftLegs, editableLeg, missingBeleg, prefillText, ruleWords, shownSlotOf, slotRuleOf, sourceOf, textRuleOf, useLineContext, type RuleInfo, type ShownSlot } from '../Attention/lineContext';
 import { leftOpenWords } from '../Bank/payoutWarning';
@@ -61,6 +62,7 @@ import { ATTENTION_CHANGED_EVENT, announceAttentionChanged } from '../Attention/
 import { RuleConfirm, clearSavedRule, newRuleKey, planAccountsWords, readRuleSlot, repinAfterSlotChange, rulePlanOf, ruleRefusalText, saveRuleFromBooking, useAutoRuleConfirm, type RuleOutcome, type RulePlan } from '../Attention/autoRule';
 import type { Err } from '../../lib/client';
 import { usePref } from '../../lib/prefs';
+import { useSetting } from '../../lib/useSetting';
 import { BatchConfirm, SelectionDock, batchTotalsOf, parseBatchAnswer } from '../Attention/Batch';
 import { cardFacts } from './suggestionFacts';
 import { CARD_PENDENZ_QUEUES, SUGGESTION_KINDS, WIDE_SCREEN_PX, batchApprovable, batchRejectable, groupSums, groupSuggestions, idsToSend, isVatAccountNumber, kindOf, kindOfPendenz, newestFirst, postsEntry, rowsPerGroup, selectable, type DecideContext, type SuggestionKind } from './suggestionGroups';
@@ -68,6 +70,7 @@ import { parseItem, type Item as AttentionItem } from '../Attention/model';
 import { VatAgentRow, VatDueMarks, isVatPeriodStep, oneVatRowPerPeriod, vatPeriodName, vatPeriodVorschlaege } from './VatDueRow';
 import { itemSubtitle, itemTitle } from '../Attention/itemText';
 import { IssueDunningConfirm } from '../Attention/IssueDunningConfirm';
+import { useApprovalQuestion, type ApprovalSeen } from '../Agent/approvalQuestion';
 import { IconButton } from '../../components/IconButton';
 import { Fill } from './Fill';
 import { BzGrid, BzLine, BzLookScope, bzListDate, useBzColumnsFrom, useNarrowBox, useReceiptColumn } from '../../components/Buchungszeile/Buchungszeile';
@@ -76,6 +79,21 @@ import { bookDayOf } from '../../lib/bookDay';
 
 /** How many suggestions the card lists; "Alle ansehen" opens the rest in Pendenzen. */
 export const SUGGESTION_ROWS = 5;
+
+/** The confirming line names this many, then counts the rest. */
+const NAMES_SHOWN = 3;
+
+/** What `undo_bookings` came to: how many went back, how many of those wait again, and what stayed with its cause. */
+export function parseUndo(body: unknown): { undone: number; waiting: number; kept: { id: string; refusal: Err }[] } {
+  const raw = (body as { items?: unknown }).items;
+  const list = Array.isArray(raw) ? (raw as { actionId?: unknown; ok?: unknown; result?: { drafted?: unknown; refiledActionId?: unknown }; refusal?: Err }[]) : [];
+  const went = list.filter((item) => item.ok === true && item.result?.drafted !== true);
+  return {
+    undone: went.length,
+    waiting: went.filter((item) => typeof item.result?.refiledActionId === 'string').length,
+    kept: list.flatMap((item) => (item.ok === false && typeof item.actionId === 'string' ? [{ id: item.actionId, refusal: item.refusal ?? ({ ok: false, error: 'unknown' } as Err) }] : [])),
+  };
+}
 
 /** D215 point 9: at most this many further rows fill a card its row made taller; the ones that fit whole show. */
 export const SUGGESTION_FILL_ROWS = 10;
@@ -284,7 +302,11 @@ export function SuggestionsCard({
   const lineCtx = useLineContext(readyIds !== '', workspaceId, readyIds, openLineStyle === 'full');
   // D208 point 10: the bank line the last approval booked (Rückgängig reopens it), for attention.undo_seconds.
   const [undoLine, setUndoLine] = useState<string | null>(null);
-  const [lineNote, setLineNote] = useState<{ tone: 'success' | 'error' | 'info' | 'warn'; message: string } | null>(null);
+  /** Pick u4: `group` = the Vorschläge the approval this very line reports ran. Its Rückgängig lives and dies with the line, so
+   *  it can never take back something the line does not name; `attention.undo_seconds` = 0 means none. */
+  const [lineNote, setLineNote] = useState<{ tone: 'success' | 'error' | 'info' | 'warn'; message: ReactNode; detail?: string; group?: readonly VorschlagItem[] } | null>(null);
+  const undoBatch = lineNote?.group ?? [];
+  const batchUndo = useSetting(workspaceId, 'attention.batch_undo') !== 'off';
   const lineKeys = useRef(new Map<string, LineKeys>());
   useEffect(() => {
     if (undoLine === null) return undefined;
@@ -350,6 +372,16 @@ export function SuggestionsCard({
       const f = factsFor(item);
       return f.amountMinor === null ? { currency: f.currency } : { amountMinor: f.amountMinor, currency: f.currency };
     });
+  /** What approving these books, never a set-aside or an ignored line, for a sum per currency. */
+  const amountsOfPosted = (rows: readonly VorschlagItem[]) =>
+    rows.filter(postsEntry).map((item) => ({ amountMinor: factsFor(item).amountMinor, currency: factsFor(item).currency }));
+  /** At most three names, then how many more. */
+  const namesOf = (rows: readonly VorschlagItem[]): string => {
+    // In the order the card lists them, so the eye finds the same first name.
+    const listed = newestFirst([...rows], (item) => bookDayOf(businessDate(item) ?? item.createdAt), (item) => factsFor(item).subject);
+    const names = listed.slice(0, NAMES_SHOWN).map((item) => factsFor(item).subject);
+    return rows.length > NAMES_SHOWN ? t('dashboard.suggestions.batch.more', { names: names.join(', '), count: rows.length - NAMES_SHOWN }) : names.join(', ');
+  };
   useArriveLeave(listRef, shown.map((item) => item.actionId));
   // D216 Z1: the further rows' region (size-contained) takes the main grid's columns, while it is bound.
   const cardRef = useRef<HTMLElement | null>(null);
@@ -364,17 +396,20 @@ export function SuggestionsCard({
   useBzColumnsFrom(cardRef, '.uebersicht-sugg__grid', '.uebersicht-sugg__further', further.length > 0 && !further.some((item) => open.has(item.actionId)), `${shown.length}:${further.length}`);
   const showSkeleton = useSkeletonHold(load.state === 'loading');
 
+  const { ask: askFirst, dialog: approvalQuestion } = useApprovalQuestion();
   /** One decision; `withRule` is the D207 one click: the rule is saved only once the booking landed. */
   const decide = useCallback(
-    async (item: VorschlagItem, verb: Verb, plan: RulePlan | null = null) => {
+    async function decide(item: VorschlagItem, verb: Verb, plan: RulePlan | null = null, seen?: ApprovalSeen): Promise<void> {
       if (busy !== null) return;
       const ws = workspaceId;
       setBusy(item.actionId);
       if (verb === 'approve_drafted_action') setRuleNote(null);
-      const res = await client.call(verb, { workspaceId: ws, actionId: item.actionId });
+      const res = await client.call(verb, { workspaceId: ws, actionId: item.actionId, ...seen });
       if (active.current !== ws) return;
       if (isErr(res.body)) {
         setBusy(null);
+        // More than the customer has with you, or the last backup: the same approval again with what the person saw.
+        if (verb === 'approve_drafted_action' && askFirst(res.body, (seen) => void decide(item, verb, plan, seen))) return;
         const reason = refusalText(t, res.body);
         setRefusals((m) => new Map(m).set(item.actionId, reason));
         if (res.body.error === 'vorschlag_stale') reload();
@@ -396,9 +431,11 @@ export function SuggestionsCard({
         setUndoLine(item.payload.bankTxnId);
         setLineNote({ tone: 'success', message: t('attention.act.done.approve') });
       }
+      const noFile = noFileWords(t, res.body);
+      if (noFile !== null) setLineNote({ tone: 'warn', message: noFile });
       announceAttentionChanged();
     },
-    [busy, client, reload, t, workspaceId],
+    [askFirst, busy, client, reload, t, workspaceId],
   );
 
   /**
@@ -419,6 +456,8 @@ export function SuggestionsCard({
     setConfirmOpen(false);
     setLineNote(null);
     setUndoLine(null);
+    // Ticked, and nothing of it goes along: the confirming line names them, because their tick leaves with the act.
+    const stays = approve ? tickedItems.filter((item) => !ids.includes(item.actionId)) : [];
     const runningText = t(approve ? 'attention.batch.running' : 'attention.batch.rejecting');
     setBatchStatus(new Map(ids.map((id) => [id, { tone: 'running' as const, text: runningText }])));
     let body: Awaited<ReturnType<typeof client.call>>['body'];
@@ -440,17 +479,72 @@ export function SuggestionsCard({
       return;
     }
     const { done, failed } = parseBatchAnswer(body, ids);
-    setBatchStatus(new Map(failed.map((f) => [f.id, { tone: 'error' as const, text: f.refusal.error === 'vorschlag_stale' ? t('attention.vorschlag.staleShort') : refusalText(t, f.refusal) }])));
+    setBatchStatus(new Map(failed.map((f) => [f.id, { tone: 'error' as const, text: f.refusal.error === 'vorschlag_stale' && f.refusal.reason !== 'no_pin' ? t('attention.vorschlag.staleShort') : refusalText(t, f.refusal) }])));
     setTicked(new Set(failed.map((f) => f.id)));
     setGone((g) => new Set([...g, ...done]));
     const word = approve ? 'done' : 'rejected';
-    setLineNote({
-      tone: failed.length === 0 ? 'success' : 'warn',
-      message: failed.length === 0 ? t(`attention.batch.${word}All`, { count: done.length }) : t(`attention.batch.${word}Some`, { ok: done.length, refused: failed.length }),
-    });
+    const doneItems = items.filter((item) => done.includes(item.actionId));
+    if (approve && batchUndo && doneItems.length > 0) {
+      const booked = groupSums(amountsOfPosted(doneItems));
+      const bankOnly = stays.every((item) => ['out', 'in'].includes(kindOfItem(item)));
+      const said = [
+        failed.length === 0 ? '' : t('dashboard.suggestions.batch.failed', { count: failed.length, names: namesOf(items.filter((item) => failed.some((f) => f.id === item.actionId))) }),
+        stays.length === 0 ? '' : t(`dashboard.suggestions.batch.${bankOnly ? 'staysBank' : 'stays'}.${stays.length === 1 ? 'one' : 'other'}`, { count: stays.length, names: namesOf(stays) }),
+      ].filter((x) => x !== '');
+      setLineNote({
+        tone: failed.length === 0 ? 'success' : 'warn',
+        message: (
+          <>
+            {t('dashboard.suggestions.batch.done', { count: doneItems.length, names: namesOf(doneItems) })}{' '}
+            {booked.map((s) => (
+              <SignedAmount key={s.currency} minor={s.minor} currency={s.currency} className="uebersicht-sugg__donesum" />
+            ))}
+          </>
+        ),
+        ...(said.length > 0 ? { detail: said.join(' ') } : {}),
+        group: doneItems,
+      });
+    } else
+      setLineNote({
+        tone: failed.length === 0 ? 'success' : 'warn',
+        message: failed.length === 0 ? t(`attention.batch.${word}All`, { count: done.length }) : t(`attention.batch.${word}Some`, { ok: done.length, refused: failed.length }),
+      });
     batchLock.current = false;
     setBusy(null);
     if (done.length > 0) announceAttentionChanged();
+  };
+
+  /** Pick u4: every booking of the group approval goes back by its own reversal, and the same proposals wait again. */
+  const undoGroup = async () => {
+    if (undoBatch.length === 0 || busy !== null) return;
+    const ws = workspaceId;
+    const back = undoBatch;
+    setBusy(BATCH_BUSY);
+    let body: Awaited<ReturnType<typeof client.call>>['body'];
+    try {
+      body = (await client.call('undo_bookings', { workspaceId: ws, actionIds: back.map((item) => item.actionId) })).body;
+    } catch {
+      body = { ok: false, error: 'network' } as Err;
+    }
+    if (active.current !== ws) return;
+    setBusy(null);
+    if (isErr(body)) {
+      // Nothing went back: the group can be taken back again from this line.
+      setLineNote({ tone: 'error', message: refusalText(t, body), group: back });
+      return;
+    }
+    const { undone, waiting, kept } = parseUndo(body);
+    setLineNote({
+      tone: kept.length === 0 ? 'info' : 'warn',
+      message: waiting === undone ? t(`dashboard.suggestions.batch.undone.${undone === 1 ? 'one' : 'other'}`, { count: undone }) : t('dashboard.suggestions.batch.undoneSome', { count: undone, waiting }),
+      ...(kept.length > 0
+        ? {
+            group: back.filter((item) => kept.some((k) => k.id === item.actionId)),
+            detail: kept.map((k) => `${namesOf(back.filter((item) => item.actionId === k.id))}: ${refusalText(t, k.refusal)}`).join(' '),
+          }
+        : {}),
+    });
+    announceAttentionChanged();
   };
 
   /** D208 point 4: the open line's commit (unchanged and no star: the plain Freigeben). */
@@ -621,10 +715,24 @@ export function SuggestionsCard({
 
   const lineLine =
     lineNote === null ? null : (
-      <ActionFeedback tone={lineNote.tone} message={lineNote.message} onDismiss={() => {
-        setLineNote(null);
-        setUndoLine(null);
-      }} dismissLabel={t('attention.act.dismissFeedback')}>
+      <ActionFeedback
+        tone={lineNote.tone}
+        message={lineNote.message}
+        detail={lineNote.detail}
+        onDismiss={() => {
+          setLineNote(null);
+          setUndoLine(null);
+        }}
+        dismissLabel={t('attention.act.dismissFeedback')}
+        act={
+          undoBatch.length > 0 && settings.undoSeconds > 0 ? (
+            <button type="button" className="btn btn--secondary btn--sm" data-batch-undo="" disabled={busy !== null} onClick={() => void undoGroup()}>
+              <UndoGlyph size={16} aria-hidden="true" />
+              {t('attention.autoRule.undo')}
+            </button>
+          ) : undefined
+        }
+      >
         {undoLine !== null && settings.undoSeconds > 0 && (
           <button type="button" className="btn btn--ghost btn--sm" disabled={busy !== null} onClick={() => void undoBooked()}>
             {t('attention.autoRule.undo')}
@@ -717,7 +825,7 @@ export function SuggestionsCard({
                   ruleHref: null,
                   bankTxnId: null,
                   readback: readbackRows(t, locale, item, { accountNames, omit: ['text'] })
-                    .filter((r) => r.key !== '__proposed')
+                    .filter((r) => r.key !== '__proposed' && !r.key.startsWith('__departs'))
                     .map((r) => r.value)
                     .filter((x): x is string => typeof x === 'string' && x !== '')
                     .join(' · '),
@@ -804,7 +912,8 @@ export function SuggestionsCard({
   /** D261 fix 1: a Pendenz's way into its owning place (the Mahnlauf, the checklist run). */
   const openPendenz = (p: AttentionItem) => {
     if (isVatPeriodStep(p)) {
-      navigate('/mwst');
+      const period = String(p.titleParams.period ?? '');
+      navigate(period === '' ? '/mwst' : `/mwst?period=${encodeURIComponent(period)}`);
       return;
     }
     const qs = new URLSearchParams(p.deepLink.params).toString();
@@ -1132,6 +1241,7 @@ export function SuggestionsCard({
       {ruleLine}
       {lineLine}
       {body}
+      {approvalQuestion}
       <IssueDunningConfirm
         runId={issueRun === null ? null : String(issueRun.decisionOptions?.find((o) => o.verb === 'issue_dunning_run')?.input.runId ?? issueRun.entityId)}
         workspaceId={workspaceId}

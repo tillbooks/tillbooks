@@ -17,6 +17,8 @@
  */
 import { useId, useRef, type ReactNode } from 'react';
 
+import type { KeptForm } from '../lib/useKeptForm';
+import { KeptMark, KeptScope, keptHead } from './KeptMark';
 import { useFocusTrap, type InitialFocus } from './useFocusTrap';
 import { CloseGlyph } from './icons';
 import './Modal.css';
@@ -27,7 +29,7 @@ export type ModalRole = 'dialog' | 'alertdialog';
 export interface ModalProps {
   /** The caller owns visibility. When false, the modal renders nothing. */
   open: boolean;
-  /** Called on Escape, on the close control, and (for a plain dialog) on a scrim click. */
+  /** Called on the close control, on Escape (`escapeCloses`) and, for a plain dialog, on a scrim click (`scrimCloses`). */
   onClose: () => void;
   /** The heading. Becomes the dialog's accessible name via `aria-labelledby`. */
   title: string;
@@ -65,6 +67,12 @@ export interface ModalProps {
   initialFocus?: InitialFocus;
   /** Controls in the head, before the close control (D276: the version dialog's settings cog). */
   headActions?: ReactNode;
+  /** A new entry's form (`lib/useKeptForm.ts`): its way out and its doubt stand in the head. */
+  kept?: KeptForm;
+  /** Off: a press beside the window leaves it open, only its own controls close it (work given in it would be lost). */
+  scrimCloses?: boolean;
+  /** Off: Escape leaves it open too, while something given in it would be lost. */
+  escapeCloses?: boolean;
   /** D276: the head sits on the panel itself, without the soft band and its rule (the version dialog). */
   plainHead?: boolean;
 }
@@ -78,6 +86,8 @@ export function Modal({ open, ...rest }: ModalProps) {
   return <ModalPanel {...rest} />;
 }
 
+const STAY = () => undefined;
+
 function ModalPanel({
   onClose,
   title,
@@ -89,7 +99,10 @@ function ModalPanel({
   trapActive = true,
   initialFocus,
   headActions,
+  kept,
   plainHead = false,
+  scrimCloses = true,
+  escapeCloses = true,
 }: Omit<ModalProps, 'open'>) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -97,11 +110,11 @@ function ModalPanel({
   // `role =` attribute pattern the modal-role guard scans for outside a real JSX element.
   const dialogRole = role ?? 'dialog';
 
-  useFocusTrap(panelRef, { onEscape: onClose, active: trapActive, initialFocus });
+  useFocusTrap(panelRef, { onEscape: escapeCloses ? onClose : STAY, active: trapActive, initialFocus });
 
   // An alertdialog must not be dismissable by a stray scrim click (APG): a consequential question is
   // answered with a control, not by clicking away. A plain dialog closes on the scrim.
-  const dismissOnScrim = dialogRole === 'dialog';
+  const dismissOnScrim = scrimCloses && dialogRole === 'dialog';
 
   return (
     <div
@@ -119,11 +132,12 @@ function ModalPanel({
         ref={panelRef}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="modal-head" data-motion-item="1">
+        <div className={`modal-head${keptHead(kept)}`} data-motion-item="1">
           <h2 id={titleId} className="modal-title">
             {title}
           </h2>
           {headActions}
+          {kept !== undefined && <KeptMark form={kept} />}
           <button
             type="button"
             className="btn btn--ghost btn--icon"
@@ -133,8 +147,8 @@ function ModalPanel({
             <CloseGlyph size={18} />
           </button>
         </div>
-        <div className="modal-body" data-motion-item="2">
-          {children}
+        <div className="modal-body" data-motion-item="2" {...kept?.mark}>
+          {kept === undefined ? children : <KeptScope form={kept}>{children}</KeptScope>}
         </div>
         {footer !== undefined && (
           <div className="modal-foot" data-motion-item="3">

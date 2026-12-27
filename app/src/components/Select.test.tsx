@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
@@ -22,6 +22,29 @@ describe('Select', () => {
     expect(screen.getByRole('option', { name: 'Alpha' })).toBeInTheDocument();
     // The selected option is marked, and it is the accent (aria-selected).
     expect(screen.getByRole('option', { name: 'Bravo' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('tickBefore: the list keeps a column for the tick before the words of every option', async () => {
+    render(<Select value="b" onChange={() => {}} options={OPTIONS} ariaLabel="Letter" tickBefore />);
+    await userEvent.click(screen.getByRole('combobox', { name: 'Letter' }));
+    expect(screen.getByRole('listbox')).toHaveClass('select-pop--tick-before');
+  });
+
+  it('brings the chosen option into view once the open list has its height', async () => {
+    const seen: string[] = [];
+    const proto = Element.prototype as unknown as { scrollIntoView?: () => void };
+    const before = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: HTMLElement) {
+      seen.push(`${this.textContent}, list ${this.closest<HTMLElement>('[role=listbox]')?.style.maxHeight !== '' ? 'placed' : 'not placed'}`);
+    };
+    try {
+      render(<Select value="b" onChange={() => {}} options={OPTIONS} ariaLabel="Letter" />);
+      await userEvent.click(screen.getByRole('combobox', { name: 'Letter' }));
+      expect(seen.at(-1)).toBe('Bravo, list placed');
+    } finally {
+      if (before === undefined) delete proto.scrollIntoView;
+      else proto.scrollIntoView = before;
+    }
   });
 
   it('commits the clicked option and closes', async () => {
@@ -125,5 +148,33 @@ describe('MultiSelect (the Einstellungen redesign, 18.11.2026)', () => {
     rerender(<MultiSelect values={['a', 'b']} onChange={onChange} options={OPTIONS.slice(0, 2)} ariaLabel="Letters" displayLabel="2 von 2" />);
     await userEvent.keyboard('{Enter}');
     expect(onChange).toHaveBeenLastCalledWith(['b']);
+  });
+});
+
+describe('where the list opens (brand/DESIGN.md, Dropdowns)', () => {
+  afterEach(() => vi.restoreAllMocks());
+  /** The trigger 40px tall at `top` in a window 768px tall; the list `tall` px by itself. */
+  const openAt = async (top: number, tall: number) => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'combobox' ? new DOMRect(10, top, 200, 40) : new DOMRect(0, 0, 0, 0);
+    });
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return this.getAttribute('role') === 'listbox' ? tall : 0;
+    });
+    render(<Select value="a" onChange={() => {}} options={OPTIONS} ariaLabel="Letter" />);
+    await userEvent.click(screen.getByRole('combobox', { name: 'Letter' }));
+    return screen.getByRole('listbox', { name: 'Letter' }).style;
+  };
+
+  it('below, inside the room that is there, also where there is more above', async () => {
+    const style = await openAt(540, 900);
+    expect([style.top, style.bottom, style.maxHeight]).toEqual(['584px', '', '176px']);
+  });
+  it('below when a short list fits, however little room there is', async () => {
+    expect((await openAt(620, 90)).top).toBe('664px');
+  });
+  it('above only without useful room below', async () => {
+    const style = await openAt(700, 900);
+    expect([style.top, style.bottom]).toEqual(['', '72px']);
   });
 });

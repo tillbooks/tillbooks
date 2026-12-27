@@ -10,14 +10,15 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, useI18n } from '../../i18n';
 import { CapabilitiesContext, ALLOW_ALL } from '../../lib/capabilities';
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
 import { WorkspaceProvider } from '../../app/workspace';
+import { Departures } from '../Attention/Departures';
 import { Agent } from './index';
 import { VorschlagDetail } from './VorschlagDetail';
-import { itemOf } from './vorschlagView';
+import { itemOf, kindOf } from './vorschlagView';
 import type { AccountNameMap } from './vorschlagDetails';
 
 /** D197: the read-back a person judges before approving is the detail pane of the Vorschläge screen. */
@@ -25,7 +26,7 @@ function Detail({ action, accountNames }: { action: DraftedAction; accountNames?
   return <VorschlagDetail item={itemOf(action, action)} {...(accountNames !== undefined ? { accountNames } : {})} onApprove={() => undefined} onReject={() => undefined} />;
 }
 import { Turn } from './TurnList';
-import { parseDrafted, type AgentTurn, type DraftedAction } from './model';
+import { parseDrafted, parseFigures, type AgentTurn, type DraftedAction, type VorschlagFigures } from './model';
 
 const quiet: Transport = async () => ({ status: 200, body: { ok: true } });
 
@@ -42,6 +43,9 @@ function wrap(node: React.ReactNode, transport: Transport = quiet) {
     </TillClientProvider>,
   );
 }
+
+/** D309 (R1-3): the sentence for a Vorschlag that is older than a check TILL makes now. */
+const NO_PIN = 'Dieser Vorschlag ist älter als eine Prüfung, die TILL jetzt macht. Lass ihn neu vorschlagen.';
 
 /** A synthetic issue_invoice Vorschlag on a draft: CHF 1,000.00 net, two lines, Muster AG. */
 const issueDraft: DraftedAction = {
@@ -123,6 +127,44 @@ describe('D162 point 1 on the line\'s face: the essentials without opening Detai
   });
 });
 
+describe('an issue at another price than agreed', () => {
+  const departing: DraftedAction = {
+    ...issueDraft,
+    figures: {
+      ...(issueDraft.figures as VorschlagFigures),
+      departures: [
+        { position: 1, agreedOn: 'quote', field: 'unitPriceMinor', order: 10000, invoice: 9000 },
+        { position: 3, agreedOn: 'line', field: 'unitPriceMinor', order: 3000, invoice: 0 },
+      ],
+    },
+  };
+
+  it('says every line on the card, and its row says the act and the recipient', () => {
+    wrap(<Detail action={departing} onApprove={() => undefined} onReject={() => undefined} />);
+    expect(rows()).toContainEqual(['Anders als in der Offerte', 'Position 1: Preis 90.00 statt 100.00']);
+    expect(rows()).toContainEqual(['Anders als vereinbart', 'Position 3: Preis 0.00 statt 30.00']);
+    const Row = () => <p data-testid="row">{kindOf(useI18n().t, itemOf(departing, departing), undefined, 'Muster AG')}</p>;
+    wrap(<Row />);
+    expect(screen.getByTestId('row')).toHaveTextContent(/^an buchhaltung@muster\.example$/);
+  });
+
+  it('the line under the row names four lines and how many more there are, and every one when open', () => {
+    const d = (position: number) => ({ position, agreedOn: 'quote', field: 'unitPriceMinor', order: 10000, invoice: 9000 });
+    const many = { actionId: 'a1', figures: { ...(issueDraft.figures as VorschlagFigures), departures: [1, 2, 3, 4, 5, 6].map(d) } };
+    wrap(<><div data-testid="closed"><Departures action={many} open={false} /></div><div data-testid="open"><Departures action={many} open /></div><div data-testid="none"><Departures action={{ actionId: 'a1', figures: issueDraft.figures ?? null }} open /></div></>);
+    expect(screen.getByTestId('closed').textContent?.trim()).toMatch(/^Position 1: .* Position 4: Preis 90\.00 statt 100\.00 \(\+2\)$/);
+    expect(screen.getByTestId('closed')).not.toHaveTextContent('Position 5');
+    expect(screen.getByTestId('open')).toHaveTextContent('Position 6: Preis 90.00 statt 100.00');
+    expect(screen.getByTestId('open')).not.toHaveTextContent('(+');
+    expect(screen.getByTestId('none')).toBeEmptyDOMElement();
+  });
+
+  it('the engine\'s answer keeps the lines, and an answer without them has none', () => {
+    expect(parseFigures(departing.figures)?.departures).toHaveLength(2);
+    expect(parseFigures(issueDraft.figures)).not.toHaveProperty('departures');
+  });
+});
+
 describe('the card shows what is being approved', () => {
   it('leads with the frozen figures: Netto with currency, draft number, counterparty, line count', () => {
     wrap(<Detail action={issueDraft} onApprove={() => undefined} onReject={() => undefined} />);
@@ -183,6 +225,14 @@ describe('the card shows what is being approved', () => {
     expect(screen.queryByRole('button', { name: /^Mehr zu:/ })).toBeNull();
   });
 
+  it('D309: a Vorschlag older than a check TILL makes now says that, never that something changed', () => {
+    wrap(<Detail action={{ ...issueDraft, figures: null, changedSinceProposal: true, staleReason: 'no_pin' }} onApprove={() => undefined} onReject={() => undefined} />);
+    const approve = screen.getByRole('button', { name: 'Freigeben' });
+    expect(approve).toHaveAttribute('aria-disabled', 'true');
+    expect(approve).toHaveAccessibleDescription(NO_PIN);
+    expect(screen.queryByText(/geändert/i)).toBeNull();
+  });
+
   it('parseDrafted reads the figures defensively: a malformed shape is absent, never guessed', () => {
     const [good, bad] = parseDrafted({
       actions: [
@@ -228,7 +278,36 @@ describe('the stale refusal is named in words', () => {
     await waitFor(() => expect(container.querySelectorAll('.vq-list .vrow')).toHaveLength(0));
   });
 
-  it('the trace names a void proposal beside its drafting call', () => {
+  it('D309: the queue lists one older than a check with its own word, and the refusal says its own sentence', async () => {
+    const old = { ...issueDraft, figures: null, changedSinceProposal: false };
+    let decided = false;
+    const transport: Transport = async (action) => {
+      if (action === 'list_agent_sessions') return { status: 200, body: { ok: true, sessions: [] } };
+      if (action === 'list_drafted_actions') return { status: 200, body: { ok: true, actions: [decided ? { ...old, changedSinceProposal: true, staleReason: 'no_pin' } : old] } };
+      if (action === 'approve_drafted_action') {
+        decided = true;
+        return { status: 409, body: { ...STALE.body, reason: 'no_pin' } as RestResponse['body'] };
+      }
+      return { status: 200, body: { ok: true } };
+    };
+    const { container } = wrap(<Agent />, transport);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Vorschläge' }));
+    await waitFor(() => expect(container.querySelector('.vq-list .vrow')).not.toBeNull());
+    fireEvent.click(container.querySelector('.vq-list .vrow button') as HTMLElement);
+    fireEvent.click(screen.getByRole('button', { name: 'Freigeben' }));
+    const toast = await waitFor(() => {
+      const el = container.ownerDocument.querySelector('.vtoast');
+      expect(el?.textContent).toContain(NO_PIN);
+      return el;
+    });
+    expect(toast?.textContent).not.toMatch(/geändert/);
+    await waitFor(() => expect(container.querySelector('.vrow-stale')?.textContent).toContain('Veraltet'));
+  });
+
+  it.each([
+    [undefined, 'Verfallen: nach dem Vorschlag geändert'],
+    ['no_pin' as const, NO_PIN],
+  ])('the trace names a void proposal beside its drafting call (reason %s)', (staleReason, words) => {
     const turn: AgentTurn = {
       turnId: 't1',
       seq: 1,
@@ -252,13 +331,14 @@ describe('the stale refusal is named in words', () => {
           at: '2026-10-11T09:00:00.000Z',
           agentActionId: 'act_1',
           draftStatus: 'stale',
+          ...(staleReason !== undefined ? { staleReason } : {}),
           rejectReason: null,
         },
       ],
     };
     wrap(<Turn turn={turn} />);
     const decision = document.querySelector('[data-decision="stale"]');
-    expect(decision?.textContent).toBe('Verfallen: nach dem Vorschlag geändert');
+    expect(decision?.textContent).toBe(words);
     expect(within(document.body).queryByText('Genehmigt')).toBeNull();
   });
 });

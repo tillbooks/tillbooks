@@ -297,6 +297,7 @@ export function HelpHint(props: HelpHintProps) {
       ref={triggerRef}
       className={trigger?.kind === 'term' ? 'concept-term' : 'help-trigger'}
       aria-label={label}
+      aria-haspopup="dialog"
       aria-expanded={open}
       aria-controls={id}
       onClick={() => (controlled ? (open ? props.onClose?.() : props.onOpen?.()) : setOpenState((prev) => !prev))}

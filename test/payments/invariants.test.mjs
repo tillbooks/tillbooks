@@ -219,11 +219,20 @@ test('P3 guard: the payments module exposes exactly its verbs, and no raw writer
   // other spec's "delegates to A14 for settlement" claim quietly stops being true.
   const expected = [
     'allocatePayment',
+    // D172: what the verb `allocate_payment` calls. It asks whether a named vendor bill is on hold, then hands over to
+    // `allocatePayment`; the two beside it are what an agent's proposal is asked and warned of, and only read.
+    'allocatePaymentAsked',
+    'allocationProposalRefusal',
+    'allocationProposalWarnings',
     'buildQrrReference',
     'buildScorReference',
     'classifyReference',
     'documentReferences',
     'documentSettlement',
+    // Reads only (D344): the check of a payment typed twice, the SQL that leaves out a released pair, the Skonto share.
+    'duplicatePaymentCheck',
+    'liveAllocation',
+    'skontoShareWarning',
     'formatReference',
     'getPayment',
     'iso11649CheckDigits',
@@ -234,6 +243,16 @@ test('P3 guard: the payments module exposes exactly its verbs, and no raw writer
     'planPayment',
     'previewPayment',
     'recordPayment',
+    // US-A14.28: the fourth writer, a payment off one invoice.
+    'releasePaymentAllocation',
+    // US-A14.28: the one question an agent's release is asked before it becomes a proposal. Reads only.
+    'releaseProposalRefusal',
+    // US-A14.25: what the verb calls. It asks for the click and, where the company wants one, for the reason of a
+    // refund over the credit, then hands over to `recordPayment`; the second is what is asked before a proposal, and only reads.
+    'recordPaymentAsked',
+    'paymentProposalRefusal',
+    'paymentProposalReasonFor',
+    'paymentProposalWarnings',
     'reversePayment',
     'setWriteOffThreshold',
     'settledMinor',

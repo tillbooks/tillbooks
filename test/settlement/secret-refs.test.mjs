@@ -468,7 +468,7 @@ test('[INVARIANT restore-no-binding] a restored book carries no paste binding', 
     const locator = minted.feedTokenRef.split('/').at(-1);
     const bkp = getAction('create_backup').run(deps, { workspaceId, idempotencyKey: 'bk' });
     assert.equal(bkp.ok, true, JSON.stringify(bkp).slice(0, 300));
-    const restored = getAction('restore_backup').run(deps, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
+    const restored = getAction('restore_backup').run({ ...deps, embedder: /** @type {true} */ (true) }, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
     assert.equal(restored.ok, true, JSON.stringify(restored).slice(0, 300));
     // [third round] A restore nulls the source's reference and its binding: the copy pulls nothing.
     const src = store.db.prepare('SELECT token_ref, token_address FROM settlement_source WHERE workspace_id = ?').get(restored.workspaceId);
@@ -962,7 +962,7 @@ test('[INVARIANT F3 history-floor] a restore floors TILL locators in the source 
     const refs = store.db.prepare('SELECT new_json FROM settlement_source_change WHERE workspace_id = ?').all(workspaceId).map((r) => JSON.parse(r.new_json).tokenRef);
     assert.ok(refs.some((l) => /^stl-/.test(l)), 'the original history names its locator');
     const bkp = getAction('create_backup').run(deps, { workspaceId, idempotencyKey: 'bk' });
-    const restored = getAction('restore_backup').run(deps, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
+    const restored = getAction('restore_backup').run({ ...deps, embedder: /** @type {true} */ (true) }, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
     assert.equal(restored.ok, true, JSON.stringify(restored).slice(0, 300));
     const copied = store.db.prepare('SELECT old_json, new_json FROM settlement_source_change WHERE workspace_id = ?').all(restored.workspaceId);
     assert.ok(copied.length >= 2);

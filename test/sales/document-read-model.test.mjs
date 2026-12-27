@@ -43,6 +43,8 @@ const DOCUMENT_KEYS = [
   // A13: the invoice a Gutschrift credits; null on every other type.
   'creditedDocumentId',
   'currency',
+  // US-A10.31: which stored state of a draft this is; null once it is no draft.
+  'draftVersion',
   'dueDate',
   'id',
   'issueDate',
@@ -105,7 +107,8 @@ function draftInvoice(ctx) {
 test('the document read model exposes exactly the documented key set, on every read path', () => {
   const { ctx } = setup();
   const id = draftInvoice(ctx);
-  assert.deepEqual(Object.keys(getDocument(ctx, { documentId: id }).document).sort(), DOCUMENT_KEYS);
+  // D315: the read of ONE document also answers its own texts, which a list does not carry.
+  assert.deepEqual(Object.keys(getDocument(ctx, { documentId: id }).document).sort(), [...DOCUMENT_KEYS, 'intro', 'outro', 'reference', 'title'].sort());
   assert.deepEqual(Object.keys(listDocuments(ctx, {}).documents[0]).sort(), DOCUMENT_KEYS);
 });
 

@@ -1,0 +1,570 @@
+/* The tab «Einheiten» (the owner's pick of 24.12.2026, «Table»): a field is as high as its line, what opens lies one step in.
+   Only --t-* tokens. */
+.ieu {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--t-space-2);
+}
+.ieu[data-beside] {
+  grid-template-columns: minmax(0, 1fr) 348px;
+}
+.ieu .ip-card:focus {
+  outline: none;
+}
+.ieu .ip-card {
+  padding: 16px 0 8px;
+}
+.ieu .ip-card__head {
+  min-height: 28px;
+  margin-bottom: 4px;
+  padding: 0 20px;
+}
+.ieu .ip-card__head > h2 {
+  font-size: var(--t-font-body);
+  line-height: 20px;
+}
+/* What adds a row or folds one: quiet words with their sign, as high as a field. */
+.ieu-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin-right: var(--t-space-3);
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+}
+.ieu-add:hover {
+  color: var(--t-text);
+}
+.ieu-add:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: 2px;
+}
+.ieu-dim {
+  color: var(--t-text-dim);
+  font-weight: 400;
+}
+
+/* ---- the field */
+.ieu-box {
+  display: inline-block;
+  vertical-align: middle;
+  text-align: left;
+}
+.ieu-box[data-width='size'] {
+  width: 76px;
+}
+.ieu-box[data-width='day'] {
+  width: 112px;
+}
+.ieu-box[data-width='code'] {
+  width: 146px;
+}
+.ieu-box[data-width='name'] {
+  width: 148px;
+}
+.ieu-box[data-width='sum'] {
+  width: 92px;
+}
+.ieu-box input.field {
+  width: 100%;
+  height: 28px;
+  min-height: 0;
+  padding-block: 0;
+  padding-inline: 7px;
+  border-color: color-mix(in srgb, var(--t-border-strong) 55%, var(--t-bg-elev));
+  border-radius: var(--t-radius-sm);
+}
+.ieu-box input.field:is(:hover, :focus) {
+  border-color: var(--t-text-dim);
+}
+.ieu-box input.field.date-field__input {
+  padding-inline: 26px 4px;
+}
+.ieu-box .date-field__glyph {
+  left: 7px;
+}
+.ieu-box:is([data-width='size'], [data-width='sum']) input {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ieu-box input[aria-invalid='true'] {
+  border-color: var(--t-danger);
+}
+.ieu-box .date-field[data-invalid='true'] input.field.date-field__input:focus {
+  border-color: var(--t-text-dim);
+}
+.ieu-box[data-width='name'] input.field,
+.ieu-sells {
+  font-weight: 500;
+}
+.ieu[data-phone] .ieu-box[data-width='name'] {
+  width: 120px;
+}
+.ieu-box__why {
+  display: block;
+  color: var(--t-danger);
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  white-space: nowrap;
+  padding-bottom: 2px;
+}
+
+/* ---- the table */
+.ieu-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.ieu-table :is(th, td) {
+  height: 36px;
+  padding: 3px var(--t-space-1);
+  border-top: 1px solid var(--t-border);
+  text-align: left;
+  white-space: nowrap;
+}
+.ieu-table :is(th, td):first-child {
+  padding-left: 20px;
+}
+.ieu-table :is(th, td):last-child {
+  padding-right: 20px;
+}
+.ieu-table thead :is(th, td) {
+  height: 32px;
+  padding-block: 4px;
+  vertical-align: bottom;
+  border-top: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+  line-height: 16px;
+}
+.ieu-table tbody th {
+  font-weight: 500;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Beside the words, which take the rest, a name keeps its longest word whole. */
+.ieu[data-columns] .ieu-table tbody th {
+  overflow-wrap: break-word;
+}
+.ieu-table .ieu-size {
+  text-align: right;
+}
+.ieu-table thead th.ieu-size {
+  /* Its head stands over the figures, not over the unit behind them. */
+  padding-right: 50px;
+}
+/* Without the columns of their own the names take the room. */
+.ieu:not([data-columns]) .ieu-table thead th.ieu-size {
+  padding-right: var(--t-space-1);
+}
+.ieu-unit {
+  display: inline-block;
+  min-width: 34px;
+  margin-left: 6px;
+  text-align: left;
+  vertical-align: middle;
+}
+.ieu-table td.ieu-words {
+  width: 100%;
+  white-space: normal;
+}
+.ieu-words > span {
+  display: block;
+}
+.ieu-table .ieu-x {
+  width: 32px;
+}
+/* The cross that takes a unit or a planned size away: faint until it is meant. */
+.ieu-table .ieu-x .icon-button {
+  width: 24px;
+  min-width: 0;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  color: var(--t-text-faint);
+}
+.ieu-table .ieu-x .icon-button:hover {
+  background: none;
+  color: var(--t-text);
+}
+.ieu-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ieu-under {
+  display: block;
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+}
+.ieu-open {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text-dim);
+}
+button.ieu-open:hover {
+  color: var(--t-text);
+}
+button.ieu-open:focus-visible {
+  outline: 1px solid var(--t-text-dim);
+  outline-offset: 2px;
+}
+.ieu-link:focus-visible,
+.ieu-door:focus-visible,
+.ieu-move:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: -2px;
+}
+/* What a unit opens to lies one step in, on the same columns. */
+.ieu-table .ieu-sub > td {
+  border-top-color: color-mix(in srgb, var(--t-border) 55%, transparent);
+}
+.ieu-table .ieu-sub > td:first-child {
+  padding-left: 66px;
+}
+.ieu-day {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ieu-table .ieu-more > td {
+  white-space: normal;
+}
+.ieu-uses {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  vertical-align: top;
+  white-space: normal;
+}
+.ieu-uses .ieu-link {
+  color: inherit;
+  font-weight: 400;
+}
+.ieu-link {
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--t-border-strong);
+  text-underline-offset: 3px;
+}
+.ieu-link:hover {
+  text-decoration-color: currentcolor;
+}
+
+/* ---- the line to convert, and the foot */
+.ieu-sum,
+.ieu-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding: 10px 20px 6px;
+  border-top: 1px solid var(--t-border);
+}
+.ieu-foot {
+  gap: var(--t-space-1) var(--t-space-4);
+  padding: 8px 20px 4px;
+}
+.ieu-foot .ieu-pair {
+  gap: var(--t-space-1);
+}
+.ieu-foot .select-trigger {
+  min-width: 148px;
+  max-width: 280px;
+}
+.ieu[data-phone] .ieu-foot .select-trigger {
+  min-width: 124px;
+}
+/* As high as the fields above it. */
+.ieu-foot .select-trigger {
+  height: 28px;
+  min-height: 0;
+  padding-block: 0;
+  border-color: color-mix(in srgb, var(--t-border-strong) 55%, var(--t-bg-elev));
+  border-radius: var(--t-radius-sm);
+}
+.ieu-door {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.ieu-door svg {
+  color: var(--t-text-dim);
+}
+.ieu-door:hover svg {
+  color: var(--t-text);
+}
+.ieu-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ieu-eq {
+  padding: 0 4px;
+  color: var(--t-text-dim);
+}
+/* Pushes the day switch to the right on the line of the fields; alone on a line of its own it stands left. */
+.ieu-gap {
+  flex: 1;
+}
+.ieu .segmented {
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+}
+.ieu .segmented-option {
+  color: var(--t-text);
+}
+.ieu .segmented-option[aria-checked='true'] {
+  border-color: var(--t-border);
+  box-shadow: none;
+  font-weight: 600;
+}
+.ieu .segmented-option:focus-visible {
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}
+.ieu-days .segmented {
+  height: 36px;
+}
+
+/* ---- the card with what moves */
+.ieu-days {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 0 20px 8px;
+}
+.ieu-days .segmented-option {
+  padding-inline: 14px;
+}
+.ieu-moves__groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px var(--t-space-4);
+  padding: 0 20px 8px;
+}
+.ieu-moves[data-wide] .ieu-moves__groups {
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+}
+.ieu-moves h3 {
+  margin: 0 0 2px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+  line-height: 16px;
+}
+.ieu-moves p {
+  margin: 0;
+}
+.ieu-moves__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ieu-moves__list > li {
+  border-top: 1px solid var(--t-border);
+}
+.ieu-move {
+  display: grid;
+  grid-template-columns: minmax(118px, 1fr) auto 14px;
+  align-items: center;
+  gap: 0 var(--t-space-1);
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+}
+:is(a, button).ieu-move:hover {
+  background: color-mix(in srgb, var(--t-text) 3%, transparent);
+}
+.ieu-move > svg {
+  color: var(--t-text-dim);
+}
+.ieu-move__what,
+.ieu-move__value {
+  display: grid;
+  min-width: 0;
+}
+.ieu-move__what {
+  overflow-wrap: anywhere;
+}
+.ieu-move__value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ieu-move__value b {
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ieu-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--t-warn);
+  white-space: nowrap;
+}
+.ieu-arrow {
+  color: var(--t-text-dim);
+  font-weight: 400;
+}
+.ieu-move .ieu-dim:not(:only-child) {
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+}
+
+/* ---- a phone: a finger needs more height */
+.ieu[data-phone] .ieu-box input.field {
+  height: 36px;
+}
+.ieu[data-phone] .ieu-box[data-width='size'] {
+  width: 70px;
+}
+.ieu[data-phone] .ieu-box[data-width='size'] input.field {
+  padding-inline: 5px;
+}
+.ieu[data-phone] .ieu-box[data-width='code'] {
+  width: 140px;
+}
+.ieu[data-phone] .ieu-table tbody :is(th, td) {
+  height: 48px;
+}
+.ieu[data-phone] .ieu-table :is(th, td):first-child {
+  padding-left: 16px;
+}
+.ieu[data-phone] .ieu-table :is(th, td):last-child {
+  padding-right: 12px;
+}
+.ieu[data-phone] .ieu-table .ieu-sub > td:first-child {
+  padding-left: 60px;
+}
+.ieu[data-phone] .ieu-table .ieu-x .icon-button {
+  width: 28px;
+  height: 36px;
+}
+.ieu[data-phone] :is(.ieu-moves__groups, .ieu-foot, .ieu-days, .ieu-sum) {
+  padding-right: 12px;
+  padding-left: 16px;
+}
+.ieu[data-phone] .ieu-add {
+  min-height: 36px;
+}
+.ieu[data-phone] .segmented {
+  height: 44px;
+}
+.ieu[data-phone] .ieu-day {
+  gap: 4px;
+}
+.ieu[data-phone] .ieu-foot .select-trigger {
+  height: 36px;
+}
+.ieu[data-phone] .ieu-open {
+  width: 32px;
+  height: 36px;
+}
+.ieu[data-phone] .ieu-move {
+  /* With its line above: 48. */
+  min-height: 47px;
+}
+/* A size nobody types over stands where the typed ones do. */
+.ieu-table .ieu-size > .t-num {
+  display: inline-block;
+  vertical-align: middle;
+}
+/* Words in the first column break before the column takes room from the figures. */
+.ieu-table .ieu-sub > td:first-child {
+  white-space: normal;
+}
+
+/* The paper under a written line: its day and what it holds in the main unit. */
+.ieu-paper {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px var(--t-space-2);
+  margin: 0 0 var(--t-space-1);
+  padding: 8px 12px 10px;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+  font-size: var(--t-font-md);
+  line-height: 18px;
+}
+.ieu-paper > dt {
+  color: var(--t-text-dim);
+}
+.ieu-paper > dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- while it is read, and when it could not be */
+.ieu-wait {
+  padding: 0;
+}
+.ieu-wait > div {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-3);
+  height: 36px;
+  padding: 0 20px;
+}
+.ieu-wait > div + div {
+  border-top: 1px solid var(--t-border);
+}
+.ieu-wait i {
+  flex: 1;
+  height: 10px;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+}
+.ieu-wait i:first-child {
+  flex: 3;
+}
+.ieu-failed {
+  display: grid;
+  justify-items: center;
+  gap: var(--t-space-2);
+  padding: var(--t-space-8) var(--t-space-2);
+  text-align: center;
+}
+.ieu-failed .btn {
+  padding-inline: 12px;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+/* Shown: the arrow points back up. */
+.ieu-add[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}

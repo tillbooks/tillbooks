@@ -1,0 +1,105 @@
+{
+  "itemId": "item_1",
+  "day": "2026-07-16",
+  "priceMinor": 3330,
+  "currency": "CHF",
+  "unit": "m",
+  "quantityMilli": 1000,
+  "source": "contact",
+  "steps": [
+    {
+      "kind": "price",
+      "name": {
+        "en": "Item price",
+        "de": "Artikelpreis"
+      },
+      "source": "item",
+      "afterMinor": 3700,
+      "perUnit": "m",
+      "n": 1,
+      "step": "base",
+      "beforeMinor": null,
+      "effectMinor": null,
+      "words": {
+        "en": "Item price: 37.00 per m",
+        "de": "Artikelpreis: 37.00 pro m"
+      }
+    },
+    {
+      "kind": "percent",
+      "name": {
+        "en": "Price list Muster Bau, price group",
+        "de": "Preisliste Muster Bau, Preisgruppe"
+      },
+      "source": "contact",
+      "priceListId": "price_list_1",
+      "priceRowId": "price_list_group_price_1",
+      "viaGroup": true,
+      "bp": -1000,
+      "validFrom": "2026-01-01",
+      "afterMinor": 3330,
+      "perUnit": "m",
+      "n": 2,
+      "step": "base",
+      "beforeMinor": 3700,
+      "effectMinor": -370,
+      "words": {
+        "en": "Price list Muster Bau, price group: -10 % (-3.70) = 33.30 per m",
+        "de": "Preisliste Muster Bau, Preisgruppe: -10 % (-3.70) = 33.30 pro m"
+      }
+    }
+  ],
+  "notUsed": [
+    {
+      "reason": "quantity",
+      "name": {
+        "en": "Price list Muster Bau, from 50 m",
+        "de": "Preisliste Muster Bau, ab 50 m"
+      },
+      "source": "contact",
+      "priceListId": "price_list_1",
+      "priceRowId": "price_list_item_2",
+      "priceMinor": 3000,
+      "currency": "CHF",
+      "perUnit": "m",
+      "minQtyMilli": 50000,
+      "words": {
+        "en": "Price list Muster Bau, from 50 m: 30.00 per m, recorded for a higher quantity than this one",
+        "de": "Preisliste Muster Bau, ab 50 m: 30.00 pro m, für eine grössere Menge erfasst als diese"
+      }
+    },
+    {
+      "reason": "more_specific",
+      "name": {
+        "en": "Price list Gastro",
+        "de": "Preisliste Gastro"
+      },
+      "source": "segment",
+      "priceListId": "price_list_2",
+      "priceRowId": "price_list_item_1",
+      "priceMinor": 3500,
+      "currency": "CHF",
+      "perUnit": "m",
+      "words": {
+        "en": "Price list Gastro: 35.00, a nearer price applies",
+        "de": "Preisliste Gastro: 35.00, ein näherer Preis geht vor"
+      }
+    }
+  ],
+  "ok": true,
+  "dayFrom": "document",
+  "line": {
+    "id": "soline_1",
+    "documentKind": "sales_order",
+    "documentId": "so_1",
+    "position": 1,
+    "unitPriceMinor": 3330,
+    "currency": "CHF",
+    "quantityMilli": 1000,
+    "state": "same",
+    "words": {
+      "en": "Agrees with the recorded prices for 16.07.2026",
+      "de": "Entspricht den erfassten Preisen für den 16.07.2026"
+    }
+  }
+}

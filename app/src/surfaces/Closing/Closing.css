@@ -1,0 +1,1300 @@
+/* Abschluss (G22 §11, the pick «Months left, steps right»): the periods on the page's ground, the steps in one card. */
+
+.closing {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.clo-two {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  gap: var(--t-space-3);
+  align-items: start;
+}
+
+.clo-periods {
+  position: sticky;
+  top: calc(var(--surface-header-height, 0px) + var(--t-space-1));
+}
+
+.clo-periods ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.clo-year {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+  padding-left: 10px;
+  font-weight: 600;
+}
+
+.clo-year__steps {
+  display: flex;
+}
+
+/* The vocabulary's chevrons point up and down; a list of years walks back and forth. */
+.clo-year__steps svg {
+  transform: rotate(-90deg);
+}
+
+.clo-period {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.clo-period:hover {
+  background: var(--t-bg-soft);
+}
+
+.clo-period[aria-current] {
+  background: var(--t-bg-soft);
+  font-weight: 600;
+}
+
+.clo-period:focus-visible,
+.clo-fold:focus-visible,
+.clo-pick:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+.clo-period__fact {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-left: auto;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.clo-ink {
+  color: var(--t-text);
+}
+
+.clo-dim {
+  color: var(--t-text-dim);
+}
+
+.clo-ok {
+  color: var(--t-success);
+}
+
+.clo-late {
+  color: var(--t-warn);
+}
+
+/* A calculated figure below zero: red enough to be found, calmer than an error. */
+.clo-below {
+  color: color-mix(in oklab, var(--t-danger) 75%, var(--t-text));
+}
+
+.clo-card {
+  min-width: 0;
+  border-radius: var(--t-radius-lg);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.clo-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  min-height: 56px;
+  padding: 14px 20px;
+}
+
+.clo-card__head h2 {
+  margin: 0;
+  font-size: var(--t-font-xl);
+  line-height: var(--t-lh-xl, 28px);
+  font-weight: 600;
+}
+
+.clo-card__fact {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.clo-said {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-left: auto;
+}
+
+/* The menu at the row's end keeps its 44px target inside the table, so the table is not wider than its frame. */
+.clo-records .overflow-menu-trigger::after {
+  right: 0;
+  left: auto;
+  transform: translateY(-50%);
+}
+
+/* The way back stands in the head's line without making it taller. */
+.clo-said .btn {
+  margin-block: -6px;
+}
+
+.clo-failed,
+.clo-refused {
+  margin: 0;
+  color: var(--t-danger);
+}
+
+.clo-failed {
+  padding: 0 20px 14px;
+}
+
+.clo-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+  padding: 14px 20px;
+  border-radius: var(--t-radius-lg);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.clo-strip p {
+  flex: 1 1 320px;
+  margin: 0;
+}
+
+.clo-strip__say {
+  display: grid;
+  flex: 1 1 320px;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.clo-strip__acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--t-space-1);
+}
+
+/* --- the steps ----------------------------------------------------------------------------------- */
+
+.clo-steps {
+  border-top: 1px solid var(--t-border);
+}
+
+.clo-steps .data-table:not(.clo-records *) {
+  width: 100%;
+}
+
+.clo-steps .data-table:not(.clo-records *) > :is(thead, tbody) > tr > :is(th, td):first-child {
+  padding-left: 20px;
+}
+
+.clo-steps .data-table:not(.clo-records *) > tbody > .data-table-row > :is(th, td) {
+  height: 40px;
+}
+
+.clo-steps .data-table:not(.clo-records *) > tbody > tr:last-child > :is(th, td) {
+  border-bottom: 0;
+}
+
+.clo-steps .data-table:not(.clo-records *) > tbody > tr:last-child > :first-child {
+  border-bottom-left-radius: var(--t-radius-lg);
+}
+
+.clo-steps .data-table:not(.clo-records *) > tbody > tr:last-child > :last-child {
+  border-bottom-right-radius: var(--t-radius-lg);
+}
+
+/* Opaque, for the head stays in view while the rows pass under it. */
+.clo-steps .data-table:not(.clo-records *) > thead > tr > th {
+  background: var(--t-bg-elev);
+}
+
+/* An act that is off keeps its words and its reason on hover, and looks off. */
+:is(.closing, .clo-dock) .btn:not(.icon-button)[aria-disabled='true'] {
+  border: 1px dashed var(--t-border-strong);
+  background: none;
+  color: var(--t-text-dim);
+  cursor: not-allowed;
+}
+
+.clo-steps .data-table:not(.clo-records *) > thead > tr > th[data-col-key='step'] {
+  width: 29%;
+}
+
+.clo-steps .data-table:not(.clo-records *) > thead > tr > th[data-col-key='state'] {
+  width: 32%;
+}
+
+.clo-steps .data-table:not(.clo-records *) > thead > tr > th[data-col-key='state'] + th:not(:last-child) {
+  width: 18%;
+}
+
+.clo-steps .data-table:not(.clo-records *) > thead > tr > th:last-child {
+  width: 1%;
+}
+
+.clo-steps .data-table-detail-row > td {
+  padding: 0 20px;
+}
+
+.clo-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.clo-step svg {
+  flex: none;
+}
+
+.clo-step__name {
+  font-weight: 500;
+}
+
+/* The room above and below stands on the body: the shared table takes a cell's own away once it holds a control. */
+.clo-body {
+  display: grid;
+  /* A wide list scrolls in its own frame and never pushes the step beside the card. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-1);
+  min-width: 0;
+  padding-block: var(--t-space-1) var(--t-space-2);
+}
+
+.clo-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  margin: 0;
+}
+
+.clo-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-top: var(--t-space-0-5);
+}
+
+.clo-acts:empty {
+  display: none;
+}
+
+.clo-fold {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 20px;
+  border: 0;
+  border-top: 1px solid var(--t-border);
+  border-radius: 0 0 var(--t-radius-lg) var(--t-radius-lg);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.clo-fold:hover {
+  background: var(--t-bg-soft);
+}
+
+.clo-fold__chev {
+  margin-left: auto;
+  color: var(--t-text-dim);
+}
+
+.clo-fold[aria-expanded='true'] .clo-fold__chev {
+  transform: rotate(90deg);
+}
+
+/* --- who does it, and by when --------------------------------------------------------------------- */
+
+.clo-plan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin: 0;
+}
+
+.clo-plan__by {
+  margin-left: var(--t-space-1);
+}
+
+.clo-plan__who {
+  width: 220px;
+}
+
+.clo-plan__due {
+  width: 148px;
+}
+
+.clo-plan .clo-refused {
+  flex: 0 0 100%;
+}
+
+/* --- the records of a step ----------------------------------------------------------------------- */
+
+.clo-records {
+  min-width: 0;
+}
+
+/* A long reason breaks before it squeezes the account's name. */
+.clo-why {
+  display: block;
+  width: max-content;
+  max-width: clamp(170px, 100vw - 1270px, 230px);
+  white-space: normal;
+}
+
+/* A second line of a row's name where there is no room beside it. */
+.clo-under {
+  display: block;
+  white-space: normal;
+}
+
+.clo-under .clo-booking {
+  display: inline;
+}
+
+.clo-stack .clo-cut {
+  max-width: none;
+  white-space: normal;
+}
+
+.clo-under .tooltip-wrap {
+  margin-inline: var(--t-space-0-5);
+  vertical-align: -3px;
+}
+
+.clo-records .data-table[data-fill] [data-fill] > .clo-stack {
+  white-space: normal;
+}
+
+.clo-records .data-table > :is(thead, tbody, tfoot) > tr > :is(th, td) {
+  height: 36px;
+  background: none;
+}
+
+.clo-records .data-table > :is(thead, tbody, tfoot) > tr > :first-child {
+  padding-left: 0;
+}
+
+.clo-records .data-table > :is(tbody, tfoot) > tr > :last-child {
+  padding-right: 0;
+}
+
+/* A step's records have two thirds of the page: their heads give up the room kept for an act that is not there, and
+   the two long texts beside the free one end in an ellipsis before an amount leaves the card. */
+.clo-records .hf-funnel .icon-button {
+  margin-inline: -6px;
+}
+
+.clo-records .hf-slot {
+  display: none;
+}
+
+/* The list of signs stands over the acts' column, whose own head is empty, instead of in a column of its own. */
+.clo-records .data-table > thead > tr > .data-table-head-tools {
+  width: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.clo-records .data-table-head-tools > .hf-tools {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+}
+
+.clo-records .data-table[data-fill] {
+  --data-table-fill-min: 10ch;
+}
+
+.clo-records .data-table > :is(thead, tbody, tfoot) > tr > :is(th, td):has(+ .data-table-head-tools) {
+  min-width: 60px;
+}
+
+.clo-cut {
+  display: block;
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.clo-cut--name {
+  max-width: 20ch;
+}
+
+.clo-cut--wide {
+  max-width: 26ch;
+}
+
+@media (min-width: 1500px) {
+  .clo-cut--wide {
+    max-width: 30ch;
+  }
+}
+
+@media (min-width: 1700px) {
+  .clo-cut {
+    max-width: 40ch;
+  }
+
+  .clo-cut--wide {
+    max-width: 48ch;
+  }
+
+  .clo-cut--name {
+    max-width: 32ch;
+  }
+}
+
+.clo-facts {
+  margin: 0;
+}
+
+.clo-fact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  min-height: 36px;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.clo-fact dd {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.clo-fact--sum {
+  font-weight: 600;
+}
+
+.clo-calc {
+  display: grid;
+  gap: var(--t-space-0-5);
+  margin-top: var(--t-space-1);
+}
+
+.clo-booking {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+
+.clo-an {
+  display: inline-flex;
+  color: var(--t-text-dim);
+}
+
+.clo-rates {
+  display: grid;
+  grid-template-columns: max-content max-content fit-content(100%) 136px;
+  gap: var(--t-space-1) var(--t-space-2);
+}
+
+.clo-rate {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  gap: var(--t-space-2);
+  min-height: 36px;
+}
+
+.clo-rate__in {
+  width: 136px;
+}
+
+input.field.clo-rate__in::placeholder {
+  color: var(--t-text-dim);
+}
+
+/* --- the bank balances of a year ------------------------------------------------------------------ */
+
+.clo-warn {
+  color: var(--t-warn);
+}
+
+.clo-warn--step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  vertical-align: bottom;
+}
+
+/* The point stands on the columns of the step above it, and its table ends where the step does. */
+.clo-steps:not(.clo-steps--narrow) .clo-point {
+  margin-right: -8px;
+}
+
+.clo-point__head {
+  display: grid;
+  grid-template-columns: 16px minmax(max-content, calc(29% - 26px)) minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% + 12px);
+  min-height: 40px;
+  margin-inline: -6px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.clo-point__head:hover {
+  background: color-mix(in srgb, var(--t-text) 4%, transparent);
+}
+
+.clo-point__head:focus-visible {
+  outline: none;
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}
+
+.clo-point__name {
+  font-weight: 500;
+}
+
+.clo-point__state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.clo-point__chev {
+  color: var(--t-text-dim);
+}
+
+.clo-point:not([data-beside]) .clo-point__head[aria-expanded='true'] .clo-point__chev {
+  transform: rotate(90deg);
+}
+
+/* Its lines stand in the panel: the line that opened them is lifted out of the step. */
+.clo-point[data-beside] .clo-point__head {
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.clo-dock {
+  display: contents;
+}
+
+.clo-bank {
+  display: grid;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.clo-bank__acts {
+  display: flex;
+  gap: var(--t-space-3);
+}
+
+/* Its words start where the table does. */
+.clo-bank__quiet {
+  margin-left: calc(-1 * var(--t-space-1) - 1px);
+  color: var(--t-text-dim);
+}
+
+.clo-bank__lines {
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+}
+
+.clo-bank__lines .data-table > :is(thead, tbody) > tr > :is(th, td) {
+  height: 40px;
+  padding: 3px var(--t-space-1);
+  font-weight: 400;
+}
+
+/* The account is said in full: where that does not fit, a line becomes three rows. */
+.clo-bank__lines .data-table[data-fill] > :is(thead, tbody) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th)[data-fill] {
+  max-width: none;
+}
+
+.clo-bank__lines .data-table > thead > tr > :is(th, td) {
+  position: static;
+  height: 32px;
+}
+
+.clo-bank__lines .data-table > :is(thead, tbody) > tr > :first-child {
+  padding-left: 12px;
+}
+
+.clo-bank__lines .data-table > tbody > tr > :last-child {
+  padding-right: 12px;
+}
+
+.clo-bank__lines .data-table > tbody > tr:last-child > :is(th, td) {
+  border-bottom: 0;
+}
+
+/* The heads carry no tools of their own: a filter is cleared where it was set. */
+.clo-bank__lines .data-table > thead > tr > .data-table-head-tools {
+  display: none;
+}
+
+.clo-bank__lines .data-table-row:has(.clo-bank__door) {
+  cursor: pointer;
+}
+
+.clo-bank__lines .data-table-row:has(.clo-bank__door):hover > :is(th, td) {
+  background: color-mix(in srgb, var(--t-text) 4%, transparent);
+}
+
+.clo-bank__row--quiet > :is(th, td) {
+  color: var(--t-text-dim);
+}
+
+.clo-bank__name {
+  display: flex;
+  align-items: baseline;
+  gap: var(--t-space-1);
+}
+
+.clo-bank__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.clo-bank__sub,
+.clo-bank__small,
+.clo-bank__unit {
+  color: var(--t-text-dim);
+}
+
+.clo-bank__sub {
+  flex: none;
+  font-size: var(--t-font-md);
+}
+
+.clo-bank__unit,
+.clo-bank__small {
+  font-size: var(--t-font-sm);
+}
+
+/* The IBAN takes no room of its own, so it never widens the table: where one does not fit, none is shown. */
+.clo-bank__lines:not(.clo-bank__lines--narrow) .clo-bank__iban {
+  display: inline-block;
+  width: 0;
+  overflow: visible;
+  white-space: pre;
+}
+
+.clo-bank__lines[data-short]:not(.clo-bank__lines--narrow) .clo-bank__iban {
+  display: none;
+}
+
+.clo-bank__two {
+  display: inline-grid;
+  line-height: 18px;
+}
+
+.clo-bank__two .clo-bank__small {
+  line-height: 16px;
+}
+
+.clo-bank__take {
+  justify-self: end;
+  padding: 2px 8px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.clo-bank__lines .data-table > tbody > tr > .t-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.clo-bank__field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 152px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+}
+
+.clo-bank__field:focus-within {
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}
+
+.clo-bank__field > input[type='text'] {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.clo-bank__field[data-bad] {
+  border-color: var(--t-danger);
+}
+
+.clo-bank__field[data-off] {
+  border-style: dashed;
+  background: none;
+  color: var(--t-text-dim);
+  cursor: not-allowed;
+}
+
+.clo-bank__held {
+  flex: 1;
+}
+
+.clo-bank__bad {
+  position: absolute;
+  z-index: var(--t-z-raised);
+  inset-block-start: calc(100% + 2px);
+  inset-inline-end: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+  color: var(--t-danger);
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.clo-bank__state,
+.clo-bank__word,
+.clo-bank__door {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.clo-bank__state {
+  gap: var(--t-space-1);
+}
+
+.clo-bank__word.clo-warn {
+  font-weight: 500;
+}
+
+.clo-bank__lines .clo-bank__ok {
+  height: 28px;
+}
+
+.clo-bank__door {
+  height: 24px;
+  padding: 0 6px 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-elev);
+  color: var(--t-warn);
+  font-size: var(--t-font-md);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.clo-bank__door:hover {
+  color: var(--t-text);
+  text-decoration: none;
+}
+
+.clo-bank__door:focus-visible {
+  outline: none;
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}
+
+/* A little short of room: less air before a line becomes three rows. */
+.clo-bank__lines[data-dense]:not(.clo-bank__lines--narrow) .data-table > :is(thead, tbody) > tr > :is(th, td) {
+  padding-inline: 6px;
+}
+
+.clo-bank__lines[data-dense]:not(.clo-bank__lines--narrow) .data-table > :is(thead, tbody) > tr > :is(:first-child, :last-child) {
+  padding-inline: 8px;
+}
+
+.clo-bank__lines[data-dense] .clo-bank__field {
+  width: 132px;
+}
+
+/* A plain figure of the bank, and its head, end where the figure in a field does. */
+.clo-bank__lines .data-table > :is(thead, tbody) > tr > :is(th[data-col-key='bank'], td:has(> .clo-bank__plain)) {
+  padding-right: calc(var(--t-space-1) + 9px);
+}
+
+.clo-bank__lines[data-dense]:not(.clo-bank__lines--narrow) .data-table > :is(thead, tbody) > tr > :is(th[data-col-key='bank'], td:has(> .clo-bank__plain)) {
+  padding-right: 15px;
+}
+
+/* On a phone and in the panel a line is three rows: the account and its state, the bank, the figures. */
+.clo-bank__lines--narrow {
+  border: 0;
+  border-radius: 0;
+}
+
+.clo-bank__lines--narrow .data-table,
+.clo-bank__lines--narrow .data-table > :is(thead, tbody) {
+  display: block;
+}
+
+.clo-bank__lines--narrow .data-table[data-fill] {
+  --data-table-fill-min: 0;
+}
+
+.clo-bank__lines--narrow .data-table > :is(thead, tbody) > tr {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.clo-bank__lines--narrow .data-table > tbody > tr {
+  padding-block: 6px;
+}
+
+.clo-bank__lines--narrow .data-table > tbody > tr:last-child {
+  border-bottom: 0;
+}
+
+.clo-bank__lines--narrow .data-table > :is(thead, tbody) > tr > :is(th, td) {
+  position: static;
+  flex: 0 0 max-content;
+  min-width: 0;
+  height: auto;
+  max-width: none;
+  padding: 0;
+  border: 0;
+}
+
+.clo-bank__lines--narrow .data-table > thead > tr > th {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+}
+
+.clo-bank__lines--narrow .data-table > thead > tr > th > .data-table-resize {
+  display: none;
+}
+
+.clo-bank__lines--narrow .data-table > thead > tr > :first-child {
+  padding-left: 0;
+}
+
+.clo-bank__lines--narrow .hf-sort {
+  margin-inline: 0;
+  padding-inline: 0;
+}
+
+.clo-bank__lines--narrow .data-table > thead > tr::before {
+  content: '';
+  order: 3;
+  flex-basis: 100%;
+  height: 0;
+}
+
+.clo-bank__lines--narrow .data-table > thead > tr > :is([data-col-key='account'], [data-col-key='currency']) {
+  order: 1;
+}
+
+.clo-bank__lines--narrow .data-table > thead > tr > [data-col-key='state'] {
+  order: 2;
+  margin-left: auto;
+}
+
+.clo-bank__lines--narrow .data-table > thead > tr > [data-align='end'] {
+  order: 4;
+  justify-content: flex-end;
+}
+
+.clo-bank__lines--narrow .data-table > thead > tr > [data-col-key='books'],
+.clo-bank__lines--narrow .data-table > tbody > tr > td:nth-child(3) {
+  flex-basis: 96px;
+  margin-left: auto;
+}
+
+.clo-bank__lines--narrow .data-table > tbody > tr > td:nth-child(3):empty {
+  flex-basis: 0;
+}
+
+.clo-bank__lines--narrow .data-table > thead > tr > [data-col-key='bank'],
+.clo-bank__lines--narrow .data-table > tbody > tr > td:nth-child(4) {
+  flex-basis: 132px;
+}
+
+.clo-bank__lines--narrow .clo-bank__field {
+  width: 132px;
+}
+
+.clo-bank__lines--narrow[data-differs] .data-table > thead > tr > [data-col-key='difference'],
+.clo-bank__lines--narrow[data-differs] .data-table > tbody > tr > td:nth-child(5) {
+  flex-basis: 80px;
+}
+
+.clo-bank__lines--narrow .data-table > tbody > tr > :is(th, td:last-child),
+.clo-bank__lines--narrow :is(.clo-bank__name, .clo-bank__state) {
+  display: contents;
+}
+
+.clo-bank__lines--narrow .data-table > tbody > tr > td:nth-child(2) {
+  display: none;
+}
+
+.clo-bank__lines--narrow .clo-bank__name > * {
+  order: 1;
+  line-height: 28px;
+}
+
+.clo-bank__lines--narrow .clo-bank__name > :not(:first-child) {
+  margin-left: -4px;
+}
+
+.clo-bank__lines--narrow .clo-bank__title {
+  max-width: 40%;
+  white-space: nowrap;
+}
+
+.clo-bank__lines--narrow .clo-bank__name > .clo-bank__sub {
+  order: 3;
+  flex: 0 0 100%;
+  margin-left: 0;
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  white-space: normal;
+}
+
+.clo-bank__lines--narrow .data-table > tbody > tr > .t-num {
+  display: flex;
+  order: 5;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 32px;
+}
+
+.clo-bank__lines--narrow .data-table > :is(thead, tbody) > tr > :is(th[data-col-key='bank'], td:has(> .clo-bank__plain)) {
+  padding-right: 9px;
+}
+
+.clo-bank__lines--narrow .clo-bank__state > * {
+  order: 2;
+  margin-left: auto;
+}
+
+.clo-bank__lines--narrow .clo-bank__state > .clo-bank__two {
+  justify-items: end;
+}
+
+.clo-bank__lines--narrow .clo-bank__state > .clo-bank__two + * {
+  margin-left: -4px;
+}
+
+/* «übernehmen» hangs below the field: the figure of the books stays beside the field. */
+.clo-bank__lines--narrow .data-table > tbody > tr:has(.clo-bank__take) > td:nth-child(3) {
+  align-self: flex-start;
+}
+
+/* «Bestätigen» stands at the left of its figures. */
+.clo-bank__lines--narrow .clo-bank__state > .clo-bank__ok,
+.clo-bank__lines--narrow .clo-bank__state > .tooltip-wrap:has(> .clo-bank__ok) {
+  order: 4;
+  margin-left: 0;
+}
+
+.clo-bank__two:is(.t-num *) {
+  justify-items: end;
+}
+
+@media (min-width: 768px) {
+  .clo-dock > .wsp-panel {
+    width: clamp(400px, 27vw, 520px);
+  }
+}
+
+/* Beside the menu, the periods and the panel no step would keep its line: the periods come back when the panel closes. */
+@media (min-width: 768px) and (max-width: 1439px) {
+  :has(> .clo-dock > .wsp-panel) .clo-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :has(> .clo-dock > .wsp-panel) .clo-periods {
+    display: none;
+  }
+}
+
+/* No room beside the page: over its end, as high as the window. */
+@media (min-width: 768px) and (max-width: 1199px) {
+  .clo-dock > .wsp-panel {
+    position: fixed;
+    z-index: var(--t-z-overlay);
+    inset: 0 0 0 auto;
+    height: auto;
+    margin: 0;
+    box-shadow: var(--t-shadow-card);
+  }
+}
+
+.clo-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+@media (max-width: 1199px) {
+  .clo-two {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--t-space-2);
+  }
+
+  .clo-periods {
+    position: static;
+  }
+
+  .clo-card__head {
+    padding: 12px;
+  }
+
+  .clo-steps--narrow .data-table:not(.clo-records *) > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .clo-steps .data-table:not(.clo-records *) > tbody > tr > :is(th, td):first-child {
+    padding-left: 12px;
+  }
+
+  .clo-steps .data-table:not(.clo-records *) > tbody > .data-table-row > :is(th, td) {
+    height: 52px;
+    font-size: var(--t-font-md);
+  }
+
+  .clo-steps--narrow .data-table:not(.clo-records *) > tbody > .data-table-row > :first-child {
+    width: 100%;
+    white-space: normal;
+  }
+
+  .clo-steps--narrow .data-table:not(.clo-records *) > tbody > .data-table-row > td {
+    padding-inline: 0;
+  }
+
+  .clo-steps--narrow .clo-step {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .clo-step__name {
+    flex: 1;
+    font-size: var(--t-font-body);
+  }
+
+  /* Below the name, in line with it (the sign and its gap are 26px). */
+  .clo-step__state {
+    flex: 0 0 100%;
+    padding-left: 26px;
+    font-weight: 400;
+  }
+
+  .clo-step__state:empty {
+    display: none;
+  }
+
+  .clo-steps .data-table-detail-row > td {
+    padding: 0 12px;
+  }
+
+  /* A caption belongs to the field below it, not to the one above. */
+  .clo-rates {
+    grid-template-columns: max-content max-content minmax(0, 1fr);
+    row-gap: var(--t-space-2);
+  }
+
+  .clo-rate {
+    row-gap: var(--t-space-0-5);
+    min-height: 0;
+  }
+
+  /* On a phone the head's name sorts; its funnel and the list of signs wait for a wider window. */
+  .clo-records :is(.hf-funnel, .hf-sort__arrow, .hf-tools) {
+    display: none;
+  }
+
+  .clo-records .data-table > :is(thead, tbody, tfoot) > tr > :is(th, td) {
+    padding-inline: 6px;
+  }
+
+  .clo-records .data-table > :is(thead, tbody, tfoot) > tr > :is(th, td)[data-fill] {
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    white-space: normal;
+  }
+
+  .clo-records .data-table :is(th, td)[data-fill] > * {
+    white-space: normal;
+  }
+
+  /* A head of two words stands on two lines rather than over its neighbour. */
+  .clo-records .data-table > thead > tr > th[data-align='end'],
+  .clo-records .data-table > thead > tr > th[data-align='end'] :is(.hf-cell, .tooltip-wrap, .hf-sort, .hf-sort__label) {
+    gap: 0;
+    justify-content: flex-end;
+    max-width: 100%;
+    overflow: visible;
+    hyphens: manual;
+    overflow-wrap: normal;
+    text-align: right;
+    white-space: normal;
+  }
+
+  .clo-cut {
+    max-width: none;
+    white-space: normal;
+  }
+
+  /* The longest word breaks before the amount or the act leaves the screen. */
+  .clo-records :is(.clo-cut, [data-fill]) {
+    hyphens: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .clo-records .data-table > thead > tr > :is(th, td):has(+ .data-table-head-tools) {
+    min-width: 0;
+  }
+
+  .clo-records .data-table > tbody > tr > :last-child {
+    padding-left: 0;
+  }
+
+  .clo-records .data-table :is(td, th).t-num {
+    min-width: 0;
+  }
+
+  .clo-rate__in {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  /* Person and date share one line, each word above its own field. */
+  div.clo-plan {
+    display: grid;
+    grid-template: auto auto / minmax(0, 1fr) 148px;
+    grid-auto-flow: column;
+    row-gap: var(--t-space-0-5);
+  }
+
+  .clo-plan__by {
+    margin-left: 0;
+  }
+
+  .clo-plan :is(.clo-plan__who, .clo-plan__due) {
+    width: 100%;
+  }
+
+  .clo-plan .clo-refused {
+    grid-column: 1 / -1;
+  }
+
+  .clo-fold {
+    padding: 0 12px;
+  }
+
+  .clo-point__head {
+    grid-template-columns: 16px minmax(0, 1fr) 16px;
+    row-gap: 0;
+    padding-block: 8px;
+  }
+
+  .clo-point__state {
+    grid-area: 2 / 2;
+    font-size: var(--t-font-md);
+  }
+
+  .clo-point__chev {
+    grid-area: 1 / 3 / span 2;
+  }
+
+  .clo-bank__lines--narrow .data-table > :is(thead, tbody) > tr > :is(th, td) {
+    padding-inline: 0;
+  }
+
+  .clo-bank__lines--narrow .data-table > :is(thead, tbody) > tr > :is(th[data-col-key='bank'], td:has(> .clo-bank__plain)) {
+    padding-right: 9px;
+  }
+
+  .clo-bank__field {
+    height: 44px;
+  }
+
+  .clo-bank__take {
+    min-height: 44px;
+  }
+
+  .clo-bank__lines--narrow .data-table > tbody > tr:has(.clo-bank__take) > td:nth-child(3) {
+    min-height: 44px;
+  }
+}
+
+.clo-under .clo-why {
+  width: auto;
+  max-width: none;
+}

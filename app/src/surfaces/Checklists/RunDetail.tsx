@@ -1,31 +1,29 @@
 /**
- * One checklist run: the whole journey in order with the current position marked, done rows compact,
- * the next open item carrying the single primary action (plan finding 8), and since leg 2 (D129 Q6,
- * design A) every open row opening INLINE with its body per kind (RowBodies.tsx): a choice with its
- * options and "Antwort speichern", a preview with its table and "Vorschau geprüft", a posting with
- * the domain verb behind the consequence confirm and "Rückgängig" through the owner verb, a
- * validation with its figures, formula and fix link (and "Zur Kenntnis nehmen" on a warn row), the
- * statements sign-off with the A08 totals and the hash it binds, the GV attestation with its date,
- * and the seal row with the consequence sentence identical to the Vorschlag card's and the reason it
- * is disabled while a block stands.
+ * A checklist's steps, one line each (closing-2, D313): the state, what it is, how it stands and until when, then a
+ * chevron. The due step opens by itself and so shows its act; every other line opens below itself with its proof, what
+ * it waits for and «Nicht zutreffend». The page «Abschluss» shows a group of a year's steps through the same list
+ * (`items`), and «Andere Checklisten» a whole run.
  *
- * The words per item kind (finding 1): a system check is `erfüllt`, an agent verb item `erledigt`, a
- * human attestation `bestätigt am ... durch ...`, a skipped item `nicht zutreffend`, a stale sign-off
- * `Freigabe hinfällig`, an excluded row `entfällt`. Check and probe keys are tooltips, never on-screen
- * text (finding 9). Item 8 of the MWST-Periode acts through `vat_mark_filed` on `/mwst` and, for an
- * actor without `vat_file`, renders disabled with the padlock reason, never hidden (finding 2).
+ * The words per item kind (finding 1): a system check is `erfüllt`, an agent verb item `erledigt`, a human attestation
+ * `bestätigt am ... durch ...`, a skipped item `nicht zutreffend`, a stale sign-off `Freigabe hinfällig`, an excluded
+ * row `entfällt`. Check and probe keys are tooltips, never on-screen text (finding 9). Item 8 of the MWST-Periode acts
+ * through `vat_mark_filed` on `/mwst` and, for an actor without `vat_file`, renders disabled with the padlock reason,
+ * never hidden (finding 2).
  *
- * NOTHING HERE POSTS. Every domain verb goes out through `onAct` to the surface, which calls it under
- * its own gate; the row flips by derivation on the next read (spec §10.1).
+ * NOTHING HERE POSTS. Every domain verb goes out through `onAct` to the surface, which calls it under its own gate; the
+ * line flips by derivation on the next read (spec §10.1).
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
-import { RunbookItemRow } from '../../components/RunbookItemRow';
+import { ChevronRightGlyph, DoneCheckGlyph, NotNeededGlyph, OpenRingGlyph } from '../../components/icons';
+import { MissingRatesNote, missingRatesAnswer, useSealNotes } from './MissingRates';
+import { PayoutSalesNote, payoutSalesAnswer } from './PayoutSales';
 import { Tooltip } from '../../components/Tooltip';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { useT, formatDate, formatMoney } from '../../i18n';
 import { useConsequence } from '../../lib/approval-tiers';
+import { YearDrafts } from './YearDrafts';
 import { AttestDialog, ConfirmActDialog, GvDialog, ReasonDialog, SignoffDialog } from './Dialogs';
 import { ChoiceBody, PostingBody, PreviewBody, StatementsBody, ValidationBody, settlementRowsOf, useMoney, type SettlementRow } from './RowBodies';
 import {
@@ -35,11 +33,14 @@ import {
   SEAL_ITEM_ID,
   STATUTORY_ITEMS,
   autostartTemplateOf,
+  bankFigureExample,
+  bankLinesOf,
   knownKey,
   periodTitle,
   todayIso,
   type ItemView,
   type RunView,
+  type YearDraftView,
 } from './model';
 import { bookDayOf } from '../../lib/bookDay';
 
@@ -66,7 +67,7 @@ export interface RunDetailProps {
   /** The run's base currency, read off the reads that carry it. */
   currency: string;
   /** The refusal code of the last write, keyed by the item it targeted. */
-  refusal: { itemId: string | null; code: string; detail: string | null } | null;
+  refusal: { itemId: string | null; code: string; detail: string | null; kinds?: readonly YearDraftView[] } | null;
   onComplete: (itemId: string, evidence: Evidence | null) => void;
   onSkip: (itemId: string, reason: string | undefined) => void;
   onReopen: (itemId: string) => void;
@@ -75,6 +76,15 @@ export interface RunDetailProps {
   /** The result the seal (`close_year`) answered in this session, with its unit; shown on the seal row. */
   sealResult?: { minor: number; currency: string } | null;
   onReload: () => void;
+  /** Only these items, without the run's own words around them: a group of steps inside another page's step. */
+  items?: readonly string[];
+  /** The posting of these items has its own control above (the month's step bodies), so the line carries none. */
+  postedAbove?: boolean;
+  /** The day the step around these items already says: a line repeats no date it shares. */
+  stepDue?: string | null;
+  /** The surface's menu asked to abandon the run: the reason dialog is open. */
+  abandoning?: boolean;
+  onAbandoning?: (open: boolean) => void;
 }
 
 type Dialog =
@@ -84,7 +94,6 @@ type Dialog =
   | { kind: 'signoff'; item: ItemView }
   | { kind: 'acknowledge'; item: ItemView }
   | { kind: 'act'; item: ItemView; title: string; body: ReactNode; verb: string; action: string; calls: ActCall[] }
-  | { kind: 'abandon' }
   | null;
 
 /** The verbs that need `manage_periods`; every other posting verb needs `post`. */
@@ -98,13 +107,27 @@ const SKIP_PREFILL: Record<string, string> = {
   prior_year_comparison: 'checklists.skip.prefill.prior_year_comparison',
 };
 
-function draftsOf(item: ItemView, run: RunView, key: 'accruals' | 'provisions'): Array<{ id: string; amountMinor: number }> {
+/**
+ * The tax provision is drafted and booked in one click, so the person never saw the draft: they saw the proposal. The draft is
+ * booked by its fingerprint only while it says what the proposal said, a create asked again answers it as it stands by then.
+ */
+function draftedAsShown(prev: Record<string, unknown> | null, proposed: Record<string, unknown> | null): Record<string, unknown> {
+  const made = (prev?.provision ?? {}) as Record<string, unknown>;
+  const same =
+    proposed !== null &&
+    made.provisionAccountNumber === proposed.provisionAccount &&
+    made.expenseAccountNumber === proposed.expenseAccount &&
+    ['reason', 'periodEnd', 'amountMinor', 'description'].every((k) => made[k] === proposed[k]);
+  return { provisionId: made.id ?? '', seen: same && typeof made.fingerprint === 'string' ? made.fingerprint : '' };
+}
+
+function draftsOf(item: ItemView, run: RunView, key: 'accruals' | 'provisions'): Array<{ id: string; amountMinor: number; seen: string }> {
   const paired = item.previewOf === null ? null : run.items.find((i) => i.itemId === item.previewOf) ?? null;
   const rows = paired?.previewResult?.payload?.[key];
   if (!Array.isArray(rows)) return [];
   return rows
     .filter((r): r is Record<string, unknown> => typeof r === 'object' && r !== null && r.status === 'draft' && typeof r.id === 'string')
-    .map((r) => ({ id: r.id as string, amountMinor: typeof r.amountMinor === 'number' ? r.amountMinor : 0 }));
+    .map((r) => ({ id: r.id as string, amountMinor: typeof r.amountMinor === 'number' ? r.amountMinor : 0, seen: typeof r.fingerprint === 'string' ? r.fingerprint : '' }));
 }
 
 function idsOf(item: ItemView, key: string): string[] {
@@ -112,15 +135,28 @@ function idsOf(item: ItemView, key: string): string[] {
   return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
 }
 
-export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPeriods, working, currency, refusal, onComplete, onSkip, onReopen, onAbandon, onAct, onReload, sealResult = null }: RunDetailProps) {
+/** Whether the line «Steuerrückstellung buchen» leads to a waiting draft: only an open line shows its act, and only to who may manage. */
+export function offersTaxDraft(run: RunView, canManage: boolean): boolean {
+  const item = run.items.find((i) => i.itemId === 'tax_provision_posted');
+  return item !== undefined && canManage && run.status !== 'abandoned' && item.status === 'open' && item.probeResult?.found !== true && idsOf(item, 'draftIds').length > 0;
+}
+
+export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPeriods, working, currency, refusal, onComplete, onSkip, onReopen, onAbandon, onAct, onReload, sealResult = null, items, postedAbove = false, stepDue = null, abandoning = false, onAbandoning }: RunDetailProps) {
   const t = useT();
   const money = useMoney(currency);
   const [dialog, setDialog] = useState<Dialog>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(run.nextItemId === null ? [] : [run.nextItemId]));
+  const sealing = dialog?.kind === 'act' && dialog.verb === 'close_year';
+  const missing = useSealNotes(workspaceId, sealing ? run.periodLabel : null);
+  const [rateReason, setRateReason] = useState('');
+  // Inside the page «Abschluss» an item's link to that very page leads nowhere, so it is left out.
+  const shown = items === undefined ? run.items : run.items.filter((i) => items.includes(i.itemId)).map((i) => ({ ...i, deepLink: i.deepLink?.startsWith('/abschluss') ? null : i.deepLink, fixLink: i.fixLink?.startsWith('/abschluss') ? null : i.fixLink }));
+  // The due step of what is shown: the run's own, else (a group the run is not at yet) its first one nothing holds back.
+  const nextId = shown.some((i) => i.itemId === run.nextItemId) ? run.nextItemId : items === undefined ? null : (shown.find((i) => i.status === 'open' && i.blockedBy === null)?.itemId ?? null);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(nextId === null ? [] : [nextId]));
   useEffect(() => {
-    // The journey moves: the new next item opens by itself; what a person opened stays open.
-    if (run.nextItemId !== null) setExpanded((prev) => (prev.has(run.nextItemId as string) ? prev : new Set([...prev, run.nextItemId as string])));
-  }, [run.nextItemId]);
+    // The journey moves: the new due step opens by itself; what a person opened stays open.
+    if (nextId !== null) setExpanded((prev) => (prev.has(nextId) ? prev : new Set([...prev, nextId])));
+  }, [nextId]);
   const today = todayIso();
   const exportItem = run.items.find((i) => i.itemId === EXPORT_ITEM_ID) ?? null;
   const exportedAt = exportItem?.status === 'done' && exportItem.completedAt !== null ? bookDayOf(exportItem.completedAt) : null;
@@ -139,14 +175,19 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
 
   const owner = (kind: string): string => t(`checklists.owner.${kind}`);
   const who = (kind: string | null, name: string | null): string => (kind === 'member' && name !== null ? name : t(`checklists.actor.${kind ?? 'unknown'}`));
-  const resolved = (key: string, fallback: string): string => (knownKey(key) ? t(key) : fallback);
+  const resolved = (key: string, fallback: string, values?: Record<string, string>): string => (knownKey(key) ? t(key, values) : fallback);
   /**
    * A refusal on a row, in words (critic R4-3): the seal row's own refusals (the run's state, the
-   * year's seal, a blocked row) read as one sentence each; any other code keeps the generic
+   * year's seal, a blocked row) and what changed since it was shown read as one sentence each; any other code keeps the generic
    * "Abgelehnt: {code}" line rather than inventing a sentence the engine did not mean.
    */
   const refusalText = (itemId: string, code: string): string =>
-    itemId === SEAL_ITEM_ID ? resolved(`checklists.sealRefusal.${code}`, t('checklists.error.refused', { code })) : t('checklists.error.refused', { code });
+    itemId === BANK_TYPED_ITEM_ID && knownKey(`checklists.bankRefusal.${code}`)
+      ? t(`checklists.bankRefusal.${code}`, { example: bankExample })
+      : itemId === SEAL_ITEM_ID || code === 'draft_changed' || code === 'figures_changed' ? resolved(`checklists.sealRefusal.${code}`, t('checklists.error.refused', { code }), { year: refusal?.detail ?? '' }) : t('checklists.error.refused', { code });
+  // The form the engine takes (§12.3): the amount alone where the book has one line, the account and its currency where it has several.
+  const bankLines = bankLinesOf(run.items.find((i) => i.itemId === 'bank_balance_matches')?.validationResult?.figures) ?? [];
+  const bankExample = bankLines.length === 0 ? '1234.50' : bankLines.length === 1 ? (bankFigureExample(bankLines).split(' ').pop() as string) : bankFigureExample(bankLines);
   const itemTitle = (item: ItemView): string => resolved(`checklists.item.${item.itemId}`, item.title);
   const checkLabel = (key: string): string => resolved(`checklists.check.${key}`, key);
   const verbLabel = (verb: string): string => resolved(`agent.verb.${verb}`, resolved(`checklists.verb.${verb}`, verb.replace(/_/g, ' ')));
@@ -183,6 +224,7 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
       const governing = run.items.find((i) => i.itemId === item.excludedBy?.itemId);
       return t('checklists.note.excludedBy', { item: governing === undefined ? item.excludedBy.itemId : itemTitle(governing) });
     }
+    if (item.status === 'excluded' && item.validationResult?.reason === 'no_share_certificates') return t('checklists.validationReason.no_share_certificates');
     if (item.status === 'excluded') return t('checklists.note.excludedEmpty');
     if (item.status === 'skipped' && item.skipReason !== null) return t('checklists.note.skipped', { reason: item.skipReason });
     if (item.status === 'open' && item.blockedBy !== null) {
@@ -231,8 +273,12 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
   };
 
   const dueLabel = (item: ItemView): string | undefined => {
+    // The law's term is for submitting the accounts, not for the organ's resolution.
+    if (item.submitBy !== null) return t(item.submitBy.onlyIfRegistered ? 'checklists.dueSubmitIfRegistered' : 'checklists.dueSubmit', { date: formatDate(item.submitBy.date) });
     if (item.dueAt === null) return undefined;
-    return STATUTORY_ITEMS.has(item.itemId) ? t('checklists.dueStatutory', { date: formatDate(item.dueAt) }) : t('checklists.due', { date: formatDate(item.dueAt) });
+    // Where an organ approves the accounts the law names no last day for the close itself.
+    const byOrgan = item.itemId === 'year_sealed' && run.items.some((i) => i.itemId === 'accounts_approved' && i.status !== 'excluded');
+    return STATUTORY_ITEMS.has(item.itemId) && !byOrgan ? t('checklists.dueStatutory', { date: formatDate(item.dueAt) }) : t('checklists.due', { date: formatDate(item.dueAt) });
   };
 
   /** Open the consequence confirm for a domain verb, then hand the calls to the surface. */
@@ -273,9 +319,12 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
     const value = item.verbInputValue ?? run.periodLabel;
     switch (verb) {
       case 'post_fx_revaluation': {
+        // Where the company revalues a day once (`closing.revalue_after_reversal`), a reversed one is offered no second time.
+        const once = Array.isArray(item.probeResult?.detail.reversedBy) && item.probeResult.detail.again !== true;
         const runId = typeof item.probeResult?.detail.runId === 'string' ? (item.probeResult.detail.runId as string) : null;
+        const shown = run.items.find((i) => i.itemId === item.previewOf)?.previewResult?.payload?.fingerprint;
         return {
-          primary: posted ? null : gate(verbLabel(verb), () => confirmAct(item, verb, [{ verb, input: { periodEnd: value } }], t('checklists.confirm.fx', { date: formatDate(value) })), 'fx'),
+          primary: posted || once ? null : gate(verbLabel(verb), () => confirmAct(item, verb, [{ verb, input: { periodEnd: value, ...(typeof shown === 'string' ? { seen: shown } : {}) } }], t('checklists.confirm.fx', { date: formatDate(value) })), 'fx'),
           reversal: posted && runId !== null ? reverseButton(t('checklists.act.undo'), [{ verb: 'fx_revaluation_reverse', input: { runId } }], t('checklists.confirm.undo')) : null,
         };
       }
@@ -297,7 +346,7 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
         const total = drafts.reduce((s, d) => s + d.amountMinor, 0);
         const postedIds = idsOf(item, 'postedIds');
         return {
-          primary: posted || drafts.length === 0 ? null : gate(t('checklists.act.postAccruals', { count: drafts.length }), () => confirmAct(item, verb, drafts.map((d) => ({ verb, input: { accrualId: d.id } })), t('checklists.confirm.batch', { count: drafts.length, total: money(total) })), 'acc'),
+          primary: posted || drafts.length === 0 ? null : gate(t('checklists.act.postAccruals', { count: drafts.length }), () => confirmAct(item, verb, drafts.map((d) => ({ verb, input: { accrualId: d.id, seen: d.seen } })), t('checklists.confirm.batch', { count: drafts.length, total: money(total) })), 'acc'),
           reversal: posted && postedIds.length > 0 ? reverseButton(t('checklists.act.undo'), postedIds.map((id) => ({ verb: 'accrual_reverse', input: { accrualId: id } })), t('checklists.confirm.undoCount', { count: postedIds.length })) : null,
         };
       }
@@ -307,16 +356,22 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
           const paired = run.items.find((i) => i.itemId === item.previewOf);
           const draft = paired?.previewResult?.payload?.proposedDraft;
           const proposed = typeof draft === 'object' && draft !== null ? (draft as Record<string, unknown>) : null;
+          // A draft waits already: it is posted where the drafts stand, never beside a second one made from the proposal.
+          const drafted = idsOf(item, 'draftIds').length > 0;
           const amount = proposed !== null && typeof proposed.amountMinor === 'number' ? proposed.amountMinor : null;
           return {
-            primary: posted || proposed === null ? null : gate(t('checklists.act.postTaxProvision'), () => confirmAct(item, verb, [{ verb: 'provision_create', input: { ...proposed } }, { verb, input: (prev) => ({ provisionId: (prev?.provision as { id?: unknown } | undefined)?.id ?? '' }) }], t('checklists.confirm.taxProvision', { total: money(amount) })), 'tax'),
+            primary: posted || (proposed === null && !drafted) ? null : drafted ? (
+              <Link key="tax-draft" className={primaryClass} to={`/abschluss?period=${run.periodLabel}&step=provisions`}>
+                {t('checklists.act.openDraft')}
+              </Link>
+            ) : gate(t('checklists.act.postTaxProvision'), () => confirmAct(item, verb, [{ verb: 'provision_create', input: { ...proposed } }, { verb, input: (prev) => draftedAsShown(prev, proposed) }], t('checklists.confirm.taxProvision', { total: money(amount) })), 'tax'),
             reversal: posted && postedIds.length > 0 ? reverseButton(t('checklists.act.undo'), postedIds.map((id) => ({ verb: 'provision_reverse', input: { provisionId: id } })), t('checklists.confirm.undoCount', { count: postedIds.length })) : null,
           };
         }
         const drafts = draftsOf(item, run, 'provisions');
         const total = drafts.reduce((s, d) => s + d.amountMinor, 0);
         return {
-          primary: posted || drafts.length === 0 ? null : gate(t('checklists.act.postProvisions', { count: drafts.length }), () => confirmAct(item, verb, drafts.map((d) => ({ verb, input: { provisionId: d.id } })), t('checklists.confirm.batch', { count: drafts.length, total: money(total) })), 'prov'),
+          primary: posted || drafts.length === 0 ? null : gate(t('checklists.act.postProvisions', { count: drafts.length }), () => confirmAct(item, verb, drafts.map((d) => ({ verb, input: { provisionId: d.id, seen: d.seen } })), t('checklists.confirm.batch', { count: drafts.length, total: money(total) })), 'prov'),
           reversal: posted && postedIds.length > 0 ? reverseButton(t('checklists.act.undo'), postedIds.map((id) => ({ verb: 'provision_reverse', input: { provisionId: id } })), t('checklists.confirm.undoCount', { count: postedIds.length })) : null,
         };
       }
@@ -418,33 +473,42 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
     }
   };
 
+  const reopen = (item: ItemView): ReactNode => (
+    <button key="reopen" type="button" className="btn btn--secondary btn--sm" disabled={working} onClick={() => onReopen(item.itemId)}>
+      {t('checklists.act.reopen')}
+    </button>
+  );
+
   /** The row's actions: one primary at most, on the next open item; the rest secondary. */
   const actions = (item: ItemView, isNext: boolean, controls: { primary: ReactNode; reversal: ReactNode } | null): ReactNode => {
-    if (run.status === 'abandoned') return null;
+    // The word that a return was handed in keeps its period: it can be taken back while its run stands.
+    if (run.status === 'abandoned') return run.stands === true && canManage && item.itemId === ATTEST_ITEM_ID && item.status === 'done' ? reopen(item) : null;
     const primary = isNext ? 'btn btn--primary btn--sm' : 'btn btn--secondary btn--sm';
     const out: ReactNode[] = [];
     if (!canManage) {
-      if (item.status === 'open' && isNext) out.push(<span key="lock" className="chk-disabled-reason">{t('checklists.needsManage')}</span>);
+      if (item.status === 'open') out.push(<span key="lock" className="chk-disabled-reason">{t('checklists.needsManage')}</span>);
       if (item.deepLink !== null) out.push(<Link key="open" className="btn btn--secondary btn--sm" to={item.deepLink}>{t('checklists.act.open')}</Link>);
       return out;
     }
     if (item.status === 'excluded') return out;
     if (item.status === 'open') {
-      const hasBody = ['choice', 'preview', 'posting', 'validation'].includes(item.evidenceKind) || item.signoffKind === 'statements_signoff';
       if (item.evidenceKind === 'check' && item.itemId === 'period_locked') {
         if (canFile && item.blockedBy !== null) {
           out.push(<button key="mark" type="button" className={primary} disabled aria-describedby={blockedReasonId(item)}>{t('checklists.act.markFiled')}</button>);
         } else if (canFile) {
-          out.push(<Link key="mark" className={primary} to="/mwst">{t('checklists.act.markFiled')}</Link>);
+          out.push(<Link key="mark" className={primary} to={run.periodKind === 'vat_period' ? `/mwst?period=${encodeURIComponent(run.periodLabel)}` : '/mwst'}>{t('checklists.act.markFiled')}</Link>);
         } else {
           out.push(<button key="mark" type="button" className={primary} disabled aria-describedby={`${item.runItemId}-reason`}>{t('checklists.act.markFiled')}</button>);
           out.push(<span key="reason" id={`${item.runItemId}-reason`} className="chk-disabled-reason">{t('checklists.needsFile')}</span>);
         }
       } else if (item.evidenceKind === 'check') {
-        if (item.deepLink !== null) out.push(<Link key="open" className={primary} to={item.deepLink}>{t('checklists.act.resolve')}</Link>);
+        // The year's drafts are several kinds of record: one act per kind, each to its own list.
+        const waiting = item.checkResult?.kinds ?? [];
+        if (waiting.length > 0) out.push(<YearDrafts key="kinds" kinds={waiting} />);
+        else if (item.deepLink !== null) out.push(<Link key="open" className={primary} to={item.deepLink}>{t('checklists.act.resolve')}</Link>);
       } else if (item.evidenceKind === 'verb_result') {
         if (item.itemId === EXPORT_ITEM_ID) {
-          out.push(<Link key="export" className={primary} to="/mwst">{t('checklists.act.export')}</Link>);
+          out.push(<Link key="export" className={primary} to={run.periodKind === 'vat_period' ? `/mwst?period=${encodeURIComponent(run.periodLabel)}` : '/mwst'}>{t('checklists.act.export')}</Link>);
         } else {
           out.push(
             <button key="compute" type="button" className={primary} disabled={working || item.blockedBy !== null} aria-describedby={item.blockedBy !== null ? blockedReasonId(item) : undefined} onClick={() => onComplete(item.itemId, null)}>
@@ -476,13 +540,6 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
           out.push(<span key="reason" id={`${item.runItemId}-reason`} className="chk-disabled-reason">{t('checklists.note.preconditionOpen', { check: checkLabel(item.precondition) })}</span>);
         }
       }
-      if (hasBody && !isNext) {
-        out.push(
-          <button key="toggle" type="button" className="btn btn--secondary btn--sm" aria-expanded={expanded.has(item.itemId)} onClick={() => toggle(item.itemId)}>
-            {expanded.has(item.itemId) ? t('checklists.act.collapse') : t('checklists.act.details')}
-          </button>,
-        );
-      }
       if (item.deepLink !== null && item.evidenceKind !== 'check' && item.itemId !== EXPORT_ITEM_ID && item.itemId !== 'period_locked' && item.evidenceKind !== 'posting') {
         out.push(<Link key="open" className="btn btn--secondary btn--sm" to={item.deepLink}>{t('checklists.act.open')}</Link>);
       }
@@ -501,93 +558,101 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
       return out;
     }
     if (item.evidenceKind !== 'check' || item.status === 'skipped') {
-      out.push(
-        <button key="reopen" type="button" className="btn btn--secondary btn--sm" disabled={working} onClick={() => onReopen(item.itemId)}>
-          {t('checklists.act.reopen')}
-        </button>,
-      );
+      out.push(reopen(item));
     }
     return out;
   };
 
-  const blockers = run.items.filter((i) => i.status === 'open' && i.evidenceKind === 'validation' && i.severity === 'block').length;
-  const hints = run.items.filter((i) => i.status === 'open' && i.evidenceKind === 'validation' && i.severity === 'warn').length;
+  const glyph = (item: ItemView): ReactNode =>
+    item.status === 'done' ? <DoneCheckGlyph size={16} className="chk-line__ok" /> : item.status === 'open' ? <OpenRingGlyph size={16} /> : <NotNeededGlyph size={16} />;
+
+  const line = (item: ItemView) => {
+    const isNext = item.itemId === nextId;
+    const rowRefusal = refusalFor(item.itemId);
+    const controls = item.evidenceKind !== 'posting' ? null : postedAbove ? { primary: null, reversal: null } : postingControls(item, isNext);
+    const open = expanded.has(item.itemId);
+    const proof = item.status === 'done' && (item.evidenceKind === 'validation' || item.evidenceKind === 'posting');
+    const rowBody = open && canManage && run.status !== 'abandoned' && (item.status === 'open' || proof) ? body(item, isNext, controls) : null;
+    const due = item.status === 'open' && (item.dueAt !== stepDue || item.submitBy !== null) ? dueLabel(item) : undefined;
+    const late = item.status === 'open' && item.dueAt !== null && item.dueAt < today;
+    const noted = note(item);
+    // An open posted row names its entries in its own body.
+    const entriesBelow = rowBody !== null && item.evidenceKind === 'posting' && item.status === 'done' && item.itemId !== SEAL_ITEM_ID;
+    return (
+      <li
+        key={item.runItemId}
+        className="chk-line"
+        data-item={item.itemId}
+        data-status={item.status}
+        data-kind={item.evidenceKind}
+        data-stale={item.stale ? 'true' : undefined}
+        data-expanded={open ? 'true' : undefined}
+        aria-current={isNext ? 'step' : undefined}
+      >
+        <button type="button" className="chk-line__head" aria-expanded={open} aria-controls={`${item.runItemId}-body`} onClick={() => toggle(item.itemId)}>
+          {glyph(item)}
+          <span className="chk-line__title">{itemTitle(item)}</span>
+          <span className="chk-line__state">{item.status === 'open' && item.blockedBy !== null ? t('checklists.state.waiting') : statusLabel(item)}</span>
+          <span className="chk-line__due" data-late={late ? 'true' : undefined}>
+            {due}
+          </span>
+          <ChevronRightGlyph size={16} className="chk-line__chev" />
+        </button>
+        {open && (
+          <div id={`${item.runItemId}-body`} className="chk-line__body">
+            {rowRefusal !== null && dialog === null ? (
+              <>
+                <p role="alert" className="chk-dialog-error">
+                  {refusalText(item.itemId, rowRefusal)}
+                </p>
+                {(refusal?.kinds ?? []).length > 0 && (
+                  <div className="chk-line__acts">
+                    <YearDrafts kinds={refusal?.kinds ?? []} />
+                  </div>
+                )}
+              </>
+            ) : (
+              noted !== null && !entriesBelow && <p className="chk-line__note">{noted}</p>
+            )}
+            {rowBody}
+            <div className="chk-line__acts">
+              {actions(item, isNext, controls)}
+              <span className="chk-line__owner">
+                {items === undefined && owner(item.ownerKind)}
+                {titleAside(item)}
+              </span>
+            </div>
+          </div>
+        )}
+      </li>
+    );
+  };
 
   return (
     <div className="chk-detail">
-      <p className="chk-detail-period">
-        {t('checklists.detail.period', { period: periodTitle(run.periodLabel), from: formatDate(run.periodStart), to: formatDate(run.periodEnd) })}
-        {' '}
-        <span className="chk-detail-status" data-status={run.status}>
-          {t(`checklists.runStatus.${run.status}`)}
-        </span>
-        {run.status === 'open' && (
-          <span className="chk-detail-counts">
-            {' '}
-            {t('checklists.detail.counts', { blockers, hints })}
-          </span>
-        )}
-      </p>
-      {autostart !== null && (
+      {items === undefined && autostart !== null && (
         <p className="chk-detail-provenance" data-testid="chk-provenance">
           {t('checklists.detail.autostarted', { rule: t(`checklists.template.${autostart}`), date: run.createdAt === null ? '' : formatDate(bookDayOf(run.createdAt)) })} <Link className="link-inline" to="/automations">{t('checklists.detail.automations')}</Link>
         </p>
       )}
-      {run.status === 'abandoned' && run.abandonReason !== null && (
+      {items === undefined && run.status === 'abandoned' && run.abandonReason !== null && (
         <p className="chk-detail-abandoned" role="note">
           {t('checklists.detail.abandoned', { reason: run.abandonReason })}
         </p>
       )}
-      {run.status === 'done' && <p className="chk-detail-done" role="note">{t('checklists.detail.done')}</p>}
-      {refusal !== null && refusal.itemId === null && (
+      {items === undefined && run.superseded === true && (
+        <p className="chk-detail-abandoned" role="note">
+          {t('checklists.detail.superseded', { period: periodTitle(run.periodLabel) })}
+        </p>
+      )}
+      {refusal !== null && refusal.itemId === null && !abandoning && (
         <p className="chk-dialog-error" role="alert">
           {t('checklists.error.refused', { code: refusal.code })}
         </p>
       )}
       <ol className="chk-journey" aria-label={t('checklists.detail.journey')}>
-        {run.items.map((item) => {
-          const isNext = item.itemId === run.nextItemId;
-          const compact = item.status !== 'open';
-          const rowRefusal = refusalFor(item.itemId);
-          const controls = item.evidenceKind === 'posting' ? postingControls(item, isNext) : null;
-          const open = item.status === 'open' && run.status !== 'abandoned' && (isNext || expanded.has(item.itemId));
-          const rowBody = open && canManage ? body(item, isNext, controls) : null;
-          return (
-            <RunbookItemRow
-              key={item.runItemId}
-              title={`${item.position}. ${itemTitle(item)}`}
-              owner={owner(item.ownerKind)}
-              status={item.status}
-              statusLabel={statusLabel(item)}
-              dueAt={item.dueAt}
-              dueLabel={dueLabel(item)}
-              overdue={item.status === 'open' && item.dueAt !== null && item.dueAt < today}
-              note={
-                <>
-                  {rowRefusal !== null && dialog === null ? (
-                    <span role="alert">{refusalText(item.itemId, rowRefusal)}</span>
-                  ) : (
-                    note(item)
-                  )}
-                  {rowBody}
-                </>
-              }
-              actions={actions(item, isNext, controls)}
-              current={isNext}
-              compact={compact}
-              titleAside={titleAside(item)}
-              dataAttributes={{ 'data-item': item.itemId, 'data-kind': item.evidenceKind, 'data-stale': item.stale ? 'true' : undefined, 'data-expanded': open ? 'true' : undefined }}
-            />
-          );
-        })}
+        {shown.map(line)}
       </ol>
-      {canManage && run.status === 'open' && (
-        <div className="chk-detail-footer">
-          <button type="button" className="btn btn--secondary btn--sm" onClick={() => setDialog({ kind: 'abandon' })}>
-            {t('checklists.act.abandon')}
-          </button>
-        </div>
-      )}
 
       {dialog?.kind === 'attest' && (
         <AttestDialog
@@ -605,6 +670,7 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
       {dialog?.kind === 'gv' && (
         <GvDialog
           open
+          title={itemTitle(dialog.item)}
           onClose={closeDialog}
           today={today}
           signedAt={signedAt}
@@ -663,8 +729,9 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
           title={t('checklists.signoff.title', { item: itemTitle(dialog.item) })}
           consequence={dialog.item.itemId === 'settlement_booked' ? t('checklists.signoff.consequencePayment') : dialog.item.itemId === BANK_TYPED_ITEM_ID ? t('checklists.signoff.consequenceBalance') : t('checklists.signoff.consequenceReview')}
           needsReference={dialog.item.requiresEvidenceRef}
-          referenceLabel={dialog.item.itemId === BANK_TYPED_ITEM_ID ? t('checklists.signoff.balanceLabel', { currency }) : undefined}
-          referenceHint={dialog.item.itemId === BANK_TYPED_ITEM_ID ? t('checklists.signoff.balanceHint') : undefined}
+          referenceLabel={dialog.item.itemId !== BANK_TYPED_ITEM_ID ? undefined : bankLines.length > 1 ? t('checklists.signoff.balanceLabelEach') : t('checklists.signoff.balanceLabel', { currency: bankLines[0]?.currency ?? currency })}
+          referenceHint={dialog.item.itemId === BANK_TYPED_ITEM_ID ? t('checklists.signoff.balanceHint', { example: bankExample }) : undefined}
+          refusalWords={dialog.item.itemId === BANK_TYPED_ITEM_ID && refusal !== null ? refusalText(BANK_TYPED_ITEM_ID, refusal.code) : undefined}
           refusal={refusalFor(dialog.item.itemId)}
           working={working}
           onConfirm={(reference) => onComplete(dialog.item.itemId, reference === null ? null : { kind: 'signoff', ref: reference })}
@@ -675,23 +742,30 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
           open
           onClose={closeDialog}
           title={dialog.title}
-          body={dialog.body}
+          body={
+            <>
+              {dialog.body}
+              {sealing && missing.sales !== null && <PayoutSalesNote sales={missing.sales} currency={currency} />}
+              {sealing && missing.rates !== null && <MissingRatesNote rates={missing.rates} reason={rateReason} onReason={setRateReason} />}
+            </>
+          }
           consequence={dialog.verb === 'close_year' ? <p className="chk-consequence chk-consequence--seal">{sealSentence}</p> : <ConsequenceLine verb={dialog.verb} />}
-          action={dialog.action}
+          action={!sealing || (missing.rates === null && missing.sales === null) ? dialog.action : t(missing.rates?.mode === 'refuse' ? 'checklists.seal.override' : 'checklists.seal.anyway')}
           refusal={refusalFor(dialog.item.itemId)}
-          working={working}
+          working={working || missing.loading}
           onConfirm={() => {
-            const calls = dialog.calls;
+            const answer = sealing ? { ...missingRatesAnswer(missing.rates, rateReason), ...payoutSalesAnswer(missing.sales) } : {};
+            const calls = dialog.calls.map((c) => (c.verb === 'close_year' && typeof c.input !== 'function' ? { ...c, input: { ...c.input, ...answer } } : c));
             const itemId = dialog.item.itemId;
             setDialog(null);
             onAct(itemId, calls);
           }}
         />
       )}
-      {dialog?.kind === 'abandon' && (
+      {abandoning && (
         <ReasonDialog
           open
-          onClose={closeDialog}
+          onClose={() => onAbandoning?.(false)}
           title={t('checklists.abandon.title', { period: periodTitle(run.periodLabel) })}
           label={t('checklists.abandon.reason')}
           consequence={t('checklists.abandon.consequence')}

@@ -238,6 +238,15 @@ test('payroll_master: migration.payroll_error_rows = skip takes over the good ro
   assert.equal(count(deps, wid, 'employee'), 1);
 });
 
+test('payroll_master: a job share with decimals is taken as a percent or as a part, a third decimal is refused', () => {
+  const { deps, wid } = ws('pm-pct');
+  must(call(deps, 'settings_set', { workspaceId: wid, key: 'migration.payroll_error_rows', value: 'skip', idempotencyKey: 'pm-pct-set' }), 'settings_set');
+  const s = seedStep(deps, wid, 'pm-pct', 'Vorname;Nachname;Eintritt;Pensum\nRuna;Erste;2024-01-01;62,5 %\nRuna;Zweite;2024-01-01;0.625\nRuna;Dritte;2024-01-01;62.555\nRuna;Vierte;2024-01-01;0.625 %\nRuna;Fünfte;2024-01-01;1.25\nRuna;Sechste;2024-01-01;62.5004\nRuna;Siebte;2024-01-01;1.00\n');
+  trial(deps, wid, s, 'pm-pct-trial');
+  const res = must(call(deps, 'migration_commit_step', { workspaceId: wid, planId: s.planId, stepId: s.stepId, idempotencyKey: 'pm-pct-commit' }), 'commit');
+  assert.deepEqual([res.created.length, res.failed], [3, ['row:2', 'row:3', 'row:4', 'row:5'].map((ref) => ({ ref, reason: 'invalid_pct:employmentPct' }))]);
+});
+
 test('payroll_master (security): without hr.read nothing is previewed, trial-loaded or committed, and no employee id leaks', () => {
   const { deps, wid } = ws('pm6');
   // An employee already in E02 with AHV_A: the oracle question is "does this AHV number exist here?"

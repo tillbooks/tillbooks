@@ -321,11 +321,11 @@ const onWord = (w, id) => rest(asAgent(w.deps), 'approve_drafted_action', { work
 let dialSeq = 0;
 const setDial = (w, capability, level) => assert.equal(human(w.deps, 'set_agent_dial', { workspaceId: w.ws, capability, level, idempotencyKey: `ex-dial-${++dialSeq}` }).ok, true);
 
-/** What a rule firing each excluded family fires. */
+/** What a rule firing each excluded family fires. `prepare_feedback` acts beyond a company, so no rule may fire it any more. */
 const FIRES = [
-  ['share', 'prepare_feedback', { subject: 'Erfunden', message: 'Erfundener Text.' }],
+  ['share', 'portal_grant_send', { grantId: 'grant_erfunden' }],
   ['plugin-install', 'enable_plugin', { pluginId: 'plugin_erfunden' }],
-  ['vat-file', 'set_vat_method', { method: 'effektiv' }],
+  ['vat-file', 'set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'vereinbart' }],
 ];
 
 for (const [family, tool, template] of FIRES) {
@@ -353,7 +353,7 @@ test('critic MEDIUM-1: a trigger-only update of a rule that fires share is refus
   const w = world('m1-up');
   wordOn(w);
   const created = human(w.deps, 'create_automation_rule', {
-    workspaceId: w.ws, name: 'Erfundene Regel', trigger: { event: 'contact.created' }, action: { tool: 'prepare_feedback', inputTemplate: FIRES[0][2] }, enabled: false, idempotencyKey: 'm1-up-rule',
+    workspaceId: w.ws, name: 'Erfundene Regel', trigger: { event: 'contact.created' }, action: { tool: FIRES[0][1], inputTemplate: FIRES[0][2] }, enabled: false, idempotencyKey: 'm1-up-rule',
   });
   assert.equal(created.ok, true, JSON.stringify(created));
   setDial(w, 'share', 'auto');
@@ -369,11 +369,11 @@ test('critic MEDIUM-1: a retry is judged by the run it re-sends, and a rule or r
   const w = world('m1-rt');
   wordOn(w);
   const created = human(w.deps, 'create_automation_rule', {
-    workspaceId: w.ws, name: 'Erfundene Regel', trigger: { event: 'contact.created' }, action: { tool: 'prepare_feedback', inputTemplate: FIRES[0][2] }, enabled: false, idempotencyKey: 'm1-rt-rule',
+    workspaceId: w.ws, name: 'Erfundene Regel', trigger: { event: 'contact.created' }, action: { tool: FIRES[0][1], inputTemplate: FIRES[0][2] }, enabled: false, idempotencyKey: 'm1-rt-rule',
   });
   assert.equal(created.ok, true, JSON.stringify(created));
   w.deps.store.db
-    .prepare("INSERT INTO automation_run (id, workspace_id, rule_id, trigger_event, event_ref, status, action_tool, action_input, error_code, actor, started_at) VALUES ('arun_erfunden', ?, ?, 'contact.created', 'ref-erfunden', 'running', 'prepare_feedback', ?, NULL, 'agent', '2026-07-16T00:00:00.000Z')")
+    .prepare("INSERT INTO automation_run (id, workspace_id, rule_id, trigger_event, event_ref, status, action_tool, action_input, error_code, actor, started_at, needs_json) VALUES ('arun_erfunden', ?, ?, 'contact.created', 'ref-erfunden', 'running', 'portal_grant_send', ?, NULL, 'agent', '2026-07-16T00:00:00.000Z', json_object('v', 1, 'needs', json_array(), 'noFile', json('true')))")
     .run(w.ws, created.rule.ruleId, JSON.stringify({ ...FIRES[0][2], idempotencyKey: 'k-erfunden' }));
   // Hand-written Vorschläge stored under the floor, as a draft taken at another dial would be.
   const insert = w.deps.store.db.prepare("INSERT INTO agent_action (id, workspace_id, actor, dial_capability, action_tool, payload_json, status, created_at) VALUES (?, ?, 'agent', 'customize', ?, ?, 'pending', '2026-07-16T00:00:00Z')");
@@ -451,11 +451,11 @@ test('critic LOW-B: a run of another workspace with the same id reads as absent,
   const b = world('lb-b', deps);
   wordOn(b);
   const created = human(deps, 'create_automation_rule', {
-    workspaceId: a.ws, name: 'Erfundene Regel', trigger: { event: 'contact.created' }, action: { tool: 'prepare_feedback', inputTemplate: FIRES[0][2] }, enabled: false, idempotencyKey: 'lb-rule',
+    workspaceId: a.ws, name: 'Erfundene Regel', trigger: { event: 'contact.created' }, action: { tool: FIRES[0][1], inputTemplate: FIRES[0][2] }, enabled: false, idempotencyKey: 'lb-rule',
   });
   assert.equal(created.ok, true, JSON.stringify(created));
   deps.store.db
-    .prepare("INSERT INTO automation_run (id, workspace_id, rule_id, trigger_event, event_ref, status, action_tool, action_input, error_code, actor, started_at) VALUES ('arun_lb', ?, ?, 'contact.created', 'ref-lb', 'running', 'prepare_feedback', '{}', NULL, 'agent', '2026-07-16T00:00:00.000Z')")
+    .prepare("INSERT INTO automation_run (id, workspace_id, rule_id, trigger_event, event_ref, status, action_tool, action_input, error_code, actor, started_at, needs_json) VALUES ('arun_lb', ?, ?, 'contact.created', 'ref-lb', 'running', 'portal_grant_send', '{}', NULL, 'agent', '2026-07-16T00:00:00.000Z', json_object('v', 1, 'needs', json_array(), 'noFile', json('true')))")
     .run(a.ws, created.rule.ruleId);
   deps.store.db
     .prepare("INSERT INTO agent_action (id, workspace_id, actor, dial_capability, action_tool, payload_json, status, created_at) VALUES ('agent_action_lb', ?, 'agent', 'customize', 'retry_automation_run', ?, 'pending', '2026-07-16T00:00:00Z')")

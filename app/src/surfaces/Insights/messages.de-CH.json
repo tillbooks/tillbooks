@@ -1,0 +1,185 @@
+{
+  "nav": {
+    "insights": "Insights"
+  },
+  "insights": {
+    "title": "Insights",
+    "ask": {
+      "label": "Was willst du sehen?",
+      "placeholder": "Was willst du sehen?",
+      "placeholderChart": "Sag dem Agenten, was er an «{title}» ändern soll",
+      "build": "Grafik bauen",
+      "buildContext": "Enter. TILL liest die Wörter, dein Agent über MCP auch.",
+      "suggestions": "Vorschläge deines Agenten",
+      "suggestionContext": "Aus Kontenplan und Buchungen",
+      "clearChart": "Thema weg",
+      "notUnderstood": "Das kann TILL nicht lesen. Versuch es so: {examples}"
+    },
+    "new": {
+      "open": "Neue Grafik",
+      "title": "Neue Grafik für deine Rolle",
+      "role": "Rolle",
+      "empty": "Für diese Rolle ist alles schon auf dem Board."
+    },
+    "role": {
+      "owner": "Inhaber",
+      "accounting": "Buchhaltung",
+      "sales": "Verkauf"
+    },
+    "counter": {
+      "name": "Neu vom Agenten",
+      "context": "{count} Grafiken neu oder geändert. Klick: gesehen."
+    },
+    "mark": {
+      "new": "Neu vom Agenten",
+      "changed": "Vom Agenten geändert"
+    },
+    "marksToast": "Dein Agent hat {count} Grafiken neu gezeichnet.",
+    "marksSeen": "Gesehen",
+    "card": {
+      "agent": "Agent",
+      "agentContext": "Sag ihm, was er an dieser Grafik ändern soll",
+      "remove": "Entfernen",
+      "removeContext": "«{title}» vom Board",
+      "resize": "Grösse ändern",
+      "resizeContext": "S, M, L, Voll; 1 bis 3 Reihen. Ecke ziehen oder Pfeiltasten.",
+      "summary": "{title}: {count} Werte",
+      "size": "Grösse",
+      "width": "Breite",
+      "rows": "Reihen",
+      "previous": "Vorjahr",
+      "noData": "Noch keine Zahlen für diesen Zeitraum.",
+      "until": "bis {date}",
+      "running": "läuft noch"
+    },
+    "size": {
+      "s": "S",
+      "m": "M",
+      "l": "L",
+      "full": "Voll"
+    },
+    "agent": {
+      "label": "Satz an den Agenten für «{title}»",
+      "placeholder": "z.B. pro Quartal, als Linie",
+      "send": "Neu zeichnen"
+    },
+    "toast": {
+      "undo": "Rückgängig"
+    },
+    "data": {
+      "title": "Die Zahlen hinter «{title}»",
+      "value": "{label}: {value}",
+      "close": "Daten schliessen",
+      "back": "Zurück zum Board",
+      "total": "Summe",
+      "truncated": "Die ersten {shown} von {count} Zeilen. Die Summe gilt für alle.",
+      "empty": "Keine Buchungen hinter diesem Wert.",
+      "col": {
+        "date": "Datum",
+        "ref": "Beleg",
+        "text": "Text",
+        "account": "Konto",
+        "amount": "Betrag"
+      },
+      "deeper": "Weiter in {page}",
+      "openEntry": "Buchung öffnen",
+      "numerator": "Zähler",
+      "denominator": "Nenner",
+      "taxDue": "Geschuldete Steuer",
+      "inputTaxCorrection": "Vorsteuerkorrektur",
+      "inputTax": "Vorsteuer",
+      "result": "Ergebnis, berechnet"
+    },
+    "band": {
+      "all": "Alle",
+      "more": "{count} weitere",
+      "count": {
+        "booking": {
+          "one": "1 Buchung",
+          "many": "{count} Buchungen"
+        },
+        "invoice": {
+          "one": "1 Rechnung",
+          "many": "{count} Rechnungen"
+        },
+        "line": {
+          "one": "1 Zeile",
+          "many": "{count} Zeilen"
+        }
+      },
+      "none": {
+        "booking": "Keine Buchung",
+        "invoice": "Keine Rechnung",
+        "line": "Keine Zeile"
+      },
+      "empties": {
+        "booking": {
+          "one": "1 ohne Buchung",
+          "many": "{count} ohne Buchung"
+        },
+        "invoice": {
+          "one": "1 ohne Rechnung",
+          "many": "{count} ohne Rechnung"
+        },
+        "line": {
+          "one": "1 ohne Zeile",
+          "many": "{count} ohne Zeile"
+        }
+      },
+      "col": {
+        "due": "Fällig"
+      },
+      "page": {
+        "income": "Erfolgsrechnung",
+        "balance": "Bilanz",
+        "open": "Seite öffnen"
+      },
+      "toInsights": "In Insights öffnen"
+    },
+    "gear": {
+      "resetBoard": "Board neu entwerfen",
+      "days": "Alle wie viele Tage"
+    },
+    "error": {
+      "load": "Das Board lässt sich nicht lesen."
+    },
+    "drafted": {
+      "revenueMonth": "Umsatz pro Monat",
+      "resultRunning": "Ergebnis kumuliert",
+      "equityRatio": "Eigenkapitalquote",
+      "bank": "Bankbestand",
+      "incomeStatement": "Erfolgsrechnung",
+      "balanceSheet": "Bilanz",
+      "topExpenses": "Grösste Aufwände",
+      "liquidity": "Liquidität 90 Tage",
+      "margin": "Bruttogewinn-Marge",
+      "receivables": "Debitoren nach Alter",
+      "vatQuarter": "MWST-Schuld pro Quartal",
+      "customers": "Top-Kunden",
+      "personnelRatio": "Personalaufwandquote",
+      "expenseMonth": "Aufwand pro Monat",
+      "resultMonth": "Ergebnis pro Monat",
+      "revenueQuarter": "Umsatz pro Quartal",
+      "expenseAccount": "Aufwand nach Konto",
+      "revenueRunning": "Umsatz kumuliert",
+      "materialQuarter": "Materialaufwand pro Quartal",
+      "bankAccount": "Bankbestand nach Konto",
+      "personnelQuarter": "Personalaufwand pro Quartal",
+      "expenseGroup": "Aufwand pro Monat nach KMU-Gruppe",
+      "customerRing": "Umsatz nach Kunde als Kreis",
+      "resultQuarter": "Ergebnis pro Quartal mit Vorjahr"
+    },
+    "refused": {
+      "boardFull": "Das Board ist voll. Nimm zuerst eine Grafik weg.",
+      "lastChart": "Die letzte Grafik bleibt auf dem Board."
+    }
+  },
+  "help": {
+    "Insights": {
+      "title": "Insights",
+      "body": "Hier siehst du dein Geschäft in Grafiken. Dein Agent entwirft das Board aus deinen Konten und Buchungen; X nimmt eine Grafik weg, Rückgängig holt sie zurück.\n\nOben fragst du in einem Satz nach einer neuen Grafik. Der Agent-Knopf auf einer Karte ändert genau diese Grafik. Ein Klick auf die Karte zeigt die Zahlen dahinter, ein Klick auf einen Wert die Buchungen, die ihn ergeben, auf den Rappen genau. Die Ecke ziehen macht eine Karte grösser, und eine grössere Karte zeigt mehr.\n\nAlles speichert sofort als deine Ansicht in diesem Buch. Wie oft dein Agent nachschaut und wie er Neues zeigt, stellst du im Zahnrad ein.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

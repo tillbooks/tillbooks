@@ -26,10 +26,12 @@ interface Member {
   role: string;
   supplierName: string | null;
   totalBaseRappen: number;
+  /** Lines without a price: the total is not known then. */
+  unpricedLines: number;
 }
 interface Offer {
   poId: string;
-  unitPriceBaseRappen: number;
+  unitPriceBaseRappen: number | null;
 }
 interface CompareLine {
   key: string;
@@ -65,12 +67,13 @@ function parseGroups(body: unknown): Group[] {
       role: s(m.role),
       supplierName: typeof m.supplierName === 'string' ? m.supplierName : null,
       totalBaseRappen: n(m.totalBaseRappen),
+      unpricedLines: n(m.unpricedLines),
     })),
     lines: (Array.isArray(g.lines) ? g.lines : []).filter(rec).map((l) => ({
       key: s(l.key),
-      description: typeof l.description === 'string' ? l.description : null,
+      description: typeof l.description === 'string' && l.description !== '' ? l.description : typeof l.itemName === 'string' ? l.itemName : null,
       qty: n(l.qty),
-      offers: (Array.isArray(l.offers) ? l.offers : []).filter(rec).map((o) => ({ poId: s(o.poId), unitPriceBaseRappen: n(o.unitPriceBaseRappen) })),
+      offers: (Array.isArray(l.offers) ? l.offers : []).filter(rec).map((o) => ({ poId: s(o.poId), unitPriceBaseRappen: typeof o.unitPriceBaseRappen === 'number' ? o.unitPriceBaseRappen : null })),
       cheapestPoId: typeof l.cheapestPoId === 'string' ? l.cheapestPoId : null,
     })),
   }));
@@ -182,13 +185,13 @@ export function Rfq({ workspaceId, canWrite, vendors }: { workspaceId: string; c
               {g.lines.map((l) => (
                 <tr key={l.key}>
                   <td>
-                    {l.description ?? l.key} <span className="req-muted t-num">{l.qty}</span>
+                    {l.description ?? t('states.nameMissing')} <span className="req-muted t-num">{l.qty}</span>
                   </td>
                   {g.members.map((m) => {
                     const o = l.offers.find((x) => x.poId === m.poId);
                     return (
                       <td key={m.poId} className="req-num t-money">
-                        {o === undefined ? '' : formatMoney(o.unitPriceBaseRappen, 'CHF')}
+                        {o === undefined ? '' : o.unitPriceBaseRappen === null ? t('states.priceMissing') : formatMoney(o.unitPriceBaseRappen, 'CHF')}
                         {o !== undefined && l.cheapestPoId === m.poId && <span className="req-muted"> {t('requisitions.rfq.cheapest')}</span>}
                       </td>
                     );
@@ -199,7 +202,7 @@ export function Rfq({ workspaceId, canWrite, vendors }: { workspaceId: string; c
                 <th scope="row">{t('requisitions.rfq.total')}</th>
                 {g.members.map((m) => (
                   <td key={m.poId} className="req-num t-money">
-                    {formatMoney(m.totalBaseRappen, 'CHF')}
+                    {m.unpricedLines > 0 ? t('states.priceMissing') : formatMoney(m.totalBaseRappen, 'CHF')}
                   </td>
                 ))}
               </tr>

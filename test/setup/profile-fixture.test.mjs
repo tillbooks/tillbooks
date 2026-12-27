@@ -125,7 +125,7 @@ test('a fresh workspace answers null for every optional field: null, never absen
 
   // D163 (owner pick 07.10.2026): a NEW workspace starts with a 30-day Standard-Zahlungsfrist, so it is
   // populated on a fresh profile (an existing, migrated workspace reads null).
-  const alwaysPopulated = new Set(['workspaceId', 'name', 'baseCurrency', 'fiscalYearStart', 'createdAt', 'ledgerLocked', 'defaultPaymentTermsDays']);
+  const alwaysPopulated = new Set(['workspaceId', 'name', 'baseCurrency', 'fiscalYearStart', 'createdAt', 'ledgerLocked', 'defaultPaymentTermsDays', 'changeCount', 'invoiceNameFollows', 'addressVersion', 'customFields']);
   for (const key of Object.keys(fixture)) {
     assert.equal(key in live, true, `fresh profile omits ${key} instead of sending null`);
     if (!alwaysPopulated.has(key)) {

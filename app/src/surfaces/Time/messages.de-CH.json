@@ -6,6 +6,7 @@
     }
   },
   "time": {
+    "savedOverlap": "Gespeichert. Überschneidet sich mit einem anderen Eintrag.",
     "route": {
       "title": "Zeit"
     },
@@ -186,7 +187,8 @@
       "nothing_to_approve": "Hier gibt es nichts freizugeben.",
       "import_line_refused": "Zeile {line} wurde abgelehnt, nichts wurde importiert.",
       "preview_stale": "Die Datei hat sich seit der Vorschau geändert.",
-      "nothing_to_import": "Diese Datei enthält nichts Importierbares."
+      "nothing_to_import": "Diese Datei enthält nichts Importierbares.",
+      "ceiling_used_up": "Das Kostendach dieses Projekts ist erreicht. Verrechenbare Zeit braucht einen Grund."
     },
     "rowActions": "Aktionen für Eintrag vom {date}, {project}",
     "override": {
@@ -346,7 +348,10 @@
       "empty_selection": "Bitte mindestens einen Eintrag auswählen.",
       "vat_code_missing": "Stunden brauchen einen MWST-Code: gib der Tätigkeit oder dem Ertragskonto einen Standardcode.",
       "time_backed_lines": "Der Entwurf trägt Stunden. Gib sie zuerst zurück.",
-      "credit_time_stays_billed": "Stunden einer Gutschrift bleiben verrechnet (Einstellung)."
+      "credit_time_stays_billed": "Stunden einer Gutschrift bleiben verrechnet (Einstellung).",
+      "ceiling_reached": "Das Kostendach ist verrechnet. Erfasse einen Nachtrag, wenn mehr vereinbart ist.",
+      "ceiling_other_currency": "Diese Stunden haben eine andere Währung als das Kostendach ihres Projekts.",
+      "ceiling_changed_meanwhile": "Das Kostendach oder das Verrechnete hat sich eben geändert. Versuche es nochmals."
     },
     "wip": {
       "title": "Angefangene Arbeiten",
@@ -390,6 +395,9 @@
       "cred": "Gutgeschrieben"
     },
     "worked": "Gearbeitet {hours}",
+    "travelNotBilled": "Reise kommt nicht auf die Rechnung: {travel}",
+    "minutesTwice": "{hours} h stehen doppelt in den gewählten Einträgen",
+    "travelCost": "Kosten {amount}",
     "dbar": {
       "label": "Rechnungsentwurf",
       "selected": "{count} Einträge · {hours} h",
@@ -542,10 +550,12 @@
   },
   "attention": {
     "queue": {
-      "retainerAttention": "Mandate"
+      "retainerAttention": "Mandate",
+      "projectCeiling": "Kostendach"
     },
     "queueLabel": {
-      "retainer_attention": "Mandate"
+      "retainer_attention": "Mandate",
+      "project_ceiling": "Kostendach"
     },
     "item": {
       "retainerRunFailed": {
@@ -553,6 +563,12 @@
       },
       "retainerThreshold": {
         "title": "{mandat}: {percent} % der Periode {period} verbraucht"
+      },
+      "projectCeiling": {
+        "title": "{project}: {percent} % des Kostendachs erreicht"
+      },
+      "projectCeilingOver": {
+        "title": "{project}: über dem Kostendach ({percent} %)"
       }
     }
   }

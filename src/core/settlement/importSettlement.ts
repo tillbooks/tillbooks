@@ -117,14 +117,19 @@ import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { computeLineTax } from '../vat/applyVat.js';
-import { postEntryInternalChecked } from '../ledger/innerPosting.js';
+import { allMethodEras, outsideVatDuty } from '../vat/saldoGenerations.js';
 import type { LineInput } from '../ledger/postEntry.js';
 import { attachBytes } from '../files/attach.js';
 import type { AttachedFile } from '../files/attach.js';
 import { MAX_FILE_BYTES } from '../files/files.js';
-import { readSettlementDocument, SETTLEMENT_KINDS } from './format.js';
+import { readSettlementDocument, SETTLEMENT_KINDS, SETTLEMENT_SCHEMA } from './format.js';
+import { readingRefsOf } from './readingKeys.js';
+import { eventJsonOf, isOpenRow, isPayoutKind, ReadingBook } from './readings.js';
+import type { ReadingRow } from './readings.js';
 import type { SettlementDocument, SettlementEvent, SettlementKind } from './format.js';
-import { BOOKABLE_TAX_KINDS, checkTemplate, readStoredTemplate } from './template.js';
+import { accountAt, clearingAccountOfEntry, clearingListOf } from './clearingDays.js';
+import type { ClearingList, ClearingRow } from './clearingDays.js';
+import { BOOKABLE_TAX_KINDS, holdsNow, readStoredTemplate } from './template.js';
 import {
   KEYLESS_WARNED_KINDS,
   isTestEvent,
@@ -138,13 +143,25 @@ import {
 import type { RawFlagEvent } from './flags.js';
 import { figureChanges, latestStatedOf } from './restated.js';
 import type { FigureChange } from './restated.js';
+import { bookedByLines, isSaleKind, linesOfEntry, recordBooking, standsIn } from './bookings.js';
+import { noteClearing } from './clearingMoney.js';
+import type { BookedWord } from './bookings.js';
 import { activeOverridesOf } from './overrides.js';
+import { InvoiceQuestions, paidOver, paymentOfEntry, paySale, recordEventDocuments, writeSaleAnswer } from './saleInvoice.js';
+import { openSalesNow } from './openNow.js';
+import { send } from './send.js';
+import { SourcePairs } from './salePair.js';
+import type { SourceName } from './salePair.js';
+import type { InvoiceCandidate, PaidOver } from './saleInvoice.js';
+import { refundAnswerForReader } from '../debtors/refundCredit.js';
+import type { RefundOverCredit } from '../debtors/refundCredit.js';
 import { dayModeRefusalOf, edgeVerdictOf, readConfirmEdgeDays, readFileDays, readStoredTableMapping, unconfirmedRecipesOf } from './tableMapping.js';
 import { daysBetween, heldVerdictOf, holdsDayIds, isDayId, movedFromNeighbourOf, nearHeldOf, newDayModeOf, observedByDay, shiftDay, silentHeldDaysOf, swissTodayOf, tableEdgeDaysModeOf } from './dayMode.js';
-import type { HeldVerdict } from './dayMode.js';
+import type { DayEvent, HeldVerdict } from './dayMode.js';
 import { isGovernedSeat } from '../access/index.js';
 import { getSetting } from '../settings/settings.js';
 import type { KindRule, SettlementTemplate } from './template.js';
+import { postEventInternalChecked } from '../ledger/postingRules/door.js';
 
 /** The largest settlement text one call takes. */
 export const SETTLEMENT_MAX_BYTES = 10 * 1024 * 1024;
@@ -161,10 +178,16 @@ export const SETTLEMENT_OUTCOME_TEXT: Readonly<Record<string, string>> = {
   vat_not_exact: 'the stated VAT is not what the tax code produces on the net or the gross, so it cannot be booked to the Rappen',
   vat_unmapped: 'the event carries VAT but the template books this kind without a tax code',
   vat_not_bookable: 'the tax code does not book a deductible or owed VAT under the workspace VAT method',
+  vat_outside_duty: 'the company is not registered for VAT on this day, so a sale that shows VAT is not booked',
+  vat_purchase_unknown:
+    'the company is not registered for VAT on this day, and no purchase of this source shares a transaction key with this money back, so TILL cannot tell whether input tax was deducted: book it by hand, then mark the event handled_outside (resolve_settlement_event)',
   vat_account_missing: 'the chart has no VAT account this tax code books to',
+  contra_is_clearing: 'the account this kind books to is the clearing account of the event\'s day: change one of the two',
+  clearing_account_unusable: 'the clearing account of the event\'s day is archived or gone: open it again, or change from which day the next one counts',
   attachment_failed: 'an attachment for this event could not be linked, so the event was not booked',
   attachment_not_linked: 'the event was booked before and its entry stands, but an attachment for it could not be linked',
   period_locked: 'the period of this day is locked or closed',
+  vat_return_ready: 'the VAT return of this day is exported or handed in, and vat.ready_period_booking refuses a booking that would change it',
   before_from_date: "the event is dated before the source's from-date, so it is never booked here (save another from-date to book it)",
   test_event: 'the event belongs to a test payment, which settlement.test_events keeps off the books',
   handled_outside: 'a person marked this event handled outside the import (resolve_settlement_event handled_outside), so the import books nothing for it',
@@ -173,6 +196,12 @@ export const SETTLEMENT_OUTCOME_TEXT: Readonly<Record<string, string>> = {
   day_differs: 'the books already hold this day otherwise (another file, another door, or other amounts): nothing of the day is booked again; book the difference by hand',
   day_not_over: 'the day is today or later, so a whole-day table cannot list it whole yet: nothing of it is booked',
   edge_day_excluded: 'the first or last day of a whole-day file may be cut at a time of day, and settlement.table_edge_days leaves it out',
+  reading_waits: 'another reading of this source (its feed, or a table under other id columns) has sales on the books, and nobody has said which days this one counts for: the event waits (state_settlement_reading)',
+  reading_outside: 'this reading of the source does not count on this day (state_settlement_reading), so the event stands outside the books; take it in by hand with answer_settlement_rows if it is missing',
+  pair_waits: 'another source of this company books turnover too, and nobody has said whether this sale is a payment of it or a sale of its own: the event waits (state_settlement_pair for the sources, or answer_settlement_sale for the sale)',
+  invoice_waits: 'an issued invoice (or credit note) of this company has the number of this sale, and nobody has said whether the sale pays it or stands for itself: the event waits (answer_settlement_sale, or state_settlement_numbers for the whole source)',
+  refs_truncated: 'its references were too long to keep, so it cannot be booked from what TILL kept: the next file or pull that carries it books it',
+  pays_invoice: 'this sale pays an invoice of this company: it is booked as a payment on the clearing account, not as turnover',
   edge_day_unconfirmed: 'the first or last day of a whole-day file may be cut at a time of day: a person names it in confirmEdgeDays to book it',
 };
 
@@ -208,7 +237,10 @@ export interface ImportSettlementInput {
 
 export interface SettlementEventOutcome {
   index: number;
+  /** The id the event has, or would have, on the books. */
   id: string | null;
+  /** The id the document gives it, when the books hold it under another one (A43 §2a). */
+  sourceId?: string;
   kind: string | null;
   day: string | null;
   amountMinor: number | null;
@@ -225,6 +257,11 @@ export interface SettlementEventOutcome {
   /** The engine refusal behind a refused booking (the period lock, the VAT gate, the attachment). */
   cause?: Record<string, unknown>;
   attached?: { fileId: string; fileName: string; duplicate: boolean }[];
+  /** A43 §2b: the invoices (for a refund the credit notes too) whose number the event has, while it waits or pays one. */
+  documents?: { documentId: string; number: string; openMinor: number; currency: string }[];
+  /** A43 §2c: the source whose sale it pays (booked to that source's clearing account, no turnover), or, while it waits, those in question. */
+  paymentOf?: SourceName;
+  others?: SourceName[];
 }
 
 export interface KindTotals {
@@ -250,6 +287,7 @@ export type ImportSettlementOk = {
   warnings: string[];
   unmatchedAttachments: { fileName: string; documentNumber: string }[];
   reconciliation: {
+    /** The clearing account of the file's last day; the sums below read every account the source has or had. */
     clearingAccountId: string;
     from: string | null;
     to: string | null;
@@ -262,19 +300,26 @@ export type ImportSettlementOk = {
     unexplainedMinor: number;
     unreadableAmounts: number;
   };
+  /** Sales read earlier that pay their invoice now, under the source's statement about its numbers; left out when there are none. */
+  earlier?: SettlementEventOutcome[];
   /**
    * A42: the digest of WHAT THIS IMPORT DOES (`outcomeDigestOf`): every event's outcome and reason or code, its
    * figures, and the lines of every entry it books. The Umsatz review shows it; a booking that passes it back as
    * `expectReviewSha256` refuses `review_stale` when the import would now do anything else.
    */
   reviewSha256: string;
-};
+} & PaidOver;
 
 interface Prepared {
   doc: SettlementDocument;
+  /** The document's events as given, by index (their refs name the reading, over the size cap too). */
+  given: unknown[];
   rawEvents: RawFlagEvent[];
   templateId: string;
   template: SettlementTemplate;
+  /** The source's clearing accounts and the ones among them no booking can stand on now. */
+  clearing: ClearingRow[];
+  unusable: ReadonlyMap<string, Err>;
   attachments: SettlementAttachmentInput[];
   scopedKey: string;
   confirmEdgeDays: string[];
@@ -294,9 +339,10 @@ function sha256(data: string | Uint8Array): string {
  * inside its own transaction: per event (sorted, so the producer's order does not matter) its id, outcome,
  * reason or code, kind, day and amount, and for an event it books the lines of the entry (account number,
  * base debit and credit, tax code and tax amount) and the entry's own date, reference and text (code critic r2
- * L1: a changed payer name changes what is booked, so it changes the digest). Whatever input moved between a review and its booking (the
+ * L1: a changed payer name changes the digest where the entry text names the payer, `settlement.entry_text_payer`). Whatever input moved between a review and its booking (the
  * document, an answer, a setting, the template, the from-date, a lock), the digest moves only when the import
  * would do something else, and then the booking refuses `review_stale`. Entry ids, keys and times are left out.
+ * A sale that pays an invoice (A43 §2b) is read the same way: its payment's entry says which invoice and how much.
  */
 export function outcomeDigestOf(ctx: WorkspaceContext, outcomes: readonly SettlementEventOutcome[]): string {
   const lines = ctx.store.db.prepare(
@@ -313,7 +359,7 @@ export function outcomeDigestOf(ctx: WorkspaceContext, outcomes: readonly Settle
     o.kind,
     o.day,
     o.amountMinor,
-    o.outcome === 'booked' && o.entryId !== undefined ? { entry: header.get(ctx.workspaceId, o.entryId) ?? null, lines: lines.all(ctx.workspaceId, o.entryId) } : null,
+    (o.outcome === 'booked' || o.reason === 'pays_invoice') && o.entryId !== undefined ? { entry: header.get(ctx.workspaceId, o.entryId) ?? null, lines: lines.all(ctx.workspaceId, o.entryId) } : null,
   ]);
   rows.sort((x, y) => {
     const a = JSON.stringify([x[0], x[3] === null ? '' : x[3], x[1]]);
@@ -379,7 +425,7 @@ function readAttachments(input: unknown): SettlementAttachmentInput[] | Err {
 }
 
 /** Everything the import decides before it writes; shared, step for step, with the pre-draft check. */
-function prepare(ctx: WorkspaceContext, input: ImportSettlementInput): Prepared | Err {
+function prepare(ctx: WorkspaceContext, input: ImportSettlementInput, fromRows = false): Prepared | Err {
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) return err('invalid_input', { field: 'idempotencyKey' });
   const raw = documentOf(input);
   if (isErr(raw)) return raw;
@@ -409,7 +455,10 @@ function prepare(ctx: WorkspaceContext, input: ImportSettlementInput): Prepared 
       reason: `no booking template for ${doc.system} / ${doc.processor}: set one with set_settlement_template (the clearing account, and per kind the contra account and tax code)`,
     });
   }
-  const invalid = checkTemplate(ctx, stored.template);
+  // An account of the list that no longer takes a booking refuses the events of its own days (A42 section 18); the file is
+  // refused whole when the list has no other.
+  const clearing = (clearingListOf(ctx, doc.system, doc.processor) as ClearingList).rows;
+  const { invalid, unusable } = holdsNow(ctx, stored.template, clearing);
   if (invalid !== null) {
     return err('settlement_template_invalid', {
       system: doc.system,
@@ -422,7 +471,8 @@ function prepare(ctx: WorkspaceContext, input: ImportSettlementInput): Prepared 
   // A43 §2 (re-critic round 3, L2): a table document whose events were minted under an id derivation the source has
   // not booked under and no saved mapping holds would book booked rows again under new ids. Refused whole, before
   // anything is written; a person confirms the new derivation by saving the mapping with confirmIdChange.
-  const unconfirmed = unconfirmedRecipesOf(ctx, doc.system, doc.processor, doc.events.map((e) => e.refsJson));
+  // Rows a statement takes in (A43 §2a) passed these two checks when they were read, and the statement answered them.
+  const unconfirmed = fromRows ? [] : unconfirmedRecipesOf(ctx, doc.system, doc.processor, doc.events.map((e) => e.refsJson));
   if (unconfirmed.length > 0) {
     return err('event_id_derivation_changed', {
       system: doc.system,
@@ -432,7 +482,7 @@ function prepare(ctx: WorkspaceContext, input: ImportSettlementInput): Prepared 
     });
   }
   // D206: whole-day events only from a whole-day mapping a person saved, under the setting that allows them.
-  const dayRefusal = dayModeRefusalOf(ctx, doc.system, doc.processor, doc.events);
+  const dayRefusal = fromRows ? null : dayModeRefusalOf(ctx, doc.system, doc.processor, doc.events);
   if (dayRefusal !== null) return dayRefusal;
   const unmapped = [...new Set(doc.events.map((e) => e.kind))].filter((k) => stored.template.kinds[k] === undefined);
   if (unmapped.length > 0) {
@@ -456,7 +506,7 @@ function prepare(ctx: WorkspaceContext, input: ImportSettlementInput): Prepared 
   }
   const attachDigest = sha256(canonicalJson(attachments.map((a) => [a.fileName, a.documentNumber, a.sha256])));
   const scopedKey = JSON.stringify(['import_settlement', input.idempotencyKey, sha256(canonicalJson(raw)), attachDigest, ...(confirmEdgeDays.length > 0 ? [[...confirmEdgeDays].sort()] : []), ...(fileDays !== null ? [[fileDays.first, fileDays.last]] : [])]);
-  return { doc, rawEvents: rawFlagEventsOf(raw), templateId: stored.templateId, template: stored.template, attachments, scopedKey, confirmEdgeDays, fileDays };
+  return { doc, given: (raw as { events: unknown[] }).events, rawEvents: rawFlagEventsOf(raw), templateId: stored.templateId, template: stored.template, clearing, unusable, attachments, scopedKey, confirmEdgeDays, fileDays };
 }
 
 /** The account id of a chart number, or undefined. */
@@ -483,13 +533,86 @@ function vatFits(ctx: WorkspaceContext, taxCode: string, day: string, netAbs: nu
   return split.ok && split.taxMinor === vatAbs && split.netMinor === netAbs;
 }
 
+/** The kinds a company buys; a reversal gives one back. */
+const PURCHASE_KINDS: ReadonlySet<string> = new Set(['processing_fee', 'service_fee', 'third_party_payout', 'third_party_payout_reversal']);
+
+/** Has this book a time outside the VAT duty beside a time inside it? */
+function dutyChanges(ctx: WorkspaceContext): boolean {
+  const eras = allMethodEras(ctx);
+  return eras.some((era) => era.method === 'none') && eras.some((era) => era.method !== 'none');
+}
+
+/**
+ * Did the purchase this money back belongs to deduct input tax (`docs/planning/vat-outside-duty-design.md`)? It is looked for among the
+ * events the source sent, by a shared transaction key; of several keys the one that names the fewest purchases counts. Null when none is
+ * known, a person kept it off, or they disagree. CROSS JOIN starts the read at the event's own few keys (no ANALYZE runs here).
+ */
+function purchaseDeducted(ctx: WorkspaceContext, source: SourceName, template: SettlementTemplate, event: SettlementEvent): boolean | null {
+  const kind = event.kind.replace(/_reversal$/, '') as SettlementKind;
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT DISTINCT mine.key_kind AS key, f.event_id AS id
+         FROM settlement_feed_flag mine
+        CROSS JOIN settlement_feed_flag other ON other.workspace_id = mine.workspace_id AND other.source_system = mine.source_system
+              AND other.source_processor = mine.source_processor AND other.key_kind = mine.key_kind AND other.key_value = mine.key_value
+        CROSS JOIN settlement_feed_event f ON f.workspace_id = other.workspace_id AND f.source_system = other.source_system
+              AND f.source_processor = other.source_processor AND f.event_id = other.event_id
+        WHERE mine.workspace_id = ? AND mine.source_system = ? AND mine.source_processor = ? AND mine.event_id = ? AND mine.key_value IS NOT NULL
+          AND f.event_id <> mine.event_id AND f.kind = ? AND f.net_minor < 0`,
+    )
+    .all(ctx.workspaceId, source.system, source.processor, event.id, kind) as { key: string; id: string }[];
+  const byKey = [...new Set(rows.map((r) => r.key))].map((key) => rows.filter((r) => r.key === key)).sort((a, b) => a.length - b.length);
+  const rule = template.kinds[kind];
+  const answers = new Set((byKey[0] ?? []).map((p) => eventDeducted(ctx, source, p.id, rule)));
+  return answers.size === 1 ? ([...answers][0] as boolean | null) : null;
+}
+
+/** A booked purchase answers by the entry that stands for it, an open one by the rule of the day the source states now. */
+function eventDeducted(ctx: WorkspaceContext, source: SourceName, eventId: string, rule: KindRule | undefined): boolean | null {
+  const own = ctx.store.db
+    .prepare('SELECT entry_id AS entry FROM settlement_event WHERE workspace_id = ? AND source_system = ? AND source_processor = ? AND event_id = ?')
+    .get(ctx.workspaceId, source.system, source.processor, eventId) as { entry: string } | undefined;
+  const mark = activeOverridesOf(ctx, source.system, source.processor, eventId).get(eventId);
+  const entryId = own !== undefined && standsIn(ctx, own.entry) ? own.entry : (mark?.entryId ?? null);
+  if (entryId !== null) {
+    return (
+      ctx.store.db
+        .prepare(
+          `SELECT 1 AS one FROM journal_line l JOIN account a ON a.id = l.account_id
+            WHERE a.workspace_id = ? AND l.entry_id = ? AND a.number IN ('1170', '1171') AND l.base_debit_minor > 0 LIMIT 1`,
+        )
+        .get(ctx.workspaceId, entryId) !== undefined
+    );
+  }
+  // Reversed or kept off by a person, or never booked by the import: nobody can tell from here.
+  if (own !== undefined || mark !== undefined || rule?.action !== 'book') return null;
+  const { taxCode } = rule;
+  const now = latestStatedOf(ctx, source.system, source.processor, eventId)?.figures;
+  if (now === undefined) return null;
+  if (outsideVatDuty(ctx, now.day) || (now.vatMinor ?? 0) === 0 || taxCode === null) return false;
+  const priced = computeLineTax(ctx, { amountMinor: 10000, amountIsGross: false, taxCode, supplyDate: now.day });
+  return priced.ok && priced.deductible === true;
+}
+
 /** The lines of one booked event, or the refusal that keeps it out of the books. D216 W3: the payout breakdown books its members by the same lines. */
-export function linesFor(ctx: WorkspaceContext, template: SettlementTemplate, rule: Extract<KindRule, { action: 'book' }>, event: SettlementEvent): LinesOrRefusal {
+export function linesFor(ctx: WorkspaceContext, clearingAccountId: string, source: SourceName, template: SettlementTemplate, rule: Extract<KindRule, { action: 'book' }>, event: SettlementEvent): LinesOrRefusal {
+  // A kind may name an account that was, or will be, the clearing account of other days: on such a day it would book against itself.
+  if (rule.accountId === clearingAccountId) return { code: 'contra_is_clearing' };
   const amount = event.amountMinor;
   const net = event.netMinor;
   const vat = event.vatMinor ?? 0;
   const lines: LineInput[] = [];
-  if (amount !== 0) lines.push(sided(template.clearingAccountId, amount));
+  if (amount !== 0) lines.push(sided(clearingAccountId, amount));
+  // Outside the VAT duty the tax on a purchase is cost (MWSTG Art. 28 Abs. 1), with a code or without. Money back goes by its purchase.
+  if (PURCHASE_KINDS.has(event.kind)) {
+    const outside = outsideVatDuty(ctx, event.day);
+    const deducted = net > 0 && vat !== 0 && dutyChanges(ctx) ? purchaseDeducted(ctx, source, template, event) : !outside;
+    if (deducted === null && outside) return { code: 'vat_purchase_unknown', detail: { day: event.day, vatMinor: vat } };
+    if (deducted === false) {
+      if (net + vat !== 0) lines.push(sided(rule.accountId, 0 - net - vat));
+      return { lines };
+    }
+  }
   if (vat !== 0 && rule.taxCode === null) return { code: 'vat_unmapped' };
   if (rule.taxCode === null) {
     if (net !== 0) lines.push(sided(rule.accountId, 0 - net));
@@ -523,6 +646,16 @@ export function linesFor(ctx: WorkspaceContext, template: SettlementTemplate, ru
     lines.push(sided(vatAccount, 0 - vat));
   }
   return { lines };
+}
+
+/** A43 §2c: a sale that is a payment of another source, gross from that source's clearing account to this one's. The VAT it states is the other's. */
+export function paymentLines(clearingAccountId: string, otherClearingAccountId: string, amountMinor: number): LineInput[] {
+  return [sided(clearingAccountId, amountMinor), sided(otherClearingAccountId, 0 - amountMinor)];
+}
+
+/** The booked payment, kept for the reads: which source it pays. A person's own answer stands already. */
+export function markPaymentOf(q: InvoiceQuestions, eventId: string, route: { of: SourceName; word: BookedWord }): void {
+  if (route.word !== 'answer') writeSaleAnswer(q, { eventId, answer: 'payment_of', of: route.of, byStatement: true, reason: null });
 }
 
 interface StoredEventRow {
@@ -577,17 +710,17 @@ const attachedView = (files: AttachedFile[], byId: Map<string, string>): { fileI
   files.map((f) => ({ fileId: f.fileId, fileName: byId.get(f.sha256) ?? f.filename, duplicate: f.duplicate }));
 
 /**
- * What THESE entries put on one account, base currency: each entry and every posted entry that reverses
+ * What THESE entries put on the source's clearing account, each on the one it stands on, base currency: each entry and every posted entry that reverses
  * it (a person's correction), and nothing else in the ledger.
  */
-function movementOfEntries(ctx: WorkspaceContext, accountId: string, entryIds: readonly string[]): number {
+function movementOfEntries(ctx: WorkspaceContext, list: ClearingList, entryIds: readonly string[]): number {
   const one = ctx.store.db.prepare(
     `SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS net
        FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
       WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ? AND (e.id = ? OR e.reverses_entry_id = ?)`,
   );
   let net = 0;
-  for (const id of entryIds) net += (one.get(ctx.workspaceId, accountId, id, id) as { net: number }).net;
+  for (const id of entryIds) net += (one.get(ctx.workspaceId, clearingAccountOfEntry(ctx, list, id), id, id) as { net: number }).net;
   return net;
 }
 
@@ -603,17 +736,28 @@ export interface ImportSettlementInternal {
 }
 
 /**
+ * A43 §2a: import rows of one reading that waited or stood outside, inside the caller's transaction (a statement, or a
+ * person taking rows in by hand). The import itself runs, so the template, the locks and the settings decide as always.
+ */
+export function importReadingRows(ctx: WorkspaceContext, system: string, processor: string, events: readonly unknown[], how: { byHand: boolean; reason: string | null }): ImportSettlementOk | Err {
+  const settlement = { schema: SETTLEMENT_SCHEMA, source: { system, processor }, events };
+  const prepared = prepare(ctx, { settlement, idempotencyKey: 'rows' }, true);
+  return isErr(prepared) ? prepared : performImport(ctx, prepared, { pullId: null, rows: how });
+}
+
+/**
  * The observed record (`settlement_feed_event`): every readable event of the document, FIRST sighting only
  * (append-only, unique per external id). `test` is the raw flag of that sighting; the live status is read
  * from `settlement_feed_flag` (`flags.ts`). The one writer, on both doors (paper critic r8 L5). `description` is
- * the producer's own words for the event (display only: it names a payout's part, never books anything).
+ * the producer's own words for the event (display only: it names a payout's part, never books anything), `counterparty`
+ * who it says paid (for the reads that show payers, masked there as the refs' payer is).
  */
 function recordObserved(ctx: WorkspaceContext, doc: SettlementDocument, rawEvents: readonly RawFlagEvent[], pullId: string | null, skip: ReadonlySet<number> = new Set()): void {
   const rawTest = new Set(rawEvents.filter((r) => r.test).map((r) => r.id));
   const rawPayout = new Map(rawEvents.map((r) => [r.id, r.payoutId]));
   const insert = ctx.store.db.prepare(
-    `INSERT OR IGNORE INTO settlement_feed_event (id, workspace_id, source_system, source_processor, event_id, kind, day, amount_minor, net_minor, vat_minor, payout_ref, test, refs_json, pull_id, created_at, description)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO settlement_feed_event (id, workspace_id, source_system, source_processor, event_id, kind, day, amount_minor, net_minor, vat_minor, payout_ref, test, refs_json, pull_id, created_at, description, counterparty)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const now = ctx.clock.now();
   for (const e of doc.events) {
@@ -635,6 +779,7 @@ function recordObserved(ctx: WorkspaceContext, doc: SettlementDocument, rawEvent
       pullId,
       now,
       e.description,
+      e.counterparty,
     );
   }
 }
@@ -682,7 +827,7 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
   if (!capable.ok) return capable;
   const prepared = prepare(ctx, input);
   if (isErr(prepared)) return prepared;
-  const { doc, rawEvents, template, templateId, attachments, scopedKey, confirmEdgeDays, fileDays } = prepared;
+  const { scopedKey, confirmEdgeDays, fileDays } = prepared;
   // D206: the answer that a day is complete is a person's; a governed seat's call carrying it is refused here (its
   // draft check lets it through, so the Vorschlag shows it and the approving person runs it).
   if (confirmEdgeDays.length > 0 && isGovernedSeat(ctx.store, ctx.actor)) {
@@ -694,11 +839,34 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
     return err('person_decides', { field: 'fileDays', reason: 'the first and last day of the whole file come from the person\'s own read of it; an agent\'s import keeps the document\'s own edges' });
   }
   const replayed = ctx.store.recallIdempotent<Result<ImportSettlementOk>>(ctx.workspaceId, scopedKey, 'import_settlement');
-  if (replayed !== undefined) return replayed;
-  const pullId = internal.pullId ?? null;
+  if (replayed !== undefined) return refundAnswerForReader(ctx, replayed);
 
   try {
-  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'import_settlement', () => {
+    return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'import_settlement', () => {
+      const body = performImport(ctx, prepared, { pullId: internal.pullId ?? null });
+      // A42: a booking that passes the review's digest refuses when the import would now do anything else; the
+      // throw rolls back everything this call wrote (the memo transaction), so nothing is booked unseen.
+      if (input.expectReviewSha256 !== undefined && input.expectReviewSha256 !== body.reviewSha256) {
+        throw new ReviewStaleAbort(
+          err('review_stale', {
+            system: prepared.doc.system,
+            processor: prepared.doc.processor,
+            reason: 'what the import would book differs from the review you booked from (the file or feed, an answer, a setting, the template, the from-date or a lock changed): review it again',
+          }) as Err,
+        );
+      }
+      return ok<ImportSettlementOk>(body);
+    });
+  } catch (x) {
+    if (x instanceof ReviewStaleAbort) return x.refusal as Result<ImportSettlementOk>;
+    throw x;
+  }
+}
+
+/** The whole import after its whole-file checks, inside the caller's transaction (module header). */
+function performImport(ctx: WorkspaceContext, prepared: Prepared, how: { pullId: string | null; rows?: { byHand: boolean; reason: string | null } }): ImportSettlementOk {
+  const { template, templateId, clearing, unusable, attachments, confirmEdgeDays, fileDays } = prepared;
+  const { pullId } = how;
     // WHAT WAS SEEN, before anything is decided (module header, R1 and R4): the flags of every event, the
     // observed record of every readable event, every stated payout link. Written only AFTER every whole-file
     // check passed (`prepare` above) and INSIDE the import's own memo transaction (security review,
@@ -706,14 +874,25 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
     // transactions below run as savepoints inside it.
     // D206 (F4): the whole-day check, BEFORE this document is recorded as observed (else every day would equal
     // itself). A day that is not new and not exactly its own whole-day events refuses every one of its events.
-    const { refused: dayRefused, letIn: edgesLetIn, movedOff: edgesMovedOff } = wholeDayRefusalsOf(ctx, doc, confirmEdgeDays, fileDays);
+    const book = new ReadingBook(ctx, prepared.doc.system, prepared.doc.processor);
+    const { refused: dayRefused, letIn: edgesLetIn, movedOff: edgesMovedOff } =
+      how.rows !== undefined ? { refused: new Map<number, DayRefusal>(), letIn: [], movedOff: [] } : wholeDayRefusalsOf(ctx, prepared, book, confirmEdgeDays, fileDays);
+    // A43 §2a: which reading each event came through, and so whether it goes its normal way, waits or stands outside.
+    // From here on every event carries the id it has, or would have, on the books.
+    const { doc, rawEvents, routes } = readingsOf(prepared, book, template, dayRefused, how.rows?.byHand === true);
     recordFlags(ctx, doc.system, doc.processor, rawEvents);
-    recordObserved(ctx, doc, rawEvents, pullId, new Set(dayRefused.keys()));
+    recordObserved(ctx, doc, rawEvents, pullId, new Set(doc.events.filter((e) => dayRefused.has(e.index) || routes.get(e.index)?.to !== 'book').map((e) => e.index)));
     recordPayoutRefs(ctx, doc.system, doc.processor, rawEvents, pullId);
+    recordEventDocuments(ctx, doc.system, doc.processor, doc.events.filter((e) => !dayRefused.has(e.index) && routes.get(e.index)?.to === 'book'));
+    const questions = new InvoiceQuestions(ctx, doc.system, doc.processor);
+    const pairs = new SourcePairs(ctx);
+    recordReadingRows(book, prepared, doc, routes, dayRefused, how);
     const warnings = [...doc.warnings, ...keylessWarnings(doc, rawEvents)];
+    const overs: RefundOverCredit[] = [];
     const testModes = { events: testEventsModeOf(ctx), fees: testFeesModeOf(ctx) };
     // D216 W3: the payout books the events (step 6 below), unless the setting keeps today's import.
     const withPayout = getSetting<string>(ctx, 'settlement.book_with_bank_line') !== 'transfer_only';
+    const writePayer = getSetting<string>(ctx, 'settlement.entry_text_payer') === 'name';
     // R2, the from-date floor: only when a source row exists for this system and processor.
     const fromDate =
       (ctx.store.db
@@ -726,8 +905,12 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
     const usedDocuments = new Set<string>();
 
     const outcomes: SettlementEventOutcome[] = [];
+    const sourceIdOf = (index: number, id: string | null): { sourceId?: string } => {
+      const minted = routes.get(index)?.mintedId;
+      return minted === undefined || minted === id ? {} : { sourceId: minted };
+    };
     for (const r of doc.refused) {
-      outcomes.push({ index: r.index, id: r.id, kind: r.kind, day: r.day, amountMinor: r.amountMinor, outcome: 'refused', code: r.code, sentence: r.reason });
+      outcomes.push({ index: r.index, id: r.id, ...sourceIdOf(r.index, r.id), kind: r.kind, day: r.day, amountMinor: r.amountMinor, outcome: 'refused', code: r.code, sentence: r.reason });
     }
     const insertRestated = ctx.store.db.prepare(
       `INSERT INTO settlement_feed_outcome (id, workspace_id, source_system, source_processor, event_id, pull_id, outcome, code, changed_json, kind, day, amount_minor, created_at)
@@ -741,7 +924,7 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
          entry_id, document_number, counterparty, refs_json, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    const skippedAs = (base: Pick<SettlementEventOutcome, 'index' | 'id' | 'kind' | 'day' | 'amountMinor'>, reason: string): SettlementEventOutcome => ({
+    const skippedAs = (base: Pick<SettlementEventOutcome, 'index' | 'id' | 'sourceId' | 'kind' | 'day' | 'amountMinor'>, reason: string): SettlementEventOutcome => ({
       ...base,
       outcome: 'skipped',
       reason,
@@ -749,10 +932,15 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
     });
 
     for (const e of doc.events) {
-      const base = { index: e.index, id: e.id, kind: e.kind, day: e.day, amountMinor: e.amountMinor };
+      const base = { index: e.index, id: e.id, ...sourceIdOf(e.index, e.id), kind: e.kind, day: e.day, amountMinor: e.amountMinor };
       const dayCode = dayRefused.get(e.index);
       if (dayCode !== undefined) {
         outcomes.push({ ...base, outcome: 'refused', code: dayCode, sentence: SETTLEMENT_OUTCOME_TEXT[dayCode] as string });
+        continue;
+      }
+      const route = routes.get(e.index) as RoutedEvent;
+      if (route.to !== 'book') {
+        outcomes.push(skippedAs(base, route.to === 'waiting' ? 'reading_waits' : 'reading_outside'));
         continue;
       }
       const rule = template.kinds[e.kind] as KindRule;
@@ -793,7 +981,10 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
         // import, or ignored it in the Umsatz review (A42, `overrides.ts`), so the import books nothing for it
         // (both pinned for a governed seat's draft, vorschlagPin.ts).
         const kept = activeOverridesOf(ctx, doc.system, doc.processor, e.id).get(e.id);
-        if (kept !== undefined) return skippedAs(base, kept.source === 'ignored' ? 'ignored' : 'handled_outside');
+        if (kept !== undefined) {
+          if (kept.entryId !== null && paymentOfEntry(ctx, kept.entryId) !== null) return { ...skippedAs(base, 'pays_invoice'), entryId: kept.entryId };
+          return skippedAs(base, kept.source === 'ignored' ? 'ignored' : 'handled_outside');
+        }
         // 3. THE FROM-DATE FLOOR (R2), on both doors.
         if (fromDate !== null && e.day < fromDate) return skippedAs(base, 'before_from_date');
         // 4. THE TEST CHECK (R1), after the stored lookup, so a stored event still answers as stored.
@@ -801,7 +992,38 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
         // 5. THE TEMPLATE.
         if (rule.action === 'skip' || rule.action === 'attention') return skippedAs(base, rule.action === 'skip' ? 'template_skip' : 'needs_attention');
         if (e.amountMinor === 0 && e.netMinor === 0 && (e.vatMinor ?? 0) === 0) return skippedAs(base, 'zero_amount');
-        const built = linesFor(ctx, template, rule, e);
+        // The clearing account of its day (A42 section 18). One that takes no booking refuses what would book there; what waits, waits.
+        const clearingAccountId = accountAt(clearing, e.day);
+        const shut = unusable.get(clearingAccountId);
+        const refused: SettlementEventOutcome | null =
+          shut === undefined ? null : { ...base, outcome: 'refused', code: 'clearing_account_unusable', sentence: SETTLEMENT_OUTCOME_TEXT['clearing_account_unusable'] as string, cause: shut as unknown as Record<string, unknown> };
+        // 5b. A43 §2b: THE NUMBER OF AN INVOICE. The sale waits for an answer, or pays the invoice under the source's statement.
+        // §2c: or it is a payment of another source, or waits until somebody says so.
+        const route = pairs.route(questions, { eventId: e.id, kind: e.kind, day: e.day, amountMinor: e.amountMinor, numbers: [e.documentNumber] });
+        if (route.to === 'waits') return { ...skippedAs(base, 'pair_waits'), others: route.others };
+        if (route.to === 'invoice') {
+          const { asked } = route;
+          const documents = asked.candidates.map((c) => ({ documentId: c.documentId, number: c.number, openMinor: c.openMinor, currency: c.currency }));
+          if (asked.state === 'waits') return { ...skippedAs(base, 'invoice_waits'), documents };
+          if (refused !== null) return refused;
+          try {
+            const over: RefundOverCredit[] = [];
+            const paid = ctx.store.tx(() => {
+              const p = paySale(questions, clearingAccountId, { eventId: e.id, day: e.day, amountMinor: e.amountMinor }, asked.candidates[0] as InvoiceCandidate, { byStatement: asked.said !== true, reason: null, over });
+              if ('ok' in p) throw new SettlementAbort(p);
+              return p;
+            });
+            questions.forget();
+            overs.push(...over);
+            return { ...skippedAs(base, 'pays_invoice'), entryId: paid.entryId, documents };
+          } catch (x) {
+            if (!(x instanceof SettlementAbort)) throw x;
+            const code = String((x.result as { error?: unknown }).error ?? 'refused');
+            return { ...base, outcome: 'refused', code, sentence: SETTLEMENT_OUTCOME_TEXT[code] ?? code, documents, cause: x.result as unknown as Record<string, unknown> };
+          }
+        }
+        if (refused !== null) return refused;
+        const built = route.to === 'payment' ? { lines: paymentLines(clearingAccountId, route.accountId, e.amountMinor) } : linesFor(ctx, clearingAccountId, { system: doc.system, processor: doc.processor }, template, rule, e);
         if ('code' in built) {
           return { ...base, outcome: 'refused', code: built.code, sentence: SETTLEMENT_OUTCOME_TEXT[built.code] ?? built.code, ...(built.detail !== undefined ? { detail: built.detail } : {}) };
         }
@@ -810,12 +1032,14 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
         // event the import would book is observed and left to its payout's booking (`payoutBreakdown.ts`: the bank
         // line, or the payout of 0.00 in Pendenzen), which books it and marks it. Read inside the event's savepoint;
         // `transfer_only` books it here, exactly as before.
-        if (withPayout) return skippedAs(base, 'with_payout');
-        const description = [e.description, e.counterparty].filter((s): s is string => s !== null).join(' - ');
+        if (withPayout) return { ...skippedAs(base, 'with_payout'), ...(route.to === 'payment' ? { paymentOf: route.of } : {}) };
+        // Security audit 12.2026 (S20, D319): the payer stays on the settlement event below, where each read checks its
+        // seat; the entry text names them only when the company asks for it.
+        const description = [e.description, writePayer ? e.counterparty : null].filter((s): s is string => s !== null).join(' - ');
         try {
           const done = ctx.store.tx(() => {
-            const posted = postEntryInternalChecked(
-              ctx,
+            const posted = postEventInternalChecked(
+              ctx, 'settlement event imported',
               {
                 date: e.day,
                 ...(description.length > 0 ? { description } : {}),
@@ -846,9 +1070,16 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
               ctx.actor,
               ctx.clock.now(),
             );
+            if (route.to === 'payment') markPaymentOf(questions, e.id, route);
+            const source = { system: doc.system, processor: doc.processor };
+            const lines = linesOfEntry(ctx, posted.entryId);
+            const as = route.to === 'payment' ? { as: 'payment_of' as const, of: route.of, word: route.word, on: route.accountId } : bookedByLines(ctx, source, lines, 'template', e.day, clearingAccountId);
+            recordBooking(ctx, source, { eventId: e.id, entryId: posted.entryId, kind: e.kind, madeBy: 'import', amountMinor: e.amountMinor, vatMinor: e.vatMinor, as: as.as, of: as.of, word: as.word });
+            const pays = !isSaleKind(e.kind) || as.of === null || as.on === null ? [] : [{ of: as.of, accountId: as.on, amountMinor: as.on === clearingAccountId ? 0 - e.amountMinor : lines.reduce((sum, l) => sum + (l.accountId === as.on ? l.signedMinor : 0), 0) }];
+            noteClearing(ctx, posted.entryId, { ...source, accountId: clearingAccountId }, pays);
             return { entryId: posted.entryId, attached: attachAll(ctx, files, posted.entryId) };
           });
-          return { ...base, outcome: 'booked', entryId: done.entryId, ...(done.attached.length > 0 ? { attached: attachedView(done.attached, nameBySha) } : {}) };
+          return { ...base, outcome: 'booked', entryId: done.entryId, ...(route.to === 'payment' ? { paymentOf: route.of } : {}), ...(done.attached.length > 0 ? { attached: attachedView(done.attached, nameBySha) } : {}) };
         } catch (x) {
           if (!(x instanceof SettlementAbort)) throw x;
           const r = x.result as unknown as Record<string, unknown>;
@@ -886,6 +1117,12 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
       outcomes.push(outcome);
     }
     outcomes.sort((a, b) => a.index - b.index);
+    // R4: one outcome row per event of the document, written by the import itself on both doors, so a file
+    // import updates the reason too (latest wins).
+    // An event that is not on the books for its reading's sake has its own row (`settlement_reading_row`), never a log
+    // row: the log is read by event id, and that id may be another reading's.
+    recordOutcomes(ctx, doc.system, doc.processor, outcomes.filter((o) => (routes.get(o.index)?.to ?? 'book') === 'book'), pullId);
+    const earlier = how.rows === undefined ? payOpenByStatement(ctx, doc, new Set(outcomes.flatMap((o) => (o.id === null ? [] : [o.id])))) : [];
     // D206: the person's answer that a first or last day is complete, recorded once per day it let in.
     recordEdgeDayAnswers(ctx, doc, edgesLetIn, edgesMovedOff);
 
@@ -913,7 +1150,7 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
     const bankPayouts = sumOf(withoutEntry.filter((o) => isPayout(o.kind)));
     const notBooked = sumOf(withoutEntry.filter((o) => !isPayout(o.kind)));
     const entryIds = [...new Set(outcomes.flatMap((o) => (o.entryId !== undefined ? [o.entryId] : [])))];
-    const booked = movementOfEntries(ctx, template.clearingAccountId, entryIds);
+    const booked = movementOfEntries(ctx, clearingListOf(ctx, doc.system, doc.processor) as ClearingList, entryIds);
 
     const count = (k: SettlementEventOutcome['outcome']): number => outcomes.filter((o) => o.outcome === k).length;
     const body: ImportSettlementOk = {
@@ -930,7 +1167,7 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
       warnings,
       unmatchedAttachments: attachments.filter((a) => !usedDocuments.has(a.documentNumber)).map((a) => ({ fileName: a.fileName, documentNumber: a.documentNumber })),
       reconciliation: {
-        clearingAccountId: template.clearingAccountId,
+        clearingAccountId: to === null ? template.clearingAccountId : accountAt(clearing, to),
         from,
         to,
         expectedClearingChangeMinor: expected,
@@ -941,28 +1178,24 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
         unexplainedMinor: booked + bankPayouts + notBooked - expected,
         unreadableAmounts: outcomes.filter((o) => o.amountMinor === null).length,
       },
-      reviewSha256: outcomeDigestOf(ctx, outcomes),
+      ...(earlier.length > 0 ? { earlier } : {}),
+      ...paidOver(overs),
+      reviewSha256: outcomeDigestOf(ctx, [...outcomes, ...earlier]),
     };
-    // R4: one outcome row per event of the document, written by the import itself on both doors, so a file
-    // import updates the reason too (latest wins).
-    recordOutcomes(ctx, doc.system, doc.processor, outcomes, pullId);
-    // A42: a booking that passes the review's digest refuses when the import would now do anything else; the
-    // throw rolls back everything this call wrote (the memo transaction), so nothing is booked unseen.
-    if (input.expectReviewSha256 !== undefined && input.expectReviewSha256 !== body.reviewSha256) {
-      throw new ReviewStaleAbort(
-        err('review_stale', {
-          system: doc.system,
-          processor: doc.processor,
-          reason: 'what the import would book differs from the review you booked from (the file or feed, an answer, a setting, the template, the from-date or a lock changed): review it again',
-        }) as Err,
-      );
-    }
-    return ok<ImportSettlementOk>(body);
-  });
-  } catch (x) {
-    if (x instanceof ReviewStaleAbort) return x.refusal as Result<ImportSettlementOk>;
-    throw x;
-  }
+    return body;
+}
+
+/**
+ * A43 §2b, under `till_invoices`: the sales read EARLIER that pay an invoice now (it was written since, or something of it was
+ * paid otherwise). Run at the end of an import, through the import itself: a sale it leaves out (a test payment, a day before
+ * the from-date, a kind the template skips, a number that is an order of another source too) pays nothing here either. What
+ * the books refuse leaves the sale waiting, named by the check. `seen`: this document's own events were decided a moment ago.
+ */
+function payOpenByStatement(ctx: WorkspaceContext, s: { system: string; processor: string }, seen: ReadonlySet<string>): SettlementEventOutcome[] {
+  const q = new InvoiceQuestions(ctx, s.system, s.processor);
+  if (q.statement() !== 'till_invoices') return [];
+  const pays = openSalesNow(ctx, s).filter((e) => e.state === 'pays' && !seen.has(e.eventId) && q.of(e)?.said !== true);
+  return pays.length === 0 ? [] : send(ctx, pays, [], null).outcomes.filter((e) => e.reason === 'pays_invoice' || e.outcome === 'refused');
 }
 
 /** Whether an event's refs (parsed, never searched as text) name the table id recipe that minted it. */
@@ -976,6 +1209,92 @@ function isTableEvent(refsJson: string | null): boolean {
   }
 }
 
+interface RoutedEvent {
+  to: 'book' | 'waiting' | 'outside';
+  reading: string;
+  mintedId: string;
+  /** The event is on the books already, from its own reading. */
+  known: boolean;
+  row: ReadingRow | undefined;
+}
+
+const refsOfGiven = (given: unknown): unknown => (given !== null && typeof given === 'object' ? (given as Record<string, unknown>)['refs'] : undefined);
+
+function readingKeyOf(book: ReadingBook, given: unknown): string {
+  const refs = readingRefsOf(refsOfGiven(given));
+  book.keys.learn(refs);
+  return book.keys.of(refs);
+}
+
+/**
+ * A43 §2a: the route of every event of the document, and the document under the ids the books use. The raw events (their
+ * flags and payout links) follow: those of an event that does not enter the books are left out, and so are those of an
+ * unreadable event whose reading does not count.
+ */
+function readingsOf(
+  { doc, given, rawEvents }: Prepared,
+  book: ReadingBook,
+  template: SettlementTemplate,
+  dayRefused: ReadonlyMap<number, DayRefusal>,
+  byHand: boolean,
+): { doc: SettlementDocument; rawEvents: RawFlagEvent[]; routes: Map<number, RoutedEvent> } {
+  const routes = new Map<number, RoutedEvent>();
+  const idOf = new Map<string, string | null>();
+  const events = doc.events.map((e) => {
+    const reading = readingKeyOf(book, given[e.index]);
+    const known = book.knownId(reading, e.id) !== null;
+    const r = book.route(reading, e, template.kinds[e.kind]?.action === 'book');
+    const to = byHand ? 'book' : r.to;
+    routes.set(e.index, { to, reading, mintedId: e.id, known, row: r.row });
+    const enters = to === 'book' && !dayRefused.has(e.index);
+    if (enters && !known) book.willHold(reading, e.kind);
+    // The flags of a whole-day event that is refused were always kept: they say what a transaction is, not what a day holds.
+    idOf.set(e.id, to === 'book' ? r.id : null);
+    return r.id === e.id ? e : { ...e, id: r.id };
+  });
+  const refused = doc.refused.map((r) => {
+    if (r.id === null) return r;
+    const reading = readingKeyOf(book, given[r.index]);
+    const id = book.knownId(reading, r.id) ?? (book.hold ? book.freeId(reading, r.id) : r.id);
+    const counts = !book.hold || r.day === null || book.counts(reading, r.day) === true || isPayoutKind(r.kind);
+    routes.set(r.index, { to: counts ? 'book' : 'outside', reading, mintedId: r.id, known: false, row: undefined });
+    if (!idOf.has(r.id)) idOf.set(r.id, counts ? id : null);
+    return id === r.id ? r : { ...r, id };
+  });
+  const flags = rawEvents.flatMap((r) => {
+    const id = idOf.get(r.id);
+    return id === undefined ? [r] : id === null ? [] : [id === r.id ? r : { ...r, id }];
+  });
+  return { doc: { ...doc, events, refused }, rawEvents: flags, routes };
+}
+
+/** The rows of the events that wait or stand outside, and of those that came on the books under another id or by an answer. */
+function recordReadingRows(
+  book: ReadingBook,
+  { given }: Prepared,
+  doc: SettlementDocument,
+  routes: ReadonlyMap<number, RoutedEvent>,
+  dayRefused: ReadonlyMap<number, DayRefusal>,
+  how: { pullId: string | null; rows?: { byHand: boolean; reason: string | null } },
+): void {
+  for (const e of doc.events) {
+    const r = routes.get(e.index) as RoutedEvent;
+    if (r.known || dayRefused.has(e.index)) continue;
+    const refs = refsOfGiven(given[e.index]);
+    const payout = refs !== null && typeof refs === 'object' ? (refs as Record<string, unknown>)['payoutId'] : undefined;
+    const row = { reading: r.reading, mintedId: r.mintedId, kind: e.kind, day: e.day, amountMinor: e.amountMinor, netMinor: e.netMinor, vatMinor: e.vatMinor, documentNumber: e.documentNumber, payoutRef: typeof payout === 'string' ? payout.trim().slice(0, 200) : null };
+    if (r.to === 'book') {
+      if (r.row === undefined && e.id === r.mintedId && how.rows === undefined) continue;
+      book.writeRow(row, { state: 'taken_in', eventId: e.id, eventJson: null, byHand: how.rows?.byHand === true, reason: how.rows?.reason ?? null, pullId: how.pullId });
+      continue;
+    }
+    // Shown again as it was: nothing new. Shown otherwise (a restatement), or on a day that counts otherwise now: a new row.
+    const eventJson = eventJsonOf(e, r.mintedId, refs);
+    const same = r.row !== undefined && isOpenRow(r.row.state) && r.row.eventJson === eventJson && (r.row.state === 'waiting') === (r.to === 'waiting');
+    if (!same) book.writeRow(row, { state: r.to, eventId: null, eventJson, byHand: r.to === 'waiting' && r.row?.byHand === true, pullId: how.pullId });
+  }
+}
+
 type DayRefusal = 'day_differs' | 'day_not_over' | 'edge_day_excluded' | 'edge_day_unconfirmed';
 
 /**
@@ -983,7 +1302,7 @@ type DayRefusal = 'day_differs' | 'day_not_over' | 'edge_day_excluded' | 'edge_d
  * the edge days a person's answer let in. Read inside the import's memo transaction, before the document is recorded
  * as observed. The edges are the first and the last day of the document's whole-day events (module header).
  */
-function wholeDayRefusalsOf(ctx: WorkspaceContext, doc: SettlementDocument, confirmEdgeDays: readonly string[], fileDays: { first: string; last: string } | null): { refused: Map<number, DayRefusal>; letIn: string[]; movedOff: string[] } {
+function wholeDayRefusalsOf(ctx: WorkspaceContext, { doc, given }: Prepared, book: ReadingBook, confirmEdgeDays: readonly string[], fileDays: { first: string; last: string } | null): { refused: Map<number, DayRefusal>; letIn: string[]; movedOff: string[] } {
   const refused = new Map<number, DayRefusal>();
   const letIn: string[] = [];
   const movedOff: string[] = [];
@@ -997,7 +1316,13 @@ function wholeDayRefusalsOf(ctx: WorkspaceContext, doc: SettlementDocument, conf
   // Critic r3 H-1: every calendar day of the document's whole-day range, so a held day it is silent on is seen too.
   const sortedDays = [...byDay.keys()].sort();
   const rangeDays = sortedDays.length > 0 ? daysBetween(sortedDays[0] as string, sortedDays[sortedDays.length - 1] as string) : [];
-  const observed = observedByDay(ctx, doc.system, doc.processor, [...rangeDays, ...columnByDay.keys()]);
+  // A43 §2a: a day is compared with what ITS OWN reading showed of it, on the books or waiting; whether a day of another
+  // reading counts is asked for the reading, never by the day's figures. (A whole-day document is one reading:
+  // `dayModeRefusalOf` takes only the saved mapping's.)
+  const first0 = [...byDay.values()][0]?.[0] ?? ([...columnByDay.values()][0]?.[0] as SettlementEvent);
+  const reading = readingKeyOf(book, given[first0.index]);
+  const heldOn = (days: readonly string[]): Map<string, DayEvent[]> => (book.hold ? book.shownByDay(reading, days) : observedByDay(ctx, doc.system, doc.processor, days));
+  const observed = heldOn([...rangeDays, ...columnByDay.keys()]);
   const today = swissTodayOf(ctx);
   const verdicts = new Map<string, HeldVerdict>();
   const refuseDay = (events: readonly SettlementEvent[], code: DayRefusal): void => {
@@ -1027,7 +1352,7 @@ function wholeDayRefusalsOf(ctx: WorkspaceContext, doc: SettlementDocument, conf
     const mode = tableEdgeDaysModeOf(ctx);
     const [first, last] = fileDays === null ? [days[0] as string, days[days.length - 1] as string] : [fileDays.first, fileDays.last];
     // Critic r4 H-1: EVERY new day carrying an amount the books hold on the day before or after asks (`nearHeldOf`).
-    const around = observedByDay(ctx, doc.system, doc.processor, daysBetween(shiftDay(days[0] as string, -1), shiftDay(days[days.length - 1] as string, 1)));
+    const around = heldOn(daysBetween(shiftDay(days[0] as string, -1), shiftDay(days[days.length - 1] as string, 1)));
     for (const day of days) {
       if (verdicts.get(day) !== 'new') continue;
       const near = nearHeldOf(day, fileByDay.get(day) ?? [], around);

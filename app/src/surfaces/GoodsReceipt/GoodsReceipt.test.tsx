@@ -8,7 +8,7 @@
  * rejection is what the operator reads, that a posted receipt offers no edit, and that every write
  * carries an idempotency key.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -17,6 +17,7 @@ import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider, useWorkspace } from '../../app/workspace';
+import { exactUnitCost } from './GoodsReceipt';
 import GoodsReceipt from './index';
 import de from './messages.de-CH.json';
 
@@ -139,6 +140,16 @@ async function openReceipt(name: RegExp = /GR-2026-0001/) {
 }
 
 describe('GoodsReceipt, the receipt document surface', () => {
+  it('shows the exact unit cost only where the rounded one does not give the value', () => {
+    const plain = (x: string | null) => x?.replace(/\s/g, ' ') ?? null;
+    expect(exactUnitCost(4, 50000, 200000)).toBeNull();
+    expect(plain(exactUnitCost(4, 50000, 200001))).toBe('CHF 500.0025');
+    expect(plain(exactUnitCost(1000, 0, 12))).toBe('CHF 0.0001');
+    expect(plain(exactUnitCost(3, 123456, 370370))).toBe("CHF 1'234.5667");
+    expect(exactUnitCost(4, 50000, null)).toBeNull();
+    expect(exactUnitCost(0, 50000, 0)).toBeNull();
+  });
+
   it('renders a receipt with its status badge, its line and the receipt value', async () => {
     renderSurface(baseCanned());
     await openReceipt();
@@ -233,8 +244,9 @@ describe('GoodsReceipt, the receipt document surface', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: de.goodsReceipt.post })).not.toBeInTheDocument());
     expect(screen.queryByRole('button', { name: de.goodsReceipt.addLine })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: de.goodsReceipt.cancel })).not.toBeInTheDocument();
-    // The movement the line minted is visible, which is what makes the receipt auditable from here.
-    expect(screen.getByText('stockmv_1')).toBeInTheDocument();
+    // The line says it was booked into stock, in a word: the movement's id is nobody's name.
+    // Beside «Gebucht» in the status column of the list, the line's own cell says it.
+    expect(screen.getAllByRole('cell', { name: de.goodsReceipt.moved })).toHaveLength(2);
     // D204: the reverse needs no reason (the event keeps who and when), so it is ready at once.
     expect(screen.getByRole('button', { name: de.goodsReceipt.reverse })).not.toBeDisabled();
     expect(screen.queryByLabelText(de.goodsReceipt.form.reverseReason)).toBeNull();
@@ -911,6 +923,24 @@ describe('GoodsReceipt, D236 slice C1', () => {
     expect(asked.find((a) => a.action === 'goods_receipt_create')?.input.defaultLocationId).toBe('loc_2');
   });
 
+  it('D354: a line ordered for a branch is received there, and the receipt\'s own place is no answer for it', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.goods_receipt_get = ok(DETAIL({}, []));
+    canned.location_list = ok({ locations: [{ id: 'loc_1', name: 'Hauptlager' }, { id: 'loc_2', name: 'Rampe Ost' }] });
+    canned.po_get = ok({ lines: [{ id: 'pol_1', itemId: 'it_1', description: 'Rohstoff', openQty: 6, locationId: 'loc_2', locationName: 'Rampe Ost' }] });
+    canned.goods_receipt_upsert_lines = ok(DETAIL());
+    renderSurface(canned, asked);
+    await openReceipt();
+    await userEvent.click(await screen.findByRole('button', { name: de.goodsReceipt.addLine }));
+    const drawer = await screen.findByRole('dialog', { name: de.goodsReceipt.form.lineTitle });
+    expect(drawer.textContent).toContain('Rohstoff, Rampe Ost');
+    expect(drawer.textContent).not.toContain(de.goodsReceipt.form.defaultLocation);
+    await userEvent.click(within(drawer).getByRole('button', { name: de.goodsReceipt.save }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_upsert_lines')).toBe(true));
+    expect((asked.find((a) => a.action === 'goods_receipt_upsert_lines')?.input.ops as Record<string, unknown>[])[0]).toMatchObject({ poLineId: 'pol_1', qty: 6, locationId: 'loc_2' });
+  });
+
   it('ek-po-location: an order without a location sends none, so the engine default applies', async () => {
     const asked: Asked = [];
     const canned = baseCanned();
@@ -954,5 +984,131 @@ describe('GoodsReceipt, D236 slice C1', () => {
     await openReceipt();
     await screen.findByText(de.goodsReceipt.trailTitle);
     expect(screen.queryByRole('group', { name: de.goodsReceipt.ownFields })).toBeNull();
+  });
+});
+
+describe('GoodsReceipt, a half-typed new receipt (D315)', () => {
+  it('is there again after the page changed, and the form opens empty once saved', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.goods_receipt_create = ok(DETAIL());
+    const open = async () => {
+      const page = renderSurface(canned, asked);
+      await screen.findByText('GR-2026-0001');
+      await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.new }));
+      return { page, note: await screen.findByLabelText(de.goodsReceipt.form.deliveryNote) };
+    };
+    let form = await open();
+    await userEvent.type(form.note, 'LS-0815');
+    form.page.unmount();
+    form = await open();
+    expect(form.note).toHaveValue('LS-0815');
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.save }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: de.goodsReceipt.form.createTitle })).toBeNull());
+    expect(asked.find((a) => a.action === 'goods_receipt_create')?.input).toMatchObject({ poId: 'po_1', supplierDeliveryNote: 'LS-0815' });
+    form.page.unmount();
+    expect((await open()).note).toHaveValue('');
+  });
+
+  it('a link to an order has its own entry: what was begun by hand stays, and both are found again', async () => {
+    const at = async (route?: string) => {
+      const page = renderSurface(baseCanned(), [], route);
+      await screen.findByText('GR-2026-0001');
+      if (route === undefined) await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.new }));
+      return { page, note: await screen.findByLabelText(de.goodsReceipt.form.deliveryNote) };
+    };
+    const linked = '/goods-receipts?receiveFor=po_1';
+    let form = await at();
+    await userEvent.type(form.note, 'LS-1');
+    form.page.unmount();
+    form = await at(linked);
+    expect(form.note).toHaveValue('');
+    await userEvent.type(form.note, 'LS-2');
+    form.page.unmount();
+    form = await at();
+    expect(form.note).toHaveValue('LS-1');
+    form.page.unmount();
+    expect((await at(linked)).note).toHaveValue('LS-2');
+  });
+
+  const ORDERS = ['po_1', 'po_2', 'po_3'].map((id, i) => ({ id, number: `PO-2026-000${i + 1}`, status: 'sent', supplierContactId: 'c_1', locationId: i === 0 ? 'loc_1' : 'loc_2' }));
+  const mounted = async (orders: unknown[], asked: Asked = [], route?: string, bare = false) => {
+    const canned = baseCanned();
+    canned.po_list = ok({ pos: orders });
+    canned.location_list = ok({ locations: [{ id: 'loc_1', name: 'Hauptlager' }, ...(bare ? [] : [{ id: 'loc_2', name: 'Rampe Ost' }, { id: 'loc_3', name: 'Rampe West' }])] });
+    if (!bare) canned.settings_get = (input) => ok({ setting: { key: input.key, value: input.key === 'goods_receipts.multi_po' || input.key === 'goods_receipts.carrier_fields' } });
+    canned.goods_receipt_create = { status: 500, body: { ok: false, error: 'transport_error' } };
+    const page = renderSurface(canned, asked, route);
+    await screen.findByText('GR-2026-0001');
+    if (route === undefined) await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.new }));
+    return { page, note: await screen.findByLabelText(de.goodsReceipt.form.deliveryNote), order: await screen.findByLabelText(de.goodsReceipt.form.po) };
+  };
+  const choose = async (label: string, option: string) => {
+    await userEvent.click(await screen.findByLabelText(label));
+    await userEvent.click(await screen.findByRole('option', { name: option }));
+  };
+  const save = async (asked: Asked, times: number) => {
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.save }));
+    const sent = () => asked.filter((a) => a.action === 'goods_receipt_create').map((a) => a.input);
+    await waitFor(() => expect(sent()).toHaveLength(times));
+    return sent()[times - 1];
+  };
+
+  it('every field and the day come back: the second save after a lost answer is the first one again, a day later', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-07-14T10:00:00Z') });
+    try {
+      const asked: Asked = [];
+      let form = await mounted(ORDERS, asked);
+      await choose(de.goodsReceipt.form.po, 'PO-2026-0002');
+      await userEvent.click(await screen.findByRole('checkbox', { name: 'PO-2026-0003' }));
+      await userEvent.type(form.note, 'LS-9');
+      await choose(de.goodsReceipt.form.location, 'Rampe West');
+      await userEvent.type(await screen.findByLabelText(de.goodsReceipt.form.carrier), 'Fuhrhalterei Muster');
+      await userEvent.type(screen.getByLabelText(de.goodsReceipt.form.tracking), 'T-1');
+      await userEvent.type(screen.getByLabelText(de.goodsReceipt.form.note), 'zwei Paletten');
+      const first = await save(asked, 1);
+      expect(first).toMatchObject({ poId: 'po_2', poIds: ['po_3'], receivedAt: '2026-07-14', supplierDeliveryNote: 'LS-9', defaultLocationId: 'loc_3', carrier: 'Fuhrhalterei Muster', tracking: 'T-1', note: 'zwei Paletten' });
+      form.page.unmount();
+      vi.setSystemTime(new Date('2026-07-15T10:00:00Z'));
+      // Meanwhile the orders were closed, the location is gone and no setting is read: all of it still stands, and the engine is the one to answer.
+      form = await mounted(ORDERS.slice(0, 1), asked, undefined, true);
+      expect(screen.getByLabelText(de.goodsReceipt.form.location)).toHaveTextContent('Rampe West');
+      expect(screen.getByLabelText(de.goodsReceipt.form.carrier)).toHaveValue('Fuhrhalterei Muster');
+      expect(form.order).toHaveTextContent('PO-2026-0002');
+      expect(screen.getByRole('checkbox', { name: 'PO-2026-0003' })).toBeChecked();
+      expect(await save(asked, 2)).toEqual(first);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('what was typed belongs to the order on screen: neither a newer order nor its closing moves it to another', async () => {
+    const asked: Asked = [];
+    let form = await mounted(ORDERS.slice(1), asked);
+    await userEvent.type(form.note, 'LS-9');
+    form.page.unmount();
+    form = await mounted(ORDERS, asked);
+    expect(form.order).toHaveTextContent('PO-2026-0002');
+    form.page.unmount();
+    form = await mounted(ORDERS.slice(0, 1), asked);
+    expect(form.order).toHaveTextContent('PO-2026-0002');
+    expect(await save(asked, 1)).toMatchObject({ poId: 'po_2', supplierDeliveryNote: 'LS-9' });
+  });
+
+  it('nothing typed: a save that got no answer keeps the order it was sent for', async () => {
+    const asked: Asked = [];
+    const form = await mounted(ORDERS.slice(1), asked);
+    const first = await save(asked, 1);
+    form.page.unmount();
+    expect((await mounted(ORDERS, asked)).order).toHaveTextContent('PO-2026-0002');
+    expect(await save(asked, 2)).toEqual(first);
+  });
+
+  it('a link receives its own order and no other: the order is fixed there, and open by hand', async () => {
+    const linked = await mounted(ORDERS, [], '/goods-receipts?receiveFor=po_2');
+    expect(linked.order).toHaveTextContent('PO-2026-0002');
+    expect(linked.order).toBeDisabled();
+    linked.page.unmount();
+    expect((await mounted(ORDERS)).order).toBeEnabled();
   });
 });

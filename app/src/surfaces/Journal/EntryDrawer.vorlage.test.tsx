@@ -14,7 +14,7 @@
  * Every account, figure and name is synthetic.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -157,7 +157,7 @@ describe('D176: a Vorlage in the composer', () => {
     expect(sent).toMatchObject({ workspaceId: 'ws_test', source: 'manual', template: { standardId: 'br_v', asks: { 0: 21_620, 2: 18_620 } } });
     expect(sent).not.toHaveProperty('lines');
     expect(typeof sent.idempotencyKey).toBe('string');
-    await waitFor(() => expect(onWritten).toHaveBeenCalledWith('je_v'));
+    await waitFor(() => expect(onWritten).toHaveBeenCalledWith('je_v', expect.objectContaining({ ok: true })));
   });
 
   it('a template refusal (rest_changes_side) is said under the amounts, every typed value stays, and Post holds', async () => {
@@ -175,7 +175,37 @@ describe('D176: a Vorlage in the composer', () => {
     const { dialog } = await openDrawer(reads(), { initialVorlageId: 'br_v', initialDate: '2026-10-14' });
     expect(await within(dialog).findByRole('textbox', { name: 'Bruttoumsatz' })).toBeInTheDocument();
     expect(within(dialog).getByRole('combobox', { name: 'Template' })).toHaveTextContent('Monatsumsatz');
-    expect(within(dialog).getByLabelText('Date')).toHaveValue('2026-10-14');
+    expect(within(dialog).getByLabelText('Date')).toHaveValue('14.10.2026');
+  });
+
+  it('a Post from that link whose answer got lost is found again by the same link, as it was sent, and only by it', async () => {
+    const second = { ...VORLAGE, id: 'br_w', label: 'Wochenumsatz' };
+    const both: Handlers = { list_bank_standards: { status: 200, body: { ok: true, standards: [VORLAGE, second] } } };
+    const link = { initialVorlageId: 'br_v', initialDate: '2026-10-14' };
+    const post = async (d: HTMLElement) => {
+      await waitFor(() => expect(within(d).getByRole('button', { name: 'Post' })).toBeEnabled());
+      await userEvent.click(within(d).getByRole('button', { name: 'Post' }));
+    };
+    const posted = (calls: { action: string; input: Record<string, unknown> }[]) => calls.find((c) => c.action === 'post_entry')?.input;
+    const first = await openDrawer(reads({ ...both, post_entry: { status: 0, body: { ok: false, error: 'transport_error' } } }), link);
+    await within(first.dialog).findByRole('textbox', { name: 'Bruttoumsatz' });
+    // Another Vorlage than the link names: found again, it stays the one that was sent.
+    await pickVorlage(first.dialog, 'Wochenumsatz');
+    await userEvent.type(within(first.dialog).getByRole('textbox', { name: 'Bruttoumsatz' }), '216.20');
+    await userEvent.type(within(first.dialog).getByRole('textbox', { name: 'Coach-Anteil' }), '186.20');
+    await post(first.dialog);
+    await within(first.dialog).findByText('Already saved?');
+    cleanup();
+
+    const byHand = await openDrawer(reads(both));
+    expect(await within(byHand.dialog).findByLabelText('Debit')).toHaveValue('');
+    expect(within(byHand.dialog).queryByText('Already saved?')).toBeNull();
+    cleanup();
+
+    const again = await openDrawer(reads({ ...both, post_entry: () => cannedOk('post_entry', { ok: true, entryId: 'je_v' }) }), link);
+    expect(await within(again.dialog).findByText('Already saved?')).toBeInTheDocument();
+    await post(again.dialog);
+    await waitFor(() => expect(posted(again.calls)).toEqual(posted(first.calls)));
   });
 
   it('critic D176-C1: an invalid Vorlage is listed with its reason in words and cannot be picked, not even through ?vorlage=', async () => {

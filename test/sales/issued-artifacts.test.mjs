@@ -346,8 +346,8 @@ test('10. erasure: the export holder reads the retained record, an agent seat do
   // An unsettled claim blocks an erasure (OR 958f); the invoice is cancelled first (a reversal, the record stays).
   ok(fx.call('transition_document', { documentId: inv.id, to: 'cancelled', idempotencyKey: 'e-cancel' }), 'cancel');
   ok(fx.call('contacts_anonymise', { contactId, idempotencyKey: 'e-erase' }), 'erase');
-  const asOwner = fx.call('get_document', { documentId: inv.id, include: ['pdf'] });
-  assert.equal(asOwner.pdf.base64, original, 'the retained record is served to a person holding export');
+  const asOwner = fx.call('get_document', { documentId: inv.id, include: ['pdf_as_issued'] });
+  assert.equal(asOwner.pdfAsIssued.base64, original, 'the retained record is served to a person holding export');
   assert.equal(asOwner.snapshot.debtor.name, 'Anonymisiert', 'the snapshot read is masked');
   const agentCtx = makeContext(fx.deps.store, { workspaceId: fx.workspaceId, actor: 'agent', clock: fx.deps.clock, ids: fx.deps.ids });
   const asAgent = issuedArtifacts(agentCtx, inv.id, { withPdf: true });

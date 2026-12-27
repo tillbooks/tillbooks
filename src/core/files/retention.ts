@@ -104,6 +104,9 @@ export const ACCOUNTING_ENTITY_KINDS: readonly string[] = [
   // its acquisition (or its opening balance) is retained like a Beleg on that entry. A draft asset derives
   // nothing (D63), exactly as a draft bill does.
   'asset',
+  // F01 (22.12.2026): a report run somebody asked to keep (`retain`). Filing it says "this is an accounting record", and
+  // F01 only offers it for the sources that are; until then no run was ever locked, although F01 promised it.
+  'report_run',
 ];
 
 export function isAccountingEntityKind(kind: unknown): boolean {
@@ -127,7 +130,7 @@ export function isAccountingEntityKind(kind: unknown): boolean {
  * `vendor_bill` counts from `bill_date`, which is the date its entry posts under (A17 posts the bill
  * on its own `bill_date`). `expense_claim` has no business date of its own: it counts from
  * `approved_at`, the moment E02 posts the claim's entry, and the entry is dated that same day. The
- * column holds a timestamp, so the day is read off its leading `YYYY-MM-DD` (`accountingRecordDate`).
+ * column holds an instant, so the day is the book's day of it (`accountingRecordDate`), as for a report run.
  */
 export const ACCOUNTING_DATE_COLUMNS: ReadonlyMap<string, string> = new Map([
   ['document', 'issue_date'],
@@ -140,6 +143,8 @@ export const ACCOUNTING_DATE_COLUMNS: ReadonlyMap<string, string> = new Map([
   // `ACCOUNTING_DATE_ALSO` moves the anchor to its latest posted event, so a file linked to an asset still in
   // use is kept ten years from the later year.
   ['asset', 'acquisition_date'],
+  // A run has no business date of its own: it belongs to the financial year it was drawn in (F01, golden fixture).
+  ['report_run', 'ran_at'],
 ]);
 
 /**
@@ -208,6 +213,8 @@ export const ACCOUNTING_POSTED_CLAUSES: ReadonlyMap<string, string> = new Map([
     `EXISTS (SELECT 1 FROM asset_transaction t
               WHERE t.workspace_id = asset.workspace_id AND t.asset_id = asset.id AND t.type IN ('acquisition', 'opening'))`,
   ],
+  // F01: a run that was filed. One that was only downloaded is no record, whatever is attached to it.
+  ['report_run', 'document_id IS NOT NULL'],
   // D142: a bank line is posted evidence while its live decision booked or matched it (an ignore, and a
   // line reopened to open, are not). Correlated on the outer `bank_txn` row.
   [
@@ -244,7 +251,7 @@ export function isPostedAccountingRecord(
 
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** A day, or a timestamp that starts with one (`expense_claim.approved_at`): its `YYYY-MM-DD` day. */
+/** A day, or an instant that starts with one (`expense_claim.approved_at`, `report_runs.ran_at`). */
 const ISO_DAY_PREFIX_RE = /^\d{4}-\d{2}-\d{2}(?:$|T)/;
 
 /**
@@ -271,7 +278,7 @@ export function accountingRecordDate(
     .prepare(`SELECT ${column} AS d FROM ${def.table} WHERE workspace_id = ? AND ${def.idColumn} = ?`)
     .get(ctx.workspaceId, entityId) as { d: string | null } | undefined;
   const value = row?.d;
-  const own = typeof value === 'string' && ISO_DAY_PREFIX_RE.test(value) ? value.slice(0, 10) : null;
+  const own = typeof value === 'string' && ISO_DAY_PREFIX_RE.test(value) ? bookDayOf(ctx, value) : null;
   const also = ACCOUNTING_DATE_ALSO.get(entityKind);
   if (also === undefined) return own;
   const extra = (ctx.store.db.prepare(also).get(ctx.workspaceId, entityId) as { d: string | null } | undefined)?.d;

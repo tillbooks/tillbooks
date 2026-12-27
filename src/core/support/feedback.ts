@@ -311,7 +311,8 @@ export function clearDiagnostics(deps: SupportDeps): Result {
  * The `DiagnosticsPort` implementation a host wires. Reads the preference on every call, so a user
  * switching capture off stops recording immediately rather than at the next restart.
  */
-export function recordDiagnostic(deps: SupportDeps, raw: RawDiagnostic): void {
-  if (!readConfig(deps.paths).capture) return;
+export function recordDiagnostic(deps: SupportDeps, raw: RawDiagnostic): boolean {
+  if (!readConfig(deps.paths).capture) return false;
   appendEntry(deps.paths, redactEntry(raw, { installRoot: deps.installRoot }));
+  return true;
 }

@@ -16,11 +16,13 @@
  * The lines of a posted bill are frozen by `vendor_bill_line_frozen`; a draft's lines are rewritten by
  * `update_vendor_bill_draft`. Area 06 Einkauf owns the match; `link_bill_line` only stores and shows its result.
  */
+import { homePartIndex, spreadTransfers } from '../accounts/costCentreSpread.js';
+import type { SpreadPart } from '../accounts/costCentreSpread.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { requireString } from '../ledger/inputGuards.js';
-import type { VatJournalLine } from '../vat/applyVat.js';
+import { STATED_TAX, type VatJournalLine } from '../vat/applyVat.js';
 import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
 
 export const MIXED_TAX_CODE = 'mixed';
@@ -32,14 +34,23 @@ export interface VendorBillLineInput {
   quantity?: number;
   unitPriceMinor?: number;
   taxCode: string;
+  /** D340 point 3 (bills-vat): this line's VAT as the paper prints it, within `bills.vat_change_max_rappen`. */
+  taxAmountMinor?: number | null;
   accountId: string;
   costCenterId?: string;
   projectId?: string;
+  /** The item bought. Its expense account and input VAT code fill what the caller left open (`billLineFill.ts`). */
   itemId?: string;
   /** `discount` reduces the lines of its own code by `amountMinor` (a positive figure). */
   kind?: string;
   /** A45 US-A45.5 (kr-line-split, `bills.line_split = on`): the line spread over cost centres, by percent or amount. */
   splits?: { costCenterId?: string; projectId?: string; percent?: number; amountMinor?: number }[];
+}
+
+/** Quantity times price: ONE rounding per line, half away from zero, to the Rappen. */
+export function quantityAmount(quantity: number, unitPriceMinor: number): number {
+  const product = Math.round(quantity * unitPriceMinor * 1000) / 1000;
+  return Math.sign(product) * Math.round(Math.abs(product));
 }
 
 /**
@@ -91,6 +102,7 @@ export interface PricedLine {
   projectId: string | null;
   itemId: string | null;
   splitsJson: string | null;
+  statedTaxMinor: number | null;
   netMinor: number;
   taxMinor: number;
   grossMinor: number;
@@ -98,6 +110,8 @@ export interface PricedLine {
   /** The posting legs of this line WITHOUT the payable credit, signed for a discount. */
   legs: VatJournalLine[];
   deductible: boolean;
+  /** A06's kind of the line's code; `none` is a line without input tax. */
+  taxKind: string;
 }
 
 export interface LinesFigures {
@@ -106,15 +120,18 @@ export interface LinesFigures {
   grossMinor: number;
   payableMinor: number;
   lines: VatJournalLine[];
+  /** At least one line carries an input tax the book may deduct (its tax may be zero, or a discount may take it back). */
   vorsteuerDeductible: boolean;
+  /** At least one line carries an input-side code, deducted or not. */
+  hasInputTax: boolean;
   headTaxCode: string;
   headAccountId: string;
   priced: PricedLine[];
 }
 
 /** What a line asks of the pricing function; supplied by `vendorBill.ts` so this module adds no second path. */
-export type PriceOne = (line: { amountMinor: number; taxCode: string; accountId: string; costCenterId?: string }) =>
-  | { netMinor: number; taxAmountMinor: number; grossMinor: number; payableMinor: number; lines: VatJournalLine[]; vorsteuerDeductible: boolean }
+export type PriceOne = (line: { amountMinor: number; taxCode: string; accountId: string; costCenterId?: string; statedTaxMinor: number | null }) =>
+  | { netMinor: number; taxAmountMinor: number; grossMinor: number; payableMinor: number; lines: VatJournalLine[]; vorsteuerDeductible: boolean; kind: string }
   | Result;
 
 /** Validate and price the lines; answers the bill's sums and the merged legs (one payable credit). */
@@ -145,9 +162,7 @@ export function priceLines(
       if (!Number.isSafeInteger(line.unitPriceMinor) || (line.unitPriceMinor as number) < 0) return err('invalid_input', { field: `${field}.unitPriceMinor`, reason: 'a price of 0 or more in minor units (a reduction is a discount line)' });
       quantity = line.quantity;
       unit = line.unitPriceMinor as number;
-      // ONE rounding per line, half away from zero, to the Rappen.
-      const product = Math.round(quantity * unit * 1000) / 1000;
-      const computed = Math.sign(product) * Math.round(Math.abs(product));
+      const computed = quantityAmount(quantity, unit);
       if (amount !== undefined && amount !== computed) return err('invalid_input', { field: `${field}.amountMinor`, reason: 'not quantity times price', expectedMinor: computed });
       amount = computed;
     }
@@ -157,21 +172,25 @@ export function priceLines(
     if (checked) return checked;
     const split = expandSplits(line, amount as number, field);
     if ('ok' in split) return split;
-    // One pricing per part (a line without splits is one part): the rounding stays once per priced amount.
-    const partsPriced = [];
-    for (const part of split.parts) {
-      const priced1 = price({ amountMinor: part.amountMinor, taxCode: line.taxCode.trim(), accountId: line.accountId, ...(part.costCenterId !== undefined ? { costCenterId: part.costCenterId } : {}) });
-      if ('ok' in priced1) return { ...priced1, field } as Result;
-      partsPriced.push(priced1);
-    }
-    const one = {
-      netMinor: partsPriced.reduce((n, p) => n + p.netMinor, 0),
-      taxAmountMinor: partsPriced.reduce((n, p) => n + p.taxAmountMinor, 0),
-      grossMinor: partsPriced.reduce((n, p) => n + p.grossMinor, 0),
-      payableMinor: partsPriced.reduce((n, p) => n + p.payableMinor, 0),
-      lines: partsPriced.flatMap((p) => p.lines),
-      vorsteuerDeductible: partsPriced.every((p) => p.vorsteuerDeductible),
-    };
+    // D285 sp-rappen (F1, 17.12.2026): ONE pricing per line, splits or not, so the line's VAT is rounded once and the
+    // bill's payable equals the supplier's figure to the Rappen. The priced legs sit on the largest part's cost
+    // centre; untagged transfers on the same account then give every other part its share of what the line booked
+    // there, by the split's own key (`spreadTransfers`). A defect fix with no setting (D285 point 2).
+    // The key is the split's own (non-author check N2): its percents, scaled to integers, or its amounts. The gross
+    // parts `expandSplits` rounded are not reused as weights, so the key is applied once, to what the line booked.
+    const byPercent = Array.isArray(line.splits) && line.splits.length > 0 && line.splits.every((sp) => typeof sp.percent === 'number');
+    const spreadParts: SpreadPart[] = split.parts.map((p, k) => ({
+      costCenterId: p.costCenterId ?? null,
+      weight: byPercent ? Math.round(((line.splits as { percent?: number }[])[k]?.percent as number) * 10_000) : p.amountMinor,
+    }));
+    const homeCc = spreadParts[homePartIndex(spreadParts)]?.costCenterId ?? null;
+    const priced1 = price({ amountMinor: amount as number, taxCode: line.taxCode.trim(), accountId: line.accountId, statedTaxMinor: line.taxAmountMinor ?? null, ...(homeCc !== null ? { costCenterId: homeCc } : {}) });
+    if ('ok' in priced1) return { ...priced1, field } as Result;
+    const bookedOnAccount = priced1.lines
+      .filter((l) => l.account === line.accountId)
+      .reduce((n, l) => n + (l.debit ?? 0) - (l.credit ?? 0), 0);
+    const transfers = spreadTransfers(line.accountId, 'debit', bookedOnAccount, spreadParts) as VatJournalLine[];
+    const one = { ...priced1, lines: [...priced1.lines, ...transfers] };
     const sign = kind === 'discount' ? -1 : 1;
     const legs = one.lines
       .filter((l) => l.account !== payableAccountId)
@@ -187,6 +206,7 @@ export function priceLines(
         if (l.taxBase !== undefined) out.taxBase = l.taxBase;
         if (l.taxAmount !== undefined) out.taxAmount = l.taxAmount;
         if (l.supplyDate !== undefined) out.supplyDate = l.supplyDate;
+        if (l[STATED_TAX] === true) out[STATED_TAX] = true;
         return out;
       });
     priced.push({
@@ -202,12 +222,14 @@ export function priceLines(
       projectId: line.projectId ?? null,
       itemId: line.itemId ?? null,
       splitsJson: line.splits !== undefined && line.splits.length > 0 ? JSON.stringify(line.splits) : null,
+      statedTaxMinor: line.taxAmountMinor ?? null,
       netMinor: sign * one.netMinor,
       taxMinor: sign * one.taxAmountMinor,
       grossMinor: sign * one.grossMinor,
       payableMinor: sign * one.payableMinor,
       legs,
       deductible: one.vorsteuerDeductible,
+      taxKind: one.kind,
     });
   }
   // A discount reduces the base of its own code; a code's base never goes below zero.
@@ -226,7 +248,8 @@ export function priceLines(
     grossMinor: priced.reduce((n, p) => n + p.grossMinor, 0),
     payableMinor,
     lines,
-    vorsteuerDeductible: priced.every((p) => p.deductible),
+    vorsteuerDeductible: priced.some((p) => p.deductible),
+    hasInputTax: priced.some((p) => p.taxKind !== 'none'),
     headTaxCode: codes.length === 1 ? (codes[0] as string) : MIXED_TAX_CODE,
     headAccountId: (priced.find((p) => p.kind === 'normal') ?? priced[0] as PricedLine).accountId,
     priced,
@@ -252,6 +275,7 @@ export interface StoredLine {
   po_line_id: string | null;
   receipt_line_id: string | null;
   splits_json?: string | null;
+  tax_stated_minor?: number | null;
 }
 
 export function storedLines(ctx: WorkspaceContext, vendorBillId: string): StoredLine[] {
@@ -268,6 +292,7 @@ export function linesAsInput(rows: readonly StoredLine[]): VendorBillLineInput[]
     ...(r.quantity !== null ? { quantity: r.quantity } : {}),
     ...(r.unit_price_minor !== null ? { unitPriceMinor: r.unit_price_minor } : {}),
     taxCode: r.tax_code,
+    ...(typeof r.tax_stated_minor === 'number' ? { taxAmountMinor: r.tax_stated_minor } : {}),
     accountId: r.account_id,
     ...(r.cost_center_id !== null ? { costCenterId: r.cost_center_id } : {}),
     ...(r.project_id !== null ? { projectId: r.project_id } : {}),
@@ -282,13 +307,13 @@ export function writeLines(ctx: WorkspaceContext, vendorBillId: string, priced: 
   ctx.store.db.prepare('DELETE FROM vendor_bill_line WHERE workspace_id = ? AND vendor_bill_id = ?').run(ctx.workspaceId, vendorBillId);
   const insert = ctx.store.db.prepare(
     `INSERT INTO vendor_bill_line (id, workspace_id, vendor_bill_id, position, kind, text, quantity, unit_price_minor, amount_minor, tax_code,
-       account_id, cost_center_id, project_id, item_id, net_minor, tax_minor, gross_minor, created_at, splits_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       account_id, cost_center_id, project_id, item_id, net_minor, tax_minor, gross_minor, created_at, splits_json, tax_stated_minor)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   for (const p of priced) {
     insert.run(
       ctx.ids.next('vbline'), ctx.workspaceId, vendorBillId, p.position, p.kind, p.text, p.quantity, p.unitPriceMinor, p.amountMinor, p.taxCode,
-      p.accountId, p.costCenterId, p.projectId, p.itemId, p.netMinor, p.taxMinor, p.grossMinor, ctx.clock.now(), p.splitsJson,
+      p.accountId, p.costCenterId, p.projectId, p.itemId, p.netMinor, p.taxMinor, p.grossMinor, ctx.clock.now(), p.splitsJson, p.statedTaxMinor,
     );
   }
 }
@@ -313,6 +338,7 @@ export function lineView(r: StoredLine): Record<string, unknown> {
     poLineId: r.po_line_id,
     receiptLineId: r.receipt_line_id,
     splits: r.splits_json ? JSON.parse(r.splits_json) : null,
+    ...(typeof r.tax_stated_minor === 'number' ? { taxStated: true } : {}),
   };
 }
 

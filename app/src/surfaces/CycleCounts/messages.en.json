@@ -38,7 +38,8 @@
     },
     "type": {
       "full": "Full Inventur",
-      "cycle": "Cycle Count"
+      "cycle": "Cycle Count",
+      "stock": "Stock count"
     },
     "status": {
       "open": "Open",
@@ -59,7 +60,8 @@
       "counted": "Counted",
       "variance": "Variance",
       "status": "Status",
-      "actions": "Actions"
+      "actions": "Actions",
+      "moved": "Moved since"
     },
     "form": {
       "title": "New stocktake",
@@ -80,16 +82,25 @@
     "errors": {
       "stocktake_not_open": "This session is no longer open for counting.",
       "uncounted_or_unapproved_lines": "Every line must be counted and approved before commit.",
+      "count_changed": "A line was counted again meanwhile. Look at the new quantity, then approve.",
       "already_committed": "This session is already committed.",
       "period_locked": "The freeze date falls in a locked period, so the movements cannot be posted.",
-      "insufficient_stock": "A negative variance would drive on-hand below zero. Recount or allow negative stock."
+      "insufficient_stock": "A negative variance would drive on-hand below zero. Recount or allow negative stock.",
+      "count_day_needed": "Goods moved since the freeze date. Choose the day you counted.",
+      "count_book_changed": "Goods moved since the count. Count this line again.",
+      "stocktake_counted_elsewhere": "These goods were just counted in another stocktake. Look at the figure again.",
+      "count_book_changed_before": "Goods were booked on or before the freeze date afterwards. Cancel this count and start a new one."
     },
-    "lineActions": "More actions for {item}"
+    "lineActions": "More actions for {item}",
+    "countsTaken": "{n} of {of}",
+    "countsTakenOf": "{n} of {of} people have counted.",
+    "countsDiffer": "{counts}. One more count decides.",
+    "countedOn": "Counted on"
   },
   "help": {
     "CycleCounts": {
       "title": "Cycle counts",
-      "body": "Stocktakes and cycle counts: a counting session freezes the book quantity, then you count, and the variances are reviewed and approved. On commit every variance is posted as its own immutable stock movement; on-hand is never overwritten directly. A blind count hides the book column until the session reaches review.",
+      "body": "Stocktakes and cycle counts: a counting session freezes the book quantity, then you count, and the variances are reviewed and approved. On commit every variance is posted as its own immutable stock movement; on-hand is never overwritten directly. A blind count hides the book column until the session reaches review. When several people count each line, a figure stands only once enough of them counted the same.",
       "concepts": [],
       "docsPath": "introduction"
     }

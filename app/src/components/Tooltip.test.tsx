@@ -6,6 +6,23 @@ import userEvent from '@testing-library/user-event';
 import { Tooltip, TooltipPortalContext, tooltipConsumedEscape } from './Tooltip';
 
 describe('Tooltip', () => {
+  it('with nothing to say now it has no bubble and no description, and the trigger stays the same element', async () => {
+    const page = (words: string | null) => <Tooltip content={words}><button type="button">Kabel</button></Tooltip>;
+    const { container, rerender } = render(page(null));
+    const trigger = screen.getByRole('button', { name: 'Kabel' });
+    await userEvent.hover(trigger);
+    expect(container.querySelector('[role=tooltip]')).toBeNull();
+    expect(trigger).not.toHaveAttribute('aria-describedby');
+    rerender(page('Kabel und Leitungen'));
+    expect(screen.getByRole('button', { name: 'Kabel' })).toBe(trigger);
+    expect(trigger).toHaveAccessibleDescription('Kabel und Leitungen');
+  });
+
+  it('oneLine and placement: one sentence below its trigger, wider than the usual bubble', () => {
+    render(<Tooltip content="Der Kunde ist gesperrt: wähle einen Grund" placement="bottom" oneLine><button type="button">Bestätigen</button></Tooltip>);
+    expect(screen.getByRole('tooltip')).toHaveClass('tooltip-bottom', 'tooltip--line');
+  });
+
   it('ties the trigger to the description via aria-describedby (not the title attribute)', () => {
     render(
       <Tooltip content="Saldo je Konto">
@@ -354,5 +371,49 @@ describe('Tooltip placed against an ancestor (D276 fix: a tile figure opens its 
     expect(tip).toHaveClass('tooltip-bottom');
     expect(tip.style.top).toBe('448px');
     expect(tip.style.left).toBe('900px');
+  });
+});
+
+describe('Tooltip while something is moved', () => {
+  const shut = () => expect(screen.getByRole('tooltip', { hidden: true })).not.toHaveClass('is-open');
+  const shows = () => expect(screen.getByRole('tooltip', { hidden: true })).toHaveClass('is-open');
+  function setup() {
+    render(
+      <Tooltip content="Karte verschieben">
+        <button type="button">Griff</button>
+      </Tooltip>,
+    );
+    const wrap = screen.getByRole('button', { name: 'Griff' }).parentElement as HTMLElement;
+    return { wrap, button: screen.getByRole('button', { name: 'Griff' }) };
+  }
+  const mouse = { pointerType: 'mouse' };
+
+  it('closes once a pressed pointer travels, and a press alone leaves it open', () => {
+    const { wrap, button } = setup();
+    fireEvent.pointerEnter(wrap, mouse);
+    shows();
+    fireEvent.pointerDown(button, { ...mouse, buttons: 1, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(button, { ...mouse, buttons: 1, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(button, { ...mouse, buttons: 1, clientX: 12, clientY: 11 });
+    shows();
+    fireEvent.pointerMove(document.body, { ...mouse, buttons: 1, clientX: 40, clientY: 60 });
+    shut();
+  });
+
+  it('stays closed over every trigger the moved thing passes, and opens again after the release', () => {
+    const { wrap } = setup();
+    fireEvent.pointerEnter(wrap, { ...mouse, buttons: 1 });
+    shut();
+    fireEvent.pointerLeave(wrap, { ...mouse, buttons: 1 });
+    fireEvent.pointerEnter(wrap, { ...mouse, buttons: 0 });
+    shows();
+  });
+
+  it('closes when the browser starts a drag of its own', () => {
+    const { wrap } = setup();
+    fireEvent.pointerEnter(wrap, mouse);
+    shows();
+    fireEvent.dragStart(document.body);
+    shut();
   });
 });

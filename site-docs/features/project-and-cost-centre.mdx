@@ -1,0 +1,108 @@
+---
+title: "Project and cost centre on a booking"
+description: "Put a project on a booking line, see it in the project result, and require a cost centre on chosen accounts."
+---
+
+A booking line can carry a project and a cost centre. The project says which job the cost or income
+belongs to. The cost centre says which part of the company carried it. Both are off or relaxed by
+default, so a book that never touches them books and reports exactly as before (D285).
+
+Today you reach all of this through your agent over MCP and through the settings. The Studio's
+booking form and the chart of accounts do not show a project field or a cost-centre rule yet.
+
+## Put a project on a booking line
+
+1. Switch on **Project on the booking line** (`ledger.project_on_line`, default `off`) under
+   **Settings > Accounting and VAT > Cost accounting**. While it is off, a booking that names a project is
+   refused with `feature_off`.
+2. Ask your agent to book with a project. The line takes the field `project` in `post_entry`,
+   `save_draft` and `compose_entry`.
+
+What the setting allows:
+
+- A line on an **income or expense account** may name a project of this company.
+- A **balance-sheet line** may not: it is refused `project_not_allowed`.
+- A **reversal** carries the project of the line it mirrors, whether the setting is on or off.
+
+## Link lines you booked before
+
+Lines booked earlier name no project on the line itself, but many of their documents did: a supplier
+bill, an expense claim, a wage line, an invoiced time entry. Two verbs bring them across:
+
+1. `project_line_link_preview` is a dry run. It lists which booked income and expense lines would be
+   linked, per source, and lists apart the lines it will not link (a line whose documents name two
+   projects, or a project and none, is left for a person to settle).
+2. `project_line_link` writes exactly what the preview named. Pass the preview's `previewSha256` as
+   `expectPreviewSha256`: if the books changed since, the call is refused `preview_stale` and writes
+   nothing.
+
+No booked amount, account or date changes. A link cannot be undone, so read the preview first.
+
+## See the project in its result
+
+`costing_project_pl` (the project result) reads live from the source rows. Beside time, expenses and
+purchases it now counts a further cost component, `journal`: posted expense lines whose own project is
+this one, on a booking that no bill, claim or invoice already carries, so nothing counts twice. Income
+lines with the project join the revenue (`revenueBreakdown.journalMinor`).
+
+The project card in the Studio counts these lines in its revenue, cost and margin. The breakdown
+below lists their cost as "Journal lines" as soon as there is one.
+
+## Require a cost centre on chosen accounts
+
+By default every account is **free** (a line may name a cost centre) or **never** (the account takes
+none). The per-account rule adds two more values.
+
+1. Switch on **Cost-centre rule per account** (`costing.account_rules`, default `off`).
+2. Ask your agent to set the rule with `account_axis_rule_set`:
+   - `free`: a line may name a cost centre.
+   - `required`: a line on this account should name one.
+   - `never`: the account takes none.
+   - `fixed`, with a cost centre: the account always books on that cost centre.
+
+`required` and `fixed` are accepted on income and expense accounts. To allow them on a balance-sheet
+account too, set **Cost-centre rule on balance-sheet accounts**
+(`costing.rule_on_balance_accounts`, default `refuse`, other value `allow`).
+
+Setting a rule changes no line already booked. The agent's answer names the previous rule, so setting
+that one again undoes the change.
+
+### What happens to a booking without a cost centre
+
+**Booking without a required cost centre** (`costing.missing_axis`) decides:
+
+- `warn` (default): the booking posts. The answer names the line (`missingCostCentre`), and
+  `axis_missing_list` shows it under «ohne Kostenstelle».
+- `refuse`: the booking is refused `missing_cost_centre` before any row is written.
+
+An invoice names its cost centre on the document or on a line (`costCenterId`), and the revenue is booked on
+it. A line's own cost centre wins. Under `refuse`, an invoice without one on an account that requires it is
+refused `missing_cost_centre`. A credit note books on the cost centre of the invoice it corrects, so one
+that corrects an invoice booked before the rule is refused too. A reversal still goes through. To be asked
+before an invoice leaves without a cost centre, see
+[Before an invoice goes out](/features/before-an-invoice-goes-out).
+
+Some lines are never counted as missing: the year close, the foreign-currency revaluation, the VAT
+settlement, a reversal, depreciation and disposal, and a difference line TILL composes itself. A
+payment's write-off leg is one of those unless you choose otherwise: **Cost centre of a write-off**
+(`costing.writeoff_axis`, default `exempt`, other value `carry_document_axis`).
+
+### Report by cost centre
+
+`income_statement_by_cost_center` gives the income statement for a period with one column per cost
+centre that moved plus «ohne Kostenstelle». It is a management report, not the filed statement; across
+all columns the result equals the Erfolgsrechnung's.
+
+## Two settings that decide where the rules hold
+
+- **Where the account's cost-centre switch holds** (`costing.account_switch`, default `studio`):
+  with `studio` only the Studio keeps a cost centre off an account that takes none. With
+  `everywhere` the engine refuses it for the agent and the interface too (`cost_center_not_allowed`).
+- **Archived cost centre on a new booking** (`costing.archived_posting`, default `allow`): with
+  `refuse`, a new booking naming an archived cost centre is refused `cost_center_archived`.
+
+## What is not here yet
+
+- A sales order holds no cost centre, so an invoice made from one starts without it.
+- Allocations between cost centres and budgets per cost centre are specified, not built.
+- The booking form and the chart of accounts show neither the project field nor the rule.

@@ -30,6 +30,7 @@ import {
   updateDocumentTemplate,
 } from '../core/customization/index.js';
 import type { ActionKind } from './actionKind.js';
+import { DOCUMENT_TEMPLATE_PATCH } from './nested-schemas.js';
 
 export interface DocumentTemplateActionHelpers {
   ctxAction(
@@ -79,7 +80,7 @@ export function documentTemplateActions(h: DocumentTemplateActionHelpers): reado
       'update_document_template',
       'write:correctable:outbound',
       'Update a template (name, footer, language, optional columns, logo). NEVER changes an already-issued document: issue froze the template content onto the document, so a mailed copy and a later reprint always match; only documents issued after the edit pick it up.',
-      ctxSchema({ templateId: STR, patch: OBJ, idempotencyKey: STR }, ['templateId', 'patch']),
+      ctxSchema({ templateId: STR, patch: DOCUMENT_TEMPLATE_PATCH, idempotencyKey: STR }, ['templateId', 'patch']),
       (ctx, input) => updateDocumentTemplate(ctx, as(input)),
     ),
     ctxAction(
@@ -99,7 +100,7 @@ export function documentTemplateActions(h: DocumentTemplateActionHelpers): reado
     ctxAction(
       'preview_document_template',
       'read',
-      "Render a template preview as PDF bytes, mutating nothing: against sampleDocumentId, else the most recent real document of the template's kind, else synthetic MUSTER-watermarked sample data that is never a payable document (no fabricated QR code; a missing QR-IBAN surfaces A11's own needs_qr_iban cause).",
+      "Render a template preview as PDF bytes, mutating nothing: against sampleDocumentId, else the most recent real document of the template's kind, else synthetic MUSTER-watermarked sample data that is never a payable document (no fabricated QR code; a missing QR-IBAN surfaces A11's own needs_qr_iban cause). Without the right to read that document: the sample, with withheld naming the right.",
       ctxSchema({ templateId: STR, sampleDocumentId: STR }, ['templateId']),
       (ctx, input) => previewDocumentTemplate(ctx, as(input)),
     ),

@@ -1,0 +1,16 @@
+{
+  "surfaces/InventoryValuation/InventoryValuation.tsx#InventoryValuation:datatable:1": {
+    "what": "valuation methods",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "three fixed rows"
+  },
+  "surfaces/InventoryValuation/InventoryValuation.tsx#InventoryValuation:datatable:2": {
+    "what": "cost layers of one item",
+    "role": "detail",
+    "todo": "done",
+    "loads": "all",
+    "why": "the layers of one item"
+  }
+}

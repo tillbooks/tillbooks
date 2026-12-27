@@ -29,9 +29,11 @@
 import type { WorkspaceContext } from '../context.js';
 import { err } from '../result.js';
 import type { Err } from '../result.js';
-import { postEntry } from '../ledger/postEntry.js';
+import { settlesNowSql } from '../payments/releasedAllocation.js';
+import { carryTaxCode, postEntry } from '../ledger/postEntry.js';
 import type { LineInput } from '../ledger/postEntry.js';
 import { buildVatLines, mirrorVatLine } from '../vat/applyVat.js';
+import { outsideVatDuty } from '../vat/saldoGenerations.js';
 import { getSetting } from '../settings/settings.js';
 import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
 import { bookToday } from '../time/day.js';
@@ -76,6 +78,8 @@ export function planAnzahlungVat(
 ): { vat: AnzahlungVatPlan | null } | { error: Err } {
   if (getSetting<boolean>(ctx, 'bank.anzahlung_vat') !== true) return { vat: null };
   if (input.counterpartyKind !== 'customer' || !input.moneyIn) return { vat: null };
+  // Outside the VAT duty a prepayment owes none.
+  if (outsideVatDuty(ctx, input.date)) return { vat: null };
   const taxCode = getSetting<string>(ctx, 'bank.anzahlung_vat_code').trim();
   const code = ctx.store.db
     .prepare('SELECT kind, active FROM tax_code WHERE workspace_id = ? AND code = ?')
@@ -233,7 +237,7 @@ export function clearAnzahlungVat(
     parts.push({ lines: vatLinesOf(ctx, receipt.entryId, receipt.accountId).map((l) => mirrorVatLine(l)), grossMinor: receipt.grossMinor, appliedMinor: after - before });
     for (const e of earlier) {
       // A re-book covers no new cash (`applied_minor` 0): it only undoes the earlier pair inside this clearing.
-      parts.push({ lines: vatLinesOf(ctx, e.e, receipt.accountId).map((l) => mirrorVatLine(l)), grossMinor: -e.g, appliedMinor: 0 });
+      parts.push({ lines: vatLinesOf(ctx, e.e, receipt.accountId).map((l) => carryTaxCode(mirrorVatLine(l))), grossMinor: -e.g, appliedMinor: 0 });
     }
   } else {
     if (grossMinor <= 0) return { entryId: null };
@@ -268,9 +272,40 @@ export function clearAnzahlungVat(
   return { entryId: firstEntryId };
 }
 
-/** A14's hook: the receipt VAT share of `cashMinor` newly applied to invoices. Null, or a refusal. */
-export function clearAnzahlungVatOnAllocation(ctx: WorkspaceContext, payment: { id: string; amountMinor: number }, cashMinor: number): Err | null {
-  const done = clearAnzahlungVat(ctx, payment, cashMinor, { kind: 'application' });
+/** The cash of a payment that refunds handed back with its receipt VAT kept: gone, and nothing was cleared for it. */
+function keptVatCashOf(ctx: WorkspaceContext, paymentId: string): number {
+  return (
+    ctx.store.db
+      .prepare(
+        `SELECT COALESCE(SUM(COALESCE(n.vat_kept_minor,
+                  CASE WHEN EXISTS (SELECT 1 FROM bank_anzahlung_vat_clearing c
+                                      JOIN bank_line_decision d ON d.workspace_id = c.workspace_id AND d.link_id = c.link_id
+                                     WHERE c.workspace_id = n.workspace_id AND c.payment_id = n.guthaben_payment_id
+                                       AND c.kind = 'refund' AND d.payment_id = n.refund_payment_id)
+                       THEN 0 ELSE n.amount_minor END)), 0) AS kept
+           FROM payment_refund_netting n
+           JOIN payment r ON r.workspace_id = n.workspace_id AND r.id = n.refund_payment_id AND r.status = 'posted'
+          WHERE n.workspace_id = ? AND n.guthaben_payment_id = ?`,
+      )
+      .get(ctx.workspaceId, paymentId) as { kept: number }
+  ).kept;
+}
+
+/**
+ * US-A14.26: the cash of a payment that is with us again although its receipt VAT is cleared, because the invoice it was used
+ * on is cancelled since. `usedMinor` is what of the payment is used now. Whatever uses the money next (an application or a
+ * refund) takes this part first and clears nothing for it, so the share of the money that stays keeps its receipt VAT.
+ */
+export function clearedButFreeOf(ctx: WorkspaceContext, paymentId: string, usedMinor: number): number {
+  return Math.max(0, clearedCashOf(ctx, paymentId) - (usedMinor - keptVatCashOf(ctx, paymentId)));
+}
+
+/**
+ * A14's hook: the receipt VAT share of `cashMinor` newly applied to invoices, `usedBeforeMinor` being what of the payment
+ * was used until then. Null, or a refusal.
+ */
+export function clearAnzahlungVatOnAllocation(ctx: WorkspaceContext, payment: { id: string; amountMinor: number }, cashMinor: number, usedBeforeMinor: number): Err | null {
+  const done = clearAnzahlungVat(ctx, payment, cashMinor - clearedButFreeOf(ctx, payment.id, usedBeforeMinor), { kind: 'application' });
   return 'error' in done ? done.error : null;
 }
 
@@ -320,7 +355,7 @@ export function refundableVatGuthabenOf(ctx: WorkspaceContext, contactId: string
       // clearings (applications, refunds) have not already covered.
       const allocated = (
         ctx.store.db
-          .prepare('SELECT COALESCE(SUM(payment_amount_minor), 0) AS n FROM payment_allocation WHERE workspace_id = ? AND payment_id = ?')
+          .prepare(`SELECT COALESCE(SUM(a.payment_amount_minor), 0) AS n FROM payment_allocation a WHERE a.workspace_id = ? AND a.payment_id = ? AND ${settlesNowSql('a')}`)
           .get(ctx.workspaceId, r.paymentId) as { n: number }
       ).n;
       // What earlier refunds already handed back from this Guthaben is spent too (a live refund clearing

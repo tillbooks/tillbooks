@@ -40,6 +40,9 @@ import type { WorkspaceContext } from '../context.js';
 import { err } from '../result.js';
 import type { Result } from '../result.js';
 import { creditCoverMinor } from '../payments/payment.js';
+import { liveAllocation } from '../payments/allocationLive.js';
+import { settlesNowSql } from '../payments/releasedAllocation.js';
+import { skontoGrossOf } from '../payments/writeOffReads.js';
 
 /** The two `source_document_type` values a disposal row may carry (D191). */
 export const PROCEEDS_DOCUMENT_TYPES = ['invoice', 'payment'] as const;
@@ -71,6 +74,7 @@ export interface ProceedsWarning {
     | 'sale_in_other_month'
     | 'sale_in_other_financial_year'
     | 'abgrenzung_period_locked'
+    | 'abgrenzung_vat_return_ready'
     // D241
     | 'sale_without_vat_document'
     | 'depreciated_past_disposal'
@@ -161,7 +165,7 @@ function paymentStands(ctx: WorkspaceContext, p: Pick<PaymentRow, 'status' | 're
 
 /**
  * The standing payments with a live allocation on the invoice (oldest id first) and the cash they
- * settled on it. ONE query, the allocation and its payment both scoped to this workspace (§H-TENANT,
+ * settled on it (none once the invoice is cancelled: US-A14.26). ONE query, the allocation and its payment both scoped to this workspace (§H-TENANT,
  * a single layer on purpose, so its test bites).
  */
 function standingPaymentsOn(ctx: WorkspaceContext, invoiceId: string): { paymentIds: string[]; paidMinor: number } {
@@ -171,7 +175,7 @@ function standingPaymentsOn(ctx: WorkspaceContext, invoiceId: string): { payment
               p.journal_entry_id AS journal_entry_id, a.amount_minor AS amount_minor
          FROM payment_allocation a
          JOIN payment p ON p.id = a.payment_id AND p.workspace_id = a.workspace_id
-        WHERE a.workspace_id = ? AND a.target_kind = 'document' AND a.target_id = ?
+        WHERE a.workspace_id = ? AND a.target_kind = 'document' AND a.target_id = ? AND ${settlesNowSql('a')}
         ORDER BY p.id, a.id`,
     )
     .all(ctx.workspaceId, invoiceId) as { id: string; status: string; reversal_entry_id: string | null; journal_entry_id: string | null; amount_minor: number }[];
@@ -218,7 +222,9 @@ function refundedMinor(ctx: WorkspaceContext, invoiceId: string): number {
 function invoiceDocumentStands(ctx: WorkspaceContext, inv: InvoiceRow): boolean {
   if (inv.status === 'draft' || inv.status === 'cancelled') return false;
   if (takenOutRaw(ctx, inv.posted_entry_id)) return false;
-  return creditedGross(ctx, inv.id) < inv.total_minor;
+  // US-A13.10: what a live Skonto took is not credited any more, so an invoice is credited whole without it.
+  const credited = creditedGross(ctx, inv.id);
+  return credited === 0 || credited + skontoGrossOf(ctx, inv.id) < inv.total_minor;
 }
 
 /** Why the linked document still stands. */
@@ -285,7 +291,7 @@ function paymentAllocationPicture(ctx: WorkspaceContext, payment: PaymentRow): {
               d.type AS doc_type
          FROM payment_allocation a
          LEFT JOIN document d ON d.id = a.target_id AND d.workspace_id = a.workspace_id
-        WHERE a.workspace_id = ? AND a.payment_id = ?
+        WHERE a.workspace_id = ? AND a.payment_id = ? AND ${settlesNowSql('a')}
         ORDER BY a.target_id, a.id`,
     )
     .all(ctx.workspaceId, payment.id) as { target_kind: string; target_id: string; used: number; doc_type: string | null }[];
@@ -623,7 +629,7 @@ export function resolveProceedsLink(
   if (invoice !== undefined && payment !== undefined && !invoiceFromPayment) {
     const settles = ctx.store.db
       .prepare(
-        `SELECT 1 FROM payment_allocation WHERE workspace_id = ? AND payment_id = ? AND target_kind = 'document' AND target_id = ? LIMIT 1`,
+        `SELECT 1 FROM payment_allocation a WHERE a.workspace_id = ? AND a.payment_id = ? AND a.target_kind = 'document' AND a.target_id = ? AND ${liveAllocation('a')} LIMIT 1`,
       )
       .get(ctx.workspaceId, payment.id, invoice.id);
     if (settles === undefined) {

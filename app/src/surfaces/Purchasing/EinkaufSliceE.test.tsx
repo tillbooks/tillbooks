@@ -120,7 +120,8 @@ describe('Anforderungen list columns (requisitions.columns)', () => {
     list_saved_views: ok({ savedViews: [] }),
     requisition_my_pending_approvals: ok({ tasks: [] }),
   };
-  const headers = () => screen.getAllByRole('columnheader').map((h) => h.textContent ?? '');
+  // A head's name, without its sort and filter buttons.
+  const headers = () => screen.getAllByRole('columnheader').map((h) => h.querySelector('.hf-sort__label')?.textContent ?? h.textContent ?? '');
 
   it('shows number and status, then the chosen columns in the person order', async () => {
     mount(<Requisitions />, canned, [], { 'requisitions.columns': ['lines', 'description'] }, '/requisitions');
@@ -219,7 +220,15 @@ describe('the margin-scheme flag on the item page (ek-ch-margin)', () => {
 
   it('flags the item through item_set_margin_scheme with its own key, and shows it pressed', async () => {
     const calls: Call[] = [];
-    mount(<ItemMarginScheme workspaceId="ws_test" itemId="item_1" />, base(true, false, { item_set_margin_scheme: (input) => ok({ itemId: 'item_1', marginScheme: input.marginScheme, changed: true }) }), calls);
+    let kept: unknown = false;
+    mount(
+      <ItemMarginScheme workspaceId="ws_test" itemId="item_1" />,
+      base(true, false, {
+        item_set_margin_scheme: (input) => ok({ itemId: 'item_1', marginScheme: (kept = input.marginScheme), changed: true }),
+        get_item: () => ok({ item: { id: 'item_1' }, components: [], marginScheme: kept }),
+      }),
+      calls,
+    );
     const user = userEvent.setup();
     const button = await screen.findByRole('button', { name: words.turnOn });
     expect(button.getAttribute('aria-pressed')).toBe('false');

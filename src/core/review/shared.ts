@@ -10,12 +10,13 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { fiscalYearStartFor, yearRange } from '../reports/statementPeriod.js';
 
 /** The review states (§H-ENUM). `status` on a row is the state AFTER that row's event. */
 export const REVIEW_STATUSES: readonly string[] = ['open', 'flagged', 'approved'];
 
 /** The event kinds a row can record. `prepare` flags arrive as kind 'flag', source 'prepare'. */
-export const REVIEW_EVENT_KINDS: readonly string[] = ['comment', 'flag', 'approve'];
+export const REVIEW_EVENT_KINDS: readonly string[] = ['comment', 'flag', 'unflag', 'approve'];
 
 export interface ReviewEventRow {
   id: string;
@@ -56,11 +57,12 @@ export interface ReviewPeriod {
 }
 
 /**
- * Parse a review period: a month (`YYYY-MM`) or a CALENDAR year (`YYYY`), the same two shapes A03's
- * `period_lock` keys on, so what a Treuhänder reviews is exactly what `lock_period` can then lock.
- * Returns undefined on anything else; the caller answers `invalid_period`.
+ * Parse a review period: a month (`YYYY-MM`) or a business year (`YYYY`, the calendar year it starts in), the same two
+ * shapes A03's `period_lock` keys on, so what a Treuhänder reviews and exports is exactly what `lock_period` can then
+ * lock. `fiscalYearStart` is `MM-DD`; without it a year is the calendar year, which is what the MWST export means (the
+ * tax period is the calendar year, MWSTG Art. 34 Abs. 2). Undefined on anything else; the caller answers `invalid_period`.
  */
-export function parseReviewPeriod(period: unknown): ReviewPeriod | undefined {
+export function parseReviewPeriod(period: unknown, fiscalYearStart = '01-01'): ReviewPeriod | undefined {
   if (typeof period !== 'string') return undefined;
   if (MONTH_RE.test(period)) {
     const year = Number(period.slice(0, 4));
@@ -69,16 +71,32 @@ export function parseReviewPeriod(period: unknown): ReviewPeriod | undefined {
     return { period, start: `${period}-01`, end: `${period}-${String(lastDay).padStart(2, '0')}` };
   }
   if (YEAR_RE.test(period)) {
-    return { period, start: `${period}-01-01`, end: `${period}-12-31` };
+    if (fiscalYearStart === '01-01') return { period, start: `${period}-01-01`, end: `${period}-12-31` };
+    const { from, to } = yearRange(Number(period), fiscalYearStart);
+    return { period, start: from, end: to };
   }
   return undefined;
+}
+
+/** A review period of THIS book: its months, and its own business years. */
+export function reviewPeriodOf(ctx: WorkspaceContext, period: unknown): ReviewPeriod | undefined {
+  return parseReviewPeriod(period, startOfYears(ctx));
+}
+
+/** The label of the business year a day falls in. */
+export function reviewYearOf(ctx: WorkspaceContext, day: string): string {
+  return fiscalYearStartFor(day, startOfYears(ctx)).slice(0, 4);
+}
+
+function startOfYears(ctx: WorkspaceContext): string {
+  const row = ctx.store.db.prepare('SELECT fiscal_year_start FROM workspace WHERE id = ?').get(ctx.workspaceId) as { fiscal_year_start: string | null } | undefined;
+  return row?.fiscal_year_start ?? '01-01';
 }
 
 export interface PostedEntryRow {
   id: string;
   date: string;
   ref: string | null;
-  description: string | null;
   status: string;
   source: string;
   reverses_entry_id: string | null;
@@ -89,7 +107,7 @@ export function postedEntry(ctx: WorkspaceContext, entryId: unknown): PostedEntr
   if (typeof entryId !== 'string' || entryId.length === 0) return undefined;
   const row = ctx.store.db
     .prepare(
-      `SELECT id, date, ref, description, status, source, reverses_entry_id
+      `SELECT id, date, ref, status, source, reverses_entry_id
          FROM journal_entry WHERE workspace_id = ? AND id = ?`,
     )
     .get(ctx.workspaceId, entryId) as PostedEntryRow | undefined;

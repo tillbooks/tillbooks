@@ -5,6 +5,8 @@
  */
 import type { Locale } from '../../i18n';
 import { bookDayOf } from '../../lib/bookDay';
+import { paymentTermsRuleOf, termsWords } from '../../lib/paymentTerms';
+import { taxedByFlatRate } from '../../../../src/core/vat/flatRate.js';
 
 export interface SetupText {
   readonly 'de-CH': string;
@@ -30,6 +32,8 @@ export interface StepView {
   readonly note: SetupText | null;
   readonly fromMigration: boolean;
   readonly values: Readonly<Record<string, string>>;
+  /** F2: what goes back with the address as `seen`. */
+  readonly addressVersion?: string;
 }
 
 export interface OutcomeView {
@@ -193,7 +197,7 @@ export function valueWords(step: StepView, t: Translate): string {
     case 'V5':
       return step.state === 'default' || n === 1 ? t('einrichten.value.template') : n !== undefined ? t('einrichten.value.templates', { n }) : '';
     case 'V7':
-      return n === undefined ? '' : t('einrichten.value.days', { n });
+      return n === undefined ? '' : v === undefined ? t('einrichten.value.days', { n }) : termsWords(t, n, paymentTermsRuleOf(v));
     case 'V10':
       // No quote written yet: TILL's default is what a quote goes out with, the standard template (hub judge r3: a
       // check with no value beside it said nothing).
@@ -209,7 +213,7 @@ export function valueWords(step: StepView, t: Translate): string {
     case 'B7':
       return v === 'registered' ? t('einrichten.evidence.vatRegistered') : '';
     case 'B8':
-      return v === 'effektiv' ? t('einrichten.value.vatEffektiv') : v === 'saldo' ? t('einrichten.value.vatSaldo') : (v ?? '');
+      return v === 'effektiv' ? t('einrichten.value.vatEffektiv') : taxedByFlatRate(v) ? t('einrichten.value.vatSaldo') : (v ?? '');
     default:
       break;
   }

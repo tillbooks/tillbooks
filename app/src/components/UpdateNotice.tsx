@@ -24,11 +24,12 @@ import { useI18n } from '../i18n';
 import { useClient } from '../lib/client-context';
 import { useWorkspaceId } from '../app/workspace';
 import { usePref } from '../lib/prefs';
+import { onLiveChange } from '../lib/live-settings';
 import { CAP, useCan } from '../lib/capabilities';
 import { CopyButton } from './CopyButton';
 import { FloatingCard } from './FloatingCard';
 import { IconButton } from './IconButton';
-import { Tooltip } from './Tooltip';
+import { Tooltip, TooltipOffContext } from './Tooltip';
 import { CheckGlyph } from './states/glyphs';
 import { AgentMarkGlyph, ChevronRightGlyph, WarnTriangleGlyph } from './icons';
 import { VOCABULARY } from './icons/vocabulary';
@@ -72,6 +73,9 @@ function useIsNarrow(): boolean {
   return narrow;
 }
 
+/** True while the notice writes its own answer: it reads the status itself where it needs to. */
+let answering = false;
+
 /**
  * Reads `get_update_status` for the open workspace into the shared store: on mount, every `UPDATE_POLL_MS`, and when
  * the window comes back into view. `reload(true)` is a forced check (the first-start Ja, «Jetzt suchen»).
@@ -80,13 +84,15 @@ export function useUpdateStatus(): { status: UpdateStatusView | null; reload: (r
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { status } = useUpdateStore();
+  const { locale } = useI18n();
 
   const read = useCallback(
     async (refresh: boolean) => {
       if (workspaceId === null) return;
       if (refresh) setUpdateStore({ checking: true, justChecked: false });
       try {
-        const r = await client.call('get_update_status', refresh ? { workspaceId, refresh: true } : { workspaceId });
+        // The words about the records an error touches come in the Studio's language.
+        const r = await client.call('get_update_status', refresh ? { workspaceId, refresh: true, locale } : { workspaceId, locale });
         if (r.body.ok) {
           const next = r.body as unknown as UpdateStatusView;
           setUpdateStore(refresh ? { status: next, justChecked: next.setting === 'on' && !next.newer } : { status: next });
@@ -97,7 +103,7 @@ export function useUpdateStatus(): { status: UpdateStatusView | null; reload: (r
         if (refresh) setUpdateStore({ checking: false });
       }
     },
-    [client, workspaceId],
+    [client, workspaceId, locale],
   );
 
   useEffect(() => {
@@ -117,18 +123,30 @@ export function useUpdateStatus(): { status: UpdateStatusView | null; reload: (r
     };
   }, [read, workspaceId]);
 
+  // `releases.update_check` and its interval decide what the notice says: changed anywhere else, it is read again.
+  useEffect(
+    () =>
+      onLiveChange(({ kind, setting }) => {
+        if (kind === 'settings' && !answering && (setting === undefined || setting.key.startsWith('releases.'))) void read(false);
+      }),
+    [read],
+  );
+
   return { status, reload: read };
 }
 
 /** The `?` beside the question: what the check sends, in words on hover and focus. */
 function SendsHint() {
   const { t } = useI18n();
+  // A `?` is the one hint that keeps its words in the calm rail (owner, 21.12.2026): it exists only to say them.
   return (
-    <Tooltip content={<span className="tooltip-context">{t('releases.update.sends')}</span>}>
-      <button type="button" className="update-qmark" aria-label={t('releases.update.sendsName')}>
-        ?
-      </button>
-    </Tooltip>
+    <TooltipOffContext.Provider value={false}>
+      <Tooltip content={<span className="tooltip-context">{t('releases.update.sends')}</span>}>
+        <button type="button" className="update-qmark" aria-label={t('releases.update.sendsName')}>
+          ?
+        </button>
+      </Tooltip>
+    </TooltipOffContext.Provider>
   );
 }
 
@@ -284,29 +302,38 @@ export function UpdateNotice({ place: placeOverride }: { place?: NoticePlace } =
     setAnswered(true);
     setOffToast(value === 'off');
     if (value === 'on') setUpdateStore({ checking: true });
+    answering = true;
     void client
       .call('settings_set', { workspaceId, key: 'releases.update_check', value, reason: t('releases.update.ask'), idempotencyKey: `update-check-${crypto.randomUUID()}` })
       .then(
         (r) => {
+          answering = false;
           if (r.body.ok && value === 'on') return reload(true);
           setUpdateStore({ checking: false });
           return undefined;
         },
-        () => setUpdateStore({ checking: false }),
+        () => {
+          answering = false;
+          setUpdateStore({ checking: false });
+        },
       );
   };
 
   const undoOff = () => {
     setOffToast(false);
+    answering = true;
     void client
       .call('settings_set', { workspaceId, key: 'releases.update_check', value: 'ask', reason: t('releases.update.undo'), idempotencyKey: `update-check-${crypto.randomUUID()}` })
       .then(
         (r) => {
+          answering = false;
           if (!r.body.ok) return undefined;
           setAnswered(false);
           return reload(false);
         },
-        () => undefined,
+        () => {
+          answering = false;
+        },
       );
   };
   const undoToast =

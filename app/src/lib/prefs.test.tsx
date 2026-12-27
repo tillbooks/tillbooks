@@ -253,6 +253,88 @@ describe('usePref (D178 point 7)', () => {
   });
 });
 
+describe('reading again (D311 point 4)', () => {
+  const store = (engine: ReturnType<typeof fakeEngine>) => new PrefsStore(new TillClient(engine.transport), 'ws_test', { useCache: false });
+
+  it('is quiet: the values and the status stay while it runs, and a refused one changes nothing', async () => {
+    const engine = fakeEngine({ 'appearance.theme': 'dark' });
+    let refuse = false;
+    const s = new PrefsStore(
+      new TillClient(async (action, input) => (refuse ? { status: 0, body: { ok: false, error: 'transport_error' } } : engine.transport(action, input))),
+      'ws_test',
+      { useCache: false },
+    );
+    await s.load();
+    const heard = vi.fn();
+    s.subscribe(heard);
+    const again = s.load();
+    expect(s.status).toBe('ready');
+    await again;
+    expect(heard).not.toHaveBeenCalled();
+    refuse = true;
+    await s.load();
+    expect([s.status, s.loadError, s.value('appearance.theme')]).toEqual(['ready', null, 'dark']);
+  });
+
+  it('a retry after a refused first read is quiet until it is answered', async () => {
+    const engine = fakeEngine({ 'appearance.theme': 'dark' });
+    let refuse = true;
+    const s = new PrefsStore(
+      new TillClient(async (action, input) => (refuse ? { status: 0, body: { ok: false, error: 'transport_error' } } : engine.transport(action, input))),
+      'ws_test',
+      { useCache: false },
+    );
+    await s.load();
+    expect(s.status).toBe('error');
+    const heard = vi.fn();
+    s.subscribe(heard);
+    const again = s.load();
+    expect(s.status).toBe('error');
+    await again;
+    expect(heard).not.toHaveBeenCalled();
+    refuse = false;
+    await s.load();
+    expect([s.status, s.loadError, s.value('appearance.theme')]).toEqual(['ready', null, 'dark']);
+    expect(heard).toHaveBeenCalled();
+  });
+
+  it('takes what changed elsewhere, and keeps the object of a value that did not', async () => {
+    const engine = fakeEngine({ 'nav.expanded': { bank: true } });
+    const s = store(engine);
+    await s.load();
+    const held = s.value('nav.expanded');
+    engine.stored.set('nav.expanded', { bank: true });
+    engine.stored.set('appearance.theme', 'dark');
+    await s.load();
+    expect(s.value('appearance.theme')).toBe('dark');
+    expect(s.value('nav.expanded')).toBe(held);
+  });
+
+  it('never puts an older value back over a write that overtook it', async () => {
+    const engine = fakeEngine();
+    let hold: Promise<void> | null = null;
+    const s = new PrefsStore(
+      new TillClient(async (action, input) => {
+        const answer = await engine.transport(action, input);
+        if (action === 'prefs_list' && hold !== null) await hold;
+        return answer;
+      }),
+      'ws_test',
+      { useCache: false },
+    );
+    await s.load();
+    let release!: () => void;
+    hold = new Promise((r) => {
+      release = r;
+    });
+    const slow = s.load();
+    await s.set('appearance.theme', 'dark');
+    release();
+    await slow;
+    expect(s.value('appearance.theme')).toBe('dark');
+  });
+});
+
 describe('importLegacyPref (D178 point 7)', () => {
   const parse = (raw: string) => (raw === 'light' || raw === 'dark' ? raw : undefined);
 

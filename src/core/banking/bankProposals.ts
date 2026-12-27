@@ -8,6 +8,8 @@
  *       within 10 days: the money is booked, only the link is missing (`sure` when a reference proves
  *       it: a TILL payment with the line's QR/SCOR reference, an A18 item's EndToEndId, its run's
  *       PmtInfId; `check` otherwise, because an amount and a date alone could be a second payment);
+ *       when the line names somebody by a reference, `referenceBesideEntry.ts` decides between an entry and no
+ *       target (`check` at most), so beside such an entry no proposed click posts to the ledger;
  *   (b) a reference: an A18 run in the line's currency by an item's EndToEndId or the run's PmtInfId,
  *       the A21 QR score of a credit, the A36 vendor-bill ranking of a debit (`sure` only when a
  *       reference and the amount agree);
@@ -38,14 +40,21 @@
  * the own-account IBANs and the history index are read once, not once per line.
  */
 
+import { normalizeText } from '../text/normalize.js';
 import type { WorkspaceContext } from '../context.js';
+import { entryTextFor } from '../settlement/entryText.js';
 import { normalizeIban } from '../setup/iban.js';
+import { err, ok } from '../result.js';
 import type { Result } from '../result.js';
 import { resolveRole, isRejection } from '../payments/accounts.js';
 import { matchIncomingByQrr } from './qrMatch.js';
+import type { InvoiceReads } from './qrMatch.js';
+import { besideEntry, newBesideIndex, quotesWhole } from './referenceBesideEntry.js';
+import type { BesideIndex, EqualEntry } from './referenceBesideEntry.js';
 import { rankDebitCandidates, readCamtMatchConfig } from './debitRanking.js';
+import type { OpenBillsRead } from './debitRanking.js';
 import type { CamtMatchConfig } from './debitRanking.js';
-import { HAS_REVERSAL_SQL, bankLegsOf, claimedLegs, lineBookingDate, signedAmountOf } from './bankLines.js';
+import { HAS_REVERSAL_SQL, bankLegsOf, claimedLegs, lineBookingDate, readBankTxn, signedAmountOf } from './bankLines.js';
 import type { BankLineIgnoreReason, BankTxnDetailRow, BankTxnRow, BookBankLineTarget } from './bankLines.js';
 import { modelRungContext, modelRungProposal } from './bankModelRung.js';
 import type { ModelRungContext } from './bankModelRung.js';
@@ -58,7 +67,11 @@ import { duplicatePendingIds } from './statementDedupe.js';
 import type { BankLineLeg } from './bankLines.js';
 import { derivedCounterpartyOf } from './derivedCounterparty.js';
 import { decodeXmlEntities } from '../tabular/decode.js';
-import { payoutsMatching } from '../settlement/payoutLink.js';
+import { sideWaitingFor, transferAccounts, transferRoute } from './onTheWay.js';
+import type { TransferAccounts } from './onTheWay.js';
+import { otherCurrencyTransferOf } from './ownTransfer.js';
+import { payoutAnswerOf, payoutOfferedTo } from '../settlement/payoutPairs.js';
+import type { PayoutBookCache, PayoutFound } from '../settlement/payoutPairs.js';
 import { payoutBookingModeOf, planPayout } from '../settlement/payoutBreakdown.js';
 import type { PayoutPlan } from '../settlement/payoutBreakdown.js';
 import { payoutRuleEffect } from '../settlement/payoutRule.js';
@@ -81,6 +94,8 @@ export const BANK_PROPOSAL_REASONS = [
   'vendor_bill_amount',
   'own_account_transfer',
   'own_account_transfer_booked',
+  // B2: the other account's side stands on this ledger in ITS currency; nothing is offered to book (`ownTransfer.ts`).
+  'own_account_transfer_other_currency',
   'standard',
   // D175 (A39 §14.3): one rule that asks for an amount (`check`, never bulk-booked), and the person's pick
   // among several rules (or rules none of whose text the line carries).
@@ -266,6 +281,8 @@ export interface ProposalContext {
    * per-line context `lineNeedsReview` builds on import, never pay for the journal read.
    */
   lazy: {
+    /** A39 §22: what stands on the accounts for money on its way. */
+    transferAccounts?: TransferAccounts;
     readonly accounts: readonly { ledger_account_id: string; opening_entry_id: string | null }[];
     /** False: the ladder without the journal rung (d2), what A36's review signal reads (critic D167-1). */
     readonly withJournal: boolean;
@@ -284,8 +301,18 @@ export interface ProposalContext {
     feeAccountId?: string | null;
     /** D178 point 19: the lines flagged as a possible duplicate and not decided "Kein Duplikat". */
     duplicatePending?: ReadonlySet<string>;
+    /** A42 section 19: what the payout pairing read, per amount, for this one read of the inbox. */
+    payoutBooks?: PayoutBookCache;
     /** A41.8 (critic r1 F5): whether the method governing a day is `effektiv`, memoised per day. */
     effektiv?: Map<string, boolean>;
+    /**
+     * What the lines of one read share of the open bills and the invoices (`debitRanking.ts`, `qrMatch.ts`). Set by
+     * `proposalContext`, a snapshot of a pure read; absent in the light context a booking reads through, which asks live.
+     */
+    readonly openBills?: OpenBillsRead;
+    readonly invoices?: InvoiceReads;
+    /** What a line with a reference beside an equal entry reads of the book (`referenceBesideEntry.ts`). */
+    beside?: BesideIndex;
   };
 }
 
@@ -419,7 +446,7 @@ interface JournalHit {
 /** The journal rung's bound: the newest entries on the bank ledgers it reads (a hint, not an audit). */
 export const JOURNAL_HISTORY_LIMIT = 2000;
 
-const LEGAL_FORM_STOPWORDS = new Set(['ag', 'gmbh', 'sa', 'sarl', 'sagl', 'ltd', 'inc', 'the', 'und', 'co', 'kg']);
+export const LEGAL_FORM_STOPWORDS: ReadonlySet<string> = new Set(['ag', 'gmbh', 'sa', 'sarl', 'sagl', 'ltd', 'inc', 'the', 'und', 'co', 'kg']);
 
 /**
  * XML entities decoded until nothing changes (at most three passes): a file that escaped twice (`&amp;amp;`)
@@ -444,8 +471,7 @@ function decodedForComparison(s: string): string {
  */
 export function foldText(s: string | null | undefined): string {
   if (s === null || s === undefined) return '';
-  return decodedForComparison(s)
-    .normalize('NFD')
+  return normalizeText(decodedForComparison(s), 'NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/\s+/g, ' ')
@@ -514,7 +540,7 @@ export function proposalContext(ctx: WorkspaceContext, opts: { withModel?: boole
     history: historyIndex(ctx),
     ledgerOf,
     model: opts.withModel === false ? null : modelRungContext(ctx),
-    lazy: { accounts, withJournal: opts.withJournal !== false },
+    lazy: { accounts, withJournal: opts.withJournal !== false, openBills: new Map(), invoices: {} },
   };
 }
 
@@ -636,7 +662,7 @@ const UMLAUT_SPELLING: Readonly<Record<string, string>> = {
  */
 export function textTokens(text: string | null | undefined): string[] {
   if (text === null || text === undefined) return [];
-  const spelled = text.normalize('NFC').replace(/[äöüÄÖÜ]/g, (c) => UMLAUT_SPELLING[c] ?? c);
+  const spelled = normalizeText(text, 'NFC').replace(/[äöüÄÖÜ]/g, (c) => UMLAUT_SPELLING[c] ?? c);
   return foldText(spelled).split(/[^a-z0-9]+/).filter((t) => t.length > 0);
 }
 
@@ -711,6 +737,8 @@ function journalIndex(ctx: WorkspaceContext, accounts: readonly { ledger_account
     }
   }
   const hits: JournalHit[] = [];
+  // Not matched either: a proposal found by a payer's name would tell this reader whose booking it is.
+  const textFor = entryTextFor(ctx);
   for (const e of entries) {
     const legs = legsByEntry.get(e.id);
     if (legs === undefined) continue;
@@ -721,7 +749,7 @@ function journalIndex(ctx: WorkspaceContext, accounts: readonly { ledger_account
     if (ledgerSigns.size === 0) continue;
     const main = legs.find((l) => !ledgerSet.has(l.accountId) && !vatAccounts.has(l.accountId));
     if (main === undefined || controlAccounts.has(main.accountId)) continue;
-    hits.push({ entryId: e.id, date: e.date, ledgerSigns, tokens: tokensOf(e.description), accountId: main.accountId, taxCode: main.taxCode });
+    hits.push({ entryId: e.id, date: e.date, ledgerSigns, tokens: tokensOf(textFor(e.id, e.description)), accountId: main.accountId, taxCode: main.taxCode });
   }
   return hits;
 }
@@ -989,40 +1017,83 @@ function dayDistance(a: string, b: string): number {
   return Math.abs(Math.round((Date.parse(a) - Date.parse(b)) / 86_400_000));
 }
 
-/** (a) an unclaimed entry on the bank ledger account with the line's signed amount, within the window. */
-function existingEntryProposal(
-  ctx: WorkspaceContext,
-  pc: ProposalContext,
-  row: BankTxnRow,
-  detail: BankTxnDetailRow | undefined,
-): BankLineProposal | null {
+/** The unclaimed entries on the bank ledger account with the line's signed amount, within the window, nearest first. */
+function equalEntriesOf(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxnRow): EqualEntry[] {
   const bank = pc.ledgerOf.get(row.bank_account_id);
-  if (bank === undefined) return null;
+  if (bank === undefined) return [];
   const date = lineBookingDate(row);
   const signed = signedAmountOf(row);
   const candidates = ctx.store.db
     .prepare(
-      `SELECT jl.id AS lineId, jl.entry_id AS entryId, e.date AS date, e.description AS description,
+      `SELECT jl.rowid AS seq, jl.id AS lineId, jl.entry_id AS entryId, e.date AS date, e.description AS description,
               (jl.debit_minor - jl.credit_minor) AS signed
          FROM journal_line jl JOIN journal_entry e ON e.id = jl.entry_id
         WHERE e.workspace_id = ? AND e.status = 'posted' AND jl.account_id = ? AND jl.currency = ?
+          AND jl.debit_minor - jl.credit_minor = ?
           AND e.reverses_entry_id IS NULL
           AND e.date BETWEEN date(?, '-${EXISTING_ENTRY_WINDOW_DAYS} days') AND date(?, '+${EXISTING_ENTRY_WINDOW_DAYS} days')
           AND NOT ${HAS_REVERSAL_SQL('e.id', 'e.workspace_id')}
         ORDER BY e.date, jl.rowid`,
     )
-    .all(ctx.workspaceId, bank.ledgerAccountId, row.currency, date, date) as {
+    .all(ctx.workspaceId, bank.ledgerAccountId, row.currency, signed, date, date) as {
     lineId: string;
     entryId: string;
     date: string;
     description: string | null;
     signed: number;
+    seq: number;
   }[];
+  if (row.currency !== baseCurrencyOfPc(ctx, pc)) {
+    // A payment posts in the book's base currency: on a foreign account its cash, not its leg, equals the line. Read from
+    // the payment outwards (CROSS JOIN fixes the order), so the read never walks the account's whole journal.
+    candidates.push(
+      ...(ctx.store.db
+        .prepare(
+          `SELECT jl.rowid AS seq, jl.id AS lineId, jl.entry_id AS entryId, e.date AS date, e.description AS description,
+                  (CASE p.direction WHEN 'incoming' THEN p.amount_minor ELSE -p.amount_minor END) AS signed
+             FROM payment p CROSS JOIN journal_entry e ON e.id = p.journal_entry_id AND e.workspace_id = p.workspace_id
+             CROSS JOIN journal_line jl ON jl.entry_id = e.id AND +jl.account_id = p.bank_account_id
+            WHERE p.workspace_id = @ws AND p.date BETWEEN date(@date, '-${EXISTING_ENTRY_WINDOW_DAYS} days') AND date(@date, '+${EXISTING_ENTRY_WINDOW_DAYS} days')
+              AND p.status = 'posted' AND p.bank_account_id = @ledger AND p.currency = @currency AND jl.currency <> p.currency
+              AND (CASE p.direction WHEN 'incoming' THEN p.amount_minor ELSE -p.amount_minor END) = @signed
+              AND (CASE p.direction WHEN 'incoming' THEN p.base_amount_minor ELSE -p.base_amount_minor END) = jl.debit_minor - jl.credit_minor
+              AND e.status = 'posted' AND e.reverses_entry_id IS NULL AND NOT ${HAS_REVERSAL_SQL('e.id', 'e.workspace_id')}
+            ORDER BY e.date, jl.rowid`,
+        )
+        .all({ ws: ctx.workspaceId, ledger: bank.ledgerAccountId, currency: row.currency, signed, date }) as typeof candidates),
+    );
+    candidates.sort((a, b) => (a.date === b.date ? a.seq - b.seq : a.date < b.date ? -1 : 1));
+  }
   // Leg-level (critic A39-1): an entry whose OTHER bank leg another account's line already claims (the
   // far side of an own-account transfer) still offers THIS account's leg.
-  const open = candidates.filter((c) => c.signed === signed && c.entryId !== bank.openingEntryId && !pc.claimed.lineIds.has(c.lineId));
+  const open = candidates.filter((c) => c.entryId !== bank.openingEntryId && !pc.claimed.lineIds.has(c.lineId));
+  // The text as this reader may see it, before anything matches on it: a proposal found by a withheld payer's name would name them.
+  const textFor = entryTextFor(ctx);
+  return open.map(({ seq: _seq, ...c }) => ({ ...c, description: textFor(c.entryId, c.description) })).sort((a, b) => dayDistance(a.date, date) - dayDistance(b.date, date));
+}
+
+/** The own Bankkonto the line's counterparty IBAN belongs to, or undefined. */
+function ownAccountOfLine(pc: ProposalContext, row: BankTxnRow, detail: BankTxnDetailRow | undefined): OwnAccount | undefined {
+  const iban = detail?.counterparty_iban ? normalizeIban(detail.counterparty_iban) : null;
+  return iban === null ? undefined : pc.ownAccounts.find((a) => a.iban === iban && a.bankAccountId !== row.bank_account_id);
+}
+
+/** Does the entry book on this account? */
+function booksOn(ctx: WorkspaceContext, entryId: string, accountId: string): boolean {
+  return ctx.store.db.prepare('SELECT 1 AS p FROM journal_line WHERE entry_id = ? AND account_id = ? LIMIT 1').get(entryId, accountId) !== undefined;
+}
+
+/** (a) one of the line's equal entries (`equalEntriesOf`): the one a reference proves, else the nearest, or `only` that one. */
+function existingEntryProposal(
+  ctx: WorkspaceContext,
+  pc: ProposalContext,
+  row: BankTxnRow,
+  detail: BankTxnDetailRow | undefined,
+  open: readonly EqualEntry[],
+  only?: string,
+): BankLineProposal | null {
   if (open.length === 0) return null;
-  open.sort((a, b) => dayDistance(a.date, date) - dayDistance(b.date, date));
+  const date = lineBookingDate(row);
 
   // The TILL payment behind each candidate, and the A18 item behind that payment.
   const paymentOf = ctx.store.db.prepare('SELECT id, reference_value FROM payment WHERE workspace_id = ? AND journal_entry_id = ?');
@@ -1050,7 +1121,13 @@ function existingEntryProposal(
     e2e !== null
       ? facts.find((f) => f.item !== undefined && f.item.end_to_end_id === e2e)
       : facts.find((f) => f.payment !== undefined && sameReference(f.payment.reference_value, row.reference_value));
-  const chosen = named ?? facts[0]!;
+  // The line's IBAN names one own account: an equal transfer between this one and a THIRD is not its own.
+  const lineOwn = ownAccountOfLine(pc, row, detail);
+  const mineId = pc.ledgerOf.get(row.bank_account_id)?.ledgerAccountId;
+  const thirds = lineOwn === undefined ? [] : pc.ownAccounts.map((a) => a.ledgerAccountId).filter((id) => id !== lineOwn.ledgerAccountId && id !== mineId);
+  const ofThird = (entryId: string): boolean => lineOwn !== undefined && thirds.some((id) => booksOn(ctx, entryId, id)) && !booksOn(ctx, entryId, lineOwn.ledgerAccountId);
+  const chosen = (only === undefined ? named : facts.find((f) => f.candidate.entryId === only)) ?? facts.find((f) => !ofThird(f.candidate.entryId));
+  if (chosen === undefined) return null;
   const best = chosen.candidate;
 
   // A reference proves it: a TILL payment on this entry with the line's QR/SCOR reference, or the A18
@@ -1060,24 +1137,17 @@ function existingEntryProposal(
   // `sure`): it names the reason only.
   let proven = false;
   const { payment, item } = chosen;
-  if (item !== undefined && e2e !== null) {
+  if (only !== undefined) {
+    proven = false; // `besideEntry` chose it by whose money it is, which proves nothing
+  } else if (item !== undefined && e2e !== null) {
     proven = e2e === item.end_to_end_id;
   } else if (payment !== undefined && sameReference(payment.reference_value, row.reference_value)) {
     proven = true;
   } else if (item !== undefined && row.batch_pmt_inf_id !== null && row.batch_pmt_inf_id === item.pmt_inf_id) {
     proven = facts.filter((f) => f.item !== undefined && f.item.batch_id === item.batch_id).length === 1;
   }
-  let transfer: OwnAccount | undefined;
-  const ownIban = detail?.counterparty_iban ? normalizeIban(detail.counterparty_iban) : null;
-  if (!proven && ownIban !== null) {
-    const own = pc.ownAccounts.find((a) => a.iban === ownIban && a.bankAccountId !== row.bank_account_id);
-    if (own !== undefined) {
-      const touches = ctx.store.db
-        .prepare('SELECT 1 AS p FROM journal_line WHERE entry_id = ? AND account_id = ? LIMIT 1')
-        .get(best.entryId, own.ledgerAccountId);
-      if (touches !== undefined) transfer = own;
-    }
-  }
+  const own = proven ? undefined : lineOwn;
+  const transfer = own !== undefined && booksOn(ctx, best.entryId, own.ledgerAccountId) ? own : undefined;
   if (transfer !== undefined) {
     // Re-critic L3 (lean): side one booked in ANOTHER month refuses `transfer_crosses_period` at the
     // match, so the proposal names that entry and offers nothing to book.
@@ -1176,13 +1246,13 @@ function batchProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxnR
 }
 
 /** (b) the A21 QR score of a credit. */
-function qrProposal(ctx: WorkspaceContext, row: BankTxnRow): BankLineProposal | null {
+function qrProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxnRow): BankLineProposal | null {
   if (row.credit_debit !== 'CRDT') return null;
   const scored = matchIncomingByQrr(ctx, {
     reference: row.reference_value,
     amountMinor: row.amount_minor,
     currency: row.currency,
-  });
+  }, pc.lazy.invoices);
   if (!scored.ok || scored.match.invoiceId === null || scored.match.confidence === 'none') return null;
   const m = scored.match;
   const exact = m.confidence === 'high';
@@ -1248,24 +1318,14 @@ function quotesWholeReference(ctx: WorkspaceContext, row: BankTxnRow, detail: Ba
   const bill = ctx.store.db
     .prepare('SELECT vendor_reference AS ref FROM vendor_bill WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, billId) as { ref: string | null } | undefined;
-  const ref = (bill?.ref ?? '').trim().toLowerCase();
-  if (ref.length < MIN_PROVING_REFERENCE) return false;
-  const text = [row.reference_value, detail?.remittance_text, detail?.end_to_end_id, row.entry_ref]
-    .filter((x): x is string => typeof x === 'string')
-    .join(' ')
-    .toLowerCase();
-  for (let at = text.indexOf(ref); at !== -1; at = text.indexOf(ref, at + 1)) {
-    const before = at === 0 ? '' : text[at - 1]!;
-    const after = text[at + ref.length] ?? '';
-    if (!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) return true;
-  }
-  return false;
+  const text = [row.reference_value, detail?.remittance_text, detail?.end_to_end_id, row.entry_ref].filter((x): x is string => typeof x === 'string').join(' ');
+  return quotesWhole(text, bill?.ref ?? '', MIN_PROVING_REFERENCE);
 }
 
 /** (b) the A36 vendor-bill ranking of a debit: `sure` only when the line quotes the bill's reference whole. */
 function vendorBillProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxnRow, detail: BankTxnDetailRow | undefined): BankLineProposal | null {
   if (row.credit_debit !== 'DBIT') return null;
-  const ranked = rankDebitCandidates(ctx, row, pc.config);
+  const ranked = rankDebitCandidates(ctx, row, pc.config, pc.lazy.openBills);
   if (ranked === null || ranked.kind !== 'vendor_bill') return null;
   const byReference = (ranked.signals ?? []).includes('reference');
   const proven = byReference && ranked.confidence === 'high' && quotesWholeReference(ctx, row, detail, ranked.targetId);
@@ -1283,7 +1343,8 @@ function vendorBillProposal(ctx: WorkspaceContext, pc: ProposalContext, row: Ban
  * `check` (D139: nothing moves between own accounts unattended). NEVER a new transfer while one is
  * already on the books (critic A39-1): an unclaimed leg on THIS account's ledger with the line's signed
  * amount, in an entry that also books the other own account, is the transfer the other side already
- * booked, whatever its date; this rung proposes matching it (`own_account_transfer_booked`).
+ * booked, whatever its date; this rung proposes matching it (`own_account_transfer_booked`). Between two currencies no
+ * amount can agree, so a leg the other account booked here in ITS currency is named and nothing is offered (B2).
  */
 function ownAccountProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxnRow, detail: BankTxnDetailRow | undefined): BankLineProposal | null {
   const iban = detail?.counterparty_iban ? normalizeIban(detail.counterparty_iban) : null;
@@ -1291,6 +1352,11 @@ function ownAccountProposal(ctx: WorkspaceContext, pc: ProposalContext, row: Ban
   const own = pc.ownAccounts.find((a) => a.iban === iban && a.bankAccountId !== row.bank_account_id);
   if (own === undefined) return null;
   const mine = pc.ledgerOf.get(row.bank_account_id);
+  // §22: its other side may wait on the account for money on its way. That goes before a transfer booked in one entry,
+  // unless that one can be matched and is nearer in time.
+  const onAccounts = (pc.lazy.transferAccounts ??= transferAccounts(ctx));
+  const waits = mine === undefined ? null : sideWaitingFor(onAccounts, row, mine.ledgerAccountId, own.ledgerAccountId);
+  const nearer = (date: string): boolean => waits === null || (sameMonth(date, lineBookingDate(row)) && dayDistance(date, lineBookingDate(row)) < dayDistance(waits.entryDate, lineBookingDate(row)));
   if (mine !== undefined) {
     const booked = ctx.store.db
       .prepare(
@@ -1308,7 +1374,7 @@ function ownAccountProposal(ctx: WorkspaceContext, pc: ProposalContext, row: Ban
       date: string;
     }[];
     const free = booked.filter((b) => !pc.claimed.lineIds.has(b.lineId) && b.entryId !== mine.openingEntryId);
-    if (free.length > 0) {
+    if (free.length > 0 && nearer(free[0]!.date)) {
       const best = free[0]!;
       const crossesMonth = !sameMonth(best.date, lineBookingDate(row));
       return {
@@ -1326,14 +1392,22 @@ function ownAccountProposal(ctx: WorkspaceContext, pc: ProposalContext, row: Ban
         vatCode: null,
       };
     }
+    // Between two currencies a waiting side says no more than that something is on its way: the booked transfer goes first.
+    const foreign = waits !== null && waits.currency === row.currency ? null : otherCurrencyTransferOf(ctx, row, mine.ledgerAccountId, { accountId: own.ledgerAccountId });
+    if (foreign !== null) {
+      return { target: null, certainty: 'check', reasonCode: 'own_account_transfer_other_currency', reasonParams: { ...foreign, lineCurrency: row.currency }, vatCode: null };
+    }
   }
   // D139 (replacing A39R2-2's `sure` on the money-leaving side): both sides read `check`, so "Alle
   // sicheren buchen" never posts a transfer; a person confirms side one, side two then matches it.
+  // §22: or onto the account for money on its way, each side on its own day.
+  const through = mine === undefined ? null : transferRoute(ctx, onAccounts, row, mine.ledgerAccountId, own.ledgerAccountId);
+  const accountId = through?.id ?? own.ledgerAccountId;
   return {
-    target: { kind: 'accounts', legs: [{ accountId: own.ledgerAccountId, amountMinor: row.amount_minor }] },
+    target: { kind: 'accounts', legs: [{ accountId, amountMinor: row.amount_minor }] },
     certainty: 'check',
     reasonCode: 'own_account_transfer',
-    reasonParams: { otherBankAccountId: own.bankAccountId, accountId: own.ledgerAccountId },
+    reasonParams: { otherBankAccountId: own.bankAccountId, accountId, ...(through === null ? {} : { onItsWay: true }) },
     vatCode: null,
   };
 }
@@ -1489,9 +1563,19 @@ function ruleLadder(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxnRow,
   const reversalCap = (p: BankLineProposal): BankLineProposal =>
     row.reversal_ind === 1 && p.certainty === 'sure' ? { ...p, certainty: 'check' } : p;
 
-  const a = existingEntryProposal(ctx, pc, row, detail);
-  if (a !== null) return reversalCap(a);
-  const b = batchProposal(ctx, pc, row, detail) ?? qrProposal(ctx, row) ?? vendorBillProposal(ctx, pc, row, detail);
+  const proposeDocument = () => batchProposal(ctx, pc, row, detail) ?? qrProposal(ctx, pc, row) ?? vendorBillProposal(ctx, pc, row, detail);
+  const entries = equalEntriesOf(ctx, pc, row);
+  const a = existingEntryProposal(ctx, pc, row, detail, entries);
+  if (a !== null) {
+    const own = ownAccountOfLine(pc, row, detail);
+    const beside = besideEntry(ctx, (pc.lazy.beside ??= newBesideIndex()), row, detail, entries, a, {
+      proposeEntry: (entryId) => existingEntryProposal(ctx, pc, row, detail, entries, entryId),
+      proposeDocument,
+      isOwnTransfer: (entryId) => own !== undefined && booksOn(ctx, entryId, own.ledgerAccountId),
+    });
+    return reversalCap(beside);
+  }
+  const b = proposeDocument();
   if (b !== null) return reversalCap(b);
   const c = ownAccountProposal(ctx, pc, row, detail);
   if (c !== null) return reversalCap(c);
@@ -1512,14 +1596,51 @@ function ruleLadder(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxnRow,
  * stated VAT, plus the one clearing leg, and `settlement` naming the payout and the plan's digest; under
  * `transfer_only` the rung is silent (today's ladder: a Buchungsregel books the line bank to clearing). A plan that refuses (a residual under `block`, no
  * template) proposes nothing bookable and says why (`refused`). Always `check`: money with VAT is a person's look.
- * Silent for several payouts of the same amount and day window (the person picks).
+ * Several payouts of one amount: `payoutPairs.ts` answers one where the book is sure and a PICK (no target, `refused:
+ * payout_pick`) where it is not; a pick ends the ladder, so no Buchungsregel books such a line.
  */
 function payoutProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxnRow): BankLineProposal | null {
   if (row.credit_debit !== 'CRDT' || row.reversal_ind === 1 || row.currency !== baseCurrencyOfPc(ctx, pc)) return null;
+  // `transfer_only` keeps today's ladder exactly: the rung is silent, and a Buchungsregel (bank to clearing)
+  // or the history proposes the line as before. No pairing is asked there (A42 section 19).
+  const mode = payoutBookingModeOf(ctx);
+  if (mode === 'transfer_only') return null;
+  // A42 section 19: which payout the line gets (`payoutPairs.ts`). A line that took a payout, matches none, or that a
+  // person called no payout is not this rung's. A PICK ends the ladder here with no target: no Buchungsregel and no
+  // automatic booking takes a line the book cannot place, a person picks the payout or says it is none.
+  const answer = payoutAnswerOf(ctx, row.id, { cache: (pc.lazy.payoutBooks ??= new Map()) });
+  if (answer.kind === 'pick') {
+    const first = answer.candidates[0]!;
+    const oneSource = answer.candidates.every((c) => c.row.source_system === first.row.source_system && c.row.source_processor === first.row.source_processor);
+    return {
+      target: null,
+      certainty: 'check',
+      reasonCode: 'payout_breakdown',
+      reasonParams: {
+        system: oneSource ? first.row.source_system : null,
+        processor: oneSource ? first.row.source_processor : null,
+        payoutEventId: null,
+        payoutId: null,
+        clearingAccountId: oneSource ? first.clearingAccountId : null,
+        mode,
+        refused: 'payout_pick',
+        pickReason: answer.why,
+        pickPayoutEventIds: answer.candidates.map((c) => c.row.event_id),
+      },
+      vatCode: null,
+    };
+  }
+  if (answer.kind !== 'one') return null;
+  return payoutPlanProposal(ctx, pc, row, answer.match, mode, answer.alike, false);
+}
+
+/**
+ * The proposal that books ONE payout from a bank line: the plan, its legs and its digest, as the Studio and the booking
+ * read it. `chosen`: a person took this payout on a line the book could not place (A42 section 19, the chooser), so it is
+ * always `check` and says so (`chosen: true`).
+ */
+function payoutPlanProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxnRow, m: PayoutFound, mode: string, alike: number, chosen: boolean): BankLineProposal | null {
   const day = lineBookingDate(row);
-  const matches = payoutsMatching(ctx, { amountMinor: row.amount_minor, day }, null);
-  if (matches.length !== 1) return null;
-  const m = matches[0]!;
   const params: BankProposalParams = {
     system: m.row.source_system,
     processor: m.row.source_processor,
@@ -1527,10 +1648,6 @@ function payoutProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxn
     payoutId: m.row.payout_ref,
     clearingAccountId: m.clearingAccountId,
   };
-  // `transfer_only` keeps today's ladder exactly: the rung is silent, and a Buchungsregel (bank to clearing)
-  // or the history proposes the line as before.
-  const mode = payoutBookingModeOf(ctx);
-  if (mode === 'transfer_only') return null;
   const ledger = pc.ledgerOf.get(row.bank_account_id)?.ledgerAccountId;
   if (ledger === undefined) return null;
   const planned = planPayout(ctx, {
@@ -1574,7 +1691,8 @@ function payoutProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxn
         ...(rule !== undefined && rule.overrides.length > 0 ? { overrides: rule.overrides } : {}),
       },
     },
-    certainty: rule !== undefined && rule.sure ? 'sure' : 'check',
+    // A42 section 19: a line that matches other free payouts too (`alike`) waits for a look, whatever a payout rule says.
+    certainty: rule !== undefined && rule.sure && alike === 0 && !chosen ? 'sure' : 'check',
     reasonCode: 'payout_breakdown',
     reasonParams: {
       ...params,
@@ -1586,6 +1704,8 @@ function payoutProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxn
       membersOnClearing: plan.members.length - booked,
       entries: plan.entries.filter((e) => e.lines.length > 0).length,
       planSha256: plan.planSha256,
+      alike,
+      ...(chosen ? { chosen: true } : {}),
       ...(rule !== undefined
         ? {
             payoutRuleId: rule.ruleId,
@@ -1597,6 +1717,40 @@ function payoutProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxn
     },
     vatCode: null,
   };
+}
+
+/**
+ * A42 section 19, the chooser: the proposal for a bank line WITH the payout a person takes for it (one of the payouts
+ * `payoutAnswerOf` offers the line: its answer, or a candidate of its pick). The same proposal the ladder makes for a
+ * line the book can place, always `check`. Read only: the pair is kept when the line is booked (`recordPayoutLine`).
+ * `payout_not_this_line` for a payout the line is not offered; `payout_booking_off` under `transfer_only`.
+ */
+export function payoutChoiceProposal(
+  ctx: WorkspaceContext,
+  input: { bankTxnId?: unknown; system?: unknown; processor?: unknown; payoutEventId?: unknown },
+): Result<{ bankTxnId: string; proposal: BankLineProposal }> {
+  const capable = ctx.capabilities.assert('read_books');
+  if (!capable.ok) return capable;
+  for (const field of ['bankTxnId', 'system', 'processor', 'payoutEventId'] as const) {
+    if (typeof input[field] !== 'string' || (input[field] as string).length === 0) return err('invalid_input', { field });
+  }
+  const row = readBankTxn(ctx, input.bankTxnId as string);
+  if (row === undefined) return err('not_found', { bankTxnId: input.bankTxnId });
+  const mode = payoutBookingModeOf(ctx);
+  if (mode === 'transfer_only') return err('payout_booking_off', { setting: 'settlement.book_with_bank_line' });
+  const system = (input.system as string).trim().toLowerCase();
+  const processor = (input.processor as string).trim().toLowerCase();
+  const answer = payoutAnswerOf(ctx, row.id);
+  const offered = answer.kind === 'pick' || answer.kind === 'one' ? answer.candidates : [];
+  const m = offered.find((c) => c.row.source_system === system && c.row.source_processor === processor && c.row.event_id === input.payoutEventId);
+  // Beyond three days a payout is a person's to take only on a pick, as the booking itself asks (`payoutOfferedTo`).
+  if (m === undefined || payoutOfferedTo(ctx, row.id, { system, processor, payoutEventId: m.row.event_id }) === null) {
+    return err('payout_not_this_line', { bankTxnId: row.id, payoutEventId: input.payoutEventId });
+  }
+  const pc = proposalContext(ctx);
+  const proposal = payoutPlanProposal(ctx, pc, row, m, mode, answer.kind === 'one' ? answer.alike : offered.length - 1, true);
+  if (proposal === null) return err('payout_not_this_line', { bankTxnId: row.id, payoutEventId: input.payoutEventId });
+  return ok({ bankTxnId: row.id, proposal });
 }
 
 function ladderForLine(

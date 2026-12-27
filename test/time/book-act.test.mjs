@@ -170,7 +170,8 @@ test('every registered verb opens exactly one act (the not-yet-driven verbs are 
   assert.deepEqual(missed, [], 'a verb whose run does not open exactly one book act');
   // A verb with no typed field cannot be refused before it runs, and calling these for real would read the host's
   // backup folder: each is a pre-workspace read whose run is the dispatch's own, which opens the act in its source.
-  assert.deepEqual(untyped.sort(), ['delivery_status', 'list_restorable_backups', 'migration_list_extraction_guides', 'migration_list_locale_packs', 'migration_list_source_adapters']);
+  // `instance_settings_list` and `instance_whoami` (M01) are two more: instance reads with no field.
+  assert.deepEqual(untyped.sort(), ['delivery_status', 'instance_settings_list', 'instance_whoami', 'list_restorable_backups', 'migration_list_extraction_guides', 'migration_list_locale_packs', 'migration_list_source_adapters']);
   for (const name of untyped) {
     const action = getAction(name);
     assert.equal(action.kind, 'read', `${name} is not a read`);

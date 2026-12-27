@@ -42,8 +42,8 @@ test('generation 7: a pre-A38 workspace gains exactly 2330, 3809 and 8900 on reo
 
     // The book as A38 found it: born without the three, and 6800 tuned by hand.
     for (const n of A38) {
-      const gone = call(deps, 'delete_account', { workspaceId, accountId: accId(n), idempotencyKey: `del-${n}` });
-      assert.equal(gone.ok, true, JSON.stringify(gone));
+      // By hand: no verb takes an account away that TILL books on.
+      assert.equal(store.db.prepare('DELETE FROM account WHERE workspace_id = ? AND id = ?').run(workspaceId, accId(n)).changes, 1);
     }
     const renamed = call(deps, 'update_account', { workspaceId, accountId: accId('6800'), name: 'Garantie- und Kulanzkosten' });
     assert.equal(renamed.ok, true, JSON.stringify(renamed));

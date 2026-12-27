@@ -358,13 +358,14 @@ describe('Einstellungen, round 3 (D214 rules)', () => {
     expect(rowOf('page:setup')).toBeNull();
   });
 
-  it('S2: a page link is the word itself, never a word plus an Öffnen button', async () => {
+  it('S2: a page link is the word itself with its page glyph and an arrow, never a word plus an Öffnen button', async () => {
     renderAt('/settings/firma', engine().transport);
     await waitFor(() => expect(rowOf('page:setup')).not.toBeNull());
     const row = within(rowOf('page:setup'));
     expect(row.getByRole('link', { name: 'Firmenprofil' })).toHaveAttribute('href', '/setup');
     expect(row.queryByRole('button')).toBeNull();
-    expect(rowOf('page:setup').querySelector('svg')).toBeNull();
+    expect(rowOf('page:setup').querySelector('.setting-row-lead svg')).not.toBeNull();
+    expect(rowOf('page:setup').querySelector('.settings-page-arrow svg')).not.toBeNull();
   });
 
   it('S6: the reset and the history sit beside the control, never beside or over the label', async () => {
@@ -414,6 +415,40 @@ describe('Einstellungen on the REAL catalog (the owner, 18.11.2026)', () => {
     const row = rowOf('agent.approve_on_owner_word');
     expect(row.querySelector('.settings-lock')).toBeNull();
     expect(row).toHaveAccessibleDescription(/^Aus \(Standard\):.*Nur eine Person ändert das, nie der Agent\.$/);
+  });
+
+  it('J06: moving the stock account says what stands on it, or asks for a reason and says what it costs', async () => {
+    const user = userEvent.setup();
+    const KEY = 'inventory.control_account';
+    const sent: Record<string, unknown>[] = [];
+    let stands = true;
+    const transport: Transport = async (action, input) => {
+      if (action === 'settings_list') return { status: 200, body: realSettingsListBody() };
+      if (action !== 'settings_set') return { status: 200, body: { ok: true, changes: [], members: [] } };
+      sent.push(input);
+      if (stands) return { status: 422, body: { ok: false, error: 'stock_account_in_use', key: KEY, stockAccountNumber: '1200', runs: 0, vouchers: 1 } };
+      if (input.reason === undefined) return { status: 422, body: { ok: false, error: 'reason_required', key: KEY, stockAccountNumber: '1200', why: 'no_stock_valuation' } };
+      return { status: 200, body: { ok: true, key: KEY, value: input.value, previousValue: '1200', overridden: true, changed: true } as RestResponse['body'] };
+    };
+    renderAt('/settings', transport);
+    // One paste, not twelve searches of the whole catalog: a busy machine is slow enough.
+    await user.click(await screen.findByRole('searchbox', { name: 'Einstellung suchen' }));
+    await user.paste('Lagerbestand');
+    await waitFor(() => expect(rowOf(KEY)).not.toBeNull(), { timeout: 10_000 });
+    const type = async (): Promise<void> => {
+      const field = within(rowOf(KEY)).getAllByRole('textbox')[0]!;
+      await user.clear(field);
+      await user.type(field, '1210{Enter}');
+    };
+    await type();
+    expect(await within(rowOf(KEY)).findByRole('alert')).toHaveTextContent('Auf 1200 stehen Lagerbewertungen oder Landkosten.');
+    expect(within(rowOf(KEY)).queryByRole('textbox', { name: 'Grund' })).toBeNull();
+    stands = false;
+    await type();
+    await waitFor(() => expect(within(rowOf(KEY)).getByRole('alert')).toHaveTextContent('Auf 1200 ist schon gebucht. Mit dem neuen Konto bekommt das Buch vorerst keine Lagerbewertung mehr.'));
+    await user.type(within(rowOf(KEY)).getByRole('textbox', { name: 'Grund' }), 'Vertippt');
+    await user.click(within(rowOf(KEY)).getByRole('button', { name: 'Mit Grund speichern' }));
+    await waitFor(() => expect(sent.at(-1)).toMatchObject({ key: KEY, value: '1210', reason: 'Vertippt' }));
   });
 });
 

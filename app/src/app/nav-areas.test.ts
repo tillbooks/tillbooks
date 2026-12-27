@@ -17,7 +17,7 @@ import {
   personalNavTree,
   type MenuScope,
 } from './nav';
-import { bookAreasOf } from './book-areas';
+import { bookAreasOf, containersOn } from './book-areas';
 
 /** Every row key of the canonical tree: pages, nested parents. */
 const TREE_ROWS = NAV_TREE.flatMap((g) => g.items.flatMap((n) => (isNavTreeParent(n) ? [n.navId, ...n.children.map((c) => c.navId)] : [n.navId])));
@@ -29,8 +29,8 @@ function visible(areas: readonly BookArea[], scope: MenuScope = 'all', hidden: s
 }
 
 const CORE = [
-  'overview', 'attention', 'einrichten', 'bank-inbox', 'umsatz', 'payments', 'bank-accounts', 'documents', 'open-items', 'journal', 'accounts', 'mwst',
-  'periods', 'checklists', 'reports', 'report-builder', 'review', 'export', 'contacts', 'items', 'files',
+  'overview', 'insights', 'attention', 'einrichten', 'bank-inbox', 'umsatz', 'payments', 'bank-accounts', 'documents', 'open-items', 'journal', 'accounts', 'mwst',
+  'periods', 'reports', 'review', 'export', 'contacts', 'items', 'prices', 'files',
 ];
 
 describe('AREA_ROWS', () => {
@@ -60,7 +60,7 @@ describe('the six Betriebsarten', () => {
   it('Handel shows Kasse, Bestellungen, Lager and FX, and no Projekte, Personal or Anlagen', () => {
     const rows = visible(BETRIEBSART_DEFS.find((b) => b.id === 'handel')!.areas, 'compact');
     expect(rows).toEqual(expect.arrayContaining(['kasse', 'quotes', 'sales-orders', 'dunning', 'bills', 'purchasing', 'goods-receipts', 'lager-group', 'inventory', 'fx']));
-    for (const gone of ['projects', 'time', 'personal', 'anlagen-group', 'recurring', 'correspondence', 'deals']) expect(rows, gone).not.toContain(gone);
+    for (const gone of ['projects', 'time', 'personal', 'assets', 'recurring', 'correspondence', 'deals']) expect(rows, gone).not.toContain(gone);
   });
 
   it('Dienstleistung shows Projekte und Zeit, Serien and Korrespondenz, and no Kasse, Lager or Bestellungen', () => {
@@ -117,5 +117,20 @@ describe('bookAreasOf', () => {
     expect(on.has('lager')).toBe(true);
     expect(on.has('offerten')).toBe(true);
     expect(on.has('projekte')).toBe(false);
+  });
+});
+
+describe('Gebinde in the menu', () => {
+  it('is a row of Lager, right after Wiederkehrend', () => {
+    expect(visible([])).not.toContain('containers');
+    const rows = visible(['serien', 'lager']);
+    expect(rows[rows.indexOf('containers') - 1]).toBe('recurring');
+  });
+
+  it('`containers.deposits` on keeps the row; off, or no catalog yet, does not', () => {
+    const at = (value: string) => ({ settings: [{ key: 'containers.deposits', value }] }) as unknown as Parameters<typeof containersOn>[0];
+    expect(containersOn(at('on'))).toBe(true);
+    expect(containersOn(at('off'))).toBe(false);
+    expect(containersOn(null)).toBe(false);
   });
 });

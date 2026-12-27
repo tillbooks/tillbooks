@@ -18,55 +18,20 @@
  *   - This mints no verb, no tool, no table: it wires `files_upload`, `migration_discover_source`,
  *     `migration_create_plan` and `migration_set_scope`, all already in the registry.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useT } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { ActionFeedback } from '../../components/ActionFeedback';
 import { Select } from '../../components/Select';
 import { FileDrop } from '../../components/FileDrop';
 import { refusalText } from '../../components/states';
+import { uploadSourceFile, type SourceFile } from '../../lib/source-files';
 
 function newIdempotencyKey(): string {
   return crypto.randomUUID();
-}
-
-/** The single-call upload bound (E00 MAX_FILE_BYTES). A larger file goes through the G18 chunk lane. */
-const SINGLE_CALL_MAX_BYTES = 25 * 1024 * 1024;
-/** Each chunk is within the single-call bound; 8 MiB keeps the base64 payload comfortably under it. */
-const CHUNK_BYTES = 8 * 1024 * 1024;
-
-/** Hex sha256 of an ArrayBuffer, via the platform SubtleCrypto (no dependency). */
-async function sha256Hex(buf: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', buf);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-/** Base64 of a byte slice, chunked so a large slice does not overflow the argument stack. */
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const step = 0x8000;
-  for (let i = 0; i < bytes.length; i += step) {
-    binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + step, bytes.length)));
-  }
-  return btoa(binary);
-}
-
-/** Read a selected File as base64, without the data-URL prefix (the Capture surface's helper). */
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('read_failed'));
-    reader.onload = () => {
-      const result = String(reader.result ?? '');
-      const comma = result.indexOf(',');
-      resolve(comma >= 0 ? result.slice(comma + 1) : result);
-    };
-    reader.readAsDataURL(file);
-  });
 }
 
 interface DiscoveredFile {
@@ -163,8 +128,8 @@ function failureReason(t: (key: string) => string, f: DiscoverFailure): string {
   return key === undefined ? humanizeCode(code) : t(`migration.intake.reason.${key}`);
 }
 
-export function SourceIntake(props: { workspaceId: string; onCreated: () => void }): React.ReactElement {
-  const { workspaceId, onCreated } = props;
+export function SourceIntake(props: { workspaceId: string; onCreated: () => void; initialFiles?: readonly SourceFile[] | undefined }): React.ReactElement {
+  const { workspaceId, onCreated, initialFiles } = props;
   const client = useClient();
   const t = useT();
 
@@ -209,61 +174,6 @@ export function SourceIntake(props: { workspaceId: string; onCreated: () => void
     return KNOWN_CLASSES.filter((c) => union.has(c));
   }, [discovered]);
 
-  // G18 US-G18.4: upload a large file through the chunk lane, reporting progress. The bytes are read
-  // once (for the sha256 the commit verifies), sliced into bounded chunks, and each chunk sent in order;
-  // the committed blob is served only through the stream, never a single base64 call.
-  const uploadViaLane = useCallback(
-    async (file: File): Promise<{ fileId: string; filename: string } | null> => {
-      const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      const sha256 = await sha256Hex(buf);
-      const begin = (
-        await client.call('files_upload_begin', {
-          workspaceId,
-          name: file.name,
-          mediaType: file.type || 'text/csv',
-          sizeBytes: bytes.byteLength,
-          intent: 'migration_source',
-          idempotencyKey: newIdempotencyKey(),
-        })
-      ).body;
-      if (isErr(begin)) {
-        setNotice(t(`migration.intake.uploadError.${begin.error === 'file_too_large' ? 'tooLarge' : 'generic'}`));
-        return null;
-      }
-      const uploadId = begin.uploadId as string;
-      const total = Math.max(1, Math.ceil(bytes.byteLength / CHUNK_BYTES));
-      for (let seq = 0; seq < total; seq += 1) {
-        const slice = bytes.subarray(seq * CHUNK_BYTES, Math.min((seq + 1) * CHUNK_BYTES, bytes.byteLength));
-        const chunk = (
-          await client.call('files_upload_chunk', {
-            workspaceId,
-            uploadId,
-            seq,
-            contentBase64: bytesToBase64(slice),
-            idempotencyKey: newIdempotencyKey(),
-          })
-        ).body;
-        if (isErr(chunk)) {
-          setNotice(t('migration.intake.uploadError.generic'));
-          return null;
-        }
-        setProgress((prev) => ({ ...prev, [file.name]: Math.round(((seq + 1) / total) * 100) }));
-      }
-      const commit = (
-        await client.call('files_upload_commit', { workspaceId, uploadId, sha256, idempotencyKey: newIdempotencyKey() })
-      ).body;
-      if (isErr(commit)) {
-        setNotice(t(`migration.intake.uploadError.${commit.error === 'source_integrity_mismatch' ? 'integrity' : 'generic'}`));
-        return null;
-      }
-      setProgress((prev) => ({ ...prev, [file.name]: 100 }));
-      const fileId = (commit.file as { id: string } | undefined)?.id ?? (commit.fileId as string);
-      return { fileId, filename: file.name };
-    },
-    [client, workspaceId, t],
-  );
-
   // Merge one discover response into the discovered / failures lists. Idempotent per fileId: a file
   // that now parses drops out of failures, and a still-failing retry replaces its own row rather than
   // stacking a duplicate. K-15 carries the full failure shape (reason code + detected encoding /
@@ -306,6 +216,37 @@ export function SourceIntake(props: { workspaceId: string; onCreated: () => void
     });
   }, []);
 
+  const discover = useCallback(
+    async (uploaded: SourceFile[]): Promise<void> => {
+      if (uploaded.length === 0) return;
+      const byId = new Map(uploaded.map((u) => [u.fileId, u.filename]));
+      const disc = (await client.call('migration_discover_source', { workspaceId, fileIds: uploaded.map((u) => u.fileId) })).body;
+      if (isErr(disc)) {
+        setNotice(t('migration.intake.discoverError'));
+        return;
+      }
+      mergeDiscovery(disc, byId);
+      // Seed the plan form from the first confident detection: adapter and the file's own as-of date.
+      const files0 = (disc.files ?? []) as Array<Record<string, unknown>>;
+      const lead = files0[0];
+      if (lead !== undefined) {
+        const adapterId = (lead.adapter as string) ?? 'csv';
+        setSourceSystem(adapterId);
+        const asAt = lead.asAt as string | null;
+        if (typeof asAt === 'string' && asAt !== '') setCutoverDate((prev) => (prev === '' ? asAt : prev));
+      }
+    },
+    [client, workspaceId, t, mergeDiscovery],
+  );
+
+  // The first start hands over the files somebody already brought: they are read here once, never uploaded twice.
+  const handed = useRef(false);
+  useEffect(() => {
+    if (handed.current || initialFiles === undefined || initialFiles.length === 0) return;
+    handed.current = true;
+    void discover([...initialFiles]);
+  }, [initialFiles, discover]);
+
   const ingest = useCallback(
     async (files: FileList | File[]) => {
       const list = Array.from(files);
@@ -315,53 +256,18 @@ export function SourceIntake(props: { workspaceId: string; onCreated: () => void
       try {
         const uploaded: Array<{ fileId: string; filename: string }> = [];
         for (const file of list) {
-          // A file over the single-call bound goes through the chunk lane with visible progress; a
-          // small one keeps the single base64 call. The human never sees `file_too_large_use_stream`.
-          if (file.size > SINGLE_CALL_MAX_BYTES) {
-            setProgress((prev) => ({ ...prev, [file.name]: 0 }));
-            const large = await uploadViaLane(file);
-            if (large !== null) uploaded.push(large);
-            continue;
-          }
-          const contentBase64 = await fileToBase64(file);
-          const up = (
-            await client.call('files_upload', {
-              workspaceId,
-              contentBase64,
-              filename: file.name,
-              mime: file.type || 'text/csv',
-              idempotencyKey: newIdempotencyKey(),
-            })
-          ).body;
-          if (isErr(up)) {
-            setNotice(t(`migration.intake.uploadError.${up.error === 'file_too_large' ? 'tooLarge' : 'generic'}`));
-            continue;
-          }
-          uploaded.push({ fileId: (up.file as { id: string } | undefined)?.id ?? (up.fileId as string), filename: file.name });
+          // A file over the single-call bound goes in pieces with visible progress (`lib/source-files.ts`); a small one
+          // in one call. The human never sees `file_too_large_use_stream`.
+          const up = await uploadSourceFile(client, workspaceId, file, (percent) => setProgress((prev) => ({ ...prev, [file.name]: percent })));
+          if (up.ok) uploaded.push(up.file);
+          else setNotice(t(`migration.intake.uploadError.${up.reason}`));
         }
-        if (uploaded.length === 0) return;
-
-        const byId = new Map(uploaded.map((u) => [u.fileId, u.filename]));
-        const disc = (await client.call('migration_discover_source', { workspaceId, fileIds: uploaded.map((u) => u.fileId) })).body;
-        if (isErr(disc)) {
-          setNotice(t('migration.intake.discoverError'));
-          return;
-        }
-        mergeDiscovery(disc, byId);
-        // Seed the plan form from the first confident detection: adapter and the file's own as-of date.
-        const files0 = (disc.files ?? []) as Array<Record<string, unknown>>;
-        const lead = files0[0];
-        if (lead !== undefined) {
-          const adapterId = (lead.adapter as string) ?? 'csv';
-          setSourceSystem(adapterId);
-          const asAt = lead.asAt as string | null;
-          if (typeof asAt === 'string' && asAt !== '') setCutoverDate((prev) => (prev === '' ? asAt : prev));
-        }
+        await discover(uploaded);
       } finally {
         setBusy(false);
       }
     },
-    [client, workspaceId, t, uploadViaLane, mergeDiscovery],
+    [client, workspaceId, t, discover],
   );
 
   // K-15 recovery: re-run discovery for a single failed file AS-IS (useful after a re-upload or a
@@ -691,12 +597,11 @@ export function SourceIntake(props: { workspaceId: string; onCreated: () => void
           />
 
           <label htmlFor="intake-cutover">{t('migration.intake.plan.cutover')}</label>
-          <input
-            className="field"
+          <DateField
+            draft
             id="intake-cutover"
-            type="date"
-            value={cutoverDate}
-            onChange={(e) => setCutoverDate(e.target.value)}
+            value={cutoverDate || null}
+            onChange={(iso) => setCutoverDate(iso ?? '')}
             aria-describedby="intake-cutover-hint"
           />
           <span id="intake-cutover-hint" className="intake-hint">{t('migration.intake.plan.cutoverHint')}</span>

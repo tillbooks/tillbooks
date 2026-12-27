@@ -16,11 +16,16 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 
 import { useI18n, formatMoney, formatDate } from '../../../i18n';
 import { useClient } from '../../../lib/client-context';
-import { isErr } from '../../../lib/client';
+import { isErr, type RestResponse } from '../../../lib/client';
+import { useBookCurrency } from '../useBookCurrency';
+import { useOneWrite } from '../useOneWrite';
 import { useWorkspaceId } from '../../../app/workspace';
 import { IconButton } from '../../../components/IconButton';
-import { DataTable, type DataTableColumn } from '../../../components/DataTable';
+import { DataTable } from '../../../components/DataTable';
+import { useJustAdded, useTableList, type TableColumn } from '../../../components/TableList';
+import { OwnCurrency } from '../OwnCurrency';
 import { EmptyState } from '../../../components/states/EmptyState';
+import { refusalText } from '../../../components/states/refusalText';
 import { Select } from '../../../components/Select';
 import { DateField } from '../../../components/DateField';
 import { TagGlyph, VOCABULARY, WarnTriangleGlyph } from '../../../components/icons';
@@ -66,15 +71,24 @@ interface PreviewDto {
   netMinor: number;
   taxMinor: number;
   grossMinor: number;
+  /** The takings that already stand on this Kasse for the day: what the person is told before booking. */
+  sameDayTakings?: string[];
   warnings: string[];
 }
 
+/** The pause before a lost preview is asked for again; the browser back online asks at once. */
+const ASK_AGAIN_MS = 3000;
+/** No answer, or a broken one. */
+const isLost = (r: RestResponse): boolean => isErr(r.body) && (r.body.error === 'transport_error' || r.status >= 500);
+
 const today = (): string => bookToday();
-const newKey = (): string => `takings-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+const takingsKey = (k: TakingsDto): string => k.id;
+/** Undefined when the day has none of it. */
+const sumOf = (minors: readonly number[]): number | undefined => (minors.length === 0 ? undefined : minors.reduce((a, b) => a + b, 0));
+const NO_TAKINGS: TakingsDto[] = [];
 const rateLabel = (rateBp: number): string => `${(rateBp / 100).toString()} %`;
 
 export interface TagesumsatzProps {
-  currency?: string;
   /** The Kasse chosen on the page (one state for every tab): the list and the new day are that Kasse's. */
   registerId?: string;
   /** The month chosen on the page, as from / to (YYYY-MM-DD). */
@@ -87,8 +101,10 @@ export interface TagesumsatzProps {
   bar?: (act: ReactNode, more: readonly BarExtra[]) => ReactNode;
 }
 
-export function Tagesumsatz({ currency = 'CHF', registerId, from, to, bar }: TagesumsatzProps) {
+export function Tagesumsatz({ registerId, from, to, bar }: TagesumsatzProps) {
   const { t } = useI18n();
+  // The engine answers takings in the book's currency, also on a Kasse that holds euros (`cash_takings`, always base).
+  const currency = useBookCurrency();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const [takings, setTakings] = useState<TakingsDto[] | null>(null);
@@ -112,6 +128,9 @@ export function Tagesumsatz({ currency = 'CHF', registerId, from, to, bar }: Tag
   }, [load]);
 
   const tenderWord = (tender: string): string => t(`tagesumsatz.tender.${tender}`);
+  const columns = useMemo(() => takingsColumns(takings ?? NO_TAKINGS, currency, t), [takings, currency, t]);
+  const list = useTableList<TakingsDto>({ id: 'kasse-takings', columns, rows: takings ?? NO_TAKINGS, rowKey: takingsKey, loads: 'all' });
+  const added = useJustAdded(list);
   const addAct = (
     // On the phone the act says «+ Tagesumsatz» (the pick), so the Kasse and its balance keep the row; its name stays whole.
     <button type="button" className="btn btn--secondary btn--sm kasse-bar__act" onClick={() => setFormOpen((v) => !v)} aria-expanded={formOpen} aria-label={t('tagesumsatz.add')} title={t('tagesumsatz.addContext')}>
@@ -141,7 +160,8 @@ export function Tagesumsatz({ currency = 'CHF', registerId, from, to, bar }: Tag
         <TakingsForm
           currency={currency}
           {...(registerId !== undefined ? { registerId } : {})}
-          onPosted={() => {
+          onPosted={(id) => {
+            added(id);
             setFormOpen(false);
             void load();
           }}
@@ -155,9 +175,7 @@ export function Tagesumsatz({ currency = 'CHF', registerId, from, to, bar }: Tag
       ) : null}
       {takings !== null && takings.length > 0 ? (
         <DataTable<TakingsDto>
-          columns={takingsColumns(takings, currency, t, tenderWord)}
-          rows={takings}
-          rowKey={(k) => k.id}
+          list={list}
           caption={t('kasse.tab.tagesumsatz')}
           rowClassName={(k) => (k.entryStatus === 'reversed' ? 'tagesumsatz__row--reversed' : undefined)}
           expand={{ label: (k) => dayWord(k), openKey: openId, onOpenChange: setOpenId, render: (k) => <TakingsDetail k={k} currency={currency} tenderWord={tenderWord} /> }}
@@ -171,46 +189,52 @@ const dayWord = (k: TakingsDto): string => (k.day === k.dayTo ? formatDate(k.day
 
 /**
  * Layout A's columns (UI pass 25.11.2026): Datum, one column per VAT rate the list holds, one per tender, the
- * Total and the state. Each cell is one figure the engine stored on the takings; nothing is added up here.
+ * Total and the state. Each cell is what the engine stored on the takings; a day can hold one rate
+ * or one tender twice (francs and euros in cash), and the cell then holds both.
  */
-function takingsColumns(takings: readonly TakingsDto[], currency: string, t: (k: string) => string, tenderWord: (x: string) => string): DataTableColumn<TakingsDto>[] {
+function takingsColumns(takings: readonly TakingsDto[], currency: string, t: (k: string) => string): TableColumn<TakingsDto>[] {
   const rates = [...new Set(takings.flatMap((k) => k.lines.map((l) => l.rateBp)))].sort((a, b) => b - a);
   const tenders = TENDERS.filter((x) => takings.some((k) => k.tenders.some((y) => y.tender === x)));
   const dash = <span className="tagesumsatz__dim">–</span>;
+  const figure = (
+    key: string,
+    header: string,
+    minorOf: (k: TakingsDto) => number | undefined,
+  ): TableColumn<TakingsDto> => ({
+    key,
+    header,
+    kind: 'amount',
+    value: (k) => {
+      const minor = minorOf(k);
+      return minor === undefined ? null : { minor, currency };
+    },
+    render: (k) => {
+      const minor = minorOf(k);
+      return minor === undefined ? dash : <KasseAmount minor={minor} currency={currency} />;
+    },
+  });
   return [
-    { key: 'day', header: t('tagesumsatz.col.day'), render: (k) => <span data-ph="a">{dayWord(k)}</span> },
-    ...rates.map((bp) => ({
-      key: `rate-${bp}`,
-      header: rateLabel(bp),
-      numeric: true,
-      render: (k: TakingsDto) => {
-        const l = k.lines.find((x) => x.rateBp === bp);
-        return l === undefined ? dash : formatMoney(l.grossMinor, currency);
-      },
-    })),
-    ...tenders.map((x) => ({
-      key: `tender-${x}`,
-      header: tenderWord(x),
-      numeric: true,
-      render: (k: TakingsDto) => {
-        const y = k.tenders.find((z) => z.tender === x);
-        return y === undefined ? dash : formatMoney(y.amountMinor, currency);
-      },
-    })),
+    { key: 'day', header: t('tagesumsatz.col.day'), kind: 'date', name: true, value: (k) => k.day, render: (k) => <span data-ph="a">{dayWord(k)}</span> },
+    ...rates.map((bp) => figure(`rate-${bp}`, rateLabel(bp), (k) => sumOf(k.lines.filter((x) => x.rateBp === bp).map((x) => x.grossMinor)))),
+    ...tenders.map((x) => figure(`tender-${x}`, t(`tagesumsatz.tender.${x}`), (k) => sumOf(k.tenders.filter((z) => z.tender === x).map((z) => z.amountMinor)))),
     {
       key: 'total',
       header: t('tagesumsatz.col.gross'),
-      numeric: true,
+      kind: 'amount',
+      value: (k) => ({ minor: k.grossMinor, currency }),
       render: (k) => (
         <b data-ph="b" className="tagesumsatz__total">
-          {formatMoney(k.grossMinor, currency)}
+          <OwnCurrency>
+            <KasseAmount minor={k.grossMinor} currency={currency} />
+          </OwnCurrency>
         </b>
       ),
     },
     {
       key: 'status',
       header: t('tagesumsatz.col.status'),
-      width: '1%',
+      kind: 'status',
+      value: (k) => (k.entryStatus === 'reversed' ? t('tagesumsatz.status.reversed') : t('tagesumsatz.status.posted')),
       render: (k) => (
         <span data-ph="c">
           <Status kind={k.entryStatus === 'reversed' ? 'inactive' : 'success'} label={k.entryStatus === 'reversed' ? t('tagesumsatz.status.reversed') : t('tagesumsatz.status.posted')} />
@@ -256,19 +280,25 @@ function TakingsDetail({ k, currency, tenderWord }: { k: TakingsDto; currency: s
   );
 }
 
-function TakingsForm({ currency, registerId, onPosted }: { currency: string; registerId?: string; onPosted: () => void }) {
+function TakingsForm({ currency, registerId, onPosted }: { currency: string; registerId?: string; onPosted: (takingsId: string | undefined) => void }) {
   const { t } = useI18n();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const [day, setDay] = useState<string>(today());
   const [rates, setRates] = useState<RateRow[]>([{ rate: '8.1', gross: '' }]);
   const [tenders, setTenders] = useState<TenderRow[]>([{ tender: 'cash', amount: '' }]);
+  // The preview and what it was asked for: «Buchen» waits for the answer to what stands in the form now, so a warning about
+  // a day just picked is never missed.
   const [preview, setPreview] = useState<PreviewDto | null>(null);
+  const [previewOf, setPreviewOf] = useState('');
   const [refusal, setRefusal] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [key] = useState(newKey);
+  const { busy, send } = useOneWrite();
   const payload = useMemo(() => payloadOf(rates, tenders), [rates, tenders]);
   const diff = tenderDifference(rates, tenders);
+  const asked = JSON.stringify([workspaceId, day, registerId, payload]);
+  // What stands in the form when somebody else's takings of the day came first: said until something changes.
+  const [overtaken, setOvertaken] = useState('');
+  const [again, setAgain] = useState(0);
 
   useEffect(() => {
     if (workspaceId === null || payload === null) {
@@ -276,29 +306,51 @@ function TakingsForm({ currency, registerId, onPosted }: { currency: string; reg
       return;
     }
     let live = true;
-    void client.call('preview_cash_takings', { workspaceId, day, ...payload }).then((res) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const ask = async (): Promise<void> => {
+      timer = null;
+      const res = await client.call('preview_cash_takings', { workspaceId, day, ...(registerId !== undefined ? { registerId } : {}), ...payload });
       if (!live) return;
       if (isErr(res.body)) {
         setPreview(null);
-        setRefusal(String((res.body as { error?: string }).error ?? 'error'));
+        setRefusal(res.body.error);
+        // A lost answer is asked for again by itself; a refusal stands until something changes.
+        if (isLost(res)) timer = setTimeout(() => void ask(), ASK_AGAIN_MS);
       } else {
         setPreview(res.body as unknown as PreviewDto);
+        setPreviewOf(asked);
         setRefusal(null);
       }
-    });
+    };
+    const now = (): void => {
+      if (timer === null) return;
+      clearTimeout(timer);
+      void ask();
+    };
+    void ask();
+    window.addEventListener('online', now);
     return () => {
       live = false;
+      if (timer !== null) clearTimeout(timer);
+      window.removeEventListener('online', now);
     };
-  }, [client, workspaceId, day, payload]);
+  }, [client, workspaceId, day, registerId, payload, asked, again]);
 
   const post = async () => {
     if (workspaceId === null || payload === null) return;
-    setBusy(true);
-    const res = await client.call('post_cash_takings', { workspaceId, day, ...(registerId !== undefined ? { registerId } : {}), ...payload, idempotencyKey: key });
-    setBusy(false);
-    if (isErr(res.body)) setRefusal(String((res.body as { error?: string }).error ?? 'error'));
-    else onPosted();
+    const res = await send('post_cash_takings', { workspaceId, day, ...(registerId !== undefined ? { registerId } : {}), ...payload, sameDaySeen: preview?.sameDayTakings ?? [] });
+    if (res === null) return;
+    if (!isErr(res.body)) onPosted((res.body as { takings?: { id?: string } }).takings?.id);
+    else if (res.body.error === 'takings_same_day_new') {
+      // Not booked: the form asks anew, so the next press books knowing of them.
+      setOvertaken(asked);
+      setPreviewOf('');
+      setAgain((n) => n + 1);
+    } else setRefusal(res.body.error);
   };
+
+  // The engine words its warnings for an agent (`<code>: <English, with ids>`); the form says the one a person decides on.
+  const sameDay = previewOf === asked && preview?.warnings.some((w) => w.startsWith('takings_same_day')) === true;
 
   const rateOptions = RATES.map((r) => ({ value: r, label: `${r} %` }));
   const tenderOptions = TENDERS.map((x) => ({ value: x, label: t(`tagesumsatz.tender.${x}`) }));
@@ -368,13 +420,18 @@ function TakingsForm({ currency, registerId, onPosted }: { currency: string; reg
             <WarnTriangleGlyph size={16} aria-hidden="true" /> <KasseAmount minor={diff} currency={currency} plus />
           </span>
         ) : null}
+        {sameDay ? (
+          <span className="tagesumsatz__diff" role="status" data-testid="same-day">
+            <WarnTriangleGlyph size={16} aria-hidden="true" /> {t(overtaken === asked ? 'tagesumsatz.refusal.takings_same_day_new' : 'tagesumsatz.refusal.takings_same_day')}
+          </span>
+        ) : null}
         {refusal !== null && diff === 0 ? (
           <span className="tagesumsatz__refusal" role="alert">
-            {t(`tagesumsatz.refusal.${refusal}`) === `tagesumsatz.refusal.${refusal}` ? refusal : t(`tagesumsatz.refusal.${refusal}`)}
+            {refusalText(t, refusal, { own: 'tagesumsatz.refusal' })}
           </span>
         ) : null}
       </div>
-      <button type="submit" className="btn btn--primary" disabled={busy || payload === null || diff !== 0 || preview === null}>
+      <button type="submit" className="btn btn--primary" disabled={busy || payload === null || diff !== 0 || preview === null || previewOf !== asked}>
         {t('tagesumsatz.post')}
       </button>
     </form>
@@ -384,7 +441,6 @@ function TakingsForm({ currency, registerId, onPosted }: { currency: string; reg
 /** R05: sell a Gutschein (`sell_voucher`); kind value or service, paid in cash, by card or TWINT. */
 function VoucherForm({ onSold, registerId }: { onSold: () => void; registerId?: string }) {
   const { t } = useI18n();
-  const client = useClient();
   const workspaceId = useWorkspaceId();
   const [day, setDay] = useState<string>(today());
   const [number, setNumber] = useState('');
@@ -392,16 +448,14 @@ function VoucherForm({ onSold, registerId }: { onSold: () => void; registerId?: 
   const [kind, setKind] = useState<'value' | 'service'>('value');
   const [tender, setTender] = useState<'cash' | 'card' | 'twint'>('cash');
   const [refusal, setRefusal] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [key] = useState(newKey);
+  const { busy, send } = useOneWrite();
   const minor = francsToMinor(amount);
   const ready = number.trim() !== '' && minor !== null && minor > 0;
 
   const sell = async () => {
     if (workspaceId === null || !ready) return;
-    setBusy(true);
-    const res = await client.call('sell_voucher', { workspaceId, day, ...(registerId !== undefined ? { registerId } : {}), number: number.trim(), amountMinor: minor, kind, tender, idempotencyKey: key });
-    setBusy(false);
+    const res = await send('sell_voucher', { workspaceId, day, ...(registerId !== undefined ? { registerId } : {}), number: number.trim(), amountMinor: minor, kind, tender });
+    if (res === null) return;
     if (isErr(res.body)) setRefusal(String((res.body as { error?: string }).error ?? 'error'));
     else onSold();
   };
@@ -437,7 +491,7 @@ function VoucherForm({ onSold, registerId }: { onSold: () => void; registerId?: 
       </div>
       {refusal !== null ? (
         <span className="tagesumsatz__refusal" role="alert">
-          {t(`tagesumsatz.refusal.${refusal}`) === `tagesumsatz.refusal.${refusal}` ? refusal : t(`tagesumsatz.refusal.${refusal}`)}
+          {refusalText(t, refusal, { own: 'tagesumsatz.refusal' })}
         </span>
       ) : null}
       <button type="submit" className="btn btn--primary" disabled={busy || !ready}>

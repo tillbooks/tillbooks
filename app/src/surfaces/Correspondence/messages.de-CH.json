@@ -34,11 +34,20 @@
       "adapter_apple_mail": "Apple Mail",
       "adapter_thunderbird": "Thunderbird",
       "storePath": "Pfad zum Mail-Speicher",
-      "address": "E-Mail-Adresse"
+      "address": "E-Mail-Adresse",
+      "owner": "Gehört zu",
+      "owner_info": "Ein Konto aus dem Backup kennt andere Nachrichten als dieser Ordner. Gib ihm den Ordner, wenn dein Mail-Programm noch lädt. Bei 0 Nachrichten: Prüf zuerst den Pfad.",
+      "owner_info_connected": "Einem verbundenen Konto fehlen Nachrichten, die hier liegen. Gibst du ihm diesen Ordner, verlässt es seinen jetzigen.",
+      "owner_connected": "Verbundenes Konto, {found} von {letters} Nachrichten hier, neueste {date}",
+      "owner_pick": "Auswählen",
+      "owner_waiting": "Konto aus dem Backup, {found} von {letters} Nachrichten hier",
+      "owner_waiting_newest": "Konto aus dem Backup, {found} von {letters} Nachrichten hier, neueste {date}",
+      "owner_new": "Neues Konto"
     },
     "account": {
       "title": "Konto",
       "connected": "Verbunden: {address}",
+      "noFolder": "Nicht verbunden: {address}",
       "lastIndexed": "Zuletzt eingelesen: {at}",
       "never": "Noch nie eingelesen"
     },
@@ -83,7 +92,9 @@
       "permissionDenied": {
         "read": "Für die Korrespondenz fehlt die Berechtigung «Lokalen Mail-Index und Threads lesen».",
         "write": "Dafür fehlt die Berechtigung «Lokalen Mail-Speicher verbinden und Entwürfe schreiben»."
-      }
+      },
+      "account_unclear": "Wähle unter «Gehört zu», wem dieser Ordner gehört. Es wurde nichts geändert.",
+      "message_awaited": "Diese Nachricht ist noch nicht in deinem Mail-Ordner."
     },
     "search": "Threads suchen",
     "filter": {

@@ -9,8 +9,9 @@
  *  - LIVE NOW (`isLiveNow`): the chain ends at an even reversal depth, whatever the dates. A reversed entry
  *    is dead; a reversed reversal revives it. This is what "the entry still stands" means today.
  *  - BOOKED THROUGH a day (`signedCountThrough`): the SUM, over the members dated on or before that day, of
- *    +1 for the entry and every even depth and -1 for every odd depth. A period figure is a sum, and nothing
- *    forbids a reversal dated before its target, so this is never a parity test (paper critic r7 L2).
+ *    +1 for the entry and every even depth and -1 for every odd depth. A period figure is a sum, and a book can
+ *    hold a reversal dated before its target (`ledger.reverse_before_entry`), so this is never a parity test
+ *    (paper critic r7 L2).
  *
  * The append-only ledger guarantees at most one posted reversal per entry (`reverse_entry` refuses a second),
  * so the walk follows the first one it finds and stops at a cycle bound. §H-TENANT: every read names the

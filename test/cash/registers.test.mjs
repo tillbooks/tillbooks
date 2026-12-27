@@ -24,6 +24,7 @@ test('every book has one implicit Kasse on 1000 until a write stores it', () => 
   const res = call(t.h, t.workspaceId, 'list_cash_registers');
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(res.registers.length, 1);
+  assert.equal(res.baseCurrency, 'CHF', 'the currency takings and counter sales are answered in, for who may read the Kassen only');
   const [k] = res.registers;
   assert.equal(k.id, 'default');
   assert.equal(k.implicit, true);

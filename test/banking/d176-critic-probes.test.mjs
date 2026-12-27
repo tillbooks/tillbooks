@@ -26,6 +26,8 @@ import {
 import { SqliteStore } from "../../dist/core/store/sqlite-store.js";
 import { SCHEMA_GENERATION } from "../../dist/core/store/schema.js";
 import { makeContext } from "../../dist/core/context.js";
+// G24 K6b: an agent files a Vorschlag through its own seat; a bare context is the host, which files none for an origin-gated verb.
+import { seatOrigin } from "../../dist/core/origin.js";
 import { enqueueDraftedAction } from "../../dist/core/agent/index.js";
 import {
   world,
@@ -627,6 +629,7 @@ const agentCtx = (t) =>
     actor: "agent",
     clock: t.deps.clock,
     ids: t.deps.ids,
+    origin: seatOrigin("agent", "mcp"),
   });
 const approve = (t, actionId) =>
   getAction("approve_drafted_action").run(

@@ -323,7 +323,8 @@ export const LINES_PREFS: readonly PrefDef[] = [
     // Step by step: which step an opened booking shows first.
     key: 'lines.multi_start',
     schema: { type: 'enum', values: ['first_with_fields', 'all'] },
-    default: 'first_with_fields',
+    // 20.12.2026, owner: "booking rules with multiple bookings should have the all option first and as default".
+    default: 'all',
     scope: 'person',
     area: LINES,
     label: { en: 'Show on opening', 'de-CH': 'Beim Öffnen zeigen' },
@@ -334,6 +335,40 @@ export const LINES_PREFS: readonly PrefDef[] = [
     valueLabels: {
       first_with_fields: { en: 'First step with fields', 'de-CH': 'Ersten Schritt mit Feldern' },
       all: { en: 'All', 'de-CH': 'Alle' },
+    },
+  },
+  {
+    // 20.12.2026, owner: the tab "Alle" comes first (it reverses the 21.11.2026 pick "Alle as the last step").
+    key: 'lines.multi_all_place',
+    schema: { type: 'enum', values: ['first', 'last'] },
+    default: 'first',
+    scope: 'person',
+    area: LINES,
+    label: { en: 'Place of the tab "All"', 'de-CH': 'Platz des Reiters «Alle»' },
+    description: {
+      en: 'In a booking with several steps the tab that shows all of them comes first or last.',
+      'de-CH': 'Bei einer Buchung mit mehreren Schritten steht der Reiter, der alle zeigt, zuerst oder zuletzt.',
+    },
+    valueLabels: {
+      first: { en: 'First', 'de-CH': 'Zuerst' },
+      last: { en: 'Last', 'de-CH': 'Zuletzt' },
+    },
+  },
+  {
+    // 20.12.2026, owner: an empty account on an open line carries a mark (the warn edge and a glyph).
+    key: 'lines.missing_mark',
+    schema: { type: 'enum', values: ['on', 'off'] },
+    default: 'on',
+    scope: 'person',
+    area: LINES,
+    label: { en: 'Mark a missing account', 'de-CH': 'Fehlendes Konto markieren' },
+    description: {
+      en: 'An open line without an account marks the empty field with a warning edge and a glyph, or leaves it dimmed.',
+      'de-CH': 'Eine offene Zeile ohne Konto markiert das leere Feld mit Warnrand und Symbol, oder lässt es abgedunkelt.',
+    },
+    valueLabels: {
+      on: { en: 'Marked', 'de-CH': 'Markiert' },
+      off: { en: 'Dimmed', 'de-CH': 'Abgedunkelt' },
     },
   },
   {

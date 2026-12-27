@@ -30,6 +30,7 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { releaseAdvanceOffsets } from './advances.js';
+import { moveStatus } from '../customization/process/statusDoor.js';
 
 export function revertReimbursedClaimsForPayment(ctx: WorkspaceContext, paymentId: string): void {
   const claims = ctx.store.db
@@ -38,12 +39,8 @@ export function revertReimbursedClaimsForPayment(ctx: WorkspaceContext, paymentI
     )
     .all(ctx.workspaceId, paymentId) as { id: string }[];
   for (const claim of claims) {
-    ctx.store.db
-      .prepare(
-        "UPDATE expense_claim SET status = 'approved', payment_id = NULL, advance_offset_minor = NULL, reimbursed_at = NULL " +
-          "WHERE workspace_id = ? AND id = ? AND status = 'reimbursed'",
-      )
-      .run(ctx.workspaceId, claim.id);
+    // K6: D95's walk-back through the one status door (`reimbursed -> approved`, a derived move).
+    moveStatus(ctx, { family: 'expense_claim', id: claim.id, from: 'reimbursed', to: 'approved', set: { payment_id: null, advance_offset_minor: null, reimbursed_at: null }, derived: true });
     // D240 sp-pay-advance: the advance the reimbursement offset is open again, as the payment is.
     releaseAdvanceOffsets(ctx, claim.id);
     ctx.audit.record({

@@ -210,6 +210,27 @@ test('G00: the READ verbs inherit the owning capability too, so a field is not a
   }
 });
 
+test('G00: reading the values of MANY records asks for the same right as reading one, kind by kind', () => {
+  // A list reads its custom columns with `entityIds`. A role that may read contacts and nothing else must not read the
+  // fields of payments or journal entries by naming many records instead of one.
+  const { deps, workspaceId, records } = narrowedWorkspace(['read_master_data'], 'ic-many');
+  let refused = 0;
+  for (const entity of ENTITY_KINDS) {
+    const input = { workspaceId, entityKind: entity.kind };
+    const one = call(deps, 'list_field_values', { ...input, entityId: records[entity.kind] });
+    const many = call(deps, 'list_field_values', { ...input, entityIds: [records[entity.kind]] });
+    const none = call(deps, 'list_field_values', { ...input, entityIds: [] });
+    const may = CAPABILITY_FOR_ACTION.list_field_defs(input) === 'read_master_data';
+    assert.deepEqual([one.ok, many.ok, none.ok], [may, may, may], `list_field_values on ${entity.kind}: one record and many do not ask for the same right`);
+    if (!may) {
+      refused += 1;
+      assert.equal(many.error, 'permission_denied');
+      assert.equal(handleRest('list_field_values', { ...input, entityIds: [records[entity.kind]] }, deps).status, 422, `the REST door answered on ${entity.kind}`);
+    }
+  }
+  assert.ok(refused > 0 && refused < ENTITY_KINDS.length, 'the role reads some kinds and not others, or this proves nothing');
+});
+
 test('G00: saving ANY view requires the read access the exemption used to merely assume', () => {
   // THE SECOND FALSE EXEMPTION, pinned as a regression. `create_saved_view` was ungated on the
   // reasoning that "a private filter needs only the read access the caller already has", which

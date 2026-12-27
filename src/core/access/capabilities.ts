@@ -57,8 +57,12 @@ export type Capability =
   | 'review'
   | 'export'
   | 'manage_chart'
+  // The right to take back what is booked, on top of what the act asks for by itself (`cancelRight.ts`).
+  | 'cancel_bookings'
   | 'manage_master_data'
   | 'contacts.merge'
+  // D00 G1 (US-D00.48, row preis-approve): accepting another person's price row under items.price.approval.
+  | 'approve_price'
   | 'manage_files'
   | 'manage_settings'
   | 'manage_members'
@@ -109,6 +113,8 @@ export type Capability =
   // `manage_master_data`; reopening a closed project is a right of its own and no rule holds it.
   | 'projects.manage'
   | 'projects.reopen'
+  // D00 slice G3 (US-D00.46): overriding a `refuse` item block once, per call, while `items.blocks.override` allows it.
+  | 'override_item_block'
   | 'time.approve'
   | 'deals.read'
   | 'deals.write'
@@ -421,6 +427,9 @@ export const CAPABILITIES: readonly { id: Capability; group: CapabilityGroup }[]
   { id: 'pay', group: 'money' },
   { id: 'issue', group: 'money' },
   { id: 'send', group: 'money' },
+  // Owner, 26.12.2026: cancelling is a right of its own, on top of the rights the act asks for (`cancelRight.ts`). Every
+  // built-in role that could cancel before holds it, and a role of the company's own got it with generation 72.
+  { id: 'cancel_bookings', group: 'money' },
   // E01's outbound half, beside the `send` whose reasoning it mirrors: transmitting a signature
   // request to a provider is an outbound, irreversible disclosure (revDSG: signer data leaves the
   // device), so it is granted separately from `sign.write` exactly as `send` is from `issue`. Not
@@ -514,6 +523,11 @@ export const CAPABILITIES: readonly { id: Capability; group: CapabilityGroup }[]
   // (a one-way tombstone; a revDSG erasure). Beside the capability it was split out of, same group,
   // because moving where the checkbox renders is a change nobody asked for (the D62 argument).
   { id: 'contacts.merge', group: 'governance' },
+  // D00 G1 (US-D00.48, row preis-approve): the second person's right to accept or reject a waiting price row
+  // (`price_change_decide`, in the ALL-OF form beside `manage_master_data`). Owner-only by default, the
+  // `spesen.approve` posture: a four-eyes control is a policy a company grants deliberately (`define_role`), and no
+  // agent bundle holds it, so an agent never accepts a price (US-D00.61).
+  { id: 'approve_price', group: 'governance' },
   // E00's filing act, and it is a separate NAME from `manage_master_data` rather than a separate
   // category: same group, beside the capability it was split out of, because moving where the checkbox
   // renders is a change nobody asked for. WHY it had to be split is the F8 finding. E00's verbs were all
@@ -553,6 +567,11 @@ export const CAPABILITIES: readonly { id: Capability; group: CapabilityGroup }[]
   // holding `manage_master_data`, so no member loses a project right on upgrade.
   { id: 'projects.manage', group: 'governance' },
   { id: 'projects.reopen', group: 'governance' },
+  // D00 slice G3 (US-D00.46, §2c.14): writing one line of an item blocked for sale or purchase (`refuse`), audited, only
+  // while `items.blocks.override` is on. PADLOCKED: owner-only by default, no built-in bundle holds it (the
+  // `manage_plugins` narrowest-default shape), so no stored role gains it on upgrade and no migration is needed; a
+  // company grants it deliberately through `define_role`. Asserted in the engine, on the line, never on a verb.
+  { id: 'override_item_block', group: 'governance' },
   // C01's write half, beside `tasks.write` whose reasoning it borrows whole: creating, moving,
   // marking and annotating deals is operational data entry over the `deal`/`pipeline` registers,
   // not money (a deal never posts; its value is an estimate) and not compliance. Its own NAME
@@ -1052,6 +1071,7 @@ export const BUILTIN_ROLE_DEFAULTS: ReadonlyMap<string, readonly Capability[]> =
       'retainer.manage',
       ...BUILT_IN_HR,
       'post',
+      'cancel_bookings',
       'pay',
       'issue',
       'send',
@@ -1127,6 +1147,7 @@ export const BUILTIN_ROLE_DEFAULTS: ReadonlyMap<string, readonly Capability[]> =
       // boundary that keeps `send` out of this bundle.
       'sign.write',
       'post',
+      'cancel_bookings',
       'manage_periods',
       'unlock_period',
       'vat_file',
@@ -1184,7 +1205,7 @@ export const BUILTIN_ROLE_DEFAULTS: ReadonlyMap<string, readonly Capability[]> =
   // read the corpus (E05), draft against it (E06) and write the draft back, all without a socket.
   // `bookkeeper` and `treuhaender` hold neither half: Art. 321 correspondence is not the
   // bookkeeping mandate, and widening either is a `define_role` decision the practitioner makes.
-  ['agent', [...BUILT_IN_READS, ...BUILT_IN_FILES, ...BUILT_IN_TASKS, ...BUILT_IN_TIME, ...BUILT_IN_DEALS, ...BUILT_IN_BILLING_READ, ...BUILT_IN_COSTING, ...BUILT_IN_REPORTS, 'billing.generate', 'retainer.manage', ...BUILT_IN_HR, 'post', 'pay', 'issue', 'dun', 'sign.write', 'portal.manage', 'manage_master_data', 'contacts.merge', 'projects.manage', 'procurement.landed_cost', 'mail.read', 'mail.write', 'voice.read', 'voice.write', 'draft.write', 'purchasing.match', 'manage_checklists', 'cash.enter']],
+  ['agent', [...BUILT_IN_READS, ...BUILT_IN_FILES, ...BUILT_IN_TASKS, ...BUILT_IN_TIME, ...BUILT_IN_DEALS, ...BUILT_IN_BILLING_READ, ...BUILT_IN_COSTING, ...BUILT_IN_REPORTS, 'billing.generate', 'retainer.manage', ...BUILT_IN_HR, 'post', 'cancel_bookings', 'pay', 'issue', 'dun', 'sign.write', 'portal.manage', 'manage_master_data', 'contacts.merge', 'projects.manage', 'procurement.landed_cost', 'mail.read', 'mail.write', 'voice.read', 'voice.write', 'draft.write', 'purchasing.match', 'manage_checklists', 'cash.enter']],
 ]);
 
 /** A default bundle for a role name, or undefined when the name is not an editable built-in. */

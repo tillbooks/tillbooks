@@ -25,8 +25,13 @@ export const VIEW_PREF_KEYS = [
   'overview.item_height',
   'overview.tile_date',
   'overview.figure_trend',
+  'overview.figure_motion',
+  'overview.agent_booked_row',
+  'overview.agent_booked_since',
+  'overview.agent_booked_undo',
   'overview.suggestion_rows',
   'overview.open_in_card',
+  'overview.figure_open',
   // D261: the opened bank line's layout, the same switch as on Pendenzen and Bank.
   'lines.open_layout',
   'overview.bank_tile',
@@ -68,11 +73,14 @@ function ByQuestionSwitch() {
   );
 }
 
-export function UebersichtGear() {
+/** `mandates`: the page shows the companies, so how it shows them is a choice of this page. */
+const WITH_MANDATES = [...VIEW_PREF_KEYS, 'overview.mandates'] as const;
+
+export function UebersichtGear({ mandates = false }: { mandates?: boolean }) {
   const { t } = useI18n();
   return (
     <PageViewMenu
-      keys={VIEW_PREF_KEYS}
+      keys={mandates ? WITH_MANDATES : VIEW_PREF_KEYS}
       allHref="/my-settings"
       head={<ByQuestionSwitch />}
       resetAlso={[LAYOUT_KEY]}

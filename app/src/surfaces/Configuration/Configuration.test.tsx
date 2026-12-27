@@ -33,7 +33,7 @@ const DIFF: DiffDto = {
   previewSha256: 'abc123',
 };
 
-function renderPage(routes: Record<string, RestResponse | ((i: Record<string, unknown>) => RestResponse)>, caps: Capabilities = ALLOW_ALL) {
+function renderPage(routes: Record<string, RestResponse | ((i: Record<string, unknown>) => RestResponse)>, caps: Capabilities = ALLOW_ALL, entry = '/configuration') {
   const calls: { action: string; input: Record<string, unknown> }[] = [];
   const transport: Transport = async (action, input) => {
     calls.push({ action, input });
@@ -42,7 +42,7 @@ function renderPage(routes: Record<string, RestResponse | ((i: Record<string, un
     return typeof route === 'function' ? route(input) : route;
   };
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[entry]}>
       <TillClientProvider client={new TillClient(transport)}>
         <I18nProvider>
           <WorkspaceProvider initialId="ws_test">
@@ -87,10 +87,34 @@ describe('Konfiguration (G23)', () => {
     expect(screen.queryByRole('button', { name: /Übernehmen/ })).toBeNull();
   });
 
+  it('a package that would move the stock account names the settings as the place, no code', async () => {
+    renderPage({
+      config_standards: okBody({ standards: [STANDARD] }),
+      config_diff: okBody({ ...DIFF, refusals: [{ path: 'settings.inventory.control_account', code: 'stock_account_person_only' }] } as unknown as Record<string, unknown>),
+    });
+    await userEvent.click(screen.getByRole('button', { name: /Vorlagen/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Vorschau/ }));
+    expect(await screen.findByText('Das Lagerkonto änderst du von Hand unter Einstellungen, «Konto für den Lagerbestand».')).toBeInTheDocument();
+    expect(screen.queryByText(/stock_account_person_only/)).toBeNull();
+  });
+
   it('without manage_settings only Exportieren is offered', () => {
     renderPage({}, { ...ALLOW_ALL, can: (c) => c !== 'manage_settings' });
     expect(screen.getByRole('button', { name: /Exportieren/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Importieren/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Vorlagen/ })).toBeNull();
+  });
+
+  it('?vorlage= opens that standard package\'s Vorschau at once, and applies nothing (Erste Schritte, pick C)', async () => {
+    const GRUPPE = { format: 'till.config', formatVersion: 1, meta: { id: 'gruppe', label: L('Mehrere Firmen', 'Several companies') }, layers: {} };
+    const calls = renderPage(
+      { config_standards: okBody({ standards: [STANDARD, GRUPPE] }), config_diff: okBody(DIFF as unknown as Record<string, unknown>) },
+      ALLOW_ALL,
+      '/configuration?vorlage=gruppe',
+    );
+    expect(await screen.findByTestId('configuration-preview')).toHaveTextContent('Mehrere Firmen');
+    const diff = calls.find((c) => c.action === 'config_diff');
+    expect((diff?.input.package as { meta: { id: string } }).meta.id).toBe('gruppe');
+    expect(calls.some((c) => c.action === 'config_apply')).toBe(false);
   });
 });

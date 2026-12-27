@@ -17,13 +17,14 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { requireString, requireDate, optionalDate } from '../ledger/inputGuards.js';
-import { postEntry } from '../ledger/postEntry.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
 import { getSetting } from '../settings/settings.js';
 import { readVendorBillRow, vendorBillEcho } from './reads.js';
 import { resolveContactRef } from '../sales/contact.js';
 import { bookToday } from '../time/day.js';
+import { postEvent } from '../ledger/postingRules/door.js';
+import { beginOwnFields } from '../customization/ownValues.js';
 
 const PURCHASE_SOURCE = 'purchase';
 
@@ -47,6 +48,14 @@ export function retentionOf(ctx: WorkspaceContext, vendorBillId: string): number
     .prepare('SELECT amount_minor FROM bill_retention WHERE workspace_id = ? AND vendor_bill_id = ?')
     .get(ctx.workspaceId, vendorBillId) as { amount_minor: number } | undefined;
   return row?.amount_minor ?? 0;
+}
+
+/** What the bill withholds as it was stated: its rate when it has one, else its amount. Null without a retention. */
+export function retentionTermOf(ctx: WorkspaceContext, vendorBillId: string): { amountMinor: number; rateBp: number | null } | null {
+  const row = ctx.store.db
+    .prepare('SELECT amount_minor, rate_bp FROM bill_retention WHERE workspace_id = ? AND vendor_bill_id = ?')
+    .get(ctx.workspaceId, vendorBillId) as { amount_minor: number; rate_bp: number | null } | undefined;
+  return row === undefined ? null : { amountMinor: row.amount_minor, rateBp: row.rate_bp };
 }
 
 /** The live (not voided) release of a bill's retention, or null. */
@@ -155,48 +164,67 @@ export function releaseBillRetention(ctx: WorkspaceContext, input: ReleaseBillRe
   if (date < bill.bill_date) return err('invalid_input', { field: 'date', reason: 'not before the bill date', billDate: bill.bill_date });
   if (input.dueDate < date) return err('invalid_input', { field: 'dueDate', reason: 'not before the release date' });
 
-  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'release_bill_retention', () => {
-    const label = bill.vendor_reference ?? bill.id;
-    const posted = postEntry(ctx, {
-      date,
-      source: PURCHASE_SOURCE,
-      ...(bill.vendor_reference !== null ? { ref: bill.vendor_reference } : {}),
-      description: `Freigabe Garantierückbehalt ${label}`,
-      idempotencyKey: `bill-retention-release-${ctx.ids.next('brk')}`,
-      lines: [
-        { account: account.id, debit: amount },
-        { account: payable.id, credit: amount },
-      ],
+  // A24 US-A24.84 (SR-B): the inner post's refusal (`period_locked` and the rest) is THROWN inside the memo and
+  // answered outside it, so the memo never keeps it as this key's answer: the same key releases once the reason
+  // is gone. Found by the SR-B retry walk (`test/ledger/composite-refusal-retry.test.mjs`).
+  try {
+    return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'release_bill_retention', () => {
+      // US-G00.10: the open item is the rest of the same bill, so it says what the bill says in its own fields.
+      const own = beginOwnFields(ctx, 'vendor_bill', undefined, bill.id);
+      if (!own.ok) throw new RetentionReleaseAbort(own);
+      const label = bill.vendor_reference ?? bill.id;
+      const posted = postEvent(ctx, 'bill retention released', {
+        date,
+        source: PURCHASE_SOURCE,
+        ...(bill.vendor_reference !== null ? { ref: bill.vendor_reference } : {}),
+        description: `Freigabe Garantierückbehalt ${label}`,
+        idempotencyKey: `bill-retention-release-${ctx.ids.next('brk')}`,
+        lines: [
+          { account: account.id, debit: amount },
+          { account: payable.id, credit: amount },
+        ],
+      });
+      if (!posted.ok) throw new RetentionReleaseAbort(posted);
+      const releaseId = ctx.ids.next('vbill');
+      const at = ctx.clock.now();
+      // The open item: a posted bill of the same supplier, no VAT, its "account" the retention account the entry
+      // debited. It is written posted in one step (its entry is already booked), like A04's migrated bills.
+      ctx.store.db
+        .prepare(
+          `INSERT INTO vendor_bill
+             (id, workspace_id, contact_id, bill_date, due_date, supply_date, vendor_reference, currency,
+              amount_is_gross, net_minor, tax_code, tax_amount_minor, gross_minor, payable_minor,
+              expense_account_id, cost_center_id, project_id, receipt_ref, status, origin, base_net_minor,
+              base_tax_minor, base_gross_minor, base_payable_minor, fx_rate, entry_id, reversal_entry_id,
+              void_reason, idempotency_key, created_by, created_at, posted_at)
+           VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, 1, ?, 'none', 0, ?, ?, ?, NULL, NULL, NULL, 'posted', 'native', NULL,
+                   NULL, NULL, NULL, NULL, ?, NULL, NULL, NULL, ?, ?, ?)`,
+        )
+        // A supplier merged since the bill posted: the new open item names the survivor (K1).
+        .run(releaseId, ctx.workspaceId, resolveContactRef(ctx, bill.contact_id)?.id ?? bill.contact_id, date, input.dueDate, bill.currency, amount, amount, amount, account.id, posted.entryId, ctx.actor, at, at);
+      ctx.store.db
+        .prepare('UPDATE vendor_bill SET title = ? WHERE workspace_id = ? AND id = ?')
+        .run(`Garantierückbehalt ${label}`, ctx.workspaceId, releaseId);
+      own.store(releaseId);
+      ctx.store.db
+        .prepare(
+          `INSERT INTO bill_retention_release (id, workspace_id, source_bill_id, release_bill_id, amount_minor, actor, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(ctx.ids.next('bretr'), ctx.workspaceId, bill.id, releaseId, amount, ctx.actor, at);
+      ctx.audit.record({ entityKind: 'vendor_bill', entityId: bill.id, action: 'retention_release', actor: ctx.actor, at });
+      ctx.audit.record({ entityKind: 'vendor_bill', entityId: releaseId, action: 'create', actor: ctx.actor, at });
+      return ok({ vendorBillId: bill.id, releaseBillId: releaseId, amountMinor: amount, entryId: posted.entryId, releaseBill: vendorBillEcho(ctx, releaseId) });
     });
-    if (!posted.ok) return posted;
-    const releaseId = ctx.ids.next('vbill');
-    const at = ctx.clock.now();
-    // The open item: a posted bill of the same supplier, no VAT, its "account" the retention account the entry
-    // debited. It is written posted in one step (its entry is already booked), like A04's migrated bills.
-    ctx.store.db
-      .prepare(
-        `INSERT INTO vendor_bill
-           (id, workspace_id, contact_id, bill_date, due_date, supply_date, vendor_reference, currency,
-            amount_is_gross, net_minor, tax_code, tax_amount_minor, gross_minor, payable_minor,
-            expense_account_id, cost_center_id, project_id, receipt_ref, status, origin, base_net_minor,
-            base_tax_minor, base_gross_minor, base_payable_minor, fx_rate, entry_id, reversal_entry_id,
-            void_reason, idempotency_key, created_by, created_at, posted_at)
-         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, 1, ?, 'none', 0, ?, ?, ?, NULL, NULL, NULL, 'posted', 'native', NULL,
-                 NULL, NULL, NULL, NULL, ?, NULL, NULL, NULL, ?, ?, ?)`,
-      )
-      // A supplier merged since the bill posted: the new open item names the survivor (K1).
-      .run(releaseId, ctx.workspaceId, resolveContactRef(ctx, bill.contact_id)?.id ?? bill.contact_id, date, input.dueDate, bill.currency, amount, amount, amount, account.id, posted.entryId, ctx.actor, at, at);
-    ctx.store.db
-      .prepare('UPDATE vendor_bill SET title = ? WHERE workspace_id = ? AND id = ?')
-      .run(`Garantierückbehalt ${label}`, ctx.workspaceId, releaseId);
-    ctx.store.db
-      .prepare(
-        `INSERT INTO bill_retention_release (id, workspace_id, source_bill_id, release_bill_id, amount_minor, actor, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(ctx.ids.next('bretr'), ctx.workspaceId, bill.id, releaseId, amount, ctx.actor, at);
-    ctx.audit.record({ entityKind: 'vendor_bill', entityId: bill.id, action: 'retention_release', actor: ctx.actor, at });
-    ctx.audit.record({ entityKind: 'vendor_bill', entityId: releaseId, action: 'create', actor: ctx.actor, at });
-    return ok({ vendorBillId: bill.id, releaseBillId: releaseId, amountMinor: amount, entryId: posted.entryId, releaseBill: vendorBillEcho(ctx, releaseId) });
-  });
+  } catch (e) {
+    if (e instanceof RetentionReleaseAbort) return e.result;
+    throw e;
+  }
+}
+
+/** `releaseBillRetention`'s own abort: carries the inner post's refusal out of its memo (US-A24.84). Caught only there. */
+class RetentionReleaseAbort extends Error {
+  constructor(readonly result: Result) {
+    super('retention_release_refused');
+  }
 }

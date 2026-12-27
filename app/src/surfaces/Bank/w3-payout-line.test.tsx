@@ -206,6 +206,19 @@ const REFUSED = line('bt_refused', {
 });
 const writes = (calls: { action: string; input: Record<string, unknown> }[]) => calls.filter((c) => c.action === 'book_bank_line' || c.action === 'ignore_bank_line');
 
+describe('20.12.2026: a payout made by a payout rule names that rule', () => {
+  it('`reasonParams.payoutRuleId` is read: the field says the rule\'s name, not the generic payout words', async () => {
+    const RULE = { id: 'std_payout', scope: 'bank', outcome: 'payout', counterpartyKey: 'zahlhaus', counterpartyLabel: 'Zahlhaus Payments', direction: 'in', label: 'Zahlhaus Auszahlung', matchText: null, viaAccountId: null, legs: [], accountId: null, invalidReason: null };
+    const withRule = { ...PAYOUT, proposal: { ...PAYOUT.proposal, reasonParams: { ...PAYOUT_PARAMS, payoutRuleId: 'std_payout' } } };
+    renderBank(recording(canned([withRule], { list_bank_standards: ok({ standards: [RULE] }) })).transport);
+    const row = await ready('bt_payout');
+    fireEvent.click(within(row).getByText('Zahlhaus Payments'));
+    await settle();
+    await waitFor(() => expect(row.querySelector('[data-payout-words]')).toHaveTextContent('Zahlhaus Auszahlung'));
+    expect(row.querySelector('[data-payout-words]')).not.toHaveTextContent('Keine Regel');
+  });
+});
+
 describe('D216 W3: a payout booked with all its parts on the shared line', () => {
   it('open: the plan\'s legs read-only with their MWST, the payout words and facts; no Aufteilen, the rule field disabled', async () => {
     renderBank(recording(canned([PAYOUT])).transport);

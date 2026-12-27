@@ -14,11 +14,13 @@ import { useNavigate } from 'react-router-dom';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
+import { billHref } from '../../lib/addresses';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
 import { IconButton } from '../../components/IconButton';
 import { Status } from '../../components/Status';
 import { refusalText } from '../../components/states';
+import { FillWarnings, parseFillWarnings, type FillWarning } from './FillWarnings';
 
 export interface PoBillDraftButtonProps {
   poId?: string;
@@ -37,6 +39,7 @@ export function PoBillDraftButton({ poId, receiptIds, context, onDrafted }: PoBi
   const navigate = useNavigate();
   const { can } = useCapabilities();
   const [message, setMessage] = useState('');
+  const [warnings, setWarnings] = useState<FillWarning[]>([]);
   const [busy, setBusy] = useState(false);
 
   if (!can(CAP.manageMasterData) || !can(CAP.post)) return null;
@@ -45,6 +48,7 @@ export function PoBillDraftButton({ poId, receiptIds, context, onDrafted }: PoBi
     if (workspaceId === null || busy) return;
     setBusy(true);
     setMessage('');
+    setWarnings([]);
     const res = await client.call('po_bill_draft', {
       workspaceId,
       ...(poId !== undefined ? { poId } : {}),
@@ -57,14 +61,18 @@ export function PoBillDraftButton({ poId, receiptIds, context, onDrafted }: PoBi
       return;
     }
     const bills = ((res.body as unknown as { bills?: { vendorBillId: string }[] }).bills ?? []).map((b) => b.vendorBillId);
+    // US-D00.14a: a value of the item that was skipped is read here, so the draft does not open over it.
+    const skipped = parseFillWarnings(res.body);
+    setWarnings(skipped);
     if (onDrafted !== undefined) onDrafted(bills);
-    else if (bills[0] !== undefined) navigate(`/bills?bill=${encodeURIComponent(bills[0])}`);
+    else if (skipped.length === 0 && bills[0] !== undefined) navigate(billHref(bills[0]));
   };
 
   return (
     <span className="twm-ref">
       <IconButton icon="add" name={t('procurement.match.billDraft')} context={context} small disabled={busy} onClick={() => void draft()} />
       {message !== '' && <Status kind="danger" label={message} />}
+      <FillWarnings warnings={warnings} />
     </span>
   );
 }

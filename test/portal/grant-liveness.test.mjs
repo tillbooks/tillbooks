@@ -41,6 +41,7 @@ import { SCHEMA_GENERATION } from '../../dist/core/store/schema.js';
 import { mapGrant, isGrantLive } from '../../dist/core/portal/index.js';
 import * as portalBarrel from '../../dist/core/portal/index.js';
 import { freshDeps, mintWorkspace, AT } from '../api/support.mjs';
+import '../support/own-install.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TODAY = AT.slice(0, 10); // 2026-07-16, the fixture clock's day
@@ -670,4 +671,25 @@ test('critic F2: a replay stored under the SHARED verb (before the split) is han
   assert.notEqual(asVendor.grantId, cust.grantId, 'the vendor door replayed a customer grant');
   assert.equal(asVendor.grant.kind, 'vendor');
   w.deps.store.close();
+});
+
+test('one instant: an acceptance through the link at midnight falls on the day the link and the window were judged on', () => {
+  const deps = freshDeps();
+  const { workspaceId } = mintWorkspace(deps);
+  const call = callFor(deps, workspaceId);
+  const contactId = customer(call);
+  const quoteId = sentQuote(call, contactId);
+  const g = call('portal_grant_create', { contactId, scopes: [{ kind: 'quote', id: quoteId }], expiresAt: '2026-09-30', idempotencyKey: k('g') });
+  assert.equal(call('portal_grant_send', { grantId: g.grantId, confirmed: true, idempotencyKey: k('s') }).ok, true);
+  // Midnight in Zurich on 01.08., behind the act's first read of the clock.
+  let reads = 0;
+  const first = '2026-07-31T21:59:59.000Z';
+  const clock = { now: () => (reads++ === 0 ? first : '2026-07-31T22:00:01.000Z') };
+  const accepted = tokenCall({ ...deps, clock }, 'portal_quote_accept', { token: g.tokenOnce, quoteId, idempotencyKey: k('pa') });
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+  assert.equal(accepted.figures.accepted.vatBasisDate, '2026-07-31');
+  const one = (sql, id) => deps.store.db.prepare(sql).get(id).at;
+  assert.equal(one("SELECT at FROM document_status_history WHERE document_id = ? AND to_status = 'accepted'", quoteId), first);
+  assert.equal(one("SELECT at FROM audit_log WHERE entity_kind = 'portal_grant' AND entity_id = ? AND action = 'accept'", g.grantId), first);
+  deps.store.close();
 });

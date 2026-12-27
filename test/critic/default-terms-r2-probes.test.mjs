@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { getAction } from '../../dist/api/registry.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { updateCompanyProfile } from '../../dist/core/setup/index.js';
 import { makeContext } from '../../dist/core/context.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
@@ -68,7 +70,8 @@ test('R2-2: a restore carries the BACKUP value (null, 0, 14), never the 30-day p
     assert.equal(updateCompanyProfile(ctx, { defaultPaymentTermsDays: value }).ok, true);
     const b = createBackup(deps, { workspaceId, idempotencyKey: `bk-${value}` });
     assert.equal(b.ok, true, JSON.stringify(b));
-    const r = restoreBackup(deps, { source: b.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
+    // A restore is a person's act (clause 5 re-cut 4.2: never the governed agent seat): the local Studio seat restores.
+    const r = restoreBackup({ ...deps, actor: 'studio' }, { source: b.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
     assert.equal(r.ok, true, JSON.stringify(r).slice(0, 300));
     assert.equal(termsOf(deps, r.workspaceId ?? r.restoredWorkspaceId), value, `restored value for ${value}`);
   }

@@ -10,10 +10,19 @@ import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 export const AT = '2026-07-16T00:00:00.000Z';
 
-/** A fresh, deterministic ApiDeps (its own store, pinned clock, fresh id sequence, agent actor). */
-export function freshDeps() {
-  const store = new SqliteStore({ clock: fixedClock(AT) });
-  return { store, clock: fixedClock(AT), ids: sequenceIdGen(), actor: 'agent' };
+/**
+ * A fresh, deterministic ApiDeps (its own store, pinned clock, fresh id sequence, agent actor).
+ *
+ * G24 K6b: `origin` is left out on purpose. An in-process caller that names none is the embedder's seat acting as
+ * `deps.actor` (`originOf`, src/api/registry.ts), so a suite's `{ ...deps, actor: 'studio' }` still dispatches as
+ * that actor. Pinning an origin here would freeze it to `agent`. The cast only tells the checker so.
+ */
+/** `at`: another day for a suite about a year or a VAT period that has to be over (D328). */
+export function freshDeps(at = AT) {
+  const store = new SqliteStore({ clock: fixedClock(at) });
+  // Clause 5 re-cut 10.2: the suites call the registry in process, as a declared embedder (no face sets this).
+  const deps = { store, clock: fixedClock(at), ids: sequenceIdGen(), actor: 'agent', embedder: /** @type {true} */ (true) };
+  return /** @type {typeof deps & { origin: import('../../dist/core/origin.js').DispatchOrigin }} */ (deps);
 }
 
 /** Mint a workspace through the registry and return its id plus an account-id lookup by number. */

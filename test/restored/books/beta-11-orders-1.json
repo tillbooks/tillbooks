@@ -1,0 +1,9 @@
+{
+  "release": "1.0.0-beta.11",
+  "what": "An invented book that the published release wrote: a company with three stock items and six orders of one line each, delivered on several days and billed in parts with credit notes in between, then a backup and a restore of the company by the same release. Every name and figure is invented; every amount is in whole francs, and the issued PDFs are not stored (documents.archive_pdf off).",
+  "schemaGeneration": 33,
+  "original": "ws_d3b28f5a-175f-4499-9929-fcc22a8cd807",
+  "restored": "ws_5d2e419d-d56a-46c5-897e-5af528a09edf",
+  "sqlSha256": "ec9a2a59459a1596ad05c04071435727ef558a853624d744bd268cc73b52a601",
+  "bookDigest": "454a71d63c8bd68e090192b76c7e871a4b3e2b885627536f4cf5b5f7e086ee74"
+}

@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 
 import { setup, issueInvoice, secondWorkspace, GROSS_MINOR } from '../payments/support.mjs';
 import { transitionDocument, createCreditNote, issueCreditNote } from '../../dist/core/sales/index.js';
-import { recordPayment, reversePayment, PAYMENT_INTENTS } from '../../dist/core/payments/payment.js';
+import { recordPayment, allocatePayment, reversePayment, PAYMENT_INTENTS } from '../../dist/core/payments/payment.js';
 import { reverseOwnedEntry, DOCUMENT_REVERSAL_OWNER } from '../../dist/core/ledger/reverseEntry.js';
 import {
   createAssetCategory,
@@ -74,6 +74,11 @@ function world() {
   const txns = () => t.store.db.prepare('SELECT COUNT(*) AS n FROM asset_transaction WHERE workspace_id = ?').get(t.workspaceId).n;
   return { ...t, audits, activeAsset, dispose, pay, reverse, row, txns };
 }
+
+const allocate = (w, paymentId, invoice, amountMinor) => {
+  const r = allocatePayment(w.ctx, { paymentId, allocations: [{ documentId: invoice.id, amountMinor }], intent: PAYMENT_INTENTS.allocate, idempotencyKey: `al-${invoice.id}` });
+  assert.equal(r.ok, true, JSON.stringify(r));
+};
 
 test('an invoice-linked disposal is stored on the row and its reverse is refused while the invoice stands, then goes once it is cancelled', () => {
   const w = world();
@@ -268,4 +273,24 @@ test('a legacy book: an invoice whose entry a raw Storno took out (odd chain) no
   assert.equal(w.store.db.prepare('SELECT status FROM document WHERE id = ?').get(inv.id).status, 'issued');
   const r = w.reverse(assetId, d.transaction.id, {}, 'l2');
   assert.equal(r.ok, true, JSON.stringify(r));
+});
+
+test('US-A14.26: a paid invoice that is cancelled releases the sale, and its payment lies on no invoice any more', () => {
+  const w = world();
+  const inv = issueInvoice(w.ctx, { contactId: w.customerId, key: 'rel' });
+  const paymentId = w.pay(null, 'rel-pay');
+  allocate(w, paymentId, inv, GROSS_MINOR - 100);
+  const linked = w.activeAsset();
+  const d1 = w.dispose(linked, { proceedsInvoiceId: inv.id });
+  assert.equal(d1.ok, true, JSON.stringify(d1));
+  assert.equal(w.reverse(linked, d1.transaction.id, {}, 'rel-1').error, 'proceeds_settled');
+  const cancelled = transitionDocument(w.ctx, { documentId: inv.id, to: 'cancelled', idempotencyKey: 'rel-cancel' });
+  assert.equal(cancelled.ok, true, JSON.stringify(cancelled));
+  assert.equal(w.reverse(linked, d1.transaction.id, {}, 'rel-2').ok, true, 'the sale is undone, the money is the customer\'s');
+
+  // The money settles a second sale's invoice: that one alone is the payment's.
+  const next = issueInvoice(w.ctx, { contactId: w.customerId, key: 'rel-next' });
+  allocate(w, paymentId, next, GROSS_MINOR);
+  const d2 = w.dispose(w.activeAsset(), { proceedsPaymentId: paymentId });
+  assert.deepEqual(d2.proceedsDocument, { type: 'invoice', id: next.id, invoiceId: next.id, paymentId, invoiceFromPayment: true }, JSON.stringify(d2));
 });

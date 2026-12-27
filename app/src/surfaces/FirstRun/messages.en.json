@@ -92,6 +92,146 @@
       "action": "Try the demo",
       "busy": "Creating the demo",
       "hint": "A demo workspace with sample postings. You can delete it later."
+    },
+    "server": {
+      "label": "Your own server",
+      "context": "Open the books on your company's server",
+      "address_label": "Your server's address",
+      "placeholder": "till.your-company.ch",
+      "open": "Open",
+      "guide": "Set up a server"
+    },
+    "cloud": {
+      "label": "TILL Cloud",
+      "context_waitlist": "Not open yet: waitlist",
+      "context_live": "Sign in to TILL Cloud",
+      "waitlist": "Join the waitlist",
+      "signin": "Sign in"
+    },
+    "profile": {
+      "offer": "Look at the profile Several companies",
+      "offer_context": "The preview shows what the profile sets. Nothing is applied without you."
+    },
+    "agent": {
+      "title": "Your agent",
+      "none": "not connected",
+      "wait": "waiting for your agent",
+      "on": "{name} connected",
+      "anyName": "Agent",
+      "connect": "Connect",
+      "tell": "Tell the agent",
+      "without": "Without an agent",
+      "tellIt": "Tell your agent:",
+      "connectTo": "Connect to TILL over MCP at {url}.",
+      "say": {
+        "company": "Then set up my company.",
+        "data": "Then bring my data from the old program into TILL.",
+        "bank": "Then set up my bank account.",
+        "done": "Then tell me what is still missing in TILL and take the next step.",
+        "file": "Then read the file «{name}» that I uploaded to TILL and propose what to make of it."
+      },
+      "ask": {
+        "company": "What is your company called, and what kind of business is it?",
+        "data": "Which program do you come from? Drop the exports in.",
+        "bank": "What is the IBAN of your business account?",
+        "done": "Shall I check what is still missing and take the next step?"
+      },
+      "context": "Connect it and see what it asks",
+      "without_context": "Folds this row; an icon beside the title brings it back"
+    },
+    "noright": {
+      "title": "You cannot create a company here",
+      "body": "Ask the person who runs this server to invite you to a company."
+    },
+    "guided": {
+      "another": "Another company",
+      "steps": "Steps",
+      "back": "Back",
+      "later": "Later",
+      "next": "Continue",
+      "last_seen": "Last here {at}",
+      "take_back": "Undo",
+      "made": {
+        "company": "Created by the agent: {name}",
+        "bank": "Created by the agent: bank account {name}"
+      },
+      "step": {
+        "company": "Company",
+        "data": "Data",
+        "bank": "Bank",
+        "done": "Done"
+      },
+      "data": {
+        "title": "What are you bringing along?",
+        "like": "Settings like {name}",
+        "like_failed": "The settings of {name} could not be taken over. Nothing was changed.",
+        "none": "Nothing, I am starting fresh",
+        "program": "From another ERP",
+        "other": "Something else",
+        "files": "Files, any kind",
+        "read": "{what} · {rows} rows",
+        "rows": "{rows} rows",
+        "unknown": "content not recognised · {rows} rows",
+        "missing": "still missing",
+        "reading": "Reading the file",
+        "leave": "Take off the list",
+        "other_format": "Another format",
+        "show_agent": "Show it to the agent",
+        "drop": "Drop files here",
+        "drop_any": "Drop CSV or Excel here",
+        "drop_from": "Drop the exports from {program} here",
+        "problem": {
+          "encrypted": "not readable: encrypted",
+          "corrupt": "not readable: damaged",
+          "no_header_row": "not readable: no header row",
+          "too_large": "not read: too large",
+          "not_uploaded": "not uploaded",
+          "statement": "a bank statement, it belongs to the step Bank",
+          "picture": "not readable: a picture or PDF",
+          "unreadable": "not readable: no table"
+        }
+      },
+      "bank": {
+        "title": "Your bank account",
+        "name": "Business account",
+        "add": "Add",
+        "bad": "This IBAN is not right.",
+        "choose": "Choose a statement",
+        "statement": "Drop a bank statement here",
+        "direct": "Connect the bank directly",
+        "direct_how": "EBICS, with your bank's contract",
+        "remove": "Remove",
+        "lines": {
+          "one": "1 line read",
+          "other": "{count} lines read"
+        },
+        "error": {
+          "duplicate_iban": "This company already has this IBAN.",
+          "archived_iban": "This IBAN belongs to an archived bank account. Bring it back on the page Bank accounts.",
+          "needs_ledger_account": "No account from 1020 to 1029 is free in the chart. Set the bank account up on «Setup».",
+          "iban_first": "This file holds no IBAN. Enter it first, then read the statement on the page Bank.",
+          "other_currency": "This statement is in {currency}. Set that account up on «Setup».",
+          "bank_account_not_empty": "Something already uses this bank account. You can archive it on the Bank accounts page."
+        }
+      },
+      "done": {
+        "nothing": "nothing brought along",
+        "from": "Move from {program}",
+        "other_program": "another program",
+        "files_of": "{have} of {need} files",
+        "file_one": "1 file read",
+        "files": "{count} files read",
+        "later": "later",
+        "open_move": "Open the data move",
+        "agent": "Agent",
+        "setup": "Setup"
+      },
+      "proposed": "Proposed by the agent: bank account {name}",
+      "accept": "Create",
+      "receive_only": "receives only (QR-IBAN)",
+      "decided": "This proposal has been decided in the meantime.",
+      "reject_reason": "Rejected while setting up",
+      "look": "Look at it"
     }
   },
   "runtime": {

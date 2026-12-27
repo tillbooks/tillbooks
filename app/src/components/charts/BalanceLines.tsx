@@ -5,7 +5,7 @@
  * the bank line simply starts later. Each point carries a `<title>`; the table twin every value.
  */
 import { formatMoney } from '../../i18n';
-import { ChartFigure } from './ChartFigure';
+import { ChartFigure, usePlotHeight } from './ChartFigure';
 import { linePath, linear, niceCeil } from './scale';
 
 export interface BalancePoint {
@@ -24,7 +24,7 @@ export interface BalanceLinesProps {
 }
 
 const W = 640;
-const H = 180;
+const BASE = 180;
 const PAD = 8;
 
 /** A floor that is a round step under the smallest value, so a high flat balance is not drawn as a cliff. */
@@ -35,6 +35,7 @@ function niceFloor(v: number, top: number): number {
 }
 
 export function BalanceLines({ points, currency, summary, labels }: BalanceLinesProps) {
+  const { height: H, fit } = usePlotHeight(W, BASE);
   const values = points.flatMap((p) => (p.bankMinor === null ? [p.bookedMinor] : [p.bankMinor, p.bookedMinor]));
   const hi = niceCeil(Math.max(1, ...values));
   const lo = niceFloor(Math.min(...values), hi);
@@ -45,6 +46,7 @@ export function BalanceLines({ points, currency, summary, labels }: BalanceLines
   const bank = points.flatMap((p, i) => (p.bankMinor === null ? [] : [{ x: x(i), y: y(p.bankMinor), p, v: p.bankMinor }]));
   return (
     <ChartFigure
+      fit={fit}
       width={W}
       height={H}
       summary={summary}
@@ -84,8 +86,8 @@ export function BalanceLines({ points, currency, summary, labels }: BalanceLines
       {[0, 0.5, 1].map((f) => (
         <line key={f} x1={0} x2={W} y1={y(lo + (hi - lo) * f)} y2={y(lo + (hi - lo) * f)} className="chart-grid" />
       ))}
-      {booked.length > 1 ? <path d={linePath(booked)} pathLength={1} className="chart-line chart-line--books chart-draw" /> : null}
-      {bank.length > 1 ? <path d={linePath(bank)} pathLength={1} className="chart-line chart-line--bank chart-draw" /> : null}
+      {booked.length > 1 ? <path d={linePath(booked)} className="chart-line chart-line--books" /> : null}
+      {bank.length > 1 ? <path d={linePath(bank)} className="chart-line chart-line--bank" /> : null}
       {booked.map(({ x: px, y: py, p }) => (
         <circle key={`b-${p.key}`} cx={px} cy={py} r={4} className="chart-dot chart-dot--books">
           <title>{`${p.longLabel}: ${labels.booked} ${formatMoney(p.bookedMinor, currency)}`}</title>

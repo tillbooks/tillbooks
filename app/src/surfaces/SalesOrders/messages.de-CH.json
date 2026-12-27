@@ -8,12 +8,14 @@
     },
     "loading": "Aufträge werden geladen",
     "empty": "Noch keine Aufträge.",
+    "askedGone": "Der Auftrag aus dem Link ist nicht in dieser Liste.",
     "emptyBackorders": "Keine Lieferrückstände.",
     "invoiceLinked": "Verknüpfte Rechnungen:",
     "action": {
       "new": "Neuer Auftrag",
-      "confirm": "Bestätigen",
+      "confirm": "Auftrag bestätigen",
       "deliver": "Ausliefern",
+      "deliverAndInvoice": "Ausliefern und verrechnen",
       "invoice": "Rechnung erstellen",
       "cancel": "Auftrag stornieren",
       "from_quote": "In Auftrag umwandeln",
@@ -61,15 +63,16 @@
       "location": "Lager",
       "locationPick": "Lager wählen",
       "orderDate": "Bestelldatum",
+      "wantedOn": "Wunschtermin",
       "expectedOn": "Liefertermin",
       "currency": "Währung",
       "notes": "Notiz",
       "amount": "Betrag",
       "open": "Offen",
       "own": "Eigene Felder",
+      "title": "Titel",
       "customerReference": "Bestellnummer des Kunden",
       "paymentTerms": "Zahlungsfrist",
-      "days": "{n} Tage",
       "deliveryAddress": "Lieferadresse",
       "closedReason": "Rest gestrichen",
       "intro": "Kopftext",
@@ -83,13 +86,15 @@
       "reasonNone": "Ohne Auswahl",
       "payment": "Zahlung",
       "currentTotal": "Nach Gutschriften",
-      "margin": "Marge zum Einstandspreis"
+      "margin": "Marge zum Einstandspreis",
+      "piece": "Stk."
     },
     "status": {
       "draft": "Entwurf",
       "confirmed": "Bestätigt",
       "partially_delivered": "Teilweise geliefert",
       "delivered": "Geliefert",
+      "returned": "Zurück",
       "invoiced": "Fakturiert",
       "cancelled": "Storniert"
     },
@@ -104,11 +109,24 @@
     "drawer": {
       "close": "Schliessen"
     },
+    "archivedCustomer": "Kunde ist archiviert",
+    "overFree": "Mehr versprochen als frei: {items}",
+    "dates": {
+      "title": "Termine",
+      "propose": "Termin vorschlagen",
+      "missing": "Es fehlen {quantity} {unit}",
+      "orderedToday": "heute bestellt am {day} da",
+      "direct": "Direktlieferung ab Lieferant",
+      "ifInspected": "Nur wenn die Prüfung bestanden ist",
+      "ofLine": "Liefertermin {line}",
+      "asOrder": "wie Auftrag"
+    },
     "error": {
       "transport": "Die Aufträge konnten nicht geladen werden.",
       "no_lines": "Ein Auftrag braucht mindestens eine Position zum Bestätigen.",
       "over_delivery": "Die Menge übersteigt die offene Menge der markierten Position.",
       "insufficient_stock": "Nicht genügend Bestand vorhanden, Lager prüfen.",
+      "more_than_free": "Es ist mehr bestellt als frei. Menge kürzen.",
       "has_deliveries": "Aufträge mit ausgestellten Lieferscheinen können nicht storniert werden.",
       "nothing_to_invoice": "Noch nichts Geliefertes zu fakturieren.",
       "invalid_transition": "Dieser Schritt ist im aktuellen Status nicht möglich.",
@@ -116,6 +134,7 @@
       "invalid_reference": "Diese Referenz existiert nicht.",
       "unknown_item": "Dieser Artikel existiert nicht.",
       "invalid_qty": "Gib eine ganze, positive Menge ein.",
+      "qtyUnread": "Gib eine Menge über 0 ein, zum Beispiel 2.5.",
       "needs_tax_code": "Jede Position braucht einen MWST-Code.",
       "permissionDenied": {
         "read": "Du hast keine Berechtigung, Aufträge zu sehen.",
@@ -124,16 +143,31 @@
       "field_required": "Ein Pflichtfeld des Lieferscheins ist leer.",
       "below_fulfilled": "Die Menge liegt unter dem bereits Gelieferten oder Verrechneten.",
       "exceeds_order": "Die Menge übersteigt das Verrechenbare der markierten Position.",
+      "goods_came_back": "Von dieser Lieferung sind Waren zurückgekommen: storniere zuerst die Gutschrift.",
       "already_invoiced": "Diese Lieferung ist auf einer ausgestellten Rechnung: erstelle eine Gutschrift.",
       "invalid_input": "Eine Angabe ist ungültig oder fehlt.",
       "needs_customer_email": "Der Kunde hat keine E-Mail-Adresse.",
       "needs_email_config": "Für den E-Mail-Versand ist noch nichts eingerichtet.",
       "needs_email_transport": "Der E-Mail-Versand ist eingerichtet, aber nicht verbunden.",
       "email_send_failed": "Die E-Mail wurde nicht versendet.",
+      "send_running": "Dieses Papier wird gerade versendet. Warte einen Moment, bevor du es noch einmal schickst.",
+      "send_outcome_unknown": "Ein früherer Versand ist vielleicht schon weg. Kläre es mit dem Kunden, bevor du nochmals sendest.",
       "needs_confirmation": "Der Versand braucht deine Bestätigung.",
       "totals_unavailable": "Die MWST lässt sich nicht berechnen: im Kontenplan fehlt ein Konto.",
       "order_on_hold": "Der Auftrag ist angehalten: gib ihn zuerst frei.",
-      "incomplete_delivery": "Der Auftrag wird nur vollständig geliefert: es fehlt Ware am Lager oder eine Menge."
+      "incomplete_delivery": "Der Auftrag wird nur vollständig geliefert: es fehlt Ware am Lager oder eine Menge.",
+      "lot_required": "Wähle die Charge der markierten Position.",
+      "serial_required": "Wähle die Seriennummer der markierten Position.",
+      "lot_expired": "Diese Charge ist abgelaufen.",
+      "lot_day_unreadable": "Der letzte Tag dieser Charge ist kein Datum. Korrigiere ihn bei der Charge.",
+      "lot_held": "Diese Charge ist gesperrt.",
+      "contact_archived": "Der Kunde ist archiviert.",
+      "order_changed": "Der Auftrag wurde inzwischen geändert. Öffne ihn neu und ändere nochmals.",
+      "ship_day_old": "Das Lieferdatum liegt weit zurück.",
+      "charge_day_required": "Der Versand ist von einer früheren Rechnung offen. Erstelle die Rechnung im Auftrag und wähle dort sein Leistungsdatum.",
+      "shipping_rules_conflict": "Die Ware hat mehrere MWST-Sätze. Wähle in den Einstellungen: Versandkosten mit der ersten Rechnung oder anteilig nach der Ware.",
+      "lot_short_dated": "Eine Charge ist für diesen Kunden nicht mehr lange genug haltbar.",
+      "nothing_open": "Hier ist nichts mehr offen."
     },
     "unknownContact": "Unbekannter Kontakt",
     "unknownItem": "Unbekannter Artikel",
@@ -155,7 +189,7 @@
       "invoice": "Zu fakturieren"
     },
     "total": {
-      "net": "Total netto",
+      "net": "Netto",
       "vat": "MWST",
       "gross": "Total inkl. MWST"
     },
@@ -187,6 +221,7 @@
         "confirmed": "Bestätigt",
         "delivered": "Geliefert",
         "delivery_reversed": "Lieferschein storniert",
+        "delivery_line_reversed": "Position der Lieferung storniert",
         "invoice_draft": "Rechnungsentwurf",
         "invoice_issued": "Rechnung ausgestellt",
         "invoice_sent": "Rechnung versendet",
@@ -198,22 +233,48 @@
         "credit_note_cancelled": "Gutschrift storniert",
         "remainder_closed": "Rest gestrichen",
         "cancelled": "Storniert",
-        "other": "Geändert"
+        "other": "Geändert",
+        "changed": "Geändert",
+        "on_hold": "Angehalten",
+        "confirmation_taken_back": "Bestätigung zurückgenommen",
+        "released": "Freigegeben"
+      },
+      "line": "Position",
+      "field": {
+        "quantityMilli": "Menge",
+        "lineAdded": "Position dazu",
+        "lines": "Positionen",
+        "wantedOn": "Wunschtermin",
+        "promisedOn": "Liefertermin",
+        "expectedOn": "Liefertermin",
+        "title": "Titel",
+        "customerReference": "Bestellnummer des Kunden",
+        "deliveryAddress": "Lieferadresse",
+        "intro": "Einleitung",
+        "outro": "Schlusstext",
+        "notes": "Notizen",
+        "paymentTermsDays": "Zahlungsfrist",
+        "paymentTermsRule": "Zahlungsfrist zählt",
+        "shipPolicy": "Teillieferung",
+        "contactId": "Kunde",
+        "currency": "Währung"
+      },
+      "termsRule": {
+        "days": "ab Belegdatum",
+        "month_end_days": "ab Monatsende",
+        "days_month_end": "bis zum Monatsende danach"
       }
-    },
-    "gear": {
-      "columns": "Spalten"
     },
     "column": {
       "orderDate": "Bestelldatum",
       "expectedOn": "Liefertermin",
-      "total": "Total",
+      "total": "Total inkl. MWST",
       "customerReference": "Bestellnummer des Kunden",
       "paid": "Bezahlt"
     },
     "bulk": {
       "label": "Mehrere Aufträge",
-      "count": "{n} gewählt",
+      "count": "{n} ausgewählt",
       "confirm": "Bestätigen",
       "invoice": "Rechnung erstellen",
       "print": "Auftragsbestätigung",
@@ -222,7 +283,8 @@
       "done": "Erledigt",
       "refused": "Abgelehnt",
       "select": "Auftrag {row} auswählen",
-      "selectAll": "Alle Aufträge auswählen"
+      "selectAll": "Alle Aufträge auswählen",
+      "pick": "Rüstliste"
     },
     "accrual": {
       "title": "Abgrenzung am Jahresende",
@@ -234,16 +296,88 @@
       "drafted": "Angelegt",
       "stale": "Entwurf über {amount} ist veraltet: verwerfen und neu anlegen",
       "stalePosted": "Gebuchte Abgrenzung über {amount} weicht ab: stornieren und von Hand neu abgrenzen"
+    },
+    "deliver": {
+      "noLots": "Hier liegt nichts davon.",
+      "reserved": "reserviert",
+      "oldDay": "Weit zurück: Das Datum bestimmt den MWST-Satz",
+      "daysShort": "noch {left} Tage, der Kunde braucht {needed}",
+      "expired": "abgelaufen",
+      "goodUntil": "haltbar bis {day}",
+      "inStock": "{quantity} am Lager",
+      "reasonOldDay": "Grund für das alte Lieferdatum",
+      "reasonShort": "Grund für die kurze Haltbarkeit"
+    },
+    "substitute": {
+      "short": "Ersatz",
+      "for": "Ersatz für {name}",
+      "free": "{free} {unit} frei"
+    },
+    "pick": {
+      "draft": "Nicht auf der Liste: noch nicht bestätigt",
+      "cancelled": "Nicht auf der Liste: storniert",
+      "on_hold": "Nicht auf der Liste: angehalten",
+      "nothing_open": "Nicht auf der Liste: nichts offen",
+      "missing": "Es fehlt: {items}"
+    },
+    "chargeDay": {
+      "label": "Leistungsdatum {charge}",
+      "info": "Der Versand ist von einer früheren Rechnung offen. Das Datum bestimmt den MWST-Satz.",
+      "pick": "Lieferung wählen",
+      "none": "Rechnungsdatum",
+      "otherRate": "anderer MWST-Satz",
+      "one": "Leistungsdatum"
+    },
+    "why": {
+      "location": "Zuerst das Lager wählen",
+      "chargeDay": "Zuerst das Leistungsdatum wählen",
+      "lines": "Keine Position gewählt"
+    },
+    "toast": {
+      "confirmed": "Auftrag bestätigt",
+      "confirmedWhy": "Auftrag bestätigt, Grund: {reason}",
+      "undo": "Rückgängig",
+      "takenBack": "Auftrag ist wieder ein Entwurf",
+      "takeBackUnknown": "Keine Antwort: ob der Auftrag wieder ein Entwurf ist, ist nicht sicher. Versuche es noch einmal.",
+      "followed": {
+        "delivery_note": "Der Auftrag bleibt bestätigt: es gibt schon einen Lieferschein dazu.",
+        "invoice": "Der Auftrag bleibt bestätigt: es gibt schon eine Rechnung oder Gutschrift dazu.",
+        "purchase": "Der Auftrag bleibt bestätigt: dafür ist schon ein Einkauf angelegt.",
+        "accrual": "Der Auftrag bleibt bestätigt: er ist schon abgegrenzt.",
+        "remainder_closed": "Der Auftrag bleibt bestätigt: der Rest ist schon gestrichen.",
+        "confirmation_paper": "Der Auftrag bleibt bestätigt: die Auftragsbestätigung ist schon erstellt."
+      }
+    },
+    "stop": {
+      "customer": "Kunde",
+      "overdue": "Überfällig",
+      "blocked": "gesperrt",
+      "blockedSince": "gesperrt seit {date}",
+      "pausedUntil": "keine Aufträge bis {date}",
+      "endedOn": "beendet am {date}",
+      "why": "Trotzdem, weil",
+      "pick": "Grund wählen",
+      "pickFirst": "Der Kunde ist gesperrt: wähle einen Grund",
+      "noReasonHelps": "Der Kunde ist gesperrt. Hebe zuerst die Sperre auf.",
+      "reason": {
+        "payment_on_the_way": "Zahlung ist unterwegs",
+        "pays_in_advance": "Zahlt im Voraus",
+        "agreed": "So abgesprochen"
+      }
     }
   },
   "dn": {
     "action": {
       "render": "Lieferschein drucken / herunterladen",
+      "preview": "Entwurf drucken / herunterladen",
+      "parcel": "Paket erfassen",
       "reverse": "Lieferschein stornieren",
       "issue": "Ausgeben",
       "notify": "Versandmeldung senden",
       "renderMany": "Lieferscheine drucken",
-      "openOrders": "Aufträge öffnen"
+      "openOrders": "Aufträge öffnen",
+      "reverseOne": "1 Position stornieren",
+      "reverseSome": "{n} Positionen stornieren"
     },
     "filed": "Abgelegt",
     "status": {
@@ -268,7 +402,7 @@
   "help": {
     "SalesOrders": {
       "title": "Aufträge",
-      "body": "Die Brücke vom Auftrag über die Lieferung zur Rechnung. Bestätigen hält die Zuteilung fest, gebucht wird dabei nichts. Ein Lieferschein wird erstellt und ausgestellt; erst das Ausstellen bewegt den Lagerbestand. Die Rechnung entsteht daraus als Entwurf im Belegbereich, wo sie geprüft und gestellt wird. Rückstände zeigt der eigene Filter: bestellte Mengen, die noch nicht geliefert sind. Die Auftragsbestätigung zeigt Preise und MWST, wie die Rechnung sie bucht; abgelegt wird sie einmal pro Stand, nach einer Änderung als neue Fassung. Wo es eingeschaltet ist, hält «Anhalten» einen Auftrag mit Grund an: bis zur Freigabe wird er weder geliefert noch verrechnet.",
+      "body": "Die Brücke vom Auftrag über die Lieferung zur Rechnung. Bestätigen hält die Zuteilung fest, gebucht wird dabei nichts. Ein Lieferschein wird erstellt und ausgestellt; erst das Ausstellen bewegt den Lagerbestand. Die Rechnung entsteht daraus als Entwurf in den Belegen. Rückstände zeigt der eigene Filter: bestellte Mengen, die noch nicht geliefert sind. Die Auftragsbestätigung zeigt Preise und MWST, wie die Rechnung sie bucht; abgelegt wird sie einmal pro Stand, nach einer Änderung als neue Fassung. Wo es eingeschaltet ist, hält «Anhalten» einen Auftrag mit Grund an: bis zur Freigabe wird er weder geliefert noch verrechnet. Schon der Entwurf des Lieferscheins lässt sich zum Packen drucken. Sind die Paketfelder eingeschaltet, kannst du die Sendungsnummer später nachtragen.",
       "concepts": [],
       "docsPath": "introduction"
     }

@@ -39,7 +39,6 @@
 .members-invite {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--t-space-1);
   margin-bottom: var(--t-space-3);
 }
@@ -55,33 +54,140 @@
 }
 
 .members-invite-email {
+  /* A width, not a basis: the line is as wide as its fields, so it does not break beside free room. */
+  flex: 0 1 auto;
   width: 20rem;
-  max-width: 100%;
+  min-width: 12rem;
 }
 
 .members-invite-role {
   width: 12rem;
 }
 
-/* A role is a value; its pencil appears on hover or focus of the row (DataTable `.row-reveal`). */
-.members-role-value {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--t-space-0-5);
-}
-
 /* --- Roster cells (inside the shared DataTable) ---------------------------------------------- */
 
 .members-person {
-  display: block;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  white-space: nowrap;
 }
 
-.members-actor {
-  display: block;
+/* «du» beside one's own name and the agent's word: support ink, never a pill. */
+.members-self,
+.members-kind-word {
   color: var(--t-text-dim);
   font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
 }
+
+/* «du» stays one word beside a name that wraps. */
+.members-self {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* D281 V4: a member whose role combines a separated pair; the glyph with its count, in ink. */
+.members-conflict-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--t-font-sm);
+}
+
+.members-conflict-mark svg,
+.members-chip svg {
+  color: var(--t-warn);
+  flex: 0 0 auto;
+}
+
+/* D288 line 8: a head chip is --t-bg-soft, one height, no border, one line; pressed narrows the roster. */
+.members-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.members-chip[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1px var(--t-text-dim);
+}
+
+.members-chip:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
+/* The phone carries the heads behind one icon (D262); wider windows show them over the list. */
+.members-phone-head {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* --- The open row (D288 line 7): the person's facts on a line, their areas over the whole width --- */
+
+.members-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+.members-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-0-5) var(--t-space-4);
+  margin: 0;
+  font-size: var(--t-font-body);
+}
+
+.members-facts dt {
+  color: var(--t-text-dim);
+}
+
+.members-facts dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.members-facts__row {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.members-date {
+  width: 10rem;
+}
+
+/* «Rolle Buchhaltung ›»: the value as a quiet button (no underlined link), on the elevated ground like a field. */
+.members-rolelink {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  cursor: pointer;
+}
+
+.members-rolelink:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
 
 /* The join date reads with tabular figures so the column lines up, though it is text and left-aligned
    (a date is not money, so it is not a `numeric` DataTable column). */
@@ -90,7 +196,7 @@
 }
 
 .members-role-select {
-  min-width: 10rem;
+  max-width: 14rem;
 }
 
 /* --- The fixed-role mark ------------------------------------------------------------------- */
@@ -101,126 +207,687 @@
   align-items: center;
   gap: var(--t-space-0-5);
   color: var(--t-text-dim);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  border-radius: var(--t-radius-sm);
+  vertical-align: top;
 }
 
-/* --- Roles tab ------------------------------------------------------------------------------- */
+.members-pill--fixed svg {
+  width: 14px;
+  height: 14px;
+}
 
-.members-roles {
+/* --- The lists --------------------------------------------------------------------------------- */
+
+.members-list {
   display: flex;
   flex-direction: column;
-  gap: var(--t-space-2);
+  gap: var(--t-space-1);
+  min-width: 0;
 }
 
-.members-role-list {
-  list-style: none;
+/* A table never stands on the page's own colour (DESIGN.md): each list is a card, its heads on it. `clip`, not `hidden`:
+   the heads still stick below the page header. */
+.members-list > .data-table-wrap {
+  overflow: clip;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+}
+
+.members-list > .data-table-wrap .data-table thead th,
+.members-list > .data-table-wrap .data-table-head-bar__in {
+  background: var(--t-bg-elev);
+}
+
+.members-list > .data-table-wrap .data-table > tbody:last-child > tr:last-child > :is(td, th) {
+  border-bottom: 0;
+}
+
+.members-phone-head {
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.members-phone-head:empty {
+  display: none;
+}
+
+.members-dim {
+  color: var(--t-text-dim);
+}
+
+.members-person__name {
+  max-width: 18rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The right end of a phone's line: what the row is about, dim, before its chevron. */
+.members-narrow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  color: var(--t-text-dim);
+}
+
+/* «Rolle Buchhaltung ×»: the list shows this role's people only. */
+.members-only {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  height: var(--t-control-h);
+  align-self: flex-start;
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  cursor: pointer;
+}
+
+.members-conflict-mark button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  /* The target is 24 px high, the line it stands in stays 20: rows with and without a mark are even. */
+  margin-block: -2px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.members-conflict-mark button:hover {
+  background: var(--t-bg-soft);
+}
+
+.members-only:focus-visible,
+.members-conflict-mark button:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
+/* --- The bar for ticked people ------------------------------------------------------------------- */
+
+.members-bulk {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.members-bulk__count {
+  margin-inline-end: var(--t-space-1);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.members-bulk__act,
+.members-bulk .overflow-menu-trigger {
+  gap: var(--t-space-0-5);
+  height: 28px;
+  min-height: 28px;
+}
+
+.members-bulk__date {
+  width: 8.5rem;
+}
+
+.members-bulk__date input {
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+}
+
+.members-bulk__space,
+.role-open__space {
+  flex: 1 1 0;
+}
+
+/* `admin.bulk_bar = foot`: the same bar under the list, always in the window. */
+.members-bulk-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--t-z-raised);
+  padding: var(--t-space-0-5) var(--t-space-2);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+}
+
+@media (max-width: 719px) {
+  .members-bulk {
+    gap: var(--t-space-0-5);
+  }
+
+  .members-bulk__pause > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  /* The calendar's sign is the whole control; its field stays for a keyboard. */
+  .members-bulk__date {
+    width: 44px;
+  }
+
+  .members-bulk__date input.field.date-field__input {
+    padding: 0;
+    border-color: transparent;
+    background: none;
+  }
+
+  .members-bulk__date input.field.date-field__input::placeholder {
+    color: transparent;
+  }
+
+  .members-bulk__date .date-field__glyph {
+    inset: 0;
+    align-items: center;
+    justify-content: center;
+    color: var(--t-text);
+  }
+
+  .members-bulk__pause {
+    justify-content: center;
+    width: 44px;
+    border-color: transparent;
+    background: none;
+  }
+
+  .members-list > .data-table-wrap[data-head-bar] thead th:not(.data-table-check) > * {
+    display: none;
+  }
+
+  /* Sorting and choosing stand at the end of the tabs' line. */
+  .members-list > .members-phone-head {
+    align-self: flex-end;
+    height: 44px;
+    margin-block: calc(-44px - var(--t-space-2)) var(--t-space-1);
+  }
+}
+
+/* --- An open role (the pick of 23.12.2026): one word per area ------------------------------------ */
+
+.role-open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  /* What is in the open row never makes the list wider than its card. */
+  width: 0;
+  min-width: 100%;
+  padding-block: var(--t-space-0-5) var(--t-space-1);
+  white-space: normal;
+}
+
+.role-open__tools,
+.role-open__conflict,
+.role-open__origin,
+.role-open__pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin: 0;
+}
+
+.role-open__tools {
+  min-height: var(--t-control-h);
+}
+
+.role-open__name {
+  width: 16rem;
+  max-width: 100%;
+  background: var(--t-bg-elev);
+}
+
+.role-open__people {
+  margin-inline-start: calc(var(--t-space-1) * -1);
+  height: var(--t-control-h);
+  background: none;
+  font-size: var(--t-font-body);
+}
+
+.role-open__people:hover {
+  background: var(--t-bg-elev);
+}
+
+.role-open__origin {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.role-open__chip {
+  padding: 2px var(--t-space-1);
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+}
+
+.role-open__acts {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-inline-start: auto;
+}
+
+.role-open__conflict > span {
+  max-width: calc(100% - 24px);
+}
+
+.role-open__conflict > svg {
+  flex: 0 0 auto;
+  color: var(--t-warn);
+}
+
+.role-open__history {
+  max-height: 15rem;
+  overflow-y: auto;
   margin: 0;
   padding: 0;
+  list-style: none;
+  font-size: var(--t-font-md);
+}
+
+.role-open__history li {
   display: flex;
-  flex-direction: column;
   gap: var(--t-space-2);
+  padding-block: var(--t-space-0-5);
 }
 
-.members-role {
-  padding: var(--t-space-2);
+.role-open__when {
+  min-width: 6rem;
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
 }
 
-.members-role-head {
+/* One column per kind of word, so who did it stands below who did it. */
+.role-open__when + span {
+  min-width: 9rem;
+}
+
+.role-open__who {
+  color: var(--t-text-dim);
+}
+
+.role-areas {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  column-gap: var(--t-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.role-areas__row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--t-space-2);
-}
-
-.members-role-name {
-  font-weight: 600;
-}
-
-.members-role-actions {
-  display: inline-flex;
   gap: var(--t-space-1);
+  min-width: 0;
+  min-height: 36px;
+  border-bottom: 1px solid var(--t-border);
 }
 
-.members-role-caps,
-.members-role-count {
-  margin: var(--t-space-0-5) 0 0;
+.role-areas__area {
+  min-width: 0;
+  padding-block: 2px;
   color: var(--t-text-dim);
-  font-size: var(--t-font-body);
-  line-height: var(--t-lh-body);
-}
-
-/* --- Capability editor ----------------------------------------------------------------------- */
-
-.members-role-editor {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-2);
-  padding: var(--t-space-2);
-}
-
-.members-cap-group {
-  border: none;
-  border-top: 1px solid var(--t-border);
-  margin: 0;
-  padding: var(--t-space-1) 0 0;
-  display: grid;
-  /*
-   * `auto-fit` with a 16rem floor rather than a fixed column count: "Automatisierungen verwalten"
-   * and "MWST-Konfiguration verwalten" are the widest labels this grid will ever hold, and a
-   * fixed-width chip layout would truncate exactly the German compounds a Swiss operator reads.
-   */
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-  gap: var(--t-space-0-5) var(--t-space-2);
-}
-
-.members-cap-group legend {
-  color: var(--t-text-dim);
-  font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
-  font-weight: 600;
-  padding: 0 var(--t-space-0-5) 0 0;
 }
 
-/*
- * TAP TARGET, to `brand/DESIGN.md`'s number: "Tap targets are at least 44px".
- *
- * Measured before this rule existed, off the live editor: the label was 268x21 with a 13x13 native
- * box inside it. WIDTH was never the problem and HEIGHT was, which is the kind of miss that survives
- * review because the row looks fine and only a ruler disagrees.
- *
- * The `<label>` is what is sized, because the LABEL is the target: it WRAPS the input, so a pointer
- * anywhere across those 268px toggles the control. That is the design law's own "style the control
- * or wrap it", and it buys the full 44px without a 44px checkbox, which at this density would be a
- * caricature. The painted box gets a modest bump so it does not read as a 13px dot on a 44px row.
- *
- * The native control is styled, never replaced. A div with a click handler would trade a measurable
- * failure for an invisible one: the real input carries the label association, the focus ring and the
- * space-bar behaviour, and none of those survive the swap.
- *
- * ON THE CITATION, because the next person to read this will check it. DESIGN.md and the shared
- * canon both cite 44px to "WCAG 2.5.5". Fetched from the normative text on 29.07.2026, 2.5.5 Target
- * Size (Enhanced) is 44x44 at Level **AAA**; the Level AA criterion is 2.5.8 Target Size (Minimum)
- * at **24x24**. So 44px here is TILL's own standard (and Apple HIG's), stricter than AA rather than
- * required by it. The number is kept because it is the design law; only the citation is loose.
- */
-.members-cap {
+.role-areas__menu {
+  flex: 0 0 auto;
+}
+
+.role-areas__word {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--t-text);
+  white-space: nowrap;
+}
+
+button.role-areas__word {
+  min-height: 32px;
+  margin-inline-end: calc(var(--t-space-0-5) * -1);
+  padding: 0 var(--t-space-0-5);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  font: inherit;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+button.role-areas__word:hover,
+button.role-areas__word[aria-expanded='true'] {
+  background: var(--t-bg-elev);
+}
+
+button.role-areas__word:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
+.role-areas__word > svg {
+  color: var(--t-text-dim);
+}
+
+.role-areas__word > .role-areas__warn {
+  flex: none;
+  margin-inline-end: 2px;
+  color: var(--t-warn);
+}
+
+.role-areas__word--none,
+.role-areas__word--none > svg {
+  color: var(--t-text-dim);
+}
+
+/* The roles side by side (view B): areas down, roles across, the same words as in an open role. */
+.members-look {
   display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+  margin-inline-start: auto;
+}
+
+.role-compare {
+  padding: 0 var(--t-space-2) var(--t-space-0-5);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-lg);
+  background: var(--t-bg-elev);
+}
+
+.role-compare__table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--t-font-body);
+}
+
+.role-compare__table th,
+.role-compare__table td {
+  height: 40px;
+  padding: 0 var(--t-space-1) 0 0;
+  border-bottom: 1px solid var(--t-border);
+  font-weight: 400;
+  text-align: start;
+}
+
+.role-compare__table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.role-compare__table thead {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.role-compare__area {
+  width: 200px;
+}
+
+.role-compare__table .role-areas__area {
+  color: var(--t-text);
+}
+
+.role-compare__role,
+.role-compare__choose {
+  display: inline-flex;
   align-items: center;
   gap: var(--t-space-0-5);
-  min-block-size: 44px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
 
-.members-cap input[type='checkbox'] {
-  inline-size: 16px;
-  block-size: 16px;
+.role-compare__role > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.role-compare__role > svg {
   flex: none;
 }
 
-.members-role-editor-actions {
+.role-compare__role > .role-areas__warn {
+  color: var(--t-warn);
+}
+
+.role-compare__role:hover,
+.role-compare__choose:hover,
+.role-compare__choose[aria-expanded='true'] {
+  color: var(--t-text);
+}
+
+.role-compare__role:focus-visible,
+.role-compare__choose:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
+/* A word with both ticks takes a second line rather than the next role's room. */
+.role-compare .role-areas__word {
+  text-align: start;
+  white-space: normal;
+}
+
+.role-compare .role-areas__word > svg {
+  flex: none;
+}
+
+/* The word starts on the column's edge, also as a control. */
+.role-compare button.role-areas__word {
+  margin-inline: calc(var(--t-space-0-5) * -1) 0;
+}
+
+.role-compare button.role-areas__word:hover,
+.role-compare button.role-areas__word[aria-expanded='true'] {
+  background: var(--t-bg-soft);
+}
+
+.role-compare__table .role-compare__single > td {
+  height: auto;
+  padding-block: 0 var(--t-space-1);
+}
+
+.role-compare .role-single {
+  border-top: 0;
+}
+
+.role-compare__same {
+  color: var(--t-text-dim);
+}
+
+@media (max-width: 719px) {
+  /* The look of the roles stands on its own line under the tabs, sorting at its end. */
+  .members .tabs-row {
+    flex-wrap: wrap;
+    padding-bottom: var(--t-space-0-5);
+  }
+
+  .members-look {
+    flex: 1 0 100%;
+    min-height: 44px;
+    align-items: center;
+    margin-inline-start: 0;
+  }
+
+  .role-compare {
+    padding-inline: var(--t-space-1);
+  }
+
+  .role-compare__area {
+    width: 34%;
+  }
+
+  .role-compare__table th,
+  .role-compare__table td {
+    height: 44px;
+  }
+
+  .role-compare__table .role-areas__area {
+    hyphens: auto;
+  }
+
+  /* A word whole before its sign: the menu opens from the word. */
+  .role-compare__table tbody button.role-areas__word > svg:last-child {
+    display: none;
+  }
+
+  .role-compare button.role-areas__word {
+    min-height: 44px;
+  }
+}
+
+/* The single activities of one area, under the words. */
+.role-single {
   display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  padding-top: var(--t-space-1);
+  border-top: 1px solid var(--t-text-dim);
+}
+
+.role-single__head {
+  display: flex;
+  align-items: center;
   gap: var(--t-space-1);
+}
+
+.role-single__head h3 {
+  margin: 0;
+  font-size: var(--t-font-body);
+  font-weight: 600;
+  outline: none;
+}
+
+.role-single__search {
+  width: 14rem;
+}
+
+.role-single__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+  column-gap: var(--t-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.role-single__list--actions {
+  padding-top: var(--t-space-0-5);
+  border-top: 1px solid var(--t-border);
+}
+
+.role-single__list label,
+.role-single__borrowed {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 30px;
+}
+
+.role-single__list label {
+  cursor: pointer;
+}
+
+.role-single__list input[type='checkbox'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.role-single__name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.role-single__step {
+  flex: none;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.role-open__pending {
+  position: sticky;
+  bottom: 0;
+  justify-content: flex-end;
+  padding-block: var(--t-space-1);
+  background: var(--t-bg-soft);
+}
+
+@media (max-width: 719px) {
+  .role-open__name {
+    width: 100%;
+  }
+
+  /* When and what on the first line, who below. */
+  .role-open__history li {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .role-open__when {
+    min-width: 9rem;
+  }
+
+  .role-open__who {
+    flex-basis: 100%;
+  }
+
+  .role-areas,
+  .role-single__list {
+    grid-template-columns: 1fr;
+  }
+
+  /* What it is and its cross on the first line, the act and the search below. */
+  .role-single__head {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .role-single__head h3 {
+    flex: 1 1 calc(100% - 44px - var(--t-space-1));
+    min-width: 0;
+  }
+
+  .role-single__head > .role-open__space {
+    display: none;
+  }
+
+  .role-single__head > :not(h3, :last-child) {
+    order: 1;
+    margin-inline-start: calc(-1 * var(--t-space-1));
+  }
+}
+
+@media (pointer: coarse) {
+  .role-areas__row,
+  .role-single__list label {
+    min-height: 44px;
+  }
+
+  button.role-areas__word {
+    min-height: 44px;
+  }
 }
 
 /* --- Phase 2c (F-11): the agent word, the revoke confirm ----------------------------------- */
@@ -265,4 +932,440 @@
 .members-device-body {
   margin: 0;
   color: var(--t-text-dim);
+}
+
+/* The Team-profile notice's two actions (G23 US-G23.20): the «Vorschau» link and the close icon, on one line. */
+.members-hint-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* The role is changed in the row (story 3.2): a control one step lower than the row, so lines stay even. */
+@media (pointer: fine) {
+  .members-list .members-role-select .select-trigger {
+    height: 28px;
+    min-height: 28px;
+  }
+}
+
+/* A window with less room for the list (a laptop): the marks keep their sign, so a name is never one letter. */
+.members-list[data-room] .members-conflict-mark__word {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.members-list[data-room] tr:not(.data-table-detail-row) .members-role-select {
+  max-width: 12rem;
+}
+
+/* A name longer than its column takes a second line; it is never cut. */
+.members-list[data-room] .members-person__name {
+  overflow: visible;
+  white-space: normal;
+}
+
+.members-list[data-room='little'] tr:not(.data-table-detail-row) .members-role-select {
+  max-width: 9.5rem;
+}
+
+/* The place kept for «Filter entfernen» goes to the names and addresses; the sign takes it back when a filter is set. */
+.members-list .hf-slot:empty {
+  display: none;
+}
+
+/* A phone's list has no head: a line is a name and what it is, sorting and choosing stand beside the tabs. */
+@media (max-width: 719px) {
+  /* The signs at the end of a line stand close together: the room belongs to the name and the role. */
+  :is(.members-list, .members-answer) .data-table-wrap .data-table > tbody > tr > td[data-align='end']:not([colspan]) {
+    padding-block: 0;
+    padding-inline: 0 var(--t-space-1);
+  }
+
+  :is(.members-list, .members-answer) .data-table-wrap .data-table > tbody > tr > td[data-align='end']:not([colspan], :last-child) {
+    padding-inline-end: 0;
+  }
+
+  .members-list > .data-table-wrap:not([data-head-bar]) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  /* One fact per line; the role's field takes the line. */
+  .members-facts__row {
+    flex: 1 1 100%;
+  }
+
+  .members-facts__row dt {
+    flex: 0 0 6.5rem;
+  }
+
+  .members-facts__row dd {
+    flex: 1 1 auto;
+  }
+
+  .members-facts__row .members-role-select {
+    max-width: 100%;
+  }
+
+  .members-list > .data-table-wrap .data-table-row > .data-table-expand {
+    padding-inline: 0;
+  }
+
+  .role-open {
+    padding-top: var(--t-space-1);
+  }
+}
+
+/* A phone's line: the name is whole, what it is stands at the end or, without room, below it. */
+.members-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-1);
+}
+
+.members-line > .members-person {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.members-line > .members-narrow {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.members-line .members-person__name {
+  max-width: none;
+  overflow: visible;
+  white-space: normal;
+}
+
+.members-line > :is(.members-person, .members-narrow) {
+  max-width: 100%;
+}
+
+/* A count is short and never cut; the role's name gives way. */
+.members-line > .members-narrow--whole {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The lock before its people: one sign size on every line. */
+.members-narrow > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.members-narrow__word {
+  white-space: normal;
+}
+
+.members-detail .role-areas {
+  grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
+}
+
+/* --- The question field and its answers (US-A24.89) ------------------------------------------- */
+
+.members-ask {
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  width: 30rem;
+}
+
+.members-chip + .members-ask {
+  margin-inline-start: var(--t-space-1);
+}
+
+.members-ask__field {
+  flex: 1 1 auto;
+  max-width: none;
+}
+
+.members-ask__field .filter-bar-input.field {
+  padding-right: calc(var(--t-space-1) + 32px);
+  font-size: var(--t-font-md);
+  text-overflow: ellipsis;
+}
+
+.members-ask__clear {
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  transform: translateY(-50%);
+}
+
+/* The field takes the free room of the head; the title and the actions keep theirs. */
+.surface-header-titles:has(.members-ask),
+.surface-header-titleline:has(.members-ask) {
+  flex: 1 1 auto;
+}
+
+.surface-header-aside:has(.members-ask) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.members-ask__list {
+  max-height: min(26rem, 60vh);
+  overflow-y: auto;
+  padding: var(--t-space-0-5);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay);
+  font-size: var(--t-font-md);
+}
+
+.members-ask__group {
+  padding: var(--t-space-0-5) var(--t-space-1);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.members-ask__line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  padding: 6px var(--t-space-1);
+  border-radius: var(--t-radius-sm);
+  cursor: pointer;
+}
+
+.members-ask__line[data-active] {
+  background: var(--t-bg-soft);
+}
+
+.members-ask__beside {
+  flex: none;
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* An answer is one card: its sentence, then its lines. */
+.members-answer {
+  overflow: clip;
+  min-width: 0;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+}
+
+.members-answer .data-table thead th,
+.members-answer .data-table-head-bar__in {
+  background: var(--t-bg-elev);
+}
+
+.members-answer .data-table > tbody:last-child > tr:last-child > :is(td, th) {
+  border-bottom: 0;
+}
+
+.members-answer__head,
+.members-need__today {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+  padding: var(--t-space-1) var(--t-cell-pad-x);
+  border-bottom: 1px solid var(--t-border);
+  font-size: var(--t-font-md);
+}
+
+.members-answer__head h2 {
+  margin: 0;
+  font-size: var(--t-font-md);
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+.members-answer__head h2:focus {
+  outline: none;
+}
+
+.members-answer__roles {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  margin-inline-start: auto;
+}
+
+.members-ask__act {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  /* The word ends where the lock's word ends. */
+  margin-inline-end: -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  cursor: pointer;
+}
+
+.members-ask__act:hover:not(:disabled) {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+}
+
+.members-ask__act:focus-visible,
+.members-need__more:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
+.members-need__change {
+  display: block;
+  font-weight: 600;
+  white-space: normal;
+}
+
+@media (min-width: 720px) {
+  .members-need__change {
+    width: clamp(14rem, 24vw, 27rem);
+  }
+}
+
+/* What follows is read in full: these lines wrap, whatever a list's lines do. */
+.members-need .data-table-wrap .data-table .data-table-row > :is(td, th) {
+  height: auto;
+  padding-block: var(--t-space-1);
+  overflow: visible;
+  white-space: normal;
+  vertical-align: middle;
+}
+
+.members-need .data-table-wrap .data-table .data-table-row > :is(td, th)[data-fill] > * {
+  overflow: visible;
+  white-space: normal;
+}
+
+/* A page's head never folds a chip in two; the field gives way. */
+.surface-header-titleline:has(.members-ask) > .hints-chip-root {
+  flex: none;
+  white-space: nowrap;
+}
+
+.members-need__effect {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.members-need__conflict {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.members-need__conflict svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--t-warn);
+}
+
+/* The answer stands where the list of people stood. */
+.members-need {
+  margin-top: var(--t-space-1);
+}
+
+.members-need__people {
+  white-space: nowrap;
+}
+
+.members-need__more {
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.members-need__met {
+  margin: 0;
+  padding: var(--t-space-2) var(--t-cell-pad-x);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.members-need__line {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+}
+
+.members-need__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-1);
+}
+
+@media (max-width: 767px) {
+  /* The field has its own line under the title and the actions. */
+  .surface-header-aside:has(.members-ask) {
+    display: contents;
+  }
+
+  .members-ask {
+    order: 4;
+    flex: 1 1 100%;
+    width: 100%;
+    margin-top: var(--t-space-0-5);
+  }
+
+  .surface-header-aside:has(.members-ask) > .members-chip {
+    order: 5;
+    margin-top: var(--t-space-1);
+  }
+
+  .members-chip + .members-ask {
+    margin-inline-start: 0;
+  }
+
+  .members-answer__roles {
+    margin-inline-start: 0;
+  }
+
+  .members-answer .data-table-wrap:not([data-head-bar]) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  /* The lock stands where the act stands: one size, one middle, a finger high, each with its word. */
+  .members-ask__act,
+  :is(.members-list, .members-answer) td[data-align='end'] > .members-pill--fixed {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    margin: 0;
+    padding: 0;
+    vertical-align: middle;
+  }
+
+  /* The word is the act here; its circle would take the room of the name. */
+  .members-ask__act > svg {
+    display: none;
+  }
 }

@@ -310,7 +310,7 @@ test('a foreign workspace can neither dispose the asset nor read its disposal, a
 test('a disposal dated in a hard-locked period is refused and writes NOTHING', () => {
   const { ctx, store, workspaceId, acc, activeAsset } = setup();
   const id = activeAsset(1_200_000);
-  const sealed = lockPeriodSealed(ctx, { period: '2026-07', reason: 'vat_filed', idempotencyKey: 'lk' });
+  const sealed = lockPeriodSealed(ctx, { period: '2026', reason: 'year_close', idempotencyKey: 'lk' });
   assert.equal(sealed.ok, true, JSON.stringify(sealed));
   const before = journalCount(store, workspaceId);
   const r = dispose(ctx, id, acc, { disposalDate: '2026-07-15' });

@@ -60,7 +60,7 @@ test('served transport: a member who creates a workspace is its owner, and can r
     // LOCAL provisioning: mandate one exists and Bob is invited as a bookkeeper (M01 order).
     const w1 = call(local.deps, 'create_workspace', { name: 'Mandate One', idempotencyKey: 'ws1' });
     assert.equal(w1.ok, true, JSON.stringify(w1));
-    const invited = call(local.deps, 'invite_member', { workspaceId: w1.workspaceId, email: BOB, role: 'bookkeeper', idempotencyKey: 'inv-bob' });
+    const invited = call({ ...local.deps, actor: 'studio' }, 'invite_member', { workspaceId: w1.workspaceId, email: BOB, role: 'bookkeeper', idempotencyKey: 'inv-bob' });
     assert.equal(invited.ok, true, JSON.stringify(invited));
 
     // SERVED: Bob redeems through the door, then reconnects (identity is pinned at initialize).
@@ -103,7 +103,7 @@ test('served transport: a member who creates a workspace is its owner, and can r
 test('engine seam: the seating lands on the A03 audit chain as claim_owner, by the served actor', () => {
   const deps = freshDeps();
   const w1 = mintWorkspace(deps, 'Mandate One', 'ws1').workspaceId;
-  const invited = call(deps, 'invite_member', { workspaceId: w1, email: BOB, role: 'bookkeeper', idempotencyKey: 'inv' });
+  const invited = call({ ...deps, actor: 'studio' }, 'invite_member', { workspaceId: w1, email: BOB, role: 'bookkeeper', idempotencyKey: 'inv' });
   assert.equal(invited.ok, true);
   const asBobStranger = { ...deps, ...resolveServedActor(deps.store, BOB) };
   assert.equal(call(asBobStranger, 'accept_invite', { token: invited.token }).ok, true);

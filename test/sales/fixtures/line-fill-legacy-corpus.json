@@ -114,7 +114,7 @@
       "field": "unitPriceMinor",
       "position": 1,
       "value": -500,
-      "reason": "a position cannot be negative: discounts are not implemented yet, so reduce the unit price or remove the position instead",
+      "reason": "a position cannot be negative: give the position a discount, reduce the unit price or remove the position instead",
       "ok": false,
       "error": "invalid_line"
     },

@@ -6,6 +6,7 @@
  */
 
 const QUEUE: Readonly<Record<string, { area: string; kind: string }>> = {
+  restored_agent_powers: { area: 'system', kind: 'do' },
   agent_action_bank: { area: 'bank', kind: 'approve' },
   agent_action: { area: 'system', kind: 'approve' },
   qr_match: { area: 'bank', kind: 'note' },
@@ -15,6 +16,7 @@ const QUEUE: Readonly<Record<string, { area: string; kind: string }>> = {
   bank_statement_gap: { area: 'bank', kind: 'do' },
   bank_lines_waiting: { area: 'bank', kind: 'do' },
   bank_fetch_failed: { area: 'bank', kind: 'do' },
+  bank_account_watch: { area: 'bank', kind: 'do' },
   bank_keys_review: { area: 'bank', kind: 'do' },
   bank_activation: { area: 'bank', kind: 'do' },
   autopilot: { area: 'bank', kind: 'note' },

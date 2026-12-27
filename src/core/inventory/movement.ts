@@ -34,10 +34,20 @@
  * path here that writes one row and then returns a rejection.
  */
 
+import { lotDay } from './lotDay.js';
 import type { WorkspaceContext } from '../context.js';
+import { isCalendarDate } from '../instance/dates.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { billedGoodsWarning, projectOfMovement, sameProject } from './projectGoods.js';
+import type { ProjectStamp } from './projectGoods.js';
 import { getSetting } from '../settings/settings.js';
+// D00 slice G3 (US-D00.44, .45): the site rules both engines meet here, called, never copied.
+import { decideSiteMovement, assertSiteMovement, recordMovementOverride, siteAllowsNegative, SiteMovementRefused } from '../sales/itemSite.js';
+import type { SiteMovementFacts, BlockOverrideAsk, BlockWarningStamp } from '../sales/itemSite.js';
+// D01 §12: the low-stock crossing of the act, noted at the one writer.
+import { noteStockWrite } from '../stock/crossingFrame.js';
+import { reservedForOther, reservedIsRefused, reservedRefusal } from '../stock/lotAsks.js';
 
 /**
  * §H-ENUM, the movement types (spec §4). Core types are fixed and validated at the verb boundary,
@@ -137,7 +147,7 @@ interface SerialRow {
   current_location_id: string | null;
 }
 
-function readSerial(ctx: WorkspaceContext, id: string): SerialRow | undefined {
+export function readSerial(ctx: WorkspaceContext, id: string): SerialRow | undefined {
   return ctx.store.db
     .prepare(
       'SELECT id, item_id, lot_id, number, status, current_location_id FROM serial WHERE workspace_id = ? AND id = ?',
@@ -181,16 +191,15 @@ function serialOnHand(ctx: WorkspaceContext, serialId: string): number {
  * qty) sets the status to `returned` while the ledger sum goes to 1, and that unit is genuinely back
  * on the shelf: the status says out, the sum says held, and refusing a further receipt is the right
  * answer. On-hand is always `SUM(stock_movement.qty)` and never a stored column (invariant b), while
- * `serial.status` is a projection, so the SUM is the one that cannot be stale. (The same drift lets
- * `serialArchive` archive a serial the ledger still holds. That is J01's hole to close, filed
- * against J01; this guard is unaffected by it, because it never reads the status to decide.) The
+ * `serial.status` is a projection, so the SUM is the one that cannot be stale. (`serialArchive`
+ * asks the movements too, D01 §13.) The
  * status is carried in the rejection so the caller sees what J01 believed at the time.
  *
  * Returns a Result, never a throw: the caller is inside `ctx.store.tx`, which COMMITS what it has
  * when a rejection is returned, so this runs BEFORE the INSERT, and a thrown FK error is not a
  * substitute for a structured refusal.
  */
-function serialAlreadyInStock(
+export function serialAlreadyInStock(
   ctx: WorkspaceContext,
   serial: SerialRow,
   qty: number,
@@ -226,12 +235,51 @@ export function allowNegativeStock(ctx: WorkspaceContext): boolean {
 }
 
 /**
+ * D00 G3 (US-D00.45, ort-negative): the posture for ONE item at ONE location, the one answer both engines' negative
+ * guards read. The item's warehouse row decides when `inventory.negative_by_site` and `items.site_records` are on and
+ * it says yes or no; otherwise the company posture above, exactly as before.
+ */
+export function allowNegativeStockAt(ctx: WorkspaceContext, itemId: string, locationId: string): boolean {
+  return siteAllowsNegative(ctx, itemId, locationId) ?? allowNegativeStock(ctx);
+}
+
+/**
+ * D00 G3 (D299, 20.12.2026): the site rule of a NEW movement, asked by every caller of both engines (D01
+ * `recordStockMove`, its stocktake, J02 `inventoryMove` / `inventoryTransfer`) before its transaction, so a refusal is
+ * answered by name and a person's override ask is decided once (`decideSiteMovement`). The same judge runs again inside
+ * the ONE writer of both engines (`writeMovement`, through `assertSiteMovement`), so a path that forgot to ask still cannot
+ * write past it. The facts are the row about to be written; no caller-supplied reference is among them.
+ */
+export function guardSiteMovement(
+  ctx: WorkspaceContext,
+  facts: Omit<SiteMovementFacts, 'override'>,
+  ask: BlockOverrideAsk = {},
+): ReturnType<typeof decideSiteMovement> {
+  return decideSiteMovement(ctx, facts, ask);
+}
+
+/**
+ * The facts of a J02 row as its writer sees them (the chokepoint's input). The reversal link is the engine's own
+ * `ref_movement_id` on an inbound `return` (J02 writes it on a cost-only row only, so a J02 quantity row never
+ * carries one: `validateMoveInput`); never `source_document_*`.
+ */
+function siteFactsOf(m: RawMovement): SiteMovementFacts {
+  return {
+    itemId: m.itemId,
+    locationId: m.locationId,
+    qty: m.qty,
+    reversesMovementId: m.relabelsMovementId ?? (m.movementType === 'return' && m.qty > 0 ? m.refMovementId : null),
+    override: m.siteOverride ?? null,
+  };
+}
+
+/**
  * On-hand for the EXACT filter a movement touches, as an inclusive SUM (invariant b). Used by the
  * negative-stock guard: the balance that must not go below zero is the one for this item x location,
  * further narrowed by lot / serial when the movement carries them, so a lot-tracked issue cannot
  * overdraw one lot even while the location total is positive.
  */
-function balanceFor(
+export function balanceFor(
   ctx: WorkspaceContext,
   f: { itemId: string; locationId: string; lotId: string | null; serialId: string | null },
 ): number {
@@ -286,6 +334,10 @@ export interface InventoryMovement {
   cancelsMovementId: string | null;
   /** D01 §11: on an outbound movement, the quantity its linked returns cancel (0 otherwise). */
   cancelledQty: number;
+  /** US-J02.9: the job the goods left for or came back from. Absent on every other movement. */
+  projectId?: string;
+  phaseId?: string;
+  projectReason?: string;
 }
 
 interface MovementDbRow {
@@ -309,7 +361,19 @@ interface MovementDbRow {
   created_by: string | null;
   idempotency_key: string;
   cancelled_qty: number;
+  project_id: string | null;
+  phase_id: string | null;
+  project_reason: string | null;
 }
+
+/**
+ * The type of a row in SQL, the exact rule `mapMovement` applies to one (D01 §12): the column, else, for a row D01
+ * wrote before it filled the column, the type its reason and sign imply. Every read that filters or groups by type
+ * uses it, so an old count or transfer is found under the name the history shows it by. `a` is the row's alias.
+ */
+export const movementTypeSql = (a: string): string => `COALESCE(NULLIF(${a}.movement_type, ''), CASE ${a}.reason
+    WHEN 'transfer' THEN CASE WHEN ${a}.qty >= 0 THEN 'transfer_in' ELSE 'transfer_out' END
+    WHEN 'adjust' THEN 'adjustment' ELSE ${a}.reason END)`;
 
 /**
  * Map a row to the wire shape. `movement_type` is COALESCEd to `reason` for rows D01 wrote before J02
@@ -352,6 +416,9 @@ function mapMovement(r: MovementDbRow): InventoryMovement {
     // to an issue carries the link (a `landed_cost` row's ref names a receipt and is not a cancellation).
     cancelsMovementId: type === 'return' && r.qty > 0 ? r.ref_movement_id : null,
     cancelledQty: r.qty < 0 ? (r.cancelled_qty ?? 0) : 0,
+    ...(r.project_id === null ? {} : { projectId: r.project_id }),
+    ...(r.phase_id === null ? {} : { phaseId: r.phase_id }),
+    ...(r.project_reason === null ? {} : { projectReason: r.project_reason }),
   };
 }
 
@@ -361,17 +428,21 @@ function mapMovement(r: MovementDbRow): InventoryMovement {
  */
 const MOVEMENT_COLUMNS = `id, item_id, location_id, lot_id, serial_id, qty, unit_cost_minor,
   cost_amount_minor, ref_movement_id, movement_type, reason, moved_at, ref_kind, ref_id,
-  transfer_group_id, description, created_at, created_by, idempotency_key,
+  transfer_group_id, description, created_at, created_by, idempotency_key, project_id, phase_id, project_reason,
   COALESCE((SELECT SUM(cx.qty) FROM stock_movement cx
      WHERE cx.workspace_id = stock_movement.workspace_id AND cx.ref_movement_id = stock_movement.id
-       AND cx.reason = 'return' AND cx.qty > 0 AND cx.item_id = stock_movement.item_id
-       AND cx.location_id = stock_movement.location_id), 0) AS cancelled_qty`;
+       AND cx.reason = 'return' AND cx.qty > 0 AND +cx.item_id = stock_movement.item_id
+       AND +cx.location_id = stock_movement.location_id), 0) AS cancelled_qty`;
 
-function movementByKey(ctx: WorkspaceContext, key: string): InventoryMovement | undefined {
+export function movementByKey(ctx: WorkspaceContext, key: string): InventoryMovement | undefined {
   const row = ctx.store.db
     .prepare(`SELECT ${MOVEMENT_COLUMNS} FROM stock_movement WHERE workspace_id = ? AND idempotency_key = ?`)
     .get(ctx.workspaceId, key) as MovementDbRow | undefined;
   return row === undefined ? undefined : mapMovement(row);
+}
+
+function isTransfer(m: InventoryMovement | undefined): m is InventoryMovement {
+  return m !== undefined && m.transferGroupId !== null;
 }
 
 function movementsByTransferGroup(ctx: WorkspaceContext, groupId: string): InventoryMovement[] {
@@ -385,7 +456,7 @@ function movementsByTransferGroup(ctx: WorkspaceContext, groupId: string): Inven
 
 // --- the single row insert + the serial projection ---------------------------------------------
 
-interface RawMovement {
+export interface RawMovement {
   itemId: string;
   locationId: string;
   lotId: string | null;
@@ -403,10 +474,27 @@ interface RawMovement {
   transferGroupId: string | null;
   description: string | null;
   idempotencyKey: string;
+  /** D299 rule 1b, engine-only: the override `decideSiteMovement` granted to this row; recorded once on insert. */
+  siteOverride?: BlockWarningStamp | null;
+  /** US-J02.9, engine-only: the job `projectOfMovement` judged. */
+  project?: ProjectStamp | null;
+  /**
+   * Engine-only (J01 US-J01.14): the outbound row whose goods this one puts back in the same place under another lot number.
+   * Nothing arrives, so the site rule reads it as that row taken back (`reversesEarlierOutbound`). Judged, not stored.
+   */
+  relabelsMovementId?: string;
 }
 
-/** The ONE INSERT (append-only): callers validate and guard first, this only writes one row. */
-function insertMovement(ctx: WorkspaceContext, m: RawMovement): InventoryMovement {
+/**
+ * The ONE INSERT into `stock_movement` (append-only): callers validate and guard first, this only writes one row.
+ * D01 §12: D01's `insertMovement` (the delivery note, the till, `stock_move`, the D01 count) hands its row here too, so
+ * every row names its type and its person. Held by `test/stock/one-door.test.mjs`.
+ */
+export function writeMovement(ctx: WorkspaceContext, m: RawMovement): InventoryMovement {
+  // D00 G3 (D299): the site rule, judged at the one writer whatever path built the row.
+  const facts = siteFactsOf(m);
+  assertSiteMovement(ctx, facts);
+  noteStockWrite(ctx, m.itemId);
   const id = ctx.ids.next('stockmv');
   const now = ctx.clock.now();
   ctx.store.db
@@ -414,8 +502,9 @@ function insertMovement(ctx: WorkspaceContext, m: RawMovement): InventoryMovemen
       `INSERT INTO stock_movement
          (id, workspace_id, item_id, location_id, lot_id, serial_id, qty, unit_cost_minor,
           cost_amount_minor, ref_movement_id, movement_type, reason, moved_at, ref_kind, ref_id,
-          transfer_group_id, description, created_at, created_by, idempotency_key, total_cost_minor)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          transfer_group_id, description, created_at, created_by, idempotency_key, total_cost_minor,
+          project_id, phase_id, project_reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -439,7 +528,11 @@ function insertMovement(ctx: WorkspaceContext, m: RawMovement): InventoryMovemen
       ctx.actor,
       m.idempotencyKey,
       m.totalCostMinor ?? null,
+      m.project?.projectId ?? null,
+      m.project?.phaseId ?? null,
+      m.project?.reason ?? null,
     );
+  recordMovementOverride(ctx, facts, id);
   updateSerialProjection(ctx, m);
   const row = ctx.store.db
     .prepare(`SELECT ${MOVEMENT_COLUMNS} FROM stock_movement WHERE workspace_id = ? AND id = ?`)
@@ -566,22 +659,27 @@ export function lotIssueWarning(
   lotId: string | null,
   effectiveDate: string,
   options: { byDateOnly?: boolean } = {},
-): { code: 'lot_expired' | 'lot_held'; lotId: string; expiryDate: string | null; status: string } | null {
+): { code: 'lot_expired' | 'lot_held' | 'lot_day_unreadable'; lotId: string; expiryDate: string | null; status: string } | null {
   if (movementType !== 'issue' || lotId === null) return null;
   const lot = ctx.store.db
     .prepare('SELECT status, expiry_date FROM lot WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, lotId) as { status: string; expiry_date: string | null } | undefined;
   if (lot === undefined) return null;
-  const expiryDate = lot.expiry_date === null ? null : lot.expiry_date.slice(0, 10);
+  // One reading for every reader (`lotDay`). A last day that is none («31.12.2026», 30.02.) says nothing true as text. Such
+  // a lot is not judged as good: the issue names it, `stock.expired_lot` = block refuses it, a person corrects it (US-J01.15).
+  const { day: expiryDate, unreadable } = lotDay(lot.expiry_date);
+  const dayUnreadable = { code: 'lot_day_unreadable' as const, lotId, expiryDate: lot.expiry_date, status: lot.status };
   // A replay (critic minor, 24.11.2026) judges the lot by the movement's own date only: the lot's status
   // is today's (a person may have held or expired it since), its expiry date against the movement date
   // is what held when the movement was booked.
   if (options.byDateOnly === true) {
+    if (unreadable) return dayUnreadable;
     return expiryDate !== null && expiryDate < effectiveDate.slice(0, 10)
       ? { code: 'lot_expired', lotId, expiryDate, status: lot.status }
       : null;
   }
-  if (lot.status === 'held') return { code: 'lot_held', lotId, expiryDate, status: lot.status };
+  if (lot.status === 'held') return { code: 'lot_held', lotId, expiryDate: unreadable ? lot.expiry_date : expiryDate, status: lot.status };
+  if (unreadable) return dayUnreadable;
   if (lot.status === 'expired' || (expiryDate !== null && expiryDate < effectiveDate.slice(0, 10))) {
     return { code: 'lot_expired', lotId, expiryDate, status: lot.status };
   }
@@ -649,20 +747,43 @@ export interface InventoryMoveInput {
   sourceDocumentId?: string | null;
   description?: string | null;
   idempotencyKey?: string;
+  /** D299 rule 1b: override a refusing site (not kept, purchase block refuse) for this movement once, with a reason. */
+  overrideBlock?: boolean | null;
+  overrideReason?: string | null;
+  /** US-J02.9: the job, its phase, and the reason a project on hold or closed asks for. */
+  projectId?: string | null;
+  phaseId?: string | null;
+  projectReason?: string | null;
 }
+
+/** What only the engine can say about a movement: no verb passes it on, so no caller can state it. */
+export interface MoveEngineOptions {
+  /** D01 §11: the adjustment that takes another movement back names it. */
+  cancelsMovementId?: string;
+  /**
+   * The day is the one a booked document already carries, not a day somebody states now. Older books can hold a document on
+   * a day that does not exist (`2026-02-30`), and what belongs to it is booked on that same day, or it could never be taken back.
+   */
+  storedDay?: true;
+}
+
+/** The form of a day. Whether it exists is asked after the replay, so a repeated call still gets its first answer. */
+const DATE_FORM = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * Record one movement (spec §5). The only way on-hand ever changes. Every guard runs before the
  * INSERT; a replay of the idempotency key returns the original row and writes nothing (invariant c).
  */
-export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput): Result {
+export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput, engine: MoveEngineOptions = {}): Result {
   const capable = ctx.capabilities.assert('manage_master_data');
   if (!capable.ok) return capable;
 
   const guard = validateMoveInput(input);
   if (!guard.ok) return guard.err;
-  const { qty, movementType, unitCostMinor, costAmountMinor, refMovementId, totalCostMinor, effectiveDate, lotId, serialId, key } =
-    guard.value;
+  const { qty, movementType, unitCostMinor, costAmountMinor, totalCostMinor, effectiveDate, lotId, serialId, key } = guard.value;
+  // Engine-only (D01 §11): the adjustment that takes another one back names the movement it cancels, so J03 reads the
+  // pair as if the goods had never left. A caller of the verb cannot state it.
+  const refMovementId = guard.value.refMovementId ?? (movementType === 'adjustment' ? (engine.cancelsMovementId ?? null) : null);
 
   const item = readItem(ctx, input.itemId as string);
   if (item === undefined) return err('not_found', { itemId: input.itemId });
@@ -706,7 +827,7 @@ export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput):
       refMovementId,
       sourceDocumentType: input.sourceDocumentType ?? null,
       sourceDocumentId: input.sourceDocumentId ?? null,
-    })
+    }) && sameProject(found, input)
       ? ok(replayResult(ctx, found))
       : err('idempotency_key_conflict', {
           idempotencyKey: key,
@@ -717,6 +838,7 @@ export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput):
   // §H-IDEMPOTENT fast path: a replay returns the original, never a second row.
   const replay = movementByKey(ctx, key);
   if (replay !== undefined) return replayOrConflict(replay);
+  if (engine.storedDay !== true && !isCalendarDate(effectiveDate)) return err('invalid_input', { field: 'effectiveDate' });
 
   // §H-PERIOD (D160.5): on-hand as of a closed date is the Bestandesnachweis (OR 958c), so no movement
   // is minted into a locked or sealed period. The same guard and the same structured `period_locked`
@@ -725,6 +847,20 @@ export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput):
   // the period was open still answers its original row), BEFORE any insert (a refusal mints nothing).
   const periodOpen = ctx.periods.assertOpen(effectiveDate);
   if (!periodOpen.ok) return periodOpen;
+
+  const jobMovement = { itemId: item.id, locationId: location.id, lotId, serialId, qty, movementType, unitCostMinor, day: effectiveDate };
+  const job = projectOfMovement(ctx, input, jobMovement);
+  if ('refusal' in job) return job.refusal;
+
+  // D00 G3 (D299): inbound into a site that refuses it is refused unless the override is granted; outbound from a
+  // not_kept site books with the warning. After the replay (a movement booked before still answers).
+  const site = guardSiteMovement(
+    ctx,
+    { itemId: item.id, locationId: location.id, qty: isCostOnlyType(movementType) ? 0 : qty, reversesMovementId: job.cancels },
+    { overrideBlock: input.overrideBlock, overrideReason: input.overrideReason },
+  );
+  if ('refusal' in site) return site.refusal;
+  const siteWarning = site.warning;
 
   // lg-use-cost-snapshot: an inbound quantity movement that names no cost freezes the item's cost now
   // (or is refused under stock.missing_cost=refuse). Transfer legs keep the layer they carry.
@@ -737,7 +873,8 @@ export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput):
     return err(lotWarning.code, { lotId: lotWarning.lotId, expiryDate: lotWarning.expiryDate, status: lotWarning.status, effectiveDate });
   }
   let bookedUnitCost = unitCostMinor;
-  if (qty > 0 && !isCostOnlyType(movementType) && movementType !== 'transfer_in') {
+  // Goods that come back from a job undo their issue and bring no cost of their own (D01 §11).
+  if (qty > 0 && !isCostOnlyType(movementType) && movementType !== 'transfer_in' && job.cancels === null) {
     const cost = inboundUnitCost(ctx, item.id, unitCostMinor);
     if (!cost.ok) return cost.err;
     bookedUnitCost = cost.unitCostMinor;
@@ -762,6 +899,7 @@ export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput):
     transferGroupId: null,
     description: input.description ?? null,
     idempotencyKey: key,
+    siteOverride: site.override,
   };
 
   try {
@@ -780,7 +918,7 @@ export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput):
         }
       }
       // Negative-stock guard, before any write, so a rejection commits nothing (the trap).
-      if (qty < 0 && !allowNegativeStock(ctx)) {
+      if (qty < 0 && !allowNegativeStockAt(ctx, item.id, location.id)) {
         const available = balanceFor(ctx, { itemId: item.id, locationId: location.id, lotId, serialId });
         if (available + qty < 0) {
           return err('insufficient_stock', {
@@ -793,14 +931,22 @@ export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput):
           });
         }
       }
-      const movement = insertMovement(ctx, raw);
+      // US-J01.22, under the lock: goods a person named for an order do not leave by hand; the lot is released first.
+      const reserved = movementType === 'issue' ? reservedForOther(ctx, [{ lotId, units: Math.abs(qty) }], null)[0] : undefined;
+      if (reserved !== undefined && reservedIsRefused(ctx)) return reservedRefusal(reserved);
+      // Under the lock: another writer may have closed the project or brought the same goods back since.
+      const settled = projectOfMovement(ctx, input, jobMovement);
+      if ('refusal' in settled) return settled.refusal;
+      const movement = writeMovement(ctx, { ...raw, refMovementId: settled.cancels ?? refMovementId, project: settled.stamp });
+      const said = [lotWarning, reserved ?? null, siteWarning, billedGoodsWarning(ctx, movement)].filter((w) => w !== null);
       return ok({
         movement,
         onHand: balanceFor(ctx, { itemId: item.id, locationId: location.id, lotId: null, serialId: null }),
-        ...(lotWarning === null ? {} : { warnings: [lotWarning] }),
+        ...(said.length === 0 ? {} : { warnings: said }),
       });
     });
   } catch (e) {
+    if (e instanceof SiteMovementRefused) return e.result;
     // A lost idempotency race trips the unique (workspace, key) index; replay the winner's row.
     const winner = movementByKey(ctx, key);
     if (winner !== undefined) return replayOrConflict(winner);
@@ -832,7 +978,8 @@ function sameMovement(
     found.qty === asked.qty &&
     found.movementType === asked.movementType &&
     (found.costAmountMinor ?? null) === (asked.costAmountMinor ?? null) &&
-    (found.refMovementId ?? null) === asked.refMovementId &&
+    // A return from a job carries the link the engine found, which the caller never states.
+    (found.projectId !== undefined || (found.refMovementId ?? null) === asked.refMovementId) &&
     (found.sourceDocumentType ?? null) === asked.sourceDocumentType &&
     (found.sourceDocumentId ?? null) === asked.sourceDocumentId
   );
@@ -840,7 +987,10 @@ function sameMovement(
 
 function replayResult(ctx: WorkspaceContext, movement: InventoryMovement): Record<string, unknown> {
   // lg-lot-expiry: the replay answers the warning the first call answered (same field order).
-  const warning = lotIssueWarning(ctx, movement.movementType, movement.lotId, movement.effectiveDate, { byDateOnly: true });
+  const warnings = [
+    lotIssueWarning(ctx, movement.movementType, movement.lotId, movement.effectiveDate, { byDateOnly: true }),
+    billedGoodsWarning(ctx, movement),
+  ].filter((w) => w !== null);
   return {
     movement,
     onHand: balanceFor(ctx, {
@@ -849,7 +999,7 @@ function replayResult(ctx: WorkspaceContext, movement: InventoryMovement): Recor
       lotId: null,
       serialId: null,
     }),
-    ...(warning === null ? {} : { warnings: [warning] }),
+    ...(warnings.length === 0 ? {} : { warnings }),
   };
 }
 
@@ -937,18 +1087,20 @@ function validateMoveInput(input: InventoryMoveInput): { ok: true; value: ValidM
     }
   }
   // The exact total rides only on an ordinary INBOUND that states its unit cost: a transfer leg inherits its layer, a
-  // landed cost carries its own lump, and an outbound consumes layers rather than opening one.
+  // landed cost carries its own lump, and an outbound consumes layers rather than opening one. The one outbound that may
+  // state it is a `return` to the supplier: it records the exact value of the receipt line the goods go back at
+  // (12 pieces of a carton at 10.00 are 10.00, not 12 x 0.83). J03 still consumes layers for it.
   const totalCostMinor = input.totalCostMinor ?? null;
   if (totalCostMinor !== null) {
     if (!Number.isInteger(totalCostMinor) || totalCostMinor < 0) {
       return { ok: false, err: err('invalid_input', { field: 'totalCostMinor' }) };
     }
-    if (costOnly || qty <= 0 || movementType === 'transfer_in' || movementType === 'transfer_out' || input.unitCostMinor === undefined || input.unitCostMinor === null) {
+    if (costOnly || (qty <= 0 && movementType !== 'return') || movementType === 'transfer_in' || movementType === 'transfer_out' || input.unitCostMinor === undefined || input.unitCostMinor === null) {
       return { ok: false, err: err('invalid_input', { field: 'totalCostMinor', reason: 'only_a_costed_inbound_carries_it' }) };
     }
   }
   const effectiveDate = (input.effectiveDate ?? '').slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
+  if (!DATE_FORM.test(effectiveDate)) {
     return { ok: false, err: err('invalid_input', { field: 'effectiveDate' }) };
   }
   return {
@@ -983,6 +1135,9 @@ export interface InventoryTransferInput {
   sourceDocumentId?: string | null;
   description?: string | null;
   idempotencyKey?: string;
+  /** D299 rule 1b: override a refusing destination site for this transfer once, with a reason. */
+  overrideBlock?: boolean | null;
+  overrideReason?: string | null;
 }
 
 /**
@@ -1021,7 +1176,10 @@ export function inventoryTransfer(ctx: WorkspaceContext, input: InventoryTransfe
     return err('invalid_input', { field: 'unitCostMinor' });
   }
   const effectiveDate = (input.effectiveDate ?? '').slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) return err('invalid_input', { field: 'effectiveDate' });
+  // A day that does not exist is refused before anything else is asked, except for a transfer this key already recorded.
+  if (!isCalendarDate(effectiveDate) && !(DATE_FORM.test(effectiveDate) && isTransfer(movementByKey(ctx, input.idempotencyKey)))) {
+    return err('invalid_input', { field: 'effectiveDate' });
+  }
 
   const serialId = input.serialId ?? null;
   if (serialId !== null && magnitude !== 1) return err('invalid_qty', { qty: magnitude, reason: 'serial_is_unit_of_one' });
@@ -1044,15 +1202,43 @@ export function inventoryTransfer(ctx: WorkspaceContext, input: InventoryTransfe
   const outKey = input.idempotencyKey;
   const inKey = `${input.idempotencyKey}#in`;
 
+  // K1, as `inventoryMove` has it: a key answers only the transfer it recorded. D01 §12: a `stock_move` transfer now
+  // carries a group too, so a key it used is refused by name here instead of being answered as this transfer.
+  const replayTransfer = (out: InventoryMovement): Result => {
+    const pair = movementsByTransferGroup(ctx, out.transferGroupId as string);
+    const into = pair.find((m) => m.id !== out.id);
+    const same =
+      out.itemId === item.id && out.locationId === from.id && into?.locationId === to.id && out.qty === -magnitude &&
+      out.lotId === lotId && out.serialId === serialId;
+    return same
+      ? ok(transferResult(ctx, pair))
+      : err('idempotency_key_conflict', {
+          idempotencyKey: outKey,
+          movementId: out.id,
+          reason: 'this key already recorded a different movement; a retry must repeat the same movement',
+        });
+  };
+
   // §H-IDEMPOTENT fast path: a replay returns the original pair, never a second one.
   const replayOut = movementByKey(ctx, outKey);
-  if (replayOut !== undefined && replayOut.transferGroupId !== null) {
-    return ok(transferResult(ctx, movementsByTransferGroup(ctx, replayOut.transferGroupId)));
-  }
+  if (isTransfer(replayOut)) return replayTransfer(replayOut);
 
   // §H-PERIOD (D160.5): the same guard as `inventoryMove`, before either leg is written.
   const periodOpen = ctx.periods.assertOpen(effectiveDate);
   if (!periodOpen.ok) return periodOpen;
+
+  // D00 G3 (D299): the destination leg is inbound (refused into a site that refuses it, unless overridden); the source
+  // leg may leave a not_kept warehouse (that is how it is emptied), with the warning.
+  const transferWarnings: unknown[] = [];
+  const outSite = guardSiteMovement(ctx, { itemId: item.id, locationId: from.id, qty: -magnitude, reversesMovementId: null });
+  if ('refusal' in outSite) return outSite.refusal;
+  const inSite = guardSiteMovement(
+    ctx,
+    { itemId: item.id, locationId: to.id, qty: magnitude, reversesMovementId: null },
+    { overrideBlock: input.overrideBlock, overrideReason: input.overrideReason },
+  );
+  if ('refusal' in inSite) return inSite.refusal;
+  for (const v of [outSite, inSite]) if (v.warning !== null) transferWarnings.push(v.warning);
 
   const groupId = ctx.ids.next('xfer');
   const shared = {
@@ -1074,37 +1260,35 @@ export function inventoryTransfer(ctx: WorkspaceContext, input: InventoryTransfe
   try {
     return ctx.store.tx(() => {
       const raced = movementByKey(ctx, outKey);
-      if (raced !== undefined && raced.transferGroupId !== null) {
-        return ok(transferResult(ctx, movementsByTransferGroup(ctx, raced.transferGroupId)));
-      }
+      if (raced !== undefined && raced.transferGroupId !== null) return replayTransfer(raced);
       // Negative-stock guard on the SOURCE leg first, before any write (the trap).
-      if (!allowNegativeStock(ctx)) {
+      if (!allowNegativeStockAt(ctx, item.id, from.id)) {
         const available = balanceFor(ctx, { itemId: item.id, locationId: from.id, lotId, serialId });
         if (available - magnitude < 0) {
           return err('insufficient_stock', { itemId: item.id, locationId: from.id, lotId, serialId, available, requested: -magnitude });
         }
       }
-      const out = insertMovement(ctx, {
+      const out = writeMovement(ctx, {
         ...shared,
         locationId: from.id,
         qty: -magnitude,
         movementType: 'transfer_out',
         idempotencyKey: outKey,
       });
-      const into = insertMovement(ctx, {
+      const into = writeMovement(ctx, {
         ...shared,
         locationId: to.id,
         qty: magnitude,
         movementType: 'transfer_in',
         idempotencyKey: inKey,
+        siteOverride: inSite.override,
       });
-      return ok(transferResult(ctx, [out, into]));
+      return ok({ ...transferResult(ctx, [out, into]), ...(transferWarnings.length > 0 ? { warnings: transferWarnings } : {}) });
     });
   } catch (e) {
+    if (e instanceof SiteMovementRefused) return e.result;
     const winner = movementByKey(ctx, outKey);
-    if (winner !== undefined && winner.transferGroupId !== null) {
-      return ok(transferResult(ctx, movementsByTransferGroup(ctx, winner.transferGroupId)));
-    }
+    if (winner !== undefined && winner.transferGroupId !== null) return replayTransfer(winner);
     throw e;
   }
 }
@@ -1208,7 +1392,7 @@ export interface InventoryMovementListInput {
  * item is in the filter it carries a server-computed running balance (oldest to newest) so the
  * Movements tab does not have to re-derive it. History is never purged.
  */
-export function inventoryMovementList(ctx: WorkspaceContext, input: InventoryMovementListInput = {}): Result {
+export function inventoryMovementList(ctx: WorkspaceContext, input: InventoryMovementListInput = {}, options: { whole?: boolean } = {}): Result {
   const capable = ctx.capabilities.assert('read_master_data');
   if (!capable.ok) return capable;
 
@@ -1230,7 +1414,7 @@ export function inventoryMovementList(ctx: WorkspaceContext, input: InventoryMov
   if (Array.isArray(input.movementType) && input.movementType.length > 0) {
     const valid = input.movementType.filter((t): t is MovementType => isMovementType(t));
     if (valid.length > 0) {
-      clauses.push(`COALESCE(movement_type, reason) IN (${valid.map(() => '?').join(', ')})`);
+      clauses.push(`${movementTypeSql('stock_movement')} IN (${valid.map(() => '?').join(', ')})`);
       params.push(...valid);
     }
   }
@@ -1248,8 +1432,9 @@ export function inventoryMovementList(ctx: WorkspaceContext, input: InventoryMov
     ctx.store.db.prepare(`SELECT COUNT(*) AS n FROM stock_movement WHERE ${where}`).get(...params) as { n: number }
   ).n;
 
-  const limit = Number.isInteger(input.limit) && (input.limit as number) > 0 ? Math.min(input.limit as number, 500) : 100;
-  const offset = Number.isInteger(input.offset) && (input.offset as number) > 0 ? (input.offset as number) : 0;
+  // `whole` is for a caller inside the engine that needs every row in one pass (the trace of a lot); no verb passes it.
+  const limit = options.whole === true ? Math.max(total, 1) : Number.isInteger(input.limit) && (input.limit as number) > 0 ? Math.min(input.limit as number, 500) : 100;
+  const offset = options.whole === true ? 0 : Number.isInteger(input.offset) && (input.offset as number) > 0 ? (input.offset as number) : 0;
 
   const rows = ctx.store.db
     .prepare(

@@ -1,0 +1,37 @@
+{
+  "surfaces/Konzern/Konzern.tsx#ChartTab:datatable:1": {
+    "what": "Konzernkonten",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "group chart"
+  },
+  "surfaces/Konzern/Konzern.tsx#CheckTab:datatable:1": {
+    "what": "findings of the group check",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "findings"
+  },
+  "surfaces/Konzern/Konzern.tsx#MappingTab:datatable:1": {
+    "what": "accounts of the companies mapped to the group",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "mapping"
+  },
+  "surfaces/Konzern/Konzern.tsx#RatesTab:datatable:1": {
+    "what": "group exchange rates",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "rates"
+  },
+  "surfaces/Konzern/Konzern.tsx#VatTab:datatable:1": {
+    "what": "MWST between the companies",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "partners"
+  }
+}

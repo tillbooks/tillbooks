@@ -12,6 +12,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { tryMoveStatus } from '../customization/process/statusDoor.js';
 import { err } from '../result.js';
 import type { Result } from '../result.js';
 
@@ -29,14 +30,27 @@ export function claimTimeEntries(ctx: WorkspaceContext, claims: readonly TimeCla
   const byEntry = new Map<string, string | null>();
   for (const c of claims) byEntry.set(c.entryId, c.invoiceLineId);
   const now = ctx.clock.now();
-  const flip = ctx.store.db.prepare(
-    // D239 pj-appr-lock-bill (n8): a locked hour is billable too, and remembers that it was locked, so a release
-    // restores the lock (`billed_from_status`, read by B02's release). The RHS reads the row before the update.
-    "UPDATE time_entry SET billed_from_status = status, status = 'billed', invoice_line_id = ?, updated_at = ? WHERE workspace_id = ? AND id = ? AND status IN ('approved', 'locked') AND invoice_line_id IS NULL",
+  // D239 pj-appr-lock-bill (n8): a locked hour is billable too, and remembers that it was locked, so a release
+  // restores the lock (`billed_from_status`, read by B02's release). K6: the flip goes through the status door,
+  // guarded on the status read here inside the writer's transaction; the unlinked check is read with it.
+  const read = ctx.store.db.prepare(
+    'SELECT status, invoice_line_id FROM time_entry WHERE workspace_id = ? AND id = ?',
   );
   const taken: string[] = [];
   for (const [entryId, lineId] of byEntry) {
-    if (flip.run(lineId, now, ctx.workspaceId, entryId).changes !== 1) taken.push(entryId);
+    const row = read.get(ctx.workspaceId, entryId) as { status: string; invoice_line_id: string | null } | undefined;
+    const claimable =
+      row !== undefined && (row.status === 'approved' || row.status === 'locked') && row.invoice_line_id === null;
+    const moved =
+      claimable &&
+      tryMoveStatus(ctx, {
+        family: 'time_entry',
+        id: entryId,
+        from: row.status,
+        to: 'billed',
+        set: { billed_from_status: row.status, invoice_line_id: lineId, updated_at: now },
+      }).moved;
+    if (!moved) taken.push(entryId);
   }
   if (taken.length === 0) return null;
   return err('already_billed', {

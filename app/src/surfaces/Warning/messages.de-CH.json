@@ -1,0 +1,10 @@
+{
+  "help": {
+    "Warning": {
+      "title": "Warnung zu dieser Version",
+      "body": "Hier steht, was an der Version falsch ist, die bei dir läuft, und ob es diese Firma betrifft. TILL schaut dafür nur in dieses Buch und schickt nichts hinaus.\n\nWas betroffen ist, steht als Zeile da. Ein Klick öffnet sie, und der Knopf darin führt an den Ort, an dem du es behebst. Daneben steht, wie die Korrektur kommt: von selbst oder mit einem Klick. Unter «Mehr dazu» findest du den Satz für deinen eigenen Agenten und den Bericht auf GitHub. Ob sich diese Seite, die Zeile darunter oder der Agent öffnet, wählst du in den Einstellungen unter Versionen.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

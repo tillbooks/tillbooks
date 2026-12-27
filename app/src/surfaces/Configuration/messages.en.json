@@ -31,7 +31,9 @@
     "layer": {
       "settings": "Setting",
       "forms": "Form",
-      "fields": "Custom field"
+      "fields": "Custom field",
+      "views": "View",
+      "automations": "Rule"
     },
     "refusal": {
       "invalid_package": "This file is not a configuration package.",
@@ -55,7 +57,7 @@
   "help": {
     "Configuration": {
       "title": "Configuration",
-      "body": "The configuration is your workspace's setup as one file: settings, forms and custom fields, never your bookings or data. Export it to use it for another client, or start from a template. Before you apply, the preview shows every change; it applies all or nothing. What only concerns this computer or this book, such as the voucher numbers, never travels. An agent sets a package up item by item, each change under the same rules as by hand.",
+      "body": "The configuration is your workspace's setup as one file: settings, forms, custom fields, views and automation rules, never your bookings or data. Export it to use it for another client, or start from a template. Before you apply, the preview shows every change; it applies all or nothing. Rules arrive switched off. What only concerns this computer or this book, such as the voucher numbers, never travels. An agent sets a package up item by item, each change under the same rules as by hand.",
       "concepts": [],
       "docsPath": "introduction"
     }

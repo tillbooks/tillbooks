@@ -1,0 +1,219 @@
+{
+  "itemPage": {
+    "tab": {
+      "artikel": "Item",
+      "lager": "Stock",
+      "planung": "Planning",
+      "einkauf": "Purchasing",
+      "preise": "Prices",
+      "verkauf": "Sales",
+      "kosten": "Costs",
+      "einheiten": "Units",
+      "stammdaten": "Master data"
+    },
+    "group": {
+      "names": "Name and numbers",
+      "texts": "Texts",
+      "sorting": "Sorting",
+      "units": "Units",
+      "trade": "Price and sales",
+      "buying": "Purchasing and costs",
+      "stock": "Stock and planning"
+    },
+    "kind": {
+      "product": "Goods",
+      "service": "Service"
+    },
+    "stockType": {
+      "stocked": "kept in stock",
+      "not_stocked": "not kept in stock",
+      "set": "Set",
+      "made": "made in-house",
+      "bought": "bought to order",
+      "transferred": "transferred"
+    },
+    "status": {
+      "active": "active",
+      "draft": "draft",
+      "archived": "archived"
+    },
+    "block": {
+      "none": "none",
+      "warn": "warn",
+      "refuse": "refuse"
+    },
+    "yes": "yes",
+    "no": "no",
+    "price": "Price",
+    "per": "{amount} per {unit}",
+    "markup": "markup {pct}",
+    "from": "from {from}",
+    "unknown": "unknown",
+    "noAccess": "no access",
+    "denied": "You do not have the right to see this",
+    "goto": "Find an item",
+    "gotoHint": "Number or name",
+    "gotoNone": "Nothing found",
+    "noMore": "No more items",
+    "pin": "To the first page",
+    "unpin": "Off the first page",
+    "changes": "Changes",
+    "firstFields": "Fields on the first page",
+    "fieldsHint": "Put them on the first page",
+    "changed": "{what} changed",
+    "restored": "Restored",
+    "madeDraft": "Saved: {status}",
+    "required": "Your business requires this field. It cannot be empty.",
+    "stands": "Not saved, it is {now} now.",
+    "replace": "Replace",
+    "gaps": "Still missing before you activate it: {fields}",
+    "emptyNew": "The overview fills with the first receipt",
+    "emptyPlain": "The overview fills with the first document",
+    "stock": {
+      "onHand": "On hand",
+      "place": "Place",
+      "places": "Stock per place"
+    },
+    "buy": {
+      "none": "No supplier yet",
+      "table": "Suppliers",
+      "supplier": "Supplier",
+      "state": "State",
+      "main": "Main supplier",
+      "valid": "valid",
+      "expired": "price expired",
+      "unknown": "Unknown supplier"
+    },
+    "sell": {
+      "table": "Prices today",
+      "who": "Who",
+      "all": "Everyone",
+      "noPrice": "No price yet",
+      "more": "{count} more are under Price lists",
+      "group": "Segment {name}",
+      "markup": "Markup"
+    },
+    "sales": {
+      "table": "Sales in the period",
+      "ever": "Everything",
+      "since": "since {from}",
+      "none": "No sales {when}",
+      "never": "No sales yet"
+    },
+    "cost": {
+      "unit": "Unit cost",
+      "last": "last",
+      "value": "Stock value",
+      "none": "No costs yet",
+      "empty": "Nothing in stock, so no unit cost",
+      "uncosted": "{qty} without a cost, not in the stock value",
+      "noStandard": "Standard cost is in force but this item has no standard price."
+    },
+    "field": {
+      "base": {
+        "name": "Name",
+        "number": "Item number",
+        "sales_text": "Description",
+        "note": "Internal note",
+        "type": "Goods or service",
+        "category": "Category",
+        "stock_kept": "Stock keeping",
+        "draft": "Status",
+        "variant_parent": "Variant of",
+        "created": "Created on",
+        "is_purchased": "Is purchased"
+      },
+      "pack": {
+        "gtin": "Barcode (GTIN)",
+        "main_unit": "Main unit",
+        "factor": "Conversion"
+      },
+      "sales": {
+        "list_price": "List price",
+        "price_currency": "Currency",
+        "vat_code": "VAT code for sales",
+        "revenue_account": "Revenue account",
+        "is_sold": "Is sold",
+        "block": "Sales block",
+        "block_reason": "Reason for the block"
+      },
+      "own": {
+        "margin": "Margin",
+        "reorder_point": "Reorder level"
+      },
+      "cost": {
+        "typed_cost": "Cost price"
+      },
+      "purch": {
+        "main_supplier": "Main supplier"
+      },
+      "stock": {
+        "default_bin": "Default place"
+      }
+    },
+    "words": {
+      "base": {
+        "name": "title",
+        "number": "sku",
+        "sales_text": "sales text quote invoice",
+        "note": "remark comment",
+        "type": "kind product",
+        "category": "group",
+        "stock_kept": "track stock",
+        "draft": "draft active archived",
+        "variant_parent": "parent",
+        "created": "history date",
+        "is_purchased": "purchasing"
+      },
+      "pack": {
+        "gtin": "ean",
+        "main_unit": "unit",
+        "factor": "factor pack"
+      },
+      "sales": {
+        "list_price": "sales price",
+        "price_currency": "chf eur usd",
+        "vat_code": "tax rate",
+        "revenue_account": "account",
+        "is_sold": "sales",
+        "block": "blocked",
+        "block_reason": "blocked why"
+      },
+      "own": {
+        "margin": "markup profit",
+        "reorder_point": "reorder point minimum"
+      },
+      "cost": {
+        "typed_cost": "purchase price cost"
+      },
+      "purch": {
+        "main_supplier": "vendor"
+      },
+      "stock": {
+        "default_bin": "bin shelf"
+      }
+    },
+    "unit": {
+      "piece": "Piece",
+      "hour": "Hour",
+      "day": "Day",
+      "kg": "Kilogram",
+      "g": "Gram",
+      "l": "Litre",
+      "m": "Metre",
+      "m2": "Square metre",
+      "m3": "Cubic metre",
+      "flat": "Flat rate"
+    },
+    "readOnly": "You can read this item, but not change it",
+    "unread": "not loaded"
+  },
+  "help": {
+    "ItemWorkspace": {
+      "title": "Item page",
+      "body": "One item on one page. Click a value to change it; it is stored as soon as you leave the field. «Undo» takes back the last change.\n\nThe cards show the main figures of the tabs, and a click opens the tab. Arrange cards, fields and tabs the way you work. «View» keeps several arrangements.\n\nYour business sets in the form which fields are required and which are left out. Turnover is net; the margin uses the cost price on the document line.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

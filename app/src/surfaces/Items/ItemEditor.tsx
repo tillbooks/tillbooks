@@ -20,8 +20,9 @@
  * the form's prefill. A group with a `presence` shows only when the item has it (variants, custom fields). Verkauf
  * is locked: no layout hides the output VAT code or the revenue account.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PageViewMenu } from '../../components/PageViewMenu';
+import { FormHide, hideableGroups, useHiddenGroups } from './FormHide';
 import { usePref } from '../../lib/prefs';
 
 import { useClient } from '../../lib/client-context';
@@ -39,8 +40,12 @@ import {
   ITEM_KINDS,
   ITEM_STATUSES,
   ITEM_UNITS,
+  ITEM_STOCK_TYPES,
+  BLOCK_LEVELS,
   idemKey,
+  isExpenseAccount,
   isIncomeAccount,
+  isPurchaseCode,
   marginFacts,
   minorToInput,
   parseAmountToMinor,
@@ -97,7 +102,20 @@ export interface ItemEditorProps {
   side?: Partial<Record<string, ReactNode>>;
   /** Which presence-gated groups the item has (`variants`, `custom_fields`). */
   presence?: readonly string[];
+  /** Page only: the fields that hold unsaved typing, named as the item history names them. */
+  onUnsaved?: (fields: string[]) => void;
+  /** Page only: the field a put-back wrote; the next reload shows it, typed over or not. */
+  putBack?: { current: string | null };
 }
+
+/** Form fields the item history names otherwise. Lagerführung follows the stock type there. */
+const HISTORY_FIELD: Readonly<Record<string, string>> = {
+  price: 'defaultUnitPriceMinor',
+  costPrice: 'costPriceMinor',
+  taxCode: 'defaultTaxCode',
+  trackStock: 'stockType',
+  reorderPoint: 'reorderPointQty',
+};
 
 export function ItemEditor({
   mode,
@@ -114,6 +132,8 @@ export function ItemEditor({
   crumb,
   side = {},
   presence = [],
+  onUnsaved,
+  putBack,
 }: ItemEditorProps) {
   const t = useT();
   const { locale } = useI18n();
@@ -123,7 +143,7 @@ export function ItemEditor({
 
   // G23: the item form as this workspace and this person see it. Until it loads, the standard form.
   const [form, setForm] = useState<ItemForm | null>(null);
-  const [personHidden, setPersonHidden] = usePref<Record<string, string[]>>('forms.hidden_groups');
+  const { mine } = useHiddenGroups();
   useEffect(() => {
     let live = true;
     void client.call('forms_get', { workspaceId, entityKind: 'item' }).then(({ body }) => {
@@ -133,7 +153,6 @@ export function ItemEditor({
       live = false;
     };
   }, [client, workspaceId]);
-  const mine = (personHidden as Record<string, string[]> | undefined)?.item ?? [];
   const groupOrder = form?.groups.map((g) => g.key) ?? STANDARD_GROUPS;
   const isHidden = (key: string): boolean => {
     const g = form?.groups.find((x) => x.key === key);
@@ -161,6 +180,8 @@ export function ItemEditor({
       currency: seed?.currency ?? baseCurrency,
       taxCode: seed?.defaultTaxCode ?? '',
       revenueAccountId: seed?.revenueAccountId ?? '',
+      expenseAccountId: seed?.expenseAccountId ?? '',
+      purchaseTaxCode: seed?.purchaseTaxCode ?? '',
       unit: seed?.unit ?? '',
       categoryId: seed?.categoryId ?? '',
       trackStock: seed?.trackStock === true,
@@ -168,6 +189,12 @@ export function ItemEditor({
       description: seed?.description ?? '',
       note: mode === 'edit' ? item?.note ?? '' : '',
       status: mode === 'edit' ? item?.status ?? 'active' : 'active',
+      // D00 G3: '' on a new item means "as Lagerführung says" (the engine derives it).
+      stockType: mode === 'edit' ? item?.stockType ?? '' : '',
+      isSold: mode === 'edit' ? item?.isSold !== false : true,
+      isPurchased: mode === 'edit' ? item?.isPurchased !== false : true,
+      saleBlock: mode === 'edit' ? item?.saleBlock ?? 'none' : 'none',
+      saleBlockReason: mode === 'edit' ? item?.saleBlockReason ?? '' : '',
     }),
     // The record identity, not every render: a reload after a save re-seeds the form.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -179,9 +206,14 @@ export function ItemEditor({
   const [kind, setKind] = useState(initial.kind);
   const [price, setPrice] = useState(initial.price);
   const [costPrice, setCostPrice] = useState(initial.costPrice);
+  // Typed here, also when it is the amount that stood there: only then the cost is sent (it replaces the exact one learned
+  // from an order, which a save of another field must keep).
+  const [costTyped, setCostTyped] = useState(false);
   const [currency, setCurrency] = useState(initial.currency);
   const [taxCode, setTaxCode] = useState(initial.taxCode);
   const [revenueAccountId, setRevenueAccountId] = useState(initial.revenueAccountId);
+  const [expenseAccountId, setExpenseAccountId] = useState(initial.expenseAccountId);
+  const [purchaseTaxCode, setPurchaseTaxCode] = useState(initial.purchaseTaxCode);
   const [unit, setUnit] = useState(initial.unit);
   const [categoryId, setCategoryId] = useState(initial.categoryId);
   const [trackStock, setTrackStock] = useState(initial.trackStock);
@@ -189,29 +221,63 @@ export function ItemEditor({
   const [description, setDescription] = useState(initial.description);
   const [note, setNote] = useState(initial.note);
   const [status, setStatus] = useState(initial.status);
+  const [stockType, setStockType] = useState(initial.stockType);
+  const [isSold, setIsSold] = useState(initial.isSold);
+  const [isPurchased, setIsPurchased] = useState(initial.isPurchased);
+  const [saleBlock, setSaleBlock] = useState(initial.saleBlock);
+  const [saleBlockReason, setSaleBlockReason] = useState(initial.saleBlockReason);
 
-  const restore = () => {
-    setName(initial.name);
-    setSku(initial.sku);
-    setKind(initial.kind);
-    setPrice(initial.price);
-    setCostPrice(initial.costPrice);
-    setCurrency(initial.currency);
-    setTaxCode(initial.taxCode);
-    setRevenueAccountId(initial.revenueAccountId);
-    setUnit(initial.unit);
-    setCategoryId(initial.categoryId);
-    setTrackStock(initial.trackStock);
-    setReorderPoint(initial.reorderPoint);
-    setDescription(initial.description);
-    setNote(initial.note);
-    setStatus(initial.status);
+  const entered: typeof initial = {
+    name, sku, kind, price, costPrice, currency, taxCode, revenueAccountId, expenseAccountId, purchaseTaxCode, unit, categoryId, trackStock, reorderPoint, description, note, status, stockType, isSold, isPurchased, saleBlock, saleBlockReason,
   };
-  // A reloaded record (after a save, or the next item) re-seeds the page form.
+  const setters: { [K in keyof typeof initial]: (value: (typeof initial)[K]) => void } = {
+    name: setName,
+    sku: setSku,
+    kind: setKind,
+    price: setPrice,
+    costPrice: setCostPrice,
+    currency: setCurrency,
+    taxCode: setTaxCode,
+    revenueAccountId: setRevenueAccountId,
+    expenseAccountId: setExpenseAccountId,
+    purchaseTaxCode: setPurchaseTaxCode,
+    unit: setUnit,
+    categoryId: setCategoryId,
+    trackStock: setTrackStock,
+    reorderPoint: setReorderPoint,
+    description: setDescription,
+    note: setNote,
+    status: setStatus,
+    stockType: setStockType,
+    isSold: setIsSold,
+    isPurchased: setIsPurchased,
+    saleBlock: setSaleBlock,
+    saleBlockReason: setSaleBlockReason,
+  };
+  /** What the form was last seeded with (or saved as): a field that differs from it holds typing nobody saved. */
+  const seeded = useRef(initial);
+  const seedField = <K extends keyof typeof initial>(key: K) => setters[key](initial[key]);
+  const fieldKeys = Object.keys(setters) as (keyof typeof initial)[];
+  const restore = () => {
+    fieldKeys.forEach(seedField);
+    setCostTyped(false);
+  };
+  // A reloaded record (after a save, a status change, a value put back) re-seeds the page form. What was typed and not
+  // saved stays, except the field a put-back named: the person agreed there to let the typing go.
   useEffect(() => {
-    if (presentation === 'page') restore();
+    if (presentation !== 'page') return;
+    const taken = putBack?.current ?? null;
+    for (const key of fieldKeys) if (entered[key] === seeded.current[key] || (HISTORY_FIELD[key] ?? key) === taken) seedField(key);
+    seeded.current = initial;
+    if (taken === 'costPriceMinor') setCostTyped(false); // the cost put back is the record's, not typing
+    if (putBack !== undefined) putBack.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initial]);
+  const unsaved = fieldKeys.filter((key) => entered[key] !== initial[key]).map((key) => HISTORY_FIELD[key] ?? key).join(' ');
+  useEffect(() => {
+    onUnsaved?.(unsaved === '' ? [] : unsaved.split(' '));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unsaved]);
 
   // G23: a new item (not a variant, which inherits its parent) starts with the form's prefill.
   useEffect(() => {
@@ -227,16 +293,34 @@ export function ItemEditor({
 
   const [nameError, setNameError] = useState<string | null>(null);
   const [skuError, setSkuError] = useState<string | null>(null);
+  const [unitError, setUnitError] = useState<string | null>(null);
   const [priceError, setPriceError] = useState<string | null>(null);
   const [costPriceError, setCostPriceError] = useState<string | null>(null);
   const [taxError, setTaxError] = useState<string | null>(null);
   const [revenueError, setRevenueError] = useState<string | null>(null);
+  const [expenseError, setExpenseError] = useState<string | null>(null);
+  const [purchaseTaxError, setPurchaseTaxError] = useState<string | null>(null);
   const [stockError, setStockError] = useState<string | null>(null);
   const [textError, setTextError] = useState<string | null>(null);
   const [formError, setFormError] = useState<Err | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // US-D00.71: the number a new item gets while its field stays empty; null when numbers are not given automatically.
+  const [nextSku, setNextSku] = useState<string | null>(null);
+  useEffect(() => {
+    if (mode !== 'create') return;
+    let live = true;
+    void client.call('item_number_ranges', { workspaceId, ...(kind !== '' ? { kind } : {}), ...(categoryId !== '' ? { categoryId } : {}) }).then(({ body }) => {
+      if (live) setNextSku(isErr(body) ? null : ((body as { nextNumber?: string | null }).nextNumber ?? null));
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, mode, kind, categoryId]);
+
   const incomeAccounts = accounts.filter(isIncomeAccount);
+  const purchaseAccounts = accounts.filter(isExpenseAccount);
+  const purchaseCodes = vatCodes.filter(isPurchaseCode);
   const isService = kind === 'service';
 
   // The fields that differ from what was loaded, by their own label (the save bar names them).
@@ -249,11 +333,17 @@ export function ItemEditor({
   if (currency !== initial.currency) changed.push(t('item.currency'));
   if (taxCode !== initial.taxCode) changed.push(t('item.taxCode'));
   if (revenueAccountId !== initial.revenueAccountId) changed.push(t('item.revenueAccount'));
+  if (expenseAccountId !== initial.expenseAccountId) changed.push(t('item.expenseAccount'));
+  if (purchaseTaxCode !== initial.purchaseTaxCode) changed.push(t('item.purchaseTaxCode'));
   if (unit !== initial.unit) changed.push(t('item.field.unit'));
   if (categoryId !== initial.categoryId) changed.push(t('item.field.category'));
   if (trackStock !== initial.trackStock || reorderPoint !== initial.reorderPoint) changed.push(t('item.field.track_stock'));
   if (description !== initial.description) changed.push(t('item.field.description'));
   if (note !== initial.note) changed.push(t('item.field.note'));
+  if (stockType !== initial.stockType) changed.push(t('item.field.stock_type'));
+  if (isSold !== initial.isSold) changed.push(t('item.field.is_sold'));
+  if (isPurchased !== initial.isPurchased) changed.push(t('item.field.is_purchased'));
+  if (saleBlock !== initial.saleBlock || saleBlockReason !== initial.saleBlockReason) changed.push(t('item.field.sale_block'));
 
   // A09 stored `unit` as free text and D00 narrowed it to ITEM_UNITS, so an item written before that
   // can hold a word the picker does not offer. Rendering it as its own option is what makes the
@@ -263,10 +353,13 @@ export function ItemEditor({
   async function handleSave(nextStatus?: string) {
     setNameError(null);
     setSkuError(null);
+    setUnitError(null);
     setPriceError(null);
     setCostPriceError(null);
     setTaxError(null);
     setRevenueError(null);
+    setExpenseError(null);
+    setPurchaseTaxError(null);
     setStockError(null);
     setTextError(null);
     setFormError(null);
@@ -298,13 +391,15 @@ export function ItemEditor({
     // G23: the fields this workspace's form requires (a hidden group never holds one).
     const empty = new Set<string>();
     const filled: Record<string, boolean> = {
-      sku: sku.trim() !== '',
+      sku: sku.trim() !== '' || nextSku !== null,
       kind: kind !== '',
       cost_price: costPrice.trim() !== '',
       unit: unit !== '',
       tax_code: taxCode !== '',
       category: categoryId !== '',
       revenue_account: revenueAccountId !== '',
+      expense_account: expenseAccountId !== '',
+      input_tax_code: purchaseTaxCode !== '',
       description: description.trim() !== '',
     };
     for (const key of requiredByForm) if (filled[key] === false) empty.add(key);
@@ -317,9 +412,11 @@ export function ItemEditor({
     const common = {
       sku: sku.trim() === '' ? null : sku.trim(),
       kind: kind === '' ? null : kind,
-      currency,
+      ...(currency === '' ? {} : { currency }),
       defaultTaxCode: taxCode === '' ? null : taxCode,
       revenueAccountId: revenueAccountId === '' ? null : revenueAccountId,
+      expenseAccountId: expenseAccountId === '' ? null : expenseAccountId,
+      purchaseTaxCode: purchaseTaxCode === '' ? null : purchaseTaxCode,
       unit: unit === '' ? null : unit,
       categoryId: categoryId === '' ? null : categoryId,
       costPriceMinor: costMinor,
@@ -328,7 +425,16 @@ export function ItemEditor({
       description: description.trim() === '' ? null : description,
       note: note.trim() === '' ? null : note,
       status: nextStatus ?? status,
+      isSold,
+      isPurchased,
+      saleBlock,
+      saleBlockReason: saleBlock === 'none' || saleBlockReason.trim() === '' ? null : saleBlockReason.trim(),
     };
+    // D00 G3 (R2): a changed stock type is sent instead of Lagerführung (the engine sets track_stock from it).
+    const stockTypeChanged = stockType !== initial.stockType && stockType !== '';
+    const typed: Omit<typeof common, 'trackStock'> & { trackStock?: boolean; stockType?: string } = stockTypeChanged
+      ? { ...common, trackStock: undefined, stockType }
+      : common;
 
     let saved: Item | undefined;
     if (mode === 'create') {
@@ -336,7 +442,7 @@ export function ItemEditor({
         workspaceId,
         name: trimmedName,
         defaultUnitPriceMinor: priceMinor,
-        ...common,
+        ...typed,
         sku: common.sku ?? undefined,
         variantOfId: variantOf?.id,
         idempotencyKey: idemKey('item'),
@@ -355,7 +461,7 @@ export function ItemEditor({
       const resp = await client.call('update_item', {
         workspaceId,
         itemId,
-        patch: { name: trimmedName, defaultUnitPriceMinor: priceMinor, ...common },
+        patch: { name: trimmedName, defaultUnitPriceMinor: priceMinor, ...typed, costPriceMinor: costTyped ? costMinor : undefined },
       });
       if (isErr(resp.body)) {
         finishError(resp.body);
@@ -364,9 +470,17 @@ export function ItemEditor({
       saved = (resp.body as { item?: Item }).item;
     }
 
+    seeded.current = entered; // saved: the reload shows the record, not the typing
     setSaving(false);
+    setCostTyped(false);
     onSaved(saved);
     if (presentation === 'drawer') onClose();
+  }
+
+  /** What holds the main unit, as the engine counted it: `An Lager: 5, Lagerbewegungen: 1`. */
+  function unitHolders(err: Err): string {
+    const held = (err as { heldBy?: unknown }).heldBy;
+    return (Array.isArray(held) ? (held as { kind: string; count: number }[]) : []).map((h) => t(`item.unitHeldBy.${h.kind}`, { n: h.count })).join(', ');
   }
 
   function finishError(err: Err) {
@@ -381,13 +495,18 @@ export function ItemEditor({
       stock_on_hand_nonzero: 'stock',
       text_too_long: 'texts',
     };
-    const group = groupOfError[err.error];
+    // The purchase fields answer with the names of the sales ones (`unknown_tax_code`), so the refused field decides.
+    const purchaseField = err.field === 'expenseAccountId' || err.field === 'purchaseTaxCode' ? err.field : null;
+    const group = purchaseField !== null ? 'purchase' : groupOfError[err.error];
     if (group !== undefined && isHidden(group)) {
       setFormError(err);
       return;
     }
-    if (err.error === 'invalid_revenue_account') setRevenueError(t('item.invalidRevenueAccount'));
+    if (purchaseField === 'expenseAccountId') setExpenseError(t(err.error === 'purchase_account_is_inventory' ? 'errors.purchase_account_is_inventory' : 'errors.invalid_purchase_account'));
+    else if (purchaseField === 'purchaseTaxCode') setPurchaseTaxError(t('item.invalidPurchaseTaxCode'));
+    else if (err.error === 'invalid_revenue_account') setRevenueError(t('item.invalidRevenueAccount'));
     else if (err.error === 'unknown_tax_code') setTaxError(t('item.unknownTaxCode'));
+    else if (err.error === 'main_unit_in_use') setUnitError(t('item.error.main_unit_in_use', { held: unitHolders(err) }));
     else if (err.error === 'sku_taken') setSkuError(t('item.error.sku_taken'));
     else if (err.error === 'invalid_price') setPriceError(t('errors.invalid_price'));
     else if (err.error === 'invalid_cost_price') setCostPriceError(t('errors.invalid_cost_price'));
@@ -409,8 +528,8 @@ export function ItemEditor({
     </Field>
   );
   const skuField = (
-    <Field label={label(t('item.field.sku'), 'sku')} error={need('sku', skuError)} size="code">
-      <input className="field" value={sku} aria-required={requiredByForm.has('sku')} onChange={(event) => setSku(event.target.value)} />
+    <Field label={label(t('item.field.sku'), 'sku')} error={need('sku', skuError)} size="code" info={nextSku === null ? undefined : t('item.skuNext', { number: nextSku })}>
+      <input className="field item-coming" value={sku} placeholder={nextSku ?? undefined} aria-required={requiredByForm.has('sku')} onChange={(event) => setSku(event.target.value)} />
     </Field>
   );
   const kindField = (
@@ -438,7 +557,8 @@ export function ItemEditor({
 
   const priceMinorNow = parseAmountToMinor(price);
   const costMinorNow = costPrice.trim() === '' ? null : parseAmountToMinor(costPrice);
-  const facts = marginFacts(priceMinorNow, costMinorNow);
+  // The cost is in the company's currency (US-D00.49): beside a price in another one there is no margin to show.
+  const facts = (currency ?? baseCurrency) === baseCurrency ? marginFacts(priceMinorNow, costMinorNow) : null;
   const marginLine =
     facts === null ? null : (
       <p className="item-fact" data-testid="item-margin">
@@ -491,7 +611,7 @@ export function ItemEditor({
               ariaLabel={t('item.currency')}
             />
           </Field>
-          <Field label={label(t('item.field.unit'), 'unit')} error={need('unit')} size="short">
+          <Field label={label(t('item.field.unit'), 'unit')} error={need('unit', unitError)} size="short">
             <Select
               value={unit ?? ''}
               onChange={(value) => setUnit(value)}
@@ -532,16 +652,49 @@ export function ItemEditor({
       </>
     ),
     purchase: (
-      <Field label={label(t('item.field.cost_price'), 'cost_price')} error={need('cost_price', costPriceError)} size="amount">
-        <input
-          className="field item-num"
-          value={costPrice}
-          inputMode="decimal"
-          placeholder="0.00"
-          aria-required={requiredByForm.has('cost_price')}
-          onChange={(event) => setCostPrice(event.target.value)}
-        />
-      </Field>
+      <>
+        <Field label={label(t('item.field.cost_price'), 'cost_price')} error={need('cost_price', costPriceError)} size="amount">
+          <input
+            className="field item-num"
+            value={costPrice}
+            inputMode="decimal"
+            placeholder="0.00"
+            aria-required={requiredByForm.has('cost_price')}
+            onChange={(event) => {
+              setCostPrice(event.target.value);
+              setCostTyped(true);
+            }}
+          />
+        </Field>
+        <Field label={label(t('item.purchaseTaxCode'), 'input_tax_code')} error={need('input_tax_code', purchaseTaxError)}>
+          <Select
+            value={purchaseTaxCode}
+            onChange={(value) => setPurchaseTaxCode(value)}
+            options={[
+              { value: '', label: t('item.taxNone') },
+              ...(purchaseTaxCode !== '' && !purchaseCodes.some((c) => c.code === purchaseTaxCode) ? [{ value: purchaseTaxCode, label: purchaseTaxCode }] : []),
+              ...purchaseCodes.map((code) => ({ value: code.code, label: code.label })),
+            ]}
+            invalid={purchaseTaxError !== null || requiredErrors.has('input_tax_code')}
+            ariaLabel={t('item.purchaseTaxCode')}
+            required={requiredByForm.has('input_tax_code')}
+          />
+        </Field>
+        <Field label={label(t('item.expenseAccount'), 'expense_account')} error={need('expense_account', expenseError)}>
+          <Select
+            value={expenseAccountId}
+            onChange={(value) => setExpenseAccountId(value)}
+            options={[
+              { value: '', label: t('item.revenueNone') },
+              ...accounts.filter((a) => a.id === expenseAccountId && !isExpenseAccount(a)).map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
+              ...purchaseAccounts.map((account) => ({ value: account.id, label: `${account.number} ${account.name}` })),
+            ]}
+            invalid={expenseError !== null || requiredErrors.has('expense_account')}
+            ariaLabel={t('item.expenseAccount')}
+            required={requiredByForm.has('expense_account')}
+          />
+        </Field>
+      </>
     ),
     stock: (
       // Stock dials (D00 US-D00.5): products only. A service disables the toggle rather than silently accepting
@@ -567,6 +720,45 @@ export function ItemEditor({
         {side.stock}
       </div>
     ),
+    type: (
+      // D00 G3 (US-D00.41, .46): the stock type, sold and purchased, the sale block. Hidden by default (form group `type`).
+      <div className="item-field">
+        <Field label={t('item.field.stock_type')} size="name">
+          <Select
+            value={stockType}
+            onChange={(value) => setStockType(value)}
+            options={[
+              ...(stockType === '' ? [{ value: '', label: t(trackStock ? 'item.stockType.stocked' : 'item.stockType.not_stocked') }] : []),
+              ...ITEM_STOCK_TYPES.map((v) => ({ value: v, label: t(`item.stockType.${v}`) })),
+            ]}
+            ariaLabel={t('item.field.stock_type')}
+          />
+        </Field>
+        <div className="item-check-row">
+          <label className="item-checkbox">
+            <input type="checkbox" checked={isSold} onChange={(event) => setIsSold(event.target.checked)} />
+            <span>{t('item.field.is_sold')}</span>
+          </label>
+          <label className="item-checkbox">
+            <input type="checkbox" checked={isPurchased} onChange={(event) => setIsPurchased(event.target.checked)} />
+            <span>{t('item.field.is_purchased')}</span>
+          </label>
+        </div>
+        <Field label={t('item.field.sale_block')} size="short">
+          <Select
+            value={saleBlock}
+            onChange={(value) => setSaleBlock(value)}
+            options={BLOCK_LEVELS.map((v) => ({ value: v, label: t(`item.block.${v}`) }))}
+            ariaLabel={t('item.field.sale_block')}
+          />
+        </Field>
+        {saleBlock !== 'none' && (
+          <Field label={t('item.field.sale_block_reason')} size="full">
+            <input className="field" value={saleBlockReason} maxLength={500} onChange={(event) => setSaleBlockReason(event.target.value)} />
+          </Field>
+        )}
+      </div>
+    ),
     note: (
       <Field label={t('item.field.note')} size="full">
         <textarea className="field item-textarea" rows={3} value={note} onChange={(event) => setNote(event.target.value)} />
@@ -586,30 +778,14 @@ export function ItemEditor({
   const visible = groupOrder.filter((key) => !isHidden(key) && GROUPS[key] !== undefined && GROUPS[key] !== null);
 
   // G23: the person's own hide, in a gear (groups the form lets them hide).
-  const hideable = (form?.groups ?? []).filter((g) => g.personMayHide && g.hiddenBy !== 'workspace' && g.hiddenBy !== 'standard');
+  const hideable = hideableGroups(form);
   const gear =
-    form === null || hideable.length === 0 ? null : (
+    form === null || (hideable.length === 0 && presentation !== 'page') ? null : (
       <PageViewMenu
-        keys={['forms.hidden_groups']}
+        keys={presentation === 'page' ? ['items.page_layout', 'forms.hidden_groups'] : ['forms.hidden_groups']}
         allHref="/forms"
         name={t('forms.editor.gear')}
-        extra={() => (
-          <div role="group" aria-label={t('forms.editor.gear')} className="item-form-hide">
-            {hideable.map((g) => (
-              <label key={g.key} className="item-checkbox">
-                <input
-                  type="checkbox"
-                  checked={!mine.includes(g.key)}
-                  onChange={(event) => {
-                    const next = event.target.checked ? mine.filter((k) => k !== g.key) : [...mine, g.key];
-                    void setPersonHidden({ ...((personHidden as Record<string, string[]> | undefined) ?? {}), item: next });
-                  }}
-                />
-                <span>{labelOf(g.label)}</span>
-              </label>
-            ))}
-          </div>
-        )}
+        extra={() => (hideable.length === 0 ? null : <FormHide groups={hideable} />)}
       />
     );
 

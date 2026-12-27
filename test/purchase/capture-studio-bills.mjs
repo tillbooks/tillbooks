@@ -10,7 +10,7 @@
 
 import { writeFileSync } from 'node:fs';
 
-import { liveBills, liveMismatch, livePreview } from './studio-bills-world.mjs';
+import { liveBills, liveMismatch, livePreview, liveWork } from './studio-bills-world.mjs';
 
 const target = (name) => new URL(`../../app/src/surfaces/Bills/${name}`, import.meta.url);
 
@@ -21,4 +21,5 @@ function write(name, payload) {
 
 write('list-vendor-bills.fixture.json', liveBills().list);
 write('list-vendor-bills.mismatch.fixture.json', liveMismatch());
+write('list-vendor-bills.work.fixture.json', liveWork());
 write('vat-preview.fixture.json', livePreview());

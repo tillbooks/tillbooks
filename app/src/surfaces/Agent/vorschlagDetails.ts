@@ -9,10 +9,17 @@
  *  - `periodLabel`: a VAT or reporting period as words, "2026-Q1 (Jan. bis März)".
  *  - `bankLineOf`: the bank line a bank-line Vorschlag acts on, for the "Zur Bankzeile" link.
  */
+import { parsePayoutSales, payoutSalesText } from '../Checklists/PayoutSales';
 import { formatDate, formatMoney, type Locale } from '../../i18n';
 import { formatMonth } from '../../lib/format';
-import { LABELLED_FIELDS, type DraftedAction, type VorschlagFigures } from './model';
+import { VAT_PERIOD_LABEL } from '../../lib/vatPeriodLabel';
+import { LABELLED_FIELDS, type DraftedAction, type TaughtPrice, type VorschlagFigures } from './model';
 import { bookDayOf } from '../../lib/bookDay';
+import { formatUnitPriceMicro } from '../../lib/decimalInput';
+import { ITEM_UNITS } from '../Items/model';
+import { deviationWords } from '../Documents/page/tell';
+import { proposedDeleteTexts } from '../Backups/model';
+import type { BackupFact } from './vorschlagView';
 
 type T = (key: string, params?: Record<string, string | number>) => string;
 
@@ -46,8 +53,9 @@ export function payloadTitle(payload: Record<string, unknown>): { key: string; t
 
 /** Keys that are transport plumbing, never a fact about the proposal. */
 // N03: a mined rule's stored evidence and the slot guard are the engine's bookkeeping, said in their own rows or not at all.
+// US-D00.72: `expected` is what the agent saw before; under the labels of the new values it would read as a second proposal.
 // D197 (audit F-11): the agent's reason is quoted on the face, so its key never prints as "Agent reason".
-const PLUMBING: ReadonlySet<string> = new Set(['workspaceId', 'idempotencyKey', 'confirmed', 'minedFacts', 'expectSlotStandardId', 'agentReason']);
+const PLUMBING: ReadonlySet<string> = new Set(['workspaceId', 'idempotencyKey', 'confirmed', 'minedFacts', 'expectSlotStandardId', 'agentReason', 'seen', 'duplicateReasonFor', 'expected', 'lastWayBackSeen', 'fileStays']);
 
 /** The bank-line verbs that carry a "Zur Bankzeile" link (A39). */
 const BANK_LINE_VERBS: ReadonlySet<string> = new Set(['book_bank_line', 'ignore_bank_line', 'reopen_bank_line']);
@@ -57,8 +65,6 @@ const TARGET_KINDS: ReadonlySet<string> = new Set(['accounts', 'open_item', 'pay
 
 /** How many rows one array (posting lines, booking legs) contributes before the rest are counted. */
 const MAX_LIST_ROWS = 7;
-
-const PERIOD = /^(\d{4})-(Q[1-4]|H[12])$/;
 
 /**
  * An account's internal id ("acc_7be45fed-…"): never a fact a person reads (D167 browser walk: Details
@@ -79,9 +85,11 @@ const NO_ACCOUNTS: AccountNameMap = new Map();
  * month reads "März 2026". Anything else comes back unchanged (it is already what the engine said).
  */
 export function periodLabel(t: T, locale: Locale, period: string): string {
-  const m = PERIOD.exec(period);
+  const m = VAT_PERIOD_LABEL.exec(period);
   if (m !== null) {
     const part = m[2] as string;
+    if (part === 'Y') return m[1] as string;
+    if (part.startsWith('M')) return formatMonth(`${m[1]}-${part.slice(1)}`, locale);
     const [from, to] =
       part === 'H1' ? [1, 6] : part === 'H2' ? [7, 12] : [(Number(part.slice(1)) - 1) * 3 + 1, Number(part.slice(1)) * 3];
     return t('agent.line.period', { period, from: t(`agent.line.month.${from}`), to: t(`agent.line.month.${to}`) });
@@ -117,6 +125,20 @@ function valueOf(t: T, locale: Locale, key: string, value: unknown, currency: st
     if (key === 'source') {
       const said = t(`journal.source.${value}`);
       if (said !== `journal.source.${value}`) return { text: said, money: false };
+    }
+    // What a word about costs without MWST holds for, when nothing names the booking's supplier.
+    if (key === 'scope') {
+      const said = t(`agent.line.scope.${value}`);
+      if (said !== `agent.line.scope.${value}`) return { text: said, money: false };
+    }
+    // How a filed VAT return showed its reductions, in the words of the setting.
+    if (key === 'reductionsLine') {
+      const said = t(`vat.return.reductionsWay.${value}`);
+      if (said !== `vat.return.reductionsWay.${value}`) return { text: said, money: false };
+    }
+    if (key === 'fxRevaluation') {
+      const said = t(`account.fxRevaluation.${value}`);
+      if (said !== `account.fxRevaluation.${value}`) return { text: said, money: false };
     }
     if (INTERNAL_ID.test(value)) return null;
     return { text: value, money: false };
@@ -189,12 +211,57 @@ export function argumentRows(
   const visit = (record: Record<string, unknown>, prefix: string) => {
     for (const [key, value] of Object.entries(record)) {
       if (PLUMBING.has(key) || omit.has(key)) continue;
+      // The seal of a year over what waits for its payout: the page's own words, not bare figures.
+      const waits = key === 'payoutSalesSeen' ? parsePayoutSales(value) : null;
+      if (waits !== null) {
+        rows.push({ key: `${prefix}${key}`, label: fieldLabel(t, key), value: payoutSalesText(t, waits, currency) });
+        continue;
+      }
+      // A42 §18: from which day a clearing account counts; each account of the list with its day, in one row.
+      if (key === 'clearingFrom' && value === 'beginning') {
+        rows.push({ key: `${prefix}${key}`, label: fieldLabel(t, key), value: t('agent.line.fromBeginning') });
+        continue;
+      }
+      if (key === 'clearingDays' && Array.isArray(value)) {
+        const said = (value as { accountId?: unknown; from?: unknown }[]).map((d) => {
+          const id = typeof d?.accountId === 'string' ? d.accountId : '';
+          return `${accounts.get(id) ?? id}: ${typeof d?.from === 'string' ? formatDate(d.from) : t('agent.line.fromBeginning')}`;
+        });
+        rows.push({ key: `${prefix}${key}`, label: fieldLabel(t, key), value: said.join(', ') });
+        continue;
+      }
+      // A list of plain words (the currencies a year is closed without) reads as one row.
+      if (Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === 'string' && /^[A-Z]{3}$/.test(v))) {
+        rows.push({ key: `${prefix}${key}`, label: fieldLabel(t, key), value: value.join(', ') });
+        continue;
+      }
+      // The lines of a Lieferschein an act takes back: in words, else how many. Never nothing, it is not the whole note.
+      if (key === 'dnLineIds' && Array.isArray(value)) {
+        rows.push({ key: `${prefix}${key}`, label: fieldLabel(t, key), value: names[key] ?? String(value.length) });
+        continue;
+      }
       if (Array.isArray(value)) {
         rows.push(...listRows(t, `${prefix}${key}`, value, currency, accounts));
         continue;
       }
       if (value !== null && typeof value === 'object') {
         if (prefix === '') visit(value as Record<string, unknown>, `${key}.`);
+        continue;
+      }
+      // An emptied last day is what the person approves, so it is said; a status reads in the lot's or the piece's words.
+      if (value === null && key === 'expiryDate') {
+        rows.push({ key: `${prefix}${key}`, label: fieldLabel(t, key), value: t('agent.line.noDate') });
+        continue;
+      }
+      // So is every other field a change empties: approving it wipes what stands there.
+      if (value === null && prefix === 'patch.') {
+        rows.push({ key: `${prefix}${key}`, label: fieldLabel(t, key), value: t('item.history.empty') });
+        continue;
+      }
+      const tracked = key === 'status' ? (typeof args.lotId === 'string' ? 'lotStatus' : typeof args.serialId === 'string' ? 'serialStatus' : null) : null;
+      if (tracked !== null && typeof value === 'string') {
+        const word = t(`lotSerial.${tracked}.${value}`);
+        rows.push({ key: `${prefix}${key}`, label: fieldLabel(t, key), value: word === `lotSerial.${tracked}.${value}` ? value : word });
         continue;
       }
       const name = names[key];
@@ -380,12 +447,14 @@ export function bookingLegs(t: T, action: Pick<DraftedAction, 'payload'>, accoun
 }
 
 /** The pinned figures (D162) as read-back rows, only the ones the engine could derive. */
-export function figureRows(t: T, f: VorschlagFigures): DetailRow[] {
+export function figureRows(t: T, f: VorschlagFigures, locale: Locale): DetailRow[] {
   const currency = f.currency ?? 'CHF';
   const rows: DetailRow[] = [];
   if (f.amountMinor !== null) {
     rows.push({ key: '__amount', label: f.amountBasis === 'net' ? t('agent.card.figure.net') : t('agent.field.amount'), value: formatMoney(f.amountMinor, currency), money: true });
   }
+  (f.amountParts ?? []).forEach((p, i) =>
+    rows.push({ key: `__part${i}`, label: p.booked ? t('agent.card.figure.ofWhich') : t('agent.card.figure.onlyNamed'), value: `${formatMoney(p.amountRappen, currency)}: ${p.text[locale]}` }));
   if (f.taxMinor !== null && f.grossMinor !== null) {
     rows.push({ key: '__vat', label: t('agent.card.figure.vat'), value: formatMoney(f.taxMinor, currency), money: true });
     rows.push({ key: '__gross', label: t('agent.card.figure.gross'), value: formatMoney(f.grossMinor, currency), money: true });
@@ -394,7 +463,36 @@ export function figureRows(t: T, f: VorschlagFigures): DetailRow[] {
   if (f.counterparty !== null) rows.push({ key: '__counterparty', label: t('agent.card.figure.counterparty'), value: f.counterparty });
   if (f.recipient !== null) rows.push({ key: '__recipient', label: t('agent.card.figure.recipient'), value: f.recipient });
   if (f.lineCount !== null) rows.push({ key: '__lines', label: t('agent.card.figure.lines'), value: String(f.lineCount) });
+  (f.departures ?? []).forEach((d, i) => rows.push({ key: `__departs${i}`, label: t(d.agreedOn === 'quote' ? 'beleg.issued.quote' : 'beleg.issued.agreed'), value: deviationWords(t, d) }));
   return rows;
+}
+
+/** D02 7e (C-8): each price the act states or teaches, in one sentence with its unit, its item and whose word it is. */
+function taughtPriceRows(t: T, prices: readonly TaughtPrice[]): DetailRow[] {
+  return prices.map((p, i) => {
+    const name = (ITEM_UNITS as readonly string[]).includes(p.unit ?? '') ? t(`item.unit.${p.unit}`) : (p.unit ?? '');
+    const unit = name === '' ? '' : p.factor > 1 ? t('agent.card.figure.pack', { unit: name, factor: p.factor }) : name;
+    const per = [p.priceUnit > 1 ? String(p.priceUnit) : '', unit].filter((v) => v !== '').join(' ');
+    const amount = `${p.currency} ${formatUnitPriceMicro(p.unitPriceMicro)}`;
+    const date = p.on === null ? '' : formatDate(p.on);
+    const who = p.who ?? t('agent.card.figure.saidByPerson');
+    const source = p.by === 'paper' ? t('agent.card.figure.paperOf', { ref: p.ref ?? '', date }) : date === '' ? who : t('agent.card.figure.saidOn', { who, date });
+    const words = { price: per === '' ? amount : t('agent.card.figure.pricePer', { price: amount, unit: per }), supplier: p.supplier ?? '–', item: p.item ?? '–', source };
+    return p.kind === 'taught'
+      ? { key: `__taught${i}`, label: t('agent.card.figure.taughtPrice'), value: t('agent.card.figure.taughtPriceIs', words) }
+      : { key: `__stated${i}`, label: t('agent.card.figure.statedPrice'), value: t('agent.card.figure.statedPriceIs', words) };
+  });
+}
+
+/** US-D00.14a: the payload with the lines the item completes read as they would be booked, never as empty lines. */
+function withFilledLines(action: Pick<DraftedAction, 'payload' | 'filledLines'>): Record<string, unknown> {
+  const { payload, filledLines } = action;
+  if (filledLines === undefined || !Array.isArray(payload.lines)) return payload;
+  const lines = payload.lines.map((line: unknown, i) => {
+    const filled = filledLines.find((f) => f.position === i + 1);
+    return filled === undefined ? line : { ...(line as object), accountId: filled.accountId, taxCode: filled.taxCode, amountMinor: filled.amountMinor };
+  });
+  return { ...payload, lines };
 }
 
 /** The Freigabe level as `get_agent_dial` read it, for the read-back's last row. */
@@ -421,9 +519,15 @@ export function readbackRows(
   const thing = payloadTitle(action.payload);
   if (thing !== null) omit.add(thing.key);
   omit.add('source');
+  if (action.actionTool === 'delete_backup' && !omit.has('backupId')) {
+    // The title names the backup; what goes with it is what the person decides on. Its id is no fact for a person.
+    omit.add('backupId');
+    const backup = (action as { backup?: BackupFact }).backup;
+    if (backup !== undefined) rows.push({ key: '__backup', label: t(`data.kind.${backup.kind}`), value: proposedDeleteTexts(t, backup, action.payload).join(' ') });
+  }
   const hasLegs = Array.isArray(action.payload.lines) || (action.payload.target !== null && typeof action.payload.target === 'object' && Array.isArray((action.payload.target as { legs?: unknown }).legs));
   if (figures !== null) {
-    rows.push(...figureRows(t, figures));
+    rows.push(...figureRows(t, figures, locale));
   } else {
     const lead = hasLegs ? null : payloadAmount(action.payload);
     if (lead !== null) {
@@ -432,7 +536,9 @@ export function readbackRows(
       omit.add('amountMinor');
     }
   }
-  rows.push(...argumentRows(t, locale, action.payload, action.payloadLabels ?? {}, omit, opts.accountNames ?? NO_ACCOUNTS));
+  rows.push(...taughtPriceRows(t, action.taughtPrices ?? []));
+  rows.push(...(action.otherPlaces ?? []).map((p, i) => ({ key: `__place${i}`, label: t('agent.card.figure.otherPlace'), value: t('agent.card.figure.otherPlaceIs', { item: p.item ?? String(p.position), place: p.goesTo ?? t('agent.card.figure.noPlace'), agreed: p.agreed ?? '–' }) })));
+  rows.push(...argumentRows(t, locale, withFilledLines(action), action.payloadLabels ?? {}, omit, opts.accountNames ?? NO_ACCOUNTS));
   const date = action.createdAt.length >= 10 ? formatDate(bookDayOf(action.createdAt)) : action.createdAt;
   rows.push({ key: '__proposed', label: t('agent.line.proposed'), value: t('agent.line.proposedValue', { date, actor: t('agent.line.agentActor') }) });
   const level = opts.level ?? null;

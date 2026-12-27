@@ -12,6 +12,7 @@
  * The module writes no core column and imports nothing that posts.
  */
 
+import { normalizeText } from '../text/normalize.js';
 import type { WorkspaceContext } from '../context.js';
 import { getItem, itemPriceOn, priceListPriceAt } from '../sales/index.js';
 import { computeLineTax } from '../vat/index.js';
@@ -100,14 +101,9 @@ export function vatClassOf(rateBp: number, day: string): ShopVatClass {
 
 /** A URL handle from a name: lower case, a-z 0-9 and single hyphens (umlauts folded the Swiss way). */
 export function handleOf(name: string): string {
-  const folded = name
-    .toLowerCase()
-    .replace(/ä/g, 'ae')
-    .replace(/ö/g, 'oe')
-    .replace(/ü/g, 'ue')
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '');
-  const slug = folded.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const written = name.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue');
+  const folded = normalizeText(written, 'NFKD').replace(/[̀-ͯ]/g, '');
+  const slug = folded.replace(/[^a-z0-9]+/g, '-').replace(/^-+|(?<!-)-+$/g, '');
   return slug.length > 0 ? slug.slice(0, 120) : 'artikel';
 }
 

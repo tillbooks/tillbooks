@@ -51,6 +51,20 @@ describe('TillClient', () => {
  * the transport lifts it to `RestResponse.bookZone`, and `TillClient.call` stores it for the book the call named, on an
  * ok answer and a refusal alike. Without a stamp there is no zone at all: the cutter throws, it never guesses.
  */
+describe('a 403 is a missing right only when the engine says so (ui87, A5)', () => {
+  const answered = async (error: string) => new TillClient(async () => ({ status: 403, body: { ok: false, error } })).call('list_accounts');
+
+  it('keeps the status of the engine\'s own refusal', async () => {
+    expect((await answered('permission_denied')).status).toBe(403);
+    expect((await answered('forbidden')).status).toBe(403);
+  });
+
+  it('takes it off every other one, which the pages would read as a padlock, and keeps its error', async () => {
+    expect(await answered('origin_not_allowed')).toEqual({ status: 0, body: { ok: false, error: 'origin_not_allowed' } });
+    expect((await answered('transport_error')).status).toBe(0);
+  });
+});
+
 describe('the book zone stamp', () => {
   beforeEach(() => {
     withoutTestStamp();

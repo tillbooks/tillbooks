@@ -35,7 +35,7 @@ import { configureVat } from '../vat/index.js';
 import { seatFirstOwner, capabilityPort } from '../access/index.js';
 import { ledgerPorts } from '../ledger/index.js';
 import { createContact, createItem, createDocument, issueInvoice } from '../sales/index.js';
-import { hardDeleteWorkspace } from '../migration/index.js';
+import { hardDeleteWorkspace, sayingShadowLeft } from '../migration/index.js';
 import { advanceOnboardingStep } from './progress.js';
 
 export interface CreateDemoWorkspaceInput {
@@ -258,7 +258,7 @@ export function discardDemoWorkspace(deps: SetupDeps, input: DiscardDemoWorkspac
     return err('invalid_input', { field: 'workspaceId' });
   }
   const replayed = deps.store.recallIdempotent<Result<DiscardDemoWorkspaceOk>>('_system', input.idempotencyKey, 'discard_demo_workspace');
-  if (replayed !== undefined) return replayed;
+  if (replayed !== undefined) return sayingShadowLeft(deps.store, deps.actor ?? 'system', replayed);
 
   const ws = deps.store.db
     .prepare('SELECT id, kind FROM workspace WHERE id = ?')
@@ -284,8 +284,9 @@ export function discardDemoWorkspace(deps: SetupDeps, input: DiscardDemoWorkspac
     clock: deps.clock,
     ids: deps.ids,
   });
-  return deps.store.rememberIdempotent('_system', input.idempotencyKey, 'discard_demo_workspace', () => {
-    hardDeleteWorkspace(ctx, targetId);
-    return ok<DiscardDemoWorkspaceOk>({ discardedWorkspaceId: targetId });
+  const answer = deps.store.rememberIdempotent('_system', input.idempotencyKey, 'discard_demo_workspace', () => {
+    const shadowOf = hardDeleteWorkspace(ctx, targetId);
+    return ok({ discardedWorkspaceId: targetId, shadowOf }) as Result<DiscardDemoWorkspaceOk>;
   });
+  return sayingShadowLeft(deps.store, deps.actor ?? 'system', answer);
 }

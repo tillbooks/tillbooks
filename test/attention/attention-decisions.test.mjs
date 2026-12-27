@@ -34,6 +34,7 @@ import { CONSEQUENCE_FOR_ACTION } from '../../dist/core/agent/index.js';
 import { freshDeps, mintWorkspace, manualPost } from '../api/support.mjs';
 import { setup, issueInvoice, GROSS_MINOR } from '../payments/support.mjs';
 import { PLAIN_IBAN } from '../banking/support.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 const ok = (res, label = 'result') => {
   assert.equal(res.ok, true, `expected ${label} ok, got ${JSON.stringify(res)}`);
@@ -93,7 +94,7 @@ test('qr_match: a high-scoring credit carries its suggested invoice, the apply a
   assert.equal(apply.input.mode, 'full', 'an exact match applies in full');
   assert.equal(apply.humanConfirm, true);
   assert.equal(apply.capability, 'pay');
-  assert.equal(item.deepLink.route, '/bank');
+  assert.equal(item.deepLink.route, `/documents/${item.suggestedInvoiceId}`);
   // D118 C4: the sentence is the dial map's own, keyed for the Studio and spelled for the agent.
   assert.equal(item.consequenceKey, 'agent.consequence.pay');
   assert.equal(item.consequence, CONSEQUENCE_FOR_ACTION.apply_qr_match);
@@ -428,13 +429,13 @@ test('review_flag: the reviewer is resolved to a KIND and a NAME (agent seat, St
   const byAgent = flagAs('agent', 'w-agent');
   const byStudio = flagAs('studio', 'w-studio');
   // A served member: the A24 user row binds `member:<user_id>` to a display name (M01).
-  deps.store.db
+  fixtureDb(deps.store)
     .prepare(`INSERT INTO user (id, actor_id, email, display_name, kind, created_at) VALUES (?, ?, ?, ?, 'human', ?)`)
     .run('user_9', 'member:user_9', 'reto@treuhand.example', 'Reto Muster', deps.clock.now());
   const byMember = flagAs('studio', 'w-member');
   deps.store.db.prepare(`UPDATE entry_review SET reviewer = 'member:user_9' WHERE workspace_id = ? AND entry_id = ?`).run(workspaceId, byMember);
   // A member with no display name yet (the invite went to an email): the email is the name shown.
-  deps.store.db
+  fixtureDb(deps.store)
     .prepare(`INSERT INTO user (id, actor_id, email, display_name, kind, created_at) VALUES (?, ?, ?, NULL, 'human', ?)`)
     .run('user_10', 'member:user_10', 'mara@kmu.example', deps.clock.now());
   const byEmail = flagAs('studio', 'w-email');

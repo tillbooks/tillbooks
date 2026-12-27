@@ -12,6 +12,12 @@
  *    the drop page and the approval of a Vorschlag. A refusal under `refuse` carries no hint: it is
  *    shown as a refusal, never as a question.
  *
+ * THE CALLER SAYS ITS ACT: `book`, or `attach` where the call only ties a file to a record that stands, so the button
+ * says what the click does.
+ *
+ * WHO HOLDS IT is read with that record's own read verb (`readHolderRecord`), so a seat learns the number, the text and
+ * the amount exactly where it may read the record, and otherwise the kind alone. An internal id is never shown.
+ *
  * The dialog is an alertdialog (a consequential confirm): it does not close on a scrim click, it stays
  * open with any note intact when the retry is refused, and its commit is the primary button, never the
  * accent (the accent belongs to the posting click itself).
@@ -21,6 +27,8 @@ import { Link, useInRouterContext } from 'react-router-dom';
 
 import { formatDate, formatMoney, useT } from '../i18n';
 import { isErr, type Err } from '../lib/client';
+import { ChevronRightGlyph } from './icons';
+import { readHolderRecord, type HolderFacts } from '../lib/receiptHolderRecord';
 import { optionalReason, useAskReason } from '../lib/useAskReason';
 import { useOptionalClient } from '../lib/client-context';
 import { useOptionalWorkspaceId } from '../app/workspace';
@@ -112,7 +120,7 @@ function CardHolderLine({ holder, onReleased }: { holder: AssignmentHolder; onRe
       ) : client !== null && workspaceId !== null ? (
         <li>
           <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => void release()}>
-            {busy ? t('files.bookAgain.working') : t('files.bookAgain.assigned.release')}
+            {busy ? t('files.bookAgain.assigned.releasing') : t('files.bookAgain.assigned.release')}
           </button>
           {error !== null && (
             <span className="book-again-error" role="alert">
@@ -125,8 +133,54 @@ function CardHolderLine({ holder, onReleased }: { holder: AssignmentHolder; onRe
   );
 }
 
+/** What the refused call does: it books, or it only attaches a file to a record that stands. */
+export type BookAgainAct = 'book' | 'attach';
+
+/**
+ * One holder in words, linked: its kind, and what its own read says. The kind alone while it loads or stays unread.
+ * Following the link closes the question: it may lead to the page it stands on, and would lie over the record.
+ */
+function RecordLine({ holder, onOpen }: { holder: ReceiptHolder; onOpen: () => void }) {
+  const label = useHolderLabel();
+  const client = useOptionalClient();
+  const workspaceId = useOptionalWorkspaceId();
+  const inRouter = useInRouterContext();
+  const [facts, setFacts] = useState<HolderFacts | null>(null);
+  const { entityKind, entityId } = holder;
+  useEffect(() => {
+    if (client === null || workspaceId === null || entityId === null) return undefined;
+    let live = true;
+    void readHolderRecord(client, workspaceId, entityKind, entityId).then((read) => {
+      if (live) setFacts(read);
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, entityKind, entityId]);
+  if (facts === null) return <li>{label(holder)}</li>;
+  const name = facts.number === null ? label(holder) : `${label(holder)} ${facts.number}`;
+  const date = facts.date === null ? null : formatDate(facts.date);
+  const amount = facts.amountMinor === null || facts.currency === null ? null : formatMoney(facts.amountMinor, facts.currency);
+  const door = {
+    className: 'book-again-door',
+    onClick: onOpen,
+    'aria-label': [name, date, facts.text, amount].filter((part) => part !== null).join(', '),
+    children: (
+      <>
+        <span className="book-again-name">{name}</span>
+        <span className="book-again-amount">{amount}</span>
+        <ChevronRightGlyph />
+        <span className="book-again-text">{[date, facts.text].filter((part) => part !== null).join(', ')}</span>
+      </>
+    ),
+  };
+  return <li>{inRouter ? <Link {...door} to={facts.href} /> : <a {...door} href={facts.href} />}</li>;
+}
+
 export interface BookAgainDialogProps {
   open: boolean;
+  /** What the refused call does; `book` unless the caller says it only attaches. */
+  act?: BookAgainAct;
   /** A new version replacing a booked receipt (its own wording), not a second booking. */
   replace?: boolean;
   holders: readonly ReceiptHolder[];
@@ -138,10 +192,11 @@ export interface BookAgainDialogProps {
   onCancel: () => void;
 }
 
-export function BookAgainDialog({ open, replace = false, holders, error, busy, onConfirm, onCancel }: BookAgainDialogProps) {
+export function BookAgainDialog({ open, act = 'book', replace = false, holders, error, busy, onConfirm, onCancel }: BookAgainDialogProps) {
   const words = replace ? 'files.bookAgain.replace' : 'files.bookAgain';
+  // A replacement has its own words throughout; attaching differs in the button only.
+  const doing = !replace && act === 'attach' ? 'files.bookAgain.attach' : words;
   const t = useT();
-  const label = useHolderLabel();
   const id = useId();
   const [reason, setReason] = useState('');
   const askReason = useAskReason();
@@ -158,7 +213,7 @@ export function BookAgainDialog({ open, replace = false, holders, error, busy, o
       role={ALERT_DIALOG}
       title={t(`${words}.title`)}
       closeLabel={t('files.bookAgain.close')}
-      describedById={`${id}-lead`}
+      describedById={`${id}-holders`}
       initialFocus={firstInvalidOrField}
       footer={
         <>
@@ -166,22 +221,20 @@ export function BookAgainDialog({ open, replace = false, holders, error, busy, o
             {t('files.bookAgain.cancel')}
           </button>
           <button type="submit" form={`${id}-form`} className="btn btn--primary" disabled={busy}>
-            {busy ? t('files.bookAgain.working') : t(`${words}.confirm`)}
+            {busy ? t(`${doing}.working`) : t(`${doing}.confirm`)}
           </button>
         </>
       }
     >
       <form id={`${id}-form`} onSubmit={submit} className="book-again-form">
-        <p id={`${id}-lead`}>{t(`${words}.lead`)}</p>
-        <ul className="book-again-holders">
+        {/* The title says it is booked and the button what happens; only a replacement needs more words. */}
+        {replace && <p>{t(`${words}.lead`)}</p>}
+        <ul id={`${id}-holders`} className="book-again-holders book-again-records">
           {holders.map((holder, index) => (
-            <li key={`${holder.entityKind}:${holder.entityId ?? index}`}>
-              {label(holder)}
-              {holder.entityId !== null && <span className="book-again-id">{holder.entityId}</span>}
-            </li>
+            <RecordLine key={`${holder.entityKind}:${holder.entityId ?? index}`} holder={holder} onOpen={onCancel} />
           ))}
         </ul>
-        <p>{t(`${words}.question`)}</p>
+        {replace && <p>{t(`${words}.question`)}</p>}
         {askReason && (
           <>
             <label htmlFor={`${id}-reason`}>{t('files.bookAgain.reasonLabel')}</label>
@@ -241,6 +294,7 @@ function HolderLine({ holder }: { holder: AssignmentHolder }) {
 
 export interface AssignedDialogProps {
   open: boolean;
+  act?: BookAgainAct;
   /** The host can call the engine (a provider and a workspace); else only the line's link is offered. */
   canRelease?: boolean;
   holders: readonly AssignmentHolder[];
@@ -253,7 +307,7 @@ export interface AssignedDialogProps {
   onCancel: () => void;
 }
 
-export function AssignedDialog({ open, canRelease = true, holders, released, error, busy, onRelease, onAgain, onCancel }: AssignedDialogProps) {
+export function AssignedDialog({ open, act = 'book', canRelease = true, holders, released, error, busy, onRelease, onAgain, onCancel }: AssignedDialogProps) {
   const t = useT();
   const id = useId();
   // A41.3 r4 C1: a redacted refusal names no line (the seat may not read receipts): said, never released here.
@@ -273,11 +327,11 @@ export function AssignedDialog({ open, canRelease = true, holders, released, err
           </button>
           {released ? (
             <button type="button" className="btn btn--primary" disabled={busy} onClick={onAgain}>
-              {busy ? t('files.bookAgain.working') : t('files.bookAgain.assigned.again')}
+              {busy ? t(act === 'attach' ? 'files.bookAgain.attach.working' : 'files.bookAgain.working') : t('files.bookAgain.assigned.again')}
             </button>
           ) : !releasable ? null : (
             <button type="button" className="btn btn--primary" disabled={busy} onClick={onRelease}>
-              {busy ? t('files.bookAgain.working') : t('files.bookAgain.assigned.release')}
+              {busy ? t('files.bookAgain.assigned.releasing') : t('files.bookAgain.assigned.release')}
             </button>
           )}
         </>
@@ -314,27 +368,30 @@ export type BookAgainRetry = (confirmation?: BookAgainConfirmation) => Promise<E
 export interface BookAgain {
   /**
    * Offer the confirmation for a refusal. Answers true when the refusal is one a person may answer (the
-   * dialog is then open), false otherwise (the caller shows the refusal as it would any other).
+   * dialog is then open), false otherwise (the caller shows the refusal as it would any other). `act` says what
+   * the retried call does: `book` unless named.
    */
-  ask: (refusal: Err, retry: BookAgainRetry) => boolean;
+  ask: (refusal: Err, retry: BookAgainRetry, act?: BookAgainAct) => boolean;
   /** Mount once in the surface. */
   dialog: ReactNode;
+  /** A question stands: another one waits until it is answered or let go. */
+  asking: boolean;
 }
 
 /** The confirm flow around one refused call (see the module note). */
 export function useBookAgain(onBooked?: () => void): BookAgain {
   const client = useOptionalClient();
   const workspaceId = useOptionalWorkspaceId();
-  const [pending, setPending] = useState<{ holders: ReceiptHolder[]; replace: boolean; retry: BookAgainRetry; seq: number } | null>(null);
+  const [pending, setPending] = useState<{ holders: ReceiptHolder[]; replace: boolean; act: BookAgainAct; retry: BookAgainRetry; seq: number } | null>(null);
   // A41.3 re-cut v3: a receipt assigned to a bank line (`receipt_assigned`): Lösen, then the act again.
-  const [assigned, setAssigned] = useState<{ holders: AssignmentHolder[]; retry: BookAgainRetry; released: boolean; seq: number } | null>(null);
+  const [assigned, setAssigned] = useState<{ holders: AssignmentHolder[]; act: BookAgainAct; retry: BookAgainRetry; released: boolean; seq: number } | null>(null);
   const [error, setError] = useState<Err | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const ask = useCallback((refusal: Err, retry: BookAgainRetry): boolean => {
+  const ask = useCallback((refusal: Err, retry: BookAgainRetry, act: BookAgainAct = 'book'): boolean => {
     if (isReceiptAssignedRefusal(refusal)) {
       setError(null);
-      setAssigned((current) => ({ holders: parseAssignmentHolders(refusal.holders), retry, released: false, seq: (current?.seq ?? 0) + 1 }));
+      setAssigned((current) => ({ holders: parseAssignmentHolders(refusal.holders), act, retry, released: false, seq: (current?.seq ?? 0) + 1 }));
       return true;
     }
     if (!isBookAgainRefusal(refusal)) return false;
@@ -342,7 +399,7 @@ export function useBookAgain(onBooked?: () => void): BookAgain {
     const replace = isReplaceRefusal(refusal);
     // A replacement names the record whose receipt it replaces first, then any holder of the new bytes.
     const own = replace ? parseReceiptHolders([{ entityKind: refusal.entityKind, entityId: refusal.entityId }]) : [];
-    setPending((current) => ({ holders: [...own, ...parseReceiptHolders(refusal.holders)], replace, retry, seq: (current?.seq ?? 0) + 1 }));
+    setPending((current) => ({ holders: [...own, ...parseReceiptHolders(refusal.holders)], replace, act, retry, seq: (current?.seq ?? 0) + 1 }));
     return true;
   }, []);
 
@@ -393,9 +450,9 @@ export function useBookAgain(onBooked?: () => void): BookAgain {
       return;
     }
     if (isBookAgainRefusal(refused) || isReceiptAssignedRefusal(refused)) {
-      const retry = assigned.retry;
+      const { retry, act } = assigned;
       setAssigned(null);
-      ask(refused, retry);
+      ask(refused, retry, act);
       return;
     }
     setError(refused);
@@ -406,6 +463,7 @@ export function useBookAgain(onBooked?: () => void): BookAgain {
       <BookAgainDialog
         key={`book-again-${pending?.seq ?? 0}`}
         open={pending !== null}
+        act={pending?.act ?? 'book'}
         holders={pending?.holders ?? []}
         replace={pending?.replace ?? false}
         error={error}
@@ -420,6 +478,7 @@ export function useBookAgain(onBooked?: () => void): BookAgain {
         key={`assigned-${assigned?.seq ?? 0}`}
         canRelease={client !== null && workspaceId !== null}
         open={assigned !== null}
+        act={assigned?.act ?? 'book'}
         holders={assigned?.holders ?? []}
         released={assigned?.released ?? false}
         error={assigned !== null ? error : null}
@@ -433,5 +492,5 @@ export function useBookAgain(onBooked?: () => void): BookAgain {
       />
     </>
   );
-  return { ask, dialog };
+  return { ask, dialog, asking: pending !== null || assigned !== null };
 }

@@ -71,6 +71,9 @@ function recutWorld(opts = {}) {
   return { ...t, fctx, port, box, tokens };
 }
 
+/** A book that holds a reversal dated before its target: from before fix-reverse-early, or by this setting. */
+const allowEarlyReversal = (t) => must(setSetting(t.fctx, { key: 'ledger.reverse_before_entry', value: 'allow', idempotencyKey: 'early-reversal' }));
+
 const ev = (id, kind, day, amount, net, vat, refs = {}, extra = {}) => ({
   id,
   kind,
@@ -402,6 +405,7 @@ test('[INVARIANT booked-twice] the import entry reversed after the period and th
   // Guards vatFindings.ts `figure >= 2` listing `booked_twice` with the import entry, and the figure read
   // through the period's end only.
   const t = recutWorld();
+  allowEarlyReversal(t);
   must(fileImport(t, [realSale('3201', '2026-08-03')], 'imp'));
   const x = entryOf(t, 'kw:sale:3201');
   const r1 = must(reverseEntry(t.fctx, { entryId: x, date: '2026-10-02', idempotencyKey: 'r1' })).reversalId;
@@ -427,6 +431,7 @@ test('[INVARIANT signed-sum] the figure is a signed sum through the period end, 
   assert.deepEqual(check(t, Q4).earlier, [], 'Q4: +1 -1 +1 = 1');
   // Not a parity: X (+1, Q3), R1 reverses X dated in Q4, R2 reverses R1 dated in Q3 (+1, before its target).
   const u = recutWorld();
+  allowEarlyReversal(u);
   must(fileImport(u, [realSale('3302', '2026-08-03')], 'imp'));
   const r1 = must(reverseEntry(u.fctx, { entryId: entryOf(u, 'kw:sale:3302'), date: '2026-10-02', idempotencyKey: 'r1' })).reversalId;
   assert.equal(reverseEntry(u.fctx, { entryId: r1, date: '2026-09-20', idempotencyKey: 'r2' }).ok, true);
@@ -768,7 +773,11 @@ test('[INVARIANT booking-track-deleted] the booking resolutions and the ref link
   assert.equal(t.store.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE 'settlement_event_resolution%'").get().n, 0);
   const action = getAction('resolve_settlement_event');
   assert.deepEqual(action.inputSchema.properties.resolution.enum, ['not_test', 'reopen_test', 'handled_outside', 'withdraw_handled']);
-  assert.equal(action.inputSchema.properties.entryId, undefined);
+  // `entryId` came back on 24.12.2026 (A43 §2c) as something else than the deleted track: it names a real, posted entry that moves
+  // the clearing account by the event, and the event is missing again once that entry is reversed. Nothing is cleared by a word.
+  must(fileImport(t, [realSale('4200', '2026-08-03')], 'imp-0'));
+  const linked = resolveSettlementEvent(t.fctx, { system: SYSTEM, processor: PROCESSOR, eventId: 'kw:sale:4200', resolution: 'handled_outside', entryId: 'entry_none', idempotencyKey: 'k-link' });
+  assert.equal(linked.error, 'entry_not_found');
   must(fileImport(t, [realSale('4201', '2026-08-03')], 'imp'));
   for (const gone of ['booked_elsewhere', 'keep_booked', 'not_to_book', 'reopen']) {
     const r = resolveSettlementEvent(t.fctx, { system: SYSTEM, processor: PROCESSOR, eventId: 'kw:sale:4201', resolution: gone, reason: 'x', idempotencyKey: `k-${gone}` });
@@ -1016,6 +1025,7 @@ test('[INVARIANT booked-restated-out-of-scope] an import-booked sale restated to
   }
   // Booked twice (the import entry plus its reversal of the reversal), then restated to zero.
   const t = recutWorld();
+  allowEarlyReversal(t);
   must(fileImport(t, [realSale('9302', '2026-08-03')], 'b2'));
   const x = entryOf(t, 'kw:sale:9302');
   const r1 = must(reverseEntry(t.fctx, { entryId: x, date: '2026-10-02', idempotencyKey: 'r1' })).reversalId;

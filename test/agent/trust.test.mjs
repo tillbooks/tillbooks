@@ -16,6 +16,8 @@ import {
   CONSEQUENCE_FOR_ACTION,
   TRUST_SUGGEST_THRESHOLD,
 } from '../../dist/core/agent/index.js';
+import { CANCELS_ALWAYS } from '../../dist/core/access/cancelRight.js';
+import { dialCapabilitiesForVerb } from '../../dist/core/agent/dialMap.js';
 import { consequenceFor } from '../../dist/core/agent/consequences.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
@@ -115,8 +117,9 @@ test('the dial map is closed and sane: real write verbs, real capabilities, no b
     const extraRequired = action.inputSchema.required.filter((f) => f !== 'workspaceId');
     assert.ok(extraRequired.length > 0, `${name}: at least one required field beyond the tenant, so a bare probe cannot draft`);
   }
-  // Every dial-capability family is populated (the "at least one verb per governed family" gate).
-  const covered = new Set(Object.values(DIAL_CAPABILITY_FOR_ACTION));
+  // Every dial-capability family is populated (the "at least one verb per governed family" gate). `cancel` stands beside
+  // the family of each verb that takes something back.
+  const covered = new Set([...Object.values(DIAL_CAPABILITY_FOR_ACTION), ...CANCELS_ALWAYS.flatMap((verb) => dialCapabilitiesForVerb(verb))]);
   for (const capability of DIAL_CAPABILITIES) assert.ok(covered.has(capability), `family '${capability}' has a verb`);
 });
 

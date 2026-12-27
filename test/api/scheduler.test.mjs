@@ -44,7 +44,7 @@ test('a tick drives run_due_automations for every LIVE workspace and skips the a
   const b = mintWorkspace(deps, 'Beta GmbH', 'sch-b').workspaceId;
   const c = mintWorkspace(deps, 'Gamma GmbH', 'sch-c').workspaceId;
   // Archive Gamma: an archived workspace is read-only and must never be ticked.
-  assert.equal(getAction('archive_workspace').run(deps, { workspaceId: c }).ok, true);
+  assert.equal(getAction('archive_workspace').run(deps, { workspaceId: c, archived: true }).ok, true);
 
   const seen = [];
   const scheduler = createScheduler(deps, { runDue: (workspaceId) => seen.push(workspaceId) });
@@ -53,6 +53,54 @@ test('a tick drives run_due_automations for every LIVE workspace and skips the a
   assert.equal(n, 2, 'the tick drove exactly the two live workspaces');
   assert.deepEqual([...seen].sort(), [a, b].sort());
   assert.ok(!seen.includes(c), 'the archived workspace was ticked');
+});
+
+test('automation.scheduler off: the tick runs nothing by itself in that book, every step included; on again it does (S15)', () => {
+  const deps = freshDeps();
+  deps.actor = 'studio';
+  const { workspaceId: quiet, accId } = mintWorkspace(deps, 'Still GmbH', 'sch-off');
+  const { workspaceId: awake } = mintWorkspace(deps, 'Wach GmbH', 'sch-on');
+  retireSeededChecklistRules(deps, quiet);
+  defineRule(deps, quiet, { name: 'Täglich', event: 'schedule.daily', tool: 'post_entry', template: postTemplate(accId) }, 'sch-off-rule');
+  const set = (value, k) => assert.equal(getAction('settings_set').run(deps, { workspaceId: quiet, key: 'automation.scheduler', value, idempotencyKey: k }).ok, true);
+  set('off', 'off-1');
+
+  const scheduler = createScheduler(deps, { now: () => new Date('2026-07-16T00:00:00.000Z') });
+  assert.equal(scheduler.tickOnce(), 1, 'only the other book is driven');
+  scheduler.autopilotTickOnce(quiet);
+  assert.equal(count(deps, ENTRIES, quiet), 0);
+  assert.equal(count(deps, RUNS, quiet), 0);
+  // By hand it still runs: the switch is about the scheduler, never about what a person may do.
+  assert.equal(getAction('run_due_automations').run(deps, { workspaceId: quiet }).ok, true);
+  assert.equal(count(deps, ENTRIES, quiet), 1);
+
+  set('on', 'on-1');
+  assert.equal(scheduler.tickOnce(), 2, 'both books again');
+  assert.equal(count(deps, ENTRIES, quiet), 1, 'the same occurrence never posts twice');
+  assert.notEqual(awake, quiet);
+});
+
+test('automation.scheduler that cannot be read counts as off, in that book only, and leaves a trace (S15)', () => {
+  const deps = freshDeps();
+  deps.actor = 'studio';
+  const { workspaceId: broken, accId } = mintWorkspace(deps, 'Kaputt GmbH', 'sch-bad');
+  mintWorkspace(deps, 'Wach GmbH', 'sch-good');
+  retireSeededChecklistRules(deps, broken);
+  defineRule(deps, broken, { name: 'Täglich', event: 'schedule.daily', tool: 'post_entry', template: postTemplate(accId) }, 'sch-bad-rule');
+  deps.store.db.prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'automation.scheduler', '{', '2026-07-01T00:00:00.000Z', 'studio')").run(broken);
+  const seen = [];
+  const scheduler = createScheduler({ ...deps, diagnostics: { record: (d) => seen.push(d.code) } }, { now: () => new Date('2026-07-16T00:00:00.000Z') });
+  assert.equal(scheduler.tickOnce(), 1, 'the other book is driven');
+  assert.equal(count(deps, ENTRIES, broken), 0);
+  assert.ok(seen.includes('scheduler_switch_unreadable'), seen.join(', '));
+});
+
+test('automation.scheduler: the agent never sets it itself', () => {
+  const deps = freshDeps();
+  const { workspaceId } = mintWorkspace(deps, 'Alpha GmbH', 'sch-hum');
+  const byAgent = getAction('settings_set').run({ ...deps, actor: 'agent' }, { workspaceId, key: 'automation.scheduler', value: 'off', idempotencyKey: 'sch-hum-1' });
+  assert.equal(byAgent.ok, false);
+  assert.equal(byAgent.error, 'human_only');
 });
 
 test('a tick as `system` fires a due schedule rule ONCE across repeated ticks at the same instant', () => {

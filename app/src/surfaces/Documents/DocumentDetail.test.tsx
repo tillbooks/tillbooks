@@ -10,6 +10,9 @@ import { WorkspaceProvider } from '../../app/workspace';
 import DocumentsSurface from './index';
 import getFixture from './get-document.fixture.json';
 
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
+
 /**
  * A canned handler exactly as the transport calls it: the request input in, a RestResponse out.
  *
@@ -55,8 +58,8 @@ function renderDetail(canned: Canned, initial = '/documents/doc_1') {
 const contact = ok({ contact: { id: 'ct_1', name: 'Muster AG' } });
 
 /** A get_document response for a given document body (issued quote from the fixture by default). */
-function doc(overrides: Record<string, unknown> = {}) {
-  return ok({ document: { ...getFixture.document, ...overrides }, lines: getFixture.lines, history: getFixture.history });
+function doc(overrides: Record<string, unknown> = {}, more: Record<string, unknown> = {}) {
+  return ok({ document: { ...getFixture.document, ...overrides }, lines: getFixture.lines, history: getFixture.history, ...more });
 }
 
 describe('DocumentDetail, success render', () => {
@@ -265,14 +268,6 @@ describe('DocumentDetail, legal actions only (D19/M23)', () => {
 });
 
 describe('DocumentDetail, an issued line is priced at its OWN supply date (critic R2-1)', () => {
-  /** computeLineTax as the engine runs it: the supply date's ERA decides the normal rate (7.7% before 2024). */
-  function eraPreview(input: Record<string, unknown>): RestResponse {
-    const net = Number(input.amountMinor);
-    const rateBp = String(input.supplyDate) < '2024-01-01' ? 770 : 810;
-    const tax = Math.round((net * rateBp) / 10000);
-    return ok({ ok: true, kind: 'output', netMinor: net, taxMinor: tax, grossMinor: net + tax, rateBp, deductible: false, formLine: '303', trace: { taxCode: 'UST81', taxBaseMinor: net, taxAmountMinor: tax } });
-  }
-
   /** An issued Gutschrift of a 2023 invoice, as get_document sends it: the line keeps the pinned date. */
   const issuedCreditNote = (taxMinor = 7700) =>
     ok({
@@ -293,52 +288,40 @@ describe('DocumentDetail, an issued line is priced at its OWN supply date (criti
       history: getFixture.history,
     });
 
-  it('an issued 2023 credit note shows the 7.7% the ledger holds, asked at 2023-06-01, never at the issue date', async () => {
-    const asked: unknown[] = [];
-    renderDetail(
-      {
-        get_document: issuedCreditNote(),
-        get_contact: contact,
-        vat_preview: (input) => {
-          asked.push(input.supplyDate);
-          return eraPreview(input);
-        },
-        list_documents: ok({ documents: [] }),
-      },
-      '/documents/doc_cn',
-    );
-    const summary = await screen.findByLabelText('MWST-Übersicht');
-    expect(asked).toEqual(['2023-06-01']);
-    expect(within(summary).getByText('7.7%')).toBeInTheDocument();
-    expect(within(summary).getAllByText('CHF 77.00').length).toBeGreaterThan(0);
-    expect(within(summary).queryByText('CHF 81.00')).not.toBeInTheDocument();
+  // D311: the page asks no `vat_preview` any more. The rate comes from the paper the engine drew, and what was
+  // posted is shown from the document's own stored figures wherever the two do not agree.
+  const paper = (rate: string, tax: string, total: string) => {
+    const at = { op: 'text', x: 0, y: 0, size: 9, bold: false, gray: 0, width: 10 };
+    const row = (field: string, label: string, value: string) => [label, value].map((text) => ({ ...at, text, ref: { kind: 'totals', field } }));
+    return ok({ source: 'issued', warnings: [], pages: [{ number: 1, width: 595, height: 842, ops: [...row('net', 'Netto', "1'000.00"), ...row('vat:a', `MWST ${rate} auf 1'000.00`, tax), ...row('total', 'Total CHF', total)] }] });
+  };
+  const totals = () => document.querySelector('[data-slot="totals"]');
+
+  it('an issued 2023 credit note shows the 7.7% the ledger holds, and asks no preview of its own', async () => {
+    const preview = vi.fn(() => ok({}));
+    renderDetail({ get_document: issuedCreditNote(), get_contact: contact, vat_preview: preview, document_sheet: paper('7.7 %', '77.00', "1'077.00"), list_documents: ok({ documents: [] }) }, '/documents/doc_cn');
+    await waitFor(() => expect(totals()).toHaveTextContent('MWST 7.7 %'));
+    expect(totals()).toHaveTextContent('77.00');
+    expect(totals()).toHaveTextContent("1'077.00");
+    expect(preview).not.toHaveBeenCalled();
   });
 
-  it('a posted document whose live breakdown does not add up to its stored tax states the stored figure instead', async () => {
-    // The preview answers at today's rate (a changed code, say): 81.00 against the 77.00 posted.
-    renderDetail(
-      {
-        get_document: issuedCreditNote(),
-        get_contact: contact,
-        vat_preview: (input) => eraPreview({ ...input, supplyDate: '2026-10-03' }),
-        list_documents: ok({ documents: [] }),
-      },
-      '/documents/doc_cn',
-    );
-    // Settled first: the stored figure stands from the first paint, so only a SETTLED panel that still
-    // states it (and no breakdown) proves the mismatch guard (critic round 5, M11).
-    await waitFor(() => expect(document.querySelector('[data-vat-state="settled"]')).not.toBeNull());
-    expect(screen.getByText('MWST auf diesem Beleg: CHF 77.00')).toBeInTheDocument();
-    expect(screen.queryByLabelText('MWST-Übersicht')).not.toBeInTheDocument();
-    expect(screen.queryByText('CHF 81.00')).not.toBeInTheDocument();
+  it('a posted document whose paper does not add up to its stored tax states the stored figure instead', async () => {
+    renderDetail({ get_document: issuedCreditNote(), get_contact: contact, document_sheet: paper('8.1 %', '81.00', "1'081.00"), list_documents: ok({ documents: [] }) }, '/documents/doc_cn');
+    // The paper has arrived (its page is drawn beside the table) and its figures still do not replace the posted ones.
+    await screen.findByRole('complementary', { name: 'Blatt' });
+    expect(totals()).toHaveTextContent('77.00');
+    expect(totals()).toHaveTextContent("1'077.00");
+    expect(totals()).not.toHaveTextContent('81.00');
+    expect(totals()).not.toHaveTextContent('8.1');
   });
 
-  it('a posted document states its stored tax at once, never a gap while the breakdown loads', async () => {
-    let release: () => void = () => undefined;
+  it('a posted document states its stored tax at once, never a gap while the paper loads', async () => {
+    let release: (() => void) | null = null;
     const transport: Transport = async (action, input) => {
-      if (action === 'vat_preview') {
+      if (action === 'document_sheet') {
         await new Promise<void>((r) => (release = r));
-        return eraPreview(input);
+        return paper('7.7 %', '77.00', "1'077.00");
       }
       const canned: Canned = { get_document: issuedCreditNote(), get_contact: contact, list_documents: ok({ documents: [] }) };
       const entry = canned[action];
@@ -358,60 +341,21 @@ describe('DocumentDetail, an issued line is priced at its OWN supply date (criti
         </I18nProvider>
       </TillClientProvider>,
     );
-    expect(await screen.findByText('MWST auf diesem Beleg: CHF 77.00')).toBeInTheDocument();
-    // Before the preview answers the panel is LOADING, and it states the stored figure, no breakdown.
-    expect(document.querySelector('[data-vat-state="loading"]')).not.toBeNull();
-    expect(screen.queryByLabelText('MWST-Übersicht')).not.toBeInTheDocument();
-    release();
-    await waitFor(() => expect(document.querySelector('[data-vat-state="settled"]')).not.toBeNull());
-    const summary = await screen.findByLabelText('MWST-Übersicht');
-    expect(within(summary).getAllByText('CHF 77.00').length).toBeGreaterThan(0);
-    expect(screen.queryByText('MWST auf diesem Beleg: CHF 77.00')).not.toBeInTheDocument();
-  });
-
-  it('an issued invoice dated through its DOCUMENT Leistungsdatum (D164) is priced at it: 7.7%, as posted', async () => {
-    const asked: unknown[] = [];
-    const issuedInvoice = ok({
-      document: {
-        ...getFixture.document,
-        id: 'doc_iv',
-        type: 'invoice',
-        status: 'issued',
-        number: 'R-2026-0009',
-        issueDate: '2026-10-03',
-        supplyDate: '2023-12-20',
-        postedEntryId: 'entry_iv',
-        subtotalMinor: 100000,
-        taxMinor: 7700,
-        totalMinor: 107700,
-      },
-      lines: [{ id: 'l1', position: 1, description: 'Umbau', quantityMilli: 1000, unitPriceMinor: 100000, lineTotalMinor: 100000, taxCode: 'UST81', supplyDate: null }],
-      history: getFixture.history,
-    });
-    renderDetail(
-      {
-        get_document: issuedInvoice,
-        get_contact: contact,
-        vat_preview: (input) => {
-          asked.push(input.supplyDate);
-          return eraPreview(input);
-        },
-        get_invoice_qr: reject('needs_qr_iban'),
-        list_documents: ok({ documents: [] }),
-      },
-      '/documents/doc_iv',
-    );
-    const summary = await screen.findByLabelText('MWST-Übersicht');
-    expect(asked).toEqual(['2023-12-20']);
-    expect(within(summary).getByText('7.7%')).toBeInTheDocument();
+    await waitFor(() => expect(totals()).toHaveTextContent("1'077.00"));
+    expect(totals()).toHaveTextContent('77.00');
+    expect(totals()).not.toHaveTextContent('7.7 %');
+    await waitFor(() => expect(release).not.toBeNull());
+    (release as unknown as () => void)();
+    await waitFor(() => expect(totals()).toHaveTextContent('7.7 %'));
+    expect(totals()).toHaveTextContent("1'077.00");
   });
 });
 
 describe('DocumentDetail, D270: the uncoded-line warning is bound to its invoice', () => {
-  function renderWithState(state: Record<string, unknown>) {
+  function renderWithState(state: Record<string, unknown>, more: Record<string, unknown> = {}) {
     const client = new TillClient(
       fakeTransport({
-        get_document: doc({ id: 'doc_1', type: 'invoice', status: 'issued', number: 'R-2027-0001', postedEntryId: 'entry_1' }),
+        get_document: doc({ id: 'doc_1', type: 'invoice', status: 'issued', number: 'R-2027-0001', postedEntryId: 'entry_1' }, more),
         get_contact: contact,
         vat_preview: VAT_PREVIEW,
         list_documents: ok({ documents: [], truncated: false, total: 0, ceiling: 1000 }),
@@ -435,6 +379,21 @@ describe('DocumentDetail, D270: the uncoded-line warning is bound to its invoice
   it('shows the notice for its own invoice, naming the positions', async () => {
     renderWithState({ justIssued: true, uncodedLines: { invoiceId: 'doc_1', positions: [2, 4], issueDay: '2027-01-05' } });
     expect(await screen.findByText(/Position 2, 4 ohne MWST-Code/)).toBeInTheDocument();
+  });
+
+  it('another price than the quote stands on the invoice for good, whoever issued it; a price rounded into its unit is said once', async () => {
+    const differs = { agreedPriceDiffers: [{ position: 1, agreedOn: 'quote', field: 'unitPriceMinor', order: 78400, invoice: 74900 }] };
+    const warnings = [
+      { code: 'agreed_price_differs', lines: differs.agreedPriceDiffers },
+      { code: 'price_rounded', lines: [{ position: 2, beforeMinor: 1440, fromUnit: 'day', afterMinor: 180, toUnit: 'hour' }] },
+    ];
+    const first = renderWithState({ justIssued: true, warnings }, differs);
+    const said = await screen.findByText(/Position 1: Preis 749.00 statt 784.00/);
+    expect(said).toHaveTextContent('Position 2: Preis gerundet, 14.40 / Tag → 1.80 / Std');
+    expect(said.textContent?.match(/statt 784.00/g)).toHaveLength(1);
+    first.unmount();
+    renderWithState({}, differs);
+    expect(await screen.findByText(/Position 1: Preis 749.00 statt 784.00/)).not.toHaveTextContent('Preis gerundet');
   });
 
   it('never shows a notice raised for another invoice', async () => {

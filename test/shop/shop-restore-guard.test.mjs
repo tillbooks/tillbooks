@@ -35,7 +35,7 @@ test('a restored book never deletes the source book\'s Keychain item; the source
 
     const bkp = call(workspaceId, 'create_backup', { idempotencyKey: 'bk' });
     assert.ok(bkp.ok, JSON.stringify(bkp).slice(0, 300));
-    const restored = getAction('restore_backup').run(deps, { source: bkp.artifactRef, newWorkspaceName: 'Kopie GmbH', confirmed: true });
+    const restored = getAction('restore_backup').run({ ...deps, embedder: /** @type {true} */ (true) }, { source: bkp.artifactRef, newWorkspaceName: 'Kopie GmbH', confirmed: true });
     assert.equal(restored.ok, true, JSON.stringify(restored).slice(0, 300));
     const copy = restored.workspaceId;
     const copiedChannel = store.db.prepare('SELECT id, locator FROM shop_channel WHERE workspace_id = ?').get(copy);

@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { setup, addVendor, billInput, payablesBalance, accountBalance, secondWorkspace } from './support.mjs';
-import { createVendorBill, postVendorBill, voidVendorBill, updateVendorBillDraft, getVendorBill, releaseBillRetention, reclassifyVendorBill } from '../../dist/core/purchase/index.js';
+import { createVendorBill, postVendorBill, voidVendorBill, updateVendorBillDraft, getVendorBill, releaseBillRetention, reclassifyVendorBill, listVendorBills } from '../../dist/core/purchase/index.js';
 import { recordPayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
 import { createAccount } from '../../dist/core/accounts/accounts.js';
 import { settingsSet } from '../../dist/core/settings/settings.js';
@@ -82,6 +82,7 @@ test('release: one entry 2980 to 2000, a new posted bill due on its date, paid l
   assert.equal(voidVendorBill(t.ctx, { vendorBillId: created.vendorBillId, reason: 'falsch', idempotencyKey: 'rr-v0' }).error, 'retention_released');
   // Voiding the release holds the retention again; it may be released anew.
   assert.equal(voidVendorBill(t.ctx, { vendorBillId: released.releaseBillId, reason: 'zu früh', idempotencyKey: 'rr-v1' }).ok, true);
+  assert.equal(listVendorBills(t.ctx, {}).reconciliationDifferenceMinor, 0, 'the voided release leaves the open list with 2000');
   assert.equal(retained(t), 5000);
   assert.equal(bill(t, created.vendorBillId).retentionReleaseBillId, null);
   const again = releaseBillRetention(t.ctx, { vendorBillId: created.vendorBillId, dueDate: '2027-08-31', idempotencyKey: 'rr-rel3' });

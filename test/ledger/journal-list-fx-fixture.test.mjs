@@ -186,7 +186,7 @@ function foreignUnpostedWorld() {
 }
 
 function liveRows(ctx, workspaceId) {
-  const res = getAction('list_journal').run(ctx, { workspaceId });
+  const res = getAction('list_journal').run(ctx, { workspaceId, facts: true });
   assert.ok(res.ok, JSON.stringify(res));
   return res.entries;
 }

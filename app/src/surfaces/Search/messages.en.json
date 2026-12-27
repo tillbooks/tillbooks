@@ -28,14 +28,16 @@
       "open": "Open search"
     },
     "error": {
-      "partial": "Some results could not be loaded."
+      "partial": "Some results could not be loaded.",
+      "truncated": "More hits than shown here: {kinds}. Narrow the search."
     },
     "savedSearch": {
       "save": "Save search",
       "confirm": "Save",
       "cancel": "Cancel",
       "name": "Name of the saved search",
-      "list": "Saved searches"
+      "list": "Saved searches",
+      "taken": "There is already a search with this name."
     },
     "result": {
       "matchedVia": {
@@ -62,7 +64,11 @@
       "account": "Accounts",
       "bank_rule": "Booking rules",
       "settlement_event": "Settlement events",
-      "vorschlag": "Proposals"
+      "vorschlag": "Proposals",
+      "asset": "Assets",
+      "employee": "Employees",
+      "retainer": "Retainers",
+      "recurring_schedule": "Recurring invoices"
     },
     "settings": "Settings"
   },

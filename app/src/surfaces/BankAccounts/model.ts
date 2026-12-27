@@ -17,12 +17,24 @@
  * `test/banking/studio-qr-iid-range.test.mjs` reads these two numbers off this file and compares them
  * to the engine's exported `QR_IID_MIN` / `QR_IID_MAX`, so the restatement cannot drift.
  */
+import { farRateOf, type FarRate } from '../Fx/model';
+import { isLiquidFundsAccount } from '../../../../src/core/accounts/liquidFunds.js';
 
 /** SIX, "Swiss QR-bill: Technical information about the QR-IID and QR-IBAN" v1.1, §1.3.2. */
 export const QR_IID_MIN = 30000;
 export const QR_IID_MAX = 31999;
 
 /** One Bankkonto, exactly as `list_bank_accounts` and `get_bank_account` return it. */
+export type KeyField = 'iban' | 'currency' | 'ledgerAccountId';
+
+export interface FieldHold {
+  reason: string;
+  /** The day of the entry that holds the field, or null when a payment run does. */
+  entryDate: string | null;
+  /** Currency only: the one currency the bank states, which the account may still take. */
+  mayBecome: string | null;
+}
+
 export interface BankAccount {
   id: string;
   name: string;
@@ -37,8 +49,30 @@ export interface BankAccount {
   openingBalanceMinor: number | null;
   openingBalanceDate: string | null;
   openingEntryId: string | null;
+  /** The first balance was reversed: a new one can be entered. */
+  openingReversed: boolean;
   archived: boolean;
   createdAt: string;
+  /** What holds a key field now, by field: a standing first balance, an open payment run, a booking. A free field is absent. */
+  locked: Partial<Record<KeyField, FieldHold>>;
+  /** The linked account is no money account: a link from before the engine refused it. */
+  notMoneyAccount: boolean;
+}
+
+/** What `archive_bank_account` says of the invoices that were paid into the account, per currency. */
+export interface ArchivedAccountInvoices {
+  currency: string;
+  outcome: string;
+}
+
+/** Those invoices as sentences: the profile's IBAN once, the rest with the currencies they are about. */
+export function archivedInvoiceSentences(
+  invoices: readonly ArchivedAccountInvoices[],
+  t: (key: string, vars?: Record<string, string>) => string,
+): string[] {
+  const of = (outcome: string): string => invoices.filter((i) => i.outcome === outcome).map((i) => i.currency).join(', ');
+  return ([['still_named', 'bank.archivedStillNamed'], ['refused', 'bank.archivedRefused'], ['without_payment_part', 'bank.archivedWithoutPart']] as const)
+    .flatMap(([outcome, key]) => (of(outcome) === '' ? [] : [t(key, { currencies: of(outcome) })]));
 }
 
 /** One chart account, as A01's `list_accounts` answers it. `name`, never `label`. */
@@ -67,6 +101,16 @@ function nullableStr(value: unknown): string | null | undefined {
 function nullableNum(value: unknown): number | null | undefined {
   if (value === null) return null;
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function parseLocked(value: unknown): BankAccount['locked'] {
+  const locked: BankAccount['locked'] = {};
+  if (!isRecord(value)) return locked;
+  for (const field of ['iban', 'currency', 'ledgerAccountId'] as const) {
+    const hold = value[field];
+    if (isRecord(hold)) locked[field] = { reason: str(hold.reason) ?? '', entryDate: str(hold.entryDate), mayBecome: str(hold.mayBecome) };
+  }
+  return locked;
 }
 
 function parseBankAccount(value: unknown): BankAccount | null {
@@ -101,8 +145,11 @@ function parseBankAccount(value: unknown): BankAccount | null {
     openingBalanceMinor,
     openingBalanceDate,
     openingEntryId,
+    openingReversed: typeof value.reversedOpeningEntryId === 'string',
     archived: value.archived,
     createdAt,
+    locked: parseLocked(value.locked),
+    notMoneyAccount: isRecord(value.ledgerAccountProblem),
   };
 }
 
@@ -238,9 +285,16 @@ export function dismissalCoversRegister(
   return liveQrIbanIds(accounts).every((id) => covered.has(id));
 }
 
-/** The asset accounts the linked-account picker may offer: exactly what the engine will accept. */
-export function assetAccounts(chart: readonly ChartAccount[]): ChartAccount[] {
-  return chart.filter((account) => account.type === 'asset' && !account.archived);
+/**
+ * The accounts the linked-account picker may offer: exactly what the engine will accept. The money accounts of the chart
+ * (`isLiquidFundsAccount`, the engine's own rule), or every asset account under `payments.money_accounts` = `any_asset` (there
+ * the engine still refuses the receivables, VAT and correction accounts, and the drawer says so);
+ * and `linkedId`, the account this Bankkonto is linked to today, which stays its account until the person picks another.
+ */
+export function moneyAccounts(chart: readonly ChartAccount[], rule: 'registered' | 'any_asset' = 'registered', linkedId = ''): ChartAccount[] {
+  return chart.filter(
+    (account) => !account.archived && (account.id === linkedId || (rule === 'any_asset' ? account.type === 'asset' : isLiquidFundsAccount(account))),
+  );
 }
 
 /** The state of 9100 Eröffnungsbilanz in the chart, which decides whether Buchen is reachable. */
@@ -305,6 +359,8 @@ export interface OpeningPreview {
   posts: boolean;
   /** Present only when a conversion actually happened, exactly as the posting discloses it. */
   fxRate: string | null;
+  /** SA-S5: the typed rate lies far from the last one of its currency. */
+  far: FarRate | null;
 }
 
 export function parseOpeningPreview(body: Record<string, unknown>): OpeningPreview | null {
@@ -318,6 +374,7 @@ export function parseOpeningPreview(body: Record<string, unknown>): OpeningPrevi
     baseAmountMinor,
     posts: body.posts,
     fxRate: typeof body.fxRate === 'string' ? body.fxRate : null,
+    far: farRateOf(body),
   };
 }
 

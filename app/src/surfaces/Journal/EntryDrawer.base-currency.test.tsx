@@ -28,6 +28,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
 import Journal from './index';
+import { EntryDrawer } from './EntryDrawer';
 import { TillClient, type Transport, type RestResponse } from '../../lib/client';
 import { TillClientProvider } from '../../lib/client-context';
 import { I18nProvider } from '../../i18n';
@@ -77,20 +78,7 @@ const READS: Handlers = {
   compose_entry: composeEngine(),
 };
 
-/** The journal row the posted USD entry appears as, so the drawer can be opened from the list. */
-const LIST_ROW = {
-  id: fixture.entry.id,
-  date: fixture.entry.date,
-  ref: fixture.entry.ref,
-  description: fixture.entry.description,
-  status: fixture.entry.status,
-  source: fixture.entry.source,
-  reversesEntryId: null,
-  total: fixture.lines[0].debit,
-  currency: fixture.transactionCurrency,
-};
-
-function renderJournal(handlers: Handlers) {
+function renderJournal(handlers: Handlers, page = <Journal />) {
   const base: Transport = async (action, input) => {
     const h = handlers[action];
     if (h === undefined) return { status: 404, body: { ok: false, error: 'unknown_action' } };
@@ -102,7 +90,7 @@ function renderJournal(handlers: Handlers) {
       <I18nProvider initialLocale="en">
         <WorkspaceProvider initialId="ws_test">
           <MemoryRouter>
-            <Journal />
+            {page}
           </MemoryRouter>
         </WorkspaceProvider>
       </I18nProvider>
@@ -124,14 +112,10 @@ async function openCompose(extra: Handlers = {}) {
 
 /** Open the posted USD entry in view mode: the mode where the FX disclosure renders. */
 async function openPosted(extra: Handlers = {}) {
-  const { transport } = renderJournal({
-    list_journal: ok({ entries: [LIST_ROW] }),
-    ...READS,
-    get_entry: ok({ entry: fixture.entry, lines: fixture.lines }),
-    ...extra,
-  });
-  const table = await screen.findByRole('table');
-  await userEvent.click(within(table).getByRole('row', { name: /Open entry B-901/ }));
+  const { transport } = renderJournal(
+    { ...READS, get_entry: ok({ entry: fixture.entry, lines: fixture.lines }), ...extra },
+    <EntryDrawer mode="view" entryId={fixture.entry.id} canPost onClose={() => {}} onWritten={() => {}} />,
+  );
   return { dialog: await screen.findByRole('dialog'), transport };
 }
 

@@ -1,0 +1,16 @@
+{
+  "surfaces/VatSettings/VatSettings.tsx#SaldoEditor:rows:1": {
+    "what": "flat rates",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "one or two fields"
+  },
+  "surfaces/VatSettings/VatSettings.tsx#TaxCodeRegister:datatable:1": {
+    "what": "Steuercodes",
+    "role": "main",
+    "todo": "move",
+    "loads": "all",
+    "why": "vat_codes"
+  }
+}

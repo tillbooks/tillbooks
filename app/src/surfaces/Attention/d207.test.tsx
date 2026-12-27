@@ -47,7 +47,7 @@ function Where() {
   return <div data-testid="where">{loc.pathname + loc.search}</div>;
 }
 
-function renderHub(canned: Canned, caps?: Capabilities, seed: Record<string, string> = {}) {
+function renderHub(canned: Canned, caps?: Capabilities, seed: Record<string, string> = {}, path = '/attention') {
   const store = compactPrefs(COMPACT_LINE);
   for (const [k, v] of Object.entries(seed)) store.seed(k, v);
   const calls: Call[] = [];
@@ -58,7 +58,7 @@ function renderHub(canned: Canned, caps?: Capabilities, seed: Record<string, str
     return typeof entry === 'function' ? await entry((input ?? {}) as Record<string, unknown>) : entry;
   };
   const tree = (
-    <MemoryRouter initialEntries={['/attention']}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/attention" element={<Attention />} />
         <Route path="*" element={<Where />} />
@@ -562,4 +562,15 @@ describe('D207: Freigeben und künftig automatisch, one click', () => {
     expect(screen.queryByRole('group', { name: 'Freigeben und künftig automatisch' })).toBeNull();
     expect(calls.filter((c) => ['approve_drafted_action', 'set_bank_standard'].includes(c.action))).toHaveLength(0);
   });
+});
+
+it('a link to one proposal (`?open=`) shows its details open', async () => {
+  renderHub(bookingWorld().canned, undefined, {}, '/attention?open=a1');
+  await readyAutomate();
+  expect(document.querySelector('.pl[data-action-id="a1"] [aria-expanded="true"]')).not.toBeNull();
+});
+it('and closed without one', async () => {
+  renderHub(bookingWorld().canned);
+  await readyAutomate();
+  expect(document.querySelector('.pl[data-action-id="a1"] [aria-expanded="true"]')).toBeNull();
 });

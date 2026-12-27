@@ -54,7 +54,7 @@ test('guard: a plain month lock with no year seal still reports its own reason (
   const { store, ctx, workspaceId } = setup();
   lockPeriodSealed(ctx, { period: '2026-12', reason: 'vat_filed', idempotencyKey: 'lm' });
 
-  const refusal = errOf(assertPeriodOpen({ store, workspaceId }, '2026-12-31'), 'assertPeriodOpen into a filed month');
+  const refusal = errOf(assertPeriodOpen({ store, workspaceId }, '2026-12-31', { touchesVat: true }), 'assertPeriodOpen into a filed month');
   assert.equal(refusal.error, 'period_locked');
   assert.equal(refusal.reason, 'vat_filed', 'an ordinary month lock reports its own reason');
   assert.equal(refusal.period, '2026-12');

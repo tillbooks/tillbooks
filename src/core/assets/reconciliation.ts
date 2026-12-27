@@ -38,6 +38,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { entryTextFor } from '../settlement/entryText.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { bookToday } from '../time/day.js';
@@ -227,7 +228,8 @@ function unexplainedEntries(ctx: WorkspaceContext, accountId: string, cutOff: st
         LIMIT 50`,
     )
     .all(ctx.workspaceId, accountId, cutOff) as { entry_id: string; date: string; description: string | null; amount: number }[];
-  return rows.map((r) => ({ entryId: r.entry_id, date: r.date, accountId, amountRappen: r.amount, description: r.description }));
+  const textFor = entryTextFor(ctx);
+  return rows.map((r) => ({ entryId: r.entry_id, date: r.date, accountId, amountRappen: r.amount, description: textFor(r.entry_id, r.description) }));
 }
 
 function reconcileRole(

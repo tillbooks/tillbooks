@@ -40,7 +40,7 @@
  * list offers the way to Einkauf (K-33); a failed read says so (K-35); every figure outside the
  * table is `.t-money` (tabular, never wrapped); sizes are tokens (K-37).
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -50,7 +50,9 @@ import { useWorkspaceId } from '../../app/workspace';
 import { formatMoney, useT } from '../../i18n';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied } from '../../components/states';
 import { Field } from '../../components/Field';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
+import { SignedAmount } from '../../components/SignedAmount';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
 import { DetailDrawer } from '../../components/DetailDrawer';
@@ -92,7 +94,8 @@ interface PoSummary {
   number: string;
   status: string;
   currency: string;
-  totalRappen: number;
+  /** Null while a line has no price. */
+  totalRappen: number | null;
 }
 interface PoLine {
   id: string;
@@ -104,6 +107,8 @@ interface PoLine {
   taxCode: string | null;
   receivedQty: number;
   openQty: number;
+  /** D354 buy-places: its own delivery place, '' for the order's. */
+  locationId: string;
 }
 interface AmendmentSummary {
   id: string;
@@ -128,12 +133,18 @@ interface Version {
 interface ImpactLine {
   poLineId: string | null;
   op: string;
+  itemId: string | null;
   beforeQty: number | null;
   afterQty: number | null;
   beforeUnitPriceRappen: number | null;
   afterUnitPriceRappen: number | null;
+  /** The price as stored: 0.0465 reads 0.05 in Rappen. */
+  afterUnitPriceMicro: number | null;
+  beforeTaxCode: string | null;
+  afterTaxCode: string | null;
   afterDescription?: string | null;
   violation: string | null;
+  place?: { to: string | null };
 }
 interface Impact {
   lines: ImpactLine[];
@@ -152,7 +163,7 @@ function parseSummaries(body: unknown): PoSummary[] | null {
     if (raw === null || typeof raw !== 'object') return null;
     const r = raw as Record<string, unknown>;
     if (typeof r.id !== 'string' || typeof r.number !== 'string') return null;
-    out.push({ id: r.id, number: r.number, status: str(r.status, 'draft'), currency: str(r.currency, 'CHF'), totalRappen: num(r.totalRappen) });
+    out.push({ id: r.id, number: r.number, status: str(r.status, 'draft'), currency: str(r.currency, 'CHF'), totalRappen: num(r.unpricedLines) > 0 ? null : num(r.totalRappen) });
   }
   return out;
 }
@@ -172,6 +183,7 @@ function parseLines(body: unknown): PoLine[] {
       taxCode: typeof l.taxCode === 'string' ? l.taxCode : null,
       receivedQty: num(l.receivedQty),
       openQty: num(l.openQty),
+      locationId: str(l.locationId),
     }));
 }
 
@@ -200,11 +212,16 @@ function parseImpact(body: unknown): Impact | null {
         .map((l) => ({
           poLineId: typeof l.poLineId === 'string' ? l.poLineId : null,
           op: str(l.op),
+          itemId: typeof l.itemId === 'string' ? l.itemId : null,
           beforeQty: typeof l.beforeQty === 'number' ? l.beforeQty : null,
           afterQty: typeof l.afterQty === 'number' ? l.afterQty : null,
           beforeUnitPriceRappen: typeof l.beforeUnitPriceRappen === 'number' ? l.beforeUnitPriceRappen : null,
           afterUnitPriceRappen: typeof l.afterUnitPriceRappen === 'number' ? l.afterUnitPriceRappen : null,
+          afterUnitPriceMicro: typeof l.afterUnitPriceMicro === 'number' ? l.afterUnitPriceMicro : typeof l.afterUnitPriceRappen === 'number' ? l.afterUnitPriceRappen * 10_000 : null,
+          beforeTaxCode: typeof l.beforeTaxCode === 'string' ? l.beforeTaxCode : null,
+          afterTaxCode: typeof l.afterTaxCode === 'string' ? l.afterTaxCode : null,
           afterDescription: typeof l.afterDescription === 'string' ? l.afterDescription : null,
+          ...(l.place !== null && typeof l.place === 'object' ? { place: { to: typeof (l.place as { to?: unknown }).to === 'string' ? (l.place as { to: string }).to : null } } : {}),
           violation: typeof l.violation === 'string' ? l.violation : null,
         }))
     : [];
@@ -223,10 +240,17 @@ interface EditLine {
   poLineId: string;
   op: 'change' | 'remove' | 'add';
   description: string;
+  /** What the order's line is called, when a stored change names it anew: sent again, or asking anew would drop it. */
+  descriptionWas?: string;
+  /** The item of a stored added line, sent again for the same reason. */
+  itemId?: string;
   qty: string;
   unitPrice: string;
   taxCode: string;
   receivedQty: number;
+  /** The delivery place the line gets, and the one it has ('' = the order's). */
+  place: string;
+  placeWas: string;
 }
 
 /** The amend workspace as `po_amendment_update_lines` changes, or the field that does not read. */
@@ -239,13 +263,14 @@ export function changesOf(edits: readonly EditLine[]): { changes: Record<string,
     }
     const qtyMilli = parseQtyMilli(e.qty);
     if (qtyMilli === null) return { bad: 'qty' };
+    const moved = e.place === e.placeWas ? {} : { locationId: e.place === '' ? null : e.place };
     const micro = parseUnitPriceMicro(e.unitPrice);
     if (micro === null) return { bad: 'price' };
     if (e.op === 'add') {
       if (e.description.trim() === '') return { bad: 'text' };
-      changes.push({ op: 'add', description: e.description.trim(), qtyMilli, unitPriceMicro: micro, ...(e.taxCode === '' ? {} : { taxCode: e.taxCode }) });
+      changes.push({ op: 'add', ...(e.itemId === undefined ? {} : { itemId: e.itemId }), description: e.description.trim(), qtyMilli, unitPriceMicro: micro, ...(e.taxCode === '' ? {} : { taxCode: e.taxCode }), ...moved });
     } else {
-      changes.push({ op: 'change', poLineId: e.poLineId, qtyMilli, unitPriceMicro: micro, ...(e.taxCode === '' ? {} : { taxCode: e.taxCode }) });
+      changes.push({ op: 'change', poLineId: e.poLineId, ...(e.descriptionWas === undefined || e.descriptionWas === e.description ? {} : { description: e.description }), qtyMilli, unitPriceMicro: micro, ...(e.taxCode === '' ? {} : { taxCode: e.taxCode }), ...moved });
     }
   }
   return { changes };
@@ -259,10 +284,29 @@ export function PurchaseVersions() {
 
   const [rows, setRows] = useState<PoSummary[]>([]);
   const [search, setSearch] = useState('');
-  const shown = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return needle === '' ? rows : rows.filter((r) => `${r.number}`.toLowerCase().includes(needle));
-  }, [rows, search]);
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback((r: PoSummary) => r.number.toLowerCase().includes(needle), [needle]);
+  const columns = useMemo<TableColumn<PoSummary>[]>(
+    () => [
+      { key: 'number', name: true, header: t('poVersions.col.number'), render: (r) => <span className="pov-code">{r.number}</span> },
+      {
+        key: 'status',
+        header: t('poVersions.col.status'),
+        kind: 'status',
+        value: (r) => t(`poVersions.status.${r.status}`),
+        render: (r) => <Status kind={PO_STATUS_KIND[r.status] ?? 'neutral'} label={t(`poVersions.status.${r.status}`)} />,
+      },
+      {
+        key: 'total',
+        header: t('poVersions.col.total'),
+        kind: 'amount',
+        value: (r) => (r.totalRappen === null ? null : { minor: r.totalRappen, currency: r.currency }),
+        render: (r) => (r.totalRappen === null ? t('states.priceMissing') : <SignedAmount minor={r.totalRappen} currency={r.currency} plus={false} spaced />),
+      },
+    ],
+    [t],
+  );
+  const list = useTableList<PoSummary>({ id: 'po-versions', columns, rows, rowKey: (r) => r.id, loads: 'all', keep });
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [denied, setDenied] = useState(false);
@@ -275,10 +319,15 @@ export function PurchaseVersions() {
   const [amendmentId, setAmendmentId] = useState<string | null>(null);
   const [amendmentStatus, setAmendmentStatus] = useState<string | null>(null);
   const [edits, setEdits] = useState<EditLine[]>([]);
+  const editsNow = useRef(edits);
+  editsNow.current = edits;
   const [reason, setReason] = useState('');
   const [impact, setImpact] = useState<Impact | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
   const [diff, setDiff] = useState<{ versionNumber: number; changes: DiffChange[] } | null>(null);
+  /** D354 buy-places: the places a line may go to; null while the setting is off. */
+  const [places, setPlaces] = useState<{ id: string; name: string; archived: boolean }[] | null>(null);
   const [codes, setCodes] = useState<{ code: string; label: string }[]>([]);
   const [params] = useSearchParams();
   const linkedPo = params.get('po');
@@ -308,7 +357,14 @@ export function PurchaseVersions() {
     }
     setRows(parsed);
     setLoading(false);
-    const vat = await client.call('vat_codes', { workspaceId });
+    const [vat, placesOn, stock] = await Promise.all([
+      client.call('vat_codes', { workspaceId }),
+      client.call('settings_get', { workspaceId, key: 'purchasing.line_places' }),
+      client.call('stock_on_hand', { workspaceId }),
+    ]);
+    const on = !isErr(placesOn.body) && (placesOn.body as { setting?: { value?: unknown } }).setting?.value === true;
+    const found = isErr(stock.body) ? [] : ((stock.body as { locations?: unknown }).locations ?? []);
+    setPlaces(on && Array.isArray(found) ? (found as { id: string; name: string; archived: boolean }[]) : null);
     if (!isErr(vat.body)) {
       const list = (vat.body as { taxCodes?: unknown }).taxCodes;
       if (Array.isArray(list)) {
@@ -335,7 +391,7 @@ export function PurchaseVersions() {
       if (!isErr(got.body)) {
         setDetailLines(parseLines(got.body));
         const poBody = (got.body as { po?: Record<string, unknown> }).po;
-        if (poBody !== undefined) setDetail({ id: po.id, number: str(poBody.number, po.number), status: str(poBody.status, po.status), currency: str(poBody.currency, po.currency), totalRappen: num(poBody.totalRappen) });
+        if (poBody !== undefined) setDetail({ id: po.id, number: str(poBody.number, po.number), status: str(poBody.status, po.status), currency: str(poBody.currency, po.currency), totalRappen: num(poBody.unpricedLines) > 0 ? null : num(poBody.totalRappen) });
       }
       if (!isErr(vers.body)) setVersions(parseVersions(vers.body));
       return isErr(got.body) ? [] : parseLines(got.body);
@@ -353,11 +409,16 @@ export function PurchaseVersions() {
       const openId = typeof b.openAmendmentId === 'string' ? b.openAmendmentId : null;
       if (openId === null) return;
       const open = (Array.isArray(b.amendments) ? (b.amendments as AmendmentSummary[]) : []).find((a) => a.id === openId);
+      // The lines come from the stored change alone. Unread, they would be the order's own, with «Übernehmen» beside them.
+      const prev = await client.call('po_amendment_preview', { workspaceId, amendmentId: openId });
+      if (isErr(prev.body)) {
+        setWriteError(prev.body);
+        return;
+      }
+      const imp = parseImpact(prev.body);
       setAmendmentId(openId);
       setAmendmentStatus(open?.status ?? 'draft');
       setReason(open?.reason ?? '');
-      const prev = await client.call('po_amendment_preview', { workspaceId, amendmentId: openId });
-      const imp = isErr(prev.body) ? null : parseImpact(prev.body);
       setImpact(imp);
       const byLine = new Map((imp?.lines ?? []).filter((l) => l.poLineId !== null).map((l) => [l.poLineId as string, l]));
       const restored: EditLine[] = lines.map((l) => {
@@ -365,11 +426,14 @@ export function PurchaseVersions() {
         return {
           poLineId: l.id,
           op: op?.op === 'remove' ? 'remove' : 'change',
-          description: l.description,
+          description: op?.afterDescription ?? l.description,
+          descriptionWas: l.description,
           qty: op?.afterQty !== null && op?.afterQty !== undefined ? formatQtyMilli(Math.round(op.afterQty * 1000)) : formatQtyMilli(l.qtyMilli),
-          unitPrice: op?.afterUnitPriceRappen !== null && op?.afterUnitPriceRappen !== undefined ? formatUnitPriceMicro(op.afterUnitPriceRappen * 10_000) : formatUnitPriceMicro(l.unitPriceMicro),
-          taxCode: '',
+          unitPrice: formatUnitPriceMicro(op?.afterUnitPriceMicro ?? l.unitPriceMicro),
+          taxCode: op?.op !== 'change' || op.afterTaxCode === op.beforeTaxCode ? '' : (op.afterTaxCode ?? 'none'),
           receivedQty: l.receivedQty,
+          place: op?.place === undefined ? l.locationId : (op.place.to ?? ''),
+          placeWas: l.locationId,
         };
       });
       (imp?.lines ?? [])
@@ -379,10 +443,13 @@ export function PurchaseVersions() {
             poLineId: `new-${k}`,
             op: 'add',
             description: l.afterDescription ?? '',
+            ...(l.itemId === null ? {} : { itemId: l.itemId }),
             qty: formatQtyMilli(Math.round((l.afterQty ?? 1) * 1000)),
-            unitPrice: formatUnitPriceMicro((l.afterUnitPriceRappen ?? 0) * 10_000),
-            taxCode: '',
+            unitPrice: formatUnitPriceMicro(l.afterUnitPriceMicro ?? 0),
+            taxCode: l.afterTaxCode ?? '',
             receivedQty: 0,
+            place: l.place?.to ?? '',
+            placeWas: '',
           }),
         );
       setEdits(restored);
@@ -431,7 +498,7 @@ export function PurchaseVersions() {
     if (amendment?.id === undefined) return;
     setAmendmentId(amendment.id);
     setAmendmentStatus('draft');
-    setEdits(detailLines.map((l) => ({ poLineId: l.id, op: 'change', description: l.description, qty: formatQtyMilli(l.qtyMilli), unitPrice: formatUnitPriceMicro(l.unitPriceMicro), taxCode: '', receivedQty: l.receivedQty })));
+    setEdits(detailLines.map((l) => ({ poLineId: l.id, op: 'change', description: l.description, qty: formatQtyMilli(l.qtyMilli), unitPrice: formatUnitPriceMicro(l.unitPriceMicro), taxCode: '', receivedQty: l.receivedQty, place: l.locationId, placeWas: l.locationId })));
     setImpact(null);
   }, [client, workspaceId, detail, detailLines, reason]);
 
@@ -455,16 +522,19 @@ export function PurchaseVersions() {
       setWriteError(prev.body);
       return;
     }
-    setImpact(parseImpact(prev.body));
+    // A line changed while it was asked is not in this answer.
+    if (editsNow.current === edits) setImpact(parseImpact(prev.body));
   }, [client, workspaceId, amendmentId, edits, t]);
 
   const finish = useCallback(
     async (action: 'po_amendment_apply' | 'po_amendment_submit' | 'po_amendment_cancel' | 'po_amendment_reject') => {
       if (workspaceId === null || amendmentId === null || detail === null) return;
       setWriteError(null);
+      setSending(true);
       // ek-amd-reason: the reason typed in the workspace travels with every step, not only the start.
       const typed = reason.trim();
       const res = await client.call(action, { workspaceId, amendmentId, ...(typed === '' ? {} : { reason: typed }), idempotencyKey: newKey() });
+      setSending(false);
       if (isErr(res.body)) {
         setWriteError(res.body);
         return;
@@ -524,24 +594,23 @@ export function PurchaseVersions() {
     URL.revokeObjectURL(url);
   }, [client, workspaceId, detail]);
 
+  // «Einreichen» and «Übernehmen» send what the preview has stored. A line changed since then closes them, until the preview is asked again.
+  const changeEdits = (next: (es: EditLine[]) => EditLine[]) => {
+    setEdits(next);
+    setImpact(null);
+  };
   const patchEdit = (poLineId: string, patch: Partial<EditLine>) =>
-    setEdits((es) => es.map((e) => (e.poLineId === poLineId ? { ...e, ...patch } : e)));
+    changeEdits((es) => es.map((e) => (e.poLineId === poLineId ? { ...e, ...patch } : e)));
   const addLine = () =>
-    setEdits((es) => [...es, { poLineId: `new-${es.length}-${Date.now()}`, op: 'add', description: '', qty: '1', unitPrice: '', taxCode: '', receivedQty: 0 }]);
+    changeEdits((es) => [...es, { poLineId: `new-${es.length}-${Date.now()}`, op: 'add', description: '', qty: '1', unitPrice: '', taxCode: '', receivedQty: 0, place: '', placeWas: '' }]);
   const codeOptions = [{ value: '', label: t('poVersions.d236.keepCode') }, { value: 'none', label: t('poVersions.d236.noVat') }, ...codes.map((c) => ({ value: c.code, label: `${c.code} ${c.label}` }))];
+  /** A stored code this list no longer offers is still named. */
+  const codesFor = (code: string) => (codeOptions.some((o) => o.value === code) ? codeOptions : [...codeOptions, { value: code, label: code }]);
 
+  // Submitted, it is the approver's to apply or reject as it stands: its lines are read, not written.
+  // The same while a step is on its way: what is typed then is not in it.
+  const submitted = amendmentStatus === 'pending_approval' || sending;
   const canAmend = useMemo(() => detail !== null && (detail.status === 'sent' || detail.status === 'received'), [detail]);
-
-  // The list columns: number and status left, the total a numeric right-aligned `.t-num` cell.
-  const columns: DataTableColumn<PoSummary>[] = [
-    { key: 'number', header: t('poVersions.col.number'), render: (r) => <span className="pov-code">{r.number}</span> },
-    {
-      key: 'status',
-      header: t('poVersions.col.status'),
-      render: (r) => <Status kind={PO_STATUS_KIND[r.status] ?? 'neutral'} label={t(`poVersions.status.${r.status}`)} />,
-    },
-    { key: 'total', header: t('poVersions.col.total'), numeric: true, render: (r) => formatMoney(r.totalRappen, r.currency) },
-  ];
 
   // The drawer's pinned action row, assembled per state: the amend affordance before a draft exists,
   // then the cancel/preview/submit/apply set once an amendment is open. The header close control
@@ -558,34 +627,38 @@ export function PurchaseVersions() {
       : amendmentStatus === 'pending_approval'
         ? [
             // ek-amd-reject: a submitted change is rejected or applied by the approver.
-            <button key="reject" type="button" className="btn btn--ghost" onClick={() => void finish('po_amendment_reject')} disabled={!canWrite}>
+            <button key="reject" type="button" className="btn btn--ghost" onClick={() => void finish('po_amendment_reject')} disabled={!canWrite || sending}>
               {t('poVersions.d236.reject')}
             </button>,
-            <button key="apply" type="button" className="btn btn--primary" onClick={() => void finish('po_amendment_apply')} disabled={!canWrite}>
+            <button key="apply" type="button" className="btn btn--primary" onClick={() => void finish('po_amendment_apply')} disabled={!canWrite || sending}>
               {t('poVersions.action.apply')}
             </button>,
           ]
       : [
-          <button key="cancel" type="button" className="btn btn--ghost" onClick={() => void finish('po_amendment_cancel')} disabled={!canWrite}>
+          <button key="cancel" type="button" className="btn btn--ghost" onClick={() => void finish('po_amendment_cancel')} disabled={!canWrite || sending}>
             {t('poVersions.action.cancel')}
           </button>,
-          <button key="preview" type="button" className="btn btn--secondary" onClick={() => void preview()} disabled={!canWrite}>
+          <button key="preview" type="button" className="btn btn--secondary" onClick={() => void preview()} disabled={!canWrite || sending}>
             {t('poVersions.action.preview')}
           </button>,
-          <button key="submit" type="button" className="btn btn--ghost" onClick={() => void finish('po_amendment_submit')} disabled={!canWrite || impact === null || !impact.applicable}>
+          <button key="submit" type="button" className="btn btn--ghost" onClick={() => void finish('po_amendment_submit')} disabled={!canWrite || sending || impact === null || !impact.applicable}>
             {t('poVersions.action.submit')}
           </button>,
-          <button key="apply" type="button" className="btn btn--primary" onClick={() => void finish('po_amendment_apply')} disabled={!canWrite || impact === null || !impact.applicable}>
+          <button key="apply" type="button" className="btn btn--primary" onClick={() => void finish('po_amendment_apply')} disabled={!canWrite || sending || impact === null || !impact.applicable}>
             {t('poVersions.action.apply')}
           </button>,
         ];
+
+  const noOrders = (
+    <EmptyState title={t('poVersions.empty.title')} hint={t('poVersions.empty.hint')} action={{ label: t('poVersions.empty.action'), to: '/purchasing' }} />
+  );
 
   if (workspaceId === null) return <NoWorkspaceState body={t('poVersions.noWorkspace')} />;
   if (denied) return <PermissionDenied title={t('poVersions.title')} />;
 
   return (
     <div className="pov">
-      <SurfaceHeader title={t('poVersions.title')} help={<SurfaceHelp surface="PurchaseVersions" />} count={shown.length} />
+      <SurfaceHeader title={t('poVersions.title')} help={<SurfaceHelp surface="PurchaseVersions" />} {...list.count} actions={<TableGear />} />
 
       <FilterBar
         searchValue={search}
@@ -597,22 +670,16 @@ export function PurchaseVersions() {
       {failed && <ErrorBanner message={t('poVersions.error.transport')} onRetry={() => void load()} context="read" />}
 
       <DataTable
-        columns={columns}
-        rows={shown}
-        rowKey={(r) => r.id}
+        list={list}
         caption={t('poVersions.list.caption')}
         loading={loading}
         skeletonRows={4}
         onRowClick={(r) => void openDetail(r)}
         rowLabel={(r) => r.number}
         isRowCurrent={(r) => r.id === detail?.id}
-        emptyState={
-          <EmptyState
-            title={t('poVersions.empty.title')}
-            hint={t('poVersions.empty.hint')}
-            action={{ label: t('poVersions.empty.action'), to: '/purchasing' }}
-          />
-        }
+        emptyState={noOrders}
+        // The page's search left nothing: the same words as for no order at all, not the heads' own «clear filter».
+        noMatch={list.view.activeCount === 0 ? noOrders : undefined}
       />
 
       {detail !== null && (
@@ -626,7 +693,7 @@ export function PurchaseVersions() {
           }
           footer={detailActions.length > 0 ? <>{detailActions}</> : undefined}
         >
-          {writeError !== null && <ErrorBanner error={writeError} />}
+          {writeError !== null && <ErrorBanner error={writeError} {...(writeError.error === 'order_on_hold' ? { message: t('poVersions.error.order_on_hold') } : {})} />}
           {formError !== null && <ErrorBanner message={formError} />}
 
           <h3 className="pov-section-title">{t('poVersions.versions.title')}</h3>
@@ -676,6 +743,7 @@ export function PurchaseVersions() {
                     <input
                       className="field"
                       aria-label={`${t('poVersions.d236.text')} ${i + 1}`}
+                      disabled={submitted}
                       value={e.description}
                       onChange={(ev) => patchEdit(e.poLineId, { description: ev.target.value })}
                     />
@@ -687,7 +755,7 @@ export function PurchaseVersions() {
                     aria-label={`${t('poVersions.amend.qty')} ${i + 1}`}
                     type="text"
                     inputMode="decimal"
-                    disabled={e.op === 'remove'}
+                    disabled={submitted || e.op === 'remove'}
                     value={e.qty}
                     onChange={(ev) => patchEdit(e.poLineId, { qty: ev.target.value })}
                   />
@@ -696,18 +764,28 @@ export function PurchaseVersions() {
                     aria-label={`${t('poVersions.amend.unitPrice')} ${i + 1}`}
                     type="text"
                     inputMode="decimal"
-                    disabled={e.op === 'remove'}
+                    disabled={submitted || e.op === 'remove'}
                     value={e.unitPrice}
                     onChange={(ev) => patchEdit(e.poLineId, { unitPrice: ev.target.value })}
                   />
                   <Select
                     ariaLabel={`${t('poVersions.d236.taxCode')} ${i + 1}`}
+                    disabled={submitted}
                     value={e.taxCode}
                     onChange={(value) => patchEdit(e.poLineId, { taxCode: value })}
-                    options={codeOptions}
+                    options={codesFor(e.taxCode)}
                   />
-                  {e.op === 'add' ? (
-                    <IconButton icon="remove" small context={`${t('poVersions.d236.line')} ${i + 1}`} onClick={() => setEdits((es) => es.filter((x) => x.poLineId !== e.poLineId))} />
+                  {places !== null && e.op !== 'remove' && (
+                    <Select
+                      ariaLabel={`${t('poVersions.amend.place')} ${i + 1}`}
+                      disabled={submitted}
+                      value={e.place}
+                      onChange={(value) => patchEdit(e.poLineId, { place: value })}
+                      options={[{ value: '', label: t('poVersions.amend.placeOfOrder') }, ...places.filter((l) => !l.archived || l.id === e.place).map((l) => ({ value: l.id, label: l.name }))]}
+                    />
+                  )}
+                  {submitted ? null : e.op === 'add' ? (
+                    <IconButton icon="remove" small context={`${t('poVersions.d236.line')} ${i + 1}`} onClick={() => changeEdits((es) => es.filter((x) => x.poLineId !== e.poLineId))} />
                   ) : e.op === 'remove' ? (
                     <IconButton icon="restore" small context={`${t('poVersions.d236.line')} ${i + 1}`} onClick={() => patchEdit(e.poLineId, { op: 'change' })} />
                   ) : (
@@ -715,7 +793,7 @@ export function PurchaseVersions() {
                   )}
                 </div>
               ))}
-              {amendmentStatus !== 'pending_approval' && (
+              {!submitted && (
                 <IconButton icon="add" small context={t('poVersions.d236.line')} onClick={addLine} />
               )}
 

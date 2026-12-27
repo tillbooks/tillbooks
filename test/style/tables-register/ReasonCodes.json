@@ -1,0 +1,9 @@
+{
+  "surfaces/ReasonCodes/ReasonCodes.tsx#ReasonCodes:datatable:1": {
+    "what": "Korrekturgründe",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "inventory_reason_list"
+  }
+}

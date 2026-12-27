@@ -1,0 +1,9 @@
+{
+  "surfaces/InventoryAlerts/InventoryAlerts.tsx#InventoryAlerts:datatable:1": {
+    "what": "seven stock reports",
+    "role": "main",
+    "todo": "done",
+    "loads": "cut by limit",
+    "why": "one id per report (`alerts.<report>`), limit 500 and cutAt"
+  }
+}

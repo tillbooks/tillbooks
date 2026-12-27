@@ -98,7 +98,7 @@ test("the order's own Zahlungsfrist sets the invoice due date at issue; without 
 test("the Lieferschein prints the customer's order number and the order's own delivery address", () => {
   const w = book();
   w.store.db
-    .prepare("UPDATE contact SET address_street = 'Marktgasse', address_house_no = '5', address_zip = '8001', address_city = 'Zürich', address_country = 'CH' WHERE id = ?")
+    .prepare("UPDATE contact SET address_street = 'Marktgasse', address_house_no = '5', address_zip = '9998', address_city = 'Müsterwil', address_country = 'CH' WHERE id = ?")
     .run(w.contactId);
   const s = stockItem(w, 5);
   const o = w.must('sales_order_create', {
@@ -114,5 +114,5 @@ test("the Lieferschein prints the customer's order number and the order's own de
   const pdf = Buffer.from(getFileContent(w.ctx, { fileId: r.artifactDocumentId }).contentBase64, 'base64').toString('latin1');
   assert.ok(pdf.includes('Lieferadresse: Baustelle Nord, Industriestrasse 9, 3600 Thun'), 'the own delivery address');
   assert.ok(pdf.includes('Ihre Bestellnummer: PO-4711'), "the customer's order number");
-  assert.ok(pdf.includes('Marktgasse 5, 8001 Zürich'), 'the recipient stays the contact');
+  assert.ok(pdf.includes('Marktgasse 5, 9998 Müsterwil'), 'the recipient stays the contact');
 });

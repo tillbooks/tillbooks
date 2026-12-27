@@ -23,7 +23,7 @@
  *    reports plus the chart the picker reads.
  *  - `liveComparison()`  the same book with `compareTo` on all three period/date statements, which is
  *    the ONLY way to record a `deltaMinor` and the ONLY way to record that section subtotals carry
- *    `compareSubtotalMinor` and NO delta (design finding F4).
+ *    `compareSubtotalMinor` and the engine's own `subtotalDeltaMinor` (A08 §11).
  *  - `liveEmpty()`  the seeded chart with nothing posted. The Saldenbilanz comes back with no rows at
  *    all and the Bilanz and Erfolgsrechnung come back with their full structure at zero, which is the
  *    difference the surface's two empty states turn on (R11 against R12).
@@ -120,7 +120,7 @@ export function liveComparison() {
   );
 
   // The three facts the Δ column's design rests on, recorded rather than assumed: line-level rows
-  // carry a delta, section subtotals carry a compare figure and NO delta (F4), and the trial
+  // carry a delta, section subtotals carry a compare figure and its difference (A08 §11), and the trial
   // balance's compare column is a CUMULATIVE closing balance because the engine reads only
   // `compareTo.periodEnd` (F3, which is why the control is a preset picker and not two date fields).
   assert.ok(

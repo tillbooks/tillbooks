@@ -9,7 +9,7 @@
  *    the ledger, renders nothing, sends nothing, and is therefore safe by construction: the reason
  *    it needs no P8 gate and stays automatable without one.
  *  - **issue** is the commitment. It re-checks every item against A16 AS OF THE ISSUE DAY first, so
- *    an invoice paid between propose and issue drops out and a shrunken one shrinks: "never chase a
+ *    an invoice paid between propose and issue drops out and any other is restated: "never chase a
  *    paid invoice" (US-A15.4) is enforced at the last write before a letter exists, not only at the
  *    draft. Then it freezes the items, computes the display-only Verzugszins note (Art. 104 OR,
  *    never posted), and, when the config books a Mahngebühr, posts ONE aggregate entry through A02
@@ -39,8 +39,14 @@ import type { Result } from '../result.js';
 import { optionalDate, requireString } from '../ledger/inputGuards.js';
 import { listOpenItems } from '../debtors/index.js';
 import type { OpenItem } from '../debtors/index.js';
-import { postEntryInternalChecked } from '../ledger/innerPosting.js';
+import { withDueDayAgreedNow } from '../debtors/dueDay.js';
+import { splitHeldBack } from './heldBack.js';
+import { holdMark } from './heldLetter.js';
+import { besideTheRun, withoutHeldLetter } from './notReminded.js';
+import { lettersHeldForMoreTime, takeBackLetters } from './takeBack.js';
+import type { TakeBackResult } from './takeBack.js';
 import { buildVatLines } from '../vat/index.js';
+import { vatCodeOfTheDay } from '../vat/generatedLineTax.js';
 import type { VatJournalLine } from '../vat/index.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
@@ -51,17 +57,22 @@ import {
   validateRefreezeOverride,
 } from './config.js';
 import type { DunningRefreezeMode, DunningLetterDate } from './config.js';
-import { daysBetween, interestInputs, noteFor } from './interest.js';
+import { interestInputs, noteFor } from './interest.js';
 import type { InterestInputs } from './interest.js';
-import { reversedByVerb, verbFeeMirrorKey } from './feeChain.js';
+import { feePaymentsOf, reversedByVerb, verbFeeMirrorKey } from './feeChain.js';
 import { TEMPLATE_LOCALES } from '../customization/documentTemplates.js';
 import type { DunningLevelConfig } from './config.js';
 import { renderDunningPdf, recordCurrentAccountUse, recordReminderAccountAttempt, reminderAccountAtIssue, reissueReminderAccounts } from './pdf.js';
 import { recordDeliveryAfterPosting } from './posted.js';
+import { chaseableItems, highestIssuedLevelDate, dueLevel, issueCheck, issuedLevels, principalOf } from './issueCheck.js';
+import type { IssueDrop } from './issueCheck.js';
+import { askOf, creditMarks, netCreditsOf, recordNetCreditsOverride, runNetCreditsOf, validateNetCreditsOverride, writeCreditMarks } from './credit.js';
+import type { DunningCreditMark, DunningNetCredits } from './credit.js';
 import {
   readRun,
   runView,
   dunningRunChangesSinceIssue,
+  leftOutAtIssue, risenAtIssue,
   feePostingChain,
   feeReversalOf,
   REFREEZE_WITHOUT_FEE_ACTION,
@@ -69,14 +80,16 @@ import {
 } from './reads.js';
 import type { PartySnapshot } from './reads.js';
 import { reverseOwnedEntry, DUNNING_FEE_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
+import { assertOpenForLines } from '../ledger/vatTouch.js';
 import type { RunRow, ItemRow, DunningItemChange } from './reads.js';
 // G05: freeze the default template (id + snapshot) at issue, the same moment the figures freeze.
 import { freezeRenderedTemplate } from '../customization/documentTemplates.js';
-import { recordDispatch } from '../customization/dispatch.js';
+import { loggedMail, mailTextOf, recordDispatch, type MailText } from '../customization/dispatch.js';
 // D255 item 1: the content pin reads what an issue fills an item with through this port (a static import of this
 // engine from the pin would make a module cycle); provided below, once, as the module loads.
 import { provideDunningIssueFills } from '../agent/dunningIssueFills.js';
 import { dayInZone, workZone } from '../time/day.js';
+import { postEventInternalChecked } from '../ledger/postingRules/door.js';
 
 /**
  * The journal source only this module writes (`postEntry`'s §H-ENUM carries it). Deliberately
@@ -150,7 +163,7 @@ function partySnapshotNow(ctx: WorkspaceContext, debtorId: string): PartySnapsho
   };
 }
 
-provideDunningIssueFills({ partySnapshotNow, reminderAccountAtIssue });
+provideDunningIssueFills({ partySnapshotNow, reminderAccountAtIssue, leftOutAtIssue, risenAtIssue, netCreditsOf: runNetCreditsOf });
 
 /** The P8 outbound approval dial, the same `workspace.posting_auto_issue` column A11 reads. */
 function autoSendEnabled(ctx: WorkspaceContext): boolean {
@@ -168,129 +181,13 @@ function configuredRelayMode(ctx: WorkspaceContext): string | null {
   return row?.mode == null || row.mode.length === 0 ? null : row.mode;
 }
 
-/**
- * The highest ISSUED level per document: THE escalation state, and it is deliberately NOT as-of.
- *
- * Critic C2: the first build bounded this query by the proposal's `asOf`, so a backdated proposal
- * read the state as it stood weeks ago and re-proposed a level that had already been issued,
- * including a fourth letter on a terminal invoice. The state machine is MONOTONIC: what has been
- * issued has been issued, whatever date the caller is asking the OVERDUE question about. `asOf`
- * governs the money facts (D64); it never governs the escalation state.
- */
-function issuedLevels(ctx: WorkspaceContext): Map<string, number> {
-  const rows = ctx.store.db
-    .prepare(
-      `SELECT i.document_id AS documentId, MAX(i.level) AS level
-         FROM dunning_item i
-         JOIN dunning_run r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
-        WHERE i.workspace_id = ? AND r.status IN ('issued', 'sent')
-        GROUP BY i.document_id`,
-    )
-    .all(ctx.workspaceId) as { documentId: string; level: number }[];
-  return new Map(rows.map((r) => [r.documentId, r.level]));
-}
-
-/**
- * The ISSUE DATE of each document's HIGHEST issued level: the anchor the K-60 minimum-interval gate
- * measures from. `issued_at` is stamped once, at issue (`ctx.clock.now()`), on the run that carries
- * the level, so its day (cut in the book's `time.zone`) is the day the PREVIOUS letter actually went out. Same §H-TENANT scope and
- * same `('issued', 'sent')` status set as `issuedLevels`, so the two maps always agree on which
- * level is current; this one adds when it was reached. A run in that status set always has a
- * non-null `issued_at` (issue writes both together), but a null is carried through honestly rather
- * than defaulted, so the gate can fail SAFE on it.
- */
-function highestIssuedLevelDate(ctx: WorkspaceContext): Map<string, string | null> {
-  const rows = ctx.store.db
-    .prepare(
-      `SELECT i.document_id AS documentId, i.level AS level, r.issued_at AS issuedAt
-         FROM dunning_item i
-         JOIN dunning_run r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
-        WHERE i.workspace_id = ? AND r.status IN ('issued', 'sent')`,
-    )
-    .all(ctx.workspaceId) as { documentId: string; level: number; issuedAt: string | null }[];
-  const best = new Map<string, { level: number; issuedAt: string | null }>();
-  for (const row of rows) {
-    const cur = best.get(row.documentId);
-    if (cur === undefined || row.level > cur.level) {
-      best.set(row.documentId, { level: row.level, issuedAt: row.issuedAt });
-    }
-  }
-  // The owner's answer after the D254 landing (08.12.2026): the day the previous letter was issued is cut in the
-  // book's own `time.zone` (D172), the zone `asOf` is cut in, so the interval counts local days on both ends.
-  const zone = workZone(ctx);
-  const out = new Map<string, string | null>();
-  for (const [documentId, v] of best) {
-    out.set(documentId, v.issuedAt === null ? null : dayInZone(zone, v.issuedAt));
-  }
-  return out;
-}
-
-/**
- * The K-60 minimum-interval gate: may an item ADVANCE to `next` yet?
- *
- * Level 1 has no previous issued level, so it is gated by its absolute `daysOverdue` threshold alone
- * and this returns true. For level 2 or 3, at least `minIntervalDays[next]` calendar days must have
- * passed since the PREVIOUS level's letter was issued.
- *
- * FAIL SAFE: a `next >= 2` with no recorded previous-level issue date cannot happen under the
- * monotonic invariant (a level-2 candidate means level 1 was issued, and issue always stamps
- * `issued_at`), but if it ever did, the gate REFUSES to advance rather than guess the spacing: never
- * escalate on a date the record cannot vouch for.
- */
-function intervalSatisfied(
-  next: 1 | 2 | 3,
-  prevLevelIssueDate: string | null | undefined,
-  asOf: string,
-  levels: readonly DunningLevelConfig[],
-): boolean {
-  if (next <= 1) return true;
-  if (prevLevelIssueDate === null || prevLevelIssueDate === undefined) return false;
-  return daysBetween(prevLevelIssueDate, asOf) >= levels[next - 1]!.minIntervalDays;
-}
-
-/**
- * The invoice's OWN open amount on an A16 row: what the row carries minus the booked Mahngebühren
- * riding it, and minus its linked credit notes' open offsets (D68: a 90%-credited invoice is
- * dunned for its NET, never the gross the row model keeps for the ledger tie). The letter machine
- * escalates on THIS figure and only this one.
- */
-function principalOf(item: OpenItem): number {
-  return item.openMinor - item.dunningFeeMinor - item.creditedOpenMinor;
-}
-
-/**
- * The overdue DOCUMENT items a run can chase: A16's rows, narrowed to what a letter can name.
- *
- * THE PRINCIPAL FILTER IS CRITICS C3 AND C4 IN ONE PREDICATE. A16 folds booked Mahngebühren into
- * `openMinor` (that is what keeps the 1100 reconciliation true), so a FULLY PAID invoice whose fee
- * is still open, and a CANCELLED invoice whose fee survives as an orphan row, both look "open" to a
- * naive read. Neither is dunnable: a letter that names an invoice asserts THAT INVOICE is unpaid,
- * and mailing that assertion about a paid or cancelled invoice, under its own number and QRR
- * reference, is the worst sentence this product can produce. A residual fee balance is chased by no
- * letter: it stays visible on the OP-Liste as `dunningFeeMinor`, and its honest remedies are
- * `dunning_fee_reverse` on the run (a mistaken or waived fee, D169) or ordinary collection outside the
- * escalation machine. The spec §4 records this presentation decision.
- */
-function chaseableItems(items: readonly OpenItem[]): OpenItem[] {
-  // A parked Guthaben is not chased (it is the customer's money), and a document with no customer
-  // has no one to address a letter to: both are absences from the run, not errors.
-  return items.filter(
-    (i) =>
-      i.kind === 'document' &&
-      i.overdue &&
-      principalOf(i) > 0 &&
-      i.documentId !== null &&
-      i.customerId !== null,
-  );
-}
-
 interface Candidate {
   documentId: string;
   debtorId: string;
   number: string | null;
   dueDate: string | null;
   currency: string;
-  /** The full claim the letter states: the invoice's open amount incl. previously BOOKED fees. */
+  /** The full claim the letter states: `principalMinor` plus the BOOKED fees still open, linked credit notes taken off (`askOf`). */
   overdueMinor: number;
   /** The invoice's own open amount: the escalation and Art. 104 interest base (C3/C5). */
   principalMinor: number;
@@ -318,15 +215,9 @@ function assignLevels(
 ): Candidate[] {
   const out: Candidate[] = [];
   for (const item of items) {
-    const at = current.get(item.documentId as string) ?? 0;
-    if (at >= 3) continue; // terminal: the next step is Betreibung, not a fourth letter
-    const next = (at + 1) as 1 | 2 | 3;
+    const next = dueLevel(item, current, prevLevelIssueDates, asOf, levels);
+    if (next === null) continue;
     const cfg = levels[next - 1]!;
-    if (item.daysOverdue < cfg.daysOverdue) continue;
-    // K-60: the absolute threshold is met, but a step INTO level 2 or 3 also waits out the minimum
-    // spacing since the previous letter issued. An invoice already past every threshold no longer
-    // races up the ladder in consecutive daily runs; it advances one letter per interval.
-    if (!intervalSatisfied(next, prevLevelIssueDates.get(item.documentId as string), asOf, levels)) continue;
     // The fee is configured in Rappen of the BASE currency, so it attaches to base-currency items
     // only: a EUR reminder never carries a silently unconverted franc figure. Config validation
     // guarantees a positive fee books (C6); the belt here keeps a pre-validation row harmless.
@@ -342,7 +233,7 @@ function assignLevels(
       number: item.number,
       dueDate: item.dueDate,
       currency: item.currency,
-      overdueMinor: item.openMinor,
+      overdueMinor: askOf(item, 0),
       principalMinor,
       daysOverdue: item.daysOverdue,
       level: next,
@@ -357,8 +248,32 @@ function assignLevels(
   return out;
 }
 
+/**
+ * US-A15.20: the marks of a set of lines, and the lines left once `skip` has taken out the customers whose credit covers
+ * everything asked of them in a currency. `items` is A16 unfiltered: the credit stands on rows no reminder chases.
+ */
+function applyCredits(
+  ctx: WorkspaceContext,
+  mode: DunningNetCredits,
+  items: readonly OpenItem[],
+  candidates: readonly Candidate[],
+): { kept: Candidate[]; marks: DunningCreditMark[]; leftOut: DunningCreditMark[] } {
+  if (mode === 'ignore') return { kept: [...candidates], marks: [], leftOut: [] };
+  const rows = new Map(items.filter((i) => i.kind === 'document' && i.documentId !== null).map((i) => [i.documentId as string, i]));
+  const all = creditMarks(ctx, items, candidates.flatMap((c) => {
+    const row = rows.get(c.documentId);
+    return row === undefined ? [] : [{ documentId: c.documentId, debtorId: c.debtorId, currency: c.currency, minor: askOf(row, c.feeMinor) }];
+  }));
+  const leftOut = mode === 'skip' ? all.filter((m) => m.covers) : [];
+  const gone = new Set(leftOut.flatMap((m) => m.documentIds));
+  return { kept: candidates.filter((c) => !gone.has(c.documentId)), marks: all.filter((m) => !leftOut.includes(m)), leftOut };
+}
+
 export interface ProposeDunningRunInput {
   asOf?: string;
+  /** US-A15.20: this run only, up to and with its issue, instead of the setting `dunning.net_credits`; audited, with the reason when given. */
+  netCredits?: string;
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
@@ -372,7 +287,7 @@ export interface ProposeDunningRunInput {
  * happened, the same clamp D50 put on the automation tick.
  */
 export function proposeDunningRun(ctx: WorkspaceContext, input: ProposeDunningRunInput): Result {
-  const guard = requireString(input.idempotencyKey, 'idempotencyKey') ?? optionalDate(input.asOf, 'asOf');
+  const guard = requireString(input.idempotencyKey, 'idempotencyKey') ?? optionalDate(input.asOf, 'asOf') ?? validateNetCreditsOverride(input);
   if (guard) return guard;
   const key = input.idempotencyKey as string;
 
@@ -385,32 +300,47 @@ export function proposeDunningRun(ctx: WorkspaceContext, input: ProposeDunningRu
   const asOf = input.asOf ?? today;
   if (asOf > today) return err('invalid_input', { field: 'asOf', reason: 'asOf_in_future' });
 
-  const existing = ctx.store.db
-    .prepare('SELECT * FROM dunning_run WHERE workspace_id = ? AND run_date = ?')
-    .get(ctx.workspaceId, asOf) as RunRow | undefined;
-  if (existing !== undefined) {
-    return ok({ ...runView(ctx, existing), existing: true });
-  }
+  // Everything the proposal decides from is read under the write lock: another process may propose the same day, issue a
+  // run, take a payment or agree on more time until then. Answering the run that is there writes nothing and is not remembered.
+  return underLock(ctx, key, 'propose_dunning_run', () => {
+    const existing = ctx.store.db
+      .prepare('SELECT * FROM dunning_run WHERE workspace_id = ? AND run_date = ?')
+      .get(ctx.workspaceId, asOf) as RunRow | undefined;
+    if (existing !== undefined) {
+      // One run per day: a value asked for now does not change the run that is there, and the answer says so.
+      throw new IssueAbort(ok({ ...runView(ctx, existing), existing: true, ...(input.netCredits !== undefined ? { netCreditsApplied: false } : {}) }));
+    }
 
-  const open = listOpenItems(ctx, { asOf });
-  if (!open.ok) return open;
-  const levelsNow = dunningLevelsOf(ctx);
-  const candidates = assignLevels(
-    chaseableItems(open.items as OpenItem[]),
-    issuedLevels(ctx),
-    levelsNow,
-    baseCurrencyOf(ctx),
-    highestIssuedLevelDate(ctx),
-    asOf,
-    interestInputs(ctx, levelsNow),
-    ctx,
-  );
+    const open = listOpenItems(ctx, { asOf });
+    if (!open.ok) throw new IssueAbort(open);
+    const levelsNow = dunningLevelsOf(ctx);
+    const netCredits = (input.netCredits as DunningNetCredits | undefined) ?? netCreditsOf(ctx);
+    // D344: what `dunning.held_back` leaves out, and the letters that still wait to be taken back, named in the answer.
+    const left = besideTheRun(ctx, open.items as OpenItem[], asOf);
+    const issued = issuedLevels(ctx);
+    const { chased } = splitHeldBack(ctx, chaseableItems(withDueDayAgreedNow(ctx, open.items as OpenItem[], asOf)));
+    const due = assignLevels(
+      withoutHeldLetter(ctx, open.items as OpenItem[], chased, issued),
+      issued,
+      levelsNow,
+      baseCurrencyOf(ctx),
+      highestIssuedLevelDate(ctx),
+      asOf,
+      interestInputs(ctx, levelsNow),
+      ctx,
+    );
+    const { kept: candidates, leftOut } = applyCredits(ctx, netCredits, open.items as OpenItem[], due);
 
-  return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'propose_dunning_run', () => {
     if (candidates.length === 0) {
       // Scope degradation (P9): nothing overdue is an empty answer, not an error and not a row. A
       // run with no items would be a letterless letter batch blocking the day's UNIQUE slot.
-      return ok({ runId: null, proposed: false, items: [], asOf, reason: 'nothing_overdue' });
+      // US-A15.20: something is late, and every customer it concerns has enough with us. That is not «nothing overdue».
+      if (leftOut.length > 0) {
+        // Nobody is reminded because of a one-time choice: that stays on record although there is no run to hold it.
+        if (input.netCredits !== undefined) recordNetCreditsOverride(ctx, null, netCredits, input.overrideReason);
+        return ok({ runId: null, proposed: false, items: [], asOf, reason: 'credit_covers', leftOut, ...left });
+      }
+      return ok({ runId: null, proposed: false, items: [], asOf, reason: left.notReminded !== undefined ? 'all_left_out' : 'nothing_overdue', ...left });
     }
     const now = ctx.clock.now();
     const runId = ctx.ids.next('dun');
@@ -448,6 +378,8 @@ export function proposeDunningRun(ctx: WorkspaceContext, input: ProposeDunningRu
         c.interestDays,
       );
     }
+    writeCreditMarks(ctx, runId, 'left_out', leftOut);
+    if (input.netCredits !== undefined) recordNetCreditsOverride(ctx, runId, netCredits, input.overrideReason);
     const row = ctx.store.db
       .prepare('SELECT * FROM dunning_run WHERE workspace_id = ? AND id = ?')
       .get(ctx.workspaceId, runId) as RunRow;
@@ -519,6 +451,7 @@ export function discardDunningRun(ctx: WorkspaceContext, input: DiscardDunningRu
       if (removed === 0) {
         throw new DiscardRefused(err('invalid_transition', { runId, reason: 'only_a_proposed_run_can_be_discarded' }));
       }
+      ctx.store.db.prepare('DELETE FROM dunning_credit WHERE workspace_id = ? AND run_id = ?').run(ctx.workspaceId, current.id);
       const items = ctx.store.db
         .prepare('DELETE FROM dunning_item WHERE workspace_id = ? AND run_id = ?')
         .run(ctx.workspaceId, current.id).changes;
@@ -541,6 +474,9 @@ class DiscardRefused extends Error {
 
 export interface IssueDunningRunInput {
   runId?: string;
+  /** US-A15.20: this issue only, instead of the setting `dunning.net_credits`; audited, with the reason when given. */
+  netCredits?: string;
+  overrideReason?: string;
   confirmed?: boolean;
   idempotencyKey?: string;
 }
@@ -556,7 +492,7 @@ interface FeeAttribution {
  * The chased invoice's rate bases (D69): its line totals grouped by tax code, the weights the fee's
  * VAT splits across. An invoice with no positive line total (defensive; issue only chases open
  * invoices) weighs everything on one code-less base, which books the fee without VAT rather than
- * inventing a rate.
+ * inventing a rate. A deposit is no supply, so it weighs nothing (J02 US-J02.10).
  */
 function feeVatWeights(
   ctx: WorkspaceContext,
@@ -567,6 +503,7 @@ function feeVatWeights(
       `SELECT tax_code AS taxCode, SUM(line_total_minor) AS weightMinor
          FROM document_line
         WHERE workspace_id = ? AND document_id = ?
+          AND NOT EXISTS (SELECT 1 FROM container_deposit cd WHERE cd.workspace_id = document_line.workspace_id AND cd.document_id = document_line.document_id AND cd.position = document_line.position)
         GROUP BY tax_code
         ORDER BY tax_code`,
     )
@@ -608,8 +545,8 @@ function splitProRata<T extends { weightMinor: number }>(
  * rule's opposite (critic C9). Shares are grouped by (account, code) afterwards so the entry stays
  * compact; per-document attribution stays on the `dunning_item` rows.
  *
- * Built OUTSIDE the idempotency unit (the standing rule): a rejection returned inside
- * `rememberIdempotent` would be memoised as the key's permanent answer.
+ * A refusal is RETURNED: a caller inside `rememberIdempotent` throws it, else it would be memoised as the key's
+ * permanent answer.
  */
 function buildFeeLines(
   ctx: WorkspaceContext,
@@ -642,7 +579,8 @@ function buildFeeLines(
           revenueOrExpenseAccount: g.accountId,
           amountMinor: g.totalMinor,
           amountIsGross: true,
-          taxCode: g.taxCode,
+          // The fee is of today: after the VAT duty ended it carries no VAT, whatever the invoice chased bore.
+          taxCode: vatCodeOfTheDay(ctx, g.taxCode, today),
           supplyDate: today,
         }),
       );
@@ -685,6 +623,8 @@ function receivableAccount(ctx: WorkspaceContext): { id: string } | Result {
 export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInput): Result {
   const guard = requireString(input.runId, 'runId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
+  const badOverride = validateNetCreditsOverride(input);
+  if (badOverride) return badOverride;
   const key = input.idempotencyKey as string;
   const scopedKey = JSON.stringify([input.runId, key]);
   // THE ISSUE AND THE RECOVERY ARE TWO QUESTIONS ON ONE VERB, so they get two memo namespaces.
@@ -751,7 +691,9 @@ export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInp
         // Once the period is open the two readings diverge on whether money moves, and the engine
         // refuses to pick. Naming the remedy is what makes the refusal actionable: a recovery asked
         // for under its own key is unambiguous and goes through.
-        const periodOpen = ctx.periods.assertOpen(dayInZone(workZone(ctx), ctx.clock.now()));
+        const today = dayInZone(workZone(ctx), ctx.clock.now());
+        const fee = skippedFeeLines(ctx, run, today);
+        const periodOpen = Array.isArray(fee) ? assertOpenForLines(ctx, today, fee) : ctx.periods.assertOpen(today);
         if (!periodOpen.ok) return replayedIssue;
         return err('recovery_needs_its_own_key', {
           runId: run.id,
@@ -759,7 +701,7 @@ export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInp
           remedy: 'call_again_with_a_new_idempotency_key',
         });
       }
-      return recoverSkippedFee(ctx, recoverKey, run, input);
+      return recoverSkippedFee(ctx, recoverKey, run.id, input);
     }
     if (replayedIssue !== undefined) return replayedIssue;
     return err('illegal_transition', { runId: run.id, from: run.status, to: 'issued' });
@@ -767,11 +709,25 @@ export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInp
 
   if (replayedIssue !== undefined) return replayedIssue;
 
+  return underLock(ctx, scopedKey, 'issue_dunning_run', () => issueNow(ctx, run.id, input));
+}
+
+/**
+ * The issue itself, INSIDE the write transaction (D344, critic round 3 B1). What it decides from (the run, its items, what
+ * a person changed on them, the open items, the agreements, the credits, the policy) is read here and nowhere earlier: a
+ * change another process made before the lock is what goes out, one made after it meets an issued run. Every refusal is
+ * thrown, so it rolls back and is never remembered under the key.
+ */
+function issueNow(ctx: WorkspaceContext, runId: string, input: IssueDunningRunInput): Result {
+  const run = readRun(ctx, runId);
+  if (run === undefined) throw new IssueAbort(err('not_found', { runId }));
+  if (run.status !== 'proposed') throw new IssueAbort(err('illegal_transition', { runId: run.id, from: run.status, to: 'issued' }));
+
   // P8 (M15's shape): issuing books money and mints the letter, so it waits for a human unless the
   // workspace dial says otherwise. The capability said the actor MAY; this asks whether a human
   // said so on THIS occasion.
   if (!autoSendEnabled(ctx) && input.confirmed !== true) {
-    return err('needs_confirmation', { runId: run.id, reason: 'issue_requires_confirmation' });
+    throw new IssueAbort(err('needs_confirmation', { runId: run.id, reason: 'issue_requires_confirmation' }));
   }
 
   // The letter's mandatory content starts with the creditor block (A00). Refusing here, before any
@@ -780,71 +736,51 @@ export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInp
     .prepare('SELECT creditor_name, creditor_address FROM workspace WHERE id = ?')
     .get(ctx.workspaceId) as { creditor_name: string | null; creditor_address: string | null } | undefined;
   if (ws === undefined || ws.creditor_name === null || ws.creditor_address === null) {
-    return err('needs_creditor_address', { runId: run.id });
+    throw new IssueAbort(err('needs_creditor_address', { runId: run.id }));
   }
 
   // NEVER CHASE A PAID INVOICE (US-A15.4) AND NEVER RE-ISSUE A LEVEL (C1), both enforced at the
   // last moment before a letter exists. The proposal is re-checked against A16 as of TODAY (a
-  // settled or fee-only item drops, a shrunken one shrinks) and against the CURRENT escalation
+  // settled or fee-only item drops, any other is restated) and against the CURRENT escalation
   // state (an item whose level another run has issued in the meantime drops as stale). The
   // interest note is recomputed on the live principal. Today, and so the fee's posting date, is the book's day in its
   // own `time.zone` (D172; the owner's answer after the D254 landing, 08.12.2026).
   const today = dayInZone(workZone(ctx), ctx.clock.now());
   const open = listOpenItems(ctx, { asOf: today });
-  if (!open.ok) return open;
-  const openByDoc = new Map<string, OpenItem>();
-  for (const item of chaseableItems(open.items as OpenItem[])) {
-    openByDoc.set(item.documentId as string, item);
-  }
-  const alreadyIssued = issuedLevels(ctx);
-  const prevLevelIssueDates = highestIssuedLevelDate(ctx);
+  if (!open.ok) throw new IssueAbort(open);
+  const check = issueCheck(ctx, open.items as OpenItem[], today, run.run_date, run.id);
   const levels = dunningLevelsOf(ctx);
   const interest = interestInputs(ctx, levels);
   const proposed = ctx.store.db
     .prepare('SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ?')
     .all(ctx.workspaceId, run.id) as ItemRow[];
-  const kept: Candidate[] = [];
-  const dropped: string[] = [];
-  const droppedStale: string[] = [];
-  const droppedTooSoon: string[] = [];
+  const live: Candidate[] = [];
+  const drops: Record<IssueDrop, string[]> = { settled: [], stale: [], too_soon: [], more_time: [], held_back: [], letter_waits: [], letter_taken_back: [] };
   for (const item of proposed) {
-    // THE INVOICE-LEVEL INVARIANT: this level (or a higher one) has already been issued for this
-    // document by another run, so issuing it again would be the duplicate letter and the duplicate
-    // Mahngebühr the invariant exists to forbid.
-    if ((alreadyIssued.get(item.document_id) ?? 0) >= item.level) {
-      droppedStale.push(item.document_id);
+    const checked = check(item);
+    if ('drop' in checked) {
+      drops[checked.drop].push(item.document_id);
       continue;
     }
-    // K-60, defense in depth: propose already applied the minimum-interval gate, but re-evaluate it
-    // at the last write in case the policy TIGHTENED between propose and issue (a wider spacing was
-    // configured while the draft sat). At issue the document's highest issued level is this item's
-    // previous level, so its issue date is the anchor. Level 1 is never interval-gated.
-    if (!intervalSatisfied(item.level as 1 | 2 | 3, prevLevelIssueDates.get(item.document_id), today, levels)) {
-      droppedTooSoon.push(item.document_id);
-      continue;
-    }
-    const live = openByDoc.get(item.document_id);
-    if (live === undefined) {
-      dropped.push(item.document_id);
-      continue;
-    }
+    const { row, dueDate } = checked;
     const cfg = levels[item.level - 1]!;
-    const overdueMinor = Math.min(item.overdue_minor, live.openMinor);
-    const principalMinor = principalOf(live);
+    const overdueMinor = askOf(row, 0); // US-A15.34: owed now, not as proposed, so what exceeds the principal is open booked fees
+    const principalMinor = principalOf(row);
     // D233 (US-A15.9): restated on the live principal at the run's letter date, from the setting in force
     // at issue; frozen from here on (a later change of the setting never changes this letter).
-    const note = noteFor(ctx, interest, cfg, item.document_id, item.due_date, run.run_date, principalMinor);
-    kept.push({
+    const note = noteFor(ctx, interest, cfg, item.document_id, dueDate, run.run_date, principalMinor);
+    live.push({
       documentId: item.document_id,
       debtorId: item.debtor_id,
       number: item.number,
-      dueDate: item.due_date,
+      dueDate,
       currency: item.currency,
       overdueMinor,
       principalMinor,
-      daysOverdue: item.days_overdue,
+      daysOverdue: checked.daysOverdue,
       level: item.level as 1 | 2 | 3,
-      feeMinor: item.fee_minor,
+      // C6: a level that stopped booking its fee since the proposal demands none either.
+      feeMinor: cfg.bookFee && cfg.feeIncomeAccountId !== null ? item.fee_minor : 0,
       // Art. 104 OR: on the live PRINCIPAL, never on a fee (C5).
       interestMinor: note.interestMinor,
       interestFrom: note.interestFrom,
@@ -853,16 +789,25 @@ export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInp
       deadlineDays: cfg.deadlineDays,
     });
   }
+  // US-A15.20: money may have arrived since the proposal, so the credit is looked at again. Under `skip` a customer it
+  // now covers leaves the run, as a paid invoice does, and is written down as left out.
+  const netCredits = (input.netCredits as DunningNetCredits | undefined) ?? runNetCreditsOf(ctx, run.id);
+  const { kept, marks, leftOut } = applyCredits(ctx, netCredits, open.items as OpenItem[], live);
+  const left = besideTheRun(ctx, open.items as OpenItem[], run.run_date);
   if (kept.length === 0) {
-    return err('nothing_to_issue', {
+    const gone: Record<string, unknown> = { ...droppedLists(drops), ...left };
+    if (leftOut.length > 0) throw new IssueAbort(err('nothing_to_issue', { runId: run.id, reason: 'credit_covers', leftOut, ...gone }));
+    const { droppedSettled: _settled, ...why } = gone;
+    throw new IssueAbort(err('nothing_to_issue', {
       runId: run.id,
       reason:
-        droppedStale.length > 0 || droppedTooSoon.length > 0
-          ? 'every_proposed_item_is_settled_already_issued_or_not_yet_due_to_escalate'
-          : 'every_proposed_item_is_settled',
-      droppedStale,
-      droppedTooSoon,
-    });
+        proposed.length === 0
+          ? 'every_proposed_item_is_taken_out'
+          : proposed.length > drops.settled.length
+            ? 'every_proposed_item_is_settled_already_issued_or_not_yet_due_to_escalate'
+            : 'every_proposed_item_is_settled',
+      ...why,
+    }));
   }
 
   // The fee books through A02, and postEntry asserts `post` for every caller it does not know. The
@@ -879,145 +824,173 @@ export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInp
   let feeLines: VatJournalLine[] = [];
   if (feeTotal > 0) {
     const capable = ctx.capabilities.assert('post');
-    if (!capable.ok) return capable;
+    if (!capable.ok) throw new IssueAbort(capable);
     const debtorAccount = receivableAccount(ctx);
-    if ('ok' in debtorAccount) return debtorAccount;
+    if ('ok' in debtorAccount) throw new IssueAbort(debtorAccount);
     const built = buildFeeLines(ctx, attributions, debtorAccount.id, today);
-    if (!Array.isArray(built)) return { ...built, runId: run.id };
+    if (!Array.isArray(built)) throw new IssueAbort({ ...built, runId: run.id });
     feeLines = built;
   }
 
+  return issueUnit(ctx, run, kept, { drops, leftOut, answer: { ...left } }, feeLines, feeTotal, today, () => {
+    writeCreditMarks(ctx, run.id, 'named', marks);
+    writeCreditMarks(ctx, run.id, 'left_out', leftOut);
+    if (input.netCredits !== undefined) recordNetCreditsOverride(ctx, run.id, netCredits, input.overrideReason);
+  });
+}
+
+/** The lines a proposal lost at the issue, by why, as the answer names them. */
+function droppedLists(drops: Readonly<Record<IssueDrop, readonly string[]>>): Record<string, unknown> {
+  return {
+    droppedSettled: drops.settled,
+    droppedStale: drops.stale,
+    droppedTooSoon: drops.too_soon,
+    droppedMoreTime: drops.more_time,
+    droppedHeldBack: drops.held_back,
+    droppedLetterWaits: drops.letter_waits,
+    droppedLetterTakenBack: drops.letter_taken_back,
+  };
+}
+
+/** A throwable Result: aborts the transaction, so a refusal writes nothing and is never remembered under the key. */
+class IssueAbort {
+  constructor(public readonly result: Result) {}
+}
+
+/** Runs `act` as one idempotent write transaction. What it throws as `IssueAbort` rolls it back and is the answer. */
+function underLock(ctx: WorkspaceContext, key: string, verb: string, act: () => Result): Result {
   try {
-    return issueUnit(ctx, scopedKey, run, kept, dropped, droppedStale, droppedTooSoon, feeLines, feeTotal, today);
+    return ctx.store.rememberIdempotent(ctx.workspaceId, key, verb, act);
   } catch (e) {
-    // A posting rejection ABORTS the idempotency unit (nothing memoised, nothing written) and
-    // surfaces as the structured Result it was, so the retry after the repair can succeed.
     if (e instanceof IssueAbort) return e.result;
     throw e;
   }
 }
 
-/** A throwable Result: aborts the issue transaction so a rejection is never memoised. */
-class IssueAbort {
-  constructor(public readonly result: Result) {}
-}
-
+/** Writes the issue `issueNow` decided, in the same transaction: the fee, the frozen items, the run. */
 function issueUnit(
   ctx: WorkspaceContext,
-  scopedKey: string,
   run: RunRow,
   kept: readonly Candidate[],
-  dropped: readonly string[],
-  droppedStale: readonly string[],
-  droppedTooSoon: readonly string[],
+  gone: { drops: Readonly<Record<IssueDrop, readonly string[]>>; leftOut: readonly DunningCreditMark[]; answer: Record<string, unknown> },
   feeLines: VatJournalLine[],
   feeTotal: number,
   today: string,
+  /** US-A15.20: writes the credit marks, inside the issue's transaction. */
+  recordCredits: () => void,
 ): Result {
-  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'issue_dunning_run', () => {
-    const now = ctx.clock.now();
-    let feeEntryId: string | null = null;
-    let feeSkippedReason: string | null = null;
+  const now = ctx.clock.now();
+  let feeEntryId: string | null = null;
+  let feeSkippedReason: string | null = null;
 
-    if (feeTotal > 0) {
-      const posted = postEntryInternalChecked(ctx, {
-        date: today,
-        source: DUNNING_SOURCE,
-        description: `Mahngebühren Mahnlauf ${run.run_date}`,
-        idempotencyKey: `dunning-fee-${run.id}`,
-        lines: feeLines,
-      }, 'issue_dunning_run_internal');
-      if (!posted.ok) {
-        if (posted.error === 'period_locked') {
-          // §H-PERIOD, the spec's own answer: the fee is skipped and NAMED, the run still issues.
-          // `postEntry` runs its period guard BEFORE its idempotency unit, so nothing is memoised
-          // under `dunning-fee-<runId>` here and the recovery branch may re-drive the same key.
-          feeSkippedReason = 'period_locked';
-        } else {
-          throw new IssueAbort(posted);
-        }
+  if (feeTotal > 0) {
+    const posted = postEventInternalChecked(ctx, 'dunning fee charged', {
+      date: today,
+      source: DUNNING_SOURCE,
+      description: `Mahngebühren Mahnlauf ${run.run_date}`,
+      idempotencyKey: `dunning-fee-${run.id}`,
+      lines: feeLines,
+    }, 'issue_dunning_run_internal');
+    if (!posted.ok) {
+      if (posted.error === 'period_locked') {
+        // §H-PERIOD, the spec's own answer: the fee is skipped and NAMED, the run still issues.
+        // `postEntry` runs its period guard BEFORE its idempotency unit, so nothing is memoised
+        // under `dunning-fee-<runId>` here and the recovery branch may re-drive the same key.
+        feeSkippedReason = 'period_locked';
       } else {
-        feeEntryId = posted.entryId as string;
+        throw new IssueAbort(posted);
       }
+    } else {
+      feeEntryId = posted.entryId as string;
     }
+  }
 
-    // Freeze: drop the settled, the stale and the not-yet-due-to-escalate (K-60), shrink the
-    // shrunken, restate the note figures. A too-soon drop is not lost: the document re-proposes at
-    // its next level once the interval has passed, from A16's live open item.
-    const del = ctx.store.db.prepare(
-      'DELETE FROM dunning_item WHERE workspace_id = ? AND run_id = ? AND document_id = ?',
-    );
-    for (const documentId of [...dropped, ...droppedStale, ...droppedTooSoon]) {
-      del.run(ctx.workspaceId, run.id, documentId);
+  // Freeze: drop the settled, the stale and the not-yet-due-to-escalate (K-60), restate the
+  // amounts (lower or higher) and the note figures. A too-soon drop is not lost: the document re-proposes at
+  // its next level once the interval has passed, from A16's live open item.
+  const del = ctx.store.db.prepare(
+    'DELETE FROM dunning_item WHERE workspace_id = ? AND run_id = ? AND document_id = ?',
+  );
+  for (const documentId of [...Object.values(gone.drops).flat(), ...gone.leftOut.flatMap((m) => m.documentIds)]) {
+    del.run(ctx.workspaceId, run.id, documentId);
+  }
+  const update = ctx.store.db.prepare(
+    `UPDATE dunning_item
+        SET overdue_minor = ?, principal_minor = ?, interest_minor = ?, fee_minor = ?,
+            fee_booked = ?, demanded_fee_minor = ?, deadline_days = ?, interest_from = ?,
+            interest_days = ?, party_snapshot = ?, reminder_account = ?, due_date = ?, days_overdue = ?
+      WHERE workspace_id = ? AND run_id = ? AND document_id = ?`,
+  );
+  // D233 (US-A15.7, decision 2): one party snapshot per debtor, taken once here, in the same transaction
+  // as the figures, and written on every item of the debtor's group. A throw rolls the whole issue back.
+  const snapshots = new Map<string, string | null>();
+  // D251: the company IBAN each debtor's letter froze (the snapshot's, else today's profile IBAN, the one the
+  // renderer reads for a debtor with no snapshot), the start of the account a legacy item freezes.
+  const profileIbans = new Map<string, string | null>();
+  for (const c of kept) {
+    if (!snapshots.has(c.debtorId)) {
+      const snap = partySnapshotNow(ctx, c.debtorId);
+      snapshots.set(c.debtorId, snap === null ? null : JSON.stringify(snap));
+      profileIbans.set(c.debtorId, snap === null ? workspaceCreditorIban(ctx) : snap.creditorIban);
     }
-    const update = ctx.store.db.prepare(
-      `UPDATE dunning_item
-          SET overdue_minor = ?, principal_minor = ?, interest_minor = ?, fee_minor = ?,
-              fee_booked = ?, demanded_fee_minor = ?, deadline_days = ?, interest_from = ?,
-              interest_days = ?, party_snapshot = ?, reminder_account = ?
-        WHERE workspace_id = ? AND run_id = ? AND document_id = ?`,
+  }
+  for (const c of kept) {
+    // `fee_booked` marks the items whose fee the run's entry actually carries: it is A16's
+    // attribution key. A period-locked fee KEEPS its `fee_minor` with `fee_booked = 0` (C8): the
+    // claim is deferred, not destroyed, and the recovery branch books it once the period allows.
+    //
+    // `demanded_fee_minor` is D73's SNAPSHOT: the fee this letter actually asks for, frozen HERE
+    // and never touched again. It equals the fee exactly when the fee booked at issue (C6: the
+    // letter demands exactly what books), and stays 0 for a deferred fee even after the recovery
+    // books it later, because the recovery must never rewrite a letter (least of all a mailed
+    // one): the recovered fee's demand arrives one escalation later, through A16's open item.
+    const booked = feeSkippedReason === null && feeEntryId !== null && c.feeMinor > 0;
+    update.run(
+      c.overdueMinor,
+      c.principalMinor,
+      c.interestMinor,
+      c.feeMinor,
+      booked ? 1 : 0,
+      booked ? c.feeMinor : 0,
+      c.deadlineDays,
+      c.interestFrom,
+      c.interestDays,
+      snapshots.get(c.debtorId) ?? null,
+      // D251 (decisions 2 and 3): the account and the mode this item's reminder is issued under, where D251
+      // decides it, resolved here in the issue transaction; only a D174 re-issue resolves it again.
+      reminderAccountAtIssue(ctx, c, profileIbans.get(c.debtorId) ?? null, run.run_date),
+      // D344 (US-A16.22): the proposal's own, unless the customer was given more time since.
+      c.dueDate,
+      c.daysOverdue,
+      ctx.workspaceId,
+      run.id,
+      c.documentId,
     );
-    // D233 (US-A15.7, decision 2): one party snapshot per debtor, taken once here, in the same transaction
-    // as the figures, and written on every item of the debtor's group. A throw rolls the whole issue back.
-    const snapshots = new Map<string, string | null>();
-    // D251: the company IBAN each debtor's letter froze (the snapshot's, else today's profile IBAN, the one the
-    // renderer reads for a debtor with no snapshot), the start of the account a legacy item freezes.
-    const profileIbans = new Map<string, string | null>();
-    for (const c of kept) {
-      if (!snapshots.has(c.debtorId)) {
-        const snap = partySnapshotNow(ctx, c.debtorId);
-        snapshots.set(c.debtorId, snap === null ? null : JSON.stringify(snap));
-        profileIbans.set(c.debtorId, snap === null ? workspaceCreditorIban(ctx) : snap.creditorIban);
-      }
-    }
-    for (const c of kept) {
-      // `fee_booked` marks the items whose fee the run's entry actually carries: it is A16's
-      // attribution key. A period-locked fee KEEPS its `fee_minor` with `fee_booked = 0` (C8): the
-      // claim is deferred, not destroyed, and the recovery branch books it once the period allows.
-      //
-      // `demanded_fee_minor` is D73's SNAPSHOT: the fee this letter actually asks for, frozen HERE
-      // and never touched again. It equals the fee exactly when the fee booked at issue (C6: the
-      // letter demands exactly what books), and stays 0 for a deferred fee even after the recovery
-      // books it later, because the recovery must never rewrite a letter (least of all a mailed
-      // one): the recovered fee's demand arrives one escalation later, through A16's open item.
-      const booked = feeSkippedReason === null && feeEntryId !== null && c.feeMinor > 0;
-      update.run(
-        c.overdueMinor,
-        c.principalMinor,
-        c.interestMinor,
-        c.feeMinor,
-        booked ? 1 : 0,
-        booked ? c.feeMinor : 0,
-        c.deadlineDays,
-        c.interestFrom,
-        c.interestDays,
-        snapshots.get(c.debtorId) ?? null,
-        // D251 (decisions 2 and 3): the account and the mode this item's reminder is issued under, where D251
-        // decides it, resolved here in the issue transaction; only a D174 re-issue resolves it again.
-        reminderAccountAtIssue(ctx, c, profileIbans.get(c.debtorId) ?? null, run.run_date),
-        ctx.workspaceId,
-        run.id,
-        c.documentId,
-      );
-    }
-    ctx.store.db
-      .prepare(
-        `UPDATE dunning_run SET status = 'issued', issued_at = ?, fee_entry_id = ?, fee_skipped_reason = ?
-          WHERE workspace_id = ? AND id = ?`,
-      )
-      .run(now, feeEntryId, feeSkippedReason, ctx.workspaceId, run.id);
-    // G05: freeze the workspace's default dunning template (id + content snapshot) in the same
-    // transaction the figures freeze in. Write-once, no-op without a default, never on a read.
-    freezeRenderedTemplate(ctx, { documentKind: 'dunning_run', dunningRunId: run.id });
-    // S1a: the items whose letter asks for today's account are on the audit trail from issue (minor 4a).
-    recordCurrentAccountUse(
-      ctx,
-      run,
-      ctx.store.db.prepare('SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ?').all(ctx.workspaceId, run.id) as ItemRow[],
-    );
+  }
+  ctx.store.db
+    .prepare(
+      `UPDATE dunning_run SET status = 'issued', issued_at = ?, fee_entry_id = ?, fee_skipped_reason = ?
+        WHERE workspace_id = ? AND id = ?`,
+    )
+    .run(now, feeEntryId, feeSkippedReason, ctx.workspaceId, run.id);
+  // G05: freeze the workspace's default dunning template (id + content snapshot) in the same
+  // transaction the figures freeze in. Write-once, no-op without a default, never on a read.
+  freezeRenderedTemplate(ctx, { documentKind: 'dunning_run', dunningRunId: run.id });
+  // S1a: the items whose letter asks for today's account are on the audit trail from issue (minor 4a).
+  recordCurrentAccountUse(
+    ctx,
+    run,
+    ctx.store.db.prepare('SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ?').all(ctx.workspaceId, run.id) as ItemRow[],
+  );
 
-    const row = readRun(ctx, run.id) as RunRow;
-    return ok({ ...runView(ctx, row), droppedSettled: dropped, droppedStale, droppedTooSoon });
+  recordCredits();
+
+  const row = readRun(ctx, run.id) as RunRow;
+  return ok({
+    ...runView(ctx, row),
+    ...droppedLists(gone.drops),
+    ...gone.answer,
+    ...(gone.leftOut.length > 0 ? { droppedCredit: gone.leftOut.flatMap((m) => m.documentIds) } : {}),
   });
 }
 
@@ -1027,6 +1000,29 @@ function workspaceCreditorIban(ctx: WorkspaceContext): string | null {
     | { creditor_iban: string | null }
     | undefined;
   return ws?.creditor_iban ?? null;
+}
+
+/** The booking of a run's skipped fees, as `recoverSkippedFee` posts it and as the period check judges it. */
+function skippedFeeLines(ctx: WorkspaceContext, run: RunRow, today: string): VatJournalLine[] | Result {
+  const items = ctx.store.db
+    .prepare(
+      `SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ? AND fee_minor > 0 AND fee_booked = 0 AND taken_back_on IS NULL`,
+    )
+    .all(ctx.workspaceId, run.id) as ItemRow[];
+  const levels = dunningLevelsOf(ctx);
+  const attributions: FeeAttribution[] = [];
+  for (const item of items) {
+    const cfg = levels[item.level - 1]!;
+    if (cfg.feeIncomeAccountId === null) {
+      // The account was unconfigured between skip and recovery: fixable, named, never memoised.
+      return err('needs_fee_income_account', { runId: run.id, level: item.level });
+    }
+    attributions.push({ documentId: item.document_id, feeMinor: item.fee_minor, accountId: cfg.feeIncomeAccountId });
+  }
+  const debtorAccount = receivableAccount(ctx);
+  if ('ok' in debtorAccount) return debtorAccount;
+  const built = buildFeeLines(ctx, attributions, debtorAccount.id, today);
+  return Array.isArray(built) ? built : { ...built, runId: run.id };
 }
 
 /**
@@ -1044,10 +1040,9 @@ function workspaceCreditorIban(ctx: WorkspaceContext): string | null {
  * The entry is dated TODAY (the day it actually books), and the posting key is the run's own
  * deterministic `dunning-fee-<runId>`: the skipped attempt memoised nothing (the period guard runs
  * before postEntry's idempotency unit), so a crash between this booking and the bookkeeping
- * replays the entry rather than double-posting it. There is deliberately NO "already recovered"
- * re-check here (critic N4 deleted the two that existed): the store is synchronous, so this
- * function is only ever entered while `fee_skipped_reason = 'period_locked'`, and a replayed key
- * answers from the idempotency table before this runs.
+ * replays the entry rather than double-posting it. The run and its fees are read again under the write
+ * lock (D344, critic round 3): another process may have recovered the fee, or taken a letter back whose
+ * fee must then not be booked.
  *
  * `scopedKey` is the caller's key in the RECOVERY namespace, and the namespace is why a replay
  * still finds this answer at all. A successful recovery clears `fee_skipped_reason` in the same
@@ -1058,70 +1053,49 @@ function workspaceCreditorIban(ctx: WorkspaceContext): string | null {
 function recoverSkippedFee(
   ctx: WorkspaceContext,
   scopedKey: string,
-  run: RunRow,
+  runId: string,
   input: IssueDunningRunInput,
 ): Result {
   // P8: booking money waits for a human, exactly as the original issue did.
   if (!autoSendEnabled(ctx) && input.confirmed !== true) {
-    return err('needs_confirmation', { runId: run.id, reason: 'issue_requires_confirmation' });
+    return err('needs_confirmation', { runId, reason: 'issue_requires_confirmation' });
   }
-  const items = ctx.store.db
-    .prepare(
-      `SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ? AND fee_minor > 0 AND fee_booked = 0`,
-    )
-    .all(ctx.workspaceId, run.id) as ItemRow[];
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
-
-  const levels = dunningLevelsOf(ctx);
-  const attributions: FeeAttribution[] = [];
-  for (const item of items) {
-    const cfg = levels[item.level - 1]!;
-    if (cfg.feeIncomeAccountId === null) {
-      // The account was unconfigured between skip and recovery: fixable, named, never memoised.
-      return err('needs_fee_income_account', { runId: run.id, level: item.level });
-    }
-    attributions.push({ documentId: item.document_id, feeMinor: item.fee_minor, accountId: cfg.feeIncomeAccountId });
-  }
-  const debtorAccount = receivableAccount(ctx);
-  if ('ok' in debtorAccount) return debtorAccount;
-  // The recovered fee posts on the book's day in its own `time.zone` (D172; owner, 08.12.2026), the day the period
-  // check of the ambiguous replay in `issueDunningRun` reads too.
-  const today = dayInZone(workZone(ctx), ctx.clock.now());
-  const built = buildFeeLines(ctx, attributions, debtorAccount.id, today);
-  if (!Array.isArray(built)) return { ...built, runId: run.id };
-
-  try {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'issue_dunning_run', () => {
-      const posted = postEntryInternalChecked(ctx, {
-        date: today,
-        source: DUNNING_SOURCE,
-        description: `Mahngebühren Mahnlauf ${run.run_date} (nachgebucht)`,
-        idempotencyKey: `dunning-fee-${run.id}`,
-        lines: built,
-      }, 'issue_dunning_run_internal');
-      // Still locked, or any other rejection: abort the unit so nothing is memoised and a later
-      // retry can succeed. `period_locked` rides through as itself, the honest answer.
-      if (!posted.ok) throw new IssueAbort(posted);
-      ctx.store.db
-        .prepare(
-          `UPDATE dunning_item SET fee_booked = 1
-            WHERE workspace_id = ? AND run_id = ? AND fee_minor > 0 AND fee_booked = 0`,
-        )
-        .run(ctx.workspaceId, run.id);
-      ctx.store.db
-        .prepare(
-          `UPDATE dunning_run SET fee_entry_id = ?, fee_skipped_reason = NULL
-            WHERE workspace_id = ? AND id = ?`,
-        )
-        .run(posted.entryId as string, ctx.workspaceId, run.id);
-      const row = readRun(ctx, run.id) as RunRow;
-      return ok({ ...runView(ctx, row), feeRecovered: true });
-    });
-  } catch (e) {
-    if (e instanceof IssueAbort) return e.result;
-    throw e;
-  }
+  return underLock(ctx, scopedKey, 'issue_dunning_run', () => {
+    const run = readRun(ctx, runId);
+    if (run === undefined) throw new IssueAbort(err('not_found', { runId }));
+    if (run.fee_skipped_reason !== 'period_locked') throw new IssueAbort(err('illegal_transition', { runId, from: run.status, to: 'issued' }));
+    // The recovered fee posts on the book's day in its own `time.zone` (D172; owner, 08.12.2026), the day the period
+    // check of the ambiguous replay in `issueDunningRun` reads too.
+    const today = dayInZone(workZone(ctx), ctx.clock.now());
+    const built = skippedFeeLines(ctx, run, today);
+    if (!Array.isArray(built)) throw new IssueAbort(built);
+    const posted = postEventInternalChecked(ctx, 'dunning fee recovered', {
+      date: today,
+      source: DUNNING_SOURCE,
+      description: `Mahngebühren Mahnlauf ${run.run_date} (nachgebucht)`,
+      idempotencyKey: `dunning-fee-${run.id}`,
+      lines: built,
+    }, 'issue_dunning_run_internal');
+    // Still locked, or any other rejection: abort the unit so nothing is memoised and a later
+    // retry can succeed. `period_locked` rides through as itself, the honest answer.
+    if (!posted.ok) throw new IssueAbort(posted);
+    ctx.store.db
+      .prepare(
+        `UPDATE dunning_item SET fee_booked = 1
+          WHERE workspace_id = ? AND run_id = ? AND fee_minor > 0 AND fee_booked = 0 AND taken_back_on IS NULL`,
+      )
+      .run(ctx.workspaceId, run.id);
+    ctx.store.db
+      .prepare(
+        `UPDATE dunning_run SET fee_entry_id = ?, fee_skipped_reason = NULL
+          WHERE workspace_id = ? AND id = ?`,
+      )
+      .run(posted.entryId as string, ctx.workspaceId, run.id);
+    const row = readRun(ctx, run.id) as RunRow;
+    return ok({ ...runView(ctx, row), feeRecovered: true, ...(input.netCredits !== undefined ? { netCreditsApplied: false } : {}) });
+  });
 }
 
 // --- the fee's undo (D169: the owned A02 correction of a run's Mahngebühr) -------------------------
@@ -1177,7 +1151,12 @@ class FeeReverseAbort {
  * reversed raw) means the fee stands again: A02 reverses an entry once, so the mirror is posted
  * against the chain's last link (it carries the fee's direction; its owner walk ends at the run).
  */
-export function reverseDunningFee(ctx: WorkspaceContext, input: DunningFeeReverseInput): Result {
+export function reverseDunningFee(
+  ctx: WorkspaceContext,
+  input: DunningFeeReverseInput,
+  /** D344 (US-A16.22): every letter that carries the fee is being taken back, so no letter is left to re-freeze without it. */
+  forTakeBack = false,
+): Result {
   const capable = ctx.capabilities.assert('dun');
   if (!capable.ok) return capable;
   const posting = ctx.capabilities.assert('post');
@@ -1199,61 +1178,54 @@ export function reverseDunningFee(ctx: WorkspaceContext, input: DunningFeeRevers
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'dunning_fee_reverse');
   if (replayed !== undefined) return replayed;
 
-  const run = readRun(ctx, runId);
-  if (run === undefined) return err('not_found', { runId });
-  if (run.status === 'proposed') {
-    return err('invalid_transition', {
-      runId,
-      from: run.status,
-      hint: 'a proposed run booked nothing: discard it with discard_dunning_run',
-    });
-  }
-  if (run.fee_entry_id === null) {
-    return err('no_fee_booked', { runId, feeSkippedReason: run.fee_skipped_reason });
-  }
-  const feeEntryId = run.fee_entry_id;
-  const chain = feePostingChain(ctx, feeEntryId);
-  if (chain.links % 2 === 1) {
-    return err('already_reversed', { runId, feeEntryId, reversalEntryId: chain.last });
-  }
-  // §H-TENANT on both sides of the join. A reversed payment's allocation no longer settles anything.
-  const settledBy = ctx.store.db
-    .prepare(
-      `SELECT DISTINCT p.id AS id
-         FROM payment_allocation a
-         JOIN payment p ON p.id = a.payment_id AND p.workspace_id = a.workspace_id
-         JOIN dunning_item i ON i.id = a.target_id AND i.workspace_id = a.workspace_id
-        WHERE a.workspace_id = ? AND a.target_kind = 'dunning_fee' AND i.run_id = ?
-          AND p.reversal_entry_id IS NULL
-        ORDER BY p.id`,
-    )
-    .all(ctx.workspaceId, run.id) as { id: string }[];
-  if (settledBy.length > 0) {
-    return err('fee_settled', {
-      runId,
-      paymentIds: settledBy.map((p) => p.id),
-      hint: 'the fee was already paid or written off: reverse that payment first (reverse_payment), then reverse the fee',
-    });
-  }
-
-  // The mirror posts on the book's day in its own `time.zone` (D172; owner, 08.12.2026), as the issue booked the fee.
-  const date = dayInZone(workZone(ctx), ctx.clock.now());
-  // §H-PERIOD: pre-checked BEFORE the tx, a structured refusal with the run untouched.
-  const periodOpen = ctx.periods.assertOpen(date);
-  if (!periodOpen.ok) return periodOpen;
-
-  const lettersSent = (ctx.store.db
-    .prepare('SELECT COUNT(DISTINCT debtor_id) AS n FROM dunning_item WHERE workspace_id = ? AND run_id = ? AND sent_at IS NOT NULL')
-    .get(ctx.workspaceId, run.id) as { n: number }).n;
-
+  // Every check below runs under the write lock: a payment of the fee, another reversal or a letter sent by another process
+  // before it is seen here, one after it meets the reversed fee.
   try {
     return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'dunning_fee_reverse', () => {
+      const run = readRun(ctx, runId);
+      if (run === undefined) throw new FeeReverseAbort(err('not_found', { runId }));
+      if (run.status === 'proposed') {
+        throw new FeeReverseAbort(err('invalid_transition', {
+          runId,
+          from: run.status,
+          hint: 'a proposed run booked nothing: discard it with discard_dunning_run',
+        }));
+      }
+      if (run.fee_entry_id === null) {
+        throw new FeeReverseAbort(err('no_fee_booked', { runId, feeSkippedReason: run.fee_skipped_reason }));
+      }
+      const feeEntryId = run.fee_entry_id;
+      const chain = feePostingChain(ctx, feeEntryId);
+      if (chain.links % 2 === 1) {
+        throw new FeeReverseAbort(err('already_reversed', { runId, feeEntryId, reversalEntryId: chain.last }));
+      }
+      const settledBy = feePaymentsOf(ctx, run.id);
+      if (settledBy.length > 0) {
+        throw new FeeReverseAbort(err('fee_settled', {
+          runId,
+          paymentIds: settledBy,
+          hint: 'the fee was already paid or written off: reverse that payment first (reverse_payment), then reverse the fee',
+        }));
+      }
+
+      // The mirror posts on the book's day in its own `time.zone` (D172; owner, 08.12.2026), as the issue booked the fee.
+      const date = dayInZone(workZone(ctx), ctx.clock.now());
+      // §H-PERIOD: checked before anything is written, a structured refusal with the run untouched.
+      const periodOpen = ctx.periods.assertOpen(date);
+      if (!periodOpen.ok) throw new FeeReverseAbort(periodOpen);
+
+      const lettersSent = (ctx.store.db
+        .prepare('SELECT COUNT(DISTINCT debtor_id) AS n FROM dunning_item WHERE workspace_id = ? AND run_id = ? AND sent_at IS NOT NULL')
+        .get(ctx.workspaceId, run.id) as { n: number }).n;
+
       // D174: the settings are read INSIDE the transaction, after the replay (a replay answers the
       // stored result whatever the setting says now); a per-call override wins for this run only.
       const refreeze = refreezeOverride ?? dunningRefreezeOf(ctx);
       const letterDate = letterDateOverride ?? dunningLetterDateOf(ctx);
       // D204: the reasons are optional; the override itself is always named (what differed, and how).
-      const head = reason === null ? `Storno Mahngebühren Mahnlauf ${run.run_date}` : `Storno Mahngebühren Mahnlauf ${run.run_date}: ${reason}`;
+      const head = forTakeBack
+        ? `Storno Mahngebühren Mahnlauf ${run.run_date}: Brief vor dem Versand zurückgenommen, mehr Zeit gegeben`
+        : reason === null ? `Storno Mahngebühren Mahnlauf ${run.run_date}` : `Storno Mahngebühren Mahnlauf ${run.run_date}: ${reason}`;
       const description = !overridden
         ? head
         : `${head} (abweichend: offene Briefe ${refreeze === 'hold' ? 'zurückgehalten' : 'ohne Gebühr neu ausgestellt'}, Briefdatum ${letterDate === 'today' ? 'Tag der Neuausstellung' : 'Datum des Mahnlaufs'}${overrideReason === null ? '' : `; Grund: ${overrideReason}`})`;
@@ -1276,7 +1248,7 @@ export function reverseDunningFee(ctx: WorkspaceContext, input: DunningFeeRevers
       if (overridden) {
         ctx.audit.record({ entityKind: 'dunning_run', entityId: run.id, action: 'refreeze_override', actor: ctx.actor, at: ctx.clock.now() });
       }
-      const reissued = refreezeUnsentWithoutFee(ctx, run.id, { refreeze, letterDate });
+      const reissued = forTakeBack ? [] : refreezeUnsentWithoutFee(ctx, run.id, { refreeze, letterDate });
       return ok({
         runId: run.id,
         feeEntryId,
@@ -1343,7 +1315,7 @@ export function refreezeUnsentWithoutFee(
   const candidates = ctx.store.db
     .prepare(
       `SELECT i.id, i.debtor_id AS debtorId FROM dunning_item i
-        WHERE i.workspace_id = ? AND i.run_id = ? AND i.demanded_fee_minor > 0 AND i.sent_at IS NULL
+        WHERE i.workspace_id = ? AND i.run_id = ? AND i.demanded_fee_minor > 0 AND i.sent_at IS NULL AND i.taken_back_on IS NULL
           AND NOT EXISTS (
             SELECT 1 FROM dunning_item g
              WHERE g.workspace_id = i.workspace_id AND g.run_id = i.run_id AND g.debtor_id = i.debtor_id
@@ -1382,18 +1354,13 @@ export function refreezeUnsentWithoutFee(
   return done;
 }
 
+/** Thrown inside the claim of a letter when an agreement was recorded since the hold was asked: nothing is claimed. */
+class HoldMoved extends Error {}
+
 export interface SendDunningRunInput {
   runId?: string;
   confirmed?: boolean;
   idempotencyKey?: string;
-}
-
-/** The outbound subject per level: the vocabulary a Swiss debtor actually receives. */
-export function dunningEmailSubject(level: number, locale: 'de-CH' | 'en' = 'de-CH'): string {
-  const de = ['Zahlungserinnerung', '2. Mahnung', '3. und letzte Mahnung'];
-  const en = ['Payment reminder', 'Second reminder', 'Third and final reminder'];
-  const table = locale === 'de-CH' ? de : en;
-  return table[Math.min(Math.max(level, 1), 3) - 1]!;
 }
 
 /**
@@ -1433,10 +1400,25 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
     return err('needs_confirmation', { runId: run.id, reason: 'outbound_send_requires_confirmation' });
   }
 
+  // D344 (US-A16.22): the letters held for more time are taken back by this call, never mailed. When nothing else is left
+  // to mail, no mail account is needed for it (a company that posts its letters by hand).
+  const lettersOf = (items: readonly ItemRow[]): Map<string, ItemRow[]> => {
+    const byDebtor = new Map<string, ItemRow[]>();
+    for (const item of items) byDebtor.set(item.debtor_id, [...(byDebtor.get(item.debtor_id) ?? []), item]);
+    return byDebtor;
+  };
+  const readItems = (): ItemRow[] =>
+    ctx.store.db.prepare('SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ? ORDER BY debtor_id').all(ctx.workspaceId, run.id) as ItemRow[];
+  const letters = lettersOf(readItems());
+  const heldNow = lettersHeldForMoreTime(letters, dunningRunChangesSinceIssue(ctx, run, dayInZone(workZone(ctx), ctx.clock.now())));
+  const toMail = [...letters].filter(([debtorId, lines]) => !heldNow.has(debtorId) && lines.some((i) => i.sent_at === null && i.taken_back_on === null));
+
   // M-2: every guard before the first transport call.
   const relay = ctx.emailRelay;
-  if (relay === undefined) {
-    const configured = configuredRelayMode(ctx);
+  const nothingToMail = toMail.length === 0 && [...letters.values()].some((lines) => lines.some((i) => i.taken_back_on !== null || heldNow.has(i.debtor_id)));
+  const configured = configuredRelayMode(ctx);
+  const noTransport = configured === null ? 'needs_email_config' : 'needs_email_transport';
+  if (relay === undefined && !nothingToMail) {
     // G05 §10: the run-level degradation is one log row (no per-recipient fan-out happened, so
     // there is no recipient to log), with the verb's own P9 reason. Log-only: refusal unchanged.
     recordDispatch(ctx, {
@@ -1448,16 +1430,20 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
       bodyResolved: '',
       defaulted: true,
       outcome: 'degraded',
-      degradeReason: configured === null ? 'needs_email_config' : 'needs_email_transport',
+      degradeReason: noTransport,
     });
-    return configured === null
-      ? err('needs_email_config', { runId: run.id, transmitted: 0 })
-      : err('needs_email_transport', {
-          runId: run.id,
-          transmitted: 0,
-          configured,
-          reason: 'workspace.email_relay names a relay but no transport is wired into the context',
-        });
+    // D344: a held letter needs no mail account to go back. A company that posts its letters must not be stuck with it
+    // because other letters of the run are not marked as posted: those are named and stay as they are.
+    if (heldNow.size === 0) {
+      return configured === null
+        ? err('needs_email_config', { runId: run.id, transmitted: 0 })
+        : err('needs_email_transport', {
+            runId: run.id,
+            transmitted: 0,
+            configured,
+            reason: 'workspace.email_relay names a relay but no transport is wired into the context',
+          });
+    }
   }
 
   // NEVER CHASE A PAID INVOICE (US-A15.4), enforced at the TRUE last moment. Issue re-checked
@@ -1484,18 +1470,30 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
   // D254 (the owner's answer of 28.11.2026): as of the book's calendar day in its own `time.zone` (D172), the day a
   // posting of the same letter is checked on, never the UTC day: under Europe/Zurich a payment dated the new local day
   // holds a letter sent just after local midnight.
-  const changes = dunningRunChangesSinceIssue(ctx, run, dayInZone(workZone(ctx), ctx.clock.now()));
+  let mark = holdMark(ctx);
+  let changes = dunningRunChangesSinceIssue(ctx, run, dayInZone(workZone(ctx), ctx.clock.now()));
 
-  const items = ctx.store.db
-    .prepare('SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ? ORDER BY debtor_id')
-    .all(ctx.workspaceId, run.id) as ItemRow[];
-  const byDebtor = new Map<string, ItemRow[]>();
-  for (const item of items) {
-    const group = byDebtor.get(item.debtor_id) ?? [];
-    group.push(item);
-    byDebtor.set(item.debtor_id, group);
-  }
+  // D344 (US-A16.22): the letters that wait because their customer has more time are taken back first, in one
+  // transaction with the reversal of their fee. The letters AND what holds them are read again under the write lock
+  // (critic round 3 S3): an agreement withdrawn, or a payment made, by another process meanwhile takes nothing back.
+  const back: TakeBackResult =
+    heldNow.size === 0
+      ? { takenBack: [], stillHeld: [] }
+      : ctx.store.tx(() => {
+          const current = readItems();
+          const asIssued = readRun(ctx, run.id) as RunRow;
+          mark = holdMark(ctx);
+          changes = dunningRunChangesSinceIssue(ctx, asIssued, dayInZone(workZone(ctx), ctx.clock.now()));
+          const held = lettersHeldForMoreTime(lettersOf(current), changes);
+          return takeBackLetters(ctx, asIssued, current, held, () =>
+            ctx.store.innerWrite('send_dunning_run', () => reverseDunningFee(ctx, { runId: run.id, idempotencyKey: JSON.stringify(['letter_taken_back', key]) }, true)),
+          );
+        });
+  const heldBecause = new Map(back.stillHeld.map((h) => [h.debtorId, h.reason]));
+  const byDebtor = lettersOf(readItems());
 
+  // US-A11.24: the words `dispatch_preview` shows for this debtor (the run holds it, so there is one message).
+  const mailOf = (debtorId: string): MailText => mailTextOf(ctx, { documentKind: 'dunning_run', runId: run.id, contactId: debtorId })!;
   const outcomes: {
     debtorId: string;
     outcome: string;
@@ -1506,9 +1504,59 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
   const skippedSettled: string[] = [];
   let transmitted = 0;
 
+  // A letter that names an invoice CHANGED since issue asserts, under that invoice's own number
+  // and QRR reference, a demand that is no longer true: a paid, partially paid, cancelled or
+  // credited invoice presented as unpaid. The PDF froze at issue (D73), so it cannot shed one
+  // item: the WHOLE letter is skipped, counted and named by its distinct cause (K-31 f2), and the
+  // frozen rows stay untouched. A still-open co-item's residual arrives through the next
+  // escalation letter (its level was issued, so the machine already owes it one), or by a human
+  // mailing the downloadable PDF with eyes open, now that the surface warns which invoice changed.
+  const skippedAsChanged = (debtorId: string, group: readonly ItemRow[]): boolean => {
+    const changedItems = group
+      .filter((i) => changes.has(i.document_id))
+      .map((i) => ({ documentId: i.document_id, reason: changes.get(i.document_id) as DunningItemChange }));
+    if (changedItems.length === 0) return false;
+    const settledDocumentIds = changedItems.map((c) => c.documentId);
+    const primaryReason = changedItems[0]!.reason;
+    skippedSettled.push(...settledDocumentIds);
+    // G05 §10: the letter that could not leave is a degraded log row, same as no_email. The
+    // degrade reason is the distinct cause (K-31 f2), never a blanket 'settled_since_issue'.
+    recordDispatch(ctx, {
+      documentKind: 'dunning_run',
+      dunningRunId: run.id,
+      contactId: debtorId,
+      channel: 'smtp',
+      ...loggedMail(mailOf(debtorId)),
+      outcome: 'degraded',
+      degradeReason: primaryReason,
+    });
+    const detail = heldBecause.get(debtorId);
+    outcomes.push({ debtorId, outcome: detail === undefined ? primaryReason : 'more_time', ...(detail === undefined ? {} : { detail }), settledDocumentIds, changedItems });
+    return true;
+  };
+  // D344 (US-A16.22): somebody may agree on more time while the letters before this one are being mailed, so the hold is
+  // asked again right before each letter, and once more in the transaction that claims it.
+  const heldMeanwhile = (debtorId: string, group: readonly ItemRow[]): boolean => {
+    if (holdMark(ctx) === mark) return false;
+    mark = holdMark(ctx);
+    changes = dunningRunChangesSinceIssue(ctx, run, dayInZone(workZone(ctx), ctx.clock.now()));
+    return stopsHere(debtorId, group);
+  };
+  const stopsHere = (debtorId: string, group: readonly ItemRow[]): boolean => {
+    if (!heldBecause.has(debtorId) && group.some((i) => changes.get(i.document_id) === 'more_time')) {
+      heldBecause.set(debtorId, 'agreed_while_sending');
+      back.stillHeld.push({ debtorId, documentIds: group.map((i) => i.document_id), reason: 'agreed_while_sending' });
+    }
+    return skippedAsChanged(debtorId, group);
+  };
+
   for (const [debtorId, group] of byDebtor) {
     if (group.every((i) => i.sent_at !== null)) {
       outcomes.push({ debtorId, outcome: 'already_sent' });
+      continue;
+    }
+    if (group.some((i) => i.taken_back_on !== null)) {
+      outcomes.push({ debtorId, outcome: 'taken_back' });
       continue;
     }
     if (group.some((i) => i.sent_at === null && i.send_error === 'dispatching')) {
@@ -1516,37 +1564,13 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
       outcomes.push({ debtorId, outcome: 'send_outcome_unknown' });
       continue;
     }
-    // A letter that names an invoice CHANGED since issue asserts, under that invoice's own number
-    // and QRR reference, a demand that is no longer true: a paid, partially paid, cancelled or
-    // credited invoice presented as unpaid. The PDF froze at issue (D73), so it cannot shed one
-    // item: the WHOLE letter is skipped, counted and named by its distinct cause (K-31 f2), and the
-    // frozen rows stay untouched. A still-open co-item's residual arrives through the next
-    // escalation letter (its level was issued, so the machine already owes it one), or by a human
-    // mailing the downloadable PDF with eyes open, now that the surface warns which invoice changed.
-    const changedItems = group
-      .filter((i) => changes.has(i.document_id))
-      .map((i) => ({ documentId: i.document_id, reason: changes.get(i.document_id) as DunningItemChange }));
-    if (changedItems.length > 0) {
-      const settledDocumentIds = changedItems.map((c) => c.documentId);
-      const primaryReason = changedItems[0]!.reason;
-      skippedSettled.push(...settledDocumentIds);
-      // G05 §10: the letter that could not leave is a degraded log row, same as no_email. The
-      // degrade reason is the distinct cause (K-31 f2), never a blanket 'settled_since_issue'.
-      recordDispatch(ctx, {
-        documentKind: 'dunning_run',
-        dunningRunId: run.id,
-        contactId: debtorId,
-        channel: 'smtp',
-        locale: 'de-CH',
-        subjectResolved: dunningEmailSubject(Math.max(...group.map((i) => i.level))),
-        bodyResolved: '',
-        defaulted: true,
-        outcome: 'degraded',
-        degradeReason: primaryReason,
-      });
-      outcomes.push({ debtorId, outcome: primaryReason, settledDocumentIds, changedItems });
+    if (heldMeanwhile(debtorId, group) || stopsHere(debtorId, group)) continue;
+    if (relay === undefined) {
+      // This call took letters back, or a letter was freed since the guard: the others wait for a transport as they are.
+      outcomes.push({ debtorId, outcome: noTransport });
       continue;
     }
+    const mail = mailOf(debtorId);
     // The LIVE contact email, never the snapshot's `debtorEmail` (that is the record of the address at issue):
     // a corrected address reaches the debtor, and an erased debtor has none (minor 4b).
     const contact = ctx.store.db
@@ -1562,10 +1586,7 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
         dunningRunId: run.id,
         contactId: debtorId,
         channel: 'smtp',
-        locale: 'de-CH',
-        subjectResolved: dunningEmailSubject(Math.max(...group.map((i) => i.level))),
-        bodyResolved: '',
-        defaulted: true,
+        ...loggedMail(mail),
         outcome: 'degraded',
         degradeReason: 'no_email',
       }));
@@ -1582,24 +1603,35 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
         contactId: debtorId,
         recipientEmail: email,
         channel: 'smtp',
-        locale: 'de-CH',
-        subjectResolved: dunningEmailSubject(Math.max(...group.map((i) => i.level))),
-        bodyResolved: '',
-        defaulted: true,
+        ...loggedMail(mail),
         outcome: 'failed',
         degradeReason: `render_failed:${String(pdf.error)}`,
       }));
       outcomes.push({ debtorId, outcome: 'render_failed', detail: String(pdf.error) });
       continue;
     }
-    const level = Math.max(...group.map((i) => i.level));
-
     // The intent commits BEFORE the irreversible act (A11's m-1), in its own transaction. Like every
     // non-`sent` state, it is the send's own bookkeeping and marks no approval (see `markGroup`); a
     // transport that THROWS leaves the outcome unknown, and that does mark (D165). D251: the same write records
     // the attempt for every item whose letter carries an account frozen on it at issue, so a letter whose outcome
     // stays unknown is on the audit trail with the item that names its account (never the IBAN itself).
-    if (!markGroup(ctx, run.id, debtorId, { error: 'dispatching' }, () => recordReminderAccountAttempt(ctx, run.id, group))) {
+    // D344: more time agreed since the check above, by another process, undoes the claim: the hold is asked again.
+    let claimed = false;
+    let stopped = false;
+    while (!claimed && !stopped) {
+      try {
+        claimed = markGroup(ctx, run.id, debtorId, { error: 'dispatching' }, () => {
+          if (holdMark(ctx) !== mark) throw new HoldMoved();
+          recordReminderAccountAttempt(ctx, run.id, group);
+        });
+        if (!claimed) break;
+      } catch (e) {
+        if (!(e instanceof HoldMoved)) throw e;
+        stopped = heldMeanwhile(debtorId, group);
+      }
+    }
+    if (stopped) continue;
+    if (!claimed) {
       // Another send claimed this debtor since the items were read (a second approval of the same
       // run, D12): never a second transport call. Its letter is out, or on the wire.
       const unsent = ctx.store.db
@@ -1608,11 +1640,12 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
       outcomes.push({ debtorId, outcome: unsent.n === 0 ? 'already_sent' : 'send_outcome_unknown' });
       continue;
     }
-    let sent: ReturnType<typeof relay.send>;
+    let sent: ReturnType<NonNullable<typeof relay>['send']>;
     try {
       sent = relay.send({
         to: email,
-        subject: dunningEmailSubject(level),
+        subject: mail.subject,
+        body: mail.body,
         pdfBase64: (pdf.pdf as { base64: string }).base64,
       });
     } catch (e) {
@@ -1624,9 +1657,7 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
       throw e;
     }
     if (sent.ok) {
-      // G05 §10: one `sent` log row per debtor, recording exactly what left (the de-CH letter
-      // subject and the PDF; the letters are de-CH prose today, so the row says so honestly). It
-      // lands IN THE SAME WRITE as the debtor's `sent_at`, as A11's send records its row with its
+      // G05 §10: one `sent` log row per debtor, recording exactly the words that left. It lands IN THE SAME WRITE as the debtor's `sent_at`, as A11's send records its row with its
       // status (D165 round 2, critic finding 2): two transactions let a death between them leave the
       // letter recorded as sent and its log row never written, since a retry answers `already_sent`.
       // D254 owner answer A: a person may have marked the letter posted while this email was on the wire. The stamp
@@ -1640,10 +1671,7 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
           contactId: debtorId,
           recipientEmail: email,
           channel: 'smtp',
-          locale: 'de-CH',
-          subjectResolved: dunningEmailSubject(level),
-          bodyResolved: '',
-          defaulted: true,
+          ...loggedMail(mail),
           outcome: 'sent',
         });
         postedFirst = recordDeliveryAfterPosting(ctx, run.id, debtorId);
@@ -1659,10 +1687,7 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
         contactId: debtorId,
         recipientEmail: email,
         channel: 'smtp',
-        locale: 'de-CH',
-        subjectResolved: dunningEmailSubject(level),
-        bodyResolved: '',
-        defaulted: true,
+        ...loggedMail(mail),
         outcome: 'failed',
         degradeReason: sent.reason,
       }));
@@ -1671,18 +1696,33 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
   }
 
   const remaining = ctx.store.db
-    .prepare('SELECT COUNT(*) AS n FROM dunning_item WHERE workspace_id = ? AND run_id = ? AND sent_at IS NULL')
+    .prepare('SELECT COUNT(*) AS n FROM dunning_item WHERE workspace_id = ? AND run_id = ? AND sent_at IS NULL AND taken_back_on IS NULL')
     .get(ctx.workspaceId, run.id) as { n: number };
-  const fullySent = remaining.n === 0;
-  if (fullySent) {
+  const nothingLeft = remaining.n === 0;
+  // A run whose letters were all taken back sent nothing: it stays issued, with nothing left to send.
+  if (nothingLeft && [...byDebtor.values()].some((group) => group.every((i) => i.taken_back_on === null))) {
     // D254 owner answer A: a run a posting already closed keeps the moment it was closed.
     ctx.store.db
       .prepare(`UPDATE dunning_run SET status = 'sent', sent_at = ? WHERE workspace_id = ? AND id = ? AND status = 'issued'`)
       .run(ctx.clock.now(), ctx.workspaceId, run.id);
   }
   const row = readRun(ctx, run.id) as RunRow;
-  const result = ok({ ...runView(ctx, row), transmitted, outcomes, skippedSettled });
-  if (fullySent) {
+  const stillHeld = back.stillHeld.filter((h) => !outcomes.some((o) => o.debtorId === h.debtorId && o.outcome === 'sent'));
+  const view = runView(ctx, row);
+  const stuck = ((view['waitingLetters'] ?? []) as { debtorId: string; wayOut: string }[]).find((l) =>
+    stillHeld.some((h) => h.debtorId === l.debtorId && h.reason !== 'agreed_while_sending'),
+  );
+  const result = ok({
+    ...view,
+    transmitted,
+    outcomes,
+    skippedSettled,
+    ...(back.takenBack.length > 0 ? { takenBack: back.takenBack } : {}),
+    ...(stillHeld.length > 0 ? { heldForMoreTime: stillHeld } : {}),
+    // In words, not only by the code: how a letter this send could not take back gets free.
+    ...(stuck === undefined ? {} : { wayOut: stuck.wayOut }),
+  });
+  if (nothingLeft) {
     // Memoise the settled outcome so a retry replays it byte-identically without a render.
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'send_dunning_run', () => result);
   }
@@ -1727,7 +1767,8 @@ function writeGroup(
       const taken = ctx.store.db
         .prepare(
           `SELECT COUNT(*) AS n FROM dunning_item
-            WHERE workspace_id = ? AND run_id = ? AND debtor_id = ? AND (sent_at IS NOT NULL OR send_error = 'dispatching')`,
+            WHERE workspace_id = ? AND run_id = ? AND debtor_id = ?
+              AND (sent_at IS NOT NULL OR taken_back_on IS NOT NULL OR send_error = 'dispatching')`,
         )
         .get(ctx.workspaceId, runId, debtorId) as { n: number };
       if (taken.n > 0) return false;

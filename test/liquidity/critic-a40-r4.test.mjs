@@ -1,5 +1,5 @@
 /**
- * A40 critic round 4 (non-author, 30.09.2026): probes against the partial rebuild (D147) at c47b4e81.
+ * A40 critic round 4 (non-author, 30.09.2037): probes against the partial rebuild (D147) at c47b4e81.
  *
  * Part 1, the optimiser, against the critic's OWN brute force (`critic-a40-r4-bruteforce.mjs`), on
  * instance families the author's oracle suite does not generate: SEVERAL capacity rises and dips (a
@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { optimisePaymentPlan, horizonDates } from '../../dist/core/liquidity/index.js';
 import { critSolve, critAudit, rng, dayAdd } from './critic-a40-r4-bruteforce.mjs';
 
-const ASOFS = ['2026-07-01', '2026-03-30', '2026-12-21', '2026-05-11', '2026-08-28', '2026-04-02'];
+const ASOFS = ['2037-07-01', '2037-03-30', '2037-12-21', '2037-05-11', '2037-08-28', '2037-04-02'];
 
 /** A family of instances with several capacity rises and dips. */
 function walkInstance(r, nb, T, n, opts = {}) {
@@ -174,7 +174,7 @@ function crowdedBook(n, T) {
     s = (s * 1103515245 + 12345) % 2147483648;
     return s / 2147483648;
   };
-  const asOf = '2026-07-01';
+  const asOf = '2037-07-01';
   const dates = horizonDates(asOf, T);
   const bills = [];
   let total = 0;

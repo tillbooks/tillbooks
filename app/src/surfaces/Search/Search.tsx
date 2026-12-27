@@ -22,12 +22,13 @@
  * and a deep link (`/search?q=`, a bookmark) opens the palette prefilled, while a hop from the
  * palette itself (`state.fromPalette`) does not reopen it.
  */
+import { usePageParams } from '../../lib/addressState';
 import { IconButton } from '../../components/IconButton';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
-import { isErr } from '../../lib/client';
+import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { formatDate, formatMoney, useI18n, useT } from '../../i18n';
 import { searchSettings, useSearchOptions, useSettingsIndex, type Locale } from '../../lib/settings-index';
@@ -36,6 +37,7 @@ import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton } from '../../compo
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterChips } from '../../components/FilterChips';
+import { markWords } from '../../components/markWords';
 import { NavIcon } from '../../app/nav-icons';
 import { useKeyboardOptional } from '../../app/keyboard';
 import {
@@ -47,6 +49,7 @@ import {
   type SearchHit,
   type SearchModel,
   type SearchableKind,
+  hitHref,
 } from './model';
 import './Search.css';
 
@@ -67,7 +70,7 @@ export function Search() {
   const workspaceId = useWorkspaceId();
   const navigate = useNavigate();
   const { can } = useCapabilities();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const location = useLocation();
   const keyboard = useKeyboardOptional();
 
@@ -103,8 +106,11 @@ export function Search() {
   const [saved, setSaved] = useState<SavedSearch[]>([]);
   const [saving, setSaving] = useState(false);
   const [saveName, setSaveName] = useState('');
+  /** Why the search was not saved: its name is taken, or the engine's own refusal. */
+  const [saveError, setSaveError] = useState<'taken' | Err | null>(null);
   const [appending, setAppending] = useState(false);
   const requestSeq = useRef(0);
+  const saveKey = useRef('');
 
   /** The chips on offer: every kind whose read capability the actor holds (courtesy filter). */
   const offeredKinds = useMemo(
@@ -178,19 +184,31 @@ export function Search() {
 
   const saveSearch = async () => {
     if (workspaceId === null || q.trim().length < MIN_QUERY_LENGTH) return;
-    const name = saveName.trim().length > 0 ? saveName.trim() : q;
+    const name = saveName.trim().length > 0 ? saveName.trim() : q.trim();
+    if (saved.some((entry) => entry.name.trim().toLowerCase() === name.toLowerCase())) {
+      setSaveError('taken');
+      return;
+    }
     const response = await client.call('create_saved_view', {
       workspaceId,
       entityKind: 'global_search',
       name,
       filters: { q, ...(kinds.length > 0 ? { entityKinds: kinds } : {}) },
-      idempotencyKey: `search-save-${workspaceId}-${name}`,
+      // One key per opened form: a second click saves once, and a name used before (since deleted) is free again.
+      idempotencyKey: saveKey.current,
     });
-    if (!isErr(response.body)) {
+    if (isErr(response.body)) setSaveError(response.body);
+    else {
       setSaving(false);
       setSaveName('');
       await loadSaved();
     }
+  };
+
+  const openSave = () => {
+    saveKey.current = crypto.randomUUID();
+    setSaveError(null);
+    setSaving(true);
   };
 
   if (workspaceId === null) return <NoWorkspaceState />;
@@ -272,6 +290,11 @@ export function Search() {
           {t('search.error.partial')}
         </p>
       )}
+      {!tooShort && !loading && !failed && model !== null && model.truncatedKinds.length > 0 && (
+        <p className="search-partial" role="status">
+          {t('search.error.truncated', { kinds: model.truncatedKinds.map((kind) => (kind in KIND_DISPLAY ? t(KIND_DISPLAY[kind as SearchableKind].labelKey) : kind)).join(', ') })}
+        </p>
+      )}
 
       {/* D216 W1: the settings whose words the query names, above the records (a hit opens its row). */}
       {settingHits.length > 0 && kinds.length === 0 && (
@@ -324,9 +347,9 @@ export function Search() {
                     <button
                       type="button"
                       className="search-hit"
-                      onClick={() => navigate(`${hit.route}?focus=${encodeURIComponent(hit.entityId)}`)}
+                      onClick={() => navigate(hitHref(hit))}
                     >
-                      <span className="search-hit-title">{hit.title}</span>
+                      <span className="search-hit-title">{markWords(hit.title, q)}</span>
                       {(hit.date !== undefined || hit.amountMinor !== undefined) && (
                         <span className="search-hit-facts">
                           {hit.date !== undefined && <span>{formatDate(hit.date)}</span>}
@@ -337,7 +360,7 @@ export function Search() {
                         <span className="search-hit-snippet">
                           {hit.matchedVia === 'custom_field'
                             ? t('search.result.matchedVia.customField', { snippet: hit.snippet })
-                            : hit.snippet}
+                            : markWords(hit.snippet, q)}
                         </span>
                       )}
                     </button>
@@ -365,9 +388,14 @@ export function Search() {
                   type="text"
                   className="field search-save-name"
                   value={saveName}
-                  onChange={(event) => setSaveName(event.target.value)}
+                  onChange={(event) => {
+                    setSaveName(event.target.value);
+                    setSaveError(null);
+                  }}
                   placeholder={q}
                   aria-label={t('search.savedSearch.name')}
+                  aria-invalid={saveError === 'taken' || undefined}
+                  aria-describedby={saveError === 'taken' ? 'search-save-taken' : undefined}
                 />
                 <button type="submit" className="btn btn--secondary">
                   {t('search.savedSearch.confirm')}
@@ -375,13 +403,19 @@ export function Search() {
                 <button type="button" className="btn btn--ghost" onClick={() => setSaving(false)}>
                   {t('search.savedSearch.cancel')}
                 </button>
+                {saveError === 'taken' && (
+                  <p id="search-save-taken" className="field-error" role="alert">
+                    {t('search.savedSearch.taken')}
+                  </p>
+                )}
               </form>
             ) : (
-              <button type="button" className="btn btn--ghost" onClick={() => setSaving(true)}>
+              <button type="button" className="btn btn--ghost" onClick={openSave}>
                 {t('search.savedSearch.save')}
               </button>
             )}
           </div>
+          {saving && saveError !== null && saveError !== 'taken' && <ErrorBanner error={saveError} />}
         </div>
       )}
     </section>

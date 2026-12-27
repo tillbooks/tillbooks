@@ -37,6 +37,8 @@ export interface Item {
   /** Critic N1, Vorschlag rows: the figures frozen at the proposal, and whether the record changed. */
   figures?: VorschlagFigures | null;
   changedSinceProposal?: boolean;
+  /** D309 (R1-3): why, when nothing is known to have changed. */
+  staleReason?: 'no_pin';
   /** D178: the units this row stands for (1, or N for an aggregate row). */
   count: number;
   area: string;
@@ -243,6 +245,7 @@ export function parseItem(raw: unknown): Item | null {
     proposedByKind: parseActorKind(n.proposedByKind),
     figures: parseFigures(n.figures),
     changedSinceProposal: n.changedSinceProposal === true,
+    ...(n.staleReason === 'no_pin' ? { staleReason: 'no_pin' as const } : {}),
     count: typeof n.count === 'number' && Number.isInteger(n.count) && n.count > 0 ? n.count : 1,
     area: typeof n.area === 'string' ? n.area : '',
     kind: typeof n.kind === 'string' ? n.kind : '',
@@ -321,13 +324,18 @@ export function vorschlagOf(item: Item, drafted: DraftedAction | undefined): Dra
     agentReason: drafted?.agentReason ?? null,
     payload: drafted?.payload ?? {},
     payloadLabels: drafted?.payloadLabels ?? {},
+    ...(drafted?.filledLines !== undefined ? { filledLines: drafted.filledLines } : {}),
+    ...(drafted?.taughtPrices !== undefined ? { taughtPrices: drafted.taughtPrices } : {}),
+    ...(drafted?.otherPlaces !== undefined ? { otherPlaces: drafted.otherPlaces } : {}),
     status: 'pending',
     createdAt: drafted?.createdAt ?? item.since,
     rejectReason: null,
     figures: item.figures ?? drafted?.figures ?? null,
     changedSinceProposal: item.changedSinceProposal === true,
+    ...(item.staleReason !== undefined ? { staleReason: item.staleReason } : {}),
     // N02 (critic round 2): the Belege the approval will link, from the drafted read.
     ...(drafted?.belege !== undefined && drafted.belege.length > 0 ? { belege: drafted.belege } : {}),
+    ...(drafted?.earlierPayments !== undefined ? { earlierPayments: drafted.earlierPayments } : {}),
     // N02 R1: the records that already hold its receipt (the card's warning).
     ...(drafted?.receiptHolders !== undefined && drafted.receiptHolders.length > 0 ? { receiptHolders: drafted.receiptHolders } : {}),
   };

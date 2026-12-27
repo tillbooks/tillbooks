@@ -8,6 +8,7 @@
     "contactId": "ct_1",
     "currency": "CHF",
     "sourceDocumentId": null,
+    "draftVersion": null,
     "targetDocumentId": null,
     "postedEntryId": "entry_1",
     "subtotalMinor": 150000,

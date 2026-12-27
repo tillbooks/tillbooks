@@ -50,6 +50,17 @@ describe('parseVatReturn', () => {
     expect(parseVatReturn({ ok: true, method: 'effektiv', lines: [] })).toBeNull();
     expect(parseVatReturn(null)).toBeNull();
   });
+
+  it('reads a period kept as filed whose books cannot be compared today: the form, and no comparison (US-A07.33)', () => {
+    const kept = parseVatReturn({
+      ...returnFixture,
+      reconciled: null,
+      reconciliation: { applicable: false, outputVatAccount: '2200', outputVatBookedMinor: null, driftMinor: null, unavailable: 'unsupported' },
+      bridge: null,
+    })!;
+    expect(kept.payableMinor).toBe(healthy.payableMinor);
+    expect(bridgeOf(kept)).toBeNull();
+  });
 });
 
 describe('renderForm', () => {
@@ -69,6 +80,19 @@ describe('renderForm', () => {
 
   it('leaves 510 empty when there is no credit: a nil credit is a different claim from a nil payable', () => {
     expect(rowFor(healthy, '510')?.taxMinor).toBeNull();
+  });
+
+  it('shows Ziffer 235 in its place, between 230 and 280, when the return carries it (vat.reductions_line)', () => {
+    expect(rowFor(healthy, '235')?.baseMinor).toBeNull();
+    for (const fixture of [returnFixture, saldoFixture]) {
+      const line = { code: '235', label: 'Entgeltsminderungen wie Skonti, Rabatte usw.', baseMinor: 73744, taxMinor: 0, rateBp: null, kind: null, entryIds: ['e_1'] };
+      const own = parseVatReturn({ ...fixture, lines: [...fixture.lines, line] })!;
+      expect(rowFor(own, '235')).toMatchObject({ baseMinor: 73744, entryIds: ['e_1'] });
+      const codes = allRows(own).map((r) => r.code);
+      expect(codes.filter((c) => c === '235')).toHaveLength(1);
+      expect(codes.indexOf('235')).toBe(codes.indexOf('230') + 1);
+      expect(codes.indexOf('235')).toBeLessThan(codes.indexOf('280'));
+    }
   });
 
   it('renders the Saldo Steueranrechnung as unknown, never as a nil TILL did not compute', () => {
@@ -126,12 +150,12 @@ describe('renderForm', () => {
 
 describe('bridgeOf', () => {
   it('reports a clean book as matching', () => {
-    expect(bridgeOf(healthy).kind).toBe('match');
-    expect(bridgeOf(healthy).unexplainedMinor).toBe(0);
+    expect(bridgeOf(healthy)!.kind).toBe('match');
+    expect(bridgeOf(healthy)!.unexplainedMinor).toBe(0);
   });
 
   it('puts the WHOLE difference under unexplained, because the engine attributes none of it', () => {
-    const bridge = bridgeOf(drifted);
+    const bridge = bridgeOf(drifted)!;
     expect(bridge.kind).toBe('open');
     expect(bridge.unexplainedMinor).toBe(14850);
     expect(bridge.returnMinor).toBe(370220);
@@ -139,7 +163,7 @@ describe('bridgeOf', () => {
   });
 
   it('declares the Saldo check inapplicable and reports NO difference at all', () => {
-    const bridge = bridgeOf(saldo);
+    const bridge = bridgeOf(saldo)!;
     expect(bridge.kind).toBe('notApplicable');
     // The payload carries driftMinor -53229. Surfacing it would report a discrepancy that Art. 37
     // makes structural, so the bridge zeroes it deliberately rather than passing it through.
@@ -156,7 +180,7 @@ describe('bridgeOf', () => {
       ...returnFixture,
       bridge: { ...(returnFixture as { bridge: Record<string, unknown> }).bridge, kind: 'noAccount' },
     })!;
-    expect(bridgeOf(noAccount).kind).toBe('noAccount');
+    expect(bridgeOf(noAccount)!.kind).toBe('noAccount');
   });
 });
 

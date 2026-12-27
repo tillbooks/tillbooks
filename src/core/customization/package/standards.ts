@@ -8,6 +8,7 @@ import type { WorkspaceContext } from '../../context.js';
 import { ok, type Result } from '../../result.js';
 import { CURRENT_FORMAT_VERSION, PACKAGE_FORMAT, type ConfigPackage } from './package.js';
 import { BETRIEBSART_DEFS, betriebsartSettings } from '../../settings/bookAreas.js';
+import { PROFILE_PACKAGES } from './profiles.js';
 
 /**
  * D257 item 1 (owner, 30.11.2026): THE SIX BETRIEBSARTEN, one package each. "Anlegen" on `/first-run` asks for
@@ -23,7 +24,12 @@ export const BETRIEBSART_PACKAGES: readonly ConfigPackage[] = BETRIEBSART_DEFS.m
   layers: { settings: betriebsartSettings(b), forms: {}, fields: {}, plugins: [] },
 }));
 
+/**
+ * G23 US-G23.16: the profiles `team`, `gruppe` («Mehrere Firmen») and `grossbetrieb` come first (`./profiles.ts`);
+ * they may carry human-only keys (US-G23.18), every other standard may not.
+ */
 export const STANDARD_PACKAGES: readonly ConfigPackage[] = [
+  ...PROFILE_PACKAGES,
   {
     format: PACKAGE_FORMAT,
     formatVersion: CURRENT_FORMAT_VERSION,
@@ -57,6 +63,9 @@ export const STANDARD_PACKAGES: readonly ConfigPackage[] = [
       plugins: [],
     },
   },
+  // D278's profile `gruppe` («Mehrere Firmen», D287 point 3) is one of the PROFILE_PACKAGES above (`./profiles.ts`),
+  // which carry the whole D278 list that exists today (its `time.four_eyes = on` included). The first start offers it
+  // once a second company is entered (Erste Schritte, pick C, `setup.profile_suggest`); a person applies it.
   ...BETRIEBSART_PACKAGES,
 ];
 

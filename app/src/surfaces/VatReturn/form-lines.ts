@@ -30,6 +30,8 @@
  * blended row. That is a property of the data, not a mode to switch into.
  */
 
+import { taxedByFlatRate } from '../../../../src/core/vat/flatRate.js';
+
 /** Where a row's figure comes from. */
 export type FigureSource =
   /** A `lines[]` entry, matched by Ziffer. Absent means the ledger produced nothing: renders `-`. */
@@ -50,6 +52,8 @@ export interface FormRowSpec {
   column: FigureColumn;
   /** True for 289, 299, 399, 479, 500: a declared figure, so it renders a number and never `-`. */
   declared?: boolean;
+  /** The short name to use when it is not the Ziffer's own (`vat.return.short.<key>`): 415 means another thing under Saldo. */
+  shortKey?: string;
 }
 
 export interface FormSection {
@@ -108,6 +112,7 @@ const L = {
   '470': 'Steueranrechnung gemäss Formular Nr. 1050',
   '471': 'Steueranrechnung gemäss Formular Nr. 1055, 1056',
   '479': 'Total Ziff. 400 bis 420',
+  '415_saldo': 'Korrekturen bei der Übernahme im Meldeverfahren (Art. 38) und beim Wechsel der Abrechnungsmethode (Art. 81 Abs. 5 Bst. a)',
   '479_saldo': 'Total Ziff. 470 bis 471',
   '500': 'Zu bezahlender Betrag',
   '510': 'Guthaben der steuerpflichtigen Person',
@@ -224,6 +229,8 @@ const SALDO: readonly FormSection[] = [
       row('323', L['323'], 'line', 'both'),
       row('383', L['383'], 'line', 'both'),
       row('399', L['399'], 'total', 'tax', true),
+      // US-A07.17: owed on top of 399 (MWST-Info 12 Ziff. 18.1.4), so it stands under it and never in the Steueranrechnung.
+      { ...row('415', L['415_saldo'], 'line', 'tax'), shortKey: '415_saldo' },
     ],
   },
   {
@@ -251,7 +258,7 @@ const SALDO_PER_POSITION: readonly FormSection[] = SALDO.map((section) =>
         rows: [
           row('323', L['323'], 'line', 'both'),
           row('333', L['333'], 'line', 'both'),
-          ...section.rows.filter((r) => r.code !== '323'),
+          ...section.rows.filter((r) => r.code !== '323' && r.code !== '415'),
         ],
       }
     : section,
@@ -270,7 +277,7 @@ export const SALDO_PER_POSITION_LAST_DAY = '2024-12-31';
 
 /** The form for a method, and for Saldo the period's declaration regime. */
 export function formSections(method: string, periodEnd?: string): readonly FormSection[] {
-  if (method !== 'saldo') return EFFEKTIV;
+  if (!taxedByFlatRate(method)) return EFFEKTIV;
   // No period is the live screen before a period is chosen, which files under the current form.
   if (periodEnd !== undefined && periodEnd !== '' && periodEnd <= SALDO_PER_POSITION_LAST_DAY) {
     return SALDO_PER_POSITION;

@@ -196,7 +196,7 @@ test('the overload is ADDITIVE: an undeclared action keeps the open body it alwa
 });
 
 test('a call site passing a string VARIABLE still resolves, and still sees the open body', () => {
-  // `useSaver` in `Setup/CompanyProfile.tsx` and `runWrite` in `Periods/Periods.tsx` both dispatch an
+  // `write` in `Setup/profile/ProfilePage.tsx` and `runWrite` in `Periods/Periods.tsx` both dispatch an
   // action held in a `string`. A first overload keyed on `keyof ActionPayloads` must not capture
   // them: a bare `string` is not assignable to that union, so they have to fall to the open
   // signature. If they stopped resolving, the overload would be a source-breaking change wearing an

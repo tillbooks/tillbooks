@@ -1,73 +1,947 @@
 /*
- * A08 Auswertungen styling.
+ * A08 and F01, Berichte: the shelf (docs/specs/specs/A08-financial-statements.md §11). Only --t-* tokens.
  *
- * Every value is a token. Spacing is the 8-pt grid, with 4px kept for the optical nudges the design
- * law permits, never for layout rhythm. Type sizes are the written scale (K-37).
- *
- * THE ACCENT BUDGET ON THIS SURFACE IS THREE, which is the whole allowance: the focus ring (inherited
- * from global.css), the selected tab (the shared Tabs, K-11), and the ONE primary action, the PDF
- * export (K-08: an export is never the tinted `.btn--accent`, which is the commit of a money write).
- * Money carries no colour at all, including every negative figure on the Erfolgsrechnung, because
- * `formatMoney` puts a leading minus on them and a grayscale printout is a real Treuhänder artefact.
- *
- * THE ONE EXCEPTION IS A NEGATIVE RESULT. `--t-danger` is spent on exactly one figure on this whole
- * surface: a result that came out negative, which renders as JAHRESVERLUST with its own word beside
- * it. Colouring every expense line would make red the background of the statement and dull the one
- * figure that genuinely needs attention. `rp-result--loss` is strictly `< 0`, so a break-even result
- * keeps `--t-text`: it reads "Jahresgewinn oder Jahresverlust" and is not an alarm.
- *
- * THE PASSING RECONCILIATION IS DIM AND UNCOLOURED, and the failing band is the only coloured status
- * here. An all-clear state that gets a colour makes that colour the background and dulls the real
- * warning. Both carry a glyph AND a sentence, so neither is colour-only or glyph-only.
- *
- * `tabular-nums` IS ON EVERY MONEY COLUMN, every date column and every account number, so the columns
- * line up digit for digit and a Δ column does not shift as the figures change. Every money cell also
- * carries the shared `.t-money` (nowrap and the density's table type, K-18/K-20).
- *
- * THE DRILL CHEVRON IS PERSISTENT, never a `group-hover` reveal: an affordance that only exists under
- * a mouse does not exist for a keyboard or a touch screen.
+ * Rows are 36px in a statement and 44px on a phone; the numbers are tabular and stand right under their heads. The
+ * one colour besides the ink is the warn glyph of a report that does not agree with the journal, and a negative result.
  */
 
 .rp {
   display: flex;
   flex-direction: column;
-  gap: var(--t-space-3);
-}
-
-/* The tab panel: the toolbar and the statement, on the surface's rhythm. */
-.rp-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-3);
-  padding-top: var(--t-space-2);
-}
-
-/* The page header (title, inline help, export actions) is the shared SurfaceHeader primitive
-   (D118). The currency note and the reconciliation verdict keep their own status block under it. */
-.rp-status {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-0-5);
-  min-width: 0;
+  gap: var(--t-space-2);
 }
 
 .rp-currency {
-  margin: 0;
   font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
   color: var(--t-text-dim);
 }
 
-.rp-currency--pending {
-  min-height: var(--t-lh-md);
+.rp-export[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
 }
 
-.rp-line-skeleton {
-  display: block;
-  width: 160px;
-  height: 12px;
+.rp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
   border-radius: var(--t-radius-sm);
   background: var(--t-bg-soft);
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  font-weight: 400;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rp-chip svg,
+.rp-flag {
+  color: var(--t-warn);
+}
+
+/* In the shared table: an account's number before its name, and on a phone the comparison below the balance. */
+.rp-account-no,
+.data-table .rp-dim {
+  color: var(--t-text-dim);
+}
+
+.rp-under {
+  display: block;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  font-weight: 400;
+}
+
+.rp-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--t-border-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.rp-export-error,
+.rp-shelf-error {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  color: var(--t-text);
+}
+
+.rp-field-error {
+  margin: 0;
+  color: var(--t-danger);
+  font-size: var(--t-font-md);
+}
+
+/* --- the shelf and the report beside it ----------------------------------------------------------- */
+
+.rp-lib {
+  display: grid;
+  grid-template-columns: 252px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.rp-main {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.rp-card {
+  min-width: 0;
+  /* Clipped, not hidden: a hidden box would be the scroller the list's head pins to. */
+  overflow: clip;
+  border-radius: var(--t-radius-lg);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.rp-shelf-card {
+  padding: 8px;
+}
+
+.rp-shelf h2 {
+  margin: 12px 8px 4px;
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--t-text-dim);
+}
+
+.rp-shelf h2:first-child {
+  margin-top: 4px;
+}
+
+.rp-shelf ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rp-shelf li > *:not(button) {
+  width: 100%;
+}
+
+.rp-shelf-error {
+  padding: 4px 8px;
+  font-size: var(--t-font-md);
+}
+
+.rp-shelf-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rp-shelf-item > svg {
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+.rp-shelf-item > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rp-shelf-item:hover {
+  background: color-mix(in srgb, var(--t-bg-soft) 60%, transparent);
+}
+
+.rp-shelf-item[aria-current='true'] {
+  background: var(--t-bg-soft);
+  font-weight: 600;
+}
+
+/* Name, period and comparison stay in view while the statement scrolls (D187): pinned under the page's head. */
+.rp-head {
+  position: sticky;
+  top: var(--surface-header-height, 0px);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 4px;
+  margin-block: -4px;
+  background: var(--t-bg);
+}
+
+.rp-title {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--t-font-lg);
+  line-height: 24px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rp-controls {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* An own report's name is a field where it stands, and looks like one: a fixed statement's title is plain text. */
+.rp-title:has(.rp-name) {
+  overflow: visible;
+}
+
+.rp-name {
+  max-width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+.rp-name:hover,
+.rp-name:focus {
+  border-color: var(--t-border-strong);
+}
+
+.rp-name[aria-invalid='true'] {
+  border-color: var(--t-danger);
+}
+
+.rp-history {
+  display: grid;
+  flex: 1;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rp-history li {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr) auto 168px;
+  gap: 4px 16px;
+  align-items: baseline;
+  padding: 6px 0;
+}
+
+.rp-history li + li {
+  border-top: 1px solid var(--t-border);
+}
+
+.rp-history li > .rp-link {
+  justify-self: end;
+}
+
+.rp-pick {
+  gap: 8px;
+  max-width: 320px;
+  padding: 0 10px;
+  font-weight: 500;
+}
+
+.rp-pick > svg {
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+.rp-pick-words {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rp .rp-info {
+  width: 24px;
+  min-width: 0;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  margin-block: -4px;
+  vertical-align: middle;
+}
+
+.rp .rp-info svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* --- the layout «Reiter»: tabs and controls on one line, the sheet over the whole width below ------------------- */
+
+.rp-tabbed > .tabs {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+}
+
+.rp-tabbed > .tabs > .tabs-panel {
+  display: contents;
+}
+
+.rp-tabbed > .tabs > .tabs-list {
+  position: sticky;
+  top: var(--surface-header-height, 0px);
+  z-index: 2;
+  margin: -4px 0;
+  padding-block: 4px;
+  border-bottom: 0;
+  background: var(--t-bg);
+}
+
+.rp-tabbed .rp-main {
+  grid-column: 1 / -1;
+}
+
+/* --- a statement ------------------------------------------------------------------------------------- */
+
+.rp-sides--two {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.rp-side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rp-side + .rp-side {
+  border-top: 1px solid var(--t-border);
+}
+
+.rp-sides--two > .rp-side + .rp-side {
+  border-top: 0;
+  border-left: 1px solid var(--t-border);
+}
+
+.rp-grow {
+  flex: 1;
+}
+
+.rp-scroll {
+  overflow-x: auto;
+}
+
+.rp-st {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--t-font-body);
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rp-st thead th {
+  position: relative;
+  height: 32px;
+  padding: 0 8px;
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--t-text-dim);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.rp-st tbody :is(td, th),
+.rp-st tfoot :is(td, th) {
+  height: 36px;
+  padding: 0 8px;
+  border-top: 1px solid var(--t-border);
+  font-size: inherit;
+  font-weight: inherit;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.rp-st tr > :first-child {
+  padding-left: 16px;
+}
+
+.rp-st tr > .rp-n {
+  text-align: right;
+}
+
+.rp-st .rp-dim {
+  color: var(--t-text-dim);
+}
+
+.rp-st tr > .rp-nm {
+  white-space: normal;
+}
+
+.rp-nm > button,
+.rp-nm > span,
+.rp-nm > .tooltip-wrap > button {
+  line-height: 18px;
+  padding: 4px 0;
+}
+
+.rp-nm button:not([class]) {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rp-cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rp-st .rp-big > * {
+  height: 44px;
+  border-top: 0;
+  font-size: var(--t-font-lg);
+  line-height: 24px;
+  font-weight: 600;
+}
+
+.rp-st .rp-big > .rp-dim {
+  font-size: var(--t-font-body);
+  font-weight: 500;
+}
+
+.rp-st .rp-sec > * {
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.rp-st .rp-sec > .rp-dim {
+  font-weight: 500;
+}
+
+.rp-st .rp-foot > * {
+  height: 44px;
+  border-top: 1px solid var(--t-border-strong);
+  font-weight: 600;
+}
+
+.rp-st .rp-foot > .rp-dim {
+  font-weight: 500;
+}
+
+.rp-red {
+  color: var(--t-danger);
+}
+
+.rp-act {
+  cursor: pointer;
+}
+
+.rp-act:hover > * {
+  background: color-mix(in srgb, var(--t-bg-soft) 45%, transparent);
+}
+
+.rp-st .rp-open > * {
+  background: var(--t-bg-soft);
+}
+
+.rp-st .rp-open.rp-act:hover > * {
+  background: color-mix(in srgb, var(--t-bg-soft) 80%, var(--t-border));
+}
+
+.rp-st tr > .rp-cv {
+  padding: 0;
+  color: var(--t-text-dim);
+}
+
+.rp-cv > svg {
+  display: block;
+  margin: auto;
+}
+
+.rp-row--open > .rp-cv > svg {
+  transform: rotate(180deg);
+}
+
+.rp-flag {
+  margin-right: 6px;
+  vertical-align: -3px;
+}
+
+.rp-legs {
+  display: grid;
+  gap: 2px;
+  padding: 6px 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.rp-leg {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 104px;
+  column-gap: 8px;
+  max-width: 440px;
+}
+
+.rp-leg > .rp-n {
+  text-align: right;
+}
+
+.rp-leg-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 16px;
+}
+
+.rp-bar {
+  display: block;
+  width: 40%;
+  height: 12px;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-border);
+}
+
+.rp-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 10px 16px;
+}
+
+.rp-card > .rp-note:not(:last-child) {
+  border-bottom: 1px solid var(--t-border);
+}
+
+.rp-pending {
+  padding: 16px;
+}
+
+.rp-st th .tooltip-wrap {
+  vertical-align: middle;
+}
+
+/* An own list stands in the same card and with the same quiet head as a statement. */
+.rp-list .data-table thead :is(th, td) {
+  /* Under the row of the report's name, which is pinned above it. */
+  top: calc(var(--surface-header-height, 0px) + 40px);
+  z-index: 1;
+  background: var(--t-bg-elev);
+}
+
+.rp-list .data-table > tbody > tr > :is(td, th) {
+  font-weight: 400;
+}
+
+/* The head ends with the cell of its tools; the rows end with it too, so their rule reaches the card's edge. */
+.rp-list .data-table > tbody > tr::after {
+  content: '';
+  display: table-cell;
+  border-bottom: 1px solid var(--t-border);
+}
+
+/* --- a card below its button, a card in place ---------------------------------------------------------- */
+
+.rp-card-pop {
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  box-shadow: var(--t-shadow-overlay);
+}
+
+.rp-form {
+  display: grid;
+  gap: 12px;
+  padding: 8px;
+}
+
+.rp-form p {
+  margin: 0;
+}
+
+/* What the report keeps stands apart from the calendar below it, which is only a view. */
+.rp-kept {
+  display: grid;
+  gap: 8px;
+}
+
+.rp-form [hidden] {
+  display: none;
+}
+
+/* What the report keeps, folded into one line over the calendar. */
+.rp-kept-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 8px;
+  align-items: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 0 12px;
+  border: 0;
+  border-bottom: 1px solid var(--t-border);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.rp-kept-row > svg {
+  grid-area: 1 / 2 / span 2;
+  align-self: center;
+}
+
+.rp-kept-row[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+
+.rp-kept-line {
+  grid-column: 1;
+  font-weight: 500;
+}
+
+/* The year goes back to the left and on to the right. */
+.rp-cal-year > :not(.rp-cal-item) svg {
+  transform: rotate(-90deg);
+}
+
+.rp-kept-head {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.rp-period-pop {
+  width: 296px;
+}
+
+.rp-cal {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.rp-cal-year {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+}
+
+.rp-cal-year > .rp-cal-item {
+  flex: 1;
+}
+
+.rp-cal-item {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  cursor: pointer;
+}
+
+.rp-cal-item:hover:not(:disabled) {
+  background: var(--t-bg-soft);
+}
+
+.rp-cal-item[aria-pressed='true'] {
+  background: var(--t-text);
+  color: var(--t-bg);
+}
+
+.rp-cal-item:disabled {
+  color: var(--t-text-faint);
+  cursor: default;
+}
+
+.rp-dates {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.rp-dates label,
+.rp-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.rp-dates .date-field {
+  width: 100%;
+  min-width: 0;
+}
+
+.rp-checks {
+  display: grid;
+  max-height: 360px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  border: 0;
+}
+
+.rp-checks label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--t-radius-sm);
+  cursor: pointer;
+}
+
+.rp-checks label:hover {
+  background: var(--t-bg-soft);
+}
+
+.rp-mismatch-pop {
+  width: 320px;
+}
+
+.rp-mismatch-account {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.rp-mismatch-account dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 16px;
+  width: 100%;
+  margin: 0;
+}
+
+.rp-mismatch-account dd {
+  margin: 0;
+  text-align: right;
+}
+
+.rp-mismatch-account :is(dt, dd):nth-last-child(-n + 2) {
+  font-weight: 600;
+}
+
+.rp-inplace:focus {
+  outline: none;
+}
+
+.rp-inplace {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 8px 16px;
+  padding: 16px;
+}
+
+/* With a head: its name and the cross on the first line, the card's content under both. */
+.rp-inplace.rp-inplace--head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 16px;
+}
+
+.rp-inplace--head > :not(.rp-inplace-head, :last-child) {
+  grid-column: 1 / -1;
+}
+
+.rp-inplace-head {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  align-items: baseline;
+  min-height: 32px;
+}
+
+.rp-inplace-head h3 {
+  margin: 0;
+  font-size: var(--t-font-body);
+  font-weight: 600;
+}
+
+/* The cross, inside the wrap of its hover words. */
+.rp-inplace--head > :last-child {
+  grid-area: 1 / 2;
+}
+
+.rp-inplace-head > .rp-link {
+  margin-left: auto;
+}
+
+.rp-inplace-form {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px 16px;
+  min-width: 0;
+}
+
+.rp-inplace > .field.field {
+  flex: 1 1 200px;
+  width: auto;
+  max-width: 480px;
+}
+
+.rp-inplace .field {
+  width: 100%;
+  height: 32px;
+}
+
+.rp-field {
+  flex: 1 1 200px;
+  max-width: 320px;
+}
+
+.rp-field--auto {
+  flex: 0 0 auto;
+}
+
+.rp-field--short {
+  flex: 0 0 96px;
+}
+
+.rp-field--time {
+  flex: 0 0 116px;
+}
+
+.rp-field--day {
+  flex: 0 0 148px;
+}
+
+.rp-hint {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.rp-inplace > .rp-field-error {
+  order: 3;
+  flex: 1 0 100%;
+}
+
+/* --- the account's picker --------------------------------------------------------------------------------- */
+
+.rp-pick-account {
+  display: grid;
+  gap: 12px;
+  max-width: 560px;
+  padding: 16px;
+}
+
+.rp-pick-account-words {
+  margin: 0;
+}
+
+.rp-account-pop {
+  width: 360px;
+}
+
+.rp-picker {
+  display: grid;
+  gap: 8px;
+  padding: 4px;
+}
+
+.rp-picker-search {
+  display: grid;
+  gap: 4px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.rp-picker-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--t-font-md);
+}
+
+.rp-picker-list {
+  max-height: 320px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.rp-picker-option {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rp-picker-option:hover {
+  background: var(--t-bg-soft);
+}
+
+.rp-picker-option[aria-current='true'] {
+  font-weight: 600;
+}
+
+.rp-numeric-cell {
+  font-variant-numeric: tabular-nums;
+}
+
+.rp-picker-archived {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.rp-picker-error p,
+.rp-picker-empty p {
+  margin: 0 0 8px;
 }
 
 .rp-sr {
@@ -75,441 +949,219 @@
   width: 1px;
   height: 1px;
   overflow: hidden;
-  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
   white-space: nowrap;
 }
 
-/* --- the reconciliation ------------------------------------------------------------------------ */
+/* --- what was done, and its way back --------------------------------------------------------------------------- */
 
-.rp-reconciled {
+.rp-toast {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  z-index: var(--t-z-popover);
   display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  margin: 0;
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-text-dim);
-}
-
-.rp-reconciled-glyph {
-  flex: none;
-}
-
-.rp-mismatch {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--t-space-1);
-  padding: var(--t-space-2);
-  border: 1px solid var(--t-danger);
+  gap: 16px;
+  max-width: calc(100vw - 24px);
+  padding: 8px 14px;
   border-radius: var(--t-radius-md);
-  background: var(--t-bg-elev);
-}
-
-.rp-mismatch-head {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  margin: 0;
-  font-weight: 600;
-  color: var(--t-danger);
-}
-
-.rp-mismatch-glyph {
-  flex: none;
-}
-
-.rp-mismatch-list {
-  margin: 0;
-  padding-left: var(--t-space-3);
+  background: var(--t-text);
+  color: var(--t-bg);
   font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-text);
+  line-height: 20px;
+  transform: translateX(-50%);
 }
 
-/* --- toolbar (the tabs are the shared Tabs) ---------------------------------------------------- */
-
-.rp-field-label {
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  font-weight: 500;
-  color: var(--t-text-dim);
-}
-
-.rp-field-error {
-  margin: 0;
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-danger);
-}
-
-/* --- the account picker ------------------------------------------------------------------------ */
-
-.rp-picker {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-2);
-  padding: var(--t-space-2);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-md);
-  background: var(--t-bg-elev);
-}
-
-.rp-picker-search,
-.rp-picker-toggle {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-text-dim);
-}
-
-.rp-picker-list {
-  list-style: none;
-  margin: 0;
+.rp-toast button {
   padding: 0;
-  max-height: 320px;
-  overflow-y: auto;
-}
-
-/* A list row: the neutral hover step, a transparent edge for the focus cue (K-10). */
-.rp-picker-option {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-2);
-  width: 100%;
-  min-height: var(--t-row-h);
-  padding: var(--t-space-0-5) var(--t-space-2);
-  border: 1px solid transparent;
-  border-radius: var(--t-radius-sm);
-  background: none;
-  color: var(--t-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--t-motion-hover) var(--t-ease-out);
-}
-
-.rp-picker-option:hover {
-  background: var(--t-bg-soft);
-}
-
-.rp-picker-error,
-.rp-picker-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--t-space-1);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-}
-
-/* "archiviert" is a word, so dim ink at the caption step, never a chip (K-22). */
-.rp-chip {
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  color: var(--t-text-dim);
-}
-
-/* --- the export -------------------------------------------------------------------------------- */
-
-.rp-export {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: var(--t-space-1);
-}
-
-.rp-export-controls {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-}
-
-.rp-export-note {
-  margin: 0;
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  color: var(--t-text-dim);
-  text-align: right;
-  max-width: 32ch;
-}
-
-.rp-export-error {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  margin: 0;
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-danger);
-}
-
-/* --- the statements ---------------------------------------------------------------------------- */
-
-.rp-statement {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-2);
-}
-
-.rp-statement-title {
-  margin: 0;
-  font-size: var(--t-font-lg);
-  line-height: var(--t-lh-lg);
-  font-weight: 600;
-}
-
-/* The permanent OR Art. 959a coverage note. A single dimmed line: not a banner, not a warning
-   colour, not an icon. `--t-text-dim` is the token that guarantees the 4.5:1 body-text floor in both
-   themes, so the most important sentence on the Bilanz is never given a colour of its own. */
-.rp-coverage,
-.rp-sign-note,
-.rp-note,
-.rp-ledger-meta {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  flex-wrap: wrap;
-  margin: 0;
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-text-dim);
-}
-
-.rp-zero-band {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-2);
-  flex-wrap: wrap;
-  padding: var(--t-space-2);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-md);
-  background: var(--t-bg-soft);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-}
-
-.rp-table-wrap {
-  overflow-x: auto;
-}
-
-/* The statement tables are hand-rolled (grouped, collapsible, with subtotal rows), and they read the
-   DataTable row tokens (K-20): a text row is `--t-row-h` with `--t-row-pad-y` / `--t-cell-pad-x`, the
-   head `--t-row-head-h` in 12px/500 dim (K-23), so Kompakt reaches them like every other table. */
-.rp-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--t-font-body);
-  line-height: var(--t-lh-body);
-}
-
-.rp-table th,
-.rp-table td {
-  height: var(--t-row-h);
-  padding: var(--t-row-pad-y) var(--t-cell-pad-x);
-  border-bottom: 1px solid var(--t-border);
-  text-align: left;
-  vertical-align: middle;
-}
-
-.rp-table thead th {
-  height: var(--t-row-head-h);
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  font-weight: 500;
-  color: var(--t-text-dim);
-  white-space: nowrap;
-}
-
-/* A cell that holds a drill or collapse control gives up its block padding and the control fills
-   the row, so the row stays the row height and the whole cell is the target. */
-.rp-table :is(td, th):has(> :is(.rp-drill, .rp-line-drill, .rp-collapse)) {
-  padding-block: 0;
-}
-
-.rp-num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.rp-table thead th.rp-num {
-  text-align: right;
-}
-
-.rp-money,
-.rp-numeric-cell {
-  font-variant-numeric: tabular-nums;
-}
-
-.rp-dim {
-  color: var(--t-text-dim);
-}
-
-/* Chart data, never abbreviated: it wraps rather than truncating, because an operator following a
-   row into /accounts has to find the name they just read. */
-.rp-name {
-  white-space: normal;
-  word-break: break-word;
-}
-
-.rp-group th,
-.rp-side th,
-.rp-section th {
-  font-weight: 600;
-}
-
-.rp-side th {
-  padding-top: var(--t-space-3);
-}
-
-.rp-subtotal th,
-.rp-subtotal td,
-.rp-table tfoot th,
-.rp-table tfoot td {
-  font-weight: 600;
-  border-top: 1px solid var(--t-border-strong);
-}
-
-/* The drill and collapse controls: quiet text controls that fill their cell's row height, with a
-   transparent edge for the focus cue (K-10). */
-.rp-collapse,
-.rp-line-drill,
-.rp-drill {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  min-height: var(--t-row-h);
-  padding: 0 var(--t-space-1);
-  border: 1px solid transparent;
-  border-radius: var(--t-radius-sm);
+  border: 0;
   background: none;
   color: inherit;
   font: inherit;
-  text-align: left;
+  font-weight: 600;
+  text-decoration: underline;
   cursor: pointer;
-  transition: background-color var(--t-motion-hover) var(--t-ease-out);
 }
 
-.rp-collapse:hover,
-.rp-line-drill:hover,
-.rp-drill:hover {
-  background: var(--t-bg-soft);
+/* --- narrow windows and the phone ---------------------------------------------------------------------------------- */
+
+@media (max-width: 1100px) {
+  .rp-lib {
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .rp-head {
+    flex-wrap: wrap;
+  }
+
+  .rp-tabbed > .tabs {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .rp-tabbed > .tabs > .tabs-list {
+    position: static;
+  }
 }
 
-.rp-collapse--wide,
-.rp-line-drill {
-  flex: 1 1 auto;
-  min-width: 0;
+@media (max-width: 767px) {
+  .rp-lib {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rp-main {
+    gap: 12px;
+  }
+
+  .rp-export span {
+    display: none;
+  }
+
+  .rp-head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .rp-controls {
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  .rp-head--tabs .rp-controls {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+  }
+
+  .rp-list .data-table tbody :is(td, th) {
+    height: 44px;
+  }
+
+  .rp .rp-pick {
+    height: 36px;
+    min-height: 36px;
+    gap: 4px;
+    padding: 0 8px;
+  }
+
+  .rp-pick::after {
+    content: '';
+    position: absolute;
+    inset: -4px 0;
+  }
+
+  .rp-pick {
+    position: relative;
+  }
+
+  .rp-shelf-item,
+  .rp-checks label,
+  .rp-picker-option,
+  .rp-cal-item {
+    min-height: 44px;
+  }
+
+  /* The rows scroll sideways inside the card here, so the head stays with them. */
+  .rp-list .data-table thead :is(th, td) {
+    position: static;
+  }
+
+  .rp-list .data-table :is(th, td) {
+    padding-inline: 8px;
+  }
+
+  .rp-list .data-table tbody td:first-child {
+    white-space: normal;
+  }
+
+  .rp-list .data-table :is(.hf-funnel, .data-table-head-tools),
+  .rp-list .data-table > tbody > tr::after {
+    display: none;
+  }
+
+  .rp-shelf-pop {
+    width: 300px;
+  }
+
+  .rp-st tbody :is(td, th),
+  .rp-st tfoot :is(td, th) {
+    height: 44px;
+  }
+
+  .rp-st .rp-big > * {
+    font-size: var(--t-font-lg);
+  }
+
+  .rp-st tr > .rp-nm {
+    hyphens: auto;
+  }
+
+  .rp-st small {
+    display: block;
+    color: var(--t-text-dim);
+    font-size: var(--t-font-sm);
+    line-height: 16px;
+    font-weight: 400;
+  }
+
+  .rp-inplace .field {
+    height: 44px;
+  }
+
+  .rp-toast {
+    /* Above the phone's bottom bar, or the way back lies under it. */
+    bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+    right: 12px;
+    left: 12px;
+    justify-content: space-between;
+    transform: none;
+  }
 }
 
-.rp-chev {
-  flex: none;
-  transition: transform var(--t-motion-pill) var(--t-ease-out);
+@media (prefers-reduced-motion: no-preference) {
+  .rp-toast {
+    animation: rp-toast-in var(--t-motion-arrive) var(--t-ease-out);
+  }
+
+  @keyframes rp-toast-in {
+    from {
+      opacity: 0;
+    }
+  }
 }
 
-.rp-chev--open {
-  transform: rotate(90deg);
-}
+@media (max-width: 767px) {
+  .rp-inplace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
 
-.rp-line-chev {
-  flex: none;
-  color: var(--t-text-dim);
-}
+  .rp-inplace > .rp-field-error {
+    grid-column: 1 / -1;
+  }
 
-/* The two computed equity positions are facts with no affordance: no link, no hover state, no
-   cursor change. A row that is not a link is not a dead end; a row that looks like one and opens
-   nothing is. */
-.rp-line--computed .rp-line-label {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  font-weight: 400;
-  cursor: default;
-}
+  .rp-history {
+    padding-right: 0;
+  }
 
-.rp-row-action {
-  width: 1%;
-  white-space: nowrap;
-}
+  .rp-history li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
 
-/* --- the Erfolgsrechnung's wrapping list ------------------------------------------------------- */
+  .rp-history-words {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
 
-.rp-positions,
-.rp-position-lines {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
+  .rp-history li > .rp-link {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
 
-.rp-position {
-  border-bottom: 1px solid var(--t-border);
-}
-
-.rp-position-head,
-.rp-position-line {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-2);
-}
-
-/* The statutory heading of position 2 runs to 129 characters in German, so the label wraps and the
-   figure stays on its own right-aligned column. Truncating a statutory heading is not available. */
-.rp-position-label {
-  white-space: normal;
-  word-break: break-word;
-}
-
-.rp-position-figure {
-  flex: none;
-  min-width: 14ch;
-}
-
-.rp-position-lines {
-  padding-left: var(--t-space-4);
-  padding-bottom: var(--t-space-1);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-text-dim);
-}
-
-.rp-result {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-2);
-  margin: 0;
-  padding-top: var(--t-space-2);
-  font-weight: 600;
-}
-
-.rp-result-word {
-  flex: 1 1 auto;
-}
-
-.rp-result-figure {
-  flex: none;
-  min-width: 14ch;
-}
-
-/* The one accent-free alarm on the surface: a negative result, carrying its own WORD as well as its
-   colour and its sign, so a grayscale printout reads exactly what the screen reads. */
-.rp-result--loss {
-  color: var(--t-danger);
-}
-
-.rp-balance-row th {
-  font-weight: 600;
-}
-
-.rp-pending {
-  min-height: 200px;
-}
-
-/* A statement's title with its (i) beside it: the explanation lives behind the icon (D187). */
-.rp-statement-head {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
+  .rp-hint {
+    line-height: 20px;
+  }
 }

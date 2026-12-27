@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS payroll_profile (
   data              TEXT NOT NULL,
   idempotency_key   TEXT,
   actor             TEXT NOT NULL,
-  created_at        TEXT NOT NULL
+  created_at        TEXT NOT NULL,
+  working_time      TEXT
 );
 CREATE INDEX IF NOT EXISTS payroll_profile_by_employee
   ON payroll_profile (workspace_id, employee_id, valid_from DESC, created_at DESC);

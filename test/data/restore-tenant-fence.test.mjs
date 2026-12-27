@@ -21,7 +21,9 @@ import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { CROSS_WORKSPACE_REFERENCE_COLUMNS } from '../../dist/core/data/idRemap.js';
 import { makeContext } from '../../dist/core/context.js';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
@@ -177,7 +179,7 @@ test('R1-M3 an entry edited to REVERSE another tenant\'s entry is refused (forei
   }
 });
 
-test('R1-M3 a journal line moved into another tenant\'s DRAFT entry is refused (the line is fenced by its account, the gate holds its entry)', () => {
+test('R1-M3 a journal line moved into another tenant\'s DRAFT entry is refused (the line belongs to its entry, so the restore refuses a line it would leave behind)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'g04-fence-'));
   try {
     let draft;

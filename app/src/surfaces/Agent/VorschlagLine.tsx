@@ -23,15 +23,17 @@ import { Link, useNavigate } from 'react-router-dom';
 
 import { ChevronRightGlyph } from '../../components/icons';
 import { formatDate, useI18n } from '../../i18n';
+import { earlierPaymentsText } from '../../lib/duplicatePayments';
 import { useCan, useCapabilities } from '../../lib/capabilities';
 import { useConsequence } from '../../lib/approval-tiers';
 import { IconButton } from '../../components/IconButton';
 import { Tooltip } from '../../components/Tooltip';
 import { Status } from '../../components/Status';
 import { ReceiptHolderNotice } from '../../components/BookAgain';
-import { LABELLED_VERBS, type DraftedAction } from './model';
+import { LABELLED_VERBS, staleKeys, type DraftedAction } from './model';
 import { bankLineOf, bookingLegs, readbackRows, type AccountNameMap, type DetailRow } from './vorschlagDetails';
 import type { DialLevels } from './useDialLevels';
+import { ClearingFacts } from './ClearingFacts';
 import { VorschlagBelege, useBelegOpen } from './VorschlagBelege';
 import { VorschlagRow } from './VorschlagRow';
 import { RejectControl } from './RejectControl';
@@ -200,7 +202,7 @@ export function VorschlagLine({
             small
             className={changed ? 'vorschlag-approve vdet-approve--disabled' : 'vorschlag-approve'}
             name={approveLabel ?? t('agent.vq.approve')}
-            context={changed ? t('agent.vq.staleReason') : ''}
+            context={changed ? t(staleKeys(action).reason) : ''}
             aria-disabled={changed || busy ? true : undefined}
             onClick={() => {
               if (!changed && !busy) onApprove(action.actionId);
@@ -255,10 +257,11 @@ export function VorschlagLine({
     rows.push({ key: '__why', label: t('agent.line.why'), value: t('agent.line.agentReason', { text: action.agentReason.trim() }) });
   }
   const date = action.createdAt.length >= 10 ? formatDate(bookDayOf(action.createdAt)) : action.createdAt;
-  rows.push({ key: '__who', label: t('agent.line.who'), value: t('agent.line.whoValue', { actor: action.actor === 'system' ? 'TILL' : t('agent.line.agentActor'), date }) });
+  rows.push({ key: '__who', label: t('agent.line.who'), value: t('agent.line.whoValue', { actor: action.actor === 'system' ? 'TILL' : action.askedBy !== undefined ? (action.askedBy.name ?? t('agent.line.personActor')) : t('agent.line.agentActor'), date }) });
   if (consequence !== null && consequence !== '') rows.push({ key: '__does', label: t('agent.line.does'), value: consequence });
 
   const toggle = () => setOpen(!open);
+  const earlier = earlierPaymentsText(t, action.earlierPayments);
 
   return (
     <article className="vorschlag-line" data-action-id={action.actionId} data-changed={changed ? 'true' : undefined} data-open={open ? 'true' : undefined}>
@@ -275,13 +278,13 @@ export function VorschlagLine({
         {...(titleRef !== undefined ? { mainRef: titleRef } : {})}
         {...(titleTabIndex !== undefined ? { mainTabIndex: titleTabIndex } : {})}
         {...(onTitleFocus !== undefined ? { onMainFocus: onTitleFocus } : {})}
-        {...(staleText !== undefined ? { staleLabel: staleText } : {})}
+        staleLabel={action.staleReason === undefined && staleText !== undefined ? staleText : t(staleKeys(action).row)}
         status={statusLine}
         actions={
           <>
             {decisions}
             <span className="vrow-disclose-cell">
-              <Tooltip content={t('agent.line.details')}>
+              <Tooltip content={t('agent.line.details')} quiet>
                 <button
                   type="button"
                   className="btn btn--ghost btn--icon btn--sm vrow-disclose"
@@ -298,6 +301,8 @@ export function VorschlagLine({
         }
       />
 
+      {/* US-A14.29: the proposed payment looks typed twice; read before it is approved. */}
+      {earlier !== null && <Status kind="warn" label={earlier} className="vorschlag-line-changed" />}
       {/* N02 R1: the receipt is already booked elsewhere; approving books it a second time (with a reason). */}
       {action.receiptHolders !== undefined && action.receiptHolders.length > 0 && (
         <ReceiptHolderNotice holders={action.receiptHolders} className="vorschlag-line-changed" />
@@ -315,6 +320,7 @@ export function VorschlagLine({
                     <dd title={row.title}>{row.value}</dd>
                   </div>
                 ))}
+                {action.status === 'pending' && <ClearingFacts tool={action.actionTool} payload={action.payload} />}
                 {legs.length > 0 && (
                   <div className="vorschlag-readback-row" key="__legs">
                     <dt>{t('agent.line.booking')}</dt>

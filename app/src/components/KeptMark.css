@@ -1,0 +1,65 @@
+/* Beside the close control, never adrift between the title and it. */
+.kept-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-left: auto;
+}
+
+.kept-mark__doubt,
+.kept-mark__unanswered {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.kept-mark__doubt {
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: var(--t-space-1);
+}
+
+/* A line's article that has left the list: a line of its own under the text. */
+.kept-gone {
+  flex: 1 0 100%;
+  grid-column: 1 / -1;
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+/* The mark and the close control of a form in the page stay side by side. */
+.kept-end {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-left: auto;
+}
+
+/* In a form's own row on a narrow page the mark takes its line, and the button after it stays on the page. */
+.kept-row {
+  flex-wrap: wrap;
+}
+
+/* The doubt takes a line of its own under the title, and the icon stays beside the close control: a drawer's head has no
+   room for all of it, and one place is found again on every page. */
+.kept-head--doubt {
+  flex-wrap: wrap;
+}
+
+.kept-head--doubt:not(form) > :first-child {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.kept-head--doubt > .kept-mark {
+  display: contents;
+}
+
+.kept-head--doubt .kept-mark__doubt {
+  order: 1;
+  flex: 1 0 100%;
+}
+
+.kept-head--doubt .kept-mark__doubt + * {
+  margin-left: auto;
+}

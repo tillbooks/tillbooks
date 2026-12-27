@@ -220,6 +220,47 @@ describe('OpeningBalance: entering the position', () => {
     expect(keys[0]).toBe(keys[1]);
   });
 
+  it('words the opening that already stands on an account, with its day', async () => {
+    const user = userEvent.setup();
+    renderSurface(
+      transportFor(
+        routes({
+          preview_opening_balances: () =>
+            at({
+              ok: false,
+              error: 'account_already_opened',
+              asOf: '2025-01-01',
+              accounts: [{ number: BANK.number, balanceMinor: 770000 }],
+              openings: [{ number: BANK.number, entryId: 'je_later', date: '2026-01-01', balanceMinor: 770000, openedBy: 'opening_balances' }],
+            }, 409),
+        }),
+        [],
+      ),
+    );
+    await user.type(await screen.findByLabelText(cell(BANK, 'Soll')), '12000');
+    await user.type(screen.getByLabelText(cell(CAPITAL, 'Haben')), '12000');
+    await user.click(screen.getByRole('button', { name: 'Vorschau' }));
+    expect(await screen.findByText(`Für ${BANK.number} gilt schon eine Eröffnung per 01.01.2026.`)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Buchen' })).toBeDisabled();
+  });
+
+  it('says on which day a balance list with income and expenses belongs', async () => {
+    const user = userEvent.setup();
+    renderSurface(
+      transportFor(
+        routes({
+          preview_opening_balances: () =>
+            at({ ok: false, error: 'opening_carries_result', asOf: '2027-01-01', lastDayBefore: '2026-12-31', resultMinor: 800000, accounts: [{ number: '3200', balanceMinor: -800000 }] }, 422),
+        }),
+        [],
+      ),
+    );
+    await typeBalanced(user);
+    await user.click(screen.getByRole('button', { name: 'Vorschau' }));
+    expect(await screen.findByText('Die Liste enthält Aufwand und Ertrag. Wähle als Stichtag den Tag, für den sie gilt, beim Jahresabschluss den 31.12.2026.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Buchen' })).toBeDisabled();
+  });
+
   it('words an unbalanced refusal with its figure, and offers the setting\'s account as a one-click choice', async () => {
     const user = userEvent.setup();
     const calls: Call[] = [];
@@ -252,6 +293,13 @@ describe('OpeningBalance: entering the position', () => {
     await user.click(screen.getByRole('button', { name: 'Vorschau' }));
     await screen.findByRole('region', { name: /Vorschau per/ });
     expect(screen.getByRole('button', { name: /Buchen: Braucht die Buchhalter-Rolle/ })).toBeDisabled();
+  });
+
+  it('shows the padlock with the right in words, never a red error, to a seat that may not read the books', async () => {
+    renderSurface(transportFor(routes({ get_opening_balances: at({ ok: false, error: 'permission_denied', capability: 'read_books' }, 403) }), []));
+    expect(await screen.findByText('Kein Zugriff')).toBeInTheDocument();
+    expect(screen.getByText('Dafür brauchst du das Recht «Bücher und Auswertungen lesen».')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('has no axe violations on the form', async () => {

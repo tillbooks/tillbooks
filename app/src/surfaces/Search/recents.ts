@@ -5,10 +5,12 @@
  * (`issue_invoice`) is the product's feature list, identical everywhere, and survives a workspace
  * switch. A recent RECORD ("Rechnung RE-2026-014, Muster AG") is a client's name and document number:
  * for a Treuhänder holding several clients in one Studio it is exactly the material A23's isolation
- * keeps apart. So verbs are stored GLOBALLY and records are stored PER WORKSPACE, keyed by id, and a
+ * keeps apart. So verbs are stored GLOBALLY and records are stored PER WORKSPACE AND PERSON, and a
  * switch clears the previous tenant's records. `localStorage` has no tenant column, so this rule
  * ships by default when nobody writes it down: it is written down here.
  */
+
+import { parseHit, type SearchHit } from './model';
 
 const MAX = 6;
 
@@ -28,14 +30,34 @@ export function readVerbs(): string[] {
   return read('till.recent.verbs');
 }
 
-/** Recent record refs for ONE workspace. Never read for a different workspace. */
-export function readRecords(workspaceId: string): string[] {
-  return read(`till.recent.records.${workspaceId}`);
+/** The records of ONE person in ONE workspace. Never read for a different workspace, nor for the next person at this browser. */
+export const recordsKey = (workspaceId: string, person: string): string => `till.recent.records.${workspaceId}.${person}`;
+
+/** What is kept of a record: which it is and the title it is asked for again with (`stillThere`). */
+export const recordRef = ({ entityKind, entityId, title, route, date }: SearchHit): string => JSON.stringify({ entityKind, entityId, title, route, date });
+
+/** The records opened last, newest first, as they were kept. What cannot be read (an older form of the entry) is left out. */
+export function recentHits(key: string): SearchHit[] {
+  return read(key).flatMap((ref) => {
+    try {
+      return parseHit(JSON.parse(ref)) ?? [];
+    } catch {
+      return [];
+    }
+  });
 }
 
-/** A record ref packs the fields the browse state needs, so no second read is required to render it. */
-export function recordRef(hit: { entityKind: string; entityId: string; title: string; route: string }): string {
-  return [hit.entityKind, hit.entityId, hit.title, hit.route].join(' | ');
+/** Put `hit` first: a record stands once, under the title it has now. */
+export function pushRecord(key: string, hit: SearchHit): void {
+  keepRecords(key, [hit, ...recentHits(key).filter((h) => h.entityKind !== hit.entityKind || h.entityId !== hit.entityId)]);
+}
+
+export function keepRecords(key: string, hits: readonly SearchHit[]): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(hits.slice(0, MAX).map(recordRef)));
+  } catch {
+    /* a private-mode localStorage throw must never take the palette down */
+  }
 }
 
 /** Push `ref` to the front of a recents list, de-duplicated, capped. `read` supplies the current list. */
@@ -48,10 +70,12 @@ export function pushRecent(key: string, currentReader: () => string[], ref: stri
   }
 }
 
-/** Drop a workspace's record recents on a switch, so a client's titles never leak to the next tenant. */
+/** Drop a workspace's record recents on a switch, everybody's and the older form's, so a client's titles stay with nobody. */
 export function clearWorkspaceRecents(workspaceId: string): void {
   try {
-    window.localStorage.removeItem(`till.recent.records.${workspaceId}`);
+    const own = `till.recent.records.${workspaceId}`;
+    const keys = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i) ?? '');
+    for (const key of keys) if (key === own || key.startsWith(`${own}.`)) window.localStorage.removeItem(key);
   } catch {
     /* ignore */
   }

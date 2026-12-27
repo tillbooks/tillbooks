@@ -38,12 +38,16 @@ import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
-import { isErr } from '../../lib/client';
+import { isErr, type Err } from '../../lib/client';
 import { useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
+import { GROUP_SEAT_PATHS, SURFACE_CATALOG } from '../../app/nav';
+import { useMenuAccess } from '../../app/menu-access';
+import { useKonzernSeat } from '../Konzern/useKonzernSeat';
 import { useFocusTrap, useKeyboard } from '../../app/keyboard';
 import { useIdempotencyKey } from '../../lib/idempotency';
 import { useT, formatMoney } from '../../i18n';
+import { hasMessage } from '../../components/states';
 
 /** The translate function's shape (i18n does not export a named alias). */
 type TFunction = (key: string, params?: Record<string, string | number>) => string;
@@ -57,11 +61,11 @@ import {
   type VerbCommand,
 } from '../../lib/command-source';
 import { readNavFavourites } from '../../app/nav-prefs';
-import { NAV_ITEMS } from '../../app/nav';
 import { NavIcon } from '../../app/nav-icons';
+import { markWords } from '../../components/markWords';
 import { AgentMarkGlyph, ChevronRightGlyph, HelpGlyph } from '../../components/icons';
-import { pushRecent, readRecords, readVerbs, recordRef } from './recents';
-import { KIND_DISPLAY, parseSearch, type SearchHit } from './model';
+import { clearWorkspaceRecents, keepRecords, pushRecent, pushRecord, readVerbs, recentHits, recordsKey } from './recents';
+import { KIND_DISPLAY, PAPER_KINDS, hitHref, parseSearch, type SearchHit } from './model';
 import { MIN_QUERY_LENGTH } from './Search';
 import { matchConcepts } from '../../lib/guidance';
 import { ConceptPanel } from '../../components/ConceptPanel';
@@ -87,6 +91,12 @@ type SectionId = 'recent' | 'favourites' | 'nav' | 'actionsHere' | 'actions' | '
 /** The daily queues an empty palette offers (K-43): the every-morning surfaces, in rail order. */
 const DAILY_PATHS = ['/overview', '/tasks', '/attention', '/correspondence', '/agent'];
 
+/** How many records «Zuletzt» shows while there are recent actions as well. */
+const RECENT_RECORDS = 3;
+
+/** A right in the words the roles page uses; a right without words keeps its name. */
+const capabilityWord = (t: (key: string) => string, capability: string): string => (hasMessage(`capability.${capability}`) ? t(`capability.${capability}`) : capability);
+
 /** One rendered row. Grouping is cosmetic; ranking is global. */
 interface Row {
   key: string;
@@ -96,6 +106,8 @@ interface Row {
   runnable: boolean;
   /** The verb name for the footer token; absent on nav and record rows. */
   verb?: string;
+  /** The label with what was typed marked in it (a found record). */
+  shown?: ReactNode;
   /** An explicit kind hint for a non-verb row (C1's ask row shows "fragen"); overrides open/run. */
   kindLabel?: string;
   disabled: boolean;
@@ -135,6 +147,15 @@ export function SearchPalette() {
   const { locale } = useI18n();
   const client = useClient();
   const workspaceId = useWorkspaceId();
+  // A46 K2 (US-A46.22, critic F2): the Konzern pages are offered only to a group seat.
+  const groupSeat = useKonzernSeat(workspaceId).seat !== null;
+  // start-1: a page this person cannot open is no destination here either, or (`access.menu_by_role = padlock`) says so.
+  const { locked, showLocked } = useMenuAccess(workspaceId);
+  const lockedPaths = useMemo(() => new Set(SURFACE_CATALOG.filter((s) => locked.has(s.navId)).map((s) => s.path)), [locked]);
+  const navCommands = useMemo(
+    () => NAV_COMMANDS.filter((cmd) => (groupSeat || !GROUP_SEAT_PATHS.has(cmd.path)) && (showLocked || !lockedPaths.has(cmd.path))),
+    [groupSeat, showLocked, lockedPaths],
+  );
   const navigate = useNavigate();
   const location = useLocation();
   const { paletteOpen, paletteSeed, closePalette } = useKeyboard();
@@ -163,6 +184,9 @@ export function SearchPalette() {
    */
   const [openByContact, setOpenByContact] = useState<OpenByContact>({});
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<Err | null>(null);
+  /** Some kinds, or the whole answer, could not be read: said, never shown as nothing found. */
+  const [partial, setPartial] = useState(false);
   const [active, setActive] = useState(0);
   const [result, setResult] = useState<{ ok: boolean; verb: VerbCommand; message: string } | null>(null);
   const [running, setRunning] = useState(false);
@@ -210,6 +234,42 @@ export function SearchPalette() {
     }
   }, [paletteOpen, paletteSeed]);
 
+  // «Zuletzt» shows what the books still hold, under the name they give it now: each kept record is asked for again when the
+  // panel opens. One that is not answered is not shown; a contact the books no longer answer (erased) is let go here too. Any
+  // other stays kept until six newer ones push it out: not every record is found by its title (a draft without a number). A switch clears the records of the workspace left (G16 §4).
+  const recentsKey = workspaceId === null || whoami === null ? null : recordsKey(workspaceId, whoami.userId ?? whoami.actor);
+  const [recents, setRecents] = useState<SearchHit[]>([]);
+  const leftWorkspace = useRef(workspaceId);
+  useEffect(() => {
+    if (leftWorkspace.current !== null && leftWorkspace.current !== workspaceId) clearWorkspaceRecents(leftWorkspace.current);
+    leftWorkspace.current = workspaceId;
+  }, [workspaceId]);
+  useEffect(() => {
+    setRecents([]);
+    if (!paletteOpen || recentsKey === null) return undefined;
+    let live = true;
+    void (async () => {
+      const kept = recentHits(recentsKey);
+      const now = await Promise.all(
+        kept.map(async (hit): Promise<SearchHit | 'unknown' | 'gone'> => {
+          if (hit.title.trim().length < MIN_QUERY_LENGTH) return 'unknown';
+          const { body } = await client.call('search_global', { workspaceId, q: hit.title.slice(0, 200), entityKinds: [hit.entityKind], limit: 50 });
+          const answer = isErr(body) ? null : parseSearch(body);
+          if (answer === null) return 'unknown';
+          const same = answer.hits.find((h) => h.entityKind === hit.entityKind && h.entityId === hit.entityId);
+          if (same !== undefined) return same;
+          return hit.entityKind !== 'contact' || answer.failedKinds.length > 0 || answer.truncatedKinds.length > 0 || answer.total > answer.hits.length ? 'unknown' : 'gone';
+        }),
+      );
+      if (!live) return;
+      if (now.includes('gone')) keepRecords(recentsKey, kept.filter((_, i) => now[i] !== 'gone'));
+      setRecents(now.filter((h): h is SearchHit => typeof h === 'object'));
+    })();
+    return () => {
+      live = false;
+    };
+  }, [paletteOpen, recentsKey, client, workspaceId]);
+
   // §H-TENANT in a UI buffer: a workspace switch drops any in-flight query, hits and result, so a
   // client's record titles never survive a switch (record recents are keyed by workspace, see recents.ts).
   useEffect(() => {
@@ -224,10 +284,14 @@ export function SearchPalette() {
     if (!paletteOpen || workspaceId === null || query.length < MIN_QUERY_LENGTH) {
       setHits([]);
       setSearching(false);
+      setSearchError(null);
+      setPartial(false);
       return;
     }
     const seq = (requestSeq.current += 1);
     setSearching(true);
+    setSearchError(null);
+    setPartial(false);
     const timer = window.setTimeout(() => {
       void (async () => {
         const response = await client.call('search_global', { workspaceId, q: query, limit: 50 });
@@ -235,10 +299,12 @@ export function SearchPalette() {
         setSearching(false);
         if (isErr(response.body)) {
           setHits([]);
+          setSearchError(response.body);
           return;
         }
         const parsed = parseSearch(response.body);
         const found = parsed === null ? [] : parsed.hits;
+        setPartial(parsed === null || parsed.failedKinds.length > 0);
         setHits(found);
         setOpenByContact({});
         // The open-amount probe, in parallel per contact, discarded if a newer query overtook it.
@@ -312,11 +378,11 @@ export function SearchPalette() {
 
   const openHit = useCallback(
     (hit: SearchHit) => {
-      if (workspaceId !== null) pushRecent(`till.recent.records.${workspaceId}`, () => readRecords(workspaceId), recordRef(hit));
+      if (recentsKey !== null) pushRecord(recentsKey, hit);
       close();
-      navigate(`${hit.route}?focus=${encodeURIComponent(hit.entityId)}`);
+      navigate(hitHref(hit));
     },
-    [navigate, close, workspaceId],
+    [navigate, close, recentsKey],
   );
 
   /** D202: a setting hit opens its row in place, on its area page. */
@@ -378,7 +444,7 @@ export function SearchPalette() {
       setRunning(false);
       if (isErr(response.body)) {
         const code = errorCode(response.body);
-        setAskError(code === 'needs_local_runtime' ? t('palette.askNoRuntime') : t('palette.askFailed'));
+        setAskError(code === 'needs_local_runtime' ? t('palette.askNoRuntime') : (code === 'needs_period' || code === 'needs_question') && 'examples' in (response.body as object) ? t('palette.askNeedsQuestion') : code === 'needs_period' ? t('palette.askNeedsDates') : t('palette.askFailed'));
         return;
       }
       const sessionId = (response.body as { sessionId?: unknown }).sessionId;
@@ -392,6 +458,7 @@ export function SearchPalette() {
       buildSections({
         query,
         browse,
+        recents,
         hits,
         openByContact,
         currentPath: location.pathname,
@@ -407,8 +474,11 @@ export function SearchPalette() {
         settingsIndex,
         settingsTypos,
         openSetting,
+        navCommands,
+        lockedPaths,
+        mayRead: can,
       }),
-    [query, browse, hits, openByContact, location.pathname, workspaceId, locale, t, denialOf, activateNav, activateVerb, openHit, openOpenItems, openConcept, settingsIndex, settingsTypos, openSetting],
+    [query, browse, recents, hits, openByContact, location.pathname, workspaceId, locale, t, denialOf, activateNav, activateVerb, openHit, openOpenItems, openConcept, settingsIndex, settingsTypos, openSetting, navCommands, lockedPaths, can],
   );
 
   // The command/record/concept rows, before the ask lane. `nothing` is judged on THESE alone, so the
@@ -527,7 +597,7 @@ export function SearchPalette() {
 
   const listId = 'command-palette-list';
   const activeRow = flatRows[active];
-  const nothing = !browse && !searching && commandRows.length === 0;
+  const nothing = !browse && !searching && searchError === null && !partial && commandRows.length === 0;
   const canShowAll = query.length >= MIN_QUERY_LENGTH;
 
   /** One option row: glyph, label, then the kind word (or the denial) on the same 40px line. */
@@ -551,7 +621,7 @@ export function SearchPalette() {
         <span className="palette-row-glyph" aria-hidden="true">
           {row.glyph ?? <ChevronRightGlyph size={16} />}
         </span>
-        <span className="palette-row-title">{row.label}</span>
+        <span className="palette-row-title">{row.shown ?? row.label}</span>
         {row.verb !== undefined && !row.disabled && (
           <span className="palette-row-kind">{t(row.runnable ? 'palette.kind.run' : 'palette.kind.open')}</span>
         )}
@@ -559,7 +629,7 @@ export function SearchPalette() {
           <span className="palette-row-kind">{row.kindLabel}</span>
         )}
         {row.disabled && row.deniedCapability !== undefined && (
-          <span className="palette-row-denied">{t('palette.denied', { capability: row.deniedCapability })}</span>
+          <span className="palette-row-denied">{t('palette.denied', { capability: capabilityWord(t, row.deniedCapability) })}</span>
         )}
       </div>
     );
@@ -659,6 +729,17 @@ export function SearchPalette() {
           </div>
         )}
 
+        {partial && (
+          <div className="palette-result palette-result--error" role="status">
+            <span className="palette-result-text">{t('search.error.partial')}</span>
+          </div>
+        )}
+        {searchError !== null && (
+          <div className="palette-result palette-result--error" role="status">
+            <span className="palette-result-text">{t('palette.searchFailed')}</span>
+          </div>
+        )}
+
         {askError !== null && (
           <div className="palette-result palette-result--error" role="status">
             <span className="palette-result-text">{askError}</span>
@@ -709,6 +790,8 @@ function errorCode(body: unknown): string {
 interface BuildArgs {
   query: string;
   browse: boolean;
+  /** The records opened last, as the books name them now. */
+  recents: readonly SearchHit[];
   hits: SearchHit[];
   openByContact: OpenByContact;
   currentPath: string;
@@ -725,6 +808,10 @@ interface BuildArgs {
   /** D216 W1: `search.typo_tolerance`. */
   settingsTypos: boolean;
   openSetting: (route: string) => void;
+  /** The screens the palette offers: every catalog row, the Konzern pages only to a group seat (A46 K2, critic F2). */
+  navCommands: readonly NavCommand[];
+  lockedPaths: ReadonlySet<string>;
+  mayRead: (capability: string) => boolean;
 }
 
 /**
@@ -733,7 +820,7 @@ interface BuildArgs {
  * Disabled verb rows are sorted last within their section (US-G16.6).
  */
 function buildSections(args: BuildArgs): Section[] {
-  const { query, browse, hits, openByContact, currentPath, workspaceId, locale, t, denialOf, activateNav, activateVerb, openHit, openOpenItems, openConcept, settingsIndex, settingsTypos, openSetting } = args;
+  const { query, browse, recents, hits, openByContact, currentPath, workspaceId, locale, t, denialOf, activateNav, activateVerb, openHit, openOpenItems, openConcept, settingsIndex, settingsTypos, openSetting, navCommands, lockedPaths, mayRead } = args;
 
   const navRow = (cmd: NavCommand): Row => ({
     key: `nav:${cmd.path}`,
@@ -742,6 +829,7 @@ function buildSections(args: BuildArgs): Section[] {
     runnable: false,
     disabled: false,
     glyph: <NavIcon name={cmd.icon} size={16} />,
+    ...(lockedPaths.has(cmd.path) ? { kindLabel: t('states.permission.title') } : {}),
     activate: () => activateNav(cmd),
   });
 
@@ -762,6 +850,22 @@ function buildSections(args: BuildArgs): Section[] {
     return row;
   };
 
+  const recordRow = (hit: SearchHit, score: number): Row => {
+    const kind = t(kindLabelKey(hit));
+    // A paper's number says little without its customer.
+    const name = PAPER_KINDS.has(hit.entityKind) && hit.snippet !== undefined ? `${hit.title}, ${hit.snippet}` : hit.title;
+    return {
+      key: `rec:${hit.entityKind}:${hit.entityId}`,
+      label: `${kind}, ${name}`,
+      ...(browse ? {} : { shown: <>{`${kind}, `}{markWords(name, query)}</> }),
+      score,
+      runnable: false,
+      disabled: false,
+      glyph: <NavIcon name={KIND_DISPLAY[hit.entityKind].icon} size={16} />,
+      activate: () => openHit(hit),
+    };
+  };
+
   /** Enabled rows before disabled rows; each block kept in descending score. */
   const order = (rows: Row[]): Row[] =>
     [...rows].sort((a, b) => Number(a.disabled) - Number(b.disabled) || b.score - a.score).slice(0, SECTION_ROW_CAP);
@@ -773,18 +877,21 @@ function buildSections(args: BuildArgs): Section[] {
       .map((name) => VERB_COMMANDS.find((c) => c.name === name))
       .filter((c): c is VerbCommand => c !== undefined)
       .map(verbRow);
-    if (recentVerbs.length > 0) sections.push({ id: 'recent', labelKey: SECTION_LABEL.recent, rows: order(recentVerbs), overflow: 0 });
+    // The records opened last lead, as long as this person may still read their kind; the verbs keep the rest of the rows.
+    const recentRecords = recents.filter((hit) => mayRead(KIND_DISPLAY[hit.entityKind].readCapability));
+    const recent = [...recentRecords.slice(0, recentVerbs.length === 0 ? SECTION_ROW_CAP : RECENT_RECORDS).map((hit) => recordRow(hit, 1)), ...recentVerbs];
+    if (recent.length > 0) sections.push({ id: 'recent', labelKey: SECTION_LABEL.recent, rows: order(recent), overflow: 0 });
 
     // K-43: the Favoriten first, then the daily queues: what a person opens every morning.
     const favourites = readNavFavourites(workspaceId)
-      .map((fav) => NAV_ITEMS.find((item) => item.navId === fav.navId)?.path)
-      .map((path) => NAV_COMMANDS.find((cmd) => cmd.path === path))
+      .map((fav) => SURFACE_CATALOG.find((item) => item.navId === fav.navId)?.path)
+      .map((path) => navCommands.find((cmd) => cmd.path === path))
       .filter((cmd): cmd is NavCommand => cmd !== undefined)
       .map(navRow);
     if (favourites.length > 0) {
       sections.push({ id: 'favourites', labelKey: SECTION_LABEL.favourites, rows: order(favourites), overflow: 0 });
     }
-    const daily = DAILY_PATHS.map((path) => NAV_COMMANDS.find((cmd) => cmd.path === path))
+    const daily = DAILY_PATHS.map((path) => navCommands.find((cmd) => cmd.path === path))
       .filter((cmd): cmd is NavCommand => cmd !== undefined)
       .map(navRow);
     sections.push({ id: 'nav', labelKey: SECTION_LABEL.nav, rows: order(daily), overflow: 0 });
@@ -792,7 +899,7 @@ function buildSections(args: BuildArgs): Section[] {
     const here = VERB_COMMANDS.filter((c) => c.targetRoute === currentPath).map(verbRow);
     if (here.length > 0) sections.push({ id: 'actionsHere', labelKey: SECTION_LABEL.actionsHere, rows: order(here), overflow: 0 });
   } else {
-    const navMatches = NAV_COMMANDS.map(navRow).filter((r) => r.score > 0);
+    const navMatches = navCommands.map(navRow).filter((r) => r.score > 0);
     if (navMatches.length > 0) sections.push({ id: 'nav', labelKey: SECTION_LABEL.nav, rows: order(navMatches), overflow: 0 });
 
     const verbMatches = VERB_COMMANDS.map(verbRow).filter((r) => r.score > 0);
@@ -822,16 +929,7 @@ function buildSections(args: BuildArgs): Section[] {
         // The engine matched this record, so it counts as a real hit (above the subsequence tier) even
         // when the query matched a field other than the title (K-42: only a guess yields to the ask row).
         const score = Math.max(rankScore(query, hit.title), AUTO_SELECT_MIN);
-        const glyph = KIND_DISPLAY[hit.entityKind] !== undefined ? <NavIcon name={KIND_DISPLAY[hit.entityKind].icon} size={16} /> : undefined;
-        const record: Row = {
-          key: `rec:${hit.entityKind}:${hit.entityId}`,
-          label: `${t(kindLabelKey(hit))}, ${hit.title}`,
-          score,
-          runnable: false,
-          disabled: false,
-          glyph,
-          activate: () => openHit(hit),
-        };
+        const record = recordRow(hit, score);
         // F-13 (J2.6): a customer with open items gets its open amount FIRST, the record second. The
         // row is a navigation entry into the filtered OP-Liste, derived from the live hit and the
         // engine's balance, never a hand list of verbs (D118 C2). Same score, earlier position: the

@@ -37,6 +37,7 @@ const { SqliteStore } = await import(join(ROOT, 'dist/core/store/sqlite-store.js
 const { refuseUpgrade } = await import(join(ROOT, 'dist/core/store/generation.js'));
 const { systemIdGen } = await import(join(ROOT, 'dist/core/ids.js'));
 const { handleRest } = await import(join(ROOT, 'dist/api/rest.js'));
+const { seatOrigin } = await import(join(ROOT, 'dist/core/origin.js'));
 const { resolveDbPath } = await import(join(ROOT, 'dist/api/db-path.js'));
 
 const args = process.argv.slice(2);
@@ -60,9 +61,9 @@ const store = new SqliteStore({ location: dbPath, clock, beforeUpgrade: refuseUp
 // System ids, not a sequence: a second run replays every keyed write, but a preview (which runs a
 // settlement's booking and rolls it back) mints fresh ids, and a restarted sequence would collide.
 const ids = systemIdGen;
-const owner = { store, clock, ids, actor: 'user_1' };
+const owner = { store, clock, ids, actor: 'user_1', origin: seatOrigin('user_1', 'embedder') };
 /** A second seat for the four-eyes Spesen approval: the studio seat drafts, the owner approves. */
-const drafter = { ...owner, actor: 'studio' };
+const drafter = { ...owner, actor: 'studio', origin: seatOrigin('studio', 'embedder') };
 
 /** Drive one public verb on `date`; a domain refusal stops the seed loudly. */
 function call(verb, input, { date, as = owner } = {}) {

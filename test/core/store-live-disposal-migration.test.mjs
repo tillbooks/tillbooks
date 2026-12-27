@@ -131,8 +131,12 @@ test('d167 is generation 11 and d170 is generation 12, registered in that order;
   });
 });
 
-/** Generations 30 (D237), 32 (D253 item 5) and 33 (D273) pin vendors.iban_change_confirm = direct, payroll.export_missing_ahv = allow and payroll.pay_day_calendar = own_list in every existing workspace: one setting row and one change row each. Not a loss, not part of this migration. */
-const GEN30_PIN_ROWS = { workspace_setting: 3, workspace_setting_change: 3 };
+/** Generations 30 (D237), 32 (D253 item 5), 33 (D273), 41 (US-A18.13) and 45 (US-A18.23) pin vendors.iban_change_confirm = direct, payroll.export_missing_ahv = allow, payroll.pay_day_calendar = own_list and creditor_payments.vendor_hold = off and creditor_payments.open_credits = off in every existing workspace: one setting row and one change row each. Not a loss, not part of this migration. */
+// Generations 50 and 51 (D01 §13) add stock.oversell = off and sales_orders.backorder_after_reserved = false, generation 52 (US-A19.9) bank.own_iban_notice = off, generation 62 (D172) bills.hold_stops = payment, generation 63 (SA-S5) fx.rate_check_percent = 0.
+// The U3 pin of inventory.lot.number_change = always (J01 US-J01.16) adds one more.
+// Generation 71 pins stock.lot_reservation = off (J01 US-J01.19): one more.
+// And bills.reclass_vat_box = name (V12, generation 80).
+const GEN30_PIN_ROWS = { workspace_setting: 13, workspace_setting_change: 13 };
 
 test('(a) a live generation-10 book runs the d167 seed, then d170, in one open, and loses nothing', () => {
   excuseClaimInvariant();

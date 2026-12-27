@@ -199,6 +199,7 @@ test('DESTRUCTIVE_DESPITE_CLASS names only correctable writes, each with its rea
     assert.equal(/** @type {any} */ (toolFor(a)).annotations.destructiveHint, true, `${verb}: advertised as destructive`);
   }
   assert.ok(DESTRUCTIVE_DESPITE_CLASS.transition_document, 'the quote accepted edge (final) and the draft-deleting cancel edge');
+  assert.ok(DESTRUCTIVE_DESPITE_CLASS.sales_order_confirm, 'taken back only while nothing followed the confirmation');
 });
 
 test('MCP: a hand-built write with no class or tag is refused, never advertised with a guessed hint', () => {

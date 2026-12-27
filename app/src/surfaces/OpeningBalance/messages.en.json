@@ -55,6 +55,8 @@
       "unbalanced": "Debit and credit differ by {difference}. Choose a difference account or correct the amounts.",
       "opening_balance_already_set": "This fiscal year already has an opening balance.",
       "account_already_has_balance": "These accounts already carry a balance on the opening date: {account}.",
+      "account_already_opened": "{account} already has an opening as of {date}.",
+      "opening_carries_result": "The list contains income and expenses. As the opening date, choose the day the list is for, at a year end {lastDay}.",
       "carried_forward": "The prior year is closed. This year opens on the carried closing balance sheet.",
       "carried_position_unbalanced": "The carried closing balance sheet does not balance. Close the prior year first.",
       "duplicate_account": "Account {account} appears twice in the list.",
@@ -70,7 +72,8 @@
       "unreadable_file": "The file cannot be read as a table.",
       "file_too_large": "The file is too large.",
       "no_header": "The file has no header line naming its columns."
-    }
+    },
+    "needsRead": "You need the right “{right}” for this."
   },
   "help": {
     "OpeningBalance": {

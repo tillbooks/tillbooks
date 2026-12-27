@@ -16,7 +16,6 @@ import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
 import { PrefsProvider, PrefsStore } from '../../lib/prefs';
 import SalesOrders from './index';
-import { orderListColumns } from './SalesOrders';
 import de from './messages.de-CH.json';
 
 type Handler = (input: Record<string, unknown>) => RestResponse;
@@ -85,14 +84,10 @@ function canned(over: Canned = {}): Canned {
 const openRow = () => screen.findByRole('button', { name: 'Auftrag AU-2026-0001 öffnen: Aufklappen' });
 
 describe('SalesOrders W2, the list', () => {
-  it('orderListColumns keeps known columns in the fixed order and defaults to today\'s two', () => {
-    expect(orderListColumns(undefined)).toEqual(['orderDate', 'expectedOn']);
-    expect(orderListColumns(['paid', 'nope', 'total'])).toEqual(['total', 'paid']);
-  });
-
   it('the columns follow sales_orders.columns: Total and Bestellnummer des Kunden shown, the dates hidden', async () => {
     mount(canned(), [], { 'sales_orders.columns': ['total', 'customerReference'] });
-    expect(await screen.findByRole('columnheader', { name: de.so.column.total })).toBeInTheDocument();
+    // The one currency of the column stands in its head.
+    expect(await screen.findByRole('columnheader', { name: new RegExp(`^${de.so.column.total} CHF`) })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: de.so.column.customerReference })).toBeInTheDocument();
     expect(screen.queryByRole('columnheader', { name: de.so.field.orderDate })).not.toBeInTheDocument();
     expect(screen.getByText('PO-4711')).toBeInTheDocument();
@@ -103,8 +98,8 @@ describe('SalesOrders W2, the list', () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
     mount(canned(), asked);
     await openRow();
-    await user.click(screen.getByRole('button', { name: /Filter/ }));
-    await user.click(await screen.findByRole('menuitem', { name: de.so.filter.toInvoice }));
+    await user.click(screen.getByRole('button', { name: 'Weitere Filter' }));
+    await user.click(await screen.findByRole('checkbox', { name: de.so.filter.toInvoice }));
     await waitFor(() => expect(asked.some((a) => a.action === 'sales_order_list' && a.input.toInvoice === true)).toBe(true));
   });
 

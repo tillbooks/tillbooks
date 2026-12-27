@@ -60,8 +60,15 @@
  * for (a file with other headers refuses `table_mapping_mismatch`). `settlement_table_mapping_change` keeps every
  * save, old and new, actor and time, the `settlement_template_change` shape. Immutable by trigger.
  *
+ * A43 §2a, ONE SOURCE READ IN TWO WAYS (`readings.ts`): `settlement_source_statement` holds what a person stated about a
+ * reading, `settlement_reading_row` the events of a reading that are not on the books, or came there by an answer.
+ * §2b, AN INVOICE PAID THROUGH A SOURCE (`saleInvoice.ts`): `settlement_event_document` and `settlement_sale_answer`.
+ * A42 §18, WHICH CLEARING ACCOUNT ON WHICH DAY (`clearingDays.ts`): `settlement_clearing_day`. One version is a source's
+ * whole list, its first account open to the past; the highest version counts, the others are the history. Immutable by trigger.
+ * WHOSE MONEY STANDS ON IT (`clearingMoney.ts`): `settlement_clearing_entry`, written with every booking.
+ *
  * Every table carries `workspace_id` (§H-TENANT). Plain `CREATE ... IF NOT EXISTS`: new tables change the
- * book's shape and leave its generation where it was (`store/schemaShape.ts`).
+ * book's shape (`store/schemaShape.ts`); the generation moves where an older TILL would write a wrong booking (52: the clearing days).
  */
 export const SETTLEMENT_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS settlement_template (
@@ -93,6 +100,54 @@ CREATE TRIGGER IF NOT EXISTS settlement_template_change_no_update
 CREATE TRIGGER IF NOT EXISTS settlement_template_change_no_delete
   BEFORE DELETE ON settlement_template_change
   BEGIN SELECT RAISE(ABORT, 'settlement_template_change is append-only'); END;
+
+CREATE TABLE IF NOT EXISTS settlement_clearing_day (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  source_system    TEXT NOT NULL,
+  source_processor TEXT NOT NULL,
+  version          INTEGER NOT NULL,
+  position         INTEGER NOT NULL,
+  account_id       TEXT NOT NULL REFERENCES account(id),
+  starts_on        TEXT,
+  reason           TEXT,
+  actor            TEXT NOT NULL,
+  at               TEXT NOT NULL,
+  CHECK ((position = 0) = (starts_on IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS settlement_clearing_day_place
+  ON settlement_clearing_day (workspace_id, source_system, source_processor, version, position);
+CREATE TRIGGER IF NOT EXISTS settlement_clearing_day_no_update
+  BEFORE UPDATE ON settlement_clearing_day
+  BEGIN SELECT RAISE(ABORT, 'settlement_clearing_day is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS settlement_clearing_day_no_delete
+  BEFORE DELETE ON settlement_clearing_day
+  BEGIN SELECT RAISE(ABORT, 'settlement_clearing_day is append-only'); END;
+
+-- A42 §18: what one entry left on a source's clearing account, once per entry, source and account (clearingMoney.ts). The source
+-- it was booked for always has a row, 0 included; an entry that pays another source has one for that source too. link_id: the
+-- settlement_event_override row of a person's link, which can be taken back.
+CREATE TABLE IF NOT EXISTS settlement_clearing_entry (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  entry_id         TEXT NOT NULL REFERENCES journal_entry(id),
+  source_system    TEXT NOT NULL,
+  source_processor TEXT NOT NULL,
+  account_id       TEXT NOT NULL REFERENCES account(id),
+  amount_minor     INTEGER NOT NULL,
+  link_id          TEXT,
+  at               TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS settlement_clearing_entry_once
+  ON settlement_clearing_entry (workspace_id, entry_id, source_system, source_processor, account_id, COALESCE(link_id, ''));
+CREATE INDEX IF NOT EXISTS settlement_clearing_entry_by_source
+  ON settlement_clearing_entry (workspace_id, source_system, source_processor, account_id);
+CREATE TRIGGER IF NOT EXISTS settlement_clearing_entry_no_update
+  BEFORE UPDATE ON settlement_clearing_entry
+  BEGIN SELECT RAISE(ABORT, 'settlement_clearing_entry is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS settlement_clearing_entry_no_delete
+  BEFORE DELETE ON settlement_clearing_entry
+  BEGIN SELECT RAISE(ABORT, 'settlement_clearing_entry is append-only'); END;
 
 CREATE TABLE IF NOT EXISTS settlement_event (
   id               TEXT PRIMARY KEY,
@@ -159,6 +214,23 @@ CREATE TRIGGER IF NOT EXISTS settlement_source_change_no_delete
   BEFORE DELETE ON settlement_source_change
   BEGIN SELECT RAISE(ABORT, 'settlement_source_change is append-only'); END;
 
+-- turnover-2: the board of the Umsatz page everyone starts with (./turnoverBoard.ts), one row per time a person who may
+-- change the settings set it. The newest row counts, NULL is the board TILL drafts; the rows are the history, too.
+CREATE TABLE IF NOT EXISTS turnover_start (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL REFERENCES workspace(id),
+  charts_json   TEXT,
+  actor         TEXT NOT NULL,
+  at            TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS turnover_start_by_workspace ON turnover_start (workspace_id, at);
+CREATE TRIGGER IF NOT EXISTS turnover_start_no_update
+  BEFORE UPDATE ON turnover_start
+  BEGIN SELECT RAISE(ABORT, 'turnover_start is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS turnover_start_no_delete
+  BEFORE DELETE ON turnover_start
+  BEGIN SELECT RAISE(ABORT, 'turnover_start is append-only'); END;
+
 CREATE TABLE IF NOT EXISTS settlement_pull (
   id               TEXT PRIMARY KEY,
   workspace_id     TEXT NOT NULL REFERENCES workspace(id),
@@ -203,7 +275,8 @@ CREATE TABLE IF NOT EXISTS settlement_feed_event (
   refs_json        TEXT,
   pull_id          TEXT,
   created_at       TEXT NOT NULL,
-  description      TEXT
+  description      TEXT,
+  counterparty     TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS settlement_feed_event_one_per_external_id
   ON settlement_feed_event (workspace_id, source_system, source_processor, event_id);
@@ -416,6 +489,44 @@ CREATE TRIGGER IF NOT EXISTS settlement_payout_leg_override_no_delete
   BEFORE DELETE ON settlement_payout_leg_override
   BEGIN SELECT RAISE(ABORT, 'settlement_payout_leg_override is append-only'); END;
 
+-- A42 section 19 (equal payouts of one source, docs/planning/design/equal-payouts-paper.md): WHICH PAYOUT A BANK LINE TOOK, and
+-- the answer "this line is no payout". One row per answer, the newest row of a line holds (rowid order):
+--   answer 'payout': written in the transaction that books a payout from the bank line (book_bank_line with a settlement
+--     target), with the source, the payout event, the entry, how the payout came to the line ('answered' by the rule or
+--     'picked' by a person against it) and the days between line and payout. It counts while the line's decision that
+--     booked it stands and its entry is live (reopen_bank_line reverses the entry and frees both, with no row to write).
+--   answer 'none': a person said the line is no payout; the payout rung is silent for it from then on.
+--   answer 'ask': takes a 'none' back.
+-- A payout a line has taken is never offered to a second line (payoutPairs.ts). Append-only by trigger.
+CREATE TABLE IF NOT EXISTS settlement_payout_line (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  bank_txn_id      TEXT NOT NULL,
+  answer           TEXT NOT NULL CHECK (answer IN ('payout', 'none', 'ask')),
+  source_system    TEXT,
+  source_processor TEXT,
+  payout_event_id  TEXT,
+  entry_id         TEXT REFERENCES journal_entry(id),
+  how              TEXT CHECK (how IS NULL OR how IN ('answered', 'picked')),
+  day_distance     INTEGER,
+  actor            TEXT NOT NULL,
+  at               TEXT NOT NULL,
+  CHECK (
+    (answer = 'payout' AND source_system IS NOT NULL AND source_processor IS NOT NULL AND payout_event_id IS NOT NULL AND entry_id IS NOT NULL AND how IS NOT NULL AND day_distance IS NOT NULL)
+    OR (answer <> 'payout' AND source_system IS NULL AND source_processor IS NULL AND payout_event_id IS NULL AND entry_id IS NULL AND how IS NULL AND day_distance IS NULL)
+  )
+);
+CREATE INDEX IF NOT EXISTS settlement_payout_line_by_line
+  ON settlement_payout_line (workspace_id, bank_txn_id);
+CREATE INDEX IF NOT EXISTS settlement_payout_line_by_payout
+  ON settlement_payout_line (workspace_id, source_system, source_processor, payout_event_id);
+CREATE TRIGGER IF NOT EXISTS settlement_payout_line_no_update
+  BEFORE UPDATE ON settlement_payout_line
+  BEGIN SELECT RAISE(ABORT, 'settlement_payout_line is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS settlement_payout_line_no_delete
+  BEFORE DELETE ON settlement_payout_line
+  BEGIN SELECT RAISE(ABORT, 'settlement_payout_line is append-only'); END;
+
 -- D221: the PAYOUT RULE of one settlement source ("Freigeben und künftig automatisch" on a payout's bank line,
 -- core/settlement/payoutRule.ts). A later payout of the same source (system, processor) is booked with all its
 -- parts through the source's template, as always, and the rule adds two things only: the account changes the
@@ -493,4 +604,151 @@ CREATE TABLE IF NOT EXISTS secret_paste_session (
 CREATE UNIQUE INDEX IF NOT EXISTS secret_paste_session_token ON secret_paste_session (token_hash);
 CREATE INDEX IF NOT EXISTS secret_paste_session_by_source
   ON secret_paste_session (workspace_id, source_system, source_processor);
+
+-- A43 §2a: WHAT A READING OF A SOURCE IS, as a person stated it (readings.ts): from which day it counts and which
+-- readings stop there (days), that it has sales of its own (beside), or that it was only read to compare (never). The
+-- newest row of a reading holds. topic 'reading', or 'numbers' (§2b: whose numbers the source's sales carry, reading ''). base: the reading was on the books before it was first stated.
+-- 'pair' (§2c: what this source and other_system / other_processor show of each other, from_day on), or 'in_use' (one row per source with sales when the book was upgraded: never held).
+CREATE TABLE IF NOT EXISTS settlement_source_statement (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  source_system    TEXT NOT NULL,
+  source_processor TEXT NOT NULL,
+  topic            TEXT NOT NULL CHECK (topic IN ('reading', 'numbers', 'pair', 'in_use')),
+  reading          TEXT NOT NULL,
+  answer           TEXT NOT NULL,
+  from_day         TEXT,
+  to_day           TEXT,
+  instead_json     TEXT NOT NULL DEFAULT '[]',
+  other_system     TEXT,
+  other_processor  TEXT,
+  base             INTEGER NOT NULL DEFAULT 0,
+  reason           TEXT,
+  actor            TEXT NOT NULL,
+  at               TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS settlement_source_statement_by_source
+  ON settlement_source_statement (workspace_id, source_system, source_processor, topic);
+CREATE TRIGGER IF NOT EXISTS settlement_source_statement_no_update
+  BEFORE UPDATE ON settlement_source_statement
+  BEGIN SELECT RAISE(ABORT, 'settlement_source_statement is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS settlement_source_statement_no_delete
+  BEFORE DELETE ON settlement_source_statement
+  BEGIN SELECT RAISE(ABORT, 'settlement_source_statement is append-only'); END;
+
+-- A43 §2a: an event of a second reading that is not on the books (waiting, outside, seen), one that came there under
+-- another id than its own or by hand (taken_in). Append-only; the newest row of one (reading, minted_id) counts.
+CREATE TABLE IF NOT EXISTS settlement_reading_row (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  source_system    TEXT NOT NULL,
+  source_processor TEXT NOT NULL,
+  reading          TEXT NOT NULL,
+  -- The id the reading gives the event, and the id it has on the books (NULL while it is not there).
+  minted_id        TEXT NOT NULL,
+  event_id         TEXT,
+  state            TEXT NOT NULL CHECK (state IN ('waiting', 'outside', 'seen', 'taken_in')),
+  by_hand          INTEGER NOT NULL DEFAULT 0,
+  kind             TEXT NOT NULL,
+  day              TEXT NOT NULL,
+  amount_minor     INTEGER NOT NULL,
+  net_minor        INTEGER NOT NULL,
+  vat_minor        INTEGER,
+  document_number  TEXT,
+  payout_ref       TEXT,
+  -- The event as it was read, while it is not on the books (names the payer: shown to nobody from here).
+  event_json       TEXT,
+  pull_id          TEXT,
+  reason           TEXT,
+  actor            TEXT NOT NULL,
+  at               TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS settlement_reading_row_by_minted
+  ON settlement_reading_row (workspace_id, source_system, source_processor, reading, minted_id);
+CREATE INDEX IF NOT EXISTS settlement_reading_row_by_event
+  ON settlement_reading_row (workspace_id, source_system, source_processor, event_id, state);
+CREATE TRIGGER IF NOT EXISTS settlement_reading_row_no_update
+  BEFORE UPDATE ON settlement_reading_row
+  BEGIN SELECT RAISE(ABORT, 'settlement_reading_row is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS settlement_reading_row_no_delete
+  BEFORE DELETE ON settlement_reading_row
+  BEGIN SELECT RAISE(ABORT, 'settlement_reading_row is append-only'); END;
+
+-- A43 §2b: the document number each sighting of a sale or refund stated ('' when it stated none), once per number:
+-- settlement_feed_event keeps the first sighting only and has no number of its own.
+CREATE TABLE IF NOT EXISTS settlement_event_document (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  source_system    TEXT NOT NULL,
+  source_processor TEXT NOT NULL,
+  event_id         TEXT NOT NULL,
+  number           TEXT NOT NULL,
+  created_at       TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS settlement_event_document_once
+  ON settlement_event_document (workspace_id, source_system, source_processor, event_id, number);
+CREATE TRIGGER IF NOT EXISTS settlement_event_document_no_update
+  BEFORE UPDATE ON settlement_event_document
+  BEGIN SELECT RAISE(ABORT, 'settlement_event_document is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS settlement_event_document_no_delete
+  BEFORE DELETE ON settlement_event_document
+  BEGIN SELECT RAISE(ABORT, 'settlement_event_document is append-only'); END;
+
+-- A43 §2c: what a sale or refund was booked as, once per booking, from the lines the entry posted (bookings.ts). of_system /
+-- of_processor name the source whose sale it pays. made_by 'hand': a person linked an entry of their own.
+CREATE TABLE IF NOT EXISTS settlement_booking (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  source_system    TEXT NOT NULL,
+  source_processor TEXT NOT NULL,
+  event_id         TEXT NOT NULL,
+  entry_id         TEXT NOT NULL REFERENCES journal_entry(id),
+  booked_as        TEXT NOT NULL CHECK (booked_as IN ('turnover', 'payment_of', 'pays_invoice', 'other')),
+  of_system        TEXT,
+  of_processor     TEXT,
+  made_by          TEXT NOT NULL CHECK (made_by IN ('import', 'payout', 'payment', 'hand')),
+  word             TEXT CHECK (word IN ('answer', 'statement', 'template', 'hand')),
+  amount_minor     INTEGER,
+  vat_minor        INTEGER,
+  at               TEXT NOT NULL,
+  CHECK ((booked_as = 'payment_of') = (of_system IS NOT NULL AND of_processor IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS settlement_booking_once
+  ON settlement_booking (workspace_id, source_system, source_processor, event_id, entry_id);
+CREATE INDEX IF NOT EXISTS settlement_booking_by_entry
+  ON settlement_booking (workspace_id, entry_id);
+CREATE TRIGGER IF NOT EXISTS settlement_booking_no_update
+  BEFORE UPDATE ON settlement_booking
+  BEGIN SELECT RAISE(ABORT, 'settlement_booking is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS settlement_booking_no_delete
+  BEFORE DELETE ON settlement_booking
+  BEGIN SELECT RAISE(ABORT, 'settlement_booking is append-only'); END;
+
+-- A43 §2b: what was said about one sale with the number of an invoice. The newest row of an event is its answer; a
+-- payment is known by payment_id, by_statement = 1 when the statement for the source paid it.
+-- 'payment_of' (§2c): the sale is a payment of of_system / of_processor, or was booked as one (by_statement = 1).
+CREATE TABLE IF NOT EXISTS settlement_sale_answer (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  source_system    TEXT NOT NULL,
+  source_processor TEXT NOT NULL,
+  event_id         TEXT NOT NULL,
+  answer           TEXT NOT NULL CHECK (answer IN ('pays_invoice', 'payment_of', 'own', 'left_out', 'withdraw')),
+  document_id      TEXT REFERENCES document(id),
+  payment_id       TEXT REFERENCES payment(id),
+  of_system        TEXT,
+  of_processor     TEXT,
+  by_statement     INTEGER NOT NULL DEFAULT 0,
+  reason           TEXT,
+  actor            TEXT NOT NULL,
+  at               TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS settlement_sale_answer_by_event
+  ON settlement_sale_answer (workspace_id, source_system, source_processor, event_id);
+CREATE TRIGGER IF NOT EXISTS settlement_sale_answer_no_update
+  BEFORE UPDATE ON settlement_sale_answer
+  BEGIN SELECT RAISE(ABORT, 'settlement_sale_answer is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS settlement_sale_answer_no_delete
+  BEFORE DELETE ON settlement_sale_answer
+  BEGIN SELECT RAISE(ABORT, 'settlement_sale_answer is append-only'); END;
 `;

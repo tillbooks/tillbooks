@@ -15,6 +15,7 @@ import { getAction } from '../../dist/api/registry.js';
 import { makeContext } from '../../dist/core/context.js';
 import { completeTask } from '../../dist/core/tasks/tasks.js';
 import { freshDeps, mintWorkspace, AT } from '../api/support.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 // The fixture clock is 2026-07-16T00:00:00.000Z (AT). Every "future" below is relative to it.
 function world() {
@@ -237,19 +238,77 @@ test('E03: the reminder predicate: due, live, and not snoozed; done and snoozed 
   assert.deepEqual(empty.items, []);
 });
 
-test('E03: completion is allowed for the assignee WITHOUT tasks.write, and refused for anyone else (in-engine)', () => {
-  const { call, deps, workspaceId } = world();
-  const t = mkTask(call, { assigneeUserId: 'worker-1' }, 'perm');
-  const denyAll = { assert: (capability) => ({ ok: false, error: 'permission_denied', capability }) };
+/** A real person of the book: `user_N`, signed in as `member:user_N`, with the seat `state` describes. */
+function seat(w, userId, { workspaceId = w.workspaceId, actor = `member:${userId}`, state = 'active' } = {}) {
+  const db = fixtureDb(w.deps.store);
+  const id = `mem_${userId}_${workspaceId}`;
+  // The first seat claims the book, so the one who set it up holds the owner's seat, as `inviteMember` does it.
+  db.prepare("INSERT OR IGNORE INTO user (id, actor_id, email, display_name, kind, created_at) VALUES ('user_owner', ?, 'owner@example.invalid', 'Inhaber', 'human', '2026-01-01')").run(w.deps.actor);
+  db.prepare("INSERT OR IGNORE INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) SELECT 'mem_owner_' || ?, ?, id, 'owner', '2026-01-01', '2026-01-01', 'studio' FROM user WHERE actor_id = ?").run(workspaceId, workspaceId, w.deps.actor);
+  db.prepare("INSERT OR IGNORE INTO user (id, actor_id, email, display_name, kind, created_at) VALUES (?, ?, ?, ?, 'human', '2026-01-01')").run(userId, actor, `${userId}@example.invalid`, userId);
+  db.prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES (?, ?, ?, 'viewer', '2026-01-01', ?, 'studio')").run(id, workspaceId, userId, state === 'open' ? null : '2026-01-01');
+  const set = (next) => {
+    if (next === 'revoked') db.prepare('DELETE FROM workspace_member WHERE id = ?').run(id);
+    else db.prepare('UPDATE workspace_member SET accepted_at = ?, suspended_at = ?, expires_on = ? WHERE id = ?').run(next === 'open' ? null : '2026-01-01', next === 'paused' ? '2026-02-01' : null, next === 'expired' ? '2026-03-01' : null, id);
+  };
+  set(state);
+  return set;
+}
 
-  const stranger = makeContext(deps.store, { workspaceId, actor: 'stranger', clock: deps.clock, ids: deps.ids, capabilities: denyAll });
-  const refused = completeTask(stranger, { taskId: t.taskId });
+const denyAll = { assert: (capability) => ({ ok: false, error: 'permission_denied', capability }) };
+const asSeen = (w, actor) => makeContext(w.deps.store, { workspaceId: w.workspaceId, actor, clock: w.deps.clock, ids: w.deps.ids, capabilities: denyAll });
+
+test('E03: completion is allowed for the assignee WITHOUT tasks.write, and refused for anyone else (in-engine)', () => {
+  const w = world();
+  const t = mkTask(w.call, { assigneeUserId: 'worker-1' }, 'perm');
+  seat(w, 'user_1', { actor: 'worker-1' });
+  seat(w, 'user_2', { actor: 'stranger' });
+
+  const refused = completeTask(asSeen(w, 'stranger'), { taskId: t.taskId });
   assert.equal(refused.error, 'permission_denied');
   assert.equal(refused.capability, 'tasks.write');
 
-  const assignee = makeContext(deps.store, { workspaceId, actor: 'worker-1', clock: deps.clock, ids: deps.ids, capabilities: denyAll });
-  const done = completeTask(assignee, { taskId: t.taskId });
+  const done = completeTask(asSeen(w, 'worker-1'), { taskId: t.taskId });
   assert.equal(done.ok, true, `the assignee was refused: ${JSON.stringify(done)}`);
+});
+
+test('E03: a task given while the invite was open is completed by that person, and by nobody else without tasks.write', () => {
+  const w = world();
+  for (const id of ['user_5', 'user_6', 'user_55']) seat(w, id);
+  // The form stores the user id while no actor is bound; signed in, the same person acts as `member:<user id>`.
+  const t = mkTask(w.call, { assigneeUserId: 'user_5' }, 'invite');
+  for (const actor of ['member:user_6', 'member:user_55', 'member:', 'member:member:user_5', 'served:stranger', 'token:user_5', 'studio']) {
+    assert.equal(completeTask(asSeen(w, actor), { taskId: t.taskId }).error, 'permission_denied', `${actor} completed a task of user_5`);
+  }
+  const bound = mkTask(w.call, { assigneeUserId: 'member:user_6' }, 'bound');
+  assert.equal(completeTask(asSeen(w, 'member:user_5'), { taskId: bound.taskId }).error, 'permission_denied');
+  assert.equal(completeTask(asSeen(w, 'member:user_6'), { taskId: bound.taskId }).ok, true);
+  const done = completeTask(asSeen(w, 'member:user_5'), { taskId: t.taskId });
+  assert.equal(done.ok, true, `the assignee was refused: ${JSON.stringify(done)}`);
+});
+
+test('E03: being the assignee counts only with an active seat in THIS book, in both spellings', () => {
+  const w = world();
+  const set = seat(w, 'user_7', { state: 'open' });
+  // The same person has an active seat in another book, so they are signed in and known.
+  const other = getAction('create_workspace').run(w.deps, { name: 'Zweitfirma GmbH', idempotencyKey: 'ws-seat' });
+  seat(w, 'user_7', { workspaceId: other.workspaceId });
+  for (const assigneeUserId of ['user_7', 'member:user_7']) {
+    const t = mkTask(w.call, { assigneeUserId, notes: 'Vertraulich' }, `seat-${assigneeUserId}`);
+    for (const state of ['open', 'paused', 'expired']) {
+      set(state);
+      const refused = completeTask(asSeen(w, 'member:user_7'), { taskId: t.taskId });
+      assert.equal(refused.error, 'permission_denied', `${state}: ${JSON.stringify(refused)}`);
+      assert.doesNotMatch(JSON.stringify(refused), /Vertraulich|Offerte/);
+    }
+    set('active');
+    assert.equal(completeTask(asSeen(w, 'member:user_7'), { taskId: t.taskId }).ok, true);
+  }
+  const last = mkTask(w.call, { assigneeUserId: 'user_7' }, 'seat-revoked');
+  set('revoked');
+  assert.equal(completeTask(asSeen(w, 'member:user_7'), { taskId: last.taskId }).error, 'permission_denied');
+  const stranger = mkTask(w.call, { assigneeUserId: 'served:stranger' }, 'seat-stranger');
+  assert.equal(completeTask(asSeen(w, 'served:stranger'), { taskId: stranger.taskId }).error, 'permission_denied');
 });
 
 test('E03: §H-TENANT: no read or write crosses workspaces', () => {

@@ -159,14 +159,14 @@ test('US-D00.9: an item never invoiced is absent; without a line cost the margin
   const one = okOf(itemSalesSummary(ctx, { itemId: table.id, asOf: '2026-07-16' }));
   assert.deepEqual(one.items, [], 'noch nicht verrechnet: absent, not zero');
   const lampOnly = okOf(itemSalesSummary(ctx, { itemId: lamp.id, asOf: '2026-07-16' }));
-  assert.equal(lampOnly.lineCostTracked, false);
+  // D00 US-D00.56 added the line cost column: costs are tracked, and a line without its stamp stays uncosted.
+  assert.equal(lampOnly.lineCostTracked, true);
   assert.deepEqual(lampOnly.items[0].byCurrency[0], { currency: 'CHF', netMinor: 148000, costedNetMinor: 0, costMinor: null, marginMinor: null, marginBp: null, uncostedLines: 1 });
 });
 
 test('US-D00.9: once a line carries its cost snapshot, the margin uses it, and only over the costed lines', () => {
   const { ctx, store, workspaceId, lamp } = catalog();
-  // The document-line spec's column (A10, slice S1). Added here the way that slice will add it.
-  store.db.exec('ALTER TABLE document_line ADD COLUMN cost_price_minor INTEGER');
+  // The line cost column exists since D00 US-D00.56 (schema.ts); the fixture writes the stamp directly.
   doc(store, workspaceId, { id: 'd1', type: 'invoice', status: 'issued', issueDate: '2026-03-02', lines: [{ itemId: lamp.id, qty: 2000, net: 296000, cost: 91200 }] });
   doc(store, workspaceId, { id: 'd2', type: 'invoice', status: 'issued', issueDate: '2026-04-02', lines: [{ itemId: lamp.id, qty: 1000, net: 148000 }] });
   // A later cost change rewrites nothing: the figure reads the line, not the item.
@@ -180,6 +180,20 @@ test('US-D00.9: once a line carries its cost snapshot, the margin uses it, and o
   assert.equal(c.marginMinor, 113600);
   assert.equal(c.marginBp, 3838, '113600 / 296000');
   assert.equal(c.uncostedLines, 1);
+});
+
+test('US-D00.9: a line in another unit counts in main units, and a foreign line without a booked rate has no known cost', () => {
+  const { ctx, store, workspaceId, lamp } = catalog();
+  doc(store, workspaceId, { id: 'd1', type: 'invoice', status: 'issued', issueDate: '2026-03-02', lines: [{ itemId: lamp.id, qty: 2000, net: 50000, cost: 333 }, { itemId: lamp.id, qty: 3000, net: 9000, cost: 333 }] });
+  store.db.prepare("UPDATE document_line SET unit = 'Karton', unit_num = 25, unit_den = 2 WHERE id = 'd1_l0'").run();
+  doc(store, workspaceId, { id: 'd2', type: 'invoice', status: 'issued', issueDate: '2026-04-02', currency: 'EUR', lines: [{ itemId: lamp.id, qty: 1000, net: 1000, cost: 333 }] });
+  const [one] = okOf(itemSalesSummary(ctx, { itemId: lamp.id, asOf: '2026-07-16' })).items;
+  assert.equal(one.quantityMilli, 25000 + 3000 + 1000, 'two cartons of 12.5 are 25');
+  const cost = 25 * 333 + 3 * 333;
+  assert.deepEqual(one.byCurrency, [
+    { currency: 'CHF', netMinor: 59000, costedNetMinor: 59000, costMinor: cost, marginMinor: 59000 - cost, marginBp: Math.round(((59000 - cost) * 10000) / 59000), uncostedLines: 0 },
+    { currency: 'EUR', netMinor: 1000, costedNetMinor: 0, costMinor: null, marginMinor: null, marginBp: null, uncostedLines: 1 },
+  ]);
 });
 
 test('US-D00.9: refusals, the business year from the workspace fiscal start, MCP and REST, §H-TENANT', () => {

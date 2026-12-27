@@ -23,6 +23,7 @@
  * duplicate client).
  */
 
+import { registrationQuestion } from '../vat/registration.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { makeContext } from '../context.js';
@@ -129,6 +130,7 @@ export function onboardClient(deps: SetupDeps, input: OnboardClientInput): Resul
     }
     const cats = seedAssetCategories(ctx, seedMode);
     if (!cats.ok) return cats;
-    return ok({ workspaceId });
+    // A05 US-A05.8: a method alone does not say that the company is registered, so the answer carries the open question.
+    return ok({ workspaceId, ...registrationQuestion(ctx) });
   });
 }

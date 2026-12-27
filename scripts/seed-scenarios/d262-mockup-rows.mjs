@@ -115,6 +115,7 @@ const { SqliteStore } = await import(join(ROOT, 'dist/core/store/sqlite-store.js
 const { refuseUpgrade } = await import(join(ROOT, 'dist/core/store/generation.js'));
 const { systemIdGen } = await import(join(ROOT, 'dist/core/ids.js'));
 const { handleRest } = await import(join(ROOT, 'dist/api/rest.js'));
+const { seatOrigin } = await import(join(ROOT, 'dist/core/origin.js'));
 const { resolveDbPath } = await import(join(ROOT, 'dist/api/db-path.js'));
 const { callTool } = await import(join(ROOT, 'dist/api/mcp.js'));
 const { AGENT_ACTOR } = await import(join(ROOT, 'dist/core/access/actors.js'));
@@ -127,7 +128,7 @@ if (dbPath === ':memory:') {
 const TODAY = process.env.TILL_SEED_TODAY ?? '2026-12-04';
 const clock = { now: () => `${TODAY}T09:00:00.000Z` };
 const store = new SqliteStore({ location: dbPath, clock, beforeUpgrade: refuseUpgrade('A repo script') });
-const deps = { store, clock, ids: systemIdGen, actor: 'user_1' };
+const deps = { store, clock, ids: systemIdGen, actor: 'user_1', origin: seatOrigin('user_1', 'embedder') };
 function call(verb, input) {
   const res = handleRest(verb, { ...input }, deps);
   if (res.body && res.body.ok === false) throw new Error(`SEED D262M FAIL ${verb} status=${res.status} -> ${JSON.stringify(res.body)}`);
@@ -224,7 +225,7 @@ for (const t of T) {
 
 // The Pendenzen screen: the agent drafts each bank item on its account, newest first (the mockup's order).
 handleRest('set_agent_dial', { workspaceId, capability: 'post', level: 'ask', idempotencyKey: 'seed:d262m:dial' }, deps);
-const agent = { store, clock, ids: systemIdGen, actor: AGENT_ACTOR };
+const agent = { store, clock, ids: systemIdGen, actor: AGENT_ACTOR, origin: seatOrigin(AGENT_ACTOR, 'embedder') };
 const spar = lines.filter((l) => l.bankAccountId === SPAR.id);
 const used = new Set();
 let drafts = 0;

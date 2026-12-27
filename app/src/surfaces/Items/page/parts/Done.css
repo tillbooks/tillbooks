@@ -1,0 +1,34 @@
+.ip-done {
+  position: fixed;
+  bottom: var(--t-space-3);
+  left: 50%;
+  z-index: var(--t-z-popover);
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  max-width: min(520px, calc(100vw - 2 * var(--t-space-3)));
+  padding: var(--t-space-1) var(--t-space-2);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+  color: var(--t-text);
+  font-size: var(--t-font-md);
+  transform: translateX(-50%);
+}
+
+/* On a phone it stands over the bar at the foot, and over the agent, which fills the screen there: its step back stays in reach. */
+@media (max-width: 767px) {
+  .ip-done {
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    /* On one line where it fits; else the words have the width, and the buttons stand under them. */
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    width: max-content;
+  }
+  .ip-done > span:first-child {
+    flex: 1 1 auto;
+  }
+  body:has(.agent-dock) .ip-done {
+    z-index: calc(var(--t-z-rail) + 1);
+  }
+}

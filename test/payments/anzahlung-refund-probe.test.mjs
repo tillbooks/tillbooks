@@ -19,7 +19,7 @@ import { world, importLines, must, refused, rowCounts, balanceOf, issueInvoice, 
 import { bookBankLine } from '../../dist/core/banking/index.js';
 import { settingsSet } from '../../dist/core/settings/index.js';
 import { recordPayment, previewPayment, allocatePayment, reversePayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
-import { computeVatReturn } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 
 const DATE = '2026-09-20';
 

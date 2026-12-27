@@ -84,9 +84,9 @@ describe('menuAddCandidates for a group', () => {
 
   it('on the compact menu a specialist page joins as a favourite, unless pinned already', () => {
     const compact = byId(offer(canonicalMenuLayout(), 'sales', DEFAULTS, { scope: 'compact' }));
-    expect(compact.get('report-builder')).toMatchObject({ kind: 'favourite' });
-    const pinned = byId(offer(canonicalMenuLayout(), 'sales', DEFAULTS, { scope: 'compact', favourites: ['report-builder'] }));
-    expect(pinned.has('report-builder')).toBe(false);
+    expect(compact.get('review')).toMatchObject({ kind: 'favourite' });
+    const pinned = byId(offer(canonicalMenuLayout(), 'sales', DEFAULTS, { scope: 'compact', favourites: ['review'] }));
+    expect(pinned.has('review')).toBe(false);
   });
 
   it('leaves out a row the book hides for a reason other than an area (the Einrichten row)', () => {

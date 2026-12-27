@@ -6,9 +6,9 @@
  *
  * Read-only blocks are composed here: Zahlen from `item_sales_summary` for the person's period
  * (`items.stats_period`), Lager from `stock_on_hand`, Varianten from the catalog, Eigene Felder from
- * `list_field_values`, Verlauf from the record. Writes are the existing item verbs; nothing here posts.
+ * `list_field_values`, Verlauf from `item_history`. Writes are the existing item verbs; nothing here posts.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -22,18 +22,26 @@ import { Tooltip } from '../../components/Tooltip';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { IconButton } from '../../components/IconButton';
 import { useCan, CAP } from '../../lib/capabilities';
+import { itemHref } from '../../lib/addresses';
 import { ConfirmDialog } from '../Accounts/ConfirmDialog';
 import { ItemEditor } from './ItemEditor';
+import { ItemHistory } from './ItemHistory'; // D00 US-D00.25: who changed what, and one value back
 // D00 S4a: the Set group (components of a set).
 import { SetComponents, type SetComponentRow } from './SetComponents';
 import { ItemSuppliers } from '../Purchasing/supplier/ItemSuppliers';
 import { ItemMarginScheme } from '../Purchasing/ItemMarginScheme'; // D236 ek-ch-margin (area 06's block)
-import { milliToQtyInput, type Account, type Category, type Item, type VatCode } from './model';
+import { useLookAgain } from './useLookAgain';
+import { ItemSites } from './ItemSites'; // D00 G3 (US-D00.44): the Lager block, drawn only with items.site_records on
+import { ItemWorkspace } from './page/ItemWorkspace';
+import { PageAgent } from '../../app/agent/AgentButton';
+import { milliToQtyInput, walkFrom, type Account, type Category, type Item, type VatCode } from './model';
 
 /** One currency's figures of `item_sales_summary` (the parts this page reads). */
 interface CurrencyFigure {
   currency: string;
   netMinor: number;
+  marginMinor?: number | null;
+  uncostedLines?: number;
   marginBp: number | null;
 }
 interface SalesFigure {
@@ -46,12 +54,6 @@ function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
 }
 
-const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})/;
-function swissDay(iso: string | undefined): string {
-  const m = iso === undefined ? null : ISO_DAY.exec(iso);
-  return m === null ? '' : `${m[3]}.${m[2]}.${m[1]}`;
-}
-
 /** `bp` basis points as a one-decimal percentage ("38.4%"). */
 export function bpPct(bp: number): string {
   return `${(Math.round(bp / 10) / 10).toFixed(1)}%`;
@@ -61,7 +63,13 @@ export function ItemPage() {
   const workspaceId = useWorkspaceId();
   const t = useT();
   if (workspaceId === null) return <NoWorkspaceState body={t('item.noWorkspaceHint')} />;
-  return <ItemPageIn workspaceId={workspaceId} />;
+  return <ItemPageBy workspaceId={workspaceId} />;
+}
+
+/** D324: the workspace, or the form of D228 for whoever chose it (`items.page_layout`; the company sets the start). */
+function ItemPageBy({ workspaceId }: { workspaceId: string }) {
+  const [layout] = usePref<string>('items.page_layout');
+  return layout === 'classic' ? <ItemPageIn workspaceId={workspaceId} /> : <ItemWorkspace workspaceId={workspaceId} />;
 }
 
 function ItemPageIn({ workspaceId }: { workspaceId: string }) {
@@ -82,7 +90,8 @@ function ItemPageIn({ workspaceId }: { workspaceId: string }) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [vatCodes, setVatCodes] = useState<VatCode[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [baseCurrency, setBaseCurrency] = useState('CHF');
+  // Empty until the engine has said it, never a guess: the cost of an item stands in it.
+  const [baseCurrency, setBaseCurrency] = useState('');
   const [figures, setFigures] = useState<SalesFigure | null | undefined>(undefined);
   // A24: the figures need read_sales next to read_master_data; cost and margin need the books right too.
   const [figuresDenied, setFiguresDenied] = useState(false);
@@ -96,6 +105,9 @@ function ItemPageIn({ workspaceId }: { workspaceId: string }) {
   // D00 S4a: the record's components (`get_item`), and "Als Set führen" on an item that has none yet.
   const [components, setComponents] = useState<SetComponentRow[]>([]);
   const [asSet, setAsSet] = useState(false);
+  // D00 US-D00.25: a value put back reloads the form, which keeps the rest of the unsaved typing.
+  const [unsaved, setUnsaved] = useState<string[]>([]);
+  const putBack = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -126,6 +138,7 @@ function ItemPageIn({ workspaceId }: { workspaceId: string }) {
   }, [load]);
 
   const item = useMemo(() => (isNew || items === null ? undefined : items.find((i) => i.id === itemId)), [items, itemId, isNew]);
+  const looking = useLookAgain(itemId, items === null || isNew ? null : item !== undefined, load);
   const variantOf = useMemo(() => (variantOfId === null || items === null ? undefined : items.find((i) => i.id === variantOfId)), [items, variantOfId]);
 
   // The side blocks' reads, per record.
@@ -155,18 +168,15 @@ function ItemPageIn({ workspaceId }: { workspaceId: string }) {
     };
   }, [client, workspaceId, item, period]);
 
-  if (denied) return <PermissionDenied />;
-  if (error !== null) return <ErrorBanner error={error} onRetry={() => void load()} context="read" />;
-  if (items === null) return <Skeleton rows={6} labelKey="item.loading" />;
-  if (!isNew && item === undefined) return <ErrorBanner error={{ ok: false, error: 'not_found' }} context="read" />;
+  const [pageWalk] = usePref<string>('items.page_walk');
 
-  // The list's own order and its fold: parents in order, each followed by its variants.
-  const parents = items.filter((i) => (i.variantOfId ?? null) === null && i.archived !== true);
-  const ordered: Item[] = [];
-  for (const p of parents) {
-    ordered.push(p);
-    for (const v of items.filter((i) => i.variantOfId === p.id && i.archived !== true)) ordered.push(v);
-  }
+  if (denied) return <PermissionDenied />;
+  // A reload that fails keeps the page, and with it what was typed.
+  if (error !== null && (items === null || (!isNew && item === undefined))) return <ErrorBanner error={error} onRetry={() => void load()} context="read" />;
+  if (items === null || looking) return <Skeleton rows={6} labelKey="item.loading" />;
+  if (!isNew && item === undefined) return <ErrorBanner message={t('item.error.not_found')} context="read" />;
+
+  const ordered = walkFrom(pageWalk, workspaceId, item?.id, items);
   const at = item === undefined ? -1 : ordered.findIndex((i) => i.id === item.id);
   const prev = at > 0 ? ordered[at - 1] : undefined;
   const next = at >= 0 && at < ordered.length - 1 ? ordered[at + 1] : undefined;
@@ -214,7 +224,7 @@ function ItemPageIn({ workspaceId }: { workspaceId: string }) {
           className={`btn btn--ghost btn--sm item-step item-step--${which}`}
           aria-label={words}
           disabled={target === undefined}
-          onClick={() => target !== undefined && navigate(`/items/${target.id}`)}
+          onClick={() => target !== undefined && navigate(itemHref(target.id))}
         >
           {which === 'prev' ? '‹' : '›'}
         </button>
@@ -239,6 +249,7 @@ function ItemPageIn({ workspaceId }: { workspaceId: string }) {
       {!isNew && step(prev, 'prev')}
       {!isNew && step(next, 'next')}
       {menu !== null && <OverflowMenu label={t('item.rowActions', { name: record?.name ?? '' })} items={menu} />}
+      <PageAgent page={t('item.title')} record={isNew ? null : record?.name ?? null} />
     </nav>
   );
 
@@ -268,7 +279,10 @@ function ItemPageIn({ workspaceId }: { workspaceId: string }) {
           <div className="item-fig">
             <dt>{t('item.figures.margin')}</dt>
             <dd>
-              {money?.marginBp === null || money?.marginBp === undefined ? (
+              {money !== undefined && money.marginBp === null && typeof money.marginMinor === 'number' && money.uncostedLines === 0 ? (
+                // More was credited than sold: the margin is known, a share of that turnover would say nothing. With a line without a cost it is not known.
+                formatMoney(money.marginMinor, money.currency)
+              ) : money?.marginBp === null || money?.marginBp === undefined ? (
                 <Tooltip content={costsVisible ? t('item.figures.marginUnknown') : t('item.figures.marginDenied')}>
                   <span>-</span>
                 </Tooltip>
@@ -281,11 +295,20 @@ function ItemPageIn({ workspaceId }: { workspaceId: string }) {
       ),
     history:
       record === undefined ? null : (
-        <ul className="item-timeline">
-          <li>
-            <span className="item-timeline__day">{swissDay(record.createdAt)}</span> {t('item.history.created')}
-          </li>
-        </ul>
+        <ItemHistory
+          workspaceId={workspaceId}
+          item={record}
+          items={items}
+          accounts={accounts}
+          categories={categories}
+          canManage={canManage}
+          unsaved={unsaved}
+          onRestored={(letGo) => {
+            putBack.current = letGo;
+            void load();
+          }}
+          onError={setRowError}
+        />
       ),
     stock:
       onHand === null ? null : (
@@ -303,7 +326,7 @@ function ItemPageIn({ workspaceId }: { workspaceId: string }) {
         <ul className="item-variants">
           {variants.map((v) => (
             <li key={v.id}>
-              <Link to={`/items/${v.id}`}>{v.name}</Link>
+              <Link to={itemHref(v.id)}>{v.name}</Link>
               {v.sku !== undefined && v.sku !== null && <span className="item-sku">{v.sku}</span>}
               <span className="item-num">{formatMoney(v.defaultUnitPriceMinor, v.currency ?? baseCurrency)}</span>
             </li>
@@ -339,6 +362,7 @@ function ItemPageIn({ workspaceId }: { workspaceId: string }) {
 
   return (
     <div className="items items--page">
+      {error !== null && <ErrorBanner error={error} onRetry={() => void load()} context="read" />}
       {rowError !== null && <ErrorBanner error={rowError} />}
       {!canManage && record !== undefined ? (
         <ReadOnlyRecord item={record} crumb={crumb} />
@@ -357,15 +381,20 @@ function ItemPageIn({ workspaceId }: { workspaceId: string }) {
           crumb={crumb}
           side={side}
           presence={presence}
+          onUnsaved={setUnsaved}
+          putBack={putBack}
           onClose={() => navigate('/items')}
           onSaved={(saved) => {
-            if (isNew && saved !== undefined) navigate(`/items/${saved.id}`, { replace: true });
-            else void load();
+            // Stored, loaded, opened: the page never opens a record its list does not hold.
+            void load().then(() => {
+              if (isNew && saved !== undefined) navigate(itemHref(saved.id), { replace: true });
+            });
           }}
         />
       )}
       {record !== undefined && <ItemSuppliers workspaceId={workspaceId} itemId={record.id} />}
       {record !== undefined && <ItemMarginScheme workspaceId={workspaceId} itemId={record.id} />}
+      {record !== undefined && <ItemSites workspaceId={workspaceId} itemId={record.id} />}
       {confirmDelete && record !== undefined && (
         <ConfirmDialog
           message={t('item.confirmDelete', { name: record.name })}
@@ -403,7 +432,7 @@ function ReadOnlyRecord({ item, crumb }: { item: Item; crumb: ReactNode }) {
           )}
           <div>
             <dt>{t('item.field.sales_price')}</dt>
-            <dd>{formatMoney(item.defaultUnitPriceMinor, item.currency ?? 'CHF')}</dd>
+            <dd>{formatMoney(item.defaultUnitPriceMinor, item.currency ?? '')}</dd>
           </div>
           {item.description !== undefined && item.description !== null && (
             <div>

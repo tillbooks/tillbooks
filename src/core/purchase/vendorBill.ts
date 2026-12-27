@@ -36,15 +36,25 @@
  * invoice was RECEIVED, which is a different date for the same transaction, by design."
  */
 
+import { normalizeText } from '../text/normalize.js';
+import { erasedContactRefusal } from '../sales/erasedContacts.js';
+import { projectCostCenterDefault } from '../accounts/costCenters.js';
 import { writeRetention, retentionOf, retentionAccount, liveRetentionRelease } from './billRetention.js';
 import { priceLines, storedLines, linesAsInput, writeLines } from './vendorBillLines.js';
+import { markedBillChanged, markedBillRefusal, markerOf, recordPrepaymentOfBill } from './prepaymentMarker.js';
+import { voidDayAfterPrepayment, voidHeldByPrepayment } from './prepaymentHolds.js';
+import { prepaymentOfBill } from './prepaymentBooked.js';
+import { setOffOnPosting } from './prepaymentSetOff.js';
 import type { VendorBillLineInput, PricedLine, LinesFigures } from './vendorBillLines.js';
 import { isGovernedSeat, samePerson } from '../access/capability.js';
+import { papersOwedFor, waivePapersForBill } from './vendorPapers.js';
+import { HOLD_WITHOUT_REASON, holdReasonAsked, saysNoReason } from './billHold.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { requireString, requireDate, optionalDate, optionalId, optionalText } from '../ledger/inputGuards.js';
-import { postEntry, previewPostingLines, statesConversionBasis } from '../ledger/postEntry.js';
+import { outsideVatDuty } from '../vat/saldoGenerations.js';
+import { carryTaxCode, previewPostingLines, statesConversionBasis } from '../ledger/postEntry.js';
 import { reverseOwnedEntry, VENDOR_BILL_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
 import { buildVatLines, computeLineTax } from '../vat/applyVat.js';
 import type { VatJournalLine } from '../vat/applyVat.js';
@@ -56,8 +66,11 @@ import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
 import { readProject } from '../projects/index.js';
 import { isVendorBillTaxKind, VENDOR_BILL_TAX_KINDS } from './enums.js';
 import type { VendorBillStatus } from './enums.js';
-import { readVendorBillRow, vendorBillEcho, settledOnVendorBill } from './reads.js';
-import { correctionEntryIds } from './billCorrections.js';
+import { openBaseOf, readVendorBillRow, vendorBillEcho, settledOnVendorBill } from './reads.js';
+import { billTaxCodes, correctionEntryIds } from './billCorrections.js';
+import { checkPrintedFigures, printedTotalsRefusal } from './printedFigures.js';
+import { unusualBillValues } from './billTypos.js';
+import type { PrintedTotals, FiguresCheckStatus } from './printedFigures.js';
 import type { VendorBillRow } from './reads.js';
 import { dueDateFor } from '../setup/paymentTerms.js';
 import { deriveStatutoryOnPost } from '../files/postedFloor.js';
@@ -67,50 +80,24 @@ import { settleBillMatches } from '../procurement/threeWayMatch.js';
 import { followItemCostOnBillPost } from './itemCostFollow.js';
 import { vatRegisteredOn } from '../vat/needsTaxCode.js';
 import { getSetting } from '../settings/settings.js';
+import { reachesThresholdIn } from '../settings/thresholdRule.js';
+import { liveRunOfBill } from '../payments/batchSettlement.js';
 import { isValidQrrReference, isValidScorReference } from '../payments/reference.js';
 import { isAllZeroQrrReference } from '../sales/qrbill.js';
 import { bookToday } from '../time/day.js';
+import { judgePostedCancel, expectationRefusal } from '../automation/cancelPostedFire.js';
+import { createHash } from 'node:crypto';
+import { moveStatus, tryMoveStatus } from '../customization/process/statusDoor.js';
+import { beginOwnFields, ownFieldsTold } from '../customization/ownValues.js';
+import { postEvent } from '../ledger/postingRules/door.js';
+import { EXPENSE_ACCOUNT_TYPES, RESERVED_EXPENSE_ACCOUNTS, WITHOUT_BILL_ACCOUNT_TYPES } from './purchaseAccounts.js';
+import { fillBillLinesFromItems, withFillWarnings } from './billLineFill.js';
+import { icDuplicateVerdict, icFixedRefusalOfBill, icTellBooked, recordIcOverride } from './icInbox.js';
+
+export { RESERVED_EXPENSE_ACCOUNTS };
 
 /** 2000 Kreditoren, from A14's one role map. A17 states no account number of its own. */
 const PAYABLE_ACCOUNT = ROLE_ACCOUNT_NUMBER.payable;
-
-/** The account TYPES a purchase may be booked to: a cost, or a capitalised asset (15xx). */
-const EXPENSE_ACCOUNT_TYPES: ReadonlySet<string> = new Set(['expense', 'asset']);
-
-/**
- * Accounts a supplier bill may never name as its cost side (A17-C3).
- *
- * Two sources, and the choice of NUMBERS over a type rule is stated because it was asked: the chart
- * carries no sub-classification below `asset`/`liability`/`expense`/`income`/`equity`, so no type
- * predicate can admit 1500 Maschinen (a legitimate capitalised purchase) while refusing 1020
- * Bankkonto, and both are `asset`. The numbers are the only vocabulary the seed provides.
- *
- *  1. EVERY number in A14's role map, not four hand-picked members of it. These are the accounts
- *     some engine books as a CONSEQUENCE (settlement, Skonto, write-off, FX, VAT), so a bill's cost
- *     side landing on one folds a purchase into a figure another module derives. 1170/1171 are
- *     `asset` rows and pass the type check above, which is why this list exists at all; the same
- *     sentence is true of 1100 Debitoren, whose corruption breaks A16's OP-Liste reconciliation
- *     (measured by the critic), and of the correction accounts 3800/4900/3805/3806/4906.
- *  2. The liquidity and claims block: 1000 Kassenbestand and 1020 Bankkonto (money accounts: a bill
- *     debiting one invents cash no movement produced, which is exactly what A20/A21 reconcile
- *     against a camt statement), 1109 Wertberichtigung Forderungen (the receivable's contra) and
- *     1176 Guthaben Verrechnungssteuer (a tax claim only its own withholding flow may build).
- *
- * DELIBERATELY NOT RESERVED: 1200 Vorräte, 1300 aktive Rechnungsabgrenzung, 1060 Wertpapiere and
- * the 15xx Anlagevermögen. A stock purchase, a prepaid expense and a capitalised asset are exactly
- * what a supplier bill legitimately books to; over-blocking those would refuse real accounting to
- * protect nothing, since no shipped module derives an invariant from them.
- *
- * The Studio's picker mirrors this set (`app/src/surfaces/Bills/model.ts`), and
- * `test/purchase/studio-bills-fixture.test.mjs` holds the two lists identical.
- */
-export const RESERVED_EXPENSE_ACCOUNTS: ReadonlySet<string> = new Set([
-  ...Object.values(ROLE_ACCOUNT_NUMBER),
-  '1000',
-  '1020',
-  '1109',
-  '1176',
-]);
 
 /**
  * `journal_entry.source` for a vendor bill.
@@ -124,6 +111,8 @@ export const RESERVED_EXPENSE_ACCOUNTS: ReadonlySet<string> = new Set([
 const PURCHASE_SOURCE = 'purchase';
 
 export interface CreateVendorBillInput {
+  /** US-G00.10: the record's own fields by field key (`customization/ownValues.ts`). */
+  customFields?: Record<string, unknown>;
   vendorId: string;
   billDate: string;
   dueDate?: string;
@@ -136,6 +125,11 @@ export interface CreateVendorBillInput {
   /** True (the default) when `amountMinor` is the gross: a paper bill states its total. */
   amountIsGross?: boolean;
   taxCode?: string | null;
+  /**
+   * D340 point 3 (bills-vat): the VAT as the paper prints it, where it is a few Rappen off the computed one. The amount
+   * entered stays; the other figure follows. Within `bills.vat_change_max_rappen` (0, the default: never).
+   */
+  taxAmountMinor?: number | null;
   expenseAccountId: string;
   costCenterId?: string;
   /**
@@ -168,12 +162,32 @@ export interface CreateVendorBillInput {
   /** D237 / A45 US-A45.6 (kr-line-retention): a Garantierückbehalt, in minor units or basis points of the gross; 0 clears. */
   retentionMinor?: number | null;
   retentionRateBp?: number | null;
+  /**
+   * The figures as the paper prints them, read separately (minor units, the bill's currency): net, VAT, total.
+   * Given, they are held against each other and against the bill as computed (`./printedFigures.ts`), and a
+   * disagreement is refused `figures_disagree` before anything is written. Pass all three whenever a document
+   * was read: net + VAT = total is the only check that sees a one-Rappen misread.
+   */
+  printedTotals?: PrintedTotals;
+  /**
+   * D342 point 6 (bills-nobill, A17 US-A17.35): something to pay that no supplier billed: a tax, a deposit, a private draw. It
+   * books `expenseAccountId` against 2000 without VAT, may name a liability or equity account, and its `title` says
+   * what it is. Only while `creditor_payments.without_bill` is `on`; set at creation, never changed.
+   */
+  withoutBill?: boolean;
   idempotencyKey: string;
 }
 
 export interface PostVendorBillInput {
   vendorBillId: string;
   idempotencyKey: string;
+  /**
+   * Optional: the `approvalFingerprint` of the bill as the person saw it (`get_vendor_bill`, the list, a checked
+   * save echo, the `capture_commit` answer). When sent, the bill posts only if its fingerprint read INSIDE the
+   * posting transaction is the same; otherwise the call refuses `approval_version_mismatch` and writes nothing.
+   * Absent, the call behaves as before (D172 default for agents: no new refusal for an existing caller).
+   */
+  expectedFingerprint?: string;
 }
 
 export interface AttachReceiptInput {
@@ -187,14 +201,16 @@ export interface VoidVendorBillInput {
   reason?: string;
   date?: string;
   idempotencyKey: string;
+  /** K0 re-critic R2-L1: the status the caller decided on; a bill that moved since refuses `status_changed`. */
+  expectStatus?: string;
 }
 
 /** Abort a write transaction with a structured cause, so nothing is memoised on a rejection. */
-class BillAbort {
+export class BillAbort {
   constructor(public readonly result: Result) {}
 }
 
-function runGuarded(body: () => Result): Result {
+export function runGuarded(body: () => Result): Result {
   try {
     return body();
   } catch (e) {
@@ -265,6 +281,8 @@ function resolveVendor(ctx: WorkspaceContext, vendorId: unknown): { id: string; 
   // §H-TENANT: a foreign contact and a nonexistent one get the SAME answer, so no id is probeable
   // across tenants.
   if (row === undefined) return err('needs_vendor', { field: 'vendorId', reason: 'unknown' });
+  const erased = erasedContactRefusal(ctx, vendorId, 'vendorId');
+  if (erased !== null) return erased;
   if (row.merged_into_id !== null) {
     return err('needs_vendor', {
       field: 'vendorId',
@@ -373,7 +391,11 @@ export function validatePaymentReference(
   return { kind, reference: compact, message: text };
 }
 
-/** D237 (kr-dup-bill): the live bills of this supplier that already carry this invoice number. */
+/**
+ * D237 (kr-dup-bill): the live bills of this supplier that carry exactly this invoice number (case and outer spaces
+ * aside). The import SKIPS on it and `refuse` refuses on it, so it stays narrow: a skipped or refused bill is a missing
+ * bill. The wider look is `possibleDuplicates`, which only names.
+ */
 export function billsWithSameNumber(ctx: WorkspaceContext, vendorId: string, vendorReference: string | undefined | null, exceptId?: string): string[] {
   if (typeof vendorReference !== 'string' || vendorReference.trim().length === 0) return [];
   // Over the merge IDENTITY: a duplicate filed under a merged-away supplier is still the same supplier's.
@@ -389,24 +411,146 @@ export function billsWithSameNumber(ctx: WorkspaceContext, vendorId: string, ven
   return rows.map((r) => r.id);
 }
 
+/** Why an earlier bill looks like the same one (US-A17.19). A reason names, it never refuses by itself. */
+export type DuplicateReason = 'same_number' | 'similar_number' | 'same_amount_and_day';
+export interface PossibleDuplicate {
+  vendorBillId: string;
+  vendorReference: string | null;
+  /** The strongest first. */
+  reasons: DuplicateReason[];
+}
+
 /**
- * D237 (kr-dup-bill): `bills.duplicate_check`. `warn` answers the earlier bills beside the result, `refuse`
- * refuses until the caller confirms (`confirmDuplicate`), `off` checks nothing.
+ * The groups of letters and digits in an invoice number: «2026/0815», «2026-0815» and «2026 / 0815» are the same
+ * three ways. Without the separators («20260815») it is only SIMILAR, because «1-12» and «11-2» would meet there too.
+ * Leading zeros count: «0815» is not «815». Invisible format characters do not. A number of signs only has no groups
+ * and is the same as itself alone.
  */
-function duplicateGate(ctx: WorkspaceContext, vendorId: string, input: CreateVendorBillInput): { refused: Result } | { duplicates: string[] } {
+export function numberGroups(vendorReference: string | null | undefined): string[] {
+  return typeof vendorReference === 'string' ? (normalizeText(vendorReference, 'NFKC').replace(/\p{Cf}/gu, '').toUpperCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []) : [];
+}
+
+interface DuplicateProbe {
+  vendorReference?: string | null | undefined;
+  /** Left out where only the number is asked about (a corrected reference). */
+  billDate?: string;
+  currency?: string;
+  grossMinor?: number;
+}
+
+/** US-A17.19 (kr-dup-bill): the live bills of this supplier that may be the same bill, each with its reasons. */
+function possibleDuplicates(ctx: WorkspaceContext, vendorId: string, probe: DuplicateProbe, exceptId?: string): PossibleDuplicate[] {
+  const wanted = numberGroups(probe.vendorReference);
+  const written = typeof probe.vendorReference === 'string' ? probe.vendorReference.trim() : '';
+  const bySum = probe.billDate !== undefined && probe.currency !== undefined && probe.grossMinor !== undefined;
+  if (written === '' && !bySum) return [];
+  const identity = mergeIdentityRows(ctx, resolveContactRef(ctx, vendorId)?.id ?? vendorId);
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT id, vendor_reference, bill_date, currency, gross_minor FROM vendor_bill
+        WHERE workspace_id = ? AND contact_id IN (${identity.map(() => '?').join(', ')}) AND status <> 'void' AND id <> ?
+        ORDER BY created_at, rowid`,
+    )
+    .all(ctx.workspaceId, ...identity, exceptId ?? '') as { id: string; vendor_reference: string | null; bill_date: string; currency: string; gross_minor: number }[];
+  const found: PossibleDuplicate[] = [];
+  for (const row of rows) {
+    const reasons: DuplicateReason[] = [];
+    const theirs = numberGroups(row.vendor_reference);
+    if (written !== '' && row.vendor_reference?.trim().toUpperCase() === written.toUpperCase()) reasons.push('same_number');
+    else if (wanted.length > 0 && theirs.length > 0) {
+      if (theirs.join('\u0000') === wanted.join('\u0000')) reasons.push('same_number');
+      else if (theirs.join('') === wanted.join('')) reasons.push('similar_number');
+    }
+    if (bySum && row.bill_date === probe.billDate && row.currency === probe.currency && row.gross_minor === probe.grossMinor) reasons.push('same_amount_and_day');
+    if (reasons.length > 0) found.push({ vendorBillId: row.id, vendorReference: row.vendor_reference, reasons });
+  }
+  // The strongest first, the newest first among equals, and never more than an answer can carry.
+  const rank = (d: PossibleDuplicate): number => (d.reasons.includes('same_number') ? 0 : d.reasons.includes('similar_number') ? 1 : 2);
+  return found.reverse().sort((a, b) => rank(a) - rank(b)).slice(0, POSSIBLE_DUPLICATES_MAX);
+}
+/** The most earlier bills one answer names. */
+const POSSIBLE_DUPLICATES_MAX = 20;
+
+/** The supplier of a bill as it stands today, through a merge. */
+function supplierOf(ctx: WorkspaceContext, bill: { contact_id: string }): string {
+  return resolveContactRef(ctx, bill.contact_id)?.id ?? bill.contact_id;
+}
+
+/** The two members an answer carries when an earlier bill may be the same one; nothing at all when none is. */
+function duplicateAnswer(duplicates: PossibleDuplicate[]): { possibleDuplicateOf?: string[]; possibleDuplicates?: PossibleDuplicate[] } {
+  return duplicates.length > 0 ? { possibleDuplicateOf: duplicates.map((d) => d.vendorBillId), possibleDuplicates: duplicates } : {};
+}
+
+/**
+ * US-A17.19 (kr-dup-bill): `bills.duplicate_check`. `warn` answers the earlier bills beside the result, `refuse`
+ * refuses until the caller confirms (`confirmDuplicate`), `off` checks nothing. `refuse` refuses exactly what it always
+ * did, the number as written (case and outer spaces aside): not every door can confirm (the import, a captured bill, a
+ * recurring bill, a waiting proposal), so anything wider would shut out a bill that is fine. The wider look is named.
+ */
+function duplicateGate(
+  ctx: WorkspaceContext, vendorId: string, probe: DuplicateProbe, confirmed: boolean, exceptId?: string,
+): { refused: Result } | { duplicates: PossibleDuplicate[] } {
   const mode = getSetting<string>(ctx, 'bills.duplicate_check');
   if (mode === 'off') return { duplicates: [] };
-  const duplicates = billsWithSameNumber(ctx, vendorId, input.vendorReference);
-  if (duplicates.length > 0 && mode === 'refuse' && input.confirmDuplicate !== true) {
+  const sameNumber = mode === 'refuse' && !confirmed ? billsWithSameNumber(ctx, vendorId, probe.vendorReference, exceptId) : [];
+  if (sameNumber.length > 0) {
     return {
       refused: err('possible_duplicate', {
-        vendorReference: input.vendorReference,
-        duplicateOf: duplicates,
+        ...(exceptId !== undefined ? { vendorBillId: exceptId } : {}),
+        vendorReference: probe.vendorReference,
+        duplicateOf: sameNumber,
         hint: 'this supplier already sent a bill with this number; pass confirmDuplicate:true if it is a different bill',
       }),
     };
   }
-  return { duplicates };
+  return { duplicates: possibleDuplicates(ctx, vendorId, probe, exceptId) };
+}
+
+/**
+ * US-A46.97: the same question over the inbox of a group company, inside the write's transaction, so of two bills at once
+ * the second meets the first. A refusal throws and leaves nothing.
+ */
+function icGate(ctx: WorkspaceContext, prepared: PreparedBill, vendorReference: string | null | undefined, confirmed: boolean, own: { exceptBillId?: string; ownCaptureId?: string } = {}): ReturnType<typeof icDuplicateVerdict> {
+  const verdict = icDuplicateVerdict(ctx, { vendorId: prepared.vendor.id, vendorReference, currency: prepared.currency, grossMinor: prepared.figures.grossMinor, netMinor: prepared.figures.netMinor, ...own }, confirmed);
+  if (verdict.refused !== undefined) throw new BillAbort(verdict.refused);
+  return verdict;
+}
+
+/**
+ * One `confirmDuplicate` answers both looks, so a refusal of the first names what the second would ask as well: the
+ * partner's invoice, where its paper is filed, its draft and its bills (US-A46.97).
+ */
+function bothQuestions(ctx: WorkspaceContext, refused: Result, prepared: PreparedBill, vendorReference: string | null | undefined, own: { exceptBillId?: string; ownCaptureId?: string } = {}): Result {
+  const partner = icDuplicateVerdict(ctx, { vendorId: prepared.vendor.id, vendorReference, currency: prepared.currency, grossMinor: prepared.figures.grossMinor, netMinor: prepared.figures.netMinor, ...own }, false).refused as (Result & Record<string, unknown>) | undefined;
+  if (partner === undefined) return refused;
+  const first = refused as Result & Record<string, unknown>;
+  const ids = (r: Record<string, unknown>): unknown[] => (Array.isArray(r.duplicateOf) ? r.duplicateOf : []);
+  return { ...partner, ...first, duplicateOf: [...new Set([...ids(first), ...ids(partner)])], hint: `${String(first.hint)}; ${String(partner.hint)}` } as Result;
+}
+
+/** Both looks at an earlier bill in one answer: the supplier's own numbers, and the partner's inbox. */
+function duplicatesTold(duplicates: PossibleDuplicate[], verdict: ReturnType<typeof icDuplicateVerdict>): Record<string, unknown> {
+  const byNumber = duplicateAnswer(duplicates);
+  const ids = [...new Set([...(byNumber.possibleDuplicateOf ?? []), ...(verdict.answer.possibleDuplicateOf ?? [])])];
+  return { ...verdict.answer, ...byNumber, ...(ids.length > 0 ? { possibleDuplicateOf: ids } : {}) };
+}
+
+/** What a prepared bill is compared by. */
+function duplicateProbeOf(prepared: { billDate: string; currency: string; figures: BillFigures }, vendorReference: string | null | undefined): DuplicateProbe {
+  return { vendorReference, billDate: prepared.billDate, currency: prepared.currency, grossMinor: prepared.figures.grossMinor };
+}
+
+/** D340 (bills-typo): `{ unusualValues }` for a write's answer when a date or the rate looks mistyped, else nothing. */
+function typoAnswer(ctx: WorkspaceContext, input: CreateVendorBillInput, prepared: { billDate: string; dueDate: string; supplyDate: string; currency: string }): Record<string, unknown> {
+  const unusual = unusualBillValues(ctx, {
+    billDate: prepared.billDate,
+    dueDate: prepared.dueDate,
+    supplyDate: prepared.supplyDate,
+    receivedDate: input.receivedDate ?? null,
+    currency: prepared.currency,
+    fxRate: input.fxRate ?? null,
+  });
+  return unusual.length > 0 ? { unusualValues: unusual } : {};
 }
 
 /** D237: the payment reference, message and head fields of a draft, written right after its insert. */
@@ -416,16 +560,42 @@ function writeBillExtras(ctx: WorkspaceContext, id: string, input: CreateVendorB
   ctx.store.db
     .prepare(
       `UPDATE vendor_bill SET payment_reference_kind = ?, payment_reference = ?, payment_message = ?,
-              title = ?, note = ?, owner_actor = ?, received_date = ? WHERE workspace_id = ? AND id = ?`,
+              title = ?, note = ?, owner_actor = ?, received_date = ?, tax_stated_minor = ?, without_bill = ? WHERE workspace_id = ? AND id = ?`,
     )
-    .run(ref.kind, ref.reference, ref.message, input.title ?? null, input.note ?? null, input.ownerActor ?? null, input.receivedDate ?? null, ctx.workspaceId, id);
+    .run(ref.kind, ref.reference, ref.message, input.title ?? null, input.note ?? null, input.ownerActor ?? null, input.receivedDate ?? null, input.taxAmountMinor ?? null, input.withoutBill === true ? 1 : 0, ctx.workspaceId, id);
   return null;
+}
+
+/** D342 point 6: a payment without a bill is a new kind of row, so the company switches it on first. */
+function withoutBillGate(ctx: WorkspaceContext, input: CreateVendorBillInput): Result | null {
+  if (input.withoutBill === undefined || input.withoutBill === false) return null;
+  if (typeof input.withoutBill !== 'boolean') return err('invalid_input', { field: 'withoutBill' });
+  if (getSetting<string>(ctx, 'creditor_payments.without_bill') === 'on') return null;
+  return err('setting_off', { setting: 'creditor_payments.without_bill', field: 'withoutBill', hint: 'the company has not switched payments without a bill on' });
+}
+
+/** What a payment without a bill cannot carry: it is one amount on one account, with a purpose instead of a number. */
+function withoutBillShape(input: CreateVendorBillInput): Result | null {
+  const refused = (field: string, reason: string): Result => err('invalid_input', { field, reason, withoutBill: true });
+  if (typeof input.title !== 'string' || input.title.trim() === '') return refused('title', 'say what is paid: there is no bill that does');
+  if (input.lines !== undefined) return refused('lines', 'one amount on one account');
+  if (input.printedTotals !== undefined) return refused('printedTotals', 'nothing was printed');
+  if ((input.taxCode ?? 'none') !== 'none') return refused('taxCode', 'input VAT needs a bill');
+  if ((input.taxAmountMinor ?? null) !== null) return refused('taxAmountMinor', 'input VAT needs a bill');
+  if ((input.retentionMinor ?? null) !== null || (input.retentionRateBp ?? null) !== null) return refused('retentionMinor', 'a retention needs a bill');
+  if (input.projectId !== undefined) return refused('projectId', 'a project counts bills');
+  return null;
+}
+
+/** An account the company keeps its money on: moving money between two of them is a transfer, not a debt. */
+function isOwnMoneyAccount(ctx: WorkspaceContext, accountId: string): boolean {
+  return ctx.store.db.prepare('SELECT 1 AS p FROM bank_account WHERE workspace_id = ? AND ledger_account_id = ? LIMIT 1').get(ctx.workspaceId, accountId) !== undefined;
 }
 
 /** D237 (kr-ch-uid-check): a Swiss UID (CHE plus nine digits) and its mod-11 check digit, offline (A07's rule). */
 const UID_WEIGHTS = [5, 4, 3, 2, 7, 6, 5, 4] as const;
 export function swissUidValid(raw: string): boolean {
-  const compact = raw.toUpperCase().replace(/\s*(MWST|TVA|IVA|HR)\s*$/, '').replace(/[^A-Z0-9]/g, '');
+  const compact = raw.toUpperCase().replace(/(?<!\s)\s*(MWST|TVA|IVA|HR)\s*$/, '').replace(/[^A-Z0-9]/g, '');
   if (!/^CHE\d{9}$/.test(compact)) return false;
   const digits = compact.slice(3);
   let sum = 0;
@@ -451,8 +621,8 @@ function missingRequired(ctx: WorkspaceContext, bill: VendorBillRow): string | n
   const raw = String(getSetting<string>(ctx, 'bills.required_on_post') ?? '');
   const wanted = raw.split(',').map((s) => s.trim()).filter((s) => s !== '');
   const has: Record<string, boolean> = {
-    receipt: bill.receipt_ref !== null || (ctx.store.db.prepare("SELECT 1 AS p FROM stored_file WHERE workspace_id = ? AND entity_kind = 'vendor_bill' AND entity_id = ? LIMIT 1").get(ctx.workspaceId, bill.id) !== undefined),
-    vendor_reference: bill.vendor_reference !== null && bill.vendor_reference.trim() !== '',
+    receipt: bill.without_bill === 1 || bill.receipt_ref !== null || (ctx.store.db.prepare("SELECT 1 AS p FROM stored_file WHERE workspace_id = ? AND entity_kind = 'vendor_bill' AND entity_id = ? LIMIT 1").get(ctx.workspaceId, bill.id) !== undefined),
+    vendor_reference: bill.without_bill === 1 || bill.vendor_reference !== null && bill.vendor_reference.trim() !== '',
     due_date: bill.due_date !== null,
     supply_date: bill.supply_date !== null,
     title: (bill.title ?? '').trim() !== '',
@@ -492,6 +662,13 @@ interface BillFigures {
  * for Einfuhrsteuer. Deriving it from the legs means the debt and the ledger cannot disagree even when
  * a future A05 kind books a shape neither of them anticipated.
  */
+/** D340 point 3: a refused VAT difference names the setting and the company's own limit, never only the engine's cap. */
+function withVatChangeSetting(ctx: WorkspaceContext, refused: Result): Result {
+  if (refused.ok || refused.error !== 'vat_change_too_large') return refused;
+  const maxMinor = getSetting<number>(ctx, 'bills.vat_change_max_rappen');
+  return { ...refused, maxMinor, setting: 'bills.vat_change_max_rappen' } as Result;
+}
+
 function figuresFor(
   ctx: WorkspaceContext,
   input: {
@@ -502,6 +679,8 @@ function figuresFor(
     expenseAccountId: string;
     payableAccountId: string;
     costCenterId?: string | undefined;
+    /** D340 point 3 (bills-vat): the VAT as the paper states it, within `bills.vat_change_max_rappen`. */
+    statedTaxMinor?: number | null | undefined;
   },
 ): BillFigures | Result {
   // D237: "keine MWST" is stored on the bill as the deliberate `none` (so a later post sees the choice was
@@ -512,8 +691,14 @@ function figuresFor(
     amountIsGross: input.amountIsGross,
     taxCode: input.taxCode,
     supplyDate: input.supplyDate,
+    statedTaxMinor: input.statedTaxMinor ?? null,
   });
-  if (!computed.ok) return computed;
+  if (!computed.ok) return withVatChangeSetting(ctx, computed);
+  const changedFrom = computed.computedTaxMinor as number | undefined;
+  const maxMinor = getSetting<number>(ctx, 'bills.vat_change_max_rappen');
+  if (changedFrom !== undefined && Math.abs((computed.taxMinor as number) - changedFrom) > maxMinor) {
+    return withVatChangeSetting(ctx, err('vat_change_too_large', { statedMinor: computed.taxMinor, computedMinor: changedFrom, maxMinor }));
+  }
 
   let lines: VatJournalLine[];
   try {
@@ -525,6 +710,7 @@ function figuresFor(
       taxCode: input.taxCode,
       direction: 'input',
       supplyDate: input.supplyDate,
+      statedTaxMinor: input.statedTaxMinor ?? null,
       ...(input.costCenterId !== undefined ? { costCenterId: input.costCenterId } : {}),
     });
   } catch (e) {
@@ -571,6 +757,22 @@ interface PreparedBill {
   figures: BillFigures;
   /** A45: the priced lines of a bill with lines. */
   priced?: PricedLine[];
+  /** The printed-figures check, when the caller stated `printedTotals`. */
+  figuresCheck?: FiguresCheckStatus;
+}
+
+/** The printed-figures check of a prepared bill: the bill with its status, or the refusal. */
+function withPrintedCheck(ctx: WorkspaceContext, input: CreateVendorBillInput, prepared: PreparedBill): PreparedBill | Result {
+  if (input.printedTotals === undefined) return prepared;
+  const f = prepared.figures;
+  const checked = checkPrintedFigures(
+    input.printedTotals,
+    { netMinor: f.netMinor, taxAmountMinor: f.taxAmountMinor, grossMinor: f.grossMinor, payableMinor: f.payableMinor },
+    getSetting<number>(ctx, 'belege.vat_delta_tolerance_rappen'),
+    prepared.priced !== undefined ? null : prepared.amountIsGross ? 'total' : 'net',
+  );
+  if ('ok' in checked) return checked;
+  return { ...prepared, figuresCheck: checked.status };
 }
 
 /** A45: one line's own checks (account, cost centre, project, the input-side code), as a head-only bill is checked. */
@@ -587,6 +789,8 @@ function checkBillLine(ctx: WorkspaceContext, line: VendorBillLineInput, field: 
   if (line.splits !== undefined && line.splits.length > 0) {
     if (getSetting<string>(ctx, 'bills.line_split') !== 'on') return err('invalid_input', { field: `${field}.splits`, reason: 'bills.line_split is off' });
     for (const [k, sp] of line.splits.entries()) {
+      // D285 wo-bill-project (F10): a split's project is checked as the line's is.
+      if (sp.projectId !== undefined && readProject(ctx, sp.projectId) === undefined) return err('invalid_reference', { field: `${field}.splits[${k}].projectId` });
       if (sp.costCenterId === undefined) continue;
       const cc = ctx.store.db.prepare('SELECT archived FROM cost_center WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, sp.costCenterId) as { archived: number } | undefined;
       if (cc === undefined || cc.archived === 1) return err('invalid_reference', { field: `${field}.splits[${k}].costCenterId` });
@@ -617,6 +821,7 @@ function linesFigures(
         expenseAccountId: l.accountId,
         payableAccountId: payableId,
         ...(l.costCenterId !== undefined ? { costCenterId: l.costCenterId } : {}),
+        statedTaxMinor: l.statedTaxMinor,
       });
       return 'ok' in f ? f : f;
     },
@@ -632,10 +837,42 @@ function asBillFigures(f: LinesFigures): BillFigures {
     payableMinor: f.payableMinor,
     lines: f.lines,
     vorsteuerDeductible: f.vorsteuerDeductible,
-    kind: 'input',
+    kind: f.hasInputTax ? 'input' : 'none',
     formLine: null,
     rateBp: 0,
   };
+}
+
+/**
+ * D285 wo-project-cc (`billing.project_cost_centre`, off by default): the input with the project's cost centre filled in
+ * where a head, line or split names a project and no cost centre. Applied before `prepare` by every writer, so the
+ * stored draft and the posting carry the same cost centre. A cost centre the bill names always wins.
+ */
+function withProjectCostCentre(ctx: WorkspaceContext, input: CreateVendorBillInput): CreateVendorBillInput {
+  if (getSetting<string>(ctx, 'billing.project_cost_centre') !== 'on') return input;
+  {
+    const headCc = input.costCenterId ?? (typeof input.projectId === 'string' ? projectCostCenterDefault(ctx, input.projectId) : undefined);
+    input = { ...input, ...(headCc !== undefined ? { costCenterId: headCc } : {}) };
+    if (Array.isArray(input.lines)) {
+      input = {
+        ...input,
+        lines: input.lines.map((raw) => {
+          if (raw === null || typeof raw !== 'object') return raw;
+          const l = raw as VendorBillLineInput;
+          // The line's own project first; a line for the head's project takes the head's cost centre (the one the bill
+          // names, else the project's); a line for no project is left as it is.
+          const lineCc =
+            l.costCenterId ??
+            (typeof l.projectId === 'string' ? projectCostCenterDefault(ctx, l.projectId) : typeof input.projectId === 'string' ? input.costCenterId : undefined);
+          const splits = Array.isArray(l.splits)
+            ? l.splits.map((sp) => (sp !== null && typeof sp === 'object' && sp.costCenterId === undefined && sp.projectId !== undefined ? { ...sp, ...(projectCostCenterDefault(ctx, sp.projectId) !== undefined ? { costCenterId: projectCostCenterDefault(ctx, sp.projectId) as string } : {}) } : sp))
+            : l.splits;
+          return { ...l, ...(lineCc !== undefined ? { costCenterId: lineCc } : {}), ...(splits !== undefined ? { splits } : {}) };
+        }),
+      };
+    }
+  }
+  return input;
 }
 
 function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedBill | Result {
@@ -645,6 +882,9 @@ function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedB
     const first = input.lines[0] as VendorBillLineInput | undefined;
     input = { ...input, expenseAccountId: typeof first?.accountId === 'string' ? first.accountId : '', amountMinor: 1, taxCode: typeof first?.taxCode === 'string' ? first.taxCode : null };
   }
+  const withoutBill = input.withoutBill === true;
+  const shape = withoutBill ? withoutBillShape(input) : null;
+  if (shape !== null) return shape;
   const guard =
     requireString(input.vendorId, 'vendorId') ??
     requireDate(input.billDate, 'billDate') ??
@@ -674,6 +914,8 @@ function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedB
   if (input.fxRate !== undefined && input.fxRate !== null && parseRate(input.fxRate) === null) {
     return err('invalid_input', { field: 'fxRate' });
   }
+  const printedShape = printedTotalsRefusal(input.printedTotals);
+  if (printedShape) return printedShape;
 
   const vendor = resolveVendor(ctx, input.vendorId);
   if ('ok' in vendor) return vendor;
@@ -689,17 +931,17 @@ function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedB
   if (expense === undefined || expense.archived === 1) {
     return err('needs_account', { field: 'expenseAccountId', reason: expense === undefined ? 'unknown' : 'archived' });
   }
-  if (!EXPENSE_ACCOUNT_TYPES.has(expense.type)) {
+  if (!(withoutBill ? WITHOUT_BILL_ACCOUNT_TYPES : EXPENSE_ACCOUNT_TYPES).has(expense.type)) {
     // A purchase is a cost or a capitalised asset. Debiting revenue or equity with a supplier bill
     // balances and reports nonsense, and the operator cannot see it in the totals.
     return err('needs_account', {
       field: 'expenseAccountId',
-      reason: 'not_an_expense_or_asset_account',
+      reason: withoutBill ? 'an_income_account' : 'not_an_expense_or_asset_account',
       accountNumber: expense.number,
       accountType: expense.type,
     });
   }
-  if (RESERVED_EXPENSE_ACCOUNTS.has(expense.number)) {
+  if (RESERVED_EXPENSE_ACCOUNTS.has(expense.number) || (withoutBill && isOwnMoneyAccount(ctx, expense.id))) {
     // 1170 and 1171 are asset accounts, so they PASS the type check, and booking the cost side of a
     // bill onto one would silently double the Vorsteuer figure this module then reads back off the
     // entry. 2000 would corrupt the payable the same way, and 2200 would put purchase tax on the
@@ -732,7 +974,7 @@ function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedB
 
   const billDate = input.billDate;
   const supplyDate = input.supplyDate ?? billDate;
-  const taxCode = input.taxCode ?? null;
+  const taxCode = withoutBill ? 'none' : input.taxCode ?? null;
   const missingCode = refuseMissingTaxCode(ctx, taxCode, supplyDate);
   if (missingCode) return missingCode;
   const sideErr = guardTaxCodeSide(ctx, taxCode, supplyDate);
@@ -743,6 +985,9 @@ function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedB
   if (typeof currency !== 'string') return err('invalid_input', { field: 'currency' });
 
   const amountIsGross = input.amountIsGross ?? true;
+  if (input.lines !== undefined && (input.taxAmountMinor ?? null) !== null) {
+    return err('invalid_input', { field: 'taxAmountMinor', reason: 'bill_has_lines', hint: 'each line states its own taxAmountMinor' });
+  }
   const figures = figuresFor(ctx, {
     amountMinor: input.amountMinor,
     amountIsGross,
@@ -751,6 +996,7 @@ function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedB
     expenseAccountId: expense.id,
     payableAccountId: payable.id,
     ...(input.costCenterId !== undefined ? { costCenterId: input.costCenterId } : {}),
+    statedTaxMinor: input.taxAmountMinor,
   });
   if ('ok' in figures) return figures;
 
@@ -758,7 +1004,7 @@ function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedB
     const lf = linesFigures(ctx, input.lines, amountIsGross, supplyDate, payable.id);
     if ('ok' in lf) return lf;
     const headAccount = readAccount(ctx, lf.headAccountId) as AccountRow;
-    return {
+    return withPrintedCheck(ctx, input, {
       vendor,
       expense: headAccount,
       payable,
@@ -770,10 +1016,10 @@ function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedB
       taxCode: lf.headTaxCode,
       figures: asBillFigures(lf),
       priced: lf.priced,
-    };
+    });
   }
 
-  return {
+  return withPrintedCheck(ctx, input, {
     vendor,
     expense,
     payable,
@@ -784,7 +1030,7 @@ function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedB
     amountIsGross,
     taxCode,
     figures,
-  };
+  });
 }
 
 // --- createVendorBill -----------------------------------------------------------------------------
@@ -795,7 +1041,7 @@ function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedB
  * This is the agent's entry point (P8): an agent drafts and a human posts, so the two-step pair is
  * what keeps an unattended caller draft-first by default. `recordExpense` is the human one-shot.
  */
-export function createVendorBill(ctx: WorkspaceContext, input: CreateVendorBillInput): Result {
+export function createVendorBill(ctx: WorkspaceContext, input: CreateVendorBillInput, from: { captureId?: string; ownFieldsFollow?: boolean } = {}): Result {
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
 
@@ -820,15 +1066,21 @@ export function createVendorBill(ctx: WorkspaceContext, input: CreateVendorBillI
     });
   }
 
+  const off = withoutBillGate(ctx, input);
+  if (off !== null) return off;
+  const fill = fillBillLinesFromItems(ctx, input);
+  input = withProjectCostCentre(ctx, fill.input);
   const prepared = prepare(ctx, input);
-  if ('ok' in prepared) return prepared;
-  const dup = duplicateGate(ctx, prepared.vendor.id, input);
-  if ('refused' in dup) return dup.refused;
+  if ('ok' in prepared) return withFillWarnings(prepared, fill.warnings);
+  const dup = duplicateGate(ctx, prepared.vendor.id, duplicateProbeOf(prepared, input.vendorReference), input.confirmDuplicate === true);
+  if ('refused' in dup) return bothQuestions(ctx, dup.refused, prepared, input.vendorReference, from.captureId === undefined ? {} : { ownCaptureId: from.captureId });
 
   // `runGuarded`: a receipt refusal (R1) thrown from `insertDraft` rolls the bill back, never memoised.
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'create_vendor_bill', () => {
-      const id = insertDraft(ctx, input, prepared);
+      const partner = icGate(ctx, prepared, input.vendorReference, input.confirmDuplicate === true, from.captureId === undefined ? {} : { ownCaptureId: from.captureId });
+      const id = insertDraft(ctx, input, prepared, from.ownFieldsFollow);
+      recordIcOverride(ctx, id, partner);
       ctx.audit.record({
         entityKind: 'vendor_bill',
         entityId: id,
@@ -839,13 +1091,17 @@ export function createVendorBill(ctx: WorkspaceContext, input: CreateVendorBillI
       return ok({
         vendorBill: vendorBillEcho(ctx, id),
         vendorBillId: id,
-        ...(dup.duplicates.length > 0 ? { possibleDuplicateOf: dup.duplicates } : {}),
+        ...ownFieldsTold(ctx, 'vendor_bill', id),
+        ...duplicatesTold(dup.duplicates, partner),
+        ...typoAnswer(ctx, input, prepared),
+        ...(prepared.figuresCheck !== undefined ? { figuresCheck: prepared.figuresCheck } : {}),
+        ...(fill.warnings.length > 0 ? { warnings: fill.warnings } : {}),
       });
     }),
   );
 }
 
-function insertDraft(ctx: WorkspaceContext, input: CreateVendorBillInput, prepared: PreparedBill): string {
+function insertDraft(ctx: WorkspaceContext, input: CreateVendorBillInput, prepared: PreparedBill, ownFieldsFollow = false): string {
   const id = ctx.ids.next('vbill');
   ctx.store.db
     .prepare(
@@ -889,6 +1145,11 @@ function insertDraft(ctx: WorkspaceContext, input: CreateVendorBillInput, prepar
   const retention = writeRetention(ctx, id, input);
   if (retention !== null) throw new BillAbort(retention);
   linkPointedReceipt(ctx, input.receiptRef, id);
+  // The copy of a corrected bill says what that bill says, no start value and no question of its own (`carryBeside`).
+  if (ownFieldsFollow) return id;
+  const own = beginOwnFields(ctx, 'vendor_bill', input.customFields);
+  if (!own.ok) throw new BillAbort(own);
+  own.store(id);
   return id;
 }
 
@@ -921,8 +1182,15 @@ export function postVendorBill(ctx: WorkspaceContext, input: PostVendorBillInput
   const guard =
     requireString(input.vendorBillId, 'vendorBillId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
+  const expected = input.expectedFingerprint;
+  if (expected !== undefined && (typeof expected !== 'string' || expected.trim() === '')) {
+    return err('invalid_input', { field: 'expectedFingerprint', reason: 'a non-empty fingerprint string, as the bill read answers it' });
+  }
 
   const scopedKey = JSON.stringify(['post_vendor_bill', input.vendorBillId, input.idempotencyKey]);
+  // Critic 18.12.2026 F4 sweep (defect repair): the read and the guards run in the IMMEDIATE transaction that posts,
+  // so the figures posted are the row as it stands at commit, never a snapshot another writer changed.
+  return runGuarded(() => ctx.store.tx(() => {
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'post_vendor_bill');
   if (replayed !== undefined) return replayed;
 
@@ -935,16 +1203,32 @@ export function postVendorBill(ctx: WorkspaceContext, input: PostVendorBillInput
     return err('already_posted', { vendorBillId: bill.id, entryId: bill.entry_id });
   }
   if (bill.status === 'void') return err('already_void', { vendorBillId: bill.id });
+  // Round 4 (defect repair, the last instance of the class): the person's Buchen books the bill they saw or
+  // nothing. Compared inside this IMMEDIATE transaction, so no other connection writes between it and the post.
+  if (expected !== undefined) {
+    const actual = approvalFingerprintOf(ctx, bill);
+    if (actual !== expected) {
+      return err('approval_version_mismatch', {
+        vendorBillId: bill.id,
+        expectedFingerprint: expected,
+        actualFingerprint: actual,
+        hint: 'the bill changed after it was read; read it again and post what it says now',
+      });
+    }
+  }
 
-  return runGuarded(() =>
-    ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'post_vendor_bill', () => {
+  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'post_vendor_bill', () => {
       const posted = postBillRow(ctx, bill);
       if (!posted.ok) throw new BillAbort(posted);
       settleBillMatches(ctx, bill.id); // D236 e16: a draft's preview match consumes now (the match slice's seam)
       followItemCostOnBillPost(ctx, bill.id); // D236 ek-use-item-cost on_bill (the W3PO slice's seam; a no-op unless set)
-      return posted;
-    }),
-  );
+      // US-A17.19: another bill may have arrived since the draft. Named, never refused here: `refuse` asked at the draft.
+      const duplicates = getSetting<string>(ctx, 'bills.duplicate_check') === 'off'
+        ? []
+        : possibleDuplicates(ctx, supplierOf(ctx, bill), { vendorReference: bill.vendor_reference, billDate: bill.bill_date, currency: bill.currency, grossMinor: bill.gross_minor }, bill.id);
+      return duplicates.length > 0 ? ok({ ...(posted as Record<string, unknown>), ...duplicateAnswer(duplicates) }) : posted;
+    });
+  }));
 }
 
 /**
@@ -953,19 +1237,49 @@ export function postVendorBill(ctx: WorkspaceContext, input: PostVendorBillInput
  * ONE implementation, which is what makes the spec's §8 claim ("`recordExpense` produces an identical
  * posting to a separate create + post pair") a property of the code rather than a promise about it.
  */
-function postBillRow(ctx: WorkspaceContext, bill: VendorBillRow): Result {
+/**
+ * What a bill WOULD post, computed and never written: the entry date (under the active `bills.vat_period_date`),
+ * the journal lines with their accounts, VAT codes, rates, amounts and dimensions, the retention leg and the FX
+ * rate. `postBillRow` posts exactly this plan, and `approvalFingerprintOf` hashes it, so the approval fingerprint
+ * derives from what posts and a new posting input cannot be left out of it (critic 18.12.2026, F1/F3).
+ */
+interface BillPostingPlan {
+  entryDate: string;
+  figures: BillFigures;
+  base: string;
+  fx: { rate: string };
+  payableAccountId: string;
+}
+
+/**
+ * The day a bill books on (D237, kr-head-received-date): the bill date, or under `bills.vat_period_date` = received_date
+ * the Eingangsdatum where the bill carries one, and with it the Vorsteuer period. The posting and the seal of a year
+ * (`checklists/yearDrafts.ts`) both ask here, so a year never waits for another day than the one that books.
+ */
+export function billPostingDay(ctx: WorkspaceContext, bill: { readonly bill_date: string; readonly received_date?: string | null }): string {
+  return getSetting<string>(ctx, 'bills.vat_period_date') === 'received_date' ? (bill.received_date ?? bill.bill_date) : bill.bill_date;
+}
+
+/** The day a booked bill's entry carries. */
+function billPostingDayOf(ctx: WorkspaceContext, bill: VendorBillRow): string {
+  return (ctx.store.db.prepare('SELECT date FROM journal_entry WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, bill.entry_id) as { date: string }).date;
+}
+
+function planBillPosting(ctx: WorkspaceContext, bill: VendorBillRow): BillPostingPlan | Result {
   const payable = resolvePayableAccount(ctx);
   if ('ok' in payable) return payable;
   // D237 (kr-head-required, off by default): the members a bill must carry before it posts.
   const missing = missingRequired(ctx, bill);
   if (missing !== null) return err('missing_required_field', { vendorBillId: bill.id, field: missing, hint: 'bills.required_on_post asks for it before the bill posts' });
-  // D237 (kr-head-received-date, off by default): under received_date the Eingangsdatum dates the posting, and with it
-  // the Vorsteuer period; the rate still follows the supply date and the FX rate the bill date.
-  const entryDate = getSetting<string>(ctx, 'bills.vat_period_date') === 'received_date' && (bill.received_date ?? null) !== null ? (bill.received_date as string) : bill.bill_date;
+  // The rate still follows the supply date and the FX rate the bill date.
+  const entryDate = billPostingDay(ctx, bill);
 
   const supplyDate = bill.supply_date ?? bill.bill_date;
   // A45: a bill with lines is priced from its stored lines, each through the checks a head-only bill passes.
   const stored = storedLines(ctx, bill.id);
+  const marker = markerOf(ctx, bill.id);
+  const unfit = marker === undefined ? null : markedBillRefusal(ctx, marker, bill, stored, retentionOf(ctx, bill.id));
+  if (unfit !== null) return unfit;
   const lined = stored.length > 0 ? linesFigures(ctx, linesAsInput(stored), bill.amount_is_gross === 1, supplyDate, payable.id) : null;
   if (lined !== null && 'ok' in lined) return lined;
   if (lined === null) {
@@ -983,6 +1297,7 @@ function postBillRow(ctx: WorkspaceContext, bill: VendorBillRow): Result {
     expenseAccountId: bill.expense_account_id,
     payableAccountId: payable.id,
     ...(bill.cost_center_id !== null ? { costCenterId: bill.cost_center_id } : {}),
+    statedTaxMinor: bill.tax_stated_minor,
   });
   if ('ok' in figures) return figures;
 
@@ -1013,14 +1328,199 @@ function postBillRow(ctx: WorkspaceContext, bill: VendorBillRow): Result {
   });
   if (!resolution.ok) return resolution;
   const fx = resolution.resolved;
+  // erf-V10: the bill that replaces a voided one (`correct_vendor_bill`) keeps the codes that one had booked for the
+  // same day of supply; another code, or another day, is a new choice and is judged by the ledger.
+  const replaced = bill.replaces_bill_id ? readVendorBillRow(ctx, bill.replaces_bill_id) : undefined;
+  // Outside the VAT duty it deducts nothing anew, whatever the voided bill did (US-A05.12).
+  if (replaced !== undefined && (replaced.supply_date ?? replaced.bill_date) === supplyDate && !outsideVatDuty(ctx, supplyDate)) {
+    const codes = billTaxCodes(ctx, replaced);
+    for (const line of figures.lines) if (typeof line.taxCode === 'string' && codes.has(line.taxCode)) carryTaxCode(line);
+  }
+  return { entryDate, figures, base, fx, payableAccountId: payable.id };
+}
+
+/**
+ * The columns the approval fingerprint leaves out, and only these: the words, the workflow stamps and the
+ * bookkeeping of the row itself. EVERY OTHER COLUMN of `vendor_bill`, `vendor_bill_line`, `bill_retention`
+ * and the payee columns of `creditor_bank_profile` is hashed, so a column added later is covered by default
+ * (test/purchase/approval-race.test.mjs changes each covered column one at a time and expects a new fingerprint).
+ */
+export const APPROVAL_FINGERPRINT_IGNORES = {
+  vendor_bill: [
+    'workspace_id', 'title', 'note', 'owner_actor', 'receipt_ref', 'status', 'entry_id', 'reversal_entry_id', 'void_reason',
+    'posted_at', 'idempotency_key', 'created_by', 'created_at', 'approved_by', 'approved_at', 'rejected_reason',
+    'rejected_by', 'rejected_at', 'hold_reason', 'held_by', 'held_at', 'replaces_bill_id', 'written_off_minor',
+  ],
+  vendor_bill_line: ['id', 'workspace_id', 'vendor_bill_id', 'text', 'created_at'],
+  bill_retention: ['id', 'workspace_id', 'vendor_bill_id', 'created_by', 'created_at'],
+  creditor_bank_profile: [
+    'id', 'workspace_id', 'contact_id', 'updated_by', 'updated_at', 'pending_iban', 'pending_is_qr_iban', 'pending_by',
+    'pending_at', 'pending_source', 'confirmed', 'payment_hold_reason',
+  ],
+} as const;
+
+function withoutIgnored(table: keyof typeof APPROVAL_FINGERPRINT_IGNORES, row: Record<string, unknown> | undefined): Record<string, unknown> | null {
+  if (row === undefined) return null;
+  const ignored: readonly string[] = APPROVAL_FINGERPRINT_IGNORES[table];
+  return Object.fromEntries(Object.entries(row).filter(([k]) => !ignored.includes(k)).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)));
+}
+
+/**
+ * The approval fingerprint (`vbf2:`) of one bill: a digest of what approving it would DO, so
+ * `approve_vendor_bill` can prove the bill it posts is the bill the approver saw (paper critic 18.12.2026:
+ * the Studio and `till mcp` write the same file).
+ *
+ * Two halves, both hashed:
+ *  - THE WOULD-BE POSTING, `planBillPosting`, the very plan `postBillRow` posts: the entry date under the
+ *    active `bills.vat_period_date`, every journal line (account, debit, credit, VAT code, rate, cost centre,
+ *    the VAT trace), the retention leg and the FX rate. A setting, a rate table or a new posting input that
+ *    changes the posting changes the fingerprint without anyone listing it here (critic F1). An unpostable bill
+ *    hashes its refusal instead.
+ *  - THE ROWS, every column of the bill, its lines, its retention and the payee's IBAN profile except the
+ *    words and workflow stamps in `APPROVAL_FINGERPRINT_IGNORES`: the payee, the payment reference and message,
+ *    the due date, a line's project and item (which the journal does not carry, critic F3 and Low).
+ *
+ * §H-TENANT on every read.
+ */
+export function approvalFingerprintOf(ctx: WorkspaceContext, bill: VendorBillRow): string {
+  const plan = planBillPosting(ctx, bill);
+  const posting =
+    'ok' in plan
+      ? { unpostable: plan }
+      : {
+          date: plan.entryDate,
+          currency: bill.currency,
+          base: plan.base,
+          fxRate: plan.fx.rate,
+          payable: plan.figures.payableMinor,
+          lines: plan.figures.lines,
+        };
+  const db = ctx.store.db;
+  const lines = (db
+    .prepare('SELECT * FROM vendor_bill_line WHERE workspace_id = ? AND vendor_bill_id = ? ORDER BY position, id')
+    .all(ctx.workspaceId, bill.id) as Record<string, unknown>[]).map((l) => withoutIgnored('vendor_bill_line', l));
+  const retention = db.prepare('SELECT * FROM bill_retention WHERE workspace_id = ? AND vendor_bill_id = ?').get(ctx.workspaceId, bill.id) as Record<string, unknown> | undefined;
+  // The payee as a payment run finds it: through the merge identity (pain001 resolves the survivor the same way).
+  const payeeId = resolveContactRef(ctx, bill.contact_id)?.id ?? bill.contact_id;
+  const payee = db.prepare('SELECT * FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?').get(ctx.workspaceId, payeeId) as Record<string, unknown> | undefined;
+  const facts = {
+    posting,
+    bill: withoutIgnored('vendor_bill', bill as unknown as Record<string, unknown>),
+    lines,
+    retention: withoutIgnored('bill_retention', retention),
+    payee: withoutIgnored('creditor_bank_profile', payee),
+    // A47 (M12): an approved bill never becomes an Anzahlung unseen. Only a marked bill has the key, so no other changes.
+    ...(markerOf(ctx, bill.id) !== undefined ? { prepayment: markerOf(ctx, bill.id) } : {}),
+  };
+  return `vbf2:${createHash('sha256').update(JSON.stringify(facts)).digest('hex')}`;
+}
+
+/**
+ * THE AMOUNT A BILL'S SECOND-PERSON THRESHOLD COMPARES (D237 kr-appr-threshold), in Rappen of the base currency: the
+ * payable (the gross LESS a Garantierückbehalt, as `planBillPosting` books it), converted at the plan's rate (the
+ * bill's own `fx_rate`, else the rate table of the bill date) with `Math.round`, the bill's mode since D237.
+ *
+ * ONE expression, and only here (A44 step 1, critic H1, 20.12.2026): the posting chokepoint (`postBillRow`) and the
+ * approval engine's preview (`approvals/fingerprint.ts`, through `billApprovalAmount`) both call it, so «Weg zeigen»
+ * can never compare another amount than the one that refuses `needs_approval`. A typed amount of the bill kind is
+ * converted by the same function. `test/approvals/bill-amount-census.test.mjs` fails if a second computation appears.
+ */
+export function billApprovalBaseMinor(payableMinor: number, currency: string, base: string, rate: string): number {
+  return currency === base ? payableMinor : Math.round(payableMinor * Number(rate));
+}
+
+/**
+ * The compared amount of one draft bill as the chokepoint would compute it now, or the refusal its posting plan
+ * answers (no admissible rate: `needs_fx_rate`; retention off: `needs_account`; ...). A READ: it writes nothing.
+ */
+export function billApprovalAmount(ctx: WorkspaceContext, bill: VendorBillRow): Result<{ amountBaseMinor: number }> {
+  const plan = planBillPosting(ctx, bill);
+  if ('ok' in plan) return plan as Result<never>;
+  return ok({ amountBaseMinor: billApprovalBaseMinor(plan.figures.payableMinor, bill.currency, plan.base, plan.fx.rate) });
+}
+
+/** A draft bill as the payment proposal names it (A18 US-A18.22): no debt in the books yet, and why. */
+export interface DraftBillToPay {
+  billId: string;
+  vendorId: string;
+  vendorName: string | null;
+  vendorReference: string | null;
+  currency: string;
+  amountMinor: number;
+  dueDate: string | null;
+  runRefusal: null;
+  notBooked: 'not_approved' | 'approval_rejected' | 'draft';
+}
+
+/**
+ * What a draft would owe once booked, in its currency and in the book's, and whether the posting would keep it until a
+ * second person approves it: the plan the posting would run, so its payable is the amount and the threshold's measure.
+ * A draft that cannot post yet (a code or a rate is missing) still owes its sum less the Garantierückbehalt, and no francs
+ * are said for it. A Rückbehalt not smaller than the sum is a mistake the posting refuses: then the sum is named whole,
+ * never a figure below zero.
+ */
+export function draftOwedOf(ctx: WorkspaceContext, row: VendorBillRow): { owedMinor: number; baseMinor: number | null; waits: boolean } {
+  const plan = planBillPosting(ctx, row);
+  if ('ok' in plan) {
+    const retained = retentionOf(ctx, row.id);
+    return { owedMinor: retained < row.payable_minor ? row.payable_minor - retained : row.payable_minor, baseMinor: null, waits: false };
+  }
+  const threshold = getSetting<number>(ctx, 'bills.approval_threshold_minor') ?? 0;
+  const baseMinor = billApprovalBaseMinor(plan.figures.payableMinor, row.currency, plan.base, plan.fx.rate);
+  return { owedMinor: plan.figures.payableMinor, baseMinor, waits: threshold > 0 && reachesThresholdIn(ctx, baseMinor, threshold) };
+}
+
+/**
+ * Every draft bill with the amount it would owe once booked. `not_approved`: `bills.approval_threshold_minor` keeps it
+ * from posting until a second person approves (the chokepoint's own amount and rule); `approval_rejected`: that person
+ * sent it back; `draft`: nobody booked it yet. A READ, no ceiling. §H-TENANT: scoped to the workspace.
+ */
+export function listDraftBillsToPay(ctx: WorkspaceContext, vendorId?: string): DraftBillToPay[] {
+  const identity = vendorId === undefined ? null : mergeIdentityRows(ctx, resolveContactRef(ctx, vendorId)?.id ?? vendorId);
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT * FROM vendor_bill WHERE workspace_id = ? AND status = 'draft'${identity === null ? '' : ` AND contact_id IN (${identity.map(() => '?').join(', ')})`} ORDER BY due_date, rowid`,
+    )
+    .all(ctx.workspaceId, ...(identity ?? [])) as VendorBillRow[];
+  return rows.map((row) => {
+    const party = resolveContactRef(ctx, row.contact_id);
+    const { owedMinor, waits } = draftOwedOf(ctx, row);
+    return {
+      billId: row.id,
+      vendorId: party?.id ?? row.contact_id,
+      vendorName: party?.name ?? null,
+      vendorReference: row.vendor_reference,
+      currency: row.currency,
+      amountMinor: owedMinor,
+      dueDate: row.due_date,
+      runRefusal: null,
+      notBooked: (row.rejected_reason ?? null) !== null ? 'approval_rejected' : waits ? 'not_approved' : 'draft',
+    };
+  });
+}
+
+/** The text of a bill's entry; a payment without a bill has no number, so its purpose says what it is. */
+function billEntryText(bill: VendorBillRow): string {
+  if (bill.without_bill !== 1) return `Kreditorenrechnung ${bill.vendor_reference ?? bill.id}`;
+  return `Zahlung ohne Rechnung: ${bill.title ?? bill.id}`;
+}
+
+function postBillRow(ctx: WorkspaceContext, bill: VendorBillRow): Result {
+  // US-A46.94: a bill made from the paper before the item was taken may carry other figures; it is corrected first.
+  const fixed = icFixedRefusalOfBill(ctx, bill.id) ?? icTellBooked(ctx, bill.id);
+  if (fixed !== null) return { ...fixed, vendorBillId: bill.id };
+  const plan = planBillPosting(ctx, bill);
+  if ('ok' in plan) return plan;
+  const { entryDate, figures, base, fx } = plan;
 
   // D237 (kr-appr-threshold, off by default): above `bills.approval_threshold_minor` (base currency) a bill posts
   // only through `approve_vendor_bill` by a person other than its drafter. Checked HERE, the one posting
   // chokepoint, so `record_expense` cannot post around it.
   const threshold = getSetting<number>(ctx, 'bills.approval_threshold_minor') ?? 0;
   if (threshold > 0 && (bill.approved_at ?? null) === null) {
-    const baseAmount = bill.currency === base ? figures.payableMinor : Math.round(figures.payableMinor * Number(fx.rate));
-    if (baseAmount > threshold) {
+    const baseAmount = billApprovalBaseMinor(figures.payableMinor, bill.currency, base, fx.rate);
+    // D284 point 5: «ab» everywhere (`approvals.threshold_rule`, default `from`: this amount and more).
+    if (reachesThresholdIn(ctx, baseAmount, threshold)) {
       return err('needs_approval', {
         vendorBillId: bill.id,
         thresholdMinor: threshold,
@@ -1034,11 +1534,11 @@ function postBillRow(ctx: WorkspaceContext, bill: VendorBillRow): Result {
   // holding the document id, and any post-capable caller could occupy the slot first (A11's own
   // note). The bill's `entry_id` remains the link between the two.
   const postingKey = `vendor-bill-post-${bill.id}-${ctx.ids.next('vbk')}`;
-  const posted = postEntry(ctx, {
+  const posted = postEvent(ctx, 'vendor bill posted', {
     date: entryDate,
     source: PURCHASE_SOURCE,
     ...(bill.vendor_reference !== null ? { ref: bill.vendor_reference } : {}),
-    description: `Kreditorenrechnung ${bill.vendor_reference ?? bill.id}`,
+    description: billEntryText(bill),
     idempotencyKey: postingKey,
     lines: figures.lines,
     ...(statesConversionBasis({ currency: bill.currency, baseCurrency: base })
@@ -1063,7 +1563,9 @@ function postBillRow(ctx: WorkspaceContext, bill: VendorBillRow): Result {
 
   // THE BASE FIGURES ARE READ OFF THE POSTED ENTRY, never recomputed, and the three rules are:
   //
-  //   base_gross   = the entry's total base DEBIT. Universal across every A05 kind: an ordinary
+  //   base_gross   = the entry's total base DEBIT, less what the bill's own lines take back on the credit side: a
+  //                  discount line, and the transfers of a line split over cost centres, book there too
+  //                  (`billBaseGross`). Universal across every A05 kind: an ordinary
   //                  Vorsteuer bill debits net + tax, a Bezugsteuer bill debits net + the deduction
   //                  leg (or net + tax into the cost when it is not deductible), an Einfuhrsteuer
   //                  bill debits the assessed tax, and each of those IS that bill's gross.
@@ -1078,36 +1580,44 @@ function postBillRow(ctx: WorkspaceContext, bill: VendorBillRow): Result {
   // §H-FX converts once per SIDE on the side total and allocates back by largest remainder, so a
   // per-line multiplication is NOT what the ledger holds, and a Kreditoren reconciliation built on one
   // would be a Rappen out on a foreign bill.
-  const basePayable = Math.abs(baseMovementOn(ctx, entryId, payable.id));
-  const baseTax = Math.abs(
+  const basePayable = Math.abs(baseMovementOn(ctx, entryId, plan.payableAccountId));
+  // Signed: a discount on input VAT alone (an Einfuhrsteuer given back) leaves the bill's VAT below zero.
+  const baseTax =
     baseMovementOn(ctx, entryId, accountIdByNumber(ctx, ROLE_ACCOUNT_NUMBER.inputVat)) +
-      baseMovementOn(ctx, entryId, accountIdByNumber(ctx, ROLE_ACCOUNT_NUMBER.inputVatInvestment)),
-  );
-  const baseGross = totalBaseDebit(ctx, entryId);
+    baseMovementOn(ctx, entryId, accountIdByNumber(ctx, ROLE_ACCOUNT_NUMBER.inputVatInvestment));
+  const baseGross = billBaseGross(ctx, entryId, plan.payableAccountId, bill.id);
 
-  ctx.store.db
-    .prepare(
-      `UPDATE vendor_bill
-          SET status = 'posted', net_minor = ?, tax_amount_minor = ?, gross_minor = ?, payable_minor = ?,
-              base_net_minor = ?, base_tax_minor = ?, base_gross_minor = ?, base_payable_minor = ?,
-              fx_rate = ?, entry_id = ?, posted_at = ?
-        WHERE workspace_id = ? AND id = ? AND status = 'draft'`,
-    )
-    .run(
-      figures.netMinor,
-      figures.taxAmountMinor,
-      figures.grossMinor,
-      figures.payableMinor,
-      baseGross - baseTax,
-      baseTax,
-      baseGross,
-      basePayable,
-      statesConversionBasis({ currency: bill.currency, baseCurrency: base }) ? fx.rate : null,
-      entryId,
-      ctx.clock.now(),
-      ctx.workspaceId,
-      bill.id,
-    );
+  // Critic 18.12.2026 F4 sweep (defect repair): the flip must touch exactly the one draft row. Zero rows means the
+  // bill was posted or voided under this call, and the entry just written would double the debt: refuse, and the
+  // caller's abort rolls the entry back (every caller runs this inside its transaction and throws on a refusal).
+  // K6: the post through the one status door (`draft -> posted`), guarded on `draft` exactly as before.
+  const flipped = tryMoveStatus(ctx, {
+    family: 'vendor_bill',
+    id: bill.id,
+    from: 'draft',
+    to: 'posted',
+    set: {
+      net_minor: figures.netMinor,
+      tax_amount_minor: figures.taxAmountMinor,
+      gross_minor: figures.grossMinor,
+      payable_minor: figures.payableMinor,
+      base_net_minor: baseGross - baseTax,
+      base_tax_minor: baseTax,
+      base_gross_minor: baseGross,
+      base_payable_minor: basePayable,
+      fx_rate: statesConversionBasis({ currency: bill.currency, baseCurrency: base }) ? fx.rate : null,
+      entry_id: entryId,
+      posted_at: ctx.clock.now(),
+    },
+  }).moved
+    ? 1
+    : 0;
+  if (flipped !== 1) {
+    const now = readVendorBillRow(ctx, bill.id);
+    return err(now?.status === 'void' ? 'already_void' : 'already_posted', { vendorBillId: bill.id, entryId: now?.entry_id ?? null });
+  }
+
+  const supplierPrepaymentId = recordPrepaymentOfBill(ctx, readVendorBillRow(ctx, bill.id) as VendorBillRow, entryDate);
 
   // N02 US-N02.4 (D63): the bill is posted evidence from this write on, so every Beleg already linked
   // to it gets its OR 958f floor in this same transaction (`src/core/files/postedFloor.ts`).
@@ -1121,14 +1631,20 @@ function postBillRow(ctx: WorkspaceContext, bill: VendorBillRow): Result {
     at: ctx.clock.now(),
   });
 
+  // A47: the supplier's open Anzahlungen, named or set off, before the echo reads what is left open.
+  const prepayments = setOffOnPosting(ctx, bill.id);
+
   return ok({
     vendorBillId: bill.id,
     entryId,
+    ...prepayments,
     vendorBill: vendorBillEcho(ctx, bill.id),
+    ...(supplierPrepaymentId !== null ? { supplierPrepaymentId } : {}),
     // Said out loud, because MWSTG Art. 37 is the difference between reclaiming the Vorsteuer and
-    // booking it as a cost, and an operator on Saldo is entitled to see which happened.
+    // booking it as a cost, and an operator on Saldo is entitled to see which happened. A bill whose lines carry no
+    // input tax at all names that and not the method (P-vsreason).
     vorsteuerDeductible: figures.vorsteuerDeductible,
-    ...(figures.vorsteuerDeductible ? {} : { vorsteuerReason: 'saldo_method' }),
+    ...(figures.vorsteuerDeductible ? {} : { vorsteuerReason: figures.kind === 'none' ? 'no_input_tax' : 'saldo_method' }),
   });
 }
 
@@ -1140,13 +1656,21 @@ function accountIdByNumber(ctx: WorkspaceContext, number: string): string | null
   return row?.id ?? null;
 }
 
-/** The entry's total base debit, which for a vendor-bill entry is that bill's base gross. */
-function totalBaseDebit(ctx: WorkspaceContext, entryId: string): number {
+/**
+ * A bill's base gross, off its entry: everything booked except what is owed for it (the payable, a Garantierückbehalt, the
+ * output VAT of a Bezugsteuer line), debit less credit. Without a discount and without a split it is the entry's total base
+ * debit. No line books cost on the first and the last (`checkBillLine`); the retention account counts as owed only where the
+ * bill withholds one, because nothing else keeps a cost off it.
+ */
+function billBaseGross(ctx: WorkspaceContext, entryId: string, payableAccountId: string, billId: string): number {
+  const retention = retentionOf(ctx, billId) > 0 ? retentionAccount(ctx) : null;
+  const owed = [payableAccountId, accountIdByNumber(ctx, ROLE_ACCOUNT_NUMBER.outputVat), retention !== null && !('ok' in retention) ? retention.id : null];
   const row = ctx.store.db
     .prepare(
-      'SELECT COALESCE(SUM(base_debit_minor), 0) AS total FROM journal_line INDEXED BY journal_line_entry WHERE entry_id = ?',
+      `SELECT COALESCE(SUM(base_debit_minor - base_credit_minor), 0) AS total
+         FROM journal_line INDEXED BY journal_line_entry WHERE entry_id = ? AND account_id NOT IN (SELECT value FROM json_each(?))`,
     )
-    .get(entryId) as { total: number };
+    .get(entryId, JSON.stringify(owed.filter((id) => id !== null))) as { total: number };
   return row.total;
 }
 
@@ -1247,14 +1771,20 @@ export function recordExpense(ctx: WorkspaceContext, input: CreateVendorBillInpu
     });
   }
 
+  const off = withoutBillGate(ctx, input);
+  if (off !== null) return off;
+  const fill = fillBillLinesFromItems(ctx, input);
+  input = withProjectCostCentre(ctx, fill.input);
   const prepared = prepare(ctx, input);
-  if ('ok' in prepared) return prepared;
-  const dup = duplicateGate(ctx, prepared.vendor.id, input);
-  if ('refused' in dup) return dup.refused;
+  if ('ok' in prepared) return withFillWarnings(prepared, fill.warnings);
+  const dup = duplicateGate(ctx, prepared.vendor.id, duplicateProbeOf(prepared, input.vendorReference), input.confirmDuplicate === true);
+  if ('refused' in dup) return bothQuestions(ctx, dup.refused, prepared, input.vendorReference);
 
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'record_expense', () => {
+      const partner = icGate(ctx, prepared, input.vendorReference, input.confirmDuplicate === true);
       const id = insertDraft(ctx, input, prepared);
+      recordIcOverride(ctx, id, partner);
       const bill = readVendorBillRow(ctx, id);
       if (bill === undefined) throw new BillAbort(err('not_found', { vendorBillId: id }));
       const posted = postBillRow(ctx, bill);
@@ -1268,7 +1798,13 @@ export function recordExpense(ctx: WorkspaceContext, input: CreateVendorBillInpu
         actor: ctx.actor,
         at: ctx.clock.now(),
       });
-      return dup.duplicates.length > 0 ? ok({ ...(posted as Record<string, unknown>), possibleDuplicateOf: dup.duplicates }) : posted;
+      const lacks = ownFieldsTold(ctx, 'vendor_bill', id);
+      const checked = { ...(prepared.figuresCheck !== undefined ? { figuresCheck: prepared.figuresCheck } : {}), ...typoAnswer(ctx, input, prepared), ...lacks };
+      const told = duplicatesTold(dup.duplicates, partner);
+      const answer = Object.keys(told).length > 0 || Object.keys(checked).length > 0
+        ? ok({ ...(posted as Record<string, unknown>), ...checked, ...told })
+        : posted;
+      return withFillWarnings(answer, fill.warnings);
     }),
   );
 }
@@ -1297,8 +1833,12 @@ export function prevalidateRecordExpense(ctx: WorkspaceContext, input: CreateVen
       reason: 'this key already created a different bill; a retry must repeat the same input',
     });
   }
+  const off = withoutBillGate(ctx, input);
+  if (off !== null) return off;
+  const fill = fillBillLinesFromItems(ctx, input);
+  input = withProjectCostCentre(ctx, fill.input);
   const prepared = prepare(ctx, input);
-  if ('ok' in prepared) return prepared;
+  if ('ok' in prepared) return withFillWarnings(prepared, fill.warnings);
   // The rate `postBillRow` will use: the caller's for a foreign bill (`insertDraft` stores it), else the store's.
   const explicitRate = foreignRate(ctx, prepared.currency, input.fxRate);
   const resolution = resolveFxRate(ctx, { currency: prepared.currency, date: prepared.billDate, ...(explicitRate !== null ? { explicitRate } : {}) });
@@ -1308,7 +1848,7 @@ export function prevalidateRecordExpense(ctx: WorkspaceContext, input: CreateVen
     date: prepared.billDate,
     source: PURCHASE_SOURCE,
     ...(input.vendorReference !== undefined ? { ref: input.vendorReference } : {}),
-    description: `Kreditorenrechnung ${input.vendorReference ?? 'Entwurf'}`,
+    description: input.withoutBill === true ? `Zahlung ohne Rechnung: ${input.title ?? ''}` : `Kreditorenrechnung ${input.vendorReference ?? 'Entwurf'}`,
     lines: prepared.figures.lines,
     ...(foreign ? { currency: prepared.currency, fxRate: resolution.resolved.rate } : {}),
   });
@@ -1407,11 +1947,19 @@ export function voidVendorBill(ctx: WorkspaceContext, input: VoidVendorBillInput
   if (guard) return guard;
 
   const scopedKey = JSON.stringify(['void_vendor_bill', input.vendorBillId, input.idempotencyKey]);
+  // Critic 18.12.2026 F4 sweep (defect repair): read, guards and the flip in ONE IMMEDIATE transaction, the flip
+  // guarded on the status read, so a draft posted on another connection meanwhile is never voided without its
+  // reversal (which left 2000 carrying a debt the open list no longer showed).
+  return runGuarded(() => ctx.store.tx(() => {
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'void_vendor_bill');
   if (replayed !== undefined) return replayed;
 
   const bill = readVendorBillRow(ctx, input.vendorBillId);
   if (bill === undefined) return err('not_found', { vendorBillId: input.vendorBillId });
+  // K0 re-critic R2-L1: a stated expectation (the rule-drafted void Vorschlag states the status it saw) is judged first,
+  // under this transaction's lock. Not stated: not judged.
+  const unexpected = expectationRefusal(input, 'vendorBillId', bill.id, { status: bill.status });
+  if (unexpected !== null) return unexpected;
   if (bill.status === 'void') {
     return err('already_void', { vendorBillId: bill.id, reversalEntryId: bill.reversal_entry_id });
   }
@@ -1421,7 +1969,9 @@ export function voidVendorBill(ctx: WorkspaceContext, input: VoidVendorBillInput
     return err('already_settled', {
       vendorBillId: bill.id,
       settledMinor: settled,
-      hint: 'reverse the payment first (reverse_payment), then void the bill',
+      hint: markerOf(ctx, bill.id) === undefined
+        ? 'reverse the payment first (reverse_payment), then void the bill'
+        : 'reverse the payment first (reverse_payment), then void the bill; paid in part and the supplier will not deliver: a credit note for the unpaid part (create_vendor_credit), set off against this bill, then write_off_supplier_prepayment for what was paid',
     });
   }
   // Critic 2511 rc67 S1 (class sweep): a bill in a live run is paid by the file at the bank; voided beside it, the
@@ -1447,10 +1997,32 @@ export function voidVendorBill(ctx: WorkspaceContext, input: VoidVendorBillInput
     });
   }
 
-  const date = input.date ?? bookToday(ctx);
+  // A47: a use of the Anzahlung this bill recorded, or a set-off of another one on it, comes first, and its days hold.
+  const bookedOn = bill.entry_id === null ? bill.bill_date : billPostingDayOf(ctx, bill);
+  const date = input.date ?? (bill.status === 'posted' ? voidDayAfterPrepayment(ctx, bill, bookToday(ctx), bookedOn) : bookToday(ctx));
+  const heldBy = bill.status === 'posted' ? voidHeldByPrepayment(ctx, bill, date, bookedOn) : null;
+  if (heldBy !== null) return heldBy;
 
-  return runGuarded(() =>
-    ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'void_vendor_bill', () => {
+  // K0 fix-rule-cancel: a posted bill's reversal inside a G01 rule firing or its retry follows
+  // `automation.cancel_posted` (refused by default, a Vorschlag a person releases under `propose`, run under `allow`).
+  // After every guard above, so a void they refuse is refused for that reason; before the memo, so a person's release
+  // replays the void fresh. A draft books nothing and is not concerned.
+  if (bill.status === 'posted') {
+    const judged = judgePostedCancel(
+      ctx,
+      'void_vendor_bill',
+      {
+        vendorBillId: bill.id,
+        idempotencyKey: input.idempotencyKey,
+        ...(input.date !== undefined ? { date: input.date } : {}),
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+      },
+      { vendorBillId: bill.id, status: bill.status },
+    );
+    if (judged !== null) return judged;
+  }
+
+  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'void_vendor_bill', () => {
       let reversalId: string | null = null;
       if (bill.status === 'posted' && bill.entry_id !== null) {
         const reversed = reverseOwnedEntry(ctx, {
@@ -1471,11 +2043,14 @@ export function voidVendorBill(ctx: WorkspaceContext, input: VoidVendorBillInput
           if (!undone.ok) throw new BillAbort(undone);
         }
       }
-      ctx.store.db
-        .prepare(
-          "UPDATE vendor_bill SET status = 'void', reversal_entry_id = ?, void_reason = ? WHERE workspace_id = ? AND id = ?",
-        )
-        .run(reversalId, input.reason ?? null, ctx.workspaceId, bill.id);
+      // K6: the void through the one status door (draft or posted `-> void`), guarded on the status judged.
+      const flipped = tryMoveStatus(ctx, { family: 'vendor_bill', id: bill.id, from: bill.status, to: 'void', set: { reversal_entry_id: reversalId, void_reason: input.reason ?? null } }).moved ? 1 : 0;
+      if (flipped !== 1) throw new BillAbort(err('already_void', { vendorBillId: bill.id, status: readVendorBillRow(ctx, bill.id)?.status ?? null }));
+      const prepayment = reversalId === null ? undefined : prepaymentOfBill(ctx, bill.id);
+      if (prepayment !== undefined) {
+        moveStatus(ctx, { family: 'supplier_prepayment', id: prepayment.id, from: prepayment.status, to: 'void', set: { reversal_entry_id: reversalId, void_date: date } });
+        ctx.audit.record({ entityKind: 'supplier_prepayment', entityId: prepayment.id, action: 'reverse', actor: ctx.actor, at: ctx.clock.now() });
+      }
       settleBillMatches(ctx, bill.id); // D236 e16: a voided bill gives back what its match held (the match slice's seam)
       ctx.audit.record({
         entityKind: 'vendor_bill',
@@ -1490,8 +2065,8 @@ export function voidVendorBill(ctx: WorkspaceContext, input: VoidVendorBillInput
         voidedAt: date,
         vendorBill: vendorBillEcho(ctx, bill.id),
       });
-    }),
-  );
+    });
+  }));
 }
 
 // --- G21: the migrated open-item (Kreditor) writer ----------------------------------------------
@@ -1627,6 +2202,63 @@ export function createMigratedVendorBill(ctx: WorkspaceContext, input: CreateMig
 export interface UpdateVendorBillDraftInput extends Partial<Omit<CreateVendorBillInput, 'idempotencyKey' | 'receiptRef'>> {
   vendorBillId: string;
   idempotencyKey: string;
+  /**
+   * Optional compare-and-set (critic round 2, R2-F1): the `approvalFingerprint` of the draft as the caller
+   * last showed it. When sent, the draft is changed only if its fingerprint read INSIDE the writing
+   * transaction is still that one; otherwise the call refuses `approval_version_mismatch` and stores nothing.
+   * The echo of a checked save is then the shown draft plus this edit, and nothing else. Absent, the call
+   * behaves as before (D172: agents and older callers keep today's behaviour; the Studio always sends it).
+   */
+  expectedFingerprint?: string;
+}
+
+/**
+ * US-D00.14a: on a draft with lines the account, the amount and the code stand on the LINES and the head only repeats
+ * them. A head value that differs could not be stored (the lines overwrite it) and was answered `ok`: refused by name.
+ * Null when the draft has no lines or the call asks none of them to change.
+ */
+function headFieldOfLines(ctx: WorkspaceContext, bill: VendorBillRow, input: UpdateVendorBillDraftInput): Result | null {
+  const lineCount = storedLines(ctx, bill.id).length;
+  if (lineCount === 0) return null;
+  const gross = bill.amount_is_gross === 1;
+  const stored: Partial<Record<keyof UpdateVendorBillDraftInput, unknown>> = {
+    expenseAccountId: bill.expense_account_id,
+    amountMinor: gross ? bill.gross_minor : bill.net_minor,
+    // Alone it changes how the lines' own amounts are read, which is a true edit; beside an amount it is that amount's.
+    ...(input.amountMinor !== undefined ? { amountIsGross: gross } : {}),
+    taxCode: bill.tax_code, // the lines' one code, `none` included, else `mixed`
+  };
+  for (const field of Object.keys(stored) as (keyof typeof stored)[]) {
+    const asked = field === 'taxCode' && input.taxCode === null ? 'none' : input[field];
+    if (asked !== undefined && asked !== stored[field]) {
+      return err('invalid_input', { field, reason: 'bill_has_lines', vendorBillId: bill.id, lineCount, hint: 'this draft has lines, and its account, amount and VAT code are theirs: send lines to change them' });
+    }
+  }
+  return null;
+}
+
+/**
+ * The stored stated VAT, the head's and each line's, survives an edit that changes neither the amount, its reading, the
+ * code, the currency nor the VAT rate of the day it is priced at.
+ */
+function statedStillHolds(ctx: WorkspaceContext, bill: VendorBillRow, input: UpdateVendorBillDraftInput): boolean {
+  const gross = bill.amount_is_gross === 1;
+  const same = (asked: unknown, stored: unknown): boolean => asked === undefined || asked === stored;
+  const day = bill.supply_date ?? bill.bill_date;
+  const newDay = input.supplyDate ?? bill.supply_date ?? input.billDate ?? bill.bill_date;
+  const rateOn = (code: string, on: string): unknown => {
+    const priced = computeLineTax(ctx, { amountMinor: 10_000, amountIsGross: false, taxCode: code, supplyDate: on });
+    return priced.ok ? priced.rateBp : null;
+  };
+  const codes = [bill.tax_code, ...storedLines(ctx, bill.id).map((l) => l.tax_code)].filter((c): c is string => c !== null && c !== 'none' && c !== 'mixed');
+  return (
+    codes.every((c) => day === newDay || (rateOn(c, newDay) !== null && rateOn(c, day) === rateOn(c, newDay))) &&
+    same(input.amountMinor, gross ? bill.gross_minor : bill.net_minor) &&
+    same(input.amountIsGross, gross) &&
+    same(input.taxCode, bill.tax_code) &&
+    same(input.currency, bill.currency) &&
+    input.lines === undefined
+  );
 }
 
 /**
@@ -1642,92 +2274,158 @@ export function updateVendorBillDraft(ctx: WorkspaceContext, input: UpdateVendor
   if (!capable.ok) return capable;
   const guard = requireString(input.vendorBillId, 'vendorBillId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
+  const expected = input.expectedFingerprint;
+  if (expected !== undefined && (typeof expected !== 'string' || expected.trim() === '')) {
+    return err('invalid_input', { field: 'expectedFingerprint', reason: 'a non-empty fingerprint string, as the bill read answers it' });
+  }
   const scopedKey = JSON.stringify(['update_vendor_bill_draft', input.vendorBillId, input.idempotencyKey]);
-  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'update_vendor_bill_draft');
-  if (replayed !== undefined) return replayed;
-
-  const bill = readVendorBillRow(ctx, input.vendorBillId);
-  if (bill === undefined) return err('not_found', { vendorBillId: input.vendorBillId });
-  if (bill.status !== 'draft') {
-    return err('not_a_draft', {
-      vendorBillId: bill.id,
-      status: bill.status,
-      hint: 'a posted bill is corrected by a reversal; its number and payment reference by update_vendor_bill_reference',
-    });
-  }
-  const pick = <K extends keyof UpdateVendorBillDraftInput>(k: K, stored: unknown): unknown => (input[k] !== undefined ? input[k] : stored ?? undefined);
-  const merged: CreateVendorBillInput = {
-    vendorId: pick('vendorId', resolveContactRef(ctx, bill.contact_id)?.id ?? bill.contact_id) as string,
-    billDate: pick('billDate', bill.bill_date) as string,
-    ...(pick('dueDate', bill.due_date) !== undefined ? { dueDate: pick('dueDate', bill.due_date) as string } : {}),
-    ...(pick('supplyDate', bill.supply_date) !== undefined ? { supplyDate: pick('supplyDate', bill.supply_date) as string } : {}),
-    ...(pick('vendorReference', bill.vendor_reference) !== undefined ? { vendorReference: pick('vendorReference', bill.vendor_reference) as string } : {}),
-    currency: pick('currency', bill.currency) as string,
-    amountMinor: pick('amountMinor', bill.amount_is_gross === 1 ? bill.gross_minor : bill.net_minor) as number,
-    amountIsGross: pick('amountIsGross', bill.amount_is_gross === 1) as boolean,
-    taxCode: (input.taxCode !== undefined ? input.taxCode : bill.tax_code) ?? null,
-    expenseAccountId: pick('expenseAccountId', bill.expense_account_id) as string,
-    ...(pick('costCenterId', bill.cost_center_id) !== undefined ? { costCenterId: pick('costCenterId', bill.cost_center_id) as string } : {}),
-    ...(pick('projectId', bill.project_id) !== undefined ? { projectId: pick('projectId', bill.project_id) as string } : {}),
-    ...(pick('fxRate', bill.fx_rate) !== undefined ? { fxRate: pick('fxRate', bill.fx_rate) as string } : {}),
-    ...(pick('paymentReferenceKind', bill.payment_reference_kind) !== undefined ? { paymentReferenceKind: pick('paymentReferenceKind', bill.payment_reference_kind) as string } : {}),
-    ...(pick('paymentReference', bill.payment_reference) !== undefined ? { paymentReference: pick('paymentReference', bill.payment_reference) as string } : {}),
-    ...(pick('paymentMessage', bill.payment_message) !== undefined ? { paymentMessage: pick('paymentMessage', bill.payment_message) as string } : {}),
-    ...(pick('title', bill.title) !== undefined ? { title: pick('title', bill.title) as string } : {}),
-    ...(pick('note', bill.note) !== undefined ? { note: pick('note', bill.note) as string } : {}),
-    ...(pick('ownerActor', bill.owner_actor) !== undefined ? { ownerActor: pick('ownerActor', bill.owner_actor) as string } : {}),
-    ...(input.confirmDuplicate !== undefined ? { confirmDuplicate: input.confirmDuplicate } : {}),
-    // A45: new lines replace the draft's; without them a draft with lines keeps its own.
-    ...(input.lines !== undefined ? { lines: input.lines } : storedLines(ctx, bill.id).length > 0 ? { lines: linesAsInput(storedLines(ctx, bill.id)) } : {}),
-    idempotencyKey: input.idempotencyKey,
-  };
-  const prepared = prepare(ctx, merged);
-  if ('ok' in prepared) return prepared;
-  const duplicates = getSetting<string>(ctx, 'bills.duplicate_check') === 'off' ? [] : billsWithSameNumber(ctx, prepared.vendor.id, merged.vendorReference, bill.id);
-  if (duplicates.length > 0 && getSetting<string>(ctx, 'bills.duplicate_check') === 'refuse' && merged.confirmDuplicate !== true) {
-    return err('possible_duplicate', { vendorBillId: bill.id, vendorReference: merged.vendorReference, duplicateOf: duplicates });
-  }
-
+  // R2-F1: the replay recall, the read, every guard, the fingerprint comparison and the write run in ONE
+  // IMMEDIATE transaction, so no other connection (the Studio and `till mcp` share the file) commits between
+  // the comparison and the write. A refusal returns before the memo: it stores nothing.
   return runGuarded(() =>
-    ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'update_vendor_bill_draft', () => {
-      ctx.store.db
-        .prepare(
-          `UPDATE vendor_bill
-              SET contact_id = ?, bill_date = ?, due_date = ?, supply_date = ?, vendor_reference = ?, currency = ?,
-                  amount_is_gross = ?, net_minor = ?, tax_code = ?, tax_amount_minor = ?, gross_minor = ?, payable_minor = ?,
-                  expense_account_id = ?, cost_center_id = ?, project_id = ?, fx_rate = ?
-            WHERE workspace_id = ? AND id = ? AND status = 'draft'`,
-        )
-        .run(
-          prepared.vendor.id,
-          prepared.billDate,
-          prepared.dueDate,
-          prepared.supplyDate,
-          merged.vendorReference ?? null,
-          prepared.currency,
-          prepared.amountIsGross ? 1 : 0,
-          prepared.figures.netMinor,
-          prepared.taxCode,
-          prepared.figures.taxAmountMinor,
-          prepared.figures.grossMinor,
-          prepared.figures.payableMinor,
-          prepared.expense.id,
-          merged.costCenterId ?? null,
-          merged.projectId ?? null,
-          foreignRate(ctx, prepared.currency, merged.fxRate),
-          ctx.workspaceId,
-          bill.id,
-        );
-      const extras = writeBillExtras(ctx, bill.id, merged);
-      if (extras !== null) throw new BillAbort(extras);
-      if (prepared.priced !== undefined) writeLines(ctx, bill.id, prepared.priced);
-      const retention = writeRetention(ctx, bill.id, input as CreateVendorBillInput);
-      if (retention !== null) throw new BillAbort(retention);
-      ctx.audit.record({ entityKind: 'vendor_bill', entityId: bill.id, action: 'update', actor: ctx.actor, at: ctx.clock.now() });
-      return ok({
-        vendorBillId: bill.id,
-        vendorBill: vendorBillEcho(ctx, bill.id),
-        ...(duplicates.length > 0 ? { possibleDuplicateOf: duplicates } : {}),
+    ctx.store.tx(() => {
+      const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'update_vendor_bill_draft');
+      if (replayed !== undefined) return replayed;
+
+      const bill = readVendorBillRow(ctx, input.vendorBillId);
+      if (bill === undefined) return err('not_found', { vendorBillId: input.vendorBillId });
+      if (bill.status !== 'draft') {
+        return err('not_a_draft', {
+          vendorBillId: bill.id,
+          status: bill.status,
+          hint: 'a posted bill is corrected by a reversal; its number and payment reference by update_vendor_bill_reference',
+        });
+      }
+      if (expected !== undefined) {
+        const actual = approvalFingerprintOf(ctx, bill);
+        if (actual !== expected) {
+          return err('approval_version_mismatch', {
+            vendorBillId: bill.id,
+            expectedFingerprint: expected,
+            actualFingerprint: actual,
+            hint: 'the draft changed after it was read; read it again and edit what it says now',
+          });
+        }
+      }
+      const billed = (input as { withoutBill?: unknown }).withoutBill;
+      if (billed !== undefined && billed !== (bill.without_bill === 1)) return err('invalid_input', { field: 'withoutBill', reason: 'said when the draft was created: void it and create it anew' });
+      if (bill.without_bill === 1 && ((input.retentionMinor ?? 0) !== 0 || (input.retentionRateBp ?? 0) !== 0)) {
+        return err('invalid_input', { field: 'retentionMinor', reason: 'a retention needs a bill', withoutBill: true });
+      }
+      const marker = markerOf(ctx, bill.id);
+      const figures = (['amountMinor', 'amountIsGross', 'taxCode', 'taxAmountMinor', 'lines'] as const).find((k) => input[k] !== undefined);
+      if (marker?.input_vat === 'on_final_bill' && figures !== undefined) {
+        return err('invalid_input', {
+          field: figures,
+          reason: 'its input VAT is claimed on the final bill, so the VAT the paper prints is not on this draft',
+          prepaymentInvoice: true,
+          hint: 'void the draft (void_vendor_bill) and record the Anzahlungsrechnung again (create_supplier_prepayment_invoice)',
+        });
+      }
+      const headOnly = input.lines === undefined ? headFieldOfLines(ctx, bill, input) : null;
+      if (headOnly !== null) return headOnly;
+      const keepStated = statedStillHolds(ctx, bill, input);
+      const keptLines = linesAsInput(storedLines(ctx, bill.id));
+      if (!keepStated) for (const line of keptLines) delete line.taxAmountMinor;
+      const pick = <K extends keyof UpdateVendorBillDraftInput>(k: K, stored: unknown): unknown => (input[k] !== undefined ? input[k] : stored ?? undefined);
+      let merged: CreateVendorBillInput = {
+        vendorId: pick('vendorId', resolveContactRef(ctx, bill.contact_id)?.id ?? bill.contact_id) as string,
+        billDate: pick('billDate', bill.bill_date) as string,
+        ...(pick('dueDate', bill.due_date) !== undefined ? { dueDate: pick('dueDate', bill.due_date) as string } : {}),
+        ...(pick('supplyDate', bill.supply_date) !== undefined ? { supplyDate: pick('supplyDate', bill.supply_date) as string } : {}),
+        ...(pick('vendorReference', bill.vendor_reference) !== undefined ? { vendorReference: pick('vendorReference', bill.vendor_reference) as string } : {}),
+        currency: pick('currency', bill.currency) as string,
+        amountMinor: pick('amountMinor', bill.amount_is_gross === 1 ? bill.gross_minor : bill.net_minor) as number,
+        amountIsGross: pick('amountIsGross', bill.amount_is_gross === 1) as boolean,
+        taxCode: (input.taxCode !== undefined ? input.taxCode : bill.tax_code) ?? null,
+        expenseAccountId: pick('expenseAccountId', bill.expense_account_id) as string,
+        ...(pick('costCenterId', bill.cost_center_id) !== undefined ? { costCenterId: pick('costCenterId', bill.cost_center_id) as string } : {}),
+        ...(pick('projectId', bill.project_id) !== undefined ? { projectId: pick('projectId', bill.project_id) as string } : {}),
+        ...(pick('fxRate', bill.fx_rate) !== undefined ? { fxRate: pick('fxRate', bill.fx_rate) as string } : {}),
+        ...(pick('paymentReferenceKind', bill.payment_reference_kind) !== undefined ? { paymentReferenceKind: pick('paymentReferenceKind', bill.payment_reference_kind) as string } : {}),
+        ...(pick('paymentReference', bill.payment_reference) !== undefined ? { paymentReference: pick('paymentReference', bill.payment_reference) as string } : {}),
+        ...(pick('paymentMessage', bill.payment_message) !== undefined ? { paymentMessage: pick('paymentMessage', bill.payment_message) as string } : {}),
+        // R2-F1 (found writing the test): the Eingangsdatum was not merged, so EVERY edit that did not name it
+        // (the drawer's own save included) wrote NULL and moved the posting date back to the bill date under
+        // `bills.vat_period_date = received_date`, and an edit that named it was dropped. What is not given keeps its value.
+        ...(pick('receivedDate', bill.received_date) !== undefined ? { receivedDate: pick('receivedDate', bill.received_date) as string } : {}),
+        ...(pick('title', bill.title) !== undefined ? { title: pick('title', bill.title) as string } : {}),
+        ...(pick('note', bill.note) !== undefined ? { note: pick('note', bill.note) as string } : {}),
+        ...(pick('ownerActor', bill.owner_actor) !== undefined ? { ownerActor: pick('ownerActor', bill.owner_actor) as string } : {}),
+        ...(input.confirmDuplicate !== undefined ? { confirmDuplicate: input.confirmDuplicate } : {}),
+        // D340 point 3: a stated VAT belongs to the figures it was typed beside; new ones start from the computed tax.
+        ...(input.taxAmountMinor !== undefined ? { taxAmountMinor: input.taxAmountMinor } : keepStated ? { taxAmountMinor: bill.tax_stated_minor ?? null } : {}),
+        // A45: new lines replace the draft's; without them a draft with lines keeps its own.
+        ...(input.lines !== undefined ? { lines: input.lines } : keptLines.length > 0 ? { lines: keptLines } : {}),
+        ...(input.printedTotals !== undefined ? { printedTotals: input.printedTotals } : {}),
+        ...(bill.without_bill === 1 ? { withoutBill: true } : {}),
+        idempotencyKey: input.idempotencyKey,
+      };
+      // US-D00.14a: only lines the edit names can be open; the draft's stored lines carry both values.
+      const fill = fillBillLinesFromItems(ctx, merged);
+      const prepared = prepare(ctx, (merged = withProjectCostCentre(ctx, fill.input)));
+      if ('ok' in prepared) return withFillWarnings(prepared, fill.warnings);
+      const dup = duplicateGate(ctx, prepared.vendor.id, duplicateProbeOf(prepared, merged.vendorReference), merged.confirmDuplicate === true, bill.id);
+      if ('refused' in dup) return bothQuestions(ctx, dup.refused, prepared, merged.vendorReference, { exceptBillId: bill.id });
+
+      return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'update_vendor_bill_draft', () => {
+        // An edit that leaves supplier, number, currency and sum alone asks nothing again: it was answered when the bill was made.
+        const same = prepared.vendor.id === supplierOf(ctx, bill) && (merged.vendorReference ?? null) === bill.vendor_reference && prepared.currency === bill.currency && prepared.figures.grossMinor === bill.gross_minor;
+        const partner = icGate(ctx, prepared, merged.vendorReference, same || merged.confirmDuplicate === true, { exceptBillId: bill.id });
+        if (!same) recordIcOverride(ctx, bill.id, partner);
+        const changed = ctx.store.db
+          .prepare(
+            `UPDATE vendor_bill
+                SET contact_id = ?, bill_date = ?, due_date = ?, supply_date = ?, vendor_reference = ?, currency = ?,
+                    amount_is_gross = ?, net_minor = ?, tax_code = ?, tax_amount_minor = ?, gross_minor = ?, payable_minor = ?,
+                    expense_account_id = ?, cost_center_id = ?, project_id = ?, fx_rate = ?
+              WHERE workspace_id = ? AND id = ? AND status = 'draft'`,
+          )
+          .run(
+            prepared.vendor.id,
+            prepared.billDate,
+            prepared.dueDate,
+            prepared.supplyDate,
+            merged.vendorReference ?? null,
+            prepared.currency,
+            prepared.amountIsGross ? 1 : 0,
+            prepared.figures.netMinor,
+            prepared.taxCode,
+            prepared.figures.taxAmountMinor,
+            prepared.figures.grossMinor,
+            prepared.figures.payableMinor,
+            prepared.expense.id,
+            merged.costCenterId ?? null,
+            merged.projectId ?? null,
+            foreignRate(ctx, prepared.currency, merged.fxRate),
+            ctx.workspaceId,
+            bill.id,
+          ).changes;
+        if (changed !== 1) {
+          const now = readVendorBillRow(ctx, bill.id);
+          throw new BillAbort(err('not_a_draft', { vendorBillId: bill.id, status: now?.status ?? null }));
+        }
+        const extras = writeBillExtras(ctx, bill.id, merged);
+        if (extras !== null) throw new BillAbort(extras);
+        if (prepared.priced !== undefined) writeLines(ctx, bill.id, prepared.priced);
+        const retention = writeRetention(ctx, bill.id, input as CreateVendorBillInput);
+        if (retention !== null) throw new BillAbort(retention);
+        // US-A46.94: a bill of a partner's invoice keeps the sender's figures; one corrected to them is told to the partner.
+        const fixed = icFixedRefusalOfBill(ctx, bill.id) ?? icTellBooked(ctx, bill.id);
+        if (fixed !== null) throw new BillAbort(fixed);
+        if (marker !== undefined) {
+          const unfit = markedBillChanged(ctx, marker, retentionOf(ctx, bill.id));
+          if (unfit !== null) throw new BillAbort(unfit);
+        }
+        ctx.audit.record({ entityKind: 'vendor_bill', entityId: bill.id, action: 'update', actor: ctx.actor, at: ctx.clock.now() });
+        return ok({
+          vendorBillId: bill.id,
+          vendorBill: vendorBillEcho(ctx, bill.id),
+          ...duplicatesTold(dup.duplicates, partner),
+          ...typoAnswer(ctx, merged, prepared),
+          ...(prepared.figuresCheck !== undefined ? { figuresCheck: prepared.figuresCheck } : {}),
+          ...(fill.warnings.length > 0 ? { warnings: fill.warnings } : {}),
+        });
       });
     }),
   );
@@ -1741,18 +2439,6 @@ export interface UpdateVendorBillReferenceInput {
   paymentMessage?: string | null;
   reason?: string;
   idempotencyKey: string;
-}
-
-/** The live (draft or generated) run that holds this bill, read here so A17 needs no import from A18. */
-function liveRunOfBill(ctx: WorkspaceContext, vendorBillId: string): string | null {
-  const row = ctx.store.db
-    .prepare(
-      `SELECT pb.id FROM payment_batch_item pbi
-         JOIN payment_batch pb ON pb.id = pbi.batch_id AND pb.workspace_id = pbi.workspace_id
-        WHERE pbi.workspace_id = ? AND pbi.vendor_bill_id = ? AND pb.status IN ('draft', 'generated') LIMIT 1`,
-    )
-    .get(ctx.workspaceId, vendorBillId) as { id: string } | undefined;
-  return row?.id ?? null;
 }
 
 /**
@@ -1792,7 +2478,7 @@ export function updateVendorBillReference(ctx: WorkspaceContext, input: UpdateVe
   if ('ok' in ref) return ref;
   const vendorReference = input.vendorReference !== undefined ? (input.vendorReference === null || input.vendorReference.trim() === '' ? null : input.vendorReference.trim()) : bill.vendor_reference;
   const duplicates = vendorReference !== bill.vendor_reference && getSetting<string>(ctx, 'bills.duplicate_check') !== 'off'
-    ? billsWithSameNumber(ctx, resolveContactRef(ctx, bill.contact_id)?.id ?? bill.contact_id, vendorReference, bill.id)
+    ? possibleDuplicates(ctx, supplierOf(ctx, bill), { vendorReference }, bill.id)
     : [];
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'update_vendor_bill_reference', () => {
     ctx.store.db
@@ -1803,21 +2489,21 @@ export function updateVendorBillReference(ctx: WorkspaceContext, input: UpdateVe
       vendorBillId: bill.id,
       before: { vendorReference: bill.vendor_reference, paymentReferenceKind: bill.payment_reference_kind ?? null, paymentReference: bill.payment_reference ?? null },
       vendorBill: vendorBillEcho(ctx, bill.id),
-      ...(duplicates.length > 0 ? { possibleDuplicateOf: duplicates } : {}),
+      ...duplicateAnswer(duplicates),
     });
   });
 }
 
 export interface SetVendorBillHoldInput {
   vendorBillId: string;
-  /** true holds (needs `reason`), false releases. */
+  /** true holds, false releases. `reason` is needed where `bills.hold_reason` is `typed`. */
   hold: boolean;
   reason?: string;
   idempotencyKey: string;
 }
 
 /**
- * D237 (kr-pay-hold-bill): a Zahlungssperre with its reason. A held bill stays out of every payment run
+ * D237 (kr-pay-hold-bill): a Zahlungssperre, with its reason where one is given or asked for (`bills.hold_reason`). A held bill stays out of every payment run
  * (`create_payment_batch` refuses it `bill_on_hold`, `list_payable` shows it held) until released. A bill
  * already in a live run is refused `in_payment_run`: take it out of the run first. Draft or posted.
  */
@@ -1827,12 +2513,13 @@ export function setVendorBillHold(ctx: WorkspaceContext, input: SetVendorBillHol
   const guard = requireString(input.vendorBillId, 'vendorBillId') ?? requireString(input.idempotencyKey, 'idempotencyKey') ?? optionalText(input.reason, 'reason');
   if (guard) return guard;
   if (typeof input.hold !== 'boolean') return err('invalid_input', { field: 'hold' });
-  if (input.hold && (typeof input.reason !== 'string' || input.reason.trim().length === 0)) {
-    return err('needs_reason', { field: 'reason', hint: 'a hold names its reason, so whoever releases it knows why it was set' });
-  }
   const scopedKey = JSON.stringify(['set_vendor_bill_hold', input.vendorBillId, input.idempotencyKey]);
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'set_vendor_bill_hold');
   if (replayed !== undefined) return replayed;
+  const unsaid = saysNoReason(input.reason);
+  if (input.hold && unsaid && holdReasonAsked(ctx)) {
+    return err('needs_reason', { field: 'reason', setting: 'bills.hold_reason', hint: 'a hold names its reason, so whoever releases it knows why it was set' });
+  }
   const bill = readVendorBillRow(ctx, input.vendorBillId);
   if (bill === undefined) return err('not_found', { vendorBillId: input.vendorBillId });
   if (bill.status === 'void') return err('already_void', { vendorBillId: bill.id });
@@ -1840,13 +2527,25 @@ export function setVendorBillHold(ctx: WorkspaceContext, input: SetVendorBillHol
     const run = liveRunOfBill(ctx, bill.id);
     if (run !== null) return err('in_payment_run', { vendorBillId: bill.id, batchId: run, hint: 'take the bill out of the run first' });
   }
+  // D342 (buy-proof): missing papers hold the bill by themselves; letting this one through names why where the company asks.
+  // ONE LIFT TAKES ONE HOLD: a hold somebody set goes first and alone. The papers hold the bill on, and are let through by a
+  // press of their own, because the waiver is a row for good and nobody was asked about it here.
+  const papersHold = !input.hold && papersOwedFor(ctx, bill).holds;
+  const ownHold = (bill.hold_reason ?? '') !== '';
+  const waives = papersHold && !ownHold;
+  if (waives && unsaid && holdReasonAsked(ctx)) {
+    return err('needs_reason', { field: 'reason', because: 'vendor_papers', setting: 'bills.hold_reason', hint: 'the supplier owes papers: say why this bill is paid without them' });
+  }
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'set_vendor_bill_hold', () => {
     const at = ctx.clock.now();
+    // Held already and nothing new to say: the hold that stands keeps its reason, its day and its person.
+    if (input.hold && unsaid && (bill.hold_reason ?? '') !== '') return ok({ vendorBillId: bill.id, held: true, vendorBill: vendorBillEcho(ctx, bill.id) });
+    if (waives) waivePapersForBill(ctx, bill.id, unsaid ? '' : (input.reason as string).trim());
     ctx.store.db
       .prepare('UPDATE vendor_bill SET hold_reason = ?, held_by = ?, held_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(input.hold ? (input.reason as string).trim() : null, input.hold ? ctx.actor : null, input.hold ? at : null, ctx.workspaceId, bill.id);
+      .run(input.hold ? (unsaid ? HOLD_WITHOUT_REASON : (input.reason as string).trim()) : null, input.hold ? ctx.actor : null, input.hold ? at : null, ctx.workspaceId, bill.id);
     ctx.audit.record({ entityKind: 'vendor_bill', entityId: bill.id, action: input.hold ? 'hold' : 'release', actor: ctx.actor, at });
-    return ok({ vendorBillId: bill.id, held: input.hold, vendorBill: vendorBillEcho(ctx, bill.id) });
+    return ok({ vendorBillId: bill.id, held: input.hold || (papersHold && ownHold), vendorBill: vendorBillEcho(ctx, bill.id) });
   });
 }
 
@@ -1878,6 +2577,9 @@ export function writeOffMigratedVendorBill(ctx: WorkspaceContext, input: WriteOf
     requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
   const scopedKey = JSON.stringify(['write_off_migrated_vendor_bill', input.vendorBillId, input.idempotencyKey]);
+  // Critic 18.12.2026 F4 sweep (defect repair): read, guards and the flip in ONE IMMEDIATE transaction, the flip
+  // guarded on the status read, so two write-offs on two connections never book the open amount twice.
+  return runGuarded(() => ctx.store.tx(() => {
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'write_off_migrated_vendor_bill');
   if (replayed !== undefined) return replayed;
 
@@ -1898,14 +2600,13 @@ export function writeOffMigratedVendorBill(ctx: WorkspaceContext, input: WriteOf
   const payable = resolvePayableAccount(ctx);
   if ('ok' in payable) return payable;
   const paid = settledOnVendorBill(ctx, bill.id);
-  const basePayable = bill.base_payable_minor ?? bill.payable_minor;
-  const openBase = bill.payable_minor === 0 ? 0 : basePayable - Math.round((basePayable * paid) / bill.payable_minor);
+  // What 2000 still holds for it, to the Rappen, or the write-off leaves the rounding of its part payments behind.
+  const openBase = openBaseOf(ctx, bill, paid);
   if (openBase <= 0) return err('nothing_open', { vendorBillId: bill.id, hint: 'the bill is settled; nothing is left to write off' });
   const date = input.date ?? bookToday(ctx);
 
-  return runGuarded(() =>
-    ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'write_off_migrated_vendor_bill', () => {
-      const posted = postEntry(ctx, {
+  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'write_off_migrated_vendor_bill', () => {
+      const posted = postEvent(ctx, 'migrated vendor bill written off', {
         date,
         source: PURCHASE_SOURCE,
         ...(bill.vendor_reference !== null ? { ref: bill.vendor_reference } : {}),
@@ -1917,13 +2618,13 @@ export function writeOffMigratedVendorBill(ctx: WorkspaceContext, input: WriteOf
         ],
       });
       if (!posted.ok) throw new BillAbort(posted);
-      ctx.store.db
-        .prepare("UPDATE vendor_bill SET status = 'void', reversal_entry_id = ?, void_reason = ? WHERE workspace_id = ? AND id = ?")
-        .run(posted.entryId, input.reason.trim(), ctx.workspaceId, bill.id);
+      // K6: the write-off's void through the one status door (`posted -> void`), guarded on the status judged.
+      const flipped = tryMoveStatus(ctx, { family: 'vendor_bill', id: bill.id, from: bill.status, to: 'void', set: { reversal_entry_id: posted.entryId, void_reason: input.reason.trim(), written_off_minor: bill.payable_minor - paid } }).moved ? 1 : 0;
+      if (flipped !== 1) throw new BillAbort(err('already_void', { vendorBillId: bill.id }));
       ctx.audit.record({ entityKind: 'vendor_bill', entityId: bill.id, action: 'write_off', actor: ctx.actor, at: ctx.clock.now() });
       return ok({ vendorBillId: bill.id, entryId: posted.entryId, writtenOffBaseMinor: openBase, vendorBill: vendorBillEcho(ctx, bill.id) });
-    }),
-  );
+    });
+  }));
 }
 
 // --- D237 (kr-appr-threshold, kr-appr-reject): the second person ---------------------------------------------
@@ -1931,36 +2632,72 @@ export function writeOffMigratedVendorBill(ctx: WorkspaceContext, input: WriteOf
 export interface ApproveVendorBillInput {
   vendorBillId: string;
   idempotencyKey: string;
+  /**
+   * Optional: the `approvalFingerprint` of the bill as the approver saw it (`get_vendor_bill`, the list, a
+   * draft's echo). When sent, the bill posts only if its fingerprint read INSIDE the posting transaction is
+   * the same; otherwise the call refuses `approval_version_mismatch` and books nothing. Absent, the call
+   * behaves as before (D278: no new refusal for an existing caller).
+   */
+  expectedFingerprint?: string;
 }
 
 /**
  * A person other than the drafter approves a draft bill, and the approval POSTS it (the one chokepoint,
  * `postBillRow`). A governed seat never approves (`person_only`); the drafter is refused `approval_by_drafter`.
  * Below the threshold it simply posts, as `post_vendor_bill` would.
+ *
+ * THE RACE IT CLOSES (paper critic 18.12.2026, defect repair). The Studio and `till mcp` write the same
+ * SQLite file. The bill used to be read and checked BEFORE the transaction and posted from whatever the row
+ * said at commit, so a second writer between the two could change the amount under an approval, or post the
+ * bill itself first. Now the replay recall, the read, every guard and the fingerprint comparison run inside
+ * the ONE IMMEDIATE transaction that writes; the approval UPDATE carries the status guard and must touch
+ * exactly one row, or the whole write rolls back as `not_a_draft`.
  */
 export function approveVendorBill(ctx: WorkspaceContext, input: ApproveVendorBillInput): Result {
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
   const guard = requireString(input.vendorBillId, 'vendorBillId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
+  const expected = input.expectedFingerprint;
+  if (expected !== undefined && (typeof expected !== 'string' || expected.trim() === '')) {
+    return err('invalid_input', { field: 'expectedFingerprint', reason: 'a non-empty fingerprint string, as the bill read answers it' });
+  }
   if (isGovernedSeat(ctx.store, ctx.actor)) return err('person_only', { reason: 'a person approves a bill; an agent drafts it' });
   const scopedKey = JSON.stringify(['approve_vendor_bill', input.vendorBillId, input.idempotencyKey]);
-  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'approve_vendor_bill');
-  if (replayed !== undefined) return replayed;
-  const bill = readVendorBillRow(ctx, input.vendorBillId);
-  if (bill === undefined) return err('not_found', { vendorBillId: input.vendorBillId });
-  if (bill.status !== 'draft') return err('not_a_draft', { vendorBillId: bill.id, status: bill.status });
-  if (samePerson(ctx.store, ctx.workspaceId, bill.created_by, ctx.actor)) return err('approval_by_drafter', { vendorBillId: bill.id, hint: 'another person approves this bill' });
   return runGuarded(() =>
-    ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'approve_vendor_bill', () => {
-      const at = ctx.clock.now();
-      ctx.store.db
-        .prepare("UPDATE vendor_bill SET approved_by = ?, approved_at = ?, rejected_reason = NULL WHERE workspace_id = ? AND id = ? AND status = 'draft'")
-        .run(ctx.actor, at, ctx.workspaceId, bill.id);
-      ctx.audit.record({ entityKind: 'vendor_bill', entityId: bill.id, action: 'approve', actor: ctx.actor, at });
-      const posted = postBillRow(ctx, readVendorBillRow(ctx, bill.id) as VendorBillRow);
-      if (!posted.ok) throw new BillAbort(posted);
-      return posted;
+    ctx.store.tx(() => {
+      // Inside the IMMEDIATE transaction: no other connection writes between this read and the post.
+      const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'approve_vendor_bill');
+      if (replayed !== undefined) return replayed;
+      const bill = readVendorBillRow(ctx, input.vendorBillId);
+      if (bill === undefined) return err('not_found', { vendorBillId: input.vendorBillId });
+      if (bill.status !== 'draft') return err('not_a_draft', { vendorBillId: bill.id, status: bill.status });
+      if (samePerson(ctx.store, ctx.workspaceId, bill.created_by, ctx.actor)) return err('approval_by_drafter', { vendorBillId: bill.id, hint: 'another person approves this bill' });
+      if (expected !== undefined) {
+        const actual = approvalFingerprintOf(ctx, bill);
+        if (actual !== expected) {
+          return err('approval_version_mismatch', {
+            vendorBillId: bill.id,
+            expectedFingerprint: expected,
+            actualFingerprint: actual,
+            hint: 'the bill changed after it was read; read it again and approve what it says now',
+          });
+        }
+      }
+      return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'approve_vendor_bill', () => {
+        const at = ctx.clock.now();
+        const changed = ctx.store.db
+          .prepare("UPDATE vendor_bill SET approved_by = ?, approved_at = ?, rejected_reason = NULL WHERE workspace_id = ? AND id = ? AND status = 'draft'")
+          .run(ctx.actor, at, ctx.workspaceId, bill.id).changes;
+        if (changed !== 1) {
+          const now = readVendorBillRow(ctx, bill.id);
+          throw new BillAbort(err('not_a_draft', { vendorBillId: bill.id, status: now?.status ?? null }));
+        }
+        ctx.audit.record({ entityKind: 'vendor_bill', entityId: bill.id, action: 'approve', actor: ctx.actor, at });
+        const posted = postBillRow(ctx, readVendorBillRow(ctx, bill.id) as VendorBillRow);
+        if (!posted.ok) throw new BillAbort(posted);
+        return posted;
+      });
     }),
   );
 }
@@ -1979,19 +2716,30 @@ export function rejectVendorBill(ctx: WorkspaceContext, input: RejectVendorBillI
   if (guard) return guard;
   if (input.reason.trim() === '') return err('invalid_input', { field: 'reason' });
   const scopedKey = JSON.stringify(['reject_vendor_bill', input.vendorBillId, input.idempotencyKey]);
-  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'reject_vendor_bill');
-  if (replayed !== undefined) return replayed;
-  const bill = readVendorBillRow(ctx, input.vendorBillId);
-  if (bill === undefined) return err('not_found', { vendorBillId: input.vendorBillId });
-  if (bill.status !== 'draft') return err('not_a_draft', { vendorBillId: bill.id, status: bill.status });
-  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'reject_vendor_bill', () => {
-    const at = ctx.clock.now();
-    ctx.store.db
-      .prepare("UPDATE vendor_bill SET rejected_reason = ?, rejected_by = ?, rejected_at = ? WHERE workspace_id = ? AND id = ? AND status = 'draft'")
-      .run(input.reason.trim(), ctx.actor, at, ctx.workspaceId, bill.id);
-    ctx.audit.record({ entityKind: 'vendor_bill', entityId: bill.id, action: 'reject', actor: ctx.actor, at });
-    return ok({ vendorBillId: bill.id, rejectedReason: input.reason.trim(), vendorBill: vendorBillEcho(ctx, bill.id) });
-  });
+  // Critic round 2, L1: the read, the status guard and the write share ONE IMMEDIATE transaction, and the
+  // UPDATE must touch exactly one draft row; a bill another writer approved and posted meanwhile is refused
+  // `not_a_draft` and leaves no memo and no `reject` audit row behind.
+  return runGuarded(() =>
+    ctx.store.tx(() => {
+      const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'reject_vendor_bill');
+      if (replayed !== undefined) return replayed;
+      const bill = readVendorBillRow(ctx, input.vendorBillId);
+      if (bill === undefined) return err('not_found', { vendorBillId: input.vendorBillId });
+      if (bill.status !== 'draft') return err('not_a_draft', { vendorBillId: bill.id, status: bill.status });
+      return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'reject_vendor_bill', () => {
+        const at = ctx.clock.now();
+        const changed = ctx.store.db
+          .prepare("UPDATE vendor_bill SET rejected_reason = ?, rejected_by = ?, rejected_at = ? WHERE workspace_id = ? AND id = ? AND status = 'draft'")
+          .run(input.reason.trim(), ctx.actor, at, ctx.workspaceId, bill.id).changes;
+        if (changed !== 1) {
+          const now = readVendorBillRow(ctx, bill.id);
+          throw new BillAbort(err('not_a_draft', { vendorBillId: bill.id, status: now?.status ?? null }));
+        }
+        ctx.audit.record({ entityKind: 'vendor_bill', entityId: bill.id, action: 'reject', actor: ctx.actor, at });
+        return ok({ vendorBillId: bill.id, rejectedReason: input.reason.trim(), vendorBill: vendorBillEcho(ctx, bill.id) });
+      });
+    }),
+  );
 }
 
 export { PURCHASE_SOURCE };

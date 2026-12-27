@@ -26,7 +26,7 @@
  *
  * Controlled: the caller owns `value` and changes it in `onChange`.
  */
-import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useRef, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 
 import { Tooltip } from './Tooltip';
 import './Segmented.css';
@@ -60,6 +60,8 @@ export interface SegmentedProps<V extends string = string> {
   disabled?: boolean;
   /** An extra class on the track, for layout only (margins, alignment). */
   className?: string;
+  /** The track's element, for a host that measures whether the words fit (`SettingChoice`). */
+  trackRef?: Ref<HTMLDivElement>;
 }
 
 export function Segmented<V extends string = string>({
@@ -70,6 +72,7 @@ export function Segmented<V extends string = string>({
   labelledBy,
   disabled = false,
   className,
+  trackRef,
 }: SegmentedProps<V>) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const tipId = useId();
@@ -116,6 +119,7 @@ export function Segmented<V extends string = string>({
 
   return (
     <div
+      ref={trackRef}
       role="radiogroup"
       aria-label={label}
       aria-labelledby={labelledBy}

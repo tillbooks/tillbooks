@@ -10,12 +10,15 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { placeAddress, placeOf } from './linePlaces.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { uploadFileBytes, linkFile } from '../files/files.js';
 import { readPo, readPoLines } from './poShared.js';
-import { lineMoneyOf, MILLI } from './poLineMath.js';
+import { qtyWithUnit } from './orderUnit.js';
+import { lineMoneyOf, MILLI, priceIsUnknown } from './poLineMath.js';
 import { poDetail } from './purchaseOrders.js';
+import { paymentTermsRuleOf } from '../setup/paymentTermsRule.js';
 import { poDocumentTitle } from '../procurement/rfq.js';
 
 export type PoLang = 'de-CH' | 'fr-CH' | 'it-CH' | 'en';
@@ -24,29 +27,37 @@ type Lang = PoLang;
 const WORDS: Record<Lang, Record<string, string>> = {
   'de-CH': {
     title: 'Bestellung', number: 'Nummer', date: 'Bestelldatum', expected: 'Liefertermin', supplier: 'Lieferant',
-    deliverTo: 'Lieferadresse', terms: 'Zahlungsfrist', days: 'Tage', incoterm: 'Lieferbedingungen', shipVia: 'Versandart',
+    deliverTo: 'Lieferadresse', terms: 'Zahlungsfrist', days: 'Tage', monthEnd: 'Monatsende', monthEndDays: '{n} Tage ab Monatsende', daysMonthEnd: '{n} Tage, dann Monatsende', incoterm: 'Lieferbedingungen', shipVia: 'Versandart',
     pos: 'Pos.', text: 'Text', sku: 'Art.-Nr.', qty: 'Menge', price: 'Preis', amount: 'Betrag', net: 'Total netto',
     vat: 'MWST (erwartet)', gross: 'Total brutto', revision: 'Revision', reference: 'Ihre Referenz', storno: 'Stornierung', reason: 'Grund', rfq: 'Anfrage',
   },
   'fr-CH': {
     title: 'Commande', number: 'Numéro', date: 'Date de commande', expected: 'Date de livraison', supplier: 'Fournisseur',
-    deliverTo: 'Adresse de livraison', terms: 'Délai de paiement', days: 'jours', incoterm: 'Conditions de livraison', shipVia: 'Mode d\'expédition',
+    deliverTo: 'Adresse de livraison', terms: 'Délai de paiement', days: 'jours', monthEnd: 'fin du mois', monthEndDays: '{n} jours après la fin du mois', daysMonthEnd: '{n} jours, puis fin du mois', incoterm: 'Conditions de livraison', shipVia: 'Mode d\'expédition',
     pos: 'Pos.', text: 'Texte', sku: 'N° art.', qty: 'Quantité', price: 'Prix', amount: 'Montant', net: 'Total net',
     vat: 'TVA (attendue)', gross: 'Total brut', revision: 'Révision', reference: 'Votre référence', storno: 'Annulation', reason: 'Motif', rfq: 'Demande d\'offre',
   },
   'it-CH': {
     title: 'Ordinazione', number: 'Numero', date: 'Data d\'ordine', expected: 'Data di consegna', supplier: 'Fornitore',
-    deliverTo: 'Indirizzo di consegna', terms: 'Termine di pagamento', days: 'giorni', incoterm: 'Condizioni di consegna', shipVia: 'Modalità di spedizione',
+    deliverTo: 'Indirizzo di consegna', terms: 'Termine di pagamento', days: 'giorni', monthEnd: 'fine mese', monthEndDays: '{n} giorni dalla fine del mese', daysMonthEnd: '{n} giorni, poi fine mese', incoterm: 'Condizioni di consegna', shipVia: 'Modalità di spedizione',
     pos: 'Pos.', text: 'Testo', sku: 'N. art.', qty: 'Quantità', price: 'Prezzo', amount: 'Importo', net: 'Totale netto',
     vat: 'IVA (prevista)', gross: 'Totale lordo', revision: 'Revisione', reference: 'Vostro riferimento', storno: 'Annullamento', reason: 'Motivo', rfq: 'Richiesta d\'offerta',
   },
   en: {
     title: 'Purchase order', number: 'Number', date: 'Order date', expected: 'Delivery date', supplier: 'Supplier',
-    deliverTo: 'Deliver to', terms: 'Payment terms', days: 'days', incoterm: 'Delivery terms', shipVia: 'Ship via',
+    deliverTo: 'Deliver to', terms: 'Payment terms', days: 'days', monthEnd: 'end of the month', monthEndDays: '{n} days after the end of the month', daysMonthEnd: '{n} days, then the end of the month', incoterm: 'Delivery terms', shipVia: 'Ship via',
     pos: 'Item', text: 'Text', sku: 'SKU', qty: 'Qty', price: 'Price', amount: 'Amount', net: 'Total net',
     vat: 'VAT (expected)', gross: 'Total gross', revision: 'Revision', reference: 'Your reference', storno: 'Cancellation', reason: 'Reason', rfq: 'Request for quotation',
   },
 };
+
+/** The order's payment terms in words: the days, and how they are counted when that is not plain days (A00 §12). */
+function termsWords(w: Record<string, string>, days: number, rule: unknown): string {
+  const known = paymentTermsRuleOf(rule);
+  if (known === 'days') return `${days} ${w.days}`;
+  if (days === 0) return w.monthEnd as string;
+  return (known === 'month_end_days' ? (w.monthEndDays as string) : (w.daysMonthEnd as string)).replace('{n}', String(days));
+}
 
 /** Swiss money: apostrophe thousands, two decimals. */
 function money(minor: number, currency: string): string {
@@ -190,7 +201,12 @@ function modelOf(ctx: WorkspaceContext, poId: string): Result {
       if (c.address_country !== null && c.address_country !== 'CH') out.push(c.address_country);
     }
   }
-  if (po.paymentTermsDays !== null) out.push(`${w.terms}: ${po.paymentTermsDays as number} ${w.days}`);
+  // D354 buy-places: with a place on some lines, the others need to say where they go.
+  const ownPlace = placeOf({ location_id: po.locationId as string | null });
+  if (po.deliverToText === null && po.deliverToKind !== 'customer' && ownPlace !== null && rows.some((l) => placeOf(l) !== null)) {
+    out.push('', `${w.deliverTo}:`, ...placeAddress(ctx, ownPlace));
+  }
+  if (po.paymentTermsDays !== null) out.push(`${w.terms}: ${termsWords(w, po.paymentTermsDays as number, po.paymentTermsRule)}`);
   if (po.incoterm !== null) out.push(`${w.incoterm}: Incoterms 2020 ${po.incoterm as string}${po.incotermPlace !== null ? ` ${po.incotermPlace as string}` : ''}`);
   if (po.shipVia !== null) out.push(`${w.shipVia}: ${po.shipVia as string}`);
   if (po.headerText !== null) {
@@ -201,17 +217,24 @@ function modelOf(ctx: WorkspaceContext, poId: string): Result {
   out.push(`${w.pos}  ${w.text}  |  ${w.sku}  |  ${w.qty}  |  ${w.price}  |  ${w.amount}`);
   rows.forEach((l, i) => {
     const m = lineMoneyOf(l);
-    const x = l as typeof l & { supplier_sku?: string | null };
-    const qty = (m.qtyMilli / MILLI).toString();
-    const unit = m.unitPriceMicro % 10_000 === 0 ? (m.unitPriceMicro / 1_000_000).toFixed(2) : (m.unitPriceMicro / 1_000_000).toFixed(6).replace(/0+$/, '');
+    const x = l as typeof l & { supplier_sku?: string | null; purchase_unit?: string | null; purchase_factor?: number | null };
+    // ek-line-unit: 1 Karton at 60.00 must never read as 1 piece at 60.00.
+    const qty = qtyWithUnit(m.qtyMilli / MILLI, x.purchase_unit, x.purchase_factor);
+    const unit = m.unitPriceMicro % 10_000 === 0 ? (m.unitPriceMicro / 1_000_000).toFixed(2) : (m.unitPriceMicro / 1_000_000).toFixed(6).replace(/(?<!0)0+$/, '');
     const price = `${cur} ${unit}${m.priceUnit > 1 ? ` / ${m.priceUnit}` : ''}`;
-    out.push(`${i + 1}  ${l.description ?? ''}  |  ${x.supplier_sku ?? ''}  |  ${qty}  |  ${price}  |  ${money(m.lineTotalRappen, cur)}`);
+    // A draft asks for the price nobody has yet: the supplier reads an empty cell, never 0.00.
+    const cells = priceIsUnknown(l) ? ['', ''] : [price, money(m.lineTotalRappen, cur)];
+    out.push(`${i + 1}  ${l.description ?? ''}  |  ${x.supplier_sku ?? ''}  |  ${qty}  |  ${cells.join('  |  ')}`);
+    const place = placeOf(l);
+    if (place !== null) out.push(`    ${w.deliverTo}: ${placeAddress(ctx, place).join(', ')}`);
   });
-  out.push('');
-  out.push(`${w.net}: ${money(po.netRappen as number, cur)}`);
-  if ((po.vatRappen as number) !== 0) {
-    out.push(`${w.vat}: ${money(po.vatRappen as number, cur)}`);
-    out.push(`${w.gross}: ${money(po.grossRappen as number, cur)}`);
+  if (!rows.some(priceIsUnknown)) {
+    out.push('');
+    out.push(`${w.net}: ${money(po.netRappen as number, cur)}`);
+    if ((po.vatRappen as number) !== 0) {
+      out.push(`${w.vat}: ${money(po.vatRappen as number, cur)}`);
+      out.push(`${w.gross}: ${money(po.grossRappen as number, cur)}`);
+    }
   }
   if (po.footerText !== null) {
     out.push('');

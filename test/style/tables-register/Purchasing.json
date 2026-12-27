@@ -1,0 +1,86 @@
+{
+  "surfaces/Purchasing/CallOff.tsx#CallOffTable:table:1": {
+    "what": "positions of one agreement, a quantity typed at each",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an editor grid in the order of the agreement"
+  },
+  "surfaces/Purchasing/OrderPanel.tsx#OrderPanel:rows:1": {
+    "what": "figures of one order",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few figures"
+  },
+  "surfaces/Purchasing/OrderPanel.tsx#OrderPanel:table:1": {
+    "what": "positions of one order",
+    "role": "statement",
+    "todo": "widths",
+    "loads": "all",
+    "why": "the printed order of one document"
+  },
+  "surfaces/Purchasing/Purchasing.tsx#PoDetailDrawer:datatable:1": {
+    "what": "positions of one order",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the printed order of one document"
+  },
+  "surfaces/Purchasing/Purchasing.tsx#PoDetailDrawer:datatable:2": {
+    "what": "call-offs of one frame order",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "positions of one document"
+  },
+  "surfaces/Purchasing/Purchasing.tsx#PoDetailDrawer:rows:1": {
+    "what": "history of one order",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history: its order is its meaning"
+  },
+  "surfaces/Purchasing/Purchasing.tsx#PoForm:rows:1": {
+    "what": "the positions being typed",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an editor grid"
+  },
+  "surfaces/Purchasing/Purchasing.tsx#Purchasing:datatable:1": {
+    "what": "Bestellungen",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "po_list; `purchasing.columns` stays the store of the columns; ticks through `pick`"
+  },
+  "surfaces/Purchasing/Purchasing.tsx#Purchasing:datatable:2": {
+    "what": "open quantities",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "po_open_lines"
+  },
+  "surfaces/Purchasing/SupplierPrices.tsx#SupplierPrices:datatable:1": {
+    "what": "prices valid today",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "the rank neither sorts nor filters"
+  },
+  "surfaces/Purchasing/SupplierPrices.tsx#SupplierPrices:datatable:2": {
+    "what": "price history",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "supplier_price_list"
+  },
+  "surfaces/Purchasing/Purchasing.tsx#po-split__list:seen": {
+    "what": "the orders beside an open one",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "the narrow form of the orders: draws `list.rows`, so it follows the same filter"
+  }
+}

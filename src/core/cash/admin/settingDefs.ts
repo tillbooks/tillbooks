@@ -53,6 +53,21 @@ export const CASH_ADMIN_SETTINGS: readonly SettingDef[] = [
       'de-CH': 'none (Standard): Eine Kasse hat keine Kostenstelle. optional: Eine Kasse kann als Kostenstelle zu einer Filiale gehören. required: Jede neue Kasse nennt ihre Kostenstelle.',
     },
   },
+  // D285 wo-register-cc (F5, 17.12.2026): the Kasse's cost centre as the default of its entries.
+  {
+    key: 'cash.register_cc_default',
+    schema: { type: 'enum', values: ['off', 'on'] },
+    default: 'off',
+    owningCapability: 'manage_settings',
+    dialCapability: 'post',
+    moneyPath: true,
+    area: AREA,
+    label: { en: 'Entries take their Kasse\'s cost centre', 'de-CH': 'Buchungen übernehmen die Kostenstelle der Kasse' },
+    description: {
+      en: 'off (default): a cash entry carries a cost centre only when you name one. on: an entry without its own cost centre takes the one of its Kasse.',
+      'de-CH': 'off (Standard): Eine Kassenbuchung hat nur dann eine Kostenstelle, wenn du eine wählst. on: Eine Buchung ohne eigene Kostenstelle übernimmt die ihrer Kasse.',
+    },
+  },
   {
     key: 'cash.foreign_currency',
     schema: { type: 'enum', values: ['off', 'on'] },

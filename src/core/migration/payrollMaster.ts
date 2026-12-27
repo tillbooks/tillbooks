@@ -27,10 +27,12 @@
 import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { err } from '../result.js';
-import { upsertEmployee, normaliseAhv } from '../hr/index.js';
+import { upsertEmployee, normaliseAhv, validPct } from '../hr/index.js';
 import { setPayrollProfile } from '../payroll/profile.js';
 import { payrollPayoutProfileSet } from '../payroll/payout.js';
-import { profileField, fieldProblem } from '../payroll/profileFields.js';
+import { profileField, fieldProblem, SENSITIVE_PROFILE_RIGHT } from '../payroll/profileFields.js';
+import { AHV_NUMBER_RIGHT } from '../hr/enums.js';
+import { qstCodeCheck } from '../payroll/profile.js';
 import { isoDate } from '../payroll/bexioEmployees.js';
 import { validateIban } from '../banking/bankAccounts.js';
 import { getSetting } from '../settings/settings.js';
@@ -126,15 +128,18 @@ function profileValue(key: (typeof PROFILE_KEYS)[number], text: string): unknown
   }
 }
 
-/** A Pensum as typed: `80`, `80%`, `80.0` or the fraction `0.8`. An integer 1..100, else null. */
+/**
+ * A job share as a file writes it: percent («80», «62,5 %») or a part of one («0.625»), at most two decimals of a percent. A percent sign always
+ * means percent. Without one, 1.25 could be 125 percent: refused, like everything else outside 1 to 100.
+ */
 function parsePct(text: string): number | null {
   const s = text.replace('%', '').replace(',', '.').trim();
-  if (s === '') return null;
-  let n = Number(s);
-  if (!Number.isFinite(n)) return null;
-  if (n > 0 && n <= 1 && s.includes('.')) n = n * 100;
-  const r = Math.round(n * 1000) / 1000;
-  return Number.isInteger(r) && r >= 1 && r <= 100 ? r : null;
+  const n = s === '' ? NaN : Number(s);
+  const part = !text.includes('%') && s.includes('.') && n < 2;
+  if (part && n > 1) return null;
+  // Only what the multiplication adds is rounded away.
+  const pct = part ? Math.round(n * 1e8) / 1e6 : n;
+  return validPct(pct) ? pct : null;
 }
 
 interface ExistingEmployee {
@@ -252,7 +257,7 @@ export function classifyPayrollRows(ctx: WorkspaceContext, rows: readonly Parsed
         continue;
       }
       const value = profileValue(key, text);
-      const problem = value === undefined ? { reason: 'unreadable' } : fieldProblem(def, value, () => false);
+      const problem = value === undefined ? { reason: 'unreadable' } : fieldProblem(def, value, () => false, qstCodeCheck(ctx));
       if (problem !== null) {
         refuse('invalid_field', key, key === 'birthDate' ? undefined : problem);
         continue;
@@ -296,10 +301,12 @@ export function classifyPayrollRows(ctx: WorkspaceContext, rows: readonly Parsed
 
 /** Whether the actor may see a payroll_master field: AHV and Q04-sensitive need hr.sensitive, the IBAN hr.payroll. */
 function readingPermitted(ctx: WorkspaceContext): (field: string) => boolean {
-  const sensitive = holds(ctx, 'hr.sensitive');
+  // The rights are the ones the personnel field table reads (`agent/personnelNeeds.ts`, critic v2-r1 F4): one source.
+  const ahv = holds(ctx, AHV_NUMBER_RIGHT);
+  const sensitive = holds(ctx, SENSITIVE_PROFILE_RIGHT);
   const payroll = holds(ctx, 'hr.payroll');
   return (field) => {
-    if (field === 'ahvNr') return sensitive;
+    if (field === 'ahvNr') return ahv;
     if (field === 'iban') return payroll;
     if (profileField(field)?.sensitive === true) return sensitive;
     return true;

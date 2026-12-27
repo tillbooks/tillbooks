@@ -19,7 +19,7 @@
  * (it becomes Fertig; Escape is its twin). The key figures and the cards are two sortable zones: drag
  * the grip, or Alt+Arrow, or the item's Mehr menu (WCAG 2.5.7). The eye hides an item, which stays in
  * its slot as a ghost until Fertig, so all six cards are on the page while editing and that is the whole
- * card library. A card's width and the bank item's size sit behind Grösse ändern. Every change writes
+ * card library. A box is sized by its corner (24.12.2026, `BoxGrid`); where the bank item stands sits behind Grösse ändern. Every change writes
  * at once through `usePref` (`overview.tiles`, `overview.widgets`, `overview.bank_action`), optimistic
  * and rolled back on a refusal, so there is no save button. Only the two bulk acts, Standard
  * wiederherstellen and applying a saved view, offer Rückgängig.
@@ -40,25 +40,31 @@
  * restores its period. Sharing is pre-disabled without `manage_saved_views`, the standing Studio rule:
  * a convenience, not the enforcement, G00's in-engine gate decides.
  */
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
-import { CAP, useCapabilities } from '../../lib/capabilities';
+import { CAP, useCan, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
+import { useAgentSees } from '../../app/agent/store';
+import { useOpenItemsAgent } from '../OpenItems/agent/useOpenItemsAgent';
 import { useT, formatMoney, formatDate } from '../../i18n';
 import { EmptyState, ErrorBanner, NoWorkspaceState, SKELETON_DELAY_MS, Skeleton, useSkeletonHold } from '../../components/states';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
-import { SurfaceHeader } from '../../components/SurfaceHeader';
+import { backState, SurfaceHeader } from '../../components/SurfaceHeader';
+import { useAddressState, useOpenedFigure } from '../../lib/addressState';
+import { contactHref, forecastHref, incomeHref, vatPeriodHref } from '../../lib/addresses';
+import { isIsoDate } from '../Review/model';
 import { Segmented } from '../../components/Segmented';
 import { DateField } from '../../components/DateField';
 import { Select } from '../../components/Select';
 import { IconButton } from '../../components/IconButton';
 import { OverflowMenu } from '../../components/OverflowMenu';
-import { ActionFeedback } from '../../components/ActionFeedback';
 import { TooltipPortalContext, tooltipConsumedEscape } from '../../components/Tooltip';
-import { SortableList } from '../../components/SortableList';
+import { BandCell, BoxCell, BoxGrid, type BandPlace, type Box } from '../../components/BoxGrid';
+import { BoxRows, askOf } from '../../components/workspace/boxRows';
+import { BOX_ROWS } from '../../components/workspace/useCornerPull';
 import type { SavedViewDto } from '../Customization/SavedViewPicker';
 import { ViewPicker } from './ViewPicker';
 import { AttentionStrip } from './AttentionStrip';
@@ -67,12 +73,13 @@ import { CardSheet, type CardSheetRow } from './CardSheet';
 import { MandatesStrip } from './MandatesStrip';
 import { workspaceHasData } from './workspaceHasData';
 import { EinrichtenRow } from '../Einrichten/EinrichtenRow';
+import { AgentBookedRow } from './AgentBookedRow';
 import { HomeDoors } from './HomeDoors';
 import { BankBand } from './BankBand';
-import { BankTile, bankFigures, type BankButtonPlace } from './BankTile';
+import { BankTile, LINES_A_ROW, bankFigures, type BankButtonPlace } from './BankTile';
 import { EditItem, FaceSnapshot, Ghost, VisibilityToggle } from './EditControls';
-import { CalendarGlyph, ChevronDownGlyph, ChevronRightGlyph, ResetGlyph, SaveViewGlyph, VOCABULARY } from '../../components/icons';
-import { OverviewWidget, SERIES_WIDGETS, useSeries, type SeriesView } from './widgets';
+import { CalendarGlyph, ChevronDownGlyph, ChevronRightGlyph, ResetGlyph, SaveViewGlyph, UndoGlyph, VOCABULARY } from '../../components/icons';
+import { LIST_ROWS, OverviewWidget, ROWS_A_ROW, SERIES_WIDGETS, useSeries, type SeriesView } from './widgets';
 import {
   arrangement,
   asBankPlace,
@@ -83,15 +90,13 @@ import {
   isFull,
   moveSlot,
   moveSlotTo,
+  resizeSlot,
   seriesWindow,
   setTileCompare,
-  spansRow,
   tileArrangement,
   toggleSlot,
   toggleTileTrend,
   trendShown,
-  toggleTileWidth,
-  toggleWidth,
   viewLayout,
   withSlots,
   withTileOrder,
@@ -101,16 +106,21 @@ import {
   type TileSlot,
   type WidgetSlot,
 } from './layout';
-import { BankBalanceFace, CompareLine, EstimateLine, KpiDetail, LIBRARY_GROUPS, estimateTip, hasFigure, valueOf, type KpiTile } from './Kpi';
+import { BankBalanceFace, CompareLine, EstimateLine, KpiDetail, LIBRARY_GROUPS, cashTip, compareTip, estimateTip, hasFigure, valueOf, type KpiTile } from './Kpi';
 import { Tooltip } from '../../components/Tooltip';
 import { usePref, type PrefValue } from '../../lib/prefs';
 import { useArriveLeave, useCountUp } from '../../lib/motion';
+import { useSetting } from '../../lib/useSetting';
 import { Sparkline } from '../../components/charts/LineChart';
 import { Fill } from './Fill';
 import { UebersichtGear } from './UebersichtGear';
 import { shortDate, trueMinus } from './listDate';
+import { vatLeadLine, vatTips, vatWithoutCodeLine } from './vatTile';
+import { figureChart } from './figureChart';
+import { FigureBand } from './FigureBand';
 import './Uebersicht.css';
 import { bookToday } from '../../lib/bookDay';
+import { PageExplain } from '../../components/PageExplain';
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
 const newKey = () => crypto.randomUUID();
@@ -119,6 +129,8 @@ export interface DrillDescriptor {
   studioRoute: string;
   mcpTool: string;
   params: Record<string, unknown>;
+  /** The page's own query where it differs from the tool's input (the MWST page names a period by its label). */
+  studioParams?: Record<string, unknown>;
 }
 
 export interface DashboardTileView {
@@ -190,6 +202,9 @@ const BANK = 'bank_inbox';
 /** D201 pick B: the agent's suggestions, an item of the tile zone like the bank item. */
 const SUGGESTIONS = 'suggestions';
 
+/** The cell «+ Karte» at the end of the key figures. */
+const ADD = '__add';
+
 /** D214 point 1: `overview.layout`, one grid (the default), two zones, or the key figures first. D219: by question
  * (`sections`, the switch "Nach Fragen ordnen" in the page gear) or the key figures as one strip (`strip`). */
 export type OverviewLayout = 'grid' | 'zones' | 'figures_first' | 'sections' | 'strip';
@@ -218,9 +233,6 @@ export function zoneOf(id: string): OverviewZone {
   return 'figures';
 }
 
-/** The state a drill hands the page it opens, so that page can lead back (D201 point 6). */
-export const DRILL_STATE = { from: '/overview' } as const;
-
 /** The card sheet's preview glyph per card (a key figure brings its own from the read). */
 const CARD_GLYPH: Readonly<Record<string, string>> = {
   revenue_months: '▥',
@@ -236,13 +248,18 @@ const CARD_GLYPH: Readonly<Record<string, string>> = {
 const AddGlyph = VOCABULARY.add.glyph;
 
 /**
- * Where a tile's click lands: its Studio route WITH the drill's params as a query string, so the
- * surface opens on what the figure counted (the drill used to drop them). `workspaceId` is the Studio's
- * own context, never a URL parameter, and only plain values travel.
+ * Where a key figure opens: the page that shows it, on the period it was counted for. The four pages below name their
+ * period their own way; every other page reads the drill's own words. `workspaceId` is the Studio's own context, never a
+ * part of an address, and only plain values travel.
  */
-export function drillHref(drill: DrillDescriptor): string {
+export function drillHref(drill: DrillDescriptor, detail?: Record<string, unknown>): string {
+  const { periodStart: from, periodEnd: to, contactId } = drill.params ?? {};
+  if (drill.mcpTool === 'income_statement' && typeof from === 'string' && typeof to === 'string') return incomeHref({ from, to });
+  if (drill.mcpTool === 'vat_return' && typeof detail?.period === 'string') return vatPeriodHref(detail.period);
+  if (drill.mcpTool === 'liquidity_forecast') return forecastHref(Number(drill.params?.horizonDays));
+  if (drill.mcpTool === 'get_contact' && typeof contactId === 'string') return contactHref(contactId);
   const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(drill.params ?? {})) {
+  for (const [key, value] of Object.entries(drill.studioParams ?? drill.params ?? {})) {
     if (key === 'workspaceId') continue;
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') query.set(key, String(value));
   }
@@ -251,6 +268,21 @@ export function drillHref(drill: DrillDescriptor): string {
 }
 
 export type RangePreset = 'month' | 'quarter' | 'year' | 'custom';
+const RANGE_PRESETS: readonly RangePreset[] = ['month', 'quarter', 'year', 'custom'];
+
+/** The period the address names (`range`, and the two days of one of its own), else the running month. */
+export function periodOfAddress(params: URLSearchParams): { preset: RangePreset; days: { from: string; to: string } | null } {
+  const named = RANGE_PRESETS.find((p) => p === params.get('range')) ?? 'month';
+  const from = params.get('from') ?? '';
+  const to = params.get('to') ?? '';
+  return { preset: named, days: isIsoDate(from) && isIsoDate(to) && from <= to ? { from, to } : null };
+}
+
+const addressOfPeriod = (preset: RangePreset, days: { from: string; to: string }): Record<string, string | null> => ({
+  range: preset === 'month' ? null : preset,
+  from: preset === 'custom' ? days.from : null,
+  to: preset === 'custom' ? days.to : null,
+});
 
 /** The calendar window of a preset around `today` (an ISO day). */
 export function presetRange(preset: RangePreset, today: string): { from: string; to: string } {
@@ -278,9 +310,11 @@ export function presetRange(preset: RangePreset, today: string): { from: string;
  * figure carries no code (a screen reader still hears it, from the hidden full text), and a minus is the true minus.
  */
 function HeadlineMoney({ minor, currency, still = false }: { minor: number; currency: string; still?: boolean }) {
-  // A bank or cash figure (STILL_TILES) never counts up: it is something a person acts on.
+  // Pick u5 (owner, 23.12.2026): the figure stands at once, so it never reads a wrong amount beside another one, and the
+  // lines and bars keep drawing. `overview.figure_motion = count_up` counts it up; a bank or cash figure (STILL_TILES) never.
+  const [motion] = usePref<string>('overview.figure_motion');
   const counted = useCountUp(minor);
-  const shown = still ? minor : counted;
+  const shown = still || motion !== 'count_up' ? minor : counted;
   const bare = (value: number): string => {
     const text = formatMoney(value, currency);
     return trueMinus(text.startsWith(`${currency} `) ? text.slice(currency.length + 1) : text);
@@ -377,7 +411,9 @@ function trendValues(id: string, series: SeriesView | null): number[] | null {
     if (series.balances !== null) return series.balances.map((b) => b.bookedMinor);
     return series.months.reduce<number[]>((acc, m) => [...acc, (acc[acc.length - 1] ?? 0) + m.inMinor - m.outMinor], []);
   }
-  if ((id === 'bank_balance' || id === 'free_cash') && series.balances !== null) return series.balances.map((b) => b.bankMinor ?? b.bookedMinor);
+  // Free cash is the books' figure: its line is the money at hand, never the statement's.
+  if (id === 'free_cash' && series.balances !== null) return series.balances.map((b) => b.atHandMinor ?? b.bookedMinor);
+  if (id === 'bank_balance' && series.balances !== null) return series.balances.map((b) => b.bankMinor ?? b.bookedMinor);
   return null;
 }
 
@@ -400,8 +436,8 @@ const PERIOD_END_TILES: ReadonlySet<string> = new Set(['ar_aging', 'project_marg
  * figure at the period's end, and the VAT due of the period the range ends in. The money on the bank, today's
  * payables and the like stay as they are while a new period loads.
  */
-export function followsPeriod(tile: Pick<DashboardTileView, 'tile' | 'range'>): boolean {
-  return tile.range !== undefined || PERIOD_END_TILES.has(tile.tile) || tile.tile === 'mwst_due';
+export function followsPeriod(tile: Pick<DashboardTileView, 'tile' | 'range' | 'detail'>): boolean {
+  return tile.range !== undefined || PERIOD_END_TILES.has(tile.tile) || (tile.tile === 'mwst_due' && tile.detail?.figure === 'running');
 }
 
 /** D215 point 11: `overview.loading`, the figures as bars of their size (default), dimmed, or no loading state. */
@@ -436,6 +472,10 @@ export function tileDateWords(
 /** D214 point 4: `overview.tile_date`, the word and date on the face (default), in the tooltip only, or none. */
 export type TileDateMode = 'shown' | 'hover' | 'hidden';
 
+/** The height of a tile's twelve-month line, and the gap over it, in px (`charts.css`). */
+const LINE_PX = 28;
+const LINE_GAP = 8;
+
 /**
  * A key figure's face (D186, "reduce to max"): label, ONE value, at most one line under it (the
  * comparison, or the turnover's estimate). A widened tile, or one whose line the person switched on,
@@ -452,6 +492,7 @@ function TileBody({
   today,
   fill = false,
   trendDefault = false,
+  waiting = false,
 }: {
   tile: DashboardTileView;
   slot: TileSlot;
@@ -465,15 +506,20 @@ function TileBody({
   fill?: boolean;
   /** D216 U3: the person's default for a card's twelve-month line (`overview.figure_trend`). */
   trendDefault?: boolean;
+  /** The twelve months are still being read: a tile pulled higher keeps their room, so nothing jumps. */
+  waiting?: boolean;
 }) {
   const t = useT();
   const kpi = tile as unknown as KpiTile;
   const value = valueOf(t, kpi);
-  const double = isDouble(slot);
+  // A tile pulled higher draws its line that much taller.
+  const more = askOf(useContext(BoxRows).own);
+  const double = isDouble(slot) || isFull(slot);
   // Under the Verlauf content the money tiles carry their line by default, as the cash tile always did.
   const line = trendShown(slot, trendDefault) || double || (trendContent && (tile.tile === 'cash' || tile.tile === 'bank_balance')) ? trend : null;
   // D214 point 4: never a bare date; the word comes with it, or the date waits in the tooltip.
-  const caption = dateMode === 'shown' ? (tileDateWords(t, tile, today)?.short ?? '') : '';
+  const caption = dateMode === 'shown' ? (vatLeadLine(t, tile) ?? tileDateWords(t, tile, today)?.short ?? '') : '';
+  const withoutCode = vatWithoutCodeLine(t, tile);
   return (
     <>
       <span className="uebersicht-tile-head">
@@ -493,18 +539,36 @@ function TileBody({
       </span>
       {showEstimate ? <EstimateLine tile={kpi} /> : null}
       <CompareLine tile={kpi} mode={mode} />
-      {double ? <KpiDetail tile={kpi} mode={mode} trend={line} /> : line !== null ? <Sparkline values={line} /> : null}
+      {double ? (
+        <KpiDetail tile={kpi} mode={mode} trend={line ?? (more > 0 ? trend : null)} {...(more > 0 ? { lineHeight: LINE_PX + more } : {})} />
+      ) : line !== null ? (
+        <Sparkline values={line} {...(more > 0 ? { height: LINE_PX + more } : {})} />
+      ) : more > 0 && trend !== null ? (
+        <Sparkline values={trend} height={more - LINE_GAP} />
+      ) : null}
+      {more > 0 && trend === null && waiting ? <span aria-hidden="true" style={{ blockSize: more - LINE_GAP }} /> : null}
       {caption !== '' ? <span className="uebersicht-asof">{caption}</span> : null}
+      {/* MWST the return leaves out stands beside its figure, whatever `overview.tile_date` says: 0.00 alone would mislead. */}
+      {withoutCode !== null ? <span className="uebersicht-asof">{withoutCode}</span> : null}
       {/* D215 point 9: what a widened tile reveals (its detail, its twelve-month line) fills the spare room of a
           tile its row made taller; a unit that does not fit whole stays out (`Fill`). */}
       {fill && !double ? (
         <Fill>
-          <KpiDetail tile={kpi} mode={mode} trend={line === null ? trend : null} />
+          <KpiDetail tile={kpi} mode={mode} trend={line === null && more === 0 ? trend : null} />
         </Fill>
       ) : null}
     </>
   );
 }
+
+type PulledTo = { w: number | null; h: number };
+
+/** Rows of a box that its list fills: `first` entries in one row, `more` in every further one. */
+const rowsOfList = (length: number, more: number, first: number): number => Math.max(1, Math.min(BOX_ROWS, 1 + Math.ceil((length - first) / more)));
+
+/** A height the box cannot show right now (its figures are refused, its list got short) is kept while its rows are left alone. */
+const keptRows = (slot: { r?: number }, to: PulledTo, most: number): PulledTo =>
+  slot.r !== undefined && slot.r > most && to.h === most ? { ...to, h: slot.r } : to;
 
 /** What a bulk act (reset, a view applied) replaced, so its Rückgängig can put it back. */
 interface Snapshot {
@@ -518,23 +582,48 @@ interface Snapshot {
 
 const BANK_PLACES: readonly BankActionPlace[] = ['tile', 'card', 'bar', 'footer'];
 
+/** The owner's answer of 26.12.2026: the figure whose details are open is the one the agent sees. It stands and goes with the band. */
+function SeenFigure({ name }: { name: string }) {
+  useAgentSees('row', name);
+  return null;
+}
+
+const ASKS_TODAY = ['today'] as const;
+const ASKS_ALL = ['today', 'overdue'] as const;
+
 export function Uebersicht() {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const navigate = useNavigate();
   // D204 rule 2: the old key-figure screen's address opens the page with the card sheet over it.
-  const sheetRoute = useLocation().pathname.replace(/\/+$/, '') === '/overview/kennzahlen';
+  const { pathname, search, state: arrived } = useLocation();
+  const sheetRoute = pathname.replace(/\/+$/, '') === '/overview/kennzahlen';
   const [sheetAsked, setSheetAsked] = useState(false);
   const sheetOpen = sheetAsked || sheetRoute;
   const { can } = useCapabilities();
 
   const today = bookToday(); // read at render: the book's zone seam, never frozen at mount (zone re-cut)
-  const [preset, setPreset] = useState<RangePreset>('month');
-  const [custom, setCustom] = useState<{ from: string; to: string }>(() => presetRange('month', today));
+  // The period stands in the address, so «Zurück» from a figure's page finds the page as it was left.
+  const [address, setAddress] = useAddressState();
+  const { preset, days } = periodOfAddress(address);
+  // The two days last typed wait while another period shows, for as long as the page is open.
+  const [typedDays, setTypedDays] = useState(() => days ?? presetRange('month', today));
+  const custom = days ?? typedDays;
+  const setPeriod = (next: RangePreset, own: { from: string; to: string }): void => {
+    setTypedDays(own);
+    setAddress(addressOfPeriod(next, own));
+  };
+  const back = backState(`/overview${search}`, t('dashboard.route.title'), arrived);
   const range = preset === 'custom' ? custom : presetRange(preset, today);
 
-  const [overview, setOverview] = useState<OverviewView | null>(null);
+  // The answer with the company it is for: another company's figures are never on the page, not for a moment.
+  const [answer, setAnswer] = useState<{ ws: string; view: OverviewView } | null>(null);
+  const overview = answer !== null && answer.ws === workspaceId ? answer.view : null;
+  const loadSeq = useRef(0);
+  // How many entries the list cards have, so their corner offers no more rows than they fill.
+  const [lengths, setLengths] = useState<Partial<Record<string, number>>>({});
+  const listLength = useCallback((id: string, n: number) => setLengths((was) => (was[id] === n ? was : { ...was, [id]: n })), []);
   // D215 point 11: the figures without a value at the visit's first answered read (see `unsetFigure`).
   const unsetAtVisit = useRef<{ ws: string; ids: ReadonlySet<string> } | null>(null);
   const [views, setViews] = useState<SavedViewDto[]>([]);
@@ -548,10 +637,10 @@ export function Uebersicht() {
   const [saveShared, setSaveShared] = useState(false);
   const [saveFailed, setSaveFailed] = useState<string | null>(null);
 
-  // D180: the edit mode, its announcements, and the one bulk feedback with its Rückgängig.
+  // D180: the edit mode, its announcements, and what the last bulk act replaced (its Rückgängig stands in the page's Mehr).
   const [editing, setEditing] = useState(false);
   const [announcement, setAnnouncement] = useState('');
-  const [feedback, setFeedback] = useState<{ message: string; undo: Snapshot } | null>(null);
+  const [replaced, setReplaced] = useState<Snapshot | null>(null);
   const rootRef = useRef<HTMLElement | null>(null);
   // The control that held the focus when an item moved: put back after the reorder renders.
   const refocus = useRef<HTMLElement | null>(null);
@@ -567,6 +656,8 @@ export function Uebersicht() {
   const [comparePref, setComparePref] = usePref<string>('overview.compare');
   const [basisPref] = usePref<string>('overview.estimate_basis');
   const [runwayPref] = usePref<string>('overview.runway_months');
+  // Which period «MWST fällig» names: the oldest one nobody marked as paid (default) or the running one.
+  const [vatFigurePref] = usePref<string>('overview.vat_figure');
   const [cutPref] = usePref<string>('overview.compare_cut');
   // D201: how the page is arranged, the header doors, the suggestions card's empty state, the old list.
   const [customizePref] = usePref<string>('overview.customize');
@@ -578,6 +669,11 @@ export function Uebersicht() {
   const [itemHeightPref] = usePref<string>('overview.item_height');
   const [framePref] = usePref<string>('overview.suggestions_frame');
   const [tileDatePref] = usePref<string>('overview.tile_date');
+  // `page` (default): a key figure opens the page it had. `band`: its bookings in a band under its box, off until the owner picked it.
+  const [figureOpen] = usePref<string>('overview.figure_open');
+  // The opened key figure stands in the address, so «Zurück» from a booking finds its band open.
+  const [figure, setFigure] = useOpenedFigure();
+  const [bandPlace, setBandPlace] = useState<BandPlace | null>(null);
   const [unsetPref] = usePref<string>('overview.unset_tiles');
   // D215 point 10: the key figures fold away by one icon (`icon`, the default), a heading or a switch; the folded
   // state is the person's own preference, so it is the same on the next visit and on every device.
@@ -620,10 +716,13 @@ export function Uebersicht() {
   const suggestionsFrame = framePref === 'none' ? 'none' : 'card';
   const inline = customizePref !== 'edit_mode';
   const [suggestions, reloadSuggestions] = useSuggestions(workspaceId);
+  const mayReadBooks = useCan(CAP.readBooks);
+  const [severalMandates, setSeveralMandates] = useState(false);
   const compareCut = cutPref === 'whole_period' ? 'whole_period' : 'same_day';
   const pageCompare = asCompare(comparePref);
   const basis = basisPref === 'all' || basisPref === 'off' ? basisPref : 'rules';
   const runwayMonths = runwayPref === '3' || runwayPref === '12' ? Number(runwayPref) : 6;
+  const vatFigure = vatFigurePref === 'running' ? 'running' : 'next_open';
   const content = asContent(contentPref);
   const bankPlace = asBankPlace(bankPref);
   const slots = arrangement(content, widgetsPref);
@@ -638,21 +737,26 @@ export function Uebersicht() {
   const [series, reloadSeries] = useSeries(workspaceId ?? '', window12, workspaceId !== null && needsSeries);
 
   const load = useCallback(async () => {
+    // Only the newest question counts: a slow answer for the period before never lands under the one chosen now.
+    loadSeq.current += 1;
+    const mine = loadSeq.current;
     if (workspaceId === null) {
       setLoading(false);
       return;
     }
     if (range.from > range.to) {
       setRangeError(true);
+      setLoading(false);
       return;
     }
     setRangeError(false);
     setLoading(true);
     setFailed(false);
     const [wall, savedViews] = await Promise.all([
-      client.call('dashboard_overview', { workspaceId, from: range.from, to: range.to, runwayMonths, compareCut, ...(basis === 'off' ? {} : { estimateBasis: basis }) }),
+      client.call('dashboard_overview', { workspaceId, from: range.from, to: range.to, runwayMonths, compareCut, vatFigure, ...(basis === 'off' ? {} : { estimateBasis: basis }) }),
       client.call('list_saved_views', { workspaceId, entityKind: 'workspace' }),
     ]);
+    if (loadSeq.current !== mine) return;
     if (isErr(wall.body)) {
       setFailed(true);
       setLoading(false);
@@ -667,12 +771,15 @@ export function Uebersicht() {
     if (unsetAtVisit.current?.ws !== workspaceId) {
       unsetAtVisit.current = { ws: workspaceId, ids: new Set(parsed.tiles.filter((tile) => tile.ok && !hasFigure(tile as unknown as KpiTile)).map((tile) => tile.tile)) };
     }
-    setOverview(parsed);
+    setAnswer({ ws: workspaceId, view: parsed });
     // The picker degrades honestly: a refused view read leaves the picker empty, the wall intact.
     if (!isErr(savedViews.body)) setViews(parseViews(savedViews.body));
     setLoading(false);
-  }, [client, workspaceId, range.from, range.to, runwayMonths, basis, compareCut]);
+  }, [client, workspaceId, range.from, range.to, runwayMonths, basis, compareCut, vatFigure]);
 
+  // The question of now, for whoever asks again after waiting for something else (a view being saved).
+  const loadNow = useRef(load);
+  loadNow.current = load;
   useEffect(() => {
     void load();
   }, [load]);
@@ -685,6 +792,11 @@ export function Uebersicht() {
   });
 
   const wall = overview?.tiles.filter((tile) => tile.tile !== BANK) ?? [];
+  // Round 2412-3: what TILL answers itself here. The open-items question is offered to whom the read gave that tile.
+  const readsOpenItems = overview?.tiles.some((tile) => tile.tile === 'ar_aging') === true;
+  // Of the open figure «Umsatz» also what it is made of, on the days its box shows.
+  const turnover = figureOpen === 'band' && (figure?.chartId === 'revenue' || figure?.chartId === 'revenue_ltm') ? overview?.tiles.find((tile) => tile.tile === figure.chartId) : undefined;
+  useOpenItemsAgent(workspaceId, readsOpenItems ? ASKS_ALL : ASKS_TODAY, null, turnover?.ok === true ? (turnover.range ?? null) : null);
   // D178 point 12: the bank action's figures, from the same answer (null when omitted or degraded).
   const bankTile = bankFigures(overview?.tiles.find((tile) => tile.tile === BANK));
   const shown = wall.filter((tile) => tile.ok);
@@ -695,11 +807,17 @@ export function Uebersicht() {
   const byTile = new Map(shown.map((tile) => [tile.tile, tile]));
   // D216 U4: the base currency, read off the money on the bank (whose figures are in it); a row in it carries no code.
   const baseCurrency = (byTile.get('bank_balance') as { currency?: unknown } | undefined)?.currency;
+  // Pick u2 (owner, 23.12.2026): a card the person has no right to is left out, as a key figure is, and the footnote says so.
+  // `overview.denied_card = lock` shows the lock in its place. `whoami` says it before the first drawing, the read's own refusal decides.
+  const suggestionsDenied = (suggestions.state === 'error' && suggestions.denied) || (suggestions.state === 'loading' && !mayReadBooks);
+  const deniedCard = useSetting(suggestionsDenied ? workspaceId : null, 'overview.denied_card');
+  const suggestionsHidden = suggestionsDenied && deniedCard !== 'lock';
+  const someDenied = suggestionsHidden || (overview?.omitted.length ?? 0) > 0;
   // The bank item leads the tile zone by default, where the bank tile always stood.
   // D186: the money on the bank leads, then the bank item, then the figures in the read's order.
   const shownIds = shown.map((tile) => tile.tile);
   // D201: the suggestions lead (a list saved before them gets them first too), then the money on the bank.
-  const available = [SUGGESTIONS, ...shownIds.filter((id) => id === 'bank_balance'), ...(bankInRead ? [BANK] : []), ...shownIds.filter((id) => id !== 'bank_balance')];
+  const available = [...(suggestionsHidden ? [] : [SUGGESTIONS]), ...shownIds.filter((id) => id === 'bank_balance'), ...(bankInRead ? [BANK] : []), ...shownIds.filter((id) => id !== 'bank_balance')];
   const tileSlots = tileArrangement(tilesPref, available);
   const bankOn = tileSlots.find((slot) => slot.id === BANK)?.on ?? true;
 
@@ -709,10 +827,10 @@ export function Uebersicht() {
 
   const snapshot = (): Snapshot => ({ tiles: tilesPref, widgets: widgetsPref, bank: bankPlace, preset, custom, viewId });
 
-  /** Any single change: written at once, announced, and the last bulk feedback retired. */
+  /** Any single change: written at once, announced, and the way back of the last bulk act retired. */
   const changed = (message: string): void => {
     setAnnouncement(message);
-    setFeedback(null);
+    setReplaced(null);
     setViewId(null);
   };
   const writeTiles = (next: TileSlot[], message: string): void => {
@@ -757,15 +875,24 @@ export function Uebersicht() {
     writeTiles(toggleSlot(tileSlots, slot.id), t(slot.on ? 'dashboard.edit.announce.hidden' : 'dashboard.edit.announce.shown', { name: tileName(slot.id) }));
   const toggleCard = (slot: WidgetSlot): void =>
     writeCards(toggleSlot(slots, slot.id), t(slot.on ? 'dashboard.edit.announce.hidden' : 'dashboard.edit.announce.shown', { name: cardName(slot.id) }));
-  const resizeCard = (slot: WidgetSlot): void =>
-    writeCards(toggleWidth(slots, slot.id), t(slot.w === 'full' ? 'dashboard.edit.announce.half' : 'dashboard.edit.announce.full', { name: cardName(slot.id) }));
-  const resizeTile = (slot: TileSlot): void =>
-    writeTiles(
-      toggleTileWidth(tileSlots, slot.id),
-      spansRow(slot.id)
-        ? t(isFull(slot) ? 'dashboard.edit.announce.double' : 'dashboard.edit.announce.full', { name: tileName(slot.id) })
-        : t(isDouble(slot) ? 'dashboard.edit.single' : 'dashboard.edit.double', { name: tileName(slot.id) }),
-    );
+  /** The size in words, for a reader: nothing on the page says that it was stored (S23). */
+  const resizeCard = (slot: WidgetSlot, size: PulledTo, words: string): void =>
+    writeCards(resizeSlot(slots, slot.id, keptRows(slot, size, cardRows(slot))), t('dashboard.edit.announce.sized', { name: cardName(slot.id), size: words }));
+  const resizeTile = (slot: TileSlot, size: PulledTo, words: string): void =>
+    writeTiles(resizeSlot(tileSlots, slot.id, keptRows(slot, size, tileRows(slot))), t('dashboard.edit.announce.sized', { name: tileName(slot.id), size: words }));
+  /**
+   * How many rows a box has something to show in: its twelve-month line, its lines, its chart or its list. A box without that
+   * takes a width only, so none is ever pulled to an empty stretch.
+   */
+  function tileRows(slot: TileSlot): number {
+    if (slot.id === BANK) return rowsOfList(lengths[BANK] ?? bankTile?.open ?? 0, LINES_A_ROW, 0);
+    return TRENDABLE.has(slot.id) && (series.state === 'loading' || trendValues(slot.id, series.state === 'ready' ? series.data : null) !== null) ? BOX_ROWS : 1;
+  }
+  function cardRows(slot: WidgetSlot): number {
+    if (slot.id === 'expense_donut' || slot.id === 'expense_bars') return 1;
+    const length = lengths[slot.id];
+    return length === undefined ? BOX_ROWS : rowsOfList(length, ROWS_A_ROW, LIST_ROWS);
+  }
   const compareTile = (slot: TileSlot, mode: CompareMode | null): void => writeTiles(setTileCompare(tileSlots, slot.id, mode), tileName(slot.id));
   const trendTile = (slot: TileSlot): void => writeTiles(toggleTileTrend(tileSlots, slot.id, trendDefault), tileName(slot.id));
   const placeBank = (place: BankActionPlace): void => {
@@ -778,10 +905,9 @@ export function Uebersicht() {
     void setTilesPref(before.tiles);
     void setWidgetsPref(before.widgets);
     void setBankPref(before.bank);
-    setPreset(before.preset);
-    setCustom(before.custom);
+    setPeriod(before.preset, before.custom);
     setViewId(before.viewId);
-    setFeedback(null);
+    setReplaced(null);
     setAnnouncement(t('dashboard.edit.undone'));
   };
 
@@ -794,7 +920,8 @@ export function Uebersicht() {
     void widgetsMeta.reset();
     void bankMeta.reset();
     setViewId(null);
-    setFeedback({ message: t('dashboard.edit.resetDone'), undo: before });
+    setReplaced(before);
+    setAnnouncement(t('dashboard.edit.resetDone'));
   };
 
   const applyView = (id: string | null): void => {
@@ -810,10 +937,10 @@ export function Uebersicht() {
     else if (layout.tileOrder !== undefined) void setTilesPref(withTiles(tilesPref, withTileOrder(tileSlots, layout.tileOrder)) as unknown as PrefValue);
     if (layout.widgets !== undefined) void setWidgetsPref(layout.widgets as unknown as PrefValue);
     if (layout.bankAction !== undefined) void setBankPref(layout.bankAction);
-    if (layout.rangePreset !== undefined) setPreset(layout.rangePreset);
-    if (layout.custom !== undefined) setCustom(layout.custom);
+    if (layout.rangePreset !== undefined || layout.custom !== undefined) setPeriod(layout.rangePreset ?? preset, layout.custom ?? custom);
     setViewId(id);
-    setFeedback({ message: t('dashboard.edit.viewApplied', { name: view.name }), undo: before });
+    setReplaced(before);
+    setAnnouncement(t('dashboard.edit.viewApplied', { name: view.name }));
   };
 
   const saveView = useCallback(async () => {
@@ -844,14 +971,14 @@ export function Uebersicht() {
     setSaving(false);
     setSaveName('');
     setSaveShared(false);
-    await load();
+    await loadNow.current();
     if (typeof created?.viewId === 'string') setViewId(created.viewId);
-  }, [client, workspaceId, saveName, saveShared, preset, custom, tilesPref, tileSlots, slots, bankPlace, load]);
+  }, [client, workspaceId, saveName, saveShared, preset, custom, tilesPref, tileSlots, slots, bankPlace]);
 
   const openSheet = (): void => setSheetAsked(true);
   const closeSheet = (): void => {
     setSheetAsked(false);
-    if (sheetRoute) navigate('/overview', { replace: true });
+    if (sheetRoute) navigate(`/overview${search}`, { replace: true });
   };
 
   const toggleButton = (): HTMLElement | null => rootRef.current?.querySelector<HTMLElement>('[data-edit-toggle]') ?? null;
@@ -951,8 +1078,8 @@ export function Uebersicht() {
   // D204: a show, a hide, a move or a resize plays Arrive and leave in both zones.
   const gridRef = useRef<HTMLElement | null>(null);
   const cardsRef = useRef<HTMLElement | null>(null);
-  useArriveLeave(gridRef, gridSlots.map((slot) => `${slot.id}:${isFull(slot) ? 'f' : isDouble(slot) ? 'd' : 's'}`));
-  useArriveLeave(cardsRef, cardSlots.map((slot) => `${slot.id}:${slot.on ? 1 : 0}:${slot.w ?? ''}`));
+  useArriveLeave(gridRef, gridSlots.map((slot) => `${slot.id}:${isFull(slot) ? 'f' : isDouble(slot) ? 'd' : 's'}${slot.c ?? ''}/${slot.r ?? ''}`));
+  useArriveLeave(cardsRef, cardSlots.map((slot) => `${slot.id}:${slot.on ? 1 : 0}:${slot.w ?? ''}${slot.c ?? ''}/${slot.r ?? ''}`));
 
   if (workspaceId === null) return <NoWorkspaceState />;
 
@@ -986,32 +1113,62 @@ export function Uebersicht() {
     return tile !== undefined && followsPeriod(tile);
   };
 
+  const boxOf = (slot: TileSlot | WidgetSlot, own: Box['own'], most: number): Box => ({
+    id: slot.id,
+    own,
+    ...(slot.c === undefined ? {} : { c: slot.c }),
+    ...(most > 1 ? {} : { still: true }),
+    ...(slot.r === undefined || most === 1 ? {} : { r: Math.min(slot.r, most) }),
+  });
+  // The proposals are a list of their own height, with rows that a quarter would cut.
+  const tileBox = (slot: TileSlot): Box => ({ ...boxOf(slot, isFull(slot) ? 'row' : isDouble(slot) ? 2 : 1, tileRows(slot)), ...(slot.id === SUGGESTIONS ? { base: 2, least: 6 } : {}) });
+  const cardBox = (slot: WidgetSlot): Box => ({ ...boxOf(slot, slot.w === 'full' ? 'row' : 1, cardRows(slot)), base: 2 });
+  const addBox: Box = { id: ADD, own: 1, still: true };
+
+  // The key figure whose band is open: only one that is shown, has its chart, and never while the page is arranged.
+  const openTile = figure === null || figureOpen !== 'band' || mode === 'editing' ? undefined : byTile.get(figure.chartId);
+  const openChart = openTile === undefined || openTile.drill === undefined ? null : figureChart(openTile);
+  const openFigure = openChart === null || figure === null ? null : figure.chartId;
+  const figureBand = (): ReactNode =>
+    openFigure === null || openChart === null || openTile === undefined || openTile.drill === undefined ? null : (
+      <BandCell key="figure-band" className="uebersicht-band-cell" onPlaced={setBandPlace}>
+        <SeenFigure name={tileName(openFigure)} />
+        <FigureBand
+          chart={openChart}
+          name={tileName(openFigure)}
+          value={figure?.key === undefined || figure.series === undefined ? null : { key: figure.key, series: figure.series }}
+          onValue={(value) => setFigure({ chartId: openFigure, ...(value ?? {}) })}
+          onClose={() => setFigure(null)}
+          backName={t('dashboard.route.title')}
+          joined={bandPlace?.joined ?? 'none'}
+          page={{ to: drillHref(openTile.drill, openTile.detail as Record<string, unknown> | undefined), state: back }}
+        />
+      </BandCell>
+    );
+
+  /** The key figure of this grid whose band is open, for the grid to make room under its line. */
+  const bandIn = (list: readonly TileSlot[]): string | null => (openFigure !== null && list.some((slot) => slot.id === openFigure) ? openFigure : null);
+  /** The boxes of a grid in their order, the band after the last box of its line (its own box until that is known). */
+  const tilesWithBand = (list: readonly TileSlot[], zone?: readonly TileSlot[]): ReactNode[] => {
+    const under = bandIn(list);
+    const after = under !== null && bandPlace !== null && list.some((slot) => slot.id === bandPlace.after) ? bandPlace.after : under;
+    return list.flatMap((slot, i) => (slot.id === after ? [tileItem(slot, i, zone), figureBand()] : [tileItem(slot, i, zone)]));
+  };
+
   const tileItem = (slot: TileSlot, index: number, zone?: readonly TileSlot[]): ReactNode => {
     // D214: in the zones layouts an item moves within its zone; in the grid, over every shown tile.
     const among = zone?.map((z) => z.id);
     const zoneCount = zone?.length ?? gridSlots.length;
     const name = tileName(slot.id);
     const compare = compareOf(slot, pageCompare);
-    const sizable = slot.id !== BANK;
     const full = isFull(slot);
-    // D201: the toolbar on the item (hide, size, Mehr); the comparison and the line sit in its Mehr.
+    const box = tileBox(slot);
+    const higher = box.r !== undefined;
+    // D201: the toolbar on the item (hide, Mehr; the size is its corner); the comparison and the line sit in its Mehr.
     const tools = (
       <>
         <VisibilityToggle name={name} on={slot.on} onToggle={() => toggleTile(slot)} />
         {slot.id === BANK ? bankTools : null}
-        {sizable ? (
-          <IconButton
-            icon="resize"
-            small
-            context={
-              spansRow(slot.id)
-                ? t(full ? 'dashboard.edit.widthDouble' : 'dashboard.edit.widthFull', { name })
-                : t(isDouble(slot) ? 'dashboard.edit.widthSingle' : 'dashboard.edit.widthDouble', { name })
-            }
-            aria-pressed={spansRow(slot.id) ? full : isDouble(slot)}
-            onClick={() => resizeTile(slot)}
-          />
-        ) : null}
       </>
     );
     const compareGroup = t('dashboard.edit.compareGroup');
@@ -1044,7 +1201,7 @@ export function Uebersicht() {
           reload={reloadSuggestions}
           workspaceId={workspaceId}
           frame={suggestionsFrame}
-          fill={filled}
+          fill={filled || higher}
           {...(mode !== 'editing'
             ? {
                 tools: (
@@ -1070,7 +1227,7 @@ export function Uebersicht() {
       );
     } else if (slot.id === BANK) {
       // A degraded bank (its figures did not read) is still arrangeable: a plain face with its name.
-      face = bankTile === null ? <Ghost name={name} state={t('dashboard.edit.unavailable')} /> : <BankTile figures={bankTile} variant="tile" fill={filled} button={bankButton} skip={vorschlagLines} base={typeof baseCurrency === 'string' ? baseCurrency : 'CHF'} />;
+      face = bankTile === null ? <Ghost name={name} state={t('dashboard.edit.unavailable')} /> : <BankTile figures={bankTile} variant="tile" fill={filled || slot.r !== undefined} button={bankButton} skip={vorschlagLines} onLength={listLength} base={typeof baseCurrency === 'string' ? baseCurrency : 'CHF'} />;
     } else if (slot.id === 'bank_balance') {
       const tile = byTile.get(slot.id);
       if (tile === undefined) return null;
@@ -1081,7 +1238,7 @@ export function Uebersicht() {
           bookHere={!(bankOn && bankInRead)}
           footer={editing ? null : bankFooter}
           // D215 point 9: the balance line fills a bank card its row made taller.
-          fill={filled ? (trendValues('bank_balance', seriesData) ?? []) : null}
+          fill={filled || higher ? (trendValues('bank_balance', seriesData) ?? []) : null}
           table={bankTable}
         />
       );
@@ -1089,6 +1246,8 @@ export function Uebersicht() {
       const tile = byTile.get(slot.id);
       if (tile === undefined) return null;
       const drill = tile.drill;
+      const chart = figureOpen === 'band' && drill !== undefined ? figureChart(tile) : null;
+      const banded = chart !== null && openFigure === slot.id;
       const body = (
         <TileBody
           tile={tile}
@@ -1096,19 +1255,23 @@ export function Uebersicht() {
           mode={compare}
           showEstimate={basis !== 'off'}
           trend={trendValues(slot.id, seriesData)}
+          waiting={series.state === 'loading'}
           trendContent={content === 'trends'}
           dateMode={tileDate}
           today={today}
-          fill={filled}
+          fill={filled || higher}
           trendDefault={trendDefault}
         />
       );
       // The one sentence a derived figure needs, and the estimate's, ride the tile's tooltip; so does the date
       // in its long words under `overview.tile_date = hover` (D214 point 4).
       const tips = [
-        TIPPED.has(slot.id) ? t(`dashboard.tileTip.${slot.id}`) : null,
+        // What a cash figure is calculated with, account by account; the fixed sentence where the engine does not say.
+        cashTip(t, tile as unknown as KpiTile) ?? (TIPPED.has(slot.id) ? t(`dashboard.tileTip.${slot.id}`) : null),
         basis !== 'off' ? estimateTip(t, tile as unknown as KpiTile) : null,
-        tileDate === 'hover' ? (tileDateWords(t, tile, today)?.long ?? null) : null,
+        ...vatTips(t, tile),
+        compareTip(t, tile as unknown as KpiTile, compare),
+        tileDate === 'hover' && vatLeadLine(t, tile) === null ? (tileDateWords(t, tile, today)?.long ?? null) : null,
       ].filter(
         (x): x is string => typeof x === 'string' && x !== '',
       );
@@ -1124,9 +1287,13 @@ export function Uebersicht() {
             className="uebersicht-tile panel--interactive"
             // While editing the same button stays mounted (inside the item's inert face), so switching
             // modes never remounts the figure or replays its count-up.
+            {...(chart === null ? {} : { 'aria-expanded': banded })}
             onClick={() => {
+              if (editing) return;
+              // The figures of a key figure open under its box; a second click on the box closes them.
+              if (chart !== null) setFigure(banded ? null : { chartId: slot.id });
               // D201 point 6: the page a figure opens can lead back to the Übersicht.
-              if (!editing) navigate(drillHref(drill), { state: DRILL_STATE });
+              else navigate(drillHref(drill, tile.detail as Record<string, unknown> | undefined), { state: back });
             }}
           >
             {body}
@@ -1144,7 +1311,7 @@ export function Uebersicht() {
         ) : setupRoute !== null ? (
           <div className="uebersicht-tile uebersicht-tile--inert uebersicht-tile--unset">
             {body}
-            <Link to={setupRoute} className="uebersicht-tile__setup" state={DRILL_STATE}>
+            <Link to={setupRoute} className="uebersicht-tile__setup" state={back}>
               {t(`dashboard.setupSource.${slot.id}`)}
             </Link>
           </div>
@@ -1165,12 +1332,15 @@ export function Uebersicht() {
         mode={slot.id === SUGGESTIONS && mode !== 'editing' ? 'rest' : mode}
         as="li"
         className={
-          [full ? 'uebersicht-item--full' : isDouble(slot) ? 'uebersicht-item--double' : '', refreshing && staleTile(slot.id) ? 'is-stale' : '']
+          [full ? 'uebersicht-item--full' : isDouble(slot) ? 'uebersicht-item--double' : '', refreshing && staleTile(slot.id) ? 'is-stale' : '', openFigure === slot.id ? (bandPlace !== null && bandPlace.joined !== 'none' ? 'is-banded' : 'is-band-open') : '']
             .filter(Boolean)
             .join(' ') || undefined
         }
         index={index}
         count={zoneCount}
+        size={box}
+        most={tileRows(slot)}
+        {...(mode === 'rest' ? {} : { onSize: (size, words) => resizeTile(slot, size, words) })}
         onMove={(delta) => moveTile(slot.id, delta, among)}
         tools={tools}
         menuItems={menuItems}
@@ -1183,7 +1353,9 @@ export function Uebersicht() {
 
   const cardItem = (slot: WidgetSlot, index: number): ReactNode => {
     const name = cardName(slot.id);
-    const full = slot.w === 'full';
+    const full = slot.c === undefined ? slot.w === 'full' : slot.c === 12;
+    const box = cardBox(slot);
+    const higher = box.r !== undefined;
     return (
       <EditItem
         key={slot.id}
@@ -1194,18 +1366,14 @@ export function Uebersicht() {
         className={['uebersicht-card', full ? 'uebersicht-widget--full' : '', seriesRefreshing && SERIES_WIDGETS.has(slot.id) ? 'is-stale' : ''].filter(Boolean).join(' ')}
         index={index}
         count={cardSlots.length}
+        size={box}
+        most={cardRows(slot)}
+        {...(mode === 'rest' ? {} : { onSize: (size, words) => resizeCard(slot, size, words) })}
         onMove={(delta) => moveCard(index, delta)}
         ghost={editing && !slot.on}
         tools={
           <>
             <VisibilityToggle name={name} on={slot.on} onToggle={() => toggleCard(slot)} />
-            <IconButton
-              icon="resize"
-              small
-              context={t(full ? 'dashboard.edit.widthHalf' : 'dashboard.edit.widthFull', { name })}
-              aria-pressed={full}
-              onClick={() => resizeCard(slot)}
-            />
           </>
         }
       >
@@ -1219,7 +1387,8 @@ export function Uebersicht() {
             reloadSeries={reloadSeries}
             compare={pageCompare}
             estimateMinor={basis === 'off' ? 0 : ((byTile.get('revenue') as unknown as KpiTile | undefined)?.estimate?.revenueMinor ?? 0)}
-            fill={filled}
+            fill={filled || higher}
+            onLength={listLength}
           />
         )}
       </EditItem>
@@ -1277,20 +1446,25 @@ export function Uebersicht() {
   const gridClass = fitContent ? 'uebersicht-grid uebersicht-grid--fit' : filled ? 'uebersicht-grid uebersicht-grid--filled' : 'uebersicht-grid';
   // D204 rule 2: "+ Karte" opens the card sheet over the live page; it closes the key figures.
   const addCell = (
-    <li className="uebersicht-add" data-arrive-key="__add">
+    <BoxCell id={ADD} className="uebersicht-add">
       <button type="button" className="uebersicht-add__button" aria-haspopup="dialog" aria-expanded={sheetOpen} onClick={openSheet}>
         <AddGlyph size={16} />
         <span>{t('dashboard.sheet.add')}</span>
       </button>
-    </li>
+    </BoxCell>
   );
   // D214 point 1: which zone an item sits in under `zones` and `figures_first`.
   const leadSlots = gridSlots.filter((slot) => zoneOf(slot.id) === 'lead');
   const sideSlots = gridSlots.filter((slot) => zoneOf(slot.id) === 'side');
   const figureSlots = gridSlots.filter((slot) => zoneOf(slot.id) === 'figures');
   const zoneList = (zone: readonly TileSlot[], name: OverviewZone, extra: ReactNode = null): ReactNode => (
-    <SortableList
+    <BoxGrid
+      boxes={[...zone.map(tileBox), ...(extra === null ? [] : [addBox])]}
+      ownHeight={fitContent}
+      min={name === 'figures' ? 176 : 9999}
+      {...(name === 'figures' ? { wide: 6 } : {})}
       ids={zone.map((slot) => slot.id)}
+      bandUnder={bandIn(zone)}
       onReorder={dropTile}
       className={`${gridClass} uebersicht-zone uebersicht-zone--${name}`}
       strategy="rect"
@@ -1300,9 +1474,9 @@ export function Uebersicht() {
       touch="longPress"
       {...(inline ? { mouse: 'handle' as const } : {})}
     >
-      {zone.map((slot, i) => tileItem(slot, i, zone))}
+      {tilesWithBand(zone, zone)}
       {extra}
-    </SortableList>
+    </BoxGrid>
   );
   const figuresList = figuresFolded ? null : zoneList(figureSlots, 'figures', addCell);
   const fold = (next: boolean): void => {
@@ -1339,14 +1513,6 @@ export function Uebersicht() {
   // the custom range its calendar glyph, and the comparison moves into the page's Mehr.
   const compareModes = ['previous_year', 'previous_period', 'none'] as const;
   const phoneRangeOptions = rangeOptions.map((o) => (o.value === 'custom' ? { ...o, icon: <CalendarGlyph size={16} /> } : o));
-  const feedbackLine =
-    feedback !== null ? (
-      <ActionFeedback tone="success" message={feedback.message} className="uebersicht-feedback">
-        <button type="button" className="btn btn--ghost btn--sm uebersicht-feedback__undo" onClick={() => restore(feedback.undo)}>
-          {t('dashboard.edit.undo')}
-        </button>
-      </ActionFeedback>
-    ) : null;
   const controlParts = (
     <>
       {/* K-11/K-12 (D137): the range is the shared Segmented control, four sibling values of one view. Its chosen
@@ -1356,7 +1522,7 @@ export function Uebersicht() {
         label={t('dashboard.range.label')}
         options={phoneSegment ? phoneRangeOptions : rangeOptions}
         value={preset}
-        onChange={setPreset}
+        onChange={(next) => setPeriod(next, custom)}
       />
       {/* B5 (D178): at phone width with `overview.phone_period = selects` the same choice is the shared Select; CSS
           shows exactly one of the two. */}
@@ -1366,7 +1532,7 @@ export function Uebersicht() {
           ariaLabel={t('dashboard.range.label')}
           options={rangeOptions}
           value={preset}
-          onChange={(next) => setPreset(next as RangePreset)}
+          onChange={(next) => setPeriod(next as RangePreset, custom)}
         />
       )}
       {/* D186: what the key figures compare with, the person's setting (each tile may choose its own). */}
@@ -1390,7 +1556,7 @@ export function Uebersicht() {
             ariaLabel={t('dashboard.range.from')}
             max={custom.to}
             onChange={(iso) => {
-              if (iso !== null) setCustom((c) => ({ ...c, from: iso }));
+              if (iso !== null) setPeriod('custom', { ...custom, from: iso });
             }}
           />
           <DateField
@@ -1399,7 +1565,7 @@ export function Uebersicht() {
             ariaLabel={t('dashboard.range.to')}
             min={custom.from}
             onChange={(iso) => {
-              if (iso !== null) setCustom((c) => ({ ...c, to: iso }));
+              if (iso !== null) setPeriod('custom', { ...custom, to: iso });
             }}
           />
         </div>
@@ -1422,7 +1588,6 @@ export function Uebersicht() {
           onSelect={applyView}
         />
       ) : null}
-      {oneRow ? feedbackLine : null}
     </>
   );
   const pageTools = ready ? (
@@ -1449,7 +1614,7 @@ export function Uebersicht() {
         />
       ) : null}
       {/* D219: "Ansicht anpassen", the page's own view settings in a menu below the gear, led by "Nach Fragen ordnen". */}
-      <UebersichtGear />
+      <UebersichtGear mandates={severalMandates} />
       <OverflowMenu
         icon="more"
         quiet
@@ -1469,6 +1634,7 @@ export function Uebersicht() {
           { key: 'kpis', label: t('dashboard.sheet.open'), onSelect: openSheet },
           { key: 'save', label: t('dashboard.edit.saveView'), glyph: <SaveViewGlyph size={16} />, onSelect: () => setSaving(true) },
           { key: 'reset', label: t('dashboard.edit.reset'), glyph: <ResetGlyph size={16} />, onSelect: resetLayout, disabled: isDefault },
+          ...(replaced === null ? [] : [{ key: 'undo', label: t('dashboard.edit.undo'), glyph: <UndoGlyph size={16} />, onSelect: () => restore(replaced) }]),
         ]}
       />
     </div>
@@ -1490,7 +1656,7 @@ export function Uebersicht() {
     >
       {/* F-13 (J2.5): a member of several mandates sees every mandate's waiting count here, on the
           one personalised home (D118 A5); it renders nothing for a single workspace. */}
-      <MandatesStrip />
+      <MandatesStrip onSeveral={setSeveralMandates} />
       <SurfaceHeader
         title={t('dashboard.route.title')}
         titleId="uebersicht-title"
@@ -1512,6 +1678,8 @@ export function Uebersicht() {
           header and above the range controls; `setup.overview_row` says when it shows. */}
       {/* D215 point 11: kept while a new period loads, so nothing above the tiles moves. */}
       {ready ? <EinrichtenRow workspaceId={workspaceId} /> : null}
+      {/* Pick u3 (owner, 23.12.2026): what the agent booked without a yes, in the same shape. */}
+      {ready && workspaceId !== null ? <AgentBookedRow key={workspaceId} workspaceId={workspaceId} /> : null}
       {/* D142: the Bankeingang band, or the bank card, above the range controls because it is current
           work, not a figure of the chosen period. While editing, the bank item sits in the tile zone. */}
       {/* Only where the read returned the bank: an omitted one is the footnote's, like any tile. */}
@@ -1544,7 +1712,7 @@ export function Uebersicht() {
             {t('dashboard.view.shared')}
           </label>
           <IconButton icon="done" type="submit" small name={t('dashboard.edit.saveConfirm')} context={t('dashboard.edit.saveConfirmContext')} disabled={saveName.trim() === ''} />
-          <IconButton icon="close" small context={t('dashboard.edit.saveCancel')} onClick={() => setSaving(false)} />
+          <IconButton quiet={false} icon="close" small context={t('dashboard.edit.saveCancel')} onClick={() => setSaving(false)} />
           {saveFailed !== null ? (
             <span role="alert" className="uebersicht-save-error">
               {t('dashboard.view.save_failed')}
@@ -1561,7 +1729,6 @@ export function Uebersicht() {
           <p className="uebersicht-caption">
             {formatDate(range.from)} – {formatDate(range.to)}
           </p>
-          {feedbackLine}
         </div>
       )}
 
@@ -1602,8 +1769,13 @@ export function Uebersicht() {
                   {t(`dashboard.sections.${section}`)}
                 </h2>
                 {tiles.length > 0 || last ? (
-                  <SortableList
+                  <BoxGrid
+                    boxes={[...tiles.map(tileBox), ...(last && !figuresFolded ? [addBox] : [])]}
+                    ownHeight={fitContent}
+                    min={224}
+                    wide={balancedColumns(Math.max(1, span))}
                     ids={tiles.map((slot) => slot.id)}
+                    bandUnder={bandIn(tiles)}
                     onReorder={dropTile}
                     className={gridClass}
                     strategy="rect"
@@ -1614,12 +1786,14 @@ export function Uebersicht() {
                     touch="longPress"
                     {...(inline ? { mouse: 'handle' as const } : {})}
                   >
-                    {tiles.map((slot, i) => tileItem(slot, i, tiles))}
+                    {tilesWithBand(tiles, tiles)}
                     {last && !figuresFolded ? addCell : null}
-                  </SortableList>
+                  </BoxGrid>
                 ) : null}
                 {cards.length > 0 ? (
-                  <SortableList
+                  <BoxGrid
+                    boxes={cards.map(cardBox)}
+                    min={416}
                     ids={cards.map((slot) => slot.id)}
                     onReorder={dropCard}
                     className="uebersicht-widgets"
@@ -1631,15 +1805,20 @@ export function Uebersicht() {
                     {...(inline ? { mouse: 'handle' as const } : {})}
                   >
                     {cards.map((slot, i) => cardItem(slot, i))}
-                  </SortableList>
+                  </BoxGrid>
                 ) : null}
               </section>
             );
           })}
         </div>
       ) : layout === 'grid' ? (
-        <SortableList
+        <BoxGrid
+          boxes={[...gridSlots.map(tileBox), ...(figuresFolded ? [] : [addBox])]}
+          ownHeight={fitContent}
+          min={224}
+          wide={balancedColumns(gridSpan)}
           ids={gridSlots.map((slot) => slot.id)}
+          bandUnder={bandIn(gridSlots)}
           onReorder={dropTile}
           className={gridClass}
           strategy="rect"
@@ -1651,9 +1830,9 @@ export function Uebersicht() {
           {...(inline ? { mouse: 'handle' as const } : {})}
           listRef={gridRef}
         >
-          {gridSlots.map((slot, i) => tileItem(slot, i))}
+          {tilesWithBand(gridSlots)}
           {figuresFolded ? null : addCell}
-        </SortableList>
+        </BoxGrid>
       ) : (
         // D214 point 1: two zones on the golden ratio (the suggestions left, the bank stacked right) with the
         // key figures in a dense row, below them or (`figures_first`) above. Each zone is its own sortable
@@ -1678,7 +1857,9 @@ export function Uebersicht() {
 
       {/* D178 point 13, D180: the cards, in the person's order and width. */}
       {ready && cardSlots.length > 0 && layout !== 'sections' ? (
-        <SortableList
+        <BoxGrid
+          boxes={cardSlots.map(cardBox)}
+          min={416}
           ids={cardSlots.map((slot) => slot.id)}
           onReorder={dropCard}
           className="uebersicht-widgets"
@@ -1691,22 +1872,13 @@ export function Uebersicht() {
           listRef={cardsRef}
         >
           {cardSlots.map((slot, i) => cardItem(slot, i))}
-        </SortableList>
+        </BoxGrid>
       ) : null}
 
-      {overview !== null && (hiddenCount > 0 || overview.omitted.length > 0) ? (
+      {overview !== null && (hiddenCount > 0 || someDenied) ? (
         <div className="uebersicht-note">
-          <IconButton
-            icon="info"
-            small
-            context={
-              <>
-                {hiddenCount > 0 ? <span>{t('dashboard.more_tiles')}</span> : null}
-                {hiddenCount > 0 && (overview?.omitted.length ?? 0) > 0 ? ' ' : null}
-                {(overview?.omitted.length ?? 0) > 0 ? <span>{t('dashboard.omitted_note')}</span> : null}
-              </>
-            }
-          />
+          {hiddenCount > 0 ? <PageExplain of="moreTiles" /> : null}
+          {someDenied ? <PageExplain of="deniedTiles" /> : null}
         </div>
       ) : null}
 

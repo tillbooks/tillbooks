@@ -1,0 +1,394 @@
+{
+  "nav": {
+    "closing": "Abschluss"
+  },
+  "help": {
+    "Closing": {
+      "title": "Abschluss",
+      "body": "Links wählst du einen Monat oder das Jahr, rechts stehen die Schritte bis zum Abschluss. Ein Klick zeigt, was offen ist. Steht «TILL» dabei, sagen es die Bücher, sonst steht der Name der Person, die ihn erledigt hat.\n\nEinen abgeschlossenen Monat kannst du wieder öffnen, ein abgeschlossenes Jahr nicht.\n\nNach der eingereichten MWST-Abrechnung sind Buchungen mit Steuercode, auf einem MWST-Konto oder auf einem Umsatzkonto gesperrt, bei vereinnahmten Entgelten auch Zahlungen auf offene Rechnungen. Nur die MWST-Saldierung und der Jahresabschluss buchen dort noch. Anderes, etwa Abschreibungen, geht bis zum Jahresabschluss weiter. Auch Delkredere und Anlageverkauf ohne Steuercode gehen durch: Die Abrechnung bleibt gleich, die Umsatzabstimmung zeigt eine Differenz. Die Einstellungen können auch alles sperren.",
+      "concepts": [
+        "jahresabschluss-sperre",
+        "transitorische-aktiven-passiven"
+      ],
+      "docsPath": "introduction"
+    }
+  },
+  "closing": {
+    "title": "Abschluss",
+    "loading": "Der Abschluss wird geladen",
+    "steps": "Schritte",
+    "an": "an",
+    "until": "bis {date}",
+    "locked": "{period}: {state}",
+    "needsRight": "Braucht das Recht «{right}»",
+    "right": {
+      "periods": "Perioden abschliessen",
+      "unlock": "Perioden entsperren",
+      "checklists": "Checklisten führen"
+    },
+    "waits": "{period} läuft bis {date}.",
+    "head": {
+      "close": "{period} abschliessen",
+      "reopen": "{period} wieder öffnen",
+      "from": "Ab {date}",
+      "waitsFor": "Wartet auf: {item}",
+      "closeYear": "Jahr abschliessen"
+    },
+    "more": {
+      "label": "Mehr",
+      "log": "Protokoll",
+      "checklists": "Andere Checklisten",
+      "restart": "Schritte neu beginnen"
+    },
+    "gear": {
+      "dueDays": "Tage bis fällig",
+      "emptyAccounts": "Leere Konten ohne Bewegung",
+      "off": "Aus",
+      "on": "Ein"
+    },
+    "list": {
+      "name": "Perioden",
+      "year": "Jahr {year}",
+      "months": "{closed} von {total}",
+      "open": "{count} offen",
+      "ready": "bereit",
+      "running": "läuft"
+    },
+    "lock": {
+      "soft_hard": {
+        "soft": "weich",
+        "hard": "hart"
+      },
+      "closed_firm": {
+        "soft": "geschlossen",
+        "hard": "fest abgeschlossen"
+      },
+      "closed_final": {
+        "soft": "geschlossen",
+        "hard": "endgültig"
+      }
+    },
+    "card": {
+      "open": "{count} Schritte offen",
+      "openOne": "1 Schritt offen",
+      "ready": "Bereit",
+      "running": "Abschluss ab {date}",
+      "beforeBooks": "Vor dem Start der Bücher",
+      "withYear": "mit dem Jahr",
+      "leftOpen": "{count} Schritte blieben offen",
+      "leftOpenOne": "1 Schritt blieb offen",
+      "lockedOn": "am {date}"
+    },
+    "close": {
+      "title": "{period} abschliessen?",
+      "open": "{count} Schritte sind noch offen.",
+      "openOne": "1 Schritt ist noch offen.",
+      "anyway": "Trotzdem abschliessen",
+      "confirm": "Abschliessen"
+    },
+    "col": {
+      "step": "Schritt",
+      "state": "Stand",
+      "who": "Wer",
+      "due": "Bis",
+      "done": "Erledigt"
+    },
+    "state": {
+      "open": "offen",
+      "done": "erledigt",
+      "not_needed": "nicht nötig",
+      "waiting": "wartet"
+    },
+    "fold": {
+      "done": "{count} erledigt",
+      "notNeeded": "{count} nicht nötig"
+    },
+    "who": {
+      "books": "TILL",
+      "agent": "Agent",
+      "studio": "Studio",
+      "member": "Mitglied",
+      "unknown": "Unbekannt"
+    },
+    "step": {
+      "bank": "Bankzeilen",
+      "entries": "Unfertige Buchungen",
+      "debtors": "Kundenrechnungen",
+      "creditors": "Lieferantenrechnungen",
+      "accruals": "Abgrenzungen",
+      "fx": "Fremdwährungen",
+      "vat": "MWST",
+      "review": "Prüfung",
+      "months": "Monate",
+      "basics": "Grundlagen",
+      "open_items": "Kunden und Lieferanten",
+      "bank_balance": "Bank per {date}",
+      "depreciation": "Abschreibungen",
+      "provisions": "Rückstellungen",
+      "tax": "Steuerrückstellung",
+      "statements": "Bilanz und Erfolgsrechnung",
+      "handover": "Treuhänder und Versammlung",
+      "seal": "Abschliessen und ablegen",
+      "receipts": "Belege"
+    },
+    "yearDrafts": "Entwürfe",
+    "lines_open_help": "Alle Bankzeilen vom {from} bis {to}, die nicht gebucht sind. Das Menü zählt nur die, die auf dich warten.",
+    "code": {
+      "months_closed": "{count} von {total} abgeschlossen",
+      "items_open": "{count} von {total} offen",
+      "complete": "vollständig",
+      "not_applicable": "nicht nötig",
+      "skipped": "nicht nötig",
+      "answered_no": "nicht nötig",
+      "unavailable": "nicht prüfbar",
+      "bank_reconciled": "alle gebucht",
+      "reconciled": "alle gebucht",
+      "no_statement": "kein Bankauszug",
+      "lines_open": "{count} nicht gebucht",
+      "statement_missing": "Bankauszug fehlt",
+      "balance_differs": "Saldo weicht ab",
+      "drafts": "{count} Entwürfe",
+      "drafts_one": "1 Entwurf",
+      "codes": "{count} ohne Steuercode",
+      "drafts_and_codes": "{count} offen",
+      "debtors_matches": "stimmen mit 1100",
+      "creditors_matches": "stimmen mit 2000",
+      "matches": "stimmt",
+      "acknowledged": "zur Kenntnis genommen",
+      "differs": "Differenz",
+      "accruals_booked": "{count} gebucht",
+      "booked": "gebucht",
+      "unanswered": "noch nicht geprüft",
+      "none_booked": "nichts gebucht",
+      "fx_booked": "gebucht",
+      "fx_rates_missing_one": "1 Kurs fehlt",
+      "rates_missing": "{count} Kurse fehlen",
+      "no_positions": "nicht nötig",
+      "not_valued": "{count} nicht bewertet",
+      "no_difference": "keine Differenz",
+      "to_book": "zu buchen",
+      "not_registered": "nicht nötig",
+      "no_period": "nicht nötig",
+      "not_period_end": "nicht nötig",
+      "not_filed": "nicht eingereicht",
+      "filed": "eingereicht",
+      "approved_of": "{count} von {total} freigegeben",
+      "all_approved": "alle freigegeben",
+      "no_entries": "keine Buchungen",
+      "reversed": "storniert",
+      "debtors_differs": "Differenz zu 1100:",
+      "creditors_differs": "Differenz zu 2000:",
+      "claims_open": "{count} Spesenabrechnungen offen",
+      "claims_open_one": "1 Spesenabrechnung offen",
+      "entries_complete": "keine",
+      "receipts_missing": "{count} ohne Beleg",
+      "all_there": "alle da",
+      "no_lines": "nicht nötig"
+    },
+    "act": {
+      "notNeeded": "Nicht nötig",
+      "reopen": "Wieder öffnen",
+      "reverse": "Stornieren",
+      "book": "Buchen",
+      "approve": "Freigeben",
+      "ignore": "Nicht buchen"
+    },
+    "open": {
+      "claims": "Spesen öffnen",
+      "bank": "In Bank öffnen",
+      "journal": "Im Journal öffnen",
+      "items": "Offene Posten öffnen",
+      "bills": "Rechnungen öffnen",
+      "vat": "Abrechnung öffnen",
+      "review": "In Prüfung öffnen",
+      "rates": "Alle Kurse"
+    },
+    "bank": {
+      "booked": "Gebucht: {party}",
+      "noStatement": "Bankauszug bis {date} fehlt",
+      "statementUntil": "Bankauszug nur bis {date}",
+      "difference": "Differenz zur Buchhaltung",
+      "drafted": "Vorschlag des Agenten",
+      "decideThere": "In Bank entscheiden",
+      "suggestion": "Vorschlag"
+    },
+    "balances": {
+      "step": {
+        "differs": "{count} Saldi weichen ab",
+        "differsOne": "Saldo weicht ab",
+        "missing": "{count} Bankauszüge fehlen",
+        "missingOne": "Bankauszug fehlt",
+        "unclear": "{count} unklar",
+        "open": "{count} offen"
+      },
+      "point": {
+        "met": "erfüllt",
+        "differs": "{count} weichen ab",
+        "differsOne": "1 weicht ab",
+        "open": "{count} von {total} offen",
+        "skipped": "nicht zutreffend",
+        "none": "kein Bankkonto"
+      },
+      "col": {
+        "account": "Konto",
+        "currency": "Währung",
+        "books": "Bücher",
+        "bank": "Bank",
+        "difference": "Differenz",
+        "state": "Stand"
+      },
+      "line": {
+        "equal": "stimmt",
+        "missing": "offen",
+        "differs": "weicht ab",
+        "unclear": "unklar",
+        "confirmed": "bestätigt",
+        "quiet": "ohne Bewegung"
+      },
+      "field": "Saldo laut Bank, {account}, {currency}",
+      "bad": "Zahl wie 6'480.20",
+      "typed": "getippt {amount}",
+      "take": "übernehmen",
+      "lapsed": "Am {date} für andere Bankkonten getippt",
+      "lapsedStatement": "Aus dem Auszug bis {date}, eingelesen vor der Änderung am Bankkonto",
+      "link": "Bankkonto verknüpfen",
+      "add": "Bankkonto erfassen",
+      "hint": {
+        "bank_account_changed": "Bankkonto geändert, Saldo eintippen, auch 0.00",
+        "statement_silent": "Der Auszug nennt den Saldo von diesem Tag nicht: eintippen, auch 0.00",
+        "card_provider": "Was der Anbieter dir noch schuldet",
+        "counted": "Der gezählte Betrag genügt",
+        "market_price": "Mit Kurswert: auf 106x umbuchen, spätestens per Jahresende; danach hier einmal 0.00 eintippen",
+        "link": "Kein Bankkonto verknüpft: Saldo laut Bankauszug"
+      },
+      "openLines": "Bankzeilen per {date} öffnen",
+      "unreadable": "Bestand in {currency} aus den Buchungen nicht lesbar",
+      "confirm": "Bestätigen",
+      "takeBack": "Bestätigung zurücknehmen",
+      "skip": "Nicht zutreffend",
+      "reopen": "Wieder öffnen",
+      "panel": "Bankauszug per {date}",
+      "said": {
+        "saved": "Gespeichert",
+        "confirmed": "Bestätigt",
+        "takenBack": "Zurückgenommen",
+        "skipped": "Nicht zutreffend",
+        "reopened": "Wieder offen"
+      }
+    },
+    "entries": {
+      "claims": "Offene Spesenabrechnungen bis {date}",
+      "drafts": "Entwürfe bis {date}",
+      "codes": "Fehlende Steuercodes"
+    },
+    "items": {
+      "open": "Offene Posten",
+      "onAccount": "Guthaben bei Lieferanten",
+      "account": "Konto {number} per {date}",
+      "difference": "Differenz",
+      "differenceFrom": "Differenz (Offene Posten minus Konto)"
+    },
+    "accruals": {
+      "post": "{count} Entwürfe buchen",
+      "postedUntil": "Gebucht. Rückbuchung am {date}.",
+      "reversed": "Storniert.",
+      "done": "Gebucht.",
+      "postOne": "1 Entwurf buchen"
+    },
+    "vat": {
+      "period": "{period}",
+      "periodDue": "{period}, fällig bis {date}",
+      "quarter": "{n}. Quartal {year}",
+      "half": "{n}. Semester {year}"
+    },
+    "review": {
+      "approveAll": "Alle {count} freigeben",
+      "approved": "{count} freigegeben",
+      "flagged": "markiert",
+      "needsReview": "Braucht das Recht «Buchungen prüfen und freigeben»"
+    },
+    "fx": {
+      "postedForGood": "Gebucht.",
+      "decided": "{account}: {mode}",
+      "undecided": "Nicht bewertet",
+      "why": "Grund",
+      "reason": {
+        "items_do_not_match": "passt nicht zu den offenen Posten",
+        "foreign_balance_unknown": "Betrag ohne Fremdwährung",
+        "other_currency": "Betrag in anderer Währung",
+        "not_told": "Grund nicht ersichtlich",
+        "advance_rate_fixed": "Anzahlung zum festen Kurs",
+        "hand_lines_unclear": "gehören vielleicht schon zu den offenen Posten",
+        "kind_unknown": "Kontoart nicht bekannt",
+        "not_in_run": "fehlt in der Buchung: stornieren, neu buchen",
+        "not_in_run_once": "fehlt in der Buchung"
+      },
+      "per": "{currency} per {date}",
+      "rate": "Kurs per {date}",
+      "last": "letzter Kurs {rate} vom {date}",
+      "new": "Neuer Wert",
+      "total": "Total",
+      "enterOne": "Kurs für {currency} eintragen",
+      "enterAll": "Kurse eintragen: {currencies}",
+      "posted": "Gebucht. Rückbuchung am {date}.",
+      "reversed": "Storniert.",
+      "reverseTitle": "Fremdwährungsbewertung stornieren?",
+      "back": "Rückbuchung am {date}",
+      "rateConflict": "Für diesen Tag ist schon ein anderer Kurs erfasst.",
+      "positions": "Offene Positionen per {date}",
+      "calculated": "Von TILL gerechnet",
+      "figuresChanged": "Die Zahlen haben sich geändert. Prüfe sie und buche dann.",
+      "noAnswer": "Es kam keine Antwort. Prüfe zuerst, was jetzt hier steht.",
+      "needsCancel": "Zum Stornieren braucht es das Recht «Buchungen stornieren».",
+      "onlyOnce": "Eine Bewertung per {date} lässt sich nur einmal buchen, auch nach dem Stornieren.",
+      "post": "Kursdifferenz buchen",
+      "foreign": "In Fremdwährung",
+      "books": "In der Buchhaltung",
+      "rateStored": "{currency} {rate} gespeichert",
+      "rateRemoved": "Kurs für {currency} entfernt",
+      "rateStays": "Der Kurs bleibt, wie er ist.",
+      "rateInUse": "Eine Buchung rechnet schon mit diesem Kurs. Er bleibt, wie er ist.",
+      "rateProposed": "Ein offener Vorschlag rechnet mit diesem Kurs. Entscheide ihn zuerst.",
+      "import": {
+        "daily": "Tageskurse des BAZG",
+        "monthly": "Monatsmittelkurse des BAZG",
+        "file": "Kursdatei einlesen",
+        "done": "Kurse per {date} eingelesen: {currencies}",
+        "otherSeries": "Die Datei enthält eine andere Kursreihe. Öffne die Kurse über den Knopf daneben.",
+        "noRates": "In dieser Datei hat TILL keine passenden Kurse gefunden.",
+        "noneOfThese": "Kein Kurs für {currencies} in dieser Datei."
+      },
+      "formula": "Saldo in Fremdwährung mal Kurs, minus der Betrag in der Buchhaltung."
+    },
+    "rec": {
+      "date": "Datum",
+      "party": "Gegenpartei",
+      "ref": "Beleg",
+      "text": "Text",
+      "amount": "Betrag",
+      "act": "Aktion",
+      "booking": "Buchung"
+    },
+    "undo": "Rückgängig",
+    "assign": {
+      "nobody": "Niemand",
+      "named": "Zuständig: {name}",
+      "cleared": "Niemand zuständig",
+      "dateCleared": "Eigenes Datum entfernt",
+      "notAMember": "Diese Person arbeitet nicht mehr mit. Wähle eine andere.",
+      "locked": "Die Periode ist inzwischen abgeschlossen.",
+      "failed": "Nicht gespeichert. Versuche es noch einmal.",
+      "vatDue": "Die MWST ist spätestens am {date} fällig."
+    },
+    "receipts": {
+      "attached": "Beleg angehängt: {party}",
+      "needsRight": "Braucht die Rechte «Dateien verwalten» und «Buchen»",
+      "refused": {
+        "elsewhere": "{party}: Dieser Beleg gehört schon zu einer anderen Buchung. In Bank siehst du, zu welcher.",
+        "tooLarge": "{party}: Die Datei ist zu gross.",
+        "failed": "{party}: Der Beleg wurde nicht angehängt. Versuche es noch einmal."
+      }
+    },
+    "from": "ab {date}"
+  }
+}

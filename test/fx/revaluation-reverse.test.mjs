@@ -179,16 +179,15 @@ test('not_found for an unknown run, and §H-TENANT: another workspace cannot rev
   assert.equal(row.storno_entry_id, null);
 });
 
-test('after a revert the period end is revaluable again through a fresh run once the old run is out of the way? No: the run row stays, and a re-post is already_posted', () => {
-  // Stated rather than assumed: the UNIQUE (workspace, period_end) on fx_revaluation is A22's contract
-  // and the revert does not delete the row (§H-AUDIT). A corrected revaluation of the same period end
-  // is a product question for A22, not a side effect this verb takes on.
+test('closing.revalue_after_reversal = blocked: after a revert the run row stays, and a re-post is already_posted', () => {
+  // The allowed case (the default since 22.12.2026) is in `test/closing/closing-settings.test.mjs`.
   const deps = freshDeps();
   const { workspaceId: ws, accId } = mintWorkspace(deps);
   const run = postedRun(deps, ws, accId);
+  assert.equal(call({ ...deps, actor: 'studio' }, ws, 'settings_set', { key: 'closing.revalue_after_reversal', value: 'blocked', idempotencyKey: 'blocked' }).ok, true);
   assert.equal(call(deps, ws, 'fx_revaluation_reverse', { runId: run.runId, idempotencyKey: 'rev' }).ok, true);
   const again = call(deps, ws, 'post_fx_revaluation', { periodEnd: '2026-06-30', idempotencyKey: 'post-again' });
-  assert.equal(again.error, 'already_posted');
+  assert.deepEqual([again.error, again.reversed, again.setting], ['already_posted', true, 'closing.revalue_after_reversal']);
 });
 
 // Ownership (critic BLOCKING, 2026-09-10). The pre-fix map owned `vat_settlement`, `accrual` and

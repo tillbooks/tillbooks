@@ -61,4 +61,40 @@ export const INVENTORY_PREFS: readonly PrefDef[] = [
       show: { en: 'Show', 'de-CH': 'Zeigen' },
     },
   },
+  {
+    // «Wiederholungen» (J02 US-J02.8): the owner's pick of 25.12.2026 is A «Fällige Tage»; he asked for the three forms
+    // he was shown as a view setting to switch between.
+    key: 'inventory.repeats_view',
+    schema: { type: 'enum', values: ['due_days', 'per_repeat', 'week_plan'] },
+    default: 'due_days',
+    scope: 'person',
+    area: INVENTORY,
+    label: { en: 'Show repeats as', 'de-CH': 'Wiederholungen zeigen als' },
+    description: {
+      en: 'Due days (default): a work list, one row is one day. Per repeat: one row is a repeat with its next day. Week plan: repeats down, weeks across.',
+      'de-CH': 'Fällige Tage (Standard): eine Arbeitsliste, eine Zeile ist ein Tag. Je Wiederholung: Eine Zeile ist eine Wiederholung mit ihrem nächsten Tag. Wochenplan: Wiederholungen untereinander, Wochen nebeneinander.',
+    },
+    valueLabels: {
+      due_days: { en: 'Due days', 'de-CH': 'Fällige Tage' },
+      per_repeat: { en: 'Per repeat', 'de-CH': 'Je Wiederholung' },
+      week_plan: { en: 'Week plan', 'de-CH': 'Wochenplan' },
+    },
+  },
+  {
+    // The days already booked or left out, in the list of due days: folded by default.
+    key: 'inventory.repeats_done',
+    schema: { type: 'enum', values: ['fold', 'show'] },
+    default: 'fold',
+    scope: 'person',
+    area: INVENTORY,
+    label: { en: 'Days done', 'de-CH': 'Erledigte Tage' },
+    description: {
+      en: 'Folded (default): the group of booked and skipped days stays closed until you open it. Open: it is open when the page opens.',
+      'de-CH': 'Gefaltet (Standard): Die Gruppe der gebuchten und ausgelassenen Tage bleibt zu, bis du sie öffnest. Offen: Sie ist offen, wenn die Seite aufgeht.',
+    },
+    valueLabels: {
+      fold: { en: 'Folded', 'de-CH': 'Gefaltet' },
+      show: { en: 'Open', 'de-CH': 'Offen' },
+    },
+  },
 ];

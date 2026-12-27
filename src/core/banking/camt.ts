@@ -68,6 +68,7 @@ import { decodeXmlEntities } from '../tabular/decode.js';
 import type { Result } from '../result.js';
 import { deriveFacts, emptyFacts } from './statementFacts.js';
 import type { BankCodeFact, ChargeRecordFact, ChargesFact, ExchangeFact, FactSource, LineFacts, MoneyFact } from './statementFacts.js';
+import { fixedPattern } from '../text/pattern.js';
 
 export type CamtMessageType = 'camt053' | 'camt054';
 /** D178 (A20 §11): every statement format the one insertion takes. */
@@ -198,6 +199,8 @@ export interface ParsedCamtStatement {
   entries: ParsedCamtEntry[];
   /** Every `Ntry` this parser read but did not turn into a `bank_txn`, and why (A20-C6). */
   skipped: SkippedCamtEntry[];
+  /** Present only when the fan-out budget (`CAMT_FANOUT_RATIO`) kept that many batches as one line each. */
+  batchesKeptWhole?: number;
 }
 
 /**
@@ -228,7 +231,7 @@ function stripPrefixes(xml: string): string {
  * no later one has either.
  */
 function openTagRe(tag: string, flags: string): RegExp {
-  return new RegExp(`<${tag}(?:\\s[^>]{0,1000})?>`, flags);
+  return fixedPattern(`<${tag}(?:\\s[^>]{0,1000})?>`, flags);
 }
 
 /** The inner content of the FIRST `<tag ...>...</tag>` at this nesting level, or null if absent. */
@@ -241,27 +244,39 @@ function firstTagBody(xml: string | null, tag: string): string | null {
   return close === -1 ? null : xml.slice(start, close);
 }
 
-/** Every `<tag ...>...</tag>` block's inner content at this nesting level, in document order. */
-function allTagBodies(xml: string | null, tag: string): string[] {
-  if (xml === null) return [];
+/**
+ * Every `<tag ...>...</tag>` block's inner content at this nesting level, in document order, and `rest`: `xml` with
+ * those blocks cut out. Together they are the whole of `xml`, so what one side holds the other does not.
+ */
+function splitTag(xml: string, tag: string): { bodies: string[]; rest: string } {
   const re = openTagRe(tag, 'g');
   const closing = `</${tag}>`;
-  const out: string[] = [];
+  const bodies: string[] = [];
+  const between: string[] = [];
+  let from = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(xml)) !== null) {
     const start = m.index + m[0].length;
     const close = xml.indexOf(closing, start);
     if (close === -1) break;
-    out.push(xml.slice(start, close));
-    re.lastIndex = close + closing.length;
+    bodies.push(xml.slice(start, close));
+    between.push(xml.slice(from, m.index));
+    from = close + closing.length;
+    re.lastIndex = from;
   }
-  return out;
+  between.push(xml.slice(from));
+  return { bodies, rest: between.join('') };
+}
+
+/** Every `<tag ...>...</tag>` block's inner content at this nesting level, in document order. */
+function allTagBodies(xml: string | null, tag: string): string[] {
+  return xml === null ? [] : splitTag(xml, tag).bodies;
 }
 
 /** Every top-level `<tag` OPEN occurrence, counted (not parsed) so a second sibling is detectable
  *  even though `firstTagBody` above only ever returns the first (A20-C7). */
 function countTagOpenings(xml: string, tag: string): number {
-  const re = new RegExp(`<${tag}(?:[\\s>])`, 'g');
+  const re = fixedPattern(`<${tag}(?:[\\s>])`, 'g');
   const m = xml.match(re);
   return m === null ? 0 : m.length;
 }
@@ -313,7 +328,7 @@ function decimalToMinor(decimal: string): number | null {
 /** `<Tag Ccy="CHF">1234.55</Tag>` at THIS nesting level, or null when absent or malformed. */
 function extractAmount(xml: string | null, tag: string): { minor: number; currency: string } | null {
   if (xml === null) return null;
-  const re = new RegExp(`<${tag}\\s{1,20}Ccy="([A-Z]{3})"\\s{0,20}>\\s{0,200}([\\d.]{1,40})\\s{0,200}<\\/${tag}>`);
+  const re = fixedPattern(`<${tag}\\s{1,20}Ccy="([A-Z]{3})"\\s{0,20}>\\s{0,200}([\\d.]{1,40})\\s{0,200}<\\/${tag}>`);
   const m = re.exec(xml);
   if (m === null) return null;
   const minor = decimalToMinor(m[2] as string);
@@ -380,13 +395,117 @@ function parseCounterparty(txDtls: string | null, creditDebit: string): { name: 
   return { name: tagText(pty, 'Nm'), iban: iban === null ? null : iban.replace(/\s+/g, '').toUpperCase() };
 }
 
+/**
+ * Every text the entry hands to EACH of its rows, read once per entry (`inheritedOf`) and only here: a row takes what
+ * it does not hold itself from this object, never from the entry.
+ */
+interface Inherited {
+  /** `NtryRef` as the file spells it (it keys the row, D81's second rung) and decoded (`entryRef`). */
+  entryRefRaw: string | null;
+  entryRef: string | null;
+  bookingDate: string | null;
+  valueDate: string | null;
+  btcDomain: string | null;
+  btcFamily: string | null;
+  btcSubFamily: string | null;
+  /** `NtryDtls/Btch/PmtInfId` as the file spells it (the content hash reads it) and decoded. */
+  batchPmtInfIdRaw: string | null;
+  batchPmtInfId: string | null;
+  /** `AddtlNtryInf` as the remittance fallback, and as the C-level holds it (`facts.entryInfo`). */
+  remittance: string | null;
+  entryInfo: string | null;
+  /** The C-level bank code, for a row whose detail has none of its own (`facts.bankCode`). */
+  bankCode: BankCodeFact | null;
+}
+
+/**
+ * The characters one character of a text needs at most as an XML entity (`&#x20AC;`). Padded with zeros the decoder takes
+ * 10; both references written so throughout exceed their limit by 140 a row, within the budget of the smallest detail
+ * (`CAMT_FANOUT_RATIO` times its 39 characters). Kept low because the two raw texts go into the content hash of every
+ * row, one string, which a 25 MB file must not push past the longest string the engine can hold.
+ */
+const XML_CHARS_PER_CHAR = 8;
+
+/**
+ * The most characters each inherited text has in ISO 20022 (camt.053.001.08): `NtryRef` and `PmtInfId` Max35Text,
+ * `AddtlNtryInf` Max500Text, the bank code's three codes 4 each, its proprietary `Cd` and `Issr` Max35Text, a date
+ * with its time zone 16. The two texts kept in the file's own spelling may write every character as an entity. A new
+ * field of `Inherited` does not compile without its limit here.
+ */
+const ISO_MAX_CHARS: Readonly<Record<keyof Inherited, number>> = {
+  entryRefRaw: 35 * XML_CHARS_PER_CHAR,
+  entryRef: 35,
+  bookingDate: 16,
+  valueDate: 16,
+  btcDomain: 4,
+  btcFamily: 4,
+  btcSubFamily: 4,
+  batchPmtInfIdRaw: 35 * XML_CHARS_PER_CHAR,
+  batchPmtInfId: 35,
+  remittance: 500,
+  entryInfo: 500,
+  bankCode: 4 + 4 + 4 + 35 + 35,
+};
+
+/**
+ * Security audit 12.2026 (camt critics r1 to r4, D178): the fan-out budget. Each row of a batch stores the entry's
+ * inherited texts again, so a small file with one huge text and many details stored hundreds of times its size. What
+ * counts is the length of those VALUES beyond their ISO 20022 maximum, times the rows, within this many times the
+ * entry's own length; markup, white space and a row's own detail never count. A batch whose inherited texts keep the
+ * ISO lengths counts zero, so it is never cut, whatever its size or spelling. Beyond the budget the batch is ONE line
+ * of the entry amount (the A39 L7 (b) line, never a refusal), and the import says so (`batch_kept_as_one_line`).
+ *
+ * A FIXED number like the input cap below, not a setting: it protects the process, and no accounting choice hangs on it.
+ */
+export const CAMT_FANOUT_RATIO = 4;
+
+/** How many characters of `inherited` lie beyond their ISO 20022 maximum: zero for every file that keeps the standard. */
+function charsBeyondIso(inherited: Inherited): number {
+  // Characters, not UTF-16 units: a surrogate PAIR counts one. A lone half, which only JSON can carry, counts like any
+  // other unit: stored it costs three bytes, and a text of them counted zero (critic r5 F-R5-1).
+  const chars = (v: string | null): number => (v === null ? 0 : v.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, 'x').length);
+  return (Object.keys(ISO_MAX_CHARS) as (keyof Inherited)[]).reduce((total, field) => {
+    const value = inherited[field];
+    const length = value === null || typeof value === 'string' ? chars(value) : Object.values(value).reduce<number>((n, v) => n + chars(v), 0);
+    return total + Math.max(0, length - ISO_MAX_CHARS[field]);
+  }, 0);
+}
+
+/**
+ * The one read of everything an entry hands to its rows. Made ONCE per entry and passed on as a value (critic r1 F-A3,
+ * r2 F-R2-1): each read scans the whole entry, so a batch of N details that read per detail cost N scans.
+ */
+function inheritedOf(entry: string, cLevel: string): Inherited {
+  const entryRefRaw = rawTagText(entry, 'NtryRef');
+  const bookgDt = firstTagBody(entry, 'BookgDt');
+  const valDt = firstTagBody(entry, 'ValDt');
+  const domn = firstTagBody(firstTagBody(entry, 'BkTxCd'), 'Domn');
+  const fmly = firstTagBody(domn, 'Fmly');
+  const batchPmtInfIdRaw = rawTagText(firstTagBody(firstTagBody(entry, 'NtryDtls'), 'Btch'), 'PmtInfId');
+  return {
+    entryRefRaw,
+    entryRef: decodedText(entryRefRaw),
+    // Dates feed the D81 content key and the hash: read as the file spells them (an ISO date carries no entity).
+    bookingDate: rawTagText(bookgDt, 'Dt') ?? (rawTagText(bookgDt, 'DtTm')?.slice(0, 10) ?? null),
+    valueDate: rawTagText(valDt, 'Dt') ?? (rawTagText(valDt, 'DtTm')?.slice(0, 10) ?? null),
+    btcDomain: tagText(domn, 'Cd'),
+    btcFamily: tagText(fmly, 'Cd'),
+    btcSubFamily: tagText(fmly, 'SubFmlyCd'),
+    batchPmtInfIdRaw,
+    batchPmtInfId: decodedText(batchPmtInfIdRaw),
+    remittance: tagText(entry, 'AddtlNtryInf'),
+    entryInfo: tagText(cLevel, 'AddtlNtryInf'),
+    bankCode: readBankCode(cLevel),
+  };
+}
+
 /** A39: the unstructured remittance text of a transaction, else its additional info, else the entry's. */
-function parseRemittanceText(txDtls: string | null, ntry: string): string | null {
+function parseRemittanceText(txDtls: string | null, inherited: Inherited): string | null {
   const ustrd = ustrdLines(txDtls);
   if (ustrd.length > 0) return ustrd.join(' ');
   const addtlTx = txDtls === null ? null : tagText(txDtls, 'AddtlTxInf');
   if (addtlTx !== null) return addtlTx;
-  return tagText(ntry, 'AddtlNtryInf');
+  return inherited.remittance;
 }
 
 /** A39: `TxDtls/Refs/EndToEndId`; the SPS placeholder `NOTPROVIDED` is no reference at all. */
@@ -506,39 +625,38 @@ function readCharges(scope: string | null): ChargesFact | null {
 
 /**
  * The facts of one parsed row (A20 §11.1). `txDtls` is the row's own detail (null for an entry without
- * one, or a batch kept as one line); `cLevelToo` lets the C-level amount details, charges and
- * `AcctSvcrRef` speak for the row, which is right only when the row IS the whole booking (an entry with
- * at most one detail, or a batch kept as one line), never for one line of a fanned-out batch.
+ * one, or a batch kept as one line); `whole` hands the entry in when the row IS the whole booking (an entry
+ * with at most one detail, or a batch kept as one line): only then do the C-level amount details, charges and
+ * `AcctSvcrRef` speak for the row. It is null for one line of a fanned-out batch.
  */
 function factsOfRow(
-  ntry: string,
+  inherited: Inherited,
   txDtls: string | null,
-  cLevelToo: boolean,
+  whole: { ntry: string; cLevel: string } | null,
   source: FactSource,
   line: { amountMinor: number; currency: string; creditDebit: CamtCreditDebit },
 ): LineFacts {
-  const cLevel = cLevelOf(ntry);
   const facts = emptyFacts(source);
-  facts.bankCode = readBankCode(txDtls) ?? readBankCode(cLevel);
+  facts.bankCode = readBankCode(txDtls) ?? inherited.bankCode;
   const ustrd = ustrdLines(txDtls);
   facts.bankText = ustrd.length > 0 ? ustrd.join(' ') : null;
   facts.additionalInfo = txDtls === null ? null : tagText(txDtls, 'AddtlTxInf');
-  facts.entryInfo = tagText(cLevel, 'AddtlNtryInf');
+  facts.entryInfo = inherited.entryInfo;
   const refs = firstTagBody(txDtls, 'Refs');
   facts.refs = {
     endToEndId: parseEndToEndId(txDtls),
-    accountServicerRef: tagText(refs, 'AcctSvcrRef') ?? (cLevelToo ? entryLevelAcctSvcrRef(ntry) : null),
+    accountServicerRef: tagText(refs, 'AcctSvcrRef') ?? (whole !== null ? entryLevelAcctSvcrRef(whole.ntry) : null),
     instructionId: tagText(refs, 'InstrId'),
     transactionId: tagText(refs, 'TxId'),
   };
   const d = readAmountDetails(txDtls);
   const hasD = d.instructed !== null || d.transactionAmount !== null || d.counterValue !== null || d.exchange !== null;
-  const amounts = hasD || !cLevelToo ? d : readAmountDetails(cLevel);
+  const amounts = hasD || whole === null ? d : readAmountDetails(whole.cLevel);
   facts.instructed = amounts.instructed;
   facts.transactionAmount = amounts.transactionAmount;
   facts.counterValue = amounts.counterValue;
   facts.exchange = amounts.exchange;
-  facts.charges = readCharges(txDtls) ?? (cLevelToo ? readCharges(cLevel) : null);
+  facts.charges = readCharges(txDtls) ?? (whole !== null ? readCharges(whole.cLevel) : null);
   return deriveFacts(facts, line);
 }
 
@@ -587,7 +705,8 @@ function entryIdentityKey(opts: {
 // --- One entry (Ntry, C-level), fanned out into 1..n parsed rows (SPS 2.3 p.61, D81) ---------------
 
 type EntryParseResult =
-  | { kind: 'ok'; entries: ParsedCamtEntry[] }
+  /** `overBudget`: a batch kept as one line by the fan-out budget (`CAMT_FANOUT_RATIO`). */
+  | { kind: 'ok'; entries: ParsedCamtEntry[]; overBudget?: true }
   | { kind: 'skip'; skipped: SkippedCamtEntry }
   | { kind: 'error'; reason: string };
 
@@ -613,9 +732,13 @@ function spellingOf(raw: IdentitySpelling, decoded: IdentitySpelling): { identit
 }
 
 function parseEntry(ntry: string, source: FactSource): EntryParseResult {
-  // `NtryRef` keys the line (D81's second rung) in the file's spelling; the stored `entryRef` is decoded.
-  const entryRefRaw = rawTagText(ntry, 'NtryRef');
-  const entryRef = decodedText(entryRefRaw);
+  // What a batch hands to its rows is read from the entry WITHOUT its details (critic r4 F-R4-1): text inside one
+  // detail is that row's own. An entry of at most one detail has one row, so nothing is handed on more than once.
+  const { bodies: txDtlsList, rest } = splitTag(ntry, 'TxDtls');
+  const own = txDtlsList.length > 1 ? rest : ntry;
+  const cLevel = cLevelOf(own);
+  const inherited = inheritedOf(own, cLevel);
+  const { entryRefRaw, entryRef, bookingDate, valueDate, btcDomain, btcFamily, btcSubFamily, batchPmtInfIdRaw, batchPmtInfId } = inherited;
   const status = entryStatusCode(ntry);
   // A camt.053 entry is BOOK-only by the SPS profile (p.61); camt.054 may carry PDNG, and a pending
   // movement is not a booked fact. Anything else (a proprietary code, a typo, a future ISO addition)
@@ -634,23 +757,6 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
 
   // Identity only (the entry key): the file's spelling. The decoded value is `facts.refs.accountServicerRef`.
   const acctSvcrRef = entryLevelAcctSvcrRef(ntry, rawTagText);
-  const bookgDt = firstTagBody(ntry, 'BookgDt');
-  const valDt = firstTagBody(ntry, 'ValDt');
-  // Dates feed the D81 content key and the hash: read as the file spells them (an ISO date carries no entity).
-  const bookingDate = rawTagText(bookgDt, 'Dt') ?? (rawTagText(bookgDt, 'DtTm')?.slice(0, 10) ?? null);
-  const valueDate = rawTagText(valDt, 'Dt') ?? (rawTagText(valDt, 'DtTm')?.slice(0, 10) ?? null);
-
-  const bkTxCd = firstTagBody(ntry, 'BkTxCd');
-  const domn = firstTagBody(bkTxCd, 'Domn');
-  const fmly = firstTagBody(domn, 'Fmly');
-  const btcDomain = tagText(domn, 'Cd');
-  const btcFamily = tagText(fmly, 'Cd');
-  const btcSubFamily = tagText(fmly, 'SubFmlyCd');
-
-  const ntryDtls = firstTagBody(ntry, 'NtryDtls');
-  const btch = firstTagBody(ntryDtls, 'Btch');
-  const batchPmtInfIdRaw = rawTagText(btch, 'PmtInfId');
-  const batchPmtInfId = decodedText(batchPmtInfIdRaw);
   const reversalInd = tagText(ntry, 'RvslInd') === 'true';
   const identityDate = valueDate ?? bookingDate;
 
@@ -666,15 +772,13 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
     creditDebit: creditDebit as CamtCreditDebit,
   };
 
-  const txDtlsList = allTagBodies(ntry, 'TxDtls');
-
   /**
    * One row for the whole entry: an entry with at most one `TxDtls`, and (A39 L7 (b)) a batch whose
    * `TxDtls` are not all in the entry's currency (EUR details under a CHF booking) or do not sum to it.
    * The bank's entry amount is the booked fact; such a batch is ONE line of it, keyed like a single-line
    * entry (so it keeps `asr:<Ntry AcctSvcrRef>`), with the run's PmtInfId kept.
    */
-  const singleLine = (txDtls: string | null): EntryParseResult => {
+  const singleLine = (txDtls: string | null): { kind: 'ok'; entries: ParsedCamtEntry[] } => {
     const reference = txDtls === null ? { kind: 'none' as const, value: null } : parseStructuredReference(txDtls);
     const payerName = txDtls === null ? null : parsePayerName(txDtls);
     const referenceRaw = txDtls === null ? { kind: 'none' as const, value: null } : parseStructuredReference(txDtls, rawTagText);
@@ -703,11 +807,11 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
           payerName,
           counterpartyName: counterparty.name,
           counterpartyIban: counterparty.iban,
-          remittanceText: parseRemittanceText(txDtls, ntry),
+          remittanceText: parseRemittanceText(txDtls, inherited),
           endToEndId: parseEndToEndId(txDtls),
           ...shared,
           txPmtInfId: txDtlsPmtInfId(txDtls),
-          facts: factsOfRow(ntry, txDtls, true, source, { amountMinor: amt.minor, currency: amt.currency, creditDebit: shared.creditDebit }),
+          facts: factsOfRow(inherited, txDtls, { ntry, cLevel }, source, { amountMinor: amt.minor, currency: amt.currency, creditDebit: shared.creditDebit }),
           ...spellingOf(
             { referenceKind: referenceRaw.kind, referenceValue: referenceRaw.value, payerName: payerNameRaw, batchPmtInfId: batchPmtInfIdRaw },
             { referenceKind: reference.kind, referenceValue: reference.value, payerName, batchPmtInfId },
@@ -736,6 +840,8 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
   }
   const sum = amounts.reduce((total, a) => total + a.minor, 0);
   if (sum !== amt.minor || amounts.some((a) => a.currency !== amt.currency)) return singleLine(null);
+  // The fan-out budget (CAMT_FANOUT_RATIO).
+  if (charsBeyondIso(inherited) * txDtlsList.length > CAMT_FANOUT_RATIO * ntry.length) return { ...singleLine(null), overBudget: true };
 
   // A39 L7 (a): a bank may give every payment of one collective booking the SAME `TxDtls/Refs/AcctSvcrRef`
   // (SPS 2025 wants it unique; this only tolerates the deviation). Inside ONE `Ntry`, a ref that repeats an
@@ -780,11 +886,11 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
       payerName,
       counterpartyName: counterparty.name,
       counterpartyIban: counterparty.iban,
-      remittanceText: parseRemittanceText(txDtls, ntry),
+      remittanceText: parseRemittanceText(txDtls, inherited),
       endToEndId: parseEndToEndId(txDtls),
       ...shared,
       txPmtInfId: txDtlsPmtInfId(txDtls),
-      facts: factsOfRow(ntry, txDtls, false, source, { amountMinor: txAmt.minor, currency: txAmt.currency, creditDebit: shared.creditDebit }),
+      facts: factsOfRow(inherited, txDtls, null, source, { amountMinor: txAmt.minor, currency: txAmt.currency, creditDebit: shared.creditDebit }),
       ...spellingOf(
         { referenceKind: referenceRaw.kind, referenceValue: referenceRaw.value, payerName: payerNameRaw, batchPmtInfId: batchPmtInfIdRaw },
         { referenceKind: reference.kind, referenceValue: reference.value, payerName, batchPmtInfId },
@@ -935,6 +1041,7 @@ export function parseCamt(xml: unknown): ParseCamtResult {
 
   const entries: ParsedCamtEntry[] = [];
   const skipped: SkippedCamtEntry[] = [];
+  let batchesKeptWhole = 0;
   for (const ntry of allTagBodies(stmt, 'Ntry')) {
     const parsed = parseEntry(ntry, messageType);
     if (parsed.kind === 'error') {
@@ -944,7 +1051,9 @@ export function parseCamt(xml: unknown): ParseCamtResult {
       skipped.push(parsed.skipped);
       continue;
     }
-    entries.push(...parsed.entries);
+    if (parsed.overBudget === true) batchesKeptWhole += 1;
+    // A loop, never `push(...rows)`: every row would be an argument, and a batch of 130'000 details throws (r4 F-R4-6).
+    for (const entry of parsed.entries) entries.push(entry);
   }
 
   return ok<{ statement: ParsedCamtStatement }>({
@@ -961,6 +1070,7 @@ export function parseCamt(xml: unknown): ParseCamtResult {
       ...balances,
       entries,
       skipped,
+      ...(batchesKeptWhole > 0 ? { batchesKeptWhole } : {}),
     },
   });
 }
@@ -1004,28 +1114,22 @@ export function hashCamtStatement(stmt: ParsedBankStatement): string {
 }
 
 /** Why `splitCamt053` refused to split a multi-statement message (A36 §4.7). */
-export type CamtSplitRefusal = 'iban_differs' | 'currency_differs' | 'no_sequence_number' | 'not_camt053' | 'part_unreadable';
+export type CamtSplitRefusal = 'iban_differs' | 'currency_differs' | 'no_sequence_number' | 'not_camt053' | 'part_unreadable' | 'too_large';
 
 /**
- * A36 §4.7 (D150): split a camt.053 message that carries SEVERAL `<Stmt>` (an eBanking "Datei abholen"
- * over a date range can return one file for many days) into single-statement messages, each keeping the
- * envelope (`Document`, `BkToCstmrStmt`, `GrpHdr`) byte for byte, so each part goes through the ONE
- * parser and the ONE statement door (`parseCamt`, `importCamt`) exactly as a one-day file would. A
- * message with one `<Stmt>` (or none: `parseCamt` will name why) is returned unchanged.
- *
- * Refuses to split, rather than guessing, when the parts disagree on the account IBAN or on the balance
- * currency (one account per message is the SPS rule, p.45), or when a part has no `ElctrncSeqNb` (it
- * could not be ordered against the books). Pure: no store, no clock.
+ * The most envelope text the split may repeat across its parts (characters): 40 MiB. A
+ * real multi-day file repeats an envelope of a few KB a few hundred times, far below it. A FIXED number like the input
+ * cap below, not a setting.
  */
-export function splitCamt053(xml: unknown): Result<{ parts: string[]; split: boolean }> {
-  if (typeof xml !== 'string' || xml.trim().length === 0) {
-    return err('schema_invalid', { reason: 'the payload is not a non-empty XML string' });
-  }
+export const CAMT_SPLIT_MAX_CHARS = 40 * 1024 * 1024;
+
+/** Every `<Stmt>` block of a camt message, in order (D178 bounded: one regex pass, closes found by `indexOf`). */
+function stmtBlocks(xml: string): { start: number; end: number; text: string }[] {
   // A `Stmt` element with or without a namespace prefix; `StmtPgntn` and the like are not matched. A
   // `Stmt` never contains another `Stmt`, so the lazy match ends at its own close tag.
   // D178 (bounded parsing): the opening tag by a bounded pattern, its close by `indexOf`, never a lazy
   // `[\s\S]*?` with a backreference (one scan per unclosed `<Stmt>` would make a crafted file quadratic).
-  const re = /<((?:[A-Za-z_][\w.-]{0,40}:)?)Stmt(?=[\s>])[^>]{0,1000}>/g;
+  const re = /<((?:[A-Za-z_][\w.-]{0,40}:)?)Stmt(?=[\s>])[^<>]{0,1000}>/g;
   const blocks: { start: number; end: number; text: string }[] = [];
   let m: RegExpExecArray | null;
   // A prefix whose closing tag is absent from the rest of the file is never searched again; a file
@@ -1045,12 +1149,59 @@ export function splitCamt053(xml: unknown): Result<{ parts: string[]; split: boo
     blocks.push({ start: m.index, end, text: xml.slice(m.index, end) });
     re.lastIndex = end;
   }
+  return blocks;
+}
+
+/**
+ * The envelope characters splitting `xml` would repeat across its parts (envelope length times statements; 0 for a
+ * message of one statement), WITHOUT building them. `import_camt_files` sums it over every file of a call (critic r1
+ * F-A1): the parts of all files are kept until the ordered pass, so the bound is one budget per call.
+ */
+export function camtSplitCost(xml: string): number {
+  const blocks = stmtBlocks(xml);
+  const first = blocks[0];
+  const last = blocks[blocks.length - 1];
+  if (blocks.length <= 1 || first === undefined || last === undefined) return 0;
+  return (first.start + (xml.length - last.end)) * blocks.length;
+}
+
+/**
+ * The largest camt file one import reads (bytes), at every door: `import_camt`, `import_camt_files`,
+ * `import_bank_statement` and both bank channels (critic r1 F-A2, r2 F-R2-3, r4 F-R4-3). It is the size the file store
+ * takes (`MAX_FILE_BYTES`), so a day a channel can store is a day it can import. Refused `camt_too_large`.
+ *
+ * A FIXED number, not a setting: it protects the process, and no accounting choice hangs on it.
+ */
+export const CAMT_INPUT_MAX_BYTES = 25 * 1024 * 1024;
+
+/**
+ * A36 §4.7 (D150): split a camt.053 message that carries SEVERAL `<Stmt>` (an eBanking "Datei abholen"
+ * over a date range can return one file for many days) into single-statement messages, each keeping the
+ * envelope (`Document`, `BkToCstmrStmt`, `GrpHdr`) byte for byte, so each part goes through the ONE
+ * parser and the ONE statement door (`parseCamt`, `importCamt`) exactly as a one-day file would. A
+ * message with one `<Stmt>` (or none: `parseCamt` will name why) is returned unchanged.
+ *
+ * Refuses to split, rather than guessing, when the parts disagree on the account IBAN or on the balance
+ * currency (one account per message is the SPS rule, p.45), or when a part has no `ElctrncSeqNb` (it
+ * could not be ordered against the books). Pure: no store, no clock.
+ */
+export function splitCamt053(xml: unknown): Result<{ parts: string[]; split: boolean }> {
+  if (typeof xml !== 'string' || xml.trim().length === 0) {
+    return err('schema_invalid', { reason: 'the payload is not a non-empty XML string' });
+  }
+  const blocks = stmtBlocks(xml);
   const first = blocks[0];
   const last = blocks[blocks.length - 1];
   if (blocks.length <= 1 || first === undefined || last === undefined) return ok({ parts: [xml], split: false });
 
   const head = xml.slice(0, first.start);
   const tail = xml.slice(last.end);
+  // Security audit 12.2026 (finding camt-split, D178): every part repeats the envelope, so N statements hold N copies
+  // of it. A crafted file under the input cap (a padded envelope, thousands of tiny <Stmt>) made that hundreds of GB
+  // and aborted the process from the agent's pre-draft check. The parts are bounded BEFORE they are built.
+  if ((head.length + tail.length) * blocks.length > CAMT_SPLIT_MAX_CHARS) {
+    return err('camt_split_refused', { reason: 'too_large' satisfies CamtSplitRefusal, parts: blocks.length, envelopeChars: head.length + tail.length, maxChars: CAMT_SPLIT_MAX_CHARS });
+  }
   const parts = blocks.map((b) => `${head}${b.text}${tail}`);
   let iban: string | null | undefined;
   let currency: string | null | undefined;

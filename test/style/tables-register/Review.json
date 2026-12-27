@@ -1,0 +1,30 @@
+{
+  "surfaces/Review/ReviewAnswered.tsx#ReviewAnswered:rows:1": {
+    "what": "Prüfung, the standing answers «Keine MWST» of the period, folded at the end",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few answers, newest first, each with one act: the way back (the owner's pick of 24.12.2026)"
+  },
+  "surfaces/Review/ReviewEntryOpen.tsx#ReviewEntryOpen:table:1": {
+    "what": "the booking lines of one entry",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the entry's own order, debit and credit side by side"
+  },
+  "surfaces/Review/ReviewList.tsx#ReviewList:aria-table:1": {
+    "what": "Prüfung, the bookings of the period by group",
+    "role": "main",
+    "todo": "keep",
+    "loads": "all",
+    "why": "sorts and filters with the shared heads (HeadCell) over its own groups and acts; it would gain widths and the column menu from the shared list, a move of its own"
+  },
+  "surfaces/Review/ReviewOne.tsx#ReviewOne:aria-table:1": {
+    "what": "Prüfung one by one, the queue beside the entry",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the queue of the list beside it, in that list's sort and filter"
+  }
+}

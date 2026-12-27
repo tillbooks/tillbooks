@@ -37,10 +37,10 @@ export const AT = '2026-07-19T00:00:00.000Z';
  * scoping, and both would be minted `ws_1` by the fresh id sequence, which is how a tenant test
  * passes while enforcing nothing.
  */
-export function setup({ fiscalYearStart = '01-01', actor = 'user_1', ctxOverrides = {} } = {}) {
-  const store = new SqliteStore({ clock: fixedClock(AT) });
+export function setup({ fiscalYearStart = '01-01', actor = 'user_1', ctxOverrides = {}, at = AT } = {}) {
+  const store = new SqliteStore({ clock: fixedClock(at) });
   const ids = sequenceIdGen();
-  const clock = fixedClock(AT);
+  const clock = fixedClock(at);
   const deps = { store, clock, ids };
 
   const minted = createWorkspace(deps, { name: 'Acme GmbH', fiscalYearStart });

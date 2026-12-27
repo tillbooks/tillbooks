@@ -136,6 +136,15 @@ describe('ThreeWayMatch, the load states', () => {
 });
 
 describe('ThreeWayMatch, the exception list and the match panel', () => {
+  it('sorts by the age', async () => {
+    renderSurface(baseCanned([EXC({ ageDays: 9, billNumber: 'ER-9' }), EXC({ billId: 'vbill_2', ageDays: 2, billNumber: 'ER-2' })]));
+    await screen.findAllByText(/ER-9/);
+    const ages = () => screen.getAllByRole('row').slice(1).map((r) => (r.textContent ?? '').includes('ER-9'));
+    expect(ages()).toEqual([true, false]);
+    await userEvent.setup().click(within(screen.getByRole('columnheader', { name: (n) => n.includes(de.procurement.match.col.age) })).getAllByRole('button')[0]!);
+    expect(ages()).toEqual([false, true]);
+  });
+
   it('lists an exception with the resolved supplier name and the amount at risk', async () => {
     renderSurface(baseCanned());
     expect(await screen.findByText('Lieferant GmbH')).toBeInTheDocument();

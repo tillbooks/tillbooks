@@ -7,13 +7,15 @@
       "title": "Quotes"
     },
     "loading": "Loading quotes",
-    "empty": "No quotes yet.",
+    "empty": "No quotes yet",
+    "noMatch": "No quotes found.",
+    "noMatchHint": "No quote matches this filter.",
     "tab": {
       "title": "Quotes"
     },
     "action": {
       "create": "New quote",
-      "send": "Send",
+      "send": "Mark as sent",
       "mark_accepted": "Mark as accepted",
       "decline": "Decline",
       "revise": "Revise",
@@ -22,12 +24,14 @@
       "addLine": "Add line",
       "removeLine": "Remove line",
       "edit": "Edit",
-      "duplicate": "Duplicate"
+      "duplicate": "Duplicate",
+      "more": "More actions for {row}"
     },
     "field": {
       "contact": "Customer",
       "contactPick": "Pick a contact",
       "valid_until": "Valid until",
+      "until": "until {day}",
       "total": "Total",
       "status": "Status",
       "number": "Number",
@@ -46,40 +50,46 @@
       "optionalHint": "Not counted in the total; the customer picks it on acceptance.",
       "optionsTotal": "Options",
       "gross": "Total incl. VAT",
-      "acceptedTotal": "Accepted"
+      "acceptedTotal": "Accepted",
+      "net": "Net",
+      "vat": "VAT",
+      "lineAmount": "Amount"
     },
     "status": {
       "draft": "Draft",
       "issued": "Issued",
-      "sent": "Sent",
+      "sent": "Marked as sent",
       "accepted": "Accepted",
       "declined": "Declined",
       "converted": "Converted",
       "expired": "Expired",
-      "superseded": "Superseded"
+      "superseded": "Superseded",
+      "cancelled": "Cancelled"
     },
     "savedView": "Saved view",
     "view": {},
     "filter": {
       "showSuperseded": "Show superseded",
-      "clear": "Clear filters"
+      "clear": "Clear filters",
+      "clearSearch": "Clear search"
     },
     "drawer": {
-      "close": "Close"
+      "close": "Close",
+      "draftTitle": "Quote"
     },
     "editor": {
       "save": "Save",
       "discard": "Discard"
     },
     "send": {
-      "cloud_note": "Artifact created. Sending is a cloud feature; download the PDF or copy the accept link.",
-      "copyLink": "Copy accept link"
+      "marked": "{number} marked as sent",
+      "transmitted": "{number} sent"
     },
     "decline": {
       "reason": "Decline reason"
     },
-    "empty_hint": "Quotes appear here once you create the first one.",
     "error": {
+      "notFound": "This quote was not found.",
       "validity_in_past": "The validity date is in the past.",
       "no_lines": "Add at least one line before sending.",
       "quote_expired": "This quote has expired; request a new offer.",
@@ -95,7 +105,9 @@
       "already_converted": "This quote was already converted. Duplicate it for a new draft with the same positions.",
       "unknown_position": "The quote has no such position.",
       "option_not_picked": "This option was not picked on acceptance.",
-      "invalid_input": "An entry is not valid."
+      "units_off": "Further units are switched off. Remove the line with this unit and add it again.",
+      "invalid_input": "An entry is not valid.",
+      "contact_archived": "The customer is archived. Restore the customer first."
     },
     "unknownContact": "Unknown contact",
     "rowOpen": "Open quote {row}",
@@ -111,7 +123,7 @@
   "help": {
     "Quotes": {
       "title": "Quotes",
-      "body": "Your quotes with their lifecycle: create, send, accept or decline, revise, convert into an invoice.\n\nSending mints the number, the document and an accept link; nothing is transmitted locally, you get the link to pass on. A revision becomes a new version while the old one remains.\n\nNothing ever posts here: even converting only creates an invoice draft.",
+      "body": "Your quotes with their lifecycle: create, mark as sent, accept or decline, revise, convert into an invoice.\n\nMarking a quote as sent gives it its number and locks its positions. TILL sends nothing by itself: you hand the quote over. A revision becomes a new version while the old one remains.\n\nNothing ever posts here: even converting only creates an invoice draft.",
       "concepts": [],
       "docsPath": "introduction"
     }

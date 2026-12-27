@@ -1,0 +1,23 @@
+{
+  "surfaces/Quotes/QuoteEditor.tsx#QuoteEditor:rows:1": {
+    "what": "the positions being typed",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an editor grid"
+  },
+  "surfaces/Quotes/Quotes.tsx#Quotes:datatable:1": {
+    "what": "Offerten",
+    "role": "main",
+    "todo": "done",
+    "loads": "cut:1000 of n",
+    "why": "quotes_list passes on truncated of list_documents"
+  },
+  "surfaces/Quotes/Quotes.tsx#Quotes:datatable:2": {
+    "what": "the positions of one offer",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the document's own order"
+  }
+}

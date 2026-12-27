@@ -67,7 +67,7 @@ test('the retry door checks the resolved input too: a stuck run carrying the den
     template: { templateId: 'month_close' },
   }, 'ftd-retry-rule');
   deps.store.db
-    .prepare("INSERT INTO automation_run (id, workspace_id, rule_id, trigger_event, event_ref, status, action_tool, action_input, error_code, actor, started_at) VALUES ('arun_stuck', ?, ?, 'contact.created', 'ref-stuck', 'running', 'checklist_start', ?, NULL, 'studio', '2026-07-16T00:00:00.000Z')")
+    .prepare("INSERT INTO automation_run (id, workspace_id, rule_id, trigger_event, event_ref, status, action_tool, action_input, error_code, actor, started_at, needs_json) VALUES ('arun_stuck', ?, ?, 'contact.created', 'ref-stuck', 'running', 'checklist_start', ?, NULL, 'studio', '2026-07-16T00:00:00.000Z', json_object('v', 1, 'needs', json_array(), 'noFile', json('true')))")
     .run(workspaceId, ruleId, JSON.stringify({ templateId: 'year_close', workspaceId, idempotencyKey: 'auto:stuck' }));
   const res = call(deps, 'retry_automation_run', { workspaceId, runId: 'arun_stuck', idempotencyKey: 'ftd-retry-1' });
   assert.equal(res.ok, false, JSON.stringify(res));

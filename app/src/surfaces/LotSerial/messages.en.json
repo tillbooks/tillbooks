@@ -9,13 +9,16 @@
     "detailLabel": "Item tracking detail",
     "search": "Search items",
     "emptyFiltered": "No items match this filter.",
-    "filter": { "clear": "Clear filters" },
+    "filter": {
+      "clear": "Clear filters"
+    },
     "expandLabel": "Details for {name}",
     "modeLabel": "Tracking mode",
     "notTracked": "This item is not lot- or serial-tracked. Choose a mode above to start.",
     "col": {
       "item": "Item",
-      "actions": "Actions"
+      "actions": "Actions",
+      "sku": "SKU"
     },
     "cancel": "Cancel",
     "save": "Save",
@@ -49,6 +52,7 @@
       "archived": "Archived"
     },
     "lots": {
+      "dayUnreadable": "{text}: not a date",
       "title": "Lots",
       "new": "New lot",
       "empty": "No lots yet. Create one when you receive the first batch.",
@@ -92,7 +96,7 @@
       "lot_number_taken": "A lot with that number already exists for this item.",
       "serial_number_taken": "A serial with that number already exists for this item.",
       "lot_has_balance": "This lot still has stock on hand and cannot be closed or archived.",
-      "serial_has_balance": "This serial is still in stock. Issue, return or scrap it before archiving.",
+      "serial_has_balance": "This serial is still in stock. Issue it or book it out as scrap before archiving.",
       "lot_reference_required": "This item needs both a lot and a serial, so pick a lot for the serial.",
       "lot_item_mismatch": "That lot belongs to a different item.",
       "invalid_lot_status": "That is not a valid lot status.",

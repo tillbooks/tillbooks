@@ -135,6 +135,21 @@ test('an-ch-private-use: the undo reverses the entry, keeps the rows, and frees 
   assert.equal(rebook.lines.length, 1, 'April may be booked again');
 });
 
+test('an-ch-private-use: the undo of a month that has not ended lands on the posting\'s own day, never before it', () => {
+  const w = setup();
+  w.setSetting('assets.private_use', true);
+  w.van();
+  const today = AT.slice(0, 10);
+  const r = assetPrivateSharePost(w.ctx, { period: today.slice(0, 7), idempotencyKey: 'now' });
+  const dayOf = (id) => w.store.db.prepare('SELECT date FROM journal_entry WHERE id = ?').get(id).date;
+  const posted = dayOf(r.post.journalEntryId);
+  assert.ok(posted > today, 'the share is dated at the end of its month');
+  const u = assetPrivateShareReverse(w.ctx, { postId: r.post.id, reason: 'Falscher Satz', idempotencyKey: 'u' });
+  assert.equal(u.ok, true, JSON.stringify(u));
+  const mirror = w.store.db.prepare('SELECT id FROM journal_entry WHERE reverses_entry_id = ?').get(r.post.journalEntryId).id;
+  assert.equal(dayOf(mirror), posted);
+});
+
 test('an-ch-private-use: a line left out needs a reason, and another workspace sees nothing (§H-TENANT)', () => {
   const w = setup();
   w.setSetting('assets.private_use', true);

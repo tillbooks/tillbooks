@@ -23,6 +23,7 @@
  * move, win/lose, reopen, conversion. One seam, one stream, no parallel history (spec §2).
  */
 
+import { holdsTyped } from '../search/sqlFold.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -47,6 +48,7 @@ import { buildQuoteInput, QUOTE_CREATE_TOOL, quoteIdOf } from './quoteSeam.js';
 import { getSetting } from '../settings/index.js';
 import { vatRegisteredOn } from '../vat/needsTaxCode.js';
 import { refuseWrongVatDirection } from '../sales/lineGuards.js';
+import { chargedPrice } from '../sales/chargedPrice.js';
 
 /**
  * D235 W0 (US-C01.6): the VAT code a deal's seed line carries in a VAT-registered book: the default of the
@@ -82,6 +84,7 @@ import {
 import type { DealMoreInput } from './dealsW5.js';
 import { recordDealHistory, refuseLostReason, lostReasonList, contactLifecycle, normaliseLabels, labelsOf, nextTaskOf, timelineOf, chainOf, dealsCsv } from './dealsW3.js';
 import { bookDayOf, bookToday } from '../time/day.js';
+import { lineGross } from '../sales/lineAmount.js';
 
 /** The dispatch hand the api layer passes in, so a delegated verb's own gate is re-checked live. */
 export type DealInvoker = (
@@ -197,13 +200,8 @@ const mapDealLine = (l: DealLineRow) => ({
   quantityMilli: l.quantity_milli,
   unitPriceMinor: l.unit_price_minor,
   taxCode: l.tax_code,
-  netMinor: lineNet(l.quantity_milli, l.unit_price_minor),
+  netMinor: lineGross(l.quantity_milli, l.unit_price_minor),
 });
-
-/** A line's net amount in Rappen: quantity (thousandths) times the unit price, rounded once (the quote's rule). */
-function lineNet(quantityMilli: number, unitPriceMinor: number): number {
-  return Math.round((quantityMilli * unitPriceMinor) / 1000);
-}
 
 /**
  * Validate a deal's lines against the quote line whitelist, a pure read: an item of this workspace (its default
@@ -214,29 +212,59 @@ function lineNet(quantityMilli: number, unitPriceMinor: number): number {
 function validateDealLines(
   ctx: WorkspaceContext,
   lines: unknown,
+  scope: { contactId: string | null; currency: string },
 ): Result | { lines: { itemId: string | null; description: string | null; quantityMilli: number; unitPriceMinor: number; taxCode: string | null }[] } {
   if (!Array.isArray(lines)) return err('invalid_input', { field: 'lines', reason: 'a list' });
   if (lines.length > 200) return err('invalid_input', { field: 'lines', maxItems: 200 });
-  const item = ctx.store.db.prepare('SELECT id, name, default_unit_price_minor, default_tax_code FROM item WHERE workspace_id = ? AND id = ?');
+  // `SELECT *`: `status` (US-D00.10) is read where the column exists, as the line filler reads it.
+  const item = ctx.store.db.prepare('SELECT * FROM item WHERE workspace_id = ? AND id = ?');
+  // D00 US-D00.55 (c), decision 5 of round 2: a deal line in a VAT-registered book with no code is refused
+  // `tax_code_required`, never carried at 0 %. A repair (no setting); typing `none` is the per-call override.
+  const registered = vatRegisteredOn(ctx, bookToday(ctx));
   const code = ctx.store.db.prepare('SELECT code, kind, active FROM tax_code WHERE workspace_id = ? AND code = ?');
   const out: { itemId: string | null; description: string | null; quantityMilli: number; unitPriceMinor: number; taxCode: string | null }[] = [];
   for (const [i, raw] of lines.entries()) {
     const l = (raw ?? {}) as DealLineInput;
     const field = (f: string) => `lines[${i}].${f}`;
-    let found: { id: string; name: string; default_unit_price_minor: number | null; default_tax_code: string | null } | undefined;
+    let found: { id: string; name: string; default_unit_price_minor: number | null; default_tax_code: string | null; archived: number; status?: string | null } | undefined;
     if (l.itemId !== undefined && l.itemId !== null) {
       found = typeof l.itemId === 'string' ? (item.get(ctx.workspaceId, l.itemId) as typeof found) : undefined;
       if (found === undefined) return err('invalid_input', { field: field('itemId'), itemId: l.itemId });
+      // D00 US-D00.55 (b): a deal never sells an archived item or one still in draft (the invoice filler's refusals).
+      if (found.archived === 1) return err('item_archived', { field: field('itemId'), itemId: found.id });
+      if (found.status === 'draft') return err('item_draft', { field: field('itemId'), itemId: found.id });
     }
     const description = typeof l.description === 'string' && l.description.trim() !== '' ? l.description.trim() : null;
     if (found === undefined && description === null) return err('invalid_input', { field: field('description'), reason: 'an item or a text' });
     if (description !== null && description.length > 500) return err('invalid_input', { field: field('description'), maxLength: 500 });
     const quantityMilli = l.quantityMilli ?? 1000;
     if (!Number.isInteger(quantityMilli) || quantityMilli <= 0) return err('invalid_input', { field: field('quantityMilli') });
-    const unitPriceMinor = l.unitPriceMinor ?? found?.default_unit_price_minor ?? undefined;
+    // D00 US-D00.55 (a): an item line the person leaves unpriced prices through the one resolver (the contact's
+    // list, its segment, else the item's own price), as an invoice line does. A typed price stays the override.
+    let unitPriceMinor: number | undefined = l.unitPriceMinor ?? undefined;
+    if (unitPriceMinor === undefined && found !== undefined) {
+      const priced = chargedPrice(ctx, { itemId: found.id, contactId: scope.contactId });
+      if (!priced.ok) return { ...priced, field: field('itemId') } as Result;
+      const p = priced as unknown as { priceMinor: number; currency: string };
+      // G0 code critic (report item 5): a price in another currency than the deal's is refused, as the invoice
+      // filler refuses it (`currency_mismatch`): never converted implicitly, never taken as the same number.
+      if (p.currency !== scope.currency) {
+        return err('currency_mismatch', {
+          field: field('itemId'),
+          itemId: found.id,
+          priceCurrency: p.currency,
+          dealCurrency: scope.currency,
+          reason: 'the resolved price is in another currency than the deal; it is never converted implicitly, state the price',
+        });
+      }
+      unitPriceMinor = p.priceMinor;
+    }
     if (unitPriceMinor === undefined || !Number.isInteger(unitPriceMinor) || unitPriceMinor < 0) return err('invalid_input', { field: field('unitPriceMinor') });
     const taxCode = l.taxCode !== undefined && l.taxCode !== null && l.taxCode !== '' ? l.taxCode : (found?.default_tax_code ?? null);
-    if (taxCode !== null) {
+    if (taxCode === null && registered) {
+      return err('tax_code_required', { field: field('taxCode'), reason: 'a VAT-registered book: state the code on the line, or none' });
+    }
+    if (taxCode !== null && taxCode !== 'none') {
       const row = typeof taxCode === 'string' ? (code.get(ctx.workspaceId, taxCode) as { kind: string; active: number } | undefined) : undefined;
       if (row === undefined || row.active !== 1) return err('invalid_input', { field: field('taxCode'), taxCode });
       // The quote's own direction guard (a purchase code never seeds a sales line), one chokepoint.
@@ -257,7 +285,7 @@ function writeDealLines(ctx: WorkspaceContext, dealId: string, lines: readonly {
   let sum = 0;
   lines.forEach((l, i) => {
     insert.run(ctx.ids.next('dline'), ctx.workspaceId, dealId, i + 1, l.itemId, l.description, l.quantityMilli, l.unitPriceMinor, l.taxCode, ctx.clock.now());
-    sum += lineNet(l.quantityMilli, l.unitPriceMinor);
+    sum += lineGross(l.quantityMilli, l.unitPriceMinor);
   });
   return sum;
 }
@@ -293,7 +321,7 @@ function captureValue(
 export function revalueDealFromLines(ctx: WorkspaceContext, dealId: string): Result {
   const deal = readDeal(ctx, dealId);
   if (deal === undefined) return err('not_found', { dealId });
-  const sum = readDealLines(ctx, dealId).reduce((n, l) => n + lineNet(l.quantity_milli, l.unit_price_minor), 0);
+  const sum = readDealLines(ctx, dealId).reduce((n, l) => n + lineGross(l.quantity_milli, l.unit_price_minor), 0);
   const captured = captureValue(ctx, sum, deal.currency);
   if (!captured.ok) return captured;
   recordDealHistory(ctx, deal.id, 'deals_merge', [{ field: 'valueMinor', from: deal.value_minor, to: sum }]);
@@ -333,9 +361,9 @@ export function createDeal(ctx: WorkspaceContext, input: CreateDealInput): Resul
     return err('invalid_input', { field: 'title' });
   }
   // D235 W1 (US-C01.7): lines make the value (their net sum); without lines the typed value is required.
-  const validLines = input.lines === undefined ? undefined : validateDealLines(ctx, input.lines);
+  const validLines = input.lines === undefined ? undefined : validateDealLines(ctx, input.lines, { contactId: input.contactId, currency: input.currency ?? baseCurrency(ctx) });
   if (validLines !== undefined && 'ok' in validLines) return validLines;
-  const lineSum = validLines === undefined || validLines.lines.length === 0 ? undefined : validLines.lines.reduce((n, l) => n + lineNet(l.quantityMilli, l.unitPriceMinor), 0);
+  const lineSum = validLines === undefined || validLines.lines.length === 0 ? undefined : validLines.lines.reduce((n, l) => n + lineGross(l.quantityMilli, l.unitPriceMinor), 0);
   if (lineSum !== undefined) input = { ...input, valueMinor: lineSum };
   if (!Number.isInteger(input.valueMinor) || input.valueMinor < 0) {
     return err('invalid_input', { field: 'valueMinor' });
@@ -449,6 +477,44 @@ export interface DealPatch {
   source?: string | null;
 }
 
+/**
+ * G0 code critic r2 (item 4): a currency patch never relabels an amount. The invoice refuses a currency patch while
+ * a price resolved in the old currency remains (`filledCurrencyPatchRefusal`, `currency_mismatch`) and never
+ * converts implicitly; a deal does the same. Deal lines store no fill stamp, so every amount the deal holds counts:
+ * stored lines the patch keeps, else a non-zero value the patch does not restate. The way through is to state the
+ * amount in the new currency in the same patch (new `lines`, or `valueMinor` on a deal without lines). A deal at
+ * zero with no lines holds no amount and changes currency freely.
+ */
+function dealCurrencyPatchRefusal(
+  ctx: WorkspaceContext,
+  deal: DealRow,
+  patch: DealPatch,
+  newLineCount: number | undefined,
+): Result | null {
+  if (patch.currency === undefined || patch.currency === deal.currency) return null;
+  if (newLineCount !== undefined && newLineCount > 0) return null;
+  const storedLines = newLineCount === 0 ? 0 : readDealLines(ctx, deal.id).length;
+  if (storedLines > 0) {
+    return err('currency_mismatch', {
+      dealId: deal.id,
+      from: deal.currency,
+      to: patch.currency,
+      field: 'lines',
+      reason: 'the deal lines are priced in the old currency; send the lines with their prices in the new currency',
+    });
+  }
+  if (patch.valueMinor === undefined && deal.value_minor !== 0) {
+    return err('currency_mismatch', {
+      dealId: deal.id,
+      from: deal.currency,
+      to: patch.currency,
+      field: 'valueMinor',
+      reason: 'the deal value is in the old currency and is never converted implicitly; send the value in the new currency',
+    });
+  }
+  return null;
+}
+
 export function updateDeal(
   ctx: WorkspaceContext,
   input: { dealId: string; patch: DealPatch; idempotencyKey?: string },
@@ -474,11 +540,13 @@ export function updateDeal(
   }
   const patchLabels = patch.labels === undefined ? undefined : normaliseLabels(patch.labels);
   if (patchLabels !== undefined && 'ok' in patchLabels) return patchLabels;
-  const validLines = patch.lines === undefined ? undefined : validateDealLines(ctx, patch.lines);
+  const validLines = patch.lines === undefined ? undefined : validateDealLines(ctx, patch.lines, { contactId: patch.contactId ?? deal.contact_id, currency: patch.currency ?? deal.currency });
   if (validLines !== undefined && 'ok' in validLines) return validLines;
   if (validLines !== undefined && validLines.lines.length > 0 && patch.valueMinor !== undefined) {
     return err('invalid_input', { field: 'valueMinor', reason: 'the lines make the value' });
   }
+  const currencyErr = dealCurrencyPatchRefusal(ctx, deal, patch, validLines?.lines.length);
+  if (currencyErr !== null) return currencyErr;
   let contactId = deal.contact_id;
   if (patch.contactId !== undefined) {
     const contact = readContact(ctx, patch.contactId);
@@ -903,12 +971,8 @@ export function listDeals(ctx: WorkspaceContext, filter: ListDealsFilter = {}): 
   clauses.push(filter.archived === true ? 'archived_at IS NOT NULL' : 'archived_at IS NULL');
   const q = filter.q?.trim() ?? '';
   if (q !== '') {
-    // The term is a LIKE pattern with its own wildcards escaped, so a "%" in a search finds a "%".
-    const like = `%${q.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    clauses.push(
-      `(lower(title) LIKE ? ESCAPE '\\' OR contact_id IN (SELECT c.id FROM contact c WHERE c.workspace_id = deal.workspace_id AND lower(c.name) LIKE ? ESCAPE '\\'))`,
-    );
-    params.push(like, like);
+    clauses.push(`(${holdsTyped(['title'])} OR contact_id IN (SELECT c.id FROM contact c WHERE c.workspace_id = deal.workspace_id AND ${holdsTyped(['c.name'])}))`);
+    params.push(q, q);
   }
   const labelWanted = typeof filter.label === 'string' && filter.label.trim() !== '' ? filter.label.trim().toLowerCase() : null;
   const rows = (ctx.store.db

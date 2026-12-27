@@ -1,0 +1,30 @@
+{
+  "surfaces/Reports/BalanceSheet.tsx#BalanceSheet:table:1": {
+    "what": "Bilanz",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the legal order"
+  },
+  "surfaces/Reports/BalanceSheet.tsx#BalanceSheet:table:2": {
+    "what": "the total of one side of the Bilanz",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the closing line of the Bilanz, repeated so that both sides end level"
+  },
+  "surfaces/Reports/HistoryCard.tsx#HistoryCard:rows:1": {
+    "what": "versions of one report",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history, newest first: its order is its meaning"
+  },
+  "surfaces/Reports/IncomeStatement.tsx#IncomeStatement:table:1": {
+    "what": "Erfolgsrechnung",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the legal order"
+  }
+}

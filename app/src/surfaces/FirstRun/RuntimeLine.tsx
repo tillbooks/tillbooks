@@ -17,7 +17,7 @@ import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useT } from '../../i18n';
 import { ChevronRightGlyph } from '../../components/icons';
-import { IconButton } from '../../components/IconButton';
+import { PageExplain } from '../../components/PageExplain';
 
 interface Scheduler {
   enabled: boolean;
@@ -76,11 +76,6 @@ export function RuntimeLine() {
 
   const modeKey = MODE_KEYS[status.mode];
   const modeLabel = modeKey === undefined ? status.mode : t(modeKey);
-  const scheduler = status.scheduler.enabled
-    ? status.scheduler.lastTickAt === null
-      ? t('runtime.scheduler.armed')
-      : t('runtime.scheduler.last_tick', { at: formatTick(status.scheduler.lastTickAt) })
-    : t('runtime.scheduler.off');
 
   return (
     <div className="runtime-line" role="status">
@@ -88,7 +83,10 @@ export function RuntimeLine() {
         <ChevronRightGlyph className="runtime-line-glyph" size={16} />
         {t('runtime.mode.label', { mode: modeLabel })}
         {/* D187: the scheduler's state is words on demand, one (i) on the line, not a second line. */}
-        <IconButton icon="info" small context={scheduler} />
+        <PageExplain
+          of={!status.scheduler.enabled ? 'schedulerOff' : status.scheduler.lastTickAt === null ? 'schedulerArmed' : 'schedulerTick'}
+          {...(status.scheduler.lastTickAt === null ? {} : { values: { at: formatTick(status.scheduler.lastTickAt) } })}
+        />
       </p>
       {status.mode === 'agent_session' && (
         <p className="runtime-line-caveat">{t('runtime.residency.caveat')}</p>

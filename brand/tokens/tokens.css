@@ -49,6 +49,7 @@
 
   /* surfaces: a two-step scale on a warm paper ground */
   --t-bg: #f7f4ee;        /* page */
+  --t-focus-lift: #ffffff; /* the ground of a focused field under `data-focus-style='grund'` */
   --t-bg-soft: #ece7dd;   /* header strip inside a panel, hover fills */
   --t-bg-elev: #fffdf8;   /* elevated panel, and the field ground */
   --t-bg-code: #efe9de;
@@ -111,6 +112,7 @@
   /* Walnut, not charcoal, and L* 11.5 rather than the old L* 6.0. A dark ground with real hue
      reads as the same material as the light theme rather than as a filter over it. */
   --t-bg: #221e19;
+  --t-focus-lift: #342e26;
   --t-bg-soft: #2f2921;
   --t-bg-elev: #29241e;
   --t-bg-code: #191612;
@@ -195,12 +197,17 @@
   --t-z-palette: 1100;  /* the command palette, the feedback dialog, the palette-opened help panel */
   --t-z-listbox: 3000;  /* the portaled Select listbox */
 
-  /* Focus (the owner's "Sehr subtil" pick). No detached outline: the control's border shifts to
-     the accent and a faint 2px accent-soft halo sits just outside it, so a focused field reads as
-     one soft accent edge, not a double box. Both tokens reference the accent pair, which is themed,
-     so the ring and border resolve per theme. The indicator is never removed (WCAG 2.4.7). */
-  --t-focus-ring: 0 0 0 2px var(--t-accent-soft);
-  --t-focus-border: var(--t-accent);
+  /* Focus (D297, owner 19.12.2026, superseding "Sehr subtil"). A field's focus is its own border one step
+     stronger and neutral, with no halo and no brass; the ring token is therefore a zero-width shadow.
+     Keyboard-only controls (button, link, tab, row) draw `--t-focus-outline`. `appearance.focus_style`
+     (`data-focus-style` on the root, below) restores today's brass (`heute`), adds a faint halo (`hauch`)
+     or lightens the ground (`grund`). The indicator is never removed (WCAG 2.4.7). */
+  --t-focus-ring: 0 0 0 0 transparent;
+  --t-focus-border: var(--t-text-dim);
+  --t-focus-outline: 1px solid var(--t-text-dim);
+  --t-focus-outline-offset: 2px;
+  --t-focus-line: 1px solid var(--t-text-dim); /* a composite's own keyboard line (a row, a switch): same line, but kept under `heute` */
+  --t-hover-edge: var(--t-text-dim); /* `appearance.hover_edge`: a field under the pointer */
 
   /* Density (D118 B3). The root carries a data-density attribute; Komfortabel is the ground and
      Kompakt tightens control height, table type and money-row rhythm for dense, Treuhänder-grade
@@ -325,6 +332,26 @@
   --t-cell-pad-x: 8px;
 }
 
+/* D297: the person's focus and state effects (`app/src/app/finish.tsx`). `:root[...]` outranks the theme blocks. */
+:root[data-focus-style='heute'] {
+  --t-focus-ring: 0 0 0 2px var(--t-accent-soft);
+  --t-focus-border: var(--t-accent);
+  --t-focus-outline: none;
+  --t-focus-line: 2px solid var(--t-accent);
+}
+
+:root[data-focus-style='hauch'] {
+  --t-focus-ring: 0 0 0 3px color-mix(in srgb, var(--t-text) 6%, transparent);
+}
+
+:root[data-focus-style='grund'] {
+  --t-focus-border: var(--t-border-strong);
+}
+
+:root[data-hover-edge='akzent'] {
+  --t-hover-edge: var(--t-accent);
+}
+
 /* D214 round 2: the person's card finish, stamped on the root like the density (`app/src/app/finish.tsx`).
    `:root[...]` outranks the theme blocks, so a flat card stays flat in dark too. */
 :root[data-card-depth='flat'] {
@@ -382,23 +409,43 @@ td[data-money] {
   accent-color: var(--t-accent);
 }
 
-/* The focus indicator is soft (accent border plus a faint accent-soft halo) and is never removed.
+/* The focus indicator is never removed (D297, superseding the "Sehr subtil" accent pair). Two kinds:
 
-   SPECIFICITY (0,2,0), ON PURPOSE (UI polish round 2, K-10, D137). `:is()` takes the specificity of
-   its most specific argument (`[tabindex]`, (0,1,0)) and `:focus-visible` adds (0,1,0). The earlier
-   form was `:where(...):focus-visible`, and its comment called it specificity 0; it was (0,1,0),
-   because the pseudo-class OUTSIDE `:where()` still counts. Every single-class rule that set a border
-   and loaded later (`.select-trigger`, `.rail-search`, every tab family) therefore kept its grey
-   border under focus, and all that arrived was the 2px halo at 1.15:1. At (0,2,0) the brass border
-   beats any single-class resting rule. A control's own `:focus-visible` rule is also (0,2,0) and
-   loads later, so it still wins where it must: the raised `.btn--primary` and `.panel--interactive`
-   restate the ring together with their resting shadow in global.css.
+   FIELDS (text-like inputs, selects, textareas): the field's own border steps to `--t-focus-border`
+   (neutral `--t-text-dim`), `box-shadow` is the ring token (a zero-width shadow by default, a halo under
+   `hauch`/`heute`), and `grund` also lifts the ground. No outline, no brass.
 
-   The border cue needs a border to colour: a control with no visible edge carries a transparent 1px
-   one (global.css), which is what turns brass here. `test/style/focus-border-cue.test.mjs` holds both
-   halves. */
-:is(a, button, input, select, textarea, [tabindex]):focus-visible {
+   KEYBOARD-ONLY CONTROLS (buttons, links, tabs, checkboxes, `[tabindex]`): a 1px neutral outline, 2px
+   off the edge, drawn on `:focus-visible` only, so a mouse click never shows it. Under `heute` the
+   outline is `none` and the control takes the border pair as before.
+
+   SPECIFICITY (0,2,0), ON PURPOSE (UI polish round 2, K-10): `:is()` takes its most specific argument
+   and `:focus-visible` adds (0,1,0), so the border beats any single-class resting rule. A control's own
+   `:focus-visible` rule is also (0,2,0) and loads later, so it still wins where it must (the raised
+   `.btn--primary` restates the ring with its resting shadow in global.css). The border cue needs a
+   border to colour: a control with no visible edge carries a transparent 1px one (global.css).
+   `test/style/focus-border-cue.test.mjs` holds both halves. */
+:is(
+    input:not([type='checkbox'], [type='radio'], [type='range'], [type='button'], [type='submit'], [type='reset'], [type='file'], [type='color']),
+    select,
+    textarea
+  ):focus-visible {
   outline: none;
+  box-shadow: var(--t-focus-ring);
+  border-color: var(--t-focus-border);
+}
+
+:root[data-focus-style='grund'] :is(
+    input:not([type='checkbox'], [type='radio'], [type='range'], [type='button'], [type='submit'], [type='reset'], [type='file'], [type='color']),
+    select,
+    textarea
+  ):focus-visible {
+  background-color: var(--t-focus-lift);
+}
+
+:is(a, button, [tabindex], input[type='checkbox'], input[type='radio'], input[type='range'], input[type='button'], input[type='submit'], input[type='reset'], input[type='file'], input[type='color']):focus-visible {
+  outline: var(--t-focus-outline);
+  outline-offset: var(--t-focus-outline-offset);
   box-shadow: var(--t-focus-ring);
   border-color: var(--t-focus-border);
 }

@@ -15,6 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { supplierPriceUpsert } from '../../dist/core/purchase/supplierPriceIo.js';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { makeContext } from '../../dist/core/context.js';
 import { fixedClock } from '../../dist/core/clock.js';
@@ -25,7 +26,6 @@ import { poUpsert, poSend } from '../../dist/core/purchase/purchaseOrders.js';
 import { makePeriodPort } from '../../dist/core/ledger/index.js';
 import {
   resolveSupplierPrice,
-  supplierPriceUpsert,
   supplierPriceList,
   supplierPriceRankSet,
   preferredSupplierFor,
@@ -118,6 +118,28 @@ test('ek-price-breaks: refused while off (zero rows), and from the minimum quant
   assert.equal(resolveSupplierPrice(w.ctx, { supplierContactId: w.v1, itemId: w.item, qty: 500 }).priceRappen, 100);
 });
 
+test('supplier_price_list names the prices that start at a quantity beside the price of one unit, as the resolver orders at them', () => {
+  const w = world();
+  set(w.ctx, 'purchasing.price_breaks', 'on');
+  set(w.ctx, 'purchasing.price_valid_to', 'on');
+  set(w.ctx, 'purchasing.purchase_units', true);
+  const price = (supplierContactId, priceRappen, more = {}) => must(supplierPriceUpsert(w.ctx, { supplierContactId, itemId: w.item, priceRappen, validFrom: '2026-01-01', idempotencyKey: key(), ...more }), 'price');
+  price(w.v1, 100);
+  price(w.v1, 90, { minQty: 10 });
+  price(w.v1, 85, { minQty: 10, validFrom: '2026-02-01' });
+  price(w.v1, 60, { minQty: 50, validTo: '2026-02-28' });
+  price(w.v1, 40, { minQty: 100, validFrom: '2030-01-01' });
+  price(w.v2, 900, { minQty: 2, purchaseUnit: 'Karton', purchaseFactor: 12 });
+  const list = (at) => supplierPriceList(w.ctx, { itemId: w.item, at });
+  const from = (at) => list(at).fromQuantity.map((p) => [p.supplierContactId, p.fromQty, p.priceRappen]).sort((a, b) => a[1] - b[1]);
+  assert.deepEqual(from('2026-02-10'), [[w.v1, 10, 85], [w.v2, 24, 900], [w.v1, 50, 60]]);
+  assert.deepEqual(from('2026-07-01'), [[w.v1, 10, 85], [w.v2, 24, 900]], 'an ended price and one to come are left out');
+  for (const p of list('2026-07-01').fromQuantity) assert.equal(resolveSupplierPrice(w.ctx, { supplierContactId: p.supplierContactId, itemId: w.item, at: '2026-07-01', qty: p.fromQty }).priceId, p.id);
+  assert.deepEqual(list('2026-07-01').current.map((p) => [p.supplierContactId, p.priceRappen]), [[w.v1, 100]]);
+  set(w.ctx, 'purchasing.price_breaks', 'off');
+  assert.deepEqual(from('2026-02-10'), []);
+});
+
 test('ek-price-valid-to: refused while off, and an ended price no longer applies once on', () => {
   const w = world();
   must(supplierPriceUpsert(w.ctx, { supplierContactId: w.v1, itemId: w.item, priceRappen: 100, validFrom: '2026-01-01', idempotencyKey: key() }), 'open');
@@ -156,10 +178,10 @@ test('§H-TENANT: another workspace never sees these prices or rankings', () => 
   assert.equal(resolveSupplierPrice(w.other, { supplierContactId: w.v1, itemId: w.item }), null, 'a foreign item is unknown');
 });
 
-test('ek-use-price-learn: off writes nothing; on_send learns a differing line price once', () => {
+test('ek-use-price-learn: off writes nothing; on_send learns a differing price somebody stated once', () => {
   const w = world();
   must(supplierPriceUpsert(w.ctx, { supplierContactId: w.v1, itemId: w.item, priceRappen: 100, validFrom: '2026-01-01', idempotencyKey: key() }), 'base');
-  const po = must(poUpsert(w.ctx, { supplierContactId: w.v1, lines: [{ itemId: w.item, qty: 5, unitPriceRappen: 95, taxCode: null }], idempotencyKey: key() }), 'po');
+  const po = must(poUpsert(w.ctx, { supplierContactId: w.v1, lines: [{ itemId: w.item, qty: 5, unitPriceRappen: 95, priceStatement: { by: 'person' }, taxCode: null }], idempotencyKey: key() }), 'po');
   must(poSend(w.ctx, { poId: po.poId, idempotencyKey: key() }), 'send');
   assert.deepEqual(learnSupplierPricesFromPo(w.ctx, po.poId).learned, [], 'off: nothing');
   assert.equal(rowCount(w), 1);

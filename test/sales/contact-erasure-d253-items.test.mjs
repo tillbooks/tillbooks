@@ -342,20 +342,20 @@ test('critic r2: a typed buyer address leaves only the records linked to the per
   const db = t.deps.store.db;
   try {
     const buyer = must(t.c('create_contact', { name: BUYER, kind: 'person', partyRole: 'customer', idempotencyKey: 'buyer' }), 'contact').contact.id;
-    const typedAddress = 'Erfundenweg 9\n8001 Zürich\nSchweiz';
+    const typedAddress = 'Erfundenweg 9\n9998 Müsterwil\nSchweiz';
     must(t.c('pos_sale_post', { lines: [{ description: 'Holzlöffel', unitPriceMinor: 40_000 }], tenders: [{ tender: 'cash', amountMinor: 40_000 }], contactId: buyer, buyerName: 'Quirin Fantasiename', buyerAddress: typedAddress, idempotencyKey: 'typed' }), 'sale');
     db.pragma('foreign_keys = OFF');
     // Linked: the call that posted the sale names the contact and the buyer.
     insertRow(db, 'agent_call', { id: 'agent_call_1', workspace_id: t.workspaceId, turn_id: 'agent_turn_1', seq: 1, verb: 'pos_sale_post', kind: 'write', args_json: JSON.stringify({ contactId: buyer, buyerName: 'Quirin Fantasiename', buyerAddress: typedAddress }), ok: 1, at: AT });
     // Unrelated: another person's address and a prose turn with the same town and country.
-    const unrelatedArgs = JSON.stringify({ name: 'Muster GmbH', address: 'Bahnhofstrasse 1\n8001 Zürich\nSchweiz' });
+    const unrelatedArgs = JSON.stringify({ name: 'Muster GmbH', address: 'Bahnhofstrasse 1\n9998 Müsterwil\nSchweiz' });
     insertRow(db, 'agent_call', { id: 'agent_call_2', workspace_id: t.workspaceId, turn_id: 'agent_turn_2', seq: 1, verb: 'create_contact', kind: 'write', args_json: unrelatedArgs, ok: 1, at: AT });
-    const unrelatedTurn = 'Lege den Lieferanten Muster GmbH in 8001 Zürich, Schweiz an.';
+    const unrelatedTurn = 'Lege den Lieferanten Muster GmbH in 9998 Müsterwil, Schweiz an.';
     insertRow(db, 'agent_turn', { id: 'agent_turn_2', workspace_id: t.workspaceId, text: unrelatedTurn, at: AT });
     db.pragma('foreign_keys = ON');
     erase({ ...t, buyer });
     const linked = db.prepare("SELECT args_json AS v FROM agent_call WHERE id = 'agent_call_1'").get().v;
-    assert.doesNotMatch(linked, /Fantasiename|Erfundenweg|8001 Zürich|Schweiz/, `the linked call keeps the buyer: ${linked}`);
+    assert.doesNotMatch(linked, /Fantasiename|Erfundenweg|9998 Müsterwil|Schweiz/, `the linked call keeps the buyer: ${linked}`);
     assert.equal(db.prepare("SELECT args_json AS v FROM agent_call WHERE id = 'agent_call_2'").get().v, unrelatedArgs, 'an unrelated call is untouched');
     assert.equal(db.prepare("SELECT text AS v FROM agent_turn WHERE id = 'agent_turn_2'").get().v, unrelatedTurn, 'an unrelated turn is untouched');
   } finally {
@@ -368,14 +368,14 @@ test('security review: the send log of the person loses the typed buyer address 
   const db = t.deps.store.db;
   try {
     const buyer = must(t.c('create_contact', { name: BUYER, kind: 'person', partyRole: 'customer', idempotencyKey: 'buyer' }), 'contact').contact.id;
-    must(t.c('pos_sale_post', { lines: [{ description: 'Holzlöffel', unitPriceMinor: 40_000 }], tenders: [{ tender: 'cash', amountMinor: 40_000 }], contactId: buyer, buyerName: 'Quirin Fantasiename', buyerAddress: 'Erfundenweg 9\n8001 Zürich', idempotencyKey: 'typed' }), 'sale');
+    must(t.c('pos_sale_post', { lines: [{ description: 'Holzlöffel', unitPriceMinor: 40_000 }], tenders: [{ tender: 'cash', amountMinor: 40_000 }], contactId: buyer, buyerName: 'Quirin Fantasiename', buyerAddress: 'Erfundenweg 9\n9998 Müsterwil', idempotencyKey: 'typed' }), 'sale');
     db.pragma('foreign_keys = OFF');
-    insertRow(db, 'dispatches', { id: 'dsp-1', workspace_id: t.workspaceId, contact_id: buyer, document_kind: 'receipt', channel: 'email', locale: 'de-CH', subject_resolved: 'Ihre Quittung', body_resolved: 'Geliefert an Erfundenweg 9, 8001 Zürich.', outcome: 'sent', actor: 'studio', sent_at: AT });
-    insertRow(db, 'dispatches', { id: 'dsp-2', workspace_id: t.workspaceId, contact_id: null, document_kind: 'receipt', channel: 'email', locale: 'de-CH', subject_resolved: 'Quittung', body_resolved: 'Geliefert an Bahnhofstrasse 1, 8001 Zürich.', outcome: 'sent', actor: 'studio', sent_at: AT });
+    insertRow(db, 'dispatches', { id: 'dsp-1', workspace_id: t.workspaceId, contact_id: buyer, document_kind: 'receipt', channel: 'email', locale: 'de-CH', subject_resolved: 'Ihre Quittung', body_resolved: 'Geliefert an Erfundenweg 9, 9998 Müsterwil.', outcome: 'sent', actor: 'studio', sent_at: AT });
+    insertRow(db, 'dispatches', { id: 'dsp-2', workspace_id: t.workspaceId, contact_id: null, document_kind: 'receipt', channel: 'email', locale: 'de-CH', subject_resolved: 'Quittung', body_resolved: 'Geliefert an Bahnhofstrasse 1, 9998 Müsterwil.', outcome: 'sent', actor: 'studio', sent_at: AT });
     db.pragma('foreign_keys = ON');
     erase({ ...t, buyer });
-    assert.doesNotMatch(db.prepare("SELECT body_resolved AS v FROM dispatches WHERE id = 'dsp-1'").get().v, /Erfundenweg|8001 Zürich/);
-    assert.equal(db.prepare("SELECT body_resolved AS v FROM dispatches WHERE id = 'dsp-2'").get().v, 'Geliefert an Bahnhofstrasse 1, 8001 Zürich.', 'another person\'s send log is untouched');
+    assert.doesNotMatch(db.prepare("SELECT body_resolved AS v FROM dispatches WHERE id = 'dsp-1'").get().v, /Erfundenweg|9998 Müsterwil/);
+    assert.equal(db.prepare("SELECT body_resolved AS v FROM dispatches WHERE id = 'dsp-2'").get().v, 'Geliefert an Bahnhofstrasse 1, 9998 Müsterwil.', 'another person\'s send log is untouched');
   } finally {
     t.deps.store.close();
   }

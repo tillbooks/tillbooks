@@ -1,0 +1,51 @@
+{
+  "surfaces/BankAccounts/BankAccounts.tsx#BankAccounts:datatable:1": {
+    "what": "Bankkonten",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_bank_accounts"
+  },
+  "surfaces/BankAccounts/EbicsChannelPanel.tsx#EbicsChannelPanel:rows:1": {
+    "what": "EBICS channels",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a card per channel with its acts"
+  },
+  "surfaces/BankAccounts/EbicsChannelPanel.tsx#EbicsChannelPanel:rows:2": {
+    "what": "the keys of one channel",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "two or three facts of one channel"
+  },
+  "surfaces/BankAccounts/EbicsChannelPanel.tsx#EbicsChannelPanel:rows:3": {
+    "what": "the accounts of one channel",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few accounts with their switch"
+  },
+  "surfaces/BankAccounts/EbicsChannelPanel.tsx#ManagedChannelCard:rows:1": {
+    "what": "the accounts of one managed channel",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few accounts with their switch"
+  },
+  "surfaces/BankAccounts/SettlementSourcesPanel.tsx#SettlementSourcesPanel:rows:1": {
+    "what": "sources of payouts",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a card per source with its acts"
+  },
+  "surfaces/BankAccounts/SettlementTemplateEditor.tsx#SettlementTemplateEditor:table:1": {
+    "what": "the lines of a payout template",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "every cell is a field, the order is the booking's"
+  }
+}

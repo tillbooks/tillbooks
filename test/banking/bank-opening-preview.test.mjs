@@ -31,6 +31,7 @@ import {
   previewBankOpeningBalance,
 } from '../../dist/core/banking/index.js';
 
+import { settingsSet } from '../../dist/core/settings/settings.js';
 import { getAction } from '../../dist/api/registry.js';
 
 import {
@@ -183,6 +184,62 @@ test('an explicit rate previews and posts identically: the GUI sends the rate it
 
   const posted = ok(setBankOpeningBalance(t.ctx, { ...shared, idempotencyKey: 'ob-explicit' }));
   assert.equal(postedBaseDebit(t, posted.entryId).debit, preview.baseAmountMinor);
+});
+
+test('SA-S5: a typed rate far from the last one is named in the preview, with the figure it gives; 0 looks at nothing', () => {
+  const t = setup();
+  seedOpeningBalanceAccount(t.ctx);
+  const acct = addAccount(t.ctx, t, { currency: 'EUR', name: 'EUR Konto' });
+  seedRate(t.ctx, { currency: 'EUR', rate: '0.95', asOf: '2025-12-29' });
+  const shown = (fxRate) => ok(previewBankOpeningBalance(t.ctx, { bankAccountId: acct.bankAccountId, amountMinor: 100000, date: '2026-01-01', ...(fxRate === undefined ? {} : { fxRate }) }));
+  const slip = shown('9.5');
+  assert.equal(slip.baseAmountMinor, 950000);
+  assert.deepEqual(slip.warnings, [{ code: 'rate_far_from_last', baseCurrency: 'EUR', rate: '9.5', lastRate: '0.95', lastAsOf: '2025-12-29', percent: 10 }]);
+  assert.deepEqual([shown('0.96').warnings, shown(undefined).warnings], [undefined, undefined]);
+  ok(settingsSet(t.ctx, { key: 'fx.rate_check_percent', value: 0, idempotencyKey: 'off' }));
+  assert.equal(shown('9.5').warnings, undefined);
+});
+
+test('SA-S5: a rate the book looked up is not typed, and the comparison is on the day of the balance', () => {
+  const t = setup();
+  seedOpeningBalanceAccount(t.ctx);
+  const acct = addAccount(t.ctx, t, { currency: 'EUR', name: 'EUR Konto' });
+  const shown = (fxRate) => ok(previewBankOpeningBalance(t.ctx, { bankAccountId: acct.bankAccountId, amountMinor: 100000, date: '2026-01-01', ...(fxRate === undefined ? {} : { fxRate }) }));
+  seedRate(t.ctx, { currency: 'EUR', rate: '0.95', asOf: '2025-12-29' });
+  seedRate(t.ctx, { currency: 'EUR', rate: '1.5', asOf: '2026-01-05' });
+  assert.equal(shown('0.96').warnings, undefined, 'the later rate is not the last one of that day');
+  assert.equal(shown('1.5').warnings[0].lastRate, '0.95');
+  seedRate(t.ctx, { currency: 'EUR', rate: '9.5', asOf: '2026-01-01' });
+  const looked = shown(undefined);
+  assert.deepEqual([looked.baseAmountMinor, looked.warnings], [950000, undefined], 'on file for that very day, nobody typed it now');
+  assert.equal(shown('9.5').warnings[0].lastRate, '0.95');
+});
+
+test('SA-S5: another rate of the very day, typed by hand and the only one on file, is the last one too', () => {
+  const t = setup();
+  seedOpeningBalanceAccount(t.ctx);
+  const acct = addAccount(t.ctx, t, { currency: 'EUR', name: 'EUR Konto' });
+  seedRate(t.ctx, { currency: 'EUR', rate: '0.95', asOf: '2026-01-01' });
+  const input = { bankAccountId: acct.bankAccountId, amountMinor: 100000, date: '2026-01-01', fxRate: '9.5' };
+  const word = [{ code: 'rate_far_from_last', baseCurrency: 'EUR', rate: '9.5', lastRate: '0.95', lastAsOf: '2026-01-01', percent: 10 }];
+  assert.deepEqual(ok(previewBankOpeningBalance(t.ctx, input)).warnings, word);
+  assert.deepEqual(ok(setBankOpeningBalance(t.ctx, { ...input, idempotencyKey: 'open' })).warnings, word);
+});
+
+test('SA-S5: the posting names a far rate too, for a caller without a preview; a replay says what the first call said', () => {
+  const book = (over) => {
+    const t = setup();
+    seedOpeningBalanceAccount(t.ctx);
+    seedRate(t.ctx, { currency: 'EUR', rate: '0.95', asOf: '2025-12-29' });
+    const acct = addAccount(t.ctx, t, { currency: 'EUR', name: 'EUR Konto' });
+    return { t, post: () => ok(setBankOpeningBalance(t.ctx, { bankAccountId: acct.bankAccountId, amountMinor: 100000, date: '2026-01-01', idempotencyKey: 'open', ...over })) };
+  };
+  const { t, post } = book({ fxRate: '9.50' });
+  const first = post();
+  assert.deepEqual([first.posted, first.warnings], [true, [{ code: 'rate_far_from_last', baseCurrency: 'EUR', rate: '9.5', lastRate: '0.95', lastAsOf: '2025-12-29', percent: 10 }]]);
+  ok(settingsSet(t.ctx, { key: 'fx.rate_check_percent', value: 0, idempotencyKey: 'off' }));
+  assert.deepEqual(post(), first);
+  for (const over of [{ fxRate: '0.96' }, { date: '2025-12-30' }, { fxRate: '9.5', amountMinor: 0 }]) assert.equal(book(over).post().warnings, undefined, JSON.stringify(over));
 });
 
 test('the preview names both legs, so the readout can say WHERE the money lands', () => {

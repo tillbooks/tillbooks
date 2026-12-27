@@ -17,7 +17,7 @@
  *   - Permission-denied renders A24's padlock naming the missing right, not a blank screen.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
@@ -36,6 +36,8 @@ import { ImplementationProject } from './ImplementationProject';
 import './Migration.css';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
+import { DataTable } from '../../components/DataTable';
+import { TableGear } from '../../components/TableList';
 import { Select } from '../../components/Select';
 import { ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton } from '../../components/states';
 
@@ -74,7 +76,8 @@ type View =
   | { status: 'loading' }
   | { status: 'denied' }
   | { status: 'error' }
-  | { status: 'empty' }
+  // No takeover under way. `stopped` holds the ones somebody abandoned: they never block a new start.
+  | { status: 'empty'; stopped: PlanDto[] }
   | { status: 'loaded'; plans: PlanDto[]; plan: PlanDto; steps: StepDto[]; nextAction: NextAction | null; ownerByStep: Record<string, string> };
 
 // G19 §6: the journey strip gains "Export" as its opening position, the first mile of a migration
@@ -160,6 +163,13 @@ function humanizeBlocker(
   return res.error ?? 'unknown';
 }
 
+/** The sentence for a refused rollback: a month a person can open, a day that stays closed, or the general one. */
+function rollbackErrorOf(res: Record<string, unknown>): string {
+  if (res.error === 'opening_reversed_in_another_year') return 'reverseOtherYear';
+  if (res.error !== 'period_locked') return 'reverseError';
+  return res.reason === 'vat_filed' || res.reason === 'year_close' ? 'reverseSealed' : 'reverseLocked';
+}
+
 /** An ISO date as the house-style DD.MM.YYYY; anything not an ISO date passes through unchanged. */
 function formatDate(iso: string): string {
   return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : iso;
@@ -171,7 +181,7 @@ function formatDate(iso: string): string {
  */
 function planIdentity(
   t: (key: string, params?: Record<string, string | number>) => string,
-  plan: { sourceSystem: string | null; cutoverDate: string | null; cutoverPending?: boolean },
+  plan: { state: string; sourceSystem: string | null; cutoverDate: string | null; cutoverPending?: boolean },
 ): string {
   const source = plan.sourceSystem;
   const date = plan.cutoverDate === null ? null : formatDate(plan.cutoverDate);
@@ -180,6 +190,7 @@ function planIdentity(
   else if (source !== null) identity = t('migration.plan.identityNoDate', { source });
   else if (date !== null) identity = t('migration.plan.identityNoSource', { date });
   else identity = t('migration.plan.identityUnknown');
+  if (plan.state === 'abandoned') return t('migration.plan.stopped', { identity });
   // F-09: a plan ahead of its Stichtag says so on the identity line ("vorbereitet, produktiv ab ...").
   if (plan.cutoverPending === true && date !== null) return t('migration.plan.prepared', { identity, date });
   return identity;
@@ -188,6 +199,9 @@ function planIdentity(
 export function Migration(): React.ReactElement {
   const client = useClient();
   const workspaceId = useWorkspaceId();
+  // The first start hands over the files somebody already brought.
+  const handed = (useLocation().state as { files?: unknown } | null)?.files;
+  const handedFiles = Array.isArray(handed) ? (handed as { fileId: string; filename: string }[]) : undefined;
   const caps = useCapabilities();
   const t = useT();
   const [view, setView] = useState<View>({ status: 'loading' });
@@ -203,7 +217,7 @@ export function Migration(): React.ReactElement {
   // f7: three write actions used to reload in SILENCE on an engine refusal. Each now names its
   // failure as text (role="alert"). The per-step actions (approve, the diverged rollback) key their
   // error to the step so it renders on the row it belongs to; abandon carries its own, like closeError.
-  const [stepError, setStepError] = useState<{ stepId: string; kind: 'approve' | 'rollback' } | null>(null);
+  const [stepError, setStepError] = useState<{ stepId: string; kind: 'approve' | 'rollback'; code?: string } | null>(null);
   const [abandonError, setAbandonError] = useState<string | null>(null);
 
   const canManageImport = caps.can(CAP.manageImport);
@@ -215,6 +229,8 @@ export function Migration(): React.ReactElement {
       title={t('migration.title')}
       titleId="migration-title"
       help={<SurfaceHelp surface="Migration" />}
+      // D311: the one gear of the page, while the mapping list stands on it.
+      actions={view.status === 'loaded' && view.steps.length > 0 ? <TableGear /> : undefined}
     />
   );
 
@@ -227,13 +243,13 @@ export function Migration(): React.ReactElement {
       return;
     }
     const list = ((plans.plans ?? []) as PlanDto[]);
-    if (list.length === 0) {
-      setView({ status: 'empty' });
+    // K-18: show the selected plan when it is still in the list, else the first one that is not stopped. With only
+    // stopped ones left the page starts fresh and lists them (D272, no dead ends).
+    const planId = (list.find((p) => p.planId === selectedPlanId) ?? list.find((p) => p.state !== 'abandoned'))?.planId;
+    if (planId === undefined) {
+      setView({ status: 'empty', stopped: list });
       return;
     }
-    // K-18: show the selected plan when it is still in the list, else the first. A workspace can hold
-    // more than one plan, and the surface used to show only list[0] with no way to reach the others.
-    const planId = selectedPlanId !== null && list.some((p) => p.planId === selectedPlanId) ? selectedPlanId : list[0].planId;
     const full = (await client.call('migration_get_plan', { workspaceId, planId })).body;
     if (isErr(full)) {
       setView({ status: full.error === 'permission_denied' || full.error === 'forbidden' ? 'denied' : 'error' });
@@ -313,7 +329,7 @@ export function Migration(): React.ReactElement {
       })
     ).body;
     if (isErr(res)) {
-      setStepError({ stepId: step.stepId, kind: 'rollback' });
+      setStepError({ stepId: step.stepId, kind: 'rollback', code: rollbackErrorOf(res as Record<string, unknown>) });
       return;
     }
     await load();
@@ -364,8 +380,10 @@ export function Migration(): React.ReactElement {
       return;
     }
     setAbandonConfirm(false);
-    setSelectedPlanId(null);
-    await load();
+    // A picked plan is let go and the effect reloads with no pick. Loading here as well raced it: this load still held
+    // the old pick and, finishing last, put the stopped plan back on screen.
+    if (selectedPlanId === null) await load();
+    else setSelectedPlanId(null);
   }
 
   // With no workspace `load()` can never run, so the loading skeleton would stand for ever. Render
@@ -415,11 +433,29 @@ export function Migration(): React.ReactElement {
         {/* G20 §6: an empty surface (no plan) offers to create an Einführungsprojekt above the plan
             intake; a workspace with plans but no project renders nothing here (no project tax). */}
         {workspaceId !== null && <ImplementationProject workspaceId={workspaceId} offerCreateWhenAbsent onChanged={() => void load()} />}
-        <div className="migration-empty">
-          <h2>{t('migration.empty.title')}</h2>
-          <p>{t('migration.empty.body')}</p>
-        </div>
-        {workspaceId !== null && <SourceIntake workspaceId={workspaceId} onCreated={() => void load()} />}
+        {view.stopped.length === 0 && (
+          <div className="migration-empty">
+            <h2>{t('migration.empty.title')}</h2>
+            <p>{t('migration.empty.body')}</p>
+          </div>
+        )}
+        {workspaceId !== null && <SourceIntake workspaceId={workspaceId} onCreated={() => void load()} initialFiles={handedFiles} />}
+        {view.stopped.length > 0 && (
+          <section className="migration-stopped" aria-labelledby="migration-stopped-title">
+            <h2 id="migration-stopped-title">{t('migration.stopped.title')}</h2>
+            <DataTable<PlanDto>
+              caption={t('migration.stopped.title')}
+              rows={view.stopped}
+              rowKey={(p) => p.planId}
+              onRowClick={(p) => setSelectedPlanId(p.planId)}
+              rowLabel={(p) => `${t('migration.stopped.open')}: ${planIdentity(t, p)}`}
+              columns={[
+                { key: 'source', header: t('migration.stopped.source'), rowHeader: true, render: (p) => p.sourceSystem ?? t('migration.stopped.unknown') },
+                { key: 'date', header: t('migration.stopped.date'), render: (p) => (p.cutoverDate === null ? t('migration.stopped.unknown') : formatDate(p.cutoverDate)) },
+              ]}
+            />
+          </section>
+        )}
       </section>
     );
   }
@@ -454,6 +490,12 @@ export function Migration(): React.ReactElement {
               ariaLabel={t('migration.plan.selectorLabel')}
             />
           </div>
+        )}
+
+        {plan.state === 'abandoned' && plans.every((p) => p.state === 'abandoned') && (
+          <button type="button" className="btn btn--primary" onClick={() => setSelectedPlanId(null)}>
+            {t('migration.plan.startNew')}
+          </button>
         )}
 
         {canManageImport && plan.state !== 'closed' && plan.state !== 'abandoned' && (
@@ -553,7 +595,7 @@ export function Migration(): React.ReactElement {
                     {t('migration.diverged.restoreHint')} <Link className="link-inline" to="/setup">{t('migration.diverged.restoreLink')}</Link>.
                   </p>
                   {stepError !== null && stepError.stepId === step.stepId && stepError.kind === 'rollback' && (
-                    <p className="migration-step-error" role="alert">{t('migration.diverged.reverseError')}</p>
+                    <p className="migration-step-error" role="alert">{t(`migration.diverged.${stepError.code ?? 'reverseError'}`)}</p>
                   )}
                 </div>
               )}

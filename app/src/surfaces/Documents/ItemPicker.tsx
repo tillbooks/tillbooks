@@ -30,6 +30,8 @@ export interface PickerItem {
   status?: string | null;
   /** US-D00.14, when the record carries it. */
   isSold?: boolean | null;
+  /** D00 G1 r6 F2: the stock unit (`list_items` answers it), sent back as the line's unit triple at 1/1. */
+  unit?: string | null;
 }
 
 /** The items a sales line may pick: not archived, not a draft, sold. */

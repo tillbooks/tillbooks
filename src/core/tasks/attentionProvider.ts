@@ -75,8 +75,8 @@ export const tasksDueProvider: QueueProvider = {
     return dueTasks(ctx, now)
       .slice(0, opts.limit)
       .map((row) => {
-        // The Aufgaben page lists every task; it takes no task parameter, so the link names none (critic r1 LOW).
-        const deepLink = { route: '/tasks', params: {} };
+        // `?focus=` opens this task on the Aufgaben page, the parameter a search hit already carries.
+        const deepLink = { route: '/tasks', params: { focus: row.id } };
         return {
           queueId: 'tasks_due',
           entityKind: TASK_ENTITY_KIND,

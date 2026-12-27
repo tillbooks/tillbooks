@@ -14,7 +14,7 @@ function slip(w, lang) {
     .prepare("UPDATE workspace SET creditor_name = 'Atelier Feldmann GmbH', creditor_address = ? WHERE id = ?")
     .run(JSON.stringify({ street: 'Werkstrasse', buildingNo: '12', zip: '3011', town: 'Bern', country: 'CH' }), w.workspaceId);
   w.store.db
-    .prepare("UPDATE contact SET lang = ?, address_street = 'Marktgasse', address_house_no = '5', address_zip = '8001', address_city = 'Zürich', address_country = 'CH' WHERE id = ?")
+    .prepare("UPDATE contact SET lang = ?, address_street = 'Marktgasse', address_house_no = '5', address_zip = '9998', address_city = 'Müsterwil', address_country = 'CH' WHERE id = ?")
     .run(lang ?? null, w.contactId);
   const s = stockItem(w, 10, 'Holzregal Eiche');
   w.store.db.prepare("UPDATE item SET item_sku = 'HR-100', unit = 'Stk' WHERE workspace_id = ? AND id = ?").run(w.workspaceId, s.itemId);
@@ -40,7 +40,7 @@ for (const [lang, words] of Object.entries(WORDS)) {
     const r = slip(w, lang);
     for (const word of words) assert.ok(r.pdf.includes(word), `${lang}: ${word}`);
     assert.ok(r.pdf.includes('Atelier Feldmann GmbH, Werkstrasse 12, 3011 Bern, CH'), 'the sender');
-    assert.ok(r.pdf.includes('Bäckerei Moser AG, Marktgasse 5, 8001 Zürich, CH'), 'the recipient');
+    assert.ok(r.pdf.includes('Bäckerei Moser AG, Marktgasse 5, 9998 Müsterwil, CH'), 'the recipient');
     assert.ok(r.pdf.includes(r.number), 'the order number');
     assert.ok(r.pdf.includes(r.note), 'its own number');
     assert.ok(r.pdf.includes('09.07.2026'), 'the ship day as dd.mm.yyyy');

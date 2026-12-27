@@ -30,6 +30,7 @@
 import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { err, ok } from '../result.js';
+import { automationFireOrigin } from '../access/accessWrite.js';
 import { isGovernedSeat } from '../access/capability.js';
 import { localePackDef, normalizeToken, DEFAULT_LOCALE_PACK_ID, LOCALE_PACK_IDS } from './locale/registry.js';
 import type { LocalePack } from './locale/registry.js';
@@ -113,6 +114,7 @@ interface TemplateRow {
   entries: string;
   created_at: string;
   last_used_at: string | null;
+  own_company_only?: number;
 }
 
 // --- Shared guards (P9: rejections are returned, never thrown) ---------------------------------
@@ -468,11 +470,13 @@ export function suggestMap(
   // to `bexio_csv` while the plan row still declares the generic `csv` must still find the operator's
   // saved bexio template. Falls back to the declared adapter when nothing effective resolved.
   const templateSourceSystem = adapter?.id ?? plan.source_adapter ?? '';
+  // G04 0c item 14: a template a restore brought in is proposed by itself in the restored company alone (a bundle is a file
+  // anybody may have edited); listed and applied by name it works everywhere.
   const templates = ctx.store.db
     .prepare(
-      'SELECT id, operator_ref, name, source_system, kinds, entries, created_at, last_used_at FROM migration_map_template WHERE operator_ref = ? AND source_system = ? ORDER BY last_used_at DESC, created_at DESC',
+      'SELECT id, operator_ref, name, source_system, kinds, entries, created_at, last_used_at, own_company_only FROM migration_map_template WHERE operator_ref = ? AND source_system = ? AND (own_company_only = 0 OR created_in_workspace_id = ?) ORDER BY last_used_at DESC, created_at DESC',
     )
-    .all(ctx.actor, templateSourceSystem) as TemplateRow[];
+    .all(ctx.actor, templateSourceSystem, ctx.workspaceId) as TemplateRow[];
   for (const t of templates) {
     const kinds = JSON.parse(t.kinds) as string[];
     if (!kinds.includes(kind)) continue;
@@ -735,12 +739,12 @@ export function listMapTemplates(
     typeof input.sourceSystem === 'string'
       ? (ctx.store.db
           .prepare(
-            'SELECT id, operator_ref, name, source_system, kinds, entries, created_at, last_used_at FROM migration_map_template WHERE operator_ref = ? AND source_system = ? ORDER BY last_used_at DESC, created_at DESC',
+            'SELECT id, operator_ref, name, source_system, kinds, entries, created_at, last_used_at, own_company_only FROM migration_map_template WHERE operator_ref = ? AND source_system = ? ORDER BY last_used_at DESC, created_at DESC',
           )
           .all(ctx.actor, input.sourceSystem) as TemplateRow[])
       : (ctx.store.db
           .prepare(
-            'SELECT id, operator_ref, name, source_system, kinds, entries, created_at, last_used_at FROM migration_map_template WHERE operator_ref = ? ORDER BY last_used_at DESC, created_at DESC',
+            'SELECT id, operator_ref, name, source_system, kinds, entries, created_at, last_used_at, own_company_only FROM migration_map_template WHERE operator_ref = ? ORDER BY last_used_at DESC, created_at DESC',
           )
           .all(ctx.actor) as TemplateRow[]);
   const templates = rows
@@ -751,6 +755,7 @@ export function listMapTemplates(
       kinds: JSON.parse(r.kinds) as string[],
       createdAt: r.created_at,
       lastUsedAt: r.last_used_at,
+      ...(r.own_company_only === 1 ? { ownCompanyOnly: true } : {}),
     }))
     .filter((t) => input.kind === undefined || t.kinds.includes(input.kind as string));
   return ok({ templates });
@@ -872,9 +877,10 @@ export function applyMapTemplate(
         .run(ctx.ids.next('migmap'), ctx.workspaceId, input.planId, kind, JSON.stringify(merged), now, now);
     }
 
-    ctx.store.db
-      .prepare('UPDATE migration_map_template SET last_used_at = ? WHERE id = ?')
-      .run(now, template.id);
+    // The most recently used template is the one every company is offered, so a rule applies one without a word in that.
+    if (automationFireOrigin() === null) {
+      ctx.store.db.prepare('UPDATE migration_map_template SET last_used_at = ? WHERE id = ?').run(now, template.id);
+    }
 
     return ok({ applied, unmatched, new: fresh, conflicts });
   };

@@ -1,5 +1,7 @@
-/* A42, Umsatz: one surface layer, a band of five figures, plain rows (DESIGN.md: no boxes, one accent). */
+/* A42 and turnover-2, Umsatz: a board of cards on the soft ground, one accent, the sizes of the owner's clickable page. */
 .umsatz {
+  /* The ground of a hovered or chosen line on the soft ground, where --t-bg-soft itself would not show. */
+  --umsatz-tint: color-mix(in srgb, var(--t-text) 5%, transparent);
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
@@ -11,22 +13,1061 @@
   gap: var(--t-space-1);
 }
 
-
-
 .umsatz-check {
   display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: var(--t-space-1);
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
 }
 
-.umsatz-checkline {
+.umsatz-status {
+  display: inline-flex;
+  vertical-align: middle;
+  align-items: center;
+  gap: 4px;
+}
+
+.umsatz-file {
   display: inline-flex;
   align-items: center;
-  gap: var(--t-space-1);
+  max-width: 40ch;
+  min-width: 0;
   color: var(--t-text-dim);
   font-size: var(--t-font-sm);
 }
 
-.umsatz-done {
+/* The page's head: one height, one line, and it covers the edges of the cards that pass under it. */
+.umsatz > .surface-header {
+  align-items: center;
+  /* As tall without its controls (Regeln) as with them, so the tabs never move. */
+  min-height: 52px;
+  margin-inline: -4px;
+  padding-inline: 4px;
+  padding-bottom: var(--t-space-1);
+}
+
+.umsatz:not(.umsatz--phone) .surface-header-actions :is(.select-trigger, .btn--secondary) {
+  height: 32px;
+  min-height: 32px;
+}
+
+.umsatz-lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+.umsatz-dim {
+  color: var(--t-text-dim);
+}
+
+.umsatz-small {
+  font-size: var(--t-font-sm);
+}
+
+.umsatz-end {
+  text-align: end;
+}
+
+.umsatz-spacer {
+  flex: 1 1 auto;
+}
+
+.umsatz-cut {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.umsatz-two {
+  display: grid;
+  min-width: 0;
+}
+
+.umsatz-two > small {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 400;
+}
+
+/* The tabs and the views share one line over one hairline. */
+.umsatz-tabs {
+  position: relative;
+}
+
+.umsatz-tabs > .tabs > [role='tablist'] {
+  min-height: 41px;
+  align-items: center;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.umsatz-views {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* Without the tabs (a person who only reads) the views hold their row open themselves. */
+.umsatz-views:only-child {
+  position: static;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* ---- the board */
+.umsatz-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  min-width: 0;
+  padding: 12px var(--t-space-2) 14px;
+  border-radius: var(--t-radius-lg);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.umsatz-tile.is-editing,
+.umsatz-fig.is-editing {
+  box-shadow: 0 0 0 1.5px var(--t-text-dim);
+}
+
+/* The editor stands over the end of a wide card, and the chart makes room for it. */
+.umsatz-tile.has-editor {
+  padding-inline-end: 440px;
+}
+
+.umsatz-tile.has-editor > .umsatz-tile__head {
+  margin-inline-end: -424px;
+}
+
+.umsatz-tile__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+
+/* The period before stands back: lighter than this one. */
+.umsatz .insight-chart {
+  --ic-prev: var(--t-text-faint);
+}
+
+/* A chosen month is a quiet ground behind its bars and words: the card below says the rest. The keyboard's ring is the
+   chart's own stroke, so the browser's box around a clicked month goes. */
+.umsatz .ic-value:focus {
+  outline: none;
+}
+.umsatz .ic-value.is-selected > :is(.ic-band, .ic-hit) {
+  fill: color-mix(in srgb, var(--t-border-strong) 18%, transparent);
+}
+
+/* The running month is a solid paler tone, no see-through: the grid stays behind it. The month beside it is over. */
+.umsatz .ic-mark.is-partial {
+  opacity: 1;
+}
+.umsatz .ic-mark.is-partial:not([style*='--ic-prev']) {
+  fill: color-mix(in srgb, var(--ic-ink) 78%, var(--t-bg-elev));
+}
+.umsatz .ic-cat.is-selected > .ic-mark {
+  stroke: none;
+}
+
+.umsatz-tile__title {
+  flex: 0 1 auto;
+  min-width: 0;
   margin: 0;
+  font-size: var(--t-font-body);
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.umsatz-tile__title > * {
+  max-width: 100%;
+}
+
+.umsatz-tile__open {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.umsatz-tile__open:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--t-border-strong);
+  text-underline-offset: 3px;
+}
+
+.umsatz-tile__sub {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.btn.umsatz-tile__mark {
+  color: var(--t-accent);
+}
+
+.umsatz-tile__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.umsatz-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.umsatz-grip {
+  cursor: grab;
+  touch-action: none;
+}
+
+/* Agent and Anpassen are always there; moving, sizing and taking off come with the pointer or the focus. */
+@media (hover: hover) {
+  .umsatz-tile:not(.umsatz-strip):not(:hover):not(:focus-within):not(.is-editing):not(.is-busy) :is(.umsatz-grip, .umsatz-off, .umsatz-corner) {
+    opacity: 0;
+  }
+}
+
+/* ---- a total, large */
+.umsatz-lead {
+  display: grid;
+  gap: var(--t-space-1);
+}
+
+.umsatz-lead--beside {
+  grid-template-columns: minmax(300px, 1fr) minmax(0, 2fr);
+  gap: var(--t-space-4);
+  align-items: center;
+}
+
+.umsatz-lead__chart {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.umsatz-big > button {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.umsatz-big > .umsatz-big__value {
+  font-size: var(--t-font-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 40px;
+}
+
+.umsatz-big > .umsatz-big__value--small {
+  font-size: var(--t-font-2xl);
+  line-height: 32px;
+}
+
+.umsatz-big > .umsatz-big__before {
+  margin-top: 6px;
+  color: var(--t-text-dim);
+}
+
+.umsatz-big > button:not([aria-disabled]):hover,
+.umsatz-cell:hover {
+  background: var(--t-bg-soft);
+  box-shadow: 0 0 0 4px var(--t-bg-soft);
+}
+
+.umsatz-big > button.is-open,
+.umsatz-cell.is-open {
+  background: var(--t-bg-soft);
+  box-shadow: 0 0 0 4px var(--t-bg-soft);
+}
+
+.umsatz-big > [aria-disabled],
+.umsatz-fig__open[aria-disabled] {
+  cursor: default;
+}
+
+.umsatz-last {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.umsatz-last button {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.umsatz-last button:hover {
+  background: var(--t-bg-soft);
+}
+
+.umsatz-last button.is-open {
+  background: var(--t-bg-soft);
+}
+
+.umsatz-none {
+  margin: 4px 0 var(--t-space-1);
+  color: var(--t-text-dim);
+}
+
+/* ---- small figures in one line */
+.umsatz-strip {
+  flex-flow: row wrap;
+  gap: 0;
+  padding: 6px 4px;
+}
+
+.umsatz-fig {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  border-radius: var(--t-radius-md);
+}
+
+.umsatz-fig__open {
+  display: flex;
+  align-items: baseline;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-height: 40px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.umsatz-fig__open:not([aria-disabled]):hover {
+  background: var(--t-bg-soft);
+}
+
+.umsatz-fig.is-open > .umsatz-fig__open,
+.umsatz-fig.is-open > * > .umsatz-fig__open {
+  background: var(--t-bg-soft);
+}
+
+.umsatz-fig > .umsatz-tools {
+  position: absolute;
+  z-index: 6;
+  inset-block-start: -24px;
+  inset-inline-end: 2px;
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+@media (hover: hover) {
+  .umsatz-fig:not(:hover):not(:focus-within):not(.is-editing) > .umsatz-tools {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+/* ---- bars along a source, an account or a customer */
+.umsatz-bars {
+  display: grid;
+  grid-template-columns: fit-content(50%) minmax(40px, 1fr) auto auto 16px;
+  gap: 0 var(--t-space-2);
+  margin-inline: calc(-1 * var(--t-space-1));
+}
+
+.umsatz-bar-group,
+.umsatz-bar {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+}
+
+.umsatz-bar {
+  align-items: center;
+  min-height: 40px;
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.umsatz-bar > svg {
+  color: var(--t-text-dim);
+}
+
+.umsatz-bar:hover {
+  background: var(--t-bg-soft);
+}
+
+.umsatz-bar.is-open {
+  border-radius: 0;
+  background: var(--t-bg-soft);
+}
+
+.umsatz-track {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  height: 14px;
+}
+
+.umsatz-track > b {
+  display: block;
+  height: 14px;
+  min-width: 2px;
+  border-radius: 0 calc(var(--t-radius-sm) / 2) calc(var(--t-radius-sm) / 2) 0;
+  background: var(--ic-ink);
+}
+
+.umsatz-track--two > b {
+  height: 6px;
+}
+
+.umsatz-bars--narrow {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 12px;
+}
+
+.umsatz-bars--narrow .umsatz-bar {
+  gap: 2px 12px;
+  padding-block: 6px;
+}
+
+.umsatz-bars--narrow .umsatz-track {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  height: 8px;
+}
+
+.umsatz-bars--narrow .umsatz-track > b {
+  height: 6px;
+}
+
+.umsatz-in {
+  grid-column: 1 / -1;
+  --t-cell-pad-x: var(--t-space-1);
+  min-width: 0;
+  padding: 4px 0 12px;
+  background: var(--t-bg-soft);
+}
+
+.umsatz-more {
+  align-self: flex-start;
+  color: var(--t-text-dim);
+}
+
+.umsatz-bars > .umsatz-more {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+/* ---- lists: the shared table from edge to edge of its card */
+.umsatz-list {
+  display: flex;
+  flex-direction: column;
+  margin-inline: calc(-1 * var(--t-space-2));
+}
+
+.umsatz-list > .umsatz-more {
+  margin-inline-start: var(--t-space-1);
+}
+
+.umsatz-tile__body > .umsatz-list:last-child {
+  margin-block-end: -10px;
+}
+
+.umsatz-list > .data-table-wrap:last-child > .data-table-frame > .data-table > tbody > tr:last-child > * {
+  border-bottom: 0;
+}
+
+/* A row's name is the row's, not a second title; its opened bookings stand flush under it. */
+.umsatz .data-table tbody th[scope='row'],
+.umsatz .data-table tbody .data-table-open {
+  font-weight: 400;
+}
+
+.umsatz .data-table-detail-row > td {
+  padding: 0 0 var(--t-space-1);
+}
+
+.umsatz .data-table-detail .umsatz-more {
+  margin-inline-start: var(--t-space-1);
+}
+
+/* The filter stands right behind its word. The arrow takes its room only where the list is sorted, and the signs come
+   with a filter that is set. */
+.umsatz .hf-sort__arrow:empty {
+  display: none;
+}
+
+.umsatz .data-table-head-tools:has(.hf-slot) > .hf-tools {
+  visibility: hidden;
+}
+
+.umsatz-cell {
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* ---- the bookings behind a value */
+.umsatz-det {
+  min-width: 0;
+  padding: var(--t-space-1) var(--t-space-2);
+  border-radius: var(--t-radius-lg);
+  background: var(--t-bg-elev);
+  box-shadow: 0 0 0 1.5px var(--t-text-dim);
+  scroll-margin-block: 80px var(--t-space-4);
+}
+
+.umsatz-det-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+}
+
+.umsatz-det-head > .num {
+  white-space: nowrap;
+}
+
+.umsatz-det-head--in {
+  padding-inline: var(--t-cell-pad-x, 12px);
+}
+
+/* The last row needs no line above the card's own edge. */
+.umsatz-det > .umsatz-entries > .data-table-wrap:last-child tbody > tr:last-child > *,
+.umsatz-det > .umsatz-entries > .data-table-wrap:last-child tbody > tr:last-child::after {
+  border-bottom: 0;
+}
+
+.umsatz-derivation > .btn {
+  justify-self: start;
+  align-self: flex-start;
+}
+
+.umsatz-det-head > b {
+  font-weight: 600;
+}
+
+.umsatz-det-close {
+  margin-inline-start: auto;
+}
+
+.umsatz-det .umsatz-list {
+  margin-inline: calc(-1 * var(--t-space-2));
+}
+
+/* The bookings run from edge to edge, on the ground they stand on. */
+.umsatz-det > .umsatz-entries > .data-table-wrap {
+  margin-inline: calc(-1 * var(--t-space-2));
+}
+
+.umsatz-list > .umsatz-entries > .umsatz-more {
+  margin-inline-start: var(--t-space-1);
+}
+
+.umsatz .tooltip-wrap:has(> .umsatz-status) {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+.umsatz-det .umsatz-more {
+  margin-inline-start: calc(-1 * var(--t-space-1));
+}
+
+.umsatz-entries .data-table thead th {
+  background: transparent;
+}
+
+.umsatz-list > .umsatz-entries .data-table thead th {
+  background: var(--t-bg-soft);
+}
+
+.umsatz-entries {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.umsatz-who {
+  display: block;
+}
+
+/* A filter's tools stand in the list's head beside its sum, so the columns never move. */
+.umsatz-entries th.data-table-head-tools:not(.data-table-expand) {
+  display: none;
+}
+
+.umsatz-entries .data-table-open:has(.umsatz-two) {
+  display: block;
+}
+
+.umsatz-entries .data-table > tbody > tr:not(.data-table-expansion, :has(> .data-table-expand))::after {
+  content: '';
+  display: table-cell;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.umsatz-book {
+  display: inline-flex;
+  margin-inline-start: auto;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* Buchen stands at the end of its head, beside the tools or the close. */
+.umsatz-book ~ .umsatz-spacer {
+  display: none;
+}
+
+.umsatz-book ~ .umsatz-det-close {
+  margin-inline-start: 0;
+}
+
+/* ---- the agent's line */
+.umsatz-agent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.umsatz-agent > .field {
+  flex: 1 1 200px;
+  width: 0;
+  min-width: 0;
+}
+
+.umsatz-agent > p {
+  flex: 1 0 100%;
+  margin: 0;
+  padding: 0 4px 4px;
+  color: var(--t-danger);
+  font-size: var(--t-font-sm);
+}
+
+/* ---- what opens below a control */
+.umsatz-pop {
+  padding: 6px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-lg);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay);
+}
+
+.umsatz-pop--agent {
+  width: 380px;
+  max-width: calc(100vw - 16px);
+}
+
+.umsatz-pop--list {
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+}
+
+.umsatz-pop--sheet {
+  max-height: 62vh;
+  padding: 12px 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-width: 1px 0 0;
+  border-radius: var(--t-radius-lg) var(--t-radius-lg) 0 0;
+}
+
+.umsatz-pop__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.umsatz-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.umsatz-option--flush {
+  padding-inline: 0;
+}
+
+.page-view__label.umsatz-gear {
+  font-size: inherit;
+  font-weight: 400;
+}
+
+.umsatz-option:hover {
+  background: var(--t-bg-soft);
+}
+
+.umsatz-option > svg {
+  color: var(--t-text-dim);
+}
+
+.umsatz-option__head {
+  margin: 0;
+  padding: var(--t-space-1) 10px 4px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+}
+
+/* ---- the editor */
+.umsatz-edit {
+  width: 396px;
+  padding: 12px;
+  overflow-y: auto;
+}
+
+.umsatz-edit.umsatz-pop--sheet {
+  width: auto;
+}
+
+.umsatz-edit > .tabs > .tabs-list {
+  margin-bottom: 10px;
+}
+
+.umsatz-edit > .umsatz-er {
+  margin-bottom: var(--t-space-1);
+}
+
+.umsatz-edit__rows {
+  display: grid;
+  gap: 10px;
+}
+
+.umsatz-er {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: var(--t-space-1);
+  align-items: center;
+}
+
+.umsatz-er > :first-child {
+  color: var(--t-text-dim);
+}
+
+.umsatz-er--top > :first-child {
+  align-self: start;
+  padding-top: 7px;
+}
+
+.umsatz-er > .segmented,
+.umsatz-er > .umsatz-switch {
+  justify-self: start;
+}
+
+.umsatz-er .segmented {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.umsatz-er__acts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.umsatz-er__acts > :first-child:not(button, :has(> .icon-button)) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.umsatz-er__off {
+  justify-self: start;
+}
+
+.umsatz-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.umsatz-mchip {
+  display: inline-flex;
+  align-items: center;
+  padding-inline-start: 10px;
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+  white-space: nowrap;
+}
+
+.umsatz-swatches {
+  display: flex;
+  gap: 4px;
+}
+
+.umsatz-swatch {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: none;
+  cursor: pointer;
+}
+
+.umsatz-swatch:hover {
+  background: var(--t-bg-soft);
+}
+
+.umsatz-swatch[aria-pressed='true'] {
+  background: var(--t-bg-soft);
+  box-shadow: 0 0 0 1.5px var(--t-text-dim);
+}
+
+.umsatz-swatch__inks {
+  flex-direction: row;
+  gap: 2px;
+}
+
+.umsatz-swatch__inks > i {
+  width: 8px;
+  height: 14px;
+  border-radius: calc(var(--t-radius-sm) / 3);
+}
+
+.umsatz-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.umsatz-range__why {
+  flex: 1 0 100%;
+  color: var(--t-danger);
+  font-size: var(--t-font-sm);
+}
+
+/* ---- the phone */
+.umsatz--phone .umsatz-period {
+  display: flex;
+}
+
+.umsatz--phone .umsatz-period > :last-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.umsatz--phone .umsatz-period :is(.select, .select-trigger) {
+  width: 100%;
+}
+
+/* One height in both rows; the finger's target is 44px all the same. */
+.umsatz--phone > :is(.umsatz-period, .umsatz-tabs) :is(.select-trigger, .umsatz-views .icon-button) {
+  position: relative;
+  height: 36px;
+  min-height: 36px;
+}
+
+.umsatz--phone > :is(.umsatz-period, .umsatz-tabs) :is(.select-trigger, .umsatz-views .icon-button)::before {
+  content: '';
+  position: absolute;
+  inset: -5px 0;
+}
+
+.umsatz--phone > .umsatz-tabs .umsatz-views .icon-button {
+  width: 36px;
+  min-width: 36px;
+  border: 1px solid var(--t-border-strong);
+}
+
+.umsatz--phone .umsatz-board {
+  gap: 12px;
+}
+
+.umsatz--phone .umsatz-tile {
+  padding: 10px 12px 12px;
+}
+
+.umsatz--phone .umsatz-tile__head:has(.umsatz-file) {
+  flex-wrap: wrap;
+}
+
+.umsatz--phone .umsatz-tile__head > .umsatz-file {
+  flex: 1 1 0;
+}
+
+.umsatz--phone .umsatz-tile__head > :is(.tooltip-wrap:has(> .umsatz-check), .umsatz-book) {
+  order: 1;
+}
+
+.umsatz--phone .umsatz-strip {
+  flex-flow: column nowrap;
+  padding: 4px 12px 4px 0;
+}
+
+.umsatz--phone .umsatz-fig {
+  display: flex;
+  align-items: center;
+}
+
+.umsatz--phone .umsatz-fig > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.umsatz--phone .umsatz-fig__open {
+  justify-content: space-between;
+}
+
+.umsatz--phone .umsatz-fig > .umsatz-tools {
+  position: static;
+  z-index: auto;
+  background: none;
+  opacity: 1;
+  box-shadow: none;
+  pointer-events: auto;
+}
+
+.umsatz--phone .umsatz-list {
+  --t-cell-pad-x: 12px;
+  margin-inline: -12px;
+}
+
+/* Who it is stands there whole, on two lines where one is too short. */
+.umsatz--phone .umsatz-list .data-table[data-fill] :is(td, th)[data-fill] > .umsatz-name {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.umsatz--phone .umsatz-det .umsatz-list {
+  margin-inline: -12px;
+}
+
+.umsatz--phone .umsatz-book ~ .umsatz-det-close {
+  margin-inline-start: auto;
+}
+
+.umsatz--phone .umsatz-det {
+  padding: 6px 12px;
+}
+
+.umsatz--phone .umsatz-det-head:has(.umsatz-book) {
+  flex-wrap: wrap;
+  padding-block-end: 8px;
+}
+
+/* A filter's sum, its count and its tools take a second line there. */
+.umsatz--phone .umsatz-det-head:has(> b):has(> .hf-tools) {
+  flex-wrap: wrap;
+}
+
+.umsatz--phone .umsatz-det-head:has(> .hf-tools) > b {
+  flex: 1 1 calc(100% - 80px);
+}
+
+.umsatz--phone .umsatz-det-head > :is(.num, .hf-tools) {
+  order: 1;
+}
+
+.umsatz--phone .umsatz-det-head:not(:has(> .hf-tools)) > .num {
+  order: 0;
+}
+
+/* On the phone what Buchen books stands on a line of its own, the title and the close above it. */
+.umsatz--phone .umsatz-det-head > .umsatz-book {
+  order: 1;
+  flex: 1 1 100%;
+  justify-content: space-between;
+}
+
+.umsatz--phone .umsatz-det > .umsatz-entries > .data-table-wrap {
+  margin-inline: -12px;
+}
+
+.umsatz--phone .umsatz-entries {
+  --t-cell-pad-x: 12px;
+}
+
+.umsatz--phone .umsatz-list > .umsatz-entries > .umsatz-more,
+.umsatz--phone .umsatz-list > .umsatz-more {
+  margin-inline-start: 4px;
+}
+
+/* The chevron takes the room of its target, the name the rest. */
+.umsatz--phone .umsatz-list :is(td, th).data-table-expand {
+  padding-inline: 0;
+}
+
+.umsatz--phone .umsatz-list .data-table-expand-toggle {
+  margin-inline-start: -12px;
+}
+
+.umsatz--phone .umsatz-list .data-table-head-tools:has(.hf-slot) > .hf-tools {
+  display: none;
+}
+
+/* A finger's target stays 44px, its column gets back what the sign does not need. */
+.umsatz--phone .hf-funnel {
+  margin-inline: -12px;
+}
+
+.umsatz--phone .umsatz-list .hf-slot {
+  display: none;
+}
+
+/* A ring stands beside its parts, and over them on a narrow card. */
+.umsatz-ring {
+  display: contents;
 }
 
 /* D206: the days a whole-day table left out, and the first or last day waiting for an answer. */
@@ -45,37 +1086,12 @@
   gap: var(--t-space-2);
 }
 
-.umsatz-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.umsatz-table th,
-.umsatz-table td {
-  padding: var(--t-space-1) var(--t-space-2);
-  text-align: left;
-  vertical-align: middle;
-}
-
-.umsatz-table .num {
-  text-align: right;
-}
-
 .umsatz-kind {
   white-space: nowrap;
 }
 
 .umsatz-test {
   margin-left: var(--t-space-1);
-  color: var(--t-text-dim);
-}
-
-.umsatz-who {
-  display: flex;
-  flex-direction: column;
-}
-
-.umsatz-who-second {
   color: var(--t-text-dim);
 }
 
@@ -88,40 +1104,14 @@
   color: var(--t-text-dim);
 }
 
-/* How a sale is derived: glyph chips, words on hover (DESIGN.md rule 7); every figure in the drawer. */
-.umsatz-chips {
-  display: inline-flex;
-  align-items: center;
+.umsatz-derivation {
+  display: grid;
   gap: var(--t-space-1);
-  white-space: nowrap;
+  padding: var(--t-space-1) var(--t-cell-pad-x);
 }
 
-.umsatz-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.25rem;
-  color: var(--t-text-dim);
-  font-size: var(--t-font-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.umsatz-chip--waived {
-  text-decoration: line-through;
-}
-
-.umsatz-chip--ok {
-  color: var(--t-success);
-}
-
-.umsatz-chip--bad {
-  color: var(--t-danger);
-}
-
-.umsatz-lines {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-1);
+.umsatz-derivation__why {
+  margin: 0;
 }
 
 .umsatz-derivation-list {
@@ -155,6 +1145,11 @@
   flex-direction: column;
   gap: var(--t-space-3);
   max-width: 64rem;
+}
+
+/* The step with the file's own rows takes the page (S4). */
+section.umsatz-intake {
+  max-width: none;
 }
 form.umsatz-intake {
   display: grid;
@@ -226,93 +1221,6 @@ form.umsatz-intake .umsatz-intake-actions {
   margin: 0;
 }
 
-/* D203: two tabs, the KPI tiles first, the breakdowns, the calm start, the book bar only with work. */
-.umsatz-period {
-  flex-wrap: wrap;
-}
-
-.umsatz-zahlen {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-3);
-}
-
-.umsatz-compare {
-  display: flex;
-  justify-content: flex-end;
-}
-
-.umsatz-kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-  gap: var(--t-space-3);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.umsatz-kpi-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-1);
-  width: 100%;
-  padding: var(--t-space-2) var(--t-space-3);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-md);
-  background: var(--t-bg-elev);
-  text-align: left;
-  font: inherit;
-  color: inherit;
-}
-
-.umsatz-kpi-body--button {
-  cursor: pointer;
-}
-
-.umsatz-kpi-body--active {
-  border-color: var(--t-border-strong);
-  background: var(--t-bg-soft);
-}
-
-.umsatz-kpi-label,
-.umsatz-kpi-compare {
-  color: var(--t-text-dim);
-  font-size: var(--t-font-sm);
-}
-
-.umsatz-kpi-value {
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  min-height: 1.5em;
-}
-
-.umsatz-breakdowns {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-  gap: var(--t-space-4);
-}
-
-.umsatz-subhead {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  margin: 0 0 var(--t-space-1);
-  font-size: var(--t-font-sm);
-  font-weight: 600;
-  color: var(--t-text-dim);
-}
-
-.umsatz-none {
-  margin: 0;
-  color: var(--t-text-dim);
-}
-
-.umsatz-events-head {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-2);
-}
-
 .umsatz-calm {
   display: flex;
   align-items: center;
@@ -320,128 +1228,629 @@ form.umsatz-intake .umsatz-intake-actions {
   color: var(--t-text-dim);
 }
 
-.umsatz-start {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--t-space-3);
-  padding: var(--t-space-4) 0;
+/* ---- Regeln: the rows, groups and controls are the Einstellungen's own; here only the row that opens */
+.umsatz-rules .setting-row[data-key^='source:'] {
+  position: relative;
 }
 
-.umsatz-start-way {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--t-space-2);
-  padding: var(--t-space-3) var(--t-space-4);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-md);
-  background: var(--t-bg-elev);
+/* An open row keeps its own line as it was, tinted down to the end of its editor. */
+.umsatz-rules .setting-row:has(.umsatz-rules-open[aria-expanded='true'], .umsatz-rules-read) {
+  grid-template-rows: 36px auto;
+  background: var(--t-bg-soft);
+}
+
+.umsatz-rules .setting-row[data-key^='source:'] > .setting-row-status {
+  padding: 0 var(--t-space-1) var(--t-space-1) calc(16px + var(--t-space-1));
+}
+
+.umsatz-rules-open {
+  padding: 0;
+  border: 0;
+  background: none;
   color: inherit;
   font: inherit;
-  text-decoration: none;
+  text-align: start;
   cursor: pointer;
 }
 
-.umsatz-start-way:hover {
-  border-color: var(--t-border-strong);
+.umsatz-rules-read {
+  padding-inline-start: calc(16px + var(--t-space-1));
+  font-weight: inherit;
 }
 
-.umsatz--bar {
-  padding-bottom: calc(var(--t-space-4) * 3);
+/* The whole line opens the row, never its editor. */
+.umsatz-rules-open::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 44px;
 }
 
-.umsatz-bookbar {
-  position: sticky;
-  bottom: var(--t-space-2);
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--t-space-3);
-  padding: var(--t-space-2) var(--t-space-3);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-md);
-  background: var(--t-bg-elev);
-  box-shadow: var(--t-shadow-overlay);
-  animation: umsatz-arrive var(--t-motion-arrive) var(--t-ease-out);
+.umsatz-rules-open:focus-visible {
+  outline: none;
 }
 
-.umsatz-bookbar-what {
+.umsatz-rules-open:focus-visible::after {
+  border-radius: var(--t-radius-sm);
+  box-shadow: var(--t-focus-ring);
+}
+
+/* Clipped: a glyph in the middle of its turn would count as a control too wide for its column (SettingRow). */
+.umsatz-rules-arrow {
+  overflow: clip;
+}
+
+.umsatz-rules-arrow > svg {
+  display: block;
+  transition: transform var(--t-motion-hover) var(--t-ease-out);
+}
+
+.setting-row:has(.umsatz-rules-open[aria-expanded='true']) .umsatz-rules-arrow > svg {
+  transform: rotate(180deg);
+}
+
+.umsatz-rules-value {
+  color: var(--t-text-dim);
   font-variant-numeric: tabular-nums;
 }
 
-.umsatz-bookbar-outside {
-  color: var(--t-text-dim);
-  font-size: var(--t-font-sm);
+.umsatz-rules-none {
+  padding-block: var(--t-space-1);
 }
 
-@keyframes umsatz-arrive {
-  from {
-    opacity: 0;
-    transform: scale(0.98);
+/* Two columns (`settings.layout`): a row that sets its control under its name keeps the arrow beside the name. */
+.umsatz-rules .setting-row[data-stack] > .setting-row-control:has(> .settings-page-arrow) {
+  position: static;
+  padding-inline-start: calc(16px + var(--t-space-1));
+}
+
+.umsatz-rules .setting-row[data-stack] {
+  position: relative;
+}
+
+.umsatz-rules .setting-row[data-stack] .settings-page-arrow {
+  position: absolute;
+  top: 14px;
+  right: var(--t-space-0-5);
+}
+
+/* A phone: the arrow stays at the end of the name's line, the account under the name. */
+@media (max-width: 767px) {
+  .umsatz-rules.settings-topics .setting-row[data-key^='source:'] > .setting-row-control {
+    position: static;
   }
-  to {
-    opacity: 1;
-    transform: none;
+
+  .umsatz-rules .setting-row[data-key^='source:'] .umsatz-rules-arrow {
+    position: absolute;
+    top: 14px;
+    right: var(--t-space-0-5);
+  }
+
+  .umsatz-rules .setting-row:has(.umsatz-rules-open[aria-expanded='true'], .umsatz-rules-read) {
+    grid-template-rows: 28px auto auto;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .umsatz-bookbar {
-    animation: none;
+  .umsatz-rules-arrow > svg {
+    transition: none;
   }
 }
 
-.umsatz-rules {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-4);
+/* ---- «Offen» (the pick of 23.12.2026): a row per question, opened below itself on the soft ground */
+.umsatz-open {
+  gap: 0;
+  margin-block-end: var(--t-space-2);
+  padding: var(--t-space-1) 8px 8px;
 }
 
-.umsatz-rules-sources,
-.umsatz-rules-bank {
+.umsatz-open__head {
   display: flex;
-  flex-direction: column;
-  gap: var(--t-space-2);
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 12px 8px;
+}
+
+.umsatz-open__head h2 {
   margin: 0;
-  padding: 0;
-  list-style: none;
+  font-size: var(--t-font-md);
+  font-weight: 600;
 }
 
-.umsatz-rules-source-head,
-.umsatz-rules-bank li {
-  display: flex;
+.umsatz-q {
+  position: relative;
+  border-radius: var(--t-radius-md);
+}
+
+.umsatz-q + .umsatz-q {
+  margin-top: 4px;
+}
+
+.umsatz-q[data-open] {
+  background: var(--t-bg-soft);
+}
+
+.umsatz-q__row {
+  display: grid;
+  grid-template-columns: 16px minmax(72px, max-content) minmax(0, 1fr) auto 16px;
   align-items: center;
-  gap: var(--t-space-2);
+  gap: 4px 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
 }
 
-.umsatz-rules-route {
+.umsatz-q:not([data-open]) > .umsatz-q__row:hover {
+  background: var(--t-bg-soft);
+}
+
+.umsatz-q__row:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+.umsatz-q__row b {
+  font-weight: 500;
+}
+
+.umsatz-q__row svg {
+  display: block;
+}
+
+.umsatz-q__row > svg {
+  transition: transform var(--t-motion-hover) var(--t-ease-out);
+}
+
+.umsatz-q[data-open] > .umsatz-q__row > svg {
+  transform: rotate(180deg);
+}
+
+.umsatz-q__source,
+.umsatz-q__count {
   color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
+.umsatz-q__wait {
+  color: var(--t-warn);
+}
+
+.umsatz-q__done,
+.umsatz-booked svg {
+  color: var(--t-success);
+}
+
+.umsatz-q__body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 8px 12px 16px 36px;
+}
+
+.umsatz-q__hint {
+  position: absolute;
+  inset-block-start: 34px;
+  inset-inline-end: 12px;
+  z-index: 1;
+}
+
+.umsatz-work {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  gap: 20px 36px;
+}
+
+.umsatz-work__facts,
+.umsatz-work__answers {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 20px;
+  min-width: 0;
+}
+
+.umsatz-work__answers {
+  gap: 12px;
+}
+
+/* A remark never widens the column of the facts. */
+.umsatz-work__facts > .umsatz-note {
+  width: 0;
+  min-width: 100%;
+}
+
+/* ---- the tables of facts */
+.umsatz-facts {
+  max-width: calc(100% + 16px);
+  margin-inline: -8px;
+  overflow-x: auto;
+}
+
+.umsatz-facts table {
+  border-collapse: collapse;
   font-variant-numeric: tabular-nums;
 }
 
-.umsatz-rules-settings {
-  display: grid;
-  grid-template-columns: minmax(12rem, max-content) minmax(10rem, 16rem);
-  gap: var(--t-space-2) var(--t-space-3);
-  margin: 0;
-  align-items: center;
+.umsatz-facts :is(th, td) {
+  height: 32px;
+  padding: 0 0 0 14px;
+  font-weight: 400;
+  text-align: start;
+  white-space: nowrap;
 }
 
-.umsatz-rules-setting {
-  display: contents;
+.umsatz-facts :is(th, td):first-child {
+  padding-inline-start: 8px;
 }
 
-.umsatz-rules-setting dt,
-.umsatz-rules-setting dd {
-  margin: 0;
+.umsatz-facts :is(th, td):last-child {
+  padding-inline-end: 8px;
 }
 
-.umsatz-rules-setting dd {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-2);
+.umsatz-facts .is-figure {
+  text-align: end;
 }
 
-.umsatz-rules-saved {
+.umsatz-facts .is-start,
+.umsatz-facts__groups th {
+  padding-inline-start: 24px;
+}
+
+.umsatz-facts thead :is(th, td) {
+  height: 22px;
   color: var(--t-text-dim);
   font-size: var(--t-font-sm);
+}
+
+.umsatz-facts__groups th {
+  color: var(--t-text);
+  font-weight: 500;
+}
+
+.umsatz-under {
+  display: grid;
+  line-height: var(--t-lh-sm);
+  padding-block: 4px;
+}
+
+.umsatz-under > .umsatz-dim {
+  font-size: var(--t-font-sm);
+  font-weight: 400;
+}
+
+.umsatz-facts .is-total :is(th, td) {
+  font-weight: 600;
+}
+
+.umsatz-facts .is-name th {
+  height: 24px;
+  vertical-align: bottom;
+}
+
+.umsatz-facts tbody tr:has(.umsatz-facts__fold):hover > * {
+  background: var(--umsatz-tint);
+}
+
+.umsatz-facts__fold,
+.umsatz-facts__sort,
+.umsatz-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.umsatz-facts__sort {
+  min-height: 22px;
+}
+
+.umsatz-facts__fold[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+
+.umsatz-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.umsatz-facts__hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.umsatz-links {
+  display: inline-flex;
+  gap: 16px;
+}
+
+:is(.umsatz-facts__fold, .umsatz-facts__sort, .umsatz-link):focus-visible {
+  outline: none;
+  border-radius: var(--t-radius-sm);
+  box-shadow: var(--t-focus-ring);
+}
+
+/* ---- the answers */
+.umsatz-answers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-self: stretch;
+  margin-inline: -10px;
+}
+
+.umsatz-answer {
+  padding: 6px 10px;
+  border-radius: var(--t-radius-md);
+}
+
+.umsatz-answer:hover,
+.umsatz-answer[data-on] {
+  background: var(--umsatz-tint);
+}
+
+.umsatz-answer > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+
+.umsatz-answer > button[aria-disabled='true'] {
+  color: var(--t-text-dim);
+  cursor: not-allowed;
+}
+
+.umsatz-answer > button > i {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--t-border-strong);
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-elev);
+}
+
+.umsatz-answer[data-on] > button > i {
+  border-color: var(--t-text);
+}
+
+.umsatz-answer[data-on] > button > i::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: var(--t-radius-full);
+  background: var(--t-text);
+}
+
+.umsatz-answer > button:focus-visible {
+  outline: none;
+  border-radius: var(--t-radius-sm);
+  box-shadow: var(--t-focus-ring);
+}
+
+.umsatz-answer__more {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 2px 0 6px 28px;
+}
+
+.umsatz-daypick {
+  display: grid;
+  grid-template-columns: minmax(24px, max-content) max-content;
+  align-items: center;
+  gap: 8px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.umsatz-daypick .date-field {
+  width: 132px;
+  color: var(--t-text);
+}
+
+/* An act that prepares is filled ink; brass is for the one that books. */
+.btn.umsatz-take {
+  background: var(--t-text);
+  color: var(--t-bg-elev);
+}
+
+.umsatz-open .btn--ghost[aria-disabled='true'] {
+  color: var(--t-text-dim);
+  cursor: not-allowed;
+}
+
+.umsatz-open .btn:not(.btn--ghost)[aria-disabled='true'] {
+  border-color: var(--t-border-strong);
+  background: none;
+  color: var(--t-text-dim);
+  cursor: not-allowed;
+}
+
+.umsatz-note {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px 10px;
+}
+
+.umsatz-note > svg {
+  margin-top: 2px;
+  color: var(--t-warn);
+}
+
+.umsatz-note--bad > svg {
+  color: var(--t-danger);
+}
+
+.umsatz-note p {
+  max-width: 64ch;
+  margin: 0;
+}
+
+.umsatz-said {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.umsatz-said b {
+  font-weight: 600;
+}
+
+.umsatz-after,
+.umsatz-booked,
+.umsatz-proposal,
+.umsatz-proposal__who,
+.umsatz-proposal__acts {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.umsatz-after,
+.umsatz-proposal {
+  flex-wrap: wrap;
+}
+
+.umsatz-booked,
+.umsatz-proposal__who {
+  gap: 8px;
+}
+
+.umsatz-proposal {
+  margin-inline-end: 32px;
+  padding: 10px 14px;
+  border: 1px dashed var(--t-border-strong);
+  border-radius: var(--t-radius-md);
+}
+
+.umsatz-proposal b {
+  flex: 1 1 auto;
+  font-weight: 500;
+}
+
+.umsatz-effect {
+  display: grid;
+  grid-template-columns: fit-content(64%) auto;
+  justify-content: start;
+  gap: 0 16px;
+  margin: 0;
+}
+
+.umsatz-effect > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: 32px;
+}
+
+.umsatz-effect dt {
+  color: var(--t-text-dim);
+}
+
+.umsatz-effect dd {
+  margin: 0;
+}
+
+.umsatz-rule-line {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+  min-height: 40px;
+  padding-inline-end: 12px;
+}
+
+@media (max-width: 1000px) {
+  .umsatz-work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.umsatz--phone .umsatz-q__row {
+  grid-template-columns: 16px minmax(0, 1fr) 16px;
+}
+
+.umsatz--phone .umsatz-q__row > :is(b, .umsatz-q__count) {
+  grid-column: 2;
+}
+
+.umsatz--phone .umsatz-q__row > svg {
+  grid-area: 1 / 3;
+}
+
+.umsatz--phone .umsatz-q__body {
+  padding: 6px 12px 14px;
+}
+
+.umsatz--phone .umsatz-q__row {
+  min-height: 44px;
+}
+
+.umsatz--phone .umsatz-open :is(.btn, .umsatz-link, .umsatz-facts__fold, .umsatz-answer > button) {
+  min-height: 44px;
+}
+
+.umsatz--phone .umsatz-q__hint {
+  inset-block-start: 40px;
+  inset-inline-end: 6px;
+}
+
+.umsatz--phone .umsatz-rule-line {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.umsatz--phone .umsatz-rule-line > :first-child {
+  grid-column: 1 / -1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .umsatz-q__row > svg {
+    transition: none;
+  }
+}
+
+.umsatz-answered {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0 var(--t-space-2);
+  list-style: none;
+}
+
+.umsatz--phone .umsatz-facts :is(th, td):not(:first-child):not(.is-start) {
+  padding-inline-start: 10px;
+}
+
+.umsatz--phone .umsatz-facts :is(th, td).is-start:not(:first-child) {
+  padding-inline-start: 16px;
 }

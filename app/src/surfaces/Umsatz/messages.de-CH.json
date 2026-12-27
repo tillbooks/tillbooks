@@ -4,14 +4,11 @@
   },
   "umsatz": {
     "title": "Umsatz",
-    "denied": "Abrechnungsereignisse prüfen braucht das Recht zu buchen.",
     "loadFile": "Datei laden",
     "loadFileContext": "Eine till-settlement-Datei oder ein CSV- oder XLSX-Export, geprüft vor dem Buchen",
     "closeFile": "Datei schliessen",
     "book": "Buchen",
     "booked": "{count} gebucht",
-    "checkPayouts": "Auszahlungen",
-    "checkVat": "MWST",
     "check": {
       "payouts": {
         "ok": "Jede Auszahlung ist durch die gebuchten Ereignisse erklärt",
@@ -21,15 +18,27 @@
         "gap": "Auszahlung vom {day}: {amount} nicht durch ihre Ereignisse erklärt",
         "test": "Auszahlung vom {day}: {amount} aus Testzahlungen, nicht gebucht",
         "skipped": "Auszahlung vom {day}: {amount} bleiben auf dem Durchlaufkonto (Reserve)",
-        "opening": "Auszahlung vom {day}: {amount} aus der Zeit vor dem Startdatum (Eröffnungssaldo)"
+        "opening": "Auszahlung vom {day}: {amount} aus der Zeit vor dem Startdatum (Eröffnungssaldo)",
+        "open": {
+          "one": "{count} Auszahlung ungeklärt",
+          "other": "{count} Auszahlungen ungeklärt"
+        },
+        "unchecked": {
+          "one": "{count} Auszahlung nicht prüfbar",
+          "other": "{count} Auszahlungen nicht prüfbar"
+        },
+        "note": {
+          "one": "{count} Auszahlung mit Hinweis",
+          "other": "{count} Auszahlungen mit Hinweis"
+        }
       },
       "vat": {
-        "ok": "Die MWST der einbezogenen Ereignisse steht im Buch",
         "differs": "{count} einbezogene Ereignisse tragen eine andere MWST als das Buch",
-        "unknown": "Kein einbezogenes Ereignis trägt MWST"
+        "wrong": "{count} mit anderer MWST"
       }
     },
-    "empty": "Keine Abrechnungsereignisse in dieser Periode",
+    "unsplit": "Auszahlungen nicht aufgeteilt, als Ganzes gezählt: {entries}",
+    "empty": "Keine Abrechnungen in dieser Periode",
     "caption": "Abrechnungsereignisse vom {from} bis {to}",
     "col": {
       "day": "Datum",
@@ -51,7 +60,8 @@
       "reserve": "Reserve",
       "bank_payout": "Auszahlung",
       "bank_payout_summary": "Auszahlung",
-      "other": "Anderes"
+      "other": "Anderes",
+      "reversal": "Storno"
     },
     "status": {
       "booked": "Gebucht",
@@ -65,8 +75,12 @@
     "test": "Testzahlung",
     "outsidePeriod": "Ausserhalb dieser Periode: gezeigt, damit nichts ungesehen gebucht wird, hier nicht gezählt",
     "masked": "Zahlende Person verborgen",
+    "ignore": "Ignorieren",
     "include": "Einbeziehen",
     "refusal": {
+      "board_full": "Es haben höchstens 40 Grafiken Platz. Entferne zuerst eine.",
+      "board_would_be_empty": "Eine Grafik bleibt stehen.",
+      "board": "Nicht gespeichert. Die gespeicherte Ansicht steht wieder da.",
       "settlement_source_missing": "Es ist keine Abrechnungsquelle gespeichert. Lade eine Abrechnungsdatei oder speichere die Quelle unter Bankkonten.",
       "settlement_template_missing": "Diese Quelle hat noch keine Buchungsvorlage.",
       "settlement_template_incomplete": "Die Buchungsvorlage ordnet nicht jede Art dieser Datei zu.",
@@ -102,6 +116,7 @@
       "yes": "ja",
       "no": "nein",
       "field": {
+        "email": "E-Mail",
         "gross": "Brutto",
         "vat": "MWST",
         "net": "Netto",
@@ -126,7 +141,8 @@
         "transferId": "Transfer",
         "payoutId": "Auszahlung",
         "document": "Beleg",
-        "trimmed": "Gekürzt"
+        "trimmed": "Gekürzt",
+        "eventId": "Ereignis"
       }
     },
     "noId": "Ohne ID",
@@ -279,30 +295,30 @@
     },
     "periodState": {
       "to_book": "zu buchen",
-      "booked": "gebucht",
-      "empty": "leer"
+      "waits_payout": "wartet auf Auszahlung",
+      "booked": "gebucht"
     },
     "events": "Ereignisse",
     "showAll": "Alle zeigen",
     "start": {
-      "label": "Umsatz hereinholen",
-      "file": "Datei laden",
-      "connect": "Quelle verbinden"
+      "connect": "Quelle verbinden",
+      "connectContext": "Zu den Bankkonten, wo du eine Quelle speicherst"
     },
-    "bookBar": "Buchen",
-    "bookBarWhat": "{count} Ereignisse: {net} Umsatz, {vat} MWST",
+    "bookBar": {
+      "sales": {
+        "one": "{count} Verkauf: {net} Umsatz, {vat} MWST",
+        "other": "{count} Verkäufe: {net} Umsatz, {vat} MWST"
+      },
+      "events": {
+        "one": "{count} Ereignis: {net} Umsatz, {vat} MWST",
+        "other": "{count} Ereignisse: {net} Umsatz, {vat} MWST"
+      }
+    },
     "booking": "Bucht",
     "answeredBy": "{who}, {at}",
     "figures": {
       "kpis": "Kennzahlen",
-      "turnover": "Umsatz exkl. MWST",
-      "vat": "MWST aus Abrechnungen",
-      "sales": "Anzahl Verkäufe",
-      "average": "Durchschnittlicher Verkauf",
-      "payouts": "Auszahlungen",
       "toBook": "Zu buchen",
-      "toBookValue": "{count}",
-      "toBookAmount": "{net} Umsatz, {vat} MWST",
       "compareLabel": "Vergleich",
       "compareWord": {
         "previous_period": "Vorperiode",
@@ -312,13 +328,14 @@
       "fromZero": "neu gegenüber {word}",
       "delta": "{sign}{pct} % gegenüber {word} ({value})",
       "hint": {
-        "turnover": "Summe der Erlöskonten 3xxx ohne MWST, wie sie im Buch stehen.\nMWST-Abrechnung: Ziffer 200, steuerbar Ziffer 299.\nZu Buchendes zählt erst nach dem Buchen.",
+        "turnover": "Summe der Erlöskonten 3xxx ohne MWST, wie sie im Buch stehen.\nMWST-Abrechnung: Ziffer 200 minus Ziffer 235, steuerbar Ziffer 299.\nZu Buchendes zählt erst nach dem Buchen.",
         "vat": "Umsatzsteuer auf 2200 aus den Verkäufen und Rückerstattungen deiner Abrechnungen: Ziffer {lines}.\nMWST auf diesen Verkäufen abzüglich der Vorsteuer auf ihren Gebühren {input} (Ziffer {inLines}): {net}.",
         "sales": "Verkäufe aus deinen Abrechnungen, die im Buch stehen: gebucht in der Periode und bis zu ihrem Ende nicht storniert.\nRechnungen und Buchungen von Hand zählen zum Umsatz, nicht hier. Eine Rückerstattung mindert den Umsatz.",
         "average": "Erlös dieser Verkäufe ohne MWST, geteilt durch ihre Anzahl.",
         "payouts": "Was vom Durchlaufkonto {clearing} aufs Bankkonto ging.\nKein Umsatz: Der Umsatz kommt aus den Verkäufen.",
         "toBook": "Ereignisse der Periode, die Buchen ins Buch bringt.\nEin Klick zeigt nur sie.",
-        "vatSaldo": "Umsatzsteuer auf 2200 aus den Verkäufen und Rückerstattungen deiner Abrechnungen, so wie sie in Rechnung gestellt ist: Ziffer {lines}.\nMit der Saldosteuersatzmethode ziehst du keine Vorsteuer ab."
+        "vatSaldo": "Umsatzsteuer auf 2200 aus den Verkäufen und Rückerstattungen deiner Abrechnungen, so wie sie in Rechnung gestellt ist: Ziffer {lines}.\nMit der Saldosteuersatzmethode ziehst du keine Vorsteuer ab.",
+        "fees": "Vorsteuer auf 1170 und 1171 aus den Gebühren deiner Abrechnungen: Ziffer {lines}."
       },
       "source": {
         "invoices": "Rechnungen",
@@ -327,67 +344,453 @@
       "noCustomer": "Ohne Angabe",
       "restCustomers": "{count} weitere",
       "byMonth": "Nach Monat",
-      "bySource": "Nach Quelle",
-      "byCustomer": "Nach Kunde",
-      "none": "Kein Umsatz",
       "vatBilled": "MWST in Rechnung gestellt",
-      "fromSettlement": "davon {amount} aus Abrechnungen"
+      "fees": "Vorsteuer auf Gebühren",
+      "salesValue": "{count}, im Schnitt {average}",
+      "thisPeriod": "Diese Periode",
+      "customer": "Kunde",
+      "sourceName": "Quelle",
+      "share": "Anteil",
+      "showAll": "Alle {count} zeigen"
     },
     "rules": {
-      "templates": "Buchungsvorlage",
-      "noSource": "Keine Quelle",
-      "editTemplate": "Vorlage bearbeiten",
-      "settings": "Verhalten",
-      "saved": "Gespeichert",
+      "templates": "Buchungsvorlagen",
+      "notReadable": "Dafür fehlt dir das Recht",
+      "noTemplate": "Noch keine Vorlage",
+      "clearing": "Durchlaufkonto {account}",
+      "settlements": "Abrechnungen",
+      "view": "Ansicht",
+      "payouts": "Auszahlungen",
       "bankRules": "Buchungsregeln der Bank",
-      "openBankRules": "Buchungsregeln",
-      "openBankRulesContext": "Bankeingang, Buchungsregeln",
-      "noBankRule": "Keine Regel für Auszahlungen",
-      "setting": {
-        "review_period": {
-          "label": "Zeitraum beim Öffnen",
-          "quarter": "Quartal",
-          "month": "Monat",
-          "year": "Jahr"
-        },
-        "test_events": {
-          "label": "Testzahlungen",
-          "skip": "Nicht buchen",
-          "book": "Buchen"
-        },
-        "test_fees": {
-          "label": "Gebühren auf Testzahlungen",
-          "book": "Buchen",
-          "skip": "Nicht buchen"
-        },
-        "pull_mode": {
-          "label": "Feed abholen",
-          "manual": "Von Hand",
-          "daily": "Täglich"
-        },
-        "agent_sees_email": {
-          "label": "E-Mail für den Agenten",
-          "masked": "Verborgen",
-          "shown": "Sichtbar"
-        }
+      "start": {
+        "label": "Startansicht für alle",
+        "till": "Entwurf von TILL",
+        "mine": "Meine jetzige Ansicht",
+        "none": "noch nicht angepasst",
+        "set": "Vom {at}"
       }
     },
-    "bookBarOutside": "davon {count} ausserhalb"
+    "bookBarOutside": "davon {count} ausserhalb",
+    "entries": {
+      "booking": "Buchung",
+      "date": "Datum",
+      "document": "Beleg",
+      "text": "Text",
+      "amount": "Betrag",
+      "more": "{count} weitere zeigen",
+      "of": "Buchungen: {name}"
+    },
+    "board": {
+      "exclVat": "exkl. MWST",
+      "months": "Monate",
+      "close": "Schliessen",
+      "net": "Netto",
+      "gross": "Brutto",
+      "nobody": "Ohne Kunde",
+      "noBookings": "Keine Buchungen in diesem Zeitraum",
+      "note": {
+        "nothing_booked": "{name}: nichts gebucht",
+        "nothing_together": "Keine Buchung passt zu allen Filtern",
+        "also_called": "{name}: auch als {others} gebucht",
+        "also_called_hidden": "{name}: auch unter anderer E-Mail gebucht",
+        "clearing_shared": "{name}: Auszahlungen nicht zuteilbar, Konto {account} gehört auch zu {others}",
+        "clearing_moved": "Nicht mitgezählt: {account}"
+      },
+      "showAll": "Alle {count} zeigen",
+      "bookingsCount": "{count} Buchungen",
+      "partOf": "{count} von {of}",
+      "by": {
+        "month": "Monat",
+        "quarter": "Quartal",
+        "source": "Quelle",
+        "account": "Konto",
+        "customer": "Kunde",
+        "none": "Total"
+      },
+      "view": {
+        "mine": "Meine Ansicht",
+        "month": "Nach Monat",
+        "source": "Nach Quelle",
+        "account": "Nach Konto",
+        "customer": "Nach Kunde"
+      },
+      "views": "Ansicht",
+      "running": "läuft noch",
+      "until": "bis {date}",
+      "summary": "{name}, jeder Wert öffnet seine Buchungen",
+      "hintToBook": "Ereignisse der Periode, die Buchen ins Buch bringt.",
+      "agent": "Agent",
+      "agentLabel": "Dem Agenten sagen, wie «{name}» aussehen soll",
+      "agentPlaceholder": "z.B. nach Konto, als Kreis",
+      "agentSend": "Neu zeichnen",
+      "notUnderstood": "Das kann TILL nicht lesen. Versuch es so: nach Konto · als Linie · mit Vorjahr",
+      "move": "{name} verschieben",
+      "moveHint": "Ziehen oder Pfeiltasten",
+      "edit": "Anpassen",
+      "remove": "Entfernen",
+      "size": "{name} vergrössern oder verkleinern",
+      "keep": "In «Meine Ansicht» aufnehmen",
+      "mark": {
+        "new": "Neu vom Agenten, Klick: gesehen",
+        "changed": "Vom Agenten geändert, Klick: gesehen"
+      },
+      "width": {
+        "quarter": "Viertel",
+        "half": "Halb",
+        "most": "Drei Viertel",
+        "full": "Ganz"
+      },
+      "height": {
+        "1": "Niedrig",
+        "2": "Mittel",
+        "3": "Hoch"
+      },
+      "editName": "{name} anpassen",
+      "tab": {
+        "data": "Daten",
+        "look": "Aussehen"
+      },
+      "edit_": {
+        "type": "Diagramm",
+        "shows": "Zeigt",
+        "by": "Nach",
+        "split": "Aufgeteilt",
+        "only": "Nur",
+        "period": "Zeitraum",
+        "compare": "Vergleich",
+        "title": "Titel",
+        "lead": "Total gross",
+        "top": "Zeilen",
+        "palette": "Farben",
+        "width": "Breite",
+        "height": "Höhe",
+        "place": "Platz"
+      },
+      "type": {
+        "bar": "Säulen",
+        "rows": "Balken",
+        "line": "Linie",
+        "area": "Fläche",
+        "donut": "Kreis",
+        "stack": "Gestapelt",
+        "number": "Zahl",
+        "table": "Liste"
+      },
+      "palette": {
+        "geldfluss": "Blau",
+        "ocker": "Ocker",
+        "tinte": "Tinte",
+        "bunt": "Bunt"
+      },
+      "periodOf": {
+        "page": "Wie die Seite",
+        "this_month": "Dieser Monat",
+        "this_quarter": "Dieses Quartal",
+        "this_year": "Dieses Jahr",
+        "last_12_months": "Letzte 12 Monate",
+        "last_year": "Letztes Jahr",
+        "custom": "Eigener Zeitraum"
+      },
+      "no": "Nein",
+      "all": "Alle",
+      "everything": "Alles",
+      "forward": "Nach vorn",
+      "back": "Nach hinten",
+      "dropMeasure": "{name} weglassen",
+      "addMeasure": "Zweiter Wert dazu",
+      "from": "Von",
+      "to": "Bis",
+      "rangeOrder": "Bis liegt vor Von",
+      "rangeLong": "Höchstens zwei Jahre",
+      "ownPeriod": "Eigener Zeitraum",
+      "add": "Neue Grafik",
+      "ownChart": "Eigene Grafik",
+      "chart": "Grafik",
+      "figure": "Kennzahl",
+      "twelve": "12 Monate",
+      "lastStays": "Die letzte Grafik bleibt stehen",
+      "reset": "Zurück auf Standard",
+      "emptyFigures": "Kennzahlen mit 0",
+      "empty": {
+        "show": "Zeigen",
+        "hide": "Ausblenden"
+      },
+      "openEntry": "Buchung öffnen"
+    },
+    "why": {
+      "template_skip": "Die Vorlage bucht diese Art nicht hier",
+      "needs_attention": "Die Vorlage bucht diese Art nicht: schau sie an",
+      "zero_amount": "Es bewegt kein Geld",
+      "event_amended": "Schon mit anderen Zahlen gebucht; die Buchung bleibt, korrigiere sie mit einer Korrekturbuchung",
+      "vat_not_exact": "Die MWST passt nicht auf den Rappen zum Steuersatz",
+      "vat_unmapped": "Trägt MWST, die Vorlage bucht diese Art aber ohne Steuercode",
+      "vat_not_bookable": "Der Steuercode bucht bei deiner MWST-Methode keine Steuer",
+      "vat_outside_duty": "An diesem Tag ist die Firma nicht MWST-pflichtig, der Verkauf zeigt aber MWST",
+      "vat_purchase_unknown": "Die Firma ist nicht mehr MWST-pflichtig, und TILL findet den Einkauf nicht: Buche die Rückzahlung von Hand",
+      "vat_account_missing": "Im Kontenplan fehlt das MWST-Konto dieses Steuercodes",
+      "attachment_failed": "Ein Beleg liess sich nicht anhängen, darum nicht gebucht",
+      "attachment_not_linked": "Gebucht, aber ein Beleg liess sich nicht anhängen",
+      "period_locked": "Die Periode dieses Tages ist gesperrt",
+      "vat_return_ready": "Die MWST-Abrechnung dieser Zeit ist schon exportiert oder eingereicht",
+      "before_from_date": "Liegt vor dem Startdatum der Quelle",
+      "test_event": "Gehört zu einer Testzahlung",
+      "handled_outside": "Als ausserhalb erledigt markiert",
+      "ignored": "Von einer Person ignoriert",
+      "with_payout": "Wird mit seiner Auszahlung gebucht",
+      "reading_waits": "Die Quelle wird auf zwei Arten gelesen: Wartet, bis jemand sagt, welche für diesen Tag zählt",
+      "reading_outside": "Für diesen Tag zählt die andere Art, die Quelle zu lesen",
+      "invoice_waits": "Trägt die Nummer einer Rechnung von dir: Wartet, bis jemand sagt, ob der Verkauf sie bezahlt",
+      "pair_waits": "Eine andere Quelle bucht auch Umsatz: Wartet, bis jemand sagt, ob das ihre Zahlung ist",
+      "already_on_books": "Steht schon in den Büchern",
+      "same_id_open": "Ein offener Verkauf hat dieselbe ID und andere Zahlen: Buche zuerst ihn",
+      "settlement_template_incomplete": "Die Vorlage dieser Quelle nennt diese Art nicht mehr",
+      "clearing_account_unusable": "Das Durchlaufkonto dieses Tages ist archiviert",
+      "contra_is_clearing": "Dieses Konto ist an diesem Tag selbst das Durchlaufkonto",
+      "settlement_template_invalid": "Die Vorlage dieser Quelle passt nicht mehr: Prüfe ihre Konten",
+      "refs_truncated": "Seine Angaben waren zu lang zum Aufbewahren: Wird mit der nächsten Datei gebucht",
+      "pays_invoice": "Bezahlt eine Rechnung von dir: als Zahlung gebucht, nicht als Umsatz",
+      "duplicate_id": "Diese ID steht zweimal in der Datei",
+      "missing_id": "Ohne ID",
+      "id_too_long": "Die ID ist zu lang",
+      "invalid_day": "Das Datum lässt sich nicht lesen",
+      "invalid_amount": "Der Betrag lässt sich nicht lesen",
+      "currency_mismatch": "Nicht in der Währung des Buchs"
+    },
+    "open": {
+      "title": "Offen",
+      "waits": "Wartet auf deine Antwort",
+      "answered": "Beantwortet",
+      "answeredOn": "beantwortet am {day}",
+      "toBook": "Beantwortet, zu buchen",
+      "count": {
+        "one": "{count} wartet",
+        "other": "{count} warten",
+        "toBook": "{count} zu buchen"
+      },
+      "allSales": "Alle {count} Verkäufe mit Rechnungsnummer zeigen",
+      "noRight": "Dafür fehlt dir das Recht zu buchen",
+      "take": "Übernehmen",
+      "leave": "Lassen",
+      "agent": "Agent",
+      "book": "Buchen: {count}, {amount}",
+      "bookOf": "Buchen, {source}: {count}, {amount}",
+      "booked": "{count} gebucht, {amount}",
+      "undo": "Antwort zurücknehmen",
+      "rules": "Regeln, {source}",
+      "notBooked": {
+        "one": "{count} Verkauf ist nicht gebucht: {why}",
+        "other": "{count} Verkäufe sind nicht gebucht: {why}"
+      },
+      "notBookedFees": {
+        "one": "{count} Ereignis ist nicht gebucht: {why}",
+        "other": "{count} Ereignisse sind nicht gebucht: {why}"
+      },
+      "effect": "Was die Antwort bewirkt",
+      "total": "Total",
+      "cause": {
+        "choose": "Wähle zuerst eine Antwort",
+        "from": "Der erste Tag fehlt",
+        "inverted": "Bis liegt vor Von",
+        "bookedPair": "Schon gebucht. Unter Regeln änderst du die Antwort für alles, was noch kommt",
+        "bookedSale": "Schon gebucht. Storniere zuerst die Zahlung oder die Buchung",
+        "refused": "So lässt sich die Antwort nicht übernehmen"
+      },
+      "col": {
+        "day": "Tag",
+        "first": "Erster Tag",
+        "last": "Letzter Tag",
+        "sales": "Verkäufe",
+        "payments": "Zahlungen",
+        "count": "Anzahl",
+        "number": "Nummer",
+        "vat": "MWST CHF",
+        "vatOf": "MWST {amount}"
+      },
+      "shared": {
+        "caption": "Tage, die beide zeigen",
+        "total": "{count} gemeinsame Tage",
+        "other": "{count} andere Tage",
+        "equal": "{count} gleiche Tage"
+      },
+      "left": {
+        "sales": "Offene Verkäufe",
+        "invoices": "Zahlungen von Rechnungen",
+        "fees": "Gebühren und übrige Ereignisse"
+      },
+      "days": {
+        "title": "Welche Tage zählen aus dieser Datei?",
+        "hint": "Feed und Datei zeigen dieselbe Quelle. Ein Tag zählt aus einem von beiden. TILL zeigt die Zahlen und entscheidet nichts.",
+        "feed": "Feed",
+        "file": "Datei",
+        "fileBy": "Datei nach {columns}",
+        "inBook": "Im Buch, {door}",
+        "inFile": "Wartet, {door}",
+        "from": "von",
+        "to": "bis",
+        "openEnd": "offen",
+        "theFeed": "der {door}",
+        "theFile": "die {door}",
+        "counts": "Zählt",
+        "isBooked": "Gebucht",
+        "outside": "Ausserhalb",
+        "answer": {
+          "days": "Diese Tage",
+          "beside": "Beide haben eigene Verkäufe",
+          "never": "Nur zum Vergleichen"
+        },
+        "said": {
+          "from": "{file} zählt ab {from}, {other} an allen anderen Tagen",
+          "fromTo": "{file} zählt vom {from} bis {to}, {other} an allen anderen Tagen",
+          "beside": "{other} und {file} zählen beide, an jedem Tag",
+          "never": "{file} zählt nicht, sie diente dem Vergleich"
+        },
+        "held": "Abgelehnt: In diesen Tagen hält das Buch schon Verkäufe ({door}). Wähle andere Tage, oder storniere ihre Buchungen mit deren eigenem Datum und markiere die Verkäufe als ausserhalb erledigt.",
+        "heldOwn": "Abgelehnt: Es sind Verkäufe gebucht ({door}), die dann ausserhalb stehen. Wähle andere Tage, oder storniere ihre Buchungen mit deren eigenem Datum und markiere die Verkäufe als ausserhalb erledigt.",
+        "takeIn": "Aufnehmen",
+        "putBack": "Zurücklegen",
+        "takeInOne": "{number}, {amount} aufnehmen",
+        "putBackOne": "{number}, {amount} zurücklegen"
+      },
+      "pair": {
+        "title": "Zeigt {source} eigene Verkäufe oder nur, wie die Verkäufe von {other} bezahlt wurden?",
+        "hint": "Buchen beide Umsatz, zählt derselbe Verkauf zweimal. Eine Zahlung geht ohne MWST auf das Durchlaufkonto von {other}.",
+        "from": "ab",
+        "clearing": "Durchlaufkonto {account}",
+        "own": "Eigener Umsatz",
+        "ofVat": "davon MWST",
+        "waits": "Wartet",
+        "inBook": "{source}, im Buch",
+        "waitsOf": "{source}, wartet",
+        "unread": {
+          "one": "{count} Zahlung wartet: Der Verkauf dazu steht in einer Datei von {other}, die noch nicht gebucht ist",
+          "other": "{count} Zahlungen warten: Die Verkäufe dazu stehen in einer Datei von {other}, die noch nicht gebucht ist"
+        },
+        "every": "Alle {count}",
+        "waitsHint": "Die Nummer nennt keinen Verkauf von {other} eindeutig, sie steht dort nur als Kennung einer Zeile, oder der Verkauf liegt vor dem ersten Tag deiner Antwort. Sag, was es ist: TILL rät nicht.",
+        "sameNumber": "davon bei {other}",
+        "answer": {
+          "payments": "{source} zeigt Zahlungen von {other}",
+          "both": "Beides, nach der Nummer",
+          "own": "Beide zeigen eigene Verkäufe"
+        },
+        "said": {
+          "payments": "{source} zeigt ab {from} Zahlungen von {other}",
+          "paymentsAlways": "{source} zeigt Zahlungen von {other}",
+          "both": "{source} zeigt ab {from} beides, nach der Nummer",
+          "bothAlways": "{source} zeigt beides, nach der Nummer",
+          "own": "{source} und {other} zeigen eigene Verkäufe"
+        },
+        "bothBefore": "Vor dem {from} haben beide Umsatz, und er bleibt so gebucht: {count} Verkäufe über {amount} von {source}, {otherCount} über {otherAmount} von {other}. Ist es dasselbe Geld, wähle einen früheren Tag.",
+        "noSale": {
+          "one": "{month}: {count} Zahlung, {amount}, und kein gebuchter Verkauf bei {other}",
+          "other": "{month}: {count} Zahlungen, {amount}, und kein gebuchter Verkauf bei {other}"
+        },
+        "one": {
+          "payment_of": "Zahlung",
+          "own": "Eigener Verkauf"
+        },
+        "otherwise": {
+          "booked_beside": "Schon als Umsatz von {source} gebucht. Die Antwort ändert das nicht; TILL nennt es, bis es storniert ist.",
+          "booked_unplaced": "Schon als Umsatz von {source} gebucht, und offen ist, ob es Zahlungen von {other} sind. TILL nennt es, bis jemand es sagt oder die Buchung storniert ist.",
+          "own_as_payment": "Schon als Zahlungen von {other} gebucht, und nach der Antwort sind es eigene Verkäufe von {source}. Der Umsatz fehlt; TILL nennt es, bis die Buchung storniert ist oder jemand sagt, dass es Zahlungen sind.",
+          "payment_unplaced": "Schon als Zahlungen von {other} gebucht, und nach der Antwort ist offen, ob es welche sind. TILL nennt es, bis jemand es sagt oder die Buchung storniert ist.",
+          "payment_elsewhere": "Schon als Zahlungen von {other} gebucht, und nach der Antwort gehören sie zu einer anderen Quelle. TILL nennt es, bis die Buchung storniert ist."
+        }
+      },
+      "sale": {
+        "title": "Zahlt dieser Verkauf die Rechnung {number}?",
+        "refundTitle": "Zahlt diese Rückerstattung die Gutschrift zu {number} aus?",
+        "hint": "Die Nummer des Verkaufs gehört zu einer Rechnung in TILL. Zahlt er sie, entsteht kein neuer Umsatz.",
+        "saleAt": "Zahlung bei {source}",
+        "refundAt": "Rückerstattung bei {source}",
+        "invoiceTo": "Rechnung an {who}",
+        "invoiceToNobody": "Rechnung",
+        "creditTo": "Gutschrift an {who}",
+        "creditToNobody": "Gutschrift",
+        "openOf": "Davon offen",
+        "answer": {
+          "pays": "Zahlt die Rechnung",
+          "paysOne": "Zahlt {number}",
+          "credit": "Zahlt die Gutschrift aus",
+          "own": "Eigener Verkauf",
+          "ownRefund": "Eigene Rückerstattung",
+          "left_out": "Auslassen"
+        },
+        "said": {
+          "pays": "Der Verkauf zahlt die Rechnung {number}",
+          "credit": "Die Rückerstattung zahlt die Gutschrift {number} aus",
+          "own": "Eigener Verkauf",
+          "left_out": "Ausgelassen"
+        },
+        "invoice": "Rechnung {number}",
+        "credit": "Gutschrift {number}",
+        "settled": "{amount} bezahlt",
+        "staysOpen": "offen, {amount}",
+        "stillOpen": "Noch offen",
+        "openAfter": "Danach offen",
+        "willSettle": "{amount} werden bezahlt",
+        "willSettleAll": "wird bezahlt",
+        "rest": "Bleibt auf dem Durchlaufkonto",
+        "newTurnover": "Neuer Umsatz",
+        "none": "keiner",
+        "vat": "MWST",
+        "clearing": "Durchlaufkonto {account}",
+        "until": "{amount}, bis es jemand bucht",
+        "settledAll": "bezahlt"
+      },
+      "rule": {
+        "days": "Tage",
+        "pair": "Mit {other}",
+        "numbers": "Rechnungsnummern",
+        "numbersHint": "Trägt ein Verkauf die Nummer einer Rechnung: jedes Mal fragen, nie fragen, oder bei genau dem offenen Betrag bezahlen.",
+        "ask": "Fragen",
+        "own": "Eigene",
+        "till": "Von TILL",
+        "change": "Ändern",
+        "answer": "Antworten"
+      },
+      "refusal": {
+        "reading_days_held": "In diesen Tagen hält das Buch schon Verkäufe.",
+        "reading_unknown": "Diese Datei gibt es in der Quelle nicht mehr.",
+        "reading_which": "Die Quelle wird auf mehr als zwei Arten gelesen: sag, welche an diesen Tagen aufhört.",
+        "reading_rows_unknown": "Diese Zeile steht nicht mehr ausserhalb.",
+        "reading_unanswered": "Diese Zeilen warten noch auf eine Antwort für die Datei.",
+        "sales_changed": "Seit der Anzeige hat sich etwas geändert. Hier steht jetzt, was gebucht würde.",
+        "sale_not_open": "Dieser Verkauf ist nicht mehr offen: Er ist gebucht oder ausgelassen.",
+        "sale_invoice_paid": "An dieser Rechnung ist nichts mehr offen.",
+        "sale_invoice_unknown": "Diese Rechnung gibt es nicht mehr.",
+        "sale_invoice_currency": "Die Rechnung ist in einer anderen Währung. Erfasse ihre Zahlung von Hand und lass den Verkauf aus.",
+        "sale_amount": "Nur ein Verkauf mit Geldeingang zahlt eine Rechnung, nur eine Rückerstattung eine Gutschrift aus.",
+        "sale_booked": "Der Verkauf ist als Umsatz gebucht. Storniere zuerst seine Buchung, mit ihrem Datum.",
+        "sale_booked_payment": "Der Verkauf ist als Zahlung einer anderen Quelle gebucht. Ist er ein eigener Verkauf, storniere zuerst diese Buchung.",
+        "sale_booked_with_payout": "Der Verkauf ist mit seiner Auszahlung gebucht. Mach zuerst diese Buchung rückgängig.",
+        "sale_reversed_payment": "Die Buchung dieses Verkaufs wurde storniert, und ein Verkauf wird nur einmal eingelesen. Buche die Zahlung von Hand und verknüpfe sie mit dem Verkauf.",
+        "sale_reversed_own": "Die Buchung dieses Verkaufs wurde storniert, und ein Verkauf wird nur einmal eingelesen. Buche den Umsatz von Hand und verknüpfe ihn mit dem Verkauf.",
+        "sale_paid": "Der Verkauf hat eine Rechnung bezahlt. Storniere zuerst jene Zahlung.",
+        "sale_no_answer": "Zu diesem Verkauf gibt es keine Antwort.",
+        "person_decides": "Das entscheidet eine Person.",
+        "settlement_template_missing": "Eine der Quellen hat noch keine Buchungsvorlage. Sie steht unter Regeln."
+      },
+      "toBookOf": "{source}: {count} beantwortet, {amount}",
+      "withPayout": "{count} zählen, {amount}, gebucht mit der Auszahlung"
+    }
   },
   "help": {
     "Umsatz": {
       "title": "Umsatz",
-      "body": "Umsatz zeigt deinen Umsatz einer Periode aus dem Buch: Umsatz ohne MWST, MWST aus Abrechnungen, Verkäufe, Auszahlungen und was noch zu buchen ist, je gegen die Vorperiode oder das Vorjahr, dazu nach Monat, Quelle und Kunde. Fahr über eine Kennzahl, und du siehst, woher sie kommt. Eine Auszahlung ist nie Umsatz. Darunter stehen die Ereignisse deines Zahlungsanbieters vor dem Buchen: Ignoriere, was nicht ins Buch soll, oder beziehe es wieder ein, ohne Grund; TILL hält fest, wer und wann. Ist etwas zu buchen, erscheint unten die Leiste mit Buchen. Ohne Quelle lädst du eine Datei oder verbindest eine Quelle. Unter Regeln stehen Vorlage, Verhalten und Buchungsregeln der Bank.",
+      "body": "Umsatz zeigt den Umsatz einer Periode aus dem Buch. «Meine Ansicht» stellst du zusammen: Mit «Neue Grafik» kommt etwas dazu, die Regler an einer Karte ändern Diagramm, Daten, Zeitraum, Farben und Grösse, am Griff verschiebst du sie. Alles ist sofort gespeichert; «Rückgängig» nimmt es zurück. Daneben siehst du den Umsatz nach Monat, Quelle, Konto oder Kunde. Ein Klick auf einen Wert zeigt seine Buchungen. Eine Auszahlung ist nie Umsatz. Unter Abrechnungen stehen die Ereignisse deines Zahlungsanbieters: Ignoriere, was nicht ins Buch soll, oder beziehe es wieder ein. Ist etwas zu buchen, steht dort Buchen. Ohne Quelle lädst du eine Datei. Unter Regeln stehen Buchungsvorlagen und Einstellungen.",
       "concepts": [],
       "docsPath": "formats/till-settlement"
     }
   },
   "attention": {
     "queue": {
-      "settlementPayoutOpen": "Auszahlungen ohne Bankzeile"
+      "settlementPayoutOpen": "Auszahlungen ohne Bankzeile",
+      "settlementClearingLeft": "Rest auf altem Durchlaufkonto"
     },
     "queueLabel": {
-      "settlement_payout_open": "Auszahlungen ohne Bankzeile"
+      "settlement_payout_open": "Auszahlungen ohne Bankzeile",
+      "settlement_clearing_left": "Rest auf altem Durchlaufkonto"
     },
     "item": {
       "settlementPayoutOpen": {
@@ -395,11 +798,15 @@
       },
       "settlementOpenEvents": {
         "title": "{processor}: offene Ereignisse ohne Bankzeile bis {through}: {count}"
+      },
+      "settlementClearingLeft": {
+        "title": "{processor}: Rest auf altem Durchlaufkonto {account}"
       }
     },
     "act": {
       "bookPayout": "Mit allen Teilen buchen",
-      "openUmsatz": "Umsatz öffnen"
+      "openUmsatz": "Umsatz öffnen",
+      "openTemplate": "Buchungsvorlage öffnen"
     }
   }
 }

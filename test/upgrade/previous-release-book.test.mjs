@@ -87,6 +87,13 @@ function rawTrialBalance(db) {
 }
 
 /**
+ * The default changes a book of this release had not met. A key whose default moved twice since is pinned once, at the value the
+ * release had: the first of them.
+ */
+const changesNotMet = (note) =>
+  SETTING_DEFAULT_CHANGES.filter((c) => c.generation > note.schemaGeneration).filter((c, i, all) => all.findIndex((x) => x.key === c.key) === i);
+
+/**
  * One release book, rebuilt in a temporary folder: what the file held BEFORE this build touched it, then the same
  * file opened by the current store (which migrates it), with a person at the Studio to call verbs.
  */
@@ -342,7 +349,7 @@ for (const release of RELEASES) {
       .all()
       .filter((r) => !had.has(`${r.workspaceId}|${r.key}`) && !carried.has(`${r.workspaceId}|${r.key}`));
     for (const row of added) {
-      const pin = SETTING_DEFAULT_CHANGES.find((c) => c.key === row.key && c.generation > note.schemaGeneration);
+      const pin = changesNotMet(note).find((c) => c.key === row.key);
       assert.ok(pin !== undefined, `the upgrade stored ${row.key} = ${row.valueJson} in ${row.workspaceId}, a choice nobody made and no recorded default change explains (U1)`);
       assert.deepEqual(JSON.parse(row.valueJson), pin.from, `${row.key} is pinned at another value than the old default`);
       const change = store.db
@@ -351,8 +358,11 @@ for (const release of RELEASES) {
       assert.ok(change !== undefined, `the pin of ${row.key} in ${row.workspaceId} left no change row`);
       assert.equal(change.newValueJson, row.valueJson);
     }
-    const pinsDue = SETTING_DEFAULT_CHANGES.filter((c) => c.generation > note.schemaGeneration).length;
-    assert.equal(added.length, pinsDue * Object.keys(note.workspaces).length, 'every company gets every pin it had not met, and nothing else');
+    // A company that had stored its own value for a key keeps it (the loop above) and gets no pin.
+    const pinsDue = Object.values(note.workspaces).flatMap((ws) =>
+      changesNotMet(note).filter((c) => !had.has(`${ws}|${c.key}`)).map((c) => `${ws}|${c.key}`),
+    );
+    assert.deepEqual(added.map((r) => `${r.workspaceId}|${r.key}`).sort(), pinsDue.sort(), 'every company gets every pin it had not met, and nothing else');
   });
 
   test(`${release}: no money-path default moved under the book`, (t) => {
@@ -373,7 +383,7 @@ for (const release of RELEASES) {
     assert.ok(money >= 10, `only ${money} money-path settings were compared`);
 
     // Every recorded default change the book had not met yet: all three companies keep the old behaviour as a stored row.
-    for (const change of SETTING_DEFAULT_CHANGES.filter((c) => c.generation > note.schemaGeneration)) {
+    for (const change of changesNotMet(note)) {
       if (settingDef(change.key)?.askFirst === true) continue;
       for (const [name, stored] of [['plain', {}], ['demo', note.settings.demoStored], ['everything', note.settings.everythingStored]]) {
         const got = callIn(note.workspaces[name], 'settings_get', { key: change.key });
@@ -540,7 +550,7 @@ for (const release of RELEASES) {
       const ours = layersOf(callIn(note.workspaces.demo, 'config_export', {}).package);
       // A U3 pin the release had not met yet (a default change at a later generation) is a stored row the upgrade
       // wrote on purpose, at the OLD default: it is the one thing the upgraded export may add (asserted above too).
-      for (const change of SETTING_DEFAULT_CHANGES.filter((c) => c.generation > note.schemaGeneration)) {
+      for (const change of changesNotMet(note)) {
         if (change.key in note.settings.demoStored || settingDef(change.key)?.askFirst === true) continue;
         assert.deepEqual(ours.settings[change.key], change.from, `the U3 pin of ${change.key} is in the upgraded export at ${JSON.stringify(change.from)}`);
         delete ours.settings[change.key];

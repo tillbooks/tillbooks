@@ -30,6 +30,7 @@ import { Status, type StatusKind } from '../../components/Status';
 import { IconButton } from '../../components/IconButton';
 import { Select } from '../../components/Select';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
+import { PageExplain } from '../../components/PageExplain';
 import './Inbox.css';
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
@@ -126,6 +127,10 @@ const KNOWN_SUMMARIES = new Set([
   'notifications.summary.invoice_sent',
   'notifications.summary.deal_stage_changed',
   'notifications.summary.payment_recorded',
+  'notifications.summary.own_iban_changed',
+  'notifications.summary.own_iban_added',
+  'notifications.summary.own_iban_returned',
+  'notifications.summary.own_iban_company',
 ]);
 
 /**
@@ -417,7 +422,7 @@ export function Inbox() {
             <h2 id="inbox-prefs-title" className="inbox-section-heading">
               {t('notifications.prefs.title')}
             </h2>
-            <IconButton icon="info" small context={t('notifications.prefs.hint')} />
+            <PageExplain of="noticeChannels" />
           </div>
           {prefsLoading ? (
             <Skeleton rows={3} height={32} labelKey="notifications.loading" />
@@ -432,7 +437,7 @@ export function Inbox() {
               )}
               <div className="inbox-prefs-group">
                 <h3 className="inbox-prefs-group-title">{t('notifications.prefs.wildcard')}</h3>
-                <IconButton icon="info" small context={t('notifications.prefs.cloudTier')} />
+                <PageExplain of="noticeCloud" />
               </div>
               {CHANNELS.map(prefRow)}
               <h3 className="inbox-prefs-group">{t('notifications.prefs.override.title')}</h3>

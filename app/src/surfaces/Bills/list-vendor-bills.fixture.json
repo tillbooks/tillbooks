@@ -56,10 +56,12 @@
       "ownerActor": null,
       "origin": "native",
       "corrected": false,
+      "lineCount": 0,
       "liveBatchId": null,
       "approvedBy": null,
       "rejectedReason": null,
-      "createdBy": "user_1"
+      "createdBy": "user_1",
+      "approvalFingerprint": "vbf2:6f06caa5cafcb485d7e54ec9e67bbed46d7d9959ca7bb7b97260e62c13d3b34e"
     },
     {
       "id": "vbill_2",
@@ -116,10 +118,12 @@
       "ownerActor": null,
       "origin": "native",
       "corrected": false,
+      "lineCount": 0,
       "liveBatchId": null,
       "approvedBy": null,
       "rejectedReason": null,
-      "createdBy": "user_1"
+      "createdBy": "user_1",
+      "approvalFingerprint": null
     },
     {
       "id": "vbill_7",
@@ -176,10 +180,12 @@
       "ownerActor": null,
       "origin": "native",
       "corrected": false,
+      "lineCount": 0,
       "liveBatchId": null,
       "approvedBy": null,
       "rejectedReason": null,
-      "createdBy": "user_1"
+      "createdBy": "user_1",
+      "approvalFingerprint": null
     },
     {
       "id": "vbill_3",
@@ -236,10 +242,12 @@
       "ownerActor": null,
       "origin": "native",
       "corrected": false,
+      "lineCount": 0,
       "liveBatchId": null,
       "approvedBy": null,
       "rejectedReason": null,
-      "createdBy": "user_1"
+      "createdBy": "user_1",
+      "approvalFingerprint": null
     },
     {
       "id": "vbill_5",
@@ -296,10 +304,12 @@
       "ownerActor": null,
       "origin": "native",
       "corrected": false,
+      "lineCount": 0,
       "liveBatchId": null,
       "approvedBy": null,
       "rejectedReason": null,
-      "createdBy": "user_1"
+      "createdBy": "user_1",
+      "approvalFingerprint": null
     },
     {
       "id": "vbill_6",
@@ -356,10 +366,12 @@
       "ownerActor": null,
       "origin": "native",
       "corrected": false,
+      "lineCount": 0,
       "liveBatchId": null,
       "approvedBy": null,
       "rejectedReason": null,
-      "createdBy": "user_1"
+      "createdBy": "user_1",
+      "approvalFingerprint": null
     },
     {
       "id": "vbill_4",
@@ -416,10 +428,12 @@
       "ownerActor": null,
       "origin": "native",
       "corrected": false,
+      "lineCount": 0,
       "liveBatchId": null,
       "approvedBy": null,
       "rejectedReason": null,
-      "createdBy": "user_1"
+      "createdBy": "user_1",
+      "approvalFingerprint": null
     }
   ],
   "truncated": false,
@@ -449,8 +463,11 @@
   "workspaceBaseTotalOpenMinor": 378350,
   "onAccountMinor": 0,
   "payablesBalanceMinor": 378350,
+  "revaluationMinor": 0,
+  "settlementDifferenceMinor": 0,
   "reconciled": true,
   "reconciliationDifferenceMinor": 0,
   "filtered": false,
+  "openCreditMinor": 0,
   "ok": true
 }

@@ -21,10 +21,10 @@
  */
 
 import { isIP } from 'node:net';
-import { resolve } from 'node:path';
 
 import { getDeliveryRuntime } from './runtime-state.js';
 import { readLock, isProcessAlive } from './up-lock.js';
+import { sameBook } from './agent-presence-file.js';
 import { resolveSupportDir } from './db-path.js';
 
 /** The Studio routes a human decides drafts on. `/agent` opens on the Vorschläge tab's surface. */
@@ -55,10 +55,13 @@ function hostForUrl(host: string): string {
   return isIP(bare) === 6 ? `[${bare}]` : host;
 }
 
-/** Two ledger paths name one file (resolved, so `./till.db` and its absolute spelling agree). */
+/**
+ * Two ledger paths name one file: the same REAL file, so `./till.db`, its absolute spelling, a symlink to it and (where
+ * the file system keeps no case) another casing agree. `path.resolve` alone took the last two for two books and sent
+ * a person to «another ledger» that was their own.
+ */
 export function samePath(a: string, b: string): boolean {
-  if (a === ':memory:' || b === ':memory:') return false;
-  return resolve(a) === resolve(b);
+  return sameBook(a, b);
 }
 
 function locateStudio(supportDir: string | undefined, ownDbPath: string | null): { url: string | null; sameLedger: boolean | null } {

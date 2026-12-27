@@ -9,23 +9,30 @@
  * (`refund_supplier_prepayment`), and Stornieren under Mehr (`void_supplier_prepayment`). A chart without
  * the Anzahlung account reads "Konto 1190 fehlt im Kontenplan" (`needs_anzahlung_account`).
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useCan, CAP } from '../../lib/capabilities';
 import { useT, useTRich, formatDate, formatMoney } from '../../i18n';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DateField } from '../../components/DateField';
+import { DataTable } from '../../components/DataTable';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { Status } from '../../components/Status';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { EmptyState, ErrorBanner } from '../../components/states';
+import { useJustAdded, cutAt, useTableList, type TableColumn } from '../../components/TableList';
 import { minorToInput, parseAmountToMinor, parseBills, todayIso, type VendorBill } from './model';
 import { parsePrepayments, type Prepayment, type PrepaymentsView } from './kreditorenModel';
 import { kreditorenErrorMessage } from './kreditorenErrors';
 import { useLookups, type Lookups } from './useLookups';
+
+/** `list_supplier_prepayments` stops here without saying so. */
+const PREPAYMENTS_MAX = 1000;
+/** An empty list that stays the same object between renders. */
+const NONE: Prepayment[] = [];
 
 export interface PrepaymentsProps {
   workspaceId: string;
@@ -38,6 +45,7 @@ export function Prepayments({ workspaceId, onBillsChanged }: PrepaymentsProps) {
   const client = useClient();
   const canPost = useCan(CAP.post);
   const canPay = useCan(CAP.pay);
+  const canCancel = useCan(CAP.cancelBookings);
   const { lookups } = useLookups(workspaceId);
   const [view, setView] = useState<PrepaymentsView | null>(null);
   const [failed, setFailed] = useState(false);
@@ -62,33 +70,27 @@ export function Prepayments({ workspaceId, onBillsChanged }: PrepaymentsProps) {
     onBillsChanged();
   }, [load, onBillsChanged]);
 
-  const columns: DataTableColumn<Prepayment>[] = [
-    { key: 'date', header: t('bills.column.billDate'), render: (p) => <span className="bills-nowrap">{formatDate(p.date)}</span> },
-    {
-      key: 'vendor',
-      header: t('bills.vendor'),
-      render: (p) => (
-        <span className="bills-clip" title={p.vendorName ?? ''}>
-          {p.vendorName ?? t('bills.unknownVendor')}
-        </span>
-      ),
-    },
-    { key: 'text', header: t('bills.prepay.text'), render: (p) => <span className="bills-clip">{p.text ?? ''}</span> },
-    { key: 'amount', header: t('bills.prepay.amount'), numeric: true, render: (p) => formatMoney(p.amountMinor, p.currency) },
-    { key: 'open', header: t('bills.column.open'), numeric: true, render: (p) => (p.status === 'posted' ? formatMoney(p.openMinor, p.currency) : '') },
-    {
-      key: 'status',
-      header: t('bills.column.status'),
-      render: (p) =>
-        p.status === 'void' ? (
-          <Status kind="inactive" label={t('bills.prepay.status.void')} />
-        ) : p.openMinor > 0 ? (
-          <Status kind="pending" label={t('bills.prepay.status.open')} />
-        ) : (
-          <Status kind="success" label={t('bills.prepay.status.settled')} />
-        ),
-    },
-  ];
+  const columns = useMemo<TableColumn<Prepayment>[]>(
+    () => [
+      { key: 'date', header: t('bills.column.billDate'), kind: 'date' },
+      { key: 'vendor', name: true, header: t('bills.vendor'), value: (p) => p.vendorName ?? t('bills.unknownVendor') },
+      { key: 'text', header: t('bills.prepay.text') },
+      { key: 'amount', header: t('bills.prepay.amount'), kind: 'amount', value: (p) => ({ minor: p.amountMinor, currency: p.currency }) },
+      { key: 'open', header: t('bills.column.open'), kind: 'amount', value: (p) => (p.status === 'posted' ? { minor: p.openMinor, currency: p.currency } : null) },
+      {
+        key: 'status',
+        header: t('bills.column.status'),
+        kind: 'status',
+        value: (p) => t(`bills.prepay.status.${prepaymentStatus(p)}`),
+        render: (p) => <Status kind={STATUS_KIND[prepaymentStatus(p)]} label={t(`bills.prepay.status.${prepaymentStatus(p)}`)} />,
+      },
+    ],
+    [t],
+  );
+  const rows = view?.prepayments ?? NONE;
+  const list = useTableList<Prepayment>({ id: 'supplier-prepayments', name: t('bills.tabs.prepayments'), columns, rows, rowKey: (p) => p.id, loads: cutAt(rows.length, PREPAYMENTS_MAX), defaultSort: { key: 'date', dir: 'desc' } });
+  // The one just booked is opened: a filter of the heads must not keep it out of sight.
+  const booked = useJustAdded(list);
 
   return (
     <div className="bills-subview">
@@ -111,16 +113,15 @@ export function Prepayments({ workspaceId, onBillsChanged }: PrepaymentsProps) {
       {failed && <ErrorBanner message={t('bills.error.transport')} onRetry={() => void load()} />}
       {!failed && (
         <DataTable
-          columns={columns}
-          rows={view?.prepayments ?? []}
-          rowKey={(p) => p.id}
+          list={list}
           caption={t('bills.prepay.caption')}
           loading={view === null}
           skeletonRows={3}
           rowClassName={(p) => (p.status === 'void' ? 'bills-row--void' : undefined)}
           expand={{
-            render: (p) => <PrepaymentDetail key={p.id} workspaceId={workspaceId} prepayment={p} lookups={lookups} canPost={canPost} canPay={canPay} onChanged={changed} />,
+            render: (p) => <PrepaymentDetail key={p.id} workspaceId={workspaceId} prepayment={p} lookups={lookups} canPost={canPost} canPay={canPay} canCancel={canPost && canCancel} onChanged={changed} />,
             label: (p) => t('bills.prepay.open', { vendor: p.vendorName ?? '', date: formatDate(p.date) }),
+            name: (p) => p.vendorName ?? formatDate(p.date),
             openKey: openRow,
             onOpenChange: setOpenRow,
           }}
@@ -134,6 +135,7 @@ export function Prepayments({ workspaceId, onBillsChanged }: PrepaymentsProps) {
           onClose={() => setCreating(false)}
           onSaved={(id) => {
             setCreating(false);
+            booked(id);
             setOpenRow(id);
             changed();
           }}
@@ -141,6 +143,13 @@ export function Prepayments({ workspaceId, onBillsChanged }: PrepaymentsProps) {
       )}
     </div>
   );
+}
+
+const STATUS_KIND = { void: 'inactive', open: 'pending', settled: 'success' } as const;
+
+function prepaymentStatus(p: Prepayment): keyof typeof STATUS_KIND {
+  if (p.status === 'void') return 'void';
+  return p.openMinor > 0 ? 'open' : 'settled';
 }
 
 function PrepaymentForm({
@@ -218,7 +227,7 @@ function PrepaymentForm({
             <input className="field t-num" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} />
           </Field>
           <Field label={t('bills.prepay.date')} id="prepay-date">
-            <input className="field" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+            <DateField draft value={date || null} onChange={(iso) => setDate(iso ?? '')} />
           </Field>
         </div>
         <Field label={t('bills.credit.bank')}>
@@ -246,6 +255,7 @@ function PrepaymentDetail({
   lookups,
   canPost,
   canPay,
+  canCancel,
   onChanged,
 }: {
   workspaceId: string;
@@ -253,6 +263,7 @@ function PrepaymentDetail({
   lookups: Lookups;
   canPost: boolean;
   canPay: boolean;
+  canCancel: boolean;
   onChanged: () => void;
 }) {
   const t = useT();
@@ -363,7 +374,8 @@ function PrepaymentDetail({
               type="button"
               className="btn btn--secondary btn--sm"
               disabled={busy || chosen === null || amountMinor === null || amountMinor <= 0}
-              onClick={() => void run('apply_supplier_prepayment', { vendorBillId: billId, amountMinor, date })}
+              // No day: the engine takes the bill's own where the Anzahlung carries input VAT, so none stands claimed twice.
+              onClick={() => void run('apply_supplier_prepayment', { vendorBillId: billId, amountMinor })}
             >
               {t('bills.credit.applyAction')}
             </button>
@@ -378,7 +390,7 @@ function PrepaymentDetail({
               <input className="field t-num" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} />
             </Field>
             <Field label={t('bills.credit.refundDate')} id={`prepay-refund-date-${prepayment.id}`}>
-              <input className="field" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+              <DateField draft value={date || null} onChange={(iso) => setDate(iso ?? '')} />
             </Field>
           </div>
           <Field label={t('bills.credit.bank')}>
@@ -436,7 +448,7 @@ function PrepaymentDetail({
           )}
           <OverflowMenu
             label={t('bills.prepay.more')}
-            items={[{ key: 'void', label: t('bills.void'), onSelect: () => begin('void'), danger: true, disabled: !canPost }]}
+            items={[{ key: 'void', label: t('bills.void'), onSelect: () => begin('void'), danger: true, disabled: !canCancel }]}
           />
         </div>
       )}

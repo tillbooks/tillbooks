@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS requisition_line (
   qty_milli                   INTEGER NOT NULL,
   uom                         TEXT,
   estimated_unit_cost_rappen  INTEGER NOT NULL,
-  -- trunc(qty_milli * estimated_unit_cost_rappen / 1000), exact integer arithmetic (§4).
+  -- The value of what the line will order (order_qty_milli), else trunc(qty_milli * estimated_unit_cost_rappen / 1000).
   estimated_total_rappen      INTEGER NOT NULL,
   preferred_supplier_id       TEXT REFERENCES contact(id),
   -- 0..qty_milli, maintained ONLY by requisition_convert_to_po. open = qty_milli - converted_qty_milli.
@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS requisition_approval_event (
   requisition_id TEXT NOT NULL REFERENCES requisition(id),
   task_id        TEXT,
   actor_id       TEXT,
-  -- §H-ENUM: submitted | auto_approved | approved | rejected | returned.
+  -- §H-ENUM: submitted | auto_approved | approved | rejected | returned | above_approval.
   decision       TEXT NOT NULL,
   comment        TEXT,
   created_at     TEXT NOT NULL
@@ -208,5 +208,27 @@ CREATE TABLE IF NOT EXISTS reorder_auto_run (
  */
 export const REQUISITION_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
   { table: 'requisition_line', column: 'tax_code', ddl: 'tax_code TEXT' },
+  // The price behind the estimate as the exact ratio it is: `price_rappen` buys `price_main_milli` thousandths of the
+  // item's main unit (60.00 for 12 pieces). Set on every item line that counts in the main unit; NULL on a free-text
+  // line, on a line in a unit of its own (`uom`) and on every row written before: such a line orders as it reads.
+  { table: 'requisition_line', column: 'price_rappen', ddl: 'price_rappen INTEGER' },
+  { table: 'requisition_line', column: 'price_main_milli', ddl: 'price_main_milli INTEGER' },
+  // The main units one `uom` of the line is (1 Karton = 12), read when the line is written. NULL: the line names no unit
+  // of its own, or nobody could say (the conversion asks again and refuses `unit_unknown_to_supplier`).
+  { table: 'requisition_line', column: 'uom_factor', ddl: 'uom_factor INTEGER' },
+  // What the line will order, beside what it needs: `order_qty_milli` thousandths of `order_unit`, each `order_factor` main
+  // units (1 Palette of 144). `estimated_total_rappen` is the value of that. NULL on a line that orders as it reads.
+  { table: 'requisition_line', column: 'order_qty_milli', ddl: 'order_qty_milli INTEGER' },
+  { table: 'requisition_line', column: 'order_unit', ddl: 'order_unit TEXT' },
+  { table: 'requisition_line', column: 'order_factor', ddl: 'order_factor INTEGER' },
+  // 1: nobody stated or found a price, so the line's amounts are 0 and mean "not known". NULL: they are a price, a typed 0.00
+  // too, and on every row written before (an old empty cost was stored as 0 and stays 0.00).
+  { table: 'requisition_line', column: 'price_unknown', ddl: 'price_unknown INTEGER' },
+  // 1: TILL made this price itself, converted from another currency or taken from the item's own cost (`requisitionPrice.ts`), so
+  // the order it becomes signs it as nobody's word (`purchase/priceStatement.ts`). NULL: stated, his own, or from before.
+  { table: 'requisition_line', column: 'price_of_till', ddl: 'price_of_till INTEGER' },
+  // What a conversion ordered for the line, held against the approved amount by the next one. NULL on a row written before.
+  { table: 'requisition_conversion_line', column: 'order_total_rappen', ddl: 'order_total_rappen INTEGER' },
+  { table: 'requisition_conversion_line', column: 'order_main_milli', ddl: 'order_main_milli INTEGER' },
 ];
 // --- end D236 Einkauf (slice REQVAT) -------------------------------------------------------------

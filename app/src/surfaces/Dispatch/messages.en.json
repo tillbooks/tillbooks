@@ -9,7 +9,11 @@
     "kind": {
       "invoice": "Invoice",
       "quote": "Quote",
-      "dunningRun": "Reminder"
+      "dunningRun": "Reminder",
+      "purchaseOrder": "Purchase order",
+      "deliveryNote": "Delivery note",
+      "orderConfirmation": "Order confirmation",
+      "other": "Document"
     },
     "texts": {
       "subject": "Subject",
@@ -44,22 +48,25 @@
       "date": "Date",
       "kind": "Kind",
       "recipient": "Recipient",
-      "channel": "Channel",
       "result": "Outcome",
       "document": "Document",
       "open": "Open",
+      "withheld": "Not shown",
+      "withheldRight": "This needs the \"{capability}\" right.",
       "openRun": "Open dunning run",
+      "run": "Dunning run {date}",
       "reason": "Reason",
       "empty": "No dispatches yet.",
-      "emptyHint": "As soon as an invoice, quote or reminder is sent, a row appears here.",
+      "emptyHint": "E-mails sent from TILL (except cash receipts) and quotes you mark as sent show here.",
       "outcome": {
-        "sent": "sent",
-        "degraded": "not transmitted",
-        "failed": "failed",
-        "artifactCreated": "artifact created"
+        "sent": "Sent",
+        "degraded": "Not transmitted",
+        "failed": "Failed",
+        "artifactCreated": "Marked as sent"
       },
       "degradeReason": {
         "needs_customer_email": "Contact has no email address",
+        "needs_supplier_email": "Supplier without an email address",
         "no_email": "No email address on file",
         "settled_since_issue": "Settled since issue",
         "needs_email_config": "Email sending not configured",
@@ -69,11 +76,17 @@
       },
       "channelName": {
         "smtp": "Email",
-        "cloud_relay": "Cloud relay",
-        "artifact_only": "Artifact (local)"
+        "cloud_relay": "Cloud relay"
       },
-      "search": "Search recipients",
-      "filterClear": "Clear filters"
+      "search": "Search recipient or document",
+      "filterClear": "Clear filters",
+      "outcomeBy": {
+        "sent": "Sent by {channel}",
+        "degraded": "{channel} not transmitted",
+        "failed": "{channel} failed"
+      },
+      "searchClear": "Clear search",
+      "noMatchSearchHint": "No entry matches your search."
     }
   },
   "nav": {
@@ -82,7 +95,7 @@
   "help": {
     "Dispatch": {
       "title": "Dispatch",
-      "body": "Dispatch maintains the text blocks for outgoing messages, per language, and shows the log of everything sent. This surface changes no send behaviour: channels, recipients and confirmations stay with the documents that send. The log is append-only; a logged send can neither be edited nor deleted.",
+      "body": "Dispatch maintains the text blocks for outgoing messages, per language, and shows the log of everything sent. Invoices and reminders go out with the text the preview shows; without one of your own, with the built-in text. Channels, recipients and confirmations stay with the documents that send. The log is append-only; a logged send can neither be edited nor deleted.",
       "concepts": [],
       "docsPath": "introduction"
     }

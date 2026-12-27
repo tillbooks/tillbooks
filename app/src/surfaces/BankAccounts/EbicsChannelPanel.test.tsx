@@ -202,6 +202,18 @@ describe('EbicsChannelPanel', () => {
     await waitFor(() => expect(screen.getAllByText(/Statement 216 came after statement 214\. Missing numbers: 215\/2026\./).length).toBe(2));
   });
 
+  it('a batch the import kept as one line is said in the fetch feedback', async () => {
+    const transport: Transport = async (action) => {
+      if (action === 'bank_channel_status') return ok({ channels: [ACTIVE_CHANNEL] });
+      if (action === 'bank_sync') return ok({ connectionId: 'ebconn_1', statements: [{ outcome: 'imported', final: true, warnings: ['batch_kept_as_one_line'] }] });
+      return { status: 404, body: { ok: false, error: 'x' } };
+    };
+    renderPanel(transport);
+    await waitFor(() => expect(screen.getByText('Active')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /fetch statements/i }));
+    expect(await screen.findByText(/At least one collective booking was imported as a single line/)).toBeInTheDocument();
+  });
+
   it('DISCONNECT: a single Block click ARMS a confirm and does NOT tear down; confirming drives bank_channel_disconnect', async () => {
     const calls: string[] = [];
     let disconnectInput: Record<string, unknown> | null = null;

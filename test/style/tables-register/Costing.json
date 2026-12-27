@@ -1,0 +1,9 @@
+{
+  "surfaces/Costing/ProjectProfitability.tsx#ProjectProfitability:datatable:1": {
+    "what": "the bookings behind one margin",
+    "role": "detail",
+    "todo": "done",
+    "loads": "paged:200 of n, cursor",
+    "why": "costing_drilldown pages by cursor: useAllRows"
+  }
+}

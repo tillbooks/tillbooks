@@ -125,7 +125,7 @@ export function dealActions(h: DealActionHelpers): readonly ActionDef[] {
     ctxAction(
       'deals_update',
       'write:correctable:internal',
-      'Bearbeite einen offenen Deal from a patch: retitle, re-point the contact, reschedule the expected close, or pin a manual probability (which stage moves then stop re-defaulting). A patch naming valueMinor or currency re-runs the §H-FX capture and re-freezes valueBaseMinor + fxRate; any other patch leaves the frozen trio byte-identical. A closed deal refuses with deal_closed: reopen it through deals_mark first.',
+      'Bearbeite einen offenen Deal from a patch: retitle, re-point the contact, reschedule the expected close, or pin a manual probability (which stage moves then stop re-defaulting). A patch naming valueMinor or currency re-runs the §H-FX capture and re-freezes valueBaseMinor + fxRate; any other patch leaves the frozen trio byte-identical. A currency change never relabels an amount: while the deal holds one it is refused currency_mismatch unless the same patch states it in the new currency (lines, or valueMinor on a deal without lines). A closed deal refuses with deal_closed: reopen it through deals_mark first.',
       ctxSchema(
         { dealId: STR, patch: { type: 'object', properties: DEAL_PATCH_FIELDS }, idempotencyKey: STR },
         ['dealId', 'patch'],

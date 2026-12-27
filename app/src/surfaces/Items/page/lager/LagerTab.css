@@ -1,0 +1,115 @@
+/* The tab «Lager» of the item page. Only --t-* tokens; the tables are the shared one. */
+.lager-tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+.lager-tab__line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 0 -14px;
+}
+.lager-acts {
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lager-acts__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+}
+.lager-acts__quiet {
+  margin: 0;
+  color: var(--t-text-dim);
+}
+.lager-acts__error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--t-danger);
+  font-size: var(--t-font-md);
+}
+.lager-diff {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+.lager-diff > div {
+  display: flex;
+  gap: 12px;
+}
+.lager-diff dt {
+  color: var(--t-text-dim);
+}
+.lager-diff dd {
+  margin: 0;
+}
+.lager-acts + .ip-inner {
+  margin-top: 12px;
+}
+/* The word of the quiet button stands on the card's edge, on whichever side it lies: the line hangs 14 px over it. */
+.lager-tab__moves {
+  margin-inline: calc(14px - var(--t-space-1));
+}
+@container ipage-tab (max-width: 780px) {
+  .lager-tab__line {
+    margin-inline: -8px;
+  }
+  .lager-tab__moves {
+    margin-inline: calc(8px - var(--t-space-1));
+  }
+}
+/* Open, it stands on the card's ground like an opened figure. */
+.lager-tab__moves[aria-pressed='true'],
+.lager-tab__moves[aria-pressed='true']:hover {
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+@container ipage-tab (max-width: 560px) {
+  .lager-tab__moves[aria-pressed='true'],
+  .lager-tab__moves[aria-pressed='true']:hover {
+    background: var(--t-bg-soft);
+    box-shadow: none;
+  }
+  .lager-tab__line {
+    flex-direction: column;
+    align-items: stretch;
+    margin: 0;
+  }
+  .lager-tab__moves {
+    align-self: flex-start;
+    margin-inline: calc(-1 * var(--t-space-1));
+  }
+}
+@container ipage-tab (max-width: 560px) {
+  /* Four acts, two and two. */
+  .lager-acts__row:has(> :nth-child(4)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lager-acts__row:has(> :nth-child(4)) .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+/* The chosen act stands filled in ink beside the outlined ones, never in the accent: that is the submit's. */
+.lager-acts__act {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lager-acts__act.btn[aria-expanded='true'],
+.lager-acts__act.btn[aria-expanded='true']:hover {
+  border-color: var(--t-text);
+  background: var(--t-text);
+  color: var(--t-bg-elev);
+}
+.lager-due {
+  color: var(--t-text-dim);
+}

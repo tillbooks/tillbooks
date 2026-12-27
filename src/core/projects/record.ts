@@ -28,6 +28,8 @@ export type ProjectKind = (typeof PROJECT_KINDS)[number];
 export interface RecordInput {
   billingMethod?: string;
   fixedFeeMinor?: number | null;
+  /** US-B00.15: the Kostendach of a project billed by the hour, net; null takes it away. */
+  ceilingMinor?: number | null;
   kind?: string;
   budgetHours?: number;
   managerUserId?: string | null;
@@ -42,6 +44,7 @@ export interface RecordInput {
 export interface RecordColumns {
   billing_method: BillingMethod;
   fixed_fee_minor: number | null;
+  ceiling_minor: number | null;
   kind: ProjectKind;
   manager_user_id: string | null;
   description: string | null;
@@ -57,6 +60,7 @@ export function recordDefaults(ctx: WorkspaceContext): RecordColumns {
   return {
     billing_method: (BILLING_METHODS as readonly string[]).includes(method) ? (method as BillingMethod) : 'hourly',
     fixed_fee_minor: null,
+    ceiling_minor: null,
     kind: 'client',
     manager_user_id: null,
     description: null,
@@ -123,6 +127,10 @@ export function judgeRecord(ctx: WorkspaceContext, current: RecordColumns, input
       return err('invalid_input', { field: 'fixedFeeMinor' });
     }
     next.fixed_fee_minor = input.fixedFeeMinor;
+  }
+  if (input.ceilingMinor !== undefined) {
+    if (input.ceilingMinor !== null && (!Number.isSafeInteger(input.ceilingMinor) || input.ceilingMinor < 0)) return err('invalid_input', { field: 'ceilingMinor' });
+    next.ceiling_minor = input.ceilingMinor;
   }
   if (input.managerUserId !== undefined) {
     const id = trimOrNull(input.managerUserId);

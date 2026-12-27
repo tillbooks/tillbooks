@@ -52,6 +52,7 @@
  * in the engine calls it.
  */
 
+import { blocksBetween } from '../text/between.js';
 import { RATE_DECIMALS } from './rateMath.js';
 
 /** The BAZG "Devisenkurse (Verkauf)" daily series: the ESTV MWST Tageskurs (MWSTV Art. 45 Abs. 3). */
@@ -156,20 +157,14 @@ function scaleByUnit(quoted: string, unit: number): string | null {
     point = 0;
   }
   const whole = padded.slice(0, point).replace(/^0+(?=\d)/, '') || '0';
-  const frac = padded.slice(point).replace(/0+$/, '');
+  const frac = padded.slice(point).replace(/(?<!0)0+$/, '');
   return frac.length === 0 ? whole : `${whole}.${frac}`;
 }
-
-const DEVISE_RE =
-  /<devise\s+code="([A-Za-z]{3})"\s*>([\s\S]*?)<\/devise>/g;
 
 function parseDevises(xml: string): ParsedFeedRate[] | null {
   const rates: ParsedFeedRate[] = [];
   const seen = new Set<string>();
-  DEVISE_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = DEVISE_RE.exec(xml)) !== null) {
-    const body = m[2] as string;
+  for (const { inner: body } of blocksBetween(xml, /<devise\s+code="[A-Za-z]{3}"\s*>/g, /<\/devise>/g)) {
     const waehrung = /<waehrung>\s*(\d+)\s+([A-Za-z]{3})\s*<\/waehrung>/.exec(body);
     const kurs = /<kurs>\s*([\d.]+)\s*<\/kurs>/.exec(body);
     // A block missing either half is a payload TILL does not understand, and half-understanding a

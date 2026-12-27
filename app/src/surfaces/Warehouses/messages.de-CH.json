@@ -76,6 +76,7 @@
       "col": {
         "item": "Artikel",
         "location": "Lagerort",
+        "place": "Lagerort (Name)",
         "qty": "Bestand"
       }
     },

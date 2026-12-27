@@ -11,6 +11,9 @@
  * `recurrence_parent_id` chains an occurrence to the one whose completion spawned it, which is how
  * `COUNT=n` termination is computed (chain length, a database fact) without mutating the stored
  * rule text: every occurrence of a series carries the SAME rule, per US-E03.3.
+ *
+ * `topic` names the page a task belongs to beyond its contact: `open_items` and `open_items_day` mark the note of a
+ * customer on Offene Posten (A16 US-A16.15, `core/debtors/followup.ts`). NULL on every other task. Never on the wire.
  */
 
 export const TASKS_SCHEMA_SQL = `
@@ -29,6 +32,7 @@ CREATE TABLE IF NOT EXISTS task (
   entity_id            TEXT,
   recurrence_rule      TEXT,
   recurrence_parent_id TEXT REFERENCES task(id),
+  topic                TEXT,
   completed_at         TEXT,
   created_at           TEXT NOT NULL,
   updated_at           TEXT NOT NULL

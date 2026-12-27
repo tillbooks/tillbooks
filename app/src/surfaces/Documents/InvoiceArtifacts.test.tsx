@@ -22,6 +22,9 @@ import { formatQrReference, readQr, readPdf, renderPaymentQr, type QrState } fro
 import { QrPanel, type QrPanelProps } from './InvoiceArtifacts';
 import type { DocumentDto } from './model';
 
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
+
 /**
  * The QR encoder is counted, not stubbed. Every call still runs the real `renderPaymentQr`, so the
  * assertions about WHAT is drawn stay assertions about the engine's own renderer; the wrapper only
@@ -312,7 +315,7 @@ describe('QrPanel (S3), the five states', () => {
     });
     const panel = await screen.findByLabelText('QR-Zahlteil');
     const fix = await within(panel).findByRole('link', { name: 'Adresse vervollständigen' });
-    expect(fix).toHaveAttribute('href', '/contacts');
+    expect(fix).toHaveAttribute('href', '/contacts?contact=ct_1');
   });
 
   it('EMPTY / not applicable: a DRAFT invoice and a quote get no QR panel and no PDF control at all', async () => {
@@ -334,6 +337,17 @@ describe('QrPanel (S3), the five states', () => {
     await screen.findByRole('heading', { name: /O-2026-0001/ });
     expect(screen.queryByLabelText('QR-Zahlteil')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'PDF' })).not.toBeInTheDocument();
+  });
+
+  // US-A11.23: a cancelled invoice asks for nothing any more. The PDF stays, marked by the engine.
+  it('CANCELLED: a cancelled invoice has no panel, and keeps its PDF', async () => {
+    renderDetail({
+      get_document: getDocument({ document: doc({ status: 'cancelled' }), qr: { ok: false, error: 'document_cancelled' } }),
+      get_contact: contact,
+      vat_preview: VAT_PREVIEW,
+    });
+    await screen.findByRole('button', { name: 'PDF' });
+    expect(screen.queryByLabelText('QR-Zahlteil')).not.toBeInTheDocument();
   });
 
   it('PERMISSION-DENIED: a denied read renders the reason, never a half-built payment part', async () => {

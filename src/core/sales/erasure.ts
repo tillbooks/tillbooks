@@ -19,7 +19,7 @@ import type { Err } from '../result.js';
 import { isGovernedSeat } from '../access/capability.js';
 
 /** C00's anonymised name (`contactMerge.ts`); read here as data, never written. */
-const ANONYMISED_NAME = 'Anonymisiert';
+export const ANONYMISED_NAME = 'Anonymisiert';
 
 interface ContactTrail {
   id: string;
@@ -45,7 +45,7 @@ export function survivorOf(ctx: WorkspaceContext, contactId: string): ContactTra
   return row;
 }
 
-/** True when the contact (or the survivor it was merged into) was erased. */
+/** True when the contact (or the survivor it was merged into) was erased, by the act or by the shape of the row. */
 export function isContactErased(ctx: WorkspaceContext, contactId: string | null): boolean {
   if (contactId === null) return false;
   const survivor = survivorOf(ctx, contactId);
@@ -56,12 +56,21 @@ export function isContactErased(ctx: WorkspaceContext, contactId: string | null)
     survivor.address_street === null &&
     survivor.address_city === null &&
     survivor.address_zip === null;
-  if (sentinel) return true;
+  return sentinel || erasedByAct(ctx, contactId, survivor.id);
+}
+
+/** True when the act of an erasure stands in the audit log: a contact somebody only named «Anonymisiert» stays editable. */
+export function wasContactErased(ctx: WorkspaceContext, contactId: string): boolean {
+  const survivor = survivorOf(ctx, contactId);
+  return survivor !== undefined && erasedByAct(ctx, contactId, survivor.id);
+}
+
+function erasedByAct(ctx: WorkspaceContext, contactId: string, survivorId: string): boolean {
   const chain = ctx.store.db
     .prepare(
       "SELECT 1 FROM audit_log WHERE workspace_id = ? AND entity_kind = 'contact' AND action = 'contact_anonymise' AND entity_id IN (?, ?) LIMIT 1",
     )
-    .get(ctx.workspaceId, contactId, survivor.id);
+    .get(ctx.workspaceId, contactId, survivorId);
   return chain !== undefined;
 }
 

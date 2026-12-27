@@ -34,8 +34,13 @@ export const PO_D236_ADDITIVE_COLUMNS: readonly { table: string; column: string;
   { table: 'purchase_order', column: 'deliver_to_contact_id', ddl: 'deliver_to_contact_id TEXT' },
   { table: 'purchase_order', column: 'deliver_to_text', ddl: 'deliver_to_text TEXT' },
   { table: 'purchase_order', column: 'location_id', ddl: 'location_id TEXT' },
+  // D354 buy-places: the place one line is delivered to; null goes where the order goes. The amendment's pair is what the line becomes.
+  { table: 'po_line', column: 'location_id', ddl: 'location_id TEXT' },
+  { table: 'po_amendment_line', column: 'after_location_id', ddl: 'after_location_id TEXT' },
   // ek-po-terms, ek-po-incoterms, ek-po-shipvia.
   { table: 'purchase_order', column: 'payment_terms_days', ddl: 'payment_terms_days INTEGER' },
+  // A00 §12: how those days are counted; NULL is plain days.
+  { table: 'purchase_order', column: 'payment_terms_rule', ddl: 'payment_terms_rule TEXT' },
   { table: 'purchase_order', column: 'incoterm', ddl: 'incoterm TEXT' },
   { table: 'purchase_order', column: 'incoterm_place', ddl: 'incoterm_place TEXT' },
   { table: 'purchase_order', column: 'ship_via', ddl: 'ship_via TEXT' },
@@ -51,6 +56,10 @@ export const PO_D236_ADDITIVE_COLUMNS: readonly { table: string; column: string;
   { table: 'purchase_order', column: 'approval_status', ddl: 'approval_status TEXT' },
   { table: 'purchase_order', column: 'approved_by', ddl: 'approved_by TEXT' },
   { table: 'purchase_order', column: 'approved_at', ddl: 'approved_at TEXT' },
+  // D281 `sod-amend-self`, `sod-one-key` (17.12.2026): who created and who submitted the order, so
+  // `purchasing.approve_by_other = other_person` can refuse them the approval. Null on an order from before.
+  { table: 'purchase_order', column: 'created_by', ddl: 'created_by TEXT' },
+  { table: 'purchase_order', column: 'submitted_by', ddl: 'submitted_by TEXT' },
   // ek-send-pdf: the E00 file the sent PDF was filed as (once per revision, never re-rendered).
   { table: 'purchase_order', column: 'sent_file_id', ddl: 'sent_file_id TEXT' },
   { table: 'purchase_order', column: 'sent_at', ddl: 'sent_at TEXT' },

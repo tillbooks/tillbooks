@@ -26,7 +26,9 @@ import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { makeContext } from '../../dist/core/context.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { systemIdGen } from '../../dist/core/ids.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import {
   world,
   must,

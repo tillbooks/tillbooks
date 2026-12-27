@@ -4,12 +4,14 @@
  * (`supplier_price_list` for the item, its `current` rows). Self-contained, mounted with one line by the
  * item page; an item without a supplier price renders nothing.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../../lib/client-context';
 import { isErr } from '../../../lib/client';
-import { useT, formatMoney } from '../../../i18n';
-import { DataTable, type DataTableColumn } from '../../../components/DataTable';
+import { useT } from '../../../i18n';
+import { DataTable } from '../../../components/DataTable';
+import { useTableList, type TableColumn } from '../../../components/TableList';
+import { SignedAmount } from '../../../components/SignedAmount';
 
 interface CurrentRow {
   id: string;
@@ -19,6 +21,8 @@ interface CurrentRow {
   currency: string;
   leadTimeDays: number | null;
   rank: number | null;
+  purchaseUnit?: string | null;
+  purchaseFactor?: number | null;
 }
 
 export function ItemSuppliers({ workspaceId, itemId }: { workspaceId: string; itemId: string }) {
@@ -42,18 +46,39 @@ export function ItemSuppliers({ workspaceId, itemId }: { workspaceId: string; it
   }, [client, workspaceId, itemId]);
 
   if (rows.length === 0) return null;
-  const cols: DataTableColumn<CurrentRow>[] = [
-    { key: 'supplier', header: t('po.field.supplier'), render: (r) => names.get(r.supplierContactId) ?? r.supplierContactId },
-    { key: 'sku', header: t('sup.field.sku'), render: (r) => r.supplierSku ?? '' },
-    { key: 'price', header: t('po.field.price'), numeric: true, render: (r) => formatMoney(r.priceRappen, r.currency) },
-    { key: 'lead', header: t('po.field.leadTime'), numeric: true, render: (r) => r.leadTimeDays ?? '' },
-  ];
   return (
     <section className="item-suppliers" aria-label={t('sup.item.title')}>
       <h3>{t('sup.item.title')}</h3>
-      <DataTable columns={cols} rows={rows} rowKey={(r) => r.id} caption={t('sup.item.title')} />
+      <SupplierList rows={rows} names={names} />
     </section>
   );
+}
+
+/** The item's suppliers in the item's own order (rank 1 first), until a head sorts them. */
+function SupplierList({ rows, names }: { rows: readonly CurrentRow[]; names: ReadonlyMap<string, string> }) {
+  const t = useT();
+  const columns = useMemo<TableColumn<CurrentRow>[]>(
+    () => [
+      { key: 'supplier', name: true, header: t('po.field.supplier'), value: (r) => names.get(r.supplierContactId) ?? t('states.nameMissing') },
+      { key: 'sku', header: t('sup.field.sku'), value: (r) => r.supplierSku },
+      {
+        key: 'price',
+        header: t('po.field.price'),
+        kind: 'amount',
+        value: (r) => ({ minor: r.priceRappen, currency: r.currency }),
+        render: (r) => (
+          <>
+            <SignedAmount minor={r.priceRappen} currency={r.currency} plus={false} spaced />
+            {r.purchaseUnit ? ` / ${r.purchaseUnit} (${r.purchaseFactor ?? 1})` : ''}
+          </>
+        ),
+      },
+      { key: 'lead', header: t('po.field.leadTime'), kind: 'number', value: (r) => r.leadTimeDays },
+    ],
+    [t, names],
+  );
+  const list = useTableList<CurrentRow>({ id: 'item-suppliers', name: t('sup.item.title'), columns, rows, rowKey: (r) => r.id, loads: 'all' });
+  return <DataTable list={list} caption={t('sup.item.title')} />;
 }
 
 export default ItemSuppliers;

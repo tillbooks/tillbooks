@@ -28,6 +28,8 @@ import { useId, useRef, type ReactNode } from 'react';
 
 import { firstInvalidOrField, useFocusTrap, type InitialFocus } from './useFocusTrap';
 import { CloseGlyph } from './icons';
+import { KeptMark, KeptScope, keptHead } from './KeptMark';
+import type { KeptForm } from '../lib/useKeptForm';
 import './DetailDrawer.css';
 
 export interface DetailDrawerProps {
@@ -43,6 +45,8 @@ export interface DetailDrawerProps {
   children: ReactNode;
   /** An optional strip of controls beside the title (e.g. a kind glyph, a status chip). */
   headerExtra?: ReactNode;
+  /** A form that keeps its entry: its mark stands in the head (`lib/useKeptForm.ts`). */
+  kept?: KeptForm;
   /** The action row, pinned below the scrolling body so the primary action stays reachable. */
   footer?: ReactNode;
   /**
@@ -88,6 +92,7 @@ function DrawerPanel({
   closeLabel,
   children,
   headerExtra,
+  kept,
   footer,
   provenance,
   describedById,
@@ -113,11 +118,12 @@ function DrawerPanel({
         ref={panelRef}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="drawer-head" data-motion-item="1">
+        <div className={`drawer-head${keptHead(kept)}`} data-motion-item="1">
           <h2 id={titleId} className="drawer-title">
             {title}
           </h2>
           {headerExtra !== undefined && <div className="drawer-head-extra">{headerExtra}</div>}
+          {kept !== undefined && <KeptMark form={kept} />}
           <button
             type="button"
             className="btn btn--ghost btn--icon drawer-close"
@@ -127,8 +133,8 @@ function DrawerPanel({
             <CloseGlyph size={18} />
           </button>
         </div>
-        <div className="drawer-body" data-motion-item="2">
-          {children}
+        <div className="drawer-body" data-motion-item="2" {...kept?.mark}>
+          {kept === undefined ? children : <KeptScope form={kept}>{children}</KeptScope>}
         </div>
         {provenance !== undefined && <div className="drawer-provenance">{provenance}</div>}
         {footer !== undefined && (

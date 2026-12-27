@@ -9,6 +9,7 @@
  * another type (never silently booking a card receivable on an expense account). Run inside the caller's write
  * transaction; §H-TENANT on every query.
  */
+import { accountLookingLike } from '../accounts/number.js';
 import type { WorkspaceContext } from '../context.js';
 import { err } from '../result.js';
 import type { Result } from '../result.js';
@@ -46,6 +47,9 @@ export function ensureCashAccount(
     if (row.archived === 1) return err('needs_account', { number: n, reason: 'archived' });
     return { id: row.id, number: row.number, name: row.name, created: false };
   }
+  // Never a twin of an account stored with a space earlier: the Kasse finds its accounts by the exact number.
+  const twin = accountLookingLike(ctx, n);
+  if (twin !== undefined) return err('duplicate_number', { number: n, looksLike: twin.number });
   const id = ctx.ids.next('acc');
   ctx.store.db
     .prepare(

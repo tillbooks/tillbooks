@@ -45,7 +45,9 @@ export function cleanBodyHtml(raw: string, mode: ShopBodyHtmlMode): string {
   const html = dropDangerous(raw);
   let out = '';
   let last = 0;
-  const tag = /<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9]*)?([^<>]*)>|<[!?][^<>]*>/g;
+  // Each part takes all it can and never gives back: the blanks to their end, the name to its end. Without those marks
+  // the blanks after a "<" could belong to three parts, and 4,000 of them held the process ten seconds (D361).
+  const tag = /<\s*(?!\s)(\/?)\s*(?!\s)(?:([a-zA-Z][a-zA-Z0-9]*)(?![a-zA-Z0-9])|(?![a-zA-Z]))([^<>]*)>|<[!?][^<>]*>/g;
   for (let m = tag.exec(html); m !== null; m = tag.exec(html)) {
     out += escapeText(html.slice(last, m.index));
     last = tag.lastIndex;

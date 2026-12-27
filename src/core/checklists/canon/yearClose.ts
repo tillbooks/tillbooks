@@ -8,15 +8,18 @@
  * a posting the ledger proves through its probe, each with its owner verb's reversal; the MWST
  * block (the per-period settlement, MWST-KONTEN-NULL, the declared-equals-books warning, the
  * Umsatzabstimmung with its statutory 180-day deadline and the optional Berichtigung); the tax
- * provision for a GmbH or AG; the statements block; the sign-off bound to the statements hash; the
- * optional Treuhänder handover; the soft lock; the GV attestation with its six-month rule; the seal;
+ * provision for a GmbH, an AG or a Genossenschaft; the statements block; the sign-off bound to the statements hash; the
+ * optional Treuhänder handover; the soft lock; the GV attestation with its six-month rule, or the approval by the
+ * organ of a Genossenschaft, a Verein or a Stiftung; the seal;
  * and the dossier exports.
  *
  * DEADLINES. Three items carry statutory rules, verified 2026-09-09 (`deadlines.ts`):
  * `umsatzabstimmung_180` and `berichtigung_240` (Art. 72 Abs. 1 MWSTG, the Berichtigung within 180
  * days of the fiscal-year end and its correction return within 240 days; fedlex SR 641.20) and
  * `gv_6_months` (Art. 699 Abs. 2 OR for the AG, Art. 805 OR for the GmbH: the ordentliche
- * Generalversammlung within six months of the fiscal year end; SR 220). The 150-day and 180-day
+ * Generalversammlung within six months of the fiscal year end; SR 220). The approval by the
+ * organ of a Genossenschaft, a Verein or a Stiftung has no statutory day; the law gives six months to draw up the accounts
+ * and SUBMIT them (Art. 958 Abs. 3 OR), shown beside the item as `submitBy` (`accountsTerm.ts`). The 150-day and 180-day
  * interior offsets are product pacing, not law: the sign-off sits a month before the
  * Umsatzabstimmung deadline, and items 1 to 14 inherit its date so a fresh run never opens with a
  * wall of overdue rows.
@@ -26,8 +29,9 @@
  * owner verb's undo. It waits on the statements sign-off, the soft lock, the GV attestation (when
  * included) and every block validation.
  *
- * INCLUSION. `legal_form` in {gmbh, ag} includes the tax provision, the Kapitalverlust check and the
- * GV; `vat_method` in {effektiv, saldo} includes the MWST block (Q3: a Saldo workspace settles
+ * INCLUSION. `legal_form` in {gmbh, ag, genossenschaft} includes the tax provision and the Kapitalverlust
+ * check, {gmbh, ag} the GV with its statutory day, {genossenschaft, verein, stiftung} the approval by their
+ * own organ without one; `vat_method` in {effektiv, saldo} includes the MWST block (Q3: a Saldo workspace settles
  * through 3809); the four yes/no choices include their pairs. Excluded rows fold under their choice
  * and count as settled.
  */
@@ -45,6 +49,9 @@ export const LEGAL_FORM_OPTIONS: readonly ChecklistChoiceOption[] = [
   { id: 'einzelfirma', labelKey: 'checklists.choice.legalForm.einzelfirma', consequenceKey: 'checklists.choice.legalForm.einzelfirma.consequence' },
   { id: 'gmbh', labelKey: 'checklists.choice.legalForm.gmbh', consequenceKey: 'checklists.choice.legalForm.gmbh.consequence' },
   { id: 'ag', labelKey: 'checklists.choice.legalForm.ag', consequenceKey: 'checklists.choice.legalForm.ag.consequence' },
+  { id: 'genossenschaft', labelKey: 'checklists.choice.legalForm.genossenschaft', consequenceKey: 'checklists.choice.legalForm.genossenschaft.consequence' },
+  { id: 'verein', labelKey: 'checklists.choice.legalForm.verein', consequenceKey: 'checklists.choice.legalForm.verein.consequence' },
+  { id: 'stiftung', labelKey: 'checklists.choice.legalForm.stiftung', consequenceKey: 'checklists.choice.legalForm.stiftung.consequence' },
 ];
 
 export const VAT_METHOD_OPTIONS: readonly ChecklistChoiceOption[] = [
@@ -55,6 +62,10 @@ export const VAT_METHOD_OPTIONS: readonly ChecklistChoiceOption[] = [
 
 /** "GmbH" in the spec tables: a GmbH or an AG (the Einzelfirma is taxed personally and holds no GV). */
 export const GMBH_OR_AG = { itemId: 'legal_form', optionId: ['gmbh', 'ag'] } as const;
+/** Taxed on the profit like a company; the Kapitalverlust rule holds for a Genossenschaft with Anteilscheinen (Art. 903 Abs. 2 OR). */
+export const COMPANY_OR_COOPERATIVE = { itemId: 'legal_form', optionId: ['gmbh', 'ag', 'genossenschaft'] } as const;
+/** An organ approves the accounts. The law sets a term for submitting them to it (Art. 958 Abs. 3 OR), none for the resolution. */
+export const APPROVED_BY_ORGAN = { itemId: 'legal_form', optionId: ['genossenschaft', 'verein', 'stiftung'] } as const;
 /** "MWST-pflichtig": effektiv or Saldo (D129 Q3, a Saldo workspace settles too). */
 export const VAT_REGISTERED = { itemId: 'vat_method', optionId: ['effektiv', 'saldo'] } as const;
 const FC = { itemId: 'has_fc_positions', optionId: 'yes' } as const;
@@ -112,7 +123,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     title: 'Keine Entwürfe bis Jahresende',
     ownerKind: 'system',
     evidenceKind: 'check',
-    check: 'no_drafts',
+    check: 'no_drafts_in_year',
     deepLink: '/journal',
     dueLikeItemId: SIGNOFF,
   },
@@ -143,7 +154,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     evidenceKind: 'validation',
     validation: 'locks_on_all_months',
     severity: 'block',
-    fixLink: '/periods',
+    fixLink: '/abschluss',
     dueLikeItemId: SIGNOFF,
   },
   {
@@ -203,8 +214,8 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     evidenceKind: 'preview',
     verb: 'fx_revaluation',
     verbInput: 'periodEnd',
-    emptyWhen: '/positions',
-    deepLink: '/fx',
+    emptyWhen: '/openCount',
+    deepLink: '/abschluss?step=fx',
     prerequisiteItemId: 'has_fc_positions',
     includedWhen: FC,
     dueLikeItemId: SIGNOFF,
@@ -219,7 +230,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     verbInput: 'periodEnd',
     probe: 'fx_revaluation_posted',
     previewOf: 'fx_preview',
-    deepLink: '/fx',
+    deepLink: '/abschluss?step=fx',
     includedWhen: FC,
     dueLikeItemId: SIGNOFF,
   },
@@ -277,7 +288,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     ownerKind: 'human',
     evidenceKind: 'choice',
     options: YES_NO,
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     dueLikeItemId: SIGNOFF,
   },
   {
@@ -287,7 +298,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     evidenceKind: 'preview',
     verb: 'accrual_list',
     verbInput: 'periodEnd',
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     prerequisiteItemId: 'accruals_needed',
     includedWhen: ACCRUALS,
     dueLikeItemId: SIGNOFF,
@@ -302,7 +313,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     verbInput: 'periodEnd',
     probe: 'accruals_posted',
     previewOf: 'accruals_preview',
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     includedWhen: ACCRUALS,
     dueLikeItemId: SIGNOFF,
   },
@@ -325,7 +336,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     ownerKind: 'human',
     evidenceKind: 'choice',
     options: YES_NO,
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     dueLikeItemId: SIGNOFF,
   },
   {
@@ -335,7 +346,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     evidenceKind: 'preview',
     verb: 'provision_list',
     verbInput: 'periodEnd',
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     prerequisiteItemId: 'provisions_needed',
     includedWhen: PROVISIONS,
     dueLikeItemId: SIGNOFF,
@@ -350,7 +361,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     verbInput: 'periodEnd',
     probe: 'provisions_posted',
     previewOf: 'provisions_preview',
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     includedWhen: PROVISIONS,
     dueLikeItemId: SIGNOFF,
   },
@@ -425,9 +436,9 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     verb: 'tax_provision_preview',
     verbInput: 'periodEnd',
     emptyWhen: '/proposedMinor',
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     prerequisiteItemIds: ['accruals_posted', 'provisions_posted'],
-    includedWhen: GMBH_OR_AG,
+    includedWhen: COMPANY_OR_COOPERATIVE,
     dueLikeItemId: SIGNOFF,
   },
   {
@@ -440,8 +451,8 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     verbInput: 'periodEnd',
     probe: 'tax_provision_posted',
     previewOf: 'tax_provision_preview',
-    deepLink: '/periods',
-    includedWhen: GMBH_OR_AG,
+    deepLink: '/abschluss',
+    includedWhen: COMPANY_OR_COOPERATIVE,
     dueLikeItemId: SIGNOFF,
   },
   {
@@ -451,9 +462,9 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     evidenceKind: 'validation',
     validation: 'tax_provision_plausible',
     severity: 'warn',
-    fixLink: '/periods',
+    fixLink: '/abschluss',
     prerequisiteItemId: 'tax_provision_posted',
-    includedWhen: GMBH_OR_AG,
+    includedWhen: COMPANY_OR_COOPERATIVE,
     dueLikeItemId: SIGNOFF,
   },
   // --- The statements ------------------------------------------------------------------------------
@@ -485,7 +496,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     validation: 'capital_loss',
     severity: 'warn',
     fixLink: '/reports',
-    includedWhen: GMBH_OR_AG,
+    includedWhen: COMPANY_OR_COOPERATIVE,
     dueLikeItemId: SIGNOFF,
   },
   {
@@ -520,7 +531,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     reverseVerb: 'unlock_period',
     verbInput: 'period',
     probe: 'soft_lock_on_year',
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     prerequisiteItemId: SIGNOFF,
     dueOffsetDays: 150,
   },
@@ -536,6 +547,16 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     deadlineRule: 'gv_6_months',
   },
   {
+    itemId: 'accounts_approved',
+    title: 'Zuständiges Organ hat die Jahresrechnung genehmigt',
+    ownerKind: 'human',
+    evidenceKind: 'signoff',
+    signoffKind: 'gv_attestation',
+    deepLink: '/reports',
+    prerequisiteItemId: SIGNOFF,
+    includedWhen: APPROVED_BY_ORGAN,
+  },
+  {
     itemId: 'year_sealed',
     title: 'Geschäftsjahr abschliessen',
     ownerKind: 'human',
@@ -543,8 +564,8 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     verb: 'close_year',
     verbInput: 'year',
     probe: 'seal_on_year',
-    deepLink: '/periods',
-    prerequisiteItemIds: [SIGNOFF, 'soft_lock_on_year', 'gv_approved', ...YEAR_CLOSE_BLOCK_VALIDATIONS],
+    deepLink: '/abschluss',
+    prerequisiteItemIds: [SIGNOFF, 'soft_lock_on_year', 'gv_approved', 'accounts_approved', ...YEAR_CLOSE_BLOCK_VALIDATIONS],
     deadlineRule: 'gv_6_months',
     undeletable: true,
   },

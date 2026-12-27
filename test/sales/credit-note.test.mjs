@@ -210,8 +210,11 @@ test('the Gutschrift PDF exists from issue on, names the invoice, and carries no
   assert.ok(rendered.ok, JSON.stringify(rendered));
   assert.equal(rendered.pdf.hasQrBill, false);
   const bytes = Buffer.from(rendered.pdf.base64, 'base64').toString('latin1');
-  assert.match(bytes, /Gutschrift G-2026-0001/);
-  assert.match(bytes, /Zu Rechnung R-2026-0001/);
+  // Invoice build 22.12.2026: the Gutschrift stands on the sheet, its facts as label and value.
+  assert.match(bytes, /\(Gutschrift\) Tj/);
+  assert.match(bytes, /\(G-2026-0001\) Tj/);
+  assert.match(bytes, /\(Zu Rechnung\) Tj/);
+  assert.match(bytes, /\(R-2026-0001\) Tj/);
   assert.doesNotMatch(bytes, /SwissQR/);
 });
 

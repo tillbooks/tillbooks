@@ -40,6 +40,7 @@ export const projectBudgetTickSource: TickSource = {
         entityId: alert.projectId,
         payload: { input: {}, result, budget: result },
         eventRef: alert.occurrenceKey,
+        emittedBy: '',
       };
     });
   },

@@ -1,0 +1,9 @@
+{
+  "surfaces/Tasks/Tasks.tsx#tasks-rows:seen": {
+    "what": "Aufgaben, by due date",
+    "role": "main",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a queue of cards with fields in them, the due groups are the order (decided in D262)"
+  }
+}

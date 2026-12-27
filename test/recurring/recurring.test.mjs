@@ -297,3 +297,74 @@ test('get: the run log carries the document number where it exists and survives 
   assert.ok(released !== undefined, 'the cancelled draft left no released row');
   assert.equal(released.documentStatus, null);
 });
+
+// --- A stored Serie saved from the whole form -----------------------------------------------------
+
+const FORM = { interval: 'monthly', anchorDate: '2026-05-01', intervalCount: 1 };
+const periodsOf = (deps, id) => deps.store.db.prepare('SELECT period_key FROM recurring_run_log WHERE schedule_id = ? ORDER BY period_key').all(id).map((r) => r.period_key);
+
+test('update: a cadence sent as it stands is no change, so periods that are due are still drafted, once', () => {
+  const { deps, workspaceId, contactId } = world('u-same');
+  const s = mkSchedule(deps, workspaceId, contactId, 'u-same', { anchorDate: '2026-05-01' });
+  const saved = call(deps, 'update_recurring_schedule', { workspaceId, scheduleId: s.id, patch: { ...FORM, notes: 'Neue Notiz' } });
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  assert.equal(saved.schedule.nextRunDate, '2026-05-01');
+  call(deps, 'run_due_recurring', { workspaceId, idempotencyKey: 'u-same-1' });
+  assert.deepEqual(periodsOf(deps, s.id), ['2026-05-01', '2026-06-01', '2026-07-01']);
+  // Saved again afterwards, nothing already drafted comes twice.
+  assert.equal(call(deps, 'update_recurring_schedule', { workspaceId, scheduleId: s.id, patch: FORM }).schedule.nextRunDate, '2026-08-01');
+  call(deps, 'run_due_recurring', { workspaceId, idempotencyKey: 'u-same-2' });
+  assert.equal(periodsOf(deps, s.id).length, 3);
+  // A new rhythm starts from today, as before.
+  const other = call(deps, 'update_recurring_schedule', { workspaceId, scheduleId: s.id, patch: { ...FORM, interval: 'quarterly' } });
+  assert.equal(other.schedule.nextRunDate, '2026-08-01');
+});
+
+test('update: a rhythm that really changes while periods are due starts from today', () => {
+  const { deps, workspaceId, contactId } = world('u-new');
+  const s = mkSchedule(deps, workspaceId, contactId, 'u-new', { anchorDate: '2026-05-01' });
+  const saved = call(deps, 'update_recurring_schedule', { workspaceId, scheduleId: s.id, patch: { ...FORM, interval: 'quarterly' } });
+  assert.equal(saved.schedule.nextRunDate, '2026-08-01');
+  // The same words of the same rhythm are none: every N = 1 is stored as nothing, the day rule too.
+  const same = call(deps, 'update_recurring_schedule', { workspaceId, scheduleId: s.id, patch: { interval: 'quarterly', customDays: null, intervalCount: null, monthlyRule: 'day' } });
+  assert.equal(same.schedule.nextRunDate, '2026-08-01');
+});
+
+test('update: a paused Serie keeps what is due for the resume when only a note changed', () => {
+  const { deps, workspaceId, contactId } = world('u-paused');
+  const s = mkSchedule(deps, workspaceId, contactId, 'u-paused', { anchorDate: '2026-05-01' });
+  assert.equal(call(deps, 'pause_recurring_schedule', { workspaceId, scheduleId: s.id }).ok, true);
+  assert.equal(call(deps, 'update_recurring_schedule', { workspaceId, scheduleId: s.id, patch: { ...FORM, notes: 'Neu' } }).ok, true);
+  assert.equal(call(deps, 'get_recurring_schedule', { workspaceId, scheduleId: s.id }).schedule.nextRunDate, '2026-05-01');
+  assert.equal(call(deps, 'resume_recurring_schedule', { workspaceId, scheduleId: s.id }).missed.count, 3);
+});
+
+test('update: every part of the rhythm counts as a change when its value differs', () => {
+  for (const [seed, over, patch] of [
+    ['u-count', {}, { intervalCount: 3 }],
+    ['u-rule', {}, { monthlyRule: 'last_day' }],
+    ['u-anchor', {}, { anchorDate: '2026-05-10' }],
+    ['u-days', { interval: 'custom', customDays: 30 }, { customDays: 45 }],
+  ]) {
+    const { deps, workspaceId, contactId } = world(seed);
+    const s = mkSchedule(deps, workspaceId, contactId, seed, { anchorDate: '2026-05-01', ...over });
+    const saved = call(deps, 'update_recurring_schedule', { workspaceId, scheduleId: s.id, patch });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    assert.ok(saved.schedule.nextRunDate >= '2026-07-16', `${seed}: ${saved.schedule.nextRunDate}`);
+  }
+});
+
+test('update: null takes the end date, the number of runs and the due days away; left out they stay', () => {
+  for (const [field, value] of [['endDate', '2026-08-15'], ['maxOccurrences', 4], ['dueDays', 10]]) {
+    const { deps, workspaceId, contactId } = world(`u-null-${field}`);
+    const s = mkSchedule(deps, workspaceId, contactId, field, { anchorDate: '2026-05-01', [field]: value });
+    call(deps, 'run_due_recurring', { workspaceId, idempotencyKey: 'r1' });
+    assert.equal(call(deps, 'update_recurring_schedule', { workspaceId, scheduleId: s.id, patch: FORM }).schedule[field], value);
+    assert.equal(call(deps, 'update_recurring_schedule', { workspaceId, scheduleId: s.id, patch: { ...FORM, [field]: null } }).schedule[field], null);
+    // Three months on: without its bound the Serie goes on, each period once.
+    deps.clock = { ...deps.clock, now: () => '2026-10-20T00:00:00.000Z' };
+    call(deps, 'run_due_recurring', { workspaceId, idempotencyKey: 'r2' });
+    call(deps, 'run_due_recurring', { workspaceId, idempotencyKey: 'r3' });
+    assert.deepEqual(periodsOf(deps, s.id), ['2026-05-01', '2026-06-01', '2026-07-01', '2026-08-01', '2026-09-01', '2026-10-01'], field);
+  }
+});

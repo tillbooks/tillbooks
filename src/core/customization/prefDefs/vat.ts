@@ -43,7 +43,7 @@ export const VAT_PREFS: readonly PrefDef[] = [
   },
   {
     key: 'vat.return_form_look',
-    schema: { type: 'enum', values: ['list', 'estv'] },
+    schema: { type: 'enum', values: ['estv', 'list'] },
     // The owner chose the ESTV look (12.12.2026); the list stays selectable.
     default: 'estv',
     scope: 'person',
@@ -55,7 +55,7 @@ export const VAT_PREFS: readonly PrefDef[] = [
     },
     valueLabels: {
       list: { en: 'List', 'de-CH': 'Liste' },
-      estv: { en: 'Like the ESTV form', 'de-CH': 'Wie das ESTV-Formular' },
+      estv: { en: 'ESTV', 'de-CH': 'ESTV' },
     },
   },
   {
@@ -88,7 +88,7 @@ export const VAT_PREFS: readonly PrefDef[] = [
     },
     valueLabels: {
       open: { en: 'Open', 'de-CH': 'Offen' },
-      folded: { en: 'Folded', 'de-CH': 'Eingeklappt' },
+      folded: { en: 'One line', 'de-CH': 'Eine Zeile' },
     },
   },
   {
@@ -103,9 +103,9 @@ export const VAT_PREFS: readonly PrefDef[] = [
       'de-CH': 'panel (Standard): eine Spalte rechts, die Liste bleibt. overlay: ein grosses Fenster über der Seite. inline: unter der Buchung.',
     },
     valueLabels: {
-      panel: { en: 'Panel on the right', 'de-CH': 'Panel rechts' },
-      overlay: { en: 'Overlay', 'de-CH': 'Überlagert' },
-      inline: { en: 'Below the booking', 'de-CH': 'Unter der Buchung' },
+      panel: { en: 'Panel', 'de-CH': 'Panel' },
+      overlay: { en: 'Window', 'de-CH': 'Fenster' },
+      inline: { en: 'Below the row', 'de-CH': 'Unter der Zeile' },
     },
   },
 ];

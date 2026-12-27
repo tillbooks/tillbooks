@@ -12,8 +12,13 @@
  * reads. Each surface keeps its own class names (`cls`) so its stylesheet and its suites hold; the shared classes
  * (`money-sign`, `money-sign--in`, `money-sign--out`) carry the one colour rule.
  */
+import { createContext, useContext } from 'react';
+
 import { formatMoney, formatPrefsNow } from '../i18n';
 import './SignedAmount.css';
+
+/** The currency a list names once in its column's head: a figure in it leaves its own out (`TableList`). */
+export const HeadCurrency = createContext<string | null>(null);
 
 export interface SignedAmountProps {
   minor: number;
@@ -42,7 +47,8 @@ export function plusShown(plus: boolean): boolean {
   return plus && formatPrefsNow().amountSign === 'plus_minus';
 }
 
-export function SignedAmount({ minor, currency, showCurrency = true, plus = true, cls = 'money', minus = '−', spaced = false, curCls, signCls, srSign = false, className }: SignedAmountProps) {
+export function SignedAmount({ minor, currency, showCurrency: asked = true, plus = true, cls = 'money', minus = '−', spaced = false, curCls, signCls, srSign = false, className }: SignedAmountProps) {
+  const showCurrency = useContext(HeadCurrency) !== currency && asked;
   const figure = formatMoney(Math.abs(minor), currency).slice(currency.length + 1);
   const sign = minor < 0 ? minus : minor > 0 && plusShown(plus) ? '+' : '';
   const dir = minor < 0 ? 'out' : 'in';

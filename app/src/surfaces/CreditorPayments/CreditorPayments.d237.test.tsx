@@ -7,7 +7,7 @@
  * IBAN is the published sample `CH9300762011623852957`, the second one its documented sibling.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 
@@ -176,6 +176,32 @@ describe('US-A18.6: the runs list (Fehler kr-pay-batches)', () => {
     await waitFor(() => expect(within(screen.getByRole('list', { name: 'Zahlungen im Lauf' })).queryByText('Synthetica AG')).not.toBeInTheDocument());
   });
 
+  it('a bill the address once named stays unticked after it was taken out of its run', async () => {
+    const user = userEvent.setup();
+    const run = batchOf('pb_draft', 'draft', [ITEM, SECOND]);
+    const rest = batchOf('pb_rest', 'draft', [SECOND]);
+    let removed = false;
+    const w = world({
+      list_payable: () => {
+        const items = [{ ...ITEM, alreadyBatchedInto: removed ? null : 'pb_draft' }, { ...SECOND, alreadyBatchedInto: 'pb_draft' }];
+        return ok({ items, total: items.length, baseCurrency: 'CHF' });
+      },
+      list_payment_batches: () => ok({ batches: removed ? [rest] : [run], total: 1 }),
+      remove_payment_batch_item: () => {
+        removed = true;
+        return ok({ discardedBatchId: 'pb_draft', batchId: 'pb_rest', removedVendorBillId: 'vb_1', batch: rest });
+      },
+    });
+    mount(w.transport, '/creditor-payments?pick=vb_1');
+    const items = await screen.findByRole('list', { name: 'Zahlungen im Lauf' });
+    const reads = w.of('list_payable').length;
+    await user.click(within(items).getAllByRole('button', { name: /Aus dem Lauf nehmen/ })[0] as HTMLElement);
+    await waitFor(() => expect(w.of('list_payable').length).toBeGreaterThan(reads));
+    const box = await waitFor(() => within(screen.getAllByText('Synthetica AG').map((el) => el.closest('tr')).find((tr) => tr !== null) as HTMLElement).getByRole('checkbox'));
+    expect(box).toBeEnabled();
+    expect(box).not.toBeChecked();
+  });
+
   it('a bill comes out of a GENERATED run only after the question, with confirmation', async () => {
     const user = userEvent.setup();
     const run = batchOf('pb_gen', 'generated', [ITEM, SECOND]);
@@ -242,6 +268,77 @@ describe('US-A18.8: the execution date (Fehler kr-pay-exec-date)', () => {
   });
 });
 
+describe('US-A18.23: the open credit notes of the suppliers in a run', () => {
+  const NOTES = [
+    { vendorCreditId: 'vcred_1', vendorName: 'Synthetica AG', vendorReference: 'GS-17', creditDate: '2026-11-10', openMinor: 20000, currency: 'CHF' },
+    { vendorCreditId: 'vcred_2', vendorName: 'Synthetica AG', vendorReference: null, creditDate: '2026-11-12', openMinor: 500, currency: 'CHF' },
+  ];
+  const said = /^Offene Gutschriften: Synthetica AG, GS-17 vom 10\.11\.2026, CHF\s200\.00; Synthetica AG, vom 12\.11\.2026, CHF\s5\.00$/;
+
+  it('are named under the run just made and under an opened run', async () => {
+    const user = userEvent.setup();
+    const batch = { ...batchOf('pb_1', 'generated', [ITEM], '2026-11-30'), openCreditNotes: NOTES };
+    const made = world({ create_payment_batch: () => ok({ batchId: 'pb_1', batch }), generate_pain001: () => generated(batch) });
+    mount(made.transport);
+    await user.click(await screen.findByRole('checkbox', { name: /Synthetica AG/ }));
+    await user.click(screen.getByRole('button', { name: 'pain.001 generieren' }));
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    cleanup();
+    mount(world({ list_payment_batches: () => ok({ batches: [batch], total: 1 }) }).transport, '/creditor-payments?run=pb_1');
+    expect(await screen.findByText(said)).toBeInTheDocument();
+  });
+
+  it('nothing is said when the run names none', async () => {
+    const run = { ...batchOf('pb_2', 'generated', [ITEM], '2026-11-30'), openCreditNotes: [] };
+    mount(world({ list_payment_batches: () => ok({ batches: [run], total: 1 }) }).transport, '/creditor-payments?run=pb_2');
+    await screen.findByRole('list', { name: 'Zahlungen im Lauf' });
+    expect(screen.queryByText(/Offene Gutschriften/)).not.toBeInTheDocument();
+  });
+});
+
+describe('US-A18.24: a run that set credit notes off', () => {
+  const RUN = {
+    ...batchOf('pb_1', 'generated', [{ ...ITEM, amountMinor: 88100 }], '2026-11-30'),
+    setOffs: [
+      { applicationId: 'a1', creditReference: 'GS-17', creditDate: '2026-11-10', vendorBillId: 'vb_1', vendorName: 'Synthetica AG', amountMinor: 20000 },
+      { applicationId: 'a2', creditReference: null, creditDate: '2026-11-12', vendorBillId: 'vb_2', vendorName: 'Probewerk GmbH', amountMinor: 35050 },
+      // Taken back, and of a voided credit: neither is said any more.
+      { applicationId: 'a3', creditReference: 'GS-18', creditDate: '2026-11-12', vendorBillId: 'vb_1', vendorName: 'Synthetica AG', amountMinor: 100, releasedOn: '2026-11-20' },
+      { applicationId: 'a4', creditReference: 'GS-19', creditDate: '2026-11-12', vendorBillId: 'vb_1', vendorName: 'Synthetica AG', amountMinor: 100, voidedOn: '2026-11-20' },
+    ],
+    coveredBills: [{ vendorBillId: 'vb_2', vendorName: 'Probewerk GmbH', vendorReference: 'PW-9', currency: 'CHF', amountMinor: 35050 }],
+    skontoNotTaken: [{ vendorBillId: 'vb_1', skontoMinor: 2162, vendorReference: 'SY-1' }],
+    openPrepayments: [{ prepaymentId: 'p1', vendorName: 'Synthetica AG', date: '2026-11-02', openMinor: 5000, currency: 'CHF' }],
+  };
+
+  it('says what was set off, what is covered, what Skonto fell away; the covered bill can be taken out', async () => {
+    const user = userEvent.setup();
+    const w = world({ list_payment_batches: () => ok({ batches: [{ ...RUN, status: 'draft' }], total: 1 }), remove_payment_batch_item: () => ok({}) });
+    mount(w.transport, '/creditor-payments?run=pb_1');
+    // Each credit stands on the line of its bill; one taken back or voided is not said.
+    const lines = await screen.findByRole('list', { name: 'Zahlungen im Lauf' });
+    expect(within(lines).getAllByRole('listitem').map((l) => [...l.children].slice(1, 3).map((part) => part.textContent?.replace(/\s+/g, ' ')))).toEqual([
+      ['Synthetica AG GS-17 vom 10.11.2026 CHF -200.00 · •••• 2957', 'CHF 881.00'],
+      ['Probewerk GmbH PW-9, Gutschrift ohne Nummer vom 12.11.2026 CHF -350.50', 'CHF 0.00'],
+    ]);
+    expect(screen.getByText(/^Skonto nicht abgezogen: SY-1, CHF\s21\.62$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Offene Anzahlungen: Synthetica AG, vom 02\.11\.2026, CHF\s50\.00$/)).toBeInTheDocument();
+    const covered = within(lines).getAllByRole('listitem')[1] as HTMLElement;
+    expect(within(covered).getByText(/^CHF\s0\.00$/)).toBeInTheDocument();
+    await user.click(within(covered).getByRole('button'));
+    await waitFor(() => expect(w.of('remove_payment_batch_item')).toEqual([expect.objectContaining({ batchId: 'pb_1', vendorBillId: 'vb_2' })]));
+  });
+
+  it('nothing to transfer is said in words, and nothing else is offered', async () => {
+    const user = userEvent.setup();
+    const w = world({ create_payment_batch: () => refuse('nothing_to_transfer', { setOffs: [], coveredBillIds: ['vb_1'] }) });
+    mount(w.transport);
+    await user.click(await screen.findByRole('checkbox', { name: /Synthetica AG/ }));
+    await user.click(screen.getByRole('button', { name: 'pain.001 generieren' }));
+    expect(await screen.findByText('Die offenen Gutschriften decken alle gewählten Rechnungen. Es gibt nichts zu überweisen.')).toBeInTheDocument();
+  });
+});
+
 describe('US-A18.9: a run from an account in another currency (Fehler kr-pay-debit-ccy)', () => {
   it('debit_currency_mismatch is said in words and offers the confirm; the retry sends confirmConversion with a new key', async () => {
     const user = userEvent.setup();
@@ -273,7 +370,7 @@ describe('US-A18.9: a run from an account in another currency (Fehler kr-pay-deb
     const [first, second] = w.of('create_payment_batch');
     expect(second).toMatchObject({ confirmConversion: true, itemIds: ['vb_eur'], bankAccountId: 'ba_chf' });
     expect(second?.idempotencyKey).not.toBe(first?.idempotencyKey);
-    expect(await screen.findByText('Datei ist gültig')).toBeInTheDocument();
+    expect(await screen.findByText('Noch nicht bezahlt')).toBeInTheDocument();
   });
 });
 

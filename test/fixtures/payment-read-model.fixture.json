@@ -121,6 +121,7 @@
         "number": "R-2026-0002",
         "contactId": "contact_1",
         "contactName": "Muster AG",
+        "paidByHeadOffice": false,
         "currency": "CHF",
         "dueDate": "2026-07-19",
         "daysOverdue": 0,
@@ -170,6 +171,7 @@
       "status": "posted",
       "source": "manual",
       "journalEntryId": "entry_3",
+      "refundReason": null,
       "reversalEntryId": null,
       "reversedAt": null,
       "bankLineId": null,
@@ -195,11 +197,14 @@
           "recoveryMinor": 0,
           "writeOffVat": null,
           "writeOffReason": null,
-          "vatPieces": []
+          "vatPieces": [],
+          "notReleasable": null
         }
       ],
+      "releasedAllocations": [],
       "createdBy": "user_1",
-      "createdAt": "2026-07-19T00:00:00.000Z"
+      "createdAt": "2026-07-19T00:00:00.000Z",
+      "duplicateReason": null
     },
     "ok": true
   },
@@ -230,6 +235,7 @@
         "status": "posted",
         "source": "manual",
         "journalEntryId": "entry_3",
+        "refundReason": null,
         "reversalEntryId": null,
         "reversedAt": null,
         "bankLineId": null,
@@ -258,8 +264,10 @@
             "vatPieces": []
           }
         ],
+        "releasedAllocations": [],
         "createdBy": "user_1",
-        "createdAt": "2026-07-19T00:00:00.000Z"
+        "createdAt": "2026-07-19T00:00:00.000Z",
+        "duplicateReason": null
       }
     ],
     "truncated": false,

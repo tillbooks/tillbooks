@@ -95,6 +95,16 @@ BEGIN
   SELECT RAISE(ABORT, 'payment_batch_status_is_one_way');
 END;
 
+-- US-A18.25: a run of set-offs alone ('set_off') has no transfer, so it never gets a file and is never paid. Its one way on
+-- is 'discarded', which releases the set-offs; and no run with transfers becomes one.
+CREATE TRIGGER IF NOT EXISTS payment_batch_set_off_has_no_transfer
+BEFORE UPDATE OF status ON payment_batch
+WHEN (OLD.status = 'set_off' AND NEW.status NOT IN ('set_off', 'discarded'))
+  OR (OLD.status <> 'set_off' AND NEW.status = 'set_off')
+BEGIN
+  SELECT RAISE(ABORT, 'payment_batch_set_off_has_no_transfer');
+END;
+
 -- No code path DELETES a batch (append-only, §H-AUDIT). Abandoning a draft or generated batch is a
 -- forward move to the terminal 'discarded' status (discard_payment_batch), never a row removal,
 -- mirroring A17's "no delete on anything that could already be true" posture.
@@ -165,6 +175,22 @@ CREATE TRIGGER IF NOT EXISTS payment_batch_item_no_delete
 BEFORE DELETE ON payment_batch_item
 BEGIN
   SELECT RAISE(ABORT, 'payment_batch_item_immutable');
+END;
+
+-- Round 5 of the approval race (18.12.2026): one bill is never in two LIVE runs. create_payment_batch refuses
+-- already_batched inside its own transaction; this is the floor behind it, for any writer that loses that
+-- guard. It fires only when the new item's own run is live (a G04 restore of a discarded or paid run's
+-- items is untouched) and another live run already carries the bill.
+CREATE TRIGGER IF NOT EXISTS payment_batch_item_one_live_run
+BEFORE INSERT ON payment_batch_item
+WHEN EXISTS (SELECT 1 FROM payment_batch nb
+              WHERE nb.id = NEW.batch_id AND nb.workspace_id = NEW.workspace_id AND nb.status IN ('draft', 'generated'))
+ AND EXISTS (SELECT 1 FROM payment_batch_item pbi
+               JOIN payment_batch pb ON pb.id = pbi.batch_id AND pb.workspace_id = pbi.workspace_id
+              WHERE pbi.workspace_id = NEW.workspace_id AND pbi.vendor_bill_id = NEW.vendor_bill_id
+                AND pbi.batch_id <> NEW.batch_id AND pb.status IN ('draft', 'generated'))
+BEGIN
+  SELECT RAISE(ABORT, 'payment_batch_item_bill_in_live_run');
 END;
 
 `;

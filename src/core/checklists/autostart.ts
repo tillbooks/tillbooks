@@ -26,6 +26,7 @@
  * `test/checklists/g22-engine-kinds.test.mjs` asserts the two agree.
  */
 
+import { contentAuthor } from '../access/contentAuthor.js';
 import type { WorkspaceContext } from '../context.js';
 
 /** The refusal code a rule naming a deliberately started template gets at definition time. */
@@ -80,8 +81,8 @@ export function seedDefaultChecklistRules(ctx: WorkspaceContext): { seeded: stri
   const now = ctx.clock.now();
   const insert = ctx.store.db.prepare(
     `INSERT INTO automation_rule
-       (id, workspace_id, name, trigger_event, condition, action_tool, action_input, enabled, archived, created_by, last_fired_at, created_at, updated_at)
-     SELECT ?, ?, ?, ?, 'null', 'checklist_start', ?, 1, 0, ?, NULL, ?, ?
+       (id, workspace_id, name, trigger_event, condition, action_tool, action_input, enabled, archived, created_by, content_by, last_fired_at, created_at, updated_at)
+     SELECT ?, ?, ?, ?, 'null', 'checklist_start', ?, 1, 0, ?, ?, NULL, ?, ?
       WHERE NOT EXISTS (SELECT 1 FROM automation_rule WHERE workspace_id = ? AND id = ?)`,
   );
   const seeded: string[] = [];
@@ -94,6 +95,7 @@ export function seedDefaultChecklistRules(ctx: WorkspaceContext): { seeded: stri
       CHECKLIST_AUTOSTART_TRIGGER,
       JSON.stringify({ templateId: rule.templateId }),
       ctx.actor,
+      contentAuthor(ctx),
       now,
       now,
       ctx.workspaceId,

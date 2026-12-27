@@ -43,6 +43,13 @@ export function daysInPeriod(period: string): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
+/** The business year a month is charged in, as the calendar year it starts in: the month's last day decides, because that
+ * is the day a run posts on. `start` is the first day of the business year, `MM-DD`. */
+export function businessYearOf(period: string, start = '01-01'): string {
+  const year = Number(period.slice(0, 4));
+  return String(`${period.slice(5, 7)}-31` >= start ? year : year - 1);
+}
+
 /** Round `numer/denom` half away from zero in exact integer arithmetic (P2). `denom` must be > 0. */
 function roundDiv(numer: bigint, denom: bigint): bigint {
   const sign = numer < 0n ? -1n : 1n;
@@ -99,6 +106,12 @@ function zeroResult(
   };
 }
 
+/** Whole months from `from` to `to`, both `YYYY-MM`; never below 0. */
+export function monthsBetween(from: string, to: string): number {
+  const at = (m: string) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7));
+  return Math.max(0, at(to) - at(from));
+}
+
 /** The remaining depreciable base for this asset right now: NBV above residual, never negative. */
 function remainingDepreciable(asset: AssetSnapshot): number {
   return Math.max(0, asset.netBookValueRappen - asset.residualValueRappen);
@@ -119,7 +132,10 @@ const straightLine: MethodCalculator = (asset, ctx) => {
   // leaves a sub-Rappen tail; the NOMINAL final period absorbs it so a life-month asset finishes in
   // exactly `life` months AND the schedule sums to exactly `depreciable` (§7). Finality is still
   // NBV-driven underneath, so a residual set so high that a full monthly would overshoot ends early.
-  const baseMonthly = Number(roundDiv(BigInt(depreciable), BigInt(life)));
+  // After a corrected life the months behind are counted by date (what was booked went by the old life) and what is
+  // left spreads over the months left, so the asset ends with its new life. A life already over takes the rest now.
+  const left = typeof asset.lifeFrom === 'string' ? Math.max(1, life - monthsBetween(asset.lifeFrom, ctx.period)) : null;
+  const baseMonthly = Number(left === null ? roundDiv(BigInt(depreciable), BigInt(life)) : roundDiv(BigInt(remaining), BigInt(left)));
   const fullPeriod = ctx.proRata !== 'actual_days';
   let periodAmount = baseMonthly;
   if (!fullPeriod && typeof ctx.daysInService === 'number' && ctx.daysInService > 0) {
@@ -128,13 +144,13 @@ const straightLine: MethodCalculator = (asset, ctx) => {
     periodAmount = Number(roundDiv(BigInt(baseMonthly) * BigInt(served), BigInt(dip)));
   }
   // How many full periods are already behind us (exact under full_period, where each is baseMonthly).
-  const periodsElapsed = baseMonthly > 0 ? Math.round(asset.accumulatedDeprRappen / baseMonthly) : 0;
-  const isNominalLast = fullPeriod && periodsElapsed + 1 >= life;
+  const periodsElapsed = baseMonthly > 0 ? Math.round((asset.accumulatedDeprRappen + (asset.monthsShiftRappen ?? 0)) / baseMonthly) : 0;
+  const isNominalLast = fullPeriod && (left === null ? periodsElapsed + 1 >= life : left === 1);
   const amount = isNominalLast ? remaining : Math.min(periodAmount, remaining);
   const projected = asset.netBookValueRappen - amount;
   const isFinal = projected <= residual;
   const remainingLifeMonths = fullPeriod
-    ? Math.max(0, life - (periodsElapsed + 1))
+    ? Math.max(0, left === null ? life - (periodsElapsed + 1) : left - 1)
     : baseMonthly > 0
       ? ceilDiv(projected - residual, baseMonthly)
       : 0;
@@ -155,8 +171,12 @@ const decliningBalance: MethodCalculator = (asset, ctx) => {
   const nbv = asset.netBookValueRappen;
   const rateBp = asset.decliningRateBp;
   const remaining = remainingDepreciable(asset);
-  if (typeof rateBp !== 'number' || rateBp <= 0) {
-    // No rate, no charge. A 0% rate is a legitimate "never depreciates" configuration (§8), not an error.
+  if (typeof rateBp !== 'number') {
+    // The rate belongs on the asset. None stored is a gap to name, never a quiet zero.
+    return zeroResult(asset, ctx.period, 'missing_declining_rate', 'assets.depreciation.reason.missing_declining_rate');
+  }
+  if (rateBp <= 0) {
+    // A 0% rate is a legitimate "never depreciates" configuration (§8), not an error.
     return {
       assetId: asset.id,
       period: ctx.period,
@@ -202,11 +222,15 @@ const unitsOfProduction: MethodCalculator = (asset, ctx) => {
   }
   const producedRaw = ctx.unitsProduced < 0 ? 0 : ctx.unitsProduced;
   // Units already consumed, inferred from accumulated depreciation, so cumulative units never exceed
-  // total_estimated even across periods the engine did not itself compute.
-  const consumed = depreciable > 0 ? Number(roundDiv(BigInt(asset.accumulatedDeprRappen) * BigInt(total), BigInt(depreciable))) : 0;
+  // total_estimated even across periods the engine did not itself compute. After a corrected total that inference is
+  // wrong (the depreciation was booked against the old one), so the units really made are given: what is left of the
+  // base spreads over what is left of the total, and no posted month moves.
+  const made = typeof asset.unitsMade === 'number' ? asset.unitsMade : null;
+  const consumed = made ?? (depreciable > 0 ? Number(roundDiv(BigInt(asset.accumulatedDeprRappen) * BigInt(total), BigInt(depreciable))) : 0);
   const capacity = Math.max(0, total - consumed);
   const units = Math.min(producedRaw, capacity);
-  const raw = Number(roundDiv(BigInt(depreciable) * BigInt(units), BigInt(total)));
+  const [spread, over] = made === null ? [depreciable, total] : [remaining, capacity];
+  const raw = over > 0 ? Number(roundDiv(BigInt(spread) * BigInt(units), BigInt(over))) : 0;
   // The FINAL period residual-adjusts, exactly as straight line's does (§7, and the header contract
   // "the final period ALWAYS residual-adjusts"). `depreciable * units / total` is rounded once per
   // period, so the rounding tail has to land somewhere: without this it lands nowhere. A 175'000-unit
@@ -231,7 +255,7 @@ const unitsOfProduction: MethodCalculator = (asset, ctx) => {
 
 // D241 an-meth-immediate (US-H03.10): the Sofortabschreibung (cantonal practice, ESTV Merkblatt A 1995
 // names no threshold or percentage, so both are workspace settings). In each of the first
-// `immediateYears` calendar years from the start (`assets.immediate_years`, 1 or 2), the first charged
+// `immediateYears` business years in which the asset is charged (`assets.immediate_years`, 1 or 2), the first charged
 // month takes `immediatePctBp` of the book value above the floor; the floor is the residual, never below CHF 1
 // (100 Rappen), so the asset stays in the register. 100 % writes off to the floor at once; 80 % charges
 // 80 % and then the asset continues at its own declining rate on the book value (no rate: the rest
@@ -240,14 +264,12 @@ const IMMEDIATE_FLOOR_RAPPEN = 100;
 const immediate: MethodCalculator = (asset, ctx) => {
   const floor = Math.max(asset.residualValueRappen, IMMEDIATE_FLOOR_RAPPEN);
   const nbv = asset.netBookValueRappen;
-  const last = asset.lastDepreciationPeriod;
   if (nbv <= floor) {
     return zeroResult(asset, ctx.period, 'already_at_residual', 'assets.depreciation.reason.already_at_residual');
   }
   const years = ctx.immediateYears === 2 ? 2 : 1;
-  const startYear = Number((ctx.immediateStartDate ?? asset.acquisitionDate).slice(0, 4));
-  const yearIdx = Number(ctx.period.slice(0, 4)) - startYear;
-  if (yearIdx >= years) {
+  const { first, thisOne } = ctx.chargedYears ?? { first: null, thisOne: false };
+  if (first !== null && Number(businessYearOf(ctx.period, ctx.businessYearStart)) - Number(first) >= years) {
     // The share is taken: the rest runs at the asset's declining rate, as a degressive asset would.
     if (typeof asset.decliningRateBp === 'number' && asset.decliningRateBp > 0) {
       const rest = decliningBalance({ ...asset, residualValueRappen: floor }, ctx);
@@ -255,7 +277,7 @@ const immediate: MethodCalculator = (asset, ctx) => {
     }
     return zeroResult(asset, ctx.period, 'immediate_rest_without_rate', 'assets.depreciation.reason.immediate_rest_without_rate');
   }
-  if (last !== null && last.slice(0, 4) === ctx.period.slice(0, 4)) {
+  if (thisOne) {
     return zeroResult(asset, ctx.period, 'already_charged_this_year', 'assets.depreciation.reason.already_charged_this_year');
   }
   const pct = typeof ctx.immediatePctBp === 'number' && ctx.immediatePctBp > 0 && ctx.immediatePctBp <= 10000 ? ctx.immediatePctBp : 10000;
@@ -335,6 +357,8 @@ export function calculateDepreciationBatch(
 export interface ScheduleOptions {
   unitsForecast?: Record<string, number>;
   proRata?: ProRataConvention;
+  /** What a run tells the engine about a month (`monthContext`); absent = the bare engine. */
+  contextFor?: (period: string, nbvRappen: number) => CalcContext;
   /** A hard cap on the number of projected lines, so a mis-configured asset cannot loop forever. */
   maxPeriods?: number;
 }
@@ -372,6 +396,7 @@ export function projectDepreciationSchedule(
   let accum = asset.accumulatedDeprRappen;
   let nbv = asset.netBookValueRappen;
   let last = asset.lastDepreciationPeriod;
+  let made = asset.unitsMade ?? null;
   let period = fromPeriod;
   let complete = false;
   for (let i = 0; i < cap; i += 1) {
@@ -384,10 +409,11 @@ export function projectDepreciationSchedule(
       accumulatedDeprRappen: accum,
       netBookValueRappen: nbv,
       lastDepreciationPeriod: last,
+      unitsMade: made,
     };
     const unitsProduced =
       asset.depreciationMethod === 'units_of_production' ? options.unitsForecast?.[period] : undefined;
-    const calcCtx: CalcContext = { period };
+    const calcCtx: CalcContext = options.contextFor?.(period, nbv) ?? { period };
     if (options.proRata !== undefined) calcCtx.proRata = options.proRata;
     if (unitsProduced !== undefined) calcCtx.unitsProduced = unitsProduced;
     const res = calculateDepreciation(rolling, calcCtx);
@@ -396,9 +422,11 @@ export function projectDepreciationSchedule(
       complete = true;
       break;
     }
+    if (res.reason === 'missing_declining_rate') return { lines, complete: false, warning: res.reason };
     accum += res.amountRappen;
     nbv = res.projectedNbvAfterRappen;
     last = period;
+    if (made !== null) made += Math.max(0, unitsProduced ?? 0);
     lines.push({
       period,
       amountRappen: res.amountRappen,

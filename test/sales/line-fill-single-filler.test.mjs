@@ -18,8 +18,10 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
-/** The engine modules allowed to call `resolvePrice(`: the resolver, the filler, the read verb. */
-const ENGINE_ALLOWED = new Set(['src/core/sales/priceLists.ts', 'src/core/sales/lineFill.ts', 'src/api/item-actions.ts']);
+/** The engine modules allowed to call `resolvePrice(`: the resolver, the filler and the till. */
+// The till (`pos.price_source` = resolver) prices no document line and knows no price rule. Everybody else asks the
+// door `chargedPrice`; who may, `charged-price-walk.test.mjs` holds.
+const ENGINE_ALLOWED = new Set(['src/core/sales/priceLists.ts', 'src/core/sales/lineFill.ts', 'src/core/cash/pos/pricing.ts']);
 /** The Studio modules allowed to call the `price_resolve` verb: the price-list preview (not a line path). */
 const STUDIO_ALLOWED = new Set(['app/src/surfaces/Items/PriceLists.tsx']);
 

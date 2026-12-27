@@ -12,9 +12,10 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { optionalId } from '../ledger/inputGuards.js';
+import { baseCurrencyOf } from '../fx/rates.js';
 import { addDays } from './calendar.js';
-import { dailyBalances, gatherFlows, payableDefaultFlow, readFlowParams } from './flows.js';
-import type { FlowEvent, FlowModel, FlowParamsInput } from './flows.js';
+import { FORECAST_SCOPES, dailyBalances, gatherFlows, payableDefaultFlow, readFlowParams } from './flows.js';
+import type { FlowEvent, FlowModel, FlowParamsInput, ForecastScope } from './flows.js';
 
 /** §H-ENUM: the two resolutions a forecast is answered in. */
 export const FORECAST_GRANULARITIES = ['day', 'week'] as const;
@@ -23,6 +24,8 @@ export type ForecastGranularity = (typeof FORECAST_GRANULARITIES)[number];
 export interface LiquidityForecastInput extends FlowParamsInput {
   granularity?: string;
   planId?: string;
+  /** `currency` (default) or `money_at_hand`: every bank account at its book value, base currency only. */
+  scope?: string;
 }
 
 /** The payable flows a proposal implies: its pay lines, dated by the plan; nothing for a defer. */
@@ -115,7 +118,14 @@ export function liquidityForecast(ctx: WorkspaceContext, input: LiquidityForecas
   }
   const params = readFlowParams(ctx, input);
   if ('ok' in params) return params;
-  const model = gatherFlows(ctx, params);
+  const scope = input.scope ?? 'currency';
+  if (!(FORECAST_SCOPES as readonly string[]).includes(scope)) return err('invalid_input', { field: 'scope', allowed: [...FORECAST_SCOPES] });
+  if (scope === 'money_at_hand') {
+    // The whole company's money: no single currency, no chosen accounts and no payment plan (which is per account).
+    const clash = params.currency !== baseCurrencyOf(ctx) ? 'currency' : params.bankAccountIds !== null ? 'bankAccountIds' : input.planId !== undefined ? 'planId' : null;
+    if (clash !== null) return err('invalid_input', { field: clash, reason: 'scope money_at_hand covers every bank account in the base currency' });
+  }
+  const model = gatherFlows(ctx, params, scope as ForecastScope);
   if ('ok' in model) return model;
 
   const defaults: FlowEvent[] = [];
@@ -185,6 +195,8 @@ export function liquidityForecast(ctx: WorkspaceContext, input: LiquidityForecas
     horizonEnd: model.horizonEnd,
     currency: model.params.currency,
     granularity,
+    scope,
+    ...(model.moneyAtHand !== null ? { moneyAtHand: model.moneyAtHand } : {}),
     openingBalanceMinor: model.openingBalanceMinor,
     accounts: model.accounts,
     ...(granularity === 'day' ? { days } : { weeks }),

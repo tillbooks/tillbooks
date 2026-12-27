@@ -22,7 +22,7 @@
  * CHF figure here would have to be multiplied out in JavaScript. The client never does money. The
  * converted amounts exist the moment the invoice is posted, on the entry, which is one click away.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -49,7 +49,8 @@ const OTHER = '__other__';
 export interface CurrencyPickerProps {
   /** The document's currency code (ISO 4217). */
   value: string;
-  onChange: (currency: string) => void;
+  /** The classic editor's own controls; the page brings its (`own`). */
+  onChange?: (currency: string) => void;
   /** The workspace's ledger base currency, from `get_company_profile`. */
   baseCurrency: string;
   /** The workspace's creditor IBAN, or null when none is configured. Decides the QR consequence. */
@@ -82,6 +83,12 @@ export interface CurrencyPickerProps {
    * moment Ausstellen is pressed (D152 rule 3), before anything is saved or posted.
    */
   onFxStateChange?: (state: FxState) => void;
+  /**
+   * The document page's fact row: the page draws the control itself, from these codes, as an entry of its draft. Below the
+   * row stands only what needs an act: a missing IBAN is the page's own chip, and an untroubled payment part or a rate
+   * of the base currency says nothing.
+   */
+  own?: (options: readonly string[]) => ReactNode;
 }
 
 export function CurrencyPicker({
@@ -96,6 +103,7 @@ export function CurrencyPicker({
   isInvoice,
   readOnly = false,
   onFxStateChange,
+  own,
 }: CurrencyPickerProps) {
   const t = useT();
   const tStrict = useTStrict();
@@ -176,11 +184,21 @@ export function CurrencyPicker({
         return;
       }
       setCustom(false);
-      onChange(next);
+      onChange?.(next);
     },
     [onChange],
   );
 
+  if (readOnly && own !== undefined) {
+    return (
+      <div className="beleg-fl is-cur">
+        <span aria-hidden="true">{t('document.editor.currency')}</span>
+        <span className="beleg-f is-read" role="group" aria-label={t('document.editor.currency')}>
+          {value}
+        </span>
+      </div>
+    );
+  }
   if (readOnly) {
     return (
       <div className="documents-field documents-currency">
@@ -195,6 +213,43 @@ export function CurrencyPicker({
   // Only an invoice has a payment part to lose, so only an invoice gets the consequence line. A
   // quote in USD is simply a quote in USD.
   const consequence = isInvoice ? qrConsequence({ currency: value, iban, issueDate: qrDate ?? issueDate, mappedProblem }) : null;
+
+  const otherField = selectValue === OTHER && (
+    <label className="documents-field">
+      <span>{t('invoice.currency.otherCode')}</span>
+      <input
+        type="text"
+        inputMode="text"
+        maxLength={3}
+        className="field documents-currency-code"
+        aria-label={t('invoice.currency.otherCode')}
+        aria-describedby="currency-other-hint"
+        value={custom ? customDraft : value}
+        onChange={(e) => {
+          const next = e.target.value.toUpperCase().replace(/[^A-Z]/g, '');
+          setCustom(true);
+          setCustomDraft(next);
+          // Only a complete ISO 4217 code becomes the document's currency: half a code would ask
+          // the engine for a rate on "US" and get a refusal that means nothing to anyone.
+          if (next.length === 3) onChange?.(next);
+        }}
+      />
+      <span id="currency-other-hint" className="documents-currency-hint">
+        {t('invoice.currency.otherHint')}
+      </span>
+    </label>
+  );
+  const fxPanel = (
+    <FxPanel fx={fx} posts={posts} ratesLoaded={ratesLoaded} hasRates={rates.length > 0} onRetry={() => setReloadToken((n) => n + 1)} t={t} tStrict={tStrict} />
+  );
+  if (own !== undefined) {
+    return (
+      <>
+        {own(options)}
+        {fx.kind !== 'base' && <div className="beleg-fx">{fxPanel}</div>}
+      </>
+    );
+  }
 
   // D152 rule 4 (words on demand): what a currency choice MEANS, as opposed to what it costs, lives
   // behind the (i) beside the label. That is the payment part's reference type, the base-currency
@@ -228,43 +283,11 @@ export function CurrencyPicker({
         />
       </div>
 
-      {selectValue === OTHER && (
-        <label className="documents-field">
-          <span>{t('invoice.currency.otherCode')}</span>
-          <input
-            type="text"
-            inputMode="text"
-            maxLength={3}
-            className="field documents-currency-code"
-            aria-label={t('invoice.currency.otherCode')}
-            aria-describedby="currency-other-hint"
-            value={custom ? customDraft : value}
-            onChange={(e) => {
-              const next = e.target.value.toUpperCase().replace(/[^A-Z]/g, '');
-              setCustom(true);
-              setCustomDraft(next);
-              // Only a complete ISO 4217 code becomes the document's currency: half a code would ask
-              // the engine for a rate on "US" and get a refusal that means nothing to anyone.
-              if (next.length === 3) onChange(next);
-            }}
-          />
-          <span id="currency-other-hint" className="documents-currency-hint">
-            {t('invoice.currency.otherHint')}
-          </span>
-        </label>
-      )}
+      {otherField}
 
       {consequence !== null && <QrConsequenceLine consequence={consequence} currency={value} />}
 
-      <FxPanel
-        fx={fx}
-        posts={posts}
-        ratesLoaded={ratesLoaded}
-        hasRates={rates.length > 0}
-        onRetry={() => setReloadToken((n) => n + 1)}
-        t={t}
-        tStrict={tStrict}
-      />
+      {fxPanel}
     </div>
   );
 }

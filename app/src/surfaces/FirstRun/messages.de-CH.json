@@ -92,6 +92,146 @@
       "action": "Demo ausprobieren",
       "busy": "Demo wird erstellt",
       "hint": "Ein Arbeitsbereich mit Beispielbuchungen. Du kannst ihn später löschen."
+    },
+    "server": {
+      "label": "Eigener Server",
+      "context": "Die Bücher auf dem Server deiner Firma öffnen",
+      "address_label": "Adresse deines Servers",
+      "placeholder": "till.deine-firma.ch",
+      "open": "Öffnen",
+      "guide": "Server aufsetzen"
+    },
+    "cloud": {
+      "label": "TILL Cloud",
+      "context_waitlist": "Noch nicht offen: Warteliste",
+      "context_live": "Bei TILL Cloud anmelden",
+      "waitlist": "Auf die Warteliste",
+      "signin": "Anmelden"
+    },
+    "profile": {
+      "offer": "Profil Mehrere Firmen ansehen",
+      "offer_context": "Die Vorschau zeigt, was das Profil einstellt. Ohne dich wird nichts angewendet."
+    },
+    "agent": {
+      "title": "Dein Agent",
+      "none": "nicht verbunden",
+      "wait": "wartet auf deinen Agenten",
+      "on": "{name} verbunden",
+      "anyName": "Agent",
+      "connect": "Verbinden",
+      "tell": "Dem Agenten sagen",
+      "without": "Ohne Agent",
+      "tellIt": "Sag deinem Agenten:",
+      "connectTo": "Verbinde dich über MCP mit TILL unter {url}.",
+      "say": {
+        "company": "Leg dann meine Firma an.",
+        "data": "Hol dann meine Daten aus dem alten Programm nach TILL.",
+        "bank": "Richte dann mein Bankkonto ein.",
+        "done": "Sag mir dann, was in TILL noch fehlt, und mach den nächsten Schritt.",
+        "file": "Lies dann die Datei «{name}», die ich in TILL hochgeladen habe, und schlag mir vor, was daraus wird."
+      },
+      "ask": {
+        "company": "Wie heisst deine Firma, und was für ein Betrieb ist es?",
+        "data": "Aus welchem Programm kommst du? Zieh mir die Exporte herein.",
+        "bank": "Welche IBAN hat dein Geschäftskonto?",
+        "done": "Soll ich nachsehen, was noch fehlt, und den nächsten Schritt machen?"
+      },
+      "context": "Verbinden und sehen, was er fragt",
+      "without_context": "Klappt die Zeile ein, ein Symbol beim Titel holt sie zurück"
+    },
+    "noright": {
+      "title": "Du kannst hier keine Firma anlegen",
+      "body": "Bitte die Person, die diesen Server führt, dich in eine Firma einzuladen."
+    },
+    "guided": {
+      "another": "Weitere Firma",
+      "steps": "Schritte",
+      "back": "Zurück",
+      "later": "Später",
+      "next": "Weiter",
+      "last_seen": "Zuletzt {at}",
+      "take_back": "Rückgängig",
+      "made": {
+        "company": "Vom Agenten angelegt: {name}",
+        "bank": "Vom Agenten angelegt: Bankkonto {name}"
+      },
+      "step": {
+        "company": "Firma",
+        "data": "Daten",
+        "bank": "Bank",
+        "done": "Fertig"
+      },
+      "data": {
+        "title": "Was bringst du mit?",
+        "like": "Einstellungen wie {name}",
+        "like_failed": "Die Einstellungen von {name} liessen sich nicht übernehmen. Es wurde nichts geändert.",
+        "none": "Nichts, ich fange neu an",
+        "program": "Aus einem anderen ERP",
+        "other": "Etwas anderes",
+        "files": "Dateien, egal welche",
+        "read": "{what} · {rows} Zeilen",
+        "rows": "{rows} Zeilen",
+        "unknown": "Inhalt nicht erkannt · {rows} Zeilen",
+        "missing": "fehlt noch",
+        "reading": "Liest die Datei",
+        "leave": "Von der Liste nehmen",
+        "other_format": "Anderes Format",
+        "show_agent": "Dem Agenten zeigen",
+        "drop": "Dateien hineinziehen",
+        "drop_any": "CSV oder Excel hineinziehen",
+        "drop_from": "Exporte aus {program} hineinziehen",
+        "problem": {
+          "encrypted": "nicht lesbar: verschlüsselt",
+          "corrupt": "nicht lesbar: beschädigt",
+          "no_header_row": "nicht lesbar: keine Kopfzeile",
+          "too_large": "nicht eingelesen: zu gross",
+          "not_uploaded": "nicht hochgeladen",
+          "statement": "ein Kontoauszug, er gehört zum Schritt Bank",
+          "picture": "nicht lesbar: ein Bild oder PDF",
+          "unreadable": "nicht lesbar: keine Tabelle"
+        }
+      },
+      "bank": {
+        "title": "Dein Bankkonto",
+        "name": "Geschäftskonto",
+        "add": "Hinzufügen",
+        "bad": "Diese IBAN stimmt nicht.",
+        "choose": "Kontoauszug wählen",
+        "statement": "Kontoauszug hineinziehen",
+        "direct": "Bank direkt verbinden",
+        "direct_how": "EBICS, mit dem Vertrag deiner Bank",
+        "remove": "Entfernen",
+        "lines": {
+          "one": "1 Zeile eingelesen",
+          "other": "{count} Zeilen eingelesen"
+        },
+        "error": {
+          "duplicate_iban": "Diese IBAN gibt es in dieser Firma schon.",
+          "archived_iban": "Diese IBAN gehört zu einem archivierten Bankkonto. Auf der Seite Bankkonten holst du es zurück.",
+          "needs_ledger_account": "Im Kontenplan ist kein Konto von 1020 bis 1029 frei. Leg das Bankkonto auf «Einrichten» an.",
+          "iban_first": "In dieser Datei steht keine IBAN. Gib sie zuerst ein, den Auszug liest du danach auf der Seite Bank ein.",
+          "other_currency": "Dieser Auszug ist in {currency}. Leg das Konto dafür auf «Einrichten» an.",
+          "bank_account_not_empty": "Auf diesem Bankkonto ist schon etwas. Archivieren kannst du es auf der Seite Bankkonten."
+        }
+      },
+      "done": {
+        "nothing": "nichts mitgebracht",
+        "from": "Umzug aus {program}",
+        "other_program": "einem anderen Programm",
+        "files_of": "{have} von {need} Dateien",
+        "file_one": "1 Datei eingelesen",
+        "files": "{count} Dateien eingelesen",
+        "later": "später",
+        "open_move": "Datenübernahme öffnen",
+        "agent": "Agent",
+        "setup": "Einrichten"
+      },
+      "proposed": "Vorschlag vom Agenten: Bankkonto {name}",
+      "accept": "Anlegen",
+      "receive_only": "nur Eingänge (QR-IBAN)",
+      "decided": "Dieser Vorschlag ist inzwischen entschieden.",
+      "reject_reason": "Beim Einrichten abgelehnt",
+      "look": "Ansehen"
     }
   },
   "runtime": {

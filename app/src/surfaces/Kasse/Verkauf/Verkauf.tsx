@@ -13,8 +13,14 @@ import { refusalText } from '../../../components/states/refusalText';
 import { useI18n, formatMoney } from '../../../i18n';
 import { useClient } from '../../../lib/client-context';
 import { isErr } from '../../../lib/client';
+import { useBookCurrency } from '../useBookCurrency';
+import { useOneWrite } from '../useOneWrite';
+import { CAP, useCan } from '../../../lib/capabilities';
 import { useWorkspaceId } from '../../../app/workspace';
 import { IconButton } from '../../../components/IconButton';
+import { DataTable } from '../../../components/DataTable';
+import { useTableList, type TableColumn } from '../../../components/TableList';
+import { KasseAmount } from '../Kassenbuch/KasseAmount';
 import { Select } from '../../../components/Select';
 import './Verkauf.css';
 
@@ -84,7 +90,15 @@ const KNOWN_ERRORS = [
   'void_not_same_day',
   'refund_exceeds_sale',
   'reason_required',
+  'pos_currency_unsupported',
+  'needs_fx_rate',
+  'unit_conversion_inexact',
+  'unit_factor_invalid',
 ] as const;
+
+const saleKey = (s: SaleDto): string => s.saleId;
+/** A refund and a void give money back: the list shows them below zero. */
+const signedTotal = (s: SaleDto): number => (s.kind === 'sale' ? s.totalMinor : -s.totalMinor);
 
 let nextKey = 1;
 const blankLine = (): DraftLine => ({ key: nextKey++, itemId: null, description: '', quantity: '1', price: '', taxCode: '' });
@@ -93,12 +107,18 @@ export function Verkauf() {
   const { t } = useI18n();
   const client = useClient();
   const workspaceId = useWorkspaceId();
+  // The counter sells in the book's currency (`currency_not_supported` for any other Kasse).
+  const currency = useBookCurrency();
   const [lines, setLines] = useState<DraftLine[]>([blankLine()]);
   const [tender, setTender] = useState<Tender>('cash');
   const [given, setGiven] = useState('');
   const [items, setItems] = useState<ItemDto[]>([]);
   const [search, setSearch] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy: selling, send: sendSale, forget } = useOneWrite();
+  const { busy: acting, send: sendAct } = useOneWrite();
+  const busy = selling || acting;
+  // The next customer may buy the same: a changed line, payment or amount given starts a new sale.
+  useEffect(() => forget(), [forget, lines, tender, given]);
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<string | null>(null);
   const [sales, setSales] = useState<SaleDto[]>([]);
@@ -106,11 +126,13 @@ export function Verkauf() {
   const [voidReason, setVoidReason] = useState('');
   const [detailText, setDetailText] = useState<string | null>(null);
 
+  // The day's sales take `cash.read`; without it the sale stands alone, no empty list beside it.
+  const canRead = useCan(CAP.cashRead);
   const loadDay = useCallback(async () => {
-    if (workspaceId === null) return;
+    if (workspaceId === null || !canRead) return;
     const res = await client.call('pos_sales_list', { workspaceId });
     if (!isErr(res.body)) setSales(((res.body as { sales?: SaleDto[] }).sales ?? []) as SaleDto[]);
-  }, [client, workspaceId]);
+  }, [client, workspaceId, canRead]);
 
   useEffect(() => {
     void loadDay();
@@ -160,14 +182,12 @@ export function Verkauf() {
         };
       });
     const amount = tender === 'cash' ? (givenMinor ?? totalMinor) : totalMinor;
-    setBusy(true);
-    const res = await client.call('pos_sale_post', {
+    const res = await sendSale('pos_sale_post', {
       workspaceId,
       lines: payload,
       tenders: [{ tender, amountMinor: amount }],
-      idempotencyKey: `verkauf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     });
-    setBusy(false);
+    if (res === null) return;
     if (isErr(res.body)) {
       setError(res.body.error);
       return;
@@ -181,10 +201,10 @@ export function Verkauf() {
   const act = async (verb: 'pos_refund_post' | 'pos_sale_void' | 'pos_receipt_reprint', sale: SaleDto) => {
     if (workspaceId === null) return;
     setError(null);
-    const key = `${verb}-${sale.saleId}-${Date.now()}`;
     const input: Record<string, unknown> =
-      verb === 'pos_sale_void' ? { workspaceId, saleId: sale.saleId, reason: voidReason.trim(), idempotencyKey: key } : { workspaceId, saleId: sale.saleId, idempotencyKey: key };
-    const res = await client.call(verb, input);
+      verb === 'pos_sale_void' ? { workspaceId, saleId: sale.saleId, reason: voidReason.trim() } : { workspaceId, saleId: sale.saleId };
+    const res = await sendAct(verb, input);
+    if (res === null) return;
     if (isErr(res.body)) {
       setError(res.body.error);
       return;
@@ -194,7 +214,42 @@ export function Verkauf() {
     void loadDay();
   };
 
-  const kindWord = (s: SaleDto): string => t(`kasseVerkauf.kind.${s.kind}`);
+  const kindWord = useCallback((s: SaleDto): string => t(`kasseVerkauf.kind.${s.kind}`), [t]);
+
+  // Today's sales on the shared list. A sale is booked in the books' currency only (the engine refuses another Kasse).
+  const columns = useMemo<TableColumn<SaleDto>[]>(
+    () => [
+      {
+        key: 'no',
+        header: t('kasseVerkauf.col.no'),
+        name: true,
+        value: (s) => s.receiptLabel,
+        render: (s) => (
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            aria-expanded={openId === s.saleId}
+            onClick={() => {
+              setOpenId(openId === s.saleId ? null : s.saleId);
+              setDetailText(null);
+            }}
+          >
+            {s.receiptLabel}
+          </button>
+        ),
+      },
+      { key: 'kind', header: t('kasseVerkauf.col.kind'), kind: 'category', value: (s) => `${kindWord(s)}${s.voidedBySaleId !== null ? ` · ${t('kasseVerkauf.voided')}` : ''}` },
+      {
+        key: 'amount',
+        header: t('kasseVerkauf.col.amount'),
+        kind: 'amount',
+        value: (s) => ({ minor: signedTotal(s), currency }),
+        render: (s) => <KasseAmount minor={signedTotal(s)} currency={currency} />,
+      },
+    ],
+    [t, kindWord, openId, currency],
+  );
+  const list = useTableList<SaleDto>({ id: 'kasse-sales', columns, rows: sales, rowKey: saleKey, loads: 'all' });
 
   return (
     <section className="kasse-verkauf" aria-label={t('kasseVerkauf.title')}>
@@ -275,7 +330,7 @@ export function Verkauf() {
 
         <div className="kasse-verkauf__pay">
           <span className="kasse-verkauf__total" aria-live="polite">
-            {t('kasseVerkauf.total')} <b>{formatMoney(totalMinor, 'CHF')}</b>
+            {t('kasseVerkauf.total')} <b>{formatMoney(totalMinor, currency)}</b>
           </span>
           <Select
             ariaLabel={t('kasseVerkauf.tender')}
@@ -292,7 +347,7 @@ export function Verkauf() {
           ) : null}
           {changeMinor !== null ? (
             <span className="kasse-verkauf__change" data-testid="change">
-              {t('kasseVerkauf.change')} <b>{formatMoney(changeMinor, 'CHF')}</b>
+              {t('kasseVerkauf.change')} <b>{formatMoney(changeMinor, currency)}</b>
             </span>
           ) : null}
           <button type="button" className="btn btn--primary" disabled={busy || lines.every((l) => l.description.trim() === '' && l.itemId === null)} onClick={() => void sell()}>
@@ -311,71 +366,41 @@ export function Verkauf() {
         ) : null}
       </div>
 
-      <div className="kasse-verkauf__day">
-        <table className="kasse-verkauf__list">
-          <caption className="visually-hidden">{t('kasseVerkauf.today')}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t('kasseVerkauf.col.no')}</th>
-              <th scope="col">{t('kasseVerkauf.col.kind')}</th>
-              <th scope="col" className="num">
-                {t('kasseVerkauf.col.amount')}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {sales.map((s) => (
-              <tr key={s.saleId} className={openId === s.saleId ? 'is-open' : undefined}>
-                <td>
-                  <button
-                    type="button"
-                    className="btn btn--ghost btn--sm"
-                    aria-expanded={openId === s.saleId}
-                    onClick={() => {
-                      setOpenId(openId === s.saleId ? null : s.saleId);
-                      setDetailText(null);
-                    }}
-                  >
-                    {s.receiptLabel}
-                  </button>
-                </td>
-                <td>{kindWord(s)}{s.voidedBySaleId !== null ? ` · ${t('kasseVerkauf.voided')}` : ''}</td>
-                <td className="num">{formatMoney(s.kind === 'sale' ? s.totalMinor : -s.totalMinor, 'CHF')}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {sales
-          .filter((s) => s.saleId === openId)
-          .map((s) => (
-            <div key={s.saleId} className="kasse-verkauf__detail" role="region" aria-label={`${kindWord(s)} ${s.receiptLabel}`}>
-              <ul>
-                {s.lines.map((l) => (
-                  <li key={l.lineId}>
-                    {l.quantityMilli / 1000} × {l.description} {formatMoney(l.amountMinor, 'CHF')}
-                  </li>
-                ))}
-              </ul>
-              <div className="kasse-verkauf__detailActions">
-                <IconButton icon="copy" name={t('kasseVerkauf.reprint')} context={s.receiptLabel} onClick={() => void act('pos_receipt_reprint', s)} />
-                {s.kind === 'sale' && s.voidedBySaleId === null ? (
-                  <>
-                    <IconButton
-                      icon="restore"
-                      name={t('kasseVerkauf.refund')}
-                      context={s.receiptLabel}
-                      disabled={s.lines.every((l) => l.refundableQuantityMilli <= 0)}
-                      onClick={() => void act('pos_refund_post', s)}
-                    />
-                    <input className="input" aria-label={t('kasseVerkauf.voidReason')} placeholder={t('kasseVerkauf.voidReason')} value={voidReason} onChange={(e) => setVoidReason(e.target.value)} />
-                    <IconButton icon="reject" name={t('kasseVerkauf.void')} context={s.receiptLabel} disabled={voidReason.trim() === ''} onClick={() => void act('pos_sale_void', s)} />
-                  </>
-                ) : null}
+      {canRead && (
+        <div className="kasse-verkauf__day">
+          {sales.length > 0 && <DataTable<SaleDto> list={list} caption={t('kasseVerkauf.today')} rowClassName={(s) => (openId === s.saleId ? 'is-open' : undefined)} />}
+          {list.rows
+            .filter((s) => s.saleId === openId)
+            .map((s) => (
+              <div key={s.saleId} className="kasse-verkauf__detail" role="region" aria-label={`${kindWord(s)} ${s.receiptLabel}`}>
+                <ul>
+                  {s.lines.map((l) => (
+                    <li key={l.lineId}>
+                      {l.quantityMilli / 1000} × {l.description} {formatMoney(l.amountMinor, currency)}
+                    </li>
+                  ))}
+                </ul>
+                <div className="kasse-verkauf__detailActions">
+                  <IconButton icon="copy" name={t('kasseVerkauf.reprint')} context={s.receiptLabel} onClick={() => void act('pos_receipt_reprint', s)} />
+                  {s.kind === 'sale' && s.voidedBySaleId === null ? (
+                    <>
+                      <IconButton
+                        icon="restore"
+                        name={t('kasseVerkauf.refund')}
+                        context={s.receiptLabel}
+                        disabled={busy || s.lines.every((l) => l.refundableQuantityMilli <= 0)}
+                        onClick={() => void act('pos_refund_post', s)}
+                      />
+                      <input className="input" aria-label={t('kasseVerkauf.voidReason')} placeholder={t('kasseVerkauf.voidReason')} value={voidReason} onChange={(e) => setVoidReason(e.target.value)} />
+                      <IconButton icon="reject" name={t('kasseVerkauf.void')} context={s.receiptLabel} disabled={busy || voidReason.trim() === ''} onClick={() => void act('pos_sale_void', s)} />
+                    </>
+                  ) : null}
+                </div>
+                {detailText !== null ? <pre className="kasse-verkauf__receipt">{detailText}</pre> : null}
               </div>
-              {detailText !== null ? <pre className="kasse-verkauf__receipt">{detailText}</pre> : null}
-            </div>
-          ))}
-      </div>
+            ))}
+        </div>
+      )}
     </section>
   );
 }

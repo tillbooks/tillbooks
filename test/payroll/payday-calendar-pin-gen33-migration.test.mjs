@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import Database from 'better-sqlite3';
+import { registerAccessGate } from '../../dist/core/access/accessGate.js';
 
 import { getAction } from '../../dist/api/registry.js';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
@@ -38,6 +39,7 @@ function makeOldFile() {
   const file = join(dir, 'till.db');
   new SqliteStore({ location: file }).close();
   const db = new Database(file);
+  registerAccessGate(db); // a raw connection to a store file: the access triggers call it
   const ws = db.prepare('INSERT INTO workspace (id, name, base_currency, fiscal_year_start, created_at) VALUES (?, ?, ?, ?, ?)');
   ws.run('ws_follow', 'Schreinerei Lindenhalde GmbH', 'CHF', '01-01', AT);
   ws.run('ws_chosen', 'Atelier Rebberg', 'CHF', '01-01', AT);

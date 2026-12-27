@@ -29,15 +29,18 @@
  * - ek-ch-evv: the Veranlagungsverfügung number is filed on a voucher that carries Einfuhrsteuer.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
+import { choiceFrom, NO_CHOICE, withHeldChoice, type HeldChoice } from '../../lib/heldChoice';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
 import { EmptyState, ErrorBanner, NoWorkspaceState, refusalText } from '../../components/states';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
@@ -50,7 +53,6 @@ import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { Status, type StatusKind } from '../../components/Status';
-import { formatCalendar } from '../../lib/format';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 import { normaliseDecimalCh, parseAmountCh } from './parseAmount';
 import './LandedCosts.css';
@@ -77,6 +79,7 @@ export function defaultMethodOf(componentTypes: readonly string[], defaults: Rea
 const CURRENCIES = ['CHF', 'EUR', 'USD', 'GBP'] as const;
 
 const newKey = (): string => crypto.randomUUID();
+const voucherKey = (r: VoucherRow): string => r.id;
 
 // The alertdialog role travels to the shared Modal as a prop, never as a literal attribute on the
 // component, so the modal-role guard reads a bare `<Modal>` and the role lands on the div Modal owns.
@@ -199,6 +202,15 @@ const asArray = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
 const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback);
 const blankCost = (componentType = 'freight'): CostDraft => ({ key: newKey(), componentType, amount: '', deductiblePercent: '' });
 
+/** The accounts a refusal of the voucher's stock account names, for its sentence. */
+function accountsIn(e: Err): { account: string; stockAccount: string } {
+  const { accountNumber, stockAccountNumber, settingShouldName } = e as { accountNumber?: string; stockAccountNumber?: string; settingShouldName?: { accountNumber?: string } };
+  return { account: settingShouldName?.accountNumber ?? accountNumber ?? '', stockAccount: stockAccountNumber ?? '' };
+}
+
+const choiceOf = (b: SourceBill): HeldChoice => ({ id: b.id, label: `${b.contactName ?? ''} ${b.vendorReference ?? ''} ${b.currency} ${chf(b.netMinor)}`.trim() });
+const billAmount = (b: SourceBill): string => chf(b.netMinor).replace(/'/g, '');
+
 /** `embedded`: a tab of the Einkauf page, which carries the title and the help (UI pass 25.11.2026). */
 export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): React.ReactElement {
   const t = useT();
@@ -206,10 +218,11 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
   const mayWrite = can(CAP.procurementLandedCost);
+  const mayCancel = mayWrite && can(CAP.cancelBookings);
   const askReason = useAskReason();
   // Deep links: `?voucher=<id>` opens a voucher (the eVV Pendenz), `?fromBill=<id>` opens the create form
   // made from that posted bill (the seam a "Landkosten erfassen" on the bill screen can link to, ek-lc-from-bill).
-  const [params] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const deepVoucher = params.get('voucher');
   const deepBill = params.get('fromBill');
   const deepBillDone = useRef(false);
@@ -218,10 +231,26 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
   const [loadError, setLoadError] = useState<Err | null>(null);
   const [rows, setRows] = useState<VoucherRow[]>([]);
   const [search, setSearch] = useState('');
-  const shown = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return needle === '' ? rows : rows.filter((r) => `${r.number}`.toLowerCase().includes(needle));
-  }, [rows, search]);
+  // Every figure is the engine's, formatted for display only.
+  const columns = useMemo<TableColumn<VoucherRow>[]>(
+    () => [
+      { key: 'number', name: true, header: t('landedCosts.col.number'), value: (r) => r.number },
+      {
+        key: 'status',
+        header: t('landedCosts.col.status'),
+        kind: 'status',
+        value: (r) => t(`landedCosts.status.${r.status}`),
+        render: (r) => <Status kind={STATUS_KIND[r.status] ?? 'neutral'} label={t(`landedCosts.status.${r.status}`)} />,
+      },
+      { key: 'method', header: t('landedCosts.col.method'), kind: 'category', value: (r) => t(`landedCosts.method.${r.allocationMethod}`) },
+      { key: 'total', header: t('landedCosts.col.total'), kind: 'amount', value: (r) => ({ minor: r.totalCostMinor, currency: 'CHF' }), render: (r) => chf(r.totalCostMinor) },
+      { key: 'date', header: t('landedCosts.col.date'), kind: 'date', value: (r) => r.effectiveDate },
+    ],
+    [t],
+  );
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback((r: VoucherRow) => needle === '' || r.number.toLowerCase().includes(needle), [needle]);
+  const list = useTableList<VoucherRow>({ id: 'landed-costs', columns, rows, rowKey: voucherKey, loads: 'all', keep });
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [sourceLines, setSourceLines] = useState<SourceLine[]>([]);
   const [sourceBills, setSourceBills] = useState<SourceBill[]>([]);
@@ -240,24 +269,34 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
   const [evvInput, setEvvInput] = useState('');
 
   // Create-form state.
-  const [formLines, setFormLines] = useState<Set<string>>(new Set());
-  const [formCosts, setFormCosts] = useState<CostDraft[]>([blankCost()]);
-  const [formBill, setFormBill] = useState('');
-  const [formCurrency, setFormCurrency] = useState<string>('CHF');
-  const [formRate, setFormRate] = useState('');
-  const [formInvAcc, setFormInvAcc] = useState('');
-  const [formClrAcc, setFormClrAcc] = useState('');
-  const [formVarAcc, setFormVarAcc] = useState('');
+  // A link from a bill has an entry of its own, which starts from the bill and stays with it: any other voucher begins with the button.
+  const [linkedBill, setLinkedBill] = useState('');
+  const linked = sourceBills.find((b) => b.id === linkedBill);
+  const kept = useKeptForm(workspaceId, linkedBill === '' ? 'landedCosts.new' : `landedCosts.new?bill=${linkedBill}`, { onAct: () => setWriteError(null) });
+  // Held as the rows themselves: one that was ticked and is no longer offered still travels, so it still shows and can be unticked.
+  const [picked, setPicked] = useKept<SourceLine[]>(kept, 'formLines', []);
+  const formLines = useMemo(() => new Set(picked.map((l) => l.id)), [picked]);
+  const shownLines = useMemo(() => [...sourceLines, ...picked.filter((p) => !sourceLines.some((l) => l.id === p.id))], [sourceLines, picked]);
+  const [formCosts, setFormCosts] = useKept<CostDraft[]>(kept, 'formCosts', () => [{ ...blankCost(), ...(linked === undefined ? {} : { amount: billAmount(linked) }) }], { revive: (held) => held.map((c) => ({ ...c, key: newKey() })) });
+  const [formBill, setFormBill] = useKept<HeldChoice>(kept, 'formBill', linked === undefined ? NO_CHOICE : choiceOf(linked));
+  const [formCurrency, setFormCurrency] = useKept<string>(kept, 'formCurrency', linked?.currency ?? 'CHF');
+  const [formRate, setFormRate] = useKept(kept, 'formRate', linked?.fxRate ?? '');
+  // The clearing account stands for the next voucher, also after one that came from a link.
+  const [lastAccount, setLastAccount] = useState({ workspaceId, clr: NO_CHOICE });
+  const [formClrAcc, setFormClrAcc] = useKept(kept, 'formClrAcc', lastAccount.workspaceId === workspaceId ? lastAccount.clr : NO_CHOICE, { beside: 'stays' });
+  const [formVarAcc, setFormVarAcc] = useKept(kept, 'formVarAcc', NO_CHOICE);
   // D236 ek-lc-default-method: '' until the person chooses; the form then shows the workspace default
   // for the cost types and sends no method, so the engine applies `landed_costs.default_method.<type>`.
-  const [formMethod, setFormMethod] = useState<string>('');
+  const [formMethod, setFormMethod] = useKept<string>(kept, 'formMethod', '');
   const [defaultMethods, setDefaultMethods] = useState<Record<string, string>>({});
   // D236 ek-lc-weight: the measure typed per receipt line, in kg or litres.
-  const [formMeasures, setFormMeasures] = useState<Record<string, string>>({});
+  const [formMeasures, setFormMeasures] = useKept<Record<string, string>>(kept, 'formMeasures', {});
   // ek-lc-estimate (setting `landed_costs.estimates`, off by default): '' actual costs, 'estimate' an estimate,
   // or the id of the allocated estimate this voucher clears with the actual bill.
   const [estimatesOn, setEstimatesOn] = useState(false);
-  const [formEstimate, setFormEstimate] = useState('');
+  const [formEstimate, setFormEstimate] = useKept(kept, 'formEstimate', NO_CHOICE);
+  // One chosen always shows and always travels, also when the setting could not be read.
+  const estimateShown = estimatesOn || formEstimate.id !== '';
 
   const loadList = useCallback(async () => {
     if (workspaceId === null) return;
@@ -374,7 +413,7 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
     async (tool: string, input: Record<string, unknown>): Promise<string | null> => {
       if (workspaceId === null) return null;
       setWriteError(null);
-      const res = await client.call(tool, { workspaceId, ...input, idempotencyKey: newKey() });
+      const res = await client.call(tool, { workspaceId, idempotencyKey: newKey(), ...input });
       if (isErr(res.body)) {
         setWriteError(res.body);
         return null;
@@ -389,26 +428,43 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
   // ek-lc-from-bill: a posted bill fills the first cost line, the currency and the rate.
   const pickBill = useCallback(
     (billId: string) => {
-      setFormBill(billId);
       const bill = sourceBills.find((b) => b.id === billId);
+      setFormBill(bill === undefined ? NO_CHOICE : choiceOf(bill));
       if (bill === undefined) return;
       setFormCurrency(bill.currency);
       setFormRate(bill.fxRate ?? '');
       setFormCosts((costs) => {
         const [first, ...rest] = costs.length > 0 ? costs : [blankCost()];
-        return [{ ...(first as CostDraft), amount: chf(bill.netMinor).replace(/'/g, '') }, ...rest];
+        return [{ ...(first as CostDraft), amount: billAmount(bill) }, ...rest];
       });
     },
-    [sourceBills],
+    [sourceBills, setFormBill, setFormCurrency, setFormRate, setFormCosts],
   );
 
   useEffect(() => {
     if (deepBillDone.current || deepBill === null || !mayWrite) return;
     if (!sourceBills.some((b) => b.id === deepBill)) return;
     deepBillDone.current = true;
-    pickBill(deepBill);
+    setLinkedBill(deepBill);
     setCreating(true);
-  }, [deepBill, sourceBills, mayWrite, pickBill]);
+  }, [deepBill, sourceBills, mayWrite]);
+
+  /** The link is done with: the next voucher is not the bill's. */
+  const leaveLink = useCallback(() => {
+    setLinkedBill('');
+    setParams(
+      (now) => {
+        const next = new URLSearchParams(now);
+        next.delete('fromBill');
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setParams]);
+  const startVoucher = () => {
+    leaveLink();
+    setCreating(true);
+  };
 
   const effectiveMethod = formMethod !== '' ? formMethod : defaultMethodOf(formCosts.map((c) => c.componentType), defaultMethods);
 
@@ -421,27 +477,15 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
         const value = text === null ? NaN : Math.round(Number(text) * MEASURE_SCALE[method]);
         return Number.isInteger(value) && value > 0 ? value : null;
       }
-      const line = sourceLines.find((l) => l.id === lineId);
+      const line = shownLines.find((l) => l.id === lineId);
       const own = method === 'by_weight' ? line?.weightMilli : line?.volumeMilli;
       return typeof own === 'number' && Number.isInteger(own) && own > 0 ? own : null;
     },
-    [formMeasures, sourceLines],
+    [formMeasures, shownLines],
   );
 
-  const resetForm = useCallback(() => {
-    setFormLines(new Set());
-    setFormCosts([blankCost()]);
-    setFormBill('');
-    setFormCurrency('CHF');
-    setFormRate('');
-    setFormVarAcc('');
-    setFormMethod('');
-    setFormMeasures({});
-    setFormEstimate('');
-  }, []);
-
   const submitCreate = useCallback(async () => {
-    if (formInvAcc === '' || formClrAcc === '') return;
+    if (formClrAcc.id === '') return;
     if (formLines.size === 0) {
       setWriteError({ ok: false, error: 'nothing_to_allocate' });
       return;
@@ -468,8 +512,7 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
     const input: Record<string, unknown> = {
       costLines,
       targetGrLineIds: [...formLines],
-      inventoryAccountId: formInvAcc,
-      clearingAccountId: formClrAcc,
+      clearingAccountId: formClrAcc.id,
       currency: formCurrency,
     };
     // ek-lc-default-method: a method the person chose travels; otherwise the engine's default applies.
@@ -491,17 +534,18 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
       const rate = normaliseDecimalCh(formRate);
       if (rate !== null) input.fxRate = rate;
     }
-    if (formVarAcc !== '') input.varianceAccountId = formVarAcc;
-    if (formBill !== '') input.sourceBillIds = [formBill];
-    if (estimatesOn && formEstimate === 'estimate') input.isEstimated = true;
-    else if (estimatesOn && formEstimate !== '') input.trueUpOfVoucherId = formEstimate;
-    const created = await run('landed_cost_voucher_create', input);
+    if (formVarAcc.id !== '') input.varianceAccountId = formVarAcc.id;
+    if (formBill.id !== '') input.sourceBillIds = [formBill.id];
+    if (formEstimate.id === 'estimate') input.isEstimated = true;
+    else if (formEstimate.id !== '') input.trueUpOfVoucherId = formEstimate.id;
+    const created = await run('landed_cost_voucher_create', { ...input, idempotencyKey: kept.key() });
     if (created !== null) {
       setCreating(false);
-      resetForm();
+      setLastAccount({ workspaceId, clr: formClrAcc });
+      leaveLink();
       if (created !== 'ok') setSelectedId(created);
     }
-  }, [formInvAcc, formClrAcc, formLines, formCosts, formMethod, effectiveMethod, measureOf, formCurrency, formRate, formVarAcc, formBill, estimatesOn, formEstimate, run, resetForm]);
+  }, [formClrAcc, formLines, formCosts, formMethod, effectiveMethod, measureOf, formCurrency, formRate, formVarAcc, formBill, formEstimate, run, kept, leaveLink, workspaceId]);
 
   // The alertdialog "yes": run the pending write, then close the confirm. The drawer reopens with the
   // refreshed voucher.
@@ -534,23 +578,9 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
   }, [detail, evvInput, run]);
 
   const errorText = useMemo(
-    () => (e: Err | null): string | undefined => (e === null ? undefined : refusalText(t, e, { own: 'landedCosts.errors' })),
+    () => (e: Err | null): string | undefined => (e === null ? undefined : refusalText(t, e, { own: 'landedCosts.errors', params: accountsIn(e), ...(Number((e as { closed?: number }).closed ?? 0) > 0 ? { keys: { setting_names_other_account: 'landedCosts.errors.setting_names_other_account_closed' } } : {}) })),
     [t],
   );
-
-  // The voucher list columns: text left, the money total a numeric right-aligned `.t-num` cell. Every
-  // figure is the engine's, formatted for display only. A reversed or discarded voucher dims.
-  const columns: DataTableColumn<VoucherRow>[] = [
-    { key: 'number', header: t('landedCosts.col.number'), render: (r) => r.number },
-    {
-      key: 'status',
-      header: t('landedCosts.col.status'),
-      render: (r) => <Status kind={STATUS_KIND[r.status] ?? 'neutral'} label={t(`landedCosts.status.${r.status}`)} />,
-    },
-    { key: 'method', header: t('landedCosts.col.method'), render: (r) => t(`landedCosts.method.${r.allocationMethod}`) },
-    { key: 'total', header: t('landedCosts.col.total'), numeric: true, render: (r) => chf(r.totalCostMinor) },
-    { key: 'date', header: t('landedCosts.col.date'), render: (r) => formatCalendar(r.effectiveDate) },
-  ];
 
   // The drawer's allocation table: the live preview while draft, else the persisted targets. All
   // figures render verbatim from the read verb; the allocation math is the engine's.
@@ -583,6 +613,7 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
   const allocColumns: DataTableColumn<AllocRow>[] = [
     {
       key: 'item',
+      name: true,
       header: t('landedCosts.col.item'),
       // Humanize the raw itemId: show the item name, with the raw id surviving as a real tooltip
       // (aria-describedby, hover + focus, Escape-dismissible; never the title attribute). When the
@@ -627,7 +658,7 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
   // allocated voucher already holds is shown, disabled, so the person sees why it is not offered.
   const lineColumns: DataTableColumn<SourceLine>[] = [
     { key: 'receipt', header: t('landedCosts.col.receipt'), render: (l) => l.grNumber },
-    { key: 'item', header: t('landedCosts.col.item'), render: (l) => l.itemName ?? l.itemId },
+    { key: 'item', name: true, header: t('landedCosts.col.item'), render: (l) => l.itemName ?? l.itemId },
     { key: 'qty', header: t('landedCosts.col.qty'), numeric: true, render: (l) => String(l.qty) },
     { key: 'value', header: t('landedCosts.col.baseValue'), numeric: true, render: (l) => chf(l.valueMinor) },
     { key: 'held', header: t('landedCosts.col.heldBy'), render: (l) => l.heldBy ?? '' },
@@ -662,6 +693,14 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
     [accounts],
   );
 
+  const estimateOptions = [
+    { value: '', label: t('landedCosts.form.estimateActual') },
+    { value: 'estimate', label: t('landedCosts.form.estimateNew') },
+    ...rows
+      .filter((r) => r.isEstimated === true && r.status === 'allocated')
+      .map((r) => ({ value: r.id, label: t('landedCosts.form.estimateClears', { number: r.number }) })),
+  ];
+
   const updateCost = (key: string, patch: Partial<CostDraft>): void =>
     setFormCosts((costs) => costs.map((c) => (c.key === key ? { ...c, ...patch } : c)));
 
@@ -675,7 +714,7 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
       className="btn btn--primary"
       disabled={!mayWrite}
       aria-describedby={mayWrite ? undefined : createReasonId}
-      onClick={() => setCreating((c) => !c)}
+      onClick={() => (creating ? setCreating(false) : startVoucher())}
     >
       {t('landedCosts.create')}
     </button>
@@ -690,7 +729,7 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
       {embedded ? (
         <div className="einkauf-tool">{headerActions}</div>
       ) : (
-        <SurfaceHeader title={t('landedCosts.title')} help={<SurfaceHelp surface="LandedCosts" />} actions={headerActions} count={shown.length} />
+        <SurfaceHeader title={t('landedCosts.title')} help={<SurfaceHelp surface="LandedCosts" />} actions={<>{headerActions}<TableGear /></>} {...list.count} />
       )}
 
       <FilterBar
@@ -711,6 +750,7 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
         onClose={() => setCreating(false)}
         title={t('landedCosts.create')}
         closeLabel={t('landedCosts.close')}
+        kept={kept}
         footer={
           <button type="button" className="btn btn--primary" onClick={() => void submitCreate()}>
             {t('landedCosts.form.submit')}
@@ -719,18 +759,13 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
       >
         {writeError !== null ? <ErrorBanner error={writeError} message={errorText(writeError)} /> : null}
         <div className="form-stack">
-          {sourceBills.length > 0 ? (
+          {sourceBills.length > 0 || formBill.id !== '' ? (
             <Field label={t('landedCosts.form.fromBill')}>
               <Select
-                value={formBill}
+                value={formBill.id}
+                disabled={linkedBill !== ''}
                 onChange={pickBill}
-                options={[
-                  { value: '', label: '·' },
-                  ...sourceBills.map((b) => ({
-                    value: b.id,
-                    label: `${b.contactName ?? ''} ${b.vendorReference ?? ''} ${b.currency} ${chf(b.netMinor)}`.trim(),
-                  })),
-                ]}
+                options={withHeldChoice([{ value: '', label: '·' }, ...sourceBills.map(choiceOf).map((b) => ({ value: b.id, label: b.label }))], formBill)}
                 ariaLabel={t('landedCosts.form.fromBill')}
               />
             </Field>
@@ -752,7 +787,7 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
                 <Field
                   label={t('landedCosts.form.deductiblePercent')}
                   size="code"
-                  info={t('landedCosts.form.deductibleInfo')}
+                  explain="importVat"
                 >
                   <input className="field" inputMode="decimal" value={c.deductiblePercent} onChange={(e) => updateCost(c.key, { deductiblePercent: e.target.value })} placeholder="0" />
                 </Field>
@@ -795,45 +830,30 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
           </div>
           <DataTable
             columns={lineColumns}
-            rows={sourceLines}
+            rows={shownLines}
             rowKey={(l) => l.id}
             caption={t('landedCosts.form.receiptLines')}
             selection={{
               isSelected: (l) => formLines.has(l.id),
-              onToggle: (l) =>
-                setFormLines((s) => {
-                  const next = new Set(s);
-                  if (next.has(l.id)) next.delete(l.id);
-                  else next.add(l.id);
-                  return next;
-                }),
+              onToggle: (l) => setPicked((now) => (now.some((p) => p.id === l.id) ? now.filter((p) => p.id !== l.id) : [...now, l])),
               label: (l) => t('landedCosts.form.pickLine', { receipt: l.grNumber, item: l.itemName ?? l.itemId }),
-              isDisabled: (l) => l.heldBy !== null,
+              isDisabled: (l) => l.heldBy !== null && !formLines.has(l.id),
               allLabel: t('landedCosts.form.pickAll'),
-              onToggleAll: (next) => setFormLines(next ? new Set(sourceLines.filter((l) => l.heldBy === null).map((l) => l.id)) : new Set()),
+              onToggleAll: (next) => setPicked(next ? sourceLines.filter((l) => l.heldBy === null) : []),
             }}
           />
-          <Field label={t('landedCosts.form.inventoryAccount')}>
-            <Select value={formInvAcc} onChange={setFormInvAcc} options={accountOptions} ariaLabel={t('landedCosts.form.inventoryAccount')} />
-          </Field>
           <Field label={t('landedCosts.form.clearingAccount')}>
-            <Select value={formClrAcc} onChange={setFormClrAcc} options={accountOptions} ariaLabel={t('landedCosts.form.clearingAccount')} />
+            <Select value={formClrAcc.id} onChange={(id) => setFormClrAcc(choiceFrom(accountOptions, id))} options={withHeldChoice(accountOptions, formClrAcc)} ariaLabel={t('landedCosts.form.clearingAccount')} />
           </Field>
-          <Field label={t('landedCosts.form.varianceAccount')} info={t('landedCosts.form.varianceInfo')}>
-            <Select value={formVarAcc} onChange={setFormVarAcc} options={accountOptions} ariaLabel={t('landedCosts.form.varianceAccount')} />
+          <Field label={t('landedCosts.form.varianceAccount')} explain="varianceAccount">
+            <Select value={formVarAcc.id} onChange={(id) => setFormVarAcc(choiceFrom(accountOptions, id))} options={withHeldChoice(accountOptions, formVarAcc)} ariaLabel={t('landedCosts.form.varianceAccount')} />
           </Field>
-          {estimatesOn ? (
+          {estimateShown ? (
             <Field label={t('landedCosts.form.estimate')}>
               <Select
-                value={formEstimate}
-                onChange={setFormEstimate}
-                options={[
-                  { value: '', label: t('landedCosts.form.estimateActual') },
-                  { value: 'estimate', label: t('landedCosts.form.estimateNew') },
-                  ...rows
-                    .filter((r) => r.isEstimated === true && r.status === 'allocated')
-                    .map((r) => ({ value: r.id, label: t('landedCosts.form.estimateClears', { number: r.number }) })),
-                ]}
+                value={formEstimate.id}
+                onChange={(id) => setFormEstimate(choiceFrom(estimateOptions, id))}
+                options={withHeldChoice(estimateOptions, formEstimate)}
                 ariaLabel={t('landedCosts.form.estimate')}
               />
             </Field>
@@ -844,9 +864,7 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
       {writeError !== null && !creating && detail === null ? <ErrorBanner error={writeError} message={errorText(writeError)} /> : null}
 
       <DataTable
-        columns={columns}
-        rows={shown}
-        rowKey={(r) => r.id}
+        list={list}
         caption={t('landedCosts.list.caption')}
         loading={loading}
         error={loadError ?? undefined}
@@ -860,7 +878,7 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
           search.trim() !== '' ? (
             <EmptyState title={t('landedCosts.empty')} filtered={{ onClear: () => setSearch(''), clearLabel: t('landedCosts.clearSearch') }} />
           ) : (
-            <EmptyState title={t('landedCosts.empty')} {...(mayWrite ? { action: { label: t('landedCosts.create'), onClick: () => setCreating(true) } } : {})} />
+            <EmptyState title={t('landedCosts.empty')} {...(mayWrite ? { action: { label: t('landedCosts.create'), onClick: startVoucher } } : {})} />
           )
         }
       />
@@ -884,7 +902,7 @@ export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): 
               {/* K-08: Stornieren and Verwerfen are destructive, so they live in the foot's overflow (each
                   still asks first); capitalising is the commit of a money write behind its confirm, the
                   one role of the tint. */}
-              {detail.status === 'allocated' && mayWrite ? (
+              {detail.status === 'allocated' && mayCancel ? (
                 <OverflowMenu
                   label={t('landedCosts.moreActions', { number: detail.number })}
                   items={[{ key: 'reverse', label: t('landedCosts.reverse'), danger: true, onSelect: () => setPendingWrite('reverse') }]}

@@ -31,6 +31,26 @@ On the Saldosteuersatz method, record the Tätigkeitscodes the ESTV approved for
 the ePortal under «Abrechnungsmodalitäten»). Without them TILL does not write the file, because the
 ESTV accepts only approved codes; you then enter the figures in the ePortal by hand.
 
+## Marking a period as paid
+
+«MWST fällig» on the Übersicht names the oldest period that has ended and that nobody marked as paid, with its due date and the amount from the
+MWST-Abrechnung. A credit is a negative amount. One click moves it on to the next period, also when the amount is zero.
+
+Once a period is filed, its card on the MWST page asks «Bezahlt?». Press «Ja». If older filed periods are not marked either, «Ja, auch 3 ältere
+Quartale» marks them all (hover to see which). «Rückgängig» takes the answer back. For a period you did not file in TILL, for example one from your
+old system, choose «Als bezahlt markieren» in the menu beside the period. An agent uses `vat_mark_paid`, and you approve it.
+
+TILL does not check the payment. If money comes back from the ESTV, or you book the payment to another account, the period stays marked until you
+choose «Doch nicht bezahlt» in the same menu. An agent can name the booking of the payment; the mark then ends when you reverse that booking, for every
+period it was given for.
+
+«Ohne Steuercode» beside the amount means: bookings without a tax code added this much to the accounts 2200, 2201, 1170 and 1171 in the period, and
+the MWST-Abrechnung does not contain them. Payments do not count here. If one booking has a tax code on one line and MWST without a code on another,
+TILL does not show that second amount.
+
+`vat.due_from` sets the period this starts with. Empty means the first period of your books. TILL
+does not open the MWST checklist of an earlier period by itself either. If you imported older years, set it to the first period you still have to pay.
+
 <Note>
   Public beta. Compare the figures TILL prepares with your own before you file, and keep your old
   system running until they match.

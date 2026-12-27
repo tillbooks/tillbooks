@@ -11,6 +11,7 @@
  * A03's period math.
  */
 
+import { withProfileHistory } from './profileHistory.js';
 import { credentialNow } from '../access/actors.js';
 import { seedExpenseCategories } from '../hr/categories.js';
 import type { SqliteStore } from '../store/sqlite-store.js';
@@ -24,12 +25,14 @@ import { seedChartOfAccounts } from '../accounts/index.js';
 import { seedDefaultChecklistRules } from '../checklists/autostart.js';
 import { appendAuditLog } from '../ledger/auditLog.js';
 import { ledgerPorts } from '../ledger/index.js';
-import { holdsAnyMembership, seatFirstOwner } from '../access/index.js';
+import { capabilityFor, holdsAnyMembership, membershipToday, seatFirstOwner } from '../access/index.js';
 import type { IdentitySource } from '../access/index.js';
 import { LEGAL_FORMS, VAT_METHODS, VAT_TIMINGS, CURRENCIES, isFiscalYearStart } from './enums.js';
 import { isLedgerLocked } from './ledgerLock.js';
-import { NEW_WORKSPACE_PAYMENT_TERMS_DAYS, PAYMENT_TERMS_MAX_DAYS, isPaymentTermsDays } from './paymentTerms.js';
-import { refuseUndatedMethodChange } from '../vat/config.js';
+import { writeCompanyFacts } from './companyTrace.js';
+import { NEW_WORKSPACE_PAYMENT_TERMS_DAYS, PAYMENT_TERMS_MAX_DAYS, isPaymentTermsDays, judgeTermsRule } from './paymentTerms.js';
+import { refuseUndatedMethodChange, replaceOpenMethod } from '../vat/config.js';
+import { registrationQuestion } from '../vat/registration.js';
 
 export interface SetupDeps {
   store: SqliteStore;
@@ -57,6 +60,8 @@ export interface CreateWorkspaceInput {
    * not touched: the column arrived NULL on them and stays so until someone sets it.
    */
   defaultPaymentTermsDays?: number | null;
+  /** A00 §12: how those days are counted (`days`, `month_end_days`, `days_month_end`); absent is plain days. */
+  defaultPaymentTermsRule?: string | null;
   idempotencyKey?: string;
 }
 
@@ -77,6 +82,11 @@ function validateFiscalFields(input: {
   return null;
 }
 
+/** Whether `create_workspace` lets this caller in: everybody on the own machine, on a server only a person some company here has let in (D111). */
+export function mayCreateCompany(deps: Pick<SetupDeps, 'store' | 'actor' | 'identitySource'>): boolean {
+  return deps.identitySource !== 'served_subject' || holdsAnyMembership(deps.store, deps.actor ?? 'system');
+}
+
 export function createWorkspace(deps: SetupDeps, input: CreateWorkspaceInput): Result {
   // D111, served-mode create gate. In served (reverse-proxy) mode `create_workspace` is DENIED to a
   // served STRANGER (a subject seated in NO workspace) and ALLOWED to a served MEMBER (a subject
@@ -87,7 +97,7 @@ export function createWorkspace(deps: SetupDeps, input: CreateWorkspaceInput): R
   // subject, so a local caller (absent or `local_client`) skips this entirely and the first-run
   // create/restore/adopt path is unchanged. Denied FIRST, before input validation and before the
   // idempotency namespace, so a stranger learns nothing about the request it was refused.
-  if (deps.identitySource === 'served_subject' && !holdsAnyMembership(deps.store, deps.actor ?? 'system')) {
+  if (!mayCreateCompany(deps)) {
     return err('permission_denied', { capability: 'create_workspace', role: null });
   }
 
@@ -108,13 +118,19 @@ export function createWorkspace(deps: SetupDeps, input: CreateWorkspaceInput): R
       max: PAYMENT_TERMS_MAX_DAYS,
     });
   }
+  const terms = judgeTermsRule(
+    'defaultPaymentTermsRule',
+    { days: input.defaultPaymentTermsDays, rule: input.defaultPaymentTermsRule },
+    { days: NEW_WORKSPACE_PAYMENT_TERMS_DAYS },
+  );
+  if ('refusal' in terms) return terms.refusal;
 
   const mint = (): Result => {
     const id = deps.ids.next('ws');
     deps.store.db
       .prepare(
-        `INSERT INTO workspace (id, name, legal_form, base_currency, fiscal_year_start, created_at, default_payment_terms_days)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO workspace (id, name, legal_form, base_currency, fiscal_year_start, created_at, default_payment_terms_days, default_payment_terms_rule)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -138,6 +154,7 @@ export function createWorkspace(deps: SetupDeps, input: CreateWorkspaceInput): R
         // customer or supplier without terms of its own falls due 30 days after the document date.
         // Visible and changeable on the Firmenprofil; an explicit null opts out at creation.
         input.defaultPaymentTermsDays === undefined ? NEW_WORKSPACE_PAYMENT_TERMS_DAYS : input.defaultPaymentTermsDays,
+        terms.write ?? null,
       );
     // Born with the KMU chart (A01).
     seedChartOfAccounts(makeContext(deps.store, { workspaceId: id, clock: deps.clock, ids: deps.ids }));
@@ -195,6 +212,11 @@ export interface WorkspaceSummary {
   /** A23: an archived mandate is read-only and hidden from the default picker, never deleted. */
   archived: boolean;
   createdAt: string;
+  town: string | null;
+  uid: string | null;
+  vatMethod: string | null;
+  /** What an invoice of this company still lacks; empty when nothing, null for a reader without the right to the profile. */
+  missing: ('iban' | 'address' | 'uid' | 'mwstNo')[] | null;
 }
 
 /**
@@ -230,7 +252,8 @@ export function listWorkspaces(
   const served = deps.identitySource === 'served_subject' ? 1 : 0;
   const rows = deps.store.db
     .prepare(
-      `SELECT w.id, w.name, w.legal_form, w.base_currency, w.fiscal_year_start, w.archived, w.created_at
+      `SELECT w.id, w.name, w.legal_form, w.base_currency, w.fiscal_year_start, w.archived, w.created_at,
+              w.uid, w.mwst_no, w.vat_method, w.creditor_address, w.creditor_iban IS NULL AS no_iban
          FROM workspace w
         WHERE (? IS NULL
                OR (? = 0 AND NOT EXISTS (SELECT 1 FROM workspace_member m WHERE m.workspace_id = w.id))
@@ -239,7 +262,9 @@ export function listWorkspaces(
                             JOIN user u ON u.id = m.user_id
                            WHERE m.workspace_id = w.id
                              AND u.actor_id = ?
-                             AND m.accepted_at IS NOT NULL)
+                             AND m.accepted_at IS NOT NULL
+                             -- D278 V1: a paused or lapsed seat does not see the book.
+                             AND m.suspended_at IS NULL AND (m.expires_on IS NULL OR m.expires_on >= ?))
                -- D264: a personal API token sees the one workspace it was minted in, while it is live.
                OR EXISTS (SELECT 1
                             FROM api_token t
@@ -248,11 +273,12 @@ export function listWorkspaces(
                              AND ('token:' || t.id) = ?
                              AND t.revoked_at IS NULL
                              AND t.expires_at > ?
-                             AND m.accepted_at IS NOT NULL))
+                             AND m.accepted_at IS NOT NULL
+                             AND m.suspended_at IS NULL AND (m.expires_on IS NULL OR m.expires_on >= ?)))
           AND (w.archived = 0 OR ? = 1)
         ORDER BY w.created_at DESC, w.rowid DESC`,
     )
-    .all(deps.actor ?? null, served, deps.actor ?? null, deps.actor ?? null, credentialNow(), input.includeArchived === true ? 1 : 0) as {
+    .all(deps.actor ?? null, served, deps.actor ?? null, membershipToday(), deps.actor ?? null, credentialNow(), membershipToday(), input.includeArchived === true ? 1 : 0) as {
     id: string;
     name: string;
     legal_form: string | null;
@@ -260,6 +286,11 @@ export function listWorkspaces(
     fiscal_year_start: string;
     archived: number;
     created_at: string;
+    uid: string | null;
+    mwst_no: string | null;
+    vat_method: string | null;
+    creditor_address: string | null;
+    no_iban: number;
   }[];
 
   const workspaces: WorkspaceSummary[] = rows.map((r) => ({
@@ -270,8 +301,25 @@ export function listWorkspaces(
     fiscalYearStart: r.fiscal_year_start,
     archived: r.archived === 1,
     createdAt: r.created_at,
+    ...profileFacts(r, deps.actor === undefined || capabilityFor(deps.store, r.id, deps.actor, 'read_master_data', deps.identitySource)),
   }));
   return ok({ workspaces });
+}
+
+/** What the list says of a profile, to whoever may read that profile; to anybody else each of it is null, never «complete». */
+function profileFacts(r: { creditor_address: string | null; uid: string | null; mwst_no: string | null; vat_method: string | null; no_iban: number }, may: boolean): Pick<WorkspaceSummary, 'town' | 'uid' | 'vatMethod' | 'missing'> {
+  if (!may) return { town: null, uid: null, vatMethod: null, missing: null };
+  return {
+    town: r.creditor_address === null ? null : ((JSON.parse(r.creditor_address) as { town?: string }).town ?? null),
+    uid: r.uid,
+    vatMethod: r.vat_method,
+    missing: [
+      ...(r.no_iban === 1 ? (['iban'] as const) : []),
+      ...(r.creditor_address === null ? (['address'] as const) : []),
+      ...(r.uid === null && r.vat_method !== null && r.vat_method !== 'none' ? (['uid'] as const) : []),
+      ...(r.mwst_no === null && r.vat_method !== null && r.vat_method !== 'none' ? (['mwstNo'] as const) : []),
+    ],
+  };
 }
 
 /**
@@ -302,7 +350,7 @@ export function getWorkspace(ctx: WorkspaceContext): Result {
   // Unreachable through the registry (the boundary answers workspace_not_found first), kept for an
   // embedder calling the engine directly (P9: return the rejection, never throw).
   if (r === undefined) return err('workspace_not_found', { workspaceId: ctx.workspaceId });
-  const workspace: WorkspaceSummary = {
+  const workspace: Omit<WorkspaceSummary, 'town' | 'uid' | 'vatMethod' | 'missing'> = {
     workspaceId: r.id,
     name: r.name,
     legalForm: r.legal_form,
@@ -385,26 +433,14 @@ export function setFiscalConfig(
     }
   }
 
-  const sets: string[] = [];
-  const params: string[] = [];
-  if (input.legalForm !== undefined) {
-    sets.push('legal_form = ?');
-    params.push(input.legalForm);
-  }
-  if (input.baseCurrency !== undefined) {
-    sets.push('base_currency = ?');
-    params.push(input.baseCurrency);
-  }
-  if (input.fiscalYearStart !== undefined) {
-    sets.push('fiscal_year_start = ?');
-    params.push(input.fiscalYearStart);
-  }
-  if (sets.length > 0) {
-    ctx.store.db
-      .prepare(`UPDATE workspace SET ${sets.join(', ')} WHERE id = ?`)
-      .run(...params, ctx.workspaceId);
-  }
-  return ok();
+  return withProfileHistory(ctx, () => {
+    writeCompanyFacts(ctx, {
+      ...(input.legalForm !== undefined ? { legal_form: input.legalForm } : {}),
+      ...(input.baseCurrency !== undefined ? { base_currency: input.baseCurrency } : {}),
+      ...(input.fiscalYearStart !== undefined ? { fiscal_year_start: input.fiscalYearStart } : {}),
+    });
+    return ok();
+  });
 }
 
 export function setVatMethod(
@@ -423,8 +459,6 @@ export function setVatMethod(
   // (which can date it). Before anything is filed, onboarding sets the method freely, as before.
   const filed = refuseUndatedMethodChange(ctx, { method: input.vatMethod, timing: input.vatAccounting }, 'set_vat_method');
   if (filed !== null) return filed;
-  ctx.store.db
-    .prepare('UPDATE workspace SET vat_method = ?, vat_accounting = ? WHERE id = ?')
-    .run(input.vatMethod, input.vatAccounting, ctx.workspaceId);
-  return ok();
+  ctx.store.tx(() => replaceOpenMethod(ctx, { method: input.vatMethod, timing: input.vatAccounting }));
+  return ok({ ...registrationQuestion(ctx) });
 }

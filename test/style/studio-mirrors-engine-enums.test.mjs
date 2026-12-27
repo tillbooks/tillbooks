@@ -95,6 +95,11 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url));
  */
 const MIRRORS = [
   {
+    engine: { module: 'dist/core/checklists/yearDrafts.js', export: 'YEAR_DRAFT_KINDS' },
+    studio: { file: 'app/src/surfaces/Checklists/model.ts', symbol: 'YEAR_DRAFT_KINDS' },
+    note: 'D334. What holds a year being closed: the refusal names each kind and leads to its list; one missing here would refuse without saying why.',
+  },
+  {
     engine: { module: 'dist/core/liquidity/index.js', export: 'PLAN_LINE_REASONS' },
     studio: { file: 'app/src/surfaces/CreditorPayments/planning-model.ts', symbol: 'PLAN_LINE_REASONS' },
     note: 'A40. The reason word on every proposal line; a reason missing here would render its raw code.',
@@ -124,11 +129,8 @@ const MIRRORS = [
     studio: { file: 'app/src/surfaces/CreditorPayments/planning-model.ts', symbol: 'CONSERVATIVE_REASONS' },
     note: 'A40 R4-M1. Each amount debited conservatively is worded by its reason; an unknown one would render nothing.',
   },
-  {
-    engine: { module: 'dist/core/customization/entities.js', export: 'ENTITY_KIND_IDS' },
-    studio: { file: 'app/src/surfaces/Customization/Customization.tsx', symbol: 'ENTITY_KINDS' },
-    note: 'G00 OP3. The Anpassung surface renders one panel per registered entity kind; the engine refuses anything else with `unknown_entity_kind`.',
-  },
+  // G00 OP3: «Eigene Felder» no longer copies the entity kinds. It asks `list_field_kinds`, and the areas they stand under
+  // are held to ENTITY_KIND_IDS one to one by app/src/surfaces/Customization/fieldModel.test.ts.
   {
     engine: { module: 'dist/core/search/registry.js', export: 'SEARCHABLE_KIND_IDS' },
     studio: { file: 'app/src/surfaces/Search/model.ts', symbol: 'SEARCHABLE_KIND_IDS' },
@@ -161,8 +163,8 @@ const MIRRORS = [
   },
   {
     engine: { module: 'dist/core/customization/fields.js', export: 'FIELD_TYPES' },
-    studio: { file: 'app/src/surfaces/Customization/Customization.tsx', symbol: 'FIELD_TYPES' },
-    note: 'G00 OP7. The type picker on "Feld definieren"; `defineField` answers `invalid_type` with the engine list attached.',
+    studio: { file: 'app/src/surfaces/Customization/fieldModel.ts', symbol: 'FIELD_TYPES' },
+    note: 'G00 OP7. The type picker of a new and of an empty field; `defineField` answers `invalid_type` with the engine list attached.',
   },
   {
     engine: { module: 'dist/core/sales/document.js', export: 'DOCUMENT_TYPES' },
@@ -176,7 +178,7 @@ const MIRRORS = [
   },
   {
     engine: { module: 'dist/core/setup/enums.js', export: 'LEGAL_FORMS' },
-    studio: { file: 'app/src/surfaces/Setup/CompanyProfile.tsx', symbol: 'LEGAL_FORMS' },
+    studio: { file: 'app/src/surfaces/Setup/profile/model.ts', symbol: 'LEGAL_FORMS' },
     note: 'A00 §H-ENUM. The Rechtsform picker; compliance-fixed, so a spec that extends it adds the value in the engine.',
   },
   {
@@ -195,6 +197,16 @@ const MIRRORS = [
     note: 'A09, the item editor. Same engine set, second copy of it.',
   },
   {
+    engine: { module: 'dist/core/group/chart.js', export: 'GROUP_ACCOUNT_TYPES' },
+    studio: { file: 'app/src/surfaces/Konzern/Konzern.tsx', symbol: 'GROUP_ACCOUNT_TYPES' },
+    note: 'A46 K2. The Art picker of a new Konzern account; a type the engine refuses would be offered.',
+  },
+  {
+    engine: { module: 'dist/core/group/chart.js', export: 'GROUP_IC_ROLES' },
+    studio: { file: 'app/src/surfaces/Konzern/Konzern.tsx', symbol: 'GROUP_IC_ROLES' },
+    note: 'A46 K2. The Konzernrolle picker; a role missing here could not be set from the Studio.',
+  },
+  {
     engine: { module: 'dist/core/accounts/kmuSeed.js', export: 'ACCOUNT_TYPES' },
     studio: { file: 'app/src/surfaces/Accounts/model.ts', symbol: 'ACCOUNT_TYPES' },
     note: 'A01. The Kontoart picker; `type` is frozen after creation, so offering a wrong one is unrecoverable by edit.',
@@ -206,7 +218,7 @@ const MIRRORS = [
   },
   {
     engine: { module: 'dist/core/ledger/periods.js', export: 'SEALED_LOCK_REASONS' },
-    studio: { file: 'app/src/surfaces/Periods/Periods.tsx', symbol: 'SEALED_REASONS' },
+    studio: { file: 'app/src/surfaces/Closing/Closing.tsx', symbol: 'SEALED_REASONS' },
     note: 'A03. Decides whether a hard lock renders an active Unlock control. A reason missing here offers Unlock on a sealed period.',
   },
   {
@@ -223,6 +235,26 @@ const MIRRORS = [
     engine: { module: 'dist/core/sales/itemEnums.js', export: 'ITEM_STATUSES' },
     studio: { file: 'app/src/surfaces/Items/model.ts', symbol: 'ITEM_STATUSES' },
     note: 'D00 US-D00.10 (Artikel U1). The Status picker of a new item and the Entwurf mark; the engine refuses anything else with invalid_status.',
+  },
+  {
+    engine: { module: 'dist/core/sales/itemSite.js', export: 'ITEM_STOCK_TYPES' },
+    studio: { file: 'app/src/surfaces/Items/model.ts', symbol: 'ITEM_STOCK_TYPES' },
+    note: 'D00 G3 (US-D00.41). The Lagerart picker in the item editor; the engine refuses anything else with invalid_input.',
+  },
+  {
+    engine: { module: 'dist/core/sales/itemSite.js', export: 'SITE_STOCK_TYPES' },
+    studio: { file: 'app/src/surfaces/Items/model.ts', symbol: 'SITE_STOCK_TYPES' },
+    note: 'D00 G3 (US-D00.44). The Lagerart picker per warehouse on the item page; not_kept refuses a new movement there.',
+  },
+  {
+    engine: { module: 'dist/core/sales/itemSite.js', export: 'BLOCK_LEVELS' },
+    studio: { file: 'app/src/surfaces/Items/model.ts', symbol: 'BLOCK_LEVELS' },
+    note: 'D00 G3 (US-D00.46). The Verkaufssperre and Einkaufssperre pickers; refuse stops a new line.',
+  },
+  {
+    engine: { module: 'dist/core/sales/itemSite.js', export: 'ALLOW_NEGATIVE_VALUES' },
+    studio: { file: 'app/src/surfaces/Items/model.ts', symbol: 'ALLOW_NEGATIVE_VALUES' },
+    note: 'D00 G3 (US-D00.45). The negative-stock picker per warehouse.',
   },
   {
     engine: { module: 'dist/core/projects/enums.js', export: 'PROJECT_STATUSES' },
@@ -298,6 +330,13 @@ const MIRRORS = [
  * @type {readonly { file: string, symbol: string, why: string }[]}
  */
 const NOT_A_MIRROR = [
+  {
+    file: 'app/src/surfaces/Purchasing/supplier/SupplierMinimum.tsx',
+    symbol: 'CURRENCIES',
+    why:
+      'The currencies a supplier minimum offers first (D352). `supplier_minimum_set` takes any currency code, and a stored ' +
+      'one outside this list is added to the picker, so the list bounds nothing.',
+  },
   {
     file: 'app/src/surfaces/BankAccounts/BankAccountEditor.tsx',
     symbol: 'CURRENCIES',

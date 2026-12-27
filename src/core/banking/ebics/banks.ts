@@ -187,6 +187,7 @@ export const BANK_DIRECTORY: readonly BankDirectoryEntry[] = [
   },
 ];
 
+import { normalizeText } from '../../text/normalize.js';
 import type { WorkspaceContext } from '../../context.js';
 import { ok, err } from '../../result.js';
 import type { Result } from '../../result.js';
@@ -207,8 +208,7 @@ export function lookupBankDirectory(_ctx: WorkspaceContext, input: { query?: unk
 
 /** Fold diacritics and lowercase, so "Zurcher" matches "Zürcher" and "geneve" matches "Genève". */
 function fold(s: string): string {
-  return s
-    .normalize('NFD')
+  return normalizeText(s, 'NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
     .trim();

@@ -21,15 +21,16 @@
  *  - the Gegenpartei column is what makes a Guthaben findable. A credit belongs to somebody, and
  *    that somebody has to be visible in the list (P12b).
  *
- * ONE ROW, ONE LINE (K-26, D137). The list is the shared DataTable: a row is the row height, the
- * whole row opens the payment in a drawer (its allocations, its journal entry, its reversal), and the
+ * ONE ROW, ONE LINE (K-26, D137). The list is the shared table (D311): a row is the row height, the
+ * row opens below itself (what it settled, the account, its journal entry, its reversal; payments-1), and the
  * other verbs sit behind the row's one overflow. The only verb left on the row itself is "Zuweisen" on
  * a payment still carrying a Guthaben, beside the amount it would assign: a credit is never a dead
  * label. D187 Listen A: the direction is a FilterBar facet, and "Zuweisen" on a Guthaben sits in the row's overflow.
  */
-import { useCallback, useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
@@ -37,8 +38,8 @@ import { useT, formatMoney, formatDate } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
-import { DetailDrawer } from '../../components/DetailDrawer';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, cut, useJustAdded, useTableList, type TableColumn } from '../../components/TableList';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
 import { bankLineHref } from './PaymentError';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
@@ -50,6 +51,7 @@ import { newIdempotencyKey } from './amount';
 import { PaymentDetail } from './PaymentDetail';
 import { ReverseDialog } from './ReverseDialog';
 import { COMMIT_TARGET_CLASS, useCommitAck } from '../../lib/motion';
+import { allocateHref } from '../../lib/addresses';
 import './Payments.css';
 
 /** The three URL-backed tabs (P5). `all` is the absence of the parameter, never a third value. */
@@ -60,12 +62,20 @@ function tabFrom(value: string | null): Tab {
   return TABS.includes(value as Tab) && value !== null ? (value as Tab) : 'all';
 }
 
+/** What a payment is assigned to, in words: what the cell shows and what its column sorts and filters by. */
+function allocatedWords(t: ReturnType<typeof useT>, payment: Payment): string {
+  const summary = allocationSummary(payment);
+  if (summary.kind === 'one') return summary.value ?? t('payment.candidate.vendorBill');
+  if (summary.kind === 'many') return t('payment.documentCount', { n: summary.value });
+  return t('payment.empty.allocations');
+}
+
 export function Payments() {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   /**
    * THE PADLOCK (A24, F5 retrofit). Recording, allocating and reversing all declare
    * ['pay', 'post'] at the engine (settling posts a balanced entry through postEntry), so the
@@ -80,6 +90,7 @@ export function Payments() {
   const holdsPay = useCan(CAP.pay);
   const holdsPost = useCan(CAP.post);
   const canPay = holdsPay && holdsPost;
+  const holdsCancel = useCan(CAP.cancelBookings);
   // F03: filing a Zahlungsavis for a supplier payment gates on `portal.manage` (the same right the
   // vendor-portal panel uses). It is independent of pay/post: an operator may manage portal access
   // without being able to move money.
@@ -87,6 +98,8 @@ export function Payments() {
 
   const [search, setSearch] = useState('');
   const [payments, setPayments] = useState<Payment[]>([]);
+  // `list_payments` stops at a ceiling and says so.
+  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Err | null>(null);
   const [denied, setDenied] = useState(false);
@@ -99,13 +112,12 @@ export function Payments() {
   // the row lands once the list has rendered it.
   const location = useLocation();
   const justRecorded = (location.state as { justRecorded?: string } | null)?.justRecorded ?? null;
-  useCommitAck(justRecorded, payments);
 
   // The matcher is a route now (D113): recording a payment or allocating a Guthaben NAVIGATES to
   // `/payments/new`, which survives a reload and is shareable, rather than toggling a drawer here.
   const openRecord = useCallback(() => navigate('/payments/new'), [navigate]);
   const openAllocate = useCallback(
-    (paymentId: string) => navigate(`/payments/new?allocate=${encodeURIComponent(paymentId)}`),
+    (paymentId: string) => navigate(allocateHref(paymentId)),
     [navigate],
   );
 
@@ -133,6 +145,7 @@ export function Payments() {
     }
 
     setPayments(asArray<Payment>(response.body.payments));
+    setTruncated(response.body.truncated === true);
     setLoading(false);
   }, [client, workspaceId, tab]);
 
@@ -198,8 +211,6 @@ export function Payments() {
 
   const needle = search.trim().toLowerCase();
   const isFiltered = tab !== 'all' || needle !== '';
-  const shown =
-    needle === '' ? payments : payments.filter((p) => (p.counterparty?.name ?? '').toLowerCase().includes(needle));
   const facets: FilterFacet[] = [
     {
       key: 'direction',
@@ -209,7 +220,6 @@ export function Payments() {
       onChange: (value) => setParam('direction', value),
     },
   ];
-  const expanded = expandedId === null ? null : (payments.find((p) => p.id === expandedId) ?? null);
 
   /**
    * The row's other verbs, behind its ONE overflow (K-21). Stornieren only for a payment that is not
@@ -231,73 +241,99 @@ export function Payments() {
         : []),
       ...(bankLineId !== null
         ? [{ key: 'bank-line', label: t('payment.showBankLine'), onSelect: () => navigate(bankLineHref(bankLineId)) }]
-        : canPay
+        : canPay && holdsCancel
           ? [{ key: 'reverse', label: t('payment.reverse'), onSelect: () => setReversing(payment), danger: true }]
           : []),
     ];
   };
 
   /**
-   * The list columns. Every figure is the engine's, verbatim through `formatMoney` in the payment's
-   * own currency; the amount column is `numeric`, so it right-aligns in tabular figures and never
-   * wraps (K-18). A Guthaben rides the "Zugewiesen an" cell as a note with its live "Zuweisen".
+   * The list columns. Every figure is the engine's, in the payment's own currency. A Guthaben rides the "Zugewiesen an"
+   * cell as a note with its live "Zuweisen". The direction also has a facet, which asks the engine and so reaches
+   * rows past the list's ceiling.
    */
-  const columns: DataTableColumn<Payment>[] = [
-    { key: 'date', header: t('payment.column.date'), render: (payment) => formatDate(payment.date) },
-    {
-      key: 'direction',
-      header: t('payment.column.direction'),
-      render: (payment) => t(`payment.direction.${payment.direction}`),
-    },
-    {
-      key: 'counterparty',
-      header: t('payment.column.counterparty'),
-      render: (payment) => payment.counterparty?.name ?? '',
-    },
-    {
-      key: 'amount',
-      header: t('payment.column.amount'),
-      numeric: true,
-      render: (payment) => formatMoney(payment.amountMinor, payment.currency),
-    },
-    {
-      key: 'allocatedTo',
-      header: t('payment.column.allocatedTo'),
-      render: (payment) => {
-        const summary = allocationSummary(payment);
-        const allocated =
-          summary.kind === 'one' ? (
-            summary.value
-          ) : summary.kind === 'many' ? (
-            t('payment.documentCount', { n: summary.value })
-          ) : (
-            <span className="pay-dim">{t('payment.empty.allocations')}</span>
-          );
-        if (payment.onAccountMinor <= 0) return allocated;
-        // A live action, never a dead label: a Guthaben the user cannot act on is the
-        // terminal-state-as-dead-end defect (A10-G6) wearing different clothes.
-        return (
-          <span className="pay-allocated">
-            {summary.kind !== 'none' && <span>{allocated}</span>}
-            <span className="pay-credit t-money">
-              {t('payment.onAccount.chip', { amount: formatMoney(payment.onAccountMinor, payment.currency) })}
+  const columns = useMemo<TableColumn<Payment>[]>(
+    () => [
+      { key: 'date', header: t('payment.column.date'), kind: 'date', value: (payment) => payment.date },
+      { key: 'direction', header: t('payment.column.direction'), kind: 'category', value: (payment) => t(`payment.direction.${payment.direction}`) },
+      { key: 'counterparty', name: true, header: t('payment.column.counterparty'), value: (payment) => payment.counterparty?.name ?? '' },
+      { key: 'amount', header: t('payment.column.amount'), kind: 'amount', value: (payment) => ({ minor: payment.amountMinor, currency: payment.currency }) },
+      {
+        key: 'allocatedTo',
+        header: t('payment.column.allocatedTo'),
+        value: (payment) => {
+          const words = allocatedWords(t, payment);
+          return payment.onAccountMinor > 0 ? [words, t('payment.onAccount.chip', { amount: formatMoney(payment.onAccountMinor, payment.currency) })] : words;
+        },
+        render: (payment) => {
+          const summary = allocationSummary(payment);
+          const allocated = summary.kind === 'none' ? <span className="pay-dim">{allocatedWords(t, payment)}</span> : allocatedWords(t, payment);
+          if (payment.onAccountMinor <= 0) return allocated;
+          // A live action, never a dead label: a Guthaben the user cannot act on is the
+          // terminal-state-as-dead-end defect (A10-G6) wearing different clothes.
+          return (
+            <span className="pay-allocated">
+              {summary.kind !== 'none' && <span>{allocated}</span>}
+              <span className="pay-credit t-money">
+                {t('payment.onAccount.chip', { amount: formatMoney(payment.onAccountMinor, payment.currency) })}
+              </span>
             </span>
-          </span>
-        );
+          );
+        },
       },
-    },
-    {
-      key: 'status',
-      header: t('payment.column.status'),
-      // K-22: the shared Status word. Never colour alone, never a glyph standing in for a word.
-      render: (payment) => (
-        <Status
-          kind={payment.status === 'reversed' ? 'inactive' : 'success'}
-          label={t(`payment.status.${payment.status}`)}
-        />
-      ),
-    },
-  ];
+      {
+        key: 'status',
+        header: t('payment.column.status'),
+        kind: 'status',
+        value: (payment) => t(`payment.status.${payment.status}`),
+        // K-22: the shared Status word. Never colour alone, never a glyph standing in for a word.
+        render: (payment) => <Status kind={payment.status === 'reversed' ? 'inactive' : 'success'} label={t(`payment.status.${payment.status}`)} />,
+      },
+    ],
+    [t],
+  );
+  const keep = useCallback((p: Payment) => needle === '' || (p.counterparty?.name ?? '').toLowerCase().includes(needle), [needle]);
+  const list = useTableList<Payment>({
+    id: 'payments',
+    columns,
+    rows: payments,
+    rowKey: (payment) => payment.id,
+    loads: cut({ truncated }),
+    keep,
+    defaultSort: { key: 'date', dir: 'desc' },
+  });
+  // The payment just recorded, and one a link names, are seen: a filter kept from another day does not keep them out.
+  const seen = useJustAdded(list);
+  const linked = useRef(justRecorded ?? expandedId);
+  useEffect(() => {
+    seen(linked.current);
+  }, [seen]);
+  useCommitAck(justRecorded, list.rows);
+
+  // A link to one payment (`?payment=`) can open a row far down the list: bring it into view once the row is there.
+  const arrivedFor = useRef(expandedId);
+  useEffect(() => {
+    if (loading || arrivedFor.current === null) return;
+    const open = document.querySelector('.pay .data-table-row[data-open]');
+    if (open === null && arrivedFor.current === expandedId) return;
+    arrivedFor.current = null;
+    open?.scrollIntoView?.({ block: 'center' });
+  }, [loading, expandedId, list.rows]);
+
+  const filteredState = (
+    <EmptyState
+      title={t('payment.empty.filtered')}
+      hint={t('payment.empty.filteredHint')}
+      filtered={{
+        onClear: () => {
+          setSearch('');
+          list.view.clearAll();
+          setParam('direction', null);
+        },
+        clearLabel: t('payment.resetFilter'),
+      }}
+    />
+  );
 
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('payment.error.permission_denied')} />;
@@ -307,14 +343,17 @@ export function Payments() {
       <SurfaceHeader
         title={t('payment.title')}
         titleId="pay-title"
-        count={error === null && !loading ? shown.length : undefined}
+        {...(error === null && !loading ? list.count : {})}
         help={<SurfaceHelp surface="Payments" />}
         actions={
-          canPay ? (
-            <button type="button" className="btn btn--primary" onClick={openRecord}>
-              {t('payment.record')}
-            </button>
-          ) : undefined
+          <>
+            {canPay && (
+              <button type="button" className="btn btn--primary" onClick={openRecord}>
+                {t('payment.record')}
+              </button>
+            )}
+            <TableGear />
+          </>
         }
       />
 
@@ -331,20 +370,27 @@ export function Payments() {
       )}
 
       {error === null && (
-        <DataTable<Payment>
-          columns={columns}
-          rows={shown}
-          rowKey={(payment) => payment.id}
+        <DataTable
+          list={list}
           caption={t('payment.caption')}
           loading={loading}
           skeletonRows={4}
-          onRowClick={(payment) => setParam('payment', payment.id)}
-          rowLabel={(payment) =>
-            t('payment.openRow', {
-              date: formatDate(payment.date),
-              amount: formatMoney(payment.amountMinor, payment.currency),
-            })
-          }
+          expand={{
+            label: (payment) =>
+              t('payment.detail.title', {
+                date: formatDate(payment.date),
+                amount: formatMoney(payment.amountMinor, payment.currency),
+              }),
+            name: (payment) => `${formatDate(payment.date)}, ${formatMoney(payment.amountMinor, payment.currency)}`,
+            openKey: expandedId,
+            onOpenChange: (key) => setParam('payment', key),
+            render: (payment) => (
+              <PaymentDetail
+                paymentId={payment.id}
+                reversal={payment.status === 'reversed' ? { entryId: payment.reversalEntryId, at: payment.reversedAt } : null}
+              />
+            ),
+          }}
           rowActions={paymentActions}
           rowActionsLabel={(payment) =>
             t('payment.rowActionsFor', {
@@ -357,13 +403,11 @@ export function Payments() {
               .filter(Boolean)
               .join(' ') || undefined
           }
+          // The page's own search and facet can leave nothing while the list itself holds rows.
+          noMatch={isFiltered ? filteredState : undefined}
           emptyState={
             isFiltered ? (
-              <EmptyState
-                title={t('payment.empty.filtered')}
-                hint={t('payment.empty.filteredHint')}
-                filtered={{ onClear: () => { setSearch(''); setParam('direction', null); }, clearLabel: t('payment.resetFilter') }}
-              />
+              filteredState
             ) : (
               <EmptyState
                 title={t('payment.empty.list')}
@@ -374,34 +418,6 @@ export function Payments() {
           }
         />
       )}
-
-      {/* K-26: the detail opens in the drawer, not as a second row pushed into the list. */}
-      <DetailDrawer
-        open={expanded !== null}
-        onClose={() => setParam('payment', null)}
-        title={
-          expanded === null
-            ? ''
-            : t('payment.detail.title', {
-                date: formatDate(expanded.date),
-                amount: formatMoney(expanded.amountMinor, expanded.currency),
-              })
-        }
-        closeLabel={t('payment.close')}
-      >
-        {expanded !== null && (
-          <div className="pay-drawer">
-            {expanded.status === 'reversed' && expanded.reversedAt !== null && (
-              <p className="pay-drawer-note">
-                <Link to={`/journal?entry=${expanded.reversalEntryId ?? ''}`} className="pay-link link-inline">
-                  {t('payment.reversedLink', { date: formatDate(expanded.reversedAt) })}
-                </Link>
-              </p>
-            )}
-            <PaymentDetail paymentId={expanded.id} />
-          </div>
-        )}
-      </DetailDrawer>
 
       {reversing !== null && (
         <ReverseDialog

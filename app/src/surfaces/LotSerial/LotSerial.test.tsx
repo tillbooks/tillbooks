@@ -4,7 +4,7 @@
  * and copy is read from the message fragment, never typed here.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -118,6 +118,18 @@ describe('LotSerial, writes', () => {
     expect(call?.input.idempotencyKey).toBeTypeOf('string');
   });
 
+  it('an archived lot offers its way back and nothing else', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderSurface({ ...baseCanned(), lot_list: ok({ lots: [LOT({ status: 'archived', onHand: 3 })] }), lot_set_status: ok({}) }, asked, '/lot-serial-tracking?focus=it_lot');
+    await screen.findByText('L-2026-001');
+    const row = screen.getByText('L-2026-001').closest('tr') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button'));
+    const items = await screen.findAllByRole('menuitem');
+    expect(items).toHaveLength(1);
+    await userEvent.click(items[0]!);
+    await waitFor(() => expect(asked.find((c) => c.action === 'lot_set_status')?.input).toMatchObject({ lotId: 'lot_1', status: 'open' }));
+  });
+
   it('changes an item tracking mode through item_set_tracking_mode', async () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
     renderSurface({ ...baseCanned(), item_set_tracking_mode: ok({ item: { id: 'it_lot', trackingMode: 'lot_and_serial' } }) }, asked);
@@ -201,5 +213,46 @@ describe('LotSerial, a list never opens itself (D152 rule 5)', () => {
     await openItem();
     await waitFor(() => expect(screen.getByRole('button', { name: /^Details zu Impfstoff-Charge/ })).toHaveAttribute('aria-expanded', 'false'));
     expect(screen.queryByRole('combobox', { name: de.lotSerial.modeLabel })).not.toBeInTheDocument();
+  });
+});
+
+describe('LotSerial, the three lists', () => {
+  it('the lots of an item sort by day and by figure, and the supplier’s reference is laid open in the gear', async () => {
+    const user = userEvent.setup();
+    renderSurface({
+      ...baseCanned(),
+      list_items: ok({ items: [ITEM({ sku: 'IMP-1' })] }),
+      lot_list: ok({ lots: [LOT({ id: 'l1', number: 'A', expiryDate: '2037-10-01', onHand: 9, supplierReference: 'REF-9' }), LOT({ id: 'l2', number: 'B', expiryDate: '2037-02-01', onHand: 100 })] }),
+    });
+    await openItem();
+    await screen.findByText('A');
+    const lots = () => screen.getByRole('table', { name: de.lotSerial.lots.title });
+    const names = () => within(lots()).getAllByRole('rowheader').map((th) => th.textContent);
+    await user.click(within(lots()).getByRole('button', { name: new RegExp(`^${de.lotSerial.lots.col.expiry}`) }));
+    expect(names()).toEqual(['B', 'A']);
+    await user.click(within(lots()).getByRole('button', { name: new RegExp(`^${de.lotSerial.lots.col.onHand}`) }));
+    expect(names()).toEqual(['A', 'B']);
+    expect(screen.queryByText('REF-9')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /Ansicht/ }));
+    await user.click(await screen.findByRole('checkbox', { name: de.lotSerial.lots.field.supplier }));
+    expect(screen.getByText('REF-9')).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: de.lotSerial.col.sku }));
+    expect(screen.getByText('IMP-1')).toBeInTheDocument();
+  });
+
+  it('an expiry day that is no day is named, sorts last, and keeps its column when no lot has a readable one', async () => {
+    const user = userEvent.setup();
+    const bad = LOT({ id: 'l1', number: 'A', expiryDate: '31.12.2020', invalidDays: ['expiryDate'] });
+    const warning = de.lotSerial.lots.dayUnreadable.replace('{text}', '31.12.2020');
+    const both = renderSurface({ ...baseCanned(), lot_list: ok({ lots: [bad, LOT({ id: 'l2', number: 'B', expiryDate: '2037-02-01' })] }) });
+    await openItem();
+    expect(await screen.findByText(warning)).toBeInTheDocument();
+    const lots = screen.getByRole('table', { name: de.lotSerial.lots.title });
+    await user.click(within(lots).getByRole('button', { name: new RegExp(`^${de.lotSerial.lots.col.expiry}`) }));
+    expect(within(lots).getAllByRole('rowheader').map((th) => th.textContent)).toEqual(['B', 'A']);
+    both.unmount();
+    renderSurface({ ...baseCanned(), lot_list: ok({ lots: [bad] }) });
+    await openItem();
+    expect(await screen.findByText(warning)).toBeInTheDocument();
   });
 });

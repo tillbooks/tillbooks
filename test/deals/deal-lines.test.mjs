@@ -80,3 +80,40 @@ test('a closed deal refuses a lines patch with deal_closed', () => {
   w.must('deals_mark', { dealId: d.dealId, status: 'won', idempotencyKey: w.key('dm') });
   assert.equal(w.run('deals_update', { dealId: d.dealId, patch: { lines: [] }, idempotencyKey: w.key('du') }).error, 'deal_closed');
 });
+
+test('G0 critic r2 item 4: a currency patch never relabels an amount; it must state the amount in the new currency', () => {
+  const w = book();
+  w.must('record_exchange_rate', { baseCurrency: 'EUR', rate: '0.93', asOf: '2026-07-16', idempotencyKey: w.key('fx') });
+  // A deal without lines: CHF 50.00, the patch names EUR only. Refused, the deal stays CHF 50.00.
+  const plain = w.must('deals_create', { contactId: w.contactId, title: 'Ohne Positionen', valueMinor: 5000, idempotencyKey: w.key('dc') });
+  const refused = w.run('deals_update', { dealId: plain.dealId, patch: { currency: 'EUR' }, idempotencyKey: w.key('du') });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, 'currency_mismatch');
+  assert.deepEqual([refused.from, refused.to], ['CHF', 'EUR']);
+  const row = (id) => w.store.db.prepare('SELECT value_minor AS v, currency AS c, (SELECT COUNT(*) FROM deal_line l WHERE l.deal_id = deal.id) AS n FROM deal WHERE workspace_id = ? AND id = ?').get(w.workspaceId, id);
+  assert.deepEqual(row(plain.dealId), { v: 5000, c: 'CHF', n: 0 }, 'nothing relabelled');
+  // The amount stated with the currency is the person's statement in EUR: accepted, the FX trio re-freezes.
+  const restated = w.must('deals_update', { dealId: plain.dealId, patch: { currency: 'EUR', valueMinor: 4600 }, idempotencyKey: w.key('du') });
+  assert.deepEqual([restated.deal.valueMinor, restated.deal.currency, restated.deal.valueBaseMinor], [4600, 'EUR', 4278]);
+  // Patching back to the same currency is no change and needs no amount.
+  w.must('deals_update', { dealId: plain.dealId, patch: { currency: 'EUR', title: 'Gleich' }, idempotencyKey: w.key('du') });
+
+  // A deal with lines: the stored lines are CHF prices, so a currency patch without new lines is refused too.
+  const lined = w.must('deals_create', { contactId: w.contactId, title: 'Mit Positionen', lines: LINES, idempotencyKey: w.key('dc') });
+  const refusedLines = w.run('deals_update', { dealId: lined.dealId, patch: { currency: 'EUR' }, idempotencyKey: w.key('du') });
+  assert.equal(refusedLines.error, 'currency_mismatch');
+  // A value alone cannot restate the line prices either (the lines make the value).
+  assert.equal(w.run('deals_update', { dealId: lined.dealId, patch: { currency: 'EUR', valueMinor: 100 }, idempotencyKey: w.key('du') }).error, 'currency_mismatch');
+  assert.deepEqual(row(lined.dealId), { v: 405000, c: 'CHF', n: 2 });
+  // New lines with the currency restate every price: accepted.
+  const relined = w.must('deals_update', {
+    dealId: lined.dealId,
+    patch: { currency: 'EUR', lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 10000, taxCode: 'UST81' }] },
+    idempotencyKey: w.key('du'),
+  });
+  assert.deepEqual([relined.deal.valueMinor, relined.deal.currency], [10000, 'EUR']);
+
+  // A deal at zero with no lines holds no amount: the currency changes freely.
+  const empty = w.must('deals_create', { contactId: w.contactId, title: 'Leer', valueMinor: 0, idempotencyKey: w.key('dc') });
+  assert.equal(w.must('deals_update', { dealId: empty.dealId, patch: { currency: 'EUR' }, idempotencyKey: w.key('du') }).deal.currency, 'EUR');
+});

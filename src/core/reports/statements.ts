@@ -72,10 +72,21 @@
  *
  * A03 posts a `source='close'` entry on the last day of a closed fiscal year. The **Erfolgsrechnung
  * excludes it** and every flag it reports takes the same fence (see `computeIncomeStatement`). The
- * **Bilanz includes it**, because there it is real movement into 2970 and excluding it would count
- * the result twice. The **Saldenbilanz and the Kontoblatt include it** as well: they are working
- * papers, a bookkeeper checking a close needs to see the entry that performed it, and the Kontoblatt
- * carries a `source` column precisely so a close line is identifiable on sight.
+ * other three read a year AS IT WAS CLOSED FROM (D331): the closing entry of the fiscal year the
+ * reported day lies in stays out, every earlier one stays in, because its result stands on 2970 by
+ * then. So the Bilanz of 31.12. shows the result of the year before the seal and after it, and the
+ * one of 1.1. shows it carried. The company may choose the closing entry in the Saldenbilanz and the
+ * Kontoblatt (`reports.trial_closing_entry` = `after`); the Bilanz has no such choice, because OR
+ * Art. 959a Abs. 2 Ziff. 3 lit. g asks for the result of the year. What a report leaves out is named
+ * in the answer (`closingEntryLeftOut`).
+ *
+ * ## An earlier year nobody closed yet
+ *
+ * Until its close the result of a year stays on the income and expense accounts. The Saldenbilanz and
+ * the Kontoblatt open those accounts at the start of the fiscal year of the first day all the same,
+ * and what stands before it is ONE line, the Bilanz's own `ergebnisvortrag` (D331,
+ * `reports.open_prior_year`). A window over two fiscal years restarts nothing inside it; an earlier
+ * year in it that is closed shows its closing entry as movement, so its result stands on 2970.
  *
  * ## Signs, stated once
  *
@@ -103,6 +114,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { entryTextFor } from '../settlement/entryText.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { requireDate, requireString, optionalId } from '../ledger/inputGuards.js';
@@ -114,10 +126,14 @@ import {
   COMPUTED_EQUITY_LINES,
   ERFOLG_SECTIONS,
   KMU_CLASS_LABELS,
-  bilanzSectionFor,
+  bilanzPlace,
   erfolgSectionFor,
   kmuClassOf,
 } from './sections.js';
+import type { BilanzSide, SectionLabels } from './sections.js';
+import { getSetting } from '../settings/settings.js';
+import { listRegisters } from '../cash/registers.js';
+import { IMPLICIT_BANK_ACCOUNT_NUMBER } from '../cash/book/moneyAccounts.js';
 
 /** The four report kinds, single-sourced (§H-ENUM) so `export_statement` cannot invent a fifth. */
 export const STATEMENT_KINDS: readonly string[] = ['trial', 'balance', 'income', 'ledger'];
@@ -138,6 +154,8 @@ interface AccountRow {
   number: string;
   name: string;
   type: AccountType;
+  /** D283 point 5 (OR Art. 959a Abs. 4): `owners`, `participations`, or null. */
+  related_party: string | null;
 }
 
 interface AggregateRow {
@@ -153,10 +171,27 @@ function dayBefore(isoDate: string): string {
   return d.toISOString().slice(0, 10);
 }
 
+/**
+ * D283 point 5: the wording of the OR Art. 959a Abs. 4 positions per side (a receivable on the Aktiven, a payable on
+ * the Passiven), from the article's own words: "Forderungen und Verbindlichkeiten gegenüber direkt oder indirekt
+ * Beteiligten und Organen sowie gegenüber Unternehmen, an denen direkt oder indirekt eine Beteiligung besteht".
+ */
+const RELATED_PARTY_ORDER = ['owners', 'participations'];
+const RELATED_PARTY_LABELS: Record<string, Record<BilanzSide, SectionLabels>> = {
+  owners: {
+    aktiven: { de: 'davon Forderungen gegenüber Beteiligten und Organen', fr: 'dont créances envers les détenteurs de participations et les organes', it: 'di cui crediti verso partecipanti e organi', en: 'of which receivables from shareholders and governing bodies' },
+    passiven: { de: 'davon Verbindlichkeiten gegenüber Beteiligten und Organen', fr: 'dont dettes envers les détenteurs de participations et les organes', it: 'di cui debiti verso partecipanti e organi', en: 'of which payables to shareholders and governing bodies' },
+  },
+  participations: {
+    aktiven: { de: 'davon Forderungen gegenüber Beteiligungen', fr: 'dont créances envers des participations', it: 'di cui crediti verso partecipazioni', en: 'of which receivables from participations' },
+    passiven: { de: 'davon Verbindlichkeiten gegenüber Beteiligungen', fr: 'dont dettes envers des participations', it: 'di cui debiti verso partecipazioni', en: 'of which payables to participations' },
+  },
+};
+
 /** Every account in the workspace, by id. §H-TENANT: fenced on `workspace_id`. */
 function chartOf(ctx: WorkspaceContext): Map<string, AccountRow> {
   const rows = ctx.store.db
-    .prepare('SELECT id, number, name, type FROM account WHERE workspace_id = ? ORDER BY number')
+    .prepare('SELECT id, number, name, type, related_party FROM account WHERE workspace_id = ? ORDER BY number')
     .all(ctx.workspaceId) as AccountRow[];
   return new Map(rows.map((row) => [row.id, row]));
 }
@@ -171,10 +206,35 @@ interface Window {
   from?: string;
   to: string;
   excludeClose?: boolean;
+  /** Leave out the closing entry dated on or after this day, and its reversal (D331): the year `to` lies in. */
+  closeOutFrom?: string;
+  /** Income and expense accounts count from this day only (D331); every other account counts from the start. */
+  resultFrom?: string;
 }
 
 /** The `source='close'` fence, written once so the three queries that take it cannot disagree. */
 const NOT_A_CLOSE_ENTRY = "e.source != 'close'";
+
+/**
+ * D331: the closing entries dated on or after the bound day stay out. The mirror of one, which only a book of before D328
+ * can hold, is an ordinary entry of the year it stands in: the next close carries it too, and it is taken back in the
+ * journal (A08 §12), so no report hides it.
+ */
+const CLOSE_OUT_FROM = "NOT (e.source = 'close' AND e.date >= ?)";
+
+/** Which entries a balance through a day counts (D331). `{}` is the ledger as it stands. */
+type Cut = Pick<Window, 'closeOutFrom' | 'resultFrom'>;
+
+function cutClauses(cut: Cut, clauses: string[], params: string[]): void {
+  if (cut.closeOutFrom !== undefined) {
+    clauses.push(CLOSE_OUT_FROM);
+    params.push(cut.closeOutFrom);
+  }
+  if (cut.resultFrom !== undefined) {
+    clauses.push("(a.type NOT IN ('income', 'expense') OR e.date >= ?)");
+    params.push(cut.resultFrom);
+  }
+}
 
 /**
  * Posted debit/credit totals per account over a date window, in BASE currency.
@@ -204,6 +264,7 @@ function aggregate(ctx: WorkspaceContext, window: Window): Map<string, Aggregate
     params.push(window.from);
   }
   if (window.excludeClose === true) clauses.push(NOT_A_CLOSE_ENTRY);
+  cutClauses(window, clauses, params);
   const rows = ctx.store.db
     .prepare(
       `SELECT l.account_id AS account_id,
@@ -246,6 +307,7 @@ function resultByType(ctx: WorkspaceContext, window: Window): number {
     params.push(window.from);
   }
   if (window.excludeClose === true) clauses.push(NOT_A_CLOSE_ENTRY);
+  cutClauses(window, clauses, params);
   const row = ctx.store.db
     .prepare(
       `SELECT COALESCE(SUM(l.base_credit_minor - l.base_debit_minor), 0) AS net
@@ -322,6 +384,41 @@ function accountRef(account: AccountRow) {
   return { id: account.id, number: account.number, name: account.name, type: account.type };
 }
 
+/**
+ * One account whose figure in the report differs from an independent query over the same journal (A08 §11). Both
+ * figures carry the report's own sign, so a reader compares like with like.
+ */
+export interface MismatchedAccount {
+  account: { id: string; number: string; name: string; type: AccountType };
+  reportMinor: number;
+  journalMinor: number;
+  differenceMinor: number;
+}
+
+function mismatch(account: AccountRow, reportMinor: number, journalMinor: number): MismatchedAccount {
+  return { account: accountRef(account), reportMinor, journalMinor, differenceMinor: reportMinor - journalMinor };
+}
+
+/** Present only when an account can be named: an absent field is not a claim that every account was compared. */
+function namedMismatches(list: readonly MismatchedAccount[]): { mismatchedAccounts?: readonly MismatchedAccount[] } {
+  return list.length === 0 ? {} : { mismatchedAccounts: list };
+}
+
+/** Every account of the chart whose rendered figure is not what the independent query says. */
+function compareToJournal(
+  chart: ReadonlyMap<string, AccountRow>,
+  rendered: ReadonlyMap<string, number>,
+  journal: ReadonlyMap<string, number>,
+): MismatchedAccount[] {
+  const out: MismatchedAccount[] = [];
+  for (const account of chart.values()) {
+    const reportMinor = rendered.get(account.id) ?? 0;
+    const journalMinor = journal.get(account.id) ?? 0;
+    if (reportMinor !== journalMinor) out.push(mismatch(account, reportMinor, journalMinor));
+  }
+  return out;
+}
+
 // --- US-A08.1, Saldenbilanz ----------------------------------------------------------------------
 
 export interface TrialBalanceInput {
@@ -332,13 +429,47 @@ export interface TrialBalanceInput {
 }
 
 /**
+ * D331: how the Saldenbilanz and the Kontoblatt read the turn of a year. `ledger` is the raw journal: for a reader that
+ * wants what an account HOLDS (a guard, the cutover controls), never what a year brought.
+ */
+export interface StatementView {
+  ledger?: boolean;
+}
+
+const OPEN_PRIOR_YEAR = 'reports.open_prior_year';
+const CLOSING_ENTRY = 'reports.trial_closing_entry';
+
+function cutOf(ctx: WorkspaceContext, from: string, to: string, view: StatementView, closingEntry?: string): Cut {
+  if (view.ledger === true) return {};
+  return {
+    ...((closingEntry ?? getSetting<string>(ctx, CLOSING_ENTRY)) === 'after' ? {} : { closeOutFrom: fiscalYearStartFor(ctx, to) }),
+    ...(getSetting<string>(ctx, OPEN_PRIOR_YEAR) === 'run_on' ? {} : { resultFrom: fiscalYearStartFor(ctx, from) }),
+  };
+}
+
+/** The entries of the close a report through `to` leaves out, so no reader has to guess why 2970 differs from the journal. */
+function closingEntryLeftOut(ctx: WorkspaceContext, cut: Cut, to: string, accountId?: string): { closingEntryLeftOut?: { date: string; entryIds: string[] } } {
+  if (cut.closeOutFrom === undefined) return {};
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT e.id AS id, e.date AS date FROM journal_entry e
+        WHERE e.workspace_id = ? AND e.status = 'posted' AND e.source = 'close' AND e.date >= ? AND e.date <= ?
+          ${accountId === undefined ? '' : 'AND EXISTS (SELECT 1 FROM journal_line l WHERE l.entry_id = e.id AND l.account_id = ?)'}
+        ORDER BY e.date, e.rowid`,
+    )
+    .all(ctx.workspaceId, cut.closeOutFrom, to, ...(accountId === undefined ? [] : [accountId])) as { id: string; date: string }[];
+  const last = rows.at(-1);
+  return last === undefined ? {} : { closingEntryLeftOut: { date: last.date, entryIds: rows.map((row) => row.id) } };
+}
+
+/**
  * The Saldenbilanz: every account's opening, period debit, period credit and closing.
  *
  * Rows are limited to accounts that actually carry something (an opening, a movement, or a closing
  * balance). A chart's worth of zero rows is not "the structure", it is noise: the statutory
  * structure lives on the Bilanz and the Erfolgsrechnung, which do render their sections at zero.
  */
-export function computeTrialBalance(ctx: WorkspaceContext, input: TrialBalanceInput): Result {
+export function computeTrialBalance(ctx: WorkspaceContext, input: TrialBalanceInput, view: StatementView = {}): Result {
   const guard = requirePeriod(input) ?? requireGroupBy(input.groupBy);
   if (guard) return guard;
   if (input.compareTo !== undefined) {
@@ -350,17 +481,21 @@ export function computeTrialBalance(ctx: WorkspaceContext, input: TrialBalanceIn
 
   const chart = chartOf(ctx);
   const openingTo = dayBefore(input.periodStart);
-  const opening = aggregate(ctx, { to: openingTo });
-  const movement = aggregate(ctx, { from: input.periodStart, to: input.periodEnd });
+  const cut = cutOf(ctx, input.periodStart, input.periodEnd, view);
+  const opening = aggregate(ctx, { to: openingTo, ...cut });
+  const movement = aggregate(ctx, { from: input.periodStart, to: input.periodEnd, ...cut });
   // The independent second derivation: a CUMULATIVE aggregate with its own date fence, against which
   // `opening + debit - credit` is checked. See the reconciliation note at the top of this file.
-  const cumulative = aggregate(ctx, { to: input.periodEnd });
+  const cumulative = aggregate(ctx, { to: input.periodEnd, ...cut });
+  const compareCut = input.compareTo === undefined ? {} : cutOf(ctx, input.compareTo.periodStart, input.compareTo.periodEnd, view);
   const compare =
-    input.compareTo === undefined ? null : aggregate(ctx, { to: input.compareTo.periodEnd });
+    input.compareTo === undefined ? null : aggregate(ctx, { to: input.compareTo.periodEnd, ...compareCut });
 
   const rows: Record<string, unknown>[] = [];
   const totals = { openingMinor: 0, debitMinor: 0, creditMinor: 0, closingMinor: 0 };
   let closingTies = true;
+  const mismatched: MismatchedAccount[] = [];
+  let compareTotalMinor = 0;
 
   for (const account of chart.values()) {
     const openingMinor = netOf(opening, account.id);
@@ -368,16 +503,21 @@ export function computeTrialBalance(ctx: WorkspaceContext, input: TrialBalanceIn
     const debitMinor = move?.debit ?? 0;
     const creditMinor = move?.credit ?? 0;
     const closingMinor = openingMinor + debitMinor - creditMinor;
-    if (openingMinor === 0 && debitMinor === 0 && creditMinor === 0 && closingMinor === 0) continue;
+    // An account that only the comparison carries has a row too, or the comparison's total misses it (D331).
+    const compareClosingMinor = compare === null ? undefined : netOf(compare, account.id);
+    if (openingMinor === 0 && debitMinor === 0 && creditMinor === 0 && closingMinor === 0 && (compareClosingMinor ?? 0) === 0) continue;
 
-    if (closingMinor !== netOf(cumulative, account.id)) closingTies = false;
+    if (closingMinor !== netOf(cumulative, account.id)) {
+      closingTies = false;
+      mismatched.push(mismatch(account, closingMinor, netOf(cumulative, account.id)));
+    }
 
     totals.openingMinor += openingMinor;
     totals.debitMinor += debitMinor;
     totals.creditMinor += creditMinor;
     totals.closingMinor += closingMinor;
 
-    const compareClosingMinor = compare === null ? undefined : netOf(compare, account.id);
+    compareTotalMinor += compareClosingMinor ?? 0;
     rows.push({
       account: accountRef(account),
       kmuClass: kmuClassOf(account.number),
@@ -391,56 +531,116 @@ export function computeTrialBalance(ctx: WorkspaceContext, input: TrialBalanceIn
     });
   }
 
+  const priorYears = openPriorYears(ctx, cut, input.compareTo === undefined ? null : compareCut);
+  if (priorYears !== null) {
+    totals.openingMinor += priorYears.openingMinor;
+    totals.closingMinor += priorYears.closingMinor;
+    compareTotalMinor += priorYears.compareClosingMinor ?? 0;
+  }
+  // D331: the comparison is checked like the rest. Double entry nets a whole ledger to zero through any day.
+  const comparisonTiesToLedger = input.compareTo === undefined || compareTotalMinor === ledgerNetThrough(ctx, input.compareTo.periodEnd);
+
   // There is NO separate "the opening column ties out" flag, and its absence is deliberate. Closing
   // is defined as `opening + debit - credit`, so `closing == cumulative` and
   // `opening == cumulative - (debit - credit)` are the same equation rearranged: reporting both
   // would be one check wearing two badges, which is exactly the kind of padded reconciliation A07's
   // critic found. `closingTiesToLedger` validates the opening carry too.
   const debitEqualsCredit = totals.debitMinor === totals.creditMinor;
-  const everyAccountRenderedOnce = rows.length === countTrialBalanceAccounts(ctx, input.periodStart, input.periodEnd);
+  const everyAccountRenderedOnce = rows.length === countTrialBalanceAccounts(ctx, input, cut, compareCut);
+  // The rows and the line of the open years together are the whole ledger, so nothing the cut took out is lost.
+  const totalTies = totals.closingMinor === ledgerNetThrough(ctx, input.periodEnd);
   return ok({
     period: { start: input.periodStart, end: input.periodEnd },
     ...(input.compareTo !== undefined ? { compareTo: { start: input.compareTo.periodStart, end: input.compareTo.periodEnd } } : {}),
     baseCurrency: baseCurrencyOf(ctx),
     groupBy: input.groupBy ?? 'kmu',
     rows,
-    groups: groupByKmuClass(rows),
-    totals,
-    noActivity: rows.length === 0,
-    reconciles: debitEqualsCredit && closingTies && everyAccountRenderedOnce,
+    ...(priorYears === null ? {} : { priorYears }),
+    groups: groupByKmuClass(rows, compare !== null, priorYears),
+    totals:
+      compare === null
+        ? totals
+        : { ...totals, compareClosingMinor: compareTotalMinor, deltaMinor: totals.closingMinor - compareTotalMinor },
+    noActivity: rows.length === 0 && priorYears === null,
+    ...closingEntryLeftOut(ctx, cut, input.periodEnd),
+    reconciles: debitEqualsCredit && closingTies && totalTies && everyAccountRenderedOnce && comparisonTiesToLedger,
     reconciliation: {
       debitEqualsCredit,
-      closingTiesToLedger: closingTies,
+      closingTiesToLedger: closingTies && totalTies,
       everyAccountRenderedOnce,
+      ...(compare === null ? {} : { comparisonTiesToLedger }),
     },
+    ...namedMismatches(mismatched),
   });
 }
 
+/** The one line for the result of earlier fiscal years nobody closed (D331), debit-positive like every row beside it. */
+export interface PriorYearsLine {
+  key: 'ergebnisvortrag';
+  labels: SectionLabels;
+  cite: string;
+  kmuClass: string;
+  openingMinor: number;
+  debitMinor: 0;
+  creditMinor: 0;
+  closingMinor: number;
+  compareClosingMinor?: number;
+  deltaMinor?: number;
+}
+
+/** What the cut left out of the income and expense accounts: the Bilanz's own `ergebnisvortrag`, read by account type. */
+function openPriorYears(ctx: WorkspaceContext, cut: Cut, compareCut: Cut | null): PriorYearsLine | null {
+  const before = (c: Cut): number => (c.resultFrom === undefined ? 0 : -resultByType(ctx, { to: dayBefore(c.resultFrom) }) + 0);
+  const openingMinor = before(cut);
+  const compareClosingMinor = compareCut === null ? undefined : before(compareCut);
+  if (openingMinor === 0 && (compareClosingMinor ?? 0) === 0) return null;
+  const def = COMPUTED_EQUITY_LINES.find((line) => line.key === 'ergebnisvortrag')!;
+  return {
+    key: 'ergebnisvortrag',
+    labels: def.labels,
+    cite: def.cite,
+    kmuClass: '2',
+    openingMinor,
+    debitMinor: 0,
+    creditMinor: 0,
+    closingMinor: openingMinor,
+    ...(compareClosingMinor === undefined ? {} : { compareClosingMinor, deltaMinor: openingMinor - compareClosingMinor }),
+  };
+}
+
 /**
- * How many accounts BELONG on the Saldenbilanz for a window, counted in one grouped query.
+ * How many accounts BELONG on the Saldenbilanz for a window, counted in grouped queries of their own.
  *
  * The predicate is the row-inclusion rule stated in SQL rather than in the loop above: an account
- * earns a row when it closes at something, or when it moved inside the window. Compared against
- * `rows.length` this is the coverage check, and it is what catches an account the report never
- * reached (a tenant fence that quietly excluded it, a chart read that missed it). Neither a drop nor
- * a duplicate moves any TOTAL on its own, which is why the totals cannot be asked about it.
+ * earns a row when it closes at something, when it moved inside the window, or when the comparison
+ * closes at something. Compared against `rows.length` this is the coverage check, and it is what
+ * catches an account the report never reached (a tenant fence that quietly excluded it, a chart read
+ * that missed it). Neither a drop nor a duplicate moves any TOTAL on its own, which is why the totals
+ * cannot be asked about it.
  */
-function countTrialBalanceAccounts(ctx: WorkspaceContext, periodStart: string, periodEnd: string): number {
-  const row = ctx.store.db
-    .prepare(
-      `SELECT COUNT(*) AS n FROM (
-         SELECT l.account_id
+function countTrialBalanceAccounts(ctx: WorkspaceContext, input: TrialBalanceInput, cut: Cut, compareCut: Cut): number {
+  const seen = new Set<string>();
+  const take = (to: string, c: Cut, movedFrom: string | null): void => {
+    const clauses = ["e.status = 'posted'", 'e.workspace_id = ?', 'a.workspace_id = ?', 'e.date <= ?'];
+    const params: string[] = [ctx.workspaceId, ctx.workspaceId, to];
+    cutClauses(c, clauses, params);
+    const rows = ctx.store.db
+      .prepare(
+        `SELECT l.account_id AS id
            FROM journal_line l
            JOIN journal_entry e ON e.id = l.entry_id
            JOIN account a ON a.id = l.account_id
-          WHERE e.status = 'posted' AND e.workspace_id = ? AND a.workspace_id = ? AND e.date <= ?
+          WHERE ${clauses.join(' AND ')}
           GROUP BY l.account_id
          HAVING COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) <> 0
-             OR COALESCE(SUM(CASE WHEN e.date >= ? THEN l.base_debit_minor + l.base_credit_minor ELSE 0 END), 0) <> 0
-       )`,
-    )
-    .get(ctx.workspaceId, ctx.workspaceId, periodEnd, periodStart) as { n: number };
-  return row.n;
+             ${movedFrom === null ? '' : 'OR COALESCE(SUM(CASE WHEN e.date >= ? THEN l.base_debit_minor + l.base_credit_minor ELSE 0 END), 0) <> 0'}`,
+      )
+      .all(...params, ...(movedFrom === null ? [] : [movedFrom])) as { id: string }[];
+    for (const row of rows) seen.add(row.id);
+  };
+  take(input.periodEnd, cut, input.periodStart);
+  if (input.compareTo !== undefined) take(input.compareTo.periodEnd, compareCut, null);
+  return seen.size;
 }
 
 /**
@@ -448,22 +648,39 @@ function countTrialBalanceAccounts(ctx: WorkspaceContext, periodStart: string, p
  *
  * Purely presentational, and that is the invariant §7 pins: re-bucketing may change which header a
  * row sits under and nothing else. The rows themselves are not copied into the groups, only their
- * account numbers, so a grouping bug cannot duplicate a figure.
+ * account numbers, so a grouping bug cannot duplicate a figure. Each bucket sums the same four figures
+ * a row carries, the opening included, so a header reads like its rows: opening + debit - credit = closing.
  */
-function groupByKmuClass(rows: readonly Record<string, unknown>[]) {
-  const buckets = new Map<string, { accounts: string[]; debitMinor: number; creditMinor: number; closingMinor: number }>();
+function groupByKmuClass(rows: readonly Record<string, unknown>[], compared: boolean, priorYears: PriorYearsLine | null) {
+  const buckets = new Map<string, { accounts: string[]; openingMinor: number; debitMinor: number; creditMinor: number; closingMinor: number; compareMinor: number }>();
   for (const row of rows) {
     const key = row.kmuClass as string;
-    const bucket = buckets.get(key) ?? { accounts: [], debitMinor: 0, creditMinor: 0, closingMinor: 0 };
+    const bucket = buckets.get(key) ?? { accounts: [], openingMinor: 0, debitMinor: 0, creditMinor: 0, closingMinor: 0, compareMinor: 0 };
     bucket.accounts.push((row.account as { number: string }).number);
+    bucket.openingMinor += row.openingMinor as number;
     bucket.debitMinor += row.debitMinor as number;
     bucket.creditMinor += row.creditMinor as number;
     bucket.closingMinor += row.closingMinor as number;
+    bucket.compareMinor += (row.compareClosingMinor as number | undefined) ?? 0;
     buckets.set(key, bucket);
+  }
+  // The line of the open years is no account, so it counts in its class and is not in `accounts` (D331).
+  if (priorYears !== null) {
+    const bucket = buckets.get(priorYears.kmuClass) ?? { accounts: [], openingMinor: 0, debitMinor: 0, creditMinor: 0, closingMinor: 0, compareMinor: 0 };
+    bucket.openingMinor += priorYears.openingMinor;
+    bucket.closingMinor += priorYears.closingMinor;
+    bucket.compareMinor += priorYears.compareClosingMinor ?? 0;
+    buckets.set(priorYears.kmuClass, bucket);
   }
   return [...buckets.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, bucket]) => ({ key, labels: KMU_CLASS_LABELS[key] ?? KMU_CLASS_LABELS['?'], ...bucket }));
+    .map(([key, { compareMinor, ...bucket }]) => ({
+      key,
+      labels: KMU_CLASS_LABELS[key] ?? KMU_CLASS_LABELS['?'],
+      ...bucket,
+      // A08 §11: the group's own comparison, so no reader has to add or subtract figures.
+      ...(compared ? { compareClosingMinor: compareMinor, deltaMinor: bucket.closingMinor - compareMinor } : {}),
+    }));
 }
 
 // --- US-A08.2, Bilanz ----------------------------------------------------------------------------
@@ -479,6 +696,28 @@ export interface BalanceSheetInput {
    * `export_statement`, which forwards whichever of them it was asked for.
    */
   compareTo?: { asOf: string };
+}
+
+/**
+ * The accounts whose credit balance is a debt to a bank (D333): the chart's asset accounts a bank account of the company
+ * is booked on, archived ones too, and 1020 while none is registered. Never one a Kasse uses: a till below zero is a
+ * mistake to find, not a debt. Two bank accounts on one account of the chart cannot be told apart, so its net decides.
+ * Empty when the company keeps the balance among its assets (`reports.overdrawn_bank` = assets).
+ */
+export function overdraftAccounts(ctx: WorkspaceContext): ReadonlySet<string> {
+  if (getSetting<string>(ctx, 'reports.overdrawn_bank') === 'assets') return new Set();
+  const banks = ctx.store.db
+    .prepare(
+      `SELECT DISTINCT a.id FROM bank_account b JOIN account a ON a.workspace_id = b.workspace_id AND a.id = b.ledger_account_id
+        WHERE b.workspace_id = ? AND a.type = 'asset'`,
+    )
+    .all(ctx.workspaceId) as { id: string }[];
+  const implicit = banks.length > 0 || ctx.store.db.prepare('SELECT 1 FROM bank_account WHERE workspace_id = ? LIMIT 1').get(ctx.workspaceId) !== undefined
+    ? []
+    : (ctx.store.db.prepare("SELECT id FROM account WHERE workspace_id = ? AND number = ? AND type = 'asset'").all(ctx.workspaceId, IMPLICIT_BANK_ACCOUNT_NUMBER) as { id: string }[]);
+  const out = new Set([...banks, ...implicit].map((a) => a.id));
+  for (const till of listRegisters(ctx)) out.delete(till.ledgerAccountId);
+  return out;
 }
 
 /**
@@ -508,8 +747,13 @@ export function computeBalanceSheet(ctx: WorkspaceContext, input: BalanceSheetIn
   if (chartGuard) return chartGuard;
 
   const chart = chartOf(ctx);
-  const balances = aggregate(ctx, { to: input.asOf });
-  const compare = input.compareTo === undefined ? null : aggregate(ctx, { to: input.compareTo.asOf });
+  // D331: the closing entry of the year the day lies in stays out, so its result stands as lit. g before the seal and
+  // after it. No choice here: the article asks for that line. The entry nets to zero, so the foot does not move.
+  const closeOutFrom = fiscalYearStartFor(ctx, input.asOf);
+  const compareCloseOutFrom = input.compareTo === undefined ? undefined : fiscalYearStartFor(ctx, input.compareTo.asOf);
+  const balances = aggregate(ctx, { to: input.asOf, closeOutFrom });
+  const compare =
+    input.compareTo === undefined || compareCloseOutFrom === undefined ? null : aggregate(ctx, { to: input.compareTo.asOf, closeOutFrom: compareCloseOutFrom });
 
   const sections = BILANZ_SECTIONS.map((def) => ({
     key: def.key,
@@ -522,46 +766,98 @@ export function computeBalanceSheet(ctx: WorkspaceContext, input: BalanceSheetIn
   }));
   const byKey = new Map(sections.map((section) => [section.key, section]));
   let accountLines = 0;
+  const rendered = new Map<string, number>();
+  // A08 §11: what is owed, by account type and not by section, so a liability in «Übrige Passiven» counts; and a bank
+  // account below zero (D333).
+  const overdrafts = overdraftAccounts(ctx);
+  let fremdkapitalMinor = 0;
+  let compareFremdkapitalMinor = 0;
+  const showRelated = getSetting<string>(ctx, 'reports.related_party_positions') !== 'off';
+  const relatedBySection = new Map<string, { kind: string; balanceMinor: number; compareBalanceMinor: number; accountIds: string[] }[]>();
 
   for (const account of chart.values()) {
     if (account.type === 'income' || account.type === 'expense') continue;
-    const net = netOf(balances, account.id);
-    const section = byKey.get(bilanzSectionFor(account));
-    if (section === undefined) continue;
-    // Positive on the account's own side. `credit - debit` for a liability or equity account, so a
-    // Kreditor of 6'850.00 reads as +685000 and not as the ledger's -685000.
-    const balanceMinor = section.side === 'aktiven' ? net : -net;
-    const compareBalanceMinor =
-      compare === null ? undefined : section.side === 'aktiven' ? netOf(compare, account.id) : -netOf(compare, account.id);
-    if (balanceMinor === 0 && (compareBalanceMinor ?? 0) === 0) continue;
+    const home = bilanzPlace(account, 0, overdrafts).section;
+    const now = bilanzPlace(account, netOf(balances, account.id), overdrafts);
+    const then = compare === null ? undefined : bilanzPlace(account, netOf(compare, account.id), overdrafts);
+    if (now.amountMinor === 0 && (then?.amountMinor ?? 0) === 0) continue;
     accountLines += 1;
-    section.subtotalMinor += balanceMinor;
-    if (compare !== null) {
-      (section as { compareSubtotalMinor: number }).compareSubtotalMinor += compareBalanceMinor ?? 0;
+    // One position, or two when the bank account was a debt on one of the two dates only.
+    const places = [now, ...(then === undefined ? [] : [then])].filter((p) => p.amountMinor !== 0).map((p) => p.section);
+    for (const key of new Set(places)) {
+      const section = byKey.get(key);
+      if (section === undefined) continue;
+      // Positive on the side it stands on. `credit - debit` for a liability or equity account, so a
+      // Kreditor of 6'850.00 reads as +685000 and not as the ledger's -685000.
+      const balanceMinor = now.section === key ? now.amountMinor : 0;
+      const compareBalanceMinor = then === undefined ? undefined : then.section === key ? then.amountMinor : 0;
+      const overdrawn = key !== home;
+      if (account.type === 'liability' || overdrawn) {
+        fremdkapitalMinor += balanceMinor;
+        compareFremdkapitalMinor += compareBalanceMinor ?? 0;
+      }
+      // The check against the journal reads the account on its own side.
+      rendered.set(account.id, (rendered.get(account.id) ?? 0) + (overdrawn ? -balanceMinor : balanceMinor));
+      section.subtotalMinor += balanceMinor;
+      if (compare !== null) {
+        (section as { compareSubtotalMinor: number }).compareSubtotalMinor += compareBalanceMinor ?? 0;
+      }
+      const related = showRelated && account.related_party !== null && RELATED_PARTY_LABELS[account.related_party] !== undefined ? account.related_party : null;
+      section.lines.push({
+        key: account.number,
+        account: accountRef(account),
+        balanceMinor,
+        ...(compareBalanceMinor !== undefined
+          ? { compareBalanceMinor, deltaMinor: balanceMinor - compareBalanceMinor }
+          : {}),
+        ...(overdrawn ? { overdrawn: true } : {}),
+        ...(related !== null ? { relatedParty: related } : {}),
+      });
+      if (related !== null) {
+        const list = relatedBySection.get(section.key) ?? [];
+        let pos = list.find((p) => p.kind === related);
+        if (pos === undefined) {
+          pos = { kind: related, balanceMinor: 0, compareBalanceMinor: 0, accountIds: [] };
+          list.push(pos);
+          relatedBySection.set(section.key, list);
+        }
+        pos.balanceMinor += balanceMinor;
+        pos.compareBalanceMinor += compareBalanceMinor ?? 0;
+        pos.accountIds.push(account.id);
+      }
     }
-    section.lines.push({
-      key: account.number,
-      account: accountRef(account),
-      balanceMinor,
-      ...(compareBalanceMinor !== undefined
-        ? { compareBalanceMinor, deltaMinor: balanceMinor - compareBalanceMinor }
-        : {}),
-    });
+  }
+
+  // D283 point 5, OR Art. 959a Abs. 4: within each position, what the marked accounts hold toward shareholders and
+  // organs, and toward participations, each shown separately ("jeweils gesondert"). A breakdown of the position, not a
+  // second total: the subtotal and the Aktiven/Passiven foot are unchanged. Owners first, then participations.
+  for (const section of sections) {
+    const list = relatedBySection.get(section.key);
+    if (list === undefined) continue;
+    list.sort((a, b) => RELATED_PARTY_ORDER.indexOf(a.kind) - RELATED_PARTY_ORDER.indexOf(b.kind));
+    (section as Record<string, unknown>).relatedParty = list.map((p) => ({
+      key: p.kind,
+      labels: (RELATED_PARTY_LABELS[p.kind] as Record<BilanzSide, SectionLabels>)[section.side],
+      cite: 'OR Art. 959a Abs. 4',
+      balanceMinor: p.balanceMinor,
+      ...(compare !== null ? { compareBalanceMinor: p.compareBalanceMinor, deltaMinor: p.balanceMinor - p.compareBalanceMinor } : {}),
+      accountIds: p.accountIds,
+    }));
   }
 
   // OR Art. 959a Abs. 2 Ziff. 3 lit. f and lit. g: the result belongs on the Bilanz, as equity. See
   // COMPUTED_EQUITY_LINES for why it is two positions and not one.
-  const fyStart = fiscalYearStartFor(ctx, input.asOf);
+  const fyStart = closeOutFrom;
   const equity = byKey.get('eigenkapital');
   const computed: Record<string, number> = {
     ergebnisvortrag: resultByType(ctx, { to: dayBefore(fyStart) }),
-    jahresergebnis: resultByType(ctx, { from: fyStart, to: input.asOf }),
+    jahresergebnis: resultByType(ctx, { from: fyStart, to: input.asOf, closeOutFrom }),
   };
   const compareComputed: Record<string, number> = {};
-  if (compare !== null && input.compareTo !== undefined) {
-    const compareFyStart = fiscalYearStartFor(ctx, input.compareTo.asOf);
+  if (compare !== null && input.compareTo !== undefined && compareCloseOutFrom !== undefined) {
+    const compareFyStart = compareCloseOutFrom;
     compareComputed.ergebnisvortrag = resultByType(ctx, { to: dayBefore(compareFyStart) });
-    compareComputed.jahresergebnis = resultByType(ctx, { from: compareFyStart, to: input.compareTo.asOf });
+    compareComputed.jahresergebnis = resultByType(ctx, { from: compareFyStart, to: input.compareTo.asOf, closeOutFrom: compareFyStart });
   }
   if (equity !== undefined) {
     for (const def of COMPUTED_EQUITY_LINES) {
@@ -589,10 +885,27 @@ export function computeBalanceSheet(ctx: WorkspaceContext, input: BalanceSheetIn
   const aktivenMinor = sections.filter((s) => s.side === 'aktiven').reduce((sum, s) => sum + s.subtotalMinor, 0);
   const passivenMinor = sections.filter((s) => s.side === 'passiven').reduce((sum, s) => sum + s.subtotalMinor, 0);
 
-  const movedAccounts = countBalanceSheetAccounts(ctx, input.asOf, input.compareTo?.asOf);
+  const { moved: movedAccounts, nets } = balanceSheetAccounts(ctx, input.asOf, input.compareTo?.asOf);
   const aktivenEqualPassiven = aktivenMinor === passivenMinor;
   const ledgerNetsToZero = ledgerNetThrough(ctx, input.asOf) === 0;
   const everyAccountClassifiedOnce = accountLines === movedAccounts;
+  // The independent net per account, signed the way its side is, against what the sections rendered.
+  const journal = new Map<string, number>();
+  for (const [id, net] of nets) {
+    const account = chart.get(id);
+    if (account === undefined) continue;
+    journal.set(id, account.type === 'asset' ? net : -net);
+  }
+  if (compare !== null) {
+    for (const section of sections) {
+      (section as Record<string, unknown>).subtotalDeltaMinor =
+        section.subtotalMinor - ((section as { compareSubtotalMinor?: number }).compareSubtotalMinor ?? 0);
+    }
+  }
+  const compareSide = (side: BilanzSide): number =>
+    sections
+      .filter((s) => s.side === side)
+      .reduce((sum, s) => sum + ((s as { compareSubtotalMinor?: number }).compareSubtotalMinor ?? 0), 0);
 
   return ok({
     asOf: input.asOf,
@@ -601,19 +914,22 @@ export function computeBalanceSheet(ctx: WorkspaceContext, input: BalanceSheetIn
     sections,
     aktivenMinor,
     passivenMinor,
+    fremdkapitalMinor,
     ...(compare === null
       ? {}
       : {
-          compareAktivenMinor: sections
-            .filter((s) => s.side === 'aktiven')
-            .reduce((sum, s) => sum + ((s as { compareSubtotalMinor?: number }).compareSubtotalMinor ?? 0), 0),
-          comparePassivenMinor: sections
-            .filter((s) => s.side === 'passiven')
-            .reduce((sum, s) => sum + ((s as { compareSubtotalMinor?: number }).compareSubtotalMinor ?? 0), 0),
+          compareAktivenMinor: compareSide('aktiven'),
+          comparePassivenMinor: compareSide('passiven'),
+          aktivenDeltaMinor: aktivenMinor - compareSide('aktiven'),
+          passivenDeltaMinor: passivenMinor - compareSide('passiven'),
+          compareFremdkapitalMinor,
+          fremdkapitalDeltaMinor: fremdkapitalMinor - compareFremdkapitalMinor,
         }),
     noActivity: accountLines === 0,
+    ...closingEntryLeftOut(ctx, { closeOutFrom }, input.asOf),
     reconciles: aktivenEqualPassiven && ledgerNetsToZero && everyAccountClassifiedOnce,
     reconciliation: { aktivenEqualPassiven, ledgerNetsToZero, everyAccountClassifiedOnce },
+    ...namedMismatches(compareToJournal(chart, rendered, journal)),
   });
 }
 
@@ -623,25 +939,30 @@ export function computeBalanceSheet(ctx: WorkspaceContext, input: BalanceSheetIn
  * Compared against the lines actually rendered, this is the coverage check: a dropped account and a
  * duplicated one both move the count, and neither moves any total on its own.
  */
-function countBalanceSheetAccounts(ctx: WorkspaceContext, asOf: string, compareTo?: string): number {
+function balanceSheetAccounts(ctx: WorkspaceContext, asOf: string, compareTo?: string): { moved: number; nets: Map<string, number> } {
   const dates = compareTo === undefined ? [asOf] : [asOf, compareTo];
   const seen = new Set<string>();
+  const nets = new Map<string, number>();
   for (const date of dates) {
+    const closeOutFrom = fiscalYearStartFor(ctx, date);
     const rows = ctx.store.db
       .prepare(
-        `SELECT l.account_id AS account_id
+        `SELECT l.account_id AS account_id, SUM(l.base_debit_minor - l.base_credit_minor) AS net
            FROM journal_line l
            JOIN journal_entry e ON e.id = l.entry_id
            JOIN account a ON a.id = l.account_id
           WHERE e.status = 'posted' AND e.workspace_id = ? AND a.workspace_id = ? AND e.date <= ?
-            AND a.type IN ('asset', 'liability', 'equity')
+            AND a.type IN ('asset', 'liability', 'equity') AND ${CLOSE_OUT_FROM}
           GROUP BY l.account_id
          HAVING COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) <> 0`,
       )
-      .all(ctx.workspaceId, ctx.workspaceId, date) as { account_id: string }[];
-    for (const row of rows) seen.add(row.account_id);
+      .all(ctx.workspaceId, ctx.workspaceId, date, closeOutFrom) as { account_id: string; net: number }[];
+    for (const row of rows) {
+      seen.add(row.account_id);
+      if (date === asOf) nets.set(row.account_id, row.net);
+    }
   }
-  return seen.size;
+  return { moved: seen.size, nets };
 }
 
 // --- US-A08.3, Erfolgsrechnung -------------------------------------------------------------------
@@ -679,11 +1000,10 @@ export interface IncomeStatementInput {
  * the window, because a close entry carries nothing an Erfolgsrechnung should ever show, whichever
  * period it falls in.
  *
- * THE BILANZ MUST NOT DO THIS, and does not. There the close is real movement: it puts the result
- * into 2970, a genuine equity account that appears as an ordinary line, and `jahresergebnis` (lit. g)
- * correctly falls to zero as the close moves it out. Excluding the close there would count the
- * result twice, on 2970 and again on lit. g, and the Bilanz would stop footing. The two statements
- * disagreeing about the close entry is the correct answer, not an inconsistency.
+ * THE BILANZ MUST NOT DO THIS for every close. An earlier year's is real movement: it put that result
+ * into 2970, a genuine equity account that appears as an ordinary line, and without it the result
+ * would stand nowhere. Only the closing entry of the year the day lies in stays out there (D331), the
+ * WHOLE entry, its leg on 2970 included, so nothing is counted twice and the statement foots.
  *
  * The one thing this cannot defend against is a caller posting ordinary trade with `source='close'`
  * through `postEntry`. That is the same assumption `yearClose.ts` makes, and `source` is a
@@ -718,6 +1038,7 @@ export function computeIncomeStatement(ctx: WorkspaceContext, input: IncomeState
   }));
   const byKey = new Map(sections.map((section) => [section.key, section]));
   let accountLines = 0;
+  const rendered = new Map<string, number>();
 
   for (const account of chart.values()) {
     if (account.type !== 'income' && account.type !== 'expense') continue;
@@ -728,6 +1049,7 @@ export function computeIncomeStatement(ctx: WorkspaceContext, input: IncomeState
     const section = byKey.get(erfolgSectionFor(account));
     if (section === undefined) continue;
     accountLines += 1;
+    rendered.set(account.id, amountMinor);
     section.subtotalMinor += amountMinor;
     if (compare !== null) {
       (section as { compareSubtotalMinor: number }).compareSubtotalMinor += compareAmountMinor ?? 0;
@@ -748,8 +1070,18 @@ export function computeIncomeStatement(ctx: WorkspaceContext, input: IncomeState
   // report against a close-including ledger would go red on every properly closed year.
   const resultTiesToLedger =
     reingewinnMinor === resultByType(ctx, { from: input.periodStart, to: input.periodEnd, excludeClose: true });
-  const everyAccountClassifiedOnce =
-    accountLines === countResultAccounts(ctx, input.periodStart, input.periodEnd, input.compareTo);
+  const { moved: movedAccounts, nets: journal } = resultAccounts(ctx, input.periodStart, input.periodEnd, input.compareTo);
+  const everyAccountClassifiedOnce = accountLines === movedAccounts;
+  const compareReingewinnMinor = sections.reduce(
+    (sum, s) => sum + ((s as { compareSubtotalMinor?: number }).compareSubtotalMinor ?? 0),
+    0,
+  );
+  if (compare !== null) {
+    for (const section of sections) {
+      (section as Record<string, unknown>).subtotalDeltaMinor =
+        section.subtotalMinor - ((section as { compareSubtotalMinor?: number }).compareSubtotalMinor ?? 0);
+    }
+  }
 
   return ok({
     period: { start: input.periodStart, end: input.periodEnd },
@@ -761,15 +1093,11 @@ export function computeIncomeStatement(ctx: WorkspaceContext, input: IncomeState
     reingewinnMinor,
     ...(compare === null
       ? {}
-      : {
-          compareReingewinnMinor: sections.reduce(
-            (sum, s) => sum + ((s as { compareSubtotalMinor?: number }).compareSubtotalMinor ?? 0),
-            0,
-          ),
-        }),
+      : { compareReingewinnMinor, reingewinnDeltaMinor: reingewinnMinor - compareReingewinnMinor }),
     noActivity: accountLines === 0,
     reconciles: resultTiesToLedger && everyAccountClassifiedOnce,
     reconciliation: { resultTiesToLedger, everyAccountClassifiedOnce },
+    ...namedMismatches(compareToJournal(chart, rendered, journal)),
   });
 }
 
@@ -779,18 +1107,19 @@ export function computeIncomeStatement(ctx: WorkspaceContext, input: IncomeState
  * Takes the same `source='close'` fence the statement does. Without it, a closed year counted the
  * P&L accounts the closing entry touched and the coverage flag went red on a correct report.
  */
-function countResultAccounts(
+function resultAccounts(
   ctx: WorkspaceContext,
   from: string,
   to: string,
   compareTo?: { periodStart: string; periodEnd: string },
-): number {
+): { moved: number; nets: Map<string, number> } {
   const windows = compareTo === undefined ? [[from, to]] : [[from, to], [compareTo.periodStart, compareTo.periodEnd]];
   const seen = new Set<string>();
-  for (const [start, end] of windows) {
+  const nets = new Map<string, number>();
+  for (const [index, [start, end]] of windows.entries()) {
     const rows = ctx.store.db
       .prepare(
-        `SELECT l.account_id AS account_id
+        `SELECT l.account_id AS account_id, SUM(l.base_credit_minor - l.base_debit_minor) AS net
            FROM journal_line l
            JOIN journal_entry e ON e.id = l.entry_id
            JOIN account a ON a.id = l.account_id
@@ -800,10 +1129,13 @@ function countResultAccounts(
           GROUP BY l.account_id
          HAVING COALESCE(SUM(l.base_credit_minor - l.base_debit_minor), 0) <> 0`,
       )
-      .all(ctx.workspaceId, ctx.workspaceId, start, end) as { account_id: string }[];
-    for (const row of rows) seen.add(row.account_id);
+      .all(ctx.workspaceId, ctx.workspaceId, start, end) as { account_id: string; net: number }[];
+    for (const row of rows) {
+      seen.add(row.account_id);
+      if (index === 0) nets.set(row.account_id, row.net);
+    }
   }
-  return seen.size;
+  return { moved: seen.size, nets };
 }
 
 // --- US-A08.4, Kontoblatt ------------------------------------------------------------------------
@@ -813,6 +1145,28 @@ export interface GeneralLedgerInput {
   periodStart: string;
   periodEnd: string;
   groupBy?: string;
+  /** Only the newest `latest` lines (1 to LEDGER_LATEST_MAX); the rest comes back as one count and one net. */
+  latest?: number;
+  /**
+   * `true` leaves every year-close entry out, as the Erfolgsrechnung does, so its line and its bookings agree. `false`
+   * shows them all. Absent: as the Saldenbilanz reads the year (`reports.trial_closing_entry`, D331).
+   */
+  withoutClose?: boolean;
+  /**
+   * This one read's own answer to `reports.trial_closing_entry` (D331): `before` leaves the closing entry of the year the
+   * window ends in out, `after` keeps it. The bookings behind a line of the Bilanz ask for `before`, as the Bilanz reads.
+   */
+  closingEntry?: string;
+}
+
+/** The most lines `latest` may ask for. */
+export const LEDGER_LATEST_MAX = 200;
+
+/** What an income or expense account still holds from earlier years nobody closed: left out of its opening, said here. */
+function openResultBefore(ctx: WorkspaceContext, cut: Cut, account: AccountRow): { priorYearsMinor?: number } {
+  if (cut.resultFrom === undefined || (account.type !== 'income' && account.type !== 'expense')) return {};
+  const priorYearsMinor = netOf(aggregate(ctx, { to: dayBefore(cut.resultFrom) }), account.id);
+  return priorYearsMinor === 0 ? {} : { priorYearsMinor };
 }
 
 interface LedgerLineRow {
@@ -833,19 +1187,39 @@ interface LedgerLineRow {
  * Debit-positive throughout, like the Saldenbilanz: this is a working paper. `naturalSide` says
  * which way the account is expected to lean so a GUI can present it without inferring a sign.
  */
-export function computeGeneralLedger(ctx: WorkspaceContext, input: GeneralLedgerInput): Result {
+export function computeGeneralLedger(ctx: WorkspaceContext, input: GeneralLedgerInput, view: StatementView = {}): Result {
   const guard =
     requireString(input.accountId, 'accountId') ?? requirePeriod(input) ?? requireGroupBy(input.groupBy);
   if (guard) return guard;
+  const { latest } = input;
+  if (latest !== undefined && (!Number.isInteger(latest) || latest < 1 || latest > LEDGER_LATEST_MAX)) {
+    return err('invalid_input', { field: 'latest', min: 1, max: LEDGER_LATEST_MAX });
+  }
+  if (input.withoutClose !== undefined && typeof input.withoutClose !== 'boolean') {
+    return err('invalid_input', { field: 'withoutClose' });
+  }
+  if (input.closingEntry !== undefined && input.closingEntry !== 'before' && input.closingEntry !== 'after') {
+    return err('invalid_input', { field: 'closingEntry', allowed: ['before', 'after'] });
+  }
+  // Both say which closing entries show, so together they could contradict each other.
+  if (input.closingEntry !== undefined && input.withoutClose !== undefined) {
+    return err('invalid_input', { field: 'closingEntry', reason: 'send withoutClose or closingEntry, not both' });
+  }
+  const excludeClose = input.withoutClose === true;
 
   const account = ctx.store.db
     .prepare('SELECT id, number, name, type FROM account WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, input.accountId) as AccountRow | undefined;
   if (account === undefined) return err('not_found', { accountId: input.accountId });
 
-  const opening = aggregate(ctx, { to: dayBefore(input.periodStart) });
+  const { closeOutFrom, ...rest } = cutOf(ctx, input.periodStart, input.periodEnd, view, input.closingEntry);
+  const cut: Cut = input.withoutClose === undefined && closeOutFrom !== undefined ? { ...rest, closeOutFrom } : rest;
+  const opening = aggregate(ctx, { to: dayBefore(input.periodStart), excludeClose, ...cut });
   const openingMinor = netOf(opening, account.id);
 
+  const clauses = excludeClose ? [NOT_A_CLOSE_ENTRY] : [];
+  const cutParams: string[] = [];
+  cutClauses(cut, clauses, cutParams);
   const rows = ctx.store.db
     .prepare(
       `SELECT l.entry_id AS entry_id, e.date AS date, n.display AS number, e.ref AS ref, e.description AS description,
@@ -855,11 +1229,12 @@ export function computeGeneralLedger(ctx: WorkspaceContext, input: GeneralLedger
          JOIN account a ON a.id = l.account_id
          LEFT JOIN journal_entry_number n ON n.entry_id = e.id AND n.workspace_id = e.workspace_id
         WHERE e.status = 'posted' AND e.workspace_id = ? AND a.workspace_id = ? AND l.account_id = ?
-          AND e.date >= ? AND e.date <= ?
+          AND e.date >= ? AND e.date <= ?${clauses.map((c) => ` AND ${c}`).join('')}
         ORDER BY e.date, e.created_at, e.id, l.rowid`,
     )
-    .all(ctx.workspaceId, ctx.workspaceId, account.id, input.periodStart, input.periodEnd) as LedgerLineRow[];
+    .all(ctx.workspaceId, ctx.workspaceId, account.id, input.periodStart, input.periodEnd, ...cutParams) as LedgerLineRow[];
 
+  const textFor = entryTextFor(ctx);
   let running = openingMinor;
   const lines = rows.map((row) => {
     running += row.debit - row.credit;
@@ -868,7 +1243,7 @@ export function computeGeneralLedger(ctx: WorkspaceContext, input: GeneralLedger
       entryId: row.entry_id,
       number: row.number,
       ref: row.ref,
-      description: row.description,
+      description: textFor(row.entry_id, row.description),
       source: row.source,
       debitMinor: row.debit,
       creditMinor: row.credit,
@@ -879,7 +1254,8 @@ export function computeGeneralLedger(ctx: WorkspaceContext, input: GeneralLedger
   const closingMinor = running;
   // The same two-derivation check the Saldenbilanz makes, for one account: the running balance is
   // built by accumulation, the target by a single cumulative aggregate.
-  const closingTiesToLedger = closingMinor === netOf(aggregate(ctx, { to: input.periodEnd }), account.id);
+  const closingTiesToLedger = closingMinor === netOf(aggregate(ctx, { to: input.periodEnd, excludeClose, ...cut }), account.id);
+  const dropped = latest === undefined ? 0 : Math.max(0, lines.length - latest);
 
   return ok({
     account: accountRef(account),
@@ -889,9 +1265,15 @@ export function computeGeneralLedger(ctx: WorkspaceContext, input: GeneralLedger
     groupBy: input.groupBy ?? 'kmu',
     kmuClass: kmuClassOf(account.number),
     openingMinor,
-    lines,
+    lines: dropped === 0 ? lines : lines.slice(dropped),
+    // The lines `latest` left out: what they moved, so the newest lines and this add up to the period's movement.
+    ...(latest === undefined
+      ? {}
+      : { earlier: { count: dropped, netMinor: dropped === 0 ? 0 : (lines[dropped - 1] as { runningMinor: number }).runningMinor - openingMinor } }),
     closingMinor,
     noActivity: lines.length === 0,
+    ...closingEntryLeftOut(ctx, cut, input.periodEnd, account.id),
+    ...openResultBefore(ctx, cut, account),
     reconciles: closingTiesToLedger,
     reconciliation: { closingTiesToLedger },
   });

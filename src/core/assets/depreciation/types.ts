@@ -38,6 +38,16 @@ export interface AssetSnapshot {
   decliningRateBp?: number | null;
   /** Required for units_of_production. */
   totalEstimatedUnits?: number | null;
+  /** Units really made so far, known once the estimated total was corrected: the charge then spreads what is left of
+   * the base over the units left. Absent = the total never changed, and they follow from the depreciation booked. */
+  unitsMade?: number | null;
+  /** The first month of the useful life (`YYYY-MM`), given once the life or the method was corrected in use: the charge
+   * then spreads what is left of the base over the months left by date. Absent = never corrected, and the months behind
+   * follow from the depreciation booked. */
+  lifeFrom?: string | null;
+  /** Added to the depreciation booked before it is read as months behind (`lifeFrom` absent): an asset that was split
+   * counts its months as the whole asset did (`splitHistory.ts`). */
+  monthsShiftRappen?: number;
   accumulatedDeprRappen: number;
   netBookValueRappen: number;
   lastDepreciationPeriod: string | null; // 'YYYY-MM'
@@ -52,16 +62,19 @@ export interface CalcContext {
   /** For actual_days on a first/last partial period. */
   daysInService?: number;
   /** D241: the book value a degressive charge is taken from. Absent = the current book value (the H03
-   * month-by-month form). The run passes the book value at the start of the calendar year, so twelve
+   * month-by-month form). The run passes the book value at the start of the business year, so twelve
    * monthly charges or one yearly charge both come to the Merkblatt rate on the year's opening value. */
   decliningBaseRappen?: number;
   /** D241 an-meth-immediate: the share (bp) a Sofortabschreibung takes in the first charged month of a
    * year, down to CHF 1. Absent = 10000 (100 %). */
   immediatePctBp?: number;
-  /** D241 an-meth-immediate: over how many calendar years the share is taken (`assets.immediate_years`). */
+  /** D241 an-meth-immediate: over how many business years the share is taken (`assets.immediate_years`). */
   immediateYears?: number;
-  /** D241: the asset's depreciation start (an-stamm-in-service), the year the Sofortabschreibung counts from. */
-  immediateStartDate?: string;
+  /** The first day of the company's business year, `MM-DD`. Absent = `01-01`. */
+  businessYearStart?: string;
+  /** The business years in which the asset was charged before this month (named by the year they start in): the first of
+   * them, and whether this month's year is one. A Sofortabschreibung counts its years by them. Absent = never charged. */
+  chargedYears?: { first: string | null; thisOne: boolean };
 }
 
 /** The deterministic result of one period's calculation for one asset. */
@@ -86,6 +99,8 @@ export interface ScheduleLine {
   projectedAccumRappen: number;
   projectedNbvRappen: number;
   isFinal: boolean;
+  /** The month was never booked and the next run catches it up (`catchUp` plan only). */
+  skipped?: true;
 }
 
 /** What `listDepreciationMethods` returns per method (registry + workspace enablement). */

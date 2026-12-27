@@ -20,11 +20,13 @@ export interface ConfirmDialogProps {
    * what happens instead of what does not.
    */
   cancelLabel?: string;
+  /** `plain` for a step that has a way back: the red word is kept for what cannot be undone. */
+  tone?: 'danger' | 'plain';
   onConfirm: () => void;
   onCancel: () => void;
 }
 
-export function ConfirmDialog({ message, confirmLabel, cancelLabel, onConfirm, onCancel }: ConfirmDialogProps) {
+export function ConfirmDialog({ message, confirmLabel, cancelLabel, tone = 'danger', onConfirm, onCancel }: ConfirmDialogProps) {
   const t = useT();
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -49,7 +51,7 @@ export function ConfirmDialog({ message, confirmLabel, cancelLabel, onConfirm, o
           <button type="button" className="btn btn--secondary" onClick={onCancel}>
             {cancelLabel ?? t('account.cancel')}
           </button>
-          <button type="button" className="btn btn--danger" onClick={onConfirm}>
+          <button type="button" className={tone === 'danger' ? 'btn btn--danger' : 'btn btn--primary'} onClick={onConfirm}>
             {confirmLabel}
           </button>
         </div>

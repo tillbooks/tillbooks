@@ -13,10 +13,13 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { fileNameFor, hiddenBelege } from '../settlement/payerBelege.js';
 
 export interface VorschlagBeleg {
   fileId: string;
-  filename: string;
+  filename: string | null;
+  /** Set when the name is withheld (`payerBelege.ts`); `filename` is then null. */
+  nameHidden?: true;
   mime: string;
   bytes: number;
   sha256: string;
@@ -51,7 +54,8 @@ export function vorschlagBelege(ctx: WorkspaceContext, actionId: string, payload
   const out: VorschlagBeleg[] = [];
   const seen = new Set<string>();
   const pendingStmt = ctx.store.db.prepare('SELECT id, filename, mime, bytes, sha256, source, action_id FROM stored_file_pending WHERE workspace_id = ? AND id = ?');
-  const filedStmt = ctx.store.db.prepare('SELECT id, filename, mime, bytes, sha256 FROM stored_file WHERE workspace_id = ? AND id = ?');
+  const filedStmt = ctx.store.db.prepare('SELECT id, filename, mime, bytes, sha256, storage_ref FROM stored_file WHERE workspace_id = ? AND id = ?');
+  const hidden = hiddenBelege(ctx);
   for (const id of attachIds(payloadAttach)) {
     const pending = pendingStmt.get(ctx.workspaceId, id) as PendingMeta | undefined;
     if (pending !== undefined) {
@@ -61,9 +65,9 @@ export function vorschlagBelege(ctx: WorkspaceContext, actionId: string, payload
       seen.add(pending.id);
       continue;
     }
-    const filed = filedStmt.get(ctx.workspaceId, id) as Omit<PendingMeta, 'source' | 'action_id'> | undefined;
+    const filed = filedStmt.get(ctx.workspaceId, id) as (Omit<PendingMeta, 'source' | 'action_id'> & { storage_ref: string }) | undefined;
     if (filed !== undefined) {
-      out.push({ fileId: filed.id, filename: filed.filename, mime: filed.mime, bytes: filed.bytes, sha256: filed.sha256, source: 'filed', pending: false });
+      out.push({ fileId: filed.id, ...fileNameFor(hidden, filed.storage_ref, filed.filename), mime: filed.mime, bytes: filed.bytes, sha256: filed.sha256, source: 'filed', pending: false });
       seen.add(filed.id);
     }
   }

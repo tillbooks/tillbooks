@@ -7,11 +7,12 @@ import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter } from 'react-router-dom';
 
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, useT } from '../../i18n';
 import { allowConsole } from '../../test-console';
 import { Skeleton } from './Skeleton';
 import { EmptyState } from './EmptyState';
 import { ErrorBanner } from './ErrorBanner';
+import { refusalText } from './refusalText';
 import { PermissionDenied, Padlock } from './PermissionDenied';
 import { NoWorkspaceState } from './NoWorkspaceState';
 
@@ -71,11 +72,32 @@ describe('EmptyState', () => {
     expect(screen.getByText('Lege den ersten Eintrag an, um zu beginnen.')).toBeInTheDocument();
   });
 
+  it('an empty hint shows no sentence, not an empty paragraph', () => {
+    const { container } = renderWithI18n(<EmptyState title="Diese Firma gehört zu keiner Gruppe" hint="" />);
+    expect(container.querySelector('.state-body')).toBeNull();
+  });
+
   it('fires the optional first action', async () => {
     const onClick = vi.fn();
     renderWithI18n(<EmptyState action={{ label: 'Konto anlegen', onClick }} />);
     await userEvent.click(screen.getByRole('button', { name: 'Konto anlegen' }));
     expect(onClick).toHaveBeenCalledOnce();
+  });
+
+  it('offers the way to another page, and none to the page one is on', () => {
+    const at = (path: string) => (
+      <MemoryRouter initialEntries={[path]}>
+        <I18nProvider initialLocale="de-CH">
+          <EmptyState title="Noch keine Zeiten." action={{ label: 'Zu den Projekten', to: '/projects' }} />
+        </I18nProvider>
+      </MemoryRouter>
+    );
+    const { unmount } = render(at('/time'));
+    expect(screen.getByRole('link', { name: 'Zu den Projekten' })).toHaveAttribute('href', '/projects');
+    unmount();
+    render(at('/projects'));
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Noch keine Zeiten.' })).toBeInTheDocument();
   });
 
   // The CTA used to carry `.state-action`, a parallel button style outside the shared control
@@ -126,6 +148,99 @@ describe('ErrorBanner', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Erneut versuchen' }));
     expect(onRetry).toHaveBeenCalledOnce();
   });
+});
+
+describe('refusalText, a proposal that can no longer be approved', () => {
+  it('has words of its own where a surface brings none (the overview)', () => {
+    const Words = () => {
+      const t = useT();
+      return <p>{[refusalText(t, 'vorschlag_stale'), refusalText(t, 'stale_draft')].join(' / ')}</p>;
+    };
+    renderWithI18n(<Words />);
+    expect(screen.getByText('Seit dem Vorschlag geändert, nicht mehr freizugeben / Der Entwurf ist nicht mehr aktuell. Berechne ihn neu.')).toBeInTheDocument();
+  });
+});
+
+describe('refusalText, a customer who may not order as usual (D343)', () => {
+  it('names the reason also on a page whose other refusals say «try again»', () => {
+    const Words = () => {
+      const t = useT();
+      const wording = { own: 'billing.error', known: [], fallback: 'billing.error.transport' };
+      return <p>{['customer_blocked', 'customer_inactive', 'customer_paused', 'customer_late', 'customer_over_limit', 'contact_archived', 'contact_erased'].map((code) => refusalText(t, code, wording).split('.')[0]).join(' / ')}</p>;
+    };
+    renderWithI18n(<Words />);
+    expect(screen.getByText('Dieser Kunde ist gesperrt / Dieser Kunde ist nicht mehr aktiv / Dieser Kunde ist zurzeit pausiert / Dieser Kunde hat überfällige Rechnungen / Damit geht der Kunde über seine Kreditlimite / Dieser Kontakt ist archiviert / Dieser Kontakt ist anonymisiert, für ihn geht nichts Neues mehr')).toBeInTheDocument();
+  });
+});
+
+describe('ErrorBanner, refused or failed (ui87, A5)', () => {
+  const denied = { ok: false, error: 'permission_denied', capability: 'read_books' } as const;
+
+  it('a read refused for a missing right is the padlock that names it, whatever words the page brought', () => {
+    renderWithI18n(<ErrorBanner context="read" error={denied} message="Laden ging nicht." onRetry={vi.fn()} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('note')).toHaveTextContent('Dafür brauchst du das Recht «Bücher und Auswertungen lesen».');
+    expect(screen.queryByText('Laden ging nicht.')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('names no right where that would be untrue: a paused member, a reason of its own, a right without a word', () => {
+    for (const extra of [{ memberState: 'suspended' }, { reason: 'outside_scope' }, { capability: 'no.such.right' }, { capability: undefined }]) {
+      const { unmount } = renderWithI18n(<ErrorBanner context="read" error={{ ...denied, ...extra }} />);
+      expect(screen.getByRole('note')).toHaveTextContent('Dir fehlt das nötige Recht für diese Ansicht.');
+      unmount();
+    }
+  });
+
+  it('the payroll refusal that names its right is one, a bare «forbidden» is not', () => {
+    const named = renderWithI18n(<ErrorBanner context="read" error={{ ok: false, error: 'forbidden', capability: 'hr.sensitive' }} />);
+    expect(screen.getByRole('note')).toBeInTheDocument();
+    named.unmount();
+    renderWithI18n(<ErrorBanner context="read" message="x" error={{ ok: false, error: 'forbidden' }} />);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+  });
+
+  it('a failure is never a padlock: no connection, a 500, an unreadable answer, no error at all', () => {
+    for (const error of ['transport_error', 'unexpected_error', 'workspace_not_found', undefined]) {
+      const { unmount } = renderWithI18n(<ErrorBanner context="read" {...(error === undefined ? {} : { error: { ok: false as const, error } })} />);
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      expect(screen.queryByRole('note')).toBeNull();
+      unmount();
+    }
+  });
+
+  it('a refused ACT stays red: the page is there, the act is not', () => {
+    renderWithI18n(<ErrorBanner error={denied} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Aktion fehlgeschlagen');
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+});
+
+describe('a booking a filed VAT return refuses (D327)', () => {
+  const FILED = { ok: false as const, error: 'period_locked', period: '2026-12', kind: 'hard', reason: 'vat_filed', touchesVat: { lineIndex: 0, accountNumber: '2200', why: 'vat_account' } };
+  function Said({ error }: { error: Parameters<typeof refusalText>[1] }) {
+    const t = useT();
+    return <p>{refusalText(t, error, { own: 'attention.act.error' })}</p>;
+  }
+
+  it('says the one sentence with the account the engine named, before the words of the page', () => {
+    renderWithI18n(<><Said error={FILED} /><ErrorBanner error={FILED} /></>);
+    expect(screen.getAllByText('Die MWST-Abrechnung dieser Periode ist eingereicht. Die Buchung auf Konto 2200 betrifft die MWST, es wurde nichts gebucht.')).toHaveLength(2);
+  });
+
+  it('any other lock keeps the words of the page', () => {
+    renderWithI18n(<><Said error={{ ...FILED, reason: 'year_close' }} /><Said error={{ ...FILED, touchesVat: undefined }} /></>);
+    expect(screen.getAllByText('Die Periode ist gesperrt, es wurde nichts gebucht.')).toHaveLength(2);
+  });
+});
+
+it('a booking with VAT on a day outside the VAT duty says the day and the way out, before the words of the page (US-A05.12)', () => {
+  const refused = { ok: false as const, error: 'vat_outside_duty', taxCode: 'UST81', day: '2027-02-15', position: 1 };
+  function Said() {
+    return <p>{refusalText(useT(), refused, { own: 'attention.act.error', fallback: 'errors.fallback' })}</p>;
+  }
+  renderWithI18n(<><Said /><ErrorBanner error={refused} /></>);
+  expect(screen.getAllByText('Am 15.02.2027 ist die Firma nicht MWST-pflichtig: Sie darf keine MWST zeigen und keine abziehen. Wähle «Keine MWST». War die Leistung früher, zählt ihr Datum.')).toHaveLength(2);
 });
 
 describe('ErrorBanner, one glyph and one ground (K-35)', () => {
@@ -223,6 +338,14 @@ describe('PermissionDenied', () => {
     renderWithI18n(<PermissionDenied />);
     expect(screen.getByRole('heading', { name: 'Kein Zugriff' })).toBeInTheDocument();
     expect(screen.getByText('Dir fehlt das nötige Recht für diese Ansicht.')).toBeInTheDocument();
+  });
+
+  it('seen as a role, the role lacks the right and never the person who looks', () => {
+    window.sessionStorage.setItem('till-role-view', JSON.stringify({ workspaceId: 'ws_1', roleId: 'bookkeeper', from: '/' }));
+    renderWithI18n(<PermissionDenied body="Dir fehlt das nötige Recht für diese Aktion. Es wurde nichts geändert." />);
+    window.sessionStorage.clear();
+    expect(screen.getByText('Die Rolle sieht diese Seite nicht.')).toBeInTheDocument();
+    expect(screen.queryByText(/^Dir fehlt/)).toBeNull();
   });
 
   it('exports Padlock as an alias', () => {

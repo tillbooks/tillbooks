@@ -443,6 +443,27 @@ test('a locked earlier year refuses the whole call period_locked (leg abgrenzung
   assert.deepEqual(w.counts(), before, 'nothing written: no disposal without its Abgrenzung');
 });
 
+test('US-A07.15: an earlier year whose VAT return is ready is named as that by the preview and the refusal, not as a lock', () => {
+  const w = world();
+  const assetId = w.vehicle();
+  const inv = w.invoice(w.at('2026-12-15T00:00:00.000Z'), 'rr', [['Lieferwagen', 1_800_000]]);
+  const jan = w.at('2027-01-10T00:00:00.000Z');
+  // The state the checklist leaves behind once Q4 is exported (`readyReturnOn` reads these two rows).
+  const at = '2027-01-08T00:00:00.000Z';
+  const db = jan.store.db;
+  db.prepare("INSERT INTO checklist_run (id, workspace_id, template_id, period_label, period_start, period_end, status, created_by, created_key, created_at) VALUES ('clr_rr', ?, 'vat_period', '2026-Q4', '2026-10-01', '2026-12-31', 'open', 'studio', 'rr', ?)").run(jan.workspaceId, at);
+  db.prepare("INSERT INTO checklist_run_item (id, workspace_id, run_id, item_id, position, owner_kind, status, completed_by, completed_at, created_at, updated_at) VALUES ('cli_rr', ?, 'clr_rr', 'ech0217_exported', 3, 'human', 'done', 'studio', ?, ?, ?)").run(jan.workspaceId, at, at, at);
+  const set = settingsSet(jan, { key: 'vat.ready_period_booking', value: 'refuse', idempotencyKey: 'rr-set' });
+  assert.equal(set.ok, true, JSON.stringify(set));
+  const p = assetDisposalPreview(jan, { assetId, disposalDate: '2027-01-10', gainLossAccountId: w.acc('8510'), proceedsInvoiceId: inv.id });
+  const codes = p.preview.warnings.map((x) => x.code);
+  assert.ok(codes.includes('abgrenzung_vat_return_ready'), JSON.stringify(codes));
+  assert.ok(!codes.includes('abgrenzung_period_locked'));
+  const before = w.counts();
+  assert.equal(w.dispose(jan, assetId, '2027-01-10', { proceedsInvoiceId: inv.id }).error, 'vat_return_ready');
+  assert.deepEqual(w.counts(), before);
+});
+
 // --- refusals, warnings, G1 ---------------------------------------------------------------------------
 
 test('the caller may echo the derived proceeds; a different amount or account is refused proceeds_from_document', () => {
@@ -559,6 +580,18 @@ test('A38 point 12: an unlinked sale with proceeds is a Sonderposten; a Guthaben
   assert.equal(allocatePayment(w.ctx, { paymentId: cash, allocations: [{ documentId: inv.id, amountMinor: 1_945_800 }], intent: PAYMENT_INTENTS.allocate, idempotencyKey: 'g3-alloc' }).ok, true);
   rec = vatAnnualReconciliation(w.ctx, { year: '2026' });
   assert.deepEqual(rec.umsatz.adjustments.filter((x) => x.kind === 'asset_disposal').map((x) => x.amountMinor), [1_800_000], 'the payment now lies wholly on the invoice');
+  // US-A14.26: the part paid invoice before it is cancelled; the money it gave back lies wholly on the next one.
+  const part = w.pay(w.ctx, { amountMinor: 1_945_800, date: '2026-07-19', key: 'g3-part' });
+  const d3 = w.dispose(w.ctx, w.vehicle(), '2026-07-19', { proceedsPaymentId: part, proceedsRappen: 1_800_000, proceedsAccountId: w.acc('1020') }, 'g3-d3');
+  assert.equal(d3.ok, true, JSON.stringify(d3));
+  const count = () => vatAnnualReconciliation(w.ctx, { year: '2026' }).umsatz.adjustments.filter((x) => x.kind === 'asset_disposal').length;
+  const settle = (doc, amountMinor) => assert.equal(allocatePayment(w.ctx, { paymentId: part, allocations: [{ documentId: doc.id, amountMinor }], intent: PAYMENT_INTENTS.allocate, idempotencyKey: `g3-${doc.id}` }).ok, true);
+  const gone = w.invoice(w.ctx, 'g3-gone', [['Lieferwagen', 1_800_000]]);
+  settle(gone, 1_945_700);
+  assert.equal(transitionDocument(w.ctx, { documentId: gone.id, to: 'cancelled', idempotencyKey: 'g3-cancel' }).ok, true);
+  assert.equal(count(), 2);
+  settle(w.invoice(w.ctx, 'g3-next', [['Lieferwagen', 1_800_000]]), 1_945_800);
+  assert.equal(count(), 1, 'one invoice declares it');
 });
 
 test('existing defect fixed: a disposal with a gain no longer trips missing_tax_code (VAT_FREE_ENTRY_SOURCES)', () => {

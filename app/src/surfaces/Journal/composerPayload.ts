@@ -37,6 +37,8 @@ export interface ComposerAccount {
   costCenterAllowed?: boolean;
   /** A Bankkonto's own ledger account (`list_bank_accounts`, see `markBankLedgers`): never a VAT target. */
   bankLedger?: boolean;
+  /** A46 K2 (US-A46.84): a Konzernkonto (`list_accounts` `icAccount`). */
+  icAccount?: boolean;
 }
 
 /** One line as the person composed it. On the derived path `amountMinor` is inclusive of MWST. */
@@ -69,6 +71,8 @@ export interface ComposedLine {
    * drops it the moment it is edited (`composerModel.ts`), and the engine's gate decides either way.
    */
   verbatim?: LineInput;
+  /** A46 K2 (US-A46.85): the line's own partner company, kept from the stored line (critic R2-1). */
+  partner?: string;
 }
 
 /** A line in the `post_entry` / `save_draft` shape, exactly as the engine answered it. */
@@ -189,24 +193,26 @@ export function composeLineOf(line: ComposedLine, derive: boolean, date: string)
         : undefined
       : (line.supplyDate ?? date);
   const priced = line.taxCode !== '' && stated !== undefined ? { supplyDate: stated } : {};
+  // A46 K2 (critic R2-1): a line's own partner rides it on every path, so a reopened entry keeps each line's partner.
+  const partner = line.partner !== undefined && line.partner !== '' ? { partner: line.partner } : {};
   if (line.amountMinor <= 0) {
     const out: LineInput = { account: line.accountId };
     if (line.costCenter !== '') out.costCenter = line.costCenter;
     if (line.taxCode !== '') out.taxCode = line.taxCode;
-    return out;
+    return { ...out, ...partner };
   }
   if (derive) {
     const intent: IntentLine = { account: line.accountId, side: line.side, amount: line.amountMinor, gross: true };
     if (line.taxCode !== '') intent.taxCode = line.taxCode;
     if (line.costCenter !== '') intent.costCenter = line.costCenter;
-    return { ...intent, ...priced };
+    return { ...intent, ...priced, ...partner };
   }
   const out: LineInput = { account: line.accountId };
   if (line.side === 'debit') out.debit = line.amountMinor;
   else out.credit = line.amountMinor;
   if (line.costCenter !== '') out.costCenter = line.costCenter;
   if (line.taxCode !== '') out.taxCode = line.taxCode;
-  return { ...out, ...priced };
+  return { ...out, ...priced, ...partner };
 }
 
 /** The `compose_entry` lines for a composed entry, in order (the engine answers a caption per index). */
@@ -307,3 +313,59 @@ function sayableInGross(intent: readonly ComposeLine[], accountOf: (id: string) 
   return intent.every((l) => !isVatAccount(accountOf(l.account)) && (!isIntent(l) || l.gross));
 }
 
+
+// --- A46 K2 (US-A46.85): the partner company of a Konzern booking -----------------------------------------
+
+/** True when some line of the request sits on a Konzernkonto: the one condition for the partner field. */
+export function touchesIcAccount(lines: readonly ComposeLine[], accountOf: (id: string) => ComposerAccount | undefined): boolean {
+  return lines.some((l) => accountOf(l.account)?.icAccount === true);
+}
+
+/**
+ * The stored entry names more than one partner company (critic R2-1): every line keeps its own, the field is read-only
+ * and nothing is rewritten. Never sent: `withEntryPartner` keeps each Konzernkonto line's own partner for it.
+ */
+export const MIXED_PARTNERS = '\u0000mixed';
+
+/**
+ * The ONE place a request's partners are settled, for every path (satz, derived grid, manual grid, verbatim):
+ *  - a line whose account is no Konzernkonto never carries a partner (critic R3-1: a row moved from 1140 to 6500 drops
+ *    the partner it kept; the engine would refuse it, and the field is gone with the last Konzernkonto line);
+ *  - a Konzernkonto line carries the entry's one partner ('' takes a stored one off), so what is on screen is what goes;
+ *  - under `MIXED_PARTNERS` each Konzernkonto line keeps its own partner (critic R2-1), and `fill`, when set, names the
+ *    partner of a Konzernkonto line that has none (a new row in a mixed entry never dead-ends, critic R3-1).
+ * A request with no Konzernkonto line and no partner comes back as the same array, byte-identical to today.
+ */
+export function withEntryPartner(
+  lines: ComposeLine[],
+  partner: string,
+  accountOf: (id: string) => ComposerAccount | undefined,
+  fill = '',
+): ComposeLine[] {
+  const isIc = (l: ComposeLine) => accountOf(l.account)?.icAccount === true;
+  if (!touchesIcAccount(lines, accountOf) && !lines.some((l) => 'partner' in l)) return lines;
+  return lines.map((l) => {
+    const { partner: stored, ...rest } = l as ComposeLine & { partner?: string };
+    if (!isIc(l)) return stored === undefined ? l : (rest as ComposeLine);
+    if (partner === MIXED_PARTNERS) return stored === undefined && fill !== '' ? ({ ...rest, partner: fill } as ComposeLine) : l;
+    return (partner === '' ? rest : { ...rest, partner }) as ComposeLine;
+  });
+}
+
+/** True when a mixed entry has a Konzernkonto line without a partner: the field for it is offered (critic R3-1). */
+export function icLineWithoutPartner(lines: readonly ComposeLine[], accountOf: (id: string) => ComposerAccount | undefined): boolean {
+  return lines.some((l) => accountOf(l.account)?.icAccount === true && !('partner' in l && typeof (l as { partner?: unknown }).partner === 'string'));
+}
+
+/** The distinct partner companies the lines name, in line order. */
+export function partnersOf(lines: readonly { partner?: string | null }[]): string[] {
+  const out: string[] = [];
+  for (const l of lines) if (typeof l.partner === 'string' && l.partner !== '' && !out.includes(l.partner)) out.push(l.partner);
+  return out;
+}
+
+/** The partner a stored entry carries: '' for none, the one it names, or `MIXED_PARTNERS` when it names several. */
+export function partnerOfStored(lines: readonly { partner?: string | null }[]): string {
+  const named = partnersOf(lines);
+  return named.length === 0 ? '' : named.length === 1 ? (named[0] as string) : MIXED_PARTNERS;
+}

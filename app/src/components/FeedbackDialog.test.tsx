@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 
@@ -59,9 +59,15 @@ const PREPARED = ok({
   state: 'prepared',
 });
 
-function makeClient(routes: Record<string, RestResponse>): TillClient {
-  const transport: Transport = async (action) =>
-    routes[action] ?? { status: 404, body: { ok: false, error: 'unknown_action' } };
+/** A canned answer, or a promise of one a test holds open. */
+type Route = RestResponse | (() => Promise<RestResponse>);
+
+function makeClient(routes: Record<string, Route>): TillClient {
+  const transport: Transport = async (action) => {
+    const route = routes[action];
+    if (typeof route === 'function') return route();
+    return route ?? { status: 404, body: { ok: false, error: 'unknown_action' } };
+  };
   return new TillClient(transport);
 }
 
@@ -76,7 +82,7 @@ function Opener({ request }: { request: FeedbackRequest }) {
 
 interface HarnessOptions {
   request?: FeedbackRequest;
-  routes?: Record<string, RestResponse>;
+  routes?: Record<string, Route>;
   theme?: Theme;
   /** The default is effectively "never", so a suite that is not about the preview never races it. */
   previewDebounceMs?: number;
@@ -176,7 +182,7 @@ describe('FeedbackDialog, the modal contract', () => {
     expect(dialog.querySelector('form.fb-body')).toHaveAttribute('data-motion-item', '2');
   });
 
-  it('is a labelled modal dialog, which ConfirmDialog is not', async () => {
+  it('is a labelled modal dialog', async () => {
     const { dialog } = await openDialog();
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(dialog).toHaveAccessibleName('Rückmeldung senden');
@@ -210,6 +216,61 @@ describe('FeedbackDialog, the modal contract', () => {
 
     await userEvent.tab({ shift: true });
     expect(last).toHaveFocus();
+  });
+});
+
+describe('FeedbackDialog, focus while a control goes away (the shared trap)', () => {
+  /** Two rendering ticks: focus leaves a disabled control at the next RENDER, so an instant check proves nothing. */
+  const frames = () => act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+
+  it.each([
+    ['invalid_input', { field: 'message' }],
+    ['permission_denied', { capability: 'diagnostics.read' }],
+  ])('a submit refused with %s keeps focus in the dialog, then back on the button', async (error, extra) => {
+    let release: () => void = () => {};
+    const { dialog } = await openDialog({
+      request: { diagnostic: CRASH_ENTRY },
+      routes: { prepare_feedback: () => new Promise((resolve) => (release = () => resolve(rejected(error, extra)))) },
+    });
+    await fillForm();
+    const submit = screen.getByRole('button', { name: 'Im Mail-Programm öffnen' });
+    await userEvent.click(submit);
+    await frames();
+    expect(dialog).toHaveFocus();
+
+    release();
+    await waitFor(() => expect(submit).toBeEnabled());
+    await frames();
+    expect(submit).toHaveFocus();
+  });
+
+  it('a preview refused while the box holds focus disables it, and the dialog keeps focus', async () => {
+    let release: () => void = () => {};
+    const { dialog } = await openDialog({
+      previewDebounceMs: 0,
+      routes: {
+        preview_feedback: () => new Promise((resolve) => (release = () => resolve(rejected('diagnostics_not_enabled')))),
+      },
+    });
+    await fillForm();
+    const box = screen.getByRole('checkbox');
+    await userEvent.click(box);
+    await frames();
+    expect(box).toHaveFocus();
+
+    release();
+    await waitFor(() => expect(box).toBeDisabled());
+    await frames();
+    expect(dialog).toHaveFocus();
+  });
+
+  it('a sent report swaps the controls, and the dialog takes focus', async () => {
+    const { dialog } = await openDialog();
+    await fillForm();
+    await userEvent.click(screen.getByRole('button', { name: 'Im Mail-Programm öffnen' }));
+    await screen.findByRole('button', { name: 'Schliessen' });
+    await frames();
+    expect(dialog).toHaveFocus();
   });
 });
 

@@ -26,7 +26,7 @@ import { sequenceIdGen } from '../../dist/core/ids.js';
 import { getAction } from '../../dist/api/registry.js';
 import { monthsOfVatPeriod, MWST_FIRST_YEAR } from '../../dist/core/vat/index.js';
 
-const AT = '2026-10-14T00:00:00.000Z';
+const AT = '2027-04-14T00:00:00.000Z';
 
 function world({ method = 'effektiv' } = {}) {
   const deps = { store: new SqliteStore({ clock: fixedClock(AT) }), clock: fixedClock(AT), ids: sequenceIdGen(), actor: 'studio' };

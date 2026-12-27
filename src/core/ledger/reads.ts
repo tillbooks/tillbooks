@@ -4,7 +4,11 @@
  * columns become the camelCase interface.
  */
 
+import { draftVersionOf } from './draftVersion.js';
+import { noteWithdrawnSql } from '../review/notes.js';
 import type { WorkspaceContext } from '../context.js';
+import { entryTextHidden } from '../settlement/entryText.js';
+import { projectsOfEntry } from './projectLine.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { requireString, optionalText } from './inputGuards.js';
@@ -12,6 +16,15 @@ import { statesConversionBasis } from './postEntry.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { applySavedView } from '../customization/views.js';
 import { plainIntegerOf } from './entryNumber.js';
+import { resolveAccountReference } from './openingBalances.js';
+import { reversalOwnerOf } from './reverseEntry.js';
+import type { ReversalOwner } from './reverseEntry.js';
+import { receiptPlacesOf } from '../files/entryReceipts.js';
+import { VAT_LEG_NUMBERS, journalFacts } from './journalFacts.js';
+import type { JournalFacts, JournalSideAccount } from './journalFacts.js';
+import { foldRows, foldsPrint, pageOf, dayPlaceOf, placeOf, queryRows, readJournalQuery, summarise } from './journalQuery.js';
+import type { JournalColumn, JournalItem, JournalQueryInput, JournalRowRead, JournalSummaryRead } from './journalQuery.js';
+import { compareTie } from './tieOrder.js';
 
 interface EntryRow {
   id: string;
@@ -21,6 +34,7 @@ interface EntryRow {
   description: string | null;
   status: string;
   reverses_entry_id: string | null;
+  reversed_day: string | null;
   idempotency_key: string | null;
   source: string;
   created_by: string | null;
@@ -44,6 +58,7 @@ interface LineRow {
   tax_base_minor: number | null;
   tax_amount_minor: number | null;
   supply_date: string | null;
+  ic_partner_company?: string | null;
 }
 
 /**
@@ -60,8 +75,12 @@ export type JournalEntryView = {
   readonly date: string;
   readonly ref: string | null;
   readonly description: string | null;
+  /** Present (true) only when the entry HAS a text this reader may not see (`settlement/entryText.ts`). */
+  readonly descriptionHidden?: true;
   readonly status: string;
   readonly reversesEntryId: string | null;
+  /** A07 §3.1b: the day a reversal undoes, only across a change of the VAT rates; its undated lines report on it. */
+  readonly reversedDay?: string;
   readonly idempotencyKey: string | null;
   readonly source: string;
   readonly createdBy: string | null;
@@ -96,11 +115,18 @@ export type JournalLineView = {
    * supply-date rate the trace froze, rather than at the entry date's.
    */
   readonly supplyDate: string | null;
+  /** A46 K2 (US-A46.85): the partner company of a Konzernkonto line; absent on every other line. */
+  readonly partner?: string;
+  /**
+   * D285 KR1 (US-A01.K28): the project of the line through THE reader `projectOfLine` (the column, else the
+   * insert-only link of a line posted before the column existed); absent on a line with none.
+   */
+  readonly project?: string;
 };
 
 /**
- * One row of the journal list: the header, its computed total, and the §H-FX group when the entry
- * states a conversion basis.
+ * One row of the journal list: the header, its computed total, the facts a reader would otherwise open the entry
+ * for (`journalFacts.ts`), and the §H-FX group when the entry states a conversion basis.
  *
  * The three FX fields are OPTIONAL rather than nullable, which is the same distinction `PostEntryOk`
  * draws and for the same reason: "absent" is what a caller actually observes on a base-currency
@@ -108,7 +134,13 @@ export type JournalLineView = {
  * additionally NULLABLE inside that group, because a foreign entry that has not posted yet has the
  * label and neither figure (the SQL fences both to `status = 'posted'`).
  */
-export type JournalListEntry = JournalEntryView & {
+/** One side (Soll or Haben) of an entry in a list: its main account, and how many further accounts stand there. */
+export type JournalListAccount = JournalSideAccount;
+
+export type JournalListEntry = JournalListHeader & JournalFacts;
+
+/** The row without the facts: what `list_journal` answers a caller who asks for nothing of A02 §4c. */
+export type JournalListHeader = JournalEntryView & {
   readonly total: number;
   readonly currency: string | null;
   readonly baseTotal?: number | null;
@@ -116,15 +148,19 @@ export type JournalListEntry = JournalEntryView & {
   readonly baseCurrency?: string;
 };
 
-function mapEntry(row: EntryRow): JournalEntryView {
+function mapEntry(row: EntryRow, hidden: (entryId: string) => boolean): JournalEntryView {
+  // The text of a settlement booking names its payer: withheld from a seat that may not see payers, and said so.
+  const withheld = row.description !== null && hidden(row.id);
   return {
     id: row.id,
     workspaceId: row.workspace_id,
     date: row.date,
     ref: row.ref,
-    description: row.description,
+    description: withheld ? null : row.description,
+    ...(withheld ? { descriptionHidden: true as const } : {}),
     status: row.status,
     reversesEntryId: row.reverses_entry_id,
+    ...(row.reversed_day ? { reversedDay: row.reversed_day } : {}),
     idempotencyKey: row.idempotency_key,
     source: row.source,
     createdBy: row.created_by,
@@ -200,10 +236,10 @@ interface JournalListRow extends EntryRow {
  * `totalBaseMinor` because its transaction figure is `totalMinor`. Both are internally consistent;
  * neither should be "fixed" into the other without renaming its partner too.
  */
-function mapJournalEntry(row: JournalListRow, baseCurrency: string): JournalListEntry {
+function mapJournalEntry(row: JournalListRow, baseCurrency: string, hidden: (entryId: string) => boolean): JournalListHeader {
   const currency = row.currency;
   return {
-    ...mapEntry(row),
+    ...mapEntry(row, hidden),
     total: row.total_minor,
     currency,
     ...(currency !== null && statesConversionBasis({ currency, baseCurrency })
@@ -243,7 +279,7 @@ function mapJournalEntry(row: JournalListRow, baseCurrency: string): JournalList
  * needs no such fence, because `saveDraft` writes `baseCurrencyOf(ctx)` as the row currency too, so
  * on a draft the copy and its label are the same money.
  */
-function mapLine(row: LineRow, baseCurrency: string): JournalLineView {
+function mapLine(row: LineRow, baseCurrency: string, project?: string): JournalLineView {
   return {
     id: row.id,
     entryId: row.entry_id,
@@ -260,6 +296,8 @@ function mapLine(row: LineRow, baseCurrency: string): JournalLineView {
     taxBase: row.tax_base_minor,
     taxAmount: row.tax_amount_minor,
     supplyDate: row.supply_date ?? null,
+    ...(typeof row.ic_partner_company === 'string' ? { partner: row.ic_partner_company } : {}),
+    ...(project !== undefined ? { project } : {}),
   };
 }
 
@@ -272,11 +310,56 @@ function mapLine(row: LineRow, baseCurrency: string): JournalLineView {
  * by the engine. Declared, a field this payload does not carry is TS2339 at the drawer.
  */
 export type GetEntryOk = {
+  /** What a draft holds now, to send back with its save, post or deletion; null once it is posted. */
+  readonly draftVersion: string | null;
   readonly entry: JournalEntryView;
   readonly lines: readonly JournalLineView[];
+  /** The notes people and agents left on it, oldest first (`comment_entry`, and the words of a flag or an approval). */
+  readonly notes: readonly JournalEntryNote[];
+  /** Notes their author took back (`withdraw_note`); they stay on record. */
+  readonly withdrawnNotes: readonly JournalEntryNote[];
+  /** Who takes this entry back when `reverse_entry` refuses it (a bank line, a document's own cancel); null: reverse it here. */
+  readonly reversalOwner: ReversalOwner | null;
+  /** Where its receipts are filed (`files_list_linked`): on the entry itself, or on the record it was booked from. */
+  readonly receiptRecords: readonly { readonly kind: string; readonly id: string }[];
 };
 
-export function getEntry(ctx: WorkspaceContext, input: { entryId: string }): Result<GetEntryOk> {
+/**
+ * A note somebody left on an entry (journal-2): the text of an A25 review event. Review metadata beside the
+ * books, never part of them, so it reads as hard as the entry itself (`review_status` answers the same way).
+ */
+export type JournalEntryNote = {
+  readonly id: string;
+  /** Null with `textHidden` where the entry's own text is withheld from this seat: a note there can name the payer too. */
+  readonly text: string | null;
+  readonly textHidden?: true;
+  /** `comment`, or `flag` / `approve` when the note came with that act. */
+  readonly kind: string;
+  readonly by: string | null;
+  /** `prepare` when TILL's own period preparation left it, else `manual`. */
+  readonly source: string;
+  readonly at: string;
+};
+
+/** The notes on one entry, oldest first (§H-TENANT): those that stand, or those taken back (A25 §11). */
+function notesOfEntry(ctx: WorkspaceContext, entryId: string, withdrawn = false): JournalEntryNote[] {
+  const notes = ctx.store.db
+    .prepare(
+      `SELECT r.id, r.comment AS text, r.kind, r.reviewer AS by, r.source, r.created_at AS at FROM entry_review r
+        WHERE r.workspace_id = ? AND r.entry_id = ? AND r.comment IS NOT NULL AND r.comment <> ''
+          AND ${withdrawn ? '' : 'NOT '}(${noteWithdrawnSql('r')})
+        ORDER BY r.created_at ASC, r.rowid ASC`,
+    )
+    .all(ctx.workspaceId, entryId) as JournalEntryNote[];
+  // What TILL's own preparation wrote names a rule, never a person.
+  return entryTextHidden(ctx)(entryId) ? notes.map((n) => (n.source === 'prepare' ? n : { ...n, text: null, textHidden: true as const })) : notes;
+}
+
+/**
+ * The entry and its lines, nothing else: what the engine's own acts read back. `get_entry` tells more about it, from
+ * records an act must not depend on (an approved card is pinned to what its act reads).
+ */
+export function readEntry(ctx: WorkspaceContext, input: { entryId: string }): Result<Pick<GetEntryOk, 'entry' | 'lines'>> {
   const guard = requireString(input.entryId, 'entryId');
   if (guard) return guard;
 
@@ -301,12 +384,22 @@ export function getEntry(ctx: WorkspaceContext, input: { entryId: string }): Res
   // `list_journal` gives an empty entry and for the same reason. Denominating a zero nobody entered
   // would be the engine making exactly the guess the label exists to stop.
   const baseCurrency = baseCurrencyOf(ctx);
-  return ok({ entry: mapEntry(row), lines: lines.map((line) => mapLine(line, baseCurrency)) });
+  const projects = projectsOfEntry(ctx, input.entryId);
+  return ok({ entry: mapEntry(row, entryTextHidden(ctx)), lines: lines.map((line) => mapLine(line, baseCurrency, projects.get(line.id))) });
 }
 
-export interface JournalFilter {
+export function getEntry(ctx: WorkspaceContext, input: { entryId: string }): Result<GetEntryOk> {
+  const read = readEntry(ctx, input);
+  if (!read.ok) return read;
+  const { entry, lines } = read;
+  const { entryId } = input;
+  return ok({ entry, lines, draftVersion: draftVersionOf(ctx, entryId), notes: notesOfEntry(ctx, entryId), withdrawnNotes: notesOfEntry(ctx, entryId, true), reversalOwner: reversalOwnerOf(ctx, entryId), receiptRecords: receiptPlacesOf(ctx, entryId) });
+}
+
+export interface JournalFilter extends JournalQueryInput {
   from?: string;
   to?: string;
+  /** The account, by id or by its number (`1020`). */
   account?: string;
   source?: string;
   status?: string;
@@ -316,19 +409,83 @@ export interface JournalFilter {
    */
   number?: string;
   savedViewId?: string;
+  /** Put the facts of A02 §4c on every row of a plain list too. A search, a filter, an order, a fold or a page has them anyway. */
+  facts?: boolean;
 }
 
-/** What `list_journal` sends back: the matching entries, newest first. */
+type EntrySides = { debit: JournalListAccount | null; credit: JournalListAccount | null };
+
+/**
+ * The Soll and the Haben account of every entry the journal list's WHERE matches, in ONE read.
+ *
+ * Ranked by the BASE amounts: one currency per entry makes that the same order as the transaction
+ * amounts, and a line that moves only the books (a rate difference, zero in the transaction currency)
+ * still counts on its side. `where` and `params` are the list's own, workspace fence included, and the
+ * account join carries the fence again (§H-TENANT). CROSS JOIN keeps SQLite on the entries' own lines: left to
+ * choose, it walked every line of the book from the accounts, for a list of one row too.
+ *
+ * `taxLegs: false` leaves a MWST leg beside another leg out, as `journalFacts.sideOf` does: the journal's own reads
+ * then name one and the same account for an entry, with the facts of A02 §4c or without them.
+ */
+export function sidesOfEntries(ctx: WorkspaceContext, where: string, params: readonly (string | number)[], opts: { taxLegs: boolean } = { taxLegs: true }): Map<string, EntrySides> {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT l.entry_id, l.account_id, a.number, a.name,
+              SUM(l.base_debit_minor) AS base_debit, SUM(l.debit_minor) AS debit,
+              SUM(l.base_credit_minor) AS base_credit, SUM(l.credit_minor) AS credit,
+              MAX(l.base_debit_minor > 0 OR l.debit_minor > 0) AS on_debit,
+              MAX(l.base_credit_minor > 0 OR l.credit_minor > 0) AS on_credit
+         FROM journal_line l
+        CROSS JOIN account a ON a.id = l.account_id AND a.workspace_id = ?
+        WHERE l.entry_id IN (SELECT id FROM journal_entry WHERE ${where})
+        GROUP BY l.entry_id, l.account_id`,
+    )
+    .all(ctx.workspaceId, ...params) as {
+    entry_id: string;
+    account_id: string;
+    number: string;
+    name: string;
+    base_debit: number;
+    debit: number;
+    base_credit: number;
+    credit: number;
+    on_debit: number;
+    on_credit: number;
+  }[];
+  const byEntry = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const held = byEntry.get(row.entry_id);
+    if (held === undefined) byEntry.set(row.entry_id, [row]);
+    else held.push(row);
+  }
+  const sideOf = (all: typeof rows, base: 'base_debit' | 'base_credit', here: 'on_debit' | 'on_credit'): JournalListAccount | null => {
+    // Most of the side leads; at equal amounts the lowest account number does (`tieOrder.ts`), never the place of a line.
+    const on = all.filter((r) => r[here] === 1).sort((a, b) => b[base] - a[base] || compareTie(a, b));
+    const own = opts.taxLegs ? on : on.filter((r) => !VAT_LEG_NUMBERS.has(r.number));
+    const counted = own.length > 0 ? own : on;
+    const main = counted[0];
+    return main === undefined ? null : { accountId: main.account_id, number: main.number, name: main.name, more: counted.length - 1 };
+  };
+  return new Map([...byEntry].map(([id, all]) => [id, { debit: sideOf(all, 'base_debit', 'on_debit'), credit: sideOf(all, 'base_credit', 'on_credit') }]));
+}
+
+/**
+ * What `list_journal` sends back: the matching entries, newest first unless a `sort` says otherwise. `count` (every
+ * match, not only this page) and `nextCursor` come with a `limit`; `ignoredTerms` only when a head's text held a term
+ * that says nothing for its column.
+ */
 export type ListJournalOk = {
-  readonly entries: readonly JournalListEntry[];
+  readonly entries: readonly (JournalListHeader & Pick<JournalFacts, 'debitAccount' | 'creditAccount'> & Partial<JournalFacts>)[];
+  readonly count?: number;
+  readonly nextCursor?: string | null;
+  readonly ignoredTerms?: Partial<Record<JournalColumn, string[]>>;
 };
 
-export function listJournal(ctx: WorkspaceContext, filter: JournalFilter = {}): Result<ListJournalOk> {
-  // The G00 seam, one unconditional call, exactly as `listDocuments` makes it (F5 retrofit: the
-  // `journal_entry` kind could store views that no verb applied).
-  const viewed = applySavedView(ctx, 'journal_entry', filter);
-  if (!viewed.ok) return viewed;
-  filter = viewed.filter;
+/** The entries the filters of the WHERE clause leave, newest first, and how to read the facts and legs of any of them. */
+/** `plain` and `withFacts` name the accounts of a side; `rows` alone does not, so nothing is read twice. */
+type JournalRead = { rows: JournalListHeader[]; plain: () => (JournalListHeader & Pick<JournalFacts, 'debitAccount' | 'creditAccount'>)[]; withFacts: (rows: readonly JournalListHeader[]) => JournalRowRead[] };
+
+function readRows(ctx: WorkspaceContext, filter: JournalFilter): Result<JournalRead> {
   const guard =
     optionalText(filter.from, 'from') ??
     optionalText(filter.to, 'to') ??
@@ -357,8 +514,13 @@ export function listJournal(ctx: WorkspaceContext, filter: JournalFilter = {}): 
     params.push(filter.status);
   }
   if (filter.account !== undefined) {
+    // A person types the number they see (1020), an agent may send the id: both name the account, as in
+    // `exportJournal`. A04's resolver is the workspace fence here (id first, then number), so another
+    // workspace's account never resolves, and a value naming no account matches no entry.
+    const account = resolveAccountReference(ctx, filter.account.trim());
+    if (account === undefined) return ok({ rows: [], plain: () => [], withFacts: () => [] });
     clauses.push('id IN (SELECT entry_id FROM journal_line WHERE account_id = ?)');
-    params.push(filter.account);
+    params.push(account.id);
   }
   if (filter.number !== undefined) {
     const wanted = filter.number.trim();
@@ -412,5 +574,95 @@ export function listJournal(ctx: WorkspaceContext, filter: JournalFilter = {}): 
   // locked the moment anything posts (`needs_empty_ledger` in updateWorkspace), so for a posted
   // entry it is provably the currency the ledger converted into and not merely today's setting.
   const baseCurrency = baseCurrencyOf(ctx);
-  return ok({ entries: rows.map((row) => mapJournalEntry(row, baseCurrency)) });
+  const hidden = entryTextHidden(ctx);
+  const read: JournalRead = {
+    rows: rows.map((row) => mapJournalEntry(row, baseCurrency, hidden)),
+    plain: () => {
+      const sides = sidesOfEntries(ctx, clauses.join(' AND '), params, { taxLegs: false });
+      return read.rows.map((entry) => ({ ...entry, debitAccount: sides.get(entry.id)?.debit ?? null, creditAccount: sides.get(entry.id)?.credit ?? null }));
+    },
+    withFacts: (some) => {
+      const facts = journalFacts(ctx, some, hidden);
+      return some.map((entry) => {
+        const read = facts.get(entry.id) as NonNullable<ReturnType<typeof facts.get>>;
+        return { entry: { ...entry, ...read.facts }, legs: read.legs };
+      });
+    },
+  };
+  return ok(read);
+}
+
+export function listJournal(ctx: WorkspaceContext, filter: JournalFilter = {}): Result<ListJournalOk> {
+  // The G00 seam, one unconditional call, exactly as `listDocuments` makes it (F5 retrofit: the
+  // `journal_entry` kind could store views that no verb applied).
+  const viewed = applySavedView(ctx, 'journal_entry', filter);
+  if (!viewed.ok) return viewed;
+  const read = readJournalQuery(ctx, viewed.filter);
+  if (!read.ok) return read;
+  const all = readRows(ctx, viewed.filter);
+  if (!all.ok) return all;
+  const { query } = read;
+  const { facts } = viewed.filter;
+  if (facts !== undefined && typeof facts !== 'boolean') return err('invalid_input', { field: 'facts' });
+  const { rows, plain, withFacts } = all;
+  const ignored = Object.keys(query.ignoredTerms).length > 0 ? { ignoredTerms: query.ignoredTerms } : {};
+  const entriesOf = (read: readonly JournalRowRead[]): JournalListEntry[] => read.map((r) => r.entry);
+  if (!query.active) {
+    // Nothing is asked of the facts, so only the rows that go out are read for them, and a plain list for none.
+    if (query.page === null) return ok({ entries: facts === true ? entriesOf(withFacts(rows)) : plain(), ...ignored });
+    const page = pageOf(query, rows, query.page, (entry) => dayPlaceOf(entry));
+    return ok({ entries: entriesOf(withFacts(page.items)), count: rows.length, nextCursor: page.nextCursor, ...ignored });
+  }
+  const matched = queryRows(query, withFacts(rows));
+  if (query.page === null) return ok({ entries: entriesOf(matched), ...ignored });
+  const page = pageOf(query, matched, query.page, (r) => placeOf(query, r));
+  return ok({ entries: entriesOf(page.items), count: matched.length, nextCursor: page.nextCursor, ...ignored });
+}
+
+/** What `journal_summary` sends back: the counts and sums of the WHOLE answer, whatever page of it is on screen. */
+export type JournalSummaryOk = JournalSummaryRead & {
+  /** What every `sum` is in: the workspace base currency. */
+  readonly baseCurrency: string;
+  /** Folds and single entries in one order; paged by `limit` and `cursor`. */
+  readonly items: readonly JournalItem[];
+  readonly itemCount: number;
+  readonly nextCursor: string | null;
+  readonly ignoredTerms?: Partial<Record<JournalColumn, string[]>>;
+};
+
+export interface JournalSummaryInput extends JournalFilter {
+  /** From how many equal bookings on they fold into one line (default 3; 0 never folds). */
+  foldFrom?: number;
+}
+
+/** The items one page carries when none is asked for. */
+const SUMMARY_PAGE = 200;
+
+export function journalSummary(ctx: WorkspaceContext, input: JournalSummaryInput = {}): Result<JournalSummaryOk> {
+  const viewed = applySavedView(ctx, 'journal_entry', input);
+  if (!viewed.ok) return viewed;
+  const filter = { ...viewed.filter, limit: viewed.filter.limit ?? SUMMARY_PAGE };
+  const foldFrom = filter.foldFrom ?? 3;
+  if (!Number.isInteger(foldFrom) || foldFrom < 0 || foldFrom === 1 || foldFrom > 1000) return err('invalid_input', { field: 'foldFrom', hint: '0, or 2 to 1000' });
+  const read = readJournalQuery(ctx, filter);
+  if (!read.ok) return read;
+  const all = readRows(ctx, filter);
+  if (!all.ok) return all;
+  const { query } = read;
+  const baseCurrency = baseCurrencyOf(ctx);
+  const rows = all.withFacts(all.rows);
+  const matched = queryRows(query, rows);
+  const items = foldRows(query, matched, foldFrom);
+  const asked = query.page as NonNullable<typeof query.page>;
+  const folds = foldFrom === 0 ? null : foldsPrint(items);
+  if (asked.after !== null && asked.folds !== folds) return err('stale_cursor', { hint: 'the folds changed since that page: read from the first page again' });
+  const page = pageOf(query, items, asked, (i) => i.place, folds);
+  return ok({
+    ...summarise(query, rows, matched, baseCurrency),
+    baseCurrency,
+    items: page.items.map((i) => i.item),
+    itemCount: items.length,
+    nextCursor: page.nextCursor,
+    ...(Object.keys(query.ignoredTerms).length > 0 ? { ignoredTerms: query.ignoredTerms } : {}),
+  });
 }

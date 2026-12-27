@@ -11,15 +11,33 @@
   gap: var(--t-space-3);
 }
 
-/* The filter triplet (Gruppierung, Horizont, Periode) is genuinely surface-specific: a forecast lens
-   has no text search, so the shared FilterBar (search-first) does not fit. It sits in the shared
-   SurfaceHeader's toolbar row (D187), under the title, help and the always-on §3 disclaimer subtitle. */
-.forecast-field {
-  display: flex;
-  flex-direction: column;
+/* The weighted sum beside the title: the same quiet chip as «Pro Monat netto» on Wiederkehrend. */
+.forecast-sum {
+  display: inline-flex;
+  align-items: baseline;
   gap: var(--t-space-0-5);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
+  padding: var(--t-space-0-5) var(--t-space-1);
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-soft);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  white-space: nowrap;
+}
+
+.forecast-sum b {
+  font-weight: 600;
+  font-size: inherit;
+}
+
+/* One choice behind the gear, a chip per value. */
+.forecast-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+}
+
+.forecast-chip[aria-pressed='true'] {
+  background: var(--t-accent-soft);
 }
 
 .forecast-kpis {
@@ -39,6 +57,12 @@
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
   color: var(--t-text-dim);
+}
+
+/* The figures have no padding: their corner stands in the gap, never on an amount. */
+.forecast-kpi .wsp-corner {
+  inset-block-end: -12px;
+  inset-inline-end: -12px;
 }
 
 /* A KPI is a display figure: the size here wins over the table size `.t-money`/`.t-num` carry. */
@@ -119,26 +143,116 @@
   font-weight: 400;
 }
 
-/* D235 W5 (C03 US-C03.9, fc-board): the forecast as month columns of deal cards. */
+/* D235 W5 (C03 US-C03.9, fc-board), orders-2: one card per month, its count and its sum on top. The months share the
+   width and wrap, so none is ever cut at the edge; a title that does not fit ends in an ellipsis, the amount never. */
 .forecast-board {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(10rem, 1fr);
-  gap: var(--t-space-3);
-  overflow-x: auto;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  align-items: start;
+  gap: calc(var(--t-space-1) + var(--t-space-0-5));
 }
+
+.forecast-board-col {
+  min-width: 0;
+}
+
+.forecast-board-head,
+.forecast-board-col ul {
+  padding: calc(var(--t-space-1) + var(--t-space-0-5));
+}
+
+.forecast-board-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--t-space-0-5) var(--t-space-1);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.forecast-board-head h2 {
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.forecast-board-head .t-num {
+  font-size: inherit;
+}
+
+.forecast-board-head b {
+  grid-column: 1 / -1;
+  color: var(--t-text);
+  font-weight: 600;
+}
+
 .forecast-board-col ul {
   list-style: none;
   margin: 0;
-  padding: 0;
+  border-top: 1px solid var(--t-border);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--t-space-2);
 }
+
 .forecast-board-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--t-space-1);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.forecast-board-card[draggable='true'] {
+  cursor: grab;
+}
+
+.forecast-board-title,
+.forecast-board-customer {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.forecast-board-title {
+  grid-column: 1 / -1;
+  font-weight: 500;
+}
+
+.forecast-board-customer {
+  color: var(--t-text-dim);
+}
+
+/* What a phone's table keeps for the opened row. */
+.forecast-rest {
+  display: grid;
+  gap: var(--t-space-0-5);
+  margin: 0;
+}
+
+.forecast-rest > div {
   display: flex;
   justify-content: space-between;
   gap: var(--t-space-2);
-  padding: var(--t-space-2);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-sm);
+}
+
+.forecast-rest dt {
+  color: var(--t-text-dim);
+}
+
+.forecast-rest dd {
+  margin: 0;
+}
+
+@media (max-width: 767px) {
+  .forecast-board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .forecast-panel,
+  .forecast-kpis {
+    padding: var(--t-space-1);
+  }
 }

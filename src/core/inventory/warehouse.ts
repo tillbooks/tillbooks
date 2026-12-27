@@ -274,8 +274,9 @@ export function warehouseList(ctx: WorkspaceContext, input: ListWarehousesInput 
     params.push(input.active ? 1 : 0);
   }
   if (typeof input.search === 'string' && input.search.trim().length > 0) {
-    clauses.push('(lower(code) LIKE ? OR lower(name) LIKE ?)');
-    const like = `%${input.search.trim().toLowerCase()}%`;
+    // The same folding on both sides (`lower()` folds A to Z only): a name with an umlaut is found by its own letters.
+    clauses.push('(lower(code) LIKE lower(?) OR lower(name) LIKE lower(?))');
+    const like = `%${input.search.trim()}%`;
     params.push(like, like);
   }
   const rows = ctx.store.db

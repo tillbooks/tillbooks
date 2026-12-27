@@ -7,13 +7,15 @@
       "title": "Offerten"
     },
     "loading": "Offerten werden geladen",
-    "empty": "Noch keine Offerten.",
+    "empty": "Noch keine Offerten",
+    "noMatch": "Keine Offerten gefunden.",
+    "noMatchHint": "Keine Offerte passt zu diesem Filter.",
     "tab": {
       "title": "Offerten"
     },
     "action": {
-      "create": "Offerte anlegen",
-      "send": "Senden",
+      "create": "Neue Offerte",
+      "send": "Als versendet markieren",
       "mark_accepted": "Als angenommen markieren",
       "decline": "Ablehnen",
       "revise": "Revidieren",
@@ -22,12 +24,14 @@
       "addLine": "Position hinzufügen",
       "removeLine": "Position entfernen",
       "edit": "Bearbeiten",
-      "duplicate": "Duplizieren"
+      "duplicate": "Duplizieren",
+      "more": "Weitere Aktionen zu {row}"
     },
     "field": {
       "contact": "Kundin/Kunde",
       "contactPick": "Kontakt wählen",
       "valid_until": "Gültig bis",
+      "until": "bis {day}",
       "total": "Total",
       "status": "Status",
       "number": "Nummer",
@@ -46,40 +50,46 @@
       "optionalHint": "Zählt nicht im Total; die Kundin oder der Kunde wählt sie bei der Annahme.",
       "optionsTotal": "Optionen",
       "gross": "Total inkl. MWST",
-      "acceptedTotal": "Angenommen"
+      "acceptedTotal": "Angenommen",
+      "net": "Netto",
+      "vat": "MWST",
+      "lineAmount": "Betrag"
     },
     "status": {
       "draft": "Entwurf",
       "issued": "Ausgestellt",
-      "sent": "Versendet",
+      "sent": "Als versendet markiert",
       "accepted": "Angenommen",
       "declined": "Abgelehnt",
       "converted": "Umgewandelt",
       "expired": "Abgelaufen",
-      "superseded": "Ersetzt"
+      "superseded": "Ersetzt",
+      "cancelled": "Storniert"
     },
     "savedView": "Gespeicherte Ansicht",
     "view": {},
     "filter": {
       "showSuperseded": "Ersetzte anzeigen",
-      "clear": "Filter zurücksetzen"
+      "clear": "Filter zurücksetzen",
+      "clearSearch": "Suche leeren"
     },
     "drawer": {
-      "close": "Schliessen"
+      "close": "Schliessen",
+      "draftTitle": "Offerte"
     },
     "editor": {
       "save": "Speichern",
       "discard": "Verwerfen"
     },
     "send": {
-      "cloud_note": "Artefakt erstellt. Der Versand ist eine Cloud-Funktion; PDF herunterladen oder Annahme-Link kopieren.",
-      "copyLink": "Annahme-Link kopieren"
+      "marked": "{number} als versendet markiert",
+      "transmitted": "{number} versendet"
     },
     "decline": {
       "reason": "Ablehnungsgrund"
     },
-    "empty_hint": "Offerten erscheinen hier, sobald du die erste anlegst.",
     "error": {
+      "notFound": "Diese Offerte wurde nicht gefunden.",
       "validity_in_past": "Das Gültigkeitsdatum liegt in der Vergangenheit.",
       "no_lines": "Vor dem Versand mindestens eine Position erfassen.",
       "quote_expired": "Diese Offerte ist abgelaufen; bitte eine neue Offerte anfordern.",
@@ -95,7 +105,9 @@
       "already_converted": "Diese Offerte wurde bereits umgewandelt. Dupliziere sie für einen neuen Entwurf mit denselben Positionen.",
       "unknown_position": "Diese Position gibt es auf der Offerte nicht.",
       "option_not_picked": "Diese Option wurde bei der Annahme nicht gewählt.",
-      "invalid_input": "Eine Eingabe ist ungültig."
+      "units_off": "Weitere Einheiten sind ausgeschaltet. Entferne die Position mit dieser Einheit und füge sie neu hinzu.",
+      "invalid_input": "Eine Eingabe ist ungültig.",
+      "contact_archived": "Der Kunde ist archiviert. Hole ihn zuerst aus dem Archiv."
     },
     "unknownContact": "Unbekannter Kontakt",
     "rowOpen": "Offerte {row} öffnen",
@@ -111,7 +123,7 @@
   "help": {
     "Quotes": {
       "title": "Offerten",
-      "body": "Deine Offerten mit ihrem Lebenslauf: erstellen, senden, annehmen oder ablehnen, überarbeiten, in eine Rechnung überführen.\n\nSenden erzeugt die Nummer, das Dokument und einen Link zum Annehmen; verschickt wird lokal nichts, du erhältst den Link zum Weitergeben. Eine Überarbeitung wird zur neuen Version, die alte bleibt bestehen.\n\nGebucht wird hier nie: Auch das Überführen erzeugt nur einen Rechnungsentwurf.",
+      "body": "Deine Offerten mit ihrem Lebenslauf: erstellen, als versendet markieren, annehmen oder ablehnen, überarbeiten, in eine Rechnung überführen.\n\nAls versendet markiert, bekommt die Offerte ihre Nummer und ihre Positionen sind fest. TILL verschickt dabei nichts: Du übergibst die Offerte selbst. Eine Überarbeitung wird zur neuen Version, die alte bleibt bestehen.\n\nGebucht wird hier nie: Auch das Überführen erzeugt nur einen Rechnungsentwurf.",
       "concepts": [],
       "docsPath": "introduction"
     }

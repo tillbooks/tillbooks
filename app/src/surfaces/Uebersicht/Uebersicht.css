@@ -360,6 +360,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
+  container: uebersicht-list / inline-size;
 }
 
 .uebersicht-list li {
@@ -375,6 +376,11 @@
 
 .uebersicht-list li:last-child {
   border-bottom: none;
+}
+
+/* Its further rows follow in the room the line gives (`Fill`): the hairline goes on. */
+.uebersicht-list:has(+ .uebersicht-fill.uebersicht-list > li:not([data-fill-out])) > li:last-child {
+  border-bottom: 1px solid var(--t-border);
 }
 
 .uebersicht-list__name {
@@ -400,6 +406,18 @@
 .uebersicht-list__amount {
   grid-area: amount;
   align-self: center;
+}
+
+/* A quarter of a small window: the amount takes a line of its own, so it never runs into the words beside it. */
+@container uebersicht-list (max-width: 13rem) {
+  .uebersicht-list li {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'name' 'meta' 'amount';
+  }
+
+  .uebersicht-list__amount {
+    justify-self: end;
+  }
 }
 
 /* The trend line sits under the figure on the cash tile ("Verlauf"). */
@@ -465,33 +483,6 @@
   margin: 0;
 }
 
-.uebersicht .uebersicht-feedback {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-}
-
-.uebersicht .uebersicht-feedback .action-feedback__glyph {
-  margin: 0;
-}
-
-.uebersicht .uebersicht-feedback .action-feedback__body {
-  flex-direction: row;
-  align-items: center;
-  gap: var(--t-space-1);
-}
-
-.uebersicht .uebersicht-feedback__undo {
-  height: 28px;
-  padding: 0 var(--t-space-1);
-}
-
 /* --- D186: the key figures, reduced to max ----------------------------------------------------- */
 
 /* A widened tile spans two columns wherever two exist (a phone has one, so it stays one). */
@@ -529,12 +520,18 @@
   max-width: 22rem;
 }
 
+/* The amount is never cut: with no room beside its words it takes the line under them, at the right. */
 .uebersicht-detail__row {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: var(--t-space-2);
+  gap: 0 var(--t-space-2);
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
+}
+
+.uebersicht-detail__row > :last-child {
+  margin-left: auto;
 }
 
 .uebersicht-detail__label,
@@ -905,7 +902,6 @@
 }
 
 .uebersicht-sheet__row:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
   border-color: var(--t-focus-border);
 }
@@ -1046,6 +1042,30 @@
 .uebersicht-fill .chart-sparkline {
   max-width: 100%;
   height: 36px;
+}
+
+/* A low box beside one that was pulled higher: its line takes the whole room its line of the grid gives it (24.12.2026). */
+.uebersicht-item.has-rows .uebersicht-fill > :is(.chart-sparkline, .uebersicht-fill__line),
+.uebersicht-item.has-rows .uebersicht-fill .uebersicht-fill__line > .chart-sparkline {
+  flex: 1 1 36px;
+  /* Lower than this it is no line any more: then `Fill` leaves it out, with its words. */
+  min-height: 36px;
+}
+
+.uebersicht-item.has-rows .uebersicht-fill > .uebersicht-fill__line {
+  min-height: min-content;
+}
+
+/* A chart in a box as high as its line draws itself to the foot of it. */
+.uebersicht-item.fills .uebersicht-widget > .chart:not(.chart--donut) {
+  flex: 1 0 auto;
+}
+
+/* And one pulled less high than its neighbour draws on to the foot of the line. */
+.uebersicht-item.has-rows .uebersicht-tile > .chart-sparkline,
+.uebersicht-item.has-rows .uebersicht-tile > .uebersicht-fill__line,
+.uebersicht-item.has-rows .uebersicht-tile > .uebersicht-fill__line > .chart-sparkline {
+  flex: 1 0 auto;
 }
 
 /* --- D215 point 11, `overview.loading`: switching Monat, Quartal or Jahr opens, folds or moves no tile -----------
@@ -1455,6 +1475,12 @@
   color: var(--t-text);
 }
 
+/* Several accounts in one row (their books are one sum): a second line, never a cut name. */
+.uebersicht-account__label.uebersicht-names--several,
+.uebersicht-acct tbody .uebersicht-acct__name.uebersicht-names--several {
+  white-space: normal;
+}
+
 .uebersicht-acct thead .uebersicht-acct__name {
   color: var(--t-text-dim);
 }
@@ -1478,7 +1504,37 @@
   color: var(--t-text);
 }
 
+.uebersicht-acct__gap {
+  display: none;
+}
+
+/* Between the two forms (a 1280 px window) six columns are wider than the card: the account's name and the words of
+   Stand go to a second line, so the table never runs under the card beside it. A figure or a date never breaks. */
+/* Four columns of millions are wider still: then the table scrolls inside its card. */
+.uebersicht-acct-frame {
+  overflow-x: auto;
+}
+
+@container uebersicht-acct (max-width: 52rem) {
+  .uebersicht-acct .uebersicht-acct__name,
+  .uebersicht-acct .uebersicht-acct__date {
+    width: auto;
+    white-space: normal;
+  }
+}
+
 @container uebersicht-acct (max-width: 34rem) {
+  .uebersicht-acct__gap {
+    display: block;
+    color: var(--t-text-dim);
+  }
+
+  .uebersicht-acct__gap,
+  .uebersicht-acct__gap .t-money {
+    font-size: var(--t-font-sm);
+    line-height: var(--t-lh-sm);
+  }
+
   .uebersicht-acct thead {
     display: none;
   }
@@ -1499,6 +1555,29 @@
   /* The phone shows each account's balance; the total and the breakdown wait on the wider card (the preview). */
   .uebersicht-acct tfoot {
     display: none;
+  }
+}
+
+/* A quarter of the line: the balance stands under its account, so no figure is ever cut. */
+@container uebersicht-acct (max-width: 16rem) {
+  .uebersicht-acct,
+  .uebersicht-acct :is(tbody, tr, td, th) {
+    display: block;
+  }
+
+  .uebersicht-acct .uebersicht-acct__more {
+    display: none;
+  }
+
+  .uebersicht-acct .uebersicht-acct__name {
+    max-width: none;
+    overflow-wrap: anywhere;
+  }
+
+  .uebersicht-acct .uebersicht-acct__num {
+    width: auto;
+    padding-top: 0;
+    border-top: 0;
   }
 }
 
@@ -1622,4 +1701,46 @@
    the cards share the row (auto-fit), so no column stands empty beside them. */
 .uebersicht-section .uebersicht-widgets {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+}
+
+/* THE BAND UNDER A KEY FIGURE (`overview.figure_open = band`, the owner's pick of 24.12.2026): the box of the opened
+   figure takes the band's ground and is one shape with it (`Insights.css` draws the band). */
+.uebersicht-grid > .uebersicht-band-cell {
+  display: block;
+  min-width: 0;
+}
+
+.uebersicht-item.is-banded {
+  position: relative;
+  z-index: 1;
+}
+
+.uebersicht-item.is-banded .uebersicht-tile,
+.uebersicht-item.is-banded .uebersicht-tile:hover {
+  border-color: transparent;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  background: var(--insights-band);
+  box-shadow: none;
+  transform: none;
+}
+
+/* The gap between the box and its band, filled. */
+.uebersicht-item.is-banded::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 100%;
+  block-size: calc(var(--t-space-2) + 1px);
+  background: var(--insights-band);
+  pointer-events: none;
+}
+
+/* A box lower than its line does not reach its band: it is marked as the open one instead. */
+.uebersicht-item.is-band-open .uebersicht-tile {
+  border-color: var(--t-accent);
+}
+
+:root[data-theme='dark'] .uebersicht-item.is-banded {
+  --t-border: color-mix(in srgb, var(--t-text) 24%, transparent);
 }

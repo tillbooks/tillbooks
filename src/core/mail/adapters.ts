@@ -337,7 +337,7 @@ function splitMbox(content: string): string[] {
     if (current !== undefined) current.push(line.startsWith('>From ') ? line.slice(1) : line);
   }
   if (current !== undefined) messages.push(current.join('\n'));
-  return messages.map((m) => m.replace(/\n+$/, ''));
+  return messages.map((m) => m.replace(/(?<!\n)\n+$/, ''));
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -858,9 +858,34 @@ const thunderbird: MailStoreAdapter = {
   },
 };
 
+/** An account a restore brought in has no folder here until a person connects it (`mail_connect`). */
+export class NoMailFolderError extends Error {
+  constructor() {
+    super('this mail account has no folder on this computer');
+    this.name = 'NoMailFolderError';
+  }
+}
+
+/** `''` is no folder: resolved as a path it is the folder TILL runs in, so no adapter ever sees it. Reads find nothing, writes throw. */
+function neverWithoutFolder(adapter: MailStoreAdapter): MailStoreAdapter {
+  const inFolder = (storePath: string): string => {
+    if (storePath === '') throw new NoMailFolderError();
+    return storePath;
+  };
+  return {
+    looksLike: (p) => p !== '' && adapter.looksLike(p),
+    walk: (p) => (p === '' ? [] : adapter.walk(p)),
+    readBody: (p, ref) => (p === '' ? undefined : adapter.readBody(p, ref)),
+    locateDraft: (p, ref, identity) => (p === '' ? undefined : adapter.locateDraft(p, ref, identity)),
+    prepareWrite: (p, ref, guard) => (p === '' ? undefined : adapter.prepareWrite?.(p, ref, guard)),
+    writeDraft: (p, raw, prepared) => adapter.writeDraft(inFolder(p), raw, prepared),
+    replaceDraft: (p, ref, raw, identity, prepared) => adapter.replaceDraft(inFolder(p), ref, raw, identity, prepared),
+  };
+}
+
 export const ADAPTERS: Readonly<Record<MailAdapterKind, MailStoreAdapter>> = {
-  apple_mail: appleMail,
-  thunderbird: thunderbird,
+  apple_mail: neverWithoutFolder(appleMail),
+  thunderbird: neverWithoutFolder(thunderbird),
 };
 
 /* ------------------------------------------------------------------------------------------------
@@ -910,7 +935,7 @@ export function parseHeaders(raw: string): ParsedHeaders | undefined {
     if (value === undefined) return undefined;
     const angled = /<([^<>@\s]+@[^<>\s]+)>/.exec(value);
     if (angled?.[1] !== undefined) return angled[1].toLowerCase();
-    const bare = /([^\s<>,;"]+@[^\s<>,;"]+)/.exec(value);
+    const bare = /(?<![^\s<>,;"])([^\s<>,;"]+@[^\s<>,;"]+)/.exec(value);
     return bare?.[1]?.toLowerCase();
   };
   const date = headers.get('date');

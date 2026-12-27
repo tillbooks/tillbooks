@@ -271,7 +271,9 @@ describe('D215: the Bank list is the Buchungszeile (lines.layout = ledger, the d
       if (o === null) throw new Error('no rule option');
       return o;
     });
-    expect(option.querySelector('.select-option-label')).toHaveTextContent('Auf 6570');
+    // 20.12.2026 (`bank.rule_name = label_first`, the default): the rule's own name leads, what it books is the second line.
+    expect(option.querySelector('.select-option-label')).toHaveTextContent('Wolkenhaus');
+    expect(option.querySelector('.select-option-hint')).toHaveTextContent('Auf 6570');
     fireEvent.click(option);
     await settle();
     await userEvent.click(within(row.querySelector('.bz-row') as HTMLElement).getByRole('button', { name: 'Buchen' }));
@@ -319,7 +321,7 @@ describe('D215 critic F7: "Neue Regel aus dieser Zeile" on Bank is pinned to the
     // D216: the D215 save at once is `lines.rule_note = off` (the default now offers the comment first, W6).
     renderBank(transport, { 'lines.rule_note': 'off' });
     const option = await pickNew(await ready('bt_cloud'));
-    expect(option.querySelector('.select-option-hint')).toHaveTextContent(/^Speichert sie sofort, ersetzt «Auf 6570/);
+    expect(option.querySelector('.select-option-hint')).toHaveTextContent(/^Speichert sie sofort, ersetzt «Wolkenhaus»/);
     fireEvent.click(option);
     await waitFor(() => expect(calls.some((c) => c.action === 'set_bank_standard')).toBe(true));
     expect(calls.find((c) => c.action === 'set_bank_standard')?.input).toMatchObject({ bankTxnId: 'bt_cloud', accountId: account('6500'), expectSlotStandardId: 'std_cloud' });
@@ -364,6 +366,32 @@ describe('D215 review item 3: a draft whose rule changed reads the same on Bank 
     await userEvent.click(within(main).getByRole('button', { name: 'Buchen' }));
     await waitFor(() => expect(calls.some((c) => c.action === 'book_bank_line')).toBe(true));
     expect(calls.some((c) => c.action === 'approve_drafted_action')).toBe(false);
+  });
+});
+
+describe('20.12.2026 (`lines.missing_mark`): an open line without an account carries a mark', () => {
+  it('the empty account picker has the warn edge and a glyph with its words; the setting off leaves today\'s dimmed placeholder', async () => {
+    const view = renderBank(recording(canned([CLOUD, OPEN])).transport);
+    const row = await ready('bt_open');
+    expect(row.querySelector('.bz-books--empty [data-missing]')).not.toBeNull();
+    fireEvent.click(within(row).getByText('Unbekannt Muster'));
+    await settle();
+    const picker = await waitFor(() => {
+      const el = row.querySelector<HTMLElement>('.bz-picker--empty');
+      if (el === null) throw new Error('no empty picker');
+      return el;
+    });
+    expect(picker).toHaveClass('bz-picker--missing');
+    expect(picker.querySelector('[data-missing]')).toHaveAttribute('title', 'Konto wählen');
+    view.unmount();
+    renderBank(recording(canned([CLOUD, OPEN])).transport, { 'lines.missing_mark': 'off' });
+    const quiet = await ready('bt_open');
+    expect(quiet.querySelector('[data-missing]')).toBeNull();
+    fireEvent.click(within(quiet).getByText('Unbekannt Muster'));
+    await settle();
+    await waitFor(() => expect(quiet.querySelector('.bz-picker--empty')).not.toBeNull());
+    expect(quiet.querySelector('.bz-picker--missing')).toBeNull();
+    expect(quiet.querySelector('[data-missing]')).toBeNull();
   });
 });
 

@@ -22,7 +22,9 @@ import { Tooltip } from '../../components/Tooltip';
 import { IconButton } from '../../components/IconButton';
 import { DateField } from '../../components/DateField';
 import { refusalText } from '../../components/states';
+import { CalendarGlyph } from '../../components/icons';
 import { WarnGlyph } from './glyphs';
+import { dueRelation } from './StateWord';
 import type { VatPeriod } from './model';
 
 export interface DueDateProps {
@@ -49,6 +51,7 @@ export function DueDate({ workspaceId, period, canExtend, onChanged, compact = f
   const pending = useRef(false);
   const wrapRef = useRef<HTMLSpanElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
+  const iconRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     if (toast === null) return undefined;
@@ -66,7 +69,9 @@ export function DueDate({ workspaceId, period, canExtend, onChanged, compact = f
       if (wrapRef.current !== null && !wrapRef.current.contains(target) && popRef.current?.contains(target) !== true) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      setOpen(false);
     };
     document.addEventListener('mousedown', onDocument);
     document.addEventListener('keydown', onKey);
@@ -78,13 +83,15 @@ export function DueDate({ workspaceId, period, canExtend, onChanged, compact = f
 
   // The popover hangs below the icon; wherever the pane is narrower, the shared hook moves it back inside.
 
-  if (period.statutoryDueDate === null) return null;
+  // A filed period waits for nothing any more, except the payment the card still asks about («Bezahlt?», pick C of 23.12.2026).
+  if (period.statutoryDueDate === null || (period.filed && period.payment?.asks !== true)) return null;
   const statutory = period.statutoryDueDate;
-  const inForce = period.filingDueDate ?? current ?? statutory;
-  const hint = current !== null && current > statutory
+  // An extension is one of the filing: what is left to pay was due on the statutory day.
+  const inForce = period.filed ? statutory : (period.filingDueDate ?? current ?? statutory);
+  const hint = !period.filed && current !== null && current > statutory
     ? t('vat.return.due.extendedHint', { date: formatDate(statutory) })
     : t('vat.return.due.interest', { date: formatDate(period.interestFrom ?? statutory) });
-  const overdue = period.dueState === 'overdue';
+  const overdue = !period.filed && period.dueState === 'overdue';
   const editable = canExtend && !period.filed && !compact;
 
   /** One write: a date sets or changes the extension, null removes it. Returns true when it landed. */
@@ -129,26 +136,32 @@ export function DueDate({ workspaceId, period, canExtend, onChanged, compact = f
     <span ref={wrapRef} className={overdue ? 'vr-due vr-due--overdue' : 'vr-due'} data-due-state={period.dueState ?? 'none'}>
       <Tooltip content={hint}>
         <span className="vr-due-date" tabIndex={0}>
-          {overdue && <WarnGlyph className="vr-due-glyph" aria-hidden="true" />}
-          {current !== null && current > statutory
-            ? t('vat.return.due.extended', { date: formatDate(inForce) })
-            : t('vat.return.due.date', { date: formatDate(statutory) })}
+          {overdue ? <WarnGlyph className="vr-due-glyph" aria-hidden="true" /> : <CalendarGlyph className="vr-due-glyph" size={16} />}
+          {compact
+            ? formatDate(inForce)
+            : current !== null && current > statutory
+              ? t('vat.return.due.shifted', { date: formatDate(statutory), until: formatDate(inForce) })
+              : t('vat.return.due.on', { date: formatDate(statutory) })}
         </span>
       </Tooltip>
+      {!compact && !period.filed && <span className="vr-due-rel">{dueRelation(t, inForce)}</span>}
       {editable && (
+        <span ref={iconRef} className="vr-due-more">
         <IconButton
           icon="calendar"
           small
           name={t('vat.return.due.extendLabel', { period: period.label })}
           context={t('vat.return.due.statutory', { date: formatDate(statutory) })}
           aria-expanded={open}
+          aria-haspopup="dialog"
           onClick={() => {
             setError(null);
             setOpen((o) => !o);
           }}
         />
+        </span>
       )}
-      <FloatingCard open={open} anchorRef={wrapRef} cardRef={popRef} align="start" follow onDismiss={() => setOpen(false)} className="vr-due-pop panel" role="group" aria-label={t('vat.return.due.extendLabel', { period: period.label })}>
+      <FloatingCard open={open} anchorRef={iconRef} cardRef={popRef} align="start" follow onDismiss={() => setOpen(false)} className="vr-due-pop panel" role="group" aria-label={t('vat.return.due.extendLabel', { period: period.label })}>
           <label className="vr-due-pop-field">
             <span>{t('vat.return.due.until')}</span>
             <DateField

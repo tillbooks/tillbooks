@@ -57,7 +57,7 @@ function renderOpenItems(list: Record<string, unknown>) {
     <TillClientProvider client={client}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
-          <MemoryRouter initialEntries={['/open-items']}>
+          <MemoryRouter initialEntries={['/open-items?by=document']}>
             <OpenItems />
           </MemoryRouter>
         </WorkspaceProvider>

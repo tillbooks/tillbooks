@@ -1,0 +1,37 @@
+{
+  "surfaces/Uebersicht/Kpi.tsx#AccountsTable:table:1": {
+    "what": "balances on the Übersicht",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a card with a few accounts"
+  },
+  "surfaces/Uebersicht/Kpi.tsx#BankBalanceFace:rows:1": {
+    "what": "account balances on the Übersicht",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a card with one figure per account"
+  },
+  "surfaces/Uebersicht/SuggestionsCard.tsx#SuggestionsCard:lines:1": {
+    "what": "bank lines on the Übersicht",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "cut, with a link",
+    "why": "a card with the first lines, the page has the heads"
+  },
+  "surfaces/Uebersicht/SuggestionsCard.tsx#SuggestionsCard:lines:2": {
+    "what": "bank lines on the Übersicht",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "cut, with a link",
+    "why": "a card with the first lines, the page has the heads"
+  },
+  "surfaces/Uebersicht/VatDueRow.tsx#VatAgentRow:rows:1": {
+    "what": "the MWST due",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "one to three dates"
+  }
+}

@@ -6,7 +6,6 @@
     "title": "Inventory movements",
     "noWorkspace": "Pick a workspace to view the movement ledger.",
     "listLabel": "Stockable items",
-    "loadMore": "Load more",
     "detailLabel": "Movement history",
     "onHand": "On hand",
     "record": "Record movement",
@@ -23,6 +22,7 @@
       "hint": "Create a stockable item first, then record its movements here."
     },
     "col": {
+      "sku": "Item number",
       "date": "Date",
       "type": "Type",
       "qty": "Qty",
@@ -40,7 +40,8 @@
       "transfer_in": "Transfer in",
       "adjustment": "Adjustment",
       "return": "Return",
-      "scrap": "Scrap"
+      "scrap": "Scrap",
+      "landed_cost": "Landed costs"
     },
     "form": {
       "recordTitle": "Record a movement",

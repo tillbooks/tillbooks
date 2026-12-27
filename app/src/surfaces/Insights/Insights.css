@@ -1,0 +1,709 @@
+/* D303, the Insights page: the ask field first, the board on the 12-column grid, the data in a column on the right.
+   Tokens only; the 8-pt grid. */
+
+.insights {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-3);
+  min-width: 0;
+}
+
+.insights-ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.insights-ask__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  padding: var(--t-space-1) var(--t-space-2);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  color: var(--t-text-dim);
+}
+
+.insights-ask__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+}
+
+.insights-ask__input:focus-visible {
+  outline: none;
+}
+
+.insights-ask__bar:focus-within {
+  border-color: var(--t-focus-border);
+}
+
+.insights-ask__topic {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding-inline-start: var(--t-space-2);
+  border-radius: var(--t-radius-full);
+  background: var(--t-accent-soft);
+  color: var(--t-text);
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+}
+
+.insights-ask__suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+}
+
+.insights-ask__suggestion {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.insights-counter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.insights-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-3);
+  align-items: start;
+}
+
+.insights-main.has-panel {
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 40%);
+}
+
+/* `layout.ts` says where every card stands; the rows are as high as what is in them. */
+.insights-board {
+  display: grid;
+  grid-auto-rows: auto;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+.insights-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  min-width: 0;
+  padding: var(--t-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+  cursor: pointer;
+}
+
+.insights-card.is-open {
+  border-color: var(--t-accent);
+}
+
+.insights-card__head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.insights-card__title {
+  grid-column: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--t-font-md);
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.insights-card__open {
+  all: unset;
+  display: block;
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: var(--t-radius-sm);
+}
+
+.insights-card__open:focus-visible {
+  outline: var(--t-focus-outline);
+  outline-offset: 1px;
+}
+
+.insights-card__period {
+  grid-column: 1;
+  margin: 0;
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.insights-card__mark {
+  grid-column: 2;
+  grid-row: 1;
+  display: inline-flex;
+  color: var(--t-accent);
+}
+
+/* The agent button and X lie over the head's end and take no room: at rest the title has the whole line. */
+.insights-card__tools {
+  position: absolute;
+  inset-block-start: var(--t-space-1);
+  inset-inline-end: var(--t-space-1);
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+}
+
+/* The agent's mark stands right behind the title; the tools keep the place after it, so they never lie on the mark. */
+.insights-card.is-marked {
+  --insights-tools: 68px;
+}
+
+.insights-card.is-marked.has-size {
+  --insights-tools: 100px;
+}
+
+.insights-card.is-marked .insights-card__head {
+  grid-template-columns: fit-content(100%) auto minmax(var(--insights-tools), 1fr);
+}
+
+.insights-card.is-marked .insights-card__period {
+  grid-column: 1 / -1;
+}
+
+.insights-card__tools,
+.insights-card__corner {
+  opacity: 0;
+}
+
+.insights-card:hover > .insights-card__head > .insights-card__tools,
+.insights-card:focus-within > .insights-card__head > .insights-card__tools,
+.insights-card.is-busy > .insights-card__head > .insights-card__tools,
+.insights-card:hover .insights-card__corner,
+.insights-card:focus-within .insights-card__corner,
+.insights-card.is-resizing .insights-card__corner {
+  opacity: 1;
+}
+
+.insights-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.insights-card__empty {
+  margin: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+/* Beside the data panel a card is narrow: its key figure takes one line, clear of the corner. */
+.insights-main.has-panel .ic-figure__value {
+  font-size: var(--t-font-lg);
+}
+
+/* The corner and its outline are the shared ones (`components/workspace/workspace.css`). */
+.insights-card.is-resizing {
+  z-index: 2;
+}
+
+/* A finger cannot point: on a touch screen the controls stand there, and are large enough to hit. */
+@media (hover: none) {
+  .insights-card__tools,
+  .insights-card__corner {
+    opacity: 1;
+  }
+
+  .insights-card:not(.is-marked) .insights-card__title,
+  .insights-card__period {
+    padding-inline-end: 88px;
+  }
+
+  .insights-card.has-size:not(.is-marked) .insights-card__title,
+  .insights-card.has-size .insights-card__period {
+    padding-inline-end: 132px;
+  }
+
+  .insights-card.is-marked {
+    --insights-tools: 88px;
+  }
+
+  .insights-card.is-marked.has-size {
+    --insights-tools: 132px;
+  }
+
+  .insights-card__tools .btn {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+
+  .insights-card__tools {
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    background: none;
+  }
+}
+
+.insights-agent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.insights-agent__input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Why the sentence did not take, right under it. */
+.insights-agent__refused {
+  flex: 1 0 100%;
+  inline-size: 0;
+  margin: 0;
+  font-size: var(--t-font-sm);
+  color: var(--t-danger);
+}
+
+.insights-popover {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-inline-size: 320px;
+  padding: var(--t-space-2);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay);
+}
+
+.insights-new__title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.insights-new__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.insights-new__item {
+  inline-size: 100%;
+  justify-content: flex-start;
+}
+
+.insights-new__empty {
+  margin: 0;
+  color: var(--t-text-dim);
+}
+
+.insights-days__input {
+  inline-size: 6rem;
+}
+
+.insights-panel {
+  position: sticky;
+  inset-block-start: 0;
+  max-block-size: calc(100vh - 96px);
+  overflow: auto;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.insights-data {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  padding: var(--t-space-2) var(--t-space-3) var(--t-space-3);
+  min-width: 0;
+}
+
+.insights-data__head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.insights-data__title {
+  flex: 1;
+  margin: 0;
+  font-size: var(--t-font-md);
+  font-weight: 600;
+}
+
+.insights-data__value {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.insights-data__part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+.insights-data__part-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  margin: 0;
+  font-size: var(--t-font-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A date, a Beleg number and an amount stay on one line; the text and the account take the lines they need. */
+.insights-data__table {
+  font-size: var(--t-font-sm);
+}
+
+.insights-data__table :is(th, td):is(:nth-child(1), :nth-child(2), .num) {
+  white-space: nowrap;
+}
+
+.insights-data__table :is(th, td) {
+  padding-inline: var(--t-space-0-5);
+}
+
+.insights-data__table :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+
+.insights-data__table :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+.insights-data__role {
+  color: var(--t-text-dim);
+  font-weight: normal;
+}
+
+.insights-data__empty,
+.insights-data__note {
+  margin: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+@media (max-width: 900px) {
+  .insights-main.has-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* THE BAND UNDER THE BOX (`insights.data_open = band`, the owner's pick of 24.12.2026): the figures of the opened box on
+   another ground over the full width, one shape with the box, as an opened row is one with its list. */
+.insights-board,
+.uebersicht-grid {
+  --insights-band: var(--t-bg-soft);
+}
+
+:root[data-theme='dark'] :is(.insights-board, .uebersicht-grid) {
+  --insights-band: color-mix(in srgb, var(--t-text) 13%, var(--t-bg-elev));
+}
+
+.insights-band {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  min-width: 0;
+  padding: var(--t-space-2);
+  border-radius: var(--t-radius-card);
+  background: var(--insights-band);
+}
+
+.insights-band.is-joined-start {
+  border-start-start-radius: 0;
+}
+
+.insights-band.is-joined-end {
+  border-start-end-radius: 0;
+}
+
+/* The box of the band: the band's ground, no shadow, and the gap between the two filled. */
+.insights-card.is-banded {
+  z-index: 1;
+  border-color: transparent;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  background: var(--insights-band);
+  box-shadow: none;
+}
+
+.insights-card.is-banded::before {
+  content: '';
+  position: absolute;
+  inset-inline: -1px;
+  inset-block-start: 100%;
+  block-size: calc(var(--t-space-2) + 2px);
+  background: var(--insights-band);
+  pointer-events: none;
+}
+
+.insights-card.is-banded .insights-card__corner {
+  display: none;
+}
+
+.insights-band__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+  min-block-size: 32px;
+}
+
+.insights-band__title {
+  margin: 0;
+  font-size: var(--t-font-md);
+  font-weight: 600;
+}
+
+.insights-band__names p {
+  margin: 0;
+  font-size: var(--t-font-sm);
+}
+
+.insights-band__figure {
+  font-size: var(--t-font-md);
+  font-weight: 600;
+}
+
+.insights-band__gap {
+  flex: 1;
+}
+
+.insights-band__ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+}
+
+/* A button on the band's ground stands on the card's. */
+.insights-band__ways .btn {
+  background: var(--t-bg-elev);
+}
+
+.insights-band__dim {
+  color: var(--t-text-dim);
+  font-weight: normal;
+}
+
+.insights-band__wide {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: var(--t-space-3);
+  align-items: start;
+}
+
+.insights-band__values,
+.insights-band__list {
+  display: grid;
+  margin: 0 calc(-1 * var(--t-space-1));
+  padding: 0;
+  list-style: none;
+}
+
+.insights-band__value {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 var(--t-space-2);
+  inline-size: 100%;
+  min-block-size: 36px;
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--t-font-table);
+  text-align: start;
+}
+
+.insights-band.is-narrow .insights-band__value {
+  grid-template-columns: minmax(0, 1fr) auto 16px;
+  min-block-size: 44px;
+}
+
+button.insights-band__value {
+  cursor: pointer;
+}
+
+button.insights-band__value:hover {
+  background: color-mix(in srgb, var(--t-text) 6%, transparent);
+}
+
+.insights-band__value[aria-current='true'] {
+  background: var(--t-accent-soft);
+  font-weight: 600;
+}
+
+.insights-band__value--fold,
+.insights-band__value--nil {
+  color: var(--t-text-dim);
+}
+
+.insights-band__value svg {
+  color: var(--t-text-dim);
+}
+
+.insights-band__lines {
+  min-width: 0;
+}
+
+.insights-band__part + .insights-band__part {
+  margin-block-start: var(--t-space-2);
+}
+
+.insights-band__part-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  margin: 0;
+  font-size: var(--t-font-table);
+  font-weight: 600;
+}
+
+.insights-band__table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-font-table);
+  font-variant-numeric: tabular-nums;
+}
+
+.insights-band__table th {
+  block-size: 32px;
+  padding: 0 var(--t-space-2) 0 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.insights-band__table td {
+  block-size: 36px;
+  padding: 7px var(--t-space-2) 7px 0;
+  border-block-start: 1px solid var(--t-border);
+}
+
+.insights-band__table :is(th, td).num:last-child {
+  padding-inline-end: 0;
+  text-align: end;
+}
+
+.insights-band__nowrap {
+  white-space: nowrap;
+}
+
+.insights-band__text {
+  inline-size: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.insights-band__sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+th.num .insights-band__sort {
+  flex-direction: row-reverse;
+}
+
+.insights-band__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--t-space-2);
+  min-block-size: 50px;
+  padding: 7px var(--t-space-1);
+  border-radius: var(--t-radius-sm);
+  color: inherit;
+  font-size: var(--t-font-table);
+  text-decoration: none;
+}
+
+.insights-band__row .insights-band__text {
+  font-weight: 500;
+}
+
+.insights-band__row .insights-band__dim {
+  grid-column: 1 / -1;
+  font-size: var(--t-font-sm);
+}
+
+a.insights-band__row:hover {
+  background: color-mix(in srgb, var(--t-text) 6%, transparent);
+}
+
+.insights-band__more,
+.insights-band__back {
+  align-self: start;
+  margin-inline-start: calc(-1 * var(--t-space-1));
+}
+
+.insights-band__back-glyph {
+  display: inline-flex;
+  transform: rotate(180deg);
+}
+
+.insights-band__empty,
+.insights-band__note {
+  margin: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+:root[data-theme='dark'] :is(.insights-band, .insights-card.is-banded) {
+  --t-border: color-mix(in srgb, var(--t-text) 24%, transparent);
+}
+
+/* Narrow: what is open and its close on the first line, the ways on below it over the full width. */
+.insights-band.is-narrow .insights-band__head > .icon-button,
+.insights-band.is-narrow .insights-band__head > :last-child {
+  order: 2;
+}
+
+.insights-band.is-narrow .insights-band__gap {
+  order: 1;
+}
+
+.insights-band.is-narrow .insights-band__ways {
+  order: 3;
+  flex-basis: 100%;
+}
+
+.insights-band.is-narrow .insights-band__ways .btn {
+  flex: 1;
+}
+
+.insights-band.is-narrow .insights-band__ways:empty {
+  display: none;
+}

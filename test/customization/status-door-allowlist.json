@@ -1,0 +1,103 @@
+{
+  "about": "K6 (G24 US-G24.18): the reviewed statements outside the one status door (src/core/customization/process/statusDoor.ts) that the census finds writing a document-family table with `status` or with a SET list or table built at run time. Each entry names its file, the statement as the census quotes it (whitespace collapsed, cut at its WHERE or at the first quote that closes the string), and why it may stand. A dynamic entry may carry `mustNotMatch`: a pattern the file must never contain, the proof that its run-time SET list cannot name `status`. INSERT births are not moves and are out of the census; so are DELETEs (the A10 draft delete goes through the door, `deleteDraftRow`, held by test/sales/document-status-writers-census.test.mjs).",
+  "entries": [
+    {
+      "file": "src/core/store/migrations.ts",
+      "statement": "UPDATE document SET status = 'converted'",
+      "reason": "The one data migration that closed quotes with sales orders (accepted to converted). It runs on the raw handle at open, before any verb and outside every workspace context, so it cannot take the door; it is already guarded on the prior status (AND status = 'accepted')."
+    },
+    {
+      "file": "src/core/sales/document.ts",
+      "statement": "UPDATE document SET ${sets.join(',",
+      "reason": "updateDocument, the draft header patch: its SET list is built from contact, currency, dates, notes and totals, never the status.",
+      "mustNotMatch": "sets\\.push\\([^)]*['\"`]status\\s*="
+    },
+    {
+      "file": "src/core/sales/quotes.ts",
+      "statement": "UPDATE document SET ${sets.join(',",
+      "reason": "The quote column patch (valid_until, deal_id, intro, outro), never the status.",
+      "mustNotMatch": "sets\\.push\\([^)]*['\"`]status\\s*="
+    },
+    {
+      "file": "src/core/sales/salesOrders.ts",
+      "statement": "UPDATE sales_order SET ${names.map((n) => `${n} = ?",
+      "reason": "writeHeader, the validated header columns of a draft order; the validation builds the record and never names status.",
+      "mustNotMatch": "columns\\.status\\b|columns\\[['\"]status['\"]\\]"
+    },
+    {
+      "file": "src/core/sales/deliveryNotes.ts",
+      "statement": "UPDATE delivery_note SET ${names.map((n) => `${n} = ?",
+      "reason": "writeShipping, the shipping columns (carrier, parcels, weights); never the status.",
+      "mustNotMatch": "columns\\.status\\b|columns\\[['\"]status['\"]\\]"
+    },
+    {
+      "file": "src/core/purchase/purchaseOrders.ts",
+      "statement": "UPDATE purchase_order SET ${cols.map((c) => `${c} = ?",
+      "reason": "writeHeaderPatch, the validated header patch of a purchase order; the patch never carries status (K0 fix-po-edges held this too).",
+      "mustNotMatch": "patch\\.status\\b|patch\\[['\"]status['\"]\\]"
+    },
+    {
+      "file": "src/core/agent/trace.ts",
+      "statement": "UPDATE ${table} SET ${column} = ?",
+      "reason": "The agent trace redaction: its tables are agent_call, agent_turn and agent_action (a closed list in the same function), none of them a document family, and the column is a text column.",
+      "mustNotMatch": "\\{ table: '(document|sales_order|delivery_note|purchase_order|goods_receipt_doc|requisition|supplier_return|vendor_bill|vendor_credit|supplier_prepayment|expense_claim|time_entry|project|recurring_schedule)'"
+    },
+    {
+      "file": "src/core/sales/contactMerge.ts",
+      "statement": "UPDATE ${table} SET ${columns.map((c) => `${c} = ?",
+      "reason": "The erasure takes a person's name out of the words a company typed on its own checklist steps, notes and deviations; tables and columns are a literal list in the function, none a status.",
+      "mustNotMatch": "\\['status'"
+    },
+    {
+      "file": "src/core/sales/contactMerge.ts",
+      "statement": "UPDATE ${ref.table} SET ${ref.column} = ?",
+      "reason": "The contact merge repoints contact references (the CONTACT_REF_CLASSES columns all name a contact id); it never writes a status column.",
+      "mustNotMatch": "column: 'status'"
+    },
+    {
+      "file": "src/core/recurring/recurring.ts",
+      "statement": "UPDATE recurring_schedule SET ${sets.join(',",
+      "reason": "writeTemplateLines (D00 G1 v4.1), the one writer of a Serie's template lines: its SET list is built from four literal pushes (lines_json, pending_change, next_only, updated_at), never the status; the Serie's status moves through the door (pause, resume, end).",
+      "mustNotMatch": "sets\\.push\\([^)]*['\"`]status\\s*="
+    },
+    {
+      "file": "src/core/sales/lineWriter.ts",
+      "statement": "UPDATE ${table} SET price_trace_id = NULL",
+      "reason": "forgetTraces (D04.2): the lines of a document or an order that gets another customer point to no price steps any more. Its table is document_line or so_line, chosen in the same function, never a document family, and it writes no status.",
+      "mustNotMatch": "\\['(document|sales_order|delivery_note|purchase_order|goods_receipt_doc|requisition|supplier_return|vendor_bill|vendor_credit|supplier_prepayment|expense_claim|time_entry|project|recurring_schedule)', '(document_id|sales_order_id)'"
+    },
+    {
+      "file": "src/core/sales/priceRowStore.ts",
+      "statement": "UPDATE ${table} SET close_requested_by = ?, close_requested_at = ?",
+      "reason": "The price-row close request (items.price.approval, D281 four eyes): its table is a PriceRowTable (price_list_item or price_list_group_price, the closed PRICE_ROW_TABLES list), no document family, and it writes no status.",
+      "mustNotMatch": "PRICE_ROW_TABLES = \\[[^\\]]*'(document|sales_order|delivery_note|purchase_order|goods_receipt_doc|requisition|supplier_return|vendor_bill|vendor_credit|supplier_prepayment|expense_claim|time_entry|project|recurring_schedule)'"
+    },
+    {
+      "file": "src/core/sales/priceRowStore.ts",
+      "statement": "UPDATE ${table} SET close_requested_by = NULL, close_requested_at = NULL",
+      "reason": "The rejected close request of a price row is withdrawn: the same closed PRICE_ROW_TABLES list, no document family, and no status written."
+    },
+    {
+      "file": "src/core/sales/priceRowStore.ts",
+      "statement": "UPDATE ${table} SET status = ?, decided_by = ?, decided_at = ?",
+      "reason": "decidePriceRow, the second person's accept or reject of a waiting list price (items.price.approval, D281): a price row's approval state, not the legal status of a document; the table is a PriceRowTable from the closed PRICE_ROW_TABLES list (no family table, held by the census), guarded on status = 'pending' with its row count checked."
+    },
+    {
+      "file": "src/core/sales/customerStandingErase.ts",
+      "statement": "UPDATE ${table} SET ${column} = ?",
+      "reason": "The erasure takes typed words out of one text cell (D343). The columns come from textColumnsOf, which leaves out every column whose name ends in status (NO_SENTENCE in typedWordsColumns.ts), and from STORED_ROWS, which names the columns of five log tables; none is a status."
+    },
+    {
+      "file": "src/core/access/contentAuthor.ts",
+      "statement": "UPDATE ${table} SET content_by = ?",
+      "reason": "stampContentChange: who wrote what an automation rule or a Serie does (G04 item 18). It names one fixed column, never the status.",
+      "mustNotMatch": "SET[^`]*\\bstatus\\s*="
+    },
+    {
+      "file": "src/core/sales/erasedName.ts",
+      "statement": "UPDATE ${table} SET ${columns.map((c) => `${c} = ?",
+      "mustNotMatch": "['\"]status['\"]",
+      "reason": "eraseNameInOwnRecords (C00 US-C00.9) takes an erased name out of the typed text columns of OWN_WORDS, a closed list of seven tables written in the file (titles, names, notes, references, reasons); no entry of it is status, and the file never names that column."
+    }
+  ]
+}

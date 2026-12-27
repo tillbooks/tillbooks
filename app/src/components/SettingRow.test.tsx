@@ -10,6 +10,8 @@ import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 
+import userEvent from '@testing-library/user-event';
+
 import { I18nProvider } from '../i18n';
 import { SettingGroup, SettingRow } from './SettingRow';
 
@@ -62,6 +64,35 @@ describe('SettingRow, the D214 rules', () => {
     expect(buttons.map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Auf Standard zurück', 'Änderungen']);
     const field = within(control).getByRole('textbox', { name: 'Wert' });
     for (const b of buttons) expect(b.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('what a control publishes stands behind the (?), and a screen reader hears it with the row (S15)', async () => {
+    render(
+      <I18nProvider>
+        <SettingRow label="Publizieren" explain="syncOff">
+          <input aria-label="Wert" />
+        </SettingRow>
+      </I18nProvider>,
+    );
+    const row = screen.getByRole('group', { name: 'Publizieren' });
+    expect(row).toHaveAccessibleDescription(/^Publizieren ist aus\. TILL publiziert keinen Ledger-Stream/);
+    expect(screen.getByText(/^Publizieren ist aus\. TILL publiziert keinen/)).toHaveClass('visually-hidden');
+    await userEvent.setup().click(within(row).getByRole('button', { name: 'Hilfe zu Publizieren' }));
+    expect(screen.getAllByText(/^Publizieren ist aus\. TILL publiziert keinen/).some((el) => !el.classList.contains('visually-hidden'))).toBe(true);
+  });
+
+  it('what the click deletes stays in view, with no (?) in front of it, and is read out with the row', () => {
+    render(
+      <I18nProvider>
+        <SettingRow label="Aufzeichnen" warning="Beim Ausschalten wird es gelöscht.">
+          <input aria-label="Wert" />
+        </SettingRow>
+      </I18nProvider>,
+    );
+    const row = screen.getByRole('group', { name: 'Aufzeichnen' });
+    expect(row).toHaveAccessibleDescription('Beim Ausschalten wird es gelöscht.');
+    expect(within(row).getByText('Beim Ausschalten wird es gelöscht.').closest('.visually-hidden')).toBeNull();
+    expect(within(row).queryByRole('button')).toBeNull();
   });
 
   it('a row with nothing to reset and no tools draws no empty glyph strip', () => {

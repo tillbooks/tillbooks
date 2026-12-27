@@ -12,6 +12,10 @@ import { getAction } from '../../dist/api/registry.js';
 import { resolveServedActor } from '../../dist/api/session.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
+// Verwaltung unit 2: the local agent seat is governed and never writes access on a provisioned book (person_only); the
+// local owner here is the studio seat, the file holder in person.
+const localOwnerDeps = () => ({ ...freshDeps(), actor: 'studio' });
+
 const call = (deps, name, input) => getAction(name).run(deps, input);
 
 function served(deps, subject) {
@@ -33,7 +37,7 @@ function liveTokenCount(deps, workspaceId, email) {
 }
 
 test('A1: revoking a PENDING member kills its live token; a re-invite leaves exactly one live token and the old token cannot redeem', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
 
   const first = invite(deps, workspaceId, BOB, 'owner', 'i1');
@@ -67,7 +71,7 @@ test('A1: revoking a PENDING member kills its live token; a re-invite leaves exa
 });
 
 test('A1: revoking an ACCEPTED member is a no-op on invites (its redeemed token is already accepted, never expired)', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const first = invite(deps, workspaceId, BOB, 'bookkeeper', 'i1');
   const redeemed = call(served(deps, BOB), 'accept_invite', { token: first.token });

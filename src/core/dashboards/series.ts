@@ -31,9 +31,13 @@ import type { Result } from '../result.js';
 import { computeIncomeStatement } from '../reports/index.js';
 import { listBankAccounts } from '../banking/index.js';
 import { BANK_OPENING_KEY_PREFIX } from '../banking/bankAccounts.js';
-import { accountBalance, ledgerBalanceInAccountCurrency } from '../banking/bankInbox.js';
+import { bankShares } from './bankShares.js';
+import type { BankShareRow } from './bankShares.js';
+import { moneyAtHand } from '../liquidity/index.js';
+import { bookToday } from '../time/day.js';
 import { shiftMonths, shiftMonthsEnd } from './compare.js';
 import { resolveContactRef } from '../sales/contact.js';
+import { setOffCosts } from '../purchase/setOffCosts.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -188,7 +192,9 @@ export function dashboardSeries(ctx: WorkspaceContext, input: DashboardSeriesInp
   // The statement balances and the bank lines' counterparties are `list_bank_inbox`'s to read (`read_sales`):
   // a seat with `read_books` alone gets the ledger's series and these two parts as null, said in `omitted`.
   const readsLines = ctx.capabilities.assert('read_sales').ok;
-  const balances = readsLines ? windows.map((w) => ({ month: w.month, ...balanceAt(ctx, base, w.to) })) : null;
+  // `atHandMinor`: the money at hand (the books, every Bankkonto) at the month end, today for the running month.
+  const today = bookToday(ctx);
+  const balances = readsLines ? windows.map((w) => ({ month: w.month, ...balanceAt(ctx, base, w.to), atHandMinor: moneyAtHand(ctx, w.to > today ? today : w.to).totalMinor })) : null;
   const vendors = readsLines ? vendorExpenses(ctx, from, to, top, grossExpenseMinor) : null;
 
   return ok({
@@ -228,16 +234,6 @@ function monthResult(ctx: WorkspaceContext, w: { from: string; to: string }): { 
   return { revenueMinor: sections.find((x) => x.key === 'netto_erloese')?.subtotalMinor ?? 0, expenseMinor };
 }
 
-interface BankRow {
-  id: string;
-  name: string;
-  iban: string;
-  currency: string;
-  ledger_account_id: string;
-  opening_entry_id: string | null;
-  archived: number;
-}
-
 /**
  * The base-currency Bankkonten at a month end: the bank by A39's balance line at the latest statement up
  * to `day` (null for an account with none: `bankMinor` is then null unless every account has one), and
@@ -246,27 +242,27 @@ interface BankRow {
 function balanceAt(ctx: WorkspaceContext, base: string, day: string): { date: string; bankMinor: number | null; bookedMinor: number } {
   const rows = ctx.store.db
     .prepare('SELECT id, name, iban, currency, ledger_account_id, opening_entry_id, archived FROM bank_account WHERE workspace_id = ? AND archived = 0 AND currency = ? ORDER BY id')
-    .all(ctx.workspaceId, base) as BankRow[];
+    .all(ctx.workspaceId, base) as BankShareRow[];
   let bank = 0;
   let booked = 0;
   let complete = rows.length > 0;
   let date = '';
-  for (const row of rows) {
-    const b = accountBalance(ctx, row, day);
-    if (b.judgeable && b.bankBalanceMinor !== null && b.ledgerBalanceMinor !== null) {
-      bank += b.bankBalanceMinor;
-      booked += b.ledgerBalanceMinor;
-      if (b.statementDate !== null && b.statementDate > date) date = b.statementDate;
-    } else {
-      complete = false;
-      booked += ledgerBalanceInAccountCurrency(ctx, row, day);
+  // Two Bankkonten on one ledger account share its books (`bankShares`), so no month end counts them twice.
+  for (const share of bankShares(ctx, rows, day, day)) {
+    booked += share.bookedMinor;
+    if (share.bankMinor === null) complete = false;
+    else {
+      bank += share.bankMinor;
+      const at = share.balance.statementDate;
+      if (at !== null && at > date) date = at;
     }
   }
   return { date: date === '' ? day : date, bankMinor: complete ? bank : null, bookedMinor: booked };
 }
 
 /**
- * The expense accounts' net of the window by vendor. A vendor bill's entry is the bill's contact; an entry a
+ * The expense accounts' net of the window by vendor. A vendor bill's entry is the bill's contact, and so is what a set-off
+ * of an Anzahlung booked on its cost (A47); an entry a
  * bank line booked to accounts is the line's counterparty (the statement's name, else the payer). Entries
  * a later reversal cancels are left out. Names are matched case-blind; what neither source names is
  * `unattributedMinor` (gross expense less the attributed), so nothing is dropped silently.
@@ -297,6 +293,11 @@ function vendorExpenses(
           AND e.date >= ? AND e.date <= ? AND ${notReversed}`,
     )
     .all(ctx.workspaceId, from, to, ctx.workspaceId, from, to) as { contact: string | null; name: string | null; amount: number }[];
+  const isExpense = ctx.store.db.prepare("SELECT 1 FROM account WHERE workspace_id = ? AND id = ? AND type = 'expense'");
+  for (const c of setOffCosts(ctx, { asOf: to })) {
+    if (c.date < from || isExpense.get(ctx.workspaceId, c.accountId) === undefined) continue;
+    rows.push({ contact: c.contactId, name: resolveContactRef(ctx, c.contactId)?.name ?? null, amount: c.netBaseMinor });
+  }
   const byName = new Map<string, { name: string; contactId: string | null; amountMinor: number }>();
   for (const r of rows) {
     // K1 (code critic finding 4): a posted bill keeps naming a merged-away vendor; it counts under the

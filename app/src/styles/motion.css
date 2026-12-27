@@ -273,11 +273,6 @@ html[data-motion='off'] *::after {
   animation-name: chart-grow-arc;
 }
 
-.chart-draw {
-  stroke-dasharray: 1;
-  animation: chart-draw var(--chart-grow) var(--t-ease-out) both;
-}
-
 @keyframes chart-grow-y {
   from {
     transform: scaleY(0);
@@ -304,14 +299,5 @@ html[data-motion='off'] *::after {
   to {
     opacity: 1;
     transform: none;
-  }
-}
-
-@keyframes chart-draw {
-  from {
-    stroke-dashoffset: 1;
-  }
-  to {
-    stroke-dashoffset: 0;
   }
 }

@@ -32,6 +32,7 @@ import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { err } from '../result.js';
 import { allowAllCapabilities } from '../ports.js';
+import { withoutLowStock } from '../stock/crossingFrame.js';
 import { inventoryMove } from '../inventory/movement.js';
 import { itemSetTrackingMode, lotCreate, serialCreate, type TrackingMode } from '../inventory/tracking.js';
 import { getSetting } from '../settings/settings.js';
@@ -689,6 +690,8 @@ function writeRows(ctx: WorkspaceContext, plan: PlanRow, step: Pick<StepRow, 'id
 // --- The tie-out (G11 stock_control / asset_control read this) ----------------------------------
 
 export interface TieOutFinding {
+  /** Why it differs, where the report knows: `old_write_downs_open`, stock read at cost until a person answers (J06 §11.12). */
+  readonly reason?: string;
   readonly scope: string;
   readonly subLedgerMinor: number;
   readonly glMinor: number;
@@ -706,7 +709,7 @@ function readTieOut(ctx: WorkspaceContext, dataClass: SubledgerClass, asOf: stri
     const accounts = report.accounts as Array<{ accountId: string; subLedgerRappen: number; glBalanceRappen: number; deltaRappen: number }>;
     return {
       ok: true,
-      findings: accounts.map((a) => ({ scope: accountNumber(ctx, a.accountId), subLedgerMinor: a.subLedgerRappen, glMinor: a.glBalanceRappen, differenceMinor: a.deltaRappen })),
+      findings: accounts.map((a) => ({ scope: accountNumber(ctx, a.accountId), subLedgerMinor: a.subLedgerRappen, glMinor: a.glBalanceRappen, differenceMinor: a.deltaRappen, ...(typeof report.reason === 'string' && a.deltaRappen !== 0 ? { reason: report.reason } : {}) })),
       accountIds: accounts.map((a) => a.accountId),
     };
   }
@@ -845,7 +848,7 @@ export function commitSubledgerStep(
       if (!tie.ok) throw new WriteAbort(err(reason, { kind, cause: tie.reason, ...tie.detail }));
       const off = tie.findings.find((f) => f.differenceMinor !== 0 && !waived(ctx, step, kind, f.scope));
       if (off !== undefined) {
-        throw new WriteAbort(err(reason, { kind, scope: off.scope, subLedgerMinor: off.subLedgerMinor, glMinor: off.glMinor, differenceMinor: off.differenceMinor }));
+        throw new WriteAbort(err(reason, { kind, scope: off.scope, subLedgerMinor: off.subLedgerMinor, glMinor: off.glMinor, differenceMinor: off.differenceMinor, ...(off.reason === undefined ? {} : { cause: off.reason }) }));
       }
       // Critic B1: record the exact entries whose sum the tie-out just matched, in this same transaction. A02
       // refuses to reverse any of them until this step is rolled back (`tieoutEntries.ts`).
@@ -870,6 +873,11 @@ export function commitSubledgerStep(
  * asset archived, refused `asset_moved_since` while any other event stands on it. All or nothing.
  */
 export function rollbackSubledgerStep(ctx: WorkspaceContext, step: StepRow, rollbackKey: string): Result & { undone?: string[] } {
+  // Undoing a takeover empties shelves nobody sold from: it is no reason to reorder (D01 §12).
+  return withoutLowStock(() => rollbackSubledgerStepRows(ctx, step, rollbackKey));
+}
+
+function rollbackSubledgerStepRows(ctx: WorkspaceContext, step: StepRow, rollbackKey: string): Result & { undone?: string[] } {
   const prefix = `migstep:${step.id}:`;
   const undone: string[] = [];
   try {
@@ -917,7 +925,7 @@ export function rollbackSubledgerStep(ctx: WorkspaceContext, step: StepRow, roll
             sourceDocumentId: o.id,
             description: 'Datenübernahme rückgängig',
             idempotencyKey: `migrollback:${step.id}:${rollbackKey}:${o.id}`,
-          });
+          }, { storedDay: true });
           if (!res.ok) throw new WriteAbort({ ...res, movementId: o.id });
           undone.push(o.id);
         }

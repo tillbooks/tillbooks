@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
+import { NO_PLACES, receiptPlacesIn, type ReceiptPlace } from '../../lib/receipt-places';
 import type { JournalEntryView, JournalLineView } from '../../../../src/core/ledger/reads';
 import type { BankInboxLine } from './model';
 import { lineDate, parseInbox, shiftDate } from './model';
@@ -20,23 +21,31 @@ export interface EntryDetail {
   lines: readonly JournalLineView[];
 }
 
-export function useEntry(workspaceId: string, entryId: string | null): { entry: EntryDetail | null; loading: boolean; failed: boolean } {
+/** `places` (where the entry's receipts hang, `lib/receipt-places.ts`) is null while the entry reads. */
+export interface EntryRead {
+  entry: EntryDetail | null;
+  places: readonly ReceiptPlace[] | null;
+  loading: boolean;
+  failed: boolean;
+}
+
+export function useEntry(workspaceId: string, entryId: string | null): EntryRead {
   const client = useClient();
-  const [state, setState] = useState<{ id: string | null; entry: EntryDetail | null; failed: boolean }>({ id: null, entry: null, failed: false });
+  const [state, setState] = useState<{ id: string | null; entry: EntryDetail | null; places: readonly ReceiptPlace[]; failed: boolean }>({ id: null, entry: null, places: NO_PLACES, failed: false });
   useEffect(() => {
     if (entryId === null) return undefined;
     let live = true;
     void client.call('get_entry', { workspaceId, entryId }).then((response) => {
       if (!live) return;
-      if (isErr(response.body)) setState({ id: entryId, entry: null, failed: true });
-      else setState({ id: entryId, entry: { entry: response.body.entry, lines: response.body.lines }, failed: false });
+      if (isErr(response.body)) setState({ id: entryId, entry: null, places: NO_PLACES, failed: true });
+      else setState({ id: entryId, entry: { entry: response.body.entry, lines: response.body.lines }, places: receiptPlacesIn(response.body), failed: false });
     });
     return () => {
       live = false;
     };
   }, [client, workspaceId, entryId]);
-  if (entryId === null) return { entry: null, loading: false, failed: false };
-  return state.id === entryId ? { entry: state.entry, loading: false, failed: state.failed } : { entry: null, loading: true, failed: false };
+  if (entryId === null) return { entry: null, places: NO_PLACES, loading: false, failed: false };
+  return state.id === entryId ? { entry: state.entry, places: state.places, loading: false, failed: state.failed } : { entry: null, places: null, loading: true, failed: false };
 }
 
 /**

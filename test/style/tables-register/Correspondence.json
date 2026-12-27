@@ -1,0 +1,9 @@
+{
+  "surfaces/Correspondence/Correspondence.tsx#Correspondence:datatable:1": {
+    "what": "Korrespondenz, a table per state",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "mail_threads_list: one table, the state a column"
+  }
+}

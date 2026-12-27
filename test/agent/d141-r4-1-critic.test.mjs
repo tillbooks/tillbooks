@@ -204,15 +204,20 @@ test('placeholders: a NESTED or whole-value template of an input-keyed field dra
   deps.store.close();
 });
 
-test('placeholders: a tool-only patch onto a stored template holding a placeholder reads the STORED placeholder', () => {
+test('placeholders: a patch without a template reads the STORED one, and a new tool takes none of it along', () => {
   const deps = freshDeps();
   const { workspaceId } = mintWorkspace(deps);
   setDial(deps, workspaceId, { customize: 'auto', post: 'auto', issue: 'auto' });
-  const rule = storeRule(deps, workspaceId, { tool: 'tasks_create', template: { runId: 'run_x', itemKey: 'eportal_filed', evidence: { kind: '{{input.kind}}' } }, enabled: 1 });
-  const res = mcp(deps, 'update_automation_rule', { workspaceId, ruleId: rule, patch: { action: { tool: 'checklist_item_complete' } }, idempotencyKey: 'ph-tool' });
+  const rule = storeRule(deps, workspaceId, { tool: 'checklist_item_complete', template: { runId: 'run_x', itemId: 'item_x', evidence: { kind: '{{input.kind}}' } }, enabled: 1 });
+  const res = mcp(deps, 'update_automation_rule', { workspaceId, ruleId: rule, patch: { condition: { all: [{ field: 'input.kind', op: 'eq', value: 'x' }] } }, idempotencyKey: 'ph-stored' });
   assert.equal(res.drafted, true, JSON.stringify(res));
   assert.equal(res.dialCapability, 'vat-file');
-  assert.equal(ruleRow(deps, rule).action_tool, 'tasks_create');
+  // Another tool starts with no inputs (`updateAutomationRule`), so a placeholder written for the tool before never reaches it.
+  const other = storeRule(deps, workspaceId, { tool: 'tasks_create', template: { runId: 'run_x', itemId: 'item_x', evidence: { kind: '{{input.kind}}' } }, enabled: 1 });
+  const refused = mcp(deps, 'update_automation_rule', { workspaceId, ruleId: other, patch: { action: { tool: 'checklist_item_complete' } }, idempotencyKey: 'ph-tool' });
+  assert.equal(refused.error, 'action_input_missing', JSON.stringify(refused));
+  assert.deepEqual(refused.missing, ['runId', 'itemId']);
+  assert.equal(ruleRow(deps, other).action_tool, 'tasks_create');
   deps.store.close();
 });
 
@@ -230,7 +235,7 @@ test('retry: a stuck post_entry run drafts at post even after its rule was repoi
   const run = deps.store.db.prepare('SELECT id, action_input FROM automation_run WHERE workspace_id = ? AND rule_id = ?').get(workspaceId, ruleId);
   const input = { ...JSON.parse(run.action_input), idempotencyKey: 'crit-never-committed' };
   deps.store.db.prepare("UPDATE automation_run SET status = 'running', error_code = NULL, action_input = ? WHERE id = ?").run(JSON.stringify(input), run.id);
-  assert.equal(human(deps, 'update_automation_rule', { workspaceId, ruleId, patch: { action: { tool: 'tasks_create', inputTemplate: { title: 'Nachfassen' } } }, idempotencyKey: 'rt-rp' }).ok, true);
+  assert.equal(human(deps, 'update_automation_rule', { workspaceId, ruleId, patch: { action: { tool: 'tasks_create', inputTemplate: { title: 'Nachfassen', assigneeUserId: 'user_x' } } }, idempotencyKey: 'rt-rp' }).ok, true);
   assert.equal(human(deps, 'archive_automation_rule', { workspaceId, ruleId }).ok, true);
 
   setDial(deps, workspaceId, { customize: 'auto' });
@@ -283,7 +288,7 @@ test('bound agent seat (user.kind agent, owner role): its rule lands disabled in
   assert.equal(create.dialCapability, 'post');
   // A bot rule composed disabled and then re-pointed/enabled: every door drafts at post.
   const disabled = mcp(bot, 'create_automation_rule', {
-    workspaceId, name: 'Bot Aufgabe', trigger: { event: 'contact.created' }, action: { tool: 'tasks_create', inputTemplate: { title: 'x' } }, idempotencyKey: 'bot-create-2',
+    workspaceId, name: 'Bot Aufgabe', trigger: { event: 'contact.created' }, action: { tool: 'tasks_create', inputTemplate: { title: 'x', assigneeUserId: 'user_x' } }, idempotencyKey: 'bot-create-2',
   });
   assert.equal(disabled.ok, true, JSON.stringify(disabled));
   // D156 follow-up: rules.ts reads the ONE governed-seat rule now, so a bound agent seat's rule lands

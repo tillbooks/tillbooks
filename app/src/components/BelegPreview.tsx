@@ -19,13 +19,15 @@
  * iframe, as a picture, with no scrolling) get no inline PDF: a "Im neuen Tab öffnen" link and
  * "Herunterladen" instead. Every other state carries the same link under the page.
  */
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { useClient } from '../lib/client-context';
 import { isErr, type Err } from '../lib/client';
+import { NO_PLACES, receiptFilesAt, type ReceiptPlace } from '../lib/receipt-places';
 import { useT } from '../i18n';
 import { FileDrop } from './FileDrop';
 import { IconButton } from './IconButton';
+import { Tooltip } from './Tooltip';
 import './BelegPreview.css';
 
 export interface BelegPreviewFile {
@@ -45,6 +47,12 @@ export interface BelegPreviewProps {
   onAttach?: ((files: File[]) => void) | null;
   /** Bound the page's height (a side panel), the page then scrolls inside the frame. */
   compact?: boolean;
+  /**
+   * Inside an opened row that already says whose receipt this is: no title on the page (it stays for assistive tech),
+   * the top of the page as a still picture, cut to the height its host gives it, with the full size behind the open
+   * icon, and with `onAttach` a paperclip for one more. What the browser cannot draw here is the file's row alone.
+   */
+  bare?: boolean;
 }
 
 /** A width under which no PDF is drawn inline (a phone, a squeezed panel): the new tab is the better view. */
@@ -164,37 +172,54 @@ function useFileUrl(workspaceId: string, fileId: string | null, attempt: number)
 }
 
 /**
- * The preview of the Belege FILED on a record (`files_list_linked`, the OP3 pair): the Journal's entry drawer
+ * The preview of the Belege FILED on a record (`files_list_linked`, the OP3 pair), for a booking also those on the
+ * record it was made from (`places`: the PDF of a bill hangs on the bill): the Journal's entry drawer
  * mounts it above the record's Dateien panel. Nothing while the list reads, none is filed, or the seat may not
  * read a file's bytes; attaching stays the Dateien panel's (`reloadKey` re-reads after it attached).
  */
-export function LinkedBelegPreview({ workspaceId, entityKind, entityId, canRead, reloadKey = 0, compact = true }: { workspaceId: string; entityKind: string; entityId: string; canRead: boolean; reloadKey?: number; compact?: boolean }) {
+export function LinkedBelegPreview({ workspaceId, entityKind, entityId, places = NO_PLACES, canRead, reloadKey = 0, compact = true }: { workspaceId: string; entityKind: string; entityId: string; places?: readonly ReceiptPlace[] | null; canRead: boolean; reloadKey?: number; compact?: boolean }) {
   const client = useClient();
   const [files, setFiles] = useState<{ key: string; files: BelegPreviewFile[] } | null>(null);
   const key = `${entityKind}:${entityId}:${reloadKey}`;
   useEffect(() => {
     if (!canRead) return undefined;
     let live = true;
-    void client.call('files_list_linked', { workspaceId, entityKind, entityId }).then(({ body }) => {
-      if (!live) return;
-      const raw = isErr(body) ? [] : (body as unknown as { files?: unknown }).files;
-      const list = Array.isArray(raw) ? raw : [];
-      const parsed: BelegPreviewFile[] = [];
-      for (const f of list as unknown[]) {
-        const r = typeof f === 'object' && f !== null ? (f as Record<string, unknown>) : null;
-        if (r !== null && typeof r.id === 'string') parsed.push({ fileId: r.id, filename: typeof r.filename === 'string' ? r.filename : '' });
-      }
-      setFiles({ key, files: parsed });
+    void receiptFilesAt(client, workspaceId, [{ kind: entityKind, id: entityId }, ...(places ?? NO_PLACES)]).then((found) => {
+      if (live) setFiles({ key, files: found });
     });
     return () => {
       live = false;
     };
-  }, [client, workspaceId, entityKind, entityId, canRead, key]);
+  }, [client, workspaceId, entityKind, entityId, canRead, places, key]);
   if (!canRead || files === null || files.key !== key || files.files.length === 0) return null;
   return <BelegPreview key={key} workspaceId={workspaceId} files={files.files} compact={compact} />;
 }
 
-export function BelegPreview({ workspaceId, files, title, note, onAttach = null, compact = false }: BelegPreviewProps) {
+/** One more receipt, from the row under the page: the paperclip opens the file picker. */
+function AttachMore({ onFiles }: { onFiles: (files: File[]) => void }) {
+  const t = useT();
+  const input = useRef<HTMLInputElement | null>(null);
+  return (
+    <>
+      <input
+        ref={input}
+        type="file"
+        hidden
+        multiple
+        accept="application/pdf,image/*"
+        aria-label={t('belegPreview.choose')}
+        onChange={(event) => {
+          const picked = Array.from(event.target.files ?? []);
+          event.target.value = '';
+          if (picked.length > 0) onFiles(picked);
+        }}
+      />
+      <IconButton icon="attach" small context={t('belegPreview.choose')} onClick={() => input.current?.click()} />
+    </>
+  );
+}
+
+export function BelegPreview({ workspaceId, files, title, note, onAttach = null, compact = false, bare = false }: BelegPreviewProps) {
   const t = useT();
   const titleId = useId();
   const client = useClient();
@@ -202,7 +227,8 @@ export function BelegPreview({ workspaceId, files, title, note, onAttach = null,
   const [attempt, setAttempt] = useState(0);
   const [downloading, setDownloading] = useState(false);
   const [downloadFailed, setDownloadFailed] = useState(false);
-  const file = files[Math.min(at, Math.max(files.length - 1, 0))] ?? null;
+  const shownAt = Math.min(at, Math.max(files.length - 1, 0));
+  const file = files[shownAt] ?? null;
   const state = useFileUrl(workspaceId, file?.fileId ?? null, attempt);
   /** The error state's Herunterladen: the engine's bytes again; saved only when it hands them over. */
   const downloadDirect = async () => {
@@ -224,6 +250,8 @@ export function BelegPreview({ workspaceId, files, title, note, onAttach = null,
     setAttempt((n) => n + 1);
   };
   const [inlinePdf] = useState(() => !narrowViewport() && !isIosWebKit());
+  // In a row a PDF the device cannot draw needs no box that says so: the name and the open icon stand below.
+  const rowOnly = bare && ((state.status === 'ready' && state.shown.kind === 'other') || (!inlinePdf && (state.status === 'ready' ? state.shown.kind === 'pdf' : state.status === 'loading' && /\.pdf$/i.test(file?.filename ?? ''))));
   const heading = title ?? t('belegPreview.title');
 
   if (file === null) {
@@ -273,7 +301,8 @@ export function BelegPreview({ workspaceId, files, title, note, onAttach = null,
   } else if (state.shown.kind === 'pdf' && inlinePdf) {
     // No `sandbox`: Chromium's PDF viewer refuses to render inside a sandboxed iframe. The allowlist and the
     // `%PDF-` sniff above are the guard: this frame only ever holds a blob typed `application/pdf`.
-    page = <iframe className="beleg-preview__frame" src={state.shown.url} title={t('belegPreview.alt', { name })} />;
+    // Cut (`bare`): the viewer's own bars stay away and the page fits the width; a picture takes no focus.
+    page = <iframe className="beleg-preview__frame" src={bare ? `${state.shown.url}#toolbar=0&navpanes=0&view=FitH` : state.shown.url} title={t('belegPreview.alt', { name })} {...(bare ? { tabIndex: -1 } : {})} />;
   } else {
     page = (
       <div className="beleg-preview__state" data-fallback={state.shown.kind === 'pdf' ? 'pdf' : 'type'}>
@@ -285,14 +314,14 @@ export function BelegPreview({ workspaceId, files, title, note, onAttach = null,
 
   const ready = state.status === 'ready' ? state.shown : null;
   return (
-    <section className={compact ? 'beleg-preview beleg-preview--compact' : 'beleg-preview'} aria-labelledby={titleId} data-state={state.status}>
+    <section className={`beleg-preview${compact ? ' beleg-preview--compact' : ''}${bare ? ' beleg-preview--bare' : ''}`} aria-labelledby={titleId} data-state={state.status}>
       <div className="beleg-preview__head">
-        <h3 id={titleId} className="beleg-preview__title">
+        <h3 id={titleId} className={bare ? 'visually-hidden' : 'beleg-preview__title'}>
           {heading}
         </h3>
         {note !== undefined && note !== '' && <p className="beleg-preview__note">{note}</p>}
       </div>
-      {files.length > 1 && (
+      {files.length > 1 && !bare && (
         <div className="beleg-preview__tabs" role="group" aria-label={t('belegPreview.files')}>
           {files.map((f, i) => (
             <button key={f.fileId} type="button" className="btn btn--ghost btn--sm beleg-preview__tab" aria-pressed={f.fileId === file.fileId} onClick={() => setAt(i)}>
@@ -301,17 +330,26 @@ export function BelegPreview({ workspaceId, files, title, note, onAttach = null,
           ))}
         </div>
       )}
-      <div className="beleg-preview__page">{page}</div>
+      {!rowOnly && <div className="beleg-preview__page">{page}</div>}
       <div className="beleg-preview__foot">
         <span className="beleg-preview__name" title={name}>
           {name}
         </span>
-        {ready !== null && ready.kind !== 'other' && (
+        {bare && files.length > 1 && (
+          <Tooltip content={t('belegPreview.next')}>
+            <button type="button" className="btn btn--ghost btn--sm t-num beleg-preview__step" aria-label={`${t('belegPreview.next')}, ${shownAt + 1}/${files.length}`} onClick={() => setAt((shownAt + 1) % files.length)}>
+              {shownAt + 1}/{files.length}
+            </button>
+          </Tooltip>
+        )}
+        {bare && ready !== null && ready.kind !== 'other' && <IconButton icon="open" small context={t('belegPreview.openTab')} onClick={() => window.open(ready.url, '_blank', 'noopener')} />}
+        {!bare && ready !== null && ready.kind !== 'other' && (
           <a className="beleg-preview__open" href={ready.url} target="_blank" rel="noopener">
             {t('belegPreview.openTab')}
           </a>
         )}
         {ready !== null && <IconButton icon="download" small context={name} onClick={() => saveAs(ready.url, name)} />}
+        {bare && onAttach !== null && <AttachMore onFiles={onAttach} />}
       </div>
     </section>
   );

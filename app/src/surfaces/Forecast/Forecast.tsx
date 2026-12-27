@@ -9,8 +9,8 @@
  * never colour alone). It calls not one write verb: C03 is a pure read model (P5) and this surface honours it.
  *
  * DATA HONESTY. `sample: 0` KPIs render as "–" with "Zu wenig Daten", never a fake 0 % (a zero
- * conversion rate is a claim, and one the engine did not make). The disclaimer "Prognose, keine
- * Buchhaltungszahl." is ALWAYS rendered: only the vs-actual Ist column is posted A08 revenue.
+ * conversion rate is a claim, and one the engine did not make). The help says that a forecast is no accounting figure:
+ * only the vs-actual Ist column is posted A08 revenue (owner, orders-2, 22.12.2026: one title, no sentence on the page).
  * FX-excluded quotes render as a warn-Status list, so a degraded total says what it excludes.
  *
  * Round 2 (D137): the four-step horizon is a Segmented control (K-11; Gruppierung stays a Select,
@@ -18,27 +18,34 @@
  * triangle dingbat, its word carries the direction (K-22); a failed read says so (K-35); months
  * read as words (K-38); every figure outside a DataTable is `.t-money` (tabular, never wrapped).
  *
+ * ONE HEAD (orders-2): the page that holds this tab draws the head and places the parts this surface hands it: the
+ * weighted sum beside the title, horizon and view beside the tabs, every other choice behind the gear. The Monate view
+ * is one card per month with its count and its sum; the figures and tables are the Tabelle view.
+ *
  * THE PERMISSION GATE HERE IS A CONVENIENCE AND NOT THE ENFORCEMENT (the standing Studio rule):
  * the engine gates every forecast verb on `read_books`, and a denial renders the shared padlock
  * panel, never an empty forecast that looks like "no deals exist".
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney } from '../../i18n';
 import { useCalendarFormat } from '../../lib/format';
+import { MonthField } from '../../components/MonthField';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
-import { Field } from '../../components/Field';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { Select } from '../../components/Select';
+import { PageViewMenu } from '../../components/PageViewMenu';
 import { Segmented } from '../../components/Segmented';
+import { SizedBox, SizedBoxes } from '../../components/SizedBoxes';
 import { Status } from '../../components/Status';
 import { DataTable, type DataTableColumn, type DataTableFooterCell } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
 import { usePref } from '../../lib/prefs';
 import { CAP, useCapabilities } from '../../lib/capabilities';
+import { usePhone } from '../Projects/usePhone';
 import './Forecast.css';
 import { addDays, bookThisMonth, bookToday } from '../../lib/bookDay';
 
@@ -185,9 +192,96 @@ function previousMonth(): string {
   return m === 1 ? `${String(y - 1).padStart(4, '0')}-12` : `${String(y).padStart(4, '0')}-${String(m - 1).padStart(2, '0')}`;
 }
 
+/** The key figures, in boxes a person sizes by their corner; the widths and the gap are `Forecast.css`'s. */
+const KPI_BOXES = (['conversion', 'avg_deal', 'cycle'] as const).map((id) => ({ id, own: 1 as const }));
 const HORIZONS = [3, 6, 12, 24] as const;
 
-export function Forecast() {
+/** What the forecast hands the page head: the sum beside the title, the two switches beside the tabs, the gear. */
+export interface ForecastHead {
+  aside?: ReactNode;
+  controls: ReactNode;
+  gear: ReactNode;
+}
+
+/** An amount whose currency already stands in the head of its column or at the sum above it. */
+const amountOnly = (minor: number) => formatMoney(minor, '').trim();
+
+type LostReason = NonNullable<KpiModel['lostReasons']>[number];
+
+/** US-C03.10: the lost deals by reason, on the shared list. */
+function LostReasons({ rows, currency }: { rows: readonly LostReason[]; currency: string }) {
+  const t = useT();
+  const columns = useMemo<TableColumn<LostReason>[]>(
+    () => [
+      { key: 'reason', header: t('forecast.lost.col.reason'), name: true, value: (row) => row.reason },
+      { key: 'count', header: t('forecast.lost.col.count'), kind: 'number', value: (row) => row.count },
+      { key: 'value', header: t('forecast.lost.col.value'), kind: 'amount', value: (row) => ({ minor: row.valueBaseMinor, currency }) },
+    ],
+    [t, currency],
+  );
+  const list = useTableList<LostReason>({ id: 'forecast.lost', columns, rows, rowKey: (row) => row.reason, loads: 'all' });
+  return <DataTable list={list} />;
+}
+
+/** A table on a phone: the two columns that matter, the others below their row when it is opened. */
+function forPhone<Row>(phone: boolean, columns: DataTableColumn<Row>[], keep: readonly string[], label: (row: Row) => string) {
+  if (!phone) return { columns };
+  const rest = columns.filter((c) => !keep.includes(c.key));
+  return {
+    columns: columns.filter((c) => keep.includes(c.key)),
+    expand: {
+      label,
+      render: (row: Row) => (
+        <dl className="forecast-rest">
+          {rest.map((c) => (
+            <div key={c.key}>
+              <dt>{c.header}</dt>
+              <dd className="t-money">{c.render?.(row)}</dd>
+            </div>
+          ))}
+        </dl>
+      ),
+    },
+  };
+}
+
+/** One choice behind the gear: its words, then one chip per value (own fields included, so the row may wrap). */
+function GearChoice({ label, value, options, onChange }: { label: string; value: string; options: GroupField[]; onChange: (value: string) => void }) {
+  const id = useId();
+  return (
+    <div className="page-view__choice">
+      <span className="page-view__label" id={id}>
+        {label}
+      </span>
+      <div className="forecast-chips" role="group" aria-labelledby={id}>
+        {options.map((o) => (
+          <button key={o.key} type="button" className="btn btn--ghost btn--sm forecast-chip" aria-pressed={o.key === value} onClick={() => onChange(o.key)}>
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** The customer of each open deal, by deal: `deals_list` answers one pipeline a call, the names stand in the contacts. */
+function customersOf(boards: readonly unknown[], contacts: unknown): Map<string, string> {
+  const list = (body: unknown, key: string): Record<string, unknown>[] => {
+    const rows = (body as Record<string, unknown> | null)?.[key];
+    return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
+  };
+  const names = new Map(list(contacts, 'contacts').map((c) => [c.id, c.name]));
+  const out = new Map<string, string>();
+  for (const board of boards) {
+    for (const deal of list(board, 'deals')) {
+      const name = names.get(deal.contactId);
+      if (typeof deal.id === 'string' && typeof name === 'string') out.set(deal.id, name);
+    }
+  }
+  return out;
+}
+
+export function Forecast({ head }: { head?: (parts: ForecastHead) => ReactNode } = {}) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -208,7 +302,11 @@ export function Forecast() {
   const [dateFields, setDateFields] = useState<GroupField[]>([]);
   const [viewPref, setViewPref] = usePref<string>('forecast.view');
   const [dragDeal, setDragDeal] = useState<string | null>(null);
+  const [customers, setCustomers] = useState<ReadonlyMap<string, string>>(new Map());
   const { can } = useCapabilities();
+  const phone = usePhone();
+  // The months name deals, so they need deals.read.
+  const board = viewPref === 'board' && can(CAP.dealsRead);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [denied, setDenied] = useState(false);
@@ -285,6 +383,30 @@ export function Forecast() {
     void load();
   }, [load]);
 
+  // The customer under a deal's title in the months, so two deals of one name stay apart. A side read: refused, the cards
+  // carry the title alone.
+  useEffect(() => {
+    if (workspaceId === null || !board) return undefined;
+    let gone = false;
+    void (async () => {
+      const [first, contacts] = await Promise.all([client.call('deals_list', { workspaceId }), client.call('list_contacts', { workspaceId })]);
+      if (gone || isErr(first.body) || isErr(contacts.body)) return;
+      const b = first.body as { pipelines?: { id?: unknown }[]; pipeline?: { id?: unknown } | null };
+      const others = (Array.isArray(b.pipelines) ? b.pipelines : []).map((x) => x.id).filter((id): id is string => typeof id === 'string' && id !== b.pipeline?.id);
+      const rest = await Promise.all(others.map((pipelineId) => client.call('deals_list', { workspaceId, pipelineId })));
+      if (!gone) setCustomers(customersOf([first.body, ...rest.map((x) => x.body)], contacts.body));
+    })();
+    return () => {
+      gone = true;
+    };
+  }, [client, workspaceId, board]);
+
+  const dealsByMonth = useMemo(() => {
+    const out = new Map<string, RevenueModel['openDeals']>();
+    for (const d of revenue?.openDeals ?? []) out.set(d.periodKey, [...(out.get(d.periodKey) ?? []), d]);
+    return out;
+  }, [revenue]);
+
   // The named-read recovery: return every filter (group-by, horizon, period) to its default. This is
   // a RESET, not a retry of the same rejected input, so it carries the `reset` label, not the generic
   // "try again". Changing the filters re-runs `load` through its dependency on them.
@@ -292,10 +414,10 @@ export function Forecast() {
     setGroupBy('stage');
     setHorizon(6);
     setPeriod(previousMonth());
+    setDateField('expected_close');
   }, []);
 
   if (workspaceId === null) return <NoWorkspaceState />;
-  if (denied) return <PermissionDenied body={t('forecast.denied')} />;
 
   const currency = pipeline?.baseCurrency ?? 'CHF';
   const quoteOnlyFunnel =
@@ -310,14 +432,23 @@ export function Forecast() {
   const delta = vsActual?.deltaMinor ?? 0;
   const deltaLabel = delta > 0 ? t('forecast.vsActual.over') : delta < 0 ? t('forecast.vsActual.under') : t('forecast.vsActual.even');
 
+  /** What the total leaves out, counted per kind ("2 Offerten, 1 Auftrag"): the engine names ids only, never a word. */
+  const excludedCounts = (entries: RevenueModel['excluded']): string => {
+    const orders = entries.filter((e) => e.salesOrderId !== undefined).length;
+    const quotes = entries.length - orders;
+    const part = (n: number, kind: 'quotes' | 'orders') => (n === 0 ? [] : [t(`forecast.excluded.${kind}.${n === 1 ? 'one' : 'other'}`, { n })]);
+    return [...part(quotes, 'quotes'), ...part(orders, 'orders')].join(', ');
+  };
+
   // The pipeline and revenue breakdowns are the shared DataTable (frame overflow, sticky header,
   // density, tabular figures). The totals row rides DataTable's tfoot via `footer`. The weighted
   // total keeps the accent ink through a wrapping span, since DataTable's tfoot is neutral by default.
+  // The currency stands once, in the head or at the total. A phone holds two columns: the others open below their row.
   const pipelineColumns: DataTableColumn<PipelineRow>[] = [
     { key: 'group', header: t('forecast.pipelineTable.col.group'), render: (row) => bucketLabel(row) },
     { key: 'count', header: t('forecast.pipelineTable.col.count'), numeric: true, render: (row) => row.dealCount },
-    { key: 'value', header: t('forecast.pipelineTable.col.value'), numeric: true, render: (row) => formatMoney(row.valueBaseMinor, currency) },
-    { key: 'weighted', header: t('forecast.pipelineTable.col.weighted'), numeric: true, render: (row) => formatMoney(row.weightedMinor, currency) },
+    { key: 'value', header: t('forecast.pipelineTable.col.value'), numeric: true, render: (row) => amountOnly(row.valueBaseMinor) },
+    { key: 'weighted', header: t('forecast.pipelineTable.col.weighted'), numeric: true, render: (row) => amountOnly(row.weightedMinor) },
   ];
   const pipelineFooter: DataTableFooterCell[] =
     pipeline === null
@@ -325,98 +456,101 @@ export function Forecast() {
       : [
           { key: 'group', content: t('forecast.pipelineTable.total') },
           { key: 'count', content: pipeline.totalDealCount },
-          { key: 'value', content: formatMoney(pipeline.totalValueBaseMinor, currency) },
-          { key: 'weighted', content: <span className="forecast-total">{formatMoney(pipeline.totalWeightedMinor, currency)}</span> },
+          { key: 'value', content: amountOnly(pipeline.totalValueBaseMinor) },
+          { key: 'weighted', content: <span className="forecast-total">{amountOnly(pipeline.totalWeightedMinor)}</span> },
         ];
 
   const revenueColumns: DataTableColumn<RevenueRow>[] = [
     { key: 'period', header: t('forecast.revenue.col.period'), render: (row) => calendar.month(row.periodKey) },
-    { key: 'weighted', header: t('forecast.revenue.col.weighted'), numeric: true, render: (row) => formatMoney(row.weightedOpenMinor, revenue?.baseCurrency ?? currency) },
-    { key: 'wonUninvoiced', header: t('forecast.revenue.col.wonUninvoiced'), numeric: true, render: (row) => formatMoney(row.wonUninvoicedMinor, revenue?.baseCurrency ?? currency) },
-    { key: 'openQuotes', header: t('forecast.revenue.col.openQuotes'), numeric: true, render: (row) => formatMoney(row.openQuotesMinor, revenue?.baseCurrency ?? currency) },
-    { key: 'orders', header: t('forecast.revenue.col.orders'), numeric: true, render: (row) => formatMoney(row.ordersUninvoicedMinor ?? 0, revenue?.baseCurrency ?? currency) },
-    { key: 'total', header: t('forecast.revenue.col.total'), numeric: true, render: (row) => <span className="forecast-total">{formatMoney(row.totalMinor, revenue?.baseCurrency ?? currency)}</span> },
+    { key: 'weighted', header: t('forecast.revenue.col.weighted'), numeric: true, render: (row) => amountOnly(row.weightedOpenMinor) },
+    { key: 'wonUninvoiced', header: t('forecast.revenue.col.wonUninvoiced'), numeric: true, render: (row) => amountOnly(row.wonUninvoicedMinor) },
+    { key: 'openQuotes', header: t('forecast.revenue.col.openQuotes'), numeric: true, render: (row) => amountOnly(row.openQuotesMinor) },
+    { key: 'orders', header: t('forecast.revenue.col.orders'), numeric: true, render: (row) => amountOnly(row.ordersUninvoicedMinor ?? 0) },
+    { key: 'total', header: `${t('forecast.revenue.col.total')} (${revenue?.baseCurrency ?? currency})`, numeric: true, render: (row) => <span className="forecast-total">{amountOnly(row.totalMinor)}</span> },
   ];
 
-  return (
-    <section className="forecast" aria-labelledby="forecast-title">
-      <SurfaceHeader
-        title={t('forecast.route.title')}
-        titleId="forecast-title"
-        help={<SurfaceHelp surface="Forecast" />}
-        /* The §3 boundary, always on screen: only the Ist column below is an accounting figure. */
-        subtitle={t('forecast.disclaimer')}
-        /* D187 (Berichte A): the grouping, horizon and period sit in the sticky header's second row. */
-        toolbar={
+  // The switches need no read, so they stand at once; without the right there is nothing to switch.
+  const parts: ForecastHead = {
+    aside:
+      board && !denied && revenue !== null ? (
+        <span className="forecast-sum">
+          {t('forecast.weighted')} <b className="t-money">{formatMoney(revenue.rows.reduce((sum, row) => sum + row.weightedOpenMinor, 0), revenue.baseCurrency)}</b>
+        </span>
+      ) : undefined,
+    controls: denied ? null : (
+      <>
+        <Segmented
+          value={String(horizon)}
+          onChange={(val) => setHorizon(Number.parseInt(val, 10))}
+          options={HORIZONS.map((months) => ({ value: String(months), label: t('forecast.horizon.months', { count: months }) }))}
+          label={t('forecast.horizon.label')}
+        />
+        {/* D235 W5 (US-C03.9, fc-board): the person pref forecast.view; the months name deals, so they need deals.read. */}
+        {can(CAP.dealsRead) && (
+          <Segmented
+            value={board ? 'board' : 'table'}
+            onChange={(val) => void setViewPref(val === 'board' ? 'board' : 'table')}
+            options={[
+              { value: 'table', label: t('forecast.w5.viewTable') },
+              { value: 'board', label: t('forecast.w5.viewBoard') },
+            ]}
+            label={t('forecast.w5.view')}
+          />
+        )}
+      </>
+    ),
+    gear: denied ? null : (
+      <PageViewMenu
+        keys={[]}
+        reset={false}
+        allHref="/my-settings?area=forecast"
+        lead={
           <>
-            <Field label={t('forecast.group.label')} className="forecast-field">
-              <Select
+            {/* The grouping and the compared month shape the tables only, so they are offered beside them only. */}
+            {!board && (
+              <GearChoice
+                label={t('forecast.group.label')}
                 value={groupBy}
-                onChange={(val) => setGroupBy(val)}
-                options={[
-                  { value: 'stage', label: t('forecast.group.stage') },
-                  { value: 'month', label: t('forecast.group.month') },
-                  { value: 'quarter', label: t('forecast.group.quarter') },
-                ]}
-                groups={
-                  groupFields.length > 0
-                    ? [
-                        {
-                          label: t('forecast.group.custom'),
-                          options: groupFields.map((f) => ({ value: f.key, label: f.label })),
-                        },
-                      ]
-                    : undefined
-                }
-                ariaLabel={t('forecast.group.label')}
+                onChange={setGroupBy}
+                options={[...['stage', 'month', 'quarter'].map((key) => ({ key, label: t(`forecast.group.${key}`) })), ...groupFields]}
               />
-            </Field>
-            <div className="forecast-field">
-              <span id="forecast-horizon-label">{t('forecast.horizon.label')}</span>
-              <Segmented
-                value={String(horizon)}
-                onChange={(val) => setHorizon(Number.parseInt(val, 10))}
-                options={HORIZONS.map((months) => ({
-                  value: String(months),
-                  label: t('forecast.horizon.months', { count: months }),
-                }))}
-                labelledBy="forecast-horizon-label"
-              />
-            </div>
-            {/* D235 W5 (US-C03.9, fc-date-field): which day places a deal. */}
-            <Field label={t('forecast.w5.dateField')} className="forecast-field">
-              <Select
-                value={dateField}
-                onChange={setDateField}
-                options={[
-                  { value: 'expected_close', label: t('forecast.w5.expectedClose') },
-                  { value: 'closed_at', label: t('forecast.w5.closedAt') },
-                  ...dateFields.map((f) => ({ value: f.key, label: f.label })),
-                ]}
-                ariaLabel={t('forecast.w5.dateField')}
-              />
-            </Field>
-            {/* D235 W5 (US-C03.9, fc-board): the person pref forecast.view; the board names deals, so it needs deals.read. */}
-            {can(CAP.dealsRead) && (
-            <div className="forecast-field">
-              <span id="forecast-view-label">{t('forecast.w5.view')}</span>
-              <Segmented
-                value={viewPref === 'board' ? 'board' : 'table'}
-                onChange={(val) => void setViewPref(val === 'board' ? 'board' : 'table')}
-                options={[
-                  { value: 'table', label: t('forecast.w5.viewTable') },
-                  { value: 'board', label: t('forecast.w5.viewBoard') },
-                ]}
-                labelledBy="forecast-view-label"
-              />
-            </div>
             )}
-            <Field label={t('forecast.period.label')} className="forecast-field">
-              <input className="field" type="month" value={period} onChange={(e) => setPeriod(e.target.value)} />
-            </Field>
+            {/* D235 W5 (US-C03.9, fc-date-field): which day places a deal. */}
+            <GearChoice
+              label={t('forecast.w5.dateField')}
+              value={dateField}
+              onChange={setDateField}
+              options={[{ key: 'expected_close', label: t('forecast.w5.expectedClose') }, { key: 'closed_at', label: t('forecast.w5.closedAt') }, ...dateFields]}
+            />
+            {!board && (
+              <div className="page-view__choice">
+                <span className="page-view__label">{t('forecast.period.label')}</span>
+                <MonthField ariaLabel={t('forecast.period.label')} value={period} onChange={setPeriod} />
+              </div>
+            )}
           </>
         }
       />
+    ),
+  };
+  const pageHead =
+    head === undefined ? (
+      <SurfaceHeader title={t('forecast.route.title')} titleId="forecast-title" help={<SurfaceHelp surface="Forecast" />} titleAside={parts.aside} actions={parts.gear} toolbar={parts.controls} />
+    ) : (
+      head(parts)
+    );
+  if (denied) {
+    return (
+      <>
+        {pageHead}
+        <PermissionDenied body={t('forecast.denied')} />
+      </>
+    );
+  }
+
+  return (
+    <section className="forecast" aria-label={t('forecast.route.title')}>
+      {pageHead}
       {loading && <Skeleton rows={6} labelKey="forecast.loading" />}
       {!loading && failed && <ErrorBanner onRetry={() => void load()} context="read" />}
       {!loading && !failed && readError !== null && (
@@ -445,44 +579,131 @@ export function Forecast() {
         />
       )}
 
-      {!loading && !failed && !isEmpty && (
+      {!loading && !failed && !isEmpty && board && revenue !== null && (
+        <div className="forecast-board">
+          {revenue.rows.map((row, index) => {
+            const droppable = dragDeal !== null && dateField === 'expected_close' && can(CAP.dealsWrite);
+            const deals = dealsByMonth.get(row.periodKey) ?? [];
+            const month = calendar.month(row.periodKey);
+            return (
+              <section
+                key={row.periodKey}
+                className="forecast-board-col panel"
+                aria-label={month}
+                onDragOver={(e) => {
+                  if (droppable) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const id = e.dataTransfer.getData('text/plain') || dragDeal;
+                  setDragDeal(null);
+                  if (id && droppable) void moveToMonth(id, row.periodKey);
+                }}
+              >
+                <header className="forecast-board-head">
+                  {/* The year stands where it begins: at the first month and at each January. */}
+                  <h2>{index === 0 || row.periodKey.endsWith('-01') ? month : month.replace(/ \d{4}$/, '')}</h2>
+                  {deals.length > 0 && (
+                    <span className="t-num" title={t('forecast.pipelineTable.col.count')}>
+                      {deals.length}
+                    </span>
+                  )}
+                  <b className="t-money">{formatMoney(row.weightedOpenMinor, revenue.baseCurrency)}</b>
+                </header>
+                {deals.length > 0 && (
+                  <ul>
+                    {deals.map((d) => (
+                      <li
+                        key={d.dealId}
+                        className="forecast-board-card"
+                        draggable={dateField === 'expected_close' && can(CAP.dealsWrite)}
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('text/plain', d.dealId);
+                          setDragDeal(d.dealId);
+                        }}
+                        onDragEnd={() => setDragDeal(null)}
+                      >
+                        <span className="forecast-board-title" title={d.title}>
+                          {d.title}
+                        </span>
+                        <span className="forecast-board-customer" title={customers.get(d.dealId)}>
+                          {customers.get(d.dealId) ?? ''}
+                        </span>
+                        <span className="t-money">{amountOnly(d.weightedMinor)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      )}
+
+      {!loading && !failed && !isEmpty && !board && (
         <>
           {/* (2) the KPI strip: agent-first numbers, human-visible (US-C03.2). */}
-          <section className="forecast-kpis panel" aria-label={t('forecast.kpi.title')}>
-            <div className="forecast-kpi">
-              <span className="forecast-kpi-label">{t('forecast.kpi.conversion')}</span>
-              <span className="forecast-kpi-value t-num">
-                {kpis?.conversionRateBp == null ? '–' : `${(kpis.conversionRateBp / 100).toFixed(1)} %`}
-              </span>
-              {kpis !== null && kpis.sample === 0 && <span className="forecast-kpi-hint">{t('forecast.kpi.no_sample')}</span>}
-            </div>
-            <div className="forecast-kpi">
-              <span className="forecast-kpi-label">{t('forecast.kpi.avg_deal')}</span>
-              <span className="forecast-kpi-value t-money">
-                {kpis?.avgDealSizeMinor == null ? '–' : formatMoney(kpis.avgDealSizeMinor, kpis.baseCurrency)}
-              </span>
-              {kpis !== null && kpis.sample === 0 && <span className="forecast-kpi-hint">{t('forecast.kpi.no_sample')}</span>}
-            </div>
-            <div className="forecast-kpi">
-              <span className="forecast-kpi-label">{t('forecast.kpi.cycle')}</span>
-              <span className="forecast-kpi-value t-num">{kpis?.avgCycleDays == null ? '–' : kpis.avgCycleDays}</span>
-              {/* At an empty sample the dash is honest only if it SAYS so, the way the other two KPIs
-                  do; otherwise the reader sees the trailing-12-months window under a bare dash. */}
-              <span className="forecast-kpi-hint">
-                {kpis !== null && kpis.sample === 0 ? t('forecast.kpi.no_sample') : t('forecast.kpi.window')}
-              </span>
-            </div>
-          </section>
+          <SizedBoxes
+            page="forecast"
+            boxes={KPI_BOXES}
+            min={176}
+            // A large amount stands on one line: CHF 1'128'450.00.
+            quarter={224}
+            cap={KPI_BOXES.length}
+            gap={32}
+            as="section"
+            className="forecast-kpis panel"
+            aria-label={t('forecast.kpi.title')}
+          >
+            <SizedBox id="conversion" name={t('forecast.kpi.conversion')} className="forecast-kpi">
+              {(corner) => (
+                <>
+                  <span className="forecast-kpi-label">{t('forecast.kpi.conversion')}</span>
+                  <span className="forecast-kpi-value t-num">
+                    {kpis?.conversionRateBp == null ? '–' : `${(kpis.conversionRateBp / 100).toFixed(1)} %`}
+                  </span>
+                  {kpis !== null && kpis.sample === 0 && <span className="forecast-kpi-hint">{t('forecast.kpi.no_sample')}</span>}
+                  {corner}
+                </>
+              )}
+            </SizedBox>
+            <SizedBox id="avg_deal" name={t('forecast.kpi.avg_deal')} className="forecast-kpi">
+              {(corner) => (
+                <>
+                  <span className="forecast-kpi-label">{t('forecast.kpi.avg_deal')}</span>
+                  <span className="forecast-kpi-value t-money">
+                    {kpis?.avgDealSizeMinor == null ? '–' : formatMoney(kpis.avgDealSizeMinor, kpis.baseCurrency)}
+                  </span>
+                  {kpis !== null && kpis.sample === 0 && <span className="forecast-kpi-hint">{t('forecast.kpi.no_sample')}</span>}
+                  {corner}
+                </>
+              )}
+            </SizedBox>
+            <SizedBox id="cycle" name={t('forecast.kpi.cycle')} className="forecast-kpi">
+              {(corner) => (
+                <>
+                  <span className="forecast-kpi-label">{t('forecast.kpi.cycle')}</span>
+                  <span className="forecast-kpi-value t-num">{kpis?.avgCycleDays == null ? '–' : kpis.avgCycleDays}</span>
+                  {/* At an empty sample the dash is honest only if it SAYS so, the way the other two KPIs
+                      do; otherwise the reader sees the trailing-12-months window under a bare dash. */}
+                  <span className="forecast-kpi-hint">
+                    {kpis !== null && kpis.sample === 0 ? t('forecast.kpi.no_sample') : t('forecast.kpi.window')}
+                  </span>
+                  {corner}
+                </>
+              )}
+            </SizedBox>
+          </SizedBoxes>
 
           {/* (1) the weighted-pipeline table with the Gruppierung switch (US-C03.1). */}
           {pipeline !== null && pipeline.rows.length > 0 && (
             <section className="panel forecast-panel" aria-label={t('forecast.pipelineTable.title')}>
               <h2>{t('forecast.pipelineTable.title')}</h2>
               <DataTable
-                columns={pipelineColumns}
+                {...forPhone(phone, pipelineColumns, ['group', 'weighted'], bucketLabel)}
                 rows={pipeline.rows}
                 rowKey={(row) => row.key}
-                footer={pipelineFooter}
+                footer={pipelineFooter.filter((cell) => !phone || cell.key === 'group' || cell.key === 'weighted')}
               />
             </section>
           )}
@@ -491,58 +712,13 @@ export function Forecast() {
           {revenue !== null && (
             <section className="panel forecast-panel" aria-label={t('forecast.revenue.title')}>
               <h2>{t('forecast.revenue.title')}</h2>
-              {viewPref === 'board' && can(CAP.dealsRead) ? (
-                <div className="forecast-board">
-                  {revenue.rows.map((row) => {
-                    const droppable = dragDeal !== null && dateField === 'expected_close' && can(CAP.dealsWrite);
-                    return (
-                      <section
-                        key={row.periodKey}
-                        className="forecast-board-col"
-                        aria-label={row.periodKey}
-                        onDragOver={(e) => {
-                          if (droppable) e.preventDefault();
-                        }}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          const id = e.dataTransfer.getData('text/plain') || dragDeal;
-                          setDragDeal(null);
-                          if (id && droppable) void moveToMonth(id, row.periodKey);
-                        }}
-                      >
-                        <h3 className="t-num">{row.periodKey}</h3>
-                        <ul>
-                          {revenue.openDeals
-                            .filter((d) => d.periodKey === row.periodKey)
-                            .map((d) => (
-                              <li
-                                key={d.dealId}
-                                className="forecast-board-card"
-                                draggable={dateField === 'expected_close' && can(CAP.dealsWrite)}
-                                onDragStart={(e) => {
-                                  e.dataTransfer.setData('text/plain', d.dealId);
-                                  setDragDeal(d.dealId);
-                                }}
-                                onDragEnd={() => setDragDeal(null)}
-                              >
-                                <span>{d.title}</span> <span className="t-money">{formatMoney(d.weightedMinor, revenue.baseCurrency)}</span>
-                              </li>
-                            ))}
-                        </ul>
-                      </section>
-                    );
-                  })}
-                </div>
-              ) : (
-                <DataTable columns={revenueColumns} rows={revenue.rows} rowKey={(row) => row.periodKey} />
-              )}
+              <DataTable {...forPhone(phone, revenueColumns, ['period', 'total'], (row) => calendar.month(row.periodKey))} rows={revenue.rows} rowKey={(row) => row.periodKey} />
               {revenue.excluded.length > 0 && (
                 <ul className="forecast-excluded" aria-label={t('forecast.excluded.fx')}>
-                  {revenue.excluded.map((entry) => (
-                    <li key={entry.quoteId ?? entry.salesOrderId}>
-                      <Status kind="warn" label={t('forecast.excluded.fx')} /> <span>({entry.quoteId ?? entry.salesOrderId})</span>
-                    </li>
-                  ))}
+                  <li>
+                    <Status kind="warn" label={t('forecast.excluded.fx')} />{' '}
+                    <span>({excludedCounts(revenue.excluded)})</span>
+                  </li>
                 </ul>
               )}
             </section>
@@ -573,15 +749,7 @@ export function Forecast() {
           {kpis?.lostReasons !== undefined && kpis.lostReasons.length > 0 && (
             <section className="panel forecast-panel" aria-label={t('forecast.lost.title')}>
               <h2>{t('forecast.lost.title')}</h2>
-              <DataTable
-                columns={[
-                  { key: 'reason', header: t('forecast.lost.col.reason'), render: (row) => row.reason },
-                  { key: 'count', header: t('forecast.lost.col.count'), numeric: true, render: (row) => row.count },
-                  { key: 'value', header: t('forecast.lost.col.value'), numeric: true, render: (row) => formatMoney(row.valueBaseMinor, kpis.baseCurrency) },
-                ]}
-                rows={kpis.lostReasons}
-                rowKey={(row) => row.reason}
-              />
+              <LostReasons rows={kpis.lostReasons} currency={kpis.baseCurrency} />
             </section>
           )}
 

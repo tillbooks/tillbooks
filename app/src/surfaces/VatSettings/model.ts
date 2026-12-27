@@ -12,6 +12,8 @@
  * rate position when that row was abolished (A07 §3.1a). Rates are basis points, never floats.
  */
 
+import { taxedByFlatRate } from '../../../../src/core/vat/flatRate.js';
+
 /**
  * The method choices (MWSTG Art. 36 / 37). `none` is a DECIDED answer: "nicht MWST-pflichtig",
  * posted as `method:'none', registered:false`. It is NOT "not yet configured": a workspace that has
@@ -78,19 +80,40 @@ export interface SaldoGeneration {
 }
 
 /** The workspace VAT config, as returned by `vat_config`. `method: null` = the election is UNDECIDED. */
+export type FilingRhythm = 'statutory' | 'monthly' | 'annual';
+export interface FilingGrant {
+  rhythm: FilingRhythm;
+  validFrom: string | null;
+}
+export interface Filing {
+  now: FilingGrant;
+  /** The recorded changes still to come, the next one first. */
+  coming: { rhythm: FilingRhythm; validFrom: string }[];
+  /** The days each rhythm can start on, as the engine takes them. */
+  starts: Record<FilingRhythm, string[]>;
+}
+
 export interface VatConfig {
   method: VatMethod | null;
   timing: VatTiming;
   registered: boolean;
+  /** US-A05.8: a method stands, and nobody said that the company is registered. */
+  registrationOpen: boolean;
+  /** US-A05.9: the day the method on record counts from when its change was dated, which can lie ahead. */
+  methodValidFrom: string | null;
   vatNumber?: string;
   saldoRates: SaldoRate[];
   saldoActivities: SaldoActivity[];
   /** The day the approval in force today began, or null when none is recorded. */
   saldoValidFrom: string | null;
+  /** US-A05.9: no approval is in force, and this one was the last: the way back to Saldo starts from it. */
+  saldoLastApproved: { rates: SaldoRate[]; activities: SaldoActivity[] } | null;
   /** Null means unelected, which under Art. 88 Abs. 1 means the split per Tätigkeit. */
   saldoDeclarationBasis: SaldoDeclarationBasis | null;
   /** The Steuerperiode the basis above belongs to (MWSTG Art. 34 Abs. 2, the calendar year). */
   saldoDeclarationTaxPeriod: string | null;
+  /** US-A07.18: the filing rhythm in force, and the next one when it is recorded already. */
+  filing: Filing;
 }
 
 /** One tax code, as returned by `vat_codes`. */
@@ -103,7 +126,16 @@ export interface TaxCode {
   label: string;
   validFrom?: string;
   archived?: boolean;
+  /** US-A05.6, a code without tax only: your own sentence per language, and what TILL prints where there is none. */
+  paperText?: PaperText;
+  paperWords?: PaperText;
 }
+
+export const PAPER_LANGUAGES = ['de', 'fr', 'it', 'en'] as const;
+export type PaperLanguage = (typeof PAPER_LANGUAGES)[number];
+export type PaperText = Partial<Record<PaperLanguage, string>>;
+/** The engine's own limit (`src/core/vat/paperText.ts`). */
+export const PAPER_TEXT_MAX = 160;
 
 /**
  * The published ESTV Saldosteuersatz ladder (in basis points), FOR THE ERA IN FORCE TODAY. A saldo
@@ -171,10 +203,33 @@ export function kindKeySegment(kind: string): string {
 
 /**
  * Format a basis-point rate as a percentage string, e.g. 810 -> "8.1%", 620 -> "6.2%", 10 -> "0.1%".
- * Uses a dot decimal to match the spec examples (8.1% / 2.6% / 3.8%) and the house money format.
+ * Uses a dot decimal to match the spec examples (8.1% / 2.6% / 3.8%) and the house money format. A rate
+ * with a second decimal keeps it (835 -> "8.35%"): a rounded rate would name another one.
  */
 export function formatRatePct(rateBp: number): string {
-  return `${(rateBp / 100).toFixed(1)}%`;
+  return `${(rateBp / 100).toFixed(rateBp % 10 === 0 ? 1 : 2)}%`;
+}
+
+/** The engine's ceiling for a code's rate (`src/core/vat/taxCodes.ts`): 100%. */
+const MAX_RATE_BP = 10000;
+
+/**
+ * A rate typed in percent ("8.1", "8,1", "8.1%") as the basis points the engine stores (810), or null when it
+ * is no rate: letters, a sign, more than two decimals, above 100. Read from the digits, never through a float
+ * (8.2 * 100 is 819.9999999999999), so what is typed is exactly what is stored.
+ */
+export function ratePctToBp(raw: string): number | null {
+  const match = /^(\d{1,3})(?:[.,](\d{1,2}))?\s*%?$/.exec(raw.trim());
+  if (match === null) return null;
+  const bp = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
+  return bp <= MAX_RATE_BP ? bp : null;
+}
+
+/** Why a typed rate is refused: a rate up to 100 with more than two decimals (8.111), or anything else that is no rate. */
+export function ratePctProblem(raw: string): 'decimals' | 'range' | null {
+  if (ratePctToBp(raw) !== null) return null;
+  const match = /^(\d{1,3})[.,]\d{3,}\s*%?$/.exec(raw.trim());
+  return match !== null && Number(match[1]) < 100 ? 'decimals' : 'range';
 }
 
 /** True when a rate sits on the published ESTV ladder. */
@@ -187,17 +242,21 @@ export function hasDuplicateRate(rates: readonly number[]): boolean {
   return new Set(rates).size !== rates.length;
 }
 
-/** Read the config off a `vat_config` body, tolerating a flat body or a nested `config`. */
-export function readConfig(body: Record<string, unknown>): VatConfig {
-  const source = isPlainObject(body.config) ? body.config : body;
-  const rawRates = (source as Record<string, unknown>).saldoRates;
-  const saldoRates: SaldoRate[] = Array.isArray(rawRates)
-    ? (rawRates as Record<string, unknown>[]).map((r, i) => ({
+function readRates(raw: unknown): SaldoRate[] {
+  return Array.isArray(raw)
+    ? (raw as Record<string, unknown>[]).map((r, i) => ({
         position: typeof r.position === 'number' ? r.position : i + 1,
         rateBp: typeof r.rateBp === 'number' ? r.rateBp : 0,
         formLine: typeof r.formLine === 'string' ? r.formLine : null,
       }))
     : [];
+}
+
+/** Read the config off a `vat_config` body, tolerating a flat body or a nested `config`. */
+export function readConfig(body: Record<string, unknown>): VatConfig {
+  const source = isPlainObject(body.config) ? body.config : body;
+  const saldoRates = readRates((source as Record<string, unknown>).saldoRates);
+  const last = (source as Record<string, unknown>).saldoLastApproved;
   const method = (source as Record<string, unknown>).method;
   const timing = (source as Record<string, unknown>).timing;
   const vatNumber = (source as Record<string, unknown>).vatNumber;
@@ -210,15 +269,23 @@ export function readConfig(body: Record<string, unknown>): VatConfig {
     // raw); this decode used to destroy the distinction by coercing anything unknown to `'none'`,
     // which made "decided: not liable" byte-identical to "never answered" and the explainer block's
     // predicate unbuildable (G17 design §8b, the critic-confirmed read-model change).
-    method: method === 'effektiv' || method === 'saldo' || method === 'none' ? method : null,
+    method: method === 'effektiv' || taxedByFlatRate(method) || method === 'none' ? method : null,
     timing: timing === 'ist' ? 'ist' : 'soll',
     registered: (source as Record<string, unknown>).registered === true,
+    registrationOpen: (source as Record<string, unknown>).registrationOpen === true,
+    methodValidFrom: typeof (source as Record<string, unknown>).methodValidFrom === 'string' ? ((source as Record<string, unknown>).methodValidFrom as string) : null,
     vatNumber: typeof vatNumber === 'string' ? vatNumber : undefined,
     saldoRates,
     saldoActivities: readActivities((source as Record<string, unknown>).saldoActivities),
     saldoValidFrom: typeof validFrom === 'string' ? validFrom : null,
+    saldoLastApproved: isPlainObject(last) ? { rates: readRates(last.rates), activities: readActivities(last.activities) } : null,
     saldoDeclarationBasis: basis === 'highest_rate' || basis === 'per_activity' ? basis : null,
     saldoDeclarationTaxPeriod: typeof taxPeriod === 'string' ? taxPeriod : null,
+    filing: {
+      now: ((source as Record<string, unknown>).filingRhythm as FilingGrant | undefined) ?? { rhythm: 'statutory', validFrom: null },
+      coming: ((source as Record<string, unknown>).comingFilingRhythms as Filing['coming'] | undefined) ?? [],
+      starts: { statutory: [], monthly: [], annual: [], ...((source as Record<string, unknown>).filingRhythmStarts as Partial<Filing['starts']> | undefined) },
+    },
   };
 }
 
@@ -233,7 +300,8 @@ export type VatElectionState = 'undecided' | 'registered' | 'not_liable';
 
 export function vatElection(config: VatConfig): VatElectionState {
   if (config.method === null) return 'undecided';
-  return config.registered ? 'registered' : 'not_liable';
+  // An open question is no «not liable»: the configuration stands under it (`RegistrationQuestion`).
+  return config.registered || config.registrationOpen ? 'registered' : 'not_liable';
 }
 
 /** Read a `saldoActivities` array off any engine payload that carries one. */
@@ -313,6 +381,8 @@ export function readCodes(body: Record<string, unknown>): TaxCode[] {
     formLine: c.formLine == null ? '' : String(c.formLine),
     label: String(c.label ?? c.code ?? ''),
     validFrom: typeof c.validFrom === 'string' ? c.validFrom : undefined,
+    ...(typeof c.paperText === 'object' && c.paperText !== null ? { paperText: c.paperText as PaperText } : {}),
+    ...(typeof c.paperWords === 'object' && c.paperWords !== null ? { paperWords: c.paperWords as PaperText } : {}),
     archived: c.active === false,
   }));
 }

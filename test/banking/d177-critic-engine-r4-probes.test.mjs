@@ -18,6 +18,7 @@ import { getAuditLog } from '../../dist/core/ledger/auditLog.js';
 import { makeContext } from '../../dist/core/context.js';
 import { world, importLines, must, postedBill } from './bank-inbox-support.mjs';
 import { assertClaimInvariantHolds } from './bank-inbox-support.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 afterEach(assertClaimInvariantHolds);
 
@@ -27,7 +28,7 @@ const governed = (t, name, input, actor = 'agent') => runGoverned(deps(t, actor)
 const approve = (t, actionId) => getAction('approve_drafted_action').run(deps(t, 'studio'), { workspaceId: t.workspaceId, actionId });
 const rowOf = (t, id) => t.store.db.prepare('SELECT status, reject_reason, resolved_by, resolved_at, closed_by_link_id, pin_digest FROM agent_action WHERE id = ?').get(id);
 const accounts = (t, amountMinor, number = '6500') => ({ kind: 'accounts', legs: [{ accountId: t.acc(number), amountMinor }] });
-const addSecondSeat = (t) => t.store.db.prepare("INSERT INTO user (actor_id, kind, display_name, created_at) VALUES ('agent-zwei', 'agent', 'Zweiter Agent', '2026-07-01T00:00:00.000Z')").run();
+const addSecondSeat = (t) => fixtureDb(t.store).prepare("INSERT INTO user (actor_id, kind, display_name, created_at) VALUES ('agent-zwei', 'agent', 'Zweiter Agent', '2026-07-01T00:00:00.000Z')").run();
 
 function fee(t, key, amountMinor = 470) {
   return importLines(t, { statementId: `BS-${key}`, entries: [{ ref: key, amountMinor, cd: 'DBIT', name: 'Kartenterminal Beispiel AG', ustrd: `TERMINAL ${key}` }] }).lines[key];

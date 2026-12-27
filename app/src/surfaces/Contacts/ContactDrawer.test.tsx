@@ -11,6 +11,7 @@
  *   - a contact-linked completion asks the engine to log the OP5 activity and re-reads the timeline,
  *   - the A24 padlock: no `tasks.write` hides create/edit/snooze/cancel, and a refusal is surfaced.
  */
+import tasksDe from '../Tasks/messages.de-CH.json';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -255,6 +256,29 @@ describe('ContactDrawer task section, the five write verbs each have a touch-poi
     expect(await within(drawer).findByText('Serie beendet.')).toBeInTheDocument();
   });
 
+  it('gives a task to a person of this book by name, and an edit sends only that change', async () => {
+    const updateSpy = vi.fn<Handler>(() => ok({ taskId: 't1', task: {} }));
+    renderDrawer(
+      base({
+        tasks_update: updateSpy,
+        list_members: ok({ members: [{ userId: 'user_1', actorId: 'studio', displayName: 'Rahel Zumthor', email: null }, { userId: 'user_2', actorId: null, displayName: 'Luca Bernasconi', email: null }] }),
+      }),
+    );
+    const drawer = await openTasks();
+    const row = (await within(drawer).findByText('Rechnung nachfassen')).closest('li') as HTMLElement;
+    await taskAction(row, 'Bearbeiten');
+    const editor = within(drawer).getByRole('form', { name: /Aufgabe Rechnung nachfassen bearbeiten/ });
+    const field = within(editor).getByRole('combobox', { name: 'Zuständig' });
+    await waitFor(() => expect(field).toHaveTextContent('Rahel Zumthor'));
+    await userEvent.click(field);
+    await userEvent.click(screen.getByRole('option', { name: 'Luca Bernasconi' }));
+    // Nothing is booked here, so the save is edged ink and never the brass (D257).
+    expect(within(editor).getByRole('button', { name: 'Speichern' })).toHaveClass('btn--secondary');
+    await userEvent.click(within(editor).getByRole('button', { name: 'Speichern' }));
+    // The reminder of August has passed: sent again it would be refused, so it is not sent.
+    await waitFor(() => expect(updateSpy.mock.calls[0]?.[0].patch).toEqual({ assigneeUserId: 'user_2' }));
+  });
+
   it('snoozes a task with a reminder through tasks_snooze (US-E03.5)', async () => {
     const snoozeSpy = vi.fn<Handler>(() => ok({ task: {} }));
     renderDrawer(base({ tasks_snooze: snoozeSpy }));
@@ -327,8 +351,8 @@ describe('ContactDrawer task section, the A24 padlock', () => {
   });
 });
 
-describe('ContactDrawer task recurrence, preset picker + advanced escape hatch (K-48)', () => {
-  it('turns the "Monatlich" preset into FREQ=MONTHLY on the wire', async () => {
+describe('ContactDrawer task recurrence, in the words of Aufgaben, with any rule behind the last choice (K-48)', () => {
+  it('turns "Jeden Monat" into FREQ=MONTHLY on the wire', async () => {
     const createSpy = vi.fn<Handler>(() => ok({ taskId: 'new', task: {} }));
     renderDrawer(base({ tasks_create: createSpy }));
     const drawer = await openTasks();
@@ -338,7 +362,7 @@ describe('ContactDrawer task recurrence, preset picker + advanced escape hatch (
     const form = within(drawer).getByRole('form', { name: /Neue Aufgabe für Muster AG/ });
     await userEvent.type(within(form).getByLabelText('Titel'), 'Monatsabschluss');
     await userEvent.click(within(form).getByRole('combobox', { name: 'Wiederholung' }));
-    await userEvent.click(screen.getByRole('option', { name: 'Monatlich' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Jeden Monat' }));
     await userEvent.click(within(form).getByRole('button', { name: 'Speichern' }));
 
     await waitFor(() => expect(createSpy).toHaveBeenCalledOnce());
@@ -346,7 +370,7 @@ describe('ContactDrawer task recurrence, preset picker + advanced escape hatch (
     expect(createSpy.mock.calls[0][0]).toMatchObject({ recurrenceRule: 'FREQ=MONTHLY' });
   });
 
-  it('sends NO recurrence rule when the picker is set back to "Keine"', async () => {
+  it('sends NO recurrence rule when the picker is set back to "Nie"', async () => {
     const createSpy = vi.fn<Handler>(() => ok({ taskId: 'new', task: {} }));
     renderDrawer(base({ tasks_create: createSpy }));
     const drawer = await openTasks();
@@ -357,39 +381,39 @@ describe('ContactDrawer task recurrence, preset picker + advanced escape hatch (
     await userEvent.type(within(form).getByLabelText('Titel'), 'Einmalig');
     const picker = within(form).getByRole('combobox', { name: 'Wiederholung' });
     await userEvent.click(picker);
-    await userEvent.click(screen.getByRole('option', { name: 'Wöchentlich' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Jede Woche' }));
     await userEvent.click(picker);
-    await userEvent.click(screen.getByRole('option', { name: 'Keine' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Nie' }));
     await userEvent.click(within(form).getByRole('button', { name: 'Speichern' }));
 
     await waitFor(() => expect(createSpy).toHaveBeenCalledOnce());
-    // Keine clears the rule: the create call omits recurrenceRule entirely, not an empty string.
+    // Nie clears the rule: the create call omits recurrenceRule entirely, not an empty string.
     expect(createSpy.mock.calls[0][0].recurrenceRule).toBeUndefined();
   });
 
-  it('opens a complex stored rule in the "Erweitert" state, pre-filled, never discarded', async () => {
-    const complex = {
-      id: 'tc',
-      title: 'Serie',
-      assigneeUserId: 'studio',
-      status: 'open',
-      dueAt: '2026-09-01',
-      reminderAt: null,
-      snoozedUntil: null,
-      recurrenceRule: 'FREQ=WEEKLY;INTERVAL=2',
-      bucket: 'upcoming',
-    };
-    renderDrawer(base({ tasks_list: ok({ tasks: [complex] }) }));
+  it('reads an unusual stored rule out in words, and an edit of the title leaves it as it is', async () => {
+    const updateSpy = vi.fn<Handler>(() => ok({ taskId: 'tc', task: {} }));
+    const complex = { id: 'tc', title: 'Serie', assigneeUserId: 'studio', status: 'open', dueAt: '2026-09-01', reminderAt: null, snoozedUntil: null, recurrenceRule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO', bucket: 'upcoming' };
+    renderDrawer(base({ tasks_list: ok({ tasks: [complex] }), tasks_update: updateSpy }));
     const drawer = await openTasks();
     const row = (await within(drawer).findByText('Serie')).closest('li') as HTMLElement;
-
     await taskAction(row, 'Bearbeiten');
     const editor = within(drawer).getByRole('form', { name: /Aufgabe Serie bearbeiten/ });
-    // The raw rule survives into the advanced field (recognition over recall), and the picker sits on
-    // Erweitert rather than silently snapping to a preset that would drop the INTERVAL.
-    expect(within(editor).getByDisplayValue('FREQ=WEEKLY;INTERVAL=2')).toBeInTheDocument();
-    // The picker sits on the Erweitert (custom) state: the trigger shows that label rather than a preset.
-    expect(within(editor).getByRole('combobox', { name: 'Wiederholung' })).toHaveTextContent('Erweitert');
+    expect(within(editor).getByRole('combobox', { name: 'Wiederholung' })).toHaveTextContent('Alle 2 Wochen, am Montag');
+    await userEvent.type(within(editor).getByLabelText('Titel'), ' A');
+    await userEvent.click(within(editor).getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(updateSpy.mock.calls[0]?.[0].patch).toEqual({ title: 'Serie A' }));
+  });
+
+  it('a repeat without a due date names the missing date, as Aufgaben does', async () => {
+    renderDrawer(base({ tasks_create: { status: 422, body: { ok: false, error: 'recurrence_invalid', rule: 'FREQ=MONTHLY', reason: 'due_at_required' } } }));
+    const drawer = await openTasks();
+    await within(drawer).findByText('Rechnung nachfassen');
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Aufgabe anlegen' }));
+    const form = within(drawer).getByRole('form', { name: /Neue Aufgabe für Muster AG/ });
+    await userEvent.type(within(form).getByLabelText('Titel'), 'Monatsabschluss');
+    await userEvent.click(within(form).getByRole('button', { name: 'Speichern' }));
+    expect(await within(drawer).findByText(tasksDe.tasks.error.recurrence_needs_due)).toBeInTheDocument();
   });
 
   it('saves the raw RRULE typed into the "Erweitert" field verbatim', async () => {

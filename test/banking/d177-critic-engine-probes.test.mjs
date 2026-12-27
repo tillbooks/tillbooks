@@ -22,6 +22,7 @@ import { settingsSet } from '../../dist/core/settings/index.js';
 import { world, importLines, must, refused, legs as entryLegs } from './bank-inbox-support.mjs';
 import { assertClaimInvariantHolds } from './bank-inbox-support.mjs';
 import { chainedOpening } from './e2-adapt.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 afterEach(assertClaimInvariantHolds);
 
@@ -91,7 +92,7 @@ test('[FINDING D177-C2] a book_bank_line settlement draft naming no document pas
 
 test('[PROBE, remedied C4] supersede stays within one actor: a second governed seat\'s draft leaves the first seat\'s Vorschlag pending', () => {
   const t = factorWorld();
-  t.store.db.prepare("INSERT INTO user (actor_id, kind, display_name, created_at) VALUES ('agent-zwei', 'agent', 'Zweiter Agent', '2026-07-01T00:00:00.000Z')").run();
+  fixtureDb(t.store).prepare("INSERT INTO user (actor_id, kind, display_name, created_at) VALUES ('agent-zwei', 'agent', 'Zweiter Agent', '2026-07-01T00:00:00.000Z')").run();
   const line = feeLine(t);
   const first = must(goodBook(t, line, 'x-1'));
   const second = governed(t, 'ignore_bank_line', { bankTxnId: line, reason: 'duplicate', idempotencyKey: 'x-2' }, 'agent-zwei');

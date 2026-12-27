@@ -271,6 +271,11 @@ describe('DetailDrawer, width (K-30)', () => {
     expect(css).toMatch(/\.drawer\s*\{[^}]*width:\s*min\(var\(--drawer-width\),\s*100%\)/);
     expect(css).toMatch(/\.drawer\[data-width='wide'\]\s*\{[^}]*--drawer-width:\s*720px/);
   });
+
+  it('wraps the action row, so more acts than the panel is wide never push the first one off its left edge', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/components/DetailDrawer.css'), 'utf8');
+    expect(css).toMatch(/\.drawer-foot\s*\{[^}]*flex-wrap:\s*wrap/);
+  });
 });
 
 describe('DetailDrawer, the overlay tier (K-28)', () => {

@@ -19,6 +19,7 @@
  * at `check`, so no bulk path books it. §H-TENANT on every query.
  */
 
+import { normalizeText } from '../text/normalize.js';
 import type { WorkspaceContext } from '../context.js';
 import { resolveRole, isRejection } from '../payments/accounts.js';
 import { decideModel, latestModelDecisions } from '../voice/index.js';
@@ -111,8 +112,7 @@ export function modelCandidateBase(ctx: WorkspaceContext): ModelCandidateBase {
 }
 
 function fold(s: string | null | undefined): string {
-  return (s ?? '')
-    .normalize('NFD')
+  return normalizeText(s ?? '', 'NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase();
 }
@@ -123,22 +123,16 @@ function wordsOf(s: string): string[] {
     .filter((w) => w.length >= 3);
 }
 
-/** The length of the prefix two words share. */
-function commonPrefix(a: string, b: string): number {
-  let i = 0;
-  while (i < a.length && i < b.length && a[i] === b[i]) i += 1;
-  return i;
-}
-
 /**
  * How many words of an account name the line shares: a whole word, or a common stem of 4+ letters
  * ("Büromaterial" meets "Bürokosten" on "buro"). German compounds share stems, not whole words.
  */
 function overlap(lineWords: readonly string[], accountName: string): number {
+  // Two sets and not each word against each (D361): 5,000 words against 5,000 took a third of a second.
+  const whole = new Set(lineWords);
+  const starts = new Set(lineWords.filter((w) => w.length >= 4).map((w) => w.slice(0, 4)));
   let n = 0;
-  for (const a of wordsOf(accountName)) {
-    if (lineWords.some((w) => w === a || commonPrefix(w, a) >= 4)) n += 1;
-  }
+  for (const a of wordsOf(accountName)) if (whole.has(a) || (a.length >= 4 && starts.has(a.slice(0, 4)))) n += 1;
   return n;
 }
 

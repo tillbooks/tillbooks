@@ -225,6 +225,21 @@ export function classifyNavigation(url, port) {
   return 'block';
 }
 
+/**
+ * The links to an agent app the Studio may ask for (`tillAgent`, the owner's answer of 26.12.2026), and nothing else: each
+ * opens the app with a question filled in, the person sends it there. One parameter, the question, percent-coded.
+ * The same list stands in TillApp.swift and in app/src/app/agent/agentApp.ts.
+ */
+export const AGENT_LINKS = Object.freeze(['claude://claude.ai/new?q=', 'claude-cli://open?q=', 'codex://threads/new?prompt=', 'cursor://anysphere.cursor-deeplink/prompt?text=']);
+const AGENT_LINK_MAX = 13_000;
+
+/** Is this address one of those links, whole and with its question only? */
+export function isAgentLink(address) {
+  if (typeof address !== 'string' || address.length > AGENT_LINK_MAX) return false;
+  const start = AGENT_LINKS.find((s) => address.startsWith(s));
+  return start !== undefined && /^(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-Fa-f]{2})+$/.test(address.slice(start.length));
+}
+
 /** May a message from this frame reach the app? Only the main frame of our own Studio origin. */
 export function isTrustedSender({ isMainFrame, url }, port) {
   return isMainFrame === true && isStudioUrl(url, port) && new URL(url).hostname === '127.0.0.1';

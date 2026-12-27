@@ -114,7 +114,7 @@ test('D3: a credit note of an issued Mandat invoice, then July bills and June an
   assert.equal(g.ok, true, j(g));
   const iss = w.call('issue_invoice', { invoiceId: g.invoiceId, idempotencyKey: 'd3-i' });
   assert.equal(iss.ok, true, j(iss));
-  const cn = w.call('create_credit_note', { fromInvoiceId: g.invoiceId, positions: [2], idempotencyKey: 'd3-cn' });
+  const cn = w.call('create_credit_note', { fromInvoiceId: g.invoiceId, idempotencyKey: 'd3-cn' });
   assert.equal(cn.ok, true, j(cn));
   approvedEntry(w, 30, '2026-06-20');
   w.state.t = '2026-08-02T09:00:00.000Z';

@@ -88,13 +88,13 @@ export const BANK_TARGET_REFUSALS: Readonly<Record<string, BankTargetSentence>> 
   },
   /**
    * Not a code of its own: the sentence of `unsupported` with `reason: 'foreign_currency_settlement'`.
-   * A14 books a payment in the base currency, so a Guthaben or a settlement from a Bankkonto in another
-   * currency would leave the account's ledger in francs; booked as an Anzahlung or to accounts it books
+   * A14 books a payment in the base currency, so a Guthaben from a Bankkonto in another currency is not taken
+   * here (open documents in that currency are settled); booked as an Anzahlung or to accounts it books
    * in the account's own currency.
    */
   foreign_currency_settlement: {
-    en: 'A payment on a bank account in another currency cannot settle open items or become a Guthaben here: book it as an Anzahlung or to accounts.',
-    'de-CH': 'Eine Zahlung auf einem Bankkonto in einer anderen Währung kann hier keine offenen Posten begleichen und kein Guthaben werden: Buche sie als Anzahlung oder auf Konten.',
+    en: 'A payment on a bank account in another currency cannot become a Guthaben here: book it as an Anzahlung or to accounts.',
+    'de-CH': 'Eine Zahlung auf einem Bankkonto in einer anderen Währung kann hier kein Guthaben werden: Buche sie als Anzahlung oder auf Konten.',
   },
   fx_ack_required: {
     en: 'Books the counter-leg in the card\'s currency at the rate the bank applied. Confirm this to book it.',
@@ -127,9 +127,8 @@ export function bankTargetRefusal(code: string, params: Record<string, unknown> 
 }
 
 /**
- * D178 E3: `unsupported` for an A14 settlement (a Guthaben, several documents) from a Bankkonto that is
- * not in the base currency. A14 books a payment in the base currency, so its bank leg could never carry
- * the line's own amount; refused by name before anything is written, with the two paths that do work.
+ * D178 E3: `unsupported` for a Guthaben from a Bankkonto that is not in the base currency.
+ * A14 books a payment in the base currency; refused by name before anything is written, with the two paths that do work.
  */
 export function foreignCurrencySettlementRefusal(params: Record<string, unknown>): Err {
   return err('unsupported', { ...params, reason: 'foreign_currency_settlement', sentence: BANK_TARGET_REFUSALS['foreign_currency_settlement'] });

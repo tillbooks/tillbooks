@@ -3,6 +3,40 @@
     "creditorPayments": "Creditor payments"
   },
   "pay": {
+    "noBill": {
+      "title": "Payment without a bill",
+      "close": "Close",
+      "book": "Book for payment",
+      "payee": "Payee",
+      "choosePayee": "Choose a payee",
+      "purpose": "Purpose",
+      "account": "Contra account",
+      "amount": "Amount",
+      "currency": "Currency",
+      "date": "Date",
+      "due": "Pay on",
+      "reference": "Reference or message",
+      "needsApproval": "This amount needs a second person to approve it.",
+      "draft": "Keep as a draft",
+      "chooseAccount": "Choose an account",
+      "missing": "Still missing: {field}"
+    },
+    "papers": {
+      "title": "Papers before payment",
+      "ask": "Ask for a paper",
+      "askDo": "Ask",
+      "name": "Name, for example insurance certificate",
+      "missing": "Missing",
+      "there": "Received",
+      "until": "Received, valid until {date}",
+      "expired": "Ran out on {date}",
+      "arrived": "Record as received",
+      "arrivedDo": "Record",
+      "validUntil": "Valid until",
+      "drop": "Stop asking for it",
+      "cancel": "Cancel",
+      "changeUntil": "Change validity"
+    },
     "title": "Creditor payments",
     "error": {
       "permission_denied": "You do not have permission to view payment runs.",
@@ -16,7 +50,7 @@
       "mixed_currency": "A run has one currency. Pick bills in one currency.",
       "bill_on_hold": "A chosen bill is on hold. Release it or untick it.",
       "direct_debit_supplier": "This vendor collects by direct debit. The bill belongs in no run.",
-      "vendor_on_hold": "This vendor has a payment hold.",
+      "vendor_on_hold": "Payment hold: {vendor}. Take the bill out of the run.",
       "iban_change_pending": "The vendor's IBAN changed and waits for your confirmation.",
       "iban_unconfirmed": "The vendor's IBAN is not confirmed yet.",
       "invalid_amount": "The amount must be above 0 and at most the open amount.",
@@ -26,6 +60,7 @@
       "not_in_batch": "This bill is not in this run.",
       "debtor_agent_unknown": "The debit account is not a Swiss or Liechtenstein account. Pick another.",
       "invalid_scor_reference": "A bill's RF reference is invalid. Correct it on the bill.",
+      "nothing_to_transfer": "The open credit notes cover every bill you chose. There is nothing to transfer.",
       "text_outside_charset": "A name or message holds characters the bank does not accept.",
       "person_only": "Only a person confirms an IBAN.",
       "nothing_to_confirm": "This IBAN is already confirmed.",
@@ -33,19 +68,34 @@
       "needs_release": "This run needs a second person's release before its file is made.",
       "release_by_creator": "Whoever created the run does not release it. A second person releases it.",
       "already_released": "This run is already released.",
-      "skonto_window_closed": "The Skonto window closed on {until}. Pay the full amount, or state the reason below if the supplier granted the Skonto anyway."
+      "skonto_window_closed": "The Skonto window closed on {until}. Pay the full amount, or state the reason below if the supplier granted the Skonto anyway.",
+      "credits_do_not_cover": "The credit notes no longer cover every bill you chose. Nothing was set off.",
+      "preview_stale": "Something changed since this was shown. Nothing was written, and the amounts were read again.",
+      "run_without_transfer": "This run transferred nothing. Take the set-off back to pay its bills.",
+      "already_sent": "The advice is already marked as sent.",
+      "period_locked": "The month is locked. Nothing was changed."
     },
     "empty": {
       "title": "Nothing to pay.",
       "hint": "There are no open creditor bills right now.",
-      "toBills": "Go to vendor bills"
+      "toBills": "Go to vendor bills",
+      "inRun": "The open bills are already in a payment run."
     },
     "selectBills": "Select bills",
     "selectOne": "Select {vendor}",
     "suggest": {
       "one": "Suggestion: 1 payment due by {date}, {total}.",
       "other": "Suggestion: {n} payments due by {date}, {total}.",
-      "take": "Select the due bills"
+      "take": "Select the due bills",
+      "left": "Not in the proposal:",
+      "cause": {
+        "filtered": "Hidden by a column filter",
+        "other_currency": "Other currency",
+        "not_approved": "Waiting for approval",
+        "approval_rejected": "Approval declined",
+        "draft": "Draft, not booked",
+        "undated": "No due date"
+      }
     },
     "column": {
       "vendor": "Vendor",
@@ -60,9 +110,11 @@
     "status": {
       "alreadyBatched": "Already in a payment run",
       "draft": "Draft",
-      "generated": "Generated",
+      "generated": "Not paid yet",
       "paid": "Paid",
-      "discarded": "Discarded"
+      "discarded": "Discarded",
+      "set_off": "Set off",
+      "taken_back": "Taken back"
     },
     "needsCreditorIban": "Vendor IBAN missing",
     "addCreditorIban": "Add IBAN",
@@ -101,8 +153,10 @@
     "generate": "Generate pain.001",
     "generating": "Generating…",
     "needsCapability": "Requires the payments capability",
-    "valid": "File is valid",
-    "summary": "{n} payments, {total}, execution {date}.",
+    "summary": {
+      "one": "1 payment, {total}, execution {date}",
+      "other": "{n} payments, {total}, execution {date}"
+    },
     "download": "Download file",
     "transmitNote": {
       "manual": "This file is not sent automatically: upload it to your e-banking yourself.",
@@ -118,10 +172,21 @@
     },
     "valueDate": "Value date",
     "cancel": "Cancel",
-    "newBatch": "New payment run",
-    "paidOn": "Paid on {date}.",
+    "paidOn": "Paid on {date}",
     "toBillsLink": "Go to vendor bills",
     "pickAccountInCurrency": "Choose an account in {currency}",
+    "saved": {
+      "label": "Selection",
+      "none": "None",
+      "mine": "Mine",
+      "shared": "Shared",
+      "save": "Save selection",
+      "saveContext": "Filter and search",
+      "name": "Name of the selection",
+      "saveAction": "Save",
+      "cancel": "Cancel",
+      "delete": "Delete selection"
+    },
     "filter": {
       "search": "Search payments",
       "due": "Due",
@@ -160,7 +225,10 @@
       "newIban": "new IBAN",
       "partial": "part payment",
       "release": "Release the run",
-      "skonto": "Skonto {amount}"
+      "skonto": "Skonto {amount}",
+      "discardRun": "Discard run",
+      "more": "More for the run of {date}",
+      "file": "Download payment file"
     },
     "discard": {
       "title": "Discard this payment run?",
@@ -176,6 +244,10 @@
       "plan": "Payment planning"
     },
     "plan": {
+      "account": "Account",
+      "allAccounts": "All accounts",
+      "needsFloor": "Enter the minimum balance as an amount.",
+      "needsOneAccount": "Payments leave from one account. Choose one.",
       "denied": "You do not have permission to see liquidity planning.",
       "empty": {
         "noBank": "No bank account in this currency.",
@@ -187,7 +259,9 @@
       "horizonDays": "{days} days",
       "propose": "Compute proposal",
       "proposing": "Computing…",
-      "excluded": "{n} items are not included: {reasons}.",
+      "excluded": "{n} not counted",
+      "vatNoPeriod": "VAT without a period: {amount} deducted",
+      "vatOpenIn": "VAT {periods}: {amount} deducted",
       "resultTitle": "Payment proposal",
       "skontoCaptured": "Skonto possible",
       "lateInterest": "Default interest",
@@ -218,12 +292,12 @@
       "draft": "Draft payment runs",
       "drafting": "Drafting…",
       "repropose": "Recompute",
-      "draftedNote": "These payment runs are drafts. Nothing has been paid or sent.",
       "batchLine": "{n} payments, {total}, execution {date}",
       "generate": "Create pain.001",
       "notDraftedTitle": "Not taken into a payment run:",
       "notDrafted": {
-        "skonto_needs_reduced_amount": "Skonto possible: {amount} until {date}; TILL cannot book the deduction yet.",
+        "skonto_refused": "TILL cannot take off the Skonto of {amount} (until {date}) here.",
+        "skonto_needs_reduced_amount": "Skonto possible: {amount} until {date}. Recompute.",
         "needs_creditor_iban": "Supplier IBAN missing",
         "needs_qrr_reference": "QR reference missing",
         "invalid_reference": "Reference does not match the IBAN",
@@ -239,10 +313,11 @@
         "iban_change_pending": "New IBAN waiting for confirmation",
         "iban_unconfirmed": "IBAN not confirmed yet",
         "text_too_long": "Name or message too long for the bank",
+        "covered_by_credit": "Covered by credit notes",
         "text_outside_charset": "Characters the bank does not accept",
         "invalid_creditor_address": "Supplier address not valid"
       },
-      "inputsTitle": "What the planning also needs",
+      "inputsTitle": "Planned payments and Skonto",
       "skontoTitle": "Skonto terms",
       "noSkonto": "No Skonto terms recorded yet. TILL never assumes a Skonto you did not record.",
       "skontoNone": "No Skonto",
@@ -250,7 +325,6 @@
       "skontoUntil": "{rate} % until {date}",
       "addSkonto": "Record Skonto",
       "flowsTitle": "Planned payments",
-      "noFlows": "No planned payment yet, for example rent or salaries.",
       "recurrence": {
         "once": "once on {date}",
         "monthly": "monthly from {date}",
@@ -277,6 +351,9 @@
       "skontoScopeBill": "This bill only",
       "skontoRate": "Skonto in %",
       "skontoDays": "Within days of the bill date",
+      "secondRate": "Second step in %",
+      "secondDays": "Second step within days",
+      "secondUntil": "Second step by",
       "skontoUntilLabel": "Payment received by",
       "flowDialogTitle": "Add planned payment",
       "flowLabel": "Label",
@@ -296,7 +373,7 @@
         "reason": "Why"
       },
       "reason": {
-        "skonto_captured": "Skonto possible: {skonto}, last day; TILL cannot book the deduction yet",
+        "skonto_captured": "Skonto possible: {skonto}",
         "on_time_latest": "Last day before due",
         "skonto_forgone_floor": "Skonto skipped: the minimum balance does not allow it",
         "skonto_forgone_search_limit": "Skonto skipped: search stopped early",
@@ -304,7 +381,7 @@
         "deferred_floor": "Not payable in the period, default interest at least {interest}",
         "not_due_in_horizon": "Due only after the period",
         "already_overdue": "Already overdue: paid on the first possible day, default interest {interest}",
-        "skonto_remainder": "Open Skonto remainder: TILL cannot write it off yet. Not paid.",
+        "skonto_remainder": "Open Skonto remainder: not paid.",
         "late_floor_one": "1 day late because of the minimum balance, default interest {interest}"
       },
       "chart": {
@@ -340,9 +417,8 @@
         "vat": "VAT"
       },
       "conservative": {
-        "title": "Deducted to be safe",
         "vat_unattributed": "VAT that cannot be assigned to an exact period: {amount}, deducted on {date} to be safe.",
-        "vat_input_not_settled": "Input VAT not settled ({period}): {amount} deducted on {date} to be safe. Close the VAT period (post the settlement) and the amount drops away.",
+        "vat_input_not_settled": "VAT {period} is overdue and deducted on {date}. If you have already paid it, post the settlement of that period.",
         "vat_return_refused": "VAT {period}: TILL cannot compute this return yet. The tax booked, {amount}, is deducted on {date} to be safe."
       },
       "floorBreach": {
@@ -365,27 +441,48 @@
       },
       "uploadBy": "Upload the file by {date} at the latest, or the payment arrives late.",
       "excludedReason": {
-        "other_currency": "another currency",
-        "no_due_date": "no due date",
-        "overdue_beyond_history": "later than ever before",
-        "overdue_no_history": "overdue with no payment history",
-        "credit_balance": "credit notes",
-        "customer_credit": "customer credits",
-        "skonto_remainder": "open Skonto remainders",
-        "run_item_missing": "unreadable payment-run items",
+        "other_currency": "Another currency",
+        "no_due_date": "No due date",
+        "overdue_beyond_history": "Later than ever before",
+        "overdue_no_history": "Overdue with no payment history",
+        "credit_balance": "Credit notes",
+        "customer_credit": "Customer credits",
+        "skonto_remainder": "Open Skonto remainders",
+        "run_item_missing": "Unreadable payment-run items",
         "vat_not_configured": "VAT not set up",
         "vat_period_not_started": "VAT of a period not yet started (recurring invoices only)",
-        "vat_period_overdue": "overdue VAT period",
+        "vat_period_overdue": "Overdue VAT period",
         "vat_unattributed": "VAT on the books that cannot be assigned to a period",
         "vat_due_beyond_horizon": "VAT of a period due after the forecast window",
         "unsupported": "VAT return TILL cannot compute yet (cash accounting)",
-        "vat_period_filed_payment_unknown": "filed VAT period whose payment TILL cannot see (net tax rate method)",
-        "other_account": "on another account",
-        "other": "another reason"
+        "vat_period_filed_payment_unknown": "Filed VAT period whose payment TILL cannot see (net tax rate method)",
+        "planned_purchase_late": "Planned purchase, its day has passed",
+        "tax_code_unreadable": "Planned purchase, its VAT code is no longer valid",
+        "other_account": "On another account",
+        "serie_refused": "A recurring invoice that cannot be made as it stands (e.g. no VAT code)",
+        "serie_paused_unpaid": "A recurring invoice that pauses because an invoice is unpaid",
+        "other": "Another reason"
+      },
+      "skontoCause": {
+        "period_locked": "Skonto of {amount} cannot be booked: the month of the payment is locked.",
+        "needs_fx_rate": "Skonto of {amount} cannot be booked: the exchange rate is missing or too old.",
+        "needs_account": "Skonto of {amount} cannot be booked: an account for it is missing or archived.",
+        "archived_tax_code": "Skonto of {amount} cannot be booked: the bill's tax code is switched off.",
+        "missing_cost_centre": "Skonto of {amount} cannot be booked: a line of the booking needs a cost centre and has none.",
+        "over_credit": "Skonto of {amount} cannot be booked: together with the credit notes it would be more than the bill.",
+        "vat_filed": "Skonto of {amount} cannot be booked: the VAT for the month of the payment is already filed."
       }
     },
     "partFor": "Amount for {vendor}",
     "partInvalid": "An amount from 0.01 up to the open amount",
+    "openCredits": "Open credit notes: {list}",
+    "openCredit": "{vendor}, {ref} of {date}, {amount}",
+    "openCreditNoRef": "{vendor}, of {date}, {amount}",
+    "setOff": {
+      "done": "Credit notes set off: {list}",
+      "noSkonto": "Discount not taken: {list}",
+      "prepayments": "Open prepayments: {list}"
+    },
     "movedHint": "Next banking day: {date}",
     "conversion": {
       "confirm": "The bank converts to {currency}: create anyway"
@@ -453,12 +550,50 @@
       "copy": "Copy advice",
       "copied": "Copied"
     },
-    "dateFor": "Execution date for {vendor}"
+    "dateFor": "Execution date for {vendor}",
+    "partDue": "Only the part that is due",
+    "credits": {
+      "title": "Credit notes",
+      "transfer": "To transfer",
+      "on": "{credit} on {bill}",
+      "noNumber": "Credit note without a number",
+      "billNoNumber": "bill without a number",
+      "left": "{credit}, still open"
+    },
+    "settled": {
+      "act": "Set off",
+      "working": "Setting off…",
+      "done": "{bills} set off with {credits}.",
+      "bill": "1 bill",
+      "bills": "{n} bills",
+      "credit": "1 credit note",
+      "credits": "{n} credit notes",
+      "undo": "Take back the set-off",
+      "undone": "Set-off taken back.",
+      "on": "{credit} of {date}"
+    },
+    "steps": {
+      "file": "File",
+      "advice": "Advice",
+      "paid": "Paid",
+      "settled": "Set off",
+      "label": "Steps"
+    },
+    "advice": {
+      "sent": "Mark as sent",
+      "reopen": "Reopen the advice",
+      "reopened": "Advice open again.",
+      "toldOne": "1 supplier told.",
+      "toldMany": "{n} suppliers told.",
+      "openOne": "Advice open: 1 supplier",
+      "openMany": "Advice open: {n} suppliers",
+      "toldBy": "Sent on {date}, {who}"
+    }
   },
   "help": {
     "CreditorPayments": {
       "title": "Creditor payments",
-      "body": "Here you select open vendor bills and generate a payment file your e-banking reads. TILL transfers nothing itself: you download the file and release it at your bank. Only once the bank has executed do you mark the batch as paid here; only then do the bills count as settled.",
+      "body": "Here you select open vendor bills and generate a payment file your e-banking reads. TILL transfers nothing itself: you download the file and release it at your bank. Only once the bank has executed do you mark the batch as paid here; only then do the bills count as settled.\n\nSave a filter you use often under a name. Choose it again and the matching bills are ticked. For a bill due in parts, the run proposes the part that is due.",
       "concepts": [],
       "docsPath": "swiss/qr-bill"
     }

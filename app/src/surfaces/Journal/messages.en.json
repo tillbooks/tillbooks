@@ -1,35 +1,8 @@
 {
   "journal": {
     "title": "Journal",
-    "empty": "No entries yet.",
-    "emptyHint": "Entries appear here once you record the first one.",
-    "emptyAction": "Record your first entry",
-    "noMatch": "No entries match these filters.",
-    "noMatchHint": "The filters hide every entry. Widen the date range or clear them.",
     "noWorkspaceHint": "The journal belongs to a workspace. Create one first.",
     "newEntry": "New entry",
-    "openEntry": "Open entry {label}",
-    "booked": "In the books",
-    "reversalTag": "Reversal",
-    "filters": {
-      "from": "From",
-      "to": "To",
-      "number": "Voucher no.",
-      "account": "Account",
-      "source": "Source",
-      "status": "Status",
-      "apply": "Apply filters",
-      "clear": "Clear filters"
-    },
-    "columns": {
-      "date": "Date",
-      "number": "Voucher no.",
-      "ref": "Reference",
-      "description": "Description",
-      "amount": "Amount",
-      "source": "Source",
-      "status": "Status"
-    },
     "source": {
       "manual": "Manual",
       "invoice": "Invoice",
@@ -56,12 +29,243 @@
       "vat_settlement": "VAT settlement",
       "pos": "Counter sale"
     },
-    "reversedTag": "Reversed",
-    "openReversed": "Open reversed entry {label}",
-    "openReversal": "Open reversal {label}",
-    "tablist": "Journal views",
     "tab": {
       "live": "Journal"
+    },
+    "empty": "No entries in {period}.",
+    "emptyRange": "No entries from {period}.",
+    "noMatch": "No entry matches.",
+    "clearFilter": "Clear filters",
+    "clearFilters": "Clear all filters",
+    "drafts": "Drafts",
+    "draftsChip": "Drafts up to {date}",
+    "search": "Search entries",
+    "searchIn": "Number, text, amount, account, date",
+    "searchClose": "Close search",
+    "accountChip": "Account {number}",
+    "more": "More",
+    "export": "Export journal",
+    "archive": "Archive (former system)",
+    "undo": "Undo",
+    "edit": "Edit draft",
+    "deleteDraft": "Delete draft",
+    "attach": "Attach receipt",
+    "missing": "missing",
+    "missingAttach": "Receipt missing, attach one",
+    "missingOne": "{count} missing",
+    "missingMany": "{count} missing",
+    "receipt": "Show receipt",
+    "receipts": "Show {count} receipts",
+    "receiptThere": "with receipt",
+    "not": "not {what}",
+    "noteOne": "{count} note",
+    "noteMany": "{count} notes",
+    "moreAccount": "one more account",
+    "moreAccounts": "{count} more accounts",
+    "sumOf": "Sum of {count} entries",
+    "showMore": "{count} more of {total}",
+    "width": "Width of {column}",
+    "vatShare": "VAT share",
+    "fx": "{amount} at {rate}",
+    "fxMixed": "{amount}, several rates",
+    "reversedBy": "Reversed by {number} on {date}",
+    "reversalOf": "Reversal of {number} of {date}",
+    "reversedAlready": "Already reversed by {number}.",
+    "ownedElsewhere": "This entry is reversed where it came from.",
+    "reverseOn": "Reverse on",
+    "reverseDate": "Date of the reversal",
+    "bookedAt": "Booked on {date} at {time}",
+    "reversalTag": "Reversal",
+    "reversedTag": "reversed",
+    "warned": {
+      "costCentre": "Booked without a cost centre: {accounts}.",
+      "partner": "Booked without a partner company: {accounts}.",
+      "manual": "Booked by hand on a group account: {accounts}."
+    },
+    "said": {
+      "posted": "Booked",
+      "postedAs": "Booked as {number}",
+      "reversed": "{number} reversed by {by}",
+      "draftDeleted": "Draft deleted",
+      "draftBack": "Draft restored",
+      "draftBackBare": "Draft restored without its receipt.",
+      "failed": "That did not work. Try again.",
+      "noted": "Note saved",
+      "attached": "Receipt attached",
+      "cleared": "Filters cleared",
+      "exportFailed": "The export did not work. Try again.",
+      "changed": "The draft has changed in the meantime. Check it, then post.",
+      "moreFailed": "More bookings could not be loaded. Try again."
+    },
+    "note": {
+      "label": "Note",
+      "placeholder": "Note, Enter saves",
+      "failed": "The note was not saved. Try again.",
+      "withheld": "Note not visible to you"
+    },
+    "period": {
+      "label": "Period: {period}",
+      "menu": "Choose the period",
+      "quarter": "Q{n} {year}",
+      "range": "{from} to {to}",
+      "from": "From",
+      "to": "To"
+    },
+    "columns": {
+      "date": "Date",
+      "ref": "Reference",
+      "description": "Description",
+      "number": "No.",
+      "entry": "Entry",
+      "receipt": "Receipt",
+      "amount": "Amount {currency}"
+    },
+    "kind": {
+      "manual": {
+        "one": "Manual",
+        "many": "manual entries"
+      },
+      "invoice": {
+        "one": "Invoice",
+        "many": "invoices"
+      },
+      "payment": {
+        "one": "Payment",
+        "many": "payments"
+      },
+      "import": {
+        "one": "Import",
+        "many": "imported entries"
+      },
+      "agent": {
+        "one": "Agent",
+        "many": "entries by the agent"
+      },
+      "reversal": {
+        "one": "Reversal",
+        "many": "reversals"
+      },
+      "close": {
+        "one": "Close",
+        "many": "closing entries"
+      },
+      "fx": {
+        "one": "Foreign currency",
+        "many": "currency adjustments"
+      },
+      "purchase": {
+        "one": "Vendor bill",
+        "many": "vendor bills"
+      },
+      "dunning": {
+        "one": "Dunning fee",
+        "many": "dunning fees"
+      },
+      "credit_note": {
+        "one": "Credit note",
+        "many": "credit notes"
+      },
+      "camt": {
+        "one": "Bank reconciliation",
+        "many": "bank entries"
+      },
+      "stock": {
+        "one": "Stock valuation",
+        "many": "stock valuations"
+      },
+      "landed_cost": {
+        "one": "Landed cost",
+        "many": "landed costs"
+      },
+      "expense_claim": {
+        "one": "Expense claim",
+        "many": "expense claims"
+      },
+      "asset_acquisition": {
+        "one": "Asset acquisition",
+        "many": "asset acquisitions"
+      },
+      "asset_depreciation": {
+        "one": "Depreciation",
+        "many": "depreciations"
+      },
+      "asset_disposal": {
+        "one": "Asset disposal",
+        "many": "asset disposals"
+      },
+      "asset_private_share": {
+        "one": "Private share",
+        "many": "private shares"
+      },
+      "inventory_valuation": {
+        "one": "Inventory valuation",
+        "many": "inventory valuations"
+      },
+      "accrual": {
+        "one": "Accrual",
+        "many": "accruals"
+      },
+      "provision": {
+        "one": "Provision",
+        "many": "provisions"
+      },
+      "vat_settlement": {
+        "one": "VAT settlement",
+        "many": "VAT settlements"
+      },
+      "pos": {
+        "one": "Counter sale",
+        "many": "counter sales"
+      },
+      "payment_in": {
+        "one": "Payment received",
+        "many": "payments received"
+      },
+      "payment_out": {
+        "one": "Payment sent",
+        "many": "payments sent"
+      },
+      "settlement": {
+        "one": "Card payment",
+        "many": "card payments"
+      },
+      "wage": {
+        "one": "Wage",
+        "many": "wages"
+      },
+      "cash": {
+        "one": "Cash",
+        "many": "cash entries"
+      }
+    },
+    "from": {
+      "document": "Invoice",
+      "vendor_bill": "Vendor bill",
+      "vendor_credit": "Vendor credit",
+      "settlement": "Card payments",
+      "payroll": "Wages",
+      "bank_line": "Bank line",
+      "payment": "Payment",
+      "expense_claim": "Expense claim",
+      "asset": "Asset",
+      "depreciation_run": "Depreciation run",
+      "cash": "Cash",
+      "vat_settlement": "VAT settlement",
+      "dunning_run": "Dunning run",
+      "fx_revaluation": "Currency revaluation",
+      "of": "of {date}"
+    },
+    "emptyYear": "No entries in {period}.",
+    "failed": "The journal could not be loaded.",
+    "failedWhy": "The connection to the ledger broke off. What is booked stays booked.",
+    "again": "Load again",
+    "missingAll": "all missing",
+    "bookedAtTime": "Booked {time}",
+    "clearSearch": "Clear search",
+    "filters": {
+      "from": "From",
+      "to": "To",
+      "apply": "Apply filters"
     }
   },
   "entry": {
@@ -72,6 +276,15 @@
     "fx": {
       "note": "Foreign currency: {amount} at rate {rate} is {base} in the books.",
       "mixed": "This entry carries more than one currency or rate. Shown: {amount} at rate {rate}, {base} in the books. Check the lines one by one."
+    },
+    "draftChanged": "The stored draft is different by now.",
+    "draftGone": "This draft no longer exists: it was deleted or booked.",
+    "draftReload": "Load the new version",
+    "draftKeepMine": "Save my entries as a separate draft",
+    "unkept": {
+      "account": "Line {number} has no account. Choose one or remove the line.",
+      "amount": "The amount in line {number} cannot be read.",
+      "satz": "The amount cannot be read."
     },
     "periodLocked": "This period is locked.",
     "periodLockedWayOut": "To post this entry, change the booking date to {date}, the nearest open period. Your entered lines are kept.",
@@ -118,11 +331,17 @@
       "reverse_payment": "This entry belongs to a payment: reverse the payment under Payments.",
       "reopen_bank_line_done": "This entry came from a bank line and is already reversed. Decide the line under Bank.",
       "vat_settlement_reverse": "This entry belongs to a VAT settlement: reverse the settlement under VAT.",
-      "accrual_reverse": "This entry belongs to an accrual: reverse the accrual under Periods.",
-      "provision_reverse": "This entry belongs to a provision: reverse the provision under Periods.",
-      "provision_release_reverse": "This entry releases a provision: take the release back under Periods.",
-      "fx_revaluation_reverse": "This entry belongs to a currency revaluation: reverse the revaluation under Foreign currency.",
+      "accrual_reverse": "This entry belongs to an accrual: reverse the accrual under Closing.",
+      "provision_reverse": "This entry belongs to a provision: reverse the provision under Closing.",
+      "provision_release_reverse": "This entry releases a provision: take the release back under Closing.",
+      "fx_revaluation_reverse": "This entry belongs to a currency revaluation: reverse the revaluation under Closing.",
       "void_vendor_bill": "This entry belongs to a vendor bill: void the bill under Vendor bills.",
+      "apply_supplier_prepayment": "This reversal undid the set-off of a prepayment. To make it count again, set the prepayment off anew under Vendor bills.",
+      "refund_supplier_prepayment": "This reversal undid the refund of a prepayment. To make it count again, record the refund anew under Vendor bills.",
+      "write_off_supplier_prepayment": "This reversal undid the write-off of a prepayment. To make it count again, have your agent book it anew.",
+      "release_supplier_prepayment_application": "This entry belongs to the set-off of a prepayment. Take it back under Vendor bills: open the bill and choose Undo on the line of the prepayment.",
+      "release_supplier_prepayment_use": "This entry belongs to the refund or write-off of a prepayment and has an exchange difference beside it. Your agent takes both back together.",
+      "refund_vendor_credit": "This reversal undid the refund of a credit note. To make it count again, record the refund anew under Vendor bills.",
       "transition_document": "This entry belongs to an invoice or credit note: cancel the document under Documents.",
       "asset_depreciation_run_reverse": "This entry belongs to a depreciation run: reverse the run in the Asset register.",
       "inventory_valuation_reverse": "This entry belongs to an inventory valuation: reverse the valuation run under Valuation runs.",
@@ -132,7 +351,8 @@
       "asset_transaction_reverse": "This entry belongs to an asset in the register: reverse it from the asset's ledger in the Asset register.",
       "wage_journal_reverse": "This entry is a wage journal from your payroll: reverse it on the Payroll tab under HR.",
       "reverse_cash_count": "This entry belongs to a cash count: reverse the count under Cash.",
-      "migration_rollback_step": "The {step} data migration tied its balances out against this entry. Roll that step back under Data migration first, then you can reverse the entry."
+      "migration_rollback_step": "The {step} data migration tied its balances out against this entry. Roll that step back under Data migration first, then you can reverse the entry.",
+      "close_year": "This is a closing entry: it cannot be reversed, because the year is sealed. Post the correction in the new year."
     },
     "migrationHoldClass": {
       "inventory": "stock",
@@ -144,8 +364,7 @@
       "bank": "Go to Bank",
       "payments": "Go to payments",
       "mwst": "Go to VAT",
-      "periods": "Go to periods",
-      "fx": "Go to foreign currency",
+      "abschluss": "Go to closing",
       "bills": "Go to vendor bills",
       "documents": "Go to documents",
       "assets": "Go to the asset register",
@@ -173,6 +392,12 @@
     "difference": "Difference {amount}",
     "consequenceInfo": "What posting does",
     "costCenterCaption": "Cost centre {name}",
+    "partner": "Partner company",
+    "noPartner": "No partner company",
+    "partnerCaption": "Partner company {name}",
+    "partnersMixed": "Several",
+    "partnersMixedTip": "Each line keeps its partner company: {names}. Here only for lines without one.",
+    "partnerFill": "Partner company for lines without one",
     "setCostCenter": "Cost centre {name}",
     "removeCostCenter": "Remove cost centre",
     "removeLineShort": "Remove line",
@@ -183,6 +408,7 @@
       "attachTip": "Attach a receipt or drop a file here",
       "remove": "Remove receipt {name}",
       "uploading": "uploading",
+      "pickAgain": "choose again",
       "linkFailedPosted": "Posted. The receipt {name} is filed, but not linked to the entry yet.",
       "linkFailedDraft": "Draft saved. The receipt {name} is filed, but not linked to the draft yet."
     },
@@ -239,19 +465,24 @@
     "period_locked": "The period is locked, so nothing was posted.",
     "not_a_draft": "That entry is posted and cannot be deleted, only reversed.",
     "already_reversed": "That entry has already been reversed.",
+    "reversal_before_entry": "A reversal cannot be dated before the entry it takes back, so nothing was posted.",
+    "resend_stands": "A wage the bank sent back was paid again here. Reverse that payment first, then this entry.",
+    "resend_basis_gone": "This wage payment cannot stand again: the wage was paid another way since, or the bank's return no longer stands.",
     "not_posted": "Only a posted entry can be reversed.",
     "not_found": "That entry could not be found.",
     "invalid_line": "A line is invalid. Each line needs an account and exactly one amount.",
     "invalid_source": "That posting source is not allowed here.",
     "vat_trace_unreconciled": "The VAT on this entry does not reconcile with the VAT accounts, so nothing was posted.",
     "unknown_tax_code": "A line uses a tax code that does not exist in this workspace.",
+    "tax_code_not_valid_yet": "A tax code is not valid yet on this day, so nothing was posted. Take the code that was valid then, or change the setting «VAT code before its start day».",
     "archived_tax_code": "A line uses an archived tax code, so nothing was posted. Choose an active code.",
+    "activity_move_needs_code": "This entry moves turnover to another activity without a VAT code. Put the code on both lines so the VAT moves with it.",
     "needs_vat_config": "VAT is not set up for this workspace yet."
   },
   "archive": {
     "tab": "Archive",
     "provenance": "From the prior system {system}, {from} to {to}. Not part of the TILL document chain.",
-    "requiresReadBooks": "Reading the archive requires the read_books capability.",
+    "requiresReadBooks": "Needs the “Read the books and reports” right.",
     "empty": "No archive imported",
     "emptyBody": "The archive holds your prior system's journal, read-only and clearly labelled. It arrives through a migration plan's history step.",
     "emptyAction": "Open the migration plan",
@@ -298,14 +529,14 @@
     },
     "err": {
       "retentionActive": "Retention is still running until {until} ({statute}). Nothing was deleted; the refusal is on record.",
-      "purgeDenied": "Purging requires the purge_archive capability.",
+      "purgeDenied": "Needs the “Purge expired prior-system archive periods” right.",
       "purgeFailed": "The purge was refused: {code}"
     }
   },
   "help": {
     "Journal": {
       "title": "Journal",
-      "body": "The journal is the immutable list of every entry posted in TILL for this workspace. Posted entries are never rewritten: a correction is always a reversing entry that cancels the mistake visibly.\n\nEvery line carries its account, its amount and, where VAT is involved, its tax code. The return is later computed from that code.\n\nA taken-over prior-system journal appears beside it as its own archive. It is not part of the live chain of records.\n\nSave a recurring booking as a template: compose it, then \"☆ Save as template\". Pick it later under \"Template\", enter the asked amounts, and TILL works out the rest and the VAT.",
+      "body": "The journal is the immutable list of every entry posted in TILL for this workspace. Posted entries are never rewritten: a correction is always a reversing entry that cancels the mistake visibly.\n\nEvery line carries its account, its amount and, where VAT is involved, its tax code. The return is later computed from that code.\n\nA taken-over prior-system journal appears beside it as its own archive. It is not part of the live chain of records.\n\nSave a recurring booking as a template: compose it, then \"☆ Save as template\". Pick it later under \"Template\", enter the asked amounts, and TILL works out the rest and the VAT.\n\nGroup accounts: pick the \"Partner company\".",
       "concepts": [
         "vorsteuer"
       ]

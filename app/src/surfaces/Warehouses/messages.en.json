@@ -76,6 +76,7 @@
       "col": {
         "item": "Item",
         "location": "Location",
+        "place": "Location (name)",
         "qty": "On hand"
       }
     },
@@ -84,7 +85,7 @@
     },
     "errors": {
       "invalid_code": "The code must be between 1 and 20 characters.",
-      "duplicate_code": "A record with this code already exists here.",
+      "duplicate_code": "A location with this code already exists here.",
       "parent_warehouse_mismatch": "The parent location must be in the same warehouse.",
       "location_cycle": "A location cannot be moved under itself or one of its descendants.",
       "location_has_stock": "This location (or a descendant) still holds stock and cannot be archived.",

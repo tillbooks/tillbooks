@@ -41,7 +41,7 @@ import { isPluginCallActor } from '../plugins/callScope.js';
 import { readConfinedFile, parseRoots, type ConfinedFile, type LocalFileGrant } from './sourcePath.js';
 
 import {
-  addFilingRowFor,
+  addFilingRowFor, filingRowRefusal,
   fileContentRefusal,
   fileView,
   headFilesBySha,
@@ -274,6 +274,9 @@ function linkExisting(ctx: WorkspaceContext, row: StoredFileRow, kind: string, t
     linkOrAbort(ctx, row.id, kind, targetId);
     return report(ctx, row.id, { duplicate, duplicateOf: null, alreadyLinked: false });
   }
+  // Security audit 12.2026 (critic sec-files-relink r1 F2): the twin is a copy onto another record.
+  const refused = filingRowRefusal(ctx, row.id, kind);
+  if (refused !== null) throw new AttachAbort({ ...(refused as Err), field: 'attach', fileId: row.id } as Err);
   const sibling = addFilingRowFor(ctx, row.id);
   if (sibling === undefined) throw new AttachAbort(err('not_found', { field: 'attach', fileId: row.id }) as Err);
   linkOrAbort(ctx, sibling, kind, targetId);
@@ -314,7 +317,12 @@ export function attachBytes(ctx: WorkspaceContext, file: BytesInHand, kind: stri
 
 /** Link bytes read from a path: resolve a known receipt by its twins, else store and link a new file. */
 function linkBytes(ctx: WorkspaceContext, p: Extract<Prepared, { kind: 'bytes' }>, kind: string, targetId: string): AttachedFile {
-  const twin = pickTwin(ctx, headFilesBySha(ctx, p.file.sha256), kind, targetId);
+  // Critic r2 F3: bytes in hand never borrow a filing row the caller could not copy (a filed payslip); they are stored
+  // as a filing of their own instead, which the caller may do with bytes it already holds.
+  const usable = headFilesBySha(ctx, p.file.sha256).filter(
+    (t) => t.entity_kind === null || (t.entity_kind === kind && t.entity_id === targetId) || filingRowRefusal(ctx, t.id, kind) === null,
+  );
+  const twin = usable.length === 0 ? undefined : pickTwin(ctx, usable, kind, targetId);
   if (twin !== undefined) return linkExisting(ctx, twin, kind, targetId, true);
   const stored = uploadFileBytes(ctx, p.file.bytes, { filename: p.file.filename, title: p.file.filename, mime: p.file.mime });
   if (!stored.ok) throw new AttachAbort(stored as Err);

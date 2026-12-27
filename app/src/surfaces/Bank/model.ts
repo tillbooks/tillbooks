@@ -53,6 +53,8 @@ export const BANK_PROPOSAL_REASONS = [
   'vendor_bill_amount',
   'own_account_transfer',
   'own_account_transfer_booked',
+  // B2: the other account booked its side in its own currency; nothing is offered to book.
+  'own_account_transfer_other_currency',
   // D167: the counterparty's standard (certainty sure, the bulk button books it) and the journal rung.
   'standard',
   // D175: a Buchungsregel that asks for an amount (never bookable as it stands, never bulk) and the chooser.
@@ -612,6 +614,17 @@ export function payoutBreakdownOf(line: BankInboxLine): PayoutBreakdownFacts | n
   };
 }
 
+/**
+ * A42 section 19, the chooser: the open line could be one of several equal payouts of one source and the book asks
+ * (`refused: payout_pick`), or a person called it no payout (`payoutAnswer: none`). Null for every other line.
+ */
+export function payoutChoiceOf(line: BankInboxLine): { saidNone: boolean; why: string | null } | null {
+  if (line.state !== 'open') return null;
+  if (line.payoutAnswer === 'none') return { saidNone: true, why: null };
+  if (payoutBreakdownOf(line)?.refused !== 'payout_pick') return null;
+  return { saidNone: false, why: str(((line.proposal?.reasonParams ?? {}) as Record<string, unknown>).pickReason) };
+}
+
 /** Any engine-shaped `target` (a proposal's, a Vorschlag's payload) as a draft target. */
 export function draftTargetOf(
   raw: unknown,
@@ -969,6 +982,11 @@ export function lineVorschlag(line: BankInboxLine, byLine: ReadonlyMap<string, r
   return hit ?? pending[0];
 }
 
+/** 20.12.2026: the D221 payout rule a payout proposal was made by (`reasonParams.payoutRuleId`), or null. */
+export function payoutRuleIdOf(line: BankInboxLine): string | null {
+  return str((line.proposal?.reasonParams as Record<string, unknown> | undefined)?.payoutRuleId);
+}
+
 /** D175: the rule a proposal used (`reasonParams.standardId`), or null. */
 export function proposalRuleId(line: BankInboxLine): string | null {
   return str((line.proposal?.reasonParams as Record<string, unknown> | undefined)?.standardId);
@@ -1152,16 +1170,18 @@ function parseRecipeAmount(raw: unknown): RecipeAmount | null {
 }
 
 /** `list_bank_standards` answers `{ standards: [...] }`; an unreadable or refused read is no standards. */
-export function parseStandards(body: unknown): BankStandard[] {
+export function parseStandards(body: unknown, opts: { payout?: boolean } = {}): BankStandard[] {
   const r = rec(body);
   if (r === null || !Array.isArray(r.standards)) return [];
   const out: BankStandard[] = [];
   for (const raw of r.standards as unknown[]) {
     const s = rec(raw);
     const id = str(s?.id);
-    const outcome: RuleOutcome = s?.outcome === 'ignore' ? 'ignore' : 'legs';
+    // 20.12.2026: a D221 payout rule has no legs and no account; `payout: true` (the line lookups) keeps it so a line
+    // it made can name it. The rules panel and the Vorlagen read without it, as before.
+    const outcome: RuleOutcome = s?.outcome === 'ignore' ? 'ignore' : s?.outcome === 'payout' && opts.payout === true ? 'payout' : 'legs';
     // D176: an ignore rule names no account (it has no legs).
-    const accountId = str(s?.accountId) ?? (outcome === 'ignore' ? '' : null);
+    const accountId = str(s?.accountId) ?? (outcome === 'ignore' || outcome === 'payout' ? '' : null);
     if (s === null || id === null || accountId === null) continue;
     const accountNumber = str(s.accountNumber) ?? '';
     const accountName = str(s.accountName) ?? '';

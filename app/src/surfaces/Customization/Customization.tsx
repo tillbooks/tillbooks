@@ -1,316 +1,81 @@
 /**
- * G00, the Anpassung surface: every custom field and every shared view on every entity, in one place.
+ * «Eigene Felder» (G00): what a company records beyond what TILL ships with, one list per kind of record (the owner's
+ * pick of 23.12.2026, option A «Zeile in der Liste»).
  *
- * WHY A SCREEN AT ALL, against the canon's high bar for adding one. No existing surface can answer
- * "what does this workspace already record that TILL did not ship with?", and that is the question an
- * operator has to answer twice: before defining a field, so they do not add `segment` next to someone
- * else's `kundensegment`, and before granting `manage_custom_fields` to a role, so governance knows
- * what the grant covers. A per-entity panel on each of fifteen screens answers it fifteen times and
- * therefore never.
+ * One line per field. It opens below itself, where everything about the field stands and is stored at once, with
+ * «Rückgängig» (`customization.save_mode`). «Neues Feld» is a line over the list: a name, a type, Enter. No key, no
+ * English name and no second page is asked for.
  *
- * TWO TABS, FIELDS AND VIEWS, and the tab strip is not decoration: they are separate capabilities
- * (`manage_custom_fields`, `manage_saved_views`), so a role scoped to one still gets a working screen
- * with the other half read-only. Each panel hides its own write controls independently, which is the
- * canon's rule: never show a control that will always reject on click.
+ * A PROPOSAL IS A LINE LIKE THE OTHERS, marked. An agent's field does nothing until a person releases it, and this is the
+ * only page that shows it (P8), so it stands in the list and says so.
  *
- * THE DRAFT BANNER IS GLYPH-AND-TEXT, never colour alone (WCAG 2.2 AA), and it is the visible half of
- * P8: a field an agent defined is on this screen, marked, and does nothing until a human releases it.
- * That is the whole point of draft-by-default, and hiding it here would make the mechanism invisible
- * to the only person who can act on it.
+ * NOTHING IS DELETED. Archiving a field, retiring a value and turning a proposal down keep what is recorded, and the
+ * page says how much that is.
+ *
+ * The saved views are the last tab, over the same kinds of record; they have their own right (`manage_saved_views`), so
+ * a role may hold one and only read the other. The engine is the gate for every write; a control a person may not use is
+ * not drawn.
  */
-import { Field } from '../../components/Field';
-import { IconButton } from '../../components/IconButton';
-import { DetailDrawer } from '../../components/DetailDrawer';
-import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { usePageParams } from '../../lib/addressState';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
+import { csvText, downloadCsv } from '../../lib/csv';
+import { plainNumber } from '../../lib/plainNumber';
+import { usePref } from '../../lib/prefs';
+import { useSetting } from '../../lib/useSetting';
 import { useWorkspaceId } from '../../app/workspace';
 import { useCapabilities, CAP } from '../../lib/capabilities';
-import { useT, useI18n } from '../../i18n';
-import { SurfaceHelp } from '../../components/SurfaceHelp';
+import { useI18n, useT } from '../../i18n';
+import { PickerButton } from '../../components/AccountCombobox';
+import { DataTable } from '../../components/DataTable';
+import { HeaderFilterButton } from '../../components/HeaderFilter';
+import { HeadSearch } from '../../components/HeadSearch';
+import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
+import { PageViewMenu } from '../../components/PageViewMenu';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
+import { SurfaceHelp } from '../../components/SurfaceHelp';
+import { useTableList, type TableColumn } from '../../components/TableList';
 import { Tabs } from '../../components/Tabs';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
-import { Select } from '../../components/Select';
-import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton, refusalText } from '../../components/states';
-import { CustomFieldRow, labelFor, type FieldDefDto } from './CustomFieldRow';
-import { SavedViewPicker, type SavedViewDto } from './SavedViewPicker';
-import { Status } from '../../components/Status';
+import { useUndoToast } from '../../components/UndoToast';
+import { PlusGlyph, SparkGlyph, StatusChangedGlyph, StatusInactiveGlyph } from '../../components/icons';
+import { CheckGlyph } from '../../components/states/glyphs';
+import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, refusalText } from '../../components/states';
+import { useHasRoom, usePhone } from '../Journal/usePhone';
+import { inkOf } from '../../components/columnKind';
+import { tabsThatFit, useWidth } from './tabsThatFit';
+import { labelFor, type FieldDefDto } from './CustomFieldRow';
+import { FieldDetail } from './FieldDetail';
+import { isChoice, matches, mergePatch, patchSize, valuesShort, withPatch, type CountedField, type FieldPatch } from './fieldModel';
+import { TypeWord } from './FieldParts';
+import { groupOf, isUsual, KIND_GROUPS, USUAL_KINDS } from './kinds';
+import { NewFieldRow, onWord, type NewField } from './NewFieldRow';
+import { SavedViews } from './SavedViews';
 import './Customization.css';
 
-/** §H-IDEMPOTENT: a retry with the same key never double-acts. */
-function newIdempotencyKey(): string {
-  return crypto.randomUUID();
-}
-
-/**
- * The entity kinds G00's OP3 registry carries, in the order the panels render.
- *
- * MIRRORED, NOT INVENTED: this is `ENTITY_KINDS` in `src/core/customization/entities.ts`, and the
- * engine refuses anything outside it with `unknown_entity_kind`, so a drift here costs a rejection
- * the operator can read rather than a silent wrong write. A registry read verb would remove the
- * mirror entirely and is the right follow-up; it is not worth a tenth tool in this build.
- */
-const ENTITY_KINDS = [
-  'contact',
-  'item',
-  'bank_account',
-  'account',
-  'cost_center',
-  'document',
-  'payment',
-  'journal_entry',
-  // G01, added with its row in `entities.ts`. `test/style/studio-mirrors-engine-enums.test.mjs` is
-  // what makes this mirror safe to keep: registering the kind and forgetting this list is a red gate
-  // rather than a panel nobody can reach.
-  'automation_rule',
-  // A17, added with its row in `entities.ts` by the same route G01's was.
-  'vendor_bill',
-  // A15, added with its row in `entities.ts` by the same route.
-  'dunning_run',
-  // A12, added with its row in `entities.ts` by the same route.
-  'recurring_schedule',
-  // A21, added with its row in `entities.ts` by the same route: review-decision metadata on the
-  // Abgleich queue (a review note, a "reviewed by"), never a shadow of the matching columns.
-  'reconciliation_match',
-  // A20, added with its row in `entities.ts` by the same route: a category tag or a "reviewed by"
-  // reference on an imported bank transaction, never a shadow of its imported-fact columns.
-  'bank_txn',
-  // A18, added with its row in `entities.ts` by the same route: a payment run's own metadata (a
-  // purpose note, an approver name), never the pain.001 payload or the settlement it triggers.
-  'payment_batch',
-  // A23, added with its row in `entities.ts` by the same route: per-mandate metadata a Treuhänder
-  // hangs on the client book itself (a mandate type, an engagement-letter date), never the fiscal
-  // config or the archived flag, which stay single-sourced on the row.
-  'workspace',
-  // A25, added with its row in `entities.ts` by the same route: a custom field on a review event (a
-  // "Risk" or "Follow-up" tag on an entry_review row), never a shadow of the immutable journal it
-  // annotates.
-  'entry_review',
-  // G10, added with its row in `entities.ts` by the same route: annotation on a Zuordnungsvorlage
-  // (a "Mandant" note, a "Quellsystem-Version" select), never the mapping entries themselves,
-  // which only the G10 map verbs write.
-  'migration_map_template',
-  // G09, added with its rows in `entities.ts` by the same route: annotation on a migration plan or
-  // step (a "Verantwortlich" note, a "Quellsystem" select), never the plan/step machine's own fields.
-  'migration_plan',
-  'migration_step',
-  // G11, added with its row in `entities.ts` by the same route: annotation on a persisted
-  // Eröffnungsprüfung (a "Von Treuhänder geprüft" text, a "Freigabe erteilt am" date), never the
-  // control snapshot or its hash, which stay append-only.
-  'migration_check',
-  // G19, added with its row in `entities.ts` by the same route: annotation on an export manifest (a
-  // "Wer exportiert" assignee, a per-item note), never the item statuses, fileIds or deletion clock,
-  // which stay the manifest's own columns and JSON.
-  'migration_extraction_manifest',
-  // G13, added with its row in `entities.ts` by the same route: annotation on an archived
-  // prior-system entry (a Treuhänder's Prüfvermerk during due diligence), never the archived
-  // values themselves, which sit behind BEFORE-triggers and cannot move.
-  'gl_archive_entry',
-  // B00, added with its rows in `entities.ts` by the same route: a "Projekttyp" or "Health" select
-  // on a project, a "Verantwortlich" contact_ref on a phase, never the PROJECT_STATUS machine or
-  // the money-path budget columns, which stay single-sourced on the row.
-  'project',
-  'project_phase',
-  // E03, added with its row in `entities.ts` by the same route: a `priority` select or a
-  // workspace-defined category on a task, never a shadow of the fixed status enum, which every
-  // consumer of the queue hard-codes.
-  'task',
-  // B01, added with its row in `entities.ts` by the same route: a "Work type" select or an
-  // internal cost-center override on a time entry, never a shadow of the fixed status machine,
-  // the rate snapshot columns or the ArG record columns, which stay single-sourced on the row.
-  'time_entry',
-  // C01, added with its row in `entities.ts` by the same route: an "Umsatzquelle" select or a
-  // "Partner" contact_ref on a deal, never a shadow of the fixed DEAL_STATUSES enum or the frozen
-  // §H-FX value trio, which stay single-sourced on the row.
-  'deal',
-  // D01, added with its rows in `entities.ts` by the same route: a zone/aisle or contact-person
-  // field on a stock location, a counted-by/condition note on a stocktake session, never the fixed
-  // STOCK_REASON / VALUATION_METHOD / STOCKTAKE_STATUS enums, which stay single-sourced.
-  'stock_location',
-  'stocktake',
-  // C02, added with its rows in `entities.ts` by the same route: a "Projekt-Referenz" or
-  // "Vertriebskanal" on a quote, a delivery-lead-time or supplier-SKU on a quote line, never a shadow
-  // of the fixed document status/type or the OR Art. 3 binding window, which stay single-sourced.
-  'quote',
-  'quote_line',
-  // D03, added with its rows in `entities.ts` by the same route: an "Interne Projekt-Referenz" or
-  // "Priorität" on a sales order, a "Frachtführer" or "Tracking-Nummer" on a delivery note, never a
-  // shadow of the fixed SO_STATUS/DN_STATUS enums or the order -> delivery -> invoice sequencing.
-  'sales_order',
-  'delivery_note',
-  // D02, added with its row in `entities.ts` by the same route: a requisition reference or
-  // "Projektbezug" tag on a purchase order, never a shadow of qty/price/tax or the fixed PO_STATUS.
-  'po',
-
-  // E02, added with its rows in `entities.ts` by the same route: a cost-center note or badge number
-  // on an employee, an internal project reference or "Genehmigungsnotiz" on an expense claim, and
-  // saved views over the three Personal tabs (employee/absence/expense_claim), never a shadow of the
-  // AHV number, the absence kind/status enums or the claim status machine, which stay single-sourced.
-  'employee',
-  'absence',
-  'expense_claim',
-  // B04, added with its row in `entities.ts` by the same route: an account-manager tag or a
-  // "Vertragsreferenz" on a mandate, plus saved views over the Mandate tab, never a shadow of the
-  // period/status or draw-kind enums or the coverage/cap/rollover computation, which stay single-sourced.
-  'retainer',
-  // E01, added with its row in `entities.ts` by the same route: an internal reference or a
-  // contract-type tag on a sign request, plus saved views over the request list, never a shadow of
-  // the fixed SIGN_REQUEST_STATUS / SIGNATURE_LEVEL enums or the sha256 integrity anchor, which
-  // stay single-sourced on the row.
-  'sign_request',
-  // F02, added with its row in `entities.ts` by the same route: a "Grund der Freigabe" note or an
-  // "angefragt von" reference on a portal grant, plus saved views over the Portal-Zugang list, never
-  // a shadow of the token, the scopes that gate what a customer sees, or the expiry, which stay
-  // single-sourced on the row and out of the resolver's three-fence check.
-  'portal_grant',
-  // F03, added with its row in `entities.ts` by the same route: a custom field ANNOTATES a remittance
-  // advice, never a shadow of its frozen snapshot money columns, which the immutability trigger holds.
-  'remittance_advice',
-  // F01, added with its row in `entities.ts` by the same route: a "Mandant" note or a "Freigabe
-  // erteilt" field on a retained report run, never a shadow of the run status/format enums or the
-  // definition-hash trail, which stay single-sourced on the row.
-  'report_run',
-  // E04, added with its row in `entities.ts` by the same drift-guarded route. The engine's
-  // `fieldTypes` slice on this kind refuses free-form types at define time, so the panel's type
-  // picker simply sees the refusal the operator can read.
-  'mail_thread',
-  // G04, added with its row in `entities.ts` by the same drift-guarded route: a backup-history row is
-  // an OP3 kind so a "Reason" tag or a "Keep until" date can be hung on it and queried later.
-  'backup',
-  // G05, added with its row in `entities.ts` by the same route: an internal owner/approval note or
-  // a "Verwendungszweck" tag on a document template, never the kind/language enums, the default
-  // flag or the frozen snapshot, which stay single-sourced on the row.
-  'document_template',
-  // G06, added with its row in `entities.ts` by the same route: saved views over the /inbox queue
-  // ("Nur ungelesen", "Nur Rechnungen") and annotation fields on a delivered moment, never the
-  // status/delivered_via/event columns, which stay single-sourced on the row.
-  'inbox_item',
-  // G07, added with its row in `entities.ts` by the same route: the attachment-only hook a saved
-  // search hangs off (it rides the workspace table's self-tenant shape), never itself a search
-  // target; the engine's `fieldTypes` slice bounds it to select/multiselect/bool/date.
-  'global_search',
-  // G02: an installed plugin carries annotation fields (an internal "support contact", a "reviewed
-  // by" reference) and saved views over the Erweiterungen list, never the manifest contract columns
-  // (capabilities/permissions/sha256/status/compat_range), which stay single-sourced on the row.
-  'plugin',
-  // G05 §10, added with its row in `entities.ts` by the same route: annotation on a send-log row
-  // (a follow-up note on a disputed send, a "Klärung offen" select), never the logged send itself,
-  // which stays append-only through the verb surface.
-  'dispatch',
-  // A31: a capture (Belegeingang queue row) carries annotation fields (a "Projektbezug" tag, a
-  // scanning-batch reference) and saved views, never the extraction-truth columns (status/provenance/
-  // confidence or any CAPTURE_FIELD_KEY value), which the reserved-key list keeps off limits.
-  'capture',
-  // A34: a payroll hand-off record carries annotation fields (a "Provider" select, a "Periode-Notiz")
-  // and saved views over the history, never a person's wage (the entity is the export event) and
-  // never the AHV gate (§6b Fixed, revDSG Art. 6).
-  'payroll_handoff',
-  // Q01 (D242): the provider wage file record annotates the file, never a wage.
-  'payroll_wage_file',
-  // Q02 (D242): a net-pay run, a salary advance and a filed slip carry annotation fields and saved views,
-  // never a person's amount or IBAN (those stay on the append-only Q02 rows, behind `hr.payroll`).
-  'payroll_net_pay_run',
-  'payroll_advance',
-  'payroll_slip',
-  // A32: an eBill delivery carries annotation fields (a "Freigabe-Referenz", a "Kanal-Notiz") and
-  // saved views over the delivery read model, never the payload bytes or the mirrored partner status,
-  // which stay single-sourced (§H-ENUM) or mirrored verbatim.
-  'ebill_delivery',
-  // A33: custom fields annotate an EBICS channel (a contract number, the relationship manager as a
-  // contact_ref), and saved views group the order log (spec §6b); the payload/keys/state stay fixed.
-  'ebics_connection',
-  'ebics_order',
-  // A37: custom fields annotate a managed (bLink) channel (the cost center paying the tier, the bank
-  // relationship contact as a contact_ref), and saved views group the managed order log (spec §6b);
-  // the consent reference, scopes and state stay fixed (the EBICS twins one rail over).
-  'managed_connection',
-  'managed_order',
-  // H00, added with its row in `entities.ts` by the same drift-guarded route: a fixed-asset category
-  // carries annotation fields (an "Anlageklasse" tag, an internal owner note) and saved views over
-  // the category list, never the depreciation trio, the residual bounds or the three GL accounts,
-  // which stay single-sourced on the row.
-  'asset_category',
-  // H01, added with its row in `entities.ts` by the same drift-guarded route: a fixed asset carries
-  // annotation fields (an insurance-policy number, a location detail) and saved views over the
-  // register, never the financial baseline (cost, the depreciation trio, the three GL accounts) or
-  // the status machine, which stay single-sourced on the row.
-  'asset',
-  // I00, added with its row in `entities.ts` by the same drift-guarded route: a requisition carries
-  // annotation fields (a "Beschaffungsgrund" note, a budget-line tag) and saved views over the
-  // Anforderungen list, never the status machine, urgency, the estimated totals or the converted
-  // quantity, which stay single-sourced on the row.
-  'requisition',
-  // J00, added with its row in `entities.ts` by the same drift-guarded route: a warehouse carries
-  // annotation fields (a "Region" tag, a site-manager reference) and saved views over the warehouse
-  // list, never the code, default flag or address. Locations ride the `stock_location` kind above.
-  'warehouse',
-  // J01, added with their rows in `entities.ts` by the same drift-guarded route: a lot (batch) and a
-  // serial (unit) carry annotation fields and saved views over the Lots / Serials lists, never the
-  // number, status, expiry or the derived on-hand.
-  'lot',
-  'serial',
-  // H05, added with its row in `entities.ts` by the same drift-guarded route: a fixed-asset location
-  // carries annotation fields (a "Gebäude" tag, a zone hint) and saved views over the Locations list,
-  // never the code, active flag or parent link. The transfer history rides the `asset` kind above.
-  'asset_location',
-  // I02, added with its row in `entities.ts` by the same drift-guarded route: a goods receipt carries
-  // annotation fields (a carrier, a delivery-note number, a pallet count) and saved views over the
-  // Wareneingänge list, never the status machine, the received quantity, the inspection state or the
-  // movement link, which are the receipt's real columns and the reason it is a money-path document.
-  'goods_receipt',
-  // G20, added with its rows in `entities.ts` by the same drift-guarded route: an implementation
-  // project, a task and a sign-off carry annotation fields (an internal mandate number, an external
-  // PM reference) and saved views over the tasks/roster, never the phase, task status, sign-off kind
-  // or the append-only rows themselves.
-  'implementation_project',
-  'implementation_task',
-  'implementation_signoff',
-] as const;
-
-/** The nine types, single-sourced in `core/customization/fields.ts` and mirrored for the picker. */
-const FIELD_TYPES = [
-  'text',
-  'number',
-  'money',
-  'date',
-  'bool',
-  'select',
-  'multiselect',
-  'contact_ref',
-  'entity_ref',
-] as const;
-
-type Tab = 'fields' | 'views';
-
-type LoadState =
-  | { kind: 'loading' }
-  | { kind: 'error'; error: Err }
-  | { kind: 'ok'; defs: readonly FieldDefDto[]; views: readonly SavedViewDto[] };
-
-interface Feedback {
-  tone: 'success' | 'error';
-  text: string;
-}
-
-interface DraftField {
+interface KindCount {
   entityKind: string;
-  key: string;
-  labelDe: string;
-  labelEn: string;
-  type: string;
-  options: string;
+  fields: number;
+  drafts: number;
+  archived: number;
 }
 
-const EMPTY_DRAFT: DraftField = {
-  entityKind: 'contact',
-  key: '',
-  labelDe: '',
-  labelEn: '',
-  type: 'text',
-  options: '',
-};
+interface Loaded {
+  entityKind: string;
+  /** Missing when the person does not read every record of the kind: then no number is said, and never a zero. */
+  records?: number;
+  fields: readonly CountedField[];
+}
+
+const VIEWS = 'views';
+/** Beside its words, in px: a tab's padding, border and gap; the padding and the arrow of «Weitere». */
+const TAB_AIR = 40;
+const FURTHER_AIR = 58;
+const TAB_WEIGHT = 500;
+const NONE: readonly CountedField[] = [];
+const NO_KINDS: readonly KindCount[] = [];
+const VIEW_KEYS = ['customization.field_create', 'customization.save_mode'] as const;
 
 export function Customization() {
   const t = useT();
@@ -318,457 +83,507 @@ export function Customization() {
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const caps = useCapabilities();
-  const keyInputId = useId();
-  const kindSelectId = useId();
-  const typeSelectId = useId();
   const titleId = useId();
-  const formId = useId();
+  const phone = usePhone();
+  const [listRef, room] = useHasRoom(720);
+  const [rowRef, rowWidth] = useWidth();
+  const wide = rowWidth === null || rowWidth >= 1000;
+  const toast = useUndoToast();
+  const [create] = usePref<string>('customization.field_create');
+  const [saveMode] = usePref<string>('customization.save_mode');
+  const ownEnglish = useSetting(workspaceId, 'customization.field_label_en') === 'own';
 
-  const [tab, setTab] = useState<Tab>('fields');
-  const [entityKind, setEntityKind] = useState<string>('contact');
-  const [state, setState] = useState<LoadState>({ kind: 'loading' });
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const page = useRef<HTMLElement | null>(null);
+  const addButton = useRef<HTMLButtonElement | null>(null);
+  const [params, setParams] = usePageParams();
+  const [kinds, setKinds] = useState<readonly KindCount[] | null>(null);
+  /** The counts could not be read: the four usual kinds still open. */
+  const [kindsFailed, setKindsFailed] = useState(false);
+  const [data, setData] = useState<Loaded | null>(null);
+  const [error, setError] = useState<Err | null>(null);
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState<DraftField | null>(null);
-  const [previewValue, setPreviewValue] = useState<unknown>(null);
-  const [selectedView, setSelectedView] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [fresh, setFresh] = useState<string | null>(null);
+  const [pending, setPending] = useState<Readonly<Record<string, FieldPatch>>>({});
+  const [query, setQuery] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+  const [viewsKind, setViewsKind] = useState<string>(USUAL_KINDS[0]);
 
-  const canManageFields = caps.can(CAP.manageCustomFields);
-  const canManageViews = caps.can(CAP.manageSavedViews);
+  const editable = caps.can(CAP.manageCustomFields);
+  const collect = saveMode === 'button';
+  const known = kinds ?? NO_KINDS;
+  const asked = params.get('tab');
+  const onViews = asked === VIEWS;
+  const usual = USUAL_KINDS.filter((kind) => kinds === null || known.some((k) => k.entityKind === kind));
+  const entityKind = asked !== null && (known.some((k) => k.entityKind === asked) || (kindsFailed && isUsual(asked))) ? asked : (usual[0] ?? known[0]?.entityKind ?? USUAL_KINDS[0]);
 
-  const load = useCallback(async () => {
+  const readKinds = useCallback(async () => {
     if (workspaceId === null) return;
-    setState({ kind: 'loading' });
-    const [defsResponse, viewsResponse] = await Promise.all([
-      // Drafts and archived defs are asked for EXPLICITLY: this is the one screen where a field an
-      // agent staged, and a field somebody retired, both have to be visible to be acted on.
-      client.call('list_field_defs', { workspaceId, entityKind, includeArchived: true, includeDrafts: true }),
-      client.call('list_saved_views', { workspaceId, entityKind }),
-    ]);
-    if (isErr(defsResponse.body)) return setState({ kind: 'error', error: defsResponse.body });
-    if (isErr(viewsResponse.body)) return setState({ kind: 'error', error: viewsResponse.body });
-    const defsBody = defsResponse.body as unknown as { fieldDefs: readonly FieldDefDto[] };
-    const viewsBody = viewsResponse.body as unknown as { savedViews: readonly SavedViewDto[] };
-    setState({ kind: 'ok', defs: defsBody.fieldDefs, views: viewsBody.savedViews });
-  }, [client, workspaceId, entityKind]);
+    const { body } = await client.call('list_field_kinds', { workspaceId });
+    setKindsFailed(isErr(body));
+    if (!isErr(body)) setKinds((body as unknown as { kinds?: readonly KindCount[] }).kinds ?? NO_KINDS);
+  }, [client, workspaceId]);
 
+  // A write or an undo can end after another kind was opened: what is read, and said, is always the kind that is open.
+  const openKind = useRef(entityKind);
+  openKind.current = entityKind;
+  const readFields = useCallback(async () => {
+    if (workspaceId === null) return;
+    const kind = openKind.current;
+    // Proposals and archived fields are asked for by name: this is the page where both are acted on.
+    const { body } = await client.call('list_field_defs', { workspaceId, entityKind: kind, includeArchived: true, includeDrafts: true, withCounts: true });
+    if (openKind.current !== kind) return;
+    if (isErr(body)) return setError(body);
+    const b = body as unknown as { records?: number; fieldDefs: readonly CountedField[] };
+    setError(null);
+    setData({ entityKind: kind, ...(b.records === undefined ? {} : { records: b.records }), fields: b.fieldDefs });
+  }, [client, workspaceId]);
+
+  useEffect(() => void readKinds(), [readKinds]);
+  const ready = kindsFailed || (kinds !== null && kinds.length > 0);
   useEffect(() => {
-    void load();
-  }, [load]);
+    // Which kinds there are comes first: a person who may not read contacts is not asked about them.
+    if (ready) void readFields();
+  }, [ready, readFields, entityKind]);
 
-  const liveDefs = useMemo(
-    () => (state.kind === 'ok' ? state.defs.filter((d) => !d.archived && !d.draft) : []),
-    [state],
-  );
-  const draftDefs = useMemo(() => (state.kind === 'ok' ? state.defs.filter((d) => d.draft) : []), [state]);
-  const archivedDefs = useMemo(
-    () => (state.kind === 'ok' ? state.defs.filter((d) => d.archived) : []),
-    [state],
-  );
-  // Read the saved views safely for the always-mounted panel: the Tabs primitive keeps both panels
-  // in the tree (the inactive one `hidden`), so the views panel is built even while a field read is
-  // still in flight. It falls back to an empty list until the load resolves.
-  const views: readonly SavedViewDto[] = state.kind === 'ok' ? state.views : [];
+  const here = data !== null && data.entityKind === entityKind ? data : null;
+  const every = here?.fields ?? NONE;
+  const records = here?.records;
+  const live = useMemo(() => every.filter((f) => !f.archived && !f.draft), [every]);
+  const archived = every.filter((f) => f.archived).length;
 
-  async function submitDraft() {
-    if (draft === null) return;
-    setBusy(true);
-    setFeedback(null);
-    const options = draft.options
-      .split(',')
-      .map((o) => o.trim())
-      .filter((o) => o.length > 0);
-    const response = await client.call('define_field', {
-      workspaceId,
-      entityKind: draft.entityKind,
-      key: draft.key,
-      labelI18n: { 'de-CH': draft.labelDe, en: draft.labelEn },
-      type: draft.type,
-      ...(options.length > 0 ? { options } : {}),
-      idempotencyKey: newIdempotencyKey(),
-    });
-    setBusy(false);
-    if (isErr(response.body)) {
-      // The engine's own code, rendered inline on the panel that owns the input, never a toast and
-      // never a stack trace. An unmapped code falls back to its own text rather than to silence.
-      setFeedback({ tone: 'error', text: refusalText(t, response.body, { own: 'customization.error' }) });
-      return;
-    }
-    setDraft(null);
-    setFeedback({ tone: 'success', text: t('customization.fields.saved') });
-    await load();
-  }
-
-  async function runFieldAction(action: 'confirm_field' | 'archive_field', fieldDefId: string) {
-    setBusy(true);
-    setFeedback(null);
-    const response = await client.call(action, { workspaceId, fieldDefId, idempotencyKey: newIdempotencyKey() });
-    setBusy(false);
-    if (isErr(response.body)) {
-      setFeedback({ tone: 'error', text: refusalText(t, response.body, { own: 'customization.error' }) });
-      return;
-    }
-    const referenced = (response.body as unknown as { referencingViews?: number }).referencingViews ?? 0;
-    setFeedback({
-      tone: 'success',
-      text:
-        action === 'confirm_field'
-          ? t('customization.fields.confirmed')
-          : referenced > 0
-            ? t('customization.warn.referenced', { n: String(referenced) })
-            : t('customization.fields.archived'),
-    });
-    await load();
-  }
-
-  async function deleteView(viewId: string) {
-    setBusy(true);
-    setFeedback(null);
-    const response = await client.call('delete_saved_view', {
-      workspaceId,
-      viewId,
-      idempotencyKey: newIdempotencyKey(),
-    });
-    setBusy(false);
-    if (isErr(response.body)) {
-      setFeedback({ tone: 'error', text: refusalText(t, response.body, { own: 'customization.error' }) });
-      return;
-    }
-    setFeedback({ tone: 'success', text: t('customization.views.deleted') });
-    await load();
-  }
-
-  if (workspaceId === null) {
-    return <NoWorkspaceState body={t('customization.noWorkspaceHint')} />;
-  }
-
-  // Loading and error take the whole panel area (the DataTable convention): a title over a skeleton
-  // would lie about what is on screen. Rendered inside BOTH panels so the tab strip stays put while a
-  // read is in flight; the inactive panel is `hidden`, so its copy is out of the accessibility tree.
-  const openDraft = () => setDraft({ ...EMPTY_DRAFT, entityKind });
-
-  const panelBody = (content: ReactNode): ReactNode => {
-    if (state.kind === 'loading') {
-      // K-34: the shared skeleton in the list's row height, never a bare spinner.
-      return <Skeleton rows={3} height={36} />;
-    }
-    if (state.kind === 'error') {
-      return <ErrorBanner error={state.error} context="read" onRetry={() => void load()} />;
-    }
-    return content;
+  /** Close what belongs to the kind that is left. */
+  const goTo = (tab: string) => {
+    if (tab !== VIEWS) setViewsKind(tab);
+    setAdding(false);
+    setOpenKey(null);
+    setQuery('');
+    setParams(
+      (now) => {
+        const next = new URLSearchParams(now);
+        next.set('tab', tab);
+        return next;
+      },
+      { replace: true },
+    );
   };
 
-  // The live field list as a Studio DataTable: label, key, type, and a right-hand action column that
-  // is hidden by name only (a screen reader still gets "Aktionen"). One accent-free secondary control
-  // per row, gated by the field capability (hide, never show-then-reject).
-  const fieldColumns: DataTableColumn<FieldDefDto>[] = [
-    {
-      key: 'label',
-      header: t('customization.fields.colLabel'),
-      render: (def) => <span className="customization__field-label">{labelFor(def, locale)}</span>,
+  // ---- what the list shows
+  const rows = useMemo(() => every.filter((f) => showArchived || !f.archived).map((f) => withPatch(f, pending[f.fieldDefId])), [every, showArchived, pending]);
+  const wordsOf = useCallback(
+    (f: CountedField): string[] => [
+      ...Object.values(f.labelI18n),
+      t(`customization.fields.type.${f.type}`),
+      ...(f.options ?? []),
+      ...(f.retiredOptions ?? []),
+      t(f.required ? 'customization.fields.required' : 'customization.search.optional'),
+      ...(f.draft ? [t('customization.draft.mark'), t('customization.history.agent')] : []),
+      ...(f.archived ? [t('customization.fields.archivedMark')] : []),
+      ...(f.filled === 0 ? [t('customization.search.unused')] : []),
+    ],
+    [t],
+  );
+  const keep = useCallback((f: CountedField) => query.trim() === '' || matches(query, wordsOf(f)), [query, wordsOf]);
+  const filledText = useCallback((f: CountedField) => (f.draft || f.filled === undefined ? '' : records === undefined ? plainNumber(f.filled) : t('customization.values.of', { n: plainNumber(f.filled), all: plainNumber(records) })), [records, t]);
+
+  const columns = useMemo<TableColumn<CountedField>[]>(() => {
+    const mark = (f: CountedField) => (
+      <>
+        {f.draft && (
+          <span className="own-mark">
+            <SparkGlyph size={16} />
+            {t('customization.draft.mark')}
+          </span>
+        )}
+        {f.archived && (
+          <span className="own-mark own-dim">
+            <StatusInactiveGlyph size={16} />
+            {t('customization.fields.archivedMark')}
+          </span>
+        )}
+        {pending[f.fieldDefId] !== undefined && (
+          <span className="own-mark own-dim">
+            <StatusChangedGlyph size={16} />
+            {t('customization.pending.mark')}
+          </span>
+        )}
+      </>
+    );
+    const required = (
+      <span className="own-mark">
+        <CheckGlyph size={16} />
+        {t('customization.fields.required')}
+      </span>
+    );
+    return [
+      {
+        key: 'name',
+        header: t('customization.fields.colLabel'),
+        name: true,
+        value: (f) => labelFor(f, locale),
+        render: (f) =>
+          phone ? (
+            <span className="own-two">
+              <span className="own-two__first">
+                <span className="own-name">
+                  <span className="own-name__word">{labelFor(f, locale)}</span>
+                  {mark(f)}
+                </span>
+                {f.required && required}
+              </span>
+              <span className="own-two__more own-dim">
+                <TypeWord type={f.type} />
+                <span>{filledText(f)}</span>
+              </span>
+            </span>
+          ) : (
+            <span className="own-name">
+              <span className="own-name__word">{labelFor(f, locale)}</span>
+              {mark(f)}
+            </span>
+          ),
+      },
+      // A glyph with its word, so the list reads it as one mark and never cuts it.
+      { key: 'type', header: t('customization.fields.typeLabel'), kind: 'category', value: (f) => t(`customization.fields.type.${f.type}`), render: (f) => <span className="status-word"><TypeWord type={f.type} /></span> },
+      { key: 'values', header: t('customization.values.title'), value: (f) => f.options ?? [], render: (f) => (isChoice(f.type) ? <span className="own-dim">{valuesShort(f.options ?? [], wide ? 28 : 16)}</span> : null) },
+      {
+        key: 'required',
+        header: t('customization.fields.required'),
+        kind: 'category',
+        value: (f) => t(f.required ? 'customization.fields.required' : 'customization.search.optional'),
+        render: (f) => (f.required ? required : null),
+      },
+      { key: 'filled', header: t('customization.values.filled'), kind: 'number', value: (f) => (f.draft ? null : (f.filled ?? null)), render: filledText },
+    ];
+  }, [t, locale, phone, wide, filledText, pending]);
+
+  const list = useTableList<CountedField>({ id: 'own-fields', columns, rows, rowKey: (f) => f.fieldDefId, loads: 'all', keep });
+  // A phone draws two lines per field; sort and filter reach every column from the head's icon. Everywhere else each
+  // column the person has on is drawn, and a list that is still too wide scrolls inside its frame.
+  const drawn = phone ? { ...list, columns: list.columns.filter((c) => c.key === 'name') } : list;
+
+  // ---- acts
+  /** One write; what is on the page stays there while it is read again. The body, or null once the refusal is said. */
+  const write = useCallback(
+    async (verb: string, input: Record<string, unknown>, quiet = false): Promise<{ body: Record<string, unknown> } | { refused: Err }> => {
+      setBusy(true);
+      try {
+        const { body } = await (client.call as (verb: string, input: Record<string, unknown>) => Promise<{ body: Err | Record<string, unknown> }>)(verb, { workspaceId, ...input, idempotencyKey: crypto.randomUUID() });
+        if (refusedBody(body)) {
+          if (!quiet) toast.refuse(refusalText(t, body, { own: 'customization.error' }));
+          return { refused: body };
+        }
+        await Promise.all([readFields(), readKinds()]);
+        return { body };
+      } finally {
+        setBusy(false);
+      }
     },
-    { key: 'key', header: t('customization.fields.key'), render: (def) => <code>{def.key}</code> },
-    {
-      key: 'type',
-      header: t('customization.fields.typeLabel'),
-      render: (def) => t(`customization.fields.type.${def.type}`),
-    },
+    [client, workspaceId, readFields, readKinds, t, toast],
+  );
+  const back = (verb: string, input: Record<string, unknown>) => async () => 'body' in (await write(verb, input));
+
+  const openField = (field: Pick<FieldDefDto, 'fieldDefId' | 'archived'>) => {
+    setAdding(false);
+    setQuery('');
+    if (list.view.activeCount > 0) list.view.clearAll();
+    if (field.archived) setShowArchived(true);
+    setOpenKey(field.fieldDefId);
+    setFresh(null);
+  };
+
+  const add = async (field: NewField): Promise<Err | null> => {
+    const done = await write(
+      'define_field',
+      {
+        entityKind,
+        // This line only adds: a key somebody took meanwhile is refused, never written over.
+        newField: true,
+        labelI18n: { 'de-CH': field.name, ...(field.en === '' ? {} : { en: field.en }) },
+        type: field.type,
+        // Behind the fields that are there, on the list and on the record.
+        sort: every.reduce((last, f) => Math.max(last, f.sort), -1) + 1,
+        ...(field.options.length > 0 ? { options: field.options } : {}),
+        ...(field.key === '' ? {} : { key: field.key }),
+      },
+      true,
+    );
+    if ('refused' in done) return done.refused;
+    const made = done.body['fieldDef'] as FieldDefDto;
+    openField(made);
+    setFresh(made.fieldDefId);
+    toast.say(t((records ?? 0) > 0 ? 'customization.said.added' : 'customization.said.addedNone', { name: field.name, records: onWord(t, entityKind, records ?? 0) }), back('archive_field', { fieldDefId: made.fieldDefId }));
+    return null;
+  };
+
+  /** What a change did, in the toast's one line. */
+  const said = (field: CountedField, patch: FieldPatch): string => {
+    if (patchSize(patch) > 1 && (patch.addOptions?.length ?? 0) !== patchSize(patch)) return t('customization.said.several', { name: labelFor(field, locale), n: patchSize(patch) });
+    if (patch.labelI18n?.['de-CH'] !== undefined) return t('customization.said.renamed', { name: patch.labelI18n['de-CH'] });
+    if (patch.labelI18n !== undefined) return patch.labelI18n['en'] === '' ? t('customization.said.englishGone') : t('customization.said.english', { name: patch.labelI18n['en'] ?? '' });
+    if (patch.type !== undefined) return t('customization.said.type', { type: t(`customization.fields.type.${patch.type}`) });
+    if (patch.addOptions !== undefined) return t('customization.said.valueAdded', { values: patch.addOptions.join(', ') });
+    if (patch.dropOptions !== undefined) {
+      const value = patch.dropOptions[0] ?? '';
+      if (field.optionCounts === undefined) return t('customization.history.removed', { values: value });
+      const n = field.optionCounts[value] ?? 0;
+      return n === 0 ? t('customization.said.valueGone', { value }) : t('customization.said.valueRetired', { value, records: onWord(t, entityKind, n) });
+    }
+    const empty = records === undefined || field.filled === undefined ? 0 : records - field.filled;
+    if (patch.required !== true) return t('customization.said.optional');
+    return empty > 0 ? t('customization.said.requiredEmpty', { n: plainNumber(empty) }) : t('customization.said.required');
+  };
+
+  const store = async (field: CountedField, patch: FieldPatch, quiet = false): Promise<Err | null> => {
+    const done = await write('update_field', { fieldDefId: field.fieldDefId, ...patch }, quiet);
+    if ('refused' in done) return done.refused;
+    if (done.body['changed'] !== false) toast.say(said(field, patch), back('update_field', { fieldDefId: field.fieldDefId, ...(done.body['before'] as Record<string, unknown>) }));
+    return null;
+  };
+
+  const change = async (field: CountedField, patch: FieldPatch, quiet?: boolean): Promise<Err | null> => {
+    if (!collect) return store(field, patch, quiet);
+    setPending((all) => withKey(all, field.fieldDefId, mergePatch(field, all[field.fieldDefId], patch)));
+    return null;
+  };
+  const drop = (fieldDefId: string) => setPending((all) => withKey(all, fieldDefId, undefined));
+
+  const archive = async (field: CountedField) => {
+    const at = list.rows.findIndex((f) => f.fieldDefId === field.fieldDefId);
+    const done = await write('archive_field', { fieldDefId: field.fieldDefId });
+    if ('refused' in done) return;
+    if (openKey === field.fieldDefId && !showArchived) setOpenKey(null);
+    drop(field.fieldDefId);
+    // Every stored value, an archived record's too; not told is not said.
+    const n = field.held ?? 0;
+    const used = Number(done.body['referencingViews'] ?? 0);
+    const text = field.draft
+      ? t('customization.said.dropped')
+      : [t(n === 0 ? 'customization.said.archived' : n === 1 ? 'customization.said.archivedOne' : 'customization.said.archivedMany', { n: plainNumber(n) }), ...(used > 0 ? [t(used === 1 ? 'customization.said.inViewOne' : 'customization.said.inViewMany', { n: used })] : [])].join(' ');
+    toast.say(text, back('restore_field', { fieldDefId: field.fieldDefId }));
+    // Its line has gone with the button: the keyboard stands on the line that took its place.
+    window.setTimeout(() => {
+      if (document.activeElement !== document.body) return;
+      const lines = page.current?.querySelectorAll<HTMLElement>('.data-table-expand-toggle') ?? [];
+      (lines[Math.min(at, lines.length - 1)] ?? addButton.current)?.focus();
+    });
+  };
+  const restore = async (field: Pick<FieldDefDto, 'fieldDefId' | 'labelI18n'> & { filled?: number }) => {
+    const done = await write('restore_field', { fieldDefId: field.fieldDefId });
+    if ('refused' in done) return;
+    openField({ fieldDefId: field.fieldDefId, archived: false });
+    toast.say(t('customization.said.restored', { name: labelFor(done.body['fieldDef'] as FieldDefDto, locale) }), back('archive_field', { fieldDefId: field.fieldDefId }));
+  };
+  const confirm = async (field: CountedField) => {
+    const done = await write('confirm_field', { fieldDefId: field.fieldDefId });
+    // The engine has no way to make it a proposal again, so none is offered.
+    if ('body' in done) toast.say(t(records === undefined ? 'customization.said.confirmedNone' : 'customization.said.confirmed', { name: labelFor(field, locale), records: onWord(t, entityKind, records ?? 0) }));
+  };
+
+  const exportList = () =>
+    downloadCsv(
+      `${t('customization.fields.title')} ${t(`customization.entity.${entityKind}`)}.csv`,
+      csvText([
+        [t('customization.fields.colLabel'), t('customization.fields.labelEn'), t('customization.fields.typeLabel'), t('customization.values.title'), t('customization.fields.required'), t('customization.values.filled'), t('customization.values.records')],
+        ...list.rows.map((f) => [f.labelI18n['de-CH'], f.labelI18n['en'], t(`customization.fields.type.${f.type}`), (f.options ?? []).join(', '), t(f.required ? 'customization.fields.yes' : 'customization.fields.no'), f.filled ?? '', records ?? '']),
+      ]),
+    );
+
+  if (workspaceId === null) return <NoWorkspaceState body={t('customization.noWorkspaceHint')} />;
+
+  const total = known.reduce((n, k) => n + k.fields + k.drafts, 0);
+  const narrowed = !onViews && here !== null && (query.trim() !== '' || list.view.activeCount > 0);
+  const refused = kinds?.length === 0 || error?.error === 'permission_denied';
+  const countOf = (kind: string) => {
+    const k = known.find((x) => x.entityKind === kind);
+    return k === undefined ? 0 : k.fields + k.drafts;
+  };
+  // The usual kinds, then every other one with a field, then a kind without one that is open, then the views. What the row has
+  // no room for stands first in «Weitere»; no tab is ever cut in its word.
+  const roomyKinds = [...usual, ...known.filter((k) => !isUsual(k.entityKind) && countOf(k.entityKind) > 0).map((k) => k.entityKind)];
+  if (!onViews && !roomyKinds.includes(entityKind)) roomyKinds.push(entityKind);
+  const wanted = [...roomyKinds.map((kind) => ({ id: kind, label: t(`customization.entity.${kind}`), count: countOf(kind) })), { id: VIEWS, label: t('customization.views.title') }];
+  const ink = inkOf(TAB_WEIGHT);
+  const furtherWidth = Math.ceil(ink(t('customization.further.word'))) + FURTHER_AIR;
+  const shown = tabsThatFit(
+    wanted.map((tab) => ({ id: tab.id, width: Math.ceil(ink('count' in tab && tab.count > 0 ? `${tab.label} ${tab.count}` : tab.label)) + TAB_AIR })),
+    onViews ? VIEWS : entityKind,
+    rowWidth === null ? null : rowWidth - furtherWidth,
+  );
+  const tabs = wanted.filter((tab) => shown.includes(tab.id));
+  const aside = wanted.filter((tab) => !shown.includes(tab.id));
+  const further = known.filter((k) => !wanted.some((tab) => tab.id === k.entityKind));
+  const more: OverflowMenuItem[] = [
+    ...(archived > 0 ? [{ key: 'archived', label: t(showArchived ? 'customization.fields.hideArchived' : 'customization.fields.showArchived', { n: archived }), onSelect: () => setShowArchived((s) => !s) }] : []),
+    ...(list.rows.length > 0 ? [{ key: 'export', label: t('customization.fields.export'), onSelect: exportList }] : []),
   ];
 
-  const viewColumns: DataTableColumn<SavedViewDto>[] = [
-    { key: 'name', header: t('customization.views.colName'), render: (view) => view.name },
-    {
-      key: 'scope',
-      header: t('customization.views.colScope'),
-      render: (view) =>
-        view.shared ? t('customization.views.shared') : t('customization.views.personal'),
-    },
-  ];
-
-  const fieldsPanel = (
-    <div className="customization__panel">
-      {panelBody(
-        <>
-          {draftDefs.length > 0 ? (
-            <div className="customization__drafts">
-              {draftDefs.map((def) => (
-                <p key={def.fieldDefId} className="customization__draft-banner">
-                  {/* K-22: the shared Status (a clock plus the words), never the ◷ dingbat. */}
-                  <Status kind="pending" label={labelFor(def, locale)} /> {t('customization.fields.draft_banner')}
-                  {/*
-                    A CONFIRMATION WITH NO REFUSAL IS NOT A DECISION. This banner is the human half of
-                    P8: an agent changed the schema and a person is being asked to approve it. Offering
-                    only "Freigeben" makes the only reachable answer yes, and the only way to say no
-                    was to release the field and then archive it, which is two writes and a moment
-                    where the unwanted field is live on every screen.
-
-                    "Verwerfen" is `archive_field`, which is the same verb the live list uses and is
-                    non-destructive by design: the def survives, flagged, and any values already
-                    captured against it are kept. There is no separate delete, and inventing one for
-                    this button would put a destructive path on the screen for the first time.
-                  */}
-                  {canManageFields ? (
-                    <span className="customization__draft-actions">
-                      {/* Approving a schema change is not a money write: a secondary, never the accent. */}
-                      <IconButton
-                        icon="approve"
-                        small
-                        disabled={busy}
-                        name={t('customization.fields.confirm')}
-                        context={labelFor(def, locale)}
-                        onClick={() => void runFieldAction('confirm_field', def.fieldDefId)}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn--secondary btn--sm"
-                        disabled={busy}
-                        aria-label={`${t('customization.fields.discard')}: ${labelFor(def, locale)}`}
-                        onClick={() => void runFieldAction('archive_field', def.fieldDefId)}
-                      >
-                        {t('customization.fields.discard')}
-                      </button>
-                    </span>
-                  ) : null}
-                </p>
-              ))}
-            </div>
-          ) : null}
-
-          {liveDefs.length === 0 && draftDefs.length === 0 ? (
-            <EmptyState
-              title={t('customization.fields.empty', { entity: t(`customization.entity.${entityKind}`) })}
-              action={canManageFields ? { label: t('customization.fields.create'), onClick: openDraft } : undefined}
-            />
-          ) : liveDefs.length > 0 ? (
-            <DataTable
-              caption={t('customization.fields.title')}
-              columns={fieldColumns}
-              rows={liveDefs as FieldDefDto[]}
-              rowKey={(def) => def.fieldDefId}
-              rowActions={
-                canManageFields
-                  ? (def) => [
-                      {
-                        key: 'archive',
-                        label: t('customization.fields.archive'),
-                        danger: true,
-                        disabled: busy,
-                        onSelect: () => void runFieldAction('archive_field', def.fieldDefId),
-                      },
-                    ]
-                  : undefined
-              }
-              rowActionsLabel={(def) => t('customization.rowActions', { name: labelFor(def, locale) })}
-            />
-          ) : null}
-
-          {archivedDefs.length > 0 ? (
-            <details className="customization__archived">
-              <summary>{t('customization.fields.archivedTitle', { n: String(archivedDefs.length) })}</summary>
-              <p className="customization__hint">{t('customization.fields.archivedHint')}</p>
-              <ul>
-                {archivedDefs.map((def) => (
-                  <li key={def.fieldDefId}>
-                    {labelFor(def, locale)} <code>{def.key}</code>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ) : null}
-
-          {/* The shared component, consumed on the screen that ships it. This is a live preview of
-              exactly what a host surface renders per def, which is how G00 proves the component works
-              embedded rather than only asserting that it will. */}
-          {liveDefs.length > 0 ? (
-            <div className="customization__preview">
-              <h2>{t('customization.fields.preview')}</h2>
-              {liveDefs.map((def) => (
-                <CustomFieldRow
-                  key={def.fieldDefId}
-                  def={def}
-                  value={previewValue}
-                  locale={locale}
-                  disabled
-                  onChange={setPreviewValue}
-                />
-              ))}
-            </div>
-          ) : null}
-        </>,
-      )}
-    </div>
+  const header = (
+    <SurfaceHeader
+      title={t('customization.fields.title')}
+      titleId={titleId}
+      help={<SurfaceHelp surface="Customization" />}
+      {...(onViews || kinds === null || refused ? {} : narrowed ? list.count : { count: total })}
+      actions={
+        refused ? undefined : (
+          <>
+            {!onViews && (
+              <>
+                <HeadSearch small label={t('customization.search.label')} value={query} onChange={setQuery} />
+                {phone && <HeaderFilterButton view={list.view} />}
+                {editable && here !== null && (
+                  <button ref={addButton} type="button" className="btn btn--secondary own-add" aria-expanded={adding} onClick={() => setAdding((o) => !o)}>
+                    <PlusGlyph size={16} />
+                    {t('customization.fields.create')}
+                  </button>
+                )}
+                {more.length > 0 && <OverflowMenu label={t('customization.fields.more')} items={more} />}
+              </>
+            )}
+            <PageViewMenu keys={VIEW_KEYS} allHref="/my-settings?area=customization" />
+          </>
+        )
+      }
+    />
   );
 
-  const viewsPanel = (
-    <div className="customization__panel">
-      {panelBody(
-        <>
-          <SavedViewPicker
-            views={views}
-            selected={selectedView}
-            label={t('customization.views.title')}
-            defaultOptionLabel={t('customization.views.standard')}
-            personalGroupLabel={t('customization.views.personal')}
-            sharedGroupLabel={t('customization.views.shared')}
-            onSelect={setSelectedView}
-          />
-          <DataTable
-            caption={t('customization.views.title')}
-            columns={viewColumns}
-            rows={views as SavedViewDto[]}
-            rowKey={(view) => view.viewId}
-            // A shared view needs the capability; a personal one is the caller's own, so the verb is
-            // offered for it either way and the engine still has the final say.
-            rowActions={(view) =>
-              !view.shared || canManageViews
-                ? [{ key: 'delete', label: t('customization.views.delete'), danger: true, disabled: busy, onSelect: () => void deleteView(view.viewId) }]
-                : []
-            }
-            rowActionsLabel={(view) => t('customization.rowActions', { name: view.name })}
-            emptyState={<EmptyState title={t('customization.views.empty')} />}
-          />
-        </>,
-      )}
-    </div>
-  );
+  if (refused) {
+    return (
+      <section className="customization" aria-labelledby={titleId}>
+        {header}
+        <PermissionDenied body={t('customization.noRight')} />
+      </section>
+    );
+  }
 
   return (
-    <section className="customization" aria-labelledby={titleId}>
-      <SurfaceHeader
-        title={t('customization.tab.title')}
-        titleId={titleId}
-        subtitle={t('customization.lede')}
-        help={<SurfaceHelp surface="Customization" />}
-        count={tab === 'fields' && state.kind === 'ok' ? liveDefs.length : undefined}
-        toolbar={
-      <Field label={t('customization.entityKind')} size="name">
-        <Select
-          id={kindSelectId}
-          value={entityKind}
-          onChange={(val) => {
-            setEntityKind(val);
-            setSelectedView(null);
-          }}
-          options={ENTITY_KINDS.map((kind) => ({
-            value: kind,
-            label: t(`customization.entity.${kind}`),
-          }))}
-          ariaLabel={t('customization.entityKind')}
-        />
-      </Field>
-        }
-        actions={
-          tab === 'fields' && canManageFields && draft === null && state.kind === 'ok' ? (
-            <button type="button" className="btn btn--primary" onClick={openDraft}>
-              {t('customization.fields.create')}
-            </button>
-          ) : undefined
-        }
-      />
-
-      {/*
-        A FAILURE IS ANNOUNCED ASSERTIVELY, a success politely. One element carried `role="status"`
-        for both, and a polite live region is queued behind whatever is already being spoken, so a
-        refusal could arrive long after the person moved on. The Zugriff surface already splits it.
-      */}
-      {feedback !== null ? (
-        <p
-          className={`customization__feedback customization__feedback--${feedback.tone}`}
-          role={feedback.tone === 'error' ? 'alert' : 'status'}
-        >
-          {feedback.text}
-        </p>
-      ) : null}
-
-      <Tabs
-        label={t('customization.tab.title')}
-        activeId={tab}
-        onChange={(id) => setTab(id as Tab)}
-        tabs={[
-          { id: 'fields', label: t('customization.fields.title'), panel: fieldsPanel },
-          { id: 'views', label: t('customization.views.title'), panel: viewsPanel },
-        ]}
-      />
-
-      {draft !== null && canManageFields && (
-        <DetailDrawer
-          open
-          onClose={() => setDraft(null)}
-          title={t('customization.fields.create')}
-          closeLabel={t('customization.cancel')}
-          footer={
-            <>
-              <button type="button" className="btn btn--secondary" onClick={() => setDraft(null)} disabled={busy}>
-                {t('customization.cancel')}
-              </button>
-              <button type="submit" form={formId} className="btn btn--primary" disabled={busy}>
-                {t('customization.fields.save')}
-              </button>
-            </>
+    <section ref={page} className="customization" aria-labelledby={titleId}>
+      {header}
+      <div className="own-tabs" ref={rowRef}>
+        <Tabs
+          label={t('customization.fields.title')}
+          activeId={onViews ? VIEWS : entityKind}
+          onChange={goTo}
+          tabs={tabs}
+          end={
+            further.length + aside.length > 0 && (
+              <PickerButton
+                className="own-further"
+                label={t('customization.further.label')}
+                value=""
+                onChange={goTo}
+                searchLabel={t('customization.further.search')}
+                searchPlaceholder={t('customization.further.search')}
+                noMatchLabel={t('customization.further.none')}
+                width={300}
+                groups={[...(aside.length > 0 ? [{ key: 'here', label: t('customization.fields.title') }] : []), ...Object.keys(KIND_GROUPS).map((key) => ({ key, label: t(`customization.group.${key}`) }))]}
+                options={[
+                  ...aside.map((tab) => ({ id: tab.id, label: 'count' in tab && tab.count > 0 ? `${tab.label} ${tab.count}` : tab.label, group: 'here' })),
+                  ...further.map((k) => ({ id: k.entityKind, label: t(`customization.entity.${k.entityKind}`), group: groupOf(k.entityKind), keywords: t(`customization.group.${groupOf(k.entityKind)}`) })),
+                ]}
+              >
+                {t('customization.further.word')}
+              </PickerButton>
+            )
           }
         >
-          <form
-            id={formId}
-            className="customization__form form-stack"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submitDraft();
-            }}
-          >
-            <Field label={t('customization.fields.key')} size="name">
-              <input
-                className="field"
-                id={keyInputId}
-                value={draft.key}
-                onChange={(e) => setDraft({ ...draft, key: e.currentTarget.value })}
-                required
+          {onViews ? (
+            <SavedViews entityKind={viewsKind} kinds={kinds === null ? [viewsKind] : known.map((k) => k.entityKind)} onKind={setViewsKind} toast={toast} />
+          ) : error !== null ? (
+            <ErrorBanner
+              error={error}
+              context="read"
+              onRetry={() => {
+                setError(null);
+                void readKinds();
+                void readFields();
+              }}
+            />
+          ) : (
+            <div ref={listRef} className={phone ? 'own-list own-list--phone' : 'own-list'} data-room={room ? undefined : 'little'}>
+              <DataTable<CountedField>
+                key={entityKind}
+                list={drawn}
+                caption={`${t('customization.fields.title')}, ${t(`customization.entity.${entityKind}`)}`}
+                loading={here === null}
+                emptyState={<EmptyState title={isUsual(entityKind) ? t('customization.fields.empty', { on: t(`customization.on.${entityKind}.many`) }) : t('customization.fields.emptyKind', { kind: t(`customization.entity.${entityKind}`) })} hint="" action={editable && archived === 0 ? { label: t('customization.fields.create'), onClick: () => setAdding(true) } : undefined} />}
+                {...(adding && editable
+                  ? {
+                      newRow: (
+                        <NewFieldRow
+                          key={entityKind}
+                          entityKind={entityKind}
+                          fields={every}
+                          records={records}
+                          askEnglish={create === 'all' || ownEnglish}
+                          askKey={create === 'all'}
+                          onCreate={add}
+                          onOpen={(fieldDefId) => openField(every.find((f) => f.fieldDefId === fieldDefId) ?? { fieldDefId, archived: false })}
+                          onRestore={(field) => void restore(field)}
+                          onClose={() => {
+                            setAdding(false);
+                            addButton.current?.focus();
+                          }}
+                        />
+                      ),
+                    }
+                  : {})}
+                expand={{
+                  label: (f) => labelFor(f, locale),
+                  openKey,
+                  onOpenChange: (key) => {
+                    setOpenKey(key);
+                    setFresh(null);
+                  },
+                  render: (f) => {
+                    const stored = every.find((x) => x.fieldDefId === f.fieldDefId) ?? f;
+                    const at = live.findIndex((x) => x.fieldDefId === f.fieldDefId);
+                    return (
+                      <FieldDetail
+                        field={f}
+                        stored={stored}
+                        fields={every}
+                        records={records}
+                        before={at > 0 ? live[at - 1] : at < 0 ? live[live.length - 1] : undefined}
+                        after={at >= 0 ? live[at + 1] : undefined}
+                        editable={editable}
+                        history={caps.can(CAP.manageSettings)}
+                        ownEnglish={ownEnglish}
+                        pending={pending[f.fieldDefId]}
+                        busy={busy}
+                        fresh={fresh === f.fieldDefId}
+                        onChange={(patch, quiet) => change(stored, patch, quiet)}
+                        onSave={() => {
+                          const patch = pending[f.fieldDefId];
+                          if (patch !== undefined) void store(stored, patch).then((no) => no === null && drop(f.fieldDefId));
+                        }}
+                        onDiscard={() => drop(f.fieldDefId)}
+                        onArchive={() => void archive(stored)}
+                        onRestore={(field) => void restore(field)}
+                        onConfirm={() => void confirm(stored)}
+                        onOpen={(fieldDefId) => openField(every.find((x) => x.fieldDefId === fieldDefId) ?? { fieldDefId, archived: false })}
+                      />
+                    );
+                  },
+                }}
               />
-            </Field>
-            <div className="form-line">
-              <Field label={t('customization.fields.labelDe')} size="name">
-                <input
-                  className="field"
-                  value={draft.labelDe}
-                  onChange={(e) => setDraft({ ...draft, labelDe: e.currentTarget.value })}
-                  required
-                />
-              </Field>
-              <Field label={t('customization.fields.labelEn')} size="name">
-                <input
-                  className="field"
-                  value={draft.labelEn}
-                  onChange={(e) => setDraft({ ...draft, labelEn: e.currentTarget.value })}
-                  required
-                />
-              </Field>
             </div>
-            <Field label={t('customization.fields.typeLabel')} size="short">
-              <Select
-                id={typeSelectId}
-                value={draft.type}
-                onChange={(val) => setDraft({ ...draft, type: val })}
-                options={FIELD_TYPES.map((type) => ({
-                  value: type,
-                  label: t(`customization.fields.type.${type}`),
-                }))}
-                ariaLabel={t('customization.fields.typeLabel')}
-              />
-            </Field>
-            {draft.type === 'select' || draft.type === 'multiselect' ? (
-              <Field label={t('customization.fields.options')} size="full">
-                <input
-                  className="field"
-                  value={draft.options}
-                  onChange={(e) => setDraft({ ...draft, options: e.currentTarget.value })}
-                  required
-                />
-              </Field>
-            ) : null}
-          </form>
-        </DetailDrawer>
-      )}
+          )}
+        </Tabs>
+      </div>
+      {toast.toast}
     </section>
   );
+}
+
+const refusedBody = (body: Err | Record<string, unknown>): body is Err => body['ok'] === false;
+
+function withKey<V>(all: Readonly<Record<string, V>>, key: string, value: V | undefined): Readonly<Record<string, V>> {
+  const next = { ...all };
+  if (value === undefined) delete next[key];
+  else next[key] = value;
+  return next;
 }
 
 export default Customization;

@@ -38,7 +38,9 @@ export function book({ name = 'Atelier Feldmann GmbH', registered = true, at = A
     .run(contactId, workspaceId, at);
   let seq = 0;
   const key = (p) => `${p}-${++seq}`;
-  const run = (verb, input) => getAction(verb).run(ctx, { workspaceId, ...input });
+  // G24 K6b: a bare engine context is the host's, which no origin-gated verb admits; this book's calls are its user's own
+  // seat, so the origin is left out and `originOf` reads the embedder's seat acting as `ctx.actor`.
+  const run = (verb, input) => getAction(verb).run({ ...ctx, origin: undefined }, { workspaceId, ...input });
   const must = (verb, input) => {
     const r = run(verb, input);
     assert.ok(r.ok, `${verb}: ${JSON.stringify(r)}`);
@@ -91,3 +93,11 @@ export const lineRows = (w, id) =>
   w.store.db.prepare('SELECT * FROM so_line WHERE workspace_id = ? AND sales_order_id = ? ORDER BY sort').all(w.workspaceId, id);
 export const invoiceLines = (w, documentId) =>
   w.store.db.prepare('SELECT * FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position').all(w.workspaceId, documentId);
+
+/** The rows of a table once more under another company, as no verb could write them: a read that forgets the company counts them twice. */
+export function copyRowsToNeighbour(w, table) {
+  const neighbour = book({ store: w.store, ids: w.ids, name: 'Nachbar GmbH' }).workspaceId;
+  const columns = w.store.db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  const copied = columns.map((c) => (c === 'id' ? `'${neighbour}_' || id` : c === 'workspace_id' ? `'${neighbour}'` : c)).join(', ');
+  return w.store.db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) SELECT ${copied} FROM ${table} WHERE workspace_id = ?`).run(w.workspaceId).changes;
+}

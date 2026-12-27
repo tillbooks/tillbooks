@@ -50,7 +50,8 @@ const key = (tag) => `carveout-${tag}-${(n += 1)}`;
 
 /** A filed 2026-Q2 on an effektiv/soll workspace, through A07's own filing verb. */
 function filedWorld() {
-  const world = setup({ method: 'effektiv', timing: 'soll' });
+  // A day on which 2026 is over, so a test may seal it (D328).
+  const world = setup({ method: 'effektiv', timing: 'soll', at: '2027-02-15T00:00:00.000Z' });
   const ctx = enforcing(world);
   const filed = markVatPeriodFiled(ctx, { period: '2026-Q2', idempotencyKey: key('file') });
   assert.equal(filed.ok, true, JSON.stringify(filed));

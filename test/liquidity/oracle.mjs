@@ -15,7 +15,7 @@
  *    horizon would arrive after its due date) or its Skonto window closes inside the horizon (some
  *    clearing day in it still earns the Skonto and the first one after it does not);
  *  - paying on clearing day x arrives `lag` clearing days later; it earns the Skonto when it arrives by
- *    min(skontoUntil, dueDate), and costs OR 104 interest for every day it arrives after the due date;
+ *    min(skontoUntil, dueDate) (a second, lower step earns its own when it arrives by its own day), and costs OR 104 interest for every day it arrives after the due date;
  *  - deferring pays nothing inside the horizon and is worth minus the interest a payment on the first
  *    clearing day after the horizon would carry;
  *  - without consent (`allowLate: false`) a bill may only take the days (or the deferral) with the
@@ -44,16 +44,18 @@ export function billOptions(inst, bill) {
   let after = plusDays(end, 1);
   while (!isClearingDay(after)) after = plusDays(after, 1);
   const arrivalAfter = addClearingDays(after, lag);
-  const S = bill.skontoRateBp > 0 && bill.skontoUntil !== null ? (bill.skontoUntil < bill.dueDate ? bill.skontoUntil : bill.dueDate) : null;
-  const K = S === null ? 0 : oracleSkonto(bill.openMinor, bill.skontoRateBp);
+  const windows = [[bill.skontoRateBp, bill.skontoUntil], [bill.secondSkonto?.rateBp ?? 0, bill.secondSkonto?.untilDate ?? null]]
+    .filter(([rate, until]) => rate > 0 && until !== null)
+    .map(([rate, until]) => ({ until: until < bill.dueDate ? until : bill.dueDate, worth: oracleSkonto(bill.openMinor, rate) }));
+  const earned = (arrival) => Math.max(0, ...windows.filter((w) => arrival <= w.until).map((w) => w.worth));
   const clearing = dates.filter(isClearingDay);
   const dueInside = arrivalAfter > bill.dueDate;
-  const skontoClosesInside = K > 0 && clearing.some((x) => addClearingDays(x, lag) <= S) && !(arrivalAfter <= S);
+  const skontoClosesInside = windows.some((w) => w.worth > 0 && clearing.some((x) => addClearingDays(x, lag) <= w.until) && !(arrivalAfter <= w.until));
   if (!dueInside && !skontoClosesInside) return null;
   const options = [];
   for (const x of clearing) {
     const arrival = addClearingDays(x, lag);
-    const captured = S !== null && arrival <= S ? K : 0;
+    const captured = earned(arrival);
     const late = Math.max(0, daysBetween(bill.dueDate, arrival));
     options.push({ day: daysBetween(dates[0], x), date: x, cash: bill.openMinor - captured, value: captured - oracleInterest(bill.openMinor, bp, late), late });
   }

@@ -247,7 +247,7 @@ test('APPEND-ONLY: the posted journal, the asset_transaction, the run line and r
 test('PERIOD LOCK: create into a hard-locked period is refused and writes no run', () => {
   const { ctx, store, workspaceId, activeAsset } = setup();
   activeAsset();
-  assert.equal(lockPeriodSealed(ctx, { period: '2026-02', reason: 'vat_filed', idempotencyKey: 'lk' }).ok, true);
+  assert.equal(lockPeriodSealed(ctx, { period: '2026', reason: 'year_close', idempotencyKey: 'lk' }).ok, true);
   const r = assetDepreciationRunCreate(ctx, { period: '2026-02', idempotencyKey: 'd' });
   assert.equal(r.error, 'period_locked');
   assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM asset_depreciation_run WHERE workspace_id = ?').get(workspaceId).n, 0);
@@ -258,7 +258,7 @@ test('PERIOD LOCK: posting a draft into a period that locks afterwards is refuse
   const assetId = activeAsset();
   const draft = assetDepreciationRunCreate(ctx, { period: '2026-02', idempotencyKey: 'd' });
   assert.equal(draft.ok, true);
-  assert.equal(lockPeriodSealed(ctx, { period: '2026-02', reason: 'vat_filed', idempotencyKey: 'lk' }).ok, true);
+  assert.equal(lockPeriodSealed(ctx, { period: '2026', reason: 'year_close', idempotencyKey: 'lk' }).ok, true);
   const r = assetDepreciationRunPost(ctx, { runId: draft.run.id, idempotencyKey: 'p' });
   assert.equal(r.error, 'period_locked');
   // Nothing half-done: no journal, no transaction, run still draft, asset untouched.

@@ -63,11 +63,12 @@ export function assetMigratedOpening(ctx: WorkspaceContext, input: AssetMigrated
   // draft baseline candidate, and nothing below is written.
   const moved = ctx.store.db
     .prepare(
-      `UPDATE asset SET status = 'active', acquisition_date = ?, acquisition_cost_rappen = ?,
+      `UPDATE asset SET status = 'active', life_started_on = CASE WHEN acquisition_date < ? THEN acquisition_date ELSE NULL END,
+              acquisition_date = ?, acquisition_cost_rappen = ?,
               accumulated_depr_rappen = ?, net_book_value_rappen = ?, updated_at = ?
          WHERE workspace_id = ? AND id = ? AND status = 'draft'`,
     )
-    .run(input.date, cost, accum, nbv, now, ctx.workspaceId, input.assetId);
+    .run(input.date, input.date, cost, accum, nbv, now, ctx.workspaceId, input.assetId);
   if (Number(moved.changes) !== 1) return err('already_opened', { assetId: input.assetId });
 
   const txnId = ctx.ids.next('atxn');

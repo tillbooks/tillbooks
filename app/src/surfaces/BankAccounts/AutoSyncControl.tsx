@@ -10,13 +10,13 @@
  * "Ändern" toggle; the editor opens on demand and closes after a save. A failed last run and the
  * missing right stay visible at rest, because they need the person.
  */
-import { IconButton } from '../../components/IconButton';
 import { useEffect, useId, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useT, formatDate } from '../../i18n';
 import { ErrorBanner } from '../../components/states';
+import { PageExplain } from '../../components/PageExplain';
 import { channelRefusal } from './channelWording';
 
 /** The modes the engine admits (`AUTO_SYNC_MODES` in `core/banking/ebics/autoSync.ts`). */
@@ -140,7 +140,7 @@ export function AutoSyncControl({ workspaceId, connectionId, autoSync, canPay, b
               {saving ? t('channel.auto.saving') : t('channel.auto.save')}
             </button>
           </div>
-          <IconButton icon="info" small context={t('channel.auto.upOnly')} />
+          <PageExplain of="bankAuto" />
           {last !== null && last.ok && <p className="bank-channel-note">{t('channel.auto.lastOk', { when: stamp(last.finishedAt) })}</p>}
         </div>
       )}

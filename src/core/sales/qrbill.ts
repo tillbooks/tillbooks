@@ -29,6 +29,7 @@
 
 import { isQrIban } from '../setup/iban.js';
 import { qrAddressValueIssues, isQrCreditorIban } from './qrRules.js';
+import { fixedPattern } from '../text/pattern.js';
 
 /** The SIX IG QR-bill version this emitter conforms to. Bumping to v2.4 (D28) is a reviewed change. */
 export const SWISS_QR_IG_VERSION = '2.3' as const;
@@ -305,11 +306,11 @@ export class SwicoS1InputError extends Error {
 const SWICO_RATE = String.raw`\d+(?:\.\d+)?`;
 const SWICO_AMOUNT = String.raw`-?\d+(?:\.\d+)?`;
 /** /32/: one rate for the whole amount, or `rate:net` pairs joined by `;` (Swico S1 v1.2). */
-const VAT_DETAILS = new RegExp(`^(?:${SWICO_RATE}|${SWICO_RATE}:${SWICO_AMOUNT}(?:;${SWICO_RATE}:${SWICO_AMOUNT})*)$`);
+const VAT_DETAILS = fixedPattern(`^(?:${SWICO_RATE}|${SWICO_RATE}:${SWICO_AMOUNT}(?:;${SWICO_RATE}:${SWICO_AMOUNT})*)$`);
 /** /33/: `rate:vat` pairs joined by `;`. */
-const VAT_IMPORT = new RegExp(`^${SWICO_RATE}:${SWICO_AMOUNT}(?:;${SWICO_RATE}:${SWICO_AMOUNT})*$`);
+const VAT_IMPORT = fixedPattern(`^${SWICO_RATE}:${SWICO_AMOUNT}(?:;${SWICO_RATE}:${SWICO_AMOUNT})*$`);
 /** /40/: `discount:days` pairs joined by `;`. */
-const CONDITIONS = new RegExp(`^${SWICO_RATE}:\\d+(?:;${SWICO_RATE}:\\d+)*$`);
+const CONDITIONS = fixedPattern(`^${SWICO_RATE}:\\d+(?:;${SWICO_RATE}:\\d+)*$`);
 
 const present = (value: string | null | undefined): value is string => value != null && value.trim().length > 0;
 

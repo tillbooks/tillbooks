@@ -36,9 +36,10 @@ import { Segmented } from '../../components/Segmented';
 import { DateField } from '../../components/DateField';
 import { FileDrop } from '../../components/FileDrop';
 import { DataTable, type DataTableColumn, type DataTableGroup } from '../../components/DataTable';
-import { ErrorBanner, NoWorkspaceState, Skeleton, refusalText } from '../../components/states';
+import { ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
 import { LockGlyph } from '../../components/states/glyphs';
 import { useCan, CAP } from '../../lib/capabilities';
+import { entryHref } from '../../lib/addresses';
 import {
   BALANCE_TYPES,
   MAPPING_ROLES,
@@ -81,6 +82,8 @@ function refusalLine(t: Translate, error: Err, currency: string): string {
       difference: formatMoney(Math.abs(view?.differenceMinor ?? 0), currency),
       account: view?.account ?? '',
       hint: view?.differenceAccountHint ?? '',
+      date: (view?.openedOn ?? []).map((d) => formatDate(d)).join(', '),
+      lastDay: view?.lastDayBefore ? formatDate(view.lastDayBefore) : '',
     },
   });
 }
@@ -124,6 +127,7 @@ export function OpeningBalance() {
   }, [load]);
 
   if (workspaceId === null) return <NoWorkspaceState />;
+  const denied = readError?.error === 'permission_denied';
 
   return (
     <section className="opening">
@@ -134,7 +138,8 @@ export function OpeningBalance() {
         settingsContext={t('openingBalance.settingsContext')}
       />
       {loading && <Skeleton rows={6} height={32} />}
-      {!loading && readError !== null && (
+      {!loading && denied && <PermissionDenied body={t('openingBalance.needsRead', { right: t('capability.read_books') })} />}
+      {!loading && readError !== null && !denied && (
         <ErrorBanner error={readError} context="read" message={refusalLine(t, readError, 'CHF')} onRetry={() => void load()} />
       )}
       {!loading && readError === null && state !== null && state.source === 'entry' && (
@@ -154,6 +159,7 @@ function PositionTable({ lines, currency, caption, t }: { lines: OpeningLineView
     { key: 'number', header: t('openingBalance.account'), render: (l) => l.number },
     {
       key: 'name',
+      name: true,
       header: t('openingBalance.name'),
       render: (l) =>
         l.role === 'difference' ? (
@@ -189,7 +195,9 @@ function StandingOpening({ state, onReversed }: { state: OpeningState; onReverse
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
-  const canPost = useCan(CAP.post);
+  const holdsPost = useCan(CAP.post);
+  const holdsCancel = useCan(CAP.cancelBookings);
+  const canCancel = holdsPost && holdsCancel;
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<Err | null>(null);
@@ -237,7 +245,7 @@ function StandingOpening({ state, onReversed }: { state: OpeningState; onReverse
       <PositionTable lines={state.lines} currency={state.baseCurrency} caption={t('openingBalance.posted')} t={t} />
       <div className="opening-actions">
         {state.entryId !== null && (
-          <Link className="btn btn--secondary btn--sm" to={`/journal?entry=${encodeURIComponent(state.entryId)}`}>
+          <Link className="btn btn--secondary btn--sm" to={entryHref(state.entryId)}>
             {t('openingBalance.openJournal')}
           </Link>
         )}
@@ -254,12 +262,12 @@ function StandingOpening({ state, onReversed }: { state: OpeningState; onReverse
             <button
               type="button"
               className="btn btn--secondary btn--sm"
-              disabled={!canPost}
-              title={canPost ? undefined : t('openingBalance.needBookkeeper')}
-              aria-label={canPost ? t('openingBalance.reverse') : `${t('openingBalance.reverse')}: ${t('openingBalance.needBookkeeper')}`}
+              disabled={!canCancel}
+              title={canCancel ? undefined : t('openingBalance.needBookkeeper')}
+              aria-label={canCancel ? t('openingBalance.reverse') : `${t('openingBalance.reverse')}: ${t('openingBalance.needBookkeeper')}`}
               onClick={() => setConfirming(true)}
             >
-              {!canPost && <LockGlyph size={14} />}
+              {!canCancel && <LockGlyph size={14} />}
               {t('openingBalance.reverse')}
             </button>
           )}
@@ -523,7 +531,7 @@ function EnterPosition({ accounts, asOf, reference, differenceAccount, currency,
   );
   const columns: DataTableColumn<ChartAccount>[] = [
     { key: 'number', header: t('openingBalance.account'), render: (a) => a.number },
-    { key: 'name', header: t('openingBalance.name'), render: (a) => a.name },
+    { key: 'name', name: true, header: t('openingBalance.name'), render: (a) => a.name },
     { key: 'debit', header: t('openingBalance.debit'), numeric: true, render: amountCell('debit', t('openingBalance.debit')) },
     { key: 'credit', header: t('openingBalance.credit'), numeric: true, render: amountCell('credit', t('openingBalance.credit')) },
   ];

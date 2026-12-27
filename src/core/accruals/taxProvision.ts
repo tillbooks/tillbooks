@@ -77,6 +77,17 @@ export function taxProvisionPreview(ctx: WorkspaceContext, input: TaxProvisionPr
     });
   }
 
+  // Taxed by their own rules (member contributions, exemption limits, tax exemption): this formula would be a guess.
+  if (ws.legal_form === 'verein' || ws.legal_form === 'stiftung') {
+    return ok({
+      applicable: false,
+      reason: ws.legal_form,
+      periodEnd: input.periodEnd,
+      rateBp,
+      detail: 'a Verein or a Stiftung is taxed by its own rules or is exempt, so TILL proposes no figure; a provision is booked by hand with provision_create',
+    });
+  }
+
   const fiscalYearStart = fiscalYearStartFor(input.periodEnd, ws.fiscal_year_start);
   const taxAccount = accountByNumber(ctx, DIRECT_TAX_ACCOUNT);
   const provisionAccount = accountByNumber(ctx, SHORT_TERM_PROVISION_ACCOUNT);

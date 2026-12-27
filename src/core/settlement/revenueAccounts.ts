@@ -10,6 +10,9 @@
 
 import { erfolgSectionFor } from '../reports/sections.js';
 
+/** How many days a payout's arrival day may lie from the bank line's booking date. */
+export const PAYOUT_MATCH_DAYS = 3;
+
 /** The kinds that move the processor's balance to the bank: a payout, never turnover. */
 export const PAYOUT_KINDS: ReadonlySet<string> = new Set(['bank_payout', 'bank_payout_summary']);
 

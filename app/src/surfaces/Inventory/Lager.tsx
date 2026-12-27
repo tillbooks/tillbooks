@@ -15,12 +15,13 @@
  *
  * THE FIGURES. Quantities are `inventory_balance_by_location`'s; the value of a row and the page head's total are
  * J06's (`inventory_valuation_report` without a method: every item under its own J03 method, the figure a
- * valuation run posts). The page formats integer Rappen, it adds up only the engine's lines.
+ * valuation run posts). They stand as of today, or as of the last movement when one is dated ahead: the quantities count
+ * it too. The page formats integer Rappen, it adds up only the engine's lines.
  *
  * Inventur mounts the J05 count surface and Lagerorte the J00/J01 surfaces embedded, so every verb, refusal and
  * test of theirs holds here unchanged. The engine is the real gate; an act the person may not do is absent.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -35,7 +36,9 @@ import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { PageViewMenu } from '../../components/PageViewMenu';
 import { Tabs } from '../../components/Tabs';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useAllRows, useTableList, type RowPage, type TableColumn, type TableLoads } from '../../components/TableList';
+import { PHONE, useMedia } from '../../lib/useMedia';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { FilterBar } from '../../components/FilterBar';
 import { Field } from '../../components/Field';
@@ -43,11 +46,11 @@ import { Select } from '../../components/Select';
 import { Status, type StatusKind } from '../../components/Status';
 import { IconButton } from '../../components/IconButton';
 import { WarnTriangleGlyph } from '../../components/icons';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, useSkeletonHold, refusalText } from '../../components/states';
+import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, useSkeletonHold } from '../../components/states';
 import { CycleCounts } from '../CycleCounts/CycleCounts';
 import { Warehouses } from '../Warehouses/Warehouses';
 import { LotSerial } from '../LotSerial/LotSerial';
-import { MovementDialog, type Reason } from './Inventory';
+import { MovementDialog, useFormRefusal, type LocationOpt, type Reason } from './Inventory';
 import { ValuationSteps } from './ValuationSteps';
 import { ITEM_UNITS } from '../Items/model';
 import { bookToday } from '../../lib/bookDay';
@@ -95,6 +98,9 @@ interface Loc {
   depth: number;
   active: boolean;
 }
+/** A quantity with its unit's word, when the item has one: "37 Stück". */
+const withUnit = (n: number, unit: string): string => (unit === '' ? String(n) : `${n} ${unit}`);
+
 /** One row of the stock list: an item, its quantity over the locations in scope, its J06 value. */
 export interface StockRow {
   itemId: string;
@@ -157,8 +163,14 @@ export default function Lager() {
   const [values, setValues] = useState<ValueLine[]>([]);
   const [placeValues, setPlaceValues] = useState<ValueLine[]>([]);
   const [totalRappen, setTotalRappen] = useState<number | null>(null);
+  // The day of the last movement when that day is still to come: the values stand as of it.
+  const [valueAhead, setValueAhead] = useState<string | null>(null);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [locs, setLocs] = useState<Loc[]>([]);
+  // Every active place goods can lie in, one made without a warehouse (`stock_location_upsert`) included; `locs`
+  // holds only the places of a warehouse, the ones the tree and the Lagerorte tab show.
+  const [places, setPlaces] = useState<LocationOpt[]>([]);
+  const [negativeAllowed, setNegativeAllowed] = useState(false);
   const [baseCurrency, setBaseCurrency] = useState('CHF');
   const [loading, setLoading] = useState(true);
   const showSkeleton = useSkeletonHold(loading);
@@ -173,16 +185,22 @@ export default function Lager() {
     setLoading(true);
     setError(null);
     setDenied(false);
-    const [bal, itemsRes, valRes, whRes, locRes, profile, byLoc] = await Promise.all([
-      client.call('inventory_balance_by_location', { workspaceId, includeZero: zeroPref === 'show' }),
+    // The quantities count every recorded movement, also one dated ahead (a count for the year end). Their value is taken
+    // at the same point, or a row would show 23 pieces beside the value of 24.
+    const bal = await client.call('inventory_balance_by_location', { workspaceId, includeZero: zeroPref === 'show' });
+    const last = isErr(bal.body) ? null : str(bal.body.lastMovementDate);
+    const asOf = last !== null && last > today() ? last : today();
+    const [itemsRes, valRes, whRes, locRes, onHandRes, profile, config, byLoc] = await Promise.all([
       client.call('list_items', { workspaceId }),
-      client.call('inventory_valuation_report', { workspaceId, asOf: today() }),
+      client.call('inventory_valuation_report', { workspaceId, asOf }),
       client.call('warehouse_list', { workspaceId }),
       client.call('location_list', { workspaceId }),
+      client.call('stock_on_hand', { workspaceId }),
       client.call('get_company_profile', { workspaceId }),
+      client.call('inventory_get_config', { workspaceId }),
       // Layout C values a place: J03's per-location rows of the same figure (a weighted-average item's rows are its
       // allocated shares, so they sum to the item's J06 value by construction).
-      layout === 'locations' ? client.call('inventory_valuation_preview', { workspaceId, asOf: today(), valueByLocation: true }) : Promise.resolve(undefined),
+      layout === 'locations' ? client.call('inventory_valuation_preview', { workspaceId, asOf, valueByLocation: true }) : Promise.resolve(undefined),
     ]);
     if (isErr(bal.body)) {
       if (bal.body.error === 'permission_denied' || bal.status === 403) setDenied(true);
@@ -223,6 +241,7 @@ export default function Lager() {
         })),
       );
       setTotalRappen(num(valRes.body.totalValueRappen));
+      setValueAhead(asOf > today() ? asOf : null);
     } else {
       setValues([]);
       setTotalRappen(null);
@@ -246,6 +265,9 @@ export default function Lager() {
         })),
       );
     }
+    const placeRows = isErr(onHandRes.body) ? (isErr(locRes.body) ? [] : rec(locRes.body.locations).filter((l) => l.active !== false)) : rec(onHandRes.body.locations);
+    setPlaces(placeRows.map((l) => ({ id: String(l.id ?? ''), name: String(l.name ?? '') })));
+    setNegativeAllowed(!isErr(config.body) && config.body.allowNegativeStock === true);
     if (!isErr(profile.body)) setBaseCurrency(str(profile.body.baseCurrency) ?? 'CHF');
     setPlaceValues(
       byLoc === undefined || isErr(byLoc.body)
@@ -282,22 +304,48 @@ export default function Lager() {
   const rows = useMemo(() => stockRows(balance, shownItems, scope === null ? values : placeValues, scope), [balance, shownItems, values, placeValues, scope]);
   const allRows = useMemo(() => stockRows(balance, shownItems, values, null), [balance, shownItems, values]);
 
+  const everyPlace = useMemo(() => [...locs, ...places], [locs, places]);
+
   const setTab = (next: string) => navigate(next === 'bestand' ? location.pathname : `${location.pathname}?tab=${next}`);
 
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied />;
 
   const activeLocs = locs.filter((l) => l.active);
+  const rowOf = (itemId: string) => rows.find((r) => r.itemId === itemId) ?? allRows.find((r) => r.itemId === itemId) ?? null;
+  // Where an item lies stays choosable when its place was archived with goods in it: the engine lets them leave.
+  const placesOf = (itemId: string): LocationOpt[] => {
+    const byId = new Map(places.map((p) => [p.id, p]));
+    for (const l of allRows.find((r) => r.itemId === itemId)?.locations ?? []) if (l.qty !== 0 && !byId.has(l.id)) byId.set(l.id, { id: l.id, name: l.name });
+    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'de-CH'));
+  };
+  // «Umlagern» takes goods from where they lie, each place with how many. An item that lies nowhere keeps every place,
+  // and so does a company that allows negative stock: the places with goods first.
+  const sourcesOf = (itemId: string): { from: LocationOpt[]; start: string } => {
+    const row = allRows.find((r) => r.itemId === itemId);
+    const qtyAt = new Map((row?.locations ?? []).map((l) => [l.id, l.qty]));
+    const every = placesOf(itemId);
+    const held = every.filter((l) => (qtyAt.get(l.id) ?? 0) > 0);
+    const from = held.length === 0 ? every : negativeAllowed ? [...held, ...every.filter((l) => !held.includes(l))] : held;
+    // «Von» starts on the open place when it holds the item, else on the first place that does: never on one not offered.
+    const own = placeOf(itemId);
+    const starts = held.length === 0 ? every : held;
+    return {
+      from: from.map((l) => ((qtyAt.get(l.id) ?? 0) === 0 ? l : { id: l.id, name: `${l.name} · ${withUnit(qtyAt.get(l.id) ?? 0, row?.unit ?? '')}` })),
+      start: (starts.find((l) => l.id === own) ?? starts[0])?.id ?? '',
+    };
+  };
+  const placeOf = (itemId: string): string => rowOf(itemId)?.locations.find((l) => l.qty > 0)?.id ?? activeLocs[0]?.id ?? places[0]?.id ?? '';
   const openMove = (itemId?: string, reason: Reason = 'receipt') =>
     setDialog(itemId === undefined || itemId === '' ? { kind: 'move', reason } : { kind: 'move', itemId, reason });
 
   const gear = (
-    <PageViewMenu keys={['inventory.page_layout', 'inventory.columns', 'inventory.zero_rows']} allHref="/my-settings?area=inventory" />
+    <PageViewMenu keys={['inventory.page_layout', 'inventory.zero_rows']} allHref="/my-settings?area=inventory" />
   );
   const exportList = () => {
     const head = [t('lager.col.number'), t('lager.col.item'), t('lager.col.location'), t('lager.col.onHand'), t('lager.col.unit'), t('lager.col.value')];
     const body = allRows.map((r) => [r.number, r.name, r.locations.map((l) => l.name).join(', '), r.qty, r.unit, (r.valueRappen / 100).toFixed(2)]);
-    downloadCsv(`inventarliste-${today()}.csv`, csvText([head, ...body]));
+    downloadCsv(`inventarliste-${valueAhead ?? today()}.csv`, csvText([head, ...body]));
   };
   const header = (
     <SurfaceHeader
@@ -305,7 +353,7 @@ export default function Lager() {
       help={<SurfaceHelp surface="Inventory" />}
       titleAside={
         totalRappen !== null && !showSkeleton && error === null ? (
-          <span className="lager__total" title={t('lager.totalHint')}>
+          <span className="lager__total" title={valueAhead === null ? t('lager.totalHint') : t('lager.totalHintAhead', { date: formatDate(valueAhead) })}>
             {formatMoney(totalRappen, baseCurrency)}
           </span>
         ) : undefined
@@ -315,7 +363,7 @@ export default function Lager() {
           <IconButton icon="download" name={t('lager.export')} context={t('lager.title')} onClick={exportList} disabled={allRows.length === 0} />
           {gear}
           {canMove && !showSkeleton && error === null && (tab === 'bestand' || tab === 'bewegungen') ? (
-            <button type="button" className="btn btn--primary" onClick={() => openMove()} disabled={items.length === 0 || activeLocs.length === 0}>
+            <button type="button" className="btn btn--primary" onClick={() => openMove()} disabled={items.length === 0 || places.length === 0}>
               {t('lager.action.move')}
             </button>
           ) : null}
@@ -328,7 +376,7 @@ export default function Lager() {
     return (
       <div className="lager">
         {header}
-        <DataTable columns={[]} rows={[]} rowKey={() => ''} loading skeletonRows={6} />
+        <Skeleton rows={6} height={36} />
       </div>
     );
   }
@@ -344,20 +392,21 @@ export default function Lager() {
   const stock = (
     <StockList
       rows={rows}
+      asOf={valueAhead ?? today()}
       currency={baseCurrency}
       showLocation={layout === 'tasks'}
       hasItems={items.some((i) => i.trackStock)}
-      canMove={canMove && activeLocs.length > 0}
+      canMove={canMove && places.length > 0}
       onMove={(id) => openMove(id)}
       onCorrect={(id) => openMove(id, 'adjust')}
       onTransfer={(id) => setDialog({ kind: 'transfer', itemId: id })}
       onAddLocation={() => setTab('lagerorte')}
-      wantsLocation={activeLocs.length === 0}
+      wantsLocation={places.length === 0}
     />
   );
   const pane: Record<LagerTab, () => ReactNode> = {
     bestand: () => stock,
-    bewegungen: () => <PlaceMovements locationIds={scope} items={items} locs={locs} onMove={canMove && activeLocs.length > 0 ? () => openMove() : null} />,
+    bewegungen: () => <PlaceMovements locationIds={scope} items={items} places={everyPlace} version={balance} onMove={canMove && places.length > 0 ? () => openMove() : null} />,
     inventur: () => <CycleCounts embedded />,
     bewertung: () => <ValuationSteps currency={baseCurrency} />,
     lagerorte: () => (
@@ -406,7 +455,8 @@ export default function Lager() {
       {dialog?.kind === 'move' && (
         <MovementDialog
           items={items.filter((i) => i.trackStock).map((i) => ({ id: i.id, name: i.name }))}
-          locations={activeLocs.map((l) => ({ id: l.id, name: l.name }))}
+          locations={placesOf}
+          placeOf={placeOf}
           {...(dialog.itemId !== undefined ? { initialItemId: dialog.itemId } : {})}
           initialReason={dialog.reason}
           onClose={() => setDialog(null)}
@@ -415,20 +465,19 @@ export default function Lager() {
             setToast(t('stock.movement.saved'));
             await load();
           }}
-          onError={(e) => setToast(refusalText(t, e, { own: 'stock.error' }))}
         />
       )}
       {dialog?.kind === 'transfer' && (
         <TransferDialog
-          item={rows.find((r) => r.itemId === dialog.itemId) ?? allRows.find((r) => r.itemId === dialog.itemId) ?? null}
-          locations={activeLocs}
+          item={rowOf(dialog.itemId)}
+          {...sourcesOf(dialog.itemId)}
+          to={places}
           onClose={() => setDialog(null)}
           onSaved={async () => {
             setDialog(null);
             setToast(t('lager.transfer.saved'));
             await load();
           }}
-          onError={(e) => setToast(refusalText(t, e, { own: 'stock.error' }))}
         />
       )}
     </div>
@@ -477,6 +526,7 @@ type View = 'all' | 'low';
 
 function StockList({
   rows,
+  asOf,
   currency,
   showLocation,
   hasItems,
@@ -488,6 +538,7 @@ function StockList({
   onAddLocation,
 }: {
   rows: StockRow[];
+  asOf: string;
   currency: string;
   showLocation: boolean;
   hasItems: boolean;
@@ -504,38 +555,55 @@ function StockList({
   const [view, setView] = useState<View>('all');
   const [openId, setOpenId] = useState<string | null>(null);
   const lowCount = rows.filter((r) => r.low).length;
-  const shown = useMemo(() => {
-    const needle = search.trim().toLocaleLowerCase();
-    return rows.filter((r) => (view === 'all' || r.low) && (needle === '' || r.name.toLocaleLowerCase().includes(needle) || r.number.toLocaleLowerCase().includes(needle)));
-  }, [rows, search, view]);
-
-  const qty = (n: number, unit: string) => (unit === '' ? String(n) : `${n} ${unit}`);
-  const columns: DataTableColumn<StockRow>[] = [
-    { key: 'number', header: t('lager.col.number'), render: (r) => <span className="t-mono">{r.number}</span> },
-    {
-      key: 'item',
-      header: t('lager.col.item'),
-      rowHeader: true,
-      render: (r) => (
-        <span className="lager__item">
-          {r.low ? (
-            <span className="lager__warn" title={t('lager.low', { n: qty(r.reorderPointQty ?? 0, r.unit) })}>
-              <WarnTriangleGlyph size={16} aria-label={t('lager.low', { n: qty(r.reorderPointQty ?? 0, r.unit) })} />
-            </span>
-          ) : null}
-          {r.name}
-        </span>
-      ),
-    },
-    ...(showLocation
-      ? [{ key: 'location', header: t('lager.col.location'), render: (r: StockRow) => (r.locations.length === 1 ? r.locations[0]!.name : t('lager.locations', { n: String(r.locations.length) })) }]
-      : []),
-    { key: 'qty', header: t('lager.col.onHand'), numeric: true, render: (r) => qty(r.qty, r.unit) },
-    ...(columnsPref === 'all'
-      ? [{ key: 'reorder', header: t('lager.col.reorder'), numeric: true, render: (r: StockRow) => (r.reorderPointQty === null ? '–' : qty(r.reorderPointQty, r.unit)) }]
-      : []),
-    { key: 'value', header: t('lager.col.value'), numeric: true, render: (r) => formatMoney(r.valueRappen, currency) },
-  ];
+  const needle = search.trim().toLocaleLowerCase();
+  const keep = useCallback(
+    (r: StockRow) => (view === 'all' || r.low) && (needle === '' || r.name.toLocaleLowerCase().includes(needle) || r.number.toLocaleLowerCase().includes(needle)),
+    [needle, view],
+  );
+  // A phone starts with the item, its quantity and its value; the open row names the number and the places.
+  const phone = useMedia(PHONE);
+  // Without a number in any row the column is folded already; folded twice, the gear would need two taps.
+  const numbered = rows.some((r) => r.number !== '');
+  const columns = useMemo<TableColumn<StockRow>[]>(() => {
+    const low = (r: StockRow) => t('lager.low', { n: withUnit(r.reorderPointQty ?? 0, r.unit) });
+    const away = phone ? { meanwhile: 'away' as const } : {};
+    return [
+      { key: 'number', header: t('lager.col.number'), value: (r) => (r.number === '' ? null : r.number), render: (r) => (r.number === '' ? null : <span className="t-mono">{r.number}</span>), ...(numbered ? away : {}) },
+      {
+        key: 'item',
+        name: true,
+        header: t('lager.col.item'),
+        rowHeader: true,
+        value: (r) => r.name,
+        render: (r) => (
+          <span className="lager__item">
+            {r.low ? (
+              <span className="lager__warn" title={low(r)}>
+                <WarnTriangleGlyph size={16} aria-label={low(r)} />
+              </span>
+            ) : null}
+            {r.name}
+          </span>
+        ),
+      },
+      ...(showLocation
+        ? [{ key: 'location', header: t('lager.col.location'), kind: 'category' as const, value: (r: StockRow) => (r.locations.length === 1 ? r.locations[0]!.name : t('lager.locations', { n: String(r.locations.length) })), ...away }]
+        : []),
+      { key: 'qty', header: t('lager.col.onHand'), kind: 'number', value: (r) => r.qty, render: (r) => withUnit(r.qty, r.unit) },
+      { key: 'unit', header: t('lager.col.unit'), kind: 'category', value: (r) => r.unit, hidden: true },
+      // `inventory.columns` says whether it stands there from the start; the gear shows and hides it like every other one.
+      {
+        key: 'reorder',
+        header: t('lager.col.reorder'),
+        kind: 'number',
+        value: (r) => r.reorderPointQty,
+        render: (r) => (r.reorderPointQty === null ? '–' : withUnit(r.reorderPointQty, r.unit)),
+        hidden: columnsPref !== 'all',
+      },
+      { key: 'value', header: t('lager.col.value'), kind: 'amount', value: (r) => ({ minor: r.valueRappen, currency }) },
+    ];
+  }, [t, phone, numbered, showLocation, columnsPref, currency]);
+  const list = useTableList<StockRow>({ id: 'stock', columns, rows, rowKey: stockKey, loads: 'all', keep });
 
   if (!hasItems) {
     // No stock-tracked item yet: the way forward is the Artikel page, where an item is marked "an Lager".
@@ -560,12 +628,10 @@ function StockList({
       />
       <div className="lager__stock">
         <DataTable
-          columns={columns}
-          rows={shown}
-          rowKey={(r) => r.itemId}
+          list={list}
           caption={t('lager.tab.bestand')}
           expand={{
-            render: (r) => <ItemOpen row={r} currency={currency} canMove={canMove} onMove={onMove} onCorrect={onCorrect} onTransfer={onTransfer} />,
+            render: (r) => <ItemOpen row={r} asOf={asOf} currency={currency} canMove={canMove} onMove={onMove} onCorrect={onCorrect} onTransfer={onTransfer} />,
             label: (r) => t('lager.rowOpen', { item: r.name }),
             openKey: openId,
             onOpenChange: setOpenId,
@@ -599,6 +665,8 @@ function StockList({
 interface LotRow {
   lotId: string;
   lotNumber: string;
+  locationId: string;
+  locationName: string;
   qty: number;
   expiryDate: string | null;
   status: string;
@@ -618,6 +686,13 @@ interface MoveRow {
 
 const LOT_KIND: Record<string, StatusKind> = { open: 'neutral', held: 'warn', expired: 'danger', closed: 'inactive' };
 
+const stockKey = (r: StockRow): string => r.itemId;
+/** A lot in two places is two rows. */
+const lotKey = (l: LotRow): string => `${l.lotId}-${l.locationId}`;
+const moveKey = (m: MoveRow): string => m.id;
+/** The most movements the verb answers in one page. */
+const MOVES_PAGE = 500;
+
 function parseMoves(body: unknown): MoveRow[] {
   return rec((body as { items?: unknown })?.items).map((r) => ({
     id: String(r.id ?? ''),
@@ -633,9 +708,35 @@ function parseMoves(body: unknown): MoveRow[] {
   }));
 }
 
+/** The lots of the open item. A part of its own, so the gear names its columns only while it stands there. */
+function LotTable({ lots, unit }: { lots: readonly LotRow[]; unit: string }) {
+  const { t } = useI18n();
+  const spread = new Set(lots.map((l) => l.lotId)).size < lots.length;
+  const columns = useMemo<TableColumn<LotRow>[]>(
+    () => [
+      { key: 'lot', name: true, header: t('lager.lot.number'), value: (l) => l.lotNumber },
+      // Laid open when one lot lies in several places: its rows would read alike.
+      { key: 'location', header: t('lager.col.location'), kind: 'category', value: (l) => l.locationName, hidden: !spread },
+      { key: 'qty', header: t('lager.col.onHand'), kind: 'number', value: (l) => l.qty, render: (l) => withUnit(l.qty, unit) },
+      { key: 'expiry', header: t('lager.lot.expiry'), kind: 'date', value: (l) => l.expiryDate, render: (l) => (l.expiryDate === null ? '–' : formatDate(l.expiryDate)) },
+      {
+        key: 'status',
+        header: t('lager.lot.status'),
+        kind: 'status',
+        value: (l) => t(`lager.lotStatus.${l.status}`),
+        render: (l) => <Status kind={LOT_KIND[l.status] ?? 'neutral'} label={t(`lager.lotStatus.${l.status}`)} />,
+      },
+    ],
+    [t, unit, spread],
+  );
+  const list = useTableList<LotRow>({ id: 'stock-item-lots', name: t('lager.lot.caption'), columns, rows: lots, rowKey: lotKey, loads: 'all' });
+  return <DataTable list={list} caption={t('lager.lot.caption')} />;
+}
+
 /** The open item: its figures, lots, serial numbers, last six movements and the three acts. */
 function ItemOpen({
   row,
+  asOf,
   currency,
   canMove,
   onMove,
@@ -643,6 +744,8 @@ function ItemOpen({
   onTransfer,
 }: {
   row: StockRow;
+  /** The day the row's value stands at: the method is the one of that day. */
+  asOf: string;
   currency: string;
   canMove: boolean;
   onMove: (itemId: string) => void;
@@ -661,7 +764,7 @@ function ItemOpen({
     if (workspaceId === null) return;
     let live = true;
     void Promise.all([
-      client.call('inventory_valuation_preview', { workspaceId, itemIds: [row.itemId] }),
+      client.call('inventory_valuation_preview', { workspaceId, asOf, itemIds: [row.itemId] }),
       client.call('inventory_on_hand_by_lot', { workspaceId, itemId: row.itemId }),
       client.call('inventory_available_serials', { workspaceId, itemId: row.itemId }),
       client.call('inventory_movement_list', { workspaceId, itemId: row.itemId, limit: 6 }),
@@ -674,6 +777,8 @@ function ItemOpen({
           : rec(lotRes.body.rows).map((r) => ({
               lotId: String(r.lotId ?? ''),
               lotNumber: String(r.lotNumber ?? ''),
+              locationId: String(r.locationId ?? ''),
+              locationName: String(r.locationName ?? ''),
               qty: num(r.qty) ?? 0,
               expiryDate: str(r.expiryDate),
               status: String(r.status ?? 'open'),
@@ -685,7 +790,7 @@ function ItemOpen({
     return () => {
       live = false;
     };
-  }, [client, workspaceId, row.itemId]);
+  }, [client, workspaceId, row.itemId, asOf]);
 
   const unit = row.unit;
   const q = (n: number) => (unit === '' ? String(n) : `${n} ${unit}`);
@@ -719,22 +824,10 @@ function ItemOpen({
           <WarnTriangleGlyph size={16} aria-hidden="true" /> {t('lager.low', { n: q(row.reorderPointQty ?? 0) })}
         </p>
       ) : null}
-      {lots.length > 0 ? (
-        <DataTable
-          columns={[
-            { key: 'lot', header: t('lager.lot.number'), render: (l: LotRow) => l.lotNumber },
-            { key: 'qty', header: t('lager.col.onHand'), numeric: true, render: (l: LotRow) => q(l.qty) },
-            { key: 'expiry', header: t('lager.lot.expiry'), render: (l: LotRow) => (l.expiryDate === null ? '–' : formatDate(l.expiryDate)) },
-            { key: 'status', header: t('lager.lot.status'), render: (l: LotRow) => <Status kind={LOT_KIND[l.status] ?? 'neutral'} label={t(`lager.lotStatus.${l.status}`)} /> },
-          ]}
-          rows={lots}
-          rowKey={(l) => `${l.lotId}`}
-          caption={t('lager.lot.caption')}
-        />
-      ) : null}
+      {lots.length > 0 ? <LotTable lots={lots} unit={unit} /> : null}
       {serials.length > 0 ? <p className="lager__serials">{t('lager.serials', { list: serials.join(', ') })}</p> : null}
       <h3 className="lager__sub">{t('lager.lastMoves')}</h3>
-      <MovementTable moves={moves} unit={unit} emptyAction={canMove ? { label: t('lager.action.move'), onClick: () => onMove(row.itemId) } : undefined} />
+      <MovementTable id="stock-item-moves" excerpt moves={moves ?? NO_MOVES} loading={moves === null} loads="all" unit={unit} emptyAction={canMove ? { label: t('lager.action.move'), onClick: () => onMove(row.itemId) } : undefined} />
       {canMove ? (
         <div className="lager__acts">
           <button type="button" className="btn btn--ghost" onClick={() => onMove(row.itemId)}>
@@ -754,39 +847,87 @@ function ItemOpen({
 
 const MOVE_KIND: Record<string, StatusKind> = { adjustment: 'warn', scrap: 'warn' };
 
+/**
+ * What TILL itself books a movement from (`ref_kind`), and the words TILL writes as its text: codes, and beside them the
+ * internal id of the record. They are said in words. A reference or a text of a person or an agent stays as it was given.
+ */
+const MOVE_SOURCES = new Set([
+  'stocktake_session',
+  'stocktake',
+  'delivery_note',
+  'pos_sale',
+  'goods_receipt',
+  'supplier_return',
+  'landed_cost_voucher',
+  'inventory_adjustment',
+  'inventory_adjustment_reversal',
+  'migration_plan',
+  'stock_movement',
+]);
+const MOVE_TEXTS = new Set(['stocktake', 'cycle_count', 'cost_estimated']);
+
+const NO_MOVES: readonly MoveRow[] = [];
+
 function MovementTable({
+  id,
+  excerpt = false,
   moves,
+  loading,
+  loads,
   unit,
-  itemName,
-  locationName,
+  names,
   emptyAction,
 }: {
-  moves: MoveRow[] | null;
+  /** Where the person's columns and widths are kept: `useTableList`. */
+  id: string;
+  /** The last few of a longer list: they sort, they do not filter. */
+  excerpt?: boolean;
+  moves: readonly MoveRow[];
+  loading: boolean;
+  loads: 'all' | TableLoads;
   unit: string;
-  itemName?: (id: string) => string;
-  locationName?: (id: string) => string;
+  /** The movements of several items: which item, and where. Without it they are one item's, with its stock after each. */
+  names?: { items: ReadonlyMap<string, string>; places: ReadonlyMap<string, string> };
   /** The way forward from no movement: «Bewegung», for a person who may record one. */
   emptyAction: { label: string; onClick: () => void } | undefined;
 }) {
   const { t } = useI18n();
-  const q = (n: number) => (unit === '' ? String(n) : `${n} ${unit}`);
-  const signed = (n: number) => (n > 0 ? `+${q(n)}` : q(n));
-  const columns: DataTableColumn<MoveRow>[] = [
-    { key: 'date', header: t('lager.move.date'), render: (m) => formatDate(m.effectiveDate) },
-    { key: 'kind', header: t('lager.move.kind'), render: (m) => <Status kind={MOVE_KIND[m.movementType] ?? 'neutral'} label={t(`lager.moveType.${m.movementType}`)} /> },
-    ...(itemName !== undefined ? [{ key: 'item', header: t('lager.col.item'), render: (m: MoveRow) => itemName(m.itemId) }] : []),
-    ...(locationName !== undefined ? [{ key: 'loc', header: t('lager.col.location'), render: (m: MoveRow) => locationName(m.locationId) }] : []),
-    { key: 'ref', header: t('lager.move.ref'), render: (m) => <span className="t-mono">{m.sourceDocumentId ?? '–'}</span> },
-    { key: 'qty', header: t('lager.move.qty'), numeric: true, render: (m) => <span className={m.qty < 0 ? 'lager__neg' : undefined}>{signed(m.qty)}</span> },
-    ...(itemName === undefined ? [{ key: 'bal', header: t('lager.move.after'), numeric: true, render: (m: MoveRow) => (m.runningBalance === null ? '–' : q(m.runningBalance)) }] : []),
-    { key: 'text', header: t('lager.move.text'), render: (m) => m.description ?? '' },
-  ];
+  const columns = useMemo<TableColumn<MoveRow>[]>(() => {
+    const q = (n: number) => withUnit(n, unit);
+    const ours = (m: MoveRow) => m.sourceDocumentType !== null && MOVE_SOURCES.has(m.sourceDocumentType);
+    // A number someone gave (KO-2026-0032) is the better reference and stays.
+    const internal = (ref: string | null) => ref === null || /^[a-z]+(_[a-z0-9-]+)+$/.test(ref);
+    const said = (m: MoveRow) => ours(m) && internal(m.sourceDocumentId);
+    const refOf = (m: MoveRow) => (said(m) ? t(`lager.moveSource.${m.sourceDocumentType}`) : m.sourceDocumentId);
+    const textOf = (m: MoveRow) => (m.description !== null && ours(m) && MOVE_TEXTS.has(m.description) ? t(`lager.moveText.${m.description}`) : m.description);
+    return [
+      { key: 'date', name: names === undefined, header: t('lager.move.date'), kind: 'date', value: (m) => m.effectiveDate, render: (m) => formatDate(m.effectiveDate) },
+      {
+        key: 'kind',
+        header: t('lager.move.kind'),
+        kind: 'status',
+        value: (m) => t(`lager.moveType.${m.movementType}`),
+        render: (m) => <Status kind={MOVE_KIND[m.movementType] ?? 'neutral'} label={t(`lager.moveType.${m.movementType}`)} />,
+      },
+      ...(names === undefined
+        ? []
+        : [
+            { key: 'item', name: true, header: t('lager.col.item'), value: (m: MoveRow) => names.items.get(m.itemId) ?? m.itemId },
+            { key: 'loc', header: t('lager.col.location'), kind: 'category' as const, value: (m: MoveRow) => names.places.get(m.locationId) ?? m.locationId },
+          ]),
+      { key: 'ref', header: t('lager.move.ref'), value: refOf, render: (m) => (said(m) ? refOf(m) : <span className="t-mono">{refOf(m) ?? '–'}</span>) },
+      { key: 'qty', header: t('lager.move.qty'), kind: 'number', value: (m) => m.qty, render: (m) => <span className={m.qty < 0 ? 'lager__neg' : undefined}>{m.qty > 0 ? `+${q(m.qty)}` : q(m.qty)}</span> },
+      ...(names === undefined
+        ? [{ key: 'bal', header: t('lager.move.after'), kind: 'number' as const, ownOrder: true, value: (m: MoveRow) => m.runningBalance, render: (m: MoveRow) => (m.runningBalance === null ? '–' : q(m.runningBalance)) }]
+        : []),
+      { key: 'text', fill: true, header: t('lager.move.text'), value: textOf },
+    ];
+  }, [t, unit, names]);
+  const list = useTableList<MoveRow>({ id, name: t('lager.lastMoves'), columns, rows: moves, rowKey: moveKey, loads, sortOnly: excerpt });
   return (
     <DataTable
-      columns={columns}
-      rows={moves ?? []}
-      rowKey={(m) => m.id}
-      loading={moves === null}
+      list={list}
+      loading={loading}
       skeletonRows={3}
       caption={t('lager.lastMoves')}
       emptyState={<EmptyState title={t('lager.noMoves')} action={emptyAction} />}
@@ -798,42 +939,54 @@ function MovementTable({
 function PlaceMovements({
   locationIds,
   items,
-  locs,
+  places,
+  version,
   onMove,
 }: {
   locationIds: Set<string> | null;
   items: ItemInfo[];
-  locs: Loc[];
+  places: readonly LocationOpt[];
+  /** What the page last read: when it reads again, so do the movements. */
+  version: unknown;
   onMove: (() => void) | null;
 }) {
   const { t } = useI18n();
   const client = useClient();
   const workspaceId = useWorkspaceId();
-  const [moves, setMoves] = useState<MoveRow[] | null>(null);
-  const ids = useMemo(() => (locationIds === null ? [] : [...locationIds].sort()), [locationIds]);
+  // Every page, not the newest 200 of all places: a place whose goods rest would look as if nothing had ever moved there.
+  const read = useCallback(
+    async ({ offset }: { offset: number }): Promise<RowPage<MoveRow> | Err> => {
+      const { body } = await client.call('inventory_movement_list', { workspaceId, limit: MOVES_PAGE, offset });
+      return isErr(body) ? body : { rows: parseMoves(body), total: num(body.total) ?? 0 };
+    },
+    [client, workspaceId],
+  );
+  const all = useAllRows(workspaceId === null ? null : read);
+  const { reload } = all;
+  const seen = useRef(version);
   useEffect(() => {
-    if (workspaceId === null) return;
-    let live = true;
-    setMoves(null);
-    void client.call('inventory_movement_list', { workspaceId, limit: 200 }).then((res) => {
-      if (!live) return;
-      const all = isErr(res.body) ? [] : parseMoves(res.body);
-      setMoves(ids.length === 0 ? all : all.filter((m) => ids.includes(m.locationId)));
-    });
-    return () => {
-      live = false;
-    };
-  }, [client, workspaceId, ids]);
-  const names = new Map(items.map((i) => [i.id, i.name]));
-  const places = new Map(locs.map((l) => [l.id, l.name]));
+    if (seen.current === version) return;
+    seen.current = version;
+    reload();
+  }, [version, reload]);
+  const moves = useMemo(() => (locationIds === null || locationIds.size === 0 ? all.rows : all.rows.filter((m) => locationIds.has(m.locationId))), [all.rows, locationIds]);
+  const names = useMemo(() => ({ items: new Map(items.map((i) => [i.id, i.name])), places: new Map(places.map((l) => [l.id, l.name])) }), [items, places]);
+  const failed = all.error === undefined ? null : <ErrorBanner error={all.error} onRetry={reload} context="read" />;
+  if (failed !== null && all.rows.length === 0) return failed;
   return (
-    <MovementTable
-      moves={moves}
-      unit=""
-      itemName={(id) => names.get(id) ?? id}
-      locationName={(id) => places.get(id) ?? id}
-      emptyAction={onMove === null ? undefined : { label: t('lager.action.move'), onClick: onMove }}
-    />
+    <>
+      {failed}
+      <MovementTable
+        id="stock-moves"
+        moves={moves}
+        loading={all.loading}
+        // How many the place has is known once every page is here.
+        loads={{ ...all.loads, total: all.loads.complete ? moves.length : null }}
+        unit=""
+        names={names}
+        emptyAction={onMove === null ? undefined : { label: t('lager.action.move'), onClick: onMove }}
+      />
+    </>
   );
 }
 
@@ -902,31 +1055,37 @@ function LocationTree({
 /** «Umlagern»: from one location to another (`inventory_transfer`), the open item's. */
 function TransferDialog({
   item,
-  locations,
+  from: sources,
+  to: targets,
+  start,
   onClose,
   onSaved,
-  onError,
 }: {
   item: StockRow | null;
-  locations: Loc[];
+  /** The places goods can be taken from, and the ones that take goods in. */
+  from: LocationOpt[];
+  to: LocationOpt[];
+  /** The one of `from` «Von» starts on. */
+  start: string;
   onClose: () => void;
   onSaved: () => Promise<void>;
-  onError: (error: Err | string) => void;
 }) {
   const { t } = useI18n();
   const client = useClient();
   const workspaceId = useWorkspaceId();
-  const from0 = item?.locations.find((l) => l.qty > 0)?.id ?? locations[0]?.id ?? '';
-  const [from, setFrom] = useState(from0);
-  const [to, setTo] = useState(locations.find((l) => l.id !== from0)?.id ?? '');
+  const [from, setFrom] = useState(start);
+  const [to, setTo] = useState(targets.find((l) => l.id !== start)?.id ?? '');
   const [qty, setQty] = useState('');
   const [saving, setSaving] = useState(false);
+  // The destination last: it is the one an archived place is refused for.
+  const refusal = useFormRefusal({ [from]: 'from', [to]: 'to', fromLocationId: 'from', toLocationId: 'to', qty: 'qty' });
   if (item === null) return null;
   const save = async () => {
     if (workspaceId === null) return;
+    refusal.set(null);
     const n = parseStockQty(qty);
     if (n === null || n <= 0) {
-      onError('invalid_qty');
+      refusal.set('positive_qty');
       return;
     }
     setSaving(true);
@@ -941,12 +1100,12 @@ function TransferDialog({
     });
     setSaving(false);
     if (isErr(res.body)) {
-      onError(res.body);
+      refusal.set(res.body);
       return;
     }
     await onSaved();
   };
-  const options = locations.map((l) => ({ value: l.id, label: l.name }));
+  const options = (list: readonly LocationOpt[]) => list.map((l) => ({ value: l.id, label: l.name }));
   return (
     <DetailDrawer
       open
@@ -959,16 +1118,17 @@ function TransferDialog({
         </button>
       }
     >
-      <div className="form-stack">
+      <div className="form-stack stock-form">
+        {refusal.banner}
         <div className="form-line">
-          <Field label={t('lager.transfer.from')} size="short">
-            <Select value={from} onChange={setFrom} options={options} ariaLabel={t('lager.transfer.from')} />
+          <Field label={t('lager.transfer.from')} size="name" error={refusal.at('from')}>
+            <Select value={from} onChange={setFrom} options={options(sources)} ariaLabel={t('lager.transfer.from')} />
           </Field>
-          <Field label={t('lager.transfer.to')} size="short">
-            <Select value={to} onChange={setTo} options={options} ariaLabel={t('lager.transfer.to')} />
+          <Field label={t('lager.transfer.to')} size="name" error={refusal.at('to')}>
+            <Select value={to} onChange={setTo} options={options(targets)} ariaLabel={t('lager.transfer.to')} />
           </Field>
         </div>
-        <Field label={t('stock.movement.qty')} size="code">
+        <Field label={t('stock.movement.qty')} size="code" error={refusal.at('qty')}>
           <input className="field" inputMode="numeric" value={qty} onChange={(e) => setQty(e.target.value)} />
         </Field>
       </div>

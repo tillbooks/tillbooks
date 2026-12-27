@@ -42,7 +42,7 @@ residency note below. This is the honest signal that the trade-offs on this page
 
 ## Which tools the agent sees
 
-TILL has 1165 verbs. Listing all of them costs an agent about 1.2 MB of tool definitions before it
+TILL has 1486 verbs. Listing all of them costs an agent about 1.2 MB of tool definitions before it
 has done anything, so by default `till mcp` lists 51 everyday tools: the ones a month of bookkeeping
 needs.
 Two of them reach almost all the rest. `get_api_catalog { query }` finds a verb and its input, and
@@ -88,6 +88,10 @@ restore_backup   # or point TILL_DB_PATH at the file you carried back in
 
 TILL does not take backups for you, here least of all. A runtime can vanish between one message and
 the next, and the books go with it unless you carried the backup out.
+
+A book that holds imported settlements names the people who paid, and so does its backup. To keep such copies
+to people, set `settlement.agent_whole_book_copy` to `refuse`: the agent's `create_backup` then answers
+`setting_locked`, and a person makes the backup in the Studio.
 
 ## The one-click extension (not available yet)
 

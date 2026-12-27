@@ -59,7 +59,6 @@ test('the declared gates: every cash write names its cash right, every cash read
     sell_voucher: 'cash.enter',
     pos_sale_post: 'cash.enter',
     pos_refund_post: 'cash.enter',
-    pos_sale_void: 'cash.enter',
     transfer_cash: 'cash.enter',
     record_cash_count: 'cash.count',
     confirm_cash_count: 'cash.count',
@@ -75,6 +74,10 @@ test('the declared gates: every cash write names its cash right, every cash read
     archive_cash_reason: 'manage_settings',
   };
   for (const [verb, cap] of Object.entries(want)) assert.equal(CAPABILITY_FOR_ACTION[verb], cap, verb);
+  // Voiding a sale takes its booking back, which has a right of its own (`cancelRight.ts`).
+  assert.deepEqual(CAPABILITY_FOR_ACTION.pos_sale_void, ['cash.enter', 'cancel_bookings']);
+  // A receipt by mail leaves the house: reading the Kasse is not enough.
+  assert.deepEqual(CAPABILITY_FOR_ACTION.pos_receipt_email, ['cash.read', 'send']);
 });
 
 test('a cashier (cash.enter only) books a Kasse entry and the takings; the engine asks post, then cash.enter', () => {

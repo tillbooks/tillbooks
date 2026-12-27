@@ -27,6 +27,7 @@ import { callTool } from '../../dist/api/mcp.js';
 import { getAction } from '../../dist/api/registry.js';
 import { freshDeps, mintWorkspace, manualPost } from './support.mjs';
 import { postTemplate } from '../automation/support.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 const rest = (deps, name, input) => handleRest(name, input, deps).body;
 const mcp = (deps, name, input) => JSON.parse(callTool(deps, name, input).content[0].text);
@@ -291,8 +292,8 @@ test('critic M1: a plugin call never decides a Vorschlag, even under the agent g
   const userRow = { id: 'usr_bob', actor_id: 'member:usr_bob', email: 'bob@example.invalid', display_name: 'Bob', created_at: '2026-01-01' };
   if (cols.includes('kind')) userRow.kind = 'human';
   const keys = Object.keys(userRow);
-  w.deps.store.db.prepare(`INSERT INTO user (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map((x) => userRow[x]));
-  w.deps.store.db.prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES ('mem_bob', ?, 'usr_bob', 'owner', '2026-01-01', '2026-01-01', 'studio')").run(w.ws);
+  fixtureDb(w.deps.store).prepare(`INSERT INTO user (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map((x) => userRow[x]));
+  fixtureDb(w.deps.store).prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES ('mem_bob', ?, 'usr_bob', 'owner', '2026-01-01', '2026-01-01', 'studio')").run(w.ws);
 
   const id = draft(w, 'plug-1');
   grant(w, 'decide');

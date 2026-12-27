@@ -34,10 +34,11 @@ import type { WorkspaceContext } from '../context.js';
 import { err } from '../result.js';
 import type { Err } from '../result.js';
 import type { LineInput } from '../ledger/postEntry.js';
-import { legSlotOf } from './payoutBreakdown.js';
+import { keepMoved, legSlotOf } from './payoutBreakdown.js';
 import type { PayoutPlan } from './payoutBreakdown.js';
 import { VAT_ACCOUNT_NUMBERS } from '../banking/bankStandards.js';
 import { generationOn, methodOn } from '../vat/saldoGenerations.js';
+import { taxedByFlatRate } from '../vat/flatRate.js';
 
 /** One override as the caller states it: the leg's index in the plan's legs, and the account to book it on. */
 export interface PayoutLegOverrideInput {
@@ -140,7 +141,7 @@ function isTurnoverPart(planKind: string | null, amountMinor: number): boolean {
  * cannot change the rate the turnover is declared at).
  */
 function saldoActivitiesOn(ctx: WorkspaceContext, day: string): Map<string, string> | null {
-  if (methodOn(ctx, day).method !== 'saldo') return null;
+  if (!taxedByFlatRate(methodOn(ctx, day).method)) return null;
   const generation = generationOn(ctx, day);
   if (generation === null || generation.activities.length === 0) return null;
   const byAccount = new Map<string, string>();
@@ -170,6 +171,10 @@ export function applyLegOverrides(
     const slot = legSlotOf(leg);
     if (leg.eventId === undefined || slot === undefined || slot.lines.length === 0) {
       return { error: refuse('payout_leg_not_overridable', { field: `${field}.leg`, leg: o.leg, accountId: leg.accountId }) };
+    }
+    // A part that pays another source stands on that source's account because somebody said so: that word is changed, not the leg.
+    if (plan.members.some((m) => m.eventId === leg.eventId && m.paymentOf !== undefined && m.paymentWord !== 'template')) {
+      return { error: refuse('payout_leg_not_overridable', { field: `${field}.leg`, leg: o.leg, accountId: leg.accountId, hint: 'this part pays another source: change what the sale is (answer_settlement_sale, state_settlement_pair)' }) };
     }
     if (o.accountId === leg.accountId) continue;
     const planCode = leg.taxCode ?? null;
@@ -212,6 +217,7 @@ export function applyLegOverrides(
     });
   }
   const lines = lineEntry.lines.flatMap((l) => replace.get(l) ?? [l]);
+  keepMoved(plan, applied);
   return { lines, applied };
 }
 

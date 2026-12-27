@@ -41,6 +41,8 @@ const D158 = {
   // on 11.10.2026: it deletes the Testmandant these books created, beside discard_testmandant.
   migration_abandon_plan: 'erase',
   approve_entry: 'close-period',
+  approve_entries: 'close-period',
+  unflag_entry: 'close-period',
   match_bill: 'pay',
 };
 
@@ -92,6 +94,10 @@ const EFFECT = {
     fx.deps.store.db.prepare("SELECT 'n/a' AS actor FROM migration_plan WHERE workspace_id = ? AND status = 'abandoned'").all(fx.workspaceId),
   approve_entry: (fx) =>
     fx.deps.store.db.prepare("SELECT reviewer AS actor FROM entry_review WHERE workspace_id = ? AND status = 'approved'").all(fx.workspaceId),
+  approve_entries: (fx) =>
+    fx.deps.store.db.prepare("SELECT reviewer AS actor FROM entry_review WHERE workspace_id = ? AND status = 'approved'").all(fx.workspaceId),
+  unflag_entry: (fx) =>
+    fx.deps.store.db.prepare("SELECT reviewer AS actor FROM entry_review WHERE workspace_id = ? AND kind = 'unflag'").all(fx.workspaceId),
   match_bill: (fx) =>
     // D236: the facade writes I04's one table.
     fx.deps.store.db.prepare("SELECT 'n/a' AS actor FROM three_way_match WHERE workspace_id = ? AND status IN ('matched', 'partial', 'overridden')").all(fx.workspaceId),

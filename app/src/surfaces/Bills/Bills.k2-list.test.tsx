@@ -16,8 +16,10 @@ import { TillClient, type RestResponse, type Transport } from '../../lib/client'
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesContext, CAP, type Capabilities } from '../../lib/capabilities';
+import { PrefsProvider } from '../../lib/prefs';
+import { seededPrefs } from '../Items/testPrefs';
 import Bills from './index';
-import { billRowRef, findBillRow, findBillRows, getBillRows, openBillRow } from './testKit';
+import { billRowRef, findBillRow, findBillRows, getBillRows, openBillRow, reject, renderBills as renderWithPrefs } from './testKit';
 
 import listFixture from './list-vendor-bills.fixture.json';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
@@ -61,7 +63,9 @@ function renderBills(canned: Record<string, Handler>, opts: { route?: string; he
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
           <TillClientProvider client={new TillClient(transport)}>
-            <Bills />
+            <PrefsProvider store={seededPrefs({ 'payables.page_layout': 'list', 'payables.row_open': 'panel', 'payables.aging': 'show' })}>
+              <Bills />
+            </PrefsProvider>
           </TillClientProvider>
         </WorkspaceProvider>
       </I18nProvider>
@@ -341,5 +345,149 @@ describe('US-A18.7 Studio row: a bill in a live run says "im Lauf" instead of "Z
     expect(within(panel).getByRole('button', { name: 'In den Zahlungslauf' })).toBeInTheDocument();
     await userEvent.click(within(panel).getByRole('button', { name: 'Aktionen für WA-4471' }));
     expect(await screen.findByRole('menuitem', { name: 'Zahlung erfassen' })).toBeInTheDocument();
+  });
+});
+
+describe('closing-1: a list of a past day', () => {
+  // WA-4471 (vbill_3) was open with 7'777 on the day and was voided since; the engine answers it with both states.
+  const DAY = { openAsOfMinor: 777700, displayStatusAsOf: 'partly_paid', daysOverdueAsOf: 0, bucketAsOf: '0-30' };
+  const dayBill = (b: (typeof listFixture.bills)[number]) =>
+    b.id === 'vbill_3'
+      ? { ...b, ...DAY, status: 'void', displayStatus: 'void', openMinor: 0, overdue: false, daysOverdue: 0 }
+      : { ...b, openAsOfMinor: b.payableMinor, displayStatusAsOf: 'posted', daysOverdueAsOf: 0, bucketAsOf: '0-30', openMinor: b.payableMinor, overdue: true, daysOverdue: 12, status: 'posted', displayStatus: 'posted' };
+  const onDay = (extra: Record<string, unknown> = {}) =>
+    ok({
+      ...listFixture,
+      bills: listFixture.bills.map(dayBill),
+      asOf: '2026-11-30',
+      openAsOf: '2026-11-30',
+      filtered: false,
+      reconciled: true,
+      reconciliationDifferenceMinor: 0,
+      baseTotalOpenMinor: 1234500,
+      workspaceBaseTotalOpenMinor: 1234500,
+      openCreditMinor: 0,
+      openReversalsMinor: 0,
+      ...extra,
+    });
+  const VIEW = { viewId: 'view_day', entityKind: 'vendor_bill', name: 'November', shared: false, ownerActor: 'user_1', filters: { openAsOf: '2026-11-30', vendorId: 'contact_3' }, sort: [], columns: [], layout: 'table', isDefault: false };
+  const head = () => document.querySelector('.bills-summary') as HTMLElement;
+
+  it('head, aging, rows and export are that day, and the × goes back to today', async () => {
+    const calls = renderBills(
+      { ...BASE, list_vendor_bills: (input) => (input.openAsOf === undefined ? ok(listFixture) : onDay()), export_vendor_bills: ok({ what: 'bills', filename: 'kreditoren-bills-2026-11-30.csv', csv: 'id\n', rows: 0 }) },
+      { route: '/bills?openAsOf=2026-11-30' },
+    );
+    const row = await findBillRow('WA-4471');
+    expect(lastList(calls).openAsOf).toBe('2026-11-30');
+    expect(head()).toHaveTextContent("Offen am 30.11.2026 CHF 12'345.00");
+    expect(screen.getByRole('columnheader', { name: /Offen am 30.11.2026/ })).toBeInTheDocument();
+    expect(document.querySelector('.bills-aging')).not.toBeNull();
+    // The row is the bill of that day: its amount, its word, no late mark; what is open today stands beside it.
+    expect(within(row).getByText("CHF 7'777.00")).toBeInTheDocument();
+    expect(within(row).getByText('Teilweise bezahlt')).toBeInTheDocument();
+    expect(within(row).getByText('CHF 0.00')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /Heute offen/ })).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: /überfällig/i })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /Herunterladen/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Rechnungen/ }));
+    await waitFor(() => expect(calls.find((c) => c.action === 'export_vendor_bills')?.input).toEqual({ workspaceId: 'ws_test', what: 'bills', openAsOf: '2026-11-30' }));
+    await userEvent.click(within(head()).getByRole('button', { name: 'Heute zeigen' }));
+    await waitFor(() => expect(lastList(calls)).toEqual({ workspaceId: 'ws_test' }));
+    await waitFor(() => expect(head()).not.toHaveTextContent('Offen am'));
+    expect(screen.queryByRole('columnheader', { name: /Heute offen/ })).toBeNull();
+  });
+
+  it('the panel under the row names both amounts and acts on the bill as it stands today', async () => {
+    renderBills({ ...BASE, list_vendor_bills: onDay() }, { route: '/bills?openAsOf=2026-11-30', held: [CAP.pay, CAP.post, CAP.readMasterData] });
+    const panel = await openBillRow('WA-4471');
+    expect(panel).toHaveTextContent("Offen am 30.11.2026CHF 7'777.00");
+    expect(panel).toHaveTextContent('Heute offenCHF 0.00');
+    // Voided since: nothing to pay any more.
+    expect(within(panel).queryByRole('button', { name: 'In den Zahlungslauf' })).toBeNull();
+  });
+
+  it('a view saved from a past day keeps the day, and the page keeps saying it', async () => {
+    let stored = false;
+    const calls = renderBills(
+      {
+        ...BASE,
+        // The engine merges the view's filters under the call's own: the day comes back in the answer.
+        list_vendor_bills: (input) => (input.openAsOf === '2026-11-30' || input.savedViewId === 'view_day' ? onDay() : ok(listFixture)),
+        list_saved_views: () => ok({ savedViews: stored ? [VIEW] : [] }),
+        create_saved_view: () => {
+          stored = true;
+          return ok({ savedView: VIEW });
+        },
+      },
+      { route: '/bills?openAsOf=2026-11-30&vendor=contact_3' },
+    );
+    await findBillRow('WA-4471');
+    await userEvent.click(screen.getByRole('button', { name: /Ansicht speichern/ }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Name der Ansicht' }), 'November');
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(lastList(calls)).toEqual({ workspaceId: 'ws_test', savedViewId: 'view_day' }));
+    expect(calls.find((c) => c.action === 'create_saved_view')?.input.filters).toEqual({ openAsOf: '2026-11-30', vendorId: 'contact_3' });
+    const row = await findBillRow('WA-4471');
+    expect(within(row).getByText("CHF 7'777.00")).toBeInTheDocument();
+    expect(head()).toHaveTextContent("Offen am 30.11.2026 CHF 12'345.00");
+    // Back to today leaves the day alone: the view's supplier stays.
+    await userEvent.click(within(head()).getByRole('button', { name: 'Heute zeigen' }));
+    await waitFor(() => expect(lastList(calls)).toEqual({ workspaceId: 'ws_test', vendorId: 'contact_3' }));
+  });
+
+  it('a view saved from a chosen view keeps what that view holds, its day included', async () => {
+    const calls = renderBills(
+      { ...BASE, list_vendor_bills: (input) => (input.savedViewId === 'view_day' ? onDay() : ok(listFixture)), list_saved_views: ok({ savedViews: [VIEW] }), create_saved_view: ok({ savedView: { ...VIEW, viewId: 'view_2' } }) },
+      { route: '/bills' },
+    );
+    await findBillRow('WA-4471');
+    await userEvent.click(screen.getByLabelText('Ansicht'));
+    await userEvent.click(await screen.findByRole('option', { name: /November/ }));
+    await waitFor(() => expect(head()).toHaveTextContent('Offen am 30.11.2026'));
+    await userEvent.click(screen.getByRole('button', { name: /Ansicht speichern/ }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Name der Ansicht' }), 'Nochmals');
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(calls.find((c) => c.action === 'create_saved_view')?.input.filters).toEqual({ openAsOf: '2026-11-30', vendorId: 'contact_3' }));
+  });
+
+  it('a view with a filter the engine refuses says so and is left with one click', async () => {
+    const calls = renderBills(
+      { ...BASE, list_vendor_bills: (input) => (input.savedViewId === 'view_day' ? reject({ error: 'invalid_input', field: 'openAsOf' }) : ok(listFixture)), list_saved_views: ok({ savedViews: [VIEW] }) },
+      { route: '/bills' },
+    );
+    await findBillRow('WA-4471');
+    await userEvent.click(screen.getByLabelText('Ansicht'));
+    await userEvent.click(await screen.findByRole('option', { name: /November/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Ein Filter der Ansicht «November» ist ungültig.');
+    await userEvent.click(screen.getByRole('button', { name: 'Ansicht verlassen' }));
+    await findBillRow('WA-4471');
+    expect(lastList(calls)).toEqual({ workspaceId: 'ws_test' });
+  });
+
+  it('names what the closing takes off the bills and the difference to account 2000, as of the day', async () => {
+    renderBills(
+      { ...BASE, list_vendor_bills: onDay({ openCreditMinor: 25000, openReversalsMinor: 100000, workspaceBaseTotalOpenMinor: 1109500, payablesBalanceMinor: 209500, reconciled: false, reconciliationDifferenceMinor: 900000 }) },
+      { route: '/bills?openAsOf=2026-11-30' },
+    );
+    await findBillRow('WA-4471');
+    expect(within(head()).getByRole('button', { name: 'Gutschriften CHF -250.00' })).toBeInTheDocument();
+    expect(head()).toHaveTextContent("Stornos CHF -1'000.00");
+    expect(head()).toHaveTextContent("Abweichung zu Konto 2000: CHF 9'000.00");
+  });
+
+  it('layout C shows the day too', async () => {
+    renderWithPrefs({ ...BASE, list_vendor_bills: onDay() }, '/bills?openAsOf=2026-11-30', undefined, { 'payables.page_layout': 'side' });
+    const row = await screen.findByRole('button', { name: /WA-4471/ });
+    expect(row).toHaveTextContent("CHF 7'777.00");
+    expect(row).toHaveTextContent('Heute offen CHF 0.00');
+  });
+
+  it.each(['gestern', '2026-02-30'])('%s is no day: it is not asked for, and today’s total stands', async (bad) => {
+    const calls = renderBills(BASE, { route: `/bills?openAsOf=${bad}` });
+    await findBillRow('LG-2026-0093');
+    expect(lastList(calls)).toEqual({ workspaceId: 'ws_test' });
+    expect(document.querySelector('.bills-total')).not.toHaveTextContent('Offen am');
+    expect(document.querySelector('.bills-aging')).not.toBeNull();
   });
 });

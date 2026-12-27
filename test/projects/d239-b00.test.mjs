@@ -229,6 +229,46 @@ test('pj-proj-from-quote: an accepted quote becomes a draft project, once; off b
   assert.equal(w.call('project_from_quote', { documentId: id, idempotencyKey: w.key() }).error, 'quote_has_project');
 });
 
+test('pj-proj-from-quote: budget and fee are the net the customer accepted, picked options included, and the fee bills it', () => {
+  const w = world('fqo');
+  setSetting(w, 'projects.from_quote', 'on');
+  const line = (description, unitPriceMinor, more = {}) => ({ description, quantityMilli: 1000, unitPriceMinor, taxCode: 'UST81', ...more });
+  const from = (pickedOptions, billingMethod, lines = [line('Garten', 250000), line('Teich', 120000, { optional: true }), line('Hecke', 70000, { optional: true, discount: { percentBp: 1000 } })]) => {
+    const quoteId = ok(w.call('quotes_create', { contactId: w.contactId, validUntil: '2027-01-31', lines, idempotencyKey: w.key() })).document.id;
+    ok(w.call('quotes_send', { quoteId, idempotencyKey: w.key() }));
+    ok(w.call('quotes_accept', { quoteId, actor: 'Kundin Muster', pickedOptions, idempotencyKey: w.key() }));
+    const call = { documentId: quoteId, billingMethod, idempotencyKey: w.key() };
+    const { project } = ok(w.call('project_from_quote', call));
+    assert.equal(ok(w.call('project_from_quote', call)).project.id, project.id, 'the same key makes one project');
+    assert.equal(w.deps.store.db.prepare('SELECT COUNT(*) AS n FROM project WHERE source_quote_id = ?').get(quoteId).n, 1);
+    const other = mintWorkspace(w.deps, 'Fremd AG', `fqo-${quoteId}`).workspaceId;
+    assert.notEqual(getAction('project_from_quote').run(w.deps, { ...call, workspaceId: other, idempotencyKey: w.key() }).ok, true);
+    return project;
+  };
+  const picks = [[[], 250000], [[2], 370000], [[3], 313000], [[2, 3], 433000]];
+  for (const [picked, net] of picks) {
+    const p = from(picked, 'fixed');
+    assert.deepEqual([p.budgetMinor, p.fixedFeeMinor], [net, net], j(picked));
+    ok(w.call('project_set_status', { projectId: p.id, status: 'active', idempotencyKey: w.key() }));
+    ok(w.call('billing_generate_fixed_fee', { projectId: p.id, idempotencyKey: w.key() }));
+    const billed = w.deps.store.db.prepare("SELECT subtotal_minor AS n FROM document WHERE workspace_id = ? AND type = 'invoice' ORDER BY rowid DESC LIMIT 1").get(w.workspaceId);
+    assert.equal(billed.n, net, 'the fee invoice bills what was accepted');
+  }
+  const hourly = from([2], 'hourly');
+  assert.deepEqual([hourly.budgetMinor, hourly.fixedFeeMinor], [370000, null]);
+  // A project made before the options counted: its fee, billed too low, is found beside its quote, raised, and the rest is billed.
+  const old = from([2], 'fixed');
+  w.deps.store.db.prepare('UPDATE project SET budget_minor = 250000, fixed_fee_minor = 250000 WHERE id = ?').run(old.id);
+  ok(w.call('project_set_status', { projectId: old.id, status: 'active', idempotencyKey: w.key() }));
+  ok(w.call('billing_generate_fixed_fee', { projectId: old.id, idempotencyKey: w.key() }));
+  const listed = ok(w.call('project_list', {})).projects.find((x) => x.id === old.id);
+  const net = ok(w.call('quotes_get', { quoteId: listed.sourceQuoteId })).figures.accepted.totalMinor;
+  assert.deepEqual([listed.fixedFeeMinor, net], [250000, 370000]);
+  ok(w.call('project_update', { projectId: old.id, patch: { budgetMinor: net, fixedFeeMinor: net }, idempotencyKey: w.key() }));
+  ok(w.call('billing_generate_fixed_fee', { projectId: old.id, idempotencyKey: w.key() }));
+  assert.deepEqual(w.deps.store.db.prepare("SELECT subtotal_minor AS n FROM document WHERE type = 'invoice' ORDER BY rowid DESC LIMIT 2").all().map((r) => r.n), [120000, 250000]);
+});
+
 test('pj-proj-phase-edit: a phase is deleted unless time names it, and phases reorder', () => {
   const w = world('ph');
   rate(w);

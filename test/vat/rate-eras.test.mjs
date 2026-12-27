@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 
 import {
   VAT_RATE_ERAS,
+  PROPOSED_RATE_ERAS,
   EARLIEST_RATE_ERA_FROM,
   CURRENT_RATE_ERA_FROM,
   vatRatesOn,
@@ -167,11 +168,14 @@ test('a future era is a DATA addition: the same lookup code resolves an appended
   assert.equal(resolve('2028-01-01').normalBp, 850);
 });
 
-test('no not-yet-enacted era is present in the live table (the 29.11.2026 referendum is not law)', () => {
+test('no era that is not law is present in the live table, and the proposal rejected on 29.11.2026 is offered nowhere', () => {
+  assert.deepEqual(PROPOSED_RATE_ERAS, [], 'nothing is proposed: people and cantons said no');
+  assert.equal(vatRatesOn('2028-01-01').normalBp, 810);
+  assert.equal(vatRatesOn('2028-01-01').accommodationBp, 380);
   for (const era of VAT_RATE_ERAS) {
     assert.ok(era.effectiveFrom <= '2026-07-19',
       `era ${era.effectiveFrom} is in the future: unenacted rates must never be live data`);
-    assert.notEqual(era.normalBp, 850, 'the proposed 8.5% Normalsatz is a scenario, not statute');
+    assert.notEqual(era.normalBp, 850, '8.5% was rejected, it is no statute');
   }
 });
 

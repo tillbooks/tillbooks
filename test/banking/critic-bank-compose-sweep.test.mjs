@@ -3,6 +3,7 @@
 // `bankComposeRequest`. The Studio's request (built from the list_bank_inbox wire line) is then checked to
 // equal it, and `compose_entry`'s lines are checked to equal the rows `book_bank_line` stores. Synthetic data.
 
+import { createAccount } from '../../dist/core/accounts/index.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -222,7 +223,8 @@ test('critic FOREIGN CURRENCY: book_bank_line refuses a taxed leg on a EUR line;
   const w = world('effektiv');
   // a second Bankkonto in EUR on its own ledger account (synthetic IBAN, published-sample shape)
   const eurIban = 'CH5604835012345678009';
-  const eur = createBankAccount(w.ctx, { name: 'EUR Konto', iban: eurIban, currency: 'EUR', ledgerAccountId: w.acc('1060'), idempotencyKey: 'critic-eur' });
+  const second = createAccount(w.ctx, { number: '1025', name: 'Zweites Bankkonto', type: 'asset', idempotencyKey: 'acc-1025' });
+  const eur = createBankAccount(w.ctx, { name: 'EUR Konto', iban: eurIban, currency: 'EUR', ledgerAccountId: second.accountId, idempotencyKey: 'critic-eur' });
   assert.equal(eur.ok, true, JSON.stringify(eur));
   const { lines } = importLines(
     w,

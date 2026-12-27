@@ -4,7 +4,7 @@
  * FTE behind `payroll.year_view`, a month opening its postings in a drawer. Synthetic data only.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -175,5 +175,27 @@ describe('Q05 payroll year card', () => {
     expect(await screen.findByText('Gebuchter Lohn')).toBeInTheDocument();
     expect(asked.some((a) => a.action === 'list_payroll_settlements' && a.input.year !== undefined)).toBe(false);
     expect(screen.queryByText('Konto 2270')).toBeNull();
+  });
+});
+
+/** Type into the funnel of a head, and close it again. */
+async function filterHead(column: string, text: string) {
+  await userEvent.click(screen.getByRole('button', { name: `Filter ${column}` }));
+  fireEvent.change(within(screen.getByRole('group', { name: `Filter ${column}` })).getByRole('textbox'), { target: { value: text } });
+  await userEvent.keyboard('{Escape}');
+}
+
+describe('Q05 the bookings of one month on the shared table', () => {
+  it('sorts them by the date and filters them by the run kind', async () => {
+    render(tree(base(['hr.read'], { settings_get: (input) => ok({ setting: { key: input.key, value: input.key === 'payroll.year_view' ? 'on' : 'never' } }) }), []));
+    await openLohn();
+    await userEvent.click(within(await screen.findByRole('table', { name: 'Jahr' })).getByText('Januar 2026'));
+    const drawer = await screen.findByRole('dialog', { name: 'Januar 2026' });
+    const days = () => within(drawer).getAllByRole('rowheader').map((x) => x.textContent);
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Datum' }));
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Datum, aufsteigend sortiert' }));
+    expect(days()).toEqual(['28.01.2026', '25.01.2026']);
+    await filterHead('Lohnlauf', 'Bonus');
+    await waitFor(() => expect(days()).toEqual(['28.01.2026']));
   });
 });

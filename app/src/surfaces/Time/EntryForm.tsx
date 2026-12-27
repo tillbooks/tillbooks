@@ -19,6 +19,8 @@ import { parseDuration } from '../../../../src/core/time/duration.js';
 import { formatMinutes, type TimeEntry } from './model';
 import { shows, type ShownGroups } from './timeSettings';
 import { bookDayOf } from '../../lib/bookDay';
+import { KeptMark, KeptScope } from '../../components/KeptMark';
+import { useKept, useKeptForm, type KeptForm } from '../../lib/useKeptForm';
 
 export interface Ref {
   id: string;
@@ -36,6 +38,8 @@ export interface EntryFormProps {
   saving: boolean;
   onSubmit: (payload: Record<string, unknown>) => void;
   onCancel: () => void;
+  /** A new entry's draft, held by the page: it knows when the engine took the entry. Absent on an edit. */
+  kept?: KeptForm;
 }
 
 interface Draft {
@@ -81,15 +85,21 @@ function instantOf(date: string, time: string): string {
   return new Date(`${date}T${time}`).toISOString();
 }
 
-export function EntryForm({ workspaceId, mode, entry, projects, activities, contacts, groups, saving, onSubmit, onCancel }: EntryFormProps) {
+export function EntryForm({ workspaceId, mode, entry, projects, activities, contacts, groups, saving, onSubmit, onCancel, kept: newDraft }: EntryFormProps) {
   const t = useT();
   const client = useClient();
-  const [d, setD] = useState<Draft>(() => draftOf(entry));
+  const plain = useKeptForm(workspaceId, 'time.entry.new', { on: false });
+  const kept = newDraft ?? plain;
+  const [d, setD] = useKept<Draft>(kept, 'entry', () => draftOf(entry));
   const [phases, setPhases] = useState<Ref[]>([]);
   const [bad, setBad] = useState<string | null>(null);
   const set = (patch: Partial<Draft>) => setD((prev) => ({ ...prev, ...patch }));
 
-  const fromTo = shows(groups, 'from_to');
+  // A field of a new entry that holds something shows and is sent, also when its group is off or was not read.
+  const on = (group: Parameters<typeof shows>[1], ...held: string[]) => shows(groups, group) || (mode === 'log' && kept.stands(group, held.some((one) => one !== '')));
+  const fromTo = on('from_to', d.from, d.to);
+  const withActivity = on('activity', d.itemId) && (activities.length > 0 || (mode === 'log' && kept.stands('itemId', d.itemId !== '')));
+  const withPhase = on('phase', d.phaseId) && (phases.length > 0 || (mode === 'log' && kept.stands('phaseId', d.phaseId !== '')));
   // pj-te-phase: the phases of the chosen project.
   useEffect(() => {
     let live = true;
@@ -133,10 +143,10 @@ export function EntryForm({ workspaceId, mode, entry, projects, activities, cont
       if (mode === 'log' || (entry !== undefined && d.date !== bookDayOf(entry.startedAt))) payload.startedAt = d.date;
     }
     payload.billable = d.billable;
-    if (shows(groups, 'notes')) payload.notes = d.notes === '' ? (mode === 'edit' ? null : undefined) : d.notes;
-    if (shows(groups, 'activity') && activities.length > 0) payload.itemId = d.itemId === '' ? (mode === 'edit' ? null : undefined) : d.itemId;
-    if (shows(groups, 'phase') && phases.length > 0) payload.phaseId = d.phaseId === '' ? (mode === 'edit' ? null : undefined) : d.phaseId;
-    if (shows(groups, 'billable_split') && d.billed !== '') {
+    if (on('notes', d.notes)) payload.notes = d.notes === '' ? (mode === 'edit' ? null : undefined) : d.notes;
+    if (withActivity) payload.itemId = d.itemId === '' ? (mode === 'edit' ? null : undefined) : d.itemId;
+    if (withPhase) payload.phaseId = d.phaseId === '' ? (mode === 'edit' ? null : undefined) : d.phaseId;
+    if (on('billable_split', d.billed) && d.billed !== '') {
       const billed = parseDuration(d.billed);
       if (billed === null && d.billed.trim() !== '0') {
         setBad('duration');
@@ -144,9 +154,9 @@ export function EntryForm({ workspaceId, mode, entry, projects, activities, cont
       }
       payload.billableMinutes = billed ?? 0;
     }
-    if (shows(groups, 'external') && d.externalRef !== '') payload.externalRef = d.externalRef;
-    if (shows(groups, 'contact') && d.contactPersonId !== '') payload.contactPersonId = d.contactPersonId;
-    if (shows(groups, 'travel')) {
+    if (on('external', d.externalRef) && d.externalRef !== '') payload.externalRef = d.externalRef;
+    if (on('contact', d.contactPersonId) && d.contactPersonId !== '') payload.contactPersonId = d.contactPersonId;
+    if (on('travel', d.travelMinutes, d.travelKm, d.travelCost)) {
       if (d.travelMinutes !== '') payload.travelMinutes = parseDuration(d.travelMinutes) ?? 0;
       if (d.travelKm !== '') payload.travelKm = Math.max(0, Math.round(Number(d.travelKm)));
       if (d.travelCost !== '') payload.travelCostMinor = Math.max(0, Math.round(Number(d.travelCost.replace(',', '.')) * 100));
@@ -156,7 +166,9 @@ export function EntryForm({ workspaceId, mode, entry, projects, activities, cont
   };
 
   return (
+    <KeptScope form={kept}>
     <form
+      {...kept.mark}
       className="time-editor"
       aria-label={mode === 'log' ? t('time.action.log') : t('time.editor.label')}
       onSubmit={(e) => {
@@ -204,13 +216,13 @@ export function EntryForm({ workspaceId, mode, entry, projects, activities, cont
         <input type="checkbox" checked={d.billable} onChange={(e) => set({ billable: e.target.checked })} />
         <span>{t('time.field.billable')}</span>
       </label>
-      {shows(groups, 'billable_split') && (
+      {on('billable_split', d.billed) && (
         <label className="time-field">
           <span>{t('time.field.billableMinutes')}</span>
           <input className="field t-money" type="text" inputMode="decimal" placeholder="1:15" value={d.billed} onChange={(e) => set({ billed: e.target.value })} />
         </label>
       )}
-      {shows(groups, 'activity') && activities.length > 0 && (
+      {withActivity && (
         <div className="time-field">
           <span>{t('time.field.activity')}</span>
           <Select
@@ -221,7 +233,7 @@ export function EntryForm({ workspaceId, mode, entry, projects, activities, cont
           />
         </div>
       )}
-      {shows(groups, 'phase') && phases.length > 0 && (
+      {withPhase && (
         <div className="time-field">
           <span>{t('time.field.phase')}</span>
           <Select
@@ -232,19 +244,19 @@ export function EntryForm({ workspaceId, mode, entry, projects, activities, cont
           />
         </div>
       )}
-      {shows(groups, 'notes') && (
+      {on('notes', d.notes) && (
         <label className="time-field">
           <span>{t('time.field.notes')}</span>
           <input className="field" type="text" value={d.notes} onChange={(e) => set({ notes: e.target.value })} />
         </label>
       )}
-      {shows(groups, 'external') && (
+      {on('external', d.externalRef) && (
         <label className="time-field">
           <span>{t('time.field.externalRef')}</span>
           <input className="field" type="text" value={d.externalRef} onChange={(e) => set({ externalRef: e.target.value })} />
         </label>
       )}
-      {shows(groups, 'contact') && (
+      {on('contact', d.contactPersonId) && (
         <div className="time-field">
           <span>{t('time.field.contactPerson')}</span>
           <Select
@@ -255,7 +267,7 @@ export function EntryForm({ workspaceId, mode, entry, projects, activities, cont
           />
         </div>
       )}
-      {shows(groups, 'travel') && (
+      {on('travel', d.travelMinutes, d.travelKm, d.travelCost) && (
         <>
           <label className="time-field">
             <span>{t('time.field.travelMinutes')}</span>
@@ -276,14 +288,16 @@ export function EntryForm({ workspaceId, mode, entry, projects, activities, cont
           {t('time.error.duration')}
         </p>
       )}
-      <div className="time-editor-actions">
+      <div className="time-editor-actions kept-row">
+        <KeptMark form={kept} />
         <button type="submit" className="btn btn--secondary btn--sm" disabled={saving}>
           {t('time.editor.save')}
         </button>
-        <button type="button" className="btn btn--ghost btn--sm" onClick={onCancel}>
+        <button type="button" className="btn btn--ghost btn--sm" onClick={() => { kept.discard(); onCancel(); }}>
           {t('time.editor.discard')}
         </button>
       </div>
     </form>
+    </KeptScope>
   );
 }

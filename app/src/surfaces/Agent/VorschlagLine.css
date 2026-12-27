@@ -161,7 +161,6 @@
 }
 
 .vorschlag-line-figure:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
 }
 

@@ -238,8 +238,8 @@ describe('D216 bank.proposal_precedence: a rule and the agent disagree', () => {
       return el as HTMLElement;
     });
     // Critic LOW 2: the rule field never shows the rule selected while Buchen books the agent's draft.
-    expect(alt.querySelector('[data-alt-source="rule"]')).toHaveTextContent('6570');
-    expect(within(row).getByRole('combobox', { name: 'Regel' })).not.toHaveTextContent('6570');
+    expect(alt.querySelector('[data-alt-source="rule"]')).toHaveTextContent('Wolkenhaus');
+    expect(within(row).getByRole('combobox', { name: 'Regel' })).not.toHaveTextContent('Wolkenhaus');
     // The legs are what Buchen books: the agent's 6500.
     expect(legs).toHaveTextContent('6500');
   });
@@ -262,8 +262,8 @@ describe('D216 bank.proposal_precedence: a rule and the agent disagree', () => {
       return el as HTMLElement;
     });
     expect(alt).toHaveTextContent('6500');
-    // The rule field now shows the picked rule (named by what it books: 6570).
-    expect(within(row).getByRole('combobox', { name: 'Regel' })).toHaveTextContent('6570');
+    // The rule field now shows the picked rule (named by its own name, `bank.rule_name = label_first`).
+    expect(within(row).getByRole('combobox', { name: 'Regel' })).toHaveTextContent('Wolkenhaus');
     await userEvent.click(within(row.querySelector('.bz-row') as HTMLElement).getByRole('button', { name: 'Buchen' }));
     await waitFor(() => expect(decisions(calls)).toHaveLength(1));
     // The person's own booking by the rule: book_bank_line (never the agent's approval), to the rule's 6570.

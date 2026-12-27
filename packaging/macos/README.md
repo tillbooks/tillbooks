@@ -43,7 +43,9 @@ self-contained, signed and notarised `TILL-macos.dmg` (`build-release.sh`, below
   - stops the server on Quit (Cmd+Q, Dock > Quit, closing the window, or a plain `kill` of the app):
     TERM, then KILL after 5 seconds, so no `till up` is left holding its port;
   - saves downloads (pain.001 files, PDFs) to `~/Downloads`, runs file inputs and JavaScript dialogs,
-    and hands only http(s) and mailto links to the system, never `file:` or another app's URL scheme.
+    and hands only http(s) and mailto links to the system, never `file:` or another app's URL scheme;
+  - opens the person's agent app with a question filled in when the Studio asks (`tillAgent`): four exact links, only where an
+    app is installed for them, from its own main frame only.
 - with `--bundle-app`, `Contents/Resources/app` carrying `bin/`, `dist/`, `package.json` and
   `node_modules` (the native `better-sqlite3` build), still run by the login shell's `node`. The
   release lane below is the self-contained build.

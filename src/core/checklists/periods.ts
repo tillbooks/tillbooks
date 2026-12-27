@@ -136,7 +136,16 @@ export function periodPredatesBooks(periodEnd: string, booksStart: BooksStart): 
   return booksStart.inclusive ? periodEnd < booksStart.date : periodEnd <= booksStart.date;
 }
 
-function baseBooksStartOf(ctx: WorkspaceContext): BooksStart {
+/** The months of a period these books kept: a company that starts in September has no January to close. */
+export function bookMonthsBetween(ctx: WorkspaceContext, period: { readonly periodStart: string; readonly periodEnd: string }, start: BooksStart = booksStartOf(ctx)): string[] {
+  const all = monthsBetween(period.periodStart, period.periodEnd);
+  const kept = all.filter((month) => !periodPredatesBooks(monthBounds(month).periodEnd, start));
+  // A period wholly before the books was asked for by hand: nothing says which of its months count, so all do.
+  return kept.length === 0 ? all : kept;
+}
+
+/** The Stichtag, or without one the day the workspace was created: the start no single early booking moves. */
+export function baseBooksStartOf(ctx: WorkspaceContext): BooksStart {
   const cutover = ctx.store.db
     .prepare(
       `SELECT MIN(cutover_date) AS d FROM migration_plan
@@ -210,14 +219,20 @@ export function resolveChecklistPeriod(
       return ok(match);
     }
     const year = Number(today.slice(0, 4));
+    // A year without a filing method (left with the new year, or never had) does not hide the last period of the one before.
+    let unconfigured: Result<ChecklistPeriod> | undefined;
     for (const y of [year, year - 1]) {
       const res = vatPeriodsOf(ctx, String(y));
+      if (!res.ok && res.error === 'needs_vat_config') {
+        unconfigured ??= res;
+        continue;
+      }
       if (!res.ok) return res;
       const ended = res.periods.filter((p) => p.periodEnd < today);
       const last = ended[ended.length - 1];
       if (last !== undefined) return ok(last);
     }
-    return err('period_not_filable', { period: null, reason: 'no period has ended yet' });
+    return unconfigured ?? err('period_not_filable', { period: null, reason: 'no period has ended yet' });
   }
 
   if (periodKind === 'month') {

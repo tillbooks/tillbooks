@@ -50,7 +50,8 @@
       "auto_approved": "Auto-approved",
       "approved": "Approved",
       "rejected": "Rejected",
-      "returned": "Returned"
+      "returned": "Returned",
+      "above_approval": "Order above the approved amount, back to approval"
     },
     "field": {
       "neededBy": "Needed by",
@@ -76,7 +77,7 @@
       "uom": "Unit",
       "taxCode": "VAT code",
       "taxCodePick": "Choose a VAT code",
-      "noVat": "No VAT"
+      "noVat": "Without VAT"
     },
     "detail": {
       "title": "Requisition",
@@ -162,15 +163,17 @@
       "buyOnOrder": "Bought",
       "fromStock": "From stock",
       "perOrder": "For each order",
-      "emptyCta": "Set reorder points"
+      "emptyCta": "Set reorder points",
+      "levelParts": "Reorder point {point}, safety stock {safety}"
     },
     "errors": {
       "qty_not_convertible": "An order takes whole units only. Round the quantity to a whole number, or let TILL round up in the settings.",
       "not_an_approver": "You are not listed as an approver.",
       "self_approval": "You may not approve your own requisition. Someone else must approve it.",
+      "unit_unknown_to_supplier": "Line {lineNo}: TILL does not know how many pieces one {unit} is. Enter a supplier price or an item unit with that name, or request the quantity in the item's main unit.",
       "over_conversion": "The quantity is more than what is still open.",
       "missing_supplier": "Choose a supplier, or order each line from its preferred supplier.",
-      "has_conversions": "This requisition was already ordered from. Close it instead of cancelling it.",
+      "has_conversions": "This requisition was already ordered from. Close it, or reject what still waits for approval.",
       "invalid_transition": "This step is not possible in the current status.",
       "invalid_qty": "Enter a quantity above zero.",
       "invalid_line": "The requisition needs at least one line with a quantity.",

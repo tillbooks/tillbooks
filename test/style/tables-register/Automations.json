@@ -1,0 +1,16 @@
+{
+  "surfaces/Automations/Automations.tsx#Automations:datatable:1": {
+    "what": "Automationen, Regeln",
+    "role": "main",
+    "todo": "move",
+    "loads": "all",
+    "why": "list_automation_rules"
+  },
+  "surfaces/Automations/Automations.tsx#Automations:datatable:2": {
+    "what": "Automationen, Verlauf",
+    "role": "main",
+    "todo": "move",
+    "loads": "cut:50 (200 at most), no offset",
+    "why": "list_automation_runs answers no total: ask for 200 and say so when 200 came (cutAt)"
+  }
+}

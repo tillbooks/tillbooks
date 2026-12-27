@@ -1,7 +1,7 @@
 /**
  * G23 (D227 §5, D230): THE CONFIGURATION PACKAGE. A workspace's setup as one canonical JSON file: the portable
- * settings (layer 1), the form layouts (layer 3) and the custom field definitions (layer 4), plus the plugin list
- * as information. Never a record value, never a secret.
+ * settings (layer 1), the form layouts (layer 3) and the custom field definitions (layer 4), the saved views and the
+ * automation rules (`looks.ts`), plus the plugin list as information. Never a record value, never a secret.
  *
  * THE THREE PRINCIPLES (spec §4 head):
  *  1. A package adds no governance of its own. Only a PERSON applies a whole package (`configApply` refuses
@@ -34,14 +34,40 @@ import { isMoneyPathSetting } from '../../settings/moneyPath.js';
 import { isPersonOnlyQuestionKey } from '../../onboarding/setupCatalog.js';
 import { presentationOf } from '../../settings/presentation.js';
 import { defineField, MAX_FIELDS_PER_KIND } from '../fields.js';
+import { textNames } from '../fieldNames.js';
 import { FORM_DEFS, formDef } from '../forms/defs.js';
 import { admissibleStoredLayout, canonicalLayout, EMPTY_LAYOUT, isDefaultLayout, layoutJson, writeFormLayoutFromPackage, type FormLayout } from '../forms/layouts.js';
 import { canonicalJson, canonicalize, sha256Hex } from './canonical.js';
+import { idempotencyKeyConflict } from '../../store/idempotencyArgs.js';
+import { withConfigChangeSet } from './ledger.js';
+import { readCapabilityForKind } from '../../access/actionCapabilities.js';
+import { viewNameProblem, viewProblem } from '../views.js';
+import { ruleProblem } from '../../automation/rules.js';
+import {
+  exportLooks,
+  heldRules,
+  heldViews,
+  readRules,
+  readViews,
+  ruleInput,
+  ruleMeaning,
+  rulePatch,
+  rulePath,
+  viewInput,
+  viewPatch,
+  viewPath,
+  viewsClash,
+  writeRule,
+  writeView,
+  type RuleSpec,
+  type ViewSpec,
+} from './looks.js';
 
 export const PACKAGE_FORMAT = 'till.config';
-export const CURRENT_FORMAT_VERSION = 1;
+/** 2: the layers `views` and `automations`. A package without them is still written as 1, so an older build reads it. */
+export const CURRENT_FORMAT_VERSION = 2;
 /** The layers a package of this format carries (§H-ENUM, single point). */
-export const PACKAGE_LAYERS = ['settings', 'forms', 'fields', 'plugins'] as const;
+export const PACKAGE_LAYERS = ['settings', 'forms', 'fields', 'views', 'automations', 'plugins'] as const;
 
 type Text = { en: string; 'de-CH': string };
 
@@ -63,15 +89,18 @@ export interface ConfigPackage {
     settings?: Record<string, SettingValue>;
     forms?: Record<string, FormLayout>;
     fields?: Record<string, Record<string, FieldSpec>>;
+    /** Format 2, present only when there are any. */
+    views?: ViewSpec[];
+    automations?: RuleSpec[];
     plugins?: { name: string; version: string }[];
   };
 }
 
 /**
  * FORMAT STEPS: one pure function per earlier format, `from` -> `from + 1`. Never edited once shipped; an old
- * package is upgraded in memory before anything else reads it. Empty while only format 1 exists.
+ * package is upgraded in memory before anything else reads it. 1 to 2 added two layers and changed none.
  */
-export const FORMAT_STEPS: ReadonlyArray<{ from: number; up(pkg: Record<string, unknown>): Record<string, unknown> }> = [];
+export const FORMAT_STEPS: ReadonlyArray<{ from: number; up(pkg: Record<string, unknown>): Record<string, unknown> }> = [{ from: 1, up: (pkg) => pkg }];
 
 // --- reading a package -------------------------------------------------------------------------------------
 
@@ -85,6 +114,8 @@ export interface Normalised {
   settings: Map<string, SettingValue>;
   forms: Map<string, FormLayout>;
   fields: Map<string, Map<string, FieldSpec>>;
+  views: ViewSpec[];
+  automations: RuleSpec[];
   plugins: { name: string; version: string }[];
   retired: { path: string; successor: string | null }[];
   notApplied: { path: string; why: string }[];
@@ -130,6 +161,8 @@ export function normalisePackage(raw: unknown): { normalised: Normalised } | { r
     settings: new Map(),
     forms: new Map(),
     fields: new Map(),
+    views: [],
+    automations: [],
     plugins: [],
     retired: [],
     notApplied: [],
@@ -214,6 +247,13 @@ export function normalisePackage(raw: unknown): { normalised: Normalised } | { r
     }
     n.fields.set(kind, m);
   }
+  // views and automation rules: their shape here, their meaning in the plan, as by hand
+  const views = readViews(layers.views ?? []);
+  if (views === null) return { refusal: err('invalid_package', { reason: 'layers.views is a list of { entityKind, name, filters, sort, columns, layout }' }) as Err };
+  n.views = views;
+  const automations = readRules(layers.automations ?? []);
+  if (automations === null) return { refusal: err('invalid_package', { reason: 'layers.automations is a list of { name, trigger: { event }, condition, action: { tool, inputTemplate } }' }) as Err };
+  n.automations = automations;
   // plugins: information
   const plugins = layers.plugins ?? [];
   if (!Array.isArray(plugins) || !plugins.every((p) => isObject(p) && typeof p.name === 'string' && typeof p.version === 'string')) {
@@ -226,7 +266,7 @@ export function normalisePackage(raw: unknown): { normalised: Normalised } | { r
 // --- comparing ----------------------------------------------------------------------------------------------
 
 export interface DiffItem {
-  layer: 'settings' | 'forms' | 'fields';
+  layer: 'settings' | 'forms' | 'fields' | 'views' | 'automations';
   path: string;
   change: 'add' | 'change' | 'pin';
   from: unknown;
@@ -236,10 +276,15 @@ export interface DiffItem {
   humanOnly: boolean;
   askFirst: boolean;
   widensAgent: boolean;
+  /**
+   * K0 critic L4: a field change that drops select options records still hold RETIRES them (`define_field`, K0
+   * fix-field-options): the records keep their value, no new value may pick it. Present only when there are any.
+   */
+  retiresOptions?: string[];
 }
 
 export interface PlannedCall {
-  tool: 'settings_set' | 'forms_set' | 'define_field';
+  tool: 'settings_set' | 'forms_set' | 'define_field' | 'create_saved_view' | 'update_saved_view' | 'create_automation_rule' | 'update_automation_rule' | 'disable_automation_rule';
   args: Record<string, unknown>;
   path: string;
   route: Text;
@@ -256,6 +301,8 @@ export interface Plan {
   calls: PlannedCall[];
   previewSha256: string;
   formatVersion: number;
+  /** The view or the rule of this book that a `views` or `automations` item changes, by the item's place. Not in the answer. */
+  targets: Map<DiffItem, string>;
 }
 
 /** A per-item call's idempotency key: derived from the path and the value, so one key keeps one meaning (N01). */
@@ -295,7 +342,7 @@ interface FieldRow {
 
 function specOfRow(r: FieldRow): FieldSpec {
   return {
-    labelI18n: JSON.parse(r.label_i18n) as Record<string, string>,
+    labelI18n: textNames(JSON.parse(r.label_i18n)),
     type: r.type,
     ...(r.options !== null ? { options: JSON.parse(r.options) as string[] } : {}),
     required: r.required === 1,
@@ -550,6 +597,7 @@ export function planPackage(ctx: WorkspaceContext, n: Normalised, base: Normalis
       const spec = specs.get(key) as FieldSpec;
       const path = `fields.${kind}.${key}`;
       const existingRow = rows.find((r) => r.entity_kind === kind && r.key === key);
+      let retiresOptions: string[] = [];
       const fromSpec = base !== null ? fromFields.get(kind)?.get(key) : existingRow !== undefined && existingRow.archived === 0 && existingRow.draft === 0 ? specOfRow(existingRow) : undefined;
       if (fromSpec !== undefined && canonicalJson(fromSpec) === canonicalJson(spec)) {
         same += 1;
@@ -561,6 +609,7 @@ export function planPackage(ctx: WorkspaceContext, n: Normalised, base: Normalis
         else {
           const screened = defineField(ctx, { entityKind: kind, key, ...spec } as Parameters<typeof defineField>[1], 'screen');
           if (!screened.ok) refusals.push({ path, code: screened.error, detail: { entityKind: kind, key } });
+          else if (Array.isArray(screened.retiresOptions)) retiresOptions = screened.retiresOptions as string[];
         }
         if (!capable('manage_custom_fields')) refusals.push({ path, code: 'permission_denied', detail: { capability: 'manage_custom_fields' } });
         if (existingRow === undefined) adds += 1;
@@ -573,11 +622,20 @@ export function planPackage(ctx: WorkspaceContext, n: Normalised, base: Normalis
         change: fromSpec === undefined ? 'add' : 'change',
         from: fromSpec ?? null,
         to: spec,
-        words: fromSpec === undefined ? words(`Neues Feld ${label} (${spec.type})`, `New field ${labelEn} (${spec.type})`) : words(`Feld ${label} geändert`, `Field ${labelEn} changed`),
+        words:
+          fromSpec === undefined
+            ? words(`Neues Feld ${label} (${spec.type})`, `New field ${labelEn} (${spec.type})`)
+            : retiresOptions.length > 0
+              ? words(
+                  `Feld ${label} geändert; stillgelegt, weil sie noch verwendet werden: ${retiresOptions.join(', ')}`,
+                  `Field ${labelEn} changed; retired because they are still used: ${retiresOptions.join(', ')}`,
+                )
+              : words(`Feld ${label} geändert`, `Field ${labelEn} changed`),
         moneyPath: false,
         humanOnly: false,
         askFirst: false,
         widensAgent: false,
+        ...(retiresOptions.length > 0 ? { retiresOptions } : {}),
       });
       calls.push({
         tool: 'define_field',
@@ -588,6 +646,85 @@ export function planPackage(ctx: WorkspaceContext, n: Normalised, base: Normalis
     }
     if (base === null && (liveCount.get(kind) ?? 0) + adds > MAX_FIELDS_PER_KIND) {
       refusals.push({ path: `fields.${kind}`, code: 'too_many_fields', detail: { entityKind: kind, max: MAX_FIELDS_PER_KIND } });
+    }
+  }
+
+  const targets = new Map<DiffItem, string>();
+  const quiet = { moneyPath: false, humanOnly: false, askFirst: false, widensAgent: false } as const;
+  const whyNot = (path: string, res: Result | undefined): void => {
+    if (res !== undefined && !res.ok) refusals.push({ path, code: res.error });
+  };
+
+  // views: one of the same name on the same table is changed, shared and personal apart
+  const myViews = base === null ? heldViews(ctx) : base.views.map((spec) => ({ id: '', spec }));
+  for (const to of n.views) {
+    const path = viewPath(to);
+    const there = myViews.find((v) => viewPath(v.spec) === path);
+    if (there !== undefined && canonicalJson(there.spec) === canonicalJson(to)) {
+      same += 1;
+      continue;
+    }
+    if (base === null) {
+      // The kind decides who may read a view, and so who may make one (`create_saved_view`). Without that right the
+      // name is not asked: `view_name_taken` would confirm a view the caller may not see.
+      const right = readCapabilityForKind(to.entityKind);
+      const wrong = viewProblem(to);
+      whyNot(path, wrong ?? (there === undefined && ctx.capabilities.assert(right).ok ? viewNameProblem(ctx, viewInput(to)) : undefined));
+      if (wrong === undefined && n.views.slice(0, n.views.indexOf(to)).some((v) => viewsClash(v, to))) refusals.push({ path, code: 'view_name_taken' });
+      if (!capable(right)) refusals.push({ path, code: 'permission_denied', detail: { capability: right } });
+      if (to.personal !== true && !capable('manage_saved_views')) refusals.push({ path, code: 'permission_denied', detail: { capability: 'manage_saved_views' } });
+    }
+    const item: DiffItem = {
+      layer: 'views',
+      path,
+      change: there === undefined ? 'add' : 'change',
+      from: there?.spec ?? null,
+      to,
+      words: there === undefined ? words(`Neue Ansicht «${to.name}»`, `New view “${to.name}”`) : words(`Ansicht «${to.name}» geändert`, `View “${to.name}” changed`),
+      ...quiet,
+    };
+    items.push(item);
+    if (there !== undefined) targets.set(item, there.id);
+    const args = there === undefined ? { ...viewInput(to) } : { viewId: there.id, patch: viewPatch(to) };
+    calls.push({ tool: there === undefined ? 'create_saved_view' : 'update_saved_view', path, args: { ...args, idempotencyKey: callKey(path, to) }, route: words('nach deiner Stufe für Anpassungen', 'by your customize dial') });
+  }
+
+  // automation rules: what does the same is there already, one of the same name is changed; every one ends up switched off.
+  // Only what this person may read is compared: a preview must not tell anybody what a rule sends by saying «same».
+  // The rules TILL ships are compared too: the company holds them, a package cannot change them.
+  const shipped = base === null ? heldRules(ctx, true).held : [];
+  const myRules = base === null ? heldRules(ctx).held : base.automations.map((spec) => ({ id: '', enabled: false, spec }));
+  for (const to of n.automations) {
+    const path = rulePath(to);
+    if ([...myRules, ...shipped].some((r) => ruleMeaning(r.spec) === ruleMeaning(to))) {
+      same += 1;
+      continue;
+    }
+    const named = myRules.filter((r) => r.spec.name === to.name);
+    const there = named.length === 1 && n.automations.filter((r) => r.name === to.name).length === 1 ? named[0] : undefined;
+    if (base === null) {
+      whyNot(path, ruleProblem(ctx, to));
+      if (!capable('manage_automations')) refusals.push({ path, code: 'permission_denied', detail: { capability: 'manage_automations' } });
+    }
+    const item: DiffItem = {
+      layer: 'automations',
+      path,
+      change: there === undefined ? 'add' : 'change',
+      from: there?.spec ?? null,
+      to,
+      words:
+        there === undefined
+          ? words(`Neue Regel «${to.name}», ausgeschaltet`, `New rule “${to.name}”, switched off`)
+          : words(`Regel «${to.name}» geändert${there.enabled ? ' und ausgeschaltet' : ''}`, `Rule “${to.name}” changed${there.enabled ? ' and switched off' : ''}`),
+      ...quiet,
+    };
+    items.push(item);
+    const route = words('nach deiner Stufe; die Regel bleibt ausgeschaltet, bis eine Person sie einschaltet', 'by your dial; the rule stays off until a person switches it on');
+    if (there === undefined) calls.push({ tool: 'create_automation_rule', path, args: { ...ruleInput(to), idempotencyKey: callKey(path, to) }, route });
+    else {
+      targets.set(item, there.id);
+      if (there.enabled) calls.push({ tool: 'disable_automation_rule', path, args: { ruleId: there.id }, route });
+      calls.push({ tool: 'update_automation_rule', path, args: { ruleId: there.id, patch: rulePatch(to), idempotencyKey: callKey(path, to) }, route });
     }
   }
 
@@ -606,13 +743,18 @@ export function planPackage(ctx: WorkspaceContext, n: Normalised, base: Normalis
   for (const k of fromForms.keys()) if (!n.forms.has(k)) (base === null ? (kept += 1) : removed.push({ path: `forms.${k}` }));
   for (const [kind, m] of fromFields) for (const k of m.keys()) if (!n.fields.get(kind)?.has(k)) (base === null ? (kept += 1) : removed.push({ path: `fields.${kind}.${k}` }));
 
+  if (base !== null) {
+    for (const v of base.views) if (!n.views.some((x) => viewPath(x) === viewPath(v))) removed.push({ path: viewPath(v) });
+    for (const r of base.automations) if (!n.automations.some((x) => ruleMeaning(x) === ruleMeaning(r) || x.name === r.name)) removed.push({ path: rulePath(r) });
+  }
+
   const previewSha256 = sha256Hex(canonicalJson({ items, refusals, retired: n.retired, notApplied }));
-  return { items, refusals, retired: n.retired, notApplied, removed, same, kept, calls, previewSha256, formatVersion: n.formatVersion };
+  return { items, refusals, retired: n.retired, notApplied, removed, same, kept, calls, previewSha256, formatVersion: n.formatVersion, targets };
 }
 
 // --- the verbs -------------------------------------------------------------------------------------------
 
-export type ConfigDiffOk = Omit<Plan, 'calls'> & { calls: PlannedCall[]; notAppliedWords: Record<string, Text> };
+export type ConfigDiffOk = Omit<Plan, 'calls' | 'targets'> & { calls: PlannedCall[]; notAppliedWords: Record<string, Text> };
 
 export function configDiff(ctx: WorkspaceContext, input: { package?: unknown; base?: unknown }): Result<ConfigDiffOk> {
   const capable = ctx.capabilities.assert('read_master_data');
@@ -625,7 +767,7 @@ export function configDiff(ctx: WorkspaceContext, input: { package?: unknown; ba
     if ('refusal' in b) return err(b.refusal.error, { ...b.refusal, field: 'base' });
     base = b.normalised;
   }
-  const plan = planPackage(ctx, read.normalised, base);
+  const { targets: _targets, ...plan } = planPackage(ctx, read.normalised, base);
   return ok<ConfigDiffOk>({ ...plan, notAppliedWords: NOT_APPLIED_WHY });
 }
 
@@ -636,26 +778,39 @@ export function layersSha256(pkg: { layers: unknown }): string {
   return sha256Hex(canonicalJson(pkg.layers));
 }
 
-export function configExport(ctx: WorkspaceContext, input: { meta?: unknown } = {}): Result<ConfigExportOk> {
+/** The digest of a package as sent, or null when it carries no layers to digest (never the stored one). */
+function incomingLayersSha256(pkg: unknown): string | null {
+  if (!isObject(pkg) || !('layers' in pkg) || pkg.layers === undefined) return null;
+  try {
+    return layersSha256(pkg as { layers: unknown });
+  } catch {
+    return null;
+  }
+}
+
+export function configExport(ctx: WorkspaceContext, input: { meta?: unknown; ownViews?: unknown } = {}): Result<ConfigExportOk> {
   const capable = ctx.capabilities.assert('read_master_data');
   if (!capable.ok) return capable;
   const ws = workspaceAsNormalised(ctx);
+  const looks = exportLooks(ctx, input.ownViews === true);
   const fields: Record<string, Record<string, FieldSpec>> = {};
   for (const [kind, m] of ws.fields) fields[kind] = Object.fromEntries(m);
   const pkg: ConfigPackage = {
     format: PACKAGE_FORMAT,
-    formatVersion: CURRENT_FORMAT_VERSION,
+    formatVersion: looks.views.length + looks.automations.length > 0 ? CURRENT_FORMAT_VERSION : 1,
     source: { tillVersion: TILL_PACKAGE_VERSION, commit: process.env.TILL_COMMIT ?? null },
     ...(isObject(input.meta) ? { meta: input.meta as NonNullable<ConfigPackage["meta"]> } : {}),
     layers: {
       settings: Object.fromEntries(ws.settings),
       forms: Object.fromEntries(ws.forms),
       fields,
+      ...(looks.views.length > 0 ? { views: looks.views } : {}),
+      ...(looks.automations.length > 0 ? { automations: looks.automations } : {}),
       plugins: installedPlugins(ctx),
     },
   };
   const canonical = canonicalize(pkg) as ConfigPackage;
-  return ok<ConfigExportOk>({ package: canonical, packageSha256: layersSha256(canonical), skipped: ws.skipped });
+  return ok<ConfigExportOk>({ package: canonical, packageSha256: layersSha256(canonical), skipped: [...ws.skipped, ...looks.skipped] });
 }
 
 export type ConfigApplyOk = {
@@ -666,6 +821,8 @@ export type ConfigApplyOk = {
   kept: number;
   retired: Plan['retired'];
   notApplied: Plan['notApplied'];
+  /** G24 K1: the configuration ledger's change set holding every row of this apply (null when nothing changed). */
+  changeSet: string | null;
 };
 
 class Refused {
@@ -692,8 +849,15 @@ export function configApply(ctx: WorkspaceContext, input: { package?: unknown; e
   if (!capable.ok) return capable;
   const key = input.idempotencyKey;
   // A replay answers the stored result first, before a later build re-reads the package (spec §4.6 step 2).
+  // The key names ONE package (K0 fix-apply-key): the identical package replays, another one under the spent
+  // key is refused and applies nothing (the registry's N01 record misses keys spent before it existed).
   const replayed = ctx.store.recallIdempotent<Result<ConfigApplyOk>>(ctx.workspaceId, key, 'config_apply');
-  if (replayed !== undefined) return replayed;
+  if (replayed !== undefined) {
+    if (replayed.ok && incomingLayersSha256(input.package) !== replayed.packageSha256) {
+      return idempotencyKeyConflict(key, 'config_apply', ['package'], { packageSha256: replayed.packageSha256 });
+    }
+    return replayed;
+  }
   const read = normalisePackage(input.package);
   if ('refusal' in read) return read.refusal;
   const packageSha256 = layersSha256(input.package as { layers: unknown });
@@ -706,21 +870,29 @@ export function configApply(ctx: WorkspaceContext, input: { package?: unknown; e
       if (plan.previewSha256 !== expect) throw new Refused(err('preview_stale', { previewSha256: plan.previewSha256 }) as Err);
       if (plan.refusals.length > 0) throw new Refused(err('package_refused', { refusals: plan.refusals }) as Err);
       const how: ChangeProvenance = { seat: 'person', via: 'direct', approvedBy: null, draftedActionId: null, capability: 'config_apply' };
-      ctx.store.innerWrite('config_apply', () => {
-        for (const item of plan.items) {
-          if (item.layer === 'settings') {
-            const def = settingDef(item.path.slice('settings.'.length)) as SettingDef;
-            writeSettingFromPackage(ctx, def, item.to as SettingValue, item.change === 'pin' ? 'pin' : 'set', how, why);
-          } else if (item.layer === 'forms') {
-            const def = formDef(item.path.slice('forms.'.length));
-            if (def !== undefined) writeFormLayoutFromPackage(ctx, def, item.to as FormLayout, why);
-          } else {
-            const [, kind, fieldKey] = item.path.split('.');
-            const res = defineField(ctx, { entityKind: kind as string, key: fieldKey as string, ...(item.to as FieldSpec) } as Parameters<typeof defineField>[1]);
-            if (!res.ok) throw new Refused(err('package_refused', { refusals: [{ path: item.path, code: res.error }] }) as Err);
+      // G24 K1 (US-G24.3): every row this apply writes lands in ONE change set of source `package`.
+      const metaId = typeof read.normalised.meta?.id === 'string' ? read.normalised.meta.id : null;
+      const { changeSet } = withConfigChangeSet(ctx, { source: 'package', sourceRef: packageSha256, packageName: metaId, reason: why }, () =>
+        ctx.store.innerWrite('config_apply', () => {
+          for (const item of plan.items) {
+            if (item.layer === 'settings') {
+              const def = settingDef(item.path.slice('settings.'.length)) as SettingDef;
+              writeSettingFromPackage(ctx, def, item.to as SettingValue, item.change === 'pin' ? 'pin' : 'set', how, why);
+            } else if (item.layer === 'forms') {
+              const def = formDef(item.path.slice('forms.'.length));
+              if (def !== undefined) writeFormLayoutFromPackage(ctx, def, item.to as FormLayout, why);
+            } else if (item.layer === 'views' || item.layer === 'automations') {
+              const id = plan.targets.get(item) ?? null;
+              const res = item.layer === 'views' ? writeView(ctx, item.to as ViewSpec, id) : writeRule(ctx, item.to as RuleSpec, id);
+              if (!res.ok) throw new Refused(err('package_refused', { refusals: [{ path: item.path, code: res.error }] }) as Err);
+            } else {
+              const [, kind, fieldKey] = item.path.split('.');
+              const res = defineField(ctx, { entityKind: kind as string, key: fieldKey as string, ...(item.to as FieldSpec) } as Parameters<typeof defineField>[1]);
+              if (!res.ok) throw new Refused(err('package_refused', { refusals: [{ path: item.path, code: res.error }] }) as Err);
+            }
           }
-        }
-      });
+        }),
+      );
       if (plan.items.length > 0) {
         const now = ctx.clock.now();
         ctx.store.db
@@ -750,6 +922,7 @@ export function configApply(ctx: WorkspaceContext, input: { package?: unknown; e
         kept: plan.kept,
         retired: plan.retired,
         notApplied: plan.notApplied,
+        changeSet,
       });
     });
   } catch (e) {

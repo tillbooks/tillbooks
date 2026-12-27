@@ -7,53 +7,55 @@
  * `item_set_margin_scheme` (needs `post`, with its own key); the engine re-checks the setting (`setting_off`).
  * The flag itself is read from `get_item` (`marginScheme`). A refusal shows its own words.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
+import { RECORD } from '../../lib/desk';
+import { useBeside, useDesk, useDeskRead } from '../../lib/useDesk';
 import { useT } from '../../i18n';
 import { useCan, CAP } from '../../lib/capabilities';
 import { IconButton } from '../../components/IconButton';
-import { ErrorBanner } from '../../components/states';
+import { ErrorBanner, refusalText } from '../../components/states';
 import './ItemMarginScheme.css';
 
 export const MARGIN_SCHEME_KEY = 'purchasing.margin_scheme';
 
+/** Read for the version of the item's desk; the switch goes over it, whichever page holds this block. */
 export function ItemMarginScheme({ workspaceId, itemId }: { workspaceId: string; itemId: string }) {
   const t = useT();
   const client = useClient();
   const canPost = useCan(CAP.post);
-  const [settingOn, setSettingOn] = useState(false);
-  const [flagged, setFlagged] = useState<boolean | null>(null);
+  const desk = useDesk('item', itemId, workspaceId);
+  const beside = useBeside(desk);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Err | null>(null);
+  // What cannot be read again stays, its refusal beside it.
+  const { value, error: stale, again } = useDeskRead(desk, JSON.stringify([MARGIN_SCHEME_KEY, itemId]), async () => {
+    const [setting, item] = await Promise.all([client.call('settings_get', { workspaceId, key: MARGIN_SCHEME_KEY }), client.call('get_item', { workspaceId, itemId })]);
+    if (isErr(setting.body)) return setting.body;
+    if (isErr(item.body)) return item.body;
+    const row = (setting.body as { setting?: { key?: unknown; value?: unknown } }).setting;
+    return { on: row?.key === MARGIN_SCHEME_KEY && row.value === true, flagged: (item.body as { marginScheme?: unknown }).marginScheme === true };
+  });
 
-  const load = useCallback(async () => {
-    const [setting, item] = await Promise.all([
-      client.call('settings_get', { workspaceId, key: MARGIN_SCHEME_KEY }),
-      client.call('get_item', { workspaceId, itemId }),
-    ]);
-    const row = isErr(setting.body) ? undefined : (setting.body as { setting?: { key?: unknown; value?: unknown } }).setting;
-    setSettingOn(row?.key === MARGIN_SCHEME_KEY && row.value === true);
-    setFlagged(isErr(item.body) ? null : (item.body as { marginScheme?: unknown }).marginScheme === true);
-  }, [client, workspaceId, itemId]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  if (!settingOn || flagged === null) return null;
+  if (value === null || !value.on) return null;
+  const { flagged } = value;
 
   const toggle = async () => {
     setBusy(true);
     setError(null);
-    const res = await client.call('item_set_margin_scheme', { workspaceId, itemId, marginScheme: !flagged, idempotencyKey: crypto.randomUUID() });
+    const end = await beside({
+      name: t('item.marginScheme.title'),
+      why: (e) => refusalText(t, e),
+      order: RECORD,
+      act: async ({ key, send }) => {
+        const res = await send('item_set_margin_scheme', { itemId, marginScheme: !flagged, idempotencyKey: key });
+        return isErr(res as Err) ? { refused: res as Err } : { done: null };
+      },
+    });
     setBusy(false);
-    if (isErr(res.body)) {
-      setError(res.body);
-      return;
-    }
-    setFlagged((res.body as { marginScheme?: unknown }).marginScheme === true);
+    if ('refused' in end) setError(end.refused);
   };
 
   return (
@@ -67,7 +69,7 @@ export function ItemMarginScheme({ workspaceId, itemId }: { workspaceId: string;
         disabled={busy || !canPost}
         onClick={() => void toggle()}
       />
-      {error !== null && <ErrorBanner error={error} />}
+      {error !== null ? <ErrorBanner error={error} /> : stale !== null && <ErrorBanner error={stale} context="read" onRetry={again} />}
     </section>
   );
 }

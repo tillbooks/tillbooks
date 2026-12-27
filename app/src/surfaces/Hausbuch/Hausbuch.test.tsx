@@ -3,7 +3,7 @@
  * the dialog, an archive with Rückgängig, and the brief preview. Synthetic data only.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -12,8 +12,8 @@ import { TillClient, type Transport, type RestResponse } from '../../lib/client'
 import { I18nProvider } from '../../i18n';
 import { CapabilitiesContext, ALLOW_ALL, type Capabilities } from '../../lib/capabilities';
 import { recordedOk } from '../../lib/test-support';
-import { WorkspaceProvider } from '../../app/workspace';
-import { HausbuchPage, groupNotes, briefFigures, type HausbuchNote } from './Hausbuch';
+import { WorkspaceProvider, useWorkspace } from '../../app/workspace';
+import { Hausbuch, HausbuchPage, groupNotes, briefFigures, type HausbuchNote } from './Hausbuch';
 
 const note = (id: string, kind: HausbuchNote['scope']['kind'], text: string, label: string | null = null): HausbuchNote => ({
   id,
@@ -71,6 +71,19 @@ describe('Hausbuch (N00)', () => {
     expect(within(row).getByText('Agent, 02.11.2026')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Notiz hinzufügen' })).toBeInTheDocument();
     expect(groupNotes(NOTES).map((g) => g.kind)).toEqual(['workspace', 'counterparty', 'topic']);
+  });
+
+  it('one table with a group per kind: the notes sort within their group, and a filter drops the groups without a row', async () => {
+    renderPage({ hausbuch_notes: listed([...NOTES, note('hbn_4', 'workspace', 'Belege zuerst ablegen.')]), list_members: listed([]) });
+    await screen.findByRole('rowheader', { name: 'Spesen immer mit Beleg buchen.' });
+    expect(screen.getAllByRole('table')).toHaveLength(1);
+    const names = () => screen.getAllByRole('rowheader').map((c) => c.textContent);
+    await userEvent.click(screen.getByRole('button', { name: 'Hausregel' }));
+    expect(names().slice(0, 2)).toEqual(['Belege zuerst ablegen.', 'Spesen immer mit Beleg buchen.']);
+    await userEvent.click(screen.getByRole('button', { name: 'Filter Gilt für' }));
+    await userEvent.click(await screen.findByRole('checkbox', { name: /Papeterie Lindengrund AG/ }));
+    expect(names()).toEqual(['Lastschrift monatlich, Konto 6500.']);
+    expect(screen.queryByRole('heading', { level: 3, name: /Ganzer Arbeitsbereich/ })).toBeNull();
   });
 
   it('empty: says so and offers the first note', async () => {
@@ -174,6 +187,57 @@ describe('Hausbuch (N00)', () => {
     expect(restore?.input).toMatchObject({ id: 'hbn_1', text: 'Spesen immer mit Beleg buchen.', scope: { kind: 'workspace' } });
   });
 
+  const archivedNote = (id: string, text: string): HausbuchNote => ({ ...note(id, 'topic', text, 'Spesen'), status: 'archived', updatedAt: '2026-11-20T08:00:00.000Z' });
+
+  it('archived notes fold into one line at the end; opened there, one comes back on its id, and Rückgängig archives it again', async () => {
+    let notes = [...NOTES, archivedNote('hbn_7', 'Spesen pauschal.'), archivedNote('hbn_8', 'Parkbussen privat.')];
+    const calls = renderPage({
+      hausbuch_notes: () => listed(notes),
+      hausbuch_note_set: (input) => {
+        notes = notes.map((n) => (n.id === input.id ? { ...n, status: 'active' } : n));
+        return { status: 200, body: recordedOk({ ok: true, note: notes.find((n) => n.id === input.id), changed: true, changeId: 'hbc_1' }) };
+      },
+      hausbuch_note_archive: (input) => {
+        notes = notes.map((n) => (n.id === input.id ? { ...n, status: 'archived' } : n));
+        return { status: 200, body: recordedOk({ ok: true, changed: true, changeId: 'hbc_2' }) };
+      },
+    });
+    const fold = await screen.findByRole('button', { name: '2 archivierte' });
+    expect(fold).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Spesen pauschal.')).toBeNull();
+    await userEvent.click(fold);
+    expect(within(screen.getByRole('list', { name: 'Archivierte Hausregeln' })).getAllByText('archiviert 20.11.2026')).toHaveLength(2);
+    await userEvent.click(screen.getByRole('button', { name: '«Spesen pauschal.» wiederherstellen' }));
+    expect(await screen.findByText('Wiederhergestellt, Agenten lesen sie wieder')).toBeInTheDocument();
+    expect(calls.find((c) => c.action === 'hausbuch_note_set')?.input).toMatchObject({ id: 'hbn_7', text: 'Spesen pauschal.', scope: { kind: 'topic', ref: 'topic-ref' } });
+    expect(await screen.findByRole('rowheader', { name: 'Spesen pauschal.' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1 archivierte' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Rückgängig' }));
+    expect(await screen.findByRole('button', { name: '2 archivierte' })).toBeInTheDocument();
+    expect(calls.find((c) => c.action === 'hausbuch_note_archive')?.input).toMatchObject({ id: 'hbn_7' });
+  });
+
+  it('nothing archived: no line; every note archived: the line still stands under the empty state', async () => {
+    renderPage({ hausbuch_notes: listed(NOTES) });
+    await screen.findByRole('rowheader', { name: 'Spesen immer mit Beleg buchen.' });
+    expect(screen.queryByRole('button', { name: /archivierte/ })).toBeNull();
+    cleanup();
+    renderPage({ hausbuch_notes: listed([archivedNote('hbn_7', 'Spesen pauschal.')]) });
+    expect(await screen.findByText('Noch keine Hausregeln.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1 archivierte' })).toBeInTheDocument();
+  });
+
+  it('without manage_settings the archived notes are read, and restoring is a padlock with its cause', async () => {
+    const calls = renderPage({ hausbuch_notes: listed([...NOTES, archivedNote('hbn_7', 'Spesen pauschal.')]) }, { ...ALLOW_ALL, can: (c) => c !== 'manage_settings' });
+    await userEvent.click(await screen.findByRole('button', { name: '1 archivierte' }));
+    const off = screen.getByRole('button', { name: 'Wiederherstellen' });
+    expect(off).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.hover(off);
+    expect(await screen.findByText('Dir fehlt das Recht, Hausregeln zu ändern')).toBeInTheDocument();
+    await userEvent.click(off);
+    expect(calls.some((c) => c.action === 'hausbuch_note_set')).toBe(false);
+  });
+
   it('Was Agenten sehen reads the brief only when opened and shows one figure per section', async () => {
     const calls = renderPage({
       hausbuch_notes: listed(NOTES),
@@ -196,5 +260,36 @@ describe('Hausbuch (N00)', () => {
     expect(figure.closest('[data-section]')).toHaveTextContent('3');
     expect(screen.getByText('Ohne Leserecht nicht im Briefing: MWST-Codes.')).toBeInTheDocument();
     expect(briefFigures({ sections: ['rules'], rules: [1, 2], omitted: [] })).toEqual([{ section: 'rules', count: 2 }]);
+  });
+
+  it('another company starts afresh: no opened archive and no way back from the company before', async () => {
+    const Switch = () => {
+      const { setWorkspaceId } = useWorkspace();
+      return <button type="button" onClick={() => setWorkspaceId('ws_other')}>Firma wechseln</button>;
+    };
+    const transport: Transport = async (action, input) =>
+      action === 'hausbuch_notes'
+        ? { status: 200, body: recordedOk({ ok: true, notes: (input as { workspaceId?: string }).workspaceId === 'ws_test' ? [...NOTES, archivedNote('hbn_7', 'Spesen pauschal.')] : [archivedNote('hbn_8', 'Andere Firma.')] }) }
+        : { status: 404, body: { ok: false, error: 'unknown_action' } };
+    render(
+      <MemoryRouter>
+        <TillClientProvider client={new TillClient(transport)}>
+          <I18nProvider>
+            <WorkspaceProvider initialId="ws_test">
+              <CapabilitiesContext.Provider value={ALLOW_ALL}>
+                <Switch />
+                <Hausbuch />
+              </CapabilitiesContext.Provider>
+            </WorkspaceProvider>
+          </I18nProvider>
+        </TillClientProvider>
+      </MemoryRouter>,
+    );
+    const fold = await screen.findByRole('button', { name: '1 archivierte' });
+    await userEvent.click(fold);
+    expect(fold).toHaveAttribute('aria-expanded', 'true');
+    await userEvent.click(screen.getByRole('button', { name: 'Firma wechseln' }));
+    await waitFor(() => expect(screen.queryByText('Spesen immer mit Beleg buchen.')).toBeNull());
+    expect(await screen.findByRole('button', { name: '1 archivierte' })).toHaveAttribute('aria-expanded', 'false');
   });
 });

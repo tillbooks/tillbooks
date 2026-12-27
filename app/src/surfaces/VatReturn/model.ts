@@ -9,6 +9,8 @@
 
 import { LEGACY_OF, fallbackLabel, formSections, type FormRowSpec } from './form-lines';
 import { bookToday } from '../../lib/bookDay';
+import { periodTitle, VAT_PERIOD_LABEL } from '../../lib/vatPeriodLabel';
+import { taxedByFlatRate } from '../../../../src/core/vat/flatRate.js';
 
 // --- the return ------------------------------------------------------------------------------
 
@@ -39,9 +41,10 @@ export interface VatReturnView {
   /**
    * The Abstimmung bridge, DERIVED BY THE ENGINE (G22, D127: `src/core/vat/bridge.ts`) so the
    * "geprüft" step here and the `abstimmung_resolved` checklist check are one derivation. A payload
-   * without it is a shape this surface refuses to read.
+   * without it is a shape this surface refuses to read, but for one: a period kept as filed (US-A07.33) whose books
+   * the engine cannot read today says so (`reconciliation.unavailable`), and then nothing is compared.
    */
-  bridge: Bridge;
+  bridge: Bridge | null;
   reconciliation: {
     applicable: boolean;
     outputVatAccount: string;
@@ -53,6 +56,24 @@ export interface VatReturnView {
    * found nothing. A finding, never a block: the return stands as computed.
    */
   settlement: SettlementFinding | null;
+  /** US-A07.17: the figures a person entered, each in the direction of its box. */
+  entered: EnteredBox[];
+}
+
+export interface EnteredBox {
+  id: string;
+  code: string;
+  amountMinor: number;
+  note: string;
+}
+
+function parseEntered(raw: unknown): EnteredBox[] {
+  return asList(raw).flatMap((x) => {
+    const e = asObject(x);
+    return e !== null && typeof e.id === 'string' && typeof e.code === 'string' && typeof e.amountMinor === 'number'
+      ? [{ id: e.id, code: e.code, amountMinor: e.amountMinor, note: typeof e.note === 'string' ? e.note : '' }]
+      : [];
+  });
 }
 
 /**
@@ -74,6 +95,25 @@ export interface SettlementFindingItem {
   reason: SettlementReason;
   /** True for an event dated before the period. */
   earlier: boolean;
+}
+
+const READING_FINDINGS = ['waiting', 'both_booked'] as const;
+export type ReadingFindingKind = (typeof READING_FINDINGS)[number];
+const SALE_FINDINGS = ['waits', 'booked_beside', 'payment_numbered', 'own_as_payment', 'payment_unplaced', 'payment_elsewhere', 'unknown_number', 'rest', 'left_out'] as const;
+export type SaleFindingKind = (typeof SALE_FINDINGS)[number];
+const PAIR_FINDINGS = ['waits', 'unstated', 'booked_beside', 'booked_unplaced', 'own_as_payment', 'payment_unplaced', 'payment_elsewhere', 'no_sale', 'no_refund'] as const;
+export type PairFindingKind = (typeof PAIR_FINDINGS)[number];
+
+/** One finding of a source over the days it touches. */
+export interface SourceFinding<K extends string> {
+  source: string;
+  /** The other sources it is about, in words; empty where it is about this one alone. */
+  others: string;
+  what: K;
+  from: string;
+  to: string;
+  events: number;
+  amountMinor: number;
 }
 
 export interface SettlementFinding {
@@ -98,11 +138,29 @@ export interface SettlementFinding {
   /** Events the feed sent without an id: they can never be named. */
   unplaceable: number;
   gaps: { source: string; from: string; to: string }[];
+  /** A43 §2a: one source read in two ways: what waits, and what both booked. */
+  readings: SourceFinding<ReadingFindingKind>[];
+  /** A43 §2b: sales that carry the number of an own invoice: what waits, what was booked beside it, what stayed open or out. */
+  invoiceSales: SourceFinding<SaleFindingKind>[];
+  /** A43 §2c: two sources that show the same money, or may. */
+  sourcePairs: SourceFinding<PairFindingKind>[];
 }
 
 const asObject = (v: unknown): Record<string, unknown> | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 const asList = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const orZero = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+const nameOf = (r: Record<string, unknown>): string => `${String(r.system)} · ${String(r.processor)}`;
+
+/** The findings of a source this page has words for; one it does not know is left out. */
+function sourceFindings<K extends string>(list: unknown, kinds: readonly K[]): SourceFinding<K>[] {
+  return asList(list).flatMap((x) => {
+    const r = asObject(x);
+    const what = kinds.find((w) => w === r?.what);
+    if (r === null || what === undefined || typeof r.from !== 'string' || typeof r.to !== 'string') return [];
+    return [{ source: nameOf(r), others: asList(r.others).map((o) => nameOf(asObject(o) ?? {})).join(', '), what, from: r.from, to: r.to, events: orZero(r.events), amountMinor: orZero(r.amountMinor) }];
+  });
+}
 
 function itemOf(x: unknown, earlier: boolean): SettlementFindingItem | null {
   const s = asObject(x);
@@ -180,6 +238,9 @@ export function parseSettlementFinding(raw: unknown): SettlementFinding | null {
     bookedTest: asList(f.bookedTest).length,
     unplaceable: orZero(asObject(f.unplaceable)?.count),
     gaps,
+    readings: sourceFindings(f.readings, READING_FINDINGS),
+    invoiceSales: sourceFindings(f.invoiceSales, SALE_FINDINGS),
+    sourcePairs: sourceFindings(f.sourcePairs, PAIR_FINDINGS),
   };
 }
 
@@ -190,7 +251,7 @@ export function parseVatReturn(body: unknown): VatReturnView | null {
   if (typeof body !== 'object' || body === null) return null;
   const b = body as Record<string, unknown>;
   const method = str(b.method);
-  if (method !== 'effektiv' && method !== 'saldo') return null;
+  if (method !== 'effektiv' && !taxedByFlatRate(method)) return null;
   if (!Array.isArray(b.lines)) return null;
 
   const recon = b.reconciliation;
@@ -201,8 +262,9 @@ export function parseVatReturn(body: unknown): VatReturnView | null {
   const totalInputTaxMinor = num(b.totalInputTaxMinor);
   const payableMinor = num(b.payableMinor);
   const creditMinor = num(b.creditMinor);
-  const bookedMinor = num(r.outputVatBookedMinor);
-  const driftMinor = num(r.driftMinor);
+  const unavailable = str(r.unavailable) !== null;
+  const bookedMinor = unavailable ? 0 : num(r.outputVatBookedMinor);
+  const driftMinor = unavailable ? 0 : num(r.driftMinor);
   if (
     totalTaxDueMinor === null ||
     totalInputTaxMinor === null ||
@@ -215,7 +277,7 @@ export function parseVatReturn(body: unknown): VatReturnView | null {
   }
 
   const bridge = parseBridge(b.bridge);
-  if (bridge === null) return null;
+  if (bridge === null && !unavailable) return null;
 
   const lines: ReturnLine[] = [];
   for (const raw of b.lines) {
@@ -227,7 +289,7 @@ export function parseVatReturn(body: unknown): VatReturnView | null {
     if (code === null || baseMinor === null || taxMinor === null) return null;
     lines.push({
       code,
-      label: str(l.label) ?? fallbackLabel(code, method === 'saldo'),
+      label: str(l.label) ?? fallbackLabel(code, taxedByFlatRate(method)),
       baseMinor,
       taxMinor,
       rateBp: num(l.rateBp),
@@ -257,6 +319,7 @@ export function parseVatReturn(body: unknown): VatReturnView | null {
       driftMinor,
     },
     settlement: parseSettlementFinding(b.settlement),
+    entered: parseEntered(b.entered),
   };
 }
 
@@ -269,6 +332,8 @@ export interface FormRow extends FormRowSpec {
   taxMinor: number | null;
   /** Contributing entries, for the drill-down. Empty when there is nothing to drill into. */
   entryIds: string[];
+  /** US-A07.17: the figures entered by hand into this Ziffer, as the form signs them. */
+  entered?: EnteredBox[];
   /** True for a `bis 31.12.2023` row rendered beside its current sibling. */
   legacy: boolean;
 }
@@ -291,7 +356,12 @@ export interface RenderedSection {
 export function renderForm(view: VatReturnView): RenderedSection[] {
   const byCode = new Map(view.lines.map((l) => [l.code, l]));
   const used = new Set<string>();
-  const saldo = view.method === 'saldo';
+  const saldo = taxedByFlatRate(view.method);
+  const enteredIn = (code: string): Pick<FormRow, 'entered'> => {
+    const minus = !saldo && (code === '415' || code === '420');
+    const mine = view.entered.filter((e) => e.code === code).map((e) => (minus ? { ...e, amountMinor: -e.amountMinor } : e));
+    return mine.length > 0 ? { entered: mine } : {};
+  };
 
   const fill = (spec: FormRowSpec): FormRow[] => {
     if (spec.from === 'uncomputed') {
@@ -327,6 +397,7 @@ export function renderForm(view: VatReturnView): RenderedSection[] {
               : null
             : current.taxMinor,
       entryIds: current?.entryIds ?? [],
+      ...enteredIn(spec.code),
       legacy: false,
     });
 
@@ -412,7 +483,7 @@ export interface Bridge {
  * `vat_return.bridge`), so the checklist check `abstimmung_resolved` and this strip cannot disagree
  * on "geprüft". This accessor is kept for the call sites; it derives nothing.
  */
-export function bridgeOf(view: VatReturnView): Bridge {
+export function bridgeOf(view: VatReturnView): Bridge | null {
   return view.bridge;
 }
 
@@ -448,6 +519,8 @@ export interface VatPeriod {
   periodEnd: string;
   months: string[];
   filed: boolean;
+  /** The day it was marked as filed; null while it is not, and on an engine older than the field. */
+  filedOn: string | null;
   /** The statutory date by the workspace's `vat.due_rule` (default `earliest`); null only on an engine older than the field. */
   statutoryDueDate: string | null;
   /** The FILING date in force: a later recorded extension, else the statutory date (the payment is never extended). */
@@ -456,6 +529,59 @@ export interface VatPeriod {
   extension: VatDueExtensionView | null;
   /** Default interest runs from here (Art. 87 MWSTG): always the statutory date. */
   interestFrom: string | null;
+  /** US-A07.16: the period as a record files hang on (the ESTV's receipt), and how many do. Null on an older engine. */
+  recordId: string | null;
+  fileCount: number;
+  /** US-A07.17: the Ziffern a person may enter a figure into; empty while the setting is off or the period is filed. */
+  boxes: string[];
+  /** What somebody said about its payment (`vat_periods` with `withPaid`). */
+  payment: VatPaymentView | null;
+}
+
+export interface PaidStatement {
+  period: string;
+  statementId: string;
+  netMinor: number | null;
+  who: { kind: string; name: string | null };
+  at: string;
+}
+
+function paidStatementOf(raw: unknown): PaidStatement | null {
+  const s = (raw ?? {}) as Record<string, unknown>;
+  const who = (s.who ?? {}) as Record<string, unknown>;
+  const statementId = str(s.statementId);
+  return statementId === null ? null : { period: str(s.period) ?? '', statementId, netMinor: typeof s.netMinor === 'number' ? s.netMinor : null, who: { kind: str(who.kind) ?? 'unknown', name: str(who.name) }, at: str(s.at) ?? '' };
+}
+
+export interface VatPaymentView {
+  /** Somebody said it is paid. TILL never finds that out by itself. */
+  marked: boolean;
+  /** Filed, ended, and nobody said it. */
+  asks: boolean;
+  /** The period has ended. */
+  canMark: boolean;
+  /** The word that stands, with the sum the return had then. */
+  statement: PaidStatement | null;
+  /** Marks of other periods that speak for its months, after another rhythm or method. */
+  saidFor: PaidStatement[];
+  /** They speak for some of its months only: what is left of the sum, null when nobody can say it. Undefined: not the case. */
+  restMinor?: number | null;
+  /** The older filed periods nobody marked. */
+  olderUnmarked: string[];
+}
+
+function paymentOf(raw: unknown): VatPaymentView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const p = raw as Record<string, unknown>;
+  return {
+    marked: p.marked === true,
+    asks: p.asks === true,
+    canMark: p.canMark === true,
+    statement: paidStatementOf(p.statement),
+    saidFor: Array.isArray(p.saidFor) ? p.saidFor.map(paidStatementOf).filter((s): s is PaidStatement => s !== null) : [],
+    ...(p.restMinor === undefined ? {} : { restMinor: typeof p.restMinor === 'number' ? p.restMinor : null }),
+    olderUnmarked: Array.isArray(p.olderUnmarked) ? p.olderUnmarked.filter((l): l is string => typeof l === 'string') : [],
+  };
 }
 
 function extensionOf(raw: unknown): VatDueExtensionView | null {
@@ -474,6 +600,8 @@ export interface VatPeriodsView {
   method: string;
   year: string;
   periods: VatPeriod[];
+  /** US-A05.8: nobody said that the company is registered for VAT. */
+  registrationOpen: boolean;
 }
 
 export function parseVatPeriods(body: unknown): VatPeriodsView | null {
@@ -494,14 +622,19 @@ export function parseVatPeriods(body: unknown): VatPeriodsView | null {
       periodEnd,
       months: Array.isArray(p.months) ? p.months.filter((m): m is string => typeof m === 'string') : [],
       filed: p.filed === true,
+      filedOn: p.filed === true ? str(p.filedOn) : null,
       statutoryDueDate: str(p.statutoryDueDate),
+      payment: paymentOf(p.payment),
       filingDueDate: str(p.filingDueDate) ?? str(p.statutoryDueDate),
       dueState: dueStateOf(p.dueState),
       extension: extensionOf(p.extension),
       interestFrom: str(p.interestFrom),
+      recordId: str(p.recordId),
+      fileCount: typeof p.fileCount === 'number' ? p.fileCount : 0,
+      boxes: asList(p.boxes).filter((c): c is string => typeof c === 'string'),
     });
   }
-  return { method: str(b.method) ?? '', year: str(b.year) ?? '', periods };
+  return { method: str(b.method) ?? '', year: str(b.year) ?? '', periods, registrationOpen: b.registrationOpen === true };
 }
 
 /**
@@ -569,16 +702,35 @@ export function journeyPosition(facts: JourneyFacts): JourneyPosition {
   return { step: 3, total };
 }
 
+/** Whole days from one ISO day to another, negative when it is past. */
+export function daysUntil(day: string, today: string): number {
+  return Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+}
+
 /** Today as an ISO day, on the book's calendar (`time.zone`), never UTC (engine-book-day EBD-7). */
 export function todayIso(): string {
   return bookToday();
 }
 
 /** `2026-Q2` reads as `Q2/2026`, which is how a Swiss filer says it. */
-export function periodTitle(label: string): string {
-  const m = /^(\d{4})-(Q[1-4]|H[12])$/.exec(label);
-  return m === null ? label : `${m[2]}/${m[1]}`;
+export { periodTitle };
+
+/** The periods as one range when none is missing between them («Q1/2025 bis Q2/2026»), else null. */
+export function periodRange(labels: readonly string[]): { from: string; to: string } | null {
+  const perYear: Record<string, number> = { M: 12, Q: 4, H: 2, Y: 1 };
+  const at = [...labels].sort().map((label) => {
+    const m = VAT_PERIOD_LABEL.exec(label);
+    if (m === null) return null;
+    const kind = (m[2] as string).charAt(0);
+    return { kind, n: Number(m[1]) * (perYear[kind] as number) + Number((m[2] as string).slice(1)) };
+  });
+  if (at.length < 3 || !at.every((p, i) => p !== null && (i === 0 || (p.kind === at[i - 1]?.kind && p.n === (at[i - 1]?.n ?? 0) + 1)))) return null;
+  const sorted = [...labels].sort();
+  return { from: periodTitle(sorted[0] as string), to: periodTitle(sorted[sorted.length - 1] as string) };
 }
+
+/** «Quartale» where every period is one, else the general word. */
+export const areQuarters = (labels: readonly string[]): boolean => labels.every((l) => /-Q[1-4]$/.test(l));
 
 // --- refusals --------------------------------------------------------------------------------
 
@@ -598,6 +750,7 @@ export type RefusalKind =
   | 'saldoSplit'
   | 'saldoRateNotValidForPeriod'
   | 'istTiming'
+  | 'boxNotOnForm'
   | 'permissionDenied';
 
 export interface Refusal {
@@ -606,6 +759,8 @@ export interface Refusal {
   rates: { position: number; rateBp: number }[];
   /** The configured rate, on the ladder refusal only, in basis points. */
   rateBp: number | null;
+  /** The entered figures whose box this method does not have, on that refusal only. */
+  entered?: EnteredBox[];
 }
 
 export function refusalOf(body: unknown, status: number): Refusal | null {
@@ -630,6 +785,8 @@ export function refusalOf(body: unknown, status: number): Refusal | null {
         : [];
       return { kind: 'saldoSplit', rates, rateBp: null };
     }
+    case 'box_not_on_form':
+      return { kind: 'boxNotOnForm', rates: [], rateBp: null, entered: parseEntered(b.entries) };
     case 'saldo_rate_not_valid_for_period':
       return { kind: 'saldoRateNotValidForPeriod', rates: [], rateBp: num(b.rateBp) };
     case 'unsupported':
@@ -736,7 +893,7 @@ function parseCrossCheck(raw: unknown): TaxCrossCheck | null {
  * Anything else, including a transport failure, is `failed`: the file was not built and nothing was
  * changed. A retry is the whole remedy.
  */
-export type ExportBand = 'uid' | 'rateSplit' | 'byHand' | 'recompute' | 'failed';
+export type ExportBand = 'uid' | 'box280' | 'rateSplit' | 'byHand' | 'recompute' | 'failed';
 
 export interface ExportRefusal {
   band: ExportBand;
@@ -775,6 +932,7 @@ export function exportRefusalOf(body: unknown, status: number): ExportRefusal {
   if (code === 'unmapped_form_line' || code === 'saldo_rates_exceed_form_lines' || code === 'unsupported_base_currency') {
     return { band: 'byHand', ...base };
   }
+  if (code === 'box_280_description') return { band: 'box280', ...base };
   if (RECOMPUTE_CODES.has(code)) return { band: 'recompute', ...base };
   return { ...blank, code };
 }
@@ -804,6 +962,16 @@ export interface VatPeriodChecksView {
   difference: VatDifferenceView | null;
   /** Each Ziffer's drill set: a turnover Ziffer lists only the bookings with a share in it (round 4). */
   ziffern: Record<string, string[]>;
+  /** The period holds a reduction and the engine cannot tell which way the sent return showed it (A07 §15). */
+  asksReductions: boolean;
+}
+
+/** Where a return shows its reductions: the values of `vat.reductions_line`. */
+export const REDUCTIONS_LINES = ['in_200', 'own_line'] as const;
+export type ReductionsLine = (typeof REDUCTIONS_LINES)[number];
+
+function asksReductions(raw: unknown): boolean {
+  return typeof raw === 'object' && raw !== null && (raw as Record<string, unknown>).reductionsLine === null;
 }
 
 export interface VatDifferenceRow {
@@ -886,6 +1054,7 @@ export function parseVatPeriodChecks(body: unknown): VatPeriodChecksView | null 
     drill,
     difference: parseDifference(b.difference),
     ziffern: parseZiffern(b.ziffern),
+    asksReductions: asksReductions(b.reductions),
   };
 }
 
@@ -897,4 +1066,11 @@ function parseZiffern(raw: unknown): Record<string, string[]> {
     if (Array.isArray(ids)) out[code] = ids.filter((x): x is string => typeof x === 'string');
   }
   return out;
+}
+
+/** What this page takes from `get_company_profile`, in the engine's own shape and no other: `{ ok, profile: {...} }`. */
+export function parseCompanyFacts(body: unknown): { baseCurrency: string; mwstNo: string | null } | null {
+  const profile = (body as { profile?: { baseCurrency?: unknown; mwstNo?: unknown } | null } | null)?.profile;
+  if (profile == null || typeof profile.baseCurrency !== 'string' || profile.baseCurrency === '') return null;
+  return { baseCurrency: profile.baseCurrency, mwstNo: typeof profile.mwstNo === 'string' && profile.mwstNo !== '' ? profile.mwstNo : null };
 }

@@ -33,6 +33,8 @@
  * query is scoped to the workspace; a cross-tenant merge is impossible by construction).
  */
 
+import { emptyStoredWords } from './erasedWords.js';
+import { cancelWaitingOnContact } from '../automation/fire.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -64,7 +66,21 @@ import { settledOnVendorBill } from '../purchase/reads.js';
 import { getSetting } from '../settings/settings.js';
 import { openOnAccountPaymentsOf } from '../payments/payment.js';
 // E00's contact-only file-link seam (K1 round 2b): the merge's file half, called inside the merge.
+import { stampContentChange } from '../access/contentAuthor.js';
+import { noteAlone } from '../recurring/personBehind.js';
+import { IC_OUTBOX_TABLE, IC_PAPER_LINK, icPapersOf } from '../intercompany/outbox.js';
 import { repointFileLinks } from '../files/files.js';
+import { caseSubjectsOf } from '../debtors/caseSubjects.js';
+import { caseTexts } from '../debtors/caseTexts.js';
+import { copyPriceRows, repointContactLists } from './priceRowStore.js';
+import { guardCustomerPrices } from './customerPriceGuard.js';
+import { endHeadOfficeOf, mergeHeadOffice } from './headOffice.js';
+import { eraseStandingText } from './customerStandingErase.js';
+import type { WordsLeft } from './customerStandingErase.js';
+import { eraseNameInOwnRecords, inPayroll, isSharedName, OWN_WORDS, outsidePayroll, whereTheNameStands } from './erasedName.js';
+import type { NameLeft } from './erasedName.js';
+import { eraseNameOnFormerOrders, typedForPerson } from './typedRecipients.js';
+import { mergeStanding } from './customerStandingWrites.js';
 
 /**
  * EVERY column that names a contact, in exactly one class (US-C00.8, D231, the K1 paper critic).
@@ -115,7 +131,7 @@ export type ContactRefClass = KindScoped &
         | { readonly class: 'resolve_on_read'; readonly readers: readonly string[] }
         | { readonly class: 'historic' };
       /** The survivor may already hold one: moved by a clash rule in `mergeContacts`, never a plain UPDATE. */
-      readonly clash?: 'bank_profile' | 'price_list' | 'supplier_price' | 'skonto_term' | 'custom_field' | 'rate_card';
+      readonly clash?: 'bank_profile' | 'price_list' | 'supplier_price' | 'skonto_term' | 'custom_field' | 'rate_card' | 'head_office' | 'invoice_account';
     }
   | {
       readonly table: string;
@@ -130,6 +146,12 @@ export type ContactRefClass = KindScoped &
 export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
   { table: 'document', column: 'contact_id', class: 'repoint', reason: 'no trigger; a sales document follows the party' },
   { table: 'contact_activity', column: 'contact_id', class: 'repoint', reason: 'the CRM history of the party' },
+  // D343 (US-C00.34 to US-C00.38): the duplicate's rows say what was decided about the duplicate. What must hold for
+  // the survivor (the stricter block, the lower limit) `mergeStanding` writes on the survivor's own row.
+  { table: 'contact_standing', column: 'contact_id', class: 'historic', reason: 'one row per contact: the survivor takes the stricter block and the lower limit onto its own (mergeStanding)' },
+  { table: 'contact_limit_change', column: 'contact_id', class: 'historic', reason: 'the changes of the limit of that contact; a request that waits is withdrawn by the merge' },
+  { table: 'customer_override', column: 'contact_id', class: 'historic', reason: 'a reason given for one document about the contact as it was then; found by the document' },
+  { table: 'customer_record_was', column: 'contact_id', class: 'repoint', reason: 'whose a deleted or moved record was: the records of the duplicate were the survivor\'s' },
   // No REFERENCES clause: invisible to the FK pragma, declared in the coverage test. Leaving it out left
   // every employee of a merged-away company pointing at a tombstone `list_contacts` hides.
   { table: 'contact', column: 'company_contact_id', class: 'repoint', reason: 'the employer link' },
@@ -144,7 +166,10 @@ export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
   // book-keyed `contacts_merge` rule in src/core/agent/dialMap.ts; critic F1). No REFERENCES clause.
   { table: 'recurring_schedule', column: 'contact_id', class: 'repoint', reason: 'a template (master data)' },
   { table: 'retainer', column: 'contact_id', class: 'repoint', reason: 'B04 mandate agreement, editable; the open Vorschuss follows the party' },
+  { table: 'item_site', column: 'preferred_supplier_id', class: 'repoint', reason: 'D00 G3 (US-D00.45): the preferred supplier of an item in a warehouse, editable master data; it follows the party' },
   { table: 'asset', column: 'supplier_contact_id', class: 'repoint', reason: 'D241 an-stamm-supplier: the asset master names its supplier, an editable field; it follows the party' },
+  // J01 US-J01.16: the supplier a lot names is editable master data. `lot_field_change` keeps the ids as they were written.
+  { table: 'lot', column: 'supplier_contact_id', class: 'repoint', reason: 'J01 US-J01.16: the record of a lot names its supplier, an editable field; it follows the party' },
   // F02 (security review of K1, MEDIUM): a re-pointed live grant let a token issued to the duplicate's
   // party see every document of the survivor, so a mistaken merge leaked documents to an outside party.
   // The merge REVOKES the source identity's live grants instead (`portalGrantsRevoked`), and the
@@ -156,6 +181,9 @@ export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
     reason: 'a grant is access issued to one party; it never widens on a merge, it is revoked; the operator issues a new grant to the survivor',
   },
   { table: 'sales_order', column: 'contact_id', class: 'repoint', reason: 'D03 open work, no trigger' },
+  { table: 'line_set', column: 'contact_id', class: 'repoint', reason: 'A10 US-A10.33: a saved set of lines is a template, no document; it follows the party' },
+  { table: 'customer_days_left', column: 'contact_id', class: 'repoint', reason: 'D03 US-D03.55: how long goods must still be good for; where both have asked, the longer time counts' },
+  { table: 'sales_agreement', column: 'contact_id', class: 'repoint', reason: 'D03 US-D03.43: an agreed quantity still to be called off; the survivor calls it off' },
   { table: 'purchase_order', column: 'supplier_contact_id', class: 'repoint', reason: 'D02 open work, no trigger' },
   // D236 (ek-po-deliver-to): the contact a drop-shipped order is delivered to. The printed address is the order's
   // own deliver_to_text; the reference is open work beside the supplier, no trigger, so it follows the party.
@@ -164,6 +192,7 @@ export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
   // Critic finding 3 (the spec said resolve on read): `requireEmployeeContact` refuses a merged contact
   // and the reimbursement pays `employee.contact_id` (hr/claims.ts), so a tombstone here blocks the payout.
   { table: 'employee', column: 'contact_id', class: 'repoint', reason: 'the payee of an expense reimbursement; master data' },
+  { table: 'vendor_paper', column: 'contact_id', class: 'repoint', reason: 'D342: what a supplier is asked for before it is paid, a live list; the survivor owes both lists' },
   {
     table: 'creditor_bank_profile',
     column: 'contact_id',
@@ -194,7 +223,15 @@ export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
     reason: 'an item ranks a supplier once; a merged-away supplier is read as its survivor',
     readers: ['purchase/supplierPrices.ts#supplierRanking', 'purchase/supplierPrices.ts#supplierPriceList'],
   },
-  // A17: `vendor_bill_no_accounting_update` freezes contact_id once the bill leaves draft.
+  // D352: one minimum per supplier would clash with the survivor's own, so the rows stay and one reader decides.
+  {
+    table: 'supplier_order_minimum',
+    column: 'supplier_contact_id',
+    class: 'resolve_on_read',
+    reason: 'one minimum per supplier: of several in one currency the highest, and one in another currency still stops, so a merge never lowers what stops an order',
+    readers: ['purchase/supplierMinimum.ts#supplierMinimumsOf'],
+  },
+  // A17: `vendor_bill_accounting_frozen` freezes contact_id once the bill leaves draft.
   {
     table: 'vendor_bill',
     column: 'contact_id',
@@ -245,7 +282,7 @@ export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
     column: 'contact_id',
     class: 'resolve_on_read',
     reason: 'a posted Anzahlung, frozen by its trigger',
-    readers: ['purchase/supplierPrepayment.ts#view', 'purchase/supplierPrepayment.ts#applySupplierPrepayment', 'purchase/supplierPrepayment.ts#listSupplierPrepayments'],
+    readers: ['purchase/prepaymentPosting.ts#prepaymentView', 'purchase/prepaymentSetOff.ts#applySupplierPrepayment', 'purchase/supplierPrepayment.ts#listSupplierPrepayments'],
   },
   // D237 / A49: `vendor_credit_no_accounting_update` freezes contact_id once the credit leaves draft.
   {
@@ -298,13 +335,13 @@ export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
     reason: 'a sent or settled return is the document the supplier received and stock provenance',
   },
   // One agreement per (supplier, year) would clash with the survivor's own, so the row stays and the bonus is
-  // priced over the whole merge identity (priceBonus reads the bills through mergeIdentityRows).
+  // priced over the whole merge identity (bonusVolume reads the bills through mergeIdentityRows).
   {
     table: 'supplier_bonus_agreement',
     column: 'supplier_contact_id',
     class: 'resolve_on_read',
     reason: 'UNIQUE (workspace_id, supplier_contact_id, year): the agreement stays; its bonus is priced over the merged party',
-    readers: ['procurement/supplierReturn.ts#priceBonus'],
+    readers: ['procurement/supplierBonus.ts#bonusVolume', 'procurement/supplierBonus.ts#supplierBonusProgress'],
   },
   {
     table: 'payment',
@@ -340,6 +377,8 @@ export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
     otherwise: { class: 'historic' },
     reason: 'a proposed run is open work; an issued or sent run is the reminder that was sent',
   },
+  // US-A15.20: written once (trigger dunning_credit_no_update); an issued run's lines keep the same id beside it.
+  { table: 'dunning_credit', column: 'debtor_id', class: 'historic', reason: 'US-A15.20: what stood there when a run was issued or left a customer out, written once' },
   { table: 'contact', column: 'merged_into_id', class: 'historic', reason: 'the tombstone pointer itself; resolveMergeChain walks it transitively' },
   // --- K1 round 2b: the POLYMORPHIC references, each scoped to the kind that names a contact ---------------
   // A40: a vendor's Skonto default (`scope_kind = 'vendor'`); one per (workspace, scope), so a clash.
@@ -350,6 +389,15 @@ export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
     class: 'repoint',
     clash: 'skonto_term',
     reason: 'the vendor default moves when the survivor has none; otherwise the survivor keeps its own, named (skontoTermsNotMoved)',
+  },
+  // US-A11.36: the account chosen for a customer's invoices; one per customer and currency, so a clash.
+  {
+    table: 'invoice_account_choice',
+    column: 'scope_id',
+    kindWhere: "scope_kind = 'contact'",
+    class: 'repoint',
+    clash: 'invoice_account',
+    reason: 'the chosen account moves where the survivor has none in that currency; otherwise the survivor keeps its own, named (invoiceAccountsNotMoved)',
   },
   // B01 (K1 round 3, code critic r2 finding 1): a client rate card names the contact in `scope_ref`
   // (`scope = 'client'`), and `findRate` reads it by the raw id, so a card left on the tombstone values every
@@ -362,6 +410,21 @@ export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
     clash: 'rate_card',
     reason: 'the client rate moves when the survivor has no open client card; otherwise the survivor keeps its own, named (rateCardsNotMoved)',
   },
+  // US-C00.H1 (D344): whom a company belongs to and who belongs to it. One level, one head office per company, so a clash.
+  {
+    table: 'contact_head_office',
+    column: 'contact_id',
+    class: 'repoint',
+    clash: 'head_office',
+    reason: 'the duplicate\'s head office moves when the survivor has none, had none ended and is none itself; otherwise the relation ends, named (headOfficeRelationsEnded)',
+  },
+  {
+    table: 'contact_head_office',
+    column: 'head_office_id',
+    class: 'repoint',
+    clash: 'head_office',
+    reason: 'the duplicate\'s branches move unless the survivor is a branch itself (one level); otherwise the relation ends, named (headOfficeRelationsEnded)',
+  },
   // E03: a task hung on a contact is open work.
   { table: 'task', column: 'entity_id', kindWhere: "entity_kind = 'contact'", class: 'repoint', reason: 'E03 open work on the party' },
   // G00: a custom field value on a contact is master data; one per (field, record), so a clash.
@@ -371,7 +434,7 @@ export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
     kindWhere: "entity_kind = 'contact'",
     class: 'repoint',
     clash: 'custom_field',
-    reason: 'a field the survivor has no value for moves; a field both carry keeps the survivor value, named (customFieldsNotMoved)',
+    reason: 'a field the survivor has no value for moves; a field both carry keeps the survivor value, named where the two differ (customFieldsNotMoved)',
   },
   // G06: a notification about a contact is a record of an event, delivered then.
   { table: 'inbox_item', column: 'entity_id', kindWhere: "entity_kind = 'contact'", class: 'historic', reason: 'G06 notification of an event that happened' },
@@ -379,9 +442,19 @@ export const CONTACT_REF_CLASSES: readonly ContactRefClass[] = [
   { table: 'audit_log', column: 'entity_id', kindWhere: "entity_kind = 'contact'", class: 'historic', reason: 'the tamper-evident chain is never rewritten' },
   // G18: the row-level provenance of an import (which source row became which contact).
   { table: 'migration_step_row', column: 'target_id', kindWhere: "target_kind = 'contact'", class: 'historic', reason: 'the import audit trail: what the migration created, then' },
+  // A46 K2 (Konzern): a company's contact for one partner company. ic_partner is append-only (a trigger refuses
+  // UPDATE) and names no workspace_id of its own (company_workspace_id is the book), so the merge leaves it; the one
+  // reader that answers it, the seat's groupFactsOf, follows the merge chain in its own book.
+  {
+    table: 'ic_partner',
+    column: 'contact_id',
+    class: 'resolve_on_read',
+    reason: 'an append-only Konzern partner row; a merged-away contact is read as its survivor in the company\'s own book',
+    readers: ['intercompany/groupFacts.ts#groupFactsOf'],
+  },
 ];
 
-/** A payment batch is LIVE while it is draft or generated: the set `liveBatchFor` uses (banking/pain001.ts). */
+/** A payment batch is LIVE while it is draft or generated: the set `liveRunOfBill` uses (payments/batchSettlement.ts). */
 const LIVE_BATCH_STATUSES_SQL = "('draft', 'generated')";
 
 /** The payment batches in `statusesSql` naming any of `ids` as a creditor, §H-TENANT on both tables. */
@@ -401,6 +474,13 @@ function batchesNaming(
         ORDER BY b.execution_date, b.id`,
     )
     .all(ctx.workspaceId, ...ids) as { batchId: string; status: string; executionDate: string; items: number }[];
+}
+
+/** A refusal of the merge itself, carried out of its transaction so nothing of it is kept or remembered. */
+class MergeRefused extends Error {
+  constructor(readonly refusal: Result) {
+    super('merge_refused');
+  }
 }
 
 /**
@@ -505,6 +585,7 @@ export function mergeContacts(
           priceItemsNotMoved: [],
           supplierPricesNotMoved: [],
           skontoTermsNotMoved: [],
+          invoiceAccountsNotMoved: [],
           customFieldsNotMoved: [],
           rateCardsNotMoved: [],
           portalGrantsRevoked: 0,
@@ -524,6 +605,13 @@ export function mergeContacts(
     const promoteRole = current.party_role !== target.party_role;
     const repointed: Record<string, number> = {};
 
+    // US-A10.31: the merge writes the contact of a draft, so the draft is a new version.
+    db.prepare("UPDATE document SET draft_version = draft_version + 1 WHERE workspace_id = ? AND contact_id = ? AND status = 'draft'").run(ws, src);
+    // Whom a Serie bills is its content (G04 item 18).
+    for (const s of db.prepare('SELECT id, created_by FROM recurring_schedule WHERE workspace_id = ? AND contact_id = ?').all(ws, src) as { id: string; created_by: string }[]) {
+      stampContentChange(ctx, 'recurring_schedule', s.id);
+      noteAlone(ctx, s);
+    }
     for (const ref of CONTACT_REF_CLASSES) {
       if (ref.class !== 'repoint' || ref.clash !== undefined) continue;
       const where = (ref.where === undefined ? '' : ` AND (${ref.where})`) + (ref.kindWhere === undefined ? '' : ` AND (${ref.kindWhere})`);
@@ -547,6 +635,15 @@ export function mergeContacts(
       db.prepare('SELECT 1 AS p FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?').get(ws, src) !== undefined
         ? 'target'
         : null;
+    // A18 US-A18.13: a payment hold belongs to the supplier, so it does not stay behind on the duplicate. The survivor's
+    // own hold stands; lifting it afterwards is one act on the survivor (`set_creditor_payment_options`).
+    if (bankProfileKept !== null) {
+      db.prepare(
+        `UPDATE creditor_bank_profile
+            SET payment_hold_reason = (SELECT p.payment_hold_reason FROM creditor_bank_profile p WHERE p.workspace_id = ? AND p.contact_id = ?)
+          WHERE workspace_id = ? AND contact_id = ? AND payment_hold_reason IS NULL`,
+      ).run(ws, src, ws, tgt);
+    }
 
     // Clash 2, the price list: one contact-scope list per contact (`upsertPriceList` refuses a second).
     const survivorList = (
@@ -556,10 +653,16 @@ export function mergeContacts(
     )?.id;
     const priceItemsNotMoved: { priceListId: string; itemId: string }[] = [];
     let priceRowsMoved = 0;
+    const priceGroupsNotMoved: { priceListId: string; priceGroup: string }[] = [];
+    let groupRowsMoved = 0;
     if (survivorList === undefined) {
-      repointed['price_list.contact_id'] = db
-        .prepare('UPDATE price_list SET contact_id = ? WHERE workspace_id = ? AND contact_id = ?')
-        .run(tgt, ws, src).changes;
+      // D00 G1 (critic F3 sibling): through the list-level twin of the price-row writer. Off: the list moves as
+      // before. Under items.price.approval a list that prices is not moved: its rows are copied into a new survivor
+      // list and arrive pending, so the merge never gives the survivor prices without a second person.
+      const moved = repointContactLists(ctx, src, tgt);
+      repointed['price_list.contact_id'] = moved.repointed;
+      priceRowsMoved += moved.itemRows;
+      groupRowsMoved += moved.groupRows;
     } else {
       repointed['price_list.contact_id'] = 0;
       const sourceLists = (
@@ -570,38 +673,23 @@ export function mergeContacts(
       for (const listId of sourceLists) {
         // An item the survivor's list prices keeps the survivor's price: its rows stay on the duplicate's
         // list (on the tombstone, inert) and are named. Every other item's whole dated history moves.
-        for (const row of db
-          .prepare(
-            `SELECT DISTINCT item_id FROM price_list_item
-              WHERE workspace_id = ? AND price_list_id = ?
-                AND item_id IN (SELECT item_id FROM price_list_item WHERE workspace_id = ? AND price_list_id = ?)
-              ORDER BY item_id`,
-          )
-          .all(ws, listId, ws, survivorList) as { item_id: string }[]) {
-          priceItemsNotMoved.push({ priceListId: listId, itemId: row.item_id });
-        }
         // K1 r2 (code critic finding 5): `price_list_item` is append-only history ("a past row is never
         // updated", sales/schema.ts). The rows are COPIED into the survivor's list with their own dates and
         // write order (`created_at` decides a same-day tie), and the duplicate's rows stay on its list.
-        const toCopy = db
-          .prepare(
-            `SELECT item_id, price_minor, currency, valid_from, created_at FROM price_list_item
-              WHERE workspace_id = ? AND price_list_id = ?
-                AND item_id NOT IN (SELECT item_id FROM price_list_item WHERE workspace_id = ? AND price_list_id = ?)
-              ORDER BY created_at, rowid`,
-          )
-          .all(ws, listId, ws, survivorList) as { item_id: string; price_minor: number; currency: string; valid_from: string; created_at: string }[];
-        const insert = db.prepare(
-          `INSERT INTO price_list_item (id, workspace_id, price_list_id, item_id, price_minor, currency, valid_from, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        );
-        for (const r of toCopy) {
-          insert.run(ctx.ids.next('price_list_item'), ws, survivorList, r.item_id, r.price_minor, r.currency, r.valid_from, r.created_at);
-        }
-        priceRowsMoved += toCopy.length;
+        // D00 G1 (security review 19.12.2026): through the one price-row writer, item and group rows alike, every
+        // column carried (validity, unit, break); under items.price.approval each copied row arrives pending,
+        // entered by the person merging, so a merge never changes the survivor's prices without a second person.
+        const items = copyPriceRows(ctx, 'price_list_item', listId, survivorList);
+        for (const itemId of items.keptKeys) priceItemsNotMoved.push({ priceListId: listId, itemId });
+        priceRowsMoved += items.copied;
+        const groups = copyPriceRows(ctx, 'price_list_group_price', listId, survivorList);
+        for (const priceGroup of groups.keptKeys) priceGroupsNotMoved.push({ priceListId: listId, priceGroup });
+        groupRowsMoved += groups.copied;
       }
     }
     repointed['price_list_item.copied'] = priceRowsMoved;
+    // G1: a key only when a group row moved (a merge of today keeps its answer).
+    if (groupRowsMoved > 0) repointed['price_list_group_price.copied'] = groupRowsMoved;
 
     // Clash 3, supplier prices: the latest valid_from wins per (supplier, item), so an item both price
     // keeps the survivor's rows, and the duplicate's rows for it stay on the tombstone, named.
@@ -634,6 +722,18 @@ export function mergeContacts(
       db.prepare("SELECT id FROM skonto_term WHERE workspace_id = ? AND scope_kind = 'vendor' AND scope_id = ? ORDER BY id").all(ws, src) as { id: string }[]
     ).map((r) => r.id);
 
+    // The account chosen for the customer's invoices (US-A11.36), per currency; the survivor's own stays.
+    repointed['invoice_account_choice.scope_id'] = db
+      .prepare(
+        `UPDATE invoice_account_choice SET scope_id = ?
+          WHERE workspace_id = ? AND scope_kind = 'contact' AND scope_id = ?
+            AND currency NOT IN (SELECT currency FROM invoice_account_choice WHERE workspace_id = ? AND scope_kind = 'contact' AND scope_id = ?)`,
+      )
+      .run(tgt, ws, src, ws, tgt).changes;
+    const invoiceAccountsNotMoved = (
+      db.prepare("SELECT bank_account_id AS id FROM invoice_account_choice WHERE workspace_id = ? AND scope_kind = 'contact' AND scope_id = ? ORDER BY currency").all(ws, src) as { id: string }[]
+    ).map((r) => r.id);
+
     // Clash 6, the client rate card (K1 round 3, narrowed after the integration critic 23.11.2026): a
     // client's cards form ONE validity chain. Splicing the duplicate's chain into a survivor that has any
     // client card of its own, open OR ended, interleaves two histories (probe P5: the survivor's ended
@@ -656,15 +756,18 @@ export function mergeContacts(
 
     // Clash 5, custom field values on the contact (K1 round 2b): one value per (field, record). A field
     // the survivor carries no value for moves; a field both carry keeps the survivor's, named.
+    // US-G00.10: a value that equals the start value may still be one somebody set, so nothing gives way here: the
+    // survivor's value stays, the duplicate's stays on the tombstone, and every field where the two differ is named.
     const customFieldsNotMoved = (
       db
         .prepare(
-          `SELECT field_def_id AS fieldDefId FROM custom_field_value
-            WHERE workspace_id = ? AND entity_kind = 'contact' AND entity_id = ?
-              AND field_def_id IN (SELECT field_def_id FROM custom_field_value WHERE workspace_id = ? AND entity_kind = 'contact' AND entity_id = ?)
-            ORDER BY field_def_id`,
+          `SELECT s.field_def_id AS fieldDefId FROM custom_field_value s
+             JOIN custom_field_value t ON t.workspace_id = s.workspace_id AND t.entity_kind = 'contact' AND t.entity_id = ? AND t.field_def_id = s.field_def_id
+            WHERE s.workspace_id = ? AND s.entity_kind = 'contact' AND s.entity_id = ?
+              AND s.value <> t.value
+            ORDER BY s.field_def_id`,
         )
-        .all(ws, src, ws, tgt) as { fieldDefId: string }[]
+        .all(tgt, ws, src) as { fieldDefId: string }[]
     ).map((r) => r.fieldDefId);
     repointed['custom_field_value.entity_id'] = db
       .prepare(
@@ -673,6 +776,10 @@ export function mergeContacts(
             AND field_def_id NOT IN (SELECT field_def_id FROM custom_field_value WHERE workspace_id = ? AND entity_kind = 'contact' AND entity_id = ?)`,
       )
       .run(tgt, ws, src, ws, tgt).changes;
+
+    // Clash 7, the head office relation (US-C00.H1): what stands on the survivor stays, a loop or a second level ends.
+    const headOffices = mergeHeadOffice(ctx, src, tgt);
+    if (headOffices.moved > 0) repointed['contact_head_office.moved'] = headOffices.moved;
 
     // The E00 half (K1 round 2b): a file linked to the duplicate follows it. `stored_file` is E00's, and the
     // A41.3 writer guard keeps it out of this module's class list, so the move goes through E00's own
@@ -685,7 +792,11 @@ export function mergeContacts(
     if (promoteRole) {
       db.prepare("UPDATE contact SET party_role = 'both' WHERE workspace_id = ? AND id = ?").run(ws, tgt);
     }
+    // D346: a customer who asks for their reference still does after the merge; the survivor's own mark wins.
+    db.prepare('UPDATE contact SET requires_reference = (SELECT s.requires_reference FROM contact s WHERE s.workspace_id = ? AND s.id = ?) WHERE workspace_id = ? AND id = ? AND requires_reference IS NULL').run(ws, src, ws, tgt);
     db.prepare('UPDATE contact SET merged_into_id = ? WHERE workspace_id = ? AND id = ?').run(tgt, ws, src);
+    // D343: a merge never opens what somebody closed, a block or a limit.
+    const standing = mergeStanding(ctx, src, tgt);
 
     // Security review of K1 (MEDIUM, access widening; critic finding 11): a grant is access issued to ONE
     // party, so it never follows a merge. Every live grant of the source (and of its own tombstones) is
@@ -720,16 +831,22 @@ export function mergeContacts(
         bankProfileKept,
         /** Items the survivor's price list already prices: they keep the survivor's price, the duplicate's rows stay. */
         priceItemsNotMoved,
+        ...(priceGroupsNotMoved.length > 0 ? { priceGroupsNotMoved } : {}),
         /** Items the survivor already has supplier prices for: the duplicate's rows stay on the tombstone. */
         supplierPricesNotMoved,
         /** The duplicate's vendor Skonto default, when the survivor has its own (it stays on the tombstone). */
         skontoTermsNotMoved,
-        /** Custom fields both carried: the survivor's value stays, the duplicate's stays on the tombstone. */
+        invoiceAccountsNotMoved,
+        /** Custom fields both carried with different values: the survivor's value stays, the duplicate's stays on the tombstone. */
         customFieldsNotMoved,
         /** The duplicate's client rate cards, when the survivor has its own open one (they stay on the tombstone). */
         rateCardsNotMoved,
+        /** Head office relations this merge ended (a loop, a second level, or ended on the survivor before), named only when there are any. */
+        ...(headOffices.ended.length > 0 ? { headOfficeRelationsEnded: headOffices.ended } : {}),
         /** The source's live portal grants this merge revoked (a grant never widens onto the survivor). */
         portalGrantsRevoked,
+        /** D343: what the survivor took over of the duplicate's block and limit, and the days that stay behind. Only when there is something to say. */
+        ...(standing.block !== null || standing.creditLimit !== null || standing.daysNotMoved !== null ? { standing } : {}),
       },
       contact: mapContact(survivor),
     });
@@ -738,11 +855,24 @@ export function mergeContacts(
   // Through `store.tx`, not a raw `db.transaction` (M3, critic R1 F6): the generation guard reads the
   // marker under the write lock first, so a merge never lands in a book a newer TILL migrated. The
   // guards run inside it, and a refusal returns before `rememberIdempotent`, so it is not memoised.
-  return ctx.store.tx(() => {
-    const refused = refusal();
-    if (refused !== null) return refused;
-    return key !== null ? ctx.store.rememberIdempotent(ctx.workspaceId, key, 'contacts_merge', run) : run();
-  });
+  // Critic 22.12.2026 (F2): the duplicate is priced as the survivor from here on, so under items.price.approval the
+  // merge runs inside the one check of what a customer pays. Its answer (own prices that wait) is remembered with the
+  // merge; its refusal is thrown out of the memo, so the same key works once the prices agree.
+  const priced = (): Result => {
+    const res = guardCustomerPrices(ctx, { contactId: input.sourceId, into: input.targetId }, run);
+    if (!res.ok) throw new MergeRefused(res);
+    return res;
+  };
+  try {
+    return ctx.store.tx(() => {
+      const refused = refusal();
+      if (refused !== null) return refused;
+      return key !== null ? ctx.store.rememberIdempotent(ctx.workspaceId, key, 'contacts_merge', priced) : priced();
+    });
+  } catch (e) {
+    if (e instanceof MergeRefused) return e.refusal;
+    throw e;
+  }
 }
 
 /** The value a blanked personal name is replaced with (revDSG erasure, US-C00.6). */
@@ -787,7 +917,12 @@ export const ERASURE_RETAINED_FIELDS: readonly {
     | 'pos_sale.contact_id'
     | 'pos_receipt.sale_id'
     | 'pos_sale_line.sale_id'
-    | 'sales_order.contact_id';
+    | 'sales_order.contact_id'
+    | typeof IC_PAPER_LINK
+    | 'item_history.text'
+    | 'document.contact_id'
+    | 'dunning_posting.item_id'
+    | 'dunning_credit.run_id';
   columns: readonly string[];
   reason: string;
   /**
@@ -849,6 +984,14 @@ export const ERASURE_RETAINED_FIELDS: readonly {
     columns: ['old_text', 'new_text', 'old_scope_json', 'new_scope_json'],
     reason: 'append_only_note_history_is_retained',
   },
+  // D00 US-D00.25: the item history is append-only by trigger and keeps the texts an item once carried, so a name typed
+  // into an article's note stays there after the note is cleared. It is the record of who changed the item master.
+  {
+    table: 'item_history',
+    link: 'item_history.text',
+    columns: ['old_value', 'new_value', 'reason'],
+    reason: 'append_only_item_history_is_retained',
+  },
   // K1 r3 (code critic r2 finding 5): the payer name a QR match read off the bank statement, linked to the
   // person through the invoice it settled. Bank-statement data, retained like `bank_txn.payer_name`.
   {
@@ -874,7 +1017,8 @@ export const ERASURE_RETAINED_FIELDS: readonly {
   {
     table: 'dunning_item',
     link: 'dunning_item.debtor_id',
-    columns: ['party_snapshot'],
+    // D344: `letter_text` is the text a person added to that letter.
+    columns: ['party_snapshot', 'letter_text'],
     reason: 'issued_reminder_is_a_retained_business_record_OR958f',
   },
   // D253 item 10: the paying-IBAN history (kr-ven-iban-history) is the control record of who changed a supplier's bank
@@ -926,6 +1070,22 @@ export const ERASURE_RETAINED_FIELDS: readonly {
     columns: ['delivery_address'],
     reason: 'order_is_a_retained_business_record_OR958f',
   },
+  // A46 K3: the copy of an issued document handed to a partner company, append-only by trigger. The paper names its
+  // debtor; the sender's side of it is read under the same rule as the document's own PDF (`icDocumentGet`).
+  {
+    table: IC_OUTBOX_TABLE,
+    link: IC_PAPER_LINK,
+    columns: ['pdf'],
+    reason: 'issued_document_handed_to_a_partner_company_is_a_retained_business_record_OR958f',
+  },
+  // D344 part 2: what was agreed or noted beside an issued invoice, append-only by trigger. The words can name the
+  // customer; after the erasure every read withholds them except from a person holding `export` (`caseWords`).
+  { table: 'invoice_due_extension', link: 'document.contact_id', columns: ['reason'], reason: 'append_only_case_history_is_retained' },
+  { table: 'invoice_held_back', link: 'document.contact_id', columns: ['note', 'settle_note'], reason: 'append_only_case_history_is_retained' },
+  { table: 'dunning_run_edit', link: 'document.contact_id', columns: ['old_value', 'new_value', 'reason'], reason: 'append_only_case_history_is_retained' },
+  { table: 'dunning_posting', link: 'dunning_posting.item_id', columns: ['reason'], reason: 'append_only_case_history_is_retained' },
+  // Typed for a whole run: every run the person is or ever was on, and a choice that left everybody out.
+  { table: 'dunning_credit', link: 'dunning_credit.run_id', columns: ['override_reason'], reason: 'append_only_case_history_is_retained' },
 ];
 
 /**
@@ -944,6 +1104,11 @@ export const ERASURE_BLANKED_FIELDS: readonly {
     how: 'blanked',
   },
   { table: 'contact_activity', columns: ['body'], how: 'redacted' },
+  // D343: every word typed about the person beside a block, a pause, a limit or an override; the figures and days stay.
+  { table: 'contact_standing', columns: ['block_reason', 'remark'], how: 'redacted' },
+  { table: 'contact_limit_change', columns: ['reason', 'note'], how: 'redacted' },
+  { table: 'customer_override', columns: ['reason'], how: 'redacted' },
+  { table: 'customer_record_was', columns: ['contact_id'], how: 'deleted' },
   // D253 item 10: the whole profile row goes, so the IBAN waiting for a person's confirmation goes with it.
   { table: 'creditor_bank_profile', columns: ['iban', 'pending_iban'], how: 'deleted' },
   // D253 item 9: the address a till receipt was e-mailed to is an address, not a booked figure (like
@@ -958,9 +1123,16 @@ export const ERASURE_BLANKED_FIELDS: readonly {
   // address an order confirmation was mailed to. No trigger guards either table.
   { table: 'purchase_order', columns: ['mailed_to', 'deliver_to_text'], how: 'blanked' },
   { table: 'sales_order', columns: ['confirmation_sent_to'], how: 'blanked' },
+  // D02 7e: whose word an order price is. The table is append-only for every other writer; the name goes, the word stays.
+  { table: 'po_price_statement', columns: ['who', 'ref'], how: 'redacted' },
   // The I01 version image of such an order freezes the drop-ship address too (`deliverToText` in the header JSON); it
   // goes with the live column, so the active version still equals the live order (OP14). No trigger guards it.
   { table: 'po_version', columns: ['header_snapshot'], how: 'redacted' },
+  // A10 US-A10.33: the sets saved for the person go whole: no document, no duty to keep them, and their words were for them.
+  { table: 'line_set', columns: ['name'], how: 'deleted' },
+  { table: 'line_set_row', columns: ['description', 'body', 'label'], how: 'deleted' },
+  // A10 US-A10.34: what was put right on an issued document afterwards is no part of the retained record; who and when stay.
+  { table: 'document_issued_change', columns: ['old_value', 'new_value', 'reason'], how: 'blanked' },
   { table: 'dispatches', columns: ['recipient_email', 'subject_resolved', 'body_resolved'], how: 'redacted' },
   // E04: the mail index rows of the identity are deleted by `purgeMailForContact`.
   { table: 'mail_message', columns: ['from_address', 'to_address'], how: 'purged' },
@@ -970,11 +1142,20 @@ export const ERASURE_BLANKED_FIELDS: readonly {
   { table: 'custom_field_value', columns: ['value'], how: 'deleted' },
   { table: 'inbox_item', columns: ['summary_params'], how: 'redacted' },
   { table: 'hausbuch_note', columns: ['scope_ref', 'scope_label', 'text'], how: 'redacted' },
+  // G22 §13: a company's own checklist steps, their copy in each list, and the notes at a step, swept like the Hausbuch notes.
+  { table: 'checklist_own_step', columns: ['title', 'instruction'], how: 'redacted' },
+  { table: 'checklist_run_own_step', columns: ['title', 'instruction'], how: 'redacted' },
+  { table: 'checklist_item_note', columns: ['text'], how: 'redacted' },
+  // turnover-2: a chart title of the Umsatz page that names the person, on a person's board and on the starts.
+  { table: 'person_workspace_pref', columns: ['value_json'], how: 'redacted' },
+  { table: 'turnover_start', columns: ['charts_json'], how: 'redacted' },
   // C00 US-C00.9 (D253's named follow-up, 02.12.2026): the RESOLVED input of an automation rule's action is a
   // copy taken when the rule fired (a `contact.created` rule can copy the name and e-mail, a `pos.sale_posted`
   // rule the typed buyer). The run log keeps what fired, when, as whom and how it ended; the person's words go,
   // through the same link set and needle split as the stored results (`redactStoredResults`).
   { table: 'automation_run', columns: ['action_input'], how: 'redacted' },
+  // The name in what people typed on the person's own records outside the books; elsewhere the answer names it (`nameLeft`).
+  ...Object.entries(OWN_WORDS).map(([table, columns]) => ({ table, columns, how: 'redacted' as const })),
 ];
 
 /**
@@ -983,9 +1164,12 @@ export const ERASURE_BLANKED_FIELDS: readonly {
  * one in neither).
  */
 export const CONTACT_NON_PERSONAL_COLUMNS: readonly string[] = [
-  'id', 'workspace_id', 'party_role', 'default_currency', 'payment_terms_days', 'archived', 'created_at', 'kind',
-  'company_contact_id', 'lang', 'merged_into_id', 'ledger_grounding_enabled',
+  'id', 'workspace_id', 'party_role', 'default_currency', 'payment_terms_days', 'payment_terms_rule', 'archived', 'created_at', 'kind',
+  'company_contact_id', 'lang', 'merged_into_id', 'ledger_grounding_enabled', 'requires_reference',
 ];
+
+/** A postal code with its town: it names a place and nobody. */
+const postalLine = (text: string): boolean => /^\s*([A-Z]{1,2}-)?\d{4,5}\s+\p{L}/u.test(text);
 
 /** One needle-set redaction, case-insensitive (the trace sweep selects with LIKE, so it must replace alike). */
 function redactText(text: string, needles: readonly string[]): string {
@@ -1518,7 +1702,7 @@ export function anonymiseContact(
     // (an older address of the person, typed before an edit), so a copy of any of them is reached.
     const liveDropShipTexts = (
       db
-        .prepare(`SELECT DISTINCT deliver_to_text AS t FROM purchase_order WHERE workspace_id = ? AND deliver_to_contact_id IN (${idMarks}) AND deliver_to_text IS NOT NULL`)
+        .prepare(`SELECT DISTINCT deliver_to_text AS t FROM purchase_order WHERE workspace_id = ? AND deliver_to_kind = 'customer' AND deliver_to_contact_id IN (${idMarks}) AND deliver_to_text IS NOT NULL`)
         .all(ws, ...identity) as { t: string }[]
     )
       .map((r) => r.t)
@@ -1526,16 +1710,29 @@ export function anonymiseContact(
     const dropShipTexts = (
       db
         .prepare(
-          `SELECT deliver_to_text AS t FROM purchase_order WHERE workspace_id = ? AND deliver_to_contact_id IN (${idMarks}) AND deliver_to_text IS NOT NULL
+          `SELECT deliver_to_text AS t FROM purchase_order WHERE workspace_id = ? AND deliver_to_kind = 'customer' AND deliver_to_contact_id IN (${idMarks}) AND deliver_to_text IS NOT NULL
            UNION SELECT json_extract(v.header_snapshot, '$.deliverToText') FROM po_version v
              JOIN purchase_order p ON p.workspace_id = v.workspace_id AND p.id = v.po_id
-            WHERE v.workspace_id = ? AND p.deliver_to_contact_id IN (${idMarks}) AND json_extract(v.header_snapshot, '$.deliverToText') IS NOT NULL`,
+            WHERE v.workspace_id = ? AND p.deliver_to_kind = 'customer' AND p.deliver_to_contact_id IN (${idMarks}) AND json_extract(v.header_snapshot, '$.deliverToText') IS NOT NULL`,
         )
         .all(ws, ...identity, ws, ...identity) as { t: string }[]
     )
       .map((r) => r.t)
       .filter((t) => t.trim() !== '');
-    const dropShipStrings = [...new Set(dropShipTexts.flatMap((t) => (t.includes('\n') ? [t, ...t.split('\n')] : [t])).map((t) => t.trim()).filter((t) => t !== ''))];
+    const streets = (
+      db.prepare(`SELECT address_street AS street, address_house_no AS houseNo FROM contact WHERE workspace_id = ? AND id IN (${idMarks})`).all(ws, ...identity) as { street: string | null; houseNo: string | null }[]
+    )
+      .map((a) => [a.street, a.houseNo].filter((p) => p !== null && p !== '').join(' '))
+      .filter((a) => /\p{L}/u.test(a) && /\d/.test(a));
+    // A town or a country alone means nobody.
+    const towns = new Set(
+      (db.prepare(`SELECT address_city AS t FROM contact WHERE workspace_id = ? AND id IN (${idMarks})`).all(ws, ...identity) as { t: string | null }[])
+        .flatMap(({ t }) => (t === null ? [] : [t.trim().toLowerCase()]))
+        .concat('schweiz', 'suisse', 'svizzera', 'switzerland'),
+    );
+    // Also what the stored answers say was typed for them: the order can name another recipient or nobody since.
+    const typedFor = typedForPerson(ctx, identity);
+    const dropShipStrings = [...new Set([...dropShipTexts, ...typedFor.texts].flatMap((t) => (t.includes('\n') ? [t, ...t.split('\n')] : [t])).map((t) => t.trim()).filter((t) => t !== ''))];
     const erasedStrings = [...new Set([...personStrings, ...ibanStrings, ...buyerNames, ...receiptMails.map((m) => m.recipient)])];
     // Integration critic r2: the rest of the identity (street, house number, postal code, town, country, VAT
     // number), captured before the blanking. Not distinctive on their own (a town, a postal code), so they are
@@ -1562,7 +1759,7 @@ export function anonymiseContact(
       db.prepare(`SELECT vat_number FROM contact WHERE workspace_id = ? AND id IN (${idMarks}) AND vat_number IS NOT NULL`).all(ws, ...identity) as { vat_number: string }[]
     )
       // Stored as "CHE-123.456.789 MWST"; a text often names the bare UID, so both forms.
-      .flatMap((r) => [r.vat_number, r.vat_number.replace(/\s+(MWST|TVA|IVA|VAT)$/i, '')])
+      .flatMap((r) => [r.vat_number, r.vat_number.replace(/(?<!\s)\s+(MWST|TVA|IVA|VAT)$/i, '')])
       .filter((v) => /\p{L}/u.test(v) && /\d/.test(v));
 
     // D253 order addresses (critic r1 finding 3, security review): the I01 version images that freeze the person's
@@ -1573,18 +1770,20 @@ export function anonymiseContact(
     // an image, which may be an earlier recipient's), or one that names the person by a global needle (the name, an
     // e-mail) as a whole token (critic r3, security review). An active image of another order mirrors that order's live
     // text, which this erasure does not touch, so it stays (OP14: the active version equals the order).
+    // An image of ANY status of an order that has left the person loses a text typed for them on that very order, unless the
+    // order still says it (an order never loses what it says today).
     const dropShip = new Set(liveDropShipTexts);
     const poVersionIds = (
       db
         .prepare(
-          `SELECT v.id, v.status, json_extract(v.header_snapshot, '$.deliverToText') AS t, p.deliver_to_contact_id AS dc
+          `SELECT v.id, v.po_id AS po, v.status, json_extract(v.header_snapshot, '$.deliverToText') AS t, CASE WHEN p.deliver_to_kind = 'customer' THEN p.deliver_to_contact_id END AS dc, p.deliver_to_text AS live
              FROM po_version v JOIN purchase_order p ON p.workspace_id = v.workspace_id AND p.id = v.po_id
             WHERE v.workspace_id = ? AND json_extract(v.header_snapshot, '$.deliverToText') IS NOT NULL`,
         )
-        .all(ws) as { id: string; status: string; t: string; dc: string | null }[]
+        .all(ws) as { id: string; po: string; status: string; t: string; dc: string | null; live: string | null }[]
     )
       .filter((v) =>
-        v.dc !== null && identity.includes(v.dc)
+        (v.dc !== null && identity.includes(v.dc)) || (v.t !== v.live && typedFor.onOrders.get(v.po)?.has(v.t.trim()) === true)
           ? true
           : v.status !== 'active' && (dropShip.has(v.t) || (sweepNeedles.length > 0 && redactText(v.t, sweepNeedles) !== v.t)),
       )
@@ -1593,6 +1792,7 @@ export function anonymiseContact(
     // What stays, and where (D148, owner R2-5): counted over this identity, §H-TENANT on every table.
     // One count per declared link. A new link without a count here throws, so a retained field can never
     // be reported with a made-up row count.
+    const caseSubjects = caseSubjectsOf(ctx, identity);
     const retainedRows = (field: (typeof ERASURE_RETAINED_FIELDS)[number]): number => {
       const sql =
         field.link === 'payment_batch_item.vendor_id'
@@ -1616,10 +1816,21 @@ export function anonymiseContact(
                       ? `SELECT COUNT(*) AS n FROM dunning_item WHERE workspace_id = ? AND debtor_id IN (${idMarks}) AND party_snapshot IS NOT NULL`
                       : field.link === 'sales_order.contact_id'
                         ? `SELECT COUNT(*) AS n FROM sales_order WHERE workspace_id = ? AND contact_id IN (${idMarks}) AND delivery_address IS NOT NULL`
-                        : null;
+                        : field.link === 'document.contact_id'
+                          ? `SELECT COUNT(*) AS n FROM ${field.table} x JOIN document d ON d.workspace_id = x.workspace_id AND d.id = x.document_id
+                              WHERE x.workspace_id = ? AND d.contact_id IN (${idMarks}) AND (${field.columns.map((c) => `x.${c} IS NOT NULL`).join(' OR ')})`
+                          : field.link === 'dunning_posting.item_id'
+                            ? `SELECT COUNT(*) AS n FROM dunning_posting p JOIN dunning_item i ON i.workspace_id = p.workspace_id AND i.id = p.item_id
+                                WHERE p.workspace_id = ? AND i.debtor_id IN (${idMarks}) AND p.reason IS NOT NULL`
+                            : null;
       // D253 items 8 to 10: the rows that KEEP a retained value after this erasure, from the plans above.
       if (field.link === 'creditor_bank_profile_change.contact_id') return ibanHistoryPlan.filter((p) => p.oldIban !== null || p.newIban !== null).length;
+      if (field.link === IC_PAPER_LINK) return icPapersOf(db, ws, identity);
       if (field.link === 'pos_sale.contact_id') return posPlan.filter((p) => p.retain).length;
+      if (field.link === 'dunning_credit.run_id') {
+        const said = db.prepare('SELECT COUNT(*) AS n FROM dunning_credit WHERE workspace_id = ? AND run_id = ? AND override_reason IS NOT NULL');
+        return [...caseSubjects.runs].reduce((n, runId) => n + (said.get(ws, runId) as { n: number }).n, caseSubjects.withoutRun.length);
+      }
       if (field.link === 'pos_sale_line.sale_id') {
         return (
           db
@@ -1644,6 +1855,14 @@ export function anonymiseContact(
             .prepare(`SELECT COUNT(*) AS n FROM bank_standard WHERE workspace_id = ? AND counterparty_key IN (${ibans.map(() => '?').join(', ')})`)
             .get(ws, ...ibans.map((i) => `iban:${i}`)) as { n: number }
         ).n;
+      }
+      if (field.link === 'item_history.text') {
+        // The rows that name the person as a whole token: a LIKE superset, then the token rule.
+        if (sweepNeedles.length === 0) return 0;
+        const like = sweepNeedles.map(() => "(old_value LIKE ? ESCAPE '\\' OR new_value LIKE ? ESCAPE '\\' OR reason LIKE ? ESCAPE '\\')").join(' OR ');
+        const params = sweepNeedles.flatMap((x) => Array<string>(3).fill(`%${x.replace(/[\\%_]/g, (c) => `\\${c}`)}%`));
+        const rows = db.prepare(`SELECT old_value, new_value, reason FROM item_history WHERE workspace_id = ? AND (${like})`).all(ws, ...params) as Record<string, unknown>[];
+        return rows.filter((r) => Object.values(r).some((v) => typeof v === 'string' && redactText(` ${v} `, sweepNeedles) !== ` ${v} `)).length;
       }
       if (sql === null) {
         // The note history: the change rows of every note that names the person as a whole token (the
@@ -1681,8 +1900,12 @@ export function anonymiseContact(
     // failure fails the whole anonymise rather than half-erasing (`test/mail/erasure-coverage.test.mjs`).
     let paymentSnapshotsCleared = { items: 0 };
     let erased = { sentToEmails: 0, bankProfiles: 0 };
+    let documentRevisionsDeleted = 0;
+    let lineSetsDeleted = 0;
+    let issuedChangesBlanked = 0;
+    let storedWordsEmptied = 0;
     let orderAddressesBlanked = { purchaseOrdersMailedTo: 0, purchaseOrdersDeliverTo: 0, poVersionsDeliverTo: 0, salesOrdersConfirmationSentTo: 0 };
-    let revoked = { portalGrants: 0 };
+    let revoked: { portalGrants: number; headOfficeRelations?: number } = { portalGrants: 0 };
     let retentionErased = { ibanHistoryRows: 0, posSaleBuyers: 0, posReceipts: 0, posReceiptEmails: 0 };
     let gwgFilesLeft: string[] = [];
     let dispatchesRedacted = { recipients: 0, texts: 0 };
@@ -1692,7 +1915,9 @@ export function anonymiseContact(
     let tracePurged = { redacted: 0 };
     let storedResultsRedacted = 0;
     let automationRunsRedacted = 0;
-    let textsRedacted = { tasks: 0, customFieldValuesDeleted: 0, notifications: 0, hausbuchNotes: 0 };
+    let countTypedWordsLeft = (): WordsLeft[] => [];
+    let textsRedacted = { tasks: 0, customFieldValuesDeleted: 0, notifications: 0, hausbuchNotes: 0, ownRecords: 0, checklistTexts: 0 };
+    let nameLeft: NameLeft[] = [];
     const tx = () => ctx.store.tx(() => {
       db.prepare(
         `UPDATE contact SET
@@ -1707,6 +1932,19 @@ export function anonymiseContact(
         ws,
         ...identity,
       );
+      // D343: the reasons typed about the customer go, and every copy of their sentences. It judges by the sentence, so these
+      // do not join the sweeps below; and it runs before them, while the names still stand.
+      // D344: and what was typed beside their invoices and reminders. Those rows are retained and withheld on every read.
+      const own = caseTexts(ctx, identity, 'theirs');
+      const beside = { reasons: own.reasons, letters: [...own.letters, ...caseSubjects.withoutRun] };
+      countTypedWordsLeft = eraseStandingText(ctx, identity, REDACTED_BODY, {
+        ids: [...erasedSaleIds, ...erasedReceiptIds, ...caseSubjects.heldBack],
+        names: linkNames,
+        runs: caseSubjects.runs,
+        allRuns: caseSubjects.allRuns,
+        beside,
+        besideOthers: () => caseTexts(ctx, identity, 'others'),
+      });
       // Owner R2-5: a batch discarded as a draft never produced a file, so its items keep no record the
       // retention duty covers. Their creditor snapshot is cleared (the A18 trigger admits only this).
       paymentSnapshotsCleared = {
@@ -1729,6 +1967,31 @@ export function anonymiseContact(
         bankProfiles: db.prepare(`DELETE FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id IN (${idMarks})`).run(ws, ...identity)
           .changes,
       };
+      // A10 US-A10.27: a draft's history repeats what was typed about a person (an address in a text since taken out), and
+      // no duty keeps it: the document and its texts are the record. The identity's documents lose their history, and so
+      // does any other draft whose history names the person (it was theirs before it was re-pointed). Such a draft can
+      // then not be taken back past the erasure, which is the point of it.
+      documentRevisionsDeleted = db
+        .prepare(
+          `DELETE FROM document_revision WHERE workspace_id = ? AND document_id IN (
+             SELECT id FROM document WHERE workspace_id = ? AND contact_id IN (${idMarks})
+             UNION SELECT document_id FROM document_revision WHERE workspace_id = ? AND (${identity.map(() => "instr(state_json, ?) > 0 OR instr(changes_json, ?) > 0").join(' OR ')}))`,
+        )
+        .run(ws, ws, ...identity, ws, ...identity.flatMap((id) => [`"${id}"`, `"${id}"`])).changes;
+      const pluck = (sql: string): string[] => db.prepare(sql).pluck().all(ws, ...identity) as string[];
+      const theirRecords = new Set([...identity, ...pluck(`SELECT id FROM document WHERE workspace_id = ? AND contact_id IN (${idMarks})`), ...pluck(`SELECT id FROM line_set WHERE workspace_id = ? AND contact_id IN (${idMarks})`)]);
+      // A10 US-A10.33: the sets of lines saved for the identity. The documents they were added to keep their lines.
+      db.prepare(`DELETE FROM line_set_row WHERE workspace_id = ? AND line_set_id IN (SELECT id FROM line_set WHERE workspace_id = ? AND contact_id IN (${idMarks}))`).run(ws, ws, ...identity);
+      lineSetsDeleted = db.prepare(`DELETE FROM line_set WHERE workspace_id = ? AND contact_id IN (${idMarks})`).run(ws, ...identity).changes;
+      // A10 US-A10.34: the words changed after the issue of the identity's documents. The issued ones stand on the record.
+      const theirs = `document_id IN (SELECT id FROM document WHERE workspace_id = ? AND contact_id IN (${idMarks}))`;
+      if (db.prepare(`SELECT 1 FROM document_issued_change WHERE workspace_id = ? AND ${theirs} LIMIT 1`).get(ws, ws, ...identity) !== undefined) {
+        withUpdateGuardsLifted(db, ['document_issued_change_no_update'], () => {
+          issuedChangesBlanked = db.prepare(`UPDATE document_issued_change SET old_value = NULL, new_value = NULL, reason = NULL WHERE workspace_id = ? AND ${theirs}`).run(ws, ws, ...identity).changes;
+        });
+      }
+      // And the proposals and rule runs that hold such words (`erasedWords.ts`; nothing else does).
+      storedWordsEmptied = emptyStoredWords(ctx, theirRecords);
       // D253 (privacy critic blocker): the order addresses of the identity, like `document.sent_to_email`. The
       // drop-ship address goes only where the order names the person as its recipient; the link itself stays. The
       // version images that freeze it (planned above, by what they say) lose it too.
@@ -1741,7 +2004,10 @@ export function anonymiseContact(
           .prepare(`UPDATE purchase_order SET mailed_to = NULL WHERE workspace_id = ? AND supplier_contact_id IN (${idMarks}) AND mailed_to IS NOT NULL`)
           .run(ws, ...identity).changes,
         purchaseOrdersDeliverTo: db
-          .prepare(`UPDATE purchase_order SET deliver_to_text = NULL WHERE workspace_id = ? AND deliver_to_contact_id IN (${idMarks}) AND deliver_to_text IS NOT NULL`)
+          .prepare(
+            `UPDATE purchase_order SET deliver_to_text = NULL
+              WHERE workspace_id = ? AND deliver_to_kind = 'customer' AND deliver_to_contact_id IN (${idMarks}) AND deliver_to_text IS NOT NULL`,
+          )
           .run(ws, ...identity).changes,
         salesOrdersConfirmationSentTo: db
           .prepare(`UPDATE sales_order SET confirmation_sent_to = NULL WHERE workspace_id = ? AND contact_id IN (${idMarks}) AND confirmation_sent_to IS NOT NULL`)
@@ -1811,6 +2077,9 @@ export function anonymiseContact(
           .prepare(`UPDATE portal_grant SET revoked_at = ?, updated_at = ? WHERE workspace_id = ? AND contact_id IN (${idMarks}) AND revoked_at IS NULL`)
           .run(ctx.clock.now(), ctx.clock.now(), ws, ...identity).changes,
       };
+      // US-C00.H1: an erased contact is nobody's branch and nobody's head office. Named only when there was one.
+      const headOfficeRelations = endHeadOfficeOf(ctx, identity);
+      if (headOfficeRelations > 0) revoked.headOfficeRelations = headOfficeRelations;
       // G05 (critic finding 8): the send log keeps WHAT was sent and when, never who it was sent to. The
       // recipient address is nullable and no trigger guards the table; the resolved subject and body lose
       // the person's name and email the same way the trace does.
@@ -1865,6 +2134,7 @@ export function anonymiseContact(
       // Integration critic r2 (23.11.2026, the chokepoint): EVERY identity field reaches the stored copies, the
       // postal address and the VAT number too (a replayed `create_contact`, `issue_dunning_run` or
       // `send_dunning_run` handed the street back). Address parts are swept on LINKED rows only.
+      cancelWaitingOnContact(ctx, identity);
       ({ storedResults: storedResultsRedacted, automationRuns: automationRunsRedacted } = redactStoredResults(
         ctx,
         linkKeys,
@@ -1873,7 +2143,17 @@ export function anonymiseContact(
         linkNames,
       ));
       // K1 round 2b: the POLYMORPHIC rows that hold free text about the person, swept with the same set.
-      textsRedacted = redactPolymorphicTexts(ctx, identity, sweepNeedles);
+      const former = eraseNameOnFormerOrders(ctx, identity, typedFor.onOrders, [...linkNames, ...personEmails].filter((n) => !isSharedName(ctx, identity, n)));
+      textsRedacted = { ...redactPolymorphicTexts(ctx, identity, sweepNeedles), ownRecords: eraseNameInOwnRecords(ctx, identity, sweepNeedles) + former.changed };
+      // The last act: what still names the person is found by looking, whatever kept it.
+      const typedLines = [...dropShipStrings, ...streets, ...ownRecordNeedles].filter((t) => /\p{L}/u.test(t) && !postalLine(t) && !towns.has(t.trim().toLowerCase()));
+      nameLeft = whereTheNameStands(ctx, {
+        identity,
+        // Two words like «Halle 3» are typed for anybody: a short line means them beside their id only, like a short name.
+        anywhere: [...new Set([...linkNames, ...erasedStrings.filter((v) => /[@\d]/.test(v)), ...typedLines.filter((t) => /\s/.test(t.trim()) && t.trim().length >= 8)])],
+        besideTheirId: [...new Set([...erasedStrings.filter((v) => v.trim() !== ''), ...typedLines])],
+        onOrders: former.left,
+      });
     });
     tx();
 
@@ -1888,6 +2168,7 @@ export function anonymiseContact(
       ctx.audit.record({ entityKind: 'bank_line_decision', entityId: linkId, action: 'anonymise_anzahlung_override', actor: ctx.actor, at });
     }
 
+    const typedLeft = countTypedWordsLeft();
     return ok({
       contact: mapContact(readContact(ctx, input.contactId) as ContactRow),
       /** Every row erased, so the caller can see the tombstones went with the survivor. */
@@ -1911,10 +2192,16 @@ export function anonymiseContact(
        * under their own E00 retention and stay until a person deletes them (`files_delete`) once it has run.
        */
       gwgFilesLeft,
-      /** US-C00.9: the portal grants this erasure ended. */
+      /** US-C00.9: the portal grants this erasure ended, and the head office relations (US-C00.H1). */
       revoked,
       /** The E04 mail-index rows that went with the person (US-E04.5): counts, so the erasure is inspectable. */
       mailPurged,
+      /** A10 US-A10.27: the stored steps of the person's documents (what was typed and taken out again). */
+      documentRevisionsDeleted,
+      // Named only when there was one, so an erasure of today answers as before.
+      ...(lineSetsDeleted > 0 ? { lineSetsDeleted } : {}),
+      ...(issuedChangesBlanked > 0 ? { issuedChangesBlanked } : {}),
+      ...(storedWordsEmptied > 0 ? { storedWordsEmptied } : {}),
       /** The E05 voice exemplars embedded from that mail (spec §7): the DELETE a fine-tune could never offer. */
       voicePurged,
       /** The E06 draft runs hung on that mail (spec §8 revDSG fixture): metadata about the person's threads. */
@@ -1923,7 +2210,7 @@ export function anonymiseContact(
       tracePurged,
       /** The G05 send-log changes (recipient addresses blanked, subjects and bodies redacted). */
       dispatchesRedacted,
-      /** Free text about the person on polymorphic rows: the contact's tasks, custom field values, notifications, and the Hausbuch notes naming them. */
+      /** Free text about the person on polymorphic rows: the contact's tasks, custom field values, notifications, and the Hausbuch notes and own checklist steps and notes naming them. */
       textsRedacted,
       /** Stored idempotent results that carried one of the identity's IBANs. */
       storedResultsRedacted,
@@ -1937,6 +2224,24 @@ export function anonymiseContact(
        * one entry per `ERASURE_RETAINED_FIELDS` table, with the columns kept and the rows concerned.
        */
       retained,
+      /**
+       * D343: where a sentence typed about the person still stands: in the books and vouchers (`OR958f`), in a history no act can
+       * change (`append_only_history`, a property of the table and no duty of the law), in a text that is no remark
+       * (`not_a_remark`: a name, a setting), in a reason that is another customer's today (`reason_about_another`), or cut short
+       * by the act that copied it (`only_the_start`). Table, column and count, never the words.
+       */
+      typedWordsLeft: outsidePayroll(typedLeft),
+      /**
+       * Where the person is still named (full name, e-mail, IBAN, a typed address), found by a look at every text of the book:
+       * in the books (`OR958f`), in a history no act can change (`append_only_history`), or in a text about something or
+       * somebody else (`text_left_as_typed`). Table, column and count, never the words.
+       */
+      nameLeft: outsidePayroll(nameLeft),
+      /**
+       * The same two answers for the wage records, always there, found or not: who holds no `hr.payroll` learns that something is
+       * withheld (`PERSONNEL_FIELDS`), and not whether payroll names this person.
+       */
+      leftInPayroll: { typedWordsLeft: typedLeft.filter(inPayroll), nameLeft: nameLeft.filter(inPayroll) },
       /** Owner R2-5: items of batches discarded as drafts whose creditor snapshot this erasure cleared. */
       paymentSnapshotsCleared,
       /** K1 critic r2 (G1): the live bank-line Anzahlungen this erasure was let past, and the reason given. */
@@ -1953,6 +2258,38 @@ export function anonymiseContact(
   });
 }
 
+/** A stored board of the Umsatz page without the titles and chart ids that name one of `needles`; unchanged when none does.
+ * A filter on a payer keeps its key: it is the word the retained bookings carry, and without it the chart would show others. */
+function withoutTitlesOf(json: string, needles: readonly string[]): string {
+  let charts: unknown;
+  try {
+    charts = JSON.parse(json);
+  } catch {
+    return json;
+  }
+  if (!Array.isArray(charts)) return json;
+  const names = (text: string): boolean => redactText(` ${text} `, needles) !== ` ${text} `;
+  let hit = false;
+  for (const c of charts as unknown[]) {
+    const chart = c as { id?: unknown; title?: unknown; titleSafe?: unknown } | null;
+    if (typeof chart !== 'object' || chart === null) continue;
+    if (typeof chart.title === 'string' && names(chart.title)) {
+      delete chart.title;
+      delete chart.titleSafe;
+      hit = true;
+    }
+    // An id is the adder's words, too («bruno-beispiel»).
+    if (typeof chart.id === 'string' && names(chart.id.replace(/[-_.]+/g, ' '))) {
+      const taken = new Set((charts as { id?: unknown }[]).map((x) => x?.id));
+      let n = 1;
+      while (taken.has(`g${n}`)) n += 1;
+      chart.id = `g${n}`;
+      hit = true;
+    }
+  }
+  return hit ? JSON.stringify(charts) : json;
+}
+
 /**
  * The free text about the person on POLYMORPHIC rows (a `(kind, id)` pair naming the contact), K1 r2b and
  * r3. Each table is in `ERASURE_BLANKED_FIELDS`, held by `test/sales/contact-erasure-coverage.test.mjs`.
@@ -1960,19 +2297,22 @@ export function anonymiseContact(
  *  - the contact's tasks (title, notes) by `entity_kind = 'contact'`;
  *  - the contact's custom field values, DELETED wholesale (owner decision, 23.11.2026);
  *  - notifications about the contact, by `entity_kind = 'contact'`;
- *  - Hausbuch notes: a counterparty note is keyed by the BANK key, never a contact id, so this is the one
- *    workspace-wide sweep here, by whole token; each changed note gets its own `hausbuch_note_change` row and
- *    an audit row, as every note change does (the history never records the erased text again).
+ *  - Hausbuch notes: a counterparty note is keyed by the BANK key, never a contact id, so this is a
+ *    workspace-wide sweep, by whole token; each changed note gets its own `hausbuch_note_change` row and
+ *    an audit row, as every note change does (the history never records the erased text again);
+ *  - a company's own checklist steps and the notes at a step, workspace-wide by whole token: they name no contact by id;
+ *  - the titles and ids of the Umsatz page's charts (every person's board and the board everyone starts with, its history
+ *    included), workspace-wide by whole token: a title that names the person goes, the chart is named by what it shows.
  */
 function redactPolymorphicTexts(
   ctx: WorkspaceContext,
   identity: readonly string[],
   needles: readonly string[],
-): { tasks: number; customFieldValuesDeleted: number; notifications: number; hausbuchNotes: number } {
+): { tasks: number; customFieldValuesDeleted: number; notifications: number; hausbuchNotes: number; checklistTexts: number } {
   const db = ctx.store.db;
   const ws = ctx.workspaceId;
   const marks = identity.map(() => '?').join(', ');
-  const out = { tasks: 0, customFieldValuesDeleted: 0, notifications: 0, hausbuchNotes: 0 };
+  const out = { tasks: 0, customFieldValuesDeleted: 0, notifications: 0, hausbuchNotes: 0, checklistTexts: 0 };
   out.customFieldValuesDeleted = db
     .prepare(`DELETE FROM custom_field_value WHERE workspace_id = ? AND entity_kind = 'contact' AND entity_id IN (${marks})`)
     .run(ws, ...identity).changes;
@@ -2008,6 +2348,24 @@ function redactPolymorphicTexts(
     db.prepare('UPDATE inbox_item SET summary_params = ? WHERE workspace_id = ? AND id = ?').run(params, ws, n.id);
     out.notifications += 1;
   }
+  // Whose word an order price is: on the orders of the person or of the company they belong to with every erased string,
+  // on any other order only with the distinctive ones.
+  const ownOrders = new Set(
+    (db
+      .prepare(
+        `SELECT id FROM purchase_order WHERE workspace_id = ? AND (supplier_contact_id IN (${marks})
+           OR supplier_contact_id IN (SELECT company_contact_id FROM contact WHERE workspace_id = ? AND id IN (${marks}) AND company_contact_id IS NOT NULL))`,
+      )
+      .all(ws, ...identity, ws, ...identity) as { id: string }[]).map((r) => r.id),
+  );
+  for (const w of db.prepare('SELECT id, po_id, who, ref FROM po_price_statement WHERE workspace_id = ? AND (who IS NOT NULL OR ref IS NOT NULL)').all(ws) as { id: string; po_id: string; who: string | null; ref: string | null }[]) {
+    const use = ownOrders.has(w.po_id) ? needles : distinctive;
+    if (use.length === 0) continue;
+    const who = w.who === null ? null : redactText(w.who, use);
+    const ref = w.ref === null ? null : redactText(w.ref, use);
+    if (who === w.who && ref === w.ref) continue;
+    db.prepare('UPDATE po_price_statement SET who = ?, ref = ? WHERE workspace_id = ? AND id = ?').run(who, ref, ws, w.id);
+  }
   const likeAny = (col: string): string => needles.map(() => `${col} LIKE ? ESCAPE '\\'`).join(' OR ');
   const likeParams = needles.map((n) => `%${n.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
   for (const h of db
@@ -2037,6 +2395,44 @@ function redactPolymorphicTexts(
     ctx.audit.record({ entityKind: 'hausbuch_note', entityId: h.id, action: 'update', actor: ctx.actor, at: now });
     out.hausbuchNotes += 1;
   }
+  for (const [table, columns, guards] of [
+    ['checklist_own_step', ['title', 'instruction'], []],
+    ['checklist_run_own_step', ['title', 'instruction'], []],
+    ['checklist_item_note', ['text'], ['checklist_item_note_no_update']],
+  ] as const) {
+    const rows = db
+      .prepare(`SELECT rowid AS row, ${columns.join(', ')} FROM ${table} WHERE workspace_id = ? AND (${columns.map(likeAny).join(' OR ')})`)
+      .all(ws, ...columns.flatMap(() => likeParams)) as ({ row: number } & Record<string, string | null>)[];
+    const found = rows
+      .map((r) => ({ row: r.row, before: columns.map((c) => r[c] ?? null), after: columns.map((c) => (r[c] == null ? null : redactText(r[c], needles))) }))
+      .filter((r) => r.after.some((v, i) => v !== r.before[i]));
+    if (found.length === 0) continue;
+    withUpdateGuardsLifted(db, guards, () => {
+      const set = db.prepare(`UPDATE ${table} SET ${columns.map((c) => `${c} = ?`).join(', ')} WHERE workspace_id = ? AND rowid = ?`);
+      for (const r of found) set.run(...r.after, ws, r.row);
+    });
+    out.checklistTexts += found.length;
+  }
+  const boards = [
+    {
+      guards: [],
+      read: "SELECT rowid AS row, value_json AS json FROM person_workspace_pref WHERE workspace_id = ? AND key = 'turnover.board'",
+      write: 'UPDATE person_workspace_pref SET value_json = ? WHERE workspace_id = ? AND rowid = ?',
+    },
+    {
+      guards: ['turnover_start_no_update'],
+      read: 'SELECT rowid AS row, charts_json AS json FROM turnover_start WHERE workspace_id = ? AND charts_json IS NOT NULL',
+      write: 'UPDATE turnover_start SET charts_json = ? WHERE workspace_id = ? AND rowid = ?',
+    },
+  ];
+  for (const { guards, read, write } of boards) {
+    const found = (db.prepare(read).all(ws) as { row: number; json: string }[]).map((r) => ({ row: r.row, before: r.json, json: withoutTitlesOf(r.json, needles) })).filter((r) => r.json !== r.before);
+    if (found.length === 0) continue;
+    withUpdateGuardsLifted(db, guards, () => {
+      const set = db.prepare(write);
+      for (const r of found) set.run(r.json, ws, r.row);
+    });
+  }
   return out;
 }
 
@@ -2060,15 +2456,15 @@ function redactStoredResults(
   const distinctive = needles.filter((n) => n.trim().length >= 3 && /[@\d]/.test(n));
   // Address parts join the LINKED sweep only: a postal code has digits but names nobody on its own.
   const usable = [...new Set([...needles, ...linkedOnly])].filter((n) => n.trim().length >= 3);
-  if (usable.length === 0) return { storedResults: 0, automationRuns: 0 };
-  const isLinked = (json: string): boolean =>
-    linkKeys.some((id) => json.includes(`"${id}"`)) || (linkNames.length > 0 && redactPersonalJson(json, linkNames) !== json);
   // An automation run names its occurrence `<event>:<entity id>[:<caller key>]` (fire.ts `occurrenceKey`): a run
   // that fired on one of the link set's ids (the person's contact, an erased sale) is the person's, whatever its
   // resolved input copied. Only the entity position right after the event counts (code critic r1 F2): the caller
   // key after it is free text and could end in any id.
   const firedOnLink = (triggerEvent: string, eventRef: string): boolean =>
     linkKeys.some((id) => eventRef === `${triggerEvent}:${id}` || eventRef.startsWith(`${triggerEvent}:${id}:`));
+  if (usable.length === 0) return { storedResults: 0, automationRuns: 0 };
+  const isLinked = (json: string): boolean =>
+    linkKeys.some((id) => json.includes(`"${id}"`)) || (linkNames.length > 0 && redactPersonalJson(json, linkNames) !== json);
   const like = (n: string): string => `%${n.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const seen = new Set<string>();
   let rewritten = 0;

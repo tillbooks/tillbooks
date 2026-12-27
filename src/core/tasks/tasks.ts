@@ -18,7 +18,10 @@
  * does and no id can be probed across tenants.
  */
 
+import { belongsToErased } from '../sales/erasedContacts.js';
 import type { WorkspaceContext } from '../context.js';
+import { servedMemberActor } from '../access/actors.js';
+import { bindingActive, memberFor } from '../access/capability.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { entityKindDef, ENTITY_KIND_IDS, tenantColumnOf } from '../customization/entities.js';
@@ -69,6 +72,8 @@ export interface TaskRow {
   entity_id: string | null;
   recurrence_rule: string | null;
   recurrence_parent_id: string | null;
+  /** The page the task belongs to (see `./schema.ts`), or null. Set by the engine only. */
+  topic: string | null;
   completed_at: string | null;
   created_at: string;
   updated_at: string;
@@ -221,7 +226,12 @@ export interface CreateTaskInput {
   idempotencyKey?: string;
 }
 
-export function createTask(ctx: WorkspaceContext, input: CreateTaskInput): Result {
+/** What a capability that keeps its own thing AS a task stamps on it; no verb of E03 takes it from a caller. */
+export interface TaskMark {
+  topic: string;
+}
+
+export function createTask(ctx: WorkspaceContext, input: CreateTaskInput, mark?: TaskMark): Result {
   if (typeof input.title !== 'string' || input.title.trim().length === 0) {
     return err('invalid_input', { field: 'title' });
   }
@@ -256,8 +266,8 @@ export function createTask(ctx: WorkspaceContext, input: CreateTaskInput): Resul
         `INSERT INTO task (
            id, workspace_id, title, notes, assignee_user_id, created_by_user_id,
            due_at, reminder_at, snoozed_until, status, entity_kind, entity_id,
-           recurrence_rule, recurrence_parent_id, completed_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'open', ?, ?, ?, NULL, NULL, ?, ?)`,
+           recurrence_rule, recurrence_parent_id, topic, completed_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'open', ?, ?, ?, NULL, ?, NULL, ?, ?)`,
       )
       .run(
         id,
@@ -271,6 +281,7 @@ export function createTask(ctx: WorkspaceContext, input: CreateTaskInput): Resul
         input.entityKind ?? null,
         input.entityId ?? null,
         input.recurrenceRule ?? null,
+        mark?.topic ?? null,
         now,
         now,
       );
@@ -304,6 +315,7 @@ export interface UpdateTaskPatch {
 export function updateTask(
   ctx: WorkspaceContext,
   input: { taskId: string; patch: UpdateTaskPatch; idempotencyKey?: string },
+  mark?: TaskMark,
 ): Result {
   const row = readTask(ctx, input.taskId);
   if (row === undefined) return err('not_found', { taskId: input.taskId });
@@ -363,7 +375,7 @@ export function updateTask(
       .prepare(
         `UPDATE task
             SET title = ?, notes = ?, assignee_user_id = ?, due_at = ?, reminder_at = ?,
-                recurrence_rule = ?, status = ?, completed_at = ?, snoozed_until = ?, updated_at = ?
+                recurrence_rule = ?, status = ?, completed_at = ?, snoozed_until = ?, topic = ?, updated_at = ?
           WHERE workspace_id = ? AND id = ?`,
       )
       .run(
@@ -377,6 +389,7 @@ export function updateTask(
         reopened ? null : row.completed_at,
         // A new deadline supersedes an old snooze (US-E03.5); an untouched deadline keeps it.
         dueTouched ? null : row.snoozed_until,
+        mark?.topic ?? row.topic,
         now,
         ctx.workspaceId,
         row.id,
@@ -424,6 +437,10 @@ function occurrenceIndexOf(ctx: WorkspaceContext, row: TaskRow): number {
  * PERMISSION (asserted IN-ENGINE, the `unlock_period` shape): completion takes `tasks.write` OR
  * being the assignee. The A24 boundary cannot express OR-assignee (it sees the input, never the
  * row), so `tasks_complete` is declared `ungated('asserted_in_engine')` and THIS is the assert.
+ * A task given while the person's invite was open holds their user id, and signed in they act as
+ * `member:<user id>` (`servedMemberActor`): the same person, so both spellings are the assignee.
+ * Being the assignee counts only with an ACTIVE seat in this book: an open invite, a paused or expired seat and a
+ * revoked one complete nothing (the task's id alone would otherwise do, and the answer carries title and notes).
  */
 export function completeTask(
   ctx: WorkspaceContext,
@@ -440,7 +457,8 @@ export function completeTask(
   if (row === undefined) return err('not_found', { taskId: input.taskId });
 
   const allowed = ctx.capabilities.assert('tasks.write');
-  if (!allowed.ok && ctx.actor !== row.assignee_user_id) return allowed;
+  const isAssignee = ctx.actor === row.assignee_user_id || ctx.actor === servedMemberActor(row.assignee_user_id);
+  if (!allowed.ok && !(isAssignee && bindingActive(memberFor(ctx.store, ctx.workspaceId, ctx.actor)))) return allowed;
 
   if (!LIVE_STATUSES.includes(row.status)) return err('task_not_open', { taskId: row.id, status: row.status });
 
@@ -458,8 +476,10 @@ export function completeTask(
     // C00 verb owns the append (and the merge-chain re-point that comes with it). `deal` joins when
     // C01 registers its kind. A refusal here fails the whole composite, which is the honest answer:
     // "done and logged" was the request, and half of it did not happen.
+    // US-C00.6: an erased contact's history gets no new line, and a task about them can still be closed.
+    const erased = belongsToErased(ctx, row.entity_id);
     let activityId: string | null = null;
-    if (input.logActivity === true && row.entity_kind === 'contact' && row.entity_id !== null) {
+    if (!erased && input.logActivity === true && row.entity_kind === 'contact' && row.entity_id !== null) {
       const logged = logActivity(ctx, { contactId: row.entity_id, kind: 'task', body: row.title });
       // The throw is the ONLY abort that rolls the tx back: a plain `return logged` would COMMIT the
       // completion and its audit row while the verb reports failure. A refused OP5 half fails the
@@ -479,7 +499,8 @@ export function completeTask(
         rule === undefined || row.due_at === null ? undefined : nextOccurrenceDay(rule, row.due_at);
       const countExhausted =
         rule?.count !== undefined && occurrenceIndexOf(ctx, row) >= rule.count;
-      if (nextDay === undefined || countExhausted) {
+      // US-C00.6: a series about an erased contact ends with the task that is being closed.
+      if (nextDay === undefined || countExhausted || erased) {
         seriesEnded = true;
       } else {
         // Re-attach the anchor's time-of-day, and shift the reminder by the same due-to-reminder
@@ -497,8 +518,8 @@ export function completeTask(
             `INSERT INTO task (
                id, workspace_id, title, notes, assignee_user_id, created_by_user_id,
                due_at, reminder_at, snoozed_until, status, entity_kind, entity_id,
-               recurrence_rule, recurrence_parent_id, completed_at, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'open', ?, ?, ?, ?, NULL, ?, ?)`,
+               recurrence_rule, recurrence_parent_id, topic, completed_at, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'open', ?, ?, ?, ?, ?, NULL, ?, ?)`,
           )
           .run(
             spawnedTaskId,
@@ -513,6 +534,7 @@ export function completeTask(
             row.entity_id,
             row.recurrence_rule,
             row.id,
+            row.topic,
             now,
             now,
           );

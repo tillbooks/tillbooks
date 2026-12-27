@@ -71,7 +71,6 @@
    turns brass and the soft halo layers outside the resting shadow (DESIGN.md, Accessibility). */
 .segmented-option:focus-visible,
 [data-theme='dark'] .segmented-option[aria-checked='true']:focus-visible {
-  outline: none;
   border-color: var(--t-focus-border);
   box-shadow: var(--t-focus-ring);
 }

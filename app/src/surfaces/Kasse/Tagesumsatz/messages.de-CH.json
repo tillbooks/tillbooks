@@ -49,6 +49,9 @@
     "refusal": {
       "tenders_do_not_match": "Die Zahlungsarten ergeben nicht den Bruttoumsatz.",
       "takings_off": "Der Tagesumsatz ist in den Einstellungen ausgeschaltet.",
+      "takings_same_day": "Für diesen Tag ist in dieser Kasse schon ein Tagesumsatz gebucht.",
+      "takings_same_day_new": "Nicht gebucht: Für diesen Tag ist in dieser Kasse inzwischen schon ein Tagesumsatz gebucht.",
+      "transport_error": "Keine Verbindung zu TILL.",
       "takings_span_month": "Ein ganzer Monat in einer Zahl braucht eine Begründung.",
       "vouchers_off": "Gutscheine sind in den Einstellungen ausgeschaltet.",
       "saldo_activity_unknown": "Das Ertragskonto gehört zu keiner bewilligten Tätigkeit.",

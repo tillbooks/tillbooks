@@ -158,7 +158,7 @@ test('E04/C00 timeline: indexed mail interleaves with manual activities, subject
     contactId: w.contactId,
     kind: 'call',
     body: 'Telefonat zur Terminfrage',
-    occurredAt: '2026-07-14T07:00:00.000Z',
+    occurredAt: '2015-07-14T07:00:00.000Z',
     idempotencyKey: 'ec-act',
   });
 

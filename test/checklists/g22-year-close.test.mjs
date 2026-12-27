@@ -256,7 +256,7 @@ test('the FY 2026 walk: every kind exercised through the real verbs, the seal he
   assert.equal(item(v, 'open_items_debtors').status, 'done', 'every customer paid: 1100 reads zero and so do the open items');
   assert.equal(item(v, 'open_items_creditors').status, 'done');
   assert.equal(item(v, 'bank_balance_matches').status, 'open');
-  assert.equal(item(v, 'bank_balance_matches').validationResult.reason, 'no_statement_no_typed_balance');
+  assert.equal(item(v, 'bank_balance_matches').validationResult.reason, 'bank_lines_open');
   assert.equal(item(v, 'balance_equation').status, 'done');
   // The seal: blocked, and never the hand's (the checklist engine posts nothing). The bare close_year
   // refuses over the open run, naming it; the run's own call refuses while its seal row is blocked
@@ -278,8 +278,8 @@ test('the FY 2026 walk: every kind exercised through the real verbs, the seal he
   must(complete(w, run.runId, 'bank_balance_typed', { kind: 'signoff', ref: `${(balance / 100).toFixed(2)}` }), 'type the balance');
   v = get(w, run.runId);
   assert.equal(item(v, 'bank_balance_matches').status, 'done');
-  assert.equal(item(v, 'bank_balance_matches').validationResult.figures.source, 'typed');
-  assert.equal(item(v, 'bank_balance_matches').validationResult.figures.typedMinor, balance);
+  const [line] = item(v, 'bank_balance_matches').validationResult.figures.lines;
+  assert.deepEqual([line.account, line.from, line.bankMinor], ['1020', 'typed', balance]);
 
   // Abgrenzungen: the human answers yes, the preview binds the draft list, the post flips the row,
   // the block validation on the reversal passes by construction, and the choice is then locked.
@@ -364,6 +364,17 @@ test('the FY 2026 walk: every kind exercised through the real verbs, the seal he
   // The bare verb still refuses while the run is open, ready or not; the row is still never the hand's.
   refuse(w.call('close_year', { year: '2026', idempotencyKey: key('bare-ready') }), 'year_close_in_progress', 'the bare seal over a ready run');
   refuse(complete(w, run.runId, 'year_sealed', undefined), 'check_item_live', 'the ready seal by hand');
+  // §13: ready row or not, the seal shuts every month still open, so it waits for a step of the company's that holds June.
+  must(w.call('unlock_period', { period: '2026', idempotencyKey: key('open-year') }), 'the soft lock lifted');
+  must(w.call('checklist_item_skip', { runId: run.runId, itemId: 'soft_lock_on_year', reason: 'Ohne Zwischensperre', idempotencyKey: key('no-soft') }), 'no soft lock this time');
+  must(w.call('reopen_month', { period: '2026-06', idempotencyKey: key('open-june') }), 'June opened again');
+  const june = must(w.call('checklist_step_save', { templateId: 'month_close', title: 'Halbjahr abstimmen', months: [6], from: '2026-01-01', holdsClose: true, idempotencyKey: key('own') }), 'a step that holds June').step;
+  assert.equal(item(get(w, run.runId), 'year_sealed').blockedBy, null);
+  assert.deepEqual(refuse(w.call('close_year', { year: '2026', runId: run.runId, idempotencyKey: key('held') }), 'own_steps_open', 'the seal over June').steps.map((s) => [s.itemId, s.period]), [[june.stepId, '2026-06']]);
+  must(w.call('checklist_step_remove', { stepId: june.stepId, idempotencyKey: key('own-off') }), 'the step taken away');
+  must(w.call('close_month', { period: '2026-06', idempotencyKey: key('june-again') }), 'June closed again');
+  must(w.call('checklist_item_reopen', { runId: run.runId, itemId: 'soft_lock_on_year', idempotencyKey: key('soft-again') }), 'the soft lock asked again');
+  must(w.call('lock_period', { period: '2026', kind: 'soft', idempotencyKey: key('lock-again') }), 'and set');
   const sealKey = key('seal');
   const sealed = must(w.call('close_year', { year: '2026', runId: run.runId, idempotencyKey: sealKey }), 'the run seals its year');
   assert.ok(sealed.closingEntryId);
@@ -420,6 +431,145 @@ test('an Einzelfirma: the tax provision, the Kapitalverlust check and the GV are
   assert.equal(item(v, 'gv_approved').status, 'excluded');
 });
 
+test('a Genossenschaft, a Verein and a Stiftung: which year-end steps each one gets, and the seal waits for their own organ', () => {
+  const TAX = ['tax_provision_posted', 'tax_provision_plausible', 'capital_loss_check'];
+  for (const [legalForm, taxed] of [['genossenschaft', true], ['verein', false], ['stiftung', false]]) {
+    const w = world(legalForm, { legalForm });
+    const run = start(w);
+    const v = get(w, run.runId);
+    assert.deepEqual(item(v, 'legal_form').choice, { optionId: legalForm, source: 'derived' });
+    assert.equal(item(v, 'gv_approved').status, 'excluded', legalForm);
+    assert.equal(item(v, 'accounts_approved').status, 'open', legalForm);
+    assert.ok(item(v, 'year_sealed').prerequisiteItemIds.includes('accounts_approved'));
+    for (const id of TAX) assert.equal(item(v, id).excludedBy === null, taxed, `${legalForm} ${id}`);
+    const preview = must(w.call('tax_provision_preview', { periodEnd: '2026-12-31' }), 'preview');
+    assert.equal(preview.applicable, taxed, legalForm);
+    if (!taxed) assert.equal(preview.reason, legalForm);
+  }
+  assert.equal(item(get(...(() => { const w = world('g'); return [w, start(w).runId]; })()), 'accounts_approved').status, 'excluded', 'a GmbH keeps its GV');
+});
+
+test('Art. 958 Abs. 3 OR: six months to submit the accounts, for the forms it holds for, and conditional for a Verein nobody has answered for', () => {
+  const DAY = { date: '2027-06-30', onlyIfRegistered: false };
+  const REG = 'closing.association_must_register';
+  const AUD = 'closing.foundation_without_auditor';
+  const cases = {
+    genossenschaft: [[REG, 'no', DAY], [AUD, 'yes', DAY]],
+    stiftung: [[REG, 'no', DAY], [AUD, 'yes', null], [AUD, 'no', DAY]],
+    verein: [[AUD, 'yes', { ...DAY, onlyIfRegistered: true }], [REG, 'yes', DAY], [REG, 'no', null], [REG, 'unknown', { ...DAY, onlyIfRegistered: true }]],
+    gmbh: [[REG, 'yes', null]],
+    einzelfirma: [[REG, 'yes', null]],
+  };
+  for (const [legalForm, steps] of Object.entries(cases)) {
+    const w = world(`term-${legalForm}`, { legalForm });
+    const run = start(w);
+    for (const [setting, value, expected] of steps) {
+      must(w.call('settings_set', { key: setting, value, idempotencyKey: key('set') }), value);
+      const view = get(w, run.runId);
+      const row = item(view, 'accounts_approved');
+      assert.deepEqual(row.submitBy, expected, `${legalForm} ${setting} ${value}`);
+      assert.equal(row.dueAt, null, 'no day for the approval itself');
+      assert.ok(view.items.every((i) => i.itemId === 'accounts_approved' || i.submitBy === null));
+    }
+    assert.equal(item(get(w, run.runId), 'gv_approved').dueAt, DAY.date, 'the GV term of a GmbH or AG is untouched');
+  }
+  // After the day the approval is in no list as overdue, neither in Pendenzen nor in the agent's words.
+  const after = world('term-after', { legalForm: 'genossenschaft', at: '2027-07-05T09:00:00.000Z' });
+  start(after, '2026');
+  const due = must(after.call('attention_list', { queueId: 'checklist_items_due', limit: 200 }), 'attention');
+  const titles = JSON.stringify(due);
+  assert.ok(titles.includes('Geschäftsjahr abschliessen'), 'the list is not empty');
+  assert.ok(!titles.includes('Zuständiges Organ hat die Jahresrechnung genehmigt'));
+  // The form chosen in the run counts, not the profile's.
+  const w = world('term-choice', { legalForm: 'verein' });
+  const run = start(w);
+  must(complete(w, run.runId, 'legal_form', { kind: 'choice', ref: 'genossenschaft' }), 'answer the form');
+  assert.equal(item(get(w, run.runId), 'accounts_approved').submitBy.date, DAY.date);
+  // The day before the next fiscal year begins plus six months, clamped to the month's end.
+  const april = world('term-april', { legalForm: 'stiftung', fiscalYearStart: '04-01', at: '2027-05-15T09:00:00.000Z' });
+  assert.equal(item(get(april, start(april).runId), 'accounts_approved').submitBy.date, '2027-09-30');
+});
+
+test('Art. 903 Abs. 2 OR: the capital check holds for a Genossenschaft only with Anteilscheinkapital', () => {
+  const w = world('coop', { legalForm: 'genossenschaft' });
+  const run = start(w);
+  const check = () => item(get(w, run.runId), 'capital_loss_check');
+  assert.equal(check().status, 'excluded', 'nothing on the capital accounts');
+  must(w.call('create_account', { number: '2900', name: 'Reservefonds', type: 'equity', idempotencyKey: key('acc') }), 'account');
+  // Reserves of 100'000 and a loss of 60'000: under half, and still no case of the law without Anteilscheine.
+  post(w, { date: '2026-01-15', description: 'Reserve', lines: [{ account: w.accId('1020'), debit: 10_000_000 }, { account: w.accId('2900'), credit: 10_000_000 }] });
+  post(w, { date: '2026-06-10', description: 'Miete', lines: [{ account: w.accId('6000'), debit: 6_000_000 }, { account: w.accId('1020'), credit: 6_000_000 }] });
+  assert.equal(check().status, 'excluded');
+  assert.equal(check().validationResult.reason, 'no_share_certificates');
+  assert.notEqual(item(get(w, run.runId), 'year_sealed').blockedBy, 'capital_loss_check');
+  // The same books as a GmbH: a plain capital loss.
+  must(complete(w, run.runId, 'legal_form', { kind: 'choice', ref: 'gmbh' }), 'as a GmbH');
+  assert.equal(check().validationResult.result, 'fail');
+  must(complete(w, run.runId, 'legal_form', { kind: 'choice', ref: 'genossenschaft' }), 'back');
+  post(w, { date: '2026-02-01', description: 'Anteilscheine', lines: [{ account: w.accId('1020'), debit: 100_000 }, { account: w.accId('2800'), credit: 100_000 }] });
+  assert.equal(check().validationResult.result, 'fail', 'with Anteilscheinen the rule holds');
+  assert.equal(check().status, 'open');
+});
+
+test('a year close started before the approval step existed shows it, stores it with the first answer, and a sealed year stays as it is', () => {
+  const rowsOf = (w, runId) => w.deps.store.db.prepare("SELECT status FROM checklist_run_item WHERE run_id = ? AND item_id = 'accounts_approved'").all(runId);
+  const older = (legalForm, tag) => {
+    const w = world(`old-${tag}`, { legalForm });
+    const run = start(w);
+    w.deps.store.db.prepare("DELETE FROM checklist_run_item WHERE run_id = ? AND item_id = 'accounts_approved'").run(run.runId);
+    return [w, run.runId];
+  };
+  const settleOthers = (w, runId) => {
+    const blockers = new Set();
+    for (let round = 0; round < 60; round += 1) {
+      const at = item(get(w, runId), 'year_sealed').blockedBy;
+      if (at === null || at === 'accounts_approved') return at;
+      assert.ok(!blockers.has(at), at);
+      blockers.add(at);
+      w.deps.store.db.prepare("UPDATE checklist_run_item SET status = 'skipped' WHERE run_id = ? AND item_id = ?").run(runId, at);
+    }
+    return assert.fail('never settled');
+  };
+
+  const [gmbh, gmbhRun] = older('gmbh', 'gmbh');
+  assert.equal(item(get(gmbh, gmbhRun), 'accounts_approved').status, 'excluded');
+  assert.equal(settleOthers(gmbh, gmbhRun), null, 'a GmbH is not held up');
+
+  for (const how of ['complete', 'skip']) {
+    const [w, runId] = older('verein', how);
+    const view = get(w, runId);
+    const at = view.items.findIndex((i) => i.itemId === 'accounts_approved');
+    assert.equal(view.items[at - 1].itemId, 'gv_approved', 'in its place');
+    assert.equal(view.items[at].submitBy.date, '2027-06-30');
+    assert.equal(rowsOf(w, runId).length, 0, 'reading stores nothing');
+    assert.equal(settleOthers(w, runId), 'accounts_approved', 'the seal waits for the approval');
+    refuse(complete(w, runId, 'accounts_approved', { kind: 'gv_attestation', ref: 'morgen' }), 'evidence_required', 'no date');
+    assert.equal(rowsOf(w, runId).length, 0, 'a refused answer stores nothing');
+    if (how === 'complete') must(complete(w, runId, 'accounts_approved', { kind: 'gv_attestation', ref: '2027-02-10' }), 'attest');
+    else must(w.call('checklist_item_skip', { runId, itemId: 'accounts_approved', reason: 'kein Beschluss nötig', idempotencyKey: key('sk') }), 'skip');
+    assert.deepEqual(rowsOf(w, runId).map((r) => r.status), [how === 'complete' ? 'done' : 'skipped']);
+    const after = get(w, runId);
+    assert.equal(after.items.findIndex((i) => i.itemId === 'accounts_approved'), at, 'the stored row stands where the step stood');
+    assert.notEqual(item(after, 'year_sealed').blockedBy, 'accounts_approved');
+    assert.equal(settleOthers(w, runId), null, 'nothing of it holds the seal any more');
+    must(w.call('checklist_item_reopen', { runId, itemId: 'accounts_approved', idempotencyKey: key('ro') }), 'reopen');
+    assert.equal(item(get(w, runId), 'accounts_approved').status, 'open');
+    assert.equal(rowsOf(w, runId).length, 1);
+  }
+
+  const [left, leftRun] = older('verein', 'abandoned');
+  must(left.call('checklist_abandon', { runId: leftRun, reason: 'Versehen', idempotencyKey: key('ab') }), 'abandon');
+  assert.ok(!get(left, leftRun).items.some((i) => i.itemId === 'accounts_approved'), 'an abandoned run stays as it was');
+
+  const [sealed, sealedRun] = older('verein', 'sealed');
+  settleOthers(sealed, sealedRun);
+  must(sealed.call('checklist_item_skip', { runId: sealedRun, itemId: 'accounts_approved', idempotencyKey: key('sk') }), 'skip');
+  assert.equal(settleOthers(sealed, sealedRun), null);
+  must(sealed.call('close_year', { year: '2026', runId: sealedRun, idempotencyKey: key('cy') }), 'seal');
+  sealed.deps.store.db.prepare("DELETE FROM checklist_run_item WHERE run_id = ? AND item_id = 'accounts_approved'").run(sealedRun);
+  assert.ok(!get(sealed, sealedRun).items.some((i) => i.itemId === 'accounts_approved'), 'a sealed year gets no new step');
+});
+
 test('the MWST branches: a Saldo workspace settles too (Q3), a workspace without MWST excludes the whole MWST block, a filed Saldo period settles through 3809', () => {
   const saldo = world('saldo');
   must(saldo.call('vat_seed_defaults', {}), 'seed');
@@ -467,9 +617,9 @@ test('the statements sign-off is voided by a posting inside the year and re-sign
   assert.equal(item(v, 'statements_signed').signoff.stale, true);
   // The Nachtrag moved the bank too: the typed figure no longer matches, and the block re-opens.
   assert.equal(item(v, 'bank_balance_matches').status, 'open');
-  assert.equal(item(v, 'bank_balance_matches').validationResult.figures.differenceMinor, 1_000);
-  // A typed figure is a live sign-off: a second complete is a replay, so the row is reopened first.
-  assert.equal(complete(w, run.runId, 'bank_balance_typed', { kind: 'signoff', ref: '0.00' }).alreadyDone, true);
+  assert.deepEqual(item(v, 'bank_balance_matches').validationResult.figures.differs, ['1020 CHF']);
+  // §12.3: another figure replaces the one before; reopening the row takes back every line of it.
+  assert.equal(must(complete(w, run.runId, 'bank_balance_typed', { kind: 'signoff', ref: '0.00' }), 'another figure').alreadyDone, false);
   must(w.call('checklist_item_reopen', { runId: run.runId, itemId: 'bank_balance_typed', idempotencyKey: key('ro') }), 'reopen the typed row');
   must(complete(w, run.runId, 'bank_balance_typed', { kind: 'signoff', ref: `${(bankBalance1020(w) / 100).toFixed(2)}` }), 'retype');
   const resigned = must(complete(w, run.runId, 'statements_signed', { kind: 'statements_signoff' }), 're-sign');

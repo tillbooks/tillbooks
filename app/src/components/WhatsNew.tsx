@@ -17,7 +17,8 @@ import { useClient } from '../lib/client-context';
 import { useWorkspaceId } from '../app/workspace';
 import { IconButton } from './IconButton';
 import { CheckGlyph } from './states/glyphs';
-import { ClockGlyph, StatusInactiveGlyph, TextLinesGlyph } from './icons';
+import { ChevronRightGlyph, ClockGlyph, StatusInactiveGlyph, TextLinesGlyph, WarnTriangleGlyph } from './icons';
+import { MailGlyph } from './icons/marks';
 import { usePref } from '../lib/prefs';
 import { createPortal } from 'react-dom';
 import { useMenuFootSlot, useNoticeSlot } from './noticeSlot';
@@ -29,7 +30,12 @@ import { VOCABULARY } from './icons/vocabulary';
 import { UpdateCardBody, noticePlaceOf, useUpdateActions, type NoticePlace } from './UpdateNotice';
 import { checkNow, closeVersionDialog, formatCheckedAt, rereadUpdate, useUpdateStore } from './UpdateNotice.store';
 import { RELEASE_GLYPHS, RELEASE_KIND_GLYPHS, type ReleaseIconName, type ReleaseKind } from './icons/releases';
+import { warningHit, warningTitle } from './WarningDetail';
+import { useWarningClick } from './WarningLine';
+import { VERSION_SETTINGS_PATH, errorMailUrl, warningSay } from './warningModel';
 import './WhatsNew.css';
+
+const OpenGlyph = VOCABULARY.open.glyph;
 
 export interface NoteItemView {
   kind: ReleaseKind;
@@ -249,7 +255,9 @@ function VersionSettingsMenu() {
     { key: 'search', label: t('releases.update.ask').replace(/\?$/, ''), role: 'menuitemcheckbox', checked: on, disabled: !mayManage, onSelect: () => write('releases.update_check', on ? 'off' : 'on') },
     ...INTERVALS.map((v, i): Item => ({ key: `interval:${v}`, label: t(`releases.update.interval.${v}`), role: 'menuitemradio', checked: interval === v, disabled: !mayManage || !on, onSelect: () => write('releases.update_interval', v), ...(i === 0 ? { group: t('releases.update.howOften') } : {}) })),
     ...PLACES.map((v, i): Item => ({ key: `place:${v}`, label: t(`releases.update.place.${v}`), role: 'menuitemradio', checked: place === v, onSelect: () => void setPlace(v), ...(i === 0 ? { group: t('releases.update.placeGroup') } : {}) })),
-    { key: 'all', label: t('releases.update.allSettings'), role: 'menuitem', onSelect: () => { closeVersionDialog(); navigate('/settings?focus=releases.update_check'); }, group: '' },
+    // The pick of 26.12.2026: Einstellungen › Versionen, the screen with the three rows about repairs and warnings.
+    { key: 'versions', label: t('releases.warning.settings.title'), role: 'menuitem', onSelect: () => { closeVersionDialog(); navigate(VERSION_SETTINGS_PATH); }, group: '' },
+    { key: 'all', label: t('releases.update.allSettings'), role: 'menuitem', onSelect: () => { closeVersionDialog(); navigate('/settings?focus=releases.update_check'); } },
   ];
   const menu = useMenuButton(items.length);
   // IconButton takes no ref: the menu's focus return finds the cog inside its own root.
@@ -286,7 +294,7 @@ function VersionSettingsMenu() {
                 aria-label={item.group !== undefined && item.group !== '' ? `${item.group}: ${item.label}` : undefined}
                 onClick={() => {
                   if (item.disabled === true) return;
-                  if (item.key === 'all') menu.closeQuietly();
+                  if (item.key === 'all' || item.key === 'versions') menu.closeQuietly();
                   item.onSelect();
                 }}
                 {...menu.itemProps(index)}
@@ -347,7 +355,7 @@ function VersionStatusLine() {
  * the notes of the running version and all versions. Its cog holds the search, how often and where the notice shows.
  */
 export function VersionDialog({ onClose, initialView = 'main' }: { onClose: () => void; initialView?: 'main' | 'notes' }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const navigate = useNavigate();
   const { notes } = useReleases();
   const store = useUpdateStore();
@@ -357,6 +365,13 @@ export function VersionDialog({ onClose, initialView = 'main' }: { onClose: () =
   const status = store.status;
   const showCard = status !== null && status.setting === 'on' && status.newer && status.latest !== null && !store.checking && status.lastCheckFailed !== true;
   const current = notes?.recent.find((e) => e.version === running);
+  const [readId] = usePref<string>('releases.read_warning');
+  // The known error stays here after the line was put away: «Ausblenden, bleibt bei der Version im Menü».
+  const said = warningSay(status, readId);
+  const known = said.kind === 'warn' ? said : null;
+  // The row opens what a click on the line opens (the panel, the page of its own or the agent sheet).
+  const { click, open: openWarning } = useWarningClick();
+  const { warningOpen } = store;
 
   if (view === 'notes') {
     return (
@@ -379,6 +394,21 @@ export function VersionDialog({ onClose, initialView = 'main' }: { onClose: () =
             />
           </div>
         ) : null}
+        {known !== null ? (
+          <button type="button" className="version-row" data-testid="version-warning" onClick={() => { onClose(); if (warningOpen !== click) openWarning(); }}>
+            <WarnTriangleGlyph className="warn-mark" data-level={known.red ? 'red' : 'amber'} size={16} aria-hidden="true" />
+            <span>{t('releases.warning.row', { title: warningTitle(t, known), words: warningHit(t, known) })}</span>
+            <ChevronRightGlyph size={16} aria-hidden="true" />
+          </button>
+        ) : null}
+        {status !== null && status.setting !== 'on' ? <p className="version-nowarn">{t('releases.warning.searchOff')}</p> : null}
+        {/* F4 (owner's pick, 25.12.2026: the form opens from the version window). The row opens the website in the browser;
+            TILL sends nothing itself, and nothing of the book is in the address. */}
+        <a className="version-row" href={errorMailUrl(locale)} target="_blank" rel="noopener noreferrer" data-testid="version-error-mail">
+          <MailGlyph size={20} aria-hidden="true" />
+          <span>{t('releases.warning.mailRow')}</span>
+          <OpenGlyph size={16} aria-hidden="true" />
+        </a>
         <div className="version-links">
           <button type="button" className="version-link" onClick={() => setView('notes')}>{t('releases.update.notesIn', { version: running })}</button>
           {notes?.releasesUrl !== undefined ? (

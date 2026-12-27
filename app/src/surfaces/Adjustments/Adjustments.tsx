@@ -29,25 +29,28 @@
  * engine is the real gate. Write controls disable behind `manage_master_data`; a click that slips
  * through still surfaces the engine's own `permission_denied`.
  */
+import { allLots } from '../../lib/lotPages';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
+import { useKept, useKeptDay, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, refusalText } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { Link } from 'react-router-dom';
+import { TableGear, useAllRows, useTableList, type RowPage, type TableColumn } from '../../components/TableList';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Modal } from '../../components/Modal';
 import { FilterBar } from '../../components/FilterBar';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { Status } from '../../components/Status';
-import { formatCalendar } from '../../lib/format';
 import './Adjustments.css';
 import { parseStockQty } from '../../lib/stockInput';
 import { bookToday } from '../../lib/bookDay';
@@ -64,6 +67,9 @@ const J05_ERROR_CODES = new Set([
 ]);
 
 const newKey = (): string => crypto.randomUUID();
+/** The most the verb answers in one page. */
+const PAGE = 500;
+const adjustmentKey = (a: Adjustment): string => a.id;
 
 interface Reason {
   id: string;
@@ -132,7 +138,6 @@ interface NewDraft {
   reasonCodeId: string;
   note: string;
   unitCostMinor: string;
-  effectiveDate: string;
 }
 const emptyNew = (): NewDraft => ({
   itemId: '',
@@ -142,7 +147,6 @@ const emptyNew = (): NewDraft => ({
   reasonCodeId: '',
   note: '',
   unitCostMinor: '',
-  effectiveDate: bookToday(),
 });
 
 interface ReverseDraft {
@@ -157,19 +161,19 @@ export function Adjustments() {
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
   const canWrite = can(CAP.manageMasterData);
+  const canCancel = canWrite && can(CAP.cancelBookings);
 
-  const [rows, setRows] = useState<Adjustment[]>([]);
   const [reasons, setReasons] = useState<Reason[]>([]);
   const [items, setItems] = useState<Named[]>([]);
   const [locations, setLocations] = useState<Named[]>([]);
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const [denied, setDenied] = useState(false);
   const [writeError, setWriteError] = useState<Err | null>(null);
   const [query, setQuery] = useState('');
 
   const [newDrawer, setNewDrawer] = useState(false);
-  const [newDraft, setNewDraft] = useState<NewDraft>(emptyNew);
+  const kept = useKeptForm(workspaceId, 'adjustments.new', { onAct: () => setWriteError(null) });
+  const [newDraft, setNewDraft] = useKept<NewDraft>(kept, 'draft', emptyNew);
+  const [effectiveDate, setEffectiveDate, seedDate] = useKeptDay(kept, 'effectiveDate', bookToday);
   // lg-adj-lot: the lots of the chosen item (J01 lot_list). Empty for an item without lots, which shows
   // no lot field; a lot item's correction names its lot, as J02 demands (lot_required).
   const [lots, setLots] = useState<{ id: string; number: string }[]>([]);
@@ -179,7 +183,7 @@ export function Adjustments() {
       return;
     }
     let live = true;
-    void client.call('lot_list', { workspaceId, itemId: newDraft.itemId }).then((res) => {
+    void allLots(client, { workspaceId, itemId: newDraft.itemId }).then((res) => {
       if (!live) return;
       const rows = isErr(res.body) ? [] : ((res.body as { lots?: unknown }).lots ?? []);
       setLots(
@@ -205,30 +209,37 @@ export function Adjustments() {
     [t],
   );
 
+  // Every page of the ledger, so that a search, a sort and a filter look at all of it.
+  const read = useCallback(
+    async ({ offset }: { offset: number }): Promise<RowPage<Adjustment> | Err> => {
+      const { body } = await client.call('inventory_adjust_list', { workspaceId, limit: PAGE, offset });
+      if (isErr(body)) return body;
+      const { items: page, total } = body as { items?: unknown; total?: unknown };
+      return { rows: Array.isArray(page) ? page.map(parseAdjustment).filter((a): a is Adjustment => a !== null) : [], total: typeof total === 'number' ? total : 0 };
+    },
+    [client, workspaceId],
+  );
+  const ledger = useAllRows(workspaceId === null ? null : read);
+  const { reload } = ledger;
+  const denied = ledger.error?.error === 'permission_denied';
+  const failed = ledger.error !== undefined && !denied;
+
+  const seq = useRef(0);
   const load = useCallback(async () => {
     if (workspaceId === null) {
       setLoading(false);
       return;
     }
+    const mine = ++seq.current;
     setLoading(true);
-    setFailed(false);
-    setDenied(false);
-    const [listRes, reasonRes, itemRes, locRes] = await Promise.all([
-      client.call('inventory_adjust_list', { workspaceId, limit: 200 }),
+    const [reasonRes, itemRes, locRes] = await Promise.all([
       client.call('inventory_reason_list', { workspaceId, activeOnly: true }),
       client.call('list_items', { workspaceId }),
       // lg-loc-archived: the picker offers active locations only (the engine refuses an inbound booking
       // into an archived one with location_archived).
       client.call('location_list', { workspaceId, active: true }),
     ]);
-    if (isErr(listRes.body)) {
-      if (listRes.body.error === 'permission_denied' || listRes.status === 403) setDenied(true);
-      else setFailed(true);
-      setLoading(false);
-      return;
-    }
-    const list = (listRes.body as { items?: unknown }).items;
-    setRows(Array.isArray(list) ? list.map(parseAdjustment).filter((a): a is Adjustment => a !== null) : []);
+    if (mine !== seq.current) return; // a newer read, or another company's
     const rsn = isErr(reasonRes.body) ? [] : (reasonRes.body as { reasons?: unknown }).reasons;
     setReasons(Array.isArray(rsn) ? rsn.map(parseReason).filter((r): r is Reason => r !== null) : []);
     const its = isErr(itemRes.body) ? [] : (itemRes.body as { items?: unknown }).items;
@@ -247,21 +258,46 @@ export function Adjustments() {
     [reasons, newDraft.reasonCodeId],
   );
 
-  // Client-side ledger search over the columns a human scans by: item, location, reason and note.
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (q === '') return rows;
-    return rows.filter((a) =>
-      [a.itemName, a.locationName, a.reasonCode, a.reasonName, a.note ?? '']
-        .join(' ')
-        .toLowerCase()
-        .includes(q),
-    );
-  }, [rows, query]);
+  const q = query.trim().toLowerCase();
+  // Search over the columns a human scans by: item, location, reason and note.
+  const keep = useCallback(
+    (a: Adjustment) => q === '' || [a.itemName, a.locationName, a.reasonCode, a.reasonName, a.note ?? ''].join(' ').toLowerCase().includes(q),
+    [q],
+  );
+  const columns = useMemo<TableColumn<Adjustment>[]>(
+    () => [
+      { key: 'date', header: t('adjustments.col.date'), kind: 'date', value: (a) => a.effectiveDate },
+      { key: 'item', name: true, header: t('adjustments.col.item'), value: (a) => a.itemName },
+      { key: 'location', header: t('adjustments.col.location'), kind: 'category', value: (a) => a.locationName },
+      // The sign stands with the number, never colour alone.
+      { key: 'qty', header: t('adjustments.col.qty'), kind: 'number', value: (a) => a.qtyDelta, render: (a) => <span className="adj-qty">{a.qtyDelta > 0 ? `+${a.qtyDelta}` : a.qtyDelta}</span> },
+      {
+        key: 'reason',
+        header: t('adjustments.col.reason'),
+        kind: 'category',
+        value: (a) => `${a.reasonCode} ${a.reasonName}`,
+        render: (a) => (
+          <>
+            <span className="adj-code">{a.reasonCode}</span> {a.reasonName}
+          </>
+        ),
+      },
+      { key: 'note', header: t('adjustments.col.note'), value: (a) => a.note, render: (a) => <span className="adj-note">{a.note ?? ''}</span> },
+      {
+        key: 'state',
+        header: t('adjustments.col.state'),
+        kind: 'status',
+        // A reversed adjustment says so as the one Status word (K-22); a live one has nothing to add.
+        value: (a) => (a.reversedByAdjustmentId !== null ? t('adjustments.reversed') : null),
+        render: (a) => (a.reversedByAdjustmentId !== null ? <Status kind="inactive" label={t('adjustments.reversed')} /> : null),
+      },
+    ],
+    [t],
+  );
+  const list = useTableList<Adjustment>({ id: 'stock-adjustments', columns, rows: ledger.rows, rowKey: adjustmentKey, loads: ledger.loads, keep });
 
-  // lg-mv-double: one idempotency key per open drawer (minted when it opens, renewed after a booking)
+  // lg-mv-double: one idempotency key per entry (`lib/keptEntry.ts`; a reversal: per open drawer)
   // and one write in flight at a time, so a double click books once.
-  const newDrawerKey = useRef(newKey());
   const reverseDrawerKey = useRef(newKey());
   const inFlight = useRef(false);
   const [saving, setSaving] = useState(false);
@@ -288,6 +324,7 @@ export function Adjustments() {
     }
     const unitCost = newDraft.unitCostMinor.trim() === '' ? undefined : Number.parseInt(newDraft.unitCostMinor, 10);
     const res = await client.call('inventory_adjust', {
+      idempotencyKey: kept.key(),
       workspaceId,
       itemId: newDraft.itemId,
       locationId: newDraft.locationId,
@@ -296,18 +333,15 @@ export function Adjustments() {
       reasonCodeId: newDraft.reasonCodeId,
       note: newDraft.note.trim() === '' ? undefined : newDraft.note.trim(),
       unitCostMinor: unitCost,
-      effectiveDate: newDraft.effectiveDate,
-      idempotencyKey: newDrawerKey.current,
+      effectiveDate,
     });
     if (isErr(res.body)) {
       setWriteError(res.body);
       return;
     }
-    newDrawerKey.current = newKey();
     setNewDrawer(false);
-    setNewDraft(emptyNew());
-    await load();
-  }, [client, workspaceId, newDraft, load]);
+    reload();
+  }, [client, workspaceId, newDraft, effectiveDate, reload, kept]);
 
   const submitReverse = useCallback(async () => {
     if (workspaceId === null || reverseDraft === null) return;
@@ -325,44 +359,13 @@ export function Adjustments() {
     }
     reverseDrawerKey.current = newKey();
     setReverseDraft(null);
-    await load();
-  }, [client, workspaceId, reverseDraft, load]);
+    reload();
+  }, [client, workspaceId, reverseDraft, reload]);
 
   if (workspaceId === null) return <NoWorkspaceState body={t('adjustments.noWorkspace')} />;
   if (denied) return <PermissionDenied title={t('adjustments.title')} />;
 
   const noReasons = reasons.length === 0;
-
-  // Text left, the signed quantity a numeric right-aligned `.t-num` cell (glyph + sign, never colour
-  // alone). A reversed row dims and strikes through the rowClassName hook; the badge still carries the
-  // reason code. The actions column hosts the per-row Reverse control.
-  const columns: DataTableColumn<Adjustment>[] = [
-    { key: 'date', header: t('adjustments.col.date'), render: (a) => formatCalendar(a.effectiveDate) },
-    { key: 'item', header: t('adjustments.col.item'), render: (a) => a.itemName },
-    { key: 'location', header: t('adjustments.col.location'), render: (a) => a.locationName },
-    {
-      key: 'qty',
-      header: t('adjustments.col.qty'),
-      numeric: true,
-      render: (a) => <span className="adj-qty">{a.qtyDelta > 0 ? `+${a.qtyDelta}` : a.qtyDelta}</span>,
-    },
-    {
-      key: 'reason',
-      header: t('adjustments.col.reason'),
-      render: (a) => (
-        <>
-          <span className="adj-code">{a.reasonCode}</span> {a.reasonName}
-        </>
-      ),
-    },
-    { key: 'note', header: t('adjustments.col.note'), render: (a) => <span className="adj-note">{a.note ?? ''}</span> },
-    {
-      key: 'state',
-      header: t('adjustments.col.state'),
-      // A reversed adjustment says so as the one Status word (K-22); a live one has nothing to add.
-      render: (a) => (a.reversedByAdjustmentId !== null ? <Status kind="inactive" label={t('adjustments.reversed')} /> : null),
-    },
-  ];
 
   // K-21: Stornieren, a destructive verb, sits behind the row's overflow, never a button on the row.
   const adjustmentActions = (a: Adjustment) =>
@@ -390,8 +393,7 @@ export function Adjustments() {
       aria-describedby={noReasons && !loading ? noReasonsId : undefined}
       onClick={() => {
         setWriteError(null);
-        setNewDraft(emptyNew());
-        newDrawerKey.current = newKey();
+        seedDate(bookToday());
         setNewDrawer(true);
       }}
     >
@@ -404,8 +406,13 @@ export function Adjustments() {
       <SurfaceHeader
         title={t('adjustments.title')}
         help={<SurfaceHelp surface="Adjustments" />}
-        actions={headerActions}
-        count={visible.length}
+        actions={
+          <>
+            {headerActions}
+            <TableGear />
+          </>
+        }
+        {...(ledger.loading ? {} : list.count)}
       />
 
       {noReasons && !loading && (
@@ -414,12 +421,12 @@ export function Adjustments() {
         </p>
       )}
 
-      {failed && <ErrorBanner context="read" message={t('adjustments.error.transport')} onRetry={() => void load()} />}
+      {failed && <ErrorBanner context="read" message={t('adjustments.error.transport')} onRetry={reload} />}
       {writeError && reverseDraft === null && !newDrawer && (
         <ErrorBanner error={writeError} message={localError(writeError)} />
       )}
 
-      {rows.length > 0 && (
+      {ledger.rows.length > 0 && (
         <FilterBar
           searchValue={query}
           onSearchChange={setQuery}
@@ -430,39 +437,40 @@ export function Adjustments() {
         />
       )}
 
-      <DataTable
-        columns={columns}
-        rows={visible}
-        rowKey={(a) => a.id}
-        caption={t('adjustments.title')}
-        loading={loading}
-        skeletonRows={5}
-        rowClassName={(a) => (a.reversedByAdjustmentId !== null ? 'adj-row--reversed' : undefined)}
-        rowActions={canWrite ? adjustmentActions : undefined}
-        rowActionsLabel={(a) => t('adjustments.rowActions', { item: a.itemName })}
-        emptyState={
-          query.trim() !== '' ? (
-            <EmptyState filtered={{ onClear: () => setQuery(''), clearLabel: t('adjustments.clear') }} />
-          ) : (
-            <EmptyState
-              title={t('adjustments.empty.title')}
-              hint={t('adjustments.empty.hint')}
-              {...(canWrite && !noReasons
-                ? {
-                    action: {
-                      label: t('adjustments.new'),
-                      onClick: () => {
-                        setWriteError(null);
-                        setNewDraft(emptyNew());
-                        setNewDrawer(true);
+      {/* An unread ledger is not an empty one. */}
+      {(!failed || ledger.rows.length > 0) && (
+        <DataTable
+          list={list}
+          caption={t('adjustments.title')}
+          loading={ledger.loading}
+          skeletonRows={5}
+          rowClassName={(a) => (a.reversedByAdjustmentId !== null ? 'adj-row--reversed' : undefined)}
+          rowActions={canCancel ? adjustmentActions : undefined}
+          rowActionsLabel={(a) => t('adjustments.rowActions', { item: a.itemName })}
+          emptyState={
+            query.trim() !== '' ? (
+              <EmptyState filtered={{ onClear: () => setQuery(''), clearLabel: t('adjustments.clear') }} />
+            ) : (
+              <EmptyState
+                title={t('adjustments.empty.title')}
+                hint={t('adjustments.empty.hint')}
+                {...(canWrite && !noReasons
+                  ? {
+                      action: {
+                        label: t('adjustments.new'),
+                        onClick: () => {
+                          setWriteError(null);
+                          seedDate(bookToday());
+                          setNewDrawer(true);
+                        },
                       },
-                    },
-                  }
-                : {})}
-            />
-          )
-        }
-      />
+                    }
+                  : {})}
+              />
+            )
+          }
+        />
+      )}
 
       {newDrawer && (
         <DetailDrawer
@@ -470,6 +478,7 @@ export function Adjustments() {
           onClose={() => setNewDrawer(false)}
           title={t('adjustments.form.title')}
           closeLabel={t('adjustments.close')}
+          kept={kept}
           footer={
             <>
               <button type="button" className="btn btn--secondary" onClick={() => setNewDrawer(false)}>
@@ -507,7 +516,7 @@ export function Adjustments() {
               ariaLabel={t('adjustments.form.location')}
             />
           </Field>
-          {lots.length > 0 && (
+          {(lots.length > 0 || newDraft.lotId !== '') && (
             <Field label={t('adjustments.form.lot')}>
               <Select
                 id="adj-lot"
@@ -561,12 +570,11 @@ export function Adjustments() {
             />
           </Field>
           <Field label={t('adjustments.form.date')}>
-            <input
+            <DateField
+              draft
               id="adj-date"
-              className="field"
-              type="date"
-              value={newDraft.effectiveDate}
-              onChange={(e) => setNewDraft({ ...newDraft, effectiveDate: e.target.value })}
+              value={effectiveDate || null}
+              onChange={(iso) => setEffectiveDate(iso ?? '')}
             />
           </Field>
           </div>
@@ -583,7 +591,7 @@ export function Adjustments() {
             <button type="button" className="btn btn--secondary" onClick={() => setReverseDraft(null)}>
               {t('adjustments.close')}
             </button>
-            <button type="button" className="btn btn--primary" disabled={!canWrite || saving} onClick={() => void guarded(submitReverse)}>
+            <button type="button" className="btn btn--primary" disabled={!canCancel || saving} onClick={() => void guarded(submitReverse)}>
               {t('adjustments.reverseForm.confirm')}
             </button>
           </>

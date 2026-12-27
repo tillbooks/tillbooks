@@ -24,10 +24,11 @@ import { lastBookedCountUpTo } from '../../dist/core/cash/count/standing.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
 const call = (deps, workspaceId, name, input = {}) => getAction(name).run(deps, { workspaceId, ...input });
-const DAYS = Array.from({ length: 16 }, (_, i) => `2026-07-${String(i + 1).padStart(2, '0')}`); // today is 16.07.
+const AT = '2037-07-16T00:00:00.000Z'; // today, for the engine's clock
+const DAYS = Array.from({ length: 16 }, (_, i) => `2037-07-${String(i + 1).padStart(2, '0')}`); // today is 16.07.
 
 function world(shared, key = 'ws') {
-  const deps = shared ?? freshDeps();
+  const deps = shared ?? freshDeps(AT);
   const { workspaceId, accId } = mintWorkspace(deps, `Beispiel Kiosk ${key}`, key);
   const h = { ...deps, actor: 'studio' };
   const run = (verb, input = {}) => call(h, workspaceId, verb, input);
@@ -174,7 +175,7 @@ function invariantBreach(t) {
         if (c.diff < 0) ledger.shortfall += net;
         else ledger.surplus += net;
       }
-      const d = t.run('cash_differences', { year: '2026', registerId: reg });
+      const d = t.run('cash_differences', { year: '2037', registerId: reg });
       if (d.shortfallMinor !== ledger.shortfall || d.surplusMinor !== ledger.surplus) {
         return `Kasse ${reg}: cash_differences totals ${d.shortfallMinor} / ${d.surplusMinor}, the ledger carries ${ledger.shortfall} / ${ledger.surplus}`;
       }
@@ -206,52 +207,52 @@ function countEntries(t) {
 
 test('D248 r3 repro (a): reverse_entry on the storno of reverse_cash_count is refused; the difference is never booked again', () => {
   const t = world();
-  t.move(50_000, '2026-07-10', 'fund');
-  const c = t.run('record_cash_count', { day: '2026-07-14', countedMinor: 48_000, reason: 'gezählt', idempotencyKey: 'a-count' });
+  t.move(50_000, '2037-07-10', 'fund');
+  const c = t.run('record_cash_count', { day: '2037-07-14', countedMinor: 48_000, reason: 'gezählt', idempotencyKey: 'a-count' });
   assert.equal(c.ok, true, JSON.stringify(c));
   const rev = t.run('reverse_cash_count', { countId: c.count.id, reason: 'falsch gezählt', idempotencyKey: 'a-rev' });
   assert.equal(rev.ok, true, JSON.stringify(rev));
-  assert.equal(t.balanceThrough('2026-07-16'), 50_000);
+  assert.equal(t.balanceThrough('2037-07-16'), 50_000);
   const storno = rev.reversal.entryIds[0];
   const again = t.run('reverse_entry', { entryId: storno, idempotencyKey: 'a-raw' });
-  assert.equal(again.ok, false, `the storno was reversed raw: the Kasse now reads ${t.balanceThrough('2026-07-16')}`);
+  assert.equal(again.ok, false, `the storno was reversed raw: the Kasse now reads ${t.balanceThrough('2037-07-16')}`);
   assert.equal(again.error, 'owned_by');
   assert.equal(again.verb, 'reverse_cash_count');
   // The original difference entry is locked the same way while the count stands.
-  const c2 = t.run('record_cash_count', { day: '2026-07-15', countedMinor: 47_000, reason: 'gezählt', idempotencyKey: 'a-count-2' });
+  const c2 = t.run('record_cash_count', { day: '2037-07-15', countedMinor: 47_000, reason: 'gezählt', idempotencyKey: 'a-count-2' });
   const raw = t.run('reverse_entry', { entryId: c2.count.differenceEntryId, idempotencyKey: 'a-raw-2' });
   assert.equal(raw.error, 'owned_by');
   assert.equal(raw.verb, 'reverse_cash_count');
-  assert.equal(t.balanceThrough('2026-07-16'), 47_000, 'the count of 47\'000 is the books');
+  assert.equal(t.balanceThrough('2037-07-16'), 47_000, 'the count of 47\'000 is the books');
   assert.equal(invariantBreach(t), null);
 });
 
 test('D248 r3 repro (b): a second count on the SAME day blocks the reversal of the first', () => {
   const t = world();
-  t.move(50_000, '2026-07-10', 'fund');
-  const first = t.run('record_cash_count', { day: '2026-07-14', countedMinor: 48_000, idempotencyKey: 'b-1' });
-  const second = t.run('record_cash_count', { day: '2026-07-14', countedMinor: 47_500, idempotencyKey: 'b-2' });
+  t.move(50_000, '2037-07-10', 'fund');
+  const first = t.run('record_cash_count', { day: '2037-07-14', countedMinor: 48_000, idempotencyKey: 'b-1' });
+  const second = t.run('record_cash_count', { day: '2037-07-14', countedMinor: 47_500, idempotencyKey: 'b-2' });
   assert.equal(second.ok, true, JSON.stringify(second));
   assert.equal(second.count.differenceMinor, -500);
   const rev = t.run('reverse_cash_count', { countId: first.count.id, reason: 'x', idempotencyKey: 'b-rev' });
-  assert.equal(rev.ok, false, `the earlier same-day count was reversed: the Kasse reads ${t.balanceThrough('2026-07-14')} while the later count says 47'500`);
+  assert.equal(rev.ok, false, `the earlier same-day count was reversed: the Kasse reads ${t.balanceThrough('2037-07-14')} while the later count says 47'500`);
   assert.equal(rev.error, 'later_count_exists');
   assert.equal(rev.laterCountId, second.count.id);
-  assert.equal(t.balanceThrough('2026-07-14'), 47_500);
+  assert.equal(t.balanceThrough('2037-07-14'), 47_500);
   // Newest first works: the later one, then the earlier one, back to the Soll.
   assert.equal(t.run('reverse_cash_count', { countId: second.count.id, reason: 'x', idempotencyKey: 'b-rev-2' }).ok, true);
-  assert.equal(t.balanceThrough('2026-07-14'), 48_000);
+  assert.equal(t.balanceThrough('2037-07-14'), 48_000);
   assert.equal(t.run('reverse_cash_count', { countId: first.count.id, reason: 'x', idempotencyKey: 'b-rev-3' }).ok, true);
-  assert.equal(t.balanceThrough('2026-07-14'), 50_000);
+  assert.equal(t.balanceThrough('2037-07-14'), 50_000);
   assert.equal(invariantBreach(t), null);
 });
 
 test('D248 r3 repro (c): a count that a back-dated count rests on is not reversed while that count stands', () => {
   const t = world();
   t.set('cash.backdated_count', 'allow_with_reason');
-  t.move(50_000, '2026-07-10', 'fund');
-  const later = t.run('record_cash_count', { day: '2026-07-14', countedMinor: 48_000, idempotencyKey: 'c-later' });
-  const back = t.run('record_cash_count', { day: '2026-07-13', countedMinor: 49_000, overrideReason: 'nachgetragen', idempotencyKey: 'c-back' });
+  t.move(50_000, '2037-07-10', 'fund');
+  const later = t.run('record_cash_count', { day: '2037-07-14', countedMinor: 48_000, idempotencyKey: 'c-later' });
+  const back = t.run('record_cash_count', { day: '2037-07-13', countedMinor: 49_000, overrideReason: 'nachgetragen', idempotencyKey: 'c-back' });
   assert.equal(back.ok, true, JSON.stringify(back));
   assert.equal(back.count.differenceEntryId, null);
   assert.equal(back.count.differenceMinor, -1_000);
@@ -259,19 +260,19 @@ test('D248 r3 repro (c): a count that a back-dated count rests on is not reverse
   assert.equal(
     rev.ok,
     false,
-    `the later count was reversed: the Kasse reads ${t.balanceThrough('2026-07-13')} on 13.07. while the stored count says 49'000 and no entry carries its -1'000`,
+    `the later count was reversed: the Kasse reads ${t.balanceThrough('2037-07-13')} on 13.07. while the stored count says 49'000 and no entry carries its -1'000`,
   );
   assert.equal(rev.error, 'dependent_counts_stand');
   assert.deepEqual(rev.dependentCountIds, [back.count.id]);
-  assert.deepEqual(rev.dependentDays, ['2026-07-13']);
+  assert.deepEqual(rev.dependentDays, ['2037-07-13']);
   assert.match(rev.reason, /reverse_cash_count/);
   // The remedy: the back-dated count moved no money, so it is reversed first, whatever stands after it.
   const r1 = t.run('reverse_cash_count', { countId: back.count.id, reason: 'zurück', idempotencyKey: 'c-rev-back' });
   assert.equal(r1.ok, true, JSON.stringify(r1));
   assert.deepEqual(r1.reversal.entryIds, [], 'it posts nothing');
   assert.equal(t.run('reverse_cash_count', { countId: later.count.id, reason: 'x', idempotencyKey: 'c-rev-2' }).ok, true);
-  assert.equal(t.balanceThrough('2026-07-16'), 50_000);
-  const recount = t.run('record_cash_count', { day: '2026-07-13', countedMinor: 49_000, idempotencyKey: 'c-recount' });
+  assert.equal(t.balanceThrough('2037-07-16'), 50_000);
+  const recount = t.run('record_cash_count', { day: '2037-07-13', countedMinor: 49_000, idempotencyKey: 'c-recount' });
   assert.equal(recount.ok, true, JSON.stringify(recount));
   assert.notEqual(recount.count.differenceEntryId, null, 'counted again, it books');
   assert.equal(invariantBreach(t), null);
@@ -313,16 +314,16 @@ const SEQUENCES = Number(process.env.TILL_D248_SEQUENCES ?? 200);
 const FIRST_SEED = Number(process.env.TILL_D248_SEED ?? 1);
 // The days span a month end, so a period lock (June) and a count across it are reachable. Today is 16.07.
 const PROPERTY_DAYS = [
-  ...Array.from({ length: 7 }, (_, i) => `2026-06-${String(i + 24).padStart(2, '0')}`),
-  ...Array.from({ length: 16 }, (_, i) => `2026-07-${String(i + 1).padStart(2, '0')}`),
+  ...Array.from({ length: 7 }, (_, i) => `2037-06-${String(i + 24).padStart(2, '0')}`),
+  ...Array.from({ length: 16 }, (_, i) => `2037-07-${String(i + 1).padStart(2, '0')}`),
 ];
-const LOCK_PERIOD = '2026-06';
+const LOCK_PERIOD = '2037-06';
 
 test(`D248 r5 property: ${SEQUENCES} random sequences over two Kassen, surplusAsSale, later movements and a period lock keep (iii) to (vi), book no difference twice, over every setting combination, name every refusal`, () => {
   let deps = null;
   const tally = { ok: 0, refused: 0, codes: {}, verbs: {} };
   for (let s = FIRST_SEED; s < FIRST_SEED + SEQUENCES; s += 1) {
-    if ((s - FIRST_SEED) % 25 === 0) deps = freshDeps();
+    if ((s - FIRST_SEED) % 25 === 0) deps = freshDeps(AT);
     const rnd = prng(s);
     const pick = (xs) => xs[Math.floor(rnd() * xs.length)];
     const t = { ...world(deps, `p${s}`), days: PROPERTY_DAYS };
@@ -336,7 +337,7 @@ test(`D248 r5 property: ${SEQUENCES} random sequences over two Kassen, surplusAs
     t.set('cash.registers', 'several');
     const second = t.run('create_cash_register', { name: 'Marktstand', idempotencyKey: `reg-${s}` });
     assert.equal(second.ok, true, JSON.stringify(second));
-    assert.equal(t.run('vat_configure', { method: 'effektiv', timing: 'soll', registered: true, asOf: '2026-01-01', idempotencyKey: `vat-${s}` }).ok, true);
+    assert.equal(t.run('vat_configure', { method: 'effektiv', timing: 'soll', registered: true, asOf: '2037-01-01', idempotencyKey: `vat-${s}` }).ok, true);
     const kassen = [
       { registerId: undefined, account: t.kasseId },
       { registerId: second.register.id, account: second.register.ledgerAccountId },
@@ -468,7 +469,7 @@ test(`D248 r5 property: ${SEQUENCES} random sequences over two Kassen, surplusAs
       // that Kasse totals what the ledger carries and counts its standing counts.
       const regRow = oracleRegisters(t).find((x) => x.account === kasse.account);
       if (regRow !== undefined) {
-        const dossier = t.run('cash_year_dossier', { year: '2026', registerId: regRow.id });
+        const dossier = t.run('cash_year_dossier', { year: '2037', registerId: regRow.id });
         assert.equal(dossier.ok, true, JSON.stringify(dossier));
         const text = Buffer.from(dossier.contentBase64, 'base64').toString('latin1');
         const m = /Gebuchte Differenzen: Fehlbetrag (-?[\d'.]+), \S*berschuss (-?[\d'.]+)/.exec(text);

@@ -303,8 +303,8 @@
 }
 
 .bzb-tab:focus-visible {
-  outline: 2px solid var(--t-accent);
-  outline-offset: 2px;
+  outline: var(--t-focus-line);
+  outline-offset: var(--t-focus-outline-offset);
 }
 
 .bzb-tab__k {

@@ -1,7 +1,7 @@
 /**
  * The closed icon vocabulary of Ruhig 3 (D154, DESIGN.md "Icon vocabulary").
  *
- * These thirty-nine glyphs (D154's twelve, D177's five, D180's five, A41.5's Freigeben, D186's Vergleichen and Verlauf, D187's eight, D197's Ablehnen, the settings row's Auf Standard zurück and Änderungen, and D272's Vorherige, Nächste and Frist), and only these, may stand alone on a button. Each means one thing everywhere,
+ * These forty-one glyphs (D154's twelve, D177's five, D180's five, A41.5's Freigeben, D186's Vergleichen and Verlauf, D187's eight, D197's Ablehnen, the settings row's Auf Standard zurück and Änderungen, D272's Vorherige, Nächste and Frist, and the first start's Eigener Server and TILL Cloud of Erste Schritte), and only these, may stand alone on a button. Each means one thing everywhere,
  * and its German name is the button's accessible name and the first line of its tooltip, so the same
  * pencil never reads "Bearbeiten" here and "Ändern" there. `IconButton` takes a key of this table and
  * nothing else: a glyph outside it needs a word beside it, and a money commit (Buchen, Ausstellen,
@@ -313,12 +313,43 @@ function ImportGlyph(props: GlyphProps) {
 }
 
 /** Wiederherstellen (D187): a clock with a turning-back arrow, a backup or an earlier state. */
-function RestoreGlyph(props: GlyphProps) {
+export function RestoreGlyph(props: GlyphProps) {
   return (
     <svg {...glyphBase(props)}>
       <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3" />
       <path d="M4.5 4.5v3.7h3.7" />
       <path d="M12 8.5V12l2.5 1.5" />
+    </svg>
+  );
+}
+
+/** Senden (the owner's picked agent panel, round 2412-3): an arrow up, at the right of the field a question is typed into. */
+export function SendGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M12 19V5" />
+      <path d="M6 11l6-6 6 6" />
+    </svg>
+  );
+}
+
+/** Rückgängig (pick u3, 23.12.2026): an arrow turning back, the act just made or a booking of the agent taken back. */
+export function UndoGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M8.5 5 4.5 9l4 4" />
+      <path d="M4.5 9h9.5a5 5 0 0 1 0 10h-3" />
+    </svg>
+  );
+}
+
+/** Lösen (the owner's pick «In der Tabelle», 25.12.2026): a chain link come apart, a payment taken off its invoice. */
+function UnlinkGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M9 15l-2 2a3.5 3.5 0 0 1-5-5l3-3" />
+      <path d="M15 9l2-2a3.5 3.5 0 0 1 5 5l-3 3" />
+      <path d="M8 4v2M4 8h2M16 20v-2M20 16h-2" />
     </svg>
   );
 }
@@ -415,6 +446,39 @@ function HistoryGlyph(props: GlyphProps) {
   );
 }
 
+/*
+ * A Serie's timing (owner, recurring-1, 22.12.2026): hold it, leave the next invoice out, let it run again. Drawn as the
+ * signs every player uses, in the set's own line, so the three read as one family and none looks like a chevron.
+ */
+
+/** Pausieren: two bars, the Serie waits. */
+function PauseGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M9 6.5v11M15 6.5v11" />
+    </svg>
+  );
+}
+
+/** Überspringen: a triangle against a bar, the next period is left out. */
+function SkipGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M6.5 6.5v11L15 12z" />
+      <path d="M18 6.5v11" />
+    </svg>
+  );
+}
+
+/** Weiterführen: the triangle alone, a paused Serie runs again. */
+function ResumeGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M8.5 6v12l9-6z" />
+    </svg>
+  );
+}
+
 /** One entry of the vocabulary: the name a person reads and the glyph drawn for it. */
 export interface VocabularyEntry {
   /** The accessible name and the tooltip's first line. A verb or a noun of action, never a sentence. */
@@ -422,7 +486,7 @@ export interface VocabularyEntry {
   glyph: (props: GlyphProps) => ReactElement;
 }
 
-/** The thirty-nine, in the order DESIGN.md lists them. Frozen: a new key is a design-law change. */
+/** The forty-five, in the order DESIGN.md lists them. Frozen: a new key is a design-law change. */
 /** Vorherige (D272, the MWST receipt walk): a chevron up, the booking above. */
 function PreviousGlyph(props: GlyphProps) {
   return (
@@ -451,6 +515,75 @@ function CalendarGlyph(props: GlyphProps) {
   );
 }
 
+/** Eigener Server (Erste Schritte, owner pick C, 17.12.2026): two stacked server units, the books on your own server. */
+function ServerGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <rect x="4.5" y="4.5" width="15" height="6.5" rx="1.75" />
+      <rect x="4.5" y="13" width="15" height="6.5" rx="1.75" />
+      <path d="M8 7.75h.01M8 16.25h.01" />
+    </svg>
+  );
+}
+
+
+/** Six points in two columns: a drag grip (the /bank detail area's header). As Verschieben it is a control: the arrow keys
+ *  carry the card too (turnover-2). */
+export function GripGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <circle cx="9.5" cy="8" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="14.5" cy="8" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="9.5" cy="12" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="14.5" cy="12" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="9.5" cy="16" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="14.5" cy="16" r="1.1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+/** D303 (owner, 20.12.2026): the agent on every Insights chart, the agent mark drawn as a control. */
+function AgentGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M12 4.5V7" />
+      <circle cx="12" cy="3.6" r="0.9" fill="currentColor" stroke="none" />
+      <rect x="5" y="7" width="14" height="11" rx="2.5" />
+      <circle cx="9.3" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="14.7" cy="12" r="1" fill="currentColor" stroke="none" />
+      <path d="M9.5 15.2h5M3 11.5v3M21 11.5v3" />
+    </svg>
+  );
+}
+/** TILL Cloud (Erste Schritte, owner pick C, 17.12.2026): a cloud, the books kept for you. */
+function CloudGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M7 18.5a4 4 0 0 1-.6-7.95 5.5 5.5 0 0 1 10.7 1.2A3.4 3.4 0 0 1 17 18.5z" />
+    </svg>
+  );
+}
+
+/** D216 P1: a warning triangle: an overdue to-do (the preview's glyph), the words beside it in the meta. */
+export function WarnTriangleGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M12 4.5l8.5 15h-17z" />
+      <path d="M12 10v4" />
+      <path d="M12 16.75h.01" />
+    </svg>
+  );
+}
+
+/** A pin: this field stands on the first page (the drawer «Felder»). Beside the field's name, or alone with its words on hover (D324). */
+export function PinGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M14.2 3.8l6 6-2.9.9-3.5 3.5.4 4.2-1.7 1.7-8.6-8.6 1.7-1.7 4.2.4 3.5-3.5zM8.2 15.8L3.8 20.2" />
+    </svg>
+  );
+}
+
 export const VOCABULARY = Object.freeze({
   edit: { name: 'Bearbeiten', glyph: EditGlyph },
   attach: { name: 'Anhängen', glyph: AttachGlyph },
@@ -474,6 +607,7 @@ export const VOCABULARY = Object.freeze({
   hide: { name: 'Ausblenden', glyph: HideGlyph },
   show: { name: 'Einblenden', glyph: ShowGlyph },
   resize: { name: 'Grösse ändern', glyph: ResizeGlyph },
+  move: { name: 'Verschieben', glyph: GripGlyph },
   approve: { name: 'Freigeben', glyph: ApproveGlyph },
   compare: { name: 'Vergleichen', glyph: CompareGlyph },
   trend: { name: 'Verlauf', glyph: TrendGlyph },
@@ -488,9 +622,20 @@ export const VOCABULARY = Object.freeze({
   reject: { name: 'Ablehnen', glyph: RejectGlyph },
   reset: { name: 'Auf Standard zurück', glyph: ResetGlyph },
   history: { name: 'Änderungen', glyph: HistoryGlyph },
+  pause: { name: 'Pausieren', glyph: PauseGlyph },
+  skip: { name: 'Überspringen', glyph: SkipGlyph },
+  resume: { name: 'Weiterführen', glyph: ResumeGlyph },
   previous: { name: 'Vorherige', glyph: PreviousGlyph },
   next: { name: 'Nächste', glyph: NextGlyph },
   calendar: { name: 'Frist', glyph: CalendarGlyph },
+  server: { name: 'Eigener Server', glyph: ServerGlyph },
+  cloud: { name: 'TILL Cloud', glyph: CloudGlyph },
+  agent: { name: 'Agent', glyph: AgentGlyph },
+  pin: { name: 'Anheften', glyph: PinGlyph },
+  undo: { name: 'Rückgängig', glyph: UndoGlyph },
+  send: { name: 'Senden', glyph: SendGlyph },
+  unlink: { name: 'Lösen', glyph: UnlinkGlyph },
+  warn: { name: 'Achtung', glyph: WarnTriangleGlyph },
 } satisfies Record<string, VocabularyEntry>);
 
 /** A key of the closed vocabulary: the only thing `IconButton` accepts as its icon. */

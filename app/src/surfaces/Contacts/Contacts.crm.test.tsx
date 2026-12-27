@@ -18,6 +18,7 @@ import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
+import { PrefsProvider } from '../../lib/prefs';
 import Contacts from './index';
 import { parseCsv } from './ImportModal';
 
@@ -87,14 +88,27 @@ const CRM_CONTACTS = [
   },
 ];
 
-function renderContacts(canned: Canned, workspaceId: string | null = 'ws_test') {
+/** Tick one word in a column's funnel. */
+async function funnel(column: string, word: string): Promise<void> {
+  await userEvent.click(screen.getByRole('button', { name: `Filter ${column}` }));
+  await userEvent.click(screen.getByRole('checkbox', { name: new RegExp(`^${word}`) }));
+  await userEvent.keyboard('{Escape}');
+}
+
+function renderContacts(canned: Canned, workspaceId: string | null = 'ws_test', prefs = false) {
   const client = new TillClient(fakeTransport(canned));
   return render(
     <TillClientProvider client={client}>
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
           <MemoryRouter>
-            <Contacts />
+            {prefs ? (
+              <PrefsProvider>
+                <Contacts />
+              </PrefsProvider>
+            ) : (
+              <Contacts />
+            )}
           </MemoryRouter>
         </WorkspaceProvider>
       </I18nProvider>
@@ -141,31 +155,35 @@ describe('Contacts, the C00 kind axis', () => {
     expect(screen.getAllByTitle('Person')).toHaveLength(1);
   });
 
-  it('filters by kind through the engine rather than in the browser', async () => {
+  it('filters by role and kind in the funnel of their column, over every row read', async () => {
     const listSpy = vi.fn<CannedHandler>(() => ok({ contacts: CRM_CONTACTS }));
     renderContacts({ ...happy(), list_contacts: listSpy });
     await screen.findByRole('row', { name: 'Muster AG' });
+    await funnel('Typ', 'Kunde, Person');
+    expect(screen.queryByRole('row', { name: 'Muster AG' })).toBeNull();
+    expect(screen.getByRole('row', { name: 'Anna Muster' })).toBeInTheDocument();
+    expect(listSpy.mock.calls.every((c) => c[0].kind === undefined && c[0].partyRole === undefined)).toBe(true);
+  });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Filter hinzufügen' }));
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Art: Person' }));
-    // A segment is a read model over the whole tenant, so the filter must reach the verb.
-    await waitFor(() => {
-      expect(listSpy.mock.calls.some((c) => c[0].kind === 'person')).toBe(true);
+  it('keeps the kind as a filter of the engine when the heads have none', async () => {
+    const listSpy = vi.fn<CannedHandler>(() => ok({ contacts: CRM_CONTACTS }));
+    const off = ok({
+      prefs: [{ key: 'tables.header_filter', value: 'off', default: 'on', isDefault: false, stale: false, scope: 'person', schema: { type: 'enum', values: ['off', 'on'] }, area: { id: 'tables', label: { en: 'Tables', 'de-CH': 'Tabellen' } }, label: { en: 'x', 'de-CH': 'x' }, description: { en: 'x', 'de-CH': 'x' }, valueLabels: null }],
     });
+    renderContacts({ ...happy(), list_contacts: listSpy, prefs_list: off }, 'ws_test', true);
+    await userEvent.click(await screen.findByRole('button', { name: 'Filter hinzufügen' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Art: Person' }));
+    await waitFor(() => expect(listSpy.mock.calls.some((c) => c[0].kind === 'person')).toBe(true));
   });
 });
 
 describe('Contacts, segment chips', () => {
-  it('offers only the segments the loaded rows actually carry, and filters through the verb', async () => {
-    const listSpy = vi.fn<CannedHandler>(() => ok({ contacts: CRM_CONTACTS }));
-    renderContacts({ ...happy(), list_contacts: listSpy });
-    await userEvent.click(await screen.findByRole('button', { name: 'Filter hinzufügen' }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'newsletter' }));
-    await waitFor(() => {
-      expect(listSpy.mock.calls.some((c) => c[0].segment === 'newsletter')).toBe(true);
-    });
-    // The chip carries the filter in words, so it is never signalled by colour alone.
-    expect(await screen.findByRole('button', { name: 'Entfernen' })).toBeInTheDocument();
+  it('offers only the segments the loaded rows carry, in the funnel of their column', async () => {
+    renderContacts(happy());
+    await screen.findByRole('row', { name: 'Muster AG' });
+    await funnel('Segmente', 'newsletter');
+    expect(screen.getByRole('row', { name: 'Muster AG' })).toBeInTheDocument();
+    expect(screen.queryByRole('row', { name: 'Anna Muster' })).toBeNull();
   });
 
   it('toggles E06 ledger-grounding consent through update_contact, C00\'s own write path', async () => {
@@ -279,10 +297,19 @@ describe('ContactDrawer, the Verlauf tab (OP5)', () => {
   });
 
   it('surfaces a timeline read failure as a retryable error, not an empty timeline', async () => {
-    renderContacts({ ...happy(), contacts_timeline: reject('permission_denied', 403) });
+    renderContacts({ ...happy(), contacts_timeline: reject('store_busy', 503) });
     const drawer = await openDrawer('Muster AG');
     await userEvent.click(within(drawer).getByRole('tab', { name: 'Verlauf' }));
     expect(await within(drawer).findByRole('alert')).toBeInTheDocument();
+    expect(within(drawer).getByRole('button', { name: 'Erneut versuchen' })).toBeInTheDocument();
+  });
+
+  it('a refused timeline is the padlock with its reason, neither a failure nor an empty timeline', async () => {
+    renderContacts({ ...happy(), contacts_timeline: reject('permission_denied', 403) });
+    const drawer = await openDrawer('Muster AG');
+    await userEvent.click(within(drawer).getByRole('tab', { name: 'Verlauf' }));
+    expect(await within(drawer).findByRole('note')).toHaveTextContent('Kein Zugriff');
+    expect(within(drawer).queryByRole('alert')).toBeNull();
   });
 
   it('shows the employer link on a person and the Personen section on its company', async () => {
@@ -349,6 +376,40 @@ describe('Contacts, merge (US-C00.4)', () => {
     });
   });
 
+  it('says that a head office link ended before stayed ended, and closes only when that is read', async () => {
+    const merged = { headOfficeRelationsEnded: [{ contactId: 'k3', headOfficeId: 'k9', why: 'ended_before' }] };
+    renderContacts({ ...happy(), contacts_merge: () => ({ status: 200, body: { ok: true, merged } }) });
+    await screen.findByRole('row', { name: 'Muster AG' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Muster AG für das Zusammenführen auswählen' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Muster Aktiengesellschaft für das Zusammenführen auswählen' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Zusammenführen' }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Zusammenführen' }));
+
+    expect(await screen.findByText(/Muster AG gehört zu keinem Hauptsitz mehr\. Das bleibt so/)).toBeInTheDocument();
+    await userEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Schliessen' }).at(-1) as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('names the own fields in which the two said something different, and closes only when that is read (US-G00.10)', async () => {
+    const def = (fieldDefId: string, key: string, name: string) => ({ fieldDefId, key, entityKind: 'contact', type: 'text', labelI18n: { 'de-CH': name }, required: false, options: null, defaultValue: null, archived: false, draft: false });
+    const merged = { customFieldsNotMoved: ['fd_2', 'fd_gone'] };
+    renderContacts({
+      ...happy(),
+      list_field_defs: ok({ fieldDefs: [def('fd_1', 'kanal', 'Kanal'), def('fd_2', 'region', 'Region')] }),
+      contacts_merge: () => ({ status: 200, body: { ok: true, merged } }),
+    });
+    await screen.findByRole('row', { name: 'Muster AG' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Muster AG für das Zusammenführen auswählen' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Muster Aktiengesellschaft für das Zusammenführen auswählen' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Zusammenführen' }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Zusammenführen' }));
+
+    // Only the field this reader can name; the one that kept nothing different is not said.
+    expect(await screen.findByText('Eigene Felder, in denen beide etwas anderes sagten, behalten den Wert von Muster AG: Region.')).toBeInTheDocument();
+    await userEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Schliessen' }).at(-1) as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
   it('surfaces a merge rejection in the modal instead of closing on a failure', async () => {
     renderContacts({ ...happy(), contacts_merge: reject('target_merged') });
     await screen.findByRole('row', { name: 'Muster AG' });
@@ -362,6 +423,20 @@ describe('Contacts, merge (US-C00.4)', () => {
     await userEvent.click(within(modal).getByRole('button', { name: 'Zusammenführen' }));
     expect(await within(modal).findByRole('alert')).toBeInTheDocument();
     expect(within(modal).getByRole('button', { name: 'Zusammenführen' })).toBeInTheDocument();
+  });
+});
+
+describe('Contacts, a merge a second person must see', () => {
+  it('names the prices the refused merge would move', async () => {
+    const prices = [{ itemName: 'Kaffeemaschine', before: { priceMinor: 10000, currency: 'CHF' }, after: { priceMinor: 8000, currency: 'CHF' } }];
+    renderContacts({ ...happy(), contacts_merge: () => ({ status: 422, body: { ok: false, error: 'price_change_needs_approval', prices } }) });
+    await screen.findByRole('row', { name: 'Muster AG' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Muster AG für das Zusammenführen auswählen' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Muster Aktiengesellschaft für das Zusammenführen auswählen' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Zusammenführen' }));
+    const modal = await screen.findByRole('dialog');
+    await userEvent.click(within(modal).getByRole('button', { name: 'Zusammenführen' }));
+    expect(await within(modal).findByRole('alert')).toHaveTextContent(/Kaffeemaschine .*80\.00 statt .*100\.00/);
   });
 });
 
@@ -403,36 +478,49 @@ describe('Contacts, import (US-C00.5)', () => {
     expect(rows[1]).toMatchObject({ name: 'Zweite GmbH' });
   });
 
-  it('sends parsed rows and shows the duplicate review rather than a silent success', async () => {
-    const importSpy = vi.fn<CannedHandler>(() =>
-      ok({ created: 1, skipped: 1, duplicates: [{ row: 1, candidateIds: ['k1'] }] }),
+  it('a file with a known contact is asked before anything is created, and the page says what was done', async () => {
+    const checkSpy = vi.fn<CannedHandler>(() =>
+      ok({
+        rows: 2,
+        usual: 'review',
+        known: [{ row: 1, candidates: [{ contactId: 'k1', name: 'Muster AG', archived: false, why: ['email'], differs: [] }], sameAsRows: [] }],
+      }),
     );
-    renderContacts({ ...happy(), contacts_import: importSpy });
+    const importSpy = vi.fn<CannedHandler>(() =>
+      ok({ created: 1, skipped: 1, duplicates: [] }),
+    );
+    renderContacts({ ...happy(), contacts_import_check: checkSpy, contacts_import: importSpy });
     await screen.findByRole('row', { name: 'Muster AG' });
 
     await userEvent.click(screen.getByRole('button', { name: 'Importieren' }));
     const modal = await screen.findByRole('dialog');
-    await userEvent.type(
-      within(modal).getByLabelText('CSV-Inhalt einfügen'),
-      'name,email\nNeu GmbH,neu@example.ch\nMuster AG,kontakt@muster.ch',
+    await userEvent.upload(
+      within(modal).getByLabelText('Datei wählen'),
+      new File(['name,email\nNeu GmbH,neu@example.ch\nMuster AG,kontakt@muster.example'], 'kontakte.csv', { type: 'text/csv' }),
     );
-    await userEvent.click(within(modal).getByRole('button', { name: 'Importieren' }));
+
+    // The look wrote nothing, and the window asks.
+    await within(modal).findByText('Zeile 3, gleiche E-Mail wie');
+    expect(importSpy).not.toHaveBeenCalled();
+    await userEvent.click(within(modal).getByRole('button', { name: 'Nicht anlegen' }));
+    await userEvent.click(within(modal).getByRole('button', { name: '1 anlegen' }));
 
     await waitFor(() => expect(importSpy).toHaveBeenCalledOnce());
     expect(importSpy.mock.calls[0][0].rows).toHaveLength(2);
-    // The review names what was held back: a matched row is never auto-merged.
-    expect(await within(modal).findByText('1 mögliche Duplikate gefunden')).toBeInTheDocument();
-    expect(within(modal).getByText('1 Kontakte angelegt.')).toBeInTheDocument();
+    expect(importSpy.mock.calls[0][0].resolutions).toEqual([{ row: 1, action: 'skip' }]);
+    // The window closes, and the page carries the one line.
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(await screen.findByText('1 angelegt, 1 nicht angelegt')).toBeInTheDocument();
   });
 
-  it('states inline why Importieren is disabled on an empty paste (D15)', async () => {
+  it('starts with the place for a file and nothing to send', async () => {
     renderContacts(happy());
     await screen.findByRole('row', { name: 'Muster AG' });
     await userEvent.click(screen.getByRole('button', { name: 'Importieren' }));
     const modal = await screen.findByRole('dialog');
 
-    expect(within(modal).getByRole('button', { name: 'Importieren' })).toBeDisabled();
-    expect(within(modal).getByText('Füge zuerst CSV-Inhalt mit einer Kopfzeile ein.')).toBeInTheDocument();
+    expect(within(modal).getByText('Kontakte: Datei hierher ziehen')).toBeInTheDocument();
+    expect(within(modal).queryByRole('button', { name: /anlegen/ })).not.toBeInTheDocument();
   });
 });
 
@@ -541,5 +629,62 @@ describe('Contacts, C00 accessibility', () => {
       rules: { region: { enabled: false }, 'page-has-heading-one': { enabled: false } },
     });
     expect(results).toHaveNoViolations();
+  });
+});
+
+describe('Contacts, the shared table (D311)', () => {
+  const names = () => screen.getAllByRole('row').slice(1).map((r) => r.querySelector('th')?.textContent);
+
+  it('sorts by a head and filters by a funnel over every row', async () => {
+    renderContacts(happy());
+    await screen.findByRole('row', { name: 'Muster AG' });
+    expect(names()).toEqual(['Muster AG', 'Anna Muster', 'Muster Aktiengesellschaft']);
+    await userEvent.click(screen.getByRole('button', { name: /^Name/ }));
+    expect(names()).toEqual(['Anna Muster', 'Muster AG', 'Muster Aktiengesellschaft']);
+    await funnel('QR', 'QR-bereit');
+    expect(names()).toEqual(['Muster AG']);
+  });
+
+  it('offers the first ticked contact as the one that stays, whatever the list is sorted by', async () => {
+    renderContacts(happy());
+    await screen.findByRole('row', { name: 'Muster AG' });
+    await userEvent.click(screen.getByRole('button', { name: /^Name/ }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Muster Aktiengesellschaft für das Zusammenführen auswählen' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Muster AG für das Zusammenführen auswählen' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Zusammenführen' }));
+    const modal = await screen.findByRole('dialog');
+    expect(within(modal).getByRole('radio', { name: 'Muster Aktiengesellschaft' })).toBeChecked();
+  });
+
+  it('merges only ticked rows that a filter leaves, and says how many are hidden', async () => {
+    renderContacts(happy());
+    await screen.findByRole('row', { name: 'Muster AG' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Muster AG für das Zusammenführen auswählen' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Anna Muster für das Zusammenführen auswählen' }));
+    const merge = screen.getByRole('button', { name: 'Zusammenführen' });
+    expect(merge).toBeEnabled();
+    await funnel('Typ', 'Kunde, Firma');
+    expect(screen.getByRole('button', { name: 'Zusammenführen' })).toBeDisabled();
+    expect(screen.getByText(/1 ausgewählt, ausgeblendet/)).toBeInTheDocument();
+  });
+
+  it('a new contact is seen although a filter of the heads would hide it', async () => {
+    let made = false;
+    const person = { id: 'k9', partyRole: 'customer', kind: 'company', name: 'Neue Beispiel AG', address: null, segments: [], roles: [] };
+    renderContacts({
+      ...happy(),
+      list_contacts: () => ok({ contacts: made ? [...CRM_CONTACTS, person] : CRM_CONTACTS }),
+      create_contact: () => {
+        made = true;
+        return ok({ contact: person });
+      },
+    });
+    await screen.findByRole('row', { name: 'Muster AG' });
+    await funnel('QR', 'QR-bereit');
+    await userEvent.click(screen.getByRole('button', { name: 'Neuer Kontakt' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Name'), 'Neue Beispiel AG');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Speichern' }));
+    expect(await screen.findByRole('row', { name: 'Neue Beispiel AG' })).toBeInTheDocument();
   });
 });

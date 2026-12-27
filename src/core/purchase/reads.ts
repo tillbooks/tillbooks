@@ -28,15 +28,27 @@
  */
 
 import { storedLines, lineView } from './vendorBillLines.js';
-import { creditAppliedToBill, workspaceOpenCreditMinor } from './vendorCredit.js';
-import { prepaymentAppliedToBill } from './supplierPrepayment.js';
+// A cycle on purpose (reads <-> vendorBill, like reads <-> vendorCredit): the fingerprint hashes the would-be
+// posting, which only vendorBill computes. Called at read time, never at module evaluation.
+import { approvalFingerprintOf } from './vendorBill.js';
+import { creditAppliedToBill, creditBaseAppliedToBill, creditsOpenOn, workspaceOpenCreditMinor } from './vendorCredit.js';
+import { prepaymentAppliedToBill, prepaymentBaseAppliedToBill } from './prepaymentFacts.js';
 import { effectiveBillCoding } from './billCorrections.js';
+import { unusualBillValues } from './billTypos.js';
+import type { UnusualValue } from './billTypos.js';
+import { accountAbroadOf } from './foreignAccount.js';
+import { papersHoldText, papersOwedFor } from './vendorPapers.js';
+import { HOLD_WITHOUT_REASON } from './billHold.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { requireString, optionalDate, optionalId } from '../ledger/inputGuards.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
+import { liveRunOfBill } from '../payments/batchSettlement.js';
+import { releasedByAllocation } from '../payments/payment.js';
+import { NEVER, addCancelledOpening, addOpening, differencesLeft, paymentDifferencesOverTime, paymentsOnControl, revaluationOnAccount } from '../payments/controlMoney.js';
+import type { ControlAllocation, ControlOpening, ControlPayment, ControlPosition, ForeignItems } from '../payments/controlMoney.js';
 import { agingBoundariesOf, bucketKeys } from '../debtors/index.js';
 import { applySavedView } from '../customization/views.js';
 import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
@@ -48,6 +60,12 @@ import {
 } from './enums.js';
 import type { VendorBillSettlementStatus, VendorBillStatus } from './enums.js';
 import { bookToday } from '../time/day.js';
+import { getSetting } from '../settings/settings.js';
+import { liveRetentionRelease, retentionSourceOf } from './billRetention.js';
+import { billOfAnOrder, hasBookedCredit, dueChangeRule, nextDueOf } from './billDueReads.js';
+import type { OpenBillPart } from './billDueReads.js';
+import { shareByKey } from '../accounts/costCentreSpread.js';
+import { billWorklistOf, PAY_WITHIN_DAYS, PAY_WITHIN_DAYS_MAX } from './billWorklist.js';
 
 /** The reconciliation target (§3, fixed): Kontenrahmen KMU 2000 Kreditoren, from the one role map. */
 const PAYABLE_ACCOUNT = ROLE_ACCOUNT_NUMBER.payable;
@@ -80,6 +98,8 @@ export interface VendorBillRow {
   entry_id: string | null;
   reversal_entry_id: string | null;
   void_reason: string | null;
+  /** D341: what the write-off of a carried-over bill took off it, in the bill's currency. NULL otherwise. */
+  written_off_minor?: number | null;
   idempotency_key: string | null;
   created_by: string | null;
   created_at: string;
@@ -102,6 +122,10 @@ export interface VendorBillRow {
   approved_at?: string | null;
   rejected_reason?: string | null;
   rejected_by?: string | null;
+  replaces_bill_id?: string | null;
+  tax_stated_minor?: number | null;
+  /** D342 point 6: 1 for something to pay that no supplier billed. */
+  without_bill?: number;
   rejected_at?: string | null;
   /** D237 (kr-head-note, kr-head-owner). */
   title?: string | null;
@@ -110,6 +134,20 @@ export interface VendorBillRow {
 }
 
 /** One bill, §H-TENANT on the lookup. The ONE row reader every A17 verb shares. */
+/** What the supplier's own profile says about paying it: its hold (where the book honours holds) and direct debit. */
+function supplierStops(ctx: WorkspaceContext, contactId: string): { vendorHoldReason?: string; directDebit?: true } {
+  const vendorId = resolveContactRef(ctx, contactId)?.id ?? contactId;
+  const profile = ctx.store.db
+    .prepare('SELECT payment_hold_reason, direct_debit FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?')
+    .get(ctx.workspaceId, vendorId) as { payment_hold_reason: string | null; direct_debit: number | null } | undefined;
+  if (profile === undefined) return {};
+  const hold = profile.payment_hold_reason ?? '';
+  return {
+    ...(hold !== '' && getSetting<string>(ctx, 'creditor_payments.vendor_hold') === 'honor' ? { vendorHoldReason: hold } : {}),
+    ...(profile.direct_debit === 1 ? { directDebit: true as const } : {}),
+  };
+}
+
 export function readVendorBillRow(ctx: WorkspaceContext, id: unknown): VendorBillRow | undefined {
   if (typeof id !== 'string' || id.length === 0) return undefined;
   return ctx.store.db
@@ -188,11 +226,44 @@ export function payablesBalanceAsOf(ctx: WorkspaceContext, asOf: string): number
 }
 
 /**
- * The unallocated remainder of every non-reversed outgoing payment whose entry MOVED 2000.
- *
- * Part of what 2000 holds: a payment made without naming a bill credits the bank and debits the
- * payable, leaving a debit balance on the creditor account that no bill accounts for. Reported so the
- * reconciliation can hold rather than fail on a legitimate state.
+ * What a booked bill put on 2000, in the book's currency; null for a draft. The bill that releases a Garantierückbehalt
+ * is in the book's currency by rule and stores no figure of its own for it, so its amount is that figure.
+ */
+const bookedPayableOf = (row: VendorBillRow): number | null => row.base_payable_minor ?? (row.entry_id === null ? null : row.payable_minor);
+
+/**
+ * The base a bill still carries after its settlements (D330, H2): the booked base less the francs each payment really
+ * released, share by share as A14 booked them, on the same events as `settledOnVendorBill`. The proportional share of
+ * the settled total was a Rappen off its own entries after a part payment. A credit set off against the bill
+ * released the francs its row says (D341); an Anzahlung exists in the book currency only, so its amount is its base.
+ */
+export function openBaseOf(ctx: WorkspaceContext, row: VendorBillRow, paidMinor: number, asOf?: string): number {
+  const basePayable = row.base_payable_minor ?? row.payable_minor;
+  if (row.payable_minor === 0) return 0;
+  if (row.currency === baseCurrencyOf(ctx)) return basePayable - Math.round((basePayable * paidMinor) / row.payable_minor);
+  const target = { kind: 'vendor_bill' as const, id: row.id, currency: row.currency, bookedBaseMinor: basePayable, totalMinor: row.payable_minor };
+  const allocations = ctx.store.db
+    .prepare(
+      `SELECT a.id, a.payment_id, a.target_kind, a.target_id, a.amount_minor, a.payment_amount_minor, a.base_amount_minor, a.skonto_minor,
+              a.skonto_vat_minor, a.writeoff_minor, a.fee_minor,
+              (CASE
+                 WHEN @asOf IS NULL THEN (CASE WHEN p.status = 'posted' THEN 1 ELSE 0 END)
+                 ELSE ((CASE WHEN p.date <= @asOf THEN 1 ELSE 0 END)
+                       - (CASE WHEN rev.date IS NOT NULL AND rev.date <= @asOf THEN 1 ELSE 0 END))
+               END) AS weight
+         FROM payment_allocation a
+         JOIN payment p ON p.id = a.payment_id AND p.workspace_id = @ws
+         LEFT JOIN journal_entry rev ON rev.id = p.reversal_entry_id AND rev.workspace_id = p.workspace_id
+        WHERE a.workspace_id = @ws AND a.target_kind = 'vendor_bill' AND a.target_id = @id`,
+    )
+    .all({ ws: ctx.workspaceId, id: row.id, asOf: asOf ?? null }) as (ControlAllocation & { weight: number })[];
+  const released = allocations.reduce((n, a) => (a.weight === 0 ? n : n + a.weight * releasedByAllocation(ctx, target, a)), 0);
+  return basePayable - released - creditBaseAppliedToBill(ctx, row.id, asOf) - prepaymentBaseAppliedToBill(ctx, row.id, asOf);
+}
+
+/**
+ * The payments that moved 2000 and stand on the day (D330, A22 §4a.1): the cash they have not allocated, in their own
+ * currency times their own rate, and the explained rest a credit applied at another rate leaves.
  *
  * KEYED ON THE LEG, NOT ON `counterparty_kind` (A17-C5). The leg side follows the allocation TARGET
  * (a vendor-bill target forces the payable side whatever kind the caller stated), so a payment
@@ -205,39 +276,139 @@ export function payablesBalanceAsOf(ctx: WorkspaceContext, asOf: string): number
  * the instant a reversal is recorded, while the ledger keeps the payment's 2000 debit until the
  * reversal's own date, so admitting on status made a parked remainder vanish today when its
  * reversal is dated next month. Each payment contributes its remainder once per event inside the
- * window, signed: +1 for the payment on its own date, -1 for the reversal on its date. A payment
- * and reversal both inside the window net to zero (the old behaviour, kept), one inside and one
- * out contributes the half the ledger actually holds, and a future payment reversed TODAY
- * contributes the reversal alone: a negative remainder matching the 2000 credit already booked.
+ * window, signed: +1 for the payment on its own date, -1 for the reversal on its date.
+ *
+ * THE REMAINDER IS CASH, NOT A DIFFERENCE OF FRANCS (D330, H1). Until then this subtracted the allocations' francs at
+ * the BILL's rate from the payment's francs at the PAYMENT's rate, so the realised currency difference of a paid EUR
+ * bill read as money on account for good. And an allocation to a bill dated after the day leaves the money parked (H3).
+ */
+export function payablePayments(ctx: WorkspaceContext, asOf: string): ControlPayment[] {
+  const read = ctx.store.db.prepare('SELECT * FROM vendor_bill WHERE workspace_id = ? AND id = ?');
+  return paymentsOnControl(ctx, PAYABLE_ACCOUNT, asOf, (a) => {
+    if (a.target_kind !== 'vendor_bill') return null;
+    const bill = read.get(ctx.workspaceId, a.target_id) as VendorBillRow | undefined;
+    if (bill === undefined || !billCountsOn(bill, asOf)) return null;
+    return { sign: -1, currency: bill.currency, releasedBaseMinor: releasedOff(ctx, bill, a) };
+  });
+}
+
+/** The francs an allocation released from a bill. */
+const releasedOff = (ctx: WorkspaceContext, bill: VendorBillRow, a: ControlAllocation): number =>
+  releasedByAllocation(ctx, { kind: 'vendor_bill', id: bill.id, currency: bill.currency, bookedBaseMinor: bookedPayableOf(bill) ?? 0, totalMinor: bill.payable_minor }, a);
+
+/** Does the bill's own posting count on the day? Its void counts through the reversal's date (`workspaceBaseOpenMinor`). */
+function billCountsOn(row: VendorBillRow, asOf: string): boolean {
+  if (bookedPayableOf(row) === null || row.payable_minor === 0 || row.bill_date > asOf) return false;
+  if (row.entry_id === null && row.origin !== 'migrated') return false;
+  return !(row.origin === 'migrated' && row.status === 'void' && row.reversal_entry_id === null);
+}
+
+/**
+ * The money parked on 2000 without a bill, in the base currency: part of what 2000 holds, a debit there. Reported so the
+ * reconciliation can hold rather than fail on a legitimate state (see `payablePayments`).
  */
 export function supplierOnAccountMinor(ctx: WorkspaceContext, asOf: string): number {
-  const row = ctx.store.db
-    .prepare(
-      `SELECT COALESCE(SUM(
-                ((CASE WHEN p.date <= ? THEN 1 ELSE 0 END)
-                 - (CASE WHEN rev.date IS NOT NULL AND rev.date <= ? THEN 1 ELSE 0 END))
-                * (p.base_amount_minor
-                   - COALESCE((SELECT SUM(a.base_amount_minor) FROM payment_allocation a
-                                WHERE a.workspace_id = p.workspace_id AND a.payment_id = p.id), 0))
-              ), 0) AS total
-         FROM payment p
-         LEFT JOIN journal_entry rev ON rev.id = p.reversal_entry_id AND rev.workspace_id = p.workspace_id
-        WHERE p.workspace_id = ? AND p.direction = 'outgoing'
-          AND EXISTS (SELECT 1 FROM journal_line l
-                        JOIN account acc ON acc.id = l.account_id
-                       WHERE l.entry_id = p.journal_entry_id
-                         AND acc.workspace_id = p.workspace_id AND acc.number = ?)`,
-    )
-    .get(asOf, asOf, ctx.workspaceId, PAYABLE_ACCOUNT) as { total: number };
-  return row.total;
+  return payablePayments(ctx, asOf).reduce((n, p) => n + p.parkedBaseMinor, 0);
+}
+
+/** The same money payment by payment, money a supplier sent back with the other sign: the rows of `billWorklist.ts` (US-A17.39). */
+export interface SupplierOnAccount {
+  paymentId: string;
+  contactId: string | null;
+  date: string;
+  reference: string | null;
+  currency: string;
+  baseMinor: number;
+}
+
+export function supplierOnAccountOf(ctx: WorkspaceContext, asOf: string): SupplierOnAccount[] {
+  const reference = ctx.store.db.prepare('SELECT reference_value AS reference FROM payment WHERE workspace_id = ? AND id = ?');
+  return payablePayments(ctx, asOf)
+    .filter((p) => p.parkedBaseMinor !== 0)
+    .map((p) => ({ paymentId: p.paymentId, contactId: p.counterpartyId, date: p.date, reference: (reference.get(ctx.workspaceId, p.paymentId) as { reference: string | null }).reference, currency: p.currency, baseMinor: p.parkedBaseMinor }));
+}
+
+/** What 2000 is compared with (A16's `receivableTie` on this side). Credit-positive, like `payablesBalanceAsOf`. */
+export interface PayableTie {
+  openMinor: number;
+  onAccountMinor: number;
+  payablesBalanceMinor: number;
+  /** The unrealised revaluation inside that balance (A22 §4a.5): the bills never carry it. */
+  revaluationMinor: number;
+  /** Francs a foreign payment left on 2000 that no bill carries, their reason known (A22 §4a.1). */
+  settlementDifferenceMinor: number;
+  differenceMinor: number;
+}
+
+/** The explained rest per currency, debit-positive, less what somebody already realised by hand (A22 §4a.1). */
+const payableDifferences = (ctx: WorkspaceContext, asOf: string, payments: readonly ControlPayment[]): Map<string, number> =>
+  differencesLeft(ctx, PAYABLE_ACCOUNT, asOf, payments.flatMap((p) => p.differenceParts.map((minor) => ({ currency: p.differenceCurrency, minor }))), () => {
+    // The same on every day at once: a bill counts from its own date, and its void leaves what was paid on it.
+    const read = ctx.store.db.prepare('SELECT * FROM vendor_bill WHERE workspace_id = ? AND id = ?');
+    return paymentDifferencesOverTime(ctx, PAYABLE_ACCOUNT, (a) => {
+      const bill = a.target_kind === 'vendor_bill' ? (read.get(ctx.workspaceId, a.target_id) as VendorBillRow | undefined) : undefined;
+      if (bill === undefined || !billCountsOn(bill, NEVER)) return null;
+      let released: number | undefined;
+      return { currency: bill.currency, days: [bill.bill_date], on: (day) => (bill.bill_date > day ? null : { sign: -1, currency: bill.currency, releasedBaseMinor: (released ??= releasedOff(ctx, bill, a)) }) };
+    });
+  });
+
+export function payableTieAsOf(ctx: WorkspaceContext, asOf: string): PayableTie {
+  const payments = payablePayments(ctx, asOf);
+  const openMinor = workspaceBaseOpenMinor(ctx, asOf);
+  const onAccountMinor = payments.reduce((n, p) => n + p.parkedBaseMinor, 0);
+  const settlementDifferenceMinor = 0 - [...payableDifferences(ctx, asOf, payments).values()].reduce((n, minor) => n + minor, 0);
+  const payablesBalanceMinor = payablesBalanceAsOf(ctx, asOf);
+  const revaluationMinor = 0 - revaluationOnAccount(ctx, PAYABLE_ACCOUNT, asOf);
+  const differenceMinor = openMinor - onAccountMinor + settlementDifferenceMinor - (payablesBalanceMinor - revaluationMinor);
+  return { openMinor, onAccountMinor, payablesBalanceMinor, revaluationMinor, settlementDifferenceMinor, differenceMinor };
+}
+
+/** A22 §4a.1: the open payables per foreign currency as of a day (debit-positive), and the francs 2000 differs from all of its items. */
+export function foreignPayablesAsOf(ctx: WorkspaceContext, asOf: string): ForeignItems {
+  const base = baseCurrencyOf(ctx);
+  const positions = new Map<string, ControlPosition>();
+  const add = (currency: string, fcMinor: number, baseMinor: number): void => {
+    if (currency === base || (fcMinor === 0 && baseMinor === 0)) return;
+    const row = positions.get(currency) ?? { fcMinor: 0, baseMinor: 0 };
+    positions.set(currency, { fcMinor: row.fcMinor + fcMinor, baseMinor: row.baseMinor + baseMinor });
+  };
+  for (const { row, faceMinor, baseMinor } of billsOpenOn(ctx, asOf, base)) add(row.currency, -faceMinor, -baseMinor);
+  // D341 (bills-credit): an open credit in another currency is a claim on the supplier, the other side of the bills.
+  for (const c of creditsOpenOn(ctx, asOf)) add(c.currency, c.faceMinor, c.baseMinor);
+  const payments = payablePayments(ctx, asOf);
+  for (const p of payments) add(p.currency, p.parkedMinor, p.parkedBaseMinor);
+  for (const [currency, minor] of payableDifferences(ctx, asOf, payments)) add(currency, 0, minor);
+  const openings = new Map<string, ControlOpening>();
+  for (const bill of ctx.store.db.prepare("SELECT * FROM vendor_bill WHERE workspace_id = ? AND origin = 'migrated'").all(ctx.workspaceId) as VendorBillRow[]) {
+    if (billCountsOn(bill, asOf)) addOpening(openings, bill.currency, -bill.payable_minor);
+    else if (bill.status === 'void') addCancelledOpening(openings, bill.currency, -bill.payable_minor);
+  }
+  // Credit-positive to debit-positive: what the account holds beyond its items.
+  return { positions, gapMinor: payableTieAsOf(ctx, asOf).differenceMinor, openings };
 }
 
 export interface VendorBillView {
+  /** US-D00.14a: how many lines the bill has (0: it is its head). With lines, the head's account, amount and code are theirs. */
+  lineCount: number;
   /** D237: the reference and message a payment run sends, the hold, and the head fields. */
   paymentReferenceKind: string | null;
   paymentReference: string | null;
   paymentMessage: string | null;
   holdReason: string | null;
+  /** Nobody said why (`bills.hold_reason = none`): `holdReason` is the fixed word for that, there so that the hold counts. */
+  holdReasonGiven?: false;
+  /** D342 (ERP error 17): the country of the supplier's account when it is not CH or LI, while the note is switched on. */
+  accountAbroad?: string;
+  /** D342 (buy-proof): the papers the supplier owes, while `creditor_payments.vendor_papers` is on and the bill is open. */
+  papersOwed?: { name: string; state: string; validUntil: string | null }[];
+  /** D342: `holdReason` is the missing papers', not a hold somebody set. */
+  heldByPapers?: true;
+  /** D172 (26.12.2026): a hold on the supplier that counts in this book, while the bill is open. `record_payment` refuses it `vendor_on_hold`. */
+  vendorHoldReason?: string;
+  /** The supplier collects by direct debit: no payment run takes this bill. Named while the bill is open. */
+  directDebit?: true;
+  papersWaivedReason?: string;
   heldBy: string | null;
   heldAt: string | null;
   title: string | null;
@@ -255,6 +426,25 @@ export interface VendorBillView {
   rejectedReason: string | null;
   /** Who drafted the bill (the approval asks for another person). */
   createdBy: string | null;
+  /** The approval fingerprint (`vbf2:`) of a DRAFT (`approvalFingerprintOf` in vendorBill.ts), null once posted or void: a surface that
+   *  approves sends it back as `expectedFingerprint`, so what posts is what the approver saw. */
+  approvalFingerprint: string | null;
+  /** D340 (bills-typo): on a draft under `bills.typo_check = warn`, the dates or the rate that look mistyped. Absent when none. */
+  unusualValues?: UnusualValue[];
+  /** D340 (bills-fix): the booked bill this one replaces, and on a voided bill the one that replaced it. */
+  replacesBillId?: string;
+  replacedByBillId?: string;
+  /** D340 point 3: the VAT is the paper's own figure, a few Rappen off the computed one. */
+  taxStated?: true;
+  /** D340: `correct_vendor_bill` may take this booked bill back and open it again (`bills.correct_booked`). Absent when not. */
+  canCorrect?: true;
+  /** D341 (bills-due): the due date of this booked, open bill may change (`bills.due_change`), with a reason or freely. Absent when not. */
+  dueChange?: 'reason' | 'free';
+  /** D342 (bills-parts): the parts the bill is due in, with what is open on each; `nextDueDate` is the first open one. Absent
+   *  when the bill is due in one sum. `partsChange`: they may be agreed or changed now (`bills.parts`). */
+  parts?: AgedPart[];
+  nextDueDate?: string | null;
+  partsChange?: true;
   id: string;
   vendorId: string;
   vendorName: string | null;
@@ -304,6 +494,8 @@ export interface VendorBillView {
   postedAt: string | null;
 }
 
+const NO_PAPERS: ReturnType<typeof papersOwedFor> = { owed: [], holds: false, waivedReason: null };
+
 /** D237 (kr-line-retention): the retention facts of one bill (inline, so reads stays below billRetention). */
 function retentionFacts(ctx: WorkspaceContext, billId: string): { retentionMinor: number; retentionReleaseBillId: string | null; retentionSourceBillId: string | null } {
   const held = ctx.store.db.prepare('SELECT amount_minor FROM bill_retention WHERE workspace_id = ? AND vendor_bill_id = ?').get(ctx.workspaceId, billId) as
@@ -325,6 +517,9 @@ function retentionFacts(ctx: WorkspaceContext, billId: string): { retentionMinor
  * The settlement half of one bill: paid, open (in the bill's currency and in the base), days overdue, the
  * bucket. ONE derivation, shared by `mapBill` (the row) and `listVendorBills`'s totals, which run it over
  * EVERY matching bill rather than only the rows the ceiling lets through (C7).
+ *
+ * `onDay` asks the same derivation about a past day: `asOf` then bounds the settlements too, and the bill counts as
+ * posted, because the caller admits only the bills open on that day (`openPayablesAsOf`), whatever became of them since.
  */
 interface BillOpenFacts {
   paidMinor: number;
@@ -333,6 +528,21 @@ interface BillOpenFacts {
   baseOpenMinor: number | null;
   daysOverdue: number;
   bucket: string;
+  /** The day it is due next, and its parts when it is due in several (D342): the age of the bill is its oldest open part's. */
+  dueDate: string | null;
+  parts: AgedPart[];
+}
+
+/** One part of a bill with its own age (D342, bills-parts). */
+export interface AgedPart extends OpenBillPart {
+  baseOpenMinor: number | null;
+  daysOverdue: number;
+  bucket: string;
+}
+
+/** What each age holds of a bill: one entry, or one per open part. */
+export function agesOf(b: { baseOpenMinor: number | null; daysOverdue: number; bucket: string; parts?: readonly AgedPart[] }): readonly { baseOpenMinor: number | null; daysOverdue: number; bucket: string }[] {
+  return b.parts === undefined || b.parts.length === 0 ? [b] : b.parts.filter((p) => p.openMinor !== 0);
 }
 
 function openFactsOf(
@@ -341,22 +551,27 @@ function openFactsOf(
   asOf: string,
   boundaries: readonly number[],
   keys: readonly string[],
+  onDay = false,
 ): BillOpenFacts {
-  const paidMinor = row.status === 'posted' ? settledOnVendorBill(ctx, row.id) : 0;
-  const settlement = row.status === 'posted' ? settlementStatusFor(row.payable_minor, paidMinor) : 'unpaid';
-  const openMinor = row.status === 'posted' ? row.payable_minor - paidMinor : 0;
-  const daysOverdue =
-    row.due_date === null || openMinor <= 0 ? 0 : Math.max(0, daysBetween(row.due_date, asOf));
-  // The base open amount takes the settled share off the BOOKED base, proportionally, the same rule
-  // A14 books a settlement with and A16 reports one with. Identity for a base-currency bill.
-  const basePayable = row.base_payable_minor;
-  const baseOpenMinor =
-    basePayable === null || row.status !== 'posted'
-      ? null
-      : row.payable_minor === 0
-        ? 0
-        : basePayable - Math.round((basePayable * paidMinor) / row.payable_minor);
-  return { paidMinor, settlement, openMinor, baseOpenMinor, daysOverdue, bucket: bucketFor(daysOverdue, boundaries, keys) };
+  const posted = onDay || row.status === 'posted';
+  const paidMinor = posted ? settledOnVendorBill(ctx, row.id, onDay ? asOf : undefined) : 0;
+  const settlement = posted ? settlementStatusFor(row.payable_minor, paidMinor) : 'unpaid';
+  const openMinor = posted ? row.payable_minor - paidMinor : 0;
+  // D341: on a past day the due date agreed then, whatever was agreed since.
+  const { dueDate, parts } = nextDueOf(ctx, row, paidMinor, onDay ? asOf : undefined);
+  const lateOf = (due: string | null, minor: number): number => (due === null || minor <= 0 ? 0 : Math.max(0, daysBetween(due, asOf)));
+  const daysOverdue = lateOf(dueDate, openMinor);
+  // The base open amount is what 2000 still holds for the bill (`openBaseOf`).
+  const baseOpenMinor = bookedPayableOf(row) === null || !posted ? null : openBaseOf(ctx, row, paidMinor, onDay ? asOf : undefined);
+  // The francs follow the open parts, so the ages of a bill add up to its open amount to the Rappen.
+  const shares = posted && baseOpenMinor !== null && openMinor > 0 ? shareByKey(baseOpenMinor, parts.map((p) => p.openMinor)) : null;
+  const aged = !posted
+    ? []
+    : parts.map((p, i) => {
+        const late = lateOf(p.dueDate, p.openMinor);
+        return { ...p, baseOpenMinor: baseOpenMinor === null ? null : (shares?.[i] ?? 0), daysOverdue: late, bucket: bucketFor(late, boundaries, keys) };
+      });
+  return { paidMinor, settlement, openMinor, baseOpenMinor, daysOverdue, bucket: bucketFor(daysOverdue, boundaries, keys), dueDate, parts: aged };
 }
 
 /** Map one row to the read model, deriving the settlement half from A14's allocations. */
@@ -369,24 +584,35 @@ function mapBill(
   facts: BillOpenFacts = openFactsOf(ctx, row, asOf, boundaries, keys),
 ): VendorBillView {
   const { paidMinor, settlement, openMinor, baseOpenMinor, daysOverdue, bucket } = facts;
-  // A merge re-points `vendor_bill.contact_id` on a DRAFT only: `vendor_bill_no_accounting_update`
+  const toPay = row.status === 'draft' || openMinor > 0;
+  const papers = toPay ? papersOwedFor(ctx, row) : NO_PAPERS;
+  // A merge re-points `vendor_bill.contact_id` on a DRAFT only: `vendor_bill_accounting_frozen`
   // freezes it once the bill is posted, so a posted or void bill of a merged-away vendor keeps naming
   // the tombstone (`CONTACT_REF_CLASSES` in sales/contactMerge.ts classes it resolve-on-read). This
   // resolver is what files such a bill under the survivor.
   const party = resolveContactRef(ctx, row.contact_id);
+  const abroad = toPay ? accountAbroadOf(ctx, party?.id ?? row.contact_id) : null;
   const coding = effectiveBillCoding(ctx, row);
   const account = ctx.store.db
     .prepare('SELECT number, name FROM account WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, coding.expenseAccountId) as { number: string; name: string } | undefined;
-  const liveBatch = row.status === 'posted'
-    ? (ctx.store.db
-        .prepare(
-          `SELECT pb.id FROM payment_batch_item pbi
-             JOIN payment_batch pb ON pb.id = pbi.batch_id AND pb.workspace_id = pbi.workspace_id
-            WHERE pbi.workspace_id = ? AND pbi.vendor_bill_id = ? AND pb.status IN ('draft', 'generated') LIMIT 1`,
-        )
-        .get(ctx.workspaceId, row.id) as { id: string } | undefined)
+  const liveBatch = row.status === 'posted' ? liveRunOfBill(ctx, row.id) : null;
+  // D340 (bills-typo): only a DRAFT can still be put right by typing, however it came in (form, capture, import).
+  const unusual = row.status !== 'draft' ? [] : unusualBillValues(ctx, {
+    billDate: row.bill_date,
+    dueDate: row.due_date,
+    supplyDate: row.supply_date,
+    receivedDate: row.received_date ?? null,
+    currency: row.currency,
+    fxRate: row.fx_rate,
+  });
+  const replacedBy = row.status === 'void'
+    ? (ctx.store.db.prepare('SELECT id FROM vendor_bill WHERE workspace_id = ? AND replaces_bill_id = ?').get(ctx.workspaceId, row.id) as { id: string } | undefined)
     : undefined;
+  const canCorrect = row.status === 'posted' && row.entry_id !== null && paidMinor === 0 && liveBatch === null && getSetting<string>(ctx, 'bills.correct_booked') !== 'off'
+    && liveRetentionRelease(ctx, row.id) === null && retentionSourceOf(ctx, row.id) === null && !billOfAnOrder(ctx, row.id) && !hasBookedCredit(ctx, row.id);
+  const dueChange = row.status === 'posted' && openMinor > 0 && liveBatch === null && facts.parts.length === 0 ? dueChangeRule(ctx) : 'off';
+  const partsChange = row.status === 'posted' && openMinor > 0 && liveBatch === null && (facts.parts.length > 0 || getSetting<string>(ctx, 'bills.parts') === 'on');
 
   return {
     id: row.id,
@@ -408,7 +634,7 @@ function mapBill(
     baseNetMinor: coding.baseNetMinor,
     baseTaxMinor: coding.baseTaxMinor,
     baseGrossMinor: row.base_gross_minor,
-    basePayableMinor: row.base_payable_minor,
+    basePayableMinor: bookedPayableOf(row),
     baseOpenMinor,
     fxRate: row.fx_rate,
     expenseAccountId: coding.expenseAccountId,
@@ -436,7 +662,13 @@ function mapBill(
     paymentReferenceKind: row.payment_reference_kind ?? null,
     paymentReference: row.payment_reference ?? null,
     paymentMessage: row.payment_message ?? null,
-    holdReason: row.hold_reason ?? null,
+    holdReason: row.hold_reason ?? (papers.holds ? papersHoldText(papers.owed) : null),
+    ...(row.hold_reason === HOLD_WITHOUT_REASON ? { holdReasonGiven: false as const } : {}),
+    ...(abroad !== null ? { accountAbroad: abroad } : {}),
+    ...(papers.owed.length > 0 ? { papersOwed: papers.owed.map((p) => ({ name: p.name, state: p.state, validUntil: p.validUntil })) } : {}),
+    ...(papers.holds && (row.hold_reason ?? null) === null ? { heldByPapers: true as const } : {}),
+    ...(papers.waivedReason !== null ? { papersWaivedReason: papers.waivedReason } : {}),
+    ...(toPay ? supplierStops(ctx, row.contact_id) : {}),
     heldBy: row.held_by ?? null,
     heldAt: row.held_at ?? null,
     title: row.title ?? null,
@@ -444,10 +676,21 @@ function mapBill(
     ownerActor: row.owner_actor ?? null,
     origin: row.origin,
     corrected: coding.corrected,
-    liveBatchId: liveBatch?.id ?? null,
+    lineCount: (ctx.store.db.prepare('SELECT COUNT(*) AS n FROM vendor_bill_line WHERE workspace_id = ? AND vendor_bill_id = ?').get(ctx.workspaceId, row.id) as { n: number }).n,
+    liveBatchId: liveBatch,
     approvedBy: row.approved_by ?? null,
     rejectedReason: row.rejected_reason ?? null,
     createdBy: row.created_by ?? null,
+    approvalFingerprint: row.status === 'draft' ? approvalFingerprintOf(ctx, row) : null,
+    ...(unusual.length > 0 ? { unusualValues: unusual } : {}),
+    ...(dueChange !== 'off' ? { dueChange } : {}),
+    ...(facts.parts.length > 0 ? { parts: facts.parts, nextDueDate: facts.dueDate } : {}),
+    ...(partsChange ? { partsChange: true as const } : {}),
+    ...(row.replaces_bill_id ? { replacesBillId: row.replaces_bill_id } : {}),
+    ...(replacedBy !== undefined ? { replacedByBillId: replacedBy.id } : {}),
+    ...(typeof row.tax_stated_minor === 'number' && !coding.corrected ? { taxStated: true as const } : {}),
+    ...(row.without_bill === 1 ? { withoutBill: true as const } : {}),
+    ...(canCorrect ? { canCorrect: true as const } : {}),
   };
 }
 
@@ -472,6 +715,17 @@ export interface ListVendorBillsInput {
   q?: string;
   /** D237 (kr-list-views): a gross amount floor in the bill's minor units, e.g. a view "offen über CHF 5'000". */
   minAmountMinor?: number;
+  /**
+   * The bills that were open on this day, whatever happened to them since: the ones the month end counts
+   * (`openPayablesAsOf`). The ANSWER then reads as of that day: `asOf`, the totals, the aging, the tie-back to 2000
+   * and the `status` and `settlementStatus` filters. Each BILL keeps today's state, which is what can still be paid,
+   * and carries the day's beside it: `openAsOfMinor`, `baseOpenAsOfMinor`, `dueDateAsOf`, `displayStatusAsOf`, `daysOverdueAsOf`, `bucketAsOf`.
+   */
+  openAsOf?: string;
+  /** US-A17.39: also say what to do next with each bill, and the groups with their sums (`billWorklist.ts`). Not with a day. */
+  worklist?: boolean;
+  /** With `worklist`: how many days ahead `pay` looks. */
+  payWithinDays?: number;
 }
 
 /** The ceiling this list loads to, mirroring A14/A10's posture: load all, flag truncation. */
@@ -485,6 +739,35 @@ export const VENDOR_BILL_LIST_CEILING = 1000;
  */
 export interface ListVendorBillsOptions {
   openOnly?: boolean;
+}
+
+/** The refusal of a list filter that names nothing, for the parameters and for a saved view alike, else null. */
+function refusedListFilter(filter: ListVendorBillsInput): Result | null {
+  const guard =
+    optionalId(filter.vendorId, 'vendorId') ??
+    optionalDate(filter.from, 'from') ??
+    optionalDate(filter.to, 'to') ??
+    optionalDate(filter.openAsOf, 'openAsOf');
+  if (guard) return guard;
+  if (filter.status !== undefined && !(VENDOR_BILL_STATUSES as readonly string[]).includes(filter.status)) {
+    return err('invalid_input', { field: 'status', allowed: [...VENDOR_BILL_STATUSES] });
+  }
+  if (filter.q !== undefined && (typeof filter.q !== 'string' || filter.q.length > 200)) {
+    return err('invalid_input', { field: 'q', reason: 'a search term of at most 200 characters' });
+  }
+  if (
+    filter.minAmountMinor !== undefined &&
+    (typeof filter.minAmountMinor !== 'number' || !Number.isSafeInteger(filter.minAmountMinor) || filter.minAmountMinor < 0)
+  ) {
+    return err('invalid_input', { field: 'minAmountMinor', reason: 'a non-negative integer in minor units' });
+  }
+  if (
+    filter.settlementStatus !== undefined &&
+    !(VENDOR_BILL_SETTLEMENT_STATUSES as readonly string[]).includes(filter.settlementStatus)
+  ) {
+    return err('invalid_input', { field: 'settlementStatus', allowed: [...VENDOR_BILL_SETTLEMENT_STATUSES] });
+  }
+  return null;
 }
 
 /**
@@ -505,29 +788,12 @@ export function listVendorBills(
   input: ListVendorBillsInput = {},
   options: ListVendorBillsOptions = {},
 ): Result {
-  const guard =
-    optionalId(input.vendorId, 'vendorId') ?? optionalDate(input.from, 'from') ?? optionalDate(input.to, 'to');
-  if (guard) return guard;
-  if (input.status !== undefined && !(VENDOR_BILL_STATUSES as readonly string[]).includes(input.status)) {
-    return err('invalid_input', { field: 'status', allowed: [...VENDOR_BILL_STATUSES] });
-  }
-  if (input.q !== undefined && (typeof input.q !== 'string' || input.q.length > 200)) {
-    return err('invalid_input', { field: 'q', reason: 'a search term of at most 200 characters' });
-  }
-  if (
-    input.minAmountMinor !== undefined &&
-    (typeof input.minAmountMinor !== 'number' || !Number.isSafeInteger(input.minAmountMinor) || input.minAmountMinor < 0)
-  ) {
-    return err('invalid_input', { field: 'minAmountMinor', reason: 'a non-negative integer in minor units' });
-  }
-  if (
-    input.settlementStatus !== undefined &&
-    !(VENDOR_BILL_SETTLEMENT_STATUSES as readonly string[]).includes(input.settlementStatus)
-  ) {
-    return err('invalid_input', {
-      field: 'settlementStatus',
-      allowed: [...VENDOR_BILL_SETTLEMENT_STATUSES],
-    });
+  const refused = refusedListFilter(input);
+  if (refused) return refused;
+  if (input.worklist !== undefined && typeof input.worklist !== 'boolean') return err('invalid_input', { field: 'worklist' });
+  const payWithinDays = input.payWithinDays ?? PAY_WITHIN_DAYS;
+  if (!Number.isSafeInteger(payWithinDays) || payWithinDays < 0 || payWithinDays > PAY_WITHIN_DAYS_MAX) {
+    return err('invalid_input', { field: 'payWithinDays', reason: `a whole number of days from 0 to ${PAY_WITHIN_DAYS_MAX}` });
   }
 
   // G00's saved-view seam: the same one-line resolution `list_documents` and `list_payments` use, and
@@ -535,10 +801,17 @@ export function listVendorBills(
   const viewed = applySavedView(ctx, 'vendor_bill', input);
   if (!viewed.ok) return viewed;
   const filter = viewed.filter;
+  // A stored view is held to the same rules as the parameters: a day or a status that is none is refused, never
+  // answered as an empty list.
+  const refusedView = filter === input ? null : refusedListFilter(filter);
+  if (refusedView) return refusedView;
+  const day = filter.openAsOf;
 
   const clauses = ['workspace_id = ?'];
   const params: (string | number)[] = [ctx.workspaceId];
-  if (filter.status !== undefined) {
+  // With a day the status is the day's too: every bill open on it was posted then, also one voided since.
+  if (day !== undefined && filter.status !== undefined && filter.status !== 'posted') clauses.push('0');
+  if (day === undefined && filter.status !== undefined) {
     clauses.push('status = ?');
     params.push(filter.status);
   }
@@ -592,25 +865,55 @@ export function listVendorBills(
       `SELECT * FROM vendor_bill WHERE ${clauses.join(' AND ')} ORDER BY bill_date DESC, rowid DESC`,
     )
     .all(...params) as VendorBillRow[];
-  const asOf = bookToday(ctx);
+  const today = bookToday(ctx);
+  const asOf = day ?? today;
   const boundaries = agingBoundariesOf(ctx);
   const keys = bucketKeys(boundaries);
 
-  // C7: the settlement half for EVERY matching bill; the derived filters run before the ceiling.
-  let matching = rows.map((row) => ({ row, facts: openFactsOf(ctx, row, asOf, boundaries, keys) }));
+  // C7: the settlement half for EVERY matching bill, as of the day asked for; the derived filters run before the ceiling.
+  const openThen = day === undefined ? null : new Set(openPayablesAsOf(ctx, day).ids);
+  let matching = (openThen === null ? rows : rows.filter((row) => openThen.has(row.id))).map((row) => ({
+    row,
+    facts: openFactsOf(ctx, row, asOf, boundaries, keys, day !== undefined),
+  }));
   if (filter.settlementStatus !== undefined) {
-    matching = matching.filter((m) => m.row.status === 'posted' && m.facts.settlement === filter.settlementStatus);
+    matching = matching.filter((m) => (day !== undefined || m.row.status === 'posted') && m.facts.settlement === filter.settlementStatus);
   }
-  const isOpen = (m: (typeof matching)[number]): boolean => m.row.status === 'posted' && m.facts.openMinor > 0;
+  const isOpen = (m: (typeof matching)[number]): boolean => (day !== undefined || m.row.status === 'posted') && m.facts.openMinor > 0;
   if (options.openOnly === true) matching = matching.filter(isOpen);
   const truncated = options.openOnly !== true && matching.length > VENDOR_BILL_LIST_CEILING;
-  const bills = (truncated ? matching.slice(0, VENDOR_BILL_LIST_CEILING) : matching).map((m) =>
-    mapBill(ctx, m.row, asOf, boundaries, keys, m.facts),
+  // US-A17.39: a past day has no next step, so the work is said for today only.
+  const credits = filter.status === undefined && filter.settlementStatus === undefined && filter.from === undefined && filter.to === undefined && typeof filter.minAmountMinor !== 'number';
+  const next =
+    input.worklist !== true || day !== undefined
+      ? null
+      : billWorklistOf(ctx, matching, {
+          today,
+          payWithinDays,
+          baseCurrency: baseCurrencyOf(ctx),
+          credits: !credits ? null : { q, ...(filter.vendorId === undefined ? {} : { vendorIds: [resolveContactRef(ctx, filter.vendorId)?.id ?? filter.vendorId] }) },
+        });
+  // Where the ceiling cuts, it cuts what is done, never a bill somebody still has to book or pay.
+  const done = (m: (typeof matching)[number]): boolean => ['paid', 'void'].includes(next?.work.get(m.row.id)?.step ?? '');
+  const within = !truncated ? matching : (next === null ? matching : [...matching.filter((m) => !done(m)), ...matching.filter(done)]).slice(0, VENDOR_BILL_LIST_CEILING);
+  const bills = within.map((m) =>
+    day === undefined
+      ? { ...mapBill(ctx, m.row, today, boundaries, keys, m.facts), ...(next === null ? {} : { work: next.work.get(m.row.id) }) }
+      : {
+          ...mapBill(ctx, m.row, today, boundaries, keys),
+          openAsOfMinor: m.facts.openMinor,
+          baseOpenAsOfMinor: m.facts.baseOpenMinor,
+          dueDateAsOf: m.facts.dueDate,
+          ...(m.facts.parts.length > 0 ? { partsAsOf: m.facts.parts } : {}),
+          displayStatusAsOf: displayStatus('posted', m.facts.settlement),
+          daysOverdueAsOf: m.facts.daysOverdue,
+          bucketAsOf: m.facts.bucket,
+        },
   );
 
   // The figures come from every matching open bill, never from the rows the ceiling let through (C7).
   const baseCurrency = baseCurrencyOf(ctx);
-  const openBills = matching.filter(isOpen).map((m) => m.facts);
+  const openBills = matching.filter(isOpen).flatMap((m) => agesOf(m.facts));
   const baseTotalOpenMinor = openBills.reduce((n, b) => n + (b.baseOpenMinor ?? 0), 0);
   // D211: the part already past its due date, from the same bills (never the total less the first
   // bucket, which also holds the bills not yet due).
@@ -642,10 +945,9 @@ export function listVendorBills(
     filter.to !== undefined ||
     typeof filter.minAmountMinor === 'number' ||
     q !== '';
-  const workspaceOpen = workspaceBaseOpenMinor(ctx, asOf);
-  const onAccountMinor = supplierOnAccountMinor(ctx, asOf);
-  const payablesBalanceMinor = payablesBalanceAsOf(ctx, asOf);
-  const differenceMinor = workspaceOpen - onAccountMinor - payablesBalanceMinor;
+  // A day alone narrows nothing in this sense: the bills open on it ARE that day's whole open book.
+  const { openMinor: workspaceOpen, onAccountMinor, payablesBalanceMinor, revaluationMinor, settlementDifferenceMinor, differenceMinor } = payableTieAsOf(ctx, asOf);
+  const openCreditMinor = workspaceOpenCreditMinor(ctx, asOf);
 
   return ok({
     asOf,
@@ -663,10 +965,44 @@ export function listVendorBills(
     workspaceBaseTotalOpenMinor: workspaceOpen,
     onAccountMinor,
     payablesBalanceMinor,
+    revaluationMinor,
+    settlementDifferenceMinor,
     reconciled: differenceMinor === 0,
     reconciliationDifferenceMinor: differenceMinor,
     filtered,
+    // What the closing takes off the open bills: the supplier credits not yet set off (A49). `baseTotalOpenMinor` is the
+    // sum of the bills, `workspaceBaseTotalOpenMinor` is that sum less these credits, the figure the closing compares.
+    openCreditMinor,
+    ...(next === null ? {} : { worklist: next.worklist }),
+    // With a day and nothing else narrowing: what is left between the two figures, the reversals the ledger holds by that
+    // day for bills that were not open on it (a bill voided before its own bill date). 0 in an ordinary book.
+    ...(day === undefined ? {} : { openAsOf: day, ...(filtered ? {} : { openReversalsMinor: baseTotalOpenMinor - openCreditMinor - workspaceOpen }) }),
   });
+}
+
+/** What one entry took off 2000, in francs. */
+function movedOffPayable(ctx: WorkspaceContext, entryId: string): number {
+  return (ctx.store.db
+    .prepare(
+      `SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS n FROM journal_line l
+         JOIN account a ON a.id = l.account_id AND a.workspace_id = ? AND a.number = ? WHERE l.entry_id = ?`,
+    )
+    .get(ctx.workspaceId, PAYABLE_ACCOUNT, entryId) as { n: number }).n;
+}
+
+/** For a write-off in a foreign currency booked before the row kept its amount: what was paid by then, in that currency (by order of booking). */
+function paidBeforeWriteOff(ctx: WorkspaceContext, row: VendorBillRow): number {
+  return (ctx.store.db
+    .prepare(
+      `SELECT COALESCE(SUM(a.amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor), 0) AS n
+         FROM payment_allocation a
+         JOIN payment p ON p.id = a.payment_id AND p.workspace_id = a.workspace_id
+         JOIN journal_entry gone ON gone.id = @gone AND gone.workspace_id = a.workspace_id
+         JOIN journal_entry e ON e.id = p.journal_entry_id AND e.rowid < gone.rowid
+         LEFT JOIN journal_entry rev ON rev.id = p.reversal_entry_id AND rev.rowid < gone.rowid
+        WHERE a.workspace_id = @ws AND a.target_kind = 'vendor_bill' AND a.target_id = @id AND rev.id IS NULL`,
+    )
+    .get({ ws: ctx.workspaceId, id: row.id, gone: row.reversal_entry_id }) as { n: number }).n;
 }
 
 /**
@@ -689,6 +1025,13 @@ export function listVendorBills(
  * contributes the reversal alone (a negative open, matching the debit the ledger already holds).
  */
 export function workspaceBaseOpenMinor(ctx: WorkspaceContext, asOf: string): number {
+  const total = billsOpenOn(ctx, asOf).reduce((n, b) => n + b.baseMinor, 0);
+  // D237 / A49: a posted supplier credit is a debit on 2000, so its open part offsets the open bills.
+  return total - workspaceOpenCreditMinor(ctx, asOf);
+}
+
+/** Every bill's open amount on the day from its events, in its own currency and in the base; `notIn` leaves one currency out. */
+function billsOpenOn(ctx: WorkspaceContext, asOf: string, notIn?: string): { row: VendorBillRow; faceMinor: number; baseMinor: number }[] {
   // G21: a migrated bill has `entry_id` NULL (it posts nothing), so the `entry_id IS NOT NULL`
   // filter would exclude it and `ap_control` would report the whole migrated position as a
   // reconciliation gap forever. Migrated bills join this sum through `origin = 'migrated'`; their
@@ -700,33 +1043,83 @@ export function workspaceBaseOpenMinor(ctx: WorkspaceContext, asOf: string): num
       `SELECT vb.*, re.date AS reversal_date
          FROM vendor_bill vb
          LEFT JOIN journal_entry re ON re.id = vb.reversal_entry_id AND re.workspace_id = vb.workspace_id
-        WHERE vb.workspace_id = ? AND (vb.entry_id IS NOT NULL OR vb.origin = 'migrated')`,
+        WHERE vb.workspace_id = ? AND (vb.entry_id IS NOT NULL OR vb.origin = 'migrated') AND (? IS NULL OR vb.currency <> ?)`,
     )
-    .all(ctx.workspaceId) as (VendorBillRow & { reversal_date: string | null })[];
-  let total = 0;
+    .all(ctx.workspaceId, notIn ?? null, notIn ?? null) as (VendorBillRow & { reversal_date: string | null })[];
+  const out: { row: VendorBillRow; faceMinor: number; baseMinor: number }[] = [];
   for (const row of rows) {
-    const basePayable = row.base_payable_minor;
-    if (basePayable === null || row.payable_minor === 0) continue;
-    // A migrated bill that was cancelled (voided) posts nothing and carries no reversal, so it simply
-    // stops being open the moment its status is 'void'. A native voided bill nets to zero through the
-    // reversal-date arithmetic below instead.
-    // D237 (kr-use-migrated-void): a migrated bill written off since D237 carries the write-off entry as its
-    // `reversal_entry_id` (Dr 2000), so it nets through the reversal-date arithmetic below exactly like a
-    // native void. Only a migrated bill voided BEFORE D237 (no entry, the gap the row fixed) is skipped.
-    if (row.origin === 'migrated' && row.status === 'void' && row.reversal_entry_id === null) continue;
-    let open = 0;
-    if (row.bill_date <= asOf) {
-      const paidMinor = settledOnVendorBill(ctx, row.id, asOf);
-      // The same proportional rule `mapBill` applies: the settled share comes off the BOOKED base.
-      open += basePayable - Math.round((basePayable * paidMinor) / row.payable_minor);
-    }
-    if (row.reversal_date !== null && row.reversal_date <= asOf) {
-      open -= basePayable;
-    }
-    total += open;
+    if (bookedPayableOf(row) === null) continue;
+    const { faceMinor, baseMinor } = billOpenOn(ctx, row, asOf);
+    if (faceMinor !== 0 || baseMinor !== 0) out.push({ row, faceMinor, baseMinor });
   }
-  // D237 / A49: a posted supplier credit is a debit on 2000, so its open part offsets the open bills.
-  return total - workspaceOpenCreditMinor(ctx, asOf);
+  return out;
+}
+
+/**
+ * What one posted or carried-over bill holds open on the day. Below zero while a payment outlives the bill: it was voided
+ * with a date before that payment's reversal, and 2000 stands at what was paid until then.
+ */
+export function billOpenOn(ctx: WorkspaceContext, row: VendorBillRow & { reversal_date: string | null }, asOf: string): { faceMinor: number; baseMinor: number } {
+  if (row.payable_minor === 0) return { faceMinor: 0, baseMinor: 0 };
+  // A migrated bill that was cancelled (voided) posts nothing and carries no reversal, so it simply
+  // stops being open the moment its status is 'void'. A native voided bill nets to zero through the
+  // reversal-date arithmetic below instead.
+  // D237 (kr-use-migrated-void): a migrated bill written off since D237 carries the write-off entry as its
+  // `reversal_entry_id` (Dr 2000), so it nets through the reversal-date arithmetic below exactly like a
+  // native void. Only a migrated bill voided BEFORE D237 (no entry, the gap the row fixed) is skipped.
+  if (row.origin === 'migrated' && row.status === 'void' && row.reversal_entry_id === null) return { faceMinor: 0, baseMinor: 0 };
+  let faceMinor = 0;
+  let baseMinor = 0;
+  if (row.bill_date <= asOf) {
+    const paidMinor = settledOnVendorBill(ctx, row.id, asOf);
+    faceMinor += row.payable_minor - paidMinor;
+    baseMinor += openBaseOf(ctx, row, paidMinor, asOf);
+  }
+  if (row.reversal_date !== null && row.reversal_date <= asOf) {
+    if (row.origin === 'migrated') {
+      // A carried-over bill may be written off part settled: its entry took only the rest off 2000. In the book currency
+      // that entry says the rest itself, whatever had settled the bill. In a foreign currency the row says it; one written off
+      // before the row kept it was settled by payments alone, as a credit or a prepayment existed in the book currency only.
+      const restBaseMinor = movedOffPayable(ctx, row.reversal_entry_id as string);
+      faceMinor -= row.currency === baseCurrencyOf(ctx) ? restBaseMinor : (row.written_off_minor ?? row.payable_minor - paidBeforeWriteOff(ctx, row));
+      baseMinor -= restBaseMinor;
+    } else {
+      faceMinor -= row.payable_minor;
+      baseMinor -= bookedPayableOf(row) ?? 0;
+    }
+  }
+  return { faceMinor, baseMinor };
+}
+
+/**
+ * D286 (op-tie-date, critic r1): the supplier bills open AS OF `asOf`, in each bill's own currency (the figure the
+ * payable open-item list shows), for G20's parallel run. A bill counts when it is dated on or before `asOf`, was not
+ * voided or reversed by then, and was not fully settled by then: a payment after `asOf` leaves it open on that day,
+ * the way the AR side reads A16 with `asOf`. The same membership as `workspaceBaseOpenMinor`, migrated bills included.
+ * `ids` names the counted bills, newest first: A26's month-end checklist drills to them.
+ */
+export function openPayablesAsOf(ctx: WorkspaceContext, asOf: string): { count: number; totalMinor: number; ids: string[] } {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT vb.*, re.date AS reversal_date
+         FROM vendor_bill vb
+         LEFT JOIN journal_entry re ON re.id = vb.reversal_entry_id AND re.workspace_id = vb.workspace_id
+        WHERE vb.workspace_id = ? AND vb.bill_date <= ? AND (vb.entry_id IS NOT NULL OR vb.origin = 'migrated')
+        ORDER BY vb.bill_date DESC, vb.rowid DESC`,
+    )
+    .all(ctx.workspaceId, asOf) as (VendorBillRow & { reversal_date: string | null })[];
+  const ids: string[] = [];
+  let totalMinor = 0;
+  for (const row of rows) {
+    if (row.payable_minor === 0) continue;
+    if (row.origin === 'migrated' && row.status === 'void' && row.reversal_entry_id === null) continue;
+    if (row.reversal_date !== null && row.reversal_date <= asOf) continue;
+    const open = row.payable_minor - settledOnVendorBill(ctx, row.id, asOf);
+    if (open <= 0) continue;
+    ids.push(row.id);
+    totalMinor += open;
+  }
+  return { count: ids.length, totalMinor, ids };
 }
 
 /** One bill in full, with the payments that settled it. */
@@ -741,7 +1134,7 @@ export function getVendorBill(ctx: WorkspaceContext, input: { vendorBillId: stri
 
   const payments = ctx.store.db
     .prepare(
-      `SELECT p.id, p.date, p.direction, p.status, p.currency, a.amount_minor, a.payment_amount_minor
+      `SELECT p.id, p.date, p.direction, p.status, p.currency, a.amount_minor, a.payment_amount_minor, a.bank_charge_minor
          FROM payment_allocation a
          JOIN payment p ON p.id = a.payment_id AND p.workspace_id = ?
         WHERE a.workspace_id = ? AND a.target_kind = 'vendor_bill' AND a.target_id = ?
@@ -755,6 +1148,7 @@ export function getVendorBill(ctx: WorkspaceContext, input: { vendorBillId: stri
     currency: string;
     amount_minor: number;
     payment_amount_minor: number;
+    bank_charge_minor: number;
   }[];
 
   return ok({
@@ -769,6 +1163,7 @@ export function getVendorBill(ctx: WorkspaceContext, input: { vendorBillId: stri
       currency: p.currency,
       amountMinor: p.amount_minor,
       paymentAmountMinor: p.payment_amount_minor,
+      ...(p.bank_charge_minor > 0 ? { bankChargeMinor: p.bank_charge_minor } : {}),
     })),
   });
 }

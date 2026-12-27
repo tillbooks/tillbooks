@@ -545,27 +545,49 @@ function equalPayoutsFile() {
 }
 const transferTo1095 = (t, amountMinor) => ({ kind: 'accounts', legs: [{ accountId: t.acc('1095'), amountMinor }] });
 
-test('[INVARIANT critic F4] two equal payouts: the lines book as transfers with a warning, and both sales reach the open-events Pendenz', () => {
+test('[INVARIANT critic F4] two equal payouts (A42 section 19, P7 with the pick): more lines than payouts is a pick that ends the ladder; booked as transfers by a person they warn, and the sales reach the open-events Pendenz', () => {
   const { t } = payoutWorld({ file: equalPayoutsFile() });
   const lines = importLines(t, { statementId: 'F4A', from: '2026-10-01', to: '2026-10-31', entries: [
     { ref: 'L1', amountMinor: 4900, cd: 'CRDT', name: 'Zahlfix Payments', ustrd: 'Auszahlung po_a1', date: '2026-10-07' },
     { ref: 'L2', amountMinor: 4900, cd: 'CRDT', name: 'Zahlfix Payments', ustrd: 'Auszahlung po_a2', date: '2026-10-08' },
+    { ref: 'L3', amountMinor: 4900, cd: 'CRDT', name: 'Zahlfix Payments', ustrd: 'Auszahlung', date: '2026-10-09' },
   ] }).lines;
-  assert.notEqual(proposalOf(t, lines.L1).reasonCode, 'payout_breakdown', 'several payouts match: the person picks');
+  for (const k of ['L1', 'L2', 'L3']) {
+    const p = proposalOf(t, lines[k]);
+    assert.deepEqual([p.reasonCode, p.target, p.reasonParams.refused, p.reasonParams.pickReason], ['payout_breakdown', null, 'payout_pick', 'more_lines'], `${k}: three lines for two payouts, the person picks`);
+  }
   // While a matching line is still open the events wait for it.
   const later = t.at('2026-12-20T10:00:00.000Z');
   assert.deepEqual(openEventsOf(later), []);
+  // A person is not stopped from booking a pick line as something else: it warns, as before.
   for (const k of ['L1', 'L2']) {
     const booked = must(bookBankLine(t.ctx, { bankTxnId: lines[k], target: transferTo1095(t, 4900), idempotencyKey: `f4a-${k}` }));
     assert.ok(booked.warnings.includes('payout_events_left_open'), `${k}: the answer warns`);
     assert.ok(booked.payoutEventsLeftOpen.length >= 1);
   }
+  must(bookBankLine(t.ctx, { bankTxnId: lines.L3, target: { kind: 'accounts', legs: [{ accountId: t.acc('3400'), amountMinor: 4900 }] }, idempotencyKey: 'f4a-L3' }));
   const [open] = openEventsOf(later);
   assert.ok(open !== undefined, 'the open-events Pendenz offers them');
   assert.deepEqual(open.plan.members.filter((m) => m.outcome === 'booked').map((m) => m.eventId).sort(), ['kw:sale:a1', 'kw:sale:a2']);
   must(bookSettlementPayout(later, { ...SRC, throughDay: open.throughDay, planSha256: open.plan.planSha256, idempotencyKey: 'f4a-open' }));
   assert.equal(outputVat(t, Q4), 734, 'both sales booked once');
   assert.equal(clearing(t), 0, 'the transfers and the sales meet on the clearing account');
+});
+
+test('[INVARIANT A42 section 19] two equal payouts and their two lines: each line is proposed its own payout in the order of the days, and both book with their sale once', () => {
+  const { t } = payoutWorld({ file: equalPayoutsFile() });
+  const lines = importLines(t, { statementId: 'F4D', from: '2026-10-01', to: '2026-10-08', entries: [
+    { ref: 'L1', amountMinor: 4900, cd: 'CRDT', name: 'Zahlfix Payments', ustrd: 'Auszahlung po_a1', date: '2026-10-07' },
+    { ref: 'L2', amountMinor: 4900, cd: 'CRDT', name: 'Zahlfix Payments', ustrd: 'Auszahlung po_a2', date: '2026-10-08' },
+  ] }).lines;
+  assert.deepEqual(['L1', 'L2'].map((k) => proposalOf(t, lines[k]).reasonParams.payoutEventId), ['po_a1', 'po_a2']);
+  for (const k of ['L1', 'L2']) {
+    const p = proposalOf(t, lines[k]);
+    assert.equal(p.certainty, 'check');
+    must(bookBankLine(t.ctx, { bankTxnId: lines[k], target: p.target, idempotencyKey: `f4d-${k}` }));
+  }
+  assert.equal(outputVat(t, Q4), 734, 'both sales booked once');
+  assert.equal(clearing(t), 0, 'nothing rests on the clearing account');
 });
 
 test('[INVARIANT critic F4] a payout line booked as a plain transfer, or by a Buchungsregel, warns and leaves its events open, not stranded', () => {

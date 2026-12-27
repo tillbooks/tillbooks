@@ -44,6 +44,7 @@ import { withApproving } from '../../dist/core/agent/approving.js';
 import { pullSettlement } from '../../dist/core/settlement/index.js';
 import { assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
 import { settlementWorld, templateKinds, must, refused, SYSTEM, PROCESSOR } from '../settlement/support.mjs';
+import { registerAccessGate } from '../../dist/core/access/accessGate.js';
 
 afterEach(assertClaimInvariantHolds);
 
@@ -237,10 +238,13 @@ test('the families setting is a person\'s: the agent only proposes it; a value o
   assert.equal(proposed.drafted, true, JSON.stringify(proposed));
   assert.equal(proposed.reason, 'person_only');
   assert.equal(w.store.db.prepare("SELECT COUNT(*) AS n FROM workspace_setting WHERE workspace_id = ? AND key = 'agent.decide_proposals_families'").get(w.ws).n, 0, 'not applied');
-  for (const bad of ['bank,bank', 'stock', 'none,bank', '']) {
+  for (const bad of ['bank,bank', 'stock', 'none,bank']) {
     const r = rest(w.studio, 'settings_set', { workspaceId: w.ws, key: 'agent.decide_proposals_families', value: bad, reason: 'x', idempotencyKey: `p4a-bad-${bad}` });
     assert.equal(r.ok, false, `${bad}: ${JSON.stringify(r)}`);
   }
+  // The empty list names no family, as `none` does: it narrows, and is no missing field.
+  setting(w, 'agent.decide_proposals_families', '');
+  assert.equal(grantFamiliesInForce(makeContext(w.store, { workspaceId: w.ws, actor: 'agent', clock: w.clock, ids: w.ids })).size, 0);
   // `none` narrows the grant to nothing: even a bank decision then waits (rejecting is not affected).
   setting(w, 'agent.decide_proposals_families', 'none');
   const ctx = makeContext(w.store, { workspaceId: w.ws, actor: 'agent', clock: w.clock, ids: w.ids });
@@ -346,6 +350,7 @@ test(`[GUARD in-tx] closing the settlement family while the agent's approval run
   openSettlement(w);
   const ctx = makeContext(w.store, { workspaceId: w.ws, actor: 'agent', clock: w.clock, ids: w.ids });
   const other = new Database(location);
+  registerAccessGate(other); // a raw connection to a store file: the access triggers call it
   let closed = 0;
   const invoke = (tool, payload, actor) => {
     // The other process closes the family after the approval's checks and before the act opens its transaction.
@@ -782,6 +787,7 @@ test('[M5b] the reach is re-read at the status flip: an act that commits no tran
   openSettlement(w);
   const ctx = makeContext(w.store, { workspaceId: w.ws, actor: 'agent', clock: w.clock, ids: w.ids });
   const other = new Database(location);
+  registerAccessGate(other); // a raw connection to a store file: the access triggers call it
   // An act that answers from a memo and writes nothing (a spent key): only the flip's transaction reads the reach.
   const invoke = () => {
     other.prepare("UPDATE workspace_setting SET value_json = '\"bank\"' WHERE workspace_id = ? AND key = 'agent.decide_proposals_families'").run(w.ws);

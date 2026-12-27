@@ -12,7 +12,7 @@
  *    "nothing eligible".
  *  - an-run-yearly: a book that closes once a year needed twelve monthly runs.
  *
- * The rule now: a run names a PERIOD (`YYYY-MM`, `YYYY-Qn` or `YYYY`), and for every asset it charges
+ * The rule now: a run names a PERIOD (`YYYY-MM`, `YYYY-Qn`, or the business year `YYYY` or `YYYY/YY`), and for every asset it charges
  * each month from the asset's NEXT DUE month to the period's last month, month by month through the
  * same H03 engine, summed into one line. The next due month is the month after the last charged one,
  * or, for an asset never charged, its depreciation start month (an-stamm-in-service; the purchase date
@@ -23,17 +23,22 @@
  *
  * The amounts stay H03's. This module adds no arithmetic beyond summing and the two inputs the engine
  * already understands (the first month's days in service, and for a degressive asset the book value at
- * the start of the calendar year, so the Merkblatt A 1995 rate is taken on the year's opening value).
- * Pure apart from two reads; it never writes.
+ * the start of the business year, so the Merkblatt A 1995 rate is taken on the year's opening value).
+ * Reads only; it never writes.
  */
 
 import type { WorkspaceContext } from '../context.js';
-import { calculateDepreciation, nextPeriod, daysInPeriod, isPeriod } from './depreciation/engine.js';
-import type { AssetSnapshot, CalcContext } from './depreciation/types.js';
+import { err } from '../result.js';
+import type { Err } from '../result.js';
+import { businessYearOf, calculateDepreciation, nextPeriod, daysInPeriod, isPeriod } from './depreciation/engine.js';
+import type { AssetSnapshot, CalcContext, DepreciationResult } from './depreciation/types.js';
+import { fiscalYearStartOf } from '../ledger/periods.js';
 import { getSetting } from '../settings/settings.js';
+import type { AtSplit } from './splitHistory.js';
+import { NOW, monthsShift, openingOf, postedLines, shareOf, splitOrigin, splitsOf } from './splitHistory.js';
 
 export interface PeriodRange {
-  /** The period as the caller named it: `2026-03`, `2026-Q1` or `2026`. */
+  /** The period as the caller named it: `2026-03`, `2026-Q1`, `2026`, or `2026/27` where the business year is not the calendar's. */
   label: string;
   kind: 'month' | 'quarter' | 'year';
   /** First and last month the period covers, `YYYY-MM`. */
@@ -43,27 +48,77 @@ export interface PeriodRange {
 
 const QUARTER_RE = /^(\d{4})-Q([1-4])$/;
 const YEAR_RE = /^(\d{4})$/;
+const PAIR_RE = /^(\d{4})\/(\d{2})$/;
 
-/** Parse a run period. Undefined for anything else (the caller answers `invalid_period`). */
-export function parseRunPeriod(p: unknown): PeriodRange | undefined {
+/** A month or a quarter, which mean the same in every company. A year does not: `askedRunPeriod` and `storedRunPeriod`. */
+export function parseMonthOrQuarter(p: unknown): PeriodRange | undefined {
   if (typeof p !== 'string') return undefined;
   if (isPeriod(p)) return { label: p, kind: 'month', start: p, end: p };
   const q = QUARTER_RE.exec(p);
-  if (q !== null) {
-    const y = q[1] as string;
-    const n = Number(q[2]);
-    const first = String(n * 3 - 2).padStart(2, '0');
-    const last = String(n * 3).padStart(2, '0');
-    return { label: p, kind: 'quarter', start: `${y}-${first}`, end: `${y}-${last}` };
-  }
-  const y = YEAR_RE.exec(p);
-  if (y !== null) return { label: p, kind: 'year', start: `${y[1]}-01`, end: `${y[1]}-12` };
-  return undefined;
+  if (q === null) return undefined;
+  const y = q[1] as string;
+  const n = Number(q[2]);
+  return { label: p, kind: 'quarter', start: `${y}-${String(n * 3 - 2).padStart(2, '0')}`, end: `${y}-${String(n * 3).padStart(2, '0')}` };
 }
 
-/** The last month a run's period covers. A pre-D241 run names one month, so its period is the answer. */
-export function periodEndOf(period: string): string {
-  return parseRunPeriod(period)?.end ?? period;
+const calendarYear = (year: number): PeriodRange => ({ label: String(year), kind: 'year', start: `${year}-01`, end: `${year}-12` });
+
+/** What a run row says it covers: the months it was made for, whatever the company's business year is. */
+export interface StoredRunPeriod {
+  period: string;
+  period_start: string | null;
+  period_end: string | null;
+}
+
+/** The months of a run that exists, read off its row and never off its name: «2026» of an earlier version is January to
+ * December in every company. Only runs of one month were made before the months were stored. */
+export function storedRunPeriod(row: StoredRunPeriod): PeriodRange {
+  const kind = isPeriod(row.period) ? 'month' : QUARTER_RE.test(row.period) ? 'quarter' : 'year';
+  return { label: row.period, kind, start: row.period_start ?? row.period, end: row.period_end ?? row.period };
+}
+
+/** The business year that starts in `year`, as whole months; `undefined` where it does not start on the first of a month. */
+function businessYearRange(start: string, year: number): PeriodRange | undefined {
+  if (!start.endsWith('-01')) return undefined;
+  if (start === '01-01') return calendarYear(year);
+  const first = `${year}-${start.slice(0, 2)}`;
+  return { label: `${year}/${String((year + 1) % 100).padStart(2, '0')}`, kind: 'year', start: first, end: previousPeriod(`${year + 1}-${start.slice(0, 2)}`) };
+}
+
+/** Does the business year end within this quarter, before its last month? */
+const crossesYearEnd = (start: string, quarter: PeriodRange): boolean => {
+  const firstMonth = start.slice(0, 2);
+  return firstMonth > quarter.start.slice(5) && firstMonth <= quarter.end.slice(5);
+};
+
+const PERIOD_FORMS = ['YYYY-MM', 'YYYY-Qn', 'YYYY', 'YYYY/YY'];
+
+/**
+ * THE period a caller names for a run, a preview or the private share. A year is the company's business year: `2026` where
+ * that is the calendar's, `2026/27` where it is not. Each is refused in the other company with the names that could be
+ * meant and their months, because a name that changes its meaning silently would book half a year on the wrong side.
+ * A quarter the closing date falls into is refused: its run would post in the next business year.
+ */
+export function askedRunPeriod(ctx: WorkspaceContext, p: unknown): PeriodRange | Err {
+  const refused = (more: Record<string, unknown> = {}): Err => err('invalid_period', { period: p, allowed: PERIOD_FORMS, ...more });
+  const start = fiscalYearStartOf(ctx);
+  const plain = parseMonthOrQuarter(p);
+  if (plain !== undefined) {
+    if (plain.kind === 'month') return plain;
+    if (!start.endsWith('-01')) return refused({ reason: 'months_only', fiscalYearStart: start });
+    return crossesYearEnd(start, plain) ? refused({ reason: 'crosses_closing_date', fiscalYearStart: start }) : plain;
+  }
+  if (typeof p !== 'string') return refused();
+  const year = YEAR_RE.exec(p);
+  const pair = PAIR_RE.exec(p);
+  if (pair !== null && (Number(pair[1]) + 1) % 100 !== Number(pair[2])) return refused();
+  const first = year === null ? (pair === null ? undefined : Number(pair[1])) : Number(year[1]);
+  if (first === undefined) return refused();
+  const own = businessYearRange(start, first);
+  if (own === undefined) return refused({ reason: 'months_only', fiscalYearStart: start });
+  if (own.label === p) return own;
+  const meant = (year === null ? [first, first + 1] : [first - 1, first]).flatMap((y) => businessYearRange(start, y) ?? []);
+  return refused({ reason: 'name_of_the_business_year', fiscalYearStart: start, meant: meant.map((r) => ({ period: r.label, start: r.start, end: r.end })) });
 }
 
 /** The months from `from` to `to`, both inclusive, `YYYY-MM`. Empty when from > to. */
@@ -77,7 +132,22 @@ export function monthsFrom(from: string, to: string): string[] {
   return out;
 }
 
-export interface SpanAssetRow {
+/** The terms of an asset whose life, method or total was corrected in use. Required, so a row type that leaves one out
+ * does not compile: without them a projection silently reads as if nothing had been corrected. */
+export interface AssetTerms {
+  units_made_before: number | null;
+  life_started_on: string | null;
+  units_corrected: number | null;
+  life_from: string | null;
+  charge_from: string | null;
+  depreciation_start_date: string | null;
+  year_shift_year: string | null;
+  year_shift_rappen: number | null;
+  /** A refund being planned, not written yet, at each split behind the asset (`monthsShift`). */
+  planned_refund?: AtSplit[];
+}
+
+export interface SpanAssetRow extends AssetTerms {
   id: string;
   workspace_id: string;
   status: string;
@@ -91,7 +161,6 @@ export interface SpanAssetRow {
   last_depreciation_period: string | null;
   declining_rate_bp: number | null;
   total_estimated_units: number | null;
-  depreciation_start_date?: string | null;
 }
 
 export type ProRataSetting = 'full_period' | 'actual_days' | 'next_month';
@@ -131,32 +200,27 @@ export function startMonth(a: SpanAssetRow, proRata: ProRataSetting): string {
   return proRata === 'next_month' ? nextPeriod(m) : m;
 }
 
-/** An opening balance (H07, D132) carries the accumulated depreciation up to its cutover date, so an
- * opened asset never charged since resumes in the month after the cutover's last day: a cutover on
- * 31.12.2025 resumes in 2026-01, one on 01.01.2026 in 2026-01. Null when the asset has no opening. */
-function openingResumeMonth(ctx: WorkspaceContext, assetId: string): string | null {
-  const row = ctx.store.db
-    .prepare(
-      `SELECT o.date AS d FROM asset_transaction o
-        WHERE o.workspace_id = ? AND o.asset_id = ? AND o.type = 'opening'
-          AND NOT EXISTS (SELECT 1 FROM asset_transaction r WHERE r.workspace_id = o.workspace_id
-                           AND r.source_document_type = 'asset_transaction' AND r.source_document_id = o.id)
-        ORDER BY o.date DESC LIMIT 1`,
-    )
-    .get(ctx.workspaceId, assetId) as { d: string } | undefined;
-  if (row === undefined) return null;
-  const month = row.d.slice(0, 7);
+/** An opening balance carries the accumulated depreciation up to its cutover date, so an opened asset never charged
+ * since (and a part of it) resumes in the month after the cutover's last day: a cutover on 31.12.2025 resumes in
+ * 2026-01, one on 01.01.2026 in 2026-01. Null when the asset has no opening. */
+export function openingResumeMonth(ctx: WorkspaceContext, assetId: string): string | null {
+  const row = openingOf(ctx, assetId);
+  if (row === null) return null;
+  const month = row.date.slice(0, 7);
   const lastDay = `${month}-${String(daysInPeriod(month)).padStart(2, '0')}`;
-  return row.d >= lastDay ? nextPeriod(month) : month;
+  return row.date >= lastDay ? nextPeriod(month) : month;
 }
 
 /** The asset's next due month: the month after its last charged one, else its start month (or the
- * opening cutover's resume month, whichever is later). */
+ * opening cutover's resume month, whichever is later). A change that left out months without a charge starts later still
+ * (`charge_from`). */
 export function nextDueMonth(ctx: WorkspaceContext, a: SpanAssetRow, proRata: ProRataSetting): string {
-  if (a.last_depreciation_period !== null) return nextPeriod(a.last_depreciation_period);
+  const from = typeof a.charge_from === 'string' ? a.charge_from : '';
+  const later = (m: string): string => (from > m ? from : m);
+  if (a.last_depreciation_period !== null) return later(nextPeriod(a.last_depreciation_period));
   const start = startMonth(a, proRata);
   const resume = openingResumeMonth(ctx, a.id);
-  return resume !== null && resume > start ? resume : start;
+  return later(resume !== null && resume > start ? resume : start);
 }
 
 /** A posted run line as the month attribution reads it (an-ch-nachholung, critic 25.11 P1). */
@@ -193,7 +257,7 @@ export function lineMonthAmounts(row: LineMonthsRow): Array<[string, number]> {
       // fall through to the even spread: a split that does not parse or does not add up is not trusted
     }
   }
-  const end = row.period_end ?? periodEndOf(row.period);
+  const end = row.period_end ?? row.period;
   const from = typeof row.from_period === 'string' && isPeriod(row.from_period) ? row.from_period : end;
   const n = typeof row.months === 'number' && row.months > 1 ? row.months : 1;
   const months = monthsFrom(from, end).slice(0, n);
@@ -202,18 +266,42 @@ export function lineMonthAmounts(row: LineMonthsRow): Array<[string, number]> {
   return months.map((m, i) => [m, i === months.length - 1 ? amount - each * (months.length - 1) : each]);
 }
 
+export function previousPeriod(month: string): string {
+  const [year, n] = [Number(month.slice(0, 4)), Number(month.slice(5, 7))];
+  return n === 1 ? `${year - 1}-12` : `${month.slice(0, 5)}${String(n - 1).padStart(2, '0')}`;
+}
+
+/** The run period a month belongs to under `assets.run_frequency`: the month itself, its quarter or its business
+ * year. A month of that period is not skipped yet, because its own run still charges it. Where no quarter or year can be
+ * run (`askedRunPeriod`), its months are. */
+export function runPeriodOf(ctx: WorkspaceContext, month: string): PeriodRange {
+  const alone: PeriodRange = { label: month, kind: 'month', start: month, end: month };
+  const frequency = getSetting<string>(ctx, 'assets.run_frequency');
+  const start = fiscalYearStartOf(ctx);
+  if (frequency === 'yearly') return businessYearRange(start, Number(businessYearOf(month, start))) ?? alone;
+  if (frequency !== 'quarterly') return alone;
+  const quarter = askedRunPeriod(ctx, `${month.slice(0, 4)}-Q${Math.ceil(Number(month.slice(5, 7)) / 3)}`);
+  return 'ok' in quarter ? alone : quarter;
+}
+
 /** What posted (not reversed) run lines charged this asset in the months `from` to `to`, inclusive,
- * attributed month by month (`lineMonthAmounts`). §H-TENANT: one workspace-scoped read. */
-export function chargedInMonths(ctx: WorkspaceContext, assetId: string, from: string, to: string): number {
+ * attributed month by month (`lineMonthAmounts`); `since` and `until` keep to the runs posted between two places in
+ * the asset's history. §H-TENANT: one workspace-scoped read. */
+export function chargedInMonths(ctx: WorkspaceContext, assetId: string, from: string, to: string, since?: number, until?: number): number {
   const rows = ctx.store.db
     .prepare(
       `SELECT l.amount_rappen, l.from_period, l.months, l.month_amounts, r.period, r.period_end
          FROM asset_depreciation_line l
          JOIN asset_depreciation_run r ON r.id = l.run_id AND r.workspace_id = l.workspace_id
         WHERE l.workspace_id = ? AND l.asset_id = ? AND r.status = 'posted'
-          AND COALESCE(l.from_period, r.period_end, r.period) <= ? AND COALESCE(r.period_end, r.period) >= ?`,
+          AND COALESCE(l.from_period, r.period_end, r.period) <= ? AND COALESCE(r.period_end, r.period) >= ?${
+            until === undefined
+              ? ''
+              : ` AND EXISTS (SELECT 1 FROM asset_transaction d WHERE d.workspace_id = l.workspace_id AND d.asset_id = l.asset_id
+                                AND d.journal_entry_id = r.journal_entry_id AND d.rowid > ? AND d.rowid < ?)`
+          }`,
     )
-    .all(ctx.workspaceId, assetId, to, from) as LineMonthsRow[];
+    .all(ctx.workspaceId, assetId, to, from, ...(until === undefined ? [] : [since ?? 0, until])) as LineMonthsRow[];
   let total = 0;
   for (const row of rows) {
     for (const [m, amount] of lineMonthAmounts(row)) if (m >= from && m <= to) total += amount;
@@ -221,12 +309,29 @@ export function chargedInMonths(ctx: WorkspaceContext, assetId: string, from: st
   return total;
 }
 
-/** What posted runs already charged this asset in the MONTHS of calendar year `year` (the base for a
+/** What posted runs already charged this asset in the MONTHS of business year `year` (the base for a
  * degressive year-opening value). A line is split by its months, never booked whole into the year its
  * run ends in: a catch-up of November and December run in February leaves those two months in the
  * earlier year (critic 25.11 P1). Reversed runs do not count. */
-function chargedInYear(ctx: WorkspaceContext, assetId: string, year: string): number {
-  return chargedInMonths(ctx, assetId, `${year}-01`, `${year}-12`);
+export function chargedInYear(ctx: WorkspaceContext, assetId: string, year: string, yearStart: string, until: number = NOW): number {
+  const first = `${year}-${yearStart.slice(0, 2)}`;
+  return chargedShare(ctx, assetId, first, monthsFrom(first, `${Number(year) + 1}-12`)[11]!, until);
+}
+
+/** What the months `from` to `to` charged for the cost the asset holds, reading its history up to `until`: a split
+ * takes its share of the charges before it along, as it takes its share of the accumulated depreciation. */
+function chargedShare(ctx: WorkspaceContext, assetId: string, from: string, to: string, until: number): number {
+  const splits = splitsOf(ctx, assetId, until);
+  const origin = splitOrigin(ctx, assetId);
+  if (origin === null && splits.length === 0 && until === NOW) return chargedInMonths(ctx, assetId, from, to);
+  let total = origin === null ? 0 : shareOf(chargedShare(ctx, origin.assetId, from, to, origin.at), origin.part, origin.whole);
+  let since = 0;
+  for (const s of [...splits, { at: until, part: 0, whole: 1 }]) {
+    total += chargedInMonths(ctx, assetId, from, to, since, s.at);
+    total -= shareOf(total, s.part, s.whole);
+    since = s.at;
+  }
+  return total;
 }
 
 export interface SpanPlan {
@@ -243,11 +348,117 @@ export interface SpanPlan {
   /** What each charged month carries, `YYYY-MM` to Rappen; sums to `amountRappen`. Stored on the line
    * so a reader can attribute a multi-month line to its months (`lineMonthAmounts`). */
   monthAmounts: Record<string, number>;
+  /** How the months were charged, for `asset_charge_terms`: the first month after a Sofortabschreibung's share, and the
+   * opening value of the year each degressive month ran on (null: the running book value). */
+  valueFrom: string | null;
+  openingBase: Record<string, number> | null;
+  /** The engine's own answer for the last month it charged (for the last one asked when it charged none), for the
+   * figures and the words beside the amount. */
+  last?: DepreciationResult;
+}
+
+/**
+ * What the engine is told about a month beside the asset, by the settings of a run: the days of the start month, the
+ * share of the Sofortabschreibung, the year-opening base of a degressive charge. The ONE place these are read, so the
+ * run, the preview, the schedule and the forecast cannot name two figures for one month. Ask the months in order: the
+ * year base is taken from `nbv`, the book value before the month.
+ */
+export function monthContext(ctx: WorkspaceContext, a: SpanAssetRow, opts: SpanOptions): (month: string, nbv: number) => CalcContext {
+  const start = startMonth(a, opts.proRata);
+  const startDate = depreciationStartDate(a);
+  const businessYearStart = fiscalYearStartOf(ctx);
+  const yearOf = (m: string): string => businessYearOf(m, businessYearStart);
+  const charged = new Set(a.depreciation_method === 'immediate' ? monthsWrittenOff(ctx, a).map(yearOf) : []);
+  let asked: { month: string; nbv: number } | null = null;
+  let yearBase: { year: string; base: number } | null = null;
+  return (m, nbv) => {
+    // The month asked for before this one charged something: its year is one too.
+    if (asked !== null && nbv < asked.nbv) charged.add(yearOf(asked.month));
+    asked = { month: m, nbv };
+    const chargedYears = { first: [...charged].sort()[0] ?? null, thisOne: charged.has(yearOf(m)) };
+    const calc: CalcContext = { period: m, immediatePctBp: opts.immediatePctBp, immediateYears: opts.immediateYears, chargedYears, businessYearStart };
+    if (opts.proRata === 'actual_days' && m === start && startDate.slice(0, 7) === m) {
+      calc.proRata = 'actual_days';
+      calc.daysInService = daysInPeriod(m) - Number(startDate.slice(8, 10)) + 1;
+    }
+    if ((a.depreciation_method === 'declining_balance' || a.depreciation_method === 'immediate') && opts.decliningBase === 'year_opening') {
+      const year = businessYearOf(m, businessYearStart);
+      if (yearBase === null || yearBase.year !== year) {
+        // The year's opening value: today's book value plus what this year already charged (posted
+        // runs before this line, and this line's own earlier months of the same year).
+        const before: number = yearBase === null ? chargedInYear(ctx, a.id, year, businessYearStart) : 0;
+        // A refund that took charges of this year back (US-H02.14) took them out of the book value already.
+        const back = yearBase === null && a.year_shift_year === year ? (a.year_shift_rappen ?? 0) : 0;
+        yearBase = { year, base: nbv + before - back };
+      }
+      calc.decliningBaseRappen = yearBase.base;
+    }
+    return calc;
+  };
+}
+
+/**
+ * The months in which an asset was depreciated, from what the book holds: the posted run lines, the asset's it was split
+ * from too, and what it was taken over with, from the month its life started to the one before it resumes. The book does
+ * not say by which method that was, so each of them counts (`year-end-paper-immediate-share.md`).
+ * `until`: only what was booked before that place in the asset's history.
+ */
+export function monthsWrittenOff(ctx: WorkspaceContext, a: SpanAssetRow, until: number = NOW): string[] {
+  const months = postedLines(ctx, a.id, until).flatMap((line) => lineMonthAmounts(line).flatMap(([month, amount]) => (amount > 0 ? [month] : [])));
+  const opening = openingOf(ctx, a.id);
+  if (opening === null || opening.accumulatedRappen <= 0) return months;
+  const last = previousPeriod(openingResumeMonth(ctx, a.id)!);
+  const start = (a.depreciation_start_date || a.life_started_on || last).slice(0, 7);
+  return [...months, ...(start < last ? monthsFrom(start, last) : [last])];
+}
+
+/** What this asset's own posted run lines carry: the units made and what they charged. A reversed run does not count.
+ * §H-TENANT: one workspace-scoped read. */
+export function unitsOnLines(ctx: WorkspaceContext, assetId: string): { units: number; amountRappen: number } {
+  const row = ctx.store.db
+    .prepare(
+      `SELECT COALESCE(SUM(l.units_produced), 0) AS units, COALESCE(SUM(l.amount_rappen), 0) AS amount
+         FROM asset_depreciation_line l
+         JOIN asset_depreciation_run r ON r.id = l.run_id AND r.workspace_id = l.workspace_id
+        WHERE l.workspace_id = ? AND l.asset_id = ? AND r.status = 'posted' AND l.units_produced IS NOT NULL`,
+    )
+    .get(ctx.workspaceId, assetId) as { units: number; amount: number };
+  return { units: row.units, amountRappen: row.amount };
+}
+
+/** The units an asset has really made (`termsBasis.ts`), or null while its total was never corrected in use. */
+export function unitsMadeOf(ctx: WorkspaceContext, a: SpanAssetRow): number | null {
+  if (a.depreciation_method !== 'units_of_production' || a.units_corrected !== 1 || typeof a.units_made_before !== 'number') return null;
+  return a.units_made_before + unitsOnLines(ctx, a.id).units;
+}
+
+/** The asset row as the engine reads it. */
+export function snapshotOf(ctx: WorkspaceContext, a: SpanAssetRow): AssetSnapshot {
+  return {
+    id: a.id,
+    workspaceId: a.workspace_id,
+    status: a.status,
+    acquisitionDate: a.acquisition_date,
+    acquisitionCostRappen: a.acquisition_cost_rappen,
+    residualValueRappen: a.residual_value_rappen,
+    usefulLifeMonths: a.useful_life_months,
+    depreciationMethod: a.depreciation_method,
+    decliningRateBp: typeof a.declining_rate_bp === 'number' ? a.declining_rate_bp : null,
+    totalEstimatedUnits: typeof a.total_estimated_units === 'number' ? a.total_estimated_units : null,
+    unitsMade: unitsMadeOf(ctx, a),
+    lifeFrom: a.life_from ?? null,
+    monthsShiftRappen:
+      a.depreciation_method === 'straight_line' && typeof a.life_from !== 'string' && typeof a.useful_life_months === 'number' ? monthsShift(ctx, a.id, a.useful_life_months, NOW, a.planned_refund === undefined ? [] : [a.planned_refund]) : 0,
+    accumulatedDeprRappen: a.accumulated_depr_rappen,
+    netBookValueRappen: a.net_book_value_rappen,
+    lastDepreciationPeriod: a.last_depreciation_period,
+  };
 }
 
 /**
  * Plan one asset's line for a run. `unitsProduced` applies to units-of-production assets, which have no
- * time basis: they are charged once, in the period's last month, so they have no gap.
+ * time basis: they are charged once, in the period's last month, so they have no gap. `daysInService` is
+ * the days of the period's last month when a person states them; it charges that month by days.
  */
 export function planSpan(
   ctx: WorkspaceContext,
@@ -255,6 +466,7 @@ export function planSpan(
   range: PeriodRange,
   opts: SpanOptions,
   unitsProduced: number | undefined,
+  daysInService?: number,
 ): SpanPlan {
   const due = nextDueMonth(ctx, a, opts.proRata);
   const isUnits = a.depreciation_method === 'units_of_production';
@@ -268,14 +480,16 @@ export function planSpan(
     gapMonths: [],
     reason,
     monthAmounts: {},
+    valueFrom: null,
+    openingBase: null,
   });
   if (from > range.end) {
-    return empty(a.last_depreciation_period !== null ? 'period_already_processed' : 'not_yet_in_service');
+    return empty(a.last_depreciation_period !== null && a.last_depreciation_period >= range.end ? 'period_already_processed' : typeof a.charge_from === 'string' && a.charge_from > range.end ? 'starts_later' : a.last_depreciation_period !== null ? 'period_already_processed' : 'not_yet_in_service');
   }
   const months = monthsFrom(from, range.end);
   const gapMonths = months.filter((m) => m < range.start);
-  const start = startMonth(a, opts.proRata);
-  const startDate = depreciationStartDate(a);
+  const contextOf = monthContext(ctx, a, opts);
+  const asset = snapshotOf(ctx, a);
 
   let accum = a.accumulated_depr_rappen;
   let nbv = a.net_book_value_rappen;
@@ -285,50 +499,34 @@ export function planSpan(
   let firstCharged: string | null = null;
   let isFinal = false;
   let reason: string | undefined;
-  let yearBase: { year: string; base: number } | null = null;
+  let answer: DepreciationResult | undefined;
   const monthAmounts: Record<string, number> = {};
+  let valueFrom: string | null = null;
+  let openingBase: Record<string, number> | null = null;
   for (const m of months) {
-    const snap: AssetSnapshot = {
-      id: a.id,
-      workspaceId: a.workspace_id,
-      status: a.status,
-      acquisitionDate: a.acquisition_date,
-      acquisitionCostRappen: a.acquisition_cost_rappen,
-      residualValueRappen: a.residual_value_rappen,
-      usefulLifeMonths: a.useful_life_months,
-      depreciationMethod: a.depreciation_method,
-      decliningRateBp: typeof a.declining_rate_bp === 'number' ? a.declining_rate_bp : null,
-      totalEstimatedUnits: typeof a.total_estimated_units === 'number' ? a.total_estimated_units : null,
-      accumulatedDeprRappen: accum,
-      netBookValueRappen: nbv,
-      lastDepreciationPeriod: last,
-    };
-    const calc: CalcContext = { period: m, immediatePctBp: opts.immediatePctBp, immediateYears: opts.immediateYears, immediateStartDate: startDate };
-    if (opts.proRata === 'actual_days' && m === start && startDate.slice(0, 7) === m) {
+    const snap: AssetSnapshot = { ...asset, accumulatedDeprRappen: accum, netBookValueRappen: nbv, lastDepreciationPeriod: last };
+    const calc = contextOf(m, nbv);
+    if (daysInService !== undefined && m === range.end) {
       calc.proRata = 'actual_days';
-      calc.daysInService = daysInPeriod(m) - Number(startDate.slice(8, 10)) + 1;
-    }
-    if ((a.depreciation_method === 'declining_balance' || a.depreciation_method === 'immediate') && opts.decliningBase === 'year_opening') {
-      const year = m.slice(0, 4);
-      if (yearBase === null || yearBase.year !== year) {
-        // The year's opening value: today's book value plus what this year already charged (posted
-        // runs before this line, and this line's own earlier months of the same year).
-        const before: number = yearBase === null ? chargedInYear(ctx, a.id, year) : 0;
-        yearBase = { year, base: nbv + before };
-      }
-      calc.decliningBaseRappen = yearBase.base;
+      calc.daysInService = daysInService;
     }
     if (isUnits && unitsProduced !== undefined) calc.unitsProduced = unitsProduced;
     const res = calculateDepreciation(snap, calc);
+    if (res.amountRappen > 0 || total === 0) answer = res;
     if (res.amountRappen <= 0) {
       reason = res.reason;
-      if (res.reason === 'already_at_residual' || res.reason === 'non_depreciable' || res.reason === 'missing_production_data') break;
+      if (res.reason === 'already_at_residual' || res.reason === 'non_depreciable' || res.reason === 'missing_production_data' || res.reason === 'missing_declining_rate') break;
       last = m;
       continue;
     }
     if (firstCharged === null) firstCharged = m;
     total += res.amountRappen;
     monthAmounts[m] = res.amountRappen;
+    const year = businessYearOf(m, calc.businessYearStart);
+    const { first } = calc.chargedYears ?? { first: null };
+    const afterShare = a.depreciation_method === 'immediate' && first !== null && Number(year) - Number(first) >= opts.immediateYears;
+    if (afterShare) valueFrom ??= m;
+    if (calc.decliningBaseRappen !== undefined && (afterShare || a.depreciation_method === 'declining_balance')) (openingBase ??= {})[m] = calc.decliningBaseRappen;
     charged += 1;
     accum += res.amountRappen;
     nbv = res.projectedNbvAfterRappen;
@@ -338,7 +536,7 @@ export function planSpan(
       break;
     }
   }
-  if (total === 0) return { ...empty(reason ?? 'zero_amount'), gapMonths };
+  if (total === 0) return { ...empty(reason ?? 'zero_amount'), gapMonths, ...(answer === undefined ? {} : { last: answer }) };
   return {
     amountRappen: total,
     fromPeriod: firstCharged,
@@ -347,5 +545,8 @@ export function planSpan(
     isFinal,
     gapMonths: gapMonths.filter((g) => firstCharged !== null && g >= firstCharged),
     monthAmounts,
+    valueFrom,
+    openingBase,
+    ...(answer === undefined ? {} : { last: answer }),
   };
 }

@@ -1,0 +1,91 @@
+/* The own fields of one record: on the form that creates it (`own-new`), and on the open one (`own-rec`). */
+
+.own-new__need {
+  color: var(--t-text-dim);
+  font-weight: 400;
+}
+
+.own-new__tick,
+.own-rec__tick {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.own-new__tick {
+  min-block-size: 36px;
+}
+
+.own-rec__group {
+  display: grid;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.own-rec__title {
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 600;
+}
+
+/* Names left, values right; every value begins on one line, whatever the longest name is. */
+.own-rec {
+  display: grid;
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
+  gap: 0 var(--t-space-2);
+  margin: 0;
+  min-width: 0;
+}
+
+.own-rec__row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+}
+
+.own-rec dt {
+  padding-block: 4px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  overflow-wrap: anywhere;
+}
+
+.own-rec dd {
+  margin: 0;
+  /* The room the open field takes to the left of its words. */
+  padding-inline-start: 8px;
+  padding-block: 2px;
+  min-width: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.own-rec .ip__text {
+  font-weight: 400;
+}
+
+.own-rec__empty {
+  color: var(--t-text-dim);
+}
+
+.own-rec__missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--t-warn);
+  font-weight: 500;
+}
+
+/* The words set the line the name stands on, not the sign or the box in front of them. */
+.own-rec__missing,
+.own-rec__tick {
+  align-items: baseline;
+}
+
+.own-rec__missing > svg,
+.own-rec__tick > input {
+  align-self: center;
+}

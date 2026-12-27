@@ -1,0 +1,30 @@
+{
+  "surfaces/LandedCosts/LandedCosts.tsx#LandedCosts:datatable:1": {
+    "what": "receipt lines to tick",
+    "role": "editor",
+    "todo": "move",
+    "loads": "all",
+    "why": "ticks through `pick`"
+  },
+  "surfaces/LandedCosts/LandedCosts.tsx#LandedCosts:datatable:2": {
+    "what": "Landkosten",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "landed_cost_list"
+  },
+  "surfaces/LandedCosts/LandedCosts.tsx#LandedCosts:datatable:3": {
+    "what": "how one cost is spread",
+    "role": "preview",
+    "todo": "move",
+    "loads": "all",
+    "why": "booked whole: sortOnly"
+  },
+  "surfaces/LandedCosts/LandedCosts.tsx#LandedCosts:rows:1": {
+    "what": "the costs being typed",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "fields, one line per cost"
+  }
+}

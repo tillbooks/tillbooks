@@ -49,7 +49,11 @@
       "gwg_identification_required": "Above the GwG limit the buyer's details and the documents are needed.",
       "void_not_same_day": "A sale of another day can only be returned.",
       "refund_exceeds_sale": "No more can come back than was sold.",
-      "reason_required": "Please give a reason."
+      "reason_required": "Please give a reason.",
+      "pos_currency_unsupported": "This item's price is in another currency. Type the price.",
+      "needs_fx_rate": "Today's rate for this item's currency is missing. Type the price.",
+      "unit_conversion_inexact": "This item's price is for another unit and does not come out to a whole Rappen. Type the price.",
+      "unit_factor_invalid": "This item's price is for a unit without a conversion. Type the price."
     }
   }
 }

@@ -113,6 +113,7 @@ import { handleRest } from '../../dist/api/rest.js';
 import { EXPLAIN_ONE_CALL_SETTING, EXPLAIN_ONE_CALL_VERBS } from '../../dist/api/explain-permission.js';
 import { ONE_CALL_SETTING, ONE_CALL_UNDER_GRANT_VERBS } from '../../dist/api/agent-gate.js';
 import { AGENT_MAY_SET_PREFS } from '../../dist/core/customization/prefDefs/index.js';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 const runAs = (deps, actor, name, input) => /** @type {any} */ (getAction(name)).run({ ...deps, actor }, input);
 const both = (deps, workspaceId, verb, input) => {
@@ -217,7 +218,7 @@ test('the persons an agent may name are people: no governed seat, no pending inv
   for (const seat of ['bot', 'agent']) assert.ok(!named.persons.includes(seat), `${seat} is a governed seat, not a person`);
   // A member row that is not accepted (an invitee has no actor yet; this clears reto's acceptance in B by hand)
   // admits nothing: refused like a stranger, on both doors.
-  deps.store.db.prepare("UPDATE workspace_member SET accepted_at = NULL WHERE workspace_id = ? AND user_id = (SELECT id FROM user WHERE actor_id = 'reto')").run(b);
+  fixtureDb(deps.store).prepare("UPDATE workspace_member SET accepted_at = NULL WHERE workspace_id = ? AND user_id = (SELECT id FROM user WHERE actor_id = 'reto')").run(b);
   for (const res of [mcp({ ...deps, actor: 'reto' }, 'prefs_get', { workspaceId: b, key: 'appearance.theme' }), handleRest('prefs_get', { workspaceId: b, key: 'appearance.theme' }, { ...deps, actor: 'reto' }).body]) {
     assert.equal(res.error, 'permission_denied', JSON.stringify(res));
   }
@@ -330,4 +331,27 @@ test('P4a re-cut critic M37: at dial auto the agent\'s own call to either settle
     assert.equal(asked.verdict, 'refuse', `${verb}: ${JSON.stringify(asked).slice(0, 200)}`);
   }
   deps.store.close();
+});
+
+// Security review (18.12.2026): a prediction never reads the filesystem. `restore_backup` names a caller-supplied
+// path; explain_permission must not open it (no read oracle, no UNC lookup, no blocking read).
+test('explain_permission on restore_backup reads nothing at a path outside the backup root, and predicts person_only for the agent', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'till-xp-fifo-'));
+  try {
+    // A FIFO where a manifest would be: any read of it blocks until a writer appears, so a prediction that read it
+    // would hang this test past its timeout instead of answering.
+    execFileSync('mkfifo', [join(dir, 'manifest.json')]);
+    const deps = freshDeps();
+    const { workspaceId } = mintWorkspace(deps);
+    const asked = mcp(deps, 'explain_permission', { workspaceId, verb: 'restore_backup', input: { source: dir, newWorkspaceName: 'X AG', confirmed: true, idempotencyKey: 'xp-restore' } });
+    assert.equal(asked.ok, true, JSON.stringify(asked));
+    assert.equal(asked.verdict, 'refuse');
+    assert.equal(asked.reason, 'person_only');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

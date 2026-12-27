@@ -1,4 +1,7 @@
+import { dueDateByRule, paymentTermsRuleOf, type PaymentTermsRule } from '../../lib/paymentTerms.ts';
+import type { UnusualValue } from '../../../../src/core/purchase/billTypoRules.js';
 import { bookToday } from '../../lib/bookDay.ts'; // with its extension: test/purchase/studio-bills-defaults.test.mjs loads this file in node
+import { parseWork, parseWorklist, type BillsWorklist, type BillWork } from './workModel.ts';
 /**
  * The A17 read-model types and the pure helpers the Kreditoren surface renders through.
  *
@@ -32,6 +35,23 @@ export type VendorBillSettlementStatus = (typeof VENDOR_BILL_SETTLEMENT_STATUSES
 export const VENDOR_BILL_DISPLAY_STATUSES = ['draft', 'posted', 'partly_paid', 'paid', 'void'] as const;
 
 /** One vendor bill, exactly as `list_vendor_bills` and `get_vendor_bill` return it. */
+/** What a bill was on a past day, the engine's words and figures. */
+export interface BillOnDay {
+  openMinor: number;
+  displayStatus: string;
+  daysOverdue: number;
+  bucket: string;
+  /** D341: the due date agreed on that day, where it moved since. */
+  dueDate?: string;
+}
+
+/** D342 (bills-parts): one part a bill is due in, and what of it is open. */
+export interface BillPart {
+  dueDate: string;
+  amountMinor: number;
+  openMinor: number;
+}
+
 export interface VendorBill {
   id: string;
   vendorId: string;
@@ -48,10 +68,14 @@ export interface VendorBill {
   netMinor: number;
   taxCode: string | null;
   taxAmountMinor: number;
+  /** D340 (bills-vat): the VAT is the paper's own figure. */
+  taxStated?: true;
   grossMinor: number;
   payableMinor: number;
   paidMinor: number;
   openMinor: number;
+  /** The bill on the day the list was asked for (`openAsOf`): what was open, its word, how late, its bucket. Null without one. */
+  onDay?: BillOnDay | null;
   baseNetMinor: number | null;
   baseTaxMinor: number | null;
   baseGrossMinor: number | null;
@@ -89,6 +113,28 @@ export interface VendorBill {
   origin?: string;
   /** D237 (kr-pay-hold-bill): the Zahlungssperre's reason, null when the bill is not held. */
   holdReason?: string | null;
+  /** D342: `holdReason` stands for papers the supplier owes, not for a hold a person set. */
+  heldByPapers?: true;
+  /** False: held without a reason; the stored reason is a fixed word then, and only who and when are shown. */
+  holdReasonGiven?: false;
+  /** Who set the hold, and when. */
+  heldBy?: string | null;
+  heldAt?: string | null;
+  /** Who recorded the bill. */
+  createdBy?: string | null;
+  /** D172: a hold on the supplier that counts in this book. The engine refuses a payment `vendor_on_hold`. */
+  vendorHoldReason?: string;
+  /** The supplier collects by direct debit: no payment run takes the bill. */
+  directDebit?: true;
+  /** D342 (ERP error 17): the country of the supplier's account when it is abroad. */
+  accountAbroad?: string;
+  /** D342 (bills-nobill): a payment nobody sent a bill for, so there is no VAT to correct. */
+  /** The parts it is due in; absent when it is due in one sum. `partsChange`: they may be agreed or changed now. */
+  parts?: BillPart[];
+  partsChange?: true;
+  withoutBill?: true;
+  /** D342: the papers the supplier owes; absent while the company asks for none. */
+  papersOwed?: { name: string; validUntil: string | null }[];
   /**
    * D237 (kr-pay-double): the draft or generated payment run holding the bill, or null. A bill in a
    * live run is paid by that run, so its row says "im Lauf" instead of offering "Zahlung erfassen".
@@ -96,14 +142,33 @@ export interface VendorBill {
   liveBatchId?: string | null;
   /** D237 (kr-use-reclass, kr-use-vat-correct): true once a posted bill was corrected in place. */
   corrected?: boolean;
+  /** US-D00.14a: how many lines the bill has; with lines, the head's account, amount and code are theirs. */
+  lineCount?: number;
   /** D237 (kr-appr-reject): the reason a second person sent the draft back with, null when none. */
   rejectedReason?: string | null;
+  /**
+   * The engine's approval fingerprint of a DRAFT (null once posted or void; absent on an older engine).
+   * "Freigeben und buchen" sends it back as `expectedFingerprint`, so the engine posts only the bill the
+   * approver saw and refuses `approval_version_mismatch` when another writer changed it meanwhile.
+   */
+  approvalFingerprint?: string | null;
+  /** D340 (bills-typo): a draft's dates or rate that look mistyped; absent when none or while the check is off. */
+  unusualValues?: UnusualValue[];
+  /** D340 (bills-fix): the voided bill this one replaces; on a voided bill, the one that replaced it. */
+  replacesBillId?: string;
+  replacedByBillId?: string;
+  /** D340: this booked bill may be taken back and opened again in one step. */
+  canCorrect?: true;
+  /** D341 (bills-due): the due date of this booked bill may change, with a reason or freely; absent when it may not. */
+  dueChange?: 'reason' | 'free';
   /** D237 (kr-appr-threshold): who approved the bill, null when nobody did. */
   approvedBy?: string | null;
   /** D237 (kr-use-ref-fix): the payment reference a run sends (qrr, scor, none), and the message. */
   paymentReferenceKind?: string | null;
   paymentReference?: string | null;
   paymentMessage?: string | null;
+  /** What to do next with it (`worklist: true`). */
+  work?: BillWork | null;
 }
 
 /**
@@ -138,6 +203,13 @@ export interface BillsView {
   reconciled: boolean;
   reconciliationDifferenceMinor: number;
   filtered: boolean;
+  /** The day the answer reads as of (`openAsOf`, from the address or from the saved view); null for today. */
+  day?: string | null;
+  /** What the closing takes off the open bills: open supplier credits, and reversals of bills not open on the day. */
+  openCreditMinor?: number | null;
+  openReversalsMinor?: number | null;
+  /** The bills by what to do next; null when the list was not asked for it (a past day never has it). */
+  worklist?: BillsWorklist | null;
 }
 
 /** One option in the vendor picker, from `list_contacts`. */
@@ -150,6 +222,8 @@ export interface VendorOption {
    * Fällig default is read from (`defaultDueDate`).
    */
   paymentTermsDays: number | null;
+  /** How those days are counted (A00 §12); absent for plain days. */
+  paymentTermsRule?: string;
   /**
    * kr-head-currency: the vendor's own currency (`contact.defaultCurrency`), or null when the read
    * carries none. A new bill for this vendor starts in it (D152 rule 1), visible and changeable.
@@ -219,12 +293,49 @@ function str(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
+function parseParts(raw: readonly unknown[]): BillPart[] {
+  return raw.flatMap((entry) => {
+    const p = entry as Record<string, unknown>;
+    const [dueDate, amountMinor, openMinor] = [str(p.dueDate), num(p.amountMinor), num(p.openMinor)];
+    return dueDate === null || amountMinor === null || openMinor === null ? [] : [{ dueDate, amountMinor, openMinor }];
+  });
+}
+
 /**
  * Parse ONE bill, strictly. A missing figure makes the whole row null and the surface says so.
  *
  * A plausible zero is the one thing a payables list must never print: `CHF 0.00` open on a bill that
  * is in fact outstanding reads as "nothing to pay".
  */
+function parseOnDay(value: Record<string, unknown>): BillOnDay | null {
+  const openMinor = num(value.openAsOfMinor);
+  const displayStatus = str(value.displayStatusAsOf);
+  const daysOverdue = num(value.daysOverdueAsOf);
+  const bucket = str(value.bucketAsOf);
+  return openMinor === null || displayStatus === null || daysOverdue === null || bucket === null ? null : { openMinor, displayStatus, daysOverdue, bucket, ...(typeof value.dueDateAsOf === 'string' ? { dueDate: value.dueDateAsOf } : {}) };
+}
+
+/**
+ * The bill as the list draws it on a past day: every word, mark and figure of the row is the day's. Bills open on a day
+ * were posted on it. A hold, a payment run and a correction are facts of today and the book does not say since when, so
+ * the row leaves them to the panel, which shows (and pays) the bill as it stands today.
+ */
+export function billOnDay(bill: VendorBill): VendorBill {
+  if (bill.onDay == null) return bill;
+  const { openMinor, displayStatus, daysOverdue, bucket } = bill.onDay;
+  return { ...bill, ...(bill.onDay.dueDate === undefined ? {} : { dueDate: bill.onDay.dueDate }), status: 'posted', displayStatus, openMinor, daysOverdue, overdue: daysOverdue > 0, bucket, holdReason: null, liveBatchId: null, corrected: false };
+}
+
+/** Whether the bill's open amount changed since the day the list shows. */
+export const changedSince = (bill: VendorBill): boolean => bill.onDay != null && bill.onDay.openMinor !== bill.openMinor;
+
+/** A day of the calendar as the engine takes it (`2026-02-30` is none). */
+export function isDay(text: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const at = Date.parse(`${text}T00:00:00.000Z`);
+  return !Number.isNaN(at) && new Date(at).toISOString().slice(0, 10) === text;
+}
+
 export function parseBill(value: unknown): VendorBill | null {
   if (!isObject(value)) return null;
   const id = str(value.id);
@@ -272,7 +383,8 @@ export function parseBill(value: unknown): VendorBill | null {
     vendorId,
     vendorName: str(value.vendorName),
     billDate,
-    dueDate: str(value.dueDate),
+    // A bill due in parts shows the day its next part is due; its own date stays in the engine.
+    dueDate: str(value.nextDueDate) ?? str(value.dueDate),
     supplyDate: str(value.supplyDate),
     title: str(value.title),
     note: str(value.note),
@@ -286,6 +398,7 @@ export function parseBill(value: unknown): VendorBill | null {
     payableMinor,
     paidMinor,
     openMinor,
+    onDay: parseOnDay(value),
     baseNetMinor: nullableNum(value.baseNetMinor),
     baseTaxMinor: nullableNum(value.baseTaxMinor),
     baseGrossMinor: nullableNum(value.baseGrossMinor),
@@ -315,16 +428,55 @@ export function parseBill(value: unknown): VendorBill | null {
     postedAt: str(value.postedAt),
     ...(typeof value.origin === 'string' ? { origin: value.origin } : {}),
     ...(value.holdReason === null || typeof value.holdReason === 'string' ? { holdReason: value.holdReason } : {}),
+    ...(value.heldByPapers === true ? { heldByPapers: true as const } : {}),
+    ...(value.holdReasonGiven === false ? { holdReasonGiven: false as const } : {}),
+    ...(value.heldBy === null || typeof value.heldBy === 'string' ? { heldBy: value.heldBy } : {}),
+    ...(value.heldAt === null || typeof value.heldAt === 'string' ? { heldAt: value.heldAt } : {}),
+    ...(value.createdBy === null || typeof value.createdBy === 'string' ? { createdBy: value.createdBy } : {}),
+    ...(typeof value.vendorHoldReason === 'string' && value.vendorHoldReason !== '' ? { vendorHoldReason: value.vendorHoldReason } : {}),
+    ...(value.directDebit === true ? { directDebit: true as const } : {}),
+    ...(typeof value.accountAbroad === 'string' ? { accountAbroad: value.accountAbroad } : {}),
+    ...(value.withoutBill === true ? { withoutBill: true as const } : {}),
+    ...(Array.isArray(value.parts) ? { parts: parseParts(value.parts) } : {}),
+    ...(value.partsChange === true ? { partsChange: true as const } : {}),
+    ...(Array.isArray(value.papersOwed)
+      ? {
+          papersOwed: value.papersOwed.flatMap((p) => {
+            const paper = p as { name?: unknown; validUntil?: unknown };
+            return typeof paper.name === 'string' ? [{ name: paper.name, validUntil: typeof paper.validUntil === 'string' ? paper.validUntil : null }] : [];
+          }),
+        }
+      : {}),
     ...(value.liveBatchId === null || typeof value.liveBatchId === 'string' ? { liveBatchId: value.liveBatchId } : {}),
     ...(typeof value.corrected === 'boolean' ? { corrected: value.corrected } : {}),
+    ...(typeof value.lineCount === 'number' ? { lineCount: value.lineCount } : {}),
     ...(value.rejectedReason === null || typeof value.rejectedReason === 'string' ? { rejectedReason: value.rejectedReason } : {}),
     ...(value.approvedBy === null || typeof value.approvedBy === 'string' ? { approvedBy: value.approvedBy } : {}),
+    ...(value.approvalFingerprint === null || typeof value.approvalFingerprint === 'string' ? { approvalFingerprint: value.approvalFingerprint } : {}),
+    ...(parseUnusual(value.unusualValues).length > 0 ? { unusualValues: parseUnusual(value.unusualValues) } : {}),
+    ...(typeof value.replacesBillId === 'string' ? { replacesBillId: value.replacesBillId } : {}),
+    ...(typeof value.replacedByBillId === 'string' ? { replacedByBillId: value.replacedByBillId } : {}),
+    ...(value.taxStated === true ? { taxStated: true as const } : {}),
+    ...(value.canCorrect === true ? { canCorrect: true as const } : {}),
+    ...(value.dueChange === 'reason' || value.dueChange === 'free' ? { dueChange: value.dueChange } : {}),
     ...(value.paymentReferenceKind === null || typeof value.paymentReferenceKind === 'string'
       ? { paymentReferenceKind: value.paymentReferenceKind }
       : {}),
     ...(value.paymentReference === null || typeof value.paymentReference === 'string' ? { paymentReference: value.paymentReference } : {}),
     ...(value.paymentMessage === null || typeof value.paymentMessage === 'string' ? { paymentMessage: value.paymentMessage } : {}),
+    ...(value.work === undefined ? {} : { work: parseWork(value.work) }),
   };
+}
+
+const UNUSUAL_FIELDS = ['billDate', 'dueDate', 'supplyDate', 'receivedDate', 'fxRate'];
+
+/** D340: `unusualValues` as the engine answers them. An entry this screen does not know is left out. */
+function parseUnusual(value: unknown): UnusualValue[] {
+  if (!Array.isArray(value)) return [];
+  return (value as Partial<UnusualValue>[]).filter(
+    (u): u is UnusualValue =>
+      typeof u === 'object' && u !== null && UNUSUAL_FIELDS.includes(String(u.field)) && typeof u.reason === 'string' && typeof u.comparedWith === 'string',
+  );
 }
 
 /** Parse the whole list response. One unparseable row makes the response null: no partial truth. */
@@ -373,12 +525,17 @@ export function parseBills(value: unknown): BillsView | null {
     reconciled: value.reconciled,
     reconciliationDifferenceMinor,
     filtered: value.filtered === true,
+    day: str(value.openAsOf),
+    openCreditMinor: num(value.openCreditMinor),
+    openReversalsMinor: num(value.openReversalsMinor),
+    worklist: value.worklist === undefined ? null : parseWorklist(value.worklist),
   };
 }
 
 /**
  * kr-list-aging: the engine's buckets as tiles, in the engine's order. The first bucket also holds the
- * bills not yet due (the engine files an age of 0 there, the A16 rule), so it reads "Bis 30 Tage".
+ * bills not yet due (the engine files an age of 0 there, the A16 rule); with the engine's not-yet-due figure the two
+ * stand apart, without it the bucket reads "Bis 30 Tage".
  * Strict: a bucket the answer names without a figure drops the whole line, because a tile showing
  * `CHF 0.00` for a figure the engine never sent would read as "nothing overdue".
  */
@@ -432,6 +589,9 @@ export function bandCounts(bills: readonly VendorBill[], bands: readonly AgingBa
  */
 export const BILLS_TABS = ['to_pay', 'overdue', 'held', 'draft', 'paid'] as const;
 export type BillsTab = (typeof BILLS_TABS)[number];
+
+/** The tabs that say something about a past day: every bill of the list was open on it, so what is left is which were late. */
+export const DAY_TABS: readonly BillsTab[] = ['overdue'];
 
 export function inTab(bill: VendorBill, tab: BillsTab | null): boolean {
   switch (tab) {
@@ -608,6 +768,12 @@ function usableDays(value: number | null | undefined): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= PAYMENT_TERMS_MAX_DAYS ? value : null;
 }
 
+/** The rule beside each step's days (A00 §12): a step without one counts plain days, never the other step's rule. */
+export interface DueDateRules {
+  readonly contact?: string | null | undefined;
+  readonly workspace?: string | null | undefined;
+}
+
 /**
  * Where the default Fälligkeit comes from and how many days it counts: the vendor's own Zahlungsfrist
  * (0 is "due immediately", a real answer), else the workspace default (D163, set in the Firmenprofil),
@@ -616,12 +782,13 @@ function usableDays(value: number | null | undefined): number | null {
 export function dueDateBasis(
   termsDays: number | null,
   workspaceDefaultDays: number | null = null,
-): { source: DueDateSource; days: number } {
+  rules: DueDateRules = {},
+): { source: DueDateSource; days: number; rule: PaymentTermsRule } {
   const contact = usableDays(termsDays);
-  if (contact !== null) return { source: 'contact', days: contact };
+  if (contact !== null) return { source: 'contact', days: contact, rule: paymentTermsRuleOf(rules.contact) };
   const workspace = usableDays(workspaceDefaultDays);
-  if (workspace !== null) return { source: 'workspace', days: workspace };
-  return { source: 'document_date', days: 0 };
+  if (workspace !== null) return { source: 'workspace', days: workspace, rule: paymentTermsRuleOf(rules.workspace) };
+  return { source: 'document_date', days: 0, rule: 'days' };
 }
 
 /**
@@ -636,11 +803,14 @@ export function dueDateBasis(
  * what the engine would have stored for a blank field, and the person sees it first. Held identical to
  * the engine over a terms x default x dates grid by `test/purchase/studio-bills-defaults.test.mjs`.
  */
-export function defaultDueDate(billDate: string, termsDays: number | null, workspaceDefaultDays: number | null = null): string {
-  const { days } = dueDateBasis(termsDays, workspaceDefaultDays);
-  const at = Date.parse(`${billDate}T00:00:00.000Z`);
-  if (days === 0 || Number.isNaN(at)) return billDate;
-  return new Date(at + days * 86_400_000).toISOString().slice(0, 10);
+export function defaultDueDate(
+  billDate: string,
+  termsDays: number | null,
+  workspaceDefaultDays: number | null = null,
+  rules: DueDateRules = {},
+): string {
+  const { days, rule } = dueDateBasis(termsDays, workspaceDefaultDays, rules);
+  return dueDateByRule(billDate, days, rule);
 }
 
 /** Today, as the engine's date shape. */

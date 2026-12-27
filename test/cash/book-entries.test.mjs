@@ -159,6 +159,18 @@ test('Privatbezug books on the private account of the legal form (2850 by defaul
   assert.deepEqual(t.legs(gmbh.entryId)[0], ['2800', 5000, 0]);
 });
 
+test('a Verein has no owner: Privatbezug books nothing until an account is set for it', () => {
+  const t = world();
+  t.call('book_cash_entry', income({ amountMinor: 100000, idempotencyKey: 'vn-0' }));
+  const draw = (idempotencyKey) => t.call('book_cash_entry', { direction: 'out', amountMinor: 5000, date: '2026-03-04', reasonId: 'privatbezug', party: 'Kassier', purpose: 'Bezug', idempotencyKey });
+  for (const legalForm of ['verein', 'genossenschaft', 'stiftung']) {
+    assert.equal(t.call('update_company_profile', { legalForm }).ok, true);
+    assert.equal(draw(`vn-${legalForm}`).error, 'needs_account', legalForm);
+  }
+  assert.equal(t.call('settings_set', { key: 'cash.private_account.without_owner', value: '2800', idempotencyKey: 's-vn' }).ok, true);
+  assert.deepEqual(t.legs(draw('vn-2').entryId)[0], ['2800', 5000, 0]);
+});
+
 test('cash.deposit_via_transit: Bareinzahlung Bank books the Kasse to 1090 Geldtransfer, created on first use', () => {
   const t = world();
   t.call('book_cash_entry', income({ amountMinor: 100000, idempotencyKey: 'tr-0' }));

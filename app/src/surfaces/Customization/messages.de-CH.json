@@ -1,18 +1,15 @@
 {
   "customization": {
-    "lede": "Hier siehst du, was diese Bücher zusätzlich erfassen: eigene Felder auf jedem Datensatz und die Ansichten, die dein Team teilt.",
     "noWorkspaceHint": "Wähle zuerst einen Mandanten, dann siehst du dessen eigene Felder und Ansichten.",
-    "entityKind": "Datensatz",
+    "entityKind": "Gilt für",
     "cancel": "Abbrechen",
-    "tab": {
-      "title": "Anpassung"
-    },
     "entity": {
       "contact": "Kontakte",
       "item": "Artikel",
       "bank_account": "Bankkonten",
       "account": "Konten",
       "cost_center": "Kostenstellen",
+      "checklist_run_item": "Schritte in Checklisten",
       "document": "Belege",
       "payment": "Zahlungen",
       "journal_entry": "Buchungen",
@@ -23,6 +20,7 @@
       "reconciliation_match": "Zahlungsabgleich",
       "bank_txn": "Bankbewegungen",
       "payment_batch": "Zahlungsläufe",
+      "payable_item": "Zu zahlende Rechnungen",
       "workspace": "Mandant",
       "entry_review": "Buchungsprüfungen",
       "migration_map_template": "Zuordnungsvorlagen",
@@ -79,28 +77,33 @@
       "goods_receipt": "Wareneingänge",
       "implementation_project": "Einführungsprojekte",
       "implementation_task": "Einführungsaufgaben",
-      "implementation_signoff": "Einführungsfreigaben"
+      "implementation_signoff": "Einführungsfreigaben",
+      "vat_period": "MWST-Perioden"
+    },
+    "record": {
+      "required": "Pflichtfeld",
+      "empty": "leer",
+      "missing": "fehlt",
+      "changed": "«{name}» geändert",
+      "oneMissing": "«{name}» fehlt",
+      "someMissing": "{n} Pflichtfelder fehlen",
+      "fill": "Bitte ausfüllen.",
+      "notNumber": "Als Zahl eingeben, zum Beispiel 12.5",
+      "notAmount": "Als Betrag eingeben, zum Beispiel 120.50",
+      "choose": "Auswählen"
     },
     "fields": {
       "title": "Eigene Felder",
-      "colLabel": "Bezeichnung",
-      "create": "Feld definieren",
+      "colLabel": "Name",
+      "create": "Neues Feld",
       "save": "Speichern",
-      "saved": "Feld gespeichert.",
       "confirm": "Freigeben",
-      "confirmed": "Feld freigegeben.",
       "archive": "Archivieren",
-      "archived": "Feld archiviert. Die erfassten Werte bleiben erhalten.",
-      "archivedTitle": "Archivierte Felder ({n})",
-      "archivedHint": "Diese Felder werden nicht mehr zur Eingabe angeboten. Was bereits erfasst wurde, bleibt lesbar und wird nie gelöscht.",
-      "empty": "Noch keine eigenen Felder für {entity}.",
+      "empty": "Noch kein eigenes Feld auf {on}.",
+      "emptyKind": "{kind}: noch kein eigenes Feld.",
       "key": "Schlüssel",
-      "labelDe": "Bezeichnung (Deutsch)",
-      "labelEn": "Bezeichnung (Englisch)",
+      "labelEn": "Englischer Name",
       "typeLabel": "Typ",
-      "options": "Auswahlwerte, mit Komma getrennt",
-      "preview": "So sieht das Feld auf dem Datensatz aus",
-      "draft_banner": "Entwurf, wartet auf Freigabe",
       "type": {
         "text": "Text",
         "number": "Zahl",
@@ -109,10 +112,24 @@
         "bool": "Ja/Nein",
         "select": "Auswahl",
         "multiselect": "Mehrfachauswahl",
-        "contact_ref": "Kontaktbezug",
-        "entity_ref": "Datensatzbezug"
+        "contact_ref": "Kontakt",
+        "entity_ref": "Verweis"
       },
-      "discard": "Verwerfen"
+      "discard": "Verwerfen",
+      "retiredOption": "nicht mehr wählbar",
+      "noOption": "Keine Angabe",
+      "add": "Anlegen",
+      "english": "Englisch",
+      "required": "Pflicht",
+      "yes": "Ja",
+      "no": "Nein",
+      "restore": "Wieder einblenden",
+      "open": "Öffnen",
+      "archivedMark": "Archiviert",
+      "showArchived": "Archivierte zeigen ({n})",
+      "hideArchived": "Archivierte ausblenden",
+      "export": "Als Tabelle exportieren",
+      "more": "Mehr"
     },
     "views": {
       "title": "Gespeicherte Ansichten",
@@ -125,16 +142,13 @@
       "deleted": "Ansicht gelöscht.",
       "empty": "Noch keine gespeicherten Ansichten."
     },
-    "warn": {
-      "referenced": "Feld archiviert. Es wird noch in {n} Ansicht(en) verwendet."
-    },
     "error": {
       "invalid_key": "Ein Schlüssel beginnt mit einem Kleinbuchstaben und enthält nur Kleinbuchstaben, Ziffern und Unterstriche.",
       "key_too_long": "Dieser Schlüssel ist zu lang.",
-      "reserved_key": "Dieser Name ist auf diesem Datensatz bereits eine Spalte und kann nicht überschrieben werden.",
+      "reserved_key": "Dieser Name ist hier bereits eine Spalte und kann nicht überschrieben werden.",
       "invalid_type": "Diesen Feldtyp gibt es nicht.",
-      "invalid_label": "Bitte erfasse beide Bezeichnungen.",
-      "label_too_long": "Diese Bezeichnung ist zu lang.",
+      "invalid_label": "Der Name fehlt.",
+      "label_too_long": "Dieser Name ist zu lang.",
       "options_required": "Eine Auswahl braucht mindestens einen Wert.",
       "options_not_allowed": "Dieser Feldtyp kennt keine Auswahlwerte.",
       "too_many_options": "Zu viele Auswahlwerte.",
@@ -142,9 +156,9 @@
       "invalid_options": "Ein Auswahlwert ist leer.",
       "invalid_default": "Der Standardwert passt nicht zum Feldtyp.",
       "type_immutable": "Dieses Feld enthält bereits Werte, darum lässt sich der Typ nicht mehr ändern.",
-      "too_many_fields": "Für diesen Datensatz sind bereits sehr viele Felder definiert.",
-      "unknown_entity_kind": "Diesen Datensatz kennt TILL nicht.",
-      "entity_not_found": "Diesen Datensatz gibt es in diesem Mandanten nicht.",
+      "too_many_fields": "Hier sind bereits sehr viele Felder definiert.",
+      "unknown_entity_kind": "Dafür kennt TILL keine eigenen Felder.",
+      "entity_not_found": "Der Eintrag, auf den das Feld verweist, existiert in dieser Firma nicht.",
       "field_archived": "Dieses Feld ist archiviert und nimmt keine Werte mehr an.",
       "field_draft": "Dieses Feld ist noch ein Entwurf und muss zuerst freigegeben werden.",
       "invalid_value": "Dieser Wert entspricht nicht dem Feldtyp.",
@@ -157,17 +171,156 @@
       "invalid_filters": "Der Filter dieser Ansicht ist ungültig.",
       "invalid_sort": "Die Sortierung dieser Ansicht ist ungültig.",
       "view_too_large": "Diese Ansicht ist zu umfangreich.",
-      "view_kind_mismatch": "Diese Ansicht gehört zu einem anderen Datensatz.",
+      "view_kind_mismatch": "Diese Ansicht gehört zu einer anderen Liste.",
       "not_owner": "Diese Ansicht gehört jemand anderem.",
       "not_found": "Das gibt es nicht mehr.",
-      "permission_denied": "Dafür fehlt dir die Berechtigung."
+      "permission_denied": "Dafür fehlt dir die Berechtigung.",
+      "field_key_taken": "Dieser Schlüssel ist schon vergeben.",
+      "field_name_taken": "Ein Feld mit diesem Namen gibt es schon.",
+      "field_name_builtin": "Dieses Feld hat TILL hier schon.",
+      "type_not_allowed_for_kind": "Diesen Typ gibt es hier nicht."
     },
-    "rowActions": "Aktionen für {name}"
+    "rowActions": "Aktionen für {name}",
+    "noRight": "Dir fehlt das Recht, eigene Felder zu sehen.",
+    "name": {
+      "missing": "Der Name fehlt noch.",
+      "new": "Name des Felds",
+      "long": "Zu lang: höchstens 200 Zeichen.",
+      "shipped": "«{name}» hat TILL hier schon.",
+      "taken": "«{name}» gibt es schon.",
+      "archived": "«{name}» ist archiviert."
+    },
+    "values": {
+      "missing": "Mindestens ein Wert fehlt noch.",
+      "title": "Werte",
+      "typed": "Werte, mit Komma getrennt",
+      "add": "Wert hinzufügen",
+      "filled": "Ausgefüllt",
+      "records": "Einträge",
+      "of": "{n} von {all}",
+      "empty": "{n} noch leer",
+      "recorded": "{n} Werte erfasst",
+      "recordedOne": "1 Wert erfasst",
+      "remove": "«{value}» entfernen",
+      "offer": "«{value}» wieder anbieten",
+      "unused": "nirgends verwendet",
+      "stays": "bleibt auf {n} Einträgen",
+      "retired": "wird nicht mehr angeboten"
+    },
+    "draft": {
+      "mark": "Vorschlag",
+      "says": "Vom Agenten. Bis zur Freigabe sieht es sonst niemand."
+    },
+    "pending": {
+      "mark": "Geändert",
+      "aria": "Änderungen",
+      "one": "1 Änderung",
+      "many": "{n} Änderungen"
+    },
+    "search": {
+      "label": "Felder suchen",
+      "optional": "Nicht Pflicht",
+      "unused": "Unbenutzt"
+    },
+    "further": {
+      "word": "Weitere",
+      "label": "Weitere Datenarten",
+      "search": "Datenart suchen",
+      "none": "Nichts gefunden."
+    },
+    "group": {
+      "sales": "Verkauf",
+      "purchasing": "Einkauf",
+      "stock": "Lager",
+      "projects": "Projekte und Zeit",
+      "books": "Buchhaltung",
+      "bank": "Bank und Zahlungen",
+      "assets": "Anlagen",
+      "staff": "Personal",
+      "office": "Büro und System",
+      "takeover": "Übernahme"
+    },
+    "on": {
+      "all": "auf {records}",
+      "contact": {
+        "one": "Kontakt",
+        "many": "Kontakten"
+      },
+      "item": {
+        "one": "Artikel",
+        "many": "Artikeln"
+      },
+      "document": {
+        "one": "Beleg",
+        "many": "Belegen"
+      },
+      "project": {
+        "one": "Projekt",
+        "many": "Projekten"
+      },
+      "other": {
+        "one": "Eintrag",
+        "many": "Einträgen"
+      }
+    },
+    "preview": {
+      "contact": "Auf dem Kontakt",
+      "item": "Auf dem Artikel",
+      "document": "Auf dem Beleg",
+      "project": "Auf dem Projekt",
+      "other": "Auf dem Eintrag"
+    },
+    "said": {
+      "added": "«{name}» ist jetzt auf {records}.",
+      "addedNone": "«{name}» ist angelegt.",
+      "several": "«{name}»: {n} Änderungen gespeichert.",
+      "renamed": "Heisst jetzt «{name}». Die Werte bleiben.",
+      "english": "Heisst auf Englisch jetzt «{name}».",
+      "englishGone": "Der englische Name folgt wieder dem deutschen.",
+      "type": "Typ ist jetzt {type}.",
+      "valueAdded": "Neu zur Auswahl: {values}.",
+      "valueGone": "«{value}» entfernt.",
+      "valueRetired": "«{value}» wird nicht mehr angeboten, bleibt auf {records}.",
+      "required": "Jetzt Pflicht",
+      "requiredEmpty": "Jetzt Pflicht. {n} sind noch leer.",
+      "optional": "Nicht mehr Pflicht",
+      "archived": "Archiviert.",
+      "archivedOne": "Archiviert. 1 Wert bleibt erhalten.",
+      "archivedMany": "Archiviert. {n} Werte bleiben erhalten.",
+      "inViewOne": "Steht noch in 1 Ansicht.",
+      "inViewMany": "Steht noch in {n} Ansichten.",
+      "dropped": "Vorschlag verworfen.",
+      "restored": "«{name}» ist wieder da.",
+      "confirmed": "«{name}» ist freigegeben, auf {records}.",
+      "confirmedNone": "«{name}» ist freigegeben."
+    },
+    "history": {
+      "title": "Änderungen",
+      "none": "Noch keine Änderung.",
+      "you": "Du",
+      "agent": "Agent",
+      "create": "Angelegt",
+      "proposed": "Vorgeschlagen",
+      "archive": "Archiviert",
+      "unarchive": "Wieder eingeblendet",
+      "confirm": "Freigegeben",
+      "update": "Geändert",
+      "renamed": "«{from}» heisst jetzt «{to}»",
+      "english": "Englisch: «{to}»",
+      "type": "Typ: {to}",
+      "added": "Neu zur Auswahl: {values}",
+      "removed": "Nicht mehr angeboten: {values}",
+      "otherName": "Name ({lang}): «{to}»",
+      "order": "Neue Reihenfolge: {values}",
+      "default": "Standardwert: {to}",
+      "noDefault": "Kein Standardwert mehr",
+      "moved": "An anderer Stelle"
+    }
   },
   "help": {
     "Customization": {
-      "title": "Anpassung",
-      "body": "Anpassung zeigt an einem Ort, was dieser Arbeitsbereich über den Auslieferungszustand hinaus erfasst: eigene Felder und geteilte Ansichten, je Datenart. Felder und Ansichten sind getrennt berechtigt, sodass eine Rolle das eine pflegen und das andere nur lesen kann. Ein Feld, das ein Agent vorgeschlagen hat, bleibt als markierter Entwurf wirkungslos, bis ein Mensch es freigibt.",
+      "title": "Eigene Felder",
+      "body": "Eigene Felder halten fest, was deine Firma über TILL hinaus erfasst, je Datenart. Ein Feld gilt sofort auf allen Einträgen. Archivierte Felder und nicht mehr angebotene Werte bleiben auf den Einträgen lesbar. Ein Feld, das ein Agent vorschlägt, wirkt erst nach deiner Freigabe.",
       "concepts": [],
       "docsPath": "introduction"
     }

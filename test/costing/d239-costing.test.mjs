@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { getAction } from '../../dist/api/registry.js';
+import { createScheduler } from '../../dist/api/scheduler.js';
 import { entryValueMinor } from '../../dist/core/time/index.js';
 import { budgetCapJudgement } from '../../dist/core/costing/index.js';
 import { makeContext } from '../../dist/core/context.js';
@@ -341,7 +342,12 @@ test('pj-bud-alert: project.budget_reached fires once per threshold and project,
   });
   const ruleId = rule.rule.ruleId;
   const runs = () => w.deps.store.db.prepare('SELECT COUNT(*) AS n FROM automation_run WHERE workspace_id = ? AND rule_id = ?').get(w.workspaceId, ruleId).n;
-  const tick = w.must('run_due_automations', {});
+  // The clock itself, in a book with several people: one run per project and threshold, however often it asks.
+  w.must('invite_member', { email: 'alr@muster.example', role: 'viewer', idempotencyKey: w.key('inv') });
+  const clock = createScheduler(w.deps);
+  clock.tickOnce();
+  clock.tickOnce();
+  const tick = 'scheduler';
   const first = runs();
   assert.equal(first, 2, `two occurrences: two projects ${JSON.stringify({ tick, rule })}`);
   const inbox = w.deps.store.db.prepare("SELECT user_id FROM inbox_item WHERE workspace_id = ? AND event = 'project.budget_reached'").all(w.workspaceId);

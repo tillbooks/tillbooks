@@ -410,7 +410,7 @@ describe('Trust data-location line (M03 V2)', () => {
     const sentence = screen.getByText(J.local.replace('{path}', '/Users/x/.till/till.db'));
     expect(sentence.closest('[role="tooltip"]')).not.toBeNull();
     expect(container.querySelector('.trust-location')?.textContent).not.toContain(J.local.split('{path}')[1].trim());
-    expect(screen.getByRole('link', { name: J.backupLink })).toHaveAttribute('href', '#data-title');
+    expect(screen.getByRole('link', { name: J.backupLink })).toHaveAttribute('href', '/operations/backups');
     expect(screen.getByRole('link', { name: J.hostingLink })).toHaveAttribute('href', '#sync-title');
   });
 

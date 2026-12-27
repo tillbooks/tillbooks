@@ -28,7 +28,7 @@ import { usePref, usePrefsCatalog, type PrefView } from '../../lib/prefs';
 import { SETTINGS_AREAS } from '../../../../src/core/settings/areas.js';
 import { SYNONYMS, TOPICS, isPagePrefArea, selectionOf, selectionPath, topicOf, type TopicSelection } from './topics';
 import { useSettingsNav } from './SettingsNav';
-import { matchSettings } from './settingsMatch';
+import { matchSettings, pageReason } from './settingsMatch';
 import { firstArea } from './SettingsParts';
 
 /** One entry of the settings list. `id`: a topic id, `seiten:<pref area>`, `mine`, `mine:<pref area>`, `area:<id>`. */
@@ -45,6 +45,8 @@ export interface PlacedHit {
   entry: SettingsIndexEntry;
   place: string;
   sub: string | null;
+  /** A page whose name does not say why it was found: the word that did. */
+  why?: string;
 }
 
 export interface SettingsModel {
@@ -145,7 +147,10 @@ export function useSettingsModel(): SettingsModel {
       return [labels.get(at.place) ?? '', at.sub === null ? '' : (labels.get(at.sub) ?? '')];
     };
     const found = query.trim() === '' ? index.filter((e) => e.kind !== 'page') : matchSettings(index, query, { typos, synonyms: SYNONYMS, placeWords });
-    return found.filter((e) => !changedOnly || isChanged(e, catalog, list)).map((e) => ({ entry: e, ...placeOf(e, list, topics) }));
+    return found.filter((e) => !changedOnly || isChanged(e, catalog, list)).map((e) => {
+      const why = pageReason(e, query, { typos, synonyms: SYNONYMS });
+      return { entry: e, ...placeOf(e, list, topics), ...(why === null ? {} : { why }) };
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filtering, index, query, changedOnly, typos, topics, catalog, prefsKey, entries]);
   const counts = useMemo(() => {

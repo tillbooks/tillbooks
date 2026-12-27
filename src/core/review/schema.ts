@@ -37,4 +37,17 @@ CREATE TABLE IF NOT EXISTS entry_review (
 
 CREATE INDEX IF NOT EXISTS entry_review_entry
   ON entry_review (workspace_id, entry_id, created_at);
+
+-- A note taken back or put back (A25 §11, D315): a row beside the event, which itself never changes. The latest decides.
+CREATE TABLE IF NOT EXISTS entry_review_note_state (
+  id           TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  review_id    TEXT NOT NULL REFERENCES entry_review(id),
+  withdrawn    INTEGER NOT NULL,
+  actor        TEXT,
+  created_at   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS entry_review_note_state_note
+  ON entry_review_note_state (workspace_id, review_id);
 `;

@@ -28,15 +28,22 @@
  * drift the day a capability added a row to only one of them.
  */
 
+import { holdsTyped } from '../search/sqlFold.js';
+import { searchWords } from '../search/fold.js';
+import { foldText } from '../search/matcher.js';
 import { createHash } from 'node:crypto';
 
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
-import { entityKindDef, ENTITY_KIND_IDS, tenantColumnOf } from '../customization/entities.js';
+import { editCapabilityForKind, entityKindDef, ENTITY_KIND_IDS, tenantColumnOf } from '../customization/entities.js';
 import { IS_HEAD } from './head.js';
+import { NAMED_PAPERS_SQL } from './entryReceipts.js';
+import { PERSONNEL_RIGHTS } from '../agent/personnelNeeds.js';
 import { getSetting } from '../settings/settings.js';
+import { fileContentNamesPayers } from '../settlement/entryText.js';
 import { isGovernedSeat } from '../access/capability.js';
+import { AGENT_BELEGE_SETTING, hiddenBelege } from '../settlement/payerBelege.js';
 import { intakeSeatOf } from '../purchase/intakeSeat.js';
 import type { IntakeSeat } from '../purchase/intakeSeat.js';
 import { ReceiptGuardAbort, guardFile, isLiveReceiptTarget, isReceiptBookingKind, receiptReplaceGuard, type GuardPass, type ReservationMark } from './receiptGuard.js';
@@ -120,12 +127,15 @@ export interface StoredFileRow {
  * refuses. That direction is safe (it never shows a lock the engine would not honour), and the refusal
  * carries the recomputed floor, which is the number the operator needs.
  */
-function mapFile(row: StoredFileRow, today: string) {
+function mapFile(row: StoredFileRow, today: string, hidden: ReadonlySet<string>) {
+  // A settlement Beleg's name can be its buyer's: withheld with its bytes, by the same link (`payerBelege.ts`).
+  const nameHidden = hidden.has(row.storage_ref);
   return {
     id: row.id,
     folderId: row.folder_id,
-    title: row.title,
-    filename: row.filename,
+    title: nameHidden ? null : row.title,
+    filename: nameHidden ? null : row.filename,
+    ...(nameHidden ? { nameHidden: true as const } : {}),
     mime: row.mime,
     bytes: row.bytes,
     sha256: row.sha256,
@@ -442,7 +452,7 @@ function storeUploadedBytes(ctx: WorkspaceContext, bytes: Buffer, input: UploadB
         ctx.actor,
         intakeSeatOf(ctx),
       );
-    return ok({ file: mapFile(readFile(ctx, id) as StoredFileRow, today(ctx)) });
+    return ok({ file: mapFile(readFile(ctx, id) as StoredFileRow, today(ctx), hiddenBelege(ctx)) });
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
@@ -569,7 +579,7 @@ export function updateFile(
     ctx.store.db
       .prepare(`UPDATE stored_file SET ${sets.join(', ')} WHERE workspace_id = ? AND id = ?`)
       .run(...params, ctx.workspaceId, existing.id);
-    return ok({ file: mapFile(readFile(ctx, existing.id) as StoredFileRow, today(ctx)) });
+    return ok({ file: mapFile(readFile(ctx, existing.id) as StoredFileRow, today(ctx), hiddenBelege(ctx)) });
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
@@ -688,7 +698,7 @@ export function newFileVersion(
       );
     carryPersonnelMark(ctx, existing.id, id);
     return ok({
-      file: mapFile(readFile(ctx, id) as StoredFileRow, today(ctx)),
+      file: mapFile(readFile(ctx, id) as StoredFileRow, today(ctx), hiddenBelege(ctx)),
       supersededId: existing.id,
     });
   };
@@ -725,6 +735,12 @@ export function newFileVersion(
  */
 /** A41.1: the record kinds a bank line's Beleg is filed on, whose link closes a capture under review. */
 const CAPTURE_SETTLING_KINDS: ReadonlySet<string> = new Set(['bank_txn', 'journal_entry']);
+
+/** Is this file still kept, whatever it is linked to now? False for a file that is not there. */
+export function isFileRetained(ctx: WorkspaceContext, fileId: string): boolean {
+  const row = readFile(ctx, fileId);
+  return row !== undefined && (effectiveRetentionUntil(ctx, row) ?? '') >= today(ctx);
+}
 
 export function linkFile(
   ctx: WorkspaceContext,
@@ -765,6 +781,18 @@ export function linkFile(
   }
   let receiptPass: GuardPass | undefined;
   const sameRecord = existing.entity_kind === def.kind && existing.entity_id === input.entityId;
+  // Security audit 12.2026 (files-relink): a file's read rules follow its record (`fileContentRefusal` branches on
+  // `entity_kind`), so moving a linked file to another record can lift them: a member without hr.payroll moved the
+  // net-pay pain.001 onto a contact and read every salary IBAN. As the attach seam does (`attach.ts`), the caller
+  // must pass a linked file's own read gates before it moves, and a personnel file stays on its kind
+  // (`files.personnel_relink`: refuse, default; holder_only lets a caller who passes the read gate move it).
+  // Moving a file off a record edits that record too, so the caller also needs that kind's edit right (the right
+  // linking TO it needs). The move is stamped in the audit log (below).
+  const moving = existing.entity_kind !== null && !sameRecord;
+  if (moving) {
+    const refused = moveRefusal(ctx, existing, def.kind);
+    if (refused !== null) return refused;
+  }
   // A41.3 re-cut v3, THE WRITE-ORDER RULE at the link chokepoint: every refusal is decided first, read-only, the
   // assignment hold (`holdPlan`: a receipt an active assignment holds on another line) before the receipt guard,
   // which then does not count the assignments the plan releases. Only then does `run` write, the plan first.
@@ -826,6 +854,8 @@ export function linkFile(
         ctx.workspaceId,
         existing.id,
       );
+    // Security audit 12.2026: a file that leaves one record for another is attributable afterwards.
+    if (moving) ctx.audit.record({ entityKind: 'stored_file', entityId: existing.id, action: 'file_relink', actor: ctx.actor, at });
     // A41.1 (D184): the document of a capture still under review, linked by a person or an agent to a BOOKED
     // bank line or a journal entry, is that booking's Beleg: under `files.capture_on_attach = close` (the
     // default) the capture is closed as booked by it, exactly as the attach seam closes one (`captureHold.ts`),
@@ -847,7 +877,7 @@ export function linkFile(
       }
     }
     return ok({
-      file: mapFile(readFile(ctx, existing.id) as StoredFileRow, today(ctx)),
+      file: mapFile(readFile(ctx, existing.id) as StoredFileRow, today(ctx), hiddenBelege(ctx)),
       settledCaptureId,
       // "Did this call raise the retention date off the statute?", which is what the drawer reports and
       // what the golden fixture asserts. A link that only RECORDED a floor an existing manual date
@@ -875,6 +905,8 @@ export function linkFile(
 export function addFilingRowFor(ctx: WorkspaceContext, sourceId: string): string | undefined {
   const source = readFile(ctx, sourceId);
   if (source === undefined) return undefined;
+  // The twin is the same bytes under a new id: a personnel master's mark goes with it (critic sec-files-relink r1 F1).
+  const marked = isPayrollMasterSource(ctx, source.id);
   const id = ctx.ids.next('file');
   const at = ctx.clock.now();
   ctx.store.db
@@ -905,7 +937,72 @@ export function addFilingRowFor(ctx: WorkspaceContext, sourceId: string): string
       ctx.workspaceId,
       source.id,
     );
+  if (marked) carryPersonnelMark(ctx, source.id, id);
+  // Critic r2 F4: a copy of a personnel file is stamped like a move (`file_relink`), on the source.
+  if (marked || (source.entity_kind !== null && PERSONNEL_FILE_KINDS.has(source.entity_kind))) {
+    ctx.audit.record({ entityKind: 'stored_file', entityId: source.id, action: 'file_copy', actor: ctx.actor, at });
+  }
   return id;
+}
+
+/**
+ * Security audit 12.2026 (files-relink, critic r1 F1, F2): a second filing row puts a file's bytes on another record,
+ * whose rules then govern reading them, so it is a move by another name. The caller must pass the source's own read
+ * gates, and a personnel file is not copied to a record of another kind under `files.personnel_relink = refuse`.
+ * Both twin makers ask it (`linkReceiptPointer`, the attach seam). Null when the copy may proceed.
+ */
+export function filingRowRefusal(ctx: WorkspaceContext, sourceId: string, targetKind: string): Result | null {
+  const source = readFile(ctx, sourceId);
+  if (source === undefined) return null;
+  return fileContentRefusal(ctx, source) ?? personnelStaysRefusal(ctx, source, targetKind);
+}
+
+/**
+ * `files.personnel_relink`: under `refuse` (default) a file on a personnel record kind does not reach a record of
+ * another kind, by a move or by a copy. Null when it may (another kind is not involved, or `holder_only`).
+ */
+export function personnelStaysRefusal(ctx: WorkspaceContext, file: StoredFileRow, targetKind: string): Result | null {
+  if (file.entity_kind === null || !PERSONNEL_FILE_KINDS.has(file.entity_kind) || file.entity_kind === targetKind) return null;
+  if (getSetting<string>(ctx, PERSONNEL_RELINK_SETTING) === 'holder_only') return null;
+  return err('file_in_use', {
+    fileId: file.id,
+    entityKind: file.entity_kind,
+    reason: 'a personnel file stays on its record, so its personnel read gate stays with it',
+    setting: PERSONNEL_RELINK_SETTING,
+  });
+}
+
+/** The pre-draft screen of `files_link` (critic r1 F3): a move the setting refuses is never drafted as a Vorschlag. */
+export function prevalidateLinkFile(ctx: WorkspaceContext, input: { fileId?: unknown; entityKind?: unknown; entityId?: unknown }): Result | undefined {
+  if (typeof input.fileId !== 'string' || typeof input.entityKind !== 'string') return undefined;
+  const file = readFile(ctx, input.fileId);
+  if (file === undefined || file.entity_kind === null) return undefined;
+  if (file.entity_kind === input.entityKind && file.entity_id === input.entityId) return undefined;
+  // Critic r2 F2: the proposer is asked what the move itself asks (its edit right on the record the file leaves and the
+  // file's read gate), so a Vorschlag the approval would replay for someone who cannot read the file is never drafted.
+  return moveRefusal(ctx, file, input.entityKind) ?? undefined;
+}
+
+/**
+ * What moving a linked file off its record asks of the caller (security audit 12.2026, files-relink): the edit right of
+ * the kind it leaves, the file's own read gates (they follow its record), and `files.personnel_relink` for a
+ * personnel file. Null when the move may proceed. One place for `linkFile` and its pre-draft screen.
+ */
+function moveRefusal(ctx: WorkspaceContext, file: StoredFileRow, targetKind: string): Result | null {
+  if (file.entity_kind === null) return null;
+  const fromRight = ctx.capabilities.assert(editCapabilityForKind(file.entity_kind));
+  if (!fromRight.ok) return fromRight;
+  // Only the kind-dependent read gates move with the record; `read_file_content` itself does not depend on it.
+  return fileContentRefusal(ctx, file) ?? personnelStaysRefusal(ctx, file, targetKind);
+}
+
+/**
+ * Critic r2 F1: the read gate of a stored file by id, for a reader outside this module that reads its bytes (the E05
+ * voice corpus). Null when the caller may read the bytes, or when no such file exists (the reader then finds none).
+ */
+export function storedFileReadRefusal(ctx: WorkspaceContext, fileId: string): Result | null {
+  const file = readFile(ctx, fileId);
+  return file === undefined ? null : fileContentRefusal(ctx, file);
 }
 
 /**
@@ -919,6 +1016,10 @@ export function linkReceiptPointer(ctx: WorkspaceContext, fileId: string, entity
   const row = readFile(ctx, fileId);
   if (row === undefined) return undefined;
   if (row.entity_kind === entityKind && row.entity_id === entityId) return ok({ fileId: row.id });
+  if (row.entity_kind !== null) {
+    const refused = filingRowRefusal(ctx, row.id, entityKind);
+    if (refused !== null) return refused;
+  }
   const linkId = row.entity_kind === null ? row.id : addFilingRowFor(ctx, row.id);
   if (linkId === undefined) return err('not_found', { fileId });
   const linked = linkFile(ctx, { fileId: linkId, entityKind, entityId });
@@ -928,7 +1029,7 @@ export function linkReceiptPointer(ctx: WorkspaceContext, fileId: string, entity
 /** N02: the one projection of a row, by id, for a composite that answers with the file it touched. */
 export function fileView(ctx: WorkspaceContext, id: string): ReturnType<typeof mapFile> | undefined {
   const row = readFile(ctx, id);
-  return row === undefined ? undefined : mapFile(row, today(ctx));
+  return row === undefined ? undefined : mapFile(row, today(ctx), hiddenBelege(ctx));
 }
 
 /** N02: the raw row, for the attach seam's twin and pending checks (tenant-scoped like every read here). */
@@ -1092,6 +1193,14 @@ function fileReferences(ctx: WorkspaceContext, fileId: string): { table: string;
       : ctx.store.db.prepare(`SELECT 1 AS one FROM "${ref.table}" WHERE "${ref.column}" = ? LIMIT 1`).get(fileId);
     if (hit !== undefined) found.push({ table: ref.table, column: ref.column });
   }
+  // US-A11.10: the logo an issued paper was drawn with is named inside its frozen template, not by a column.
+  for (const [table, column, path] of [
+    ['document_snapshot', 'payload_json', '$.template.logoFileId'],
+    ['document', 'rendered_template_snapshot', '$.logoFileId'],
+  ] as const) {
+    const hit = ctx.store.db.prepare(`SELECT 1 AS one FROM ${table} WHERE workspace_id = ? AND json_extract(${column}, ?) = ? LIMIT 1`).get(ctx.workspaceId, path, fileId);
+    if (hit !== undefined) found.push({ table, column });
+  }
   return found;
 }
 
@@ -1152,20 +1261,22 @@ export function listLinkedFiles(
   // The same ceiling as `files_search`, for the same reason (D34): both reads project the same rows,
   // and a record with years of attachments behind it is exactly the screen that always asks for
   // `includeVersions`. Unbounded here while bounded there was an inconsistency, not a policy.
-  const where = `f.workspace_id = ? AND f.entity_kind = ? AND f.entity_id = ? AND ${IS_HEAD('f')}`;
-  const params = [ctx.workspaceId, def.kind, input.entityId] as const;
+  // And the paper a bill or a claim only NAMES (written before links were): it counts as the receipt, so it is listed.
+  const named = NAMED_PAPERS_SQL(def.kind, '@id', '@ws');
+  const where = `f.workspace_id = @ws AND ${IS_HEAD('f')} AND ((f.entity_kind = @kind AND f.entity_id = @id)${named === null ? '' : ` OR f.id IN (${named})`})`;
+  const params = { ws: ctx.workspaceId, kind: def.kind, id: input.entityId };
   const rows = ctx.store.db
     .prepare(
       `SELECT f.* FROM stored_file f
         WHERE ${where}
-        ORDER BY f.created_at DESC, f.rowid DESC LIMIT ?`,
+        ORDER BY f.created_at DESC, f.rowid DESC LIMIT @limit`,
     )
-    .all(...params, FILE_LIST_CEILING + 1) as StoredFileRow[];
+    .all({ ...params, limit: FILE_LIST_CEILING + 1 }) as StoredFileRow[];
   const truncated = rows.length > FILE_LIST_CEILING;
   const day = today(ctx);
   const files = withVersions(ctx, truncated ? rows.slice(0, FILE_LIST_CEILING) : rows, day, input.includeVersions === true);
   const total = truncated
-    ? (ctx.store.db.prepare(`SELECT COUNT(*) AS n FROM stored_file f WHERE ${where}`).get(...params) as { n: number }).n
+    ? (ctx.store.db.prepare(`SELECT COUNT(*) AS n FROM stored_file f WHERE ${where}`).get(params) as { n: number }).n
     : files.length;
   return ok({
     files,
@@ -1192,7 +1303,8 @@ function withVersions(
   day: string,
   includeVersions: boolean,
 ) {
-  if (!includeVersions) return heads.map((row) => mapFile(row, day));
+  const hidden = hiddenBelege(ctx);
+  if (!includeVersions) return heads.map((row) => mapFile(row, day, hidden));
   // ONE query for the whole call, and it reads only the rows that are IN a chain. This used to be
   // `fileVersions` per head row, and each of those selected the entire `stored_file` table and built
   // its own Map: quadratic in the row count, on the one screen that always passes `includeVersions`.
@@ -1203,8 +1315,8 @@ function withVersions(
   // better-sqlite3 work blocking every other verb in the process.
   const index = versionIndex(ctx, heads);
   return heads.map((row) => ({
-    ...mapFile(row, day),
-    versions: chainFrom(index, row.id).map((v) => mapFile(v, day)),
+    ...mapFile(row, day, hidden),
+    versions: chainFrom(index, row.id).map((v) => mapFile(v, day, hidden)),
   }));
 }
 
@@ -1309,15 +1421,18 @@ export function searchFiles(
   clauses.push(IS_HEAD('f'));
 
   if (typeof filter.q === 'string' && filter.q.trim().length > 0) {
-    for (const token of filter.q.trim().split(/\s+/)) {
-      const pattern = `%${escapeLike(token.toLowerCase())}%`;
-      // LOWER on both sides rather than relying on a collation: SQLite's NOCASE folds ASCII only, so
-      // "Versicherung" would match and "Vertrage" with an umlaut would not. Folding both sides in the
-      // query is the same amount of work and is right for German.
+    // Neither shown NOR matched: a hit on a withheld name would confirm it to whoever guessed it.
+    const hidden = JSON.stringify([...hiddenBelege(ctx)]);
+    const words = searchWords(filter.q);
+    // More different words than a search holds: it finds nothing (`SEARCH_WORDS_MAX`).
+    if (words === null) clauses.push('0');
+    for (const token of words ?? []) {
+      // Each tag on its own, never the stored list with its brackets and quotes: «[» is found where somebody wrote it.
       clauses.push(
-        `(LOWER(f.title) LIKE ? ESCAPE '\\' OR LOWER(f.filename) LIKE ? ESCAPE '\\' OR LOWER(f.tags) LIKE ? ESCAPE '\\')`,
+        `((${holdsTyped(['f.title', 'f.filename'])} AND f.storage_ref NOT IN (SELECT value FROM json_each(?)))
+          OR EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE ${holdsTyped(['tag.value'])}))`,
       );
-      params.push(pattern, pattern, pattern);
+      params.push(token, token, hidden, token);
     }
   }
   if (typeof filter.folderId === 'string' && filter.folderId.length > 0) {
@@ -1333,11 +1448,9 @@ export function searchFiles(
     params.push(filter.mime);
   }
   if (typeof filter.tag === 'string' && filter.tag.trim().length > 0) {
-    // A tag match is exact-per-element, not a substring of the JSON: the column holds
-    // `["versicherung","2026"]`, so the quoted form is what distinguishes the tag `2026` from a title
-    // that merely contains 2026, and `versicherung` from `krankenversicherung`.
-    clauses.push(`LOWER(f.tags) LIKE ? ESCAPE '\\'`);
-    params.push(`%"${escapeLike(filter.tag.trim().toLowerCase())}"%`);
+    // The whole tag, never a part of it: `2026` is not `2026-01`, and `versicherung` is not `krankenversicherung`.
+    clauses.push('EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE till_fold(tag.value) = ?)');
+    params.push(foldText(filter.tag.trim()));
   }
 
   const where = clauses.join(' AND ');
@@ -1360,11 +1473,6 @@ export function searchFiles(
       ).n
     : files.length;
   return ok({ files, truncated, total, ceiling: FILE_LIST_CEILING });
-}
-
-/** Escape the LIKE wildcards in a caller-supplied search token. See `folders.ts` for the same guard. */
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
 // --- The read path: OR 958f Abs. 3 / GeBüV Art. 6 ----------------------------------------------
@@ -1413,7 +1521,7 @@ export interface ContentReadContext {
 }
 
 /** Critic S2 (G09): the rights a `payroll_master` migration source reads back under. */
-const PAYROLL_MASTER_SOURCE_RIGHTS = ['hr.read', 'hr.manage', 'hr.sensitive', 'hr.payroll'] as const;
+const PAYROLL_MASTER_SOURCE_RIGHTS = PERSONNEL_RIGHTS;
 
 /**
  * The bound of the FALLBACK walk over a version chain (a guard, not a limit). Mutable for tests only:
@@ -1490,6 +1598,17 @@ export function payrollMasterSourceRefusal(ctx: WorkspaceContext, fileId: string
  */
 /** Q02: the entity kinds whose files carry a person's pay (read back only with `hr.payroll`). */
 const PAYROLL_PAY_FILE_KINDS: ReadonlySet<string> = new Set(['payroll_net_pay_run', 'payroll_advance', 'payroll_slip']);
+/** The record kinds whose files read back only under a personnel right (`fileContentRefusal`). */
+export const PERSONNEL_FILE_KINDS: ReadonlySet<string> = new Set([...PAYROLL_PAY_FILE_KINDS, 'payroll_handoff', 'payroll_wage_file']);
+/** Whether a personnel file may move to a record of another kind: `refuse` (default) | `holder_only`. */
+export const PERSONNEL_RELINK_SETTING = 'files.personnel_relink';
+
+/** These bytes carry a payer's name (A42 §4.6). Set by the report that drew them, never taken off. */
+export function markContentNamesPayers(ctx: WorkspaceContext, fileId: string): void {
+  ctx.store.db
+    .prepare('UPDATE stored_file_blob SET names_payers = 1 WHERE workspace_id = ? AND sha256 = (SELECT storage_ref FROM stored_file WHERE workspace_id = ? AND id = ?)')
+    .run(ctx.workspaceId, ctx.workspaceId, fileId);
+}
 
 export function fileContentRefusal(ctx: WorkspaceContext, file: StoredFileRow, read: ContentReadContext = {}): Result | null {
   // G18 US-G18.4: a migration-class blob (over the single-call bound) is stored in segments and is
@@ -1509,6 +1628,20 @@ export function fileContentRefusal(ctx: WorkspaceContext, file: StoredFileRow, r
     const refused = erasedRecordRefusal(ctx, documentId);
     if (refused !== null) return { ...refused, fileId: file.id } as Result;
   }
+
+  // Security audit 12.2026 (S20): the Beleg of a settlement booking names who paid. Under
+  // `settlement.agent_sees_belege` = `withheld` a seat that may not see payers does not open it.
+  if (hiddenBelege(ctx).has(file.storage_ref)) {
+    return err('setting_locked', {
+      key: AGENT_BELEGE_SETTING,
+      value: 'withheld',
+      fileId: file.id,
+      reason: 'the Beleg of a settlement booking names who paid: a person opens it, or sets the setting to shown',
+    });
+  }
+  // A42 §4.6: a filed Kontoblatt keeps the text of its bookings as the person who ran it reads it, so a settlement
+  // booking's payer stands in it. An agent runs the report itself and gets it without the names.
+  if (fileContentNamesPayers(ctx, file.storage_ref)) return err('permission_denied', { fileId: file.id, reason: 'names_payers', setting: 'settlement.agent_sees_email' });
 
   // A34 (§US-A34.1), the E00-side sensitivity seam. A stored `payroll_handoff` artifact carries the
   // employee master, so reading it BACK is gated exactly like the employee data it holds: `hr.manage`
@@ -1638,7 +1771,7 @@ export function setFileRetention(
       actor: ctx.actor,
       at,
     });
-    return ok({ file: mapFile(readFile(ctx, existing.id) as StoredFileRow, today(ctx)) });
+    return ok({ file: mapFile(readFile(ctx, existing.id) as StoredFileRow, today(ctx), hiddenBelege(ctx)) });
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
@@ -2075,7 +2208,7 @@ export function fileUploadCommit(ctx: WorkspaceContext, input: FileUploadCommitI
   if (session === undefined) return err('not_found', { uploadId: input.uploadId });
   if (session.status === 'committed' && session.committed_file_id !== null) {
     const done = readFile(ctx, session.committed_file_id);
-    if (done !== undefined) return ok({ file: mapFile(done, today(ctx)), uploadId: session.id, alreadyCommitted: true });
+    if (done !== undefined) return ok({ file: mapFile(done, today(ctx), hiddenBelege(ctx)), uploadId: session.id, alreadyCommitted: true });
   }
   if (session.status !== 'open') return err('upload_not_open', { uploadId: session.id, status: session.status });
   if (session.expires_at < ctx.clock.now()) return err('upload_expired', { uploadId: session.id, expiresAt: session.expires_at });
@@ -2137,7 +2270,7 @@ export function fileUploadCommit(ctx: WorkspaceContext, input: FileUploadCommitI
     ctx.store.db
       .prepare("UPDATE file_upload_session SET status = 'committed', committed_file_id = ?, received_bytes = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
       .run(id, total, at, ctx.workspaceId, session.id);
-    return ok({ file: mapFile(readFile(ctx, id) as StoredFileRow, today(ctx)), uploadId: session.id });
+    return ok({ file: mapFile(readFile(ctx, id) as StoredFileRow, today(ctx), hiddenBelege(ctx)), uploadId: session.id });
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {

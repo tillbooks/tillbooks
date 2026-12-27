@@ -115,7 +115,7 @@ test('a rewritten draft over its order line refuses exceeds_order at issue; unde
   const w = book();
   const id = confirmedOrder(w, SERVICE);
   const inv = w.must('sales_order_invoice', { salesOrderId: id, idempotencyKey: w.key('soi') });
-  const lines = invoiceLines(w, inv.invoiceId).map((l) => ({ description: l.description, quantityMilli: l.quantity_milli, unitPriceMinor: l.unit_price_minor, taxCode: l.tax_code }));
+  const lines = invoiceLines(w, inv.invoiceId).map((l) => ({ id: l.id, description: l.description, quantityMilli: l.quantity_milli, unitPriceMinor: l.unit_price_minor, taxCode: l.tax_code }));
   w.must('update_document', { documentId: inv.invoiceId, patch: { lines: [{ ...lines[0], quantityMilli: 5000 }, lines[1]] }, idempotencyKey: w.key('up') });
   const posted = journal(w);
   const refused = w.run('issue_invoice', { invoiceId: inv.invoiceId, idempotencyKey: w.key('iss') });
@@ -137,7 +137,7 @@ test('another price or VAT code needs an audited reason at issue', () => {
   const w = book();
   const id = confirmedOrder(w, SERVICE);
   const inv = w.must('sales_order_invoice', { salesOrderId: id, idempotencyKey: w.key('soi') });
-  const lines = invoiceLines(w, inv.invoiceId).map((l) => ({ description: l.description, quantityMilli: l.quantity_milli, unitPriceMinor: l.unit_price_minor, taxCode: l.tax_code }));
+  const lines = invoiceLines(w, inv.invoiceId).map((l) => ({ id: l.id, description: l.description, quantityMilli: l.quantity_milli, unitPriceMinor: l.unit_price_minor, taxCode: l.tax_code }));
   w.must('update_document', { documentId: inv.invoiceId, patch: { lines: [{ ...lines[0], unitPriceMinor: 9000 }, { ...lines[1], taxCode: 'UST26' }] }, idempotencyKey: w.key('up') });
   const refused = w.run('issue_invoice', { invoiceId: inv.invoiceId, idempotencyKey: w.key('iss') });
   assert.equal(refused.error, 'order_line_differs');

@@ -36,7 +36,8 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import type { ActionInvoker, AutomationEvent, FireOutcome, RuleRow } from './fire.js';
-import { evaluateAndFire } from './fire.js';
+import { evaluateAndFire, runWaiting } from './fire.js';
+import { latestNamed, storedWhen } from './when.js';
 // E03's `task.due` source: the row this file reserved for it by name (see TICK_SOURCES below).
 // The tasks module imports only TYPES back from here, so the runtime graph stays acyclic.
 import { taskDueTickSource } from '../tasks/tickSource.js';
@@ -44,7 +45,9 @@ import { taskDueTickSource } from '../tasks/tickSource.js';
 import { projectBudgetTickSource } from '../costing/tickSource.js';
 // D241 an-mnt-warranty: `asset.warranty_due`, one row, the same type-only shape as E03's.
 import { warrantyDueTickSource } from '../assets/warranty.js';
-import { bookDayOf } from '../time/day.js';
+// A12 US-A12.31: `recurring.renewal_soon`, the same shape.
+import { renewalSoonTickSource } from '../recurring/renewal.js';
+import { bookDayOf, momentEndMs } from '../time/day.js';
 
 /**
  * One source of occurrences the tick can produce.
@@ -95,37 +98,54 @@ function isoOfDay(day: number): string {
 const scheduleSource: TickSource = {
   events: ['schedule.daily', 'schedule.weekly', 'schedule.monthly'],
 
+  /**
+   * A cadence knows its days BY NAME (`last_served`, `2026-03-16T07:00`), never by an instant: another time zone moves
+   * every instant to another hour or day, and Monday stays Monday. An instant answers one question: has the moment come.
+   */
   due(ctx, rule, lastFiredAt, asOf) {
     const today = dayOf(ctx, asOf);
     if (Number.isNaN(today)) return [];
+    const { trigger_since: since, last_served: served } = rule as TickRuleRow;
 
-    if (lastFiredAt === null) {
-      return [occurrence(rule, isoOfDay(today))];
+    // US-G01.6: chosen days or an hour. The latest such moment that has come, once, and none from before it was chosen.
+    const when = storedWhen(rule.trigger_at);
+    if (when !== null && when !== 'unreadable') {
+      const named = latestNamed(ctx, when, reachOf(ctx, asOf));
+      if (named === null || (since !== null && `${named.reading}:00` < since) || (served !== null && named.reading <= served)) return [];
+      return [occurrence(rule, new Date(named.at).toISOString(), named.reading, named.reading)];
     }
-    const last = dayOf(ctx, lastFiredAt);
-    if (Number.isNaN(last)) return [occurrence(rule, isoOfDay(today))];
+
+    const now = [occurrence(rule, isoOfDay(today), `${isoOfDay(today).slice(0, 10)}T00:00`)];
+    // A rule from before the column: develop wrote midnight of the named day into its bookmark.
+    const last = served !== null ? Date.parse(`${served.slice(0, 10)}T00:00:00Z`) / DAY_MS : lastFiredAt === null ? Number.NaN : dayOf(ctx, lastFiredAt);
+    if (Number.isNaN(last)) return now;
 
     if (rule.trigger_event === 'schedule.monthly') {
       // Month granularity, so the comparison is on the calendar month rather than on a day count: a
       // 28-day month and a 31-day month are both one month, and 30 days is not.
       const lastMonth = new Date(last * DAY_MS).toISOString().slice(0, 7);
       const thisMonth = new Date(today * DAY_MS).toISOString().slice(0, 7);
-      return lastMonth < thisMonth ? [occurrence(rule, isoOfDay(today))] : [];
+      return lastMonth < thisMonth ? now : [];
     }
 
     const period = CADENCE_DAYS.get(rule.trigger_event);
     if (period === undefined) return [];
-    return today - last >= period ? [occurrence(rule, isoOfDay(today))] : [];
+    return today - last >= period ? now : [];
   },
 };
 
-/** The occurrence key for a cadence is the due INSTANT, so a repeated tick computes the same one. */
-function occurrence(rule: RuleRow, dueInstant: string): AutomationEvent {
+/** How far an `asOf` reaches in hours and minutes: a bare day to its end, and nothing further than the clock. */
+const reachOf = (ctx: WorkspaceContext, asOf: string): number => Math.min(momentEndMs(ctx, asOf), Date.parse(ctx.clock.now()));
+
+/** The occurrence key for a cadence is its day, with chosen days or an hour the moment by name, so a repeated tick computes the same one. */
+function occurrence(rule: RuleRow, dueInstant: string, serves: string, key: string = dueInstant): AutomationEvent {
   return {
     event: rule.trigger_event,
     entityId: dueInstant,
     payload: { input: {}, result: {}, schedule: { dueAt: dueInstant, ruleId: rule.id } },
-    eventRef: `${rule.trigger_event}:${dueInstant}`,
+    eventRef: `${rule.trigger_event}:${key}`,
+    serves,
+    emittedBy: '',
   };
 }
 
@@ -136,10 +156,12 @@ function occurrence(rule: RuleRow, dueInstant: string): AutomationEvent {
  * `{ events: ['debtor.aging_bucket_crossed'], due(...) { ... } }` the same way. Neither touches a
  * line below.
  */
-export const TICK_SOURCES: readonly TickSource[] = [scheduleSource, taskDueTickSource, projectBudgetTickSource, warrantyDueTickSource];
+export const TICK_SOURCES: readonly TickSource[] = [scheduleSource, taskDueTickSource, projectBudgetTickSource, warrantyDueTickSource, renewalSoonTickSource];
 
 interface TickRuleRow extends RuleRow {
   last_fired_at: string | null;
+  trigger_since: string | null;
+  last_served: string | null;
 }
 
 /**
@@ -180,14 +202,22 @@ export function runDueAutomations(
   // `refused` joined with F5-C1: an occurrence whose rule names a denied verb is neither fired nor
   // skipped-by-condition, and folding it into `suppressed` would hide the one count an operator
   // needs to notice a rule the denylist has since overtaken.
-  const counts = { fired: 0, alreadyAccounted: 0, skipped: 0, suppressed: 0, refused: 0 };
+  // `waiting`: a due occurrence of a rule that acts some days later. `cancelled`: a waiting run whose rule is off by now.
+  const counts = { fired: 0, alreadyAccounted: 0, skipped: 0, suppressed: 0, refused: 0, waiting: 0, cancelled: 0 };
   const record = (outcome: FireOutcome): void => {
     if (outcome === 'fired') counts.fired += 1;
     else if (outcome === 'refused') counts.refused += 1;
+    else if (outcome === 'waiting') counts.waiting += 1;
     else if (outcome === 'already_accounted') counts.alreadyAccounted += 1;
     else if (outcome === 'skipped') counts.skipped += 1;
     else counts.suppressed += 1;
   };
+  // First what waited: a rule started below may switch off or rewrite another one, and that must not take back a day that has come.
+  const waited = runWaiting(ctx, invoke, new Date(reachOf(ctx, asOf)).toISOString());
+  counts.fired += waited.fired;
+  counts.refused += waited.refused;
+  counts.suppressed += waited.suppressed;
+  counts.cancelled += waited.cancelled;
   let fired = 0;
 
   for (const source of TICK_SOURCES) {
@@ -195,7 +225,7 @@ export function runDueAutomations(
     const placeholders = source.events.map(() => '?').join(', ');
     const rules = ctx.store.db
       .prepare(
-        `SELECT id, name, trigger_event, condition, action_tool, action_input, created_by, last_fired_at
+        `SELECT id, name, trigger_event, condition, action_tool, action_input, created_by, written_by, last_fired_at, trigger_at, trigger_since, last_served
            FROM automation_rule
           WHERE workspace_id = ? AND enabled = 1 AND archived = 0 AND trigger_event IN (${placeholders})
           ORDER BY created_at`,
@@ -210,8 +240,8 @@ export function runDueAutomations(
       const latest = occurrences[occurrences.length - 1];
       if (latest !== undefined) {
         ctx.store.db
-          .prepare('UPDATE automation_rule SET last_fired_at = ? WHERE workspace_id = ? AND id = ?')
-          .run(latest.entityId, ctx.workspaceId, rule.id);
+          .prepare('UPDATE automation_rule SET last_fired_at = ?, last_served = COALESCE(?, last_served) WHERE workspace_id = ? AND id = ?')
+          .run(latest.entityId, latest.serves ?? null, ctx.workspaceId, rule.id);
       }
     }
   }

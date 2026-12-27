@@ -13,9 +13,15 @@ export {
   setAgingBucketConfig,
   agingBoundariesOf,
   receivablesBalanceAsOf,
+  foreignReceivablesAsOf,
   bucketKeys,
   DEFAULT_AGING_BOUNDARIES,
 } from './openItems.js';
+
+export { setFollowUp, followUpOf } from './followup.js';
+export type { FollowUp } from './followup.js';
+export type { HistoryEntry } from './history.js';
+export type { ExpectedPay, ExpectedPayBasis } from './expectedPay.js';
 
 export type {
   OpenItem,

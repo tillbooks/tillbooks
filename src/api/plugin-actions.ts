@@ -15,6 +15,7 @@
 import type { ActionDef, ActionInput, JsonSchema } from './registry.js';
 import type { WorkspaceContext } from '../core/context.js';
 import type { Result } from '../core/result.js';
+import { FILE_CONTENT_KEYWORD } from './input-boundary.js';
 import {
   previewInstall,
   installPlugin,
@@ -49,7 +50,16 @@ function as<T>(input: ActionInput): T {
   return input as unknown as T;
 }
 
-const OBJ = { type: 'object' } as const;
+/**
+ * A `.tillplugin` bundle as the Studio reads it from the file: its manifest, its payload and where it came from. The
+ * payload is the contents of a file (it is hashed against the manifest's sha256), so the text limit of the door does
+ * not count it (D361). The object stays open: a bundle may carry more than these.
+ */
+const PACKAGE_REF = {
+  type: 'object',
+  additionalProperties: true,
+  properties: { payload: { type: 'string', [FILE_CONTENT_KEYWORD]: 'file' } },
+} as const;
 const ARR = { type: 'array' } as const;
 
 /**
@@ -97,14 +107,14 @@ export function pluginActions(h: PluginActionHelpers): readonly ActionDef[] {
       'preview_plugin_install',
       'read',
       'Prüfe eine Erweiterung vor der Installation (US-G02.1): parse a `.tillplugin` bundle`s manifest and return its name, version, declared capabilities (which MCP tools, Studio screens, report sources, automation actions it registers) and requested permission scopes, plus whether it is compatible with the current core, WITHOUT persisting anything and WITHOUT starting a sandbox. A malformed manifest answers invalid_manifest naming what failed to parse.',
-      ctxSchema({ source: STR, packageRef: OBJ }, ['source', 'packageRef']),
+      ctxSchema({ source: STR, packageRef: PACKAGE_REF }, ['source', 'packageRef']),
       (ctx, input) => previewInstall(ctx, as(input)),
     ),
     ctxAction(
       'install_plugin',
       'write:correctable:access',
       'Installiere eine Erweiterung (US-G02.1): check the pinned sha256 against the bundle (manifest_checksum_failed on a mismatch, nothing persisted), REJECT any capability naming a reserved money-path tool (capability_forbidden, no_second_posting_path, the WHOLE install fails, P3) or colliding with an existing tool/screen/source name (capability_name_conflict), store permissions.granted as the INTERSECTION of grantedScopes and the manifest`s requested scopes (never a superset), resolve compat_range against the core version, and persist a plugin_manifests row (status installed, or incompatible when the range fails). A newer version of an already-installed plugin supersedes the row in place and writes an audit_log entry before it changes.',
-      ctxSchema({ source: STR, packageRef: OBJ, grantedScopes: ARR, idempotencyKey: STR }, ['source', 'packageRef', 'idempotencyKey']),
+      ctxSchema({ source: STR, packageRef: PACKAGE_REF, grantedScopes: ARR, idempotencyKey: STR }, ['source', 'packageRef', 'idempotencyKey']),
       (ctx, input) => installPlugin(ctx, as(input)),
     ),
     ctxAction(

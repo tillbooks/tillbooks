@@ -82,8 +82,8 @@ describe('ReasonCodes, the adjustment reason catalog', () => {
     renderSurface(canned, asked);
 
     await screen.findByText('SCHWUND');
-    await userEvent.type(screen.getByLabelText(de.reasonCodes.form.code), 'BESCHAED');
-    await userEvent.type(screen.getByLabelText(de.reasonCodes.form.name), 'Beschädigung');
+    await userEvent.type(screen.getByRole('textbox', { name: de.reasonCodes.form.code }), 'BESCHAED');
+    await userEvent.type(screen.getByRole('textbox', { name: de.reasonCodes.form.name }), 'Beschädigung');
     await userEvent.click(screen.getByRole('button', { name: de.reasonCodes.add }));
 
     await waitFor(() => expect(asked.some((a) => a.action === 'inventory_reason_create')).toBe(true));
@@ -99,8 +99,8 @@ describe('ReasonCodes, the adjustment reason catalog', () => {
     renderSurface(canned);
 
     await screen.findByText('SCHWUND');
-    await userEvent.type(screen.getByLabelText(de.reasonCodes.form.code), 'SCHWUND');
-    await userEvent.type(screen.getByLabelText(de.reasonCodes.form.name), 'Schwund');
+    await userEvent.type(screen.getByRole('textbox', { name: de.reasonCodes.form.code }), 'SCHWUND');
+    await userEvent.type(screen.getByRole('textbox', { name: de.reasonCodes.form.name }), 'Schwund');
     await userEvent.click(screen.getByRole('button', { name: de.reasonCodes.add }));
 
     expect(await screen.findByText(de.reasonCodes.errors.duplicate_code)).toBeInTheDocument();
@@ -120,5 +120,26 @@ describe('ReasonCodes, the adjustment reason catalog', () => {
     await waitFor(() => expect(asked.some((a) => a.action === 'inventory_reason_archive')).toBe(true));
     const call = asked.find((a) => a.action === 'inventory_reason_archive');
     expect(call?.input.id).toBe('rsn_1');
+  });
+});
+
+describe('ReasonCodes, a half-typed new reason (D315)', () => {
+  it('is there again after the page changed, and the row is empty once added', async () => {
+    const canned: Canned = { ...baseCanned(), inventory_reason_create: ok({ reason: REASON({ id: 'rsn_2' }) }) };
+    const open = async () => {
+      const page = renderSurface(canned);
+      await screen.findByText('SCHWUND');
+      return { page, name: screen.getByRole('textbox', { name: de.reasonCodes.form.name }) };
+    };
+    let form = await open();
+    await userEvent.type(form.name, 'Bruch');
+    form.page.unmount();
+    form = await open();
+    expect(form.name).toHaveValue('Bruch');
+    await userEvent.type(screen.getByRole('textbox', { name: de.reasonCodes.form.code }), 'BRUCH');
+    await userEvent.click(screen.getByRole('button', { name: de.reasonCodes.add }));
+    await waitFor(() => expect(form.name).toHaveValue(''));
+    form.page.unmount();
+    expect((await open()).name).toHaveValue('');
   });
 });

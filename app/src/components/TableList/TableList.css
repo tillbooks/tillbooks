@@ -1,0 +1,263 @@
+/* D311: «Spalten» in a page's gear, and the few lines a list adds around its table. The boxes are the funnel's own
+   (`hf-value`, `hf-check`); nothing here is a new look. Tokens only. */
+
+.table-columns__list {
+  display: grid;
+  gap: 0;
+  min-width: 320px;
+  max-width: 360px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Under its words, never beside them: a column list is taller than any other choice of the gear. */
+.page-view__panel:not(.page-view__panel--above) .page-view__choice.table-columns {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: var(--t-space-0-5);
+}
+
+.table-columns__row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: var(--t-radius-sm);
+}
+
+.table-columns__row[data-dragging] {
+  position: relative;
+  z-index: var(--t-z-raised);
+  background: var(--t-bg-soft);
+}
+
+.table-columns__row > .hf-value,
+.table-columns__row > .tooltip-wrap:first-child {
+  flex: 1 1 auto;
+}
+
+.table-columns__row > .tooltip-wrap:first-child > .hf-value {
+  width: 100%;
+}
+
+/* The column that names the row always shows: its box is quiet, its press does nothing. */
+.table-columns__row > .hf-value[aria-disabled='true'] {
+  cursor: default;
+}
+
+.table-columns__row > .hf-value[aria-disabled='true'] .hf-check--in {
+  border-color: var(--t-border-strong);
+  background: var(--t-border-strong);
+}
+
+/* «The size decides»: a column that has no room now. */
+.table-columns__row[data-roomless] .hf-value__text {
+  color: var(--t-text-dim);
+}
+
+/* The pin of a column that never leaves for want of room: set it reads, not set it is quiet. */
+.table-columns__pin[aria-pressed='false'] {
+  color: var(--t-text-dim);
+}
+
+.table-columns__pin[aria-pressed='true'] {
+  color: var(--t-text);
+}
+
+.table-columns__pin[aria-pressed='true'] .icon,
+.table-columns__pin[aria-pressed='true'] svg {
+  fill: currentcolor;
+}
+
+.table-columns__pin[aria-disabled='true'] {
+  cursor: default;
+}
+
+.table-columns__grip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  color: var(--t-text-dim);
+  cursor: grab;
+  touch-action: none;
+}
+
+.table-columns__row[data-dragging] .table-columns__grip {
+  cursor: grabbing;
+}
+
+@media (hover: hover) {
+  .table-columns__move {
+    opacity: 0;
+  }
+
+  .table-columns__row:hover .table-columns__move,
+  .table-columns__row:focus-within .table-columns__move {
+    opacity: 1;
+  }
+}
+
+/* Sums in several currencies stand under each other. */
+.table-list__sum {
+  display: block;
+}
+
+/* The named views (US-G00.17), beside the columns they hold where there is room, above them where there is not. */
+@media (min-width: 768px) {
+  .page-view__panel:not(.page-view__panel--above) .page-view__choice.table-views:has(+ .table-columns) {
+    grid-column: 1;
+    align-self: start;
+  }
+
+  .page-view__panel:not(.page-view__panel--above) .page-view__choice.table-views + .table-columns {
+    grid-column: 2;
+    align-self: start;
+  }
+}
+
+.table-views__box {
+  display: grid;
+  /* A long name goes onto a second line, never beyond the box. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-0-5);
+  width: 100%;
+}
+
+.table-views__box .hf-value__text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.table-views__check {
+  display: inline-flex;
+  flex: 0 0 16px;
+  color: var(--t-text-dim);
+}
+
+.table-views__note {
+  flex: none;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-xs);
+}
+
+.table-views__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  /* The acts belong to the views above, not to the name of a new one below. */
+  margin-block-end: var(--t-space-1);
+}
+
+.table-views__acts > .btn {
+  min-height: 36px;
+}
+
+/* One width beside the columns: what waits or is renamed must not move them. */
+@media (min-width: 768px) {
+  .table-views__box {
+    width: clamp(264px, 28vw, 336px);
+  }
+}
+
+/* A line without acts is as high as one with them. */
+.table-views__box .table-columns__row {
+  min-height: 36px;
+}
+
+.table-views__said {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.table-views__form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-0-5);
+}
+
+.table-views__name {
+  display: flex;
+  gap: var(--t-space-0-5);
+}
+
+.table-views__name > .field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* The open view beside the gear. */
+.table-views__open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+}
+
+.page-view:has(.table-views__open),
+.page-view > .tooltip-wrap:has(> .table-views__open) {
+  min-width: 0;
+}
+
+/* The name is whole as long as the head has room; then only the name gives way. */
+@media (min-width: 768px) {
+  .surface-header:has(.table-views__open) > .surface-header-titles,
+  .surface-header-actions > :not(:has(.table-views__open)) {
+    flex-shrink: 0;
+  }
+
+  .surface-header-actions:has(.table-views__open) {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+}
+
+.table-views__cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.table-views__open > svg {
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+.table-views__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--t-radius-full);
+  background: var(--t-text-faint);
+}
+
+@media (max-width: 767px) {
+  /* Beside the gear, one action and the page's button in one row of 390 px, as long as that leaves. */
+  .table-views__open {
+    flex: 1 1 0;
+    min-width: 72px;
+    padding-inline: 0;
+    justify-content: flex-start;
+  }
+
+  .page-view:has(.table-views__open) {
+    flex: 1 1 0;
+    min-width: 124px;
+    justify-content: flex-end;
+  }
+
+  /* The gear beside it opens the same panel: the room goes to the name. */
+  .table-views__open > svg {
+    display: none;
+  }
+
+  .table-views__box .table-columns__row {
+    min-height: 44px;
+  }
+}

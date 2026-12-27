@@ -303,8 +303,8 @@ const lines = [
   { minor: -12990, name: 'Rösterei Seefeld AG', text: 'Kaffeebohnen August' },
   { minor: -3520, name: 'Kiosk am Bahnhof', text: 'Kartenzahlung' },
   { minor: -24800, name: 'Elektro Brunner GmbH', text: 'Service Kaffeemaschine' },
-  { minor: -1890, name: 'Post CH AG', text: 'Porto Pakete' },
-  { minor: -8900, name: 'Swisscom Schweiz AG', text: 'Abo Internet' },
+  { minor: -1890, name: 'Paketdienst Muster AG', text: 'Porto Pakete' },
+  { minor: -8900, name: 'Telefon Muster AG', text: 'Abo Internet' },
   { minor: -4310, name: 'Reinigung Glanz GmbH', text: 'Fensterreinigung' },
   { minor: -15600, name: 'Druckerei Zürichsee', text: 'Flyer Herbst' },
 ];

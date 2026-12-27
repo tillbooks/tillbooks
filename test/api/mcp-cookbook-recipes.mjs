@@ -495,7 +495,7 @@ export const RECIPES = [
         family: 'vat-file',
         reason: 'force_ask',
         as: 'filedDraft',
-        say: 'Once the person has filed, record it. This seals the three months for good. vat-file is a strong default, so the Vorschlag says force_ask.',
+        say: 'Once the person has filed, record it. What the return locks in the three months stays locked for good. Bookings without VAT, such as depreciation, still go in until the year is closed. vat-file is a strong default, so the Vorschlag says force_ask.',
       },
       {
         who: 'agent',

@@ -34,7 +34,9 @@ import {
   markBatchPaid,
   discardPaymentBatch,
 } from '../../dist/core/banking/index.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { envCreate, envCopy } from '../../dist/core/landscape/index.js';
 
 const AT = '2026-09-30T08:00:00.000Z';

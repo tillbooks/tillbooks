@@ -33,7 +33,8 @@
       "lastWorkingDay": "Last working day",
       "sourceTax": {
         "canton": "Source tax canton",
-        "tariffCode": "Tariff code"
+        "tariffCode": "Tariff code",
+        "tariffCodeInfo": "Letter, number of children 0 to 9, church tax Y or N, such as A0N or B2Y. Fixed: HEN, HEY, MEN, MEY, NON, NOY, SFN; SFN only in BE, BS, BL, JU, NE, SO, VD, VS. G, Q, V only as G9N, Q9N, V9N; H, P, U with 1 to 9 children; D Geneva only; W to Z Ticino only, from 2027."
       },
       "spouseSwissOrC": "Spouse Swiss or with a C permit",
       "crossBorder": {

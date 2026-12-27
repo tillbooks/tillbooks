@@ -35,6 +35,7 @@ import { useClient } from '../lib/client-context';
 import { ADOPTED_BOOK_EVENT, reportsAdoptedBookUnavailable } from '../lib/adopted-book';
 import { Skeleton } from '../components/states';
 import { isWorkspaceId, resolveInitialWorkspaceId, storeWorkspaceId } from '../lib/workspace-store';
+import { unfinishedStart } from '../lib/unfinished-start';
 import { NAV_ITEMS } from './nav';
 
 export interface Workspace {
@@ -145,8 +146,8 @@ export function tenantResetTarget(pathname: string, search: string): string | nu
   if (segments.length === 0) return null;
   const base = `/${segments[0]}`;
   const params = new URLSearchParams(search);
-  // Strip the highlighted record: `focus` (a search hit) or `runId` (the Pendenzen link to a Mahnlauf).
-  if (params.has('focus') || params.has('runId')) return base;
+  // Strip the record: `focus` (a search hit), `runId` (the Pendenzen link to a Mahnlauf), an open contact, a bill to pay.
+  if (['focus', 'runId', 'contact', 'pick'].some((key) => params.has(key))) return base;
   // The two surfaces that own a nested detail tree under a splat (router.tsx): a segment beyond the
   // base that is not the `new` composer is a record detail.
   if ((segments[0] === 'documents' || segments[0] === 'payments') && segments.length > 1 && segments[1] !== 'new') {
@@ -166,8 +167,11 @@ export function TenantRouteReset() {
   const previous = useRef<string | null>(workspaceId);
 
   useEffect(() => {
-    if (previous.current === workspaceId) return;
+    const before = previous.current;
+    if (before === workspaceId) return;
     previous.current = workspaceId;
+    // The first company known is no switch: a fresh browser opens the record its link names.
+    if (before === null) return;
     const target = tenantResetTarget(location.pathname, location.search);
     if (target !== null && target !== `${location.pathname}${location.search}`) navigate(target, { replace: true });
   }, [workspaceId, location.pathname, location.search, navigate]);
@@ -233,6 +237,12 @@ export function WorkspaceResolver({ children }: { children: ReactNode }) {
   const [resolution, setResolution] = useState<'pending' | 'empty' | 'failed' | 'picked'>(() =>
     workspaceId === null ? 'pending' : 'picked',
   );
+  // The guided first start left in the middle (pick B, 23.12.2026): a page opened on the landing goes back to it, once.
+  // Every later way to the landing in this tab is the person's own.
+  const resume = useRef(workspaceId !== null && location.pathname === NAV_ITEMS[0].path && unfinishedStart() === workspaceId);
+  useEffect(() => {
+    if (location.pathname !== NAV_ITEMS[0].path) resume.current = false;
+  }, [location.pathname]);
   /** D166 point 8: the engine says the adopted book is not reachable (delivery_status or a refusal). */
   const [bookUnavailable, setBookUnavailable] = useState(false);
 
@@ -282,6 +292,7 @@ export function WorkspaceResolver({ children }: { children: ReactNode }) {
   // delivery_status, whatever the workspace count, and again whenever any call is refused for it (the
   // client announces it): the only page that makes sense is the one that says so, on /first-run.
   if (bookUnavailable && location.pathname !== '/first-run') return <Navigate to="/first-run" replace />;
+  if (resume.current && location.pathname === NAV_ITEMS[0].path) return <Navigate to="/first-run" replace />;
   if (workspaceId !== null) return <>{children}</>;
   if (resolution === 'pending') return <Skeleton rows={4} height={96} />;
   // No workspace at all: the landing IS the first-run door. Every other route keeps its own state.

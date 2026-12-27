@@ -1,0 +1,9 @@
+{
+  "surfaces/Customization/Customization.tsx#Customization:datatable:1": {
+    "what": "Eigene Felder",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_field_defs"
+  }
+}

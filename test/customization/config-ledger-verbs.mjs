@@ -1,0 +1,38 @@
+// G24 K1: the verbs whose conformance scenario writes the configuration ledger. Held complete by
+// `config-ledger-scenarios.test.mjs` (every write scenario that adds a ledger row is named here, and each named one
+// adds one), and used by `config-ledger-refusals.test.mjs` (each one, refused, writes nothing).
+
+export const LEDGERED_VERBS = Object.freeze([
+  'settings_set',
+  'settings_reset',
+  'forms_set',
+  'forms_reset',
+  'define_field',
+  'confirm_field',
+  'archive_field',
+  'restore_field',
+  'update_field',
+  'create_saved_view',
+  'update_saved_view',
+  'delete_saved_view',
+  'create_automation_rule',
+  'update_automation_rule',
+  'enable_automation_rule',
+  'disable_automation_rule',
+  'archive_automation_rule',
+  'create_document_template',
+  'update_document_template',
+  'set_default_document_template',
+  'archive_document_template',
+  'config_apply',
+  'config_revert',
+  'goods_receipt_set_config',
+  'set_creditor_profile',
+  'set_invoice_account',
+  'update_company_profile',
+  'set_fiscal_config',
+  'set_vat_method',
+  'vat_configure',
+  'onboard_client',
+  'create_demo_workspace',
+]);

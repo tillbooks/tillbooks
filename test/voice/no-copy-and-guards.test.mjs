@@ -110,6 +110,7 @@ test('E05: the voice engine reaches no posting path, no transport, and exports n
     /from '.*ledger\//,
     /from '.*payments\//,
     /\bpostEntry\b\s*\(/,
+    /\bpostEvent(?:Internal|InternalChecked)?\b\s*\(/, // G24 K6b: the one door's three twins
     /\brecordPayment\b\s*\(/,
     /from 'node:http'/,
     /from 'node:https'/,
@@ -135,7 +136,7 @@ test('E05: the voice engine reaches no posting path, no transport, and exports n
   }
   // Non-vacuous: the same probes find their prey where it legitimately lives.
   const payments = readFileSync(fileURLToPath(new URL('../../src/core/payments/payment.ts', import.meta.url)), 'utf8');
-  assert.ok(/\bpostEntry\b\s*\(/.test(payments), 'the postEntry probe cannot find postEntry even in A14');
+  assert.ok(/\bpostEvent\b\s*\(/.test(payments), 'the door probe cannot find recordPayment\'s postEvent call in A14 (G24 K6b)');
 });
 
 test('E05: no module in src/ names an inference library: the core declares the seam and ships nothing', () => {

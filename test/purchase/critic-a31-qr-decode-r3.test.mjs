@@ -17,7 +17,9 @@ import { tmpdir } from 'node:os';
 import { decodeSwissQrBill } from '../../dist/core/purchase/qrbill/decode.js';
 import { captureIntake, captureExtract, captureCommit, getCapture, getVendorBill } from '../../dist/core/purchase/index.js';
 import { createContact } from '../../dist/core/sales/index.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { makeContext } from '../../dist/core/context.js';
 import { setup } from './support.mjs';
 

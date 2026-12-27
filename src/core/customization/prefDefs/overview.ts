@@ -14,10 +14,11 @@
  *    alone. Since D180 it decides only while `overview.widgets` is empty, so it applies at first and
  *    again after Standard wiederherstellen; a card list the person arranged wins over it.
  *  - `overview.widgets`: the person's arrangement of the cards under the key figures, an ordered list of
- *    `{ id, on, w? }` over all six `OVERVIEW_WIDGET_IDS` (D180: one free card library, any card in any
+ *    `{ id, on, w?, c?, r? }` over all six `OVERVIEW_WIDGET_IDS` (D180: one free card library, any card in any
  *    content). Empty (the default) is the chosen content's set; once the list holds an entry, it decides
  *    and the content only fills in a card the list never names. `w: 'full'` spans the card over the whole
- *    row (absent: half). Unknown ids are ignored, so a later build that drops a card never breaks a list.
+ *    row (absent: half). A box pulled by its corner (24.12.2026) carries `c`, its columns of twelve (3, 6, 9 or 12, before `w`), and
+ *    `r`, its rows (2 or 3); the entries of `overview.tiles` do too. Unknown ids are ignored, so a later build that drops a card never breaks a list.
  *  - `overview.tiles` (D180): the person's arrangement of the key figures, an ordered list of `{ id, on }`
  *    over `DASHBOARD_TILES` (the registry's tiles and the bank item, `bank_inbox`). Empty (the default) is
  *    the registry order. The list only orders and hides: a tile the person's role may not read is omitted
@@ -32,6 +33,8 @@
  *    one-liner (`line`, the default) or nothing, the card stepping out of the grid (`hide`).
  *  - `overview.waiting_list` (D201): the older "Wartet auf dich" list of every waiting item under the
  *    key figures, which the suggestions card replaced. `hidden` (the default) or `shown`.
+ *  - `overview.vat_figure` (owner, 23.12.2026): «MWST fällig» names the oldest ended period nobody marked
+ *    as paid (`next_open`, the default), or the running period (`running`). The engine takes it as `vatFigure`.
  *  - `overview.area_figures` (D211 point 5, 18.11.2026): whether the area overview pages (`/area/<navId>`)
  *    show each page's key figure from `area_figures` (`shown`, the default: the pages with a figure as
  *    large tiles, the rest as a compact row) or the plain D201 tiles (`hidden`). `person` scope like every
@@ -232,6 +235,22 @@ export const OVERVIEW_PREFS: readonly PrefDef[] = [
       rules: { en: 'Rules', 'de-CH': 'Regeln' },
       all: { en: 'All proposals', 'de-CH': 'Alle Vorschläge' },
       off: { en: 'Off', 'de-CH': 'Aus' },
+    },
+  },
+  {
+    key: 'overview.vat_figure',
+    schema: { type: 'enum', values: ['next_open', 'running'] },
+    default: 'next_open',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'VAT due', 'de-CH': 'MWST fällig' },
+    description: {
+      en: 'Which period the figure names: the oldest ended one nobody marked as paid, or the running one.',
+      'de-CH': 'Welche Periode die Zahl nennt: die älteste abgelaufene, die niemand als bezahlt markiert hat, oder die laufende.',
+    },
+    valueLabels: {
+      next_open: { en: 'Oldest not marked as paid', 'de-CH': 'Älteste nicht als bezahlt markierte' },
+      running: { en: 'Running period', 'de-CH': 'Laufende Periode' },
     },
   },
   {
@@ -549,6 +568,94 @@ export const OVERVIEW_PREFS: readonly PrefDef[] = [
     },
   },
   {
+    // Pick u1 (owner, 23.12.2026): from three companies on, one field that says how many wait and opens the list, the busiest
+    // first, instead of one button per company. `strip` is the row of buttons as before.
+    key: 'overview.mandates',
+    schema: { type: 'enum', values: ['field', 'strip'] },
+    default: 'field',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Several mandates', 'de-CH': 'Mehrere Mandate' },
+    description: {
+      en: 'From three mandates on: one field with the number that waits and the list below it, or a button for each mandate.',
+      'de-CH': 'Ab drei Mandaten: ein Feld mit der Zahl, die wartet, und der Liste darunter, oder ein Knopf pro Mandat.',
+    },
+    valueLabels: {
+      field: { en: 'One field', 'de-CH': 'Ein Feld' },
+      strip: { en: 'Buttons', 'de-CH': 'Knöpfe' },
+    },
+  },
+  {
+    // Pick u3 (owner, 23.12.2026): one row says what the agent booked without a yes; nothing booked shows no row.
+    key: 'overview.agent_booked_row',
+    schema: { type: 'enum', values: ['shown', 'hidden'] },
+    default: 'shown',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Booked by the agent', 'de-CH': 'Vom Agenten gebucht' },
+    description: {
+      en: 'One row with what the agent booked by itself: how many, how much and what needs a look. Nothing booked: no row.',
+      'de-CH': 'Eine Zeile mit dem, was der Agent selbst gebucht hat: wie viel, wie hoch und was du ansehen musst. Nichts gebucht: keine Zeile.',
+    },
+    valueLabels: {
+      shown: { en: 'Show', 'de-CH': 'Zeigen' },
+      hidden: { en: 'Hide', 'de-CH': 'Ausblenden' },
+    },
+  },
+  {
+    // Pick u3: from when the row counts. `last_visit` is this browser's own mark, like the "neu" tags of Pendenzen.
+    key: 'overview.agent_booked_since',
+    schema: { type: 'enum', values: ['last_visit', 'yesterday', 'week'] },
+    default: 'last_visit',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Booked by the agent since', 'de-CH': 'Vom Agenten gebucht seit' },
+    description: {
+      en: 'From when the row counts: since you last looked at this mandate, since yesterday, or since Monday.',
+      'de-CH': 'Ab wann die Zeile zählt: seit du dieses Mandat zuletzt angesehen hast, seit gestern oder seit Montag.',
+    },
+    valueLabels: {
+      last_visit: { en: 'Your last visit', 'de-CH': 'Deinem letzten Besuch' },
+      yesterday: { en: 'Yesterday', 'de-CH': 'Gestern' },
+      week: { en: 'Monday', 'de-CH': 'Montag' },
+    },
+  },
+  {
+    // The judge of 23.12.2026: nothing books a taken-back entry again, so several at once ask first. One line never asks.
+    key: 'overview.agent_booked_undo',
+    schema: { type: 'enum', values: ['ask', 'at_once'] },
+    default: 'ask',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Taking back several bookings', 'de-CH': 'Mehrere Buchungen zurücknehmen' },
+    description: {
+      en: 'Undo on the row of the agent takes back every booking in it: ask first, or at once. A single line never asks.',
+      'de-CH': 'Rückgängig auf der Zeile des Agenten nimmt alle ihre Buchungen zurück: zuerst fragen oder sofort. Eine einzelne Zeile fragt nie.',
+    },
+    valueLabels: {
+      ask: { en: 'Ask first', 'de-CH': 'Zuerst fragen' },
+      at_once: { en: 'At once', 'de-CH': 'Sofort' },
+    },
+  },
+  {
+    // Pick u5 (owner, 23.12.2026): a key figure stands at once, so it is never a wrong amount while it moves; the lines and
+    // bars keep drawing. `count_up` is what Lively did before (D178 point 14).
+    key: 'overview.figure_motion',
+    schema: { type: 'enum', values: ['still', 'count_up'] },
+    default: 'still',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Key figures on opening', 'de-CH': 'Kennzahlen beim Öffnen' },
+    description: {
+      en: 'A key figure stands at once, or counts up from zero when the motion is set to lively.',
+      'de-CH': 'Eine Kennzahl steht sofort da, oder sie zählt von null hoch, wenn die Bewegung auf lebhaft steht.',
+    },
+    valueLabels: {
+      still: { en: 'Stand at once', 'de-CH': 'Sofort da' },
+      count_up: { en: 'Count up', 'de-CH': 'Hochzählen' },
+    },
+  },
+  {
     // D216 U3 (version A): the bank accounts as one table (Konto, Saldo, Gebucht, Offen, Ungeklärt, Stand) with a
     // total, so the accounts compare down a column; `tiles` keeps each account as its own block beside the others.
     key: 'overview.bank_tile',
@@ -655,6 +762,23 @@ export const OVERVIEW_PREFS: readonly PrefDef[] = [
     valueLabels: {
       in_card: { en: 'In the card', 'de-CH': 'In der Karte' },
       pendenzen: { en: 'On Pendenzen', 'de-CH': 'Auf Pendenzen' },
+    },
+  },
+  {
+    // The band is the owner's pick for Insights; here it was never drawn for him: the page is the default until he picked it (26.12.2026).
+    key: 'overview.figure_open',
+    schema: { type: 'enum', values: ['band', 'page'] },
+    default: 'page',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Open a key figure', 'de-CH': 'Kennzahl öffnen' },
+    description: {
+      en: 'A key figure opens its bookings in a band under its box, or the page that shows it.',
+      'de-CH': 'Eine Kennzahl öffnet ihre Buchungen im Band unter ihrer Box, oder die Seite, die sie zeigt.',
+    },
+    valueLabels: {
+      band: { en: 'Band under the box', 'de-CH': 'Band unter der Box' },
+      page: { en: 'Its page', 'de-CH': 'Ihre Seite' },
     },
   },
 ];

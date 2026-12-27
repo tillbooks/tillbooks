@@ -25,6 +25,9 @@ import DocumentsSurface from './index';
 import { matchItems, pickableItems } from './ItemPicker';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
 
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
+
 type CannedHandler = (input: Record<string, unknown>) => RestResponse;
 type Canned = Record<string, RestResponse | CannedHandler>;
 
@@ -111,6 +114,21 @@ describe('DocumentEditor, the shared item picker (D00 S1)', () => {
     expect((update.mock.calls[1][0] as { patch: { lines: Record<string, unknown>[] } }).patch.lines[0].filledFromItemAt).toBe(STAMP);
   });
 
+  it('an article picked on a stored line keeps the line and what it bills: the id goes with the fill', async () => {
+    const update = vi.fn<CannedHandler>(() => ok(draft([{ id: 'dl_a', itemId: 'item_plan', description: 'Gartenplanung', quantityMilli: 2000, unitPriceMinor: 9000, taxCode: 'UST81', filledFromItemAt: STAMP }])));
+    renderEditor(
+      { ...base(), get_document: ok(draft([{ id: 'dl_a', description: 'alt', quantityMilli: 2000, unitPriceMinor: 100, taxCode: 'UST81' }])), update_document: update },
+      '/documents/doc_1',
+    );
+    const field = await screen.findByRole('combobox', { name: 'Bezeichnung 1' });
+    await userEvent.clear(field);
+    await userEvent.type(field, 'GP-1');
+    await userEvent.click(await screen.findByRole('option', { name: /Gartenplanung/ }));
+    await waitFor(() => expect(update).toHaveBeenCalledOnce());
+    const lines = (i: number) => (update.mock.calls[i][0] as { patch: { lines: Record<string, unknown>[] } }).patch.lines;
+    expect(lines(0)).toEqual([{ id: 'dl_a', itemId: 'item_plan', quantityMilli: 2000, fillFromItem: true }]);
+  });
+
   it('a pick fills the line once through the engine and shows the engine\'s figures', async () => {
     const update = vi.fn<CannedHandler>(() =>
       ok(draft([{ itemId: 'item_plan', description: 'Gartenplanung', quantityMilli: 2000, unitPriceMinor: 9000, taxCode: 'UST81', filledFromItemAt: STAMP }])),
@@ -128,7 +146,7 @@ describe('DocumentEditor, the shared item picker (D00 S1)', () => {
 
     await waitFor(() => expect(update).toHaveBeenCalledOnce());
     const sent = update.mock.calls[0][0] as { patch: { lines: Record<string, unknown>[] } };
-    expect(sent.patch.lines).toEqual([{ itemId: 'item_plan', quantityMilli: 2000, fillFromItem: true }]);
+    expect(sent.patch.lines).toEqual([{ id: null, itemId: 'item_plan', quantityMilli: 2000, fillFromItem: true }]);
     await waitFor(() => expect(screen.getByLabelText('Einzelpreis 1')).toHaveValue('90.00'));
     expect(screen.getByRole('combobox', { name: 'Bezeichnung 1' })).toHaveValue('Gartenplanung');
 
@@ -141,12 +159,12 @@ describe('DocumentEditor, the shared item picker (D00 S1)', () => {
     expect(second).not.toHaveProperty('fillFromItem');
   });
 
-  it('a filled price of 0 shows 0.00, a typed 0 stays empty (S1 follow-up, advisory 8)', async () => {
+  it('a price of 0 from the item shows 0.00, an open price stays empty (S1 follow-up, advisory 8)', async () => {
     const update = vi.fn<CannedHandler>(() =>
       ok(draft([{ itemId: 'item_plan', description: 'Gartenplanung', quantityMilli: 1000, unitPriceMinor: 0, taxCode: 'UST81', filledFromItemAt: STAMP }])),
     );
     renderEditor(
-      { ...base(), get_document: ok(draft([{ description: 'alt', quantityMilli: 1000, unitPriceMinor: 0, taxCode: 'UST81' }])), update_document: update },
+      { ...base(), get_document: ok(draft([{ description: 'alt', quantityMilli: 1000, unitPriceMinor: 0, priceOpen: true, taxCode: 'UST81' }])), update_document: update },
       '/documents/doc_1',
     );
     await waitFor(() => expect(screen.getByLabelText('Einzelpreis 1')).toHaveValue(''));

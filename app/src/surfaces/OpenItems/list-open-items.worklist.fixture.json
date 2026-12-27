@@ -1,0 +1,859 @@
+{
+  "asOf": "2026-07-19",
+  "items": [
+    {
+      "kind": "document",
+      "direction": "incoming",
+      "documentId": "doc_6",
+      "paymentId": null,
+      "number": "R-2026-0006",
+      "customerId": "contact_1",
+      "customerName": "Muster AG",
+      "issueDate": "2026-01-30",
+      "dueDate": "2026-03-01",
+      "originalDueDate": "2026-03-01",
+      "dueExtended": false,
+      "heldBackMinor": 0,
+      "currency": "CHF",
+      "grossMinor": 108100,
+      "paidMinor": 60000,
+      "openMinor": 48100,
+      "baseOpenMinor": 48100,
+      "daysOverdue": 140,
+      "overdue": true,
+      "bucket": "90+",
+      "dunningLevel": 1,
+      "dunningFeeMinor": 0,
+      "creditedDocumentId": null,
+      "creditedOpenMinor": 0,
+      "payableMinor": 48100,
+      "expectedPay": {
+        "date": null,
+        "reason": "overdue_no_history",
+        "delayDays": null,
+        "source": "no_history",
+        "samples": 0
+      }
+    },
+    {
+      "kind": "document",
+      "direction": "incoming",
+      "documentId": "doc_5",
+      "paymentId": null,
+      "number": "R-2026-0005",
+      "customerId": "contact_2",
+      "customerName": "Beispiel GmbH",
+      "issueDate": "2026-03-21",
+      "dueDate": "2026-04-20",
+      "originalDueDate": "2026-04-20",
+      "dueExtended": false,
+      "heldBackMinor": 0,
+      "currency": "CHF",
+      "grossMinor": 108100,
+      "paidMinor": 0,
+      "openMinor": 108100,
+      "baseOpenMinor": 108100,
+      "daysOverdue": 90,
+      "overdue": true,
+      "bucket": "61-90",
+      "dunningLevel": 1,
+      "dunningFeeMinor": 0,
+      "creditedDocumentId": null,
+      "creditedOpenMinor": 0,
+      "payableMinor": 108100,
+      "expectedPay": {
+        "date": null,
+        "reason": "overdue_no_history",
+        "delayDays": null,
+        "source": "no_history",
+        "samples": 0
+      }
+    },
+    {
+      "kind": "document",
+      "direction": "incoming",
+      "documentId": "doc_9",
+      "paymentId": null,
+      "number": "R-2026-0009",
+      "customerId": "contact_4",
+      "customerName": "Muster Holzbau AG",
+      "issueDate": "2026-04-20",
+      "dueDate": "2026-05-20",
+      "originalDueDate": "2026-05-20",
+      "dueExtended": false,
+      "heldBackMinor": 0,
+      "currency": "CHF",
+      "grossMinor": 108100,
+      "paidMinor": 0,
+      "openMinor": 108100,
+      "baseOpenMinor": 108100,
+      "daysOverdue": 60,
+      "overdue": true,
+      "bucket": "31-60",
+      "dunningLevel": 1,
+      "dunningFeeMinor": 0,
+      "creditedDocumentId": null,
+      "creditedOpenMinor": 0,
+      "payableMinor": 108100,
+      "expectedPay": {
+        "date": null,
+        "reason": "overdue_no_history",
+        "delayDays": null,
+        "source": "no_history",
+        "samples": 0
+      }
+    },
+    {
+      "kind": "document",
+      "direction": "incoming",
+      "documentId": "doc_4",
+      "paymentId": null,
+      "number": "R-2026-0004",
+      "customerId": "contact_2",
+      "customerName": "Beispiel GmbH",
+      "issueDate": "2026-04-25",
+      "dueDate": "2026-05-25",
+      "originalDueDate": "2026-05-25",
+      "dueExtended": false,
+      "heldBackMinor": 0,
+      "currency": "CHF",
+      "grossMinor": 108100,
+      "paidMinor": 0,
+      "openMinor": 108100,
+      "baseOpenMinor": 108100,
+      "daysOverdue": 55,
+      "overdue": true,
+      "bucket": "31-60",
+      "dunningLevel": 1,
+      "dunningFeeMinor": 0,
+      "creditedDocumentId": null,
+      "creditedOpenMinor": 0,
+      "payableMinor": 108100,
+      "expectedPay": {
+        "date": null,
+        "reason": "overdue_no_history",
+        "delayDays": null,
+        "source": "no_history",
+        "samples": 0
+      }
+    },
+    {
+      "kind": "document",
+      "direction": "incoming",
+      "documentId": "doc_7",
+      "paymentId": null,
+      "number": "R-2026-0007",
+      "customerId": "contact_2",
+      "customerName": "Beispiel GmbH",
+      "issueDate": "2026-05-05",
+      "dueDate": "2026-05-25",
+      "originalDueDate": "2026-05-25",
+      "dueExtended": false,
+      "heldBackMinor": 0,
+      "currency": "EUR",
+      "grossMinor": 108100,
+      "paidMinor": 0,
+      "openMinor": 108100,
+      "baseOpenMinor": 101744,
+      "daysOverdue": 55,
+      "overdue": true,
+      "bucket": "31-60",
+      "dunningLevel": 1,
+      "dunningFeeMinor": 0,
+      "creditedDocumentId": null,
+      "creditedOpenMinor": 0,
+      "payableMinor": 108100,
+      "expectedPay": {
+        "date": null,
+        "reason": "overdue_no_history",
+        "delayDays": null,
+        "source": "no_history",
+        "samples": 0
+      }
+    },
+    {
+      "kind": "document",
+      "direction": "incoming",
+      "documentId": "doc_3",
+      "paymentId": null,
+      "number": "R-2026-0003",
+      "customerId": "contact_1",
+      "customerName": "Muster AG",
+      "issueDate": "2026-05-31",
+      "dueDate": "2026-06-30",
+      "originalDueDate": "2026-06-30",
+      "dueExtended": false,
+      "heldBackMinor": 0,
+      "currency": "CHF",
+      "grossMinor": 108100,
+      "paidMinor": 50000,
+      "openMinor": 58100,
+      "baseOpenMinor": 58100,
+      "daysOverdue": 19,
+      "overdue": true,
+      "bucket": "0-30",
+      "dunningLevel": 0,
+      "dunningFeeMinor": 0,
+      "creditedDocumentId": null,
+      "creditedOpenMinor": 0,
+      "payableMinor": 58100,
+      "expectedPay": {
+        "date": null,
+        "reason": "overdue_no_history",
+        "delayDays": null,
+        "source": "no_history",
+        "samples": 0
+      }
+    },
+    {
+      "kind": "document",
+      "direction": "incoming",
+      "documentId": "doc_8",
+      "paymentId": null,
+      "number": "R-2026-0008",
+      "customerId": "contact_3",
+      "customerName": "Genossenschaft Musterhof",
+      "issueDate": "2026-06-12",
+      "dueDate": "2026-07-12",
+      "originalDueDate": "2026-07-12",
+      "dueExtended": false,
+      "heldBackMinor": 0,
+      "currency": "CHF",
+      "grossMinor": 108100,
+      "paidMinor": 0,
+      "openMinor": 108100,
+      "baseOpenMinor": 108100,
+      "daysOverdue": 7,
+      "overdue": true,
+      "bucket": "0-30",
+      "dunningLevel": 0,
+      "dunningFeeMinor": 0,
+      "creditedDocumentId": null,
+      "creditedOpenMinor": 0,
+      "payableMinor": 108100,
+      "expectedPay": {
+        "date": null,
+        "reason": "overdue_no_history",
+        "delayDays": null,
+        "source": "no_history",
+        "samples": 0
+      }
+    },
+    {
+      "kind": "document",
+      "direction": "incoming",
+      "documentId": "doc_2",
+      "paymentId": null,
+      "number": "R-2026-0002",
+      "customerId": "contact_1",
+      "customerName": "Muster AG",
+      "issueDate": "2026-06-25",
+      "dueDate": "2026-07-25",
+      "originalDueDate": "2026-07-25",
+      "dueExtended": false,
+      "heldBackMinor": 0,
+      "currency": "CHF",
+      "grossMinor": 108100,
+      "paidMinor": 0,
+      "openMinor": 108100,
+      "baseOpenMinor": 108100,
+      "daysOverdue": 0,
+      "overdue": false,
+      "bucket": "0-30",
+      "dunningLevel": 0,
+      "dunningFeeMinor": 0,
+      "creditedDocumentId": null,
+      "creditedOpenMinor": 0,
+      "payableMinor": 108100,
+      "expectedPay": {
+        "date": "2026-07-25",
+        "reason": null,
+        "delayDays": 0,
+        "source": "no_history",
+        "samples": 0
+      }
+    },
+    {
+      "kind": "document",
+      "direction": "incoming",
+      "documentId": "doc_10",
+      "paymentId": null,
+      "number": "R-2026-0010",
+      "customerId": "contact_6",
+      "customerName": "Praxis Beispiel",
+      "issueDate": "2026-07-01",
+      "dueDate": "2026-07-31",
+      "originalDueDate": "2026-07-31",
+      "dueExtended": false,
+      "heldBackMinor": 0,
+      "currency": "CHF",
+      "grossMinor": 108100,
+      "paidMinor": 0,
+      "openMinor": 108100,
+      "baseOpenMinor": 108100,
+      "daysOverdue": 0,
+      "overdue": false,
+      "bucket": "0-30",
+      "dunningLevel": 0,
+      "dunningFeeMinor": 0,
+      "creditedDocumentId": null,
+      "creditedOpenMinor": 0,
+      "payableMinor": 108100,
+      "expectedPay": {
+        "date": "2026-07-31",
+        "reason": null,
+        "delayDays": 0,
+        "source": "no_history",
+        "samples": 0
+      }
+    },
+    {
+      "kind": "on_account",
+      "direction": "incoming",
+      "documentId": null,
+      "paymentId": "pay_3",
+      "number": null,
+      "customerId": "contact_1",
+      "customerName": "Muster AG",
+      "issueDate": "2026-06-12",
+      "dueDate": null,
+      "originalDueDate": null,
+      "dueExtended": false,
+      "heldBackMinor": 0,
+      "currency": "CHF",
+      "grossMinor": -35000,
+      "paidMinor": 0,
+      "openMinor": -35000,
+      "baseOpenMinor": -35000,
+      "daysOverdue": 0,
+      "overdue": false,
+      "bucket": "0-30",
+      "dunningLevel": 0,
+      "dunningFeeMinor": 0,
+      "creditedDocumentId": null,
+      "creditedOpenMinor": 0,
+      "expectedPay": null
+    },
+    {
+      "kind": "on_account",
+      "direction": "incoming",
+      "documentId": null,
+      "paymentId": "pay_4",
+      "number": null,
+      "customerId": "contact_5",
+      "customerName": "Beispiel Gartenbau",
+      "issueDate": "2026-06-20",
+      "dueDate": null,
+      "originalDueDate": null,
+      "dueExtended": false,
+      "heldBackMinor": 0,
+      "currency": "CHF",
+      "grossMinor": -25000,
+      "paidMinor": 0,
+      "openMinor": -25000,
+      "baseOpenMinor": -25000,
+      "daysOverdue": 0,
+      "overdue": false,
+      "bucket": "0-30",
+      "dunningLevel": 0,
+      "dunningFeeMinor": 0,
+      "creditedDocumentId": null,
+      "creditedOpenMinor": 0,
+      "expectedPay": null
+    }
+  ],
+  "expectedPayBasis": {
+    "calculated": true,
+    "from": "settled_invoices",
+    "delayQuantile": 80,
+    "minSamples": 3
+  },
+  "boundariesDays": [
+    30,
+    60,
+    90
+  ],
+  "bucketTotals": {
+    "0-30": 322400,
+    "31-60": 324300,
+    "61-90": 108100,
+    "90+": 48100
+  },
+  "baseBucketTotals": {
+    "0-30": 322400,
+    "31-60": 317944,
+    "61-90": 108100,
+    "90+": 48100
+  },
+  "totalOpenMinor": 802900,
+  "baseTotalOpenMinor": 796544,
+  "baseCurrency": "CHF",
+  "currencies": [
+    "CHF",
+    "EUR"
+  ],
+  "filtered": false,
+  "workspaceBaseTotalOpenMinor": 796544,
+  "receivablesBalanceMinor": 796544,
+  "revaluationMinor": 0,
+  "settlementDifferenceMinor": 0,
+  "reconciled": true,
+  "reconciliationDifferenceMinor": 0,
+  "worklist": [
+    {
+      "step": "run",
+      "runId": "dun_2",
+      "runDate": "2026-07-15",
+      "customers": [
+        {
+          "customerId": "contact_1",
+          "customerName": "Muster AG",
+          "claims": [
+            {
+              "documentId": "doc_6",
+              "paymentId": null,
+              "number": "R-2026-0006",
+              "dueDate": "2026-03-01",
+              "daysOverdue": 140,
+              "currency": "CHF",
+              "dueMinor": 48100,
+              "baseDueMinor": 48100,
+              "runId": "dun_2",
+              "reminder": {
+                "level": 1,
+                "on": "2026-06-05",
+                "drafted": 2,
+                "next": {
+                  "level": 2,
+                  "from": "2026-06-15"
+                }
+              }
+            },
+            {
+              "documentId": "doc_3",
+              "paymentId": null,
+              "number": "R-2026-0003",
+              "dueDate": "2026-06-30",
+              "daysOverdue": 19,
+              "currency": "CHF",
+              "dueMinor": 58100,
+              "baseDueMinor": 58100,
+              "runId": "dun_2",
+              "reminder": {
+                "level": 0,
+                "on": null,
+                "drafted": 1,
+                "next": {
+                  "level": 1,
+                  "from": "2026-07-10"
+                }
+              }
+            },
+            {
+              "documentId": "doc_2",
+              "paymentId": null,
+              "number": "R-2026-0002",
+              "dueDate": "2026-07-25",
+              "daysOverdue": 0,
+              "currency": "CHF",
+              "dueMinor": 108100,
+              "baseDueMinor": 108100,
+              "runId": null,
+              "reminder": {
+                "level": 0,
+                "on": null,
+                "drafted": null,
+                "next": null
+              }
+            },
+            {
+              "documentId": null,
+              "paymentId": "pay_3",
+              "number": null,
+              "dueDate": null,
+              "daysOverdue": 0,
+              "currency": "CHF",
+              "dueMinor": -35000,
+              "baseDueMinor": -35000,
+              "runId": null,
+              "reminder": null
+            }
+          ],
+          "dueByCurrency": [
+            {
+              "currency": "CHF",
+              "amountMinor": 214300
+            }
+          ],
+          "credits": [
+            {
+              "currency": "CHF",
+              "amountMinor": 35000
+            }
+          ],
+          "unassigned": [
+            {
+              "currency": "CHF",
+              "amountMinor": 35000
+            }
+          ],
+          "baseOpenMinor": 179300,
+          "daysOverdue": 140,
+          "dueDate": "2026-03-01",
+          "dunningLevel": 1,
+          "reminder": {
+            "level": 1,
+            "on": "2026-06-05",
+            "drafted": 2,
+            "next": {
+              "level": 2,
+              "from": "2026-06-15"
+            }
+          },
+          "letterRunId": "dun_1",
+          "run": {
+            "invoices": 2,
+            "baseMinor": 106200,
+            "daysOverdue": 140
+          }
+        },
+        {
+          "customerId": "contact_2",
+          "customerName": "Beispiel GmbH",
+          "claims": [
+            {
+              "documentId": "doc_5",
+              "paymentId": null,
+              "number": "R-2026-0005",
+              "dueDate": "2026-04-20",
+              "daysOverdue": 90,
+              "currency": "CHF",
+              "dueMinor": 108100,
+              "baseDueMinor": 108100,
+              "runId": "dun_2",
+              "reminder": {
+                "level": 1,
+                "on": "2026-06-05",
+                "drafted": 2,
+                "next": {
+                  "level": 2,
+                  "from": "2026-06-19"
+                }
+              }
+            },
+            {
+              "documentId": "doc_4",
+              "paymentId": null,
+              "number": "R-2026-0004",
+              "dueDate": "2026-05-25",
+              "daysOverdue": 55,
+              "currency": "CHF",
+              "dueMinor": 108100,
+              "baseDueMinor": 108100,
+              "runId": null,
+              "reminder": {
+                "level": 1,
+                "on": "2026-06-05",
+                "drafted": null,
+                "next": {
+                  "level": 2,
+                  "from": "2026-07-24"
+                }
+              }
+            },
+            {
+              "documentId": "doc_7",
+              "paymentId": null,
+              "number": "R-2026-0007",
+              "dueDate": "2026-05-25",
+              "daysOverdue": 55,
+              "currency": "EUR",
+              "dueMinor": 108100,
+              "baseDueMinor": 101744,
+              "runId": null,
+              "reminder": {
+                "level": 1,
+                "on": "2026-06-05",
+                "drafted": null,
+                "next": {
+                  "level": 2,
+                  "from": "2026-07-24"
+                }
+              }
+            }
+          ],
+          "dueByCurrency": [
+            {
+              "currency": "CHF",
+              "amountMinor": 216200
+            },
+            {
+              "currency": "EUR",
+              "amountMinor": 108100
+            }
+          ],
+          "credits": [],
+          "unassigned": [],
+          "baseOpenMinor": 317944,
+          "daysOverdue": 90,
+          "dueDate": "2026-04-20",
+          "dunningLevel": 1,
+          "reminder": {
+            "level": 1,
+            "on": "2026-06-05",
+            "drafted": 2,
+            "next": {
+              "level": 2,
+              "from": "2026-06-19"
+            }
+          },
+          "letterRunId": "dun_1",
+          "run": {
+            "invoices": 1,
+            "baseMinor": 108100,
+            "daysOverdue": 90
+          }
+        }
+      ],
+      "baseOpenMinor": 497244,
+      "runBaseMinor": 214300
+    },
+    {
+      "step": "reminded",
+      "runId": null,
+      "runDate": null,
+      "customers": [
+        {
+          "customerId": "contact_4",
+          "customerName": "Muster Holzbau AG",
+          "claims": [
+            {
+              "documentId": "doc_9",
+              "paymentId": null,
+              "number": "R-2026-0009",
+              "dueDate": "2026-05-20",
+              "daysOverdue": 60,
+              "currency": "CHF",
+              "dueMinor": 108100,
+              "baseDueMinor": 108100,
+              "runId": null,
+              "reminder": {
+                "level": 1,
+                "on": "2026-06-05",
+                "drafted": null,
+                "next": {
+                  "level": 2,
+                  "from": "2026-07-19"
+                }
+              }
+            }
+          ],
+          "dueByCurrency": [
+            {
+              "currency": "CHF",
+              "amountMinor": 108100
+            }
+          ],
+          "credits": [],
+          "unassigned": [],
+          "baseOpenMinor": 108100,
+          "daysOverdue": 60,
+          "dueDate": "2026-05-20",
+          "dunningLevel": 1,
+          "reminder": {
+            "level": 1,
+            "on": "2026-06-05",
+            "drafted": null,
+            "next": {
+              "level": 2,
+              "from": "2026-07-19"
+            }
+          },
+          "letterRunId": "dun_1",
+          "run": null
+        }
+      ],
+      "baseOpenMinor": 108100,
+      "runBaseMinor": null
+    },
+    {
+      "step": "overdue",
+      "runId": null,
+      "runDate": null,
+      "customers": [
+        {
+          "customerId": "contact_3",
+          "customerName": "Genossenschaft Musterhof",
+          "claims": [
+            {
+              "documentId": "doc_8",
+              "paymentId": null,
+              "number": "R-2026-0008",
+              "dueDate": "2026-07-12",
+              "daysOverdue": 7,
+              "currency": "CHF",
+              "dueMinor": 108100,
+              "baseDueMinor": 108100,
+              "runId": null,
+              "reminder": {
+                "level": 0,
+                "on": null,
+                "drafted": null,
+                "next": {
+                  "level": 1,
+                  "from": "2026-07-22"
+                }
+              }
+            }
+          ],
+          "dueByCurrency": [
+            {
+              "currency": "CHF",
+              "amountMinor": 108100
+            }
+          ],
+          "credits": [],
+          "unassigned": [],
+          "baseOpenMinor": 108100,
+          "daysOverdue": 7,
+          "dueDate": "2026-07-12",
+          "dunningLevel": 0,
+          "reminder": {
+            "level": 0,
+            "on": null,
+            "drafted": null,
+            "next": {
+              "level": 1,
+              "from": "2026-07-22"
+            }
+          },
+          "letterRunId": null,
+          "run": null
+        }
+      ],
+      "baseOpenMinor": 108100,
+      "runBaseMinor": null
+    },
+    {
+      "step": "credit",
+      "runId": null,
+      "runDate": null,
+      "customers": [
+        {
+          "customerId": "contact_5",
+          "customerName": "Beispiel Gartenbau",
+          "claims": [
+            {
+              "documentId": null,
+              "paymentId": "pay_4",
+              "number": null,
+              "dueDate": null,
+              "daysOverdue": 0,
+              "currency": "CHF",
+              "dueMinor": -25000,
+              "baseDueMinor": -25000,
+              "runId": null,
+              "reminder": null
+            }
+          ],
+          "dueByCurrency": [],
+          "credits": [
+            {
+              "currency": "CHF",
+              "amountMinor": 25000
+            }
+          ],
+          "unassigned": [
+            {
+              "currency": "CHF",
+              "amountMinor": 25000
+            }
+          ],
+          "baseOpenMinor": -25000,
+          "daysOverdue": 0,
+          "dueDate": null,
+          "dunningLevel": 0,
+          "reminder": null,
+          "letterRunId": null,
+          "run": null
+        }
+      ],
+      "baseOpenMinor": -25000,
+      "runBaseMinor": null
+    },
+    {
+      "step": "upcoming",
+      "runId": null,
+      "runDate": null,
+      "customers": [
+        {
+          "customerId": "contact_6",
+          "customerName": "Praxis Beispiel",
+          "claims": [
+            {
+              "documentId": "doc_10",
+              "paymentId": null,
+              "number": "R-2026-0010",
+              "dueDate": "2026-07-31",
+              "daysOverdue": 0,
+              "currency": "CHF",
+              "dueMinor": 108100,
+              "baseDueMinor": 108100,
+              "runId": null,
+              "reminder": {
+                "level": 0,
+                "on": null,
+                "drafted": null,
+                "next": null
+              }
+            }
+          ],
+          "dueByCurrency": [
+            {
+              "currency": "CHF",
+              "amountMinor": 108100
+            }
+          ],
+          "credits": [],
+          "unassigned": [],
+          "baseOpenMinor": 108100,
+          "daysOverdue": 0,
+          "dueDate": "2026-07-31",
+          "dunningLevel": 0,
+          "reminder": null,
+          "letterRunId": null,
+          "run": null
+        }
+      ],
+      "baseOpenMinor": 108100,
+      "runBaseMinor": null
+    }
+  ],
+  "ok": true,
+  "standing": [
+    {
+      "customerId": "contact_4",
+      "state": "blocked",
+      "blockedAt": "2026-07-19T00:00:00.000Z",
+      "pausedTo": null,
+      "activeUntil": null,
+      "creditLimitMinor": null,
+      "overLimit": false,
+      "paidBy": null
+    },
+    {
+      "customerId": "contact_3",
+      "state": "active",
+      "blockedAt": null,
+      "pausedTo": null,
+      "activeUntil": null,
+      "creditLimitMinor": null,
+      "overLimit": false,
+      "paidBy": {
+        "contactId": "contact_2",
+        "name": "Beispiel GmbH"
+      }
+    }
+  ],
+  "standingAsOf": "2026-07-19"
+}

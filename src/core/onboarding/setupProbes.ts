@@ -16,7 +16,10 @@ import { OPENING_KEY_PREFIX } from '../ledger/openingBalances.js';
 import { isLiveNow } from '../ledger/reversalChain.js';
 import { KMU_CORE_SEED } from '../accounts/kmuSeed.js';
 import { DUNNING_LEVELS } from '../dunning/config.js';
+import { formatDocumentNumber, nextDocumentValue } from '../sales/documentNumbering.js';
+import { storedTermsRule } from '../setup/paymentTerms.js';
 import { bookThisYear } from '../time/day.js';
+import { isSound, isWayBack, storedBackups } from '../data/portability.js';
 
 export interface SetupEvidence {
   readonly count?: number;
@@ -24,6 +27,9 @@ export interface SetupEvidence {
   /** An ISO date or date-time. */
   readonly at?: string;
 }
+
+/** A legal form as people write it; the book holds the short code. */
+const LEGAL_FORM_WORDS: Readonly<Record<string, string>> = { einzelfirma: 'Einzelfirma', gmbh: 'GmbH', ag: 'AG', genossenschaft: 'Genossenschaft', verein: 'Verein', stiftung: 'Stiftung' };
 
 type Probe = (ctx: WorkspaceContext) => SetupEvidence | null;
 
@@ -63,6 +69,7 @@ interface WorkspaceRow {
   base_currency: string;
   fiscal_year_start: string | number | null;
   default_payment_terms_days: number | null;
+  default_payment_terms_rule: string | null;
   promoted_at: string | null;
 }
 
@@ -70,7 +77,7 @@ function workspaceRow(ctx: WorkspaceContext): WorkspaceRow | undefined {
   return ctx.store.db
     .prepare(
       `SELECT name, legal_form, uid, creditor_address, creditor_iban, vat_method, vat_registered, base_currency,
-              fiscal_year_start, default_payment_terms_days, promoted_at
+              fiscal_year_start, default_payment_terms_days, default_payment_terms_rule, promoted_at
          FROM workspace WHERE id = ?`,
     )
     .get(ctx.workspaceId) as WorkspaceRow | undefined;
@@ -140,7 +147,7 @@ export const SETUP_PROBES: Readonly<Record<string, Probe>> = {
   F3: (ctx) => {
     const w = workspaceRow(ctx);
     if (w === undefined || w.legal_form === null || w.legal_form === '' || w.uid === null || w.uid === '') return null;
-    return { value: `${w.legal_form} · ${w.uid}` };
+    return { value: `${LEGAL_FORM_WORDS[w.legal_form] ?? w.legal_form} · ${w.uid}` };
   },
   F4: (ctx) => counted(ctx, `SELECT COUNT(*) AS n FROM document_template WHERE workspace_id = @ws AND archived = 0 AND footer_i18n IS NOT NULL`),
 
@@ -155,7 +162,9 @@ export const SETUP_PROBES: Readonly<Record<string, Probe>> = {
   V5: (ctx) => counted(ctx, `SELECT COUNT(*) AS n FROM document_template WHERE workspace_id = @ws AND archived = 0 AND is_default = 1`),
   V7: (ctx) => {
     const days = workspaceRow(ctx)?.default_payment_terms_days ?? null;
-    return days === null ? null : { count: days };
+    // The rule only when it is not plain days (A00 §12), so a book without one reads as before.
+    const rule = storedTermsRule(workspaceRow(ctx)?.default_payment_terms_rule);
+    return days === null ? null : { count: days, ...(rule === null ? {} : { value: rule }) };
   },
   V9: (ctx) => counted(ctx, `SELECT COUNT(*) AS n FROM dunning_config WHERE workspace_id = @ws`),
   V10: (ctx) => counted(ctx, `SELECT COUNT(*) AS n FROM document WHERE workspace_id = @ws AND type = 'quote'`),
@@ -232,11 +241,15 @@ export const SETUP_PROBES: Readonly<Record<string, Probe>> = {
   T6: (ctx) => counted(ctx, `SELECT COUNT(*) AS n FROM settlement_source WHERE workspace_id = @ws`),
 
   // Sicherheit und Daten
+  // Both hold only while the file is still there: a row alone saves nothing (G04 §0d item 6).
   S1: (ctx) => {
-    const row = ctx.store.db
-      .prepare(`SELECT COUNT(*) AS n, MAX(created_at) AS last FROM backups WHERE workspace_id = ? AND status = 'complete'`)
-      .get(ctx.workspaceId) as { n: number; last: string | null };
-    return row.n > 0 ? { count: row.n, ...(row.last !== null ? { at: row.last } : {}) } : null;
+    const sound = storedBackups(ctx.store.db, ctx.workspaceId).filter(isSound);
+    const [newest] = sound;
+    return newest === undefined ? null : { count: sound.length, at: newest.created_at };
+  },
+  S2: (ctx) => {
+    const checked = storedBackups(ctx.store.db, ctx.workspaceId).flatMap((b) => (isWayBack(b) && b.check_result === 'intact' && b.checked_at !== null ? [b.checked_at] : []));
+    return checked.length === 0 ? null : { at: checked.sort().at(-1) as string };
   },
 
   // Go-live
@@ -262,7 +275,6 @@ export const PROBE_FREE_STEPS: Readonly<Record<string, 'default' | 'question' | 
   Z4: 'default',
   Z8: 'default',
   B7: 'question',
-  S2: 'unavailable',
   S3: 'default',
   S4: 'default',
   G1: 'derived',
@@ -275,10 +287,7 @@ export const PROBE_FREE_STEPS: Readonly<Record<string, 'default' | 'question' | 
 export const SETUP_DEFAULT_VALUES: Readonly<Record<string, Probe>> = {
   V6: (ctx) => {
     const year = bookThisYear(ctx);
-    const row = ctx.store.db
-      .prepare(`SELECT next_value FROM document_number_seq WHERE workspace_id = ? AND type = 'invoice' AND year = ?`)
-      .get(ctx.workspaceId, year) as { next_value: number } | undefined;
-    return { value: `R-${year}-${String(row?.next_value ?? 1).padStart(4, '0')}` };
+    return { value: formatDocumentNumber('invoice', year, nextDocumentValue(ctx, 'invoice', year)) };
   },
   V9: () => ({ count: DUNNING_LEVELS.length }),
 };

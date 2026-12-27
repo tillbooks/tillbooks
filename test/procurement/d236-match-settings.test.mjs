@@ -179,6 +179,9 @@ test('ek-use-pay-gate: show marks and never blocks; hold keeps a linked bill wit
   const listed = must(call(s.deps, 'list_payable', { workspaceId: s.workspaceId }), 'payable list');
   const item = listed.items.find((/** @type {any} */ i) => i.billId === b);
   assert.equal(item.matchGate.mark, 'variance', 'the payment run shows the mark');
+  // The bills' work list says the same (US-A17.39): marked and to be paid, then held, and free again after the override.
+  const work = () => must(call(s.deps, 'list_vendor_bills', { workspaceId: s.workspaceId, worklist: true, payWithinDays: 366 }), 'bills').bills.find((/** @type {any} */ x) => x.id === b).work;
+  assert.deepEqual([work().step, work().differsFromOrder], ['pay', true]);
 
   setSetting(s.deps, s.workspaceId, 'purchasing.match_pay_gate', 'hold');
   const hold = matchPayGate(db, s.workspaceId, b);
@@ -187,10 +190,12 @@ test('ek-use-pay-gate: show marks and never blocks; hold keeps a linked bill wit
   assert.equal(refusal?.error, 'match_variance_held');
   const st = must(call(s.deps, 'match_status_for_bill', { workspaceId: s.workspaceId, billId: b }), 'status');
   assert.equal(st.payGate.hold, true);
+  assert.equal(work().step, 'held');
 
   must(call(s.deps, 'match_three_way_override', { workspaceId: s.workspaceId, billId: b, idempotencyKey: 'gate-o' }), 'override');
   const after = matchPayGate(db, s.workspaceId, b);
   assert.deepEqual([after.mark, after.hold], ['overridden', false], 'an override releases the hold');
+  assert.deepEqual([work().step, work().differsFromOrder], ['pay', undefined]);
 
   // D100: a quantity-only gap (nothing received) never holds.
   const s2 = seed('gate2');
@@ -200,6 +205,30 @@ test('ek-use-pay-gate: show marks and never blocks; hold keeps a linked bill wit
   setSetting(s2.deps, s2.workspaceId, 'purchasing.match_pay_gate', 'hold');
   const q = matchPayGate(s2.deps.store.db, s2.workspaceId, b2);
   assert.deepEqual([q.mark, q.hold], ['nothing_received', false]);
+});
+
+test('D340 bills-fix, parked: a bill of an order is not corrected in one step, drafted from it or matched to it; the goods are billed once', () => {
+  const s = seed('fix');
+  const a = po(s, 'fix', { qty: 10, unitPriceRappen: 1000 }, 10);
+  setSetting(s.deps, s.workspaceId, 'bills.correct_booked', 'booking_day');
+  const ws = { workspaceId: s.workspaceId };
+  const db = s.deps.store.db;
+  const refused = (id, key) => {
+    const entries = db.prepare('SELECT COUNT(*) AS n FROM journal_entry').get().n;
+    const r = call(s.deps, 'correct_vendor_bill', { ...ws, vendorBillId: id, idempotencyKey: key });
+    assert.deepEqual([r.ok, r.error, r.reason], [false, 'unsupported', 'bill_of_an_order']);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal_entry').get().n, entries);
+    assert.equal(must(call(s.deps, 'get_vendor_bill', { ...ws, vendorBillId: id }), 'bill').vendorBill.canCorrect, undefined, 'and not offered');
+  };
+  const drafted = must(call(s.deps, 'po_bill_draft', { ...ws, poId: a.poId, billDate: '2026-03-10', expenseAccountId: s.accId('4000'), idempotencyKey: 'fix-d' }), 'draft').bills[0].vendorBillId;
+  must(call(s.deps, 'post_vendor_bill', { ...ws, vendorBillId: drafted, idempotencyKey: 'fix-p' }), 'post');
+  refused(drafted, 'c1');
+  // Typed and matched: the critic's own steps.
+  const b = po(s, 'fix2', { qty: 10, unitPriceRappen: 1000 }, 10);
+  const typed = bill(s, 'fix2', { amountMinor: 10000 });
+  must(call(s.deps, 'match_three_way_create', { ...ws, billId: typed, poId: b.poId, idempotencyKey: 'fix-m' }), 'match');
+  refused(typed, 'c2');
+  assert.equal(call(s.deps, 'po_bill_draft', { ...ws, poId: b.poId, billDate: '2026-03-10', expenseAccountId: s.accId('4000'), idempotencyKey: 'again' }).ok, false);
 });
 
 test('ek-match-capture: off (default) proposes nothing; on proposes the order named in the bill reference', () => {

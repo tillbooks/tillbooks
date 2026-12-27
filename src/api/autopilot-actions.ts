@@ -21,6 +21,7 @@ import {
   markSeenHumanOnly,
   grantRuleAutobook,
   revokeRuleAutobook,
+  setRuleAutobookCeiling,
 } from '../core/banking/autobook.js';
 import { clearVorlageSchedule, listVorlageSchedules, schedulePostHumanOnly, setVorlageSchedule } from '../core/ledger/vorlageSchedule.js';
 import type { ActionKind } from './actionKind.js';
@@ -55,9 +56,19 @@ export function autopilotActions(h: AutopilotActionHelpers): ActionDef[] {
       ctxAction(
         'grant_rule_autobook',
         'write:reversible:human-only',
-        'A PERSON switches one Buchungsregel (standardId: its live version) to book its own bank lines ("künftig automatisch"). From then on the scheduler books each NEW line of it through book_bank_line as this person, but only when the line\'s full proposal is exactly this rule\'s sure proposal (an existing entry, a reference or an own-account transfer always wins), the line is in the ceiling\'s currency and within the ceiling fixed now, its period is open, and this person still holds post; every automatic booking is in the daily digest (autobook_digest) and is undone with reopen_bank_line. Refused: human_only for an agent seat under every dial (an agent can neither do it nor propose it), autobook_off (rules.autobook is off), rule_not_found, autobook_not_eligible (with the reason), needs_setting_answer (A41: rules.autobook_offer_after is ask first, and no person answered it yet; the answer names the key and the suggestion), autobook_not_earned (fewer clean uses than rules.autobook_offer_after), autobook_no_human_use (no clean use a person confirmed). A version already switched on answers alreadyGranted. The way back is revoke_rule_autobook.',
-        ctxSchema({ standardId: STR, idempotencyKey: STR, offerFacts: { type: 'object' } }, ['standardId', 'idempotencyKey']),
+        'A PERSON switches one Buchungsregel (standardId: its live version) to book its own bank lines ("künftig automatisch"). From then on the scheduler books each NEW line of it through book_bank_line as this person, but only when the line\'s full proposal is exactly this rule\'s sure proposal (an existing entry, a reference or an own-account transfer always wins), the line is in the ceiling\'s currency and within the ceiling fixed now, its period is open, and this person still holds post; every automatic booking is in the daily digest (autobook_digest) and is undone with reopen_bank_line. Refused: human_only for an agent seat under every dial (an agent can neither do it nor propose it), autobook_off (rules.autobook is off), rule_not_found, autobook_not_eligible (with the reason), needs_setting_answer (A41: rules.autobook_offer_after is ask first, and no person answered it yet; the answer names the key and the suggestion), autobook_not_earned (fewer clean uses than rules.autobook_offer_after), autobook_no_human_use (no clean use a person confirmed). ceilingMinor (whole minor units in the currency the rule has earned) sets another ceiling than the earned one, which the grant keeps as computedCeilingMinor; a person\'s own amount only (human_only field ceilingMinor), above the earned one refused autobook_ceiling_above_earned under rules.autobook_typed_ceiling = up_to_earned. A version already switched on answers alreadyGranted, and autobook_already_granted when it was typed another ceiling. The way back is revoke_rule_autobook.',
+        ctxSchema({ standardId: STR, idempotencyKey: STR, offerFacts: { type: 'object' }, ceilingMinor: INT }, ['standardId', 'idempotencyKey']),
         (ctx, input) => grantRuleAutobook(ctx, as(input)),
+      ),
+      (ctx) => grantHumanOnly(ctx),
+    ),
+    withPrevalidate(
+      ctxAction(
+        'set_rule_autobook_ceiling',
+        'write:reversible:human-only',
+        'Move the limit of a Buchungsregel that already books on its own (standardId: its live version): ceilingMinor is the most it may book alone for one line from now on, in whole minor units of the grant\'s currency. The rule keeps its right: the same person stands behind it and nothing has to be earned again. Every move is kept with who, when, from and to (autobook_candidates, grant.ceilingChanges, newest first). It counts from the next automatic booking; a line the rule already left to a person because it was above the limit stays with them. Answers grant, fromCeilingMinor and changed (false when it stands there already). Refused: human_only for an agent seat under every dial, no_live_grant (switch it on with grant_rule_autobook, which takes a ceilingMinor too), rule_not_found, invalid_input, and above the earned limit autobook_ceiling_above_earned under rules.autobook_typed_ceiling = up_to_earned. The way back is the same act with the old amount.',
+        ctxSchema({ standardId: STR, ceilingMinor: INT, idempotencyKey: STR }, ['standardId', 'ceilingMinor', 'idempotencyKey']),
+        (ctx, input) => setRuleAutobookCeiling(ctx, as(input)),
       ),
       (ctx) => grantHumanOnly(ctx),
     ),

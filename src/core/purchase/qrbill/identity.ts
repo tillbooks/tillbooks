@@ -41,6 +41,7 @@
  * the bill chokepoint re-derives the identity of the bill on the capture instead of comparing.
  */
 
+import { normalizeText } from '../../text/normalize.js';
 import { createHash } from 'node:crypto';
 
 import { amountToRappen } from '../captureParse.js';
@@ -55,7 +56,7 @@ export function isCurrentIdentity(stored: string | null | undefined): stored is 
 
 export function billIdentity(payload: string): string | null {
   const elements = payload.replace(/\r\n?/g, '\n').split('\n');
-  const at = (i: number): string => (elements[i] ?? '').normalize('NFC').trim().replace(/\s+/g, ' ');
+  const at = (i: number): string => normalizeText(elements[i] ?? '', 'NFC').trim().replace(/\s+/g, ' ');
   if (at(0) !== 'SPC') return null;
   const compact = (i: number): string => at(i).replace(/\s+/g, '').toUpperCase();
   const lower = (i: number): string => at(i).toLowerCase();

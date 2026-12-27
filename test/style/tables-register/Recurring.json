@@ -1,0 +1,51 @@
+{
+  "surfaces/Recurring/Recurring.tsx#HistoryTable:datatable:1": {
+    "what": "invoices of one series",
+    "role": "detail",
+    "todo": "done",
+    "loads": "all",
+    "why": "get_recurring_schedule answers every run"
+  },
+  "surfaces/Recurring/Recurring.tsx#DueTable:datatable:1": {
+    "what": "invoices due now",
+    "role": "preview",
+    "todo": "done",
+    "loads": "all",
+    "why": "sorts, never filters: the run makes every due row"
+  },
+  "surfaces/Recurring/Recurring.tsx#Recurring:datatable:1": {
+    "what": "changes of one series",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history, newest first"
+  },
+  "surfaces/Recurring/Recurring.tsx#Recurring:datatable:2": {
+    "what": "Serien on a phone",
+    "role": "main",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the phone form of the same table: draws `list.rows`, so it follows the same search and filter"
+  },
+  "surfaces/Recurring/Recurring.tsx#Recurring:datatable:3": {
+    "what": "Serien",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_recurring_schedules; `recurring.columns` stays; ticks through `pick`"
+  },
+  "surfaces/Recurring/RecurringEditor.tsx#RecurringEditor:rows:1": {
+    "what": "the positions being typed",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an editor grid"
+  },
+  "surfaces/Recurring/RecurringEditor.tsx#RecurringEditor:rows:2": {
+    "what": "the positions being typed",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an editor grid"
+  }
+}

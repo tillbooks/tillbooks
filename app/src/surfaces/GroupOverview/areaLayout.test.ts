@@ -1,11 +1,11 @@
 /**
  * D211 point 4, the area page arrangement as data: normalised against the menu on every read, one area
- * written or reset without touching another, the size default, and the balanced column count. Pure.
+ * written or reset without touching another, and the size default. Pure.
  * Also the defensive read of `area_figures` (a failed figure is no figure, never a zero).
  */
 import { describe, it, expect } from 'vitest';
 
-import { areaArrangement, isArranged, isLarge, largeColumns, toggleSize, withArea, withoutArea } from './areaLayout';
+import { areaArrangement, isArranged, isLarge, resizeTile, withArea, withoutArea } from './areaLayout';
 import { parseAreaFigures } from './areaFigures';
 
 describe('areaArrangement: normalised against the current menu (D211)', () => {
@@ -52,12 +52,36 @@ describe('areaArrangement: normalised against the current menu (D211)', () => {
     expect(isLarge({ id: 'accounts', on: true }, false)).toBe(false);
     expect(isLarge({ id: 'accounts', on: true, size: 'large' }, false)).toBe(true);
     expect(isLarge({ id: 'bills', on: true, size: 'small' }, true)).toBe(false);
-    expect(toggleSize([{ id: 'bills', on: true }], 'bills', true)).toEqual([{ id: 'bills', on: true, size: 'small' }]);
-    expect(toggleSize([{ id: 'accounts', on: true }], 'accounts', false)).toEqual([{ id: 'accounts', on: true, size: 'large' }]);
   });
 
-  it('allows the column count that fills the last row and never lets a lone tile span the page', () => {
-    expect([1, 2, 3, 4, 5, 6, 7, 8, 9].map(largeColumns)).toEqual([2, 2, 3, 4, 3, 3, 4, 4, 3]);
+  it('stores a pulled width, and large or small only where the pull changed it', () => {
+    const bills = [{ id: 'bills', on: true }, { id: 'capture-inbox', on: true }];
+    expect(resizeTile(bills, 'bills', { w: 6, h: 2 }, true)).toEqual([{ id: 'bills', on: true, c: 6 }, { id: 'capture-inbox', on: true }]);
+    expect(resizeTile(bills, 'bills', { w: null, h: 1 }, true)[0]).toEqual({ id: 'bills', on: true, size: 'small' });
+    expect(resizeTile([{ id: 'bills', on: true, size: 'small', c: 6 }], 'bills', { w: 6, h: 2 }, false)).toEqual([{ id: 'bills', on: true, size: 'large', c: 6 }]);
+  });
+
+  it('keeps a pulled width through a write and a read, and drops one no corner can give', () => {
+    const written = withArea({}, 'purchasing', [{ id: 'bills', on: true, c: 9 }, { id: 'capture-inbox', on: false, size: 'small', c: 6 }]);
+    expect(areaArrangement(written, 'purchasing', menu)).toEqual([
+      { id: 'bills', on: true, c: 9 },
+      { id: 'capture-inbox', on: false, size: 'small', c: 6 },
+      { id: 'creditor-payments', on: true },
+    ]);
+    const odd = { purchasing: [{ id: 'bills', on: true, c: 5 }, { id: 'capture-inbox', on: true, c: '6' }] };
+    expect(areaArrangement(odd, 'purchasing', menu).map((s) => s.c)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('start-1: a stored tile that is not on the page (no right to open it) keeps its place through a rearrangement', () => {
+    const stored = { purchasing: [{ id: 'locked-first', on: true }, { id: 'bills', on: true }, { id: 'locked-mid', on: false, size: 'small' }, { id: 'capture-inbox', on: true }] };
+    expect(withArea(stored, 'purchasing', [{ id: 'capture-inbox', on: true }, { id: 'bills', on: false }])).toEqual({
+      purchasing: [
+        { id: 'locked-first', on: true },
+        { id: 'capture-inbox', on: true },
+        { id: 'bills', on: false },
+        { id: 'locked-mid', on: false, size: 'small' },
+      ],
+    });
   });
 });
 

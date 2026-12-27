@@ -1,4 +1,24 @@
 {
+  "priceSteps": {
+    "open": "{price}, explain the price",
+    "title": "Recorded prices",
+    "titleStored": "Calculation",
+    "price": "Price",
+    "notUsed": "Did not count",
+    "reason": {
+      "more_specific": "a more exact price applies",
+      "other_segment": "other segment applies",
+      "return_price": "credit price applies",
+      "item_before_group": "own price goes first",
+      "quantity": "for more",
+      "other_unit": "for another unit",
+      "unit_not_read": "unit not read",
+      "not_yet": "from {day}",
+      "ended": "until {day}",
+      "waiting": "waits for approval",
+      "no_price": "no price"
+    }
+  },
   "item": {
     "title": "Products",
     "new": "New item",
@@ -9,6 +29,8 @@
     "taxCode": "VAT code",
     "taxNone": "None",
     "revenueAccount": "Revenue account",
+    "expenseAccount": "Expense account",
+    "purchaseTaxCode": "Input VAT code",
     "revenueNone": "None",
     "categoryNone": "No category",
     "itemNone": "No item",
@@ -48,22 +70,55 @@
       "price_list_item": "price lists",
       "variant": "variants",
       "stock_movement": "stock movements",
-      "custom_field_value": "custom fields"
+      "custom_field_value": "custom fields",
+      "item_component": "sets",
+      "deal_line": "deals",
+      "so_line": "sales orders",
+      "po_line": "purchase orders",
+      "po_amendment_line": "purchase order changes",
+      "item_unit": "units",
+      "vendor_bill_line": "supplier bills",
+      "goods_receipt_doc_line": "goods receipts",
+      "three_way_match_line": "invoice matching",
+      "requisition_line": "requisitions",
+      "supplier_item_price": "supplier prices",
+      "supplier_item_preference": "sources",
+      "supplier_return_line": "supplier returns",
+      "reorder_policy": "reorder rules",
+      "lot": "lots",
+      "serial": "serial numbers",
+      "stocktake_line": "stocktakes",
+      "cycle_count_line": "cycle counts",
+      "inventory_adjustment": "stock corrections",
+      "inventory_valuation_method": "valuation methods",
+      "inventory_valuation_line": "stock valuations",
+      "inventory_writedown": "write-downs",
+      "landed_cost_target": "landed costs",
+      "pos_sale_line": "counter sales",
+      "time_entry": "time entries",
+      "project_activity": "project activities",
+      "retainer": "retainers",
+      "shop_item": "shop",
+      "recurring_schedule": "recurring invoices"
     },
     "empty": "No items yet.",
-    "emptyArchived": "No archived items.",
-    "emptySearch": "No item matches the search.",
+    "emptyFilter": "No item passes this filter.",
+    "clearFilter": "Clear the filter",
+    "notHere": "“{q}” is not in this view.",
+    "inAll": "{n} in all items",
+    "more": "More for the items",
+    "signs": "Signs in a filter",
+    "pick": "Select",
     "noWorkspaceHint": "Items belong to a workspace. Create one first.",
     "nameRequired": "Please enter a name.",
     "priceRequired": "Please enter a valid price (e.g. 150.50).",
     "costPriceRequired": "Please enter a valid cost price (e.g. 90.00).",
+    "invalidPurchaseTaxCode": "This code does not fit. Choose an active code for input tax or reverse charge.",
     "invalidRevenueAccount": "The revenue account must be an income account (3xxx).",
     "unknownTaxCode": "This VAT code is unknown.",
     "emptyHint": "Items are your products and services with a price and a VAT rate, ready to invoice.",
-    "emptySearchHint": "Adjust the search term or show archived items.",
     "clearSearch": "Clear the search",
     "tableCaption": "Item catalogue",
-    "tabsLabel": "View",
     "col": {
       "name": "Name",
       "price": "Price",
@@ -72,9 +127,6 @@
       "unit": "Unit",
       "actions": "Actions",
       "stock": "Stock"
-    },
-    "tab": {
-      "catalog": "Catalog"
     },
     "field": {
       "sku": "SKU",
@@ -87,7 +139,12 @@
       "reorder_point_qty": "Reorder point",
       "description": "Description on quote and invoice",
       "note": "Internal note",
-      "status": "Status"
+      "status": "Status",
+      "stock_type": "Stock type",
+      "is_sold": "Sold",
+      "is_purchased": "Purchased",
+      "sale_block": "Sale block",
+      "sale_block_reason": "Block reason"
     },
     "kind": {
       "product": "Product",
@@ -110,15 +167,32 @@
       "activate": "Activate",
       "to_draft": "Back to draft"
     },
+    "unitHeldBy": {
+      "stock": "In stock: {n}",
+      "stock_movement": "Stock movements: {n}",
+      "sales_document": "Open document lines: {n}",
+      "sales_order": "Sales order lines: {n}",
+      "recurring_template": "Recurring invoices: {n}",
+      "deal": "Open deals: {n}",
+      "purchase_order": "Open purchase orders: {n}",
+      "purchase_order_amendment": "Open order amendments: {n}",
+      "requisition": "Open requisitions: {n}",
+      "goods_receipt": "Draft goods receipts: {n}",
+      "supplier_return": "Draft supplier returns: {n}",
+      "stock_count": "Open stock counts: {n}",
+      "item_unit": "Further units: {n}",
+      "supplier_price": "Supplier prices per pack: {n}",
+      "set_component": "Part of sets: {n}"
+    },
     "error": {
+      "main_unit_in_use": "This main unit stays while something counts in it. {held}. Create a new item for another unit.",
       "sku_taken": "This SKU is already in use.",
       "services_not_stockable": "Services cannot track stock.",
       "stock_on_hand_nonzero": "Stock on hand must be zero before disabling stock tracking.",
-      "text_too_long": "The text is too long (4000 characters at most)."
+      "text_too_long": "The text is too long (4000 characters at most).",
+      "not_found": "This item does not exist, or no longer does."
     },
     "loading": "Loading the item",
-    "readOnly": "Read only",
-    "readOnlyHint": "You see the items; a person with the master data right may change them",
     "missingTaxCode": "No VAT code: the invoice would book without VAT",
     "missingTaxShort": "missing",
     "variantsCount": "{n} variants",
@@ -127,6 +201,8 @@
       "draft": "Draft"
     },
     "filter": {
+      "title": "Filters",
+      "set": "Filters of the list",
       "status": "Status",
       "missing": "Missing",
       "missingTax": "without VAT code",
@@ -134,13 +210,14 @@
       "invalidTax": "VAT code invalid"
     },
     "bulk": {
+      "change": "Change",
       "label": "Selection",
       "count": "{n} selected",
       "select": "Select {name}",
       "selectAll": "Select all",
       "clear": "Clear the selection",
       "archiveContext": "Archive {n} items",
-      "deleteContext": "Delete {n} items",
+      "more": "More for the selected items",
       "confirmDelete": "Delete {n} items for good? What documents name stays and is not deleted.",
       "setContext": "Set the VAT code, revenue account or category of {n} items",
       "undoContext": "Take back the last bulk change",
@@ -158,13 +235,63 @@
       "margin": "Margin",
       "markup": "Markup",
       "none": "Not invoiced yet",
-      "marginUnknown": "Margin unknown: the document lines carry no cost price",
+      "marginUnknown": "Margin unknown: not all document lines carry a cost price",
       "deniedName": "Figures",
       "denied": "Quantity and turnover are for people with the sales right",
       "marginDenied": "Margin and cost are for people with the bookkeeping right"
     },
     "history": {
-      "created": "created"
+      "created": "created",
+      "putBack": "Put back",
+      "more": "Show older",
+      "empty": "empty",
+      "yes": "Yes",
+      "no": "No",
+      "gone": "deleted",
+      "reason": "Reason",
+      "automatic": "automatic",
+      "unattributed": "unknown",
+      "proposal": "Agent proposal, approved by {person}",
+      "confirmChanged": "{field} was changed since, now {current}. Put it back to {old}?",
+      "confirmAlso": "Different since: {also}. Put {field} back from {current} to {old} anyway?",
+      "confirmUnsaved": "{field} has an unsaved entry, which will be lost.",
+      "confirmPlain": "Put {field} back from {current} to {old}?",
+      "field": {
+        "name": "Name",
+        "sku": "SKU",
+        "kind": "Kind",
+        "status": "Status",
+        "archived": "Archived",
+        "unit": "Unit",
+        "categoryId": "Category",
+        "variantOfId": "Variant of",
+        "description": "Description",
+        "note": "Internal note",
+        "defaultUnitPriceMinor": "Sales price",
+        "currency": "Currency",
+        "unitPrice": "Price unit",
+        "creditPriceMinor": "Credit price",
+        "priceGroup": "Price group",
+        "discountGroup": "Discount group",
+        "kitDiscountBp": "Set discount",
+        "costPriceMinor": "Cost price",
+        "defaultTaxCode": "VAT code",
+        "revenueAccountId": "Revenue account",
+        "expenseAccountId": "Expense account",
+        "purchaseTaxCode": "Input VAT code",
+        "marginScheme": "Margin scheme",
+        "isSold": "Is sold",
+        "saleBlock": "Sales block",
+        "saleBlockReason": "Reason for the block",
+        "unitSales": "Sales unit",
+        "unitShip": "Shipping unit",
+        "commissionGroup": "Commission group",
+        "isPurchased": "Is purchased",
+        "unitPurchase": "Purchase unit",
+        "stockType": "Stock type",
+        "trackingMode": "Tracking",
+        "reorderPointQty": "Reorder point"
+      }
     },
     "page": {
       "crumb": "Item navigation",
@@ -188,6 +315,7 @@
       "set_components": "Set"
     },
     "set": {
+      "changed": "The parts were changed meanwhile. The stored ones stand here now.",
       "quantity": "Quantity of {name}",
       "remove": "Remove {name}",
       "removeContext": "Takes it out of the set; Save applies it.",
@@ -229,7 +357,82 @@
       "off": "Not under the margin scheme",
       "turnOn": "Flag for the margin scheme",
       "turnOff": "Remove the flag"
-    }
+    },
+    "stockType": {
+      "stocked": "Stocked",
+      "not_stocked": "Not stocked",
+      "set": "Set",
+      "made": "Made in house",
+      "bought": "Bought to order",
+      "transferred": "Transferred"
+    },
+    "siteStockType": {
+      "asItem": "As the item",
+      "stocked": "Stocked",
+      "bought": "Bought to order",
+      "made": "Made in house",
+      "transferred": "Transferred",
+      "not_kept": "Not kept here"
+    },
+    "block": {
+      "none": "None",
+      "warn": "Warn",
+      "refuse": "Refuse"
+    },
+    "siteBlock": {
+      "asItem": "As the item",
+      "none": "None",
+      "warn": "Warn",
+      "refuse": "Refuse"
+    },
+    "allowNegative": {
+      "inherit": "As the company",
+      "yes": "Allowed",
+      "no": "Not allowed"
+    },
+    "sites": {
+      "title": "Planning per warehouse",
+      "warehouse": "Warehouse",
+      "stockType": "Stock type",
+      "purchaseBlock": "Purchase block",
+      "allowNegative": "Negative stock",
+      "save": "Save warehouse row",
+      "saved": "Saved",
+      "empty": "No warehouses",
+      "source": {
+        "Lager": "Warehouse",
+        "Firma": "Company"
+      },
+      "plan": "Planning",
+      "copy": "Copy to warehouses",
+      "notStored": "“{value}” was not stored: {why}",
+      "changed": "“{value}” was not stored, the value was changed meanwhile.",
+      "standsNow": "Not saved, it is {now} now.",
+      "copyNone": "No other active warehouse",
+      "copyApply": "Copy",
+      "none": "None",
+      "field": {
+        "preferredSupplierId": "Preferred supplier",
+        "defaultLocationId": "Default bin",
+        "reorderPointQty": "Reorder point",
+        "minOrderQty": "Minimum order quantity",
+        "safetyStockQty": "Safety stock",
+        "leadTimeDays": "Lead time (days)"
+      },
+      "outcome": {
+        "created": "Will be created",
+        "updated": "Will be overwritten",
+        "unchanged": "Already the same",
+        "refused": "Refused"
+      }
+    },
+    "trackingMode": {
+      "none": "None",
+      "lot": "Lot",
+      "serial": "Serial number",
+      "lot_and_serial": "Lot and serial number"
+    },
+    "skuNext": "Left empty, the item gets {number}."
   },
   "pricelists": {
     "tab": {
@@ -240,8 +443,12 @@
       "setPrice": "Set price",
       "resolve": "Resolve price",
       "unsetPrice": "Remove price",
-      "delete": "Delete price list"
+      "delete": "Delete price list",
+      "accept": "Approve price",
+      "reject": "Reject price"
     },
+    "for": "Applies to",
+    "state": "State",
     "scopeLabel": "Scope",
     "scope": {
       "contact": "Customer",
@@ -253,7 +460,9 @@
       "contact": "Customer price"
     },
     "field": {
-      "valid_from": "Valid from"
+      "valid_from": "Valid from",
+      "valid_to": "Valid to",
+      "min_qty": "From quantity"
     },
     "item": "Item",
     "prices": "Prices",
@@ -268,6 +477,9 @@
     "confirmDelete": "Delete the price list {name} and every price in it? Existing documents keep the price they were created with.",
     "confirmDeleteConfirm": "Delete price list",
     "confirmUnset": "Remove the price for {name} from this list? {name} then resolves to the next scope, or to its base price.",
+    "confirmUnsetMany": "Remove all {count} prices for {name} from this list? {name} then resolves to the next scope, or to its base price.",
+    "confirmUnsetHidden": "Hidden by the filter, but included: {hidden}.",
+    "pricesOf": "Prices: {name}",
     "confirmUnsetConfirm": "Remove price",
     "needName": "Give the price list a name.",
     "needContact": "Choose the customer the list applies to.",
@@ -278,21 +490,32 @@
     "needResolveItem": "Choose the item whose price you want resolved.",
     "error": {
       "scope_taken_named": "This scope already has the price list {name}. Edit that one instead of creating a second."
-    }
+    },
+    "status": {
+      "pending": "Waiting for approval",
+      "rejected": "Rejected",
+      "closeRequested": "Removal waiting for approval"
+    },
+    "needValidTo": "The end date is before the start date.",
+    "needMinQty": "Enter the minimum quantity as a number, e.g. 10."
   },
   "errors": {
+    "item_draft": "This item is still a draft. Release it before you sell it.",
+    "draft_changed": "The draft changed in the meantime. Reload it and take the change again.",
     "item_referenced": "This item is still in use, so it cannot be deleted. Archive it instead, which keeps it readable in posted documents.",
     "item_archived": "This item is archived. Restore it before pricing it.",
     "price_list_referenced": "This price list is still in use, so it cannot be deleted.",
     "scope_ambiguous": "A price list applies either to one customer or to one segment, never to both and never to neither.",
     "scope_taken": "This scope already has a price list. Edit the existing one instead of creating a second.",
-    "contact_not_found": "That customer does not exist in this workspace.",
     "invalid_price": "That price is not valid. Enter an amount of 0.00 or more.",
     "invalid_cost_price": "That cost price is not valid. Enter an amount of 0.00 or more.",
     "invalid_reorder_point": "That reorder point is not valid. Enter a quantity of 0 or more.",
     "invalid_currency": "That currency is not supported. CHF, EUR and USD are available.",
+    "main_unit_in_use": "The main unit cannot change while stock, stock movements, open documents, further units, supplier prices or sets count in it.",
     "invalid_unit": "That unit does not exist. Pick one from the list.",
     "invalid_kind": "That type does not exist. Pick product or service.",
+    "invalid_purchase_account": "No purchase can be booked to this account.",
+    "purchase_account_is_inventory": "The stock valuation posts to this account. Choose an expense account for a stock item.",
     "invalid_revenue_account": "The revenue account must be an income account (3xxx).",
     "category_not_found": "That category does not exist in this workspace.",
     "category_in_use": "That category is still in use. Reassign its items and subcategories first.",
@@ -306,6 +529,7 @@
     "set_component_untaxed": "A component has no VAT code. Give it its code first.",
     "set_component_wrong_direction": "A component carries an input VAT code. A sale needs an output code.",
     "set_component_currency": "Every component must be in the set's currency.",
+    "set_component_price_unit": "The price of {name} is per {unit}, and that unit has no conversion to the item's own unit. Tell your agent to enter the factor of that unit, or to state the price per the item's own unit.",
     "set_export_service": "A service coded EXPORT0 cannot sit in a set.",
     "set_zero_total": "The components add up to 0. Give them prices.",
     "set_saldo_unchecked": "Sets are not available under the Saldosteuersatz method yet.",
@@ -336,12 +560,23 @@
     "preview_committed": "This file was already applied.",
     "unreadable_file": "This file cannot be read.",
     "catalog_needs_approval": "This change to the item master waits for your approval.",
-    "refused": "Refused."
+    "refused": "Refused.",
+    "stock_type_in_use": "This warehouse still holds stock. The stock type can change only once the stock is zero. Nothing was changed.",
+    "item_not_kept_here": "This warehouse does not keep the item. Change the warehouse stock type on the item page, or book in another warehouse.",
+    "item_blocked_for_sale": "This item is blocked for sale. The reason is shown on the item under Type.",
+    "item_blocked_for_purchase": "This item is blocked for purchase in this warehouse.",
+    "item_not_purchasable": "This item is not purchased. Turn on \"Purchased\" on the item to order it.",
+    "item_not_sold": "This item is not sold. Turn on \"Sold\" on the item to invoice it.",
+    "item_not_stockable": "This item tracks no stock. A stock type per warehouse applies only to a stocked item.",
+    "group_read_denied": "This company is not in your group. Nothing was copied.",
+    "warehouse_archived": "This warehouse is archived.",
+    "history_field_changed": "This field was changed since and cannot be put back.",
+    "history_not_restorable": "This entry cannot be put back."
   },
   "help": {
     "Items": {
       "title": "Products",
-      "body": "The item master: everything you sell or buy, with categories, variants, tax code and prices.\n\nThe list shows the columns you pick in the gear; a click opens the item as its own page. The filters find items without a VAT code or without a revenue account, which would book wrongly. Variants sit folded under their item. The second tab holds the price lists.\n\nArchiving is a soft mark: the item stays with its history. Only an item nothing refers to any more can be deleted for good.",
+      "body": "The item master: everything you sell or buy, with categories, variants, tax code and prices.\n\nThe list shows the columns you pick in the gear; a click opens the item as its own page. The filters find items without a VAT code or without a revenue account, which would book wrongly. Variants sit folded under their item. What you make of the list you keep as a view under a name, for yourself or for everyone. Behind the three dots are more filters, the categories, the price lists and the import.\n\nArchiving is a soft mark: the item stays with its history. Only an item nothing refers to any more can be deleted for good.",
       "concepts": [],
       "docsPath": "introduction"
     },

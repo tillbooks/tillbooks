@@ -39,8 +39,10 @@ import assert from 'node:assert/strict';
 
 import { postEntry, reverseEntry, saveDraft, ledgerPorts } from '../../dist/core/ledger/index.js';
 import { makeContext } from '../../dist/core/context.js';
+import { settingsSet } from '../../dist/core/settings/settings.js';
 import { buildVatLines, upsertTaxCode } from '../../dist/core/vat/index.js';
-import { computeVatReturn, markVatPeriodFiled, listVatPeriods, formLineLabel, vatPeriodChecks } from '../../dist/core/vat/index.js';
+import { markVatPeriodFiled, listVatPeriods, formLineLabel, vatPeriodChecks } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { setup } from './support.mjs';
 
 /**
@@ -286,6 +288,7 @@ test('A07: two output codes sharing one Ziffer merge into it rather than renderi
   // A workspace-defined output code at a rate of its own that reports on the SAME Ziffer as the
   // Normalsatz. Nothing stops a real workspace doing this (`upsertTaxCode` takes both), and the
   // ESTV still receives one figure for 303.
+  assert.equal(settingsSet(ctx, { key: 'vat.code_check', value: 'accept', idempotencyKey: 'any-code' }).ok, true);
   const up = upsertTaxCode(ctx, {
     code: 'UST81-ALT',
     kind: 'output',
@@ -1222,7 +1225,7 @@ test('A07 §H-IDEMPOTENT: re-filing on the same key mints no second lock, counte
   assert.deepEqual(second, first, 'and it must return the same result, not merely a similar one');
 });
 
-test('A07: a filed period blocks later posting into it (§H-PERIOD)', () => {
+test('A07: a filed period blocks later posting into it once the booking touches VAT (§H-PERIOD, D327)', () => {
   const fixture = setup({ method: 'effektiv', timing: 'soll' });
   const { ctx } = fixture;
   sale(ctx, { net: 1000000, taxCode: 'UST81' });
@@ -1230,18 +1233,24 @@ test('A07: a filed period blocks later posting into it (§H-PERIOD)', () => {
 
   // Through a period-ENFORCING context: the seal has to actually stop the post, not merely exist.
   const sealed = enforcingCtx(fixture);
-  key += 1;
-  const late = postEntry(sealed, {
-    date: '2026-05-31',
-    source: 'manual',
-    idempotencyKey: `a07-late-${key}`,
-    lines: [
-      { account: acc(ctx, '6500'), debit: 5000 },
-      { account: acc(ctx, '1000'), credit: 5000 },
-    ],
-  });
-  assert.equal(late.ok, false);
-  assert.equal(late.error, 'period_locked');
+  const late = (debit, credit) => {
+    key += 1;
+    return postEntry(sealed, {
+      date: '2026-05-31',
+      source: 'manual',
+      idempotencyKey: `a07-late-${key}`,
+      lines: [
+        { account: acc(ctx, debit), debit: 5000 },
+        { account: acc(ctx, credit), credit: 5000 },
+      ],
+    });
+  };
+  const turnover = late('1000', '3400');
+  assert.equal(turnover.ok, false);
+  assert.equal(turnover.error, 'period_locked');
+  assert.equal(turnover.reason, 'vat_filed');
+  // A booking without VAT passes until the year is closed (owner, 23.12.2026).
+  assert.equal(late('6500', '1000').ok, true);
 });
 
 test('A07: a malformed period label is rejected before any lock is written', () => {

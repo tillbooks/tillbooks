@@ -24,11 +24,12 @@
 
 import { IconButton } from '../../components/IconButton';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, cut, useTableList, type TableColumn } from '../../components/TableList';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useClient } from '../../lib/client-context';
-import { isErr } from '../../lib/client';
+import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useCapabilities, CAP } from '../../lib/capabilities';
 import { useT } from '../../i18n';
@@ -64,11 +65,18 @@ async function readFileText(file: File): Promise<string> {
 
 type Tab = 'installed' | 'browse';
 
+/** The most registry pages one search reads; past them the list says that more exist. */
+const MOST_REGISTRY_PAGES = 50;
+const NO_PLUGINS: readonly PluginDto[] = [];
+const NO_ENTRIES: readonly RegistryEntryDto[] = [];
+const pluginKey = (plugin: PluginDto): string => plugin.id;
+const entryKey = (entry: RegistryEntryDto): string => entry.registryRef;
+
 type Feedback = { tone: 'success' | 'error'; text: string };
 
 type InstalledState =
   | { kind: 'loading' }
-  | { kind: 'error'; code: string }
+  | { kind: 'error'; error: Err }
   | { kind: 'ok'; plugins: readonly PluginDto[] };
 
 type BrowseState =
@@ -76,7 +84,7 @@ type BrowseState =
   | { kind: 'loading' }
   | { kind: 'needs_registry' }
   | { kind: 'unreachable'; entries: readonly RegistryEntryDto[] }
-  | { kind: 'ok'; entries: readonly RegistryEntryDto[]; query: string };
+  | { kind: 'ok'; entries: readonly RegistryEntryDto[]; query: string; more: boolean };
 
 /** The review dialog's working state: the parsed preview plus the bundle to install and the checked scopes. */
 interface ReviewState {
@@ -117,7 +125,7 @@ export function Extensions() {
     setInstalled({ kind: 'loading' });
     const response = await client.call('list_plugins', { workspaceId });
     if (isErr(response.body)) {
-      setInstalled({ kind: 'error', code: response.body.error });
+      setInstalled({ kind: 'error', error: response.body });
       return;
     }
     const body = response.body as unknown as { plugins: readonly PluginDto[] };
@@ -223,20 +231,29 @@ export function Extensions() {
   const runSearch = useCallback(async () => {
     if (workspaceId === null) return;
     setBrowse({ kind: 'loading' });
-    const response = await client.call('search_plugin_registry', { workspaceId, query });
-    if (isErr(response.body)) {
-      if (response.body.error === 'needs_registry') {
-        setBrowse({ kind: 'needs_registry' });
-      } else if (response.body.error === 'registry_unreachable') {
-        setBrowse((prev) => ({ kind: 'unreachable', entries: prev.kind === 'ok' ? prev.entries : [] }));
-        setFeedback({ tone: 'error', text: t('plugin.error.registry_unreachable') });
-      } else {
-        setBrowse({ kind: 'needs_registry' });
+    // The registry pages: a sort or a filter needs every row, so every page is read.
+    const entries: RegistryEntryDto[] = [];
+    let more = true;
+    for (let page = 0; more && page < MOST_REGISTRY_PAGES; page += 1) {
+      const response = await client.call('search_plugin_registry', { workspaceId, query, page });
+      if (isErr(response.body)) {
+        // A later page that failed leaves what was read, and the list says that more exist.
+        if (page > 0) break;
+        if (response.body.error === 'needs_registry') {
+          setBrowse({ kind: 'needs_registry' });
+        } else if (response.body.error === 'registry_unreachable') {
+          setBrowse((prev) => ({ kind: 'unreachable', entries: prev.kind === 'ok' ? prev.entries : [] }));
+          setFeedback({ tone: 'error', text: t('plugin.error.registry_unreachable') });
+        } else {
+          setBrowse({ kind: 'needs_registry' });
+        }
+        return;
       }
-      return;
+      const body = response.body as unknown as { entries: readonly RegistryEntryDto[]; hasMore?: boolean };
+      entries.push(...body.entries);
+      more = body.hasMore === true && body.entries.length > 0;
     }
-    const body = response.body as unknown as { entries: readonly RegistryEntryDto[] };
-    setBrowse({ kind: 'ok', entries: body.entries, query });
+    setBrowse({ kind: 'ok', entries, query, more });
   }, [client, workspaceId, query, t]);
 
   const clearSearch = useCallback(() => {
@@ -251,41 +268,74 @@ export function Extensions() {
     [t],
   );
 
+  // D187 (List A): the plugins are a table; enabling, disabling, the plugin's own screen and the
+  // uninstall sit under the row's Mehr, uninstall last and destructive. D311: the shared list.
+  const installedColumns = useMemo<TableColumn<PluginDto>[]>(
+    () => [
+      { key: 'name', header: t('plugin.col.name'), name: true },
+      {
+        key: 'status',
+        header: t('plugin.col.status'),
+        kind: 'status',
+        value: (plugin) => t(`plugin.status.${plugin.status}`),
+        render: (plugin) => (
+          <>
+            {/* K-22: the shared Status (a drawn glyph plus the word), never ●/○/✕ dingbats. */}
+            <Status kind={pluginStatusKind(plugin.status)} label={t(`plugin.status.${plugin.status}`)} />
+            {plugin.status === 'incompatible' ? <span className="plugin-card__reason"> {compatReasonFor(plugin)}</span> : null}
+          </>
+        ),
+      },
+      { key: 'version', header: t('plugin.col.version'), value: (plugin) => plugin.version, render: (plugin) => t('plugin.card.version', { version: plugin.version }) },
+      {
+        key: 'capabilities',
+        header: t('plugin.col.capabilities'),
+        kind: 'number',
+        align: 'start',
+        value: (plugin) => plugin.capabilityCount,
+        render: (plugin) => (
+          <span className="plugin-card__caps">
+            {t('plugin.card.capabilities', { count: plugin.capabilityCount })}
+            <IconButton
+              icon="info"
+              small
+              context={t('plugin.card.grantedOf', { granted: plugin.granted.length, requested: plugin.requested.length })}
+            />
+          </span>
+        ),
+      },
+    ],
+    [t, compatReasonFor],
+  );
+  const browseColumns = useMemo<TableColumn<RegistryEntryDto>[]>(
+    () => [
+      { key: 'name', header: t('plugin.col.name'), name: true },
+      { key: 'publisher', header: t('plugin.col.publisher'), kind: 'category' },
+      { key: 'summary', header: t('plugin.col.summary'), filterable: false },
+    ],
+    [t],
+  );
+  const installedList = useTableList<PluginDto>({
+    id: 'extensions-installed',
+    name: t('plugin.tab.installed'),
+    columns: installedColumns,
+    rows: installed.kind === 'ok' ? installed.plugins : NO_PLUGINS,
+    rowKey: pluginKey,
+    loads: 'all',
+  });
+  const browseList = useTableList<RegistryEntryDto>({
+    id: 'extensions-registry',
+    name: t('plugin.tab.browse'),
+    columns: browseColumns,
+    rows: browse.kind === 'ok' || browse.kind === 'unreachable' ? browse.entries : NO_ENTRIES,
+    rowKey: entryKey,
+    loads: cut({ truncated: browse.kind === 'ok' && browse.more }),
+  });
+
   if (workspaceId === null) {
     return <NoWorkspaceState body={t('plugin.lede')} />;
   }
 
-  // D187 (List A): the plugins are a table; enabling, disabling, the plugin's own screen and the
-  // uninstall sit under the row's Mehr, uninstall last and destructive.
-  const installedColumns: DataTableColumn<PluginDto>[] = [
-    { key: 'name', header: t('plugin.col.name'), rowHeader: true, render: (plugin) => plugin.name },
-    {
-      key: 'status',
-      header: t('plugin.col.status'),
-      render: (plugin) => (
-        <>
-          {/* K-22: the shared Status (a drawn glyph plus the word), never ●/○/✕ dingbats. */}
-          <Status kind={pluginStatusKind(plugin.status)} label={t(`plugin.status.${plugin.status}`)} />
-          {plugin.status === 'incompatible' ? <span className="plugin-card__reason"> {compatReasonFor(plugin)}</span> : null}
-        </>
-      ),
-    },
-    { key: 'version', header: t('plugin.col.version'), render: (plugin) => t('plugin.card.version', { version: plugin.version }) },
-    {
-      key: 'capabilities',
-      header: t('plugin.col.capabilities'),
-      render: (plugin) => (
-        <span className="plugin-card__caps">
-          {t('plugin.card.capabilities', { count: plugin.capabilityCount })}
-          <IconButton
-            icon="info"
-            small
-            context={t('plugin.card.grantedOf', { granted: plugin.granted.length, requested: plugin.requested.length })}
-          />
-        </span>
-      ),
-    },
-  ];
   const installedActions = (plugin: PluginDto): OverflowMenuItem[] => [
     ...(plugin.status !== 'incompatible'
       ? [
@@ -313,14 +363,12 @@ export function Extensions() {
         <Skeleton />
       </div>
     ) : installed.kind === 'error' ? (
-      <ErrorBanner error={{ ok: false, error: installed.code }} context="read" message={refusalText(t, installed.code, { own: 'plugin.error' })} onRetry={() => void load()} />
+      <ErrorBanner error={installed.error} context="read" message={refusalText(t, installed.error, { own: 'plugin.error' })} onRetry={() => void load()} />
     ) : installed.plugins.length === 0 ? (
       <EmptyState title={t('plugin.empty')} action={canManage ? { label: t('plugin.action.install'), onClick: () => fileInputRef.current?.click() } : undefined} />
     ) : (
-      <DataTable<PluginDto>
-        columns={installedColumns}
-        rows={[...installed.plugins]}
-        rowKey={(plugin) => plugin.id}
+      <DataTable
+        list={installedList}
         caption={t('plugin.tab.installed')}
         rowActions={installedActions}
         rowActionsLabel={(plugin) => t('plugin.rowActions', { name: plugin.name })}
@@ -329,11 +377,6 @@ export function Extensions() {
 
   // The Browse tab: a submit-to-apply registry search (an explicit Search button fires a network
   // lookup), so the shared FilterBar (a live keystroke filter, no submit) does not fit; kept bespoke.
-  const browseColumns: DataTableColumn<RegistryEntryDto>[] = [
-    { key: 'name', header: t('plugin.col.name'), rowHeader: true, render: (entry) => entry.name },
-    { key: 'publisher', header: t('plugin.col.publisher'), render: (entry) => entry.publisher },
-    { key: 'summary', header: t('plugin.col.summary'), render: (entry) => entry.summary },
-  ];
   const browsePanel: ReactNode = (
     <div className="extensions__browse">
       <div className="extensions__search">
@@ -367,12 +410,7 @@ export function Extensions() {
       ) : (
         <>
           {browse.kind === 'unreachable' ? <p className="extensions__stale" role="status">{t('plugin.registry.stale')}</p> : null}
-          <DataTable<RegistryEntryDto>
-            columns={browseColumns}
-            rows={[...browse.entries]}
-            rowKey={(entry) => entry.registryRef}
-            caption={t('plugin.tab.browse')}
-          />
+          <DataTable list={browseList} caption={t('plugin.tab.browse')} />
         </>
       )}
     </div>
@@ -382,6 +420,7 @@ export function Extensions() {
   // rides alongside it. Capability-gated by disabling, matched by the lock note below.
   const installAction: ReactNode = (
     <>
+      <TableGear />
       <button type="button" className="btn btn--primary" disabled={!canManage || busy} onClick={() => fileInputRef.current?.click()}>
         {t('plugin.action.install')}
       </button>
@@ -404,9 +443,9 @@ export function Extensions() {
       <SurfaceHeader
         title={t('plugin.panel.title')}
         titleId={titleId}
-        subtitle={t('plugin.lede')}
+        about="extensions"
         help={<SurfaceHelp surface="Extensions" />}
-        count={installed.kind === 'ok' ? installed.plugins.length : undefined}
+        {...(installed.kind === 'ok' ? installedList.count : {})}
         hints={!canManage ? [{ key: 'permission', title: t('plugin.hintTitle.permission'), body: t('plugin.needsPermission') }] : []}
         actions={installAction}
       />

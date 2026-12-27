@@ -53,15 +53,20 @@
       "warning": {
         "cash_party_missing": "From whom or to whom is missing.",
         "cash_purpose_missing": "What for is missing.",
+        "cash_future_date": "The date is in the future.",
+        "cash_control_account": "This settles no invoice: book an invoice paid in cash as a payment.",
         "cash_negative": "This makes the cash register negative on a day."
       },
       "error": {
         "generic": "Not booked ({code}).",
         "needs_party": "Not booked: from whom or to whom is missing.",
+        "day_in_future": "Not booked: the date is in the future.",
+        "control_account": "Not booked: book an invoice paid in cash as a payment.",
         "cash_would_go_negative": "Not booked: the cash register would go negative on a day.",
         "vat_code_direction_mismatch": "Not booked: the VAT code does not fit the direction.",
         "needs_eigenbeleg_text": "Not booked: without a voucher a text is needed.",
         "needs_account": "Not booked: the reason's account is missing from the chart.",
+        "needs_private_account": "Not booked: no private account is chosen for the legal form of this company. You choose it in the settings under \"Cash\", \"Private account\".",
         "reason_archived": "Not booked: the reason is archived.",
         "period_locked": "Not booked: the period is locked."
       },
@@ -91,14 +96,22 @@
   },
   "attention": {
     "queue": {
-      "cashBookStale": "Cash book idle"
+      "cashBookStale": "Cash book idle",
+      "cashDepositWaiting": "Transit account still open"
     },
     "queueLabel": {
-      "cash_book_stale": "Cash book idle"
+      "cash_book_stale": "Cash book idle",
+      "cash_deposit_waiting": "Transit account still open"
     },
     "item": {
       "cashBookStale": {
         "title": "{register}: no cash entry for {days} days (last {since})"
+      },
+      "cashDepositStanding": {
+        "title": "This amount has stood on the transit account since {date}, reversed entries not counted"
+      },
+      "cashDepositWaiting": {
+        "title": "Booked to the transit account up to {date}: at least this amount is still open there"
       }
     }
   }

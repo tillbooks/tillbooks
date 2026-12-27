@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../../lib/client-context';
-import { isErr } from '../../../lib/client';
+import { isErr, type Err } from '../../../lib/client';
 import { useWorkspaceId } from '../../../app/workspace';
 import { newIdempotencyKey } from '../../Payments/amount';
 import {
@@ -42,7 +42,8 @@ export interface CashBookState {
   filtered: boolean;
   clearFilters: () => void;
   book: CashBookDto | null;
-  error: string | null;
+  /** The book's own read, refused or failed. */
+  error: Err | null;
   closedDays: ReadonlySet<string>;
   unconfirmedDays: ReadonlySet<string>;
   views: SavedViewDto[];
@@ -104,7 +105,7 @@ export function useCashBook(): CashBookState {
   const [dir, setDir] = useState<DirFilter>('all');
   const [query, setQuery] = useState('');
   const [book, setBook] = useState<CashBookDto | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Err | null>(null);
   const [days, setDays] = useState<CashDayDto[]>([]);
   const [counts, setCounts] = useState<CashCountDto[]>([]);
   const [views, setViews] = useState<SavedViewDto[]>([]);
@@ -199,7 +200,7 @@ export function useCashBook(): CashBookState {
       ]);
       if (!live) return;
       if (isErr(res.body)) {
-        setError(String((res.body as { error?: unknown }).error ?? 'error'));
+        setError(res.body);
         setBook(null);
       } else {
         setError(null);

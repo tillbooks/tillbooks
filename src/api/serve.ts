@@ -21,6 +21,7 @@ import { createLocalHttpRouter, pathnameOf, MCP_PATH } from './local-http.js';
 import { setDeliveryRuntime, resetDeliveryRuntime } from './runtime-state.js';
 import { resolveServedMode, type ServedModeConfig } from './served-mode.js';
 import type { SqliteStore } from '../core/store/sqlite-store.js';
+import { startStallClock } from './stall-clock.js';
 
 // Re-exported so `till serve` and the Studio keep agreeing on the mount path through one import.
 export { MCP_PATH };
@@ -262,6 +263,8 @@ export interface ServeHandle {
  * Studio uses), so this listener only routes on the path and hands `/mcp` straight through.
  */
 export async function startHttpServer(opts: ServeOptions = {}): Promise<ServeHandle> {
+  // D361: the stall clock's watcher, started before the first command (`stall-clock.ts`).
+  startStallClock();
   const host = opts.host ?? '127.0.0.1';
   const port = opts.port ?? DEFAULT_PORT;
   const log = opts.log ?? ((line: string) => console.error(line));

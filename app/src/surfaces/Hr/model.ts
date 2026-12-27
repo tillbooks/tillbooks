@@ -65,6 +65,7 @@ export interface ClaimLine {
   taxCode: string | null;
   receiptDocumentId: string | null;
   projectId: string | null;
+  billable: boolean;
   merchant: string | null;
   quantityMilli: number | null;
   unitPriceMinor: number | null;
@@ -183,6 +184,7 @@ export function parseLine(r: Record<string, unknown>): ClaimLine {
     taxCode: strOrNull(r.taxCode),
     receiptDocumentId: strOrNull(r.receiptDocumentId),
     projectId: strOrNull(r.projectId),
+    billable: r.billable === true,
     merchant: strOrNull(r.merchant),
     quantityMilli: numOrNull(r.quantityMilli),
     unitPriceMinor: numOrNull(r.unitPriceMinor),

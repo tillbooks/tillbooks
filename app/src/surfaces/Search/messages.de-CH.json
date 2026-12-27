@@ -28,14 +28,16 @@
       "open": "Suche öffnen"
     },
     "error": {
-      "partial": "Einige Ergebnisse konnten nicht geladen werden."
+      "partial": "Einige Ergebnisse konnten nicht geladen werden.",
+      "truncated": "Mehr Treffer, als hier stehen: {kinds}. Grenze die Suche ein."
     },
     "savedSearch": {
       "save": "Suche speichern",
       "confirm": "Speichern",
       "cancel": "Abbrechen",
       "name": "Name der gespeicherten Suche",
-      "list": "Gespeicherte Suchen"
+      "list": "Gespeicherte Suchen",
+      "taken": "Eine Suche mit diesem Namen gibt es schon."
     },
     "result": {
       "matchedVia": {
@@ -62,7 +64,11 @@
       "account": "Konten",
       "bank_rule": "Buchungsregeln",
       "settlement_event": "Abrechnungsereignisse",
-      "vorschlag": "Vorschläge"
+      "vorschlag": "Vorschläge",
+      "asset": "Anlagen",
+      "employee": "Mitarbeitende",
+      "retainer": "Mandate",
+      "recurring_schedule": "Serien"
     },
     "settings": "Einstellungen"
   },

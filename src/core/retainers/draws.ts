@@ -42,7 +42,7 @@ import { createDocument, passWarnings } from '../sales/document.js';
 import { getSetting } from '../settings/settings.js';
 import { bookDayOf, bookToday, dayStartUtc, workDayOf } from '../time/day.js';
 import type { DocumentLineInput } from '../sales/document.js';
-import { isVatRegisteredBook, refuseMissingGeneratedTaxCode } from '../vat/generatedLineTax.js';
+import { isVatRegisteredBook, refuseMissingGeneratedTaxCode, vatCodeOfTheDay } from '../vat/generatedLineTax.js';
 import { feeLineText, mandateLang, overageLineText, periodLabel } from './lineText.js';
 import { settledPeriodKeys } from './coverage.js';
 import { isRetainerPeriod } from './enums.js';
@@ -307,6 +307,8 @@ export interface GenerateInvoiceInput {
   retainerId?: string;
   periodKey?: string;
   actor?: string;
+  /** D343: why a blocked, paused or no longer active customer is billed (audited). */
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
@@ -335,7 +337,7 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
 
   // ONE clock read for the act (critic EBD-3): the period gates, the due date and the draw rows all read `at`.
   const at = ctx.clock.now();
-  const outcome = generateForPeriod(ctx, retainer, periodKey, bookToday(ctx, at), at, input.idempotencyKey);
+  const outcome = generateForPeriod(ctx, retainer, periodKey, bookToday(ctx, at), at, input.idempotencyKey, input.overrideReason);
   return outcome;
 }
 
@@ -354,7 +356,7 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
  *    and under `advance` it is "P's fee with the time of the period just ended".
  * A call that finds P's fee drawn and no open time answers the existing invoice and writes nothing.
  */
-function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey: string, asOf: string, at: string, idempotencyKey?: string): Result {
+function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey: string, asOf: string, at: string, idempotencyKey?: string, overrideReason?: string): Result {
   // Critic 0424 (hole 6): every plan read runs INSIDE the IMMEDIATE write transaction, so what the plan read
   // (carry-ins, fee draws, settlements, eligible time) cannot move under it before the writes land. A refusal or
   // the existing-draft answer throws `RetainerAbort`, so the transaction rolls back and nothing is memoised.
@@ -424,9 +426,12 @@ function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey:
     // a Mandat without one is refused here, before any write, through the one generated-line chokepoint
     // (A12 US-A12.5 shares it): the period stays unbilled, nothing drafts at 0%. A book that is not
     // registered keeps today's behaviour: the revenue account's default code, else none.
-    const registered = isVatRegisteredBook(ctx);
-    const taxCode: string | null = retainer.tax_code ?? (registered ? null : mandateAccountTaxCode(ctx));
-    const missingCode = refuseMissingGeneratedTaxCode(ctx, [{ taxCode }], () => 'taxCode');
+    // Each line by its own day: the fee by the period's last one, an hour by the day it was worked.
+    const codeOn = (day: string): string | null =>
+      vatCodeOfTheDay(ctx, retainer.tax_code ?? (isVatRegisteredBook(ctx, day) ? null : mandateAccountTaxCode(ctx)), day);
+    const feeDay = periodLastDay(period, periodKey);
+    const lineDays = [feeDay, ...plans.flatMap((plan) => plan.portions.filter((p) => p.billedMinutes > 0).map((p) => p.day))];
+    const missingCode = refuseMissingGeneratedTaxCode(ctx, lineDays.map((day) => ({ taxCode: codeOn(day), supplyDate: day })), () => 'taxCode');
     if (missingCode !== null) {
       const detail = missingCode as unknown as { reason: string; detail: string };
       return err('invalid_input', { field: 'taxCode', reason: detail.reason, detail: detail.detail, retainerId: retainer.id, periodKey });
@@ -434,7 +439,7 @@ function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey:
     // US-B04.8: the Leistungsdatum. The fee line takes the period's LAST day (D72's per-line law); the
     // pre-check resolves the code on that same day, so a December period billed in January is priced at
     // December's rate. Resolved ONCE (P6, §H-VAT-TRACE); A11 resolves the amount.
-    const feeDay = periodLastDay(period, periodKey);
+    const taxCode = codeOn(feeDay);
     if (taxCode !== null) {
       const resolved = resolveTax(ctx, { taxCode, supplyDate: feeDay });
       if (!resolved.ok) return resolved;
@@ -469,7 +474,7 @@ function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey:
           description: overageLineText(period, periodKeyOf(period, p.day), p.billedMinutes, retainer.currency, p.rateMinor, lang),
           quantityMilli: 1000,
           unitPriceMinor: p.billedValue,
-          taxCode,
+          taxCode: codeOn(p.day),
           // US-B04.8: each overage line carries its time entry's own day.
           supplyDate: p.day,
         });
@@ -491,8 +496,9 @@ function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey:
           // US-B04.15: the Mandat's own payment terms (the clock day plus dueDays); else A11's law at issue.
           ...(typeof retainer.due_days === 'number' ? { dueDate: addDays(bookToday(ctx, at), retainer.due_days) } : {}),
           // US-B04.9: no machine note on the customer's invoice.
-          overrideReason: `Fortsetzung: Mandat ${periodKey}`,
-        });
+          ...(overrideReason !== undefined ? { overrideReason } : {}),
+          // D343: a blocked customer's period fails and stays on the run log until somebody decides; the rest is told.
+        }, { continuation: `Fortsetzung: Mandat ${periodKey}`, tellOnly: true });
         if (!created.ok) throw new RetainerAbort(created);
         const invoice = created as unknown as { document: { id: string }; lines: { id: string }[] };
         invoiceId = invoice.document.id;

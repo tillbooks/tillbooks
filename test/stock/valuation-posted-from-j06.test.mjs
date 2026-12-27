@@ -65,8 +65,8 @@ test('without a posted J06 run nothing is posted: postedValueMinor 0, the whole 
   assert.equal(rep.unpostedDeltaMinor, 40000);
 });
 
-// Round 4 MAJOR (critic r4, probe-norun): with no posted J06 run, J06's baseline is the control account's GL
-// balance (`baselineForAccount`), so a migrated book whose opening balance sits on 1200 is not "all unposted".
+// Round 4 MAJOR (critic r4, probe-norun): with no posted J06 run, the first run takes over the control account's GL
+// balance (J06 §12), so a migrated book whose opening balance sits on 1200 is not "all unposted".
 test('no J06 run: posted is the GL balance of the control account, the same baseline J06 posts against', () => {
   const w = book();
   const s = stockItem(w, 10); // 10 at 2000 = 20000

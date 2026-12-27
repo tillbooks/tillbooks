@@ -1,0 +1,87 @@
+/* Only the demo's invented content. The kit's own look is `src/components/workspace/workspace.css`. */
+.demo-rail {
+  flex: 0 0 208px;
+  padding: var(--t-space-3);
+  border-inline-end: 1px solid var(--t-border);
+  font-weight: 600;
+}
+@media (max-width: 767px) {
+  .demo-rail {
+    display: none;
+  }
+}
+.demo-card {
+  margin-bottom: var(--t-space-2);
+  padding: 18px;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+.demo-value {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-align: start;
+}
+.demo-dim {
+  margin: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+.demo-text {
+  margin: 0;
+}
+.demo-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2) var(--t-space-4);
+  margin-bottom: var(--t-space-1);
+}
+.demo-figure {
+  display: grid;
+}
+.demo-figure strong {
+  font-size: var(--t-font-xl);
+  line-height: var(--t-lh-xl);
+}
+.demo-figure small {
+  font-size: var(--t-font-body);
+  font-weight: 400;
+}
+.demo-rows {
+  width: 100%;
+  border-collapse: collapse;
+}
+.demo-rows :is(th, td) {
+  height: 32px;
+  padding: 0;
+  border-bottom: 1px solid var(--t-border);
+  padding-inline-start: 12px;
+  text-align: end;
+  white-space: nowrap;
+}
+.demo-rows :is(th, td):first-child {
+  padding-inline-start: 0;
+  text-align: start;
+}
+.demo-rows tbody tr:last-child td {
+  border-bottom: 0;
+}
+.demo-rows th {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+}
+.demo-rows [data-text] {
+  text-align: start;
+}
+/* The room the curve takes on the approved page. */
+.demo-curve {
+  height: 132px;
+  margin-bottom: var(--t-space-1);
+  border-block: 1px solid var(--t-border);
+  background: var(--t-bg-soft);
+}

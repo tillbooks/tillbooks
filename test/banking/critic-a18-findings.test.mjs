@@ -228,7 +228,7 @@ test('CRITIC A18-3: a bill batched against a mistyped IBAN must be recoverable w
   assert.equal(
     row.alreadyBatchedInto,
     null,
-    'after discard the bill must be payable again (liveBatchFor excludes a discarded batch), so it ' +
+    'after discard the bill must be payable again (liveRunOfBill excludes a discarded batch), so it ' +
       'can be re-batched against the corrected IBAN without ever paying the wrong one.',
   );
 });

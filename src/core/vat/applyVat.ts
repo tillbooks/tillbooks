@@ -22,7 +22,7 @@
  * never hard-coded: a code names a rate CLASS (Normalsatz / reduziert / Beherbergung), and the
  * effective rate is that class's value in the era in force on the supply date, read from the rate-era
  * helpers. So a line whose Leistungsdatum falls before the 2024 rate change computes 7.7%, its trace
- * freezes 7.7%, and the pending 2026 referendum (Normalsatz to 8.5% from 2028) becomes an added era
+ * freezes 7.7%, and a future rate change becomes an added era
  * ROW rather than any code edit. Input codes (VST-*) carry no rate of their own (the input rate is
  * whatever the vendor charged), so they resolve to the Normalsatz on the supply date unless a
  * workspace defines an input code with an explicit non-zero rate.
@@ -41,6 +41,24 @@ import {
 } from './rateEras.js';
 import { NORMAL_RATE_BP } from './enums.js';
 
+/**
+ * D340 point 3 (bills-vat): the most a STATED input tax may differ from the computed one, in minor units, whatever a
+ * company's own limit says. The limit that governs a bill is `bills.vat_change_max_rappen`; this is the engine's cap.
+ */
+export const STATED_TAX_CAP_MINOR = 100;
+/**
+ * The same cap at the posting gate, which prices the NET: 100 Rappen off a gross split are up to 108.1 off the tax on the
+ * net it leaves (8.1 %), so the gate allows a little more than the check at entry, or an accepted draft could not post.
+ */
+export const STATED_TAX_GATE_MINOR = 110;
+
+/**
+ * D340 point 3: the mark on a base line whose tax is the one the supplier's paper states, not the computed one. A
+ * Symbol key, so no payload can carry it (as `AXIS_EXEMPT_DIFFERENCE`): only `buildVatLineParts` sets it, from a
+ * `statedTaxMinor` its caller checked. The posting gate then takes the stated tax within the cap above.
+ */
+export const STATED_TAX: unique symbol = Symbol('till.statedTax');
+
 export interface ComputeLineTaxInput {
   /** The line amount in Rappen: the net base, or the gross when `amountIsGross`. For IMPORT, the
    *  assessed tax taken as given. */
@@ -51,6 +69,10 @@ export interface ComputeLineTaxInput {
   taxCode?: string | null;
   /** The Leistungsdatum (supply date, `YYYY-MM-DD`). Governs the statutory rate on a straddle. */
   supplyDate?: string | null;
+  /** D340 point 3: the tax as the supplier's paper states it (deductible input codes with a rate only). */
+  statedTaxMinor?: number | null;
+  /** A stated tax of zero is allowed: the last small part of a code whose Vorsteuer went back already (D341 point 3). */
+  statedZero?: boolean;
 }
 
 /** The frozen §H-VAT-TRACE stamped onto the base-bearing line. `null`s for a no-VAT line. */
@@ -67,19 +89,19 @@ function roundHalfAwayFromZero(numer: number, denom: number): number {
   return sign * Math.floor((a + Math.trunc(denom / 2)) / denom);
 }
 
-type RateClass = 'normal' | 'reduced' | 'accommodation';
+export type RateClass = 'normal' | 'reduced' | 'accommodation';
 
 /**
  * Which rate class a stored basis-point rate names, or null for a workspace-custom rate.
  *
  * Matched against EVERY published era, newest first, never just the current one: a code seeded at
  * 810bp names the Normalsatz CLASS, and that identity must survive the next era append. (The old
- * current-era-only match was a time bomb: appending the 2028 row would have stopped 810 matching
+ * current-era-only match was a time bomb: appending the next row would have stopped 810 matching
  * anything, silently flipping a 2023 straddle from 7.7% to the stored 8.1%.) Within an era the
  * probe order normal -> reduced -> accommodation resolves any future cross-era collision
  * deterministically toward the more common class.
  */
-function classifyRate(rateBp: number): RateClass | null {
+export function classifyRate(rateBp: number): RateClass | null {
   for (let i = VAT_RATE_ERAS.length - 1; i >= 0; i -= 1) {
     const era = VAT_RATE_ERAS[i]!;
     if (rateBp === era.normalBp) return 'normal';
@@ -174,6 +196,10 @@ export function computeLineTax(ctx: WorkspaceContext, input: ComputeLineTaxInput
     return err('rate_era_unknown', { supplyDate, earliestKnownEra: EARLIEST_RATE_ERA_FROM });
   }
 
+  const stated = input.statedTaxMinor ?? null;
+  // A code without a rate has no computed tax to be a few Rappen away from.
+  if (stated !== null && !RATE_BEARING_KINDS.has(kind)) return err('vat_change_not_possible', { taxCode: resolved.code ?? null, kind });
+
   // A line that bears no VAT: the amount passes through untouched, no trace to freeze.
   if (kind === 'none') {
     return ok({
@@ -208,6 +234,7 @@ export function computeLineTax(ctx: WorkspaceContext, input: ComputeLineTaxInput
   // Zero-rated (Art. 23) and exempt (Art. 21): base recorded, tax zero. The base is the amount as
   // entered; a gross flag is moot at 0%.
   if (rateBp === 0) {
+    if (stated !== null) return err('vat_change_not_possible', { taxCode: resolved.code, kind });
     return ok({
       netMinor: amount,
       taxMinor: 0,
@@ -244,10 +271,24 @@ export function computeLineTax(ctx: WorkspaceContext, input: ComputeLineTaxInput
     grossMinor = netMinor + taxMinor;
   }
 
+  // D340 point 3: the stated tax takes the place of the computed one; the amount entered stays as entered.
+  const computedTaxMinor = taxMinor;
+  if (stated !== null) {
+    if (kind !== 'input' || resolved.deductible !== true) return err('vat_change_not_possible', { taxCode: resolved.code, kind });
+    if (!Number.isSafeInteger(stated) || stated < 0 || (stated === 0 && input.statedZero !== true) || Math.abs(stated - taxMinor) > STATED_TAX_CAP_MINOR) {
+      return err('vat_change_too_large', { statedMinor: stated, computedMinor: taxMinor, maxMinor: STATED_TAX_CAP_MINOR });
+    }
+    taxMinor = stated;
+    if (input.amountIsGross) netMinor = amount - taxMinor;
+    else grossMinor = netMinor + taxMinor;
+    if (netMinor <= 0) return err('vat_change_too_large', { statedMinor: stated, computedMinor: computedTaxMinor, maxMinor: STATED_TAX_CAP_MINOR });
+  }
+
   return ok({
     netMinor,
     taxMinor,
     grossMinor,
+    ...(taxMinor !== computedTaxMinor ? { computedTaxMinor } : {}),
     formLine: resolved.formLine ?? null,
     kind,
     deductible: resolved.deductible as boolean,
@@ -272,6 +313,8 @@ export interface VatJournalLine {
   /** The Leistungsdatum that priced the tagged line (F2), carried so the A02 post-boundary gate
    *  recomputes at the SAME supply-date rate a straddle was built with. */
   supplyDate?: string;
+  /** D340 point 3: set only by `buildVatLineParts` (a Symbol key no payload can carry). */
+  [STATED_TAX]?: true;
 }
 
 export type VatDirection = 'output' | 'input';
@@ -287,6 +330,9 @@ export interface BuildVatLinesInput {
   direction: VatDirection;
   supplyDate?: string | null;
   costCenterId?: string;
+  /** D340 point 3: see `ComputeLineTaxInput.statedTaxMinor`. */
+  statedTaxMinor?: number | null;
+  statedZero?: boolean;
 }
 
 /** Resolve a seeded KMU account id by its number. Throws a structured cause if it is absent. */
@@ -340,6 +386,8 @@ export function buildVatLineParts(ctx: WorkspaceContext, input: BuildVatLinePart
     amountIsGross: input.amountIsGross,
     taxCode: input.taxCode ?? null,
     supplyDate: input.supplyDate ?? null,
+    statedTaxMinor: input.statedTaxMinor ?? null,
+    statedZero: input.statedZero === true,
   });
   if (!computed.ok) {
     throw new Error(String(computed.error));
@@ -356,7 +404,8 @@ export function buildVatLineParts(ctx: WorkspaceContext, input: BuildVatLinePart
 
   const withCc = (line: VatJournalLine): VatJournalLine => (cc !== undefined ? { ...line, costCenter: cc } : line);
   // Only the defined fields are stamped: exactOptionalPropertyTypes forbids an explicit `undefined`.
-  const trace: Pick<VatJournalLine, 'taxCode' | 'taxBase' | 'taxAmount' | 'supplyDate'> = {};
+  const trace: Pick<VatJournalLine, 'taxCode' | 'taxBase' | 'taxAmount' | 'supplyDate' | typeof STATED_TAX> = {};
+  if (computed.computedTaxMinor !== undefined) trace[STATED_TAX] = true;
   if (computedTrace.taxCode !== null) trace.taxCode = computedTrace.taxCode;
   if (computedTrace.taxBaseMinor !== null) trace.taxBase = computedTrace.taxBaseMinor;
   if (computedTrace.taxAmountMinor !== null) trace.taxAmount = computedTrace.taxAmountMinor;
@@ -439,18 +488,20 @@ export function buildVatLineParts(ctx: WorkspaceContext, input: BuildVatLinePart
  * The trace (§H-VAT-TRACE) is stamped on the net base line so A07 reads it once, without double
  * counting. Sigma debit == Sigma credit on every result (asserted by the property test).
  *
- * Assembled from `buildVatLineParts` (D152 amendment): the counter is booked on `counterAccount`, with the
- * line's cost centre, at the index the pre-refactor builder put it. The output is byte-identical to that
- * builder for every caller, held by `test/vat/build-vat-lines-identity.test.mjs` against a frozen copy.
+ * Assembled from `buildVatLineParts` (D152 amendment): the counter is booked on `counterAccount`, WITHOUT the
+ * line's cost centre (D285 wo-counter-leg), at the index the pre-refactor builder put it. The output equals that
+ * builder's for every caller once the counter's cost centre is dropped, held by
+ * `test/vat/build-vat-lines-identity.test.mjs` against a frozen copy.
  */
 export function buildVatLines(ctx: WorkspaceContext, input: BuildVatLinesInput): VatJournalLine[] {
   const parts = buildVatLineParts(ctx, input);
-  const cc = input.costCenterId;
-  const bare: VatJournalLine =
+  // D285 wo-counter-leg (F4, 17.12.2026): the counter (Kreditoren, Debitoren, Kasse, Bank) never carries the
+  // cost centre; only the expense or revenue line does. A report by cost centre then reads no balance-sheet
+  // account. A defect fix with no setting (D285 point 2: the code defects are fixed regardless of the picks).
+  const counter: VatJournalLine =
     parts.counter.side === 'debit'
       ? { account: input.counterAccount, debit: parts.counter.amountMinor }
       : { account: input.counterAccount, credit: parts.counter.amountMinor };
-  const counter = cc !== undefined ? { ...bare, costCenter: cc } : bare;
   const lines = [...parts.own];
   lines.splice(parts.counterAt, 0, counter);
   return lines;

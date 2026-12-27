@@ -30,6 +30,10 @@ import { capabilityFor } from '../../dist/core/access/capability.js';
 import { SERVED_STRANGER_ACTOR } from '../../dist/core/access/index.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
+// Verwaltung unit 2: the local agent seat is governed and never writes access on a provisioned book (person_only); the
+// local owner here is the studio seat, the file holder in person.
+const localOwnerDeps = () => ({ ...freshDeps(), actor: 'studio' });
+
 const call = (deps, name, input) => getAction(name).run(deps, input);
 
 /** Build the per-request deps a served request runs under, resolved exactly as the transport does. */
@@ -51,7 +55,7 @@ function inviteSubject(deps, workspaceId, email, role, key) {
  * comment claims ("membership is granted by invite, never by showing up authenticated").
  */
 test('P1: a served member of W1 is DENIED on an UNPROVISIONED W2 (cross-tenant break closed)', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const w1 = mintWorkspace(deps, 'Mandate One', 'ws1').workspaceId;
   const w2 = mintWorkspace(deps, 'Mandate Two', 'ws2').workspaceId; // created, never provisioned
 
@@ -102,7 +106,7 @@ test('P1: a served member of W1 is DENIED on an UNPROVISIONED W2 (cross-tenant b
  * client reading another client's ledger would be a revDSG separation break.
  */
 test('P1b: a served member of W1 is DENIED a READ of an unprovisioned W2 ledger', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const w1 = mintWorkspace(deps, 'Mandate One', 'ws1').workspaceId;
   const w2 = mintWorkspace(deps, 'Mandate Two', 'ws2').workspaceId;
   const token = inviteSubject(deps, w1, 'bob@treuhand.ch', 'bookkeeper', 'i1');
@@ -127,7 +131,7 @@ test('P1b: a served member of W1 is DENIED a READ of an unprovisioned W2 ledger'
  * member, never invited there, must NOT reach it.
  */
 test('P1c: a served-minted UNPROVISIONED workspace is closed to a member never invited to it', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const w1 = mintWorkspace(deps, 'Mandate One', 'ws1').workspaceId;
   const token = inviteSubject(deps, w1, 'bob@treuhand.ch', 'bookkeeper', 'i1');
   call(served(deps, 'bob@treuhand.ch'), 'accept_invite', { token });
@@ -160,7 +164,7 @@ test('P1c: a served-minted UNPROVISIONED workspace is closed to a member never i
  * the only actor that keeps the unprovisioned grant is a LOCAL one.
  */
 test('P2: the stranger stays denied on an unprovisioned workspace (step 0-b holds)', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const w = mintWorkspace(deps, 'Fresh', 'wsf').workspaceId;
   const stranger = served(deps, 'nobody@evil.example');
   assert.equal(stranger.actor, SERVED_STRANGER_ACTOR);
@@ -177,7 +181,7 @@ test('P2: the stranger stays denied on an unprovisioned workspace (step 0-b hold
  * with the identity source absent (the pre-M01 local call shape) and explicit `local_client`.
  */
 test('LOCAL preserved: a local actor still gets the unprovisioned grant (first-run unchanged)', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const w = mintWorkspace(deps, 'Solo', 'wss').workspaceId; // unprovisioned
 
   // Absent identity source == a local call (the transports only ever stamp served_subject).

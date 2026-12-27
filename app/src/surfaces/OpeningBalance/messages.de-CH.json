@@ -55,6 +55,8 @@
       "unbalanced": "Soll und Haben gehen um {difference} auseinander. Wähle ein Differenzkonto oder korrigiere die Beträge.",
       "opening_balance_already_set": "Für dieses Geschäftsjahr steht schon eine Eröffnungsbilanz.",
       "account_already_has_balance": "Diese Konten haben am Stichtag schon einen Saldo: {account}.",
+      "account_already_opened": "Für {account} gilt schon eine Eröffnung per {date}.",
+      "opening_carries_result": "Die Liste enthält Aufwand und Ertrag. Wähle als Stichtag den Tag, für den sie gilt, beim Jahresabschluss den {lastDay}.",
       "carried_forward": "Das Vorjahr ist abgeschlossen. Dieses Jahr eröffnet mit der vorgetragenen Schlussbilanz.",
       "carried_position_unbalanced": "Die vorgetragene Schlussbilanz geht nicht auf. Schliesse zuerst das Vorjahr ab.",
       "duplicate_account": "Das Konto {account} steht zweimal in der Liste.",
@@ -70,7 +72,8 @@
       "unreadable_file": "Die Datei lässt sich nicht als Tabelle lesen.",
       "file_too_large": "Die Datei ist zu gross.",
       "no_header": "Die Datei hat keine Kopfzeile mit Spaltennamen."
-    }
+    },
+    "needsRead": "Dafür brauchst du das Recht «{right}»."
   },
   "help": {
     "OpeningBalance": {

@@ -33,6 +33,7 @@ import { NOT_AUTOMATABLE } from '../../dist/core/automation/denylist.js';
 import { dialCapabilitiesForCall } from '../../dist/core/agent/dialMap.js';
 import { withinPluginCall } from '../../dist/core/plugins/callScope.js';
 import { SETTINGS, getSetting, settingsSet, settingDef } from '../../dist/core/settings/index.js';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 const rest = (deps, name, input) => handleRest(name, input, deps).body;
 const mcp = (deps, name, input) => JSON.parse(callTool(deps, name, input).content[0].text);
@@ -294,8 +295,8 @@ test('re-check L2: switching the strong-default rule off counts only while its g
 function addOwner(w, id) {
   // Provision the book (the first invite seats the local actors as owners), then a second human owner.
   assert.equal(getAction('invite_member').run(asStudio(w.deps), { workspaceId: w.ws, email: `${id}@muster.example`, role: 'viewer', idempotencyKey: key('inv') }).ok, true);
-  w.deps.store.db.prepare("INSERT INTO user (id, actor_id, email, display_name, created_at, kind) VALUES (?, ?, ?, ?, '2026-01-01', 'human')").run(id, `member:${id}`, `${id}-o@muster.example`, id);
-  w.deps.store.db.prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES (?, ?, ?, 'owner', '2026-01-01', '2026-01-01', 'studio')").run(`mem_${id}`, w.ws, id);
+  fixtureDb(w.deps.store).prepare("INSERT INTO user (id, actor_id, email, display_name, created_at, kind) VALUES (?, ?, ?, ?, '2026-01-01', 'human')").run(id, `member:${id}`, `${id}-o@muster.example`, id);
+  fixtureDb(w.deps.store).prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES (?, ?, ?, 'owner', '2026-01-01', '2026-01-01', 'studio')").run(`mem_${id}`, w.ws, id);
   return `member:${id}`;
 }
 
@@ -304,7 +305,7 @@ test('I6: the approver needs the right at click time: a demoted approver is refu
   const bob = addOwner(w, 'usr_bob');
   const drafted = agentSet(w, BANK_PROTECTED, 'review');
   assertPersonOnlyDraft(w, drafted, BANK_PROTECTED, undefined);
-  w.deps.store.db.prepare("UPDATE workspace_member SET role = 'viewer' WHERE workspace_id = ? AND user_id = 'usr_bob'").run(w.ws);
+  fixtureDb(w.deps.store).prepare("UPDATE workspace_member SET role = 'viewer' WHERE workspace_id = ? AND user_id = 'usr_bob'").run(w.ws);
   const refused = rest({ ...w.deps, actor: bob }, 'approve_drafted_action', { workspaceId: w.ws, actionId: drafted.actionId });
   assert.equal(refused.error, 'permission_denied', JSON.stringify(refused));
   assert.equal(storedRow(w, BANK_PROTECTED), undefined);
@@ -407,8 +408,8 @@ test('security review: no value oracle, an agent seat without the right is refus
   const w = world('oracle');
   // Provision the book, then a served agent seat with a viewer role (no right to change settings).
   assert.equal(getAction('invite_member').run(asStudio(w.deps), { workspaceId: w.ws, email: 'o@muster.example', role: 'viewer', idempotencyKey: key('inv') }).ok, true);
-  w.deps.store.db.prepare("INSERT INTO user (id, actor_id, email, display_name, created_at, kind) VALUES ('usr_bot', 'member:usr_bot', 'bot@muster.example', 'Bot', '2026-01-01', 'agent')").run();
-  w.deps.store.db.prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES ('mem_bot', ?, 'usr_bot', 'viewer', '2026-01-01', '2026-01-01', 'studio')").run(w.ws);
+  fixtureDb(w.deps.store).prepare("INSERT INTO user (id, actor_id, email, display_name, created_at, kind) VALUES ('usr_bot', 'member:usr_bot', 'bot@muster.example', 'Bot', '2026-01-01', 'agent')").run();
+  fixtureDb(w.deps.store).prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES ('mem_bot', ?, 'usr_bot', 'viewer', '2026-01-01', '2026-01-01', 'studio')").run(w.ws);
   const bot = { ...w.deps, actor: 'member:usr_bot' };
   personSet(w, BANK_PROTECTED, 'review');
   const answer = (r) => JSON.stringify({ ok: r.ok, error: r.error, capability: r.capability, drafted: r.drafted, unchanged: r.unchanged });

@@ -44,6 +44,7 @@ import { err } from '../result.js';
 import type { Err } from '../result.js';
 import { getSetting } from '../settings/settings.js';
 import { fiscalYearOf } from './periods.js';
+import { fixedPattern } from '../text/pattern.js';
 
 /** The four numbering modes (§H-ENUM single source; the registry row lists the same values). */
 export const BELEGNUMMER_MODES = ['continue_migrated', 'from_start', 'per_fiscal_year', 'off'] as const;
@@ -78,7 +79,7 @@ const PLAIN_INTEGER = /^[1-9][0-9]{0,8}$/;
  * new label shows up in the dry run before an upgrade and is a one-line addition here.
  */
 export const BEXIO_REF_LABELS: readonly string[] = ['Manuelle Buchung', 'Bank Buchung'];
-const BEXIO_REF = new RegExp(
+const BEXIO_REF = fixedPattern(
   `^(?:${BEXIO_REF_LABELS.map((l) => l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')}) [1-9][0-9]{0,8} \\(([1-9][0-9]{0,8})\\)$`,
 );
 

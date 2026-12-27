@@ -85,12 +85,19 @@
     "hintTitle": {
       "readOnly": "Nur lesen",
       "withheld": "Nicht sichtbar"
-    }
+    },
+    "archivedCount": "{count} archivierte",
+    "archivedList": "Archivierte Hausregeln",
+    "archivedOn": "archiviert {date}",
+    "restore": "Wiederherstellen",
+    "restoreOf": "«{text}» wiederherstellen",
+    "restored": "Wiederhergestellt, Agenten lesen sie wieder",
+    "noRight": "Dir fehlt das Recht, Hausregeln zu ändern"
   },
   "help": {
     "Hausbuch": {
       "title": "Hausbuch",
-      "body": "Im Hausbuch stehen die Regeln, nach denen in deinem Arbeitsbereich gebucht wird: zum Beispiel wie ein bestimmter Zahlungspartner gebucht wird oder was mit der MWST passiert. Jeder Agent liest sie als Erstes und hält sich daran. Eine Hausregel bucht nie etwas selbst, sie ist ein Hinweis. Schreibt ein Agent eine Hausregel, wartet sie in den Pendenzen auf deine Freigabe. Unter Was Agenten sehen siehst du, was ein Agent über deine Bücher zuerst erfährt.",
+      "body": "Im Hausbuch stehen die Regeln, nach denen in deinem Arbeitsbereich gebucht wird: zum Beispiel wie ein bestimmter Zahlungspartner gebucht wird oder was mit der MWST passiert. Jeder Agent liest sie als Erstes und hält sich daran. Eine Hausregel bucht nie etwas selbst, sie ist ein Hinweis. Schreibt ein Agent eine Hausregel, wartet sie in den Pendenzen auf deine Freigabe. Archivierte Hausregeln stehen am Ende der Liste und lassen sich dort wiederherstellen. Unter Was Agenten sehen siehst du, was ein Agent über deine Bücher zuerst erfährt.",
       "concepts": [],
       "docsPath": "introduction"
     }

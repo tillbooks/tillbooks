@@ -518,6 +518,21 @@ export function bilanzSectionFor(account: { number: string; type: AccountType })
 }
 
 /**
+ * Where an account's balance stands on the Bilanz, and how much, positive on that side. `netMinor` is debit less credit.
+ *
+ * A bank account below zero is no smaller asset but a debt to that bank: OR Art. 958c Abs. 1 Ziff. 7 forbids setting
+ * assets off against liabilities. `overdrafts` holds the accounts this may happen to (D333, `overdraftAccounts`). The sign is read
+ * per account and per date, so the comparison column can hold the same account on the other side.
+ */
+export function bilanzPlace(account: { id: string; number: string; type: AccountType }, netMinor: number, overdrafts: ReadonlySet<string>): { section: string; amountMinor: number } {
+  if (netMinor < 0 && overdrafts.has(account.id)) return { section: OVERDRAFT_SECTION, amountMinor: -netMinor };
+  return { section: bilanzSectionFor(account), amountMinor: account.type === 'asset' ? netMinor : -netMinor };
+}
+
+/** OR Art. 959a Abs. 2 Ziff. 1 lit. b, kurzfristige verzinsliche Verbindlichkeiten, stands in this section. */
+export const OVERDRAFT_SECTION = 'kurzfristiges_fremdkapital';
+
+/**
  * Which Erfolgsrechnung position an account belongs to. TOTAL over the two result types.
  *
  * The ranges are the Kontenrahmen KMU's classes read against OR Art. 959b Abs. 2: 30-38 revenue and

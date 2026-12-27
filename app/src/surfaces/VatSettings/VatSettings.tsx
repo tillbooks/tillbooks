@@ -14,19 +14,24 @@
  * built and tested). Every visible string comes from an i18n key; rates render via the shared
  * formatter, never a hardcoded percentage.
  */
-import { useCallback, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useI18n, useT, formatDate, formatMoney } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { ConceptTerm } from '../../components/ConceptTerm';
 import { Field } from '../../components/Field';
+import { PageExplain } from '../../components/PageExplain';
+import type { PageExplainKey } from '../../components/pageExplains';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { Modal } from '../../components/Modal';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
-import type { OverflowMenuItem } from '../../components/OverflowMenu';
+import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
+import { KeptMark, KeptScope } from '../../components/KeptMark';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { ActionFeedback } from '../../components/ActionFeedback';
 import { Select } from '../../components/Select';
 import { Tooltip } from '../../components/Tooltip';
@@ -41,10 +46,17 @@ import {
 import { AlertGlyph, InfoGlyph } from '../../components/states/glyphs';
 import { useCan, CAP } from '../../lib/capabilities';
 import { CheckCircleGlyph } from './glyphs';
+import { DecisionToast, type ToastState } from '../Agent/DecisionToast';
+import { RegistrationQuestion } from './RegistrationQuestion';
+import { MethodDayDialog, dayQuestionOf, type DayQuestion, type MethodDay } from './MethodDayDialog';
+import { FilingRhythm } from './FilingRhythm';
+import { RateChangeDialog } from './RateChange';
 import {
   ESTV_SALDO_LADDER,
   TAX_KINDS,
   formatRatePct,
+  ratePctProblem,
+  ratePctToBp,
   hasDuplicateRate,
   idemKey,
   kindKeySegment,
@@ -62,8 +74,13 @@ import {
   type VatConfig,
   type VatMethod,
   type VatTiming,
+  PAPER_LANGUAGES,
+  type PaperLanguage,
+  PAPER_TEXT_MAX,
+  type PaperText,
 } from './model';
 import { bookToday } from '../../lib/bookDay';
+import { taxedByFlatRate } from '../../../../src/core/vat/flatRate.js';
 
 /** The archive-confirm dialog's ARIA role, held as a constant so the string never appears as a
  *  literal `role=` attribute on the JSX (the modal-role guard scans for that shape). Modal hosts it
@@ -87,6 +104,7 @@ interface RevenueAccount {
  */
 interface ActivityDraft {
   activityId: string;
+  activityCode: string | null;
   name: string;
   rateBp: number;
   accountNumbers: string[];
@@ -235,7 +253,7 @@ function VatLoader({ workspaceId }: { workspaceId: string }) {
           onChanged={() => void load()}
         />
       ) : vatElection(state.config) === 'not_liable' ? (
-        <NotLiable workspaceId={workspaceId} onChanged={() => void load()} />
+        <NotLiable workspaceId={workspaceId} since={state.config.methodValidFrom} onChanged={() => void load()} />
       ) : (
         <NotEnabled workspaceId={workspaceId} onEnabled={() => void load()} />
       )}
@@ -364,14 +382,16 @@ function NotEnabled({
  * control is the reversal (row 3.6: a business that crosses the registration threshold next
  * quarter says so where it said the opposite).
  */
-function NotLiable({ workspaceId, onChanged }: { workspaceId: string; onChanged: () => void }) {
+function NotLiable({ workspaceId, since, onChanged }: { workspaceId: string; since: string | null; onChanged: () => void }) {
   const t = useT();
   const client = useClient();
   const canManageVat = useCan(CAP.manageVatConfig);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Err | null>(null);
+  /** US-A05.9: «not registered» can stand over a filed period, and then the way back needs its day too. */
+  const [ask, setAsk] = useState<DayQuestion | null>(null);
 
-  async function enable() {
+  async function enable(day?: MethodDay) {
     setBusy(true);
     setError(null);
     const resp = await client.call('vat_configure', {
@@ -379,13 +399,17 @@ function NotLiable({ workspaceId, onChanged }: { workspaceId: string; onChanged:
       method: 'effektiv',
       timing: 'soll',
       registered: true,
+      ...day,
       idempotencyKey: idemKey('vat-enable'),
     });
     if (isErr(resp.body)) {
+      const question = day === undefined ? dayQuestionOf(resp.body) : null;
       setBusy(false);
-      setError(resp.body);
+      setAsk(question);
+      if (question === null) setError(resp.body);
       return;
     }
+    setAsk(null);
     await client.call('vat_seed_defaults', { workspaceId, idempotencyKey: idemKey('vat-seed') });
     setBusy(false);
     onChanged();
@@ -395,11 +419,12 @@ function NotLiable({ workspaceId, onChanged }: { workspaceId: string; onChanged:
     <div className="vat-not-liable">
       <EmptyState
         title={t('vat.notLiableState.title')}
-        hint={t('vat.notLiableState.hint')}
+        hint={since !== null && since > bookToday() ? t('vat.methodDay.from', { date: formatDate(since) }) : t('vat.notLiableState.hint')}
         {...(canManageVat ? { action: { label: t('vat.enable'), onClick: () => void enable() } } : {})}
       />
       {busy && <p className="vat-status">{t('vat.saving')}</p>}
       {error !== null && <ErrorBanner error={error} />}
+      {ask !== null && <MethodDayDialog question={ask} busy={busy} onCancel={() => setAsk(null)} onAnswer={(day) => void enable(day)} />}
     </div>
   );
 }
@@ -426,10 +451,12 @@ function VatConfigured({
   // The live method drives BOTH the editor and which register shows, so switching the radio to Saldo
   // reveals the saldo editor and hides the effektiv-only tax-code register immediately.
   const [method, setMethod] = useState<VatMethod>(
-    config.method === 'effektiv' || config.method === 'saldo' ? config.method : 'effektiv',
+    config.method === 'effektiv' || taxedByFlatRate(config.method) ? config.method : 'effektiv',
   );
+  const [asks, setAsks] = useState(config.registrationOpen);
   return (
     <>
+      {asks && <RegistrationQuestion workspaceId={workspaceId} config={config} onAnswered={onChanged} />}
       {/*
         ConfigPanel does NOT call the surface reload on save (no `onSaved`). Saving `vat_configure`
         used to run `onChanged` -> `VatLoader.load()`, which flipped the whole surface to the loading
@@ -446,8 +473,9 @@ function VatConfigured({
         setMethod={setMethod}
         accounts={accounts}
         onSavedApproval={onChanged}
+        onSaved={() => setAsks(false)}
       />
-      {method === 'saldo' ? (
+      {taxedByFlatRate(method) ? (
         <>
           <DeclarationBasisPanel workspaceId={workspaceId} config={config} onChanged={onChanged} />
           <ApprovalHistory generations={generations} />
@@ -467,6 +495,7 @@ function ConfigPanel({
   setMethod,
   accounts,
   onSavedApproval,
+  onSaved,
 }: {
   workspaceId: string;
   config: VatConfig;
@@ -474,6 +503,8 @@ function ConfigPanel({
   setMethod: (method: VatMethod) => void;
   accounts: RevenueAccount[];
   onSavedApproval: () => void;
+  /** A save says «registered», so it answers an open question too. */
+  onSaved: () => void;
 }) {
   const t = useT();
   const client = useClient();
@@ -485,6 +516,7 @@ function ConfigPanel({
     timingBinding: useId(),
     istLimitation: useId(),
     leaveIst: useId(),
+    rhythm: useId(),
   };
   // THE PADLOCK (A24, F5): the whole panel saves through `vat_configure` (`manage_vat_config`).
   const canManageVat = useCan(CAP.manageVatConfig);
@@ -495,19 +527,25 @@ function ConfigPanel({
   const [storedTiming, setStoredTiming] = useState<VatTiming>(config.timing);
   const eligibility = useSaldoEligibility(workspaceId);
   const [vatNumber, setVatNumber] = useState(config.vatNumber ?? '');
-  // The saldo editor holds an ordered list of rate bp (0 = "not chosen yet"), seeded from the config.
-  const [rates, setRates] = useState<number[]>(config.saldoRates.map((r) => r.rateBp));
+  // The saldo editor holds an ordered list of rate bp (0 = "not chosen yet"), seeded from the approval in force, else from the last one.
+  const approved = config.saldoLastApproved ?? { rates: config.saldoRates, activities: config.saldoActivities };
+  const [rates, setRates] = useState<number[]>(approved.rates.map((r) => r.rateBp));
   const [activities, setActivities] = useState<ActivityDraft[]>(() =>
-    config.saldoActivities.map((a) => ({
+    approved.activities.map((a) => ({
       activityId: a.activityId,
       name: a.name,
       rateBp: a.rateBp,
+      activityCode: a.activityCode,
       accountNumbers: a.accounts.map((x) => x.number),
     })),
   );
 
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  /** The day the method on record counts from: shown while it lies ahead. */
+  const [since, setSince] = useState(config.methodValidFrom);
+  /** The method the engine holds: it names the filing rhythm of the law. */
+  const [storedMethod, setStoredMethod] = useState<VatMethod>(config.method ?? 'effektiv');
   const [error, setError] = useState<Err | null>(null);
   /**
    * The unstated-branch state (D44 F1 and R3).
@@ -519,6 +557,8 @@ function ConfigPanel({
    * every workspace whose approval had moved.
    */
   const [branchAsk, setBranchAsk] = useState<Record<string, unknown> | null>(null);
+  /** US-A05.9: the save the engine answered with «from which day?», and the days it takes. */
+  const [dayAsk, setDayAsk] = useState<{ input: Record<string, unknown>; question: DayQuestion } | null>(null);
   /** The confirm before a save moves a STORED Ist to Soll (D153), see onSubmit. */
   const [confirmLeaveIst, setConfirmLeaveIst] = useState(false);
 
@@ -541,7 +581,7 @@ function ConfigPanel({
    * so nothing real is lost by collapsing them.
    */
   const distinctRates = useMemo(() => [...new Set(chosenRates)], [chosenRates]);
-  const saldoIncomplete = method === 'saldo' && (rates.length === 0 || rates.some((r) => r === 0));
+  const saldoIncomplete = taxedByFlatRate(method) && (rates.length === 0 || rates.some((r) => r === 0));
 
   const invalidSaldoRate = error?.error === 'invalid_saldo_rate';
   const invalidVatNumber = error?.error === 'invalid_vat_number';
@@ -550,6 +590,10 @@ function ConfigPanel({
   const unknownAccount = error?.error === 'unknown_account';
   const generationFiled = error?.error === 'saldo_generation_filed';
   const grantOutOfOrder = error?.error === 'saldo_grant_out_of_order';
+  // Every other refusal is said in its own words: a save that did nothing is never silent.
+  /** New rates or Tätigkeiten in the same save as a day or a correction: the engine takes the two one after the other (critic D3, E1). */
+  const ratesApart = error?.error === 'invalid_input' && ['methodChange', 'saldoGrant'].includes(String((error as unknown as { field?: unknown }).field));
+  const otherRefusal = ratesApart || invalidSaldoRate || invalidVatNumber || needsRegistration || invalidActivity || unknownAccount || generationFiled || grantOutOfOrder ? null : error;
 
   /** Every Tätigkeit whose rate is no longer in the approved list has nothing lawful to point at. */
   const orphanActivities = useMemo(
@@ -571,7 +615,7 @@ function ConfigPanel({
   }, [activities]);
 
   const activitiesInvalid =
-    method === 'saldo' &&
+    taxedByFlatRate(method) &&
     (orphanActivities.length > 0 ||
       contestedAccounts.size > 0 ||
       activities.some((a) => a.name.trim() === '' || a.rateBp === 0));
@@ -585,7 +629,7 @@ function ConfigPanel({
       idempotencyKey: idemKey('vat-cfg'),
     };
     if (vatNumber.trim() !== '') input.vatNumber = vatNumber.trim();
-    if (method === 'saldo') {
+    if (taxedByFlatRate(method)) {
       input.saldoRates = chosenRates.map((rateBp) => ({ rateBp }));
       // Sent even when EMPTY, and that is deliberate. Omitting the key tells the engine "carry the
       // previous Tätigkeiten forward"; sending `[]` says "there are none". Those are different
@@ -595,6 +639,8 @@ function ConfigPanel({
         activityId: a.activityId,
         name: a.name.trim(),
         rateBp: a.rateBp,
+        // The official code of the trade stands on no field here, so it goes back as it came.
+        ...(a.activityCode === null ? {} : { activityCode: a.activityCode }),
         accounts: a.accountNumbers,
       }));
     }
@@ -611,14 +657,24 @@ function ConfigPanel({
     if (isErr(resp.body)) {
       // The one refusal that is a QUESTION rather than a failure: hold the input and ask.
       if (resp.body.error === 'saldo_generation_change_unstated') {
+        setDayAsk(null);
         setBranchAsk(input);
         return;
       }
+      const question = input.methodChange === undefined && input.methodCorrection === undefined ? dayQuestionOf(resp.body) : null;
+      setDayAsk(question === null ? null : { input, question });
+      setBranchAsk(null);
+      if (question !== null) return;
       setError(resp.body);
       return;
     }
     setBranchAsk(null);
+    setDayAsk(null);
     setSaved(true);
+    onSaved();
+    // The engine says from when the method on record counts now: a day ahead, or none once a planned change is taken back (critic D1).
+    setSince(readConfig(resp.body).methodValidFrom);
+    if (input.method === 'effektiv' || taxedByFlatRate(input.method)) setStoredMethod(input.method);
     if ((input.timing === 'soll' || input.timing === 'ist') && input.timing !== storedTiming) {
       setStoredTiming(input.timing);
       // The eligibility read depends on the stored timing (the engine cannot measure under Ist), and
@@ -628,7 +684,7 @@ function ConfigPanel({
     }
     // The approval history and the mapping genuinely changed, so unlike a plain method/number save
     // this one does re-read: the Bewilligungsverlauf below would otherwise still show yesterday.
-    if (method === 'saldo') onSavedApproval();
+    if (taxedByFlatRate(method)) onSavedApproval();
   }
 
   async function onSubmit(event: FormEvent) {
@@ -646,6 +702,7 @@ function ConfigPanel({
   }
 
   return (
+    <>
     <form className="panel vat-panel form-stack" onSubmit={onSubmit} noValidate>
       {needsRegistration && (
         <ActionFeedback tone="error" message={t('vat.needsRegistration')} />
@@ -665,10 +722,8 @@ function ConfigPanel({
           <span id={ids.methodLabel} className="vat-choice-label">
             {t('vat.method.label')}
           </span>
-          <InfoTip label={t('vat.info.methodBinding')} contentId={ids.methodBinding}>
-            <span>{t('vat.binding.method', { steuerperiode: t('vat.term.steuerperiode') })}</span>
-            <cite className="vat-info-cite">{t('vat.binding.methodCite')}</cite>
-          </InfoTip>
+          <VatExplain of="vatMethodChange" label={t('vat.info.methodBinding')} contentId={ids.methodBinding} />
+          {since !== null && since > bookToday() && <span className="vat-rhythm-next">{t('vat.methodDay.from', { date: formatDate(since) })}</span>}
         </div>
         <div
           className="vat-options"
@@ -682,7 +737,7 @@ function ConfigPanel({
             current={method}
             label={t('vat.method.effektiv')}
             onSelect={() => setMethod('effektiv')}
-            info={t('vat.consequence.effektiv', { vorsteuer: t('vat.term.vorsteuer') })}
+            explain="vatEffective"
           />
           <ElectionOption
             name="vat-method"
@@ -690,12 +745,8 @@ function ConfigPanel({
             current={method}
             label={t('vat.method.saldo')}
             onSelect={() => setMethod('saldo')}
-            info={
-              <>
-                <span>{t('vat.consequence.saldo')}</span>
-                <EligibilityCard state={eligibility.state} />
-              </>
-            }
+            explain="vatNetRate"
+            measured={<EligibilityCard state={eligibility.state} />}
             note={
               eligibility.state.kind === 'failed' ? (
                 <button type="button" className="btn btn--ghost btn--sm" onClick={() => void eligibility.measure()}>
@@ -727,10 +778,7 @@ function ConfigPanel({
           <span id={ids.timingLabel} className="vat-choice-label">
             {t('vat.timing.label')}
           </span>
-          <InfoTip label={t('vat.info.timingBinding')} contentId={ids.timingBinding}>
-            <span>{t('vat.binding.timing')}</span>
-            <cite className="vat-info-cite">{t('vat.binding.timingCite')}</cite>
-          </InfoTip>
+          <VatExplain of="vatTimingChange" label={t('vat.info.timingBinding')} contentId={ids.timingBinding} />
         </div>
         <div
           className="vat-options"
@@ -744,7 +792,7 @@ function ConfigPanel({
             current={timing}
             label={t('vat.timing.soll')}
             onSelect={() => setTiming('soll')}
-            info={t('vat.consequence.soll')}
+            explain="vatAgreed"
           />
           {storedTiming === 'ist' && (
             <ElectionOption
@@ -753,7 +801,7 @@ function ConfigPanel({
               current={timing}
               label={t('vat.timing.ist')}
               onSelect={() => setTiming('ist')}
-              info={t('vat.consequence.ist')}
+              explain="vatReceived"
             />
           )}
         </div>
@@ -767,6 +815,15 @@ function ConfigPanel({
           </InfoTip>
         </p>
       </div>
+
+      <FilingRhythm
+        workspaceId={workspaceId}
+        method={storedMethod}
+        initial={config.filing}
+        info={
+          <VatExplain of="vatRhythm" label={t('vat.info.rhythm')} contentId={ids.rhythm} />
+        }
+      />
 
       <div className="form-row form-row--name">
         <label htmlFor={ids.number}>{t('vat.vatNumber')}</label>
@@ -782,12 +839,12 @@ function ConfigPanel({
         {invalidVatNumber && (
           <p id={`${ids.number}-err`} className="field-error" role="alert">
             <AlertGlyph className="vat-glyph vat-glyph-error" size={16} />
-            {t('vat.error.invalidVatNumber')}
+            {t(error?.reason === 'check_digit' ? 'company.err.uidDigit' : 'vat.error.invalidVatNumber')}
           </p>
         )}
       </div>
 
-      {method === 'saldo' && (
+      {taxedByFlatRate(method) && (
         <>
           <SaldoEditor
             rates={rates}
@@ -835,6 +892,13 @@ function ConfigPanel({
           {t('vat.error.grantOutOfOrder')}
         </p>
       )}
+      {ratesApart && (
+        <p className="field-error" role="alert">
+          <AlertGlyph className="vat-glyph vat-glyph-error" size={16} />
+          {t('vat.error.ratesApart')}
+        </p>
+      )}
+      {otherRefusal !== null && <ErrorBanner error={otherRefusal} />}
 
       <div className="form-actions">
         <SaveStatus saving={saving} saved={saved} />
@@ -892,24 +956,33 @@ function ConfigPanel({
           </p>
         </Modal>
       )}
-
-      {branchAsk !== null && (
-        <ApprovalBranchDialog
-          openSince={config.saldoValidFrom}
-          busy={saving}
-          onCancel={() => setBranchAsk(null)}
-          onChoose={(branch) => {
-            // A FRESH idempotency key, because this is a different request from the one that was
-            // refused: replaying the original key would hand back the stored refusal instead of
-            // performing the save the operator just authorised.
-            const next: Record<string, unknown> = { ...branchAsk, idempotencyKey: idemKey('vat-cfg') };
-            if (branch.kind === 'grant') next.saldoGrant = { validFrom: branch.validFrom };
-            else next.saldoCorrection = true;
-            void send(next);
-          }}
-        />
-      )}
     </form>
+    {/* Beside the form, not in it: Enter in a dialog never presses the «Speichern» behind it (critic D2, E2). */}
+    {dayAsk !== null && (
+      <MethodDayDialog
+        question={dayAsk.question}
+        busy={saving}
+        onCancel={() => setDayAsk(null)}
+        onAnswer={(answer) => void send({ ...dayAsk.input, ...answer, idempotencyKey: idemKey('vat-cfg') })}
+      />
+    )}
+    {branchAsk !== null && (
+      <ApprovalBranchDialog
+        openSince={config.saldoValidFrom}
+        busy={saving}
+        onCancel={() => setBranchAsk(null)}
+        onChoose={(branch) => {
+          // A FRESH idempotency key, because this is a different request from the one that was
+          // refused: replaying the original key would hand back the stored refusal instead of
+          // performing the save the operator just authorised.
+          const next: Record<string, unknown> = { ...branchAsk, idempotencyKey: idemKey('vat-cfg') };
+          if (branch.kind === 'grant') next.saldoGrant = { validFrom: branch.validFrom };
+          else next.saldoCorrection = true;
+          void send(next);
+        }}
+      />
+    )}
+    </>
   );
 }
 
@@ -938,6 +1011,30 @@ function InfoTip({ label, contentId, children }: { label: string; contentId: str
   );
 }
 
+/** A fixed sentence of the election with its article: a question of the agent, or the (i) card. A measured figure stays on the page. */
+function VatExplain({ of, label, contentId, measured }: { of: PageExplainKey; label: string; contentId: string; measured?: ReactNode }) {
+  return (
+    <PageExplain
+      of={of}
+      describes={contentId}
+      keeps={measured !== undefined}
+      draw={(say) => (
+        <InfoTip label={label} contentId={say.said.length === 0 ? `${contentId}-more` : contentId}>
+          {say.said.map((line) => (
+            <span key={line}>{line}</span>
+          ))}
+          {say.articles.map((article) => (
+            <cite key={article} className="vat-info-cite">
+              {article}
+            </cite>
+          ))}
+          {measured}
+        </InfoTip>
+      )}
+    />
+  );
+}
+
 /**
  * One option of a binding election, at rest: the radio and its label, then its (i). The option's
  * sentences (G17's consequence line, and for Saldo the eligibility comparison) are the (i) card, and
@@ -950,7 +1047,8 @@ function ElectionOption({
   current,
   label,
   onSelect,
-  info,
+  explain,
+  measured,
   note,
 }: {
   name: string;
@@ -958,7 +1056,9 @@ function ElectionOption({
   current: string;
   label: string;
   onSelect: () => void;
-  info: ReactNode;
+  explain: PageExplainKey;
+  /** A figure of this company beside the sentence: it stays behind the (i) of the option. */
+  measured?: ReactNode;
   note?: ReactNode;
 }) {
   const t = useT();
@@ -972,13 +1072,11 @@ function ElectionOption({
           value={value}
           checked={current === value}
           onChange={onSelect}
-          aria-describedby={`${id}-info`}
+          aria-describedby={measured === undefined ? `${id}-info` : `${id}-info ${id}-info-more`}
         />
         <span className="vat-option-label">{label}</span>
       </label>
-      <InfoTip label={t('vat.info.option', { option: label })} contentId={`${id}-info`}>
-        {info}
-      </InfoTip>
+      <VatExplain of={explain} label={t('vat.info.option', { option: label })} contentId={`${id}-info`} measured={measured} />
       {note}
     </span>
   );
@@ -1258,6 +1356,7 @@ function ActivityEditor({
         activityId: idemKey('act'),
         name: '',
         rateBp: approvedRates[0] ?? 0,
+        activityCode: null,
         accountNumbers: [],
       },
     ]);
@@ -1472,13 +1571,7 @@ function ApprovalBranchDialog({
       {kind === 'grant' ? (
         <div className="form-row">
           <label htmlFor={ids.date}>{t('vat.branch.validFrom')}</label>
-          <input
-            className="field"
-            id={ids.date}
-            type="date"
-            value={validFrom}
-            onChange={(e) => setValidFrom(e.target.value)}
-          />
+          <DateField draft id={ids.date} value={validFrom || null} onChange={(iso) => setValidFrom(iso ?? '')} />
           <p className="field-hint">
             {newLastDay === null
               ? t('vat.branch.validFromHint')
@@ -1686,6 +1779,14 @@ function TaxCodeRegister({
   // the safe restorative direction and needs no confirm. The pending archive code sits here until
   // confirmed.
   const [confirmArchive, setConfirmArchive] = useState<string | null>(null);
+  /** The accounts that still propose the code just archived (erf-V8): a booking with it is refused. */
+  const [stillProposed, setStillProposed] = useState<{ code: string; accounts: string } | null>(null);
+  /** US-A05.6: the code whose words on the paper are being written. */
+  const [paperFor, setPaperFor] = useState<TaxCode | null>(null);
+  /** US-A05.7: the dialog reads offers, orders and Mandate, so it needs both rights. */
+  const canReadSales = useCan(CAP.readSales);
+  const canReadBilling = useCan(CAP.billingRead);
+  const [rateChange, setRateChange] = useState(false);
 
   // The register is the shared DataTable (D118 B2): the frame, the sticky header and the density
   // token come from the primitive, so the per-surface `<table>` and its CSS are gone. The status dot
@@ -1705,6 +1806,13 @@ function TaxCodeRegister({
           )}
         </>
       ),
+    },
+    {
+      // The code's own name: four codes share the kind «Vorsteuer», and only the name tells them apart.
+      key: 'label',
+      name: true,
+      header: t('vat.code.label'),
+      render: (c) => c.label,
     },
     {
       key: 'kind',
@@ -1745,9 +1853,11 @@ function TaxCodeRegister({
   // Archiving asks first (the confirm below); reactivating is a plain undo and needs no question.
   const codeActions = (c: TaxCode): OverflowMenuItem[] => {
     if (!canManageVat) return [];
-    return c.archived === true
-      ? [{ key: 'reactivate', label: t('vat.code.reactivate'), onSelect: () => void reactivate(c.code) }]
-      : [{ key: 'archive', label: t('vat.code.archive'), onSelect: () => setConfirmArchive(c.code), danger: true }];
+    if (c.archived === true) return [{ key: 'reactivate', label: t('vat.code.reactivate'), onSelect: () => void reactivate(c.code) }];
+    return [
+      ...(c.paperWords !== undefined ? [{ key: 'paper', label: t('vat.code.paper.act'), onSelect: () => setPaperFor(c) }] : []),
+      { key: 'archive', label: t('vat.code.archive'), onSelect: () => setConfirmArchive(c.code), danger: true },
+    ];
   };
 
   async function seed() {
@@ -1763,19 +1873,26 @@ function TaxCodeRegister({
   async function archive(code: string) {
     setConfirmArchive(null);
     setRowError(null);
+    setStillProposed(null);
     const resp = await client.call('vat_code_deactivate', {
       workspaceId,
       code,
       idempotencyKey: idemKey('vat-arch'),
     });
-    if (isErr(resp.body)) setRowError(resp.body);
-    else onChanged();
+    if (isErr(resp.body)) {
+      setRowError(resp.body);
+      return;
+    }
+    const by = (resp.body as { stillProposedBy?: { number: string; name: string }[] }).stillProposedBy ?? [];
+    if (by.length > 0) setStillProposed({ code, accounts: by.map((a) => `${a.number} ${a.name}`).join(', ') });
+    onChanged();
   }
 
   // The restorative mirror of `archive`. Reactivating is not consequential (it just brings the code
   // back onto new documents and is itself reversible by archiving again), so no confirm dialog.
   async function reactivate(code: string) {
     setRowError(null);
+    setStillProposed(null);
     const resp = await client.call('vat_code_reactivate', {
       workspaceId,
       code,
@@ -1791,14 +1908,24 @@ function TaxCodeRegister({
         <h2 id={headingId} className="vat-subtitle">
           {t('vat.codes.title')}
         </h2>
-        {canManageVat && (
-          <button type="button" className="btn btn--secondary btn--sm" onClick={() => setAdding((v) => !v)}>
-            {t('vat.codes.add')}
-          </button>
-        )}
+        <div className="vat-register-acts">
+          {canManageVat && (
+            <button type="button" className="btn btn--secondary btn--sm" onClick={() => setAdding((v) => !v)}>
+              {t('vat.codes.add')}
+            </button>
+          )}
+          {canReadSales && canReadBilling && (
+            <OverflowMenu label={t('vat.codes.more')} items={[{ key: 'rateChange', label: t('vat.rateChange.title'), onSelect: () => setRateChange(true) }]} />
+          )}
+        </div>
       </div>
 
       {rowError !== null && <ErrorBanner error={rowError} />}
+      {stillProposed !== null && (
+        <p className="vat-status" role="status">
+          {t('vat.code.stillProposed', stillProposed)}
+        </p>
+      )}
 
       {adding && (
         <AddCodeForm
@@ -1807,7 +1934,6 @@ function TaxCodeRegister({
             setAdding(false);
             onChanged();
           }}
-          onError={setRowError}
         />
       )}
 
@@ -1830,6 +1956,20 @@ function TaxCodeRegister({
           />
         }
       />
+
+      {rateChange && <RateChangeDialog workspaceId={workspaceId} onClose={() => setRateChange(false)} />}
+
+      {paperFor !== null && (
+        <PaperTextForm
+          workspaceId={workspaceId}
+          code={paperFor}
+          onClose={() => setPaperFor(null)}
+          onSaved={() => {
+            setPaperFor(null);
+            onChanged();
+          }}
+        />
+      )}
 
       {confirmArchive !== null && (
         <Modal
@@ -1863,51 +2003,77 @@ function TaxCodeRegister({
 function AddCodeForm({
   workspaceId,
   onAdded,
-  onError,
 }: {
   workspaceId: string;
   onAdded: () => void;
-  onError: (err: Err) => void;
 }) {
   const t = useT();
   const client = useClient();
   const ids = { code: useId(), kind: useId(), rate: useId(), formLine: useId(), label: useId() };
-  const [code, setCode] = useState('');
-  const [kind, setKind] = useState<TaxKind>('output');
-  const [rateBp, setRateBp] = useState('');
-  const [formLine, setFormLine] = useState('');
-  const [label, setLabel] = useState('');
+  const kept = useKeptForm(workspaceId, 'vat.code.new');
+  const [code, setCode] = useKept(kept, 'code', '');
+  const [kind, setKind] = useKept<TaxKind>(kept, 'kind', 'output');
+  const [ratePct, setRatePct] = useKept(kept, 'ratePct', '');
+  const [formLine, setFormLine] = useKept(kept, 'formLine', '');
+  const [label, setLabel] = useKept(kept, 'label', '');
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Err | null>(null);
 
-  // The field stores BASIS POINTS (810 = 8.1%), not percent. Mirror the server check
-  // (src/core/vat/taxCodes.ts): an integer in 0..10000. Empty means 0 (a zero-rated code).
-  const rateTrimmed = rateBp.trim();
-  const rateNum = rateTrimmed === '' ? 0 : Number(rateTrimmed);
-  const rateInvalid = rateTrimmed !== '' && (!Number.isInteger(rateNum) || rateNum < 0 || rateNum > 10000);
+  // Typed in PERCENT (8.1), stored in basis points (810): the wire value is what it always was. Empty
+  // means 0 (a zero-rated code).
+  const rateBp = ratePct.trim() === '' ? 0 : ratePctToBp(ratePct);
+  // «8.» is on its way to 8.1, so the field complains once it is left or saved, never while it is typed in.
+  const [rateChecked, setRateChecked] = useState(false);
+  const rateInvalid = rateChecked && rateBp === null;
+  // V2: a name that is taken is asked about, never overwritten in passing.
+  const [taken, setTaken] = useState<TaxCode | null>(null);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
-    if (rateInvalid) return;
+    setRateChecked(true);
+    if (rateBp === null) return;
+    // Read now, archived ones too: the list of the page may be old or not loaded, and then nothing is saved.
+    setBusy(true);
+    setError(null);
+    const now = await client.call('vat_codes', { workspaceId, includeArchived: true });
+    setBusy(false);
+    if (isErr(now.body)) {
+      setError(now.body);
+      return;
+    }
+    const stands = readCodes(now.body as Record<string, unknown>).find((c) => c.code === code.trim());
+    if (stands !== undefined) setTaken(stands);
+    else await save(rateBp, null);
+  }
+
+  async function save(rate: number, over: TaxCode | null) {
+    setTaken(null);
+    setError(null);
     setBusy(true);
     const resp = await client.call('vat_code_upsert', {
+      idempotencyKey: kept.key(),
       workspaceId,
       code: code.trim(),
       kind,
-      rateBp: rateNum,
+      rateBp: rate,
       formLine: formLine.trim(),
-      label: label.trim() === '' ? undefined : label.trim(),
-      idempotencyKey: idemKey('vat-upsert'),
+      // An empty name keeps the one that stands, and so does the day the form does not ask for.
+      label: label.trim() === '' ? (over?.label || undefined) : label.trim(),
+      ...(over?.validFrom ? { validFrom: over.validFrom } : {}),
+      // The person was asked about the taken name (above) and said yes.
+      ...(over !== null ? { ifExists: 'replace' } : {}),
     });
     setBusy(false);
     if (isErr(resp.body)) {
-      onError(resp.body);
+      setError(resp.body);
       return;
     }
     onAdded();
   }
 
   return (
-    <form className="vat-add-code form-stack" onSubmit={onSubmit}>
+    <KeptScope form={kept}>
+    <form {...kept.mark} className="vat-add-code form-stack" onSubmit={onSubmit}>
       <Field label={t('vat.code.code')} id={ids.code}>
         <input className="field" id={ids.code} value={code} onChange={(e) => setCode(e.target.value)} required />
       </Field>
@@ -1921,24 +2087,25 @@ function AddCodeForm({
         />
       </Field>
       <div className="form-row">
-        <label htmlFor={ids.rate}>{t('vat.code.rateBpLabel')}</label>
+        <label htmlFor={ids.rate}>{t('vat.code.ratePctLabel')}</label>
         <input
           className="field"
           id={ids.rate}
-          value={rateBp}
-          onChange={(e) => setRateBp(e.target.value)}
-          inputMode="numeric"
-          placeholder="810"
+          value={ratePct}
+          onChange={(e) => {
+            setRatePct(e.target.value);
+            setRateChecked(false);
+          }}
+          onBlur={() => setRateChecked(true)}
+          inputMode="decimal"
+          placeholder="8.1"
           aria-invalid={rateInvalid || undefined}
-          aria-describedby={rateInvalid ? `${ids.rate}-hint ${ids.rate}-err` : `${ids.rate}-hint`}
+          aria-describedby={rateInvalid ? `${ids.rate}-err` : undefined}
         />
-        <p id={`${ids.rate}-hint`} className="field-hint">
-          {t('vat.code.rateBpHint')}
-        </p>
         {rateInvalid && (
           <p id={`${ids.rate}-err`} className="field-error" role="alert">
             <AlertGlyph className="vat-glyph vat-glyph-error" size={16} />
-            {t('vat.error.rateUnit')}
+            {t(ratePctProblem(ratePct) === 'decimals' ? 'vat.error.rateDecimals' : 'vat.error.rateUnit')}
           </p>
         )}
       </div>
@@ -1948,11 +2115,128 @@ function AddCodeForm({
       <Field label={t('vat.code.label')} id={ids.label}>
         <input className="field" id={ids.label} value={label} onChange={(e) => setLabel(e.target.value)} />
       </Field>
-      <div className="form-actions">
+      {error !== null && <ErrorBanner error={error} />}
+      <div className="form-actions kept-row">
+        <KeptMark form={kept} />
         <button type="submit" className="btn btn--secondary" disabled={busy || rateInvalid}>
           {t('vat.save')}
         </button>
       </div>
     </form>
+    {taken !== null && rateBp !== null && (
+      <Modal
+        open
+        role={ALERT_DIALOG}
+        title={t('vat.code.takenTitle', { code: taken.code })}
+        onClose={() => setTaken(null)}
+        closeLabel={t('vat.code.confirmArchiveClose')}
+        footer={
+          <>
+            <button type="button" className="btn btn--secondary" onClick={() => setTaken(null)}>
+              {t('vat.cancel')}
+            </button>
+            <button type="button" className="btn btn--danger" onClick={() => void save(rateBp, taken)}>
+              {t('vat.code.overwrite')}
+            </button>
+          </>
+        }
+      >
+        <p className="vat-confirm-message">
+          {t('vat.code.taken', { kind: t(`vat.code.kind.${kindKeySegment(taken.kind)}`), newKind: t(`vat.code.kind.${kindKeySegment(kind)}`), rate: formatRatePct(taken.rateBp), formLine: `${taken.formLine}${!taken.archived ? '' : `, ${t('vat.code.status.archived')}`}`, newRate: formatRatePct(rateBp), newFormLine: formLine.trim() })}
+        </p>
+      </Modal>
+    )}
+    </KeptScope>
+  );
+}
+
+/**
+ * US-A05.6 (`vat-text`): why no tax is charged, in your own words, per language of the paper. The placeholder is what the
+ * paper says today, so an empty field is an answer too. An issued document keeps what it was issued with.
+ */
+function PaperTextForm({ workspaceId, code, onClose, onSaved }: { workspaceId: string; code: TaxCode; onClose: () => void; onSaved: () => void }) {
+  const t = useT();
+  const client = useClient();
+  const formId = useId();
+  const [text, setText] = useState<PaperText>(code.paperText ?? {});
+  const stored = useRef<PaperText>(code.paperText ?? {});
+  const changed = useRef(false);
+  const [error, setError] = useState<Err | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const closeToast = useCallback(() => setToast(null), []);
+
+  // Stored on leaving the field (S23), one language after the other, so the others keep what stands.
+  const queue = useRef<Promise<boolean>>(Promise.resolve(true));
+  const store = (l: PaperLanguage, value: string, isUndo = false): Promise<boolean> => {
+    queue.current = queue.current.then(() => write(l, value.trim(), isUndo));
+    return queue.current;
+  };
+
+  async function write(l: PaperLanguage, value: string, isUndo: boolean): Promise<boolean> {
+    const before = stored.current[l] ?? '';
+    if (value === before) return true;
+    setError(null);
+    const resp = await client.call('vat_code_upsert', {
+      workspaceId,
+      code: code.code,
+      kind: code.kind,
+      rateBp: code.rateBp,
+      formLine: code.formLine,
+      label: code.label === '' ? undefined : code.label,
+      validFrom: code.validFrom,
+      paperText: { [l]: value },
+      idempotencyKey: idemKey('vat-paper'),
+    });
+    if (isErr(resp.body)) {
+      setError(resp.body);
+      return false;
+    }
+    changed.current = true;
+    stored.current = { ...stored.current, [l]: value };
+    if (isUndo) setText((now) => ({ ...now, [l]: value }));
+    setToast((last) => ({
+      id: (last?.id ?? 0) + 1,
+      tone: 'success',
+      message: t('vat.code.paper.stored', { language: t(`vat.code.paper.language.${l}`) }),
+      ...(isUndo ? {} : { undo: { label: t('vat.code.paper.undo'), run: () => void store(l, before, true) } }),
+    }));
+    return true;
+  }
+
+  // Escape leaves the field too: what stands in it is stored before the dialog goes, and a refusal keeps it open.
+  async function close() {
+    for (const l of PAPER_LANGUAGES) if (!(await store(l, text[l] ?? ''))) return;
+    if (changed.current) onSaved();
+    else onClose();
+  }
+
+  return (
+    <Modal open title={t('vat.code.paper.title', { code: code.code })} onClose={() => void close()} closeLabel={t('vat.code.confirmArchiveClose')}>
+      <div className="form-stack">
+        {error !== null && <ErrorBanner error={error} />}
+        {PAPER_LANGUAGES.map((l) => (
+          <Field key={l} size="full" label={t(`vat.code.paper.language.${l}`)} id={`${formId}-${l}`}>
+            <textarea
+              className="field vat-paper-text"
+              id={`${formId}-${l}`}
+              rows={2}
+              value={text[l] ?? ''}
+              maxLength={PAPER_TEXT_MAX}
+              placeholder={code.paperWords?.[l]}
+              onChange={(event) => setText((now) => ({ ...now, [l]: event.target.value }))}
+              onBlur={(event) => void store(l, event.target.value)}
+              onKeyDown={(event) => {
+                // One sentence, no line of its own: Enter leaves the field.
+                if (event.key !== 'Enter') return;
+                event.preventDefault();
+                event.currentTarget.blur();
+              }}
+            />
+          </Field>
+        ))}
+      </div>
+      <DecisionToast toast={toast} onDone={closeToast} />
+    </Modal>
   );
 }

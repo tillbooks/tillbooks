@@ -149,7 +149,7 @@ describe('Contacts, the base currency is a setting and not a synonym for CHF', (
     expect(triggers).toHaveLength(2);
     await userEvent.click(triggers[1]);
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByRole('combobox', { name: 'Default currency' })).toHaveTextContent('EUR');
+    expect(within(dialog).getByRole('combobox', { name: 'Currency' })).toHaveTextContent('EUR');
   });
 
   it('ERROR: a failed profile read falls back to CHF, and does not take the list down with it', async () => {
@@ -161,7 +161,7 @@ describe('Contacts, the base currency is a setting and not a synonym for CHF', (
     );
     await userEvent.click(await screen.findByRole('button', { name: 'New contact' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByRole('combobox', { name: 'Default currency' })).toHaveTextContent('CHF');
+    expect(within(dialog).getByRole('combobox', { name: 'Currency' })).toHaveTextContent('CHF');
     expect(screen.getByText('Export AG')).toBeInTheDocument();
   });
 
@@ -173,7 +173,7 @@ describe('Contacts, the base currency is a setting and not a synonym for CHF', (
     renderContacts(base([USD_CONTACT], { create_contact: createSpy }));
     await userEvent.click(await screen.findByRole('button', { name: 'New contact' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByRole('combobox', { name: 'Default currency' })).toHaveTextContent('EUR');
+    expect(within(dialog).getByRole('combobox', { name: 'Currency' })).toHaveTextContent('EUR');
 
     await userEvent.type(within(dialog).getByLabelText('Name'), 'Neue AG');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
@@ -186,16 +186,18 @@ describe('Contacts, the base currency is a setting and not a synonym for CHF', (
     // Editing must never quietly re-denominate an existing party: the row's own currency wins over
     // the workspace setting, and only USD, EUR and CHF all differing makes that visible.
     const updateSpy = vi.fn<CannedHandler>(() => ok());
-    renderContacts(base([USD_CONTACT], { update_contact: updateSpy }));
+    renderContacts(base([USD_CONTACT], { get_contact: ok({ contact: USD_CONTACT }), update_contact: updateSpy }));
     // K-21: Edit sits in the row's one overflow.
     await userEvent.click(await screen.findByRole('button', { name: /^More actions for contact/ }));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('combobox', { name: 'Default currency' })).toHaveTextContent('USD');
 
+    await userEvent.type(within(dialog).getByLabelText('Name'), ' Two');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(updateSpy).toHaveBeenCalledOnce());
-    expect(updateSpy.mock.calls[0][0]).toMatchObject({ patch: { defaultCurrency: 'USD' } });
+    // Nobody touched the currency, so the change says nothing about it and the engine keeps it.
+    expect(Object.keys(updateSpy.mock.calls[0][0].patch as object)).toEqual(['name']);
   });
 
   it('SUCCESS/edit: a contact with NO currency of its own falls to the base, not to CHF', async () => {
@@ -223,7 +225,7 @@ describe('Contacts, the base currency is a setting and not a synonym for CHF', (
     const dialog = await screen.findByRole('dialog');
     // Open the portaled listbox and read its option labels (the check glyph is aria-hidden and lives
     // outside the label span, so it never joins the compared text).
-    await userEvent.click(within(dialog).getByRole('combobox', { name: 'Default currency' }));
+    await userEvent.click(within(dialog).getByRole('combobox', { name: 'Currency' }));
     const options = screen.getAllByRole('option');
     expect(options.map((o) => o.querySelector('.select-option-label')?.textContent)).toEqual(['CHF', 'EUR', 'USD']);
   });

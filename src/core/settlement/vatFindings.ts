@@ -60,6 +60,12 @@ import { loadTestIndex, testEventsModeOf, testFeesModeOf, testSkips } from './fl
 import { figureChanges, foldStated, restatementsOf } from './restated.js';
 import { activeOverridesOf } from './resolution.js';
 import { standingMarksOf } from './overrides.js';
+import { readingFindingsOf } from './readingFindings.js';
+import type { ReadingFinding } from './readingFindings.js';
+import { pairFindingsOf } from './pairFindings.js';
+import type { PairFinding } from './pairFindings.js';
+import { saleFindingsOf } from './saleFindings.js';
+import type { SaleFinding } from './saleFindings.js';
 
 /** The format reader's own refusal codes (S3): the event's figures were never readable. */
 const READER_REFUSAL_CODES: readonly string[] = Object.keys(SETTLEMENT_EVENT_REFUSALS);
@@ -109,7 +115,7 @@ export interface CheckItem extends Provenance {
   figure: number;
   /** The import entry, when there is one. */
   entries: LinkedEntry[];
-  /** A reader refusal (S3): the reader's code. */
+  /** A reader refusal (S3): the reader's code; `invoice_waits`: it carries the number of an invoice (§2b). */
   code?: string;
   /**
    * `amended`: what differs from the booked figures to the latest stated ones (field, was, now);
@@ -132,7 +138,11 @@ export interface UnplaceableItem {
   amountMinor: number | null;
 }
 
+/** `readings` (A43 §2a) comes from `readingFindings.ts`, `invoiceSales` (§2b) from `saleFindings.ts`, `sourcePairs` (§2c) from `pairFindings.ts`. */
 export interface SettlementVatFindings {
+  readings: ReadingFinding[];
+  invoiceSales: SaleFinding[];
+  sourcePairs: PairFinding[];
   /** The period's in-scope events with no booking standing through its end (figure 0 or less). */
   missing: CheckItem[];
   missingCount: number;
@@ -306,6 +316,8 @@ export function settlementVatFindings(ctx: WorkspaceContext, periodStart: string
   };
   const countThrough = (entryId: string): number => signedCountThrough(chainOf(entryId), periodEnd);
 
+  const invoiceSales = saleFindingsOf(ctx, periodStart, periodEnd);
+  const sourcePairs = pairFindingsOf(ctx, periodStart, periodEnd);
   const missing: CheckItem[] = [];
   const bookedTwice: CheckItem[] = [];
   const amended: CheckItem[] = [];
@@ -362,8 +374,9 @@ export function settlementVatFindings(ctx: WorkspaceContext, periodStart: string
     );
     // The producer's restatements, in arrival order, and the person's active overrides.
     const restatements = restatementsOf(ctx, system, processor);
-    const overrides = activeOverridesOf(ctx, system, processor);
-    const marks = standingMarksOf(ctx, system, processor);
+    // Both through the period, like the import's own entries (`countThrough`): a mark reversed later stood in it.
+    const overrides = activeOverridesOf(ctx, system, processor, undefined, periodEnd);
+    const marks = standingMarksOf(ctx, system, processor, undefined, periodEnd);
     const dateOf = ctx.store.db.prepare('SELECT date FROM journal_entry WHERE workspace_id = ? AND id = ?');
     // Every observed event, its figures the LATEST STATED ones (its day stays the first sighting's: the
     // period is decided once).
@@ -438,9 +451,11 @@ export function settlementVatFindings(ctx: WorkspaceContext, periodStart: string
       // to events the import never booked. A booked event the producer restated to 0.00, or to a kind without
       // VAT, stays in the check and reaches the `amended` and `booked_twice` tests below (its VAT is still in the
       // books).
-      if (importEntryId === null && !candidate) continue;
-      if (importEntryId === null && e.refusalCode === null && e.amountMinor === 0 && e.netMinor === 0 && vat === 0) continue;
-      if (importEntryId === null) {
+      // Only what never got on the books: a sale booked with its payout is judged by its entries, whatever the template says today.
+      const neverBooked = importEntryId === null && markEntries.length === 0;
+      if (neverBooked && !candidate) continue;
+      if (neverBooked && e.refusalCode === null && e.amountMinor === 0 && e.netMinor === 0 && vat === 0) continue;
+      if (neverBooked) {
         if (e.kind !== null && templateKinds?.[e.kind]?.action === 'skip') {
           if (inQ) {
             templateSkipped.count += 1;
@@ -464,7 +479,7 @@ export function settlementVatFindings(ctx: WorkspaceContext, periodStart: string
         reason,
         figure,
         entries: list,
-        ...(e.refusalCode !== null ? { code: e.refusalCode } : {}),
+        ...(e.refusalCode !== null ? { code: e.refusalCode } : invoiceSales.waiting(system, processor, e.eventId) ? { code: 'invoice_waits' } : sourcePairs.waiting(system, processor, e.eventId) ? { code: 'pair_waits' } : {}),
         ...extra,
       });
 
@@ -578,6 +593,7 @@ export function settlementVatFindings(ctx: WorkspaceContext, periodStart: string
     if (gaps.length > 0) uncovered.push({ system: source.source_system, processor: source.source_processor, gaps });
   }
 
+  const readings = readingFindingsOf(ctx, periodStart, periodEnd);
   const unplaceableItems = [...unplaceable.values()];
   const hasFindings =
     visible.length > 0 ||
@@ -592,8 +608,14 @@ export function settlementVatFindings(ctx: WorkspaceContext, periodStart: string
     testExcludedVat.sale.events + testExcludedVat.refund.events + testExcludedVat.input.events > 0 ||
     ignoredVat.sale.events + ignoredVat.refund.events + ignoredVat.input.events > 0 ||
     unplaceableItems.length > 0 ||
-    uncovered.length > 0;
+    uncovered.length > 0 ||
+    readings.length > 0 ||
+    invoiceSales.findings.length > 0 ||
+    sourcePairs.findings.length > 0;
   return {
+    readings: readings.slice(0, MAX_LISTED),
+    invoiceSales: invoiceSales.findings,
+    sourcePairs: sourcePairs.findings,
     missing: visible.slice(0, MAX_LISTED),
     missingCount: visible.length,
     missingVatMinor,

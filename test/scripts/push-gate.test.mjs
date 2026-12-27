@@ -13,7 +13,10 @@ import {
   DEVELOP_REF,
   GATE_HEAP_MB,
   UNTESTED_LABEL,
+  BACKGROUND_LABEL,
   backgroundTestEnv,
+  docsOnlyFromGreen,
+  fullGreenTrees,
   backgroundVerdict,
   canInheritGreen,
   lastVerdict,
@@ -25,7 +28,14 @@ import {
   gatedUpdates,
   needlesFor,
   parsePushLines,
+  areaDirs,
+  developFull,
+  commitsWithReceipt,
+  fastKind,
+  gatedByNight,
+  nightRefusedBy,
   planLane,
+  preemptsHolder,
   referencesAny,
   satisfiedByCache,
   selectTests,
@@ -76,12 +86,17 @@ test('classifyPath: Studio, website, docs and the rest', () => {
   }
 });
 
-test('planLane: promotion and engine changes are full; everything else to develop is fast', () => {
+test('planLane (D322): every change lands on develop through the fast lane; promotion is full; `before` restores the old rule', () => {
   assert.equal(planLane([], DEVELOP_REF), 'none');
   assert.equal(planLane(['docs/a.md'], DEVELOP_REF), 'fast');
   assert.equal(planLane(['app/src/x.tsx', 'test/a.test.mjs', 'web/src/x.astro'], DEVELOP_REF), 'fast');
-  assert.equal(planLane(['app/src/x.tsx', 'src/core/ledger/post.ts'], DEVELOP_REF), 'full', 'the money path blocks');
-  assert.equal(planLane(['package-lock.json'], DEVELOP_REF), 'full', 'a dependency bump blocks');
+  for (const paths of [['app/src/x.tsx', 'src/core/ledger/post.ts'], ['package-lock.json']]) {
+    assert.equal(planLane(paths, DEVELOP_REF), 'fast', 'land first, gate after');
+    assert.equal(planLane(paths, DEVELOP_REF, { TILL_GATE_DEVELOP: 'before' }), 'full', 'the owner can have the gate first');
+    assert.equal(planLane(paths, DEVELOP_REF, { TILL_GATE_DEVELOP: 'befor' }), 'full', 'a typo reads as the strict value');
+    assert.equal(planLane(paths, MAIN), 'full', 'promotion of an engine change');
+    assert.equal(planLane(paths, STAGING), 'full');
+  }
   assert.equal(planLane(['docs/a.md'], MAIN), 'full', 'promotion always runs the full gate');
   assert.equal(planLane(['docs/a.md'], STAGING), 'full');
   assert.equal(planLane(null, DEVELOP_REF), 'full', 'an uncomputable change set is full');
@@ -155,10 +170,12 @@ test('selectTests: convention suites always, the changed suites themselves, and 
 });
 
 test('the green cache: only the full gate plus the website build stands in for the full lane', () => {
-  assert.equal(satisfiedByCache('fast', new Set(['fast'])), true);
+  assert.equal(satisfiedByCache('fast', new Set([fastKind(['docs/a.md'])]), ['docs/a.md']), true);
+  assert.equal(satisfiedByCache('fast', new Set([fastKind(['docs/a.md'])]), ['docs/a.md', 'src/a.ts']), false, 'a pass holds for its change set');
+  assert.equal(satisfiedByCache('fast', new Set(['fast']), ['docs/a.md']), false, 'a line from before D322');
   assert.equal(satisfiedByCache('fast', new Set(['gate', 'web'])), true);
   assert.equal(satisfiedByCache('fast', new Set(['gate'])), false);
-  assert.equal(satisfiedByCache('full', new Set(['fast'])), false, 'a fast pass never stands in for the gate');
+  assert.equal(satisfiedByCache('full', new Set(['fast', fastKind([])])), false, 'a fast pass never stands in for the gate');
   assert.equal(satisfiedByCache('full', new Set(['gate'])), false);
   assert.equal(satisfiedByCache('full', new Set(['gate', 'web'])), true);
 });
@@ -175,8 +192,9 @@ test('canInheritGreen (D245): only docs since the last green commit inherit; any
   assert.equal(canInheritGreen(['docs/a.md'], { TILL_GATE_DOCS_INHERIT: '0' }), false, 'the setting turns it off');
 });
 
-test('backgroundTestEnv (D245): patient defaults for the background run; the pusher\'s own values win', () => {
-  assert.deepEqual(backgroundTestEnv({}), { TILL_TEST_TIMEOUT_MS: '600000', TILL_TEST_CONCURRENCY: '2', TILL_TEST_WALL_MS: '2400000' });
+test('backgroundTestEnv (D245, D279): no limits of its own (the shared defaults apply); the pusher\'s own values pass on', () => {
+  assert.deepEqual(backgroundTestEnv({}), {}, 'no forced 40-minute wall: that killed healthy full runs under load (D279)');
+  assert.deepEqual(backgroundTestEnv({ TILL_TEST_IDLE_MS: '900000', TILL_TEST_WALL_MS: '' }), { TILL_TEST_IDLE_MS: '900000' });
   assert.match(readFileSync(new URL('../../scripts/pre-push-gate.mjs', import.meta.url), 'utf8'), /phase\('npm run gate', 'npm', \['run', 'gate'\], \{ env: backgroundTestEnv\(process\.env\) \}\)/, 'the blocking full gate runs with the patient test env');
   assert.equal(backgroundTestEnv({ TILL_TEST_TIMEOUT_MS: '900000' }).TILL_TEST_TIMEOUT_MS, '900000');
   const cli = readFileSync(new URL('../../scripts/pre-push-gate.mjs', import.meta.url), 'utf8');
@@ -211,7 +229,7 @@ test('gateHeapEnv: every full gate gets a heap the Studio type check fits in; th
   assert.deepEqual(gateHeapEnv({ NODE_OPTIONS: '--no-warnings' }), { NODE_OPTIONS: `--no-warnings --max-old-space-size=${GATE_HEAP_MB}` }, 'other flags are kept');
   // The one chokepoint: `npm run gate` is `--with-lock ...`, and the push and background gates both call `npm run gate`.
   const cli = readFileSync(new URL('../../scripts/pre-push-gate.mjs', import.meta.url), 'utf8');
-  assert.match(cli, /const env = \{ \.\.\.cleanEnv\(\), \.\.\.gateHeapEnv\(process\.env\) \};\n\s+return withLock\(/, 'the locked gate command runs with the heap');
+  assert.match(cli, /const env = \{ \.\.\.cleanEnv\(\), \.\.\.gateHeapEnv\(process\.env\), TILL_IN_GATE: '1' \};\n\s+return withLock\(/, 'the locked gate command runs with the heap, and tells the node runner it is a gate (Studio preflight)');
   const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
   assert.match(pkg.scripts.gate, /pre-push-gate\.mjs --with-lock npm run gate:unlocked$/, 'and `npm run gate` is that command');
 });
@@ -545,4 +563,108 @@ test('ratchet: the background gate takes dependencies from the main checkout; an
   assert.ok(start >= 0, 'markUntested exists');
   const body = cli.slice(start, cli.indexOf('\n}\n', start));
   assert.doesNotMatch(body, /GREEN_REF|update-ref/, 'an untested run never moves develop-green');
+});
+
+test('fullGreenTrees (D279): trees with both the full gate and the website green, newest first, each once', () => {
+  const cache = [
+    'aaa gate 2026-12-01T00:00:00Z',
+    'aaa web 2026-12-01T00:01:00Z',
+    'bbb gate 2026-12-02T00:00:00Z',
+    'ccc fast 2026-12-03T00:00:00Z',
+    'ddd gate 2026-12-04T00:00:00Z',
+    'ddd web 2026-12-04T00:01:00Z',
+    'aaa fast 2026-12-05T00:00:00Z',
+    '',
+  ].join('\n');
+  assert.deepEqual(fullGreenTrees(cache), ['aaa', 'ddd'], 'bbb lacks web, ccc only passed the fast lane');
+  assert.deepEqual(fullGreenTrees(cache, 1), ['aaa']);
+  assert.deepEqual(fullGreenTrees(''), []);
+});
+
+test('docsOnlyFromGreen (D279): a docs-only difference from a green tree is enough; code, unknown or no difference is not', () => {
+  const docs = ['docs/planning/DECISIONS.md', 'README.md'];
+  assert.deepEqual(docsOnlyFromGreen([{ tree: 't1', paths: ['src/core/ledger.ts'] }, { tree: 't2', paths: docs }], {}), { tree: 't2', paths: docs });
+  assert.equal(docsOnlyFromGreen([{ tree: 't1', paths: ['docs/a.md', 'scripts/pre-push-gate.mjs'] }], {}), null, 'a script change is not docs');
+  assert.equal(docsOnlyFromGreen([{ tree: 't1', paths: ['docs/a.md', 'app/src/main.tsx'] }], {}), null, 'a Studio change is not docs');
+  assert.equal(docsOnlyFromGreen([{ tree: 't1', paths: null }], {}), null, 'an unknown difference is never reused');
+  assert.equal(docsOnlyFromGreen([{ tree: 't1', paths: [] }], {}), null, 'the same tree is the green cache, not this rule');
+  assert.equal(docsOnlyFromGreen([{ tree: 't1', paths: docs }], { TILL_GATE_DOCS_INHERIT: '0' }), null, 'the D245 switch turns it off');
+});
+
+test('the hook asks for the docs-only reuse only for a single push to develop, and runs the fast lane over the docs paths', () => {
+  const cli = readFileSync(new URL('../../scripts/pre-push-gate.mjs', import.meta.url), 'utf8');
+  assert.match(cli, /const onlyDevelop = updates\.length === 1 && updates\[0\]\.remoteRef === DEVELOP_REF;/);
+  assert.match(cli, /lane === 'full' && onlyDevelop && !satisfiedByCache\('full', tipKinds\) \? docsDeltaFromGreen\(tip\) : null/);
+  assert.match(cli, /lane = 'fast';\n    unique = reuse\.paths;/);
+});
+
+test('preemptsHolder (D279): only a develop push stops only the background gate; the switch turns it off', () => {
+  const bg = { label: BACKGROUND_LABEL };
+  assert.equal(preemptsHolder(bg, true, {}), true);
+  assert.equal(preemptsHolder(bg, false, {}), false, 'a hand-run npm run gate or a promotion queues no new background run');
+  assert.equal(preemptsHolder({ label: 'full gate (push)' }, true, {}), false, 'another session\'s blocking push is never stopped');
+  assert.equal(preemptsHolder({ label: 'npm run gate:unlocked' }, true, {}), false, 'a hand-run gate is never stopped');
+  assert.equal(preemptsHolder(null, true, {}), false);
+  assert.equal(preemptsHolder(bg, true, { TILL_GATE_PREEMPT: '0' }), false);
+});
+
+test('a stopped background run is untested, never red, and its lock label, priority and push wiring hold (D279)', () => {
+  const cli = readFileSync(new URL('../../scripts/pre-push-gate.mjs', import.meta.url), 'utf8');
+  assert.match(cli, /return withLock\(BACKGROUND_LABEL, \(\) => \{/);
+  assert.match(cli, /if \(preempted\(\)\) return stopByPush\(target\);\n      if \(!deps\.ok\) \{/, 'checked before a dependency failure can turn red');
+  assert.match(cli, /if \(!gateOk && preempted\(\)\) return stopByPush\(target\);\n      const verdict = backgroundVerdict/, 'checked before the verdict');
+  assert.match(cli, /catch \(error\) \{\n      \/\/ D279[^\n]*\n      if \(preempted\(\)\) return stopByPush\(target\);/);
+  assert.match(cli, /markUntested\(sha, 'stopped for a blocking push to develop/);
+  assert.match(cli, /runFull\(kinds, tip, toDevelop && fromHook\)/, 'only the hook\'s develop push preempts');
+  assert.match(cli, /setPriority\(10\)/, 'the background run yields the CPU');
+  assert.match(cli, /const reuse = docsDeltaFromGreen\(target\);\n    if \(reuse\) \{\n      inheritGreen\(target, reuse\.tree, reuse\.paths\.length\);/, 'the background run reuses a full-green tree too');
+});
+
+test('D322: develop is gated in the cloud by default, on this machine only when the owner says so (or mistypes)', () => {
+  assert.equal(developFull({}).value, 'cloud');
+  assert.equal(developFull({ TILL_GATE_DEVELOP_FULL: 'local' }).value, 'local');
+  const typo = developFull({ TILL_GATE_DEVELOP_FULL: 'clowd' });
+  assert.equal(typo.value, 'local', 'a typo never skips the gate');
+  assert.match(typo.warning ?? '', /TILL_GATE_DEVELOP_FULL/);
+});
+
+test('D322: commitsWithReceipt lists the commits a counting receipt covers, newest first', () => {
+  const commits = [{ sha: 'c3', tree: 't3' }, { sha: 'c2', tree: 't2' }, { sha: 'c1', tree: 't1' }];
+  const tag = (/** @type {string} */ tree) => ({ tree, carrier: /** @type {const} */ ('tag') });
+  const branch = (/** @type {string} */ tree) => ({ tree, carrier: /** @type {const} */ ('branch') });
+  assert.deepEqual(commitsWithReceipt(commits, [tag('t1'), branch('t2')], true).map((c) => c.sha), ['c2', 'c1']);
+  assert.deepEqual(commitsWithReceipt(commits, [tag('t1'), branch('t2')], false).map((c) => c.sha), ['c1'], 'branches turned off');
+  assert.deepEqual(commitsWithReceipt(commits, [tag('elsewhere')], true), []);
+});
+
+test('D322: an engine change picks its area, the suites that import its build, and the conventions, not every suite that says "src"', () => {
+  const sources = {
+    'test/banking/any.test.mjs': 'nothing',
+    'test/agent/uses-camt.test.mjs': "import { parseCamt } from '../../dist/core/banking/camt.js';",
+    'test/web/scans-src.test.mjs': "const root = join(ROOT, 'src');",
+    'test/hr/other.test.mjs': "import { x } from '../../dist/core/hr/absence.js';",
+    'test/style/any.test.mjs': 'nothing',
+  };
+  const pick = (/** @type {string[]} */ paths) =>
+    selectTests(paths, Object.keys(sources), (f) => sources[/** @type {keyof typeof sources} */ (f)]).sort();
+  assert.deepEqual(pick(['src/core/banking/camt.ts']), ['test/agent/uses-camt.test.mjs', 'test/banking/any.test.mjs', 'test/style/any.test.mjs']);
+  assert.deepEqual(pick(['test/hr/other.test.mjs']), ['test/hr/other.test.mjs', 'test/style/any.test.mjs'], 'a test file: itself and the conventions');
+  assert.deepEqual(areaDirs(['src/core/banking/ebics/channel.ts', 'src/api/rest.ts', 'src/core/clock.ts', 'app/src/x.tsx']), ['test/banking/', 'test/api/']);
+});
+
+// Joined: a literal platform name would make this file count as a platform-conditional suite (cloud-receipt.test.mjs).
+const [MAC, LINUX] = [['dar', 'win'].join(''), ['lin', 'ux'].join('')];
+
+test('D322: where this machine would refuse every nightly receipt, develop is gated here', () => {
+  assert.equal(nightRefusedBy({}, MAC), null);
+  assert.equal(gatedByNight({}, MAC), true);
+  for (const env of [
+    { TILL_GATE_CLOUD_RECEIPT: 'ignore' }, { TILL_GATE_CLOUD_RECEIPT: 'acept' }, { TILL_GATE_CLOUD_RECEIPT_BRANCH: 'ignore' },
+    { TILL_GATE_CLOUD_RECEIPT_SIGNED: 'on' }, { TILL_GATE_CLOUD_RECEIPT_PLATFORM: 'same' },
+  ]) {
+    assert.match(String(nightRefusedBy(env, MAC)), new RegExp(Object.keys(env)[0] ?? ''));
+    assert.equal(gatedByNight(env, MAC), false, JSON.stringify(env));
+  }
+  assert.equal(nightRefusedBy({ TILL_GATE_CLOUD_RECEIPT_PLATFORM: 'same' }, LINUX), null);
+  assert.equal(gatedByNight({ TILL_GATE_DEVELOP_FULL: 'local' }, MAC), false);
 });

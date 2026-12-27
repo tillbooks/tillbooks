@@ -71,6 +71,16 @@ const MIXED = (): Canned => ({
 
 const rowFor = (number: string) => (screen.getByText(number).closest('tr') as HTMLElement);
 
+/** An amount as it is read, wherever its currency stands: the smallest element that says exactly this. */
+const reads = (text: string) => (_: string, el: Element | null) => {
+  const seen = (e: Element | null) => {
+    const copy = e?.cloneNode(true) as Element | undefined;
+    copy?.querySelectorAll('.visually-hidden').forEach((h) => h.remove());
+    return (copy?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  };
+  return seen(el) === text && ![...(el?.children ?? [])].some((c) => seen(c) === text);
+};
+
 describe('Documents list, currency context', () => {
   it('LOADING: shows the skeleton only once the list read is genuinely in flight', async () => {
     const transport = watchReads(neverSettles);
@@ -105,9 +115,9 @@ describe('Documents list, currency context', () => {
     await screen.findByText('R-2026-0001');
     // The transaction figure, denominated per row. A mixed list where one column silently mixed EUR
     // and CHF under one "Total" header is the Journal's remaining defect, not this one's.
-    expect(within(rowFor('R-2026-0001')).getByText("EUR 1'621.50")).toBeInTheDocument();
-    expect(within(rowFor('R-2026-0002')).getByText("CHF 1'621.50")).toBeInTheDocument();
-    expect(within(rowFor('R-2026-0003')).getByText("USD 1'621.50")).toBeInTheDocument();
+    expect(within(rowFor('R-2026-0001')).getByText(reads("EUR 1'621.50"))).toBeInTheDocument();
+    expect(within(rowFor('R-2026-0002')).getByText(reads("CHF 1'621.50"))).toBeInTheDocument();
+    expect(within(rowFor('R-2026-0003')).getByText(reads("USD 1'621.50"))).toBeInTheDocument();
   });
 
   it('adds the base-currency total on a posted foreign row, as the engine sends it', async () => {
@@ -117,10 +127,10 @@ describe('Documents list, currency context', () => {
     // Read off the pinned fixture rather than typed as a literal: this figure is the sum of the
     // posted rows' base debits, and if the engine ever stops sending it this fails here.
     expect(fx.issuedForeign.totalBaseMinor).toBe(152616);
-    expect(within(row).getByText("CHF 1'526.16")).toBeInTheDocument();
+    expect(within(row).getByText(reads("CHF 1'526.16"))).toBeInTheDocument();
     // Both readings of the same money live in the one amount cell, so the two are read together.
-    const amountCell = within(row).getByText("EUR 1'621.50").closest('td') as HTMLElement;
-    expect(within(amountCell).getByText("CHF 1'526.16")).toBeInTheDocument();
+    const amountCell = within(row).getByText(reads("EUR 1'621.50")).closest('td') as HTMLElement;
+    expect(within(amountCell).getByText(reads("CHF 1'526.16"))).toBeInTheDocument();
   });
 
   it('adds nothing to a base-currency row, which would be the same number twice', async () => {
@@ -129,7 +139,7 @@ describe('Documents list, currency context', () => {
     const row = rowFor('R-2026-0002');
     // The engine sends no FX group at all here, and restating CHF 1'621.50 as a CHF base total
     // beside itself is noise on the overwhelming majority of documents.
-    expect(within(row).getAllByText("CHF 1'621.50").length).toBe(1);
+    expect(within(row).getAllByText(reads("CHF 1'621.50")).length).toBe(1);
   });
 
   it('adds nothing to a DRAFT, whose baseCurrency arrives with no figures behind it', async () => {
@@ -139,7 +149,7 @@ describe('Documents list, currency context', () => {
     // A draft EUR invoice carries `baseCurrency: "CHF"` and two nulls. A row keyed on the currency
     // alone would print "CHF 0.00" here, which is a figure the books have never held.
     expect(fx.draftForeign.baseCurrency).toBe('CHF');
-    expect(within(row).getByText("EUR 1'500.00")).toBeInTheDocument();
+    expect(within(row).getByText(reads("EUR 1'500.00"))).toBeInTheDocument();
     expect(within(row).queryByText(/CHF/)).not.toBeInTheDocument();
   });
 
@@ -149,8 +159,8 @@ describe('Documents list, currency context', () => {
     const row = rowFor('R-2026-0003');
     // The rate is 1, so the numbers match. Going quiet here would make a pegged foreign invoice
     // indistinguishable from a franc one, which is the disclosure §H-FX exists to prevent.
-    expect(within(row).getByText("USD 1'621.50")).toBeInTheDocument();
-    expect(within(row).getByText("CHF 1'621.50")).toBeInTheDocument();
+    expect(within(row).getByText(reads("USD 1'621.50"))).toBeInTheDocument();
+    expect(within(row).getByText(reads("CHF 1'621.50"))).toBeInTheDocument();
   });
 
   it('prints the ENGINE base total, never the transaction total scaled by the rate', async () => {
@@ -163,8 +173,8 @@ describe('Documents list, currency context', () => {
     });
     await screen.findByText('R-2026-0001');
     const row = rowFor('R-2026-0001');
-    expect(within(row).getByText("CHF 1'526.00")).toBeInTheDocument();
-    expect(within(row).queryByText("CHF 1'526.16")).not.toBeInTheDocument();
+    expect(within(row).getByText(reads("CHF 1'526.00"))).toBeInTheDocument();
+    expect(within(row).queryByText(reads("CHF 1'526.16"))).not.toBeInTheDocument();
   });
 
   it('has no axe violations with a mixed-currency list on screen', async () => {

@@ -12,9 +12,9 @@ import assert from 'node:assert/strict';
 
 import { SETTING_DEFAULT_CHANGES, settingDef } from '../../dist/core/settings/index.js';
 
-/** The U3 changes a book at `fromGeneration` pins on its way to this build. */
+/** The U3 changes a book at `fromGeneration` pins on its way to this build: one per key, a default that moved twice at its first value. */
 export function u3ChangesAbove(fromGeneration) {
-  return SETTING_DEFAULT_CHANGES.filter((c) => c.generation > fromGeneration && settingDef(c.key)?.askFirst !== true);
+  return SETTING_DEFAULT_CHANGES.filter((c) => c.generation > fromGeneration && settingDef(c.key)?.askFirst !== true).filter((c, i, all) => all.findIndex((x) => x.key === c.key) === i);
 }
 
 /** How many setting rows (and history rows) the U3 pins add to `db`'s workspaces. */

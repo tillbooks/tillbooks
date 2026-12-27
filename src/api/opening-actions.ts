@@ -1,5 +1,5 @@
 /**
- * A04, the opening-balance verb surface: six verbs, of which FOUR are read-only.
+ * A04, the opening-balance verb surface: nine verbs, of which FIVE are read-only.
  *
  * The read/write split is the point rather than the count. An agent can establish the whole opening
  * position (which accounts, which sides, which rows the chart does not know) through
@@ -30,6 +30,10 @@ import type { Result } from '../core/result.js';
 import {
   setOpeningBalances,
   prevalidateOpeningBalances,
+  saveOpeningDraft,
+  deleteOpeningDraft,
+  prevalidateDeleteOpeningDraft,
+  getOpeningDraft,
   previewOpeningBalances,
   getOpeningBalances,
   importMigration,
@@ -93,7 +97,7 @@ export function openingActions(h: OpeningActionHelpers): ActionDef[] {
     withPrevalidate(ctxAction(
       'set_opening_balances',
       'write:correctable:books',
-      `Seed the workspace's opening position as ONE balanced, posted, immutable opening entry (Eröffnungsbilanz), each account carrying exactly one side in integer Rappen. Accounts are named by id or by chart number. If the set does not tie out it is REFUSED with the signed Rappen difference and nothing is written: pass differenceAccount (KMU ${OPENING_CONTRA_ACCOUNT_NUMBER} Eröffnungsbilanz is the usual one) to book the delta explicitly, because a difference is never plugged silently. asOf defaults to the fiscal-year start. Once the prior year is closed the position is carried from that close and this verb answers carried_forward. An account that already carries a balance on that date is refused with account_already_has_balance, naming what it holds: seeding on top of it would double-count, and a bank opening balance from set_bank_opening_balance is the usual reason. A posted position has no edit path: correct it with a reversing entry (reverse_entry) and a fresh call under a new key, which this verb accepts once the storno has unwound the old position. reference records the Inventar or Beleg the position is traced to, and get_opening_balances reads it back.`,
+      `Seed the workspace's opening position as ONE balanced, posted, immutable opening entry (Eröffnungsbilanz), each account carrying exactly one side in integer Rappen. Accounts are named by id or by chart number. If the set does not tie out it is REFUSED with the signed Rappen difference and nothing is written: pass differenceAccount (KMU ${OPENING_CONTRA_ACCOUNT_NUMBER} Eröffnungsbilanz is the usual one) to book the delta explicitly, because a difference is never plugged silently. asOf defaults to the fiscal-year start. Once the prior year is closed the position is carried from that close and this verb answers carried_forward. An account that already carries a balance on that date is refused with account_already_has_balance, naming what it holds: seeding on top of it would double-count, and a bank opening balance from set_bank_opening_balance is the usual reason. An account that already has a live opening of any other day, earlier or LATER (this verb, a migration or set_bank_opening_balance booked it; a fixed asset taken over or a first stock valuation only adds to an account and does not count), is refused with account_already_opened: an account starts once, so an opening for 2025 entered after the one for 2026 would count the money twice. Both refusals carry openings [{ number, entryId, date, balanceMinor, openedBy }], the entries that stand. A reversed opening does not count. Income and expense accounts in a set dated on the first day of a business year are refused with opening_carries_result: they are the year before's result (resultMinor) and would count as the new year's, so date the opening on the day the list was made for (lastDayBefore for a year end, the day of the switch in mid-year) or send the balances after the closing entry with the result on equity. differenceAccount is checked for a standing opening when it is an asset or liability account, a clearing account such as 1099 included, but not for an equity account or KMU 9100. A posted position has no edit path: correct it with a reversing entry (reverse_entry) and a fresh call under a new key, which this verb accepts once the storno has unwound the old position. reference records the Inventar or Beleg the position is traced to, and get_opening_balances reads it back.`,
       ctxSchema(
         {
           asOf: STR,
@@ -113,7 +117,7 @@ export function openingActions(h: OpeningActionHelpers): ActionDef[] {
     ctxAction(
       'preview_opening_balances',
       'read',
-      `Show what set_opening_balances WOULD post for this set, without posting anything: the same checks in the same order, answering the same refusals (unbalanced with the signed Rappen difference, opening_balance_already_set, account_already_has_balance, carried_forward, unknown_account, duplicate_account, invalid_line), and on success every line of the one opening entry with its account number, name, type and side in Rappen, the clarification line marked role=difference when differenceAccount books a difference (KMU ${OPENING_CONTRA_ACCOUNT_NUMBER} Eröffnungsbilanz is the usual one), and the totals. It takes no idempotency key and can never post. A clean preview does not promise the post: the period lock and the post capability are asserted when it posts.`,
+      `Show what set_opening_balances WOULD post for this set, without posting anything: the same checks in the same order, answering the same refusals (unbalanced with the signed Rappen difference, opening_balance_already_set, account_already_has_balance, account_already_opened, opening_carries_result, carried_forward, unknown_account, duplicate_account, invalid_line), and on success every line of the one opening entry with its account number, name, type and side in Rappen, the clarification line marked role=difference (resultMinor: income less expense among the positions, the result so far of a mid-year opening) when differenceAccount books a difference (KMU ${OPENING_CONTRA_ACCOUNT_NUMBER} Eröffnungsbilanz is the usual one), and the totals. It takes no idempotency key and can never post. A clean preview does not promise the post: the period lock and the post capability are asserted when it posts.`,
       ctxSchema(
         {
           asOf: STR,
@@ -136,7 +140,7 @@ export function openingActions(h: OpeningActionHelpers): ActionDef[] {
     ctxAction(
       'preview_opening_import',
       'read',
-      'Dry-run already-parsed migration rows into an opening position without writing anything: normalises a signed balance column or a debit/credit pair into integer Rappen, resolves each account number against the chart, and reports the rows the chart does not know (unmapped) alongside the balance check. Takes rows as an array of column-value objects, NOT a CSV string: parsing the export into rows is the caller\'s step. It refuses the same things import_opening_balances refuses, including an account named twice, so a preview that comes back clean is not followed by a surprise rejection. This reports what the FILE says and whether its own two sides agree; it cannot tell you the file is the right one, so compare the per-account lines against the Beleg. It takes no idempotency key and can never post.',
+      'Dry-run already-parsed migration rows into an opening position without writing anything: normalises a signed balance column or a debit/credit pair into integer Rappen, resolves each account number against the chart, and reports the rows the chart does not know (unmapped) alongside the balance check. Takes rows as an array of column-value objects, NOT a CSV string: parsing the export into rows is the caller\'s step. It refuses the same things import_opening_balances refuses, including an account named twice and, once every row is mapped and the sides agree (or differenceAccount is given), an opening that already stands, so a clean preview is not followed by that rejection. A differenceAccount the chart does not know and a locked period are answered only by the import. This reports what the FILE says and whether its own two sides agree; it cannot tell you the file is the right one, so compare the per-account lines against the Beleg. It takes no idempotency key and can never post.',
       ctxSchema(IMPORT_FIELDS, ['rows']),
       (ctx, input) => importMigration(ctx, { ...(input as unknown as ImportMigrationInput), dryRun: true }),
     ),
@@ -158,5 +162,30 @@ export function openingActions(h: OpeningActionHelpers): ActionDef[] {
       ctxSchema({ year: STR }),
       (ctx, input) => getOpeningBalances(ctx, input as never),
     ),
+    // US-A04.9 and US-A04.10: the half-typed position, kept until it is booked.
+    ctxAction(
+      'get_opening_draft',
+      'read',
+      "Read the opening position somebody is still typing, and the accounts to type it on. draft is null when there is none; else its lines, totals, the signed differenceMinor, resultMinor (income less expense, the result of the year so far) and draftVersion. check says whether set_opening_balances would book it now: bookable, or the very refusal it would answer (unbalanced, opening_carries_result, opening_balance_already_set and the others); like the preview it does not ask whether the period is locked (period_locked), the post does. accounts follows the setting ledger.opening_accounts_listed: by_day offers the balance sheet on the first day of a business year and income and expense as well on any other day; accountsListed says which it was. An account that holds a figure in the draft is always listed. asOf asks the list for another day than the draft's.",
+      ctxSchema({ asOf: STR }),
+      (ctx, input) => getOpeningDraft(ctx, input as { asOf?: string }),
+    ),
+    ctxAction(
+      'save_opening_draft',
+      'write:reversible:internal',
+      'Keep a half-typed opening position. Nothing is booked and no report reads it, so it need not tie out. A workspace has one such draft and a save replaces it whole, asOf aside (without asOf it keeps its day; a new one starts on the first day of the business year): send the draftVersion get_opening_draft or the last save named. Refuses draft_changed when somebody saved another version since, and without a draftVersion when somebody else saved it last (setting ledger.draft_check). Refuses unknown_account, duplicate_account and invalid_line; everything else the booking would refuse is answered in check and still saved. Book it with set_opening_balances and the same lines: the draft then goes by itself, and stays when it says something else.',
+      ctxSchema(
+        { asOf: STR, lines: OPENING_LINES, differenceAccount: STR, reference: STR, description: STR, draftVersion: STR, idempotencyKey: STR },
+        ['lines', 'idempotencyKey'],
+      ),
+      (ctx, input) => saveOpeningDraft(ctx, input as never),
+    ),
+    withPrevalidate(ctxAction(
+      'delete_opening_draft',
+      'write:final:erase',
+      'Delete the half-typed opening position for good. Nothing was booked, and a booked opening is never touched. Needs the draftVersion from get_opening_draft and refuses draft_changed when somebody saved another version since.',
+      ctxSchema({ draftVersion: STR, idempotencyKey: STR }, ['draftVersion', 'idempotencyKey']),
+      (ctx, input) => deleteOpeningDraft(ctx, input as never),
+    ), (ctx, input) => prevalidateDeleteOpeningDraft(ctx, input as never)),
   ];
 }

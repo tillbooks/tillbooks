@@ -48,3 +48,197 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Under a settings row: the row's own rhythm, a hairline between two kinds, every field filling its column. */
+.settlement-template--live {
+  gap: 0;
+  padding: 0;
+  container: settlement-template / inline-size;
+}
+
+.settlement-template--live .settlement-template-clearing,
+.settlement-template--live .settlement-template-kinds tr {
+  display: grid;
+  grid-template-columns: minmax(0, 11rem) minmax(0, 9rem) minmax(0, 1fr) minmax(0, 20rem);
+  align-items: center;
+  column-gap: var(--t-space-2);
+  min-height: 44px;
+  padding-block: 4px;
+}
+
+.settlement-template--live .settlement-template-clearing > span {
+  font-weight: 500;
+}
+
+.settlement-template--live .settlement-template-clearing > .select {
+  grid-column: 3;
+}
+
+.settlement-template--live .settlement-template-kinds {
+  display: block;
+  max-width: none;
+}
+
+.settlement-template--live :is(thead, tbody) {
+  display: block;
+}
+
+.settlement-template--live .settlement-template-kinds :is(th, td) {
+  min-width: 0;
+  padding: 0;
+}
+
+.settlement-template--live .settlement-template-kinds thead th {
+  font-size: var(--t-font-sm);
+}
+
+.settlement-template--live .settlement-template-kinds thead tr {
+  min-height: 28px;
+  padding-block: 0;
+}
+
+.settlement-template--live .settlement-template-kinds tbody tr {
+  border-top: 1px solid var(--t-border);
+}
+
+.settlement-template--live tbody th {
+  white-space: normal;
+  hyphens: auto;
+}
+
+.settlement-template--live .select {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Read only: the account and what is left stand in one column beside the name, each on its line. */
+.settlement-template--live.settlement-template--read .settlement-template-clearing > :last-child {
+  grid-column: 2 / -1;
+  font-weight: 400;
+}
+
+/* Less room: the two long fields share what is left evenly. */
+@container settlement-template (max-width: 960px) {
+  .settlement-template--live .settlement-template-clearing,
+  .settlement-template--live .settlement-template-kinds tr {
+    grid-template-columns: minmax(0, 8rem) minmax(0, 9rem) minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+/* A phone, or a window that leaves as little: the kind, then its fields under each other, without the head. */
+@container settlement-template (max-width: 620px) {
+  .settlement-template--live .settlement-template-clearing,
+  .settlement-template--live .settlement-template-kinds tr {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--t-space-0-5);
+  }
+
+  .settlement-template--live .settlement-template-clearing > .select {
+    grid-column: auto;
+  }
+
+  .settlement-template--live thead tr {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+
+  .settlement-template--live .settlement-template-kinds tbody tr {
+    padding-block: var(--t-space-1);
+  }
+
+  .settlement-template--live td:empty {
+    display: none;
+  }
+}
+
+/* A42 §18: from which day the account counts, under the account it belongs to. */
+.settlement-template-days {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--t-space-2);
+}
+
+.settlement-template-day,
+.settlement-template-way {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+
+.settlement-template-day {
+  min-height: 44px;
+}
+
+.settlement-template--live .settlement-template-day > span {
+  font-weight: 500;
+}
+
+.settlement-template-way .select {
+  width: auto;
+  min-width: 10rem;
+}
+
+.settlement-template-said {
+  margin: 0;
+  color: var(--t-text-dim);
+}
+
+.settlement-template-number {
+  min-width: 2.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.settlement-template-said--warn > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  color: var(--t-warn);
+}
+
+.settlement-template-said--warn svg {
+  flex: none;
+}
+
+/* Under a settings row: the day stands in the column of the account it belongs to. */
+.settlement-template--live :is(.settlement-template-day, .settlement-template-said) {
+  display: grid;
+  grid-template-columns: minmax(0, 11rem) minmax(0, 9rem) minmax(0, 1fr);
+  column-gap: var(--t-space-2);
+}
+
+.settlement-template--live .settlement-template-day > :last-child,
+.settlement-template--live .settlement-template-said > * {
+  grid-column: 3;
+}
+
+@container settlement-template (max-width: 960px) {
+  .settlement-template--live :is(.settlement-template-day, .settlement-template-said) {
+    grid-template-columns: minmax(0, 8rem) minmax(0, 9rem) minmax(0, 1fr);
+  }
+}
+
+@container settlement-template (max-width: 620px) {
+  .settlement-template--live :is(.settlement-template-day, .settlement-template-said) {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--t-space-0-5);
+  }
+
+  .settlement-template--live .settlement-template-day > :last-child,
+  .settlement-template--live .settlement-template-said > * {
+    grid-column: auto;
+  }
+}
+
+.settlement-template--live.settlement-template--read .settlement-template-day > :last-child {
+  grid-column: 2 / -1;
+}
+
+@container settlement-template (max-width: 620px) {
+  .settlement-template--live.settlement-template--read :is(.settlement-template-clearing, .settlement-template-day) > :last-child {
+    grid-column: auto;
+  }
+}

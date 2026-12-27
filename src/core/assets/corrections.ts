@@ -17,17 +17,23 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
-import type { Result } from '../result.js';
-import { postEntry } from '../ledger/postEntry.js';
+import type { Err, Result } from '../result.js';
 import { getSetting } from '../settings/settings.js';
 import { DEPRECIATION_METHODS } from './category.js';
 import { isMethodEnabled } from './depreciation/service.js';
 import { isPeriod, nextPeriod } from './depreciation/engine.js';
+import { nextDueMonth, planSpan, spanOptions, startMonth, unitsOnLines } from './depreciationSpan.js';
+import type { AssetTerms, SpanAssetRow } from './depreciationSpan.js';
+import { openingOf } from './splitHistory.js';
+import { carryBasis, keepBasis, lifeFromOf, monthsBack, unitsBefore } from './termsBasis.js';
+import { carryShares } from './costCenterShares.js';
+import { postEvent } from '../ledger/postingRules/door.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-interface AssetRow {
+interface AssetRow extends AssetTerms {
   id: string;
+  workspace_id: string;
   number: string;
   name: string;
   status: string;
@@ -40,6 +46,7 @@ interface AssetRow {
   depreciation_method: string;
   useful_life_months: number | null;
   declining_rate_bp: number | null;
+  total_estimated_units: number | null;
   last_depreciation_period: string | null;
   gl_asset_account_id: string;
   gl_accum_depr_account_id: string;
@@ -193,7 +200,7 @@ export function assetExtraDepreciation(ctx: WorkspaceContext, input: ExtraDeprec
   const description = `${label} ${asset.number}: ${reason}`;
   return guarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, key, 'asset_extra_depreciation', () => {
-      const posted = postEntry(ctx, {
+      const posted = postEvent(ctx, 'asset extra depreciation posted', {
         date,
         source: 'asset_depreciation',
         description,
@@ -237,9 +244,54 @@ export interface MethodChangeInput {
   depreciationMethod?: string;
   usefulLifeMonths?: number | null;
   decliningRateBp?: number | null;
+  totalEstimatedUnits?: number | null;
+  /** The day the depreciation of an asset taken over with an opening balance began: the life counts from it. */
+  depreciationStartDate?: string;
   reason?: string;
   override?: boolean;
   idempotencyKey?: string;
+}
+
+/**
+ * The month the asset is charged from after the change, or the refusal. A run charges every open month at the asset's
+ * current terms, so a change over open months would reach back into them: they are booked first. Months that charge
+ * nothing at the old terms (no depreciation, a rate of 0, a Sofortabschreibung without a rate) have nothing to book, so
+ * the new terms start at `effective` and never before. By output a month without units charges nothing either.
+ */
+function chargeFromFor(ctx: WorkspaceContext, a: AssetRow, effective: string, newMethod: string | undefined): string | null | Err {
+  const due = nextDueMonth(ctx, a, spanOptions(ctx).proRata);
+  // An earlier month than an earlier change had named: the latest word counts.
+  if (effective <= due) return a.charge_from !== null && effective < a.charge_from ? effective : a.charge_from;
+  if (a.status !== 'active') return a.charge_from;
+  if (a.depreciation_method === 'units_of_production') {
+    const stays = newMethod === undefined || newMethod === '' || newMethod === a.depreciation_method;
+    return stays ? a.charge_from : effective;
+  }
+  const until = monthsBack(effective, 1);
+  const open = planSpan(ctx, a, { label: until, kind: 'month', start: until, end: until }, spanOptions(ctx), undefined);
+  // A missing rate is a gap to fill for those months too, not a charge of nothing.
+  if (open.amountRappen > 0 || open.reason === 'missing_declining_rate') return err('earlier_months_open', { effectivePeriod: effective, from: due, earliest: due });
+  return effective;
+}
+
+/**
+ * The start a correction states for an asset taken over, or the refusal. An asset bought here has its own first month.
+ * What was depreciated before the takeover began no later than that; with nothing depreciated anywhere, the start is at
+ * the latest the month the new terms charge from.
+ */
+export function statedStart(ctx: WorkspaceContext, a: SpanAssetRow, raw: unknown, effective: string): string | null | Err {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const field = 'depreciationStartDate';
+  const date = typeof raw === 'string' ? raw.trim() : '';
+  const at = new Date(`${date}T00:00:00Z`);
+  if (!ISO_DATE.test(date) || Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== date) return err('invalid_input', { field });
+  const opening = openingOf(ctx, a.id);
+  if (opening === null) return err('invalid_input', { field, reason: 'not_taken_over' });
+  const free = opening.accumulatedRappen === 0 && a.last_depreciation_period === null;
+  if (free ? startMonth({ ...a, depreciation_start_date: date }, spanOptions(ctx).proRata) > effective : date > opening.date) {
+    return err('invalid_input', { field, reason: 'after_takeover', takenOverOn: opening.date });
+  }
+  return date;
 }
 
 export function assetMethodChange(ctx: WorkspaceContext, input: MethodChangeInput): Result {
@@ -260,35 +312,67 @@ export function assetMethodChange(ctx: WorkspaceContext, input: MethodChangeInpu
   if (asset.last_depreciation_period !== null && effective <= asset.last_depreciation_period) {
     return err('period_already_processed', { effectivePeriod: effective, lastDepreciationPeriod: asset.last_depreciation_period, earliest: nextPeriod(asset.last_depreciation_period) });
   }
+  let chargeFrom = chargeFromFor(ctx, asset, effective, input.depreciationMethod);
+  if (typeof chargeFrom === 'object' && chargeFrom !== null) return chargeFrom;
+  const stated = statedStart(ctx, asset, input.depreciationStartDate, effective);
+  if (typeof stated === 'object' && stated !== null) return stated;
+  const start = stated ?? asset.depreciation_start_date;
+  if (stated !== null && asset.last_depreciation_period === null) {
+    // An earlier start than the one stored never opens months before this change.
+    const { proRata } = spanOptions(ctx);
+    const due = nextDueMonth(ctx, { ...asset, charge_from: chargeFrom, depreciation_start_date: start }, proRata);
+    if (due < effective && due < nextDueMonth(ctx, asset, proRata)) chargeFrom = effective;
+  }
   const method = typeof input.depreciationMethod === 'string' && input.depreciationMethod.length > 0 ? input.depreciationMethod : asset.depreciation_method;
   if (!(DEPRECIATION_METHODS as readonly string[]).includes(method)) return err('invalid_method', { depreciationMethod: method });
   if (!isMethodEnabled(ctx, method)) return err('method_disabled', { depreciationMethod: method });
   const life = input.usefulLifeMonths !== undefined ? input.usefulLifeMonths : asset.useful_life_months;
   if (method !== 'none' && (typeof life !== 'number' || !Number.isInteger(life) || life <= 0)) return err('invalid_useful_life', { usefulLifeMonths: life });
-  const rate = method === 'declining_balance' ? (input.decliningRateBp !== undefined ? input.decliningRateBp : asset.declining_rate_bp) : null;
+  // The rate stays with every method that charges at it: the Sofortabschreibung writes its rest off at the asset's
+  // rate, so a change of the useful life alone never drops it (its rest would stand on the books for good).
+  const takesRate = method === 'declining_balance' || method === 'immediate';
+  const rate = takesRate ? (input.decliningRateBp !== undefined ? input.decliningRateBp : asset.declining_rate_bp) : null;
   if (method === 'declining_balance' && (typeof rate !== 'number' || !Number.isInteger(rate) || rate < 0)) {
     return err('missing_declining_rate', { field: 'decliningRateBp' });
   }
-  if (method === asset.depreciation_method && life === asset.useful_life_months && rate === asset.declining_rate_bp) {
+  if (rate !== null && (!Number.isInteger(rate) || rate < 0)) return err('invalid_declining_rate', { decliningRateBp: rate });
+  const units = method === 'units_of_production' ? (input.totalEstimatedUnits !== undefined ? input.totalEstimatedUnits : asset.total_estimated_units) : null;
+  if (method === 'units_of_production' && units === null) return err('missing_units_estimate', { field: 'totalEstimatedUnits' });
+  if (units !== null && (!Number.isSafeInteger(units) || units <= 0)) return err('invalid_total_units', { totalEstimatedUnits: units });
+  if (method === asset.depreciation_method && life === asset.useful_life_months && rate === asset.declining_rate_bp && units === asset.total_estimated_units && start === asset.depreciation_start_date) {
     return err('invalid_input', { reason: 'nothing_changes' });
   }
+  // Before the first charge nothing went by the old terms, so the new ones simply count from the start.
+  const inUse = asset.last_depreciation_period !== null || asset.accumulated_depr_rappen > 0;
+  const madeBefore = unitsBefore(ctx, asset);
+  const unitsCorrected =
+    method === 'units_of_production' && madeBefore !== null && (asset.units_corrected === 1 || (inUse && (units !== asset.total_estimated_units || method !== asset.depreciation_method)));
+  if (units !== null && madeBefore !== null && inUse) {
+    const unitsMade = madeBefore + unitsOnLines(ctx, asset.id).units;
+    // A total below what was already made leaves nothing to spread the rest over: it would stand on the books for good.
+    if (unitsCorrected && units <= unitsMade) return err('invalid_total_units', { totalEstimatedUnits: units, unitsMade, reason: 'already_made' });
+  }
+  const lifeFrom = lifeFromOf(ctx, { ...asset, charge_from: chargeFrom, depreciation_start_date: start }, method, stated !== null);
+  if (lifeFrom !== null && typeof lifeFrom === 'object') return lifeFrom;
   return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'asset_method_change', () => {
     const id = ctx.ids.next('amchg');
     ctx.store.db
       .prepare(
         `INSERT INTO asset_method_change (id, workspace_id, asset_id, effective_period, old_method, new_method,
            old_useful_life_months, new_useful_life_months, old_declining_rate_bp, new_declining_rate_bp, reason,
-           created_at, created_by, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           created_at, created_by, idempotency_key, old_total_estimated_units, new_total_estimated_units,
+           old_depreciation_start_date, new_depreciation_start_date)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, ctx.workspaceId, asset.id, effective, asset.depreciation_method, method, asset.useful_life_months, method === 'none' ? null : life, asset.declining_rate_bp, rate, reason, ctx.clock.now(), ctx.actor, key);
-    // A straight-line asset counts its remaining life from what is left; a fully depreciated asset
+      .run(id, ctx.workspaceId, asset.id, effective, asset.depreciation_method, method, asset.useful_life_months, method === 'none' ? null : life, asset.declining_rate_bp, rate, reason, ctx.clock.now(), ctx.actor, key, asset.total_estimated_units, units, asset.depreciation_start_date, start);
+    // A straight-line asset spreads what is left over the months left of its new life; a fully depreciated asset
     // that gets a longer life is not reopened here (its book value is at residual already).
     ctx.store.db
-      .prepare('UPDATE asset SET depreciation_method = ?, useful_life_months = ?, declining_rate_bp = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(method, method === 'none' ? null : life, rate, ctx.clock.now(), ctx.workspaceId, asset.id);
+      .prepare('UPDATE asset SET depreciation_method = ?, useful_life_months = ?, declining_rate_bp = ?, total_estimated_units = ?, units_made_before = ?, depreciation_start_date = ?, units_corrected = ?, life_from = ?, charge_from = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
+      .run(method, method === 'none' ? null : life, rate, units, madeBefore, start, unitsCorrected ? 1 : null, lifeFrom, chargeFrom, ctx.clock.now(), ctx.workspaceId, asset.id);
     ctx.audit.record({ entityKind: 'asset', entityId: asset.id, action: 'method_change', actor: ctx.actor, at: ctx.clock.now() });
     return ok({
-      change: { id, assetId: asset.id, effectivePeriod: effective, oldMethod: asset.depreciation_method, newMethod: method, oldUsefulLifeMonths: asset.useful_life_months, newUsefulLifeMonths: method === 'none' ? null : life, oldDecliningRateBp: asset.declining_rate_bp, newDecliningRateBp: rate, reason },
+      change: { id, assetId: asset.id, effectivePeriod: effective, oldMethod: asset.depreciation_method, newMethod: method, oldUsefulLifeMonths: asset.useful_life_months, newUsefulLifeMonths: method === 'none' ? null : life, oldDecliningRateBp: asset.declining_rate_bp, newDecliningRateBp: rate, oldTotalEstimatedUnits: asset.total_estimated_units, newTotalEstimatedUnits: units, oldDepreciationStartDate: asset.depreciation_start_date, newDepreciationStartDate: start, reason },
       // OR 959c Abs. 1 Ziff. 1: a change of valuation principle belongs in the Anhang.
       anhangNote: true,
     });
@@ -300,7 +384,7 @@ export function assetMethodChangeList(ctx: WorkspaceContext, input: { assetId?: 
     .prepare(`SELECT * FROM asset_method_change WHERE workspace_id = ?${typeof input.assetId === 'string' ? ' AND asset_id = ?' : ''} ORDER BY created_at, id`)
     .all(...[ctx.workspaceId, ...(typeof input.assetId === 'string' ? [input.assetId] : [])]) as Record<string, unknown>[];
   return ok({
-    changes: rows.map((r) => ({ id: r.id, assetId: r.asset_id, effectivePeriod: r.effective_period, oldMethod: r.old_method, newMethod: r.new_method, oldUsefulLifeMonths: r.old_useful_life_months, newUsefulLifeMonths: r.new_useful_life_months, oldDecliningRateBp: r.old_declining_rate_bp, newDecliningRateBp: r.new_declining_rate_bp, reason: r.reason, createdAt: r.created_at })),
+    changes: rows.map((r) => ({ id: r.id, assetId: r.asset_id, effectivePeriod: r.effective_period, oldMethod: r.old_method, newMethod: r.new_method, oldUsefulLifeMonths: r.old_useful_life_months, newUsefulLifeMonths: r.new_useful_life_months, oldDecliningRateBp: r.old_declining_rate_bp, newDecliningRateBp: r.new_declining_rate_bp, oldTotalEstimatedUnits: r.old_total_estimated_units ?? null, newTotalEstimatedUnits: r.new_total_estimated_units ?? null, oldDepreciationStartDate: r.old_depreciation_start_date ?? null, newDepreciationStartDate: r.new_depreciation_start_date ?? null, reason: r.reason, createdAt: r.created_at })),
   });
 }
 
@@ -340,6 +424,7 @@ export function assetSplit(ctx: WorkspaceContext, input: SplitInput): Result {
   const share = (v: number) => Math.round((v * part) / asset.acquisition_cost_rappen);
   const accumPart = share(asset.accumulated_depr_rappen);
   const residualPart = share(asset.residual_value_rappen);
+  const shiftPart = share(asset.year_shift_rappen ?? 0);
   const name = typeof input.name === 'string' && input.name.trim().length > 0 ? input.name.trim() : `${asset.name} (Teil)`;
   return guarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, key, 'asset_split', () => {
@@ -352,9 +437,11 @@ export function assetSplit(ctx: WorkspaceContext, input: SplitInput): Result {
         seq += 1;
         number = `FA-${String(seq).padStart(4, '0')}`;
       }
+      // The base of both parts moves: what is behind the asset is stored against the old one first (termsBasis.ts).
+      keepBasis(ctx, asset.id);
       // The new asset copies the baseline (accounts, method, life, start) of the original.
       const cols = ctx.store.db.prepare('PRAGMA table_info(asset)').all() as { name: string }[];
-      const copy = cols.map((c) => c.name).filter((c) => !['id', 'number', 'name', 'acquisition_cost_rappen', 'residual_value_rappen', 'accumulated_depr_rappen', 'net_book_value_rappen', 'created_at', 'updated_at', 'created_by', 'description', 'barcode', 'serial_number'].includes(c));
+      const copy = cols.map((c) => c.name).filter((c) => !['id', 'number', 'name', 'acquisition_cost_rappen', 'residual_value_rappen', 'accumulated_depr_rappen', 'net_book_value_rappen', 'created_at', 'updated_at', 'created_by', 'description', 'barcode', 'serial_number', 'units_made_before'].includes(c));
       ctx.store.db
         .prepare(
           `INSERT INTO asset (id, number, name, acquisition_cost_rappen, residual_value_rappen, accumulated_depr_rappen,
@@ -362,6 +449,14 @@ export function assetSplit(ctx: WorkspaceContext, input: SplitInput): Result {
            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${copy.join(', ')} FROM asset WHERE workspace_id = ? AND id = ?`,
         )
         .run(newId, number, name, part, residualPart, accumPart, part - accumPart, now, now, ctx.actor, ctx.workspaceId, asset.id);
+      carryBasis(ctx, asset, newId);
+      // anlagen-4: the part serves the cost centres the asset serves.
+      carryShares(ctx, asset.id, newId, date);
+      if (asset.year_shift_rappen !== null) {
+        const shift = ctx.store.db.prepare('UPDATE asset SET year_shift_rappen = ? WHERE workspace_id = ? AND id = ?');
+        shift.run(shiftPart, ctx.workspaceId, newId);
+        shift.run(asset.year_shift_rappen - shiftPart, ctx.workspaceId, asset.id);
+      }
       const lines: { account: string; debit?: number; credit?: number }[] = [
         { account: asset.gl_asset_account_id, debit: part },
         { account: asset.gl_asset_account_id, credit: part },
@@ -369,7 +464,7 @@ export function assetSplit(ctx: WorkspaceContext, input: SplitInput): Result {
       if (accumPart > 0) {
         lines.push({ account: asset.gl_accum_depr_account_id, debit: accumPart }, { account: asset.gl_accum_depr_account_id, credit: accumPart });
       }
-      const posted = postEntry(ctx, {
+      const posted = postEvent(ctx, 'asset split', {
         date,
         source: 'asset_acquisition',
         description: `Aufteilung ${asset.number} in ${number}: ${reason}`,

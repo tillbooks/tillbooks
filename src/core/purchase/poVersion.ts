@@ -11,11 +11,13 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { placeName, placeOf } from './linePlaces.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { readPo, readPoLines, poNotFound } from './poShared.js';
 import type { PoRow, PoLineRow } from './poShared.js';
 import { lineMoneyOf } from './poLineMath.js';
+import { termsRuleAnswer } from '../setup/paymentTerms.js';
 
 const READ_CAP = 'read_master_data';
 
@@ -54,6 +56,8 @@ export interface HeaderSnapshot {
   deliverToText?: string | null;
   incoterm?: string | null;
   paymentTermsDays?: number | null;
+  /** How those days are counted (A00 §12); absent is plain days. */
+  paymentTermsRule?: string;
   headerText?: string | null;
   footerText?: string | null;
 }
@@ -68,6 +72,8 @@ export interface LineSnapshot {
   unitPriceBaseRappen: number;
   taxCode: string | null;
   projectId: string | null;
+  /** D354: absent on a line that goes where the order goes. */
+  locationId?: string | null;
   receivedQty: number;
   billedQty: number;
   sort: number;
@@ -77,6 +83,9 @@ export interface LineSnapshot {
   priceUnit?: number;
   lineTotalRappen?: number;
   lineTotalBaseRappen?: number;
+  // ek-line-unit: the unit the quantity and the price count in (absent in a version frozen before it was kept).
+  purchaseUnit?: string | null;
+  purchaseFactor?: number | null;
 }
 
 export function headerSnapshotOf(po: PoRow): HeaderSnapshot {
@@ -88,6 +97,7 @@ export function headerSnapshotOf(po: PoRow): HeaderSnapshot {
       deliver_to_text: string | null;
       incoterm: string | null;
       payment_terms_days: number | null;
+      payment_terms_rule: string | null;
       header_text: string | null;
       footer_text: string | null;
     }>;
@@ -110,6 +120,7 @@ export function headerSnapshotOf(po: PoRow): HeaderSnapshot {
     deliverToText: d.deliver_to_text ?? null,
     incoterm: d.incoterm ?? null,
     paymentTermsDays: d.payment_terms_days ?? null,
+    ...termsRuleAnswer('paymentTermsRule', d.payment_terms_rule),
     headerText: d.header_text ?? null,
     footerText: d.footer_text ?? null,
   };
@@ -129,6 +140,10 @@ export function lineSnapshotsOf(lines: PoLineRow[]): LineSnapshot[] {
     receivedQty: l.received_qty,
     billedQty: l.billed_qty,
     sort: l.sort,
+    purchaseUnit: (l as PoLineRow & { purchase_unit?: string | null }).purchase_unit ?? null,
+    purchaseFactor: (l as PoLineRow & { purchase_factor?: number | null }).purchase_factor ?? null,
+    // D354 buy-places: only on a line that names a place.
+    ...(placeOf(l) === null ? {} : { locationId: placeOf(l) }),
   }));
 }
 
@@ -272,7 +287,7 @@ export function poVersionGet(ctx: WorkspaceContext, input: { versionId?: string 
   });
 }
 
-const DIFF_HEADER_FIELDS: readonly (keyof HeaderSnapshot)[] = ['status', 'revision', 'currency', 'totalRappen', 'totalBaseRappen', 'fxRate', 'expectedOn', 'note', 'supplierReference', 'confirmedDeliveryOn', 'deliverToText', 'incoterm', 'paymentTermsDays', 'headerText', 'footerText'];
+const DIFF_HEADER_FIELDS: readonly (keyof HeaderSnapshot)[] = ['status', 'revision', 'currency', 'totalRappen', 'totalBaseRappen', 'fxRate', 'expectedOn', 'note', 'supplierReference', 'confirmedDeliveryOn', 'deliverToText', 'incoterm', 'paymentTermsDays', 'paymentTermsRule', 'headerText', 'footerText'];
 const DIFF_LINE_FIELDS: readonly (keyof LineSnapshot)[] = ['itemId', 'description', 'qty', 'unitPriceRappen', 'taxCode', 'qtyMilli', 'unitPriceMicro', 'priceUnit', 'lineTotalRappen'];
 
 /**
@@ -292,25 +307,34 @@ export function poVersionDiff(ctx: WorkspaceContext, input: { fromVersionId?: st
   if (to === undefined) return err('not_found', { versionId: toId });
   if (from.po_id !== to.po_id) return err('invalid_reference', { reason: 'versions_of_different_pos' });
 
-  const fromHeader = JSON.parse(from.header_snapshot) as HeaderSnapshot;
-  const toHeader = JSON.parse(to.header_snapshot) as HeaderSnapshot;
+  // A version names a terms rule only when it is not plain days, so absent IS plain days here, never "not stored".
+  const headerOf = (snapshot: string): HeaderSnapshot => ({ paymentTermsRule: 'days', ...(JSON.parse(snapshot) as HeaderSnapshot) });
+  const fromHeader = headerOf(from.header_snapshot);
+  const toHeader = headerOf(to.header_snapshot);
   const headerChanges = DIFF_HEADER_FIELDS.filter((f) => fromHeader[f] !== undefined && toHeader[f] !== undefined && fromHeader[f] !== toHeader[f]).map((f) => ({ field: f, from: fromHeader[f], to: toHeader[f] }));
 
   const fromLines = new Map((JSON.parse(from.lines_snapshot) as LineSnapshot[]).map((l) => [l.poLineId, l]));
   const toLines = new Map((JSON.parse(to.lines_snapshot) as LineSnapshot[]).map((l) => [l.poLineId, l]));
+  // D354 buy-places: a changed place reads as its name; a line without one has nothing to say.
+  const placeChange = (a: LineSnapshot | undefined, b: LineSnapshot | undefined) => {
+    const was = a?.locationId ?? null;
+    const is = b?.locationId ?? null;
+    return was === is ? [] : [{ field: 'place', from: placeName(ctx, was), to: placeName(ctx, is) }];
+  };
   const lineDiffs: { poLineId: string; op: 'added' | 'removed' | 'changed'; changes: { field: string; from: unknown; to: unknown }[] }[] = [];
   for (const [id, toLine] of toLines) {
     const fromLine = fromLines.get(id);
     if (fromLine === undefined) {
-      lineDiffs.push({ poLineId: id, op: 'added', changes: DIFF_LINE_FIELDS.map((f) => ({ field: f, from: null, to: toLine[f] })) });
+      lineDiffs.push({ poLineId: id, op: 'added', changes: [...DIFF_LINE_FIELDS.map((f) => ({ field: f, from: null, to: toLine[f] as unknown })), ...placeChange(undefined, toLine)] });
     } else {
       // A field a pre-D236 version never stored (undefined) is not a change.
-      const changes = DIFF_LINE_FIELDS.filter((f) => fromLine[f] !== undefined && toLine[f] !== undefined && fromLine[f] !== toLine[f]).map((f) => ({ field: f, from: fromLine[f], to: toLine[f] }));
+      const changes: { field: string; from: unknown; to: unknown }[] = DIFF_LINE_FIELDS.filter((f) => fromLine[f] !== undefined && toLine[f] !== undefined && fromLine[f] !== toLine[f]).map((f) => ({ field: f, from: fromLine[f], to: toLine[f] }));
+      changes.push(...placeChange(fromLine, toLine));
       if (changes.length > 0) lineDiffs.push({ poLineId: id, op: 'changed', changes });
     }
   }
   for (const [id, fromLine] of fromLines) {
-    if (!toLines.has(id)) lineDiffs.push({ poLineId: id, op: 'removed', changes: DIFF_LINE_FIELDS.map((f) => ({ field: f, from: fromLine[f], to: null })) });
+    if (!toLines.has(id)) lineDiffs.push({ poLineId: id, op: 'removed', changes: [...DIFF_LINE_FIELDS.map((f) => ({ field: f, from: fromLine[f] as unknown, to: null })), ...placeChange(fromLine, undefined)] });
   }
 
   return ok({

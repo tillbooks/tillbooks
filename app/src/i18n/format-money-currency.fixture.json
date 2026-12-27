@@ -12,13 +12,17 @@
     "vatMethod": null,
     "vatAccounting": null,
     "creditorName": null,
+    "invoiceNameFollows": false,
     "creditorAddress": null,
+    "addressVersion": "9a865f4c11eaf9ed374b3cc9",
     "creditorIban": null,
     "uid": null,
     "mwstNo": null,
     "defaultPaymentTermsDays": 30,
     "createdAt": "2026-07-16T00:00:00.000Z",
-    "ledgerLocked": true
+    "ledgerLocked": true,
+    "changeCount": 0,
+    "customFields": []
   },
   "entry": {
     "id": "entry_1",

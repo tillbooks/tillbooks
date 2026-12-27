@@ -51,3 +51,9 @@
 .error-actions .error-retry {
   margin-top: 0;
 }
+
+/* A page whose head and card stand without a gap of their own: the padlock keeps the distance it has everywhere else, and
+   its upper edge is not under the sticky head. */
+:is(.journal-page, .rv, .settings-main) > .surface-header + .state-panel {
+  margin-top: var(--t-space-2);
+}

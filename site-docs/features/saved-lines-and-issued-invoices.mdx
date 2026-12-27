@@ -1,0 +1,59 @@
+---
+title: "Saved lines and changes to issued invoices"
+description: "Keep a group of lines under a name and add it to any draft, and correct a customer reference on an invoice that is already out."
+---
+
+Both are on the page of a document in the Studio, and your agent reaches them over MCP. Renaming a saved set,
+deleting it or giving it to one customer goes through your agent for now.
+
+## Saved lines
+
+Some lines go into every second quote. Save them once under a name, and the next draft gets them in one step.
+
+`line_set_save` keeps the lines you choose from a quote, an order or an invoice, or lines you write out
+yourself. Items, quantities, units, texts, VAT codes, headings, subtotals, page breaks and free lines are
+kept. Dates, order links and billed hours are not, because they belong to one document.
+
+A set can name a customer. `line_sets_list` then shows that customer's sets first, and you can still add any
+set to any draft.
+
+To add one, call `document_edit` with `saved_lines_add` on a draft quote, order or invoice. The history of the
+draft gets one entry, and one undo takes it back. A sales order has its own verb, `sales_order_add_line_set`.
+It has no headings or texts either, so a set that contains some is refused until you say `withoutTexts`.
+
+### Which price an item gets
+
+| Setting | Default | The other value |
+|---|---|---|
+| `documents.line_set_prices` Prices of saved lines | `current`: priced again for this customer, day and quantity | `as_saved`: the price that was saved |
+
+One call can choose the other way with `prices`. A line without an item always keeps its saved price.
+
+### When something no longer fits
+
+A set is added whole or not at all. If an item was archived, its unit now holds a different number of pieces,
+or a VAT code is no longer in use, TILL adds nothing and names every such line (`line_set_not_addable`).
+
+## Correct a word on an issued invoice
+
+An issued invoice is closed. When only the customer's order number is wrong, a credit note plus a new invoice
+is a lot of work for one word.
+
+A person can switch on **Change the reference and note of an issued invoice**
+(`documents.edit_after_issue`, default `off`). `issued_document_edit` then changes three things on an issued
+invoice or credit note: the customer's reference, the title and the internal note.
+
+Everything else is refused by name (`field_fixed_at_issue`): customer, currency, dates, lines, amounts and
+VAT. For those you write a credit note.
+
+What you can rely on:
+
+- The booking, the stored PDF and the QR code stay byte for byte as you issued them.
+- Every change is a row of its own with the old value, the new value, the person, the day and the reason.
+  `get_document` shows them under `afterIssue`.
+- The paper stays as issued. If you want to send the corrected one, `document_sheet` with
+  `version: "current"` and `get_document` with `include: ["pdf_current"]` draw it with the new words and the
+  day of the change, under the same number and with the same amounts.
+- The search finds an invoice by its old and its new note.
+- A cancelled invoice cannot be changed.
+- Your agent proposes the change and you approve it, unless you set its level for issuing to automatic.

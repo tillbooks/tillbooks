@@ -54,6 +54,8 @@ export interface AssetRowDetailProps {
   onSplit?: () => void;
   /** Round 3 (new 6): Umbuchen in the head, present while the asset can move and the person may write. */
   onTransfer?: () => void;
+  /** The step «Kostenstellen» (26.12.2026), present only while `assets.cost_center_shares` is on. */
+  costCentersNode?: ReactNode;
 }
 
 type FactsInput = Pick<AssetRowDetailProps, 'asset' | 'categoryLabel' | 'locationLabel' | 'responsibleLabel' | 'costCenterLabel' | 'supplierLabel'>;
@@ -75,6 +77,8 @@ function assetFacts(props: FactsInput, t: ReturnType<typeof useT>, cal: ReturnTy
   add('assets.register.field.life', a.usefulLifeMonths === null ? null : String(a.usefulLifeMonths));
   add('assets.form.field.depreciationStart', a.depreciationStartDate === null ? null : cal.date(a.depreciationStartDate));
   add('assets.form.field.decliningRate', a.decliningRateBp === null ? null : String(a.decliningRateBp / 100));
+  add('assets.form.field.totalUnits', typeof a.totalEstimatedUnits === 'number' ? String(a.totalEstimatedUnits) : null);
+  add('assets.form.field.unitName', a.depreciationMethod === 'units_of_production' ? a.unitName : null);
   add('assets.form.field.residual', a.residualValueRappen > 0 ? money(a.residualValueRappen) : null);
   add('assets.form.field.location', props.locationLabel);
   add('assets.form.field.responsible', props.responsibleLabel);
@@ -142,7 +146,7 @@ export function AssetRowDetail(props: AssetRowDetailProps) {
   const a = props.asset;
   const facts = assetFacts(props, t, cal);
 
-  const parts = partsFor(a.status);
+  const parts = partsFor(a.status, props.costCentersNode !== undefined);
   const part = parts.includes(props.part) ? props.part : 'plan';
   const more = props.more ?? [];
 
@@ -170,7 +174,7 @@ export function AssetRowDetail(props: AssetRowDetailProps) {
           <span className="visually-hidden" id={partsId}>
             {t('assets.row.parts', { number: a.number })}
           </span>
-          <div className="fa-steps" role="group" aria-labelledby={partsId}>
+          <div className="fa-steps" role="group" aria-labelledby={partsId} data-tight={parts.length > 6 ? '' : undefined}>
             {parts.map((p) => (
               <button
                 key={p}
@@ -189,6 +193,8 @@ export function AssetRowDetail(props: AssetRowDetailProps) {
           <div className="fa-part" data-part={part}>
             {part === 'plan' ? (
               <AssetPlanPart workspaceId={props.workspaceId} assetId={a.id} status={a.status} nbvRappen={a.netBookValueRappen} />
+            ) : part === 'cc' ? (
+              props.costCentersNode
             ) : part === 'mnt' ? (
               <AssetMaintenancePart workspaceId={props.workspaceId} assetId={a.id} />
             ) : part === 'files' ? (
@@ -213,6 +219,7 @@ export interface AssetRecordViewProps extends FactsInput {
   onSplit?: () => void;
   onTransfer?: () => void;
   draftActs?: ReactNode;
+  costCentersNode?: ReactNode;
   /** The register-owned parts, all shown at once. */
   movNode: ReactNode;
   trfNode: ReactNode;
@@ -279,6 +286,7 @@ export function AssetRecordView(props: AssetRecordViewProps) {
       <MethodChangeHistory workspaceId={props.workspaceId} asset={a} />
       {props.draftActs}
       {section('plan', <AssetPlanPart workspaceId={props.workspaceId} assetId={a.id} status={a.status} nbvRappen={a.netBookValueRappen} curve />)}
+      {props.costCentersNode !== undefined && section('cc', props.costCentersNode)}
       {section('mov', props.movNode)}
       {parts.includes('trf') && section('trf', props.trfNode)}
       {section('mnt', <AssetMaintenancePart workspaceId={props.workspaceId} assetId={a.id} />)}

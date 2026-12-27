@@ -16,6 +16,8 @@
  * engine always answers both, so an agent and every Studio choice read the same figures.
  */
 
+import { comparesInPercent } from '../percentChange.js';
+
 export const COMPARE_MODES = ['previous_period', 'previous_year'] as const;
 export type CompareMode = (typeof COMPARE_MODES)[number];
 
@@ -112,7 +114,7 @@ function minIso(a: string, b: string): string {
   return a < b ? a : b;
 }
 
-/** A change in basis points against `base`: one division, one rounding; null against a zero base. */
+/** A change in basis points against `base`: one division, one rounding; null where a percentage says nothing. */
 export function changeBp(value: number, base: number): number | null {
-  return base === 0 ? null : Math.round(((value - base) * 10000) / Math.abs(base));
+  return !comparesInPercent(value, base) ? null : Math.round(((value - base) * 10000) / Math.abs(base));
 }

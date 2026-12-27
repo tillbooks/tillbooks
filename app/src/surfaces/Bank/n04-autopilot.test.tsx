@@ -86,6 +86,35 @@ describe('N04: the rule card autopilot', () => {
     fireEvent.click(sw);
     await waitFor(() => expect(calls.some((c) => c.action === 'revoke_rule_autobook')).toBe(true));
   });
+
+  it('a person types another limit beside the standing one; the rule is not switched off for it', async () => {
+    const calls: Call[] = [];
+    let changed = 0;
+    const answer = { now: ok() };
+    const refused = { status: 422, body: { ok: false, error: 'autobook_ceiling_above_earned', earnedMinor: 13485 } } as unknown as RestResponse;
+    wrap(async (action, input) => (calls.push({ action, input }), answer.now), <RuleAutopilotSwitch workspaceId="ws_test" candidate={{ ...base, grant: grant('active'), grantable: false }} offerAfter={10} onChanged={() => (changed += 1)} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Limite ändern' }));
+    const field = screen.getByRole('textbox', { name: 'Limite pro Zeile (CHF)' }) as HTMLInputElement;
+    expect(field.value).toBe('134.85');
+    fireEvent.change(field, { target: { value: '0' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(screen.getByRole('alert').textContent).toBe('Bitte einen Betrag über 0 eingeben');
+    answer.now = refused;
+    fireEvent.change(field, { target: { value: "1'200.50" } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/bis CHF\s?134\.85 verdient/));
+    answer.now = ok();
+    fireEvent.click(screen.getByRole('button', { name: 'Fertig' }));
+    await waitFor(() => expect(changed).toBe(1));
+    expect(calls.map((c) => [c.action, c.input['ceilingMinor']])).toEqual([['set_rule_autobook_ceiling', 120050], ['set_rule_autobook_ceiling', 120050]]);
+    expect(calls[0]?.input['idempotencyKey']).toBe(calls[1]?.input['idempotencyKey']);
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('no pen while the rule does not book on its own', () => {
+    wrap(async () => ok(), <RuleAutopilotSwitch workspaceId="ws_test" candidate={base} offerAfter={10} onChanged={() => undefined} />);
+    expect(screen.queryByRole('button', { name: 'Limite ändern' })).toBeNull();
+  });
 });
 
 describe('N04: Wiederholen on a Vorlage', () => {

@@ -19,6 +19,8 @@ import type { ActionDef, ActionInput, ApiDeps, JsonSchema } from './registry.js'
 import type { Result } from '../core/result.js';
 import { ok } from '../core/result.js';
 import { getDeliveryRuntime, TILL_VERSION } from './runtime-state.js';
+import { agentPresence, lastAgentOf } from './agent-presence.js';
+import { listWorkspaces, mayCreateCompany } from '../core/setup/workspace.js';
 import type { ActionKind } from './actionKind.js';
 
 export interface DeliveryActionHelpers {
@@ -39,6 +41,18 @@ function schemaGenerationOf(deps: ApiDeps): number {
 }
 
 /** The M00 verb, in append order (one entry). */
+/** The companies this caller may open, read only when something was made in one. */
+function visibleCompanies(deps: ApiDeps): (workspaceId: string) => boolean {
+  let ids: ReadonlySet<string> | null = null;
+  return (workspaceId) => {
+    if (ids === null) {
+      const answer = listWorkspaces(deps, { includeArchived: true });
+      ids = new Set(answer.ok ? (answer.workspaces as { workspaceId: string }[]).map((w) => w.workspaceId) : []);
+    }
+    return ids.has(workspaceId);
+  };
+}
+
 export function deliveryActions(h: DeliveryActionHelpers): readonly ActionDef[] {
   const { depsAction, depsSchema } = h;
 
@@ -46,7 +60,7 @@ export function deliveryActions(h: DeliveryActionHelpers): readonly ActionDef[] 
     depsAction(
       'delivery_status',
       'read',
-      'Inspect the running TILL delivery process: mode (up | mcp | serve | agent_session), version, the schema generation of the open database, the path of the open database file (dbPath, ":memory:" on an ephemeral run), the bound loopback host and port, whether the built Studio is served, and the local scheduler (enabled, last tick, next tick). Pre-workspace: it describes the process, not any tenant, so it takes no workspaceId. In agent_session mode your books run inside the agent runtime and residency is the runtime vendor, not your machine (M00 US-M00.6).',
+      'Inspect the running TILL delivery process: mode (up | mcp | serve | agent_session), version, the schema generation of the open database, the path of the open database file (dbPath, ":memory:" on an ephemeral run), the bound loopback host and port, whether the built Studio is served, the local scheduler (enabled, last tick, next tick), and agent: the local agent that last spoke to this process ({ client, lastSeenAt, made }) or null, lastAgent: the agent that last worked in your companies within 30 days, by any process ({ client, lastSeenAt }) or null, and mayCreateCompany: whether create_workspace would let this caller in (false only for a served person no company here has let in). Pre-workspace: it describes the process, not any tenant, so it takes no workspaceId. In agent_session mode your books run inside the agent runtime and residency is the runtime vendor, not your machine (M00 US-M00.6).',
       depsSchema({}, []),
       (deps) => {
         const rt = getDeliveryRuntime();
@@ -69,6 +83,11 @@ export function deliveryActions(h: DeliveryActionHelpers): readonly ActionDef[] 
           },
           // D166 point 8: the adopted book this `till up` could not open ({ path, reason }), or null.
           adoptedBookUnavailable: rt.adoptedBookUnavailable,
+          // The first start (pick of 23.12.2026): the local agent that spoke to this process, and what it set up.
+          agent: deps.identitySource === 'served_subject' ? null : agentPresence(deps.store, visibleCompanies(deps)),
+          // The agent that last worked in the caller's companies, by any door (the agent panel hands a question to its app).
+          lastAgent: deps.identitySource === 'served_subject' ? null : lastAgentOf(deps.store, deps.clock.now(), visibleCompanies(deps)),
+          mayCreateCompany: mayCreateCompany(deps),
         });
       },
     ),

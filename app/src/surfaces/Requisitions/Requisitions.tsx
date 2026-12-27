@@ -26,17 +26,22 @@
  * overflow (K-08); the inputs are the shared `.field` (K-15); dates read TT.MM.JJJJ (K-38); a failed read
  * says so (K-35).
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { formatMoney, useT } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied } from '../../components/states';
 import { refusalText } from '../../components/states/refusalText';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
+import { SignedAmount } from '../../components/SignedAmount';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { Segmented } from '../../components/Segmented';
@@ -46,6 +51,7 @@ import { useMemberNames, ActorLabel } from '../../lib/useMemberNames';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
 import { DetailDrawer } from '../../components/DetailDrawer';
+import { OrderAdviceHead, useOrderAdvice } from '../Purchasing/OrderAdvice';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Provenance } from '../../components/Provenance';
 import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
@@ -56,10 +62,10 @@ import { SavedViewPicker, type SavedViewDto } from '../Customization/SavedViewPi
 import { EntityOwnFields } from '../Customization/EntityOwnFields';
 import { Reorder } from './Reorder';
 import { Rfq } from './Rfq';
-import { usePref } from '../../lib/prefs';
+import { purchaseOrderHref } from '../../lib/addresses';
 import { PageViewMenu } from '../../components/PageViewMenu';
-import { chosenList, ListColumnChips } from '../../components/PrefChips';
-import { REQ_LIST_COLUMNS, REQ_LIST_COLUMNS_DEFAULT } from '../../../../src/core/customization/prefDefs/purchasing.js';
+import { REQ_LIST_COLUMNS } from '../../../../src/core/customization/prefDefs/purchasing.js';
+import { unitWord } from '../Items/page/itemFields';
 import './Requisitions.css';
 
 // The estimate currencies a requisition offers, the same as the order it becomes (Purchasing.tsx); the engine takes any
@@ -91,6 +97,8 @@ type Tab = (typeof TABS)[number];
 const newKey = () => crypto.randomUUID();
 /** K-71: the shared `formatMoney`, in the requisition's own currency (CHF when it carries none). */
 const money = (rappen: number, currency = 'CHF'): string => formatMoney(rappen, currency);
+/** An amount nobody knows says so: never 0.00. */
+const moneyOr = (missing: string, rappen: number | null, currency?: string): string => (rappen === null ? missing : money(rappen, currency));
 /** Milli-units are the engine quantity scale (1000 = one whole unit); the UI works in units. */
 const MILLI = 1000;
 
@@ -101,8 +109,11 @@ interface Line {
   description: string;
   qtyMilli: number;
   uom: string | null;
-  estimatedUnitCostRappen: number;
-  estimatedTotalRappen: number;
+  /** Null while nobody has a price for the line; 0 is a free sample. */
+  estimatedUnitCostRappen: number | null;
+  estimatedTotalRappen: number | null;
+  /** What the line will order (D02 7b): 10 pieces needed are 1 Palette of 144. Null on a line that orders as it reads. */
+  order: { orderQty: number; purchaseQty: number | null; purchaseUnit: string | null; purchaseFactor: number | null } | null;
   preferredSupplierId: string | null;
   convertedQtyMilli: number;
   openQtyMilli: number;
@@ -133,7 +144,7 @@ interface Requisition {
   currency: string;
   costCenterId: string | null;
   projectId: string | null;
-  totalEstimatedRappen: number;
+  totalEstimatedRappen: number | null;
   lines: Line[];
   approvalEvents: ApprovalEvent[];
   conversions: Conversion[];
@@ -149,7 +160,7 @@ interface PendingTask {
   requesterId: string;
   neededBy: string;
   urgency: string;
-  totalEstimatedRappen: number;
+  totalEstimatedRappen: number | null;
   currency: string;
 }
 
@@ -159,6 +170,7 @@ function str(v: unknown, fallback = ''): string {
 function num(v: unknown): number {
   return typeof v === 'number' ? v : 0;
 }
+const numOrNull = (v: unknown): number | null => (typeof v === 'number' ? v : null);
 const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 
 function parseSummaries(body: unknown): Requisition[] | null {
@@ -180,13 +192,34 @@ function parseSummaries(body: unknown): Requisition[] | null {
       currency: str(r.currency, 'CHF'),
       costCenterId: strOrNull(r.costCenterId),
       projectId: strOrNull(r.projectId),
-      totalEstimatedRappen: num(r.totalEstimatedRappen),
+      totalEstimatedRappen: numOrNull(r.totalEstimatedRappen),
       lines: [],
       approvalEvents: [],
       conversions: [],
     });
   }
   return out;
+}
+
+function parseOrder(raw: unknown): Line['order'] {
+  if (raw === null || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  return {
+    orderQty: num(o.orderQty),
+    purchaseQty: typeof o.purchaseQty === 'number' ? o.purchaseQty : null,
+    purchaseUnit: strOrNull(o.purchaseUnit),
+    purchaseFactor: typeof o.purchaseFactor === 'number' ? o.purchaseFactor : null,
+  };
+}
+
+/** Need and order in one cell: `10 Stück → 1 Palette (144)`; only the need where the order is the same. `unit`: the line's own, else the item's. */
+function needAndOrder(l: Line, unit: string): string {
+  const need = `${l.qtyMilli / MILLI} ${unit}`.trim();
+  if (l.order === null) return need;
+  const { orderQty, purchaseQty, purchaseUnit, purchaseFactor } = l.order;
+  if (purchaseUnit === null) return orderQty === l.qtyMilli / MILLI ? need : `${need} → ${orderQty}`;
+  const order = `${purchaseQty} ${purchaseUnit} (${purchaseFactor})`;
+  return need === `${purchaseQty} ${purchaseUnit}` ? order : `${need} → ${order}`;
 }
 
 function parseLine(raw: unknown): Line | null {
@@ -200,8 +233,9 @@ function parseLine(raw: unknown): Line | null {
     description: str(l.description),
     qtyMilli: num(l.qtyMilli),
     uom: strOrNull(l.uom),
-    estimatedUnitCostRappen: num(l.estimatedUnitCostRappen),
-    estimatedTotalRappen: num(l.estimatedTotalRappen),
+    estimatedUnitCostRappen: numOrNull(l.estimatedUnitCostRappen),
+    estimatedTotalRappen: numOrNull(l.estimatedTotalRappen),
+    order: parseOrder(l.order),
     preferredSupplierId: typeof l.preferredSupplierId === 'string' ? l.preferredSupplierId : null,
     convertedQtyMilli: num(l.convertedQtyMilli),
     openQtyMilli: num(l.openQtyMilli),
@@ -261,12 +295,14 @@ function parseTasks(body: unknown): PendingTask[] {
       requesterId: str(r.requesterId),
       neededBy: str(r.neededBy),
       urgency: str(r.urgency, 'normal'),
-      totalEstimatedRappen: num(r.totalEstimatedRappen),
+      totalEstimatedRappen: numOrNull(r.totalEstimatedRappen),
       currency: str(r.currency, 'CHF'),
     }));
 }
 
 interface DraftLine {
+  /** The stored line this row was read from: it keeps the size of its unit. Absent on a new row, which is sent as `null`. */
+  id?: string;
   itemId: string;
   description: string;
   qty: string;
@@ -316,11 +352,12 @@ function draftOf(r: Requisition): Draft {
       r.lines.length === 0
         ? [{ ...EMPTY_LINE }]
         : r.lines.map((l) => ({
+            id: l.id,
             itemId: l.itemId ?? '',
             description: l.description,
             qty: String(l.qtyMilli / MILLI),
             uom: l.uom ?? '',
-            unitCost: l.estimatedUnitCostRappen === 0 ? '' : (l.estimatedUnitCostRappen / 100).toFixed(2),
+            unitCost: l.estimatedUnitCostRappen === null ? '' : (l.estimatedUnitCostRappen / 100).toFixed(2),
             supplierId: l.preferredSupplierId ?? '',
             taxCode: l.taxCode ?? '',
           })),
@@ -334,13 +371,13 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
   const memberNames = useMemberNames();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const navigate = useNavigate();
-  // D236 ek-list-columns (`requisitions.columns`): the person's optional columns, in their order.
-  const [columnsPref] = usePref<string[]>('requisitions.columns');
-
   const [rows, setRows] = useState<Requisition[]>([]);
   const [items, setItems] = useState<NamedRow[]>([]);
+  const [itemUnits, setItemUnits] = useState<ReadonlyMap<string, string | null>>(new Map());
+  /** A quantity without a unit of its own counts in the item's main unit. */
+  const unitOf = (l: Line): string => l.uom ?? unitWord(t, l.itemId === null ? null : itemUnits.get(l.itemId));
   const [vendors, setVendors] = useState<NamedRow[]>([]);
   const [costCenters, setCostCenters] = useState<NamedRow[]>([]);
   const [projects, setProjects] = useState<NamedRow[]>([]);
@@ -354,8 +391,20 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
   const [denied, setDenied] = useState(false);
   const [writeError, setWriteError] = useState<Err | null>(null);
   const [drawer, setDrawer] = useState<'closed' | 'create'>('closed');
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  // Only the new request is kept; a stored draft being corrected starts from its own values.
+  const kept = useKeptForm(workspaceId, 'requisitions.new', { onAct: () => setWriteError(null) });
+  const [newDraft, setNewDraft] = useKept<Draft>(kept, 'draft', EMPTY_DRAFT);
+  const [editDraft, setEditDraft] = useState<Draft | null>(null);
+  const draft = editDraft ?? newDraft;
+  const setDraft = useCallback(
+    (next: Draft | ((d: Draft) => Draft)) => {
+      if (editDraft === null) setNewDraft(next);
+      else setEditDraft((d) => (d === null || typeof next !== 'function' ? (next as Draft) : next(d)));
+    },
+    [editDraft, setNewDraft],
+  );
   const [detail, setDetail] = useState<Requisition | null>(null);
+  const advice = useOrderAdvice(workspaceId, detail !== null && detail.neededBy !== '' && detail.lines.some((l) => l.openQtyMilli > 0) ? { requisitionId: detail.id } : null, { fresh: detail });
   const [decisionText, setDecisionText] = useState('');
   const [converting, setConverting] = useState(false);
   const [convertQty, setConvertQty] = useState<Record<string, string>>({});
@@ -416,6 +465,7 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
     setRows(parsed);
     // The side reads degrade honestly: a refused one leaves its control out, the list intact.
     if (!isErr(its.body)) setItems(parseNamed(its.body, 'items', (r) => `${str(r.name)}`));
+    if (!isErr(its.body)) setItemUnits(new Map(((its.body as { items?: { id: string; unit?: string | null }[] }).items ?? []).map((i) => [i.id, i.unit ?? null])));
     if (!isErr(vends.body)) setVendors(parseNamed(vends.body, 'contacts', (r) => `${str(r.name)}`));
     if (!isErr(ccs.body)) setCostCenters(parseNamed(ccs.body, 'costCenters', (r) => `${str(r.code)} ${str(r.name)}`));
     if (!isErr(projs.body)) setProjects(parseNamed(projs.body, 'projects', (r) => `${str(r.code)} ${str(r.name)}`.trim()));
@@ -472,20 +522,84 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
   );
 
   const [search, setSearch] = useState('');
-  const visible = useMemo(() => {
-    const open = showAll ? rows : rows.filter((r) => r.status === 'draft' || r.status === 'pending_approval' || r.status === 'approved');
-    const needle = search.trim().toLowerCase();
-    return needle === '' ? open : open.filter((r) => `${r.number} ${r.description ?? ''}`.toLowerCase().includes(needle));
-  }, [rows, showAll, search]);
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback(
+    (r: Requisition) => (showAll || r.status === 'draft' || r.status === 'pending_approval' || r.status === 'approved') && (needle === '' || `${r.number} ${r.description ?? ''}`.toLowerCase().includes(needle)),
+    [showAll, needle],
+  );
+
+  // The columns both lists share: who asks, by when, how urgent and the estimate.
+  const shared = useMemo(
+    () =>
+      <Row extends { number: string; requesterId: string; neededBy: string; urgency: string; totalEstimatedRappen: number | null; currency: string }>(): Record<'number' | 'requester' | 'neededBy' | 'urgency' | 'total', TableColumn<Row>> => ({
+        number: { key: 'number', name: true, header: t('requisitions.col.number'), render: (r) => <span className="req-code">{r.number}</span> },
+        requester: {
+          key: 'requester',
+          header: t('requisitions.col.requester'),
+          value: (r) => memberNames.resolve(r.requesterId).label,
+          render: (r) => {
+            const actor = memberNames.resolve(r.requesterId);
+            return <ActorLabel actor={actor} tooltip={t('requisitions.requesterTooltip', { id: actor.id })} />;
+          },
+        },
+        neededBy: { key: 'neededBy', header: t('requisitions.col.neededBy'), kind: 'date', value: (r) => r.neededBy, render: (r) => (r.neededBy ? formatCalendar(r.neededBy) : '') },
+        urgency: { key: 'urgency', header: t('requisitions.col.urgency'), kind: 'category', value: (r) => t(`requisitions.urgency.${r.urgency}`), order: (r) => (URGENCIES as readonly string[]).indexOf(r.urgency) },
+        total: {
+          key: 'total',
+          header: t('requisitions.col.total'),
+          kind: 'amount',
+          value: (r) => (r.totalEstimatedRappen === null ? null : { minor: r.totalEstimatedRappen, currency: r.currency }),
+          render: (r) => (r.totalEstimatedRappen === null ? t('states.priceMissing') : <SignedAmount minor={r.totalEstimatedRappen} currency={r.currency} plus={false} spaced />),
+        },
+      }),
+    [t, memberNames],
+  );
+  // D236 ek-list-columns (`requisitions.columns`): the number and the status always, the rest in the person's order.
+  const columns = useMemo<TableColumn<Requisition>[]>(() => {
+    const c = shared<Requisition>();
+    return [
+      c.number,
+      {
+        key: 'status',
+        header: t('requisitions.col.status'),
+        kind: 'status',
+        value: (r) => t(`requisitions.status.${r.status}`),
+        render: (r) => <Status kind={STATUS_KIND[r.status] ?? 'neutral'} label={t(`requisitions.status.${r.status}`)} />,
+      },
+      c.requester,
+      c.neededBy,
+      c.urgency,
+      c.total,
+      { key: 'description', header: t('requisitions.col.description'), value: (r) => r.description },
+      { key: 'lines', header: t('requisitions.col.lines'), kind: 'number', value: (r) => (Array.isArray(r.lines) ? r.lines.length : null) },
+    ];
+  }, [shared, t]);
+  const taskColumns = useMemo<TableColumn<PendingTask>[]>(() => {
+    const c = shared<PendingTask>();
+    return [c.number, c.requester, c.neededBy, c.urgency, c.total];
+  }, [shared]);
+  // Only the list on screen offers its columns in the page's gear.
+  const list = useTableList<Requisition>({
+    id: 'requisitions',
+    name: t('requisitions.tab.list'),
+    columns,
+    rows,
+    rowKey: (r) => r.id,
+    loads: 'all',
+    keep,
+    choice: { pref: 'requisitions.columns', of: REQ_LIST_COLUMNS },
+    configurable: tab === 'list',
+  });
+  const taskList = useTableList<PendingTask>({ id: 'requisition-tasks', name: t('requisitions.tab.inbox'), columns: taskColumns, rows: tasks, rowKey: (r) => r.taskId, loads: 'all', configurable: tab === 'inbox' });
 
   const openCreate = () => {
     setWriteError(null);
-    setDraft(EMPTY_DRAFT);
+    setEditDraft(null);
     setDrawer('create');
   };
   const openEdit = (r: Requisition) => {
     setWriteError(null);
-    setDraft(draftOf(r));
+    setEditDraft(draftOf(r));
     setDetail(null);
     setDrawer('create');
   };
@@ -497,17 +611,20 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
         const units = Number(l.qty);
         if (!Number.isFinite(units) || units <= 0) return null;
         return {
+          ...(draft.id === null ? {} : { id: l.id ?? null }),
           itemId: l.itemId === '' ? undefined : l.itemId,
           description: l.description.trim() || (items.find((i) => i.id === l.itemId)?.label ?? ''),
           qtyMilli: Math.round(units * MILLI),
           uom: l.uom.trim() === '' ? undefined : l.uom.trim(),
-          estimatedUnitCostRappen: l.unitCost.trim() === '' ? 0 : Math.round(Number(l.unitCost) * 100),
+          // Empty is not stated: the engine looks the price up, or says that it is missing.
+          estimatedUnitCostRappen: l.unitCost.trim() === '' ? undefined : Math.round(Number(l.unitCost) * 100),
           preferredSupplierId: l.supplierId === '' ? undefined : l.supplierId,
           taxCode: l.taxCode === '' ? undefined : l.taxCode,
         };
       })
       .filter((l): l is NonNullable<typeof l> => l !== null);
     const saved = await write('requisition_upsert', {
+      idempotencyKey: draft.id === null ? kept.key() : newKey(),
       ...(draft.id !== null ? { id: draft.id } : {}),
       neededBy: draft.neededBy,
       urgency: draft.urgency,
@@ -517,13 +634,12 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
       requesterId: draft.requesterId === '' ? undefined : draft.requesterId,
       currency: draft.currency,
       lines,
-      idempotencyKey: newKey(),
     });
     if (saved !== null) {
       closeDrawer();
       if (draft.id !== null) setDetail(saved);
     }
-  }, [write, draft, items]);
+  }, [write, draft, items, kept]);
 
   const openDetail = useCallback(
     async (id: string) => {
@@ -623,57 +739,14 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
   // D236 (slice REQVAT): a line refusal names the line by its number (lineNo at conversion, position on a save).
   const errorWords = (e: Err) => {
     const at = typeof e.lineNo === 'number' ? e.lineNo : typeof e.position === 'number' ? e.position : null;
-    return refusalText(t, e, { own: 'requisitions.errors', ...(at !== null ? { params: { lineNo: at } } : {}) });
+    return refusalText(t, e, { own: 'requisitions.errors', ...(at !== null ? { params: { lineNo: at, unit: str(e.unit) } } : {}) });
   };
   const taxOptions = [
     { value: '', label: t('requisitions.field.taxCodePick') },
     { value: 'none', label: t('requisitions.field.noVat') },
     ...vatCodes.map((c) => ({ value: c.id, label: c.label })),
   ];
-  const vendorName = (id: string | null) => (id === null ? '' : vendors.find((v) => v.id === id)?.label ?? id);
-
-  // The list columns: text left, the estimate a numeric right-aligned `.t-num` cell. A terminal row
-  // (rejected, cancelled, closed) dims via the rowClassName hook; the badge still carries the status.
-  // D236 ek-list-columns (`requisitions.columns`): the number and the status always, the rest in the person's order.
-  const OPTIONAL_REQ_COLUMNS: Record<string, DataTableColumn<Requisition>> = {
-    requester: {
-      key: 'requester',
-      header: t('requisitions.col.requester'),
-      render: (r) => {
-        const actor = memberNames.resolve(r.requesterId);
-        return <ActorLabel actor={actor} tooltip={t('requisitions.requesterTooltip', { id: actor.id })} />;
-      },
-    },
-    neededBy: { key: 'neededBy', header: t('requisitions.col.neededBy'), render: (r) => (r.neededBy ? formatCalendar(r.neededBy) : '') },
-    urgency: { key: 'urgency', header: t('requisitions.col.urgency'), render: (r) => t(`requisitions.urgency.${r.urgency}`) },
-    total: { key: 'total', header: t('requisitions.col.total'), numeric: true, render: (r) => money(r.totalEstimatedRappen, r.currency) },
-    description: { key: 'description', header: t('requisitions.col.description'), render: (r) => r.description ?? '' },
-    lines: { key: 'lines', header: t('requisitions.col.lines'), numeric: true, render: (r) => (Array.isArray(r.lines) ? String(r.lines.length) : '') },
-  };
-  const columns: DataTableColumn<Requisition>[] = [
-    { key: 'number', header: t('requisitions.col.number'), render: (r) => <span className="req-code">{r.number}</span> },
-    {
-      key: 'status',
-      header: t('requisitions.col.status'),
-      render: (r) => <Status kind={STATUS_KIND[r.status] ?? 'neutral'} label={t(`requisitions.status.${r.status}`)} />,
-    },
-    ...chosenList(columnsPref, REQ_LIST_COLUMNS, REQ_LIST_COLUMNS_DEFAULT).map((c) => OPTIONAL_REQ_COLUMNS[c] as DataTableColumn<Requisition>),
-  ];
-
-  const taskColumns: DataTableColumn<PendingTask>[] = [
-    { key: 'number', header: t('requisitions.col.number'), render: (r) => <span className="req-code">{r.number}</span> },
-    {
-      key: 'requester',
-      header: t('requisitions.col.requester'),
-      render: (r) => {
-        const actor = memberNames.resolve(r.requesterId);
-        return <ActorLabel actor={actor} tooltip={t('requisitions.requesterTooltip', { id: actor.id })} />;
-      },
-    },
-    { key: 'neededBy', header: t('requisitions.col.neededBy'), render: (r) => (r.neededBy ? formatCalendar(r.neededBy) : '') },
-    { key: 'urgency', header: t('requisitions.col.urgency'), render: (r) => t(`requisitions.urgency.${r.urgency}`) },
-    { key: 'total', header: t('requisitions.col.total'), numeric: true, render: (r) => money(r.totalEstimatedRappen, r.currency) },
-  ];
+  const vendorName = (id: string | null) => (id === null ? '' : vendors.find((v) => v.id === id)?.label ?? t('states.nameMissing'));
 
   const isTerminal = (status: string) => status === 'rejected' || status === 'cancelled' || status === 'closed';
 
@@ -681,21 +754,7 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
   // action stays alone in the header.
   const headerActions = (
     <>
-      {tab === 'list' && !embedded && (
-        <PageViewMenu
-          keys={['requisitions.columns']}
-          allHref="/my-settings?area=requisitions"
-          lead={
-            <ListColumnChips
-              prefKey="requisitions.columns"
-              all={REQ_LIST_COLUMNS}
-              defaults={REQ_LIST_COLUMNS_DEFAULT}
-              label={t('requisitions.list.columns')}
-              labelOf={(c) => t(`requisitions.col.${c}`)}
-            />
-          }
-        />
-      )}
+      {(tab === 'list' || tab === 'inbox') && !embedded && <PageViewMenu keys={tab === 'list' ? ['requisitions.columns'] : []} allHref="/my-settings?area=requisitions" />}
       <button type="button" className="btn btn--primary" onClick={openCreate} disabled={!canWrite}>
         {t('requisitions.new')}
       </button>
@@ -763,6 +822,10 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
     );
   }
 
+  const noRequisitions = (
+    <EmptyState title={t('requisitions.empty.title')} hint={t('requisitions.empty.hint')} action={canWrite ? { label: t('requisitions.empty.cta'), onClick: openCreate } : undefined} />
+  );
+
   const listPanel = (
     <>
       <FilterBar
@@ -796,9 +859,7 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
       {failed && <ErrorBanner message={t('requisitions.error.transport')} onRetry={() => void load()} context="read" />}
 
       <DataTable
-        columns={columns}
-        rows={visible}
-        rowKey={(r) => r.id}
+        list={list}
         caption={t('requisitions.list.caption')}
         loading={loading}
         skeletonRows={4}
@@ -806,22 +867,16 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
         rowLabel={(r) => r.number}
         isRowCurrent={(r) => r.id === detail?.id}
         rowClassName={(r) => (isTerminal(r.status) ? 'req-row--terminal' : undefined)}
-        emptyState={
-          <EmptyState
-            title={t('requisitions.empty.title')}
-            hint={t('requisitions.empty.hint')}
-            action={canWrite ? { label: t('requisitions.empty.cta'), onClick: openCreate } : undefined}
-          />
-        }
+        emptyState={noRequisitions}
+        // The page's search or «nur offene» left nothing: the same words as for none at all, not the heads' «clear filter».
+        noMatch={list.view.activeCount === 0 ? noRequisitions : undefined}
       />
     </>
   );
 
   const inboxPanel = (
     <DataTable
-      columns={taskColumns}
-      rows={tasks}
-      rowKey={(r) => r.taskId}
+      list={taskList}
       caption={t('requisitions.inbox.caption')}
       loading={loading}
       skeletonRows={2}
@@ -837,7 +892,7 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
       {embedded ? (
         <div className="einkauf-tool">{headerActions}</div>
       ) : (
-        <SurfaceHeader title={t('requisitions.title')} help={<SurfaceHelp surface="Requisitions" />} actions={headerActions} count={tab === 'list' ? visible.length : undefined} />
+        <SurfaceHeader title={t('requisitions.title')} help={<SurfaceHelp surface="Requisitions" />} actions={headerActions} {...(tab === 'list' ? list.count : {})} />
       )}
 
       <Tabs
@@ -863,6 +918,7 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
           onClose={closeDrawer}
           title={draft.id === null ? t('requisitions.new') : t('requisitions.edit')}
           closeLabel={t('requisitions.action.back')}
+          {...(draft.id === null ? { kept } : {})}
           footer={
             <>
               <button type="button" className="btn btn--secondary" onClick={closeDrawer}>
@@ -877,13 +933,7 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
           {writeError !== null && <ErrorBanner error={writeError} message={errorWords(writeError)} />}
           <div className="form-stack">
             <Field label={t('requisitions.field.neededBy')}>
-              <input
-                id="req-needed"
-                className="field"
-                type="date"
-                value={draft.neededBy}
-                onChange={(e) => setDraft({ ...draft, neededBy: e.target.value })}
-              />
+              <DateField draft id="req-needed" value={draft.neededBy || null} onChange={(iso) => setDraft({ ...draft, neededBy: iso ?? '' })} />
             </Field>
             <Field label={t('requisitions.field.urgency')}>
               <Select
@@ -1043,20 +1093,20 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
         >
           {writeError !== null && <ErrorBanner error={writeError} message={errorWords(writeError)} />}
 
+          {/* D352 (D02 §7f): the last day to order, while something of it is still to be ordered. */}
+          <OrderAdviceHead advice={advice} />
+
           <h3 className="req-lines-title">{t('requisitions.detail.lines')}</h3>
           <table className="req-detail-table">
             <tbody>
               {detail.lines.map((l) => (
                 <tr key={l.id}>
                   <td>{l.description}</td>
+                  <td className="req-num t-num">{needAndOrder(l, unitOf(l)).split(' → ').map((part, i) => <Fragment key={part}>{i > 0 ? ' → ' : ''}<span className="req-keep">{part}</span></Fragment>)}</td>
                   <td className="req-num t-num">
-                    {l.qtyMilli / MILLI}
-                    {l.uom ? ` ${l.uom}` : ''}
+                    {t('requisitions.detail.open')} <span className="req-keep">{`${l.openQtyMilli / MILLI} ${unitOf(l)}`.trim()}</span>
                   </td>
-                  <td className="req-num t-num">
-                    {t('requisitions.detail.open')} {l.openQtyMilli / MILLI}
-                  </td>
-                  <td className="req-num t-money">{money(l.estimatedTotalRappen, detail.currency)}</td>
+                  <td className="req-num t-money">{moneyOr(t('states.priceMissing'), l.estimatedTotalRappen, detail.currency)}</td>
                 </tr>
               ))}
             </tbody>
@@ -1097,8 +1147,8 @@ export function Requisitions({ embedded = false }: { embedded?: boolean } = {}) 
                 {detail.conversions.map((c) => (
                   <li key={c.id}>
                     {/* ek-req-po-link: the order by its number, a link into Bestellungen, never a raw id. */}
-                    <Link to={`/purchasing?po=${encodeURIComponent(c.purchaseOrderId)}`}>
-                      {t('requisitions.detail.po')} {c.purchaseOrderNumber ?? c.purchaseOrderId}
+                    <Link to={purchaseOrderHref(c.purchaseOrderId)}>
+                      {t('requisitions.detail.po')} {c.purchaseOrderNumber ?? t('states.nameMissing')}
                     </Link>
                     {c.purchaseOrderStatus !== null && <span className="req-muted"> {t(`requisitions.poStatus.${c.purchaseOrderStatus}`)}</span>}
                   </li>

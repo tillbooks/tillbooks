@@ -50,9 +50,10 @@
  * above the list is the engine's `bucketTotals` (kr-list-aging). The transport error keeps its own surface copy above the table rather than
  * DataTable's error slot, so a failed read never renders as an empty ledger.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
@@ -67,13 +68,30 @@ import { AlertGlyph } from '../../components/states/glyphs';
 import { IconButton } from '../../components/IconButton';
 import { Status } from '../../components/Status';
 import { Select } from '../../components/Select';
-import { PageViewMenu } from '../../components/PageViewMenu';
+import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
+import { VOCABULARY } from '../../components/icons';
+import { usePhone } from '../OpenItems/shared';
+import { useMoneyToast } from '../OpenItems/useMoneyToast';
+import type { BookedPayment } from '../OpenItems/PayLine';
+import { DecisionToast } from '../Agent/DecisionToast';
+import { useUndoToast } from '../../components/UndoToast';
+import type { LineColumns } from '../../components/RowLines';
 import { usePref } from '../../lib/prefs';
+import { useSetting } from '../../lib/useSetting';
+import { useSeatNames } from '../../app/useSeatNames';
 import { SavedViewPicker, type SavedViewDto } from '../Customization/SavedViewPicker';
+import { BillDock, type DockKind } from './BillDock';
 import { BillEditor } from './BillEditor';
+import { Workspace } from '../../components/workspace/DockedPanel';
 import { BillPanel } from './BillPanel';
-import { BillSigns, billStatusKind } from './BillSigns';
+import { amountText } from '../OpenItems/paySelection';
+import { BillLines, type Booked } from './BillLines';
+import { BillSigns, BillWord, billStatusKind } from './BillSigns';
+import { parseRuns, rowActs, type BillRun, type RowAct } from './billRow';
 import { BillsSide, SIDE_PAGE } from './BillsSide';
+import { BillsWork } from './BillsWork';
+import { BillsWorkHead, type HeadChip } from './BillsWorkHead';
+import { BillsGear } from './BillsGear';
 import { VendorCredits } from './VendorCredits';
 import { Prepayments } from './Prepayments';
 import { KreditorenReports } from './KreditorenReports';
@@ -84,9 +102,13 @@ import {
   MIN_AMOUNT_FLOORS,
   SORTABLE_COLUMNS,
   VENDOR_BILL_STATUSES,
+  DAY_TABS,
   agingBands,
   bandCounts,
+  billOnDay,
+  changedSince,
   inTab,
+  isDay,
   parseBill,
   parseBills,
   sortBills,
@@ -98,6 +120,7 @@ import {
 } from './model';
 import type { Err } from '../../lib/client';
 import './Bills.css';
+import { PageExplain } from '../../components/PageExplain';
 
 /** How long the search waits after the last keystroke before it asks the engine (kr-list-search). */
 export const SEARCH_DEBOUNCE_MS = 250;
@@ -112,16 +135,58 @@ type OtherView = (typeof OTHER_VIEWS)[number];
 /** The G00 entity kind the Kreditoren saved views are stored under (`list_vendor_bills.savedViewId`). */
 const VIEW_KIND = 'vendor_bill';
 
-/** The person view keys of the Kreditoren page gear (UI pass 25.11.2026, area 7). */
-export const PAYABLES_VIEW_KEYS = ['payables.page_layout', 'payables.columns', 'payables.aging'] as const;
+const ImportGlyph = VOCABULARY.import.glyph;
+const DownloadGlyph = VOCABULARY.download.glyph;
+const DoneGlyph = VOCABULARY.done.glyph;
+const TrendGlyph = VOCABULARY.trend.glyph;
+const AddGlyph = VOCABULARY.add.glyph;
+const RemoveGlyph = VOCABULARY.remove.glyph;
 
-export function Bills() {
+/** As lines (`payables.row_open`), the column of the list each part of an opened bill's lines stands under. */
+const LINE_COLUMNS: LineColumns = { what: 'number', detail: 'vendor', date: 'dueDate', amount: 'open', act: 'status' };
+/** What the row of the list already says, so the opened bill does not say it again. */
+const NO_BOOKED: readonly Booked[] = [];
+const LIST_SHOWS: ReadonlySet<string> = new Set(['vendor', 'due', 'number']);
+
+/** What closes with Escape before the opened row does. */
+const OVER_THE_ROW = '[role="menu"], [role="listbox"], [role=dialog], .wsp-panel, .date-calendar, .bill-due-box, .bill-panel-hold, .page-view__panel';
+
+/** The width of the docked panel, and what the list beside it keeps at least (as drawn). */
+const DOCK_WIDTH = 372;
+const LIST_LEAST = 780;
+/** Under this the list leaves out the days and draws its fixed columns closer, so the names keep room. */
+const LIST_TIGHT = 960;
+
+/**
+ * The room of the page: must the open panel lie OVER the list, and is the list beside it tight? A page without a size (a
+ * test) has room.
+ */
+function useBench(watching: boolean, docked: boolean): [React.RefObject<HTMLDivElement | null>, boolean, boolean] {
+  const el = useRef<HTMLDivElement | null>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const host = el.current?.closest<HTMLElement>('main') ?? el.current;
+    if (!watching || host === null) return undefined;
+    const read = () => setWidth(host.clientWidth);
+    read();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const watch = new ResizeObserver(read);
+    watch.observe(host);
+    return () => watch.disconnect();
+  }, [watching]);
+  const beside = width - DOCK_WIDTH;
+  const covers = watching && width > 0 && beside < LIST_LEAST;
+  return [el, covers, watching && width > 0 && (docked && !covers ? beside : width) < LIST_TIGHT];
+}
+
+/** `nav`: the links of the area, above the page or in the head of «Nach Arbeit». */
+export function Bills({ nav = null }: { nav?: ReactNode }) {
   const t = useT();
   const tRich = useTRich();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
 
   /**
    * A24, the courtesy gate (spec §6): `record_payment` requires `pay`, so a row's pay action is
@@ -138,17 +203,37 @@ export function Bills() {
   const canPost = useCan(CAP.post);
 
   /**
-   * UI pass 25.11.2026 (area 7): the person's view of the page (the gear). `list` is the owner's pick A, a bill
-   * opens below its row; `side` is C, the list beside the chosen bill and its original. The columns and the aging
-   * tiles are person choices too. None of them changes what the engine is asked.
+   * The person's view of the page (the gear). `jobs` is the owner's pick «Nach Arbeit»: the bills by what to do next; it
+   * asks the engine for the groups too. `list` opens a bill below its row, `side` beside the list with its original.
    */
   const [layoutPref] = usePref<string>('payables.page_layout');
   const [columnsPref] = usePref<string>('payables.columns');
   const [agingPref] = usePref<string>('payables.aging');
+  const [horizonPref] = usePref<string>('payables.pay_horizon_days');
+  /** D362: an opened bill as lines on the list's columns (the pick), or as the overview it was before. */
+  const [rowPref] = usePref<string>('payables.row_open');
+  const asLines = rowPref === 'lines';
+  /** The picks of 26.12.2026: where the acts of a bill stand, and how one that is not simply open opens. */
+  const [actsPref] = usePref<string>('payables.row_acts');
+  const [statesPref] = usePref<string>('payables.row_states');
+  const dots = asLines && actsPref !== 'document_line';
+  const stateLines = asLines && statesPref !== 'panel';
   const side = layoutPref === 'side';
+  const jobs = layoutPref === 'jobs';
+  /** Only the list has the columns the lines stand on; in the other two views an opened bill is the overview. */
+  const inLines = asLines && !side && !jobs;
+  const payWithinDays = Number(horizonPref);
+  const phone = usePhone();
+  const [selecting, setSelecting] = useState(false);
+  const importAct = useRef<(() => void) | null>(null);
+  const exportAct = useRef<((what: 'bills' | 'payments') => void) | null>(null);
   const wideColumns = columnsPref === 'all';
   /** The row open below its line (A) or the bill shown beside the list (C), held with its workspace. */
-  const [openRow, setOpenRowState] = useState<{ workspaceId: string | null; id: string } | null>(null);
+  const [openRow, setOpenRowState] = useState<{ workspaceId: string | null; id: string } | null>(() => {
+    // Written as the row led to another page: «Zurück» finds it open.
+    const row = params.get('row');
+    return row === null ? null : { workspaceId, id: row };
+  });
   const [sideLimit, setSideLimit] = useState(SIDE_PAGE);
 
   const statusParam = params.get('status');
@@ -156,6 +241,9 @@ export function Bills() {
   // kr-list-views: the gross floor ("Betrag ab"), in minor units (`list_vendor_bills.minAmountMinor`).
   const minAmountRaw = params.get('minAmount');
   const minAmountParam = minAmountRaw !== null && /^\d+$/.test(minAmountRaw) ? minAmountRaw : null;
+  // closing-1: the day the list is ASKED for (`?openAsOf=`). What it SHOWS is `day` below, the answer's own.
+  const openAsOfRaw = params.get('openAsOf');
+  const openAsOf = openAsOfRaw !== null && isDay(openAsOfRaw) ? openAsOfRaw : null;
   // kr-list-tabs: the list tab (`?tab=`), absent for "Alle", the list as it always was.
   const tabRaw = params.get('tab');
   const tabParam: BillsTab | null = (BILLS_TABS as readonly string[]).includes(tabRaw ?? '') ? (tabRaw as BillsTab) : null;
@@ -188,6 +276,11 @@ export function Bills() {
    */
   const [held, setHeld] = useState<{ workspaceId: string; view: BillsView | null } | null>(null);
   const view = held !== null && held.workspaceId === workspaceId ? held.view : null;
+  /**
+   * The one source of the day: the answer on the screen, whether the address or a saved view asked for it. The head, the
+   * aging, the rows, the sum, the export and the panel all read it, so none can speak of another day than its neighbour.
+   */
+  const day = view?.day ?? null;
   // The Commit moment (D122 D-I): the bill the editor just posted or captured lands in the list.
   const [justSaved, setJustSaved] = useState<{ workspaceId: string | null; id: string } | null>(null);
   const justSavedId = justSaved !== null && justSaved.workspaceId === workspaceId ? justSaved.id : null;
@@ -219,32 +312,42 @@ export function Bills() {
   const [viewError, setViewError] = useState<Err | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  /** The chosen view holds a filter the engine refuses (a day that is none): said as such, with the way out of the view. */
+  const [viewRefused, setViewRefused] = useState(false);
   const [denied, setDenied] = useState(false);
 
   // Only the NEWEST read may land: an older answer (another filter, another workspace) is dropped.
   const readSeq = useRef(0);
-  const load = useCallback(async () => {
+  /** `quiet`: read again behind a press in an opened row. The table stays, so the row keeps what it says and the pointer its place. */
+  const load = useCallback(async (quiet?: boolean) => {
     const seq = ++readSeq.current;
     if (workspaceId === null) {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (quiet !== true) setLoading(true);
     setFailed(false);
+    setViewRefused(false);
     setDenied(false);
     const response = await client.call('list_vendor_bills', {
       workspaceId,
       ...(statusParam === null ? {} : { status: statusParam }),
       ...(vendorParam === null ? {} : { vendorId: vendorParam }),
       ...(minAmountParam === null ? {} : { minAmountMinor: Number(minAmountParam) }),
+      ...(openAsOf === null ? {} : { openAsOf }),
       ...(query === '' ? {} : { q: query }),
       ...(savedViewId === null ? {} : { savedViewId }),
+      // As lines too: a draft's line says what comes before «Buchen» (a second person, a rate, a number used twice).
+      ...((jobs || (inLines && stateLines)) && openAsOf === null ? { worklist: true, payWithinDays } : {}),
     });
     if (seq !== readSeq.current) return;
     if (isErr(response.body)) {
       // A24: a missing capability is its own state, not an error banner. Only a denied READ is here.
       if (response.body.error === 'permission_denied' || response.status === 403) setDenied(true);
-      else setFailed(true);
+      else {
+        setFailed(true);
+        setViewRefused(savedViewId !== null && response.body.error === 'invalid_input');
+      }
       setLoading(false);
       return;
     }
@@ -252,11 +355,50 @@ export function Bills() {
     if (parsed === null) setFailed(true);
     setHeld({ workspaceId, view: parsed });
     setLoading(false);
-  }, [client, workspaceId, statusParam, vendorParam, minAmountParam, query, savedViewId]);
+  }, [client, workspaceId, statusParam, vendorParam, minAmountParam, openAsOf, query, savedViewId, jobs, inLines, stateLines, payWithinDays]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  /** What the presses of the opened row booked (D362: «gebucht», «zugewiesen», with «Rückgängig»), for the bill that is open. */
+  const [bookedInRow, setBookedInRow] = useState<{ billId: string; lines: Booked[] } | null>(null);
+  /** An entry of a row's three dots, on its way to the opened row that does it. */
+  const [askedOf, setAskedOf] = useState<{ billId: string; act: RowAct; n: number } | null>(null);
+  const askedCount = useRef(0);
+  const clearAsked = useCallback(() => setAskedOf(null), []);
+  /** The form of the dots that stands beside the list, for the bill whose row is open. */
+  const [dock, setDock] = useState<{ billId: string; kind: DockKind } | null>(null);
+  const [creditsRead, setCreditsRead] = useState(0);
+  const [bench, benchCovers, tight] = useBench(inLines && dots && !phone, dock !== null);
+  /** What the company switched on, for the entries of the dots. */
+  const rules = {
+    correct: ['booking_day', 'today'].includes(String(useSetting(inLines ? workspaceId : null, 'bills.correct_booked'))),
+    due: ['reason', 'free'].includes(String(useSetting(inLines ? workspaceId : null, 'bills.due_change'))),
+    parts: useSetting(inLines ? workspaceId : null, 'bills.parts') === 'on',
+  };
+  /** The live payment runs, by the bill in them: one read for the whole list, and none while no bill is in one. */
+  const [runs, setRuns] = useState<{ workspaceId: string; byBill: Map<string, BillRun> } | null>(null);
+  const inRuns = inLines && stateLines ? [...new Set((view?.bills ?? []).flatMap((b) => (b.liveBatchId == null ? [] : [b.liveBatchId])))].sort().join(' ') : '';
+  useEffect(() => {
+    if (workspaceId === null || inRuns === '') return undefined;
+    let live = true;
+    void client.call('list_payment_batches', { workspaceId }).then((response) => {
+      if (live && !isErr(response.body)) setRuns({ workspaceId, byBill: parseRuns(response.body) });
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, inRuns]);
+  const runOf = (bill: VendorBill): BillRun | null => {
+    const run = runs !== null && runs.workspaceId === workspaceId ? (runs.byBill.get(bill.id) ?? null) : null;
+    return run !== null && run.id === bill.liveBatchId ? run : null;
+  };
+  const seatName = useSeatNames();
+  const nameOf = useCallback((id: string | null | undefined): string | null => (id == null || id === '' ? null : seatName(id).label), [seatName]);
+  /** What the page says when a press in an opened row booked nothing. */
+  const money = useMoneyToast(workspaceId, () => void load());
+  const undone = useUndoToast('pill', { cross: false });
 
   /** The saved views of this workspace (G00). A failed read offers none; the list itself still works. */
   const viewsSeq = useRef(0);
@@ -275,8 +417,9 @@ export function Bills() {
 
   /**
    * Save what the list shows now as a named view: the filters and the search, exactly the keys
-   * `list_vendor_bills` reads back from it (`status`, `vendorId`, `minAmountMinor`, `q`), and the
-   * order as the view's own `sort`. One key per act (D153).
+   * `list_vendor_bills` reads back from it (`status`, `vendorId`, `minAmountMinor`, `openAsOf`, `q`), and the
+   * order as the view's own `sort`. What a chosen view already holds is kept underneath, as the engine merges it, so a
+   * view saved from a view shows the same list, its day included. One key per act (D153).
    */
   const saveView = useCallback(async () => {
     if (workspaceId === null || viewName === null || viewName.trim() === '') return;
@@ -287,9 +430,11 @@ export function Bills() {
       entityKind: VIEW_KIND,
       name: viewName.trim(),
       filters: {
+        ...(viewList.find((v) => v.viewId === savedViewId)?.filters ?? {}),
         ...(statusParam === null ? {} : { status: statusParam }),
         ...(vendorParam === null ? {} : { vendorId: vendorParam }),
         ...(minAmountParam === null ? {} : { minAmountMinor: Number(minAmountParam) }),
+        ...(openAsOf === null ? {} : { openAsOf }),
         ...(query === '' ? {} : { q: query }),
       },
       ...(sort === null ? {} : { sort: [{ field: sort.key, direction: sort.direction }] }),
@@ -307,12 +452,12 @@ export function Bills() {
       // The new view now carries the filters, so they leave the URL and the view alone narrows the list.
       setChosenView({ workspaceId, id: created.viewId });
       const next = new URLSearchParams(params);
-      for (const key of ['status', 'vendor', 'minAmount']) next.delete(key);
+      for (const key of ['status', 'vendor', 'minAmount', 'openAsOf']) next.delete(key);
       setParams(next, { replace: false });
       setSearch('');
       setQuery('');
     }
-  }, [client, workspaceId, viewName, statusParam, vendorParam, minAmountParam, query, sort, loadViews, params, setParams]);
+  }, [client, workspaceId, viewName, statusParam, vendorParam, minAmountParam, openAsOf, query, sort, savedViewId, views, loadViews, params, setParams]);
 
   /** Delete the chosen view (G00 `delete_saved_view`); the list falls back to no view. */
   const deleteView = useCallback(async () => {
@@ -342,6 +487,26 @@ export function Bills() {
     },
     [params, setParams],
   );
+
+  /**
+   * Back to today. A day from the address leaves it; a day from a saved view leaves the view, and the view's other
+   * filters stay as the page's own, so only the day changes.
+   */
+  const leaveDay = () => {
+    const next = new URLSearchParams(params);
+    next.delete('openAsOf');
+    const stored = viewList.find((v) => v.viewId === savedViewId)?.filters ?? {};
+    if ('openAsOf' in stored) {
+      const own: [string, unknown][] = [['status', stored.status], ['vendor', stored.vendorId], ['minAmount', stored.minAmountMinor]];
+      for (const [key, value] of own) if ((typeof value === 'string' || typeof value === 'number') && !next.has(key)) next.set(key, String(value));
+      if (typeof stored.q === 'string' && query === '') {
+        setSearch(stored.q);
+        setQuery(stored.q);
+      }
+      setChosenView(null);
+    }
+    setParams(next, { replace: false });
+  };
 
   /**
    * A WORKSPACE SWITCH LEAVES THE OPEN BILL BEHIND. The drawer's `bill`/`new` params belong to the
@@ -375,6 +540,9 @@ export function Bills() {
     },
     [params, setParams],
   );
+
+  /** What a correction left with the voided bill, said in the draft it opened. */
+  const [left, setLeft] = useState<{ billId: string; items: readonly string[] } | null>(null);
 
   const closeDrawer = useCallback(() => {
     const next = new URLSearchParams(params);
@@ -423,7 +591,43 @@ export function Bills() {
     [inList, billParam, byId, workspaceId],
   );
   const openRowId = openRow !== null && openRow.workspaceId === workspaceId ? openRow.id : null;
-  const setOpenRow = (id: string | null) => setOpenRowState(id === null ? null : { workspaceId, id });
+  const setOpenRow = (id: string | null) => {
+    setOpenRowState(id === null ? null : { workspaceId, id });
+    if (id !== openRowId) {
+      if (params.has('row')) {
+        const next = new URLSearchParams(params);
+        next.delete('row');
+        setParams(next, { replace: true });
+      }
+      // «storniert, neu als Entwurf» belongs to the moment of the press: opened again the copy is a draft like any other.
+      setBookedInRow((now) => (now !== null && now.billId === openRowId ? { ...now, lines: now.lines.filter((l) => l.kind !== 'act' || l.act !== 'fix') } : now));
+    }
+    // The panel belongs to the open row: another row, or none, closes it.
+    setDock((now) => (now !== null && now.billId === id ? now : null));
+  };
+  /** Escape closes what stands over the row first (a menu, a day, the panel), then the row, and the focus goes to its chevron. */
+  const closeRow = useRef<() => void>(() => undefined);
+  closeRow.current = () => {
+    const row = document.querySelector<HTMLElement>('.data-table-row [aria-expanded="true"].data-table-expand-toggle');
+    setOpenRow(null);
+    row?.focus({ preventScroll: true });
+  };
+  const rowOpen = openRowId !== null && inLines;
+  useEffect(() => {
+    if (!rowOpen) return undefined;
+    // On its way down: what is open now closes itself with this press, and would be gone on the way back up.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector(OVER_THE_ROW) !== null) return;
+      // A field elsewhere on the page (the search) has its own Escape.
+      const at = event.target instanceof HTMLElement ? event.target : null;
+      if (at !== null && at.matches('input, textarea, select, [contenteditable]') && at.closest('.bill-lines') === null) return;
+      closeRow.current();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [rowOpen]);
+  const keepInTab = useCallback((bill: VendorBill) => inTab(bill, tabParam), [tabParam]);
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('bills.error.permissionDenied.read')} />;
 
@@ -433,24 +637,30 @@ export function Bills() {
     tabParam !== null ||
     vendorParam !== null ||
     minAmountParam !== null ||
+    openAsOf !== null ||
     query !== '' ||
     savedViewId !== null;
   // The rows are the engine's answer to the search and the filters; the tab partitions that answer and
   // the sort orders it. Nothing is searched or filtered by text here.
-  const answered = view?.bills ?? [];
+  // On a past day every row is drawn as of it (`billOnDay`); `raw` keeps the bill as it stands today, for the panel.
+  const raw = view?.bills ?? [];
+  const answered = day === null ? raw : raw.map(billOnDay);
+  const today = (bill: VendorBill) => raw.find((b) => b.id === bill.id) ?? bill;
   const counts = tabCounts(answered);
-  const inThisTab = answered.filter((bill) => inTab(bill, tabParam));
+  const tab = day !== null && tabParam !== null && !DAY_TABS.includes(tabParam) ? null : tabParam;
+  const inThisTab = answered.filter((bill) => inTab(bill, tab));
   const shown =
     sort !== null && SORTABLE_COLUMNS.includes(sort.key) ? sortBills(inThisTab, sort.key as BillSortKey, sort.direction) : inThisTab;
   const bands = view === null ? [] : agingBands(view);
   // kr-list-search: an empty search says "Keine Treffer", not the filter sentence.
-  const searchOnly = query !== '' && statusParam === null && vendorParam === null && minAmountParam === null && tabParam === null && savedViewId === null;
+  const searchOnly = query !== '' && statusParam === null && vendorParam === null && minAmountParam === null && openAsOf === null && tabParam === null && savedViewId === null;
   const baseCurrency = view?.baseCurrency ?? 'CHF';
   const facets: FilterFacet[] = [
     {
       key: 'status',
       label: t('bills.column.status'),
-      options: VENDOR_BILL_STATUSES.map((status) => ({ value: status, label: t(`bills.status.${status}`) })),
+      // Every bill open on a past day was posted on it.
+      options: VENDOR_BILL_STATUSES.filter((status) => day === null || status === 'posted' || status === statusParam).map((status) => ({ value: status, label: t(`bills.status.${status}`) })),
       value: statusParam,
       onChange: (value) => setParam('status', value),
     },
@@ -482,7 +692,7 @@ export function Bills() {
    * left-aligns; every money column is `numeric` (right-aligned, tabular, one line, K-18). EVERY FIGURE IS THE
    * ENGINE'S, printed verbatim from the row with its own sign (K-39), in the row's OWN currency.
    */
-  const columns: DataTableColumn<VendorBill>[] = [
+  const classic: DataTableColumn<VendorBill>[] = [
     {
       key: 'number',
       header: t('bills.column.number'),
@@ -568,35 +778,200 @@ export function Bills() {
     },
     {
       key: 'open',
-      header: t('bills.column.open'),
+      header: day === null ? t('bills.column.open') : t('bills.column.openOn', { date: formatDate(day) }),
       numeric: true,
       // A draft owes its gross once posted; a voided bill owes nothing and shows nothing.
       render: (bill) =>
         bill.status === 'posted'
           ? formatMoney(bill.openMinor, bill.currency)
           : bill.status === 'draft'
-            ? <span className="bills-dim">{formatMoney(bill.grossMinor, bill.currency)}</span>
+            ? (stateLines ? formatMoney(bill.grossMinor, bill.currency) : <span className="bills-dim">{formatMoney(bill.grossMinor, bill.currency)}</span>)
             : '',
     },
+    // What is open today, which is what a payment settles: only when a bill of the list changed since its day (S32).
+    ...(shown.some((bill) => changedSince(today(bill)))
+      ? ([
+          {
+            key: 'openToday',
+            header: t('bills.column.openToday'),
+            numeric: true,
+            render: (bill) => <span className="bills-dim">{formatMoney(today(bill).openMinor, bill.currency)}</span>,
+          },
+        ] satisfies DataTableColumn<VendorBill>[])
+      : []),
   ];
+  /**
+   * As lines (D362) the list has the columns the lines stand on, in the drawn order: Rechnung, Lieferant, Fällig, Tage,
+   * Offen, and the state last, where the acts of an opened bill stand. The signs join the state; the bill's date and the
+   * wide columns stand between the days and the amount.
+   */
+  const pick = (key: string) => classic.find((c) => c.key === key) as DataTableColumn<VendorBill>;
+  const word = (bill: VendorBill) =>
+    stateLines ? (
+      <BillWord bill={bill} run={runOf(bill)} nameOf={nameOf} />
+    ) : (
+      <span className="bills-state">
+        <Status kind={billStatusKind(bill)} label={t(`bills.status.${bill.displayStatus}`)} />
+        <BillSigns bill={bill} />
+      </span>
+    );
+  /** The three dots of a row: a press opens the row too, and what is chosen is done there. */
+  const rowDots = (bill: VendorBill) => {
+    const items = dots ? rowActs(today(bill), { canPost, canPay }, rules) : [];
+    if (items.length === 0) return null;
+    return (
+      <span className="bills-dots" data-dots={bill.id} onClickCapture={() => setOpenRow(bill.id)}>
+        <OverflowMenu
+          label={t('bills.rowActionsFor', { row: bill.vendorReference ?? t('bills.noReference') })}
+          rows
+          sheet={phone}
+          items={items.map((i): OverflowMenuItem => ({ key: i.act, label: t(i.label), cause: i.cause === undefined ? undefined : t(i.cause), onSelect: () => setAskedOf({ billId: bill.id, act: i.act, n: (askedCount.current += 1) }) }))}
+        />
+      </span>
+    );
+  };
+  /** What is open, or what a draft would owe; the list's own currency goes without saying. */
+  const plainAmount = (bill: VendorBill) => `${bill.currency === baseCurrency ? '' : `${bill.currency} `}${amountText(bill.status === 'draft' ? bill.grossMinor : bill.openMinor)}`;
+  /** On a phone a bill is two lines: its number over its supplier, its amount over its day; a third only for a state of its own. */
+  const phoneColumns: DataTableColumn<VendorBill>[] = [
+    {
+      key: 'vendor',
+      header: t('bills.vendor'),
+      width: 'auto',
+      rowHeader: true,
+      render: (bill) => (
+        <span className="bills-two">
+          <b className="t-num bills-number">{bill.entryNumber ?? ''}</b>
+          <span>{bill.vendorName ?? t('bills.unknownVendor')}</span>
+          {(bill.status !== 'posted' || bill.openMinor <= 0 || (bill.liveBatchId ?? null) !== null || bill.holdReason || bill.vendorHoldReason !== undefined || bill.displayStatus === 'partly_paid') && <small>{word(bill)}</small>}
+        </span>
+      ),
+    },
+    {
+      key: 'open',
+      header: pick('open').header,
+      numeric: true,
+      width: '112px',
+      render: (bill) => (
+        <span className="bills-two">
+          <b>{bill.status === 'void' ? '' : plainAmount(bill)}</b>
+          <span>{bill.dueDate === null ? '' : formatDate(bill.dueDate)}</span>
+        </span>
+      ),
+    },
+    ...(dots ? [{ key: 'status', header: t('bills.act.more'), headerHidden: true, control: true, width: '50px', render: rowDots }] : []),
+  ];
+  const columns: DataTableColumn<VendorBill>[] = !asLines
+    ? classic
+    : phone && stateLines
+      ? phoneColumns
+      : [
+        // The room each part of a line needs; the supplier's column takes what is left, as on the picked page.
+        { ...pick('number'), width: tight ? '92px' : '120px', render: (bill: VendorBill) => <span className="bills-nowrap bills-number">{bill.entryNumber ?? ''}</span> },
+        { ...pick('vendor'), width: 'auto', render: (bill: VendorBill) => <span className="bills-wrap">{bill.vendorName ?? t('bills.unknownVendor')}</span> },
+        { ...pick('dueDate'), width: tight ? '128px' : '148px' },
+        ...(tight ? [] : [{
+          key: 'days',
+          width: '76px',
+          header: t('bills.column.days'),
+          numeric: true,
+          render: (bill: VendorBill) => (bill.status === 'posted' && bill.openMinor > 0 && bill.daysOverdue > 0 ? bill.daysOverdue : ''),
+        }]),
+        ...(wideColumns ? [pick('billDate')] : []),
+        ...classic.filter((c) => c.key === 'account' || c.key === 'reference' || c.key === 'gross'),
+        {
+          ...pick('open'),
+          // 120 holds «EUR 12'345.60»; a longer amount in the list keeps the room it needs.
+          width: !tight ? '152px' : shown.some((bill) => plainAmount(bill).length > 13) ? '136px' : '120px',
+          // The head names the currency of the list; an amount in another one names its own.
+          ...(stateLines && day === null
+            ? {
+                header: `${t('bills.column.open')} ${baseCurrency}`,
+                render: (bill: VendorBill) => (bill.status === 'void' ? '' : plainAmount(bill)),
+              }
+            : {}),
+        },
+        ...classic.filter((c) => c.key === 'openToday'),
+        {
+          ...pick('status'),
+          width: tight ? '152px' : '176px',
+          render: (bill) => (dots ? <span className="bills-last">{word(bill)}{rowDots(bill)}</span> : word(bill)),
+        },
+      ];
   const rowName = (bill: VendorBill) => bill.vendorReference ?? t('bills.noReference');
   const openNew = () => setParam('new', '1');
 
-  /** The panel of one bill, the same under its row (A) and beside the list (C). */
+  /** The panel of one bill, always the bill as it stands today, the same under its row (A) and beside the list (C). */
   const panelProps = {
     workspaceId,
     baseCurrency,
     canPost,
     canPay,
-    onEdit: (bill: VendorBill) => setParam('bill', bill.id),
+    day,
+    onEdit: (bill: VendorBill, leftBehind: readonly string[] = []) => {
+      setLeft({ billId: bill.id, items: leftBehind });
+      setParam('bill', bill.id);
+    },
     onPay: openPay,
     onCredit: openCreditFor,
     onChanged: (billId: string) => {
       setJustSaved({ workspaceId, id: billId });
       setById(null);
-      void load();
+      void load(inLines);
     },
   };
+
+  const bookedOf = (billId: string): readonly Booked[] => (bookedInRow !== null && bookedInRow.billId === billId && openRowId === billId ? bookedInRow.lines : NO_BOOKED);
+
+  /** What an opened bill holds below its row: the lines (the pick), or the overview. Always the bill as it stands today. */
+  const linesProps = {
+    ...panelProps,
+    phone,
+    // The line that booked says so itself («gebucht», «zugewiesen», with «Rückgängig»): the page only reads its figures again.
+    onBooked: (_payment: BookedPayment) => {
+      setById(null);
+      void load(inLines);
+    },
+    onSetOff: (_setOff: { amountMinor: number; currency: string }) => {
+      setById(null);
+      void load(inLines);
+    },
+    onStale: (why?: string) => {
+      if (why !== undefined) money.say({ tone: 'warn', message: why });
+      setById(null);
+      void load(inLines);
+    },
+    states: stateLines,
+    dots,
+    onAsked: clearAsked,
+    onDock: (kind: DockKind) => openRowId !== null && setDock({ billId: openRowId, kind }),
+    creditsRead,
+    rules,
+    nameOf,
+    onOpenAs: (billId: string, lines: Booked[]) => {
+      setBookedInRow({ billId, lines });
+      setOpenRow(billId);
+      setJustSaved({ workspaceId, id: billId });
+      void load(inLines);
+    },
+    // An act with its way back is the dark line with one button; news and refusals keep the page's message.
+    onSay: (toast: Parameters<typeof money.say>[0]) => {
+      const back = toast.undo;
+      if (back === undefined && toast.tone === 'success') undone.say(toast.message);
+      else if (back === undefined) money.say(toast);
+      // What the way back stored says itself, so nothing more is said of the act it took back.
+      else undone.say(toast.message, async () => (back.run(), 'gone' as const));
+    },
+    onLeave: (href: string) => {
+      const next = new URLSearchParams(params);
+      if (openRowId !== null) next.set('row', openRowId);
+      setParams(next, { replace: true });
+      navigate(href);
+    },
+  };
+  const opened = (bill: VendorBill, onOpenOther?: (billId: string) => void) =>
+    // «Nach Arbeit» has no columns the lines could stand on, and the picked page draws none for it: the overview.
+    <BillPanel bill={bill} {...panelProps} {...(onOpenOther === undefined ? {} : { onOpenOther })} />;
 
   /** The empty answer, in its three honest forms: no hit, nothing under the filter, no bill at all. */
   const emptyState = searchOnly ? (
@@ -655,8 +1030,8 @@ export function Bills() {
   const viewSelect = (
     <Select
       ariaLabel={t('bills.tabs.label')}
-      value={tabParam ?? 'all'}
-      options={(['all', ...BILLS_TABS] as const).map((id) => ({
+      value={tab ?? 'all'}
+      options={(['all', ...(day === null ? BILLS_TABS : DAY_TABS)] as const).map((id) => ({
         value: id,
         label: settled ? t('bills.tabs.withCount', { label: t(`bills.tabs.${id}`), n: counts[id] }) : t(`bills.tabs.${id}`),
       }))}
@@ -664,14 +1039,108 @@ export function Bills() {
         const next = new URLSearchParams(params);
         if (id === 'all') next.delete('tab');
         else next.set('tab', id);
-        setParams(next, { replace: false });
         setOpenRow(null);
+        next.delete('row');
+        setParams(next, { replace: false });
       }}
     />
   );
 
-  return (
-    <section className={side ? 'bills bills--side' : 'bills'} aria-labelledby="bills-title">
+  const viewForm = viewName === null ? null : (
+    <form
+      className="bills-view-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void saveView();
+      }}
+    >
+      <input
+        className="field"
+        aria-label={t('bills.views.name')}
+        placeholder={t('bills.views.name')}
+        value={viewName}
+        autoFocus
+        onChange={(event) => setViewName(event.target.value)}
+      />
+      <button type="submit" className="btn btn--secondary btn--sm" disabled={viewBusy || viewName.trim() === ''}>
+        {t('bills.views.saveAction')}
+      </button>
+      <IconButton
+        icon="close"
+        small
+        name={t('bills.views.cancel')}
+        context={t('bills.views.saveContext')}
+        onClick={() => setViewName(null)}
+      />
+    </form>
+  );
+
+  /** «Nach Arbeit» is work of today: a past day and the views beside the bills are drawn by their own. */
+  const work = jobs && otherView === null && day === null && openAsOf === null;
+  const onMenu = (what: 'bills' | 'payments') => () => exportAct.current?.(what);
+  const chooseView = (id: string | null) => {
+    setViewError(null);
+    setChosenView(id === null ? null : { workspaceId, id });
+    // The view's own order comes with it (the engine stores it; the browser orders the rows).
+    const stored = viewList.find((v) => v.viewId === id)?.sort[0] as { field?: unknown; direction?: unknown } | undefined;
+    setSort(
+      typeof stored?.field === 'string' && SORTABLE_COLUMNS.includes(stored.field)
+        ? { key: stored.field, direction: stored.direction === 'desc' ? 'desc' : 'asc' }
+        : null,
+    );
+  };
+  const menu: OverflowMenuItem[] = [
+    ...(phone && work ? [{ key: 'select', label: t('bills.work.select'), glyph: <DoneGlyph size={16} />, onSelect: () => setSelecting(true) }] : []),
+    { key: 'import', label: t('bills.io.import'), glyph: <ImportGlyph size={16} />, disabled: !canPost, onSelect: () => importAct.current?.() },
+    { key: 'bills', label: t('bills.work.menu.exportBills'), glyph: <DownloadGlyph size={16} />, onSelect: onMenu('bills') },
+    { key: 'payments', label: t('bills.work.menu.exportPayments'), glyph: <DownloadGlyph size={16} />, onSelect: onMenu('payments') },
+    { key: 'reports', label: t('bills.tabs.reports'), glyph: <TrendGlyph size={16} />, onSelect: () => setParam('tab', otherView === 'reports' ? null : 'reports') },
+    ...viewList.map((v): OverflowMenuItem => ({ key: `view:${v.viewId}`, group: t('bills.views.label'), label: v.name, checked: v.viewId === savedViewId, onSelect: () => chooseView(v.viewId === savedViewId ? null : v.viewId) })),
+    { key: 'save', group: t('bills.views.label'), label: t('bills.views.save'), glyph: <AddGlyph size={16} />, onSelect: () => setViewName('') },
+    ...(chosenViewDto !== null && !chosenViewDto.shared ? [{ key: 'delete', group: t('bills.views.label'), label: t('bills.views.delete'), glyph: <RemoveGlyph size={16} />, disabled: viewBusy, onSelect: () => void deleteView() }] : []),
+  ];
+  const chips: HeadChip[] = [
+    ...(otherView === 'reports' ? [{ key: 'reports', words: t('bills.tabs.reports'), onClear: () => setParam('tab', null) }] : []),
+    ...(tab === null || otherView !== null ? [] : [{ key: 'tab', words: t(`bills.tabs.${tab}`), onClear: () => setParam('tab', null) }]),
+    ...(otherView !== null ? [] : facets.flatMap((f): HeadChip[] => (f.value === null ? [] : [{ key: f.key, words: f.options.find((o) => o.value === f.value)?.label ?? f.value, onClear: () => f.onChange(null) }]))),
+    ...(chosenViewDto === null || otherView !== null ? [] : [{ key: 'view', words: chosenViewDto.name, onClear: () => setChosenView(null) }]),
+  ];
+
+  const docked = dock !== null && inLines && dots && otherView === null && dock.billId === openRowId ? (raw.find((b) => b.id === dock.billId) ?? null) : null;
+  const leaveDock = () => {
+    const id = dock?.billId;
+    setDock(null);
+    // The menu that opened it is gone: the focus goes back to the three dots it stood at.
+    window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-dots="${CSS.escape(id ?? '')}"] button`)?.focus({ preventScroll: true }));
+  };
+  const readAgain = () => {
+    setById(null);
+    void load(true);
+  };
+  const page = (
+    <section className={side ? 'bills bills--side' : jobs ? 'bills bills--jobs' : inLines && phone && stateLines ? 'bills bills--two' : 'bills'} aria-labelledby="bills-title">
+      {jobs ? (
+        <>
+          <BillsWorkHead
+            nav={nav}
+            view={work && settled ? view : null}
+            chips={chips}
+            search={search}
+            onSearch={(text) => {
+              setSearch(text);
+              if (otherView !== null && text !== '') setParam('tab', null);
+            }}
+            canPost={canPost}
+            onNew={openNew}
+            menu={menu}
+            gear={<BillsGear workspaceId={workspaceId} layout="jobs" />}
+            {...(viewName === null ? {} : { toolbar: viewForm })}
+            phone={phone}
+          />
+          <BillsImport workspaceId={workspaceId} canPost={canPost} onImported={() => void load()} ask={importAct} />
+          <BillsExport workspaceId={workspaceId} day={day} ask={exportAct} />
+        </>
+      ) : (
       <SurfaceHeader
         title={t('bills.title')}
         titleId="bills-title"
@@ -680,7 +1149,7 @@ export function Bills() {
         actions={
           <>
             <BillsImport workspaceId={workspaceId} canPost={canPost} onImported={() => void load()} />
-            <BillsExport workspaceId={workspaceId} />
+            <BillsExport workspaceId={workspaceId} day={day} />
             <IconButton
               icon="trend"
               small
@@ -689,7 +1158,7 @@ export function Bills() {
               aria-pressed={otherView === 'reports'}
               onClick={() => setParam('tab', otherView === 'reports' ? null : 'reports')}
             />
-            <PageViewMenu keys={PAYABLES_VIEW_KEYS} allHref="/my-settings?area=payables" />
+            <BillsGear workspaceId={workspaceId} layout={side ? 'side' : 'list'} />
             <button
               type="button"
               className="btn btn--primary"
@@ -703,19 +1172,32 @@ export function Bills() {
           </>
         }
       />
+      )}
 
       {/*
+        closing-1: on a past day the line names the day beside its sum, with the × back to today; the total, the aging and
+        the difference to account 2000 are all the answer's, as of that day.
         The header total is the BASE-currency open figure, labelled as such, because that is the figure the
         reconciliation is about: a skeleton while loading, the verbatim engine figure when settled, and NOTHING
         during an error rather than a plausible `CHF 0.00`. The reconciliation line shows only over the whole
         workspace (`filtered`), one line, its sentence behind the (i) (D152).
       */}
-      {otherView === null && (
+      {otherView === null && !work && (
         <div className="bills-summary">
           {loading ? (
             <p className="bills-total bills-total--pending" aria-hidden="true">
               <span className="bills-total-skeleton" />
             </p>
+          ) : settled && day !== null ? (
+            <div className="bills-total bills-total--day">
+              <span>
+                {tRich('bills.headerTotalOn', {
+                  date: formatDate(day),
+                  total: <span className="t-money">{formatMoney(view.baseTotalOpenMinor, view.baseCurrency)}</span>,
+                })}
+              </span>
+              <IconButton quiet={false} icon="close" small placement="bottom" name={t('bills.leaveDay')} context="" onClick={leaveDay} />
+            </div>
           ) : settled ? (
             <p className="bills-total">
               {tRich('bills.headerTotal', {
@@ -723,6 +1205,18 @@ export function Bills() {
               })}
             </p>
           ) : null}
+
+          {/* What the closing takes off the bills, named, so this sum and the closing's own agree (S13). */}
+          {settled && !view.filtered && (view.openCreditMinor ?? 0) !== 0 && (
+            <button type="button" className="bills-offset" onClick={() => setParam('tab', 'credits')}>
+              {t('bills.offset.credits', { amount: formatMoney(-(view.openCreditMinor ?? 0), view.baseCurrency) })}
+            </button>
+          )}
+          {settled && !view.filtered && (view.openReversalsMinor ?? 0) !== 0 && (
+            <span className="bills-offset">
+              {t('bills.offset.reversals', { amount: formatMoney(-(view.openReversalsMinor ?? 0), view.baseCurrency) })}
+            </span>
+          )}
 
           {settled && !view.reconciled && !view.filtered && (
             <p className="bills-mismatch" role="status">
@@ -732,6 +1226,10 @@ export function Bills() {
                   difference: <span className="t-money">{formatMoney(view.reconciliationDifferenceMinor, view.baseCurrency)}</span>,
                 })}
               </span>
+              <PageExplain
+                of="billsDifference"
+                values={{ difference: formatMoney(view.reconciliationDifferenceMinor, view.baseCurrency), list: formatMoney(view.workspaceBaseTotalOpenMinor, view.baseCurrency), ledger: formatMoney(view.payablesBalanceMinor, view.baseCurrency) }}
+                draw={() => (
               <IconButton
                 icon="info"
                 small
@@ -749,6 +1247,8 @@ export function Bills() {
                     {t('bills.reconciliation.hint')}
                   </span>
                 }
+              />
+                )}
               />
             </p>
           )}
@@ -774,6 +1274,7 @@ export function Bills() {
         <>
           {!side && agingTiles}
 
+          {!work && (
           <FilterBar
             searchValue={search}
             onSearchChange={setSearch}
@@ -795,17 +1296,7 @@ export function Bills() {
                   defaultOptionLabel={t('bills.views.default')}
                   personalGroupLabel={t('bills.views.personal')}
                   sharedGroupLabel={t('bills.views.shared')}
-                  onSelect={(id) => {
-                    setViewError(null);
-                    setChosenView(id === null || workspaceId === null ? null : { workspaceId, id });
-                    // The view's own order comes with it (the engine stores it; the browser orders the rows).
-                    const stored = viewList.find((v) => v.viewId === id)?.sort[0] as { field?: unknown; direction?: unknown } | undefined;
-                    setSort(
-                      typeof stored?.field === 'string' && SORTABLE_COLUMNS.includes(stored.field)
-                        ? { key: stored.field, direction: stored.direction === 'desc' ? 'desc' : 'asc' }
-                        : null,
-                    );
-                  }}
+                  onSelect={chooseView}
                 />
               )}
               {viewName === null ? (
@@ -817,32 +1308,7 @@ export function Bills() {
                   onClick={() => setViewName('')}
                 />
               ) : (
-                <form
-                  className="bills-view-form"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void saveView();
-                  }}
-                >
-                  <input
-                    className="field"
-                    aria-label={t('bills.views.name')}
-                    placeholder={t('bills.views.name')}
-                    value={viewName}
-                    autoFocus
-                    onChange={(event) => setViewName(event.target.value)}
-                  />
-                  <button type="submit" className="btn btn--secondary btn--sm" disabled={viewBusy || viewName.trim() === ''}>
-                    {t('bills.views.saveAction')}
-                  </button>
-                  <IconButton
-                    icon="close"
-                    small
-                    name={t('bills.views.cancel')}
-                    context={t('bills.views.saveContext')}
-                    onClick={() => setViewName(null)}
-                  />
-                </form>
+                !jobs && viewForm
               )}
               {chosenViewDto !== null && !chosenViewDto.shared && (
                 <IconButton
@@ -856,6 +1322,7 @@ export function Bills() {
               )}
             </div>
           </FilterBar>
+          )}
 
           {viewError !== null && <ErrorBanner error={viewError} message={refusalText(t, viewError)} />}
 
@@ -870,11 +1337,19 @@ export function Bills() {
             The transport error stays a SURFACE-level banner (its own copy and retry) above the list, so a failed
             read never falls through to the empty state and mislabels a failure as an empty ledger.
           */}
-          {failed && <ErrorBanner message={t('bills.error.transport')} onRetry={() => void load()} />}
+          {failed && viewRefused && (
+            <>
+              <ErrorBanner context="read" message={t('bills.views.refused', { name: chosenViewDto?.name ?? '' })} />
+              <button type="button" className="btn btn--secondary btn--sm" onClick={() => setChosenView(null)}>
+                {t('bills.views.leave')}
+              </button>
+            </>
+          )}
+          {failed && !viewRefused && <ErrorBanner message={t('bills.error.transport')} onRetry={() => void load()} />}
 
           {!failed && side && (
             <BillsSide
-              bills={shown}
+              bills={shown.map(today)}
               loading={loading}
               selectedId={openRowId}
               onSelect={setOpenRow}
@@ -886,7 +1361,31 @@ export function Bills() {
             />
           )}
 
-          {!failed && !side && (
+          {!failed && work && (
+            <BillsWork
+              workspaceId={workspaceId}
+              bills={raw}
+              worklist={view?.worklist ?? null}
+              baseCurrency={baseCurrency}
+              keep={keepInTab}
+              narrowed={tab !== null}
+              loading={loading}
+              phone={phone}
+              selecting={selecting}
+              onSelected={() => setSelecting(false)}
+              canPost={canPost}
+              canPay={canPay}
+              openId={openRowId}
+              onOpen={setOpenRow}
+              justSavedId={justSavedId}
+              panel={panelProps}
+              detail={opened}
+              empty={emptyState}
+              onChanged={() => void load()}
+            />
+          )}
+
+          {!failed && !side && !work && (
             <DataTable
               columns={columns}
               rows={shown}
@@ -895,8 +1394,11 @@ export function Bills() {
               rowLabel={(bill) => t('bills.rowOpen', { row: rowName(bill) })}
               // The owner's pick A: the row opens below itself, the bill's panel in it.
               expand={{
-                render: (bill) => <BillPanel bill={bill} {...panelProps} />,
+                render: (bill) => (asLines ? <BillLines bill={today(bill)} {...linesProps} lineColumns={LINE_COLUMNS} shown={LIST_SHOWS} run={runOf(today(bill))} asked={askedOf !== null && askedOf.billId === bill.id ? askedOf : null} booked={bookedOf(bill.id)} onBookedLines={(lines) => setBookedInRow({ billId: bill.id, lines })} /> : <BillPanel bill={today(bill)} {...panelProps} />),
+                // As lines the chevron leads, so the last column is the one the acts stand under.
+                ...(asLines ? { lead: !phone } : {}),
                 label: (bill) => t('bills.rowName', { row: rowName(bill) }),
+                name: (bill) => rowName(bill),
                 openKey: openRowId,
                 onOpenChange: setOpenRow,
               }}
@@ -923,6 +1425,7 @@ export function Bills() {
           // inferred default, idempotency key or in-flight answer outlives its context.
           key={`${workspaceId}:${selected?.id ?? 'new'}`}
           bill={selected}
+          {...(left !== null && left.billId === selected?.id ? { leftBehind: left.items } : {})}
           onClose={closeDrawer}
           onSaved={(billId) => {
             setJustSaved(billId === undefined ? null : { workspaceId, id: billId });
@@ -944,5 +1447,55 @@ export function Bills() {
         />
       )}
     </section>
+  );
+
+  return (
+    <>
+    {!jobs && !(inLines && dots) && nav}
+    {inLines && dots ? (
+      <div ref={bench} className="bills-bench" data-tight={tight || undefined} data-covered={(benchCovers && docked !== null) || undefined}>
+        <Workspace
+          panel={docked === null || dock === null ? null : (
+            <BillDock
+              key={`${workspaceId}:${docked.id}:${dock.kind}`}
+              kind={dock.kind}
+              bill={docked}
+              workspaceId={workspaceId}
+              baseCurrency={baseCurrency}
+              canPost={canPost}
+              onClose={leaveDock}
+              onChanged={readAgain}
+              onCreditFound={() => {
+                setCreditsRead((n) => n + 1);
+                readAgain();
+              }}
+              onCredited={() => {
+                leaveDock();
+                setCreditsRead((n) => n + 1);
+                readAgain();
+              }}
+              onEditor={() => {
+                setDock(null);
+                panelProps.onEdit(docked);
+              }}
+              onCreditForm={() => {
+                setDock(null);
+                openCreditFor(docked.id);
+              }}
+              onSay={money.say}
+            />
+          )}
+        >
+          {nav}
+          {page}
+        </Workspace>
+      </div>
+    ) : (
+      page
+    )}
+    {/* The message after a booking in an opened row, as lines only: the overview books no payment. */}
+    {asLines && <DecisionToast toast={money.toast} onDone={money.done} />}
+    {asLines && undone.toast}
+    </>
   );
 }

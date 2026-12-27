@@ -113,9 +113,14 @@ describe('Extensions', () => {
     expect(await screen.findByText(en.plugin.empty)).toBeInTheDocument();
   });
 
-  it('renders the error banner when the list is refused', async () => {
-    render(tree({ ...baseCanned(), list_plugins: reject('permission_denied') }));
+  it('refused for a missing right the list is the padlock, failed it is red', async () => {
+    const refused = render(tree({ ...baseCanned(), list_plugins: reject('permission_denied') }));
+    expect(await screen.findByRole('note')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    refused.unmount();
+    render(tree({ ...baseCanned(), list_plugins: reject('transport_error') }));
     expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByRole('note')).toBeNull();
   });
 
   it('renders an installed plugin card with a status glyph + label', async () => {
@@ -220,5 +225,47 @@ describe('Extensions', () => {
     await userEvent.click(screen.getByRole('tab', { name: en.plugin.tab.browse }));
     await userEvent.click(screen.getByRole('button', { name: en.plugin.registry.search }));
     expect(await screen.findByText(en.plugin.registry.empty)).toBeInTheDocument();
+  });
+
+  it('sorts installed extensions by version as numbers', async () => {
+    render(
+      tree({
+        ...baseCanned(),
+        list_plugins: ok({
+          plugins: [
+            PLUGIN({ id: 'a', name: 'Zehn', version: '1.10.0' }),
+            PLUGIN({ id: 'b', name: 'Neun', version: '1.9.0', status: 'disabled' }),
+          ],
+        }),
+      }),
+    );
+    await screen.findByText('Zehn');
+    const names = () => screen.getAllByRole('rowheader').map((c) => c.textContent);
+    await userEvent.click(screen.getByRole('button', { name: en.plugin.col.version }));
+    expect(names()).toEqual(['Neun', 'Zehn']);
+    await userEvent.click(screen.getByRole('button', { name: `Filter ${en.plugin.col.status}` }));
+    // One word chosen in the status funnel leaves its rows.
+    await userEvent.click(await screen.findByRole('checkbox', { name: new RegExp(en.plugin.status.disabled) }));
+    expect(names()).toEqual(['Neun']);
+  });
+
+  it('reads every registry page before the list sorts', async () => {
+    const pages: unknown[] = [];
+    const entry = (n: number) => ({ registryRef: `r${n}`, name: `Paket ${n}`, version: '1.0.0', publisher: 'Muster', summary: 'x', requestedScopes: [], compatRange: '^1' });
+    render(
+      tree({
+        ...baseCanned(),
+        search_plugin_registry: (input) => {
+          pages.push(input.page);
+          return ok({ entries: [entry(Number(input.page) + 1)], page: input.page as number, hasMore: input.page === 0 });
+        },
+      }),
+    );
+    await screen.findByText(en.plugin.empty);
+    await userEvent.click(screen.getByRole('tab', { name: en.plugin.tab.browse }));
+    await userEvent.click(screen.getByRole('button', { name: en.plugin.registry.search }));
+    expect(await screen.findByText('Paket 2')).toBeInTheDocument();
+    expect(screen.getByText('Paket 1')).toBeInTheDocument();
+    expect(pages).toEqual([0, 1]);
   });
 });

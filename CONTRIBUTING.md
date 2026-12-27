@@ -65,13 +65,33 @@ repo, and we will not take the change.
 ## Sending a change
 
 `develop` is the integration branch. Fork the repo, work on a short-lived branch, and open a pull
-request into `develop`. Maintainers cut releases from there.
+request into `develop`.
+
+This repo is published as a snapshot of the workshop where TILL is built, so an accepted pull request
+goes there first: we apply your commits with you as their author (or name you as co-author if we have
+to rework them), test them, and then merge your pull request here. The next release includes your
+change, and your commits stay on `develop` under your name.
 
 Conventional commits: `feat(scope):`, `fix(scope):`, `docs:`. Say what changed and why. A commit
 message that says "fix bug" is not a commit message.
 
 Before you open the PR: `npm run check` passes (run `npm run gate` as well if you touched the
 Studio), and you have actually run the thing.
+
+Three checks run on every pull request, and a maintainer can merge only when all three are green:
+
+- **tests**: house style, typecheck and the full suites, on GitHub's runners. Your first pull request
+  waits for a maintainer to approve the run.
+- **tests included**: a change under `src/` or `app/src/` brings a test with it, one that fails
+  without your change. When a change truly needs none (a rename, a comment), a maintainer waives it
+  with the label `no tests needed`.
+- **sign-off**: every commit carries `Signed-off-by: Your Name <you@example.com>`. `git commit -s`
+  adds it. By signing off you certify the [Developer Certificate of Origin](https://developercertificate.org):
+  you wrote the change, or have the right to submit it under the MIT licence. Forgot it? Run
+  `git rebase --signoff develop` and force-push your branch.
+
+A maintainer then reviews it. Expect questions: a review asks for changes far more often than it
+rejects, and money-path changes always get a second look.
 
 ## What we will not merge
 

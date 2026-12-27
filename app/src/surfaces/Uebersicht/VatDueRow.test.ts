@@ -2,7 +2,8 @@
 // Pendenzen pass through untouched. Synthetic items.
 import { describe, it, expect } from 'vitest';
 
-import { isVatPeriodStep, oneVatRowPerPeriod, vatPeriodBounds, vatPeriodName, vatPeriodVorschlaege } from './VatDueRow';
+import { isVatPeriodStep, oneVatRowPerPeriod, vatPeriodName, vatPeriodVorschlaege } from './VatDueRow';
+import { vatPeriodBounds } from '../../lib/vatPeriodLabel';
 import type { VorschlagItem } from '../Agent/vorschlagView';
 
 const step = (period: string, dueAt: string, id: string) => ({
@@ -40,11 +41,14 @@ describe('the agent row under the MWST line', () => {
       ...over,
     }) as unknown as VorschlagItem;
 
-  it('knows the bounds of a quarter and a half-year', () => {
+  it('knows the bounds of a month, a quarter, a half-year and a year', () => {
     expect(vatPeriodBounds('2026-Q3')).toEqual({ start: '2026-07-01', end: '2026-09-30' });
     expect(vatPeriodBounds('2027-Q1')).toEqual({ start: '2027-01-01', end: '2027-03-31' });
     expect(vatPeriodBounds('2026-H2')).toEqual({ start: '2026-07-01', end: '2026-12-31' });
+    expect(vatPeriodBounds('2028-M02')).toEqual({ start: '2028-02-01', end: '2028-02-29' });
+    expect(vatPeriodBounds('2026-Y')).toEqual({ start: '2026-01-01', end: '2026-12-31' });
     expect(vatPeriodBounds('2026')).toBeNull();
+    expect(vatPeriodBounds('2026-M13')).toBeNull();
   });
 
   it('keeps only the undecided bank-line proposals dated inside the period; nothing else becomes one', () => {
@@ -57,6 +61,8 @@ describe('the agent row under the MWST line', () => {
       v('nodate', null),
     ];
     expect(vatPeriodVorschlaege(items, '2026-Q3').map((i) => i.actionId)).toEqual(['in', 'edge']);
+    expect(vatPeriodVorschlaege(items, '2026-M08').map((i) => i.actionId)).toEqual(['in']);
+    expect(vatPeriodVorschlaege(items, '2026-Y').map((i) => i.actionId)).toEqual(['in', 'edge', 'before']);
     // No Vorschläge for the period: no row (the component draws nothing for an empty list).
     expect(vatPeriodVorschlaege(items, '2026-Q4')).toEqual([]);
   });

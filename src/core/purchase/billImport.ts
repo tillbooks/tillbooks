@@ -19,6 +19,7 @@ import { requireString } from '../ledger/inputGuards.js';
 import { getSetting } from '../settings/settings.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { createVendorBill, billsWithSameNumber } from './vendorBill.js';
+import type { PossibleDuplicate } from './vendorBill.js';
 
 interface ParsedRow {
   line: number;
@@ -116,6 +117,12 @@ function resolveSupplier(ctx: WorkspaceContext, ref: string): string | null {
   return byName.length === 1 ? (byName[0] as { id: string }).id : null;
 }
 
+interface ImportedBill {
+  line: number;
+  vendorBillId: string;
+  possibleDuplicates?: PossibleDuplicate[];
+}
+
 export interface ImportVendorBillsInput {
   csv: string;
   /** true: answer what would be imported and why each other row is not, and write nothing. */
@@ -168,7 +175,7 @@ export function importVendorBills(ctx: WorkspaceContext, input: ImportVendorBill
     plan.push({ row, vendorId, accountId: account.id });
   }
 
-  const summary = (created: { line: number; vendorBillId: string }[]) => ({
+  const summary = (created: ImportedBill[]) => ({
     preview: input.preview === true,
     importable: plan.length,
     created,
@@ -177,7 +184,7 @@ export function importVendorBills(ctx: WorkspaceContext, input: ImportVendorBill
   if (input.preview === true) return ok(summary([]));
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'import_vendor_bills', () => {
-    const created: { line: number; vendorBillId: string }[] = [];
+    const created: ImportedBill[] = [];
     const refused: { line: number; error: string; detail: Record<string, unknown> }[] = [];
     for (const p of plan) {
       const res = createVendorBill(ctx, {
@@ -194,7 +201,11 @@ export function importVendorBills(ctx: WorkspaceContext, input: ImportVendorBill
         // A minted key per row (K1): the import's own replay is the scoped memo above.
         idempotencyKey: `bill-import-${ctx.ids.next('bim')}`,
       } as Parameters<typeof createVendorBill>[1]);
-      if (res.ok) created.push({ line: p.row.line, vendorBillId: (res as unknown as { vendorBillId: string }).vendorBillId });
+      if (res.ok) {
+        const bill = res as unknown as { vendorBillId: string; possibleDuplicates?: PossibleDuplicate[] };
+        // US-A17.19: a row that only LOOKS like an earlier bill is imported and named, never skipped.
+        created.push({ line: p.row.line, vendorBillId: bill.vendorBillId, ...(bill.possibleDuplicates !== undefined ? { possibleDuplicates: bill.possibleDuplicates } : {}) });
+      }
       else refused.push({ line: p.row.line, error: String((res as { error: string }).error), detail: res as unknown as Record<string, unknown> });
     }
     ctx.audit.record({ entityKind: 'vendor_bill_import', entityId: input.idempotencyKey, action: 'import', actor: ctx.actor, at: ctx.clock.now() });

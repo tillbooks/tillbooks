@@ -28,8 +28,8 @@ import {
 
 const AT = '2026-07-16T00:00:00.000Z';
 
-function world() {
-  const store = new SqliteStore({ clock: fixedClock(AT) });
+function world(at = AT) {
+  const store = new SqliteStore({ clock: fixedClock(at) });
   const ids = sequenceIdGen();
   const mkWorkspace = (id) => {
     store.db
@@ -51,7 +51,7 @@ function world() {
     // Year-close carry accounts (A01 guarantees these; typed equity).
     acct('2979', 'Jahresgewinn', 'equity');
     acct('2970', 'Gewinnvortrag', 'equity');
-    const ctx = makeContext(store, { workspaceId: id, actor: `${id}_user`, clock: fixedClock(AT), ids });
+    const ctx = makeContext(store, { workspaceId: id, actor: `${id}_user`, clock: fixedClock(at), ids });
     return { ctx, accounts };
   };
   return { store, mkWorkspace };
@@ -163,7 +163,7 @@ test('CRITIC M02: a reversal of a reversal round-trips on the stream and reconst
 });
 
 test('CRITIC M02: a hard year-close entry (source=close) rides the stream and reconstruct still matches', () => {
-  const { mkWorkspace } = world();
+  const { mkWorkspace } = world('2027-02-15T00:00:00.000Z');
   const { ctx, accounts } = mkWorkspace('yc');
   assert.equal(enableSyncPublish(ctx, { idempotencyKey: 'en' }).ok, true);
 

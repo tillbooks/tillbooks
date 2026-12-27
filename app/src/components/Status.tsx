@@ -56,6 +56,8 @@ export interface StatusProps {
   kind: StatusKind;
   /** The state word, already translated and humanized ("Bezahlt", never `paid`). */
   label: string;
+  /** Another drawn glyph, where the kind's own already means an act on the same page. */
+  glyph?: ComponentType<{ size?: number; className?: string }>;
   /** An extra class, for layout only. */
   className?: string;
 }
@@ -63,8 +65,8 @@ export interface StatusProps {
 /** The glyph size, fixed: a status reads the same in every table and every density. */
 export const STATUS_GLYPH_SIZE = 14;
 
-export function Status({ kind, label, className }: StatusProps) {
-  const Glyph = GLYPH[kind];
+export function Status({ kind, label, glyph, className }: StatusProps) {
+  const Glyph = glyph ?? GLYPH[kind];
   return (
     <span
       className={className === undefined ? 'status-word' : `status-word ${className}`}

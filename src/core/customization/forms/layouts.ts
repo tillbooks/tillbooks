@@ -24,6 +24,7 @@ import { ok, err, type Err, type Result } from '../../result.js';
 import { isGovernedSeat } from '../../access/capability.js';
 import { isPluginCallActor } from '../../plugins/callScope.js';
 import { approvingActionIds } from '../../agent/approving.js';
+import { recordConfigChange } from '../package/ledger.js';
 import type { LocalisedText } from '../../settings/registry.js';
 import { FORM_DEFS, formDef, formField, isLockedGroup, type FormDef, type FormGroupDef } from './defs.js';
 
@@ -429,6 +430,17 @@ export function writeFormLayout(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(changeId, ctx.workspaceId, def.entityKind, kind, before?.row.layout_json ?? null, nextIsDefault ? null : layoutJson(next), reason, ctx.actor, now, how.seat, how.via, how.capability);
+  // G24 K1 (US-G24.3): the configuration ledger's row, naming this history row, in the same transaction.
+  recordConfigChange(ctx, {
+    area: 'forms',
+    object: `forms.${def.entityKind}`,
+    op: kind,
+    before: before?.row.layout_json ?? null,
+    after: nextIsDefault ? null : layoutJson(next),
+    areaRowId: changeId,
+    seat: how.seat,
+    reason,
+  });
   ctx.audit.record({ entityKind: 'workspace_setting', entityId: `form_layout:${def.entityKind}`, action: 'update', actor: ctx.actor, at: now });
   return { entityKind: def.entityKind, layout: nextIsDefault ? { ...EMPTY_LAYOUT } : next, previous, customized: !nextIsDefault, changed: true, changeId };
 }

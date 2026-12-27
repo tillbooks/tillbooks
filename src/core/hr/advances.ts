@@ -11,6 +11,9 @@
  *    advances. The figure is computed from the claim and advance rows, so it is the per-person split of
  *    the 2260 balance the ledger carries.
  *
+ * A person's debt from an earlier claim (US-E02.14, `personDebts.ts`) is kept back the same way and first, whatever the
+ * setting for advances says, so every payer that plans through `plannedOffset` pays the right rest.
+ *
  * §H-TENANT on every query; an advance whose payment was reversed (A14 `reverse_payment`) no longer counts.
  */
 
@@ -22,8 +25,15 @@ import { resolveBankAccount } from '../payments/accounts.js';
 import { recordPayment, PAYMENT_INTENTS } from '../payments/payment.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { getSetting } from '../settings/settings.js';
-import { readEmployeeRow, ownEmployeeId, holds } from './reads.js';
+import { readEmployeeRow, ownEmployeeId } from './reads.js';
+import { widensList } from '../access/recordReaders.js';
 import { bookToday } from '../time/day.js';
+import { debtToKeepBack, debtsOf, keepBackDebts, releaseKeptBack, keptBackBy } from './personDebts.js';
+
+/** Unwinds a refused payment out of the memo, so a refusal is never stored under the caller's key. */
+class AdvanceAbort {
+  constructor(public readonly result: Result) {}
+}
 
 // The tables live in `schema.ts` (`HR_ADVANCE_SCHEMA_SQL`), beside the rest of E02's DDL.
 
@@ -51,12 +61,12 @@ export function openAdvanceMinor(ctx: WorkspaceContext, employeeId: string): num
 }
 
 /**
- * Inside the reimburse transaction: offset up to `totalMinor` against the person's open advances, oldest
- * first, one offset row per advance touched. Returns the amount offset (0 when the setting is off).
+ * Inside the reimburse transaction: keep back what the person owes, then offset up to the rest against their open
+ * advances, oldest first, one row per debt and advance touched. Returns the amount kept back altogether.
  */
 export function offsetAdvances(ctx: WorkspaceContext, claimId: string, employeeId: string, totalMinor: number): number {
-  if (getSetting<string>(ctx, 'spesen.advances') !== 'on') return 0;
-  let left = totalMinor;
+  let left = totalMinor - keepBackDebts(ctx, claimId, employeeId, totalMinor);
+  if (getSetting<string>(ctx, 'spesen.advances') !== 'on') return totalMinor - left;
   const now = ctx.clock.now();
   for (const a of openAdvances(ctx, employeeId)) {
     if (left <= 0) break;
@@ -72,8 +82,8 @@ export function offsetAdvances(ctx: WorkspaceContext, claimId: string, employeeI
 
 /** The plan only (no write): what an offset WOULD take, for the reimburse preview. */
 export function plannedOffset(ctx: WorkspaceContext, employeeId: string, totalMinor: number): number {
-  if (getSetting<string>(ctx, 'spesen.advances') !== 'on') return 0;
-  return Math.min(totalMinor, openAdvanceMinor(ctx, employeeId));
+  const advances = getSetting<string>(ctx, 'spesen.advances') === 'on' ? openAdvanceMinor(ctx, employeeId) : 0;
+  return Math.min(totalMinor, debtToKeepBack(ctx, employeeId) + advances);
 }
 
 /**
@@ -94,13 +104,14 @@ export function releaseAdvanceOffsets(ctx: WorkspaceContext, claimId: string): v
   ctx.store.db
     .prepare('UPDATE expense_advance_offset SET released_at = ? WHERE workspace_id = ? AND claim_id = ? AND released_at IS NULL')
     .run(ctx.clock.now(), ctx.workspaceId, claimId);
+  releaseKeptBack(ctx, claimId);
 }
 
 export function claimHasLiveOffsets(ctx: WorkspaceContext, claimId: string): boolean {
   const row = ctx.store.db
     .prepare('SELECT 1 AS one FROM expense_advance_offset WHERE workspace_id = ? AND claim_id = ? AND released_at IS NULL LIMIT 1')
     .get(ctx.workspaceId, claimId) as { one: number } | undefined;
-  return row !== undefined;
+  return row !== undefined || keptBackBy(ctx, claimId) > 0;
 }
 
 // --- pay an advance --------------------------------------------------------------------------------
@@ -153,28 +164,34 @@ export function payAdvance(ctx: WorkspaceContext, input: AdvancePayInput): Resul
   const preview = { employeeId: employee.id, amountMinor: input.amountMinor, date, payableAccountNumber: payable.number, currency: baseCurrencyOf(ctx) };
   if (input.confirm !== true) return ok({ preview, confirmed: false });
 
-  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_advance_pay', () => {
-    const paid = recordPayment(ctx, {
-      direction: 'outgoing',
-      date,
-      amountMinor: input.amountMinor,
-      bankAccountId: input.bankAccountId as string,
-      counterpartyKind: 'supplier',
-      counterpartyId: employee.contact_id as string,
-      payableAccountId: payable.id,
-      intent: PAYMENT_INTENTS.record,
-      idempotencyKey: `expense-advance-${ctx.ids.next('eak')}`,
+  try {
+    return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_advance_pay', () => {
+      const paid = recordPayment(ctx, {
+        direction: 'outgoing',
+        date,
+        amountMinor: input.amountMinor,
+        bankAccountId: input.bankAccountId as string,
+        counterpartyKind: 'supplier',
+        counterpartyId: employee.contact_id as string,
+        payableAccountId: payable.id,
+        intent: PAYMENT_INTENTS.record,
+        idempotencyKey: `expense-advance-${ctx.ids.next('eak')}`,
+      });
+      // The period may refuse here (a filed return and a VAT touch): a retry after the cause is gone must post.
+      if (!paid.ok) throw new AdvanceAbort(paid);
+      const paymentId = (paid as unknown as { paymentId: string }).paymentId;
+      const id = ctx.ids.next('adv');
+      const now = ctx.clock.now();
+      ctx.store.db
+        .prepare('INSERT INTO expense_advance (id, workspace_id, employee_id, amount_minor, payment_id, paid_on, note, idempotency_key, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, ctx.workspaceId, employee.id, input.amountMinor, paymentId, date, note, input.idempotencyKey, ctx.actor, now);
+      ctx.audit.record({ entityKind: 'expense_advance', entityId: id, action: 'pay', actor: ctx.actor, at: now });
+      return ok({ advanceId: id, paymentId, ...preview, confirmed: true });
     });
-    if (!paid.ok) return paid;
-    const paymentId = (paid as unknown as { paymentId: string }).paymentId;
-    const id = ctx.ids.next('adv');
-    const now = ctx.clock.now();
-    ctx.store.db
-      .prepare('INSERT INTO expense_advance (id, workspace_id, employee_id, amount_minor, payment_id, paid_on, note, idempotency_key, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, ctx.workspaceId, employee.id, input.amountMinor, paymentId, date, note, input.idempotencyKey, ctx.actor, now);
-    ctx.audit.record({ entityKind: 'expense_advance', entityId: id, action: 'pay', actor: ctx.actor, at: now });
-    return ok({ advanceId: id, paymentId, ...preview, confirmed: true });
-  });
+  } catch (e) {
+    if (e instanceof AdvanceAbort) return e.result;
+    throw e;
+  }
 }
 
 // --- what each person is still owed (sp-pay-balance) -----------------------------------------------
@@ -190,6 +207,8 @@ export interface EmployeeBalance {
   approvedBaseMinor: number;
   openAdvanceMinor: number;
   openClaims: number;
+  /** What the person owes from claims that came out below zero (US-E02.14); left out while there is none. */
+  openDebtMinor?: number;
 }
 
 export function balancesFor(ctx: WorkspaceContext, employeeIds: string[]): Map<string, EmployeeBalance> {
@@ -198,16 +217,18 @@ export function balancesFor(ctx: WorkspaceContext, employeeIds: string[]): Map<s
     const emp = readEmployeeRow(ctx, id);
     if (emp === undefined) continue;
     const approved = ctx.store.db
-      .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total_base_minor), 0) AS total FROM expense_claim WHERE workspace_id = ? AND employee_id = ? AND status = 'approved'")
+      .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total_base_minor), 0) AS total FROM expense_claim WHERE workspace_id = ? AND employee_id = ? AND status = 'approved' AND total_base_minor >= 0")
       .get(ctx.workspaceId, id) as { n: number; total: number };
     const advance = openAdvanceMinor(ctx, id);
+    const debt = debtsOf(ctx, id).reduce((n, d) => n + d.openMinor, 0);
     out.set(id, {
       employeeId: id,
       name: `${emp.first_name} ${emp.last_name}`.trim(),
-      owedBaseMinor: approved.total - advance,
+      owedBaseMinor: approved.total - advance - debt,
       approvedBaseMinor: approved.total,
       openAdvanceMinor: advance,
       openClaims: approved.n,
+      ...(debt !== 0 ? { openDebtMinor: debt } : {}),
     });
   }
   return out;
@@ -217,7 +238,7 @@ export function employeeBalances(ctx: WorkspaceContext, input: BalanceInput): Re
   const readable = ctx.capabilities.assert('hr.read');
   if (!readable.ok) return readable;
   // Self-scoped like the claim list: only hr.manage or spesen.approve reads a colleague's figure.
-  const wide = holds(ctx, 'hr.manage') || holds(ctx, 'spesen.approve');
+  const wide = widensList(ctx, 'expense_claim');
   let ids: string[];
   if (!wide) {
     const own = ownEmployeeId(ctx);

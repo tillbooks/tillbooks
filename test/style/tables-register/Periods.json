@@ -1,0 +1,16 @@
+{
+  "surfaces/Periods/AccrualEditor.tsx#AccrualEditor:table:1": {
+    "what": "releases of one provision",
+    "role": "detail",
+    "todo": "widths",
+    "loads": "all",
+    "why": "a few rows of one provision"
+  },
+  "surfaces/Periods/AuditPanel.tsx#AuditPanel:datatable:1": {
+    "what": "Prüfprotokoll",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "get_audit_log answers the whole span; the surface shows 50 at a time: that goes"
+  }
+}

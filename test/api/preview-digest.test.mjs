@@ -91,9 +91,12 @@ test('only fields that cannot change what is booked or sent stay outside the dig
   // sent (a recipient, a scope, a date, a mapping, a duplicate rule, an intent) is folded or mapped, never here.
   const outside = Object.fromEntries(PREVIEW_PAIRS.filter((p) => Object.keys(p.commitOnly).length > 0).map((p) => [p.commit, Object.keys(p.commitOnly).sort()]));
   assert.deepEqual(outside, {
+    record_payment: ['duplicateReasonFor', 'expectedRefundOver'],
+    create_payment_batch: ['confirmConversion', 'setOffOnly'],
     import_opening_balances: ['dryRun'],
     import_bank_statement: ['fileName'],
-    goods_receipt_post: ['reason'],
+    asset_reduce_cost: ['description', 'reason'],
+    goods_receipt_post: ['overrideBlock', 'overrideReason', 'reason'],
     po_amendment_apply: ['actor', 'reason'],
     send_invoice: ['confirmed', 'withoutPaymentPartReason'],
     send_dunning_run: ['confirmed'],
@@ -162,6 +165,8 @@ const CHANGED = {
   effectiveDate: '2026-07-01',
   intent: 'post_payment',
   rest: 'close',
+  refundReason: 'Kulanz',
+  bankAccountId: 'bank_anderes',
 };
 
 for (const pair of PREVIEW_PAIRS) {

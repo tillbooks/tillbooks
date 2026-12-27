@@ -12,7 +12,7 @@ import { getAction } from '../../dist/api/registry.js';
 import { PREF_AREAS, PREF_DEFS, prefDef, prefValueFits } from '../../dist/core/customization/index.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
-const KEYS = ['bank.detail_position', 'bank.detail_auto_threshold', 'bank.detail_width', 'bank.detail_height', 'bank.booking_view', 'bank.focus_list_hidden', 'bank.list_scroll', 'bank.rule_name', 'bank.status_chip', 'bank.line_view', 'bank.receipt_filter', 'bank.docked_list', 'bank.list_model', 'bank.receipt_column', 'bank.column_widths'];
+const KEYS = ['bank.detail_position', 'bank.detail_auto_threshold', 'bank.detail_width', 'bank.detail_height', 'bank.booking_view', 'bank.focus_list_hidden', 'bank.list_scroll', 'bank.rule_name', 'bank.status_chip', 'bank.line_view', 'bank.payout_chooser', 'bank.receipt_filter', 'bank.docked_list', 'bank.list_model', 'bank.receipt_column', 'bank.column_widths'];
 
 test('the bank area carries the detail-area and booking-view preferences, in this order, all per person', () => {
   const bank = PREF_DEFS.filter((d) => d.area.id === 'bank');
@@ -84,11 +84,13 @@ test('the verbs answer the bank preferences for the calling person: set, read ba
     ['bank.focus_list_hidden', false, true],
     // D215 points 7 and 3: the list scrolls with the page; a rule is named by what it books.
     ['bank.list_scroll', 'page', true],
-    ['bank.rule_name', 'effect', true],
+    ['bank.rule_name', 'label_first', true],
     // D216 B2: the warning as glyphs and counts, its words on hover.
     ['bank.status_chip', 'icons', true],
     // D224: the Bank line is the Pendenzen line, and receipts list open and booked.
     ['bank.line_view', 'pendenzen', true],
+    // A42 section 19: the owner's pick of 26.12.2026, the payouts as rows.
+    ['bank.payout_chooser', 'rows', true],
     ['bank.receipt_filter', 'open_and_booked', true],
     // D216, judge round 4 round 2 (W5): beside a docked detail, the round 4 lines.
     ['bank.docked_list', 'lines', true],

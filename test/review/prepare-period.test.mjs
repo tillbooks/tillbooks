@@ -118,3 +118,52 @@ test('A25: prepare refuses a malformed period and requires its key', () => {
   assert.equal(fx.call('prepare_period', { period: 'Q1-2026', idempotencyKey: 'pv-a' }).error, 'invalid_period');
   assert.equal(fx.call('prepare_period', { period: '2026-03' }).error, 'invalid_input');
 });
+
+test('A25: preparing never takes back an approval, in a locked year either; the finding stands beside it and in the answer', () => {
+  const fx = fixture('ap');
+  const ids = [1, 2, 3].map((n) => fx.call('post_entry', manualPost(fx.accId, `ap-${n}`, 4200)).entryId);
+  for (const [i, entryId] of ids.slice(0, 2).entries()) assert.equal(fx.call('approve_entry', { entryId, idempotencyKey: `ap-ok-${i}` }).ok, true);
+  assert.equal(fx.call('lock_period', { period: '2026', kind: 'hard', reason: 'treuhaender_review', idempotencyKey: 'ap-lock' }).ok, true);
+
+  const run = fx.call('prepare_period', { period: '2026', idempotencyKey: 'ap-a' });
+  assert.equal(run.ok, true, JSON.stringify(run));
+  assert.deepEqual([run.packet.review.approved, run.packet.review.flagged, run.packet.review.open], [2, 1, 0]);
+  const found = new Map(run.packet.flags.map((f) => [f.entryId, [f.new, f.approved]]));
+  assert.deepEqual(ids.map((id) => found.get(id)), [[true, true], [true, true], [true, false]]);
+
+  // The finding is on record at the approved entry, and the page shows it.
+  assert.deepEqual(reviewRows(fx).filter((r) => r.source === 'prepare').map((r) => [r.entry_id, r.kind, r.status]), [
+    [ids[0], 'comment', 'approved'], [ids[1], 'comment', 'approved'], [ids[2], 'flag', 'flagged'],
+  ]);
+  const shown = fx.call('review_checks', { period: '2026-03' }).entries.find((e) => e.entryId === ids[0]);
+  assert.deepEqual([shown.status, shown.note.source], ['approved', 'prepare']);
+
+  // Again under another key: nothing written twice.
+  const before = reviewRows(fx).length;
+  assert.equal(fx.call('prepare_period', { period: '2026', idempotencyKey: 'ap-b' }).packet.flags.filter((f) => f.new).length, 0);
+  assert.equal(reviewRows(fx).length, before);
+
+  // What a person took the mark off and approved stays so as well, and a mark a person sets still counts.
+  assert.equal(fx.call('approve_entry', { entryId: ids[2], idempotencyKey: 'ap-ok-3' }).ok, true);
+  assert.equal(fx.call('flag_entry', { entryId: ids[0], reason: 'bitte nachsehen', idempotencyKey: 'ap-flag' }).ok, true);
+  fx.call('prepare_period', { period: '2026', idempotencyKey: 'ap-c' });
+  const status = fx.call('review_status', { period: '2026' }).entries;
+  assert.deepEqual(ids.map((id) => status.find((e) => e.entryId === id).status), ['flagged', 'approved', 'approved']);
+});
+
+test('A25: a note names nobody as the one who approved', () => {
+  const fx = fixture('who');
+  const { entryId } = fx.call('post_entry', manualPost(fx.accId, 'who-1', 4200));
+  const as = (actor, verb, input) => {
+    const r = getAction(verb).run({ ...fx.deps, actor }, { workspaceId: fx.workspaceId, ...input });
+    assert.equal(r.ok, true, `${verb}: ${JSON.stringify(r)}`);
+    return r;
+  };
+  const row = () => fx.call('review_status', { period: '2026-03' }).entries[0];
+  as('bruno', 'comment_entry', { entryId, text: 'Beleg gesehen', idempotencyKey: 'who-n1' });
+  assert.deepEqual([row().status, row().reviewer, row().decidedAt], ['open', null, null]);
+  as('anna', 'approve_entry', { entryId, idempotencyKey: 'who-a' });
+  as('bruno', 'comment_entry', { entryId, text: 'Danke', idempotencyKey: 'who-n2' });
+  assert.deepEqual([row().status, row().reviewer], ['approved', 'anna']);
+  assert.equal(typeof row().decidedAt, 'string');
+});

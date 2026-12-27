@@ -34,8 +34,11 @@ const key = (tag) => `a38p-${tag}-${(seq += 1)}`;
 const FY = { label: '2026', periodStart: '2026-01-01', periodEnd: '2026-12-31' };
 const Q1 = { label: '2026-Q1', periodStart: '2026-01-01', periodEnd: '2026-03-31' };
 
-function world(seed) {
-  const deps = freshDeps();
+/** A day on which 2026 and its four quarters are over (D328). */
+const YEAR_OVER = '2027-02-15T09:00:00.000Z';
+
+function world(seed, at) {
+  const deps = freshDeps(at);
   deps.actor = 'studio';
   const { workspaceId, accId } = mintWorkspace(deps, 'Nomadik GmbH', `${seed}-ws`);
   deps.store.db.prepare('UPDATE workspace SET legal_form = ? WHERE id = ?').run('gmbh', workspaceId);
@@ -175,7 +178,7 @@ test('provisions_posted and tax_provision_posted are disjoint: garantie feeds th
 });
 
 test('vat_settlement_posted: one period on a MWST-Periode run, the per-period table on a year run', () => {
-  const w = world('settle');
+  const w = world('settle', YEAR_OVER);
   const bare = evaluateProbe(w.ctx, 'vat_settlement_posted', FY);
   assert.equal(bare.found, null, 'no A05 configuration');
   assert.equal(bare.reason, 'needs_vat_config');
@@ -236,7 +239,7 @@ test('accruals_reversed: a hand-typed Abgrenzung without its reversal fails, an 
 });
 
 test('vat_accounts_zero, vat_declared_equals_books and umsatzabstimmung over a filed and settled year', () => {
-  const w = world('vatzero');
+  const w = world('vatzero', YEAR_OVER);
   effektiv(w);
   yearOfActivity(w);
   const open = evaluateValidation(w.ctx, 'vat_accounts_zero', FY);
@@ -265,7 +268,7 @@ test('vat_accounts_zero, vat_declared_equals_books and umsatzabstimmung over a f
 
   // Revenue outside the returns, posted BEFORE the periods are filed (a filed period is hard-locked):
   // the Umsatzabstimmung warns with the difference and its hash moves, declared-equals-books does not.
-  const w2 = world('umsatz-off');
+  const w2 = world('umsatz-off', YEAR_OVER);
   effektiv(w2);
   yearOfActivity(w2);
   must(
@@ -317,11 +320,8 @@ test('tax_provision_plausible: unavailable without a provision, passes on the he
 
 test('bank_balance_matches: the A20 statement covering the period end wins and the row names it; none on file and nothing typed is unavailable, never a pass', () => {
   const w = world('bank');
-  const nothing = evaluateValidation(w.ctx, 'bank_balance_matches', FY);
-  assert.equal(nothing.result, 'unavailable');
-  assert.equal(nothing.reason, 'no_statement_no_typed_balance');
-  assert.equal(nothing.figures.source, 'none');
-  assert.equal(nothing.figures.typedItemId, 'bank_balance_typed');
+  // No bank account holds money or moved: nothing is asked for (§12.1).
+  assert.deepEqual([evaluateValidation(w.ctx, 'bank_balance_matches', FY).result, evaluateValidation(w.ctx, 'bank_balance_matches', FY).figures.lines], ['pass', []]);
   must(
     w.call('post_entry', {
       date: '2026-06-01',
@@ -332,6 +332,8 @@ test('bank_balance_matches: the A20 statement covering the period end wins and t
     }),
     'deposit',
   );
+  const nothing = evaluateValidation(w.ctx, 'bank_balance_matches', FY);
+  assert.deepEqual([nothing.result, nothing.reason, nothing.figures.missing], ['unavailable', 'bank_lines_open', ['1020 CHF']]);
   const account = must(
     w.call('create_bank_account', { name: 'ZKB Geschäft', iban: 'CH9300762011623852957', currency: 'CHF', ledgerAccountId: w.accId('1020'), idempotencyKey: key('ba') }),
     'bank account',
@@ -348,10 +350,7 @@ test('bank_balance_matches: the A20 statement covering the period end wins and t
   insert.run('stmt-dec', w.wid, bankAccountId, 'ZKB-2026-12', '2026-12-01', '2026-12-31', 1_234_560, 1_234_560, '2027-01-02T00:00:00.000Z');
   const matched = evaluateValidation(w.ctx, 'bank_balance_matches', FY);
   assert.equal(matched.result, 'pass', JSON.stringify(matched.figures));
-  assert.equal(matched.figures.source, 'statement');
-  assert.equal(matched.figures.accounts[0].statementId, 'stmt-dec');
-  assert.equal(matched.figures.accounts[0].ledgerAccount, '1020');
-  assert.equal(matched.figures.accounts[0].differenceMinor, 0);
+  assert.deepEqual(matched.figures.lines, [{ key: '1020 CHF', account: '1020', name: 'Bankkonto', banks: [{ bankAccountId, name: 'ZKB Geschäft', iban: matched.figures.lines[0].banks[0].iban }], currency: 'CHF', booksMinor: 1_234_560, bankMinor: 1_234_560, from: 'statement', status: 'equal' }]);
   must(
     w.call('post_entry', {
       date: '2026-12-31',
@@ -364,6 +363,6 @@ test('bank_balance_matches: the A20 statement covering the period end wins and t
   );
   const off = evaluateValidation(w.ctx, 'bank_balance_matches', FY);
   assert.equal(off.result, 'fail');
-  assert.deepEqual(off.figures.mismatched, ['ZKB Geschäft']);
-  assert.equal(off.figures.accounts[0].differenceMinor, 10_000);
+  assert.deepEqual(off.figures.differs, ['1020 CHF']);
+  assert.equal(off.figures.lines[0].bankMinor - off.figures.lines[0].booksMinor, 10_000);
 });

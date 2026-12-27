@@ -24,16 +24,19 @@
  * column, the open-booking icon opens the view-only `EntryDrawer` (r-open-entry), and «nur ohne Beleg»
  * narrows the page to bookings with no receipt (r-check-belege).
  */
-import { Fragment, type MouseEvent } from 'react';
+import { Fragment, type MouseEvent, type ReactNode } from 'react';
 
-import { useT, formatMoney, formatDate } from '../../i18n';
+import { useT, formatDate } from '../../i18n';
+import { PHONE, useMedia } from '../../lib/useMedia';
 import { IconButton } from '../../components/IconButton';
 import { ReceiptMark } from '../../components/Buchungszeile/ReceiptMark';
 import { receiptStateOf } from '../../components/Buchungszeile/receipt';
 import { Skeleton } from '../../components/states';
 import { Tooltip } from '../../components/Tooltip';
 import { ChevronGlyph, ClipGlyph } from './glyphs';
-import type { FormRow, RenderedSection } from './model';
+import { EnteredRows } from './EnteredBoxes';
+import type { EnteredBox, FormRow, RenderedSection } from './model';
+import { figure, type Unit } from './money';
 
 /** One contributing journal entry, as far as the drill-down needs it. */
 export interface DrillEntry {
@@ -41,7 +44,7 @@ export interface DrillEntry {
   date: string;
   ref: string | null;
   description: string | null;
-  /** Receipts on the booking (its own files and its bank line's); undefined where the read did not say. */
+  /** Receipts on the booking (its own files and those on the record it was booked from); undefined where the read did not say. */
   receiptCount?: number;
   /** The Bank list's rule: no file and the statement is not the voucher (a statement-covered booking is fine). */
   needsReceipt?: boolean;
@@ -70,11 +73,23 @@ export interface DrillActions {
   selectedId: string | null;
   onSelect: (entryId: string) => void;
   onMore: () => void;
+  /** US-A07.17: take a figure entered by hand out of the return; absent where that is not possible. */
+  onRemoveEntered?: (entry: EnteredBox) => void;
+  /** What opens below the selected row (`vat.return_receipt_open = inline`). */
+  detail?: ReactNode;
+}
+
+/** The first line of the form: the method, the period and the company's number. */
+export interface FormHead {
+  method: string;
+  from: string;
+  to: string;
+  vatNumber: string | null;
 }
 
 export interface FormLineTableProps {
   sections: RenderedSection[];
-  currency: string;
+  currency: Unit;
   /** The Ziffer currently expanded, or null. */
   expanded: string | null;
   drill: DrillState | null;
@@ -96,6 +111,7 @@ export interface FormLineTableProps {
   missing?: ReadonlySet<string>;
   /** The «ohne Beleg» chip is on: only the Ziffern with a booking missing its receipt are drawn. */
   onlyMissing?: boolean;
+  head?: FormHead;
 }
 
 /** The Ziffern with a short name (D272, round 4). Any other Ziffer keeps its official wording. */
@@ -103,7 +119,7 @@ const SHORT = new Set(['200', '205', '220', '221', '225', '230', '235', '280', '
 
 /** The words on the row: the short name unless `official`, which is the engine's label. */
 function rowLabel(t: ReturnType<typeof useT>, row: FormRow, labels: 'short' | 'official'): string {
-  return labels === 'short' && SHORT.has(row.code) && row.legacy !== true ? t(`vat.return.short.${row.code}`) : row.label;
+  return labels === 'short' && SHORT.has(row.code) && row.legacy !== true ? t(`vat.return.short.${row.shortKey ?? row.code}`) : row.label;
 }
 
 /** How many of the Ziffer's bookings are without a receipt. */
@@ -147,15 +163,11 @@ function shown(rows: FormRow[], formRows: 'with_value' | 'all', only?: { missing
   // The «ohne Beleg» chip: the Ziffern whose bookings miss a receipt, never a total (200 sums every turnover line).
   if (only !== undefined) return rows.filter((r) => r.declared !== true && r.code !== '200' && missingIn(r, only.missing) > 0);
   if (formRows === 'all') return rows;
-  return rows.filter((r) => r.declared === true || (r.baseMinor ?? 0) !== 0 || (r.taxMinor ?? 0) !== 0 || r.entryIds.length > 0);
+  return rows.filter((r) => r.declared === true || (r.baseMinor ?? 0) !== 0 || (r.taxMinor ?? 0) !== 0 || r.entryIds.length > 0 || r.entered !== undefined);
 }
 
 /** `-` for an empty box: an en dash, which is what the rest of the Studio uses for absence. */
 const DASH = '–';
-
-function figure(value: number | null, currency: string): string {
-  return value === null ? DASH : formatMoney(value, currency);
-}
 
 export function FormLineTable({
   sections,
@@ -172,184 +184,47 @@ export function FormLineTable({
   labels = 'short',
   missing,
   onlyMissing = false,
+  head,
 }: FormLineTableProps) {
-  const t = useT();
   const only = onlyMissing ? { missing } : undefined;
-  if (look === 'estv') {
-    return (
-      <EstvForm
-        sections={sections}
-        currency={currency}
-        expanded={expanded}
-        drill={drill}
-        onToggle={onToggle}
-        onOpenEntry={onOpenEntry}
-        actions={actions}
-        rates={rates}
-        formRows={formRows}
-        labels={labels}
-        missing={missing}
-        only={only}
-      />
-    );
-  }
-
   return (
-    <div className="vr-form">
-      {sections.filter((section) => only === undefined || shown(section.rows, formRows, only).length + shown(section.subRows, formRows, only).length > 0).map((section) => (
-        <section className="vr-section panel" key={section.titleKey}>
-          <h2 className="vr-section-title">{t(section.titleKey)}</h2>
-          <table className="vr-table">
-            <caption className="visually-hidden">{t(section.titleKey)}</caption>
-            <thead>
-              <tr>
-                <th scope="col" className="vr-th-code">
-                  {t('vat.return.col.ziffer')}
-                </th>
-                <th scope="col">{t('vat.return.col.label')}</th>
-                <th scope="col" className="vr-num">
-                  {t('vat.return.col.turnover')}
-                </th>
-                <th scope="col" className="vr-num">
-                  {t('vat.return.col.tax')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <Rows
-                rows={shown(section.rows, formRows, only)}
-                currency={currency}
-                expanded={expanded}
-                drill={drill}
-                onToggle={onToggle}
-                onOpenEntry={onOpenEntry}
-                actions={actions}
-                labels={labels}
-                missing={missing}
-              />
-              {section.subheadKey !== undefined && (
-                <tr className="vr-subhead">
-                  <th scope="colgroup" colSpan={4}>
-                    {t(section.subheadKey)}
-                  </th>
-                </tr>
-              )}
-              <Rows
-                rows={shown(section.subRows, formRows, only)}
-                currency={currency}
-                expanded={expanded}
-                drill={drill}
-                onToggle={onToggle}
-                onOpenEntry={onOpenEntry}
-                actions={actions}
-                labels={labels}
-                missing={missing}
-              />
-            </tbody>
-          </table>
-          {saldo && section.titleKey === 'vat.return.section.taxCredit' && (
-            <p className="vr-footnote">{t('vat.return.taxCreditNote')}</p>
-          )}
-          {saldo && section.titleKey === 'vat.return.section.settlement' && (
-            <p className="vr-footnote">{t('vat.return.saldoPayableNote')}</p>
-          )}
-        </section>
-      ))}
-    </div>
+    <Form
+      sections={sections}
+      currency={currency}
+      expanded={expanded}
+      drill={drill}
+      onToggle={onToggle}
+      onOpenEntry={onOpenEntry}
+      saldo={saldo}
+      actions={actions}
+      rates={rates}
+      formRows={formRows}
+      boxed={look === 'estv'}
+      labels={labels}
+      missing={missing}
+      only={only}
+      head={head}
+    />
   );
 }
 
-function Rows({
-  rows,
-  currency,
-  expanded,
-  drill,
-  onToggle,
-  onOpenEntry,
-  actions,
-  labels = 'short',
-  missing,
-}: {
-  rows: FormRow[];
-  currency: string;
-  expanded: string | null;
-  drill: DrillState | null;
-  onToggle: (code: string) => void;
-  onOpenEntry: (entryId: string) => void;
-  actions?: DrillActions;
-  labels?: 'short' | 'official';
-  missing?: ReadonlySet<string>;
-}) {
-  const t = useT();
-
-  return (
-    <>
-      {rows.map((row) => {
-        const drillable = row.entryIds.length > 0;
-        const open = expanded === row.code;
-        return (
-          <Fragment key={`${row.code}-${row.legacy ? 'legacy' : 'current'}`}>
-            <tr
-              className={`${row.declared === true ? 'vr-row vr-row--total' : 'vr-row'}${drillable ? ' vr-row--click' : ''}${open ? ' vr-row--open' : ''}`}
-              onClick={rowClick(drillable, () => onToggle(row.code))}
-            >
-              <th scope="row" className="vr-th-code">
-                {row.code}
-              </th>
-              <td className="vr-label" title={row.label}>
-                {rowLabel(t, row, labels)}
-                <MissingMark count={missingIn(row, missing)} />
-                {drillable && (
-                  <button
-                    type="button"
-                    className="vr-drill"
-                    aria-expanded={open}
-                    onClick={() => onToggle(row.code)}
-                  >
-                    <span className="visually-hidden">{t('vat.return.drill', { ziffer: row.code })}</span>
-                    <ChevronGlyph className={open ? 'vr-chevron vr-chevron--open' : 'vr-chevron'} />
-                  </button>
-                )}
-              </td>
-              <td className="vr-num t-money">{figure(row.baseMinor, currency)}</td>
-              <td className="vr-num t-money">{figure(row.taxMinor, currency)}</td>
-            </tr>
-            {open && (
-              <tr className="vr-drill-row">
-                <td colSpan={4}>
-                  <div className="vr-drill-box">
-                    <DrillPanel
-                      drill={drill}
-                      known={row.entryIds.length}
-                      onOpenEntry={onOpenEntry}
-                      actions={actions}
-                      currency={currency}
-                    />
-                  </div>
-                </td>
-              </tr>
-            )}
-          </Fragment>
-        );
-      })}
-    </>
-  );
-}
 
 function DrillPanel({
   drill,
   known,
   onOpenEntry,
   actions,
-  currency = 'CHF',
+  currency,
 }: {
   drill: DrillState | null;
   known: number;
   onOpenEntry: (entryId: string) => void;
   actions?: DrillActions;
-  currency?: string;
+  currency: Unit;
 }) {
   const t = useT();
+  /** The currency is the book's: the heads name it where it is not CHF. */
+  const inCurrency = (word: string) => (currency === null || currency === 'CHF' ? word : `${word} ${currency}`);
   if (drill === null || drill.loading) return <Skeleton rows={3} height={24} />;
   if (drill.failed) return <p className="vr-drill-error">{t('vat.return.drillFailed')}</p>;
 
@@ -383,10 +258,10 @@ function DrillPanel({
           <span role="columnheader" data-col="ref">{t('vat.return.drillCol.ref')}</span>
           <span role="columnheader" data-col="text">{t('vat.return.drillCol.text')}</span>
           <span role="columnheader" data-col="party">{t('vat.return.drillCol.party')}</span>
-          <span role="columnheader" className="vr-num" data-col="amount">{t('vat.return.drillCol.amount')}</span>
+          <span role="columnheader" className="vr-num" data-col="amount">{inCurrency(t('vat.return.drillCol.amount'))}</span>
           {!noTax && (
             <span role="columnheader" className="vr-num" data-col="tax">
-              {t('vat.return.drillCol.tax')}
+              {inCurrency(t('vat.return.drillCol.tax'))}
             </span>
           )}
           <span role="columnheader" className="visually-hidden">{t('vat.return.drillCol.receipt')}</span>
@@ -403,8 +278,8 @@ function DrillPanel({
           const text = entry.description ?? '';
           const party = entry.counterparty ?? '';
           return (
+            <Fragment key={entry.id}>
             <div
-              key={entry.id}
               role="row"
               tabIndex={0}
               aria-selected={selected}
@@ -433,10 +308,10 @@ function DrillPanel({
               <span role="cell" className="vr-drill-party" data-col="party" title={party}>
                 {party}
               </span>
-              <span role="cell" className="vr-num t-money" data-col="amount">{entry.baseMinor == null ? DASH : formatMoney(entry.baseMinor, currency)}</span>
+              <span role="cell" className="vr-num t-money" data-col="amount">{entry.baseMinor == null ? DASH : figure(entry.baseMinor)}</span>
               {!noTax && (
                 <span role="cell" className="vr-num t-money" data-col="tax">
-                  {entry.taxMinor == null ? DASH : formatMoney(entry.taxMinor, currency)}
+                  {entry.taxMinor == null ? DASH : figure(entry.taxMinor)}
                 </span>
               )}
               <span role="cell" className="vr-drill-receipt" data-col="receipt">
@@ -452,6 +327,8 @@ function DrillPanel({
                 />
               </span>
             </div>
+            {selected && actions.detail != null && <div className="vr-drill-detail">{actions.detail}</div>}
+            </Fragment>
           );
         })}
       </div>
@@ -460,8 +337,8 @@ function DrillPanel({
           {drill.onlyMissing === true
             ? t('vat.return.drillSumMissing', { count: drill.total, total: known })
             : drill.sum.taxMinor === null
-              ? t('vat.return.drillSumBase', { count: drill.total, amount: formatMoney(drill.sum.baseMinor, currency) })
-              : t('vat.return.drillSum', { count: drill.total, amount: formatMoney(drill.sum.baseMinor, currency), tax: formatMoney(drill.sum.taxMinor, currency) })}
+              ? t('vat.return.drillSumBase', { count: drill.total, amount: figure(drill.sum.baseMinor) })
+              : t('vat.return.drillSum', { count: drill.total, amount: figure(drill.sum.baseMinor), tax: figure(drill.sum.taxMinor) })}
         </p>
       )}
       {drill.total > drill.entries.length && (
@@ -480,15 +357,14 @@ function rateWords(bp: number | null | undefined): string {
 }
 
 /**
- * THE ESTV LOOK (`vat.return_form_look = estv`, frame §9.1 and §9.2). The same rows as the list look, laid out
- * like the official quarterly form: the part titles (I., II., III.) and their quiet sub-heads, every Ziffer in a
- * small box, the printed rate, and boxed fields in the columns Umsatz CHF and Steuer CHF; an empty field is an
- * empty box. Round 4 (D272): `vat.return_form_rows` applies here too (`with_value` by default), the row carries
- * the short name (`vat.return_form_labels`), a row with only a Steuer box lets its label take the empty Satz and
- * Umsatz cells, and the whole row opens its bookings. The old-rate rows (`legacy`) stay out: a period of this form has none. A row with bookings carries
- * the drill arrow and opens the same paged drill. TILL tokens and typeface only: no crest, no logo.
+ * THE FORM, ONE RENDERER IN TWO LOOKS (`vat.return_form_look`, frame §9.1 and §9.2; the page approved on 12.12.2026).
+ * `estv` is laid out like the official quarterly form: the parts (I., II., III.) and their quiet sub-heads, every Ziffer in
+ * a small box, the printed rate, and boxed fields in the columns Umsatz CHF and Steuer CHF; an empty field is an empty box.
+ * `list` is the same rows without the boxes and the rate, a dash where the Ziffer has no figure. `vat.return_form_rows`
+ * and `vat.return_form_labels` apply to both, a row with only a Steuer box lets its label take the empty Satz and Umsatz
+ * cells, and the whole row opens its bookings. TILL tokens and typeface only: no crest, no logo.
  */
-function EstvForm({
+function Form({
   sections,
   currency,
   expanded,
@@ -497,41 +373,54 @@ function EstvForm({
   onOpenEntry,
   actions,
   rates,
-  formRows = 'with_value',
-  labels = 'short',
+  saldo,
+  formRows,
+  boxed,
+  labels,
   missing,
   only,
+  head,
 }: {
   sections: RenderedSection[];
-  currency: string;
+  currency: Unit;
   expanded: string | null;
   drill: DrillState | null;
   onToggle: (code: string) => void;
   onOpenEntry: (entryId: string) => void;
   actions?: DrillActions;
   rates?: ReadonlyMap<string, number | null>;
-  formRows?: 'with_value' | 'all';
-  labels?: 'short' | 'official';
+  saldo: boolean;
+  formRows: 'with_value' | 'all';
+  /** The ESTV's own look: Ziffer and amounts in boxes, the Satz beside the label. */
+  boxed: boolean;
+  labels: 'short' | 'official';
   missing?: ReadonlySet<string>;
   only?: { missing?: ReadonlySet<string> };
+  head?: FormHead;
 }) {
   const t = useT();
-  const field = (on: boolean, value: number | null) =>
-    on ? <span className="vr-estv-field t-money">{value === null ? '' : formatMoney(value, currency).replace(/^[A-Z]{3}\s?/, '')}</span> : <span className="vr-estv-field vr-estv-field--none" />;
-  const visible = (rows: FormRow[]) => shown(rows.filter((r) => !r.legacy), formRows, only);
+  // The phone has room for one amount per Ziffer: the Steuer where the Ziffer has one, else the Umsatz.
+  const phone = useMedia(PHONE);
+  const columns = phone ? 5 : 7;
+  const field = (on: boolean, value: number | null) => {
+    if (!boxed) return <span className="vr-form-figure t-money">{on ? (value === null ? DASH : figure(value)) : ''}</span>;
+    return on ? <span className="vr-estv-field t-money">{value === null ? '' : figure(value)}</span> : <span className="vr-estv-field vr-estv-field--none" />;
+  };
+  // The ESTV's form of a period knows no line of an older rate; the list shows it.
+  const visible = (rows: FormRow[]) => shown(boxed ? rows.filter((r) => !r.legacy) : rows, formRows, only);
   const rowsOf = (rows: FormRow[]) =>
     visible(rows).map((row) => {
         const drillable = row.entryIds.length > 0;
         const open = expanded === row.code;
         const base = row.column === 'turnover' || row.column === 'both';
         const tax = row.column === 'tax' || row.column === 'both';
-        const rate = rateWords(rates?.get(row.code));
-        // Only a Steuer box and no printed rate: the label spans the empty Satz and Umsatz cells.
-        const wide = !base && rate === '';
+        const rate = boxed && base ? rateWords(rates?.get(row.code)) : '';
+        // Only a Steuer box (399 to 510): no rate is printed, as on the form, and the label spans the empty Satz and Umsatz cells.
+        const wide = !base;
         // No printed rate but an Umsatz box (200, 289, 299): the label spans the empty Satz track.
-        const span = wide ? 3 : rate === '' ? 2 : undefined;
+        const span = phone ? undefined : wide ? 3 : rate === '' ? 2 : undefined;
         return (
-          <Fragment key={row.code}>
+          <Fragment key={row.legacy === true ? `${row.code}-legacy` : row.code}>
             <tr
               className={`${row.declared === true ? 'vr-estv-row vr-estv-row--total' : 'vr-estv-row'}${drillable ? ' vr-estv-row--click' : ''}${open ? ' vr-estv-row--open' : ''}`}
               onClick={rowClick(drillable, () => onToggle(row.code))}
@@ -548,15 +437,22 @@ function EstvForm({
                   </span>
                 )}
               </td>
-              {span === undefined && (
+              {!phone && span === undefined && (
                 <td className="vr-num vr-estv-rate">
                   <span className="vr-estv-rate-text">{rate}</span>
                 </td>
               )}
-              {!wide && <td className="vr-num">{field(base, row.baseMinor)}</td>}
-              <td className="vr-num">{field(tax, row.taxMinor)}</td>
+              {phone ? (
+                <td className="vr-num">{field(true, tax ? row.taxMinor : row.baseMinor)}</td>
+              ) : (
+                <>
+                  {!wide && <td className="vr-num">{field(base, row.baseMinor)}</td>}
+                  <td className="vr-num">{field(tax, row.taxMinor)}</td>
+                </>
+              )}
               <td className="vr-estv-mark">
-                <MissingMark count={missingIn(row, missing)} />
+                {/* A total repeats bookings its own lines already carry, so the mark stands on those. */}
+                <MissingMark count={row.declared === true || row.code === '200' ? 0 : missingIn(row, missing)} />
               </td>
               <td className="vr-estv-x">
                 {drillable && (
@@ -567,9 +463,10 @@ function EstvForm({
                 )}
               </td>
             </tr>
+            <EnteredRows entered={row.entered} phone={phone} tax={!base} whole={base ? row.baseMinor : row.taxMinor} onRemove={actions?.onRemoveEntered} />
             {open && (
               <tr className="vr-drill-row">
-                <td colSpan={7}>
+                <td colSpan={columns}>
                   {/* The box takes the row's width and never widens the form (inline-size containment); its
                       container query drops columns when it is narrow, beside the docked panel or on a phone. */}
                   <div className="vr-drill-box">
@@ -582,24 +479,40 @@ function EstvForm({
         );
       });
   return (
-    <div className="vr-form vr-estv panel">
+    <section className={boxed ? 'vr-form vr-estv' : 'vr-form vr-estv vr-estv--list'}>
+      <h2 className="vr-form-title">{t(boxed ? 'vat.return.form.estv' : 'vat.return.form.list')}</h2>
+      {boxed && head !== undefined && (
+        <p className="vr-form-head">
+          <strong>{t(`vat.return.form.method.${head.method}`)}</strong>
+          <span>{`${formatDate(head.from)} ${t('vat.return.rangeTo')} ${formatDate(head.to)}`}</span>
+          {head.vatNumber !== null && <span>{head.vatNumber}</span>}
+        </p>
+      )}
       <table className="vr-estv-table">
         <caption className="visually-hidden">{t('vat.return.estv.caption')}</caption>
         <thead>
           <tr>
             <th scope="col">{t('vat.return.col.ziffer')}</th>
-            <th scope="col">
+            <th scope="col" className="vr-estv-label-head">
               <span className="visually-hidden">{t('vat.return.col.label')}</span>
             </th>
-            <th scope="col" className="vr-num vr-estv-rate">
-              <span className="vr-estv-rate-text">{t('vat.return.estv.rate')}</span>
-            </th>
-            <th scope="col" className="vr-num">
-              {t('vat.return.estv.turnover')}
-            </th>
-            <th scope="col" className="vr-num">
-              {t('vat.return.estv.tax')}
-            </th>
+            {phone ? (
+              <th scope="col" className="vr-num">
+                {currency ?? <span className="visually-hidden">{t('vat.return.drillCol.amount')}</span>}
+              </th>
+            ) : (
+              <>
+                <th scope="col" className="vr-num vr-estv-rate">
+                  <span className={boxed ? 'vr-estv-rate-text' : 'visually-hidden'}>{t('vat.return.estv.rate')}</span>
+                </th>
+                <th scope="col" className="vr-num">
+                  {t('vat.return.estv.turnover', { currency: currency ?? '' }).trim()}
+                </th>
+                <th scope="col" className="vr-num">
+                  {t('vat.return.estv.tax', { currency: currency ?? '' }).trim()}
+                </th>
+              </>
+            )}
             <th scope="col">
               <span className="visually-hidden">{t('vat.return.drillCol.receipt')}</span>
             </th>
@@ -608,30 +521,51 @@ function EstvForm({
             </th>
           </tr>
         </thead>
-        {sections.map((section) => {
+        {sections.map((section, at) => {
           if (visible(section.rows).length + visible(section.subRows).length === 0) return null;
           const title = t(section.titleKey);
           const part = /^[IV]+\./.test(title);
+          // With only the Ziffern that miss a receipt shown, a part whose own rows are all gone still names what follows.
+          const names = (s: RenderedSection) => /^[IV]+\./.test(t(s.titleKey));
+          const above = part ? undefined : sections.slice(0, at).findLast(names);
+          const orphan = above !== undefined && sections.slice(sections.indexOf(above), at).every((s) => visible(s.rows).length + visible(s.subRows).length === 0);
           return (
             <tbody key={section.titleKey}>
-              <tr className={part ? 'vr-estv-part' : 'vr-estv-sub'}>
-                <th scope="colgroup" colSpan={7}>
-                  {title}
-                </th>
-              </tr>
+              {orphan && <SectionRow title={t(above.titleKey)} part columns={columns} />}
+              <SectionRow title={title} part={part} columns={columns} />
               {rowsOf(section.rows)}
               {section.subheadKey !== undefined && visible(section.subRows).length > 0 && (
-                <tr className="vr-estv-sub">
-                  <th scope="colgroup" colSpan={7}>
-                    {t(section.subheadKey)}
-                  </th>
-                </tr>
+                <SectionRow title={t(section.subheadKey)} part={false} columns={columns} />
               )}
               {rowsOf(section.subRows)}
+              {saldo && section.titleKey === 'vat.return.section.taxCredit' && <NoteRow note={t('vat.return.taxCreditNote')} columns={columns} />}
+              {saldo && section.titleKey === 'vat.return.section.settlement' && <NoteRow note={t('vat.return.saldoPayableNote')} columns={columns} />}
             </tbody>
           );
         })}
       </table>
-    </div>
+    </section>
+  );
+}
+
+/** A part of the form (I., II., III.) at the left edge, or a quiet sub-head that starts where the labels do. */
+function SectionRow({ title, part, columns }: { title: string; part: boolean; columns: number }) {
+  return (
+    <tr className={part ? 'vr-estv-part' : 'vr-estv-sub'}>
+      {!part && <td />}
+      <th scope="colgroup" colSpan={part ? columns : columns - 1}>
+        {title}
+      </th>
+    </tr>
+  );
+}
+
+/** What a Saldo filer has to know beside the figure of a part. */
+function NoteRow({ note, columns }: { note: string; columns: number }) {
+  return (
+    <tr className="vr-estv-note">
+      <td />
+      <td colSpan={columns - 1}>{note}</td>
+    </tr>
   );
 }

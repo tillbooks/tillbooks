@@ -32,6 +32,7 @@
  * minted the token signed in at the proxy; the token only lets a machine act on that person's behalf.
  */
 
+import { applyAccessChange } from './accessWrite.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { ok, err } from '../result.js';
@@ -39,7 +40,7 @@ import type { Result } from '../result.js';
 import type { WorkspaceContext } from '../context.js';
 import type { SqliteStore } from '../store/sqlite-store.js';
 import { getSetting } from '../settings/settings.js';
-import { isGovernedSeat, memberFor } from './capability.js';
+import { bindingActive, isGovernedSeat, memberFor } from './capability.js';
 import { credentialNow, tokenActor } from './actors.js';
 
 /** The visible prefix of every token, so a leaked one is recognisable in a log or a secret scanner. */
@@ -99,7 +100,8 @@ function addDaysIso(isoInstant: string, days: number): string {
 function isPerson(ctx: WorkspaceContext): Err | null {
   if (isGovernedSeat(ctx.store, ctx.actor)) return err('person_only', { reason: 'governed_seat' });
   const member = memberFor(ctx.store, ctx.workspaceId, ctx.actor);
-  if (member === undefined || !member.accepted) return err('not_a_member', {});
+  // D278 V1: a paused or lapsed member mints nothing; the token would hold nothing anyway.
+  if (!bindingActive(member)) return err('not_a_member', {});
   return null;
 }
 type Err = Extract<Result, { ok: false }>;
@@ -154,13 +156,9 @@ export function mintApiToken(ctx: WorkspaceContext, input: MintApiTokenInput): R
     const id = newTokenId();
     const secret = randomBytes(32).toString('base64url');
     const expiresAt = addDaysIso(now, days);
-    ctx.store.db
-      .prepare(
-        `INSERT INTO api_token (id, workspace_id, user_id, label, secret_hash, created_at, expires_at, revoked_at, revoked_by, last_used_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
-      )
-      .run(id, ctx.workspaceId, member.userId, label, hashSecret(secret), now, expiresAt);
-    ctx.audit.record({ entityKind: 'api_token', entityId: id, action: 'mint', actor: ctx.actor, at: now });
+    // The row is written by `accessWrite.ts` (`token.mint`), for the caller's own membership only.
+    const minted = applyAccessChange(ctx, { kind: 'token.mint', tokenId: id, label, secretHash: hashSecret(secret), createdAt: now, expiresAt });
+    if (!minted.ok) return minted;
     secretOut = formatToken(id, secret);
     // The memo: everything but the secret.
     return ok({ id, label, actor: tokenActor(id), createdAt: now, expiresAt, token: null });
@@ -241,12 +239,8 @@ export function revokeApiToken(ctx: WorkspaceContext, input: { tokenId?: unknown
     found !== undefined && (found.user_id === member?.userId || ctx.capabilities.assert('manage_members').ok) ? found : undefined;
   if (row === undefined) return err('not_found', { tokenId: input.tokenId });
   if (row.revoked_at !== null) return ok({ tokenId: row.id, revoked: true, revokedAt: row.revoked_at });
-  const now = credentialNow();
-  ctx.store.db
-    .prepare('UPDATE api_token SET revoked_at = ?, revoked_by = ? WHERE workspace_id = ? AND id = ?')
-    .run(now, ctx.actor, ctx.workspaceId, row.id);
-  ctx.audit.record({ entityKind: 'api_token', entityId: row.id, action: 'revoke', actor: ctx.actor, at: now });
-  return ok({ tokenId: row.id, revoked: true, revokedAt: now });
+  // Written by `accessWrite.ts` (`token.revoke`); revoking an owner's token is the owner's (clause 2).
+  return applyAccessChange(ctx, { kind: 'token.revoke', tokenId: row.id, at: credentialNow() });
 }
 
 /** What the door learns from a presented token. */

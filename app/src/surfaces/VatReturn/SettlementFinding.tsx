@@ -8,10 +8,11 @@
  */
 import type { ReactElement } from 'react';
 
-import { useT, formatMoney, formatDate } from '../../i18n';
+import { useT, formatDate } from '../../i18n';
 import { Tooltip } from '../../components/Tooltip';
-import { BankGlyph, CalendarGlyph, ExchangeGlyph, HashGlyph, HelpGlyph, NoteGlyph, StatusDangerGlyph, StatusInactiveGlyph, StatusWarnGlyph, TagGlyph } from '../../components/icons';
+import { BankGlyph, CalendarGlyph, CompareGlyph, ExchangeGlyph, HashGlyph, HelpGlyph, InvoiceGlyph, NoteGlyph, StatusDangerGlyph, StatusInactiveGlyph, StatusWarnGlyph, TagGlyph } from '../../components/icons';
 import type { SettlementFinding as Finding } from './model';
+import { money, type Unit } from './money';
 
 function Chip({ label, icon, value }: { label: string; icon: ReactElement; value: string }) {
   return (
@@ -24,9 +25,8 @@ function Chip({ label, icon, value }: { label: string; icon: ReactElement; value
   );
 }
 
-export function SettlementFinding({ finding, currency }: { finding: Finding; currency: string }) {
+export function SettlementFinding({ finding, currency }: { finding: Finding; currency: Unit }) {
   const t = useT();
-  const money = (minor: number): string => formatMoney(minor, currency);
   const chips: ReactElement[] = [];
   if (finding.missingCount > 0) {
     chips.push(
@@ -34,7 +34,7 @@ export function SettlementFinding({ finding, currency }: { finding: Finding; cur
         key="missing"
         icon={<StatusWarnGlyph size={16} />}
         value={String(finding.missingCount)}
-        label={t('vat.feed.tip.missing', { count: finding.missingCount, amount: money(finding.missingVatMinor) })}
+        label={t('vat.feed.tip.missing', { count: finding.missingCount, amount: money(finding.missingVatMinor, currency) })}
       />,
     );
   }
@@ -60,7 +60,7 @@ export function SettlementFinding({ finding, currency }: { finding: Finding; cur
         value={String(finding.testExcluded.events + finding.unrefundedTestSales + finding.unreversedTestTransfers + finding.bookedTest)}
         label={t('vat.feed.tip.test', {
           excluded: finding.testExcluded.events,
-          vat: money(finding.testExcluded.vatMinor),
+          vat: money(finding.testExcluded.vatMinor, currency),
           open: finding.unrefundedTestSales + finding.unreversedTestTransfers,
           booked: finding.bookedTest,
         })}
@@ -73,12 +73,12 @@ export function SettlementFinding({ finding, currency }: { finding: Finding; cur
         key="ignored"
         icon={<StatusInactiveGlyph size={16} />}
         value={String(finding.ignored.events)}
-        label={t('vat.feed.tip.ignored', { count: finding.ignored.events, vat: money(finding.ignored.vatMinor) })}
+        label={t('vat.feed.tip.ignored', { count: finding.ignored.events, vat: money(finding.ignored.vatMinor, currency) })}
       />,
     );
   }
   if (finding.testResidueMinor !== 0) {
-    chips.push(<Chip key="residue" icon={<ExchangeGlyph size={16} />} value={money(finding.testResidueMinor)} label={t('vat.feed.tip.residue', { amount: money(finding.testResidueMinor) })} />);
+    chips.push(<Chip key="residue" icon={<ExchangeGlyph size={16} />} value={money(finding.testResidueMinor, currency)} label={t('vat.feed.tip.residue', { amount: money(finding.testResidueMinor, currency) })} />);
   }
   if (finding.unplaceable > 0) {
     chips.push(<Chip key="unplaceable" icon={<HelpGlyph size={16} />} value={String(finding.unplaceable)} label={t('vat.feed.tip.unplaceable', { count: finding.unplaceable })} />);
@@ -86,6 +86,20 @@ export function SettlementFinding({ finding, currency }: { finding: Finding; cur
   if (finding.gaps.length > 0) {
     const words = finding.gaps.map((g) => t('vat.feed.gap', { source: g.source, from: formatDate(g.from), to: formatDate(g.to) })).join('; ');
     chips.push(<Chip key="gaps" icon={<BankGlyph size={16} />} value={String(finding.gaps.length)} label={words} />);
+  }
+  for (const { r, glyph, words } of [
+    ...finding.readings.map((r) => ({ r, glyph: <CompareGlyph size={16} />, words: `reading.${r.what}` })),
+    ...finding.invoiceSales.map((r) => ({ r, glyph: <InvoiceGlyph size={16} />, words: `sale.${r.what}` })),
+    ...finding.sourcePairs.map((r) => ({ r, glyph: <ExchangeGlyph size={16} />, words: `pair.${r.what}` })),
+  ]) {
+    chips.push(
+      <Chip
+        key={`${words}:${r.source}:${r.others}:${r.from}`}
+        icon={glyph}
+        value={String(r.events)}
+        label={t(`vat.feed.${words}`, { count: r.events, amount: money(r.amountMinor, currency), source: r.source, others: r.others, from: formatDate(r.from), to: formatDate(r.to) })}
+      />,
+    );
   }
   return (
     <section className="vr-settlement panel" aria-label={t('vat.feed.title')}>
@@ -110,8 +124,8 @@ export function SettlementFinding({ finding, currency }: { finding: Finding; cur
               {finding.items.map((s) => (
                 <tr key={`${s.earlier ? 'earlier' : 'period'}:${s.reason}:${s.eventId}`}>
                   <td>{s.day === null ? '' : formatDate(s.day)}</td>
-                  <td className="t-money">{s.amountMinor === null ? '' : formatMoney(s.amountMinor, currency)}</td>
-                  <td className="t-money">{s.vatMinor === null ? '' : formatMoney(s.vatMinor, currency)}</td>
+                  <td className="t-money">{s.amountMinor === null ? '' : money(s.amountMinor, currency)}</td>
+                  <td className="t-money">{s.vatMinor === null ? '' : money(s.vatMinor, currency)}</td>
                   <td>{t(`vat.feed.reason.${s.reason}`)}</td>
                 </tr>
               ))}

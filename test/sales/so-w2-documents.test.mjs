@@ -72,6 +72,8 @@ test('the confirmation shows the totals the issued invoice of the whole order po
   const pdf = fileText(w, r.artifactDocumentId);
   assert.match(pdf, /Auftragsbest/);
   assert.doesNotMatch(pdf, /Rechnung/);
+  // The Material line: 1.5 x 33.33 = 49.995 -> 50.00.
+  assert.match(pdf, /CHF 50\.00/);
 });
 
 test('filed once per content: the same content returns the filed paper, an edit files a new version and the old stays', () => {
@@ -130,6 +132,8 @@ test('send rides Verkauf send: confirmation, no address, no relay, a refusing re
   assert.equal(sent.sentOrderId, id, 'the event sales_order.sent reads this');
   assert.equal(relay.sent.length, 1);
   assert.match(relay.sent[0].subject, /^Auftragsbestätigung /);
+  assert.ok(relay.sent[0].body.includes(`Im Anhang finden Sie: ${relay.sent[0].subject}.`));
+  assert.equal(w.store.db.prepare("SELECT body_resolved FROM dispatches WHERE document_kind = 'order_confirmation' AND outcome = 'sent'").get().body_resolved, relay.sent[0].body);
   assert.equal(relay.sent[0].to, 'einkauf@moser.example');
   assert.equal(orderOf(w, id).salesOrder.confirmationSent.to, 'einkauf@moser.example');
   const replay = relay.run('sales_order_send', { salesOrderId: id, confirmed: true, idempotencyKey: key });
@@ -185,7 +189,7 @@ test('the send carries exactly the filed bytes: a template set after filing neve
 test('an agent-drafted send is pinned to the order and its customer, and the approval is its confirmation', () => {
   const w = book();
   const id = confirmedOrder(w, [SERVICE]);
-  assert.deepEqual(PIN_FOR_VERB.sales_order_send, [{ field: 'salesOrderId', record: 'sales_order' }]);
+  assert.deepEqual(PIN_FOR_VERB.sales_order_send, [{ field: 'salesOrderId', record: 'sales_order' }, { workspace: true, record: 'order_paper_templates' }]);
   assert.equal(APPROVAL_CONFIRMS_FIELD.sales_order_send, 'confirmed');
   const before = pinFor(w.ctx, 'sales_order_send', { salesOrderId: id }).digest;
   w.store.db.prepare("UPDATE contact SET email = 'andere@moser.example' WHERE workspace_id = ? AND id = ?").run(w.workspaceId, w.contactId);

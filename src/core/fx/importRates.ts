@@ -7,10 +7,10 @@
  *
  * ## Three decisions worth reading before changing anything here
  *
- * **The engine never fetches.** `payload` arrives from the caller. TILL is local-first, every verb is
- * synchronous, and a posting must never depend on a network call. `describeRateFeed` tells a caller
- * exactly what to fetch, so an agent with a fetch tool, a CLI with curl and a Studio with a proxy all
- * drive the same verb without the engine holding a socket.
+ * **This verb never fetches.** `payload` arrives from the caller. TILL is local-first, and a posting must
+ * never depend on a network call. `describeRateFeed` tells a caller exactly what to fetch, so an agent with
+ * a fetch tool, a CLI with curl and a Studio with a proxy all drive the same verb. Only a book whose
+ * `fx.rates_load` a person switched on also asks by itself (`rateLoad.ts`), and hands the document in here.
  *
  * **Every rate goes through `recordExchangeRate`.** Not a second INSERT path. That is what makes the
  * import inherit, for free and without restating them, the write-once rule per
@@ -27,11 +27,12 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
-import type { Result } from '../result.js';
+import type { Err, Result } from '../result.js';
 import { requireString } from '../ledger/inputGuards.js';
 import { baseCurrencyOf, recordExchangeRate } from './rates.js';
 import { isCurrencyCode, RATE_DECIMALS } from './rateMath.js';
-import { assertFxMethodAdmissible, electedFxMethod } from './method.js';
+import { assertFxMethodAdmissible, electedFxMethod, taxPeriodOf } from './method.js';
+import { methodFollowedOn } from './methodFollowed.js';
 import { parseBazgFeed, RATE_FEED_SERIES, BAZG_DAILY_URL, BAZG_MONTHLY_URL } from './bazgFeed.js';
 import type { ParsedFeed, RateFeedSeries } from './bazgFeed.js';
 import { bookToday } from '../time/day.js';
@@ -44,6 +45,15 @@ export interface ImportExchangeRatesInput {
   /** Import only these currencies. Absent means every currency the payload publishes. */
   currencies?: string[];
   idempotencyKey: string;
+}
+
+/** Every published figure is a price in francs. */
+const PUBLISHED_IN = 'CHF';
+
+/** A book kept in another currency cannot take the figures: 0.94 francs for a euro would stand there as 0.94 of its own money. */
+export function publishedInFrancs(baseCurrency: string): Err | null {
+  if (baseCurrency === PUBLISHED_IN) return null;
+  return err('rate_feed_in_francs', { baseCurrency, publishedIn: PUBLISHED_IN, reason: 'the published rates are prices in francs and this book is kept in another currency: record its rates with record_exchange_rate' });
 }
 
 /**
@@ -101,8 +111,12 @@ export interface SkippedRate {
  * K1), never in the public `record_exchange_rate` scope a caller could pre-claim. A replay of an import
  * run before K1 finds no inner memo and re-reads each rate instead: the rows are unchanged (an existing
  * identical rate answers `created: false`), only that replay's `created` count reads 0.
+ *
+ * `keepExisting` (US-A22.9, `rateLoad.ts` alone; no field of the verb): a day that holds a rate of this pair already,
+ * from whatever source, keeps it, and a day on which the book follows another method gets none. The newest rate prices
+ * the day, so one that came by itself would otherwise push a person's own aside.
  */
-export function importExchangeRates(ctx: WorkspaceContext, input: ImportExchangeRatesInput): Result {
+export function importExchangeRates(ctx: WorkspaceContext, input: ImportExchangeRatesInput, how: { keepExisting?: boolean } = {}): Result {
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
 
@@ -136,6 +150,8 @@ export function importExchangeRates(ctx: WorkspaceContext, input: ImportExchange
 
   const method: RateFeedSeries = feed.series;
   const base = baseCurrencyOf(ctx);
+  const otherMoney = publishedInFrancs(base);
+  if (otherMoney !== null) return otherMoney;
 
   // The Art. 45 Abs. 5 gate, applied to the WHOLE payload before anything lands. Every row in a
   // payload carries the same method, so if the workspace is not on that basis the answer is the same
@@ -161,6 +177,18 @@ export function importExchangeRates(ctx: WorkspaceContext, input: ImportExchange
   const imported: ImportedRate[] = [];
   const skipped: SkippedRate[] = [];
   let created = 0;
+  // Judged before the first row is written: afterwards the rows of this very document would answer.
+  // A day of the coming tax year waits until that year has begun: its method may still be chosen until then.
+  const thisYear = taxPeriodOf(bookToday(ctx));
+  const nextYear = new Set(how.keepExisting === true ? admissible.filter((day) => taxPeriodOf(day) > thisYear) : []);
+  const otherMethod = new Set(
+    how.keepExisting !== true
+      ? []
+      : admissible.filter((day) => {
+          const follows = methodFollowedOn(ctx, day);
+          return 'mixed' in follows || (follows.method !== null && follows.method !== method);
+        }),
+  );
 
   for (const rate of feed.rates) {
     if (wanted !== null && !wanted.has(rate.currency)) continue;
@@ -182,6 +210,14 @@ export function importExchangeRates(ctx: WorkspaceContext, input: ImportExchange
     }
 
     for (const asOf of admissible) {
+      if (nextYear.has(asOf) || otherMethod.has(asOf)) {
+        skipped.push({ currency: rate.currency, asOf, reason: nextYear.has(asOf) ? 'year_not_begun' : 'other_method_in_use', rate: rate.rate, unit: rate.unit, quotedRate: rate.quotedRate });
+        continue;
+      }
+      if (how.keepExisting === true && holdsAnyRate(ctx, rate.currency, base, asOf)) {
+        skipped.push({ currency: rate.currency, asOf, reason: 'rate_on_file', rate: rate.rate, unit: rate.unit, quotedRate: rate.quotedRate });
+        continue;
+      }
       // K1: the per-rate key is DERIVED from the import's own key, so it runs in this composite's own
       // idempotency scope: a `record_exchange_rate` made first under the same key (any currency, any
       // day) used to be replayed here and reported as this rate imported while no such rate existed.
@@ -236,6 +272,12 @@ export function importExchangeRates(ctx: WorkspaceContext, input: ImportExchange
   });
 }
 
+function holdsAnyRate(ctx: WorkspaceContext, baseCurrency: string, quoteCurrency: string, asOf: string): boolean {
+  return ctx.store.db
+    .prepare('SELECT 1 FROM exchange_rate WHERE workspace_id = ? AND base_currency = ? AND quote_currency = ? AND as_of = ? LIMIT 1')
+    .get(ctx.workspaceId, baseCurrency, quoteCurrency, asOf) !== undefined;
+}
+
 /** K1 read-back: the row `rateId` names is a `rate_api` rate for this pair on this day. */
 function holdsImportedRate(ctx: WorkspaceContext, rateId: unknown, baseCurrency: string, quoteCurrency: string, asOf: string): boolean {
   if (typeof rateId !== 'string') return false;
@@ -254,16 +296,18 @@ function holdsImportedRate(ctx: WorkspaceContext, rateId: unknown, baseCurrency:
  * reachable one: the caller asks TILL what to fetch, fetches it with its own tool, and hands the
  * payload straight back to `import_exchange_rates`.
  */
-export function describeRateFeed(ctx: WorkspaceContext): Result {
+export function describeRateFeed(ctx: WorkspaceContext, load: Record<string, unknown>): Result {
   const today = bookToday(ctx);
   const elected = electedFxMethod(ctx, today);
-  const recommended = RATE_FEED_SERIES.find((s) => s.method === elected?.method) ?? null;
+  // None in a book not kept in francs: every published figure is a price in francs.
+  const recommended = publishedInFrancs(baseCurrencyOf(ctx)) !== null ? null : (RATE_FEED_SERIES.find((s) => s.method === elected?.method) ?? null);
   return ok({
     baseCurrency: baseCurrencyOf(ctx),
-    // Said out loud so nobody wires a background poller into the money path by accident.
-    fetchedByEngine: false,
+    // Whether TILL asks for the rates itself. Off unless a person switched `fx.rates_load` on.
+    fetchedByEngine: load.mode !== 'off',
+    load,
     howToUse:
-      'fetch the endpoint for the series this workspace has elected, then pass the response body verbatim to import_exchange_rates as `payload`. The engine performs no network I/O: a posting must never depend on a network call.',
+      'fetch the endpoint for the series this workspace has elected, then pass the response body verbatim to import_exchange_rates as `payload`. Or, once a person has set fx.rates_load to on_request or daily, call load_exchange_rates and TILL asks for it itself. A posting never waits for the network: it reads the rates on file.',
     electedMethod: elected?.method ?? null,
     recommended:
       recommended === null
@@ -277,6 +321,7 @@ export function describeRateFeed(ctx: WorkspaceContext): Result {
       citations: s.citations,
     })),
     limits: [
+      'every published figure is a price in francs: a book kept in another currency records its own rates.',
       'some currencies are quoted per 100, 1000 or 10000 units (<waehrung>); the importer scales them and never assumes 1.',
       `a published rate that needs more than ${RATE_DECIMALS} decimal places once divided by its unit is reported, never rounded: record your own figure with record_exchange_rate if you need it. The whole BAZG daily series is within that today (its deepest is nine places).`,
       'a group conversion rate (MWSTV Art. 45 Abs. 4) and a domestic bank rate (Abs. 3bis) are not published series: record those with record_exchange_rate.',

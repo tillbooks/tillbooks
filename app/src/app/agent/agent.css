@@ -1,0 +1,468 @@
+/* The agent at the edge of every page (round 2412-3, 24.12.2026), in the look of the item page's panel (D324, P7). Only --t-* tokens. */
+.iask-chips,
+.iask-list,
+.iask-talk {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.iask-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+}
+
+/* As on the owner's picked page (round 2412-3): what was asked stands in bold above its answer; what may be asked has an edge. */
+.iask-chip,
+.iask-me {
+  color: var(--t-text);
+  font: inherit;
+}
+
+.iask-chip {
+  min-height: 36px;
+  padding: 7px 12px;
+  background: transparent;
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-lg);
+  text-align: start;
+  cursor: pointer;
+}
+
+.iask-chip:hover {
+  background: var(--t-bg-soft);
+}
+
+.iask-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: calc(100% + 16px);
+  min-height: 36px;
+  margin-inline: -8px;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.iask-row:hover {
+  background: var(--t-bg-soft);
+}
+
+.iask-row svg,
+.iask-door svg {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+}
+
+.iask-chip:focus-visible,
+.iask-row:focus-visible,
+.iask-door:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+.iask-talk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  margin-block-start: var(--t-space-3);
+}
+
+.iask-talk > li {
+  display: grid;
+  gap: var(--t-space-0-5);
+}
+
+.iask-talk > li + li {
+  border-block-start: 1px solid var(--t-border);
+  padding-block-start: var(--t-space-2);
+}
+
+.iask-talk p {
+  margin: 0;
+}
+
+.iask-me {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.iask-answer {
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+
+.iask-dim {
+  color: var(--t-text-dim);
+}
+
+.iask-dim {
+  margin: 0;
+}
+
+.iask-none {
+  margin-block-end: var(--t-space-1);
+}
+
+/* A figure: its label, the figure at the edge, and below both a short note. */
+.iask-fig {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--t-space-2);
+  padding-block: var(--t-space-0-5);
+}
+
+.iask-fig {
+  align-items: center;
+  min-height: 32px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.iask-fig.is-alone {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.iask-fig__value {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.iask-fig__note {
+  display: block;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.iask-fig.is-total {
+  border-top: 1px solid var(--t-border);
+  font-weight: 600;
+}
+
+.iask-fig.is-go:hover {
+  background: var(--t-bg-soft);
+  box-shadow:
+    -8px 0 0 var(--t-bg-soft),
+    8px 0 0 var(--t-bg-soft);
+}
+
+.iask-fig.is-go:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+.iask-fig.is-go > .iask-fig__value {
+  text-decoration: underline;
+  text-decoration-color: var(--t-border-strong);
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 767px) {
+  .iask-fig,
+  .iask-row,
+  .iask-chip {
+    min-height: 44px;
+  }
+}
+
+.iask-talk .iask-head {
+  margin-block-start: var(--t-space-1);
+  font-weight: 600;
+}
+
+/* The way to the tab stands apart from the figures. */
+.iask-answer .iask-fig + p {
+  margin-block-start: var(--t-space-2);
+}
+
+.iask-whole {
+  white-space: nowrap;
+}
+
+.iask-below {
+  color: var(--t-danger);
+}
+
+.iask-door {
+  color: var(--t-text);
+  text-align: start;
+  text-decoration: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.iask-door svg {
+  margin-inline-start: 2px;
+  vertical-align: -3px;
+}
+
+.iask-door:hover svg {
+  color: var(--t-text);
+}
+
+@media (max-width: 767px) {
+  .iask-chip,
+  .iask-door {
+    min-height: 44px;
+  }
+}
+
+/* ---- the panel at the edge: beside the page from 1200 px, over the edge under it, a full sheet on a phone */
+.agent-dock {
+  display: flex;
+  flex: 0 0 372px;
+  flex-direction: column;
+  width: 372px;
+  min-width: 0;
+  height: 100%;
+  border-inline-start: 1px solid var(--t-border);
+  background: var(--t-bg-elev);
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+}
+
+@media (max-width: 1199px) {
+  .agent-dock {
+    position: fixed;
+    z-index: var(--t-z-notice);
+    inset-block: 0;
+    inset-inline-end: 0;
+    box-shadow: var(--t-shadow-overlay);
+  }
+}
+
+@media (max-width: 767px) {
+  .agent-dock {
+    z-index: var(--t-z-rail);
+    inset: 0;
+    width: auto;
+    border: 0;
+    box-shadow: none;
+  }
+}
+
+/* One line on top: what it sees. */
+.agent-dock__sees {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+  margin: var(--t-space-0-5) 0 0;
+  padding: 0 var(--t-space-3);
+  list-style: none;
+}
+
+.agent-dock__seen {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  min-height: 28px;
+  padding-inline: var(--t-space-1);
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-soft);
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-dock__seen .agent-dock__drop.btn {
+  flex: 0 0 auto;
+  width: 28px;
+  min-width: 0;
+  height: 28px;
+  min-height: 0;
+  margin-inline: -2px -8px;
+  padding: 0;
+  color: var(--t-text-dim);
+}
+
+.agent-dock__seen .agent-dock__drop.btn > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.agent-dock__ask {
+  flex: 0 0 auto;
+  margin: 12px var(--t-space-3) 0;
+  padding-inline: 12px 0;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+}
+
+/* The arrow at the right of the field: it sends what Enter sends. */
+.agent-dock__ask .agent-dock__send.btn {
+  flex: 0 0 auto;
+  width: 34px;
+  min-width: 0;
+  height: 34px;
+  min-height: 0;
+  padding: 0;
+  color: var(--t-text);
+}
+
+.agent-dock__ask .agent-dock__send.btn[disabled] {
+  opacity: 0.4;
+}
+
+@media (max-width: 767px) {
+  .agent-dock__seen {
+    min-height: 44px;
+    padding-inline: 14px;
+  }
+
+  .agent-dock__seen .agent-dock__drop.btn {
+    width: 44px;
+    height: 44px;
+    margin-inline: -2px -14px;
+  }
+
+  .agent-dock__ask {
+    height: 44px;
+  }
+
+  .agent-dock__ask .agent-dock__send.btn {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+.agent-dock__body .iask-talk {
+  margin-block-start: 0;
+}
+
+/* Under an answer the suggestions stand below a line, as the next answer would. */
+.agent-dock__body .iask-talk:not(:empty) + .agent-dock__chips {
+  border-block-start: 1px solid var(--t-border);
+  padding-block-start: var(--t-space-2);
+}
+
+.agent-dock__body .iask-talk:empty {
+  display: none;
+}
+
+.agent-dock__chips {
+  margin-block-start: var(--t-space-2);
+}
+
+.agent-dock__body .iask-talk:empty + .agent-dock__chips {
+  margin-block-start: 0;
+}
+
+.agent-dock__to {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.agent-dock__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+}
+
+.agent-dock__foot {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: var(--t-space-2) var(--t-space-3);
+  border-top: 1px solid var(--t-border);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+/* An explanation: its sentences, then the law it rests on, then the words beside it. */
+.iask-said {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+.iask-said + .iask-said {
+  margin-block-start: var(--t-space-2);
+  padding-block-start: var(--t-space-2);
+  border-top: 1px solid var(--t-border);
+}
+
+.iask-articles {
+  margin: 0;
+  padding: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  list-style: none;
+}
+
+/* The button of every page head: open, it says so. */
+.btn.agent-open[aria-expanded='true'] {
+  background: var(--t-bg-soft);
+  border-color: var(--t-border-strong);
+}
+
+/* The last icon of every head, also where a page orders its own tools. */
+.surface-header-actions > .agent-open,
+.surface-header-actions > :has(> .agent-open) {
+  order: 9;
+}
+
+/* The talk has the air of the owner's picked page: 16 px above and below, scrolling inside. */
+.agent-dock > .agent-dock__body {
+  padding-block: var(--t-space-2);
+}
+
+.agent-dock > .wsp-panel__head {
+  min-height: 52px;
+  padding-block-start: var(--t-space-2);
+}
+
+.agent-dock__acts {
+  margin-block-start: var(--t-space-0-5);
+}
+
+@media (max-width: 767px) {
+  .agent-dock__acts .btn {
+    height: 44px;
+  }
+}
+
+.agent-dock .iask-talk[hidden] {
+  display: none;
+}
+
+.agent-dock__acts .btn {
+  height: 36px;
+  padding-inline: 12px;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.agent-dock__acts .btn--ghost {
+  font-weight: 500;
+}
+
+/* What a page draws under its answer (a proposal to take or leave). */
+.iask-card {
+  margin-block-start: var(--t-space-1);
+}
+
+.iask-example {
+  margin: 0;
+  font: inherit;
+  font-size: var(--t-font-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+  overflow-x: auto;
+}

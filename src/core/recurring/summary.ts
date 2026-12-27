@@ -6,6 +6,7 @@
  *    months per period: monthly 1, quarterly 3, yearly 12, times its "every N" (US-A12.17); weekly 52/12 per month;
  *    every N days 365/12 / N per month. A paused or ended Serie counts nothing.
  *  - An ACTIVE Mandat counts its fee per month (monthly 1, quarterly 3, half-yearly 6, yearly 12).
+ *  - A container on a Serie is a deposit (J02 US-J02.10): a debt, no turnover, so it counts nothing.
  *  - The base currency sums into `totalMinor`; another currency is never converted here (no rate is a fact of a
  *    figure that posts nothing) and sums apart in `otherCurrencies`, so the page can say it.
  *
@@ -19,6 +20,8 @@ import type { WorkspaceContext } from '../context.js';
 import { ok } from '../result.js';
 import type { Result } from '../result.js';
 import { baseCurrencyOf } from '../fx/rates.js';
+import { isContainer } from '../sales/containerDeposits.js';
+import { netOfSaid, type SaidLine } from '../sales/lineDiscount.js';
 
 export type RecurringSummaryOk = {
   baseCurrency: string;
@@ -80,9 +83,8 @@ export function recurringSummary(ctx: WorkspaceContext): Result<RecurringSummary
     .all(ctx.workspaceId) as { contact_id: string; lines_json: string; currency: string | null; interval: string; interval_count: number | null; custom_days: number | null }[];
   for (const s of serien) {
     let net = 0;
-    for (const l of JSON.parse(s.lines_json) as { quantityMilli?: number; unitPriceMinor: number }[]) {
-      const scaled = (l.quantityMilli ?? 1000) * l.unitPriceMinor;
-      net += scaled < 0 ? -Math.round(-scaled / 1000) : Math.round(scaled / 1000);
+    for (const l of JSON.parse(s.lines_json) as (SaidLine & { itemId?: string | null })[]) {
+      if (!isContainer(ctx, l.itemId ?? null)) net += netOfSaid(l);
     }
     const [num, den] = serieFactor(s.interval, s.interval_count, s.custom_days);
     add(s.contact_id, s.currency ?? base, perMonth(net, num, den), 'serie');

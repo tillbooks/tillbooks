@@ -144,7 +144,7 @@ function restoredWorld() {
   assert.equal(d.ok, true, JSON.stringify(d));
   const bkp = w.call('create_backup', { idempotencyKey: 'bkp' });
   assert.equal(bkp.ok, true, JSON.stringify(bkp));
-  const restored = getAction('restore_backup').run(deps, { source: bkp.artifactRef, newWorkspaceName: 'Wiederhergestellt GmbH', confirmed: true, idempotencyKey: 'rb' });
+  const restored = getAction('restore_backup').run({ ...deps, embedder: /** @type {true} */ (true) }, { source: bkp.artifactRef, newWorkspaceName: 'Wiederhergestellt GmbH', confirmed: true, idempotencyKey: 'rb' });
   assert.equal(restored.ok, true, JSON.stringify(restored));
   return { db: deps.store.db, ws: restored.workspaceId };
 }

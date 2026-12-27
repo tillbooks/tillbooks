@@ -73,14 +73,26 @@
     },
     "error": {
       "insufficient_stock": "Not enough stock available.",
+      "only_available": "Only {n} available.",
       "period_locked": "The period is locked; valuation cannot post.",
-      "invalid_qty": "Enter a quantity other than zero.",
+      "invalid_qty": "Enter a whole number other than zero.",
+      "positive_qty": "Enter a whole number above zero.",
+      "invalid_cost": "Enter an amount like 12.50.",
+      "missing_cost": "Enter the unit cost: the item has no cost price.",
+      "location_archived": "This location is archived and takes no goods in.",
+      "several_stock_accounts": "This book has or had several inventory accounts: {accounts}. TILL cannot tell for certain which amount belongs to the stock, and books no stock valuation. Take back a valuation or landed costs on a wrong account first. For now, book the stock change by hand against 4200, only on an account that really holds goods. Nothing was booked.",
+      "stock_account_not_named": "This book has several inventory accounts: {accounts}. If {account} holds all your goods, name it in the setting \"Inventory account\" and the valuation works. Otherwise take back a valuation or landed costs on a wrong account first, then book the stock change by hand against 4200 for now, only on an account that really holds goods. Nothing was booked.",
+      "stock_accounts_look_alike": "The numbers of these accounts look the same: {accounts}. TILL cannot tell which one is your inventory account. Archive the account nothing was ever booked on. If both hold something, take back a valuation or landed costs on a wrong account first, then book the stock change by hand against 4200 for now, only on an account that really holds goods. Nothing was booked.",
+      "stock_answer_not_needed": "This calculation carries your answer about an entry on the inventory account. But nothing is in stock any more and no earlier valuation stands: the answer would be lost. Calculate again. Once goods are in stock again, you see the entry before anything is booked.",
+      "stock_entries_open": "Entries made by hand stand on the inventory account. Say for each whether it belongs to the stock value.",
+      "stale_draft": "Stock changed since this was calculated. Calculate again.",
+      "run_discarded": "This draft was discarded. Calculate again.",
       "invalid_reason": "Choose a valid reason.",
       "stocktake_not_open": "This stocktake is no longer open.",
       "uncounted_lines": "Some lines are not counted yet.",
       "valuation_out_of_order": "A later valuation already exists; value the latest date instead.",
-      "needs_inventory_accounts": "The inventory accounts (1200/4200) are missing.",
-      "not_found": "That record could not be found.",
+      "needs_inventory_accounts": "The inventory account or account 4200 is missing, or the number 4200 exists twice.",
+      "not_found": "That item or location could not be found.",
       "forbidden": "You do not have permission for this action."
     }
   },
@@ -95,6 +107,7 @@
   "lager": {
     "title": "Stock",
     "totalHint": "Stock value today, each item under its own valuation method",
+    "totalHintAhead": "Stock value as of {date}, the day of the last recorded movement, each item by its valuation method",
     "export": "Download the inventory list",
     "toastClose": "Close",
     "tabs": "Stock",
@@ -174,7 +187,26 @@
       "adjustment": "Correction",
       "return": "Return",
       "scrap": "Scrap",
-      "count": "Count"
+      "count": "Count",
+      "landed_cost": "Landed costs"
+    },
+    "moveSource": {
+      "stocktake_session": "Stocktake",
+      "stocktake": "Stocktake",
+      "delivery_note": "Delivery note",
+      "pos_sale": "Cash sale",
+      "goods_receipt": "Goods receipt",
+      "supplier_return": "Supplier return",
+      "landed_cost_voucher": "Landed cost",
+      "inventory_adjustment": "Stock adjustment",
+      "inventory_adjustment_reversal": "Adjustment reversal",
+      "migration_plan": "Migration",
+      "stock_movement": "Movement reversal"
+    },
+    "moveText": {
+      "stocktake": "Full stocktake",
+      "cycle_count": "Cycle count",
+      "cost_estimated": "Cost price estimated"
     },
     "transfer": {
       "from": "From",
@@ -194,7 +226,6 @@
       "book": "Post",
       "change": "Change",
       "writeDown": "Lower-of-cost write-down",
-      "writeDownLines": "{n} items",
       "lastPosted": "Last posted as of",
       "posted": "Valuation run posted.",
       "subLedger": "Stock value per stock",

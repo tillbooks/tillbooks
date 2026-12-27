@@ -28,7 +28,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { normalizeIban } from '../setup/iban.js';
-import { parseCamt, splitCamt053, hashCamtStatement } from './camt.js';
+import { CAMT_INPUT_MAX_BYTES, parseCamt, splitCamt053, hashCamtStatement } from './camt.js';
 import type { ParsedBankStatement } from './camt.js';
 import { importCamt, insertStatement, existingStatementAnswer } from './camtReconcile.js';
 import type { ImportSkippedEntry, NearCrossFormatDuplicate } from './camtReconcile.js';
@@ -65,7 +65,7 @@ import type { PossibleDuplicate } from './statementDedupe.js';
 export const STATEMENT_IMPORT_FORMATS = ['auto', 'camt', 'mt940', 'csv', 'xlsx'] as const;
 export type StatementImportFormat = (typeof STATEMENT_IMPORT_FORMATS)[number];
 
-/** The largest file one call takes (a year of day-end statements, with room). */
+/** The largest MT940, CSV or XLSX file one call takes (a year of statements, with room); a camt file: `CAMT_INPUT_MAX_BYTES`. */
 export const STATEMENT_IMPORT_MAX_BYTES = 10 * 1024 * 1024;
 
 /** How much of a file format detection reads. */
@@ -496,8 +496,19 @@ function sha256(data: string | Uint8Array): string {
   return createHash('sha256').update(data).digest('hex');
 }
 
+/**
+ * The refusal of a file over its format's cap, before it is decoded; null within it. A camt file takes the camt cap,
+ * the same as at every other camt door (critic r4 F-R4-3), any other format `STATEMENT_IMPORT_MAX_BYTES`.
+ */
+function sizeRefusal(bytes: number, field: string, format: unknown, head: () => string): Err | null {
+  if (bytes <= STATEMENT_IMPORT_MAX_BYTES) return null;
+  const camt = format === undefined || format === 'auto' ? detectStatementFormat(head()) === 'camt' : format === 'camt';
+  if (!camt) return err('invalid_input', { field, reason: `at most ${STATEMENT_IMPORT_MAX_BYTES} bytes` });
+  return bytes > CAMT_INPUT_MAX_BYTES ? err('camt_too_large', { field, maxBytes: CAMT_INPUT_MAX_BYTES }) : null;
+}
+
 /** The file as text (and bytes when sent as base64), or the refusal naming the field. */
-function readPayload(input: { content?: unknown; contentBase64?: unknown }): Payload | Err {
+function readPayload(input: { content?: unknown; contentBase64?: unknown; format?: unknown }): Payload | Err {
   const hasText = typeof input.content === 'string' && input.content.length > 0;
   const hasBytes = typeof input.contentBase64 === 'string' && input.contentBase64.length > 0;
   if (hasText === hasBytes) {
@@ -505,14 +516,16 @@ function readPayload(input: { content?: unknown; contentBase64?: unknown }): Pay
   }
   if (hasText) {
     const text = input.content as string;
-    if (Buffer.byteLength(text, 'utf8') > STATEMENT_IMPORT_MAX_BYTES) return err('invalid_input', { field: 'content', reason: `at most ${STATEMENT_IMPORT_MAX_BYTES} bytes` });
+    const large = sizeRefusal(Buffer.byteLength(text, 'utf8'), 'content', input.format, () => text);
+    if (large !== null) return large;
     return { bytes: null, text: text.replace(/^﻿/, ''), encoding: null, digest: sha256(text) };
   }
   const b64 = (input.contentBase64 as string).replace(/\s+/g, '');
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) return err('invalid_input', { field: 'contentBase64', reason: 'base64 of the file bytes' });
   const bytes = new Uint8Array(Buffer.from(b64, 'base64'));
   if (bytes.length === 0) return err('invalid_input', { field: 'contentBase64', reason: 'an empty file' });
-  if (bytes.length > STATEMENT_IMPORT_MAX_BYTES) return err('invalid_input', { field: 'contentBase64', reason: `at most ${STATEMENT_IMPORT_MAX_BYTES} bytes` });
+  const large = sizeRefusal(bytes.length, 'contentBase64', input.format, () => decodeStatementBytes(bytes.subarray(0, DETECT_HEAD_CHARS)).text);
+  if (large !== null) return large;
   const decoded = decodeStatementBytes(bytes);
   return { bytes, text: decoded.text, encoding: decoded.encoding, digest: sha256(bytes) };
 }

@@ -186,6 +186,7 @@ const KNOWN_WARNINGS = new Set([
   'overlap_same_movement',
   'covered_period_new_line',
   'not_day_end_statement',
+  'batch_kept_as_one_line',
   'csv_fill_untied',
   'csv_fill_chain_broken',
   'csv_fill_open_end',

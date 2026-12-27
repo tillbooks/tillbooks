@@ -49,13 +49,21 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { isValidIban } from './iban.js';
 import { firstDisallowedQrChar, isQrCreditorIban, qrAddressValueIssues } from '../sales/qrbill.js';
+import { addressParts, addressVersion, currentAddress, sameAddress } from './addressVersion.js';
 import { LEGAL_FORMS } from './enums.js';
+import { writeCompanyFacts, type CompanyFacts } from './companyTrace.js';
+import { listFieldValues } from '../customization/fields.js';
 import { isLedgerLocked } from './ledgerLock.js';
-import { PAYMENT_TERMS_MAX_DAYS, isWorkspaceTermsDays } from './paymentTerms.js';
+import { getSetting } from '../settings/settings.js';
+import { profileChangeCount, profileChanges, withProfileHistory } from './profileHistory.js';
+import { ownVatNumberExpected, readOwnVatNumber } from './ownVatNumber.js';
+import { readUid, uidCheckDigitValid } from './uid.js';
+import { PAYMENT_TERMS_MAX_DAYS, isWorkspaceTermsDays, judgeTermsRule, termsRuleAnswer, workspaceDefaultTerms } from './paymentTerms.js';
 
 export interface CreditorAddress {
   street: string;
-  buildingNo: string;
+  /** Absent for a company without a house number: the QR-bill carries the element empty (SIX IG v2.3). */
+  buildingNo?: string;
   zip: string;
   town: string;
   country: string;
@@ -88,6 +96,16 @@ export interface SetCreditorProfileInput {
   qrIban?: string;
   /** Alias for `qrIban`. When both are given, this one wins: it is the less ambiguous spelling. */
   iban?: string;
+  /**
+   * Takes the stored account out. An act of its own: null and an absent `iban` keep the account and an empty text is still
+   * `invalid_iban`, so a blank form field never removes where customers pay. Never together with an IBAN.
+   */
+  removeIban?: boolean;
+  /**
+   * The `addressVersion` this address was typed against. When the stored address is another one by now, nothing of the call
+   * is stored and the refusal (`address_changed_since`) carries the current one. Absent: no such check.
+   */
+  seen?: string;
 }
 
 /**
@@ -117,7 +135,7 @@ function validateQrCharset(field: string, value: string | null | undefined): Res
 }
 
 /** Every creditor field that reaches the QR-bill payload, checked against §4.1.1. */
-function validateCreditorCharset(input: { creditorName: string; address: CreditorAddress | undefined }): Result | null {
+function validateCreditorCharset(input: { creditorName: string | undefined; address: CreditorAddress | undefined }): Result | null {
   return (
     validateQrCharset('creditorName', input.creditorName) ??
     validateQrCharset('address.street', input.address?.street) ??
@@ -144,7 +162,7 @@ const CREDITOR_FIELD_OF: Readonly<Record<string, string>> = {
  * refuse (`invalid_country`) or an element over its IG maximum (`field_too_long`) is refused where it
  * is typed, rather than stored and discovered at issue as an invoice with no payment part.
  */
-function validateCreditorQrValues(input: { creditorName: string; address: CreditorAddress | undefined }): Result | null {
+function validateCreditorQrValues(input: { creditorName: string | undefined; address: CreditorAddress | undefined }): Result | null {
   const a = input.address;
   const issue = qrAddressValueIssues({
     name: input.creditorName,
@@ -159,9 +177,14 @@ function validateCreditorQrValues(input: { creditorName: string; address: Credit
 function isStructuredAddress(address: unknown): address is CreditorAddress {
   if (typeof address !== 'object' || address === null) return false;
   const a = address as Record<string, unknown>;
-  return (['street', 'buildingNo', 'zip', 'town', 'country'] as const).every(
-    (field) => typeof a[field] === 'string' && (a[field] as string).length > 0,
-  );
+  if (a.buildingNo !== undefined && a.buildingNo !== null && typeof a.buildingNo !== 'string') return false;
+  return (['street', 'zip', 'town', 'country'] as const).every((field) => typeof a[field] === 'string' && (a[field] as string).trim().length > 0);
+}
+
+/** The address as it is stored: a blank house number is no house number, so no reader prints a blank for it. */
+function storedAddressOf(address: CreditorAddress): string {
+  const { buildingNo, ...rest } = address;
+  return JSON.stringify((buildingNo ?? '').trim() === '' ? rest : address);
 }
 
 /** An address the caller did not give: absent, null, or every one of the five fields blank. */
@@ -174,65 +197,104 @@ function isAbsentAddress(address: unknown): boolean {
   );
 }
 
-export function setCreditorProfile(ctx: WorkspaceContext, input: SetCreditorProfileInput): Result {
-  // The tenant row exists for every `WorkspaceContext` the boundary hands in (the tenant check runs
-  // before the verb), so this read needs no refusal of its own: a missing row only means an empty
-  // default, and the UPDATE below then touches nothing.
+interface CreditorRow {
+  name: string;
+  creditor_name: string | null;
+  creditor_address: string | null;
+  creditor_iban: string | null;
+}
+
+type CreditorPlan = { facts: CompanyFacts; unchanged: boolean };
+
+/**
+ * Judges a call against what is stored now and says what it writes: only what the call names, so an address entered here
+ * never puts back an IBAN that somebody else changed meanwhile. A refusal stores nothing.
+ */
+function creditorPlan(ctx: WorkspaceContext, input: SetCreditorProfileInput): Result<{ plan: CreditorPlan }> {
   const row = ctx.store.db
     .prepare('SELECT name, creditor_name, creditor_address, creditor_iban FROM workspace WHERE id = ?')
-    .get(ctx.workspaceId) as
-    | { name: string; creditor_name: string | null; creditor_address: string | null; creditor_iban: string | null }
-    | undefined;
+    .get(ctx.workspaceId) as CreditorRow | undefined;
 
   // The creditor name defaults to the company name (F-09); an explicit blank is still a mistake.
   if (input.creditorName !== undefined && (typeof input.creditorName !== 'string' || input.creditorName.trim().length === 0)) {
     return err('invalid_name');
   }
-  // An OMITTED name preserves the stored creditor name and only falls back to the company name on the
-  // first save (when none is stored yet). Reading `row?.name` alone would clobber a distinct second
-  // invoicing name on any follow-up call that carries only the address, the same erase the IBAN had.
-  const creditorName = input.creditorName === undefined ? (row?.creditor_name ?? row?.name ?? '') : input.creditorName.trim();
-  if (creditorName.length === 0) return err('invalid_name');
+  // An OMITTED name keeps the stored one and takes the company name only while none is stored.
+  const creditorName = input.creditorName !== undefined ? input.creditorName.trim() : (row?.creditor_name ?? null) === null ? (row?.name ?? '') : undefined;
+  if (creditorName !== undefined && creditorName.length === 0) return err('invalid_name');
 
   // F-09: no address given keeps whatever is stored (possibly nothing); a partial one is refused.
   const addressGiven = !isAbsentAddress(input.address);
   if (addressGiven && !isStructuredAddress(input.address)) {
     return err('needs_structured_address');
   }
-  // After the fields are known to exist and before anything is written: a refusal must store nothing.
-  const illegal = validateCreditorCharset({ creditorName, address: addressGiven ? (input.address as CreditorAddress) : undefined });
-  if (illegal !== null) return illegal;
-  const outOfRule = validateCreditorQrValues({ creditorName, address: addressGiven ? (input.address as CreditorAddress) : undefined });
-  if (outOfRule !== null) return outOfRule;
-  // An OMITTED IBAN preserves the stored one, mirroring the address preserve below. Without the
-  // `row?.creditor_iban` default, a follow-up call that carries only the address wrote `null` here
-  // and silently erased the account: the SME configured the way the verb advertised, added the
-  // address, and the first QR-bill refused `needs_qr_iban`. The trailing `?? undefined` keeps a
-  // "no IBAN anywhere" case out of `isValidIban`, so an early address-first save is not refused.
-  const iban = input.iban ?? input.qrIban ?? row?.creditor_iban ?? undefined;
+  const address = addressGiven ? (input.address as CreditorAddress) : undefined;
+  if (input.seen !== undefined && (typeof input.seen !== 'string' || address === undefined)) {
+    return err('invalid_input', { field: 'seen', expected: 'the addressVersion of get_company_profile, together with an address' });
+  }
+  const illegal = validateCreditorCharset({ creditorName, address });
+  if (illegal !== null && !illegal.ok) return illegal;
+  const outOfRule = validateCreditorQrValues({ creditorName, address });
+  if (outOfRule !== null && !outOfRule.ok) return outOfRule;
+
+  const cleared = input.removeIban === true;
+  // Null counts as not named, like an absent one: only `removeIban` takes the account out.
+  const iban = input.iban ?? input.qrIban ?? undefined;
+  if (cleared && iban !== undefined) {
+    return err('invalid_iban', { field: 'removeIban', reason: 'an IBAN and removeIban in one call contradict each other' });
+  }
   // Only the IBAN's own validity is checked here. Whether it is a QR-IBAN decides the REFERENCE
   // TYPE, not whether it may be stored, and that decision belongs to `buildQrBill`.
   if (iban !== undefined && !isValidIban(iban)) {
     return err('invalid_iban', { iban });
   }
   // P0.4e-7 (critic phase0-installable r1): a valid IBAN outside CH/LI can never carry a Swiss QR-bill
-  // (`validateQrBill`'s own rule, `isQrCreditorIban`), so the creditor account refuses it. Judged only
-  // on an IBAN the caller NAMES: a stored one this call merely preserves is not re-litigated, so an
-  // address-only save never fails over an account typed before this rule existed.
-  const namedIban = input.iban ?? input.qrIban;
-  if (namedIban !== undefined && !isQrCreditorIban(namedIban)) {
-    return err('iban_not_ch_li', { iban: namedIban });
+  // (`validateQrBill`'s own rule, `isQrCreditorIban`), so the creditor account refuses it.
+  if (iban !== undefined && !isQrCreditorIban(iban)) {
+    return err('iban_not_ch_li', { iban });
   }
-  const storedAddress = addressGiven ? JSON.stringify(input.address) : (row?.creditor_address ?? null);
-  ctx.store.db
-    .prepare('UPDATE workspace SET creditor_name = ?, creditor_address = ?, creditor_iban = ? WHERE id = ?')
-    .run(creditorName, storedAddress, iban ?? null, ctx.workspaceId);
-  return ok();
+
+  const stored = row?.creditor_address ?? null;
+  const unchanged = address !== undefined && sameAddress(addressParts(address), addressParts(stored === null || stored === '' ? null : JSON.parse(stored)));
+  if (address !== undefined && !unchanged && input.seen !== undefined && input.seen !== addressVersion(ctx, stored)) {
+    return err('address_changed_since', { current: currentAddress(ctx, stored) });
+  }
+  // Swiss Post knows four digits only, in Switzerland and in Liechtenstein; another country's form is its own. An address on
+  // file already is not judged again.
+  if (address !== undefined && !unchanged && ['CH', 'LI'].includes(address.country.trim().toUpperCase()) && !/^\d{4}$/.test(address.zip.trim())) {
+    return err('invalid_postcode', { field: 'address.zip', zip: address.zip, country: address.country, expected: 'four digits' });
+  }
+  const facts: CompanyFacts = {
+    ...(creditorName !== undefined ? { creditor_name: creditorName } : {}),
+    ...(address !== undefined && !unchanged ? { creditor_address: storedAddressOf(address) } : {}),
+    ...(cleared || iban !== undefined ? { creditor_iban: iban ?? null } : {}),
+  };
+  return ok({ plan: { facts, unchanged } });
+}
+
+/** What `set_creditor_profile` would refuse, asked before a proposal is filed. Reads only. */
+export function prevalidateCreditorProfile(ctx: WorkspaceContext, input: SetCreditorProfileInput): Result {
+  const judged = creditorPlan(ctx, input);
+  return judged.ok ? ok() : judged;
+}
+
+export function setCreditorProfile(ctx: WorkspaceContext, input: SetCreditorProfileInput): Result {
+  // One transaction around the judging, the write, its history and the version answered.
+  return ctx.store.tx(() => {
+    const answer = withProfileHistory(ctx, () => {
+      const judged = creditorPlan(ctx, input);
+      if (!judged.ok) return judged;
+      const { facts, unchanged } = judged.plan;
+      writeCompanyFacts(ctx, facts);
+      return ok(unchanged ? { unchanged } : {});
+    });
+    if (!answer.ok) return answer;
+    const { address } = ctx.store.db.prepare('SELECT creditor_address AS address FROM workspace WHERE id = ?').get(ctx.workspaceId) as { address: string | null };
+    return ok({ ...answer, addressVersion: addressVersion(ctx, address) });
+  });
 }
 
 /** ESTV UID (`CHE-###.###.###`) and the VAT number (`CHE-###.###.### MWST`), format-checked offline. */
-const UID_RE = /^CHE-\d{3}\.\d{3}\.\d{3}$/;
-const MWST_NO_RE = /^CHE-\d{3}\.\d{3}\.\d{3} MWST$/;
 
 export interface UpdateCompanyProfileInput {
   name?: string;
@@ -244,6 +306,20 @@ export interface UpdateCompanyProfileInput {
    * clears it (documents then fall due on their own date unless the counterparty has terms).
    */
   defaultPaymentTermsDays?: number | null;
+  /** A00 §12: how those days are counted. Absent keeps what is stored; null is plain days; cleared days clear it too. */
+  defaultPaymentTermsRule?: string | null;
+  /**
+   * What a new `name` does to the name on invoices, for this one call: `follow` (it goes along while the two are the
+   * same), `keep` (it stays as it is) or `same` (it becomes the company name whatever it was; needs no new name). Absent:
+   * the setting `company.invoice_name_follows`.
+   */
+  invoiceName?: 'follow' | 'keep' | 'same';
+  /**
+   * What the VAT number does, for this one call, read from what is stored when the write runs: `follow` (it goes along with
+   * a new UID while it is that UID with its suffix, or while a registered company has none yet) or `same` (it becomes the
+   * UID with its suffix whatever it was). Absent: it changes only by `mwstNo`. Never together with `mwstNo`.
+   */
+  vatNumber?: 'follow' | 'same';
 }
 
 /**
@@ -253,16 +329,49 @@ export interface UpdateCompanyProfileInput {
  * An absolute set: a replay re-asserts the same state, which is why the verb carries no idempotency key.
  */
 export function updateCompanyProfile(ctx: WorkspaceContext, input: UpdateCompanyProfileInput): Result {
-  if (input.name !== undefined && input.name.trim().length === 0) return err('invalid_name');
+  const judged = profilePlan(ctx, input);
+  if (!judged.ok) return judged;
+  const facts = judged.facts;
+  if (Object.keys(facts).length === 0) return ok();
+  return withProfileHistory(ctx, () => {
+    writeCompanyFacts(ctx, facts);
+    return ok();
+  });
+}
+
+/** The refusals of `updateCompanyProfile`, for a proposal before it is filed. Writes nothing. */
+export function prevalidateCompanyProfile(ctx: WorkspaceContext, input: UpdateCompanyProfileInput): Result | undefined {
+  const judged = profilePlan(ctx, input);
+  return judged.ok ? undefined : judged;
+}
+
+/** Judges a call against what is stored now and says what it writes. */
+function profilePlan(ctx: WorkspaceContext, input: UpdateCompanyProfileInput): Result<{ facts: CompanyFacts }> {
+  if (input.name !== undefined && (typeof input.name !== 'string' || input.name.trim().length === 0)) return err('invalid_name');
+  if (input.invoiceName !== undefined && !['follow', 'keep', 'same'].includes(input.invoiceName)) {
+    return err('invalid_input', { field: 'invoiceName', expected: ['follow', 'keep', 'same'] });
+  }
+  if (input.vatNumber !== undefined && !['follow', 'same'].includes(input.vatNumber)) return err('invalid_input', { field: 'vatNumber', expected: ['follow', 'same'] });
+  if (input.vatNumber !== undefined && input.mwstNo !== undefined) return err('invalid_input', { field: 'vatNumber', reason: 'a VAT number and what becomes of it in one call contradict each other' });
   if (input.legalForm !== undefined && !LEGAL_FORMS.has(input.legalForm)) {
     return err('invalid_legal_form', { legalForm: input.legalForm });
   }
-  if (input.uid !== undefined && input.uid !== null && !UID_RE.test(input.uid)) {
+  // Only null takes the number out: a number or a list sent in its place is refused, never read as «empty».
+  if (input.uid !== undefined && input.uid !== null && typeof input.uid !== 'string') {
     return err('invalid_uid', { uid: input.uid, expected: 'CHE-###.###.###' });
   }
-  if (input.mwstNo !== undefined && input.mwstNo !== null && !MWST_NO_RE.test(input.mwstNo)) {
-    return err('invalid_mwst_no', { mwstNo: input.mwstNo, expected: 'CHE-###.###.### MWST' });
+  // A UID is read the way people type it and stored in one form.
+  const uid = typeof input.uid === 'string' ? readUid(input.uid) : null;
+  if (typeof input.uid === 'string') {
+    if (uid === null) return err('invalid_uid', { uid: input.uid, expected: 'CHE-###.###.###' });
+    // The number that is stored already is not judged again: an old book keeps its UID and can still be renamed.
+    if (uid !== storedUid(ctx) && getSetting<string>(ctx, 'company.uid_check') === 'check_digit' && !uidCheckDigitValid(uid.replace(/[^A-Z0-9]/g, ''))) {
+      return err('invalid_uid', { uid: input.uid, reason: 'check_digit', expected: 'a UID whose ninth digit is the check digit of the first eight', setting: 'company.uid_check' });
+    }
   }
+  const vatNumber = input.mwstNo === undefined || input.mwstNo === null ? { value: input.mwstNo } : readOwnVatNumber(ctx, input.mwstNo);
+  if ('reason' in vatNumber) return err('invalid_mwst_no', { mwstNo: input.mwstNo, ...ownVatNumberExpected(vatNumber.reason) });
+  const mwstNo = vatNumber.value;
   if (
     input.defaultPaymentTermsDays !== undefined &&
     input.defaultPaymentTermsDays !== null &&
@@ -275,22 +384,64 @@ export function updateCompanyProfile(ctx: WorkspaceContext, input: UpdateCompany
       max: PAYMENT_TERMS_MAX_DAYS,
     });
   }
+  const terms = judgeTermsRule(
+    'defaultPaymentTermsRule',
+    { days: input.defaultPaymentTermsDays, rule: input.defaultPaymentTermsRule },
+    workspaceDefaultTerms(ctx),
+  );
+  if ('refusal' in terms) return terms.refusal;
 
-  const sets: string[] = [];
-  const params: (string | number | null)[] = [];
-  const push = (col: string, value: string | number | null): void => {
-    sets.push(`${col} = ?`);
-    params.push(value);
+  const facts: CompanyFacts = {
+    ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+    ...(input.legalForm !== undefined ? { legal_form: input.legalForm } : {}),
+    ...(input.uid !== undefined ? { uid } : {}),
+    ...(mwstNo !== undefined ? { mwst_no: mwstNo } : {}),
+    ...(input.defaultPaymentTermsDays !== undefined ? { default_payment_terms_days: input.defaultPaymentTermsDays } : {}),
+    ...(terms.write !== undefined ? { default_payment_terms_rule: terms.write } : {}),
   };
-  if (input.name !== undefined) push('name', input.name.trim());
-  if (input.legalForm !== undefined) push('legal_form', input.legalForm);
-  if (input.uid !== undefined) push('uid', input.uid);
-  if (input.mwstNo !== undefined) push('mwst_no', input.mwstNo);
-  if (input.defaultPaymentTermsDays !== undefined) push('default_payment_terms_days', input.defaultPaymentTermsDays);
-  if (sets.length > 0) {
-    ctx.store.db.prepare(`UPDATE workspace SET ${sets.join(', ')} WHERE id = ?`).run(...params, ctx.workspaceId);
+  if (input.vatNumber === 'same' || (input.vatNumber === 'follow' && input.uid !== undefined && vatNumberFollows(ctx))) {
+    const lead = input.uid === undefined ? storedUid(ctx) : uid;
+    // A UID from before the check digit makes no VAT number either. Asked for by name it is refused; what only goes along
+    // stays as it is, so an old book can still be saved with its UID.
+    const made = lead === null ? { value: null } : readOwnVatNumber(ctx, `${lead} MWST`);
+    if (!('reason' in made)) facts.mwst_no = made.value;
+    else if (input.vatNumber === 'same') return err('invalid_mwst_no', { mwstNo: `${lead} MWST`, ...ownVatNumberExpected(made.reason) });
   }
-  return ok();
+  // The name on invoices follows the company name as long as the two are the same: a company that never invoiced under a
+  // second name does not go on printing its old one. A name of its own stays. What follows is held to the rules of the
+  // QR-bill as if it were typed there; a longer company name needs a name of its own for the invoices first.
+  const follows = input.invoiceName === 'same' || (input.name !== undefined && (input.invoiceName === undefined ? invoiceNameFollows(ctx) : input.invoiceName === 'follow' && invoiceNameIsName(ctx)));
+  if (!follows) return ok({ facts });
+  const creditorName = input.name?.trim() ?? storedName(ctx);
+  const bad = validateQrCharset('creditorName', creditorName) ?? validateCreditorQrValues({ creditorName, address: undefined });
+  if (bad !== null && !bad.ok) return bad;
+  return ok({ facts: { ...facts, creditor_name: creditorName } });
+}
+
+/** The UID on file in the one form `readUid` answers. */
+function storedUid(ctx: WorkspaceContext): string | null {
+  const { uid } = ctx.store.db.prepare('SELECT uid FROM workspace WHERE id = ?').get(ctx.workspaceId) as { uid: string | null };
+  return uid === null ? null : (readUid(uid) ?? uid);
+}
+
+function storedName(ctx: WorkspaceContext): string {
+  return (ctx.store.db.prepare('SELECT name FROM workspace WHERE id = ?').get(ctx.workspaceId) as { name: string }).name;
+}
+
+/** Is the VAT number the UID with its suffix, or still to come in a company that is registered? */
+function vatNumberFollows(ctx: WorkspaceContext): boolean {
+  const w = ctx.store.db.prepare('SELECT uid, mwst_no, vat_method FROM workspace WHERE id = ?').get(ctx.workspaceId) as { uid: string | null; mwst_no: string | null; vat_method: string | null };
+  if (w.mwst_no !== null) return w.uid !== null && w.mwst_no === `${storedUid(ctx)} MWST`;
+  return w.vat_method !== null && w.vat_method !== 'none';
+}
+
+/** Does a new company name also become the name on invoices (`company.invoice_name_follows`, while the two are the same)? */
+function invoiceNameFollows(ctx: WorkspaceContext): boolean {
+  return getSetting<boolean>(ctx, 'company.invoice_name_follows') && invoiceNameIsName(ctx);
+}
+
+function invoiceNameIsName(ctx: WorkspaceContext): boolean {
+  return ctx.store.db.prepare('SELECT 1 FROM workspace WHERE id = ? AND creditor_name = name').get(ctx.workspaceId) !== undefined;
 }
 
 interface WorkspaceRow {
@@ -308,9 +459,25 @@ interface WorkspaceRow {
   mwst_no: string | null;
   created_at: string;
   default_payment_terms_days: number | null;
+  default_payment_terms_rule: string | null;
 }
 
-export function getCompanyProfile(ctx: WorkspaceContext): Result {
+const PROFILE_CHANGES_MAX = 200;
+
+/** The company's own fields that hold a value, archived ones and drafts left out. */
+function ownFields(ctx: WorkspaceContext): { key: string; type: string; labelI18n: Record<string, string>; value: unknown }[] {
+  const read = listFieldValues(ctx, { entityKind: 'workspace', entityId: ctx.workspaceId });
+  if (!read.ok) return [];
+  const values = read.values as { key: string; type: string; labelI18n: Record<string, string>; value: unknown; archived: boolean; draft: boolean }[];
+  return values.filter((v) => !v.archived && !v.draft).map(({ key, type, labelI18n, value }) => ({ key, type, labelI18n, value }));
+}
+
+/** The profile. `changes` (1 to 200) adds the newest changes, field by field; `changeCount` always says how many there are. */
+export function getCompanyProfile(ctx: WorkspaceContext, input: { changes?: number } = {}): Result {
+  const wanted = input.changes;
+  if (wanted !== undefined && (!Number.isSafeInteger(wanted) || wanted < 1 || wanted > PROFILE_CHANGES_MAX)) {
+    return err('invalid_input', { field: 'changes', min: 1, max: PROFILE_CHANGES_MAX });
+  }
   const row = ctx.store.db
     .prepare('SELECT * FROM workspace WHERE id = ?')
     .get(ctx.workspaceId) as WorkspaceRow | undefined;
@@ -327,7 +494,11 @@ export function getCompanyProfile(ctx: WorkspaceContext): Result {
       vatMethod: row.vat_method,
       vatAccounting: row.vat_accounting,
       creditorName: row.creditor_name,
+      // Whether the next company name also becomes the name on invoices.
+      invoiceNameFollows: invoiceNameFollows(ctx),
       creditorAddress: row.creditor_address === null ? null : JSON.parse(row.creditor_address),
+      // Send it back as `seen` with an address (`set_creditor_profile`).
+      addressVersion: addressVersion(ctx, row.creditor_address),
       // The stored creditor IBAN, of EITHER kind (M-2), under the one name it has.
       //
       // This used to ship a second key, `qrIban`, carrying the same value: the read name the Studio
@@ -345,11 +516,16 @@ export function getCompanyProfile(ctx: WorkspaceContext): Result {
       // D163: the workspace default Zahlungsfrist in days, or null when none is set. A document whose
       // counterparty has no terms of its own falls due this many days after its date.
       defaultPaymentTermsDays: row.default_payment_terms_days ?? null,
+      ...termsRuleAnswer('defaultPaymentTermsRule', row.default_payment_terms_rule),
       createdAt: row.created_at,
       // §H-FX: base currency and fiscal-year start freeze once an entry is posted. The read reports
       // it so a client can disable the two controls AT the control, instead of letting the operator
       // type a change and only learn at save time that `set_fiscal_config` refuses it.
       ledgerLocked: isLedgerLocked(ctx),
+      changeCount: profileChangeCount(ctx),
+      // G00: the company's own fields that hold a value (`field_value_set`, entityKind workspace), live ones only.
+      customFields: ownFields(ctx),
     },
+    ...(wanted === undefined ? {} : { changes: profileChanges(ctx, wanted) }),
   });
 }

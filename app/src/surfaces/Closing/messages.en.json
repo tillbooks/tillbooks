@@ -1,0 +1,394 @@
+{
+  "nav": {
+    "closing": "Closing"
+  },
+  "help": {
+    "Closing": {
+      "title": "Closing",
+      "body": "Pick a month or year, then a step to see what is open. \"TILL\" means the books say so; otherwise it names the person who did it.\n\nYou can reopen a closed month, not a closed year.\n\nA filed VAT return locks entries with a tax code, on a VAT account or on a turnover account, and payments on open invoices if you settle VAT on payments received. Only the VAT settlement and the year close book there. Others, such as depreciation, go in until the year is closed. So do the allowance for doubtful debts and asset sales without a tax code; only the turnover reconciliation shows a difference. The settings can lock everything.",
+      "concepts": [
+        "jahresabschluss-sperre",
+        "transitorische-aktiven-passiven"
+      ],
+      "docsPath": "introduction"
+    }
+  },
+  "closing": {
+    "title": "Closing",
+    "loading": "Loading the closing",
+    "steps": "Steps",
+    "an": "to",
+    "until": "by {date}",
+    "locked": "{period}: {state}",
+    "needsRight": "Needs the right \"{right}\"",
+    "right": {
+      "periods": "Close periods",
+      "unlock": "Unlock periods",
+      "checklists": "Run checklists"
+    },
+    "waits": "{period} runs until {date}.",
+    "head": {
+      "close": "Close {period}",
+      "reopen": "Reopen {period}",
+      "from": "From {date}",
+      "waitsFor": "Waiting for: {item}",
+      "closeYear": "Close the year"
+    },
+    "more": {
+      "label": "More",
+      "log": "Audit log",
+      "checklists": "Other checklists",
+      "restart": "Start the steps over"
+    },
+    "gear": {
+      "dueDays": "Days until due",
+      "emptyAccounts": "Empty accounts without movement",
+      "off": "Off",
+      "on": "On"
+    },
+    "list": {
+      "name": "Periods",
+      "year": "Year {year}",
+      "months": "{closed} of {total}",
+      "open": "{count} open",
+      "ready": "ready",
+      "running": "running"
+    },
+    "lock": {
+      "soft_hard": {
+        "soft": "soft",
+        "hard": "hard"
+      },
+      "closed_firm": {
+        "soft": "closed",
+        "hard": "firmly closed"
+      },
+      "closed_final": {
+        "soft": "closed",
+        "hard": "final"
+      }
+    },
+    "card": {
+      "open": "{count} steps open",
+      "openOne": "1 step open",
+      "ready": "Ready",
+      "running": "Closes from {date}",
+      "beforeBooks": "Before the books start",
+      "withYear": "with the year",
+      "leftOpen": "{count} steps left open",
+      "leftOpenOne": "1 step left open",
+      "lockedOn": "on {date}"
+    },
+    "close": {
+      "title": "Close {period}?",
+      "open": "{count} steps are still open.",
+      "openOne": "1 step is still open.",
+      "anyway": "Close anyway",
+      "confirm": "Close"
+    },
+    "col": {
+      "step": "Step",
+      "state": "Status",
+      "who": "Who",
+      "due": "Due",
+      "done": "Done"
+    },
+    "state": {
+      "open": "open",
+      "done": "done",
+      "not_needed": "not needed",
+      "waiting": "waiting"
+    },
+    "fold": {
+      "done": "{count} done",
+      "notNeeded": "{count} not needed"
+    },
+    "who": {
+      "books": "TILL",
+      "agent": "Agent",
+      "studio": "Studio",
+      "member": "Member",
+      "unknown": "Unknown"
+    },
+    "step": {
+      "bank": "Bank lines",
+      "entries": "Unfinished entries",
+      "debtors": "Customer invoices",
+      "creditors": "Supplier invoices",
+      "accruals": "Accruals",
+      "fx": "Foreign currencies",
+      "vat": "VAT",
+      "review": "Review",
+      "months": "Months",
+      "basics": "Basics",
+      "open_items": "Customers and suppliers",
+      "bank_balance": "Bank at {date}",
+      "depreciation": "Depreciation",
+      "provisions": "Provisions",
+      "tax": "Tax provision",
+      "statements": "Balance sheet and income statement",
+      "handover": "Accountant and meeting",
+      "seal": "Close and file",
+      "receipts": "Receipts"
+    },
+    "yearDrafts": "Drafts",
+    "lines_open_help": "Every bank line from {from} to {to} that is not booked. The menu counts only those that wait for you.",
+    "code": {
+      "months_closed": "{count} of {total} closed",
+      "items_open": "{count} of {total} open",
+      "complete": "complete",
+      "not_applicable": "not needed",
+      "skipped": "not needed",
+      "answered_no": "not needed",
+      "unavailable": "cannot be checked",
+      "bank_reconciled": "all booked",
+      "reconciled": "all booked",
+      "no_statement": "no bank statement",
+      "lines_open": "{count} not booked",
+      "statement_missing": "bank statement missing",
+      "balance_differs": "balance differs",
+      "drafts": "{count} drafts",
+      "drafts_one": "1 draft",
+      "codes": "{count} without tax code",
+      "drafts_and_codes": "{count} open",
+      "debtors_matches": "match account 1100",
+      "creditors_matches": "match account 2000",
+      "matches": "matches",
+      "acknowledged": "acknowledged",
+      "differs": "difference",
+      "accruals_booked": "{count} booked",
+      "booked": "booked",
+      "unanswered": "not checked yet",
+      "none_booked": "nothing booked",
+      "fx_booked": "booked",
+      "fx_rates_missing_one": "1 rate missing",
+      "rates_missing": "{count} rates missing",
+      "no_positions": "not needed",
+      "not_valued": "{count} not valued",
+      "no_difference": "no difference",
+      "to_book": "to book",
+      "not_registered": "not needed",
+      "no_period": "not needed",
+      "not_period_end": "not needed",
+      "not_filed": "not filed",
+      "filed": "filed",
+      "approved_of": "{count} of {total} approved",
+      "all_approved": "all approved",
+      "no_entries": "no entries",
+      "reversed": "reversed",
+      "debtors_differs": "difference to 1100:",
+      "creditors_differs": "difference to 2000:",
+      "claims_open": "{count} expense claims open",
+      "claims_open_one": "1 expense claim open",
+      "entries_complete": "none",
+      "receipts_missing": "{count} without a receipt",
+      "all_there": "all there",
+      "no_lines": "not needed"
+    },
+    "act": {
+      "notNeeded": "Not needed",
+      "reopen": "Reopen",
+      "reverse": "Reverse",
+      "book": "Book",
+      "approve": "Approve",
+      "ignore": "Do not book"
+    },
+    "open": {
+      "claims": "Open expenses",
+      "bank": "Open in Bank",
+      "journal": "Open in Journal",
+      "items": "Open the open items",
+      "bills": "Open the bills",
+      "vat": "Open the return",
+      "review": "Open in Review",
+      "rates": "All rates"
+    },
+    "bank": {
+      "booked": "Booked: {party}",
+      "noStatement": "Bank statement up to {date} is missing",
+      "statementUntil": "Bank statement only up to {date}",
+      "difference": "Difference to the books",
+      "drafted": "The agent's suggestion",
+      "decideThere": "Decide in Bank",
+      "suggestion": "Suggestion"
+    },
+    "balances": {
+      "step": {
+        "differs": "{count} balances differ",
+        "differsOne": "Balance differs",
+        "missing": "{count} bank statements missing",
+        "missingOne": "Bank statement missing",
+        "unclear": "{count} unclear",
+        "open": "{count} open"
+      },
+      "point": {
+        "met": "met",
+        "differs": "{count} differ",
+        "differsOne": "1 differs",
+        "open": "{count} of {total} open",
+        "skipped": "not applicable",
+        "none": "no bank account"
+      },
+      "col": {
+        "account": "Account",
+        "currency": "Currency",
+        "books": "Books",
+        "bank": "Bank",
+        "difference": "Difference",
+        "state": "State"
+      },
+      "line": {
+        "equal": "matches",
+        "missing": "open",
+        "differs": "differs",
+        "unclear": "unclear",
+        "confirmed": "confirmed",
+        "quiet": "no movement"
+      },
+      "field": "Balance per bank, {account}, {currency}",
+      "bad": "A number like 6'480.20",
+      "typed": "typed {amount}",
+      "take": "use it",
+      "lapsed": "Typed on {date} for other bank accounts",
+      "lapsedStatement": "From the statement to {date}, read before the bank account was changed",
+      "link": "Link bank account",
+      "add": "Add bank account",
+      "hint": {
+        "bank_account_changed": "Bank account changed, type the balance, 0.00 too",
+        "statement_silent": "The statement does not tell the balance of that day: type it, 0.00 too",
+        "card_provider": "What the provider still owes you",
+        "counted": "The counted amount is fine",
+        "market_price": "With a market price: move it to 106x, at the year end at the latest; then type 0.00 here once",
+        "link": "Without a linked bank account: the balance per the bank statement"
+      },
+      "openLines": "Open the bank lines up to {date}",
+      "unreadable": "The {currency} balance cannot be read from the bookings",
+      "confirm": "Confirm",
+      "takeBack": "Take the confirmation back",
+      "skip": "Not applicable",
+      "reopen": "Open again",
+      "panel": "Bank statement at {date}",
+      "said": {
+        "saved": "Saved",
+        "confirmed": "Confirmed",
+        "takenBack": "Taken back",
+        "skipped": "Not applicable",
+        "reopened": "Open again"
+      }
+    },
+    "entries": {
+      "claims": "Open expense claims up to {date}",
+      "drafts": "Drafts up to {date}",
+      "codes": "Missing tax codes"
+    },
+    "items": {
+      "open": "Open items",
+      "onAccount": "Credit with suppliers",
+      "account": "Account {number} as of {date}",
+      "difference": "Difference",
+      "differenceFrom": "Difference (open items minus account)"
+    },
+    "accruals": {
+      "post": "Book {count} drafts",
+      "postedUntil": "Booked. Reverses on {date}.",
+      "reversed": "Reversed.",
+      "done": "Booked.",
+      "postOne": "Book 1 draft"
+    },
+    "vat": {
+      "period": "{period}",
+      "periodDue": "{period}, due by {date}",
+      "quarter": "Q{n} {year}",
+      "half": "Half-year {n} {year}"
+    },
+    "review": {
+      "approveAll": "Approve all {count}",
+      "approved": "{count} approved",
+      "flagged": "flagged",
+      "needsReview": "Needs the right \"Review and sign off on entries\""
+    },
+    "fx": {
+      "postedForGood": "Booked.",
+      "decided": "{account}: {mode}",
+      "undecided": "Not valued",
+      "why": "Reason",
+      "reason": {
+        "items_do_not_match": "does not match the open items",
+        "foreign_balance_unknown": "amount without a foreign currency",
+        "other_currency": "amount in another currency",
+        "not_told": "reason not in the books",
+        "advance_rate_fixed": "advance at a fixed rate",
+        "hand_lines_unclear": "may already be in the open items",
+        "kind_unknown": "kind of account not known",
+        "not_in_run": "missing from the booking: reverse, post again",
+        "not_in_run_once": "missing from the booking"
+      },
+      "per": "{currency} as of {date}",
+      "rate": "Rate at {date}",
+      "last": "last rate {rate} of {date}",
+      "new": "New value",
+      "total": "Total",
+      "enterOne": "Enter the rate for {currency}",
+      "enterAll": "Enter the rates: {currencies}",
+      "posted": "Booked. Reverses on {date}.",
+      "reversed": "Reversed.",
+      "reverseTitle": "Reverse the revaluation?",
+      "back": "Reverses on {date}",
+      "rateConflict": "Another rate is already recorded for this day.",
+      "positions": "Open positions at {date}",
+      "calculated": "Worked out by TILL",
+      "figuresChanged": "The figures have changed. Check them, then book.",
+      "noAnswer": "There was no answer. First check what this step shows now.",
+      "needsCancel": "Reversing needs the right to cancel bookings.",
+      "onlyOnce": "A valuation at {date} can be booked only once, even after a reversal.",
+      "post": "Post exchange difference",
+      "foreign": "In foreign currency",
+      "books": "In the books",
+      "rateStored": "{currency} {rate} stored",
+      "rateRemoved": "Rate for {currency} removed",
+      "rateStays": "The rate stays as it is.",
+      "rateInUse": "A booking already uses this rate. It stays as it is.",
+      "rateProposed": "An open proposal uses this rate. Decide it first.",
+      "import": {
+        "daily": "Daily rates of the BAZG",
+        "monthly": "Monthly average rates of the BAZG",
+        "file": "Read rate file",
+        "done": "Rates as of {date} read: {currencies}",
+        "otherSeries": "The file holds another series. Open the rates with the button beside it.",
+        "noRates": "TILL found no matching rates in this file.",
+        "noneOfThese": "No rate for {currencies} in this file."
+      },
+      "formula": "Balance in foreign currency times the rate, minus the amount in the books."
+    },
+    "rec": {
+      "date": "Date",
+      "party": "Counterparty",
+      "ref": "Reference",
+      "text": "Text",
+      "amount": "Amount",
+      "act": "Action",
+      "booking": "Booking"
+    },
+    "undo": "Undo",
+    "assign": {
+      "nobody": "Nobody",
+      "named": "Assigned to {name}",
+      "cleared": "Assigned to nobody",
+      "dateCleared": "Own date removed",
+      "notAMember": "This person no longer works here. Pick somebody else.",
+      "locked": "The period has been closed in the meantime.",
+      "failed": "Not stored. Try again.",
+      "vatDue": "VAT is due on {date} at the latest."
+    },
+    "receipts": {
+      "attached": "Receipt attached: {party}",
+      "needsRight": "Needs the rights “Manage files” and “Post”",
+      "refused": {
+        "elsewhere": "{party}: this receipt already belongs to another booking. Bank shows which one.",
+        "tooLarge": "{party}: the file is too large.",
+        "failed": "{party}: the receipt was not attached. Try again."
+      }
+    },
+    "from": "from {date}"
+  }
+}

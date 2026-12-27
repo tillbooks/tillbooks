@@ -24,6 +24,9 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { optionalId, optionalText, optionalDate } from '../ledger/inputGuards.js';
 import { applySavedView } from '../customization/views.js';
+import { entryTextFor } from '../settlement/entryText.js';
+import { linesSaidNoPayout } from '../settlement/payoutPairs.js';
+import { payoutBookingModeOf } from '../settlement/payoutBreakdown.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { answeredSetting, getSetting } from '../settings/settings.js';
 import { BANK_BATCHABLE_VERBS, BANK_LINE_STATES, LINE_STATE_EXPR, LINE_STATE_JOINS, readActiveLink, signedAmountOf } from './bankLines.js';
@@ -33,10 +36,12 @@ import type { DerivedCounterpartyKind } from './derivedCounterparty.js';
 import { liveRulesIndex, readRuleRow, resolveFollowUp, standardKeyOfLine } from './bankStandards.js';
 import type { BankLineProposal, BankProposalParams, BankProposalReason, BankProposalTarget } from './bankProposals.js';
 import { IS_HEAD } from '../files/head.js';
-import { STATEMENT_IS_VOUCHER_SQL } from '../accounts/accounts.js';
+import { STATEMENT_COVERS_SQL, receiptFilesOf } from '../files/entryReceipts.js';
+/** Re-exported: the inbox was this rule's first home, and its suites read it here. */
+export { STATEMENT_COVERS_SQL } from '../files/entryReceipts.js';
 import { readLineFactsMap } from './statementFacts.js';
 import type { BankLineFacts } from './statementFacts.js';
-import { BELEG_READ_CAPABILITY, belegMatchContext, holdsRead } from './belegMatch.js';
+import { BELEG_READ_CAPABILITY, OHNE_BELEG_SQL, belegMatchContext, holdsRead } from './belegMatch.js';
 import type { BelegCandidateGroup } from './belegMatch.js';
 import { belegAssignmentView, newVersionOriginOf, newVersionToAssignView } from './belegAssignment.js';
 import type { BelegAssignmentView } from './belegAssignment.js';
@@ -108,7 +113,7 @@ export type BankInboxLine = {
    * the Übersicht band share (`attentionOf`). Null on a decided line.
    */
   attention: BankLineAttention | null;
-  /** D142: current file versions linked to the line, plus those linked to the entry its decision booked. */
+  /** D142: current file versions linked to the line, plus the receipts of the entry its decision booked (`receiptFilesOf`). */
   receiptCount: number;
   /** D142: booked to accounts (`targetKind: 'accounts'`) and no receipt anywhere: the "Ohne Beleg" facet. */
   needsReceipt: boolean;
@@ -148,6 +153,11 @@ export type BankInboxLine = {
    * `bankTxnId` is null). Null when nothing flags the line. The person decides: "Duplikat" or "Kein Duplikat".
    * Optional in the type only so a Studio fixture written before it still holds.
    */
+  /**
+   * A42 section 19: `none` while the line is open and a person called it no payout of a payment provider
+   * (`answer_bank_line_payout`, taken back with answer `ask`); null otherwise. Optional for older Studio fixtures.
+   */
+  payoutAnswer?: 'none' | null;
   possibleDuplicateOf?: DuplicateFlag | null;
   /**
    * D178 point 19 (owner, A20 §11.4): EVERY stored line of another format this line may be (the nearest
@@ -327,27 +337,9 @@ export function isBulkBookable(
   return learnedOk(proposal.certainty, proposal.reasonParams, proposal.reasonCode) && isProposalBookable(absAmountMinor, proposal.target, proposal.reasonCode);
 }
 
-/**
- * D142 amendment (owner, 28.09.2026): SQL, true when every leg of the booking entry `entryExpr` other than
- * the line's Bankkonto leg sits on an account whose voucher is the bank statement ("Beleg = Kontoauszug").
- * Such a line needs no Beleg of its own; a split with one unflagged leg still does. Tenant-bound through
- * the entry and the account.
- */
-export function STATEMENT_COVERS_SQL(entryExpr: string, bankAccountExpr: string, wsExpr: string): string {
-  return `(${entryExpr} IS NOT NULL AND NOT EXISTS (
-      SELECT 1 FROM journal_line sjl
-        JOIN journal_entry sje ON sje.id = sjl.entry_id AND sje.workspace_id = ${wsExpr}
-        JOIN account sa ON sa.id = sjl.account_id AND sa.workspace_id = ${wsExpr}
-        JOIN bank_account sba ON sba.workspace_id = ${wsExpr} AND sba.id = ${bankAccountExpr}
-       WHERE sjl.entry_id = ${entryExpr} AND sjl.account_id != sba.ledger_account_id
-         AND NOT ${STATEMENT_IS_VOUCHER_SQL('sa')}))`;
-}
-
-/** Current file versions linked to the line, plus those linked to the journal entry its decision booked. */
-const RECEIPTS_SQL = `SELECT COUNT(*) AS n FROM stored_file f
-   WHERE f.workspace_id = ? AND ${IS_HEAD('f')}
-     AND ((f.entity_kind = 'bank_txn' AND f.entity_id = ?)
-       OR (? IS NOT NULL AND f.entity_kind = 'journal_entry' AND f.entity_id = ?))`;
+/** Current file versions linked to the line itself. The receipts of the entry it booked come from `receiptFilesOf`. */
+const LINE_FILES_SQL = `SELECT f.id FROM stored_file f
+   WHERE f.workspace_id = ? AND ${IS_HEAD('f')} AND f.entity_kind = 'bank_txn' AND f.entity_id = ?`;
 
 /** Per Bankkonto (and in total): what the Übersicht band counts, from the inbox's own definitions. */
 export interface BankInboxAttentionCounts {
@@ -426,13 +418,7 @@ export function bankInboxAttention(
       `SELECT t.bank_account_id AS a, COUNT(*) AS n
          FROM bank_txn t
          JOIN bank_line_decision d ON d.workspace_id = t.workspace_id AND d.bank_txn_id = t.id AND d.superseded_at IS NULL
-        WHERE t.workspace_id = ? ${scope} AND d.state = 'booked' AND d.target_kind = 'accounts'
-          AND NOT ${STATEMENT_COVERS_SQL('d.entry_id', 't.bank_account_id', 't.workspace_id')}
-          AND NOT EXISTS (
-            SELECT 1 FROM stored_file f
-             WHERE f.workspace_id = t.workspace_id
-               AND ((f.entity_kind = 'bank_txn' AND f.entity_id = t.id)
-                 OR (d.entry_id IS NOT NULL AND f.entity_kind = 'journal_entry' AND f.entity_id = d.entry_id)))
+        WHERE t.workspace_id = ? ${scope} AND ${OHNE_BELEG_SQL('t', 'd', STATEMENT_COVERS_SQL('d.entry_id', 't.bank_account_id', 't.workspace_id'))}
         GROUP BY t.bank_account_id`,
     )
     .all(...params) as { a: string; n: number }[];
@@ -518,13 +504,14 @@ export function ledgerBalanceInAccountCurrency(ctx: WorkspaceContext, account: P
   }
   // Foreign journal entries already carry their own amounts. Settlements instead
   // post in base currency. Count the cash with the sign and date of each posting,
-  // including a reversal dated before the payment.
+  // including a reversal dated before the payment. CROSS JOIN and the unary plus fix the order (payment, entry, line):
+  // without statistics SQLite would pair every line of the account with every payment.
   return (ctx.store.db.prepare(
     `SELECT COALESCE(SUM(l.debit_minor - l.credit_minor), 0) + (
        SELECT COALESCE(SUM(CASE WHEN pl.debit_minor > 0 THEN p.amount_minor ELSE -p.amount_minor END), 0)
-         FROM payment p JOIN journal_entry pe ON pe.workspace_id = p.workspace_id
+         FROM payment p CROSS JOIN journal_entry pe ON pe.workspace_id = p.workspace_id
               AND pe.id IN (p.journal_entry_id, p.reversal_entry_id)
-         JOIN journal_line pl ON pl.entry_id = pe.id AND pl.account_id = p.bank_account_id
+         CROSS JOIN journal_line pl ON pl.entry_id = pe.id AND +pl.account_id = p.bank_account_id
         WHERE p.workspace_id = ? AND p.bank_account_id = ? AND pe.date <= ? AND p.currency = ?
           AND pe.status = 'posted' AND pl.currency <> p.currency
      ) AS net
@@ -534,11 +521,64 @@ export function ledgerBalanceInAccountCurrency(ctx: WorkspaceContext, account: P
 }
 
 /**
+ * The cash of the payments (and of their reversals) that post on `ledgerAccountIds` after `after` and up to `until`, in
+ * `currency`, one row per entry: what the foreign lines of the journal do not show, because a payment posts in the
+ * book's base currency. The same rows `ledgerBalanceInAccountCurrency` counts into the balance.
+ * `description` is the entry's text as this reader may see it. §H-TENANT.
+ */
+export function paymentCashBetween(
+  ctx: WorkspaceContext,
+  ledgerAccountIds: readonly string[],
+  currency: string,
+  after: string,
+  until: string,
+): { entryId: string; date: string; description: string | null; amount: number }[] {
+  if (ledgerAccountIds.length === 0) return [];
+  const textFor = entryTextFor(ctx);
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT pe.id AS entryId, pe.date AS date, pe.description AS description,
+              SUM(CASE WHEN pl.debit_minor > 0 THEN p.amount_minor ELSE -p.amount_minor END) AS amount
+         FROM payment p
+         CROSS JOIN journal_entry pe ON pe.workspace_id = p.workspace_id AND pe.id IN (p.journal_entry_id, p.reversal_entry_id)
+         CROSS JOIN journal_line pl ON pl.entry_id = pe.id AND +pl.account_id = p.bank_account_id
+        WHERE p.workspace_id = ? AND p.currency = ? AND pl.currency <> p.currency AND pe.status = 'posted'
+          AND pe.date > ? AND pe.date <= ? AND p.bank_account_id IN (${ledgerAccountIds.map(() => '?').join(', ')})
+        GROUP BY pe.id, pe.date, pe.description`,
+    )
+    .all(ctx.workspaceId, currency, after, until, ...ledgerAccountIds) as { entryId: string; date: string; description: string | null; amount: number }[];
+  return rows.map((r) => ({ ...r, description: textFor(r.entryId, r.description) }));
+}
+
+/**
  * The date a line counts on (critic A39-5): its BOOKING date, else its value date. A camt.053 closing
  * balance (CLBD) is a booked balance, so a line booked on the statement's last day and valued the next is
  * inside that balance, and it is in the period it was booked in; the value date is a ranking signal only.
  */
 const LINE_DATE = (t: string): string => `COALESCE(${t}.booking_date, ${t}.value_date, substr(${t}.created_at, 1, 10))`;
+
+/** True for a line booked to accounts that holds no receipt, on itself or its entry, and whose voucher is not the statement. */
+const NO_RECEIPT_SQL = (t: string): string =>
+  `(${LINE_STATE_EXPR(t)} = 'booked' AND EXISTS (
+      SELECT 1 FROM bank_line_decision nr WHERE nr.workspace_id = ${t}.workspace_id AND nr.bank_txn_id = ${t}.id AND nr.superseded_at IS NULL
+         AND ${OHNE_BELEG_SQL(t, 'nr', STATEMENT_COVERS_SQL('nr.entry_id', `${t}.bank_account_id`, `${t}.workspace_id`))}))`;
+
+/**
+ * The receipts of a span of booking days (G22 §11.5, the closing step Belege): the lines that need one, and those that
+ * lack it. `missing` is exactly what `list_bank_inbox` counts under the facet `no_receipt`. §H-TENANT.
+ */
+export function receiptCoverage(ctx: WorkspaceContext, from: string, to: string): { needed: number; missing: number } {
+  const row = ctx.store.db
+    .prepare(
+      `SELECT COUNT(*) AS needed, COALESCE(SUM(CASE WHEN ${NO_RECEIPT_SQL('t')} THEN 1 ELSE 0 END), 0) AS missing
+         FROM bank_txn t ${LINE_STATE_JOINS('t')}
+        WHERE t.workspace_id = ? AND ${LINE_DATE('t')} >= ? AND ${LINE_DATE('t')} <= ? AND ${LINE_STATE_EXPR('t')} = 'booked'
+          AND EXISTS (SELECT 1 FROM bank_line_decision d WHERE d.workspace_id = t.workspace_id AND d.bank_txn_id = t.id AND d.superseded_at IS NULL
+                         AND d.target_kind = 'accounts' AND NOT ${STATEMENT_COVERS_SQL('d.entry_id', 't.bank_account_id', 't.workspace_id')})`,
+    )
+    .get(ctx.workspaceId, from, to) as { needed: number; missing: number };
+  return row;
+}
 
 /** The balance line of ONE account as of `asOf` (default: its latest statement), spec L4. */
 export function accountBalance(ctx: WorkspaceContext, account: AccountRow, asOf?: string): BankAccountBalance {
@@ -667,7 +707,7 @@ export interface ListBankInboxInput {
 }
 
 /** D178 point 19: the facets `list_bank_inbox` narrows to (closed, §H-ENUM). */
-export const BANK_INBOX_FACETS = ['duplicates'] as const;
+export const BANK_INBOX_FACETS = ['duplicates', 'no_receipt'] as const;
 
 export type ListBankInboxOk = {
   lines: BankInboxLine[];
@@ -756,7 +796,8 @@ export function listBankInbox(ctx: WorkspaceContext, input: ListBankInboxInput =
   const viewed = applySavedView(ctx, 'bank_txn', input);
   if (!viewed.ok) return viewed;
   const filter = viewed.filter;
-  const status = filter.status ?? 'open';
+  // `no_receipt` is about booked lines, so asked alone it reads those.
+  const status = filter.status ?? (input.facet === 'no_receipt' ? 'booked' : 'open');
   if (!(BANK_INBOX_STATUS_FILTERS as readonly string[]).includes(status)) {
     return err('invalid_input', { field: 'status', allowed: [...BANK_INBOX_STATUS_FILTERS] });
   }
@@ -797,6 +838,8 @@ export function listBankInbox(ctx: WorkspaceContext, input: ListBankInboxInput =
   if (input.facet === 'duplicates') {
     clauses.push(`${LINE_STATE_EXPR('t')} = 'open' AND ${DUPLICATE_PENDING_SQL('t')}`);
   }
+  // G22 §11.5: the booked lines «Ohne Beleg», by the rule every line's `needsReceipt` states.
+  if (input.facet === 'no_receipt') clauses.push(NO_RECEIPT_SQL('t'));
   const q = typeof filter.query === 'string' ? filter.query.trim() : '';
   if (q.length > 0) {
     const like = `%${q.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
@@ -854,7 +897,7 @@ export function listBankInbox(ctx: WorkspaceContext, input: ListBankInboxInput =
   const pc = page.some((r) => r.line_state === 'open') ? proposalContext(ctx) : null;
   const named = newestVorschlagByLine(ctx);
   const standards = pc !== null ? standardsOf(ctx, pc) : liveRulesIndex(ctx);
-  const receiptsOf = ctx.store.db.prepare(RECEIPTS_SQL);
+  const lineFilesOf = ctx.store.db.prepare(LINE_FILES_SQL);
   const statementCovers = ctx.store.db.prepare(
     `SELECT ${STATEMENT_COVERS_SQL('@entry', '@bank', '@ws')} AS covered`,
   );
@@ -882,9 +925,14 @@ export function listBankInbox(ctx: WorkspaceContext, input: ListBankInboxInput =
     });
   }
 
+  // The receipts of the entries the page's lines booked, by the one rule the Journal and the MWST check read too.
+  const entryFiles = receiptFilesOf(ctx, [...decisions.values()].flatMap((d) => (d.entryId === null ? [] : [d.entryId])));
   // D178 (A39 §19): the page's facts in one read.
   const factsOf = readLineFactsMap(ctx, page.map((r) => r.id));
   const duplicateOf = readPossibleDuplicateMap(ctx, page.map((r) => r.id));
+  // Under `transfer_only` TILL pairs no payout with a line, so an answer from before stands unread and is not shown.
+  const saidNoPayout =
+    page.some((r) => r.line_state === 'open' && r.credit_debit === 'CRDT') && payoutBookingModeOf(ctx) !== 'transfer_only' ? linesSaidNoPayout(ctx) : new Set<string>();
   const candidatesOf = readDuplicateCandidatesMap(ctx, page.map((r) => r.id));
   const duplicateDecisionOf = readDuplicateDecisionMap(ctx, page.map((r) => r.id));
   // A41.1: the receipt pool, read once for the page (null under belege.match_mode = off).
@@ -914,7 +962,8 @@ export function listBankInbox(ctx: WorkspaceContext, input: ListBankInboxInput =
     };
     const proposal = r.line_state === 'open' && pc !== null ? proposeForLine(ctx, pc, r, detail) : null;
     const entryId = decision?.entryId ?? null;
-    const receiptCount = (receiptsOf.get(ctx.workspaceId, r.id, entryId, entryId) as { n: number }).n;
+    const lineFiles = (lineFilesOf.all(ctx.workspaceId, r.id) as { id: string }[]).map((f) => f.id);
+    const receiptCount = new Set([...lineFiles, ...((entryId !== null ? entryFiles.get(entryId) : undefined) ?? [])]).size;
     const needsReceipt =
       r.line_state === 'booked' &&
       decision?.targetKind === 'accounts' &&
@@ -1024,6 +1073,7 @@ export function listBankInbox(ctx: WorkspaceContext, input: ListBankInboxInput =
       facts: factsOf.get(r.id) ?? null,
       possibleDuplicateOf: duplicateOf.get(r.id) ?? null,
       possibleDuplicates: candidatesOf.get(r.id) ?? [],
+      payoutAnswer: r.line_state === 'open' && saidNoPayout.has(r.id) ? 'none' : null,
       needsDuplicateDecision: r.line_state === 'open' && duplicateOf.has(r.id) && duplicateDecisionOf.get(r.id)?.decision !== 'distinct',
       duplicateDecision: duplicateDecisionOf.get(r.id) ?? null,
     };
@@ -1069,12 +1119,33 @@ export type BankReconciledAccount = {
 
 export type BankReconciledResult = {
   passed: boolean;
-  /** Failing accounts plus open lines and credits: the number behind a failing check. */
+  /**
+   * The open bank lines of the period, the number `openBankLinesIn` gives and the Bank page lists. What else
+   * keeps the period open (an account without a statement for its end, a difference, an open hand-typed
+   * credit) stands in `accounts` and `openCredits`; it is no bank line and is never added to this figure.
+   */
   count: number;
   accounts: BankReconciledAccount[];
+  /** The same figure as `count`. */
   openLines: number;
   openCredits: number;
 };
+
+/**
+ * Bank lines dated inside the period with no decision yet, on accounts in use (the inbox's own state rule).
+ * THE count of open bank lines: the MWST page's Prüfpunkt, the calendar row and G22's `bank_reconciled` all
+ * read it, so one quarter never shows two numbers.
+ */
+export function openBankLinesIn(ctx: WorkspaceContext, periodStart: string, periodEnd: string): number {
+  const row = ctx.store.db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM bank_txn t ${LINE_STATE_JOINS('t')}
+         JOIN bank_account a ON a.id = t.bank_account_id AND a.workspace_id = t.workspace_id AND a.archived = 0
+        WHERE t.workspace_id = ? AND ${LINE_DATE('t')} >= ? AND ${LINE_DATE('t')} <= ? AND ${LINE_STATE_EXPR('t')} = 'open'`,
+    )
+    .get(ctx.workspaceId, periodStart, periodEnd) as { n: number };
+  return row.n;
+}
 
 interface CoverageStatement {
   id: string;
@@ -1184,7 +1255,6 @@ export function bankReconciledForPeriod(ctx: WorkspaceContext, periodStart: stri
         AND m.value_date >= ? AND m.value_date <= ?`,
   );
   const result: BankReconciledAccount[] = [];
-  let openLines = 0;
   let openCredits = 0;
   for (const a of accounts) {
     const base: BankReconciledAccount = {
@@ -1206,10 +1276,16 @@ export function bankReconciledForPeriod(ctx: WorkspaceContext, periodStart: stri
       result.push({ ...base, reason: start === null ? 'no_statement' : 'period_before_first_statement' });
       continue;
     }
+    // Counted before the balance is judged: an account no statement covers has open lines too, and leaving
+    // them out made the same quarter read 24 here and 28 on the MWST page.
+    const lines = (openLinesOf.get(ctx.workspaceId, a.id, periodStart, periodEnd) as { n: number }).n;
+    const credits = (openCreditsOf.get(ctx.workspaceId, a.id, periodStart, periodEnd) as { n: number }).n;
+    openCredits += credits;
     const covered = bankBalanceAt(ctx, a, periodEnd);
     if (covered.kind !== 'covered') {
       result.push({
         ...base,
+        openLines: lines + credits,
         status: 'not_covered',
         statementId: covered.kind === 'gap' ? covered.statement.id : null,
         statementDate: covered.kind === 'gap' ? covered.statement.to_date : null,
@@ -1219,10 +1295,6 @@ export function bankReconciledForPeriod(ctx: WorkspaceContext, periodStart: stri
       continue;
     }
     const stmt = covered.statement;
-    const lines = (openLinesOf.get(ctx.workspaceId, a.id, periodStart, periodEnd) as { n: number }).n;
-    const credits = (openCreditsOf.get(ctx.workspaceId, a.id, periodStart, periodEnd) as { n: number }).n;
-    openLines += lines;
-    openCredits += credits;
     const ledger = ledgerBalanceInAccountCurrency(ctx, a, periodEnd);
     const currencyDiffers = stmt.balance_currency !== null && stmt.balance_currency !== a.currency;
     const difference = currencyDiffers ? null : covered.balanceMinor - ledger;
@@ -1240,10 +1312,10 @@ export function bankReconciledForPeriod(ctx: WorkspaceContext, periodStart: stri
     else if (difference !== 0) result.push({ ...judged, status: 'difference', ...(currencyDiffers ? { reason: 'currency_differs' } : {}) });
     else result.push({ ...judged, status: 'reconciled' });
   }
-  const failing = result.filter((r) => r.status !== 'reconciled' && r.status !== 'not_started' && r.status !== 'open_lines').length;
+  const openLines = openBankLinesIn(ctx, periodStart, periodEnd);
   return {
     passed: result.every((r) => r.status === 'reconciled' || r.status === 'not_started'),
-    count: failing + openLines + openCredits,
+    count: openLines,
     accounts: result,
     openLines,
     openCredits,

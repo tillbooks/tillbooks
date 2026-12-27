@@ -25,7 +25,7 @@ export type SuggestionKind = (typeof SUGGESTION_KINDS)[number];
 const BANK_LINE_TOOLS: ReadonlySet<string> = new Set(['book_bank_line', 'ignore_bank_line', 'confirm_match', 'create_entry_for_txn']);
 const PAYOUT_TOOLS: ReadonlySet<string> = new Set(['book_settlement_payout']);
 const BELEG_TOOLS: ReadonlySet<string> = new Set(['attach_receipt', 'files_link', 'files_new_version']);
-const DUNNING_TOOLS: ReadonlySet<string> = new Set(['propose_dunning_run', 'issue_dunning_run', 'send_dunning_run', 'discard_dunning_run', 'dunning_fee_reverse']);
+const DUNNING_TOOLS: ReadonlySet<string> = new Set(['propose_dunning_run', 'issue_dunning_run', 'send_dunning_run', 'discard_dunning_run', 'dunning_run_edit', 'dunning_run_exclude', 'dunning_fee_reverse']);
 const VAT_TOOLS: ReadonlySet<string> = new Set(['vat_mark_filed']);
 
 /**

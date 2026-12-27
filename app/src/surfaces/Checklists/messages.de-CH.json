@@ -1,7 +1,4 @@
 {
-  "nav": {
-    "checklists": "Checklisten"
-  },
   "attention": {
     "queue": {
       "checklistItemsDue": "Checklisten: fällige Schritte"
@@ -37,23 +34,35 @@
     }
   },
   "checklists": {
-    "title": "Checklisten",
     "loading": "Deine Checklisten werden geladen",
     "backToList": "Zur Übersicht",
     "rangeTo": "bis",
     "due": "empfohlen bis {date}",
     "dueStatutory": "Frist: {date}",
+    "dueSubmit": "Frist zum Vorlegen: {date} (OR Art. 958 Abs. 3)",
+    "dueSubmitIfRegistered": "bis {date} vorlegen, falls der Verein ins Handelsregister muss (OR Art. 958 Abs. 3)",
     "checkKey": "Prüfung: {key}",
-    "needsManage": "Braucht das Recht manage_checklists.",
-    "needsFile": "Braucht das Recht vat_file.",
-    "needsPost": "Braucht das Recht post.",
-    "needsPeriods": "Braucht das Recht manage_periods.",
+    "needsManage": "Dafür brauchst du das Recht «Checklisten führen».",
+    "needsFile": "Dafür brauchst du das Recht «MWST-Abrechnung als eingereicht markieren».",
+    "needsPost": "Dafür brauchst du das Recht «Buchen».",
+    "needsPeriods": "Dafür brauchst du das Recht «Perioden abschliessen».",
     "denied": {
-      "read": "Dir fehlt das Recht read_books, darum siehst du hier keine Checklisten."
+      "read": "Dafür brauchst du das Recht «Bücher und Auswertungen lesen»."
     },
     "error": {
       "transport": "Die Checklisten konnten nicht geladen werden.",
       "refused": "Abgelehnt: {code}"
+    },
+    "bankLine": {
+      "differs": "Abweichend",
+      "missing": "Ohne Saldo der Bank",
+      "unclear": "Zu bestätigen"
+    },
+    "bankRefusal": {
+      "invalid_bank_figure": "Erwartet wird {example}.",
+      "currency_mismatch": "Die Währung gehört nicht zu diesem Konto. Erwartet wird {example}.",
+      "bank_line_not_confirmable": "Bestätigen lässt sich nur ein unklares Konto, für das ein Saldo der Bank da ist.",
+      "year_already_closed": "Das Jahr ist abgeschlossen."
     },
     "sealRefusal": {
       "prerequisite_open": "Das Jahr lässt sich noch nicht abschliessen, weil ein vorheriger Schritt offen ist.",
@@ -61,8 +70,35 @@
       "run_year_mismatch": "Diese Checkliste gehört zu einem anderen Geschäftsjahr.",
       "run_not_year_close": "Nur ein Jahresabschluss kann ein Geschäftsjahr abschliessen.",
       "not_found": "Diese Checkliste wurde nicht gefunden, lade die Seite neu.",
+      "period_not_ended": "Dieses Geschäftsjahr läuft noch. Du kannst es nach dem letzten Tag abschliessen.",
+      "year_has_drafts": "Im Geschäftsjahr {year} ist noch nicht alles gebucht. Buche oder verwirf es zuerst, nach dem Abschluss geht das Buchen nicht mehr.",
+      "earlier_year_open": "Das Geschäftsjahr {year} ist noch offen und hat Ertrag oder Aufwand. Schliess zuerst dieses ab.",
       "year_already_closed": "Dieses Geschäftsjahr ist bereits abgeschlossen.",
-      "year_close_unverified": "Der Abschluss liess sich nicht bestätigen: Es wurde nichts gebucht und das Jahr nicht versiegelt."
+      "year_close_unverified": "Der Abschluss liess sich nicht bestätigen: Es wurde nichts gebucht und das Jahr nicht versiegelt.",
+      "draft_changed": "Der Entwurf wurde inzwischen geändert. Prüf ihn und buche ihn dann.",
+      "figures_changed": "Die Zahlen haben sich geändert. Prüfe sie und buche dann.",
+      "year_sales_wait_for_payout": "Verkäufe oder Gebühren dieses Jahres warten noch auf ihre Auszahlung. Es wurde nichts abgeschlossen. Lade neu und bestätige, was dort steht.",
+      "year_rates_missing": "Am Jahresende fehlt ein Kurs. Es wurde nichts abgeschlossen.",
+      "own_steps_open": "Zuerst erledigen: {steps}. So hat es deine Firma für den Abschluss festgelegt.",
+      "human_only": "Das entscheidet eine Person."
+    },
+    "yearDraft": {
+      "journal_entry": "Buchungsentwürfe",
+      "accrual": "Abgrenzungen",
+      "provision": "Rückstellungen",
+      "vendor_bill": "Lieferantenrechnungen",
+      "vendor_credit": "Lieferantengutschriften",
+      "expense_claim": "Spesenabrechnungen",
+      "inventory_valuation_run": "Lagerbewertungen",
+      "stocktake_session": "Bestandsaufnahmen",
+      "cycle_count_session": "Inventuren",
+      "goods_receipt_doc": "Wareneingänge",
+      "goods_receipt_doc_line": "Zeilen in Prüfung",
+      "supplier_return": "Lieferantenretouren",
+      "landed_cost_voucher": "Bezugskosten",
+      "reconciliation_match": "QR-Eingänge",
+      "settlement_reading_row": "Verkäufe einer zweiten Datei",
+      "settlement_feed_event": "Nicht gebuchte Verkäufe und Gebühren"
     },
     "empty": {
       "title": "Noch keine Checkliste",
@@ -96,13 +132,11 @@
       "lohn_jahr": "Lohn: Jahr"
     },
     "detail": {
-      "period": "{period}, {from} bis {to}:",
-      "counts": "Blocker: {blockers}, Hinweise: {hints}",
       "journey": "Schritte der Checkliste",
       "abandoned": "Abgebrochen: {reason}",
-      "done": "Alle Schritte sind erledigt, nicht zutreffend oder entfallen.",
       "autostarted": "Automatisch gestartet durch die Regel «{rule} automatisch starten» am {date}.",
-      "automations": "Regel unter Automationen"
+      "automations": "Regel unter Automationen",
+      "superseded": "Für {period} reichst du keine Abrechnung mehr ein."
     },
     "owner": {
       "human": "du",
@@ -132,7 +166,8 @@
       "skipped": "nicht zutreffend",
       "excluded": "entfällt",
       "stale": "Freigabe hinfällig",
-      "unavailable": "Prüfung nicht verfügbar"
+      "unavailable": "Prüfung nicht verfügbar",
+      "waiting": "wartet"
     },
     "note": {
       "blockedBy": "Wartet auf: {item}",
@@ -149,6 +184,7 @@
     },
     "check": {
       "no_drafts": "Keine Entwürfe bis Periodenende",
+      "no_drafts_in_year": "Keine Entwürfe im Geschäftsjahr",
       "bank_reconciled": "Bank abgestimmt",
       "no_missing_tax_codes": "Steuercodes vollständig",
       "vat_return_computed": "Abrechnung berechnet",
@@ -177,25 +213,25 @@
       "bank_balance_matches": "Bankauszug per Periodenende stimmt",
       "bank_balance_typed": "Banksaldo per Jahresende laut Bankauszug",
       "has_fc_positions": "Fremdwährungspositionen vorhanden?",
-      "fx_preview": "Fremdwährungsbewertung: Vorschau",
-      "fx_posted": "Fremdwährungsbewertung gebucht",
+      "fx_preview": "Fremdwährungsbewertung ansehen",
+      "fx_posted": "Fremdwährungsbewertung buchen",
       "has_assets": "Anlagen vorhanden?",
-      "depreciation_preview": "Abschreibungen: Vorschau",
-      "depreciation_posted": "Abschreibungen gebucht",
+      "depreciation_preview": "Abschreibungen ansehen",
+      "depreciation_posted": "Abschreibungen buchen",
       "depreciation_within_limit": "Abschreibungen im erlaubten Rahmen",
       "accruals_needed": "Abgrenzungen nötig?",
-      "accruals_preview": "Abgrenzungen: Vorschau",
-      "accruals_posted": "Abgrenzungen gebucht",
+      "accruals_preview": "Abgrenzungen ansehen",
+      "accruals_posted": "Abgrenzungen buchen",
       "accruals_reversed_next_year": "Rückbuchung im neuen Jahr vorhanden",
       "provisions_needed": "Rückstellungen bilden oder auflösen?",
-      "provisions_preview": "Rückstellungen: Vorschau",
-      "provisions_posted": "Rückstellungen gebucht oder aufgelöst",
+      "provisions_preview": "Rückstellungen ansehen",
+      "provisions_posted": "Rückstellungen buchen oder auflösen",
       "vat_accounts_zero": "MWST-Konten per Jahresende auf null",
       "vat_declared_equals_books": "MWST-Abrechnung stimmt mit den Konten überein",
       "umsatzabstimmung": "Umsatzabstimmung geprüft",
       "berichtigung_filed": "Berichtigungsabrechnung eingereicht",
-      "tax_provision_preview": "Steuerrückstellung: Vorschau",
-      "tax_provision_posted": "Steuerrückstellung gebucht",
+      "tax_provision_preview": "Steuerrückstellung ansehen",
+      "tax_provision_posted": "Steuerrückstellung buchen",
       "tax_provision_plausible": "Steuerrückstellung plausibel",
       "balance_equation": "Bilanz stimmt",
       "prior_year_comparison": "Vorjahresvergleich",
@@ -204,21 +240,25 @@
       "treuhaender_handover": "Unterlagen an den Treuhänder übergeben",
       "soft_lock_on_year": "Bücher vorläufig gesperrt",
       "gv_approved": "Generalversammlung hat die Jahresrechnung genehmigt",
+      "accounts_approved": "Zuständiges Organ hat die Jahresrechnung genehmigt",
       "year_sealed": "Geschäftsjahr abschliessen",
-      "archive_exported": "Abschlussdossier exportiert",
-      "journal_exported": "Journal exportiert",
+      "archive_exported": "Abschlussdossier exportieren",
+      "journal_exported": "Journal exportieren",
       "lock_on_month": "Monat abschliessen"
     },
     "choice": {
       "derived": "Beantwortet durch das System aus den Büchern. Du kannst die Antwort ändern.",
       "human": "Von dir beantwortet.",
-      "preselected": "Vorausgewählt, noch nicht gespeichert.",
+      "suggested": "Vorschlag: {answer}",
       "yes": "Ja",
       "no": "Nein",
       "legalForm": {
         "einzelfirma": "Einzelfirma",
         "gmbh": "GmbH",
-        "ag": "AG"
+        "ag": "AG",
+        "genossenschaft": "Genossenschaft",
+        "verein": "Verein",
+        "stiftung": "Stiftung"
       },
       "vatMethod": {
         "effektiv": "Effektiv",
@@ -239,13 +279,11 @@
       "confirmPayment": "Zahlung bestätigen",
       "typeBalance": "Saldo eintragen",
       "markFiled": "Als eingereicht markieren",
-      "answer": "Antwort speichern",
       "seen": "Vorschau geprüft",
       "fix": "Beheben",
       "recheck": "Erneut prüfen",
       "acknowledge": "Zur Kenntnis nehmen",
-      "details": "Details",
-      "collapse": "Einklappen",
+      "openDraft": "Zum Entwurf",
       "openDepreciation": "Zu den Abschreibungen",
       "undoOnSurface": "Stornieren bei den Abschreibungen",
       "postAccruals": "Abgrenzungen buchen ({count})",
@@ -302,6 +340,8 @@
       "deferred_income": "Vorausbezahlter Ertrag"
     },
     "figure": {
+      "bankMinor": "Saldo laut Bank",
+      "booksMinor": "Saldo in der Buchhaltung",
       "profitBeforeTaxMinor": "Gewinn vor Steuern",
       "grossProvisionMinor": "Steuerrückstellung brutto",
       "instalmentsMinor": "Bereits bezahlte Raten",
@@ -336,9 +376,11 @@
       "typedAt": "Eingetragen am",
       "statementMinor": "Saldo laut Bankauszug",
       "ledgerMinor": "Saldo laut Buchhaltung",
+      "ledger1020Minor": "Konto 1020 laut Buchhaltung",
       "revenuePerStatementsMinor": "Ertrag laut Erfolgsrechnung",
       "adjustedRevenueMinor": "Bereinigter Ertrag",
       "declaredZiffer200Minor": "Deklarierter Umsatz (Ziffer 200)",
+      "declaredZiffer235Minor": "Deklarierte Gutschriften, Skonti und Verluste (Ziffer 235)",
       "postedMinor": "Gebuchte Rückstellung",
       "expectedMinor": "Erwartete Rückstellung",
       "grossMinor": "Brutto",
@@ -384,16 +426,19 @@
       "formula": "Formel"
     },
     "validationReason": {
+      "bank_lines_open": "zu einem Bankkonto fehlt noch etwas",
       "first_year": "erstes Geschäftsjahr, kein Vorjahr",
       "no_capital": "kein Kapital auf den Konten",
+      "no_share_certificates": "Entfällt: kein Anteilscheinkapital auf den Konten (OR Art. 903 Abs. 2).",
       "no_statement_no_typed_balance": "kein Bankauszug per Periodenende und kein eingetragener Saldo",
       "unfiled_periods": "noch nicht alle MWST-Perioden eingereicht",
       "needs_vat_config": "keine MWST-Einstellungen",
-      "no_tax_provision": "noch keine Steuerrückstellung gebucht"
+      "no_tax_provision": "noch keine Steuerrückstellung gebucht",
+      "no_account_1020": "kein Konto 1020"
     },
     "validationSource": {
-      "statement": "Verglichen mit dem Bankauszug per Periodenende.",
-      "typed": "Verglichen mit dem Saldo, den du eingetragen hast.",
+      "statement": "Verglichen mit dem Bankauszug per Periodenende. Nicht geprüft: Bankkonten ohne Auszug per Periodenende, auch wenn du dafür einen Saldo eingetragen hast, und Konten in einer Fremdwährung.",
+      "typed": "Konto 1020 verglichen mit dem Saldo, den du eingetragen hast. Nicht geprüft: alle anderen Bankkonten.",
       "none": "Kein Bankauszug per Periodenende. Importiere den Auszug oder trage den Saldo im Schritt «Banksaldo per Jahresende laut Bankauszug» ein."
     },
     "statements": {
@@ -415,7 +460,7 @@
       "settleAll": "Überträgt die MWST-Konten der Perioden {periods} auf Konto 2201, eine nach der anderen.",
       "softLock": "Sperrt das Geschäftsjahr {period} vorläufig. Die Sperre lässt sich wieder aufheben.",
       "unlock": "Hebt die vorläufige Sperre wieder auf.",
-      "closeMonth": "Schliesst den Monat {period} weich ab.",
+      "closeMonth": "Schliesst den Monat {period} ab.",
       "reopenMonth": "Öffnet den Monat wieder.",
       "seal": "Schliesst das Geschäftsjahr {year} endgültig ab."
     },
@@ -450,7 +495,9 @@
       "notEnded": "Diese Periode ist noch nicht vorbei.",
       "yearClosed": "Dieses Geschäftsjahr ist bereits abgeschlossen.",
       "yearInProgress": "Der letzte Monat des Jahres gehört zum laufenden Jahresabschluss.",
-      "yearInProgressCta": "Jahresabschluss öffnen"
+      "yearInProgressCta": "Jahresabschluss öffnen",
+      "handedIn": "{period} hast du als eingereicht bestätigt.",
+      "handedInCta": "Checkliste öffnen"
     },
     "attest": {
       "title": "Im ESTV ePortal eingereicht",
@@ -461,11 +508,11 @@
       "working": "Wird bestätigt",
       "consequence": "Markiert den Schritt als eingereicht. Die Periode wird damit noch nicht gesperrt.",
       "needsDate": "Gib das Datum der Einreichung an.",
+      "inFuture": "Das Datum liegt in der Zukunft. Gib den Tag an, an dem du eingereicht hast.",
       "beforeExport": "Das Datum liegt vor dem Export vom {exportedAt}.",
       "alreadyAttested": "Die Einreichung ist schon am {date} bestätigt. Öffne den Schritt zuerst wieder."
     },
     "gv": {
-      "title": "Generalversammlung hat die Jahresrechnung genehmigt",
       "date": "Genehmigt am",
       "reason": "Grund, warum die Versammlung vor der Freigabe stattfand",
       "action": "Bestätigen",
@@ -505,7 +552,8 @@
       "reference": "Beleg",
       "referenceHint": "Banktransaktion oder Buchung",
       "balanceLabel": "Saldo laut Bankauszug in {currency}",
-      "balanceHint": "zum Beispiel 12345.60",
+      "balanceHint": "zum Beispiel {example}",
+      "balanceLabelEach": "Saldo laut Bankauszug je Konto",
       "needsReference": "Gib den Beleg an, der die Zahlung belegt.",
       "consequenceReview": "Bestätigt die Abstimmung für die aktuell berechnete Abrechnung. Ändert sich die Abrechnung, wird die Freigabe hinfällig.",
       "consequencePayment": "Bestätigt, dass die Zahlung oder Gutschrift verbucht ist. Der Beleg bleibt am Schritt.",
@@ -520,39 +568,59 @@
     },
     "templateHint": {
       "vat_period": "Von den offenen Büchern bis zur eingereichten, gesperrten und bezahlten Abrechnung.",
-      "month_close": "Prüfungen, Fremdwährungen, Abgrenzungen und die weiche Sperre des Monats.",
+      "month_close": "Prüfungen, Fremdwährungen, Abgrenzungen und der Abschluss des Monats.",
       "year_close": "Vom offenen Jahr bis zum versiegelten Geschäftsjahr, mit Vorschau vor jeder Buchung.",
       "lohn_monat": "Stammdaten übergeben, Lohnlauf, Lohnjournal, Nettolöhne, Abrechnungen.",
       "lohn_jahr": "Lohnausweise, Schlussabrechnung der Ausgleichskasse, Konto 2270, Deklarationen."
     },
     "formula": {
-      "locks_on_all_months": "Jeder Monat der Periode ausser dem letzten trägt eine Sperre.",
+      "locks_on_all_months": "Jeder Monat der Periode ausser dem letzten trägt eine Sperre. Monate vor dem Beginn dieser Buchhaltung zählen nicht.",
       "open_items_debtors": "Summe der offenen Kundenrechnungen per Stichtag = Saldo Konto 1100.",
-      "bank_balance_matches": "Saldo laut Bankauszug per Periodenende = Saldo des Bankkontos in der Buchhaltung.",
+      "bank_balance_matches": "Für jedes Bankkonto mit Geld oder Buchungen im Jahr: Saldo laut Bank per Periodenende = Saldo in der Buchhaltung, in der Währung des Kontos.",
       "open_items_creditors": "Summe der offenen Lieferantenrechnungen abzüglich Akontozahlungen per Stichtag = Saldo Konto 2000.",
       "accruals_reversed": "Konto 1300 und Konto 2300 stehen am ersten Tag nach dem Periodenende auf null.",
       "depreciation_within_limit": "Je Anlage: gebuchte Abschreibung höchstens Satz mal Buchwert (degressiv) oder Anschaffungswert durch Nutzungsdauer (linear), anteilig auf die Monate.",
       "vat_accounts_zero": "Konto 1170, 1171 und 2200 stehen per Periodenende auf null; Konto 2201 trägt die letzte Saldierung.",
       "vat_declared_equals_books": "Summe Ziffer 399 = Haben auf Konto 2200; Summe Ziffer 400 und 405 = Soll auf Konto 1170 und 1171.",
-      "umsatzabstimmung": "Ertrag laut Erfolgsrechnung minus Abgrenzungen plus Anlageverkäufe = Summe Ziffer 200 der Abrechnungen.",
+      "umsatzabstimmung": "Ertrag laut Erfolgsrechnung minus Abgrenzungen plus Anlageverkäufe plus Ziffer 235 = Summe Ziffer 200 der Abrechnungen.",
       "tax_provision_plausible": "Gebuchte Steuerrückstellung innerhalb von fünf Prozent der Rückstellung nach Formel (Gewinn mal Satz durch eins plus Satz, abzüglich bezahlter Raten).",
       "balance_equation": "Summe Aktiven = Summe Passiven per Stichtag; Summe Soll = Summe Haben über die Periode.",
       "prior_year_comparison": "Je Erfolgskonto: Hinweis, wenn die Veränderung zum Vorjahr über fünfzig Prozent UND über fünftausend Franken liegt.",
       "capital_loss": "Eigenkapital mindestens die Hälfte aus Kapital und gesetzlichen Reserven."
     },
     "choiceConsequence": {
-      "yes": "Die zugehörigen Schritte kommen dazu.",
-      "no": "Die zugehörigen Schritte entfallen.",
       "legalForm": {
         "einzelfirma": "Keine Steuerrückstellung, keine Generalversammlung.",
         "gmbh": "Steuerrückstellung, Kapitalverlust-Prüfung und Gesellschafterversammlung kommen dazu.",
-        "ag": "Steuerrückstellung, Kapitalverlust-Prüfung und Generalversammlung kommen dazu."
+        "ag": "Steuerrückstellung, Kapitalverlust-Prüfung und Generalversammlung kommen dazu.",
+        "genossenschaft": "Steuerrückstellung, Kapitalverlust-Prüfung und Genehmigung durch die Generalversammlung kommen dazu.",
+        "verein": "Die Genehmigung durch die Vereinsversammlung kommt dazu. TILL schlägt keine Steuerrückstellung vor.",
+        "stiftung": "Die Genehmigung durch den Stiftungsrat kommt dazu. TILL schlägt keine Steuerrückstellung vor."
       },
       "vatMethod": {
         "effektiv": "MWST-Konten saldieren, Umsatz- und Vorsteuerabstimmung kommen dazu.",
         "saldo": "MWST-Konten saldieren und Umsatzabstimmung kommen dazu.",
         "none": "Der ganze MWST-Block entfällt."
       }
+    },
+    "seal": {
+      "salesOne": "1 Verkauf über {amount} ist noch nicht gebucht.",
+      "sales": "{count} Verkäufe über {amount} sind noch nicht gebucht.",
+      "othersOne": "1 Gebühr oder Übertrag über {amount} ist noch nicht gebucht.",
+      "others": "{count} Gebühren und Überträge über {amount} sind noch nicht gebucht.",
+      "payout": "Das macht erst ihre Auszahlung, und nach dem Abschluss geht es nicht mehr.",
+      "rates": "Per {date} fehlt der Kurs für {currencies}. Die Kursdifferenz ist nicht gebucht.",
+      "refused": "Die Ausnahme gilt nur für dieses Jahr und wird festgehalten.",
+      "anyway": "Trotzdem abschliessen",
+      "override": "Als Ausnahme abschliessen",
+      "reason": "Grund"
+    },
+    "column": {
+      "checklist": "Checkliste",
+      "period": "Zeitraum",
+      "start": "Start",
+      "status": "Status",
+      "progress": "Fortschritt"
     }
   }
 }

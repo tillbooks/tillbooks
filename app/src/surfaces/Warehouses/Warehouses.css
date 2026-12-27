@@ -80,9 +80,14 @@
 /* The warehouse name cell: the name plus its default/archived badges on one line. */
 .wh-name-cell {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--t-space-0-5);
   min-width: 0;
+}
+
+.wh-name-cell .wh-tag {
+  margin-left: 0;
 }
 
 .wh-name {

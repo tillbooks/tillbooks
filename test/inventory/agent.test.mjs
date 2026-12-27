@@ -31,6 +31,8 @@ import {
   inventoryStockPosition,
   inventoryLowStock,
   inventoryValuationStatus,
+  inventoryValuationCreate,
+  inventoryValuationPost,
   inventoryMovementHistory,
   inventoryAnomalies,
   inventoryCycleCountStatus,
@@ -175,7 +177,7 @@ test('J07: low stock and reorder candidates derive the shortfall', () => {
 });
 
 test('J07: valuation status is never_posted with no run, then reports drift after one', () => {
-  const { ctx, store, workspaceId, clock } = freshCtx();
+  const { ctx } = freshCtx();
   const loc = locationOf(ctx);
   const item = stockItem(ctx);
   must(inventoryMove(ctx, { itemId: item, locationId: loc, qty: 10, movementType: 'receipt', unitCostMinor: 500, effectiveDate: '2026-03-01', idempotencyKey: 'r1' }), 'r1');
@@ -185,19 +187,19 @@ test('J07: valuation status is never_posted with no run, then reports drift afte
   assert.equal(before.current_value_rappen, 5000);
   assert.equal(before.last_posted_value_rappen, null);
 
-  // Insert a posted run at a lower value directly: drift = current (5000) - posted (4000) = 1000.
-  store.db
-    .prepare(
-      `INSERT INTO inventory_valuation_run (id, workspace_id, as_of, method, status, total_value_rappen, line_count, idempotency_key, created_at, posted_at)
-       VALUES (?, ?, ?, 'weighted_average', 'posted', 4000, 1, 'run-k', ?, ?)`,
-    )
-    .run('run_1', workspaceId, '2026-08-08', clock.now(), clock.now());
+  // A run books 5000; then 2 pieces at 500 come in. The drift is the goods less what the stock account shows (J06 §12).
+  const { run } = must(inventoryValuationCreate(ctx, { asOf: '2026-08-01', idempotencyKey: 'run-d' }), 'draft');
+  must(inventoryValuationPost(ctx, { runId: run.id, idempotencyKey: 'run-p' }), 'post');
+  const booked = must(inventoryValuationStatus(ctx, {}), 'vs1');
+  assert.deepEqual([booked.status, booked.drift_rappen, booked.last_posted_value_rappen], ['aligned', 0, 5000]);
+  must(inventoryMove(ctx, { itemId: item, locationId: loc, qty: 2, movementType: 'receipt', unitCostMinor: 500, effectiveDate: '2026-08-02', idempotencyKey: 'r2' }), 'r2');
 
-  const after = must(inventoryValuationStatus(ctx, {}), 'vs1');
+  const after = must(inventoryValuationStatus(ctx, {}), 'vs2');
   assert.equal(after.status, 'drift_present');
-  assert.equal(after.last_posted_value_rappen, 4000);
+  assert.equal(after.current_value_rappen, 6000);
+  assert.equal(after.last_posted_value_rappen, 5000);
   assert.equal(after.drift_rappen, 1000);
-  assert.equal(after.last_run_id, 'run_1');
+  assert.equal(after.last_run_id, run.id);
 });
 
 test('J07: movement history running balance closes to the live position', () => {

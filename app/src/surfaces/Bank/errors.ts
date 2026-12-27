@@ -13,7 +13,7 @@
  * words a refusal on (critic R5-1), with this file's sentence as the code's own key.
  */
 import type { Err } from '../../lib/client';
-import { refusalText, sharedRefusalKey } from '../../components/states';
+import { filedVatAccount, refusalText, sharedRefusalKey } from '../../components/states';
 import { formatDate, formatMoney } from '../../i18n';
 import { formatIban } from './model';
 import { plural } from './lookups';
@@ -140,13 +140,17 @@ export function explainRefusal(t: T, e: Err, ctx: RefusalContext): Refusal {
   switch (code) {
     case 'period_locked': {
       // Spec L5: a line books, and its booking is reversed, on its own date. A soft lock is lifted
-      // under Perioden; a sealed period (MWST filed, year closed) takes nothing more.
+      // under Perioden, and so is a hard lock a person set. A closed year takes nothing more. A filed return
+      // refuses what touches VAT (D327); the refusal names the account when the lines were known. It never says whether the
+      // month takes the line without VAT (another lock, or `periods.vat_filed_lock` = all, may refuse that), so neither does
+      // the page. A payment is refused without an account.
       const period = periodText(t, s(f.period));
-      if (f.kind === 'hard') {
-        const action: RefusalAction =
-          ctx.lineState === 'open' ? { kind: 'ignore' } : { kind: 'link', to: '/journal', label: t('bankInbox.error.toJournal') };
-        return make('periodSealed', { period }, action);
-      }
+      const open = ctx.lineState === 'open';
+      const action: RefusalAction = open ? { kind: 'ignore' } : { kind: 'link', to: '/journal', label: t('bankInbox.error.toJournal') };
+      const account = filedVatAccount(e);
+      if (account !== null) return make(open ? 'periodFiled' : 'periodFiledDecided', { period, number: account }, action);
+      if (f.kind === 'hard' && f.reason === 'vat_filed') return make('periodFiledBooking', { period }, action);
+      if (f.kind === 'hard' && f.reason === 'year_close') return make('periodSealed', { period }, action);
       return make('periodLocked', { period }, { kind: 'link', to: '/periods', label: t('bankInbox.error.toPeriods') });
     }
     case 'line_not_open':
@@ -183,6 +187,16 @@ export function explainRefusal(t: T, e: Err, ctx: RefusalContext): Refusal {
       const entryId = s(f.entryId);
       return make('transferAlreadyBooked', {}, entryId !== null ? { kind: 'match-entry', entryId } : null);
     }
+    case 'transfer_on_its_way':
+      return make('transferOnItsWay', { account: s(f.accountNumber) ?? '' });
+    case 'transfer_in_other_currency': {
+      const other = s(f.otherBankTxnId);
+      return make(
+        'transferInOtherCurrency',
+        { date: s(f.entryDate) === null ? '' : formatDate(s(f.entryDate) as string), currency: s(f.entryCurrency) ?? '' },
+        other !== null ? { kind: 'show-line', bankTxnId: other } : null,
+      );
+    }
     case 'transfer_crosses_period': {
       const other = s(f.otherBankTxnId);
       return make(
@@ -193,6 +207,9 @@ export function explainRefusal(t: T, e: Err, ctx: RefusalContext): Refusal {
     }
     case 'already_batched':
       return make('alreadyBatched', {}, { kind: 'link', to: '/creditor-payments', label: t('bankInbox.error.toCreditorPayments') });
+    case 'in_payment_run':
+      // A49 US-A49.6: taking the line back would reverse a payment a live run was made from.
+      return make('inPaymentRun', {}, { kind: 'link', to: '/creditor-payments', label: t('bankInbox.error.toCreditorPayments') });
     case 'owned_by': {
       // Spec §4.4, L3: the entry is released only by its owner's own undo.
       const holder = s(f.bankTxnId);
@@ -238,6 +255,8 @@ export function explainRefusal(t: T, e: Err, ctx: RefusalContext): Refusal {
       return make(f.creditDebit === 'CRDT' ? 'wrongDirectionIn' : 'wrongDirectionOut');
     case 'already_paid':
       return make('alreadyPaid', {}, { kind: 'reload' });
+    case 'document_cancelled':
+      return make('documentCancelled', {}, { kind: 'reload' });
     case 'not_settleable':
       return make('notSettleable', { status: t(`bankInbox.billStatus.${s(f.status) ?? 'draft'}`) });
     case 'wrong_bank_account':
@@ -253,6 +272,8 @@ export function explainRefusal(t: T, e: Err, ctx: RefusalContext): Refusal {
     case 'unknown_tax_code':
     case 'archived_tax_code':
       return make('taxCodeInactive', { code: s(f.taxCode) ?? '' }, { kind: 'link', to: '/vat', label: t('bankInbox.error.toVat') });
+    case 'tax_code_not_valid_yet':
+      return make('taxCodeNotValidYet', { code: s(f.taxCode) ?? '', date: s(f.validFrom) === null ? '' : formatDate(s(f.validFrom) as string) }, { kind: 'link', to: '/vat', label: t('bankInbox.error.toVat') });
     case 'rate_era_unknown':
       return make('rateEraUnknown');
     case 'vat_lines_refused':
@@ -313,6 +334,8 @@ export function explainRefusal(t: T, e: Err, ctx: RefusalContext): Refusal {
       return make('bankAccountArchived', { name: s(f.name) ?? '' }, { kind: 'link', to: '/bank-accounts?archived=1', label: t('bankInbox.error.toBankAccounts') });
     case 'schema_invalid':
       return make(`camt.${camtReasonKey(s(f.reason))}`);
+    case 'camt_too_large':
+      return make('camtTooLarge');
     case 'statement_amended':
       return make('statementAmended', { changes: amendedSummary(t, f.changes, ctx.currency) });
     case 'permission_denied':
@@ -333,6 +356,12 @@ export function explainRefusal(t: T, e: Err, ctx: RefusalContext): Refusal {
       return make('vorschlagRejected', {}, { kind: 'reload' });
     case 'already_executed':
       return make('vorschlagExecuted', {}, { kind: 'reload' });
+    // A batch meets a proposal somebody decided in the meantime.
+    case 'already_resolved':
+      return make(f.status === 'rejected' ? 'vorschlagRejected' : 'vorschlagExecuted', {}, { kind: 'reload' });
+    // The workspace approves proposals one by one, or this kind of proposal is never approved in a batch.
+    case 'not_batchable':
+      return make('vorschlagSingle');
     // Critic N1: the record behind the Vorschlag changed after the proposal; nothing ran.
     case 'vorschlag_stale':
       return make('vorschlagStale', {}, { kind: 'reload' });
@@ -385,6 +414,9 @@ export function explainRefusal(t: T, e: Err, ctx: RefusalContext): Refusal {
       return make('invalidInput', { field: s(f.field) ?? '' });
     case 'transport_error':
       return make('transport');
+    // The shared sentence says the day and the way out.
+    case 'vat_outside_duty':
+      return { code, title: refusalText(t, e), body: null, action: null, unmapped: false };
     default:
       return { code, title: t('bankInbox.error.fallbackTitle'), body: null, action: null, unmapped: true };
   }

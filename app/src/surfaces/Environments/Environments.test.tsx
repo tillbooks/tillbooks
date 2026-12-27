@@ -5,6 +5,8 @@
  * E9b active-env delete). The transport is keyed by verb; a LOADING assertion proves the read started
  * through the shared `watchReads` seam (loading-state-convention.test.ts).
  */
+import de from './messages.de-CH.json';
+import { CreateEnvironmentDrawer } from './CreateEnvironmentDrawer';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -119,9 +121,9 @@ describe('Environments surface: the states', () => {
   it('lists the three standard tiers, with main pinned, active and padlocked (success + E7)', async () => {
     renderSurface(transportFor({ env_list: STANDARD }));
     // The name cell is the row header (main also carries the Aktiv chip in its accessible name).
-    expect(await screen.findByRole('rowheader', { name: /main/ })).toBeInTheDocument();
-    expect(screen.getByRole('rowheader', { name: /test/ })).toBeInTheDocument();
-    expect(screen.getByRole('rowheader', { name: /develop/ })).toBeInTheDocument();
+    expect(await screen.findByRole('rowheader', { name: /Echte Bücher/ })).toBeInTheDocument();
+    expect(screen.getByRole('rowheader', { name: /^Test/ })).toBeInTheDocument();
+    expect(screen.getByRole('rowheader', { name: /Übung/ })).toBeInTheDocument();
     // main carries the padlock affordance with its "Live, geschützt" label (E7).
     expect(screen.getAllByLabelText('Live, geschützt').length).toBeGreaterThan(0);
     // main is the active environment.
@@ -152,10 +154,52 @@ describe('Environments surface: the states', () => {
   });
 });
 
+describe('Environments surface: what a row says about its data', () => {
+  // A fresh landscape as the engine seeds it: nothing copied yet, the test tier with its stored level.
+  const FRESH = listOf([
+    { ...MAIN_LOCAL, codeChannel: 'main', lastRefreshAt: null },
+    { ...TEST, codeChannel: 'staging', lastRefreshAt: null, exists: false, sizeBytes: null },
+    { ...DEVELOP, lastRefreshAt: null, exists: false, sizeBytes: null },
+  ]);
+  const setting = (value: string) => at({ ok: true, setting: { key: 'environments.masked_copies', value } });
+
+  it('promises only the copy the engine will make: real names while masked copies are off', async () => {
+    renderSurface(transportFor({ env_list: FRESH, settings_get: setting('off') }));
+    const row = (await screen.findByRole('rowheader', { name: /^Test/ })).closest('tr')!;
+    expect(row).toHaveTextContent('Kopie, echte Namen');
+    expect(document.body).not.toHaveTextContent(/pseudonym|Namen ersetzt/i);
+  });
+
+  it('shows the stored level once masked copies are on', async () => {
+    renderSurface(transportFor({ env_list: FRESH, settings_get: setting('on') }));
+    expect(await screen.findByText('Kopie, Namen ersetzt')).toBeInTheDocument();
+  });
+
+  it('says what a copy that was made really is, whatever the setting says today', async () => {
+    renderSurface(transportFor({ env_list: STANDARD, settings_get: setting('off') }));
+    expect(await screen.findByText('Kopie, Namen ersetzt')).toBeInTheDocument();
+  });
+
+  it('speaks plain words: no code channel, no data root, no identifier of a fixed environment', async () => {
+    renderSurface(transportFor({ env_list: FRESH, settings_get: setting('off') }));
+    await screen.findByRole('rowheader', { name: /Übung/ });
+    expect(screen.getAllByText('Noch leer')).toHaveLength(2);
+    expect(document.body).not.toHaveTextContent(/Code-Kanal|staging|Datenwurzel|develop|\bmain\b/);
+  });
+
+  it('calls an environment whose data were there and are gone missing, not empty', async () => {
+    renderSurface(transportFor({ env_list: listOf([MAIN_LOCAL, { ...TEST, exists: false, sizeBytes: null }, DEVELOP]) }));
+    expect(await screen.findByText('Daten fehlen')).toBeInTheDocument();
+    expect(screen.queryByText('Noch leer')).toBeNull();
+  });
+});
+
 describe('Environments surface: capability gating', () => {
-  it('hides the surface behind a padlock without landscape.read', async () => {
+  it('hides the surface behind a padlock without landscape.read, the right named in words', async () => {
     renderSurface(transportFor({ env_list: STANDARD }), { capabilities: NO_READ });
     expect(await screen.findByText('Kein Zugriff')).toBeInTheDocument();
+    expect(screen.getByText('Dafür brauchst du das Recht «Die Umgebungslandschaft ansehen».')).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('landscape.');
   });
 
   it('pre-disables the create action without landscape.manage', async () => {
@@ -166,11 +210,11 @@ describe('Environments surface: capability gating', () => {
 });
 
 describe('Copy / refresh dialog: the four phases and the error rows', () => {
-  function renderCopy(target: string, transport: Transport, capabilities: Capabilities = ALLOW, maskedCopies = true) {
+  function renderCopy(target: string, transport: Transport, capabilities: Capabilities = ALLOW, maskedCopies = true, environments = [{ ...MAIN, open: true }, TEST, DEVELOP]) {
     return renderNode(
       <CopyRefreshDialog
         target={target}
-        environments={[MAIN, TEST, DEVELOP]}
+        environments={environments}
         canRetainSecrets
         maskedCopies={maskedCopies}
         onClose={() => undefined}
@@ -183,15 +227,15 @@ describe('Copy / refresh dialog: the four phases and the error rows', () => {
 
   it('leads with the four named phases (snapshot, restore, sanitize, verify)', () => {
     renderCopy('test', transportFor({}));
-    expect(screen.getByText('Schnappschuss der Quelle')).toBeInTheDocument();
-    expect(screen.getByText('Wiederherstellen ins Ziel')).toBeInTheDocument();
-    expect(screen.getByText('Maskieren')).toBeInTheDocument();
+    expect(screen.getByText('Quelle lesen')).toBeInTheDocument();
+    expect(screen.getByText('Ins Ziel schreiben')).toBeInTheDocument();
+    expect(screen.getByText('Namen und Schlüssel ersetzen')).toBeInTheDocument();
     expect(screen.getByText('Prüfen')).toBeInTheDocument();
   });
 
   it('refuses main as a target with a reason (E1c / E7)', () => {
     renderCopy('main', transportFor({}));
-    expect(screen.getByText('main ist geschützt und kann kein Ziel sein.')).toBeInTheDocument();
+    expect(screen.getByText('Die echten Bücher sind geschützt und können kein Ziel sein.')).toBeInTheDocument();
   });
 
   it('shows the source-unreachable error with a recovering hint (E1a)', async () => {
@@ -208,10 +252,47 @@ describe('Copy / refresh dialog: the four phases and the error rows', () => {
     expect(await screen.findByText(/Mandant .* wurde in der Quelle nicht gefunden/)).toBeInTheDocument();
   });
 
+  it('names the companies of the environment that runs, and sends the id of the one picked', async () => {
+    const sent = vi.fn();
+    const two = [{ workspaceId: 'ws_a', name: 'Muster AG' }, { workspaceId: 'ws_b', name: 'Beispiel GmbH' }];
+    const engine = transportFor({ env_copy: at({ ok: true, summary: { workspacesCopied: 1, piiCellsMasked: 0 } }), list_workspaces: at({ ok: true, workspaces: two }) });
+    renderCopy('test', async (action, input) => {
+      if (action === 'env_copy') sent(input.scope);
+      return engine(action, input);
+    });
+    await userEvent.click(screen.getByRole('radio', { name: 'Nur ein Mandant' }));
+    await userEvent.click(await screen.findByRole('combobox', { name: 'Mandant' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Beispiel GmbH' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Kopieren und ersetzen' }));
+    await waitFor(() => expect(sent).toHaveBeenCalled());
+    expect(sent.mock.calls).toEqual([['mandate:ws_b']]);
+  });
+
+  it('asks for the id when the source is not the book that is open, also while it is set active', async () => {
+    const two = [{ workspaceId: 'ws_a', name: 'Muster AG' }, { workspaceId: 'ws_b', name: 'Muster AG' }];
+    renderCopy('develop', transportFor({ list_workspaces: at({ ok: true, workspaces: two }) }), ALLOW, true, [{ ...MAIN, current: false, open: true }, { ...TEST, current: true, open: false }, DEVELOP]);
+    await userEvent.click(screen.getByRole('radio', { name: 'Nur ein Mandant' }));
+    await userEvent.click(await screen.findByRole('combobox', { name: 'Mandant' }));
+    // Two companies of one name carry their id.
+    await userEvent.click(screen.getByRole('option', { name: 'Muster AG (ws_b)' }));
+    expect(screen.getByRole('button', { name: 'Kopieren und ersetzen' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('combobox', { name: de.env.copy_dialog.source.label }));
+    await userEvent.click(screen.getAllByRole('option')[1]!);
+    expect(screen.getByRole('textbox', { name: 'Mandant' })).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Kopieren und ersetzen' })).toBeDisabled();
+  });
+
+  it('«Kopie» cannot be chosen for a new environment and says why', () => {
+    renderNode(<CreateEnvironmentDrawer existingNames={[]} onClose={() => undefined} onDone={() => undefined} />, transportFor({}));
+    expect(screen.getByRole('radio', { name: de.env.create_dialog.policy.copy })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: de.env.create_dialog.policy.live })).toBeEnabled();
+    expect(screen.getAllByRole('button', { name: new RegExp(de.env.create_dialog.policy.copy) })).not.toHaveLength(0);
+  });
+
   it('says the target is open elsewhere when the swap is refused with target_in_use, and that nothing changed', async () => {
     renderCopy('test', transportFor({ env_copy: at({ ok: false, error: 'copy_swap_refused', reason: 'target_in_use', target: 'test' }, 422) }));
     await userEvent.click(screen.getByRole('button', { name: 'Kopieren und ersetzen' }));
-    expect(await screen.findByText(/«test» ist gerade geöffnet\. Ist sie die aktive Umgebung, wechsle zuerst zu einer anderen Umgebung; sonst beende das Programm, das sie nutzt.* Es wurde nichts geändert\./)).toBeInTheDocument();
+    expect(await screen.findByText(/«Test» ist gerade geöffnet\. Ist sie die aktive Umgebung, wechsle zuerst zu einer anderen Umgebung; sonst beende das Programm, das sie nutzt.* Es wurde nichts geändert\./)).toBeInTheDocument();
   });
 
   it('says a refused swap left the environment unchanged (any other swap reason)', async () => {
@@ -223,7 +304,7 @@ describe('Copy / refresh dialog: the four phases and the error rows', () => {
   it('points a mandate copy into a target with a missing ledger at the rebuild (target_data_missing)', async () => {
     renderCopy('test', transportFor({ env_copy: at({ ok: false, error: 'target_data_missing', target: 'test', dbPath: '/data/test/till.db' }, 422) }));
     await userEvent.click(screen.getByRole('button', { name: 'Kopieren und ersetzen' }));
-    expect(await screen.findByText(/Das Hauptbuch von «test» fehlt\. Baue die Umgebung mit «Zurücksetzen»/)).toBeInTheDocument();
+    expect(await screen.findByText(/Das Hauptbuch von «Test» fehlt\. Baue die Umgebung mit «Zurücksetzen»/)).toBeInTheDocument();
   });
 
   it('says the backup copy of an older target could not be saved, with the folder and the cause (copy_target_backup_failed)', async () => {
@@ -239,7 +320,7 @@ describe('Copy / refresh dialog: the four phases and the error rows', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Kopieren und ersetzen' }));
     expect(
       await screen.findByText(
-        'Das Hauptbuch von «test» stammt von einer älteren TILL-Version, und TILL konnte vorher keine Sicherungskopie davon in /books/environments/test/backups/pre-upgrade speichern: ENOSPC: no space left on device. Es wurde nichts geändert. Gib Speicherplatz frei oder mach den Ordner beschreibbar und kopiere danach erneut.',
+        'Das Hauptbuch von «Test» stammt von einer älteren TILL-Version, und TILL konnte vorher keine Sicherungskopie davon in /books/environments/test/backups/pre-upgrade speichern: ENOSPC: no space left on device. Es wurde nichts geändert. Gib Speicherplatz frei oder mach den Ordner beschreibbar und kopiere danach erneut.',
       ),
     ).toBeInTheDocument();
   });
@@ -253,7 +334,7 @@ describe('Copy / refresh dialog: the four phases and the error rows', () => {
   it('marks every phase done and reports the summary on success', async () => {
     renderCopy('test', transportFor({ env_copy: at({ ok: true, summary: { workspacesCopied: 3, piiCellsMasked: 42 } }) }));
     await userEvent.click(screen.getByRole('button', { name: 'Kopieren und ersetzen' }));
-    expect(await screen.findByText(/3 Arbeitsbereiche kopiert, 42 Felder maskiert/)).toBeInTheDocument();
+    expect(await screen.findByText(/3 Buchhaltungen kopiert, 42 Felder ersetzt/)).toBeInTheDocument();
   });
 });
 
@@ -279,33 +360,35 @@ describe('Copy / refresh dialog: D258, the masked copies stay hidden for the bet
       return action === 'env_copy' ? at({ ok: true, summary: { workspacesCopied: 1, piiCellsMasked: 0 } }) : at({ ok: false, error: 'unknown_action' }, 404);
     };
     renderCopy(transport, false);
-    expect(screen.queryByRole('radio', { name: 'Pseudonymisiert (empfohlen)' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('radio', { name: 'Maskiert, Beträge skaliert' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('radio', { name: 'Roh (1:1-Kopie)' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Namen ersetzt (empfohlen)' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Namen und Beträge ersetzt' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Echte Namen' })).not.toBeInTheDocument();
     // The default is raw, never a hidden level, with its existing warning in view.
-    expect(screen.getByText('Roh (1:1-Kopie)')).toBeInTheDocument();
-    expect(screen.getByText(/Eine rohe 1:1-Kopie enthält echte Personendaten/)).toBeVisible();
+    expect(screen.getByText('Echte Namen')).toBeInTheDocument();
+    expect(screen.getByText(/Diese Kopie enthält echte Personendaten/)).toBeVisible();
     const submit = screen.getByRole('button', { name: 'Kopieren und ersetzen' });
     expect(submit).toBeDisabled();
-    await userEvent.type(screen.getByLabelText(/Zielname zur Bestätigung/), 'test');
+    await userEvent.type(screen.getByLabelText(/Zielname zur Bestätigung/), 'Test');
     expect(submit).toBeEnabled();
     await userEvent.click(submit);
-    await screen.findByText(/1 Arbeitsbereiche kopiert/);
+    await screen.findByText(/1 Buchhaltungen kopiert/);
     expect(seen).toHaveLength(1);
     expect(seen[0]?.sanitize).toBe('raw');
+    // The words are for the person: the engine still gets the identifiers.
+    expect(seen[0]).toMatchObject({ source: 'main', target: 'test' });
   });
 
   it('offers the masked levels again, pseudonymized first, while the setting is on', () => {
     renderCopy(transportFor({}), true);
-    expect(screen.getByRole('radio', { name: 'Pseudonymisiert (empfohlen)' })).toBeChecked();
-    expect(screen.getByRole('radio', { name: 'Maskiert, Beträge skaliert' })).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: 'Roh (1:1-Kopie)' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Namen ersetzt (empfohlen)' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Namen und Beträge ersetzt' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Echte Namen' })).toBeInTheDocument();
   });
 
   it('explains the engine refusal of a masked copy in words, nothing changed (masked_copy_unavailable)', async () => {
     renderCopy(transportFor({ env_copy: at({ ok: false, error: 'masked_copy_unavailable', sanitize: 'pseudonymize' }, 422) }), true);
     await userEvent.click(screen.getByRole('button', { name: 'Kopieren und ersetzen' }));
-    expect(await screen.findByText(/Maskierte Kopien sind ausgeschaltet.*Neubau der Maskierung.*Es wurde nichts geändert\./)).toBeInTheDocument();
+    expect(await screen.findByText(/Kopien mit ersetzten Namen sind ausgeschaltet.*Es wurde nichts geändert\./)).toBeInTheDocument();
   });
 
   it('explains the engine refusal of an agent raw copy in words (raw_copy_needs_person)', async () => {
@@ -324,13 +407,13 @@ describe('Copy / refresh dialog: D258, the masked copies stay hidden for the bet
 });
 
 describe('Reset dialog: a refused swap names the environment', () => {
-  it('says «develop» is open elsewhere (swap_refused, target_in_use), never an empty «»', async () => {
+  it('says «Übung» is open elsewhere (swap_refused, target_in_use), never an empty «»', async () => {
     renderNode(
       <ResetDialog env={DEVELOP} onClose={() => undefined} onDone={() => undefined} />,
       transportFor({ env_reset: at({ ok: false, error: 'swap_refused', reason: 'target_in_use', name: 'develop', target: 'develop' }, 422) }),
     );
     await userEvent.click(screen.getByRole('button', { name: 'Zurücksetzen' }));
-    expect(await screen.findByText(/«develop» ist gerade geöffnet\./)).toBeInTheDocument();
+    expect(await screen.findByText(/«Übung» ist gerade geöffnet\./)).toBeInTheDocument();
     expect(screen.queryByText(/«»/)).not.toBeInTheDocument();
   });
 });
@@ -366,20 +449,20 @@ function renderPill(transport: Transport) {
 describe('Shell environment pill (D135 face marking, K-01 one footer row)', () => {
   it('marks a writable local main with the calm Live dot, its words in the name, never the read-only wording', async () => {
     const { container } = renderPill(transportFor({ env_list: listOf([MAIN_LOCAL, TEST, DEVELOP], 'main') }));
-    const pill = await screen.findByRole('button', { name: /Umgebung: Live, main/ });
+    const pill = await screen.findByRole('button', { name: /Umgebung: Live, Echte Bücher/ });
     // Calm, not loud: the Live pill is neutral, never the orange test marking.
     expect(pill).toHaveAttribute('data-face', 'live');
     expect(container.querySelector('[data-face="loud"]')).toBeNull();
     // D204 one-row footer: the face is a dot; its words live in the accessible name and the tooltip.
     expect(pill.getAttribute('aria-label') ?? '').toContain('Live');
-    expect(pill.getAttribute('aria-label') ?? '').toContain('main');
+    expect(pill.getAttribute('aria-label') ?? '').toContain('Echte Bücher');
     expect(screen.queryByText(/nur lesen/)).toBeNull();
   });
 
   it('marks a served main as a genuinely read-only (hosted) face, said in words in the menu', async () => {
     // STANDARD's main is served + protected and active: a hosted face, so it says read-only.
     renderPill(transportFor({ env_list: STANDARD }));
-    const pill = await screen.findByRole('button', { name: /Umgebung: Gehostet, main/ });
+    const pill = await screen.findByRole('button', { name: /Umgebung: Gehostet, Echte Bücher/ });
     expect(pill).toHaveAttribute('data-face', 'served');
     await userEvent.click(pill);
     expect(screen.getByText(/nur lesen \(gehostet\)/)).toBeInTheDocument();
@@ -387,7 +470,7 @@ describe('Shell environment pill (D135 face marking, K-01 one footer row)', () =
 
   it('marks a test / sandbox environment with the loud orange pill, never the Live one', async () => {
     renderPill(transportFor({ env_list: listOf([MAIN, TEST, DEVELOP], 'test') }));
-    const pill = await screen.findByRole('button', { name: /Umgebung: Test, test/ });
+    const pill = await screen.findByRole('button', { name: /Umgebung: Test, Test/ });
     expect(pill).toHaveAttribute('data-face', 'loud');
     expect(screen.queryByText(/nur lesen/)).toBeNull();
   });
@@ -412,34 +495,57 @@ describe('Shell environment pill (D135 face marking, K-01 one footer row)', () =
 
   it('opens a menu with "Umgebungen verwalten" first, the environments as radio items, then the view items', async () => {
     renderPill(transportFor({ env_list: listOf([MAIN_LOCAL, TEST, DEVELOP], 'main') }));
-    await userEvent.click(await screen.findByRole('button', { name: /Umgebung: Live, main/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Umgebung: Live, Echte Bücher/ }));
     const menu = screen.getByRole('menu');
     const items = [...menu.querySelectorAll('[role^="menuitem"]')].map((el) => el.textContent);
-    expect(items).toEqual(['Umgebungen verwalten', 'main', 'test', 'develop', 'Kompakte Ansicht', 'Navigation einklappen', expect.stringMatching(/^TILL\b/)]);
-    expect(screen.getByRole('menuitemradio', { name: 'main' })).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByRole('menuitemradio', { name: 'test' })).toHaveAttribute('aria-checked', 'false');
+    expect(items).toEqual(['Umgebungen verwalten', 'Echte Bücher', 'Test', 'Übung', 'Kompakte Ansicht', 'Navigation einklappen', expect.stringMatching(/^TILL\b/)]);
+    expect(screen.getByRole('menuitemradio', { name: 'Echte Bücher' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('menuitemradio', { name: 'Test' })).toHaveAttribute('aria-checked', 'false');
     // Focus lands on the first item, and Escape hands it back to the pill.
     expect(screen.getByRole('menuitem', { name: 'Umgebungen verwalten' })).toHaveFocus();
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('menu')).toBeNull();
-    expect(screen.getByRole('button', { name: /Umgebung: Live, main/ })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /Umgebung: Live, Echte Bücher/ })).toHaveFocus();
   });
 
   it('toggles the density from its checkbox item', async () => {
     renderPill(transportFor({ env_list: listOf([MAIN_LOCAL, TEST, DEVELOP], 'main') }));
-    await userEvent.click(await screen.findByRole('button', { name: /Umgebung: Live, main/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Umgebung: Live, Echte Bücher/ }));
     const item = screen.getByRole('menuitemcheckbox', { name: 'Kompakte Ansicht' });
     expect(item).toHaveAttribute('aria-checked', 'false');
     await userEvent.click(item);
     expect(document.documentElement.getAttribute('data-density')).toBe('kompakt');
-    await userEvent.click(screen.getByRole('button', { name: /Umgebung: Live, main/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Umgebung: Live, Echte Bücher/ }));
     expect(screen.getByRole('menuitemcheckbox', { name: 'Kompakte Ansicht' })).toHaveAttribute('aria-checked', 'true');
   });
 
   it('names the engine fallback when the active environment is missing, and says why in the menu', async () => {
     renderPill(transportFor({ env_list: listOf([MAIN, TEST], 'gone') }));
-    const pill = await screen.findByRole('button', { name: /Umgebung: develop/ });
+    const pill = await screen.findByRole('button', { name: /Umgebung: Übung/ });
     await userEvent.click(pill);
     expect(screen.getByText(/Umgebung nicht gefunden/)).toBeInTheDocument();
+  });
+});
+
+describe('a half-typed new environment (D315)', () => {
+  it('survives a change of page and is gone once created', async () => {
+    const transport: Transport = async (_action, input) => ({
+      status: 200,
+      body: (input?.confirmed === true ? { ok: true } : { ok: true, plan: { name: 'probe', policy: 'synthetic', codeChannel: 'probe', dbPath: '/tmp/probe.db', seed: null } }) as never,
+    });
+    const onDone = vi.fn();
+    const open = () => renderNode(<CreateEnvironmentDrawer existingNames={[]} onClose={() => undefined} onDone={onDone} />, transport);
+    const name = () => screen.getByRole('textbox', { name: de.env.create_dialog.name.label });
+    let page = open();
+    await userEvent.type(name(), 'probe');
+    page.unmount();
+    page = open();
+    expect(name()).toHaveValue('probe');
+    await userEvent.click(screen.getByRole('button', { name: de.env.create_dialog.submit }));
+    await userEvent.click(await screen.findByRole('button', { name: de.env.create_dialog.confirm }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    page.unmount();
+    open();
+    expect(name()).toHaveValue('');
   });
 });

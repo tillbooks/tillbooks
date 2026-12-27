@@ -69,6 +69,7 @@
         "period": "Zeitraum"
       },
       "cancelled": "Storniert",
+      "recorded": "Erfasst",
       "half": {
         "full": "Ganzer Tag",
         "am": "Vormittag",
@@ -99,7 +100,8 @@
       "load": "Die Liste konnte nicht geladen werden.",
       "forbidden": "Das ist dir nicht erlaubt.",
       "permission_denied": "Das ist dir nicht erlaubt.",
-      "invalid_pct": "Der Beschäftigungsgrad muss eine ganze Zahl zwischen 1 und 100 sein.",
+      "invalid_pct": "Der Beschäftigungsgrad muss zwischen 1 und 100 liegen, mit höchstens zwei Nachkommastellen.",
+      "job_share_day_missing": "Diese Firma verlangt den Tag, ab dem ein neues Pensum gilt. Das Feld dafür fehlt noch auf dieser Seite. In den Einstellungen unter «Neues Pensum ohne Tag» lässt sich «Gilt ab heute» wählen.",
       "invalid_dates": "Das Enddatum liegt vor dem Startdatum.",
       "self_approval": "Eigene Spesen können nicht selbst genehmigt werden.",
       "period_locked": "Die Periode ist gesperrt; die Rückerstattung kann nicht gebucht werden.",
@@ -122,9 +124,9 @@
       "unit_line_no_vat": "Kilometer und Mahlzeitenpauschalen tragen keine MWST.",
       "own_note_over_limit": "Für diesen Betrag reicht ein Eigenbeleg nicht, es braucht einen Beleg.",
       "claim_currency_is_base": "Eine Abrechnung steht in der Buchwährung. Erfasse eine fremde Quittung als Position in ihrer Währung.",
-      "negative_claim": "Das Total der Abrechnung ist negativ.",
+      "negative_claim": "Das Total der Abrechnung ist negativ. Reiche den Abzug zusammen mit eigenen Auslagen ein, die mindestens so hoch sind, oder zahl ihn zurück.",
       "needs_account": "Für diese Buchung fehlt ein Konto im Kontenplan.",
-      "invalid_reference": "Ein verknüpfter Datensatz (Projekt, Kostenstelle oder Beleg) passt nicht.",
+      "invalid_reference": "Das Projekt, die Kostenstelle oder der Beleg passt nicht.",
       "setting_off": "Das ist in den Einstellungen ausgeschaltet.",
       "not_found": "Diesen Eintrag gibt es nicht mehr.",
       "needs_reason": "Gib einen Grund an.",
@@ -209,6 +211,7 @@
       "foreign_vat": "Ausländische MWST ist keine Vorsteuer",
       "over_unit_rate": "Über dem Ansatz der Kategorie",
       "duplicate_amount": "Gleicher Betrag am gleichen Tag",
+      "claimed_by_another": "Auch von {person} abgerechnet, gleicher Anbieter, Tag und Betrag",
       "after_exit": "Nach dem Austritt",
       "salary_not_expense": "Gehört in die Lohnabrechnung",
       "receipt_missing": "Eine Position hat keinen Beleg"
@@ -295,6 +298,7 @@
     "search": "Titel oder Person",
     "rowOpen": "Abrechnung {title} öffnen",
     "bulk": {
+      "refused": "{n} von {of} nicht genehmigt.",
       "label": "Ausgewählte Abrechnungen",
       "count": "{n} ausgewählt",
       "approve": "Genehmigen & buchen",
@@ -366,7 +370,8 @@
       "supplementary": "Nachtragsbuchung (neben dem stehenden Lohnjournal des Monats)",
       "supplementaryReason": "Grund der Nachtragsbuchung",
       "warnStanding": "Für {month} steht bereits ein Lohnjournal. Prüfe, ob diese Buchung es ergänzt oder ersetzt; ein ersetztes stornierst du unten im Verlauf.",
-      "postedWithWarning": "Gebucht. Für {month} steht nun mehr als ein Lohnjournal."
+      "postedWithWarning": "Gebucht. Für {month} steht nun mehr als ein Lohnjournal.",
+      "dateMissing": "Wähl das Buchungsdatum."
     },
     "preview": {
       "account": "Konto",
@@ -414,12 +419,41 @@
       "unbalanced": "Soll und Haben weichen voneinander ab.",
       "period_locked": "Die Periode ist gesperrt; die Lohnbuchung kann nicht gebucht werden.",
       "unknown_account": "Eine Zeile nennt ein Konto, das nicht im Kontenplan ist.",
-      "missing_columns": "Der Datei fehlen account_number, debit_rappen oder credit_rappen.",
+      "missing_columns": "Der Datei fehlt eine Spalte für Konto, Soll oder Haben.",
       "unsupported_currency": "Eine Lohnbuchung wird in CHF gebucht; entferne die Währungsspalte.",
-      "invalid_amount": "Ein Betrag ist kein ganzzahliger Rappen-Wert.",
+      "invalid_amount": "Ein Betrag in der Datei ist nicht lesbar.",
       "forbidden": "Das darfst du nicht.",
       "permission_denied": "Das darfst du nicht.",
-      "reason_required": "Für diese Buchung ist ein Grund erforderlich."
+      "reason_required": "Für diese Buchung ist ein Grund erforderlich.",
+      "amountNotFrancs": "Zeile {line}: «{value}» ist als Betrag nicht eindeutig. Schreib in der Datei 6000.00 und lad sie neu hoch.",
+      "amountNotRappen": "Zeile {line}: «{value}» ist kein Betrag in Rappen.",
+      "amount_unit_conflict": "Die Spalte «{header}» nennt Rappen und wurde als Franken zugeordnet.",
+      "amount_unit_mixed": "Die Datei nennt Beträge in Franken und in Rappen.",
+      "otherCurrency": "Eine Lohnbuchung wird in CHF gebucht; die Datei nennt «{currency}».",
+      "comma_without_quotes": "Diese Datei trennt mit Kommas. Speichere sie als CSV mit Strichpunkt.",
+      "separator_unclear": "Die Kopfzeile trennt mit Strichpunkt und mit Tabulator. Speichere die Datei als CSV mit Strichpunkt.",
+      "row_length": "Zeile {line} hat {cells} Werte, die Kopfzeile {columns}. Jede Zeile braucht gleich viele, und ein Text mit Strichpunkt gehört in Anführungszeichen. Berichtige die Datei und lad sie neu hoch.",
+      "text_before_column": "Zeile {line}: Setz die Spalte «{header}» in der Datei ans Ende oder die Texte in Anführungszeichen und lad sie neu hoch.",
+      "not_an_account": "Zeile {line}: «{value}» ist keine Kontonummer. Berichtige oder lösch die Zeile in der Datei und lad sie neu hoch.",
+      "hash_row": "Zeile {line} beginnt mit #. Lösch sie oder berichtige sie.",
+      "invalid_quotes": "Zeile {line}: Ein Anführungszeichen steht mitten in einem Wert oder ist nicht geschlossen.",
+      "duplicate_column": "Die Spalte «{header}» kommt zweimal vor. Benenne eine davon um.",
+      "unknown_column": "Die Spalte «{header}» gibt es in dieser Datei nicht.",
+      "missing_account": "Zeile {line} hat kein Konto.",
+      "no_rows": "Die Datei hat keine Zeilen zum Buchen.",
+      "amountNegative": "Zeile {line}: «{value}» ist negativ. Setz den Betrag in der Datei ohne Minus in die andere Spalte und lad sie neu hoch.",
+      "dash_before_column": "Zeile {line}: Schreib in der Datei unter «{header}» 0 statt des Strichs und lad sie neu hoch.",
+      "invalid_date": "Zeile {line}: «{value}» ist kein Datum. Schreib 31.12.2026.",
+      "sides": {
+        "none": "Zeile {line} hat keinen Betrag. Trag ihn in der Datei ein oder lösch die Zeile und lad sie neu hoch.",
+        "both": "Zeile {line} hat Soll und Haben. Mach in der Datei zwei Zeilen daraus und lad sie neu hoch.",
+        "negative": "Zeile {line} hat einen negativen Betrag. Setz ihn in der Datei ohne Minus in die andere Spalte und lad sie neu hoch."
+      },
+      "at": {
+        "unknown_account": "Zeile {line}: Das Konto {accountNumber} ist nicht im Kontenplan.",
+        "unknown_cost_center": "Zeile {line}: Die Kostenstelle «{costCenter}» gibt es nicht.",
+        "date_mismatch": "Zeile {line}: Der {date} liegt nicht im Lohnmonat."
+      }
     },
     "runKind": {
       "label": "Lohnlauf",
@@ -441,8 +475,8 @@
       "saveCta": "Speichern",
       "col": {
         "account_number": "Konto",
-        "debit_rappen": "Soll (Rappen)",
-        "credit_rappen": "Haben (Rappen)",
+        "debit": "Soll",
+        "credit": "Haben",
         "cost_center": "Kostenstelle",
         "description": "Text",
         "date": "Datum",
@@ -454,6 +488,12 @@
         "invalid_input": "Die Zuordnung ist unvollständig.",
         "forbidden": "Das darfst du nicht.",
         "permission_denied": "Das darfst du nicht."
+      },
+      "unit": "Sind das Franken oder Rappen?",
+      "unitChoose": "Wählen",
+      "unitOf": {
+        "francs": "Franken: {amount}",
+        "rappen": "Rappen: {amount}"
       }
     },
     "reports": {
@@ -517,7 +557,15 @@
         "booked": "Gebucht, Zahlung offen",
         "paid": "Bezahlt",
         "reversed": "Storniert",
-        "none": "Noch nichts gebucht"
+        "none": "Noch nichts gebucht",
+        "claim": "Forderung",
+        "claimOpen": "Forderung {amount}",
+        "claimSettled": "Forderung beglichen",
+        "claimOwed": "Firma schuldet {amount}",
+        "claimExcess": "Zu viel abgeschrieben: {amount}",
+        "claimApart": "Umzubuchen: {amount}",
+        "runUnread": "Zahlungen nicht geladen",
+        "claimUnread": "Forderungen nicht geladen"
       },
       "step": {
         "handoff": "1 Übergabe",
@@ -535,7 +583,8 @@
         "lines": "Lohndatei mit {count} Zeilen"
       },
       "book": {
-        "entry": "Buchung {entry}"
+        "entry": "Buchung {entry}",
+        "open": "Buchung ansehen"
       },
       "empty": {
         "title": "Noch kein Lohnmonat gebucht",
@@ -550,6 +599,12 @@
         "paid": "Nettolöhne bezahlt",
         "open": "Monate nicht gebucht"
       }
+    },
+    "help": {
+      "label": "Hilfe zur Lohndatei",
+      "title": "So sieht eine Lohndatei aus",
+      "body": "CSV mit Strichpunkt, Beträge in Franken, die Spalte mit Text zuletzt.",
+      "example": "Konto;Soll;Haben;Text\n5000;6000.00;;Löhne\n1020;;6000.00;Auszahlung"
     }
   },
   "help": {
@@ -580,6 +635,7 @@
     "ibanWarning": "Abweichende IBAN: es gilt die erfasste",
     "spesenLeftOpen": "{count} Spesenabrechnungen bleiben offen",
     "previewCaption": "Überweisungen {month}",
+    "nothingWired": "Nichts überwiesen",
     "runCaption": "Lauf {month}",
     "offset": "davon Vorschuss verrechnet {amount}",
     "runs": "Auszahlungsläufe",
@@ -600,6 +656,7 @@
       "net": "Nettolohn",
       "split": "Zweitkonto",
       "garnish": "Lohnpfändung",
+      "kept": "Verrechnet",
       "spesen": "Spesen"
     },
     "status": {
@@ -613,7 +670,77 @@
       "iban_mismatch": "Eine IBAN in der Liste weicht von der erfassten ab.",
       "control_total_mismatch": "Das Total der Liste stimmt nicht.",
       "month_already_paid": "Für diesen Monat steht schon ein Lauf.",
-      "unknown_employee": "Eine Zeile nennt keine bekannte Person."
+      "unknown_employee": "Eine Zeile nennt keine bekannte Person.",
+      "release_by_creator": "Du hast diesen Lauf vorbereitet; eine andere Person gibt ihn frei.",
+      "person_only": "Nur eine Person gibt einen Lohnlauf frei.",
+      "release_plan_changed": "Der Lauf weicht vom vorbereiteten ab. Bereite ihn neu vor.",
+      "release_withdrawn": "Dieser Lauf wurde zurückgezogen.",
+      "already_released": "Dieser Lauf ist schon freigegeben.",
+      "entry_reversed": "Dieser Lauf ist storniert. Es gibt dafür keine Zahlungsdatei mehr.",
+      "payment_reversed": "Eine Spesenzahlung in dieser Datei ist storniert. Es gibt die Datei nicht noch einmal."
+    },
+    "awaiting": "Wartet auf Freigabe: {amount}, vorbereitet von {who}",
+    "release": "Freigeben",
+    "withdraw": "Lauf zurückziehen",
+    "claim": {
+      "caption": "Forderungen",
+      "settle": "Begleichen",
+      "settleFor": "Forderung von {name} begleichen",
+      "settled": "Beglichen",
+      "locked": "Nur mit Buchungsrecht",
+      "title": "{name}, Forderung {amount}",
+      "how": "Wie",
+      "col": {
+        "person": "Person",
+        "claimed": "Forderung",
+        "open": "Offen"
+      },
+      "kind": {
+        "paid_in": "Zurückbezahlt",
+        "provider_carried": "Mit späterem Lohn verrechnet",
+        "written_off": "Abschreiben"
+      },
+      "noEntry": {
+        "paid_in": "Noch keine Rückzahlung verbucht",
+        "provider_carried": "Noch keine Verrechnung verbucht"
+      },
+      "confirm": {
+        "paid_in": "Zahlung stammt von {name}",
+        "provider_carried": "Verrechnung betrifft {name}"
+      },
+      "reason": "Grund",
+      "advance": "Vorschuss {date}",
+      "openAfter": "Danach offen",
+      "owed": "Firma schuldet {amount}",
+      "excess": "Zu viel abgeschrieben: {amount}",
+      "apart": "Umbuchen: {debit} an {credit}, {amount}, Referenz {reference}",
+      "titleUnread": "{name}, Forderung",
+      "unread": "Die Forderungen konnten nicht geladen werden.",
+      "notRecorded": "Es kam keine Antwort. Die Forderung wurde neu gelesen: Die Begleichung ist nicht verbucht.",
+      "unknown": "Es kam keine Antwort. Ob die Begleichung verbucht ist, zeigt erst das erneute Laden.",
+      "recordedBefore": "Diese Begleichung war schon verbucht.",
+      "credits": {
+        "loading": "Wird geladen",
+        "failed": "Buchungen nicht geladen",
+        "denied": "Dir fehlt das Recht, Buchungen zu sehen"
+      },
+      "err": {
+        "invalid_input": "Eine Angabe fehlt oder ist ungültig.",
+        "invalid_amount": "Gib einen Betrag über 0.00 ein.",
+        "settle_exceeds_open": "Der Betrag ist höher als die offene Forderung.",
+        "claim_settled": "Diese Forderung ist schon beglichen.",
+        "claim_open_changed": "Die offene Forderung hat sich geändert.",
+        "claim_unknown": "Diese Forderung gibt es nicht mehr. Lade die Seite neu.",
+        "entry_not_claim_credit": "Diese Buchung passt nicht: storniert, schon verwendet oder von einem Lohnlauf.",
+        "entry_not_found": "Diese Buchung gibt es nicht mehr.",
+        "wage_journal_not_found": "Diese Lohnbuchung gibt es nicht mehr.",
+        "claim_payer_unconfirmed": "Bestätige die Person und gib einen Grund an.",
+        "writeoff_reason_required": "Gib einen Grund für die Abschreibung an.",
+        "person_only": "Nur eine Person begleicht eine Lohnforderung.",
+        "account_not_found": "Ein Konto fehlt im Kontenplan.",
+        "period_locked": "Die Periode ist gesperrt.",
+        "permission_denied": "Das darfst du nicht."
+      }
     }
   },
   "settle": {

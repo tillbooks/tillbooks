@@ -16,7 +16,7 @@ import { useState } from 'react';
 
 import { useI18n, useT } from '../../i18n';
 import { Status, type StatusKind } from '../../components/Status';
-import { refusalText } from '../../components/states';
+import { refusalText, VORSCHLAG_NO_PIN } from '../../components/states';
 import { argumentRows } from './vorschlagDetails';
 import { actorWords } from './vorschlagView';
 import './VorschlagLine.css';
@@ -144,7 +144,7 @@ function TraceRow({ call }: { call: AgentCall }) {
         )}
         {/* N1: the proposal is void because its record changed after it was made; nothing ran. */}
         {call.mode === 'draft' && call.draftStatus === 'stale' && (
-          <span className="trace-decision" data-decision="stale">{t('agent.trace.stale')}</span>
+          <span className="trace-decision" data-decision="stale">{t(call.staleReason === 'no_pin' ? VORSCHLAG_NO_PIN : 'agent.trace.stale')}</span>
         )}
         <span className="trace-duration">{call.durationMs} ms</span>
         <button

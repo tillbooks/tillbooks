@@ -6,6 +6,7 @@
     "title": "PO versions",
     "noWorkspace": "Choose a workspace to see purchase-order versions.",
     "error": {
+      "order_on_hold": "The order is on hold: release it first.",
       "transport": "The purchase orders could not be loaded."
     },
     "empty": {
@@ -41,6 +42,8 @@
       "superseded": "Superseded"
     },
     "amend": {
+      "place": "Delivery place",
+      "placeOfOrder": "Place of the order",
       "title": "Amendment",
       "reason": "Reason",
       "qty": "Quantity",
@@ -50,6 +53,8 @@
       "delta": "Committed-value change"
     },
     "violation": {
+      "line_all_received": "This line has arrived in full: its place stays.",
+      "place_archived": "This location is archived: pick another one.",
       "qty_below_received": "Quantity cannot fall below the quantity already received.",
       "line_has_receipts": "A line that has receipts cannot be removed.",
       "line_not_found": "The line no longer exists."

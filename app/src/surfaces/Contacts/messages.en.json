@@ -10,16 +10,23 @@
     "country": "Country",
     "addressGroup": "Address",
     "vatNumber": "VAT number",
-    "vatNumberHint": "Format: CHE-123.456.789 MWST",
+    "vatNumberExample": "CHE-123.456.789 MWST",
     "email": "Email",
+    "lang": "Language",
+    "segment": "Segment",
+    "segmentNone": "None",
+    "template": "Template",
+    "templateNone": "None",
+    "templateGone": "Deleted",
+    "fromTemplate": "From the template",
+    "langs": {"none": "None", "de-CH": "German", "fr-CH": "French", "it-CH": "Italian", "en": "English"},
     "defaultCurrency": "Default currency",
     "paymentTerms": "Payment terms",
-    "paymentTermsUnit": "days",
     "paymentTermsStandard": "Standard ({days} days)",
+    "paymentTermsStandardRule": "Standard ({terms})",
     "paymentTermsStandardImmediate": "Standard (immediate)",
     "paymentTermsStandardUnknown": "Standard",
-    "paymentTermsImmediate": "immediate",
-    "paymentTermsHelp": "Leave empty: the standard payment terms from the company profile apply. 0 means due immediately, on the invoice date.",
+    "paymentTermsHelp": "Leave empty: the standard payment terms from the company profile apply.",
     "description": "Note",
     "partyRole": "Role",
     "role": {
@@ -28,6 +35,7 @@
       "both": "Customer and vendor"
     },
     "archive": "Archive",
+    "restore": "Restore",
     "archived": "Archived",
     "qrReady": "QR-ready",
     "needsStructuredAddress": "Address needed",
@@ -90,6 +98,9 @@
     },
     "error": {
       "employerMustBeCompany": "The employer must be a company contact.",
+      "merged": "This contact has since been merged into another one. What you typed is with the contact that stayed.",
+      "movedSince": "Something changed after your click, and nothing was saved. Take a look and save again.",
+      "mergedOnly": "This contact has since been merged into another one. What you typed is not saved.",
       "nameRequired": "The name is missing.",
       "paymentTerms": "Payment terms are a whole number of days, from 0 to 365. 0 means immediate, empty means standard."
     },
@@ -186,6 +197,10 @@
       "discards": "Discarded",
       "diffCaption": "Comparison of the two contacts",
       "confirm": "{source} will be merged into {target}. This cannot be undone.",
+      "ownFieldsKept": "Own fields in which the two said something different keep the value of {target}: {fields}.",
+      "headOfficeStaysEnded": "{target} no longer belongs to a head office. That stays so, although {source} still belonged to one.",
+      "priceMoves": "This changes prices, and a second person checks price changes: {prices}. A person who may change settings switches «Price changes checked by a second person» off for it and on again afterwards.",
+      "priceMove": "{item} {after} instead of {before}",
       "action": "Merge"
     },
     "anonymise": {
@@ -196,16 +211,81 @@
       "inOpenPaymentBatch": "This contact is still in a draft payment batch (execution date {dates}). Discard the draft under Creditor payments, or generate and pay it out, then anonymise again. Nothing was changed."
     },
     "import": {
-      "paste": "Paste CSV content",
-      "hint": "The first line names the columns: name, rolle, art, email, mwst, strasse, hausnummer, plz, ort, land, währung, zahlungsfrist, sprache.",
-      "parsed": "{n} rows recognised",
-      "action": "Import",
-      "emptyHint": "Paste CSV content with a header row first.",
-      "created": "{n} contacts created.",
-      "duplicates": "{n} possible duplicates found",
-      "duplicatesHint": "These rows were not created. Review them and merge if needed.",
-      "duplicateRow": "Row {row}",
-      "noDuplicates": "No duplicates found."
+      "title": "Import contacts",
+      "pasted": "Pasted text",
+      "otherFile": "Another file",
+      "drop": "Contacts: drag a file here",
+      "template": "Template",
+      "templateSaved": "Template saved: {name}",
+      "reading": "Reading {name}",
+      "cancelled": "Cancelled, nothing read",
+      "copyMessage": "Copy message",
+      "refused": {
+        "terms": "Line {row}, payment terms: “{value}” is not a number from 0 to 365. No contact came in.",
+        "currency": "Line {row}, currency: TILL does not know “{value}”. No contact came in.",
+        "row": "Line {row} cannot be read. No contact came in.",
+        "noRows": "The file has no line with a contact. No contact came in."
+      },
+      "asks": "Known?",
+      "fileRows": "Lines of the file",
+      "all": "All {n}",
+      "allSkip": "Create none of them",
+      "allAnyway": "Create all anyway",
+      "allOpen": "All {n} open again",
+      "skip": "Do not create",
+      "anywayAct": "Create anyway",
+      "change": "Change answer",
+      "lineWhy": "Line {row}, {why} as",
+      "fileRow": "line {row}",
+      "inFile": "also in the file",
+      "empty": "empty",
+      "uid": "UID",
+      "stand": "Status",
+      "archivedWord": "archived",
+      "lastInvoice": "last invoice {day}",
+      "showAll": "{shown} of {n}, show all",
+      "showMore": "{shown} of {n}, show more",
+      "why": {
+        "email": "same e-mail",
+        "uid": "same UID",
+        "name_zip": "same name, same postcode"
+      },
+      "said": {
+        "skip": "do not create",
+        "import": "create",
+        "restore": "restore"
+      },
+      "col": {
+        "line": "Line",
+        "then": "On import"
+      },
+      "then": {
+        "new": "new",
+        "open": "known?",
+        "skip": "do not create",
+        "import": "create",
+        "restore": "restore",
+        "similar": "new, similar to {who}"
+      },
+      "create": "Create {n}",
+      "take": "Take {n}",
+      "foot": {
+        "make": "create {n}",
+        "back": "restore {n}",
+        "skip": "do not create {n}"
+      },
+      "openLeft": "{n} open, not created without an answer",
+      "nothing": "No line to create",
+      "noRight": "Your access does not allow importing. A person with admin rights can give it",
+      "done": {
+        "created": "{n} created",
+        "restored": "{n} restored",
+        "left": "{n} not created"
+      },
+      "lines": "{n} lines",
+      "sort": "Sort",
+      "sortedUp": "{column}, ascending",
+      "sortedDown": "{column}, descending"
     }
   },
   "portal": {
@@ -244,7 +324,7 @@
     "empty": "No portal grants yet.",
     "empty_scopes": "Nothing to share yet.",
     "error": {
-      "invalid_scope": "Scope must reference this contact's own records.",
+      "invalid_scope": "Access can only cover this contact's own documents and projects.",
       "grant_denied": "This link is no longer valid."
     },
     "not_hosted": "Created locally. Hosting not configured.",
@@ -295,12 +375,37 @@
       "grant_invalid": "This access link is no longer valid."
     }
   },
+  "errors": {
+    "contact_template_not_found": "This template no longer exists.",
+    "contact_template_name_taken": "A template with this name already exists.",
+    "contact_template_limit": "More than 100 templates are not possible.",
+    "contact_template_is_default": "This template applies to every new customer. Switch that off first, then you can delete it."
+  },
   "help": {
     "Contacts": {
       "title": "Contacts",
       "body": "Every customer and vendor in this workspace: companies and people, with roles, segments and a detail view covering master data, history and finances.\n\nDuplicates are combined through merge. Larger sets arrive through import with a duplicate check.\n\nNothing is deleted: a contact referenced by documents is archived, so every issued document keeps its recipient.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "attention": {
+    "queue": {
+      "creditLimitRequests": "Credit limits"
+    },
+    "queueLabel": {
+      "credit_limit_requests": "Credit limits"
+    },
+    "item": {
+      "creditLimitRequest": {
+        "title": "Higher credit limit for {name}",
+        "titleNone": "{name} should order without a credit limit"
+      }
+    },
+    "option": {
+      "creditLimitAccept": "Approve",
+      "creditLimitReject": "Reject",
+      "creditLimitOpen": "Open"
     }
   }
 }

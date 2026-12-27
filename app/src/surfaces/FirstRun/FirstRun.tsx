@@ -18,6 +18,9 @@
  * stays up serving these same doors if the operator does nothing (US-M00.3 Empty). Refusals render
  * with their remedy (`not_a_till_database`, `schema_newer_than_runtime`), never a partial open.
  *
+ * THE GUIDED START (pick B, 23.12.2026): the agent on top, and after «Anlegen» the short steps Daten, Bank and Fertig in
+ * the same column (`useGuidedStart`, `GuidedSteps`). The doors below stay as they are; `setup.first_run_shape` decides.
+ *
  * The runtime line rides at the foot so the operator sees the mode (and, in a cloud agent session,
  * the residency caveat) before they commit a ledger to it.
  *
@@ -41,14 +44,17 @@
  * Einstellungen leaf (`nav.ts` OFF_RAIL), and on an empty ledger the Shell draws the rail as the inert
  * icon column, because every row of a full rail would lead into a workspace that does not exist yet.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
+import { useCan } from '../../lib/capabilities';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspace } from '../../app/workspace';
 import { NAV_ITEMS } from '../../app/nav';
 import { useI18n, useT, formatDate } from '../../i18n';
+import { WholeNumbers } from '../../components/WholeNumbers';
+import { restoreNotices } from '../../lib/restore-notices';
 import { NavIcon } from '../../app/nav-icons';
 import type { NavIconName } from '../../app/nav';
 import { BETRIEBSART_DEFS, type Betriebsart } from '../../../../src/core/settings/bookAreas.js';
@@ -57,9 +63,18 @@ import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { IconButton } from '../../components/IconButton';
 import { Field } from '../../components/Field';
 import { Tooltip } from '../../components/Tooltip';
-import { ErrorBanner, refusalText } from '../../components/states';
+import { ErrorBanner, PermissionDenied, refusalText } from '../../components/states';
 import { adoptBook, forgetAdoptedBook, hasNativeBookPicker, pickBookNatively, reloadAfterRestart, restartBaseline } from '../../lib/studio-key';
 import { RuntimeLine } from './RuntimeLine';
+import { CLOUD_SIGNIN_URL, CLOUD_STATUS, CLOUD_WAITLIST_URL, SELF_HOST_GUIDE_URL, serverAddress } from '../../lib/cloud';
+import { PROFILE_GROUP_PACKAGE_ID, PROFILE_SUGGEST_KEY } from '../../../../src/core/onboarding/firstRunSettings.js';
+import { AgentRow } from './AgentRow';
+import { GuidedSteps } from './GuidedSteps';
+import { STEP_ORDER, agentFoldedHere, foldAgentHere, ibanTaken } from './guided';
+import { useGuidedStart, type Company } from './useGuidedStart';
+import { formatIban } from '../Bank/model';
+import { bookTimeZone } from '../../lib/bookDay';
+import { AgentMarkGlyph, DoneCheckGlyph } from '../../components/icons';
 import './FirstRun.css';
 
 /** The adopt refusals that have their own sentence (`firstrun.adopt.error.<code>`); any other code
@@ -168,11 +183,24 @@ function newKey(prefix: string): string {
   return `${prefix}-${rand}`;
 }
 
+/** A setting's value as `settings_get` answers it, or null on a refusal. */
+function settingValue(body: unknown): unknown {
+  const b = (body ?? {}) as { ok?: unknown; setting?: { value?: unknown } };
+  return b.ok === false ? null : (b.setting?.value ?? null);
+}
+
+/** «22.12., 17:42» in the book's zone. */
+function seenAt(iso: string, locale: string): string {
+  return new Intl.DateTimeFormat(locale === 'en' ? 'en-GB' : 'de-CH', { timeZone: bookTimeZone(), day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
+}
+
 export function FirstRun() {
   const t = useT();
+  /** Who may not decide a proposal reads it and looks at it, like on the Übersicht. */
+  const mayDecide = useCan('manage_agent_dial');
   const { locale } = useI18n();
   const client = useClient();
-  const { setWorkspaceId } = useWorkspace();
+  const { workspaceId, setWorkspaceId } = useWorkspace();
   const navigate = useNavigate();
 
   const [name, setName] = useState('');
@@ -200,7 +228,13 @@ export function FirstRun() {
   /** D187: the restore list shows a few rows until the person asks for all of them. */
   const [allBackups, setAllBackups] = useState(false);
   /** D187: which rarer door is open beneath the icon row, if any. One at a time. */
-  const [alt, setAlt] = useState<null | 'restore' | 'adopt'>(null);
+  const [alt, setAlt] = useState<null | 'restore' | 'adopt' | 'server' | 'cloud'>(null);
+  /** `setup.profile_suggest`: offer the profile «Mehrere Firmen» once a second company is entered. */
+  const [profileSuggest, setProfileSuggest] = useState(true);
+  /** Whether the standard package the offer opens exists in this build (`config_standards`). */
+  const [groupProfile, setGroupProfile] = useState(false);
+  /** The server door: the address a person typed. */
+  const [serverUrl, setServerUrl] = useState('');
   /** On the "not reachable" page: the person asked to choose another book (the adopt form shows). */
   const [choosingOther, setChoosingOther] = useState(false);
   /** On the "not reachable" page: "Vergessen und neu beginnen" waits for its confirmation. */
@@ -214,10 +248,11 @@ export function FirstRun() {
   }, []);
   const [busy, setBusy] = useState<null | 'create' | 'restore' | 'demo' | 'pick' | 'adopt' | 'forget'>(null);
   const [error, setError] = useState<string | null>(null);
-  const [portalNotice, setPortalNotice] = useState<string | null>(null);
+  const [notices, setNotices] = useState<string[]>([]);
   /** K-14: how many workspaces this device already carries. Zero until the list read lands; a
    *  failed read stays zero on purpose, because the unprovisioned render is the honest fallback. */
-  const [existingCount, setExistingCount] = useState(0);
+  const [companies, setCompanies] = useState<readonly Company[]>([]);
+  const existingCount = companies.length;
   /** K-05: whether the list read has answered (or failed). Until then the lead is a placeholder. */
   const [listSettled, setListSettled] = useState(false);
   /** M03: the runtime mode, read the same way RuntimeLine reads it (delivery_status.mode). Null until
@@ -226,6 +261,17 @@ export function FirstRun() {
    *  RuntimeLine caveat at the foot carries the residency truth in that mode. Any other mode, or an
    *  unresolved/failed read, keeps the local lead (the honest fallback for a local-first process). */
   const [runtimeMode, setRuntimeMode] = useState<string | null>(null);
+  /** False only for a signed-in person on a server where no company has let them in: «Anlegen» would refuse (D111). */
+  const [mayCreate, setMayCreate] = useState(true);
+  const adopt = useCallback((id: string | null) => setWorkspaceId(id), [setWorkspaceId]);
+  const start = useGuidedStart(client, { settled: listSettled, companies, workspaceId }, adopt);
+  const guided = start.guided === true;
+  /** The agent row: whether its sentence shows, a file to show the agent, and the cross that folds it here. */
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentFile, setAgentFile] = useState<string | null>(null);
+  /** How often a file was shown: each time the sentence at the top comes into view. */
+  const [agentShows, setAgentShows] = useState(0);
+  const [agentUnfolded, setAgentUnfolded] = useState<boolean | null>(null);
 
   const landing = NAV_ITEMS[0]?.path ?? '/';
 
@@ -236,7 +282,11 @@ export function FirstRun() {
       setListSettled(true);
       if (isErr(resp.body)) return;
       const { workspaces } = resp.body as unknown as { workspaces?: unknown[] };
-      if (Array.isArray(workspaces)) setExistingCount(workspaces.length);
+      if (Array.isArray(workspaces)) {
+        setCompanies(
+          (workspaces as { workspaceId?: unknown; id?: unknown; name?: unknown }[]).map((w) => ({ workspaceId: String(w.workspaceId ?? w.id ?? ''), name: typeof w.name === 'string' ? w.name : '' })),
+        );
+      }
     });
     return () => {
       cancelled = true;
@@ -260,7 +310,8 @@ export function FirstRun() {
     let cancelled = false;
     void client.call('delivery_status', {}).then((resp) => {
       if (cancelled || isErr(resp.body)) return;
-      const { mode, adoptedBookUnavailable } = resp.body as unknown as { mode?: string; adoptedBookUnavailable?: unknown };
+      const { mode, adoptedBookUnavailable, mayCreateCompany } = resp.body as unknown as { mode?: string; adoptedBookUnavailable?: unknown; mayCreateCompany?: unknown };
+      setMayCreate(mayCreateCompany !== false);
       if (typeof mode === 'string') setRuntimeMode(mode);
       setUnavailable(asUnavailable(adoptedBookUnavailable));
     });
@@ -268,6 +319,27 @@ export function FirstRun() {
       cancelled = true;
     };
   }, [client]);
+
+  useEffect(() => {
+    // Only a device that already carries a book has settings to read; the first start shows the defaults.
+    if (workspaceId === null || existingCount === 0) return;
+    let cancelled = false;
+    void Promise.all([
+      client.call('settings_get', { workspaceId, key: PROFILE_SUGGEST_KEY }),
+      client.call('config_standards', { workspaceId }),
+    ]).then(([suggestResp, standardsResp]) => {
+      if (cancelled) return;
+      const suggestValue = settingValue(suggestResp.body);
+      if (suggestValue === 'on' || suggestValue === 'off') setProfileSuggest(suggestValue === 'on');
+      if (!isErr(standardsResp.body)) {
+        const list = (standardsResp.body as { standards?: unknown }).standards;
+        setGroupProfile(Array.isArray(list) && (list as StandardPackage[]).some((p) => p.meta?.id === PROFILE_GROUP_PACKAGE_ID));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, workspaceId, existingCount]);
 
   const provisioned = existingCount > 0;
   /** D187: the bundles this install can take first, newest first within each, a few until "Alle zeigen". */
@@ -297,6 +369,7 @@ export function FirstRun() {
         runtime: String(body.currentSchemaVersion ?? '?'),
       });
     }
+    if (body.error === 'agent_powers_to_decide') return t('errors.agent_powers_to_decide');
     // A refusal after the action had written (a restore or a demo saved, then the book moved on to a
     // newer TILL, critic R4-1) must not say "the file was not changed, try again": `refusalText` gives
     // the shared sentence that says what was saved, and never invites a repeat that would do it twice.
@@ -324,6 +397,10 @@ export function FirstRun() {
       setBusy('create');
       await applyBetriebsart(client, id, betriebsart, newKey('betriebsart'));
       setBusy(null);
+      if (guided && start.offer) {
+        start.begin({ workspaceId: id, name: name.trim() }, betriebsart, companies.find((c) => c.workspaceId === workspaceId) ?? null);
+        return;
+      }
       setWorkspaceId(id);
       navigate(landing, { replace: true });
     }
@@ -393,9 +470,10 @@ export function FirstRun() {
       setWorkspaceId(id);
       // D161.2 (critic F2): restored portal links wait for a new hand-over. Say so before leaving,
       // so nobody learns it from a customer whose link stopped working.
-      const waiting = (response.body as { portalLinksAwaitingHandover?: number }).portalLinksAwaitingHandover ?? 0;
-      if (waiting > 0) {
-        setPortalNotice(t(`data.restore.portalLinks.${waiting === 1 ? 'one' : 'other'}`, { count: String(waiting) }));
+      // The same for a setting that was made for another computer (restore critic K2).
+      const open = restoreNotices(response.body, t, locale);
+      if (open.length > 0) {
+        setNotices(open);
         return;
       }
       navigate(landing, { replace: true });
@@ -591,19 +669,89 @@ export function FirstRun() {
     .filter((line): line is string => line !== null)
     .join(' ');
 
-  const toggle = (which: 'restore' | 'adopt'): void => {
+  /** Pick C: a second company is entered once a book exists and a new name is typed; the offer is a link, never a step. */
+  const offerGroupProfile = provisioned && name.trim() !== '' && profileSuggest && groupProfile;
+  const { shape } = start;
+  const serverHref = serverAddress(serverUrl);
+  const cloudLive = CLOUD_STATUS === 'live' && CLOUD_SIGNIN_URL !== null;
+
+  const toggle = (which: 'restore' | 'adopt' | 'server' | 'cloud'): void => {
     setAlt((current) => (current === which ? null : which));
     setError(null);
   };
 
+  const leave = async (to: string, state?: unknown): Promise<void> => {
+    await start.finish();
+    navigate(to, { replace: true, ...(state !== undefined ? { state } : {}) });
+  };
+  /** What the agent's lines refuse, in the shared words: never a bare code. */
+  const agentLineError = (refused: unknown): string =>
+    refusalText(t, refused as Err, {
+      keys: {
+        bank_account_not_empty: 'firstrun.guided.bank.error.bank_account_not_empty',
+        duplicate_iban: ibanTaken(refused),
+        already_executed: 'firstrun.guided.decided',
+        already_rejected: 'firstrun.guided.decided',
+      },
+    });
+  const takeBack = async (): Promise<void> => {
+    setError(null);
+    const refused = await start.takeBack();
+    if (refused !== null) setError(agentLineError(refused));
+  };
+  const accept = async (): Promise<void> => {
+    setError(null);
+    const refused = await start.accept();
+    if (refused !== null) setError(agentLineError(refused));
+  };
+  const reject = async (): Promise<void> => {
+    setError(null);
+    const refused = await start.reject(t('firstrun.guided.reject_reason'));
+    if (refused !== null) setError(agentLineError(refused));
+  };
+  const agentRowMode = guided ? start.agentRow : 'hidden';
+  const agentShown = agentRowMode !== 'hidden' && (agentUnfolded ?? (agentRowMode === 'shown' && !agentFoldedHere()));
+  const foldAgent = (folded: boolean): void => {
+    foldAgentHere(folded);
+    setAgentUnfolded(!folded);
+    setAgentOpen(false);
+    setAgentFile(null);
+  };
+  const { company, step, madeByAgent, lastSeen } = start;
+  /** The first step of a company that exists already: read only, the way on is «Weiter». */
+  const made = guided && company !== null;
+  const kindShown = made ? start.memory.kind : betriebsart;
+  const lead = guided && step === 'company' && !made && agentShown && start.agent === null;
+  const kindName = BETRIEBSART_DEFS.find((b) => b.id === start.memory.kind)?.label[locale] ?? null;
+
+  if (!mayCreate && !provisioned) {
+    return (
+      <section className="firstrun" aria-labelledby="firstrun-title">
+        <SurfaceHeader title={t('firstrun.title')} titleId="firstrun-title" />
+        <PermissionDenied title={t('firstrun.noright.title')} body={t('firstrun.noright.body')} />
+      </section>
+    );
+  }
+
   return (
-    <section className="firstrun" aria-labelledby="firstrun-title">
+    <section className={`firstrun${lead ? ' firstrun--agent-first' : ''}`} aria-labelledby="firstrun-title" aria-busy={start.guided === null ? true : undefined}>
       <SurfaceHeader
-        title={provisioned ? t('firstrun.create.label_existing') : t('firstrun.title')}
+        title={made ? company.name : provisioned && guided && !made ? t('firstrun.guided.another') : provisioned ? t('firstrun.create.label_existing') : t('firstrun.title')}
         titleId="firstrun-title"
-        help={<IconButton icon="info" small context={info} />}
+        help={
+          <>
+            {step === 'company' && !made && <IconButton icon="info" small context={info} />}
+            {agentRowMode !== 'hidden' && !agentShown && <IconButton icon="agent" small name={t('firstrun.agent.title')} context={t('firstrun.agent.context')} onClick={() => foldAgent(false)} />}
+          </>
+        }
         actions={
-          provisioned ? (
+          provisioned && guided ? (
+            made ? undefined : (
+              <Link to={landing} className="btn btn--ghost btn--sm firstrun-overview-link">
+                {t('firstrun.existing.overview')}
+              </Link>
+            )
+          ) : provisioned ? (
             <Link to={landing} className="btn btn--primary firstrun-overview-link">
               {t('firstrun.existing.overview')}
             </Link>
@@ -613,193 +761,379 @@ export function FirstRun() {
 
       {/* A refused write names its remedy in the one shared banner (K-35), never a hand-drawn box. */}
       {error !== null && <ErrorBanner message={error} />}
-      {portalNotice !== null && (
+      {notices.length > 0 && (
         <div className="firstrun-restore-notice" role="status">
-          <p>{portalNotice}</p>
+          {notices.map((notice) => (
+            <p key={notice}>
+              <WholeNumbers text={notice} />
+            </p>
+          ))}
           <button type="button" className="btn btn--primary" onClick={() => navigate(landing, { replace: true })}>
             {t('data.restore.continue')}
           </button>
         </div>
       )}
 
-      {/* The one main act: a name and "Anlegen" (D187). K-08: with books on this device the header's
-          "Zur Übersicht" is the primary, and while a door below is open its own act is. */}
-      <form className="firstrun-create" onSubmit={onCreate}>
-        <div className="firstrun-combo firstrun-combo--main">
-          <input
-            type="text"
-            className="firstrun-combo-input"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={t('firstrun.create.name_placeholder')}
-            aria-label={t('firstrun.create.name_label')}
-            autoComplete="off"
-          />
-          <button type="submit" className={`btn ${mainPrimary ? 'btn--primary' : 'btn--secondary'}`} disabled={busy !== null || name.trim() === ''}>
-            {busy === 'create' ? t('firstrun.create.busy') : t('firstrun.create.action')}
-          </button>
-        </div>
-        {/* D257 item 1: the Betriebsart, as icon tiles with their name; the examples on hover (rule 7). Native
-            radios, so the arrow keys move between them and a screen reader hears one choice of six. */}
-        <fieldset className="firstrun-betriebsart">
-          <legend className="visually-hidden">{t('firstrun.create.betriebsart')}</legend>
-          {BETRIEBSART_DEFS.map((b) => (
-            <Tooltip key={b.id} content={<span className="tooltip-context">{b.examples[locale]}</span>}>
-              <label className="firstrun-tile" data-checked={betriebsart === b.id ? '' : undefined}>
-                <input
-                  type="radio"
-                  name="betriebsart"
-                  className="visually-hidden"
-                  value={b.id}
-                  checked={betriebsart === b.id}
-                  onChange={() => setBetriebsart(b.id)}
-                />
-                <NavIcon name={BETRIEBSART_ICON[b.id]} size={20} />
-                <span>{b.label[locale]}</span>
-              </label>
-            </Tooltip>
-          ))}
-        </fieldset>
-      </form>
-
-      {/* The rarer doors as icons, each named on hover, each opening its form in place beneath. */}
-      <div className="firstrun-alts">
-        <IconButton
-          icon="restore"
-          size={20}
-          name={t('firstrun.restore.label')}
-          context={t('firstrun.restore.context')}
-          aria-expanded={alt === 'restore'}
-          aria-controls="firstrun-restore"
-          className={alt === 'restore' ? 'is-on' : undefined}
-          onClick={() => toggle('restore')}
+      {agentShown && (
+        <AgentRow
+          agent={start.agent}
+          // The company stands already: what the agent is asked and told is the step after it.
+          step={made && step === 'company' ? 'data' : step}
+          open={agentOpen}
+          file={agentFile}
+          shown={agentShows}
+          answered={start.proposed !== null && step === 'bank'}
+          onOpen={() => {
+            setAgentOpen(true);
+            setAgentFile(null);
+          }}
+          onFold={() => foldAgent(true)}
         />
-        <IconButton
-          icon="folder"
-          size={20}
-          name={t('firstrun.adopt.label')}
-          context={t('firstrun.adopt.context')}
-          aria-expanded={alt === 'adopt'}
-          aria-controls="firstrun-adopt"
-          className={alt === 'adopt' ? 'is-on' : undefined}
-          onClick={() => toggle('adopt')}
-        />
-        {/* F-05: a way to look first while nothing is provisioned; not a door of its own. */}
-        {!provisioned && (
-          <>
-            <span className="firstrun-alts-sep" aria-hidden="true" />
-            <Tooltip content={<span className="tooltip-context">{t('firstrun.demo.hint')}</span>}>
-              <button type="button" className="btn btn--ghost btn--sm" disabled={busy !== null} onClick={() => void onDemo()}>
-                {busy === 'demo' ? t('firstrun.demo.busy') : t('firstrun.demo.action')}
+      )}
+      {guided && (
+        <nav className="firstrun-steps" aria-label={t('firstrun.guided.steps')}>
+          <ol>
+            {STEP_ORDER.map((s) => (
+              <li key={s}>
+                <button type="button" aria-current={step === s ? 'step' : undefined} disabled={s !== 'company' && !made} onClick={() => start.go(s)}>
+                  {start.done(s) && <DoneCheckGlyph size={16} aria-hidden="true" />}
+                  {t(`firstrun.guided.step.${s}`)}
+                </button>
+              </li>
+            ))}
+          </ol>
+        </nav>
+      )}
+      {start.proposed !== null ? (
+        <div className="firstrun-log" role="status">
+          <AgentMarkGlyph size={16} className="firstrun-log__asks" aria-hidden="true" />
+          <span className="firstrun-log__what">
+            {t('firstrun.guided.proposed', { name: formatIban(start.proposed.iban).replace(/ /g, '\u00a0') })}
+            <span className="firstrun-log__facts">
+              {[start.proposed.name, start.proposed.currency, start.proposed.ledger, start.proposed.receiveOnly ? t('firstrun.guided.receive_only') : ''].filter((x) => x !== '').join(' · ')}
+            </span>
+          </span>
+          {/* Another proposal is another button: a press never lands on one that came in between. */}
+          {start.proposed.plain && mayDecide ? (
+            <span key={start.proposed.actionId} className="firstrun-log__acts">
+              <button type="button" className="btn btn--secondary btn--sm" onClick={() => void accept()}>
+                {t('firstrun.guided.accept')}
               </button>
-            </Tooltip>
-          </>
-        )}
-      </div>
+              <IconButton icon="reject" small context={formatIban(start.proposed.iban)} onClick={() => void reject()} />
+            </span>
+          ) : (
+            <button key="look" type="button" className="btn btn--secondary btn--sm" onClick={() => navigate('/agent')}>
+              {t('firstrun.guided.look')}
+            </button>
+          )}
+        </div>
+      ) : madeByAgent !== null ? (
+        <div className="firstrun-log" role="status">
+          <DoneCheckGlyph size={16} aria-hidden="true" />
+          <span>{t(`firstrun.guided.made.${madeByAgent.what}`, { name: madeByAgent.what === 'bank' ? formatIban(madeByAgent.name) : madeByAgent.name })}</span>
+          {madeByAgent.what === 'bank' && (
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => void takeBack()}>
+              {t('firstrun.guided.take_back')}
+            </button>
+          )}
+        </div>
+      ) : (
+        lastSeen !== null && <p className="firstrun-log">{t('firstrun.guided.last_seen', { at: seenAt(lastSeen, locale) })}</p>
+      )}
 
-      {alt === 'restore' && (
-        <section id="firstrun-restore" className="firstrun-panel" aria-label={t('firstrun.restore.label')}>
-          <form className="form-stack" onSubmit={onRestore}>
-            {restorable !== null && restorable.length > 0 && (
-              <fieldset className="firstrun-picklist">
-                <legend className="visually-hidden">{t('firstrun.restore.pick_label', { count: String(restorable.length) })}</legend>
-                {/* D187: the ones this install can take first, then at most a few rows until "Alle zeigen";
-                    a bundle from another generation stays named and disabled, never hidden, and why it
-                    does not fit is one (i) under the list instead of a sentence on every row. */}
-                {shownBackups.map((row) => (
-                  <label key={row.source} className={`firstrun-pick${row.compatible ? '' : ' firstrun-pick--incompatible'}`}>
+      {made && step !== 'company' ? (
+        <GuidedSteps
+          step={step}
+          workspaceId={company.workspaceId}
+          companyName={company.name}
+          kindName={kindName}
+          programs={start.programs}
+          memory={start.memory}
+          onMemory={start.setMemory}
+          agent={start.agent}
+          onShowAgent={(file) => {
+            foldAgent(false);
+            setAgentFile(file);
+            setAgentShows((n) => n + 1);
+            setAgentOpen(true);
+          }}
+          onGo={(to) => {
+            setAgentFile(null);
+            start.go(to);
+          }}
+          onLeave={(to, state) => void leave(to, state)}
+        />
+      ) : (
+        <>
+          {/* The one main act: a name and "Anlegen" (D187). K-08: with books on this device the header's
+              "Zur Übersicht" is the primary, and while a door below is open its own act is. */}
+          <form
+            className="firstrun-create"
+            onSubmit={(e) => {
+              if (!made) return void onCreate(e);
+              e.preventDefault();
+              start.go('data');
+            }}
+          >
+            <div className="firstrun-combo firstrun-combo--main">
+              <input
+                type="text"
+                className="firstrun-combo-input"
+                value={made ? company.name : name}
+                readOnly={made}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t('firstrun.create.name_placeholder')}
+                aria-label={t('firstrun.create.name_label')}
+                autoComplete="off"
+              />
+              <button type="submit" className={`btn ${made ? 'btn--primary firstrun-ink' : mainPrimary || (guided && alt === null) ? 'btn--primary' : 'btn--secondary'}`} disabled={busy !== null || start.guided === null || (!made && name.trim() === '')}>
+                {made ? t('firstrun.guided.next') : busy === 'create' ? t('firstrun.create.busy') : t('firstrun.create.action')}
+              </button>
+            </div>
+            {/* D257 item 1: the Betriebsart, as icon tiles with their name; the examples on hover (rule 7). Native
+                radios, so the arrow keys move between them and a screen reader hears one choice of six. */}
+            <fieldset className="firstrun-betriebsart" disabled={made}>
+              <legend className="visually-hidden">{t('firstrun.create.betriebsart')}</legend>
+              {BETRIEBSART_DEFS.map((b) => (
+                <Tooltip key={b.id} content={<span className="tooltip-context">{b.examples[locale]}</span>}>
+                  <label className="firstrun-tile" data-checked={kindShown === b.id ? '' : undefined}>
                     <input
                       type="radio"
-                      name="firstrun-restore-pick"
-                      value={row.source}
-                      checked={picked === row.source && !otherPath}
-                      disabled={!row.compatible || busy !== null}
-                      onChange={() => {
-                        setPicked(row.source);
-                        setOtherPath(false);
-                      }}
+                      name="betriebsart"
+                      className="visually-hidden"
+                      value={b.id}
+                      checked={kindShown === b.id}
+                      onChange={() => setBetriebsart(b.id)}
                     />
-                    <span className="firstrun-pick-text">
-                      <span className="firstrun-pick-main">
-                        {t('firstrun.restore.pick_row', {
-                          date: row.createdAt === '' ? '' : formatDate(row.createdAt),
-                          generation: String(row.schemaVersion),
-                          entries: String(row.entryCount),
-                        })}
-                      </span>
-                    </span>
+                    <NavIcon name={BETRIEBSART_ICON[b.id]} size={20} />
+                    <span>{b.label[locale]}</span>
                   </label>
-                ))}
-                <label className="firstrun-pick">
-                  <input type="radio" name="firstrun-restore-pick" value="" checked={otherPath} disabled={busy !== null} onChange={() => setOtherPath(true)} />
-                  <span className="firstrun-pick-text">{t('firstrun.restore.pick_other')}</span>
-                </label>
-                <div className="firstrun-picklist-foot">
-                  {hiddenBackups > 0 && (
-                    <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAllBackups(true)}>
-                      {t('firstrun.restore.pick_more', { count: String(restorable.length) })}
-                    </button>
-                  )}
-                  {incompatibleGenerations.length > 0 && (
-                    <span className="firstrun-pick-note">
-                      {t('firstrun.restore.pick_incompatible_short')}
-                      <IconButton icon="info" small context={t('firstrun.restore.pick_incompatible', { generation: incompatibleGenerations.join(', ') })} />
-                    </span>
-                  )}
-                </div>
-              </fieldset>
+                </Tooltip>
+              ))}
+            </fieldset>
+            {offerGroupProfile && (
+              <div className="firstrun-offer">
+                <Tooltip content={<span className="tooltip-context">{t('firstrun.profile.offer_context')}</span>}>
+                  <button type="button" className="btn btn--ghost btn--sm" onClick={() => navigate(`/configuration?vorlage=${PROFILE_GROUP_PACKAGE_ID}`)}>
+                    {t('firstrun.profile.offer')}
+                  </button>
+                </Tooltip>
+              </div>
             )}
-            {(restorable === null || restorable.length === 0 || otherPath) && (
-              <Field label={t('firstrun.restore.source_label')}>
-                <input
-                  type="text"
-                  className="field"
-                  value={source}
-                  onChange={(e) => setSource(e.target.value)}
-                  placeholder={t('firstrun.restore.source_placeholder')}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </Field>
-            )}
-            <Field label={t('firstrun.restore.name_label')}>
-              <input type="text" className="field" value={restoreName} onChange={(e) => setRestoreName(e.target.value)} placeholder={t('firstrun.restore.name_default')} autoComplete="off" />
-            </Field>
-            {verified !== null && (
-              <p className="status-line status-ok" role="status">
-                {verified}
-              </p>
-            )}
-            <div className="form-actions">
-              <button type="submit" className={`btn ${altPrimary ? 'btn--primary' : 'btn--secondary'}`} disabled={busy !== null || chosenSource === ''}>
-                {busy === 'restore' ? t('firstrun.restore.busy') : t('firstrun.restore.action')}
-              </button>
-              {/* F-06 (J7.2): the generation this install expects is named BEFORE the act, on demand. */}
-              <IconButton
-                icon="info"
-                small
-                context={
-                  expectedGeneration === null
-                    ? t('firstrun.restore.hint')
-                    : `${t('firstrun.restore.hint')} ${t('firstrun.restore.expects', { generation: String(expectedGeneration) })}`
-                }
-              />
-            </div>
           </form>
-        </section>
-      )}
 
-      {/* Door 3: adopt (D166 point 8). The host probes the file read-only, remembers it and restarts
-          onto it: no terminal, no command to copy. */}
-      {alt === 'adopt' && (
-        <section id="firstrun-adopt" className="firstrun-panel" aria-label={t('firstrun.adopt.label')}>
-          {adoptForm}
-        </section>
-      )}
+          {/* The rarer doors as icons, each named on hover, each opening its form in place beneath. */}
+          <div className="firstrun-alts">
+            <IconButton
+              icon="restore"
+              size={20}
+              name={t('firstrun.restore.label')}
+              context={t('firstrun.restore.context')}
+              aria-expanded={alt === 'restore'}
+              aria-controls="firstrun-restore"
+              className={alt === 'restore' ? 'is-on' : undefined}
+              onClick={() => toggle('restore')}
+            />
+            <IconButton
+              icon="folder"
+              size={20}
+              name={t('firstrun.adopt.label')}
+              context={t('firstrun.adopt.context')}
+              aria-expanded={alt === 'adopt'}
+              aria-controls="firstrun-adopt"
+              className={alt === 'adopt' ? 'is-on' : undefined}
+              onClick={() => toggle('adopt')}
+            />
+            {/* Pick C (Erste Schritte, 17.12.2026): the two other places the books can live, as icons beside the rarer doors. */}
+            {shape !== 'today' && (
+              <>
+                <IconButton
+                  icon="server"
+                  size={20}
+                  name={t('firstrun.server.label')}
+                  context={t('firstrun.server.context')}
+                  aria-expanded={alt === 'server'}
+                  aria-controls="firstrun-server"
+                  className={alt === 'server' ? 'is-on' : undefined}
+                  onClick={() => toggle('server')}
+                />
+                <IconButton
+                  icon="cloud"
+                  size={20}
+                  name={t('firstrun.cloud.label')}
+                  context={cloudLive ? t('firstrun.cloud.context_live') : t('firstrun.cloud.context_waitlist')}
+                  aria-expanded={alt === 'cloud'}
+                  aria-controls="firstrun-cloud"
+                  className={alt === 'cloud' ? 'is-on' : undefined}
+                  onClick={() => toggle('cloud')}
+                />
+              </>
+            )}
+            {/* F-05: a way to look first while nothing is provisioned; not a door of its own. */}
+            {!provisioned && (
+              <>
+                <span className="firstrun-alts-sep" aria-hidden="true" />
+                <Tooltip content={<span className="tooltip-context">{t('firstrun.demo.hint')}</span>}>
+                  <button type="button" className="btn btn--ghost btn--sm" disabled={busy !== null} onClick={() => void onDemo()}>
+                    {busy === 'demo' ? t('firstrun.demo.busy') : t('firstrun.demo.action')}
+                  </button>
+                </Tooltip>
+              </>
+            )}
+          </div>
 
-      <footer className="firstrun-foot">
-        <RuntimeLine />
-      </footer>
+          {alt === 'restore' && (
+            <section id="firstrun-restore" className="firstrun-panel" aria-label={t('firstrun.restore.label')}>
+              <form className="form-stack" onSubmit={onRestore}>
+                {restorable !== null && restorable.length > 0 && (
+                  <fieldset className="firstrun-picklist">
+                    <legend className="visually-hidden">{t('firstrun.restore.pick_label', { count: String(restorable.length) })}</legend>
+                    {/* D187: the ones this install can take first, then at most a few rows until "Alle zeigen";
+                        a bundle from another generation stays named and disabled, never hidden, and why it
+                        does not fit is one (i) under the list instead of a sentence on every row. */}
+                    {shownBackups.map((row) => (
+                      <label key={row.source} className={`firstrun-pick${row.compatible ? '' : ' firstrun-pick--incompatible'}`}>
+                        <input
+                          type="radio"
+                          name="firstrun-restore-pick"
+                          value={row.source}
+                          checked={picked === row.source && !otherPath}
+                          disabled={!row.compatible || busy !== null}
+                          onChange={() => {
+                            setPicked(row.source);
+                            setOtherPath(false);
+                          }}
+                        />
+                        <span className="firstrun-pick-text">
+                          <span className="firstrun-pick-main">
+                            {t('firstrun.restore.pick_row', {
+                              date: row.createdAt === '' ? '' : formatDate(row.createdAt),
+                              generation: String(row.schemaVersion),
+                              entries: String(row.entryCount),
+                            })}
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                    <label className="firstrun-pick">
+                      <input type="radio" name="firstrun-restore-pick" value="" checked={otherPath} disabled={busy !== null} onChange={() => setOtherPath(true)} />
+                      <span className="firstrun-pick-text">{t('firstrun.restore.pick_other')}</span>
+                    </label>
+                    <div className="firstrun-picklist-foot">
+                      {hiddenBackups > 0 && (
+                        <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAllBackups(true)}>
+                          {t('firstrun.restore.pick_more', { count: String(restorable.length) })}
+                        </button>
+                      )}
+                      {incompatibleGenerations.length > 0 && (
+                        <span className="firstrun-pick-note">
+                          {t('firstrun.restore.pick_incompatible_short')}
+                          <IconButton icon="info" small context={t('firstrun.restore.pick_incompatible', { generation: incompatibleGenerations.join(', ') })} />
+                        </span>
+                      )}
+                    </div>
+                  </fieldset>
+                )}
+                {(restorable === null || restorable.length === 0 || otherPath) && (
+                  <Field label={t('firstrun.restore.source_label')}>
+                    <input
+                      type="text"
+                      className="field"
+                      value={source}
+                      onChange={(e) => setSource(e.target.value)}
+                      placeholder={t('firstrun.restore.source_placeholder')}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </Field>
+                )}
+                <Field label={t('firstrun.restore.name_label')}>
+                  <input type="text" className="field" value={restoreName} onChange={(e) => setRestoreName(e.target.value)} placeholder={t('firstrun.restore.name_default')} autoComplete="off" />
+                </Field>
+                {verified !== null && (
+                  <p className="status-line status-ok" role="status">
+                    {verified}
+                  </p>
+                )}
+                <div className="form-actions">
+                  <button type="submit" className={`btn ${altPrimary ? 'btn--primary' : 'btn--secondary'}`} disabled={busy !== null || chosenSource === ''}>
+                    {busy === 'restore' ? t('firstrun.restore.busy') : t('firstrun.restore.action')}
+                  </button>
+                  {/* F-06 (J7.2): the generation this install expects is named BEFORE the act, on demand. */}
+                  <IconButton
+                    icon="info"
+                    small
+                    context={
+                      expectedGeneration === null
+                        ? t('firstrun.restore.hint')
+                        : `${t('firstrun.restore.hint')} ${t('firstrun.restore.expects', { generation: String(expectedGeneration) })}`
+                    }
+                  />
+                </div>
+              </form>
+            </section>
+          )}
+
+          {/* Door 3: adopt (D166 point 8). The host probes the file read-only, remembers it and restarts
+              onto it: no terminal, no command to copy. */}
+          {alt === 'adopt' && (
+            <section id="firstrun-adopt" className="firstrun-panel" aria-label={t('firstrun.adopt.label')}>
+              {adoptForm}
+            </section>
+          )}
+
+          {alt === 'server' && shape !== 'today' && (
+            <section id="firstrun-server" className="firstrun-panel" aria-label={t('firstrun.server.label')}>
+              <form
+                className="firstrun-door"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (serverHref !== null) window.open(serverHref, '_blank', 'noopener,noreferrer');
+                }}
+              >
+                <div className="firstrun-combo">
+                  <input
+                    type="text"
+                    inputMode="url"
+                    className="firstrun-combo-input"
+                    value={serverUrl}
+                    onChange={(e) => setServerUrl(e.target.value)}
+                    placeholder={t('firstrun.server.placeholder')}
+                    aria-label={t('firstrun.server.address_label')}
+                    autoComplete="url"
+                    spellCheck={false}
+                  />
+                  <button type="submit" className={`btn ${altPrimary ? 'btn--primary' : 'btn--secondary'}`} disabled={serverHref === null}>
+                    {t('firstrun.server.open')}
+                  </button>
+                </div>
+                <a className="btn btn--ghost btn--sm firstrun-door-link" href={SELF_HOST_GUIDE_URL} target="_blank" rel="noopener noreferrer">
+                  {t('firstrun.server.guide')}
+                </a>
+              </form>
+            </section>
+          )}
+
+          {alt === 'cloud' && shape !== 'today' && (
+            <section id="firstrun-cloud" className="firstrun-panel" aria-label={t('firstrun.cloud.label')}>
+              <div className="firstrun-door">
+                <a
+                  className={`btn ${altPrimary ? 'btn--primary' : 'btn--secondary'}`}
+                  href={cloudLive && CLOUD_SIGNIN_URL !== null ? CLOUD_SIGNIN_URL : CLOUD_WAITLIST_URL[locale === 'en' ? 'en' : 'de-CH']}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {cloudLive ? t('firstrun.cloud.signin') : t('firstrun.cloud.waitlist')}
+                </a>
+              </div>
+            </section>
+          )}
+
+          <footer className="firstrun-foot">
+            <RuntimeLine />
+          </footer>
+        </>
+      )}
     </section>
   );
 }

@@ -21,6 +21,7 @@ import Database from 'better-sqlite3';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { SCHEMA_GENERATION } from '../../dist/core/store/schema.js';
 import { DATA_MIGRATIONS } from '../../dist/core/store/migrations.js';
+import { registerAccessGate } from '../../dist/core/access/accessGate.js';
 
 const AT = '2026-11-24T00:00:00.000Z';
 const GEN = 29;
@@ -41,6 +42,7 @@ function makeOldFile() {
   const fresh = new SqliteStore({ location: file });
   fresh.close();
   const db = new Database(file);
+  registerAccessGate(db); // a raw connection to a store file: the access triggers call it
   const ws = db.prepare('INSERT INTO workspace (id, name, base_currency, fiscal_year_start, created_at) VALUES (?, ?, ?, ?, ?)');
   ws.run('ws_buy', 'Werkstatt Sonnenhalde GmbH', 'CHF', '01-01', AT);
   ws.run('ws_quiet', 'Atelier Birkenweg', 'CHF', '01-01', AT);
@@ -99,6 +101,7 @@ test('gen 29: a second run of the step changes nothing (idempotent)', () => {
     const store = new SqliteStore({ location: file });
     store.close();
     const db = new Database(file);
+    registerAccessGate(db); // a raw connection to a store file: the access triggers call it
     const before = JSON.stringify(db.prepare('SELECT * FROM workspace_setting ORDER BY workspace_id, key').all());
     const changes = db.prepare('SELECT COUNT(*) AS n FROM workspace_setting_change').get().n;
     DATA_MIGRATIONS.find((m) => m.generation === GEN).apply(db);

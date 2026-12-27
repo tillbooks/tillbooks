@@ -10,8 +10,11 @@ export {
   EXPENSE_CLAIM_SOURCE,
 } from './enums.js';
 
-export { upsertEmployee, getEmployee, listEmployees, archiveEmployee, normaliseAhv } from './employees.js';
+export { upsertEmployee, getEmployee, listEmployees, archiveEmployee, normaliseAhv, validPct } from './employees.js';
+export { getEmployments, setEmployments, employmentsOf, employmentsFrom } from './employments.js';
+export { jobSharesOf, shareOn, withShareOn } from './jobShares.js';
 export { recordAbsence, cancelAbsence, listAbsences, endAbsence } from './absences.js';
+export { settleDebt, prevalidateSettleDebt, debtsOf, debtOf, DEBT_WAYS } from './personDebts.js';
 export { payAdvance, employeeBalances, balancesFor, openAdvanceMinor } from './advances.js';
 export {
   exportClaims,
@@ -22,6 +25,8 @@ export {
   markExpenseLinesBilled,
   releaseExpenseLineBilling,
 } from './claimViews.js';
+export { openExpensesByClass, expenseClassOf, approvedExpenseRegulation } from './openByClass.js';
+export type { ExpenseClass } from './openByClass.js';
 export {
   createClaim,
   upsertLine,

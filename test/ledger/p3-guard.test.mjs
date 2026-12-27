@@ -15,6 +15,7 @@ test('P3 guard: the ledger exposes exactly its intended verbs, no raw writer', (
     // A02 §4b (D178 point 2): the Belegnummer inspection read. It writes nothing; numbers are assigned
     // only inside postEntry's own transaction, so no numbering writer is public either.
     'journalNumberingPlan',
+    'journalSummary',
     'listJournal',
     'postEntry',
     'reverseEntry',
@@ -37,6 +38,13 @@ test('P3 guard: the ledger exposes exactly its intended verbs, no raw writer', (
     // hands them over, `importMigration` delegates to `setOpeningBalances`, and neither touches
     // journal_entry / journal_line directly. `parseSwissAmount` writes nothing at all.
     'getOpeningBalances',
+    // US-A04.9: the half-typed position. These write the table `opening_draft` and no journal row; the booking stays above.
+    'getOpeningDraft',
+    'saveOpeningDraft',
+    'deleteOpeningDraft',
+    'prevalidateDeleteOpeningDraft',
+    // V1: a pure read, which openings stand on an account.
+    'liveOpeningsOn',
     'importMigration',
     'parseSwissAmount',
     // D158: the verb's own checks with nothing written, which the dial seam runs before it drafts an
@@ -54,6 +62,11 @@ test('P3 guard: the ledger exposes exactly its intended verbs, no raw writer', (
     // N01 US-N01.1: A04's id-first, workspace-fenced account resolver, read by the registry's input
     // boundary. A read: it writes nothing.
     'resolveAccountReference',
+    // D285 KR1 (US-A01.K28): the project of a line. `projectOfLine` and `previewProjectLinks` read; `runProjectLinks`
+    // inserts only into the insert-only `journal_line_project` side table and never writes journal_entry / journal_line.
+    'previewProjectLinks',
+    'projectOfLine',
+    'runProjectLinks',
   ].sort();
   const exportedFns = Object.keys(ledger)
     .filter((k) => typeof ledger[k] === 'function')

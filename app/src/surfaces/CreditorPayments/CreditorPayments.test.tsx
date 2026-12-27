@@ -203,7 +203,7 @@ describe('CreditorPayments, the five states', () => {
     await waitFor(() => expect(generate).not.toHaveProperty('disabled', true));
     await user.click(generate);
 
-    expect(await screen.findByText('Datei ist gültig')).toBeTruthy();
+    expect(await screen.findByText('Noch nicht bezahlt')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Datei herunterladen' })).toBeTruthy();
     // The no-channel floor: A33 does not exist in this codebase, so the note is always the manual one.
     expect(screen.getByText(/lade sie selbst in dein E-Banking hoch/)).toBeTruthy();
@@ -237,7 +237,7 @@ describe('CreditorPayments, the five states', () => {
     const generate = screen.getByRole('button', { name: 'pain.001 generieren' });
     await waitFor(() => expect(generate).not.toHaveProperty('disabled', true));
     await user.click(generate);
-    expect(await screen.findByText('Datei ist gültig')).toBeTruthy();
+    expect(await screen.findByText('Noch nicht bezahlt')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Datei herunterladen' })).toBeTruthy();
     expect(screen.getByText(/Der EBICS-Kanal ruft nur Kontoauszüge ab\. Lade diese Datei im eBanking deiner Bank hoch und gib die Zahlung dort frei/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /An Bank übertragen/ })).toBeNull();
@@ -268,12 +268,12 @@ describe('CreditorPayments, the five states', () => {
     const generate = screen.getByRole('button', { name: 'pain.001 generieren' });
     await waitFor(() => expect(generate).not.toHaveProperty('disabled', true));
     await user.click(generate);
-    expect(await screen.findByText('Datei ist gültig')).toBeTruthy();
+    expect(await screen.findByText('Noch nicht bezahlt')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /An Bank übertragen/ })).toBeNull();
     expect(screen.getByText(/lade sie selbst in dein E-Banking hoch/)).toBeTruthy();
   });
 
-  it('F-03 (J3.4), D152: SUGGESTS the bills due by the execution date, in one currency, ticks them only on the explicit act, and debits the account in that currency', async () => {
+  it('F-03 (J3.4), D152: SUGGESTS the bills due by the execution date, each currency with its own sum, ticks them only on the explicit act, and debits the account in that currency', async () => {
     const user = userEvent.setup();
     const today = new Date().toISOString().slice(0, 10);
     const dueChf = { ...PAYABLE_ITEM, billId: 'vb_due', vendorName: 'Fällig AG', dueDate: '2026-08-15' };
@@ -290,16 +290,18 @@ describe('CreditorPayments, the five states', () => {
     await screen.findByText('Fällig AG');
     // Nothing is ticked on load: the due bills are a suggestion line, not ticked boxes.
     for (const box of screen.getAllByRole('checkbox')) expect(box).not.toBeChecked();
-    expect(screen.getByText(/^Vorschlag: 1 Zahlung fällig bis \d\d\.\d\d\.\d{4}, CHF 1.081\.00\.$/)).toBeTruthy();
-    // The EUR bill is due earlier, but the books are kept in CHF and a CHF bill is due: the
-    // suggestion is CHF, taking it ticks only the due CHF bill, and the debit account is the CHF
-    // one (never the EUR account listed first).
+    expect(screen.getByText(/^Vorschlag: 2 Zahlungen fällig bis \d\d\.\d\d\.\d{4}, CHF 1.081\.00, EUR 1.081\.00\.$/)).toBeTruthy();
+    // Geld 3 (23.12.2026): the EUR bill is due too, so the proposal names it with its own sum and taking it
+    // ticks both; each currency debits its own account (never the EUR account listed first for CHF).
     await user.click(screen.getByRole('button', { name: 'Fällige auswählen' }));
     expect(screen.getByRole('checkbox', { name: /Fällig AG/ })).toBeChecked();
     // Once the person is choosing, the suggestion line goes.
     expect(screen.queryByRole('button', { name: 'Fällige auswählen' })).toBeNull();
-    expect(screen.getByRole('checkbox', { name: /Euro SARL/ })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Euro SARL/ })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: /Später GmbH/ })).not.toBeChecked();
+    expect(screen.getByLabelText('Belastungskonto CHF')).toHaveTextContent('Kantonalbank Kontokorrent');
+    expect(screen.getByLabelText('Belastungskonto EUR')).toHaveTextContent('Euro-Konto');
+    await user.click(screen.getByRole('checkbox', { name: /Euro SARL/ }));
     await waitFor(() => expect(screen.getByLabelText('Belastungskonto')).toHaveTextContent('Kantonalbank Kontokorrent'));
     // Untick the CHF bill and tick the EUR one: the debit account follows the currency.
     await user.click(screen.getByRole('checkbox', { name: /Fällig AG/ }));
@@ -357,7 +359,7 @@ describe('CreditorPayments, the five states', () => {
     await screen.findByText('Lieferant GmbH');
     await user.click(screen.getByRole('checkbox', { name: /Lieferant GmbH/ }));
     await user.click(screen.getByRole('button', { name: 'pain.001 generieren' }));
-    await screen.findByText('Datei ist gültig');
+    await screen.findByText('Noch nicht bezahlt');
 
     await user.click(screen.getByRole('button', { name: 'Als bezahlt markieren' }));
     // The confirm dialog demands its own explicit checkbox: the Mark-paid click alone posts nothing.
@@ -367,7 +369,7 @@ describe('CreditorPayments, the five states', () => {
     await user.click(screen.getByRole('checkbox', { name: /bestätige/ }));
     await user.click(confirmButton);
 
-    await waitFor(() => expect(screen.getByText('Bezahlt')).toBeTruthy());
+    expect(await screen.findByText(/^Bezahlt am \d\d\.\d\d\.\d{4}$/)).toBeTruthy();
   });
 });
 
@@ -478,6 +480,7 @@ describe('CreditorPayments, the A24 padlock (F5)', () => {
 describe('CreditorPayments: C3 provenance', () => {
   function generateWith(batch: Record<string, unknown>) {
     return transportFor({
+      list_payment_batches: ok({ batches: [batch], total: 1 }),
       create_payment_batch: ok({ batchId: 'pbatch_1', batch: BATCH_DRAFT }),
       generate_pain001: ok({
         batchId: 'pbatch_1',
@@ -500,8 +503,11 @@ describe('CreditorPayments: C3 provenance', () => {
     await screen.findByText('Lieferant GmbH');
     await user.click(screen.getByRole('checkbox', { name: /Lieferant GmbH/ }));
     await user.click(screen.getByRole('button', { name: 'pain.001 generieren' }));
-    await screen.findByText('Datei ist gültig');
-    expect(screen.getByText(/Erfasst durch m\.keller/)).toBeTruthy();
+    await screen.findByRole('link', { name: 'Datei herunterladen' });
+    // Who made it and when stands in the opened run, not on the line that says the file is ready.
+    expect(screen.queryByText(/Erfasst durch/)).toBeNull();
+    await user.click(await screen.findByRole('button', { name: /^Lauf vom/ }));
+    expect(await screen.findByText(/Erfasst durch m\.keller/)).toBeTruthy();
   });
 
   it('shows the neutral form and no fabricated name when the batch has no actor', async () => {
@@ -510,8 +516,9 @@ describe('CreditorPayments: C3 provenance', () => {
     await screen.findByText('Lieferant GmbH');
     await user.click(screen.getByRole('checkbox', { name: /Lieferant GmbH/ }));
     await user.click(screen.getByRole('button', { name: 'pain.001 generieren' }));
-    await screen.findByText('Datei ist gültig');
-    expect(screen.getByText(/^Erfasst,/)).toBeTruthy();
+    await screen.findByRole('link', { name: 'Datei herunterladen' });
+    await user.click(await screen.findByRole('button', { name: /^Lauf vom/ }));
+    expect(await screen.findByText(/^Erfasst,/)).toBeTruthy();
     expect(screen.queryByText(/Erfasst durch/)).toBeNull();
   });
 });

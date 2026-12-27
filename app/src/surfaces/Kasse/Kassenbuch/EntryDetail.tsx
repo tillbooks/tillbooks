@@ -7,13 +7,12 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 
 import { useI18n, formatMoney } from '../../../i18n';
-import { useClient } from '../../../lib/client-context';
 import { isErr, type Err } from '../../../lib/client';
+import { useOneWrite } from '../useOneWrite';
 import { useWorkspaceId } from '../../../app/workspace';
 import { CAP, useCapabilities } from '../../../lib/capabilities';
 import { refusalText } from '../../../components/states/refusalText';
 import { ArrowAnGlyph, WarnTriangleGlyph } from '../../../components/icons';
-import { newIdempotencyKey } from '../../Payments/amount';
 import type { CashBookRowDto, CashReasonDto } from './model';
 
 /** Where a row came from, in one word: booked here, a payment, a reversal, or another booking. */
@@ -44,11 +43,10 @@ export function EntryDetail({
   onChanged: () => void;
 }) {
   const { t } = useI18n();
-  const client = useClient();
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const { busy, send } = useOneWrite();
   const [error, setError] = useState<string | null>(null);
   // The full Text only when its row cut it (cognitive load: the open row never repeats the row it opens under).
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -62,13 +60,12 @@ export function EntryDetail({
   const amountMinor = isIn ? row.inMinor : row.outMinor;
   const counter = reasons.find((r) => r.code === row.reasonCode)?.counterAccountNumber ?? null;
   const [soll, haben] = isIn ? [cashAccount, counter] : [counter, cashAccount];
-  const canReverse = can(CAP.post) && !reversed && sourceWord(row) === 'manual';
+  const canReverse = can(CAP.post) && can(CAP.cancelBookings) && !reversed && sourceWord(row) === 'manual';
 
   const reverse = async () => {
     if (workspaceId === null) return;
-    setBusy(true);
-    const res = await client.call('reverse_entry', { workspaceId, entryId: row.entryId, idempotencyKey: newIdempotencyKey() });
-    setBusy(false);
+    const res = await send('reverse_entry', { workspaceId, entryId: row.entryId });
+    if (res === null) return;
     if (isErr(res.body)) {
       setError(refusalText(t, res.body as Err, { fallback: 'kasse.book.error.generic', fallbackParams: { code: String((res.body as { error?: unknown }).error ?? 'error') } }));
       return;

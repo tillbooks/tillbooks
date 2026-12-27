@@ -8,6 +8,7 @@
  * legal form (`cash.private_account.<legal form>`, ka-use-private); `transit` (Bareinzahlung Bank) books on the
  * transit account when `cash.deposit_via_transit` is on (ka-use-transit). §H-TENANT on every query.
  */
+import { FORMS_WITHOUT_OWNER } from '../../setup/enums.js';
 import type { WorkspaceContext } from '../../context.js';
 import { ok, err } from '../../result.js';
 import type { Result } from '../../result.js';
@@ -151,8 +152,10 @@ export function privateAccountNumber(ctx: WorkspaceContext): { number: string; l
   const row = ctx.store.db.prepare('SELECT legal_form FROM workspace WHERE id = ?').get(ctx.workspaceId) as
     | { legal_form: string | null }
     | undefined;
-  const legalForm = row?.legal_form === 'gmbh' || row?.legal_form === 'ag' ? row.legal_form : 'einzelfirma';
-  return { number: getSetting<string>(ctx, `cash.private_account.${legalForm}`).trim(), legalForm };
+  const form = row?.legal_form ?? null;
+  // A Genossenschaft, a Verein and a Stiftung have no owner, so their one setting starts empty and the Grund asks for it.
+  const key = form !== null && FORMS_WITHOUT_OWNER.has(form) ? 'without_owner' : form === 'gmbh' || form === 'ag' ? form : 'einzelfirma';
+  return { number: getSetting<string>(ctx, `cash.private_account.${key}`).trim(), legalForm: form ?? 'einzelfirma' };
 }
 
 export interface SetReasonInput {

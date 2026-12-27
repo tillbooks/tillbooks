@@ -94,13 +94,36 @@ function renderSurface(canned: Canned, workspaceId: string | null = 'ws_test') {
 }
 
 describe('AssetReports', () => {
+  it('without the right it shows the padlock, not a red error', async () => {
+    renderSurface({ asset_register_report: { status: 403, body: { ok: false, error: 'permission_denied', capability: 'read_master_data' } } });
+    expect(await screen.findByRole('note')).toHaveTextContent('Dafür brauchst du das Recht «Stammdaten lesen».');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('renders the Register tab by default with rows and a totals footer', async () => {
     renderSurface({ asset_register_report: registerReport });
     expect(await screen.findByText(/FA-0001/)).toBeInTheDocument();
     expect(screen.getByText('CNC Fräse')).toBeInTheDocument();
     // The NBV appears in the row and again in the totals footer.
-    expect(screen.getAllByText("CHF 11'000.00").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("11'000.00").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText(de.assets.reports.status.active)).toBeInTheDocument();
+  });
+
+  it('keeps the engine total while every row shows, and says the sum of the rows shown once a column is filtered', async () => {
+    const user = userEvent.setup();
+    const row = (id: string, number: string, categoryCode: string, nbv: number) => ({ id, number, name: number, categoryCode, status: 'active', acquisitionCostRappen: nbv, accumulatedDeprRappen: 0, netBookValueRappen: nbv });
+    renderSurface({
+      asset_register_report: ok({ rows: [row('a1', 'FA-0001', 'MACH', 100_000), row('a2', 'FA-0002', 'IT', 250_000)], totals: { count: 2, costRappen: 350_000, accumRappen: 0, nbvRappen: 350_000 } }),
+    });
+    await screen.findAllByText('FA-0001');
+    expect(screen.getAllByText("3'500.00").length).toBe(2);
+    expect(screen.getByText(de.assets.reports.register.totals.replace('{count}', '2'))).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: new RegExp(`^${de.assets.reports.register.col.nbv}`) }));
+    expect(screen.getAllByRole('rowheader')[0]).toHaveTextContent('FA-0001');
+    await user.click(screen.getByRole('button', { name: `Filter ${de.assets.reports.register.col.category}` }));
+    await user.type(await screen.findByRole('textbox', { name: new RegExp(de.assets.reports.register.col.category) }), 'IT');
+    expect(screen.queryByText(de.assets.reports.register.totals.replace('{count}', '2'))).toBeNull();
+    expect(await screen.findByText('Total, 1 von 2')).toBeInTheDocument();
   });
 
   it('loads the Disposals report when its tab is selected and shows the gain', async () => {
@@ -110,7 +133,7 @@ describe('AssetReports', () => {
     await user.click(screen.getByRole('tab', { name: de.assets.reports.tab.disposals }));
     expect(await screen.findByText(/FA-0002/)).toBeInTheDocument();
     // The gain is proceeds above book value: it shows in the row and again in the totals net cell.
-    expect(screen.getAllByText("CHF 1'000.00").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("1'000.00").length).toBeGreaterThanOrEqual(2);
   });
 
   it('loads the Forecast report and surfaces the production-data warning', async () => {

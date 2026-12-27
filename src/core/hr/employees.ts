@@ -12,12 +12,18 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { requireString, optionalDate, optionalText, optionalId } from '../ledger/inputGuards.js';
+import { requireString, optionalDate, optionalText, optionalId, isCalendarDate } from '../ledger/inputGuards.js';
 import { createContact } from '../sales/contact.js';
 import { getSetting } from '../settings/settings.js';
 import { applySavedView } from '../customization/views.js';
 import { readEmployeeRow, employeeEcho, holds } from './reads.js';
+import { AHV_NUMBER_RIGHT } from './enums.js';
+import { widensList } from '../access/recordReaders.js';
 import { balancesFor } from './advances.js';
+import { EMPLOYMENT_CHANGES, addEntry, changeProblem, employmentEcho, employmentsOf, isEmploymentChange, unfit } from './employments.js';
+import type { EmploymentChange } from './employments.js';
+import { addJobShare, jobSharesOf, shareChange, withShareOn } from './jobShares.js';
+import type { JobShareChange } from './jobShares.js';
 import type { EmployeeRow } from './reads.js';
 
 export interface EmployeeInput {
@@ -28,8 +34,12 @@ export interface EmployeeInput {
   lastName?: string;
   ahvNr?: string | null;
   employmentPct?: number;
+  /** The day a new `employmentPct` counts from, or `start`: it was never otherwise (`jobShares.ts`). Without it `hr.job_share_change` says. */
+  employmentPctFrom?: string;
   startsOn?: string;
   endsOn?: string | null;
+  /** What a change of startsOn or endsOn means (Q04 L5, `employments.ts`), where the dates alone do not say it. */
+  employmentChange?: EmploymentChange;
   /** sp-emp-contact (D240, a Fix row): make a vendor contact named after the person and link it. */
   createContact?: boolean;
   /** sp-rep-approver (D240): the member who approves this person's claims (a Pendenz goes to them). */
@@ -59,8 +69,9 @@ export interface EmployeeUpsertInput {
   idempotencyKey: string;
 }
 
-function validPct(v: unknown): v is number {
-  return Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= 100;
+/** A job share: 1 to 100 percent with at most two decimals (62.5). Every way into the book asks here. */
+export function validPct(v: unknown): v is number {
+  return typeof v === 'number' && v >= 1 && v <= 100 && Number(v.toFixed(2)) === v;
 }
 
 /** §H-TENANT: a contact named as a link must belong to THIS workspace, else the link is refused. */
@@ -71,10 +82,30 @@ function contactExists(ctx: WorkspaceContext, contactId: string): boolean {
   return row !== undefined;
 }
 
+/**
+ * The whole verb runs under the write lock (`tx`): the record is read, judged and written as one act. Read before the
+ * lock, a change another process commits in between would be written over in silence, or put back (critic, slice A F2).
+ * A refusal returns before anything is written, or rolls back what was (`Refused`), so nothing is kept or remembered.
+ */
 export function upsertEmployee(ctx: WorkspaceContext, input: EmployeeUpsertInput): Result {
   const capable = ctx.capabilities.assert('hr.manage');
   if (!capable.ok) return capable;
+  try {
+    return ctx.store.tx(() => upsertUnderLock(ctx, input));
+  } catch (e) {
+    if (e instanceof Refused) return e.result;
+    throw e;
+  }
+}
 
+/** An inner verb refused after the writing began: everything is taken back and its answer is given, under the same key again if need be. */
+class Refused extends Error {
+  constructor(readonly result: Result) {
+    super('employee_refused');
+  }
+}
+
+function upsertUnderLock(ctx: WorkspaceContext, input: EmployeeUpsertInput): Result {
   const guard = requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
   const emp = input.employee ?? {};
@@ -83,8 +114,8 @@ export function upsertEmployee(ctx: WorkspaceContext, input: EmployeeUpsertInput
   // `hr.sensitive` is refused outright, never written-then-rejected.
   const writingAhv = emp.ahvNr !== undefined && emp.ahvNr !== null && emp.ahvNr !== '';
   if (writingAhv) {
-    const sensitive = ctx.capabilities.assert('hr.sensitive');
-    if (!sensitive.ok) return err('forbidden', { field: 'ahvNr', capability: 'hr.sensitive' });
+    const sensitive = ctx.capabilities.assert(AHV_NUMBER_RIGHT);
+    if (!sensitive.ok) return err('forbidden', { field: 'ahvNr', capability: AHV_NUMBER_RIGHT });
   }
 
   // sp-emp-ahv-check (D240, `hr.ahv_check` refuse): a mistyped number is refused; `off` keeps it as typed.
@@ -97,6 +128,11 @@ export function upsertEmployee(ctx: WorkspaceContext, input: EmployeeUpsertInput
     ahvValue = checked ?? String(emp.ahvNr);
   }
 
+  // A repeated call gets its first answer, whatever the record says by now.
+  const scopedKey = JSON.stringify(['hr_employee_upsert', input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'hr_employee_upsert');
+  if (replayed !== undefined) return replayed;
+
   const existing = emp.id !== undefined ? readEmployeeRow(ctx, emp.id) : undefined;
   if (emp.id !== undefined && existing === undefined) {
     return err('not_found', { employeeId: emp.id });
@@ -105,8 +141,17 @@ export function upsertEmployee(ctx: WorkspaceContext, input: EmployeeUpsertInput
   const firstName = emp.firstName ?? existing?.first_name;
   const lastName = emp.lastName ?? existing?.last_name;
   const pct = emp.employmentPct ?? existing?.employment_pct;
-  const startsOn = emp.startsOn ?? existing?.starts_on;
-  const endsOn = emp.endsOn !== undefined ? emp.endsOn : (existing?.ends_on ?? null);
+  const change = emp.employmentChange;
+  if (change !== undefined && !isEmploymentChange(change)) {
+    return err('invalid_input', { field: 'employmentChange', allowed: [...EMPLOYMENT_CHANGES] });
+  }
+  // A date left out keeps what stands. Two words say it themselves: `called_off` brings back the dates of the employment
+  // before, and a `new` employment has no last day until one is given.
+  const standing = existing !== undefined && change !== undefined ? employmentsOf(ctx, existing) : undefined;
+  const before = change === 'called_off' ? standing?.known[standing.known.length - 2] : undefined;
+  const startsOn = emp.startsOn ?? before?.startsOn ?? existing?.starts_on;
+  const leftOut = before !== undefined ? before.endsOn : change === 'new' ? null : (existing?.ends_on ?? null);
+  const endsOn = emp.endsOn !== undefined ? emp.endsOn : leftOut;
 
   const shapeGuard =
     requireString(firstName, 'firstName') ??
@@ -118,6 +163,12 @@ export function upsertEmployee(ctx: WorkspaceContext, input: EmployeeUpsertInput
     optionalId(emp.contactId ?? undefined, 'contactId');
   if (shapeGuard) return shapeGuard;
   if (!validPct(pct)) return err('invalid_pct', { field: 'employmentPct', value: pct });
+  const pctFrom = emp.employmentPctFrom;
+  if (pctFrom !== undefined) {
+    if (pctFrom !== 'start' && !isCalendarDate(pctFrom)) return err('invalid_input', { field: 'employmentPctFrom', reason: 'a day, YYYY-MM-DD, or start' });
+    if (emp.employmentPct === undefined) return err('invalid_input', { field: 'employmentPctFrom', reason: 'the day a new employmentPct counts from: give both' });
+    if (existing === undefined && pctFrom !== 'start') return err('invalid_input', { field: 'employmentPctFrom', reason: 'the first job share of a person counts from the start' });
+  }
   if (endsOn !== null && typeof endsOn === 'string' && (startsOn as string) > endsOn) {
     return err('invalid_dates', { startsOn, endsOn });
   }
@@ -150,10 +201,6 @@ export function upsertEmployee(ctx: WorkspaceContext, input: EmployeeUpsertInput
     }
   }
 
-  const scopedKey = JSON.stringify(['hr_employee_upsert', input.idempotencyKey]);
-  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'hr_employee_upsert');
-  if (replayed !== undefined) return replayed;
-
   // A create must not reuse a key that already minted a DIFFERENT employee (the A17 holder check).
   if (existing === undefined) {
     const holder = ctx.store.db
@@ -162,6 +209,22 @@ export function upsertEmployee(ctx: WorkspaceContext, input: EmployeeUpsertInput
     if (holder !== undefined) {
       return err('idempotency_key_conflict', { idempotencyKey: input.idempotencyKey, employeeId: holder.id });
     }
+  }
+
+  // Q04 L5: the word is judged before anything is written.
+  // While a question is open a change waits, also with a word: only the whole list answers.
+  const dates = { startsOn: startsOn as string, endsOn };
+  const datesMove = existing !== undefined && (dates.startsOn !== existing.starts_on || dates.endsOn !== existing.ends_on);
+  if (change !== undefined) {
+    if (standing === undefined) return unfit(change, dates, 'no_employment_yet', []);
+    if (!datesMove) return unfit(change, dates, 'dates_unchanged', standing.known);
+    const problem = standing.employments === null ? null : changeProblem(standing.known, dates, change);
+    if (problem !== null) return unfit(change, dates, problem, standing.known);
+  }
+
+  const share = existing === undefined || emp.employmentPct === undefined ? null : shareChange(ctx, existing, pct, pctFrom, getSetting<JobShareChange>(ctx, 'hr.job_share_change'));
+  if (share === 'day_missing') {
+    return err('job_share_day_missing', { field: 'employmentPctFrom', setting: 'hr.job_share_change', hint: 'say from which day the new job share counts, or start if it was never otherwise' });
   }
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'hr_employee_upsert', () => {
@@ -173,7 +236,7 @@ export function upsertEmployee(ctx: WorkspaceContext, input: EmployeeUpsertInput
       const made = ctx.store.innerWrite('hr_employee_upsert', () =>
         createContact(ctx, { partyRole: 'vendor', name: `${firstName as string} ${lastName as string}`.trim(), idempotencyKey: `${input.idempotencyKey}:contact` }),
       );
-      if (!made.ok) return made;
+      if (!made.ok) throw new Refused(made);
       madeContactId = (made as unknown as { contact: { id: string } }).contact.id;
     }
     const contactFor = (fallback: string | null): string | null => (madeContactId !== null ? madeContactId : emp.contactId !== undefined ? emp.contactId : fallback);
@@ -207,10 +270,14 @@ export function upsertEmployee(ctx: WorkspaceContext, input: EmployeeUpsertInput
           emp.defaultCostCenterId ?? null,
           emp.defaultProjectId ?? null,
         );
+      addEntry(ctx, id, dates);
+      addJobShare(ctx, id, { from: null, pct });
       ctx.audit.record({ entityKind: 'employee', entityId: id, action: 'create', actor: ctx.actor, at: now });
       return ok({ employeeId: id, employee: employeeEcho(readEmployeeRow(ctx, id) as EmployeeRow, writingAhv) });
     }
 
+    if (datesMove) addEntry(ctx, existing, { ...dates, change: change ?? null });
+    for (const row of share?.rows ?? []) addJobShare(ctx, existing.id, row);
     // An update never clears the AHV number implicitly: it is written only when the caller supplied a
     // non-empty one under `hr.sensitive`, and otherwise the stored value is kept verbatim.
     ctx.store.db
@@ -227,7 +294,7 @@ export function upsertEmployee(ctx: WorkspaceContext, input: EmployeeUpsertInput
         firstName,
         lastName,
         writingAhv ? ahvValue : existing.ahv_nr,
-        pct,
+        withShareOn(ctx, [existing])[0]!.employment_pct,
         startsOn,
         endsOn,
         now,
@@ -238,7 +305,13 @@ export function upsertEmployee(ctx: WorkspaceContext, input: EmployeeUpsertInput
         existing.id,
       );
     ctx.audit.record({ entityKind: 'employee', entityId: existing.id, action: 'update', actor: ctx.actor, at: now });
-    return ok({ employeeId: existing.id, employee: employeeEcho(readEmployeeRow(ctx, existing.id) as EmployeeRow, writingAhv) });
+    const written = readEmployeeRow(ctx, existing.id) as EmployeeRow;
+    return ok({
+      employeeId: existing.id,
+      employee: employeeEcho(written, writingAhv),
+      ...(datesMove ? { employment: employmentEcho(ctx, written) } : {}),
+      ...(share !== null ? { jobShare: { ...share.said, before: share.before }, jobShares: jobSharesOf(ctx, [written]).get(written.id) } : {}),
+    });
   });
 }
 
@@ -249,7 +322,7 @@ export interface EmployeeGetInput {
 
 /** The AHV number is revealed only when the caller ASKS for it and HOLDS `hr.sensitive`. */
 function revealAhv(ctx: WorkspaceContext, includeSensitive: boolean | undefined): boolean {
-  return includeSensitive === true && holds(ctx, 'hr.sensitive');
+  return includeSensitive === true && holds(ctx, AHV_NUMBER_RIGHT);
 }
 
 export function getEmployee(ctx: WorkspaceContext, input: EmployeeGetInput): Result {
@@ -257,7 +330,7 @@ export function getEmployee(ctx: WorkspaceContext, input: EmployeeGetInput): Res
   if (guard) return guard;
   const row = readEmployeeRow(ctx, input.employeeId);
   if (row === undefined) return err('not_found', { employeeId: input.employeeId });
-  return ok({ employee: employeeEcho(row, revealAhv(ctx, input.includeSensitive)) });
+  return ok({ employee: employeeEcho(row, revealAhv(ctx, input.includeSensitive)), jobShares: jobSharesOf(ctx, [row]).get(row.id) });
 }
 
 export interface EmployeeListInput {
@@ -277,16 +350,17 @@ export function listEmployees(ctx: WorkspaceContext, input: EmployeeListInput): 
   if (!viewed.ok) return viewed;
   const f = viewed.filter as { includeArchived?: boolean };
   const reveal = revealAhv(ctx, input.includeSensitive);
-  const rows = ctx.store.db
+  const stored = ctx.store.db
     .prepare(
       `SELECT * FROM employee WHERE workspace_id = ?
         ${f.includeArchived ? '' : 'AND archived = 0'}
         ORDER BY last_name, first_name`,
     )
     .all(ctx.workspaceId) as EmployeeRow[];
+  const rows = withShareOn(ctx, stored);
   // sp-emp-columns (D240): the contact's name and what the person is still owed, beside each row. The owed
   // figure is a money read, so only a caller who may see colleagues' claims gets it (hr.manage, spesen.approve).
-  const showOwed = holds(ctx, 'hr.manage') || holds(ctx, 'spesen.approve');
+  const showOwed = widensList(ctx, 'expense_claim');
   const owed = showOwed ? balancesFor(ctx, rows.map((r) => r.id)) : new Map();
   const contactName = ctx.store.db.prepare('SELECT name FROM contact WHERE workspace_id = ? AND id = ?');
   return ok({

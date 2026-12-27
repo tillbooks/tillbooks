@@ -115,6 +115,7 @@
   display: inline-flex;
 }
 
+.uebersicht-sugg__list[data-open-line='compact'] .pl-departs,
 .uebersicht-sugg__list[data-open-line='compact'] .pl-stateline,
 .uebersicht-sugg__list[data-open-line='compact'] .pl-open {
   padding-left: 0;
@@ -363,7 +364,6 @@
 }
 
 .uebersicht-sugg__gfold:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
 }
 
@@ -691,7 +691,7 @@
     flex-wrap: nowrap;
   }
 
-  .uebersicht-sugg .bz-oneline > :not(.bz-oneline__text) {
+  .uebersicht-sugg .bz-oneline > :not(.bz-oneline__text, .bz-oneline__read) {
     flex-shrink: 0;
   }
 }
@@ -811,7 +811,6 @@
 }
 
 .uebersicht-vat-agent__item:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
 }
 
@@ -824,4 +823,10 @@
 
 .uebersicht-vat-agent__acc {
   color: var(--t-text-dim);
+}
+
+/* Pick u4: the sum on the line that confirms a group approval. */
+.uebersicht-sugg__donesum {
+  margin-inline-start: var(--t-space-1);
+  white-space: nowrap;
 }

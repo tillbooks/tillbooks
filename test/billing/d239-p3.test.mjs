@@ -96,6 +96,8 @@ test('pj-exp-rebill: a mark-up rounds once; kilometres bill units x price; a pas
     f.add('km', { cost: 5600, qty: 80000, unit: 70, description: 'Fahrt Baustelle' });
     f.add('fee', { cost: 1500, pass: true, description: 'Gebühr Bauamt' });
     w.store.db.prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'billing.expense_markup_percent', '10', '2026-07-16T09:00:00.000Z', 'user_1')").run(w.workspaceId);
+    // 80 km at 70 + 10 % = 77: 6160.
+    assert.equal(w.call('billing_unbilled_preview', { contactId: w.contactId }).expenses.find((x) => x.id === 'km').priceMinor, 6160);
     const b = w.call('billing_generate_invoice', { contactId: w.contactId, selection: 'all_open', idempotencyKey: key('b') });
     assert.equal(b.ok, true, JSON.stringify(b));
     const lines = linesOf(w, b.invoiceId);

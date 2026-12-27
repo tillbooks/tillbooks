@@ -39,13 +39,19 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { cancelRefused } from '../access/secondPerson.js';
+import { isPrepaymentInvoice, notPrepaymentInvoice } from '../purchase/setOffCosts.js';
 import { ok, err } from '../result.js';
-import type { Result } from '../result.js';
+import type { Err, Result } from '../result.js';
+import { isCalendarDate } from '../instance/dates.js';
 import { runTx } from '../purchase/poShared.js';
 import { inventoryMove } from '../inventory/movement.js';
 import { itemBookValueMinor } from '../inventory/valuationPolicy.js';
-import { postEntryInternalChecked } from '../ledger/innerPosting.js';
-import { getEntry } from '../ledger/reads.js';
+import { accountStillInUse, INVENTORY_CONTROL_ACCOUNT_SETTING, stockAccountBySetting, stockAccountNumber } from '../inventory/stockAccount.js';
+import { askOldWriteDownsFrom } from '../inventory/writedownQuestion.js';
+import { readEntry } from '../ledger/reads.js';
+import { accountsNamed, cutEnds } from '../accounts/number.js';
+import type { NamedAccount } from '../accounts/number.js';
 import { getSetting } from '../settings/settings.js';
 import { resolveContactRef } from '../sales/contact.js';
 import { methodOn } from '../vat/saldoGenerations.js';
@@ -53,6 +59,8 @@ import { baseCurrencyOf } from '../fx/rates.js';
 import { allocate, hasMeasure, isAllocationMethod, isComponentType } from './landedCostAllocator.js';
 import type { AllocationMethod, AllocatorTarget, AllocationPreview } from './landedCostAllocator.js';
 import { bookThisYear, bookToday } from '../time/day.js';
+import { nextInSeries } from './yearSeries.js';
+import { postEventInternalChecked } from '../ledger/postingRules/door.js';
 
 const WRITE_CAP = 'procurement.landed_cost';
 const READ_CAP = 'read_master_data';
@@ -249,11 +257,8 @@ function voucherPayload(ctx: WorkspaceContext, id: string): Record<string, unkno
 function nextNumber(ctx: WorkspaceContext, now: string): string {
   const year = bookThisYear(ctx, now);
   const prefix = `LC-${year}-`;
-  const row = ctx.store.db
-    .prepare('SELECT number FROM landed_cost_voucher WHERE workspace_id = ? AND number LIKE ? ORDER BY number DESC LIMIT 1')
-    .get(ctx.workspaceId, `${prefix}%`) as { number: string } | undefined;
-  const last = row === undefined ? 0 : Number.parseInt(row.number.slice(prefix.length), 10);
-  return `${prefix}${String(last + 1).padStart(4, '0')}`;
+  // K0 fix-number-max: the numeric maximum of the sequence part, never the text order (GR-2026-9999 < GR-2026-10000).
+  return nextInSeries(ctx, 'landed_cost_voucher', prefix);
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -352,14 +357,46 @@ function judgeImportVat(
   return { isImportVat: true, capitalisableMinor: line.amountMinor, deductibleShareBp: 0, vatMethod: method };
 }
 
-/** D236 ek-lc-variance: the workspace's fallback variance account (`landed_costs.variance_account`), or null. */
+/** D236 ek-lc-variance: the workspace's fallback variance account (`landed_costs.variance_account`), or null. Two that look alike are none, and the confirm names both. */
 function settingVarianceAccountId(ctx: WorkspaceContext): string | null {
-  const number = getSetting<string>(ctx, 'landed_costs.variance_account').trim();
-  if (number === '') return null;
-  const row = ctx.store.db
-    .prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?')
-    .get(ctx.workspaceId, number) as { id: string } | undefined;
-  return row?.id ?? null;
+  const named = varianceAccountsNamed(ctx);
+  return named.length === 1 ? (named[0] as NamedAccount).id : null;
+}
+
+/** The accounts the setting names, found the way the chart finds them. */
+function varianceAccountsNamed(ctx: WorkspaceContext): NamedAccount[] {
+  const number = cutEnds(getSetting<string>(ctx, 'landed_costs.variance_account'));
+  return number === '' ? [] : accountsNamed(ctx, number);
+}
+
+/**
+ * The one account a voucher may put its freight on: the stock account the setting `inventory.control_account` names, the one
+ * J06 values (owner, 23.12.2026: refuse any other). Freight on a second account stands in the books beside the stock value
+ * that holds it already, and it leaves the book with several stock accounts, which gets no valuation run any more, not even
+ * after the voucher is taken back (J06 §12, the gate).
+ *
+ * The setting itself may name the wrong account: a run or freight of TILL stands on the one the book can be valued on, and
+ * freight here would be the first booking that makes them two. Then the voucher waits until a person has named that account or
+ * taken what stands there back. The setting does not move away from such an account (`stockAccountMove`), so this is a book of an
+ * older version, a run with an account of its own, or a draft that waited.
+ */
+function freightAccount(ctx: WorkspaceContext, given: string | undefined): { ok: true; accountId: string } | Err {
+  const setting = INVENTORY_CONTROL_ACCOUNT_SETTING;
+  const { accountId, alike } = stockAccountBySetting(ctx);
+  if (accountId === null) {
+    return err('needs_inventory_accounts', { accounts: [stockAccountNumber(ctx)], stockAccountNumber: stockAccountNumber(ctx), setting, ...(alike === null ? {} : { looksAlike: alike }) });
+  }
+  const other = accountStillInUse(ctx, accountId);
+  if (other !== null) return err('setting_names_other_account', { setting, stockAccountNumber: stockAccountNumber(ctx), settingShouldName: other.account, closed: other.closed });
+  if (given !== undefined && given !== accountId) {
+    return err('not_the_stock_account', { field: 'inventoryAccountId', accountNumber: numberOf(ctx, given), stockAccountNumber: stockAccountNumber(ctx), setting });
+  }
+  return { ok: true, accountId };
+}
+
+function numberOf(ctx: WorkspaceContext, accountId: string): string | null {
+  const row = ctx.store.db.prepare('SELECT number FROM account WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, accountId) as { number: string } | undefined;
+  return row?.number ?? null;
 }
 
 /** D236 ek-lc-default-method: the split for a voucher that names none (`landed_costs.default_method.<type>`). */
@@ -462,9 +499,11 @@ export function landedCostVoucherCreate(ctx: WorkspaceContext, input: VoucherCre
   if (new Set(input.targetGrLineIds).size !== input.targetGrLineIds.length) {
     return err('invalid_input', { field: 'targetGrLineIds', reason: 'duplicate' });
   }
-  if (typeof input.inventoryAccountId !== 'string' || !accountExists(ctx, input.inventoryAccountId)) {
+  if (input.inventoryAccountId !== undefined && (typeof input.inventoryAccountId !== 'string' || !accountExists(ctx, input.inventoryAccountId))) {
     return err('invalid_reference', { field: 'inventoryAccountId' });
   }
+  const inventoryAccount = freightAccount(ctx, input.inventoryAccountId);
+  if (!inventoryAccount.ok) return inventoryAccount;
   if (typeof input.clearingAccountId !== 'string' || !accountExists(ctx, input.clearingAccountId)) {
     return err('invalid_reference', { field: 'clearingAccountId' });
   }
@@ -525,6 +564,8 @@ export function landedCostVoucherCreate(ctx: WorkspaceContext, input: VoucherCre
       : undefined;
     if (bill === undefined) return err('invalid_reference', { field: 'sourceBillIds', vendorBillId: billId });
     if (bill.status !== 'posted') return err('invalid_reference', { field: 'sourceBillIds', vendorBillId: bill.id, reason: 'bill_not_posted', status: bill.status });
+    // A47: paid in advance is no freight or duty yet; the final bill is.
+    if (isPrepaymentInvoice(ctx, bill.id)) return err('invalid_reference', { field: 'sourceBillIds', vendorBillId: bill.id, reason: 'an Anzahlungsrechnung' });
     // US-C00.8: a posted bill's supplier is frozen while a merge moves the party, so the default vendor a new
     // voucher line takes is the bill supplier's SURVIVOR, never a merged-away tombstone.
     billVendorId ??= resolveContactRef(ctx, bill.contact_id)?.id ?? bill.contact_id;
@@ -588,13 +629,17 @@ export function landedCostVoucherCreate(ctx: WorkspaceContext, input: VoucherCre
     if (typeof grLineId !== 'string' || grLineId.length === 0) return err('invalid_input', { field: 'targetGrLineIds' });
     const line = ctx.store.db
       .prepare(
-        `SELECT l.id AS id, l.item_id AS item_id, l.qty AS qty, l.unit_cost_rappen AS unit_cost, l.location_id AS location_id,
+        // The quantity is the MAIN units the receipt booked (its movement), never the cartons of the order line: a split
+        // by quantity, a weight per piece and the cost per piece all count in it. The value is the line's exact one.
+        `SELECT l.id AS id, l.item_id AS item_id, COALESCE(m.qty, l.qty) AS qty,
+                COALESCE(l.value_rappen, l.qty * l.unit_cost_rappen) AS value, l.location_id AS location_id,
                 l.movement_id AS movement_id, l.reversal_trail_line_id AS reversal_trail_line_id, d.status AS status
            FROM goods_receipt_doc_line l JOIN goods_receipt_doc d ON d.id = l.gr_id AND d.workspace_id = l.workspace_id
+           LEFT JOIN stock_movement m ON m.id = l.movement_id AND m.workspace_id = l.workspace_id
           WHERE l.workspace_id = ? AND l.id = ?`,
       )
       .get(ctx.workspaceId, grLineId) as
-      | { id: string; item_id: string | null; qty: number; unit_cost: number; location_id: string | null; movement_id: string | null; reversal_trail_line_id: string | null; status: string }
+      | { id: string; item_id: string | null; qty: number; value: number; location_id: string | null; movement_id: string | null; reversal_trail_line_id: string | null; status: string }
       | undefined;
     if (line === undefined) return err('invalid_reference', { goodsReceiptLineId: grLineId });
     if (line.status !== 'posted' || line.reversal_trail_line_id !== null) return err('invalid_reference', { goodsReceiptLineId: grLineId, reason: 'receipt_not_posted' });
@@ -613,7 +658,7 @@ export function landedCostVoucherCreate(ctx: WorkspaceContext, input: VoucherCre
       movementId: line.movement_id,
       locationId: line.location_id,
       qty: line.qty,
-      valueMinor: line.qty * line.unit_cost,
+      valueMinor: line.value,
       weight: weight !== null && Number.isFinite(weight) ? Math.trunc(weight) : null,
       volume: volume !== null && Number.isFinite(volume) ? Math.trunc(volume) : null,
     });
@@ -628,6 +673,7 @@ export function landedCostVoucherCreate(ctx: WorkspaceContext, input: VoucherCre
   const evvDocumentId = typeof input.evvDocumentId === 'string' && input.evvDocumentId.length > 0 ? input.evvDocumentId : null;
 
   return runTx(ctx, 'landed_cost_voucher_create', input.idempotencyKey, () => {
+    if (!isCalendarDate(effectiveDate)) return err('invalid_input', { field: 'effectiveDate' });
     const voucherId = ctx.ids.next('lcv');
     const now = at;
     ctx.store.db
@@ -649,7 +695,7 @@ export function landedCostVoucherCreate(ctx: WorkspaceContext, input: VoucherCre
         totalBase,
         method,
         sourceBillIds.length > 0 ? JSON.stringify(sourceBillIds) : null,
-        input.inventoryAccountId,
+        inventoryAccount.accountId,
         input.clearingAccountId,
         varianceAccountId,
         variancePolicy,
@@ -759,6 +805,9 @@ export interface AllocateConfirmInput {
  * era may not be confirmed on a date another era governs (ek-lc-import-vat).
  */
 function confirmGuards(ctx: WorkspaceContext, v: VoucherRow, targets: TargetRow[], effectiveDate: string): Result | null {
+  // The setting may have changed since the draft, and a draft of an older version may name any account.
+  const inventoryAccount = freightAccount(ctx, v.inventory_account_id);
+  if (!inventoryAccount.ok) return inventoryAccount;
   for (const t of targets) {
     const line = ctx.store.db
       .prepare(
@@ -798,7 +847,7 @@ export function landedCostAllocateConfirm(ctx: WorkspaceContext, input: Allocate
     const method = input.method ?? v.allocation_method;
     if (!isAllocationMethod(method)) return err('invalid_input', { field: 'method' });
     const effectiveDate = (input.effectiveDate ?? v.effective_date).slice(0, 10);
-    if (!DATE_RE.test(effectiveDate)) return err('invalid_input', { field: 'effectiveDate' });
+    if (!isCalendarDate(effectiveDate)) return err('invalid_input', { field: 'effectiveDate' });
     // §H-PERIOD against the date the cost lands, before any write.
     const periodOpen = ctx.periods.assertOpen(effectiveDate);
     if (!periodOpen.ok) return periodOpen;
@@ -806,6 +855,10 @@ export function landedCostAllocateConfirm(ctx: WorkspaceContext, input: Allocate
     const targets = readTargets(ctx, v.id);
     const guarded = confirmGuards(ctx, v, targets, effectiveDate);
     if (guarded !== null) return guarded;
+    // The part of a cost a write-down takes off again is worked out against the item's value now, so an old book is asked
+    // before anything reaches the books (J06 §11.12). A reversal takes the same figures back and asks nothing.
+    const open = askOldWriteDownsFrom(ctx, effectiveDate, [...new Set(targets.map((t) => t.item_id))]);
+    if (open !== null) return open;
     const preview = runAllocation(v, targets, method, input.manualShares);
     if ('error' in preview) return err(preview.error, { voucherId: v.id, method });
     if (preview.residualMinor !== 0) return err('allocation_residual', { residualMinor: preview.residualMinor });
@@ -898,7 +951,10 @@ export function landedCostAllocateConfirm(ctx: WorkspaceContext, input: Allocate
       if (variancePolicy === 'strict') {
         return err('landed_cost_variance_not_permitted', { capitalizedMinor: capitalized, varianceMinor: variance });
       }
-      if (varianceAccountId === null) return err('variance_account_required', { varianceMinor: variance, setting: 'landed_costs.variance_account' });
+      if (varianceAccountId === null) {
+        const alike = varianceAccountsNamed(ctx);
+        return err('variance_account_required', { varianceMinor: variance, setting: 'landed_costs.variance_account', ...(alike.length > 1 ? { looksAlike: alike } : {}) });
+      }
     }
 
     // 3) ONE balanced A02 entry: Dr inventory control (the capitalizable share), Dr variance/COGS (the
@@ -910,7 +966,7 @@ export function landedCostAllocateConfirm(ctx: WorkspaceContext, input: Allocate
     if (capitalized > 0) journalLines.push({ account: v.inventory_account_id, debit: capitalized });
     if (variance > 0) journalLines.push({ account: varianceAccountId as string, debit: variance });
     journalLines.push({ account: v.clearing_account_id, credit: posted });
-    const journal = postEntryInternalChecked(ctx, {
+    const journal = postEventInternalChecked(ctx, 'landed cost allocated', {
       date: effectiveDate,
       source: 'landed_cost',
       description: `Landed cost ${v.number}`,
@@ -923,7 +979,7 @@ export function landedCostAllocateConfirm(ctx: WorkspaceContext, input: Allocate
     // 4) Trust nothing, including our own posting path: read the entry back and assert it is the
     // balanced split it asked for, on the accounts and amounts asked for (the A01 precedent). The
     // inventory debit MUST equal the capitalizable share (== the J03 rise), never the raw total.
-    const check = getEntry(ctx, { entryId: journalEntryId });
+    const check = readEntry(ctx, { entryId: journalEntryId });
     if (!check.ok) return check;
     const debit = check.lines.reduce((s, l) => s + l.debit, 0);
     const credit = check.lines.reduce((s, l) => s + l.credit, 0);
@@ -992,7 +1048,7 @@ function reverseAllocatedInner(ctx: WorkspaceContext, v: VoucherRow, reason: str
       sourceDocumentId: v.id,
       description: `Landed cost reversal ${v.number}`,
       idempotencyKey: `${v.id}:rev:${t.id}`,
-    });
+    }, { storedDay: true });
     if (!moved.ok) return moved;
     const movementId = (moved.movement as { id: string }).id;
     ctx.store.db
@@ -1013,7 +1069,7 @@ function reverseAllocatedInner(ctx: WorkspaceContext, v: VoucherRow, reason: str
   if (capitalized > 0) reverseLines.push({ account: v.inventory_account_id, credit: capitalized });
   if (variance > 0) reverseLines.push({ account: v.variance_account_id as string, credit: variance });
   reverseLines.push({ account: v.clearing_account_id, debit: capitalized + variance });
-  const journal = postEntryInternalChecked(ctx, {
+  const journal = postEventInternalChecked(ctx, 'landed cost reversed', {
     date: effectiveDate,
     source: 'reversal',
     reversesEntryId: v.journal_entry_id,
@@ -1038,6 +1094,8 @@ function reverseAllocatedInner(ctx: WorkspaceContext, v: VoucherRow, reason: str
 export function landedCostReverse(ctx: WorkspaceContext, input: ReverseInput): Result {
   const capable = ctx.capabilities.assert(WRITE_CAP);
   if (!capable.ok) return capable;
+  const mayNotCancel = cancelRefused(ctx);
+  if (mayNotCancel !== null) return mayNotCancel;
   if (typeof input.voucherId !== 'string' || input.voucherId.length === 0) return err('invalid_input', { field: 'voucherId' });
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) {
     return err('invalid_input', { field: 'idempotencyKey' });
@@ -1112,6 +1170,10 @@ export function reverseLandedCostsOfReceipt(ctx: WorkspaceContext, grId: string,
         ORDER BY v.id`,
     )
     .all(ctx.workspaceId, grId) as Array<{ id: string }>;
+  if (vouchers.length === 0) return ok({ reversedVoucherIds: [], cancelledVoucherIds: [] });
+  // The receipt takes its landed cost along, so whoever takes it back needs the right that booked the landed cost.
+  const capable = ctx.capabilities.assert(WRITE_CAP);
+  if (!capable.ok) return capable;
   // `landed_costs.receipt_reversal` (D172): `reverse` (default) takes the landed cost along; `refuse` refuses
   // the receipt reversal while an allocated voucher holds one of its lines (`has_landed_cost`), so the person
   // reverses the voucher first. A voucher spanning several receipts is one entry, so it goes back whole.
@@ -1213,11 +1275,12 @@ export function landedCostSources(ctx: WorkspaceContext): Result {
     .prepare(
       `SELECT l.id AS id, l.gr_id AS gr_id, d.number AS gr_number, d.received_at AS received_at,
               c.name AS supplier_name, l.line_no AS line_no, l.item_id AS item_id, i.name AS item_name,
-              l.qty AS qty, l.unit_cost_rappen AS unit_cost,
+              COALESCE(m.qty, l.qty) AS qty, COALESCE(l.value_rappen, l.qty * l.unit_cost_rappen) AS value,
               (SELECT v.number FROM landed_cost_target t JOIN landed_cost_voucher v ON v.id = t.voucher_id AND v.workspace_id = t.workspace_id
                 WHERE t.workspace_id = l.workspace_id AND t.goods_receipt_line_id = l.id AND v.status = 'allocated' LIMIT 1) AS held_by
          FROM goods_receipt_doc_line l
          JOIN goods_receipt_doc d ON d.id = l.gr_id AND d.workspace_id = l.workspace_id
+         LEFT JOIN stock_movement m ON m.id = l.movement_id AND m.workspace_id = l.workspace_id
          LEFT JOIN contact c ON c.id = d.supplier_contact_id AND c.workspace_id = d.workspace_id
          LEFT JOIN item i ON i.id = l.item_id AND i.workspace_id = l.workspace_id
         WHERE l.workspace_id = ? AND d.status = 'posted' AND l.movement_id IS NOT NULL
@@ -1226,14 +1289,14 @@ export function landedCostSources(ctx: WorkspaceContext): Result {
     )
     .all(ctx.workspaceId) as Array<{
     id: string; gr_id: string; gr_number: string; received_at: string; supplier_name: string | null; line_no: number;
-    item_id: string; item_name: string | null; qty: number; unit_cost: number; held_by: string | null;
+    item_id: string; item_name: string | null; qty: number; value: number; held_by: string | null;
   }>;
   const bills = ctx.store.db
     .prepare(
       `SELECT b.id AS id, b.contact_id AS contact_id, c.name AS contact_name, b.vendor_reference AS vendor_reference,
               b.bill_date AS bill_date, b.currency AS currency, b.net_minor AS net_minor, b.fx_rate AS fx_rate
          FROM vendor_bill b LEFT JOIN contact c ON c.id = b.contact_id AND c.workspace_id = b.workspace_id
-        WHERE b.workspace_id = ? AND b.status = 'posted'
+        WHERE b.workspace_id = ? AND b.status = 'posted' AND ${notPrepaymentInvoice('b')}
         ORDER BY b.bill_date DESC, b.id DESC LIMIT 200`,
     )
     .all(ctx.workspaceId) as Array<{
@@ -1259,8 +1322,9 @@ export function landedCostSources(ctx: WorkspaceContext): Result {
       itemId: l.item_id,
       itemName: l.item_name,
       qty: l.qty,
-      unitCostMinor: l.unit_cost,
-      valueMinor: l.qty * l.unit_cost,
+      // Per main unit (whole Rappen, shown); the value is the exact one.
+      unitCostMinor: l.qty > 0 ? Math.round(l.value / l.qty) : 0,
+      valueMinor: l.value,
       heldBy: l.held_by,
     })),
     // US-C00.8: a posted bill names its supplier as booked; the picker shows the merged party as one.

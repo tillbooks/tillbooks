@@ -23,7 +23,7 @@ export interface CashActionHelpers {
 }
 
 import { ok } from '../core/result.js';
-import { listRegisters } from '../core/cash/index.js';
+import { bookCurrency, listRegisters } from '../core/cash/index.js';
 
 export function cashActions(h: CashActionHelpers): ActionDef[] {
   const { ctxAction, ctxSchema, BOOL } = h;
@@ -31,9 +31,9 @@ export function cashActions(h: CashActionHelpers): ActionDef[] {
     ctxAction(
       'list_cash_registers',
       'read',
-      "List the Kassen (cash registers) of this workspace: each with id, name, kind (till or safe), currency, its ledger account (ledgerAccountId, ledgerAccountNumber, ledgerAccountName), costCenterId, floatMinor and isDefault. Every book has one Kasse on 1000 without setup: until one is stored it is answered with id 'default' and implicit:true. includeArchived lists archived Kassen too. Reads only.",
+      "List the Kassen (cash registers) of this workspace: each with id, name, kind (till or safe), currency, its ledger account (ledgerAccountId, ledgerAccountNumber, ledgerAccountName), costCenterId, floatMinor and isDefault. Every book has one Kasse on 1000 without setup: until one is stored it is answered with id 'default' and implicit:true. includeArchived lists archived Kassen too. baseCurrency is the currency of the book, in which takings and counter sales are answered on every Kasse. Reads only.",
       ctxSchema({ includeArchived: BOOL }),
-      (ctx, input) => ok({ registers: listRegisters(ctx, { includeArchived: input['includeArchived'] === true }) }),
+      (ctx, input) => ok({ registers: listRegisters(ctx, { includeArchived: input['includeArchived'] === true }), baseCurrency: bookCurrency(ctx) }),
     ),
   ];
 }

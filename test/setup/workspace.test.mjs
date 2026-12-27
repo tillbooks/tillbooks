@@ -38,6 +38,7 @@ test('createWorkspace rejects a blank name', () => {
 test('createWorkspace validates enums and the fiscal-year format', () => {
   const { deps } = setup();
   assert.equal(createWorkspace(deps, { name: 'X', legalForm: 'llc' }).error, 'invalid_legal_form');
+  for (const legalForm of ['verein', 'genossenschaft', 'stiftung']) assert.equal(createWorkspace(deps, { name: `Muster ${legalForm}`, legalForm }).ok, true, legalForm);
   assert.equal(createWorkspace(deps, { name: 'X', baseCurrency: 'GBP' }).error, 'invalid_currency');
   assert.equal(createWorkspace(deps, { name: 'X', fiscalYearStart: '2026-01' }).error, 'invalid_fiscal_year_start');
   assert.equal(createWorkspace(deps, { name: 'X', legalForm: 'gmbh', baseCurrency: 'EUR', fiscalYearStart: '04-01' }).ok, true);

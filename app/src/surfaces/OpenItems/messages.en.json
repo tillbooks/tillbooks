@@ -128,6 +128,329 @@
         "increasing": "Each boundary must be larger than the one before it.",
         "max": "More than six periods get hard to read."
       }
+    },
+    "pay": {
+      "amount": "Amount {currency}",
+      "received": "Received {currency}",
+      "account": "Account",
+      "chooseAccount": "Choose account",
+      "rest": "{amount} missing",
+      "skontoVat": "VAT {amount} corrected",
+      "rate": "Rate {rate}, {amount}",
+      "fxDiff": "Exchange difference {amount}",
+      "crossSingle": "An account in {currency} takes one invoice at a time, up to the open amount.",
+      "what": "Payment",
+      "restWhat": "Rest",
+      "owedAfterName": "Customer owes after",
+      "line": {
+        "credit": "Credit",
+        "creditNote": "Credit note",
+        "refund": "Refund",
+        "unassigned": "not assigned",
+        "partOf": "of it {amount}",
+        "reminder": "Reminder",
+        "noReminder": "None yet"
+      },
+      "post": "Post payment",
+      "date": "Date",
+      "owedAfter": "Customer then owes {amount}",
+      "credit": "Credit {amount}",
+      "suggestOverdue": "Suggested: {n} overdue, {amount}",
+      "hiddenTicked": "Ticked: {count} hidden included",
+      "hiddenSuggested": "Suggestion: {count} hidden included",
+      "suggestAll": "Suggested: {n} open, {amount}",
+      "take": "select",
+      "letter": "Reminder letter",
+      "ask": "Post it?",
+      "askNo": "Cancel",
+      "missing": {
+        "invoice": "Choose an invoice",
+        "amount": "Amount missing",
+        "account": "Choose an account",
+        "date": "Date missing",
+        "received": "Amount received missing"
+      },
+      "noRight": "No permission: post payments",
+      "to": "to",
+      "tick": "Pay {number}",
+      "part": "Payment to {number}",
+      "level": "Level {level}",
+      "invoices": "Invoices of this customer",
+      "column": {
+        "invoice": "Invoice",
+        "date": "Date",
+        "days": "Days",
+        "reminder": "Reminder",
+        "paid": "Paid",
+        "payment": "Payment"
+      },
+      "creditFrom": "Credit {amount} of {date}",
+      "assign": "Assign credit",
+      "booked": "Payment posted: {amount}",
+      "bookedLate": "The answer was lost, but the payment is posted: {amount}",
+      "bookedReversed": "The payment without an answer was posted and has been reversed: {amount}",
+      "left": "still open {amount}",
+      "assigned": "Credit assigned: {amount}",
+      "reverse": "Reverse",
+      "reversed": "Reversed",
+      "notReversed": "Not reversed. The payment is still posted.",
+      "reversalUnknown": "No answer. Whether it is reversed is not known yet.",
+      "offset": "Offsets {number}.",
+      "restAs": {
+        "open": "stays open",
+        "skonto": "early-payment discount",
+        "bank_fee": "bank charges",
+        "write_off": "write off"
+      },
+      "lost": {
+        "checking": "No answer. TILL checks what was recorded.",
+        "unknown": "No answer. It is not yet known whether the payment was recorded.",
+        "nothing": "No answer. Nothing was recorded, the figures were read again.",
+        "again": "Check again"
+      },
+      "nothingBooked": "Nothing booked. {what}",
+      "notReversedBank": "Not reversed. The payment belongs to a bank line, undo it there first.",
+      "unassigned": "Not assigned: {amount}",
+      "paidBack": "Paid back, no credit note: {amount}",
+      "payOut": "Pay out",
+      "assignAmount": "Assign {amount}"
+    },
+    "work": {
+      "review": "Review",
+      "letterFailed": "The reminder letter could not be loaded.",
+      "count": "{shown} of {total}",
+      "step": {
+        "run": "Reminder run ready",
+        "reminded": "Reminded, still open",
+        "overdue": "Overdue, not reminded",
+        "credit": "Assign credit",
+        "upcoming": "Nothing due"
+      }
+    },
+    "head": {
+      "searchIn": "Customer or invoice",
+      "searchClose": "Close search",
+      "runReady": "Reminder run ready",
+      "of": "{shown} of {all}",
+      "whole": "of {amount}",
+      "rate": "foreign currency at the booked rate",
+      "drop": "Remove filter",
+      "credits": "credit of {amount} not deducted"
+    },
+    "reminder": {
+      "ready": "Level {level} ready",
+      "sent": "Level {level} on {date}",
+      "from": "possible from {date}"
+    },
+    "age": {
+      "notDue": "not due",
+      "between": "{from}–{to} days",
+      "over": "over {days} days"
+    },
+    "view": {
+      "layout": "Layout",
+      "worklist": "Work list",
+      "timeline": "Timeline",
+      "account": "Customer file",
+      "start": "Start for everyone",
+      "startFailed": "Not saved.",
+      "rowsBy": "One row per",
+      "customers": "Customers",
+      "customersN": "Customers {n}",
+      "invoicesN": "Invoices {n}",
+      "invoice": "{n} invoice",
+      "invoices": "{n} invoices",
+      "foreign": "Foreign currency",
+      "done": "All done.",
+      "nothing": "Nothing matches the search and filter."
+    },
+    "expected": {
+      "column": "Payment expected",
+      "about": "about {date}",
+      "unknown": "not foreseeable",
+      "unknownWhy": "Overdue for longer than any payment so far",
+      "late": "{n} days after the due date: {share} of 5 payments {whose} came this late at most ({samples} payments)",
+      "early": "{n} days before the due date: {share} of 5 payments {whose} came this late at most ({samples} payments)",
+      "ofCustomer": "of this customer",
+      "ofAll": "of all customers",
+      "unknownNew": "Overdue, no payment so far",
+      "onDue": "On the due date: no payment so far"
+    },
+    "weeks": {
+      "title": "Expected",
+      "how": "Calculated from the past payments of each customer",
+      "none": "not foreseeable",
+      "later": "later",
+      "now": "this week",
+      "week": "Week {n}",
+      "span": "{from} to {to}",
+      "noneGroup": "Not foreseeable",
+      "nowGroup": "This week",
+      "laterGroup": "Later, from {from}",
+      "bar": "Expected {from} to {to}: {invoices}, {amount}",
+      "after": "Expected after {date}",
+      "credit": "Credit"
+    },
+    "file": {
+      "back": "Back to the list",
+      "previous": "Previous customer",
+      "next": "Next customer",
+      "open": "open",
+      "history": "History",
+      "nothing": "Nothing yet.",
+      "reminder": "Reminder level {level}",
+      "what": "What",
+      "amount": "Amount"
+    },
+    "note": {
+      "label": "Note",
+      "day": "Follow up on",
+      "stored": "Note saved",
+      "dayStored": "Date saved",
+      "reset": "Note put back",
+      "undo": "Undo",
+      "failed": "Not saved."
+    },
+    "closed": {
+      "paid": "paid on {date}",
+      "part": "{amount} paid on {date}",
+      "writtenOff": "written off on {date}",
+      "reversed": "reversed",
+      "credited": "credited",
+      "currency": "in {currency}",
+      "other": "no longer open",
+      "until": "Until then the invoice counts as open."
+    },
+    "moved": {
+      "settled": "settled in the meantime",
+      "less": "{amount} settled in the meantime, {open} open",
+      "more": "{open} open again",
+      "unassigned": "Not assigned: now {amount}"
+    },
+    "change": {
+      "undo": "Undo",
+      "more": "More on {number}",
+      "openInvoice": "Open invoice",
+      "refused": {
+        "permission_denied": "You do not have the right for this.",
+        "lost": "No answer. Read the list again before you try once more.",
+        "other": "Not saved.",
+        "due": {
+          "before_original_due_date": "The day is before the printed due day.",
+          "already_due_then": "The invoice is already due on that day.",
+          "extension_too_long": "The setting allows no more than {days} days.",
+          "nothing_open": "Nothing is open on this invoice any more.",
+          "nothing_to_take_back": "No extra time is agreed.",
+          "not_issued": "The invoice is still a draft.",
+          "not_an_invoice": "More time is given on an invoice only.",
+          "no_day": "Not a day"
+        },
+        "held": {
+          "more_than_open": "More than is open on the invoice.",
+          "nothing_open": "Nothing is open on this invoice any more.",
+          "unknown_reason": "The settings no longer have this reason.",
+          "already_settled": "This amount is already closed.",
+          "not_settled": "This amount is still open."
+        },
+        "release": {
+          "already_released": "This payment is already taken off.",
+          "already_reversed": "This payment is reversed.",
+          "reason_required": "Say why you take the payment off."
+        },
+        "standing": {
+          "block_reason_required": "A block needs a reason.",
+          "contact_merged": "This contact was merged."
+        },
+        "limit": {
+          "limit_request_waiting": "A higher limit waits for approval."
+        },
+        "head": {
+          "invalid_head_office": "This contact cannot be a head office."
+        }
+      },
+      "due": {
+        "label": "Due, {number}",
+        "printed": "Printed: {date}",
+        "asPrinted": "As printed",
+        "inDays": "In {n} days",
+        "otherDay": "Other day",
+        "noDay": "Not a day: {typed}",
+        "afterPrinted": "The new day must be after the printed one",
+        "stored": "More time until {date}",
+        "back": "Due as printed",
+        "tip": "Give more time"
+      },
+      "paid": {
+        "label": "Payments, {number}",
+        "release": "Take off the invoice",
+        "releaseOf": "Payment of {date}",
+        "released": "Payment {amount} is free and waits as credit",
+        "none": "No payment",
+        "reason": "Reason, payment of {date}",
+        "tip": "Payments"
+      },
+      "held": {
+        "column": "Held back",
+        "label": "Held back, {number}",
+        "act": "Hold back an amount",
+        "amount": "Amount",
+        "stored": "{amount} held back, {reason}",
+        "done": "Done",
+        "doneStored": "Nothing held back any more",
+        "first": "The amount first",
+        "most": "At most {amount}",
+        "noAmount": "Not an amount: {typed}",
+        "reasons": {
+          "goods_damaged": "Goods damaged",
+          "delivery_incomplete": "Delivery incomplete",
+          "price_disagreed": "Price agreed",
+          "quality": "Quality",
+          "deduction_unclear": "Deduction unclear",
+          "other": "Other"
+        }
+      },
+      "state": {
+        "label": "State",
+        "free": "free",
+        "blocked": "blocked",
+        "ended": "ended",
+        "pausedUntil": "no orders until {date}",
+        "freeChoice": "Free",
+        "pauseChoice": "No orders until",
+        "blockedChoice": "Blocked",
+        "freeStored": "Customer is free",
+        "pausedStored": "No orders until {date}",
+        "blockedStored": "Customer blocked",
+        "blockReason": "Blocked in open items"
+      },
+      "limit": {
+        "label": "Limit",
+        "none": "none",
+        "noneChoice": "No limit",
+        "share": "{share} percent of the limit used",
+        "stored": "Limit {amount}",
+        "noneStored": "No limit",
+        "waits": "The higher limit waits for approval",
+        "waiting": "{amount} waits for approval",
+        "noAmount": "Not an amount: {typed}"
+      },
+      "head": {
+        "label": "Pays",
+        "self": "itself",
+        "selfChoice": "Pays itself",
+        "stored": "Pays: {name}",
+        "selfStored": "Pays itself"
+      },
+      "credit": "Credit",
+      "marks": {
+        "column": "State",
+        "blocked": "blocked",
+        "pausedUntil": "no orders until {date}",
+        "ended": "ended",
+        "overLimit": "over the limit",
+        "credit": "Credit {amount}",
+        "paidBy": "{name} pays"
+      }
     }
   },
   "help": {

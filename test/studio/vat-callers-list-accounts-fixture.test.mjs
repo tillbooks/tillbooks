@@ -56,6 +56,8 @@ const ENGINE_KEYS = [
   'inUse',
   'name',
   'number',
+  // D285 (OR 959a Abs. 4): the related party an account is held against, null when none.
+  'relatedParty',
   // D142 amendment: "Beleg = Kontoauszug", the effective value.
   'statementIsVoucher',
   'type',

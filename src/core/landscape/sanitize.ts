@@ -27,6 +27,7 @@
  * quantities are left alone while all money scales by the same k. The copy re-gates after this regardless.
  */
 
+import { BANK_ACCOUNT_OBJECT_PREFIX } from '../banking/bankAccountTrace.js';
 import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 
@@ -220,7 +221,19 @@ const PII_COLUMNS: readonly PiiColumn[] = [
 ];
 
 /** Free-text columns (may carry PII), redacted by name-pattern over every copied table. */
-const FREE_TEXT_RE = /^(notes?|memo|comment|remark|parse_notes|subject|subject_resolved|description|before_description|after_description|remittance_text|supersede_reason)$/i;
+const FREE_TEXT_RE = /^(notes?|memo|comment|remark|parse_notes|subject|subject_resolved|description|before_description|after_description|remittance_text|supersede_reason|refund_reason|duplicate_reason)$/i;
+/**
+ * The same where the name alone does not say it: `beleg_assignment.release_reason` is a code, the payment's is a person's
+ * sentence, and the words of a company's own checklist steps stand in columns whose names are too common for the pattern.
+ */
+const FREE_TEXT_COLUMNS: ReadonlySet<string> = new Set([
+  'payment_allocation.release_reason',
+  'checklist_own_step.title',
+  'checklist_own_step.instruction',
+  'checklist_run_own_step.title',
+  'checklist_run_own_step.instruction',
+  'checklist_item_note.text',
+]);
 
 /** The pseudonym value for one PII cell, deterministic on the row id + category. */
 function pseudonymFor(category: PiiCategory, id: string): string {
@@ -277,7 +290,34 @@ export function scaleMoney(db: Database.Database, factor: number, wsIds: readonl
     const info = db.prepare(`UPDATE "${table}" SET ${set} WHERE (${any}) AND (${scope.clause})`).run(...cols.map(() => factor), ...scope.params);
     cells += info.changes * cols.length;
   }
+  return cells + scaleItemHistory(db, factor, wsIds) + scaleLineDiscounts(db, factor, wsIds);
+}
+
+/** D04.3a: a discount in Rappen stands in a column a percent shares, so it is scaled by its kind, like the price of its line. */
+function scaleLineDiscounts(db: Database.Database, factor: number, wsIds: readonly string[]): number {
+  let cells = 0;
+  for (const table of ['document_line', 'so_line']) {
+    if (!allTables(db).includes(table) || !colNames(db, table).has('discount_kind')) continue;
+    const scope = workspaceScope(db, table, wsIds);
+    if (scope.clause === '1 = 0') continue;
+    cells += db.prepare(`UPDATE "${table}" SET discount_value = discount_value * ? WHERE discount_kind IN ('amount', 'amount_grows') AND (${scope.clause})`).run(factor, ...scope.params).changes;
+  }
   return cells;
+}
+
+/**
+ * D00 US-D00.25: the item history keeps an amount under the name of the column it changed (`field`), not in a money
+ * column of its own, so its amounts are scaled by that name, with the same factor as the item they belong to. The
+ * value columns are untyped, so a restored whole number may be stored as `real`.
+ */
+function scaleItemHistory(db: Database.Database, factor: number, wsIds: readonly string[]): number {
+  if (!allTables(db).includes('item_history')) return 0;
+  const scope = workspaceScope(db, 'item_history', wsIds);
+  if (scope.clause === '1 = 0') return 0;
+  const scaled = (c: string): string => `"${c}" = CASE WHEN typeof("${c}") IN ('integer', 'real') THEN CAST("${c}" * ? AS INTEGER) ELSE "${c}" END`;
+  return db
+    .prepare(`UPDATE item_history SET ${scaled('old_value')}, ${scaled('new_value')} WHERE (field LIKE '%\\_minor' ESCAPE '\\' OR field LIKE '%\\_micro' ESCAPE '\\') AND (${scope.clause})`)
+    .run(factor, factor, ...scope.params).changes;
 }
 
 // --- the public entry point --------------------------------------------------------------------
@@ -344,10 +384,24 @@ function maskDocumentSnapshots(db: Database.Database, wsIds: readonly string[], 
         unitPriceMinor: scaled(l.unitPriceMinor),
         lineTotalMinor: scaled(l.lineTotalMinor),
         taxMinor: scaled(l.taxMinor),
+        ...(l.discount !== undefined && l.discount !== null ? { discount: { ...(l.discount as object), discountMinor: scaled((l.discount as Record<string, unknown>).discountMinor) } } : {}),
+      }));
+    }
+    // Snapshot version 2 (invoice build, 22.12.2026): the sheet's own words are free text like a description.
+    if (p.sheet) {
+      const redact = (v: unknown, at: string): unknown => (v === null || v === undefined ? v : `[redigiert ${token('freetext', `document_snapshot:${id}:${at}`, 6)}]`);
+      for (const k of ['title', 'reference', 'intro', 'outro']) p.sheet[k] = redact(p.sheet[k], k);
+      p.sheet.recipientCountry = null;
+      p.sheet.senderCountry = null;
+      p.sheet.parts = (p.sheet.parts ?? []).map((part: Record<string, unknown>, i: number) => ({
+        ...part,
+        body: redact(part.body, `part-body:${i}`),
+        label: redact(part.label, `part-label:${i}`),
+        sourceRef: redact(part.sourceRef, `part-ref:${i}`),
       }));
     }
     if (Array.isArray(p.vatByRate)) {
-      p.vatByRate = p.vatByRate.map((v: Record<string, unknown>) => ({ ...v, netMinor: scaled(v.netMinor), taxMinor: scaled(v.taxMinor) }));
+      p.vatByRate = p.vatByRate.map((v: Record<string, unknown>) => ({ ...v, netMinor: scaled(v.netMinor), taxMinor: scaled(v.taxMinor), ...(typeof v.reason === 'string' ? { reason: `[redigiert ${token('freetext', `document_snapshot:${id}:vat:${String(v.kind)}`, 6)}]` } : {}) }));
     }
     update.run(JSON.stringify(p), id);
     // The archived PDF carries the real names, IBAN and totals in its bytes: dropped from a masked copy.
@@ -476,6 +530,47 @@ function maskDunningReminderAccounts(db: Database.Database, wsIds: readonly stri
   return masked;
 }
 
+/**
+ * S2: the company's own facts repeat in the configuration ledger (`config_change`, `company.<field>`: old and new
+ * value as JSON), a copy of `workspace.name`, `creditor_iban` and the rest that the column list above cannot reach.
+ * Masked like them, keyed on the row and its side; who and when stay. VAT method, currency and terms are no identity.
+ */
+const COMPANY_TRACE_PII: Readonly<Record<string, PiiCategory>> = {
+  'company.name': 'name',
+  'company.creditorName': 'name',
+  'company.creditorAddress': 'address',
+  'company.creditorIban': 'iban',
+  'company.uid': 'taxid',
+  'company.mwstNo': 'taxid',
+};
+
+function maskCompanyTrace(db: Database.Database, wsIds: readonly string[]): { masked: number; ibans: number } {
+  if (!new Set(allTables(db)).has('config_change')) return { masked: 0, ibans: 0 };
+  const scope = workspaceScope(db, 'config_change', wsIds);
+  if (scope.clause === '1 = 0') return { masked: 0, ibans: 0 };
+  const objects = Object.keys(COMPANY_TRACE_PII);
+  // B1: a Bankkonto's IBAN change (`bankAccounts.<id>.iban`), a copy of `bank_account.iban`; the path holds the id.
+  const bankIban = `${BANK_ACCOUNT_OBJECT_PREFIX}%.iban`;
+  const rows = db
+    .prepare(`SELECT id, object, before_json, after_json FROM config_change WHERE (object IN (${objects.map(() => '?').join(', ')}) OR object LIKE ?) AND (${scope.clause})`)
+    .all(...objects, bankIban, ...scope.params) as { id: string; object: string; before_json: string | null; after_json: string | null }[];
+  const update = db.prepare('UPDATE config_change SET before_json = ?, after_json = ? WHERE id = ?');
+  let masked = 0;
+  let ibans = 0;
+  for (const r of rows) {
+    const category: PiiCategory = COMPANY_TRACE_PII[r.object] ?? 'iban';
+    const mask = (json: string | null, side: string): string | null => {
+      if (json === null) return null;
+      masked += 1;
+      if (category === 'iban') ibans += 1;
+      const fake = pseudonymFor(category, `company-trace:${r.id}:${side}`);
+      return JSON.stringify(category === 'address' ? { street: fake, buildingNo: null, zip: '0000', town: 'Musterort', country: 'CH' } : fake);
+    };
+    update.run(mask(r.before_json, 'before'), mask(r.after_json, 'after'), r.id);
+  }
+  return { masked, ibans };
+}
+
 export interface SanitizeOptions {
   readonly level: Sanitization;
   /** The workspaces to sanitize (empty = every workspace, whole-instance scope). */
@@ -514,6 +609,12 @@ export function applySanitization(db: Database.Database, opts: SanitizeOptions):
   const level = opts.level;
   if (level === 'raw') {
     return { level, piiCellsMasked: 0, ibansReplaced: 0, freeTextRedacted: 0, amountsScaled: 0 };
+  }
+  // US-A07.33: a kept VAT return holds amounts, the names of Tätigkeiten and a person's notes, so no masked copy carries one.
+  // The copy's first open keeps what the masked book computes for its sealed periods (`takeOverSealedPeriods`).
+  if (allTables(db).includes('vat_return_kept')) {
+    const scope = workspaceScope(db, 'vat_return_kept', opts.workspaceIds);
+    db.prepare(`DELETE FROM vat_return_kept WHERE (${scope.clause})`).run(...scope.params);
   }
   const policy = opts.policy ?? DEFAULT_COPY_MASK_POLICY;
   if (policy.maskScope === 'all_text') return applyAllText(db, level, opts, policy);
@@ -566,12 +667,16 @@ function applyNamePatterns(db: Database.Database, level: Exclude<Sanitization, '
     }
   }
 
+  const trace = maskCompanyTrace(db, wsIds);
+  piiCellsMasked += trace.masked;
+  ibansReplaced += trace.ibans;
+
   // 2. Free-text (notes/memo/comment/subject/description) on every copied table: redact by pattern.
   //    Deterministic on the row id so a re-run is idempotent. A structural token, no source text kept.
   for (const table of allTables(db)) {
     const info = db.pragma(`table_info("${table}")`) as { name: string; type: string }[];
     const idCol = info.some((c) => c.name === 'id') ? 'id' : 'rowid';
-    const freeText = info.filter((c) => FREE_TEXT_RE.test(c.name) && /TEXT/i.test(c.type || ''));
+    const freeText = info.filter((c) => (FREE_TEXT_RE.test(c.name) || FREE_TEXT_COLUMNS.has(`${table}.${c.name}`)) && /TEXT/i.test(c.type || ''));
     if (freeText.length === 0) continue;
     const scope = workspaceScope(db, table, wsIds);
     if (scope.clause === '1 = 0') continue;
@@ -614,6 +719,25 @@ function applyNamePatterns(db: Database.Database, level: Exclude<Sanitization, '
   const reminderAccounts = maskDunningReminderAccounts(db, wsIds);
   piiCellsMasked += reminderAccounts;
   ibansReplaced += reminderAccounts;
+
+  // 2f. D04.2: the kept steps of a price hold amounts in their JSON and in its words, which only the text pass can scale.
+  //     A copy with other amounts keeps none of them: a line then says what today's prices say, as one from before.
+  if (snapFactor > 1 && existing.has('price_trace')) {
+    for (const table of ['document_line', 'so_line']) {
+      const scope = workspaceScope(db, table, wsIds);
+      db.prepare(`UPDATE "${table}" SET price_trace_id = NULL WHERE price_trace_id IS NOT NULL AND (${scope.clause})`).run(...scope.params);
+    }
+    const scope = workspaceScope(db, 'price_trace', wsIds);
+    db.prepare(`DELETE FROM price_trace WHERE (${scope.clause})`).run(...scope.params);
+    const rules = workspaceScope(db, 'price_trace_rule', wsIds);
+    db.prepare(`DELETE FROM price_trace_rule WHERE (${rules.clause})`).run(...rules.params);
+  }
+
+  // 2g. The half-typed opening keeps its amounts in its JSON too: a copy with other amounts starts without it.
+  if (snapFactor > 1 && existing.has('opening_draft')) {
+    const scope = workspaceScope(db, 'opening_draft', wsIds);
+    db.prepare(`DELETE FROM opening_draft WHERE (${scope.clause})`).run(...scope.params);
+  }
 
   // 3. Amounts. structure_synthetic replaces amounts with a uniform, balance-preserving money scale;
   //    pseudonymize keeps amounts intact unless an opt-in demo scale is given (D-ENV-9).

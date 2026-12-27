@@ -40,6 +40,7 @@
 
 .adj-note {
   display: inline-block;
+  vertical-align: bottom;
   max-width: 18rem;
   white-space: pre-wrap;
 }

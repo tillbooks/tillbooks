@@ -42,7 +42,7 @@
       "reminder": "Erinnerung",
       "assignee": "Zuständig",
       "title": "Titel",
-      "recurrence": "Wiederholungsregel"
+      "recurrence": "Wiederholung"
     },
     "recurring": {
       "badge": "Wiederkehrend",
@@ -78,6 +78,37 @@
       "permissionDenied": {
         "read": "Dir fehlt das Recht, die Aufgaben zu sehen.",
         "write": "Dir fehlt das nötige Recht. Es wurde nichts geändert."
+      },
+      "recurrence_needs_due": "Eine Wiederholung zählt ab dem Fälligkeitsdatum. Gib dieses Datum an."
+    },
+    "gone": "Diese Aufgabe gibt es nicht mehr.",
+    "assignee": {
+      "me": "Ich",
+      "nobody": "Niemand mit Zugriff auf dieses Buch",
+      "needsRight": "Die anderen Personen zeigt das Recht «{right}»."
+    },
+    "recurrence": {
+      "own": "Erweitert",
+      "ownRule": "Erweiterte Regel (RRULE)",
+      "none": "Nie",
+      "daily": "Jeden Tag",
+      "dailyN": "Alle {n} Tage",
+      "weekly": "Jede Woche",
+      "weeklyN": "Alle {n} Wochen",
+      "monthly": "Jeden Monat",
+      "monthlyN": "Alle {n} Monate",
+      "yearly": "Jedes Jahr",
+      "yearlyN": "Alle {n} Jahre",
+      "until": "bis {date}",
+      "count": "{n} Mal",
+      "day": {
+        "MO": "am Montag",
+        "TU": "am Dienstag",
+        "WE": "am Mittwoch",
+        "TH": "am Donnerstag",
+        "FR": "am Freitag",
+        "SA": "am Samstag",
+        "SU": "am Sonntag"
       }
     }
   },

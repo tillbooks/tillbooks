@@ -39,11 +39,14 @@ import type { Result } from '../result.js';
 import { requireString, optionalText } from './inputGuards.js';
 import { postEntryInternalChecked } from './innerPosting.js';
 import type { LineInput } from './postEntry.js';
-import { fiscalYearOf, assertPeriodOpen } from './periods.js';
+import { fiscalYearOf, firstDayOf } from './periods.js';
+import { assertOpenForLines, linesOfEntry } from './vatTouch.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { isLiveNow } from './reversalChain.js';
+import { liveOpeningsOn, type LiveOpening } from './liveOpenings.js';
 import { getSetting } from '../settings/settings.js';
 import { OPENING_DIFFERENCE_ACCOUNT_SETTING } from './openingSettings.js';
+import { dropBookedOpeningDraft, resultSoFar } from './openingDraft.js';
 import { bookToday } from '../time/day.js';
 
 /**
@@ -131,7 +134,7 @@ function fiscalYearStartOf(ctx: WorkspaceContext): string {
 }
 
 /** The calendar day before an ISO `YYYY-MM-DD`. Pure date arithmetic, the same helper A03 uses. */
-function dayBefore(isoDate: string): string {
+export function dayBefore(isoDate: string): string {
   const d = new Date(`${isoDate}T00:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() - 1);
   return d.toISOString().slice(0, 10);
@@ -389,6 +392,22 @@ function accountsAlreadyHoldingBalance(
     .map(([number, balanceMinor]) => ({ number, balanceMinor }));
 }
 
+/** The difference account, when a difference goes to it and it is an asset or a liability; else nothing. */
+function differenceOnAPosition(ctx: WorkspaceContext, input: SetOpeningBalancesInput, differenceMinor: number): string[] {
+  if (differenceMinor === 0 || typeof input.differenceAccount !== 'string') return [];
+  const row = ctx.store.db
+    .prepare("SELECT id FROM account WHERE workspace_id = ? AND (id = ? OR number = ?) AND type IN ('asset', 'liability') ORDER BY (id = ?) DESC LIMIT 1")
+    .get(ctx.workspaceId, input.differenceAccount, input.differenceAccount, input.differenceAccount) as { id: string } | undefined;
+  return row === undefined ? [] : [row.id];
+}
+
+/** The opened accounts of a refusal, one row each with what its live openings put on it. */
+function openedAccounts(openings: readonly LiveOpening[]): OccupiedAccountRow[] {
+  const totals = new Map<string, number>();
+  for (const o of openings) totals.set(o.number, (totals.get(o.number) ?? 0) + o.balanceMinor);
+  return [...totals].map(([number, balanceMinor]) => ({ number, balanceMinor }));
+}
+
 /**
  * The fiscal years up to and including `throughYear` that carry postings but were never closed.
  *
@@ -556,6 +575,14 @@ export function setOpeningBalances(ctx: WorkspaceContext, input: SetOpeningBalan
       // (§H-PERIOD), `unbalanced` from the posting core. Re-coding any of them here would give one
       // condition two names on two surfaces.
       if (!posted.ok) throw new OpeningPostFailure(posted);
+      // The draft it was typed in (US-A04.9) is finished with this entry, when it says the same. The clarification line
+      // is the last one and no position of the draft.
+      dropBookedOpeningDraft(ctx, {
+        asOf,
+        positions: differenceMinor === 0 ? lines : lines.slice(0, -1),
+        ...(input.reference !== undefined ? { reference: input.reference } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+      });
       return ok({
         entryId: posted.entryId,
         asOf,
@@ -570,6 +597,21 @@ export function setOpeningBalances(ctx: WorkspaceContext, input: SetOpeningBalan
     if (e instanceof OpeningPostFailure) return e.result;
     throw e;
   }
+}
+
+/**
+ * The income and expense accounts of a set dated on the FIRST day of a business year. A year starts them at zero, so
+ * their balances are the old year's result: posted on that day they would be the new year's income and cost. Most
+ * programs print the balance list before the closing entry, so this is an ordinary file. Dated the last day of the old
+ * year, or inside a year on the day the list was made for, the same lines are right and pass.
+ */
+function resultOnFirstDay(ctx: WorkspaceContext, asOf: string, fyStart: string, lines: readonly LineInput[]): { number: string; balanceMinor: number }[] {
+  if (asOf !== firstDayOf(Number(fiscalYearOf(asOf, fyStart)), fyStart)) return [];
+  return lines.flatMap((line) => {
+    const account = resolveAccount(ctx, line.account);
+    if (account === undefined || (account.type !== 'income' && account.type !== 'expense')) return [];
+    return [{ number: account.number, balanceMinor: (line.debit ?? 0) - (line.credit ?? 0) }];
+  });
 }
 
 /** Every check `setOpeningBalances` makes before it posts, in its order, reading and never writing. */
@@ -667,13 +709,47 @@ function checkOpening(
   // Checked BEFORE the clarification line is pushed, which is what exempts the difference account.
   // A storno composes correctly with this: a reversed position nets to zero on every account, so
   // re-seeding after a correction is not blocked by the entry that was corrected.
-  const occupied = accountsAlreadyHoldingBalance(ctx, lines.map((line) => line.account), asOf);
+  //
+  // V1: the balance on that day is only half the question. An opening booked for a LATER day is not in it, and this
+  // set would then stand on the account a second time from that day on. So any live opening on an account of the set
+  // refuses it, earlier or later (`liveOpenings.ts`), named with the entry that stands.
+  // The difference account is asked too when it holds money or a debt: 1020 named as the difference is a position on
+  // 1020 like any other, and so is a clearing account kept among the assets or liabilities (1099). An equity account and
+  // 9100 are not, they are there to take what several sets leave over.
+  const accountIds = lines.map((line) => line.account);
+  const occupied = accountsAlreadyHoldingBalance(ctx, accountIds, asOf);
+  const openings = liveOpeningsOn(ctx, [...accountIds, ...differenceOnAPosition(ctx, input, differenceMinor)]);
   if (occupied.length > 0) {
     return err('account_already_has_balance', {
       asOf,
       accounts: occupied,
+      openings,
       reason:
         'seeding an opening position onto an account that already carries a balance on that date would double-count it: reverse the entry that put it there (a bank opening balance from A19 is the usual one) or leave the account out of this set',
+    });
+  }
+  if (openings.length > 0) {
+    return err('account_already_opened', {
+      asOf,
+      accounts: openedAccounts(openings),
+      openings,
+      reason:
+        'an account starts once, and these already have an opening that stands (openings names each entry and its day): a second one would count the same money twice',
+    });
+  }
+
+  // Asked of the set itself, not of the clarification line below: that account a person names for the difference.
+  const ofTheOldYear = resultOnFirstDay(ctx, asOf, fyStart, lines);
+  if (ofTheOldYear.length > 0) {
+    return err('opening_carries_result', {
+      asOf,
+      year,
+      lastDayBefore: dayBefore(asOf),
+      accounts: ofTheOldYear,
+      // Credits less debits: a profit is positive.
+      resultMinor: ofTheOldYear.reduce((sum, a) => sum - a.balanceMinor, 0),
+      reason: 'a business year starts its income and expense accounts at zero, so on its first day these balances belong to the time before and would count as income and cost of the new year',
+      remedy: 'date the opening on the day the list was made for: lastDayBefore for the list of a year end, the day of the switch for a list of the running year. Or send the balances after the closing entry, with the result on an equity account',
     });
   }
 
@@ -753,6 +829,8 @@ export function previewOpeningBalances(ctx: WorkspaceContext, input: PreviewOpen
     totalDebitMinor: lines.reduce((sum, l) => sum + l.debitMinor, 0),
     totalCreditMinor: lines.reduce((sum, l) => sum + l.creditMinor, 0),
     differenceMinor: checked.differenceMinor,
+    // Income less expense among the positions: what a mid-year opening brings as the result so far.
+    resultMinor: resultSoFar(lines.filter((l) => l.role === 'position')),
     baseCurrency: baseCurrencyOf(ctx),
   });
 }
@@ -788,8 +866,8 @@ function toLine(row: PositionRow): Record<string, unknown> {
  *
  * It also restricts to balance-sheet account types, and THE OLD JUSTIFICATION FOR THAT WAS WRONG.
  * It read "the close already zeroed the P&L, so those types would add only rows that net to zero".
- * Nothing enforces it: `hardCloseYear` does not require year N-1 to be closed before year N. Close
- * 2026 while 2025 is still open and 3000 still carries 2025's revenue, which this filter then drops,
+ * Nothing guarantees it: since D328 `hardCloseYear` refuses 2026 while 2025 still holds a result, but an empty
+ * 2025 stays open, and a late booking there leaves 3000 with 2025's revenue, which this filter then drops,
  * so the carried position comes back short by exactly that residue. Measured: 600'000 debit against
  * 100'000 credit, `ok: true`, on a 5'000.00 franc gap.
  *
@@ -799,9 +877,8 @@ function toLine(row: PositionRow): Record<string, unknown> {
  * either and an opening position is the one thing every report above it is computed over. This is the
  * mirror of the write side, which already refuses an unbalanced set rather than plugging it.
  *
- * THE ROOT CAUSE IS NOT PATCHED HERE, deliberately. Whether A03 should refuse to close year N while
- * N-1 is open is A03's contract to change, and changing it from this file could break behaviour that
- * capability owns. A04 keeps its own promise instead: it never hands on a position that does not
+ * THE ROOT CAUSE IS NOT PATCHED HERE, deliberately: closing in order is A03's contract (D328), and a late booking in
+ * an open older year is a person's to close. A04 keeps its own promise instead: it never hands on a position that does not
  * balance.
  *
  * ONE §H-TENANT FENCE, on `journal_entry.workspace_id`, and it is the only one that can bite. The
@@ -868,7 +945,7 @@ export function getOpeningBalances(ctx: WorkspaceContext, input: { year?: string
       // this step entered (a migrated one is reversed by its migration's rollback) whose date no lock
       // covers. After A03 closes the year the date is sealed, and a storno there is refused
       // `period_locked`, so the Studio offers none rather than one that always fails (critic, 02.12.2026).
-      reversible: originOf(year, entry.key) === 'direct' && assertPeriodOpen(ctx, entry.date).ok,
+      reversible: originOf(year, entry.key) === 'direct' && assertOpenForLines(ctx, entry.date, linesOfEntry(ctx, entry.id)).ok,
       lines,
       totalDebitMinor: lines.reduce((s, l) => s + (l.debitMinor as number), 0),
       totalCreditMinor: lines.reduce((s, l) => s + (l.creditMinor as number), 0),

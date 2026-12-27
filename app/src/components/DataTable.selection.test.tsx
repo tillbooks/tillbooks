@@ -10,7 +10,7 @@
  * WHAT THIS HOLDS.
  *   - DataTable owns selection: `selection` (a checkbox column) and `isRowCurrent` (the one row a
  *     detail pane shows) stamp `data-selected` on the row and `data-lead` on its leading cell, and the
- *     stylesheet tints `td` AND `th` of such a row, with the accent ink on the leading cell only.
+ *     stylesheet tints `td` AND `th` of such a row; its words stay ink (S17).
  *   - The checkbox is a real, named checkbox inside a `.check-cell` label (the dense-band target),
  *     its press never opens the row, a blocked row's box is disabled, and select-all reads checked,
  *     mixed or clear.
@@ -202,8 +202,8 @@ describe('DataTable selection, the stylesheet', () => {
     expect(tint![1]).toMatch(/background:\s*var\(--t-accent-soft\)/);
   });
 
-  it('puts the accent ink on the leading cell only', () => {
-    expect(css).toMatch(/\.data-table-row\[data-selected\] > \[data-lead\][^{]*\{[^}]*color:\s*var\(--t-accent\)/);
+  it('recolours no word of a selected row (S17)', () => {
+    for (const rule of css.matchAll(/([^{}]*\[data-selected\][^{}]*)\{([^}]*)\}/g)) expect(rule[2]).not.toMatch(/(^|[\s;])color:/);
   });
 
   it('outranks the hover fill, so a selected row keeps its tint under the pointer', () => {
@@ -247,5 +247,29 @@ describe('DataTable selection, the Studio-wide ratchet on side bars', () => {
     expect(hits.length, hits.join('\n')).toBeLessThanOrEqual(CEILING);
     // The shared components carry none at all.
     expect(hits.filter((hit) => hit.startsWith('components/'))).toEqual([]);
+  });
+});
+
+describe('DataTable, the bar for ticked rows (S2 of the Zugriff pick)', () => {
+  const table = (headBar?: string) => (
+    <ThemeProvider initialTheme="light">
+      <I18nProvider initialLocale="de-CH">
+        <DataTable columns={COLUMNS} rows={CONTACTS} rowKey={(c) => c.id} caption="Kontakte" headBar={headBar === undefined ? undefined : <button type="button">{headBar}</button>} />
+      </I18nProvider>
+    </ThemeProvider>
+  );
+
+  it('stands in the head strip only while it is given, and the columns keep their names', () => {
+    const { rerender, container } = render(table());
+    expect(container.querySelector('.data-table-head-bar')).toBeNull();
+    rerender(table('Rolle geben'));
+    expect(screen.getByRole('button', { name: 'Rolle geben' }).closest('.data-table-wrap')).toHaveAttribute('data-head-bar');
+    expect(screen.getByRole('columnheader', { name: 'Name' })).toBeInTheDocument();
+  });
+
+  it('takes no height of its own and rests the controls it covers', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/components/DataTable.css'), 'utf8');
+    expect(/\.data-table-head-bar\s*\{([^}]*)\}/.exec(css)?.[1]).toMatch(/height:\s*0/);
+    expect(/\.data-table-wrap\[data-head-bar\] thead th:not\(\.data-table-check\) > \*\s*\{([^}]*)\}/.exec(css)?.[1]).toMatch(/visibility:\s*hidden/);
   });
 });

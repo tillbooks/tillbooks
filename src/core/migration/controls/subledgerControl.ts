@@ -47,7 +47,7 @@ function findingsFor(ctx: WorkspaceContext, plan: PlanRow, step: StepRow, rows: 
     detail:
       f.differenceMinor === 0
         ? `Nebenbuch ${chf(f.subLedgerMinor)} == Hauptbuch ${chf(f.glMinor)}`
-        : `Nebenbuch ${chf(f.subLedgerMinor)}, Hauptbuch ${chf(f.glMinor)}, Differenz ${chf(f.differenceMinor)}`,
+        : `Nebenbuch ${chf(f.subLedgerMinor)}, Hauptbuch ${chf(f.glMinor)}, Differenz ${chf(f.differenceMinor)}${f.reason === undefined ? '' : ` (${f.reason})`}`,
   }));
 }
 

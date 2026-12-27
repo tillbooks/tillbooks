@@ -34,10 +34,11 @@ const FORM = {
   ],
 };
 
-function renderEditor(onCall: (action: string, input: Record<string, unknown>) => void) {
+function renderEditor(onCall: (action: string, input: Record<string, unknown>) => void, nextNumber: string | null = null) {
   const transport: Transport = async (action, input) => {
     onCall(action, input);
     if (action === 'forms_get') return { status: 200, body: recordedOk({ ok: true, form: FORM }) } as RestResponse;
+    if (action === 'item_number_ranges') return { status: 200, body: { ok: true, auto: nextNumber !== null, ranges: [], nextNumber } } as unknown as RestResponse;
     if (action === 'create_item') return { status: 200, body: recordedOk({ ok: true, itemId: 'it_1' }) } as RestResponse;
     return { status: 404, body: { ok: false, error: 'unknown_action' } } as RestResponse;
   };
@@ -76,5 +77,18 @@ describe('ItemEditor reads the item form (G23)', () => {
     await waitFor(() => expect(calls.some((c) => c.action === 'create_item')).toBe(true));
     const sent = calls.find((c) => c.action === 'create_item')?.input as Record<string, unknown>;
     expect(sent).toMatchObject({ sku: 'B-1', kind: 'service', unit: 'hour', trackStock: false });
+  });
+
+  it('US-D00.71: shows the number the item will get, and a required number may then stay empty', async () => {
+    const calls: { action: string; input: Record<string, unknown> }[] = [];
+    renderEditor((action, input) => calls.push({ action, input }), 'D-0042');
+    const sku = await screen.findByPlaceholderText('D-0042');
+    await userEvent.type(screen.getByLabelText('Bezeichnung'), 'Beratung');
+    await userEvent.type(screen.getByLabelText(/Verkaufspreis/), '100');
+    await waitFor(() => expect(calls.some((c) => c.action === 'item_number_ranges' && c.input.kind === 'service')).toBe(true));
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(calls.some((c) => c.action === 'create_item')).toBe(true));
+    expect(sku).toHaveValue('');
+    expect(calls.find((c) => c.action === 'create_item')?.input.sku, 'the engine gives the number, the page sends none').toBeUndefined();
   });
 });

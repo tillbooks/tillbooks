@@ -3,7 +3,7 @@
  *
  *  - a boolean, or an enum whose two values are on and off: a switch;
  *  - an enum of two to four values whose every label fits its share of 240px uncut, in both locales
- *    (`SEGMENT_MAX_CHARS`): the shared `Segmented`;
+ *    (`SEGMENT_MAX_CHARS`): the shared `Segmented`, or a `Select` while the row has no room for it (`SettingChoice`);
  *  - any other enum: the shared `Select`, opening below its trigger;
  *  - an integer or a number: a number field with its unit, committed on Enter or on leaving it;
  *  - a text: a text field, committed the same way;
@@ -11,6 +11,9 @@
  *    the redesign, 18.11.2026, replaced ten bordered toggles and the per-area switch in the page head);
  *  - a text whose values have words (`agent.owner_word_excluded`, a list of dial families, D209): the same
  *    shared multi-select, the chosen names on the trigger, `none` stored when nothing is chosen.
+ *  - `access.sod_rules`, pairs of rights and actions: the pairs by name (`SodPairs`).
+ *  - `items.number.ranges`: one line per range with its next number (`ItemNumberRanges`).
+ *  - `contacts.default_template`: the shared select over the templates by name (`DefaultContactTemplate`).
  * The raw value never shows: every enum value arrives in words from the engine's presentation.
  *
  * Every control fits the row's one 240px column (DESIGN.md, Settings): Segmented and Select exactly 240px,
@@ -18,10 +21,13 @@
  */
 import { useEffect, useState, type KeyboardEvent } from 'react';
 
-import { Segmented } from '../../components/Segmented';
 import { MultiSelect, Select } from '../../components/Select';
+import { SettingChoice } from '../../components/SettingChoice';
 import { SET_NONE, textOf, type Locale, type SettingEntryView, type SettingSchema, type SettingValue, type SettingsAreaEntry } from '../../lib/settings-index';
 import { useT } from '../../i18n';
+import { DEFAULT_CONTACT_TEMPLATE_SETTING, DefaultContactTemplate } from './DefaultContactTemplate';
+import { ITEM_NUMBER_RANGES_SETTING, ItemNumberRanges } from './ItemNumberRanges';
+import { SOD_RULES_KEY, SodPairs } from './SodPairs';
 import './Settings.css';
 
 /**
@@ -32,10 +38,13 @@ import './Settings.css';
  */
 const SEGMENT_MAX_CHARS: Readonly<Record<number, number>> = { 2: 14, 3: 9, 4: 6 };
 
-export type ControlShape = 'switch' | 'segmented' | 'select' | 'number' | 'text' | 'areas' | 'set';
+export type ControlShape = 'switch' | 'segmented' | 'select' | 'number' | 'text' | 'areas' | 'set' | 'pairs' | 'item_ranges' | 'contact_template';
 
 export function shapeOf(s: Pick<SettingEntryView, 'key' | 'schema' | 'presentation'>, _locale?: Locale): ControlShape {
   if (s.key === 'agent.settings_sections') return 'areas';
+  if (s.key === SOD_RULES_KEY) return 'pairs';
+  if (s.key === ITEM_NUMBER_RANGES_SETTING) return 'item_ranges';
+  if (s.key === DEFAULT_CONTACT_TEMPLATE_SETTING) return 'contact_template';
   const schema = s.schema;
   if (schema.type === 'boolean') return 'switch';
   if (schema.type === 'enum') {
@@ -96,7 +105,8 @@ export function SettingSwitch({
   disabled = false,
   onToggle,
 }: {
-  on: boolean;
+  /** `mixed`: a switch over several, some of them on. */
+  on: boolean | 'mixed';
   /** The id of the visible name (a settings row's label), or `label` when there is none. */
   labelledBy?: string;
   label?: string;
@@ -136,7 +146,7 @@ export function SettingControl({ setting, value, areas, labelId, disabled, local
     const options = values.map((v) => ({ value: v, label: textOf(setting.presentation.valueLabels?.[v], locale) || v }));
     const current = String(value);
     return shape === 'segmented' ? (
-      <Segmented className="settings-segmented" options={options} value={current} onChange={(v) => onChange(v)} labelledBy={labelId} disabled={disabled} />
+      <SettingChoice segmentedClassName="settings-segmented" selectClassName="settings-select" options={options} value={current} onChange={(v) => onChange(v)} labelledBy={labelId} label={label} disabled={disabled} />
     ) : (
       <Select className="settings-select" value={current} options={options} onChange={(v) => onChange(v)} ariaLabel={label} disabled={disabled} fitLongest />
     );
@@ -174,6 +184,12 @@ export function SettingControl({ setting, value, areas, labelId, disabled, local
       />
     );
   }
+
+  if (shape === 'pairs') return <SodPairs value={String(value)} label={label} locale={locale} disabled={disabled} onChange={onChange} />;
+
+  if (shape === 'item_ranges') return <ItemNumberRanges value={String(value)} stored={String(setting.value)} version={setting.updatedAt} label={label} disabled={disabled} onChange={onChange} />;
+
+  if (shape === 'contact_template') return <DefaultContactTemplate value={String(value)} label={label} disabled={disabled} onChange={onChange} />;
 
   return <TypedField setting={setting} value={value} labelId={labelId} disabled={disabled} onChange={onChange} unitLabel={unitWord(schema, t, value)} />;
 }

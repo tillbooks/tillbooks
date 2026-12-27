@@ -28,6 +28,8 @@
  * trigger pretending otherwise.
  */
 
+import { DEBTOR_CASE_SCHEMA_SQL } from './caseSchema.js';
+
 export const DEBTORS_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS aging_bucket_config (
   workspace_id         TEXT PRIMARY KEY REFERENCES workspace(id),
@@ -35,4 +37,4 @@ CREATE TABLE IF NOT EXISTS aging_bucket_config (
   idempotency_key      TEXT,
   updated_at           TEXT NOT NULL
 );
-`;
+${DEBTOR_CASE_SCHEMA_SQL}`;

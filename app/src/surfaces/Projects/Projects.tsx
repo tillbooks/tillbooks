@@ -26,8 +26,10 @@
  * (P2). Dates render through `formatDate` (TT.MM.JJJJ). Status is glyph+label, never colour or
  * glyph alone (WCAG: the glyphs carry `aria-hidden`, the label is the accessible text).
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { textHolds } from '../../../../src/core/search/fold.js';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { usePageParams } from '../../lib/addressState';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
@@ -36,6 +38,8 @@ import { useT, formatMoney, formatDate } from '../../i18n';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, useSkeletonHold } from '../../components/states';
 import { Field } from '../../components/Field';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
+import { HeaderStrip } from '../../components/HeaderFilter/HeaderFilter';
 import { Status, type StatusKind } from '../../components/Status';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
@@ -48,7 +52,7 @@ import { DateField } from '../../components/DateField';
 import { VOCABULARY, type VocabularyIcon } from '../../components/icons';
 import { usePhone } from './usePhone';
 import { usePref } from '../../lib/prefs';
-import { formatMinutes, parseEntries, type TimeEntry } from '../Time/model';
+import { formatMinutes, hoursBucket, hoursOf, parseEntries, type TimeEntry } from '../Time/model';
 import { useSeatLabel } from '../Time/seatLabels';
 import { ProjectLanes } from './ProjectLanes';
 import { BudgetUse, type PlRow } from './BudgetUse';
@@ -58,6 +62,7 @@ import type { Err } from '../../lib/client';
 // B03: the Projekterfolg panel and the Marge column ride the costing read model. The Costing
 // directory is a component library (no route); its one consumer is this surface.
 import { ProjectProfitability } from '../Costing';
+import { OwnRecordFields } from '../Customization/OwnRecordFields';
 import { ProjectEditor } from './ProjectEditor';
 import { Modal } from '../../components/Modal';
 import { useProjectSettings } from './projectSettings';
@@ -88,20 +93,6 @@ export function inTab(status: ProjectStatus, tab: StatusTab): boolean {
 }
 
 const AddGlyph = VOCABULARY.add.glyph;
-
-/** A money figure in ink; a negative one carries its minus in the danger colour (DESIGN Money). */
-function SignedMoney({ minor, currency }: { minor: number; currency: string }) {
-  const text = formatMoney(minor, currency);
-  const at = minor < 0 ? text.indexOf('-') : -1;
-  if (at < 0) return <span className="projects-margin t-money">{text}</span>;
-  return (
-    <span className="projects-margin t-money">
-      {text.slice(0, at)}
-      <span className="projects-minus">-</span>
-      {text.slice(at + 1)}
-    </span>
-  );
-}
 
 function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
@@ -146,8 +137,19 @@ export function Projects() {
   const [tab, setTab] = useState<StatusTab>('active');
   const [openId, setOpenId] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerState>(null);
+  // `?project=` (a search hit) opens that project under its own state. Followed once, then used up.
+  const [params, setParams] = usePageParams();
+  const linked = params.get('project');
+  /** The project the link named is not there. */
+  const [gone, setGone] = useState(false);
+  /** Takes the column filters away: a linked project must be in sight. */
+  const clearColumns = useRef<() => void>(() => undefined);
+  /** The link the list was read again for. */
+  const readAgainFor = useRef<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Project | null>(null);
   const [rowError, setRowError] = useState<Err | null>(null);
+  // What the last closing left to bill (the engine's own count and totals), until the next act on a project.
+  const [leftToBill, setLeftToBill] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (workspaceId === null) {
@@ -202,6 +204,32 @@ export function Projects() {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    // Without a list nothing can be said about the link: it waits for «Erneut versuchen».
+    if (linked === null || loading || error !== null || denied || workspaceId === null) return;
+    const project = projects.find((p) => p.id === linked);
+    // It may be newer than the list: that is read once more before the project is called gone.
+    if (project === undefined && readAgainFor.current !== linked) {
+      readAgainFor.current = linked;
+      void load();
+      return;
+    }
+    readAgainFor.current = null;
+    if (project !== undefined) {
+      setSearch('');
+      setBillingFilter('');
+      clearColumns.current();
+      setTab((now) => (inTab(project.status, now) ? now : project.status));
+      setOpenId(project.id);
+    }
+    setGone(project === undefined);
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('project');
+      return next;
+    }, { replace: true });
+  }, [linked, loading, error, denied, workspaceId, projects, setParams, load]);
+
   const contactName = useMemo(() => {
     const map = new Map<string, string>();
     for (const c of contacts) map.set(c.id, c.name);
@@ -210,21 +238,128 @@ export function Projects() {
   const memberName = useCallback((id: string | null | undefined) => (id == null ? '' : members.find((m) => m.userId === id)?.name ?? ''), [members]);
 
   const searched = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return projects
       .filter((p) => billingFilter === '' || (p.billingMethod ?? 'hourly') === billingFilter)
-      .filter(
-        (p) =>
-          q === '' ||
-          p.name.toLowerCase().includes(q) ||
-          p.code.toLowerCase().includes(q) ||
-          (contactName.get(p.contactId) ?? '').toLowerCase().includes(q),
-      );
+      .filter((p) => [p.name, p.code, contactName.get(p.contactId) ?? ''].some((text) => textHolds(text, search)));
   }, [projects, search, billingFilter, contactName]);
-  const rows = useMemo<Row[]>(() => nestProjects(searched.filter((p) => inTab(p.status, tab))), [searched, tab]);
+  // D311: the shared list. It holds the rows of the open tab; the search and the billing facet are the page's own filter.
+  const rows = useMemo<Row[]>(() => nestProjects(projects.filter((p) => inTab(p.status, tab))), [projects, tab]);
+  const found = useMemo(() => new Set(searched.map((p) => p.id)), [searched]);
+  const keep = useCallback(({ project }: Row) => found.has(project.id), [found]);
+  const columns = useMemo<TableColumn<Row>[]>(() => {
+    const clientOf = (project: Project) => (project.kind === 'internal' ? t('project.kind.internal') : contactName.get(project.contactId) ?? '');
+    return [
+      { key: 'code', header: t('project.col.number'), name: true, value: ({ project }) => project.code, render: ({ project }) => <span className="projects-code">{project.code}</span> },
+      {
+        key: 'name',
+        header: t('project.col.project'),
+        name: true,
+        // Class j: Projekt is the list's one text column; every figure, date and status keeps its content width.
+        fill: true,
+        value: ({ project }) => project.name,
+        render: ({ project, isChild }) => (
+          <span className={`projects-name${isChild ? ' projects-name--child' : ''}`} title={project.name}>
+            {project.name}
+          </span>
+        ),
+      },
+      {
+        key: 'contact',
+        header: t('project.col.client'),
+        value: ({ project }) => clientOf(project),
+        render: ({ project }) =>
+          project.kind === 'internal' ? (
+            <span className="projects-dim">{t('project.kind.internal')}</span>
+          ) : (
+            <span className="projects-contact" title={contactName.get(project.contactId) ?? undefined}>{clientOf(project)}</span>
+          ),
+      },
+      {
+        key: 'billing',
+        header: t('project.col.billing'),
+        kind: 'category',
+        value: ({ project }) => t(`project.billing.${project.billingMethod ?? 'hourly'}`),
+        render: ({ project }) => <span className="projects-dim">{t(`project.billing.${project.billingMethod ?? 'hourly'}`)}</span>,
+      },
+      // `projects.columns` says whether these two stand by default.
+      { key: 'manager', header: t('project.col.manager'), hidden: !allColumns, value: ({ project }) => memberName(project.managerUserId) },
+      {
+        key: 'use',
+        header: t('project.col.use'),
+        kind: 'number',
+        align: 'start',
+        // In percent, as the cell says it.
+        value: ({ project }) => {
+          const bp = pl.get(project.id)?.budgetUsedBp;
+          return bp === null || bp === undefined ? null : Math.round(bp / 100);
+        },
+        render: ({ project }) => {
+          const r = pl.get(project.id);
+          return r?.budgetUsedBp === null || r?.budgetUsedBp === undefined ? null : (
+            <BudgetUse bp={r.budgetUsedBp} over={r.overBudget === true} label={r.overBudget === true ? t('project.budget.over') : t('project.col.use')} />
+          );
+        },
+      },
+      {
+        key: 'hours',
+        header: t('project.col.hours'),
+        kind: 'number',
+        // In hours; the cell says them as h:mm.
+        value: ({ project }) => hoursOf(pl.get(project.id)?.timeMinutes),
+        bucket: ({ project }) => hoursBucket(pl.get(project.id)?.timeMinutes),
+        render: ({ project }) => {
+          const minutes = pl.get(project.id)?.timeMinutes;
+          return minutes === undefined ? null : formatMinutes(minutes);
+        },
+      },
+      {
+        key: 'unbilled',
+        header: t('project.col.unbilled'),
+        kind: 'amount',
+        value: ({ project }) => {
+          const v = pl.get(project.id)?.unbilledMinor;
+          return v === undefined || v === 0 ? null : { minor: v, currency: baseCurrency };
+        },
+      },
+      // B03: the computed Marge column, present only while the costing read is held.
+      ...(canCosting
+        ? [
+            {
+              key: 'margin',
+              header: t('costing.list.margin'),
+              kind: 'amount',
+              value: ({ project }: Row) => {
+                const marginMinor = pl.get(project.id)?.marginMinor;
+                return project.kind === 'internal' || marginMinor === undefined ? null : { minor: marginMinor, currency: baseCurrency };
+              },
+            } satisfies TableColumn<Row>,
+          ]
+        : []),
+      {
+        key: 'term',
+        header: t('project.col.term'),
+        kind: 'date',
+        hidden: !allColumns,
+        value: ({ project }) => project.startsOn,
+        render: ({ project }) =>
+          project.startsOn === null ? null : (
+            <span className="projects-dim">
+              {formatDate(project.startsOn)} – {project.endsOn !== null ? formatDate(project.endsOn) : t('project.term.open')}
+            </span>
+          ),
+      },
+      { key: 'status', header: t('project.col.status'), kind: 'status', value: ({ project }) => t(`project.status.${project.status}`), render: ({ project }) => <ProjectStatusWord status={project.status} /> },
+    ];
+  }, [t, contactName, memberName, pl, baseCurrency, allColumns, canCosting]);
+  const list = useTableList<Row>({ id: 'projects', columns, rows, rowKey: ({ project }) => project.id, loads: 'all', keep, configurable: !flow });
+  // A child stays under its parent: a sort orders the roots and, under each, its children.
+  const nested = useMemo(() => nestProjects(list.rows.map((r) => r.project), null), [list.rows]);
+  const shownList = { ...list, rows: nested };
+  clearColumns.current = list.view.clearAll;
 
   async function setStatus(project: Project, status: ProjectStatus) {
     setRowError(null);
+    setLeftToBill(null);
     // D239 pj-perm-reopen: a closed project reopens through its own verb, with a reason.
     if (project.status === 'closed' && status === 'active') {
       setReopening(project);
@@ -237,11 +372,23 @@ export function Projects() {
       idempotencyKey: idemKey('status'),
     });
     if (isErr(resp.body)) setRowError(resp.body);
-    else void load();
+    else {
+      const left = (resp.body as { stillToBill?: { entryCount: number; minutes: number; openExpenses: number; totals?: { currency: string | null; totalRappen: number }[] } }).stillToBill;
+      if (left !== undefined) {
+        const what = [
+          ...(left.entryCount > 0 ? [`${formatMinutes(left.minutes)} h`] : []),
+          ...(left.totals ?? []).map((x) => formatMoney(x.totalRappen, x.currency ?? baseCurrency)),
+          ...(left.openExpenses > 0 ? [t('project.stillToBillExpenses', { count: String(left.openExpenses) })] : []),
+        ];
+        setLeftToBill(`${project.code} ${project.name}: ${t('project.stillToBill', { what: what.join(', ') })}`);
+      }
+      void load();
+    }
   }
 
   async function reopen(project: Project, reason: string) {
     setRowError(null);
+    setLeftToBill(null);
     const resp = await client.call('project_reopen', { workspaceId, projectId: project.id, reason, idempotencyKey: idemKey('reopen') });
     setReopening(null);
     if (isErr(resp.body)) setRowError(resp.body);
@@ -280,15 +427,16 @@ export function Projects() {
     void load();
   }
 
-  // The page gear (D220): the layout first ("Seite zeigen als"), then the columns.
-  const gear = <PageViewMenu keys={['projects.page_layout', ...(flow ? [] : ['projects.columns'])]} allHref="/my-settings?area=projects" />;
+  // The page gear (D220): the layout first ("Seite zeigen als"), then the list's own columns. `projects.columns` is no choice here:
+  // it says what stands before the person arranged the list, and would seem dead after.
+  const gear = <PageViewMenu keys={['projects.page_layout']} allHref="/my-settings?area=projects" />;
 
   // The header is the one block every state shares, so it is rendered once here and reused by the
   // early returns below rather than copy-pasted into each of them (SurfaceHeader, D118 B2).
-  const header = (actions?: ReactNode, count?: number) => (
+  const header = (actions?: ReactNode, count?: { count: number; countOf?: number }) => (
     <SurfaceHeader
       title={t('project.route.title')}
-      count={count}
+      {...count}
       help={<SurfaceHelp surface="Projects" />}
       actions={actions}
     />
@@ -307,7 +455,7 @@ export function Projects() {
     return (
       <div className="projects">
         {header()}
-        <DataTable columns={[]} rows={[]} rowKey={() => ''} loading skeletonRows={6} />
+        <DataTable list={shownList} loading skeletonRows={6} />
       </div>
     );
   }
@@ -349,85 +497,11 @@ export function Projects() {
     setSearch('');
     setBillingFilter('');
     setTab('all');
+    list.view.clearAll();
   };
   // The filtered-empty state offers the way back, never a create (K-33). DataTable renders it when
   // the filter hides every row.
   const emptyState = <EmptyState title={t('project.emptySearch')} filtered={{ onClear: clearFilters, clearLabel: t('project.clearSearch') }} />;
-
-  const money = (minor: number | undefined) => (minor === undefined ? null : formatMoney(minor, baseCurrency));
-  const columns: DataTableColumn<Row>[] = [
-    { key: 'code', header: t('project.col.number'), render: ({ project }) => <span className="projects-code">{project.code}</span> },
-    {
-      key: 'name',
-      header: t('project.col.project'),
-      // Class j: Projekt is the list's one text column; every figure, date and status keeps its content width.
-      fill: true,
-      render: ({ project, isChild }) => (
-        <span className={`projects-name${isChild ? ' projects-name--child' : ''}`} title={project.name}>
-          {project.name}
-        </span>
-      ),
-    },
-    {
-      key: 'contact',
-      header: t('project.col.client'),
-      render: ({ project }) =>
-        project.kind === 'internal' ? (
-          <span className="projects-dim">{t('project.kind.internal')}</span>
-        ) : (
-          <span className="projects-contact" title={contactName.get(project.contactId) ?? undefined}>{contactName.get(project.contactId) ?? ''}</span>
-        ),
-    },
-    { key: 'billing', header: t('project.col.billing'), render: ({ project }) => <span className="projects-dim">{t(`project.billing.${project.billingMethod ?? 'hourly'}`)}</span> },
-    ...(allColumns ? [{ key: 'manager', header: t('project.col.manager'), render: ({ project }: Row) => memberName(project.managerUserId) } satisfies DataTableColumn<Row>] : []),
-    ...(rows.some(({ project }) => pl.get(project.id)?.budgetUsedBp != null) ? [{
-      key: 'use',
-      header: t('project.col.use'),
-      render: ({ project }) => {
-        const r = pl.get(project.id);
-        return <BudgetUse bp={r?.budgetUsedBp} over={r?.overBudget === true} label={r?.overBudget === true ? t('project.budget.over') : t('project.col.use')} />;
-      },
-    } satisfies DataTableColumn<Row>] : []),
-    { key: 'hours', header: t('project.col.hours'), numeric: true, render: ({ project }) => (pl.get(project.id)?.timeMinutes === undefined ? null : formatMinutes(pl.get(project.id)?.timeMinutes ?? 0)) },
-    {
-      key: 'unbilled',
-      header: t('project.col.unbilled'),
-      numeric: true,
-      render: ({ project }) => {
-        const v = pl.get(project.id)?.unbilledMinor;
-        return v === undefined || v === 0 ? null : money(v);
-      },
-    },
-    // B03: the computed Marge column, present only while the costing read is held.
-    ...(canCosting
-      ? [
-          {
-            key: 'margin',
-            header: t('costing.list.margin'),
-            numeric: true,
-            render: ({ project }: Row) => {
-              const marginMinor = pl.get(project.id)?.marginMinor;
-              return project.kind === 'internal' || marginMinor === undefined ? null : <SignedMoney minor={marginMinor} currency={baseCurrency} />;
-            },
-          } satisfies DataTableColumn<Row>,
-        ]
-      : []),
-    ...(allColumns
-      ? [
-          {
-            key: 'term',
-            header: t('project.col.term'),
-            render: ({ project }: Row) =>
-              project.startsOn === null ? null : (
-                <span className="projects-dim">
-                  {formatDate(project.startsOn)} – {project.endsOn !== null ? formatDate(project.endsOn) : t('project.term.open')}
-                </span>
-              ),
-          } satisfies DataTableColumn<Row>,
-        ]
-      : []),
-    { key: 'status', header: t('project.col.status'), render: ({ project }) => <ProjectStatusWord status={project.status} /> },
-  ];
 
   // K-21: every other verb sits behind ONE overflow. Destructive LAST and `danger`, only ever offered on a
   // draft: the twin of the draft-only verb.
@@ -466,9 +540,15 @@ export function Projects() {
 
   return (
     <div className="projects">
-      {header(headerActions, hasProjects ? projects.length : undefined)}
+      {header(headerActions, hasProjects ? (list.view.activeCount > 0 ? list.count : { count: projects.length }) : undefined)}
 
+      {gone && <ErrorBanner message={t('project.gone')} />}
       {rowError !== null && <ErrorBanner error={rowError} />}
+      {leftToBill !== null && (
+        <Link className="projects-quiet-link" to="/time?tab=bill">
+          <Status kind="warn" label={leftToBill} />
+        </Link>
+      )}
 
       {!hasProjects ? (
         <EmptyState
@@ -518,8 +598,10 @@ export function Projects() {
               tabs={STATUS_TABS.filter((s) => s !== 'on_hold' || count(s) > 0 || tab === s).map((s) => ({ id: s, label: `${t(`project.tab.${s}`)} ${count(s)}` }))}
             >
               {phone ? (
+                <>
+                <HeaderStrip view={list.view} />
                 <ProjectRows
-                  rows={rows}
+                  rows={nested}
                   pl={pl}
                   baseCurrency={baseCurrency}
                   contactName={(p) => (p.kind === 'internal' ? t('project.kind.internal') : contactName.get(p.contactId) ?? '')}
@@ -528,11 +610,12 @@ export function Projects() {
                   detail={detailOf}
                   emptyState={emptyState}
                 />
+                </>
               ) : (
               <DataTable
-                columns={columns}
-                rows={rows}
-                rowKey={({ project }) => project.id}
+                list={shownList}
+                // A search or a facet that leaves nothing offers the way back under the heads.
+                {...(list.view.activeCount === 0 ? { noMatch: emptyState } : {})}
                 caption={t('project.list.aria')}
                 emptyState={emptyState}
                 rowLabel={({ project }) => `${project.code} ${project.name}`}
@@ -542,6 +625,7 @@ export function Projects() {
                 expand={{
                   render: ({ project }) => detailOf(project),
                   label: ({ project }) => t('project.detail.open', { name: project.name }),
+                  name: ({ project }) => project.name,
                   openKey: openId,
                   onOpenChange: setOpenId,
                 }}
@@ -872,6 +956,7 @@ function ProjectDetail({
 
       <div className="projects-detail-grid">
         <div className="projects-detail-mid">
+          <OwnRecordFields workspaceId={workspaceId} entityKind="project" entityId={project.id} />
           {standing !== null && (
             <div className="projects-budget-panel">
               <h3>{t('project.budget.title')}</h3>

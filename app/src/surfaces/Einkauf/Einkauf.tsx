@@ -32,10 +32,6 @@ import { ThreeWayMatch } from '../ThreeWayMatch';
 import {
   GR_LIST_COLUMNS,
   GR_LIST_COLUMNS_DEFAULT,
-  PO_LIST_COLUMNS,
-  PO_LIST_COLUMNS_DEFAULT,
-  REQ_LIST_COLUMNS,
-  REQ_LIST_COLUMNS_DEFAULT,
 } from '../../../../src/core/customization/prefDefs/purchasing.js';
 import './Einkauf.css';
 
@@ -103,18 +99,6 @@ function useCounts(tab: EinkaufTab): Counts {
 
 function TabColumns({ tab }: { tab: EinkaufTab }) {
   const t = useT();
-  if (tab === 'po')
-    return <ListColumnChips prefKey="purchasing.columns" all={PO_LIST_COLUMNS} defaults={PO_LIST_COLUMNS_DEFAULT} label={t('po.d.gear.columns')} labelOf={(c) => t(`po.d.column.${c}`)} />;
-  if (tab === 'req')
-    return (
-      <ListColumnChips
-        prefKey="requisitions.columns"
-        all={REQ_LIST_COLUMNS}
-        defaults={REQ_LIST_COLUMNS_DEFAULT}
-        label={t('requisitions.list.columns')}
-        labelOf={(c) => t(`requisitions.col.${c}`)}
-      />
-    );
   if (tab === 'gr')
     return (
       <ListColumnChips

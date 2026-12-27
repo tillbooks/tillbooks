@@ -41,6 +41,7 @@ import OpenItems from './index';
 import listFixture from './list-open-items.fixture.json';
 import mixedFixture from './list-open-items.mixed.fixture.json';
 import mismatchFixture from './list-open-items.mismatch.fixture.json';
+import { todayIso } from './model';
 import agingFixture from './aging-report.fixture.json';
 import balanceFixture from './customer-balance.fixture.json';
 import configFixture from './aging-bucket-config.fixture.json';
@@ -82,7 +83,7 @@ interface RenderOptions {
 }
 
 function renderOpenItems(canned: Canned = HAPPY, options: RenderOptions = {}) {
-  const { workspaceId = 'ws_test', route = '/open-items', transport } = options;
+  const { workspaceId = 'ws_test', route = '/open-items?by=document', transport } = options;
   const client = new TillClient(transport ?? fakeTransport(canned));
   return render(
     <TillClientProvider client={client}>
@@ -176,7 +177,8 @@ describe('OpenItems, five states', () => {
     // starts true, so both regions are on screen before any effect has run.
     await transport.started('list_open_items');
 
-    const regions = screen.getAllByRole('status');
+    // The message's live region is always there and silent; the other two say that the list is read.
+    const regions = screen.getAllByRole('status').filter((region) => !region.classList.contains('vtoast-region'));
     expect(regions).toHaveLength(2);
     for (const region of regions) expect(region).toHaveAttribute('aria-busy', 'true');
     // No plausible zero anywhere: an unavailable total is a muted placeholder, never `CHF 0.00`.
@@ -218,7 +220,7 @@ describe('OpenItems, five states', () => {
   it('EMPTY (filtered): blames the filter, not the workspace, and offers to reset it', async () => {
     renderOpenItems(
       { ...HAPPY, list_open_items: ok(emptyList({ filtered: true })) },
-      { route: '/open-items?customer=contact_1' },
+      { route: '/open-items?by=document&customer=contact_1' },
     );
 
     expect(await screen.findByText('Keine offenen Posten für diese Auswahl.')).toBeInTheDocument();
@@ -244,7 +246,7 @@ describe('OpenItems, five states', () => {
     // design's §5.1 asked for exactly this suppression: "The tiles render no amounts".
     const { container } = renderOpenItems(
       { ...HAPPY, list_open_items: ok(emptyList({ filtered: true })) },
-      { route: '/open-items?customer=contact_1' },
+      { route: '/open-items?by=document&customer=contact_1' },
     );
 
     await screen.findByText('Keine offenen Posten für diese Auswahl.');
@@ -559,7 +561,7 @@ describe('the reconciliation statement', () => {
     await userEvent.click(chevron);
     expect(chevron).toHaveAttribute('aria-expanded', 'true');
     expect(more).toBeVisible();
-    expect(within(more).getByRole('link', { name: 'Journal öffnen' })).toHaveAttribute('href', '/journal');
+    expect(within(more).getByRole('link', { name: 'Journal öffnen' })).toHaveAttribute('href', '/journal?account=1100');
 
     await userEvent.click(chevron);
     expect(chevron).toHaveAttribute('aria-expanded', 'false');
@@ -590,7 +592,7 @@ describe('the reconciliation statement', () => {
   it('moves the passing mark onto its own line, with the WORKSPACE total, under a filter', async () => {
     renderOpenItems(
       { ...HAPPY, list_open_items: ok({ ...listFixture, filtered: true }) },
-      { route: '/open-items?customer=contact_1' },
+      { route: '/open-items?by=document&customer=contact_1' },
     );
     // `reconciled` is computed over ALL items, so beside a filtered total it would claim the ledger
     // validated a figure it has never seen.
@@ -676,7 +678,7 @@ describe('the Kunde filter', () => {
 
   it('NAMES the customer a URL-borne filter is narrowed to, and clears it back to all', async () => {
     const listSpy = vi.fn<CannedHandler>(() => ok({ ...listFixture, filtered: true }));
-    renderOpenItems({ ...HAPPY, list_open_items: listSpy }, { route: '/open-items?customer=contact_1' });
+    renderOpenItems({ ...HAPPY, list_open_items: listSpy }, { route: '/open-items?by=document&customer=contact_1' });
     await screen.findByText('R-2026-0006');
 
     // The state is on screen as a NAME, not only as a reduced table and a reduced total.
@@ -693,7 +695,7 @@ describe('the Kunde filter', () => {
     // over an empty panel. The id is the only fact available and it is shown as one.
     renderOpenItems(
       { ...HAPPY, list_open_items: ok(emptyList({ filtered: true })) },
-      { route: '/open-items?customer=contact_9' },
+      { route: '/open-items?by=document&customer=contact_9' },
     );
     await screen.findByText('Keine offenen Posten für diese Auswahl.');
 
@@ -774,7 +776,7 @@ describe('the Nach-Kunde tab', () => {
     await transport.started('customer_balance');
     // Scoped to the expansion row: the surface around it has settled, and the as-of band is a
     // `role="status"` of its own, so an unscoped query would not be about this read.
-    const expansion = container.querySelector('.oi-expansion-row') as HTMLElement;
+    const expansion = container.querySelector('.data-table-detail-row') as HTMLElement;
     expect(within(expansion).getByRole('status')).toHaveAttribute('aria-busy', 'true');
   });
 
@@ -817,6 +819,35 @@ describe('the Nach-Kunde tab', () => {
       '/payments/new?allocate=pay_3',
       '/payments/new?allocate=pay_4',
     ]);
+  });
+
+  it('US-A14.25: a credit note that cannot be paid back in full says how much is missing, and opens the figures', async () => {
+    const credit = { ...balanceFixture.items[0], direction: 'outgoing', documentId: 'doc_9', number: 'G-2026-0001', grossMinor: -108_100, paidMinor: 0, openMinor: -108_100, baseOpenMinor: -108_100, creditedDocumentId: 'doc_3' };
+    const refund = {
+      code: 'refund_over_credit', documentId: 'doc_9', customerId: 'contact_1', currency: 'CHF', refundMinor: 108_100, creditMinor: 60_000, overMinor: 48_100, heldMinor: 60_000, missingMinor: 48_100,
+      figures: { billedMinor: 108_100, creditedMinor: 108_100, receivedMinor: 60_000, deductedMinor: 0, refundedMinor: 0, stillOpenMinor: 0 },
+      dueInvoices: [], laterInvoices: [], likely: [{ kind: 'other_customer', paymentId: 'pay_7', date: '2026-07-01', name: 'Beispiel GmbH', amountMinor: 48_100 }],
+    };
+    const euro = { ...credit, documentId: 'doc_10', number: 'G-2026-0002', currency: 'EUR', creditedDocumentId: 'doc_4' };
+    const canned = { ...HAPPY, customer_balance: ok({ ...balanceFixture, items: [credit, euro, ...balanceFixture.items], creditRefunds: [refund] }) };
+    // The recorded list is of an earlier day: what stood open then is nothing to pay back now.
+    const past = renderOpenItems(canned, { route: customerRoute });
+    await userEvent.click(await screen.findByRole('button', { name: /Muster AG/ }));
+    await screen.findByText('G-2026-0001');
+    expect(screen.queryByRole('button', { name: /nicht erhalten/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Auszahlen' })).toBeNull();
+    past.unmount();
+
+    renderOpenItems({ ...canned, aging_report: ok({ ...agingFixture, asOf: todayIso() }) }, { route: customerRoute });
+    await userEvent.click(await screen.findByRole('button', { name: /Muster AG/ }));
+    const mark = await screen.findByRole('button', { name: 'CHF 481.00 nicht erhalten' });
+    expect(mark).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('link', { name: 'Auszahlen' })).toHaveAttribute('href', '/payments/new?direction=outgoing&counterparty=contact_1&amount=1081.00');
+    await userEvent.click(mark);
+    expect(await screen.findByRole('img', { name: "Guthaben CHF 600.00, diese Zahlung CHF 1'081.00" })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Gleicher Betrag bei anderem Kunden.*Beispiel GmbH/ })).toHaveAttribute('href', '/payments?payment=pay_7');
+    await userEvent.click(mark);
+    await waitFor(() => expect(screen.queryByRole('img', { name: /Guthaben/ })).toBeNull());
   });
 
   it('ERROR: a failed customer_balance stays inside the expansion and retries there', async () => {

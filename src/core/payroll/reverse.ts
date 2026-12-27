@@ -27,6 +27,9 @@ import type { Result } from '../result.js';
 import { requireString } from '../ledger/inputGuards.js';
 import { reverseOwnedEntry, claimHolderOf, WAGE_JOURNAL_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
 import { bookToday } from '../time/day.js';
+import { runOfRow } from './runLinks.js';
+import type { WageRunSource } from './runLinks.js';
+import { SUMMARY_MARKER, isWageJournalSummaryText, payrollGlDetail } from './glDetail.js';
 
 export interface WageJournalReverseInput {
   wageJournalPostId?: string;
@@ -89,7 +92,7 @@ export function wageJournalReversalOf(ctx: WorkspaceContext, postedEntryId: stri
  * reverses an entry once, so the mirror is posted against the chain's last link (it carries W's
  * direction; its owner walk ends at the wage journal row).
  */
-export function wageJournalReverse(ctx: WorkspaceContext, input: WageJournalReverseInput): Result {
+export function wageJournalReverse(ctx: WorkspaceContext, input: WageJournalReverseInput, forRun?: WageRunSource): Result {
   const posting = ctx.capabilities.assert('post');
   if (!posting.ok) return posting;
   const guard = requireString(input.wageJournalPostId, 'wageJournalPostId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
@@ -106,6 +109,12 @@ export function wageJournalReverse(ctx: WorkspaceContext, input: WageJournalReve
     .prepare('SELECT id, posted_entry_id, entry_date FROM wage_journal_posts WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, postId) as PostingRow | undefined;
   if (row === undefined) return err('not_found', { wageJournalPostId: postId });
+
+  // Lohn L7: the journal of a run computed in TILL is taken back through its run, which knows whether it was paid.
+  const runId = runOfRow(ctx, 'journal', row.id);
+  if (runId !== null && runId !== forRun?.runId) {
+    return err('owned_by', { verb: 'payroll_run_reverse', runId, wageJournalPostId: row.id, hint: 'this wage journal is a payroll run computed in TILL: payroll_run_reverse takes it back' });
+  }
 
   const chain = wageJournalChain(ctx, row.posted_entry_id);
   if (chain.links % 2 === 1) {
@@ -130,6 +139,13 @@ export function wageJournalReverse(ctx: WorkspaceContext, input: WageJournalReve
   const periodOpen = ctx.periods.assertOpen(date);
   if (!periodOpen.ok) return periodOpen;
 
+  const reversedText = ctx.store.db
+    .prepare('SELECT description FROM journal_entry WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, row.posted_entry_id) as { description: string | null } | undefined;
+  const summaryReversal = payrollGlDetail(ctx) === 'summary' || isWageJournalSummaryText(reversedText?.description ?? null);
+  // A run computed in TILL carries no typed word into the ledger in either value of the setting: its reason stays on the payroll record too.
+  const reasonApart = summaryReversal || forRun !== undefined;
+
   try {
     return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'wage_journal_reverse', () => {
       const reversed = reverseOwnedEntry(
@@ -137,14 +153,30 @@ export function wageJournalReverse(ctx: WorkspaceContext, input: WageJournalReve
         {
           entryId: chain.last,
           date,
-          description: reason === null ? `Storno Lohnbuchung ${row.entry_date}` : `Storno Lohnbuchung ${row.entry_date}: ${reason}`,
+          // D296: a summary posting (or any reversal under `summary`) is reversed with the neutral marker; the
+          // mirror carries the reversed entry's own lines, so a summary entry's reversal stays a summary.
+          description: summaryReversal
+            ? SUMMARY_MARKER.wageJournalReversal(forRun?.month ?? row.entry_date)
+            : reason === null || reasonApart ? `Storno Lohnbuchung ${row.entry_date}` : `Storno Lohnbuchung ${row.entry_date}: ${reason}`,
           // One mirror per posting and link, whatever key the caller used: the identity is the posting.
           idempotencyKey: JSON.stringify(['wage_journal_reversal', row.id, chain.last]),
         },
         WAGE_JOURNAL_REVERSAL_OWNER,
       );
       if (!reversed.ok) throw new WageReverseAbort(reversed);
-      ctx.audit.record({ entityKind: 'payroll_handoff', entityId: row.id, action: 'reverse', actor: ctx.actor, at: ctx.clock.now() });
+      const at = ctx.clock.now();
+      // D296 (code critic 19.12.2026 F1): a summary mirror keeps the reason out of its text, so the reason is MOVED to
+      // the payroll record (append-only, read back under the payroll field map), never dropped. Under `per_person` it
+      // rides the mirror's text, as before. One row per mirror: a replayed mirror keeps its first reason.
+      if (reasonApart && reason !== null) {
+        ctx.store.db
+          .prepare(
+            `INSERT OR IGNORE INTO wage_journal_reversal_detail (reversal_entry_id, workspace_id, wage_journal_post_id, reason, actor, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .run(reversed.reversalId, ctx.workspaceId, row.id, reason, ctx.actor, at);
+      }
+      ctx.audit.record({ entityKind: 'payroll_handoff', entityId: row.id, action: 'reverse', actor: ctx.actor, at });
       return ok({
         wageJournalPostId: row.id,
         postedEntryId: row.posted_entry_id,

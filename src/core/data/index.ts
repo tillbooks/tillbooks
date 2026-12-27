@@ -11,12 +11,16 @@ export {
   verifyBackup,
   restoreBackup,
   deleteBackup,
+  backupFacts,
+  judgeCopiedBook,
+  RESTORE_OR_IMPORT,
   BACKUP_KINDS,
   BACKUP_FORMATS,
   BACKUP_STATUSES,
 } from './portability.js';
-export type { PortDeps } from './portability.js';
+export type { PortDeps, CopyAuthority, CopyClause, CopyJudge, CopyJudgeAsk } from './portability.js';
 
+export { exportReceipts, RECEIPT_LOCALES } from './receiptsFolder.js';
 export { listRestorableBackups } from './restorable.js';
 export type { RestorableBackup } from './restorable.js';
 

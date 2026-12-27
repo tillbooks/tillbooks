@@ -37,15 +37,20 @@
  * was made and speaks nowhere.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+
+
+import { useAddressState } from '../../lib/addressState';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, useTRich, formatMoney, formatDate } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { DataTable, type DataTableColumn, type DataTableSelection } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useJustAdded, useTableList, useTablePick, type TableColumn, type TableList } from '../../components/TableList';
 import { Modal } from '../../components/Modal';
 import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
@@ -53,42 +58,76 @@ import { Provenance } from '../../components/Provenance';
 import { Status, type StatusKind } from '../../components/Status';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
 import { IconButton } from '../../components/IconButton';
+import { BankGlyph, CompareGlyph } from '../../components/icons';
+import { MailGlyph } from '../../components/icons/marks';
+import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
+import { useUndoToast } from '../../components/UndoToast';
 import { Tabs } from '../../components/Tabs';
+import { RunSelection, ruleOfFilter, useRunSelection } from './RunSelection';
+import { WithoutBillForm } from './WithoutBillForm';
+import { Tooltip } from '../../components/Tooltip';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
 import { useCan, CAP } from '../../lib/capabilities';
 import {
   asArray,
+  adviceOpen,
   batchCurrency,
   canDiscard,
   debtorEligible,
   selectedTotalMinor,
   selectionByCurrency,
-  dueBillIds,
+  standingSetOffs,
+  tellSuppliers,
+  withoutTransfer,
+  dueHidden,
+  dueLeft,
+  dueProposal,
+  runRefusalOf,
   payableNow,
   matchHeld,
   defaultDebitAccountId,
   xmlDownloadHref,
   passesPayableFilter,
+  dueNowMinor,
   parsePart,
+  withParts,
+  executionDays,
   minorToField,
   IBAN_BLOCKS,
   DUE_WINDOWS,
   type DueWindow,
   type PayableFilter,
   type CurrencyGroup,
+  type DraftBill,
+  type DueCurrencies,
   type PayableItem,
   type BatchView,
   type DebtorAccountOption,
 } from './model';
 import { PaymentPlanning } from './PaymentPlanning';
+import { payErrorMessage, runFileState } from './runFile';
 import { StatusReport } from './StatusReport';
-import { Remittance } from './Remittance';
+import { AdviceList, Remittance } from './Remittance';
+import { CreditsFigure, useRunPreview } from './RunCredits';
+import { AdviceStep, RunStep } from './RunSteps';
 import './CreditorPayments.css';
-import { bookToday } from '../../lib/bookDay';
+import { bookDayOf, bookToday } from '../../lib/bookDay';
+import { PageExplain } from '../../components/PageExplain';
 
 // The alertdialog role travels to the shared Modal as a prop, never as a literal attribute on the
 // component, so the modal-role guard reads a bare `<Modal>` and the role lands on the div Modal owns.
 const ALERT_DIALOG = 'alertdialog' as const;
+
+/** What a run is called: one its credits settled whole is «Verrechnet», and taken back it is «Aufgehoben». */
+function runWord(run: BatchView): string {
+  return `pay.status.${run.status === 'discarded' && withoutTransfer(run) ? 'taken_back' : run.status}`;
+}
+
+/** The credits moved since the bar was read: nothing was written, and the bar reads them again. */
+const CREDITS_MOVED: ReadonlySet<string> = new Set(['credits_do_not_cover', 'nothing_to_transfer', 'preview_stale']);
+
+/** A run list that stays the same object while the runs are not read. */
+const NO_RUNS: BatchView[] = [];
 
 /** The generate refusals that mean the batch this act created is dead (discarded elsewhere, or gone). */
 const STALE_BATCH: ReadonlySet<string> = new Set(['batch_discarded', 'not_found']);
@@ -108,6 +147,8 @@ function batchStatusKind(status: BatchView['status']): StatusKind {
       return 'success';
     case 'generated':
       return 'pending';
+    case 'set_off':
+      return 'neutral';
     case 'discarded':
       return 'inactive';
     default:
@@ -120,7 +161,7 @@ function batchStatusKind(status: BatchView['status']): StatusKind {
  * the match gate (D236 ek-use-pay-gate; the engine refuses it with `match_variance_held` either way).
  */
 function isBlocked(item: PayableItem): boolean {
-  return !item.batchable || !item.hasCreditorProfile || item.alreadyBatchedInto !== null || matchHeld(item);
+  return !payableNow(item);
 }
 
 /** D236 ek-use-pay-gate: a match mark as the one Status word (K-22); `none` (no order) shows nothing. */
@@ -133,40 +174,17 @@ const MATCH_MARK_KIND: Record<string, StatusKind> = {
   nothing_received: 'pending',
 };
 
-type Translate = (key: string, params?: Record<string, string | number>) => string;
+
+/** The causes of the proposal that are no refusal of a run. */
+const DUE_CAUSES: ReadonlySet<string> = new Set(['other_currency', 'not_approved', 'approval_rejected', 'draft', 'undated', 'filtered']);
+
+/** The words of a cause: the proposal's own, else the run's refusal as Zahlungsplanung names it (`pay.plan.notDrafted`). */
+function refusalWord(reason: string): string {
+  return DUE_CAUSES.has(reason) ? `pay.suggest.cause.${reason}` : `pay.plan.notDrafted.${reason}`;
+}
 
 /** The `blockedBy` codes the payable row names in its own words; any other reads "nicht zahlbar". */
 const BLOCK_WORDS: ReadonlySet<string> = new Set(['bill_on_hold', 'direct_debit_supplier', 'vendor_on_hold']);
-
-/**
- * Every refusal of the run verbs in words (US-A18.8, US-A18.9, US-A18.11 to US-A18.13), through the
- * shared `refusalText`: the surface's own `pay.error.<code>` sentence with the engine's detail (the
- * date, the currencies, the next banking day), else the shared `errors.<code>`, else the code itself
- * in a neutral line, never a retry sentence for a refusal a retry will not change.
- */
-export function payErrorMessage(t: Translate, error: Err): string {
-  const day = (value: unknown) => (typeof value === 'string' ? formatDate(value) : '');
-  // A48: the Skonto refusals carry their fix in `reason`, under the general `invalid_input`.
-  const reason = typeof error.reason === 'string' ? error.reason : '';
-  const skontoKey =
-    error.error === 'invalid_input' && reason === 'skonto_above_terms'
-      ? 'pay.skonto.aboveTerms'
-      : error.error === 'invalid_input' && reason === 'skonto_needs_full_settlement'
-        ? 'pay.skonto.needsFull'
-        : undefined;
-  return refusalText(t, error, {
-    own: 'pay.error',
-    ...(skontoKey === undefined ? {} : { keys: { invalid_input: skontoKey } }),
-    params: {
-      until: day(error.untilDate),
-      date: day(error.executionDate),
-      next: day(error.nextBankingDay),
-      runCurrency: typeof error.runCurrency === 'string' ? error.runCurrency : '',
-      accountCurrency: typeof error.accountCurrency === 'string' ? error.accountCurrency : '',
-    },
-    fallbackText: t('pay.error.unmapped', { code: error.error }),
-  });
-}
 
 /** One run this act made: its batch, its file, and what happens to the file (A36). */
 interface RunResult {
@@ -223,9 +241,16 @@ function CreditorPaymentsView() {
   const canMarkPaid = holdsPay && holdsPost;
   const canSetProfile = holdsMasterData;
 
-  // A40: which tab is showing. The payment run is the default; planning is the second view.
-  const [view, setView] = useState<'run' | 'plan'>('run');
+  // A40: which tab is showing, in the address (`?view=plan`). The payment run is the default; planning is the second view.
+  const [params, setAddress] = useAddressState();
+  const view = params.get('view') === 'plan' ? 'plan' : 'run';
+  // D342 point 6: something to pay without a bill, while the company has switched it on.
+  const [withoutBill, setWithoutBill] = useState(false);
+  const [noBillOpen, setNoBillOpen] = useState(false);
   const [items, setItems] = useState<PayableItem[]>([]);
+  // US-A18.22: the due drafts the proposal names, and which currencies it offers (both the engine's answer).
+  const [drafts, setDrafts] = useState<DraftBill[]>([]);
+  const [dueCurrencies, setDueCurrencies] = useState<DueCurrencies>('all');
   const [accounts, setAccounts] = useState<DebtorAccountOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Err | null>(null);
@@ -240,12 +265,18 @@ function CreditorPaymentsView() {
   const [chosenAccounts, setChosenAccounts] = useState<Record<string, string>>({});
   const [executionDate, setExecutionDate] = useState(todayIso());
   // A deep link (`?focus=<billId>`) marks its row current; it never ticks it.
-  const [params] = useSearchParams();
-  const focusId = params.get('focus');
+  const [picked, setPicked] = useState<string | null>(null);
+  const focusId = params.get('focus') ?? params.get('pick') ?? picked;
   // The books' own currency, off `list_payable` (A18 answers it beside the items).
   const [baseCurrency, setBaseCurrency] = useState('CHF');
 
-  // The runs this act made (one per currency), shown in place of the payable list until left.
+  // «In den Zahlungslauf» on one bill (`?pick=<billId>`) is the person choosing that bill, once: the first
+  // answered read uses it up, ticked or not, and it leaves the address. A bill later taken out of a run, or a page
+  // opened again, never ticks it by itself.
+  const pickId = params.get('pick');
+  const usedPick = useRef<string | null>(null);
+
+  // The runs made on this visit (one per currency), each a line above the payable list, which stays.
   const [results, setResults] = useState<RunResult[]>([]);
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<Err | null>(null);
@@ -299,6 +330,11 @@ function CreditorPaymentsView() {
    * execution date; empty takes the engine's (the bill's due date when later than the run's). Off, no column.
    */
   const [datePerBill, setDatePerBill] = useState(false);
+  /** US-A18.26 (`creditor_payments.advice_reminder`): the opened run shows its steps, and a run whose suppliers wait is marked. */
+  const [adviceSteps, setAdviceSteps] = useState(true);
+  /** The run whose texts for every supplier are open under its steps. */
+  const [adviceList, setAdviceList] = useState<string | null>(null);
+  const undo = useUndoToast();
   const [itemDates, setItemDates] = useState<Record<string, string>>({});
   /**
    * US-A18.9 (kr-pay-debit-ccy): the currencies whose run the person confirmed the bank converts
@@ -324,18 +360,20 @@ function CreditorPaymentsView() {
   // Every payable read is numbered; only the latest may answer, so a read a retry or a re-read
   // overtook never paints over the newer one.
   const loadSeq = useRef(0);
-  const load = useCallback(async () => {
+  // `quiet` re-reads under what is on the page (after a run was made): no skeleton, so nothing leaves the screen.
+  const load = useCallback(async (quiet = false) => {
     if (workspaceId === null) {
       setLoading(false);
       return;
     }
     const mine = ++loadSeq.current;
-    setLoading(true);
+    if (!quiet) setLoading(true);
     setError(null);
     setDenied(false);
 
-    const [payableRes, accountsRes] = await Promise.all([
+    const [payableRes, partsRes, accountsRes] = await Promise.all([
       client.call('list_payable', { workspaceId }),
+      client.call('list_vendor_bill_parts', { workspaceId }),
       client.call('list_bank_accounts', { workspaceId }),
     ]);
     if (mine !== loadSeq.current) return;
@@ -346,7 +384,13 @@ function CreditorPaymentsView() {
       setLoading(false);
       return;
     }
-    const loadedItems = asArray<PayableItem>(payableRes.body.items);
+    // Without its parts a bill would be paid in full, so the page does not go on without them.
+    if (isErr(partsRes.body) && partsRes.body.error !== 'unknown_action') {
+      setError(partsRes.body);
+      setLoading(false);
+      return;
+    }
+    const loadedItems = withParts(asArray<PayableItem>(payableRes.body.items), isErr(partsRes.body) ? [] : asArray(partsRes.body.bills));
     setItems(loadedItems);
     // A re-read only ever NARROWS the person's ticks: a bill that left the list or can no longer join
     // a batch drops out, so the run never carries an id the person cannot see. Nothing is added.
@@ -366,6 +410,8 @@ function CreditorPaymentsView() {
     });
     const base = typeof payableRes.body.baseCurrency === 'string' ? payableRes.body.baseCurrency : 'CHF';
     setBaseCurrency(base);
+    setDrafts(asArray<DraftBill>(payableRes.body.drafts));
+    setDueCurrencies(payableRes.body.dueCurrencies === 'base' ? 'base' : 'all');
 
     if (!isErr(accountsRes.body)) {
       const opts = asArray<DebtorAccountOption>(accountsRes.body.bankAccounts);
@@ -390,12 +436,57 @@ function CreditorPaymentsView() {
       return;
     }
     setRunsFailed(false);
-    setRuns(asArray<BatchView>(response.body.batches));
+    const read = asArray<BatchView>(response.body.batches);
+    setRuns(read);
+    // The lines of this visit follow the run's state: a run the bank refused, somebody discarded or that is paid
+    // keeps no file, because its bills are payable again (or paid) and the old file would pay them twice.
+    setResults((prev) =>
+      prev.map((r) => {
+        const now = read.find((run) => run.id === r.batch.id);
+        return now === undefined || now.status === r.batch.status ? r : { ...r, batch: now, download: now.status === 'generated' ? r.download : null };
+      }),
+    );
   }, [client, workspaceId]);
 
   useEffect(() => {
     void loadRuns();
+    // Somebody else may have discarded a run meanwhile: read the runs again when the person comes back to the page.
+    const again = () => void loadRuns();
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
   }, [loadRuns]);
+
+  /**
+   * A file leaves the page only for a run that still stands: the click reads the run first, and a run that is
+   * discarded or paid by now, holds a supplier on payment hold, or cannot be read gives no file. The link keeps its bytes for its name and role.
+   */
+  const [fileRefused, setFileRefused] = useState<{ batchId: string; error: Err } | null>(null);
+  const downloadFile = useCallback(
+    async (batchId: string, file: { filename: string; base64: string }) => {
+      if (workspaceId === null) return;
+      setFileRefused(null);
+      const state = await runFileState(client, workspaceId, batchId);
+      if (state.kind === 'refused') {
+        setFileRefused({ batchId, error: state.error });
+        return;
+      }
+      if (state.kind === 'gone') {
+        void loadRuns();
+        return;
+      }
+      const anchor = document.createElement('a');
+      anchor.href = xmlDownloadHref(file.base64);
+      anchor.download = file.filename;
+      anchor.click();
+    },
+    [client, workspaceId, loadRuns],
+  );
+
+  // The bills of a run that is discarded by now are to pay again: the list follows, without a skeleton.
+  const discardedLines = results.filter((r) => r.batch.status === 'discarded').map((r) => r.batch.id).join(' ');
+  useEffect(() => {
+    if (discardedLines !== '') void load(true);
+  }, [discardedLines, load]);
 
   useEffect(() => {
     if (workspaceId === null) return undefined;
@@ -404,6 +495,16 @@ function CreditorPaymentsView() {
       if (!live || isErr(response.body)) return;
       setDatePerBill((response.body as { setting?: { value?: unknown } }).setting?.value === 'on');
     });
+    void client.call('settings_get', { workspaceId, key: 'creditor_payments.advice_reminder' }).then((response) => {
+      if (!live || isErr(response.body)) return;
+      const setting = (response.body as { setting?: { key?: unknown; value?: unknown } }).setting;
+      setAdviceSteps(!(setting?.key === 'creditor_payments.advice_reminder' && setting.value === 'off'));
+    });
+    void client.call('settings_get', { workspaceId, key: 'creditor_payments.without_bill' }).then((response) => {
+      if (!live || isErr(response.body)) return;
+      const setting = (response.body as { setting?: { key?: unknown; value?: unknown } }).setting;
+      setWithoutBill(setting?.key === 'creditor_payments.without_bill' && setting.value === 'on');
+    });
     return () => {
       live = false;
     };
@@ -411,12 +512,14 @@ function CreditorPaymentsView() {
 
   // US-A18.7: "Zahlungslauf öffnen" on a Kreditoren row lands here with `?run=<id>`: that run opens in
   // place once the list has it (the person's act, so the D152 rule 5 deep-link exception).
-  const runParam = params.get('run');
+  // A link to a bill that already sits in a run opens that run: the list of what is to pay does not hold it.
+  const runParam = params.get('run') ?? items.find((i) => i.billId === focusId)?.alreadyBatchedInto ?? null;
   const runOpened = useRef<string | null>(null);
   useEffect(() => {
     if (runParam === null || runs === null || runOpened.current === runParam) return;
     if (!runs.some((r) => r.id === runParam)) return;
     runOpened.current = runParam;
+    runAdded(runParam);
     setOpenRun(runParam);
   }, [runParam, runs]);
 
@@ -453,15 +556,246 @@ function CreditorPaymentsView() {
    */
   const [payFilter, setPayFilter] = useState<PayableFilter>({ due: null, vendorId: null, currency: null });
   const [paySearch, setPaySearch] = useState('');
+  // D342 point 7: the saved rule the list follows; only choosing one ticks, and only bills a run takes.
+  const listRef = useRef<TableList<PayableItem> | null>(null);
+  const runSelection = useRunSelection(workspaceId, items, (billIds) => {
+    const payable = new Set(items.filter(payableNow).map((i) => i.billId));
+    // The rule shows what it finds: the column filters go with the page's own.
+    listRef.current?.view.clearAll();
+    setPaySearch('');
+    setPayFilter({ due: null, vendorId: null, currency: null });
+    setSelected(new Set(billIds.filter((id) => payable.has(id))));
+  });
+  const savedFound = runSelection.found;
   const today = todayIso();
-  const shownItems = useMemo(() => {
-    const needle = paySearch.trim().toLowerCase();
-    return items.filter(
-      (item) =>
+  /**
+   * What is still to pay: a bill that sits in a run is that run's, so it is neither listed nor counted here (it stands in the
+   * opened run). One exception (critic F1): a tick kept for an act whose answer was lost stays in sight until that act ends.
+   */
+  const toPay = useMemo(() => items.filter((item) => item.alreadyBatchedInto === null || selected.has(item.billId)), [items, selected]);
+  /** The filter bar stands only over bills to tick: with none left it is off the page, and then it hides nothing. */
+  const filterShown = toPay.length > 0;
+  const passes = useCallback(
+    (item: Pick<PayableItem, 'billId' | 'vendorId' | 'currency' | 'dueDate' | 'vendorName' | 'vendorReference'>) => {
+      if (!filterShown) return true;
+      if (savedFound !== null && !savedFound.has(item.billId)) return false;
+      const needle = paySearch.trim().toLowerCase();
+      return (
         passesPayableFilter(item, payFilter, today) &&
-        (needle === '' || `${item.vendorName ?? ''} ${item.vendorReference ?? ''}`.toLowerCase().includes(needle)),
-    );
-  }, [items, payFilter, paySearch, today]);
+        (needle === '' || `${item.vendorName ?? ''} ${item.vendorReference ?? ''}`.toLowerCase().includes(needle))
+      );
+    },
+    [filterShown, payFilter, paySearch, today, savedFound],
+  );
+  /** US-A18.11: open the supplier's waiting IBAN beside the one runs pay now (`get_creditor_bank_profile`). */
+  const openIban = useCallback(
+    async (item: PayableItem) => {
+      if (workspaceId === null) return;
+      setIbanFor(item);
+      setIbanProfile(null);
+      setIbanError(null);
+      const response = await client.call('get_creditor_bank_profile', { workspaceId, vendorId: item.vendorId });
+      if (isErr(response.body)) {
+        setIbanError(response.body);
+        return;
+      }
+      const profile = (response.body as { bankProfile?: { iban?: unknown; pendingIban?: unknown; confirmed?: unknown } | null }).bankProfile;
+      if (profile !== null && profile !== undefined && typeof profile.iban === 'string') {
+        setIbanProfile({
+          iban: profile.iban,
+          pendingIban: typeof profile.pendingIban === 'string' ? profile.pendingIban : null,
+          confirmed: profile.confirmed === true,
+        });
+      }
+    },
+    [client, workspaceId],
+  );
+
+  // The payable list on the shared table. The part, Skonto and date fields stand in the rows of the ticked bills. No
+  // footer total: the list may be mixed-currency, and the bar below says each currency on its own. A saved
+  // rule is made of the page's own filters, never of a funnel.
+  const referenceWords = useCallback(
+    (item: PayableItem): string => {
+      if (item.alreadyBatchedInto !== null) return t('pay.status.alreadyBatched');
+      if (item.blockedBy != null && IBAN_BLOCKS.has(item.blockedBy)) return t('pay.iban.check');
+      if (item.blockedBy != null) return t(`pay.blocked.${BLOCK_WORDS.has(item.blockedBy) ? item.blockedBy : 'other'}`);
+      if (!item.hasCreditorProfile) return t('pay.addCreditorIban');
+      if (!item.batchable) return t('pay.unsupportedCurrency');
+      const refusal = runRefusalOf(item);
+      if (refusal !== null && !matchHeld(item)) return t(refusalWord(refusal));
+      return t(`pay.referenceKind.${item.referenceKind}`);
+    },
+    [t],
+  );
+  const columns = useMemo<TableColumn<PayableItem>[]>(
+    () => [
+      { key: 'vendor', name: true, header: t('pay.column.vendor'), value: (item) => item.vendorName ?? '' },
+      { key: 'due', header: t('pay.column.due'), kind: 'date', value: (item) => item.dueDate },
+      { key: 'amount', header: t('pay.column.amount'), kind: 'amount', value: (item) => ({ minor: item.amountMinor, currency: item.currency }) },
+      {
+        // D236 ek-use-pay-gate: the bill's match state; under `hold` the held word and, on hover, why.
+        key: 'match',
+        header: t('pay.column.match'),
+        kind: 'status',
+        value: (item) => {
+          const gate = item.matchGate;
+          if (gate === undefined || gate === null || MATCH_MARK_KIND[gate.mark] === undefined) return null;
+          return gate.hold ? t('pay.match.held') : t(`pay.match.mark.${gate.mark}`);
+        },
+        render: (item) => {
+          const gate = item.matchGate;
+          if (gate === undefined || gate === null || MATCH_MARK_KIND[gate.mark] === undefined) return null;
+          return gate.hold ? (
+            <span className="pay-cp-match">
+              <Status kind="danger" label={t('pay.match.held')} />
+              <IconButton icon="info" small name={t('pay.match.heldWhy')} context={t('pay.match.heldBody')} />
+            </span>
+          ) : (
+            <Status kind={MATCH_MARK_KIND[gate.mark] ?? 'neutral'} label={t(`pay.match.mark.${gate.mark}`)} />
+          );
+        },
+      },
+      {
+        // US-A18.12 (kr-pay-partial): a ticked bill pays its open amount unless the person types a part.
+        key: 'part',
+        header: t('pay.column.part'),
+        always: true,
+        kind: 'number',
+        control: true,
+        render: (item) => {
+          if (!selected.has(item.billId)) return '';
+          const typed = parts[item.billId];
+          const invalid = typed !== undefined && parsePart(typed, item.amountMinor) === null;
+          return (
+            <input
+              className="field t-num pay-cp-part"
+              inputMode="decimal"
+              aria-label={t('pay.partFor', { vendor: item.vendorName ?? '' })}
+              aria-invalid={invalid || undefined}
+              title={invalid ? t('pay.partInvalid') : typed === undefined && dueNowMinor(item, executionDate) < item.amountMinor ? t('pay.partDue') : undefined}
+              value={typed ?? minorToField(dueNowMinor(item, executionDate))}
+              onClick={(event) => event.stopPropagation()}
+              onChange={(event) => {
+                const value = event.target.value;
+                setParts((prev) => ({ ...prev, [item.billId]: value }));
+              }}
+            />
+          );
+        },
+      },
+      {
+        // A48 (kr-pay-skonto): an optional NET Skonto per ticked bill; empty is none.
+        key: 'skonto',
+        header: t('pay.column.skonto'),
+        always: true,
+        kind: 'number',
+        control: true,
+        render: (item) => {
+          if (!selected.has(item.billId)) return '';
+          const typed = skontos[item.billId] ?? '';
+          const invalid = typed.trim() !== '' && parsePart(typed, item.amountMinor) === null;
+          return (
+            <input
+              className="field t-num pay-cp-part"
+              inputMode="decimal"
+              aria-label={t('pay.skonto.for', { vendor: item.vendorName ?? '' })}
+              aria-invalid={invalid || undefined}
+              title={invalid ? t('pay.skonto.invalid') : undefined}
+              value={typed}
+              placeholder="0.00"
+              onClick={(event) => event.stopPropagation()}
+              onChange={(event) => {
+                const value = event.target.value;
+                setSkontos((prev) => ({ ...prev, [item.billId]: value }));
+              }}
+            />
+          );
+        },
+      },
+      ...(datePerBill
+        ? [
+            {
+              // D237 (kr-pay-date-per-bill): the bill's own execution date; empty is the engine's choice.
+              key: 'date',
+              header: t('pay.column.date'),
+              always: true,
+              control: true,
+              render: (item: PayableItem) => {
+                if (!selected.has(item.billId)) return '';
+                return (
+                  // The row itself opens the bill; a click in its date does not.
+                  <span onClick={(event) => event.stopPropagation()}>
+                    <DateField
+                      draft
+                      ariaLabel={t('pay.dateFor', { vendor: item.vendorName ?? '' })}
+                      value={itemDates[item.billId] || null}
+                      onChange={(iso) => setItemDates((prev) => ({ ...prev, [item.billId]: iso ?? '' }))}
+                    />
+                  </span>
+                );
+              },
+            },
+          ]
+        : []),
+      {
+        key: 'reference',
+        header: t('pay.column.reference'),
+        value: referenceWords,
+        // The blocked reason in dim ink, or the one fix-it that unblocks the row (F8): capturing the
+        // vendor's IBAN is the row's only verb, so it stays in the cell that names what is missing.
+        render: (item) =>
+          item.alreadyBatchedInto !== null ? (
+            <span className="pay-cp-hint">{t('pay.status.alreadyBatched')}</span>
+          ) : item.blockedBy != null && IBAN_BLOCKS.has(item.blockedBy) ? (
+            // US-A18.11: a changed or unconfirmed IBAN pays only once a person confirms it, here.
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              disabled={!canSetProfile}
+              title={canSetProfile ? undefined : t('pay.needsMasterData')}
+              onClick={() => void openIban(item)}
+            >
+              {t('pay.iban.check')}
+            </button>
+          ) : item.blockedBy != null ? (
+            <span className="pay-cp-hint" title={item.holdReason ?? undefined}>
+              {referenceWords(item)}
+            </span>
+          ) : !item.hasCreditorProfile ? (
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              disabled={!canSetProfile}
+              aria-describedby={canSetProfile ? undefined : 'pay-profile-denied'}
+              onClick={() => openProfile(item)}
+            >
+              {t('pay.addCreditorIban')}
+            </button>
+          ) : !item.batchable || (runRefusalOf(item) !== null && !matchHeld(item)) ? (
+            // US-A18.22: any other bill the run would refuse says why, before it is ticked.
+            <span className="pay-cp-hint">{referenceWords(item)}</span>
+          ) : (
+            referenceWords(item)
+          ),
+      },
+    ],
+    [t, referenceWords, canSetProfile, openProfile, openIban, selected, parts, skontos, datePerBill, itemDates, executionDate],
+  );
+  const list = useTableList<PayableItem>({ id: 'creditor-payable', headId: `creditor-payable.${workspaceId ?? ''}`, name: t('pay.tabs.run'), columns, rows: toPay, rowKey: (i) => i.billId, loads: 'all', keep: passes });
+  const shownItems = list.rows;
+
+  // The ticks of the table: a blocked row cannot be ticked, but a tick it still carries can always be taken back.
+  const ticked = useMemo(() => [...selected], [selected]);
+  const pick = useTablePick(list, {
+    label: (item) => t('pay.selectOne', { vendor: item.vendorName ?? '' }),
+    allLabel: t('pay.selectBills'),
+    isDisabled: useCallback((item: PayableItem) => isBlocked(item) && !selected.has(item.billId), [selected]),
+    ticked,
+    onTicked: useCallback((keys: readonly string[]) => setSelected(new Set(keys)), []),
+  });
+  /** What the run takes and every total counts: the ticked bills on screen, never one a filter hides. */
+  const tickedShown = useMemo(() => new Set(pick.rows.map((i) => i.billId)), [pick.rows]);
+  // As before: a tick on a row a filter hides is dropped, not kept for later.
   useEffect(() => {
     const visible = new Set(shownItems.map((i) => i.billId));
     setSelected((prev) => {
@@ -469,24 +803,90 @@ function CreditorPaymentsView() {
       return kept.length === prev.size ? prev : new Set(kept);
     });
   }, [shownItems]);
+  listRef.current = list;
 
-  const toggle = useCallback((billId: string) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(billId)) next.delete(billId);
-      else next.add(billId);
-      return next;
-    });
-  }, []);
+  useEffect(() => {
+    if (pickId === null) usedPick.current = null;
+    if (pickId === null || loading || error !== null || usedPick.current === pickId) return;
+    usedPick.current = pickId;
+    setPicked(pickId);
+    const bill = toPay.find((i) => i.billId === pickId);
+    if (bill !== undefined && passes(bill) && payableNow(bill)) {
+      // The person asked for this bill: a column filter kept from another day does not keep it out.
+      if (!shownItems.some((i) => i.billId === pickId)) list.view.clearAll();
+      setSelected((prev) => new Set(prev).add(pickId));
+    }
+    setAddress({ pick: null });
+  }, [pickId, loading, error, toPay, passes, shownItems, list, setAddress]);
+
+  // The row a link names is seen, once.
+  const seenFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (loading || focusId === null || seenFocus.current === focusId) return;
+    if (!toPay.some((i) => i.billId === focusId)) return;
+    seenFocus.current = focusId;
+    if (!shownItems.some((i) => i.billId === focusId)) list.view.clearAll();
+  }, [loading, focusId, toPay, shownItems, list]);
+
+  // kr-pay-batches: the run list. A run's amount is its own control sum in its own currency.
+  const accountName = useCallback((id: string) => accounts.find((a) => a.id === id)?.name ?? '', [accounts]);
+  const runColumns = useMemo<TableColumn<BatchView>[]>(
+    () => [
+      { key: 'execution', header: t('pay.runs.column.execution'), kind: 'date', value: (run) => run.executionDate },
+      {
+        key: 'account',
+        name: true,
+        header: t('pay.runs.column.account'),
+        // A run without a transfer debits no account.
+        value: (run) => (withoutTransfer(run) ? '' : accountName(run.bankAccountId)),
+      },
+      { key: 'count', header: t('pay.runs.column.count'), kind: 'number', value: (run) => (withoutTransfer(run) ? null : (run.nbOfTxs ?? run.items.length)) },
+      {
+        key: 'amount',
+        header: t('pay.runs.column.amount'),
+        kind: 'amount',
+        value: (run) => {
+          const currency = batchCurrency(run);
+          return run.ctrlSumMinor === null || currency === null ? null : { minor: run.ctrlSumMinor, currency };
+        },
+      },
+      {
+        key: 'status',
+        header: t('pay.runs.column.status'),
+        kind: 'status',
+        value: (run) => t(runWord(run)),
+        render: (run) => {
+          const waiting = adviceSteps && adviceOpen(run) ? tellSuppliers(run).length : 0;
+          return (
+            <span className="pay-cp-run-state">
+              <Status kind={batchStatusKind(run.status)} label={t(runWord(run))} {...(run.status === 'set_off' ? { glyph: CompareGlyph } : {})} />
+              {run.status === 'set_off' && <span className="pay-cp-dim t-money">{formatMoney(run.setOffMinor ?? 0, batchCurrency(run) ?? baseCurrency)}</span>}
+              {waiting > 0 && (
+                <Tooltip content={t(waiting === 1 ? 'pay.advice.openOne' : 'pay.advice.openMany', { n: waiting })}>
+                  <span className="pay-cp-wait" role="img" tabIndex={0} aria-label={t(waiting === 1 ? 'pay.advice.openOne' : 'pay.advice.openMany', { n: waiting })}>
+                    <MailGlyph size={16} />
+                  </span>
+                </Tooltip>
+              )}
+            </span>
+          );
+        },
+      },
+    ],
+    [t, accountName, adviceSteps, baseCurrency],
+  );
+  const runList = useTableList<BatchView>({ id: 'creditor-runs', headId: `creditor-runs.${workspaceId ?? ''}`, name: t('pay.runs.title'), columns: runColumns, rows: runs ?? NO_RUNS, rowKey: (run) => run.id, loads: 'all' });
+  // A run this page made, or a link names, is seen: a filter kept from another day does not keep it out.
+  const runAdded = useJustAdded(runList);
 
   // kr-pay-partial: what each ticked bill pays now; a part that does not parse counts as nothing and
   // holds the run (`partsInvalid`), so no total ever shows a figure that will not be sent.
   const partOf = useCallback(
     (item: PayableItem) => {
       const typed = parts[item.billId];
-      return typed === undefined ? item.amountMinor : (parsePart(typed, item.amountMinor) ?? 0);
+      return typed === undefined ? dueNowMinor(item, executionDate) : (parsePart(typed, item.amountMinor) ?? 0);
     },
-    [parts],
+    [parts, executionDate],
   );
   /** A48: the typed net Skonto of a bill, null for none (an empty field), NaN when it does not parse. */
   const skontoOf = useCallback(
@@ -497,40 +897,40 @@ function CreditorPaymentsView() {
     },
     [skontos],
   );
-  const partsInvalid = [...selected].some((id) => {
+  const partsInvalid = [...tickedShown].some((id) => {
     const typed = parts[id];
     const item = items.find((i) => i.billId === id);
     if (item === undefined) return false;
     return (typed !== undefined && parsePart(typed, item.amountMinor) === null) || Number.isNaN(skontoOf(item) ?? 0);
   });
   // A48: a ticked bill takes a Skonto, so the run pays less than the total shown (the engine nets it).
-  const anySkonto = [...selected].some((id) => {
+  const anySkonto = [...tickedShown].some((id) => {
     const item = items.find((i) => i.billId === id);
     return item !== undefined && (skontoOf(item) ?? 0) > 0;
   });
   // kr-pay-mixed-total: the selection by currency, one run each, the book's currency first.
   const groups = useMemo(
-    () => selectionByCurrency(items, selected, baseCurrency, partOf),
-    [items, selected, baseCurrency, partOf],
+    () => selectionByCurrency(items, tickedShown, baseCurrency, partOf),
+    [items, tickedShown, baseCurrency, partOf],
   );
   // The currency the one-currency bar speaks: the selection's, else the book's own.
   const selectedCurrency = groups[0]?.currency ?? baseCurrency;
   const split = groups.length > 1;
 
-  // F-03 (J3.4), now a SUGGESTION: the bills due by the execution date, in one currency, named on a
-  // line with their count and sum. Nothing is ticked until the person takes it ("Fällige auswählen").
-  const suggestion = useMemo(
-    () => dueBillIds(shownItems, executionDate, baseCurrency),
-    [shownItems, executionDate, baseCurrency],
-  );
-  const suggestionCurrency = useMemo(
-    () => items.find((i) => i.billId === suggestion[0])?.currency ?? baseCurrency,
-    [items, suggestion, baseCurrency],
-  );
-  const suggestionTotalMinor = useMemo(
-    () => selectedTotalMinor(items, new Set(suggestion), suggestionCurrency),
-    [items, suggestion, suggestionCurrency],
-  );
+  // F-03 (J3.4), a SUGGESTION: the bills due by the execution date, each currency with its own sum, and what is due
+  // but not in it with its cause (US-A18.22). Nothing is ticked until the person takes it ("Fällige auswählen").
+  // The proposal covers what the filters leave: the page's own, and for the bills of the table the column filters too.
+  const due = useMemo(() => {
+    const visible = new Set(shownItems.map((i) => i.billId));
+    const columnHidden = new Set(toPay.filter((i) => passes(i) && !visible.has(i.billId)).map((i) => i.billId));
+    const covered = items.filter((i) => passes(i) && !columnHidden.has(i.billId));
+    const propose = (bills: readonly PayableItem[], waiting: readonly DraftBill[]) =>
+      dueProposal(bills.map((i) => ({ ...i, amountMinor: dueNowMinor(i, executionDate) })), waiting, { by: executionDate, baseCurrency, currencies: dueCurrencies });
+    return { ...propose(covered, drafts.filter(passes)), hidden: propose(items.filter((i) => columnHidden.has(i.billId)), []) };
+  }, [items, toPay, shownItems, drafts, passes, executionDate, baseCurrency, dueCurrencies]);
+  const suggestion = useMemo(() => due.currencies.flatMap((c) => c.ready.billIds), [due]);
+  // A filter in a head may be one kept from another day: the due bills it hides are named, with their sum.
+  const left = useMemo(() => [...dueHidden(due.hidden), ...dueLeft(due)], [due]);
   const takeSuggestion = useCallback(() => setSelected(new Set(suggestion)), [suggestion]);
 
   // A deep-linked row is scrolled into view once the list is on screen (current, never ticked).
@@ -573,15 +973,15 @@ function CreditorPaymentsView() {
         const ownDate = datePerBill ? (itemDates[id] ?? '').trim() : '';
         const dated = ownDate === '' ? {} : { executionDate: ownDate };
         const amount = item === undefined ? 0 : partOf(item);
-        const typedPart = item !== undefined && parts[id] !== undefined && amount !== item.amountMinor;
-        // A48: with a Skonto and no part typed, the engine pays the open amount less the Skonto and its
-        // Vorsteuer; the amount is sent only when the person typed one.
+        const partShown = item !== undefined && amount !== item.amountMinor;
+        // A48: with a Skonto and the whole open amount in the field, the engine pays that less the Skonto and its
+        // Vorsteuer. A smaller amount in the field (typed, or the part due of a bill in parts) is sent as it stands there.
         const skonto = item === undefined ? null : skontoOf(item);
         const reason = (skontoReasons[id] ?? '').trim();
         if (skonto !== null && skonto > 0) {
           part.push({
             vendorBillId: id,
-            ...(typedPart ? { amountMinor: amount } : {}),
+            ...(partShown ? { amountMinor: amount } : {}),
             skontoMinor: skonto,
             ...(reason === '' ? {} : { skontoReason: reason }),
             ...dated,
@@ -592,8 +992,21 @@ function CreditorPaymentsView() {
       }
       return { ...(full.length > 0 ? { itemIds: full } : {}), ...(part.length > 0 ? { items: part } : {}) };
     },
-    [items, partOf, parts, skontoOf, skontoReasons, datePerBill, itemDates],
+    [items, partOf, skontoOf, skontoReasons, datePerBill, itemDates],
   );
+  // US-A18.25: what the open credits of the ticked bills settle. Set-offs are in the book's currency, so only that run has any.
+  const [creditsTick, setCreditsTick] = useState(0);
+  const baseGroup = partsInvalid || executionDate === '' ? undefined : groups.find((g) => g.currency === baseCurrency);
+  const readAgain = useMemo(() => ({ items, creditsTick }), [items, creditsTick]);
+  const baseAccount = baseGroup === undefined ? '' : accountFor(baseGroup.currency);
+  const { preview, reading, seen } = useRunPreview(
+    workspaceId,
+    baseGroup === undefined ? null : { ...itemsOf(baseGroup), executionDate, ...(baseAccount === '' ? {} : { bankAccountId: baseAccount }) },
+    readAgain,
+  );
+  /** The run of this currency is settled by its credits: made without a transfer and without a file. */
+  const settles = useCallback((currency: string) => preview !== null && preview.coversAll && preview.currency === currency, [preview]);
+
   const questionOf = useCallback(
     (group: CurrencyGroup) =>
       JSON.stringify({
@@ -602,8 +1015,9 @@ function CreditorPaymentsView() {
         parts: itemsOf(group).items ?? [],
         executionDate,
         confirmConversion: conversion[group.currency] === true,
+        setOffOnly: settles(group.currency),
       }),
-    [accountFor, executionDate, itemsOf, conversion],
+    [accountFor, executionDate, itemsOf, conversion, settles],
   );
   for (const [currency, act] of Object.entries(createActs.current)) {
     const group = groups.find((g) => g.currency === currency);
@@ -624,10 +1038,18 @@ function CreditorPaymentsView() {
           ...itemsOf(group),
           executionDate,
           ...(conversion[group.currency] === true ? { confirmConversion: true } : {}),
+          ...(settles(group.currency) ? { setOffOnly: true } : {}),
+          // What the bar showed is what the run does: the engine refuses when a credit or a bill moved meanwhile.
+          ...(seen !== null && group.currency === baseCurrency ? { expectPreviewSha256: seen } : {}),
           idempotencyKey: act.key,
         });
         if (isErr(created.body)) return { ok: false, error: created.body, stale: false };
         const batchId = created.body.batchId as string;
+        const drafted = created.body.batch as BatchView | undefined;
+        if (drafted?.status === 'set_off') {
+          delete createActs.current[group.currency];
+          return { ok: true, result: { batch: drafted, download: null, transmitReason: null, moved: null } };
+        }
         // US-A18.8: a weekend or a closing day moved to the next banking day, said as a hint.
         const movedRaw = (created.body as { executionDateMoved?: { from?: unknown; to?: unknown } }).executionDateMoved;
         const moved =
@@ -653,7 +1075,63 @@ function CreditorPaymentsView() {
       }
       return { ok: false, error: { ok: false, error: 'batch_discarded' }, stale: true };
     },
-    [client, workspaceId, accountFor, executionDate, questionOf, itemsOf, conversion],
+    [client, workspaceId, accountFor, executionDate, questionOf, itemsOf, conversion, settles, seen, baseCurrency],
+  );
+
+  /** US-A18.25: a run of set-offs taken back. Its bills are payable again; `tick` puts their ticks back (the undo). */
+  const takeBackSetOffs = useCallback(
+    async (run: BatchView, tick: boolean): Promise<boolean> => {
+      const response = await client.call('discard_payment_batch', { workspaceId, batchId: run.id, idempotencyKey: newKey() });
+      void loadRuns();
+      if (isErr(response.body)) {
+        undo.refuse(payErrorMessage(t, response.body));
+        return false;
+      }
+      await load(true);
+      if (tick) setSelected((prev) => new Set([...prev, ...standingSetOffs(run).map((s) => s.vendorBillId)]));
+      return true;
+    },
+    [client, workspaceId, load, loadRuns, undo, t],
+  );
+
+  const saySettled = useCallback(
+    (run: BatchView) => {
+      const done = standingSetOffs(run);
+      const bills = new Set(done.map((s) => s.vendorBillId)).size;
+      const credits = new Set(done.map((s) => s.vendorCreditId ?? s.creditReference)).size;
+      undo.say(
+        t('pay.settled.done', {
+          bills: t(bills === 1 ? 'pay.settled.bill' : 'pay.settled.bills', { n: bills }),
+          credits: t(credits === 1 ? 'pay.settled.credit' : 'pay.settled.credits', { n: credits }),
+        }),
+        () => takeBackSetOffs(run, true),
+      );
+    },
+    [undo, takeBackSetOffs, t],
+  );
+
+  /** US-A18.26: a person states that the suppliers of a run have the advice, or that they do not after all. */
+  const tell = useCallback(
+    async (run: BatchView, sent: boolean): Promise<boolean> => {
+      setRunBusy(true);
+      const response = await client.call('mark_payment_advice_sent', { workspaceId, batchId: run.id, ...(sent ? {} : { sent: false }), idempotencyKey: newKey() });
+      setRunBusy(false);
+      void loadRuns();
+      if (isErr(response.body)) {
+        undo.refuse(payErrorMessage(t, response.body));
+        return false;
+      }
+      return true;
+    },
+    [client, workspaceId, loadRuns, undo, t],
+  );
+  const tellAndSay = useCallback(
+    async (run: BatchView, sent: boolean) => {
+      if (!(await tell(run, sent))) return;
+      const n = tellSuppliers(run).length;
+      undo.say(sent ? t(n === 1 ? 'pay.advice.toldOne' : 'pay.advice.toldMany', { n }) : t('pay.advice.reopened'), () => tell(run, !sent));
+    },
+    [tell, undo, t],
   );
 
   /**
@@ -661,6 +1139,8 @@ function CreditorPaymentsView() {
    * runs already made stay made, and their bills leave the selection so a retry makes only the rest.
    */
   const handleGenerate = useCallback(async () => {
+    // No run before the credits are read for exactly this selection: every door to this act waits, not one button.
+    if (reading) return;
     if (workspaceId === null || groups.length === 0 || groups.some((g) => accountFor(g.currency) === '')) return;
     setGenerating(true);
     setGenError(null);
@@ -676,18 +1156,33 @@ function CreditorPaymentsView() {
         setGenErrorCurrency(split ? group.currency : null);
         // US-A18.9: the debit account is in another currency; the person may confirm the bank converts.
         if (outcome.error.error === 'debit_currency_mismatch') setMismatchCurrency(group.currency);
-        if (made.length > 0) {
-          const done = new Set(made.flatMap((r) => r.batch.items.map((i) => i.vendorBillId)));
-          setSelected((prev) => new Set([...prev].filter((id) => !done.has(id))));
-        }
+        if (CREDITS_MOVED.has(outcome.error.error)) setCreditsTick((n) => n + 1);
         break;
       }
       made.push(outcome.result);
     }
-    if (made.length > 0) setResults(made);
+    if (made.length > 0) {
+      const done = new Set(made.flatMap((r) => [...r.batch.items, ...(r.batch.coveredBills ?? [])].map((i) => i.vendorBillId)));
+      setSelected((prev) => new Set([...prev].filter((id) => !done.has(id))));
+      // A run made before and not yet paid keeps its line, so its file stays one click away.
+      runAdded(made[0]?.batch.id);
+      const files = made.filter((r) => r.batch.status !== 'set_off');
+      setResults((prev) => [...files, ...prev.filter((r) => r.batch.status === 'generated' && !files.some((m) => m.batch.id === r.batch.id))]);
+      if (files.length > 0) setMadeTick((n) => n + 1);
+      // What the credits settled has no file to fetch: one line says it, and takes it back.
+      for (const r of made) if (r.batch.status === 'set_off') saySettled(r.batch);
+      void load(true);
+    }
     setGenerating(false);
     void loadRuns();
-  }, [workspaceId, groups, accountFor, runOne, split, loadRuns]);
+  }, [workspaceId, reading, groups, accountFor, runOne, split, load, loadRuns, saySettled]);
+
+  // The file's line stands above the list, the button that made it below: go to the download, the act that comes next.
+  const [madeTick, setMadeTick] = useState(0);
+  const downloadRef = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (madeTick > 0) downloadRef.current?.focus();
+  }, [madeTick]);
 
   /**
    * US-A18.9: "Bank rechnet um": the person confirms the conversion for the refused currency, and the
@@ -729,6 +1224,8 @@ function CreditorPaymentsView() {
     if (isErr(response.body)) {
       setMarkError(response.body);
       setMarking(false);
+      // Refused because the run moved on meanwhile: its line follows.
+      void loadRuns();
       return;
     }
     const paid = response.body.batch as BatchView;
@@ -736,34 +1233,33 @@ function CreditorPaymentsView() {
     setPaidOn((prev) => ({ ...prev, [paid.id]: valueDate }));
     setMarkTarget(null);
     setMarking(false);
-    // A run this act made: its act is over, so the selection starts empty again. A run opened from
-    // the list leaves the person's current ticks alone except its own bills.
-    if (results.some((r) => r.batch.id === paid.id)) {
-      setSelected(new Set());
-    } else {
-      const paidIds = new Set(paid.items.map((i) => i.vendorBillId));
-      setSelected((prev) => new Set([...prev].filter((id) => !paidIds.has(id))));
-    }
+    // The ticks are the next run's: only the paid run's own bills leave them.
+    const paidIds = new Set(paid.items.map((i) => i.vendorBillId));
+    setSelected((prev) => new Set([...prev].filter((id) => !paidIds.has(id))));
     setRunFile((prev) => (prev !== null && prev.batch.id === paid.id ? null : prev));
-    void load();
+    void load(true);
     void loadRuns();
-  }, [client, workspaceId, markTarget, valueDate, confirmChecked, load, loadRuns, results]);
+  }, [client, workspaceId, markTarget, valueDate, confirmChecked, load, loadRuns]);
 
   /** kr-pay-batches: the file of an earlier generated run, read again (identical bytes, no re-flip). */
   const fetchRunFile = useCallback(
     async (run: BatchView) => {
-      if (workspaceId === null) return;
+      if (workspaceId === null) return null;
       setRunBusy(true);
       setRunError(null);
       const response = await client.call('generate_pain001', { workspaceId, batchId: run.id, idempotencyKey: newKey() });
       setRunBusy(false);
+      // Made or refused, the run may stand differently now (a draft became a run with a file, or somebody discarded it).
+      void loadRuns();
       if (isErr(response.body)) {
         setRunError(response.body);
-        return;
+        return null;
       }
-      setRunFile(fileAnswerOf(response.body));
+      const file = fileAnswerOf(response.body);
+      setRunFile(file);
+      return file;
     },
-    [client, workspaceId],
+    [client, workspaceId, loadRuns],
   );
 
   /**
@@ -807,6 +1303,7 @@ function CreditorPaymentsView() {
     setDiscarding(false);
     if (isErr(response.body)) {
       setDiscardError(response.body);
+      void loadRuns();
       return;
     }
     const gone = discardTarget.id;
@@ -837,10 +1334,12 @@ function CreditorPaymentsView() {
       setRemoving(false);
       if (isErr(response.body)) {
         setRemoveError(response.body);
+        void loadRuns();
         return;
       }
       setRemoveTarget(null);
       const next = (response.body as { batchId?: unknown }).batchId;
+      if (typeof next === 'string') runAdded(next);
       setOpenRun(typeof next === 'string' ? next : null);
       setRunFile(null);
       setResults((prev) => prev.filter((r) => r.batch.id !== run.id));
@@ -848,30 +1347,6 @@ function CreditorPaymentsView() {
       void loadRuns();
     },
     [client, workspaceId, load, loadRuns],
-  );
-
-  /** US-A18.11: open the supplier's waiting IBAN beside the one runs pay now (`get_creditor_bank_profile`). */
-  const openIban = useCallback(
-    async (item: PayableItem) => {
-      if (workspaceId === null) return;
-      setIbanFor(item);
-      setIbanProfile(null);
-      setIbanError(null);
-      const response = await client.call('get_creditor_bank_profile', { workspaceId, vendorId: item.vendorId });
-      if (isErr(response.body)) {
-        setIbanError(response.body);
-        return;
-      }
-      const profile = (response.body as { bankProfile?: { iban?: unknown; pendingIban?: unknown; confirmed?: unknown } | null }).bankProfile;
-      if (profile !== null && profile !== undefined && typeof profile.iban === 'string') {
-        setIbanProfile({
-          iban: profile.iban,
-          pendingIban: typeof profile.pendingIban === 'string' ? profile.pendingIban : null,
-          confirmed: profile.confirmed === true,
-        });
-      }
-    },
-    [client, workspaceId],
   );
 
   /** US-A18.11: a person confirms or rejects the waiting IBAN (`confirm_creditor_iban`). */
@@ -900,234 +1375,35 @@ function CreditorPaymentsView() {
     [client, workspaceId, ibanFor, ibanProfile, load],
   );
 
-  // The payable list as the shared DataTable. The leading column is the table's own selection column
-  // (K-14: a real checkbox in a 32px `.check-cell`, named per row, the selected row wearing the
-  // selection pill), and a blocked row (no creditor profile, unsupported currency, or already batched)
-  // dims via `rowClassName` and cannot be ticked. No footer total: the list may be mixed-currency, so a
-  // column sum would add francs to euros.
-  const selection: DataTableSelection<PayableItem> = useMemo(
-    () => ({
-      isSelected: (item) => selected.has(item.billId),
-      onToggle: (item) => toggle(item.billId),
-      label: (item) => t('pay.selectOne', { vendor: item.vendorName ?? '' }),
-      // A blocked row cannot be ticked, but a tick it still carries can always be taken back.
-      isDisabled: (item) => isBlocked(item) && !selected.has(item.billId),
-      allLabel: t('pay.selectBills'),
-    }),
-    [t, selected, toggle],
-  );
-
-  const columns: DataTableColumn<PayableItem>[] = useMemo(
-    () => [
-      {
-        key: 'vendor',
-        header: t('pay.column.vendor'),
-        render: (item) => item.vendorName ?? '',
-      },
-      {
-        key: 'due',
-        header: t('pay.column.due'),
-        render: (item) => (item.dueDate !== null ? formatDate(item.dueDate) : ''),
-      },
-      {
-        key: 'amount',
-        header: t('pay.column.amount'),
-        numeric: true,
-        render: (item) => formatMoney(item.amountMinor, item.currency),
-      },
-      {
-        // D236 ek-use-pay-gate: the bill's match state; under `hold` the held word and, on hover, why.
-        key: 'match',
-        header: t('pay.column.match'),
-        render: (item) => {
-          const gate = item.matchGate;
-          if (gate === undefined || gate === null || MATCH_MARK_KIND[gate.mark] === undefined) return null;
-          return gate.hold ? (
-            <span className="pay-cp-match">
-              <Status kind="danger" label={t('pay.match.held')} />
-              <IconButton icon="info" small name={t('pay.match.heldWhy')} context={t('pay.match.heldBody')} />
-            </span>
-          ) : (
-            <Status kind={MATCH_MARK_KIND[gate.mark] ?? 'neutral'} label={t(`pay.match.mark.${gate.mark}`)} />
-          );
-        },
-      },
-      {
-        // US-A18.12 (kr-pay-partial): a ticked bill pays its open amount unless the person types a part.
-        key: 'part',
-        header: t('pay.column.part'),
-        numeric: true,
-        render: (item) => {
-          if (!selected.has(item.billId)) return '';
-          const typed = parts[item.billId];
-          const invalid = typed !== undefined && parsePart(typed, item.amountMinor) === null;
-          return (
-            <input
-              className="field t-num pay-cp-part"
-              inputMode="decimal"
-              aria-label={t('pay.partFor', { vendor: item.vendorName ?? '' })}
-              aria-invalid={invalid || undefined}
-              title={invalid ? t('pay.partInvalid') : undefined}
-              value={typed ?? minorToField(item.amountMinor)}
-              onClick={(event) => event.stopPropagation()}
-              onChange={(event) => {
-                const value = event.target.value;
-                setParts((prev) => ({ ...prev, [item.billId]: value }));
-              }}
-            />
-          );
-        },
-      },
-      {
-        // A48 (kr-pay-skonto): an optional NET Skonto per ticked bill; empty is none.
-        key: 'skonto',
-        header: t('pay.column.skonto'),
-        numeric: true,
-        render: (item) => {
-          if (!selected.has(item.billId)) return '';
-          const typed = skontos[item.billId] ?? '';
-          const invalid = typed.trim() !== '' && parsePart(typed, item.amountMinor) === null;
-          return (
-            <input
-              className="field t-num pay-cp-part"
-              inputMode="decimal"
-              aria-label={t('pay.skonto.for', { vendor: item.vendorName ?? '' })}
-              aria-invalid={invalid || undefined}
-              title={invalid ? t('pay.skonto.invalid') : undefined}
-              value={typed}
-              placeholder="0.00"
-              onClick={(event) => event.stopPropagation()}
-              onChange={(event) => {
-                const value = event.target.value;
-                setSkontos((prev) => ({ ...prev, [item.billId]: value }));
-              }}
-            />
-          );
-        },
-      },
-      ...(datePerBill
-        ? [
-            {
-              // D237 (kr-pay-date-per-bill): the bill's own execution date; empty is the engine's choice.
-              key: 'date',
-              header: t('pay.column.date'),
-              render: (item: PayableItem) => {
-                if (!selected.has(item.billId)) return '';
-                return (
-                  <input
-                    type="date"
-                    className="field pay-cp-date"
-                    aria-label={t('pay.dateFor', { vendor: item.vendorName ?? '' })}
-                    value={itemDates[item.billId] ?? ''}
-                    onClick={(event) => event.stopPropagation()}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setItemDates((prev) => ({ ...prev, [item.billId]: value }));
-                    }}
-                  />
-                );
-              },
-            },
-          ]
-        : []),
-      {
-        key: 'reference',
-        header: t('pay.column.reference'),
-        // The blocked reason in dim ink, or the one fix-it that unblocks the row (F8): capturing the
-        // vendor's IBAN is the row's only verb, so it stays in the cell that names what is missing.
-        render: (item) =>
-          item.alreadyBatchedInto !== null ? (
-            <span className="pay-cp-hint">{t('pay.status.alreadyBatched')}</span>
-          ) : item.blockedBy != null && IBAN_BLOCKS.has(item.blockedBy) ? (
-            // US-A18.11: a changed or unconfirmed IBAN pays only once a person confirms it, here.
-            <button
-              type="button"
-              className="btn btn--ghost btn--sm"
-              disabled={!canSetProfile}
-              title={canSetProfile ? undefined : t('pay.needsMasterData')}
-              onClick={() => void openIban(item)}
-            >
-              {t('pay.iban.check')}
-            </button>
-          ) : item.blockedBy != null ? (
-            <span className="pay-cp-hint" title={item.holdReason ?? undefined}>
-              {t(`pay.blocked.${BLOCK_WORDS.has(item.blockedBy) ? item.blockedBy : 'other'}`)}
-            </span>
-          ) : !item.hasCreditorProfile ? (
-            <button
-              type="button"
-              className="btn btn--ghost btn--sm"
-              disabled={!canSetProfile}
-              aria-describedby={canSetProfile ? undefined : 'pay-profile-denied'}
-              onClick={() => openProfile(item)}
-            >
-              {t('pay.addCreditorIban')}
-            </button>
-          ) : !item.batchable ? (
-            <span className="pay-cp-hint">{t('pay.unsupportedCurrency')}</span>
-          ) : (
-            t(`pay.referenceKind.${item.referenceKind}`)
-          ),
-      },
-    ],
-    [t, canSetProfile, openProfile, openIban, selected, parts, skontos, datePerBill, itemDates],
-  );
-
-  const accountName = useCallback(
-    (id: string) => accounts.find((a) => a.id === id)?.name ?? '',
-    [accounts],
-  );
-
-  // kr-pay-batches: the run list's columns. A run's amount is its own control sum in its own currency.
-  const runColumns: DataTableColumn<BatchView>[] = useMemo(
-    () => [
-      {
-        key: 'execution',
-        header: t('pay.runs.column.execution'),
-        render: (run) => formatDate(run.executionDate),
-      },
-      {
-        key: 'account',
-        header: t('pay.runs.column.account'),
-        render: (run) => accountName(run.bankAccountId),
-      },
-      {
-        key: 'count',
-        header: t('pay.runs.column.count'),
-        numeric: true,
-        render: (run) => String(run.nbOfTxs ?? run.items.length),
-      },
-      {
-        key: 'amount',
-        header: t('pay.runs.column.amount'),
-        numeric: true,
-        render: (run) => {
-          const currency = batchCurrency(run);
-          return run.ctrlSumMinor === null || currency === null ? '' : formatMoney(run.ctrlSumMinor, currency);
-        },
-      },
-      {
-        key: 'status',
-        header: t('pay.runs.column.status'),
-        render: (run) => <Status kind={batchStatusKind(run.status)} label={t(`pay.status.${run.status}`)} />,
-      },
-    ],
-    [t, accountName],
-  );
-
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('pay.error.permission_denied')} />;
 
   const eligibleAccounts = accounts.filter(debtorEligible);
   const missingAccount = groups.some((g) => accountFor(g.currency) === '');
 
+  // US-A18.22: what is due and not in the proposal, one entry per cause, each currency on its own. It also stands on
+  // a page with nothing to tick: a due draft that waits for its approval is no reason to say nothing.
+  const leftOut =
+    tickedShown.size === 0 && left.length > 0 ? (
+      <div className="pay-cp-suggest pay-cp-left">
+        <span id="pay-cp-left-title">{t('pay.suggest.left')}</span>
+        <ul aria-labelledby="pay-cp-left-title">
+          {left.map((l) => (
+            <li key={l.reason}>
+              <span className="t-money">{l.amounts.map((a) => formatMoney(a.minor, a.currency)).join(', ')}</span>{' '}
+              {l.count > 1 ? `${t(refusalWord(l.reason))} (${l.count})` : t(refusalWord(l.reason))}
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : null;
   // kr-list-pay-filter: a facet is offered only where it can change the list (D152 rule 2).
-  const vendorChoices = [...new Map(items.map((i) => [i.vendorId, i.vendorName ?? i.vendorId])).entries()].sort((a, b) =>
+  const vendorChoices = [...new Map(toPay.map((i) => [i.vendorId, i.vendorName ?? i.vendorId])).entries()].sort((a, b) =>
     a[1].localeCompare(b[1], 'de-CH'),
   );
-  const currencyChoices = [...new Set(items.map((i) => i.currency))].sort();
+  const currencyChoices = [...new Set(toPay.map((i) => i.currency))].sort();
   const payFacets: FilterFacet[] = [
-    ...(items.some((i) => i.dueDate !== null) || payFilter.due !== null
+    ...(toPay.some((i) => i.dueDate !== null) || payFilter.due !== null
       ? [
           {
             key: 'due',
@@ -1162,6 +1438,22 @@ function CreditorPaymentsView() {
       : []),
   ];
 
+  const noMatch = (
+    <EmptyState
+      title={t('pay.filter.emptyTitle')}
+      hint={t('pay.filter.emptyHint')}
+      filtered={{
+        onClear: () => {
+          runSelection.choose(null);
+          list.view.clearAll();
+          setPaySearch('');
+          setPayFilter({ due: null, vendorId: null, currency: null });
+        },
+        clearLabel: t('pay.filter.clear'),
+      }}
+    />
+  );
+
   /** The Belastungskonto pick for one currency; `label` names the currency when the selection is split. */
   const accountSelect = (currency: string, label: string) => {
     const value = accountFor(currency);
@@ -1184,6 +1476,32 @@ function CreditorPaymentsView() {
           ariaLabel={label}
         />
       </Field>
+    );
+  };
+
+  /** The files the button makes: none when the credits settle all that is ticked. */
+  const files = groups.length === 0 ? 1 : groups.filter((g) => !settles(g.currency)).length;
+  /** What is ticked in one currency and, once credits count against it, what they take off and what is transferred. */
+  const totals = (label: string, currency: string, totalMinor: number) => {
+    const live = preview !== null && preview.currency === currency ? preview : null;
+    return (
+      <>
+        <div className="pay-cp-total">
+          <span>{label}</span>
+          <strong className="t-money">{formatMoney(live?.selectedMinor ?? totalMinor, currency)}</strong>
+          {/* A48: the run nets the Skonto and its Vorsteuer; the figure above is before it (beside credits it is after it). */}
+          {!split && live === null && anySkonto && <PageExplain of="runBeforeSkonto" name={t('pay.skonto.info')} />}
+        </div>
+        {live !== null && (
+          <>
+            <CreditsFigure preview={live} />
+            <div className="pay-cp-total">
+              <span>{t('pay.credits.transfer')}</span>
+              <strong className="t-money">{formatMoney(live.transferMinor, currency)}</strong>
+            </div>
+          </>
+        )}
+      </>
     );
   };
 
@@ -1236,7 +1554,7 @@ function CreditorPaymentsView() {
         <button
           type="button"
           className="btn btn--secondary btn--sm"
-          disabled={generating || !canGenerate}
+          disabled={generating || !canGenerate || reading}
           onClick={() => confirmConversion(mismatchCurrency)}
         >
           {t('pay.conversion.confirm', { currency: mismatchCurrency })}
@@ -1244,30 +1562,75 @@ function CreditorPaymentsView() {
       </p>
     ) : null;
 
-  /** One run's panel: validity, state, summary, provenance, file, transmit note, mark paid. */
+  /** supplier-payments-2: one line says the file is ready (or paid), what is in it, and what comes next. */
   const runPanel = (result: RunResult, index: number) => {
     const { batch, download, transmitReason, moved } = result;
     const currency = batchCurrency(batch) ?? selectedCurrency;
+    // The day the person confirmed here; a run paid elsewhere meanwhile says only that it is paid.
+    const paid = batch.status === 'paid' ? paidOn[batch.id] : undefined;
     const deniedId = index === 0 ? 'pay-markpaid-denied' : `pay-markpaid-denied-${batch.id}`;
     return (
-      <div key={batch.id} className="pay-cp-result">
-        <div className="pay-cp-result-head">
-          {/* The validity and the batch state are the shared Status word (K-22): a glyph from the
-              set plus the word, never a dingbat, never colour alone. */}
-          <Status kind="success" label={t('pay.valid')} />
-          <Status kind={batchStatusKind(batch.status)} label={t(`pay.status.${batch.status}`)} />
+      <div key={batch.id} className="panel pay-cp-result">
+        <div className="pay-cp-result-line">
+          {/* The shared Status word (K-22): a glyph from the set plus the word, never colour alone. */}
+          <span aria-live="polite">
+            <Status
+              kind={batchStatusKind(batch.status)}
+              label={paid !== undefined ? t('pay.paidOn', { date: formatDate(paid) }) : t(`pay.status.${batch.status}`)}
+            />
+          </span>
+          <p className="pay-cp-summary">
+            {tRich(batch.items.length === 1 ? 'pay.summary.one' : 'pay.summary.other', {
+              n: batch.items.length,
+              total: (
+                <span className="t-money">
+                  {formatMoney(batch.ctrlSumMinor ?? batch.items.reduce((n, i) => n + i.amountMinor, 0), currency)}
+                </span>
+              ),
+              date: executionDays(batch).map(formatDate).join(' – '),
+            })}
+          </p>
+          {/* The bank has not seen the file yet, so getting it is the strong act and "Als bezahlt markieren" stands
+              beside it. */}
+          <div className="pay-cp-result-acts">
+            {batch.status === 'generated' && (
+              <button
+                type="button"
+                className={download === null ? 'btn btn--primary' : 'btn btn--secondary'}
+                disabled={!canMarkPaid}
+                aria-describedby={canMarkPaid ? undefined : deniedId}
+                onClick={() => openMarkPaid(batch)}
+              >
+                {t('pay.markPaidAction')}
+              </button>
+            )}
+            {/* A36 (D-A36.11): TILL uploads no payment file, and there is no transmit control on this surface. The person
+                uploads and releases it in the bank's own eBanking; for an account routed over EBICS the words say so,
+                because that channel fetches statements only. They stand on the download: hover, focus, a screen reader. */}
+            {download !== null && batch.status === 'generated' && (
+              <Tooltip content={transmitReason === 'upload_in_ebanking' ? t('pay.transmitNote.ebanking') : t('pay.transmitNote.manual')}>
+                <a
+                  {...(index === 0 ? { ref: downloadRef } : {})}
+                  className="btn btn--primary"
+                  href={xmlDownloadHref(download.base64)}
+                  download={download.filename}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void downloadFile(batch.id, download);
+                  }}
+                >
+                  {t('pay.download')}
+                </a>
+              </Tooltip>
+            )}
+          </div>
         </div>
-        <p className="pay-cp-summary">
-          {tRich('pay.summary', {
-            n: batch.items.length,
-            total: (
-              <span className="t-money">
-                {formatMoney(batch.ctrlSumMinor ?? selectedTotalMinor(items, selected, currency), currency)}
-              </span>
-            ),
-            date: formatDate(batch.executionDate),
-          })}
-        </p>
+        {fileRefused?.batchId === batch.id && <ErrorBanner error={fileRefused.error} message={payErrorMessage(t, fileRefused.error)} />}
+        {batch.status === 'generated' && !canMarkPaid && (
+          <p id={deniedId} className="pay-cp-denied-note" role="note">
+            {t('pay.needsCapability')}
+          </p>
+        )}
         {/* US-A18.8: a weekend or a SIC/TARGET2 closing day, moved to the next banking day: a hint,
             never an error. */}
         {moved !== null && (
@@ -1275,132 +1638,263 @@ function CreditorPaymentsView() {
             {t('pay.movedHint', { date: formatDate(moved.to) })}
           </p>
         )}
-        {/* C3: who created this batch and when, from the batch's own header (`created_by`/
-            `created_at`). Rendered only when the read model carries a timestamp, so nothing is
-            fabricated for a legacy row. */}
-        {batch.createdAt != null && <Provenance origin="human" actor={batch.createdBy} timestamp={batch.createdAt} />}
-
-        {download !== null && batch.status !== 'paid' && (
-          <a className="btn btn--secondary" href={xmlDownloadHref(download.base64)} download={download.filename}>
-            {t('pay.download')}
-          </a>
-        )}
-
-        {/* A36 (D-A36.11): TILL uploads no payment file. The file is downloaded here and the owner
-            uploads and releases it in the bank's own eBanking; for an account routed over EBICS
-            the note says so, because that channel fetches statements only. There is no transmit
-            control on this surface at all. */}
-        <p className="pay-cp-transmit-note">
-          {transmitReason === 'upload_in_ebanking' ? t('pay.transmitNote.ebanking') : t('pay.transmitNote.manual')}
-        </p>
-
-        {batch.status === 'generated' && (
-          <>
-            <button
-              type="button"
-              className="btn btn--primary"
-              disabled={!canMarkPaid}
-              aria-describedby={canMarkPaid ? undefined : deniedId}
-              onClick={() => openMarkPaid(batch)}
-            >
-              {t('pay.markPaidAction')}
-            </button>
-            {!canMarkPaid && (
-              <p id={deniedId} className="pay-cp-denied-note" role="note">
-                {t('pay.needsCapability')}
-              </p>
-            )}
-          </>
-        )}
-
-        {batch.status === 'paid' && (
-          <p className="pay-cp-paid">{t('pay.paidOn', { date: formatDate(paidOn[batch.id] ?? valueDate) })}</p>
-        )}
+        {creditLines(batch)}
       </div>
     );
   };
 
-  /** kr-pay-batches: an opened run, in place under its row: its payments and its acts. */
-  const runDetail = (run: BatchView) => {
-    const currency = batchCurrency(run);
+  /** US-A18.23 and US-A18.24: the credit notes this run set off, the Skonto that fell away beside them, and what stays open. */
+  const creditLines = (batch: BatchView, withSetOffs = true) => {
+    const currency = batchCurrency(batch) ?? selectedCurrency;
+    const say = (c: { vendorName: string | null; reference: string | null; date: string; amountMinor: number; currency: string }) =>
+      t(c.reference === null ? 'pay.openCreditNoRef' : 'pay.openCredit', {
+        vendor: c.vendorName ?? '',
+        ref: c.reference ?? '',
+        date: formatDate(c.date),
+        amount: formatMoney(c.amountMinor, c.currency),
+      });
+    const lines: [string, string[]][] = [
+      ['pay.setOff.done', (withSetOffs ? standingSetOffs(batch) : []).map((s) => say({ ...s, reference: s.creditReference, date: s.creditDate, currency }))],
+      ['pay.setOff.noSkonto', (batch.skontoNotTaken ?? []).map((s) => [s.vendorReference, formatMoney(s.skontoMinor, currency)].filter(Boolean).join(', '))],
+      ['pay.openCredits', (batch.openCreditNotes ?? []).map((c) => say({ ...c, reference: c.vendorReference, date: c.creditDate, amountMinor: c.openMinor }))],
+      ['pay.setOff.prepayments', (batch.openPrepayments ?? []).map((p) => say({ ...p, reference: null, amountMinor: p.openMinor }))],
+    ];
+    return lines.map(([key, list]) =>
+      list.length === 0 ? null : (
+        <p key={key} className="pay-cp-hint">
+          {t(key, { list: list.join('; ') })}
+        </p>
+      ),
+    );
+  };
+
+  /** US-A18.12: one bill out, the rest stays a run. A generated run asks first. */
+  const removeButton = (run: BatchView, vendorBillId: string, vendorName: string | null) =>
+    canDiscard(run) && (
+      <IconButton
+        icon="remove"
+        small
+        name={t('pay.runs.removeItem')}
+        context={vendorName ?? ''}
+        disabled={removing || !canGenerate}
+        onClick={() => {
+          setRemoveError(null);
+          if (run.status === 'generated') setRemoveTarget({ run, vendorBillId, name: vendorName ?? '' });
+          else void removeItem(run, vendorBillId);
+        }}
+      />
+    );
+
+  /** One bill of an opened run: paid by the bank or settled by credits, and which credits took how much off. */
+  const runLine = (run: BatchView, line: { billId: string; vendorName: string | null; reference: string | null; amountMinor: number; currency: string; paid: boolean; marks: string[] }) => {
+    const credits = standingSetOffs(run)
+      .filter((s) => s.vendorBillId === line.billId)
+      .map((s) => `${t('pay.settled.on', { credit: s.creditReference ?? t('pay.credits.noNumber'), date: formatDate(s.creditDate) })} ${formatMoney(-s.amountMinor, line.currency)}`);
+    return (
+      <li key={line.billId}>
+        {line.paid ? <BankGlyph size={16} className="pay-cp-dim" /> : <CompareGlyph size={16} className="pay-cp-dim" />}
+        <span>
+          {line.vendorName ?? ''}{' '}
+          <span className="pay-cp-dim">{[[line.reference, ...credits].filter(Boolean).join(', '), ...line.marks].filter((part) => part !== '').join(' · ')}</span>
+        </span>
+        <span className="t-money">{formatMoney(line.amountMinor, line.currency)}</span>
+        {removeButton(run, line.billId, line.vendorName) || <span />}
+      </li>
+    );
+  };
+
+  /** US-A18.26: the steps of a run, each with its act (`creditor_payments.advice_reminder = step`). */
+  const runSteps = (run: BatchView) => {
+    if (run.status === 'discarded' || workspaceId === null) return null;
+    const why = t('pay.needsCapability');
+    const settled = run.status === 'set_off';
+    const made = run.status !== 'draft';
+    const menu: OverflowMenuItem[] = [
+      ...(made ? [{ key: 'texts', label: t('pay.remittance.open'), onSelect: () => setAdviceList((prev) => (prev === run.id ? null : run.id)) }] : []),
+      ...(canDiscard(run) ? [{ key: 'discard', label: t('pay.runs.discardRun'), danger: true, disabled: !canGenerate, onSelect: () => openDiscard(run) }] : []),
+    ];
+    const more = menu.length > 0 && <OverflowMenu label={t('pay.runs.more', { date: formatDate(run.executionDate) })} items={menu} />;
+    return (
+      <>
+        <ol className="pay-cp-steps" aria-label={t('pay.steps.label')}>
+          {settled ? (
+            <RunStep name={t('pay.steps.settled')} state="done" date={run.executionDate} tools={more}>
+              {settledUndo(run)}
+            </RunStep>
+          ) : (
+            <RunStep
+              name={t('pay.steps.file')}
+              state={made ? 'done' : 'later'}
+              date={run.generatedAt == null ? null : bookDayOf(run.generatedAt)}
+              tools={
+                run.status === 'generated' && (
+                  <IconButton
+                    icon="download"
+                    small
+                    name={t('pay.runs.file')}
+                    context={canGenerate ? '' : why}
+                    disabled={runBusy || !canGenerate}
+                    onClick={() => void fetchRunFile(run).then((file) => (file === null ? undefined : downloadFile(run.id, file)))}
+                  />
+                )
+              }
+            >
+              {!made && (
+                <>
+                  {releaseButton(run)}
+                  <button type="button" className="btn btn--primary" disabled={runBusy || !canGenerate} title={canGenerate ? undefined : why} onClick={() => void fetchRunFile(run)}>
+                    {t('pay.runs.fetchFile')}
+                  </button>
+                </>
+              )}
+            </RunStep>
+          )}
+          {standingSetOffs(run).length > 0 && (
+            <AdviceStep workspaceId={workspaceId} run={run} ready={made} disabled={runBusy || !canGenerate} why={why} onTell={(sent) => void tellAndSay(run, sent)} />
+          )}
+          {!settled && (
+            <RunStep name={t('pay.steps.paid')} state={run.status === 'paid' ? 'done' : 'later'} date={run.status === 'paid' ? (run.paidOn ?? run.executionDate) : null} tools={more}>
+              {run.status === 'generated' && (
+                <button type="button" className="btn btn--primary" disabled={!canMarkPaid} title={canMarkPaid ? undefined : why} onClick={() => openMarkPaid(run)}>
+                  {t('pay.markPaidAction')}
+                </button>
+              )}
+            </RunStep>
+          )}
+        </ol>
+        {adviceList === run.id && made && <AdviceList workspaceId={workspaceId} batchId={run.id} />}
+      </>
+    );
+  };
+
+  /** US-A18.18: a run above the release threshold waits for a second person before its file. */
+  const releaseButton = (run: BatchView) =>
+    run.status === 'draft' && runError !== null && runError.error === 'needs_release' ? (
+      <button type="button" className="btn btn--secondary" disabled={runBusy || !canGenerate} onClick={() => void releaseRun(run)}>
+        {t('pay.runs.release')}
+      </button>
+    ) : null;
+
+  /** US-A18.25: a set-off run is taken back at once: no file was ever made, so there is nothing to ask. */
+  const settledUndo = (run: BatchView) => (
+    <button
+      type="button"
+      className="btn btn--secondary"
+      disabled={runBusy || !canGenerate}
+      title={canGenerate ? undefined : t('pay.needsCapability')}
+      onClick={() => {
+        setRunBusy(true);
+        void takeBackSetOffs(run, false).then((done) => {
+          setRunBusy(false);
+          if (done) undo.say(t('pay.settled.undone'));
+        });
+      }}
+    >
+      {t('pay.settled.undo')}
+    </button>
+  );
+
+  /** The acts of a run in one row, as before its steps (`creditor_payments.advice_reminder = off`). */
+  const runActs = (run: BatchView) => {
     const file = runFile !== null && runFile.batch.id === run.id ? runFile : null;
     return (
-      <div className="pay-cp-run-detail">
-        <ul className="pay-cp-run-items" aria-label={t('pay.runs.items')}>
-          {run.items.map((item) => (
-            <li key={item.id}>
-              <span>{item.vendorName ?? ''}</span>
-              <span className="pay-cp-hint">
-                {item.creditorIbanMasked}
-                {item.newIban === true && ` · ${t('pay.runs.newIban')}`}
-                {item.partial === true && ` · ${t('pay.runs.partial')}`}
-                {(item.skontoMinor ?? 0) > 0 && ` · ${t('pay.runs.skonto', { amount: formatMoney(item.skontoMinor ?? 0, item.currency) })}`}
-                {item.executionDate !== undefined && item.executionDate !== run.executionDate && ` · ${formatDate(item.executionDate)}`}
-              </span>
-              <span className="t-money">{formatMoney(item.amountMinor, item.currency)}</span>
-              {/* US-A18.12: one bill out, the rest stays a run. A generated run asks first. */}
-              {canDiscard(run) && run.items.length > 0 && (
-                <IconButton
-                  icon="remove"
-                  small
-                  name={t('pay.runs.removeItem')}
-                  context={item.vendorName ?? ''}
-                  disabled={removing || !canGenerate}
-                  onClick={() => {
-                    setRemoveError(null);
-                    if (run.status === 'generated') setRemoveTarget({ run, vendorBillId: item.vendorBillId, name: item.vendorName ?? '' });
-                    else void removeItem(run, item.vendorBillId);
-                  }}
-                />
-              )}
-            </li>
+      <div className="pay-cp-run-acts">
+        {releaseButton(run)}
+        {(run.status === 'generated' || run.status === 'draft') &&
+          (file === null ? (
+            <button type="button" className="btn btn--secondary" disabled={runBusy || !canGenerate} onClick={() => void fetchRunFile(run)}>
+              {t('pay.runs.fetchFile')}
+            </button>
+          ) : (
+            <a
+              className="btn btn--primary"
+              href={xmlDownloadHref(file.base64)}
+              download={file.filename}
+              onClick={(event) => {
+                event.preventDefault();
+                void downloadFile(run.id, file);
+              }}
+            >
+              {t('pay.download')}
+            </a>
           ))}
-        </ul>
+        {run.status === 'generated' && (
+          <button
+            type="button"
+            className={file === null ? 'btn btn--primary' : 'btn btn--secondary'}
+            disabled={!canMarkPaid}
+            title={canMarkPaid ? undefined : t('pay.needsCapability')}
+            onClick={() => openMarkPaid(run)}
+          >
+            {t('pay.markPaidAction')}
+          </button>
+        )}
+        {canDiscard(run) && (
+          <button
+            type="button"
+            className="btn btn--ghost"
+            disabled={!canGenerate}
+            title={canGenerate ? undefined : t('pay.needsCapability')}
+            onClick={() => openDiscard(run)}
+          >
+            {t('pay.runs.discard')}
+          </button>
+        )}
+        {run.status === 'set_off' && settledUndo(run)}
+        {/* D237 (kr-pay-remittance): the Zahlungsavis once the run has its file, or needs none. */}
+        {(run.status === 'generated' || run.status === 'paid' || run.status === 'set_off') && workspaceId !== null && <Remittance workspaceId={workspaceId} batchId={run.id} />}
+      </div>
+    );
+  };
+
+  /** kr-pay-batches: an opened run, in place under its row: its bills, then its steps. */
+  const runDetail = (run: BatchView) => {
+    const currency = batchCurrency(run);
+    const covered = run.status === 'discarded' ? [] : (run.coveredBills ?? []);
+    return (
+      <div className="pay-cp-run-detail">
+        {run.items.length + covered.length > 0 && <ul className="pay-cp-run-items" aria-label={t('pay.runs.items')}>
+          {run.items.map((item) =>
+            runLine(run, {
+              billId: item.vendorBillId,
+              vendorName: item.vendorName,
+              reference: item.vendorReference ?? null,
+              amountMinor: item.amountMinor,
+              currency: item.currency,
+              paid: true,
+              marks: [
+                item.creditorIbanMasked,
+                ...(item.newIban === true ? [t('pay.runs.newIban')] : []),
+                ...(item.partial === true ? [t('pay.runs.partial')] : []),
+                ...((item.skontoMinor ?? 0) > 0 ? [t('pay.runs.skonto', { amount: formatMoney(item.skontoMinor ?? 0, item.currency) })] : []),
+                ...(item.executionDate !== undefined && item.executionDate !== run.executionDate ? [formatDate(item.executionDate)] : []),
+              ],
+            }),
+          )}
+          {/* US-A18.24: settled by this run without a transfer. A run taken back settled nothing. */}
+          {covered.map((bill) =>
+            runLine(run, {
+              billId: bill.vendorBillId,
+              vendorName: bill.vendorName,
+              reference: bill.vendorReference,
+              amountMinor: 0,
+              currency: bill.currency ?? currency ?? selectedCurrency,
+              paid: false,
+              marks: [],
+            }),
+          )}
+        </ul>}
+        {creditLines(run, false)}
+        {currency === null && <span className="pay-cp-hint">{t('pay.runs.empty')}</span>}
+        {/* C3: who created this run and when, from its own header. Only when the read model carries a timestamp, so nothing
+            is fabricated for a legacy row. */}
+        {run.createdAt != null && <Provenance origin="human" actor={run.createdBy} timestamp={run.createdAt} />}
         {removeError !== null && removeTarget === null && <ErrorBanner error={removeError} message={payErrorMessage(t, removeError)} />}
         {runError !== null && <ErrorBanner error={runError} message={payErrorMessage(t, runError)} />}
-        <div className="pay-cp-run-acts">
-          {/* US-A18.18: a run above the release threshold waits for a second person before its file. */}
-          {run.status === 'draft' && runError !== null && runError.error === 'needs_release' && (
-            <button type="button" className="btn btn--secondary btn--sm" disabled={runBusy || !canGenerate} onClick={() => void releaseRun(run)}>
-              {t('pay.runs.release')}
-            </button>
-          )}
-          {(run.status === 'generated' || run.status === 'draft') &&
-            (file === null ? (
-              <button type="button" className="btn btn--secondary btn--sm" disabled={runBusy || !canGenerate} onClick={() => void fetchRunFile(run)}>
-                {t('pay.runs.fetchFile')}
-              </button>
-            ) : (
-              <a className="btn btn--secondary btn--sm" href={xmlDownloadHref(file.base64)} download={file.filename}>
-                {t('pay.download')}
-              </a>
-            ))}
-          {run.status === 'generated' && (
-            <button
-              type="button"
-              className="btn btn--primary btn--sm"
-              disabled={!canMarkPaid}
-              title={canMarkPaid ? undefined : t('pay.needsCapability')}
-              onClick={() => openMarkPaid(run)}
-            >
-              {t('pay.markPaidAction')}
-            </button>
-          )}
-          {canDiscard(run) && (
-            <button
-              type="button"
-              className="btn btn--ghost btn--sm"
-              disabled={!canGenerate}
-              title={canGenerate ? undefined : t('pay.needsCapability')}
-              onClick={() => openDiscard(run)}
-            >
-              {t('pay.runs.discard')}
-            </button>
-          )}
-          {currency === null && <span className="pay-cp-hint">{t('pay.runs.empty')}</span>}
-          {/* D237 (kr-pay-remittance): the Zahlungsavis once the run has its file. */}
-          {(run.status === 'generated' || run.status === 'paid') && workspaceId !== null && <Remittance workspaceId={workspaceId} batchId={run.id} />}
-        </div>
+        {fileRefused?.batchId === run.id && !results.some((r) => r.batch.id === run.id) && (
+          <ErrorBanner error={fileRefused.error} message={payErrorMessage(t, fileRefused.error)} />
+        )}
+        {adviceSteps ? runSteps(run) : runActs(run)}
       </div>
     );
   };
@@ -1410,9 +1904,31 @@ function CreditorPaymentsView() {
       <SurfaceHeader
         title={t('pay.title')}
         titleId="pay-cp-title"
-        count={view === 'run' && !loading && results.length === 0 ? items.length : undefined}
+        {...(view === 'run' && !loading ? list.count : {})}
         help={<SurfaceHelp surface="CreditorPayments" />}
+        actions={
+          view === 'run' ? (
+            <>
+              {withoutBill && holdsPost && (
+                <button type="button" className="btn btn--secondary" onClick={() => setNoBillOpen(true)}>
+                  {t('pay.noBill.title')}
+                </button>
+              )}
+              <TableGear />
+            </>
+          ) : undefined
+        }
       />
+      {noBillOpen && workspaceId !== null && (
+        <WithoutBillForm
+          workspaceId={workspaceId}
+          onClose={() => setNoBillOpen(false)}
+          onSaved={() => {
+            setNoBillOpen(false);
+            void load(true);
+          }}
+        />
+      )}
 
       {/* A40: the second tab plans WHEN to pay; the first stays today's payment run, unchanged. */}
       <Tabs
@@ -1421,7 +1937,7 @@ function CreditorPaymentsView() {
           { id: 'plan', label: t('pay.tabs.plan') },
         ]}
         activeId={view}
-        onChange={(id) => setView(id === 'plan' ? 'plan' : 'run')}
+        onChange={(id) => setAddress(id === 'plan' ? { view: 'plan' } : { view: null, days: null, account: null })}
         label={t('pay.tabs.label')}
       >
         {view === 'plan' ? (
@@ -1437,25 +1953,33 @@ function CreditorPaymentsView() {
               </div>
               <Skeleton rows={4} />
             </div>
-          ) : items.length === 0 && error === null && results.length === 0 ? (
-            <EmptyState
-              title={t('pay.empty.title')}
-              hint={t('pay.empty.hint')}
-              action={{ label: t('pay.empty.toBills'), to: '/bills' }}
-            />
+          ) : toPay.length === 0 && error === null && results.length === 0 ? (
+            <div className="pay-cp-body">
+              {leftOut}
+              <EmptyState
+                title={t('pay.empty.title')}
+                hint={t(items.length === 0 ? 'pay.empty.hint' : 'pay.empty.inRun')}
+                action={{ label: t('pay.empty.toBills'), to: '/bills' }}
+              />
+            </div>
           ) : (
             <div className="pay-cp-body">
-              {results.length === 0 && (
+              {results.map(runPanel)}
+              {toPay.length === 0 ? leftOut : null}
+              {toPay.length > 0 && (
                 <>
                   {/* The suggestion line: it names the due bills and offers ONE explicit act to tick
                       them. Shown only while nothing is ticked; once the person is choosing, it goes. */}
-                  {selected.size === 0 && suggestion.length > 0 && (
+                  {tickedShown.size === 0 && suggestion.length > 0 && (
                     <p className="pay-cp-suggest">
                       <span>
                         {t(suggestion.length === 1 ? 'pay.suggest.one' : 'pay.suggest.other', {
                           n: suggestion.length,
                           date: formatDate(executionDate),
-                          total: formatMoney(suggestionTotalMinor, suggestionCurrency),
+                          total: due.currencies
+                            .filter((c) => c.ready.count > 0)
+                            .map((c) => formatMoney(c.ready.totalMinor, c.currency))
+                            .join(', '),
                         })}
                       </span>
                       <button type="button" className="btn btn--ghost btn--sm" onClick={takeSuggestion}>
@@ -1463,34 +1987,38 @@ function CreditorPaymentsView() {
                       </button>
                     </p>
                   )}
+                  {leftOut}
                   <FilterBar
                     searchValue={paySearch}
                     onSearchChange={setPaySearch}
                     searchLabel={t('pay.filter.search')}
                     searchPlaceholder={t('pay.filter.search')}
                     facets={payFacets}
-                  />
+                  >
+                    <RunSelection
+                      workspaceId={workspaceId}
+                      state={runSelection}
+                      rule={ruleOfFilter(payFilter, paySearch)}
+                      // A rule is made of the page's filters only: while a column filter narrows too, none can be saved.
+                      savable={!(list.view.enabled && list.view.activeCount > 0)}
+                      onSaved={() => {
+                        setPaySearch('');
+                        setPayFilter({ due: null, vendorId: null, currency: null });
+                      }}
+                    />
+                  </FilterBar>
+                  {runSelection.failure !== null && (
+                    <ErrorBanner error={runSelection.failure} message={refusalText(t, runSelection.failure)} />
+                  )}
                   <DataTable
-                    columns={columns}
-                    rows={shownItems}
-                    rowKey={(item) => item.billId}
+                    list={list}
+                    pick={pick}
                     caption={t('pay.title')}
-                    selection={selection}
                     isRowCurrent={(item) => item.billId === focusId}
                     rowClassName={(item) => (isBlocked(item) ? 'pay-cp-row--blocked' : undefined)}
-                    emptyState={
-                      <EmptyState
-                        title={t('pay.filter.emptyTitle')}
-                        hint={t('pay.filter.emptyHint')}
-                        filtered={{
-                          onClear: () => {
-                            setPaySearch('');
-                            setPayFilter({ due: null, vendorId: null, currency: null });
-                          },
-                          clearLabel: t('pay.filter.clear'),
-                        }}
-                      />
-                    }
+                    // Said under the heads: the page's own filters and the column filters can both leave nothing.
+                    noMatch={noMatch}
+                    emptyState={noMatch}
                   />
                   {/* f2: the per-row "Add creditor IBAN" buttons are disabled without the master-data
                       capability; the reason is stated once here as a visible note they reference by
@@ -1510,9 +2038,8 @@ function CreditorPaymentsView() {
                       {groups.map((group) => (
                         <div key={group.currency} className="pay-cp-batchbar pay-cp-group" data-currency={group.currency}>
                           {accountSelect(group.currency, t('pay.debtorAccountFor', { currency: group.currency }))}
-                          <div className="pay-cp-total">
-                            <span>{t('pay.selectedTotalFor', { currency: group.currency, n: group.ids.length })}</span>
-                            <strong className="t-money">{formatMoney(group.totalMinor, group.currency)}</strong>
+                          <div className="pay-cp-bar-end">
+                            {totals(t('pay.selectedTotalFor', { currency: group.currency, n: group.ids.length }), group.currency, group.totalMinor)}
                           </div>
                         </div>
                       ))}
@@ -1521,39 +2048,29 @@ function CreditorPaymentsView() {
 
                   <div className="pay-cp-batchbar">
                     {!split && accountSelect(selectedCurrency, t('pay.debtorAccount'))}
-                    <Field label={t('pay.executionDate')} className="pay-cp-field">
-                      <input
-                        type="date"
-                        className="field"
-                        value={executionDate}
-                        min={today}
-                        onChange={(e) => setExecutionDate(e.target.value)}
-                      />
+                    <Field label={t('pay.executionDate')} className="pay-cp-field pay-cp-field--date">
+                      <DateField draft value={executionDate || null} min={today} onChange={(iso) => setExecutionDate(iso ?? '')} />
                     </Field>
-                    {!split && (
-                      <div className="pay-cp-total">
-                        <span>{t('pay.selectedTotal')}</span>
-                        <strong className="t-money">
-                          {formatMoney(selectedTotalMinor(items, selected, selectedCurrency, partOf), selectedCurrency)}
-                        </strong>
-                        {/* A48: the run nets the Skonto and its Vorsteuer; the figure above is before it. */}
-                        {anySkonto && <IconButton icon="info" small name={t('pay.skonto.info')} context={t('pay.skonto.beforeSkonto')} />}
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn--primary"
-                      disabled={!canGenerate || generating || selected.size === 0 || missingAccount || partsInvalid}
-                      title={partsInvalid ? t('pay.partInvalid') : undefined}
-                      aria-describedby={canGenerate ? undefined : 'pay-generate-denied'}
-                      onClick={() => void handleGenerate()}
-                    >
-                      {generating
-                        ? t('pay.generating')
-                        : split
-                          ? t('pay.generateMany', { n: groups.length })
-                          : t('pay.generate')}
-                    </button>
+                    <div className="pay-cp-bar-end">
+                      {!split && totals(t('pay.selectedTotal'), selectedCurrency, selectedTotalMinor(items, tickedShown, selectedCurrency, partOf))}
+                      <button
+                        type="button"
+                        // One strong act: while a file waits to be fetched above, making the next one steps back.
+                        className={results.some((r) => r.download !== null) ? 'btn btn--secondary' : 'btn btn--primary'}
+                        disabled={!canGenerate || generating || reading || tickedShown.size === 0 || missingAccount || partsInvalid}
+                        title={partsInvalid ? t('pay.partInvalid') : undefined}
+                        aria-describedby={canGenerate ? undefined : 'pay-generate-denied'}
+                        onClick={() => void handleGenerate()}
+                      >
+                        {files === 0
+                          ? t(generating ? 'pay.settled.working' : 'pay.settled.act')
+                          : generating
+                            ? t('pay.generating')
+                            : files > 1
+                              ? t('pay.generateMany', { n: files })
+                              : t('pay.generate')}
+                      </button>
+                    </div>
                   </div>
                   {/* f2: a disabled button's title is neither shown on hover nor announced to AT, so the
                       denied reason is a VISIBLE note the button points at via aria-describedby. */}
@@ -1565,26 +2082,6 @@ function CreditorPaymentsView() {
                   {genErrorBanner}
                   {skontoReasonOffer}
                   {conversionOffer}
-                </>
-              )}
-
-              {results.length > 0 && (
-                <>
-                  {results.map(runPanel)}
-                  {genErrorBanner}
-                  {conversionOffer}
-                  {(results.every((r) => r.batch.status === 'paid') || genError !== null) && (
-                    <button
-                      type="button"
-                      className="btn btn--ghost pay-cp-newbatch"
-                      onClick={() => {
-                        setResults([]);
-                        setGenError(null);
-                      }}
-                    >
-                      {t('pay.newBatch')}
-                    </button>
-                  )}
                 </>
               )}
             </div>
@@ -1605,7 +2102,8 @@ function CreditorPaymentsView() {
                   canPay={canGenerate}
                   onImported={() => {
                     void loadRuns();
-                    void load();
+                    // Quiet: a skeleton would take this section down, and what the bank said with it.
+                    void load(true);
                   }}
                 />
               )}
@@ -1620,9 +2118,7 @@ function CreditorPaymentsView() {
                 <p className="pay-cp-hint">{t('pay.runs.none')}</p>
               ) : (
                 <DataTable
-                  columns={runColumns}
-                  rows={runs ?? []}
-                  rowKey={(run) => run.id}
+                  list={runList}
                   caption={t('pay.runs.title')}
                   rowClassName={(run) => (run.status === 'discarded' ? 'pay-cp-row--blocked' : undefined)}
                   expand={{
@@ -1674,12 +2170,7 @@ function CreditorPaymentsView() {
       >
         <div className="form-stack">
           <Field label={t('pay.valueDate')}>
-            <input
-              type="date"
-              className="field"
-              value={valueDate}
-              onChange={(e) => setValueDate(e.target.value)}
-            />
+            <DateField draft value={valueDate || null} onChange={(iso) => setValueDate(iso ?? '')} />
           </Field>
           <label className="pay-cp-checkline">
             <input
@@ -1845,7 +2336,9 @@ function CreditorPaymentsView() {
         </div>
       </Modal>
 
-      {view === 'run' && items.length > 0 && (
+      {undo.toast}
+
+      {view === 'run' && toPay.length > 0 && (
         <p className="pay-cp-toBills">
           <Link className="link-inline" to="/bills">{t('pay.toBillsLink')}</Link>
         </p>

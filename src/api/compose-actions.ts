@@ -18,6 +18,7 @@ import type { WorkspaceContext } from '../core/context.js';
 import type { Result } from '../core/result.js';
 import { composeEntry } from '../core/ledger/compose.js';
 import type { ComposeEntryInput } from '../core/ledger/compose.js';
+import { MANUAL_DOOR } from '../core/ledger/postEntry.js';
 import { composeBankLine } from '../core/banking/bankBooking.js';
 import type { ComposeBankLineInput } from '../core/banking/bankBooking.js';
 import { composeTemplate } from '../core/banking/bankTemplates.js';
@@ -26,8 +27,9 @@ import { err, ok } from '../core/result.js';
 import type { ActionKind } from './actionKind.js';
 import { batchMaxItems } from './batch-actions.js';
 // N01 US-N01.1: a bank target's account fields take an id or its number, resolved at the input boundary.
-import { ACCOUNT_REF, unknownFields, unknownFieldsMode, unknownFieldRefusal } from './input-boundary.js';
+import { UNKNOWN_NESTED_FIELDS_SETTING, unknownFields, unknownFieldsMode, unknownFieldRefusal, unknownNestedFields, unknownNestedFieldsMode } from './input-boundary.js';
 import { isGovernedSeat } from '../core/access/index.js';
+import { BANK_TARGET, ENTRY_TEMPLATE, STORED_LINE_FIELDS } from './nested-schemas.js';
 
 export interface ComposeActionHelpers {
   ctxAction(
@@ -61,22 +63,9 @@ export function composeActions(h: ComposeActionHelpers): readonly ActionDef[] {
         side: { type: 'string', enum: ['debit', 'credit'] },
         amount: INT,
         gross: BOOL,
+        ...STORED_LINE_FIELDS,
       },
       required: ['account'],
-    },
-  } as const;
-
-  /**
-   * N01 US-N01.1: the account fields of a bank target, marked so the input boundary resolves a number to
-   * its id exactly as for `book_bank_line`. Only the account fields are declared: the rest of the target
-   * passes through untouched, and `book_bank_line`'s own schema documents it.
-   */
-  const COMPOSE_TARGET = {
-    type: 'object',
-    properties: {
-      legs: { type: 'array', items: { type: 'object', properties: { accountId: ACCOUNT_REF } } },
-      writeOffAccountId: ACCOUNT_REF,
-      viaAccountId: ACCOUNT_REF,
     },
   } as const;
 
@@ -104,9 +93,13 @@ export function composeActions(h: ComposeActionHelpers): readonly ActionDef[] {
       const unknown = unknownFields(self.inputSchema, item as Record<string, unknown>);
       const mode = unknown.length === 0 ? 'ignore' : unknownFieldsMode(ctx, isGovernedSeat(ctx.store, ctx.actor));
       if (mode === 'refuse') return { index, ok: false, refusal: unknownFieldRefusal('compose_entry', unknown) };
+      const nested = unknownNestedFields(self.inputSchema, item as Record<string, unknown>);
+      const nestedMode = nested.length === 0 ? 'ignore' : unknownNestedFieldsMode(ctx);
+      if (nestedMode === 'refuse') return { index, ok: false, refusal: unknownFieldRefusal('compose_entry', nested, UNKNOWN_NESTED_FIELDS_SETTING) };
       // The outer workspace wins: an item never composes in another tenant (§H-TENANT).
       const answer = self.run(deps, { ...(item as Record<string, unknown>), workspaceId: input['workspaceId'] });
-      const warnings = mode === 'warn' ? { warnings: unknown } : {};
+      const told = [...(mode === 'warn' ? unknown : []), ...(nestedMode === 'warn' ? nested : [])];
+      const warnings = told.length > 0 ? { warnings: told } : {};
       if (!answer.ok) return { index, ok: false, refusal: answer, ...warnings };
       const verdict = (answer as { verdict?: unknown }).verdict ?? { ok: true };
       return { index, ok: true, verdict, result: answer, ...warnings };
@@ -118,7 +111,7 @@ export function composeActions(h: ComposeActionHelpers): readonly ActionDef[] {
   const self: ActionDef = ctxAction(
       'compose_entry',
       'read',
-      'Compose a journal entry without booking it. mode "expand" turns lines into the exact post_entry lines: an intent line {account, side, amount, gross, taxCode?, supplyDate?, costCenter?} is expanded with its MWST legs (Vorsteuer, Umsatzsteuer, Bezugsteuer, Einfuhrsteuer, the saldo fold, a refund mirrored), a plain line {account, debit|credit, taxCode?, taxBase?, taxAmount?} passes through, and the answer carries the lines, a caption per taxed line and the verdict post_entry would give (vat_trace_unreconciled, period_locked, unbalanced, ...). mode "decompose" reads a stored entry (entryId) or stored lines back into intent and says whether it roundTrips. A bank line instead: mode "expand" with bankTxnId and target (a book_bank_line target of kind accounts, viaAccountId included, or rule with its asks; a computed leg needs no ask) answers exactly the lines book_bank_line would post for it, the rule expanded on the line (target: the accounts target it expands to, computed amounts filled in), and its refusal as the verdict (rule_not_found, ask_missing, rest_is_zero, legs_do_not_sum, line_not_open, ...). D178: EVERY book_bank_line target previews this way (open_item with documentId or allocations, payment_batch, existing_entry, contact, expense_claims, accounts with fx legs), and a bank line\'s answer carries booking { targetKind, bookable, blockedBy (the refusal code book_bank_line would give now, else null), verdict, deviationMinor (line minus legs, allocations or claims), remainder, remainderOptions (what remainder may be now), documents [{ documentId, kind, contactId, openMinor, allocatedMinor, writeOffMinor, openAfterMinor }], contact { contactId, name, counterpartyKind, mode, settingMode, overridden, accountNumber }, claims [{ claimId, title, employeeId, status, totalMinor }], fx { currency, foreignMinor, baseMinor, rate, conversionLines }, entries [{ currency, lines }] (every entry the booking would post, with accountNumber and CHF per line), warnings, consequences [{ code, en, de-CH, reversibility }], acknowledgementsRequired (fx_counter_leg: book with acknowledgeFx: true) }; a settlement, contact or Spesen target is previewed by running the booking and rolling it back, so nothing is written. A Vorlage instead of lines: mode \"expand\" with date and template { standardId (a Vorlage, scope manual, from list_bank_standards), asks { legIndex: amountMinor } } answers the lines post_entry { template } would post (asked amounts are gross on a taxed leg, a same leg copies the asked leg it names, the rest leg balances the entry on its own side) with template { standardId, label, amounts [{ legIndex, side, amount }] }, and its refusal as the verdict (rule_not_found, rule_invalid, wrong_scope for a bank rule, ask_missing, rest_is_zero, rest_changes_side, plus every refusal of typed lines). Post or save the answered lines verbatim. N01: items [{ mode, ... }] composes many in one call: one answer per item { index, ok, verdict, result } (or { index, ok: false, refusal } for an item the single call would refuse), plus count, bookable and notBookable; nothing is written, and items is bounded by the setting agent.batch_max_items (batch_too_large). An account in lines or in a bank target may be named by its number (6500).',
+      'Compose a journal entry without booking it. mode "expand" turns lines into the exact post_entry lines: an intent line {account, side, amount, gross, taxCode?, supplyDate?, costCenter?, partner? (A46: the partner company on a Konzernkonto line, carried onto that line)} is expanded with its MWST legs (Vorsteuer, Umsatzsteuer, Bezugsteuer, Einfuhrsteuer, the saldo fold, a refund mirrored), a plain line {account, debit|credit, taxCode?, taxBase?, taxAmount?} passes through, and the answer carries the lines, a caption per taxed line and the verdict post_entry would give (vat_trace_unreconciled, period_locked, unbalanced, ...). mode "decompose" reads a stored entry (entryId) or stored lines back into intent and says whether it roundTrips. A bank line instead: mode "expand" with bankTxnId and target (a book_bank_line target of kind accounts, viaAccountId included, or rule with its asks; a computed leg needs no ask) answers exactly the lines book_bank_line would post for it, the rule expanded on the line (target: the accounts target it expands to, computed amounts filled in), and its refusal as the verdict (rule_not_found, ask_missing, rest_is_zero, legs_do_not_sum, line_not_open, ...). D178: EVERY book_bank_line target previews this way (open_item with documentId or allocations, payment_batch, existing_entry, contact, expense_claims, accounts with fx legs), and a bank line\'s answer carries booking { targetKind, bookable, blockedBy (the refusal code book_bank_line would give now, else null), verdict, deviationMinor (line minus legs, allocations or claims), remainder, remainderOptions (what remainder may be now), documents [{ documentId, kind, contactId, openMinor, allocatedMinor, writeOffMinor, openAfterMinor }], contact { contactId, name, counterpartyKind, mode, settingMode, overridden, accountNumber }, claims [{ claimId, title, employeeId, status, totalMinor }], fx { currency, foreignMinor, baseMinor, rate, conversionLines }, entries [{ currency, lines }] (every entry the booking would post, with accountNumber and CHF per line), warnings, consequences [{ code, en, de-CH, reversibility }], acknowledgementsRequired (fx_counter_leg: book with acknowledgeFx: true) }; a settlement, contact or Spesen target is previewed by running the booking and rolling it back, so nothing is written. A Vorlage instead of lines: mode \"expand\" with date and template { standardId (a Vorlage, scope manual, from list_bank_standards), asks { legIndex: amountMinor } } answers the lines post_entry { template } would post (asked amounts are gross on a taxed leg, a same leg copies the asked leg it names, the rest leg balances the entry on its own side) with template { standardId, label, amounts [{ legIndex, side, amount }] }, and its refusal as the verdict (rule_not_found, rule_invalid, wrong_scope for a bank rule, ask_missing, rest_is_zero, rest_changes_side, plus every refusal of typed lines). Post or save the answered lines verbatim. N01: items [{ mode, ... }] composes many in one call: one answer per item { index, ok, verdict, result } (or { index, ok: false, refusal } for an item the single call would refuse), plus count, bookable and notBookable; nothing is written, and items is bounded by the setting agent.batch_max_items (batch_too_large). An account in lines or in a bank target may be named by its number (6500).',
       ctxSchema(
         {
           mode: { type: 'string', enum: ['expand', 'decompose'] },
@@ -127,9 +120,11 @@ export function composeActions(h: ComposeActionHelpers): readonly ActionDef[] {
           lines: COMPOSE_LINES,
           // D175 (A39 §14.2): the bank inbox's preview of a booking, the rule expanded on the line.
           bankTxnId: STR,
-          target: COMPOSE_TARGET,
+          target: BANK_TARGET,
           // D176 (A39 §15.2): the composer's Vorlage, expanded into lines by the engine.
-          template: { type: 'object' },
+          template: ENTRY_TEMPLATE,
+          // A06 US-A06.8: as in post_entry.
+          activityMove: { type: 'string', enum: ['untaxed'] },
           // N01 US-N01.2: many compositions, each a compose_entry input with its own mode.
           items: { type: 'array', items: { type: 'object' } },
         },
@@ -146,11 +141,12 @@ export function composeActions(h: ComposeActionHelpers): readonly ActionDef[] {
           if (input['bankTxnId'] !== undefined || input['lines'] !== undefined) {
             return err('invalid_input', { field: 'template', reason: 'a template replaces the lines, and a bank line is composed with a target' });
           }
-          return composeTemplate(ctx, as<ComposeTemplateInput>(input));
+          return composeTemplate(ctx, as<ComposeTemplateInput>(input), MANUAL_DOOR);
         }
         return input['bankTxnId'] !== undefined && input['mode'] === 'expand'
           ? composeBankLine(ctx, as<ComposeBankLineInput>(input))
-          : composeEntry(ctx, as<ComposeEntryInput>(input));
+          : // A46 K2 (r8, N1): the composer previews a manual entry, so its verdict is the post's.
+            composeEntry(ctx, as<ComposeEntryInput>(input), MANUAL_DOOR);
       },
     );
   return [self];

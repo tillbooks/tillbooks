@@ -6,7 +6,7 @@
  * Fixtures are synthetic: invented people, invented ids, no real book.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -277,14 +277,14 @@ describe('Spesen: the list (sp-list-columns, sp-list-filters, sp-io-export, sp-l
     renderHr(base(APPROVER));
     await openClaims();
     const table = screen.getByRole('table', { name: 'Spesen' });
-    for (const header of ['Nr.', 'Person', 'Abrechnung', 'Positionen', 'Status', 'Eingereicht', 'Total']) {
+    for (const header of ['Nr.', 'Person', 'Abrechnung', 'Positionen', 'Status', 'Eingereicht', 'Total CHF']) {
       expect(within(table).getByRole('columnheader', { name: header })).toBeInTheDocument();
     }
     expect(within(table).queryByRole('columnheader', { name: 'Monat' })).toBeNull();
     expect(within(table).getByText('SP-0001')).toBeInTheDocument();
     expect(within(table).getByText('Mira Beispiel')).toBeInTheDocument();
     expect(within(table).getByText('13.03.2026')).toBeInTheDocument();
-    expect(within(table).getByText('CHF 40.00')).toBeInTheDocument();
+    expect(within(table).getByText('40.00')).toBeInTheDocument();
     // The line's warning shows as a glyph in front of the title, its words on hover.
     expect(within(table).getByRole('img', { name: '1 Zeilen mit Hinweis' })).toBeInTheDocument();
   });
@@ -333,6 +333,68 @@ describe('Spesen: the list (sp-list-columns, sp-list-filters, sp-io-export, sp-l
     const dialog = await screen.findByRole('alertdialog');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Genehmigen & buchen' }));
     await waitFor(() => expect(calls(asked, 'expense_claim_approve_many')[0]?.input).toMatchObject({ claimIds: ['clm_1'], confirm: true }));
+  });
+});
+
+describe('Spesen: a bulk approval the engine refuses in part', () => {
+  it('says which claim was not approved and why, and keeps only that one ticked', async () => {
+    const two = [CLAIM, { ...CLAIM, id: 'clm_2', title: 'Material Thun', number: 'SP-0002' }];
+    let done = false;
+    renderHr(base(APPROVER, {
+      settings_get: settings({ 'spesen.bulk_approve': 'on' }),
+      expense_claim_list: () => ok({ claims: done ? [{ ...CLAIM, status: 'approved' }, two[1]] : two }),
+      expense_claim_approve_many: () => {
+        done = true;
+        return ok({ results: [{ claimId: 'clm_1', ok: true, postedEntryId: 'je_1' }, { claimId: 'clm_2', ok: false, error: 'needs_single_confirm' }], approved: 1, refused: 1, confirmed: true });
+      },
+    }));
+    await openClaims();
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Kundentermin Bern auswählen' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Material Thun auswählen' }));
+    await userEvent.click(within(screen.getByRole('toolbar', { name: 'Ausgewählte Abrechnungen' })).getByRole('button', { name: 'Genehmigen & buchen' }));
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Genehmigen & buchen' }));
+    const said = await screen.findByRole('alert');
+    expect(said).toHaveTextContent('1 von 2 nicht genehmigt.');
+    expect(said).toHaveTextContent('«Material Thun»: Die Person hat kein Login. Genehmige diese Abrechnung einzeln.');
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Material Thun auswählen' })).toBeChecked());
+    expect(screen.getByText('1 ausgewählt')).toBeInTheDocument();
+  });
+});
+
+describe('Spesen: the heads (the shared table)', () => {
+  const THREE = [
+    { ...CLAIM, id: 'clm_1', title: 'Bern Termin', number: 'SP-0001' },
+    { ...CLAIM, id: 'clm_2', title: 'Aarau Messe', number: 'SP-0002', totalBaseMinor: 9000 },
+    { ...CLAIM, id: 'clm_3', title: 'Chur Montage', number: 'SP-0003', totalBaseMinor: 100 },
+  ];
+  const titles = () => within(screen.getByRole('table', { name: 'Spesen' })).getAllByText(/^(Aarau Messe|Bern Termin|Chur Montage)$/).map((x) => x.textContent);
+  const openThree = async () => {
+    await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
+    await screen.findByText('Bern Termin');
+  };
+  const filterTitle = async (text: string) => {
+    await userEvent.click(screen.getByRole('button', { name: 'Filter Abrechnung' }));
+    fireEvent.change(within(screen.getByRole('group', { name: 'Filter Abrechnung' })).getByRole('textbox'), { target: { value: text } });
+  };
+
+  it('sorts by the total and filters by the title', async () => {
+    renderHr(base(APPROVER, { expense_claim_list: ok({ claims: THREE }) }));
+    await openThree();
+    await userEvent.click(screen.getByRole('button', { name: 'Total CHF' }));
+    expect(titles()).toEqual(['Chur Montage', 'Bern Termin', 'Aarau Messe']);
+    await filterTitle('Chur');
+    await waitFor(() => expect(titles()).toEqual(['Chur Montage']));
+  });
+
+  it('the bulk approval under a filter takes the ticked rows that show, never a hidden one', async () => {
+    const asked = renderHr(base(APPROVER, { settings_get: settings({ 'spesen.bulk_approve': 'on' }), expense_claim_list: ok({ claims: THREE }), expense_claim_approve_many: ok({ results: [] }) }));
+    await openThree();
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Alle auswählen' }));
+    await filterTitle('Chur');
+    const bar = screen.getByRole('toolbar', { name: 'Ausgewählte Abrechnungen' });
+    await userEvent.click(within(bar).getByRole('button', { name: 'Genehmigen & buchen' }));
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Genehmigen & buchen' }));
+    await waitFor(() => expect(calls(asked, 'expense_claim_approve_many')[0]?.input).toMatchObject({ claimIds: ['clm_3'], confirm: true }));
   });
 });
 
@@ -389,6 +451,69 @@ describe('Spesen: the row detail (sp-list-lines, sp-rep-editor, sp-rep-history)'
     );
     await userEvent.click(await screen.findByRole('button', { name: 'Spesen einreichen' }));
     await waitFor(() => expect(calls(asked, 'expense_claim_submit')).toHaveLength(1));
+  });
+
+  it('an edited line in euros says so, and what is emptied goes out as null', async () => {
+    const euro = { ...LINE, currency: 'EUR', fxRate: '0.95', amountBaseMinor: 3800, ownNote: 'Quittung verloren' };
+    const asked = renderHr(
+      base(APPROVER, {
+        expense_claim_list: ok({ claims: [DRAFT] }),
+        expense_claim_get: ok({ claim: { ...DRAFT, lines: [euro] }, history: [] }),
+        expense_line_upsert: ok({ lineId: 'ln_1' }),
+      }),
+    );
+    await openClaims();
+    await userEvent.click(screen.getByRole('button', { name: /^Abrechnung Kundentermin Bern öffnen/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /^Aktionen für Mittagessen|^Aktionen/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Bearbeiten' }));
+    const form = screen.getByRole('form', { name: 'Bearbeiten' });
+    expect(within(form).getByLabelText('Betrag (EUR)')).toHaveValue('40.00');
+    for (const value of ['Gasthaus Linde', 'Mittagessen', 'Quittung verloren']) await userEvent.clear(within(form).getByDisplayValue(value));
+    await userEvent.click(within(form).getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(calls(asked, 'expense_line_upsert')).toHaveLength(1));
+    const line = calls(asked, 'expense_line_upsert')[0]?.input.line as Record<string, unknown>;
+    expect(line).toMatchObject({ lineId: 'ln_1', amountMinor: 4000, merchant: null, description: null, ownNote: null });
+    // Had none, has none: not said. And what the form does not show is never its to say.
+    for (const key of ['projectId', 'receiptDocumentId', 'currency', 'paidBy']) expect(line[key]).toBeUndefined();
+  });
+
+  it('a line with a receipt and an own note keeps the note, which the form does not show', async () => {
+    const both = { ...LINE, receiptDocumentId: 'file_1', ownNote: 'zu zweit' };
+    const asked = renderHr(
+      base(APPROVER, {
+        expense_claim_list: ok({ claims: [DRAFT] }),
+        expense_claim_get: ok({ claim: { ...DRAFT, lines: [both] }, history: [] }),
+        expense_line_upsert: ok({ lineId: 'ln_1' }),
+      }),
+    );
+    await openClaims();
+    await userEvent.click(screen.getByRole('button', { name: /^Abrechnung Kundentermin Bern öffnen/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /^Aktionen für Mittagessen|^Aktionen/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Bearbeiten' }));
+    await userEvent.click(within(screen.getByRole('form', { name: 'Bearbeiten' })).getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(calls(asked, 'expense_line_upsert')).toHaveLength(1));
+    const line = calls(asked, 'expense_line_upsert')[0]?.input.line as Record<string, unknown>;
+    expect(line).toMatchObject({ receiptDocumentId: 'file_1' });
+    expect(line.ownNote).toBeUndefined();
+  });
+
+  it('a line in euros is cut in euros, and «no VAT» for the new half is said', async () => {
+    const asked = renderHr(
+      base(APPROVER, {
+        expense_claim_list: ok({ claims: [DRAFT] }),
+        expense_claim_get: ok({ claim: { ...DRAFT, lines: [{ ...LINE, currency: 'EUR', taxCode: null }] }, history: [] }),
+        expense_line_split: ok({ lineIds: ['ln_1', 'ln_2'] }),
+      }),
+    );
+    await openClaims();
+    await userEvent.click(screen.getByRole('button', { name: /^Abrechnung Kundentermin Bern öffnen/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /^Aktionen für Mittagessen|^Aktionen/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Aufteilen' }));
+    const form = screen.getByRole('form', { name: 'Aufteilen' });
+    await userEvent.type(within(form).getByLabelText('Abzuspaltender Betrag (EUR)'), '10.00');
+    await userEvent.click(within(form).getByRole('button', { name: 'Aufteilen' }));
+    await waitFor(() => expect(calls(asked, 'expense_line_split')).toHaveLength(1));
+    expect(calls(asked, 'expense_line_split')[0]?.input).toMatchObject({ lineId: 'ln_1', splitAmountMinor: 1000, taxCode: 'none' });
   });
 
   it('a km line asks for kilometres, never a VAT code', async () => {

@@ -67,6 +67,32 @@ function instance(rand, nb, n) {
   };
 }
 
+test('D342 (bills-skonto): with a second, lower Skonto step the answer is still the brute-force optimum', () => {
+  const rand = mulberry32(0xd342);
+  let second = 0;
+  let compared = 0;
+  for (let n = 0; n < 240; n += 1) {
+    const base = instance(rand, 3 + (n % 4), n);
+    const inst = { ...base, bills: base.bills.map((b) => (b.skontoUntil === null ? b : { ...b, secondSkonto: { rateBp: Math.max(1, Math.floor(b.skontoRateBp * (0.3 + rand() * 0.6))), untilDate: plusDays(b.skontoUntil, 1 + Math.floor(rand() * 9)) } })) };
+    const truth = bruteForce(inst);
+    if (!truth.feasible) {
+      assert.throws(() => optimisePaymentPlan(inst), /no admissible schedule/);
+      continue;
+    }
+    const r = optimisePaymentPlan(inst);
+    assert.deepEqual(auditAnswer(inst, r), [], `#${n}: the answer does not re-price or breaks the floor`);
+    assert.equal(r.objectiveMinor, truth.value, `#${n}: worth ${r.objectiveMinor}, the oracle's optimum ${truth.value}`);
+    assert.equal(r.daysLateTotal, truth.late, `#${n}`);
+    compared += 1;
+    for (const l of r.lines) {
+      const b = inst.bills.find((x) => x.id === l.billId);
+      if (l.option.skontoMinor > 0 && l.detail.skontoRateBp === b.secondSkonto?.rateBp && l.detail.skontoUntil === b.secondSkonto.untilDate) second += 1;
+    }
+  }
+  assert.ok(compared >= 170, `only ${compared} compared`);
+  assert.ok(second >= 40, `only ${second} lines took the second step`);
+});
+
 test('oracle: every proven answer equals the brute-force optimum in worth AND days late (3 to 8 bills, both consent levels)', (t) => {
   const rand = mulberry32(0xa40_0e);
   const tally = {};

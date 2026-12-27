@@ -52,6 +52,32 @@ describe('PaymentError, a book a newer TILL moved on (critic R5-1)', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('2026-07');
   });
 
+  it('the VAT of an invoice taken over: says what is missing and where to say it, and other causes keep their sentence', () => {
+    cleanup();
+    renderError({ ok: false, error: 'write_off_vat_needs_decision', number: 'ALT-1', why: ['vat_reported_needed'] });
+    expect(screen.getByRole('alert')).toHaveTextContent('Die Rechnung ALT-1 ist übernommen, und TILL weiss nicht, wie ihre MWST vorher abgerechnet wurde.');
+    cleanup();
+    renderError({ ok: false, error: 'write_off_vat_needs_decision', number: 'ALT-1', why: ['vat_reported_differs'] });
+    expect(screen.getByRole('alert')).toHaveTextContent('Für die Rechnung ALT-1 ist die MWST aus der Zeit vor TILL nicht klar');
+    cleanup();
+    for (const why of ['vat_reported_needed', 'vat_not_clear']) {
+      renderError({ ok: false, error: 'write_off_vat_needs_decision', number: 'ALT-1', correction: 'skonto', why: [why] });
+      expect(screen.getByRole('alert')).toHaveTextContent('den Rest in derselben Buchung ohne MWST ausbuchen');
+      cleanup();
+    }
+    renderError({ ok: false, error: 'write_off_vat_needs_decision', number: 'R-1', why: ['regime_changed'] });
+    expect(screen.getByRole('alert')).toHaveTextContent('TILL kann die MWST dieser Ausbuchung auf R-1 nicht selbst korrigieren.');
+  });
+
+  it('an open amount that moved is said in words, with its figure', () => {
+    cleanup();
+    renderError({ ok: false, error: 'open_amount_changed', documents: [{ documentId: 'd', number: 'R-1', seenOpenMinor: 100000, openMinor: 60000 }] });
+    expect(screen.getByRole('alert')).toHaveTextContent('Nichts gebucht: der offene Betrag ist inzwischen ein anderer (R-1 CHF 600.00).');
+    cleanup();
+    renderError({ ok: false, error: 'open_amount_changed', targetId: 'd', paidMinor: 1 });
+    expect(screen.getByRole('alert')).toHaveTextContent('Nichts gebucht: der offene Betrag ist inzwischen ein anderer.');
+  });
+
   it('A39 (critic M3): an owned_by refusal names the bank line and links to it, never "could not be posted"', () => {
     cleanup();
     renderError({ ok: false, error: 'owned_by', verb: 'reopen_bank_line', bankTxnId: 'btxn_7', entryId: 'entry_3' });
@@ -61,5 +87,12 @@ describe('PaymentError, a book a newer TILL moved on (critic R5-1)', () => {
     expect(alert).toHaveTextContent('eine dort nur abgeglichene stornierst du danach hier');
     expect(alert).not.toHaveTextContent('Die Zahlung konnte nicht gebucht werden.');
     expect(screen.getByRole('link', { name: 'Bankzeile zeigen' })).toHaveAttribute('href', '/bank?tab=booked&line=btxn_7');
+  });
+
+  it('A49 US-A49.6: a bill of the payment in a live run says so and leads to the runs', () => {
+    cleanup();
+    renderError({ ok: false, error: 'in_payment_run', paymentId: 'pay_1', vendorBillId: 'vb_1', batchId: 'pb_1' });
+    expect(screen.getByRole('alert')).toHaveTextContent('Eine Rechnung dieser Zahlung liegt in einem Zahlungslauf. Nimm sie zuerst heraus oder verwirf den Lauf');
+    expect(screen.getByRole('link', { name: 'Zum Zahlungslauf' })).toHaveAttribute('href', '/creditor-payments');
   });
 });

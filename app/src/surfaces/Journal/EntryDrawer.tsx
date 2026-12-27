@@ -35,11 +35,14 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
+import { useKept, useKeptDay, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err, type Result } from '../../lib/client';
+import { NO_PLACES, receiptPlacesIn, type ReceiptPlace } from '../../lib/receipt-places';
 import { CAP, editCapabilityForKind, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney, formatDate } from '../../i18n';
-import { Skeleton, ErrorBanner } from '../../components/states';
+import { DateField } from '../../components/DateField';
+import { Skeleton, ErrorBanner, filedVatAccount, refusalText } from '../../components/states';
 import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
 import { AccountCombobox } from '../../components/AccountCombobox';
 import { DetailDrawer } from '../../components/DetailDrawer';
@@ -54,7 +57,8 @@ import type { Account, CostCenter, DrawerMode, EntryLine, JournalEntry, TaxCode 
 import { newIdempotencyKey, fxDisclosureOf } from './money';
 import { LinkedFiles } from '../Files/LinkedFiles';
 import { readFileAsUpload } from '../Files/model';
-import { bankLedgerIdsOf, isVatAccount, markBankLedgers, satzSubject, type Decomposed } from './composerPayload';
+import { MIXED_PARTNERS, icLineWithoutPartner, bankLedgerIdsOf, isVatAccount, markBankLedgers, partnerOfStored, partnersOf, satzSubject, touchesIcAccount, withEntryPartner, type Decomposed } from './composerPayload';
+import { usePartnerChoices } from '../Konzern/usePartnerChoices';
 import {
   BLANK_SATZ,
   autoBalance,
@@ -68,6 +72,7 @@ import {
   minorToDecimal,
   reopenState,
   satzToGrid,
+  unkeptLines,
   withSatzAccount,
   withTaxCode,
   type GridLine,
@@ -80,6 +85,7 @@ import { SaveAsVorlage, TEMPLATE_REFUSALS, VorlageFields, VorlagePicker, compose
 import '../Vat/Vat.css';
 import './Journal.css';
 import { bookToday } from '../../lib/bookDay';
+import { billHref, documentHref, dunningRunHref, paymentHref } from '../../lib/addresses';
 
 export interface EntryDrawerProps {
   mode: DrawerMode;
@@ -88,12 +94,17 @@ export interface EntryDrawerProps {
   /** Whether the actor holds the A24 `post` capability. False pre-disables every write control. */
   canPost: boolean;
   onClose: () => void;
+  /** Another address wants this drawer's place: it closes as by its X, so typed input is asked about first. */
+  leaving?: boolean;
+  /** The person kept what they typed: the drawer stays and the address is dropped. */
+  onStay?: () => void;
   /**
    * Called after a successful write so the list refetches. Carries the written entry's id when the
    * engine answered with one (`post_entry` and the draft save do), so the list can land THAT row
    * with the Commit moment (D122 D-I); a reversal answers with `reversalId` and passes nothing.
    */
-  onWritten: (entryId?: string) => void;
+  /** `warnings`: what the engine said about a booking it took (`warningsOf`), to be told once the form is gone. */
+  onWritten: (entryId?: string, warnings?: Record<string, unknown>) => void;
   /**
    * D176: open the composer with this Vorlage picked (the bank row's "Nächster Schritt", `?vorlage=`), and
    * the date the line was decided on. `create` mode only.
@@ -110,6 +121,8 @@ interface LinkFailure {
   entryId: string;
   fileId: string;
   linkKey: string;
+  /** The Beleg's, for the banner. */
+  name: string;
   error: Err;
   /** Which write stood: the banner names it. */
   wrote: 'post' | 'draft';
@@ -123,29 +136,6 @@ const ALERT_DIALOG = 'alertdialog' as const;
 
 function todayIso(): string {
   return bookToday();
-}
-
-/**
- * F-10 J8.6 residual, the way OUT of a period-lock refusal. The engine reports the locked `period`
- * as either a month (`YYYY-MM`) or a fiscal-year label (`YYYY`); the nearest open date is the first
- * day PAST that lock. A month lock advances to the first of the next month, a year lock to the first
- * of the next year. If several consecutive periods are sealed the re-posted entry refuses again with
- * the next period, so the suggestion advances rather than posting into a still-locked month.
- */
-function nextOpenDateAfter(period: string): string {
-  const monthLock = /^(\d{4})-(\d{2})$/.exec(period);
-  if (monthLock !== null) {
-    let year = Number(monthLock[1]);
-    let month = Number(monthLock[2]) + 1;
-    if (month > 12) {
-      month = 1;
-      year += 1;
-    }
-    return `${year}-${String(month).padStart(2, '0')}-01`;
-  }
-  const yearLock = /^(\d{4})$/.exec(period);
-  if (yearLock !== null) return `${Number(yearLock[1]) + 1}-01-01`;
-  return todayIso();
 }
 
 /**
@@ -173,11 +163,18 @@ interface OwnedByWording {
 const OWNER_SURFACE: Readonly<Record<string, string>> = {
   reverse_payment: '/payments',
   vat_settlement_reverse: '/mwst',
-  accrual_reverse: '/periods',
-  provision_reverse: '/periods',
-  provision_release_reverse: '/periods',
-  fx_revaluation_reverse: '/fx',
+  accrual_reverse: '/abschluss',
+  provision_reverse: '/abschluss',
+  provision_release_reverse: '/abschluss',
+  fx_revaluation_reverse: '/abschluss',
   void_vendor_bill: '/bills',
+  // The undoing of a set-off or a refund is not undone again: the act is done anew.
+  apply_supplier_prepayment: '/bills',
+  refund_supplier_prepayment: '/bills',
+  write_off_supplier_prepayment: '/bills',
+  release_supplier_prepayment_application: '/bills',
+  release_supplier_prepayment_use: '/bills',
+  refund_vendor_credit: '/bills',
   transition_document: '/documents',
   asset_depreciation_run_reverse: '/assets',
   inventory_valuation_reverse: '/inventory-valuation-runs',
@@ -191,14 +188,37 @@ const OWNER_SURFACE: Readonly<Record<string, string>> = {
   // G09 critic B1 / round 3 M1: any entry (an A04 opening, a manual posting, an H02 acquisition) a migrated
   // stock or asset register tied out against goes back with that migration step first.
   migration_rollback_step: '/migration',
+  // D328: a closing entry is never reversed; the sentence says what to do instead.
+  close_year: '/abschluss',
 };
+
+/** The owners that are one thing with an address of its own: the link opens it, not its list. */
+const OWNER_RECORD_HREF: Readonly<Record<string, (id: string) => string>> = {
+  reverse_payment: paymentHref,
+  void_vendor_bill: billHref,
+  transition_document: documentHref,
+  dunning_fee_reverse: dunningRunHref,
+};
+
+/** The step of the page Abschluss (G22 §11) that holds what an entry belongs to; a release is on no month of its own. */
+const CLOSING_STEP: Readonly<Record<string, string>> = { accrual_reverse: 'accruals', provision_reverse: 'accruals', fx_revaluation_reverse: 'fx' };
+
+/** The closing month an entry belongs to. Its own reversal carries the first day of the month after. */
+export function closingAddressOf(verb: string, date: string | null): string {
+  const step = CLOSING_STEP[verb];
+  if (step === undefined || date === null) return '/abschluss';
+  const [year, month] = [Number(date.slice(0, 4)), Number(date.slice(5, 7))];
+  const period = date.endsWith('-01') ? new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7) : date.slice(0, 7);
+  return `/abschluss?period=${period}&step=${step}`;
+}
 
 /**
  * An `owned_by` refusal in the owner's words: a live bank line links to that line; a camt entry already
  * reversed (or its Storno) has no live line, so it says so and links to the inbox; every other owner verb
  * names its surface. Null for anything else, which the shared banner words.
  */
-function ownedByWording(error: { error: string; [key: string]: unknown }): OwnedByWording | null {
+export function ownedByWording(error: { error: string; [key: string]: unknown }): OwnedByWording | null {
+  if (error.error === 'closing_entry_final') return ownedByWording({ error: 'owned_by', verb: 'close_year' });
   if (error.error !== 'owned_by' || typeof error.verb !== 'string') return null;
   if (error.verb === 'reopen_bank_line') {
     return typeof error.bankTxnId === 'string'
@@ -207,7 +227,9 @@ function ownedByWording(error: { error: string; [key: string]: unknown }): Owned
   }
   const surface = OWNER_SURFACE[error.verb];
   if (surface === undefined) return null;
-  const wording: OwnedByWording = { messageKey: `entry.ownedBy.${error.verb}`, href: surface, linkKey: `entry.ownedByGoTo.${surface.slice(1)}` };
+  const record = OWNER_RECORD_HREF[error.verb];
+  const href = record !== undefined && typeof error.recordId === 'string' ? record(error.recordId) : surface;
+  const wording: OwnedByWording = { messageKey: `entry.ownedBy.${error.verb}`, href, linkKey: `entry.ownedByGoTo.${surface.slice(1)}` };
   return error.verb === 'migration_rollback_step' ? { ...wording, namesStep: true } : wording;
 }
 
@@ -230,7 +252,7 @@ export function migrationHoldStep(error: { [key: string]: unknown }, t: (key: st
  * A stored line as `get_entry` sent it, in the `post_entry` shape with its absent fields left out: the
  * fallback when `decompose` cannot be read, so the line still goes back exactly as it was stored.
  */
-function storedLine(l: EntryLine): Decomposed['lines'][number] {
+export function storedLine(l: EntryLine): Decomposed['lines'][number] {
   const out: Decomposed['lines'][number] = { account: l.account };
   if (typeof l.debit === 'number' && l.debit > 0) out.debit = l.debit;
   if (typeof l.credit === 'number' && l.credit > 0) out.credit = l.credit;
@@ -239,6 +261,8 @@ function storedLine(l: EntryLine): Decomposed['lines'][number] {
   if (typeof l.taxBase === 'number') out.taxBase = l.taxBase;
   if (typeof l.taxAmount === 'number') out.taxAmount = l.taxAmount;
   if (typeof l.supplyDate === 'string') out.supplyDate = l.supplyDate;
+  if (typeof l.partner === 'string' && l.partner !== '') out.partner = l.partner;
+  if (typeof l.project === 'string' && l.project !== '') out.project = l.project;
   return out;
 }
 
@@ -281,20 +305,32 @@ const INLINE_VERDICTS: ReadonlySet<string> = new Set([
   'cost_center_unplaced',
 ]);
 
-export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initialVorlageId, initialDate }: EntryDrawerProps) {
+export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initialVorlageId, initialDate, leaving = false, onStay }: EntryDrawerProps) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
   // A41.5: the entry's Beleg preview re-reads after the Dateien panel attached one.
   const [belegNonce, setBelegNonce] = useState(0);
+  /** Where else this booking's receipts hang (its bill, its bank line); null while the entry reads, also after another one was opened. */
+  const [placesRead, setPlacesRead] = useState<{ of: string; places: readonly ReceiptPlace[] } | null>(null);
+  const receiptPlaces = placesRead !== null && placesRead.of === entryId ? placesRead.places : null;
   const consequenceId = useId();
 
   const editable = mode === 'create' || mode === 'edit';
 
+  // D315 point 4: a new booking half typed is kept. One opened for a day or a Vorlage starts from that instead.
+  const kept = useKeptForm(workspaceId, 'journal.new', { on: mode === 'create', prefill: { date: initialDate, vorlage: initialVorlageId }, onAct: () => setWriteErr(null) });
+
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [taxCodes, setTaxCodes] = useState<TaxCode[]>([]);
   const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
+  // A46 K2 (US-A46.85): the partner company of a Konzern booking, the entry's one value; it rides every line on a
+  // Konzernkonto and no other. The field exists only for a group seat at intercompany depth (`usePartnerChoices`).
+  const [partner, setPartner] = useKept(kept, 'partner', '');
+  // Critic R3-1: in an entry with several partners, the partner of a Konzernkonto line that has none (a new row).
+  const [partnerFill, setPartnerFill] = useState('');
+  const partnerChoices = usePartnerChoices(workspaceId);
   // A11-G2: the currency the BOOKS are kept in, from the company profile, exactly as DocumentEditor
   // reads it. The drawer composes an entry with no currency of its own, so `postEntry` resolves
   // `baseCurrencyOf(ctx)` and every figure previewed here is a base-currency figure. That is not a
@@ -316,29 +352,39 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
   const [loadErr, setLoadErr] = useState<Err | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const [date, setDate] = useState(mode === 'create' && initialDate !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : todayIso());
+  const [date, setDate] = useKeptDay(kept, 'date', mode === 'create' && initialDate !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : todayIso());
   // F-10 J8.6: the date input, so the period-lock "way out" can move the entered date to the nearest
   // open period and land focus there without discarding the composed lines.
   const dateInputRef = useRef<HTMLInputElement>(null);
-  const [ref, setRef] = useState('');
-  const [refOpen, setRefOpen] = useState(false);
+  const [ref, setRef] = useKept(kept, 'ref', '');
+  const [refOpen, setRefOpen] = useState(ref !== '');
   const refInputRef = useRef<HTMLInputElement>(null);
-  const [description, setDescription] = useState('');
+  const [description, setDescription] = useKept(kept, 'description', '');
 
-  const [face, setFace] = useState<ComposerFace>('satz');
+  const [face, setFace] = useKept<ComposerFace>(kept, 'face', 'satz');
   // A stored entry the engine could not decompose into intent that reproduces it (`roundTrips` false) opens
   // on the manual path with its lines VERBATIM, and the whole entry stays there: nothing is re-derived, and
   // the engine's gate decides (critic C4).
   const [manualLock, setManualLock] = useState(false);
-  const [satz, setSatz] = useState<SatzState>(BLANK_SATZ);
-  const [lines, setLines] = useState<GridLine[]>(() => [blankGridLine(), blankGridLine()]);
+  const [satz, setSatz] = useKept<SatzState>(kept, 'satz', BLANK_SATZ);
+  const [lines, setLines] = useKept<GridLine[]>(kept, 'lines', () => [blankGridLine(), blankGridLine()], { revive: (held) => held.map((l) => ({ ...l, key: blankGridLine().key })) });
   const addLineRef = useRef<HTMLButtonElement>(null);
   const costCenterRef = useRef<HTMLDivElement>(null);
   const [focusCostCenter, setFocusCostCenter] = useState(false);
   const [focusRefField, setFocusRefField] = useState(false);
 
   // The Beleg picked for a NEW entry: filed on pick, linked once the write answers with an id.
-  const [beleg, setBeleg] = useState<PendingBeleg | null>(null);
+  // Kept with the entry. One that was not filed yet when the page was left has lost its file: it says so and is picked again.
+  const [beleg, setBeleg] = useKept<PendingBeleg | null>(kept, 'beleg', null, {
+    revive: (held) => (held === null || held.status === 'ready' ? held : { ...held, file: null, status: 'failed' }),
+  });
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   // The Beleg AS IT STANDS when a write answers: a chip removed while the post was in flight must not be
   // linked by a closure that still holds the earlier one (critic, the orphan gap).
   const belegRef = useRef<PendingBeleg | null>(null);
@@ -348,6 +394,11 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
   // N02 R1: a Beleg already booked elsewhere is linked only with the person's reason.
   const { ask: askBookAgain, dialog: bookAgainDialog } = useBookAgain();
 
+  /** The draft's version as it was read: the engine refuses a write from an older one (`draft_changed`). */
+  const version = useRef<string | undefined>(undefined);
+  const [reloads, setReloads] = useState(0);
+  /** «Entwurf speichern» was pressed while a line could not be kept: the lines are named until they can. */
+  const [named, setNamed] = useState(false);
   const [writeErr, setWriteErr] = useState<Err | null>(null);
   const [denied, setDenied] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -363,7 +414,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
   // K-29: closing a composer that holds typed input asks first.
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const initialSnapshot = useRef<string | null>(null);
-  // §H-IDEMPOTENT across a LOST answer (critic C7, K3): one key per composed CONTENT, per verb, for the
+  // §H-IDEMPOTENT across a LOST answer, for a STORED draft (critic C7, K3): one key per composed CONTENT, per verb, for the
   // life of the drawer. A retry of any content already sent replays the write the engine may have
   // committed instead of booking it twice, even after other content was tried in between (A lost, B
   // lost, back to A: A reuses A's key). Different content always gets a different key, so the engine
@@ -376,18 +427,22 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
   // are typed, the engine composes the lines from the template, and Buchen posts `post_entry { template }`.
   const pickerId = useId();
   const { vorlagen, reload: reloadVorlagen } = useVorlagen(workspaceId, mode === 'create');
-  const [vorlageId, setVorlageId] = useState('');
-  const [typed, setTyped] = useState<Record<number, string>>({});
+  const [vorlageId, setVorlageId] = useKept(kept, 'vorlageId', '');
+  const [typed, setTyped] = useKept<Record<number, string>>(kept, 'typed', {});
   const [vorlageAnswer, setVorlageAnswer] = useState<{ signature: string; body: (ComposeExpandOk & { ok: true; template?: unknown }) | Err } | null>(null);
   const [vorlageSaved, setVorlageSaved] = useState<string | null>(null);
   const appliedInitialVorlage = useRef(false);
   useEffect(() => {
     if (appliedInitialVorlage.current || initialVorlageId === undefined || vorlagen.length === 0) return;
     appliedInitialVorlage.current = true;
-    if (vorlagen.some((v) => v.id === initialVorlageId)) setVorlageId(initialVorlageId);
-  }, [vorlagen, initialVorlageId]);
+    // An entry in doubt stands as it was sent.
+    if (kept.entry.state !== 'typing') return;
+    if (vorlagen.some((v) => v.id === initialVorlageId && v.invalidReason === null)) setVorlageId(initialVorlageId);
+  }, [vorlagen, initialVorlageId, kept, setVorlageId]);
   // Critic D176-C1: an invalid Vorlage is never the composer's, whoever names it (the picker, `?vorlage=`).
   const vorlage = mode === 'create' ? vorlagen.find((v) => v.id === vorlageId && v.invalidReason === null) : undefined;
+  // One that left the list, or a list that was not read: the picker says so, and nothing is booked in its place.
+  const vorlageGone = mode === 'create' && vorlageId !== '' && vorlage === undefined;
   const template = vorlage === undefined ? null : templateOf(vorlage, typed);
   const templateSignature = JSON.stringify({ date, template });
 
@@ -449,9 +504,12 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
             if (!live) return;
             if (isErr(body)) {
               setLoadErr(body);
+              setPlacesRead({ of: entryId, places: NO_PLACES });
               return;
             }
+            setPlacesRead({ of: entryId, places: receiptPlacesIn(body) });
             stored = { entry: body.entry as JournalEntry, lines: (body.lines as EntryLine[]) ?? [] };
+            version.current = typeof body.draftVersion === 'string' ? body.draftVersion : undefined;
           }),
         );
       }
@@ -502,7 +560,10 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       const decomposed: Decomposed = isErr(body)
         ? { date: e.date, lines: stored.map(storedLine), intent: [], roundTrips: false }
         : (body as unknown as Decomposed);
-      const state = reopenState(decomposed, accountOf);
+      // Critic R2-1: several stored partners keep their own lines; the entry's one value is then MIXED_PARTNERS.
+      const storedPartner = partnerOfStored(decomposed.lines);
+      const state = reopenState(decomposed, accountOf, { grid: storedPartner === MIXED_PARTNERS });
+      setPartner(storedPartner);
       setFace(state.face);
       setLines(state.lines);
       setManualLock(state.manualLock);
@@ -513,9 +574,9 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
     return () => {
       live = false;
     };
-    // Load-on-open only: the identity inputs are stable for the drawer's lifetime.
+    // Load-on-open, and again when somebody else changed the draft: the identity inputs are stable for the drawer's lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reloads]);
 
   const accountsById = useMemo(() => {
     const map = new Map<string, Account>();
@@ -551,6 +612,8 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       satz: [satz.soll, satz.haben, satz.amount, satz.taxCode, satz.costCenter],
       lines: lines.map(({ account, debit, credit, costCenter, taxCode }) => [account, debit, credit, costCenter, taxCode]),
       beleg: beleg?.name ?? null,
+      ...(partner !== '' ? { partner } : {}),
+      ...(partnerFill !== '' ? { partnerFill } : {}),
     });
 
   // Taken once, when the composer has finished loading, so a loaded draft is the baseline.
@@ -568,6 +631,15 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
     if (dirty) setConfirmDiscard(true);
     else onClose();
   }, [dirty, onClose]);
+  useEffect(() => {
+    if (leaving) requestClose();
+    // Asked once per address: the answer is the person's, and typing on asks nothing again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leaving]);
+  const stay = (): void => {
+    setConfirmDiscard(false);
+    onStay?.();
+  };
 
   // --- The composed entry ------------------------------------------------------------------------------
   const manual = face === 'grid' && (manualLock || gridIsManual(lines, accountOf));
@@ -580,10 +652,14 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
    * stored lines on the manual path, and the draft's content as well (a half-typed satz, an amount-less row:
    * C4, C9, M2). The engine answers the lines a draft keeps and whether they would post.
    */
-  const request = useMemo(
-    () => composerRequest({ face, satz, lines, manualLock }, accountOf, date),
-    [face, satz, lines, manualLock, accountOf, date],
-  );
+  const baseRequest = useMemo(() => composerRequest({ face, satz, lines, manualLock }, accountOf, date), [face, satz, lines, manualLock, accountOf, date]);
+  const request = useMemo(() => {
+    // A46 K2 (US-A46.85): the partners settled in one place; a request without any is the same object.
+    const withPartner = withEntryPartner(baseRequest.lines, partner, accountOf, partnerFill);
+    return withPartner === baseRequest.lines ? baseRequest : { ...baseRequest, lines: withPartner };
+  }, [baseRequest, partner, accountOf, partnerFill]);
+  const mixedNeedsPartner = partner === MIXED_PARTNERS && icLineWithoutPartner(baseRequest.lines, accountOf);
+  const onIcAccount = touchesIcAccount(request.lines, accountOf);
   const signature = useMemo(
     () => JSON.stringify({ date, entryId: mode === 'edit' ? (entryId ?? null) : null, lines: request.lines }),
     [date, mode, entryId, request],
@@ -707,6 +783,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
     effectiveCanPost && !busy && template !== null && vorlageCurrent !== undefined && vorlageCurrent.ok && vorlageCurrent.verdict.ok && belegSettled && linkFailure === null;
   const canSubmitPost =
     effectiveCanPost &&
+    !vorlageGone &&
     balanced &&
     allLinesValid &&
     !busy &&
@@ -738,8 +815,10 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       : null;
   const bankLedgerSet = useMemo(() => new Set((accounts ?? []).filter((a) => (a as { bankLedger?: boolean }).bankLedger === true).map((a) => a.id)), [accounts]);
 
+  const unkept = editable && vorlage === undefined ? unkeptLines(face, satz, lines) : [];
   const canSaveDraft =
     vorlage === undefined &&
+    !vorlageGone &&
     effectiveCanPost &&
     !busy &&
     hasAnyAccount &&
@@ -756,7 +835,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
   // --- The Beleg ----------------------------------------------------------------------------------------
   const upload = useCallback(
     async (b: PendingBeleg) => {
-      if (workspaceId === null) return;
+      if (workspaceId === null || b.file === null) return;
       setBelegErr(null);
       const payloadFile = await readFileAsUpload(b.file);
       const { body } = await client.call('files_upload', {
@@ -765,6 +844,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
         title: payloadFile.filename,
         idempotencyKey: b.uploadKey,
       });
+      if (!alive.current) return;
       setBeleg((prev) => {
         if (prev === null || prev.uploadKey !== b.uploadKey) return prev;
         if (isErr(body)) return { ...prev, status: 'failed' };
@@ -773,7 +853,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       });
       if (isErr(body)) setBelegErr(body);
     },
-    [client, workspaceId],
+    [client, workspaceId, setBeleg],
   );
 
   const pickBeleg = useCallback(
@@ -789,7 +869,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       setBeleg(next);
       void upload(next);
     },
-    [upload],
+    [upload, setBeleg],
   );
 
   /**
@@ -811,7 +891,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
 
   // --- Write handlers ------------------------------------------------------------------------------------
   /** The answer of a post or a draft save: refused stays open; written links the Beleg, then closes. */
-  async function afterWrite(body: Result, wrote: 'post' | 'draft') {
+  async function afterWrite(body: Result, wrote: 'post' | 'draft', sentWith: { beleg: PendingBeleg | null; key: string }) {
     if (isErr(body)) {
       if (body.error === 'permission_denied') setDenied(true);
       else setWriteErr(body);
@@ -819,20 +899,21 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
     }
     const written = (body as { entryId?: unknown }).entryId;
     const writtenId = typeof written === 'string' ? written : undefined;
-    const current = belegRef.current;
+    // The form still holds this entry: its Beleg as it is now. Stored and over, or let go meanwhile: the one that went with it.
+    const current = kept.entry.is(sentWith.key) ? belegRef.current : sentWith.beleg;
     if (writtenId !== undefined && current !== null && current.status === 'ready' && current.fileId !== null) {
       const failed = await linkBeleg(writtenId, current.fileId, current.linkKey);
       if (failed !== null) {
         // The write STANDS. The drawer stays open on the banner with a retry, and the list learns of the
         // entry now: nothing is lost and nothing is written twice.
-        const failure = { entryId: writtenId, fileId: current.fileId, linkKey: current.linkKey, error: failed, wrote };
+        const failure = { entryId: writtenId, fileId: current.fileId, linkKey: current.linkKey, name: current.name, error: failed, wrote };
         setLinkFailure(failure);
-        onWritten(writtenId);
+        onWritten(writtenId, body);
         askReason(failure);
         return;
       }
     }
-    onWritten(writtenId);
+    onWritten(writtenId, body);
     onClose();
   }
 
@@ -860,11 +941,20 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       setLinkFailure(null);
       onClose();
       return null;
-    });
+    }, 'attach');
   }
 
-  /** The key for this exact content: the one already minted for it, or a fresh one (critic C7, K3). */
+  /** The draft and the version of it that stands here, for every write of it. */
+  function draftSeen(id: string): Record<string, unknown> {
+    return { entryId: id, ...(version.current !== undefined ? { draftVersion: version.current } : {}) };
+  }
+
+  /**
+   * A new booking is one entry with one key, a draft of it under its own name (`lib/keptEntry.ts`). For a stored draft: the
+   * key for this exact content, the one already minted for it or a fresh one (critic C7, K3).
+   */
   function intentKey(intents: { current: Map<string, string> }, signature: string): string {
+    if (mode === 'create') return kept.key(intents === draftIntents ? 'draft' : '');
     const known = intents.current.get(signature);
     if (known !== undefined) return known;
     const key = newIdempotencyKey();
@@ -879,14 +969,15 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
     setBusy(true);
     setWriteErr(null);
     const content: Record<string, unknown> = { date, lines: composedAnswer.lines, source: 'manual' };
-    if (mode === 'edit' && entryId !== undefined) content.entryId = entryId;
+    if (mode === 'edit' && entryId !== undefined) Object.assign(content, draftSeen(entryId));
     if (ref !== '') content.ref = ref;
     if (description !== '') content.description = description;
     const signature = JSON.stringify(content);
     const input = { workspaceId, ...content, idempotencyKey: intentKey(postIntents, signature) };
+    const sentWith = { beleg: belegRef.current, key: kept.key() };
     const { body } = await client.call('post_entry', input);
     if (!isErr(body)) postIntents.current.delete(signature);
-    await afterWrite(body, 'post');
+    await afterWrite(body, 'post', sentWith);
     setBusy(false);
   }
 
@@ -902,25 +993,34 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
     if (ref !== '') content.ref = ref;
     if (description !== '') content.description = description;
     const signature = JSON.stringify(content);
+    const sentWith = { beleg: belegRef.current, key: kept.key() };
     const { body } = await client.call('post_entry', { workspaceId, ...content, idempotencyKey: intentKey(postIntents, signature) });
     if (!isErr(body)) postIntents.current.delete(signature);
-    await afterWrite(body, 'post');
+    await afterWrite(body, 'post', sentWith);
     setBusy(false);
   }
 
-  async function submitDraft() {
+  async function submitDraft(asNew = false) {
     if (workspaceId === null || !canSaveDraft || composedAnswer === undefined) return;
+    // A line the draft would not keep is named, and nothing is saved until it is completed or removed.
+    if (unkept.length > 0) {
+      setNamed(true);
+      return;
+    }
+    // Booked from another window meanwhile: a draft of it would lie there to be booked again.
+    if (!kept.takes('draft')) return;
     setBusy(true);
     setWriteErr(null);
     const content: Record<string, unknown> = { date, lines: composedAnswer.lines };
-    if (mode === 'edit' && entryId !== undefined) content.entryId = entryId;
+    if (mode === 'edit' && entryId !== undefined && !asNew) Object.assign(content, draftSeen(entryId));
     if (ref !== '') content.ref = ref;
     if (description !== '') content.description = description;
     const signature = JSON.stringify(content);
     const input = { workspaceId, ...content, idempotencyKey: intentKey(draftIntents, signature) };
+    const sentWith = { beleg: belegRef.current, key: kept.key() };
     const { body } = await client.call('save_draft', input);
     if (!isErr(body)) draftIntents.current.delete(signature);
-    await afterWrite(body, 'draft');
+    await afterWrite(body, 'draft', sentWith);
     setBusy(false);
   }
 
@@ -961,7 +1061,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
     setWriteErr(null);
     const { body } = await client.call('delete_draft', {
       workspaceId,
-      entryId,
+      ...draftSeen(entryId),
       idempotencyKey: newIdempotencyKey(),
     });
     setBusy(false);
@@ -1103,15 +1203,18 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
           </button>
         ) : (
           <>
-            <button
-              type="button"
-              className="btn btn--ghost"
-              disabled={!canSaveDraft}
-              title={!canPost ? t('entry.requiresBookkeeper') : undefined}
-              onClick={submitDraft}
-            >
-              {t('entry.saveDraft')}
-            </button>
+            {/* Not of a booking in doubt: the draft of a booked entry would lie there to be booked again. */}
+            {(mode !== 'create' || busy || kept.offers('draft')) && (
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={!canSaveDraft}
+                title={!canPost ? t('entry.requiresBookkeeper') : undefined}
+                onClick={() => void submitDraft()}
+              >
+                {t('entry.saveDraft')}
+              </button>
+            )}
             <button type="button" className="btn btn--secondary" onClick={requestClose}>
               {t('entry.cancel')}
             </button>
@@ -1168,6 +1271,42 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       {t('entry.addRef')}
     </button>
   );
+
+  // A46 K2 (US-A46.85): the partner field, beside the Beleg-Nr., while a line sits on a Konzernkonto. A partner the
+  // entry holds is always on screen (nothing hidden carries a value), also when the seat no longer offers one.
+  const partnerOptions = [
+    { value: '', label: t('entry.noPartner') },
+    ...partnerChoices.options,
+    ...(partner !== '' && !partnerChoices.options.some((o) => o.value === partner) ? [{ value: partner, label: partnerChoices.nameOf(partner) }] : []),
+  ];
+  // Critic R2-1: an entry with several partners shows them read-only (each line keeps its own), words on hover.
+  const mixedTip =
+    partner === MIXED_PARTNERS ? t('entry.partnersMixedTip', { names: partnersOf(request.lines).map(partnerChoices.nameOf).join(', ') }) : '';
+  const partnerControl =
+    partner === MIXED_PARTNERS ? (
+      <div className="journal-field journal-partner">
+        <span aria-hidden="true">{t('entry.partner')}</span>
+        <Tooltip content={mixedTip}>
+          <span className="field journal-partner-mixed" tabIndex={0} role="note" aria-label={`${t('entry.partner')}: ${mixedTip}`}>
+            {t('entry.partnersMixed')}
+          </span>
+        </Tooltip>
+        {mixedNeedsPartner && (
+          <Select
+            id="entry-partner-fill"
+            ariaLabel={t('entry.partnerFill')}
+            value={partnerFill}
+            onChange={setPartnerFill}
+            options={[{ value: '', label: t('entry.noPartner') }, ...partnerChoices.options]}
+          />
+        )}
+      </div>
+    ) : onIcAccount && (partnerChoices.offered || partner !== '') ? (
+      <div className="journal-field journal-partner">
+        <span aria-hidden="true">{t('entry.partner')}</span>
+        <Select id="entry-partner" ariaLabel={t('entry.partner')} value={partner} onChange={setPartner} options={partnerOptions} />
+      </div>
+    ) : null;
 
   const satzRow = (
     <div className="journal-satz-block">
@@ -1248,7 +1387,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
                   { value: '', label: t('entry.noCostCenter') },
                   ...costCenters.map((c) => ({ value: c.id, label: `${c.code} ${c.name}` })),
                   ...(satz.costCenter !== '' && !costCenters.some((c) => c.id === satz.costCenter)
-                    ? [{ value: satz.costCenter, label: satz.costCenter }]
+                    ? [{ value: satz.costCenter, label: t('shell.kept.gone') }]
                     : []),
                 ]}
               />
@@ -1268,6 +1407,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
               </button>
             )
           )}
+          {partnerControl}
           {refControl}
           <Tooltip content={t('entry.splitTip')}>
             <button type="button" className="btn btn--ghost btn--sm" onClick={split}>
@@ -1404,6 +1544,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
             <PlusGlyph size={16} />
             {t('entry.addLineShort')}
           </button>
+          {partnerControl}
           {refControl}
         </div>
         <span className="journal-caption">{manual ? t('entry.manualNote') : t('entry.grossNote')}</span>
@@ -1417,14 +1558,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
     <div className={`journal-meta${showBeleg ? '' : ' journal-meta--two'}`}>
       <label className="journal-field">
         {t('entry.date')}
-        <input
-          ref={dateInputRef}
-          className="field"
-          type="date"
-          value={date}
-          onChange={(e) => setDate(e.target.value)}
-          aria-label={t('entry.date')}
-        />
+        <DateField draft inputRef={dateInputRef} value={date || null} onChange={(iso) => setDate(iso ?? '')} ariaLabel={t('entry.date')} />
       </label>
       <label className="journal-field">
         {t('entry.text')}
@@ -1467,18 +1601,50 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       ? verdict
       : null;
   const shownErr: Err | null = writeErr ?? verdictShown;
+  /** The stored draft no longer is what stands here: it holds something else, or it is deleted or booked. */
+  const draftMoved =
+    writeErr === null || mode !== 'edit' || writeErr.entryId !== entryId ? null : writeErr.error === 'draft_changed' ? 'changed' : writeErr.error === 'not_found' || writeErr.error === 'not_a_draft' ? 'gone' : null;
   const refusal =
-    shownErr !== null && shownErr.error === 'period_locked' ? (
+    shownErr !== null && draftMoved !== null ? (
+      /* act-draft-two: what somebody else saved since stays; the person sees it before writing over anything. */
+      <div className="error-banner panel" role="alert">
+        <span aria-hidden="true">! </span>
+        <div>
+          <p className="error-body">{t(draftMoved === 'gone' ? 'entry.draftGone' : 'entry.draftChanged')}</p>
+          <div className="journal-drawer-locked-actions">
+            <button type="button" className="btn btn--secondary btn--sm" disabled={!canSaveDraft} onClick={() => void submitDraft(true)}>
+              {t('entry.draftKeepMine')}
+            </button>
+            {draftMoved === 'changed' && (
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={() => {
+                  setWriteErr(null);
+                  // What loads now is the new baseline: only what is typed after it is unsaved.
+                  initialSnapshot.current = null;
+                  setNamed(false);
+                  setLoading(true);
+                  setReloads((n) => n + 1);
+                }}
+              >
+                {t('entry.draftReload')}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    ) : shownErr !== null && shownErr.error === 'period_locked' ? (
       /* F-10 J8.6: the refusal names the way OUT, not only /periods. The nearest open date is offered as
          an action that moves the entered date and KEEPS the composed lines. */
       (() => {
-        const lockedPeriod = typeof shownErr.period === 'string' ? shownErr.period : undefined;
-        const suggestedDate = lockedPeriod !== undefined ? nextOpenDateAfter(lockedPeriod) : undefined;
+        // The engine's own answer: it knows every lock and where the business year starts (act-locked-year).
+        const suggestedDate = typeof shownErr.nextOpenDate === 'string' ? shownErr.nextOpenDate : undefined;
         return (
           <div className="error-banner panel" role="alert">
             <span aria-hidden="true">! </span>
             <div>
-              <p className="error-body">{t('entry.periodLocked')}</p>
+              <p className="error-body">{filedVatAccount(shownErr) !== null ? refusalText(t, shownErr) : t('entry.periodLocked')}</p>
               {suggestedDate !== undefined && (
                 <p className="error-body">{t('entry.periodLockedWayOut', { date: formatDate(suggestedDate) })}</p>
               )}
@@ -1496,7 +1662,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
                     {t('entry.periodLockedChangeDate')}
                   </button>
                 )}
-                <Link className="link-inline" to="/periods">
+                <Link className="link-inline" to="/abschluss">
                   {t('entry.periodLockedLink')}
                 </Link>
               </div>
@@ -1523,7 +1689,8 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       /* A39 §6 (lean critic C11, L4): an owned entry is undone by its owner's own verb. */
       (() => {
         const owned = ownedByWording(shownErr) as OwnedByWording;
-        const href = owned.href === '/assets' && assetLink !== null ? assetLink.href : owned.href;
+        const href =
+          owned.href === '/assets' && assetLink !== null ? assetLink.href : owned.href === '/abschluss' ? closingAddressOf(String(shownErr.verb), entry?.date ?? null) : owned.href;
         return (
           <>
             <ErrorBanner
@@ -1558,11 +1725,11 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       {belegErr !== null && beleg !== null && (
         <ErrorBanner error={belegErr} onRetry={() => void upload({ ...beleg, status: 'uploading' })} />
       )}
-      {mode === 'create' && vorlagen.length > 0 && (
+      {mode === 'create' && (vorlagen.length > 0 || vorlageGone) && (
         <VorlagePicker
           id={pickerId}
           vorlagen={vorlagen}
-          value={vorlage?.id ?? ''}
+          value={vorlageId}
           disabled={busy}
           onChange={(id) => {
             setVorlageId(id);
@@ -1582,7 +1749,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
           currency={baseCurrency}
           disabled={busy}
         />
-      ) : face === 'satz' ? (
+      ) : vorlageGone ? null : face === 'satz' ? (
         satzRow
       ) : (
         grid
@@ -1599,6 +1766,18 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
             reloadVorlagen();
           }}
         />
+      )}
+      {named && unkept.length > 0 && (
+        <div className="error-banner panel" role="alert">
+          <span aria-hidden="true">! </span>
+          <div>
+            {unkept.map((l) => (
+              <p key={l.key} className="error-body">
+                {l.number === null ? t('entry.unkept.satz') : t(`entry.unkept.${l.missing}`, { number: l.number })}
+              </p>
+            ))}
+          </div>
+        </div>
       )}
       {vorlageSaved !== null && (
         <p role="status" className="journal-drawer-hint">
@@ -1634,8 +1813,8 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       {entryId !== undefined && workspaceId !== null && (
         <>
           {/* A41.5: the entry's Beleg itself, in the browser's own viewer, above its Dateien panel. */}
-          <LinkedBelegPreview workspaceId={workspaceId} entityKind="journal_entry" entityId={entryId} canRead={can(CAP.readMasterData) && can(CAP.readFileContent)} reloadKey={belegNonce} />
-          <LinkedFiles workspaceId={workspaceId} entityKind="journal_entry" entityId={entryId} onChanged={() => setBelegNonce((n) => n + 1)} />
+          <LinkedBelegPreview workspaceId={workspaceId} entityKind="journal_entry" entityId={entryId} places={receiptPlaces} canRead={can(CAP.readMasterData) && can(CAP.readFileContent)} reloadKey={belegNonce} />
+          <LinkedFiles workspaceId={workspaceId} entityKind="journal_entry" entityId={entryId} places={receiptPlaces} onChanged={() => setBelegNonce((n) => n + 1)} />
         </>
       )}
     </div>
@@ -1647,7 +1826,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       <ErrorBanner
         error={linkFailure.error}
         message={t(linkFailure.wrote === 'post' ? 'entry.beleg.linkFailedPosted' : 'entry.beleg.linkFailedDraft', {
-          name: beleg?.name ?? '',
+          name: linkFailure.name,
         })}
         onRetry={() => void retryLink()}
       />
@@ -1707,6 +1886,9 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
                 {l.costCenter != null && l.costCenter !== '' && (
                   <span className="journal-grid-cc">{t('entry.costCenterCaption', { name: costCenterName(l.costCenter) })}</span>
                 )}
+                {typeof l.partner === 'string' && l.partner !== '' && (
+                  <span className="journal-grid-cc">{t('entry.partnerCaption', { name: partnerChoices.nameOf(l.partner) })}</span>
+                )}
               </td>
               <td className="journal-drawer-view-code">{l.taxCode ?? ''}</td>
               {/* §H-FX: the line's OWN currency, never a hardcoded CHF; a line the ENGINE sent always names
@@ -1748,8 +1930,8 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       {entryId !== undefined && workspaceId !== null && (
         <>
           {/* A41.5: the entry's Beleg itself, in the browser's own viewer, above its Dateien panel. */}
-          <LinkedBelegPreview workspaceId={workspaceId} entityKind="journal_entry" entityId={entryId} canRead={can(CAP.readMasterData) && can(CAP.readFileContent)} reloadKey={belegNonce} />
-          <LinkedFiles workspaceId={workspaceId} entityKind="journal_entry" entityId={entryId} onChanged={() => setBelegNonce((n) => n + 1)} />
+          <LinkedBelegPreview workspaceId={workspaceId} entityKind="journal_entry" entityId={entryId} places={receiptPlaces} canRead={can(CAP.readMasterData) && can(CAP.readFileContent)} reloadKey={belegNonce} />
+          <LinkedFiles workspaceId={workspaceId} entityKind="journal_entry" entityId={entryId} places={receiptPlaces} onChanged={() => setBelegNonce((n) => n + 1)} />
         </>
       )}
     </div>
@@ -1767,6 +1949,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
         // K-30: the composer is a grid, so it takes the wide drawer (720px); a posted entry read in view
         // mode keeps the default width.
         width={editable ? 'wide' : 'default'}
+        {...(mode === 'create' ? { kept } : {})}
         trapActive={!confirmReverse && !confirmDelete && !confirmDiscard}
         provenance={provenance}
         footer={
@@ -1852,14 +2035,14 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
           answer and takes the first focus; the drawer and every typed line stay. */}
       <Modal
         open={confirmDiscard}
-        onClose={() => setConfirmDiscard(false)}
+        onClose={stay}
         role={ALERT_DIALOG}
         title={t('entry.discardConfirmTitle')}
         closeLabel={t('entry.close')}
         describedById="entry-discard-confirm-body"
         footer={
           <>
-            <button type="button" className="btn btn--secondary" onClick={() => setConfirmDiscard(false)}>
+            <button type="button" className="btn btn--secondary" onClick={stay}>
               {t('entry.discardConfirmKeep')}
             </button>
             <button
@@ -1867,6 +2050,7 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
               className="btn btn--danger"
               onClick={() => {
                 setConfirmDiscard(false);
+                kept.discard();
                 onClose();
               }}
             >

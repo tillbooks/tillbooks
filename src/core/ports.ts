@@ -17,8 +17,14 @@ export interface CapabilityPort {
 }
 
 export interface PeriodPort {
-  /** `ok()` if `date` falls in an open period, else `err('period_locked', { period, kind })`. */
-  assertOpen(date: string): Result;
+  /**
+   * `ok()` if `date` can take a booking, else `err('period_locked', { period, kind, reason })`.
+   *
+   * Asked with a date alone (a composite's early check) the answer is about the DAY: a month whose only lock is a filed
+   * VAT return is open to the bookings that touch no VAT (A03 §3a, setting `periods.vat_filed_lock`). `postEntry`, which
+   * holds the lines, asks with `touchesVat` and has the last word.
+   */
+  assertOpen(date: string, booking?: { readonly touchesVat: boolean }): Result;
 }
 
 export interface AuditEvent {
@@ -50,7 +56,8 @@ export interface DiagnosticsPort {
     surface?: string | undefined;
     detail?: Record<string, unknown> | undefined;
     error?: unknown;
-  }): void;
+    /** `false`: nothing was kept, because the person keeps no log. */
+  }): boolean | void;
 }
 
 /** Wave-0 default: every capability is granted. A24 supersedes this with the real grant matrix. */

@@ -1,0 +1,1601 @@
+{
+  "seed": {
+    "previousExport": {
+      "exportId": "phe_1",
+      "artifactDocumentId": "file_2",
+      "employeeCount": 5,
+      "mutationCount": 0,
+      "previousExportId": null,
+      "ahvIncluded": true,
+      "sha256": "e05cf10c93b96ad4fb734b5de4c4a1192189021f26bb0a844bf10a70ff88a3ec",
+      "ok": true
+    },
+    "reversal": {
+      "wageJournalPostId": "wjp_1",
+      "postedEntryId": "entry_1",
+      "reversalEntryId": "entry_2",
+      "entryDate": "2026-10-25",
+      "reversalDate": "2026-12-15",
+      "reason": "Falscher Monat erfasst",
+      "ok": true
+    },
+    "wageJournal": {
+      "wageJournalPostId": "wjp_2",
+      "postedEntryId": "entry_3",
+      "entryId": "entry_3",
+      "runKind": "regular",
+      "wageMonth": "2026-11",
+      "ok": true
+    },
+    "advanceNovember": {
+      "advanceId": "pad_1",
+      "entryId": "entry_4",
+      "painFileId": "file_3",
+      "filename": "pain001-lohnvorschuss-2026-11-10.xml",
+      "xmlBase64": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz48RG9jdW1lbnQgeG1sbnM9InVybjppc286c3RkOmlzbzoyMDAyMjp0ZWNoOnhzZDpwYWluLjAwMS4wMDEuMDkiPjxDc3RtckNkdFRyZkluaXRuPjxHcnBIZHI+PE1zZ0lkPk0xPC9Nc2dJZD48Q3JlRHRUbT4yMDI2LTEyLTE1VDA5OjAwOjAwLjAwMFo8L0NyZUR0VG0+PE5iT2ZUeHM+MTwvTmJPZlR4cz48Q3RybFN1bT4xMDAwLjAwPC9DdHJsU3VtPjxJbml0Z1B0eT48Tm0+V8OkY2h0ZXIgTXVzdGVyIEdtYkg8L05tPjwvSW5pdGdQdHk+PC9HcnBIZHI+PFBtdEluZj48UG10SW5mSWQ+UDE8L1BtdEluZklkPjxQbXRNdGQ+VFJGPC9QbXRNdGQ+PEJ0Y2hCb29rZz50cnVlPC9CdGNoQm9va2c+PE5iT2ZUeHM+MTwvTmJPZlR4cz48Q3RybFN1bT4xMDAwLjAwPC9DdHJsU3VtPjxSZXFkRXhjdG5EdD48RHQ+MjAyNi0xMS0xMDwvRHQ+PC9SZXFkRXhjdG5EdD48RGJ0cj48Tm0+V8OkY2h0ZXIgTXVzdGVyIEdtYkg8L05tPjwvRGJ0cj48RGJ0ckFjY3Q+PElkPjxJQkFOPkNIMTkwMDc2MjAwMDAwMDU1NTU1NTwvSUJBTj48L0lkPjwvRGJ0ckFjY3Q+PERidHJBZ3Q+PEZpbkluc3RuSWQ+PENsclN5c01tYklkPjxDbHJTeXNJZD48Q2Q+Q0hCQ0M8L0NkPjwvQ2xyU3lzSWQ+PE1tYklkPjAwNzYyPC9NbWJJZD48L0NsclN5c01tYklkPjwvRmluSW5zdG5JZD48L0RidHJBZ3Q+PENocmdCcj5TTEVWPC9DaHJnQnI+PENkdFRyZlR4SW5mPjxQbXRJZD48SW5zdHJJZD5JMTwvSW5zdHJJZD48RW5kVG9FbmRJZD5FMTwvRW5kVG9FbmRJZD48L1BtdElkPjxBbXQ+PEluc3RkQW10IENjeT0iQ0hGIj4xMDAwLjAwPC9JbnN0ZEFtdD48L0FtdD48Q2R0cj48Tm0+SWx2YW5hIEJyZW5ud2FsZDwvTm0+PC9DZHRyPjxDZHRyQWNjdD48SWQ+PElCQU4+Q0g4NjAwNzYyMDAwMDAwMTAwMDAxPC9JQkFOPjwvSWQ+PC9DZHRyQWNjdD48Um10SW5mPjxVc3RyZD5Mb2hudm9yc2NodXNzPC9Vc3RyZD48L1JtdEluZj48L0NkdFRyZlR4SW5mPjwvUG10SW5mPjwvQ3N0bXJDZHRUcmZJbml0bj48L0RvY3VtZW50Pg==",
+      "transmitted": false,
+      "advance": {
+        "employeeId": "emp_1",
+        "employeeName": "Ilvana Brennwald",
+        "creditorIban": "CH8600762000000100001",
+        "amountMinor": 100000,
+        "date": "2026-11-10",
+        "bankAccountId": "bank_1",
+        "posting": [
+          {
+            "accountNumber": "1140",
+            "debitMinor": 100000
+          },
+          {
+            "accountId": "acc_2",
+            "creditMinor": 100000
+          }
+        ]
+      },
+      "ok": true
+    },
+    "netPayNovember": {
+      "runId": "pnr_1",
+      "entryId": "entry_5",
+      "painFileId": "file_4",
+      "filename": "pain001-nettolohn-2026-11.xml",
+      "xmlBase64": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz48RG9jdW1lbnQgeG1sbnM9InVybjppc286c3RkOmlzbzoyMDAyMjp0ZWNoOnhzZDpwYWluLjAwMS4wMDEuMDkiPjxDc3RtckNkdFRyZkluaXRuPjxHcnBIZHI+PE1zZ0lkPk0xLTI8L01zZ0lkPjxDcmVEdFRtPjIwMjYtMTItMTVUMDk6MDA6MDAuMDAwWjwvQ3JlRHRUbT48TmJPZlR4cz43PC9OYk9mVHhzPjxDdHJsU3VtPjIxMDM4LjY5PC9DdHJsU3VtPjxJbml0Z1B0eT48Tm0+V8OkY2h0ZXIgTXVzdGVyIEdtYkg8L05tPjwvSW5pdGdQdHk+PC9HcnBIZHI+PFBtdEluZj48UG10SW5mSWQ+UDE8L1BtdEluZklkPjxQbXRNdGQ+VFJGPC9QbXRNdGQ+PEJ0Y2hCb29rZz50cnVlPC9CdGNoQm9va2c+PE5iT2ZUeHM+NzwvTmJPZlR4cz48Q3RybFN1bT4yMTAzOC42OTwvQ3RybFN1bT48UmVxZEV4Y3RuRHQ+PER0PjIwMjYtMTEtMjU8L0R0PjwvUmVxZEV4Y3RuRHQ+PERidHI+PE5tPlfDpGNodGVyIE11c3RlciBHbWJIPC9ObT48L0RidHI+PERidHJBY2N0PjxJZD48SUJBTj5DSDE5MDA3NjIwMDAwMDA1NTU1NTU8L0lCQU4+PC9JZD48L0RidHJBY2N0PjxEYnRyQWd0PjxGaW5JbnN0bklkPjxDbHJTeXNNbWJJZD48Q2xyU3lzSWQ+PENkPkNIQkNDPC9DZD48L0NsclN5c0lkPjxNbWJJZD4wMDc2MjwvTW1iSWQ+PC9DbHJTeXNNbWJJZD48L0Zpbkluc3RuSWQ+PC9EYnRyQWd0PjxDaHJnQnI+U0xFVjwvQ2hyZ0JyPjxDZHRUcmZUeEluZj48UG10SWQ+PEluc3RySWQ+STE8L0luc3RySWQ+PEVuZFRvRW5kSWQ+RTE8L0VuZFRvRW5kSWQ+PC9QbXRJZD48QW10PjxJbnN0ZEFtdCBDY3k9IkNIRiI+MzIzMS4zMzwvSW5zdGRBbXQ+PC9BbXQ+PENkdHI+PE5tPklsdmFuYSBCcmVubndhbGQ8L05tPjwvQ2R0cj48Q2R0ckFjY3Q+PElkPjxJQkFOPkNIODYwMDc2MjAwMDAwMDEwMDAwMTwvSUJBTj48L0lkPjwvQ2R0ckFjY3Q+PFJtdEluZj48VXN0cmQ+TG9obiAyMDI2LTExPC9Vc3RyZD48L1JtdEluZj48L0NkdFRyZlR4SW5mPjxDZHRUcmZUeEluZj48UG10SWQ+PEluc3RySWQ+STI8L0luc3RySWQ+PEVuZFRvRW5kSWQ+RTI8L0VuZFRvRW5kSWQ+PC9QbXRJZD48QW10PjxJbnN0ZEFtdCBDY3k9IkNIRiI+NTEyMC41MDwvSW5zdGRBbXQ+PC9BbXQ+PENkdHI+PE5tPlRvcmJlbiBBY2hlcm1hdHQ8L05tPjwvQ2R0cj48Q2R0ckFjY3Q+PElkPjxJQkFOPkNIODEwMDc2MjAwMDAwMDIwMDAwMTwvSUJBTj48L0lkPjwvQ2R0ckFjY3Q+PFJtdEluZj48VXN0cmQ+TG9obiAyMDI2LTExPC9Vc3RyZD48L1JtdEluZj48L0NkdFRyZlR4SW5mPjxDZHRUcmZUeEluZj48UG10SWQ+PEluc3RySWQ+STM8L0luc3RySWQ+PEVuZFRvRW5kSWQ+RTM8L0VuZFRvRW5kSWQ+PC9QbXRJZD48QW10PjxJbnN0ZEFtdCBDY3k9IkNIRiI+Mzg5OS45MDwvSW5zdGRBbXQ+PC9BbXQ+PENkdHI+PE5tPlNlbG1hIFLDvGVnZ2lzYmVyZy1JbWhvZjwvTm0+PC9DZHRyPjxDZHRyQWNjdD48SWQ+PElCQU4+Q0g1OTAwNzYyMDAwMDAwMTAwMDAyPC9JQkFOPjwvSWQ+PC9DZHRyQWNjdD48Um10SW5mPjxVc3RyZD5Mb2huIDIwMjYtMTE8L1VzdHJkPjwvUm10SW5mPjwvQ2R0VHJmVHhJbmY+PENkdFRyZlR4SW5mPjxQbXRJZD48SW5zdHJJZD5JNDwvSW5zdHJJZD48RW5kVG9FbmRJZD5FNDwvRW5kVG9FbmRJZD48L1BtdElkPjxBbXQ+PEluc3RkQW10IENjeT0iQ0hGIj4yNTM4LjgwPC9JbnN0ZEFtdD48L0FtdD48Q2R0cj48Tm0+Sm9sYW5kYSBGdXJyZXJoYWxkZW48L05tPjwvQ2R0cj48Q2R0ckFjY3Q+PElkPjxJQkFOPkNIMDUwMDc2MjAwMDAwMDEwMDAwNDwvSUJBTj48L0lkPjwvQ2R0ckFjY3Q+PFJtdEluZj48VXN0cmQ+TG9obiAyMDI2LTExPC9Vc3RyZD48L1JtdEluZj48L0NkdFRyZlR4SW5mPjxDZHRUcmZUeEluZj48UG10SWQ+PEluc3RySWQ+STU8L0luc3RySWQ+PEVuZFRvRW5kSWQ+RTU8L0VuZFRvRW5kSWQ+PC9QbXRJZD48QW10PjxJbnN0ZEFtdCBDY3k9IkNIRiI+MTY5Mi41MzwvSW5zdGRBbXQ+PC9BbXQ+PENkdHI+PE5tPkpvbGFuZGEgRnVycmVyaGFsZGVuPC9ObT48L0NkdHI+PENkdHJBY2N0PjxJZD48SUJBTj5DSDc1MDA3NjIwMDAwMDAxMDAwMDU8L0lCQU4+PC9JZD48L0NkdHJBY2N0PjxSbXRJbmY+PFVzdHJkPkxvaG4gMjAyNi0xMTwvVXN0cmQ+PC9SbXRJbmY+PC9DZHRUcmZUeEluZj48Q2R0VHJmVHhJbmY+PFBtdElkPjxJbnN0cklkPkk2PC9JbnN0cklkPjxFbmRUb0VuZElkPkU2PC9FbmRUb0VuZElkPjwvUG10SWQ+PEFtdD48SW5zdGRBbXQgQ2N5PSJDSEYiPjM5ODYuMTg8L0luc3RkQW10PjwvQW10PjxDZHRyPjxObT5SZXRvIEdhc3Nlcmh1YmVsPC9ObT48L0NkdHI+PENkdHJBY2N0PjxJZD48SUJBTj5DSDQ4MDA3NjIwMDAwMDAxMDAwMDY8L0lCQU4+PC9JZD48L0NkdHJBY2N0PjxSbXRJbmY+PFVzdHJkPkxvaG4gMjAyNi0xMTwvVXN0cmQ+PC9SbXRJbmY+PC9DZHRUcmZUeEluZj48Q2R0VHJmVHhJbmY+PFBtdElkPjxJbnN0cklkPkk3PC9JbnN0cklkPjxFbmRUb0VuZElkPkU3PC9FbmRUb0VuZElkPjwvUG10SWQ+PEFtdD48SW5zdGRBbXQgQ2N5PSJDSEYiPjU2OS40NTwvSW5zdGRBbXQ+PC9BbXQ+PENkdHI+PE5tPkJldHJlaWJ1bmdzYW10IE11c3RlcmhhdXNlbjwvTm0+PC9DZHRyPjxDZHRyQWNjdD48SWQ+PElCQU4+Q0gyNDAwNzYyMDAwMDAwOTAwMDA5PC9JQkFOPjwvSWQ+PC9DZHRyQWNjdD48Um10SW5mPjxVc3RyZD5QZsOkbmR1bmcgMjAyNi0wNDE3PC9Vc3RyZD48L1JtdEluZj48L0NkdFRyZlR4SW5mPjwvUG10SW5mPjwvQ3N0bXJDZHRUcmZJbml0bj48L0RvY3VtZW50Pg==",
+      "transmitted": false,
+      "run": {
+        "runMonth": "2026-11",
+        "bankAccountId": "bank_1",
+        "executionDate": "2026-11-25",
+        "executionReason": null,
+        "totalNetMinor": 2203869,
+        "totalOffsetMinor": 100000,
+        "totalSpesenMinor": 0,
+        "fileTotalMinor": 2103869,
+        "nbOfTxs": 7,
+        "persons": [
+          {
+            "employeeId": "emp_1",
+            "employeeName": "Ilvana Brennwald",
+            "netMinor": 423133,
+            "advanceOffsetMinor": 100000,
+            "garnishMinor": 0,
+            "splitMinor": 0,
+            "mainMinor": 323133,
+            "spesenMinor": 0
+          },
+          {
+            "employeeId": "emp_2",
+            "employeeName": "Torben Achermatt",
+            "netMinor": 512050,
+            "advanceOffsetMinor": 0,
+            "garnishMinor": 0,
+            "splitMinor": 0,
+            "mainMinor": 512050,
+            "spesenMinor": 0
+          },
+          {
+            "employeeId": "emp_3",
+            "employeeName": "Selma Rüeggisberg-Imhof",
+            "netMinor": 389990,
+            "advanceOffsetMinor": 0,
+            "garnishMinor": 0,
+            "splitMinor": 0,
+            "mainMinor": 389990,
+            "spesenMinor": 0
+          },
+          {
+            "employeeId": "emp_4",
+            "employeeName": "Jolanda Furrerhalden",
+            "netMinor": 423133,
+            "advanceOffsetMinor": 0,
+            "garnishMinor": 0,
+            "splitMinor": 169253,
+            "mainMinor": 253880,
+            "spesenMinor": 0
+          },
+          {
+            "employeeId": "emp_5",
+            "employeeName": "Reto Gasserhubel",
+            "netMinor": 455563,
+            "advanceOffsetMinor": 0,
+            "garnishMinor": 56945,
+            "splitMinor": 0,
+            "mainMinor": 398618,
+            "spesenMinor": 0
+          }
+        ],
+        "transfers": [
+          {
+            "seq": 1,
+            "employeeId": "emp_1",
+            "kind": "net",
+            "netMinor": 423133,
+            "creditorName": "Ilvana Brennwald",
+            "creditorIban": "CH8600762000000100001",
+            "amountMinor": 323133,
+            "reference": "Lohn 2026-11"
+          },
+          {
+            "seq": 2,
+            "employeeId": "emp_2",
+            "kind": "net",
+            "netMinor": 512050,
+            "creditorName": "Torben Achermatt",
+            "creditorIban": "CH8100762000000200001",
+            "amountMinor": 512050,
+            "reference": "Lohn 2026-11"
+          },
+          {
+            "seq": 3,
+            "employeeId": "emp_3",
+            "kind": "net",
+            "netMinor": 389990,
+            "creditorName": "Selma Rüeggisberg-Imhof",
+            "creditorIban": "CH5900762000000100002",
+            "amountMinor": 389990,
+            "reference": "Lohn 2026-11"
+          },
+          {
+            "seq": 4,
+            "employeeId": "emp_4",
+            "kind": "net",
+            "netMinor": 423133,
+            "creditorName": "Jolanda Furrerhalden",
+            "creditorIban": "CH0500762000000100004",
+            "amountMinor": 253880,
+            "reference": "Lohn 2026-11"
+          },
+          {
+            "seq": 5,
+            "employeeId": "emp_4",
+            "kind": "split",
+            "netMinor": 423133,
+            "creditorName": "Jolanda Furrerhalden",
+            "creditorIban": "CH7500762000000100005",
+            "amountMinor": 169253,
+            "reference": "Lohn 2026-11"
+          },
+          {
+            "seq": 6,
+            "employeeId": "emp_5",
+            "kind": "net",
+            "netMinor": 455563,
+            "creditorName": "Reto Gasserhubel",
+            "creditorIban": "CH4800762000000100006",
+            "amountMinor": 398618,
+            "reference": "Lohn 2026-11"
+          },
+          {
+            "seq": 7,
+            "employeeId": "emp_5",
+            "kind": "garnish",
+            "netMinor": 455563,
+            "creditorName": "Betreibungsamt Musterhausen",
+            "creditorIban": "CH2400762000000900009",
+            "amountMinor": 56945,
+            "reference": "Pfändung 2026-0417"
+          }
+        ],
+        "posting": [
+          {
+            "accountNumber": "2260",
+            "debitMinor": 2203869
+          },
+          {
+            "accountNumber": "1140",
+            "creditMinor": 100000
+          },
+          {
+            "accountId": "acc_2",
+            "creditMinor": 2103869
+          }
+        ]
+      },
+      "warnings": [
+        {
+          "code": "advance_double_dock_risk",
+          "setting": "payroll.advance_deducted_by_provider",
+          "totalOffsetMinor": 100000,
+          "reason": "TILL deducts the open advances from the listed net; if the payroll program already deducted them, the person is docked twice: switch payroll.advance_deducted_by_provider on"
+        }
+      ],
+      "ok": true
+    },
+    "advanceOpen": {
+      "advanceId": "pad_2",
+      "entryId": "entry_6",
+      "painFileId": "file_5",
+      "filename": "pain001-lohnvorschuss-2026-12-04.xml",
+      "xmlBase64": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz48RG9jdW1lbnQgeG1sbnM9InVybjppc286c3RkOmlzbzoyMDAyMjp0ZWNoOnhzZDpwYWluLjAwMS4wMDEuMDkiPjxDc3RtckNkdFRyZkluaXRuPjxHcnBIZHI+PE1zZ0lkPk0yPC9Nc2dJZD48Q3JlRHRUbT4yMDI2LTEyLTE1VDA5OjAwOjAwLjAwMFo8L0NyZUR0VG0+PE5iT2ZUeHM+MTwvTmJPZlR4cz48Q3RybFN1bT4zMDAwLjAwPC9DdHJsU3VtPjxJbml0Z1B0eT48Tm0+V8OkY2h0ZXIgTXVzdGVyIEdtYkg8L05tPjwvSW5pdGdQdHk+PC9HcnBIZHI+PFBtdEluZj48UG10SW5mSWQ+UDI8L1BtdEluZklkPjxQbXRNdGQ+VFJGPC9QbXRNdGQ+PEJ0Y2hCb29rZz50cnVlPC9CdGNoQm9va2c+PE5iT2ZUeHM+MTwvTmJPZlR4cz48Q3RybFN1bT4zMDAwLjAwPC9DdHJsU3VtPjxSZXFkRXhjdG5EdD48RHQ+MjAyNi0xMi0wNDwvRHQ+PC9SZXFkRXhjdG5EdD48RGJ0cj48Tm0+V8OkY2h0ZXIgTXVzdGVyIEdtYkg8L05tPjwvRGJ0cj48RGJ0ckFjY3Q+PElkPjxJQkFOPkNIMTkwMDc2MjAwMDAwMDU1NTU1NTwvSUJBTj48L0lkPjwvRGJ0ckFjY3Q+PERidHJBZ3Q+PEZpbkluc3RuSWQ+PENsclN5c01tYklkPjxDbHJTeXNJZD48Q2Q+Q0hCQ0M8L0NkPjwvQ2xyU3lzSWQ+PE1tYklkPjAwNzYyPC9NbWJJZD48L0NsclN5c01tYklkPjwvRmluSW5zdG5JZD48L0RidHJBZ3Q+PENocmdCcj5TTEVWPC9DaHJnQnI+PENkdFRyZlR4SW5mPjxQbXRJZD48SW5zdHJJZD5JMjwvSW5zdHJJZD48RW5kVG9FbmRJZD5FMjwvRW5kVG9FbmRJZD48L1BtdElkPjxBbXQ+PEluc3RkQW10IENjeT0iQ0hGIj4zMDAwLjAwPC9JbnN0ZEFtdD48L0FtdD48Q2R0cj48Tm0+SWx2YW5hIEJyZW5ud2FsZDwvTm0+PC9DZHRyPjxDZHRyQWNjdD48SWQ+PElCQU4+Q0g4NjAwNzYyMDAwMDAwMTAwMDAxPC9JQkFOPjwvSWQ+PC9DZHRyQWNjdD48Um10SW5mPjxVc3RyZD5Mb2hudm9yc2NodXNzPC9Vc3RyZD48L1JtdEluZj48L0NkdFRyZlR4SW5mPjwvUG10SW5mPjwvQ3N0bXJDZHRUcmZJbml0bj48L0RvY3VtZW50Pg==",
+      "transmitted": false,
+      "advance": {
+        "employeeId": "emp_1",
+        "employeeName": "Ilvana Brennwald",
+        "creditorIban": "CH8600762000000100001",
+        "amountMinor": 300000,
+        "date": "2026-12-04",
+        "bankAccountId": "bank_1",
+        "posting": [
+          {
+            "accountNumber": "1140",
+            "debitMinor": 300000
+          },
+          {
+            "accountId": "acc_2",
+            "creditMinor": 300000
+          }
+        ]
+      },
+      "ok": true
+    },
+    "settlement": {
+      "payrollSettlementId": "pst_1",
+      "postedEntryId": "entry_7",
+      "entryId": "entry_7",
+      "kind": "insurer_bill",
+      "preview": {
+        "kind": "insurer_bill",
+        "entryDate": "2026-11-30",
+        "description": "Rechnung Ausgleichskasse",
+        "lines": [
+          {
+            "accountNumber": "2270",
+            "debitMinor": 120000,
+            "creditMinor": 0,
+            "role": "contributions"
+          },
+          {
+            "accountNumber": "2270",
+            "debitMinor": 0,
+            "creditMinor": 43000,
+            "role": "allowances_offset"
+          },
+          {
+            "accountNumber": "5700",
+            "debitMinor": 2500,
+            "creditMinor": 0,
+            "role": "admin_cost"
+          },
+          {
+            "accountNumber": "1020",
+            "debitMinor": 0,
+            "creditMinor": 79500,
+            "role": "counter"
+          }
+        ],
+        "totalDebitMinor": 122500,
+        "totalCreditMinor": 122500,
+        "balanced": true,
+        "netMinor": 79500
+      },
+      "ok": true
+    },
+    "accrual": {
+      "payrollAccrualId": "pac_1",
+      "accrualId": "accrual_1",
+      "entryId": "entry_8",
+      "reversalEntryId": "entry_9",
+      "reversalDate": "2026-12-01",
+      "preview": {
+        "kind": "thirteenth",
+        "period": "2026-11",
+        "periodEnd": "2026-11-30",
+        "amountMinor": 125000,
+        "expenseAccount": "5000",
+        "balanceAccount": "2300",
+        "balanceAccountSource": "accrued_expense",
+        "reversalDate": "the first day after periodEnd",
+        "description": "Abgrenzung 13. Monatslohn 2026-11",
+        "basesToDateMinor": 1500000,
+        "accruedToDateMinor": 125000,
+        "paidToDateMinor": 0
+      },
+      "ok": true
+    },
+    "payoutProfile": {
+      "employeeId": "emp_1",
+      "employeeName": "Ilvana Brennwald",
+      "profile": {
+        "profileId": "ppp_1",
+        "employeeId": "emp_1",
+        "version": 1,
+        "iban": "CH8600762000000100001",
+        "personnelRef": null,
+        "split": null,
+        "garnishment": null,
+        "reason": null,
+        "actor": "studio",
+        "createdAt": "2026-11-30T08:00:00.000Z"
+      },
+      "history": [],
+      "ok": true
+    }
+  },
+  "outputs": {
+    "export_csv": {
+      "status": 200,
+      "body": {
+        "exportId": "phe_2",
+        "artifactDocumentId": "file_6",
+        "employeeCount": 5,
+        "mutationCount": 2,
+        "previousExportId": "phe_1",
+        "ahvIncluded": true,
+        "sha256": "c2fc87b5125df394a7630c7d244e494380acca8aec96deb18e13ea8fb560d58f",
+        "ok": true
+      },
+      "artifact": "# generatedAt: 2026-12-15T09:00:00.000Z\n# employeeCount: 5\n# mutationCount: 2\n# ahvIncluded: true\n# AHV numbers included.\n# This artifact stays on this device. TILL does not transmit to payroll providers.\n# exportFields: all\n# sensitiveIncluded: true\n# sensitiveNote: Sensitive payroll fields included.\n# ahvInvalidCount: 0\n# absenceMonth: 2026-12\n# absenceCount: 0\n# spesenreglement: null\n# spesenNote: No Spesenreglement recorded (Lohnausweis Ziffer 15 left to the payroll provider).\nsection,id,firstName,lastName,employmentPct,startsOn,endsOn,archived,ahvNr,ahvCheck,personnelNumber,birthDate,sex,nationality,permit,civilStatus,residenceCanton,residenceMunicipality,workCanton,workplace,weeklyHours,holidayWeeks,holidayCarryoverDays,children,exitReason,lastWorkingDay,costCenterSplit,sourceTax,spouseSwissOrC,crossBorder,workDays,changes,spesen_13_1_1_minor,spesen_13_1_2_minor,detail\nmaster,emp_2,Torben,Achermatt,100,2026-01-01,,false,756.4444.5555.62,valid,2,,,,,,BE,,BE,Büro,34,,,,,,,,,,,,0,0,\nmaster,emp_1,Ilvana,Brennwald,100,2026-01-01,,false,756.1111.2222.39,valid,1,,,,,,BE,,BE,Werkhalle,42,,,,,,,,,,,,0,0,\nmaster,emp_4,Jolanda,Furrerhalden,100,2026-01-01,,false,756.1357.9246.83,valid,4,,,,,,BE,,BE,Werkhalle,42,,,,,,,,,,,,0,0,\nmaster,emp_5,Reto,Gasserhubel,100,2026-01-01,,false,756.8642.1357.93,valid,5,,,,,,BE,,BE,Werkhalle,42,,,,,,,,,,,,0,0,\nmaster,emp_3,Selma,Rüeggisberg-Imhof,80,2026-01-01,,false,756.7777.8888.95,valid,3,,,,,,BE,,BE,Werkhalle,42,,,,,,,,,,,,0,0,\nmutation,emp_2,Torben,Achermatt,100,2026-01-01,,false,756.4444.5555.62,valid,2,,,,,,BE,,BE,Büro,34,,,,,,,,,,,\"[{\"\"field\"\":\"\"workplace\"\",\"\"old\"\":\"\"Werkhalle\"\",\"\"new\"\":\"\"Büro\"\"},{\"\"field\"\":\"\"weeklyHours\"\",\"\"old\"\":42,\"\"new\"\":34}]\",0,0,\nmutation,emp_3,Selma,Rüeggisberg-Imhof,80,2026-01-01,,false,756.7777.8888.95,valid,3,,,,,,BE,,BE,Werkhalle,42,,,,,,,,,,,\"[{\"\"field\"\":\"\"lastName\"\",\"\"old\"\":\"\"Rüeggisberg\"\",\"\"new\"\":\"\"Rüeggisberg-Imhof\"\"},{\"\"field\"\":\"\"employmentPct\"\",\"\"old\"\":100,\"\"new\"\":80}]\",0,0,\n"
+    },
+    "export_json": {
+      "status": 200,
+      "body": {
+        "exportId": "phe_2",
+        "artifactDocumentId": "file_6",
+        "employeeCount": 5,
+        "mutationCount": 2,
+        "previousExportId": "phe_1",
+        "ahvIncluded": true,
+        "sha256": "856f251925ff8f9489dffd2159e81155985eea551702edd41433b47bf404fe3c",
+        "ok": true
+      },
+      "artifact": "{\n  \"header\": {\n    \"generatedAt\": \"2026-12-15T09:00:00.000Z\",\n    \"employeeCount\": 5,\n    \"mutationCount\": 2,\n    \"previousExportId\": \"phe_1\",\n    \"firstExport\": false,\n    \"ahvIncluded\": true,\n    \"ahvNote\": \"AHV numbers included.\",\n    \"localOnly\": \"This artifact stays on this device. TILL does not transmit to payroll providers.\",\n    \"exportFields\": \"all\",\n    \"sensitiveIncluded\": true,\n    \"sensitiveNote\": \"Sensitive payroll fields included.\",\n    \"ahvInvalidCount\": 0,\n    \"absenceMonth\": \"2026-12\",\n    \"absenceCount\": 0,\n    \"spesenreglement\": null,\n    \"spesenNote\": \"No Spesenreglement recorded (Lohnausweis Ziffer 15 left to the payroll provider).\"\n  },\n  \"employees\": [\n    {\n      \"id\": \"emp_2\",\n      \"firstName\": \"Torben\",\n      \"lastName\": \"Achermatt\",\n      \"employmentPct\": 100,\n      \"startsOn\": \"2026-01-01\",\n      \"endsOn\": null,\n      \"contactId\": null,\n      \"actorRef\": null,\n      \"archived\": false,\n      \"ahvNr\": \"756.4444.5555.62\",\n      \"ahvCheck\": \"valid\",\n      \"payroll\": {\n        \"personnelNumber\": \"2\",\n        \"residenceCanton\": \"BE\",\n        \"workCanton\": \"BE\",\n        \"workplace\": \"Büro\",\n        \"weeklyHours\": 34\n      },\n      \"spesenOpenMinor\": {}\n    },\n    {\n      \"id\": \"emp_1\",\n      \"firstName\": \"Ilvana\",\n      \"lastName\": \"Brennwald\",\n      \"employmentPct\": 100,\n      \"startsOn\": \"2026-01-01\",\n      \"endsOn\": null,\n      \"contactId\": null,\n      \"actorRef\": null,\n      \"archived\": false,\n      \"ahvNr\": \"756.1111.2222.39\",\n      \"ahvCheck\": \"valid\",\n      \"payroll\": {\n        \"personnelNumber\": \"1\",\n        \"residenceCanton\": \"BE\",\n        \"workCanton\": \"BE\",\n        \"workplace\": \"Werkhalle\",\n        \"weeklyHours\": 42\n      },\n      \"spesenOpenMinor\": {}\n    },\n    {\n      \"id\": \"emp_4\",\n      \"firstName\": \"Jolanda\",\n      \"lastName\": \"Furrerhalden\",\n      \"employmentPct\": 100,\n      \"startsOn\": \"2026-01-01\",\n      \"endsOn\": null,\n      \"contactId\": null,\n      \"actorRef\": null,\n      \"archived\": false,\n      \"ahvNr\": \"756.1357.9246.83\",\n      \"ahvCheck\": \"valid\",\n      \"payroll\": {\n        \"personnelNumber\": \"4\",\n        \"residenceCanton\": \"BE\",\n        \"workCanton\": \"BE\",\n        \"workplace\": \"Werkhalle\",\n        \"weeklyHours\": 42\n      },\n      \"spesenOpenMinor\": {}\n    },\n    {\n      \"id\": \"emp_5\",\n      \"firstName\": \"Reto\",\n      \"lastName\": \"Gasserhubel\",\n      \"employmentPct\": 100,\n      \"startsOn\": \"2026-01-01\",\n      \"endsOn\": null,\n      \"contactId\": null,\n      \"actorRef\": null,\n      \"archived\": false,\n      \"ahvNr\": \"756.8642.1357.93\",\n      \"ahvCheck\": \"valid\",\n      \"payroll\": {\n        \"personnelNumber\": \"5\",\n        \"residenceCanton\": \"BE\",\n        \"workCanton\": \"BE\",\n        \"workplace\": \"Werkhalle\",\n        \"weeklyHours\": 42\n      },\n      \"spesenOpenMinor\": {}\n    },\n    {\n      \"id\": \"emp_3\",\n      \"firstName\": \"Selma\",\n      \"lastName\": \"Rüeggisberg-Imhof\",\n      \"employmentPct\": 80,\n      \"startsOn\": \"2026-01-01\",\n      \"endsOn\": null,\n      \"contactId\": null,\n      \"actorRef\": null,\n      \"archived\": false,\n      \"ahvNr\": \"756.7777.8888.95\",\n      \"ahvCheck\": \"valid\",\n      \"payroll\": {\n        \"personnelNumber\": \"3\",\n        \"residenceCanton\": \"BE\",\n        \"workCanton\": \"BE\",\n        \"workplace\": \"Werkhalle\",\n        \"weeklyHours\": 42\n      },\n      \"spesenOpenMinor\": {}\n    }\n  ],\n  \"mutations\": [\n    {\n      \"id\": \"emp_2\",\n      \"firstName\": \"Torben\",\n      \"lastName\": \"Achermatt\",\n      \"employmentPct\": 100,\n      \"startsOn\": \"2026-01-01\",\n      \"endsOn\": null,\n      \"contactId\": null,\n      \"actorRef\": null,\n      \"archived\": false,\n      \"ahvNr\": \"756.4444.5555.62\",\n      \"ahvCheck\": \"valid\",\n      \"payroll\": {\n        \"personnelNumber\": \"2\",\n        \"residenceCanton\": \"BE\",\n        \"workCanton\": \"BE\",\n        \"workplace\": \"Büro\",\n        \"weeklyHours\": 34\n      },\n      \"spesenOpenMinor\": {},\n      \"changes\": [\n        {\n          \"field\": \"workplace\",\n          \"old\": \"Werkhalle\",\n          \"new\": \"Büro\"\n        },\n        {\n          \"field\": \"weeklyHours\",\n          \"old\": 42,\n          \"new\": 34\n        }\n      ]\n    },\n    {\n      \"id\": \"emp_3\",\n      \"firstName\": \"Selma\",\n      \"lastName\": \"Rüeggisberg-Imhof\",\n      \"employmentPct\": 80,\n      \"startsOn\": \"2026-01-01\",\n      \"endsOn\": null,\n      \"contactId\": null,\n      \"actorRef\": null,\n      \"archived\": false,\n      \"ahvNr\": \"756.7777.8888.95\",\n      \"ahvCheck\": \"valid\",\n      \"payroll\": {\n        \"personnelNumber\": \"3\",\n        \"residenceCanton\": \"BE\",\n        \"workCanton\": \"BE\",\n        \"workplace\": \"Werkhalle\",\n        \"weeklyHours\": 42\n      },\n      \"spesenOpenMinor\": {},\n      \"changes\": [\n        {\n          \"field\": \"lastName\",\n          \"old\": \"Rüeggisberg\",\n          \"new\": \"Rüeggisberg-Imhof\"\n        },\n        {\n          \"field\": \"employmentPct\",\n          \"old\": 100,\n          \"new\": 80\n        }\n      ]\n    }\n  ],\n  \"absences\": []\n}"
+    },
+    "net_pay_preview": {
+      "status": 200,
+      "body": {
+        "preview": {
+          "runMonth": "2026-12",
+          "bankAccountId": "bank_1",
+          "executionDate": "2026-12-24",
+          "executionReason": null,
+          "totalNetMinor": 2203869,
+          "totalOffsetMinor": 300000,
+          "totalSpesenMinor": 0,
+          "fileTotalMinor": 1903869,
+          "nbOfTxs": 7,
+          "persons": [
+            {
+              "employeeId": "emp_1",
+              "employeeName": "Ilvana Brennwald",
+              "netMinor": 423133,
+              "advanceOffsetMinor": 300000,
+              "garnishMinor": 0,
+              "splitMinor": 0,
+              "mainMinor": 123133,
+              "spesenMinor": 0
+            },
+            {
+              "employeeId": "emp_2",
+              "employeeName": "Torben Achermatt",
+              "netMinor": 512050,
+              "advanceOffsetMinor": 0,
+              "garnishMinor": 0,
+              "splitMinor": 0,
+              "mainMinor": 512050,
+              "spesenMinor": 0
+            },
+            {
+              "employeeId": "emp_3",
+              "employeeName": "Selma Rüeggisberg-Imhof",
+              "netMinor": 389990,
+              "advanceOffsetMinor": 0,
+              "garnishMinor": 0,
+              "splitMinor": 0,
+              "mainMinor": 389990,
+              "spesenMinor": 0
+            },
+            {
+              "employeeId": "emp_4",
+              "employeeName": "Jolanda Furrerhalden",
+              "netMinor": 423133,
+              "advanceOffsetMinor": 0,
+              "garnishMinor": 0,
+              "splitMinor": 169253,
+              "mainMinor": 253880,
+              "spesenMinor": 0
+            },
+            {
+              "employeeId": "emp_5",
+              "employeeName": "Reto Gasserhubel",
+              "netMinor": 455563,
+              "advanceOffsetMinor": 0,
+              "garnishMinor": 56945,
+              "splitMinor": 0,
+              "mainMinor": 398618,
+              "spesenMinor": 0
+            }
+          ],
+          "transfers": [
+            {
+              "seq": 1,
+              "employeeId": "emp_1",
+              "kind": "net",
+              "netMinor": 423133,
+              "creditorName": "Ilvana Brennwald",
+              "creditorIban": "CH8600762000000100001",
+              "amountMinor": 123133,
+              "reference": "Lohn 2026-12"
+            },
+            {
+              "seq": 2,
+              "employeeId": "emp_2",
+              "kind": "net",
+              "netMinor": 512050,
+              "creditorName": "Torben Achermatt",
+              "creditorIban": "CH8100762000000200001",
+              "amountMinor": 512050,
+              "reference": "Lohn 2026-12"
+            },
+            {
+              "seq": 3,
+              "employeeId": "emp_3",
+              "kind": "net",
+              "netMinor": 389990,
+              "creditorName": "Selma Rüeggisberg-Imhof",
+              "creditorIban": "CH5900762000000100002",
+              "amountMinor": 389990,
+              "reference": "Lohn 2026-12"
+            },
+            {
+              "seq": 4,
+              "employeeId": "emp_4",
+              "kind": "net",
+              "netMinor": 423133,
+              "creditorName": "Jolanda Furrerhalden",
+              "creditorIban": "CH0500762000000100004",
+              "amountMinor": 253880,
+              "reference": "Lohn 2026-12"
+            },
+            {
+              "seq": 5,
+              "employeeId": "emp_4",
+              "kind": "split",
+              "netMinor": 423133,
+              "creditorName": "Jolanda Furrerhalden",
+              "creditorIban": "CH7500762000000100005",
+              "amountMinor": 169253,
+              "reference": "Lohn 2026-12"
+            },
+            {
+              "seq": 6,
+              "employeeId": "emp_5",
+              "kind": "net",
+              "netMinor": 455563,
+              "creditorName": "Reto Gasserhubel",
+              "creditorIban": "CH4800762000000100006",
+              "amountMinor": 398618,
+              "reference": "Lohn 2026-12"
+            },
+            {
+              "seq": 7,
+              "employeeId": "emp_5",
+              "kind": "garnish",
+              "netMinor": 455563,
+              "creditorName": "Betreibungsamt Musterhausen",
+              "creditorIban": "CH2400762000000900009",
+              "amountMinor": 56945,
+              "reference": "Pfändung 2026-0417"
+            }
+          ],
+          "posting": [
+            {
+              "accountNumber": "2260",
+              "debitMinor": 2203869
+            },
+            {
+              "accountNumber": "1140",
+              "creditMinor": 300000
+            },
+            {
+              "accountId": "acc_2",
+              "creditMinor": 1903869
+            }
+          ]
+        },
+        "warnings": [
+          {
+            "code": "advance_double_dock_risk",
+            "setting": "payroll.advance_deducted_by_provider",
+            "totalOffsetMinor": 300000,
+            "reason": "TILL deducts the open advances from the listed net; if the payroll program already deducted them, the person is docked twice: switch payroll.advance_deducted_by_provider on"
+          }
+        ],
+        "ok": true
+      }
+    },
+    "wage_journal_per_person": {
+      "status": 200,
+      "body": {
+        "preview": {
+          "entryDate": "2026-12-20",
+          "wageMonth": "2026-12",
+          "entryDescription": "Lohnbuchung",
+          "lineText": "drop",
+          "lines": [
+            {
+              "accountId": "acc_44",
+              "accountNumber": "5000",
+              "debitMinor": 1500000,
+              "creditMinor": 0,
+              "costCenter": "KST-900",
+              "description": null
+            },
+            {
+              "accountId": "acc_45",
+              "accountNumber": "5700",
+              "debitMinor": 150000,
+              "creditMinor": 0,
+              "costCenter": null,
+              "description": null
+            },
+            {
+              "accountId": "acc_19",
+              "accountNumber": "2260",
+              "debitMinor": 0,
+              "creditMinor": 1650000,
+              "costCenter": null,
+              "description": null
+            }
+          ],
+          "totalDebitMinor": 1650000,
+          "totalCreditMinor": 1650000,
+          "balanced": true
+        },
+        "monthGuard": "refuse",
+        "runKind": "regular",
+        "ok": true
+      }
+    },
+    "wage_journal_summary": {
+      "status": 200,
+      "body": {
+        "preview": {
+          "entryDate": "2026-12-20",
+          "wageMonth": "2026-12",
+          "entryDescription": "Lohn 12/2026",
+          "lineText": "drop",
+          "lines": [
+            {
+              "accountId": "acc_44",
+              "accountNumber": "5000",
+              "debitMinor": 1500000,
+              "creditMinor": 0,
+              "costCenter": "KST-900",
+              "description": null
+            },
+            {
+              "accountId": "acc_45",
+              "accountNumber": "5700",
+              "debitMinor": 150000,
+              "creditMinor": 0,
+              "costCenter": null,
+              "description": null
+            },
+            {
+              "accountId": "acc_19",
+              "accountNumber": "2260",
+              "debitMinor": 0,
+              "creditMinor": 1650000,
+              "costCenter": null,
+              "description": null
+            }
+          ],
+          "totalDebitMinor": 1650000,
+          "totalCreditMinor": 1650000,
+          "balanced": true
+        },
+        "monthGuard": "refuse",
+        "runKind": "regular",
+        "ok": true
+      }
+    }
+  },
+  "screens": {
+    "list_payroll_handoffs": {
+      "status": 200,
+      "body": {
+        "handoffs": [
+          {
+            "type": "posting",
+            "id": "wjp_2",
+            "actor": "studio",
+            "createdAt": "2026-12-15T09:00:00.000Z",
+            "entryDate": "2026-11-25",
+            "postedEntryId": "entry_3",
+            "reversalEntryId": null,
+            "mappingId": null,
+            "lineCount": 3,
+            "runKind": "regular",
+            "wageMonth": "2026-11",
+            "sourceFileId": null
+          },
+          {
+            "type": "posting",
+            "id": "wjp_1",
+            "actor": "studio",
+            "createdAt": "2026-12-15T09:00:00.000Z",
+            "entryDate": "2026-10-25",
+            "postedEntryId": "entry_1",
+            "reversalEntryId": "entry_2",
+            "mappingId": null,
+            "lineCount": 3,
+            "runKind": "regular",
+            "wageMonth": "2026-10",
+            "sourceFileId": null
+          },
+          {
+            "type": "export",
+            "id": "phe_1",
+            "actor": "studio",
+            "createdAt": "2026-11-30T08:00:00.000Z",
+            "asOf": "2026-11-30T08:00:00.000Z",
+            "format": "json",
+            "employeeCount": 5,
+            "mutationCount": 0,
+            "ahvIncluded": true,
+            "ahvExcludedReason": null,
+            "artifactDocumentId": "file_2",
+            "previousExportId": null
+          }
+        ],
+        "total": 3,
+        "wageFiles": [],
+        "ok": true
+      }
+    },
+    "list_payroll_net_pay_runs": {
+      "status": 200,
+      "body": {
+        "runs": [
+          {
+            "runId": "pnr_1",
+            "runMonth": "2026-11",
+            "bankAccountId": "bank_1",
+            "executionDate": "2026-11-25",
+            "executionReason": null,
+            "supplementaryReason": null,
+            "totalNetMinor": 2203869,
+            "totalOffsetMinor": 100000,
+            "totalSpesenMinor": 0,
+            "fileTotalMinor": 2103869,
+            "nbOfTxs": 7,
+            "msgId": "M1-2",
+            "entryId": "entry_5",
+            "painFileId": "file_4",
+            "listFileId": null,
+            "status": "standing",
+            "actor": "studio",
+            "createdAt": "2026-12-15T09:00:00.000Z",
+            "transfers": [
+              {
+                "transferId": "pni_1",
+                "seq": 1,
+                "employeeId": "emp_1",
+                "kind": "net",
+                "creditorName": "Ilvana Brennwald",
+                "creditorIban": "CH8600762000000100001",
+                "amountMinor": 323133,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_2",
+                "seq": 2,
+                "employeeId": "emp_2",
+                "kind": "net",
+                "creditorName": "Torben Achermatt",
+                "creditorIban": "CH8100762000000200001",
+                "amountMinor": 512050,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_3",
+                "seq": 3,
+                "employeeId": "emp_3",
+                "kind": "net",
+                "creditorName": "Selma Rüeggisberg-Imhof",
+                "creditorIban": "CH5900762000000100002",
+                "amountMinor": 389990,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_4",
+                "seq": 4,
+                "employeeId": "emp_4",
+                "kind": "net",
+                "creditorName": "Jolanda Furrerhalden",
+                "creditorIban": "CH0500762000000100004",
+                "amountMinor": 253880,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_5",
+                "seq": 5,
+                "employeeId": "emp_4",
+                "kind": "split",
+                "creditorName": "Jolanda Furrerhalden",
+                "creditorIban": "CH7500762000000100005",
+                "amountMinor": 169253,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_6",
+                "seq": 6,
+                "employeeId": "emp_5",
+                "kind": "net",
+                "creditorName": "Reto Gasserhubel",
+                "creditorIban": "CH4800762000000100006",
+                "amountMinor": 398618,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_7",
+                "seq": 7,
+                "employeeId": "emp_5",
+                "kind": "garnish",
+                "creditorName": "Betreibungsamt Musterhausen",
+                "creditorIban": "CH2400762000000900009",
+                "amountMinor": 56945,
+                "reference": "Pfändung 2026-0417"
+              }
+            ]
+          }
+        ],
+        "total": 1,
+        "advances": [
+          {
+            "advanceId": "pad_2",
+            "employeeId": "emp_1",
+            "employeeName": "Ilvana Brennwald",
+            "amountMinor": 300000,
+            "openMinor": 300000,
+            "paidOn": "2026-12-04",
+            "entryId": "entry_6",
+            "painFileId": "file_5",
+            "status": "standing"
+          },
+          {
+            "advanceId": "pad_1",
+            "employeeId": "emp_1",
+            "employeeName": "Ilvana Brennwald",
+            "amountMinor": 100000,
+            "openMinor": 0,
+            "paidOn": "2026-11-10",
+            "entryId": "entry_4",
+            "painFileId": "file_3",
+            "status": "standing"
+          }
+        ],
+        "awaitingRelease": [],
+        "ok": true
+      }
+    },
+    "list_payroll_net_pay_runs_2026_11": {
+      "status": 200,
+      "body": {
+        "runs": [
+          {
+            "runId": "pnr_1",
+            "runMonth": "2026-11",
+            "bankAccountId": "bank_1",
+            "executionDate": "2026-11-25",
+            "executionReason": null,
+            "supplementaryReason": null,
+            "totalNetMinor": 2203869,
+            "totalOffsetMinor": 100000,
+            "totalSpesenMinor": 0,
+            "fileTotalMinor": 2103869,
+            "nbOfTxs": 7,
+            "msgId": "M1-2",
+            "entryId": "entry_5",
+            "painFileId": "file_4",
+            "listFileId": null,
+            "status": "standing",
+            "actor": "studio",
+            "createdAt": "2026-12-15T09:00:00.000Z",
+            "transfers": [
+              {
+                "transferId": "pni_1",
+                "seq": 1,
+                "employeeId": "emp_1",
+                "kind": "net",
+                "creditorName": "Ilvana Brennwald",
+                "creditorIban": "CH8600762000000100001",
+                "amountMinor": 323133,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_2",
+                "seq": 2,
+                "employeeId": "emp_2",
+                "kind": "net",
+                "creditorName": "Torben Achermatt",
+                "creditorIban": "CH8100762000000200001",
+                "amountMinor": 512050,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_3",
+                "seq": 3,
+                "employeeId": "emp_3",
+                "kind": "net",
+                "creditorName": "Selma Rüeggisberg-Imhof",
+                "creditorIban": "CH5900762000000100002",
+                "amountMinor": 389990,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_4",
+                "seq": 4,
+                "employeeId": "emp_4",
+                "kind": "net",
+                "creditorName": "Jolanda Furrerhalden",
+                "creditorIban": "CH0500762000000100004",
+                "amountMinor": 253880,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_5",
+                "seq": 5,
+                "employeeId": "emp_4",
+                "kind": "split",
+                "creditorName": "Jolanda Furrerhalden",
+                "creditorIban": "CH7500762000000100005",
+                "amountMinor": 169253,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_6",
+                "seq": 6,
+                "employeeId": "emp_5",
+                "kind": "net",
+                "creditorName": "Reto Gasserhubel",
+                "creditorIban": "CH4800762000000100006",
+                "amountMinor": 398618,
+                "reference": "Lohn 2026-11"
+              },
+              {
+                "transferId": "pni_7",
+                "seq": 7,
+                "employeeId": "emp_5",
+                "kind": "garnish",
+                "creditorName": "Betreibungsamt Musterhausen",
+                "creditorIban": "CH2400762000000900009",
+                "amountMinor": 56945,
+                "reference": "Pfändung 2026-0417"
+              }
+            ]
+          }
+        ],
+        "total": 1,
+        "advances": [
+          {
+            "advanceId": "pad_2",
+            "employeeId": "emp_1",
+            "employeeName": "Ilvana Brennwald",
+            "amountMinor": 300000,
+            "openMinor": 300000,
+            "paidOn": "2026-12-04",
+            "entryId": "entry_6",
+            "painFileId": "file_5",
+            "status": "standing"
+          },
+          {
+            "advanceId": "pad_1",
+            "employeeId": "emp_1",
+            "employeeName": "Ilvana Brennwald",
+            "amountMinor": 100000,
+            "openMinor": 0,
+            "paidOn": "2026-11-10",
+            "entryId": "entry_4",
+            "painFileId": "file_3",
+            "status": "standing"
+          }
+        ],
+        "awaitingRelease": [],
+        "ok": true
+      }
+    },
+    "payroll_year_2026": {
+      "status": 200,
+      "body": {
+        "year": 2026,
+        "costAccounts": "5000-5999",
+        "headcountBasis": "month_end",
+        "months": [
+          {
+            "month": "2026-01",
+            "postings": {
+              "regular": 0,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 0,
+            "reversed": 0,
+            "wageCostRappen": 0,
+            "headcount": 5,
+            "employmentPctSum": 500,
+            "fte": 5,
+            "entries": []
+          },
+          {
+            "month": "2026-02",
+            "postings": {
+              "regular": 0,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 0,
+            "reversed": 0,
+            "wageCostRappen": 0,
+            "headcount": 5,
+            "employmentPctSum": 500,
+            "fte": 5,
+            "entries": []
+          },
+          {
+            "month": "2026-03",
+            "postings": {
+              "regular": 0,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 0,
+            "reversed": 0,
+            "wageCostRappen": 0,
+            "headcount": 5,
+            "employmentPctSum": 500,
+            "fte": 5,
+            "entries": []
+          },
+          {
+            "month": "2026-04",
+            "postings": {
+              "regular": 0,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 0,
+            "reversed": 0,
+            "wageCostRappen": 0,
+            "headcount": 5,
+            "employmentPctSum": 500,
+            "fte": 5,
+            "entries": []
+          },
+          {
+            "month": "2026-05",
+            "postings": {
+              "regular": 0,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 0,
+            "reversed": 0,
+            "wageCostRappen": 0,
+            "headcount": 5,
+            "employmentPctSum": 500,
+            "fte": 5,
+            "entries": []
+          },
+          {
+            "month": "2026-06",
+            "postings": {
+              "regular": 0,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 0,
+            "reversed": 0,
+            "wageCostRappen": 0,
+            "headcount": 5,
+            "employmentPctSum": 500,
+            "fte": 5,
+            "entries": []
+          },
+          {
+            "month": "2026-07",
+            "postings": {
+              "regular": 0,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 0,
+            "reversed": 0,
+            "wageCostRappen": 0,
+            "headcount": 5,
+            "employmentPctSum": 500,
+            "fte": 5,
+            "entries": []
+          },
+          {
+            "month": "2026-08",
+            "postings": {
+              "regular": 0,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 0,
+            "reversed": 0,
+            "wageCostRappen": 0,
+            "headcount": 5,
+            "employmentPctSum": 500,
+            "fte": 5,
+            "entries": []
+          },
+          {
+            "month": "2026-09",
+            "postings": {
+              "regular": 0,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 0,
+            "reversed": 0,
+            "wageCostRappen": 0,
+            "headcount": 5,
+            "employmentPctSum": 500,
+            "fte": 5,
+            "entries": []
+          },
+          {
+            "month": "2026-10",
+            "postings": {
+              "regular": 1,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 0,
+            "reversed": 1,
+            "wageCostRappen": 0,
+            "headcount": 5,
+            "employmentPctSum": 500,
+            "fte": 5,
+            "entries": [
+              {
+                "wageJournalPostId": "wjp_1",
+                "postedEntryId": "entry_1",
+                "entryDate": "2026-10-25",
+                "runKind": "regular",
+                "reversed": true,
+                "wageCostRappen": 0
+              }
+            ]
+          },
+          {
+            "month": "2026-11",
+            "postings": {
+              "regular": 1,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 1,
+            "reversed": 0,
+            "wageCostRappen": 1650000,
+            "headcount": 5,
+            "employmentPctSum": 500,
+            "fte": 5,
+            "entries": [
+              {
+                "wageJournalPostId": "wjp_2",
+                "postedEntryId": "entry_3",
+                "entryDate": "2026-11-25",
+                "runKind": "regular",
+                "reversed": false,
+                "wageCostRappen": 1650000
+              }
+            ]
+          },
+          {
+            "month": "2026-12",
+            "postings": {
+              "regular": 0,
+              "bonus": 0,
+              "thirteenth": 0,
+              "correction": 0
+            },
+            "standing": 0,
+            "reversed": 0,
+            "wageCostRappen": 0,
+            "headcount": 5,
+            "employmentPctSum": 480,
+            "fte": 4.8,
+            "entries": []
+          }
+        ],
+        "totals": {
+          "postings": 2,
+          "reversed": 1,
+          "wageCostRappen": 1650000
+        },
+        "recon": {
+          "year": 2026,
+          "accounts": "5000-5099",
+          "bookedRappen": 1500000,
+          "declaredRappen": null,
+          "differenceRappen": null,
+          "declaredAt": null,
+          "declaredBy": null,
+          "note": null,
+          "history": []
+        },
+        "ok": true
+      }
+    },
+    "list_payroll_settlements": {
+      "status": 200,
+      "body": {
+        "settlements": [
+          {
+            "id": "pst_1",
+            "kind": "insurer_bill",
+            "insurer": "ak",
+            "contactId": null,
+            "period": null,
+            "postedEntryId": "entry_7",
+            "entryDate": "2026-11-30",
+            "statementFileId": null,
+            "actor": "studio",
+            "createdAt": "2026-12-15T09:00:00.000Z"
+          }
+        ],
+        "total": 1,
+        "balances": {
+          "2270": 77000,
+          "2279": 0
+        },
+        "ok": true
+      }
+    },
+    "list_payroll_settlements_2026": {
+      "status": 200,
+      "body": {
+        "settlements": [
+          {
+            "id": "pst_1",
+            "kind": "insurer_bill",
+            "insurer": "ak",
+            "contactId": null,
+            "period": null,
+            "postedEntryId": "entry_7",
+            "entryDate": "2026-11-30",
+            "statementFileId": null,
+            "actor": "studio",
+            "createdAt": "2026-12-15T09:00:00.000Z"
+          }
+        ],
+        "total": 1,
+        "balances": {
+          "2270": 77000,
+          "2279": 0
+        },
+        "ok": true,
+        "yearCheck": {
+          "year": "2026",
+          "accountNumber": "2270",
+          "balanceMinor": 77000,
+          "wageJournalMinor": 0,
+          "settledMinor": 77000,
+          "otherMinor": 0,
+          "toleranceMinor": 0,
+          "insurers": [
+            {
+              "insurer": "ak",
+              "billedMinor": 77000,
+              "finalBooked": false,
+              "finalDifferenceMinor": 0
+            }
+          ],
+          "missingFinals": [
+            "ak"
+          ],
+          "balanced": false,
+          "empty": false
+        }
+      }
+    },
+    "list_payroll_mappings": {
+      "status": 200,
+      "body": {
+        "mappings": [],
+        "total": 0,
+        "ok": true
+      }
+    },
+    "hr_employee_list": {
+      "status": 200,
+      "body": {
+        "employees": [
+          {
+            "id": "emp_2",
+            "contactId": null,
+            "actorRef": null,
+            "firstName": "Torben",
+            "lastName": "Achermatt",
+            "employmentPct": 100,
+            "startsOn": "2026-01-01",
+            "endsOn": null,
+            "archived": false,
+            "approverActor": null,
+            "defaultCostCenterId": null,
+            "defaultProjectId": null,
+            "ahvNr": "756-...",
+            "ahvRestricted": true,
+            "contactName": null,
+            "owedBaseMinor": 0
+          },
+          {
+            "id": "emp_1",
+            "contactId": null,
+            "actorRef": null,
+            "firstName": "Ilvana",
+            "lastName": "Brennwald",
+            "employmentPct": 100,
+            "startsOn": "2026-01-01",
+            "endsOn": null,
+            "archived": false,
+            "approverActor": null,
+            "defaultCostCenterId": null,
+            "defaultProjectId": null,
+            "ahvNr": "756-...",
+            "ahvRestricted": true,
+            "contactName": null,
+            "owedBaseMinor": 0
+          },
+          {
+            "id": "emp_4",
+            "contactId": null,
+            "actorRef": null,
+            "firstName": "Jolanda",
+            "lastName": "Furrerhalden",
+            "employmentPct": 100,
+            "startsOn": "2026-01-01",
+            "endsOn": null,
+            "archived": false,
+            "approverActor": null,
+            "defaultCostCenterId": null,
+            "defaultProjectId": null,
+            "ahvNr": "756-...",
+            "ahvRestricted": true,
+            "contactName": null,
+            "owedBaseMinor": 0
+          },
+          {
+            "id": "emp_5",
+            "contactId": null,
+            "actorRef": null,
+            "firstName": "Reto",
+            "lastName": "Gasserhubel",
+            "employmentPct": 100,
+            "startsOn": "2026-01-01",
+            "endsOn": null,
+            "archived": false,
+            "approverActor": null,
+            "defaultCostCenterId": null,
+            "defaultProjectId": null,
+            "ahvNr": "756-...",
+            "ahvRestricted": true,
+            "contactName": null,
+            "owedBaseMinor": 0
+          },
+          {
+            "id": "emp_3",
+            "contactId": null,
+            "actorRef": null,
+            "firstName": "Selma",
+            "lastName": "Rüeggisberg-Imhof",
+            "employmentPct": 80,
+            "startsOn": "2026-01-01",
+            "endsOn": null,
+            "archived": false,
+            "approverActor": null,
+            "defaultCostCenterId": null,
+            "defaultProjectId": null,
+            "ahvNr": "756-...",
+            "ahvRestricted": true,
+            "contactName": null,
+            "owedBaseMinor": 0
+          }
+        ],
+        "ok": true
+      }
+    },
+    "payroll_profile_get_p2": {
+      "status": 200,
+      "body": {
+        "employeeId": "emp_2",
+        "asOf": "2026-12-15",
+        "absences": [],
+        "ahvCheck": "valid",
+        "archived": false,
+        "sensitiveRestricted": false,
+        "nextChangeOn": null,
+        "versionId": "ppr_6",
+        "validFrom": "2026-12-01",
+        "profile": {
+          "personnelNumber": "2",
+          "residenceCanton": "BE",
+          "workCanton": "BE",
+          "workplace": "Büro",
+          "weeklyHours": 34,
+          "weeklyHoursDerived": false,
+          "nbuBelow8Hours": false,
+          "workCantonDefault": false,
+          "referenceAge": null
+        },
+        "history": [
+          {
+            "versionId": "ppr_6",
+            "validFrom": "2026-12-01",
+            "writtenAt": "2026-12-01T08:00:00.000Z",
+            "actor": "studio",
+            "profile": {
+              "personnelNumber": "2",
+              "residenceCanton": "BE",
+              "workCanton": "BE",
+              "workplace": "Büro",
+              "weeklyHours": 34
+            }
+          },
+          {
+            "versionId": "ppr_2",
+            "validFrom": "2026-11-30",
+            "writtenAt": "2026-11-30T08:00:00.000Z",
+            "actor": "studio",
+            "profile": {
+              "personnelNumber": "2",
+              "residenceCanton": "BE",
+              "workCanton": "BE",
+              "workplace": "Werkhalle",
+              "weeklyHours": 42
+            }
+          }
+        ],
+        "ok": true
+      }
+    },
+    "payroll_payout_profile_get_p2": {
+      "status": 200,
+      "body": {
+        "employeeId": "emp_2",
+        "employeeName": "Torben Achermatt",
+        "profile": {
+          "profileId": "ppp_2",
+          "employeeId": "emp_2",
+          "version": 1,
+          "iban": "CH8100762000000200001",
+          "personnelRef": null,
+          "split": null,
+          "garnishment": null,
+          "reason": null,
+          "actor": "studio",
+          "createdAt": "2026-11-30T08:00:00.000Z"
+        },
+        "history": [],
+        "ok": true
+      }
+    },
+    "payroll_profile_get_p4": {
+      "status": 200,
+      "body": {
+        "employeeId": "emp_4",
+        "asOf": "2026-12-15",
+        "absences": [],
+        "ahvCheck": "valid",
+        "archived": false,
+        "sensitiveRestricted": false,
+        "nextChangeOn": null,
+        "versionId": "ppr_4",
+        "validFrom": "2026-11-30",
+        "profile": {
+          "personnelNumber": "4",
+          "residenceCanton": "BE",
+          "workCanton": "BE",
+          "workplace": "Werkhalle",
+          "weeklyHours": 42,
+          "weeklyHoursDerived": false,
+          "nbuBelow8Hours": false,
+          "workCantonDefault": false,
+          "referenceAge": null
+        },
+        "history": [
+          {
+            "versionId": "ppr_4",
+            "validFrom": "2026-11-30",
+            "writtenAt": "2026-11-30T08:00:00.000Z",
+            "actor": "studio",
+            "profile": {
+              "personnelNumber": "4",
+              "residenceCanton": "BE",
+              "workCanton": "BE",
+              "workplace": "Werkhalle",
+              "weeklyHours": 42
+            }
+          }
+        ],
+        "ok": true
+      }
+    },
+    "payroll_payout_profile_get_p4": {
+      "status": 200,
+      "body": {
+        "employeeId": "emp_4",
+        "employeeName": "Jolanda Furrerhalden",
+        "profile": {
+          "profileId": "ppp_4",
+          "employeeId": "emp_4",
+          "version": 1,
+          "iban": "CH0500762000000100004",
+          "personnelRef": null,
+          "split": {
+            "iban": "CH7500762000000100005",
+            "shareBp": 4000
+          },
+          "garnishment": null,
+          "reason": null,
+          "actor": "studio",
+          "createdAt": "2026-11-30T08:00:00.000Z"
+        },
+        "history": [],
+        "ok": true
+      }
+    },
+    "payroll_profile_get_p5": {
+      "status": 200,
+      "body": {
+        "employeeId": "emp_5",
+        "asOf": "2026-12-15",
+        "absences": [],
+        "ahvCheck": "valid",
+        "archived": false,
+        "sensitiveRestricted": false,
+        "nextChangeOn": null,
+        "versionId": "ppr_5",
+        "validFrom": "2026-11-30",
+        "profile": {
+          "personnelNumber": "5",
+          "residenceCanton": "BE",
+          "workCanton": "BE",
+          "workplace": "Werkhalle",
+          "weeklyHours": 42,
+          "weeklyHoursDerived": false,
+          "nbuBelow8Hours": false,
+          "workCantonDefault": false,
+          "referenceAge": null
+        },
+        "history": [
+          {
+            "versionId": "ppr_5",
+            "validFrom": "2026-11-30",
+            "writtenAt": "2026-11-30T08:00:00.000Z",
+            "actor": "studio",
+            "profile": {
+              "personnelNumber": "5",
+              "residenceCanton": "BE",
+              "workCanton": "BE",
+              "workplace": "Werkhalle",
+              "weeklyHours": 42
+            }
+          }
+        ],
+        "ok": true
+      }
+    },
+    "payroll_payout_profile_get_p5": {
+      "status": 200,
+      "body": {
+        "employeeId": "emp_5",
+        "employeeName": "Reto Gasserhubel",
+        "profile": {
+          "profileId": "ppp_5",
+          "employeeId": "emp_5",
+          "version": 1,
+          "iban": "CH4800762000000100006",
+          "personnelRef": null,
+          "split": null,
+          "garnishment": {
+            "payeeName": "Betreibungsamt Musterhausen",
+            "iban": "CH2400762000000900009",
+            "amountMinor": null,
+            "shareBp": 1250,
+            "reference": "Pfändung 2026-0417"
+          },
+          "reason": null,
+          "actor": "studio",
+          "createdAt": "2026-11-30T08:00:00.000Z"
+        },
+        "history": [],
+        "ok": true
+      }
+    }
+  },
+  "references": {
+    "list_cost_centers": {
+      "status": 200,
+      "body": {
+        "costCenters": [
+          {
+            "id": "cc_1",
+            "workspaceId": "ws_1",
+            "code": "KST-900",
+            "name": "Werkstatt",
+            "archived": false,
+            "inUse": true
+          }
+        ],
+        "ok": true
+      }
+    },
+    "delete_cost_center": {
+      "status": 422,
+      "body": {
+        "costCenterId": "cc_1",
+        "uses": [
+          {
+            "table": "journal_line",
+            "column": "cost_center_id",
+            "count": 3
+          }
+        ],
+        "hint": "a cost centre something names is archived, not deleted",
+        "ok": false,
+        "error": "cost_center_in_use",
+        "retryable": false
+      }
+    },
+    "project_phase_delete": {
+      "status": 200,
+      "body": {
+        "phaseId": "project_phase_1",
+        "deleted": true,
+        "ok": true
+      }
+    },
+    "project_delete": {
+      "status": 200,
+      "body": {
+        "projectId": "project_1",
+        "deleted": true,
+        "ok": true
+      }
+    },
+    "files_delete": {
+      "status": 200,
+      "body": {
+        "deleted": true,
+        "fileId": "file_1",
+        "sha256": "f444358109bb0871280ef5e8046e0a130ac3428f9b2071ec17c7cf513594503f",
+        "ok": true
+      }
+    }
+  }
+}

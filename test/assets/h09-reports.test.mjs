@@ -200,15 +200,21 @@ test('the forecast for a single asset over a one-period window equals the live p
   const cat = category();
   const a = activeAsset(1_200_000, {}, cat);
 
-  const preview = previewDepreciation(ctx, { period: '2026-03', assetIds: [a] });
+  const preview = previewDepreciation(ctx, { period: '2026-02', assetIds: [a] });
   assert.equal(preview.ok, true, JSON.stringify(preview));
   const previewAmount = preview.results[0].amountRappen;
 
-  const forecast = assetDepreciationForecast(ctx, { fromPeriod: '2026-03', toPeriod: '2026-03', filter: { assetIds: [a] } });
+  const forecast = assetDepreciationForecast(ctx, { fromPeriod: '2026-02', toPeriod: '2026-02', filter: { assetIds: [a] } });
   assert.equal(forecast.ok, true, JSON.stringify(forecast));
   assert.equal(forecast.periods.length, 1);
   assert.equal(forecast.periods[0].totalAmountRappen, previewAmount);
   assert.equal(forecast.periods[0].totalAmountRappen, 100_000);
+
+  // February never booked: the run of March, and so its preview, charges both months; the forecast names them apart.
+  const late = previewDepreciation(ctx, { period: '2026-03', assetIds: [a] });
+  const both = assetDepreciationForecast(ctx, { fromPeriod: '2026-02', toPeriod: '2026-03', filter: { assetIds: [a] } });
+  assert.equal(late.results[0].amountRappen, 200_000);
+  assert.deepEqual(both.periods.map((p) => p.totalAmountRappen), [100_000, 100_000]);
 });
 
 // --- 3. §H-TENANT ---------------------------------------------------------------------------------

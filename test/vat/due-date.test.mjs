@@ -431,3 +431,24 @@ test('vat_period_checks: counts, and a paged Ziffer drill on an empty period', (
   const bad = w.call('vat_period_checks', { periodStart: '2026-07-01', periodEnd: '2026-09-30', limit: 500 });
   assert.equal(bad.ok, false);
 });
+
+test('vat_periods names the day a period was marked as filed, on the calendar of the book; an open one has none', () => {
+  const store = new SqliteStore({ clock: fixedClock('2026-08-14T22:30:00.000Z') });
+  const w = world({ at: '2026-08-14T22:30:00.000Z', store });
+  const filedOn = (deps, label) =>
+    getAction('vat_periods').run(deps, { workspaceId: w.workspaceId, year: '2026' }).periods.find((p) => p.label === label).filedOn;
+  assert.equal(filedOn(w.deps, '2026-Q2'), null);
+  assert.equal(w.call('vat_mark_filed', { period: '2026-Q2', idempotencyKey: 'filed-on' }).ok, true);
+  // Read weeks later: the day of the act, not of the reading, and Zurich was past midnight already.
+  const later = { ...w.deps, clock: fixedClock('2026-09-20T09:00:00.000Z') };
+  assert.equal(filedOn(later, '2026-Q2'), '2026-08-15');
+  assert.equal(filedOn(later, '2026-Q1'), null);
+  // Months locked on different days (an older book): the period was filed when the last of them was.
+  store.db.prepare("UPDATE period_lock SET locked_at = '2026-07-20T09:00:00.000Z' WHERE workspace_id = ? AND period = '2026-04'").run(w.workspaceId);
+  assert.equal(filedOn(later, '2026-Q2'), '2026-08-15');
+  // §H-TENANT: another company in the same store filed the same period on another day, and filed Q1 as well.
+  const other = world({ at: '2026-08-25T09:00:00.000Z', store, ids: w.deps.ids });
+  for (const period of ['2026-Q1', '2026-Q2']) assert.equal(other.call('vat_mark_filed', { period, idempotencyKey: `other-${period}` }).ok, true);
+  assert.equal(filedOn(later, '2026-Q2'), '2026-08-15');
+  assert.equal(filedOn(later, '2026-Q1'), null);
+});

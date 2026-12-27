@@ -24,6 +24,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { standsIn } from './bookings.js';
 
 /** An answer that keeps an event off the import. */
 export interface ActiveOverride {
@@ -54,30 +55,50 @@ export interface InclusionRow {
 const eventFilter = (eventId?: string): string => (eventId !== undefined ? 'AND event_id = ?' : '');
 const eventParam = (eventId?: string): string[] => (eventId !== undefined ? [eventId] : []);
 
-/** The ACTIVE D198 `handled_outside` overrides of one source (or of one event of it), by event id. */
-export function handledOutsideOf(ctx: WorkspaceContext, system: string, processor: string, eventId?: string): Map<string, ActiveOverride> {
+interface OverrideRow {
+  id: string;
+  eventId: string;
+  resolution: 'handled_outside' | 'withdraw_handled';
+  amendmentsSeen: number;
+  reason: string;
+  actor: string;
+  at: string;
+  entryId: string | null;
+}
+
+/**
+ * The override rows of one source that count. A MARK (a row with an entry) counts while its entry stands, over the whole chain
+ * of reversals: today, or with `through` through that day (`standsIn`). `withdraw_handled` with an entry takes back a person's
+ * own link to it (`resolution.ts`); a booking's own mark is never withdrawn.
+ */
+function countingRows(ctx: WorkspaceContext, system: string, processor: string, eventId?: string, through?: string, reversedToo = false): OverrideRow[] {
   const rows = ctx.store.db
     .prepare(
-      `SELECT o.id, o.event_id, o.resolution, o.amendments_seen, o.reason, o.actor, o.at, o.entry_id,
-              CASE WHEN o.entry_id IS NULL THEN 1
-                   WHEN EXISTS (SELECT 1 FROM journal_entry e WHERE e.workspace_id = o.workspace_id AND e.id = o.entry_id AND e.status = 'posted')
-                    AND NOT EXISTS (SELECT 1 FROM journal_entry rv WHERE rv.workspace_id = o.workspace_id AND rv.reverses_entry_id = o.entry_id AND rv.status = 'posted')
-                   THEN 1 ELSE 0 END AS stands
+      `SELECT o.id, o.event_id AS eventId, o.resolution, o.amendments_seen AS amendmentsSeen, o.reason, o.actor, o.at, o.entry_id AS entryId,
+              COALESCE((SELECT 1 FROM journal_entry e WHERE e.workspace_id = o.workspace_id AND e.id = o.entry_id AND e.status = 'posted'), 0) AS posted,
+              EXISTS (SELECT 1 FROM journal_entry rv WHERE rv.workspace_id = o.workspace_id AND rv.reverses_entry_id = o.entry_id AND rv.status = 'posted') AS reversed
          FROM settlement_event_override o
         WHERE o.workspace_id = ? AND o.source_system = ? AND o.source_processor = ? ${eventId !== undefined ? 'AND o.event_id = ?' : ''}
         ORDER BY o.rowid`,
     )
-    .all(ctx.workspaceId, system, processor, ...eventParam(eventId)) as {
-    id: string;
-    event_id: string;
-    resolution: 'handled_outside' | 'withdraw_handled';
-    amendments_seen: number;
-    reason: string;
-    actor: string;
-    at: string;
-    entry_id: string | null;
-    stands: number;
-  }[];
+    .all(ctx.workspaceId, system, processor, ...eventParam(eventId)) as (OverrideRow & { posted: number; reversed: number })[];
+  const unlinked = new Map<string, number>();
+  rows.forEach((r, i) => {
+    if (r.entryId !== null && r.resolution === 'withdraw_handled') unlinked.set(JSON.stringify([r.eventId, r.entryId]), i);
+  });
+  const stood = new Map<string, boolean>();
+  const stands = (r: (typeof rows)[number]): boolean => {
+    if (r.entryId === null || r.posted === 0) return false;
+    if (r.reversed === 0 || reversedToo) return true;
+    const known = stood.get(r.entryId) ?? standsIn(ctx, r.entryId, through);
+    stood.set(r.entryId, known);
+    return known;
+  };
+  return rows.filter((r, i) => r.entryId === null || (r.resolution === 'handled_outside' && i > (unlinked.get(JSON.stringify([r.eventId, r.entryId])) ?? -1) && stands(r)));
+}
+
+/** The ACTIVE D198 `handled_outside` overrides of one source (or of one event of it), by event id. */
+export function handledOutsideOf(ctx: WorkspaceContext, system: string, processor: string, eventId?: string, through?: string): Map<string, ActiveOverride> {
   const out = new Map<string, ActiveOverride>();
   // D216 critic F1: a MARK (a row with an entry, written by the payout's booking) is not one answer among others
   // that the latest row replaces: while its entry stands the event IS booked, whatever any later row says (a
@@ -85,41 +106,35 @@ export function handledOutsideOf(ctx: WorkspaceContext, system: string, processo
   // decide by "latest wins" for an event that carries no standing mark. Once the entry is reversed the mark no
   // longer counts and the event is back on its defaults, with no row to write.
   const marked = new Map<string, ActiveOverride>();
-  for (const r of rows) {
-    if (r.entry_id === null) {
-      if (r.resolution === 'handled_outside') out.set(r.event_id, { id: r.id, source: 'handled_outside', amendmentsSeen: r.amendments_seen, reason: r.reason, actor: r.actor, at: r.at, entryId: null });
-      else out.delete(r.event_id);
-    } else if (r.resolution === 'handled_outside' && r.stands === 1 && !marked.has(r.event_id)) {
-      marked.set(r.event_id, { id: r.id, source: 'handled_outside', amendmentsSeen: r.amendments_seen, reason: r.reason, actor: r.actor, at: r.at, entryId: r.entry_id });
-    }
+  for (const { eventId: id, resolution, ...r } of countingRows(ctx, system, processor, eventId, through)) {
+    if (r.entryId !== null) {
+      if (!marked.has(id)) marked.set(id, { ...r, source: 'handled_outside' });
+    } else if (resolution === 'handled_outside') out.set(id, { ...r, source: 'handled_outside' });
+    else out.delete(id);
   }
   for (const [id, m] of marked) out.set(id, m);
   return out;
 }
 
 /**
- * D216 critic F1: every STANDING mark of one source (a payout's booking, its entry neither reversed nor gone), by
- * event id, each with the entries that booked it. More than one entry for one event, or a mark beside an import's
- * own booking, is a double booking the pre-filing check reports (`booked_twice`).
+ * D216 critic F1: every STANDING mark of one source (a payout's booking, a payment, an entry a person linked), by event id, each
+ * with the entries that booked it. More than one entry for one event, or a mark beside an import's own booking, is a double
+ * booking the pre-filing check reports (`booked_twice`).
  */
-export function standingMarksOf(ctx: WorkspaceContext, system: string, processor: string, eventId?: string): Map<string, string[]> {
-  const rows = ctx.store.db
-    .prepare(
-      `SELECT o.event_id, o.entry_id FROM settlement_event_override o
-        WHERE o.workspace_id = ? AND o.source_system = ? AND o.source_processor = ? AND o.entry_id IS NOT NULL AND o.resolution = 'handled_outside'
-          ${eventId !== undefined ? 'AND o.event_id = ?' : ''}
-          AND EXISTS (SELECT 1 FROM journal_entry e WHERE e.workspace_id = o.workspace_id AND e.id = o.entry_id AND e.status = 'posted')
-          AND NOT EXISTS (SELECT 1 FROM journal_entry rv WHERE rv.workspace_id = o.workspace_id AND rv.reverses_entry_id = o.entry_id AND rv.status = 'posted')
-        ORDER BY o.rowid`,
-    )
-    .all(ctx.workspaceId, system, processor, ...eventParam(eventId)) as { event_id: string; entry_id: string }[];
+export function standingMarksOf(ctx: WorkspaceContext, system: string, processor: string, eventId?: string, through?: string): Map<string, string[]> {
   const out = new Map<string, string[]>();
-  for (const r of rows) {
-    const list = out.get(r.event_id) ?? [];
-    if (!list.includes(r.entry_id)) list.push(r.entry_id);
-    out.set(r.event_id, list);
+  for (const r of countingRows(ctx, system, processor, eventId, through)) {
+    if (r.entryId === null) continue;
+    const list = out.get(r.eventId) ?? [];
+    if (!list.includes(r.entryId)) list.push(r.entryId);
+    out.set(r.eventId, list);
   }
   return out;
+}
+
+/** Every entry an event of the source is or was booked with by a mark, reversed ones too, without the links a person took back. */
+export function linkedEntriesOf(ctx: WorkspaceContext, system: string, processor: string): { eventId: string; entryId: string }[] {
+  return countingRows(ctx, system, processor, undefined, undefined, true).flatMap(({ eventId, entryId }) => (entryId === null ? [] : [{ eventId, entryId }]));
 }
 
 /** The latest A42 inclusion row per event of one source (or of one event of it). */
@@ -148,8 +163,8 @@ export function latestInclusionsOf(ctx: WorkspaceContext, system: string, proces
  * The events a person keeps off the import (module header): an active `handled_outside`, else a latest
  * inclusion row `ignored`.
  */
-export function activeOverridesOf(ctx: WorkspaceContext, system: string, processor: string, eventId?: string): Map<string, ActiveOverride> {
-  const out = handledOutsideOf(ctx, system, processor, eventId);
+export function activeOverridesOf(ctx: WorkspaceContext, system: string, processor: string, eventId?: string, through?: string): Map<string, ActiveOverride> {
+  const out = handledOutsideOf(ctx, system, processor, eventId, through);
   for (const [id, row] of latestInclusionsOf(ctx, system, processor, eventId)) {
     if (row.state !== 'ignored' || out.has(id)) continue;
     out.set(id, { id: row.id, source: 'ignored', amendmentsSeen: row.amendmentsSeen, reason: row.reason ?? '', actor: row.actor, at: row.at, entryId: null });

@@ -23,7 +23,7 @@ const BOB = 'bob@treuhand.ch';
 test('A2: a subject attested mixed-case at accept resolves when the IdP later sends it lowercase', () => {
   const deps = freshDeps();
   const { workspaceId } = mintWorkspace(deps);
-  const first = call(deps, 'invite_member', { workspaceId, email: BOB, role: 'viewer', idempotencyKey: 'i1' });
+  const first = call({ ...deps, actor: 'studio' }, 'invite_member', { workspaceId, email: BOB, role: 'viewer', idempotencyKey: 'i1' });
   assert.equal(first.ok, true);
 
   // Accept attested with the IdP's original casing; the row stores that casing verbatim (for display).

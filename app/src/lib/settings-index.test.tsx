@@ -12,6 +12,7 @@ import {
   foldText,
   parseCatalog,
   plainDescription,
+  reloadSettingsCatalog,
   resetSettingsCatalogForTests,
   searchSettings,
   useSettingsCatalog,
@@ -193,6 +194,20 @@ describe('the shared catalog reads settings_list again', () => {
       window.dispatchEvent(new Event('focus'));
     });
     await waitFor(() => expect(calls).toBe(2));
+  });
+
+  it('once when a setting was written, however many ask for it in the same moment', async () => {
+    const client = new TillClient(async (action, input) => (action === 'settings_set' ? { status: 200, body: { ok: true, changed: true } } : transport(action, input)));
+    render(<TillClientProvider client={client}><Probe /></TillClientProvider>);
+    await waitFor(() => expect(calls).toBe(1));
+    await act(async () => {
+      await client.call('settings_set', { workspaceId: 'ws_test', key: 'x', value: true });
+      reloadSettingsCatalog();
+      reloadSettingsCatalog();
+    });
+    await waitFor(() => expect(calls).toBe(2));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+    expect(calls).toBe(2);
   });
 
   it('when a reader mounts on an answer older than half a minute (the palette opening)', async () => {

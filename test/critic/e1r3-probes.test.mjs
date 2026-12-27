@@ -26,7 +26,9 @@ import Database from 'better-sqlite3';
 
 import { setup } from '../ledger/support.mjs';
 import { postEntry, reverseEntry, journalNumberingPlan } from '../../dist/core/ledger/index.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { makeContext } from '../../dist/core/context.js';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { fixedClock } from '../../dist/core/clock.js';

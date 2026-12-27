@@ -26,6 +26,7 @@
  */
 
 import type { WorkspaceContext, ManagedChannelPort, ManagedConnectionRef, ManagedFetchedFile } from '../../context.js';
+import { CAMT_INPUT_MAX_BYTES } from '../camt.js';
 import { createHash } from 'node:crypto';
 import { ok, err } from '../../result.js';
 import type { Result } from '../../result.js';
@@ -37,6 +38,7 @@ import { applySavedView } from '../../customization/views.js';
 import { generatePain001 } from '../pain001.js';
 import { MANAGED_SCOPE } from './enums.js';
 import { bookToday } from '../../time/day.js';
+import { moneyReleaseRefusal } from '../../agent/moneyRelease.js';
 
 /** Rolls a transaction back by THROW (the tx-commit-on-err trap): a returned `{ok:false}` would commit. */
 class ManagedAbort extends Error {
@@ -561,15 +563,39 @@ export function syncManagedChannel(
   // THE CRASH-DURABILITY ORDERING (spec §4, tripwire 4): PERSIST + COMMIT before importing, and
   // acknowledge ONLY the queue ids whose files fully landed, LAST, so nothing is acked-but-unapplied.
   for (const file of fetched.files) {
+    // Security audit 12.2026 (camt critic r3 F-R3-2, r4 F-R4-3): a statement over the camt input cap is refused
+    // `camt_too_large` without a parse and logged once. It is not stored: the cap is the size the file store takes, so
+    // storing it would abort the whole sync. It stays unacknowledged, so the relay keeps it and offers it again.
+    if (/camt\.05[234]/i.test(file.msgName) && Buffer.byteLength(file.contentBase64, 'base64') > CAMT_INPUT_MAX_BYTES) {
+      const sha = createHash('sha256').update(file.contentBase64).digest('hex');
+      const known = ctx.store.db
+        .prepare("SELECT 1 FROM managed_order_log WHERE workspace_id = ? AND connection_id = ? AND payload_sha256 = ? AND bank_reason = 'camt_too_large' LIMIT 1")
+        .get(ctx.workspaceId, conn.id, sha);
+      if (known === undefined) {
+        appendOrderTx(ctx, {
+          connectionId: conn.id,
+          orderRef: `${conn.id}-stmt-${sha}`,
+          direction: 'download',
+          kind: 'statements',
+          msgName: file.msgName,
+          payloadSha256: sha,
+          relatedKind: 'bank_statement',
+          status: 'failed',
+          bankReason: 'camt_too_large',
+        });
+      }
+      results.push({ msgName: file.msgName, documentId: null, routing: 'refused', importOk: false, importReason: 'camt_too_large', ...(known === undefined ? {} : { alreadyRefused: true }) });
+      continue;
+    }
     const persistedId = persistFetchedArtifact(ctx, conn, file, 'bLink file');
     const xml = Buffer.from(file.contentBase64, 'base64').toString('utf8');
     const isStatement = /camt\.05[234]/i.test(file.msgName);
 
     if (!isStatement) {
       // A pain.002 status report folds into the order log (bank rejections), the A33 shape.
-      const origMsgId = /<OrgnlMsgId>\s*([^<]+?)\s*<\/OrgnlMsgId>/i.exec(xml)?.[1] ?? null;
-      const groupStatus = /<GrpSts>\s*([^<]+?)\s*<\/GrpSts>/i.exec(xml)?.[1] ?? /<TxSts>\s*([^<]+?)\s*<\/TxSts>/i.exec(xml)?.[1] ?? null;
-      const reason = /<AddtlInf>\s*([^<]+?)\s*<\/AddtlInf>/i.exec(xml)?.[1] ?? /<Prtry>\s*([^<]+?)\s*<\/Prtry>/i.exec(xml)?.[1] ?? null;
+      const origMsgId = /<OrgnlMsgId>([^<]+)<\/OrgnlMsgId>/i.exec(xml)?.[1]?.trim() ?? null;
+      const groupStatus = /<GrpSts>([^<]+)<\/GrpSts>/i.exec(xml)?.[1]?.trim() ?? /<TxSts>([^<]+)<\/TxSts>/i.exec(xml)?.[1]?.trim() ?? null;
+      const reason = /<AddtlInf>([^<]+)<\/AddtlInf>/i.exec(xml)?.[1]?.trim() ?? /<Prtry>([^<]+)<\/Prtry>/i.exec(xml)?.[1]?.trim() ?? null;
       const rejected = groupStatus === 'RJCT';
       const batchOrder = origMsgId === null ? undefined : findOrderByMsgId(ctx, conn.id, origMsgId);
       if (rejected && batchOrder?.related_kind === 'payment_batch' && batchOrder.related_id !== null) {
@@ -724,6 +750,11 @@ export function transmitManagedBatch(
     }
     return ok({ transmitted: true, orderId: existing.id, orderRef: existing.order_ref, status: existing.status, batchId, transmittedBatchId: batchId, channelKind: 'managed_blink' });
   }
+
+  // D284 `agent.money_release`: under `person_only` a governed seat never submits a payment. After the replay above,
+  // so a retry of an order already live answers from it; a failed attempt does not exempt a new submit.
+  const released = moneyReleaseRefusal(ctx, 'payment_batch_transmit');
+  if (released !== null) return released;
 
   // P8 (spec §5): moving real-world money is a deliberate act. Pre-checked BEFORE any write.
   if (!dialEnabled(ctx) && input.confirm !== true) {

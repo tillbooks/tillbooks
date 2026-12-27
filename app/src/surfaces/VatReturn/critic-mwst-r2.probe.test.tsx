@@ -12,6 +12,7 @@ import { TillClient, type Transport, type RestResponse } from '../../lib/client'
 import { WorkspaceProvider, useWorkspace } from '../../app/workspace';
 import { PrefsProvider, PrefsStore } from '../../lib/prefs';
 import { VatReturn } from './VatReturn';
+import { companyProfile, filedPeriod, stepsLine } from './steps.testkit';
 
 import returnFixture from './vat-return.fixture.json';
 import periodsFixture from './vat-periods.fixture.json';
@@ -24,7 +25,7 @@ const TODAY = new Date('2026-08-15T09:00:00.000Z');
 const base: Record<string, RestResponse> = {
   vat_periods: at(periodsFixture),
   vat_return: at(returnFixture),
-  get_company_profile: at({ ok: true, baseCurrency: 'CHF' }),
+  get_company_profile: at(companyProfile()),
   vat_settlement_preview: at(settlementFixture),
 };
 let switchTo: (id: string) => void = () => {};
@@ -53,13 +54,8 @@ function mount(transport: Transport) {
     </TillClientProvider>,
   );
 }
-const line = () => {
-  const el = document.querySelector('.vr-steps-line');
-  if (el === null) return '';
-  const copy = el.cloneNode(true) as HTMLElement;
-  copy.querySelectorAll('[role="tooltip"]').forEach((tip) => tip.remove());
-  return (copy.textContent ?? '').replace(/\s+/g, ' ').trim();
-};
+/** The steps as one sentence. */
+const line = stepsLine;
 async function openFiling() {
   const direct = screen.queryByRole('button', { name: 'Als eingereicht markieren' });
   if (direct !== null) return userEvent.click(direct);
@@ -103,9 +99,9 @@ describe('R2: an in-flight vat_mark_filed across a workspace switch', () => {
         release(outcome === 'ok' ? at({ ok: true, period: '2026-Q2' }) : at({ ok: false, error: 'period_locked' }, 409));
         await new Promise((r) => setTimeout(r, 50));
       });
-      // ws_2: no dialog, no filed banner, no error from ws_1's write.
+      // ws_2: no dialog, not filed, no error from ws_1's write.
       expect(screen.queryByRole('alertdialog')).toBeNull();
-      expect(screen.queryByText(/Eingereicht: Q2\/2026 ist gesperrt/)).toBeNull();
+      expect(filedPeriod()).toBeNull();
       expect(screen.queryByText(/konnte nicht gesperrt/)).toBeNull();
       expect(line()).toMatch(/Schritt 3/);
       expect(errors).not.toHaveBeenCalled();
@@ -113,13 +109,13 @@ describe('R2: an in-flight vat_mark_filed across a workspace switch', () => {
       // Back to ws_1: the engine's truth is read again.
       act(() => switchTo('ws_1'));
       await screen.findByRole('rowheader', { name: '303' });
-      if (outcome === 'ok') await screen.findByText(/Eingereicht: Q2\/2026 ist gesperrt/);
+      if (outcome === 'ok') await waitFor(() => expect(filedPeriod()).toBe('Q2/2026'));
       else {
         // Inside act: under gate load a Tooltip state update lands in this wait (flaked 02.12.2026).
         await act(async () => {
           await new Promise((r) => setTimeout(r, 50));
         });
-        expect(screen.queryByText(/Eingereicht: Q2\/2026 ist gesperrt/)).toBeNull();
+        expect(filedPeriod()).toBeNull();
       }
       expect(writes).toHaveLength(1);
       // Settle any update still queued by the switch back inside act, so it cannot escape the test.
@@ -196,7 +192,7 @@ describe('R2: F3 window after a WORKSPACE switch', () => {
     mount(transport);
     await screen.findByRole('rowheader', { name: '303' });
     await waitFor(() => expect(line()).toMatch(/Schritt 4/));
-    await userEvent.click(screen.getByRole('button', { name: 'eCH-0217-Datei exportieren' }));
+    await userEvent.click(screen.getByRole('button', { name: 'eCH-0217-Datei erneut exportieren' }));
     await waitFor(() => expect(lists).toBeGreaterThanOrEqual(2));
     expect(line()).toMatch(/Schritt 4/);
     Reflect.deleteProperty(URL, 'createObjectURL');
@@ -234,19 +230,19 @@ describe('R2: the request tokens the author added but no test pins', () => {
     await screen.findByRole('rowheader', { name: '303' });
     // Second Q2 read (slow): go to Q1, back to Q2 (slow read starts), then Q1 again (fast).
     await pickQ1();
-    await waitFor(() => expect(screen.getAllByText(/CHF 0\.00/).length).toBeGreaterThan(0));
+    await screen.findByText('Nullmeldung');
     await userEvent.click(screen.getByRole('button', { name: 'Zeitraum: Q1/2026' }));
     await userEvent.click(screen.getByRole('menuitemradio', { name: /Q2\/2026/ }));
     await screen.findByRole('button', { name: 'Zeitraum: Q2/2026' });
     await pickQ1();
-    await waitFor(() => expect(screen.getAllByText(/CHF 0\.00/).length).toBeGreaterThan(0));
+    await screen.findByText('Nullmeldung');
     await act(async () => {
       releaseQ2();
       await new Promise((r) => setTimeout(r, 50));
     });
     expect(screen.getByRole('button', { name: 'Zeitraum: Q1/2026' })).toBeInTheDocument();
     const payable = [...document.querySelectorAll('.vr-head-amount')].map((e) => e.textContent ?? '').join(' ');
-    expect(payable).toMatch(/CHF 0\.00/);
+    expect(payable).toBe('Nullmeldung');
     expect(payable).not.toMatch(/1'596\.20/);
   });
 

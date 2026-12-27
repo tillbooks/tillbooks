@@ -6,7 +6,7 @@
  * for a holder of `hr.sensitive`, else a lock icon says why. The engine is the gate (`payroll_profile_set`
  * refuses what this pre-hides); the shared `Select` for every choice, icons with their words on hover.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -14,7 +14,9 @@ import { useCan } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
 import { formatCalendar } from '../../lib/format';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DateField } from '../../components/DateField';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
 import { Select } from '../../components/Select';
 import { IconButton } from '../../components/IconButton';
 import { Field } from '../../components/Field';
@@ -23,6 +25,7 @@ import { Status } from '../../components/Status';
 import { bookThisYear } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
+const personKey = (p: Person): string => p.id;
 
 /** The engine's code lists (`src/core/payroll/profileFields.ts`). */
 const PERMITS = ['B', 'C', 'F', 'G', 'L', 'N', 'S', 'Ci'] as const;
@@ -127,9 +130,10 @@ export function PayrollProfile({ onAddPeople }: { onAddPeople?: () => void } = {
 
   const [people, setPeople] = useState<Person[]>([]);
   const [balances, setBalances] = useState<Record<string, Balance>>({});
+  // The holiday read failed (not refused): the list says so and offers to read it again.
+  const [balanceFailed, setBalanceFailed] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const [denied, setDenied] = useState(false);
+  const [failed, setFailed] = useState<Err | null>(null);
   const [selected, setSelected] = useState<Person | null>(null);
   const [form, setForm] = useState<Form>({});
   const [saved, setSaved] = useState<Form>({});
@@ -165,11 +169,10 @@ export function PayrollProfile({ onAddPeople }: { onAddPeople?: () => void } = {
   const load = useCallback(async () => {
     if (workspaceId === null) { setLoading(false); return; }
     setLoading(true);
-    setFailed(false);
+    setFailed(null);
     const res = await client.call('hr_employee_list', { workspaceId });
     if (isErr(res.body)) {
-      if (res.body.error === 'forbidden' || res.body.error === 'permission_denied') setDenied(true);
-      else setFailed(true);
+      setFailed(res.body);
       setLoading(false);
       return;
     }
@@ -179,10 +182,36 @@ export function PayrollProfile({ onAddPeople }: { onAddPeople?: () => void } = {
       const list = (bal.body as unknown as { balances?: Balance[] }).balances ?? [];
       setBalances(Object.fromEntries(list.map((b) => [b.employeeId, b])));
     }
+    setBalanceFailed(isErr(bal.body) && bal.body.error !== 'permission_denied' && bal.status !== 403);
     setLoading(false);
   }, [client, workspaceId, year]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const columns = useMemo<TableColumn<Person>[]>(
+    () => [
+      { key: 'name', header: t('payrollProfile.col.name'), name: true, fill: true, value: (p) => `${p.firstName} ${p.lastName}` },
+      { key: 'pct', header: t('payrollProfile.col.pct'), kind: 'number', value: (p) => p.employmentPct, render: (p) => `${p.employmentPct} %` },
+      {
+        key: 'holiday',
+        header: t('payrollProfile.col.holiday', { year: String(year) }),
+        kind: 'number',
+        value: (p) => balances[p.id]?.balanceDays ?? null,
+        ...(balanceFailed ? { readAgain: () => void load() } : {}),
+      },
+    ],
+    [t, year, balances, balanceFailed, load],
+  );
+  const list = useTableList<Person>({
+    id: 'hr-payroll-people',
+    // Filters that name a person are one company's own.
+    headId: `hr-payroll-people.${workspaceId ?? ''}`,
+    name: t('payrollProfile.title'),
+    columns,
+    rows: people,
+    rowKey: personKey,
+    loads: 'all',
+  });
 
   const open = useCallback(async (p: Person) => {
     if (workspaceId === null) return;
@@ -257,16 +286,21 @@ export function PayrollProfile({ onAddPeople }: { onAddPeople?: () => void } = {
     </Field>
   );
 
-  const text = (k: string, type: 'text' | 'date' | 'number' = 'text') => (
-    <Field label={t(`payrollProfile.field.${k}`)}>
-      <input
-        className="field"
-        type={type}
-        value={form[k] ?? ''}
-        onChange={(e) => set(k, e.target.value)}
-        aria-label={t(`payrollProfile.field.${k}`)}
-        disabled={!canManage}
-      />
+  // `info`: the words behind the (i) beside the label (US-Q04.55: the QST tariff code's format on hover), never a line on the page.
+  const text = (k: string, type: 'text' | 'date' | 'number' = 'text', info?: string) => (
+    <Field label={t(`payrollProfile.field.${k}`)} {...(info === undefined ? {} : { info })}>
+      {type === 'date' ? (
+        <DateField draft value={form[k] || null} onChange={(iso) => set(k, iso ?? '')} ariaLabel={t(`payrollProfile.field.${k}`)} disabled={!canManage} />
+      ) : (
+        <input
+          className="field"
+          type={type}
+          value={form[k] ?? ''}
+          onChange={(e) => set(k, e.target.value)}
+          aria-label={t(`payrollProfile.field.${k}`)}
+          disabled={!canManage}
+        />
+      )}
     </Field>
   );
 
@@ -280,17 +314,15 @@ export function PayrollProfile({ onAddPeople }: { onAddPeople?: () => void } = {
       <legend>{t(`payrollProfile.field.${field}.title`)}</legend>
       {rows.map((row, i) => (
         <div key={i} className="payroll-profile-list-row">
-          {cells.map(([cell, type]) => (
-            <input
-              key={cell}
-              className="field"
-              type={type}
-              value={row[cell] ?? ''}
-              onChange={(e) => { setSavedNote(false); setRows(rows.map((r, j) => (j === i ? { ...r, [cell]: e.target.value } : r))); }}
-              aria-label={t(`payrollProfile.field.${field}.${cell}`, { n: String(i + 1) })}
-              disabled={!canManage}
-            />
-          ))}
+          {cells.map(([cell, type]) => {
+            const ariaLabel = t(`payrollProfile.field.${field}.${cell}`, { n: String(i + 1) });
+            const setCell = (next: string) => { setSavedNote(false); setRows(rows.map((r, j) => (j === i ? { ...r, [cell]: next } : r))); };
+            return type === 'date' ? (
+              <DateField draft key={cell} value={row[cell] || null} onChange={(iso) => setCell(iso ?? '')} ariaLabel={ariaLabel} disabled={!canManage} />
+            ) : (
+              <input key={cell} className="field" type={type} value={row[cell] ?? ''} onChange={(e) => setCell(e.target.value)} aria-label={ariaLabel} disabled={!canManage} />
+            );
+          })}
           <IconButton icon="remove" small context={t(`payrollProfile.field.${field}.title`)} disabled={!canManage} onClick={() => setRows(rows.filter((_, j) => j !== i))} />
         </div>
       ))}
@@ -298,31 +330,16 @@ export function PayrollProfile({ onAddPeople }: { onAddPeople?: () => void } = {
     </fieldset>
   );
 
-  const columns: DataTableColumn<Person>[] = [
-    { key: 'name', header: t('payrollProfile.col.name'), rowHeader: true, render: (p) => `${p.firstName} ${p.lastName}` },
-    { key: 'pct', header: t('payrollProfile.col.pct'), numeric: true, render: (p) => `${p.employmentPct} %` },
-    {
-      key: 'holiday',
-      header: t('payrollProfile.col.holiday', { year: String(year) }),
-      numeric: true,
-      render: (p) => (balances[p.id] === undefined ? '' : String(balances[p.id]?.balanceDays)),
-    },
-  ];
-
-  if (denied) return null;
-
   return (
     <section className="payroll-card payroll-profile" aria-labelledby="payroll-profile-h">
       <div className="payroll-card-head">
         <h2 id="payroll-profile-h">{t('payrollProfile.title')}</h2>
       </div>
-      {failed ? (
-        <ErrorBanner context="read" message={t('payrollProfile.err.load')} onRetry={() => void load()} />
+      {failed !== null ? (
+        <ErrorBanner context="read" error={failed} message={t('payrollProfile.err.load')} onRetry={() => void load()} />
       ) : (
         <DataTable
-          columns={columns}
-          rows={people}
-          rowKey={(p) => p.id}
+          list={list}
           loading={loading}
           caption={t('payrollProfile.title')}
           onRowClick={(p) => void open(p)}
@@ -366,7 +383,7 @@ export function PayrollProfile({ onAddPeople }: { onAddPeople?: () => void } = {
             {canSensitive && groupsOn.has('payroll.source_tax') && (
               <>
                 {pick('sourceTax.canton', CANTONS, (v) => v)}
-                {text('sourceTax.tariffCode')}
+                {text('sourceTax.tariffCode', 'text', t('payrollProfile.field.sourceTax.tariffCodeInfo'))}
                 {pick('spouseSwissOrC', YES_NO, (v) => t(`payrollProfile.yesNo.${v}`))}
               </>
             )}

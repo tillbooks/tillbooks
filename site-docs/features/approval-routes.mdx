@@ -1,0 +1,53 @@
+---
+title: "Approval routes: see who approves what"
+description: "Ask your agent which approval a document would need today, and check the rules for gaps. Read-only."
+---
+
+TILL has several places where a person must approve something: a supplier bill, a payment run, a
+purchase order, a requisition, an expense claim, a new IBAN and more. Each place keeps its own rule,
+set by its own setting. The approval engine (A44) is being built to bring them under one table of
+rules (D284). Its first step is **read-only**: it shows the routes that apply today and writes nothing.
+
+Today you reach it through your agent over MCP. The Studio has no screen for it yet, and there is no
+way to write an approval rule yet. Every document still routes exactly as before.
+
+## See the route of a document
+
+Ask your agent for the route of a document. It calls `approval_route_preview` with a kind and either
+the document (`documentId`, for a supplier bill, a payment run, a purchase order or a requisition) or
+typed values: an amount in Rappen, a currency, an exchange rate for a foreign amount, and a date. It
+needs the right to read that document.
+
+The answer says:
+
+- **the outcome**: `route` (it waits for the steps), `auto` (no approval is needed), `hold` (it waits
+  for the process admin) or `refused` (the amount cannot be known, for instance because the exchange
+  rate is missing for a foreign amount where a threshold applies);
+- which rule or **TILL-Standard row** decided, the amount in CHF and the threshold it was compared to;
+- each step: the right that approves, whether the person who entered the document is excluded, and how
+  many people could decide it now (names only for someone who may list members);
+- for a document, its **fingerprint**: the version a decision binds to.
+
+Nothing is submitted and nothing changes.
+
+## Read the rules that apply
+
+`approval_rules_list` shows, for every kind of document, the stored rules (none yet) and its
+TILL-Standard row. That row says what routes the kind today: when it needs an approval (above a
+threshold and which setting holds it, always, by a setting, or never), which right approves, whether
+the person who entered it is excluded and by which setting, what happens when that person is the only
+one, and whether an agent may decide. It also shows the comparison the book uses for thresholds
+(«ab» or «über») and its base currency.
+
+## Check the rules for gaps
+
+`approval_rules_check` lists every hole that would leave a request stuck: nobody holds the right to
+approve a kind, the person who entered a document is excluded and is the only one with the right, a
+named approver is no longer an active member, a step names nobody, two rules overlap. An empty list
+means no findings. It changes nothing.
+
+## What is not here yet
+
+- Writing rules (amount bands, steps in order, named persons, deputies) and the shared approval inbox.
+- Studio screens for any of this.
+- Moving each approval place onto the engine. Until then each keeps its own rule and its own setting.

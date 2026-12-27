@@ -224,7 +224,8 @@ test('G18: the first live money-path commit is refused with needs_backup when th
   assert.equal(staged.staged, true, 'the first money-path commit draft-stages');
   const backup = must(call('create_backup', { planId, idempotencyKey: 'commit-bk' }), 'create_backup');
   assert.equal(backup.planLink.linked, true);
-  must(call('migration_record_approval', { planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'commit-appr' }), 'approval');
+  // D284: a migration step is approved by a person, never by the agent seat.
+  must(getAction('migration_record_approval').run({ ...deps, actor: 'studio' }, { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'commit-appr' }), 'approval');
 
   // Every other leg is met; only the bundle is missing.
   const parked = join(dirname(backup.artifactRef), 'parked');
@@ -239,4 +240,27 @@ test('G18: the first live money-path commit is refused with needs_backup when th
   renameSyncFs(parked, backup.artifactRef);
   const committed = must(call('migration_commit_step', { planId, stepId, idempotencyKey: 'commit-3' }), 'commit');
   assert.ok(committed.openingEntryId ?? committed.ok, 'the commit ran once the bundle was intact again');
+});
+
+test('G18: a backup that cannot be restored is no net: it takes no place of a good one and opens nothing by itself', () => {
+  const { deps, wid, call } = world('dangling');
+  const planId = plannedPlan(call, 'dangling');
+  const good = must(call('create_backup', { idempotencyKey: 'dg-good' }), 'good');
+  assert.equal(JSON.parse(planRow(deps, planId).backup_ref).backupId, good.backupId, 'control: a good backup is the net');
+  // A line of this company that names an account of another one: planted, no verb writes it.
+  const { workspaceId: other } = mintWorkspace(deps, 'Beispiel Velo AG', 'dg-other');
+  const foreign = deps.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? LIMIT 1').get(other)?.id;
+  const own = foreign ?? 'acc_dg_other';
+  if (foreign === undefined) deps.store.db.prepare("INSERT INTO account (id, workspace_id, number, name, type) VALUES (?, ?, '1000', 'Kasse', 'asset')").run(own, other);
+  deps.store.db.prepare("INSERT INTO journal_entry (id, workspace_id, date, status, source, created_at) VALUES ('je_dg', ?, '2020-01-01', 'draft', 'manual', '2020-01-01T00:00:00.000Z')").run(wid);
+  deps.store.db.prepare("INSERT INTO journal_line (id, entry_id, account_id, debit_minor, credit_minor, currency, base_debit_minor, base_credit_minor) VALUES ('jl_dg', 'je_dg', ?, 100, 0, 'CHF', 100, 0)").run(own);
+  const bad = must(call('create_backup', { idempotencyKey: 'dg-bad' }), 'bad');
+  assert.equal(bad.danglingReferences?.count, 1, 'control: it cannot be restored');
+  assert.equal(JSON.parse(planRow(deps, planId).backup_ref).backupId, good.backupId, 'the good one stays the net');
+  const asked = must(call('create_backup', { planId, idempotencyKey: 'dg-bad-2' }), 'bad for the plan');
+  assert.deepEqual(asked.planLink, { planId, linked: false, reason: 'backup_cannot_be_restored' });
+  // One that is on record and is found out later opens nothing either.
+  assert.equal(hasPreMigrationBackup(deps.store.db, wid, planRow(deps, planId)), true);
+  deps.store.db.prepare("UPDATE backups SET check_result = 'dangling_reference' WHERE id = ?").run(good.backupId);
+  assert.deepEqual(preMigrationBackupStatus(deps.store.db, wid, planRow(deps, planId)), { ok: false, reason: 'backup_cannot_be_restored' });
 });

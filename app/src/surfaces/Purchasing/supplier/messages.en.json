@@ -70,6 +70,7 @@
       "empty": "No data"
     },
     "error": {
+      "agreement_in_use": "This year's bonus is already claimed. The agreement stays.",
       "price_breaks_off": "Quantity breaks are switched off. Switch them on in the settings.",
       "price_valid_to_off": "End dates for prices are switched off. Switch them on in the settings.",
       "price_import_off": "Importing price lists is switched off. Switch it on in the settings.",
@@ -78,6 +79,32 @@
       "import_order_refused": "An order in the file was refused. Nothing was imported.",
       "invalid_reference": "The supplier or the item is unknown.",
       "invalid_input": "A value is not valid."
+    },
+    "bonus": {
+      "requested": "The bonus has been requested.",
+      "unsettled": "Two bonus agreements came together when the contacts were merged. Set the terms that count.",
+      "title": "Yearly bonus {year}",
+      "billed": "Billed",
+      "reached": "Bonus ({rate})",
+      "missing": "Missing to {rate}",
+      "withOrders": "Missing with open orders",
+      "edit": "Yearly bonus",
+      "save": "Set the yearly bonus",
+      "step": "Step {n}",
+      "from": "From volume (CHF)",
+      "rate": "Bonus %",
+      "info": "Net, without VAT, by bill date. Empty: from the first franc.",
+      "invalidRate": "Not a valid rate",
+      "addStep": "Add step",
+      "removeStep": "Remove step",
+      "basis": "The rate counts",
+      "whole": "for the whole volume",
+      "above": "only for the part above the step"
+    },
+    "minimum": {
+      "label": "Minimum order value",
+      "info": "Net, without VAT. An order below it says what is missing.",
+      "invalid": "Not a valid amount"
     }
   }
 }

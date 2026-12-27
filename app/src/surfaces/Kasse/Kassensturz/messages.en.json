@@ -16,8 +16,7 @@
     "difference": "Difference",
     "reason": "Reason",
     "day": "Day",
-    "save": "Save",
-    "saveContext": "Save the cash count",
+    "save": "Save count",
     "cancel": "Cancel",
     "closeDay": "Close the day",
     "closeDayContext": "Nothing books on this day afterwards",
@@ -56,6 +55,8 @@
       "period_locked": "The period {period} is locked.",
       "day_not_closed": "This day is open: there is nothing to reopen.",
       "count_required_inline": "This count would lie before the later one of {carrierDay} and book no difference of its own; a Z report would freeze it unbooked. The later counts are reversed first, then you count this day again and close it.",
+      "needs_fx_rate": "The {currency} rate for this day is missing. Record it, then save the count again.",
+      "cash_currency_unstated": "This Kasse's account holds entries in {baseCurrency} that do not say how much {currency} moved. The difference may come from them. Reverse them (an old count in its own row) and book them in {currency}, then count again. If the difference is real, give the reason in its field.",
       "generic": "That did not work: {code}"
     },
     "emptyHint": "Every count of the register shows here.",
@@ -78,6 +79,8 @@
     "correct": "Save the correction",
     "overrideReason": "Reason for the earlier day",
     "overrideReasonHint": "Only needed when a later count already stands. The count then books no difference.",
+    "overrideUnstated": "Reason why the difference is real",
+    "overrideUnstatedHint": "The difference is booked although the account holds franc entries without the foreign amount.",
     "reverse": "Reverse count",
     "reverseAsk": "Reverse the count of {day}? Its difference of {amount} is reversed on {day}.",
     "reverseAskZero": "Reverse the count of {day}? It booked no difference.",
@@ -91,7 +94,8 @@
       "reverse": "Next step: reverse the count of {day} on the Kasse {kasse}.",
       "reopen": "Next step: reopen the day {day} of the Kasse {kasse} with a reason.",
       "dayReopen": "This works only once a person who manages settings sets «Reopen a closed day» from «Never» to «Only with a reason».",
-      "periodLocked": "This works only once a person with the right to manage periods (usually the owner) unlocks the period.",
+      "periodLocked": "A lock somebody set is lifted by a person who may manage periods (usually the owner).",
+      "vatReady": "The VAT return of the period is already exported or handed in. The VAT settings can allow booking there.",
       "rights": "Only a person with the right «{right}» may do this. A person who manages access can grant it."
     },
     "right": {

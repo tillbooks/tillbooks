@@ -180,6 +180,75 @@ export const APPEARANCE_PREFS: readonly PrefDef[] = [
       filled: { en: 'Filled', 'de-CH': 'Ausgefüllt' },
     },
   },
+  // D297 (owner, 19.12.2026): the focus and state effects. A field's focus is its own border one step stronger
+  // and neutral (`rand`, the default); the brass of today, a soft halo and a lighter ground stay settings.
+  // Stamped as `data-focus-style`, `data-hover-edge`, `data-row-focus`, `data-row-actions` (`app/src/app/finish.tsx`).
+  {
+    key: 'appearance.focus_style',
+    schema: { type: 'enum', values: ['rand', 'heute', 'hauch', 'grund'] },
+    default: 'rand',
+    scope: 'person',
+    area: APPEARANCE,
+    label: { en: 'Focus on a field', 'de-CH': 'Fokus im Feld' },
+    description: {
+      en: 'How a field shows that you are typing in it: its own border one step stronger, the brass border with a halo, a faint halo, or a lighter ground.',
+      'de-CH': 'Woran du erkennst, dass du in einem Feld schreibst: der eigene Rand einen Schritt stärker, der Messingrand mit Hof, ein feiner Hof oder ein hellerer Grund.',
+    },
+    valueLabels: {
+      rand: { en: 'Border only', 'de-CH': 'Nur der Rand' },
+      heute: { en: 'Brass border and halo', 'de-CH': 'Messingrand mit Hof' },
+      hauch: { en: 'Border and faint halo', 'de-CH': 'Rand und feiner Hof' },
+      grund: { en: 'Lighter ground', 'de-CH': 'Hellerer Grund' },
+    },
+  },
+  {
+    key: 'appearance.hover_edge',
+    schema: { type: 'enum', values: ['neutral', 'akzent'] },
+    default: 'neutral',
+    scope: 'person',
+    area: APPEARANCE,
+    label: { en: 'Field under the pointer', 'de-CH': 'Feld unter dem Zeiger' },
+    description: {
+      en: 'The border of a field under the pointer turns a step stronger in the text colour, or takes the accent.',
+      'de-CH': 'Der Rand eines Felds unter dem Zeiger wird einen Schritt stärker in der Textfarbe, oder er nimmt den Akzent an.',
+    },
+    valueLabels: {
+      neutral: { en: 'Neutral', 'de-CH': 'Neutral' },
+      akzent: { en: 'Accent', 'de-CH': 'Akzent' },
+    },
+  },
+  {
+    key: 'appearance.row_focus',
+    schema: { type: 'enum', values: ['grund', 'box'] },
+    default: 'grund',
+    scope: 'person',
+    area: APPEARANCE,
+    label: { en: 'Table row reached by keyboard', 'de-CH': 'Tabellenzeile per Tastatur' },
+    description: {
+      en: 'A row you reach with the keyboard gets a lighter ground and a fine inner line, or the brass box round it.',
+      'de-CH': 'Eine Zeile, die du mit der Tastatur erreichst, bekommt einen helleren Grund und eine feine Innenlinie, oder den Messingrahmen.',
+    },
+    valueLabels: {
+      grund: { en: 'Lighter ground', 'de-CH': 'Hellerer Grund' },
+      box: { en: 'Brass box', 'de-CH': 'Messingrahmen' },
+    },
+  },
+  {
+    key: 'appearance.row_actions',
+    schema: { type: 'enum', values: ['voll', 'bei_hover'] },
+    default: 'voll',
+    scope: 'person',
+    area: APPEARANCE,
+    label: { en: 'Row action buttons', 'de-CH': 'Aktionsknöpfe in Zeilen' },
+    description: {
+      en: 'The brass action button of a row is always brass, or neutral until the row is under the pointer or focused.',
+      'de-CH': 'Der Messingknopf einer Zeile ist immer messingfarben, oder neutral, bis die Zeile unter dem Zeiger oder im Fokus ist.',
+    },
+    valueLabels: {
+      voll: { en: 'Always brass', 'de-CH': 'Immer Messing' },
+      bei_hover: { en: 'Brass on hover', 'de-CH': 'Messing beim Darüberfahren' },
+    },
+  },
   {
     key: 'appearance.card_radius',
     schema: { type: 'enum', values: ['large', 'medium', 'small'] },
@@ -229,6 +298,22 @@ export const APPEARANCE_PREFS: readonly PrefDef[] = [
     valueLabels: {
       short: { en: '20.11.', 'de-CH': '20.11.' },
       full: { en: '20.11.2026', 'de-CH': '20.11.2026' },
+    },
+  },
+  // Owner, 24.12.2026: every box with a key figure or a chart is sized by its corner. The Übersicht, Insights and the area
+  // pages keep the size with their own arrangement; this one holds it for the pages that have none (Forecast, Löhne,
+  // Lieferantenbewertung, Zahlungen planen): `{ [page]: { [box]: { c?, r? } } }`, `c` columns of twelve (3, 6, 9 or 12) and
+  // `r` rows (1 to 3). A box it does not name has the size the page gives it. The Studio reads it defensively.
+  {
+    key: 'appearance.box_sizes',
+    schema: { type: 'json', root: 'object', maxBytes: 4096 },
+    default: {},
+    scope: 'person',
+    area: APPEARANCE,
+    label: { en: 'Size of figures and charts', 'de-CH': 'Grösse von Kennzahlen und Grafiken' },
+    description: {
+      en: 'The size of the boxes you pulled by their corner, on the pages without an arrangement of their own.',
+      'de-CH': 'Die Grösse der Felder, die du an der Ecke gezogen hast, auf den Seiten ohne eigene Anordnung.',
     },
   },
 ];

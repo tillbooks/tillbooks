@@ -12,6 +12,9 @@ import DocumentsSurface from './index';
 import getFixture from './get-document.fixture.json';
 import issueFixture from './issue-invoice.fixture.json';
 
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
+
 /**
  * A canned handler exactly as the transport calls it: the request input in, a RestResponse out.
  *
@@ -314,8 +317,8 @@ describe('DocumentEditor, a workspace switch (wave B-2 lesson)', () => {
     await userEvent.click(await screen.findByLabelText('Kunde'));
     await userEvent.click(screen.getByRole('option', { name: 'Alpha AG' }));
     await userEvent.type(screen.getByLabelText('Bezeichnung 1'), 'Beratung');
-    await userEvent.type(screen.getByLabelText('Zahlbar bis'), '2026-12-24');
-    expect(screen.getByLabelText('Zahlbar bis')).toHaveValue('2026-12-24');
+    await userEvent.type(screen.getByLabelText('Zahlbar bis'), '24.12.2026');
+    expect(screen.getByLabelText('Zahlbar bis')).toHaveValue('24.12.2026');
 
     ws.switchTo('ws_b');
     await waitFor(() => expect(asked).toEqual(['ws_a', 'ws_b']));
@@ -607,6 +610,14 @@ describe('DocumentEditor, the customer typed inline (friction ledger F-03, J1.1 
     expect(screen.getByLabelText('Bezeichnung 1')).toHaveValue('Beratung September');
   });
 
+  it('a customer that needs a compulsory own field first says which one (customization.required_missing on stop)', async () => {
+    const refused = { status: 200, body: { ok: false, error: 'own_fields_missing', entityKind: 'contact', fields: [{ key: 'branche', labelI18n: { 'de-CH': 'Branche' } }] } };
+    renderNew({ ...base(), list_contacts: ok({ contacts: [] }), create_contact: () => refused });
+    await userEvent.type(await screen.findByLabelText('Name des Kunden'), 'Mara Design GmbH');
+    await userEvent.click(screen.getByRole('button', { name: 'Kunde anlegen' }));
+    expect(await screen.findByText('Ein Kunde braucht hier zuerst: Branche. Lege ihn unter Kontakte an.')).toBeInTheDocument();
+  });
+
   // Critic F7: the key was minted per call, so a retry after a lost response made a second contact
   // with the same name (the engine deduplicates nothing by name). Put `idemKey('contact-create')`
   // back and the two keys differ.
@@ -655,6 +666,15 @@ describe('DocumentEditor, the customer typed inline (friction ledger F-03, J1.1 
     await userEvent.type(screen.getByLabelText('Name des Kunden'), 'Neukunde AG{Enter}');
     await waitFor(() => expect(createSpy).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.getByLabelText('Kunde')).toHaveTextContent('Neukunde AG'));
+  });
+
+  it('a customer made here with the default template keeps the terms it gave (US-C00.40)', async () => {
+    const createSpy = vi.fn<CannedHandler>((input) => ok({ contact: { id: 'ct_2', name: input.name, partyRole: 'customer', email: null, paymentTermsDays: 60, paymentTermsRule: 'month_end_days' } }));
+    renderNew({ ...base(), create_contact: createSpy }, '/documents/new-invoice');
+    await screen.findByLabelText('Kunde');
+    await userEvent.click(screen.getByRole('button', { name: 'Neuer Kunde' }));
+    await userEvent.type(screen.getByLabelText('Name des Kunden'), 'Frisch AG{Enter}');
+    await waitFor(() => expect(screen.getByLabelText('Zahlbar bis')).toHaveAccessibleDescription('Ergibt sich beim Ausstellen: 60 Tage ab Monatsende.'));
   });
 
   it('without manage_master_data the inline create is absent and the honest link remains', async () => {
@@ -876,7 +896,7 @@ describe('DocumentEditor, error state', () => {
 describe('DocumentEditor, delete a draft (A10-G3)', () => {
   const draftDoc = {
     document: { id: 'doc_1', type: 'quote', status: 'draft', contactId: 'ct_1', currency: 'CHF', notes: null, totalMinor: 15000, sourceDocumentId: null },
-    lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 15000, taxCode: 'UST81' }],
+    lines: [{ id: 'l1', position: 1, lineTotalMinor: 15000, description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 15000, taxCode: 'UST81' }],
     history: [],
   };
 
@@ -937,7 +957,7 @@ describe('DocumentEditor, folded A10 findings', () => {
       totalMinor: 15000,
       sourceDocumentId: null,
     },
-    lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 15000, taxCode: 'UST81' }],
+    lines: [{ id: 'l1', position: 1, lineTotalMinor: 15000, description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 15000, taxCode: 'UST81' }],
     history: [],
   };
 
@@ -1020,6 +1040,26 @@ describe('DocumentEditor, folded A10 findings', () => {
     expect(patch.lines.map((l) => l.optional === true)).toEqual([false, true]);
   });
 
+  // G1 code critic r4 (R4-P9): a save sends each line's id and its unit stamp, so a box line stays a box line; the
+  // next save names the id the previous answer minted (a rewrite mints new line ids).
+  it('sends each line id and its unit stamp on save, and the newly minted id on the next save', async () => {
+    const boxLine = { id: 'dl_a', itemId: 'it_1', description: 'Mineral 1 l', quantityMilli: 2000, unitPriceMinor: 1200, taxCode: 'UST81', unit: 'box', unitNum: 12, unitDen: 1 };
+    const boxDraft = { ...savedDraft, lines: [boxLine] };
+    const updateSpy = vi.fn<CannedHandler>(() => ok({ document: savedDraft.document, lines: [{ ...boxLine, id: 'dl_b' }] }));
+    renderNew({ ...base(), get_document: ok(boxDraft), update_document: updateSpy }, '/documents/doc_1');
+    const notes = await screen.findByLabelText('Notiz');
+    await userEvent.type(notes, '!');
+    await userEvent.click(screen.getByRole('button', { name: 'Entwurf speichern' }));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+    const first = (updateSpy.mock.calls[0][0].patch as { lines: Record<string, unknown>[] }).lines[0];
+    expect({ id: first.id, unit: first.unit, unitNum: first.unitNum, unitDen: first.unitDen }).toEqual({ id: 'dl_a', unit: 'box', unitNum: 12, unitDen: 1 });
+    await userEvent.type(notes, '?');
+    await userEvent.click(screen.getByRole('button', { name: 'Entwurf speichern' }));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(2));
+    const second = (updateSpy.mock.calls[1][0].patch as { lines: Record<string, unknown>[] }).lines[0];
+    expect({ id: second.id, unit: second.unit, unitNum: second.unitNum }).toEqual({ id: 'dl_b', unit: 'box', unitNum: 12 });
+  });
+
   it('clears the unsaved marker once the draft is saved (A10-G9)', async () => {
     renderNew(
       { ...base(), get_document: ok(savedDraft), update_document: ok({ document: savedDraft.document }) },
@@ -1073,6 +1113,8 @@ describe('DocumentEditor, the constrained credit-note mode (A13 §4b.1)', () => 
     },
     lines: [
       {
+        id: 'cl1',
+        position: 1,
         description: 'Beratung',
         quantityMilli: 1000,
         unitPriceMinor: 15000,
@@ -1200,12 +1242,12 @@ describe('DocumentEditor, D270: the uncoded-line warning reaches the detail', ()
   const issuedInvoice = () =>
     ok({ document: { ...getFixture.document, id: 'doc_new', type: 'invoice', status: 'issued', number: 'R-2027-0001' }, lines: getFixture.lines, history: getFixture.history });
 
-  async function issueOnce(issueAnswer: RestResponse) {
+  async function issueOnce(issueAnswer: RestResponse, issued: RestResponse = issuedInvoice()) {
     renderNew({
       ...base(),
       create_document: ok({ document: { id: 'doc_new', type: 'invoice', status: 'draft', totalMinor: 15000 } }),
       issue_invoice: issueAnswer,
-      get_document: issuedInvoice(),
+      get_document: issued,
       get_contact: ok({ contact: { id: 'ct_1', name: 'Muster AG' } }),
       list_documents: ok({ documents: [], truncated: false, total: 0, ceiling: 1000 }),
     });
@@ -1219,6 +1261,13 @@ describe('DocumentEditor, D270: the uncoded-line warning reaches the detail', ()
     const dialog = await screen.findByRole('alertdialog', { name: 'Rechnung ausstellen' });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Ausstellen' }));
   }
+
+  // US-A10.32, D287 point 6: a price other than the quote's is issued without a question, and the person is told.
+  it('names a price other than the quote after the issue', async () => {
+    const lines = [{ position: 1, soLineId: null, lineId: 'l1', agreedOn: 'quote', field: 'unitPriceMinor', order: 78400, invoice: 74900 }];
+    await issueOnce(ok({ document: { id: 'doc_new', status: 'issued' }, warnings: [{ code: 'agreed_price_differs', lines, count: 1 }] }), ok({ ...(issuedInvoice().body as Record<string, unknown>), agreedPriceDiffers: lines }));
+    expect(await screen.findByText('Anders als in der Offerte: Position 1: Preis 749.00 statt 784.00')).toBeInTheDocument();
+  });
 
   it('after an issue that returned the warning, the detail names the positions and offers the Gutschrift and the setting', async () => {
     await issueOnce(ok({ ...issueFixture, warnings: [UNCODED_WARNING] }));
@@ -1250,7 +1299,7 @@ describe('DocumentEditor, D270: the uncoded-line warning reaches the detail', ()
 describe('DocumentRoute, D270 critic: nothing an issue acknowledged follows the person to another document', () => {
   const draftA = {
     document: { id: 'doc_1', type: 'invoice', status: 'draft', contactId: 'ct_1', currency: 'CHF', notes: null, dueDate: null, totalMinor: 15000, sourceDocumentId: null },
-    lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 15000, taxCode: 'UST81' }],
+    lines: [{ id: 'l1', position: 1, lineTotalMinor: 15000, description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 15000, taxCode: 'UST81' }],
     history: [],
   };
   const issuedDoc = (id: string, number: string) =>
@@ -1342,5 +1391,44 @@ describe('DocumentRoute, D270 critic: nothing an issue acknowledged follows the 
     expect(await screen.findByText(/ist ausgestellt und an buchhaltung@muster.example versendet/)).toBeInTheDocument();
     await goTo('doc_2', 'R-2027-0002');
     expect(screen.queryByText(/versendet/)).not.toBeInTheDocument();
+  });
+});
+
+/** Design v4.4 section 6 (v4.3 R1): the document editor on the one Studio contract; read, save, read, save. */
+describe('DocumentEditor, G1 v4.4: a label line and a units-off line round-trip unchanged', () => {
+  const draftWith = (line: Record<string, unknown>) => ({
+    document: { id: 'doc_1', type: 'invoice', status: 'draft', contactId: 'ct_1', currency: 'CHF', notes: 'alte Notiz', dueDate: null, totalMinor: 2400, sourceDocumentId: null },
+    lines: [line],
+    history: [],
+  });
+
+  async function twoSaves(line: Record<string, unknown>, answer: (sent: Record<string, unknown>) => Record<string, unknown>) {
+    const updateSpy = vi.fn<CannedHandler>((input) => {
+      const sent = (input.patch as { lines: Record<string, unknown>[] }).lines[0] as Record<string, unknown>;
+      return ok({ document: draftWith(line).document, lines: [answer(sent)] });
+    });
+    renderNew({ ...base(), list_items: ok({ items: [{ id: 'it_1', name: 'Mineral 1 l', unit: 'piece', defaultTaxCode: 'UST81' }] }), get_document: ok(draftWith(line)), update_document: updateSpy }, '/documents/doc_1');
+    const notes = await screen.findByLabelText('Notiz');
+    await userEvent.type(notes, '!');
+    await userEvent.click(screen.getByRole('button', { name: 'Entwurf speichern' }));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+    await userEvent.type(notes, '?');
+    await userEvent.click(screen.getByRole('button', { name: 'Entwurf speichern' }));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(2));
+    return updateSpy.mock.calls.map((c) => (c[0].patch as { lines: Record<string, unknown>[] }).lines[0] as Record<string, unknown>);
+  }
+
+  it('units on: the read label (unitLabel) goes back as the unit with no factor, save after save (shape 1, B9l)', async () => {
+    const label = { id: 'dl_a', itemId: 'it_1', description: 'Mineral 1 l', quantityMilli: 2000, unitPriceMinor: 1200, taxCode: 'UST81', unitLabel: 'box' };
+    const [first, second] = await twoSaves(label, (sent) => ({ ...label, id: 'dl_b', unitLabel: sent.unit }));
+    expect({ id: first?.id, unit: first?.unit, unitNum: first?.unitNum }).toEqual({ id: 'dl_a', unit: 'box', unitNum: undefined });
+    expect({ id: second?.id, unit: second?.unit, unitNum: second?.unitNum }).toEqual({ id: 'dl_b', unit: 'box', unitNum: undefined });
+  });
+
+  it('units off: a stock line reads without unit keys and goes back the same on every save (D278)', async () => {
+    const plain = { id: 'dl_a', itemId: 'it_1', description: 'Mineral 1 l', quantityMilli: 2000, unitPriceMinor: 107, taxCode: 'UST81' };
+    const [first, second] = await twoSaves(plain, () => ({ ...plain }));
+    expect(first).toMatchObject({ id: 'dl_a', unit: 'piece', unitNum: 1, unitDen: 1, unitPriceMinor: 107 });
+    expect(second).toEqual(first);
   });
 });

@@ -21,6 +21,7 @@ import { Select } from '../../components/Select';
 import { DateField } from '../../components/DateField';
 import { FileDrop } from '../../components/FileDrop';
 import { ErrorBanner, refusalText } from '../../components/states';
+import { orEmptied } from '../../lib/emptied';
 import { parseFrancsToMinor } from '../../lib/stockInput';
 import { readFileAsUpload } from '../Files/model';
 import { milliToInput, minorToInput, newKey, parseQuantity, type Category, type ClaimLine, type Option } from './model';
@@ -96,11 +97,13 @@ export function LineEditor({ claimId, currency, categories, taxCodes, projects, 
         expenseDate: date,
         category: cat.id,
         ...(byUnit ? { quantity: qty } : { amountMinor, taxCode: taxValue === TAX_NONE ? null : taxValue }),
-        ...(merchant.trim() !== '' ? { merchant: merchant.trim() } : {}),
-        ...(description.trim() !== '' ? { description: description.trim() } : {}),
-        ...(receipt === null && ownNote.trim() !== '' ? { ownNote: ownNote.trim() } : {}),
-        ...(receipt !== null ? { receiptDocumentId: receipt.id } : {}),
-        ...(projectId !== '' ? { projectId } : {}),
+        // The engine keeps what an edit leaves out, so a field emptied here goes out as null.
+        merchant: orEmptied(merchant.trim(), line?.merchant),
+        description: orEmptied(description.trim(), line?.description),
+        // A receipt attached now takes the place of the own note. A line that has both keeps the note, which is not shown.
+        ownNote: receipt !== null && receipt.id === line?.receiptDocumentId ? undefined : orEmptied(receipt === null ? ownNote.trim() : null, line?.ownNote),
+        receiptDocumentId: orEmptied(receipt?.id, line?.receiptDocumentId),
+        projectId: orEmptied(projectId, line?.projectId),
       },
       idempotencyKey: newKey(),
     });
@@ -143,7 +146,7 @@ export function LineEditor({ claimId, currency, categories, taxCodes, projects, 
             <input className="field" inputMode="decimal" value={quantity} onChange={(e) => setQuantity(e.target.value)} />
           </Field>
         ) : (
-          <Field label={t('spesen.line.amount', { currency })} size="amount">
+          <Field label={t('spesen.line.amount', { currency: line?.currency ?? currency })} size="amount">
             <input className="field" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
           </Field>
         )}

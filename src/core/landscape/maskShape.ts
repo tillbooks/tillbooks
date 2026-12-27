@@ -29,22 +29,25 @@ import type Database from 'better-sqlite3';
 import { tillTables } from '../store/schemaShape.js';
 import { normalisedName } from '../banking/bankProposals.js';
 import { buildQrrReference, buildScorReference } from '../sales/qrbill.js';
+import { ITEM_HISTORY_GROUPS } from '../sales/itemHistory.js';
 import { KMU_CORE_SEED } from '../accounts/kmuSeed.js';
 import { DEFAULT_TAX_CODES } from '../vat/enums.js';
 import { auditCanonicalRow, auditHashRow, AUDIT_GENESIS_PREV } from '../ledger/auditLog.js';
 import { ibanIsValid, type Cell, type Pseudonyms } from './pseudonyms.js';
 import type { StoredFilesPolicy } from './maskPolicy.js';
+import { parseWorkDays, unreadableHoliday } from '../payroll/absenceDays.js';
+import { asWritten, fixedPattern, textPattern } from '../text/pattern.js';
 
 // --- shapes --------------------------------------------------------------------------------------------------------
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 /** An engine id (`<prefix>_<uuid>`), a test id (`<prefix>_<n>`), or a bare uuid. */
-const ID_RE = new RegExp(`^(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)*_(?:${UUID}|\\d{1,9})|${UUID})$`);
+const ID_RE = fixedPattern(`^(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)*_(?:${UUID}|\\d{1,9})|${UUID})$`);
 const TIME_RES = [
   /^\d{4}-\d{2}-\d{2}$/,
   /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?$/,
   /^\d{4}(?:-\d{2})?$/,
-  /^\d{4}-(?:Q[1-4]|H[12]|W\d{2})$/,
+  /^\d{4}-(?:Q[1-4]|H[12]|W\d{2}|M\d{2}|Y)$/,
 ];
 const DECIMAL_RE = /^-?\d{1,18}(?:\.\d{1,12})?$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
@@ -67,13 +70,17 @@ const UPPER_HEX_RE = /^[0-9A-F]{16,}$/;
 
 const isId = (v: string): boolean => ID_RE.test(v);
 const isTime = (v: string): boolean => TIME_RES.some((r) => r.test(v));
+/** `workspace.fiscal_year_start` is a month and a day (`04-01`). Written over with a date, the copy had no fiscal year and no Bilanz. */
+const isYearStart = (where: string, v: string): boolean => /(^|\.)fiscal_year_start$/.test(where) && /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v);
+/** Month numbers, comma separated: `1,4,12`. */
+const isMonths = (v: string): boolean => /^(1[0-2]|[1-9])(,(1[0-2]|[1-9]))*$/.test(v);
 const isDecimal = (v: string): boolean => DECIMAL_RE.test(v);
 /** A small counter or ordinal: up to six digits (an AHV, phone, account or case number is longer). */
 const isSmallInt = (v: string): boolean => /^\d{1,6}$/.test(v);
 
 /** IBAN, e-mail, UID and AHV number, recognised when they are the WHOLE value. */
 const IBAN_RE = /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/;
-const EMAIL_RE = /^[^\s@<>"]{1,64}@[^\s@<>"]+\.[^\s@<>"]{2,}$/;
+const EMAIL_RE = /^[^\s@<>"]{1,64}@[^\s@<>"][^\s@<>".]*\.[^\s@<>"]{2,}$/;
 const UID_RE = /^CHE-?\d{3}\.?\d{3}\.?\d{3}(?:\s+(?:MWST|TVA|IVA))?$/i;
 const AHV_RE = /^756\.?\d{4}\.?\d{4}\.?\d{2}$/;
 /** A QR reference: 27 digits, the last the mod-10 recursive check digit. */
@@ -110,10 +117,12 @@ export type DerivedHandler =
   | 'tax_code_label'
   | 'payroll_profile'
   | 'personnel_number'
-  | 'denominations';
+  | 'denominations'
+  | 'dunning_edit'
+  | 'id_or_text';
 
 export type ColumnClass =
-  | { readonly kind: 'id' | 'ref' | 'skey' | 'time' | 'decimal' | 'currency' | 'code' | 'doc_number' | 'account_no' | 'actor' | 'digest' | 'opaque_key' | 'json' | 'text' | 'file_name' }
+  | { readonly kind: 'id' | 'ref' | 'skey' | 'time' | 'decimal' | 'currency' | 'code' | 'doc_number' | 'account_no' | 'actor' | 'digest' | 'opaque_key' | 'json' | 'text' | 'file_name' | 'months' }
   | { readonly kind: 'enum'; readonly literals: ReadonlySet<string> | null }
   | { readonly kind: 'pii'; readonly family: PiiFamily }
   | { readonly kind: 'derived'; readonly handler: DerivedHandler }
@@ -148,6 +157,7 @@ const EXPLICIT: ReadonlyMap<string, ColumnClass> = new Map<string, ColumnClass>(
   ['warehouse.city', pii('town')],
   ['sales_order.delivery_address', pii('address')],
   ['purchase_order.deliver_to_text', pii('address')],
+  ['po_price_statement.who', pii('name')], // whose word a price is, as somebody wrote it down
   ['pos_sale.buyer_address', pii('address')],
   ['mail_account.address', pii('email')],
   ['mail_message.from_address', pii('email')],
@@ -159,6 +169,13 @@ const EXPLICIT: ReadonlyMap<string, ColumnClass> = new Map<string, ColumnClass>(
   ['shop_paste_session.store_domain', pii('domain')],
   ['expense_line.merchant_vat_no', pii('mwst')],
   ['ebics_connection.user_id_ebics', c('text')], // the EBICS user id of a person at the bank
+  // A10 US-A10.33: what a set of lines is called is a text, not a person; the article's unit reads like `item.unit`.
+  ['line_set.name', c('text')],
+  ['line_set_row.stock_unit', ENUM],
+  // A10 US-A10.34: the words of an issued document, before and after.
+  ['document_issued_change.old_value', c('text')],
+  ['document_issued_change.new_value', c('text')],
+  ['document_issued_change.field', ENUM],
   // Derived keys, re-derived from the masked facts.
   ['bank_txn.entry_key', derived('entry_key')],
   ['bank_standard.counterparty_key', derived('counterparty_key')],
@@ -194,18 +211,49 @@ const EXPLICIT: ReadonlyMap<string, ColumnClass> = new Map<string, ColumnClass>(
   ['inbox_item.summary_i18n_key', ENUM],
   ['audit_log.action', ENUM], // a verb; any text after it fails the shape and is substituted
   ['audit_log.entity_kind', ENUM],
+  // D00 US-D00.25: the item history's own references, kept consistent with its `id`.
+  ['item_history.change_set', c('id')],
+  // A column name of `item`, written by the engine's own trigger: the known columns stay, anything else is replaced.
+  ['item_history.field', { kind: 'enum', literals: new Set<string>(Object.values(ITEM_HISTORY_GROUPS).flat()) }],
+  ['item_history.restores', c('id')],
+  // D343: when a record left its customer. Masked as prose it would sort after every date, and an erasure in the copy would
+  // ask the wrong customer.
+  ['customer_record_was.until', c('time')],
   // The account number the chart is keyed on (digits, a fake would break every lookup by number).
   ['account.number', c('account_no')],
   // Code critic r1 minor 1: engine codes a name rule would misread (`*domain` is a web domain, `*digest` a hash).
   ['bank_txn.btc_domain', ENUM],
   ['bank_txn_fact.btc_domain', ENUM],
   ['notification_pref.digest', ENUM],
+  // A lock note of the autopilot is told from a decision by this one word (`autobookLockNoteSql`, in two unique indexes):
+  // masked, a line noted while its month was locked and booked later would count as decided twice. In `detail` (older
+  // books) only that word stays, everything else there is replaced.
+  ['autobook_run.reason', ENUM],
+  ['autobook_run.detail', { kind: 'enum', literals: new Set(['period_locked']) }],
+  // US-A07.33: what makes a month FILED or a year CLOSED is the word in `reason`; masked, a copy's filed VAT periods read as
+  // open. Only the two words TILL writes itself stay (`SEALED_LOCK_REASONS`), a person's note is replaced.
+  ['period_lock.reason', { kind: 'enum', literals: new Set(['vat_filed', 'year_close']) }],
+  ['period_lock.vat_reductions_line', ENUM],
   // Code critic r1 minor 4: a personnel number is the person's, as inside the profile JSON.
   ['payroll_profile.personnel_number', derived('personnel_number')],
   // Paper critic B2: the payroll profile JSON, field by field (`PROFILE_FIELDS`).
   ['payroll_profile.data', derived('payroll_profile')],
   // Paper critic B1: the counted notes and coins, counts scaled with the money factor.
   ['cash_count.denominations_json', derived('denominations')],
+  // D344: what a change on a reminder run says depends on its kind: a level, a fee in Rappen, typed words or an item (JSON).
+  ['dunning_run_edit.old_value', derived('dunning_edit')],
+  ['dunning_run_edit.new_value', derived('dunning_edit')],
+  // D04 §4.11: the engine's words of a price rule (whom and what it names, how its scale counts) and the day of a stop
+  // that waits. A named value is an id, or a segment or group somebody typed, masked as the item's own column is.
+  ['price_rule.version_of', c('id')],
+  ['price_rule.close_last_day', c('time')],
+  // G22 §13: replaced, a company's own step would never be asked again, and the month would close without it.
+  ['checklist_own_step.from_day', c('time')],
+  ['checklist_own_step.months', c('months')],
+  ['price_rule_axis.side', ENUM],
+  ['price_rule_axis.axis', ENUM],
+  ['price_rule_axis.value', derived('id_or_text')],
+  ['price_rule_scale.of', ENUM],
   // File names keep their extension, nothing else.
   ['stored_file.filename', c('file_name')],
   ['stored_file_pending.filename', c('file_name')],
@@ -234,7 +282,7 @@ const NAME_RULES: readonly { readonly re: RegExp; readonly cls: ColumnClass }[] 
   // Paper critic M5: only idempotency keys are opaque (re-keyed whole); every other key is kept when structural.
   { re: /idempotency_key$|caller_key$|(^|_)token$/, cls: c('opaque_key') },
   { re: /(^|_)key$/, cls: c('skey') },
-  { re: /_at$|^at$|_date$|^date$|_on$|_until$|^(valid_from|valid_to|effective_from|range_from|range_to|period_from|period_to|interest_from|paused_from|skip_through|day_to|from_period|last_period_before|last_depreciation_period|effective_period|freeze_start|freeze_end|horizon_end|minimum_term_end|supply_period_end|cre_dt_tm|wage_month|run_month|tax_period|fiscal_year_start|business_day|as_of|since|year|day|month|period|period_start|period_end|period_key|worked_period_key)$/, cls: c('time') },
+  { re: /_at$|^at$|_date$|^date$|_on$|_until$|^(valid_from|valid_to|effective_from|range_from|range_to|period_from|period_to|interest_from|paused_from|skip_through|day_to|from_period|last_period_before|last_depreciation_period|effective_period|freeze_start|freeze_end|horizon_end|minimum_term_end|supply_period_end|cre_dt_tm|wage_month|run_month|tax_period|fiscal_year_start|business_day|as_of|since|year|day|reversed_day|month|period|period_start|period_end|period_key|worked_period_key)$/, cls: c('time') },
   { re: /currency$/, cls: c('currency') },
   { re: /(^|_)(rate|fx_rate|fx_effective_rate|purchase_fx_rate|rate_basis|threshold|review_threshold|confidence|cap|quantity|qty)$/, cls: c('decimal') },
   { re: /^(actor|seat|run_as|reviewer|owner)$|_by$|_seat$|_actor$/, cls: c('actor') },
@@ -250,7 +298,7 @@ const NAME_RULES: readonly { readonly re: RegExp; readonly cls: ColumnClass }[] 
 
 /** The literals of `CHECK (col IN ('a', 'b'))` in a table's SQL, or null when it has none. */
 function checkLiterals(tableSql: string, column: string): ReadonlySet<string> | null {
-  const re = new RegExp(`(?:^|[^A-Za-z0-9_"])"?${column}"?\\s+IN\\s*\\(([^)]*)\\)`, 'i');
+  const re = textPattern(`(?:^|[^A-Za-z0-9_"])"?${asWritten(column)}"?\\s+IN\\s*\\(([^)]*)\\)`, 'i');
   const m = re.exec(tableSql);
   if (m === null) return null;
   const lits = [...(m[1] as string).matchAll(/'((?:[^']|'')*)'/g)].map((x) => (x[1] as string).replace(/''/g, "'"));
@@ -554,6 +602,8 @@ export class ShapeMasker {
         return typeof x === 'string' ? (x === 'CH' ? 'CH' : 'DE') : x;
       case 'tariffCode':
         return typeof x === 'string' ? (qstNeutral(x) ?? this.wordToken({ ...sub, value: x })) : x;
+      case 'workDays': // weekdays, which name nobody: a token would silently count an even week in the copy
+        return parseWorkDays(x) === null ? undefined : x;
       default:
         return undefined;
     }
@@ -564,6 +614,13 @@ export class ShapeMasker {
     const json = parseContainer(cell.value);
     if (json === undefined || Array.isArray(json)) return this.text(cell);
     return JSON.stringify(this.walk(json, null, cell));
+  }
+
+  /** One value of `dunning_run_edit`: a level stays, a fee is scaled with the money factor, everything else is text or JSON. */
+  dunningEdit(kind: string, cell: Cell): string | null {
+    if (kind === 'level' && /^[1-3]$/.test(cell.value)) return cell.value;
+    if (kind === 'fee' && /^\d{1,15}$/.test(cell.value)) return String(Number(cell.value) * this.factor);
+    return this.text(cell);
   }
 
   /** `cash_count.denominations_json`: `{ "<denomination>": count }`, the counts scaled with the money factor. */
@@ -607,6 +664,8 @@ export class ShapeMasker {
         const safeKey = this.isKeyWord(k) || this.isEngineId(k) || isTime(k) || isSmallInt(k) ? k : this.p.token('jsonkey', { ...cell, value: k }, 'k', 12, false);
         const field = this.profileField(k, x, { rowKey: `${cell.rowKey}/${k}`, value: typeof x === 'string' ? x : JSON.stringify(x) });
         out[safeKey] = field !== undefined ? field : this.walk(x, k, cell, depth + 1);
+        // D04.3a: a stored line's discount is Rappen or basis points by its kind.
+        if (k === 'discount_value' && typeof x === 'number' && /^amount/.test(String((v as Record<string, unknown>).discount_kind))) out[safeKey] = scaleNumber(x, this.factor);
       }
       return out;
     }
@@ -614,6 +673,8 @@ export class ShapeMasker {
     const s = v;
     const sub: Cell = { rowKey: `${cell.rowKey}/${key ?? ''}`, value: s };
     if (s === '') return s;
+    // Only calendar days and names of public holidays: a token would stop every holiday balance of the copy.
+    if (key === 'hr.public_holidays' && unreadableHoliday(s) === null) return s;
     const lk = (key ?? '').toLowerCase();
     // A payment reference inside JSON (a reminder's frozen account, a snapshot) follows the reference rule: kept
     // only as one of the copy's own numbers' references, else rebuilt with valid check digits (adjacent-suite r1).
@@ -671,9 +732,13 @@ export class ShapeMasker {
         if (this.isStructural(v)) return v;
         return this.p.rekey('skey', cell);
       case 'time':
-        if (isTime(v)) return v;
+        if (isTime(v) || isYearStart(where, v)) return v;
         this.mismatch(where);
         return '2000-01-01';
+      case 'months':
+        if (isMonths(v)) return v;
+        this.mismatch(where);
+        return null; // every month
       case 'decimal':
         if (isDecimal(v)) return v;
         this.mismatch(where);
@@ -733,11 +798,16 @@ export class ShapeMasker {
         return this.p.token('personnel', cell, 'P', 7);
       case 'denominations':
         return this.denominations(cell);
+      case 'id_or_text':
+        return this.isEngineId(cell.value) ? cell.value : this.text(cell);
       case 'audit_hash':
       case 'account_name':
       case 'tax_code_label':
         // Handled with their row (`applyShapeMasking`): they need another column of the same row.
         return cell.value;
+      case 'dunning_edit':
+        // Its kind stands in another column of the row (`applyShapeMasking`); without it the value counts as typed words.
+        return this.text(cell);
     }
   }
 }
@@ -793,8 +863,13 @@ interface ColInfo {
 /** The classes of every text and blob column of `table`, the numbers left out. */
 export function tableClasses(db: Database.Database, table: string): ColInfo[] {
   const sql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined)?.sql ?? '';
+  // A declared reference to an `id` is masked as that id, whatever its own name says (`reopen_of`, `revert_of`,
+  // `superseded_by`): masked as free text it points nowhere, and the copy's gate refuses the whole copy.
+  const pointsToId = new Set(
+    (db.pragma(`foreign_key_list("${table}")`) as { from: string; to: string | null }[]).filter((f) => f.to === null || f.to === 'id').map((f) => f.from),
+  );
   return (db.pragma(`table_info("${table}")`) as { name: string; type: string }[])
-    .map((col) => ({ name: col.name, cls: columnClass(table, col.name, col.type ?? '', sql) }))
+    .map((col) => ({ name: col.name, cls: pointsToId.has(col.name) ? c('id') : columnClass(table, col.name, col.type ?? '', sql) }))
     .filter((x) => x.cls.kind !== 'number');
 }
 
@@ -909,7 +984,7 @@ export function applyShapeMasking(db: Database.Database, opts: ShapeMaskOptions)
     const tableCols = (db.pragma(`table_info("${table}")`) as { name: string }[]).map((col) => col.name);
     const hasKey = tableCols.includes('key');
     const wsCol = table === 'workspace' ? 'id' : tableCols.includes('workspace_id') ? 'workspace_id' : null;
-    const extra = `${table === 'account' ? ', "number" AS __number' : table === 'tax_code' ? ', "code" AS __code' : ''}${hasKey ? ', "key" AS __key' : ''}${wsCol !== null ? `, "${wsCol}" AS __ws` : ''}`;
+    const extra = `${table === 'account' ? ', "number" AS __number' : table === 'tax_code' ? ', "code" AS __code' : table === 'dunning_run_edit' ? ', "kind" AS __kind' : ''}${hasKey ? ', "key" AS __key' : ''}${wsCol !== null ? `, "${wsCol}" AS __ws` : ''}`;
     const rows = db.prepare(`SELECT rowid AS __rid, ${names}${extra} FROM "${table}" WHERE (${scope.clause})`).all(...scope.params) as Record<string, unknown>[];
     for (const row of rows) {
       masker.currentWorkspace = typeof row.__ws === 'string' ? row.__ws : null;
@@ -925,6 +1000,8 @@ export function applyShapeMasking(db: Database.Database, opts: ShapeMaskOptions)
           next = SEED_ACCOUNT_NAMES.get(String(row.__number)) === raw ? raw : `Konto ${String(row.__number)}`;
         } else if (col.cls.kind === 'derived' && col.cls.handler === 'tax_code_label') {
           next = SEED_TAX_LABELS.get(String(row.__code)) === raw ? raw : `Steuercode ${String(row.__code)}`;
+        } else if (col.cls.kind === 'derived' && col.cls.handler === 'dunning_edit') {
+          next = masker.dunningEdit(String(row.__kind), cell);
         } else {
           // A setting's value is walked with the setting's key as its key, so `*_minor` scales and `*text*` is text.
           next = masker.cell(col.cls, `${table}.${col.name}`, cell, hasKey && typeof row.__key === 'string' ? row.__key : null);

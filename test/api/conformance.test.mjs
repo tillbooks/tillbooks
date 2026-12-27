@@ -51,188 +51,25 @@
  * credits) is structural in `postEntry.ts`, the one door every posting verb goes through.
  *
  * Everything runs offline against fresh in-memory stores.
+ *
+ * The rules stand in four parts, so none nears the time a file may take: rules 1 to 6 here, rule 7 in
+ * `conformance-b`, rules 8 and 9 in `conformance-c`, rules 10 to 12 in `conformance-d`; helpers in `conformance-support.mjs`.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-
 import { ACTIONS, getAction } from '../../dist/api/registry.js';
-import { callTool, makeApiDeps, toolDescription } from '../../dist/api/mcp.js';
-import { createMcpHttpHandler } from '../../dist/api/mcp-http.js';
-import { advertisedRequired, missingKeyRefusal } from '../../dist/api/idempotency-contract.js';
-import { handleRest } from '../../dist/api/rest.js';
-import { freshDeps, mintWorkspace, manualPost } from './support.mjs';
+import { toolDescription } from '../../dist/api/mcp.js';
+import { advertisedRequired } from '../../dist/api/idempotency-contract.js';
+import { freshDeps, mintWorkspace } from './support.mjs';
 import {
-  tenantSnapshot,
-  reversalViolations,
-  tenantViolations,
-} from './invariants.mjs';
-import {
-  SCENARIOS,
   READ_SCENARIOS,
   READ_SCENARIO_FLOOR,
   READ_WRITE_CARVEOUTS,
-  IDEMPOTENCY_KEY_EXEMPT,
-  AUDIT_TABLES,
   fixture,
+  seatFor,
 } from './conformance-contract.mjs';
-
-// --- Shared helpers ----------------------------------------------------------------------------
-
-/** A ctx verb is one whose schema requires a tenant. Derived, so a new verb classifies itself. */
-const isCtx = (action) => action.inputSchema.required.includes('workspaceId');
-
-/** Write verbs and read verbs, derived from the registry rather than listed. */
-const writes = () => ACTIONS.filter((a) => a.kind === 'write');
-const reads = () => ACTIONS.filter((a) => a.kind === 'read');
-
-/**
- * Every row of every table, as a comparable string. The table list comes from `sqlite_master`, so a
- * table added by a future migration is covered without touching this harness.
- */
-/*
- * The statements are prepared ONCE per connection and reused: preparing ~280 of them on every call
- * left them all live until exit as native memory V8 never collects, and the exit then spent minutes
- * finalizing them (the same stall test/access/permission-boundary.test.mjs had). The table list is
- * still re-read on every call.
- */
-const snapshotStatements = new WeakMap();
-function snapshotByTable(store, { skip = [] } = {}) {
-  let cache = snapshotStatements.get(store.db);
-  if (cache === undefined) {
-    cache = {
-      tables: store.db.prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-      ),
-      rows: new Map(),
-    };
-    snapshotStatements.set(store.db, cache);
-  }
-  const tables = cache.tables
-    .all()
-    .map((r) => r.name)
-    .filter((name) => !skip.includes(name));
-  const out = {};
-  for (const t of tables) {
-    let rows = cache.rows.get(t);
-    if (rows === undefined) {
-      rows = store.db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`);
-      cache.rows.set(t, rows);
-    }
-    out[t] = rows.all();
-  }
-  return out;
-}
-
-function snapshot(store, opts) {
-  return JSON.stringify(snapshotByTable(store, opts));
-}
-
-/**
- * The names of the tables whose rows differ between two per-table snapshots. Used by the D96
- * carve-out: a read verb blessed to write a bounded set of tables is judged by WHICH tables it
- * changed, not merely whether it changed anything.
- */
-function changedTables(beforeObj, afterObj) {
-  const names = new Set([...Object.keys(beforeObj), ...Object.keys(afterObj)]);
-  const changed = [];
-  for (const n of names) {
-    if (JSON.stringify(beforeObj[n]) !== JSON.stringify(afterObj[n])) changed.push(n);
-  }
-  return changed.sort();
-}
-
-/**
- * Collect failures instead of stopping at the first one, then assert once. A gate that names all
- * eleven broken verbs in one run is worth far more to the person fixing them than one that names the
- * alphabetically first.
- */
-function collector() {
-  const failures = [];
-  return {
-    check(condition, message) {
-      if (!condition) failures.push(message);
-    },
-    done(rule) {
-      assert.equal(failures.length, 0, `${rule}:\n  ${failures.join('\n  ')}`);
-    },
-  };
-}
-
-/**
- * A type-VALID filler for every required field except the tenant, derived from the schema. Used by
- * the rules that want to isolate ONE fault (a missing tenant, an unknown tenant) without the other
- * arguments failing first for an unrelated reason.
- */
-function validFiller(action, workspaceId) {
-  const out = {};
-  for (const field of action.inputSchema.required) {
-    if (field === 'workspaceId') {
-      if (workspaceId !== undefined) out[field] = workspaceId;
-      continue;
-    }
-    const declared = action.inputSchema.properties[field]?.type;
-    if (declared === 'integer') out[field] = 1;
-    else if (declared === 'boolean') out[field] = true;
-    else if (declared === 'array') out[field] = [];
-    else if (declared === 'object') out[field] = {};
-    else out[field] = 'x';
-  }
-  return out;
-}
-
-/**
- * The hostile inputs every verb is subjected to, built from its OWN schema so a new verb gets a
- * tailored battery for free. These are the shapes a real MCP client can put on the wire: the schema
- * is advertised to the client, not enforced by it.
- */
-function hostileInputs(action, workspaceId) {
-  const req = action.inputSchema.required;
-  const withReq = (value) =>
-    Object.fromEntries(req.map((k) => [k, k === 'workspaceId' ? workspaceId : value]));
-  return [
-    ['no arguments at all', {}],
-    ['tenant only, every other required field missing', { workspaceId }],
-    ['required fields null', withReq(null)],
-    ['required fields a number where a name was wanted', withReq(123)],
-    ['required fields an array', withReq([])],
-    ['required fields an object', withReq({})],
-    ['required fields the empty string', withReq('')],
-    ['required fields a boolean', withReq(true)],
-    ['a deeply nested object where a scalar was wanted', withReq({ a: { b: { c: [1, 2, 3] } } })],
-    ['an unknown extra field alongside nothing else', { workspaceId, __not_a_field__: 'x' }],
-  ];
-}
-
-/** Start the MCP HTTP face on loopback. Nothing leaves 127.0.0.1, so the suite stays offline. */
-async function withWire(body) {
-  const { deps, store } = makeApiDeps();
-  // D257 item 5: an agent session lists the essentials by default; the conformance rules hold every verb on the wire.
-  const handler = createMcpHttpHandler(deps, { toolProfile: 'full' });
-  const http = createServer((req, res) => {
-    void handler.handleRequest(req, res);
-  });
-  await new Promise((resolve) => http.listen(0, '127.0.0.1', resolve));
-  const { port } = http.address();
-  const client = new Client({ name: 'conformance-probe', version: '0.0.0' }, { capabilities: {} });
-  try {
-    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
-    await body({ client, deps });
-  } finally {
-    await client.close();
-    await handler.closeAll();
-    // Force-close lingering keep-alive / SSE sockets so `http.close()` resolves instead of blocking on
-    // an idle StreamableHTTP client (which wedges the node test runner's per-file child on exit).
-    const httpClosed = new Promise((resolve) => http.close(resolve));
-    http.closeAllConnections();
-    await httpClosed;
-    store.close();
-  }
-}
+import { isCtx, reads, snapshotByTable, snapshot, changedTables, collector, validFiller, hostileInputs, withWire } from './conformance-support.mjs';
 
 // --- Rule 1, identity (§H-ENUM) ----------------------------------------------------------------
 
@@ -386,7 +223,7 @@ test('conformance: no read verb mutates the database, on the happy path or the r
     ];
     for (const input of inputs) {
       const before = snapshot(fx.deps.store);
-      a.run(fx.deps, input);
+      a.run(seatFor(fx, a.name), input);
       const after = snapshot(fx.deps.store);
       c.check(before === after, `${a.name}: a read verb changed the database (input ${JSON.stringify(input)})`);
     }
@@ -394,6 +231,16 @@ test('conformance: no read verb mutates the database, on the happy path or the r
   }
   c.done('read-only honesty');
 });
+
+/**
+ * A figure of the machine, not of the book, may move between two calls: the free room on a disk another process writes
+ * to (the night run of 26.12.2026 was red on exactly that). Only such a figure is left out of «the same twice», and
+ * only for the verb named here; everything else of the answer is still compared.
+ */
+const MACHINE_FIGURES = Object.freeze({
+  system_status: (answer) => ({ ...answer, disks: (answer.disks ?? []).map((d) => ({ ...d, freeBytes: null })) }),
+});
+const withoutMachineFigures = (name, answer) => (MACHINE_FIGURES[name] === undefined || answer?.ok !== true ? answer : MACHINE_FIGURES[name](answer));
 
 test('conformance: a read verb driven on REAL data still writes nothing, and answers the same twice', () => {
   // The rule above proves a read is inert when it REJECTS and when the workspace is empty, because
@@ -456,7 +303,7 @@ test('conformance: a read verb driven on REAL data still writes nothing, and ans
 
     const second = action.run(fx.deps, input);
     c.check(
-      JSON.stringify(second) === JSON.stringify(first),
+      JSON.stringify(withoutMachineFigures(name, second)) === JSON.stringify(withoutMachineFigures(name, first)),
       `${name}: a read answered differently the second time (${JSON.stringify(second)} vs ${JSON.stringify(first)})`,
     );
     // The WHOLE database, audit tables included: an audit row is a write however small.
@@ -625,350 +472,4 @@ test('conformance: a missing tenant and an unknown tenant get distinct codes, ne
   }
   deps.store.close();
   c.done('tenant discipline');
-});
-
-// --- Rule 7, the faces agree -------------------------------------------------------------------
-
-test('conformance: registry, MCP callTool and REST return the identical Result for the same call', () => {
-  const c = collector();
-  for (const a of ACTIONS) {
-    // Three IDENTICAL worlds, one per face, because a call mutates and the faces must not share a
-    // store. `freshDeps` pins the clock and the id sequence, so all three mint the same workspace id
-    // and the same input is genuinely the same input on all three.
-    const fx = fixture();
-    const rest = freshDeps();
-    const restWs = mintWorkspace(rest).workspaceId;
-    const mcp = freshDeps();
-    const mcpWs = mintWorkspace(mcp).workspaceId;
-    assert.equal(restWs, fx.workspaceId, 'the three faces must be given identical worlds');
-    assert.equal(mcpWs, fx.workspaceId, 'the three faces must be given identical worlds');
-
-    for (const [label, input] of hostileInputs(a, fx.workspaceId)) {
-      const where = `${a.name} [${label}]`;
-      // D213 (R12): both doors refuse a keyless agent write before the dispatch (`refuseKeylessAgentCall`); that
-      // rule is part of the face, so the registry side is held to it too.
-      const viaRegistry = missingKeyRefusal(fx.deps, a, input) ?? a.run(fx.deps, input);
-      const viaRest = handleRest(a.name, input, rest);
-      const call = callTool(mcp, a.name, input);
-      const viaMcp = JSON.parse(call.content[0].text);
-
-      c.check(
-        JSON.stringify(viaRest.body.ok) === JSON.stringify(viaRegistry.ok),
-        `${where}: REST and the registry disagree on the outcome`,
-      );
-      c.check(viaRest.body.error === viaRegistry.error, `${where}: REST error ${viaRest.body.error} vs ${viaRegistry.error}`);
-      c.check(viaMcp.ok === viaRegistry.ok, `${where}: MCP and the registry disagree on the outcome`);
-      c.check(viaMcp.error === viaRegistry.error, `${where}: MCP error ${viaMcp.error} vs ${viaRegistry.error}`);
-      // A domain rejection is a normal result the agent reads, not a protocol failure (no throw, no JSON-RPC
-      // error). Since D213 (R11) the tool result says isError: true, the MCP mark of a tool execution error,
-      // and the body carries the one refusal shape (`retryable`, `fix`) on both doors.
-      c.check(call.isError === (viaRegistry.ok ? undefined : true), `${where}: isError does not match the outcome`);
-      c.check(viaMcp.ok || typeof viaMcp.retryable === 'boolean', `${where}: an MCP refusal without retryable`);
-      c.check(viaRest.body.ok || typeof viaRest.body.retryable === 'boolean', `${where}: a REST refusal without retryable`);
-      c.check(call.content.length === 1 && call.content[0].type === 'text', `${where}: not a single JSON text block`);
-      // The REST status mapping is part of the contract too.
-      c.check(
-        viaRest.status === (viaRegistry.ok ? 200 : 422),
-        `${where}: REST status ${viaRest.status} does not match the outcome`,
-      );
-    }
-    fx.deps.store.close();
-    rest.store.close();
-    mcp.store.close();
-  }
-  c.done('face parity');
-});
-
-// --- Rule 8, idempotency, the headline ---------------------------------------------------------
-
-test('conformance: every write verb is exercised by the contract, and the contract has no rot', () => {
-  // This is the rule that makes the gate STANDING. A write verb appended to the registry with no
-  // scenario fails here, which forces the author to say how it is called before it can ship.
-  const c = collector();
-  const writeNames = new Set(writes().map((a) => a.name));
-  for (const a of writes()) {
-    c.check(a.name in SCENARIOS, `${a.name}: is a write verb with no scenario in conformance-contract.mjs`);
-  }
-  for (const name of Object.keys(SCENARIOS)) {
-    c.check(writeNames.has(name), `${name}: has a scenario but is not a write verb in the registry (stale contract)`);
-  }
-  for (const name of Object.keys(IDEMPOTENCY_KEY_EXEMPT)) {
-    c.check(writeNames.has(name), `${name}: is exempted from §H-IDEMPOTENT but is not a write verb (stale exemption)`);
-    const action = getAction(name);
-    c.check(
-      action === undefined || !('idempotencyKey' in action.inputSchema.properties),
-      `${name}: is on the exemption list but DOES take an idempotency key; remove the exemption`,
-    );
-    c.check(
-      typeof IDEMPOTENCY_KEY_EXEMPT[name] === 'string' && IDEMPOTENCY_KEY_EXEMPT[name].length > 20,
-      `${name}: an exemption needs a real written reason`,
-    );
-  }
-  c.done('contract coverage');
-});
-
-test('conformance: every write verb takes an idempotency key, or is consciously exempted (H-IDEMPOTENT)', () => {
-  const c = collector();
-  for (const a of writes()) {
-    const takesKey = 'idempotencyKey' in a.inputSchema.properties;
-    c.check(
-      takesKey || a.name in IDEMPOTENCY_KEY_EXEMPT,
-      `${a.name}: a write verb must take an idempotencyKey (H-IDEMPOTENT), or be added to IDEMPOTENCY_KEY_EXEMPT with a reason`,
-    );
-  }
-  c.done('idempotency key declaration');
-});
-
-/** Verbs whose answer carries a secret shown exactly once (D264): verb name to the secret's field. */
-const SHOW_ONCE_SECRET = { mint_api_token: 'token' };
-
-test('conformance: calling a write verb TWICE with the same input moves the ledger once', () => {
-  const c = collector();
-  for (const a of writes()) {
-    const scenario = SCENARIOS[a.name];
-    if (scenario === undefined) continue; // already failed above; do not double-report.
-    const fx = fixture();
-    const input = scenario(fx);
-    const takesKey = 'idempotencyKey' in a.inputSchema.properties;
-    // A key-carrying verb replays its stored result and touches NOTHING. A key-exempt verb genuinely
-    // re-runs, so a second audit row is correct; its BUSINESS state still must not move.
-    const skip = takesKey ? [] : [...AUDIT_TABLES];
-
-    const first = a.run(fx.deps, input);
-    c.check(first.ok === true, `${a.name}: the scenario's first call must succeed, got ${JSON.stringify(first)}`);
-    if (first.ok !== true) {
-      fx.deps.store.close();
-      continue;
-    }
-
-    const between = snapshot(fx.deps.store, { skip });
-    const second = a.run(fx.deps, input);
-
-    if (takesKey) {
-      c.check(second.ok === true, `${a.name}: replaying an idempotency key must succeed, got ${JSON.stringify(second)}`);
-      // D264: a verb that hands out a secret shows it ONCE. Its replay must be the first answer with
-      // the secret withheld (null) and `replayed: true`, and nothing else may differ.
-      const secretField = SHOW_ONCE_SECRET[a.name];
-      const expected = secretField === undefined || first.ok !== true
-        ? first
-        : { ...first, [secretField]: null, replayed: true };
-      if (secretField !== undefined) {
-        c.check(second[secretField] === null, `${a.name}: the replay handed out the secret again`);
-      }
-      c.check(
-        JSON.stringify(second) === JSON.stringify(expected),
-        `${a.name}: the replay returned a DIFFERENT result (${JSON.stringify(second)} vs ${JSON.stringify(expected)})`,
-      );
-    }
-
-    const after = snapshot(fx.deps.store, { skip });
-    c.check(
-      between === after,
-      `${a.name}: the second call with the same input CHANGED the database; a duplicate delivery double-counted`,
-    );
-    fx.deps.store.close();
-  }
-  c.done('double-call safety');
-});
-
-// --- Rule 9, the money path, counted by hand ---------------------------------------------------
-
-test('conformance: post_entry twice on one key writes ONE entry and TWO lines, over the real MCP wire', async () => {
-  // The headline case of D14.2, driven the way an agent actually drives it: over MCP, and asserted
-  // on the ROWS rather than on the return value, because a verb that returns the right id while
-  // writing a second entry is exactly the bug this is here to catch.
-  await withWire(async ({ client, deps }) => {
-    const created = await client.callTool({
-      name: 'create_workspace',
-      arguments: { name: 'Doppelbuchung GmbH', idempotencyKey: 'ws-1' },
-    });
-    const { workspaceId } = JSON.parse(created.content[0].text);
-    const accId = (number) =>
-      deps.store.db
-        .prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?')
-        .get(workspaceId, number).id;
-
-    // A35: the transport dispatch routes the AGENT seat's `post_entry` through the dial, and every
-    // dial ships at `ask`, so an ungranted post over the wire drafts instead of posting. This test is
-    // about the KEYED double-post on the ROWS, so it exercises the D103 grant ceremony first (an
-    // attributed, per-capability `set_agent_dial` to `auto`), which is exactly how a real workspace
-    // arms an agent to post. The drafting path has its own suite (test/agent/agent-gate.test.mjs).
-    // F1: the wire client resolves to the AGENT seat, which may never write its own dial, so the
-    // grant is performed as the studio seat through the registry (the D103 ceremony), and the wire
-    // then drives the granted agent.
-    const granted = getAction('set_agent_dial').run(
-      { ...deps, actor: 'studio' },
-      { workspaceId, capability: 'post', level: 'auto', idempotencyKey: 'wire-grant' },
-    );
-    assert.equal(granted.ok, true, 'the grant must land before the wire post');
-
-    const args = {
-      workspaceId,
-      date: '2026-03-01',
-      description: 'Büromaterial bar bezahlt',
-      source: 'manual',
-      idempotencyKey: 'the-same-key',
-      lines: [
-        { account: accId('6500'), debit: 5000 },
-        { account: accId('1000'), credit: 5000 },
-      ],
-    };
-
-    const one = JSON.parse((await client.callTool({ name: 'post_entry', arguments: args })).content[0].text);
-    const two = JSON.parse((await client.callTool({ name: 'post_entry', arguments: args })).content[0].text);
-
-    assert.equal(one.ok, true, 'the first post must succeed');
-    assert.equal(two.ok, true, 'a retry on the same key must succeed, not reject');
-    assert.equal(two.entryId, one.entryId, 'the retry must replay the ORIGINAL entry id');
-
-    const entries = deps.store.db
-      .prepare("SELECT * FROM journal_entry WHERE workspace_id = ? AND status = 'posted'")
-      .all(workspaceId);
-    assert.equal(entries.length, 1, 'a double-post wrote a SECOND journal entry: the ledger double-counted');
-
-    const lines = deps.store.db
-      .prepare('SELECT * FROM journal_line WHERE entry_id = ?')
-      .all(one.entryId);
-    assert.equal(lines.length, 2, 'the replay must not append lines to the original entry');
-
-    // And the money still balances, in integer Rappen (§H-LEDGER).
-    const debit = lines.reduce((sum, l) => sum + l.debit_minor, 0);
-    const credit = lines.reduce((sum, l) => sum + l.credit_minor, 0);
-    assert.equal(debit, 5000);
-    assert.equal(credit, debit, 'the entry must balance');
-  });
-});
-
-// --- Rules 10 to 12, the money-path invariants (D85) --------------------------------------------
-//
-// WHY THESE THREE AND NOT FIVE. CLAUDE.md names five money-path invariants. Two of them were
-// already standing rules here before this section existed and adding them again would have bought a
-// second copy rather than a second guarantee:
-//
-//   - IDEMPOTENT ON ROWS is rule 8. Every write verb is already called twice and the database is
-//     already compared row by row.
-//   - BALANCED (debits equal credits) is enforced STRUCTURALLY in `postEntry.ts`, which is the one
-//     door every posting verb goes through, so no capability can bypass it and a test could only
-//     re-observe the impossible.
-//
-// The other three had no standing rule anywhere. Each one below is derived from `ACTIONS` and the
-// SCENARIOS table, so a capability that lands next month is held to all three with nobody editing
-// this file. That property IS the point: it is what makes an invariant a floor rather than a thing
-// each capability agent has to remember, and it is why this is three rules on the existing gate
-// instead of a second harness beside it.
-//
-// PROVEN BY MUTATION, not by assumption. `test/api/invariant-mutation.test.mjs` breaks each of the
-// three in the real engine and proves the rule goes red. A green assertion that cannot fail is the
-// exact failure mode the non-author rule in CLAUDE.md exists to prevent.
-
-// --- Rule 10, append-only, guarded where it is actually enforced ------------------------------
-
-test('conformance: the posted-immutability triggers exist and really abort (append-only)', () => {
-  // APPEND-ONLY IS NOT ENFORCED IN TYPESCRIPT. It is enforced by five BEFORE triggers in
-  // `schema.ts`, which RAISE(ABORT, 'posted_immutable') on any update or delete of a posted entry
-  // or its lines. That is a much stronger guarantee than any engine check: it holds against a
-  // capability with a raw handle on the database, and it cannot be forgotten by a new verb.
-  //
-  // WHICH IS EXACTLY WHY THE RULE HERE IS NOT "call every write verb and see if history moved".
-  // That sweep can never go red: the database refuses before the verb gets a say, so it would
-  // report safety it did not measure, which is the one thing a money-path assertion must never do.
-  // The real exposure is a MIGRATION that drops or narrows a trigger, so this asserts the mechanism
-  // rather than re-observing the impossible: the triggers are present, and each one still bites.
-  const fx = fixture();
-  const posted = fx.call('post_entry', manualPost(fx.accId, 'trigger-guard'));
-  assert.equal(posted.ok, true, 'the seed post must succeed');
-
-  const triggers = new Set(
-    fx.deps.store.db
-      .prepare("SELECT name FROM sqlite_master WHERE type='trigger'")
-      .all()
-      .map((r) => r.name),
-  );
-  const c = collector();
-  for (const t of [
-    'journal_entry_no_update_posted',
-    'journal_entry_no_delete_posted',
-    'journal_line_no_insert_posted',
-    'journal_line_no_update_posted',
-    'journal_line_no_delete_posted',
-  ]) {
-    c.check(triggers.has(t), `${t}: the immutability trigger is GONE; posted entries are editable`);
-  }
-
-  // Presence is not the claim. Each of the three shapes is attempted for real, because a trigger
-  // whose WHEN clause a migration narrowed is still present and no longer protects anything.
-  const attempts = [
-    ['UPDATE a posted entry', () => fx.deps.store.db.prepare('UPDATE journal_entry SET description = ? WHERE id = ?').run('edited', posted.entryId)],
-    ['DELETE a posted entry', () => fx.deps.store.db.prepare('DELETE FROM journal_entry WHERE id = ?').run(posted.entryId)],
-    ['UPDATE a posted line', () => fx.deps.store.db.prepare('UPDATE journal_line SET debit_minor = 1 WHERE entry_id = ?').run(posted.entryId)],
-    ['DELETE a posted line', () => fx.deps.store.db.prepare('DELETE FROM journal_line WHERE entry_id = ?').run(posted.entryId)],
-    ['INSERT a line onto a posted entry', () => fx.deps.store.db.prepare('INSERT INTO journal_line (id, entry_id, account_id, debit_minor, credit_minor, currency) VALUES (?,?,?,?,?,?)').run('smuggled', posted.entryId, fx.accId('1000'), 1, 0, 'CHF')],
-  ];
-  for (const [what, attempt] of attempts) {
-    let aborted = false;
-    try {
-      attempt();
-    } catch (e) {
-      aborted = /posted_immutable/.test(String(e.message ?? e));
-    }
-    c.check(aborted, `${what}: succeeded, or failed for the wrong reason; the ledger is not append-only`);
-  }
-  fx.deps.store.close();
-  c.done('append-only enforcement');
-});
-
-// --- Rule 11, reversal symmetry ----------------------------------------------------------------
-
-test('conformance: every reversal exactly negates the entry it reverses, line for line', () => {
-  // Derived from the DATA, not from verb names: any entry carrying `reverses_entry_id` is a
-  // reversal, however it was produced. A capability that invents its own reversal path is covered
-  // without knowing the path exists, which name-matching on `reverse_*` could never do.
-  const c = collector();
-  for (const a of writes()) {
-    const scenario = SCENARIOS[a.name];
-    if (scenario === undefined) continue;
-    const fx = fixture();
-    a.run(fx.deps, scenario(fx));
-
-    for (const v of reversalViolations(fx.deps.store)) c.check(false, `${a.name}: ${v}`);
-
-    fx.deps.store.close();
-  }
-  c.done('reversal symmetry');
-});
-
-// --- Rule 12, §H-TENANT: isolation, not just rejection -----------------------------------------
-
-test('conformance: a verb aimed at tenant B can never move tenant A rows (§H-TENANT)', () => {
-  // Rule 6 covers the tenant that is MISSING or UNKNOWN. This covers the tenant that is real and
-  // WRONG, which is the shape a leak actually takes: valid workspace, valid session, entity ids
-  // belonging to somebody else. The verb may reject or it may write B-scoped rows; what it may
-  // never do is touch A.
-  const c = collector();
-  for (const a of writes()) {
-    const scenario = SCENARIOS[a.name];
-    if (scenario === undefined) continue;
-    const fx = fixture();
-    const input = scenario(fx);
-    if (typeof input.workspaceId !== 'string') {
-      fx.deps.store.close();
-      continue; // a pre-workspace verb has no tenant to confuse.
-    }
-
-    // Build A's real state first, so the ids handed to B below are ids that genuinely exist.
-    const first = a.run(fx.deps, input);
-    if (first.ok !== true) {
-      fx.deps.store.close();
-      continue; // rule 8 already reports a scenario that cannot succeed.
-    }
-    const aBefore = tenantSnapshot(fx.deps.store, input.workspaceId);
-
-    const other = mintWorkspace(fx.deps, 'Fremde GmbH', 'tenant-b');
-    a.run(fx.deps, { ...input, workspaceId: other.workspaceId });
-
-    const leaked = tenantViolations(aBefore, tenantSnapshot(fx.deps.store, input.workspaceId), a.name);
-    for (const v of leaked) c.check(false, `${v}; §H-TENANT is not enforced on this verb`);
-    fx.deps.store.close();
-  }
-  c.done('cross-tenant isolation');
 });

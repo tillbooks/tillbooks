@@ -36,7 +36,8 @@
  *    which IS the key), and the transport-only fields: `dryRun` (a dry run persists nothing),
  *    `agentReason` (the agent's explanation for a Vorschlag, N01), and, per verb, the confirm field an
  *    approval replay injects (`APPROVAL_CONFIRMS_FIELD`, `src/core/agent/argsIdentity.ts`), so an
- *    approved replay never conflicts with the call it approved.
+ *    approved replay never conflicts with the call it approved, and a field that can only stop the act
+ *    (`GUARD_ONLY_FIELDS`, same module).
  *  - FREE TEXT is a D172 setting, `idempotency.hash_free_text`: `exclude` (the default, an owner-level
  *    call made under the conservative-default rule) does not compare it, so a reworded retry replays the
  *    one act instead of tempting the caller to mint a second key; `include` holds it like any argument.
@@ -73,7 +74,17 @@ export const TRANSPORT_ONLY_FIELDS: readonly string[] = ['dryRun', 'agentReason'
  * text; a field whose schema carries an `enum` is a closed code (an ignore reason, a provision kind, a
  * stock movement reason) and is compared like any argument, whatever the setting says.
  */
-export const FREE_TEXT_CANDIDATES: readonly string[] = ['reason'];
+export const FREE_TEXT_CANDIDATES: readonly string[] = ['reason', 'refundReason', 'duplicateReason'];
+
+/**
+ * Free text the act keeps on its record (US-A14.25, .28, .29), per verb, because `reason` is kept by some acts and only audited
+ * by others: a drafted call may reword it, and may not add or drop it unseen.
+ */
+const KEPT_FREE_TEXT: Readonly<Record<string, readonly string[]>> = {
+  record_payment: ['refundReason', 'duplicateReason'],
+  release_payment_allocation: ['reason'],
+};
+export const keptFreeTextOf = (verb: string): readonly string[] => KEPT_FREE_TEXT[verb] ?? [];
 
 const freeTextByVerb = new Map<string, readonly string[]>();
 
@@ -275,6 +286,8 @@ interface ClaimingStore {
  * inside the verb; keying either would put unauthenticated callers in one namespace (or another
  * tenant's), where one could pre-claim a key to make another's call conflict, and the refusal would
  * answer before authentication. Such a call is never claimed: its engine-scoped memo decides, as before.
+ * A46 K1: a group verb has no workspace either, and is keyed on the calling seat instead (`seat:<actor>`,
+ * `seatClaimScope` in `src/api/registry.ts`), a scope the transport sets and no argument names.
  */
 export interface ClaimSite {
   readonly verb: string;

@@ -566,8 +566,8 @@ const codeLines = (rel) =>
 
 const sitesOf = (pattern, files) => files.flatMap((rel) => codeLines(rel).filter(({ line }) => pattern.test(line)).map(({ n, line }) => `${rel}:${n}: ${line.trim()}`));
 
-test('the closed set is the four connections the public copy names', () => {
-  assert.deepEqual([...OUTBOUND_CONNECTIONS], ['settlement', 'shop', 'bank', 'updates']);
+test('the closed set is the five connections the public copy names', () => {
+  assert.deepEqual([...OUTBOUND_CONNECTIONS], ['settlement', 'shop', 'bank', 'updates', 'rates']);
   const pinned = [...read('test/web/outbound-connections.test.mjs').matchAll(/^\s{4}id: '([a-z]+)',$/gm)].map((m) => m[1]);
   assert.deepEqual(pinned, [...OUTBOUND_CONNECTIONS], 'the copy pin (test/web/outbound-connections.test.mjs FEATURES) and the indicator name different connections');
 });
@@ -613,6 +613,9 @@ test('every place that can start one of the three requests writes its note first
   // asking workspace's scope.
   assert.match(read('src/core/releases/updateCheck.ts'), /async getJson\(url, timeoutMs\) \{\n\s*noteConnectionUse\('updates', url\);\n\s*const body = await new Promise<string>\(\(resolve, reject\) => \{\n\s*execFile\(/, 'the version check no longer notes before its request');
   assert.match(read('src/api/releases-actions.ts'), /inWorkspaceScope\(workspaceId, \(\) => base\.getJson\(url, timeoutMs\)\)/, 'the version check runs outside the asking workspace');
+
+  // RATES (US-A22.9): the one reader of the published rates notes before its child is started.
+  assert.match(read('src/core/fx/rateFeedHost.ts'), /get\(url, timeoutMs\) \{\n\s*noteConnectionUse\('rates', url\);/, 'the rate load no longer notes before its request');
 
   // The engine worker hands its notes over, and the host takes them through the shape check only.
   assert.match(read('src/api/bank-sync-worker.ts'), /setConnectionForwarder\(\(connectionNote: ConnectionNote\) => port\.postMessage\(\{ connectionNote \}/);

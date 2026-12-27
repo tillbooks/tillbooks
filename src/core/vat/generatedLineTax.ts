@@ -12,21 +12,64 @@
  *    not a gap (MWSTG Art. 8 Abs. 1). A missing code refuses `invalid_input` naming the field.
  *  - A line with an `itemId` and no code takes the item's `default_tax_code` at save, as quotes do.
  *  - A workspace that is NOT VAT-registered keeps today's behaviour: nothing is filled, nothing refused.
+ *  - A book that enters or leaves the MWST is judged by the day: what is SAVED is asked for its code when the book is
+ *    registered today or later (`isVatRegisteredFrom`), what is BILLED by the day of each line (`linesOfTheirDay`).
  *
  * READS only (workspace, item), each scoped to `ctx.workspaceId` (§H-TENANT). Computes no VAT amount:
  * A11 prices the code at issue through A05's one authority (P6).
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { bookToday } from '../time/day.js';
+import { methodOn, methodsGoverning, outsideVatDuty } from './saldoGenerations.js';
+import type { MethodEra } from './saldoGenerations.js';
 import { err } from '../result.js';
 import type { Result } from '../result.js';
 
-/** Is this book registered for VAT (A05)? The one question the chokepoint branches on. */
-export function isVatRegisteredBook(ctx: WorkspaceContext): boolean {
-  const row = ctx.store.db.prepare('SELECT vat_registered FROM workspace WHERE id = ?').get(ctx.workspaceId) as
-    | { vat_registered: number }
-    | undefined;
-  return row?.vat_registered === 1;
+/**
+ * Is this book registered for VAT (A05) on `day`, today when none is said? The one question the chokepoint branches on. By the day,
+ * because a change recorded in December for the 1 January already stands on the workspace row while December is still billed.
+ */
+export function isVatRegisteredBook(ctx: WorkspaceContext, day: string = bookToday(ctx)): boolean {
+  return isRegisteredEra(methodOn(ctx, day));
+}
+
+function isRegisteredEra(era: MethodEra): boolean {
+  return era.registered ?? era.method !== 'none';
+}
+
+/**
+ * Is this book registered on `from` (today when none is said) or on any later day a recorded change already names? What is saved now and
+ * billed later asks this: a Serie saved in December also bills January.
+ */
+export function isVatRegisteredFrom(ctx: WorkspaceContext, from: string = bookToday(ctx)): boolean {
+  return methodsGoverning(ctx, from, '9999-12-31').some(isRegisteredEra);
+}
+
+/**
+ * The code a GENERATED line bears on its own day. A book that has a VAT method at some time and `none` on that day bills it without VAT, so the
+ * code a Serie holds for January does not put VAT on its December invoice (MWSTG Art. 27 Abs. 2: VAT shown is owed). It says so with
+ * `none`, never with an empty code: the invoice can be issued on a day the book IS registered, and that asks every line (D270). A book
+ * that never had a method keeps today's behaviour: the code stands. The METHOD decides, not the registration flag: `set_vat_method` writes
+ * a method and leaves the flag at 0, which says that nobody was asked, and such a book files returns.
+ */
+export function vatCodeOfTheDay(ctx: WorkspaceContext, code: string | null, day: string): string | null {
+  return code !== NOT_TAXABLE_CODE && outsideVatDuty(ctx, day) ? NOT_TAXABLE_CODE : code;
+}
+
+/** Does this book enter or leave the MWST between these two days? A supply over such a change has no one right VAT code. */
+export function entersOrLeavesVat(ctx: WorkspaceContext, from: string, to: string): boolean {
+  const eras = methodsGoverning(ctx, from, to);
+  return eras.some((era) => era.method === 'none') && eras.some((era) => era.method !== 'none');
+}
+
+/** Generated lines about to be billed, each with the code of its own Leistungsdatum. */
+export function linesOfTheirDay<T extends { taxCode?: string | null; supplyDate: string }>(ctx: WorkspaceContext, lines: readonly T[]): T[] {
+  return lines.map((line) => {
+    const code = line.taxCode ?? null;
+    const own = vatCodeOfTheDay(ctx, code, line.supplyDate);
+    return own === code ? line : { ...line, taxCode: own };
+  });
 }
 
 /** A code is present when it is a non-empty string; `none` counts (it is the not-taxable choice). */
@@ -43,7 +86,7 @@ export function itemDefaultTaxCode(ctx: WorkspaceContext, itemId: string): strin
 }
 
 /**
- * At save, in a registered book: a line with an item and no code takes the item's default code. Returns
+ * At save, in a book registered today or later: a line with an item and no code takes the item's default code. Returns
  * new line objects; a line that already has a code, or has no item, is returned unchanged. In a book that
  * is not registered the lines come back untouched (today's behaviour).
  */
@@ -51,7 +94,7 @@ export function fillGeneratedLineTaxCodes<T extends { itemId?: string | null; ta
   ctx: WorkspaceContext,
   lines: readonly T[],
 ): T[] {
-  if (!isVatRegisteredBook(ctx)) return [...lines];
+  if (!isVatRegisteredFrom(ctx)) return [...lines];
   return lines.map((line) => {
     if (hasTaxCode(line.taxCode) || typeof line.itemId !== 'string' || line.itemId.length === 0) return line;
     const code = itemDefaultTaxCode(ctx, line.itemId);
@@ -62,16 +105,17 @@ export function fillGeneratedLineTaxCodes<T extends { itemId?: string | null; ta
 /**
  * The refusal for the first generated line without a code in a registered book, or null. `fieldOf`
  * names the field the way the calling verb spells it (`lines[2].taxCode` for a Serie, `taxCode` for a
- * Mandat), so the Studio marks the right control.
+ * Mandat), so the Studio marks the right control. A line with a `supplyDate` is judged by that day (a run), one without by today or
+ * later (a save).
  */
 export function refuseMissingGeneratedTaxCode(
   ctx: WorkspaceContext,
-  lines: readonly { taxCode?: string | null }[],
+  lines: readonly { taxCode?: string | null; supplyDate?: string }[],
   fieldOf: (position: number) => string,
 ): Result | null {
-  if (!isVatRegisteredBook(ctx)) return null;
   for (const [index, line] of lines.entries()) {
     if (hasTaxCode(line.taxCode)) continue;
+    if (!(line.supplyDate === undefined ? isVatRegisteredFrom(ctx) : isVatRegisteredBook(ctx, line.supplyDate))) continue;
     const position = index + 1;
     return err('invalid_input', {
       field: fieldOf(position),
@@ -129,7 +173,7 @@ export function contactPrefillTaxCode(
   contactId: string | null | undefined,
   supply: 'service' | 'goods' = 'service',
 ): string | null {
-  if (!isVatRegisteredBook(ctx)) return null;
+  if (!isVatRegisteredFrom(ctx)) return null;
   if (contactVatTreatment(ctx, contactId) !== 'foreign_business') return null;
   const holds = (code: string): boolean =>
     ctx.store.db.prepare('SELECT 1 AS one FROM tax_code WHERE workspace_id = ? AND code = ? LIMIT 1').get(ctx.workspaceId, code) !== undefined;

@@ -72,3 +72,11 @@ test('the tick refusal is the preview answer, and an ended Serie has neither pre
   assert.deepEqual(call(w.deps, 'get_recurring_schedule', { workspaceId: w.workspaceId, scheduleId: s.id }).upcoming, []);
   tick(w, '2026-08-02');
 });
+
+test('preview and upcoming: a line comes to quantity times price', () => {
+  const w = world('pu4');
+  const s = serie(w, { anchorDate: '2026-08-01', lines: [{ description: 'Gartenpflege', quantityMilli: 1500, unitPriceMinor: 42000 }] });
+  // 1.5 x 420.00 = 630.00.
+  assert.equal(call(w.deps, 'preview_recurring_invoice', { workspaceId: w.workspaceId, scheduleId: s.id }).netMinor, 63000);
+  assert.equal(call(w.deps, 'get_recurring_schedule', { workspaceId: w.workspaceId, scheduleId: s.id }).upcoming[0].amountMinor, 63000);
+});

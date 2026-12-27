@@ -108,8 +108,8 @@ function releaseReasonOf(ctx: WorkspaceContext, a: BelegAssignment): BelegAssign
 /**
  * THE ENGINE'S PASS (see the module note), in ONE transaction: under the write lock nothing moves between
  * what it reads and what it writes. Answers what it created and released. Writes as `system`. `coversSql`
- * is the inbox's `STATEMENT_COVERS_SQL` (the "Ohne Beleg" claimants), passed in so this module does not
- * import the inbox, which reads this module's view.
+ * is `STATEMENT_COVERS_SQL` (`files/entryReceipts.ts`): what the statement already proves is not among the
+ * "Ohne Beleg" claimants. The caller passes it in.
  */
 export function reconcileEngineAssignments(
   ctx: WorkspaceContext,

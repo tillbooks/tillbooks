@@ -24,10 +24,14 @@ export {
   reverseDunningFee,
   sendDunningRun,
   interestNoteMinor,
-  dunningEmailSubject,
   DUNNING_SOURCE,
 } from './run.js';
 export type { ProposeDunningRunInput, DiscardDunningRunInput, IssueDunningRunInput, DunningFeeReverseInput, SendDunningRunInput } from './run.js';
+
+// D344 part 2 (US-A15.33): one reminder changed, or taken out, while the run is a proposal.
+export { editDunningRun, excludeFromDunningRun } from './runEdit.js';
+export { DUNNING_NET_CREDITS } from './credit.js';
+export type { DunningCreditMark, DunningNetCredits } from './credit.js';
 
 // D254 item 5: a letter sent by post is recorded as sent, with the day it went out.
 export { markDunningLetterPosted, postingsOfRun, MARK_DUNNING_LETTER_POSTED } from './posted.js';

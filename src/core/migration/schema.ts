@@ -91,7 +91,9 @@ CREATE TABLE IF NOT EXISTS migration_map_template (
   -- Provenance and the OP3 tenantColumn anchor. NOT named workspace_id: see the module note.
   created_in_workspace_id TEXT NOT NULL REFERENCES workspace(id),
   created_at              TEXT NOT NULL,
-  last_used_at            TEXT
+  last_used_at            TEXT,
+  -- 1 on a template a restore brought in (G04 0c item 14): TILL proposes it by itself in that company alone.
+  own_company_only        INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS migration_map_template_by_operator

@@ -58,13 +58,14 @@ describe('the settlement feeds panel', () => {
 
   it('pulls with a fresh key and says what was booked', async () => {
     const calls = renderPanel((action) =>
-      action === 'pull_settlement' ? ok({ import: { booked: 2, alreadyImported: 11, skipped: 4, refused: 0 } }) : ok({ sources: [SOURCE] }),
+      action === 'pull_settlement' ? ok({ import: { booked: 2, alreadyImported: 11, skipped: 4, refused: 0, refundOverCredit: [{ code: 'refund_over_credit', customerId: 'c-1', currency: 'CHF', refundMinor: 10810, creditMinor: 0, overMinor: 10810 }] } }) : ok({ sources: [SOURCE] }),
     );
     await userEvent.click(await screen.findByRole('button', { name: 'Aktualisieren', description: /Jetzt abholen und buchen/ }));
     expect(await screen.findByText('2 gebucht, 11 schon im Buch, 4 übersprungen, 0 abgelehnt.')).toBeInTheDocument();
     const pull = calls.find((c) => c.action === 'pull_settlement');
     expect(pull?.input).toMatchObject({ workspaceId: 'ws_test', system: 'kurswerk', processor: 'zahlfix' });
     expect(String(pull?.input['idempotencyKey'])).toMatch(/^d198-pull-stlsrc_1-/);
+    expect(screen.getByRole('alert', { name: 'CHF 108.10 zu viel' })).toBeInTheDocument();
   });
 
   it('an incomplete feed books nothing and says so (D198 re-cut R3)', async () => {

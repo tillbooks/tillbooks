@@ -123,11 +123,24 @@ describe('FileDrop, dropping', () => {
     expect(onReject).toHaveBeenCalledOnce();
   });
 
-  it('takes one file from a multi-file drop unless multiple is set', () => {
+  it('takes one file from a multi-file drop unless multiple is set, and says which', () => {
+    // LOADING-PROOF-EXEMPT: the role="status" here names the file that did not fit, after a drop; nothing is read.
     const { container, onFiles } = renderDrop();
     const a = pdf();
     fireEvent.drop(zone(container), { dataTransfer: { files: [a, png()] } });
     expect(onFiles).toHaveBeenCalledWith([a]);
+    expect(screen.getByRole('status')).toHaveTextContent(`Hier geht nur eine Datei auf einmal. Übernommen: ${a.name}`);
+    fireEvent.drop(zone(container), { dataTransfer: { files: [a] } });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('takes the first file that fits, and names one of the wrong type unless the caller does', () => {
+    // LOADING-PROOF-EXEMPT: the role="status" here names the file that did not fit, after a drop; nothing is read.
+    const { container, onFiles } = renderDrop({ accept: '.pdf' });
+    const a = pdf();
+    fireEvent.drop(zone(container), { dataTransfer: { files: [png(), a] } });
+    expect(onFiles).toHaveBeenCalledWith([a]);
+    expect(screen.getByRole('status')).toHaveTextContent(`Dieses Format geht hier nicht: ${png().name}`);
   });
 
   it('disabled: the input is disabled and a drop does nothing', () => {

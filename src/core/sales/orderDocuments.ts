@@ -19,20 +19,32 @@
  * `email_send_failed`), each logged as a G05 dispatch row like the invoice's.
  */
 
-import { readSendAttempt, sendWithAttempt } from './sendAttempt.js';
+import { printedItemText } from './lineStamp.js';
+import { percent, sheetWords, unitWord } from './sheet/words.js';
+import { paperDiscountOf, plainPriceCells } from './discountOnPaper.js';
+import { showDiscountOf } from './lineDiscount.js';
+import { landMail, mailPaper, readSendAttempt } from './sendAttempt.js';
+import type { MailedPaper } from './sendAttempt.js';
 import { createHash } from 'node:crypto';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { readOrder, readLines, orderTotalsOf, SalesOrderAbort } from './salesOrders.js';
 import { orderParties } from './deliveryNotes.js';
-import { buildMinimalPdf, pdfEscape, autoSendEnabled, configuredRelayMode } from './invoice.js';
+import { autoSendEnabled, configuredRelayMode } from './invoice.js';
+import { buildTextPdf } from './textPdf.js';
+import { orderTable, type OrderTableRow } from './orderParts.js';
+import type { SoLineRow } from './salesOrders.js';
+import type { DocumentPart } from './documentParts.js';
 import { customerLocale, defaultTemplateFor, swissDate } from './orderTexts.js';
 import type { OrderLocale } from './orderTexts.js';
 import { uploadFile, linkFile, setFileRetention, listLinkedFiles, getFileContent } from '../files/index.js';
 import { statutoryRetentionUntil } from '../files/retention.js';
 import { recordDispatch } from '../customization/dispatch.js';
+import { paperMailBody } from '../customization/paperMail.js';
 import { getSetting } from '../settings/index.js';
+import { dayOptions } from './orderDays.js';
+import { orderLineNet } from './orderDiscount.js';
 
 interface ConfirmationWords {
   title: string;
@@ -40,6 +52,7 @@ interface ConfirmationWords {
   recipient: string;
   orderDate: string;
   expectedOn: string;
+  wantedOn: string;
   customerReference: string;
   deliveryAddress: string;
   quantity: string;
@@ -50,6 +63,7 @@ interface ConfirmationWords {
   vat: string;
   total: string;
   draft: string;
+  subtotal: string;
   /** D235 W4 (US-D03.30, ord-proforma): the Proforma's title, never just "Rechnung". */
   proforma: string;
 }
@@ -62,6 +76,7 @@ const WORDS: Readonly<Record<OrderLocale, ConfirmationWords>> = {
     recipient: 'Empfänger',
     orderDate: 'Auftragsdatum',
     expectedOn: 'Liefertermin',
+    wantedOn: 'Wunschtermin',
     customerReference: 'Ihre Bestellnummer',
     deliveryAddress: 'Lieferadresse',
     quantity: 'Menge',
@@ -72,6 +87,7 @@ const WORDS: Readonly<Record<OrderLocale, ConfirmationWords>> = {
     vat: 'MWST',
     total: 'Total',
     draft: 'Entwurf',
+    subtotal: 'Zwischensumme',
   },
   'fr-CH': {
     title: 'Confirmation de commande',
@@ -80,6 +96,7 @@ const WORDS: Readonly<Record<OrderLocale, ConfirmationWords>> = {
     recipient: 'Destinataire',
     orderDate: 'Date de commande',
     expectedOn: 'Date de livraison prévue',
+    wantedOn: 'Date de livraison souhaitée',
     customerReference: 'Votre numéro de commande',
     deliveryAddress: 'Adresse de livraison',
     quantity: 'Quantité',
@@ -90,6 +107,7 @@ const WORDS: Readonly<Record<OrderLocale, ConfirmationWords>> = {
     vat: 'TVA',
     total: 'Total',
     draft: 'Projet',
+    subtotal: 'Sous-total',
   },
   'it-CH': {
     title: "Conferma d'ordine",
@@ -98,6 +116,7 @@ const WORDS: Readonly<Record<OrderLocale, ConfirmationWords>> = {
     recipient: 'Destinatario',
     orderDate: "Data dell'ordine",
     expectedOn: 'Data di consegna prevista',
+    wantedOn: 'Data di consegna desiderata',
     customerReference: "Il vostro numero d'ordine",
     deliveryAddress: 'Indirizzo di consegna',
     quantity: 'Quantità',
@@ -108,6 +127,7 @@ const WORDS: Readonly<Record<OrderLocale, ConfirmationWords>> = {
     vat: 'IVA',
     total: 'Totale',
     draft: 'Bozza',
+    subtotal: 'Subtotale',
   },
   en: {
     title: 'Order confirmation',
@@ -116,6 +136,7 @@ const WORDS: Readonly<Record<OrderLocale, ConfirmationWords>> = {
     recipient: 'Recipient',
     orderDate: 'Order date',
     expectedOn: 'Expected delivery',
+    wantedOn: 'Requested delivery',
     customerReference: 'Your order number',
     deliveryAddress: 'Delivery address',
     quantity: 'Quantity',
@@ -126,6 +147,7 @@ const WORDS: Readonly<Record<OrderLocale, ConfirmationWords>> = {
     vat: 'VAT',
     total: 'Total',
     draft: 'Draft',
+    subtotal: 'Subtotal',
   },
 };
 
@@ -166,21 +188,37 @@ function renderBody(ctx: WorkspaceContext, orderId: unknown, kind: 'order_confir
   const item = ctx.store.db.prepare('SELECT name, unit FROM item WHERE workspace_id = ? AND id = ?');
   const address = typeof order.delivery_address === 'string' ? order.delivery_address.split(/\r?\n/).map((p) => p.trim()).filter((p) => p.length > 0).join(', ') : '';
   const cur = order.currency;
+  const amountOf = (l: SoLineRow): number => orderLineNet(ctx, l);
+  const sums = partSums(orderTable(ctx, order, lines), amountOf);
+  const days = dayOptions(ctx);
+  // D04.3a: a discount stands here as on the invoice (`documents.show_discount`).
+  const show = showDiscountOf(ctx);
+  const discounts = new Map(lines.map((l) => [l.id, paperDiscountOf(l, l.qty, l.unit_price_rappen, orderLineNet(ctx, l))]));
+  const cells = show === 'column' && [...discounts.values()].some((d) => d !== undefined);
   const body = [
     `${proforma ? w.proforma : w.title} ${order.number}${order.status === 'draft' ? ` (${w.draft})` : ''}`,
     `${w.sender}: ${parties.sender}`,
     `${w.recipient}: ${[parties.recipientName, parties.recipientAddress].filter((p) => p.length > 0).join(', ')}`,
     ...(address !== '' ? [`${w.deliveryAddress}: ${address}`] : []),
+    ...(typeof order.title === 'string' && order.title !== '' ? [order.title] : []),
     `${w.orderDate}: ${swissDate(order.order_date)}`,
     ...(typeof order.customer_reference === 'string' && order.customer_reference !== '' ? [`${w.customerReference}: ${order.customer_reference}`] : []),
+    // US-D03.37: the day the customer asked for, above the day we promise.
+    ...(days.wanted && typeof order.wanted_on === 'string' ? [`${w.wantedOn}: ${swissDate(order.wanted_on)}`] : []),
     ...(typeof order.expected_on === 'string' && order.expected_on !== '' ? [`${w.expectedOn}: ${swissDate(order.expected_on)}`] : []),
     ...(typeof order.intro === 'string' && order.intro !== '' ? ['', order.intro] : []),
     '',
-    [w.quantity, w.item, w.unitPrice, w.amount].join(' | '),
-    ...lines.map((l) => {
-      const row = typeof l.item_id === 'string' ? (item.get(ctx.workspaceId, l.item_id) as { name: string; unit: string | null } | undefined) : undefined;
-      const qty = [(l.qty / 1000).toString(), row?.unit ?? ''].filter((p) => p.length > 0).join(' ');
-      return [qty, l.description ?? row?.name ?? '', `${cur} ${money(l.unit_price_rappen)}`, `${cur} ${money(Math.round((l.qty * l.unit_price_rappen) / 1000))}`].join(' | ');
+    [w.quantity, w.item, w.unitPrice, ...(cells ? [sheetWords(locale).discount] : []), w.amount].join(' | '),
+    ...orderTable(ctx, order, lines).flatMap((r) => {
+      if (r.kind === 'part') return partLines(r.part, sums, cur, w.subtotal);
+      const l = r.line;
+      const live = typeof l.item_id === 'string' ? (item.get(ctx.workspaceId, l.item_id) as { name: string; unit: string | null } | undefined) : undefined;
+      // D00 US-D00.56: the name and unit the line was created with; a line older than the stamp reads live.
+      const row = printedItemText(l as unknown as { stamp_name?: string | null; stamp_unit?: string | null }, live);
+      const qty = [(l.qty / 1000).toString(), unitWord(row.unit ?? null, l.qty, locale)].filter((p) => p.length > 0).join(' ');
+      const promised = days.lines && typeof l.promised_on === 'string' ? ` (${w.expectedOn}: ${swissDate(l.promised_on)})` : '';
+      const { prices, below } = plainPriceCells(show, cells, { quantityMilli: l.qty, unitPriceMinor: l.unit_price_rappen, netMinor: orderLineNet(ctx, l) }, discounts.get(l.id), sheetWords(locale), (minor) => `${cur} ${money(minor)}`, percent);
+      return [[qty, `${l.description ?? row.name ?? ''}${promised}`, ...prices].join(' | '), ...(below === null ? [] : [['', below[0], '', below[1]].join(' | ')])];
     }),
     '',
     `${w.net}: ${cur} ${money(totals.netMinor)}`,
@@ -208,10 +246,48 @@ function renderBody(ctx: WorkspaceContext, orderId: unknown, kind: 'order_confir
   };
 }
 
+/** As an invoice sums them: a heading the lines of its block, a subtotal every line above it. */
+function partSums(rows: readonly OrderTableRow<SoLineRow>[], amountOf: (l: SoLineRow) => number): Map<string, number> {
+  const sums = new Map<string, number>();
+  let head: string | null = null;
+  let all = 0;
+  for (const r of rows) {
+    if (r.kind === 'line') {
+      all += amountOf(r.line);
+      if (head !== null) sums.set(head, (sums.get(head) ?? 0) + amountOf(r.line));
+    } else if (r.part.kind === 'group') sums.set((head = r.part.id), 0);
+    else if (r.part.kind === 'subtotal') sums.set(r.part.id, all);
+  }
+  return sums;
+}
+
+/** The longest text line that stands on the sheet at this size. */
+const TEXT_WIDTH = 90;
+function wrapped(text: string): string[] {
+  return text.split(/\r?\n/).flatMap((paragraph) => {
+    const out: string[] = [''];
+    for (const word of paragraph.split(' ')) {
+      const line = out[out.length - 1] as string;
+      if (line !== '' && line.length + word.length >= TEXT_WIDTH) out.push(word);
+      else out[out.length - 1] = line === '' ? word : `${line} ${word}`;
+    }
+    return out;
+  });
+}
+
+/** What a heading, a text or a subtotal prints; a hidden part and a page break print nothing here. */
+function partLines(part: DocumentPart, sums: ReadonlyMap<string, number>, currency: string, subtotal: string): string[] {
+  if (part.hidden || part.kind === 'page_break') return [];
+  const sum = `${currency} ${money(sums.get(part.id) ?? 0)}`;
+  const label = (part.label ?? '').trim();
+  if (part.kind === 'group') return ['', `${label} | ${sum}`];
+  if (part.kind === 'subtotal') return [`${label === '' ? subtotal : label}: ${sum}`];
+  return (part.body ?? '').trim() === '' ? [] : wrapped(part.body as string);
+}
+
 function pdfOf(r: Rendered): string {
   const all = [...r.body, ...(r.footer.length > 0 ? ['', ...r.footer] : [])];
-  const content = all.map((line, i) => `BT /F1 11 Tf 50 ${790 - i * 16} Td (${pdfEscape(line)}) Tj ET`).join('\n');
-  return Buffer.from(buildMinimalPdf(content, null), 'latin1').toString('base64');
+  return Buffer.from(buildTextPdf(all, { size: 11, left: 50, top: 790, leading: 16 }), 'latin1').toString('base64');
 }
 
 function hashOf(r: Rendered): string {
@@ -347,6 +423,7 @@ export function sendSalesOrder(
   }
   // D235 critic m1: a prior attempt under this key reached the transport and its outcome is unknown; never retried.
   const priorAttempt = scopedKey === undefined ? undefined : readSendAttempt(ctx, 'sales_order_send', scopedKey);
+  if (priorAttempt?.phase === 'settled') return priorAttempt.answer;
   if (priorAttempt?.phase === 'dispatching') {
     return err('send_outcome_unknown', {
       salesOrderId: input.salesOrderId,
@@ -361,6 +438,7 @@ export function sendSalesOrder(
   if (order === undefined) return err('not_found', { salesOrderId: input.salesOrderId, transmitted: false });
   const r0 = { orderId: order.id, number: order.number, contactId: order.contact_id, locale: customerLocale(ctx, order.contact_id, 'order_confirmation') };
   const subject = `${WORDS[r0.locale].title} ${r0.number}`;
+  const body = paperMailBody(ctx, r0.locale, subject);
   const log = (outcome: string, recipient: string | null, degradeReason?: string): void =>
     recordDispatch(ctx, {
       // The log's `document_id` is a foreign key to A10's `document`, which an order is not: the row names the order
@@ -371,27 +449,28 @@ export function sendSalesOrder(
       channel: 'smtp',
       locale: r0.locale,
       subjectResolved: subject,
-      bodyResolved: '',
+      bodyResolved: body,
       defaulted: true,
       outcome,
       ...(degradeReason !== undefined ? { degradeReason } : {}),
     });
   // The send's own records, in one unit with its memoised result: what was sent, to whom, and the log row.
-  const land = (to: string, artifactDocumentId: string): Result => {
-    const record = (): Result => {
+  const paper: MailedPaper = {
+    verb: 'sales_order_send',
+    paperId: r0.orderId,
+    scopedKey,
+    record: ({ to, artifactDocumentId }) => {
       ctx.store.db
         .prepare('UPDATE sales_order SET confirmation_sent_at = ?, confirmation_sent_to = ? WHERE workspace_id = ? AND id = ?')
         .run(ctx.clock.now(), to, ctx.workspaceId, r0.orderId);
       log('sent', to);
       return ok({ salesOrder: { id: r0.orderId, number: r0.number }, transmitted: true, sentTo: to, artifactDocumentId, sentOrderId: r0.orderId });
-    };
-    if (scopedKey !== undefined) return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'sales_order_send', record);
-    return ctx.store.tx(record);
+    },
   };
   // D235 re-critic MINOR 2: the mail left under this key but its records did not land. Land them, mail nothing,
   // BEFORE every guard about sending or the order's state (the send_invoice reconciliation): the guards judge a send,
   // this one is done.
-  if (priorAttempt?.phase === 'transmitted' && priorAttempt.artifactDocumentId !== undefined) return land(priorAttempt.to, priorAttempt.artifactDocumentId);
+  if (priorAttempt?.phase === 'transmitted') return landMail(ctx, paper);
   const r = renderBody(ctx, input.salesOrderId);
   if (!isRendered(r)) return { ...r, transmitted: false };
   if (r.status === 'draft') return err('invalid_transition', { salesOrderId: r.orderId, status: r.status, reason: 'confirm the order before sending its Auftragsbestätigung', transmitted: false });
@@ -439,11 +518,10 @@ export function sendSalesOrder(
     pdfBase64 = b64;
   }
   const to = email;
-  // D235 critic m1: the intent is committed before the transport (the send_invoice pattern).
-  const sent = sendWithAttempt(ctx, 'sales_order_send', scopedKey, to, () => relay.send({ to, subject, pdfBase64 }), filed.artifactDocumentId);
-  if (!sent.ok) {
-    log('failed', to, sent.reason);
-    return err('email_send_failed', { salesOrderId: r.orderId, transmitted: false, reason: sent.reason });
-  }
-  return land(to, filed.artifactDocumentId);
+  // D235 critic m1: the paper is claimed before the transport (`sendAttempt.ts`).
+  const mailed = mailPaper(ctx, paper, { to, artifactDocumentId: filed.artifactDocumentId }, () => relay.send({ to, subject, body, pdfBase64 }));
+  if (mailed.state === 'open') return err(mailed.error, { salesOrderId: r.orderId, email: to, transmitted: false });
+  if (mailed.state === 'mailed') return mailed.answer;
+  log('failed', to, mailed.reason);
+  return err('email_send_failed', { salesOrderId: r.orderId, transmitted: false, reason: mailed.reason });
 }

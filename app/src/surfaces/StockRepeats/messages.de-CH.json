@@ -1,0 +1,255 @@
+{
+  "nav": {
+    "stockRepeats": "Wiederholungen"
+  },
+  "help": {
+    "StockRepeats": {
+      "title": "Wiederholungen",
+      "body": "Bewegungen im Lager, die immer wieder vorkommen, legst du hier einmal an: was sich bewegt, an welchem Lagerort und in welchem Rhythmus.\n\nTILL zeigt die fälligen Tage. Am Tag selbst prüfst du Menge und Charge und buchst, oder du lässt den Tag mit einem Grund aus. Von allein bucht hier nichts.\n\nEinen gebuchten Tag nimmst du zurück, solange die Ware noch dort liegt. Das ergibt eine Gegenbewegung, der alte Eintrag bleibt stehen.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  },
+  "stockRepeats": {
+    "title": "Wiederholungen",
+    "search": "Suchen",
+    "new": "Neue Wiederholung",
+    "noWorkspace": "Öffne einen Workspace, um Wiederholungen zu sehen.",
+    "caption": {
+      "due_days": "Fällige Tage",
+      "per_repeat": "Wiederholungen",
+      "week_plan": "Wochenplan"
+    },
+    "col": {
+      "day": "Tag",
+      "repeat": "Wiederholung",
+      "kind": "Bewegung",
+      "due": "Fällig",
+      "rhythm": "Rhythmus",
+      "next": "Nächster Tag",
+      "item": "Artikel",
+      "book": "Buchen",
+      "week": "KW {n}",
+      "place": "Lagerort",
+      "lot": "Charge",
+      "there": "Liegt dort",
+      "planned": "Geplant"
+    },
+    "group": {
+      "due": "Fällig",
+      "next": "Kommt",
+      "done": "Erledigt",
+      "of": "{shown} von {total}"
+    },
+    "kind": {
+      "issue": "Abgang",
+      "receipt": "Zugang",
+      "transfer": "Umlagerung"
+    },
+    "place": {
+      "transfer": "{from} nach {to}"
+    },
+    "when": {
+      "today": "heute",
+      "since1": "seit 1 Tag",
+      "since": "seit {n} Tagen",
+      "tomorrow": "morgen",
+      "in": "in {n} Tagen",
+      "booked": "gebucht",
+      "skipped": "ausgelassen",
+      "closed": "beendet",
+      "dueCount": "{n} fällig"
+    },
+    "rhythm": {
+      "day1": "jeden Tag",
+      "day": "alle {n} Tage",
+      "week1": "jeden {weekday}",
+      "week": "alle {n} Wochen am {weekday}",
+      "month1": "jeden Monat am {day}.",
+      "month": "alle {n} Monate am {day}."
+    },
+    "weekday": {
+      "0": "Sonntag",
+      "1": "Montag",
+      "2": "Dienstag",
+      "3": "Mittwoch",
+      "4": "Donnerstag",
+      "5": "Freitag",
+      "6": "Samstag"
+    },
+    "open": {
+      "day": "{name} vom {date}",
+      "repeat": "Tage von {name}"
+    },
+    "day": {
+      "planned": "geplant {qty}",
+      "cost": "zu {amount} je {unit}",
+      "costPlain": "zu {amount}",
+      "qty": "Menge {item}",
+      "lot": "Charge {item}",
+      "lotPick": "Charge wählen",
+      "secondLot": "Zweite Charge",
+      "date": "Datum",
+      "book": "Buchen",
+      "skip": "Auslassen",
+      "takeBack": "Zurücknehmen",
+      "offerAgain": "Wieder anbieten",
+      "edit": "Wiederholung ändern",
+      "bookedOn": "Gebucht auf {date}",
+      "skippedWhy": "Ausgelassen: {reason}",
+      "noRight": "Dafür brauchst du das Recht «Stammdaten verwalten»",
+      "qtyWrong": "Nur ganze Zahlen",
+      "nothing": "Nichts zu buchen: Menge eingeben oder den Tag auslassen",
+      "shortBack": "Zurücknehmen geht erst, wenn {requested} {item} dort liegen. {at} sind es {available}.",
+      "take": "{available} liegen dort, übernehmen",
+      "locked": "{month} ist abgeschlossen, {date} nehmen",
+      "lotNeeded": "Charge fehlt",
+      "serialNeeded": "Dieser Artikel hat Seriennummern. Buche ihn unter Bewegungen.",
+      "byHand": "Dieser Tag wurde von Hand korrigiert und lässt sich hier nicht zurücknehmen.",
+      "said": {
+        "booked": "{name}, {date}: gebucht",
+        "skipped": "{name}, {date}: ausgelassen",
+        "back": "{name}, {date}: zurückgenommen",
+        "again": "{name}, {date}: wieder angeboten",
+        "cancelled": "{name} storniert, {qty} zurück {place}"
+      },
+      "afterBack": "Am {date} zurückgenommen, {date} nehmen",
+      "undoShort": "Am Lagerort liegen nur noch {available}.",
+      "refused": {
+        "booked": "Nicht gebucht: {name}, {date}. {why}",
+        "back": "Nicht zurückgenommen: {name}, {date}. {why}",
+        "skipped": "Nicht ausgelassen: {name}, {date}. {why}",
+        "again": "Nicht wieder angeboten: {name}, {date}. {why}",
+        "declined": "Nicht abgelehnt: {name}, {date}. {why}"
+      },
+      "already": "Dieser Tag ist bereits gebucht.",
+      "skippedPlain": "Ausgelassen",
+      "thereAndPlanned": "{there} dort, {planned} geplant",
+      "lotLine": "{number}, {qty}",
+      "lotUntil": "{number}, {qty}, bis {date}",
+      "take1": "{available} liegt dort, übernehmen",
+      "takeLot": "{available} liegen dort, aus dieser Charge übernehmen",
+      "takeLot1": "{available} liegt dort, aus dieser Charge übernehmen",
+      "in": "Im {place}",
+      "at": "Am Lagerort {place}",
+      "backIn": "im {place}",
+      "backAt": "am Lagerort {place}",
+      "goneShow": "Abgänge zeigen",
+      "goneHide": "Abgänge ausblenden",
+      "goneMore": "{n} weitere",
+      "note": "Lieferschein {number}",
+      "move": "Lagerbewegung",
+      "cancel": "Stornieren",
+      "cancelTitle": "Lieferschein {number} stornieren",
+      "noRightCancel": "Dafür brauchst du das Recht «Buchungen stornieren»",
+      "noRightSales": "Dafür brauchst du das Recht «Belege ausstellen»",
+      "noRightDecide": "Dir fehlt das Recht, Vorschläge des Agenten freizugeben.",
+      "proposed": "Vorschlag vom Agenten: {reason}",
+      "proposedPlain": "Vorschlag vom Agenten",
+      "proposedOn": "Vorschlag vom Agenten, auf {date}: {reason}",
+      "proposedOnPlain": "Vorschlag vom Agenten, auf {date}",
+      "decline": "Ablehnen",
+      "accept": "Annehmen und buchen",
+      "plannedAfter": "{qty} geplant"
+    },
+    "moves": "Bewegungen zeigen",
+    "form": {
+      "titleNew": "Neue Wiederholung",
+      "title": "Wiederholung",
+      "close": "Schliessen",
+      "name": "Name",
+      "kind": "Bewegung",
+      "place": "Lagerort",
+      "to": "Nach",
+      "every": "Alle",
+      "unit": "Einheit des Rhythmus",
+      "unitWord": {
+        "day": "Tag",
+        "week": "Woche",
+        "month": "Monat"
+      },
+      "unitWords": {
+        "day": "Tage",
+        "week": "Wochen",
+        "month": "Monate"
+      },
+      "from": "Ab",
+      "until": "Bis",
+      "noEnd": "Ohne Ende",
+      "items": "Artikel",
+      "addItem": "Artikel hinzufügen",
+      "removeItem": "{item} entfernen",
+      "qty": "Menge {item}",
+      "cost": "Einstandspreis {item} in CHF",
+      "missing": "Es fehlt: {what}",
+      "missingName": "Name",
+      "missingPlace": "Lagerort",
+      "missingTo": "Ziel",
+      "missingItems": "Artikel",
+      "missingQty": "Menge",
+      "stored": "Gespeichert",
+      "more": "Weitere Aktionen",
+      "end": "Wiederholung beenden",
+      "reopen": "Wieder öffnen",
+      "movedStart": "Bis {date} ist gebucht. Der neue Rhythmus beginnt danach.",
+      "said": {
+        "new": "Erfasst: {name}",
+        "ended": "{name}: beendet",
+        "reopened": "{name}: wieder offen"
+      },
+      "missingEvery": "Rhythmus",
+      "missingStart": "Ab",
+      "refused": {
+        "save": "Nicht gespeichert: {name}. {why}",
+        "end": "Nicht beendet: {name}. {why}",
+        "reopen": "Nicht wieder geöffnet: {name}. {why}"
+      },
+      "unsendable": "Nicht gespeichert: {name}. Es fehlt: {what}",
+      "open": "Öffnen",
+      "missingCost": "Einstandspreis",
+      "placeFrom": "Von",
+      "namePlaceholder": "Zum Beispiel Nachschub",
+      "startBooked": "Bis {date} ist gebucht, {next} nehmen"
+    },
+    "empty": {
+      "title": "Noch keine Wiederholung"
+    },
+    "off": {
+      "title": "Wiederkehrende Lagerbewegungen sind aus",
+      "action": "Einschalten",
+      "noRight": "Dir fehlt das Recht, Einstellungen zu ändern."
+    },
+    "plan": {
+      "earlier": "Frühere Wochen",
+      "later": "Spätere Wochen",
+      "range": "{from} – {to}",
+      "dayDue": "{date}, fällig",
+      "dayNext": "{date}, kommt",
+      "dayBooked": "{date}, gebucht",
+      "daySkipped": "{date}, ausgelassen",
+      "today": "Heute",
+      "dayTitle": "{weekday}, {date}"
+    },
+    "errors": {
+      "stock_repeat_booked": "Bis {on} ist gebucht. Ein anderer Rhythmus kann erst danach beginnen.",
+      "stock_repeat_not_due": "Dieser Tag kommt erst. Nenne das Datum, auf das du buchst.",
+      "item_not_stockable": "Dieser Artikel wird nicht am Lager geführt.",
+      "invalid_qty": "Die Menge muss eine ganze Zahl über 0 sein.",
+      "invalid_transition": "Das geht in diesem Zustand nicht mehr. Lade die Seite neu.",
+      "value_changed": "Inzwischen geändert. Hier steht jetzt, was gespeichert ist."
+    },
+    "waiting": "Wiederholungen werden geladen",
+    "gear": {
+      "view": "Ansicht",
+      "done": "Erledigte",
+      "on": "Wiederkehrende Lagerbewegungen",
+      "off": "Aus",
+      "onWord": "Ein"
+    },
+    "none": {
+      "title": "Nichts gefunden",
+      "filter": "Filter löschen",
+      "search": "Suche schliessen"
+    }
+  }
+}

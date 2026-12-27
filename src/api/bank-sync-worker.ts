@@ -28,6 +28,8 @@ import { systemIdGen } from '../core/ids.js';
 import { err } from '../core/result.js';
 import type { Result } from '../core/result.js';
 import { getAction, type ApiDeps, type ActionInput } from './registry.js';
+import { hostOrigin, parseOriginRecord, retireOrigin } from '../core/origin.js';
+import type { DispatchOrigin } from '../core/origin.js';
 import { buildEbicsPorts, type EbicsRuntimeRecipe, type HostEbicsPorts } from './host-runtime.js';
 import { checkBankActivation, setSyncLeaseHolder } from '../core/banking/ebics/index.js';
 import { makeContext } from '../core/context.js';
@@ -49,6 +51,8 @@ export interface BankSyncJob {
   input: ActionInput;
   /** The calling session's identity, re-seated here so A24 and the audit trail name the same actor. */
   actor: string;
+  /** G24 K6b: the origin of the request that queued the job, serialised; the worker re-mints it (never a new one). */
+  origin?: Record<string, string>;
   subject?: string;
   identitySource?: string;
   /** Build the live wire as the boot path did. Absent: no transport (the honest degrade). */
@@ -130,6 +134,9 @@ export async function runBankSyncJob(job: BankSyncJob): Promise<Result> {
     if (e instanceof BookUpgradeRefusedError) return err('sync_worker_failed', { action: kind, stage: 'open', reason: e.code, message: e.message });
     throw e;
   }
+  // G24 K6b: the carried origin lives for the job's run and is retired when the job ends (critic K6B-L3), though the
+  // request that queued it may have ended first (the spec's one stated exception to "live only for its act").
+  let carried: DispatchOrigin | undefined;
   try {
     if (kind === 'activation_check') return runActivationCheck(store, job, ports);
     if (action === undefined) return err('unknown_action', { action: 'bank_sync' });
@@ -138,15 +145,19 @@ export async function runBankSyncJob(job: BankSyncJob): Promise<Result> {
       clock: systemClock,
       ids: systemIdGen,
       actor: job.actor,
+      // G24 K6b (round 8 LOW): the carried origin, re-minted from the job; a job without one is the host's.
+      origin: parseOriginRecord(job.origin) ?? hostOrigin(),
       diagnostics: makeDiagnosticsPort(),
       ...(job.subject !== undefined ? { subject: job.subject } : {}),
       ...(job.identitySource !== undefined ? { identitySource: job.identitySource as ApiDeps['identitySource'] } : {}),
       ...(ports.ebicsTransport !== undefined ? { ebicsTransport: ports.ebicsTransport } : {}),
       ...(ports.ebicsKeystore !== undefined ? { ebicsKeystore: ports.ebicsKeystore } : {}),
     };
+    carried = deps.origin;
     // `run`, never `runAsync`: this IS the off-thread run, and `deps` carries no runner.
     return action.run(deps, job.input);
   } finally {
+    if (carried !== undefined) retireOrigin(carried);
     store.close();
   }
 }

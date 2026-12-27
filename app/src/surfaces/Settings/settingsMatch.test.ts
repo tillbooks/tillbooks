@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { SettingsIndexEntry } from '../../lib/settings-index';
-import { matchSettings, wordMatches } from './settingsMatch';
+import { matchSettings, pageReason, wordMatches } from './settingsMatch';
 
 function entry(id: string, label: string, over: Partial<SettingsIndexEntry> = {}): SettingsIndexEntry {
   return {
@@ -53,6 +53,27 @@ const INDEX: SettingsIndexEntry[] = [
 const placeWords = (e: SettingsIndexEntry): string[] => [PLACE[e.id] ?? 'Buchhaltung und MWST'];
 
 describe('matchSettings (D260 fix round, defect 1)', () => {
+  it('finds a page by what a person does there, a setting only by its own words', () => {
+    const list = [
+      ...INDEX,
+      entry('operations', 'Betrieb', { kind: 'page', subgroup: '', keywords: ['Sicherung', 'Backup', 'backup'], route: '/operations' }),
+      entry('x.backup', 'Anlass', { keywords: ['Sicherung', 'Backup'] }),
+    ];
+    for (const word of ['Sicherung', 'sicher', 'backup']) {
+      expect(matchSettings(list, word, { typos: true, placeWords }).map((e) => e.id), word).toEqual(['operations']);
+    }
+  });
+
+  it('says which word found a page whose name does not say it', () => {
+    const page = entry('operations', 'Betrieb', { kind: 'page', keywords: ['Sync', 'Sicherung', 'backup'], route: '/operations' });
+    expect(pageReason(page, 'sicher', { typos: true })).toBe('Sicherung');
+    expect(pageReason(page, 'Backup', { typos: true })).toBe('backup');
+    expect(pageReason(page, 'betrieb', { typos: true })).toBeNull();
+    // An earlier keyword one typo away never names itself over a later exact one.
+    expect(pageReason(entry('firm', 'Firma', { kind: 'page', keywords: ['Mandat', 'Mandant'], route: '/firm' }), 'mandant', { typos: true })).toBe('Mandant');
+    expect(pageReason(entry('x', 'Anlass', { keywords: ['Sicherung'] }), 'sicherung', { typos: true })).toBeNull();
+  });
+
   it('"beleg" finds only rows whose label, group or topic holds Beleg', () => {
     const ids = matchSettings(INDEX, 'beleg', { typos: true, placeWords }).map((e) => e.label);
     expect(ids).toHaveLength(10);

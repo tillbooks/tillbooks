@@ -18,7 +18,7 @@
  *      for its kind of business (E7b).
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
@@ -30,6 +30,7 @@ import { PrefsProvider, PrefsStore, type PrefValue } from '../../lib/prefs';
 import { Einrichten } from './Einrichten';
 import { EinrichtenRow } from './EinrichtenRow';
 import type { SetupStatusView, StepView } from './model';
+import listAccounts from '../Accounts/list-accounts.fixture.json';
 
 type Call = { action: string; input: Record<string, unknown> };
 
@@ -156,6 +157,20 @@ const areaRow = (id: string) => document.querySelector(`[data-area="${id}"]`) as
 const stepRow = (id: string) => document.querySelector(`[data-step="${id}"]`) as HTMLElement;
 
 describe('Einrichten', () => {
+  it('start-1: refused, it shows the padlock and no red banner; any other failure keeps the banner', async () => {
+    const refusing = (error: string, status: number): TillClient =>
+      new TillClient(async (action) =>
+        action === 'setup_status' ? ({ status, body: { ok: false, error, capability: 'read_master_data' } } as unknown as RestResponse) : ({ status: 200, body: { ok: true } } as RestResponse),
+      );
+    const first = renderPage(<Einrichten />, refusing('permission_denied', 403));
+    expect(await screen.findByRole('heading', { name: 'No access' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    first.unmount();
+    renderPage(<Einrichten />, refusing('invalid_input', 422));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'No access' })).toBeNull();
+  });
+
   it('E1: Das geht is one line, ready first, a missing outcome with its bare count; it folds', async () => {
     renderPage(<Einrichten />, makeClient(statusFixture()));
     const strip = await screen.findByRole('region', { name: /What works/ });
@@ -237,6 +252,164 @@ describe('Einrichten', () => {
     expect(document.querySelector('.ein-asked-pill')?.textContent).toContain('1 question');
     await userEvent.click(within(stepRow('F2')).getByRole('button', { name: 'Later' }));
     expect(within(stepRow('F2')).queryByText('Where is the office?')).toBeNull();
+  });
+
+  const theirs = { street: 'Hafenweg', buildingNo: '1', zip: '4057', town: 'Basel', country: 'CH' };
+  const settled = () => act(() => new Promise((done) => setTimeout(done, 650)));
+  /** F2 open with Liechtenstein stored; the first address sent is refused because somebody stored theirs. */
+  async function f2(sent: Record<string, unknown>[], refusals = 1) {
+    const base = statusFixture();
+    const named = ['street', 'buildingNo', 'zip', 'town'].map((field) => ({ field, label: tx(field, field), ask: tx(field, field) }));
+    const status = statusFixture({
+      steps: base.steps.map((s) => (s.id === 'F2' ? { ...s, kind: 'fields' as const, fields: named, values: { country: 'LI' }, addressVersion: 'v1' } : s)),
+      asked: [{ taskId: 't1', stepId: 'F2', title: 'Where?', status: 'open', assigneeUserId: 'u1', createdByUserId: 'agent', createdAt: '2026-12-02T08:00:00Z' }],
+    });
+    const client = new TillClient(async (action, input) => {
+      if (action === 'setup_status') return { status: 200, body: { ok: true, ...status } } as RestResponse;
+      if (action !== 'set_creditor_profile') return { status: 200, body: { ok: true } } as RestResponse;
+      sent.push(input);
+      return sent.length <= refusals
+        ? ({ status: 409, body: { ok: false, error: 'address_changed_since', current: { address: theirs, version: `v${sent.length + 1}`, at: null, by: null } } } as unknown as RestResponse)
+        : ({ status: 200, body: { ok: true, addressVersion: 'v9' } } as RestResponse);
+    });
+    renderPage(<Einrichten />, client);
+    await screen.findByRole('region', { name: /What works/ });
+    const row = within(stepRow('F2'));
+    for (const [field, value] of [['street', 'Seegasse'], ['buildingNo', '2'], ['zip', '9490'], ['town', 'Vaduz']] as const) await userEvent.type(row.getByLabelText(field), value);
+    return row;
+  }
+
+  it('F2 sends the address against the version it showed; one stored meanwhile stands whole beside it, and only a choice goes on', async () => {
+    const sent: Record<string, unknown>[] = [];
+    const row = await f2(sent, 2);
+    expect(row.getByRole('combobox', { name: 'Country' })).toHaveTextContent('Liechtenstein');
+    await userEvent.dblClick(row.getByRole('button', { name: 'Save' }));
+    const mine = { street: 'Seegasse', buildingNo: '2', zip: '9490', town: 'Vaduz', country: 'LI' };
+    expect(await row.findByText('Hafenweg 1, 4057 Basel, Switzerland')).toBeInTheDocument();
+    expect(row.getByText('Seegasse 2, 9490 Vaduz, Liechtenstein')).toBeInTheDocument();
+    expect(row.getByLabelText('street')).toHaveValue('Seegasse');
+    // Neither Enter in a field nor a press on its way chooses.
+    await userEvent.type(row.getByLabelText('town'), '{Enter}');
+    await userEvent.click(row.getByRole('button', { name: 'Take yours' }));
+    expect(sent).toMatchObject([{ address: mine, seen: 'v1' }]);
+    await settled();
+    await userEvent.click(row.getByRole('button', { name: 'Take yours' }));
+    expect(sent[1]).toMatchObject({ address: mine, seen: 'v2' });
+    // Refused again: a new question, which has to stand for a moment of its own.
+    await userEvent.click(row.getByRole('button', { name: 'Take yours' }));
+    expect(sent).toHaveLength(2);
+    await settled();
+    await userEvent.click(row.getByRole('button', { name: 'Take yours' }));
+    expect(sent[2]).toMatchObject({ address: mine, seen: 'v3' });
+    await userEvent.click(await row.findByRole('button', { name: 'Save' }));
+    expect(sent[3]).toMatchObject({ address: mine, seen: 'v9' });
+  });
+
+  it('F2 names the part that is missing and sends nothing', async () => {
+    const sent: Record<string, unknown>[] = [];
+    const row = await f2(sent, 0);
+    await userEvent.clear(row.getByLabelText('buildingNo'));
+    await userEvent.clear(row.getByLabelText('town'));
+    await userEvent.click(row.getByRole('button', { name: 'Save' }));
+    expect(row.getByRole('alert')).toHaveTextContent('still missing: Town');
+    expect(sent).toEqual([]);
+    // A house number may be missing, it is not asked for again.
+    await userEvent.type(row.getByLabelText('town'), 'Vaduz');
+    await userEvent.click(row.getByRole('button', { name: 'Save' }));
+    expect(sent).toHaveLength(1);
+    expect(row.queryByRole('alert')).toBeNull();
+  });
+
+  it('F2: the stored one can be left, and nothing is sent', async () => {
+    const sent: Record<string, unknown>[] = [];
+    const row = await f2(sent);
+    await userEvent.click(row.getByRole('button', { name: 'Save' }));
+    await row.findByText('Hafenweg 1, 4057 Basel, Switzerland');
+    await settled();
+    await userEvent.click(row.getByRole('button', { name: 'Keep the saved one' }));
+    expect(row.getByLabelText('street')).toHaveValue('Hafenweg');
+    expect(sent).toHaveLength(1);
+  });
+
+  describe('E2f: the Bankkonto step', () => {
+    const field = (id: string, en: string) => ({ field: id, label: tx(en, en), ask: tx(en, en) });
+    const bank = (values: Record<string, string>) => {
+      const base = statusFixture();
+      return statusFixture({
+        steps: base.steps.map((s) =>
+          s.id === 'F2' ? step('Z1', 'firma', 'Bank account', 'open', { kind: 'fields', values, fields: [field('name', 'Name'), field('iban', 'IBAN'), field('ledgerAccountId', 'Linked account')] }) : s,
+        ),
+        next: 'Z1',
+      });
+    };
+    const chart = (number: string, id: string) => ({ ...listAccounts.accounts.find((a) => a.number === number), id });
+    const client = (status: SetupStatusView, calls: Call[]) =>
+      new TillClient(async (action, input) => {
+        calls.push({ action, input: input as Record<string, unknown> });
+        if (action === 'setup_status') return { status: 200, body: { ok: true, ...status } } as RestResponse;
+        if (action === 'list_accounts')
+          return { status: 200, body: { ok: true, accounts: [chart('1020', 'a1020'), { ...chart('1020', 'a1021'), number: '1021', name: 'Sparkonto' }, chart('1100', 'a1100')] } } as RestResponse;
+        if (action === 'list_money_accounts') return { status: 200, body: { ok: true, rule: 'registered', accounts: [] } } as RestResponse;
+        return { status: 200, body: { ok: true, bankAccountId: 'b1' } } as RestResponse;
+      });
+    const open = async () => {
+      await screen.findByRole('region', { name: /What works/ });
+      await userEvent.click(within(stepRow('Z1')).getByRole('button', { name: /^Bank account/ }));
+      return within(stepRow('Z1')).findByRole('combobox', { name: 'Linked account' });
+    };
+    const typeIn = async () => {
+      await userEvent.type(within(stepRow('Z1')).getByLabelText('Name'), 'Geschäftskonto');
+      await userEvent.type(within(stepRow('Z1')).getByLabelText('IBAN'), 'CH9300762011623852957');
+    };
+
+    it('shows the proposed account filled, offers the money accounts only, and saves the one picked', async () => {
+      const calls: Call[] = [];
+      renderPage(<Einrichten />, client(bank({ ledgerAccountId: 'a1020' }), calls));
+      const picker = await open();
+      expect(picker).toHaveTextContent('1020 Bankkonto');
+      await userEvent.click(picker);
+      expect(screen.queryByRole('option', { name: /1100/ })).toBeNull();
+      await userEvent.click(screen.getByRole('option', { name: /1021 Sparkonto/ }));
+      await typeIn();
+      await userEvent.click(within(stepRow('Z1')).getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(calls.find((c) => c.action === 'create_bank_account')?.input).toMatchObject({ name: 'Geschäftskonto', ledgerAccountId: 'a1021' }));
+      // Empty for the next one: a second click would only answer "this IBAN exists".
+      await waitFor(() => expect(within(stepRow('Z1')).getByLabelText('IBAN')).toHaveValue(''));
+    });
+
+    it('without a proposal it asks for the account before the engine is called', async () => {
+      const calls: Call[] = [];
+      renderPage(<Einrichten />, client(bank({}), calls));
+      expect(await open()).toHaveTextContent(/pick|choose|select/i);
+      await typeIn();
+      await userEvent.click(within(stepRow('Z1')).getByRole('button', { name: 'Save' }));
+      expect(await within(stepRow('Z1')).findByRole('alert')).toBeInTheDocument();
+      expect(calls.some((c) => c.action === 'create_bank_account')).toBe(false);
+    });
+  });
+
+  it.each([
+    ['F2', 'set_creditor_profile', { error: 'invalid_postcode', field: 'address.zip', zip: '800', country: 'CH' }, 'A postcode in Switzerland and Liechtenstein has four digits.'],
+    ['F3', 'update_company_profile', { error: 'invalid_uid', reason: 'check_digit' }, 'The last digit of the number does not fit the first eight'],
+    ['F3', 'update_company_profile', { error: 'invalid_uid' }, 'A UID reads CHE-000.000.000.'],
+  ] as const)('E2f: %s says in words why %s refused %o', async (id, verb, refusal, words) => {
+    const fields = (id === 'F2' ? ['street', 'buildingNo', 'zip', 'town'] : ['uid']).map((field) => ({ field, label: tx(field, field), ask: tx(field, field) }));
+    const base = statusFixture();
+    const status = statusFixture({
+      steps: [...base.steps.filter((s) => s.id !== id), step(id, 'firma', 'Step', 'open', { kind: 'fields', fields, values: { country: 'CH' } } as Partial<StepView>)],
+      asked: [{ taskId: 't1', stepId: id, title: 'Where?', status: 'open', assigneeUserId: 'u1', createdByUserId: 'agent', createdAt: '2026-12-02T08:00:00Z' }],
+    } as Partial<SetupStatusView>);
+    renderPage(
+      <Einrichten />,
+      new TillClient(async (action) =>
+        (action === 'setup_status' ? { status: 200, body: { ok: true, ...status } } : action === verb ? { status: 422, body: { ok: false, ...refusal } } : { status: 200, body: { ok: true } }) as RestResponse,
+      ),
+    );
+    await screen.findByRole('region', { name: /What works/ });
+    const row = within(stepRow(id));
+    for (const { field } of fields) await userEvent.type(row.getByLabelText(field), '800');
+    await userEvent.click(row.getByRole('button', { name: 'Save' }));
+    expect(await row.findByRole('alert')).toHaveTextContent(words);
   });
 
   it('E3: the agent answers are one marked proposal, confirmed with one click', async () => {

@@ -165,7 +165,8 @@ test('F7 restore_backup carries NO dial rows into the new tenant: a restored wor
 
   const backup = rest(deps, 'create_backup', { workspaceId, idempotencyKey: 'bf-b' });
   assert.equal(backup.ok, true, JSON.stringify(backup));
-  const restored = rest(deps, 'restore_backup', {
+  // The person restores: a copy of a book on this install is a person's act (clause 5), never the agent seat's.
+  const restored = rest(human, 'restore_backup', {
     source: backup.artifactRef,
     newWorkspaceName: 'Kopie',
     confirmed: true,

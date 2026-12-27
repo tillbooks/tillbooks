@@ -27,11 +27,13 @@
 import { useEffect, useState } from 'react';
 
 import { useT, formatDate } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { FileDrop } from '../../components/FileDrop';
-import { ErrorBanner, refusalText } from '../../components/states';
+import { ErrorBanner, hasMessage, refusalText } from '../../components/states';
 import { Field } from '../../components/Field';
 import { LockGlyph, PendingGlyph, VersionsGlyph } from './glyphs';
+import { ConfirmDialog } from '../Accounts/ConfirmDialog';
 import { SignSection, type SignSectionProps } from './SignSection';
 import { formatBytes, type StoredFile } from './model';
 import type { Err } from '../../lib/client';
@@ -59,6 +61,9 @@ export interface FileDrawerProps {
   sign: SignSectionProps;
 }
 
+/** What a file hangs on, in words: the names this page keeps, else those of the audit list. */
+export const entityKindKey = (kind: string): string => (hasMessage(`files.entityKind.${kind}`) ? `files.entityKind.${kind}` : `audit.entityKind.${kind}`);
+
 export function FileDrawer({
   file,
   onClose,
@@ -76,6 +81,7 @@ export function FileDrawer({
   sign,
 }: FileDrawerProps) {
   const t = useT();
+  const [deleting, setDeleting] = useState(false);
   const [tagDraft, setTagDraft] = useState(file.tags.join(', '));
   const [retentionDraft, setRetentionDraft] = useState(file.retentionUntil ?? '');
 
@@ -122,7 +128,7 @@ export function FileDrawer({
           // timezone must not be the thing that decides whether a statutory period has run.
           disabled={file.retentionLocked}
           title={file.retentionLocked ? t('files.error.retention_locked') : undefined}
-          onClick={() => onDelete(file.id)}
+          onClick={() => setDeleting(true)}
         >
           {t('files.action.delete')}
         </button>
@@ -141,10 +147,11 @@ export function FileDrawer({
   );
 
   return (
+    <>
     <DetailDrawer
       open
       onClose={onClose}
-      title={file.title}
+      title={file.title || t('belegPreview.unnamed')}
       closeLabel={t('files.action.close')}
       headerExtra={headerExtra}
       footer={footer}
@@ -199,7 +206,7 @@ export function FileDrawer({
 
         <dl className="files-meta">
           <dt>{t('files.field.filename')}</dt>
-          <dd>{file.filename}</dd>
+          <dd>{file.filename || t('belegPreview.unnamed')}</dd>
           <dt>{t('files.field.size')}</dt>
           <dd className="files-num">{formatBytes(file.bytes)}</dd>
           <dt>{t('files.field.version')}</dt>
@@ -213,7 +220,7 @@ export function FileDrawer({
           {file.entityKind !== null && (
             <>
               <dt>{t('files.field.linkedTo')}</dt>
-              <dd>{t(`files.entityKind.${file.entityKind}`)}</dd>
+              <dd>{t(entityKindKey(file.entityKind))}</dd>
             </>
           )}
         </dl>
@@ -279,13 +286,7 @@ export function FileDrawer({
           {canAdmin ? (
             <div className="files-field files-field--act">
               <Field label={t('files.retention.editHint')}>
-                <input
-                  id="files-retention"
-                  type="date"
-                  className="field"
-                  value={retentionDraft}
-                  onChange={(event) => setRetentionDraft(event.target.value)}
-                />
+                <DateField draft id="files-retention" value={retentionDraft || null} onChange={(iso) => setRetentionDraft(iso ?? '')} />
               </Field>
               <button
                 type="button"
@@ -342,5 +343,17 @@ export function FileDrawer({
         )}
       </div>
     </DetailDrawer>
+    {deleting && (
+      <ConfirmDialog
+        message={t('files.delete.ask', { title: file.title || t('belegPreview.unnamed') })}
+        confirmLabel={t('files.action.delete')}
+        onCancel={() => setDeleting(false)}
+        onConfirm={() => {
+          setDeleting(false);
+          onDelete(file.id);
+        }}
+      />
+    )}
+    </>
   );
 }

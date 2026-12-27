@@ -14,6 +14,7 @@ import { IconButton } from '../../components/IconButton';
 import type { BankInboxLine, DraftTarget, IgnoreReason } from './model';
 import { accountDraft } from './model';
 import type { Lookups } from './lookups';
+import { privateAccountOf } from './lookups';
 import { useIgnoreDefaultReasonState } from './useIgnoreDefaultReason';
 
 export interface IgnoreFormProps {
@@ -29,13 +30,6 @@ export interface IgnoreFormProps {
   onCancel: () => void;
 }
 
-/**
- * Where a private payment from the business account goes: the shareholder's current account (2261,
- * "Kontokorrent Gesellschafter", in a GmbH chart that carries it), else the owner's Privatkonto (2850,
- * seeded in the KMU chart). 2260 is NOT a candidate: the seed uses it for payables to employees.
- */
-const PRIVATE_ACCOUNTS = ['2261', '2850'];
-
 export function IgnoreForm({ line, lookups, busy, canPost, initialReason, onIgnore, onBookInstead, onCancel }: IgnoreFormProps) {
   const t = useT();
   const baseId = useId();
@@ -45,7 +39,7 @@ export function IgnoreForm({ line, lookups, busy, canPost, initialReason, onIgno
   const ready = initialReason !== undefined || defaultReason.ready;
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState('');
-  const privateAccount = PRIVATE_ACCOUNTS.map((n) => lookups.chartByNumber.get(n)).find((a) => a !== undefined);
+  const privateAccount = privateAccountOf(lookups);
 
   return (
     <form

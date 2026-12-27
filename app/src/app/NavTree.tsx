@@ -58,6 +58,7 @@ import {
 } from './nav';
 import { NavIcon } from './nav-icons';
 import { useRail, useRailOptional } from './nav-prefs';
+import { LockMark } from './LockMark';
 import { AgentBadge, AttentionBadge, SlotBoundary, attentionBadgeName, useGroupCount, useRouteCount, type AttentionBadgeState } from './chrome';
 import { useKeyboardOptional } from './keyboard';
 import { MenuCustomiser, MenuUndoToast } from './MenuCustomiser';
@@ -233,7 +234,7 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
   // D201: the node whose overview page is open; its header carries the mark.
   const openArea = areaNavIdOf(pathname);
   const treeRef = useRef<HTMLDivElement | null>(null);
-  const { rail, active, expansion, favourites, look, sections } = useRail();
+  const { rail, active, expansion, favourites, look, sections, locked, showLocked } = useRail();
   const favouriteListOpen = favouriteCountOnlyInList(look, sections);
   const { isExpanded, toggle } = expansion;
   const { isFavourite, toggleFavourite } = favourites;
@@ -439,6 +440,7 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
         aria-current={lit ? 'page' : undefined}
         aria-selected={lit}
         aria-labelledby={labelId}
+        aria-description={showLocked && locked.has(item.navId) ? t('states.permission.title') : undefined}
         tabIndex={tabIndexFor(item.navId)}
         data-tree-navid={item.navId}
         data-tree-key={item.navId}
@@ -474,6 +476,7 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
           </SlotBoundary>
         )}
         {item.path !== '/attention' && item.path !== '/agent' && !(pinned && favouriteListOpen) && <RouteCount path={item.path} />}
+        <LockMark navId={item.navId} />
         {look.favouriteHover === 'calm' ? (
           // D261 calm (the 03.12 pick "Ruhig"): one Mehr takes the count's place under the pointer, with "Zu Favoriten"
           // or "Aus Favoriten entfernen". The wrapper keeps its clicks and keys (the menu's portal bubbles through the
@@ -690,11 +693,12 @@ export function favouriteCountOnlyInList(
  * and its words leave it out too (folded «Bank 2», opened «Bankkonten 2», the 4 in Favoriten).
  */
 function GroupCount({ navId, expanded, groupName }: { navId: string; expanded: boolean; groupName: string }) {
-  const { rail, menu, bookHidden, favourites, look, sections } = useRail();
+  const { rail, menu, bookHidden, locked, favourites, look, sections } = useRail();
   const onlyInList = favouriteCountOnlyInList(look, sections);
   const { isFavourite } = favourites;
   const paths = useMemo(() => {
-    const counted = (id: string): boolean => !(onlyInList && isFavourite(id));
+    // start-1: a page the person cannot open lends nothing: she would have no row to find it on.
+    const counted = (id: string): boolean => !locked.has(id) && !(onlyInList && isFavourite(id));
     const group = rail.find((g) => g.navId === navId);
     const leaves = group === undefined ? [] : group.items.flatMap((n) => (isNavParent(n) ? n.children : [n]));
     const shownSet = new Set(leaves.map((n) => n.path));
@@ -706,7 +710,7 @@ function GroupCount({ navId, expanded, groupName }: { navId: string; expanded: b
       .flatMap((id) => surfaceByNavId(id)?.path ?? [])
       .filter((path) => !shownSet.has(path));
     return expanded ? lent : [...shown, ...lent];
-  }, [rail, navId, menu.layout, bookHidden, expanded, onlyInList, isFavourite]);
+  }, [rail, navId, menu.layout, bookHidden, locked, expanded, onlyInList, isFavourite]);
   const badge = useGroupCount(paths, groupName);
   if (badge.kind !== 'count') return null;
   return <CountFigure badge={badge} group />;

@@ -51,6 +51,24 @@ CREATE TABLE IF NOT EXISTS cash_book_entry (
   created_at         TEXT NOT NULL,
   created_by         TEXT NOT NULL
 );
+-- kasse-2: the parts of a slip split by VAT rate or Grund, only where there is more than one. The parts add up to the
+-- entry's amount, and the row above keeps the Grund and the VAT code only where every part shares it.
+CREATE TABLE IF NOT EXISTS cash_book_entry_part (
+  id                 TEXT PRIMARY KEY,
+  workspace_id       TEXT NOT NULL REFERENCES workspace(id),
+  cash_entry_id      TEXT NOT NULL REFERENCES cash_book_entry(id),
+  seq                INTEGER NOT NULL,
+  amount_minor       INTEGER NOT NULL CHECK (amount_minor > 0),
+  reason_id          TEXT,
+  counter_account_id TEXT NOT NULL REFERENCES account(id),
+  vat_code           TEXT,
+  text               TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cash_book_entry_part_seq ON cash_book_entry_part (workspace_id, cash_entry_id, seq);
+CREATE TRIGGER IF NOT EXISTS cash_book_entry_part_no_update BEFORE UPDATE ON cash_book_entry_part
+BEGIN SELECT RAISE(ABORT, 'cash_book_entry_part is append-only: book a reversing entry'); END;
+CREATE TRIGGER IF NOT EXISTS cash_book_entry_part_no_delete BEFORE DELETE ON cash_book_entry_part
+BEGIN SELECT RAISE(ABORT, 'cash_book_entry_part is append-only: book a reversing entry'); END;
 CREATE UNIQUE INDEX IF NOT EXISTS cash_book_entry_by_entry ON cash_book_entry (workspace_id, entry_id);
 CREATE UNIQUE INDEX IF NOT EXISTS cash_book_entry_number ON cash_book_entry (workspace_id, register_id, cash_number)
   WHERE cash_number IS NOT NULL;

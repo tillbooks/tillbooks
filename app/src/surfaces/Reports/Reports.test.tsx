@@ -1,5 +1,5 @@
 /**
- * A08, Auswertungen: the app-level suite for the four statements, their ten surfaces and every state.
+ * A08 and F01, Berichte: the app-level suite for the shelf, the four statements, the saved reports and every state.
  *
  * ANCHORED ON THE RECORDINGS, NOT ON PROSE. Every account name, statutory heading, figure and
  * reconciliation verdict below is read off the fixtures in this directory, and
@@ -24,14 +24,17 @@
  * only FX-shaped fact on this surface is `baseCurrency`, which every read model carries.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { act, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 
+import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
+import { PrefsProvider } from '../../lib/prefs';
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
 import { I18nProvider } from '../../i18n';
+import { figure } from './parts';
 import { WorkspaceProvider } from '../../app/workspace';
 import { installMemoryStorage } from '../../lib/test-support';
 import { neverSettles, watchReads } from '../../test-transport';
@@ -39,10 +42,10 @@ import { allowConsole } from '../../test-console';
 import Reports from './index';
 
 import trialFixture from './trial-balance.fixture.json';
-import trialCompareFixture from './trial-balance.compare.fixture.json';
 import trialEmptyFixture from './trial-balance.empty.fixture.json';
 import trialMismatchFixture from './trial-balance.mismatch.fixture.json';
 import balanceFixture from './balance-sheet.fixture.json';
+import balanceCompareFixture from './balance-sheet.compare.fixture.json';
 import balanceEmptyFixture from './balance-sheet.empty.fixture.json';
 import incomeFixture from './income-statement.fixture.json';
 import incomeEmptyFixture from './income-statement.empty.fixture.json';
@@ -72,6 +75,26 @@ const reject = (error: string, status = 422, extra: Record<string, unknown> = {}
 /** The workspace keeps its books in francs and closes on 31 December, like the recorded one. */
 const PROFILE = ok({ profile: { baseCurrency: 'CHF', fiscalYearStart: '01-01' } });
 
+/** The shelf's own reports, in the engine's order (the newest first). Invented. */
+const REPORTS = [
+  { id: 'rep_list', name: 'Kreditoren mit Status', kind: 'list', source: 'vendor_bills', filters: [], columns: ['vendorName', 'grossMinor'], format: 'csv', schedule: null, recipients: [] },
+  {
+    id: 'rep_bank', name: 'Bilanz für die Hausbank', kind: 'statement', source: 'balance_sheet', filters: [], columns: [], format: 'pdf',
+    schedule: 'freq=monthly;at=07:00;dayOfMonth=5', recipients: ['bank@beispiel.ch'],
+    statement: { period: { mode: 'moving', which: 'last', span: 'quarter' }, compare: 'year' }, open: { from: '2025-10-01', to: '2025-12-31' },
+  },
+];
+const SOURCES = [
+  {
+    id: 'vendor_bills', titleI18n: { 'de-CH': 'Kreditorenrechnungen', en: 'Vendor bills' }, accountingRecord: true, available: true,
+    columns: [
+      { key: 'vendorName', labelI18n: { 'de-CH': 'Lieferant', en: 'Vendor' }, type: 'text' },
+      { key: 'grossMinor', labelI18n: { 'de-CH': 'Brutto', en: 'Gross' }, type: 'money' },
+      { key: 'status', labelI18n: { 'de-CH': 'Status', en: 'Status' }, type: 'select' },
+    ],
+  },
+];
+
 const HAPPY: Canned = {
   get_company_profile: PROFILE,
   trial_balance: ok(trialFixture),
@@ -84,6 +107,9 @@ const HAPPY: Canned = {
   get_entry: ok({ entry: { id: 'entry_3', date: '2026-02-03', status: 'posted', lines: [] } }),
   vat_codes: ok({ codes: [] }),
   list_cost_centers: ok({ costCenters: [] }),
+  list_period_locks: ok({ locks: [{ period: '2026-01' }, { period: '2026-02' }, { period: '2026-03' }] }),
+  reports_list: ok({ reports: REPORTS }),
+  reports_sources: ok({ sources: SOURCES }),
 };
 
 /** The recorded period, so no test depends on the wall clock unless it says so. */
@@ -92,18 +118,33 @@ const PERIOD_QUERY = 'from=2026-01-01&to=2026-03-31';
 interface RenderOptions {
   workspaceId?: string | null;
   route?: string;
+  /** Entries before `route`, with a Back button beside the page. */
+  history?: string[];
   transport?: Transport;
 }
 
+/** The browser's Back. */
+function Back() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => navigate(-1)}>
+      Browser zurück
+    </button>
+  );
+}
+
 function renderReports(canned: Canned = HAPPY, options: RenderOptions = {}) {
-  const { workspaceId = 'ws_test', route = `/reports?${PERIOD_QUERY}`, transport } = options;
+  const { workspaceId = 'ws_test', route = `/reports?report=balance&${PERIOD_QUERY}`, transport, history } = options;
   const client = new TillClient(transport ?? fakeTransport(canned));
   return render(
     <TillClientProvider client={client}>
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
-          <MemoryRouter initialEntries={[route]}>
-            <Reports />
+          <MemoryRouter initialEntries={[...(history ?? []), route]} initialIndex={history?.length ?? 0}>
+            <PrefsProvider>
+              <Reports />
+              {history !== undefined && <Back />}
+            </PrefsProvider>
           </MemoryRouter>
         </WorkspaceProvider>
       </I18nProvider>
@@ -145,6 +186,39 @@ const UMLAUF = bilanzSection('umlaufvermoegen');
 const EQUITY = bilanzSection('eigenkapital');
 const PERSONAL = erfolgSection('personalaufwand');
 
+const chf = (minor: number) => figure(minor, 'CHF');
+
+/** Every call the page made, by verb. */
+function recording(canned: Canned = HAPPY) {
+  const calls: { action: string; input: Record<string, unknown> }[] = [];
+  const inner = fakeTransport(canned);
+  const transport: Transport = (action, input) => {
+    calls.push({ action, input });
+    return inner(action, input);
+  };
+  return { transport, of: (action: string) => calls.filter((c) => c.action === action).map((c) => c.input) };
+}
+
+/** The engine answers from the moment it was asked, and the answer takes `ms` to arrive. */
+const slow = (inner: Transport, action: string, ms: readonly number[]): Transport => {
+  let n = 0;
+  return async (asked, input) => {
+    const answer = await inner(asked, input);
+    if (asked === action) await new Promise((done) => setTimeout(done, ms[Math.min(n++, ms.length - 1)]));
+    return answer;
+  };
+};
+const pause = (ms: number) => act(async () => new Promise((done) => setTimeout(done, ms)));
+
+const shelfItem = (name: string) => within(screen.getByRole('navigation', { name: 'Bericht wählen' })).getByRole('button', { name });
+/** The row a figure stands in, by the words of its line. */
+const rowOf = (name: string) => screen.getByRole('button', { name }).closest('tr') as HTMLTableRowElement;
+/** The words of a line's head without its hover text (the OR citation). */
+const words = (cell: Element | null) => (cell?.querySelector('button, .tooltip-wrap > :first-child') ?? cell)?.textContent;
+const linkOf = (account: { number: string; name: string }) => screen.getByRole('link', { name: `${account.number} ${account.name}` });
+const linkRow = (account: { number: string; name: string }) => linkOf(account).closest('tr') as HTMLTableRowElement;
+const more = async () => userEvent.click(screen.getByRole('button', { name: 'Mehr' }));
+
 beforeEach(() => {
   installMemoryStorage();
   // The engine hands back bytes, not a file, so the surface builds a Blob and hands it to the
@@ -178,748 +252,1273 @@ describe('the recordings these assertions are read off', () => {
   });
 });
 
-// --- R-S1, the shell -------------------------------------------------------------------------------
+// --- the shelf and the shell ------------------------------------------------------------------------
 
-describe('R-S1, the Auswertungen shell', () => {
-  it('offers four tabs, spelling Saldenbilanz and Bilanz out in full', async () => {
-    renderReports();
-    const tabs = await screen.findAllByRole('tab');
-    expect(tabs.map((tab) => tab.textContent)).toEqual([
-      'Saldenbilanz',
-      'Bilanz',
-      'Erfolgsrechnung',
-      'Kontoblatt',
-    ]);
-    // The naming trap: "Bilanz" alone is the balance sheet and "Saldenbilanz" is not a Bilanz at
-    // all. They sit in one tab set, so neither may ever be abbreviated to the other.
-    expect(tabs[0].textContent).not.toBe('Bilanz');
+/** An engine that keeps what `reports_update` changes, so the shelf that is read again shows it. */
+function remembering(): Canned {
+  let rows = REPORTS.map((report) => ({ ...report }) as Record<string, unknown>);
+  let version = 1;
+  return {
+    ...HAPPY,
+    reports_list: () => ok({ reports: rows }),
+    reports_update: (input) => {
+      rows = rows.map((row) => (row.id === input.reportId ? { ...row, ...(input.patch as object) } : row));
+      return ok({ report: rows.find((row) => row.id === input.reportId), version: (version += 1), changed: true });
+    },
+  };
+}
+
+describe('the shelf', () => {
+  it('holds the four statements and the own reports, statements before lists, and marks the open one', async () => {
+    const { container } = renderReports();
+    await settled(container, 'Umlaufvermögen');
+    const names = within(screen.getByRole('navigation', { name: 'Bericht wählen' })).getAllByRole('button').map((b) => b.textContent);
+    expect(names.slice(0, 6)).toEqual(['Bilanz', 'Erfolgsrechnung', 'Saldenbilanz', 'Kontoblatt', 'Bilanz für die Hausbank', 'Kreditoren mit Status']);
+    expect(names[6]).toContain('Neue Liste');
+    expect(shelfItem('Bilanz')).toHaveAttribute('aria-current', 'true');
+    expect(shelfItem('Erfolgsrechnung')).toHaveAttribute('aria-current', 'false');
   });
 
+  it('keeps the period and the comparison when another statement is opened', async () => {
+    const seen = recording();
+    const { container } = renderReports(HAPPY, { route: `/reports?report=balance&${PERIOD_QUERY}&compare=year`, transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(shelfItem('Erfolgsrechnung'));
+    await settled(container, 'Personalaufwand');
+    expect(seen.of('income_statement').at(-1)).toMatchObject({ periodStart: '2026-01-01', periodEnd: '2026-03-31', compareTo: { periodStart: '2025-01-01', periodEnd: '2025-03-31' } });
+  });
+
+  it('opens a saved statement with the dates it means today and its comparison, and a change keeps it open', async () => {
+    const seen = recording(remembering());
+    const { container } = renderReports(HAPPY, { transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(shelfItem('Bilanz für die Hausbank'));
+    await waitFor(() => expect(seen.of('balance_sheet').at(-1)).toMatchObject({ asOf: '2025-12-31', compareTo: { asOf: '2024-12-31' } }));
+    expect(await screen.findByRole('heading', { level: 2, name: 'Bilanz für die Hausbank' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Vergleich: Vorjahr' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'Ohne Vergleich' }));
+    await waitFor(() => expect(seen.of('balance_sheet').at(-1)).not.toHaveProperty('compareTo'));
+    expect(shelfItem('Bilanz für die Hausbank')).toHaveAttribute('aria-current', 'true');
+  });
+
+  it('a saved report that is gone says so and the page still reads', async () => {
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_gone' });
+    await settled(container, 'Umlaufvermögen');
+    expect(screen.getByText('Diesen gespeicherten Bericht gibt es nicht mehr.')).toBeInTheDocument();
+  });
+
+  it('without the right to read the own reports the statements stand alone, and that is no error', async () => {
+    const { container } = renderReports({ ...HAPPY, reports_list: reject('permission_denied', 403), reports_sources: reject('permission_denied', 403) });
+    await settled(container, 'Umlaufvermögen');
+    expect(screen.queryByText('Meine Berichte')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('a failed read of the own reports says so on the shelf and leaves the statement alone', async () => {
+    allowConsole(/./);
+    const { container } = renderReports({ ...HAPPY, reports_list: reject('storage_error', 500) });
+    await settled(container, 'Umlaufvermögen');
+    expect(within(screen.getByRole('navigation')).getByRole('alert')).toHaveTextContent('Deine Berichte konnten nicht geladen werden.');
+  });
+});
+
+describe('the states of the page', () => {
   it('states the currency once, from the payload, and never as a prefix on a row', async () => {
     const { container } = renderReports();
-    await settled(container, 'Alle Beträge in CHF');
-    const cells = container.querySelectorAll('.rp-money');
-    expect(cells.length).toBeGreaterThan(10);
-    expect(screen.getAllByText('Alle Beträge in CHF')).toHaveLength(1);
+    await settled(container, 'Umlaufvermögen');
+    expect(screen.getAllByText('CHF')).toHaveLength(1);
+    expect(container.querySelector('table')?.textContent).not.toContain('CHF');
   });
 
-  it('LOADING: renders a skeleton shaped by the tab, with no figure and no verdict', async () => {
-    const transport = watchReads(neverSettles);
+  it('LOADING: renders a skeleton, with no figure and no verdict, and the shelf stays usable', async () => {
+    const transport = watchReads(async (action, input) => (action === 'balance_sheet' ? neverSettles(action, input) : fakeTransport(HAPPY)(action, input)));
     const { container } = renderReports(HAPPY, { transport });
-    // Proof the read really went in flight: the skeleton is this surface's FIRST-COMMIT state, so an
-    // assertion made without this wait would hold over a surface that asks the engine for nothing.
-    await transport.started('trial_balance');
-
-    expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true');
-    // The canon's data-honesty rule applied literally: an unavailable figure renders as nothing.
-    expect(container.querySelectorAll('.rp-money')).toHaveLength(0);
-    expect(screen.queryByText('CHF 0.00')).toBeNull();
-    expect(screen.queryByText(/Stimmt mit dem Journal/)).toBeNull();
+    await transport.started('balance_sheet');
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(container.querySelector('.rp-main table')).toBeNull();
+    expect(shelfItem('Saldenbilanz')).toBeEnabled();
   });
 
   it('ERROR: shows the banner with a retry and renders no figure at all', async () => {
-    const transport = watchReads(fakeTransport({ ...HAPPY, trial_balance: reject('internal', 500) }));
-    const { container } = renderReports(HAPPY, { transport });
-    await screen.findByText('Die Auswertung konnte nicht geladen werden.');
-    expect(container.querySelectorAll('.rp-money')).toHaveLength(0);
-    expect(screen.queryByText(/Stimmt mit dem Journal/)).toBeNull();
-    // K-35: a failed READ carries the read context (its title never asks to check input).
-    expect(screen.getByRole('alert')).toHaveAttribute('data-context', 'read');
-
+    allowConsole(/./);
+    let broken = true;
+    renderReports({ ...HAPPY, balance_sheet: () => (broken ? reject('storage_error', 500) : ok(balanceFixture)) });
+    expect(await screen.findByText('Die Auswertung konnte nicht geladen werden.')).toBeInTheDocument();
+    expect(screen.queryByText(chf(UMLAUF.subtotalMinor))).not.toBeInTheDocument();
+    broken = false;
     await userEvent.click(screen.getByRole('button', { name: 'Erneut versuchen' }));
-    await waitFor(() => {
-      expect(transport.asked.filter((a) => a === 'trial_balance').length).toBeGreaterThanOrEqual(2);
-    });
+    expect(await screen.findByText('Umlaufvermögen')).toBeInTheDocument();
   });
 
-  it('needs_chart is its own state, with a route into A01, and the tabs stay live', async () => {
-    renderReports({ ...HAPPY, trial_balance: reject('needs_chart') });
-    await screen.findByText(/Dein Arbeitsbereich hat noch keinen Kontenplan/);
-    expect(screen.getByRole('link', { name: 'Kontenplan öffnen' })).toHaveAttribute('href', '/accounts');
-    // Not the transport banner: the answer is the same on all four reports, so switching is free.
-    expect(screen.queryByText('Die Auswertung konnte nicht geladen werden.')).toBeNull();
-    expect(screen.getAllByRole('tab')).toHaveLength(4);
+  it('needs_chart is its own state, with a route into A01', async () => {
+    renderReports({ ...HAPPY, balance_sheet: reject('needs_chart') });
+    expect(await screen.findByRole('link', { name: 'Kontenplan öffnen' })).toHaveAttribute('href', '/accounts');
+    expect(shelfItem('Kontoblatt')).toBeEnabled();
   });
 
-  it('a denied READ is the padlock, and no control is shown and then rejected', async () => {
-    renderReports({ ...HAPPY, trial_balance: reject('permission_denied', 403) });
-    await screen.findByText('Dir fehlt die Berechtigung, Auswertungen zu sehen.');
-    expect(screen.queryByRole('tab')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Als PDF exportieren' })).toBeNull();
+  it('a denied READ is the padlock', async () => {
+    renderReports({ ...HAPPY, balance_sheet: reject('permission_denied', 422, { capability: 'read_books' }) });
+    expect(await screen.findByRole('note')).toHaveTextContent('Dafür brauchst du das Recht «Bücher und Auswertungen lesen».');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('with no workspace it routes to setup rather than rendering a zero statement', async () => {
     renderReports(HAPPY, { workspaceId: null });
-    expect(await screen.findByText(/Richte zuerst einen Arbeitsbereich ein/)).toBeInTheDocument();
-    expect(screen.queryByText('CHF 0.00')).toBeNull();
+    expect(await screen.findByText('Richte zuerst einen Arbeitsbereich ein, dann kannst du auswerten.')).toBeInTheDocument();
   });
 
-  it('R15: an inverted period is refused at the toolbar and no read is issued', async () => {
-    const transport = watchReads(fakeTransport(HAPPY));
-    renderReports(HAPPY, { transport, route: '/reports?from=2026-03-31&to=2026-01-01' });
-    await screen.findByText('Das Enddatum liegt vor dem Startdatum.');
-    // The engine's `invalid_period` is unreachable from this surface: it was never asked.
-    expect(transport.asked).not.toContain('trial_balance');
+  it('R15: a reversed period is refused and no read is issued', async () => {
+    const seen = recording();
+    renderReports(HAPPY, { route: '/reports?report=income&from=2026-03-31&to=2026-01-01', transport: seen.transport });
+    expect(await screen.findByText('Das Enddatum liegt vor dem Startdatum.')).toBeInTheDocument();
+    expect(seen.of('income_statement')).toHaveLength(0);
   });
 
-  it('R16: a malformed date in the URL names itself inline and falls back to the default period', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-03-31T10:00:00.000Z'));
-    const transport = watchReads(fakeTransport(HAPPY));
-    renderReports(HAPPY, { transport, route: '/reports?from=nonsense&to=2026-03-31' });
-    vi.useRealTimers();
-
-    await screen.findByText('Das ist kein gültiges Datum. Format: TT.MM.JJJJ.');
-    // A hand-edited URL never blanks the screen: the report still renders, over the default window.
-    await screen.findByText(BANK.account.name);
+  it('R16: a malformed date in the address names itself and falls back to the default period', async () => {
+    const { container } = renderReports(HAPPY, { route: '/reports?report=income&from=2026-13-40' });
+    await settled(container, 'Personalaufwand');
+    expect(screen.getByText(/Das ist kein gültiges Datum/)).toBeInTheDocument();
   });
 
-  it('R37: the period survives a tab switch, and the Bilanz Stichtag defaults to the period end', async () => {
-    const seen: Record<string, unknown>[] = [];
-    renderReports({
-      ...HAPPY,
-      balance_sheet: (input) => {
-        seen.push(input);
-        return ok(balanceFixture);
-      },
-    });
-    await screen.findByText(BANK.account.name);
-    await userEvent.click(screen.getByRole('tab', { name: 'Bilanz' }));
-    await waitFor(() => expect(seen.length).toBeGreaterThan(0));
-    expect(seen[0].asOf).toBe('2026-03-31');
+  it('an older link with ?asOf= still opens the Bilanz at that day', async () => {
+    const seen = recording();
+    const { container } = renderReports(HAPPY, { route: '/reports?report=balance&asOf=2025-06-30', transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    expect(seen.of('balance_sheet').at(-1)).toMatchObject({ asOf: '2025-06-30' });
   });
 });
 
-// --- R-S2, the Saldenbilanz ------------------------------------------------------------------------
-
-describe('R-S2, the Saldenbilanz', () => {
-  it('renders every recorded row with its full account name, never abbreviated', async () => {
-    const { container } = renderReports();
-    await settled(container, BANK.account.name);
-    for (const row of trialFixture.rows) {
-      expect(screen.getByText(row.account.name)).toBeInTheDocument();
-    }
-  });
-
-  it('renders the engine class headers with a DASH where the bucket carries no opening (F6)', async () => {
-    const { container } = renderReports();
-    await settled(container, BANK.account.name);
-    for (const group of trialFixture.groups) {
-      expect(screen.getByRole('button', { name: new RegExp(group.labels.de) })).toBeInTheDocument();
-    }
-    // A dash beside three real figures is honest; a computed fourth would be the browser doing
-    // arithmetic on money.
-    expect(screen.getAllByText('Keine Eröffnung').length).toBe(trialFixture.groups.length);
-  });
-
-  it('the Total row is 0.00 in both balance columns, and says why rather than looking broken', async () => {
-    const { container } = renderReports();
-    await settled(container, BANK.account.name);
-    const foot = container.querySelector('tfoot');
-    expect(foot).not.toBeNull();
-    const figures = [...(foot?.querySelectorAll('.rp-money') ?? [])].map((cell) => cell.textContent);
-    expect(figures).toEqual(["CHF 0.00", "CHF 26'115.00", "CHF 26'115.00", 'CHF 0.00']);
-    expect(within(foot as HTMLElement).getByRole('button', { name: 'Warum hier null steht' })).toBeInTheDocument();
-  });
-
-  it('R27: a row drills to that ACCOUNT s Kontoblatt for the same period, not to an entry', async () => {
-    const seen: Record<string, unknown>[] = [];
-    const { container } = renderReports({
-      ...HAPPY,
-      general_ledger: (input) => {
-        seen.push(input);
-        return ok(ledgerFixture);
-      },
-    });
-    await settled(container, BANK.account.name);
-    await userEvent.click(
-      screen.getByRole('button', { name: `Kontoblatt für ${BANK.account.number} ${BANK.account.name} öffnen` }),
-    );
-    await waitFor(() => expect(seen.length).toBeGreaterThan(0));
-    expect(seen[0].accountId).toBe(BANK.account.id);
-    // The period does not change under the operator.
-    expect(seen[0].periodStart).toBe('2026-01-01');
-    expect(seen[0].periodEnd).toBe('2026-03-31');
-  });
-
-  it('R12: an empty Saldenbilanz is a panel with its own copy, not an empty table', async () => {
-    const { container } = renderReports({ ...HAPPY, trial_balance: ok(trialEmptyFixture) });
-    await settled(container, /Sobald du buchst/);
-    expect(container.querySelector('table')).toBeNull();
-    expect(screen.getByRole('link', { name: 'Buchung erfassen' })).toHaveAttribute('href', '/journal');
-    // The Bilanz's zero-structure copy is a different fact and must not appear here.
-    expect(screen.queryByText(/Die Gliederung steht trotzdem/)).toBeNull();
-    expect(screen.queryByText(/Keine Daten/)).toBeNull();
-  });
-
-  it('a class section collapses and keeps its three subtotals on screen', async () => {
-    const { container } = renderReports();
-    await settled(container, BANK.account.name);
-    const header = screen.getByRole('button', { name: /Aktiven/ });
-    expect(header).toHaveAttribute('aria-expanded', 'true');
-    await userEvent.click(header);
-    expect(header).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByText(BANK.account.name)).toBeNull();
-    // The collapsed section still states what it holds.
-    expect(within(header.closest('tr') as HTMLElement).getAllByText(/^CHF/).length).toBe(3);
-  });
-
-  it('has no axe violations once the read has settled', async () => {
-    const { container } = renderReports();
-    await settled(container, BANK.account.name);
-    expect(await axe(container)).toHaveNoViolations();
-  });
-});
-
-// --- R-S7, the comparison preset -------------------------------------------------------------------
-
-describe('R-S7, the comparison control', () => {
-  it('offers four presets and never a pair of date fields', async () => {
-    const { container } = renderReports();
-    await settled(container, BANK.account.name);
-    await userEvent.click(screen.getByLabelText('Vergleich'));
-    // Options portal to <body>; read each option's label span (the selected row also holds an
-    // aria-hidden check glyph, which the label span excludes).
-    expect(screen.getAllByRole('option').map((o) => o.querySelector('.select-option-label')?.textContent)).toEqual([
-      'kein',
-      'Vorperiode',
-      'Vorjahr',
-      // G13: the Vorsystem comparative, drawn from the prior-system archive and labelled at the
-      // column header; still a preset, never a pair of date fields.
-      'Vorsystem (Archiv)',
-    ]);
-    // F3: `compareTo.periodStart` is discarded by the engine, so no field ever asks for it.
-    expect(screen.queryByLabelText(/Vergleich von/)).toBeNull();
-  });
-
-  it('sends a computed compareTo and names the actual DATE in the column header', async () => {
-    const seen: Record<string, unknown>[] = [];
-    const { container } = renderReports({
-      ...HAPPY,
-      trial_balance: (input) => {
-        seen.push(input);
-        return ok(input.compareTo === undefined ? trialFixture : trialCompareFixture);
-      },
-    });
-    await settled(container, BANK.account.name);
-    await userEvent.click(screen.getByLabelText('Vergleich'));
-    await userEvent.click(screen.getAllByRole('option').find((o) => o.getAttribute('data-value') === 'year')!);
-
-    await waitFor(() => expect(seen.length).toBeGreaterThan(1));
-    expect(seen[seen.length - 1].compareTo).toEqual({ periodStart: '2025-01-01', periodEnd: '2025-03-31' });
-    // The header names the date the ENGINE echoed back, never the preset and never the date the
-    // surface asked for: the figure is a cumulative closing balance, and calling the column "Vorjahr"
-    // would be exactly the confusion F3 describes.
-    const echoed = trialCompareFixture.compareTo.end;
-    expect(echoed).toBe('2025-12-31');
-    expect(await screen.findByText('Saldo per 31.12.2025')).toBeInTheDocument();
-    expect(screen.queryByRole('columnheader', { name: 'Vorjahr' })).toBeNull();
-  });
-});
-
-// --- R-S3, the Bilanz ------------------------------------------------------------------------------
+// --- the four statements ----------------------------------------------------------------------------
 
 describe('R-S3, the Bilanz', () => {
-  const renderBalance = (canned: Canned = HAPPY) =>
-    renderReports(canned, { route: `/reports?report=balance&${PERIOD_QUERY}&asOf=2026-03-31` });
-
-  it('renders all seven statutory sections in the engine s own words', async () => {
-    const { container } = renderBalance();
-    await settled(container, UMLAUF.labels.de);
+  it('renders all seven statutory sections with the engine s figures, and the two sides', async () => {
+    const { container } = renderReports();
+    await settled(container, 'Umlaufvermögen');
+    const names = [...container.querySelectorAll('tr.rp-sec th')].map(words);
+    expect(names).toEqual(balanceFixture.sections.map((s) => s.labels.de));
     for (const section of balanceFixture.sections) {
-      expect(screen.getByText(section.labels.de)).toBeInTheDocument();
+      const row = [...container.querySelectorAll('tr.rp-sec')].find((tr) => words(tr.querySelector('th')) === section.labels.de);
+      expect(row?.querySelector('.t-money')?.textContent).toBe(chf(section.subtotalMinor));
     }
-    // Both grand totals on one footer row, where the identity they assert is visible at a glance.
-    expect(screen.getAllByText("CHF 43'465.00")).toHaveLength(2);
+    expect([...container.querySelectorAll('tr.rp-big .t-money')].map((td) => td.textContent)).toEqual([chf(balanceFixture.aktivenMinor), chf(balanceFixture.passivenMinor)]);
   });
 
-  it('R22: the OR Art. 959a coverage note is on its face, and claims nothing it cannot', async () => {
-    const { container } = renderBalance();
-    await settled(container, UMLAUF.labels.de);
-    expect(
-      screen.getByText(
-        'Die Abschnitte sind Gruppierungen über deinen Kontenplan, nicht die Positionsnamen von OR Art. 959a.',
-      ),
-    ).toBeInTheDocument();
-    // The banned words, each of which would claim something no check performed.
-    for (const word of ['geprüft', 'korrekt', 'verifiziert', 'OR-konform', 'revisionssicher']) {
-      expect(container.textContent?.toLowerCase()).not.toContain(word.toLowerCase());
-    }
-    expect(container.textContent).not.toContain('Mindestgliederung');
+  it('the computed profit opens the Erfolgsrechnung of the fiscal year, and an empty carry-forward leaves no row', async () => {
+    const seen = recording();
+    const { container } = renderReports(HAPPY, { transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    expect(EQUITY.lines.some((line) => line.key === 'ergebnisvortrag')).toBe(true);
+    expect(container.textContent).not.toContain('vortrag, berechnet');
+    await userEvent.click(screen.getByRole('button', { name: 'Jahresgewinn' }));
+    await settled(container, 'Personalaufwand');
+    expect(seen.of('income_statement').at(-1)).toMatchObject({ periodStart: '2026-01-01', periodEnd: '2026-03-31' });
   });
 
-  it('R11 and R22: at zero the structure still renders AND the coverage note is still there', async () => {
-    const { container } = renderBalance({ ...HAPPY, balance_sheet: ok(balanceEmptyFixture) });
-    await settled(container, /Die Gliederung steht trotzdem/);
-    for (const section of balanceEmptyFixture.sections) {
-      expect(screen.getByText(section.labels.de)).toBeInTheDocument();
-    }
-    expect(screen.getByText(/Die Abschnitte sind Gruppierungen/)).toBeInTheDocument();
-    // The reconciliation still renders in the empty state: 0 equals 0, and an absent line would read
-    // as "we did not check", which is a different and worse claim.
-    expect(screen.getByText(/Aktiven und Passiven stimmen überein/)).toBeInTheDocument();
-    expect(screen.queryByText(/Keine Daten/)).toBeNull();
+  it('a line opens to its newest bookings, the earlier ones and the opening, all of them the engine s', async () => {
+    const seen = recording({ ...HAPPY, general_ledger: (input) => ok({ ...ledgerFixture, ...(input.latest === undefined ? {} : { lines: ledgerFixture.lines.slice(-2), earlier: { count: 2, netMinor: -59500 } }) }) });
+    const { container } = renderReports(HAPPY, { transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: 'Bankkonto' }));
+    const earlier = await screen.findByRole('button', { name: '2 frühere Buchungen' });
+    expect(seen.of('general_ledger').at(-1)).toMatchObject({ accountId: BANK.account.id, periodStart: '2026-01-01', periodEnd: '2026-03-31', latest: 5 });
+    expect(earlier.closest('tr')).toHaveTextContent(chf(-59500));
+    expect(screen.getByText('Saldo am 01.01.2026').closest('tr')).toHaveTextContent(chf(ledgerFixture.openingMinor));
+    await userEvent.click(earlier);
+    expect(await screen.findByRole('heading', { level: 2, name: 'Kontoblatt' })).toBeInTheDocument();
+    expect(seen.of('general_ledger').at(-1)).not.toHaveProperty('latest');
   });
 
-  it('R29: the two computed equity lines carry their position names and NO affordance', async () => {
-    const { container } = renderBalance();
-    await settled(container, UMLAUF.labels.de);
-    const computed = EQUITY.lines.filter((line) => line.account === null);
-    for (const line of computed) {
-      const name = (line as { labels: { de: string } }).labels.de;
-      expect(screen.getByText(name)).toBeInTheDocument();
-      // Never the raw key, and never the "als Minusposten" drafting wording.
-      expect(screen.queryByText(line.key)).toBeNull();
-    }
-    expect(container.textContent).not.toContain('als Minusposten');
-    // Nothing on screen suggests a drill that would return an empty or wrong entry list.
-    expect(screen.queryByRole('button', { name: /Kontoblatt für ergebnisvortrag/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Kontoblatt für jahresergebnis/ })).toBeNull();
+  it('the differences are the engine s own, never a subtraction of the page', async () => {
+    const odd = structuredClone(balanceCompareFixture);
+    odd.sections[0]!.subtotalDeltaMinor = 123456; // on purpose not the difference of the two figures
+    const { container } = renderReports({ ...HAPPY, balance_sheet: ok(odd) }, { route: `/reports?report=balance&${PERIOD_QUERY}&compare=period` });
+    await settled(container, 'Umlaufvermögen');
+    const row = screen.getByText('Umlaufvermögen').closest('tr') as HTMLTableRowElement;
+    expect(row).toHaveTextContent(`+${chf(123456)}`);
   });
 
-  it('R38: an account line drills to the fiscal year ENDING at the Stichtag', async () => {
-    const seen: Record<string, unknown>[] = [];
-    const line = UMLAUF.lines[0];
-    const { container } = renderBalance({
-      ...HAPPY,
-      general_ledger: (input) => {
-        seen.push(input);
-        return ok(ledgerFixture);
-      },
-    });
-    await settled(container, UMLAUF.labels.de);
-    await userEvent.click(
-      screen.getByRole('button', {
-        name: `Kontoblatt für ${line.account?.number ?? ''} ${line.account?.name ?? ''} öffnen`,
-      }),
-    );
-    await waitFor(() => expect(seen.length).toBeGreaterThan(0));
-    // Ending at `asOf` is what makes the figure clicked equal the figure landed on.
-    expect(seen[0].periodEnd).toBe('2026-03-31');
-    expect(seen[0].periodStart).toBe('2026-01-01');
+  it('R11: at zero the structure stands and one line says there are no entries', async () => {
+    const { container } = renderReports({ ...HAPPY, balance_sheet: ok(balanceEmptyFixture) });
+    await settled(container, 'Umlaufvermögen');
+    expect(container.querySelectorAll('tr.rp-sec')).toHaveLength(7);
+    expect(screen.getByText('Keine Buchungen in dieser Periode.')).toBeInTheDocument();
   });
 
   it('has no axe violations once the read has settled', async () => {
-    const { container } = renderBalance();
-    await settled(container, UMLAUF.labels.de);
+    const { container } = renderReports();
+    await settled(container, 'Umlaufvermögen');
     expect(await axe(container)).toHaveNoViolations();
   });
 });
 
-// --- R-S4, the Erfolgsrechnung ---------------------------------------------------------------------
-
 describe('R-S4, the Erfolgsrechnung', () => {
-  const renderIncome = (canned: Canned = HAPPY) =>
-    renderReports(canned, { route: `/reports?report=income&${PERIOD_QUERY}` });
+  const route = `/reports?report=income&${PERIOD_QUERY}`;
 
-  it('renders all eleven positions, including the longest statutory heading, unabbreviated', async () => {
-    const { container } = renderIncome();
-    await settled(container, PERSONAL.labels.de);
-    for (const section of incomeFixture.sections) {
-      expect(screen.getByText(section.labels.de)).toBeInTheDocument();
-    }
-    // The A08 UX design calls this heading 129 characters; measured off `sections.ts` it is 104.
-    // The count is wrong and the ARGUMENT is not: 104 characters still cannot sit in a fixed label
-    // column, which is why this statement is a wrapping list rather than a table.
-    const longest = incomeFixture.sections.map((s) => s.labels.de).sort((a, b) => b.length - a.length)[0];
-    expect(longest.length).toBe(104);
-    expect(longest.startsWith('Bestandesänderungen an unfertigen')).toBe(true);
-    expect(container.textContent).toContain(longest);
-    expect(container.textContent).not.toContain('…');
+  it('renders the ten enacted positions, unabbreviated and signed, and the result once, on top', async () => {
+    const { container } = renderReports(HAPPY, { route });
+    await settled(container, 'Personalaufwand');
+    const enacted = incomeFixture.sections.filter((s) => s.key !== 'uebrige_positionen');
+    expect([...container.querySelectorAll('tr.rp-sec th')].map(words)).toEqual(enacted.map((s) => s.labels.de));
+    expect(rowOf('Personalaufwand')).toHaveTextContent(chf(PERSONAL.subtotalMinor));
+    // A quarter is no fiscal year, so the result is a profit and not the annual one.
+    expect([...container.querySelectorAll('tr.rp-big, tr.rp-foot')].map((tr) => tr.textContent)).toEqual([`Gewinn${chf(incomeFixture.reingewinnMinor)}`]);
   });
 
-  it('R1/INV-4: figures are SIGNED contribution to profit, and the visible column sums to the result', async () => {
-    const { container } = renderIncome();
-    await settled(container, PERSONAL.labels.de);
-    // The engine's `personalaufwand` is negative; a flipped display would render it positive.
-    expect(PERSONAL.subtotalMinor).toBeLessThan(0);
-    expect(screen.getByText("CHF -6'000.00")).toBeInTheDocument();
-    expect(screen.getByText('Jahresgewinn')).toBeInTheDocument();
-    expect(screen.getByText("CHF 5'400.00")).toBeInTheDocument();
-    // Argument 1 for the convention, asserted rather than argued: the rows add to the total.
-    const sum = incomeFixture.sections.reduce((n, s) => n + s.subtotalMinor, 0);
-    expect(sum).toBe(incomeFixture.reingewinnMinor);
+  it('the catch-all stands as soon as an account fell into it', async () => {
+    const odd = structuredClone(incomeFixture) as unknown as { sections: { key: string; lines: unknown[] }[] };
+    const last = odd.sections.find((s) => s.key === 'uebrige_positionen')!;
+    last.lines = [{ ...PERSONAL.lines[0], key: '9999' }];
+    const { container } = renderReports({ ...HAPPY, income_statement: ok(odd as unknown as Record<string, unknown>) }, { route });
+    await settled(container, 'Personalaufwand');
+    expect(screen.getByRole('button', { name: 'Übrige Positionen' })).toBeInTheDocument();
   });
 
-  it('a loss renders as a negative figure under the word Jahresverlust, never as an absolute value', async () => {
-    const loss = {
-      ...incomeFixture,
-      reingewinnMinor: -540000,
-      sections: incomeFixture.sections.map((s) =>
-        s.key === 'netto_erloese' ? { ...s, subtotalMinor: 390000, lines: [] } : s,
-      ),
-    };
-    const { container } = renderIncome({ ...HAPPY, income_statement: ok(loss) });
-    await settled(container, 'Jahresverlust');
-    expect(screen.getByText("CHF -5'400.00")).toBeInTheDocument();
-    expect(screen.queryByText('Jahresgewinn')).toBeNull();
-    // The word and the sign carry it, so a grayscale printout reads what the screen reads.
-    expect(container.querySelector('.rp-result--loss')).not.toBeNull();
+  it('a loss is a negative figure under the word Verlust', async () => {
+    const { container } = renderReports({ ...HAPPY, income_statement: ok({ ...incomeFixture, reingewinnMinor: -540000 }) }, { route });
+    await settled(container, 'Personalaufwand');
+    expect(container.querySelector('tr.rp-big')).toHaveTextContent(`Verlust${chf(-540000)}`);
   });
 
-  it('a position expands in place and its account lines drill to the SAME period', async () => {
-    const seen: Record<string, unknown>[] = [];
-    const line = PERSONAL.lines[0];
-    const { container } = renderIncome({
-      ...HAPPY,
-      general_ledger: (input) => {
-        seen.push(input);
-        return ok(ledgerFixture);
-      },
-    });
-    await settled(container, PERSONAL.labels.de);
-    // Exact: the G17 citation glyph beside the heading also carries the position name in ITS
-    // accessible name ("Rechtsgrundlage zu Personalaufwand"), and the collapse is the bare label.
-    const heading = screen.getByRole('button', { name: new RegExp(`^${PERSONAL.labels.de}$`) });
-    expect(heading).toHaveAttribute('aria-expanded', 'false');
-    await userEvent.click(heading);
-    expect(heading).toHaveAttribute('aria-expanded', 'true');
-
-    await userEvent.click(
-      screen.getByRole('button', { name: `Kontoblatt für ${line.account.number} ${line.account.name} öffnen` }),
-    );
-    await waitFor(() => expect(seen.length).toBeGreaterThan(0));
-    expect(seen[0].periodStart).toBe('2026-01-01');
-    expect(seen[0].periodEnd).toBe('2026-03-31');
+  it('a position opens to its accounts and an account asks for its bookings without the closing entry', async () => {
+    const seen = recording();
+    const { container } = renderReports(HAPPY, { route, transport: seen.transport });
+    await settled(container, 'Personalaufwand');
+    await userEvent.click(screen.getByRole('button', { name: 'Personalaufwand' }));
+    const wages = PERSONAL.lines[0]!;
+    await userEvent.click(await screen.findByRole('button', { name: wages.account.name }));
+    await waitFor(() => expect(seen.of('general_ledger').at(-1)).toMatchObject({ accountId: wages.account.id, latest: 5, withoutClose: true, periodStart: '2026-01-01' }));
   });
 
   it('R11: at zero every position still renders with its result at 0.00', async () => {
-    const { container } = renderIncome({ ...HAPPY, income_statement: ok(incomeEmptyFixture) });
-    await settled(container, /Die Gliederung steht trotzdem/);
-    expect(screen.getAllByText('CHF 0.00').length).toBeGreaterThanOrEqual(11);
-    // Exactly zero keeps the enacted form WHOLE, the way `erfolgsrechnungResultLabel` does: a book
-    // that broke even made neither a Gewinn nor a Verlust, so neither single word is available and
-    // the `oder` is a statement of fact rather than an unresolved choice.
-    expect(screen.getByText('Jahresgewinn oder Jahresverlust')).toBeInTheDocument();
-    expect(screen.queryByText('Jahresgewinn')).toBeNull();
+    const { container } = renderReports({ ...HAPPY, income_statement: ok(incomeEmptyFixture) }, { route });
+    await settled(container, 'Personalaufwand');
+    expect(container.querySelector('tr.rp-big')).toHaveTextContent('0.00');
+    expect(container.querySelectorAll('tr.rp-sec')).toHaveLength(10);
   });
 
   it('has no axe violations once the read has settled', async () => {
-    const { container } = renderIncome();
-    await settled(container, PERSONAL.labels.de);
+    const { container } = renderReports(HAPPY, { route });
+    await settled(container, 'Personalaufwand');
     expect(await axe(container)).toHaveNoViolations();
   });
 });
 
-// --- R-S5 and R-S6, the Kontoblatt and its picker ---------------------------------------------------
+describe('R-S2, the Saldenbilanz', () => {
+  const route = `/reports?report=trial&${PERIOD_QUERY}`;
 
-describe('R-S5, the Kontoblatt', () => {
-  const LEDGER_ROUTE = `/reports?report=ledger&${PERIOD_QUERY}&account=${ledgerFixture.account.id}`;
-  const renderLedger = (canned: Canned = HAPPY) => renderReports(canned, { route: LEDGER_ROUTE });
-
-  it('renders the opening carry, every line with its running balance, and the closing balance', async () => {
-    const { container } = renderLedger();
-    await settled(container, 'Eröffnungssaldo');
-    expect(screen.getByText('Schlusssaldo')).toBeInTheDocument();
-    expect(screen.getByText("CHF 20'000.00")).toBeInTheDocument();
-    const last = ledgerFixture.lines[ledgerFixture.lines.length - 1];
-    // The last line's running balance IS the stated Schlusssaldo, which is R4's acceptance.
-    expect(last.runningMinor).toBe(ledgerFixture.closingMinor);
-    expect(screen.getAllByText("CHF 17'955.00").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText('4 Zeilen')).toBeInTheDocument();
+  it('renders every recorded row with its name and four figures, and a total row that nets to zero', async () => {
+    const { container } = renderReports(HAPPY, { route });
+    await settled(container, 'Bankkonto');
+    for (const row of trialFixture.rows) {
+      const line = linkRow(row.account);
+      expect([...line.querySelectorAll('td.t-num')].map((td) => td.textContent)).toEqual([row.openingMinor, row.debitMinor, row.creditMinor, row.closingMinor].map(chf));
+    }
+    expect([...container.querySelectorAll('tfoot td.t-num')].map((td) => td.textContent)).toEqual([0, trialFixture.totals.debitMinor, trialFixture.totals.creditMinor, 0].map(chf));
   });
 
-  it('renders `manual` as nothing at all, and would render a close line as Abschluss', async () => {
-    const { container } = renderLedger();
-    await settled(container, 'Eröffnungssaldo');
-    expect(container.textContent).not.toContain('Manuell');
-    expect(container.textContent).not.toContain('manual');
+  it('R27: a row leads to that account s Kontoblatt for the same period', async () => {
+    const seen = recording();
+    const { container } = renderReports(HAPPY, { route, transport: seen.transport });
+    await settled(container, 'Bankkonto');
+    await userEvent.click(linkOf(BANK.account));
+    await waitFor(() => expect(seen.of('general_ledger').at(-1)).toMatchObject({ accountId: BANK.account.id, periodStart: '2026-01-01', periodEnd: '2026-03-31' }));
+  });
 
-    const withClose = {
-      ...ledgerFixture,
-      lines: [{ ...ledgerFixture.lines[0], source: 'close', description: 'Abschluss 2026' }],
+  it('a class closes and keeps its subtotals on screen', async () => {
+    const { container } = renderReports(HAPPY, { route });
+    await settled(container, 'Bankkonto');
+    const first = trialFixture.groups[0]!;
+    await userEvent.click(screen.getByRole('button', { name: first.labels.de }));
+    expect(screen.queryByRole('link', { name: `${BANK.account.number} ${BANK.account.name}` })).not.toBeInTheDocument();
+    expect(rowOf(first.labels.de)).toHaveTextContent(chf(first.closingMinor));
+  });
+
+  it('opens in the order of the accounts, sorts inside each class, and a filter leaves every subtotal and the total alone', async () => {
+    const { container } = renderReports(HAPPY, { route });
+    await settled(container, 'Bankkonto');
+    const accounts = () => screen.getAllByRole('link').map((a) => a.textContent).filter((x) => /^\d{4} /.test(x ?? ''));
+    const figures = (row: Element | null | undefined) => [...(row?.querySelectorAll('td.t-num') ?? [])].map((td) => td.textContent);
+    const heads = () => Object.fromEntries([...container.querySelectorAll('tr[data-group]')].map((tr) => [tr.getAttribute('data-group'), figures(tr)]));
+    const total = () => figures(container.querySelector('tfoot tr'));
+    expect(accounts()).toEqual(trialFixture.groups.flatMap((g) => g.accounts).map((n) => `${n} ${trialRow(n).account.name}`));
+    expect(heads()).toEqual(Object.fromEntries(trialFixture.groups.map((g) => [g.key, [g.openingMinor ?? 0, g.debitMinor, g.creditMinor, g.closingMinor].map(chf)])));
+    const before = { heads: heads(), total: total(), accounts: accounts() };
+
+    // Sorted: another order, the same rows and figures, each account still in its class.
+    await userEvent.click(within(screen.getByRole('columnheader', { name: /^Soll/ })).getByRole('button', { name: /^Soll/ }));
+    await waitFor(() => expect(accounts()).toEqual(trialFixture.groups.flatMap((g) => g.accounts.map(trialRow).sort((a, b) => a.debitMinor - b.debitMinor)).map((r) => `${r.account.number} ${r.account.name}`)));
+    expect([heads(), total()]).toEqual([before.heads, before.total]);
+
+    // Filtered: one account shows, and its class and the total are those of the whole statement and say so.
+    await userEvent.click(screen.getByRole('button', { name: /Konto.*filtern|Filter.*Konto/ }));
+    await userEvent.type(screen.getByRole('textbox'), 'Bankkonto{Enter}');
+    await waitFor(() => expect(accounts()).toEqual(['1020 Bankkonto']));
+    expect(total()).toEqual(before.total);
+    expect(heads()).toEqual({ [trialFixture.groups[0]!.key]: before.heads[trialFixture.groups[0]!.key] });
+    expect(container.querySelector('tfoot')).toHaveTextContent(`Total der ganzen Saldenbilanz (1 von ${String(trialFixture.rows.length)} Konten gezeigt)`);
+  });
+
+  it('R12: without a row it says there are no entries and shows no table', async () => {
+    const { container } = renderReports({ ...HAPPY, trial_balance: ok(trialEmptyFixture) }, { route });
+    await settled(container, 'Keine Buchungen in dieser Periode.');
+    expect(container.querySelector('.rp-main table')).toBeNull();
+  });
+
+  it('has no axe violations once the read has settled', async () => {
+    const { container } = renderReports(HAPPY, { route });
+    await settled(container, 'Bankkonto');
+    expect(await axe(container)).toHaveNoViolations();
+  });
+});
+
+describe('R-S5 and R-S6, the Kontoblatt and its account', () => {
+  const route = `/reports?report=ledger&account=acc_2&${PERIOD_QUERY}`;
+
+  it('renders the opening, every booking with its running balance, and the closing balance', async () => {
+    const { container } = renderReports(HAPPY, { route });
+    await settled(container, 'Warenverkauf');
+    const balances = [...container.querySelectorAll('.rp-main tbody tr')].map((tr) => [...tr.querySelectorAll('td.t-num')].at(-1)?.textContent);
+    expect(balances).toEqual([ledgerFixture.openingMinor, ...ledgerFixture.lines.map((l) => l.runningMinor)].map(chf));
+    expect(container.querySelector('tfoot')).toHaveTextContent(chf(ledgerFixture.closingMinor));
+  });
+
+  it('a sorted list drops opening and closing and counts its bookings instead', async () => {
+    const { container } = renderReports(HAPPY, { route });
+    await settled(container, 'Warenverkauf');
+    await userEvent.click(within(screen.getByRole('columnheader', { name: /Soll/ })).getByRole('button', { name: /^Soll/ }));
+    await waitFor(() => expect(container.querySelector('tfoot')).toHaveTextContent(`${String(ledgerFixture.lines.length)} Buchungen`));
+    expect(screen.queryByText('Eröffnungssaldo')).not.toBeInTheDocument();
+  });
+
+  it('R28: a booking opens its lines in place and the entry from there', async () => {
+    const entry = ok({ entry: { id: 'entry_3', date: '2026-02-03', status: 'posted', lines: [{ account: 'acc_2', debit: 540500, credit: 0 }, { account: 'acc_9', debit: 0, credit: 540500 }] } });
+    const { container } = renderReports({ ...HAPPY, get_entry: entry }, { route });
+    await settled(container, 'Warenverkauf');
+    await userEvent.click(screen.getByRole('button', { name: /^Warenverkauf: / }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Buchung öffnen' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('the browser going from one open entry straight to another reads the other one, its files included', async () => {
+    const asked: string[] = [];
+    const entry = (i: Record<string, unknown>) =>
+      ok({ entry: { id: i.entryId, date: '2026-02-03', status: 'posted' }, lines: [], receiptRecords: [{ kind: 'journal_entry', id: i.entryId }, { kind: 'vendor_bill', id: `bill_of_${String(i.entryId)}` }] });
+    const files = (i: Record<string, unknown>) => {
+      asked.push(String(i.entityId));
+      return ok({ files: [] });
     };
-    const second = renderReports({ ...HAPPY, general_ledger: ok(withClose) }, { route: LEDGER_ROUTE });
-    await settled(second.container, 'Eröffnungssaldo');
-    expect(within(second.container).getAllByText('Abschluss').length).toBeGreaterThanOrEqual(1);
-    // The closed-year note fires off the same fact the operator can see on the line.
-    expect(within(second.container).getByText(/In dieser Periode liegt eine Abschlussbuchung/)).toBeInTheDocument();
+    renderReports({ ...HAPPY, get_entry: entry, files_list_linked: files }, { route: `${route}&entry=entry_4`, history: [`${route}&entry=entry_3`] });
+    await waitFor(() => expect(asked).toContain('bill_of_entry_4'));
+    expect(asked).not.toContain('bill_of_entry_3');
+    await userEvent.click(screen.getByText('Browser zurück'));
+    await waitFor(() => expect(asked).toContain('bill_of_entry_3'));
   });
 
-  it('R13: no movement keeps both balance rows and never says the account is empty', async () => {
-    const { container } = renderReports(
-      { ...HAPPY, general_ledger: ok(ledgerStillFixture) },
-      { route: `/reports?report=ledger&${PERIOD_QUERY}&account=${ledgerStillFixture.account.id}` },
-    );
-    await settled(container, /hat sich auf diesem Konto nichts bewegt/);
-    expect(screen.getByText('Eröffnungssaldo')).toBeInTheDocument();
-    expect(screen.getByText('Schlusssaldo')).toBeInTheDocument();
-    expect(screen.getAllByText("CHF -10'000.00").length).toBe(2);
-    expect(screen.queryByText(/Keine Daten/)).toBeNull();
-    expect(screen.getByText('0 Zeilen')).toBeInTheDocument();
+  it('a phone shows the last bookings, the earlier ones under one line with the balance they lead to, and sorts once all are there', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+    const lines = Array.from({ length: 23 }, (_, i) => ({ ...ledgerFixture.lines[0]!, entryId: `e${String(i)}`, description: `Beleg ${String(i)}`, debitMinor: 100, creditMinor: 0, runningMinor: (i + 1) * 100 }));
+    const { container } = renderReports({ ...HAPPY, general_ledger: ok({ ...ledgerFixture, openingMinor: 0, lines, closingMinor: 2300 }) }, { route });
+    await settled(container, 'Beleg 22');
+    expect(screen.queryByText('Beleg 2')).toBeNull();
+    const earlier = screen.getByRole('button', { name: '3 frühere Buchungen' });
+    expect(earlier.closest('tr')).toHaveTextContent('3.00');
+    expect(container.querySelector('tfoot')).toHaveTextContent('23.00');
+    await userEvent.click(earlier);
+    expect(await screen.findByText('Beleg 2')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '3 frühere Buchungen' })).toBeNull();
+    vi.unstubAllGlobals();
   });
 
-  it('R28: a line opens A02 s EntryDrawer in place rather than linking to an unfiltered journal', async () => {
-    const transport = watchReads(fakeTransport(HAPPY));
-    const { container } = renderReports(HAPPY, { transport, route: LEDGER_ROUTE });
+  it('an account that did not move keeps its balances under a remembered sort and filter', async () => {
+    const first = renderReports(HAPPY, { route });
+    await settled(first.container, 'Warenverkauf');
+    await userEvent.click(within(screen.getByRole('columnheader', { name: /Soll/ })).getByRole('button', { name: /^Soll/ }));
+    await waitFor(() => expect(first.container.querySelector('tfoot')).toHaveTextContent('Buchungen'));
+    first.unmount();
+    const { container } = renderReports({ ...HAPPY, general_ledger: ok(ledgerStillFixture) }, { route });
     await settled(container, 'Eröffnungssaldo');
-    const first = ledgerFixture.lines[0];
-    await userEvent.click(
-      screen.getByRole('button', { name: new RegExp(first.description ?? '') }),
-    );
-    await waitFor(() => expect(transport.asked).toContain('get_entry'));
-    // Finding F5: `/journal` reads no query parameter, so a link there would be a dead end with
-    // extra steps. There is no such link on this surface.
-    expect(container.querySelector('a[href="/journal"]')).toBeNull();
+    expect(container.querySelector('tfoot')).toHaveTextContent(chf(ledgerStillFixture.closingMinor));
   });
 
-  it('R26: the row count is stated and no control implies a pagination the engine lacks', async () => {
-    const { container } = renderLedger();
+  it('R13: no movement keeps both balances and says nothing moved', async () => {
+    const { container } = renderReports({ ...HAPPY, general_ledger: ok(ledgerStillFixture) }, { route });
     await settled(container, 'Eröffnungssaldo');
-    expect(screen.getByText('4 Zeilen')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Mehr laden|Weitere Zeilen|Nächste Seite/ })).toBeNull();
-    expect(container.textContent).not.toContain('Seite 1');
-    expect(screen.queryByRole('navigation')).toBeNull();
+    expect(screen.getByText(/nichts bewegt/)).toBeInTheDocument();
+    expect(container.querySelector('tfoot')).toHaveTextContent(chf(ledgerStillFixture.closingMinor));
+  });
+
+  it('without an account the picker stands in the page, and picking reads that account', async () => {
+    const seen = recording();
+    renderReports(HAPPY, { route: `/reports?report=ledger&${PERIOD_QUERY}`, transport: seen.transport });
+    await userEvent.type(await screen.findByLabelText('Konto suchen'), 'Bankk');
+    await userEvent.click(await screen.findByRole('button', { name: /1020.*Bankkonto/ }));
+    await waitFor(() => expect(seen.of('general_ledger').at(-1)).toMatchObject({ accountId: BANK.account.id }));
+  });
+
+  it('R17: an account that is gone names the problem in the picker, not in the error banner', async () => {
+    renderReports({ ...HAPPY, general_ledger: reject('not_found', 404) }, { route: `/reports?report=ledger&account=acc_gone&${PERIOD_QUERY}` });
+    expect(await screen.findByText(/Dieses Konto gibt es/)).toBeInTheDocument();
+    expect(screen.queryByText('Die Auswertung konnte nicht geladen werden.')).not.toBeInTheDocument();
   });
 
   it('has no axe violations once the read has settled', async () => {
-    const { container } = renderLedger();
-    await settled(container, 'Eröffnungssaldo');
+    const { container } = renderReports(HAPPY, { route });
+    await settled(container, 'Warenverkauf');
     expect(await axe(container)).toHaveNoViolations();
   });
 });
 
-describe('R-S6, the account picker', () => {
-  const PICKER_ROUTE = `/reports?report=ledger&${PERIOD_QUERY}`;
+// --- period, comparison, save, schedule, lists ----------------------------------------------------------
 
-  it('opens by itself when no account is chosen, and the body says what to do', async () => {
-    const { container } = renderReports(HAPPY, { route: PICKER_ROUTE });
-    await settled(container, /Wähl ein Konto/);
-    expect(screen.getByLabelText('Konto suchen')).toBeInTheDocument();
+describe('the period', () => {
+  it('names the quarter on the button, marks locked ones and picks a period in one press', async () => {
+    const seen = recording();
+    const { container } = renderReports(HAPPY, { transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: 'Periode: 1. Quartal 2026' }));
+    expect(screen.getByRole('button', { name: '1. Quartal 2026, Periode gesperrt' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: 'Februar 2026, Periode gesperrt' }));
+    await waitFor(() => expect(seen.of('balance_sheet').at(-1)).toMatchObject({ asOf: '2026-02-28' }));
+  });
+});
+
+describe('the figures belong to their heading', () => {
+  it('a slow answer for the period before never lands under the new one', async () => {
+    const waiting: { to: string; answer: (r: RestResponse) => void }[] = [];
+    const inner = fakeTransport(HAPPY);
+    const transport: Transport = (action, input) =>
+      action === 'balance_sheet' ? new Promise((resolve) => waiting.push({ to: String(input.asOf), answer: resolve })) : inner(action, input);
+    const { container } = renderReports(HAPPY, { transport });
+    await waitFor(() => expect(waiting).toHaveLength(1));
+    await userEvent.click(await screen.findByRole('button', { name: 'Periode: 1. Quartal 2026' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Februar 2026, Periode gesperrt' }));
+    await waitFor(() => expect(waiting).toHaveLength(2));
+    expect(waiting.map((w) => w.to)).toEqual(['2026-03-31', '2026-02-28']);
+
+    await act(async () => waiting[1]!.answer(ok({ ...balanceFixture, asOf: '2026-02-28', aktivenMinor: 777700, passivenMinor: 777700 })));
+    await settled(container, 'Umlaufvermögen');
+    await act(async () => waiting[0]!.answer(ok(balanceFixture)));
+    expect(screen.getAllByText(chf(777700)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(chf(balanceFixture.aktivenMinor))).toBeNull();
   });
 
-  it('LOADING: renders skeleton rows inside the open picker, never a blank popover', async () => {
-    const transport = watchReads(
-      (action, input) =>
-        action === 'list_accounts' ? neverSettles(action, input) : fakeTransport(HAPPY)(action, input),
-    );
-    renderReports(HAPPY, { transport, route: PICKER_ROUTE });
-    // The picker's own read, proved in flight before the skeleton is claimed to be a load.
-    await transport.started('list_accounts');
-    const statuses = await screen.findAllByRole('status');
-    expect(statuses.some((node) => node.getAttribute('aria-busy') === 'true')).toBe(true);
+  it('while another report is still being read, the one before is not shown under its name', async () => {
+    const canned: Canned = { ...HAPPY };
+    const inner = fakeTransport(canned);
+    const transport = watchReads((action, input) => (action === 'income_statement' ? new Promise(() => {}) : inner(action, input)));
+    const { container } = renderReports(HAPPY, { transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(shelfItem('Erfolgsrechnung'));
+    await transport.started('income_statement');
+    expect(screen.queryByText('Umlaufvermögen')).toBeNull();
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+  });
+});
+
+describe('links and rules from before', () => {
+  it('a link with dates and no report is the Saldenbilanz it always was', async () => {
+    const seen = recording();
+    const { container } = renderReports(HAPPY, { route: `/reports?${PERIOD_QUERY}`, transport: seen.transport });
+    await settled(container, BANK.account.name);
+    expect(seen.of('trial_balance')).toHaveLength(1);
+    expect(seen.of('balance_sheet')).toHaveLength(0);
   });
 
-  it('R41: a failed account list stays INSIDE the picker and leaves the report alone', async () => {
-    const { container } = renderReports(
-      { ...HAPPY, list_accounts: reject('internal', 500) },
-      { route: `${PICKER_ROUTE}&account=${ledgerFixture.account.id}&picker=1` },
-    );
-    await settled(container, 'Die Konten konnten nicht geladen werden.');
-    // The Kontoblatt that loaded fine is untouched.
-    expect(screen.getByText('Eröffnungssaldo')).toBeInTheDocument();
-    expect(screen.queryByText('Die Auswertung konnte nicht geladen werden.')).toBeNull();
+  it('in January the menu of an own «laufender Monat» names that rule, and a new comparison keeps it', async () => {
+    vi.useFakeTimers({ now: new Date('2027-01-10T10:00:00Z'), shouldAdvanceTime: true });
+    const month = { ...REPORTS[1]!, name: 'Monat', source: 'income_statement', schedule: null, recipients: [], statement: { period: { mode: 'moving', which: 'current', span: 'month' }, compare: 'none' }, open: { from: '2027-01-01', to: '2027-01-10' } };
+    const seen = recording({ ...HAPPY, reports_list: ok({ reports: [month] }), reports_update: ok({ report: month, version: 2, changed: true }) });
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: seen.transport });
+    await settled(container, 'Personalaufwand');
+    await userEvent.click(screen.getByRole('button', { name: /^Periode:/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Im Bericht gespeichert/ }));
+    expect(screen.getByRole('combobox', { name: 'Laufende Periode des Berichts' })).toHaveTextContent('Laufender Monat');
+    await userEvent.click(screen.getByRole('combobox', { name: 'Vergleich im Bericht' }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Vorjahr' }));
+    await waitFor(() => expect(seen.of('reports_update')).toHaveLength(1));
+    expect(seen.of('reports_update')[0]).toMatchObject({ patch: { statement: { compare: 'year' } } });
+  });
+});
+
+describe('what an admin sets for the company', () => {
+  const company = (settings: Record<string, string>, own: Record<string, string> = {}): Canned => ({
+    ...HAPPY,
+    prefs_list: ok({ prefs: Object.entries(own).map(([key, value]) => ({ key, value })) }),
+    settings_list: ok({ settings: Object.entries(settings).map(([key, value]) => ({ key, value })) }),
   });
 
-  it('R42: a search that matches nothing has its own copy and its own way out', async () => {
-    const { container } = renderReports(HAPPY, { route: PICKER_ROUTE });
-    await settled(container, /Wähl ein Konto/);
-    await userEvent.type(screen.getByLabelText('Konto suchen'), 'zzzz');
-    expect(await screen.findByText('Kein Konto passt zu dieser Suche.')).toBeInTheDocument();
-    // Distinct from anything claiming the chart is empty.
-    expect(screen.queryByText(/hat noch keinen Kontenplan/)).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: 'Suche löschen' }));
-    expect(screen.queryByText('Kein Konto passt zu dieser Suche.')).toBeNull();
+  it('opens on the company\'s statement and reads no other one first; a person\'s own choice wins', async () => {
+    const seen = recording(company({ 'reports.start_default': 'income' }));
+    const { container, unmount } = renderReports(HAPPY, { route: '/reports', transport: seen.transport });
+    await settled(container, 'Personalaufwand');
+    expect(seen.of('balance_sheet')).toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Ansicht anpassen' }));
+    expect(await screen.findByRole('radio', { name: 'Erfolgsrechnung' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByRole('radio', { name: 'Wie der Betrieb' })).toBeNull();
+    unmount();
+    const own = renderReports(company({ 'reports.start_default': 'income' }, { 'reports.start': 'balance' }), { route: '/reports' });
+    await settled(own.container, 'Umlaufvermögen');
   });
 
-  it('picks by seeing the row, and the id never reaches the screen', async () => {
-    const seen: Record<string, unknown>[] = [];
-    const { container } = renderReports(
-      {
-        ...HAPPY,
-        general_ledger: (input) => {
-          seen.push(input);
-          return ok(ledgerFixture);
-        },
+  it('the total at the bottom of Bilanz and Erfolgsrechnung stands on the page only when the company says so, the one at the top always', async () => {
+    const shown = renderReports(company({ 'reports.closing_total': 'page' }));
+    await settled(shown.container, 'Umlaufvermögen');
+    expect(shown.container.querySelectorAll('.rp-foot').length).toBeGreaterThan(0);
+    shown.unmount();
+    const files = company({});
+    const balance = renderReports(files);
+    await settled(balance.container, 'Umlaufvermögen');
+    expect(balance.container.querySelectorAll('.rp-foot')).toHaveLength(0);
+    expect(balance.container.querySelectorAll('.rp-big')).toHaveLength(2);
+    balance.unmount();
+    const income = renderReports(files, { route: '/reports?report=income' });
+    await settled(income.container, 'Personalaufwand');
+    expect(income.container.querySelectorAll('.rp-foot')).toHaveLength(0);
+    income.unmount();
+    // The Saldenbilanz says its total only once, so it stays.
+    const trial = renderReports(files, { route: '/reports?report=trial' });
+    await waitFor(() => expect(trial.container.querySelectorAll('tfoot tr')).toHaveLength(1));
+  });
+
+  it('a minus is red as the company says: only a loss, every sign, or none, and the figure stays the same', async () => {
+    const income = HAPPY.income_statement as unknown as { body: Record<string, unknown> };
+    const loses = { ...income, body: { ...income.body, reingewinnMinor: -540000 } };
+    const red = async (value: string) => {
+      const { container, unmount } = renderReports({ ...company({ 'reports.negative_figures': value }), income_statement: loses as unknown as NonNullable<Canned[string]> }, { route: '/reports?report=income' });
+      await settled(container, 'Personalaufwand');
+      const found = { red: [...container.querySelectorAll('.rp-red')].map((el) => el.textContent), text: container.querySelector('.rp-st')?.textContent };
+      unmount();
+      return found;
+    };
+    const [loss, sign, ink] = [await red('loss'), await red('sign'), await red('ink')];
+    expect(new Set(loss.red)).toEqual(new Set(["-5'400.00"]));
+    expect(sign.red.length).toBeGreaterThan(loss.red.length);
+    expect(new Set(sign.red)).toEqual(new Set(['-']));
+    expect(ink.red).toEqual([]);
+    expect(sign.text).toBe(loss.text);
+    expect(ink.text).toBe(loss.text);
+  });
+});
+
+describe('the layout «Reiter»', () => {
+  /** A person who chose, or none, in a book that shows the page as `book`. */
+  const chosen = (own: string | null, book: string | null): Canned => ({
+    ...HAPPY,
+    prefs_list: ok({ prefs: own === null ? [] : [{ key: 'reports.page_layout', value: own }] }),
+    settings_list: ok({ settings: book === null ? [] : [{ key: 'reports.layout', value: book }] }),
+  });
+  const tabs = () => screen.findByRole('tablist', { name: 'Bericht wählen' });
+
+  it('follows the book until the person chooses, and the choice acts at once and is kept', async () => {
+    const seen = recording({ ...chosen(null, 'tabs'), prefs_set: ok({ key: 'reports.page_layout', value: 'shelf', isDefault: false }) });
+    const { container } = renderReports(HAPPY, { transport: seen.transport });
+    await tabs();
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: 'Ansicht anpassen' }));
+    await userEvent.click(await screen.findByRole('radio', { name: 'Regal' }));
+    expect(screen.queryByRole('tablist', { name: 'Bericht wählen' })).toBeNull();
+    expect(shelfItem('Bilanz')).toHaveAttribute('aria-current', 'true');
+    await waitFor(() => expect(seen.of('prefs_set')).toEqual([{ workspaceId: 'ws_test', key: 'reports.page_layout', value: 'shelf' }]));
+  });
+
+  it('without a choice and without a book setting it is the shelf', async () => {
+    const { container } = renderReports(chosen(null, null));
+    await settled(container, 'Umlaufvermögen');
+    expect(shelfItem('Bilanz')).toBeInTheDocument();
+  });
+
+  it('a tab keeps period and comparison, and asks the engine for exactly what the shelf asks', async () => {
+    const seen = recording(chosen(null, 'tabs'));
+    const { container } = renderReports(HAPPY, { route: `/reports?report=balance&${PERIOD_QUERY}&compare=year`, transport: seen.transport });
+    await tabs();
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('tab', { name: 'Erfolgsrechnung' }));
+    await settled(container, 'Personalaufwand');
+    expect(seen.of('income_statement').at(-1)).toMatchObject({ periodStart: '2026-01-01', periodEnd: '2026-03-31', compareTo: { periodStart: '2025-01-01', periodEnd: '2025-03-31' } });
+  });
+
+  it('«Meine Berichte» holds every own report, opens one, and the tab leads back', async () => {
+    const seen = recording(chosen(null, 'tabs'));
+    const { container } = renderReports(HAPPY, { route: '/reports?report=own', transport: seen.transport });
+    await tabs();
+    await screen.findByText('Bilanz für die Hausbank');
+    expect(screen.getByText('Kreditoren mit Status')).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Bilanz für die Hausbank'));
+    await settled(container, 'Umlaufvermögen');
+    expect(screen.getByRole('tab', { name: 'Meine Berichte' })).toHaveAttribute('aria-selected', 'true');
+    expect(seen.of('balance_sheet').at(-1)).toMatchObject({ asOf: '2025-12-31', compareTo: { asOf: '2024-12-31' } });
+    await userEvent.click(screen.getByRole('tab', { name: 'Meine Berichte' }));
+    expect(await screen.findByText('Kreditoren mit Status')).toBeInTheDocument();
+  });
+
+  it('a filter that matches nothing says so and clears; it never says there are no own reports', async () => {
+    const seen = recording(chosen(null, 'tabs'));
+    renderReports(HAPPY, { route: '/reports?report=own', transport: seen.transport });
+    await userEvent.click(await screen.findByRole('button', { name: /^Filter.*Name/ }));
+    await userEvent.type(await screen.findByRole('textbox'), 'xyz');
+    await userEvent.click(await screen.findByRole('button', { name: 'Filter zurücksetzen' }));
+    expect(await screen.findByText('Bilanz für die Hausbank')).toBeInTheDocument();
+    expect(screen.queryByText('Noch keine eigenen Berichte.')).toBeNull();
+  });
+
+  it('passing through the own reports keeps the period and the comparison', async () => {
+    const seen = recording(chosen(null, 'tabs'));
+    const { container } = renderReports(HAPPY, { route: '/reports?report=income&from=2026-01-01&to=2026-03-31&compare=year', transport: seen.transport });
+    await settled(container, 'Personalaufwand');
+    await userEvent.click(await screen.findByRole('tab', { name: 'Meine Berichte' }));
+    const before = seen.of('income_statement').length;
+    await userEvent.click(screen.getByRole('tab', { name: 'Erfolgsrechnung' }));
+    await waitFor(() => expect(seen.of('income_statement').length).toBeGreaterThan(before));
+    expect(seen.of('income_statement').at(-1)).toMatchObject({ periodStart: '2026-01-01', periodEnd: '2026-03-31', compareTo: { periodStart: '2025-01-01', periodEnd: '2025-03-31' } });
+  });
+
+  it('own reports that could not be read are no deleted report, and without the right there is no tab for them', async () => {
+    const failed = renderReports({ ...chosen(null, 'tabs'), reports_list: reject('storage_error', 500) }, { route: '/reports?saved=rep_bank' });
+    expect(await screen.findByText('Deine Berichte konnten nicht geladen werden.')).toBeInTheDocument();
+    expect(screen.queryByText('Diesen gespeicherten Bericht gibt es nicht mehr.')).toBeNull();
+    failed.unmount();
+    renderReports({ ...chosen(null, 'tabs'), reports_list: reject('permission_denied', 403) });
+    await screen.findByRole('tab', { name: 'Bilanz' });
+    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Meine Berichte' })).toBeNull());
+  });
+
+  describe('with the own reports and without the books (ui87, A5)', () => {
+    const seat = ok({ actor: 'member:m1', capabilities: ['reports.read'] });
+    const ownOnly = (layout: string | null, reports: unknown[]): Canned => ({
+      ...chosen(null, layout),
+      whoami: seat,
+      reports_list: ok({ reports }),
+      reports_preview: ok({ columns: [], rows: [], total: 0 }),
+      ...Object.fromEntries(['trial_balance', 'balance_sheet', 'income_statement', 'general_ledger', 'list_accounts'].map((verb) => [verb, reject('permission_denied', 422, { capability: 'read_books' })])),
+    });
+    const at = (canned: Canned, route: string) => {
+      const client = new TillClient(fakeTransport(canned));
+      return render(
+        <TillClientProvider client={client}>
+          <I18nProvider>
+            <WorkspaceProvider initialId="ws_test">
+              <CapabilitiesProvider>
+                <MemoryRouter initialEntries={[route]}>
+                  <PrefsProvider>
+                    <Reports />
+                  </PrefsProvider>
+                </MemoryRouter>
+              </CapabilitiesProvider>
+            </WorkspaceProvider>
+          </I18nProvider>
+        </TillClientProvider>,
+      );
+    };
+
+    it('the shelf opens on the first own list she may read, never on the padlock of the Bilanz', async () => {
+      at(ownOnly(null, [...REPORTS].reverse()), '/reports');
+      expect(await screen.findByRole('heading', { name: 'Kreditoren mit Status' })).toBeInTheDocument();
+      expect(screen.queryByRole('note')).toBeNull();
+    });
+
+    it('a list of a source she may read comes before one she may not, and the refused one names the right (N4)', async () => {
+      const mail = { id: 'rep_mail', name: 'Entwürfe', kind: 'list', source: 'draft_runs', filters: [], columns: ['x'], format: 'csv', schedule: null, recipients: [] };
+      const both = {
+        ...ownOnly(null, [mail, ...REPORTS]),
+        whoami: ok({ actor: 'member:m1', capabilities: ['reports.read', 'mail.read'] }),
+        reports_sources: ok({ sources: [...SOURCES, { ...SOURCES[0], id: 'draft_runs' }] }),
+      };
+      const first = at({ ...both, reports_list: ok({ reports: [...REPORTS, mail] }) }, '/reports');
+      expect(await screen.findByRole('heading', { name: 'Entwürfe' })).toBeInTheDocument();
+      first.unmount();
+      at({ ...both, reports_preview: reject('permission_denied', 422, { capability: 'read_books' }) }, '/reports?saved=rep_list');
+      expect(await screen.findByRole('note')).toHaveTextContent('Dafür brauchst du das Recht «Bücher und Auswertungen lesen».');
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('the tabs open on «Meine Berichte»', async () => {
+      at(ownOnly('tabs', REPORTS), '/reports');
+      await waitFor(() => expect(screen.getByRole('tab', { name: 'Meine Berichte' })).toHaveAttribute('aria-selected', 'true'));
+    });
+
+    it('a statement named by the address, or no list of her own: the padlock', async () => {
+      const named = at(ownOnly(null, REPORTS), '/reports?report=balance');
+      expect(await screen.findByRole('note')).toBeInTheDocument();
+      named.unmount();
+      at(ownOnly(null, []), '/reports');
+      expect(await screen.findByRole('note')).toBeInTheDocument();
+    });
+  });
+
+  it('«Bericht merken» stands in «…», and the name opens to be typed over', async () => {
+    const seen = recording({ ...chosen(null, 'tabs'), reports_save: ok({ report: { id: 'rep_bank' }, version: 1 }) });
+    const { container } = renderReports(HAPPY, { transport: seen.transport });
+    await tabs();
+    await settled(container, 'Umlaufvermögen');
+    await more();
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Bericht merken' }));
+    await waitFor(() => expect(seen.of('reports_save')).toHaveLength(1));
+    expect(await screen.findByRole('textbox', { name: 'Name des Berichts' })).toHaveFocus();
+  });
+
+  it('has no axe violations', async () => {
+    const { container } = renderReports(chosen(null, 'tabs'));
+    await tabs();
+    await settled(container, 'Umlaufvermögen');
+    expect(await axe(container)).toHaveNoViolations();
+  });
+});
+
+describe('an own report keeps itself (D315)', () => {
+  /** An engine that numbers the states it leaves. */
+  const keeping = (over: Canned = {}): Canned => {
+    let version = 1;
+    const left = () => ok({ report: { id: 'rep_bank', name: 'Bilanz für die Hausbank' }, version: (version += 1), changed: true });
+    return { ...HAPPY, reports_update: left, reports_restore: left, reports_schedule: left, reports_save: ok({ report: { id: 'rep_new' }, version: 1 }), reports_delete: ok({ deleted: true }), ...over };
+  };
+  const name = () => screen.getByRole('textbox', { name: 'Name des Berichts' });
+
+  it('one press puts the statement there with a proposed name, settings and never a figure, and there is a way back', async () => {
+    const seen = recording(keeping());
+    const { container } = renderReports(HAPPY, { route: `/reports?report=income&compare=year`, transport: seen.transport });
+    await settled(container, 'Personalaufwand');
+    await userEvent.click(screen.getByRole('button', { name: 'Bericht merken' }));
+    await waitFor(() => expect(seen.of('reports_save')).toHaveLength(1));
+    const { idempotencyKey, workspaceId, ...sent } = seen.of('reports_save')[0]!;
+    void idempotencyKey;
+    void workspaceId;
+    expect(sent).toEqual({ name: 'Erfolgsrechnung, laufendes Jahr', source: 'income_statement', statement: { period: { mode: 'moving', span: 'year', which: 'current' }, compare: 'year' } });
+    await userEvent.click(await screen.findByRole('button', { name: 'Rückgängig' }));
+    await waitFor(() => expect(seen.of('reports_delete')[0]).toMatchObject({ reportId: 'rep_new' }));
+  });
+
+  it('no word on the page asks to save', async () => {
+    const { container } = renderReports(keeping(), { route: '/reports?saved=rep_bank' });
+    await settled(container, 'Umlaufvermögen');
+    expect(screen.queryByRole('button', { name: /speichern/i })).toBeNull();
+    await more();
+    expect(screen.queryByRole('menuitem', { name: /speichern/i })).toBeNull();
+  });
+
+  it('a period no rule means stays fixed, with its dates in the name', async () => {
+    const seen = recording(keeping());
+    const { container } = renderReports(HAPPY, { route: '/reports?report=balance&from=2024-01-05&to=2024-02-09', transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: 'Bericht merken' }));
+    await waitFor(() => expect(seen.of('reports_save')[0]).toMatchObject({ name: 'Bilanz, 05.01.2024 – 09.02.2024', statement: { period: { mode: 'fixed', from: '2024-01-05', to: '2024-02-09' }, compare: 'none' } }));
+  });
+
+  it('on a fixed statement a change is only a view: nothing is written', async () => {
+    const seen = recording(keeping());
+    const { container } = renderReports(HAPPY, { transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: 'Vergleich: Ohne Vergleich' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'Vorjahr' }));
+    await waitFor(() => expect(seen.of('balance_sheet').at(-1)).toHaveProperty('compareTo'));
+    for (const verb of ['reports_save', 'reports_update', 'reports_restore']) expect(seen.of(verb)).toHaveLength(0);
+  });
+
+
+  it('opening an own report and its lines writes nothing', async () => {
+    const seen = recording(keeping());
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: BANK.account.name }));
+    name().focus();
+    name().blur();
+    for (const verb of ['reports_save', 'reports_update', 'reports_restore']) expect(seen.of(verb)).toHaveLength(0);
+  });
+
+  it('looking at another period and comparison of an own report writes nothing, and one press leads back', async () => {
+    const seen = recording(keeping());
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    expect(screen.queryByRole('button', { name: /^Zurück zum Bericht/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Vergleich: Vorjahr' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'Ohne Vergleich' }));
+    await waitFor(() => expect(seen.of('balance_sheet').at(-1)).not.toHaveProperty('compareTo'));
+    await userEvent.click(screen.getByRole('button', { name: /^Periode:/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'März 2025' }));
+    await waitFor(() => expect(seen.of('balance_sheet').at(-1)).toMatchObject({ asOf: '2025-03-31' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Zurück zum Bericht/ }));
+    await waitFor(() => expect(seen.of('balance_sheet').at(-1)).toMatchObject({ asOf: '2025-12-31', compareTo: { asOf: '2024-12-31' } }));
+    expect(screen.queryByRole('button', { name: /^Zurück zum Bericht/ })).toBeNull();
+    for (const verb of ['reports_save', 'reports_update', 'reports_schedule', 'reports_restore']) expect(seen.of(verb)).toHaveLength(0);
+  });
+
+  it('what the report keeps is set in its own part: kept at once, said, and undone to the state before it', async () => {
+    const seen = recording(keeping());
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank&from=2024-01-01&to=2024-12-31', transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: /^Periode:/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Im Bericht gespeichert/ }));
+    await userEvent.click(screen.getByRole('combobox', { name: 'Laufende Periode des Berichts' }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Letztes Jahr' }));
+    await waitFor(() => expect(seen.of('reports_update')).toHaveLength(1));
+    // The dates that were only looked at do not come along.
+    expect(seen.of('reports_update')[0]).toMatchObject({ reportId: 'rep_bank', patch: { statement: { period: { mode: 'moving', which: 'last', span: 'year' } } } });
+    expect(await screen.findByText('«Bilanz für die Hausbank» geändert')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Rückgängig' }));
+    await waitFor(() => expect(seen.of('reports_restore')[0]).toMatchObject({ reportId: 'rep_bank', version: 1, ifVersion: 2 }));
+  });
+
+  it('an undo that comes too late says so and takes nothing away', async () => {
+    const { container } = renderReports(keeping({ reports_restore: reject('report_changed') }), { route: '/reports?saved=rep_bank' });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.clear(name());
+    await userEvent.type(name(), 'Hausbank{Enter}');
+    await userEvent.click(await screen.findByRole('button', { name: 'Rückgängig' }));
+    expect(await screen.findByText(/inzwischen weiter geändert/)).toBeInTheDocument();
+  });
+
+  it('the name is stored when it is left; empty stays visible with its reason and is not stored; Escape puts it back', async () => {
+    const seen = recording(keeping());
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.clear(name());
+    await userEvent.tab();
+    expect(screen.getByRole('alert')).toHaveTextContent('Ein Bericht braucht einen Namen.');
+    expect(seen.of('reports_update')).toHaveLength(0);
+    await userEvent.type(name(), 'X{Escape}');
+    expect(name()).toHaveValue('Bilanz für die Hausbank');
+    expect(seen.of('reports_update')).toHaveLength(0);
+    await userEvent.clear(name());
+    await userEvent.type(name(), 'Hausbank');
+    expect(seen.of('reports_update')).toHaveLength(0);
+    await userEvent.tab();
+    await waitFor(() => expect(seen.of('reports_update')).toHaveLength(1));
+    expect(seen.of('reports_update')[0]).toMatchObject({ patch: { name: 'Hausbank' } });
+  });
+
+  it('shows one of the two at a time: the calendar to look, or what the report keeps', async () => {
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank' });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: /^Periode:/ }));
+    const row = screen.getByRole('button', { name: 'Im Bericht gespeichert Letztes Quartal, Vorjahr' });
+    expect(row).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('textbox', { name: 'Von' })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Im Bericht gespeichert' })).toBeNull();
+    await userEvent.click(row);
+    expect(screen.getByRole('group', { name: 'Im Bericht gespeichert' })).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Von' })).toBeNull();
+  });
+
+  it('names fixed dates as a year or a quarter only when they are the whole of it, and a Kontoblatt with its account', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-22T10:00:00Z'), shouldAdvanceTime: true });
+    const line = async (over: Record<string, unknown>, anchor: string | RegExp) => {
+      const report = { ...REPORTS[1]!, ...over };
+      const view = renderReports({ ...HAPPY, reports_list: ok({ reports: [report] }) }, { route: '/reports?saved=rep_bank' });
+      await settled(view.container, anchor);
+      await userEvent.click(screen.getByRole('button', { name: /^Periode:/ }));
+      const words = screen.getByRole('button', { name: /^Im Bericht gespeichert/ }).textContent;
+      view.unmount();
+      return words;
+    };
+    const fixed = (from: string, to: string) => ({ statement: { period: { mode: 'fixed', from, to }, compare: 'none' }, open: { from, to } });
+    expect(await line(fixed('2026-01-01', '2026-12-22'), 'Umlaufvermögen')).toContain('01.01.2026 – 22.12.2026');
+    expect(await line(fixed('2026-01-01', '2026-12-31'), 'Umlaufvermögen')).toMatch(/gespeichert 2026$/);
+    expect(await line({ source: 'general_ledger', statement: { period: { mode: 'moving', which: 'last', span: 'quarter' }, compare: 'none', accountId: BANK.account.id } }, /1020/)).toContain('Letztes Quartal, 1020');
+  });
+
+  it('«Fester Zeitraum» keeps the dates the report means today, not the ones looked at', async () => {
+    const seen = recording(keeping());
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank&from=2024-01-01&to=2024-12-31', transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: /^Periode:/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Im Bericht gespeichert/ }));
+    expect(screen.getByRole('radio', { name: 'Immer aktuell' })).toBeChecked();
+    await userEvent.click(screen.getByRole('radio', { name: 'Fester Zeitraum' }));
+    await waitFor(() => expect(seen.of('reports_update')[0]).toMatchObject({ patch: { statement: { period: { mode: 'fixed', from: '2025-10-01', to: '2025-12-31' } } } }));
+  });
+
+  it('a refused change is said and the stored one comes back', async () => {
+    const { container } = renderReports(keeping({ reports_update: reject('storage_error', 500) }), { route: '/reports?saved=rep_bank' });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: /^Periode:/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Im Bericht gespeichert/ }));
+    await userEvent.click(screen.getByRole('combobox', { name: 'Vergleich im Bericht' }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Ohne Vergleich' }));
+    expect(await screen.findByText(/Es wurde nichts geändert/)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Vergleich: Vorjahr' })).toBeInTheDocument();
+  });
+
+  it('the history tells what changed and leads back to any state', async () => {
+    const base = { ...REPORTS[1]!, open: undefined };
+    const versions = [
+      { ...base, version: 3, at: '2026-03-02T08:00:00.000Z', actor: 'studio', name: 'Hausbank' },
+      { ...base, version: 2, at: '2026-03-01T08:00:00.000Z', actor: 'agent' },
+      { ...base, version: 1, at: '2026-02-01T08:00:00.000Z', actor: 'studio', schedule: null, recipients: [], statement: { period: { mode: 'fixed', from: '2025-01-01', to: '2025-03-31' }, compare: 'year' } },
+    ];
+    const seen = recording(keeping({ reports_history: ok({ versions }) }));
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await more();
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Verlauf' }));
+    const rows = within(await screen.findByRole('list', { name: 'Verlauf' })).getAllByRole('listitem');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent('Name: Hausbank');
+    // The state in force needs no way back to itself.
+    expect(within(rows[0]!).queryByRole('button')).toBeNull();
+    expect(rows[1]).toHaveTextContent('Immer aktuell: letztes Quartal, Zeitplan: Monatlich, am 5., 07:00, Empfänger: bank@beispiel.ch');
+    expect(rows[2]).toHaveTextContent('Angelegt: Bilanz für die Hausbank');
+    await userEvent.click(within(rows[2]!).getByRole('button', { name: 'Zurück auf diesen Stand' }));
+    await waitFor(() => expect(seen.of('reports_restore')[0]).toMatchObject({ reportId: 'rep_bank', version: 1, ifVersion: 3 }));
+    expect(await screen.findByText(/wieder auf dem früheren Stand/)).toBeInTheDocument();
+  });
+});
+
+describe('changes that overtake each other', () => {
+  const PREVIEW = ok({ rows: [{ vendorName: 'Holz Muster AG', grossMinor: 12050, status: 'draft' }], rowCount: 1 });
+
+  it('a shelf read before the last change never puts it back', async () => {
+    const seen = recording({ ...remembering(), reports_preview: PREVIEW });
+    renderReports(HAPPY, { route: '/reports?saved=rep_list', transport: slow(seen.transport, 'reports_list', [0, 200, 900]) });
+    await screen.findByText('Holz Muster AG');
+    await userEvent.click(screen.getByRole('button', { name: 'Spalten' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Status' }));
+    // The first change is stored and its shelf is on the way back.
+    await waitFor(() => expect(seen.of('reports_list')).toHaveLength(2));
+    await userEvent.click(screen.getAllByRole('checkbox')[1]!);
+    // The late shelf has arrived, the one after the second change has not: the page shows what was chosen.
+    await pause(300);
+    expect(screen.getAllByRole('checkbox')[1]).not.toBeChecked();
+    expect(seen.of('reports_update').map((input) => (input.patch as { columns: string[] }).columns)).toEqual([
+      ['vendorName', 'grossMinor', 'status'],
+      ['vendorName', 'status'],
+    ]);
+    expect(screen.getByRole('checkbox', { name: 'Status' })).toBeChecked();
+  });
+
+  it('two choices of the schedule arrive in the order they were made', async () => {
+    const seen = recording({ ...HAPPY, reports_schedule: ok({ active: false }) });
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: slow(seen.transport, 'reports_schedule', [150, 0]) });
+    await settled(container, 'Umlaufvermögen');
+    await more();
+    await userEvent.click(await screen.findByRole('menuitem', { name: /^Zeitplan/ }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Täglich' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Zeitplan entfernen' }));
+    // The second waits for the first.
+    expect(seen.of('reports_schedule')).toHaveLength(1);
+    await waitFor(() => expect(seen.of('reports_schedule')).toHaveLength(2));
+    expect(seen.of('reports_schedule')[1]).toMatchObject({ schedule: null });
+  });
+
+  it('a name that was typed is stored even when the page is left without leaving the field', async () => {
+    const seen = recording({ ...HAPPY, reports_update: ok({ version: 2, changed: true }) });
+    const { container, unmount } = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    const field = screen.getByRole('textbox', { name: 'Name des Berichts' });
+    await userEvent.clear(field);
+    await userEvent.type(field, 'Hausbank');
+    expect(seen.of('reports_update')).toHaveLength(0);
+    unmount();
+    await waitFor(() => expect(seen.of('reports_update')).toHaveLength(1));
+    expect(seen.of('reports_update')[0]).toMatchObject({ reportId: 'rep_bank', patch: { name: 'Hausbank' } });
+  });
+
+  it('a refused name stays in its field', async () => {
+    const { container } = renderReports({ ...HAPPY, reports_update: reject('storage_error', 500) }, { route: '/reports?saved=rep_bank' });
+    await settled(container, 'Umlaufvermögen');
+    const field = screen.getByRole('textbox', { name: 'Name des Berichts' });
+    await userEvent.clear(field);
+    await userEvent.type(field, 'Hausbank{Enter}');
+    expect(await screen.findByText(/Es wurde nichts geändert/)).toBeInTheDocument();
+    expect(field).toHaveValue('Hausbank');
+  });
+
+  it('the history of a list names a changed filter, closes, and does not follow to another report', async () => {
+    const list = REPORTS[0]!;
+    const versions = [
+      { ...list, version: 2, at: '2026-03-01T08:00:00.000Z', actor: 'agent', filters: [{ field: 'status', op: 'eq', value: 'draft' }] },
+      { ...list, version: 1, at: '2026-02-01T08:00:00.000Z', actor: 'studio' },
+    ];
+    renderReports({ ...HAPPY, reports_preview: PREVIEW, reports_history: ok({ versions }) }, { route: '/reports?saved=rep_list' });
+    await screen.findByText('Holz Muster AG');
+    const open = async () => {
+      await more();
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Verlauf' }));
+      return screen.findByRole('list', { name: 'Verlauf' });
+    };
+    expect(within(await open()).getAllByRole('listitem')[0]).toHaveTextContent('Filter');
+    await userEvent.click(within(screen.getByRole('group', { name: 'Verlauf' })).getByRole('button', { name: /^Schliessen/ }));
+    expect(screen.queryByRole('group', { name: 'Verlauf' })).toBeNull();
+    await open();
+    expect(screen.getAllByRole('group', { name: 'Verlauf' })).toHaveLength(1);
+    await userEvent.click(shelfItem('Bilanz'));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Verlauf' })).toBeNull());
+  });
+});
+
+describe('what a report keeps, however the field is left', () => {
+  const FIXED = { ...REPORTS[1]!, statement: { period: { mode: 'fixed', from: '2026-01-01', to: '2026-03-31' }, compare: 'none' }, open: { from: '2026-01-01', to: '2026-03-31' } };
+  const open = async () => {
+    const seen = recording({ ...HAPPY, reports_list: ok({ reports: [REPORTS[0], FIXED] }), reports_update: ok({ version: 2, changed: true }) });
+    const view = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: seen.transport });
+    await settled(view.container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: /^Periode:/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Im Bericht gespeichert/ }));
+    const from = screen.getByRole('textbox', { name: 'Bericht von' });
+    await userEvent.clear(from);
+    await userEvent.type(from, '01.02.2026');
+    return { ...view, seen };
+  };
+  const stored = { reportId: 'rep_bank', patch: { statement: { period: { mode: 'fixed', from: '2026-02-01', to: '2026-03-31' } } } };
+
+  it.each([
+    ['a press outside', async () => userEvent.click(screen.getByRole('heading', { level: 1 }))],
+    ['its own button, which closes it', async () => userEvent.click(screen.getByRole('button', { name: /^Periode:/ }))],
+    ['another report', async () => userEvent.click(shelfItem('Bilanz'))],
+    ['Tab', async () => userEvent.tab()],
+  ])('stores a typed date after %s', async (way, leave) => {
+    const { seen } = await open();
+    await leave();
+    await waitFor(() => expect(seen.of('reports_update')).toHaveLength(1));
+    expect(seen.of('reports_update')[0]).toMatchObject(stored);
+    if (way !== 'Tab') expect(screen.queryByRole('textbox', { name: 'Bericht von' })).toBeNull();
+    // The late change does not pull the person back.
+    if (way === 'another report') expect(shelfItem('Bilanz')).toHaveAttribute('aria-current', 'true');
+  });
+
+  it('stores it when the page goes away, and nothing on Escape', async () => {
+    const first = await open();
+    first.unmount();
+    await waitFor(() => expect(first.seen.of('reports_update')[0]).toMatchObject(stored));
+    const second = await open();
+    await userEvent.keyboard('{Escape}');
+    await pause(20);
+    expect(second.seen.of('reports_update')).toHaveLength(0);
+  });
+
+  it('Back to another own report: a typed date stays with its own, and nothing of it comes along', async () => {
+    const other = { ...REPORTS[1]!, id: 'rep_other', name: 'Letztes Quartal' };
+    for (const typed of [true, false]) {
+      const seen = recording({ ...HAPPY, reports_list: ok({ reports: [FIXED, other] }), reports_update: ok({ version: 2, changed: true }) });
+      const view = renderReports(HAPPY, { route: '/reports?saved=rep_bank', history: ['/reports?saved=rep_other'], transport: seen.transport });
+      await settled(view.container, 'Umlaufvermögen');
+      await userEvent.click(screen.getByRole('button', { name: /^Periode:/ }));
+      await userEvent.click(screen.getByRole('button', { name: /^Im Bericht gespeichert/ }));
+      const from = screen.getByRole('textbox', { name: 'Bericht von' });
+      if (typed) {
+        await userEvent.clear(from);
+        await userEvent.type(from, '01.02.2026');
+      }
+      // Without a press on the page, as the browser's own Back.
+      act(() => screen.getByRole('button', { name: 'Browser zurück' }).click());
+      await waitFor(() => expect(screen.getByRole('textbox', { name: 'Name des Berichts' })).toHaveValue('Letztes Quartal'));
+      expect(screen.queryByRole('group', { name: 'Im Bericht gespeichert' })).toBeNull();
+      if (typed) {
+        await waitFor(() => expect(seen.of('reports_update')).toHaveLength(1));
+        expect(seen.of('reports_update')[0]).toMatchObject(stored);
+      } else {
+        await userEvent.click(screen.getByRole('button', { name: /^Periode:/ }));
+        await userEvent.click(screen.getByRole('button', { name: /^Im Bericht gespeichert/ }));
+        await userEvent.click(screen.getByRole('radio', { name: 'Fester Zeitraum' }));
+        await waitFor(() => expect(seen.of('reports_update')).toHaveLength(1));
+        expect(seen.of('reports_update')[0]).toMatchObject({ reportId: 'rep_other', patch: { statement: { period: { mode: 'fixed', from: '2025-10-01', to: '2025-12-31' } } } });
+      }
+      view.unmount();
+    }
+  });
+
+  it('over and back in the switch returns to the very rule', async () => {
+    vi.useFakeTimers({ now: new Date('2027-01-10T10:00:00Z'), shouldAdvanceTime: true });
+    const quarter = { ...REPORTS[1]!, statement: { period: { mode: 'moving', which: 'current', span: 'quarter' }, compare: 'none' }, open: { from: '2027-01-01', to: '2027-01-10' } };
+    const seen = recording({ ...HAPPY, reports_list: ok({ reports: [quarter] }), reports_update: ok({ version: 2, changed: false }) });
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: slow(seen.transport, 'reports_update', [300]) });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: /^Periode:/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Im Bericht gespeichert/ }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Fester Zeitraum' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Immer aktuell' }));
+    await waitFor(() => expect(seen.of('reports_update')).toHaveLength(2));
+    expect(seen.of('reports_update')[1]).toMatchObject({ patch: { statement: { period: { mode: 'moving', which: 'current', span: 'quarter' } } } });
+  });
+
+  it('a name typed on while the one before is still being stored stays, and the same name can come again after an undo', async () => {
+    let rows = REPORTS.map((report) => ({ ...report }) as Record<string, unknown>);
+    const named = (value: unknown) => (rows = rows.map((row) => (row.id === 'rep_bank' ? { ...row, name: value } : row)));
+    const seen = recording({
+      ...HAPPY,
+      reports_list: () => ok({ reports: rows }),
+      reports_update: (input) => {
+        named((input.patch as { name: string }).name);
+        return ok({ version: 2, changed: true });
       },
-      { route: PICKER_ROUTE },
-    );
-    await settled(container, /Wähl ein Konto/);
-    const target = accountsFixture.accounts.find((a) => a.number === ledgerFixture.account.number);
-    await userEvent.click(screen.getByRole('button', { name: new RegExp(`${target?.name ?? ''}$`) }));
-    await waitFor(() => expect(seen.length).toBeGreaterThan(0));
-    expect(seen[0].accountId).toBe(ledgerFixture.account.id);
-    expect(container.textContent).not.toContain(ledgerFixture.account.id);
-  });
-
-  it('R17: a stale ?account= names the problem in the picker, not in the error banner', async () => {
-    const { container } = renderReports(
-      { ...HAPPY, general_ledger: reject('not_found', 404) },
-      { route: `${PICKER_ROUTE}&account=acc_gone` },
-    );
-    await settled(container, /Dieses Konto gibt es in deinem Kontenplan nicht mehr/);
-    expect(screen.queryByText('Die Auswertung konnte nicht geladen werden.')).toBeNull();
-    expect(screen.getByLabelText('Konto suchen')).toBeInTheDocument();
-  });
-
-  it('hides archived accounts behind the shipped toggle rather than inventing a second answer', async () => {
-    const archived = {
-      accounts: accountsFixture.accounts.map((a) =>
-        a.number === '1000' ? { ...a, archived: true } : a,
-      ),
-    };
-    const { container } = renderReports({ ...HAPPY, list_accounts: ok(archived) }, { route: PICKER_ROUTE });
-    await settled(container, /Wähl ein Konto/);
-    const hidden = accountsFixture.accounts.find((a) => a.number === '1000');
-    expect(screen.queryByText(hidden?.name ?? '')).toBeNull();
-    await userEvent.click(screen.getByLabelText('Archivierte anzeigen'));
-    expect(await screen.findByText(hidden?.name ?? '')).toBeInTheDocument();
-    expect(screen.getByText('Archiviert')).toBeInTheDocument();
-  });
-
-  it('has no axe violations once the picker has settled', async () => {
-    const { container } = renderReports(HAPPY, { route: PICKER_ROUTE });
-    await settled(container, /Wähl ein Konto/);
-    expect(await axe(container)).toHaveNoViolations();
+      reports_restore: () => {
+        named('Bilanz für die Hausbank');
+        return ok({ version: 3, changed: true });
+      },
+    });
+    const { container, unmount } = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: slow(seen.transport, 'reports_update', [150]) });
+    await settled(container, 'Umlaufvermögen');
+    const field = screen.getByRole('textbox', { name: 'Name des Berichts' });
+    await userEvent.clear(field);
+    await userEvent.type(field, 'Eins{Enter}');
+    await userEvent.type(field, ' zwei');
+    await pause(200);
+    expect(field).toHaveValue('Eins zwei');
+    await userEvent.tab();
+    await pause(200);
+    await userEvent.click(await screen.findByRole('button', { name: 'Rückgängig' }));
+    await waitFor(() => expect(field).toHaveValue('Bilanz für die Hausbank'));
+    await userEvent.clear(field);
+    await userEvent.type(field, 'Eins zwei');
+    unmount();
+    await waitFor(() => expect(seen.of('reports_update').map((input) => (input.patch as { name: string }).name)).toEqual(['Eins', 'Eins zwei', 'Eins zwei']));
   });
 });
 
-// --- R-S8, the export ------------------------------------------------------------------------------
+describe('the schedule', () => {
+  it('opens in place, says nothing is sent, and stores a change at once', async () => {
+    const seen = recording({ ...HAPPY, reports_schedule: ok({ active: false }) });
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await more();
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Zeitplan: Monatlich, am 5., 07:00' }));
+    const card = screen.getByRole('group', { name: 'Zeitplan' });
+    expect(card).toHaveTextContent('Vorgemerkt, Versand nur in der Cloud');
+    expect(within(card).getByLabelText('Empfänger')).toHaveValue('bank@beispiel.ch');
+    await userEvent.click(within(card).getByRole('radio', { name: 'Täglich' }));
+    await waitFor(() => expect(seen.of('reports_schedule')[0]).toMatchObject({ reportId: 'rep_bank', schedule: { freq: 'daily', at: '07:00' }, recipients: ['bank@beispiel.ch'] }));
+    // Leaving a field that was not changed writes nothing.
+    await userEvent.click(within(card).getByLabelText('Empfänger'));
+    await userEvent.tab();
+    expect(seen.of('reports_schedule')).toHaveLength(1);
+  });
+
+  it.each([
+    ['a schedule', 'rep_bank', REPORTS],
+    ['none yet', 'rep_bank', [REPORTS[0], { ...REPORTS[1]!, schedule: null, recipients: [] }]],
+  ])('opened by the keyboard with %s, a second Enter stores nothing', async (_name, id, reports) => {
+    const seen = recording({ ...HAPPY, reports_list: ok({ reports }), reports_schedule: ok({ active: false }) });
+    const { container } = renderReports(HAPPY, { route: `/reports?saved=${id}`, transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await more();
+    const item = await screen.findByRole('menuitem', { name: /^Zeitplan/ });
+    act(() => item.focus());
+    await userEvent.keyboard('{Enter}');
+    expect(document.activeElement?.textContent).not.toBe('Zeitplan entfernen');
+    expect(screen.getByRole('group', { name: 'Zeitplan' })).toContainElement(document.activeElement as HTMLElement);
+    await userEvent.keyboard('{Enter}');
+    await pause(20);
+    expect(seen.of('reports_schedule')).toHaveLength(0);
+  });
+
+  it('asks before a report is deleted', async () => {
+    const seen = recording({ ...HAPPY, reports_delete: ok({ deleted: true }) });
+    const { container } = renderReports(HAPPY, { route: '/reports?saved=rep_bank', transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await more();
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Löschen' }));
+    expect(seen.of('reports_delete')).toHaveLength(0);
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Bericht löschen' }));
+    await waitFor(() => expect(seen.of('reports_delete')[0]).toMatchObject({ reportId: 'rep_bank' }));
+  });
+});
+
+describe('an own list', () => {
+  const PREVIEW = ok({ rows: [{ vendorName: 'Holz Muster AG', grossMinor: 12050, status: 'draft' }, { vendorName: 'Lack Muster', grossMinor: 7950, status: 'paid' }], rowCount: 2 });
+
+  it('shows its columns, its count and its sum, and says a status in words', async () => {
+    const seen = recording({ ...remembering(), reports_preview: PREVIEW });
+    renderReports(HAPPY, { route: '/reports?saved=rep_list', transport: seen.transport });
+    expect(await screen.findByText('Holz Muster AG')).toBeInTheDocument();
+    expect(screen.getByText('2 Zeilen').closest('tr')).toHaveTextContent('200.00');
+    expect(screen.queryByText('Entwurf')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Spalten' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Status' }));
+    expect(await screen.findByText('Entwurf')).toBeInTheDocument();
+    await waitFor(() => expect(seen.of('reports_update')[0]).toMatchObject({ reportId: 'rep_list', patch: { columns: ['vendorName', 'grossMinor', 'status'] } }));
+  });
+
+  it('a list cut at its limit says so and gives no sum', async () => {
+    renderReports({ ...HAPPY, reports_preview: ok({ ...(PREVIEW.body as object), rowCount: 9000 }) }, { route: '/reports?saved=rep_list' });
+    expect((await screen.findByText('2 von 9000 Zeilen')).closest('tr')).not.toHaveTextContent('200.00');
+  });
+
+  it('exports through a run of the report, in the format asked for', async () => {
+    const seen = recording({ ...HAPPY, reports_preview: PREVIEW, reports_run: ok({ contentBase64: 'YQ==', mime: 'application/pdf' }) });
+    renderReports(HAPPY, { route: '/reports?saved=rep_list', transport: seen.transport });
+    await screen.findByText('Holz Muster AG');
+    await userEvent.click(screen.getByRole('button', { name: 'Als PDF exportieren' }));
+    await waitFor(() => expect(seen.of('reports_run')[0]).toMatchObject({ reportId: 'rep_list', format: 'pdf' }));
+    expect(await screen.findByText('Kreditoren mit Status.pdf ist heruntergeladen')).toBeInTheDocument();
+  });
+
+  it('a new list takes a free name and every column of its source', async () => {
+    const seen = recording({ ...HAPPY, reports_save: ok({ report: { id: 'rep_list' } }), reports_preview: PREVIEW });
+    const { container } = renderReports(HAPPY, { transport: seen.transport });
+    await settled(container, 'Umlaufvermögen');
+    await userEvent.click(screen.getByRole('button', { name: /Neue Liste/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Kreditorenrechnungen' }));
+    await waitFor(() => expect(seen.of('reports_save')[0]).toMatchObject({ name: 'Kreditorenrechnungen (neu)', source: 'vendor_bills', columns: ['vendorName', 'grossMinor', 'status'] }));
+  });
+});
+
+// --- the export and the reconciliation ----------------------------------------------------------------------
 
 describe('R-S8, the export', () => {
-  it('is one click for PDF, with CSV in the overflow, and states the PDF/A truth beside it', async () => {
+  it('R32: repeats the exact input of the read, comparison included', async () => {
+    const seen = recording();
+    const { container } = renderReports(HAPPY, { route: `/reports?report=income&${PERIOD_QUERY}&compare=year`, transport: seen.transport });
+    await settled(container, 'Personalaufwand');
+    await more();
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Als CSV exportieren' }));
+    await waitFor(() => expect(seen.of('export_statement')).toHaveLength(1));
+    expect(seen.of('export_statement')[0]).toEqual({ ...seen.of('income_statement').at(-1), kind: 'income', format: 'csv' });
+  });
+
+  it('saves under the engine s filename', async () => {
+    const clicked: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push(this.download);
+    });
     const { container } = renderReports();
-    await settled(container, BANK.account.name);
-    expect(screen.getByRole('button', { name: 'Als PDF exportieren' })).toBeEnabled();
-    expect(screen.getByText('Das PDF ist eine Druckdatei, kein PDF/A.')).toBeInTheDocument();
-    // The words the engine's `pdfaProfile: null` forbids.
-    expect(container.textContent).not.toContain('archivierungssicher');
-    expect(container.textContent).not.toContain('revisionssicher');
-  });
-
-  it('forwards the EXACT parameters the screen used, compareTo included (R32)', async () => {
-    // A real download really is a navigation, and jsdom has none. The message is the environment
-    // saying so, not the surface misbehaving: the assertions below are about the REQUEST.
-    allowConsole(/Not implemented: navigation/);
-    const seen: Record<string, unknown>[] = [];
-    const { container } = renderReports({
-      ...HAPPY,
-      trial_balance: (input) => ok(input.compareTo === undefined ? trialFixture : trialCompareFixture),
-      export_statement: (input) => {
-        seen.push(input);
-        return ok(exportFixture);
-      },
-    });
-    await settled(container, BANK.account.name);
-    await userEvent.click(screen.getByLabelText('Vergleich'));
-    await userEvent.click(screen.getAllByRole('option').find((o) => o.getAttribute('data-value') === 'period')!);
-    await screen.findByText(/Saldo per/);
+    await settled(container, 'Umlaufvermögen');
     await userEvent.click(screen.getByRole('button', { name: 'Als PDF exportieren' }));
-
-    await waitFor(() => expect(seen.length).toBe(1));
-    expect(seen[0].kind).toBe('trial');
-    expect(seen[0].format).toBe('pdf');
-    expect(seen[0].periodStart).toBe('2026-01-01');
-    expect(seen[0].periodEnd).toBe('2026-03-31');
-    // The comparison on screen rides into the file: one parameter set, so the two cannot disagree.
-    // "Vorperiode" is the window of EQUAL LENGTH immediately before, which for a 90-day Q1 ends the
-    // day before it starts and runs back 90 days. Not the calendar prior quarter: the engine reads
-    // only `periodEnd` here anyway (F3), and equal length is what the preset promises.
-    expect(seen[0].compareTo).toEqual({ periodStart: '2025-10-03', periodEnd: '2025-12-31' });
+    await waitFor(() => expect(clicked).toEqual([exportFixture.artifact.filename]));
+    click.mockRestore();
   });
 
-  it('saves under the ENGINE s filename and never one this surface built', async () => {
-    allowConsole(/Not implemented: navigation/);
-    const clicks: string[] = [];
-    const realCreate = document.createElement.bind(document);
-    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
-      const node = realCreate(tag);
-      if (tag === 'a') {
-        node.addEventListener('click', () => clicks.push((node as HTMLAnchorElement).download));
-      }
-      return node;
-    });
+  it('R30: without an account, and for the archive comparison, it is off and says why', async () => {
+    const seen = recording();
+    renderReports(HAPPY, { route: `/reports?report=ledger&${PERIOD_QUERY}`, transport: seen.transport });
+    const button = await screen.findByRole('button', { name: 'Als PDF exportieren' });
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveAccessibleDescription(/Wähl zuerst ein Konto/);
+    await userEvent.click(button);
+    expect(seen.of('export_statement')).toHaveLength(0);
+  });
 
-    const { container } = renderReports();
-    await settled(container, BANK.account.name);
+  it('R31: a failed export says so with a retry, and starts no download', async () => {
+    const { container } = renderReports({ ...HAPPY, export_statement: reject('storage_error', 500) });
+    await settled(container, 'Umlaufvermögen');
     await userEvent.click(screen.getByRole('button', { name: 'Als PDF exportieren' }));
-    await waitFor(() => expect(clicks).toEqual([exportFixture.artifact.filename]));
-    expect(clicks[0]).toBe('saldenbilanz-2026-01-01-bis-2026-03-31.csv');
-    vi.restoreAllMocks();
-  });
-
-  it('R30: on the Kontoblatt with no account it is disabled and the reason is INLINE', async () => {
-    const { container } = renderReports(HAPPY, { route: `/reports?report=ledger&${PERIOD_QUERY}` });
-    await settled(container, /Wähl ein Konto/);
-    expect(screen.getByRole('button', { name: 'Als PDF exportieren' })).toBeDisabled();
-    // Beside the control, never a hover-only tooltip (D15/C3).
-    expect(
-      screen.getByText('Wähl zuerst ein Konto, dann kannst du das Kontoblatt exportieren.'),
-    ).toBeInTheDocument();
-  });
-
-  it('R31: a failed export renders beside the control with a retry, and starts no download', async () => {
-    const clicks: string[] = [];
-    const realCreate = document.createElement.bind(document);
-    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
-      const node = realCreate(tag);
-      if (tag === 'a') node.addEventListener('click', () => clicks.push('download'));
-      return node;
-    });
-
-    const { container } = renderReports({ ...HAPPY, export_statement: reject('internal', 500) });
-    await settled(container, BANK.account.name);
-    await userEvent.click(screen.getByRole('button', { name: 'Als PDF exportieren' }));
-    expect(
-      await screen.findByText('Die Datei konnte nicht erstellt werden. Es wurde nichts heruntergeladen.'),
-    ).toBeInTheDocument();
-    expect(clicks).toEqual([]);
-    expect(screen.getAllByRole('button', { name: 'Erneut versuchen' }).length).toBeGreaterThan(0);
-    vi.restoreAllMocks();
-  });
-
-  it('is NOT blocked when a check fails, because the file states the same verdict', async () => {
-    const { container } = renderReports({ ...HAPPY, trial_balance: ok(trialMismatchFixture) });
-    await settled(container, /Diese Auswertung stimmt nicht/);
-    expect(screen.getByRole('button', { name: 'Als PDF exportieren' })).toBeEnabled();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Es wurde nichts heruntergeladen.');
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 });
 
-// --- R-S9, the reconciliation ----------------------------------------------------------------------
-
 describe('R-S9, the reconciliation', () => {
-  it('R21: the passing state is a comparison that held, quiet, and promises nothing more', async () => {
+  it('a report that agrees shows no sign', async () => {
     const { container } = renderReports();
-    await settled(container, BANK.account.name);
-    expect(screen.getByText('Stimmt mit dem Journal überein')).toBeInTheDocument();
-    // Glyph AND words: never colour-only, never glyph-only.
-    expect(container.querySelector('.rp-reconciled-glyph')).not.toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: 'Was die Abstimmung prüft' }));
-    expect(
-      await screen.findByText(/Es prüft nicht, ob ein Konto im richtigen Abschnitt steht/),
-    ).toBeInTheDocument();
+    await settled(container, 'Umlaufvermögen');
+    expect(container.querySelector('.rp-chip')).toBeNull();
   });
 
-  it('R20: a failing check is named individually, with what it means and where to look', async () => {
-    const { container } = renderReports({ ...HAPPY, trial_balance: ok(trialMismatchFixture) });
-    await settled(container, /Diese Auswertung stimmt nicht/);
-    expect(screen.getByText(/Soll und Haben sind nicht gleich/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Journal öffnen' })).toHaveAttribute('href', '/journal');
-    // The passing line is REPLACED, not recoloured: one status, one place, one treatment.
-    expect(screen.queryByText('Stimmt mit dem Journal überein')).toBeNull();
-    // The figures still render: they are the truth about the rows.
-    expect(screen.getByText(BANK.account.name)).toBeInTheDocument();
+  it('R20: a report that differs counts the accounts and gives both sides and the difference', async () => {
+    const mismatch = {
+      ...trialMismatchFixture,
+      mismatchedAccounts: [{ account: BANK.account, reportMinor: 1795500, journalMinor: 1795400, differenceMinor: 100 }],
+    };
+    const { container } = renderReports({ ...HAPPY, trial_balance: ok(mismatch) }, { route: `/reports?report=trial&${PERIOD_QUERY}` });
+    await settled(container, 'Bankkonto');
+    await userEvent.click(screen.getByRole('button', { name: '1 Konto weicht ab' }));
+    const card = await screen.findByText('1020 Bankkonto');
+    expect(card.parentElement).toHaveTextContent(`Bericht${chf(1795500)}Journal${chf(1795400)}Differenz${chf(100)}`);
+    // The export is NOT blocked: the file states the same verdict.
+    expect(screen.getByRole('button', { name: 'Als PDF exportieren' })).toHaveAttribute('aria-disabled', 'false');
   });
 
-  it('two different Bilanz failures do not report the same thing', async () => {
-    const bucketing = {
-      ...balanceFixture,
-      reconciles: false,
-      reconciliation: { aktivenEqualPassiven: false, ledgerNetsToZero: true, everyAccountClassifiedOnce: true },
-    };
-    const corrupt = {
-      ...balanceFixture,
-      reconciles: false,
-      reconciliation: { aktivenEqualPassiven: true, ledgerNetsToZero: false, everyAccountClassifiedOnce: true },
-    };
-    const route = `/reports?report=balance&${PERIOD_QUERY}&asOf=2026-03-31`;
-
-    const first = renderReports({ ...HAPPY, balance_sheet: ok(bucketing) }, { route });
-    await settled(first.container, /Diese Auswertung stimmt nicht/);
-    expect(within(first.container).getByText(/Das ist ein Fehler in der Zuordnung der Konten/)).toBeInTheDocument();
-
-    const second = renderReports({ ...HAPPY, balance_sheet: ok(corrupt) }, { route });
-    await settled(second.container, /Diese Auswertung stimmt nicht/);
-    expect(within(second.container).getByText(/Das betrifft die Datenbank selbst/)).toBeInTheDocument();
+  it('without a named account the failed check says in words what does not hold', async () => {
+    const { container } = renderReports({ ...HAPPY, trial_balance: ok(trialMismatchFixture) }, { route: `/reports?report=trial&${PERIOD_QUERY}` });
+    await settled(container, 'Bankkonto');
+    await userEvent.click(screen.getByRole('button', { name: 'Stimmt nicht mit dem Journal überein' }));
+    expect(await screen.findByText(/Soll und Haben sind nicht gleich/)).toBeInTheDocument();
   });
 });

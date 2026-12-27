@@ -5,7 +5,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
-  max-width: 1040px;
 }
 
 /* --- DataTable cell styling (D118 B2) ---------------------------------------------------------
@@ -52,8 +51,7 @@
 /* Fields. The editor and drawer forms are hand-rolled inside the shared DetailDrawer/Modal shells,
    so their field styling stays here; only the drawer/modal chrome moved to the primitives. The
    body wrappers keep the 8-pt vertical rhythm the old drawer body used to provide. */
-.ct-merge-body,
-.ct-import-body {
+.ct-merge-body {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
@@ -104,7 +102,8 @@
   gap: var(--t-space-1);
 }
 
-/* Address block. */
+/* Address block: street and number on one line, then postcode, town and country, as an address is written. The
+   fields take their cell (`Field size="full"`): a width of their own pushed the postcode out of the sheet. */
 .ct-fieldset {
   display: flex;
   flex-direction: column;
@@ -117,13 +116,12 @@
 
 .ct-address-grid {
   display: grid;
-  grid-template-columns: 2fr 1fr;
+  grid-template-columns: 6rem minmax(0, 1fr) 6rem;
   gap: var(--t-space-2);
 }
 
-.ct-address-grid .ct-street,
-.ct-address-grid .ct-address-city {
-  grid-column: 1 / -1;
+.ct-address-grid .ct-street {
+  grid-column: 1 / 3;
 }
 
 /* --- C00, the CRM extension: kind, chips, bulk bar, drawer tabs, timeline, diff ----------------
@@ -135,6 +133,7 @@
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
+  gap: var(--t-space-1);
   color: var(--t-text-dim);
 }
 
@@ -399,14 +398,6 @@
   gap: var(--t-space-1);
 }
 
-.ct-import-review {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-1);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-}
-
 .ct-warn-text {
   margin: 0;
   color: var(--t-warn);
@@ -548,3 +539,646 @@
   margin-top: var(--t-space-1);
 }
 
+/* The import window, as the owner picked it on 25.12.2026 (option «Liste daneben» of
+   docs/planning/artifacts/import-doppelte-options.html): 860 wide, 1080 once rows are asked about, at the top of the page;
+   a plain head with the file's name, a body without a frame of its own, the words and the one act in the foot. */
+.modal-scrim:has(.ct-imp-win) {
+  align-items: flex-start;
+  padding: var(--t-space-6) var(--t-space-3);
+}
+
+.modal:has(.ct-imp-win) {
+  width: min(860px, 100%);
+  max-height: 100%;
+}
+
+.modal:has(.ct-imp-win--wide) {
+  width: min(1080px, 100%);
+}
+
+.modal:has(.ct-imp-win) > .modal-head {
+  gap: var(--t-space-0-5);
+  min-height: 52px;
+  padding: var(--t-space-1) 12px var(--t-space-1) var(--t-space-2);
+  background: transparent;
+}
+
+.modal:has(.ct-imp-win) > .modal-head > .modal-title {
+  white-space: nowrap;
+}
+
+.ct-imp-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 var(--t-space-1);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  overflow-wrap: anywhere;
+}
+
+.modal:has(.ct-imp-win) > .modal-body {
+  padding: 0;
+  scrollbar-gutter: auto;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.modal:has(.ct-imp-win) > .modal-foot {
+  gap: var(--t-space-1) 12px;
+  min-height: 56px;
+  padding: var(--t-space-1) var(--t-space-2);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.ct-imp-sum {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+/* What is open is amber with its triangle (S11): waiting, never an error. */
+.ct-imp-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  color: var(--t-warn);
+}
+
+/* The one act: it prepares contacts and posts nothing, so it is filled ink, never brass (S17). */
+.ct-imp-main {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--t-radius-sm);
+  border-color: var(--t-text);
+  background: var(--t-text);
+  color: var(--t-bg);
+  font-size: var(--t-font-md);
+  font-weight: 500;
+}
+
+.ct-imp-main:hover:not(:disabled) {
+  background: var(--t-text);
+  color: var(--t-bg);
+}
+
+/* Held: in its place and in reach, dashed, its cause on hover. */
+.modal-foot .ct-imp-main--held,
+.modal-foot .ct-imp-main--held:hover:not(:disabled) {
+  border: 1px dashed var(--t-border-strong);
+  background: transparent;
+  color: var(--t-text-dim);
+  cursor: not-allowed;
+}
+
+/* No file yet: the drop zone is the whole body. */
+.ct-imp-drop.file-drop--zone {
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  min-height: 148px;
+  margin: var(--t-space-2);
+  padding: var(--t-space-2);
+  border-radius: var(--t-radius-lg);
+  background: var(--t-bg-soft);
+}
+
+.ct-imp-drop .file-drop-prompt {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 500;
+}
+
+.ct-imp-drop .btn,
+.ct-imp-acts .btn {
+  height: 32px;
+  padding: 0 12px;
+  gap: 6px;
+  font-size: var(--t-font-md);
+  font-weight: 500;
+}
+
+.ct-imp-drop .file-drop-hint {
+  flex-basis: auto;
+}
+
+/* Reading: the file's name, then the list it becomes as a skeleton. */
+.ct-imp-busy[data-pending] {
+  visibility: hidden;
+}
+
+.ct-imp-busy {
+  padding: 0 var(--t-space-2) var(--t-space-1);
+}
+
+.ct-imp-reading {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  padding: 10px 0 6px;
+  color: var(--t-text-dim);
+}
+
+/* Eight rows in the shape of the list: line, name, e-mail, place, what happens. */
+.ct-imp-sk > div {
+  display: grid;
+  grid-template-columns: 40px 2fr 2fr 1fr 1fr;
+  align-items: center;
+  column-gap: 20px;
+  min-height: 36px;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.ct-imp-sk > div:last-child {
+  border-bottom-color: transparent;
+}
+
+.ct-imp-sk span {
+  height: 12px;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+}
+
+/* A file that was not taken: what happened, and the two ways on. */
+.ct-imp-refused {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding: 20px var(--t-space-2);
+}
+
+.ct-imp-refused-text {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+}
+
+.ct-imp-refused-text > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--t-danger);
+}
+
+.ct-imp-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* The shared copy button puts its glyph after the words; here it leads, as the upload glyph beside it. */
+.ct-imp-copy {
+  flex-direction: row-reverse;
+}
+
+.ct-imp-refusal {
+  padding: var(--t-space-2) var(--t-space-2) 0;
+}
+
+/* A file laid open: the rows asked about at the left, the file at the right. */
+.ct-imp {
+  display: grid;
+  grid-template-columns: 336px minmax(0, 1fr);
+  align-items: start;
+}
+
+.ct-imp--file {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ct-imp > * {
+  min-width: 0;
+}
+
+.ct-imp-asks {
+  position: sticky;
+  top: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-1);
+  padding: var(--t-space-1) var(--t-space-1) var(--t-space-1) var(--t-space-2);
+}
+
+.ct-imp-all {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-height: 32px;
+  padding: var(--t-space-0-5) 12px 0 0;
+}
+
+.ct-imp-ics {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: var(--t-space-0-5);
+  margin-left: auto;
+}
+
+/* An answer is an icon in the text ink; the one in force is inverted. */
+.ct-imp-ics .icon-button {
+  width: 32px;
+  height: 32px;
+  color: var(--t-text);
+}
+
+/* One class more than the ghost button's own states, so the answer in force stays inverted under the pointer too. */
+.ct-imp .ct-imp-asks .ct-imp-ics .icon-button[aria-pressed='true'] {
+  background: var(--t-text);
+  color: var(--t-bg);
+}
+
+.ct-imp-ics .icon-button[aria-disabled='true'],
+.ct-imp-ics .icon-button[aria-disabled='true']:hover:not(:disabled) {
+  color: var(--t-text-faint);
+  cursor: not-allowed;
+}
+
+.ct-imp-card {
+  display: grid;
+  gap: var(--t-space-1);
+  padding: 10px 12px 12px;
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+}
+
+.ct-imp-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.ct-imp-card-head > b,
+.ct-imp-known b,
+.ct-imp-said-what {
+  min-width: 0;
+  font-weight: 500;
+}
+
+.ct-imp-like {
+  display: grid;
+  gap: 2px;
+  color: var(--t-text-dim);
+}
+
+.ct-imp-known {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ct-imp-known > svg,
+.ct-imp-said > svg {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+}
+
+.ct-imp-known:hover {
+  color: var(--t-text-dim);
+}
+
+.ct-imp-facts {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: var(--t-space-0-5) 0 2px 14px;
+}
+
+.ct-imp-facts > div {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: var(--t-space-1);
+  overflow-wrap: anywhere;
+}
+
+.ct-imp-facts dt {
+  color: var(--t-text-dim);
+}
+
+.ct-imp-facts dd {
+  margin: 0;
+  color: var(--t-text);
+}
+
+.ct-imp-facts .ct-imp-differs {
+  font-weight: 600;
+}
+
+/* An answered card folds to one line: who, the answer, and the way back to it. */
+.ct-imp-asks .tooltip-wrap {
+  display: block;
+}
+
+.ct-imp-said {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-height: 40px;
+  padding: var(--t-space-1) 12px;
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--t-border);
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ct-imp-said:hover:not([aria-disabled='true']) {
+  background: var(--t-bg-soft);
+}
+
+.ct-imp-said[aria-disabled='true'] {
+  cursor: default;
+}
+
+.ct-imp-said-name {
+  min-width: 0;
+  color: var(--t-text-dim);
+  overflow-wrap: anywhere;
+}
+
+.ct-imp-said-what {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+/* «12 von 38, alle zeigen», «40 von 266, mehr zeigen», «Alle 5 wieder offen»: a quiet line with its glyph. */
+.ct-imp-link {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--t-space-0-5);
+  height: 28px;
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ct-imp-link:hover {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+}
+
+.ct-imp-more {
+  display: flex;
+  justify-content: center;
+  padding: var(--t-space-1) 0;
+}
+
+.ct-imp-file {
+  padding: 0 var(--t-space-2) 6px;
+}
+
+.ct-imp-dim {
+  color: var(--t-text-dim);
+}
+
+.ct-imp-strong {
+  font-weight: 500;
+}
+
+.ct-imp-num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The file in the window: the shared list in the window's own type (13 px), its head on the window's ground with the
+   firmer rule of the picked page, the line number as narrow as it is. */
+.ct-imp-file .data-table {
+  --data-table-air: 0;
+  --data-table-pad: 10px;
+}
+
+.ct-imp-file .data-table tbody :is(td, th) {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.ct-imp-file .data-table thead th {
+  background: var(--t-bg-elev);
+  border-bottom-color: var(--t-border-strong);
+}
+
+.ct-imp-file .data-table :is(td, th).t-num {
+  min-width: 0;
+}
+
+/* Every column as wide as what it holds, on one line; the name takes the room that is left and wraps before it is cut. */
+.ct-imp-file .data-table > :is(thead, tbody) > tr > :is(td, th) {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.ct-imp-file .data-table > :is(thead, tbody) > tr > :is(td, th):nth-child(2) {
+  width: auto;
+  min-width: 150px;
+  white-space: normal;
+}
+
+/* The cell after the last head holds the signs of a filter, which this list does not show: it takes no room while empty. */
+.ct-imp-file .data-table th.data-table-head-tools:not(:has(button)) {
+  display: none;
+}
+
+.ct-imp-file .data-table tbody tr:last-child > :is(td, th) {
+  border-bottom-color: transparent;
+}
+
+/* The row of the card that is laid open or reopened. */
+.ct-imp-file .ct-imp-hit > * {
+  background: var(--t-bg-soft);
+}
+
+/* The file on a phone: a count and the order, then a row on two lines (the name and what happens, then the rest). */
+.ct-imp-phone-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 36px;
+  color: var(--t-text-dim);
+}
+
+.ct-imp-phone-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-imp-phone-rows > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 12px;
+  min-height: 44px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--t-border);
+  overflow-wrap: anywhere;
+}
+
+.ct-imp-phone-rows > li:last-child {
+  border-bottom-color: transparent;
+}
+
+.ct-imp-phone-more {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  min-height: 20px;
+  color: var(--t-text-dim);
+}
+
+.ct-imp-file--phone {
+  padding: 0 12px 6px;
+}
+
+/* A phone: the window is the screen, the cards stand over the file. */
+@media (max-width: 767px) {
+  .modal-scrim:has(.ct-imp-win) {
+    padding: 0;
+  }
+
+  .modal:has(.ct-imp-win) {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .modal:has(.ct-imp-win) > .modal-head {
+    flex: none;
+    flex-wrap: wrap;
+    min-height: 0;
+    padding-bottom: var(--t-space-1);
+  }
+
+  .modal:has(.ct-imp-win) > .modal-foot {
+    flex: none;
+  }
+
+  .modal:has(.ct-imp-win) > .modal-head > .modal-title {
+    flex: 1 1 auto;
+  }
+
+  .modal:has(.ct-imp-win) > .modal-head > .ct-imp-name {
+    flex: 1 1 100%;
+    order: 9;
+    margin: 0;
+  }
+
+  .ct-imp {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ct-imp-asks {
+    position: static;
+    padding-right: var(--t-space-2);
+  }
+
+  .ct-imp-ics .icon-button {
+    width: 40px;
+    height: 40px;
+  }
+
+  .ct-imp-said {
+    min-height: 44px;
+  }
+
+  .ct-imp-main,
+  .ct-imp-drop .btn,
+  .ct-imp-acts .btn {
+    height: 36px;
+  }
+}
+
+/* The values a template fills in, on one line where there is room; each as wide as what it holds. */
+.ct-presets {
+  align-items: flex-end;
+}
+
+.ct-presets .form-row--code {
+  width: 9rem;
+}
+
+/* A form that shows only some of them (a contact that exists): the Zahlungsfrist as wide as the picked page draws it. */
+.ct-presets:not(.ct-presets--five) .ct-preset-terms {
+  width: 264px;
+}
+
+/* All five, as the page picked on 24.12.2026 draws them: Art 112, Währung 96, Zahlungsfrist 224, Sprache 144,
+   Segment 128 on one line where there is room. In a drawer or on a phone the Zahlungsfrist takes a line of its own and
+   the others share one two by two. */
+.ct-presets--five {
+  gap: var(--t-space-2) var(--t-space-1);
+}
+
+.ct-presets--five > .form-row {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.ct-presets--five > .form-row:nth-child(1) { width: 112px; }
+.ct-presets--five > .form-row:nth-child(2) { width: 96px; }
+.ct-presets--five > .ct-preset-terms { width: 224px; }
+.ct-presets--five > .form-row:nth-child(4) { width: 144px; }
+.ct-presets--five > .form-row:nth-child(5) { width: 128px; }
+
+.ct-new-first {
+  align-items: flex-end;
+  gap: var(--t-space-2) var(--t-space-1);
+}
+
+.ct-new-first > .ct-new-template { flex: 0 1 232px; width: 232px; }
+.ct-new-first > .form-row:last-child { flex: 0 1 320px; width: 320px; }
+
+.drawer:not([data-width='wide']) .ct-presets--five > .form-row,
+.drawer:not([data-width='wide']) .ct-new-first > .form-row {
+  flex: 1 1 100%;
+  width: auto;
+}
+
+.drawer:not([data-width='wide']) .ct-presets--five > .ct-preset-half {
+  flex: 1 1 calc(50% - var(--t-space-1));
+}
+
+@media (max-width: 719px) {
+  .ct-presets--five > .form-row,
+  .ct-new-first > .form-row {
+    flex: 1 1 100%;
+    width: auto;
+  }
+
+  .ct-presets--five > .ct-preset-half {
+    flex: 1 1 calc(50% - var(--t-space-1));
+  }
+}
+
+/* Where a value comes from the template: a small mark beside the field's name, no words under the pointer. */
+.ct-from-template {
+  display: inline-flex;
+  color: var(--t-text-dim);
+}

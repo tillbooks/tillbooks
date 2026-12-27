@@ -52,14 +52,17 @@ type How =
 const REGISTRY: Record<string, How> = {
   // The hand-placed (position: absolute, a fixed side) popups: the defect class itself.
   '.vr-picker-pop': { how: 'hook', files: ['surfaces/VatReturn/PeriodPicker.tsx'] },
+  '.vr-step-card': { how: 'hook', files: ['surfaces/VatReturn/JourneyStrip.tsx'] },
   '.vr-due-pop': { how: 'hook', files: ['surfaces/VatReturn/DueDate.tsx'] },
   '.ws-switcher-pop': { how: 'hook', files: ['components/WorkspaceSwitcher.tsx', 'app/RailStatusMenu.tsx'] },
   '.hints-card': { how: 'hook', files: ['components/HintsChip.tsx'] },
   '.bank-info__card': { how: 'hook', files: ['surfaces/Bank/InfoCard.tsx'] },
   '.bank-period-toggle__card': { how: 'hook', files: ['surfaces/Bank/ListControls.tsx'] },
+  '.rv-pop': { how: 'hook', files: ['surfaces/Review/Pop.tsx'] },
   '.journal-archive-purge': { how: 'hook', files: ['surfaces/Journal/ArchiveTab.tsx'] },
   '.rail-identity-details': { how: 'hook', files: ['app/identity.tsx'] },
   '.combobox__list': { how: 'hook', files: ['components/AccountCombobox.tsx', 'surfaces/Documents/ItemPicker.tsx'] },
+  '.beleg-sug': { how: 'hook', files: ['surfaces/Documents/page/LastLine.tsx'] },
   '.rail-flyout': { how: 'hook', files: ['app/IconRail.tsx'] },
   '.bz-rc-peek': { how: 'hook', files: ['components/Buchungszeile/ReceiptMark.tsx'] },
   // The shared primitives that place from the trigger rect: the same hook is their net on both axes.
@@ -72,11 +75,15 @@ const REGISTRY: Record<string, How> = {
   '.tooltip--portal': { how: 'self', files: ['components/Tooltip.tsx'], why: 'fixed to the trigger, flipped to the side that has room, clamped on the left edge' },
   '.help-popover--lifted': { how: 'self', files: ['components/HelpHint.tsx'], why: 'the same measured panel, moved to the overlay layer when a neighbour would cover it (lib/popupVisible.ts)' },
   // Fixed to the window, no anchor.
+  '.rv-toast': { how: 'viewport', why: 'fixed to the bottom centre with a max-width of the viewport minus its margins' },
   '.rail-undo-toast': { how: 'viewport', why: 'fixed to the bottom-right corner with a max-width of the viewport minus its margins' },
   '.whatsnew-toast': { how: 'viewport', why: 'fixed to a window edge, width capped by the viewport' },
   '.vtoast-region': { how: 'viewport', why: 'fixed to the window centre line, width capped by the viewport' },
   '.rail-locked-tip': { how: 'viewport', why: 'fixed at a constant offset from the window corner; one short line, pointer-events none' },
   // Not popups.
+  '.umsatz-q__hint': { how: 'not-popup', why: 'the (i) button in the corner of a question card; its text opens in HelpHint' },
+  '.agent-dock': { how: 'viewport', why: 'the agent\'s panel, the full height at the edge of the window; the whole window on a phone' },
+  '.warn-wrap': { how: 'not-popup', why: 'the warnings line over the page, a strip from edge to edge of the page column; its panel hangs from it in the same width' },
   '.rail-hamburger': { how: 'not-popup', why: 'the phone rail trigger button, pinned in the pane corner, not a panel' },
   '.uebersicht-overlay': { how: 'not-popup', why: 'the dragged Übersicht item, placed by the drag overlay on a transform' },
   '.rail': { how: 'not-popup', why: 'the navigation rail itself, a column of the page frame' },
@@ -86,7 +93,15 @@ const REGISTRY: Record<string, How> = {
   '.uebersicht-tools': { how: 'not-popup', why: 'the tile tool strip laid over its own tile' },
   '.rail-edit-add-glyph': { how: 'not-popup', why: 'an icon laid over its own button' },
   '.bank-col-resize': { how: 'not-popup', why: 'the column resize handle on its own header cell' },
+  '.beleg-edge': { how: 'not-popup', why: 'the column resize handle on its own header cell of the invoice page' },
+  '.rp-toast': { how: 'viewport', why: 'fixed to the bottom centre of the window, width capped by the viewport' },
+  '.ip-done': { how: 'viewport', why: 'fixed to the bottom centre of the window, width capped by the viewport' },
+  '.beleg-toast-place': { how: 'viewport', why: 'fixed to the bottom centre of the window, width capped by the viewport' },
+  '.jl-toast': { how: 'viewport', why: 'fixed to the window corner, width capped by the viewport' },
   '.settings-toast': { how: 'viewport', why: 'fixed to the window corner, width capped by the viewport' },
+  '.wsp-outline': { how: 'not-popup', why: 'the outline of the size a card is being pulled to, drawn on the card itself' },
+  '.wsp-box.is-held': { how: 'not-popup', why: 'a workspace box in the hand, under the pointer until it is let go' },
+  '.wsp-carried > *': { how: 'not-popup', why: 'the line and the name that follow the pointer while a card is moved' },
   '.att-dock': { how: 'not-popup', why: 'a sticky action bar in the scroll area, never leaves its container' },
 };
 
@@ -94,7 +109,7 @@ const REGISTRY: Record<string, How> = {
 const KEEPS_IN_VIEW = /\buseKeepInView\(|<FloatingCard\b/;
 
 /** The overlay tiers that make a popup (a modal's scrim and a drawer use `--t-z-overlay` and fill the window). */
-const POPUP_Z = /z-index:\s*var\(--t-z-(menu|popover|listbox|rail|notice)\)/;
+const POPUP_Z = /z-index:\s*(?:calc\()?var\(--t-z-(menu|popover|listbox|rail|notice)\)/;
 const POSITIONED = /position:\s*(absolute|fixed)/;
 const LITERAL_Z = /z-index:\s*([1-9]\d*)\s*;/;
 /** A selector that names a panel by its role, positioned off its trigger. */
@@ -232,8 +247,16 @@ describe('popup convention: every popup is kept in view', () => {
       'components/FeedbackDialog.tsx': 'a modal dialog over a scrim',
       'components/WhatsNew.tsx': 'a notice slotted into the header or a modal, not an anchored panel',
       'surfaces/Agent/VorschlagDetail.tsx': 'a drawer over a scrim',
-      'surfaces/Operations/DataBackup.tsx': 'a button slotted into the header',
+      'surfaces/Recurring/Recurring.tsx': 'the search, the rare acts and the main act slotted into the page head',
+      'surfaces/VatReturn/Settlement.tsx': 'the button of step 6 slotted into the acts of the head card, not a panel',
+      'surfaces/VatReturn/PeriodPage.tsx': 'the panel docked beside the page, slotted into its frame, not anchored',
+      'surfaces/StockRepeats/StockRepeats.tsx': 'the view tools and the main act slotted into the head of the page «Wiederkehrend»',
+      'surfaces/Bills/BillLines.tsx': 'the parts of a bill in the shared drawer over a scrim',
       'surfaces/Search/SearchPalette.tsx': 'the command palette, a modal',
+      'surfaces/Documents/page/Toast.tsx': 'the toast of the invoice page: registered through `.beleg-toast-place` above',
+      'surfaces/Documents/page/useMove.tsx': 'the line that shows where a dragged row lands and its name at the pointer: pointer-events none, gone on release',
+      'surfaces/Closing/BankBalances.tsx': 'the docked panel beside the list, slotted into the page like the other steps of the year close',
+      'components/UndoToast.tsx': 'the toast with «Rückgängig»: registered through `.rail-undo-toast` above',
       'components/Tooltip.tsx': 'the portaled bubble: registered through `.tooltip--portal` above',
       'components/HelpHint.tsx': 'the lifted help panel: the same measured panel, registered through `.help-popover--lifted` above',
     };

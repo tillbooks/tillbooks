@@ -1,74 +1,57 @@
 /**
- * A25 US-A25.1/.2/.3, Review (`/review`): the Treuhänder's period-scoped review of the posted books.
+ * A25 §11 (D311, the owner's pick C, 22.12.2026), the page Prüfung (`/review`): a month of posted entries, reviewed and
+ * then locked. TILL looks first: the entries it can name a reason for stand open («Auffällig»), the ones somebody marked
+ * below them, the calm rest in one closed group that is laid open with one press and approved with a second.
  *
- * IA is decision D115 (1a): Review and Export are two nested sibling screens under a Treuhänder rail
- * group, each owning its own period, its own five states, its own help. This screen carries the
- * sticky coverage header (2a): the counts, a meter, and Periode sperren, present only once the period
- * is clean (D152). Per row it offers comment, flag and approve, each writing ONLY `entry_review`
- * metadata: the posted entry is never mutated (§H-AUDIT), and a correction after lock is a next-period
- * reversal (A02), never an edit.
+ * WHAT STAYS TRUE FROM D115 AND D152. Every act writes `entry_review` metadata alone; the posted entry never changes
+ * (§H-AUDIT). A soft-closed month stays reviewable, a hard lock is read-only. No act rests disabled where it can be
+ * absent. A read or a write that started under another workspace or period never paints over the one on screen.
  *
- * THE ROW ACTIONS REST HIDDEN (D152 rule 3, the owner's pick from the cognitive-load audit, after the
- * bank queue). Comment, flag and approve show only on the row that is hovered, holds focus, or is
- * SELECTED. A click (or Enter/Space on the focused row) selects a row; the selection is the user's act,
- * so nothing is selected on load (rule 5). Keyboard: Tab lands on a row, and its actions are the next
- * Tab stops, because a row holding focus shows them (`:focus-within`). Touch and other pointers with
- * no hover: a tap selects the row and the selected row shows its actions; the hover reveal is scoped
- * to `(hover: hover)` so a phone's sticky hover never leaves a second row's actions up. What a row
- * already HAS is data, not an action, so it stays at rest: the comment count glyph beside the
- * description and the status glyph plus word ("markiert") in the Status column. An approved row offers
- * no approve control at all (absent, never a disabled check), and approving never sweeps a flagged
- * entry: "Alle freigeben" keeps its exact semantics and count.
- *
- * THE AMOUNT COLUMN TOUCHES NO ENGINE READ. `review_status` returns the review state but no figure,
- * so the Betrag column is JOINED from `list_journal`'s own `total`/`baseTotal` by entry id (see
- * `amountsByEntryId`): a pure client-side join over a verb that already returns amounts. The figure
- * renders VERBATIM through `formatMoney`; nothing is re-summed in the UI.
- *
- * WHAT THE COMMENT CONTROL DOES, AND WHAT IT HONESTLY CANNOT. It posts a Prüfvermerk (`comment_entry`)
- * and shows the running comment count. The built engine exposes no verb that LISTS the thread text, so
- * the composer is a Modal that writes plus the count, not a rendered history: showing a thread the
- * engine cannot read would be inventing one.
- *
- * D118 B2 consolidation: the list is the shared `DataTable` (frame overflow, sticky header, density
- * and the five states), the page header is `SurfaceHeader`, and the flag/comment composer and the
- * Periode-sperren confirm are the shared `Modal` (the lock as an alertdialog, per the APG). The
- * coverage band stays bespoke: it is a domain coverage line (live counts + meter + the A24-gated
- * lock), not a page header, and `SurfaceHeader` models only title/subtitle/help/actions.
+ * APPROVING MANY IS BY ID. `approve_entries` gets exactly the entries on the screen, each with the token of what was
+ * seen; the engine leaves out what changed since, and what was left out or arrived meanwhile is said, never swept along.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 
-import { useClient } from '../../lib/client-context';
-import { isErr } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT, useI18n, formatMoney, formatDate } from '../../i18n';
-import { formatCalendar } from '../../lib/format';
-import { Status } from '../../components/Status';
-import { SurfaceHelp } from '../../components/SurfaceHelp';
+import { fiscalYearStartFor } from '../../../../src/core/reports/statementPeriod.js';
+import { ActionFeedback } from '../../components/ActionFeedback';
+import { HeaderFilterButton, useHeaderFilter, type HeaderColumn } from '../../components/HeaderFilter';
+import { IconButton } from '../../components/IconButton';
+import { OpenRingGlyph, VOCABULARY, WarnTriangleGlyph } from '../../components/icons';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
-import { Modal } from '../../components/Modal';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied } from '../../components/states';
-import { useCan, CAP } from '../../lib/capabilities';
-import { COMMIT_TARGET_CLASS, commitAck, prefersReducedMotion, useCommitAck } from '../../lib/motion';
-import { PeriodField } from './PeriodField';
-import { CoverageActions, CoverageBar } from './CoverageBar';
-import { LockDialog } from './LockDialog';
-import { CheckGlyph, CommentGlyph, FlagGlyph } from './glyphs';
+import { SurfaceHelp } from '../../components/SurfaceHelp';
+import { Tooltip } from '../../components/Tooltip';
+import { ErrorBanner, NoWorkspaceState, PermissionDenied, isRightRefusal, refusalText } from '../../components/states';
 import { LockGlyph } from '../../components/states/glyphs';
-import {
-  amountsByEntryId,
-  currentMonth,
-  currentYear,
-  parseReviewStatus,
-  periodValue,
-  type Granularity,
-  type ReviewEntry,
-  type ReviewStatus,
-} from './model';
-import { optionalReason, useAskReason } from '../../lib/useAskReason';
+import { useI18n } from '../../i18n';
+import { CAP, useCan } from '../../lib/capabilities';
+import { useClient } from '../../lib/client-context';
+import { isErr, type Err } from '../../lib/client';
+import { formatCalendar } from '../../lib/format';
+import { commitAck, useCommitAck } from '../../lib/motion';
+import { usePref } from '../../lib/prefs';
+import { useAskReason } from '../../lib/useAskReason';
+import { MonthPicker } from './MonthPicker';
+import { Pop } from './Pop';
+import { draftOf, useNoteBox } from './noteBox';
+import { ReviewEntryOpen, type OpenDetail } from './ReviewEntryOpen';
+import { ReviewGear } from './ReviewGear';
+import { useAccountNames } from './accountNames';
+import { ReviewOne, type OneParts } from './ReviewOne';
+import { ReviewList } from './ReviewList';
+import { ReviewAnswered } from './ReviewAnswered';
+import type { CodeWord } from './CodeAnswer';
+import { ReviewReceipt, useAttachReceipt } from './ReviewReceipt';
+import { REVIEW_GROUPS, REVIEW_VIEW, currentMonth, groupOf, lacksReceipt, parseReviewChecks, ratesOf, textOf, type Answered, type ReviewEntry, type ReviewGroup, type ReviewStatus } from './model';
+import { reasonFilterWord } from './reasonWords';
+import { figure } from './words';
 import './Review.css';
+
+const DownloadGlyph = VOCABULARY.download.glyph;
+const FlagGlyph = VOCABULARY.flag.glyph;
+const ApproveGlyph = VOCABULARY.approve.glyph;
+const SearchGlyph = VOCABULARY.search.glyph;
 
 /**
  * A per-act nonce, so each approve, flag, comment and lock is its own event rather than an idempotent
@@ -79,33 +62,6 @@ import './Review.css';
  */
 function nonce(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-/** How long the focus return waits for a re-read row, in milliseconds. */
-const REFOCUS_LIMIT_MS = 2000;
-
-/**
- * THE DOUBLE-TAP GUARD (critic r2). On touch the first tap selects a row, which makes its actions
- * clickable at once while they are still fading in, so the second tap of a quick double tap landed on
- * Freigeben. A pointer click on an action of a row that a pointer has just revealed is therefore
- * ignored for the reveal (the `--t-motion-pill` token, the same one Review.css fades with) plus this
- * margin. Under `prefers-reduced-motion` the reveal is instant, but a double tap is still a double
- * tap, so the margin alone stays. A keyboard press (a click with `detail` 0) is never held back.
- */
-const DOUBLE_TAP_GUARD_MS = 250;
-
-/** A CSS time token as milliseconds ("120ms", "0.12s"); 0 when absent or unreadable. */
-function cssTimeMs(value: string): number {
-  const match = /^([\d.]+)(ms|s)$/.exec(value.trim());
-  if (match === null) return 0;
-  const n = Number(match[1]);
-  return Number.isFinite(n) ? (match[2] === 's' ? n * 1000 : n) : 0;
-}
-
-/** How long a freshly revealed action ignores pointer clicks, in milliseconds. */
-export function revealGuardMs(): number {
-  const reveal = prefersReducedMotion() ? 0 : cssTimeMs(getComputedStyle(document.documentElement).getPropertyValue('--t-motion-pill'));
-  return reveal + DOUBLE_TAP_GUARD_MS;
 }
 
 /**
@@ -120,12 +76,13 @@ export function revealGuardMs(): number {
  * `lock_period`, a filed MWST period, a closed year) turns the surface read-only.
  */
 type LockKind = 'soft' | 'hard' | null;
-function lockKindOf(locks: unknown, periodStr: string): LockKind {
+function lockKindOf(locks: unknown, periodStr: string, fiscalYearStart: string): LockKind {
   const record = typeof locks === 'object' && locks !== null ? (locks as Record<string, unknown>) : null;
   const list = record?.locks;
   if (!Array.isArray(list)) return null;
   const isMonth = periodStr.length === 7;
-  const yearOf = periodStr.slice(0, 4);
+  // A year's lock carries the calendar year the business year starts in: February 2027 stands under «2026» from April on.
+  const yearOf = isMonth ? fiscalYearStartFor(`${periodStr}-01`, fiscalYearStart).slice(0, 4) : periodStr;
   let kind: LockKind = null;
   for (const raw of list) {
     const lock = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : null;
@@ -137,740 +94,905 @@ function lockKindOf(locks: unknown, periodStr: string): LockKind {
   return kind;
 }
 
-/** The alertdialog role for the approve-all confirm, held as a value so the modal-role guard reads it on Modal's div. */
-const ALERT_DIALOG = 'alertdialog' as const;
+/** `approve_entries` takes this many at once; a longer list goes in several calls. */
+const APPROVE_AT_ONCE = 500;
+const TOAST_MS = 4000;
+/** With a way back in it, a message stays long enough to be read and reached. */
+const UNDO_MS = 10_000;
 
-type Composer = { entryId: string; kind: 'flag' | 'comment' } | null;
+/** What was laid open, as it was seen then: a later read of the list never slips anything into it. */
+type Seen = ReadonlyMap<string, string>;
+const seenOf = (list: readonly ReviewEntry[]): Seen => new Map(list.map((e) => [e.entryId, e.seen]));
+const GROUPS_AT_REST: Record<ReviewGroup, boolean> = { odd: true, flagged: true, calm: false, approved: false };
+
+type Chip = 'open' | 'flagged' | 'receipt';
+
+function usePhone(): boolean {
+  const query = '(max-width: 767px)';
+  const [phone, setPhone] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(query).matches);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia(query);
+    const change = () => setPhone(mq.matches);
+    change();
+    mq.addEventListener?.('change', change);
+    return () => mq.removeEventListener?.('change', change);
+  }, []);
+  return phone;
+}
+
+/** What the engine answers without the right; the page names it without asking. */
+const NO_REVIEW: Err = { ok: false, error: 'permission_denied', capability: CAP.review };
 
 export function Review() {
-  const t = useT();
-  const { locale } = useI18n();
+  const { t, locale } = useI18n();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const canReview = useCan(CAP.review);
   const canManagePeriods = useCan(CAP.managePeriods);
+  const phone = usePhone();
+  const [ownLayout] = usePref<string>('review.view');
+  const [ownAfter] = usePref<string>('review.after_approve');
+  const [ownActs] = usePref<string>('review.row_acts');
+  const [ownVat] = usePref<string>('review.vat_column');
+  const accountNames = useAccountNames();
+  const askReason = useAskReason();
 
-  const [granularity, setGranularity] = useState<Granularity>('month');
-  const [month, setMonth] = useState(currentMonth());
-  const [year, setYear] = useState(currentYear());
-  const period = periodValue(granularity, month, year);
-  // K-38: the period reads as "März 2026" in every sentence; `period` stays the engine's string.
+  // `/review?period=2026-11` (the month end's line) opens on that month, `?period=2026` on that year.
+  const [params] = useSearchParams();
+  const linked = params.get('period') ?? '';
+  const [period, setPeriod] = useState(/^\d{4}(-(0[1-9]|1[0-2]))?$/.test(linked) ? linked : currentMonth());
   const periodLabel = formatCalendar(period, locale);
-
   const [status, setStatus] = useState<ReviewStatus | null>(null);
+  // The person's own choice, else what an admin set for everybody.
+  const workspaceView = status?.view ?? REVIEW_VIEW;
+  const layout = ownLayout === 'workspace' ? workspaceView.layout : ownLayout;
+  const one = layout === 'one_by_one';
+  const afterApprove = ownAfter === 'workspace' ? workspaceView.afterApprove : ownAfter;
+  const rowActs = ownActs === 'workspace' ? workspaceView.rowActs : ownActs;
+  const vatColumn = ownVat === 'workspace' ? workspaceView.vatColumn : ownVat;
   const [currency, setCurrency] = useState('CHF');
   const [lockKind, setLockKind] = useState<LockKind>(null);
-  const locked = lockKind === 'hard';
-  const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
-  const [denied, setDenied] = useState(false);
+  const [denied, setDenied] = useState<Err | null>(null);
+  const readOnly = lockKind === 'hard';
 
-  const [composer, setComposer] = useState<Composer>(null);
-  // The one selected row (its actions show at rest). Never set on load: selecting is the user's act.
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
-  // D204: a flag needs no reason. It lands in one click; the optional note opens first only when the
-  // workspace asks for one (`audit.ask_reason = optional`). A comment is its text, so it keeps its field.
-  const askReason = useAskReason();
-  const [busyEntry, setBusyEntry] = useState<string | null>(null);
-
-  const [confirming, setConfirming] = useState(false);
+  const [groupsOpen, setGroupsOpen] = useState(GROUPS_AT_REST);
+  /** The calm group laid open by the first press: its entries as they were seen, and every entry known at that moment. */
+  const [armed, setArmed] = useState<{ seen: Seen; known: ReadonlySet<string> } | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [picked, setPicked] = useState<Seen>(new Map());
+  const [chip, setChip] = useState<Chip | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [sweeping, setSweeping] = useState(false);
   const [locking, setLocking] = useState(false);
-  const [lockFailed, setLockFailed] = useState(false);
-  const [confirmingAll, setConfirmingAll] = useState(false);
-  const [approvingAll, setApprovingAll] = useState(false);
-  const [approveAllFailed, setApproveAllFailed] = useState(0);
-
-  // The Commit moment (D122 D-I). A row write (approve, flag, comment) lands on the row it was made on
-  // once the re-read has drawn it; `seq` makes every act its own acknowledgement, so approving a row
-  // that was flagged a moment ago lands again. A lock produces no row: it lands on the locked note it
-  // brings up. Neither touches the double-tap guard, which keys on the reveal of a row's ACTIONS.
+  const [toast, setToast] = useState<{ words: string; undo?: () => void } | null>(null);
+  const [told, setTold] = useState<string | null>(null);
+  /** A word on a missing MWST code that was not stored, and how to say it again. */
+  const [unsaid, setUnsaid] = useState<{ words: string; again: () => void } | null>(null);
+  /** The entry whose note field takes the focus once it is open. */
+  const [noteFor, setNoteFor] = useState<string | null>(null);
   const [committed, setCommitted] = useState<{ entryId: string; seq: number } | null>(null);
-  const commitSeq = useRef(0);
+  const lockedRef = useRef<HTMLSpanElement | null>(null);
   const [justLocked, setJustLocked] = useState(false);
-  const lockedNoteRef = useRef<HTMLDivElement | null>(null);
 
-  // THE STALE-READ GUARD. The screen's current scope, read after every await: a read (or a write's
-  // re-read) that started under another workspace or period never paints over the one on screen.
-  // `readSeq` additionally drops an older read of the same scope that lands after a newer one.
+  // THE STALE-READ GUARD: the scope on screen, read again after every await.
   const scopeRef = useRef({ workspaceId, period });
   scopeRef.current = { workspaceId, period };
   const readSeq = useRef(0);
-  const isCurrent = useCallback(
-    (ws: string | null, p: string) => scopeRef.current.workspaceId === ws && scopeRef.current.period === p,
-    [],
-  );
-  // In-flight guards: one approve per entry and one lock at a time, whatever the clicks in between.
-  const approvingRef = useRef(new Set<string>());
-  const lockingRef = useRef(false);
-  const approvingAllRef = useRef(false);
+  const isCurrent = useCallback((ws: string | null, p: string) => scopeRef.current.workspaceId === ws && scopeRef.current.period === p, []);
+  const working = useRef(new Set<string>());
 
-  const load = useCallback(async () => {
-    if (workspaceId === null) {
-      setLoading(false);
-      return;
-    }
+  const load = useCallback(async (): Promise<ReviewStatus | null> => {
+    if (workspaceId === null || !canReview) return null;
     const seq = ++readSeq.current;
-    const stale = () => seq !== readSeq.current || !isCurrent(workspaceId, period);
-    setLoading(true);
     setFailed(false);
-    setDenied(false);
-    const statusRes = await client.call('review_status', { workspaceId, period });
-    if (stale()) return;
-    if (isErr(statusRes.body)) {
-      if (statusRes.body.error === 'permission_denied') setDenied(true);
-      else setFailed(true);
-      setStatus(null);
-      setLoading(false);
-      return;
-    }
-    // The amount join, the currency and the lock state ride alongside; none blocks the skeleton, which
-    // is the review read. A failure in any of them degrades gracefully (no amount, CHF, unlocked).
-    const [journalRes, profileRes, locksRes] = await Promise.all([
-      client.call('list_journal', { workspaceId, from: statusRes.body.periodStart as string, to: statusRes.body.periodEnd as string, status: 'posted' }),
+    const [checksRes, profileRes, locksRes] = await Promise.all([
+      client.call('review_checks', { workspaceId, period }),
       client.call('get_company_profile', { workspaceId }),
       client.call('list_period_locks', { workspaceId }),
     ]);
-    if (stale()) return;
-    const amounts = isErr(journalRes.body) ? new Map<string, number>() : amountsByEntryId(journalRes.body);
-    const parsed = parseReviewStatus(statusRes.body, amounts);
+    if (seq !== readSeq.current || !isCurrent(workspaceId, period)) return null;
+    const parsed = isErr(checksRes.body) ? null : parseReviewChecks(checksRes.body);
     if (parsed === null) {
+      const refused = isErr(checksRes.body) && isRightRefusal(checksRes.body) ? checksRes.body : null;
+      setDenied(refused);
+      setFailed(refused === null);
+      setStatus(null);
+      return null;
+    }
+    let fiscalYearStart = '01-01';
+    if (!isErr(profileRes.body)) {
+      const { baseCurrency: base, fiscalYearStart: starts } = (profileRes.body as { profile?: { baseCurrency?: unknown; fiscalYearStart?: unknown } }).profile ?? {};
+      if (typeof starts === 'string') fiscalYearStart = starts;
+      if (typeof base === 'string' && base !== '') setCurrency(base);
+    }
+    // Not knowing whether the month is locked is not knowing what may be done to it.
+    if (isErr(locksRes.body) && locksRes.body.error !== 'permission_denied') {
       setFailed(true);
       setStatus(null);
-      setLoading(false);
-      return;
+      return null;
     }
-    if (!isErr(profileRes.body)) {
-      const base = (profileRes.body as { baseCurrency?: unknown }).baseCurrency;
-      if (typeof base === 'string' && base.length > 0) setCurrency(base);
-    }
-    setLockKind(isErr(locksRes.body) ? null : lockKindOf(locksRes.body, parsed.period));
+    setLockKind(isErr(locksRes.body) ? null : lockKindOf(locksRes.body, period, fiscalYearStart));
+    setDenied(null);
     setStatus(parsed);
-    setLoading(false);
-  }, [client, workspaceId, period, isCurrent]);
-
+    return parsed;
+  }, [client, workspaceId, period, isCurrent, canReview]);
   // A write's re-read always reads the scope on screen NOW, never the one the write began under.
   const loadRef = useRef(load);
   loadRef.current = load;
 
+  // A new period or workspace is a new list: nothing opened, ticked or said carries over to it.
   useEffect(() => {
+    setStatus(null);
+    setLockKind(null);
+    setGroupsOpen(GROUPS_AT_REST);
+    setArmed(null);
+    setOpenId(null);
+    queueAt.current = 0;
+    setPicked(new Map());
+    setChip(null);
+    setQuery('');
+    setSearching(false);
+    setToast(null);
+    setTold(null);
+    setUnsaid(null);
+    setCommitted(null);
+    setJustLocked(false);
     void load();
   }, [load]);
 
-  // A new period or workspace is a new list: a selection, an open composer or a pending confirm never
-  // carries over to rows it was not made on.
-  useEffect(() => {
-    setSelectedId(null);
-    setComposer(null);
-    setDraft('');
-    setConfirming(false);
-    setConfirmingAll(false);
-    setCommitted(null);
-    setJustLocked(false);
-  }, [period, workspaceId]);
-
   useCommitAck(committed === null ? null : `${committed.entryId}#${committed.seq}`, status);
-  // The lock's note is the thing that just landed; the stamp lifts with the tint (or on unmount).
-  useEffect(() => (justLocked ? commitAck(lockedNoteRef.current) : undefined), [justLocked]);
+  useEffect(() => (justLocked ? commitAck(lockedRef.current) : undefined), [justLocked]);
+  useEffect(() => {
+    if (toast === null) return undefined;
+    const timer = window.setTimeout(() => setToast(null), toast.undo === undefined ? TOAST_MS : UNDO_MS);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
-  /**
-   * After a row write re-reads the list, focus goes back to the row it was made on when the re-read
-   * dropped it (the approve control is gone on an approved row, and a slow re-read swaps the table for
-   * its skeleton), so a keyboard reader carries on from that row rather than from the top of the page.
-   */
-  const refocusRow = useCallback((entryId: string) => {
-    // The re-read's rows commit a frame or more after `load` resolves (and the table may hold its
-    // skeleton a moment longer), so this waits for the row, two seconds at most (a time limit, not a
-    // frame count, so a slow or throttled frame rate does not cut it short), and gives up the moment
-    // focus lands anywhere else: it never takes focus from a control the user has since moved to.
-    const until = performance.now() + REFOCUS_LIMIT_MS;
-    const attempt = () => {
+  // Another view of the same entries: what was ticked or laid open belongs to the one before.
+  useEffect(() => {
+    setPicked(new Map());
+    setArmed(null);
+    setOpenId(null);
+    setNoteFor(null);
+  }, [layout]);
+
+  // --- what is on the screen ------------------------------------------------------------------------
+
+  const entries = useMemo(() => status?.entries ?? [], [status]);
+  const counts = useMemo(
+    () => ({
+      open: entries.filter((e) => e.status === 'open').length,
+      flagged: entries.filter((e) => e.status === 'flagged').length,
+      receipt: entries.filter(lacksReceipt).length,
+    }),
+    [entries],
+  );
+  const clean = entries.length > 0 && counts.open === 0 && counts.flagged === 0;
+
+  const reasonFront = workspaceView.reasonPlace === 'front';
+  const columns = useMemo<HeaderColumn<ReviewEntry>[]>(() => {
+    const receiptWord = (e: ReviewEntry) => t(e.receipt.count > 0 ? 'review.receipt.there' : e.receipt.needed ? 'review.receipt.missing' : 'review.receipt.notNeeded');
+    const whyWord = (e: ReviewEntry) => (e.status === 'open' ? (e.reasons.length > 0 ? e.reasons.map((r) => reasonFilterWord(t, r, e)) : [t(layout === 'odd' ? 'review.group.calm' : 'review.status.open')]) : [t(`review.group.${e.status}`)]);
+    const reason: HeaderColumn<ReviewEntry> = { key: 'reason', label: t(layout === 'odd' ? 'review.col.reason' : 'review.col.status'), kind: 'text', value: whyWord };
+    return [
+      ...(reasonFront ? [reason] : []),
+      { key: 'date', label: t('review.col.date'), kind: 'date', value: (e) => e.date },
+      { key: 'number', label: t('review.col.number'), kind: 'text', align: 'end', value: (e) => e.number },
+      { key: 'text', label: t('review.col.description'), kind: 'text', value: (e) => textOf(e, t('review.reversal')) },
+      { key: 'debit', label: t('review.col.debit'), kind: 'account', value: (e) => (e.debit === null ? null : { number: e.debit.number, name: e.debit.name }) },
+      { key: 'credit', label: t('review.col.credit'), kind: 'account', value: (e) => (e.credit === null ? null : { number: e.credit.number, name: e.credit.name }) },
+      ...(vatColumn === 'show' ? [{ key: 'vat', label: t('review.col.vat'), kind: 'text', align: 'end', value: (e: ReviewEntry) => ratesOf(e) || null, blankLabel: t('review.withoutVat') } as const] : []),
+      { key: 'amount', label: currency, kind: 'amount', align: 'end', value: (e) => ({ minor: e.totalMinor, currency }) },
+      { key: 'receipt', label: t('review.col.receipt'), kind: 'text', value: receiptWord },
+      ...(reasonFront ? [] : [reason]),
+    ];
+  }, [t, currency, vatColumn, reasonFront, layout]);
+
+  const found = useMemo(() => {
+    const q = query.trim().toLocaleLowerCase('de-CH');
+    return entries.filter(
+      (e) =>
+        (chip === null || (chip === 'receipt' ? lacksReceipt(e) : e.status === chip)) &&
+        (q === '' || [e.number, textOf(e, t('review.reversal')), e.description, e.ref, figure(e.totalMinor), e.debit?.number, e.debit?.name, e.credit?.number, e.credit?.name].filter(Boolean).join(' ').toLocaleLowerCase('de-CH').includes(q)),
+    );
+  }, [entries, chip, query]);
+  const { rows, view } = useHeaderFilter(found, columns, { id: `review.${workspaceId ?? ''}` });
+  const narrowed = chip !== null || query.trim() !== '' || view.activeCount > 0;
+  const groups = useMemo(
+    () => layout !== 'odd' ? (rows.length > 0 ? [{ group: 'calm' as const, rows, open: true }] : []) : REVIEW_GROUPS.map((group) => ({ group, rows: rows.filter((e) => groupOf(e) === group), open: narrowed || groupsOpen[group] })).filter((g) => g.rows.length > 0),
+    [rows, narrowed, groupsOpen, layout],
+  );
+  const shown = useMemo(() => groups.flatMap((g) => (g.open ? g.rows : [])), [groups]);
+  // Only what is on the screen counts as ticked: an entry a filter hid is not acted on.
+  const ticked = useMemo(() => shown.filter((e) => picked.has(e.entryId) && e.status !== 'approved'), [shown, picked]);
+
+  // One after the other: what is still to do, with the entry shown even once it is approved; everything, once all is.
+  const queue = useMemo(() => {
+    if (!one) return [];
+    const every = chip !== null || readOnly || rows.every((e) => e.status === 'approved');
+    return every ? rows : rows.filter((e) => e.status !== 'approved' || e.entryId === openId);
+  }, [one, rows, chip, readOnly, openId]);
+  const queueAt = useRef(0);
+  const currentAt = queue.findIndex((e) => e.entryId === openId);
+  // The one shown left the queue (a filter, an approval elsewhere): the one in its place is next.
+  const current = one ? (queue[currentAt] ?? queue[Math.min(queueAt.current, queue.length - 1)] ?? null) : null;
+  const currentId = current?.entryId ?? null;
+  useEffect(() => {
+    if (!one) return;
+    if (currentAt >= 0) queueAt.current = currentAt;
+    else if (currentId !== null) setOpenId(currentId);
+  }, [one, currentAt, currentId]);
+
+  const clearFilters = () => {
+    setChip(null);
+    setQuery('');
+    setSearching(false);
+    view.clearAll();
+  };
+
+  // Nothing of what was laid open is left to approve: the group is at rest again, and what came since needs its own look.
+  const laidOpen = armed === null ? 0 : (groups.find((g) => g.group === 'calm')?.rows ?? []).filter((e) => armed.seen.has(e.entryId)).length;
+  useEffect(() => {
+    if (armed !== null && status !== null && laidOpen === 0) setArmed(null);
+  }, [armed, status, laidOpen]);
+
+  // --- the acts -------------------------------------------------------------------------------------
+
+  /** After an act the list is read again; focus lands on the same entry, or on the one that took its place. */
+  const settle = useCallback(async (entryId: string, land: boolean): Promise<ReviewStatus | null> => {
+    const focusable = (id: string) => document.querySelector<HTMLElement>(`[data-rv-entry="${CSS.escape(id)}"] .rv-opener`);
+    const order = [...document.querySelectorAll<HTMLElement>('[data-rv-entry]')].map((el) => el.dataset.rvEntry ?? '');
+    const next = order[order.indexOf(entryId) + 1] ?? order[order.indexOf(entryId) - 1];
+    const read = await loadRef.current();
+    if (land) setCommitted((c) => ({ entryId, seq: (c?.seq ?? 0) + 1 }));
+    window.setTimeout(() => {
       const active = document.activeElement;
-      const lost =
-        active === null ||
-        active === document.body ||
-        !active.isConnected ||
-        (active instanceof HTMLButtonElement && active.disabled);
-      if (lost) {
-        const row = document
-          .querySelector(`[data-rv-entry="${CSS.escape(entryId)}"]`)
-          ?.closest<HTMLTableRowElement>('tr');
-        if (row !== null && row !== undefined) {
-          row.focus();
-          return;
-        }
-      } else if (active.closest('[data-rv-entry]')?.getAttribute('data-rv-entry') !== entryId) {
-        // The user has moved on to another control: leave focus where they put it.
-        return;
-      }
-      // Still on this row's own control, or the row is not back yet: look again next frame.
-      if (performance.now() < until) requestAnimationFrame(attempt);
-    };
-    attempt();
+      // Never take the focus from a control the person has moved to meanwhile.
+      if (active !== null && active !== document.body && active.isConnected && !(active instanceof HTMLButtonElement && active.disabled)) return;
+      (document.querySelector<HTMLElement>('.rv-opener[aria-current="true"]') ?? focusable(entryId) ?? (next === undefined ? null : focusable(next)) ?? document.querySelector<HTMLElement>('.rv-group-button, .rv-one'))?.focus({ preventScroll: true });
+    }, 0);
+    return read;
   }, []);
 
-  const approve = useCallback(
-    async (entryId: string) => {
-      if (workspaceId === null || approvingRef.current.has(entryId)) return;
-      approvingRef.current.add(entryId);
-      setBusyEntry(entryId);
-      try {
-        const { body } = await client.call('approve_entry', {
-          workspaceId,
-          entryId,
-          idempotencyKey: `approve:${workspaceId}:${entryId}:${nonce()}`,
-        });
-        setBusyEntry(null);
-        if (!isErr(body)) {
-          await loadRef.current();
-          if (isCurrent(workspaceId, period)) {
-            setCommitted({ entryId, seq: ++commitSeq.current });
-            refocusRow(entryId);
-          }
-        }
-      } finally {
-        approvingRef.current.delete(entryId);
-        setBusyEntry((busy) => (busy === entryId ? null : busy));
-      }
-    },
-    [client, workspaceId, period, isCurrent, refocusRow],
+  /** What is told of a scope the person has left since names it. */
+  const placed = useCallback(
+    (words: string) => (isCurrent(workspaceId, period) ? words : `${scopeRef.current.workspaceId === workspaceId ? periodLabel : t('review.elsewhere', { period: periodLabel })}: ${words}`),
+    [workspaceId, period, periodLabel, isCurrent, t],
   );
 
-  const submitComposer = useCallback(async () => {
-    if (workspaceId === null || composer === null || (composer.kind === 'comment' && draft.trim() === '')) return;
-    setBusyEntry(composer.entryId);
-    const note = optionalReason(draft);
-    const { body } =
-      composer.kind === 'flag'
-        ? await client.call('flag_entry', {
-            workspaceId,
-            entryId: composer.entryId,
-            ...(note === undefined ? {} : { reason: note }),
-            idempotencyKey: `flag:${workspaceId}:${composer.entryId}:${nonce()}`,
-          })
-        : await client.call('comment_entry', {
-            workspaceId,
-            entryId: composer.entryId,
-            text: draft.trim(),
-            idempotencyKey: `comment:${workspaceId}:${composer.entryId}:${nonce()}`,
-          });
-    setBusyEntry(null);
-    if (!isErr(body)) {
+  // --- the notes: stored when their field is left; an act on the same entry waits for them -----------
+  const box = useNoteBox(client, workspaceId, (ws, reviewId) => {
+    if (scopeRef.current.workspaceId !== ws) return;
+    if (reviewId !== null) setToast({ words: t('review.noteStored'), undo: () => void takeNote(reviewId, true) });
+    void loadRef.current();
+  });
+  const boxRef = useRef(box);
+  boxRef.current = box;
+
+  /** One review write on one entry: one at a time per entry, after its note, its refusal said, the list read again. */
+  const act = useCallback(
+    async (verb: 'approve_entry' | 'flag_entry' | 'unflag_entry', entryId: string): Promise<boolean> => {
+      if (workspaceId === null || working.current.has(entryId)) return false;
+      working.current.add(entryId);
+      setBusy(new Set(working.current));
+      setTold(null);
+      try {
+        // A tap on some phones leaves the focus in the field, so the act stores the words itself, first.
+        await boxRef.current.store(entryId, true);
+        const { body } = await client.call(verb, { workspaceId, entryId, idempotencyKey: `${verb}:${workspaceId}:${entryId}:${nonce()}` });
+        if (isErr(body)) {
+          setTold(placed(t('review.failed')));
+          return false;
+        }
+        if (isCurrent(workspaceId, period)) await settle(entryId, true);
+        else await loadRef.current();
+        return true;
+      } finally {
+        working.current.delete(entryId);
+        setBusy(new Set(working.current));
+      }
+    },
+    [client, workspaceId, period, isCurrent, settle, placed, t],
+  );
+
+  const approve = async (entry: ReviewEntry) => {
+    if (one) {
+      const after = queue[queue.findIndex((e) => e.entryId === entry.entryId) + 1] ?? queue[0];
+      if (!(await act('approve_entry', entry.entryId)) || !isCurrent(workspaceId, period)) return;
+      setOpenId((open) => (open === entry.entryId ? (after === undefined || after.entryId === entry.entryId ? null : after.entryId) : open));
+      return;
+    }
+    // «Nächste öffnen» goes on to what still needs a look, never into the calm rest.
+    const look = shown.filter((e) => (layout === 'odd' ? groupOf(e) === 'odd' || groupOf(e) === 'flagged' : e.status !== 'approved'));
+    const next = look[look.findIndex((e) => e.entryId === entry.entryId) + 1];
+    if (!(await act('approve_entry', entry.entryId)) || !isCurrent(workspaceId, period)) return;
+    setOpenId((open) => (open === entry.entryId ? (afterApprove === 'next' ? (next?.entryId ?? null) : null) : open));
+  };
+  const flag = async (entry: ReviewEntry) => {
+    const after = one ? queue[queue.findIndex((e) => e.entryId === entry.entryId) + 1] : undefined;
+    const worded = draftOf(entry.entryId).trim() !== '';
+    if (!(await act('flag_entry', entry.entryId))) return;
+    // The workspace asks for a word with a mark (D204): the entry is marked and opens on its note; it never insists.
+    if (askReason && !worded && isCurrent(workspaceId, period)) {
+      setOpenId(entry.entryId);
+      setNoteFor(entry.entryId);
+    } else if (after !== undefined && isCurrent(workspaceId, period)) {
+      setOpenId((open) => (open === entry.entryId ? after.entryId : open));
+    }
+  };
+  /** A stored note taken back, or put back: it stays on record either way. */
+  const takeNote = async (reviewId: string, withdrawn: boolean) => {
+    if (workspaceId === null) return;
+    setToast(null);
+    setTold(null);
+    const { body } = await client.call('withdraw_note', { workspaceId, reviewId, withdrawn, idempotencyKey: `withdraw_note:${workspaceId}:${reviewId}:${nonce()}` });
+    if (isErr(body)) setTold(placed(t('review.failed')));
+    await loadRef.current();
+  };
+
+  /**
+   * A word on a missing MWST code, said or taken back (`vat_no_code_state`), one at a time per entry or statement. When no
+   * answer came, saying it again repeats the same request, so it is never said twice; a refusal is asked anew.
+   */
+  const codeWord = async (subject: string, entryId: string, input: Record<string, unknown>, done: (statementId: string, read: ReviewStatus | null) => { words: string; undo?: () => void }, key = `vat_no_code_state:${workspaceId}:${subject}:${nonce()}`) => {
+    if (workspaceId === null || working.current.has(subject)) return;
+    working.current.add(subject);
+    setBusy(new Set(working.current));
+    setTold(null);
+    setUnsaid(null);
+    setToast(null);
+    try {
+      await boxRef.current.store(entryId, true);
+      const { body } = await client.call('vat_no_code_state', { workspaceId, ...input, idempotencyKey: key });
+      if (isErr(body)) {
+        const lost = body.error === 'transport_error';
+        const words = placed(t('review.code.failed', { why: lost ? t('review.code.lost') : refusalText(t, body, { own: 'review.code.refusal' }) }));
+        if (isCurrent(workspaceId, period)) setUnsaid({ words, again: () => void codeWord(subject, entryId, input, done, lost ? key : undefined) });
+        else setTold(words);
+        if (!lost) await loadRef.current();
+        return;
+      }
+      const statementId = (body as unknown as { statement?: { statementId?: string } }).statement?.statementId ?? '';
       if (!isCurrent(workspaceId, period)) {
-        // The screen moved on while the write ran: it landed, but the composer it came from is gone.
         await loadRef.current();
         return;
       }
-      setComposer(null);
-      setDraft('');
-      await loadRef.current();
-      if (isCurrent(workspaceId, period)) setCommitted({ entryId: composer.entryId, seq: ++commitSeq.current });
-      refocusRow(composer.entryId);
-    }
-  }, [client, workspaceId, period, composer, draft, isCurrent, refocusRow]);
-
-  /** D204: flag one entry at once, no reason; the row lands like any row write. */
-  const flagAtOnce = useCallback(
-    async (entryId: string) => {
-      if (workspaceId === null) return;
-      setSelectedId(entryId);
-      setBusyEntry(entryId);
-      const { body } = await client.call('flag_entry', { workspaceId, entryId, idempotencyKey: `flag:${workspaceId}:${entryId}:${nonce()}` });
-      setBusyEntry(null);
-      if (isErr(body)) return;
-      await loadRef.current();
-      if (isCurrent(workspaceId, period)) setCommitted({ entryId, seq: ++commitSeq.current });
-      refocusRow(entryId);
-    },
-    [client, workspaceId, period, isCurrent, refocusRow],
-  );
-
-  const openComposer = useCallback((entryId: string, kind: 'flag' | 'comment') => {
-    // Acting on a row selects it, so its actions stay up while the dialog is open and the dialog can
-    // hand focus back to the control that opened it.
-    setSelectedId(entryId);
-    setComposer((current) =>
-      current !== null && current.entryId === entryId && current.kind === kind ? null : { entryId, kind },
-    );
-    setDraft('');
-  }, []);
-
-  const closeComposer = useCallback(() => {
-    setComposer(null);
-    setDraft('');
-  }, []);
-
-  const confirmLock = useCallback(async () => {
-    if (workspaceId === null || status === null || lockingRef.current) return;
-    lockingRef.current = true;
-    setLocking(true);
-    setLockFailed(false);
-    try {
-      const { body } = await client.call('lock_period', {
-        workspaceId,
-        period,
-        kind: 'hard',
-        reason: 'treuhaender_review',
-        idempotencyKey: `lock:${workspaceId}:${period}:${nonce()}`,
-      });
-      setLocking(false);
-      // A lock of another workspace or period never marks the one on screen as locked.
-      if (!isCurrent(workspaceId, period)) return;
-      if (isErr(body)) {
-        setLockFailed(true);
-        return;
-      }
-      setConfirming(false);
-      setLockKind('hard');
-      setJustLocked(true);
+      const read = await settle(entryId, true);
+      if (isCurrent(workspaceId, period)) setToast(done(statementId, read));
     } finally {
-      lockingRef.current = false;
+      working.current.delete(subject);
+      setBusy(new Set(working.current));
     }
-  }, [client, workspaceId, status, period, isCurrent]);
+  };
+  const takeBack = (statementId: string, entryId: string) => void codeWord(statementId, entryId, { takeBack: statementId }, () => ({ words: t('review.code.takenBack') }));
+  const answerCode = (entry: ReviewEntry, { accountId }: CodeWord) => {
+    const account = entry.codeQuestion?.costs.find((c) => c.accountId === accountId);
+    const asked = entries.filter((e) => e.codeQuestion !== null).map((e) => e.entryId);
+    void codeWord(entry.entryId, entry.entryId, { entryId: entry.entryId, ...(accountId === null ? {} : { scope: 'supplier', accountId }) }, (statementId, read) => {
+      const count = read?.answered.find((a) => a.statementId === statementId)?.entryIds.filter((id) => asked.includes(id)).length ?? 1;
+      const subject = account === undefined ? (entry.number === null ? (textOf(entry, t('review.reversal')) ?? t('review.noText')) : t('review.numbered', { number: entry.number })) : `${t('review.code.toastFor', { name: entry.codeQuestion?.payee ?? '', account: account.number })}, ${t(count === 1 ? 'review.code.booking' : 'review.code.bookings', { count })}`;
+      return { words: t('review.code.toast', { subject }), undo: () => takeBack(statementId, entry.entryId) };
+    });
+  };
 
-  /**
-   * "Alle freigeben" (J4.3 ideal step 2): ONE act with ONE confirm for the open, unflagged rest. The
-   * engine has no bulk verb and needs none: `approve_entry` is idempotent per entry key, so the act
-   * is the same N calls a person would click, issued in order, and a failure stops the run and says
-   * how many did not land rather than pretending. Flagged entries are never swept: a flag is a
-   * question, and approving over it would answer it silently.
-   */
-  const approveAll = useCallback(async () => {
-    if (workspaceId === null || status === null || approvingAllRef.current) return;
-    approvingAllRef.current = true;
-    setConfirmingAll(false);
-    setApprovingAll(true);
-    setApproveAllFailed(0);
-    // One sweep is one act: its own nonce, shared by its N calls (each still keyed per entry).
-    const sweep = nonce();
-    let failed = 0;
-    try {
-      for (const entry of status.entries) {
-        if (entry.status !== 'open') continue;
-        const { body } = await client.call('approve_entry', {
-          workspaceId,
-          entryId: entry.entryId,
-          idempotencyKey: `approve:${workspaceId}:${entry.entryId}:${sweep}`,
-        });
-        if (isErr(body)) failed += 1;
+  /** Approve exactly these entries, as they were seen; say what stayed out and what has arrived since. */
+  const approveShown = async (seen: Seen, before: ReadonlySet<string>) => {
+    const list = [...seen].map(([entryId, token]) => ({ entryId, seen: token }));
+    if (workspaceId === null || sweeping || list.length === 0) return;
+    setSweeping(true);
+    setTold(null);
+    let done = 0;
+    let changed = 0;
+    let already = 0;
+    let broke = false;
+    for (let i = 0; i < list.length && !broke; i += APPROVE_AT_ONCE) {
+      const part = list.slice(i, i + APPROVE_AT_ONCE);
+      const { body } = await client.call('approve_entries', { workspaceId, entries: part, idempotencyKey: `approve_entries:${workspaceId}:${nonce()}` });
+      if (isErr(body)) broke = true;
+      else {
+        const res = body as unknown as { approvedCount: number; skipped: { reason: string }[] };
+        done += res.approvedCount;
+        changed += res.skipped.filter((s) => s.reason === 'changed').length;
+        already += res.skipped.filter((s) => s.reason === 'already_approved').length;
       }
-    } finally {
-      approvingAllRef.current = false;
     }
-    setApprovingAll(false);
-    if (isCurrent(workspaceId, period)) setApproveAllFailed(failed);
+    setSweeping(false);
+    const read = await loadRef.current();
+    const outcome = [broke ? t('review.told.failed') : '', changed > 0 ? t('review.told.changed', { count: changed }) : '', already > 0 ? t('review.told.already', { count: already }) : ''];
+    if (!isCurrent(workspaceId, period)) {
+      if (broke || changed > 0) setTold(placed(outcome.filter((x) => x !== '').join(' ')));
+      return;
+    }
+    setArmed(null);
+    setPicked(new Map());
+    setOpenId(null);
+    const arrived = (read?.entries ?? []).filter((e) => e.status !== 'approved' && !before.has(e.entryId)).length;
+    window.setTimeout(() => {
+      if (document.activeElement === document.body) document.querySelector<HTMLElement>('.rv-group-button, .rv-opener')?.focus({ preventScroll: true });
+    }, 0);
+    if (done > 0) setToast({ words: t('review.approvedToast', { count: done }) });
+    const said = [...outcome, arrived > 0 ? t('review.told.arrived', { count: arrived }) : ''].filter((x) => x !== '');
+    setTold(said.length > 0 ? said.join(' ') : null);
+  };
+
+  const flagTicked = async () => {
+    if (workspaceId === null || sweeping) return;
+    setSweeping(true);
+    setTold(null);
+    let missed = 0;
+    for (const entry of ticked) {
+      if (entry.status === 'flagged') continue;
+      const { body } = await client.call('flag_entry', { workspaceId, entryId: entry.entryId, idempotencyKey: `flag_entry:${workspaceId}:${entry.entryId}:${nonce()}` });
+      if (isErr(body)) missed += 1;
+    }
+    setSweeping(false);
     await loadRef.current();
-  }, [client, workspaceId, status, period, isCurrent]);
+    const here = isCurrent(workspaceId, period);
+    if (missed > 0) setTold(placed(t('review.told.notFlagged', { count: missed })));
+    if (here) setPicked(new Map());
+  };
 
-  const total = status?.total ?? 0;
-  const allApproved = useMemo(
-    () => status !== null && total > 0 && status.open === 0 && status.flagged === 0,
-    [status, total],
-  );
-
-  // The double-tap guard's state: the row a pointer selection just revealed, and until when.
-  const revealGuard = useRef<{ entryId: string; until: number } | null>(null);
-  const heldBack = useCallback((entryId: string, event: ReactMouseEvent) => {
-    const guard = revealGuard.current;
-    return event.detail > 0 && guard !== null && guard.entryId === entryId && performance.now() < guard.until;
-  }, []);
-
-  // The list columns for the shared DataTable. Each amount renders VERBATIM from the joined figure
-  // (`formatMoney`), never a re-sum. The actions column exists only while the period is open: a
-  // locked period is read-only, so it offers no write control at all (never shown-then-refused). Its
-  // header is visually hidden (still read by assistive tech): the controls under it rest hidden, so a
-  // visible "Aktionen" would label an empty column.
-  const columns = useMemo<DataTableColumn<ReviewEntry>[]>(() => {
-    const cols: DataTableColumn<ReviewEntry>[] = [
-      {
-        key: 'date',
-        header: t('review.col.date'),
-        render: (entry) => <span className="rv-date">{formatDate(entry.date)}</span>,
-      },
-      {
-        key: 'ref',
-        header: t('review.col.ref'),
-        render: (entry) => <span className="rv-ref">{entry.ref ?? ''}</span>,
-      },
-      {
-        key: 'description',
-        header: t('review.col.description'),
-        render: (entry) => (
-          <span className="rv-desc">
-            {entry.description ?? ''}
-            {entry.commentCount > 0 && (
-              <span className="rv-comment-count">
-                <CommentGlyph size={14} aria-hidden="true" />
-                {entry.commentCount}
-              </span>
-            )}
-          </span>
-        ),
-      },
-      {
-        key: 'amount',
-        header: t('review.col.amount'),
-        numeric: true,
-        render: (entry) =>
-          entry.amountMinor === null ? (
-            <span className="rv-no-amount" aria-label={t('review.noAmount')}>
-              &ndash;
-            </span>
-          ) : (
-            formatMoney(entry.amountMinor, currency)
-          ),
-      },
-      {
-        key: 'status',
-        header: t('review.col.status'),
-        render: (entry) => <StatusTag status={entry.status} />,
-      },
-    ];
-    if (!locked) {
-      cols.push({
-        key: 'actions',
-        header: t('review.col.actions'),
-        headerHidden: true,
-        align: 'end',
-        render: (entry) => (
-          <RowActions
-            entry={entry}
-            busy={busyEntry === entry.entryId}
-            onSelect={setSelectedId}
-            onApprove={approve}
-            onOpen={(entryId, kind) => {
-              if (kind === 'flag' && !askReason) void flagAtOnce(entryId);
-              else openComposer(entryId, kind);
-            }}
-            heldBack={heldBack}
-          />
-        ),
-      });
+  const lock = async (on: boolean) => {
+    if (workspaceId === null || locking) return;
+    setLocking(true);
+    setTold(null);
+    const { body } = await client.call(on ? 'lock_period' : 'unlock_period', {
+      workspaceId,
+      period,
+      ...(on ? { kind: 'hard', reason: 'treuhaender_review' } : {}),
+      idempotencyKey: `${on ? 'lock' : 'unlock'}:${workspaceId}:${period}:${nonce()}`,
+    });
+    setLocking(false);
+    if (isErr(body)) {
+      setTold(t(on ? 'review.lock.failed' : 'review.lock.unlockFailed', { period: periodLabel }));
+      return;
     }
-    return cols;
-  }, [t, currency, locked, busyEntry, approve, openComposer, heldBack, askReason, flagAtOnce]);
+    if (!isCurrent(workspaceId, period)) return;
+    await loadRef.current();
+    if (!isCurrent(workspaceId, period)) return;
+    setJustLocked(on);
+    setToast({ words: t(on ? 'review.lock.done' : 'review.lock.undone', { period: periodLabel }) });
+  };
 
-  // Selecting a row is how its actions show without a pointer over it. A locked period has no row
-  // actions, so its rows are not selectable (nothing would appear). A POINTER selection that reveals
-  // the actions (they were not already showing: no hover-capable mouse over the row, no focus inside
-  // it at the pointer's down) arms the double-tap guard. A keyboard selection never does.
-  const toggleRow = useCallback(
-    (entry: ReviewEntry) => {
-      const selecting = selectedId !== entry.entryId;
-      const press = lastPress.current;
-      const byPointer = press !== null && press.entryId === entry.entryId && performance.now() - press.at < 1000;
-      revealGuard.current =
-        selecting && byPointer && !press.shown
-          ? { entryId: entry.entryId, until: performance.now() + revealGuardMs() }
-          : null;
-      setSelectedId(selecting ? entry.entryId : null);
-    },
-    [selectedId],
-  );
+  const receipts = useAttachReceipt(workspaceId, () => {
+    setToast({ words: t('review.receipt.attached') });
+    void loadRef.current();
+  });
 
-  /**
-   * Where a pointer went down, and whether that row's actions were ALREADY showing then (read before
-   * the press moves focus onto the row, which would reveal them itself). A mouse on a hover-capable
-   * device showed them by hovering; a touch or pen press did not.
-   */
-  const lastPress = useRef<{ entryId: string; at: number; shown: boolean } | null>(null);
-  const notePress = useCallback(
-    (event: ReactPointerEvent) => {
-      const row = event.target instanceof Element ? event.target.closest('tbody tr') : null;
-      const entryId = row?.querySelector('[data-rv-entry]')?.getAttribute('data-rv-entry') ?? null;
-      if (row === null || row === undefined || entryId === null) {
-        lastPress.current = null;
+  // --- the open entry -------------------------------------------------------------------------------
+
+  const [detail, setDetail] = useState<{ id: string; detail: OpenDetail | null; failed: boolean } | null>(null);
+  const [detailTry, setDetailTry] = useState(0);
+  const names = useRef<{ ws: string; map: Map<string, string> } | null>(null);
+  useEffect(() => {
+    if (openId === null || workspaceId === null) return undefined;
+    let live = true;
+    // The lines of an entry already on screen stay while it is read again after an act.
+    setDetail((d) => (d?.id === openId && !d.failed ? d : { id: openId, detail: null, failed: false }));
+    void (async () => {
+      const [entryRes, accountsRes] = await Promise.all([
+        client.call('get_entry', { workspaceId, entryId: openId }),
+        names.current?.ws === workspaceId ? null : client.call('list_accounts', { workspaceId, includeArchived: true }),
+      ]);
+      if (!live) return;
+      if (accountsRes !== null && !isErr(accountsRes.body)) {
+        const list = ((accountsRes.body as unknown as { accounts?: { id: string; number: string; name: string }[] }).accounts ?? []);
+        names.current = { ws: workspaceId, map: new Map(list.map((a) => [a.id, `${a.number} ${a.name}`])) };
+      }
+      if (isErr(entryRes.body)) {
+        setDetail({ id: openId, detail: null, failed: true });
         return;
       }
-      const hoverShows =
-        event.pointerType === 'mouse' &&
-        (typeof window.matchMedia !== 'function' || window.matchMedia('(hover: hover)').matches);
-      const shown = hoverShows || row.matches(':focus-within') || entryId === selectedId;
-      lastPress.current = { entryId, at: performance.now(), shown };
-    },
-    [selectedId],
-  );
-  const rowLabel = useCallback(
-    (entry: ReviewEntry) =>
-      t('review.row', {
-        date: formatDate(entry.date),
-        text: entry.description !== null && entry.description !== '' ? entry.description : (entry.ref ?? ''),
-        status: t(`review.status.${entry.status}`),
-      }),
-    [t],
-  );
+      const raw = entryRes.body as unknown as { notes?: OpenDetail['notes']; withdrawnNotes?: OpenDetail['notes']; lines?: { id: string; account: string; baseDebit: number; baseCredit: number; taxCode: string | null }[] };
+      setDetail({
+        id: openId,
+        failed: false,
+        detail: {
+          lines: (raw.lines ?? []).map((l) => ({ id: l.id, account: l.account, name: names.current?.map.get(l.account) ?? '', debit: l.baseDebit, credit: l.baseCredit, taxCode: l.taxCode })),
+          notes: raw.notes ?? [],
+          withdrawn: raw.withdrawnNotes ?? [],
+        },
+      });
+    })();
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, openId, status, detailTry]);
+
+  /** Show one entry: its group opens, its row opens, and it comes into view. */
+  const showEntry = (entryId: string) => {
+    const entry = entries.find((e) => e.entryId === entryId);
+    if (entry === undefined) return false;
+    if (!shown.some((e) => e.entryId === entryId)) clearFilters();
+    setGroupsOpen((g) => ({ ...g, [groupOf(entry)]: true }));
+    setOpenId(entryId);
+    window.setTimeout(() => {
+      const row = document.querySelector<HTMLElement>(`[data-rv-entry="${CSS.escape(entryId)}"]`);
+      const region = row?.closest('main') ?? null;
+      if (row !== null && region !== null) region.scrollTop += row.getBoundingClientRect().top - region.getBoundingClientRect().top - region.clientHeight / 3;
+      row?.querySelector<HTMLElement>('.rv-opener')?.focus({ preventScroll: true });
+    }, 0);
+    return true;
+  };
+  // The twin of the month before is not in this list: go to its month and open it there.
+  const wanted = useRef<string | null>(null);
+  const showTwin = (from: ReviewEntry, entryId: string) => {
+    if (showEntry(entryId)) return;
+    const twin = from.reasons.find((r) => r.check === 'duplicate');
+    if (twin?.check !== 'duplicate') return;
+    wanted.current = entryId;
+    setPeriod(twin.twin.date.slice(0, 7));
+  };
+  const showEntryRef = useRef(showEntry);
+  showEntryRef.current = showEntry;
+  useEffect(() => {
+    if (status === null || wanted.current === null) return;
+    const id = wanted.current;
+    wanted.current = null;
+    showEntryRef.current(id);
+  }, [status]);
 
   if (workspaceId === null) return <NoWorkspaceState />;
 
-  // The review capability gates the whole surface: an actor without it sees the padlock, not the
-  // controls (spec §6, D115). Fail-open while whoami loads (useCan), so this only bites a real denial.
-  if (!canReview || denied) {
+  if (!canReview || denied !== null) {
     return (
       <section className="rv" aria-labelledby="review-title">
-        <SurfaceHeader
-          title={t('review.title')}
-          titleId="review-title"
-          help={<SurfaceHelp surface="Review" />}
-        />
-        <PermissionDenied body={t('review.permission')} />
+        <SurfaceHeader title={t('review.title')} titleId="review-title" help={<SurfaceHelp surface="Review" />} />
+        <PermissionDenied refusal={canReview && denied !== null ? denied : NO_REVIEW} />
       </section>
     );
   }
 
+  const loading = status === null && !failed;
+  const chips: { key: Chip; count: number; glyph: typeof FlagGlyph; warn?: boolean }[] = [
+    { key: 'open', count: counts.open, glyph: OpenRingGlyph },
+    { key: 'flagged', count: counts.flagged, glyph: FlagGlyph },
+    { key: 'receipt', count: counts.receipt, glyph: WarnTriangleGlyph, warn: true },
+  ];
+  const chipWords = chips.filter((c) => c.count > 0 && c.key !== 'receipt').map((c) => t(`review.chip.${c.key}`, { count: c.count })).join(', ');
+  const search = (
+    <input
+      type="search"
+      className="field rv-search"
+      autoFocus
+      value={query}
+      placeholder={t('review.search')}
+      aria-label={t('review.search')}
+      onChange={(event) => setQuery(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        setQuery('');
+        setSearching(false);
+      }}
+    />
+  );
+  const tickedSum = ticked.reduce((s, e) => s + e.totalMinor, 0);
+  const tickedFlagged = ticked.filter((e) => e.status === 'flagged').length;
+
+  // What acts on the whole period or the ticked entries: right of the title, on a phone below it.
+  const acts = readOnly ? (
+      <>
+        {canManagePeriods && (
+          <button type="button" className="btn btn--secondary btn--sm" disabled={locking} onClick={() => void lock(false)}>
+            {t('review.lock.unlock')}
+          </button>
+        )}
+        <Link className="btn btn--secondary btn--sm" to={`/export?period=${encodeURIComponent(period)}`}>
+          <DownloadGlyph size={16} />
+          {t('review.toExport')}
+        </Link>
+      </>
+    ) : ticked.length > 0 ? (
+      <>
+        <IconButton icon="close" small name={t('review.unselect')} context="" onClick={() => setPicked(new Map())} />
+        <button type="button" className="btn btn--secondary btn--sm" disabled={sweeping} onClick={() => void flagTicked()}>
+          <FlagGlyph size={16} />
+          {t('review.flag')}
+        </button>
+        <Pop
+          label={t('review.approveCount', { count: ticked.length })}
+          trigger={(props) => (
+            <button type="button" className="btn btn--secondary btn--sm" disabled={sweeping} {...props}>
+              <ApproveGlyph size={16} />
+              {t('review.approveCount', { count: ticked.length })}
+            </button>
+          )}
+        >
+          {(close) => (
+            <div className="rv-pop-form">
+              <p className="rv-num">{t('review.selection', { count: ticked.length, amount: `${currency} ${figure(tickedSum)}` })}</p>
+              {tickedFlagged > 0 && (
+                <p className="rv-pop-fact">
+                  <FlagGlyph size={16} />
+                  {t('review.chip.flagged', { count: tickedFlagged })}
+                </p>
+              )}
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={() => {
+                  close();
+                  void approveShown(new Map(ticked.map((e) => [e.entryId, picked.get(e.entryId) ?? e.seen])), new Set(entries.map((e) => e.entryId)));
+                }}
+              >
+                <ApproveGlyph size={16} />
+                {t('review.approve')}
+              </button>
+            </div>
+          )}
+        </Pop>
+      </>
+    ) : (
+      canManagePeriods &&
+      entries.length > 0 &&
+      (clean ? (
+        <Pop
+          label={t('review.lock.confirmTitle', { period: periodLabel })}
+          trigger={(props) => (
+            <button type="button" className="btn btn--secondary btn--sm" disabled={locking} {...props}>
+              <LockGlyph size={16} />
+              {t('review.lockPeriod')}
+            </button>
+          )}
+        >
+          {(close) => (
+            <div className="rv-pop-form">
+              <p className="rv-pop-fact">
+                <LockGlyph size={16} />
+                {t('review.lock.consequence', { period: periodLabel })}
+              </p>
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={() => {
+                  close();
+                  void lock(true);
+                }}
+              >
+                {t('review.lock.confirm')}
+              </button>
+            </div>
+          )}
+        </Pop>
+      ) : (
+        // Not yet: the button says why on hover and focus, and does nothing.
+        <Tooltip content={chipWords} placement="bottom">
+          <button type="button" className="btn btn--secondary btn--sm rv-not-yet" aria-disabled="true">
+            <LockGlyph size={16} />
+            {t('review.lockPeriod')}
+          </button>
+        </Tooltip>
+      ))
+    );
+
+  const nothing = (
+    <div className="rv-empty">
+      <SearchGlyph size={24} />
+      <p>{t('review.nothingFound')}</p>
+      <button type="button" className="btn btn--ghost btn--sm" onClick={clearFilters}>
+        {t('review.clearFilter')}
+      </button>
+    </div>
+  );
+  const openEntry = (entry: ReviewEntry, shape: { cut: boolean; narrow: boolean; acts: boolean }, one?: OneParts) => (
+    <ReviewEntryOpen
+      key={entry.entryId}
+      entry={entry}
+      detail={detail?.id === entry.entryId ? detail.detail : null}
+      failed={detail?.id === entry.entryId && detail.failed}
+      cut={shape.cut}
+      narrow={shape.narrow}
+      acts={shape.acts}
+      one={one}
+      readOnly={readOnly}
+      busy={busy.has(entry.entryId) || sweeping}
+      focusNote={noteFor === entry.entryId}
+      onNoteFocused={() => setNoteFor(null)}
+      receipt={<ReviewReceipt workspaceId={workspaceId} entry={entry} canAttach={receipts.canAttach && !readOnly} onAttach={(file) => receipts.attach(entry.entryId, file)} />}
+      onRetry={() => setDetailTry((n) => n + 1)}
+      onTwin={(id) => showTwin(entry, id)}
+      onWrite={(words) => box.write(entry.entryId, words)}
+      onNote={(now) => void box.store(entry.entryId, now)}
+      onClosing={() => boxRef.current.close(entry.entryId)}
+      onUnflag={() => void act('unflag_entry', entry.entryId)}
+      onTakeNote={(id, withdrawn) => void takeNote(id, withdrawn)}
+      onFlag={() => void flag(entry)}
+      onCodeWord={(word) => answerCode(entry, word)}
+    />
+  );
+  const answered = <ReviewAnswered answered={status?.answered ?? []} entries={entries} currency={currency} readOnly={readOnly} busy={busy} onTakeBack={(a: Answered) => takeBack(a.statementId, a.entryId)} />;
+
   return (
-    <section className="rv" aria-labelledby="review-title" onPointerDownCapture={notePress}>
+    <section className="rv" aria-labelledby="review-title">
       <SurfaceHeader
         title={t('review.title')}
         titleId="review-title"
         help={<SurfaceHelp surface="Review" />}
-        toolbar={
-          <PeriodField
-            granularity={granularity}
-            month={month}
-            year={year}
-            onGranularity={setGranularity}
-            onMonth={setMonth}
-            onYear={setYear}
-          />
+        titleAside={
+          <span className="rv-aside">
+            <MonthPicker period={period} onPeriod={setPeriod} />
+            {readOnly ? (
+              <span ref={lockedRef} className="rv-state">
+                <LockGlyph size={16} />
+                {t('review.lockedState')}
+              </span>
+            ) : (
+              <>
+                {lockKind === 'soft' && (
+                  <span className="rv-state" title={t('review.softClosed', { period: periodLabel })}>
+                    <LockGlyph size={16} />
+                    {t('review.softState')}
+                  </span>
+                )}
+                {chips
+                  .filter((c) => c.count > 0)
+                  .map(({ key, count, glyph: Glyph, warn }) => (
+                    <button key={key} type="button" className={`rv-chip${warn === true ? ' rv-chip--warn' : ''}`} aria-pressed={chip === key} onClick={() => setChip((c) => (c === key ? null : key))}>
+                      <Glyph size={16} />
+                      {t(`review.chip.${key}`, { count })}
+                    </button>
+                  ))}
+              </>
+            )}
+            {phone && acts}
+          </span>
         }
         actions={
-          status !== null && !loading && !failed && status.total > 0 ? (
-            <CoverageActions
+          <>
+            {entries.length > 0 && (searching && !phone ? search : <IconButton icon="search" small name={t('review.search')} context="" aria-expanded={searching} onClick={() => setSearching((s) => !s)} />)}
+            {/* A sort left on a column that is hidden now sorts nothing, so it does not light the icon either. */}
+            <HeaderFilterButton view={columns.some((c) => c.key === view.state.sort?.key) ? view : { ...view, state: { ...view.state, sort: null } }} />
+            {!phone && acts}
+            <ReviewGear
+              workspaceId={workspaceId}
+              currency={currency}
+              layout={layout}
               status={status}
-              locked={locked}
-              canManagePeriods={canManagePeriods}
-              approvingAll={approvingAll}
-              onApproveAll={() => setConfirmingAll(true)}
-              onLock={() => {
-                setLockFailed(false);
-                setConfirming(true);
+              onChecks={async () => {
+                setArmed(null);
+                await loadRef.current();
               }}
+              onFailed={() => setTold(t('review.gear.failed'))}
             />
-          ) : undefined
+          </>
         }
       />
+      {phone && searching && search}
 
-      {locked && status !== null && (
-        <div ref={lockedNoteRef} className="rv-locked panel" role="note">
-          <LockGlyph className="rv-locked-glyph" size={20} />
-          <div>
-            <p className="rv-locked-title">{t('review.locked', { period: periodLabel })}</p>
-            <p className="rv-locked-body">{t('review.lockedBody')}</p>
-            <Link className="btn btn--secondary rv-action" to={`/export?period=${encodeURIComponent(status.period)}`}>
-              {t('review.toExport')}
-            </Link>
-          </div>
-        </div>
+      {told !== null && <ActionFeedback tone="warn" message={told} onDismiss={() => setTold(null)} dismissLabel={t('review.close')} />}
+      {unsaid !== null && (
+        <ActionFeedback tone="warn" message={unsaid.words} onDismiss={() => setUnsaid(null)} dismissLabel={t('review.close')}>
+          <button type="button" className="btn btn--secondary btn--sm rv-retry" onClick={unsaid.again}>
+            {t('review.code.again')}
+          </button>
+        </ActionFeedback>
       )}
-
-      {lockKind === 'soft' && status !== null && !loading && (
-        <p className="rv-softclosed" role="note">
-          {t('review.softClosed', { period: periodLabel })}
-        </p>
+      {box.refused.length > 0 && (
+        <ActionFeedback tone="warn" message={box.refused.length === 1 ? t('review.noteRefusedOne') : t('review.noteRefused', { count: box.refused.length })}>
+          <button type="button" className="btn btn--secondary btn--sm rv-retry" onClick={box.retry}>
+            {t('review.retry')}
+          </button>
+        </ActionFeedback>
       )}
-
-      {status !== null && !loading && !failed && status.total > 0 && (
-        <CoverageBar status={status} locked={locked} canManagePeriods={canManagePeriods} />
-      )}
-
-      {approveAllFailed > 0 && (
-        <p className="rv-dialog-error" role="alert">
-          {t('review.approveAll.failed', { count: String(approveAllFailed) })}
-        </p>
-      )}
-
-      {!loading && !failed && status !== null && status.total > 0 && allApproved && !locked && (
-        <div className="rv-allclear panel" role="note">
-          <CheckGlyph className="rv-allclear-glyph" size={20} />
-          {/* "Du kannst die Periode sperren" only for someone who can: without manage_periods the
-              bar offers no lock, so the note does not promise one. */}
-          <p className="rv-allclear-text">{t(canManagePeriods ? 'review.allApproved' : 'review.allApprovedNoLock')}</p>
-        </div>
-      )}
+      {receipts.error !== null && <ActionFeedback tone="error" message={receipts.error} />}
+      {receipts.dialog}
 
       {failed ? (
         <ErrorBanner context="read" onRetry={() => void load()} />
-      ) : (
-        <DataTable
-          columns={columns}
-          rows={status !== null ? status.entries : []}
-          rowKey={(entry) => entry.entryId}
-          caption={t('review.title')}
-          loading={loading}
-          rowClassName={(entry) =>
-            [entry.status === 'flagged' ? 'rv-row--flagged' : '', committed?.entryId === entry.entryId ? COMMIT_TARGET_CLASS : '']
-              .filter((c) => c !== '')
-              .join(' ') || undefined
-          }
-          onRowClick={locked ? undefined : toggleRow}
-          rowLabel={locked ? undefined : rowLabel}
-          isRowCurrent={locked ? undefined : (entry) => entry.entryId === selectedId}
-          emptyState={<EmptyState title={t('review.empty')} hint={t('review.emptyHint')} />}
-        />
-      )}
-
-      {status !== null && (
-        <LockDialog
-          open={confirming}
-          period={periodLabel}
-          periodStart={status.periodStart}
-          periodEnd={status.periodEnd}
-          pending={locking}
-          failed={lockFailed}
-          onConfirm={() => void confirmLock()}
-          onCancel={() => setConfirming(false)}
-        />
-      )}
-
-      {status !== null && (
-        <Modal
-          open={confirmingAll}
-          role={ALERT_DIALOG}
-          onClose={() => setConfirmingAll(false)}
-          title={t('review.approveAll.title', { count: String(status.open) })}
-          closeLabel={t('review.close')}
-          describedById="rv-approve-all-body"
-          footer={
-            <>
-              <button type="button" className="btn btn--secondary rv-action" onClick={() => setConfirmingAll(false)}>
-                {t('review.cancel')}
-              </button>
-              <button type="button" className="btn btn--primary rv-action" onClick={() => void approveAll()}>
-                {t('review.approveAll.confirm', { count: String(status.open) })}
-              </button>
-            </>
-          }
-        >
-          {/* approve_entry is review metadata, not a governed write: the engine carries no dial
-              sentence for it, so the shared ConsequenceLine has nothing to render and this
-              surface-authored sentence says what the act does and does not do. */}
-          <p id="rv-approve-all-body" className="rv-dialog-body">
-            {t('review.approveAll.body', { flagged: String(status.flagged) })}
-          </p>
-        </Modal>
-      )}
-
-      <Modal
-        open={composer !== null}
-        onClose={closeComposer}
-        title={composer?.kind === 'flag' ? t('review.flag') : t('review.comment')}
-        closeLabel={t('review.close')}
-        footer={
-          <>
-            <button type="button" className="btn btn--secondary" onClick={closeComposer}>
-              {t('review.cancel')}
-            </button>
-            <button
-              type="button"
-              className="btn btn--primary"
-              disabled={busyEntry !== null || (composer?.kind !== 'flag' && draft.trim() === '')}
-              onClick={() => void submitComposer()}
-            >
-              {composer?.kind === 'flag' ? t('review.flagSubmit') : t('review.commentSubmit')}
-            </button>
-          </>
-        }
-      >
-        <div className="rv-composer">
-          <label className="rv-composer-label" htmlFor="rv-composer-field">
-            {composer?.kind === 'flag' ? t('review.flagReason') : t('review.commentText')}
-          </label>
-          <textarea
-            id="rv-composer-field"
-            className="field"
-            rows={3}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-          />
+      ) : loading ? (
+        <div className="rv-card" role="status" aria-busy="true">
+          <span className="visually-hidden">{t('review.loading')}</span>
+          {Array.from({ length: 14 }, (_, i) => (
+            <div key={i} className="rv-skeleton" aria-hidden="true">
+              <span className="rv-bone" />
+              <span className="rv-bone" />
+              {!phone && <span className="rv-bone" />}
+              {!phone && <span className="rv-bone" />}
+              <span className="rv-bone" />
+            </div>
+          ))}
         </div>
-      </Modal>
-    </section>
-  );
-}
-
-/**
- * K-22: the entry state is the shared Status: approved is done, flagged needs attention, open is new.
- * `rv-tag` carries no style any more; it stays as the hook the A25 audit and J4 friction flows read.
- */
-function StatusTag({ status }: { status: ReviewEntry['status'] }) {
-  const t = useT();
-  if (status === 'approved') return <Status kind="success" label={t('review.status.approved')} className="rv-tag" />;
-  if (status === 'flagged') return <Status kind="warn" label={t('review.status.flagged')} className="rv-tag" />;
-  return <Status kind="neutral" label={t('review.status.open')} className="rv-tag" />;
-}
-
-interface RowActionsProps {
-  entry: ReviewEntry;
-  busy: boolean;
-  /** Acting on a row selects it (never toggles it off), so its actions stay up while the act runs. */
-  onSelect: (entryId: string) => void;
-  onApprove: (entryId: string) => void;
-  onOpen: (entryId: string, kind: 'flag' | 'comment') => void;
-  /** True for a pointer click that lands while the row's actions are still being revealed. */
-  heldBack: (entryId: string, event: ReactMouseEvent) => boolean;
-}
-
-/**
- * The row's three actions. They rest hidden and show on the hovered, focused or selected row (the
- * rule is in Review.css, keyed off DataTable's own row state), so this renders them on every open
- * row and the stylesheet decides when they are seen. A click inside never reaches the row's own
- * click (which toggles the selection): a click on an action selects the row instead.
- */
-function RowActions({ entry, busy, onSelect, onApprove, onOpen, heldBack }: RowActionsProps) {
-  const t = useT();
-  return (
-    <div
-      className="rv-rowactions"
-      data-rv-entry={entry.entryId}
-      onClick={(event) => {
-        event.stopPropagation();
-        onSelect(entry.entryId);
-      }}
-    >
-      {/* Each opens the composer dialog, so it says so (aria-haspopup) instead of claiming a pressed
-          toggle state (K-11 keeps aria-pressed for FilterChips). */}
-      <button
-        type="button"
-        className="rv-rowbtn"
-        aria-label={t('review.comment')}
-        aria-haspopup="dialog"
-        disabled={busy}
-        onClick={(event) => {
-          if (!heldBack(entry.entryId, event)) onOpen(entry.entryId, 'comment');
-        }}
-      >
-        <CommentGlyph size={16} />
-      </button>
-      <button
-        type="button"
-        className="rv-rowbtn"
-        aria-label={t('review.flag')}
-        aria-haspopup="dialog"
-        disabled={busy}
-        onClick={(event) => {
-          if (!heldBack(entry.entryId, event)) onOpen(entry.entryId, 'flag');
-        }}
-      >
-        <FlagGlyph size={16} />
-      </button>
-      {/* An approved row has nothing left to approve: the control is absent, never a grey check. Its
-          slot stays, so comment and flag sit in the same place on every row. */}
-      {entry.status === 'approved' ? (
-        <span className="rv-rowbtn-slot" aria-hidden="true" />
+      ) : entries.length === 0 ? (
+        <div className="rv-card rv-empty">
+          <VOCABULARY.calendar.glyph size={24} />
+          <p>{t('review.empty')}</p>
+        </div>
+      ) : one ? (
+        <>
+          <ReviewOne
+            queue={queue}
+            current={current}
+            ready={detail?.id === currentId && (detail?.detail ?? null) !== null}
+            empty={nothing}
+            view={view}
+            columns={columns}
+            currency={currency}
+            wholeYear={period.length === 4}
+            readOnly={readOnly}
+            working={currentId !== null && (busy.has(currentId) || sweeping)}
+            landed={committed?.entryId ?? null}
+            onGo={setOpenId}
+            onApprove={(entry) => void approve(entry)}
+            onFlag={(entry) => void flag(entry)}
+            onUnflag={(entry) => void act('unflag_entry', entry.entryId)}
+            renderOpen={(entry, narrow, parts) => openEntry(entry, { cut: false, narrow, acts: false }, parts)}
+          />
+          {(status?.answered.length ?? 0) > 0 && <div className="rv-card">{answered}</div>}
+        </>
       ) : (
-        <button
-          type="button"
-          className="rv-rowbtn rv-rowbtn--approve"
-          aria-label={t('review.approve')}
-          disabled={busy}
-          onClick={(event) => {
-            if (!heldBack(entry.entryId, event)) onApprove(entry.entryId);
+        <ReviewList
+          groups={groups}
+          empty={nothing}
+          foot={answered}
+          flat={layout !== 'odd'}
+          names={accountNames}
+          view={view}
+          rowActs={rowActs}
+          columns={columns}
+          currency={currency}
+          narrow={phone}
+          wholeYear={period.length === 4}
+          readOnly={readOnly}
+          canAttach={receipts.canAttach}
+          openId={openId}
+          selected={picked}
+          armed={armed?.seen ?? null}
+          busy={busy}
+          sweeping={sweeping}
+          landed={committed?.entryId ?? null}
+          onToggleGroup={(group) => {
+            setArmed(null);
+            setGroupsOpen((g) => ({ ...g, [group]: !g[group] }));
           }}
-        >
-          <CheckGlyph size={16} />
-        </button>
+          onToggleRow={(id) => setOpenId((open) => (open === id ? null : id))}
+          onSelect={(ids, on) =>
+            setPicked((old) => {
+              const next = new Map(old);
+              for (const id of ids) {
+                const now = entries.find((e) => e.entryId === id);
+                if (on && now !== undefined) next.set(id, now.seen);
+                else next.delete(id);
+              }
+              return next;
+            })
+          }
+          onArm={() => {
+            setGroupsOpen((g) => ({ ...g, calm: true }));
+            setOpenId(null);
+            const calm = groups.find((g) => g.group === 'calm')?.rows ?? [];
+            setArmed({ seen: seenOf(calm), known: new Set(entries.map((e) => e.entryId)) });
+          }}
+          onDisarm={() => setArmed(null)}
+          onApproveShown={() => {
+            // Those still open and on the screen, with what was seen when they were laid open. One a filter hides stays out.
+            if (armed !== null) void approveShown(new Map([...armed.seen].filter(([id]) => shown.some((e) => e.entryId === id && e.status === 'open'))), armed.known);
+          }}
+          onApprove={(entry) => void approve(entry)}
+          onFlag={(entry) => void flag(entry)}
+          onUnflag={(entry) => void act('unflag_entry', entry.entryId)}
+          onNote={(entry) => {
+            setOpenId(entry.entryId);
+            setNoteFor(entry.entryId);
+          }}
+          onAttach={(entry, file) => receipts.attach(entry.entryId, file)}
+          renderOpen={(entry, cut, narrow, acts) => openEntry(entry, { cut, narrow, acts })}
+        />
       )}
-    </div>
+      {toast !== null && (
+        <p className="rv-toast" role="status">
+          {toast.words}
+          {toast.undo !== undefined && (
+            <button type="button" className="btn btn--ghost btn--sm" onClick={toast.undo}>
+              {t('review.undo')}
+            </button>
+          )}
+        </p>
+      )}
+    </section>
   );
 }
 

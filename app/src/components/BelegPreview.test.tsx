@@ -168,4 +168,34 @@ describe('A41.5: BelegPreview', () => {
     expect(screen.queryByTitle('Beleg rechnung.pdf')).toBeNull();
     expect(screen.getByText(/nur die erste Seite/)).toBeInTheDocument();
   });
+
+  it('in an opened row: a still cut of the page without the viewer\'s bars, its name below, and one control steps through several files', async () => {
+    const { transport } = recording((input) =>
+      input.fileId === 'file_a' ? ok({ contentBase64: PDF_BASE64, mime: 'application/pdf', filename: 'rechnung.pdf' }) : ok({ contentBase64: PNG_BASE64, mime: 'image/png', filename: 'quittung.png' }),
+    );
+    const { container } = show(transport, { workspaceId: 'ws_1', bare: true, files: [{ fileId: 'file_a', filename: 'rechnung.pdf' }, { fileId: 'file_b', filename: 'quittung.png' }] });
+    const frame = await screen.findByTitle('Beleg rechnung.pdf');
+    expect(frame.getAttribute('src')).toMatch(/^blob:test\/1#toolbar=0/);
+    expect(frame).toHaveAttribute('tabindex', '-1');
+    expect(container.querySelector('.beleg-preview__name')).toHaveTextContent('rechnung.pdf');
+    expect(screen.queryByRole('group')).toBeNull();
+    // The full size opens the file itself, with the viewer's own bars.
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    await userEvent.click(screen.getByRole('button', { name: /Öffnen|Open/ }));
+    expect(open).toHaveBeenCalledWith('blob:test/1', '_blank', 'noopener');
+    await userEvent.click(screen.getByRole('button', { name: 'Nächster Beleg, 1/2' }));
+    expect(await screen.findByRole('img', { name: 'Beleg quittung.png' })).toBeInTheDocument();
+    expect(container.querySelector('.beleg-preview__name')).toHaveTextContent('quittung.png');
+  });
+
+  it('in an opened row on a device that cannot draw the PDF: its name and the ways to it, no box that explains', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15');
+    const { transport } = recording(() => ok({ contentBase64: PDF_BASE64, mime: 'application/pdf', filename: 'rechnung.pdf' }));
+    const { container } = show(transport, { workspaceId: 'ws_1', bare: true, files: [{ fileId: 'file_1', filename: 'rechnung.pdf' }] });
+    await screen.findByRole('button', { name: 'Herunterladen' });
+    expect(container.querySelector('.beleg-preview__page')).toBeNull();
+    expect(container.querySelector('.beleg-preview__name')).toHaveTextContent('rechnung.pdf');
+    expect(container.querySelector('.beleg-preview__state')).toBeNull();
+    expect(screen.queryByText(/nur die erste Seite/)).toBeNull();
+  });
 });

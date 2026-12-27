@@ -47,8 +47,8 @@
   color: var(--t-text-faint);
 }
 
-/* The combo carries the focus cue for its input, so the input's own halo would double it. */
-.firstrun-combo-input:focus-visible {
+/* The combo carries the focus cue for its input, so the input's own would double it. Stronger than the shared rule for every input. */
+.firstrun-combo .firstrun-combo-input:focus-visible {
   border-color: transparent;
   box-shadow: none;
   outline: none;
@@ -335,13 +335,18 @@
 
 .firstrun-tile[data-checked] {
   border-color: var(--t-text);
-  box-shadow: 0 0 0 1px var(--t-text);
+  box-shadow: inset 0 0 0 1px var(--t-text);
   color: var(--t-text);
   font-weight: 500;
 }
 
-.firstrun-tile:focus-within {
+.firstrun-tile:not([data-checked]):focus-within {
   box-shadow: var(--t-focus-ring);
+}
+
+/* The chosen one keeps its edge while it has the focus. */
+.firstrun-tile[data-checked]:is(:focus-visible, :has(:focus-visible)) {
+  box-shadow: inset 0 0 0 1px var(--t-text), var(--t-focus-ring);
 }
 
 .firstrun-tile svg {
@@ -352,4 +357,528 @@
   .firstrun-betriebsart {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* Erste Schritte, pick C: the server and Cloud doors open their one act in place, like the rarer doors. */
+.firstrun-door {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+}
+
+.firstrun-door .firstrun-combo {
+  align-self: stretch;
+}
+
+.firstrun-door-link {
+  text-decoration: none;
+}
+
+/* The profile offer once a second company is entered: a quiet link under the Betriebsart, never a step. */
+.firstrun-offer {
+  display: flex;
+  margin-top: var(--t-space-1);
+}
+
+/* --- The guided start (pick B, 23.12.2026): the agent on top, four steps, one column --------------------------- */
+
+/* The step's own act: ink, not the accent; the accent stays with «Anlegen». */
+.btn.firstrun-ink:not(:disabled),
+.btn.firstrun-ink:hover:not(:disabled) {
+  background: var(--t-text);
+  border-color: var(--t-text);
+  color: var(--t-bg-elev);
+}
+
+.firstrun-agent {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+}
+
+.firstrun-agent--lead {
+  border-color: var(--t-text);
+  box-shadow: inset 0 0 0 1px var(--t-text);
+}
+
+.firstrun-agent-row {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 44px;
+  padding: 0 var(--t-space-1) 0 var(--t-space-2);
+}
+
+.firstrun-agent--lead .firstrun-agent-row {
+  min-height: 56px;
+}
+
+.firstrun-agent-row > svg {
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+.firstrun-agent-who {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 0 var(--t-space-1);
+  min-width: 0;
+}
+
+.firstrun-agent-name {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.firstrun-agent--lead .firstrun-agent-name {
+  font-size: var(--t-font-lg);
+}
+
+.firstrun-agent-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+  overflow: hidden;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.firstrun-agent-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--t-radius-full);
+  background: var(--t-text-faint);
+}
+
+[data-agent='on'] .firstrun-agent-dot {
+  background: var(--t-success);
+}
+
+[data-agent='wait'] .firstrun-agent-dot {
+  background: var(--t-warn);
+  animation: firstrun-pulse var(--t-motion-loop) ease-in-out infinite;
+}
+
+@keyframes firstrun-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-agent='wait'] .firstrun-agent-dot {
+    animation: none;
+  }
+}
+
+.firstrun-agent-more {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  padding: 0 var(--t-space-1) var(--t-space-1);
+}
+
+.firstrun-agent-ask {
+  margin: 0;
+  padding: 0 var(--t-space-1) var(--t-space-0-5);
+  color: var(--t-text-dim);
+}
+
+.firstrun-agent-say {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding: var(--t-space-0-5) var(--t-space-0-5) var(--t-space-0-5) var(--t-space-2);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg);
+  font-family: var(--t-font-mono);
+  font-size: var(--t-font-sm);
+}
+
+.firstrun-agent-say > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* While the agent leads, the company form below stays quiet: one thing stands out. */
+.firstrun--agent-first .firstrun-combo--main:not(:focus-within) {
+  border-color: var(--t-border);
+}
+
+.firstrun--agent-first .firstrun-tile[data-checked] {
+  border-color: var(--t-border-strong);
+  box-shadow: none;
+}
+
+.firstrun-steps ol {
+  display: flex;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.firstrun-steps button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  height: var(--t-control-h);
+  padding: 0 var(--t-space-2);
+  border: 0;
+  border-radius: var(--t-radius-full);
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.firstrun-steps button:hover:not(:disabled) {
+  color: var(--t-text);
+}
+
+.firstrun-steps button[aria-current] {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  font-weight: 600;
+}
+
+.firstrun-steps button:disabled {
+  color: var(--t-text-faint);
+  cursor: default;
+}
+
+.firstrun-steps svg,
+.firstrun-log svg {
+  flex: none;
+  color: var(--t-success);
+}
+
+.firstrun-log .firstrun-log__asks,
+.firstrun-log .firstrun-log__acts svg {
+  color: inherit;
+}
+
+.firstrun-log {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 32px;
+  margin: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.firstrun-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.firstrun-step:focus {
+  outline: none;
+}
+
+.firstrun-step-title {
+  margin: 0;
+  font-size: var(--t-font-lg);
+  font-weight: 600;
+  line-height: var(--t-lh-lg);
+}
+
+.firstrun-rows,
+.firstrun-under {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+.firstrun-under {
+  padding-bottom: var(--t-space-1);
+}
+
+.firstrun-row {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--t-space-2);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.firstrun-row > svg {
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+.firstrun-row:hover {
+  border-color: var(--t-border-strong);
+}
+
+.firstrun-row[aria-expanded='true'],
+.firstrun-row[aria-pressed='true'] {
+  border-color: var(--t-text);
+  box-shadow: inset 0 0 0 1px var(--t-text);
+  font-weight: 500;
+}
+
+.firstrun-row-name {
+  min-width: 0;
+}
+
+.firstrun-row > svg:last-child {
+  margin-left: auto;
+}
+
+.firstrun-row-fact {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 400;
+}
+
+.firstrun-programs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--t-space-1);
+}
+
+.firstrun-programs .firstrun-tile {
+  padding-inline: var(--t-space-2);
+  font: inherit;
+  text-align: left;
+}
+
+.firstrun-programs .firstrun-tile[data-checked] {
+  font-weight: 500;
+}
+
+.firstrun-files {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  list-style: none;
+}
+
+.firstrun-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--t-space-1);
+  min-height: 44px;
+  padding: var(--t-space-0-5) var(--t-space-1) var(--t-space-0-5) var(--t-space-2);
+  border-bottom: 1px solid var(--t-border);
+}
+
+.firstrun-file:last-child {
+  border-bottom: 0;
+}
+
+.firstrun-file > svg {
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+.firstrun-file-text {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--t-space-1);
+  min-width: 0;
+}
+
+.firstrun-file-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--t-font-mono);
+  font-size: var(--t-font-sm);
+}
+
+.firstrun-file-name--iban {
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.firstrun-file-need {
+  min-width: 128px;
+  font-weight: 500;
+}
+
+.firstrun-file-fact {
+  min-width: 0;
+  font-size: var(--t-font-sm);
+}
+
+.firstrun-file-need + .firstrun-file-fact {
+  flex: 1 1 0;
+}
+
+.firstrun-file-fact--missing {
+  color: var(--t-text-dim);
+}
+
+.firstrun-file-fact--warn {
+  color: var(--t-warn);
+}
+
+.firstrun-file-fact--warn svg {
+  margin-right: var(--t-space-0-5);
+  vertical-align: -3px;
+}
+
+.firstrun-file-acts {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+  padding: var(--t-space-0-5) 0 var(--t-space-1) 24px;
+}
+
+.firstrun-combo--bad,
+.firstrun-combo--bad:focus-within {
+  border-color: var(--t-danger);
+}
+
+.firstrun-combo--bad + .field-error {
+  margin-top: var(--t-space-1);
+}
+
+.firstrun-steps-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.firstrun-steps-gap {
+  flex: 1 1 auto;
+}
+
+@media (max-width: 30rem) {
+  .firstrun-programs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .firstrun-tile {
+    min-height: 44px;
+  }
+
+  /* The target is 44px high, the pill inside it stays a pill. */
+  .firstrun-steps button {
+    position: relative;
+    z-index: 0;
+    min-height: 44px;
+  }
+
+  .firstrun-steps button[aria-current] {
+    background: none;
+  }
+
+  .firstrun-steps button[aria-current]::before {
+    position: absolute;
+    inset: 4px 0;
+    z-index: -1;
+    border-radius: var(--t-radius-full);
+    background: var(--t-bg-soft);
+    content: '';
+  }
+
+  /* The proposal reads in whole lines, its two answers stand below. */
+  .firstrun-log:has(.firstrun-log__acts) {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .firstrun-log:has(.firstrun-log__acts) .firstrun-log__what {
+    flex: 1 1 calc(100% - 32px);
+  }
+
+  .firstrun-log__acts {
+    margin-left: auto;
+  }
+
+  /* The whole IBAN shows: its button stands below it. */
+  .firstrun-combo--iban {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .firstrun-combo--iban .firstrun-combo-input {
+    flex: 1 0 100%;
+  }
+
+  .firstrun-agent-who {
+    flex-direction: column;
+    align-items: flex-start;
+    padding-block: var(--t-space-0-5);
+  }
+
+  .firstrun-agent-row {
+    gap: var(--t-space-0-5);
+    padding: var(--t-space-0-5) var(--t-space-0-5) var(--t-space-0-5) var(--t-space-1);
+  }
+
+  .firstrun-agent-row .btn--sm {
+    padding-inline: var(--t-space-1);
+  }
+
+  /* An IBAN stands on one line. */
+  .firstrun-files--done .firstrun-file-need {
+    min-width: 88px;
+  }
+
+  .firstrun-row:has(.firstrun-row-fact) {
+    flex-wrap: wrap;
+    padding-block: var(--t-space-1);
+  }
+
+  .firstrun-row > .firstrun-row-name {
+    flex: 1 1 0;
+  }
+
+  .firstrun-row > .firstrun-row-fact {
+    order: 1;
+    flex: 1 0 100%;
+    padding-left: 24px;
+  }
+
+  .firstrun-steps button {
+    padding-inline: var(--t-space-1);
+  }
+}
+
+.firstrun-log__acts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+
+.firstrun-log__what {
+  min-width: 0;
+}
+
+.firstrun-log__facts {
+  display: block;
 }

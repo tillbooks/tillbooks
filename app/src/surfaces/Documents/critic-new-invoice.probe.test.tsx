@@ -157,7 +157,7 @@ describe('PROBE 1 (F2): a lost vat_preview never reaches the Total or the issue 
 });
 
 describe('PROBE 2 (F4): a line switched to "Keine MWST" drops its tax at once, even while another preview is out', () => {
-  it('the summary and the Total carry CHF 8.10, never the stale CHF 20.25, while line 1 is re-asked', async () => {
+  it('the summary and the Total carry CHF 8.10, never the stale CHF 21.87, while line 1 is re-asked', async () => {
     const held: (() => void)[] = [];
     let hold = false;
     renderAt({
@@ -174,9 +174,9 @@ describe('PROBE 2 (F4): a line switched to "Keine MWST" drops its tax at once, e
     await userEvent.click(screen.getByRole('button', { name: 'Position hinzufügen' }));
     await waitFor(() => expect(screen.getByLabelText('MWST 2')).toHaveTextContent(/UST81$/));
     await userEvent.click(screen.getByLabelText('Einzelpreis 2'));
-    await userEvent.paste('150');
+    await userEvent.paste('170');
     const summary = await screen.findByLabelText('MWST-Übersicht');
-    await waitFor(() => expect(within(summary).getAllByText('CHF 20.25').length).toBeGreaterThan(0));
+    await waitFor(() => expect(within(summary).getAllByText('CHF 21.87').length).toBeGreaterThan(0));
 
     // Line 2 becomes "Keine MWST" while line 1's re-preview is slow.
     hold = true;
@@ -185,11 +185,11 @@ describe('PROBE 2 (F4): a line switched to "Keine MWST" drops its tax at once, e
       await new Promise((r) => setTimeout(r, 30));
     });
     const current = screen.getByLabelText('MWST-Übersicht');
-    expect(within(current).queryByText('CHF 20.25')).not.toBeInTheDocument();
+    expect(within(current).queryByText('CHF 21.87')).not.toBeInTheDocument();
     expect(within(current).getAllByText('CHF 8.10').length).toBeGreaterThan(0);
     const totals = document.querySelector('.documents-editor-totals') as HTMLElement;
-    expect(within(totals).queryByText('CHF 270.25')).not.toBeInTheDocument();
-    expect(within(totals).getByText('CHF 258.10')).toBeInTheDocument();
+    expect(within(totals).queryByText('CHF 291.87')).not.toBeInTheDocument();
+    expect(within(totals).getByText('CHF 278.10')).toBeInTheDocument();
     held.splice(0).forEach((r) => r());
     await waitFor(() => expect(within(screen.getByLabelText('MWST-Übersicht')).getAllByText('CHF 8.10').length).toBeGreaterThan(0));
   });
@@ -308,7 +308,7 @@ describe('PROBE 4 (F3): an untouched due date is never stored; the issue derives
         ...base([{ id: 'ct_1', name: 'Muster AG', paymentTermsDays: 0 }]),
         get_document: ok({
           document: { id: 'doc_1', type: 'invoice', status: 'draft', contactId: 'ct_1', currency: 'CHF', notes: null, dueDate: savedYesterday, sourceDocumentId: null },
-          lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 15000, taxCode: 'UST81' }],
+          lines: [{ id: 'l1', position: 1, lineTotalMinor: 15000, description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 15000, taxCode: 'UST81' }],
           history: [],
         }),
         get_contact: ok({ contact: { id: 'ct_1', name: 'Muster AG' } }),
@@ -318,7 +318,7 @@ describe('PROBE 4 (F3): an untouched due date is never stored; the issue derives
       '/documents/doc_1',
     );
     const due = await screen.findByLabelText('Zahlbar bis');
-    expect(due).toHaveValue(savedYesterday);
+    expect(due).toHaveValue(savedYesterday.split('-').reverse().join('.'));
     await waitFor(() => expect(document.querySelector('.documents-editor-totals')).toHaveTextContent('CHF 162.15'));
     await userEvent.click(screen.getByRole('button', { name: 'Ausstellen' }));
     await waitFor(() => expect(updateSpy).toHaveBeenCalledOnce());
@@ -347,6 +347,9 @@ describe('PROBE 4 (F3): an untouched due date is never stored; the issue derives
 
 import { axe } from 'jest-axe';
 import profileFixture from '../Setup/company-profile.fixture.json';
+
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
 
 describe('PROBE a11y: the populated Neue Rechnung (terms (i), currency (i), QR heading (i))', () => {
   it('axe, and every (i) trigger is named and described', async () => {

@@ -18,6 +18,13 @@ test('D216: the round 4 Übersicht, menu and settings choices are person setting
     'overview.bank_tile': [['table', 'tiles'], 'table', 'overview'],
     // The owner confirmed U3 as the preview shows it: the twelve-month line on every key figure with a trend.
     'overview.figure_trend': [['shown', 'hidden'], 'shown', 'overview'],
+    // Pick u1 (owner, 23.12.2026): one field for many companies.
+    'overview.mandates': [['field', 'strip'], 'field', 'overview'],
+    // Pick u5 (owner, 23.12.2026): a figure stands at once.
+    'overview.agent_booked_row': [['shown', 'hidden'], 'shown', 'overview'],
+    'overview.agent_booked_since': [['last_visit', 'yesterday', 'week'], 'last_visit', 'overview'],
+    'overview.agent_booked_undo': [['ask', 'at_once'], 'ask', 'overview'],
+    'overview.figure_motion': [['still', 'count_up'], 'still', 'overview'],
     'overview.phone_period': [['segment', 'selects'], 'segment', 'overview'],
     'overview.card_tools': [['head_hover', 'always'], 'head_hover', 'overview'],
     // D260 point 2 made one column the default; two columns stays a value.

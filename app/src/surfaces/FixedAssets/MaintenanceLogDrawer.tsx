@@ -18,6 +18,7 @@ import { ErrorBanner } from '../../components/states';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { DetailDrawer } from '../../components/DetailDrawer';
+import { parseAmountMinor } from '../../lib/decimalInput';
 
 /** The registered maintenance types, mirrored from the engine's §H-ENUM (spec §4). */
 const MAINTENANCE_TYPES = ['corrective', 'preventive', 'inspection', 'calibration', 'upgrade', 'other'] as const;
@@ -62,6 +63,9 @@ export function MaintenanceLogDrawer({ mode, draft, setDraft, writeError, canWri
   const t = useT();
   const set = (patch: Partial<MaintenanceDraft>) => setDraft((d) => ({ ...d, ...patch }));
   const isEdit = mode === 'edit';
+  // A cost nobody can read is said at its field and never left out of the entry without a word.
+  const unread = (text: string) => (text.trim() !== '' && parseAmountMinor(text) === null ? t('assets.maintenance.invalidCost') : undefined);
+  const costs = [draft.costChf, draft.partsChf, draft.labourChf];
 
   return (
     <DetailDrawer
@@ -78,7 +82,7 @@ export function MaintenanceLogDrawer({ mode, draft, setDraft, writeError, canWri
             type="button"
             className="btn btn--secondary"
             onClick={onSubmit}
-            disabled={!canWrite || draft.title.trim() === '' || (!isEdit && draft.logDate.trim() === '')}
+            disabled={!canWrite || draft.title.trim() === '' || (!isEdit && draft.logDate.trim() === '') || costs.some((c) => unread(c) !== undefined)}
           >
             {t('assets.maintenance.save')}
           </button>
@@ -121,13 +125,13 @@ export function MaintenanceLogDrawer({ mode, draft, setDraft, writeError, canWri
 
       <fieldset className="fa-fieldset">
         <legend>{t('assets.maintenance.field.cost')}</legend>
-        <Field label={t('assets.maintenance.field.costTotal')} id="fa-mnt-cost">
+        <Field label={t('assets.maintenance.field.costTotal')} id="fa-mnt-cost" error={unread(draft.costChf)}>
           <input className="field" id="fa-mnt-cost" inputMode="decimal" value={draft.costChf} onChange={(e) => set({ costChf: e.target.value })} />
         </Field>
-        <Field label={t('assets.maintenance.field.partsCost')} id="fa-mnt-parts">
+        <Field label={t('assets.maintenance.field.partsCost')} id="fa-mnt-parts" error={unread(draft.partsChf)}>
           <input className="field" id="fa-mnt-parts" inputMode="decimal" value={draft.partsChf} onChange={(e) => set({ partsChf: e.target.value })} />
         </Field>
-        <Field label={t('assets.maintenance.field.labourCost')} id="fa-mnt-labour">
+        <Field label={t('assets.maintenance.field.labourCost')} id="fa-mnt-labour" error={unread(draft.labourChf)}>
           <input className="field" id="fa-mnt-labour" inputMode="decimal" value={draft.labourChf} onChange={(e) => set({ labourChf: e.target.value })} />
         </Field>
       </fieldset>

@@ -29,6 +29,14 @@ export interface CreditApplication {
   date: string;
 }
 
+/** One line of a credit note with several (D341). `taxCode` `none` is a line without MWST; a discount line is negative. */
+export interface CreditLine {
+  text: string | null;
+  taxCode: string;
+  accountId: string;
+  grossMinor: number;
+}
+
 /** One credit note, as `list_vendor_credits` and the credit verbs echo it. */
 export interface VendorCredit {
   id: string;
@@ -48,6 +56,11 @@ export interface VendorCredit {
   openMinor: number;
   text: string | null;
   applications: CreditApplication[];
+  /** Empty for a credit on one account and code. */
+  lines: CreditLine[];
+  /** What a credit in another currency booked in the book's own, and its rate; null in the book currency or as a draft. */
+  baseGrossMinor: number | null;
+  fxRate: string | null;
 }
 
 export function parseCredit(value: unknown): VendorCredit | null {
@@ -105,6 +118,15 @@ export function parseCredit(value: unknown): VendorCredit | null {
     openMinor,
     text: str(value.text),
     applications,
+    lines: (Array.isArray(value.lines) ? value.lines : []).flatMap((l) => {
+      if (!isObject(l)) return [];
+      const taxCode = str(l.taxCode);
+      const accountId = str(l.accountId);
+      const gross = num(l.grossMinor);
+      return taxCode === null || accountId === null || gross === null ? [] : [{ text: str(l.text), taxCode, accountId, grossMinor: gross }];
+    }),
+    baseGrossMinor: num(value.baseGrossMinor),
+    fxRate: str(value.fxRate),
   };
 }
 
@@ -278,7 +300,8 @@ export function bucketLabel(key: string): { key: string; params: Record<string, 
   if (range !== null) {
     const from = Number(range[1]);
     const to = Number(range[2]);
-    return from === 0 ? { key: 'bills.aging.upTo', params: { days: to } } : { key: 'bills.aging.range', params: { from, to } };
+    // The engine's first key starts at 0, and a bill of 0 days late is not due: it stands in «Nicht fällig».
+    return from === 0 ? { key: 'bills.aging.range', params: { from: 1, to } } : { key: 'bills.aging.range', params: { from, to } };
   }
   return { key: 'bills.reports.bucket', params: {} };
 }
@@ -295,7 +318,11 @@ export interface AgingReport {
   baseCurrency: string;
   bucketKeys: string[];
   vendors: AgingRow[];
+  /** The engine's own total of each column; with `totalMinor` the footer adds up across and down. */
+  columnTotals: { notDueMinor: number; buckets: Record<string, number> };
   totalMinor: number;
+  /** The way to account 2000 (whole book): what lowers it and no bill, what a rate moved on it, and the ledger's own balance. */
+  toLedger: { openCreditMinor: number; notOnDayMinor: number; onAccountMinor: number; settlementDifferenceMinor: number; revaluationMinor: number; payablesBalanceMinor: number } | null;
 }
 
 export function parseAging(body: unknown): AgingReport | null {
@@ -303,6 +330,12 @@ export function parseAging(body: unknown): AgingReport | null {
   const baseCurrency = str(body.baseCurrency);
   const totalMinor = num(body.totalMinor);
   if (baseCurrency === null || totalMinor === null) return null;
+  const columns = body.columnTotals;
+  if (!isObject(columns) || !isObject(columns.buckets)) return null;
+  const notDueTotal = num(columns.notDueMinor);
+  if (notDueTotal === null) return null;
+  const [openCreditMinor, onAccountMinor, payablesBalanceMinor] = [num(body.openCreditMinor), num(body.onAccountMinor), num(body.payablesBalanceMinor)];
+  const toLedger = openCreditMinor === null || onAccountMinor === null || payablesBalanceMinor === null ? null : { openCreditMinor, notOnDayMinor: num(body.notOnDayMinor) ?? 0, onAccountMinor, settlementDifferenceMinor: num(body.settlementDifferenceMinor) ?? 0, revaluationMinor: num(body.revaluationMinor) ?? 0, payablesBalanceMinor };
   const vendors: AgingRow[] = [];
   for (const raw of body.vendors) {
     if (!isObject(raw) || !isObject(raw.buckets)) return null;
@@ -312,7 +345,7 @@ export function parseAging(body: unknown): AgingReport | null {
     if (vendorId === null || notDueMinor === null || total === null) return null;
     vendors.push({ vendorId, vendorName: str(raw.vendorName), notDueMinor, buckets: raw.buckets as Record<string, number>, totalMinor: total });
   }
-  return { baseCurrency, bucketKeys: body.bucketKeys.filter((k): k is string => typeof k === 'string'), vendors, totalMinor };
+  return { baseCurrency, bucketKeys: body.bucketKeys.filter((k): k is string => typeof k === 'string'), vendors, columnTotals: { notDueMinor: notDueTotal, buckets: columns.buckets as Record<string, number> }, totalMinor, toLedger };
 }
 
 export interface SpendRow {
@@ -340,7 +373,7 @@ export function parseSpend(body: unknown): { baseCurrency: string; vendors: Spen
 }
 
 export interface StatementItem {
-  kind: 'bill' | 'credit';
+  kind: 'bill' | 'credit' | 'on_account';
   id: string;
   date: string;
   dueDate: string | null;
@@ -350,14 +383,22 @@ export interface StatementItem {
   openMinor: number;
 }
 
-export function parseStatement(body: unknown): { vendorName: string | null; asOf: string; items: StatementItem[]; balanceByCurrency: Record<string, number> } | null {
+/** An Anzahlung still open on the day: beside the balance, which is account 2000's. */
+export interface SupplierPrepaymentLine {
+  id: string;
+  date: string;
+  currency: string;
+  openMinor: number;
+}
+
+export function parseStatement(body: unknown): { vendorName: string | null; asOf: string; items: StatementItem[]; balanceByCurrency: Record<string, number>; prepayments: SupplierPrepaymentLine[] } | null {
   if (!isObject(body) || !Array.isArray(body.items) || !isObject(body.balanceByCurrency)) return null;
   const asOf = str(body.asOf);
   if (asOf === null) return null;
   const items: StatementItem[] = [];
   for (const raw of body.items) {
     if (!isObject(raw)) return null;
-    const kind = raw.kind === 'credit' ? 'credit' : raw.kind === 'bill' ? 'bill' : null;
+    const kind = raw.kind === 'credit' || raw.kind === 'bill' || raw.kind === 'on_account' ? raw.kind : null;
     const id = str(raw.id);
     const date = str(raw.date);
     const currency = str(raw.currency);
@@ -371,7 +412,14 @@ export function parseStatement(body: unknown): { vendorName: string | null; asOf
     const n = num(value);
     if (n !== null) balanceByCurrency[currency] = n;
   }
-  return { vendorName: str(body.vendorName), asOf, items, balanceByCurrency };
+  const prepayments: SupplierPrepaymentLine[] = [];
+  for (const raw of Array.isArray(body.prepayments) ? body.prepayments : []) {
+    if (!isObject(raw)) return null;
+    const [id, date, currency, openMinor] = [str(raw.id), str(raw.date), str(raw.currency), num(raw.openMinor)];
+    if (id === null || date === null || currency === null || openMinor === null) return null;
+    prepayments.push({ id, date, currency, openMinor });
+  }
+  return { vendorName: str(body.vendorName), asOf, items, balanceByCurrency, prepayments };
 }
 
 export interface VorsteuerRow {

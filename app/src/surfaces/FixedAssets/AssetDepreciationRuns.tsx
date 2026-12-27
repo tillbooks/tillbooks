@@ -1,50 +1,43 @@
 /**
- * H04, Fixed Assets -> Depreciation Runs (`/depreciation-runs`): the controlled period-end process
- * that POSTS depreciation. Unlike the H03 Depreciation screen (which only previews), this surface
- * creates a DRAFT run for a period, shows the proposed per-asset expense for review, POSTS it once as a
- * balanced GL journal, and REVERSES a posted run when a material error is found.
+ * H04, «Anlagen», view Läufe (`/depreciation-runs`): every depreciation run, the way back of a booked one, and a draft
+ * that waits (a prepared run, or one an agent calculated). Calculating and booking a new run happens in the register
+ * (assets-3, `AssetRun.tsx`): «Abschreiben» there and here opens it.
  *
- * The numbers come straight from the engine (asset_depreciation_run_create returns the calculated
- * lines), so the review table can never disagree with what the post will book. Amounts are Rappen
- * formatted to CHF exactly as the register does. Status is glyph + text + a weight/border badge, never
- * colour alone (WCAG 2.2 AA, DESIGN.md: one accent). No new colour token.
+ * Every figure is the engine's. A draft whose assets another run has booked since is marked and cannot be posted (the
+ * engine refuses it too); a booked run is never changed, it is reversed. `?run=<id>` opens that run.
  *
- * D241 (area 11, rows an-run-yearly, an-run-granularity, an-run-filters, an-ch-nachholung, Studio half): a run
- * covers a month, a quarter or a year (`YYYY-MM`, `YYYY-Qn`, `YYYY`), may be limited to one category or one cost
- * centre, and books one line per asset or one per account. The frequency and the granularity start from the
- * workspace settings `assets.run_frequency` and `assets.run_granularity` where the workspace has them. A month
- * an asset was never charged for (`warnings: period_gap`) is named before the run is posted.
+ * D241 an-ch-private-use: while `assets.private_use` is on, the header opens the Privatanteil of the business vehicles
+ * (`AssetPrivateShare.tsx`), the same period act as a run: preview, book once, reverse.
  *
- * D241 an-ch-private-use: while `assets.private_use` is on, the header opens the Privatanteil of the business
- * vehicles (`AssetPrivateShare.tsx`), the same period act as a run: preview, book once, reverse.
- *
- * Every write carries a fresh idempotency key, so a double click never double-posts (the engine is the
- * real guard: a re-post of a posted run returns the same result and books nothing further).
+ * Every write carries a fresh idempotency key, so a double click never double-posts (the engine is the real guard).
  */
-import { MonthField } from './MonthField';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
+import { entryHref } from '../../lib/addresses';
 import { useWorkspaceId } from '../../app/workspace';
-import { formatMoney, useT, useTStrict } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton } from '../../components/states';
+import { formatMoney, useT } from '../../i18n';
+import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton, isRightRefusal } from '../../components/states';
 import { Field } from '../../components/Field';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
 import { Status } from '../../components/Status';
-import { useCalendarFormat } from '../../lib/format';
 import { Modal } from '../../components/Modal';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
-import { Segmented } from '../../components/Segmented';
-import { Select } from '../../components/Select';
+import { LockGlyph } from '../../components/states/glyphs';
 import './FixedAssets.css';
 import { ASSET_SETTINGS_HREF } from './assetSettings';
 import { PrivateShareDrawer } from './AssetPrivateShare';
-import { bookThisMonth, bookThisMonthNumber } from '../../lib/bookDay';
+import { AnlagenMenu, AnlagenSwitch, AssetsRefused, runHref } from './AnlagenPage';
+import { usePhone } from './usePhone';
+import { lastMonthOf, useRunPeriodLabel } from './runPeriod';
 
 const newKey = () => crypto.randomUUID();
 
@@ -59,52 +52,8 @@ const POST_VERB = 'asset_depreciation_run_post';
 // place. A depreciation run posts in the workspace base currency and carries no per-row currency, so
 // the base (CHF) is passed explicitly rather than assumed inside the formatter.
 const money = (rappen: number): string => formatMoney(rappen, 'CHF');
-const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-const YEAR_RE = /^\d{4}$/;
-
-function currentPeriod(): string {
-  return bookThisMonth();
-}
-
-/** D241 (an-run-yearly): how much one run covers. */
-export type RunFrequency = 'month' | 'quarter' | 'year';
-export const RUN_FREQUENCIES: readonly RunFrequency[] = ['month', 'quarter', 'year'];
-
-/** The run period the engine takes: `YYYY-MM`, `YYYY-Qn` or `YYYY`; null while incomplete. */
-export function runPeriod(frequency: RunFrequency, month: string, year: string, quarter: string): string | null {
-  if (frequency === 'month') return PERIOD_RE.test(month) ? month : null;
-  if (!YEAR_RE.test(year)) return null;
-  if (frequency === 'year') return year;
-  return /^[1-4]$/.test(quarter) ? `${year}-Q${quarter}` : null;
-}
-
-/** The setting value of `assets.run_frequency` as this form's frequency; anything else is the month. */
-export function frequencyOf(value: unknown): RunFrequency {
-  if (value === 'yearly' || value === 'year') return 'year';
-  if (value === 'quarterly' || value === 'quarter') return 'quarter';
-  return 'month';
-}
-
-/** D241 (an-ch-nachholung): a month an asset was never charged for, as the run answers it. */
-export interface PeriodGap {
-  assetId: string;
-  assetNumber: string;
-  months: string[];
-}
-
-export function parseGaps(body: unknown): PeriodGap[] {
-  const rows = (body as { warnings?: unknown })?.warnings;
-  if (!Array.isArray(rows)) return [];
-  return rows
-    .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object' && r.code === 'period_gap')
-    .map((r) => ({
-      assetId: typeof r.assetId === 'string' ? r.assetId : '',
-      assetNumber: typeof r.assetNumber === 'string' ? r.assetNumber : '',
-      months: Array.isArray(r.months) ? r.months.filter((m): m is string => typeof m === 'string') : [],
-    }))
-    .filter((g) => g.months.length > 0);
-}
-
+/** The figure alone, in a list whose every row is in the book's own currency. */
+const figure = (rappen: number): string => money(rappen).slice('CHF '.length);
 interface RunSummary {
   id: string;
   period: string;
@@ -113,6 +62,10 @@ interface RunSummary {
   assetCount: number;
   postedAt: string | null;
   journalEntryId: string | null;
+  /** US-H04.18: the text the run was booked with; null for a draft. */
+  description: string | null;
+  /** A draft the engine would refuse: its assets moved since it was calculated. */
+  stale: boolean;
 }
 
 interface RunLine {
@@ -131,14 +84,6 @@ interface RunLine {
   months: number | null;
 }
 
-/** An eligible asset that produced no line, and the engine's reason. Shown, never swallowed: an asset
- * that drops out of a period-end run is exactly the thing a bookkeeper must not discover in April. */
-interface SkippedAsset {
-  assetId: string;
-  assetNumber: string;
-  reason: string;
-}
-
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
 
@@ -155,6 +100,8 @@ function parseRuns(body: unknown): RunSummary[] {
       assetCount: num(r.assetCount),
       postedAt: typeof r.postedAt === 'string' ? r.postedAt : null,
       journalEntryId: typeof r.journalEntryId === 'string' ? r.journalEntryId : null,
+      description: typeof r.description === 'string' ? r.description : null,
+      stale: r.stale === true,
     }))
     .filter((r) => r.id !== '');
 }
@@ -179,57 +126,68 @@ function parseLines(body: unknown): RunLine[] {
     }));
 }
 
-function parseSkipped(body: unknown): SkippedAsset[] {
-  const rows = (body as { skipped?: unknown })?.skipped;
-  if (!Array.isArray(rows)) return [];
-  return rows
-    .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
-    .map((r) => ({ assetId: str(r.assetId), assetNumber: str(r.assetNumber), reason: str(r.reason) }))
-    .filter((r) => r.assetId !== '');
+/** A run stands where its period ends. A business year over two calendar years («2026/27») is taken to end in June: the list does not say. */
+const placeOf = (period: string): number | null => Number(lastMonthOf(period, period.includes('/') ? '07-01' : '01-01').replace('-', '')) || null;
+
+const runKey = (r: RunSummary): string => r.id;
+const lineKey = (l: RunLine): string => l.id;
+
+/** The lines of one booked or drafted run, below its row. */
+function RunLines({ lines, draft }: { lines: readonly RunLine[]; draft: boolean }) {
+  const t = useT();
+  const columns = useMemo<TableColumn<RunLine>[]>(() => {
+    const amount = (key: 'amount' | 'accumAfter' | 'nbvAfter', read: (l: RunLine) => number): TableColumn<RunLine> => ({
+      key,
+      header: t(`assets.depreciationRun.col.${key}`),
+      kind: 'amount',
+      value: (l) => ({ minor: read(l), currency: 'CHF' }),
+      render: (l) => figure(read(l)),
+    });
+    return [
+      { key: 'asset', header: t('assets.depreciationRun.col.asset'), name: true, fill: true, value: (l) => l.assetNumber ?? l.assetId, render: (l) => <span className="fa-code">{l.assetNumber ?? l.assetId}</span> },
+      amount('amount', (l) => l.amountRappen),
+      amount('accumAfter', (l) => l.accumulatedAfterRappen),
+      amount('nbvAfter', (l) => l.nbvAfterRappen),
+    ];
+  }, [t]);
+  // «Verbuchen» posts every line of a draft, so none may be out of sight.
+  const list = useTableList<RunLine>({ id: 'asset-run-lines', name: t('assets.depreciationRun.detail'), columns, rows: lines, rowKey: lineKey, loads: 'all', filterable: !draft });
+  return <DataTable list={list} caption={t('assets.depreciationRun.detail')} />;
 }
 
 export function AssetDepreciationRuns() {
   const t = useT();
-  const tStrict = useTStrict();
-  const cal = useCalendarFormat();
+  const navigate = useNavigate();
+  const [params, setParams] = usePageParams();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
   const canPost = can(CAP.post);
+  const canCancel = canPost && can(CAP.cancelBookings);
 
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<Err | null>(null);
 
-  const [period, setPeriod] = useState(currentPeriod());
-  // D241: the frequency, the year and quarter of a longer run, the filters and the granularity.
-  const [frequency, setFrequency] = useState<RunFrequency>('month');
-  const [year, setYear] = useState(currentPeriod().slice(0, 4));
-  const [quarter, setQuarter] = useState(String(Math.floor((bookThisMonthNumber() - 1) / 3) + 1));
-  const [categoryId, setCategoryId] = useState('');
-  const [costCenterId, setCostCenterId] = useState('');
-  const [granularity, setGranularity] = useState<'detailed' | 'summarised'>('detailed');
-  const [categories, setCategories] = useState<{ value: string; label: string }[]>([]);
-  const [costCenters, setCostCenters] = useState<{ value: string; label: string }[]>([]);
-  const [gaps, setGaps] = useState<PeriodGap[]>([]);
-  const runPeriodValue = runPeriod(frequency, period, year, quarter);
-  const [draft, setDraft] = useState<{
-    /** Null when the period had nothing to charge: no run header is persisted in that case. */
-    run: RunSummary | null;
-    lines: RunLine[];
-    empty: boolean;
-    skipped: SkippedAsset[];
-    /** Set when the period is empty because a posted run already charged it. */
-    alreadyPostedRunId: string | null;
-  } | null>(null);
-  // Production figures the operator types for the units-tracked assets a calculation reported as
-  // missing them. Kept as raw strings so a half-typed field is not silently read as a number.
-  const [units, setUnits] = useState<Record<string, string>>({});
   // Money finding b: `staleAssetIds` are the engine's (asset_depreciation_run_get): a draft line whose asset was
   // disposed or archived since the draft was calculated. The post would refuse it, so Verbuchen is off.
   const [selected, setSelected] = useState<{ run: RunSummary; lines: RunLine[]; staleAssetIds: string[] } | null>(null);
   // UI pass 25.11.2026 (pick A): the run whose lines open below its own row.
-  const [openRun, setOpenRun] = useState<string | null>(null);
+  const openRun = params.get('run');
+  const setOpenRun = useCallback(
+    (id: string | null) => {
+      setParams(
+        (cur) => {
+          const next = new URLSearchParams(cur);
+          if (id === null) next.delete('run');
+          else next.set('run', id);
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setParams],
+  );
   const [actionError, setActionError] = useState<Err | null>(null);
   const [busy, setBusy] = useState(false);
   // A reversal is a money-path correction, so it asks WHY before it runs. The reason travels to the
@@ -251,26 +209,14 @@ export function AssetDepreciationRuns() {
       return;
     }
     setLoading(true);
-    setFailed(false);
-    const [listed, cats, ccs, freq, gran, privUse] = await Promise.all([
+    setFailed(null);
+    const [listed, privUse] = await Promise.all([
       client.call('asset_depreciation_run_list', { workspaceId }),
-      client.call('asset_category_list', { workspaceId, active: true }),
-      client.call('list_cost_centers', { workspaceId }),
-      client.call('settings_get', { workspaceId, key: 'assets.run_frequency' }),
-      client.call('settings_get', { workspaceId, key: 'assets.run_granularity' }),
       client.call('settings_get', { workspaceId, key: 'assets.private_use' }),
     ]);
-    const pickRows = (body: unknown, key: string) =>
-      (Array.isArray((body as Record<string, unknown>)?.[key]) ? ((body as Record<string, unknown>)[key] as Record<string, unknown>[]) : [])
-        .filter((r) => r !== null && typeof r === 'object' && typeof r.id === 'string')
-        .map((r) => ({ value: String(r.id), label: `${String(r.code ?? '')} ${String(r.name ?? '')}`.trim() }));
-    if (!isErr(cats.body)) setCategories(pickRows(cats.body, 'categories'));
-    if (!isErr(ccs.body)) setCostCenters(pickRows(ccs.body, 'costCenters'));
-    if (!isErr(freq.body)) setFrequency(frequencyOf((freq.body as { setting?: { value?: unknown } }).setting?.value));
-    if (!isErr(gran.body) && (gran.body as { setting?: { value?: unknown } }).setting?.value === 'summarised') setGranularity('summarised');
     setPrivateUse(!isErr(privUse.body) && (privUse.body as { setting?: { value?: unknown } }).setting?.value === true);
     if (isErr(listed.body)) {
-      setFailed(true);
+      setFailed(listed.body);
       setLoading(false);
       return;
     }
@@ -281,64 +227,6 @@ export function AssetDepreciationRuns() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  const calculate = useCallback(
-    async (unitsByAsset?: Record<string, number>) => {
-      if (workspaceId === null || runPeriodValue === null) return;
-      setActionError(null);
-      setSelected(null);
-      setBusy(true);
-      const res = await client.call('asset_depreciation_run_create', {
-        workspaceId,
-        period: runPeriodValue,
-        ...(categoryId === '' ? {} : { categoryId }),
-        ...(costCenterId === '' ? {} : { costCenterId }),
-        postingGranularity: granularity,
-        ...(unitsByAsset !== undefined && Object.keys(unitsByAsset).length > 0 ? { unitsByAsset } : {}),
-        idempotencyKey: newKey(),
-      });
-      setBusy(false);
-      if (isErr(res.body)) {
-        setActionError(res.body);
-        setDraft(null);
-        setGaps([]);
-        return;
-      }
-      setGaps(parseGaps(res.body));
-      const body = res.body as { run?: unknown; lines?: unknown; empty?: unknown; alreadyPostedRunId?: unknown };
-      // A run with nothing to charge persists NO header, so `run` is null and there is no id to show.
-      // The panel still opens: the reason a period produced nothing is the answer the operator came
-      // for, and dropping it here is how a period-end question goes unanswered.
-      const parsed = parseRuns({ runs: [body.run] });
-      setDraft({
-        run: parsed[0] ?? null,
-        lines: parseLines(body),
-        empty: body.empty === true,
-        skipped: parseSkipped(body),
-        alreadyPostedRunId: typeof body.alreadyPostedRunId === 'string' ? body.alreadyPostedRunId : null,
-      });
-      setOpenRun(parsed[0]?.id ?? null);
-      await load();
-    },
-    [client, workspaceId, runPeriodValue, categoryId, costCenterId, granularity, load],
-  );
-
-  /** Recalculate the period with the production figures just typed. Only whole, non-negative numbers
-   * are sent: a blank or half-typed field is left out rather than guessed at. */
-  const recalculateWithUnits = useCallback(() => {
-    const map: Record<string, number> = {};
-    for (const [assetId, raw] of Object.entries(units)) {
-      const value = Number(raw.trim());
-      if (raw.trim() !== '' && Number.isInteger(value) && value >= 0) map[assetId] = value;
-    }
-    void calculate(map);
-  }, [units, calculate]);
-
-  /** The assets a calculation reported as missing their production figure. */
-  const needUnits = useMemo(
-    () => draft?.skipped.filter((s) => s.reason === 'missing_production_data') ?? [],
-    [draft],
-  );
 
   const post = useCallback(
     async (runId: string) => {
@@ -351,7 +239,6 @@ export function AssetDepreciationRuns() {
         setActionError(res.body);
         return;
       }
-      setDraft(null);
       setSelected(null);
       setPosting(null);
       await load();
@@ -416,12 +303,16 @@ export function AssetDepreciationRuns() {
     [openDetail],
   );
 
-  const periodLabel = (p: string): string => {
-    if (PERIOD_RE.test(p)) return cal.month(p);
-    const q = /^(\d{4})-Q([1-4])$/.exec(p);
-    if (q !== null) return t('assets.depreciationRun.quarterLabel', { q: q[2] ?? '', year: q[1] ?? '' });
-    return p;
-  };
+  // A run opened by its address (a Pendenz, the toast after booking) reads its lines like one opened by hand.
+  const openRead = selected?.run.id ?? null;
+  useEffect(() => {
+    if (openRun !== null && openRun !== openRead) void openDetail(openRun);
+    // `openRead` is left out on purpose: a closed or re-read run must not start a second read of the same one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRun, openDetail]);
+
+  const periodLabel = useRunPeriodLabel();
+  const phone = usePhone();
 
   // K-22: a run's state is the shared Status word (glyph plus word), never a bespoke pill.
   const badge = (status: string) => (
@@ -431,69 +322,37 @@ export function AssetDepreciationRuns() {
     />
   );
 
-  // Every figure renders VERBATIM from the engine's run/line read models (asset_depreciation_run_*);
-  // nothing (amount, accumulated, NBV, total) is recomputed in the UI, that math is the engine's.
-  // The footer total is the run header's totalAmountRappen, not a client-side reduce over the lines:
-  // the engine sets that header field to the exact sum of the line amounts, so the value is identical
-  // and no money is summed in the browser (money-path invariant: no client-side reduce/sum over money).
-  const draftColumns: DataTableColumn<RunLine>[] = [
-    { key: 'asset', header: t('assets.depreciationRun.col.asset'), fill: true, render: (l) => <span className="fa-code">{l.assetNumber ?? l.assetId}</span> },
-    { key: 'amount', header: t('assets.depreciationRun.col.amount'), numeric: true, render: (l) => money(l.amountRappen) },
-    { key: 'accumBefore', header: t('assets.depreciationRun.col.accumBefore'), numeric: true, render: (l) => money(l.accumulatedBeforeRappen) },
-    { key: 'accumAfter', header: t('assets.depreciationRun.col.accumAfter'), numeric: true, render: (l) => money(l.accumulatedAfterRappen) },
-    { key: 'nbvAfter', header: t('assets.depreciationRun.col.nbvAfter'), numeric: true, render: (l) => money(l.nbvAfterRappen) },
-    { key: 'units', header: t('assets.depreciationRun.col.units'), numeric: true, render: (l) => (l.unitsProduced === null ? '' : l.unitsProduced) },
-    { key: 'final', header: t('assets.depreciationRun.col.final'), render: (l) => (l.isFinal ? t('assets.depreciationRun.yes') : '') },
-  ];
-  // D241 (an-run-yearly): a quarter or a year names each line's months.
-  if (draft?.lines.some((l) => l.months !== null && l.months > 1) === true) {
-    draftColumns.splice(1, 0, {
-      key: 'months',
-      header: t('assets.depreciationRun.col.months'),
-      numeric: true,
-      render: (l) => (l.months === null ? '' : l.fromPeriod === null ? String(l.months) : t('assets.depreciationRun.monthsFrom', { n: String(l.months), from: periodLabel(l.fromPeriod) })),
-    });
-  }
-
-  const skippedColumns: DataTableColumn<SkippedAsset>[] = [
-    { key: 'asset', header: t('assets.depreciationRun.col.asset'), render: (s) => <span className="fa-code">{s.assetNumber || s.assetId}</span> },
-    // The reason key is assembled from engine data, so tStrict: an untranslated reason must be loud
-    // in dev, never a dot-path leaking into the table.
-    { key: 'reason', header: t('assets.depreciationRun.col.reason'), fill: true, render: (s) => tStrict(`assets.depreciationRun.skipped.reason.${s.reason}`) },
-    {
-      key: 'units',
-      header: t('assets.depreciationRun.col.units'),
-      numeric: true,
-      render: (s) =>
-        s.reason === 'missing_production_data' ? (
-          <input className="field"
-            type="number"
-            min={0}
-            step={1}
-            inputMode="numeric"
-            aria-label={`${t('assets.depreciationRun.unitsFor')} ${s.assetNumber || s.assetId}`}
-            value={units[s.assetId] ?? ''}
-            onChange={(e) => setUnits((prev) => ({ ...prev, [s.assetId]: e.target.value }))}
-          />
-        ) : (
-          ''
-        ),
-    },
-  ];
-
-  const historyColumns: DataTableColumn<RunSummary>[] = [
-    { key: 'period', header: t('assets.depreciationRun.col.period'), rowHeader: true, fill: true, render: (r) => periodLabel(r.period) },
-    { key: 'status', header: t('assets.depreciationRun.col.status'), render: (r) => badge(r.status) },
-    { key: 'assetCount', header: t('assets.depreciationRun.col.assetCount'), numeric: true, render: (r) => r.assetCount },
-    { key: 'total', header: t('assets.depreciationRun.col.total'), numeric: true, render: (r) => money(r.totalAmountRappen) },
-  ];
+  // Every figure renders VERBATIM from the engine's run and line read models; no money is summed in the browser.
+  // A booked run with the usual text is the usual case: the list names a state or a text only where it says more.
+  const usual = (r: RunSummary): boolean => r.status === 'posted' && !r.stale;
+  const ownText = (r: RunSummary): string | null => (r.description === null || r.description === `Abschreibung ${r.period}` ? null : r.description);
+  const anyText = runs.some((r) => ownText(r) !== null);
+  const anyStatus = runs.some((r) => !usual(r));
+  const historyColumns = useMemo<TableColumn<RunSummary>[]>(
+    () => [
+    { key: 'period', header: t('assets.depreciationRun.col.period'), name: true, value: (r) => periodLabel(r.period), order: (r) => placeOf(r.period) },
+    ...(anyText ? [{ key: 'text', header: t('assets.run.text'), fill: true, value: ownText, render: (r: RunSummary) => <span title={ownText(r) ?? undefined}>{ownText(r) ?? ''}</span> }] : []),
+    ...(anyStatus
+      ? [{
+          key: 'status',
+          header: t('assets.depreciationRun.col.status'),
+          kind: 'status' as const,
+          value: (r: RunSummary) => t(`assets.depreciationRun.status.${r.status}`),
+          render: (r: RunSummary) => (r.stale ? <Status kind="warn" label={t('assets.depreciationRun.stale.mark')} /> : usual(r) ? null : badge(r.status)),
+        }]
+      : []),
+    { key: 'total', header: t('assets.depreciationRun.col.total'), kind: 'amount', value: (r) => ({ minor: r.totalAmountRappen, currency: 'CHF' }), render: (r) => figure(r.totalAmountRappen) },
+  ],
+    [t, periodLabel, anyText, anyStatus]
+  );
+  const list = useTableList<RunSummary>({ id: 'assets.runs', headId: `assets.runs.${workspaceId ?? ''}`, columns: historyColumns, rows: runs, rowKey: runKey, loads: 'all' });
 
   // K-21: the row opens the run's detail; posting and reversing sit behind the one quiet overflow,
   // the reversal last in the danger variant. Both still ask first (the confirm and the reason prompt).
   const runActions = (r: RunSummary): OverflowMenuItem[] => {
     const items: OverflowMenuItem[] = [];
     if (r.status === 'draft') {
-      items.push({ key: 'post', label: t('assets.depreciationRun.post'), onSelect: () => void postFromMenu(r), disabled: !canPost || busy || staleOf(r) !== null });
+      items.push({ key: 'post', label: t('assets.depreciationRun.post'), onSelect: () => void postFromMenu(r), disabled: !canPost || busy || r.stale || staleOf(r) !== null });
     }
     if (r.status === 'posted') {
       items.push({
@@ -504,7 +363,7 @@ export function AssetDepreciationRuns() {
           setReason('');
           setReversing(r);
         },
-        disabled: !canPost || busy,
+        disabled: !canCancel || busy,
         danger: true,
       });
     }
@@ -518,196 +377,47 @@ export function AssetDepreciationRuns() {
     return t('assets.depreciationRun.stale.reason', { assets: numbers.join(', ') });
   };
 
-  const detailColumns: DataTableColumn<RunLine>[] = [
-    { key: 'asset', header: t('assets.depreciationRun.col.asset'), fill: true, render: (l) => <span className="fa-code">{l.assetNumber ?? l.assetId}</span> },
-    { key: 'amount', header: t('assets.depreciationRun.col.amount'), numeric: true, render: (l) => money(l.amountRappen) },
-    { key: 'accumAfter', header: t('assets.depreciationRun.col.accumAfter'), numeric: true, render: (l) => money(l.accumulatedAfterRappen) },
-    { key: 'nbvAfter', header: t('assets.depreciationRun.col.nbvAfter'), numeric: true, render: (l) => money(l.nbvAfterRappen) },
-  ];
-
-  // Pick A: a calculated run is reviewed below its own row (the lines, the gaps, the skipped assets and Buchen); a
-  // period with nothing to charge has no row, so its answer stands above the history.
-  // A run with nothing to charge has no row; neither has a draft the history has not listed yet.
-  const draftInList = draft !== null && draft.run !== null && runs.some((r) => r.id === draft.run?.id);
-  const reviewNode =
-    draft === null ? null : (
-      <>
-        {gaps.length > 0 && (
-          <div role="alert" className="fa-locked-note" aria-label={t('assets.depreciationRun.gaps.title')}>
-            <strong>{t('assets.depreciationRun.gaps.title')}</strong>
-            <ul className="fa-gap-list">
-              {gaps.map((g) => (
-                <li key={g.assetId}>
-                  <span className="fa-code">{g.assetNumber || g.assetId}</span> {g.months.map((m) => periodLabel(m)).join(', ')}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {draft.empty || draft.run === null || draft.lines.length === 0 ? (
-          <p className="fa-hint">
-            {draft.alreadyPostedRunId === null
-              ? t('assets.depreciationRun.emptyDraft')
-              : t('assets.depreciationRun.alreadyPosted')}
-          </p>
-        ) : (
-          <>
-            {/* Round 3 (23): Buchen leads the opened run, beside the engine's total, so it is on screen however many
-                lines follow. */}
-            <div className="fa-run-post">
-              <button
-                type="button"
-                className="btn btn--primary"
-                onClick={() => draft.run !== null && setPosting(draft.run)}
-                disabled={!canPost || busy || draft.run === null}
-              >
-                {t('assets.depreciationRun.post')}
-              </button>
-            </div>
-            <DataTable
-              columns={draftColumns}
-              rows={draft.lines}
-              rowKey={(l) => l.id}
-              footer={[
-                { key: 'asset', content: <strong>{t('assets.depreciationRun.total')}</strong> },
-                { key: 'amount', content: <strong>{money(draft.run.totalAmountRappen)}</strong> },
-              ]}
-            />
-          </>
-        )}
-
-        {draft.skipped.length > 0 && (
-          <>
-            <h3 className="fa-drawer-subtitle">{t('assets.depreciationRun.skipped.title')}</h3>
-            <DataTable
-              columns={skippedColumns}
-              rows={draft.skipped}
-              rowKey={(s) => s.assetId}
-            />
-            {needUnits.length > 0 && (
-              <button
-                type="button"
-                className="btn btn--secondary"
-                onClick={() => recalculateWithUnits()}
-                disabled={!canPost || busy}
-              >
-                {t('assets.depreciationRun.recalculateWithUnits')}
-              </button>
-            )}
-          </>
-        )}
-      </>
-    );
-
   if (workspaceId === null) return <NoWorkspaceState body={t('assets.depreciationRun.noWorkspace')} />;
+
+  if (failed !== null && isRightRefusal(failed)) return <AssetsRefused title={t('assets.page.title')} aside={<AnlagenSwitch view="runs" />} actions={<AnlagenMenu />} error={failed} />;
 
   return (
     <div className="fa">
       <SurfaceHeader
-        title={t('assets.depreciationRun.title')}
-        settingsHref={ASSET_SETTINGS_HREF}
-        settingsContext={t('assets.settings.context')}
-        count={runs.length}
+        title={t('assets.page.title')}
+        titleAside={<AnlagenSwitch view="runs" />}
         help={<SurfaceHelp surface="FixedAssets" />}
-        {...(privateUse
-          ? {
-              actions: (
-                <button type="button" className="btn btn--secondary" onClick={() => setPrivateOpen(true)}>
-                  {t('assets.privateShare.open')}
-                </button>
-              ),
-            }
-          : {})}
+        {...(loading || failed !== null ? {} : list.count)}
+        actions={
+          <>
+            <TableGear allHref={ASSET_SETTINGS_HREF} />
+            <AnlagenMenu />
+            {privateUse && (
+              <button type="button" className="btn btn--secondary" onClick={() => setPrivateOpen(true)}>
+                {t('assets.privateShare.open')}
+              </button>
+            )}
+            <button type="button" className="btn btn--secondary" onClick={() => navigate(runHref())} disabled={!canPost} title={canPost ? undefined : t('assets.run.noRight')}>
+              {!canPost && <LockGlyph size={16} />}
+              {t('assets.run.open')}
+            </button>
+          </>
+        }
       />
-      {privateOpen && <PrivateShareDrawer key={workspaceId} workspaceId={workspaceId} canPost={canPost} onClose={() => setPrivateOpen(false)} />}
+      {privateOpen && <PrivateShareDrawer key={workspaceId} workspaceId={workspaceId} canPost={canPost} canCancel={canCancel} onClose={() => setPrivateOpen(false)} />}
 
-      {failed && <ErrorBanner message={t('assets.depreciationRun.error.transport')} onRetry={() => void load()} />}
+      {failed !== null && <ErrorBanner context="read" error={failed} message={t('assets.depreciationRun.error.transport')} onRetry={() => void load()} />}
       {actionError && <ErrorBanner error={actionError} />}
 
-      <section className="fa-filters fa-run-controls" aria-label={t('assets.depreciationRun.new')}>
-        <Segmented
-          label={t('assets.depreciationRun.frequency')}
-          value={frequency}
-          onChange={setFrequency}
-          options={RUN_FREQUENCIES.map((f) => ({ value: f, label: t(`assets.depreciationRun.frequencyOf.${f}`) }))}
-        />
-        {frequency === 'month' ? (
-          <Field label={t('assets.depreciationRun.period')} size="date">
-            <MonthField value={period} onChange={(v) => setPeriod(v)} ariaLabel={t('assets.depreciationRun.period')} />
-          </Field>
-        ) : (
-          <Field label={t('assets.depreciationRun.year')} id="fa-run-year" size="code">
-            <input className="field" id="fa-run-year" type="number" min={1900} max={2999} value={year} onChange={(e) => setYear(e.target.value)} />
-          </Field>
-        )}
-        {frequency === 'quarter' && (
-          <Field label={t('assets.depreciationRun.quarter')} id="fa-run-quarter" size="code">
-            <Select
-              id="fa-run-quarter"
-              value={quarter}
-              onChange={setQuarter}
-              options={['1', '2', '3', '4'].map((q) => ({ value: q, label: `Q${q}` }))}
-              ariaLabel={t('assets.depreciationRun.quarter')}
-            />
-          </Field>
-        )}
-        <Field label={t('assets.depreciationRun.category')} id="fa-run-cat" size="amount">
-          <Select
-            id="fa-run-cat"
-            value={categoryId}
-            onChange={setCategoryId}
-            options={[{ value: '', label: t('assets.depreciationRun.allCategories') }, ...categories]}
-            ariaLabel={t('assets.depreciationRun.category')}
-          />
-        </Field>
-        <Field label={t('assets.depreciationRun.costCenter')} id="fa-run-cc" size="amount">
-          <Select
-            id="fa-run-cc"
-            value={costCenterId}
-            onChange={setCostCenterId}
-            options={[{ value: '', label: t('assets.depreciationRun.allCostCenters') }, ...costCenters]}
-            ariaLabel={t('assets.depreciationRun.costCenter')}
-          />
-        </Field>
-        <Segmented
-          label={t('assets.depreciationRun.granularity')}
-          value={granularity}
-          onChange={setGranularity}
-          options={[
-            { value: 'detailed', label: t('assets.depreciationRun.granularityOf.detailed') },
-            { value: 'summarised', label: t('assets.depreciationRun.granularityOf.summarised') },
-          ]}
-        />
-        <button
-          type="button"
-          className="btn btn--secondary"
-          onClick={() => void calculate()}
-          disabled={!canPost || busy || runPeriodValue === null}
-        >
-          {t('assets.depreciationRun.calculate')}
-        </button>
-      </section>
-
-      {draft !== null && !draftInList && (
-        <section className="fa-summary" aria-label={t('assets.depreciationRun.review')}>
-          <h2 className="fa-drawer-subtitle">
-            {t('assets.depreciationRun.review')} {periodLabel(draft.run?.period ?? runPeriodValue ?? period)} {draft.run !== null && badge(draft.run.status)}
-          </h2>
-          {reviewNode}
-        </section>
-      )}
-
-      <h2 className="fa-drawer-subtitle">{t('assets.depreciationRun.history')}</h2>
+      {/* Two columns stand side by side, not at the two ends of the page. */}
+      <div className={anyText ? 'fa-card' : 'fa-card fa-runs-short'}>
       <DataTable
-        columns={historyColumns}
-        rows={runs}
-        rowKey={(r) => r.id}
+        list={list}
+        caption={t('assets.page.view.runs')}
         loading={loading}
         expand={{
           render: (r) =>
-            draftInList && draft?.run?.id === r.id ? (
-              <div className="fa-part-stack">{reviewNode}</div>
-            ) : selected !== null && selected.run.id === r.id ? (
+            selected !== null && selected.run.id === r.id ? (
               <div className="fa-part-stack">
                 {/* Round 3 (23): a draft opened from the history leads with Buchen too, above its lines. */}
                 {r.status === 'draft' && (
@@ -730,7 +440,20 @@ export function AssetDepreciationRuns() {
                     )}
                   </div>
                 )}
-                <DataTable columns={detailColumns} rows={selected.lines} rowKey={(l) => l.id} caption={t('assets.depreciationRun.detail')} />
+                <RunLines lines={selected.lines} draft={r.status === 'draft'} />
+                {r.journalEntryId !== null && (
+                  <Link className="fa-ref" to={entryHref(r.journalEntryId)}>
+                    {t('assets.ledger.openEntry')}
+                  </Link>
+                )}
+                {phone &&
+                  runActions(r)
+                    .filter((m) => m.key === 'reverse')
+                    .map((m) => (
+                      <button key={m.key} type="button" className="btn btn--secondary btn--sm" onClick={m.onSelect} disabled={m.disabled}>
+                        {m.label}
+                      </button>
+                    ))}
               </div>
             ) : (
               <Skeleton rows={2} />
@@ -739,19 +462,19 @@ export function AssetDepreciationRuns() {
           openKey: openRun,
           onOpenChange: (id) => {
             setOpenRun(id);
-            if (id !== null && draft?.run?.id !== id) void openDetail(id);
           },
         }}
-        rowActions={runActions}
-        rowActionsLabel={(r) => t('assets.depreciationRun.rowActionsFor', { period: periodLabel(r.period) })}
+        // A phone reverses a run from its opened row: a second line per run would double the list.
+        {...(phone ? {} : { rowActions: runActions, rowActionsLabel: (r: RunSummary) => t('assets.depreciationRun.rowActionsFor', { period: periodLabel(r.period) }) })}
         emptyState={
           <EmptyState
             title={t('assets.depreciationRun.empty.title')}
             hint={t('assets.depreciationRun.empty.hint')}
-            action={canPost && runPeriodValue !== null ? { label: t('assets.depreciationRun.calculate'), onClick: () => void calculate() } : undefined}
+            action={canPost ? { label: t('assets.run.open'), onClick: () => navigate(runHref()) } : undefined}
           />
         }
       />
+      </div>
 
 
       {/* H04 posts a balanced GL journal, a consequential money-path write, so the Post buttons open
@@ -778,7 +501,6 @@ export function AssetDepreciationRuns() {
           </>
         }
       >
-        {gaps.length > 0 && posting !== null && posting.id === draft?.run?.id && <p role="status">{t('assets.depreciationRun.gaps.confirm', { n: String(gaps.length) })}</p>}
         {posting !== null && (
           <p>
             {t('assets.depreciationRun.postConfirmBody', {
@@ -819,7 +541,7 @@ export function AssetDepreciationRuns() {
               type="button"
               className="btn btn--primary"
               onClick={() => reversing !== null && void reverse(reversing.id, reason)}
-              disabled={!canPost || busy}
+              disabled={!canCancel || busy}
             >
               {t('assets.depreciationRun.reverseConfirm')}
             </button>

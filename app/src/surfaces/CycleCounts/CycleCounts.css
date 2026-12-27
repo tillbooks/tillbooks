@@ -80,3 +80,10 @@
   font-size: var(--t-font-body);
   line-height: var(--t-lh-body);
 }
+
+.cc-differ {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  white-space: nowrap;
+}

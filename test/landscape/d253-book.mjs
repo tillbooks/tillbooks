@@ -127,7 +127,7 @@ export function buildBook(location) {
   m('update_company_profile', { uid: REAL.uid, mwstNo: `${REAL.uid} MWST` });
   m('set_creditor_profile', { creditorName: REAL.company, address: { street: REAL.street, buildingNo: '7', zip: '8471', town: REAL.town, country: 'CH' }, qrIban: REAL.creditorQrIban });
   const bankId = m('create_bank_account', { name: 'Qwerz Hauptkonto', iban: REAL.bankIban, ledgerAccountId: acc('1020'), idempotencyKey: key('bank') }).bankAccountId;
-  for (const [s, v] of [['pos.enabled', 'on'], ['payroll.pay_net', 'on'], ['cash.gwg_warning', 'on'], ['cash.gwg_limit_minor', 100000]]) m('settings_set', { key: s, value: v, idempotencyKey: key('set') });
+  for (const [s, v] of [['pos.enabled', 'on'], ['payroll.pay_net', 'on'], ['cash.gwg_warning', 'on'], ['hr.public_holidays', '08-15, good_friday'], ['cash.gwg_limit_minor', 100000]]) m('settings_set', { key: s, value: v, idempotencyKey: key('set') });
 
   // Sales: an issued invoice with a payment part, then a reminder with a booked fee.
   const customerId = m('create_contact', {
@@ -174,7 +174,7 @@ export function buildBook(location) {
     // D253 item 7: the first person pays church tax (QST tariff B2Y), the second does not (A0N).
     const sourceTax = e === e1 ? { canton: 'ZH', tariffCode: 'B2Y' } : { canton: 'ZH', tariffCode: 'A0N' };
     // Code critic r1: the first person's permit (N, asylum) and nationality are what the profile rules must hide.
-    const who = e === e1 ? { nationality: 'SY', permit: 'N', sex: 'm' } : { nationality: 'DE', permit: 'B', sex: 'f' };
+    const who = e === e1 ? { nationality: 'SY', permit: 'N', sex: 'm', workDays: 'mon,tue,wed-am' } : { nationality: 'DE', permit: 'B', sex: 'f' };
     m('payroll_profile_set', { employeeId: e, profile: { birthDate: '1984-03-17', ...who, residenceCanton: 'ZH', residenceMunicipality: REAL.municipality, workplace: REAL.town, sourceTax }, idempotencyKey: key('prof') });
   }
   m('payroll_payout_profile_set', { employeeId: e1, iban: REAL.salaryIban, garnishment: { iban: REAL.garnishIban, payeeName: 'Qwerz Betreibungsamt', reference: 'QWERZ-PF-1', amountMinor: 50000 }, idempotencyKey: key('pay') });
@@ -197,6 +197,9 @@ export function buildBook(location) {
 
   // An order with an address, confirmed, with stock to deliver.
   const itemId = m('create_item', { name: 'Holzregal', defaultUnitPriceMinor: 5000, defaultTaxCode: 'UST81', trackStock: true, idempotencyKey: key('it') }).item.id;
+  // The item history (D00 US-D00.25) keeps what a field held before: a person's name typed into a note, and a price.
+  m('update_item', { itemId, patch: { note: `Sonderanfertigung ${REAL.payer}`, defaultUnitPriceMinor: DISTINCT_AMOUNTS[0] } });
+  m('update_item', { itemId, patch: { note: null, defaultUnitPriceMinor: 5000 } });
   const locationId = m('stock_location_upsert', { name: 'Hauptlager', idempotencyKey: key('loc') }).location.id;
   m('stock_move', { itemId, locationId, qty: 5, reason: 'receipt', unitCostMinor: 2000, movedAt: '2026-03-01', idempotencyKey: key('mv') });
   const orderId = m('sales_order_create', { contactId: customerId, deliveryAddress: REAL.delivery, customerReference: 'Qwerz Bestellung 7', lines: [{ itemId, quantityMilli: 2000, unitPriceMinor: 5000, taxCode: 'UST81' }], idempotencyKey: key('so') }).salesOrder.id;
@@ -225,6 +228,9 @@ export function buildBook(location) {
   m('set_bank_standard', { bankTxnId: lineId, accountId: acc('3200'), taxCode: null, label: `Qwerz Regel ${REAL.payer}`, matchText: 'Qwerz Juni', idempotencyKey: key('std') });
   const line2 = store.db.prepare('SELECT id FROM bank_txn WHERE workspace_id = ? AND amount_minor = ?').get(ws, DISTINCT_AMOUNTS[1]).id;
   m('set_bank_standard', { bankTxnId: line2, accountId: acc('3200'), taxCode: null, idempotencyKey: key('std') });
+  // A07 §3.1b: a sale of the old rate undone under the new one, so `journal_entry.reversed_day` holds a day.
+  const old = m('post_entry', { source: 'manual', date: '2023-12-20', lines: [{ account: acc('1100'), debit: 107700 }, { account: acc('3200'), credit: 100000, taxCode: 'UST81' }, { account: acc('2200'), credit: 7700 }], idempotencyKey: key('old') });
+  m('reverse_entry', { entryId: old.entryId, date: '2024-02-01', idempotencyKey: key('undo') });
   return { store, workspaceId: ws, ids: { invoiceId, runId, batchId, orderId, locationId, vendorId, customerId, billId, e1, e2, bankId, lineId } };
 }
 

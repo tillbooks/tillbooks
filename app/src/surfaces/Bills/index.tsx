@@ -1,6 +1,8 @@
 import { Bills } from './Bills';
-import { withKreditorenNav } from '../../components/KreditorenNav';
+import { KreditorenNav } from '../../components/KreditorenNav';
 
-// UI pass 25.11.2026 (area 7): the Kreditoren strip on top of the route, the surface itself untouched.
-export default withKreditorenNav(Bills);
+/** The route: the page with the links of the area, which «Nach Arbeit» draws in its head. */
+export default function BillsRoute() {
+  return <Bills nav={<KreditorenNav />} />;
+}
 export { Bills };

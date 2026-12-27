@@ -211,7 +211,7 @@ test('[INVARIANT balance] every booked event is ONE balanced entry: clearing = a
     assert.equal(row.date, e.day);
     assert.equal(row.source, 'import');
     assert.equal(row.ref, e.document?.number ?? null);
-    if (e.counterparty !== undefined) assert.match(row.description, new RegExp(e.counterparty));
+    assert.equal(row.description, e.description ?? null, `${e.id}: the event's own text, never its payer (settlement.entry_text_payer = omit)`);
   }
   const whole = t.store.db
     .prepare('SELECT SUM(l.base_debit_minor) AS d, SUM(l.base_credit_minor) AS c FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id WHERE e.workspace_id = ?')

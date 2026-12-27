@@ -76,7 +76,7 @@ describe('RailResizer: the WAI-ARIA window splitter (D118 A4)', () => {
 
   it('resizes by a 16px step on Left/Right and tracks it in aria-valuenow', () => {
     render(<Harness />);
-    // From the D222 default of 256px.
+    // From the default width.
     fireEvent.keyDown(sep(), { key: 'ArrowRight' });
     expect(sep()).toHaveAttribute('aria-valuenow', String(RAIL_DEFAULT_WIDTH + 16));
     expect(width()).toBe(String(RAIL_DEFAULT_WIDTH + 16));

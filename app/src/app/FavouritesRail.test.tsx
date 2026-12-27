@@ -213,8 +213,8 @@ describe('the WCAG 2.5.7 reorder: Nach oben / Nach unten under Mehr, and Alt+Arr
   });
 });
 
-describe('the favourites-only alias (the canonical name survives as the tooltip)', () => {
-  it('renames in place, keeps the canonical name as the title, and leaves the menu row alone', async () => {
+describe('the favourites-only alias (the canonical name survives as the description)', () => {
+  it('renames in place, keeps the canonical name as the description, and leaves the menu row alone', async () => {
     const { engine } = await renderRail('/overview', { engine: engineWith({ 'nav.favourites': [{ navId: 'overview' }] }) });
     await rename('Übersicht');
     const field = within(lane()).getByRole('textbox');
@@ -222,7 +222,9 @@ describe('the favourites-only alias (the canonical name survives as the tooltip)
     await userEvent.type(field, 'Mein Start');
     await userEvent.keyboard('{Enter}');
     const link = within(lane()).getByRole('link', { name: 'Mein Start' });
-    expect(link).toHaveAttribute('title', 'Übersicht');
+    // The calm menu (owner, 21.12.2026: no tooltips in the menu): the canonical name is the description, never a title.
+    expect(link).not.toHaveAttribute('title');
+    expect(link).toHaveAccessibleDescription('Übersicht');
     expect(within(tree()).getByRole('treeitem', { name: 'Übersicht' })).toBeInTheDocument();
     expect(within(tree()).queryByRole('treeitem', { name: 'Mein Start' })).toBeNull();
     await settle();
@@ -278,9 +280,9 @@ describe('ONE active row per nav.active_rule (D178 point 16)', () => {
 
   it('an unpinned page lights its menu row under every rule', async () => {
     for (const rule of ['favourite', 'tree', 'both_soft']) {
-      const { container, unmount } = await renderRail('/periods', { engine: pinnedJournal(rule) });
+      const { container, unmount } = await renderRail('/abschluss', { engine: pinnedJournal(rule) });
       expect(current(container)).toHaveLength(1);
-      expect(within(tree()).getByRole('treeitem', { name: 'Perioden' })).toHaveAttribute('aria-current', 'page');
+      expect(within(tree()).getByRole('treeitem', { name: 'Abschluss' })).toHaveAttribute('aria-current', 'page');
       unmount();
     }
   });
@@ -301,7 +303,7 @@ describe('ONE active row per nav.active_rule (D178 point 16)', () => {
   });
 
   it('lights nothing for a hidden, unpinned page opened by a link (it has no row)', async () => {
-    const { container } = await renderRail('/periods', { engine: engineWith({ 'nav.menu_layout': { hidden: ['periods'] } }) });
+    const { container } = await renderRail('/abschluss', { engine: engineWith({ 'nav.menu_layout': { hidden: ['periods'] } }) });
     expect(current(container)).toHaveLength(0);
   });
 });

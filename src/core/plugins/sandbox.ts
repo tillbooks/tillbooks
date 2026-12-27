@@ -72,6 +72,8 @@ import { isDispatcherTool, isReservedMoneyPathTool, moneyPathTools } from './res
 import { withinPluginCall } from './callScope.js';
 import { dialCapabilitiesForCall, hasBookKeyedDialRule } from '../agent/dialMap.js';
 import { refuseReservedIdempotencyKey } from '../store/idempotencyArgs.js';
+import { pluginOrigin, withOrigin } from '../origin.js';
+import type { DispatchOrigin } from '../origin.js';
 
 // --- Scopes -------------------------------------------------------------------------------------
 
@@ -120,8 +122,12 @@ export function grantedNetworkHosts(grantedScopes: readonly string[]): readonly 
  * agent uses. An implementation dispatches `tool(input)` through the shared action registry AS
  * `asActor`, so A24 is resolved against the plugin's own grant on every call. Handed in from the api
  * layer (`src/api/registry.ts`) so `core/plugins` never imports the registry (acyclic).
+ *
+ * G24 K6b (US-G24.46): `origin` is the plugin origin `runPluginToolCall` minted for this one call (retired when it
+ * returns); the implementation dispatches with it on its deps (`{ ...deps, actor: asActor, origin }`), so a verb
+ * gated by origin (`ORIGIN_RULES`) judges the call as a plugin's, which no gated verb admits.
  */
-export type PluginInvoker = (tool: string, input: Record<string, unknown>, asActor: string) => Result;
+export type PluginInvoker = (tool: string, input: Record<string, unknown>, asActor: string, origin: DispatchOrigin) => Result;
 
 /**
  * Run one plugin tool call through the bridge (US-G02.6). This is the enforcement point that makes a
@@ -152,6 +158,8 @@ export function runPluginToolCall(
     pluginActor: string;
     tool: string;
     input: Record<string, unknown>;
+    /** The plugin's id, for the origin this call is minted under (a host passes it; absent, `unknown`). */
+    pluginId?: string;
   },
 ): Result {
   // Fail CLOSED: if the reserved money-path set has not been wired yet (the registry not loaded), we
@@ -175,14 +183,18 @@ export function runPluginToolCall(
   }
   // A book-keyed rule (`whenBook`) needs the book to decide, and the bridge holds none: fail closed on
   // the whole verb rather than let a plugin run the governed branch unseen (round-4 critic N1).
-  if (dialCapabilitiesForCall(args.tool, args.input).length > 0 || hasBookKeyedDialRule(args.tool)) {
+  if (dialCapabilitiesForCall(args.tool, args.input).length > 0 || hasBookKeyedDialRule(args.tool, args.input)) {
     return err('capability_forbidden', { reason: 'needs_a_person', tool: args.tool });
   }
   // N01 security review: a plugin is a caller, so a key only the system mints is refused here as at
   // every transport door (`refuseReservedIdempotencyKey`).
   const reserved = refuseReservedIdempotencyKey(args.input);
   if (reserved !== undefined) return reserved;
-  return withinPluginCall(args.pluginActor, () => invoke(args.tool, args.input, args.pluginActor));
+  // G24 K6b (US-G24.46): the plugin sandbox's call mints its own origin, once per call, retired when it returns (one
+  // mint row of the origin census); a kept copy of it is refused by every gated verb.
+  return withinPluginCall(args.pluginActor, () =>
+    withOrigin(pluginOrigin(args.pluginId ?? 'unknown'), (origin) => invoke(args.tool, args.input, args.pluginActor, origin)),
+  );
 }
 
 // --- The process seam (the declared, unshipped half) --------------------------------------------

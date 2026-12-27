@@ -16,8 +16,13 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import type { SetupDeps } from './workspace.js';
 import { createWorkspace } from './workspace.js';
-import { makeContext } from '../context.js';
+import { readOwnVatNumber } from './ownVatNumber.js';
+import { withProfileHistory } from './profileHistory.js';
+import { writeCompanyFacts } from './companyTrace.js';
+import { makeContext, type WorkspaceContext } from '../context.js';
 import { configureVat } from '../vat/index.js';
+import { ledgerPorts } from '../ledger/index.js';
+import { taxedByFlatRate } from '../vat/flatRate.js';
 
 export interface BootstrapWorkspaceInput {
   description: string;
@@ -42,6 +47,16 @@ const LEGAL_FORM_PATTERNS: [RegExp, string][] = [
   [/\bag\b/i, 'ag'],
 ];
 
+/**
+ * A NAME whose first word is exactly Verein, Genossenschaft or Stiftung states that form, unless it ends in GmbH or AG.
+ * Nothing wider: inside a name or a text these words are as likely a customer. The Studio's `legalFormFromName` has the
+ * same rule.
+ */
+export function formOfFirstWord(name: string): string | undefined {
+  if (/\b(gmbh|ag)\s*$/i.test(name)) return undefined;
+  return /^\s*(verein|genossenschaft|stiftung)(?=\s|$)/i.exec(name)?.[1]?.toLowerCase();
+}
+
 /** Parse the free text conservatively; only set a field when a hint is unambiguous. */
 export function parseBootstrapDescription(description: string, explicitName?: string): ParsedConfig {
   const text = typeof description === 'string' ? description : '';
@@ -61,9 +76,9 @@ export function parseBootstrapDescription(description: string, explicitName?: st
 
   // A VAT number in the ESTV shape; normalise to the `... MWST` form. NEVER fabricated: only lifted
   // verbatim from the description when present.
-  const mwst = /CHE-\d{3}\.\d{3}\.\d{3}(?:\s*MWST)?/i.exec(text);
+  const mwst = /CHE-\d{3}\.\d{3}\.\d{3}(?:\s*(?:MWST|TVA|IVA))?/i.exec(text);
   if (mwst?.[0]) {
-    parsed.mwstNo = `${mwst[0].replace(/\s*MWST$/i, '').toUpperCase()} MWST`;
+    parsed.mwstNo = `${mwst[0].replace(/(?<!\s)\s*(?:MWST|TVA|IVA)$/i, '').toUpperCase()} MWST`;
     parsed.registered = true;
   }
 
@@ -83,6 +98,9 @@ export function parseBootstrapDescription(description: string, explicitName?: st
     .trim();
   const resolvedName = explicitName && explicitName.trim().length > 0 ? explicitName.trim() : nameFromText || undefined;
   if (resolvedName !== undefined && resolvedName.length > 0) parsed.name = resolvedName;
+  // What the company is called counts before what its description says about customers.
+  const stated = formOfFirstWord(parsed.name ?? '');
+  if (stated !== undefined) parsed.legalForm = stated;
 
   return parsed;
 }
@@ -110,10 +128,14 @@ export function bootstrapWorkspace(deps: SetupDeps, input: BootstrapWorkspaceInp
     if (cfg.legalForm !== undefined) applied.push('legalForm');
     if (cfg.baseCurrency !== undefined) applied.push('baseCurrency');
 
-    const ctx = makeContext(deps.store, { workspaceId, actor: deps.actor ?? 'system', clock: deps.clock, ids: deps.ids });
+    // With the ledger's ports, so what the bootstrap sets stands on the audit chain like any later change of it.
+    const ctx = makeContext(deps.store, { workspaceId, actor: deps.actor ?? 'system', clock: deps.clock, ids: deps.ids, ...ledgerPorts({ store: deps.store, workspaceId, ids: deps.ids }) });
 
     // What a complete Swiss setup still requires but the description could not supply, never fabricated.
     const needs: string[] = [];
+
+    // A number that cannot be one is not stored, and does not take the VAT method with it: it is asked for again.
+    if (cfg.mwstNo !== undefined && 'reason' in readOwnVatNumber(ctx, cfg.mwstNo)) delete cfg.mwstNo;
 
     // Configure VAT only when we have enough to do so honestly. Effektiv is rate-free and configurable
     // from prose; saldo needs a Saldosteuersatz that a description cannot supply, so it becomes a need
@@ -135,15 +157,15 @@ export function bootstrapWorkspace(deps: SetupDeps, input: BootstrapWorkspaceInp
         applied.push('vatMethod', 'vatTiming', 'registered');
         if (cfg.mwstNo !== undefined) applied.push('mwstNo');
       }
-    } else if (cfg.registered && cfg.vatMethod === 'saldo') {
+    } else if (cfg.registered && taxedByFlatRate(cfg.vatMethod)) {
       needs.push('saldoRate'); // the Saldosteuersatz is a statutory value, never derived from prose.
       if (cfg.mwstNo !== undefined) {
-        updateMwstNo(deps, workspaceId, cfg.mwstNo);
+        updateMwstNo(ctx, cfg.mwstNo);
         applied.push('mwstNo');
       }
     } else if (cfg.mwstNo !== undefined) {
       // A number was given but no method: store the number so it is not lost, flag the method as needed.
-      updateMwstNo(deps, workspaceId, cfg.mwstNo);
+      updateMwstNo(ctx, cfg.mwstNo);
       applied.push('mwstNo');
     }
 
@@ -159,6 +181,9 @@ export function bootstrapWorkspace(deps: SetupDeps, input: BootstrapWorkspaceInp
   });
 }
 
-function updateMwstNo(deps: SetupDeps, workspaceId: string, mwstNo: string): void {
-  deps.store.db.prepare('UPDATE workspace SET mwst_no = ?, vat_registered = 1 WHERE id = ?').run(mwstNo, workspaceId);
+function updateMwstNo(ctx: WorkspaceContext, mwstNo: string): void {
+  withProfileHistory(ctx, () => {
+    writeCompanyFacts(ctx, { mwst_no: mwstNo, vat_registered: 1 });
+    return ok();
+  });
 }

@@ -42,7 +42,7 @@
  *
  * ## BUILT ON THE SHARED UI PRIMITIVES (D118 B2, 2026-08-24)
  *
- * The queue is the shared `DataTable` (frame overflow, sticky header, density and the five states in
+ * The queue is the shared list (`useTableList`, D311) on `DataTable` (frame overflow, sticky header, density and the five states in
  * one place), row-click opening the selected capture; the per-row discard rides an actions column via
  * the shared `OverflowMenu`. The page header and the drop affordance are the shared `SurfaceHeader`,
  * and the review moved from a persistent second column into the shared `DetailDrawer`, which adds the
@@ -54,19 +54,22 @@
  * stays; it is not the C3 `Provenance` component, which records who/agent/when for a whole record and
  * has no actor in this read model, so C3 is not adopted here. The one `ConsequenceLine` (C4) is the
  * posting half's (`post_vendor_bill`): the capture verbs themselves carry no dial consequence
- * sentence. No `FilterBar`: the queue has no search or filter.
+ * sentence. No `FilterBar`: the queue has no search; its two columns sort and filter in their heads.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useCan, CAP } from '../../lib/capabilities';
 import { useT, formatMoney, formatDate } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { EmptyState, NoWorkspaceState, PermissionDenied, refusalText } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { BelegPreview } from '../../components/BelegPreview';
@@ -84,6 +87,7 @@ import { detectSwissQrText } from './qrDetect';
 import { BelegeingangLine } from './BelegeingangLine';
 import './Capture.css';
 import { bookDayOf } from '../../lib/bookDay';
+import { billHref } from '../../lib/addresses';
 
 interface CaptureField {
   id?: string;
@@ -124,6 +128,11 @@ interface CaptureRow {
   /** The document's sha256 and the engine fields (`get_capture`): what a confirmation sends back as it was read. */
   sha256?: string;
   engineFields?: Record<string, unknown>;
+  /**
+   * Round 5 of the approval race (R4-F1): the stamp of the live fields `get_capture` showed. The commit sends it as
+   * `expectedCaptureFingerprint`, so fields another writer re-extracted since are refused `figures_changed`.
+   */
+  captureFingerprint?: string;
 }
 
 /** A41.1: "Passt zu Bankzeile vom 12.10.2026, CHF 89.90", with a link to that line (empty: nothing). */
@@ -197,12 +206,31 @@ function isMoneyValue(field: CaptureField): boolean {
   return v !== null && typeof v === 'object' && 'minor' in (v as Record<string, unknown>);
 }
 
+/**
+ * `figures_disagree`: the first failed check's difference, in the capture's currency, for the refusal sentence.
+ * Any other refusal gets no params.
+ */
+function figuresDisagreeParams(body: { error: string }, fields: readonly CaptureField[]): { params?: Record<string, string> } {
+  if (body.error !== 'figures_disagree') return {};
+  const failed = (body as { failed?: unknown }).failed;
+  const first = Array.isArray(failed) ? (failed[0] as { deltaMinor?: unknown } | undefined) : undefined;
+  if (first === undefined || typeof first.deltaMinor !== 'number') return {};
+  return { params: { delta: formatMoney(Math.abs(first.deltaMinor), currencyIn(fields)) } };
+}
+
+/** The currency an amount is in: its own, else the one the receipt states, else francs. */
+function currencyIn(fields: readonly CaptureField[], own?: unknown): string {
+  const live = (key: string): unknown => fields.find((f) => !f.superseded && f.key === key)?.value;
+  const stated = [own, (live('amount') as { currency?: unknown } | null | undefined)?.currency, live('currency')];
+  return (stated.find((c) => typeof c === 'string' && c.trim() !== '') as string | undefined) ?? 'CHF';
+}
+
 /** Render a money field ({minor,currency}) or a plain value through the shared P11 helpers. */
-function renderValue(field: CaptureField): string {
+function renderValue(field: CaptureField, fields: readonly CaptureField[]): string {
   const v = field.value;
   if (v !== null && typeof v === 'object' && 'minor' in (v as Record<string, unknown>)) {
     const money = v as { minor: number; currency?: string };
-    return formatMoney(money.minor, money.currency ?? 'CHF');
+    return formatMoney(money.minor, currencyIn(fields, money.currency));
   }
   if ((field.key === 'invoice_date' || field.key === 'due_date') && typeof v === 'string') {
     return formatDate(v);
@@ -260,6 +288,9 @@ interface ExpenseCategory {
   unit: string;
 }
 
+const captureKey = (row: CaptureRow): string => row.id;
+const NO_CAPTURES: CaptureRow[] = [];
+
 /** The shared Status vocabulary for a capture's state (K-22): waiting for a look, taken over, dropped. */
 function captureStatusKind(status: string): StatusKind {
   if (status === 'committed') return 'success';
@@ -277,7 +308,7 @@ export function Capture() {
   const canReadMaster = useCan(CAP.readMasterData);
   const canReadContent = useCan(CAP.readFileContent);
   const canReadBytes = canReadMaster && canReadContent;
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const selectedId = params.get('capture');
 
   const [rows, setRows] = useState<CaptureRow[] | null>(null);
@@ -328,14 +359,22 @@ export function Capture() {
     setLoading(true);
     setError(null);
     setDenied(false);
-    const response = await client.call('list_captures', { workspaceId });
-    if (isErr(response.body)) {
-      if (response.body.error === 'permission_denied' || response.status === 403) setDenied(true);
-      else setError(response.body);
-      setLoading(false);
-      return;
+    // One answer holds 500 receipts and says where to read on: the list shows every one, the oldest too. By id, because a
+    // receipt that arrives between two pages moves the later one by a row.
+    const read = new Map<string, CaptureRow>();
+    for (let offset: number | null = 0; offset !== null; ) {
+      const response = await client.call('list_captures', { workspaceId, ...(offset > 0 ? { offset } : {}) });
+      if (isErr(response.body)) {
+        if (response.body.error === 'permission_denied' || response.status === 403) setDenied(true);
+        else setError(response.body);
+        setLoading(false);
+        return;
+      }
+      const page = response.body as { captures?: CaptureRow[]; nextOffset?: number | null };
+      for (const row of page.captures ?? []) read.set(row.id, row);
+      offset = typeof page.nextOffset === 'number' && page.nextOffset > offset ? page.nextOffset : null;
     }
-    setRows((response.body as { captures?: CaptureRow[] }).captures ?? []);
+    setRows([...read.values()]);
     setLoading(false);
   }, [client, workspaceId]);
 
@@ -466,8 +505,15 @@ export function Capture() {
         setDetail(null);
         return;
       }
-      const body = response.body as unknown as { capture: CaptureRow; fields: CaptureField[]; documentId: string };
-      setDetail({ capture: { ...body.capture, fields: body.fields }, documentId: body.documentId });
+      const body = response.body as unknown as { capture: CaptureRow; fields: CaptureField[]; documentId: string; captureFingerprint?: unknown };
+      setDetail({
+        capture: {
+          ...body.capture,
+          fields: body.fields,
+          ...(typeof body.captureFingerprint === 'string' ? { captureFingerprint: body.captureFingerprint } : {}),
+        },
+        documentId: body.documentId,
+      });
       const dt = body.fields.find((f) => f.key === 'doc_type' && !f.superseded);
       if (dt?.value === 'expense') setTarget('expense_line');
       // Seed the two pickers from the proposal: the matched vendor, the proposed account, and when
@@ -692,10 +738,18 @@ export function Capture() {
         // commit and gets the ORIGINAL target back instead of a second draft. The person's act again after
         // "Lösen" is a new attempt under its own key: the refused one committed nothing.
         // A named date is a new question (the refused commit wrote nothing), so its own key.
+        // Round 5 (R4-F1): the stamp of the fields shown, so a re-extraction since is refused, never drafted.
+        ...(typeof detail.capture.captureFingerprint === 'string' ? { expectedCaptureFingerprint: detail.capture.captureFingerprint } : {}),
         idempotencyKey: `capture-commit:${captureId}${retryKey ?? ''}${askedDate !== null ? `:date-${askedDate}` : ''}`,
       });
       if (isErr(response.body)) {
         // kr-use-capture-date: no invoice date on the paper: ask for it here, never book today's.
+        // Round 5 (R4-F1): the fields moved since the person read them: say so and show what stands now.
+        if (response.body.error === 'figures_changed') {
+          setNotice(t('capture.figuresChanged'));
+          await loadDetail(captureId);
+          return;
+        }
         if (response.body.error === 'needs_bill_date') {
           setDateAsk({ captureId, date: askedDate ?? '' });
           setNotice(null);
@@ -712,21 +766,25 @@ export function Capture() {
           })
         )
           return;
-        setNotice(refusalText(t, response.body, { own: 'capture.error' }));
+        setNotice(refusalText(t, response.body, { own: 'capture.error', ...figuresDisagreeParams(response.body, detail.capture.fields ?? []) }));
         return;
       }
-      const body = response.body as unknown as { targetKind: string; targetId: string };
+      const body = response.body as unknown as { targetKind: string; targetId: string; approvalFingerprint?: unknown };
       let didPost = false;
       if (body.targetKind === 'vendor_bill' && canCommitBill) {
         // The second half of the one act: A17's own posting verb, its own key, keyed on the capture
-        // as well so a replay of the same act never posts twice.
+        // as well so a replay of the same act never posts twice. It carries the stamp of the draft the
+        // commit just made from what the person reviewed, so a bill another writer changed in between is
+        // refused approval_version_mismatch and books nothing (round 4).
+        const stamp = typeof body.approvalFingerprint === 'string' ? { expectedFingerprint: body.approvalFingerprint } : {};
         const post = await client.call('post_vendor_bill', {
           workspaceId,
           vendorBillId: body.targetId,
           idempotencyKey: `capture-post:${captureId}`,
+          ...stamp,
         });
         if (isErr(post.body)) {
-          setNotice(t('capture.postRefused'));
+          setNotice(post.body.error === 'approval_version_mismatch' ? t('bills.error.approvalVersionMismatch') : t('capture.postRefused'));
         } else didPost = (post.body as { status?: string }).status !== 'pending';
       }
       // The act just wrote the vendor's newest bill, so what "usual" means for this vendor changed:
@@ -760,31 +818,34 @@ export function Capture() {
 
   useCommitAck(justCommittedId, rows);
 
-  const columns: DataTableColumn<CaptureRow>[] = useMemo(
+  const columns = useMemo<TableColumn<CaptureRow>[]>(
     () => [
       {
         key: 'createdAt',
         header: t('capture.col.received'),
+        kind: 'date',
+        name: true,
+        value: (row) => bookDayOf(row.createdAt),
         render: (row) => <span className="t-num">{formatDate(bookDayOf(row.createdAt))}</span>,
       },
       {
         key: 'status',
         header: t('capture.col.status'),
+        kind: 'status',
+        value: (row) => t(`capture.status.${row.status}`),
         render: (row) => <Status kind={captureStatusKind(row.status)} label={t(`capture.status.${row.status}`)} />,
       },
     ],
     [t],
   );
+  // `load` reads page after page until every receipt is here, so the list holds them all.
+  const list = useTableList<CaptureRow>({ id: 'captures', columns, rows: rows ?? NO_CAPTURES, rowKey: captureKey, loads: 'all', defaultSort: { key: 'createdAt', dir: 'desc' } });
 
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied title={t('capture.route.title')} />;
 
-  // The document's currency, for the proposed split's figures (the amount field's own).
-  const amountValue = liveFields.find((f) => f.key === 'amount')?.value;
-  const currencyOfDetail =
-    amountValue !== null && typeof amountValue === 'object' && typeof (amountValue as { currency?: unknown }).currency === 'string'
-      ? (amountValue as { currency: string }).currency
-      : 'CHF';
+  // The document's currency, for the proposed split's figures.
+  const currencyOfDetail = currencyIn(liveFields);
 
   // K-13: the shared FileDrop in the header slot, the Studio's own "Beleg wählen" button, never the
   // browser's English "Choose File / No file chosen" in Arial.
@@ -806,9 +867,14 @@ export function Capture() {
       <SurfaceHeader
         title={t('capture.route.title')}
         titleId="capture-title"
-        count={loading || error !== null ? undefined : (rows ?? []).length}
+        {...(loading || error !== null ? {} : list.count)}
         help={<SurfaceHelp surface="Capture" />}
-        actions={dropAction}
+        actions={
+          <>
+            {dropAction}
+            <TableGear />
+          </>
+        }
       />
 
       {/* N02 (D183): where receipts saved into the watched folder come from, and what last happened. */}
@@ -821,9 +887,7 @@ export function Capture() {
       ) : null}
 
       <DataTable
-        columns={columns}
-        rows={rows ?? []}
-        rowKey={(row) => row.id}
+        list={list}
         caption={t('capture.route.title')}
         loading={loading}
         error={error ?? undefined}
@@ -928,7 +992,7 @@ export function Capture() {
                   {liveFields.map((f) => (
                     <tr key={f.key}>
                       <th scope="row">{t(`capture.field.${f.key}`)}</th>
-                      <td dir="ltr" className={isMoneyValue(f) ? 'capture__val t-money' : 'capture__val'}>{renderValue(f)}</td>
+                      <td dir="ltr" className={isMoneyValue(f) ? 'capture__val t-money' : 'capture__val'}>{renderValue(f, liveFields)}</td>
                       <td>
                         <span
                           className="capture__prov"
@@ -958,7 +1022,7 @@ export function Capture() {
                   {discardedFields.map((f, i) => (
                     <li key={f.id ?? `${f.key}-${i}`}>
                       <span>{t(`capture.field.${f.key}`)}</span>{' '}
-                      <span className={isMoneyValue(f) ? 'capture__val t-money' : 'capture__val'}>{renderValue(f)}</span>
+                      <span className={isMoneyValue(f) ? 'capture__val t-money' : 'capture__val'}>{renderValue(f, liveFields)}</span>
                     </li>
                   ))}
                 </ul>
@@ -981,7 +1045,7 @@ export function Capture() {
                     {t('capture.qr.found')}
                   </p>
                 ) : null}
-                <Field label={t('capture.qr.label')} info={t('capture.qr.hint')}>
+                <Field label={t('capture.qr.label')} explain="qrText">
                   <textarea
                     id="capture-qr-text"
                     className="field capture__qrText"
@@ -1091,12 +1155,11 @@ export function Capture() {
                   )}
                   {dateAsk !== null && dateAsk.captureId === detail.capture.id && (
                     <Field label={t('capture.pick.billDate')} id="capture-bill-date" info={t('capture.pick.billDateWhy')}>
-                      <input
-                        className="field"
-                        type="date"
-                        value={dateAsk.date}
+                      <DateField
+                        draft
+                        value={dateAsk.date || null}
                         autoFocus
-                        onChange={(event) => setDateAsk({ captureId: detail.capture.id, date: event.target.value })}
+                        onChange={(iso) => setDateAsk({ captureId: detail.capture.id, date: iso ?? '' })}
                       />
                     </Field>
                   )}
@@ -1178,7 +1241,7 @@ export function Capture() {
               {detail.capture.targetKind === 'vendor_bill' && detail.capture.targetId !== null ? (
                 <>
                   {' '}
-                  <Link className="link-inline" to={`/bills?bill=${encodeURIComponent(detail.capture.targetId)}`}>{t('capture.committed.openBill')}</Link>
+                  <Link className="link-inline" to={billHref(detail.capture.targetId)}>{t('capture.committed.openBill')}</Link>
                 </>
               ) : detail.capture.targetId !== null ? (
                 `: ${detail.capture.targetId}`

@@ -12,10 +12,14 @@ import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
+import { bookDayOf } from '../../lib/bookDay';
 import { useT, formatDate, formatMoney } from '../../i18n';
 import { Skeleton } from '../../components/states';
 import { Status } from '../../components/Status';
-import { consequenceKeyOf, formulaKeyOf, isMinorKey, knownKey, type ItemView, type RunView } from './model';
+import { bankLinesOf, consequenceKeyOf, formulaKeyOf, isMinorKey, knownKey, type BankLineView, type ItemView, type RunView } from './model';
+
+/** A figure that is a day, or a moment that begins with one: shown as a date, never as the stored text. */
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}(T.*)?$/;
 
 /** Money in the run's base currency; the caller resolves the currency once per run. */
 export function useMoney(currency: string): (minor: unknown) => string {
@@ -32,21 +36,23 @@ export interface ChoiceBodyProps {
 
 export function ChoiceBody({ item, disabled, onAnswer }: ChoiceBodyProps) {
   const t = useT();
-  const current = item.choice?.optionId ?? item.defaultOptionId ?? null;
+  // The mark is the answer the books or a person gave, never the template's suggestion: the row is open until somebody picks.
+  const current = item.choice?.optionId ?? null;
   const [picked, setPicked] = useState<string | null>(current);
-  useEffect(() => setPicked(current), [current]);
+  // A refused answer falls back to the stored one once the write is over.
+  useEffect(() => { if (!disabled) setPicked(current); }, [current, disabled]);
   const options = item.options ?? [];
-  const unchanged = item.choice !== null && item.choice.source === 'human' && picked === item.choice.optionId;
+  const suggested = options.find((o) => o.id === item.defaultOptionId);
   const name = `${item.runItemId}-choice`;
   return (
     <div className="chk-body chk-body--choice">
-      <fieldset className="chk-choice">
+      <fieldset className="chk-choice" data-plain={options.every((o) => !knownKey(consequenceKeyOf(o.labelKey))) ? '' : undefined}>
         <legend className="chk-sr">{item.title}</legend>
         {options.map((o) => (
           <label key={o.id} className="chk-choice-option">
-            <input type="radio" className="chk-choice-input" name={name} value={o.id} checked={picked === o.id} disabled={disabled} onChange={() => setPicked(o.id)} />
+            <input type="radio" className="chk-choice-input" name={name} value={o.id} checked={picked === o.id} disabled={disabled} onChange={() => { setPicked(o.id); onAnswer(o.id); }} />
             <span className="chk-choice-label">{knownKey(o.labelKey) ? t(o.labelKey) : o.id}</span>
-            <span className="chk-choice-consequence">{knownKey(consequenceKeyOf(o.labelKey)) ? t(consequenceKeyOf(o.labelKey)) : ''}</span>
+            {knownKey(consequenceKeyOf(o.labelKey)) && <span className="chk-choice-consequence">{t(consequenceKeyOf(o.labelKey))}</span>}
           </label>
         ))}
       </fieldset>
@@ -55,10 +61,9 @@ export function ChoiceBody({ item, disabled, onAnswer }: ChoiceBodyProps) {
           {item.choice.source === 'derived' ? t('checklists.choice.derived') : t('checklists.choice.human')}
         </p>
       )}
-      {item.choice === null && item.defaultOptionId !== null && <p className="chk-choice-source">{t('checklists.choice.preselected')}</p>}
-      <button type="button" className="btn btn--primary btn--sm" disabled={disabled || picked === null || unchanged} onClick={() => picked !== null && onAnswer(picked)}>
-        {t('checklists.act.answer')}
-      </button>
+      {item.choice === null && suggested !== undefined && (
+        <p className="chk-choice-source">{t('checklists.choice.suggested', { answer: knownKey(suggested.labelKey) ? t(suggested.labelKey) : suggested.id })}</p>
+      )}
     </div>
   );
 }
@@ -71,8 +76,12 @@ function rowsOf(payload: Record<string, unknown> | null, verb: string | null): {
   if (payload === null) return { rows: [], columns: [], totalMinor: null };
   switch (verb) {
     case 'fx_revaluation': {
-      const rows = Array.isArray(payload.positions) ? (payload.positions as Row[]) : [];
-      return { rows, columns: ['accountNumber', 'currency', 'fcAmountMinor', 'bookChfMinor', 'revaluedChfMinor', 'diffChfMinor'], totalMinor: typeof payload.totalUnrealisedMinor === 'number' ? payload.totalUnrealisedMinor : null };
+      const list = (key: string): Row[] => (Array.isArray(payload[key]) ? (payload[key] as Row[]) : []);
+      // An emptied account is worth nothing, and one nobody could value has no value to show (D330).
+      const rows: Row[] = [...list('positions'), ...list('residuals').map((r) => ({ ...r, fcAmountMinor: 0, revaluedChfMinor: 0 })), ...list('unvaluedPositions')];
+      // Nothing is booked while a rate is missing, and a sum over no valued row would read as «no difference».
+      const summed = rows.some((r) => typeof r.revaluedChfMinor === 'number') && !rows.some((r) => r.reason === 'needs_rate');
+      return { rows, columns: ['accountNumber', 'currency', 'fcAmountMinor', 'bookChfMinor', 'revaluedChfMinor', 'diffChfMinor'], totalMinor: summed && typeof payload.totalUnrealisedMinor === 'number' ? payload.totalUnrealisedMinor : null };
     }
     case 'asset_depreciation_preview': {
       const rows = Array.isArray(payload.results) ? (payload.results as Row[]) : [];
@@ -99,7 +108,7 @@ function figuresOf(payload: Record<string, unknown> | null, skip: ReadonlySet<st
   return Object.entries(payload).filter(([k, v]) => !skip.has(k) && (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean'));
 }
 
-const PREVIEW_SKIP = new Set(['ok', 'baseCurrency', 'periodEnd', 'period', 'periodStart', 'year', 'applicable', 'missingAccounts', 'proposedDraft', 'fiscalYearStart']);
+const PREVIEW_SKIP = new Set(['ok', 'baseCurrency', 'periodEnd', 'period', 'periodStart', 'year', 'applicable', 'missingAccounts', 'proposedDraft', 'fiscalYearStart', 'fingerprint']);
 
 export interface PreviewBodyProps {
   item: ItemView;
@@ -131,7 +140,10 @@ export function PreviewBody({ item, run, currency, disabled, onSeen }: PreviewBo
   }
   const { rows, columns, totalMinor } = rowsOf(p.payload, item.verb);
   const figures = rows.length === 0 ? figuresOf(p.payload, PREVIEW_SKIP) : [];
-  const cell = (key: string, v: unknown): string => {
+  const cell = (key: string, row: Row): string => {
+    const v = row[key];
+    // The one amount that is not in the company's currency carries its own.
+    if (key === 'fcAmountMinor') return typeof v === 'number' && typeof row.currency === 'string' ? formatMoney(v, row.currency) : '';
     if (isMinorKey(key)) return money(v);
     if (key === 'reversalDate' && typeof v === 'string') return formatDate(v);
     if (key === 'kind' && typeof v === 'string') return knownKey(`checklists.previewValue.${v}`) ? t(`checklists.previewValue.${v}`) : v;
@@ -146,7 +158,7 @@ export function PreviewBody({ item, run, currency, disabled, onSeen }: PreviewBo
         </p>
       )}
       {rows.length > 0 && (
-        <div className="chk-table-frame">
+        <div className="chk-table-frame chk-table-frame--stack">
           <table className="chk-table">
             <caption className="chk-sr">{item.title}</caption>
             <thead>
@@ -162,8 +174,8 @@ export function PreviewBody({ item, run, currency, disabled, onSeen }: PreviewBo
               {rows.map((r, i) => (
                 <tr key={typeof r.id === 'string' ? r.id : i}>
                   {columns.map((c) => (
-                    <td key={c} className={isMinorKey(c) ? 't-num' : undefined}>
-                      {cell(c, r[c])}
+                    <td key={c} className={isMinorKey(c) ? 't-num' : undefined} data-label={c === 'description' ? undefined : knownKey(`checklists.previewCol.${c}`) ? t(`checklists.previewCol.${c}`) : c}>
+                      {cell(c, r)}
                     </td>
                   ))}
                 </tr>
@@ -285,7 +297,7 @@ export function PostingBody({ item, run, currency, primary, perPeriod, consequen
                   <td>{s.label}</td>
                   <td>
                     {!s.filed ? (
-                      <Link className="link-inline" to="/checklisten">{t('checklists.settlement.notFiled')}</Link>
+                      <Link className="link-inline" to="/abschluss?view=checklists">{t('checklists.settlement.notFiled')}</Link>
                     ) : s.nothingToSettle ? (
                       t('checklists.settlement.nothing')
                     ) : s.settled ? (
@@ -319,6 +331,35 @@ export interface ValidationBodyProps {
 
 const FIGURE_SKIP = new Set(['months', 'locked', 'missing', 'accounts', 'assets', 'exceeding', 'flagged', 'bands', 'prior', 'adjustments', 'nonZero', 'provisionIds', 'lastSettlement', 'output', 'input', 'source', 'typedItemId', 'unfiledPeriods', 'refusedPeriods', 'mismatched']);
 
+/** The bank point: its one line in figures, or which lines are not done. Each figure in the currency of its line. */
+function BankFigures({ lines }: { lines: BankLineView[] }) {
+  const t = useT();
+  const [only] = lines;
+  const named = ['differs', 'missing', 'unclear'].map((status): [string, string[]] => [status, lines.filter((l) => l.status === status).map((l) => `${l.account} ${l.currency}`)]);
+  const difference = only !== undefined && only.booksMinor !== null && only.bankMinor !== null ? only.bankMinor - only.booksMinor : null;
+  const figures: [string, number | null][] = lines.length !== 1 || only === undefined ? [] : [['bankMinor', only.bankMinor], ['booksMinor', only.booksMinor], ['differenceMinor', difference]];
+  const shown = figures.filter((f): f is [string, number] => f[1] !== null);
+  return (
+    <>
+      {only !== undefined && shown.length > 0 && (
+        <dl className="chk-figures">
+          {shown.map(([k, minor]) => (
+            <div key={k} className="chk-figure">
+              <dt>{t(`checklists.figure.${k}`)}</dt>
+              <dd className="t-num t-money">{formatMoney(minor, only.currency)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {named.filter(([, names]) => names.length > 0).map(([status, names]) => (
+        <p key={status} className="chk-validation-list">
+          {t(`checklists.bankLine.${status}`)}: {names.join(', ')}
+        </p>
+      ))}
+    </>
+  );
+}
+
 export function ValidationBody({ item, currency, acknowledge, onRecheck }: ValidationBodyProps) {
   const t = useT();
   const money = useMoney(currency);
@@ -326,8 +367,10 @@ export function ValidationBody({ item, currency, acknowledge, onRecheck }: Valid
   if (v === null) return null;
   const word = v.result === 'pass' ? t('checklists.validationWord.pass') : v.result === 'unavailable' ? t('checklists.validationWord.unavailable') : item.severity === 'warn' ? t('checklists.validationWord.warn') : t('checklists.validationWord.fail');
   const figures = Object.entries(v.figures).filter(([k, val]) => !FIGURE_SKIP.has(k) && (typeof val === 'number' || typeof val === 'string' || typeof val === 'boolean'));
-  const lists = Object.entries(v.figures).filter(([k, val]) => ['missing', 'exceeding', 'flagged', 'nonZero', 'unfiledPeriods', 'mismatched'].includes(k) && Array.isArray(val) && (val as unknown[]).length > 0);
-  const source = typeof v.figures.source === 'string' ? v.figures.source : null;
+  const bankLines = bankLinesOf(v.figures);
+  const lists = bankLines !== null ? [] : Object.entries(v.figures).filter(([k, val]) => ['missing', 'exceeding', 'flagged', 'nonZero', 'unfiledPeriods', 'mismatched'].includes(k) && Array.isArray(val) && (val as unknown[]).length > 0);
+  // Without an account 1020 nothing was compared, so no sentence says that it was.
+  const source = typeof v.figures.source === 'string' && v.reason !== 'no_account_1020' ? v.figures.source : null;
   return (
     <div className="chk-body chk-body--validation" data-result={v.result}>
       <p className="chk-validation-word" data-result={v.result}>
@@ -349,7 +392,7 @@ export function ValidationBody({ item, currency, acknowledge, onRecheck }: Valid
           {figures.map(([k, val]) => (
             <div key={k} className="chk-figure">
               <dt>{knownKey(`checklists.figure.${k}`) ? t(`checklists.figure.${k}`) : k}</dt>
-              <dd className={isMinorKey(k) ? 't-num t-money' : undefined}>{isMinorKey(k) ? money(val) : String(val)}</dd>
+              <dd className={isMinorKey(k) ? 't-num t-money' : undefined}>{isMinorKey(k) ? money(val) : typeof val === 'string' && ISO_DAY.test(val) ? formatDate(bookDayOf(val)) : String(val)}</dd>
             </div>
           ))}
         </dl>
@@ -359,6 +402,7 @@ export function ValidationBody({ item, currency, acknowledge, onRecheck }: Valid
           {knownKey(`checklists.figure.${k}`) ? t(`checklists.figure.${k}`) : k}: {(val as unknown[]).map(String).join(', ')}
         </p>
       ))}
+      {bankLines !== null && <BankFigures lines={bankLines} />}
       <details className="chk-formula">
         <summary>{t('checklists.validation.formula')}</summary>
         <p>{knownKey(formulaKeyOf(v.key)) ? t(formulaKeyOf(v.key)) : v.explanation}</p>

@@ -1,0 +1,26 @@
+{
+  "itemVerkauf": {
+    "figures": "Zahlen zum Verkauf",
+    "sold": "Verkauft",
+    "turnover": "Umsatz",
+    "net": "ohne MWST",
+    "of": "von {amount}",
+    "margin": "Marge",
+    "left": "{n} Zeilen ohne Einstand",
+    "leftOne": "1 Zeile ohne Einstand",
+    "orders": "Offene Aufträge",
+    "period": {
+      "all": "insgesamt",
+      "months": "letzte 12 Monate",
+      "since": "seit {day}"
+    }
+  },
+  "help": {
+    "ItemVerkauf": {
+      "title": "Verkauf",
+      "body": "Was von diesem Artikel verkauft wurde und welche Aufträge noch auf Ware warten.\n\nMenge und Umsatz zählen verrechnete Rechnungen und ziehen Gutschriften ab. Die Marge rechnet mit dem Einstandspreis auf der Belegzeile; Zeilen ohne Einstandspreis zählen dafür nicht mit, und es steht dabei, wie viele das sind. Den Zeitraum stellst du in deinen Einstellungen zum Artikel ein.\n\nEin Klick auf «Offene Aufträge» zeigt, wer auf Ware wartet.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

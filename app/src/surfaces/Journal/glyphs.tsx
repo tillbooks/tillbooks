@@ -50,3 +50,13 @@ export function SplitGlyph(props: GlyphProps) {
     </svg>
   );
 }
+
+/** A turn back: a reversed booking and its reversal. The word beside it carries the meaning. */
+export function ReversalGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M3 10h11a5 5 0 0 1 0 10H8" />
+      <path d="M7 6l-4 4 4 4" />
+    </svg>
+  );
+}

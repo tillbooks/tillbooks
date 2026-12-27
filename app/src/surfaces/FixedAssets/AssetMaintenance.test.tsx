@@ -91,9 +91,9 @@ describe('AssetMaintenance, the log', () => {
     expect(await screen.findByText('Hydraulikpumpen-Dichtung ersetzt')).toBeInTheDocument();
     expect(screen.getByText('10.08.2026')).toBeInTheDocument();
     expect(screen.getByText(de.assets.maintenance.status.completed)).toBeInTheDocument();
-    // 45000 Rappen -> CHF 450.00 appears twice: the row's own cost cell and the footer roll-up total,
-    // both formatted through the shared formatMoney (K-71) so the CHF prefix and grouping are uniform.
-    expect(screen.getAllByText('CHF 450.00')).toHaveLength(2);
+    // 45000 Rappen appears twice: the row's own cost cell and the total under it. «CHF» stands once, in the column's head.
+    expect(screen.getAllByText('450.00')).toHaveLength(2);
+    expect(screen.getByRole('columnheader', { name: new RegExp(`${de.assets.maintenance.col.cost} CHF`) })).toBeInTheDocument();
   });
 
   it('shows the empty state with a create CTA when the asset has no entries', async () => {
@@ -135,6 +135,41 @@ describe('AssetMaintenance, create', () => {
 });
 
 describe('AssetMaintenance, update', () => {
+  it('clears an emptied cost, leaves out one that was empty, and reads 1\'200.50', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderSurface({ ...baseCanned(), asset_maintenance_log_update: ok({ log: LOG() }) }, 'ws_test', asked);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('row', { name: /^Eintrag Hydraulikpumpen-Dichtung ersetzt/ }));
+    await user.clear(screen.getByLabelText(de.assets.maintenance.field.costTotal));
+    await user.type(screen.getByLabelText(de.assets.maintenance.field.partsCost), "1'200.50");
+    await user.click(screen.getByText(de.assets.maintenance.save));
+    await waitFor(() => expect(asked.some((a) => a.action === 'asset_maintenance_log_update')).toBe(true));
+    const patch = asked.find((a) => a.action === 'asset_maintenance_log_update')?.input.patch as Record<string, unknown>;
+    expect(patch).toMatchObject({ costRappen: null, partsCostRappen: 120_050 });
+    expect(patch.labourCostRappen).toBeUndefined();
+  });
+
+  it('clears emptied costs for parts and labour', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderSurface({ ...baseCanned(), asset_maintenance_log_list: ok({ items: [LOG({ partsCostRappen: 20000, labourCostRappen: 25000 })], total: 1, totalCostRappen: 45000 }), asset_maintenance_log_update: ok({ log: LOG() }) }, 'ws_test', asked);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('row', { name: /^Eintrag Hydraulikpumpen-Dichtung ersetzt/ }));
+    await user.clear(screen.getByLabelText(de.assets.maintenance.field.partsCost));
+    await user.clear(screen.getByLabelText(de.assets.maintenance.field.labourCost));
+    await user.click(screen.getByText(de.assets.maintenance.save));
+    await waitFor(() => expect(asked.some((a) => a.action === 'asset_maintenance_log_update')).toBe(true));
+    expect(asked.find((a) => a.action === 'asset_maintenance_log_update')?.input.patch).toMatchObject({ partsCostRappen: null, labourCostRappen: null });
+  });
+
+  it('a cost nobody can read is said at its field, and nothing is saved', async () => {
+    renderSurface(baseCanned());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('row', { name: /^Eintrag Hydraulikpumpen-Dichtung ersetzt/ }));
+    await user.type(screen.getByLabelText(de.assets.maintenance.field.labourCost), 'zwanzig');
+    expect(screen.getByText(de.assets.maintenance.invalidCost)).toBeInTheDocument();
+    expect(screen.getByText(de.assets.maintenance.save)).toBeDisabled();
+  });
+
   it('surfaces the engine log_locked rejection in the drawer without closing it', async () => {
     const canned: Canned = { ...baseCanned(), asset_maintenance_log_update: reject('log_locked') };
     renderSurface(canned);
@@ -190,5 +225,28 @@ describe('AssetMaintenance, the permission gate', () => {
     withCapabilities({ ...baseCanned(), whoami: whoamiWith(['read_master_data']) });
     const newBtn = await screen.findByText(de.assets.maintenance.new);
     await waitFor(() => expect(newBtn).toBeDisabled());
+  });
+});
+
+describe('AssetMaintenance, the shared list', () => {
+  it('sums the rows shown, never a cancelled entry, and sorts by cost', async () => {
+    const user = userEvent.setup();
+    renderSurface({
+      ...baseCanned(),
+      asset_maintenance_log_list: ok({
+        items: [LOG({ id: 'm1', title: 'Alpha', costRappen: 45000 }), LOG({ id: 'm2', title: 'Beta', costRappen: 12000 }), LOG({ id: 'm3', title: 'Gamma', costRappen: 99000, status: 'cancelled' })],
+        total: 3,
+        totalCostRappen: 57000,
+      }),
+    });
+    await screen.findByText('Alpha');
+    expect(screen.getByText('570.00')).toBeInTheDocument();
+    const table = screen.getByRole('table', { name: de.assets.maintenance.title });
+    await user.click(within(table).getByRole('button', { name: new RegExp(`^${de.assets.maintenance.col.cost}`) }));
+    const titles = within(table).getAllByRole('rowheader').map((th) => th.textContent);
+    expect(titles).toEqual(['Beta', 'Alpha', 'Gamma']);
+    await user.type(screen.getByRole('searchbox'), 'Alpha');
+    expect(screen.getAllByText('450.00')).toHaveLength(2);
+    expect(screen.queryByText('570.00')).toBeNull();
   });
 });

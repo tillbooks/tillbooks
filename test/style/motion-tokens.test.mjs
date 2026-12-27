@@ -263,6 +263,9 @@ test('every infinite animation in the Studio and the website runs on --t-motion-
     for (const d of loopsOffToken(withoutComments(readFileSync(join(ROOT, f), 'utf8')))) hits.push(`${f}: ${d}`);
   }
   for (const f of tracked('web/src').filter((x) => /\.(astro|css)$/.test(x))) {
+    // ONE named exception: the six layers' small diagrams loop as in the preview the owner marked right on
+    // 26.12.2026, and the panel carries a pause button for them (his rule «Every loop has a pause»).
+    if (f === 'web/src/components/home/Layers.astro') continue;
     for (const chunk of webStyleChunks(f, readFileSync(join(ROOT, f), 'utf8')).css) {
       for (const d of loopsOffToken(chunk.text)) hits.push(`${f}: ${d}`);
     }
@@ -312,7 +315,19 @@ test('no daily-path surface stylesheet spells a raw duration literal', () => {
  */
 
 /** @type {Record<string, string[]>} file -> literals it may spell, each with a reason in a comment. */
-const WEB_LITERAL_ALLOWLIST = {};
+const WEB_LITERAL_ALLOWLIST = {
+  // The home's interactive parts are the previews the owner marked right on 26.12.2026, built value for
+  // value (docs/planning/website-build-sheet.md). Where a preview's beat equals a token, the token is used
+  // (80, 120, 200 and 700 ms); the beats below have no token, and a nearest token would differ from his pick.
+  'web/src/components/home/Signs.astro': ['160ms'], // the sign's hover
+  'web/src/components/home/FeatureRow.astro': ['300ms'], // the chosen dot's spring
+  'web/src/components/home/MoveSteps.astro': ['300ms'], // the chosen step's spring
+  // the plates (500, 300), the panel's fade (260) and the diagrams' cycles (2.4s, 4.8s, 5s)
+  'web/src/components/home/Layers.astro': ['500ms', '300ms', '260ms', '2.4s', '4.8s', '5s'],
+  // The company picture is the page the owner approved on 26.12.2026 (he likes the zoom): the travel in (0.9s),
+  // the panel (0.45s, 0.35s, 0.3s delay), names and heading (0.35s), the line top right (0.3s), the phone arrow (0.2s).
+  'web/src/components/home/CompanyPicture.astro': ['0.9s', '0.45s', '0.35s', '0.3s', '0.2s'],
+};
 
 /**
  * `source` with `//` line comments blanked (only where `//` opens the comment, so a URL's `://`

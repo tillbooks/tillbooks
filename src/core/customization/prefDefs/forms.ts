@@ -10,6 +10,23 @@ import type { PrefArea, PrefDef } from './types.js';
 const FORMS: PrefArea = { id: 'forms', label: { en: 'Forms', 'de-CH': 'Formulare' } };
 
 export const FORM_PREFS: readonly PrefDef[] = [
+  // D315 point 4: nothing half-typed is lost when the page changes. A third way, asking before leaving, comes with the guard that asks.
+  {
+    key: 'forms.keep_entries',
+    schema: { type: 'enum', values: ['browser', 'window'] },
+    default: 'browser',
+    scope: 'person',
+    area: FORMS,
+    label: { en: 'Entries not saved yet', 'de-CH': 'Noch nicht gespeicherte Eingaben' },
+    description: {
+      en: 'What you have typed into a form stays when you change the page.',
+      'de-CH': 'Was du in ein Formular getippt hast, bleibt beim Wechsel der Seite erhalten.',
+    },
+    valueLabels: {
+      browser: { en: 'Keep until saved', 'de-CH': 'Behalten, bis gespeichert' },
+      window: { en: 'Keep while the window is open', 'de-CH': 'Behalten, solange das Fenster offen ist' },
+    },
+  },
   {
     key: 'forms.hidden_groups',
     schema: { type: 'json', root: 'object', maxBytes: 2048 },

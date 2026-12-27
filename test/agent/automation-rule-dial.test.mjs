@@ -102,7 +102,7 @@ test('an agent repointing a HUMAN\'s enabled rule at post_entry DRAFTS; the rule
     workspaceId,
     name: 'Nachfassen',
     trigger: { event: 'contact.created' },
-    action: { tool: 'tasks_create', inputTemplate: { title: 'Begrüssen' } },
+    action: { tool: 'tasks_create', inputTemplate: { title: 'Begrüssen', assigneeUserId: 'user_x' } },
     idempotencyKey: 'h-rule',
   });
   assert.equal(rule.ok, true, JSON.stringify(rule));

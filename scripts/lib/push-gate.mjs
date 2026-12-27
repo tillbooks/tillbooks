@@ -3,15 +3,16 @@
 // No git and no filesystem in here: every input is passed in, so the rules are unit-tested in
 // `test/scripts/push-gate.test.mjs` instead of being discovered on a slow push.
 //
-// THE MODEL (D136, 23.09.2026, amending D57/D59). The whole gate used to run, blocking, on every push
-// to develop: ~6 minutes on a quiet box and 20+ when parallel sessions gated at once. Now:
+// THE MODEL (D322, 22.12.2026, amending D136):
 //  - `staging` and `main` (promotion): the FULL gate, blocking. A tree that already passed it is not
 //    run again.
-//  - `develop`, touching the ENGINE (`src/`, `bin/`, root deps and tsconfig): the FULL gate, blocking.
-//    The engine is the money path, and nothing unproven lands on it.
-//  - `develop`, anything else: a FAST lane (about 1 to 3 minutes) runs what the change can break
-//    directly, then the full gate runs in the BACKGROUND on the pushed commit and reports green or red.
-// When in doubt a path is treated as engine: the default is the strict gate.
+//  - `develop`, every change, the ENGINE included: a FAST lane runs what the change can break directly. The
+//    full gate follows once a night in a cloud session of its own (TILL_GATE_DEVELOP=before: an engine change
+//    waits for the full gate, as under D136; TILL_GATE_DEVELOP_FULL=local: the full gate runs here after a push).
+//  - A change set that cannot be computed is always FULL.
+
+import { createHash } from 'node:crypto';
+import { BRANCH_SETTING, CLOUD_RECEIPT_SETTING, PLATFORM_SETTING, SIGNED_SETTING, branchSetting, enumSetting, platformSetting, receiptMode, signedSetting } from './cloud-receipt.mjs';
 
 export const DEVELOP_REF = 'refs/heads/develop';
 export const PROMOTION_REFS = ['refs/heads/staging', 'refs/heads/main'];
@@ -75,18 +76,79 @@ export function classifyPath(path) {
   return 'other';
 }
 
+/** D322: when an engine change to develop meets the full gate. */
+export const DEVELOP_GATE_SETTING = 'TILL_GATE_DEVELOP';
+/** D322: which machine runs develop's full gate. */
+export const DEVELOP_FULL_SETTING = 'TILL_GATE_DEVELOP_FULL';
+
 /**
- * The lane for one push. `null` paths (the change set could not be computed) is always `full`.
+ * D322 (owner, 22.12.2026): land first, gate after. `after` (default): an engine change to develop takes the fast lane
+ * like every other change. `before`: it waits for the full gate, as under D136. An unknown value reads as `before`.
+ * @param {Record<string, string | undefined>} env
+ */
+export function developGate(env) {
+  return enumSetting(env, DEVELOP_GATE_SETTING, { values: /** @type {const} */ (['after', 'before']), fallback: 'after', closed: 'before' });
+}
+
+/**
+ * D322: `cloud` (default): this machine never runs the long suite for develop. The nightly cloud session does, and the
+ * background job here only takes over its receipt. `local`: the background job runs the full gate here after a push, as
+ * before. An unknown value reads as `local`.
+ * @param {Record<string, string | undefined>} env
+ */
+export function developFull(env) {
+  return enumSetting(env, DEVELOP_FULL_SETTING, { values: /** @type {const} */ (['cloud', 'local']), fallback: 'cloud', closed: 'local' });
+}
+
+/**
+ * D322 (critic r1, M3): why this machine would refuse every nightly receipt, or null when one can count. Where it would,
+ * waiting for the night waits for ever, so the full gate runs here instead. The night runs on Linux and can push its
+ * receipt only as a branch.
+ * @param {Record<string, string | undefined>} env @param {string} platform `process.platform`
+ */
+export function nightRefusedBy(env, platform) {
+  if (receiptMode(env) !== 'accept') return `${CLOUD_RECEIPT_SETTING}=ignore`;
+  if (branchSetting(env).value !== 'accept') return `${BRANCH_SETTING}=ignore`;
+  if (signedSetting(env).value !== 'off') return `${SIGNED_SETTING}=on`;
+  if (platformSetting(env).value === 'same' && platform !== 'linux') return `${PLATFORM_SETTING}=same`;
+  return null;
+}
+
+/**
+ * Whether develop's full gate is the night's (true) or this machine's.
+ * @param {Record<string, string | undefined>} env @param {string} platform
+ */
+export function gatedByNight(env, platform) {
+  return developFull(env).value === 'cloud' && nightRefusedBy(env, platform) === null;
+}
+
+/**
+ * The lane for one push. `null` paths (the change set could not be computed) is always `full`, and so is every push to
+ * staging and main.
  * @param {string[] | null} paths
  * @param {string} remoteRef
+ * @param {Record<string, string | undefined>} [env]
  * @returns {'none' | 'fast' | 'full'}
  */
-export function planLane(paths, remoteRef) {
+export function planLane(paths, remoteRef, env = {}) {
   if (paths === null) return 'full';
   if (paths.length === 0) return 'none';
   if (remoteRef !== DEVELOP_REF) return 'full';
-  if (paths.some((p) => classifyPath(p) === 'engine')) return 'full';
+  if (developGate(env).value === 'before' && paths.some((p) => classifyPath(p) === 'engine')) return 'full';
   return 'fast';
+}
+
+/**
+ * D322: the develop commits whose tree has a receipt, newest first, so a nightly receipt counts although later pushes
+ * moved the tip on. The caller reads them in order until one is accepted (critic r1, L1). `commits`: newest first, only
+ * those that contain develop-green.
+ * @param {Array<{ sha: string, tree: string }>} commits
+ * @param {Array<{ tree: string, carrier: 'tag' | 'branch' }>} receipts
+ * @param {boolean} branches whether receipt branches count (TILL_GATE_CLOUD_RECEIPT_BRANCH=accept)
+ */
+export function commitsWithReceipt(commits, receipts, branches) {
+  const trees = new Set(receipts.filter((r) => r.carrier === 'tag' || branches).map((r) => r.tree));
+  return commits.filter((c) => trees.has(c.tree));
 }
 
 /**
@@ -105,18 +167,85 @@ export function canInheritGreen(paths, env) {
   return paths.every((p) => classifyPath(p) === 'docs');
 }
 
+/** The lock label of the background full gate (D279 preemption keys on it). */
+export const BACKGROUND_LABEL = 'background full gate';
+
 /**
- * D245: the background full gate's test tunables. Nobody waits on it, so it runs patiently: a 10-minute
- * per-file timeout, two files at a time and a 40-minute wall, unless the pusher's environment sets its own.
+ * D279 (17.12.2026): whether a gate waiting for the lock stops the holder. Only a blocking push to develop stops only
+ * the BACKGROUND gate: nobody waits on that one, and the push queues its own background run for the newer tip, which
+ * contains the older commit, so nothing goes untested for long. Before this a push could wait out a whole background
+ * run (up to 40 minutes) for a verdict the next run replaces anyway. A hand-run `npm run gate` and a promotion never
+ * preempt (they queue no new background run). Setting: `TILL_GATE_PREEMPT=0` turns it off.
+ * @param {{ label?: string } | null} owner the lock holder
+ * @param {boolean} waiterQueuesBackground the waiter is a push to develop that will queue a background run
+ * @param {Record<string, string | undefined>} env
+ */
+export function preemptsHolder(owner, waiterQueuesBackground, env) {
+  if (env.TILL_GATE_PREEMPT === '0') return false;
+  return waiterQueuesBackground && owner?.label === BACKGROUND_LABEL;
+}
+
+/**
+ * D279 (17.12.2026): the trees that passed the FULL gate and the website build, newest first, each once. `cacheText`
+ * is the green cache (`<tree> <kind> <iso>` per line, oldest first).
+ * @param {string} cacheText
+ * @param {number} [limit]
+ */
+export function fullGreenTrees(cacheText, limit = 30) {
+  /** @type {Map<string, Set<string>>} */
+  const kinds = new Map();
+  /** @type {string[]} */
+  const order = [];
+  for (const line of cacheText.split('\n')) {
+    const [tree, kind] = line.split(' ');
+    if (!tree || !kind) continue;
+    if (!kinds.has(tree)) kinds.set(tree, new Set());
+    kinds.get(tree)?.add(kind);
+    order.push(tree);
+  }
+  /** @type {string[]} */
+  const out = [];
+  for (let i = order.length - 1; i >= 0 && out.length < limit; i -= 1) {
+    const tree = order[i];
+    if (out.includes(tree)) continue;
+    if (satisfiedByCache('full', kinds.get(tree) ?? new Set())) out.push(tree);
+  }
+  return out;
+}
+
+/**
+ * D279: a push to develop that would need the full gate needs only the fast lane when its tree differs from a tree
+ * that already passed the full gate in DOCUMENTATION alone. The common case: a branch that passed is rebased onto a
+ * develop that moved by other sessions' docs commits, and used to pay a second full gate (about 40 minutes) for
+ * code that already passed. The fast lane still runs the convention suites over those docs paths. Same switch as
+ * D245: `TILL_GATE_DOCS_INHERIT=0` turns it off.
+ * @param {Array<{ tree: string, paths: string[] | null }>} deltas each green tree and the paths that differ from the pushed tree
+ * @param {Record<string, string | undefined>} env
+ * @returns {{ tree: string, paths: string[] } | null}
+ */
+export function docsOnlyFromGreen(deltas, env) {
+  for (const { tree, paths } of deltas) {
+    if (paths && paths.length > 0 && canInheritGreen(paths, env)) return { tree, paths };
+  }
+  return null;
+}
+
+/**
+ * D245, amended by D279 (17.12.2026): the background gate passes on only the test limits the pusher set itself. It
+ * used to force its own (a 10-minute per-test timeout, two files at a time, a 40-minute wall), and the 40-minute wall
+ * was exactly what killed healthy full runs under load. The patient defaults now live in
+ * `scripts/lib/test-limits.mjs`, the same for every gate, and the runner stops a run only when it goes silent.
  * @param {Record<string, string | undefined>} env
  * @returns {Record<string, string>}
  */
 export function backgroundTestEnv(env) {
-  return {
-    TILL_TEST_TIMEOUT_MS: env.TILL_TEST_TIMEOUT_MS ?? '600000',
-    TILL_TEST_CONCURRENCY: env.TILL_TEST_CONCURRENCY ?? '2',
-    TILL_TEST_WALL_MS: env.TILL_TEST_WALL_MS ?? '2400000',
-  };
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const key of ['TILL_TEST_TIMEOUT_MS', 'TILL_TEST_CONCURRENCY', 'TILL_TEST_WALL_MS', 'TILL_TEST_IDLE_MS']) {
+    const value = env[key];
+    if (value !== undefined && value !== '') out[key] = value;
+  }
+  return out;
 }
 
 /** The full gate's default Node heap in MB. See `gateHeapEnv`. */
@@ -171,6 +300,44 @@ export function fastPhases(paths) {
 }
 
 /**
+ * D322: the needles of an engine module or a test file. The generic ones (`'src'`, `'core'`, `'test'`) took about 310
+ * suites for any engine file and 440 for any test file, and still missed the suites that import the module, because
+ * those name its build (`dist/core/banking/camt.js`). So: the module as the source and as the build spell it, and for a
+ * test file its own path. Null for every other path.
+ * @param {string} path
+ */
+function aimedNeedles(path) {
+  if (path.startsWith('test/')) return [path, `/${path.split('/').pop() ?? ''}`];
+  if (!path.startsWith('src/')) return null;
+  const module = path.slice('src/'.length).replace(/\.ts$/, '');
+  return [path, `dist/${module}.js`, `/${module}.js`, `'${module}`, `/${module.split('/').pop() ?? ''}.ts`];
+}
+
+/**
+ * Areas whose suites live under another name (critic r1, M5).
+ * @type {Record<string, string[]>}
+ */
+const AREA_SUITES = { group: ['konzern'], intercompany: ['konzern'], store: ['core', 'upgrade'], secrets: ['access', 'instance'] };
+
+/**
+ * D322: the suites of the area an engine module belongs to: `src/core/banking/camt.ts` -> `test/banking/`,
+ * `src/api/rest.ts` -> `test/api/`. A directory that does not exist picks nothing.
+ * @param {string[]} paths
+ */
+export function areaDirs(paths) {
+  /** @type {Set<string>} */
+  const dirs = new Set();
+  for (const path of paths) {
+    const parts = path.split('/');
+    if (parts[0] !== 'src') continue;
+    const area = parts[1] === 'core' ? parts[2] : parts[1];
+    if (!area || parts.length <= (parts[1] === 'core' ? 3 : 2)) continue;
+    for (const name of AREA_SUITES[area] ?? [area]) dirs.add(`test/${name}/`);
+  }
+  return [...dirs];
+}
+
+/**
  * Strings that give away a test reading one of the changed paths: every directory prefix
  * (`docs/`, `docs/planning/`), every segment as a quoted word (`'docs'`, which catches
  * `join(ROOT, 'docs', 'planning')`), and the file name itself.
@@ -180,6 +347,11 @@ export function needlesFor(paths) {
   /** @type {Set<string>} */
   const needles = new Set();
   for (const path of paths) {
+    const aimed = aimedNeedles(path);
+    if (aimed) {
+      for (const needle of aimed) needles.add(needle);
+      continue;
+    }
     const segments = path.split('/');
     const base = segments.pop() ?? '';
     let prefix = '';
@@ -213,14 +385,15 @@ export function referencesAny(source, needles) {
 
 /**
  * The node suites the fast lane runs: every convention suite, `test/web/` when the site changed,
- * every changed suite itself, and any other suite whose code references a changed path.
+ * the suites of a changed engine module's area (D322), every changed suite itself, and any other suite whose code
+ * references a changed path.
  * @param {string[]} paths
  * @param {string[]} testFiles
  * @param {(file: string) => string} readSource
  */
 export function selectTests(paths, testFiles, readSource) {
   const needles = needlesFor(paths);
-  const dirs = fastPhases(paths).web ? [...CONVENTION_DIRS, 'test/web/'] : CONVENTION_DIRS;
+  const dirs = [...CONVENTION_DIRS, ...areaDirs(paths), ...(fastPhases(paths).web ? ['test/web/'] : [])];
   const changed = new Set(paths);
   return testFiles.filter(
     (file) =>
@@ -229,15 +402,25 @@ export function selectTests(paths, testFiles, readSource) {
 }
 
 /**
+ * The cache kind of a passed fast lane. The lane runs what the CHANGE can reach, so its pass holds for this tree and this
+ * change set only: a docs-only pass must not clear an engine change that ends on the same tree (critic r1, M4).
+ * @param {string[]} paths
+ */
+export function fastKind(paths) {
+  return `fast@${createHash('sha256').update([...new Set(paths)].sort().join('\0')).digest('hex').slice(0, 16)}`;
+}
+
+/**
  * Whether a tree's green records already cover a lane. `gate` is `npm run gate`; `web` is the website
- * build plus check:aeo; `fast` is a passed fast lane. The full gate and the website build together
+ * build plus check:aeo; `fast@<change set>` is a passed fast lane (`fastKind`). The full gate and the website build together
  * cover everything the fast lane checks.
  * @param {'fast' | 'full'} lane
  * @param {Set<string>} kinds
+ * @param {string[]} [paths] what the fast lane would check
  */
-export function satisfiedByCache(lane, kinds) {
+export function satisfiedByCache(lane, kinds, paths = []) {
   const full = kinds.has('gate') && kinds.has('web');
-  return lane === 'full' ? full : full || kinds.has('fast');
+  return lane === 'full' ? full : full || kinds.has(fastKind(paths));
 }
 
 // ---- The background verdict and how it is reported. ----------------------------------------------

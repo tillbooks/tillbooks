@@ -14,6 +14,7 @@ import { act, render, screen, waitFor, fireEvent, within } from '@testing-librar
 import { axe } from 'jest-axe';
 import { MemoryRouter } from 'react-router-dom';
 
+import { recordRouteOf } from './vorschlagView';
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
 import { I18nProvider } from '../../i18n';
@@ -22,6 +23,8 @@ import { CapabilitiesContext, ALLOW_ALL, type Capabilities } from '../../lib/cap
 import { ATTENTION_CHANGED_EVENT } from '../Attention/attentionSummary';
 import { Agent } from './index';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
+// The engine's own words, held to it by `test/payments/studio-duplicate-fixture.test.mjs`.
+import twice from '../Payments/duplicate-payment.fixture.json';
 
 type Handler = (input: Record<string, unknown>) => RestResponse;
 type Canned = Record<string, RestResponse | Handler>;
@@ -186,6 +189,88 @@ describe('the list (D197 point 1)', () => {
     expect(within(detail).getByText('buchen')).toBeInTheDocument();
     expect(screen.queryByText(/suggest/)).toBeNull();
   });
+
+  it('a put-back of an item field says the item, the field, the value now and the value to come, never its ids', async () => {
+    const itemRestore = { itemName: 'Hobelbank Buche', field: 'defaultUnitPriceMinor', current: 41000, value: 39000, currency: 'EUR', alsoChanged: ['currency'] };
+    const back = { ...POST, actionId: 'r1', dialCapability: 'catalog', actionTool: 'item_history_restore', payload: { itemId: 'item_7', entryId: 'ih_1', confirmChanged: 'ih_9', idempotencyKey: 'k' }, itemRestore };
+    renderAgent({ list_drafted_actions: listOf(back) });
+    await screen.findByText('Hobelbank Buche');
+    expect(row('r1')).toHaveTextContent(/Verkaufspreis: EUR.410\.00 → EUR.390\.00/);
+    const detail = await select('Hobelbank Buche');
+    expect(within(detail).getByText('Artikelfeld zurücksetzen')).toBeInTheDocument();
+    expect(within(detail).getByText('Verkaufspreis jetzt').nextElementSibling).toHaveTextContent('410.00');
+    expect(within(detail).getByText('Zurück auf').nextElementSibling).toHaveTextContent('390.00');
+    expect(within(detail).getByText('Seither anders').nextElementSibling).toHaveTextContent('Währung');
+    expect(detail.textContent).not.toMatch(/ih_|item_7|history/);
+  });
+
+  it('a put-back of a reorder point says the unit it counts in', async () => {
+    const itemRestore = { itemName: 'Hobelbank Buche', field: 'reorderPointQty', current: 60, value: 50, unit: 'kg', alsoChanged: [] };
+    renderAgent({ list_drafted_actions: listOf({ ...POST, actionId: 'r2', dialCapability: 'catalog', actionTool: 'item_history_restore', payload: { itemId: 'item_7', entryId: 'ih_1', idempotencyKey: 'k' }, itemRestore }) });
+    await screen.findByText('Hobelbank Buche');
+    expect(row('r2')).toHaveTextContent(/60\skg → 50\skg/);
+  });
+
+  it('the release of a held lot says the lot, its item and the status in words, never an id or a code', async () => {
+    const free = { ...POST, actionId: 'l1', dialCapability: 'stock', actionTool: 'lot_set_status', payload: { lotId: 'lot_9', status: 'open', idempotencyKey: 'k' }, payloadLabels: { lotId: 'L-2026-03 · Holzleim' }, trackedStatus: { kind: 'lot', current: 'held', value: 'open' } };
+    renderAgent({ list_drafted_actions: listOf(free) });
+    const detail = await select('L-2026-03 · Holzleim');
+    expect(within(detail).getByText('Status einer Charge ändern')).toBeInTheDocument();
+    expect(within(detail).getByText('Bisher').nextElementSibling).toHaveTextContent('Gesperrt');
+    expect(within(detail).getByText('Neu').nextElementSibling).toHaveTextContent('Offen');
+    expect(within(detail).queryByText('Status')).toBeNull();
+    expect(screen.getAllByText('Gesperrt → Offen').length).toBeGreaterThan(0);
+    expect(detail.textContent).not.toMatch(/lot_|\bopen\b/);
+    expect(recordRouteOf(free)).toBe('/lot-serial-tracking');
+  });
+
+  it('a change of an own field says which field, on what, and what changes, never its id', async () => {
+    const before = { labelI18n: { 'de-CH': 'Kundengruppe', en: 'Kundengruppe' }, type: 'select', options: ['Gross', 'Klein'], required: false, defaultValue: null, sort: 0, archived: false, draft: false };
+    const fieldChange = { entityKind: 'contact', before, after: { ...before, labelI18n: { 'de-CH': 'Segment', en: 'Segment' }, options: ['Klein'], required: true } };
+    const change = { ...POST, actionId: 'f1', dialCapability: 'customize', actionTool: 'update_field', payload: { fieldDefId: 'cfd_9', labelI18n: { 'de-CH': 'Segment' }, dropOptions: ['Gross'], required: true, idempotencyKey: 'k' }, fieldChange };
+    renderAgent({ list_drafted_actions: listOf(change) });
+    const detail = await select('Kundengruppe');
+    expect(within(detail).getByText('Feld ändern')).toBeInTheDocument();
+    expect(within(detail).getByText('Gilt für').nextElementSibling).toHaveTextContent('Kontakte');
+    expect(within(detail).getByText('Neu').nextElementSibling).toHaveTextContent('«Kundengruppe» heisst jetzt «Segment», Jetzt Pflicht, Nicht mehr angeboten: Gross');
+    expect(detail.textContent).not.toMatch(/cfd_|field def/i);
+    expect(recordRouteOf(change)).toBe('/customization');
+  });
+
+  it('an own field that comes back or is new is named too', async () => {
+    const old = { labelI18n: { 'de-CH': 'Faxkunde', en: 'Faxkunde' }, type: 'bool', options: null, required: false, defaultValue: null, sort: 0, archived: true, draft: false };
+    const back = { ...POST, actionId: 'f2', dialCapability: 'customize', actionTool: 'restore_field', payload: { fieldDefId: 'cfd_8', idempotencyKey: 'k' }, fieldChange: { entityKind: 'contact', before: old, after: { ...old, archived: false } } };
+    const made = { ...POST, actionId: 'f3', dialCapability: 'customize', actionTool: 'define_field', payload: { entityKind: 'contact', labelI18n: { 'de-CH': 'Messe' }, type: 'select', options: ['Halle 1'], idempotencyKey: 'k' }, fieldChange: { entityKind: 'contact', before: null, after: { ...old, labelI18n: { 'de-CH': 'Messe', en: 'Messe' }, type: 'select', options: ['Halle 1'], archived: false } } };
+    renderAgent({ list_drafted_actions: listOf(back, made) });
+    await screen.findByText('Faxkunde');
+    expect(row('f2')).toHaveTextContent('Feld wieder einblenden');
+    expect(row('f3')).toHaveTextContent('Auswahl, Halle 1');
+    expect(within(await select('Messe')).getByText('Feld anlegen')).toBeInTheDocument();
+  });
+
+  it('a proposal to delete a backup names it and says when it is the last one, never its id', async () => {
+    const del = { ...POST, actionId: 'd1', dialCapability: 'erase', actionTool: 'delete_backup', payload: { backupId: 'backup_9', idempotencyKey: 'k' }, backup: { kind: 'backup', createdAt: '2026-12-02T16:40:00.000Z', status: 'complete', restorable: true, lastWayBack: true } };
+    renderAgent({ list_drafted_actions: listOf(del) });
+    const detail = await select('Sicherung 02.12.2026, 17:40');
+    expect(within(detail).getByText('Es ist die letzte Sicherung, die sich hier noch zurückspielen lässt.')).toBeInTheDocument();
+    expect(within(detail).getByText(/lässt sich nicht rückgängig machen/)).toBeInTheDocument();
+    expect(detail.textContent).not.toMatch(/backup_/);
+  });
+
+  it('a later last day of a lot reads as a date, an emptied one as none', async () => {
+    const later = { ...POST, actionId: 'l2', dialCapability: 'stock', actionTool: 'lot_update', payload: { lotId: 'lot_9', patch: { expiryDate: null, notes: null, supplierReference: null }, idempotencyKey: 'k' }, payloadLabels: { lotId: 'L-2026-03 · Holzleim' } };
+    renderAgent({ list_drafted_actions: listOf(later) });
+    const detail = await select('L-2026-03 · Holzleim');
+    expect(within(detail).getByText('Ablaufdatum').nextElementSibling).toHaveTextContent('keines');
+    // Approving wipes these too, so the card says it.
+    expect(within(detail).getByText('Notiz').nextElementSibling).toHaveTextContent('leer');
+    expect(within(detail).getByText('Referenz des Lieferanten').nextElementSibling).toHaveTextContent('leer');
+  });
+
+  it('a changed put-back leads to the item, never to the journal', () => {
+    expect(recordRouteOf({ actionTool: 'item_history_restore', payload: { itemId: 'item_7', entryId: 'ih_1' } })).toBe('/items/item_7');
+    expect(recordRouteOf({ actionTool: 'reverse_entry', payload: { entryId: 'e1' } })).toBe('/journal?entry=e1');
+  });
 });
 
 describe('the decision, icons only (D197 point 2)', () => {
@@ -328,6 +413,22 @@ describe('a supplier IBAN change (the fresh-eyes judge)', () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     // Never offered as a standing grant either.
     expect(screen.queryByRole('menuitem', { name: 'Freigeben und dem Agenten künftig erlauben' })).toBeNull();
+  });
+});
+
+describe('a refused approval says what to do', () => {
+  it('names the stock valuations to reverse first, newest first', async () => {
+    renderAgent({
+      list_drafted_actions: listOf(OUT, IN),
+      approve_drafted_action: () => ({
+        status: 409,
+        body: { ok: false, error: 'later_run_booked', asOf: '2026-03-31', runsToReverse: [{ runId: 'r9', asOf: '2026-05-31' }, { runId: 'r8', asOf: '2026-04-30' }] },
+      }),
+      ...ACCOUNTS,
+    });
+    const detail = await select('Velowerkstatt Beispiel GmbH');
+    fireEvent.click(within(detail).getByRole('button', { name: 'Freigeben' }));
+    expect(await screen.findByText(/in dieser Reihenfolge: 31\.05\.2026, 30\.04\.2026\./)).toBeInTheDocument();
   });
 });
 
@@ -578,6 +679,36 @@ describe('after a decision (the fresh-eyes judge)', () => {
   });
 });
 
+describe('US-A14.25: a proposed refund beyond the credit', () => {
+  it('a missing reason is said in words, with the way on', async () => {
+    renderAgent({
+      list_drafted_actions: listOf(POST),
+      approve_drafted_action: () => ({ status: 422, body: { ok: false, error: 'needs_reason', field: 'refundReason', reason: 'refund_over_credit' } }),
+    });
+    const detail = await select('Briefmarken bar');
+    fireEvent.click(within(detail).getByRole('button', { name: 'Freigeben' }));
+    expect(await screen.findByText(/der Vorschlag nennt keinen Grund/)).toBeInTheDocument();
+  });
+});
+
+describe('US-A14.29: a proposed payment that looks typed twice', () => {
+  it('is said before the approval, and a refusal names the one that came in since', async () => {
+    let warnings: unknown = twice.one.warnings;
+    renderAgent({
+      list_drafted_actions: () => listOf({ ...POST, warnings }),
+      approve_drafted_action: () => {
+        warnings = twice.two.warnings;
+        return { status: 422, body: twice.approval };
+      },
+    });
+    const detail = await select('Briefmarken bar');
+    expect(within(detail).getByText('Vielleicht doppelt: Für diesen Kunden sind schon CHF 500.00 gebucht, am 01.12.2026.')).toBeInTheDocument();
+    fireEvent.click(within(detail).getByRole('button', { name: 'Freigeben' }));
+    expect(await screen.findByText(/am 02\.12\.2026 \(Schalter\), 01\.12\.2026\. Der Grund im Vorschlag gilt nicht für alle\./)).toBeInTheDocument();
+    expect(await within(detail).findByText('Vielleicht doppelt: Für diesen Kunden sind schon CHF 500.00 gebucht, am 02.12.2026 (Schalter), 01.12.2026.')).toBeInTheDocument();
+  });
+});
+
 describe('N02 R1: a receipt that is already booked', () => {
   const holder = { entityKind: 'journal_entry', entityId: 'je_7', reservedBy: null };
   const withHolder = { ...POST, receiptHolders: [holder] };
@@ -694,5 +825,34 @@ describe('the judge round (D197 fix round)', () => {
     expect(row('b1')).toBeNull();
     // The refused row stays with its reason; once changed it is no longer batchable, so its box leaves.
     expect(row('b2').querySelector('input[type="checkbox"]')).toBeNull();
+  });
+});
+
+describe('US-A18.13: an approval whose payment file does not come along', () => {
+  const CASES: [Record<string, unknown>, RegExp][] = [
+    [{ fileRefused: { ok: false, error: 'already_paid' } }, /schon bezahlt/],
+    [{ fileRefused: { ok: false, error: 'batch_discarded' } }, /verworfen/],
+    [{ fileRefused: { ok: false, error: 'vendor_on_hold' } }, /gesperrt/],
+    [{ fileRefused: { ok: false, error: 'entry_reversed' } }, /Die Buchung dieser Zahlung ist storniert/],
+    [{ fileRefused: { ok: false, error: 'payment_reversed' } }, /Spesenzahlung darin ist storniert/],
+    [{ fileRefused: { ok: false, error: 'not_found' } }, /wird nicht noch einmal ausgegeben/],
+  ];
+  it.each(CASES)('%j says why, and never to try again', async (answer, reason) => {
+    renderAgent({ list_drafted_actions: () => listOf(OUT, IN, POST), approve_drafted_action: () => ok({ status: 'executed', ...answer }) });
+    await screen.findByText('Kundin Muster AG');
+    const detail = await select('Kundin Muster AG');
+    fireEvent.click(within(detail).getByRole('button', { name: 'Freigeben' }));
+    expect((await screen.findByText(reason)).textContent).toMatch(/^Abgeschlossen/);
+    expect(screen.queryByText(/versuche es erneut/)).toBeNull();
+    expect(screen.queryByText('Freigegeben: Kundin Muster AG')).toBeNull();
+  });
+
+  it('an answer withheld for another reason speaks of no payment file', async () => {
+    renderAgent({ list_drafted_actions: () => listOf(OUT, IN, POST), approve_drafted_action: () => ok({ status: 'executed', resultWithheld: 'hr.payroll' }) });
+    await screen.findByText('Kundin Muster AG');
+    const detail = await select('Kundin Muster AG');
+    fireEvent.click(within(detail).getByRole('button', { name: 'Freigeben' }));
+    expect(await screen.findByText('Freigegeben: Kundin Muster AG')).toBeInTheDocument();
+    expect(screen.queryByText(/Zahlungsdatei/)).toBeNull();
   });
 });

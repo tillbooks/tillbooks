@@ -153,7 +153,7 @@ test('D171: post is required, an unknown id and another tenant see not_found', (
   assert.equal(foreign.wageJournalPostId, p.wageJournalPostId);
   assert.equal(foreign.entryId, undefined, 'the foreign call never got as far as the ledger');
   assert.deepEqual(counts(t.store, t.workspaceId), before);
-  assert.equal(CAPABILITY_FOR_ACTION.wage_journal_reverse, 'post');
+  assert.deepEqual(CAPABILITY_FOR_ACTION.wage_journal_reverse, ['post', 'cancel_bookings']);
 });
 
 test('D171 ownership: raw reverse_entry on a wage journal entry refuses owned_by wage_journal_reverse, and so does its mirror', () => {

@@ -1,18 +1,15 @@
 {
   "customization": {
-    "lede": "What these books record beyond what TILL ships with: your own fields on any record, and the views your team shares.",
     "noWorkspaceHint": "Pick a workspace first, then you can see its own fields and views.",
-    "entityKind": "Record",
+    "entityKind": "Applies to",
     "cancel": "Cancel",
-    "tab": {
-      "title": "Customization"
-    },
     "entity": {
       "contact": "Contacts",
       "item": "Items",
       "bank_account": "Bank accounts",
       "account": "Accounts",
       "cost_center": "Cost centres",
+      "checklist_run_item": "Checklist steps",
       "document": "Documents",
       "payment": "Payments",
       "journal_entry": "Journal entries",
@@ -23,6 +20,7 @@
       "reconciliation_match": "Payment matching",
       "bank_txn": "Bank transactions",
       "payment_batch": "Payment runs",
+      "payable_item": "Bills to pay",
       "workspace": "Client workspace",
       "entry_review": "Entry reviews",
       "migration_map_template": "Mapping templates",
@@ -79,28 +77,33 @@
       "goods_receipt": "Goods receipts",
       "implementation_project": "Implementation projects",
       "implementation_task": "Implementation tasks",
-      "implementation_signoff": "Implementation sign-offs"
+      "implementation_signoff": "Implementation sign-offs",
+      "vat_period": "VAT periods"
+    },
+    "record": {
+      "required": "Required",
+      "empty": "empty",
+      "missing": "missing",
+      "changed": "\"{name}\" changed",
+      "oneMissing": "\"{name}\" is missing",
+      "someMissing": "{n} required fields are missing",
+      "fill": "Please fill in.",
+      "notNumber": "Enter a number, for example 12.5",
+      "notAmount": "Enter an amount, for example 120.50",
+      "choose": "Choose"
     },
     "fields": {
       "title": "Custom fields",
-      "colLabel": "Label",
-      "create": "Define field",
+      "colLabel": "Name",
+      "create": "New field",
       "save": "Save",
-      "saved": "Field saved.",
       "confirm": "Release",
-      "confirmed": "Field released.",
       "archive": "Archive",
-      "archived": "Field archived. The values already recorded are kept.",
-      "archivedTitle": "Archived fields ({n})",
-      "archivedHint": "These fields are no longer offered for entry. Anything already recorded stays readable and is never deleted.",
-      "empty": "No custom fields yet for {entity}.",
+      "empty": "No custom field on {on} yet.",
+      "emptyKind": "{kind}: no custom field yet.",
       "key": "Key",
-      "labelDe": "Label (German)",
-      "labelEn": "Label (English)",
+      "labelEn": "English name",
       "typeLabel": "Type",
-      "options": "Choices, comma separated",
-      "preview": "How the field looks on the record",
-      "draft_banner": "Draft, awaiting release",
       "type": {
         "text": "Text",
         "number": "Number",
@@ -109,10 +112,24 @@
         "bool": "Yes/No",
         "select": "Choice",
         "multiselect": "Multiple choice",
-        "contact_ref": "Contact reference",
-        "entity_ref": "Record reference"
+        "contact_ref": "Contact",
+        "entity_ref": "Reference"
       },
-      "discard": "Discard"
+      "discard": "Discard",
+      "retiredOption": "no longer available",
+      "noOption": "Not specified",
+      "add": "Create",
+      "english": "English",
+      "required": "Required",
+      "yes": "Yes",
+      "no": "No",
+      "restore": "Restore",
+      "open": "Open",
+      "archivedMark": "Archived",
+      "showArchived": "Show archived ({n})",
+      "hideArchived": "Hide archived",
+      "export": "Export as a table",
+      "more": "More"
     },
     "views": {
       "title": "Saved views",
@@ -125,16 +142,13 @@
       "deleted": "View deleted.",
       "empty": "No saved views yet."
     },
-    "warn": {
-      "referenced": "Field archived. It is still used in {n} view(s)."
-    },
     "error": {
       "invalid_key": "A key starts with a lowercase letter and holds only lowercase letters, digits and underscores.",
       "key_too_long": "This key is too long.",
-      "reserved_key": "This name is already a column on this record and cannot be overridden.",
+      "reserved_key": "This name is already a column here and cannot be overridden.",
       "invalid_type": "There is no such field type.",
-      "invalid_label": "Please fill in both labels.",
-      "label_too_long": "This label is too long.",
+      "invalid_label": "The name is missing.",
+      "label_too_long": "This name is too long.",
       "options_required": "A choice field needs at least one value.",
       "options_not_allowed": "This field type has no choices.",
       "too_many_options": "Too many choices.",
@@ -142,9 +156,9 @@
       "invalid_options": "A choice is empty.",
       "invalid_default": "The default does not match the field type.",
       "type_immutable": "This field already holds values, so its type can no longer change.",
-      "too_many_fields": "This record already has a great many fields defined.",
-      "unknown_entity_kind": "TILL does not know this record.",
-      "entity_not_found": "There is no such record in this workspace.",
+      "too_many_fields": "A great many fields are already defined here.",
+      "unknown_entity_kind": "TILL has no custom fields for this.",
+      "entity_not_found": "The entry this field points to does not exist in this company.",
       "field_archived": "This field is archived and takes no more values.",
       "field_draft": "This field is still a draft and has to be released first.",
       "invalid_value": "This value does not match the field type.",
@@ -157,17 +171,156 @@
       "invalid_filters": "This view's filter is not valid.",
       "invalid_sort": "This view's sort order is not valid.",
       "view_too_large": "This view is too large.",
-      "view_kind_mismatch": "This view belongs to a different record.",
+      "view_kind_mismatch": "This view belongs to another list.",
       "not_owner": "This view belongs to someone else.",
       "not_found": "That no longer exists.",
-      "permission_denied": "You do not have permission for that."
+      "permission_denied": "You do not have permission for that.",
+      "field_key_taken": "This key is taken already.",
+      "field_name_taken": "A field with this name already exists.",
+      "field_name_builtin": "TILL already has this field here.",
+      "type_not_allowed_for_kind": "This type is not available here."
     },
-    "rowActions": "Actions for {name}"
+    "rowActions": "Actions for {name}",
+    "noRight": "You do not have the right to see custom fields.",
+    "name": {
+      "missing": "The name is still missing.",
+      "new": "Field name",
+      "long": "Too long: 200 characters at most.",
+      "shipped": "TILL already has “{name}” here.",
+      "taken": "“{name}” already exists.",
+      "archived": "“{name}” is archived."
+    },
+    "values": {
+      "missing": "At least one value is still missing.",
+      "title": "Values",
+      "typed": "Values, separated by commas",
+      "add": "Add a value",
+      "filled": "Filled in",
+      "records": "Entries",
+      "of": "{n} of {all}",
+      "empty": "{n} still empty",
+      "recorded": "{n} values recorded",
+      "recordedOne": "1 value recorded",
+      "remove": "Remove “{value}”",
+      "offer": "Offer “{value}” again",
+      "unused": "not used anywhere",
+      "stays": "stays on {n} entries",
+      "retired": "no longer offered"
+    },
+    "draft": {
+      "mark": "Proposal",
+      "says": "From the agent. Nobody else sees it until it is released."
+    },
+    "pending": {
+      "mark": "Changed",
+      "aria": "Changes",
+      "one": "1 change",
+      "many": "{n} changes"
+    },
+    "search": {
+      "label": "Search fields",
+      "optional": "Not required",
+      "unused": "Unused"
+    },
+    "further": {
+      "word": "More",
+      "label": "More kinds of entry",
+      "search": "Search kinds of entry",
+      "none": "Nothing found."
+    },
+    "group": {
+      "sales": "Sales",
+      "purchasing": "Purchasing",
+      "stock": "Stock",
+      "projects": "Projects and time",
+      "books": "Accounting",
+      "bank": "Bank and payments",
+      "assets": "Fixed assets",
+      "staff": "Staff",
+      "office": "Office and system",
+      "takeover": "Migration"
+    },
+    "on": {
+      "all": "on {records}",
+      "contact": {
+        "one": "contact",
+        "many": "contacts"
+      },
+      "item": {
+        "one": "item",
+        "many": "items"
+      },
+      "document": {
+        "one": "document",
+        "many": "documents"
+      },
+      "project": {
+        "one": "project",
+        "many": "projects"
+      },
+      "other": {
+        "one": "entry",
+        "many": "entries"
+      }
+    },
+    "preview": {
+      "contact": "On the contact",
+      "item": "On the item",
+      "document": "On the document",
+      "project": "On the project",
+      "other": "On the entry"
+    },
+    "said": {
+      "added": "“{name}” is now on {records}.",
+      "addedNone": "“{name}” is created.",
+      "several": "“{name}”: {n} changes saved.",
+      "renamed": "Now called “{name}”. The values stay.",
+      "english": "Now called “{name}” in English.",
+      "englishGone": "The English name follows the German one again.",
+      "type": "The type is now {type}.",
+      "valueAdded": "Now on offer: {values}.",
+      "valueGone": "“{value}” removed.",
+      "valueRetired": "“{value}” is no longer offered, it stays on {records}.",
+      "required": "Now required",
+      "requiredEmpty": "Now required. {n} are still empty.",
+      "optional": "No longer required",
+      "archived": "Archived.",
+      "archivedOne": "Archived. 1 value is kept.",
+      "archivedMany": "Archived. {n} values are kept.",
+      "inViewOne": "Still used in 1 view.",
+      "inViewMany": "Still used in {n} views.",
+      "dropped": "Proposal discarded.",
+      "restored": "“{name}” is back.",
+      "confirmed": "“{name}” is released, on {records}.",
+      "confirmedNone": "“{name}” is released."
+    },
+    "history": {
+      "title": "Changes",
+      "none": "No change yet.",
+      "you": "You",
+      "agent": "Agent",
+      "create": "Created",
+      "proposed": "Proposed",
+      "archive": "Archived",
+      "unarchive": "Restored",
+      "confirm": "Released",
+      "update": "Changed",
+      "renamed": "“{from}” is now “{to}”",
+      "english": "English: “{to}”",
+      "type": "Type: {to}",
+      "added": "Now on offer: {values}",
+      "removed": "No longer offered: {values}",
+      "otherName": "Name ({lang}): “{to}”",
+      "order": "New order: {values}",
+      "default": "Default value: {to}",
+      "noDefault": "No default value any more",
+      "moved": "In another place"
+    }
   },
   "help": {
     "Customization": {
-      "title": "Customization",
-      "body": "Customization shows in one place what this workspace records beyond what TILL ships with: custom fields and shared views, per entity kind. Fields and views carry separate permissions, so a role may maintain one and only read the other. A field proposed by an agent stays a marked draft with no effect until a person releases it.",
+      "title": "Custom fields",
+      "body": "Custom fields hold what your company needs beyond TILL, per kind of entry. A field applies to all entries at once. Archived fields and values no longer offered stay readable where they are filled in. A field proposed by an agent takes effect only once you release it.",
       "concepts": [],
       "docsPath": "introduction"
     }

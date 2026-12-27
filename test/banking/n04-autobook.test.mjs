@@ -13,6 +13,7 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { createAccount } from '../../dist/core/accounts/index.js';
 import { getAction } from '../../dist/api/registry.js';
 import { callTool } from '../../dist/api/mcp.js';
 import { bookBankLine, reopenBankLine } from '../../dist/core/banking/bankBooking.js';
@@ -84,7 +85,8 @@ test('eligibility: a complete IBAN rule can earn it; ask, ignore, name key, via,
   assert.deepEqual(autobookEligibility(t.ctx, rule(ignore)), { eligible: false, reason: 'ignore_rule' });
   const [own] = debits(t, [5000], { name: 'Sparkonto', iban: SAVINGS_IBAN });
   const transfer = must(setBankStandard(t.ctx, { bankTxnId: own, accountId: t.acc('6500'), taxCode: null, idempotencyKey: 'r-own' })).standard.id;
-  must(createBankAccount(t.ctx, { name: 'Sparkonto', iban: SAVINGS_IBAN, currency: 'CHF', ledgerAccountId: t.acc('1060'), idempotencyKey: 'ba-sav' }));
+  must(createAccount(t.ctx, { number: '1025', name: 'Zweites Bankkonto', type: 'asset', idempotencyKey: 'acc-1025' }), '1025');
+  must(createBankAccount(t.ctx, { name: 'Sparkonto', iban: SAVINGS_IBAN, currency: 'CHF', ledgerAccountId: t.acc('1025'), idempotencyKey: 'ba-sav' }));
   assert.deepEqual(autobookEligibility(t.ctx, rule(transfer)), { eligible: false, reason: 'own_account' }, 'own-account transfers never autobook (D139 section 7)');
   const via = must(reg(t, 'create_account', { number: '1095', name: 'Durchlaufkonto Telco', type: 'asset', idempotencyKey: 'via' })).accountId;
   const viaRule = must(setBankStandard(t.ctx, { standardId: t.ruleId, accountId: t.acc('6570'), taxCode: null, viaAccountId: via, idempotencyKey: 'r-via' })).standard.id;
@@ -442,6 +444,30 @@ test('I6 an edit of the rule ends its grant; rules.autobook = off stops every gr
 // ================================================================================================
 // Period, digest, seen
 // ================================================================================================
+
+test('a rule with VAT in a month whose return is filed is recorded as period_locked with its day, one without VAT books (D327)', () => {
+  for (const taxCode of ['VST-M', null]) {
+    const t = ruleWorld({ taxCode });
+    for (const id of debits(t, [1100, 1200, 1300])) bookAsProposed(t, id);
+    must(grantRuleAutobook(t.ctx, { standardId: t.ruleId, idempotencyKey: 'g' }));
+    at(t, '2026-07-20T08:00:00.000Z');
+    must(getAction('vat_mark_filed').run({ ...t.deps, actor: 'studio' }, { workspaceId: t.workspaceId, period: '2026-Q1', idempotencyKey: 'filed' }));
+    const before = entryCount(t);
+    const [line] = debits(t, [1150], { from: '2026-02-10' });
+    const ap = autopilot(t);
+    ap.tick();
+    ap.tick();
+    const run = runs(t).find((r) => r.bank_txn_id === line);
+    if (taxCode === null) {
+      assert.equal(run.outcome, 'booked');
+      assert.equal(entryCount(t), before + 1);
+    } else {
+      assert.deepEqual([run.outcome, run.reason, run.detail], ['not_booked', 'period_locked', '2026-02-10']);
+      assert.equal(entryCount(t), before, 'nothing is booked');
+      assert.deepEqual(must(autobookDigest(t.ctx, { date: '2026-07-20' })).notBooked.map((l) => l.reason), ['period_locked']);
+    }
+  }
+});
 
 test('a line in a closed month is not booked (period_locked); the digest lists booked and not booked, and Gesehen closes the day', () => {
   const t = granted();

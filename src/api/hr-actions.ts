@@ -39,13 +39,19 @@ import {
   listClaims,
   getClaim,
   archiveEmployee,
+  getEmployments,
+  setEmployments,
   endAbsence,
   payAdvance,
   employeeBalances,
   exportClaims,
   approveMany,
+  settleDebt,
+  prevalidateSettleDebt,
+  DEBT_WAYS,
 } from '../core/hr/index.js';
 import type { ActionKind } from './actionKind.js';
+import { EMPLOYEE, EMPLOYMENTS, EXPENSE_CATEGORY, EXPENSE_LINE } from './nested-schemas.js';
 
 export interface HrActionHelpers {
   ctxAction(
@@ -56,6 +62,7 @@ export interface HrActionHelpers {
     call: (ctx: WorkspaceContext, input: ActionInput) => Result,
   ): ActionDef;
   ctxSchema(props?: Record<string, unknown>, required?: string[]): JsonSchema;
+  withPrevalidate(def: ActionDef, check: (ctx: WorkspaceContext, input: ActionInput) => Result | undefined): ActionDef;
   STR: { readonly type: 'string' };
   INT: { readonly type: 'integer' };
   BOOL: { readonly type: 'boolean' };
@@ -65,24 +72,23 @@ function as<T>(input: ActionInput): T {
   return input as unknown as T;
 }
 
-const OBJ = { type: 'object' } as const;
 
 export function hrActions(h: HrActionHelpers): readonly ActionDef[] {
-  const { ctxAction, ctxSchema, STR, BOOL } = h;
+  const { ctxAction, ctxSchema, withPrevalidate, STR, BOOL } = h;
   void h.INT;
 
   return [
     ctxAction(
       'hr_employee_upsert',
       'write:correctable:internal',
-      'Add or edit an employee (Mitarbeitende): first/last name, employment_pct (integer 1-100), starts_on and optional ends_on, an optional linked contact (the counterparty a reimbursement pays; createContact:true makes a vendor contact named after the person and links it), an optional actor_ref (the member whose calls self-scope to this person), approverActor (who approves their claims and gets the Pendenz), and defaultCostCenterId/defaultProjectId (their lines take them under spesen.employee_defaults). Requires hr.manage. A mistyped AHV number is refused invalid_ahv (756.XXXX.XXXX.XX with the EAN-13 check digit). ahv_nr is OPTIONAL and captured only for the external payroll hand-off (revDSG Art. 6 minimisation); writing it additionally requires hr.sensitive, and it is masked on every read that does not hold hr.sensitive. Pass employee.id to edit an existing row. The actorRef of a person with a submitted claim waiting for a decision is refused employee_has_open_claim (four-eyes: decide the claim first).',
-      ctxSchema({ employee: OBJ, idempotencyKey: STR }, ['employee', 'idempotencyKey']),
+      'Add or edit an employee (Mitarbeitende): first/last name, employment_pct (1 to 100, at most two decimals), starts_on and optional ends_on, an optional linked contact (the counterparty a reimbursement pays; createContact:true makes a vendor contact named after the person and links it), an optional actor_ref (the member whose calls self-scope to this person), approverActor (who approves their claims and gets the Pendenz), and defaultCostCenterId/defaultProjectId (their lines take them under spesen.employee_defaults). Requires hr.manage. A mistyped AHV number is refused invalid_ahv (756.XXXX.XXXX.XX with the EAN-13 check digit). employee.ahvNr is OPTIONAL and captured only for the external payroll hand-off (revDSG Art. 6 minimisation); writing it additionally requires hr.sensitive, and it is masked on every read that does not hold hr.sensitive. Pass employee.id to edit an existing row. The actorRef of a person with a submitted claim waiting for a decision is refused employee_has_open_claim (four-eyes: decide the claim first). A new employmentPct counts from employee.employmentPctFrom, a day (past or future) or start (it was never otherwise); without it hr.job_share_change says: today (default; the past stays, and if the share of today was itself entered today, that entry is corrected), ask (refused job_share_day_missing) or whole (as start). A change that lies ahead stays; to take one back, enter the share before it from the same day. The answer names it in jobShare and every share that counts in jobShares, which hr_employee_get carries too. Changed dates: entering endsOn, or moving it on or before its day, needs no word. Every other change of startsOn or endsOn says what it means in employmentChange: corrected (the dates of the newest employment were wrong), new (one more employment; a left-out endsOn means none yet) or called_off (the newest one never came about; left-out dates are those of the one before). A word that does not fit is refused employment_change_unfit. Without the word the dates are stored and the reply carries employment.question earlier_employment: ask the person who knows, never choose the word yourself.',
+      ctxSchema({ employee: EMPLOYEE, idempotencyKey: STR }, ['employee', 'idempotencyKey']),
       (ctx, input) => upsertEmployee(ctx, as(input)),
     ),
     ctxAction(
       'hr_employee_get',
       'read',
-      'Read one employee. The AHV number is returned only when includeSensitive is true AND the caller holds hr.sensitive; otherwise it is masked (756-...) and ahvRestricted is true.',
+      'Read one employee. The AHV number is returned only when includeSensitive is true AND the caller holds hr.sensitive; otherwise it is masked (756-...) and ahvRestricted is true. jobShares lists every job share that counts, oldest first, with the day it counts from (null: since the beginning); employee.employmentPct is the one of today.',
       ctxSchema({ employeeId: STR, includeSensitive: BOOL }, ['employeeId']),
       (ctx, input) => getEmployee(ctx, as(input)),
     ),
@@ -92,6 +98,20 @@ export function hrActions(h: HrActionHelpers): readonly ActionDef[] {
       'List employees (the roster) with contactName and, for hr.manage or spesen.approve, owedBaseMinor (approved claims not yet paid, less open advances). AHV numbers are masked unless includeSensitive is true and the caller holds hr.sensitive. includeArchived includes archived people.',
       ctxSchema({ includeSensitive: BOOL, includeArchived: BOOL, savedViewId: STR }),
       (ctx, input) => listEmployees(ctx, as(input)),
+    ),
+    ctxAction(
+      'hr_employments_get',
+      'read',
+      'Read when a person was employed: employments (every one, oldest first, endsOn null means no last day) or, while it is not certain what changed dates mean, question earlier_employment with known (what stood before) and waiting (what was entered since). entries is the number to hand back as entriesSeen to hr_employments_set. history lists every entry with its day and who made it. Requires hr.manage.',
+      ctxSchema({ employeeId: STR }, ['employeeId']),
+      (ctx, input) => getEmployments(ctx, as(input)),
+    ),
+    ctxAction(
+      'hr_employments_set',
+      'write:correctable:internal',
+      'Say every employment of a person, oldest first ({startsOn, endsOn}, endsOn null only on the newest), and so answer question earlier_employment. It writes the dates of the employee record too, and can be given at any time, also for an archived person. Every employment known or waiting must stand in the list with exactly its dates, or its first day be named in changes; otherwise employments_differ shows each one and nothing is kept. changes comes from the person who knows: never fill it in from a refusal. entriesSeen is entries of hr_employments_get (employments_changed when something was entered since). The reply names what changed. Requires hr.manage.',
+      ctxSchema({ employeeId: STR, employments: EMPLOYMENTS, changes: { type: 'array', items: STR }, entriesSeen: h.INT, idempotencyKey: STR }, ['employeeId', 'employments', 'entriesSeen', 'idempotencyKey']),
+      (ctx, input) => setEmployments(ctx, as(input)),
     ),
     ctxAction(
       'hr_absence_record',
@@ -129,8 +149,8 @@ export function hrActions(h: HrActionHelpers): readonly ActionDef[] {
     ctxAction(
       'expense_line_upsert',
       'write:correctable:internal',
-      'Add or edit a claim line (only while the claim is draft). line carries expense_date, category (an id from expense_category_list; the built-ins travel|meals|supplies|it|other always resolve), amountMinor (or quantity for a km or meal category, priced at the category unit price; no VAT on those; a unitPriceMinor other than the category rate needs unitPriceReason, needs_reason without it, and a higher one warns over_unit_rate), merchant, merchantVatNo, ownNote (an Eigenbeleg up to spesen.eigenbeleg_max_minor), guests/venue/purpose, billable, paidBy (company when spesen.card_paid_by is on), taxAmountMinor (when spesen.manual_tax is on), amountMinor (integer Rappen, the receipt total), currency (default CHF), an optional fxRate for a foreign line, an optional taxCode (an input-side Vorsteuer code, or none; a foreign-currency line takes no code from its category under spesen.foreign_receipt_vat = none, the default), an optional receiptDocumentId (an E00 file), and optional costCenterId/projectId/expenseAccountId. The per-line tax_code + base + tax are resolved ONCE by A05 and stored as values (MWSTG Art. 28). Requires spesen.submit. Pass line.lineId to edit.',
-      ctxSchema({ claimId: STR, line: OBJ, idempotencyKey: STR, bookAgain: { type: 'boolean' }, overrideReason: { type: 'string' } }, ['claimId', 'line', 'idempotencyKey']),
+      'Add or edit a claim line (only while the claim is draft). line carries expense_date, category (an id from expense_category_list; the built-ins travel|meals|supplies|it|other always resolve), amountMinor (or quantity for a km or meal category, priced at the category unit price; no VAT on those; a unitPriceMinor other than the category rate needs unitPriceReason, needs_reason without it, and a higher one warns over_unit_rate), merchant, merchantVatNo, ownNote (an Eigenbeleg up to spesen.eigenbeleg_max_minor), guests/venue/purpose, billable, paidBy (company when spesen.card_paid_by is on), taxAmountMinor (when spesen.manual_tax is on), amountMinor (integer Rappen, the receipt total), currency (default CHF), an optional fxRate for a foreign line, an optional taxCode (an input-side Vorsteuer code, or none; a foreign-currency line takes no code from its category under spesen.foreign_receipt_vat = none, the default), an optional receiptDocumentId (an E00 file), and optional costCenterId/projectId/expenseAccountId. The per-line tax_code + base + tax are resolved ONCE by A05 and stored as values (MWSTG Art. 28). Requires spesen.submit. Pass line.lineId to edit, with expenseDate and category: anything else left out stays as it is stored, null takes a value away. Another category brings its own account, code and unit price; another currency asks for the code anew; another day moves a rate that was the rate of the day, never a typed fxRate or amountBaseMinor.',
+      ctxSchema({ claimId: STR, line: EXPENSE_LINE, idempotencyKey: STR, bookAgain: { type: 'boolean' }, overrideReason: { type: 'string' } }, ['claimId', 'line', 'idempotencyKey']),
       (ctx, input) => upsertLine(ctx, as(input)),
     ),
     ctxAction(
@@ -143,8 +163,8 @@ export function hrActions(h: HrActionHelpers): readonly ActionDef[] {
     ctxAction(
       'expense_claim_approve',
       'write:correctable:books',
-      'Approve a submitted claim: POSTS the reimbursement liability via A02 (Dr per-category expense + Dr 1170/1171 Vorsteuer; Cr 2260 Verbindlichkeiten gegenüber Personal gross, or the account in spesen.payable_account; never 2000 Kreditoren, D95) and fixes the payee (the employee contact at this moment). P8 draft-gated: WITHOUT confirm:true it returns the journal-entry preview (legs, date, payable account, payee, warnings) and posts NOTHING. Requires spesen.approve AND post. Refuses agent_cannot_approve (the agent drafts, a person approves), self_approval (your own claim, four-eyes, including an automation firing; spesen.self_approval = allow_with_reason lets a sole person pass with confirmSelfApproval and a reason, needs_reason without one; the claimant is the login stamped at submit as well as the current link), claimant_unlinked (the employee has no linked login: confirm with confirmNotClaimant that you are not the claimant; a given reason is kept), period_locked, and invalid_transition (not submitted). The posting date follows spesen.posting_date. Re-approving never double-posts. needs_employee_contact if the employee has no vendor-role contact.',
-      ctxSchema({ claimId: STR, confirm: BOOL, confirmNotClaimant: BOOL, confirmSelfApproval: BOOL, reason: STR, idempotencyKey: STR }, ['claimId', 'idempotencyKey']),
+      'Approve a submitted claim: POSTS the reimbursement liability via A02 (Dr per-category expense + Dr 1170/1171 Vorsteuer; Cr 2260 Verbindlichkeiten gegenüber Personal gross, or the account in spesen.payable_account; never 2000 Kreditoren, D95) and fixes the payee (the employee contact at this moment). A claim below zero (a private part on the company card) leaves a debt of the person: the preview names it, debtWay next_claim|paid_in chooses how it comes back (default spesen.person_debt). P8 draft-gated: WITHOUT confirm:true it returns the journal-entry preview (legs, date, payable account, payee, warnings) and posts NOTHING. Requires spesen.approve AND post. Refuses agent_cannot_approve (the agent drafts, a person approves), self_approval (your own claim, four-eyes, including an automation firing; spesen.self_approval = allow_with_reason lets a sole person pass with confirmSelfApproval and a reason, needs_reason without one; the claimant is the login stamped at submit as well as the current link), claimant_unlinked (the employee has no linked login: confirm with confirmNotClaimant that you are not the claimant; a given reason is kept), period_locked, and invalid_transition (not submitted). The posting date follows spesen.posting_date. Re-approving never double-posts. needs_employee_contact if the employee has no vendor-role contact.',
+      ctxSchema({ claimId: STR, confirm: BOOL, confirmNotClaimant: BOOL, confirmSelfApproval: BOOL, debtWay: { type: 'string', enum: [...DEBT_WAYS] }, reason: STR, idempotencyKey: STR }, ['claimId', 'idempotencyKey']),
       (ctx, input) => approveClaim(ctx, as(input)),
     ),
     ctxAction(
@@ -164,8 +184,8 @@ export function hrActions(h: HrActionHelpers): readonly ActionDef[] {
     ctxAction(
       'expense_line_split',
       'write:correctable:internal',
-      'Split a DRAFT line in two (D240 sp-exp-split): splitAmountMinor moves to a new line with its own category and taxCode, the rest stays; both are re-resolved for VAT and FX. Not for a km or meal line. Requires spesen.submit.',
-      ctxSchema({ claimId: STR, lineId: STR, splitAmountMinor: h.INT, category: STR, taxCode: STR, idempotencyKey: STR }, ['claimId', 'lineId', 'splitAmountMinor', 'idempotencyKey']),
+      'Split a DRAFT line in two (D240 sp-exp-split): splitAmountMinor moves to a new line with its own category and taxCode, the rest stays; both are re-resolved for VAT and FX. private:true makes the new line an own private part of a bill the company card paid (they owe it, no cost, no VAT). Not for a km or meal line. Requires spesen.submit.',
+      ctxSchema({ claimId: STR, lineId: STR, splitAmountMinor: h.INT, category: STR, taxCode: STR, private: BOOL, idempotencyKey: STR }, ['claimId', 'lineId', 'splitAmountMinor', 'idempotencyKey']),
       (ctx, input) => splitLine(ctx, as(input)),
     ),
     ctxAction(
@@ -185,8 +205,8 @@ export function hrActions(h: HrActionHelpers): readonly ActionDef[] {
     ctxAction(
       'expense_category_upsert',
       'write:correctable:internal',
-      'Add, rename, re-account or switch off (archived:true) an expense category (D240 sp-cat-list, sp-cat-account, sp-cat-default-tax, sp-cat-require, sp-cat-cap, sp-km-rate). category: { id (lower case), label, accountNumber (an expense or asset account), defaultTaxCode (an input code or null), unit (amount|km|meal; km and meal need unitPriceMinor and carry no VAT), unitPriceMinor, capMinor (warns above), requires ([text|guests|receipt], warns when missing), lohnausweisClass (13.1.1|13.1.2|13.2|salary) }. Lines already written keep their account and code. Requires hr.manage.',
-      ctxSchema({ category: OBJ, idempotencyKey: STR }, ['category', 'idempotencyKey']),
+      'Add, rename, re-account or switch off (archived:true) an expense category (D240 sp-cat-list, sp-cat-account, sp-cat-default-tax, sp-cat-require, sp-cat-cap, sp-km-rate). category: { id (lower case), label, accountNumber (an expense or asset account), defaultTaxCode (an input code or null), unit (amount|km|meal; km and meal need unitPriceMinor and carry no VAT), unitPriceMinor, capMinor (warns above), capPer (line: each line for itself, the default; day: the person\'s lines of this category on one day together), requires ([text|guests|receipt], warns when missing), lohnausweisClass (13.1.1|13.1.2|13.2|salary) }. Lines already written keep their account and code. Requires hr.manage.',
+      ctxSchema({ category: EXPENSE_CATEGORY, idempotencyKey: STR }, ['category', 'idempotencyKey']),
       (ctx, input) => upsertCategory(ctx, as(input)),
     ),
     ctxAction(
@@ -259,6 +279,13 @@ export function hrActions(h: HrActionHelpers): readonly ActionDef[] {
       ctxSchema({ employeeId: STR, amountMinor: h.INT, bankAccountId: STR, date: STR, note: STR, confirm: BOOL, idempotencyKey: STR }, ['employeeId', 'amountMinor', 'idempotencyKey']),
       (ctx, input) => payAdvance(ctx, as(input)),
     ),
+    withPrevalidate(ctxAction(
+      'expense_debt_settle',
+      'write:correctable:books',
+      'A person owes the firm from an approved claim below zero (a private part on the company card, US-E02.14): choose how it comes back, or record that they paid. way next_claim: the next reimbursement keeps it back, nothing is booked. way paid_in without bankAccountId: only the way. way paid_in with bankAccountId (bank or cash account), amountMinor (needed; needs_amount names what is open) and date: posts Dr bank or cash / Cr the payable account. P8 draft-gated: WITHOUT confirm:true that posting is only previewed. Nothing is ever taken off a wage (OR Art. 323b Abs. 2). Refuses no_debt, debt_settled, more_than_owed. Requires spesen.approve AND post. Undo of money paid in: reverse_entry on its entry, the debt is open again.',
+      ctxSchema({ claimId: STR, way: { type: 'string', enum: [...DEBT_WAYS] }, bankAccountId: STR, amountMinor: h.INT, date: STR, confirm: BOOL, idempotencyKey: STR }, ['claimId', 'way', 'idempotencyKey']),
+      (ctx, input) => settleDebt(ctx, as(input)),
+    ), (ctx, input) => prevalidateSettleDebt(ctx, as(input))),
     ctxAction(
       'expense_claim_export',
       'read',

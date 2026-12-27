@@ -26,6 +26,7 @@ import { getAction } from '../../dist/api/registry.js';
 import { requiredCapabilitiesFor } from '../../dist/core/access/index.js';
 import { WORKSPACE_KINDS, isWorkspaceKind, workspaceKindsAreExactlyThree } from '../../dist/core/migration/index.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 const must = (res, what) => {
   assert.equal(res.ok, true, `${what} failed: ${JSON.stringify(res)}`);
@@ -50,11 +51,14 @@ function makePlan(call, seed) {
   return must(call('migration_create_plan', { sourceSystem: 'csv', cutoverDate: '2020-01-01', localePack: 'ch', idempotencyKey: `${seed}-plan` }), 'plan').planId;
 }
 
+/** Invented numbers whose check digit is right. */
+const UIDS = ['CHE-100.200.309', 'CHE-100.200.315', 'CHE-100.200.321', 'CHE-100.200.338', 'CHE-100.200.344', 'CHE-100.200.350', 'CHE-100.200.367'];
+
 /** A Testmandant with a real, complete company profile (so only the leg under test can fail). */
 function promotable(call, seed) {
   const planId = makePlan(call, seed);
   const t = must(call('migration_create_testmandant', { planId, idempotencyKey: `${seed}-t` }), 'create_t');
-  must(call('update_company_profile', { workspaceId: t.workspaceId, legalForm: 'gmbh', uid: `CHE-100.200.30${seed.length % 10}` }), 'profile');
+  must(call('update_company_profile', { workspaceId: t.workspaceId, legalForm: 'gmbh', uid: UIDS[seed.length % UIDS.length] }), 'profile');
   const name = must(call('get_company_profile', { workspaceId: t.workspaceId }), 'get_profile').profile.name;
   return { planId, tId: t.workspaceId, name };
 }
@@ -331,8 +335,8 @@ test('the diff is a two-workspace read that demands membership of BOTH sides', (
   // member of the sandbox (unprovisioned = everyone's) but NOT of the live side.
   const other = must(call('create_workspace', { workspaceId: undefined, name: 'Fremd GmbH', idempotencyKey: 'dif-o' }), 'other');
   deps.store.db.prepare("UPDATE workspace SET uid = ?, kind = 'live' WHERE id = ?").run(uid, other.workspaceId);
-  deps.store.db.prepare("INSERT INTO user (id, actor_id, created_at) VALUES ('u_other', 'someone_else', '2020-01-01')").run();
-  deps.store.db
+  fixtureDb(deps.store).prepare("INSERT INTO user (id, actor_id, created_at) VALUES ('u_other', 'someone_else', '2020-01-01')").run();
+  fixtureDb(deps.store)
     .prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES ('m_other', ?, 'u_other', 'owner', '2020-01-01', '2020-01-01', 'someone_else')")
     .run(other.workspaceId);
   refuse(call('migration_diff_testmandant_to_live', { planId }), 'forbidden', 'diff without both memberships');

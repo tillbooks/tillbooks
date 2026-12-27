@@ -23,6 +23,8 @@ function keyOf(error: Err): string | undefined {
       return 'bills.kerr.needsInputTaxCode';
     case 'needs_tax_code':
       return 'bills.kerr.needsTaxCode';
+    case 'tax_code_not_valid_yet':
+      return 'bills.error.taxCodeNotValidYet';
     case 'needs_vendor':
       return 'bills.kerr.needsVendor';
     case 'needs_account':
@@ -31,8 +33,11 @@ function keyOf(error: Err): string | undefined {
       if (reason === 'reserved_account') return 'bills.kerr.reservedAccount';
       return 'bills.kerr.needsAccount';
     case 'unsupported':
-      if (field === 'currency') return 'bills.kerr.foreignCredit';
       return 'bills.kerr.unsupportedCode';
+    case 'needs_fx_rate':
+      return 'bills.kerr.needsRate';
+    case 'over_credit':
+      return typeof error.taxCode === 'string' ? 'bills.kerr.creditAboveCode' : 'bills.kerr.creditAboveBill';
     case 'not_a_draft':
       return 'bills.kerr.notADraft';
     case 'already_void':
@@ -41,8 +46,14 @@ function keyOf(error: Err): string | undefined {
       return 'bills.kerr.alreadyRefunded';
     case 'already_settled':
       return 'bills.kerr.alreadySettled';
+    case 'invalid_payment_reference':
+      return 'bills.error.invalidPaymentReference';
     case 'in_payment_run':
-      return 'bills.kerr.inPaymentRun';
+      return typeof error.vendorCreditId === 'string' ? 'bills.kerr.creditInPaymentRun' : 'bills.kerr.inPaymentRun';
+    case 'bill_on_hold':
+      return 'bills.kerr.billOnHold';
+    case 'vendor_on_hold':
+      return 'bills.kerr.vendorOnHold';
     case 'period_locked':
       return 'bills.kerr.periodLocked';
     case 'duplicate_bill':
@@ -55,7 +66,7 @@ function keyOf(error: Err): string | undefined {
       if (field === 'amountMinor' && reason.startsWith('the credit exceeds')) return 'bills.kerr.creditAboveBill';
       if (field === 'correctsBillId') return 'bills.kerr.billNotPosted';
       if (field === 'purchaseOrderId') return 'bills.kerr.needsOrder';
-      if (field === 'date') return 'bills.kerr.dateBefore';
+      if (field === 'date') return typeof error.earliestDate === 'string' ? 'bills.kerr.dateTaken' : 'bills.kerr.dateBefore';
       if (field === 'to') return 'bills.kerr.toBeforeFrom';
       if (field === 'asOf') return 'bills.kerr.asOfFuture';
       if (field === 'csv') return 'bills.kerr.csv';
@@ -81,6 +92,8 @@ export function kreditorenErrorMessage(t: Translate, error: Err): string {
       number: typeof error.number === 'string' ? error.number : typeof error.accountNumber === 'string' ? error.accountNumber : '',
       open: open === null ? '' : formatMoney(open, typeof error.currency === 'string' ? error.currency : 'CHF'),
       date: typeof error.date === 'string' ? formatDate(error.date) : '',
+      code: typeof error.taxCode === 'string' ? error.taxCode : '',
+      earliest: typeof error.earliestDate === 'string' ? formatDate(error.earliestDate) : '',
       line: typeof error.line === 'number' ? error.line : '',
     },
     fallbackText: t('bills.error.unmapped', { code: error.error }),

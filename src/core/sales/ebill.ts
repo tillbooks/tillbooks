@@ -29,6 +29,7 @@
  * rolls back only by THROWING (the `EbillAbort` carrier), never by returning.
  */
 
+import { withProfileHistory } from '../setup/profileHistory.js';
 import type { WorkspaceContext } from '../context.js';
 import { bookToday } from './documentNumbering.js';
 import { ok, err } from '../result.js';
@@ -114,26 +115,43 @@ function configView(row: EbillConfigRow | undefined): Result {
  * the one row per workspace. Asserts an ABSOLUTE state, so it is naturally idempotent (§H-IDEMPOTENT,
  * no key): a replay re-asserts the same row.
  */
-export function setEbillConfig(ctx: WorkspaceContext, input: { billerPid?: unknown }): Result {
+export function setEbillConfig(ctx: WorkspaceContext, input: { billerPid?: unknown; remove?: unknown }): Result {
   const billerPid = input.billerPid;
+  // `remove` takes the id out: the company no longer sends eBills. An act of its own, a blank id stays refused.
+  if (input.remove === true) {
+    if (billerPid !== undefined) return err('invalid_input', { field: 'remove', reason: 'an id and remove in one call contradict each other' });
+    return withAct(ctx, null);
+  }
   if (typeof billerPid !== 'string' || !BILLER_PID_PATTERN.test(billerPid)) {
     return err('invalid_biller_pid', {
       reason: 'billerPid must be "41" followed by 15 digits (SWP billerPid pattern 41[0-9]{15})',
     });
   }
-  const at = ctx.clock.now();
-  ctx.store.tx(() => {
-    ctx.store.db
-      .prepare(
-        `INSERT INTO ebill_config (workspace_id, biller_pid, updated_at, updated_by)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(workspace_id) DO UPDATE SET biller_pid = excluded.biller_pid,
-           updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-      )
-      .run(ctx.workspaceId, billerPid, at, ctx.actor);
-    return ok({});
+  return withAct(ctx, billerPid);
+}
+
+/** Stores the biller id with its line in the profile history; the answer names that write (`act`). */
+function withAct(ctx: WorkspaceContext, billerPid: string | null): Result {
+  return withProfileHistory(ctx, () => {
+    storeBillerPid(ctx, billerPid);
+    return configView(readConfig(ctx));
   });
-  return configView(readConfig(ctx));
+}
+
+/** The write itself; null takes the id out. */
+export function storeBillerPid(ctx: WorkspaceContext, billerPid: string | null): void {
+  if (billerPid === null) {
+    ctx.store.db.prepare('DELETE FROM ebill_config WHERE workspace_id = ?').run(ctx.workspaceId);
+    return;
+  }
+  ctx.store.db
+    .prepare(
+      `INSERT INTO ebill_config (workspace_id, biller_pid, updated_at, updated_by)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(workspace_id) DO UPDATE SET biller_pid = excluded.biller_pid,
+         updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+    )
+    .run(ctx.workspaceId, billerPid, ctx.clock.now(), ctx.actor);
 }
 
 /** US-A32.1: read the eBill config back, or `null` when the workspace has not configured one. */

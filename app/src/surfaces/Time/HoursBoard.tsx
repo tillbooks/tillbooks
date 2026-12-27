@@ -10,7 +10,8 @@
 import { useMemo, useState } from 'react';
 
 import { useT, formatMoney } from '../../i18n';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
 import { IconButton } from '../../components/IconButton';
 import { VOCABULARY, type VocabularyIcon } from '../../components/icons';
 import { usePref } from '../../lib/prefs';
@@ -65,7 +66,7 @@ export function HoursBoard({
   entries: readonly TimeEntry[];
   projectCode: (projectId: string) => string;
   personLabel: (userId: string) => string;
-  columns: DataTableColumn<TimeEntry>[];
+  columns: readonly TableColumn<TimeEntry>[];
   /** Each lane ends in its act, glyph and word (round 2 #37, N4); a lane without one the person may run has none. */
   acts: Partial<Record<Lane, LaneAct>>;
 }) {
@@ -156,11 +157,18 @@ export function HoursBoard({
             <span className="hours-board__spacer" />
             <IconButton icon="close" name={t('time.board.close')} context={t('time.board.card', { person: personLabel(open.userId), week: String(open.week) })} small onClick={() => setOpenId(null)} />
           </div>
-          <DataTable columns={columns} rows={open.entries} rowKey={(e) => e.id} caption={t('time.tableCaption')} />
+          <LaneEntries columns={columns} rows={open.entries} />
         </div>
       )}
     </div>
   );
+}
+
+/** The entries of the opened card, on the shared list. The card's head counts them all, and a filter would follow to the next card. */
+function LaneEntries({ columns, rows }: { columns: readonly TableColumn<TimeEntry>[]; rows: readonly TimeEntry[] }) {
+  const t = useT();
+  const list = useTableList<TimeEntry>({ id: 'time.board', columns, rows, rowKey: (e) => e.id, loads: 'all', filterable: false });
+  return <DataTable list={list} caption={t('time.tableCaption')} />;
 }
 
 function LaneActButton({ lane, act }: { lane: Lane; act: LaneAct }) {

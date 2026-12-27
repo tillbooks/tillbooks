@@ -21,7 +21,17 @@
  * date. The PDF carries NO VAT statement: MWST arises only on the A11 invoice.
  */
 
-import { readSendAttempt, sendWithAttempt } from './sendAttempt.js';
+import { judgePostedCancel } from '../automation/cancelPostedFire.js';
+import { cancelRefused } from '../access/secondPerson.js';
+import { lotDay, lotDayKindOf } from '../inventory/lotDay.js';
+import { printedItemText } from './lineStamp.js';
+import { percent, sheetWords, unitWord } from './sheet/words.js';
+import { paperDiscountOf, plainPriceCells } from './discountOnPaper.js';
+import { showDiscountOf } from './lineDiscount.js';
+import { stampedStockMilli } from './itemUnits.js';
+import { landMail, mailPaper, readSendAttempt } from './sendAttempt.js';
+import type { MailedPaper } from './sendAttempt.js';
+import { returnedExact } from './orderCredit.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -36,21 +46,45 @@ import {
   SalesOrderAbort,
   auditedReason,
   orderHoldRefusal,
+  retakeBacklogs,
+  retakeLine,
+  backlogOf,
+  stockItemsOf,
+  salesOrderInvoice,
+  REVERSE_LINES_SETTING,
 } from './salesOrders.js';
 import { bookToday, bookYearOf } from '../time/day.js';
-import { issuedQty, refreshOrderLines, invoicingPolicy } from './orderInvoiceLink.js';
+import { billedExact, refreshOrderLines, invoicingPolicy } from './orderInvoiceLink.js';
+import { heldByNote, standingByNote } from './orderSupplyDates.js';
+import { ceilMilli, isMore, whole } from './unitMath.js';
 import type { SoLineRow, SalesOrderRow } from './salesOrders.js';
 import { recordStockMove } from '../stock/movements.js';
-import { guardItemMovement } from '../inventory/movement.js';
-import { findLocation, onHandFor, itemOnHand } from '../stock/shared.js';
+// D00 G3 (use-site): the items' standard bin in the company's default warehouse.
+import { siteBinFor, companyDefaultWarehouse, deliveryLineDecision, auditBlockOverride, blockWarningText, parseBlockWarning } from './itemSite.js';
+import type { BlockWarningStamp } from './itemSite.js';
+import { allowNegativeStockAt, balanceFor } from '../inventory/movement.js';
+import { daysNeeded, judgeDaysLeft } from './customerDaysLeft.js';
+import { judgeShipDay } from './shipDay.js';
+import { appendAuditLog } from '../ledger/auditLog.js';
+import { judgeReservedLots, lotClaims, restoreAsks, settleAsks } from '../stock/lotAsks.js';
+import type { LotClaims } from '../stock/lotAsks.js';
+import { pickTracked } from './deliveryTracking.js';
+import type { PickedLine, TakenStock } from './deliveryTracking.js';
+import { findLocation, onHandFor } from '../stock/shared.js';
 import { uploadFile, linkFile, setFileRetention, getFileContent } from '../files/index.js';
 import { statutoryRetentionUntil } from '../files/retention.js';
-import { buildMinimalPdf, pdfEscape, autoSendEnabled, configuredRelayMode } from './invoice.js';
+import { autoSendEnabled, configuredRelayMode } from './invoice.js';
+import { buildTextPdf } from './textPdf.js';
 import { recordDispatch } from '../customization/dispatch.js';
+import { paperMailBody } from '../customization/paperMail.js';
 import { dnCanTransition } from './salesOrderEnums.js';
 import { isValidRateDate } from '../vat/rateEras.js';
 import { customerLocale, orderWords, swissDate, defaultTemplateFor, swissMoney } from './orderTexts.js';
 import { getSetting } from '../settings/index.js';
+import { convertsFrom } from '../customization/process/convertTable.js';
+import { moveStatus } from '../customization/process/statusDoor.js';
+import { lineGross } from './lineAmount.js';
+import { agreedValue } from './orderDiscount.js';
 
 interface DeliveryNoteRow {
   id: string;
@@ -155,6 +189,17 @@ interface DnLineRow {
   qty: number;
   stock_movement_id: string | null;
   created_at: string;
+  /** D00 G3 (R1): the block warning stamped when the line shipped (JSON), null when no block spoke. */
+  block_warning?: string | null;
+  /** US-D03.44: the lot and the serial number the line takes; NULL for an item that is followed by neither. */
+  lot_id?: string | null;
+  serial_id?: string | null;
+  /** The return that cancelled the issue of this line; NULL while its goods are out. */
+  return_movement_id?: string | null;
+  /** US-D03.40: the line was taken back on its own. */
+  reversed_reason?: string | null;
+  reversed_at?: string | null;
+  reversed_by?: string | null;
 }
 
 function readNote(ctx: WorkspaceContext, id: unknown): DeliveryNoteRow | undefined {
@@ -190,6 +235,10 @@ function noteView(ctx: WorkspaceContext, id: string): Result {
         soLineId: l.so_line_id,
         qty: l.qty,
         stockMovementId: l.stock_movement_id,
+        lotId: l.lot_id ?? null,
+        serialId: l.serial_id ?? null,
+        blockWarning: parseBlockWarning(l.block_warning),
+        ...(l.reversed_at == null ? {} : { reversed: { reason: l.reversed_reason ?? null, at: l.reversed_at, by: l.reversed_by ?? null } }),
       })),
     },
   });
@@ -200,6 +249,14 @@ function outstanding(line: SoLineRow): number {
   return line.qty - line.delivered_qty;
 }
 
+/** One line a caller asks a note to carry. US-D03.44: `lotId` and `serialId` name what it takes from the shelf. */
+export interface DeliveryLineInput {
+  soLineId: string;
+  qty: number;
+  lotId?: string | null;
+  serialId?: string | null;
+}
+
 /**
  * US-D03.3: draft a delivery note for the stock-tracked lines of a confirmed order. With no explicit
  * `lines`, it defaults to every stock line's undelivered qty from one D01 location; an explicit line
@@ -208,7 +265,21 @@ function outstanding(line: SoLineRow): number {
  */
 export function createDeliveryNote(
   ctx: WorkspaceContext,
-  input: { salesOrderId?: string; locationId?: string; lines?: { soLineId: string; qty: number }[]; idempotencyKey?: string } & ShippingInput,
+  input: { salesOrderId?: string; locationId?: string; lines?: DeliveryLineInput[]; shippedOn?: string; idempotencyKey?: string } & ShippingInput,
+): Result {
+  // Every check that decides this write is read inside its transaction: a second process on the book waits for it.
+  return ctx.store.tx(() => createDeliveryNoteLocked(ctx, input));
+}
+
+/** The ship day a call names: a calendar day, never after the book's day. */
+function shipDayRefusal(shippedOn: unknown, day: string): Result | null {
+  if (typeof shippedOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(shippedOn) || !isValidRateDate(shippedOn)) return err('invalid_input', { field: 'shippedOn', reason: 'an ISO day, YYYY-MM-DD' });
+  return shippedOn > day ? err('invalid_input', { field: 'shippedOn', reason: 'after_issue_day', issueDay: day }) : null;
+}
+
+function createDeliveryNoteLocked(
+  ctx: WorkspaceContext,
+  input: { salesOrderId?: string; locationId?: string; lines?: DeliveryLineInput[]; shippedOn?: string; idempotencyKey?: string } & ShippingInput,
 ): Result {
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     const replay = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'delivery_note_create');
@@ -216,23 +287,25 @@ export function createDeliveryNote(
   }
   const order = readOrder(ctx, input.salesOrderId);
   if (order === undefined) return err('not_found', { salesOrderId: input.salesOrderId });
-  if (order.status !== 'confirmed' && order.status !== 'partially_delivered') {
+  // K6: the one convert table names the statuses a delivery note is made from (`confirmed`, `partially_delivered`).
+  if (!convertsFrom('sales_order', 'delivery_note', order.status)) {
     return err('invalid_transition', { from: order.status, to: 'delivery', salesOrderId: order.id });
   }
   // D235 W4 (US-D03.35, ful-hold): an order on hold is not delivered (the one hold guard, before any write).
   const held = orderHoldRefusal(ctx, order);
   if (held !== null) return held;
-  const location = findLocation(ctx, input.locationId);
+  const lines = readLines(ctx, order.id);
+  const location = findLocation(ctx, input.locationId ?? siteBinOfNote(ctx, lines, input.lines));
   if (location === undefined) return err('not_found', { locationId: input.locationId });
 
-  const lines = readLines(ctx, order.id);
   const byId = new Map(lines.map((l) => [l.id, l]));
 
   // Resolve the note's lines, validating each as a pure read (no write) so an over-delivery refuses
-  // with zero rows written.
-  let planned: { soLineId: string; qty: number }[];
+  // with zero rows written. US-D03.45: the same order line named twice is judged on its sum, not each time on its own.
+  let asked: DeliveryLineInput[];
   if (Array.isArray(input.lines) && input.lines.length > 0) {
-    planned = [];
+    asked = [];
+    const askedOf = new Map<string, number>();
     for (const [index, req] of input.lines.entries()) {
       const position = index + 1;
       const soLine = byId.get(req.soLineId);
@@ -242,32 +315,49 @@ export function createDeliveryNote(
       }
       const qtyErr = validateShipQty(req.qty, outstanding(soLine));
       if (qtyErr !== null) return { ...qtyErr, position } as Result;
-      planned.push({ soLineId: req.soLineId, qty: req.qty });
+      const total = (askedOf.get(soLine.id) ?? 0) + req.qty;
+      if (total > outstanding(soLine)) return err('over_delivery', { position, soLineId: soLine.id, qty: total, outstanding: outstanding(soLine) });
+      askedOf.set(soLine.id, total);
+      asked.push(req);
     }
   } else {
-    planned = lines
+    asked = lines
       .filter((l) => lineIsStockTracked(ctx, l) && outstanding(l) > 0)
       .map((l) => ({ soLineId: l.id, qty: outstanding(l) }));
   }
-  if (planned.length === 0) return err('no_lines', { salesOrderId: order.id });
-  // Critic minor (24.11.2026): a dn_line names no lot or serial, so issuing a lot or serial item is
-  // refused at the movement (J02's item guard). Refused here too, by the same codes, before a draft
-  // note exists that could never be issued. Row lg-use-dn-lot gives dn_line a lot and lifts this.
-  for (const [index, p] of planned.entries()) {
-    const soLine = byId.get(p.soLineId) as SoLineRow;
-    const tracked = guardItemMovement(ctx, soLine.item_id as string, null, null);
-    if (tracked !== undefined && !tracked.ok && (tracked.error === 'lot_required' || tracked.error === 'serial_required')) {
-      return err(tracked.error, { position: index + 1, soLineId: p.soLineId, itemId: soLine.item_id });
-    }
+  if (asked.length === 0) return err('no_lines', { salesOrderId: order.id });
+  // US-D03.44 (row lg-use-dn-lot): what each line takes from the shelf. An item followed by lot or serial number names
+  // it, or the note takes what expires first (`delivery_notes.lot_pick`); a note that could never be issued is refused here.
+  const plannedOf: PickedLine[][] = [];
+  const taken: TakenStock = new Map();
+  // ONE read (critic r1 sweep on sales-book-day): the day a lot is judged on and the number year are the book's day and year
+  // of the row's `created_at` (engine-book-day: the D03 cluster is on the book's day).
+  const at = ctx.clock.now();
+  const pickDay = bookToday(ctx, at);
+  const needed = daysNeeded(ctx, order.contact_id);
+  const claimsOf = new Map<string, LotClaims>();
+  const claims = (itemId: string): LotClaims => {
+    let of = claimsOf.get(itemId);
+    if (of === undefined) claimsOf.set(itemId, (of = lotClaims(ctx, itemId)));
+    return of;
+  };
+  // A line that names its lot or serial number takes it before a line that lets the note choose.
+  const choosing = (r: { lotId?: unknown; serialId?: unknown }): number => (typeof r.serialId === 'string' ? 0 : typeof r.lotId === 'string' ? 1 : 2);
+  for (const [index, req] of [...asked.entries()].sort(([i, a], [j, b]) => choosing(a) - choosing(b) || i - j)) {
+    const picked = pickTracked(ctx, byId.get(req.soLineId) as SoLineRow, req, { locationId: location.id, day: pickDay, position: index + 1, shipDay: input.shippedOn ?? pickDay, needed, claims }, taken);
+    if ('ok' in picked) return picked;
+    plannedOf[index] = picked.lines;
   }
+  const planned = plannedOf.flat();
   // D235 W4 (US-D03.28, ful-ship-policy): under `complete` (the order's own policy, else the workspace's) a note
   // ships every open stock line in full and only when the location covers all of it; `partial` (default) as today.
   if (shipPolicyOf(ctx, order) === 'complete') {
     const open = lines.filter((l) => lineIsStockTracked(ctx, l) && outstanding(l) > 0);
-    const plannedQty = new Map(planned.map((p) => [p.soLineId, p.qty]));
+    const plannedQty = new Map<string, number>();
+    for (const p of planned) plannedQty.set(p.soLineId, (plannedQty.get(p.soLineId) ?? 0) + p.qty);
     const short = open.filter((l) => (plannedQty.get(l.id) ?? 0) < outstanding(l)).map((l) => l.id);
     const need = new Map<string, number>();
-    for (const l of open) need.set(l.item_id as string, (need.get(l.item_id as string) ?? 0) + outstanding(l) / 1000);
+    for (const l of open) need.set(l.item_id as string, (need.get(l.item_id as string) ?? 0) + (stampedStockMilli(l, outstanding(l)) ?? outstanding(l)) / 1000);
     const uncovered = [...need].filter(([itemId, units]) => onHandFor(ctx, itemId, location.id) < units).map(([itemId]) => itemId);
     if (short.length > 0 || uncovered.length > 0) {
       return err('incomplete_delivery', { salesOrderId: order.id, shipPolicy: 'complete', shortSoLineIds: short, uncoveredItemIds: uncovered });
@@ -275,25 +365,25 @@ export function createDeliveryNote(
   }
   const shipping = shippingColumns(input);
   if ('ok' in shipping) return shipping;
+  // US-D03.53: the ship day a draft is made with stays on it until the issue, which judges how far back it lies.
+  const dayRefused = input.shippedOn === undefined ? null : shipDayRefusal(input.shippedOn, pickDay);
+  if (dayRefused !== null) return dayRefused;
 
   const run = (): Result => {
-    // ONE read (critic r1 sweep on sales-book-day): the number year is the book's year of the row's `created_at`
-    // (engine-book-day: the D03 cluster is on the book's day).
-    const at = ctx.clock.now();
     const year = bookYearOf(ctx, at);
     const id = ctx.ids.next('dn');
     const number = nextNumber(ctx, 'delivery_note', year);
     ctx.store.db
       .prepare(
-        `INSERT INTO delivery_note (id, workspace_id, sales_order_id, number, location_id, status, issued_at, artifact_document_id, actor, created_at)
-         VALUES (?, ?, ?, ?, ?, 'draft', NULL, NULL, ?, ?)`,
+        `INSERT INTO delivery_note (id, workspace_id, sales_order_id, number, location_id, status, issued_at, shipped_on, artifact_document_id, actor, created_at)
+         VALUES (?, ?, ?, ?, ?, 'draft', NULL, ?, NULL, ?, ?)`,
       )
-      .run(id, ctx.workspaceId, order.id, number, location.id, ctx.actor, at);
+      .run(id, ctx.workspaceId, order.id, number, location.id, input.shippedOn ?? null, ctx.actor, at);
     const insert = ctx.store.db.prepare(
-      'INSERT INTO dn_line (id, workspace_id, delivery_note_id, so_line_id, qty, stock_movement_id, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)',
+      'INSERT INTO dn_line (id, workspace_id, delivery_note_id, so_line_id, qty, lot_id, serial_id, stock_movement_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)',
     );
     for (const p of planned) {
-      insert.run(ctx.ids.next('dnline'), ctx.workspaceId, id, p.soLineId, p.qty, at);
+      insert.run(ctx.ids.next('dnline'), ctx.workspaceId, id, p.soLineId, p.qty, p.lotId, p.serialId, at);
     }
     writeShipping(ctx, id, shipping.columns);
     return noteView(ctx, id);
@@ -303,6 +393,21 @@ export function createDeliveryNote(
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'delivery_note_create', run);
   }
   return ctx.store.tx(run);
+}
+
+/**
+ * D00 G3 (use-site, US-D00.45, .46): a note drafted without a location takes the standard bin the items' rows name
+ * in the company's default warehouse, when `items.site_records` is on and every line to ship names the SAME bin.
+ * Otherwise undefined, and the note is refused for its missing location exactly as before (D278).
+ */
+function siteBinOfNote(ctx: WorkspaceContext, lines: SoLineRow[], requested: { soLineId: string }[] | undefined): string | undefined {
+  const wanted = Array.isArray(requested) && requested.length > 0 ? new Set(requested.map((r) => r.soLineId)) : null;
+  const shipping = lines.filter((l) => (wanted === null ? outstanding(l) > 0 && lineIsStockTracked(ctx, l) : wanted.has(l.id)));
+  if (shipping.length === 0) return undefined;
+  const warehouseId = companyDefaultWarehouse(ctx);
+  const bins = new Set(shipping.map((l) => siteBinFor(ctx, l.item_id, { warehouseId })));
+  const [only] = [...bins];
+  return bins.size === 1 && typeof only === 'string' ? only : undefined;
 }
 
 /** A ship qty must be a positive whole multiple of 1000 (D01 counts integer units) within outstanding. */
@@ -322,7 +427,49 @@ function validateShipQty(qty: unknown, outstandingQty: number): Result | null {
  */
 export function issueDeliveryNote(
   ctx: WorkspaceContext,
-  input: { deliveryNoteId?: string; actor?: string; idempotencyKey?: string; shippedOn?: string } & ShippingInput,
+  input: {
+    deliveryNoteId?: string;
+    actor?: string;
+    idempotencyKey?: string;
+    shippedOn?: string;
+    /** D299 rule 3: override a `refuse` sale block on this note's lines once (`override_item_block`), with a reason. */
+    overrideBlock?: boolean | null;
+    overrideReason?: string | null;
+    /** US-D03.49: book a ship day far back once under `delivery_notes.old_ship_day` = refuse, with the reason. */
+    allowOldShipDay?: boolean;
+    /** US-D03.55: send a lot with fewer days left than the customer needs once under `delivery_notes.days_left` = refuse. */
+    allowShortDated?: boolean;
+    /** US-J01.22: send goods of a lot named for another order once under `stock.lot_reserved_for_other` = refuse. */
+    allowReservedLot?: boolean;
+    /** US-D03.39: draft the invoice in the same act (`sales_orders.deliver_and_invoice` = on); neither happens without the other. */
+    invoice?: boolean;
+    chargeDay?: unknown;
+  } & ShippingInput,
+): Result {
+  // Every check that decides this write is read inside its transaction: a second process on the book waits for it.
+  return ctx.store.tx(() => issueDeliveryNoteLocked(ctx, input));
+}
+
+function issueDeliveryNoteLocked(
+  ctx: WorkspaceContext,
+  input: {
+    deliveryNoteId?: string;
+    actor?: string;
+    idempotencyKey?: string;
+    shippedOn?: string;
+    /** D299 rule 3: override a `refuse` sale block on this note's lines once (`override_item_block`), with a reason. */
+    overrideBlock?: boolean | null;
+    overrideReason?: string | null;
+    /** US-D03.49: book a ship day far back once under `delivery_notes.old_ship_day` = refuse, with the reason. */
+    allowOldShipDay?: boolean;
+    /** US-D03.55: send a lot with fewer days left than the customer needs once under `delivery_notes.days_left` = refuse. */
+    allowShortDated?: boolean;
+    /** US-J01.22: send goods of a lot named for another order once under `stock.lot_reserved_for_other` = refuse. */
+    allowReservedLot?: boolean;
+    /** US-D03.39: draft the invoice in the same act (`sales_orders.deliver_and_invoice` = on); neither happens without the other. */
+    invoice?: boolean;
+    chargeDay?: unknown;
+  } & ShippingInput,
 ): Result {
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     const replay = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'delivery_note_issue');
@@ -331,19 +478,22 @@ export function issueDeliveryNote(
   // D235 W0 (US-D03.12, ful-date): the ship day, the issue day unless the person names another; never after it.
   // ONE read of the issue day (the book's day): the stored `issued_at`, the movements' `moved_at` and the answer.
   const issueDay = today(ctx);
-  let shippedOn = issueDay;
   if (input.shippedOn !== undefined) {
-    if (typeof input.shippedOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.shippedOn) || !isValidRateDate(input.shippedOn)) {
-      return err('invalid_input', { field: 'shippedOn', reason: 'an ISO day, YYYY-MM-DD' });
-    }
-    if (input.shippedOn > shippedOn) return err('invalid_input', { field: 'shippedOn', reason: 'after_issue_day', issueDay: shippedOn });
-    shippedOn = input.shippedOn;
+    const refused = shipDayRefusal(input.shippedOn, issueDay);
+    if (refused !== null) return refused;
   }
+  if (input.invoice !== undefined && typeof input.invoice !== 'boolean') return err('invalid_input', { field: 'invoice' });
+  if (input.invoice === true && getSetting<string>(ctx, DELIVER_AND_INVOICE_SETTING) !== 'on') return err('setting_off', { setting: DELIVER_AND_INVOICE_SETTING });
+  if (input.chargeDay !== undefined && input.invoice !== true) return err('invalid_input', { field: 'chargeDay' });
   const note = readNote(ctx, input.deliveryNoteId);
   if (note === undefined) return err('not_found', { deliveryNoteId: input.deliveryNoteId });
   if (!dnCanTransition(note.status as 'draft' | 'issued' | 'cancelled', 'issued')) {
     return err('invalid_transition', { from: note.status, to: 'issued', deliveryNoteId: note.id });
   }
+  // US-D03.53: without a day of its own the issue takes the day the draft was made with.
+  const shippedOn = input.shippedOn ?? note.shipped_on ?? issueDay;
+  const judgedDay = judgeShipDay(ctx, shippedOn, issueDay, input);
+  if ('refusal' in judgedDay) return judgedDay.refusal;
   // The parent order must still be shippable. Mirrors `createDeliveryNote`'s guard and pre-checks it
   // here as a pure read BEFORE any write or any D01 stock move (the C02 tx-atomicity trap: `ctx.store.tx`
   // rolls back only on THROW). Without this, a note whose order was cancelled while the note sat in
@@ -364,23 +514,59 @@ export function issueDeliveryNote(
   if (dnLines.length === 0) return err('no_lines', { deliveryNoteId: note.id });
   const orderLines = new Map(readLines(ctx, note.sales_order_id).map((l) => [l.id, l]));
 
-  // Pre-check: over-delivery per line and total required units per item at this location. Both are
-  // pure reads, so a refusal writes zero rows (the C02 tx-atomicity trap).
-  const required = new Map<string, number>(); // item_id -> units
-  for (const dl of dnLines) {
+  // Pre-check: over-delivery per ORDER line (US-D03.45: a note may carry it on several lines) and the required units per
+  // item, lot and serial number at this location. Pure reads, so a refusal writes zero rows (the C02 tx-atomicity trap).
+  const required = new Map<string, { itemId: string; lotId: string | null; serialId: string | null; units: number }>();
+  const shippedOf = new Map<string, number>(); // so_line id -> thousandths on this note
+  // D299 rules 2 and 3 (US-D00.46): each line's block, decided here as a pure read so a refusal writes zero rows: a
+  // `refuse` sale block is refused unless the override is granted; a not_kept warehouse ships with the warning.
+  const stamps = new Map<string, BlockWarningStamp | null>(); // dn_line id -> stamp
+  for (const [position, dl] of dnLines.entries()) {
     const soLine = orderLines.get(dl.so_line_id);
     if (soLine === undefined) return err('unknown_line', { soLineId: dl.so_line_id });
     const qtyErr = validateShipQty(dl.qty, outstanding(soLine));
     if (qtyErr !== null) return qtyErr;
+    const shippedQty = (shippedOf.get(soLine.id) ?? 0) + dl.qty;
+    if (shippedQty > outstanding(soLine)) return err('over_delivery', { soLineId: soLine.id, qty: shippedQty, outstanding: outstanding(soLine) });
+    shippedOf.set(soLine.id, shippedQty);
     const itemId = soLine.item_id as string;
-    required.set(itemId, (required.get(itemId) ?? 0) + dl.qty / 1000);
+    const block = deliveryLineDecision(ctx, itemId, note.location_id, position, { overrideBlock: input.overrideBlock, overrideReason: input.overrideReason });
+    if ('refusal' in block) return block.refusal;
+    stamps.set(dl.id, block.stamp);
+    // D00 G1 (US-D00.37, R1): a line in another unit ships its quantity converted by the line's stamped factor.
+    const stockMilli = stampedStockMilli(soLine, dl.qty);
+    if (stockMilli === null || stockMilli % 1000 !== 0) {
+      return err('unit_conversion_inexact', { soLineId: soLine.id, qty: dl.qty, reason: 'the shipped quantity does not convert to whole stock units by the line factor' });
+    }
+    const lotId = dl.lot_id ?? null;
+    const serialId = dl.serial_id ?? null;
+    const shelf = JSON.stringify([itemId, lotId, serialId]);
+    required.set(shelf, { itemId, lotId, serialId, units: (required.get(shelf)?.units ?? 0) + stockMilli / 1000 });
   }
-  for (const [itemId, units] of required) {
-    const available = onHandFor(ctx, itemId, note.location_id);
+  // US-D03.46: a company that allows negative stock (`inventory_set_config`, or the item's warehouse row) allows it
+  // here too, as on every other way out of the warehouse. A NAMED lot or serial number has to lie on the shelf either way.
+  const mayGoNegative = (itemId: string, lotId: string | null, serialId: string | null): boolean =>
+    lotId === null && serialId === null && allowNegativeStockAt(ctx, itemId, note.location_id as string);
+  for (const { itemId, lotId, serialId, units } of required.values()) {
+    if (mayGoNegative(itemId, lotId, serialId)) continue;
+    const available = balanceFor(ctx, { itemId, locationId: note.location_id, lotId, serialId });
     if (available < units) {
-      return err('insufficient_stock', { itemId, locationId: note.location_id, available, required: units });
+      return err('insufficient_stock', {
+        itemId,
+        locationId: note.location_id,
+        ...(lotId !== null ? { lotId } : {}),
+        ...(serialId !== null ? { serialId } : {}),
+        available,
+        required: units,
+      });
     }
   }
+
+  // US-D03.55: the days a lot has left on the day it leaves, against what this customer needs.
+  const judgedDays = judgeDaysLeft(ctx, order.contact_id, shippedOn, dnLines.map((dl) => ({ soLineId: dl.so_line_id, itemId: (orderLines.get(dl.so_line_id) as SoLineRow).item_id as string, lotId: dl.lot_id ?? null })), input);
+  if ('refusal' in judgedDays) return judgedDays.refusal;
+  const judgedLots = judgeReservedLots(ctx, [...required.values()], order.id, input);
+  if ('refusal' in judgedLots) return judgedLots.refusal;
 
   const shipping = shippingColumns(input);
   if ('ok' in shipping) return shipping;
@@ -389,52 +575,96 @@ export function issueDeliveryNote(
   const run = (): Result => {
     writeShipping(ctx, note.id, shipping.columns);
     const movements: { dnLineId: string; stockMovementId: string }[] = [];
+    const warnings: unknown[] = [...(judgedDay.warning === null ? [] : [judgedDay.warning]), ...judgedDays.warnings, ...judgedLots.warnings];
+    const goneOf = new Map<string, number>(); // so_line id -> thousandths this note has issued so far
     for (const dl of dnLines) {
       const soLine = orderLines.get(dl.so_line_id) as SoLineRow;
+      const lotId = dl.lot_id ?? null;
+      const serialId = dl.serial_id ?? null;
       const move = recordStockMove(ctx, {
         itemId: soLine.item_id as string,
         locationId: note.location_id as string,
-        qty: dl.qty / 1000,
+        // D00 G1 (R1): the stamped factor (checked exact above); a line of today moves dl.qty / 1000 as before.
+        qty: (stampedStockMilli(soLine, dl.qty) as number) / 1000,
         reason: 'issue',
+        ...(lotId !== null ? { lotId } : {}),
+        ...(serialId !== null ? { serialId } : {}),
+        ...(mayGoNegative(soLine.item_id as string, lotId, serialId) ? { allowNegative: true } : {}),
         refKind: 'delivery_note',
         refId: note.id,
         idempotencyKey: `${key}#${dl.id}`,
         // The movement is dated with the note's issue day, the act's one read (engine-book-day): the note, its
         // movements, the stocktake freeze and the year-end accrual are all on the book's day (critic r2 R2-S1, r3 R3-A1).
         movedAt: issueDay,
-      });
+      }, { reservedLotJudged: true });
       if (!move.ok) throw new SalesOrderAbort(move);
       const firstMovement = (move as unknown as { movements: { id: string }[] }).movements[0];
       if (firstMovement === undefined) throw new SalesOrderAbort(err('stock_move_no_movement', { soLineId: dl.so_line_id }));
       const movementId = firstMovement.id;
+      // A lot on hold or past its day went out under `stock.expired_lot` = warn: the answer says so.
+      if (lotId !== null) warnings.push(...((move as unknown as { warnings?: unknown[] }).warnings ?? []));
+      // D00 G3 (R1, D299): the line keeps the block it met (a granted override, a not_kept warehouse being emptied, a
+      // `warn` sale block); a granted override is recorded once, with this line. No block: null, exactly as before.
+      const stamp = stamps.get(dl.id) ?? null;
+      if (stamp !== null && stamp.overridden) auditBlockOverride(ctx, { itemId: soLine.item_id as string, lineKind: 'dn_line', lineId: dl.id, stamp });
       ctx.store.db
-        .prepare('UPDATE dn_line SET stock_movement_id = ? WHERE workspace_id = ? AND id = ?')
-        .run(movementId, ctx.workspaceId, dl.id);
+        .prepare('UPDATE dn_line SET stock_movement_id = ?, block_warning = ? WHERE workspace_id = ? AND id = ?')
+        .run(movementId, blockWarningText(stamp), ctx.workspaceId, dl.id);
       ctx.store.db
         .prepare('UPDATE so_line SET delivered_qty = delivered_qty + ? WHERE workspace_id = ? AND id = ?')
         .run(dl.qty, ctx.workspaceId, dl.so_line_id);
       // Recompute the line's backorder against post-issue on-hand.
-      const outstandingUnits = Math.floor((soLine.qty - soLine.delivered_qty - dl.qty) / 1000);
-      const availableUnits = itemOnHand(ctx, soLine.item_id as string);
-      const backorderUnits = Math.max(0, outstandingUnits - availableUnits);
+      const gone = (goneOf.get(soLine.id) ?? 0) + dl.qty;
+      goneOf.set(soLine.id, gone);
       ctx.store.db
         .prepare('UPDATE so_line SET backorder_qty = ? WHERE workspace_id = ? AND id = ?')
-        .run(backorderUnits * 1000, ctx.workspaceId, dl.so_line_id);
+        .run(backlogOf(ctx, soLine, soLine.qty - soLine.delivered_qty - gone), ctx.workspaceId, dl.so_line_id);
       movements.push({ dnLineId: dl.id, stockMovementId: movementId });
     }
-    ctx.store.db
-      .prepare("UPDATE delivery_note SET status = 'issued', issued_at = ?, shipped_on = ?, actor = ? WHERE workspace_id = ? AND id = ?")
-      .run(issueDay, shippedOn, input.actor ?? ctx.actor, ctx.workspaceId, note.id);
+    // K6: the issue through the one status door (`dnCanTransition`, judged above on the same note).
+    moveStatus(ctx, {
+      family: 'delivery_note',
+      id: note.id,
+      from: note.status,
+      to: 'issued',
+      set: { issued_at: issueDay, shipped_on: shippedOn, actor: input.actor ?? ctx.actor },
+    });
+    if (judgedDays.reason !== null) {
+      appendAuditLog(
+        { store: ctx.store, ids: ctx.ids, workspaceId: ctx.workspaceId },
+        { entityKind: 'delivery_note', entityId: note.id, action: `lot_short_dated: ${judgedDays.reason}`, actor: ctx.actor, at: ctx.clock.now() },
+      );
+    }
+    if (judgedLots.reason !== null) {
+      appendAuditLog(
+        { store: ctx.store, ids: ctx.ids, workspaceId: ctx.workspaceId },
+        { entityKind: 'delivery_note', entityId: note.id, action: `lot_reserved_for_other: ${judgedLots.reason}`, actor: ctx.actor, at: ctx.clock.now() },
+      );
+    }
+    if (judgedDay.reason !== null) {
+      appendAuditLog(
+        { store: ctx.store, ids: ctx.ids, workspaceId: ctx.workspaceId },
+        { entityKind: 'delivery_note', entityId: note.id, action: `ship_day_old: ${judgedDay.reason}`, actor: ctx.actor, at: ctx.clock.now() },
+      );
+    }
     const status = applyDerivedStatus(ctx, note.sales_order_id);
+    settleAsks(ctx, [...goneOf.keys()], 'delivered', note.id);
+    retakeBacklogs(ctx, stockItemsOf(ctx, note.sales_order_id));
+    // US-D03.39: `sales_order_invoice` itself, inside this transaction: what it refuses takes the delivery back too.
+    const invoiced = input.invoice === true ? salesOrderInvoice(ctx, { salesOrderId: note.sales_order_id, ...(input.actor === undefined ? {} : { actor: input.actor }), ...(input.chargeDay === undefined ? {} : { chargeDay: input.chargeDay }) }) : null;
+    if (invoiced !== null && !invoiced.ok) throw new SalesOrderAbort(invoiced);
+    warnings.push(...((invoiced as { warnings?: unknown[] } | null)?.warnings ?? []));
     const nv = noteView(ctx, note.id);
     const ov = orderView(ctx, note.sales_order_id, issueDay);
     return ok({
       ...(nv as unknown as Record<string, unknown>),
+      ...(invoiced === null ? {} : { invoiceId: (invoiced as unknown as { invoiceId: string }).invoiceId }),
       salesOrder: (ov as unknown as { salesOrder: unknown }).salesOrder,
       movements,
       deliveryNoteIssuedId: note.id,
       partiallyDeliveredOrderId: status === 'partially_delivered' ? note.sales_order_id : null,
       deliveredOrderId: status === 'delivered' ? note.sales_order_id : null,
+      ...(warnings.length > 0 ? { warnings } : {}),
     });
   };
 
@@ -456,6 +686,9 @@ function ownDeliveryAddress(order: SalesOrderRow | undefined): string | null {
   const one = raw.split(/\r?\n/).map((p) => p.trim()).filter((p) => p.length > 0).join(', ');
   return one.length > 0 ? one : null;
 }
+
+/** `off` (default) or `on`: a delivery may draft its invoice in the same act (US-D03.39). */
+export const DELIVER_AND_INVOICE_SETTING = 'sales_orders.deliver_and_invoice';
 
 export const REVERSE_AFTER_COUNT_SETTING = 'sales_orders.reverse_after_count';
 
@@ -497,7 +730,7 @@ function countedSinceIssue(ctx: WorkspaceContext, issueMovementId: string): { se
  * keeps its row, its number and its filed PDF (OR 958f) and reads `reversed` ("storniert") with who, when, why.
  *
  * Refused `already_invoiced` once the quantity would fall below what ISSUED invoices bill (read through the W0
- * chokepoint, `issuedQty`): then a credit note or the parked "Retoure über den Auftrag" is the way. Under
+ * chokepoint, `billedExact`): then a credit note or the parked "Retoure über den Auftrag" is the way. Under
  * `sales_orders.invoicing_policy = ordered` an invoice bills the order, not the delivery, so it does not hold a
  * delivery back. A draft invoice that held the quantity is no refusal: the issue guard then refuses it
  * `exceeds_order` until it is corrected. The order status re-derives through the chokepoint (it may fall back to
@@ -505,7 +738,33 @@ function countedSinceIssue(ctx: WorkspaceContext, issueMovementId: string): { se
  */
 export function reverseDeliveryNote(
   ctx: WorkspaceContext,
-  input: { deliveryNoteId?: string; reason?: unknown; allowAfterCount?: unknown; overrideReason?: unknown; idempotencyKey?: string },
+  input: { deliveryNoteId?: string; dnLineIds?: unknown; reason?: unknown; allowAfterCount?: unknown; overrideReason?: unknown; idempotencyKey?: string },
+): Result {
+  const mayNotCancel = cancelRefused(ctx, true);
+  if (mayNotCancel !== null) return mayNotCancel;
+  // Every check that decides this write is read inside its transaction: a second process on the book waits for it.
+  return ctx.store.tx(() => reverseDeliveryNoteLocked(ctx, input));
+}
+
+/** The lines a call names, judged; `lines: null` when it names none and the whole note is meant. */
+function linesToTakeBack(ctx: WorkspaceContext, deliveryNoteId: string, all: readonly DnLineRow[], ids: unknown): { lines: DnLineRow[] | null } | { refusal: Result } {
+  if (ids === undefined) return { lines: null };
+  if (getSetting<string>(ctx, REVERSE_LINES_SETTING) !== 'on') return { refusal: err('setting_off', { setting: REVERSE_LINES_SETTING }) };
+  if (!Array.isArray(ids) || ids.length === 0) return { refusal: err('invalid_input', { field: 'dnLineIds' }) };
+  const lines: DnLineRow[] = [];
+  for (const [index, id] of ids.entries()) {
+    const line = all.find((l) => l.id === id);
+    if (line === undefined) return { refusal: err('unknown_line', { deliveryNoteId, position: index + 1, dnLineId: id ?? null }) };
+    if (line.return_movement_id != null) return { refusal: err('already_reversed', { deliveryNoteId, position: index + 1, dnLineId: line.id }) };
+    if (lines.includes(line)) return { refusal: err('invalid_input', { field: `dnLineIds[${index}]`, reason: 'named twice' }) };
+    lines.push(line);
+  }
+  return { lines };
+}
+
+function reverseDeliveryNoteLocked(
+  ctx: WorkspaceContext,
+  input: { deliveryNoteId?: string; dnLineIds?: unknown; reason?: unknown; allowAfterCount?: unknown; overrideReason?: unknown; idempotencyKey?: string },
 ): Result {
   const key = typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0 ? input.idempotencyKey : undefined;
   if (key !== undefined) {
@@ -520,7 +779,13 @@ export function reverseDeliveryNote(
   const reason = auditedReason(input.reason);
   if (typeof reason !== 'string') return reason;
   if (note.location_id === null) return err('invalid_input', { field: 'locationId', reason: 'note has no location' });
-  const dnLines = readDnLines(ctx, note.id);
+  const all = readDnLines(ctx, note.id);
+  const out = all.filter((l) => l.return_movement_id == null);
+  const named = linesToTakeBack(ctx, note.id, all, input.dnLineIds);
+  if ('refusal' in named) return named.refusal;
+  // Without named lines, or with all that are still out, the note itself comes back.
+  const dnLines = named.lines ?? out;
+  const entire = dnLines.length === out.length;
   const orderLines = new Map(readLines(ctx, note.sales_order_id).map((l) => [l.id, l]));
   // The quantity this note takes back per order line (one note may carry a line once, but sum to be safe).
   const back = new Map<string, number>();
@@ -529,10 +794,24 @@ export function reverseDeliveryNote(
     for (const [soLineId, qty] of back) {
       const line = orderLines.get(soLineId);
       if (line === undefined) return err('unknown_line', { soLineId });
-      const billed = issuedQty(ctx, soLineId);
-      if (billed > line.delivered_qty - qty) {
-        return err('already_invoiced', { deliveryNoteId: note.id, soLineId, invoicedQty: billed, deliveredQty: line.delivered_qty, reverseQty: qty });
+      const billed = billedExact(ctx, soLineId, { issued: true });
+      if (isMore(billed, whole(line.delivered_qty - qty))) {
+        return err('already_invoiced', { deliveryNoteId: note.id, soLineId, invoicedQty: ceilMilli(billed), deliveredQty: line.delivered_qty, reverseQty: qty });
       }
+      // Another delivery may cover the quantity, but an issued invoice that names THIS note states its day and its rate.
+      const held = heldByNote(ctx, soLineId).get(note.id) ?? 0;
+      const standing = standingByNote(ctx, soLineId).get(note.id)?.qty ?? 0;
+      if (held > standing - qty) {
+        return err('already_invoiced', { deliveryNoteId: note.id, soLineId, invoicedQty: held, deliveredQty: standing, reverseQty: qty });
+      }
+    }
+  }
+  // US-D03.54: goods the customer sent back did leave, so their delivery stands. A credit note says what came back.
+  for (const [soLineId, qty] of back) {
+    const returned = returnedExact(ctx, soLineId);
+    const line = orderLines.get(soLineId);
+    if (line !== undefined && isMore(returned, whole(line.delivered_qty - qty))) {
+      return err('goods_came_back', { deliveryNoteId: note.id, soLineId, returnedQty: ceilMilli(returned), deliveredQty: line.delivered_qty, reverseQty: qty });
     }
   }
   // D01 §11 (round 3 re-cut, 25.11.2026): the reversal CANCELS the issue, it is not a new receipt. One return per
@@ -579,6 +858,8 @@ export function reverseDeliveryNote(
   }
   // The override is its own audited act only when it is what let the reversal through.
   const overrode = countedHit !== undefined && !settingAllows && override;
+  const judged = judgePostedCancel(ctx, 'delivery_note_reverse', { ...input }, { deliveryNoteId: note.id });
+  if (judged !== null) return judged;
 
   const run = (): Result => {
     // ONE read (critic r1 sweep on sales-book-day): `reversed_at`, the override audit, the answer's day and the return
@@ -588,12 +869,18 @@ export function reverseDeliveryNote(
     const movements: { dnLineId: string; stockMovementId: string }[] = [];
     for (const dl of dnLines) {
       const soLine = orderLines.get(dl.so_line_id) as SoLineRow;
+      // D00 US-D00.37 (R1): what comes back is what left, the line's quantity by the factor STAMPED on it (2 boxes of 12
+      // are 24 pieces), never the bare quantity and never the factor of today. The issue proved it exact.
+      const stockMilli = stampedStockMilli(soLine, dl.qty);
+      if (stockMilli === null || stockMilli % 1000 !== 0) {
+        throw new SalesOrderAbort(err('unit_conversion_inexact', { soLineId: soLine.id, qty: dl.qty, reason: 'the returned quantity does not convert to whole stock units by the line factor' }));
+      }
       const move = recordStockMove(
         ctx,
         {
           itemId: soLine.item_id as string,
           locationId: note.location_id as string,
-          qty: dl.qty / 1000,
+          qty: stockMilli / 1000,
           reason: 'return',
           refKind: 'delivery_note',
           refId: note.id,
@@ -612,22 +899,49 @@ export function reverseDeliveryNote(
       movements.push({ dnLineId: dl.id, stockMovementId: movementId });
       // The one linked return: the line names the whole pair (issue and its cancellation).
       ctx.store.db.prepare('UPDATE dn_line SET return_movement_id = ? WHERE workspace_id = ? AND id = ?').run(movementId, ctx.workspaceId, dl.id);
+      // The act that ends the note is recorded on the note itself.
+      if (!entire) {
+        ctx.store.db
+          .prepare('UPDATE dn_line SET reversed_reason = ?, reversed_at = ?, reversed_by = ? WHERE workspace_id = ? AND id = ?')
+          .run(reason, reversedAt, ctx.actor, ctx.workspaceId, dl.id);
+      }
       ctx.store.db
         .prepare('UPDATE so_line SET delivered_qty = delivered_qty - ? WHERE workspace_id = ? AND id = ?')
         .run(dl.qty, ctx.workspaceId, dl.so_line_id);
     }
-    ctx.store.db
-      .prepare("UPDATE delivery_note SET status = 'reversed', reversed_reason = ?, reversed_at = ?, reversed_by = ? WHERE workspace_id = ? AND id = ?")
-      .run(reason, reversedAt, ctx.actor, ctx.workspaceId, note.id);
-    // Re-take each line's backorder against the stock now back on the shelf, then re-derive through the chokepoint.
-    for (const soLineId of back.keys()) {
-      const line = ctx.store.db.prepare('SELECT * FROM so_line WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, soLineId) as SoLineRow;
-      const openUnits = Math.max(0, Math.floor((line.qty - line.delivered_qty) / 1000));
-      const backorder = Math.max(0, openUnits - itemOnHand(ctx, line.item_id as string));
-      ctx.store.db.prepare('UPDATE so_line SET backorder_qty = ? WHERE workspace_id = ? AND id = ?').run(backorder * 1000, ctx.workspaceId, soLineId);
+    if (entire) {
+      // K6: the reversal through the one status door (`issued -> reversed`, DN_TRANSITIONS).
+      moveStatus(ctx, {
+        family: 'delivery_note',
+        id: note.id,
+        from: note.status,
+        to: 'reversed',
+        set: { reversed_reason: reason, reversed_at: reversedAt, reversed_by: ctx.actor },
+      });
+      // No paper is made after this one: a note that lost lines first names the last one it filed.
+      ctx.store.db
+        .prepare(
+          `UPDATE delivery_note SET artifact_document_id = (SELECT f.id FROM stored_file f WHERE f.workspace_id = delivery_note.workspace_id
+              AND f.entity_kind = 'delivery_note' AND f.entity_id = delivery_note.id AND f.filename = delivery_note.number || '.pdf' ORDER BY f.rowid DESC LIMIT 1)
+            WHERE workspace_id = ? AND id = ? AND artifact_document_id IS NULL`,
+        )
+        .run(ctx.workspaceId, note.id);
+    } else {
+      // US-D03.40: the others stay delivered and the note stays issued. The paper filed with the line on it stays filed and
+      // linked (OR 958f); the next one says what was really delivered.
+      ctx.store.db.prepare('UPDATE delivery_note SET artifact_document_id = NULL WHERE workspace_id = ? AND id = ?').run(ctx.workspaceId, note.id);
+      appendAuditLog(
+        { store: ctx.store, ids: ctx.ids, workspaceId: ctx.workspaceId },
+        { entityKind: 'delivery_note', entityId: note.id, action: `lines_reversed ${dnLines.map((l) => all.indexOf(l) + 1).join(', ')}: ${reason}`, actor: ctx.actor, at: reversedAt },
+      );
     }
+    // Re-take each line's backorder against the stock now back on the shelf, then re-derive through the chokepoint.
+    restoreAsks(ctx, [...back.keys()], note.id);
+    settleAsks(ctx, [...back.keys()], 'delivery_reversed', note.id);
+    for (const soLineId of back.keys()) retakeLine(ctx, soLineId);
     refreshOrderLines(ctx, [...back.keys()]);
     applyDerivedStatus(ctx, note.sales_order_id);
+    retakeBacklogs(ctx, stockItemsOf(ctx, note.sales_order_id));
     if (overrode) {
       ctx.audit.record({ entityKind: 'delivery_note', entityId: note.id, action: 'override_counted_since_issue', actor: ctx.actor, at: reversedAt });
     }
@@ -637,7 +951,7 @@ export function reverseDeliveryNote(
       ...(nv as unknown as Record<string, unknown>),
       salesOrder: (ov as unknown as { salesOrder: unknown }).salesOrder,
       movements,
-      deliveryNoteReversedId: note.id,
+      deliveryNoteReversedId: entire ? note.id : null,
       ...(countedHit === undefined
         ? {}
         : {
@@ -704,18 +1018,27 @@ function slipLines(
   ctx: WorkspaceContext,
   note: DeliveryNoteRow,
   order: SalesOrderRow | undefined,
-  dnLines: readonly { so_line_id: string; qty: number }[],
+  dnLines: readonly { so_line_id: string; qty: number; lot_id?: string | null; serial_id?: string | null }[],
   orderLines: ReadonlyMap<string, SoLineRow>,
   columns: readonly string[] = [],
   showPrices: 'none' | 'net' = 'none',
 ): string[] {
   const contactId = order?.contact_id ?? null;
-  const w = orderWords(customerLocale(ctx, contactId, 'delivery_note'));
+  const locale = customerLocale(ctx, contactId, 'delivery_note');
+  const w = orderWords(locale);
   const { sender, recipientName, recipientAddress } = orderParties(ctx, contactId);
   const item = ctx.store.db.prepare('SELECT name, item_sku, unit FROM item WHERE workspace_id = ? AND id = ?');
   const shipDay = (note.shipped_on ?? note.issued_at ?? today(ctx)).slice(0, 10);
   const showSku = columns.length === 0 || columns.includes('sku');
   const showUnit = columns.length === 0 || columns.includes('unit');
+  const nets = showPrices === 'net' ? slipLineNets(ctx, note, dnLines, orderLines) : [];
+  // D04.3a: a discount stands here as on the invoice (`documents.show_discount`), for the quantity of this slip.
+  const show = showDiscountOf(ctx);
+  const discounts = dnLines.map((dl, index) => {
+    const soLine = orderLines.get(dl.so_line_id);
+    return showPrices !== 'net' || soLine === undefined ? undefined : paperDiscountOf(soLine, dl.qty, soLine.unit_price_rappen, nets[index] ?? 0);
+  });
+  const cells = show === 'column' && discounts.some((d) => d !== undefined);
   return [
     `${w.slipTitle} ${note.number}`,
     `${w.sender}: ${sender}`,
@@ -734,33 +1057,75 @@ function slipLines(
     // D235 W4 (US-D03.31, slip-prices): under `delivery_notes.show_prices = net` the net unit price and the net
     // amount per line and a net total, in the order's currency. NEVER a VAT amount, a VAT total or "inkl. MWST": a
     // Lieferschein is a Beleg, and VAT shown on a paper is owed (MWSTG Art. 27 Abs. 2).
-    [w.quantity, ...(showSku ? [w.itemNumber] : []), w.item, ...(showPrices === 'net' ? [w.unitPriceNet, w.lineNet] : [])].join(' | '),
-    ...dnLines.map((dl) => {
+    [w.quantity, ...(showSku ? [w.itemNumber] : []), w.item, ...(showPrices === 'net' ? [w.unitPriceNet, ...(cells ? [sheetWords(locale).discount] : []), w.lineNet] : [])].join(' | '),
+    ...dnLines.flatMap((dl, index) => {
       const soLine = orderLines.get(dl.so_line_id);
       const row =
         typeof soLine?.item_id === 'string'
           ? (item.get(ctx.workspaceId, soLine.item_id) as { name: string; item_sku: string | null; unit: string | null } | undefined)
           : undefined;
-      const qty = [(dl.qty / 1000).toString(), showUnit ? (row?.unit ?? '') : ''].filter((p) => p.length > 0).join(' ');
-      const name = soLine?.description ?? row?.name ?? '';
-      const prices = showPrices === 'net' && soLine !== undefined ? [swissMoney(soLine.unit_price_rappen), swissMoney(slipLineNet(dl.qty, soLine))] : [];
-      return [qty, ...(showSku ? [row?.item_sku ?? ''] : []), name, ...prices].join(' | ');
+      // D00 US-D00.56: the order line's stamped name and unit; a line older than the stamp reads live.
+      const text = printedItemText(soLine as unknown as { stamp_name?: string | null; stamp_unit?: string | null } | undefined, row);
+      const qty = [(dl.qty / 1000).toString(), showUnit ? unitWord(text.unit ?? null, dl.qty, locale) : ''].filter((p) => p.length > 0).join(' ');
+      const name = [soLine?.description ?? text.name ?? '', trackedWords(ctx, dl, w)].filter((p) => p.length > 0).join(' ');
+      const { prices, below } =
+        showPrices === 'net' && soLine !== undefined
+          ? plainPriceCells(show, cells, { quantityMilli: dl.qty, unitPriceMinor: soLine.unit_price_rappen, netMinor: nets[index] ?? 0 }, discounts[index], sheetWords(locale), swissMoney, percent)
+          : { prices: [], below: null };
+      return [
+        [qty, ...(showSku ? [row?.item_sku ?? ''] : []), name, ...prices].join(' | '),
+        ...(below === null ? [] : [['', ...(showSku ? [''] : []), below[0], '', below[1]].join(' | ')]),
+      ];
     }),
     ...(showPrices === 'net'
       ? [
           '',
-          `${w.totalNet}: ${order?.currency ?? ''} ${swissMoney(dnLines.reduce((sum, dl) => {
-            const soLine = orderLines.get(dl.so_line_id);
-            return sum + (soLine === undefined ? 0 : slipLineNet(dl.qty, soLine));
-          }, 0))}`,
+          `${w.totalNet}: ${order?.currency ?? ''} ${swissMoney(nets.reduce((sum, n) => sum + n, 0))}`,
         ]
       : []),
   ];
 }
 
-/** The net amount of a shipped quantity at its order line's net unit price (thousandths times Rappen, rounded). */
-function slipLineNet(qtyMilli: number, soLine: SoLineRow): number {
-  return Math.round((qtyMilli * soLine.unit_price_rappen) / 1000);
+/** US-D03.44: the lot (with its last day, worded by its kind) and the serial number a slip line went out with, in brackets; '' for neither. */
+function trackedWords(ctx: WorkspaceContext, dl: { lot_id?: string | null; serial_id?: string | null }, w: ReturnType<typeof orderWords>): string {
+  const parts: string[] = [];
+  if (typeof dl.lot_id === 'string') {
+    const lot = ctx.store.db.prepare('SELECT number, expiry_date, day_kind FROM lot WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, dl.lot_id) as { number: string; expiry_date: string | null; day_kind: string | null } | undefined;
+    // US-J01.17: the word says what the lot's record says its last day is (`lotDayKindOf`), so the paper never calls a
+    // use-by day a best-before day. The day itself is read through `lotDay` alone.
+    const day = lot === undefined ? null : lotDay(lot.expiry_date).day;
+    if (lot !== undefined) parts.push(`${w.lot} ${lot.number}${day === null ? '' : `, ${lotDayKindOf(lot.day_kind) === 'use_by' ? w.useBy : w.bestBefore} ${swissDate(day)}`}`);
+  }
+  if (typeof dl.serial_id === 'string') {
+    const serial = ctx.store.db.prepare('SELECT number FROM serial WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, dl.serial_id) as { number: string } | undefined;
+    if (serial !== undefined) parts.push(`${w.serial} ${serial.number}`);
+  }
+  return parts.length === 0 ? '' : `(${parts.join(', ')})`;
+}
+
+/**
+ * The net amount of each shipped quantity at its order line's net unit price. With a discount (D04.3a): what this quantity adds
+ * to what the earlier slips of the line shipped, so the slips add up to the order.
+ */
+function slipLineNets(ctx: WorkspaceContext, note: DeliveryNoteRow, dnLines: readonly { so_line_id: string; qty: number }[], orderLines: ReadonlyMap<string, SoLineRow>): number[] {
+  const earlier = ctx.store.db
+    .prepare(
+      `SELECT COALESCE(SUM(dl.qty), 0) FROM dn_line dl
+         JOIN delivery_note dn ON dn.workspace_id = dl.workspace_id AND dn.id = dl.delivery_note_id
+         JOIN delivery_note own ON own.workspace_id = dn.workspace_id AND own.id = ?
+        WHERE dl.workspace_id = ? AND dl.so_line_id = ? AND dl.reversed_at IS NULL AND dn.status = 'issued' AND dn.id <> own.id
+          AND (dn.issued_at < own.issued_at OR (dn.issued_at = own.issued_at AND dn.rowid < own.rowid))`,
+    )
+    .pluck();
+  const shipped = new Map<string, number>();
+  return dnLines.map((dl) => {
+    const soLine = orderLines.get(dl.so_line_id);
+    if (soLine === undefined) return 0;
+    if (soLine.discount_kind == null) return lineGross(dl.qty, soLine.unit_price_rappen);
+    const before = shipped.get(dl.so_line_id) ?? (earlier.get(note.id, ctx.workspaceId, dl.so_line_id) as number);
+    shipped.set(dl.so_line_id, before + dl.qty);
+    return agreedValue(soLine, whole(before + dl.qty)) - agreedValue(soLine, whole(before));
+  });
 }
 
 /** D235 W4 (US-D03.29): the parcel lines of a Lieferschein, only the fields that are filled. */
@@ -770,12 +1135,69 @@ function parcelLines(note: DeliveryNoteRow, w: ReturnType<typeof orderWords>): s
   const tracking = [note.tracking_number ?? '', note.tracking_url ?? ''].filter((p) => p !== '').join(', ');
   if (tracking !== '') out.push(`${w.tracking}: ${tracking}`);
   if (typeof note.packages === 'number') out.push(`${w.packages}: ${note.packages}`);
-  if (typeof note.weight_grams === 'number') out.push(`${w.weight}: ${(note.weight_grams / 1000).toFixed(3).replace(/\.?0+$/, '')} kg`);
+  if (typeof note.weight_grams === 'number') out.push(`${w.weight}: ${(note.weight_grams / 1000).toFixed(3).replace(/\.?(?<!0)0+$/, '')} kg`);
   return out;
 }
 
 /** D235 W4 (US-D03.31, slip-prices): whether a Lieferschein prints net prices (`none` default, `net`). */
 export const SHOW_PRICES_SETTING = 'delivery_notes.show_prices';
+
+/** The paper of a note as it reads now; `draft` marks one that is not issued yet. */
+function slipPdf(ctx: WorkspaceContext, note: DeliveryNoteRow, draft: boolean): Buffer {
+  const order = readOrder(ctx, note.sales_order_id);
+  // US-D03.40: a line taken back is on no paper made after it.
+  const dnLines = readDnLines(ctx, note.id).filter((l) => l.return_movement_id == null);
+  const orderLines = new Map(readLines(ctx, note.sales_order_id).map((l) => [l.id, l]));
+  // D235 W2 (US-D03.31, slip-template): the G05 kind `delivery_note` gives the footer text and the columns; with no
+  // own template the shipped layout. An issued note comes here only on its FIRST render: a filed note is returned as
+  // filed, so a later template never re-renders a filed Lieferschein (OR 958f Abs. 1, GeBüV).
+  const tpl = defaultTemplateFor(ctx, 'delivery_note', order?.contact_id ?? null);
+  // NO VAT statement, by design (§3): a Lieferschein is a Beleg, not a taxable document.
+  const showPrices = getSetting<string>(ctx, SHOW_PRICES_SETTING) === 'net' ? 'net' : 'none';
+  const [title = '', ...rest] = slipLines(ctx, note, order, dnLines, orderLines, tpl.lineItemColumns, showPrices);
+  const mark = draft ? ` (${orderWords(customerLocale(ctx, order?.contact_id ?? null, 'delivery_note')).draft})` : '';
+  const bodyLines = [`${title}${mark}`, ...rest, ...(tpl.footerLines.length > 0 ? ['', ...tpl.footerLines] : [])];
+  return Buffer.from(buildTextPdf(bodyLines, { size: 12, left: 60, top: 780, leading: 20 }), 'latin1');
+}
+
+/**
+ * US-D03.50, `delivery_note_set_shipping`: the parcel of a note that is already out. The number of the parcel is known when
+ * the carrier takes it, often after the goods were booked out. A draft takes it too; a reversed or cancelled note does not
+ * (`invalid_transition`). Moves no stock. The PDF that is already filed stays as it was filed (OR 958f): the answer says
+ * `filedBefore: true`, and the number stands on the note and in the delivery notice.
+ */
+export function setDeliveryShipping(ctx: WorkspaceContext, input: { deliveryNoteId?: string; idempotencyKey?: string } & ShippingInput): Result {
+  return ctx.store.tx(() => {
+    const key = typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0 ? input.idempotencyKey : undefined;
+    if (key !== undefined) {
+      const replay = ctx.store.recallIdempotent<Result>(ctx.workspaceId, key, 'delivery_note_set_shipping');
+      if (replay !== undefined) return replay;
+    }
+    const note = readNote(ctx, input.deliveryNoteId);
+    if (note === undefined) return err('not_found', { deliveryNoteId: input.deliveryNoteId });
+    if (note.status !== 'draft' && note.status !== 'issued') return err('invalid_transition', { from: note.status, to: 'shipping', deliveryNoteId: note.id });
+    const shipping = shippingColumns(input);
+    if ('ok' in shipping) return shipping;
+    const names = Object.keys(shipping.columns);
+    if (names.length === 0) return err('invalid_input', { field: 'carrier', reason: 'name at least one field of the parcel' });
+    const run = (): Result => {
+      const was = note as unknown as Record<string, string | number | null | undefined>;
+      const changed = names.filter((n) => (was[n] ?? null) !== (shipping.columns[n] ?? null));
+      writeShipping(ctx, note.id, shipping.columns);
+      if (changed.length > 0) {
+        appendAuditLog(
+          { store: ctx.store, ids: ctx.ids, workspaceId: ctx.workspaceId },
+          { entityKind: 'delivery_note', entityId: note.id, action: `shipping: ${changed.map((n) => `${n} ${was[n] ?? '-'} > ${shipping.columns[n] ?? '-'}`).join(', ')}`, actor: ctx.actor, at: ctx.clock.now() },
+        );
+      }
+      return ok({
+        ...(noteView(ctx, note.id) as unknown as Record<string, unknown>),
+        filedBefore: typeof note.artifact_document_id === 'string' && note.artifact_document_id.length > 0,
+      });
+    };
+    return key !== undefined ? ctx.store.rememberIdempotent(ctx.workspaceId, key, 'delivery_note_set_shipping', run) : run();
+  });
+}
 
 /**
  * US-D03.3: render the Lieferschein PDF for an ISSUED note (refuses a draft with `not_issued`), file
@@ -785,7 +1207,7 @@ export const SHOW_PRICES_SETTING = 'delivery_notes.show_prices';
  */
 export function renderDeliveryNote(
   ctx: WorkspaceContext,
-  input: { deliveryNoteId?: string; deliveryNoteIds?: unknown; idempotencyKey?: string },
+  input: { deliveryNoteId?: string; deliveryNoteIds?: unknown; preview?: unknown; idempotencyKey?: string },
 ): Result {
   // D235 W4 (US-D03.31, slip-bulk): a selection renders each note through the same one-note path (one Beleg per
   // note, a filed note returned as filed), and the answer lists each note's file or refusal, so one download
@@ -813,28 +1235,20 @@ export function renderDeliveryNote(
   }
   const note = readNote(ctx, input.deliveryNoteId);
   if (note === undefined) return err('not_found', { deliveryNoteId: input.deliveryNoteId });
+  // US-D03.50: a draft is packed from its paper. `preview: true` answers the PDF marked as a draft, files nothing.
+  if (input.preview !== undefined && typeof input.preview !== 'boolean') return err('invalid_input', { field: 'preview' });
+  if (note.status === 'draft' && input.preview === true) {
+    const draft = slipPdf(ctx, note, true);
+    return ok({ deliveryNote: { id: note.id, number: note.number }, filed: false, preview: { base64: draft.toString('base64'), mime: 'application/pdf' } });
+  }
   if (note.status !== 'issued') return err('not_issued', { deliveryNoteId: note.id, status: note.status });
   // Idempotent: one Beleg per note. A re-render returns the existing E00 document.
   if (typeof note.artifact_document_id === 'string' && note.artifact_document_id.length > 0) {
     return ok({ deliveryNote: { id: note.id, number: note.number }, artifactDocumentId: note.artifact_document_id });
   }
 
-  const order = readOrder(ctx, note.sales_order_id);
-  const dnLines = readDnLines(ctx, note.id);
-  const orderLines = new Map(readLines(ctx, note.sales_order_id).map((l) => [l.id, l]));
   const shipDate = (note.issued_at ?? today(ctx)).slice(0, 10);
-  // D235 W2 (US-D03.31, slip-template): the G05 kind `delivery_note` gives the footer text and the columns; with no
-  // own template the shipped layout. This runs only on the FIRST render: a filed note returned above, so a later
-  // template never re-renders a filed Lieferschein (OR 958f Abs. 1, GeBüV).
-  const tpl = defaultTemplateFor(ctx, 'delivery_note', order?.contact_id ?? null);
-  // NO VAT statement, by design (§3): a Lieferschein is a Beleg, not a taxable document.
-  const showPrices = getSetting<string>(ctx, SHOW_PRICES_SETTING) === 'net' ? 'net' : 'none';
-  const bodyLines = [...slipLines(ctx, note, order, dnLines, orderLines, tpl.lineItemColumns, showPrices), ...(tpl.footerLines.length > 0 ? ['', ...tpl.footerLines] : [])];
-  const content = bodyLines
-    .map((line, i) => `BT /F1 12 Tf 60 ${780 - i * 20} Td (${pdfEscape(line)}) Tj ET`)
-    .join('\n');
-  const pdf = buildMinimalPdf(content, null);
-  const contentBase64 = Buffer.from(pdf, 'latin1').toString('base64');
+  const contentBase64 = slipPdf(ctx, note, false).toString('base64');
 
   const run = (): Result => {
     const uploaded = uploadFile(ctx, {
@@ -898,6 +1312,7 @@ export function notifyDeliveryNote(
   }
   // D235 critic m1: a prior attempt under this key reached the transport and its outcome is unknown; never retried.
   const priorAttempt = scopedKey === undefined ? undefined : readSendAttempt(ctx, 'delivery_note_notify', scopedKey);
+  if (priorAttempt?.phase === 'settled') return priorAttempt.answer;
   if (priorAttempt?.phase === 'dispatching') {
     return err('send_outcome_unknown', {
       deliveryNoteId: input.deliveryNoteId,
@@ -913,6 +1328,7 @@ export function notifyDeliveryNote(
   const locale = customerLocale(ctx, contactId, 'delivery_note');
   const w = orderWords(locale);
   const subject = [`${w.slipTitle} ${note.number}`, ...(typeof note.tracking_number === 'string' && note.tracking_number !== '' ? [`${w.tracking}: ${note.tracking_number}`] : [])].join(', ');
+  const body = paperMailBody(ctx, locale, subject);
   const log = (outcome: string, recipient: string | null, degradeReason?: string): void =>
     recordDispatch(ctx, {
       documentKind: 'delivery_note',
@@ -921,24 +1337,25 @@ export function notifyDeliveryNote(
       channel: 'smtp',
       locale,
       subjectResolved: subject,
-      bodyResolved: '',
+      bodyResolved: body,
       defaulted: true,
       outcome,
       ...(degradeReason !== undefined ? { degradeReason } : {}),
     });
   // The notice's own record, in one unit with its memoised result.
-  const land = (to: string, fileId: string): Result => {
-    const record = (): Result => {
+  const paper: MailedPaper = {
+    verb: 'delivery_note_notify',
+    paperId: note.id,
+    scopedKey,
+    record: ({ to, artifactDocumentId }) => {
       log('sent', to);
-      return ok({ deliveryNote: { id: note.id, number: note.number }, transmitted: true, sentTo: to, artifactDocumentId: fileId, notifiedDeliveryNoteId: note.id });
-    };
-    if (scopedKey !== undefined) return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'delivery_note_notify', record);
-    return ctx.store.tx(record);
+      return ok({ deliveryNote: { id: note.id, number: note.number }, transmitted: true, sentTo: to, artifactDocumentId, notifiedDeliveryNoteId: note.id });
+    },
   };
   // D235 re-critic MINOR 2: the mail left under this key but its record did not land. Land it, mail nothing,
   // before every guard about sending (the send_invoice reconciliation).
   // It runs before the notify setting and the note's state: the mail is out, so its record lands whatever they say now.
-  if (priorAttempt?.phase === 'transmitted' && priorAttempt.artifactDocumentId !== undefined) return land(priorAttempt.to, priorAttempt.artifactDocumentId);
+  if (priorAttempt?.phase === 'transmitted') return landMail(ctx, paper);
   if (getSetting<string>(ctx, NOTIFY_CUSTOMER_SETTING) !== 'on') return err('invalid_state', { reason: 'notify_off', setting: NOTIFY_CUSTOMER_SETTING, transmitted: false });
   if (note.status !== 'issued') return err('not_issued', { deliveryNoteId: note.id, status: note.status, transmitted: false });
   if (!autoSendEnabled(ctx) && input.confirmed !== true) {
@@ -970,11 +1387,10 @@ export function notifyDeliveryNote(
   const pdfBase64 = stored.ok ? (stored as unknown as { contentBase64?: unknown }).contentBase64 : undefined;
   if (typeof pdfBase64 !== 'string') return err('not_found', { deliveryNoteId: note.id, artifactDocumentId: fileId, reason: 'the filed Lieferschein could not be read', transmitted: false });
   const to = email;
-  // D235 critic m1: the intent is committed before the transport (the send_invoice pattern).
-  const sent = sendWithAttempt(ctx, 'delivery_note_notify', scopedKey, to, () => relay.send({ to, subject, pdfBase64 }), fileId);
-  if (!sent.ok) {
-    log('failed', to, sent.reason);
-    return err('email_send_failed', { deliveryNoteId: note.id, transmitted: false, reason: sent.reason });
-  }
-  return land(to, fileId);
+  // D235 critic m1: the paper is claimed before the transport (`sendAttempt.ts`).
+  const mailed = mailPaper(ctx, paper, { to, artifactDocumentId: fileId }, () => relay.send({ to, subject, body, pdfBase64 }));
+  if (mailed.state === 'open') return err(mailed.error, { deliveryNoteId: note.id, email: to, transmitted: false });
+  if (mailed.state === 'mailed') return mailed.answer;
+  log('failed', to, mailed.reason);
+  return err('email_send_failed', { deliveryNoteId: note.id, transmitted: false, reason: mailed.reason });
 }

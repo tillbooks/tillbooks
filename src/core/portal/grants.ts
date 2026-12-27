@@ -52,6 +52,8 @@ import { ledgerPorts } from '../ledger/index.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { acceptQuote, getDocument, listDocuments, buildQrBill, quoteFigures } from '../sales/index.js';
+import { lineOnPaper } from '../sales/discountOnPaper.js';
+import { showDiscountOf } from '../sales/lineDiscount.js';
 import { listOpenItems } from '../debtors/openItems.js';
 import { applySavedView } from '../customization/views.js';
 import {
@@ -773,6 +775,18 @@ function auditDenial(ctx: WorkspaceContext, grantId: string, at: string): void {
 }
 
 /**
+ * D04.3a: a discount stands in the portal as on the paper (`documents.show_discount`): what comes off beside the line, or under
+ * `price_only` the reduced unit price alone, and then nothing the customer gets says there was a discount.
+ */
+function discountInPortal(ctx: WorkspaceContext, l: { quantityMilli: number; unitPriceMinor: number; lineTotalMinor: number; discount?: { percentBp?: number }; discountMinor?: number }): object {
+  if (l.discount === undefined || (l.discount.percentBp === undefined && l.discountMinor === 0)) return {};
+  const discount = { percentBp: l.discount.percentBp ?? null, discountMinor: l.discountMinor ?? 0 };
+  const p = lineOnPaper(showDiscountOf(ctx), { quantityMilli: l.quantityMilli, unitPriceMinor: l.unitPriceMinor, netMinor: l.lineTotalMinor }, discount);
+  if (p.column !== null || p.row !== null) return { discount };
+  return { unitPriceMinor: p.unitPriceMinor, ...(p.about ? { unitPriceAbout: true } : {}) };
+}
+
+/**
  * Resolve a token to exactly what it may see (spec §4, the single verb the hosted page calls). Hashes
  * the presented token, loads the grant, enforces expiry/revocation and the THREE FENCES, and returns
  * the scoped read model: invoices (number, dates, total + open amount from A11/A14, QR reference),
@@ -840,7 +854,9 @@ export function resolveToken(deps: PortalTokenDeps, input: { token?: unknown }):
       number: d.number ?? null,
       status: d.status,
       issueDate: d.issueDate ?? null,
-      dueDate: d.dueDate ?? null,
+      // D344 (US-A16.22): the day the customer has to pay by; the printed one beside it once they were given more time.
+      dueDate: d.effectiveDueDate ?? d.dueDate ?? null,
+      ...(d.effectiveDueDate === undefined ? {} : { originalDueDate: d.dueDate ?? null }),
       currency: d.currency,
       totalMinor: d.totalMinor,
       openMinor: openByDoc.get(id) ?? null,
@@ -855,7 +871,7 @@ export function resolveToken(deps: PortalTokenDeps, input: { token?: unknown }):
     if (!view.ok) continue;
     const d = (view as unknown as { document: Record<string, unknown> }).document;
     const lines = (view as unknown as {
-      lines: { position: number; description: string | null; quantityMilli: number; unitPriceMinor: number; lineTotalMinor: number; taxCode: string | null; optional: boolean }[];
+      lines: { position: number; description: string | null; quantityMilli: number; unitPriceMinor: number; lineTotalMinor: number; taxCode: string | null; optional: boolean; priceOpen?: boolean; discount?: { percentBp?: number }; discountMinor?: number }[];
     }).lines;
     // C02 S5.9: the customer sees what he picks from: every position (the options marked), the
     // required total with its VAT and gross, the options' subtotal apart, and once accepted, the
@@ -873,6 +889,7 @@ export function resolveToken(deps: PortalTokenDeps, input: { token?: unknown }):
         quantityMilli: l.quantityMilli,
         unitPriceMinor: l.unitPriceMinor,
         lineTotalMinor: l.lineTotalMinor,
+        ...discountInPortal(ctx, l),
         taxCode: l.taxCode,
         optional: l.optional,
       })),
@@ -975,7 +992,7 @@ export function portalQuoteAccept(
   // `sent -> accepted` transition, and never again on an idempotent replay (a second same-key call
   // finds the quote already `accepted`, C02 replays without writing, and this audit is skipped): a
   // replayed accept must change ZERO rows, audit included.
-  const before = getDocument(ctx, { documentId: quoteId });
+  const before = getDocument(ctx, { documentId: quoteId }, day);
   const preStatus = before.ok ? String((before as unknown as { document: { status: string } }).document.status) : null;
 
   // SECURITY: scope the external caller's raw idempotencyKey by grant AND quote BEFORE it reaches C02.
@@ -1012,12 +1029,13 @@ export function portalQuoteAccept(
         // C02 S5.9: the customer's picks, validated server-side against THIS quote by acceptQuote.
         ...(input.pickedOptions !== undefined ? { pickedOptions: input.pickedOptions } : {}),
         ...(scopedIdempotencyKey !== undefined ? { idempotencyKey: scopedIdempotencyKey } : {}),
-      }),
+        // The instant the link was judged on: at midnight the acceptance never falls on the day after.
+      }, now),
     );
     // Audit the portal-side attribution ONLY on the real transition (spec §3/§7: the accept lands in
     // audit_log). The C02 transition keeps its own trail; this is the portal act, written once.
     if (result.ok && preStatus === 'sent') {
-      ctx.audit.record({ entityKind: 'portal_grant', entityId: row.id, action: 'accept', actor: ctx.actor, at: ctx.clock.now() });
+      ctx.audit.record({ entityKind: 'portal_grant', entityId: row.id, action: 'accept', actor: ctx.actor, at: now });
     }
     return result;
   });

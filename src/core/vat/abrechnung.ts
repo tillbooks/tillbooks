@@ -11,8 +11,8 @@
  * We read the eCH-0217 v2.0.0 XSD: `turnoverTaxRateType` is a bare `(taxRate, turnover)` pair and
  * THERE IS NO ZIFFER ANYWHERE IN THE SCHEMA. So the computation below groups by `(formLine, rate,
  * kind)` tuples and the Ziffer is a LABEL attached at the end. Two consequences worth stating: the
- * 2024 renumbering is a non-event for the XML path, and a future rate (the 8.5% the 2026-11-29
- * referendum would bring from 2028) needs no model change at all, only a new versioned rate row.
+ * 2024 renumbering is a non-event for the XML path, and a future rate
+ * needs no model change at all, only a new versioned rate row.
  *
  * ## Both Ziffer vintages stay live, and the form itself says so
  *
@@ -95,7 +95,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { resolveTax } from './resolveTax.js';
+import { formLineOn, resolveTax } from './resolveTax.js';
 import { effectiveRateBp } from './applyVat.js';
 import { isValidRateDate, saldoLadderOn, vatRatesOn } from './rateEras.js';
 import {
@@ -111,15 +111,55 @@ import {
 // here would close a cycle. `ledger/periods.ts` imports nothing from `core/vat`, so this edge is
 // one-directional and stays that way.
 import { lockPeriodSealed } from '../ledger/periods.js';
-import { vatBridgeOf } from './bridge.js';
+import { compareWithLedger, type BookedVat } from './comparison.js';
+import { countedIn, countingDayOf, listedPeriod, listedYear, returnOutsideDuty, type ListedPeriod } from './dutyWindow.js';
+import { linesOutsideTotals } from './outsideTotals.js';
+import { openLinesRefusal } from './across/frame.js';
+import { MARK_GATES, stoppedBy } from './gates.js';
+import { taxedByFlatRate } from './flatRate.js';
+import { NO_ACTIVITY, generationOfPeriod, saldoPlaces, saldoTaxOf, type SaldoShare } from './saldoLine.js';
+import { reversalMethodFindings, vatDays } from './reversalDay.js';
 import { settlementVatFindings } from '../settlement/vatFindings.js';
-import { bookThisYear, bookToday } from '../time/day.js';
+import { bookDayOf, bookThisYear, bookToday } from '../time/day.js';
+import { registrationQuestion } from './registration.js';
+import { appendKeptReturn, keptOutcomeOf, keptRowsOf, outcomeOrFailed } from './keptReturn.js';
+import type { KeptFigures, SealOrigin } from './keptReturn.js';
 import { getSetting } from '../settings/settings.js';
 import { vatDueState, vatFilingDueDate } from './dueDate.js';
 import { vatDueDateFor } from './dueRule.js';
 import type { VatDueState } from './dueDate.js';
 import { currentExtensions } from './dueExtension.js';
+import { returnHashOf } from '../checklists/hash.js';
+import {
+  isVatReductionsLine,
+  keptReductionsLine,
+  reductionLineIds,
+  reductionsLineByMonth,
+  VAT_REDUCTIONS_LINES,
+  vatReductionsLineOf,
+  type VatReductionsLine,
+} from './reductionsLine.js';
 import type { VatDueExtension } from './dueExtension.js';
+import { vatPeriodRecordId } from './periodRecordSchema.js';
+import { recordFilingRhythm } from './filingRhythm.js';
+import {
+  MWST_FIRST_YEAR,
+  VAT_PERIOD_LABEL_EXPECTED,
+  YEAR_RE,
+  describeBoundaries,
+  describeFilingPeriods,
+  isMwstYear,
+  monthsOfVatPeriod,
+  stubsTouching,
+} from './filingCalendar.js';
+import type { VatPeriod } from './filingCalendar.js';
+export { MWST_FIRST_YEAR, describeBoundaries, describeFilingPeriods, filingPeriodLabelOf, filingPeriodsOfYear, isMwstYear, listedPeriodOf, monthsOfVatPeriod, stubsTouching } from './filingCalendar.js';
+export type { FilingPeriod, MethodBoundary, SwitchYearStub, VatPeriod } from './filingCalendar.js';
+import type { VatFilingRhythmInput } from './filingRhythm.js';
+import { BOXES_IN_200, VAT_ENTERED_BOXES_KEY, addVatBox, boxSign, boxSums, enterableBoxes, enteredBoxesOf, removeVatBox } from './boxEntries.js';
+import type { BoxPeriod, VatBoxAddInput } from './boxEntries.js';
+import { applySavedView } from '../customization/views.js';
+import { IS_HEAD } from '../files/head.js';
 
 /**
  * The output VAT account (Umsatzsteuer) and the two Vorsteuer accounts, by KMU number.
@@ -163,11 +203,12 @@ const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
  *     fold the column into the row, which is what a single-column read model needs.
  *
  * THESE MAPS ARE THE FORM, NOT THE ENGINE'S OUTPUT, and the two are deliberately different sizes.
- * `computeVatReturn` can currently produce 200 / 220 / 221 / 230 / 289 / 299, the per-rate output pairs,
- * the Bezugsteuer and Saldo pairs, 400 and 405. The rest are on the paper form and unreachable from
- * a journal line today: 205 needs an Art. 22 option flag no tax code carries (221 is reachable since
- * D232 S3a through `AUSLAND0`, a `zero` code on form line 221), 225 needs the Meldeverfahren, 235 needs discounts (unimplemented, see
- * `src/core/sales/document.ts`), 280 needs Margenbesteuerung, 410/415/420 are PERIOD-LEVEL Vorsteuer
+ * `computeVatReturn` can currently produce 200 / 220 / 221 / 230 / 235 / 289 / 299 (235 only under
+ * `vat.reductions_line` = `own_line`, `reductionsLine.ts`), the per-rate output pairs, the Bezugsteuer
+ * and Saldo pairs, 400 and 405. The rest are on the paper form and unreachable from a journal line;
+ * since US-A07.17 a person enters them (`boxEntries.ts`): 205 needs an Art. 22 option flag no tax code carries (221 is reachable since
+ * D232 S3a through `AUSLAND0`, a `zero` code on form line 221), 225 needs the Meldeverfahren, 280 needs
+ * Margenbesteuerung, 410/415/420 are PERIOD-LEVEL Vorsteuer
  * corrections that no per-line P6 result can express (A05's own header says so), 470/471 are
  * Steueranrechnungen claimed on separate ESTV forms, and 900/910 are non-consideration cash flows
  * the ledger does not tag.
@@ -229,6 +270,8 @@ export const ESTV_FORM_LINE_LABELS_SALDO: Readonly<Record<string, string>> = {
   '470': 'Steueranrechnung gemäss Formular Nr. 1050',
   '471': 'Steueranrechnung gemäss Formular Nr. 1055, 1056',
   // NOT the Vorsteuer total. The Saldo form has none (Art. 37); this 479 is the Steueranrechnung.
+  // From 01.01.2025 (MWST-Info 12 Ziff. 18.1.4): no input tax, a tax charged on top.
+  '415': 'Korrekturen bei der Übernahme im Meldeverfahren (Art. 38) und beim Wechsel der Abrechnungsmethode (Art. 81 Abs. 5 Bst. a)',
   '479': 'Total Ziff. 470 bis 471',
 };
 
@@ -239,13 +282,6 @@ export function formLineLabel(code: string, saldo: boolean): string {
     if (override !== undefined) return override;
   }
   return ESTV_FORM_LINE_LABELS[code] ?? code;
-}
-
-/** Round half-away-from-zero, exact in integer arithmetic (Pattern P2). */
-function roundHalfAwayFromZero(numer: number, denom: number): number {
-  const sign = numer < 0 ? -1 : 1;
-  const a = Math.abs(numer);
-  return sign * Math.floor((a + Math.trunc(denom / 2)) / denom);
 }
 
 /** One line of the rendered return. `entryIds` is the drill-down (P5). */
@@ -277,10 +313,33 @@ export interface ComputeVatReturnInput {
   periodEnd: string;
   /** Internal: attach `entryFigures` to each line (the drill of `vat_period_checks`). Not a verb input. */
   perEntry?: boolean;
+  /** Internal: return `bookingLines`, every booked line with its Ziffer (`vat_bookings_export`). Not a verb input. */
+  perLine?: boolean;
+  /** Internal: the return as it would read with its reductions shown this way, whatever the setting or a filing says. Not a verb input. */
+  reductionsLine?: VatReductionsLine;
+}
+
+/**
+ * One booked line's share of one Ziffer (`perLine`, A07 US-A07.14), noted by the pass that sums the Ziffer, so the shares
+ * of a Ziffer add up to it. A line stands once per Ziffer it reports on (200 and 303; the Bezugsteuer in 383 and 400).
+ */
+export interface VatBookingLine {
+  code: string;
+  entryId: string;
+  accountNumber: string;
+  accountName: string;
+  taxCode: string;
+  supplyDate: string;
+  /** Null on a line without a rate of its own (200, 220, 221, 230). */
+  rateBp: number | null;
+  baseMinor: number;
+  /** Null where the form knows no tax per booking: the turnover Ziffern, and the Saldo Ziffern (one rounding per period). */
+  taxMinor: number | null;
 }
 
 interface TaggedRow {
   entry_id: string;
+  line_id: string;
   /**
    * The account the tagged line books to: under Saldo, the ERTRAGSKONTO that carries the turnover.
    *
@@ -296,7 +355,12 @@ interface TaggedRow {
   date: string;
   /** The Leistungsdatum stamped on the line, or null when the entry date governs. */
   supply_date: string | null;
+  /** The day a reversal undoes (`journal_entry.reversed_day`), and the entry it undoes: `reversalDay.ts`. */
+  reversed_day: string | null;
+  reverses_entry_id: string | null;
   currency: string;
+  /** The rate the entry was converted with, null in the book's own currency. */
+  fx_rate: string | null;
   tax_code: string;
   tax_base_minor: number | null;
   tax_amount_minor: number | null;
@@ -386,7 +450,8 @@ function bookedVatByEntry(
   ctx: WorkspaceContext,
   periodStart: string,
   periodEnd: string,
-): Map<string, { output: number; input: number }> {
+): Map<string, BookedVat> {
+  const counted = countedIn(ctx, 'e', periodStart, periodEnd);
   const rows = ctx.store.db
     .prepare(
       `SELECT e.id AS entry_id,
@@ -397,7 +462,7 @@ function bookedVatByEntry(
          FROM journal_entry e
          JOIN journal_line l ON l.entry_id = e.id
          JOIN account a ON a.id = l.account_id
-        WHERE e.workspace_id = ? AND e.status = 'posted' AND e.date >= ? AND e.date <= ?
+        WHERE e.workspace_id = ? AND e.status = 'posted' AND ${counted.sql}
           AND e.source <> 'vat_settlement'
           AND NOT (e.source = 'reversal' AND e.reverses_entry_id IN
                    (SELECT id FROM journal_entry WHERE workspace_id = ? AND source = 'vat_settlement'))
@@ -408,12 +473,11 @@ function bookedVatByEntry(
       INPUT_VAT_ACCOUNTS[0],
       INPUT_VAT_ACCOUNTS[1],
       ctx.workspaceId,
-      periodStart,
-      periodEnd,
+      ...counted.params,
       ctx.workspaceId,
     ) as { entry_id: string; output_minor: number; input_minor: number }[];
 
-  const map = new Map<string, { output: number; input: number }>();
+  const map = new Map<string, BookedVat>();
   for (const r of rows) map.set(r.entry_id, { output: r.output_minor, input: r.input_minor });
   return map;
 }
@@ -440,9 +504,8 @@ function bookedVatByEntry(
  * `Math.floor` on a negative exact still yields a fraction in [0, 1), so the remainder stays
  * non-negative and the distribution loop is unchanged.
  *
- * When the weights cancel exactly (`sum === 0`) there is no proportion to allocate by. Every part is
- * zero, which is right whenever `total` is zero too and is otherwise reported as DRIFT by the 2200
- * reconciliation rather than papered over with a guess.
+ * When the weights cancel exactly (`sum === 0`) there is no proportion to allocate by, and every part here is zero:
+ * `francTaxPerLine` catches that case, and one that nearly cancels.
  */
 function allocateByLargestRemainder(total: number, weights: number[]): number[] {
   const sum = weights.reduce((a, b) => a + b, 0);
@@ -460,6 +523,39 @@ function allocateByLargestRemainder(total: number, weights: number[]): number[] 
     remainder -= 1;
   }
   return out;
+}
+
+/**
+ * The franc tax of one side of an entry, line by line: `lines` are its tagged lines on that side, `total` what it booked, and
+ * `placeOf` the place on the return where a line's figure ends up.
+ *
+ * Lines of both signs need a look of their own. A correction that moves a bill from one code to another holds -81.00 and +81.00:
+ * the two cancel, so a share of their sum says nothing, and Ziffer 400 kept what belongs on 405. Each line's own tax at the rate
+ * of the entry is known without that sum. The shares stand wherever they agree with it, place by place (in another currency to
+ * the Rappen of rounding), so an entry that was right keeps its figures and the bookings behind them.
+ */
+function francTaxPerLine(total: number, lines: readonly { row: TaggedRow; txTax: number }[], placeOf: (line: number) => string): number[] {
+  const weights = lines.map((l) => l.txTax);
+  const shared = allocateByLargestRemainder(total, weights);
+  if (!weights.some((w) => w < 0) || !weights.some((w) => w > 0)) return shared;
+
+  // The rate on the row, never base over amount of the line: on a line of 0.01 that quotient is 1 in every currency.
+  const own = lines.map(({ row, txTax }) => txTax * Number(row.fx_rate ?? 1));
+  const slack = own.some((x, i) => x !== weights[i]) ? 1 : 0;
+  const off = new Map<string, number>();
+  shared.forEach((part, i) => off.set(placeOf(i), (off.get(placeOf(i)) ?? 0) + part - (own[i] as number)));
+  if ([...off.values()].every((d) => Math.abs(d) <= slack)) return shared;
+
+  // Half a Rappen goes away from zero on both signs, as the ledger rounds a debit and a credit alike.
+  const parts = own.map((x) => Math.sign(x) * Math.round(Math.abs(x)));
+  const rest = total - parts.reduce((x, y) => x + y, 0);
+  // In the book's own currency nothing is rounded; in another one each line can be off by a Rappen. A larger rest is VAT booked
+  // beside the codes: then the shares stand as they did.
+  if (Math.abs(rest) > slack * parts.length) return shared;
+  const step = Math.sign(rest);
+  const closest = own.map((x, i) => ({ i, away: (parts[i] as number) + step - x })).sort((x, y) => step * (x.away - y.away) || x.i - y.i);
+  for (const { i } of closest.slice(0, Math.abs(rest))) parts[i] = (parts[i] as number) + step;
+  return parts;
 }
 
 /**
@@ -518,8 +614,8 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
   const timing = era.timing;
   // P9: an unconfigured workspace gets the SAME code the GUI's banner-CTA and `resolveTax` branch
   // on, so the agent and the human share one code path into A05's setup.
-  if (method !== 'effektiv' && method !== 'saldo') {
-    return err('needs_vat_config', { method });
+  if (method !== 'effektiv' && !taxedByFlatRate(method)) {
+    return returnOutsideDuty(ctx, periodStart, periodEnd) ?? err('needs_vat_config', { method });
   }
 
   // IST TIMING IS NOT IMPLEMENTED, AND SAYS SO.
@@ -542,7 +638,7 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     });
   }
 
-  const saldo = method === 'saldo';
+  const saldo = taxedByFlatRate(method);
 
   // The Ziffer vintage of the period being reported, used for the report-level label and for the
   // Saldo lines (whose Ziffer comes from A05 config rather than from a per-line tax code).
@@ -551,10 +647,11 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
   const eraDigit = vintage === 'current' ? '3' : '2';
 
   // §H-TENANT on every read: the workspace is on the ENTRY, which is the row that carries it.
+  const counted = countedIn(ctx, 'e', periodStart, periodEnd);
   const rows = ctx.store.db
     .prepare(
-      `SELECT e.id AS entry_id, e.date AS date, l.supply_date AS supply_date,
-              l.currency AS currency, l.tax_code AS tax_code,
+      `SELECT e.id AS entry_id, l.id AS line_id, e.date AS date, l.supply_date AS supply_date, e.reversed_day, e.reverses_entry_id,
+              l.currency AS currency, l.fx_rate, l.tax_code AS tax_code,
               l.account_id AS account_id, a.number AS account_number, a.name AS account_name,
               l.tax_base_minor, l.tax_amount_minor, l.base_debit_minor, l.base_credit_minor,
               l.debit_minor, l.credit_minor
@@ -562,10 +659,10 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
          JOIN journal_line l ON l.entry_id = e.id
          JOIN account a ON a.id = l.account_id AND a.workspace_id = e.workspace_id
         WHERE e.workspace_id = ? AND e.status = 'posted'
-          AND e.date >= ? AND e.date <= ? AND l.tax_code IS NOT NULL
+          AND ${counted.sql} AND l.tax_code IS NOT NULL
         ORDER BY e.date, e.id`,
     )
-    .all(ctx.workspaceId, periodStart, periodEnd) as TaggedRow[];
+    .all(ctx.workspaceId, ...counted.params) as TaggedRow[];
 
   const booked = bookedVatByEntry(ctx, periodStart, periodEnd);
 
@@ -577,6 +674,8 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
   // ledger's own converted, once-rounded number, which is the figure a return is filed on.
   interface Resolved {
     row: TaggedRow;
+    /** The day it reports on (`vatDays`). */
+    day: string;
     kind: string;
     formLine: string | null;
     rateBp: number;
@@ -589,7 +688,8 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     francTax: number;
   }
 
-  const resolvedRows: Resolved[] = [];
+  const everyRow: Resolved[] = [];
+  const days = vatDays(ctx);
   for (const row of rows) {
     // THE SUPPLY DATE GOVERNS THE ZIFFER VINTAGE, and it is READ, not assumed.
     //
@@ -606,11 +706,12 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     // reported as `reconciled: true`, because the 2200 total was right the whole time.
     //
     // NULL means the entry date governs, which is the ordinary same-period booking and every row
-    // written before the column existed. It is a FALLBACK, never a guess: those rows genuinely
+    // written before the column existed; for a reversal across a change of the rates it means the day
+    // it undoes (`reversalDay.ts`, §3.1b). It is a FALLBACK, never a guess: those rows genuinely
     // carry no other date, and using the entry date reproduces exactly the figure they were filed
     // with.
-    const supplyDate = row.supply_date ?? row.date;
-    const r = resolveTax(ctx, { taxCode: row.tax_code, supplyDate });
+    const { day: supplyDate, regime } = days.of(row);
+    const r = resolveTax(ctx, { taxCode: row.tax_code, supplyDate: regime });
     if (!r.ok) return r;
     const kind = r.kind as string;
     if (kind === 'none') continue;
@@ -624,10 +725,11 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       ? row.base_credit_minor - row.base_debit_minor
       : row.base_debit_minor - row.base_credit_minor;
 
-    resolvedRows.push({
+    everyRow.push({
       row,
+      day: supplyDate,
       kind,
-      formLine: (r.formLine as string | null) ?? null,
+      formLine: formLineOn((r.formLine as string | null) ?? null, supplyDate),
       // The rate the line was PRICED at, not the one its code stores. On a straddle those differ:
       // the stored 810 prices a 2023 supply at 770, and a Ziffer 302 line headed "Normal 7,7%"
       // reporting a rateBp of 810 is a return arguing with itself.
@@ -639,24 +741,32 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     });
   }
 
+  /** The Vorsteuer Ziffer a line is deducted on. */
+  const inputZiffer = (r: Resolved): string => (r.kind === 'reverse_charge' ? '400' : (r.formLine ?? '400'));
+
   // Allocate the booked franc VAT over each entry's tagged lines, per side.
   const OUTPUT_KINDS = new Set(['output', 'reverse_charge']);
   const INPUT_KINDS = new Set(['input', 'import', 'reverse_charge']);
   const byEntry = new Map<string, Resolved[]>();
-  for (const r of resolvedRows) {
+  for (const r of everyRow) {
     const list = byEntry.get(r.row.entry_id);
     if (list === undefined) byEntry.set(r.row.entry_id, [r]);
     else list.push(r);
   }
   /** The deducted franc input tax per resolved row, parallel to `francTax` on the output side. */
   const francInput = new Map<Resolved, number>();
+  /**
+   * Per entry, the Rappen the conversion of another currency may leave on 1170 or 1171 beside its coded input lines:
+   * one per line, as `francTaxPerLine` allows. The input check (V9) reads it, so that rounding is not called a difference.
+   */
+  const inputRoundingRoom = new Map<string, number>();
   for (const [entryId, list] of byEntry) {
     const bookedEntry = booked.get(entryId) ?? { output: 0, input: 0 };
 
     // SIGNED weights, never absolute ones: a credit-note or rebate leg inside the same entry carries
     // negative tax, and its sign has to survive into the Ziffer it reports on.
     const outs = list.filter((r) => OUTPUT_KINDS.has(r.kind));
-    const outAlloc = allocateByLargestRemainder(bookedEntry.output, outs.map((r) => r.txTax));
+    const outAlloc = francTaxPerLine(bookedEntry.output, outs, String);
     outs.forEach((r, i) => {
       r.francTax = outAlloc[i] as number;
     });
@@ -671,10 +781,43 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     // the booked input movement is zero regardless, because no 1170/1171 leg is written. Removing it
     // would be behaviour-identical and would leave the deduction rule expressed nowhere.
     const ins = list.filter((r) => INPUT_KINDS.has(r.kind) && r.deductible);
-    const inAlloc = allocateByLargestRemainder(bookedEntry.input, ins.map((r) => r.txTax));
+    const inAlloc = francTaxPerLine(bookedEntry.input, ins, (i) => inputZiffer(ins[i] as Resolved));
     ins.forEach((r, i) => {
       francInput.set(r, inAlloc[i] as number);
     });
+    if (ins.some((r) => Number(r.row.fx_rate ?? 1) !== 1)) inputRoundingRoom.set(entryId, ins.length);
+  }
+
+  // --- Lines outside the totals (`outsideTotals.ts`) --------------------------------------------
+  // They leave every Ziffer below, and their booked tax leaves the ledger side of the comparison with them.
+  const outside = linesOutsideTotals(ctx, periodStart, periodEnd);
+  const resolvedRows = outside.size === 0 ? everyRow : everyRow.filter((r) => !outside.has(r.row.line_id));
+  const outsideLines: Record<string, unknown>[] = [];
+  if (outside.size > 0) {
+    for (const r of everyRow) {
+      const shown = outside.get(r.row.line_id);
+      if (shown === undefined) continue;
+      const inputTax = francInput.get(r) ?? 0;
+      francInput.delete(r);
+      const entry = booked.get(r.row.entry_id);
+      if (entry !== undefined) booked.set(r.row.entry_id, { output: entry.output - r.francTax, input: entry.input - inputTax });
+      outsideLines.push({
+        ...shown.facts,
+        block: shown.block,
+        entryId: r.row.entry_id,
+        lineId: r.row.line_id,
+        date: r.row.date,
+        taxCode: r.row.tax_code,
+        baseMinor: r.baseTurnover,
+        outputTaxMinor: r.francTax,
+        inputTaxMinor: inputTax,
+      });
+    }
+  }
+  if (!saldo) {
+    // Under a flat rate the refusals of the approval come first (below).
+    const open = openLinesRefusal(ctx, periodStart, periodEnd);
+    if (open !== undefined) return open;
   }
 
   // --- Bucket into Ziffern ---------------------------------------------------------------------
@@ -684,10 +827,36 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
   let exemptTurnover = 0; //    Ziffer 230
   let zeroTurnover = 0; //      Ziffer 220
   let foreignTurnover = 0; //   Ziffer 221 (D232 S3a: a `zero` line whose form line is 221, AUSLAND0)
+  let reductions = 0; //        Ziffer 235 (`vat.reductions_line` = own_line; always 0 under in_200)
   const turnoverEntries = new Set<string>();
+  // Which lines leave Ziffer 200 for 235: a reduction the book records, dated in a month that shows them on their
+  // own line (the filing's way for a filed month, else the setting). Not asked at all while no month does.
+  const asked = input.reductionsLine;
+  const wayOf = asked === undefined ? reductionsLineByMonth(ctx) : () => asked;
+  const ownLine = resolvedRows.some((r) => r.kind === 'output' && wayOf(countingDayOf(ctx, r.row)) === 'own_line');
+  const reductionIds = ownLine ? reductionLineIds(ctx, periodStart, periodEnd) : new Set<string>();
+  const reductionEntries = new Set<string>();
   // Each booking's share of the turnover Ziffern, summed by the same additions as the four totals above, so a
   // turnover line's per-booking figures add up to it exactly. Read only for `perEntry` (the MWST drill).
-  const turnoverByEntry = new Map<string, { worldwide: number; zero: number; foreign: number; exempt: number }>();
+  type TurnoverShare = { worldwide: number; zero: number; foreign: number; exempt: number; reductions: number };
+  const turnoverByEntry = new Map<string, TurnoverShare>();
+
+  const bookingLines: VatBookingLine[] = [];
+  const note = (r: Resolved, code: string, rateBp: number | null, baseMinor: number, taxMinor: number | null): void => {
+    if (input.perLine !== true) return;
+    bookingLines.push({
+      code,
+      entryId: r.row.entry_id,
+      accountNumber: r.row.account_number,
+      accountName: r.row.account_name,
+      taxCode: r.row.tax_code,
+      // The day of the Leistung, also where the line reports on another one (§3.1b).
+      supplyDate: r.row.supply_date ?? r.row.reversed_day ?? r.row.date,
+      rateBp,
+      baseMinor,
+      taxMinor,
+    });
+  };
 
   for (const r of resolvedRows) {
     const { kind, formLine } = r;
@@ -696,17 +865,29 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     // declares the GROSS (the flat rate is applied to the consideration including VAT); under
     // effektiv the Entgelt is exclusive of the tax (MWSTG Art. 24).
     if (kind === 'output' || kind === 'zero' || kind === 'exempt') {
-      worldwideTurnover += r.baseTurnover + (saldo ? r.francTax : 0);
+      const entgelt = r.baseTurnover + (saldo ? r.francTax : 0);
+      // A taxable supply only: the reduction of an exempt or zero-rated one stays net in 200 and in its own Ziffer.
+      const reduces = kind === 'output' && reductionIds.has(r.row.line_id) && wayOf(countingDayOf(ctx, r.row)) === 'own_line';
+      if (reduces) {
+        // Taken out of 200 and deducted on 235 by the same figure, so 299 cannot move.
+        reductions -= entgelt;
+        reductionEntries.add(r.row.entry_id);
+      } else worldwideTurnover += entgelt;
       turnoverEntries.add(r.row.entry_id);
       if (kind === 'zero' && formLine === '221') foreignTurnover += r.baseTurnover;
       else if (kind === 'zero') zeroTurnover += r.baseTurnover;
       if (kind === 'exempt') exemptTurnover += r.baseTurnover;
-      const own = turnoverByEntry.get(r.row.entry_id) ?? { worldwide: 0, zero: 0, foreign: 0, exempt: 0 };
-      own.worldwide += r.baseTurnover + (saldo ? r.francTax : 0);
+      const own = turnoverByEntry.get(r.row.entry_id) ?? { worldwide: 0, zero: 0, foreign: 0, exempt: 0, reductions: 0 };
+      if (reduces) own.reductions -= entgelt;
+      else own.worldwide += entgelt;
       if (kind === 'zero' && formLine === '221') own.foreign += r.baseTurnover;
       else if (kind === 'zero') own.zero += r.baseTurnover;
       if (kind === 'exempt') own.exempt += r.baseTurnover;
       turnoverByEntry.set(r.row.entry_id, own);
+      if (reduces) note(r, '235', null, -entgelt, null);
+      else note(r, '200', null, entgelt, null);
+      if (kind === 'zero') note(r, formLine === '221' ? '221' : '220', null, r.baseTurnover, null);
+      if (kind === 'exempt') note(r, '230', null, r.baseTurnover, null);
     }
 
     if (saldo) {
@@ -716,6 +897,7 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       // tax, so it is owed but not reclaimable).
       if (kind === 'reverse_charge' && formLine !== null) {
         accumulate(bucketOf(outputBuckets, formLine), r.rateBp, kind, r.baseTurnover, r.francTax, r.row.entry_id);
+        note(r, formLine, r.rateBp, r.baseTurnover, r.francTax);
       }
       continue;
     }
@@ -725,6 +907,7 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     // its matching deduction on the Vorsteuer Ziffer: `sign:'both'` in P6 means exactly this pair.
     if (OUTPUT_KINDS.has(kind) && formLine !== null) {
       accumulate(bucketOf(outputBuckets, formLine), r.rateBp, kind, r.baseTurnover, r.francTax, r.row.entry_id);
+      note(r, formLine, r.rateBp, r.baseTurnover, r.francTax);
     }
 
     const deducted = francInput.get(r);
@@ -733,8 +916,9 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       // ordinary Vorsteuer. 400 is the default; a code that reports on 405 (Investitionen) keeps it.
       // It therefore SHARES Ziffer 400 with ordinary Vorsteuer, which is why the bucket keys on the
       // Ziffer alone (see `Bucket`): keyed any wider, 400 renders twice and the first one wins.
-      const inputLine = kind === 'reverse_charge' ? '400' : (formLine ?? '400');
+      const inputLine = inputZiffer(r);
       accumulate(bucketOf(inputBuckets, inputLine), r.rateBp, kind, r.baseTurnover, deducted, r.row.entry_id);
+      note(r, inputLine, r.rateBp, r.baseTurnover, deducted);
     }
   }
 
@@ -773,7 +957,8 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     if (generations.length === 0) {
       return err('needs_vat_config', { method, reason: 'saldo method with no Saldosteuersatz configured' });
     }
-    if (generations.length > 1) {
+    const generation = generationOfPeriod(ctx, generations);
+    if (generation === null) {
       // Two ESTV approvals govern parts of this period, so there is no single set of rates to file
       // it under. The previous engine could not see this at all: the rates were current config with
       // no date, so a mid-year Neuzuteilung left nothing behind saying the first half was different.
@@ -790,7 +975,6 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
         hint: `File the part up to ${generations[0]!.validTo ?? periodEnd} and the part from the day after as separate periods, which is what the Abrechnung the ESTV expects looks like after a Neuzuteilung (MWSTV Art. 84 Abs. 2).`,
       });
     }
-    const generation = generations[0]!;
     const rates = generation.rates.map((r) => ({
       position: r.position,
       rate_bp: r.rateBp,
@@ -887,22 +1071,37 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     // Tätigkeit spanning two eras appears in the Beiblatt, where eCH-0217 Kap. 5.3.6 admits a
     // repeated rate only across DIFFERENT Tätigkeiten. That is a design change, not a patch, so what
     // ships here is the refusal that makes the wrong figure unreachable.
+    const open = openLinesRefusal(ctx, periodStart, periodEnd);
+    if (open !== undefined) return open;
+
+    // MWSTV Art. 88 Abs. 6, the voluntary simplification, elected per Steuerperiode. It is read here
+    // and never assumed: an engine that applied it on its own would be raising a person's tax bill.
+    const basis = electedDeclarationBasis(ctx, periodStart.slice(0, 4));
+    // Lines that belong to an earlier rate era or approval have a place of their own (`saldoLine.ts`); none today.
+    const { places, refusal: noPlace } = saldoPlaces(ctx, resolvedRows.filter((r) => r.kind === 'output'), { periodStart, periodEnd, regime, generation, basis });
+
     if (regime === 'beiblatt') {
       const eras = new Set<string>();
       for (const r of resolvedRows) {
+        if (places.has(r.row.line_id)) continue;
         if (r.kind !== 'output' && r.kind !== 'zero' && r.kind !== 'exempt') continue;
-        const era = vatRatesOn(r.row.supply_date ?? r.row.date);
+        const era = vatRatesOn(r.day);
         if (era !== null) eras.add(era.effectiveFrom);
       }
       const periodFrom = periodEra?.effectiveFrom ?? null;
       const foreign = [...eras].filter((e) => e !== periodFrom).sort();
       if (foreign.length > 0) {
+        // Only those whose turnover lies in a foreign era: one stated to report on its own day no longer does.
+        const causes = new Set(resolvedRows.filter((r) => !places.has(r.row.line_id) && foreign.includes(vatRatesOn(r.day)?.effectiveFrom ?? '')).map((r) => r.row.entry_id));
+        const reversals = reversalMethodFindings(ctx, periodStart, periodEnd).filter((f) => causes.has(f.entryId));
         return err('saldo_turnover_spans_rate_eras', {
           periodStart,
           periodEnd,
           periodRateEraFrom: periodFrom,
           turnoverRateErasFrom: [...eras].sort(),
           foreignRateErasFrom: foreign,
+          // The reversals among them: a person may state that they report on their own day (`state_reversal_method`).
+          ...(reversals.length > 0 ? { reversals } : {}),
           reason:
             'This period carries turnover whose Leistungsdatum falls in a different statutory rate era than the period itself, and under the Saldosteuersatzmethode the flat rate is applied to the whole gross turnover at once, so TILL cannot split it onto the era Ziffern (322 and 323) or tax each part at the Saldosteuersatz its own era carried.',
           hint: 'Report the period that the turnover belongs to, or correct the Leistungsdatum on the entries the drill-down names when it was recorded wrongly. A Saldo return that mixes rate eras has to be filed in the ESTV ePortal by hand, where the Beiblatt to Ziffern 322 und 323 takes the split.',
@@ -910,16 +1109,28 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       }
     }
 
-    // MWSTV Art. 88 Abs. 6, the voluntary simplification, elected per Steuerperiode. It is read here
-    // and never assumed: an engine that applied it on its own would be raising a person's tax bill.
-    const basis = electedDeclarationBasis(ctx, periodStart.slice(0, 4));
     saldoDeclarationBasis = basis ?? 'per_activity';
 
     // The taxable turnover is the worldwide turnover less the exempt and zero-rated supplies. Under
     // Saldo the flat rate applies to the consideration INCLUDING tax (MWSTG Art. 37 Abs. 2), which is
     // why `worldwideTurnover` already carries the franc tax on this branch.
     // D232 S3a: a supply abroad (Ziffer 221) is no taxable turnover either, so it leaves the Saldo base too.
-    const taxableGross = worldwideTurnover - exemptTurnover - zeroTurnover - foreignTurnover;
+    const placedRows = places.size === 0 ? [] : resolvedRows.filter((r) => places.has(r.row.line_id));
+    const placedGross = placedRows.reduce((n, r) => n + r.baseTurnover + r.francTax, 0);
+    /** What the approval of the period governs: everything, less the lines with a place of their own. */
+    const taxableGross = worldwideTurnover - exemptTurnover - zeroTurnover - foreignTurnover - reductions - placedGross;
+    /** The turnover per Ziffer and rate, in the order the tax of the period is shared out over (`saldoTaxOf`). */
+    const shares: SaldoShare[] = [];
+    let placedShares = 0;
+    /** `perLine`: each taxable line on the Ziffer its branch below declares it on. */
+    const noteTaxable = (at: (r: Resolved) => { code: string | null; rateBp: number }): void => {
+      for (const r of resolvedRows) {
+        if (r.kind !== 'output') continue;
+        const { code, rateBp } = places.get(r.row.line_id) ?? at(r);
+        // No Ziffer: a third rate before 2025 whose turnover nets to zero, so the return declares nothing for it.
+        if (code !== null) note(r, code, rateBp, r.baseTurnover + r.francTax, null);
+      }
+    };
 
     if (basis === 'highest_rate') {
       // "Die steuerpflichtige Person kann den gesamten Umsatz aus steuerbaren Leistungen freiwillig
@@ -928,17 +1139,12 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       // mattering. That also makes it the lawful way out of a third approved rate the current ESTV
       // form has no Ziffer for.
       const highest = rates.reduce((a, b) => (b.rate_bp > a.rate_bp ? b : a));
-      const saldoTax = roundHalfAwayFromZero(taxableGross * highest.rate_bp, 10000);
       // Under `beiblatt` this is '32' + era whichever position the highest rate sits at, which is the
       // point: electing Abs. 6 never needed a second Ziffer, and before this it borrowed 333 from the
       // highest rate's position whenever that position was 2.
       const code = saldoZiffer(highest.form_line) ?? '32' + eraDigit;
-      const b = bucketOf(outputBuckets, code);
-      b.baseMinor += taxableGross;
-      b.taxMinor += saldoTax;
-      b.rateBps.add(highest.rate_bp);
-      b.kinds.add('output');
-      for (const id of turnoverEntries) b.entryIds.add(id);
+      noteTaxable(() => ({ code, rateBp: highest.rate_bp }));
+      shares.push({ code, rateBp: highest.rate_bp, gross: taxableGross });
 
       // THE ELECTION STILL HAS TO BE FILEABLE, and it was not. Leaving `saldoActivityLines` empty
       // here made `ech0217.ts` fall back to the accumulated Ziffer line, which carries no
@@ -976,15 +1182,11 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       // mapping and must not be refused for want of one. This is the shape every Saldo workspace had
       // before F11 and it keeps computing exactly as it did.
       const rate = rates[0]!;
-      const saldoTax = roundHalfAwayFromZero(taxableGross * rate.rate_bp, 10000);
       // Position 1 gives the `32` prefix under both regimes, so this branch is unchanged by the
       // remodelling. It is routed through the helper anyway so there is ONE place the Ziffer is minted.
-      const b = bucketOf(outputBuckets, saldoZiffer(rate.form_line) ?? '32' + eraDigit);
-      b.baseMinor += taxableGross;
-      b.taxMinor += saldoTax;
-      b.rateBps.add(rate.rate_bp);
-      b.kinds.add('output');
-      for (const id of turnoverEntries) b.entryIds.add(id);
+      const code = saldoZiffer(rate.form_line) ?? '32' + eraDigit;
+      noteTaxable(() => ({ code, rateBp: rate.rate_bp }));
+      shares.push({ code, rateBp: rate.rate_bp, gross: taxableGross });
     } else {
       // --- Art. 84 Abs. 3, discharged through the chart ------------------------------------------
       const activityOfAccount = new Map<string, string>();
@@ -995,7 +1197,7 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       const grossByActivity = new Map<string, number>();
       const unmapped = new Map<string, { accountId: string; number: string; name: string; grossMinor: number }>();
       for (const r of resolvedRows) {
-        if (r.kind !== 'output') continue;
+        if (r.kind !== 'output' || places.has(r.row.line_id)) continue;
         const gross = r.baseTurnover + r.francTax;
         const activityId = activityOfAccount.get(r.row.account_id);
         if (activityId === undefined) {
@@ -1080,38 +1282,10 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
         grossByPosition.set(a.position, (grossByPosition.get(a.position) ?? 0) + gross);
       }
 
-      // --- ONE ROUND OVER ALL RATES, then allocated back (eCH-0217 Kap. 6.2.1) ------------------
-      //
-      // This used to round PER RATE and sum the results, on the stated ground that MWSTV Art. 84
-      // Abs. 3 accumulates per rate. Fetched, Abs. 3 says: "Steuerpflichtige Personen, denen mehrere
-      // Saldosteuersätze bewilligt wurden, müssen die Erträge für jeden dieser Saldosteuersätze
-      // separat verbuchen." It is a BOOKKEEPING rule about the Erträge and it says nothing whatever
-      // about rounding the tax. The rule that does is eCH-0217 Kap. 6.2.1: "Die Steuer muss auf zwei
-      // Nachkommastellen OHNE RUNDEN IN DEN ZWISCHENSCHRITTEN berechnet werden", and Kap. 7.5 makes
-      // the resulting mismatch rejection rule MWST-0006. Rounding each rate first IS an
-      // intermediate rounding.
-      //
-      // It is also FREE to fix here, which is what makes this different from the effektiv path. The
-      // eCH file carries no per-rate tax at all, so the ESTV multiplies the turnovers TILL sends and
-      // compares its own total to `payableTax`. Under effektiv the engine reports the tax the LEDGER
-      // booked per invoice, already rounded, and cannot un-round it. Under Saldo NO TAX IS EVER
-      // BOOKED: the return computes it from the period's gross turnover, so it can simply compute it
-      // the way the standard requires and there is no residue left to reconcile.
-      //
-      //   book: net 100'000 on 6.2%, net 100'016 on 3.7%
-      //   per-rate rounding  payable 10702, ESTV recompute 10703, MWST-0006 mismatch
-      //   one round          payable 10703, difference 0
-      //
-      // The residual is then allocated back to the Ziffern by LARGEST REMAINDER, so the parts still
-      // foot to the whole and no Ziffer moves by more than a Rappen.
+      // One share per rate; the tax is rounded once over all of them (`saldoTaxOf`).
       //
       // Under the `beiblatt` regime every share resolves to the SAME Ziffer, so the allocation is
-      // invisible in the rendered lines: the parts land in one bucket and sum to `totalSaldoTax`
-      // exactly. It is still computed per share because `saldoActivityLines` reports the per-rate
-      // turnover the Beiblatt splits, and because the `per_position` regime still needs it.
-      const shares: { rate: (typeof rates)[number]; code: string; gross: number; scaled: number; floor: number }[] =
-        [];
-      let totalScaled = 0;
+      // invisible in the rendered lines: the parts land in one bucket and sum to the whole exactly.
       for (const rate of rates) {
         const gross = grossByPosition.get(rate.position) ?? 0;
         if (gross === 0) continue;
@@ -1146,36 +1320,14 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
             hint: 'A period from 01.01.2025 files normally: no configuration change is needed, because every approved Saldosteuersatz declares on one Ziffer with the split carried in `saldoActivities`. Only this pre-2025 correction return is affected, and it is filed in the ESTV ePortal by hand. Electing MWSTV Art. 88 Abs. 6 with `vat_saldo_declaration_basis` also computes it here, but only by declaring the WHOLE taxable turnover at the HIGHEST approved Saldosteuersatz, which usually raises the tax owed: it is a voluntary simplification, not a repair.',
           });
         }
-        // Units: Rappen x 10'000. Exact, because both factors are integers and nothing is a float.
-        const scaled = gross * rate.rate_bp;
-        shares.push({ rate, code: stored, gross, scaled, floor: Math.floor(scaled / 10000) });
-        totalScaled += scaled;
+        shares.push({ code: stored, rateBp: rate.rate_bp, gross });
       }
 
-      // The one rounding the standard allows, taken over the accumulated products.
-      const totalSaldoTax = roundHalfAwayFromZero(totalScaled, 10000);
-      const floored = shares.reduce((n, s) => n + s.floor, 0);
-      // `floor` is superadditive, so this residual is between 0 and the number of shares. Handing it
-      // to the largest fractional parts is the standard largest-remainder allocation, and it is
-      // deterministic: ties break on the earlier rate position, which is the order `rates` is in.
-      let residual = totalSaldoTax - floored;
-      const order = shares
-        .map((s, i) => ({ i, frac: s.scaled - s.floor * 10000 }))
-        .sort((a, b) => b.frac - a.frac || a.i - b.i);
-      const extra = new Set<number>();
-      for (const o of order) {
-        if (residual <= 0) break;
-        extra.add(o.i);
-        residual -= 1;
-      }
-
-      shares.forEach((s, i) => {
-        const b = bucketOf(outputBuckets, s.code);
-        b.baseMinor += s.gross;
-        b.taxMinor += s.floor + (extra.has(i) ? 1 : 0);
-        b.rateBps.add(s.rate.rate_bp);
-        b.kinds.add('output');
-        for (const id of turnoverEntries) b.entryIds.add(id);
+      // Every taxable line has a Tätigkeit here: `saldo_activity_split_required` refused above otherwise.
+      const activityById = new Map(generation.activities.map((a) => [a.activityId, a] as const));
+      noteTaxable((r) => {
+        const a = activityById.get(activityOfAccount.get(r.row.account_id) as string)!;
+        return { code: saldoZiffer(a.formLine), rateBp: a.rateBp };
       });
 
       // The parts must equal the whole, checked rather than assumed. Both sides are integer Rappen
@@ -1194,8 +1346,62 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
         });
       }
     }
+
+    if (noPlace !== undefined) return noPlace;
+    // The lines with a place of their own: a share per Ziffer and rate, and a row of the split per Tätigkeit of their approval
+    // (`NO_ACTIVITY` where none is recorded, so the split foots and the ESTV file refuses it: it has no code).
+    const ownRows = saldoActivityLines.length;
+    for (const r of placedRows) {
+      const { code, rateBp, activity } = places.get(r.row.line_id)!;
+      const gross = r.baseTurnover + r.francTax;
+      const share = shares.findIndex((s, i) => i >= shares.length - placedShares && s.code === code && s.rateBp === rateBp);
+      if (share >= 0) shares[share] = { code, rateBp, gross: shares[share]!.gross + gross };
+      else {
+        shares.push({ code, rateBp, gross });
+        placedShares += 1;
+      }
+      const of = activity ?? NO_ACTIVITY;
+      const row = saldoActivityLines.find((a) => a.activityId === of.activityId && a.formLine === code && a.rateBp === rateBp);
+      if (row !== undefined) row.baseMinor += gross;
+      else saldoActivityLines.push({ ...of, rateBp, formLine: code, baseMinor: gross });
+    }
+
+    // Placed lines that cancel leave no Ziffer and no row, as a rate of the period that nets to zero leaves none.
+    const firstPlaced = shares.length - placedShares;
+    shares.push(...shares.splice(firstPlaced).filter((s) => s.gross !== 0));
+    const placedSplit = saldoActivityLines.splice(ownRows).filter((a) => a.baseMinor !== 0);
+    // A split without a single Tätigkeit says nothing the Ziffern do not say.
+    if (ownRows > 0 || placedSplit.some((a) => a.activityId !== NO_ACTIVITY.activityId)) saldoActivityLines.push(...placedSplit);
+
+    const taxOfShare = saldoTaxOf(shares);
+    shares.forEach((s, i) => {
+      const b = bucketOf(outputBuckets, s.code);
+      b.baseMinor += s.gross;
+      b.taxMinor += taxOfShare[i]!;
+      b.rateBps.add(s.rateBp);
+      b.kinds.add('output');
+      for (const id of turnoverEntries) b.entryIds.add(id);
+    });
   }
 
+
+  // --- The boxes a person filled (US-A07.17, `boxEntries.ts`) ------------------------------------
+  const entered = enteredBoxesOf(ctx, periodStart, periodEnd);
+  const boxes = enterableBoxes(method, periodStart);
+  const stray = entered.filter((e) => !boxes.includes(e.code));
+  if (stray.length > 0) {
+    // The method changed after the figure was entered. Dropping it would file a return without it, unsaid.
+    return err('box_not_on_form', {
+      periodStart,
+      periodEnd,
+      method,
+      boxes: [...boxes],
+      entries: stray.map((e) => ({ id: e.id, period: e.period, code: e.code, amountMinor: e.amountMinor, note: e.note })),
+      hint: 'A figure was entered for a box this method does not have. Remove it with vat_box_remove and compute again. If that answers vat_return_ready, a checklist of the old period still counts its return as ready: reopen its export step first.',
+    });
+  }
+  const inBox = boxSums(entered);
+  const box = (code: string): number => inBox.get(code) ?? 0;
 
   // --- Render ----------------------------------------------------------------------------------
   const toLine = (b: Bucket): VatReturnLine => ({
@@ -1210,8 +1416,7 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
   });
 
   const turnoverLines: VatReturnLine[] = [];
-  type TurnoverShare = { worldwide: number; zero: number; foreign: number; exempt: number };
-  const pushTurnover = (code: string, baseMinor: number, share: (f: TurnoverShare) => number): void => {
+  const pushTurnover = (code: string, baseMinor: number, share: (f: TurnoverShare) => number, entries: ReadonlySet<string> = turnoverEntries): void => {
     if (baseMinor === 0 && code !== '200' && code !== '299') return;
     // `perEntry` only (the drill of `vat_period_checks`): each booking's share, no tax on a turnover line.
     let entryFigures: Record<string, { baseMinor: number; taxMinor: number }> | undefined;
@@ -1229,20 +1434,50 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       taxMinor: 0,
       rateBp: null,
       kind: null,
-      entryIds: [...turnoverEntries].sort(),
+      entryIds: [...entries].sort(),
       ...(entryFigures !== undefined ? { entryFigures } : {}),
     });
   };
-  const deductions = zeroTurnover + foreignTurnover + exemptTurnover;
+  /** The lines only a person's figure stands behind (no booking to drill into), among `codes`, as the form shows them. */
+  const boxLines = (...codes: string[]): VatReturnLine[] =>
+    codes.filter((code) => inBox.has(code)).map((code) => {
+      const sign = boxSign(code, saldo);
+      return {
+        code, label: formLineLabel(code, saldo), baseMinor: sign.base * box(code), taxMinor: sign.tax * box(code), rateBp: null, kind: null, entryIds: [],
+        ...(input?.perEntry === true ? { entryFigures: {} } : {}),
+      };
+    });
+  // What a person declares on 225 and 280 is part of Ziffer 200 too (MWST-Info 15 Ziff. 1.3), and no booking put it there.
+  const enteredDeductions = BOXES_IN_200.reduce((n, code) => n + box(code), 0);
+  const deductions = zeroTurnover + foreignTurnover + exemptTurnover + reductions + enteredDeductions;
+  worldwideTurnover += enteredDeductions;
   pushTurnover('200', worldwideTurnover, (f) => f.worldwide);
+  turnoverLines.push(...boxLines('205'));
   if (zeroTurnover !== 0) pushTurnover('220', zeroTurnover, (f) => f.zero);
   if (foreignTurnover !== 0) pushTurnover('221', foreignTurnover, (f) => f.foreign);
+  turnoverLines.push(...boxLines('225'));
   if (exemptTurnover !== 0) pushTurnover('230', exemptTurnover, (f) => f.exempt);
-  if (deductions !== 0) pushTurnover('289', deductions, (f) => f.zero + f.foreign + f.exempt);
-  pushTurnover('299', worldwideTurnover - deductions, (f) => f.worldwide - f.zero - f.foreign - f.exempt);
+  // Negative when a period only takes reductions back (a cancelled credit note of an earlier one).
+  if (reductions !== 0) pushTurnover('235', reductions, (f) => f.reductions, reductionEntries);
+  turnoverLines.push(...boxLines('280'));
+  if (deductions !== 0) pushTurnover('289', deductions, (f) => f.zero + f.foreign + f.exempt + f.reductions);
+  pushTurnover('299', worldwideTurnover - deductions, (f) => f.worldwide - f.zero - f.foreign - f.exempt - f.reductions);
 
   const outputLines = [...outputBuckets.values()].map(toLine).sort((a, b) => a.code.localeCompare(b.code));
   const inputLines = [...inputBuckets.values()].map(toLine).sort((a, b) => a.code.localeCompare(b.code));
+  // The form shows 415 and 420 with a minus, because 479 is the sum of 400 to 420 (MWST-Info 12 Ziff. 2.2.4).
+  // One line per Ziffer: a figure a person entered joins what is booked with a code of that Ziffer, or the readers that look a
+  // Ziffer up by its number (the eCH-0217 file, the drill, the parallel run) see one of the two.
+  if (!saldo) {
+    for (const typed of boxLines('410', '415', '420')) {
+      const bookedLine = inputLines.find((l) => l.code === typed.code);
+      if (bookedLine === undefined) inputLines.push(typed);
+      else Object.assign(bookedLine, { baseMinor: bookedLine.baseMinor + typed.baseMinor, taxMinor: bookedLine.taxMinor + typed.taxMinor, rateBp: null });
+    }
+  }
+  // The Saldo form's 415 is no input tax: it raises what is owed (MWST-Info 12 Ziff. 18.1.4, eCH-0217 Kap. 6.2.5).
+  const saldoCorrectionMinor = saldo ? box('415') : 0;
+  const closingLines = [...(saldo ? boxLines('415') : []), ...boxLines('900', '910')];
 
   const totalTaxDueMinor = outputLines.reduce((a, l) => a + l.taxMinor, 0); //  Ziffer 399
   // Ziffer 479 UNDER EFFEKTIV ONLY (`Total Ziff. 400 bis 420`). Under Saldo there is no Vorsteuer
@@ -1250,31 +1485,25 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
   // `Total Ziff. 470 bis 471`, the Steueranrechnung, which is a different figure this engine does
   // not compute. Right number, wrong heading, until now.
   const totalInputTaxMinor = inputLines.reduce((a, l) => a + l.taxMinor, 0);
-  const net = totalTaxDueMinor - totalInputTaxMinor;
+  const net = totalTaxDueMinor + saldoCorrectionMinor - totalInputTaxMinor;
 
-  // The drift check. Under effektiv the return's owed total must equal the period movement on 2200;
-  // under Saldo the flat-rate figure is unrelated to it by construction (Art. 37), so the comparison
-  // is reported as not applicable rather than as a failure.
-  let outputVatBookedMinor = 0;
-  for (const v of booked.values()) outputVatBookedMinor += v.output;
-  const driftMinor = totalTaxDueMinor - outputVatBookedMinor;
-
-  // Only for the MWST screen's Differenz rows (`vat_period_checks`, round 4 of 12.12.2026), never on the
-  // `vat_return` payload: each booking's share of `driftMinor`, the form's 2200 tax for it minus the 2200 it
-  // booked. Both figures are the ones summed just above, so the shares sum to `driftMinor` exactly. A booking
-  // whose tax-coded lines produced its 2200 movement has share 0 and is left out.
-  let driftByEntry: Record<string, number> | undefined;
-  if (input?.perEntry === true && !saldo) {
-    const formTax = new Map<string, number>();
-    for (const bucket of outputBuckets.values()) {
-      for (const [id, f] of bucket.perEntry) formTax.set(id, (formTax.get(id) ?? 0) + f.taxMinor);
-    }
-    driftByEntry = {};
-    for (const id of new Set([...formTax.keys(), ...booked.keys()])) {
-      const share = (formTax.get(id) ?? 0) - (booked.get(id)?.output ?? 0);
-      if (share !== 0) driftByEntry[id] = share;
-    }
-  }
+  const formInputByEntry = new Map<string, number>();
+  if (!saldo) for (const [r, deducted] of francInput) formInputByEntry.set(r.row.entry_id, (formInputByEntry.get(r.row.entry_id) ?? 0) + deducted);
+  const comparison = compareWithLedger({
+    flatRate: saldo,
+    totalTaxDueMinor,
+    booked,
+    formOutput: () => {
+      const formTax = new Map<string, number>();
+      for (const bucket of outputBuckets.values()) {
+        for (const [id, f] of bucket.perEntry) formTax.set(id, (formTax.get(id) ?? 0) + f.taxMinor);
+      }
+      return formTax;
+    },
+    formInput: formInputByEntry,
+    roundingRoom: inputRoundingRoom,
+    perEntry: input?.perEntry === true,
+  });
 
   return ok({
     method,
@@ -1300,45 +1529,28 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     saldoActivities: saldoActivityLines,
     /** `per_activity` (Art. 88 Abs. 1, the default) or `highest_rate` (Abs. 6, elected). Null under effektiv. */
     saldoDeclarationBasis,
-    lines: [...turnoverLines, ...outputLines, ...inputLines],
+    lines: [...turnoverLines, ...outputLines, ...inputLines, ...closingLines],
     totalTaxDueMinor,
     totalInputTaxMinor,
+    // US-A07.17, only when a person filled a box, so the payload (and its hash) of every other return is what it was.
+    ...(saldo && inBox.has('415') ? { saldoCorrectionMinor } : {}),
+    ...(entered.length > 0 ? { entered } : {}),
     payableMinor: net > 0 ? net : 0, //  Ziffer 500
     creditMinor: net < 0 ? -net : 0, // Ziffer 510
-    empty: resolvedRows.length === 0,
-    reconciled: saldo ? null : driftMinor === 0,
-    reconciliation: {
-      applicable: !saldo,
-      outputVatAccount: OUTPUT_VAT_ACCOUNT,
-      outputVatBookedMinor,
-      driftMinor,
-      ...(driftByEntry !== undefined ? { driftByEntry } : {}),
-    },
-    // G22 (D127): the Abstimmung bridge, ONE derivation shared by the Studio strip and the
-    // `abstimmung_resolved` checklist check. Pure over the two figures above (`bridge.ts`).
-    bridge: vatBridgeOf({
-      totalTaxDueMinor,
-      reconciliation: { applicable: !saldo, outputVatAccount: OUTPUT_VAT_ACCOUNT, outputVatBookedMinor, driftMinor },
-    }),
+    empty: everyRow.length === 0 && entered.length === 0,
+    ...(outsideLines.length > 0 ? { outsideTotals: outsideLines } : {}),
+    reconciled: comparison.reconciled,
+    reconciliation: comparison.reconciliation,
+    bridge: comparison.bridge,
     // D198 point 7: the settlement feed's pre-filing findings (processor sales whose payout never reached
     // a bank line, sources whose pulls do not cover the period). A finding, never a block.
     settlement: settlementVatFindings(ctx, periodStart, periodEnd),
+    inputTaxCheck: comparison.inputTaxCheck,
+    ...(input.perLine === true ? { bookingLines } : {}),
   });
 }
 
 // --- Periods -----------------------------------------------------------------------------------
-
-const YEAR_RE = /^\d{4}$/;
-/** `YYYY-Qn` (quarterly, effektiv) or `YYYY-Hn` (semi-annual, Saldo). */
-const PERIOD_LABEL_RE = /^(\d{4})-(Q[1-4]|H[12])$/;
-
-export interface VatPeriod {
-  label: string;
-  periodStart: string;
-  periodEnd: string;
-  months: string[];
-  filed: boolean;
-}
 
 /**
  * r-due-date (12.12.2026): what `vat_periods` adds to each period about its due date. `statutoryDueDate` is
@@ -1365,207 +1577,6 @@ function filingOf(statutoryDueDate: string, extension: VatDueExtension | null): 
 /** The workspace setting whose window `due_soon` uses: the same look-ahead as the checklist steps (D172). */
 const DUE_WINDOW_SETTING = 'checklists.attention_window_days';
 
-/** The last day of `YYYY-MM`, as an ISO day. */
-function endOfMonth(year: number, month: number): string {
-  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  return `${year}-${String(month).padStart(2, '0')}-${String(last).padStart(2, '0')}`;
-}
-
-/**
- * The first calendar year a Swiss MWST return can cover. The Mehrwertsteuer replaced the
- * Warenumsatzsteuer on 1 January 1995 (Verordnung über die Mehrwertsteuer of 22 June 1994, in force
- * 1.1.1995; the MWSTG of 1999 and of 2009 followed it), so a VAT period, a VAT export or a filing
- * seal for 1994 or earlier names a return that never existed. Every A07 label and every `export_vat`
- * period is refused below this year (critic L1, 14.10.2026).
- */
-export const MWST_FIRST_YEAR = 1995;
-
-/** True for a four-digit year inside the MWST era (`MWST_FIRST_YEAR` onwards). */
-export function isMwstYear(year: string): boolean {
-  return YEAR_RE.test(year) && Number(year) >= MWST_FIRST_YEAR;
-}
-
-/**
- * The months a period label spans, or null when the label is malformed or lies before the MWST era.
- * The months carry the year EXACTLY as the label wrote it: rebuilding it through `Number` dropped the
- * zero padding (`0999-Q1` became `999-01`), which is how a garbled month reached `vat_mark_filed`'s
- * answer and a TypeError reached `export_vat` (critic L1).
- */
-export function monthsOfVatPeriod(label: string): string[] | null {
-  const m = PERIOD_LABEL_RE.exec(label ?? '');
-  if (m === null) return null;
-  const year = m[1] as string;
-  if (!isMwstYear(year)) return null;
-  const tag = m[2] as string;
-  const span = tag[0] === 'Q' ? 3 : 6;
-  const first = (Number(tag.slice(1)) - 1) * span + 1;
-  const months: string[] = [];
-  for (let i = 0; i < span; i += 1) {
-    months.push(`${year}-${String(first + i).padStart(2, '0')}`);
-  }
-  return months;
-}
-
-function periodOf(label: string): VatPeriod | null {
-  const months = monthsOfVatPeriod(label);
-  if (months === null) return null;
-  const year = Number(label.slice(0, 4));
-  const firstMonth = Number((months[0] as string).slice(5));
-  const lastMonth = Number((months[months.length - 1] as string).slice(5));
-  return {
-    label,
-    periodStart: `${year}-${String(firstMonth).padStart(2, '0')}-01`,
-    periodEnd: endOfMonth(year, lastMonth),
-    months,
-    filed: false,
-  };
-}
-
-/** A filing period of a year's calendar, with the method it is filed under. */
-export interface FilingPeriod {
-  label: string;
-  method: 'effektiv' | 'saldo';
-}
-
-/**
- * The part of a statutory period that a mid-year method switch cut off (MWSTV Art. 81 Abs. 2): the
- * label it belonged to, the method that governed it, and the days it covers. TILL computes it
- * (`vat_return` by these dates; eCH-0217 with `periodDeviationApproved`) but does not seal it.
- */
-export interface SwitchYearStub {
-  label: string;
-  method: 'effektiv' | 'saldo';
-  periodStart: string;
-  periodEnd: string;
-}
-
-/** A label's first and last day (`YYYY-Qn` / `YYYY-Hn`), from its months. */
-function labelSpan(label: string): { start: string; end: string } {
-  const p = periodOf(label) as VatPeriod;
-  return { start: p.periodStart, end: p.periodEnd };
-}
-
-/**
- * The periods a book FILES in `year` (an MWST-era `YYYY`), derived from the METHOD ERAS that govern
- * that year, not from today's method and not from the 01.01 method alone (critic R3-M1, 14.10.2026).
- *
- * MWSTG Art. 35 Abs. 1 ties the frequency to the method: quarterly, half-yearly under Saldo. Art. 37
- * Abs. 4 puts an ordinary switch at the start of a Steuerperiode, so most years have one method and its
- * four quarters or two half-years. MWSTV Art. 81 Abs. 2 (AS 2024 485, in force 1.1.2025) also lets a
- * Saldo filer switch to the effektiv method on the day the ESTV adjusts a Saldosteuersatz, inside the
- * year. Then each method files its own statutory periods that lie WHOLLY inside its era: a switch on
- * 01.07 gives H1 (Saldo), Q3 and Q4 (effektiv). A statutory period the switch CUTS (01.10 under Saldo
- * cuts H2 to July to September) is a `stub`: no label of either calendar covers exactly its days, so it
- * is not a filing period here. TILL computes it by dates but does not seal it (A07 names the gap).
- *
- * `method` is the method of 01.01 (what a year-level reader shows). `needsConfig` (the stored method)
- * when no era of the year has an effektiv or Saldo method to derive periods from.
- *
- * The ONE source for "is this label a filing period": `vat_periods` lists `periods`, `vat_mark_filed`
- * refuses anything else (`switch_year_stub_not_modelled` for a label touching a stub,
- * `not_a_filing_period` otherwise), and `export_vat` marks anything else the same way.
- */
-export function filingPeriodsOfYear(
-  ctx: WorkspaceContext,
-  year: string,
-):
-  | {
-      method: 'effektiv' | 'saldo';
-      labels: string[];
-      periods: FilingPeriod[];
-      stubs: SwitchYearStub[];
-      switchYear: boolean;
-      boundaries: MethodBoundary[];
-    }
-  | { needsConfig: string } {
-  const yearStart = `${year}-01-01`;
-  const yearEnd = `${year}-12-31`;
-  // The eras clipped to the year, adjacent eras of one method merged (a timing change is not a
-  // calendar change).
-  const segments: { method: string; from: string; to: string }[] = [];
-  for (const e of methodsGoverning(ctx, yearStart, yearEnd)) {
-    const from = e.validFrom < yearStart ? yearStart : e.validFrom;
-    const to = e.validTo === null || e.validTo > yearEnd ? yearEnd : e.validTo;
-    const last = segments[segments.length - 1];
-    if (last !== undefined && last.method === e.method) last.to = to;
-    else segments.push({ method: e.method, from, to });
-  }
-  const filed = segments.filter((g) => g.method === 'effektiv' || g.method === 'saldo');
-  const first = segments[0];
-  if (filed.length === 0 || first === undefined) return { needsConfig: first?.method ?? 'none' };
-
-  const periods: FilingPeriod[] = [];
-  const stubs: SwitchYearStub[] = [];
-  for (const g of filed) {
-    const method = g.method as 'effektiv' | 'saldo';
-    const candidates = method === 'saldo' ? [`${year}-H1`, `${year}-H2`] : [1, 2, 3, 4].map((n) => `${year}-Q${n}`);
-    for (const label of candidates) {
-      const span = labelSpan(label);
-      if (span.end < g.from || span.start > g.to) continue; // outside this era
-      if (span.start >= g.from && span.end <= g.to) periods.push({ label, method });
-      else stubs.push({ label, method, periodStart: span.start > g.from ? span.start : g.from, periodEnd: span.end < g.to ? span.end : g.to });
-    }
-  }
-  const head = (first.method === 'effektiv' || first.method === 'saldo' ? first.method : filed[0]!.method) as 'effektiv' | 'saldo';
-  // Every day inside the year where the method changes (a timing-only boundary merged away above).
-  const boundaries: MethodBoundary[] = segments.slice(1).map((g, i) => ({ on: g.from, from: segments[i]!.method, to: g.method }));
-  return { method: head, labels: periods.map((p) => p.label), periods, stubs, switchYear: filed.length > 1, boundaries };
-}
-
-/** A day inside a year on which the method changes, and the two methods either side of it. */
-export interface MethodBoundary {
-  on: string;
-  from: string;
-  to: string;
-}
-
-/**
- * The year's method boundaries in words, for a refusal reason (critic L-R4-1). Only a Saldo to effektiv
- * switch names a legal basis, MWSTV Art. 81 Abs. 2, because it is the only mid-year switch the engine
- * records today. A book written before the O1 fix can hold others (effektiv to Saldo inside a year, a
- * tax liability recorded as an era from a mid-year day): those are described by their date and methods
- * only, with no basis claimed.
- */
-export function describeBoundaries(boundaries: readonly MethodBoundary[]): string {
-  return boundaries
-    .map((b) =>
-      b.from === 'saldo' && b.to === 'effektiv'
-        ? `the method switched from saldo to effektiv on ${b.on} (MWSTV Art. 81 Abs. 2)`
-        : `the method changed inside the year on ${b.on} (from ${b.from} to ${b.to})`,
-    )
-    .join('; ');
-}
-
-/** The stubs of `year` whose days overlap `label`'s (empty in a year without a mid-year switch). */
-export function stubsTouching(stubs: readonly SwitchYearStub[], label: string): SwitchYearStub[] {
-  const span = labelSpan(label);
-  return stubs.filter((st) => st.periodStart <= span.end && st.periodEnd >= span.start);
-}
-
-/**
- * D216 W3: the label of the MWST filing period a day falls in (`YYYY-Qn` / `YYYY-Hn`, the periods
- * `filingPeriodsOfYear` derives from the method eras), or its calendar quarter when the year files no period
- * TILL can name (no method set, or a stub a mid-year switch cuts). Two days in one label are reported in one
- * return, which is what a booking that must land in the right return asks.
- */
-export function filingPeriodLabelOf(ctx: WorkspaceContext, day: string): string {
-  const year = day.slice(0, 4);
-  const derived = filingPeriodsOfYear(ctx, year);
-  if (!('needsConfig' in derived)) {
-    for (const p of derived.periods) {
-      const span = labelSpan(p.label);
-      if (span.start <= day && day <= span.end) return p.label;
-    }
-  }
-  const month = Number(day.slice(5, 7));
-  return `${year}-Q${Math.floor((month - 1) / 3) + 1}`;
-}
-
-/** The year's filing periods as one readable phrase: `2026-H1 (saldo), 2026-Q3 (effektiv), ...`. */
-export function describeFilingPeriods(periods: readonly FilingPeriod[]): string {
-  return periods.map((p) => `${p.label} (${p.method})`).join(', ');
-}
-
 /**
  * The reporting periods of a year, derived from the configured method.
  *
@@ -1581,41 +1592,50 @@ export function describeFilingPeriods(periods: readonly FilingPeriod[]): string 
  * elect the Geschäftsjahr instead, is marked "Noch nicht in Kraft (AS 2009 5203)" and has never
  * entered into force. A fiscal-year MWST Steuerperiode is therefore not a thing to model.
  *
- * KNOWN GAP, stated rather than silently approximated. Art. 35 Abs. 1bis (inserted by the BG of
- * 16.6.2023, in force since 1.1.2025) adds two further frequencies ON APPLICATION to the ESTV:
- * monthly "bei regelmässigem Vorsteuerüberschuss", and annual "bei einem Umsatz von nicht mehr als
- * 5 005 000 Franken pro Jahr aus steuerbaren Leistungen" (governed by the new Art. 35a). A05 stores
- * no elected-frequency field, so neither can be derived here yet. This function reports the
- * statutory default for the configured method and nothing else; a workspace that filed a successful
- * application under Abs. 1bis is not modelled, and pretending otherwise would put periods on the
- * screen that the ESTV never granted.
+ * Art. 35 Abs. 1bis (in force since 1.1.2025) adds two frequencies ON APPLICATION to the ESTV: monthly and
+ * annual. A person records the grant with its first day (`vat_filing_rhythm_set`, US-A07.18), and the periods
+ * follow it from there; without a record this is the statutory default for the method and nothing else.
  */
-export function listVatPeriods(ctx: WorkspaceContext, input?: { year?: string }): Result {
-  const year = input?.year ?? bookThisYear(ctx);
+export function listVatPeriods(ctx: WorkspaceContext, input?: { year?: string; filed?: boolean; savedViewId?: string }): Result {
+  const viewed = applySavedView(ctx, 'vat_period', input ?? {});
+  if (!viewed.ok) return viewed;
+  const asked = viewed.filter;
+  if (asked.filed !== undefined && typeof asked.filed !== 'boolean') return err('invalid_input', { field: 'filed' });
+  const year = asked.year ?? bookThisYear(ctx);
   if (!YEAR_RE.test(year)) return err('invalid_input', { field: 'year', expected: 'YYYY' });
   if (!isMwstYear(year)) {
     return err('invalid_input', { field: 'year', expected: `YYYY from ${MWST_FIRST_YEAR}`, earliestYear: MWST_FIRST_YEAR });
   }
 
-  const filing = filingPeriodsOfYear(ctx, year);
+  const filing = listedYear(ctx, year);
   if ('needsConfig' in filing) return err('needs_vat_config', { method: filing.needsConfig });
   const { method, stubs } = filing;
 
   // "Filed" means every month of the period carries a hard lock applied by a filing (A03's
   // `vat_filed` reason). Reading the locks is what makes the flag true rather than claimed.
-  const locked = new Set(
+  const locked = new Map(
     (
       ctx.store.db
-        .prepare("SELECT period FROM period_lock WHERE workspace_id = ? AND kind = 'hard' AND reason = 'vat_filed'")
-        .all(ctx.workspaceId) as { period: string }[]
-    ).map((r) => r.period),
+        .prepare("SELECT period, locked_at AS at FROM period_lock WHERE workspace_id = ? AND kind = 'hard' AND reason = 'vat_filed'")
+        .all(ctx.workspaceId) as { period: string; at: string }[]
+    ).map((r) => [r.period, r.at] as const),
   );
 
   const extensions = currentExtensions(ctx);
   const asOf = bookToday(ctx);
   const windowDays = getSetting<number>(ctx, DUE_WINDOW_SETTING);
+  // US-A07.16: how many files (the ESTV's receipt) hang on each period.
+  const fileCounts = new Map(
+    (
+      ctx.store.db
+        .prepare(`SELECT f.entity_id AS id, COUNT(*) AS n FROM stored_file f WHERE f.workspace_id = ? AND f.entity_kind = 'vat_period' AND ${IS_HEAD('f')} GROUP BY f.entity_id`)
+        .all(ctx.workspaceId) as { id: string; n: number }[]
+    ).map((r) => [r.id, r.n] as const),
+  );
+  const boxesOn = getSetting<boolean>(ctx, VAT_ENTERED_BOXES_KEY);
   const periods = filing.periods.map(({ label, method: periodMethod }) => {
-    const p = periodOf(label) as VatPeriod;
+    const { keys, ...span } = listedPeriod(ctx, label)!;
+    const p: VatPeriod = { label, periodStart: span.periodStart, periodEnd: span.periodEnd, months: [...span.months], filed: false };
     const filed = p.months.every((m) => locked.has(m));
     const statutoryDueDate = vatDueDateFor(ctx, p.periodEnd);
     const extension = extensions.get(label) ?? null;
@@ -1626,19 +1646,213 @@ export function listVatPeriods(ctx: WorkspaceContext, input?: { year?: string })
       dueState: vatDueState({ statutoryDueDate, extendedUntil: filingOf(statutoryDueDate, extension), filed, asOf, windowDays }),
       interestFrom: statutoryDueDate,
     };
-    return { ...p, method: periodMethod, filed, ...due };
-  });
+    const recordId = vatPeriodRecordId(ctx.workspaceId, label);
+    // The day somebody marked it as filed, on the book's calendar: TILL never learns when the ESTV got it.
+    const filedOn = filed ? bookDayOf(ctx, p.months.map((m) => locked.get(m) as string).sort().at(-1) as string) : null;
+    return { ...p, ...keys, method: periodMethod, filed, filedOn, ...due, recordId, fileCount: fileCounts.get(recordId) ?? 0, ...(boxesOn && !filed ? { boxes: enterableBoxes(periodMethod, p.periodStart) } : {}) };
+  }).filter((p) => asked.filed === undefined || p.filed === asked.filed);
 
   // `stubs`: the parts of a MWSTV Art. 81 Abs. 2 switch year no filing period covers (see
   // `filingPeriodsOfYear`); empty in every other year.
-  return ok({ method, year, periods, stubs });
+  return ok({ method, year, periods, stubs, ...registrationQuestion(ctx) });
 }
+
+/** The filing period `label` names, as `vat_periods` lists it, for the figures a person enters (US-A07.17). */
+function boxPeriodOf(ctx: WorkspaceContext, label: string): Result<{ period: BoxPeriod }> {
+  if (monthsOfVatPeriod(label) === null) return err('invalid_period', { period: label, expected: VAT_PERIOD_LABEL_EXPECTED, earliestYear: MWST_FIRST_YEAR });
+  const listed = listVatPeriods(ctx, { year: label.slice(0, 4) });
+  if (!listed.ok) return listed;
+  const found = (listed.periods as (BoxPeriod & VatPeriod)[]).find((p) => p.label === label);
+  if (found === undefined) return err('not_a_filing_period', { period: label, filingPeriods: (listed.periods as VatPeriod[]).map((p) => p.label) });
+  return ok({ period: { label, method: found.method, periodStart: found.periodStart, periodEnd: found.periodEnd, filed: found.filed } });
+}
+
+export const enterVatBox = (ctx: WorkspaceContext, input: VatBoxAddInput): Result => addVatBox(ctx, input, (label) => boxPeriodOf(ctx, label));
+export const takeBackVatBox = (ctx: WorkspaceContext, input: { id: unknown; idempotencyKey: unknown }): Result =>
+  removeVatBox(ctx, input);
+
+export const setVatFilingRhythm = (ctx: WorkspaceContext, input: VatFilingRhythmInput): Result => recordFilingRhythm(ctx, input);
 
 // --- Filing --------------------------------------------------------------------------------------
 
+/**
+ * The way the last export of exactly this period showed its reductions, or undefined when the books do not know it.
+ *
+ * `vat_export_ech0217` is a read and stores nothing. What it leaves is the evidence of the period's checklist run:
+ * the export row binds the hash of the return the file carried, and that hash differs between the two ways. So the way
+ * is found by computing the return both ways and asking which one was bound. Bookings changed since then, or a period
+ * without a reduction, match neither or both: then the books do not know, and nobody guesses.
+ */
+function exportedReductionsLine(ctx: WorkspaceContext, periodStart: string, periodEnd: string): VatReductionsLine | undefined {
+  const row = ctx.store.db
+    .prepare(
+      `SELECT i.evidence_hash AS hash
+         FROM checklist_run_item i JOIN checklist_run r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
+        WHERE i.workspace_id = ? AND r.template_id = 'vat_period' AND r.period_start = ? AND r.period_end = ?
+          AND i.item_id = 'ech0217_exported' AND i.status = 'done' AND i.evidence_hash IS NOT NULL
+        ORDER BY i.completed_at DESC, i.rowid DESC LIMIT 1`,
+    )
+    .get(ctx.workspaceId, periodStart, periodEnd) as { hash: string } | undefined;
+  if (row === undefined) return undefined;
+  const matching = VAT_REDUCTIONS_LINES.filter((reductionsLine) => {
+    const ret = computeVatReturn(ctx, { periodStart, periodEnd, reductionsLine });
+    return ret.ok && returnHashOf(ret as unknown as Record<string, unknown>) === row.hash;
+  });
+  return matching.length === 1 ? matching[0] : undefined;
+}
+
+/** One way with the two Ziffern that differ between the ways, in minor units. */
+export interface ReductionsWay {
+  reductionsLine: VatReductionsLine;
+  ziffer200Minor: number;
+  ziffer235Minor: number;
+}
+
+function reductionsWay(ctx: WorkspaceContext, periodStart: string, periodEnd: string, reductionsLine: VatReductionsLine): ReductionsWay {
+  const ret = computeVatReturn(ctx, { periodStart, periodEnd, reductionsLine });
+  const lines = ret.ok ? (ret as unknown as { lines: { code: string; baseMinor: number }[] }).lines : [];
+  const base = (code: string): number => lines.find((l) => l.code === code)?.baseMinor ?? 0;
+  return { reductionsLine, ziffer200Minor: base('200'), ziffer235Minor: base('235') };
+}
+
+/** What Ziffer 235 would show for the span on its own line; 0 when it holds no reduction or takes them all back. */
+export function reductionsBaseMinor(ctx: WorkspaceContext, periodStart: string, periodEnd: string): number {
+  if (reductionLineIds(ctx, periodStart, periodEnd).size === 0) return 0;
+  return reductionsWay(ctx, periodStart, periodEnd, 'own_line').ziffer235Minor;
+}
+
+/** What a kept row holds of a span: the return as it stands now, and its Ziffer 235 base. An exception is the caller's. */
+export function outcomeToKeep(ctx: WorkspaceContext, periodStart: string, periodEnd: string): KeptFigures {
+  const answer = computeVatReturn(ctx, { periodStart, periodEnd });
+  return { outcome: keptOutcomeOf(answer), baseMinor: answer.ok ? reductionsBaseMinor(ctx, periodStart, periodEnd) : null };
+}
+
+/** The way `vat_mark_filed` keeps when nobody states one, or null where the books cannot tell. */
+export interface ReductionsChoice {
+  baseMinor: number;
+  reductionsLine: VatReductionsLine | null;
+  /** Only beside a null: the way of the last recorded export, and the way of the setting today. */
+  recorded?: VatReductionsLine;
+  setting?: VatReductionsLine;
+}
+
+/**
+ * The way an unstated filing keeps, or null when the period holds no reduction (then both ways are the same return).
+ *
+ * The last recorded export and the setting agree, or there is no such record: that way. They differ: NOBODY GUESSES.
+ * An export after the setting changed may have left no record (its row waits for the Abstimmung a person signs again), so
+ * the books cannot tell "not exported again" from "exported again".
+ */
+export function reductionsChoice(ctx: WorkspaceContext, periodStart: string, periodEnd: string): ReductionsChoice | null {
+  const baseMinor = reductionsBaseMinor(ctx, periodStart, periodEnd);
+  if (baseMinor === 0) return null;
+  const setting = vatReductionsLineOf(ctx);
+  const recorded = exportedReductionsLine(ctx, periodStart, periodEnd) ?? setting;
+  return recorded === setting ? { baseMinor, reductionsLine: setting } : { baseMinor, reductionsLine: null, recorded, setting };
+}
+
+function reductionsLineNeeded(ctx: WorkspaceContext, period: string, choice: ReductionsChoice): Result {
+  const { periodStart: start, periodEnd: end } = listedPeriod(ctx, period)!;
+  const way = (line: VatReductionsLine) => reductionsWay(ctx, start, end, line);
+  return err('reductions_line_needed', {
+    field: 'reductionsLine',
+    period,
+    recorded: way(choice.recorded!),
+    setting: way(choice.setting!),
+    hint: 'The last recorded export of this period shows its credit notes, cash discounts and losses one way, the setting vat.reductions_line says the other, and a filing keeps its way for good. Look at the file that was sent: Ziffer 235 filled means own_line, no Ziffer 235 means in_200. State that as reductionsLine. A person in the Studio changes vat.reductions_line when the recorded export is right, or completes vat_return_computed, abstimmung_reviewed and ech0217_exported again when the setting is.',
+  });
+}
+
+function reductionsLineRefusal(input: MarkVatPeriodFiledInput): Result | undefined {
+  const stated = input?.reductionsLine;
+  return stated === undefined || isVatReductionsLine(stated) ? undefined : err('invalid_input', { field: 'reductionsLine', expected: [...VAT_REDUCTIONS_LINES] });
+}
+
 export interface MarkVatPeriodFiledInput {
   period: string;
+  /** How the return that was sent showed its Entgeltsminderungen (A07 §15). Left out: `reductionsChoice`. */
+  reductionsLine?: VatReductionsLine;
   idempotencyKey: string;
+}
+
+function everyMonthFiled(ctx: WorkspaceContext, months: readonly string[]): boolean {
+  const filed = ctx.store.db.prepare("SELECT 1 FROM period_lock WHERE workspace_id = ? AND period = ? AND kind = 'hard' AND reason = 'vat_filed'");
+  return months.every((month) => filed.get(ctx.workspaceId, month) !== undefined);
+}
+
+/** D328: the refusal of a period that is still running. One filed already (by an older version, too early) is none: it replays. */
+function periodNotEnded(ctx: WorkspaceContext, period: string, { periodEnd: end, months }: ListedPeriod): Result | undefined {
+  const today = bookToday(ctx);
+  if (end < today) return undefined;
+  if (everyMonthFiled(ctx, months)) return undefined;
+  return err('period_not_ended', {
+    period,
+    periodEnd: end,
+    today,
+    // A return can go out earlier when the liability ends inside the period (MWSTG Art. 71 Abs. 2). The book holds no
+    // end of liability, and the seal would shut the days after it too, so the mark still waits.
+    hint: `Mark ${period} once ${end} has passed. A final return that went to the ESTV earlier, because the tax liability ended inside the period, is marked here then too: the seal covers every month of the period.`,
+  });
+}
+
+/** The refusal of a label that is no filing period of this book, or undefined. A year without a method gives no basis to judge. */
+function notAFilingPeriod(ctx: WorkspaceContext, period: string): Result | undefined {
+  const filing = listedYear(ctx, period.slice(0, 4));
+  if (!('needsConfig' in filing) && !filing.labels.includes(period)) {
+    const year = period.slice(0, 4);
+    const touching = stubsTouching(filing.stubs, period);
+    if (touching.length > 0) {
+      // A method boundary inside the year cut a statutory period (today only a MWSTV Art. 81 Abs. 2
+      // switch is written; a pre-O1 book can hold others), and this label touches the cut part.
+      // TILL computes the stub correctly but has no label that covers exactly its days, so it seals
+      // nothing rather than a month of a period that is not filed whole (critic R3-M1).
+      const stub = touching[0]!;
+      return err('switch_year_stub_not_modelled', {
+        period,
+        stub,
+        stubs: touching,
+        filingPeriods: filing.labels,
+        reason: `In ${year} ${describeBoundaries(filing.boundaries)}, inside a statutory period, so ${stub.periodStart} to ${stub.periodEnd} is a ${stub.method} stub that no filing period covers. TILL computes it correctly (vat_return with periodStart ${stub.periodStart} and periodEnd ${stub.periodEnd}) but does not seal it: a seal claims a whole filed period, and no label names exactly these days. The filing periods of ${year} are ${describeFilingPeriods(filing.periods)}.`,
+        hint: `File the stub in the ESTV ePortal (export it with vat_export_ech0217 for ${stub.periodStart} to ${stub.periodEnd} and periodDeviationApproved: true, the deviation such a stub needs), and mark the filing periods of ${year} here as they are filed.`,
+      });
+    }
+    return err('not_a_filing_period', {
+      period,
+      method: methodOn(ctx, listedPeriod(ctx, period)!.periodStart).method,
+      filingPeriods: filing.labels,
+      reason: `The ${year} returns of this book are ${describeFilingPeriods(filing.periods)} (MWSTG Art. 35: quarterly, half-yearly under Saldosteuersätze, monthly or annual where the ESTV granted it${filing.boundaries.length > 0 ? `; ${describeBoundaries(filing.boundaries)}` : ''}), so ${period} is not one of them.`,
+      hint: 'Mark the filing period the return covered, as vat_periods lists it for that year.',
+    });
+  }
+  return undefined;
+}
+
+/** A gate before the mark (`gates.ts`) that refuses; a period filed already is not asked. */
+function markStopped(ctx: WorkspaceContext, input: MarkVatPeriodFiledInput, listed: ListedPeriod): Result | undefined {
+  return everyMonthFiled(ctx, listed.months) ? undefined : stoppedBy(MARK_GATES, ctx, listed, input);
+}
+
+/** Before an agent's filing waits for a person: an unknown way, a label the book never files and a running period are refused now, not at the approval (D158, D328). */
+export function prevalidateMarkVatPeriodFiled(ctx: WorkspaceContext, input: MarkVatPeriodFiledInput): Result | undefined {
+  const wrongWay = reductionsLineRefusal(input);
+  if (wrongWay !== undefined) return wrongWay;
+  const listed = listedPeriod(ctx, input?.period);
+  return listed === null ? undefined : (notAFilingPeriod(ctx, input.period) ?? periodNotEnded(ctx, input.period, listed) ?? markStopped(ctx, input, listed));
+}
+
+/**
+ * What an agent's Vorschlag to file carries (A07 §15): the way is settled when it is drafted, so the person approves what
+ * the card shows and a setting changed since moves nothing. The doubtful case is refused before a Vorschlag exists.
+ * Answers the input unchanged where there is nothing to state, or where the verb refuses it anyway.
+ */
+export function settleReductionsLine(ctx: WorkspaceContext, input: MarkVatPeriodFiledInput): { input: MarkVatPeriodFiledInput } | Result {
+  if (input?.reductionsLine !== undefined || prevalidateMarkVatPeriodFiled(ctx, input) !== undefined) return { input };
+  const listed = listedPeriod(ctx, input?.period);
+  if (listed === null || everyMonthFiled(ctx, listed.months)) return { input };
+  const choice = reductionsChoice(ctx, listed.periodStart, listed.periodEnd);
+  if (choice === null) return { input };
+  if (choice.reductionsLine === null) return reductionsLineNeeded(ctx, input.period, choice);
+  return { input: { ...input, reductionsLine: choice.reductionsLine } };
 }
 
 /**
@@ -1654,15 +1868,22 @@ export interface MarkVatPeriodFiledInput {
  * `YYYY-MM` or `YYYY` and a quarter is neither. Each delegated call carries its own derived
  * idempotency key in the writer's own scope, so a replay of the whole filing replays each lock and no
  * second row is minted, and a public `lock_period` can never pre-claim one. The answer's `locks` are
- * the rows read back after the write.
+ * the rows read back after the write, and so is `reductionsLine`: the way the months keep (A07 §15), which is an
+ * earlier filing's own where one stands, never merely what this call asked for. `reductionsBaseMinor` is what Ziffer 235
+ * would show, 0 where the period holds no reduction and the way therefore says nothing.
+ *
+ * The call that seals at least one month also keeps the return as it stands then (US-A07.33, `keptReturn.ts`), in the same
+ * transaction. `origin` says who sealed it and is the CALLER's word: an `origin` in the wire input is never read.
  */
-export function markVatPeriodFiled(ctx: WorkspaceContext, input: MarkVatPeriodFiledInput): Result {
+export function markVatPeriodFiled(ctx: WorkspaceContext, input: MarkVatPeriodFiledInput, origin: SealOrigin = 'filed'): Result {
   if (typeof input?.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) {
     return err('invalid_input', { field: 'idempotencyKey' });
   }
-  const months = monthsOfVatPeriod(input?.period);
-  if (months === null) {
-    return err('invalid_period', { period: input?.period, expected: 'YYYY-Qn or YYYY-Hn', earliestYear: MWST_FIRST_YEAR });
+  const wrongWay = reductionsLineRefusal(input);
+  if (wrongWay !== undefined) return wrongWay;
+  const listed = listedPeriod(ctx, input?.period);
+  if (listed === null) {
+    return err('invalid_period', { period: input?.period, expected: VAT_PERIOD_LABEL_EXPECTED, earliestYear: MWST_FIRST_YEAR });
   }
 
   // ONLY A FILING PERIOD OF THAT YEAR'S METHOD CAN BE FILED (critic L2, 14.10.2026). A seal is a
@@ -1670,33 +1891,13 @@ export function markVatPeriodFiled(ctx: WorkspaceContext, input: MarkVatPeriodFi
   // quarterly, and half-yearly under Saldosteuersätze, so a Saldo book's `Q3` or an effektiv book's
   // `H2` names a return that cannot exist. A year with no effektiv/Saldo method gives no basis to judge
   // and keeps the previous behaviour (the label's own months), as it did before.
-  const filing = filingPeriodsOfYear(ctx, input.period.slice(0, 4));
-  if (!('needsConfig' in filing) && !filing.labels.includes(input.period)) {
-    const year = input.period.slice(0, 4);
-    const touching = stubsTouching(filing.stubs, input.period);
-    if (touching.length > 0) {
-      // A method boundary inside the year cut a statutory period (today only a MWSTV Art. 81 Abs. 2
-      // switch is written; a pre-O1 book can hold others), and this label touches the cut part.
-      // TILL computes the stub correctly but has no label that covers exactly its days, so it seals
-      // nothing rather than a month of a period that is not filed whole (critic R3-M1).
-      const stub = touching[0]!;
-      return err('switch_year_stub_not_modelled', {
-        period: input.period,
-        stub,
-        stubs: touching,
-        filingPeriods: filing.labels,
-        reason: `In ${year} ${describeBoundaries(filing.boundaries)}, inside a statutory period, so ${stub.periodStart} to ${stub.periodEnd} is a ${stub.method} stub that no filing period covers. TILL computes it correctly (vat_return with periodStart ${stub.periodStart} and periodEnd ${stub.periodEnd}) but does not seal it: a seal claims a whole filed period, and no label names exactly these days. The filing periods of ${year} are ${describeFilingPeriods(filing.periods)}.`,
-        hint: `File the stub in the ESTV ePortal (export it with vat_export_ech0217 for ${stub.periodStart} to ${stub.periodEnd} and periodDeviationApproved: true, the deviation such a stub needs), and mark the filing periods of ${year} here as they are filed.`,
-      });
-    }
-    return err('not_a_filing_period', {
-      period: input.period,
-      method: methodOn(ctx, labelSpan(input.period).start).method,
-      filingPeriods: filing.labels,
-      reason: `The ${year} returns of this book are ${describeFilingPeriods(filing.periods)} (MWSTG Art. 35 Abs. 1: quarterly, half-yearly under Saldosteuersätze${filing.boundaries.length > 0 ? `; ${describeBoundaries(filing.boundaries)}` : ''}), so ${input.period} is not one of them.`,
-      hint: 'Mark the filing period the return covered, as vat_periods lists it for that year.',
-    });
-  }
+  const wrongLabel = notAFilingPeriod(ctx, input.period);
+  if (wrongLabel !== undefined) return wrongLabel;
+
+  // A return covers a period that is over (D328, MWSTG Art. 71 Abs. 1: due after it), and the seal has no way back:
+  // a running period would refuse its own bookings for good.
+  const early = periodNotEnded(ctx, input.period, listed) ?? markStopped(ctx, input, listed);
+  if (early !== undefined) return early;
 
   // ONE TRANSACTION FOR THE WHOLE FILING (critic R5-1 on cl-periods, D152, 04.10.2026). Every month is
   // sealed through the internal writer and then READ BACK: a month that does not end up {hard,
@@ -1706,24 +1907,58 @@ export function markVatPeriodFiled(ctx: WorkspaceContext, input: MarkVatPeriodFi
   class FilingRefused {
     constructor(readonly result: Result) {}
   }
+  const { periodStart: start, periodEnd: end } = listed;
+  const months = [...listed.months];
   try {
-    const locks = ctx.store.tx(() => {
+    const { locks, reductionsLine } = ctx.store.tx(() => {
+      // Read first and for every call: a period sealed already keeps the row of the call that sealed it, whatever this one states.
+      const sealedAlready = everyMonthFiled(ctx, months);
+      // The months keep the way the filed return showed its reductions, for good (`reductionsLine.ts`): as stated, else
+      // the one way the recorded export and the setting agree on. Where they differ nothing is written.
+      const choice = input.reductionsLine === undefined && !sealedAlready ? reductionsChoice(ctx, start, end) : null;
+      if (choice !== null && choice.reductionsLine === null) throw new FilingRefused(reductionsLineNeeded(ctx, input.period, choice));
+      const vatReductionsLine = input.reductionsLine ?? choice?.reductionsLine ?? vatReductionsLineOf(ctx);
+      const kept = new Set<VatReductionsLine>();
       const held: { period: string; kind: string; reason: string | null }[] = [];
       for (const month of months) {
         // The engine-internal seal writer: `lock_period` refuses `vat_filed` from any caller (critic R4-1).
-        const r = lockPeriodSealed(ctx, { period: month, reason: 'vat_filed', idempotencyKey: `${input.idempotencyKey}:${month}` });
+        const r = lockPeriodSealed(ctx, { period: month, reason: 'vat_filed', vatReductionsLine, idempotencyKey: `${input.idempotencyKey}:${month}` });
         if (!r.ok) throw new FilingRefused(r);
         const row = ctx.store.db
-          .prepare('SELECT kind, reason FROM period_lock WHERE workspace_id = ? AND period = ?')
-          .get(ctx.workspaceId, month) as { kind: string; reason: string | null } | undefined;
+          .prepare('SELECT kind, reason, vat_reductions_line AS line FROM period_lock WHERE workspace_id = ? AND period = ?')
+          .get(ctx.workspaceId, month) as { kind: string; reason: string | null; line: string | null } | undefined;
         if (row === undefined || row.kind !== 'hard' || row.reason !== 'vat_filed') {
           throw new FilingRefused(err('filing_seal_not_held', { period: input.period, month, kind: row?.kind ?? null, reason: row?.reason ?? null }));
         }
         held.push({ period: month, kind: row.kind, reason: row.reason });
+        kept.add(keptReductionsLine(row.line));
       }
-      return held;
+      // Null only where the months were sealed by separate filings that differ: no one way is true of the period then.
+      const way = kept.size === 1 ? [...kept][0]! : null;
+      if (!sealedAlready) {
+        // After the seals: the return reads the way of the reductions from them. Its refusal, or its exception, is kept as a
+        // record without figures, so a book whose return TILL cannot compute is marked as before.
+        const { outcome, baseMinor } = outcomeOrFailed(() => outcomeToKeep(ctx, start, end));
+        appendKeptReturn(ctx, {
+          period: input.period,
+          periodStart: start,
+          periodEnd: end,
+          origin,
+          outcome,
+          reductionsLine: way,
+          reductionsBaseMinor: baseMinor,
+          idempotencyKey: input.idempotencyKey,
+        });
+      }
+      return { locks: held, reductionsLine: way };
     });
-    return ok({ period: input.period, months, kind: 'hard', reason: 'vat_filed', locks });
+    // From the kept row where one stands, so a call repeated after a repair of the computation answers what the first one did.
+    const kept = keptRowsOf(ctx, start, end).at(-1);
+    const words =
+      kept?.outcome === 'figures'
+        ? { reductionsLine: kept.reductions_line, reductionsBaseMinor: kept.reductions_base_minor }
+        : { reductionsLine, reductionsBaseMinor: reductionsBaseMinor(ctx, start, end) };
+    return ok({ period: input.period, months, kind: 'hard', reason: 'vat_filed', ...words, locks });
   } catch (e) {
     if (e instanceof FilingRefused) return e.result;
     throw e;

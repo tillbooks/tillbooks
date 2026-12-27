@@ -229,7 +229,6 @@ const DRIVEN = {
   quotes_update: {
     setup: (w) => {
       const item = priceItem(w);
-      // The patch names the contact: a line patch without it prices at no contact (R8-B1), the base price.
       return { quoteId: quoteDraft(w), patch: { contactId: w.contactId, validUntil: D1, lines: [{ itemId: item.id, quantityMilli: 1000 }] }, idempotencyKey: w.key('act') };
     },
     verdict: verdict('validity verdict', D1, 'validity_in_past', D2),
@@ -265,6 +264,41 @@ const DRIVEN = {
     setup: (w) => {
       const item = priceItem(w);
       return { documentId: invoiceDraft(w), patch: { lines: [{ itemId: item.id, quantityMilli: 1000, fillFromItem: true }] }, idempotencyKey: w.key('act') };
+    },
+  },
+  document_edit: {
+    setup: (w) => {
+      const item = priceItem(w);
+      return { documentId: invoiceDraft(w), ops: [{ op: 'line_add', line: { itemId: item.id, fillFromItem: true } }, { op: 'line_add', line: { itemId: item.id, quantityMilli: 2000, fillFromItem: true } }], idempotencyKey: w.key('act') };
+    },
+  },
+  // A10 US-A10.33: two saved lines of the fixture item, priced again on the day they are added.
+  'document_edit (saved lines)': {
+    verb: 'document_edit',
+    setup: (w) => {
+      const item = priceItem(w);
+      const rows = [{ itemId: item.id, quantityMilli: 1000, taxCode: 'UST81' }, { itemId: item.id, quantityMilli: 2000, taxCode: 'UST81' }];
+      const lineSetId = w.setup('line_set_save', { name: 'Hosting', rows, idempotencyKey: w.key('ls') }).lineSet.id;
+      return { documentId: invoiceDraft(w), ops: [{ op: 'saved_lines_add', lineSetId, prices: 'current' }], idempotencyKey: w.key('act') };
+    },
+  },
+  sales_order_add_line_set: {
+    setup: (w) => {
+      const item = priceItem(w);
+      const rows = [{ itemId: item.id, quantityMilli: 1000, taxCode: 'UST81' }, { itemId: item.id, quantityMilli: 2000, taxCode: 'UST81' }];
+      const lineSetId = w.setup('line_set_save', { name: 'Hosting', rows, idempotencyKey: w.key('ls') }).lineSet.id;
+      const salesOrderId = w.setup('sales_order_create', { contactId: w.contactId, lines: [{ ...FREE }], idempotencyKey: w.key('so') }).salesOrder.id;
+      return { salesOrderId, lineSetId, prices: 'current', idempotencyKey: w.key('act') };
+    },
+  },
+  // A10 US-A10.34: the day a word of an issued invoice was put right.
+  issued_document_edit: {
+    setup: (w) => {
+      setSetting(w, 'documents.edit_after_issue', 'on');
+      const documentId = invoiceDraft(w);
+      w.setup('update_document', { documentId, patch: { dueDate: '2026-12-20' }, idempotencyKey: w.key('due') }); // an old day the answer repeats, no witness
+      w.setup('issue_invoice', { invoiceId: documentId, idempotencyKey: w.key('is') });
+      return { documentId, fields: { title: 'Gartenumbau Nord', reference: 'Bestellung 12' }, idempotencyKey: w.key('act') };
     },
   },
   quotes_send: {
@@ -336,6 +370,22 @@ const DRIVEN = {
       const soId = w.setup('sales_order_create', { contactId: w.contactId, lines: [{ itemId: item.id, quantityMilli: 1000 }], idempotencyKey: w.key('so') }).salesOrder.id;
       return { salesOrderId: soId, idempotencyKey: w.key('act') };
     },
+  },
+  // US-D03.43: an agreement prices an omitted price on the day it is agreed; a call-off prices nothing and is dated.
+  sales_agreement_save: {
+    setup: (w) => {
+      w.setup('settings_set', { key: 'sales_orders.call_off', value: 'on', idempotencyKey: w.key('set') });
+      return { contactId: w.contactId, lines: [{ itemId: priceItem(w).id, quantityMilli: 1000 }], idempotencyKey: w.key('act') };
+    },
+    verdict: (res) => (res.ok ? [['agreed price', res.lines[0].unitPriceMinor === 6000 ? D2 : D1], ['number year', res.agreement.number.startsWith('RA-2027') ? D2 : D1]] : []),
+  },
+  sales_agreement_call_off: {
+    setup: (w) => {
+      w.setup('settings_set', { key: 'sales_orders.call_off', value: 'on', idempotencyKey: w.key('set') });
+      const a = w.setup('sales_agreement_save', { contactId: w.contactId, validFrom: D2, lines: [{ ...FREE }], idempotencyKey: w.key('ag') });
+      return { agreementId: a.agreement.id, lines: [{ agreementLineId: a.lines[0].id, quantityMilli: 1000 }], idempotencyKey: w.key('act') };
+    },
+    verdict: (res) => [['days of the agreement', res.ok ? D2 : D1]],
   },
   sales_order_from_quote: {
     // Registered until 31.12 only would refuse on 01.01 (R5-M1); a plain accepted quote witnesses the order day.
@@ -480,12 +530,36 @@ const DRIVEN = {
 
 /** EXEMPT: a sales write verb that decides no calendar day in its act, with the reason. */
 const EXEMPT = {
+  // A46 K3: the hand-over between two companies of a group. Its days are those of the issued document, frozen in the item;
+  // today only answers whether both companies are in one group now, and every row is stamped with an instant.
+  ic_document_send: 'hands an issued document over as it stands; today only asks whether the partner is in the group',
+  ic_document_take: 'takes the days the sender froze; today only finds the own default account for the partner',
+  ic_document_reject: 'sends an item back with a reason and an instant; no calendar day',
+  // D00 US-D00.54 (G0): the take writes only the values the read showed (the version binds each new value); a day
+  // that moves a price makes it refuse draft_changed, so the act decides no calendar day of its own.
+  document_item_changes_apply: 'writes only the values document_item_changes showed (version-bound); a moved day refuses draft_changed',
+  // D04.4a: a price rule as a draft. It prices no document, and its days are the ones the person typed.
+  price_rules_draft: 'a draft price rule, no document; its from and to are given, stamped with an instant',
+  price_rules_drop: 'deletes a draft price rule, no document, no day',
+  // A10 D315: both write a stored state of the draft back, prices and dates included; no price is asked again.
+  document_undo: 'writes the stored state before a change back, dates and prices as they were',
+  // A10 US-A10.33: a set carries no day; the act that adds it is driven above.
+  line_set_save: 'lines under a name, no document: no day is kept and no price is asked for one',
+  line_set_delete: 'deletes a name and its lines, no document, no day',
+  document_restore: 'writes a stored state back, dates and prices as they were',
   // Master data and settings: no document, no day.
   contacts_tag: 'contact master data, no document day',
   contacts_log_activity: 'an activity note stamped with an instant, no calendar day',
   contacts_merge: 'contact master data (re-points documents, dates none)',
+  contacts_set_head_office: 'contact master data, no document day',
   contacts_import: 'contact master data',
+  contact_template_save: 'contact master data',
+  contact_template_delete: 'contact master data',
   contacts_anonymise: 'erasure of contact data, no document day',
+  contacts_set_standing: 'the days are the caller\'s own; the answer\'s state reads bookToday, pinned in test/sales/customer-standing.test.mjs',
+  contacts_set_credit_limit: 'a figure about the contact, no document day (asked_at is an audit instant)',
+  contacts_decide_credit_limit: 'a decision about a figure, no document day (decided_at is an audit instant)',
+  set_invoice_account: 'which account invoices to come are paid into: the day only judges the IBAN, chosen_at is an instant',
   create_contact: 'contact master data',
   update_contact: 'contact master data',
   archive_contact: 'contact master data',
@@ -504,12 +578,27 @@ const EXEMPT = {
   item_categories_upsert: 'item master data',
   item_categories_delete: 'item master data',
   item_components_set: 'item master data (one book-day read for the set check, nothing dated)',
+  sales_agreement_close: 'D03 US-D03.43: ends or opens an agreement; the instant is kept, no day is dated',
+  customer_days_left_set: 'customer master data (US-D03.55): a number of days, nothing is dated by the book',
+  item_substitute_set: 'item master data (US-D03.42): its from and to days are given, nothing is dated by the book',
+  item_site_set: 'item master data per warehouse (D00 G3): no date is written or read',
+  item_history_restore: 'item master data: one field through its own writer (D00 US-D00.25), nothing dated',
+  item_copy_to_sites: 'item master data per warehouse (D00 G3): each target is one item_site_set, nothing dated',
   price_lists_upsert: 'price master data (its validFrom is the caller\'s, taken as written)',
   price_lists_set_price: 'price master data (its validFrom is the caller\'s, taken as written)',
   price_lists_unset_price: 'price master data',
   price_lists_delete: 'price master data',
+  // D00 G1: the units-and-prices verbs date nothing on the book's calendar.
+  price_lists_set_group_price: 'price master data (its validFrom is the caller\'s, taken as written)',
+  price_change_decide: 'price master data (decided_at is an audit instant, no book day)',
+  item_unit_set: 'item master data (a unit and its factor)',
+  unit_conversion_set: 'item master data (a company conversion between two units)',
   sales_order_confirm: 'stamps confirmed_at, an instant; the year-end accrual cuts it on the book\'s day (engine-book-day); one read since the sweep',
+  sales_order_unconfirm: 'clears confirmed_at and writes no day; the instant of its history line is one read',
   sales_order_cancel: 'stamps cancelled_at, an instant; one read since the sweep',
+  delivery_note_set_shipping: 'the parcel of a note, dates nothing (the audit row is an instant)',
+  sales_order_set_dates: 'the days the caller names, taken as written; none is the book day',
+  sales_order_reserve_lots: 'reads the book day to judge whether a lot is free; writes no day, changed_at is an instant',
   sales_order_hold: 'stamps hold_at, an instant; one read',
   sales_order_release: 'stamps release_at, an instant; one read',
   sales_order_close_remainder: 'stamps closed_at, an instant; one read',
@@ -534,6 +623,19 @@ const EXEMPT = {
   billing_generate_invoice: 'an invoice draft whose supply days come from the time entries (workDayOf of started_at); dated at issue',
   inventory_move: 'the movement day is the caller\'s effectiveDate (required, taken as written); no number, no other day',
   inventory_transfer: 'the movement day is the caller\'s effectiveDate (required, taken as written); no number, no other day',
+  stock_request_save: 'a day the person states; the number\'s year is the book day (test/inventory/stock-requests.test.mjs)',
+  stock_request_send: 'the transfer day is the caller\'s, else the book day (test/inventory/stock-requests.test.mjs)',
+  lot_merge: 'the day is the caller\'s, never later than the book day, else the book day (test/inventory/lot-merge.test.mjs)',
+  stock_repeat_save: 'days the person states; whether they lie too far back is asked of the book day (test/inventory/stock-repeats.test.mjs)',
+  stock_repeat_book: 'the movement day is the day of the repeat or the caller\'s; due and the way back count from the book day (test/inventory/stock-repeats.test.mjs)',
+  stock_repeat_skip: 'names a day the repeat has; the instant is kept, no day is dated',
+  stock_repeat_close: 'ends or opens a repeat; the instant is kept, no day is dated',
+  container_set: 'says what an item is; the instant is kept, no day is dated',
+  container_follow: 'changes lines of a draft invoice; dated at issue',
+  container_fill: 'adds lines to a draft invoice through document_edit; dated at issue',
+  container_return: 'credit notes made and issued by their own verbs, which date them (test/sales/containers.test.mjs)',
+  container_keep: 'the day is the caller\'s, never later than the book day, else the book day (test/sales/containers.test.mjs)',
+  stock_request_close: 'ends or opens a request; the instant is kept, no day is dated',
   po_draft_from_sales_order: 'a purchase-order draft; poDraftFromSalesOrder reads no day (the purchase module dates the PO later)',
 };
 
@@ -550,35 +652,35 @@ const MASTER = new Set([
   'warehouse_archive', 'warehouse_create', 'warehouse_set_default', 'warehouse_update', 'location_archive',
   'location_create', 'location_set_default', 'location_update', 'inventory_ensure_default_location',
   'inventory_reason_archive', 'inventory_reason_create', 'inventory_reason_update', 'inventory_set_config',
-  'goods_receipt_set_config', 'item_set_margin_scheme', 'item_set_tracking_mode', 'lot_archive', 'lot_create',
+  'goods_receipt_set_config', 'item_set_margin_scheme', 'item_set_tracking_mode', 'lot_archive', 'lot_create', 'lot_item_days_set',
   'lot_set_status', 'lot_update', 'serial_archive', 'serial_create', 'serial_create_bulk', 'serial_set_status',
   'serial_update', 'inventory_valuation_method_set_enabled', 'inventory_valuation_set_default',
-  'inventory_valuation_set_item_method', 'reorder_policy_set', 'supplier_bonus_agreement_set',
-  'supplier_price_import', 'supplier_price_rank_set', 'supplier_price_upsert', 'stock_location_upsert',
+  'inventory_valuation_set_item_method', 'inventory_writedown_set', 'inventory_writedown_release', 'inventory_writedown_takeover', 'reorder_policy_set', 'supplier_bonus_agreement_set',
+  'supplier_minimum_set', 'supplier_price_import', 'supplier_price_rank_set', 'supplier_price_upsert', 'stock_location_upsert',
   'landed_cost_set_evv',
 ]);
 const NOT_YET_DRIVEN = new Set([
-  'apply_supplier_prepayment', 'apply_vendor_credit', 'approve_vendor_bill', 'attach_receipt', 'capture_commit',
+  'apply_supplier_prepayment', 'apply_vendor_credit', 'release_vendor_credit_application', 'approve_vendor_bill', 'attach_receipt', 'capture_commit',
   'capture_discard', 'capture_extract', 'correct_vendor_bill_vat', 'create_bill_series',
-  'create_supplier_prepayment', 'create_vendor_bill', 'create_vendor_credit', 'evv_file',
+  'create_supplier_prepayment', 'create_supplier_prepayment_invoice', 'create_vendor_bill', 'create_vendor_credit', 'evv_file',
   'goods_receipt_accept_lines', 'goods_receipt_cancel', 'goods_receipt_post', 'goods_receipt_reject_lines',
   'goods_receipt_reverse', 'goods_receipt_upsert_lines', 'import_vendor_bills', 'inventory_adjust_batch',
   'inventory_adjust_reverse', 'inventory_stocktake_approve_lines', 'inventory_stocktake_cancel',
   'inventory_stocktake_commit', 'inventory_stocktake_count', 'inventory_stocktake_request_recount',
-  'inventory_valuation_create', 'inventory_valuation_opening', 'inventory_valuation_post',
+  'inventory_valuation_create', 'inventory_valuation_discard', 'inventory_valuation_opening', 'inventory_valuation_post',
   'inventory_valuation_reverse', 'landed_cost_allocate_confirm', 'landed_cost_reverse', 'landed_cost_voucher_cancel',
   'link_bill_line', 'match_bill', 'match_three_way_create', 'match_three_way_override',
   'match_three_way_reverse', 'pause_bill_series', 'po_alternative_choose', 'po_alternative_create',
   'po_amendment_apply', 'po_amendment_cancel', 'po_amendment_reject', 'po_amendment_start', 'po_amendment_submit',
   'po_amendment_update_lines', 'po_approve', 'po_cancel', 'po_close_short', 'po_confirm_record', 'po_delete',
-  'po_draft_from_candidates', 'po_duplicate', 'po_import', 'po_mail', 'po_overdue_scan', 'po_reopen', 'po_revise',
+  'po_draft_from_candidates', 'po_duplicate', 'po_hold', 'po_import', 'po_mail', 'po_overdue_scan', 'po_release', 'po_reopen', 'po_revise',
   'po_send', 'po_submit', 'post_vendor_bill', 'post_vendor_credit', 'procurement_run_due', 'reclassify_vendor_bill',
-  'record_expense', 'refund_supplier_prepayment', 'refund_vendor_credit', 'reject_vendor_bill',
-  'release_bill_retention', 'requisition_approve', 'requisition_cancel', 'requisition_close',
+  'record_expense', 'refund_supplier_prepayment', 'write_off_supplier_prepayment', 'release_supplier_prepayment_use', 'refund_vendor_credit', 'reject_vendor_bill',
+  'release_bill_retention', 'release_supplier_prepayment_application', 'release_supplier_prepayment_use', 'release_vendor_credit_application', 'requisition_approve', 'requisition_cancel', 'requisition_close',
   'requisition_convert_to_po', 'requisition_reject', 'requisition_return', 'requisition_submit',
-  'resolve_bill_series_missed', 'run_due_bill_series', 'set_vendor_bill_hold',
-  'stock_run_valuation', 'stock_stocktake_commit', 'stock_stocktake_count', 'stock_stocktake_open',
-  'supplier_return_cancel', 'supplier_return_close', 'supplier_return_link_credit',
+  'release_vendor_credit_application', 'resolve_bill_series_missed', 'run_due_bill_series', 'set_vendor_bill_hold', 'set_vendor_bill_parts', 'set_vendor_paper', 'drop_vendor_paper', 'correct_vendor_bill', 'change_vendor_bill_due_date',
+  'stock_run_valuation', 'stock_stocktake_cancel', 'stock_stocktake_commit', 'stock_stocktake_count', 'stock_stocktake_open',
+  'supplier_return_agree', 'supplier_return_ask', 'supplier_return_cancel', 'supplier_return_decline', 'supplier_return_close', 'supplier_return_link_credit',
   'supplier_return_reopen', 'supplier_return_reverse', 'supplier_return_send', 'supplier_return_update',
   'update_vendor_bill_draft', 'update_vendor_bill_reference', 'void_supplier_prepayment', 'void_vendor_bill',
   'void_vendor_credit', 'write_off_migrated_vendor_bill',

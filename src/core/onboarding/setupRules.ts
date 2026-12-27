@@ -5,10 +5,12 @@
  */
 
 import { isSetupStepId, multiValueProblem, setupQuestion, VAT_STEP_IDS } from './setupCatalog.js';
+import { SETUP_SOURCES_KEY, setupSourcesProblem } from './firstRunSettings.js';
 import { SETUP_SKIPPED_STEPS_KEY } from './setupSettings.js';
 
 /** Why `value` is refused for `key`, or null. */
 export function setupListProblem(key: string, value: unknown): string | null {
+  if (key === SETUP_SOURCES_KEY) return setupSourcesProblem(value);
   if (key === SETUP_SKIPPED_STEPS_KEY) {
     if (typeof value !== 'string') return 'not a string';
     if (value === '') return null;

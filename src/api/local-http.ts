@@ -27,6 +27,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { retireOrigin, seatOrigin } from '../core/origin.js';
 
 import { rejectNonLocal } from './local-guard.js';
 import { createMcpHttpHandler } from './mcp-http.js';
@@ -209,7 +210,9 @@ export function createLocalHttpRouter(deps: ApiDeps, opts: LocalHttpOptions = {}
    */
   function studioRestDeps(req: IncomingMessage, res: ServerResponse): { deps: ApiDeps } | { refused: true } {
     const key = checkStudioKey(req.headers, studioKey);
-    if (key === 'valid') return { deps: { ...deps, actor: STUDIO_ACTOR } };
+    // Clause 5 (re-cut 2.1): the Studio's own door names its identity `local_client` explicitly, so the copy judge can
+    // tell the person at this machine's keyboard from a caller whose identity is unknown (the scheduler carries none).
+    if (key === 'valid') return { deps: { ...deps, actor: STUDIO_ACTOR, origin: seatOrigin(STUDIO_ACTOR, 'rest'), identitySource: 'local_client' } };
     sendJson(res, 401, {
       ok: false,
       error: key === 'absent' ? 'studio_key_required' : 'studio_key_invalid',
@@ -246,6 +249,8 @@ export function createLocalHttpRouter(deps: ApiDeps, opts: LocalHttpOptions = {}
       deps: {
         ...deps,
         actor: identity.actor,
+        // G24 K6b: the served REST face's seat, minted per request (one mint row).
+        origin: seatOrigin(identity.actor, 'rest'),
         subject: identity.subject,
         identitySource: identity.identitySource,
       },
@@ -307,7 +312,14 @@ export function createLocalHttpRouter(deps: ApiDeps, opts: LocalHttpOptions = {}
       if (seatDeps === undefined) throw new Error('rest face: no seat was resolved for this request');
       const input = raw.length > 0 ? (JSON.parse(raw) as Record<string, unknown>) : {};
       // D142: awaited, so a verb the host runs off the main thread (`bank_sync`) answers here too.
-      const result = await handleRestAsync(action, input, seatDeps);
+      // G24 K6b (US-G24.46): the seat origin minted for this request lives only for it; a copy of these deps kept past
+      // the request is refused by every gated verb (`origin_retired`).
+      let result: Awaited<ReturnType<typeof handleRestAsync>>;
+      try {
+        result = await handleRestAsync(action, input, seatDeps);
+      } finally {
+        retireOrigin(seatDeps.origin);
+      }
       // The book's zone seam: an ok workspace call states the book's `time.zone` beside the body, never in it.
       sendJson(res, result.status, result.body, result.bookZone === undefined ? {} : { [BOOK_ZONE_HEADER]: result.bookZone });
       return true;
@@ -342,7 +354,12 @@ export function createLocalHttpRouter(deps: ApiDeps, opts: LocalHttpOptions = {}
         throw e;
       }
       const input = raw.length > 0 ? (JSON.parse(raw) as Record<string, unknown>) : {};
-      const answer = handleDropCall(local.deps, op, input);
+      let answer: ReturnType<typeof handleDropCall>;
+      try {
+        answer = handleDropCall(local.deps, op, input);
+      } finally {
+        retireOrigin(local.deps.origin);
+      }
       sendJson(res, answer.status, answer.body);
       return true;
     },

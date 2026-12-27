@@ -14,6 +14,7 @@ import { CalendarGlyph, StatusNeutralGlyph, StatusPendingGlyph, StatusSuccessGly
 import { LockGlyph } from '../../components/states/glyphs';
 import { Tooltip } from '../../components/Tooltip';
 import { useBankLead, useBankNeedsYou } from '../../app/chrome';
+import { periodTitle } from '../../lib/vatPeriodLabel';
 import { bpNumber } from '../Uebersicht/Kpi';
 import type { AreaFigure, AreaFigureSub, AreaFigureValue } from './areaFigures';
 
@@ -59,7 +60,8 @@ export function formatCount(n: number): string {
 /** A `YYYY-MM` period in the person's date format: `10.2026`, `2026-10` or `10/2026`. */
 export function formatPeriod(period: string): string {
   const m = /^(\d{4})-(\d{2})$/.exec(period);
-  if (m === null) return period;
+  // A MWST period by its label: 2026-Q3 reads «Q3/2026», 2026-M07 «07/2026», 2026-Y «2026».
+  if (m === null) return periodTitle(period);
   const [, year, month] = m as unknown as [string, string, string];
   const format = formatPrefsNow().dateFormat;
   if (format === 'iso') return `${year}-${month}`;

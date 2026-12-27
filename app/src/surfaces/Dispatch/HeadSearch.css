@@ -1,0 +1,17 @@
+/* The magnifier in the page head and the field it opens, in the same row. */
+.head-search {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.head-search__field {
+  flex: 0 1 auto;
+  width: 18rem;
+}
+
+@media (max-width: 767px) {
+  .head-search__field {
+    width: 12rem;
+  }
+}

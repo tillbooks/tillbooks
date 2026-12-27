@@ -22,17 +22,28 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { entryTextFor } from '../settlement/entryText.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { IS_HEAD } from '../files/head.js';
-import { LINE_STATE_EXPR, LINE_STATE_JOINS } from '../banking/bankLines.js';
-import { STATEMENT_COVERS_SQL } from '../banking/bankInbox.js';
+import { receiptEvidenceOf, receiptFilesOf, type ReceiptPeriod } from '../files/entryReceipts.js';
+import { openBankLinesIn } from '../banking/bankInbox.js';
 import { isRealIsoDay, vatFilingDueDate } from './dueDate.js';
+import { BOXES_IN_200, boxSign, type VatBoxEntry } from './boxEntries.js';
+import { VAT_PERIOD_LABEL_EXPECTED, filingPeriodsOfYear, listedPeriodOf } from './filingCalendar.js';
 import { vatDueDateFor } from './dueRule.js';
-import { computeVatReturn, monthsOfVatPeriod } from './abrechnung.js';
+import { monthsOfVatPeriod, reductionsChoice } from './abrechnung.js';
+import { keptNoticesFor, vatReturnFor } from './returnReaders.js';
 import { resolveContactRef } from '../sales/contact.js';
+import { reversalMethodFindings } from './reversalDay.js';
+import { codeQuestions } from './missingCode.js';
+import { oppositeSideOfPeriod } from './correctionSide.js';
+import { linesAcrossChange } from './across/frame.js';
+import { periodCheckRows } from './checks/rows.js';
+import { ledgerDifferences } from './comparison.js';
+import { taxedByFlatRate } from './flatRate.js';
 
 export { VAT_DUE_EXTENSION_SCHEMA_SQL } from './dueExtensionSchema.js';
+export { openBankLinesIn };
 
 /** An optional reason, short enough for one line of the history. */
 export const VAT_DUE_EXTENSION_REASON_MAX = 200;
@@ -91,8 +102,8 @@ export function currentExtensions(ctx: WorkspaceContext): Map<string, VatDueExte
   return out;
 }
 
-/** The first and last day of a `YYYY-Qn` / `YYYY-Hn` label, or null when the label is not one. */
-function spanOf(label: string): { start: string; end: string } | null {
+/** The first and last day of a filing period's label, or null when the label is not one. */
+export function spanOf(label: string): { start: string; end: string } | null {
   const months = monthsOfVatPeriod(label);
   if (months === null) return null;
   const first = months[0] as string;
@@ -153,7 +164,7 @@ export function extendVatDueDate(ctx: WorkspaceContext, input: VatDueExtendInput
 
   const label = typeof input.period === 'string' ? input.period : '';
   const span = spanOf(label);
-  if (span === null) return err('invalid_period', { field: 'period', expected: 'YYYY-Qn or YYYY-Hn, from 1995' });
+  if (span === null) return err('invalid_period', { field: 'period', expected: `${VAT_PERIOD_LABEL_EXPECTED}, from 1995` });
   if (input.reason !== undefined && input.reason !== null && typeof input.reason !== 'string') return err('invalid_input', { field: 'reason', expected: 'string' });
   const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
   if (reason.length > VAT_DUE_EXTENSION_REASON_MAX) return err('invalid_input', { field: 'reason', maxLength: VAT_DUE_EXTENSION_REASON_MAX });
@@ -171,6 +182,13 @@ export function extendVatDueDate(ctx: WorkspaceContext, input: VatDueExtendInput
     return err('invalid_input', { field: 'extendedUntil', hint: 'remove takes no date' });
   }
   if (periodIsFiled(ctx, label)) return err('period_filed', { period: label });
+  // An extension of a period the book does not file would reach no list and no reminder. Taking one away stays possible.
+  // The days a mid-year switch cut off are declared too, under the one label they belonged to.
+  const year = filingPeriodsOfYear(ctx, label.slice(0, 4));
+  if (!remove && !('needsConfig' in year) && ![...year.periods, ...year.stubs].some((p) => p.label === label)) {
+    const stub = year.stubs.find((s) => s.periodStart <= span.end && s.periodEnd >= span.start);
+    return err('not_a_filing_period', { period: label, filingPeriod: listedPeriodOf(ctx, span.start) ?? stub?.label ?? null });
+  }
 
   const current = currentExtensions(ctx).get(label) ?? null;
   if (remove && current === null) return err('no_extension', { period: label });
@@ -198,65 +216,40 @@ export function extendVatDueDate(ctx: WorkspaceContext, input: VatDueExtendInput
 
 // --- The period's open work -----------------------------------------------------------------------
 
-/** One booking's receipt facts, by the Bank list's own rule (`list_bank_inbox` `needsReceipt`). */
+/** One booking's receipt facts, by the one rule of `files/entryReceipts.ts` (the Journal and the Bank list read it too). */
 export interface EntryReceipt {
-  /** Current files on the entry and on the bank line it was booked from. */
+  /** Current files that are its receipts: on the entry, or on the record it was booked from (bill, bank line, claim). */
   count: number;
   /**
-   * No file AND the statement is not the voucher. A booking from a bank line is covered when every other
-   * account it books is a statement-is-voucher account (`STATEMENT_COVERS_SQL`, the inbox's predicate); a
-   * booking with no bank line has no statement to stand in, so it needs its receipt when it has none.
+   * No file AND nothing that stands in for one: not the statement (every other account it books is a
+   * statement-is-voucher account), not an invoice or credit note TILL issued itself, not a reversal (`receiptEvidenceOf`).
    */
   needsReceipt: boolean;
 }
 
-/** Each booking's receipts and whether it still needs one: ONE rule with the Bank list (point 5, 12.12.2026). */
-export function receiptStatesOf(ctx: WorkspaceContext, entryIds: readonly string[]): Map<string, EntryReceipt> {
-  const out = new Map<string, EntryReceipt>();
-  if (entryIds.length === 0) return out;
-  const onEntry = ctx.store.db.prepare(
-    `SELECT COUNT(*) AS n FROM stored_file f
-      WHERE f.workspace_id = ? AND ${IS_HEAD('f')} AND f.entity_kind = 'journal_entry' AND f.entity_id = ?`,
-  );
-  const onLine = ctx.store.db.prepare(
-    `SELECT COUNT(*) AS n FROM stored_file f
-      WHERE f.workspace_id = ? AND ${IS_HEAD('f')} AND f.entity_kind = 'bank_txn'
-        AND f.entity_id IN (SELECT d.bank_txn_id FROM bank_line_decision d
-                             WHERE d.workspace_id = ? AND d.entry_id = ? AND d.superseded_at IS NULL)`,
-  );
-  const covered = ctx.store.db.prepare(
-    `SELECT EXISTS (
-       SELECT 1 FROM bank_line_decision d
-         JOIN bank_txn t ON t.id = d.bank_txn_id AND t.workspace_id = d.workspace_id
-        WHERE d.workspace_id = ? AND d.entry_id = ? AND d.superseded_at IS NULL AND d.target_kind = 'accounts'
-          AND ${STATEMENT_COVERS_SQL('d.entry_id', 't.bank_account_id', 't.workspace_id')}) AS c`,
-  );
-  for (const id of entryIds) {
-    const a = (onEntry.get(ctx.workspaceId, id) as { n: number }).n;
-    const b = (onLine.get(ctx.workspaceId, ctx.workspaceId, id) as { n: number }).n;
-    const count = a + b;
-    const statement = count === 0 && (covered.get(ctx.workspaceId, id) as { c: number }).c === 1;
-    out.set(id, { count, needsReceipt: count === 0 && !statement });
-  }
-  return out;
+/**
+ * Each booking's receipts and whether it still needs one on the return of `period`: a reversal and the booking it takes
+ * back cancel only inside it.
+ */
+export function receiptStatesOf(ctx: WorkspaceContext, entryIds: readonly string[], opts: { period?: ReceiptPeriod } = {}): Map<string, EntryReceipt> {
+  return new Map([...receiptEvidenceOf(ctx, entryIds, opts)].map(([id, r]) => [id, { count: r.count, needsReceipt: r.stands === null }]));
 }
 
 /** How many receipt files each booking carries (`receiptStatesOf`'s count). */
 export function receiptCountsOf(ctx: WorkspaceContext, entryIds: readonly string[]): Map<string, number> {
-  const out = new Map<string, number>();
-  for (const [id, r] of receiptStatesOf(ctx, entryIds)) out.set(id, r.count);
-  return out;
+  const files = receiptFilesOf(ctx, entryIds);
+  return new Map(entryIds.map((id) => [id, files.get(id)?.length ?? 0]));
 }
 
-/** The bookings that still need a receipt by the Bank list's rule. */
-export function entriesNeedingReceipt(ctx: WorkspaceContext, entryIds: readonly string[]): string[] {
-  const states = receiptStatesOf(ctx, entryIds);
+/** The bookings that still need a receipt, on the return of `period`. */
+export function entriesNeedingReceipt(ctx: WorkspaceContext, entryIds: readonly string[], opts: { period?: ReceiptPeriod } = {}): string[] {
+  const states = receiptStatesOf(ctx, entryIds, opts);
   return entryIds.filter((id) => states.get(id)?.needsReceipt === true);
 }
 
 /** Who a booking is with: the contact of the document it posts, else the bank line's counterparty. A merged
  *  contact reads as its survivor (the merge identity), never under the name it had before the merge. */
-function counterpartyOf(ctx: WorkspaceContext, entryId: string): string | null {
+export function counterpartyOf(ctx: WorkspaceContext, entryId: string): string | null {
   const doc = ctx.store.db
     .prepare(`SELECT contact_id AS contactId FROM document WHERE workspace_id = ? AND posted_entry_id = ? LIMIT 1`)
     .get(ctx.workspaceId, entryId) as { contactId: string | null } | undefined;
@@ -272,19 +265,6 @@ function counterpartyOf(ctx: WorkspaceContext, entryId: string): string | null {
     )
     .get(ctx.workspaceId, entryId) as { name: string | null } | undefined;
   return row?.name ?? null;
-}
-
-/** Bank lines dated inside the period with no decision yet, on accounts in use (the inbox's own state rule). */
-export function openBankLinesIn(ctx: WorkspaceContext, periodStart: string, periodEnd: string): number {
-  const lineDate = `COALESCE(t.booking_date, t.value_date, substr(t.created_at, 1, 10))`;
-  const row = ctx.store.db
-    .prepare(
-      `SELECT COUNT(*) AS n FROM bank_txn t ${LINE_STATE_JOINS('t')}
-         JOIN bank_account a ON a.id = t.bank_account_id AND a.workspace_id = t.workspace_id AND a.archived = 0
-        WHERE t.workspace_id = ? AND ${lineDate} >= ? AND ${lineDate} <= ? AND ${LINE_STATE_EXPR('t')} = 'open'`,
-    )
-    .get(ctx.workspaceId, periodStart, periodEnd) as { n: number };
-  return row.n;
 }
 
 export interface VatPeriodChecksInput {
@@ -308,7 +288,69 @@ interface EntryHead {
 }
 
 /** The turnover Ziffern: their lines carry every turnover booking, their drills only the ones with a share. */
-const TURNOVER_ZIFFERN = new Set(['200', '220', '221', '230', '289', '299']);
+const TURNOVER_ZIFFERN = new Set(['200', '220', '221', '230', '235', '289', '299']);
+
+/** Is a month of the span under a filed VAT return? */
+function holdsFiledMonth(ctx: WorkspaceContext, periodStart: string, periodEnd: string): boolean {
+  return (
+    ctx.store.db
+      .prepare("SELECT 1 FROM period_lock WHERE workspace_id = ? AND kind = 'hard' AND reason = 'vat_filed' AND length(period) = 7 AND period >= ? AND period <= ?")
+      .get(ctx.workspaceId, periodStart.slice(0, 7), periodEnd.slice(0, 7)) !== undefined
+  );
+}
+
+/** US-A07.17: the part of a Ziffer no booking stands behind, signed as on the form. */
+function enteredShare(code: string, saldo: boolean, entries: readonly VatBoxEntry[] = []): { entered?: { baseMinor: number; taxMinor: number } } {
+  const mine = entries.filter((e) => e.code === code || ((code === '200' || code === '289') && BOXES_IN_200.includes(e.code)));
+  if (mine.length === 0) return {};
+  const of = (e: VatBoxEntry, column: 'base' | 'tax'): number => boxSign(e.code, saldo)[column] * e.amountMinor;
+  return { entered: { baseMinor: mine.reduce((n, e) => n + of(e, 'base'), 0), taxMinor: mine.reduce((n, e) => n + of(e, 'tax'), 0) } };
+}
+
+/**
+ * V4 of the VAT benchmark (US-A07.28): turnover booked without a MWST code is in no Ziffer, so Ziffer 200 is short by
+ * it without a word (an invoice line «ohne MWST» stores no code, and the return reads coded lines only). The row names
+ * it with its sum and its bookings. Which bookings ask is the ONE judge's answer (`codeQuestions`, `./missingCode.ts`:
+ * income of a liable day, not taken back in the period), so this row, the checklist and `detect_anomalies` never
+ * disagree; the sum is what those bookings put on income accounts without a code, credit positive, in the currency
+ * of the books. A warning: it refuses nothing and changes no figure of the return. Null when there is none. §H-TENANT.
+ */
+/** The texts of the rows as every other row of the checks shows them (a hidden text stays hidden). */
+function maskRows<T extends { rows: { id: string; description: string | null }[] }>(found: T | null, textFor: (id: string, description: string | null) => string | null): T | null {
+  return found === null ? null : { ...found, rows: found.rows.map((r) => ({ ...r, description: textFor(r.id, r.description) })) };
+}
+
+function turnoverWithoutCodeOf(
+  ctx: WorkspaceContext,
+  periodStart: string,
+  periodEnd: string,
+  textFor: (id: string, description: string | null) => string | null,
+): { sumMinor: number; total: number; rows: (EntryHead & { amountMinor: number })[] } | null {
+  const ids = codeQuestions(ctx, { start: periodStart, end: periodEnd }).filter((q) => q.income).map((q) => q.entryId);
+  if (ids.length === 0) return null;
+  const rows: (EntryHead & { amountMinor: number })[] = [];
+  for (let i = 0; i < ids.length; i += 500) {
+    const part = ids.slice(i, i + 500);
+    rows.push(
+      ...(ctx.store.db
+        .prepare(
+          `SELECT e.id, e.date, e.ref, e.description, SUM(l.base_credit_minor - l.base_debit_minor) AS amountMinor
+             FROM journal_entry e
+             JOIN journal_line l ON l.entry_id = e.id
+             JOIN account a ON a.id = l.account_id AND a.workspace_id = e.workspace_id
+            WHERE e.workspace_id = ? AND e.id IN (${part.map(() => '?').join(', ')}) AND a.type = 'income' AND l.tax_code IS NULL
+            GROUP BY e.id`,
+        )
+        .all(ctx.workspaceId, ...part) as unknown as (EntryHead & { amountMinor: number })[]),
+    );
+  }
+  rows.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return {
+    sumMinor: rows.reduce((n, r) => n + r.amountMinor, 0),
+    total: rows.length,
+    rows: rows.slice(0, VAT_DRILL_PAGE_MAX).map((r) => ({ ...r, description: textFor(r.id, r.description) })),
+  };
+}
 
 /**
  * The checks «Belege» and «Bank» of one period, and (with `code`) one page of that Ziffer's bookings, each with
@@ -331,7 +373,11 @@ export function vatPeriodChecks(ctx: WorkspaceContext, input: VatPeriodChecksInp
     return err('invalid_input', { field: 'withoutReceiptOnly', expected: 'boolean' });
   }
 
-  const ret = computeVatReturn(ctx, { periodStart, periodEnd, perEntry: true });
+  const answer = vatReturnFor(ctx, 'vat_period_checks', { periodStart, periodEnd, perEntry: true });
+  if (!answer.ok) return answer;
+  // The bookings are read from the books of today; a filed period adds its kept form and what differs beside them.
+  const keptForm = answer.basis === 'kept';
+  const ret = (keptForm ? answer.computed : answer) as Result;
   if (!ret.ok) return ret;
   const lines = (ret as unknown as {
     lines: { code: string; entryIds: string[]; entryFigures?: Record<string, { baseMinor: number; taxMinor: number }> }[];
@@ -344,10 +390,11 @@ export function vatPeriodChecks(ctx: WorkspaceContext, input: VatPeriodChecksInp
     TURNOVER_ZIFFERN.has(l.code) && l.entryFigures !== undefined ? l.entryIds.filter((id) => l.entryFigures?.[id] !== undefined) : l.entryIds;
   const ziffern: Record<string, string[]> = {};
   for (const l of lines) ziffern[l.code] = drillIdsOf(l);
-  const receipts = receiptStatesOf(ctx, all);
+  const receipts = receiptStatesOf(ctx, all, { period: { start: periodStart, end: periodEnd } });
   const counts = new Map([...receipts].map(([id, r]) => [id, r.count] as const));
   const without = all.filter((id) => receipts.get(id)?.needsReceipt === true);
 
+  const textFor = entryTextFor(ctx);
   type DrillRow = EntryHead & { receiptCount: number; needsReceipt: boolean; counterparty: string | null; baseMinor: number | null; taxMinor: number | null };
   let drill: {
     code: string;
@@ -358,9 +405,13 @@ export function vatPeriodChecks(ctx: WorkspaceContext, input: VatPeriodChecksInp
     /** The Ziffer's bookings summed (under the filter): the sum line under the list. `taxMinor` is null for a
      *  Ziffer with no Steuer box (200 to 299): no tax figure, never a 0.00 the form does not print. */
     sum: { baseMinor: number; taxMinor: number | null };
+    /** US-A07.17: what a person entered into this Ziffer. No booking stands behind it, so `sum` is short by it. */
+    entered?: { baseMinor: number; taxMinor: number };
   } | null = null;
   if (typeof input.code === 'string') {
-    const line = lines.find((l) => l.code === input.code);
+    // A Ziffer only the kept form shows has no booking on it today: an empty list, since the person clicked a figure that is there.
+    const onKeptForm = keptForm && (answer.lines as { code: string }[]).some((l) => l.code === input.code);
+    const line = lines.find((l) => l.code === input.code) ?? (onKeptForm ? { code: input.code, entryIds: [], entryFigures: {} } : undefined);
     if (line === undefined) return err('not_found', { code: input.code });
     const head = ctx.store.db.prepare('SELECT id, date, ref, description FROM journal_entry WHERE workspace_id = ? AND id = ?');
     const heads = drillIdsOf(line)
@@ -382,6 +433,7 @@ export function vatPeriodChecks(ctx: WorkspaceContext, input: VatPeriodChecksInp
       limit,
       rows: heads.slice(offset, offset + limit).map((h) => ({
         ...h,
+        description: textFor(h.id, h.description),
         receiptCount: counts.get(h.id) ?? 0,
         needsReceipt: receipts.get(h.id)?.needsReceipt === true,
         counterparty: counterpartyOf(ctx, h.id),
@@ -389,36 +441,15 @@ export function vatPeriodChecks(ctx: WorkspaceContext, input: VatPeriodChecksInp
         taxMinor: noTax ? null : (figures[h.id]?.taxMinor ?? null),
       })),
       sum,
+      ...enteredShare(line.code, taxedByFlatRate(ret.method), ret.entered as VatBoxEntry[] | undefined),
     };
   }
 
-  // The Differenz behind «Abstimmung offen» (round 4, the owner: "no dead ends"): the bookings whose 2200
-  // movement the form does not carry, each with its share. The shares come from the return itself
-  // (`reconciliation.driftByEntry`), so they sum to the difference; any rest is `unattributedMinor`.
-  const rec = (ret as unknown as { reconciliation?: { applicable: boolean; driftMinor: number; driftByEntry?: Record<string, number> } }).reconciliation;
-  let difference: {
-    differenceMinor: number;
-    total: number;
-    rows: (EntryHead & { amountMinor: number })[];
-    unattributedMinor: number;
-  } | null = null;
-  if (rec !== undefined && rec.applicable && rec.driftMinor !== 0) {
-    const head = ctx.store.db.prepare('SELECT id, date, ref, description FROM journal_entry WHERE workspace_id = ? AND id = ?');
-    const rows = Object.entries(rec.driftByEntry ?? {})
-      .map(([id, amountMinor]) => {
-        const h = head.get(ctx.workspaceId, id) as EntryHead | undefined;
-        return h === undefined ? null : { ...h, amountMinor };
-      })
-      .filter((r): r is EntryHead & { amountMinor: number } => r !== null)
-      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    const attributed = rows.reduce((a, r) => a + r.amountMinor, 0);
-    difference = {
-      differenceMinor: rec.driftMinor,
-      total: rows.length,
-      rows: rows.slice(0, VAT_DRILL_PAGE_MAX),
-      unattributedMinor: rec.driftMinor - attributed,
-    };
-  }
+  const { difference, inputDifference } = ledgerDifferences(ctx, answer, ret, textFor, VAT_DRILL_PAGE_MAX);
+
+  // What marking this period as filed would keep (A07 §15): asked only while it holds a reduction and no month of it is
+  // filed yet, since a filed month has its way for good.
+  const reductions = holdsFiledMonth(ctx, periodStart, periodEnd) ? null : reductionsChoice(ctx, periodStart, periodEnd);
 
   return ok({
     periodStart,
@@ -426,8 +457,18 @@ export function vatPeriodChecks(ctx: WorkspaceContext, input: VatPeriodChecksInp
     bookings: all.length,
     withoutReceipt: { count: without.length, entryIds: without },
     openBankLines: { count: openBankLinesIn(ctx, periodStart, periodEnd) },
+    reversalMethods: reversalMethodFindings(ctx, periodStart, periodEnd),
     ziffern,
     drill,
     difference,
+    inputDifference,
+    turnoverWithoutCode: turnoverWithoutCodeOf(ctx, periodStart, periodEnd, textFor),
+    correctionsOnOppositeSide: maskRows(oppositeSideOfPeriod(ctx, periodStart, periodEnd), textFor),
+    acrossChange: linesAcrossChange(ctx, periodStart, periodEnd),
+    checks: periodCheckRows(ctx, { periodStart, periodEnd, computed: ret, form: answer, textFor }),
+    reductions,
+    basis: answer.basis,
+    ...(keptForm ? { kept: answer.kept, keptDifference: answer.keptDifference } : {}),
+    keptNotices: keptNoticesFor(ctx, { periodStart, periodEnd }),
   });
 }

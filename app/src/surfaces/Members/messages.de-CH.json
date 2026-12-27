@@ -36,16 +36,13 @@
       "link": "Online gehen"
     },
     "revoke": "Zugriff entziehen",
-    "revoked": "Zugriff entzogen.",
+    "revoked": "Zugriff entzogen",
     "revokeConfirm": {
       "title": "Zugriff entziehen?",
       "body": "{name} verliert den Zugriff auf diesen Mandanten ab der nächsten Anfrage. Eine neue Einladung stellt ihn wieder her.",
       "confirm": "Zugriff entziehen",
       "cancel": "Abbrechen"
     },
-    "roleChanged": "Rolle geändert. Die neue Rolle gilt ab dem nächsten Aufruf.",
-    "roleSaved": "Rolle gespeichert.",
-    "roleArchived": "Rolle archiviert.",
     "dismiss": "Schliessen",
     "empty": "Nur du",
     "emptyHint": "Lade eine Buchhalterin oder deinen Treuhänder ein, dann teilst du dir diese Bücher.",
@@ -54,19 +51,23 @@
     "boundTo": "Sitzung: {actor}",
     "actor": {
       "studio": "Studio auf diesem Gerät",
-      "agent": "MCP-Agent"
+      "agent": "MCP-Agent",
+      "token": "Zugangsschlüssel",
+      "gone": "nicht mehr hier"
     },
     "agentIsOwner": "Der MCP-Agent ist als Eigentümer eingetragen und darf damit alles. Wer an die MCP-Schnittstelle kommt, hat dieselben Rechte. Gib ihm unten eine engere Rolle, sobald du weisst, was er tun soll.",
     "column": {
       "person": "Person",
       "role": "Rolle",
       "status": "Status",
-      "since": "Seit",
-      "actions": "Aktionen"
+      "lastActive": "Zuletzt aktiv"
     },
     "status": {
       "pending": "Eingeladen",
-      "active": "Aktiv"
+      "active": "Aktiv",
+      "suspended": "Pausiert",
+      "expired": "Abgelaufen",
+      "until": "bis {date}"
     },
     "role": {
       "owner": "Eigentümer",
@@ -76,21 +77,66 @@
       "agent": "Agent"
     },
     "roles": {
-      "define": "Rolle definieren",
-      "edit": "Bearbeiten",
-      "archive": "Archivieren",
-      "fixed": "Fest",
-      "name": "Name der Rolle",
+      "viewAs": "Als Rolle ansehen",
+      "kind": {
+        "fixed": "fest",
+        "standard": "Standard",
+        "own": "Eigene"
+      },
+      "column": {
+        "kind": "Art",
+        "approves": "Gibt frei",
+        "changed": "Geändert"
+      },
+      "approvesAll": "alles",
+      "approvesPart": "{area} teilweise",
+      "conflict": "Konflikt",
+      "conflictChipOne": "Konflikt in 1 Rolle",
+      "conflictChipMany": "Konflikt in {count} Rollen",
+      "conflictIn": "{pair} in einer Rolle",
+      "takeRight": "{right}: entziehen",
+      "personOne": "1 Person",
+      "personMany": "{count} Personen",
+      "open": "Rolle {role}",
+      "none": "Keine Rolle passt.",
+      "aria": "Rollen",
+      "areas": "Bereiche der Rolle {role}",
+      "copy": "Neue Rolle aus dieser",
+      "new": "Neue Rolle",
+      "fromTemplate": "Aus einer Vorlage",
+      "fromRole": "Aus einer Rolle",
+      "template": {
+        "revision": "Revision extern",
+        "lohnstelle": "Lohnbüro extern",
+        "kasse": "Kasse",
+        "leer": "Leere Rolle"
+      },
+      "originSame": "Aus {source}, noch gleich",
+      "originDiffers": "Aus {source}, anders:",
+      "history": "Änderungen",
+      "act": {
+        "create": "Erstellt",
+        "update": "Geändert",
+        "archive": "Archiviert",
+        "set_action_rights": "Einzelne Tätigkeiten geändert",
+        "cancel_right_given": "Recht «Buchungen stornieren» erhalten"
+      },
+      "pendingOne": "1 Änderung, noch nicht gespeichert",
+      "pendingMany": "{count} Änderungen, noch nicht gespeichert",
+      "pendingAria": "Nicht gespeicherte Änderungen",
+      "discard": "Verwerfen",
       "save": "Speichern",
-      "cancel": "Abbrechen",
-      "noCapabilities": "Keine Rechte",
-      "memberCount": "{count} Person(en)",
-      "group": {
-        "reading": "Lesen",
-        "money": "Geld",
-        "compliance": "Abschluss und MWST",
-        "governance": "Verwaltung"
-      }
+      "saved": "{role}: gespeichert",
+      "renamed": "Umbenannt in {name}",
+      "saidFor": "{role}: {what}, gilt für {count} Personen",
+      "created": "Neue Rolle: {role}",
+      "archived": "{role} archiviert",
+      "archiveTitle": "{role} archivieren?",
+      "archive": "Archivieren",
+      "showPeople": "Personen zeigen",
+      "name": "Name der Rolle",
+      "actions": "Aktionen",
+      "actionSearch": "Aktion suchen"
     },
     "error": {
       "generic": "Das hat nicht geklappt. Es wurde nichts geändert.",
@@ -108,7 +154,15 @@
       "invite_not_found": "Diesen Einladungscode kennt TILL nicht.",
       "actor_already_bound": "Diese Sitzung gehört bereits zu einer anderen Person. Nimm die Einladung aus der Sitzung an, für die sie gedacht ist.",
       "actor_already_member": "Diese Sitzung hat hier bereits Zugriff. Ändere ihre Rolle in der Liste, statt sie einzuladen.",
-      "member_kind_mismatch": "Diese Adresse ist TILL schon als etwas anderes bekannt (Person oder Agent). Die Art gehört zur Identität und lässt sich nicht per Einladung ändern."
+      "member_kind_mismatch": "Diese Adresse ist TILL schon als etwas anderes bekannt (Person oder Agent). Die Art gehört zur Identität und lässt sich nicht per Einladung ändern.",
+      "sod_conflict": "Diese Rolle würde zwei Rechte verbinden, die getrennt bleiben sollen. Es wurde nichts geändert.",
+      "grant_exceeds_own_rights": "Du kannst nur Rechte vergeben, die du selbst hast. Es wurde nichts geändert.",
+      "owner_only": "Nur wer Eigentümer ist, lockert diese Regel. Es wurde nichts geändert.",
+      "own_role": "Die gesperrten Aktionen deiner eigenen Rolle ändert nur, wer Eigentümer ist. Es wurde nichts geändert.",
+      "self_bound": "Deinen eigenen Zugang änderst du nicht selbst. Es wurde nichts geändert.",
+      "person_only": "Das ändert nur eine Person, kein Agent. Es wurde nichts geändert.",
+      "area_read_elsewhere": "«{capability}» braucht das Lesen hier. Es wurde nichts geändert.",
+      "member_role_moved": "Diese Person hat inzwischen eine andere Rolle. Es wurde nichts geändert."
     },
     "device": {
       "title": "Browser auf diesem Computer",
@@ -127,10 +181,207 @@
       "unclaimed": "Noch niemand ist Eigentümer",
       "notAMember": "Nur lesen",
       "agentIsOwner": "Der MCP-Agent ist Eigentümer",
-      "goOnline": "Einladungen brauchen eine Online-Instanz"
+      "goOnline": "Einladungen brauchen eine Online-Instanz",
+      "profileHint": "Eine zweite Person arbeitet im Buch"
     },
     "roleEdit": "Rolle von {name}",
-    "actionsFor": "Aktionen für {name}"
+    "lastSeen": {
+      "now": "jetzt",
+      "minutes": "vor {count} Min.",
+      "hours": "vor {count} Std.",
+      "yesterday": "gestern {time}"
+    },
+    "you": "du",
+    "conflictOne": "1 Konflikt",
+    "conflictMany": "{count} Konflikte",
+    "pairJoin": " und ",
+    "inviteSend": "Einladung erstellen",
+    "detail": {
+      "validUntil": "Gültig bis",
+      "unlimited": "unbefristet",
+      "pause": "Pausieren",
+      "resume": "Wieder freigeben",
+      "may": "Was {name} darf",
+      "role": "Rolle {role}",
+      "openRole": "Rolle öffnen",
+      "open": "Zugang von {name}",
+      "holdsNothing": {
+        "pending": "Noch nicht angenommen: hält noch kein Recht.",
+        "suspended": "Pausiert: hält bis zur Freigabe kein Recht.",
+        "expired": "Abgelaufen: hält kein Recht mehr."
+      }
+    },
+    "profileHint": {
+      "notice": "Eine zweite Person arbeitet im Buch. Das Profil Team zeigt dir, was du schützen kannst.",
+      "preview": "Vorschau",
+      "close": "Hinweis auf das Profil Team"
+    },
+    "word": {
+      "kein": "kein Zugang",
+      "lesen": "lesen",
+      "bearbeiten": "bearbeiten",
+      "freigeben": "freigeben",
+      "teilweise": "teilweise"
+    },
+    "step": {
+      "lesen": "lesen",
+      "bearbeiten": "bearbeiten",
+      "freigeben": "freigeben",
+      "export": "Export",
+      "verwalten": "verwalten"
+    },
+    "area": {
+      "partTick": "{tick} teilweise",
+      "alsoTaken": "auch {ticks} entzogen",
+      "adjusted": "angepasst",
+      "given": "gegeben",
+      "taken": "entzogen",
+      "singleOf": "Einzelne Tätigkeiten {held} von {all}",
+      "singleTitle": "Einzelne Tätigkeiten, {area}",
+      "actionsOff": "Sperren je Tätigkeit einschalten"
+    },
+    "areaName": {
+      "verkauf": "Verkauf",
+      "deals": "Deals",
+      "stammdaten": "Stammdaten, Einkauf, Lager",
+      "abgleich": "Rechnungsabgleich",
+      "zahlungen": "Bank, Zahlungen",
+      "kasse": "Kasse",
+      "buchhaltung": "Buchhaltung, Kreditoren",
+      "storno": "Stornieren",
+      "kontrolle": "Buchprüfung",
+      "abschluss": "Abschluss",
+      "mwst": "MWST",
+      "berichte": "Berichte",
+      "belege": "Belege",
+      "signaturen": "Signaturen, Portal",
+      "mail": "Mail, Entwürfe",
+      "projekte": "Projekte",
+      "verrechnung": "Verrechnung",
+      "aufgaben": "Aufgaben",
+      "zeit": "Zeit",
+      "personal": "Personal",
+      "spesen": "Spesen",
+      "loehne": "Einzellöhne, AHV",
+      "zugriff": "Zugriff",
+      "agent": "Agent",
+      "automatik": "Automatik",
+      "einstellungen": "Einstellungen",
+      "umzug": "Umzug",
+      "diagnose": "Fehlerberichte",
+      "system": "System"
+    },
+    "searchPeople": "Personen suchen",
+    "searchRoles": "Rollen suchen",
+    "none": "Niemand passt.",
+    "clearSearch": "Alle zeigen",
+    "clearFilter": "Filter entfernen",
+    "onlyRole": "Rolle {role}",
+    "resumedWord": "Wieder freigegeben",
+    "conflictOpen": "Konflikt von {name}: Rolle {role} öffnen",
+    "compare": {
+      "choose": "Rollen wählen",
+      "chooseOf": "{shown} von {all} Rollen",
+      "aria": "Rollen im Vergleich",
+      "same": "Kein Unterschied zwischen diesen Rollen.",
+      "which": "Bereiche",
+      "all": "alle Bereiche",
+      "differences": "nur Unterschiede",
+      "allShort": "alle",
+      "differencesShort": "Unterschiede",
+      "look": "Ansicht der Rollen",
+      "list": "Liste",
+      "compare": "Vergleich"
+    },
+    "bulk": {
+      "aria": "Gewählte Personen",
+      "count": "{count} gewählt",
+      "role": "Rolle geben",
+      "date": "Gültig bis",
+      "clear": "Auswahl aufheben",
+      "start": "Mehrere wählen",
+      "pick": "{name} wählen",
+      "pickAll": "Alle wählen",
+      "nothing": "Schon so",
+      "refused": "{name}: {why}",
+      "saidRoleOne": "1 Person: Rolle {role}",
+      "saidRole": "{count} Personen: Rolle {role}",
+      "saidDateOne": "1 Person: bis {date}",
+      "saidDate": "{count} Personen: bis {date}",
+      "saidUnlimitedOne": "1 Person: unbefristet",
+      "saidUnlimited": "{count} Personen: unbefristet",
+      "saidPausedOne": "1 Person pausiert",
+      "saidPaused": "{count} Personen pausiert",
+      "saidResumedOne": "1 Person wieder freigegeben",
+      "saidResumed": "{count} Personen wieder freigegeben"
+    },
+    "ask": {
+      "label": "Fragen oder suchen",
+      "placeholder": "Wer darf …? Oder: Anna soll …",
+      "clear": "Leeren",
+      "who": "Wer darf",
+      "should": "soll",
+      "not": "nicht",
+      "butNot": "aber nicht",
+      "and": "und",
+      "group": {
+        "who": "Wer darf",
+        "someone": "Jemand soll"
+      },
+      "may": "dürfen",
+      "mayNot": "dürfen nicht",
+      "side": "Wer",
+      "holds": "darf",
+      "inRoleOne": "in 1 Rolle",
+      "inRoleMany": "in {count} Rollen",
+      "inNoRole": "in keiner Rolle",
+      "rolesMore": "{count} weitere",
+      "nobody": "Das darf zurzeit niemand.",
+      "everybody": "Das dürfen alle.",
+      "take": "entziehen",
+      "takeFrom": "{name}: {right} entziehen",
+      "give": "geben",
+      "giveTo": "{name}: {right} geben",
+      "fixed": "fest",
+      "today": "Heute",
+      "role": "Rolle {role}",
+      "yes": "ja",
+      "no": "nein",
+      "met": "Das ist schon so.",
+      "more": "{count} weitere",
+      "gives": "Neu:",
+      "takes": "Fällt weg:",
+      "stays": "Bleibt:",
+      "already": "darf schon",
+      "notYet": "darf noch nicht",
+      "column": {
+        "change": "Änderung",
+        "effect": "Wirkung",
+        "people": "Gilt für",
+        "act": "Recht"
+      },
+      "change": {
+        "role": "Rolle {role} geben",
+        "new": "Neue Rolle «{name}» aus {role}",
+        "area": "{area} von {from} auf {to}",
+        "areas": "Rolle {role}: {areas}",
+        "rights": "Rolle {role} ändern"
+      },
+      "apply": "Anwenden",
+      "applyThis": "Anwenden: {change}",
+      "applied": "{name}: {change}",
+      "refused": {
+        "last_owner": "Das ist der einzige Eigentümer.",
+        "self_bound": "Deinen eigenen Zugang änderst du nicht selbst.",
+        "owner_only": "Das lockert nur, wer Eigentümer ist.",
+        "grant_exceeds_own_rights": "Mehr Rechte, als du selbst hast.",
+        "sod_conflict": "Verbindet zwei Rechte, die getrennt bleiben sollen.",
+        "person_only": "Das macht nur eine Person.",
+        "builtin_fixed": "Diese Rolle ist fest.",
+        "other": "Das geht zurzeit nicht."
+      },
+      "contradicts": "Das geht nicht zusammen: das eine braucht «{right}», das andere nimmt es weg."
+    }
   },
   "capability": {
     "read_books": "Bücher und Auswertungen lesen",
@@ -159,6 +410,7 @@
     },
     "manage_chart": "Kontenplan verwalten",
     "manage_master_data": "Stammdaten verwalten",
+    "approve_price": "Preisänderungen annehmen oder ablehnen",
     "contacts": {
       "merge": "Kontakte zusammenführen und anonymisieren"
     },
@@ -267,12 +519,14 @@
       "enter": "Bargeld in der Kasse erfassen und zwischen Kassen verschieben",
       "count": "Die Kasse zählen",
       "close": "Den Kassentag abschliessen und wieder öffnen"
-    }
+    },
+    "override_item_block": "Artikelsperre übersteuern",
+    "cancel_bookings": "Buchungen stornieren"
   },
   "help": {
     "Members": {
       "title": "Zugriff",
-      "body": "Wer diese Bücher öffnen darf und was jede Rolle dabei kann. Der Reiter Mitglieder zeigt alle Personen mit Zugriff und ihrer Rolle; hier lädst du ein, änderst Rollen und entziehst Zugriff. Der Reiter Rollen beschreibt, welche Rechte hinter einer Rolle stehen. Solange niemand eingeladen wurde, ist der Arbeitsbereich offen; mit der ersten Einladung übernimmt die einladende Person die Eigentümerrolle. Unter «Browser auf diesem Computer» meldest du alle anderen Browser ab, falls ein Schlüssel in falsche Hände geraten ist.",
+      "body": "Wer diese Bücher öffnen darf und was jede Rolle dabei kann. Der Reiter Personen zeigt alle mit Zugriff; hier lädst du ein, gibst Rollen und einen letzten Tag, pausierst oder entziehst Zugriff, auch für mehrere zusammen. Der Reiter Rollen zeigt je Bereich ein Wort: kein Zugang, lesen, bearbeiten oder freigeben, daneben Export und verwalten. Ein Wort änderst du mit einem Klick darauf. Solange niemand eingeladen wurde, ist der Arbeitsbereich offen; mit der ersten Einladung übernimmt die einladende Person die Eigentümerrolle. Unter «Browser auf diesem Computer» meldest du alle anderen Browser ab, falls ein Schlüssel in falsche Hände geraten ist.",
       "concepts": [],
       "docsPath": "introduction"
     }

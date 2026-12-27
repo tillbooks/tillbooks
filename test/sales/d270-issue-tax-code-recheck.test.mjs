@@ -175,6 +175,12 @@ test('a refused issue consumes no number: the next issue takes the number the re
   assert.ok(issued.ok && reference.ok);
 });
 
+/** What an answer warns about uncoded lines; undefined for none. An issue also names what its paper lacks (A11 US-A11.7: this
+ *  book has no MWST number), which is not this file's subject. */
+const uncodedOf = (res) => {
+  const own = (res.warnings ?? []).filter((x) => x.code === UNCODED_LINE_NOT_IN_VAT_RETURN);
+  return own.length === 0 ? undefined : own;
+};
 /** The one warning an `allow` issue carries for `id`, judged on `day`. */
 const uncodedWarning = (id, positions, day) => ({ code: UNCODED_LINE_NOT_IN_VAT_RETURN, invoiceId: id, positions, issueDay: day, setting: ISSUE_WITHOUT_TAX_CODE_KEY });
 
@@ -183,7 +189,7 @@ test('with the setting on allow the draft issues and posts as before D270, the u
   setSetting(w, ISSUE_WITHOUT_TAX_CODE_KEY, 'allow');
   const id = draft(w, [CODED, UNCODED]);
   const res = must(at(w, AFTER, 'issue_invoice', { invoiceId: id, idempotencyKey: w.key('issue') }), 'issue under allow');
-  assert.deepEqual(res.warnings, [uncodedWarning(id, [2], '2027-01-05')], 'critic F1: the warning names the invoice, the uncoded position, the day and the setting');
+  assert.deepEqual(uncodedOf(res), [uncodedWarning(id, [2], '2027-01-05')], 'critic F1: the warning names the invoice, the uncoded position, the day and the setting');
   const doc = docRow(w, id);
   assert.equal(doc.status, 'issued');
   assert.equal(doc.issue_date, '2027-01-05');
@@ -210,12 +216,12 @@ test('critic F1: under allow the warning is the same on an idempotent retry, and
   const first = must(at(w, AFTER, 'issue_invoice', { invoiceId: id, idempotencyKey: key }), 'issue under allow');
   const after = footprint(w);
   const replay = must(at(w, AFTER, 'issue_invoice', { invoiceId: id, idempotencyKey: key }), 'replay');
-  assert.deepEqual(first.warnings, [uncodedWarning(id, [1, 3], '2027-01-05')]);
+  assert.deepEqual(uncodedOf(first), [uncodedWarning(id, [1, 3], '2027-01-05')]);
   assert.deepEqual(replay.warnings, first.warnings, 'a replay repeats the warning');
   assert.deepEqual(footprint(w), after, 'a replay writes nothing');
   const other = draft(w, [UNCODED]);
   const viaTransition = must(at(w, AFTER, 'transition_document', { documentId: other, to: 'issued', idempotencyKey: w.key('t') }), 'transition under allow');
-  assert.deepEqual(viaTransition.warnings, [uncodedWarning(other, [1], '2027-01-05')], 'the generic door carries the same warning');
+  assert.deepEqual(uncodedOf(viaTransition), [uncodedWarning(other, [1], '2027-01-05')], 'the generic door carries the same warning');
 });
 
 test('critic F1: a fully coded invoice under allow carries no warning; under refuse an issue never carries one', () => {
@@ -223,14 +229,14 @@ test('critic F1: a fully coded invoice under allow carries no warning; under ref
   setSetting(w, ISSUE_WITHOUT_TAX_CODE_KEY, 'allow');
   const coded = draft(w, [CODED]);
   const res = must(at(w, AFTER, 'issue_invoice', { invoiceId: coded, idempotencyKey: w.key('issue') }), 'coded issue under allow');
-  assert.equal(res.warnings, undefined, 'nothing uncoded, nothing to warn');
+  assert.equal(uncodedOf(res), undefined, 'nothing uncoded, nothing to warn');
   const r = book('d3f');
   const pre = draft(r, [UNCODED]);
   const rid = draft(r, [CODED]);
   const early = must(at(r, BEFORE, 'issue_invoice', { invoiceId: pre, idempotencyKey: r.key('early') }), 'uncoded before registration');
-  assert.equal(early.warnings, undefined, 'refuse: no code was required on the issue day, so no warning either');
+  assert.equal(uncodedOf(early), undefined, 'refuse: no code was required on the issue day, so no warning either');
   const refused = must(at(r, AFTER, 'issue_invoice', { invoiceId: rid, idempotencyKey: r.key('issue') }), 'coded issue under refuse');
-  assert.equal(refused.warnings, undefined, 'refuse: a coded issue carries none');
+  assert.equal(uncodedOf(refused), undefined, 'refuse: a coded issue carries none');
 });
 
 test('a draft whose lines are all coded issues normally after the registration date', () => {
@@ -280,7 +286,7 @@ test('critic F2: an issue day handed down BEFORE the registration date issues an
   w.clock.set(AFTER);
   const ctx = wiredContext({ ...w.deps, actor: 'studio' }, w.workspaceId);
   const res = must(issueInvoice(ctx, { invoiceId: id, idempotencyKey: w.key('handed'), [ISSUE_DAY]: '2026-12-20' }), 'issue on a handed pre-registration day');
-  assert.equal(res.warnings, undefined);
+  assert.equal(uncodedOf(res), undefined);
   const doc = docRow(w, id);
   assert.equal(doc.status, 'issued');
   assert.equal(doc.issue_date, '2026-12-20', 'the handed day is the issue day');

@@ -70,6 +70,7 @@ import {
 import type { BuildQrBillInput, QrReferenceType, QrStructuredAddress } from '../sales/index.js';
 import { readRun, letterDateOf, parsePartySnapshot, addDaysIso, erasedDebtorDocument } from './reads.js';
 import type { ItemRow, PartySnapshot } from './reads.js';
+import { letterPages, letterTextLines, letterTextOf } from './letterText.js';
 // G05: the template seam (layout-only footer lines on the letter page; see the A11 note).
 import { resolveRenderTemplate } from '../customization/documentTemplates.js';
 // Verkauf S1a (D232, A11 US-A11.14): the reminder's ACCOUNT comes from the invoice's frozen payload, one source.
@@ -274,8 +275,8 @@ function cutoverReminderModeOf(ctx: WorkspaceContext): 'currency_account' | 'fro
 type Refusal = { ok: false; error: string };
 const refused = (r: ResolvedAccount | Refusal): r is Refusal => (r as { ok?: boolean }).ok === false;
 
-/** D251 decision 1 on a reminder, dated by its letter: `profileIban` unless the mapped or the one account replaces it. */
-function accountAfterCutover(ctx: WorkspaceContext, profileIban: string | null, currency: string, runDate: string): ResolvedAccount | Refusal {
+/** D251 decision 1 on a reminder, dated by its letter: `profileIban` unless the chosen or the one account replaces it. */
+function accountAfterCutover(ctx: WorkspaceContext, profileIban: string | null, currency: string, runDate: string, documentId: string): ResolvedAccount | Refusal {
   return cutoverAccount(
     ctx,
     profileIban,
@@ -283,6 +284,7 @@ function accountAfterCutover(ctx: WorkspaceContext, profileIban: string | null, 
     runDate,
     getSetting(ctx, 'invoices.bank_account_by_currency'),
     getSetting(ctx, 'invoices.currency_account_fallback'),
+    { documentId },
   ) as ResolvedAccount | Refusal;
 }
 
@@ -359,7 +361,7 @@ function freezeValue(
   ctx: WorkspaceContext,
   rule: ReminderAccount['rule'],
   mode: ReminderAccountMode,
-  item: { currency: string; number: string | null },
+  item: { documentId: string; currency: string; number: string | null },
   baseIban: string | null,
   onDate: string,
 ): string {
@@ -368,7 +370,7 @@ function freezeValue(
   if (rule === 'cutover' && ibanCarryProblem(baseIban, item.currency, onDate) !== 'qr_iban_chf_only') {
     return JSON.stringify({ v: 1, rule, mode } satisfies ReminderAccount);
   }
-  const held = heldAccountOf(accountAfterCutover(ctx, baseIban, item.currency, onDate), item.currency, onDate, item.number);
+  const held = heldAccountOf(accountAfterCutover(ctx, baseIban, item.currency, onDate, item.documentId), item.currency, onDate, item.number);
   return JSON.stringify({ v: 1, rule, mode, ...held } satisfies ReminderAccount);
 }
 
@@ -480,7 +482,7 @@ function accountBeforeD251(ctx: WorkspaceContext, item: ItemRow, liveIban: strin
     return { kind: 'account', iban: liveIban, creditor: liveCreditor, referenceType: null, reference: null, source: 'legacy_live', atIssue: false, mode: null };
   }
   if (getSetting(ctx, 'dunning.frozen_null_account') !== 'current') return { kind: 'none', reason: 'issued_without_payment_part', source: null, atIssue: false, mode: null };
-  const resolved = resolveCreditorAccount(ctx, item.currency, letterDate, getSetting(ctx, 'invoices.bank_account_by_currency'), getSetting(ctx, 'invoices.currency_account_fallback'));
+  const resolved = resolveCreditorAccount(ctx, item.currency, letterDate, getSetting(ctx, 'invoices.bank_account_by_currency'), getSetting(ctx, 'invoices.currency_account_fallback'), { documentId: item.document_id });
   if ((resolved as { ok?: boolean }).ok === false) return { kind: 'none', reason: (resolved as { error: string }).error, source: null, atIssue: false, mode: null };
   // The audit row is written by issue and by send (`recordCurrentAccountUse`), never here: this is a read.
   return {
@@ -605,7 +607,7 @@ export function recordCurrentAccountUse(ctx: WorkspaceContext, run: { id: string
     const frozen = frozenAccountOf(ctx, item.document_id);
     if (frozen.kind === 'frozen' || frozen.kind === 'legacy_live') continue;
     // Dated as the renderer dates it: the letter's own date (D251 x D174; the run date unless re-issued under today).
-    const resolved = resolveCreditorAccount(ctx, item.currency, letterDateOf(ctx, run, item.debtor_id), getSetting(ctx, 'invoices.bank_account_by_currency'), getSetting(ctx, 'invoices.currency_account_fallback'));
+    const resolved = resolveCreditorAccount(ctx, item.currency, letterDateOf(ctx, run, item.debtor_id), getSetting(ctx, 'invoices.bank_account_by_currency'), getSetting(ctx, 'invoices.currency_account_fallback'), { documentId: item.document_id });
     if ((resolved as { ok?: boolean }).ok === false) continue;
     const action = `reminder_current_account: ${run.id}`;
     const recorded = ctx.store.db
@@ -816,6 +818,7 @@ export function renderDunningPdf(ctx: WorkspaceContext, input: RenderDunningPdfI
   const payBy = (i: ItemRow): string | null => (i.deadline_days === null ? null : addDaysIso(letterDay, i.deadline_days));
   const payByDates = [...new Set(items.map(payBy).filter((d): d is string => d !== null))];
 
+  const ownText = letterTextOf(items);
   // Page 1: the reminder. Fixed legal content: sender, recipient, date, title, the overdue list,
   // fee, interest note, and the request to pay.
   const letter: { text: string; size?: number }[] = [
@@ -833,6 +836,8 @@ export function renderDunningPdf(ctx: WorkspaceContext, input: RenderDunningPdfI
     { text: '' },
     { text: 'Sehr geehrte Damen und Herren' },
     { text: '' },
+    // D344 (US-A15.33): what a person added to this one letter before it was issued.
+    ...(ownText === null ? [] : [...letterTextLines(ownText), { text: '' }]),
     { text: 'Für die folgenden Rechnungen konnten wir noch keinen Zahlungseingang feststellen:' },
     { text: '' },
   ];
@@ -923,7 +928,7 @@ export function renderDunningPdf(ctx: WorkspaceContext, input: RenderDunningPdfI
   }
 
   // One page per invoice: the Swiss QR Code when there is one, else the honest reason.
-  const pages: string[] = [pageContent(letter)];
+  const pages: string[] = ownText === null ? [pageContent(letter)] : letterPages(letter).map((lines) => pageContent(lines));
   for (const part of qrParts) {
     const head: { text: string; size?: number }[] = [
       { text: `Rechnung ${part.number ?? part.documentId}`, size: 12 },

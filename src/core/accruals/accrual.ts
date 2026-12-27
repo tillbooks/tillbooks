@@ -35,13 +35,14 @@
  * against every row of every table, and `test/accruals/a38-accruals.test.mjs` counts the journal.
  */
 
+import { fingerprintOf, movedSince, seenGuard } from './seen.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result, Err } from '../result.js';
 import { requireString, requireDate, optionalText, optionalId } from '../ledger/inputGuards.js';
-import { postEntryInternalChecked } from '../ledger/innerPosting.js';
 import type { LineInput } from '../ledger/postEntry.js';
-import { reverseOwnedEntry } from '../ledger/reverseEntry.js';
+import { carryCostCentre } from '../ledger/postEntry.js';
+import { bookMirrorWithEntry, reverseOwnedEntry } from '../ledger/reverseEntry.js';
 import { applySavedView } from '../customization/views.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import {
@@ -61,7 +62,8 @@ import {
   mirrorLinesOf,
   reservedBalanceAccountReason,
 } from './lines.js';
-import type { AccrualKind, AccrualStatus, LineView } from './lines.js';
+import type { AccountRef, AccrualKind, AccrualStatus, LineView } from './lines.js';
+import { postEventInternalChecked } from '../ledger/postingRules/door.js';
 
 /**
  * The owner of every `accrual` entry and its mirrors in `OWNED_REVERSAL_SOURCES`. The token names the
@@ -86,6 +88,10 @@ function runGuarded<T extends Result>(body: () => T): T | Err {
 
 /** The G00 saved-view entity kind the list verb resolves views against. */
 const ACCRUAL_ENTITY_KIND = 'accrual';
+
+/** Every column the pair is made of. */
+const draftFingerprint = (r: AccrualRow): string =>
+  fingerprintOf(['accrual', r.id, r.kind, r.period_end, r.reversal_date, r.amount_minor, r.balance_account_id, r.contra_account_id, r.cost_center_id, r.description, r.source_ref]);
 
 interface AccrualRow {
   id: string;
@@ -150,6 +156,8 @@ export interface AccrualView {
   readonly reverseReason: string | null;
   readonly discardedAt: string | null;
   readonly discardReason: string | null;
+  /** What a booking of this draft depends on, in one word: send it back as `seen`. Null once it is no draft. */
+  readonly fingerprint: string | null;
 }
 
 const COLUMNS =
@@ -201,6 +209,7 @@ function viewOf(ctx: WorkspaceContext, row: AccrualRow): AccrualView {
     reverseReason: row.reverse_reason,
     discardedAt: row.discarded_at,
     discardReason: row.discard_reason,
+    fingerprint: row.status === 'draft' ? draftFingerprint(row) : null,
   };
 }
 
@@ -259,6 +268,65 @@ export function accrualCreate(ctx: WorkspaceContext, input: AccrualCreateInput):
   return createDraft(ctx, input, false);
 }
 
+/** The accounts and the cost centre a draft names, by the rules of its kind: the one check of the create and the change. §H-TENANT. */
+function draftAccounts(
+  ctx: WorkspaceContext,
+  input: { kind: AccrualKind; contraAccount: string; balanceAccount?: string | undefined; costCenterId?: string | undefined },
+): Result<{ contra: AccountRef; balance: AccountRef }> {
+  const rule = ACCRUAL_KIND_RULES[input.kind];
+  const contra = findAccount(ctx, input.contraAccount);
+  if (contra === undefined) {
+    return err('invalid_account', { account: input.contraAccount, reason: 'contra_not_found' });
+  }
+  if (contra.type !== 'income' && contra.type !== 'expense') {
+    return err('invalid_account', { account: contra.number, type: contra.type, reason: 'contra_must_be_income_or_expense' });
+  }
+  if (contra.type !== rule.contraType) {
+    return err('invalid_account', {
+      account: contra.number,
+      type: contra.type,
+      kind: input.kind,
+      expected: rule.contraType,
+      reason: 'kind_account_type_mismatch',
+    });
+  }
+  if (contra.archived === 1) {
+    return err('invalid_account', { account: contra.number, reason: 'archived' });
+  }
+  let balance: AccountRef | undefined;
+  if (input.balanceAccount === undefined) {
+    balance = accountByNumber(ctx, rule.balanceAccountNumber);
+    if (balance === undefined) {
+      return err('missing_account', { number: rule.balanceAccountNumber, reason: 'seed the statutory Rechnungsabgrenzung account (A01) before accruing' });
+    }
+  } else {
+    // D235 (D03 US-D03.34): a chosen balance account, of the type the kind's balance side needs (§H-TENANT lookup).
+    balance = findAccount(ctx, input.balanceAccount);
+    const expected = rule.balanceSide === 'debit' ? 'asset' : 'liability';
+    if (balance === undefined) {
+      return err('invalid_account', { account: input.balanceAccount, reason: 'balance_not_found' });
+    }
+    if (balance.type !== expected) {
+      return err('invalid_account', { account: balance.number, type: balance.type, kind: input.kind, expected, reason: 'balance_account_type_mismatch' });
+    }
+    if (balance.archived === 1) {
+      return err('invalid_account', { account: balance.number, reason: 'archived' });
+    }
+    // D235 security finding: never a control, VAT, cash or bank account, the set the bank rules refuse as well.
+    const reserved = reservedBalanceAccountReason(ctx, balance);
+    if (reserved !== null) {
+      return err('invalid_account', { account: balance.number, reason: reserved });
+    }
+  }
+  if (input.costCenterId !== undefined) {
+    const cc = ctx.store.db
+      .prepare('SELECT id FROM cost_center WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, input.costCenterId) as { id: string } | undefined;
+    if (cc === undefined) return err('not_found', { costCenterId: input.costCenterId });
+  }
+  return ok({ contra, balance });
+}
+
 /**
  * The ONE create body: `accrual_create` calls it with `allowDisposalRef` false, H06's
  * `postDisposalAbgrenzungWithin` with true (D192: only the disposal writes the reserved namespace).
@@ -302,57 +370,9 @@ function createDraft(ctx: WorkspaceContext, input: AccrualCreateInput, allowDisp
     .get(ctx.workspaceId, input.idempotencyKey) as AccrualRow | undefined;
   if (existing !== undefined) return ok(draftAnswer(ctx, existing));
 
-  const rule = ACCRUAL_KIND_RULES[input.kind];
-  const contra = findAccount(ctx, input.contraAccount);
-  if (contra === undefined) {
-    return err('invalid_account', { account: input.contraAccount, reason: 'contra_not_found' });
-  }
-  if (contra.type !== 'income' && contra.type !== 'expense') {
-    return err('invalid_account', { account: contra.number, type: contra.type, reason: 'contra_must_be_income_or_expense' });
-  }
-  if (contra.type !== rule.contraType) {
-    return err('invalid_account', {
-      account: contra.number,
-      type: contra.type,
-      kind: input.kind,
-      expected: rule.contraType,
-      reason: 'kind_account_type_mismatch',
-    });
-  }
-  if (contra.archived === 1) {
-    return err('invalid_account', { account: contra.number, reason: 'archived' });
-  }
-  let balance: ReturnType<typeof accountByNumber>;
-  if (input.balanceAccount === undefined) {
-    balance = accountByNumber(ctx, rule.balanceAccountNumber);
-    if (balance === undefined) {
-      return err('missing_account', { number: rule.balanceAccountNumber, reason: 'seed the statutory Rechnungsabgrenzung account (A01) before accruing' });
-    }
-  } else {
-    // D235 (D03 US-D03.34): a chosen balance account, of the type the kind's balance side needs (§H-TENANT lookup).
-    balance = findAccount(ctx, input.balanceAccount);
-    const expected = rule.balanceSide === 'debit' ? 'asset' : 'liability';
-    if (balance === undefined) {
-      return err('invalid_account', { account: input.balanceAccount, reason: 'balance_not_found' });
-    }
-    if (balance.type !== expected) {
-      return err('invalid_account', { account: balance.number, type: balance.type, kind: input.kind, expected, reason: 'balance_account_type_mismatch' });
-    }
-    if (balance.archived === 1) {
-      return err('invalid_account', { account: balance.number, reason: 'archived' });
-    }
-    // D235 security finding: never a control, VAT, cash or bank account, the set the bank rules refuse as well.
-    const reserved = reservedBalanceAccountReason(ctx, balance);
-    if (reserved !== null) {
-      return err('invalid_account', { account: balance.number, reason: reserved });
-    }
-  }
-  if (input.costCenterId !== undefined) {
-    const cc = ctx.store.db
-      .prepare('SELECT id FROM cost_center WHERE workspace_id = ? AND id = ?')
-      .get(ctx.workspaceId, input.costCenterId) as { id: string } | undefined;
-    if (cc === undefined) return err('not_found', { costCenterId: input.costCenterId });
-  }
+  const accounts = draftAccounts(ctx, { ...input, kind: input.kind });
+  if (!accounts.ok) return accounts;
+  const { contra, balance } = accounts;
 
   const id = ctx.ids.next('accrual');
   const at = ctx.clock.now();
@@ -388,6 +408,84 @@ function createDraft(ctx: WorkspaceContext, input: AccrualCreateInput, allowDisp
   return ok(draftAnswer(ctx, row));
 }
 
+export interface AccrualUpdateInput {
+  accrualId: string;
+  kind?: string;
+  periodEnd?: string;
+  amountMinor?: number;
+  contraAccount?: string;
+  description?: string;
+  /** `null` takes it away. */
+  sourceRef?: string | null;
+  costCenterId?: string | null;
+  balanceAccount?: string;
+  idempotencyKey: string;
+}
+
+const ACCRUAL_PATCH_FIELDS = ['kind', 'periodEnd', 'amountMinor', 'contraAccount', 'description', 'sourceRef', 'costCenterId', 'balanceAccount'] as const;
+
+/**
+ * Change a DRAFT (G22 §11.5): the fields named, judged as the create judges them. Nothing is posted, and a posted,
+ * reversed or discarded one is refused: what is booked is changed by its reversal only (the row's own trigger holds it).
+ */
+export function accrualUpdate(ctx: WorkspaceContext, input: AccrualUpdateInput): Result {
+  const capable = ctx.capabilities.assert('post');
+  if (!capable.ok) return capable;
+  const guard = requireString(input.accrualId, 'accrualId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  if (ACCRUAL_PATCH_FIELDS.every((f) => input[f] === undefined)) return err('invalid_input', { field: 'accrualId', reason: 'name at least one field to change', fields: [...ACCRUAL_PATCH_FIELDS] });
+  const done = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'accrual_update');
+  if (done !== undefined) return done;
+
+  // Read and judged under the write lock: Studio and an agent's server share one file, and a draft read before the lock
+  // may have been posted or changed by the other one meanwhile.
+  return ctx.store.tx(() => {
+    const row = readRow(ctx, input.accrualId);
+    if (row === undefined) return err('not_found', { accrualId: input.accrualId });
+    if (isDisposalSourceRef(row.source_ref) || isDisposalSourceRef(input.sourceRef ?? undefined)) {
+      return err('reserved_source_ref', { field: 'sourceRef', prefix: DISPOSAL_SOURCE_REF_PREFIX, hint: 'an Abgrenzung of a fixed-asset disposal belongs to that disposal' });
+    }
+    if (row.status === 'discarded') return err('draft_discarded', { accrualId: row.id, discardedAt: row.discarded_at });
+    if (row.status !== 'draft') return err('already_posted', { accrualId: row.id, entryId: row.entry_id });
+
+    const kind = input.kind ?? row.kind;
+    const periodEnd = input.periodEnd ?? row.period_end;
+    const amountMinor = input.amountMinor ?? row.amount_minor;
+    const description = input.description ?? row.description;
+    const sourceRef = input.sourceRef === undefined ? row.source_ref : input.sourceRef;
+    const costCenterId = input.costCenterId === undefined ? row.cost_center_id : input.costCenterId;
+    const bad =
+      requireDate(periodEnd, 'periodEnd') ??
+      (input.contraAccount === undefined ? null : requireString(input.contraAccount, 'contraAccount')) ??
+      requireString(description, 'description') ??
+      optionalText(sourceRef ?? undefined, 'sourceRef') ??
+      optionalId(costCenterId ?? undefined, 'costCenterId') ??
+      optionalId(input.balanceAccount, 'balanceAccount');
+    if (bad) return bad;
+    if (!isAccrualKind(kind)) return err('invalid_kind', { kind, allowed: [...ACCRUAL_KINDS] });
+    if (!isPositiveMinor(amountMinor)) return err('invalid_amount', { amountMinor, reason: 'a positive integer of minor units' });
+    const accounts = draftAccounts(ctx, { kind, contraAccount: input.contraAccount ?? row.contra_account_id, balanceAccount: input.balanceAccount, costCenterId: costCenterId ?? undefined });
+    if (!accounts.ok) return accounts;
+    // An account a person or a proposal chose stays while the kind books the same side; otherwise the kind's own counts.
+    const keeps = input.balanceAccount === undefined && ACCRUAL_KIND_RULES[kind].balanceSide === ACCRUAL_KIND_RULES[row.kind].balanceSide;
+    const balanceId = keeps ? row.balance_account_id : accounts.balance.id;
+
+    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'accrual_update', () => {
+      const at = ctx.clock.now();
+      ctx.store.db
+        .prepare(
+          `UPDATE accrual SET kind = ?, period_end = ?, reversal_date = ?, amount_minor = ?, balance_account_id = ?, contra_account_id = ?,
+                  cost_center_id = ?, description = ?, source_ref = ?, updated_at = ?
+            WHERE workspace_id = ? AND id = ? AND status = 'draft'`,
+        )
+        .run(kind, periodEnd, firstDayAfter(periodEnd), amountMinor, balanceId, accounts.contra.id, costCenterId, description, sourceRef, at, ctx.workspaceId, row.id);
+      ctx.audit.record({ entityKind: 'accrual', entityId: row.id, action: 'update', actor: ctx.actor, at });
+      // `changedFrom` says which draft was changed: a caller that knew another one has not seen all of this one.
+      return ok({ ...draftAnswer(ctx, readRow(ctx, row.id) ?? row), changedFrom: draftFingerprint(row) });
+    });
+  });
+}
+
 export interface AccrualIdInput {
   accrualId: string;
 }
@@ -414,6 +512,8 @@ function entriesOf(row: AccrualRow): { role: 'accrual' | 'reversal' | 'storno' |
 }
 
 export interface AccrualListInput {
+  /** From this day on. With `periodEnd` the days between the two, both included; without it `periodEnd` is one exact day. */
+  periodStart?: string;
   periodEnd?: string;
   status?: string;
   kind?: string;
@@ -428,13 +528,14 @@ export function accrualList(ctx: WorkspaceContext, input: AccrualListInput = {})
   const capable = ctx.capabilities.assert('read_books');
   if (!capable.ok) return capable;
   const guard =
+    optionalId(input.periodStart, 'periodStart') ??
     optionalId(input.periodEnd, 'periodEnd') ??
     optionalId(input.status, 'status') ??
     optionalId(input.kind, 'kind') ??
     optionalId(input.savedViewId, 'savedViewId');
   if (guard) return guard;
-  if (input.periodEnd !== undefined) {
-    const dateGuard = requireDate(input.periodEnd, 'periodEnd');
+  for (const field of ['periodStart', 'periodEnd'] as const) {
+    const dateGuard = input[field] === undefined ? null : requireDate(input[field], field);
     if (dateGuard) return dateGuard;
   }
 
@@ -452,8 +553,12 @@ export function accrualList(ctx: WorkspaceContext, input: AccrualListInput = {})
 
   const clauses = ['workspace_id = ?'];
   const params: unknown[] = [ctx.workspaceId];
+  if (filter.periodStart !== undefined) {
+    clauses.push('period_end >= ?');
+    params.push(filter.periodStart);
+  }
   if (filter.periodEnd !== undefined) {
-    clauses.push('period_end = ?');
+    clauses.push(filter.periodStart === undefined ? 'period_end = ?' : 'period_end <= ?');
     params.push(filter.periodEnd);
   }
   if (filter.status !== undefined) {
@@ -476,6 +581,8 @@ export function accrualList(ctx: WorkspaceContext, input: AccrualListInput = {})
 export interface AccrualDiscardInput {
   accrualId: string;
   reason?: string;
+  /** The `fingerprint` the caller was shown: another draft than that is not taken away. */
+  seen?: string;
   idempotencyKey: string;
 }
 
@@ -486,44 +593,52 @@ export function accrualDiscard(ctx: WorkspaceContext, input: AccrualDiscardInput
   const guard =
     requireString(input.accrualId, 'accrualId') ??
     requireString(input.idempotencyKey, 'idempotencyKey') ??
-    optionalText(input.reason, 'reason');
+    optionalText(input.reason, 'reason') ??
+    seenGuard(input.seen);
   if (guard) return guard;
 
-  const row = readRow(ctx, input.accrualId);
-  if (row === undefined) return err('not_found', { accrualId: input.accrualId });
-  // D192: an Abgrenzung a disposal posted belongs to that disposal, whatever its status. It is created
-  // and posted in one transaction (never a draft at rest), so `already_posted` below would refuse it too;
-  // the namespace is refused FIRST so no future path that leaves such a row a draft can discard it.
-  if (isDisposalSourceRef(row.source_ref)) {
-    return err('accrual_backs_disposal', {
-      accrualId: row.id,
-      transactionId: (row.source_ref as string).slice(DISPOSAL_SOURCE_REF_PREFIX.length),
-      hint: 'this Abgrenzung belongs to a fixed-asset disposal across a year end; reverse the disposal (asset_transaction_reverse), which takes it back with it',
-    });
-  }
-  if (row.status === 'discarded') {
-    // The discard key is kept in the reverse slot: a discarded draft never posts or reverses.
-    if (row.reverse_idempotency_key === input.idempotencyKey) return ok({ accrual: viewOf(ctx, row) });
-    return err('draft_discarded', { accrualId: row.id, discardedAt: row.discarded_at });
-  }
-  if (row.status !== 'draft') return err('already_posted', { accrualId: row.id, entryId: row.entry_id });
+  // Read and judged under the write lock: Studio and an agent's server share one file, and a draft read before the lock
+  // may have been posted or changed by the other one meanwhile.
+  return ctx.store.tx(() => {
+    const row = readRow(ctx, input.accrualId);
+    if (row === undefined) return err('not_found', { accrualId: input.accrualId });
+    // D192: an Abgrenzung a disposal posted belongs to that disposal, whatever its status. It is created
+    // and posted in one transaction (never a draft at rest), so `already_posted` below would refuse it too;
+    // the namespace is refused FIRST so no future path that leaves such a row a draft can discard it.
+    if (isDisposalSourceRef(row.source_ref)) {
+      return err('accrual_backs_disposal', {
+        accrualId: row.id,
+        transactionId: (row.source_ref as string).slice(DISPOSAL_SOURCE_REF_PREFIX.length),
+        hint: 'this Abgrenzung belongs to a fixed-asset disposal across a year end; reverse the disposal (asset_transaction_reverse), which takes it back with it',
+      });
+    }
+    if (row.status === 'discarded') {
+      // The discard key is kept in the reverse slot: a discarded draft never posts or reverses.
+      if (row.reverse_idempotency_key === input.idempotencyKey) return ok({ accrual: viewOf(ctx, row) });
+      return err('draft_discarded', { accrualId: row.id, discardedAt: row.discarded_at });
+    }
+    if (row.status !== 'draft') return err('already_posted', { accrualId: row.id, entryId: row.entry_id });
+    if (movedSince(input.seen, draftFingerprint(row))) return err('draft_changed', { accrualId: row.id });
 
-  const at = ctx.clock.now();
-  ctx.store.tx(() => {
-    ctx.store.db
-      .prepare(
-        `UPDATE accrual SET status = 'discarded', discarded_at = ?, discard_reason = ?, reverse_idempotency_key = ?, updated_at = ?
-          WHERE workspace_id = ? AND id = ?`,
-      )
-      .run(at, input.reason ?? null, input.idempotencyKey, at, ctx.workspaceId, row.id);
-    ctx.audit.record({ entityKind: 'accrual', entityId: row.id, action: 'discard', actor: ctx.actor, at });
+    const at = ctx.clock.now();
+    ctx.store.tx(() => {
+      ctx.store.db
+        .prepare(
+          `UPDATE accrual SET status = 'discarded', discarded_at = ?, discard_reason = ?, reverse_idempotency_key = ?, updated_at = ?
+            WHERE workspace_id = ? AND id = ?`,
+        )
+        .run(at, input.reason ?? null, input.idempotencyKey, at, ctx.workspaceId, row.id);
+      ctx.audit.record({ entityKind: 'accrual', entityId: row.id, action: 'discard', actor: ctx.actor, at });
+    });
+    const after = readRow(ctx, row.id);
+    return ok({ accrual: after === undefined ? viewOf(ctx, row) : viewOf(ctx, after) });
   });
-  const after = readRow(ctx, row.id);
-  return ok({ accrual: after === undefined ? viewOf(ctx, row) : viewOf(ctx, after) });
 }
 
 export interface AccrualPostInput {
   accrualId: string;
+  /** The `fingerprint` the caller was shown: a draft that says something else is not posted. */
+  seen?: string;
   idempotencyKey: string;
 }
 
@@ -549,27 +664,29 @@ export type AccrualPostOk = {
 export function accrualPost(ctx: WorkspaceContext, input: AccrualPostInput): Result<AccrualPostOk> {
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
-  const guard = requireString(input.accrualId, 'accrualId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  const guard = requireString(input.accrualId, 'accrualId') ?? requireString(input.idempotencyKey, 'idempotencyKey') ?? seenGuard(input.seen);
   if (guard) return guard;
 
-  const row = readRow(ctx, input.accrualId);
-  if (row === undefined) return err('not_found', { accrualId: input.accrualId });
-  if (row.status === 'discarded') return err('draft_discarded', { accrualId: row.id, discardedAt: row.discarded_at });
-  if (row.status !== 'draft') {
-    if (row.post_idempotency_key === input.idempotencyKey && row.entry_id !== null && row.reversal_entry_id !== null) {
-      return ok<AccrualPostOk>({
-        accrualId: row.id,
-        entryId: row.entry_id,
-        reversalEntryId: row.reversal_entry_id,
-        reversalDate: row.reversal_date,
-        accrual: viewOf(ctx, row),
-      });
-    }
-    return err('already_posted', { accrualId: row.id, entryId: row.entry_id, postedAt: row.posted_at });
-  }
-
+  // Read and judged under the write lock: Studio and an agent's server share one file, and a draft read before the lock
+  // may have been posted or changed by the other one meanwhile.
   return runGuarded(() =>
-    ctx.store.tx(() => {
+    ctx.store.tx((): Result<AccrualPostOk> => {
+      const row = readRow(ctx, input.accrualId);
+      if (row === undefined) return err('not_found', { accrualId: input.accrualId });
+      if (row.status === 'discarded') return err('draft_discarded', { accrualId: row.id, discardedAt: row.discarded_at });
+      if (row.status !== 'draft') {
+        if (row.post_idempotency_key === input.idempotencyKey && row.entry_id !== null && row.reversal_entry_id !== null) {
+          return ok<AccrualPostOk>({
+            accrualId: row.id,
+            entryId: row.entry_id,
+            reversalEntryId: row.reversal_entry_id,
+            reversalDate: row.reversal_date,
+            accrual: viewOf(ctx, row),
+          });
+        }
+        return err('already_posted', { accrualId: row.id, entryId: row.entry_id, postedAt: row.posted_at });
+      }
+      if (movedSince(input.seen, draftFingerprint(row))) return err('draft_changed', { accrualId: row.id });
       const posted = postPairWithin(ctx, row, input.idempotencyKey);
       // The throw is the ONLY abort that rolls the tx back (a `return` would COMMIT the partial
       // writes and memoise the failure under the entry key).
@@ -586,7 +703,7 @@ export function accrualPost(ctx: WorkspaceContext, input: AccrualPostInput): Res
  */
 function postPairWithin(ctx: WorkspaceContext, row: AccrualRow, postKey: string): Result<AccrualPostOk> {
   const lines = linesOfRow(row);
-  const posted = postEntryInternalChecked(ctx, {
+  const posted = postEventInternalChecked(ctx, 'accrual posted', {
     date: row.period_end,
     source: ACCRUAL_SOURCE,
     idempotencyKey: `accrual:${row.id}`,
@@ -596,7 +713,7 @@ function postPairWithin(ctx: WorkspaceContext, row: AccrualRow, postKey: string)
   }, 'accrual_post_internal');
   if (!posted.ok) return err(posted.error, { ...posted, date: row.period_end, leg: 'accrual' });
 
-  const reversal = reverseOwnedEntry(
+  const reversal = bookMirrorWithEntry(
     ctx,
     {
       entryId: posted.entryId,
@@ -717,7 +834,11 @@ export function accrualReverse(ctx: WorkspaceContext, input: AccrualReverseInput
     requireString(input.idempotencyKey, 'idempotencyKey') ??
     optionalText(input.reason, 'reason');
   if (guard) return guard;
+  // Read and judged under the write lock (G22 §11.5): the other process on this file may have acted in between.
+  return ctx.store.tx(() => reverseLocked(ctx, input));
+}
 
+function reverseLocked(ctx: WorkspaceContext, input: AccrualReverseInput): Result<AccrualReverseOk> {
   const row = readRow(ctx, input.accrualId);
   if (row === undefined) return err('not_found', { accrualId: input.accrualId });
   if (row.status === 'draft' || row.status === 'discarded') return err('not_posted', { accrualId: row.id, status: row.status });
@@ -776,9 +897,10 @@ interface ReversePairOptions {
 function reversePairWithin(ctx: WorkspaceContext, row: AccrualRow, opts: ReversePairOptions): Result<AccrualReverseOk> {
   if (row.entry_id === null) return err('not_posted', { accrualId: row.id, status: row.status });
   const originalEntryId = row.entry_id;
-  const stornoLines = mirrorLinesOf(linesOfRow(row));
+  // D285 B2: the Storno mirrors the posted accrual, so its cost centres are carried, never chosen anew.
+  const stornoLines = mirrorLinesOf(linesOfRow(row)).map((l) => (l.costCenter !== undefined ? carryCostCentre(l, l.account) : l));
   const description = opts.reason === null ? `Storno: ${row.description}` : `Storno: ${row.description} (${opts.reason})`;
-  const storno = postEntryInternalChecked(ctx, {
+  const storno = postEventInternalChecked(ctx, 'accrual reversed', {
     date: opts.stornoDate,
     source: ACCRUAL_SOURCE,
     idempotencyKey: `accrual-storno:${row.id}`,

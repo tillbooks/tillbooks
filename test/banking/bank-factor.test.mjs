@@ -30,10 +30,13 @@ import { createAccount, archiveAccount } from '../../dist/core/accounts/accounts
 import { settingsSet } from '../../dist/core/settings/index.js';
 import { enqueueDraftedAction } from '../../dist/core/agent/index.js';
 import { makeContext } from '../../dist/core/context.js';
+// G24 K6b: an agent files a Vorschlag through its own seat; a bare context is the host, which files none for an origin-gated verb.
+import { seatOrigin } from '../../dist/core/origin.js';
 import { seedRate } from '../payments/support.mjs';
 import { world, secondWorkspace, importLines, postedBill, must, refused, legs as entryLegs, rowCounts, SAVINGS_IBAN } from './bank-inbox-support.mjs';
 import { prevalidateBookBankLine, prevalidateIgnoreBankLine, reopenBankLine } from '../../dist/core/banking/index.js';
 import { assertClaimInvariantHolds } from './bank-inbox-support.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 afterEach(assertClaimInvariantHolds);
 
@@ -557,7 +560,7 @@ test('[INVARIANT tenant] the supersede never reaches another workspace\'s drafts
   const l = importLines(t, { statementId: 'BS-T', entries: [{ ref: 'A', amountMinor: 470, cd: 'DBIT', name: 'Kartenterminal Beispiel AG' }] }).lines;
   const mine = must(governed(t, 'book_bank_line', { bankTxnId: l.A, target: { kind: 'accounts', legs: [{ accountId: t.acc('6500'), amountMinor: 470 }] }, idempotencyKey: 't-1' }));
   // An engine-seam draft in B whose payload names A's line id (the gate would refuse it as not_found in B).
-  const bAgent = makeContext(t.store, { workspaceId: b.workspaceId, actor: 'agent', clock: t.clock, ids: t.ids });
+  const bAgent = makeContext(t.store, { workspaceId: b.workspaceId, actor: 'agent', clock: t.clock, ids: t.ids, origin: seatOrigin('agent', 'mcp') });
   // `screened: true`, as the gate marks a draft that passed its full screen, so only the tenant binding
   // stands between it and A's row.
   must(enqueueDraftedAction(bAgent, { actionTool: 'book_bank_line', payload: { workspaceId: b.workspaceId, bankTxnId: l.A, target: { kind: 'accounts', legs: [] }, idempotencyKey: 't-b' }, screened: true }));
@@ -600,7 +603,7 @@ function everyCount(t) {
 
 const studioRun = (t, name, input) => getAction(name).run({ store: t.store, clock: t.clock, ids: t.ids, actor: 'studio' }, { workspaceId: t.workspaceId, ...input });
 const addSecondSeat = (t) =>
-  t.store.db.prepare("INSERT INTO user (actor_id, kind, display_name, created_at) VALUES ('agent-zwei', 'agent', 'Zweiter Agent', '2026-07-01T00:00:00.000Z')").run();
+  fixtureDb(t.store).prepare("INSERT INTO user (actor_id, kind, display_name, created_at) VALUES ('agent-zwei', 'agent', 'Zweiter Agent', '2026-07-01T00:00:00.000Z')").run();
 
 test('[INVARIANT screened-supersede] a draft the verb would refuse is refused at draft time and never withdraws a bookable Vorschlag (ignore and settlement)', () => {
   // Guards `prevalidateIgnoreBankLine` and the dry run of `prevalidateBookBankLine` (bankBooking.ts), wired
@@ -672,7 +675,7 @@ test('[INVARIANT supersede-own-seat] the supersede stays within the drafting act
   assert.equal(draftRows(t).find((r) => r.id === mine.actionId).status, 'pending', 'a committed row is not rejected');
   // Critic D177-C1: a draft that did not pass the verb's full screen (the engine seam without `screened`)
   // supersedes nothing, not even its own seat's.
-  const unscreened = must(enqueueDraftedAction(makeContext(t.store, { workspaceId: t.workspaceId, actor: 'agent', clock: t.clock, ids: t.ids }), {
+  const unscreened = must(enqueueDraftedAction(makeContext(t.store, { workspaceId: t.workspaceId, actor: 'agent', clock: t.clock, ids: t.ids, origin: seatOrigin('agent', 'mcp') }), {
     actionTool: 'book_bank_line',
     payload: { workspaceId: t.workspaceId, bankTxnId: l.A, target: { kind: 'accounts', legs: [] }, idempotencyKey: 'a-4' },
   }));
@@ -705,7 +708,7 @@ test("[INVARIANT decided-line-drafts] a decision of a line resolves every other 
   t.store.db.prepare("UPDATE agent_action SET committed_at = '2026-07-20T00:00:00.000Z' WHERE id = ?").run(committed.actionId);
   // Another workspace's draft naming the same line id (engine seam) is out of reach.
   const b = secondWorkspace(t);
-  const bAgent = makeContext(t.store, { workspaceId: b.workspaceId, actor: 'agent', clock: t.clock, ids: t.ids });
+  const bAgent = makeContext(t.store, { workspaceId: b.workspaceId, actor: 'agent', clock: t.clock, ids: t.ids, origin: seatOrigin('agent', 'mcp') });
   const foreign = must(enqueueDraftedAction(bAgent, { actionTool: 'book_bank_line', payload: { workspaceId: b.workspaceId, bankTxnId: l.A, target: { kind: 'accounts', legs: [] }, idempotencyKey: 'z-b' } }));
   // Critic D177 round 2 (G1): a Vorschlag for ANOTHER line, pending while line A is decided.
   const otherLine = book(l.B, 820, 'z-other');
@@ -870,7 +873,7 @@ test('[INVARIANT reopen-revives] undoing a decision gives back exactly the Vorsc
   assert.ok(closingLink !== null, 'the decision records which link closed it');
   // Another tenant's row that (by construction) names the same closing link is out of reach.
   const b = secondWorkspace(t);
-  const bAgent = makeContext(t.store, { workspaceId: b.workspaceId, actor: 'agent', clock: t.clock, ids: t.ids });
+  const bAgent = makeContext(t.store, { workspaceId: b.workspaceId, actor: 'agent', clock: t.clock, ids: t.ids, origin: seatOrigin('agent', 'mcp') });
   const foreign = must(enqueueDraftedAction(bAgent, { actionTool: 'book_bank_line', payload: { workspaceId: b.workspaceId, bankTxnId: l.B, target: { kind: 'accounts', legs: [{ accountId: t.acc('6500'), amountMinor: 820 }] }, idempotencyKey: 'rv-foreign' } }));
   t.store.db.prepare("UPDATE agent_action SET status = 'rejected', reject_reason = 'Zeile entschieden', closed_by_link_id = ? WHERE id = ?").run(closingLink, foreign.actionId);
   const rb = must(reopenBankLine(t.ctx, { bankTxnId: l.B, reason: 'falsches Konto (synthetisch)', idempotencyKey: 'rv-b-reopen' }));

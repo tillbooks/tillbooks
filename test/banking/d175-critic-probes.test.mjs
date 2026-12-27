@@ -14,10 +14,12 @@ import Database from 'better-sqlite3';
 import { listBankInbox, bookBankLine, setBankStandard, clearBankStandard } from '../../dist/core/banking/index.js';
 import { composeBankLine } from '../../dist/core/banking/bankBooking.js';
 import { createAccount, archiveAccount } from '../../dist/core/accounts/accounts.js';
-import { computeVatReturn } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { getAction } from '../../dist/api/registry.js';
 import { makeContext } from '../../dist/core/context.js';
+// G24 K6b: an agent files a Vorschlag through its own seat; a bare context is the host, which files none for an origin-gated verb.
+import { seatOrigin } from '../../dist/core/origin.js';
 import { enqueueDraftedAction } from '../../dist/core/agent/index.js';
 import { SCENARIOS, fixture } from '../api/conformance-contract.mjs';
 import { world, importLines, must, refused, legs as entryLegs, excuseClaimInvariant, assertClaimInvariantHolds, TELCO_IBAN } from './bank-inbox-support.mjs';
@@ -142,7 +144,7 @@ test('[FINDING D175-C4] the match text is a whole-token match, not a substring (
 // what was pinned, including the MWST code of an ASKED leg.
 // ================================================================================================
 
-const agentCtx = (fx) => makeContext(fx.deps.store, { workspaceId: fx.workspaceId, actor: 'agent', clock: fx.deps.clock, ids: fx.deps.ids });
+const agentCtx = (fx) => makeContext(fx.deps.store, { workspaceId: fx.workspaceId, actor: 'agent', clock: fx.deps.clock, ids: fx.deps.ids, origin: seatOrigin('agent', 'mcp') });
 const approve = (fx, actionId) => getAction('approve_drafted_action').run({ ...fx.deps, actor: 'studio' }, { workspaceId: fx.workspaceId, actionId });
 
 for (const shape of ['accounts', 'rule']) {

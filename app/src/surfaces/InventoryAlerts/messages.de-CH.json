@@ -40,7 +40,8 @@
         "low_stock": "Tiefer Bestand"
       },
       "headline": {
-        "lot_expired": "Los verfallen"
+        "lot_expired": "Los verfallen",
+        "lot_day_unreadable": "Los: letzter Tag ist kein Datum"
       },
       "action": {
         "investigate_movements": "Bewegungen prüfen",
@@ -77,7 +78,13 @@
         "session": "Inventur",
         "freezeAt": "Eingefroren am",
         "uncounted": "Nicht gezählt",
-        "overdue": "Überfällig"
+        "overdue": "Überfällig",
+        "unit": "Einheit",
+        "avgDaily": "Verbrauch pro Tag",
+        "lastMovement": "Letzte Bewegung",
+        "lastOutbound": "Letzter Abgang",
+        "lines": "Zeilen",
+        "counted": "Gezählt"
       },
       "total": {
         "critical": "Kritisch",
@@ -86,6 +93,17 @@
         "positions": "Positionen",
         "qty": "Menge total",
         "value": "Wert total"
+      },
+      "status": {
+        "aligned": "Stimmt überein",
+        "drift_present": "Weicht ab",
+        "entries_open": "Buchungen offen",
+        "never_posted": "Noch nie gebucht",
+        "several_stock_accounts": "Mehrere Lagerkonten",
+        "open": "Offen",
+        "review": "Prüfung",
+        "committed": "Gebucht",
+        "cancelled": "Abgebrochen"
       }
     }
   },

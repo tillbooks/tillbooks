@@ -1,2 +1,3 @@
-/** Public entry point for the Umsatz review (A42), wired at `/umsatz` in `router.tsx`. */
-export { Umsatz, UmsatzPage, shiftPeriod, reviewedPart, default } from './Umsatz';
+/** Public entry point for the Umsatz page (A42, turnover-2), wired at `/umsatz` in `router.tsx`. */
+export { Umsatz, UmsatzPage, reviewedPart, default } from './Umsatz';
+export { shiftPeriod } from './PageTools';

@@ -1,0 +1,10 @@
+{
+  "help": {
+    "Warning": {
+      "title": "Warning about this version",
+      "body": "This page says what is wrong with the version you run and whether it touches this company. TILL only looks into this book for it and sends nothing out.\n\nWhat is touched stands as a row. A click opens it, and the button in it leads to the place where you repair it. Beside it you read how the repair comes: by itself or with one click. Under «More about this» you find the sentence for your own agent and the report on GitHub. Whether this page, the panel under the line or the agent opens is your choice in the settings under Versions.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

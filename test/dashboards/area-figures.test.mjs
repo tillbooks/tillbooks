@@ -89,7 +89,7 @@ const ORACLE = {
     return { value: count(n), sub: { code: 'exceptions', ...warn(n > 0) } };
   },
   'capture-inbox': (c) => ({ value: count(len(c('list_captures', { status: 'needs_review' }), 'captures', 'captures')), sub: { code: 'to_review' } }),
-  'creditor-payments': (c) => ({ value: count(len(c('list_payable', {}), 'items', 'payable')), sub: { code: 'payable' } }),
+  'creditor-payments': (c) => ({ value: count(must(c('list_payable', {}), 'payable').items.filter((i) => i.alreadyBatchedInto === null).length), sub: { code: 'payable' } }),
   journal: (c) => {
     const n = queue(c, 'review_flag');
     return { value: count(n), sub: { code: 'flagged', ...warn(n > 0) } };
@@ -106,7 +106,6 @@ const ORACLE = {
   checklists: (c) => ({ value: count(queue(c, 'checklist_items_due')), sub: { code: 'due' } }),
   reports: (c) => fromTile(tile(c, 'result', YEAR_START, AS_OF), (t) => ({ value: money(t.valueRappen, t.currency), sub: { code: 'since_jan' } })),
   'procurement-analytics': (c) => ({ value: money(must(c('procurement_spend_summary', { from_date: YEAR_START, to_date: AS_OF }), 'spend').grand_total.billed_rappen), sub: { code: 'since_jan' } }),
-  'asset-reports': (c) => nbv(c),
   assets: (c) => nbv(c),
   review: (c) => {
     const s = must(c('review_status', { period: AS_OF.slice(0, 4) }), 'review');
@@ -178,10 +177,10 @@ function assertAreaMatchesSources(fx, area) {
 
 const figureOf = (res, navId) => res.figures.find((f) => f.navId === navId);
 
-test('D211: the area set is the nav areas, and overview-cluster and master-data answer no figures', () => {
+test('D211: the area set is the nav areas, and overview-cluster answers no figures', () => {
   const fx = fixture();
   assert.deepEqual([...AREA_FIGURE_AREAS].sort(), ['accounting', 'anlagen-group', 'bank', 'lager-group', 'master-data', 'overview-cluster', 'projects', 'purchasing', 'sales']);
-  for (const area of ['overview-cluster', 'master-data']) {
+  for (const area of ['overview-cluster']) {
     const res = must(fx.call('area_figures', { area }), area);
     assert.deepEqual([res.figures, res.failed], [[], []]);
     assert.equal(res.asOf, AS_OF, 'asOf defaults to the injected clock day, the dashboards day');
@@ -244,7 +243,7 @@ test('D211 accounting: flags, MWST, locks, checklists, result, spend, NBV, pipel
   const res = assertAreaMatchesSources(fx, 'accounting');
   assert.equal(figureOf(res, 'journal').value.n, 1, 'the flagged entry');
   assert.deepEqual(figureOf(res, 'periods').value, { kind: 'period', period: '2026-04' });
-  assert.ok(figureOf(res, 'asset-reports').value.minor > 0, 'the acquired asset carries a book value');
+  assert.ok(figureOf(res, 'assets').value.minor > 0, 'the acquired asset carries a book value');
 });
 
 test('D211 lager-group: stock value, valuation, stocktakes and alerts equal their sources', () => {
@@ -252,6 +251,14 @@ test('D211 lager-group: stock value, valuation, stocktakes and alerts equal thei
   seed(fx, 'inventory_stocktake_create');
   const res = assertAreaMatchesSources(fx, 'lager-group');
   assert.equal(figureOf(res, 'cycle-counts').value.n, 1, 'the open stocktake');
+});
+
+test('assets-3: master-data carries the book value of its Anlagen page, the same figure anlagen-group answers', () => {
+  const fx = fixture();
+  const one = must(fx.call('area_figures', { area: 'master-data' }), 'master-data');
+  const group = must(fx.call('area_figures', { area: 'anlagen-group' }), 'anlagen-group');
+  assert.deepEqual(one.figures.map((f) => f.navId), ['assets']);
+  assert.deepEqual(one.figures[0], figureOf(group, 'assets'));
 });
 
 test('D211 anlagen-group: NBV and the reconciliation equal their sources', () => {

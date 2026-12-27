@@ -24,10 +24,13 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { getFileContent } from '../files/files.js';
 import { recordDispatch } from '../customization/dispatch.js';
+import { paperMailBody } from '../customization/paperMail.js';
 import { autoSendEnabled, configuredRelayMode } from '../sales/invoice.js';
-import { readSendAttempt, sendWithAttempt } from '../sales/sendAttempt.js';
+import { landMail, mailPaper, readSendAttempt } from '../sales/sendAttempt.js';
+import type { MailedPaper } from '../sales/sendAttempt.js';
 import { readPo } from './poShared.js';
 import type { PoRow } from './poShared.js';
+import { poHoldRefusal } from './orderHold.js';
 import { filePoPdf, poMailHeadline, poPdfFilename } from './poPdf.js';
 
 export const PO_MAIL_VERB = 'po_mail';
@@ -77,6 +80,7 @@ function mailOnce(ctx: WorkspaceContext, input: PoMailInput): Result {
   }
   // A prior attempt under this key reached the transport and its outcome is unknown: never retried blind.
   const priorAttempt = scopedKey === undefined ? undefined : readSendAttempt(ctx, PO_MAIL_VERB, scopedKey);
+  if (priorAttempt?.phase === 'settled') return priorAttempt.answer;
   if (priorAttempt?.phase === 'dispatching') {
     return err('send_outcome_unknown', {
       poId: input.poId,
@@ -91,6 +95,7 @@ function mailOnce(ctx: WorkspaceContext, input: PoMailInput): Result {
   const headline = poMailHeadline(ctx, po.id);
   const subject = headline?.subject ?? po.number;
   const locale = headline?.lang ?? 'de-CH';
+  const body = paperMailBody(ctx, locale, subject);
   const log = (outcome: string, recipient: string | null, degradeReason?: string): void =>
     recordDispatch(ctx, {
       // The log's `document_id` is a foreign key to A10's `document`, which an order is not: the row names the order
@@ -101,29 +106,33 @@ function mailOnce(ctx: WorkspaceContext, input: PoMailInput): Result {
       channel: 'smtp',
       locale,
       subjectResolved: subject,
-      bodyResolved: '',
+      bodyResolved: body,
       defaulted: true,
       outcome,
       ...(degradeReason !== undefined ? { degradeReason } : {}),
     });
-  const land = (to: string, fileId: string): Result => {
-    const record = (): Result => {
+  const paper: MailedPaper = {
+    verb: PO_MAIL_VERB,
+    paperId: po.id,
+    scopedKey,
+    record: ({ to, artifactDocumentId: fileId = null }) => {
       ctx.store.db
         .prepare('UPDATE purchase_order SET mailed_at = ?, mailed_to = ?, mailed_file_id = ? WHERE workspace_id = ? AND id = ?')
         .run(ctx.clock.now(), to, fileId, ctx.workspaceId, po.id);
       log('sent', to);
       return ok({ po: { id: po.id, number: po.number }, document, transmitted: true, sentTo: to, fileId, mailedPoId: po.id });
-    };
-    if (scopedKey !== undefined) return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, PO_MAIL_VERB, record);
-    return ctx.store.tx(record);
+    },
   };
   // The mail left under this key but its records did not land: land them, mail nothing (the send_invoice reconciliation).
-  if (priorAttempt?.phase === 'transmitted' && priorAttempt.artifactDocumentId !== undefined) return land(priorAttempt.to, priorAttempt.artifactDocumentId);
+  if (priorAttempt?.phase === 'transmitted') return landMail(ctx, paper);
 
   if (po.status === 'draft') return err('invalid_transition', { poId: po.id, status: po.status, reason: 'send the order (po_send) before mailing it', transmitted: false });
   if (po.status === 'cancelled' && !wasSent(ctx, po)) {
     return err('invalid_transition', { poId: po.id, status: po.status, reason: 'a cancelled draft was never sent and has no Storno', transmitted: false });
   }
+  // D353: a held order is not mailed. The Storno of a cancelled one still leaves (a cancelled order is not held).
+  const held = poHoldRefusal(ctx, po, 'send');
+  if (held !== null) return { ...held, transmitted: false } as Result;
   if (!autoSendEnabled(ctx) && input.confirmed !== true) {
     return err('needs_confirmation', { poId: po.id, transmitted: false, reason: 'outbound_send_requires_confirmation' });
   }
@@ -165,13 +174,11 @@ function mailOnce(ctx: WorkspaceContext, input: PoMailInput): Result {
   if (typeof pdfBase64 !== 'string') return err('not_found', { poId: po.id, fileId, reason: 'the filed paper could not be read', transmitted: false });
 
   const to = email;
-  const paperId = fileId;
-  const sent = sendWithAttempt(ctx, PO_MAIL_VERB, scopedKey, to, () => relay.send({ to, subject, pdfBase64 }), paperId);
-  if (!sent.ok) {
-    log('failed', to, sent.reason);
-    return err('email_send_failed', { poId: po.id, transmitted: false, reason: sent.reason });
-  }
-  return land(to, paperId);
+  const mailed = mailPaper(ctx, paper, { to, artifactDocumentId: fileId }, () => relay.send({ to, subject, body, pdfBase64 }));
+  if (mailed.state === 'open') return err(mailed.error, { poId: po.id, email: to, transmitted: false });
+  if (mailed.state === 'mailed') return mailed.answer;
+  log('failed', to, mailed.reason);
+  return err('email_send_failed', { poId: po.id, transmitted: false, reason: mailed.reason });
 }
 
 /** Carries a refused filing out of its transaction so it rolls back. */

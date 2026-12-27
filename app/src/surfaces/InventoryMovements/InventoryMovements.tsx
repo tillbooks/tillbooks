@@ -34,18 +34,20 @@
  * column. No `ConsequenceLine` (C4): `inventory_move` / `inventory_transfer` carry no engine
  * consequence sentence, and the Studio never invents one (design law).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { allLots } from '../../lib/lotPages';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
-import { formatMoney, useT } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, useSkeletonHold, refusalText } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { useT } from '../../i18n';
+import { DateField } from '../../components/DateField';
+import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, useSkeletonHold, refusalText } from '../../components/states';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useAllRows, useTableList, type AllRows, type RowPage, type TableColumn } from '../../components/TableList';
 import { ActorLabel } from '../../lib/useMemberNames';
-import { formatCalendar } from '../../lib/format';
 import { useSeatLabel } from '../Time/seatLabels';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { DetailDrawer } from '../../components/DetailDrawer';
@@ -81,10 +83,15 @@ const J02_ERROR_CODES = new Set([
 ]);
 
 const newKey = (): string => crypto.randomUUID();
+/** The most movements the verb answers in one page. */
+const PAGE = 500;
+const itemKey = (i: Item): string => i.id;
+const movementKey = (m: Movement): string => m.id;
 
 interface Item {
   id: string;
   name: string;
+  sku: string | null;
 }
 interface Loc {
   id: string;
@@ -113,7 +120,7 @@ function parseItems(body: unknown): Item[] {
     const r = raw as Record<string, unknown>;
     if (typeof r.id !== 'string' || typeof r.name !== 'string') continue;
     if (r.trackStock !== true) continue;
-    out.push({ id: r.id, name: r.name });
+    out.push({ id: r.id, name: r.name, sku: typeof r.sku === 'string' ? r.sku : null });
   }
   return out;
 }
@@ -193,18 +200,66 @@ function signedQty(type: RecordType, n: number): number {
   return n;
 }
 
+/** Every movement of the open item. A part of its own, so the gear names its columns only while it stands there. */
+function HistoryTable({ history, locName, emptyState }: { history: AllRows<Movement>; locName: (id: string) => string; emptyState: ReactNode }) {
+  const t = useT();
+  // K-38: an actor is named through the shared rule, never printed as its raw id.
+  const seatLabel = useSeatLabel();
+  // The history columns: text left, the quantity/balance/cost numeric and right-aligned via `.t-num`.
+  // The signed quantity keeps its neutral/dim sign class (a quantity ledger, not a money page: the
+  // sign carries the meaning, so the minus stays a fact rather than a red alarm).
+  const columns = useMemo<TableColumn<Movement>[]>(
+    () => [
+      { key: 'date', name: true, header: t('invMovements.col.date'), kind: 'date', value: (m) => m.effectiveDate },
+      // The kind of movement is a category, not a state: the word alone, no bordered badge (K-22).
+      { key: 'type', header: t('invMovements.col.type'), kind: 'category', value: (m) => t(`invMovements.type.${m.movementType}`) },
+      {
+        key: 'qty',
+        header: t('invMovements.col.qty'),
+        kind: 'number',
+        value: (m) => m.qty,
+        render: (m) => <span className={m.qty < 0 ? 'im-neg' : 'im-pos'}>{m.qty > 0 ? `+${m.qty}` : m.qty}</span>,
+      },
+      { key: 'running', header: t('invMovements.col.running'), kind: 'number', ownOrder: true, value: (m) => m.runningBalance, render: (m) => m.runningBalance ?? '-' },
+      // The unit-cost snapshot is minor units (Rappen) in the workspace base currency; the movement row
+      // carries no currency of its own, so it formats as CHF through the shared formatter (K-71). Before
+      // this it rendered the raw integer (3600 for CHF 36.00, a 100x misread) under a plain "Stückkosten".
+      {
+        key: 'unitCost',
+        header: t('invMovements.col.unitCost'),
+        kind: 'amount',
+        value: (m) => (m.unitCostMinor === null ? null : { minor: m.unitCostMinor, currency: 'CHF' }),
+      },
+      { key: 'location', header: t('invMovements.col.location'), kind: 'category', value: (m) => locName(m.locationId) },
+      { key: 'description', header: t('invMovements.form.description'), value: (m) => m.description, hidden: true },
+      {
+        key: 'actor',
+        header: t('invMovements.col.actor'),
+        kind: 'category',
+        value: (m) => (m.createdBy === null ? null : seatLabel(m.createdBy).label),
+        render: (m) => {
+          if (m.createdBy === null) return '-';
+          const actor = seatLabel(m.createdBy);
+          return <ActorLabel actor={actor} tooltip={t('invMovements.actorTooltip', { id: actor.id })} />;
+        },
+      },
+    ],
+    [t, locName, seatLabel],
+  );
+  const list = useTableList<Movement>({ id: 'item-movements', name: t('invMovements.detailLabel'), columns, rows: history.rows, rowKey: movementKey, loads: history.loads });
+  return <DataTable list={list} caption={t('invMovements.detailLabel')} loading={history.loading} skeletonRows={3} emptyState={emptyState} />;
+}
+
 export function InventoryMovements() {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
-  // K-38: an actor is named through the shared rule, never printed as its raw id.
-  const seatLabel = useSeatLabel();
   const canWrite = can(CAP.manageMasterData);
 
   const [items, setItems] = useState<Item[]>([]);
   const [locations, setLocations] = useState<Loc[]>([]);
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const focusParam = params.get('focus');
   // D152 rule 5: nothing is selected on load. Only a deep link selects before the person acts, and a
   // link that arrives while the surface is mounted (a search hit, the /w/:ws/ handover) opens too.
@@ -227,18 +282,13 @@ export function InventoryMovements() {
     },
     [params, setParams],
   );
-  const [movements, setMovements] = useState<Movement[]>([]);
   // lg-tr-lot: the open item's lots (J01 lot_list), so a lot item can be transferred; empty shows no field.
   const [itemLots, setItemLots] = useState<{ id: string; number: string }[]>([]);
-  // lg-mv-history: the ledger read is paged (200 rows); the total says whether more exist.
-  const [movementTotal, setMovementTotal] = useState(0);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [onHand, setOnHand] = useState<number>(0);
   const [allowNegative, setAllowNegative] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
   // K-34: the skeleton appears only after 200ms and stays at least 300ms once shown.
   const showSkeleton = useSkeletonHold(loading);
-  const [detailLoading, setDetailLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [denied, setDenied] = useState(false);
   const [writeError, setWriteError] = useState<Err | null>(null);
@@ -263,7 +313,6 @@ export function InventoryMovements() {
     setShownWorkspace(workspaceId);
     if (shownWorkspace !== null) {
       setSelectedId(null);
-      setMovements([]);
       setOnHand(0);
       setWriteError(null);
       setMoveDrawer(false);
@@ -274,6 +323,31 @@ export function InventoryMovements() {
   }
 
   const selected = useMemo(() => items.find((i) => i.id === selectedId) ?? null, [items, selectedId]);
+  // The open item's serial numbers, for a movement booked by hand: a person knows the number, never the id.
+  const [itemSerials, setItemSerials] = useState<{ id: string; number: string }[]>([]);
+  const asked = useRef<string | null>(null);
+  const loadTracked = useCallback(
+    (serials: boolean) => {
+      setItemLots([]);
+      setItemSerials([]);
+      asked.current = null; // no item open: a late answer fills nothing
+      if (selected === null || workspaceId === null) return;
+      const itemId = selected.id;
+      asked.current = itemId; // a late answer for the item opened before fills nothing
+      const named = (rows: unknown): { id: string; number: string }[] =>
+        Array.isArray(rows)
+          ? rows.filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object').map((r) => ({ id: String(r.id ?? ''), number: String(r.number ?? '') }))
+          : [];
+      void allLots(client, { workspaceId, itemId }).then((res) => {
+        if (liveWorkspace.current === workspaceId && asked.current === itemId) setItemLots(isErr(res.body) ? [] : named((res.body as { lots?: unknown }).lots));
+      });
+      if (!serials) return;
+      void client.call('serial_list', { workspaceId, itemId }).then((res) => {
+        if (liveWorkspace.current === workspaceId && asked.current === itemId) setItemSerials(isErr(res.body) ? [] : named((res.body as { serials?: unknown }).serials));
+      });
+    },
+    [client, selected, workspaceId],
+  );
   const locName = useCallback((id: string) => locations.find((l) => l.id === id)?.name ?? id, [locations]);
 
   const localError = useCallback(
@@ -322,6 +396,19 @@ export function InventoryMovements() {
     setLoading(false);
   }, [client, workspaceId]);
 
+  // lg-mv-history: the whole history of the open item, page by page. Another item starts over, its rows never mix.
+  const openItem = selected?.id ?? null;
+  const readMovements = useCallback(
+    async ({ offset }: { offset: number }): Promise<RowPage<Movement> | Err> => {
+      const { body } = await client.call('inventory_movement_list', { workspaceId, itemId: openItem, limit: PAGE, offset });
+      if (isErr(body)) return body;
+      const total = (body as { total?: unknown }).total;
+      return { rows: parseMovements(body), total: typeof total === 'number' ? total : 0 };
+    },
+    [client, workspaceId, openItem],
+  );
+  const history = useAllRows(workspaceId === null || openItem === null ? null : readMovements);
+
   // Every detail read is numbered; only the LATEST may answer into the pane. A read that a close or a
   // newer selection overtook is dropped, so the pane never shows one item under another item's pill.
   const detailSeq = useRef(0);
@@ -330,16 +417,9 @@ export function InventoryMovements() {
       if (workspaceId === null) return;
       if (liveWorkspace.current !== workspaceId) return;
       const mine = ++detailSeq.current;
-      setDetailLoading(true);
-      const [listRes, balRes] = await Promise.all([
-        client.call('inventory_movement_list', { workspaceId, itemId: item.id, limit: 200 }),
-        client.call('inventory_balance', { workspaceId, itemId: item.id }),
-      ]);
+      const balRes = await client.call('inventory_balance', { workspaceId, itemId: item.id });
       if (mine !== detailSeq.current || liveWorkspace.current !== workspaceId) return;
-      setMovements(isErr(listRes.body) ? [] : parseMovements(listRes.body));
-      setMovementTotal(isErr(listRes.body) ? 0 : Number((listRes.body as { total?: unknown }).total ?? 0));
       setOnHand(isErr(balRes.body) ? 0 : ((balRes.body as { qtyOnHand?: number }).qtyOnHand ?? 0));
-      setDetailLoading(false);
     },
     [client, workspaceId],
   );
@@ -352,31 +432,18 @@ export function InventoryMovements() {
     if (selected !== null) void loadDetail(selected);
     else {
       detailSeq.current += 1;
-      setMovements([]);
       setOnHand(0);
-      setDetailLoading(false);
     }
   }, [selected, loadDetail]);
 
-  // lg-mv-history: the next page of the open item's ledger, appended (the history no longer stops at 200).
-  const loadMore = async () => {
-    if (selected === null || workspaceId === null || loadingMore) return;
-    const seq = detailSeq.current;
-    setLoadingMore(true);
-    const res = await client.call('inventory_movement_list', { workspaceId, itemId: selected.id, limit: 200, offset: movements.length });
-    setLoadingMore(false);
-    if (seq !== detailSeq.current || liveWorkspace.current !== workspaceId || isErr(res.body)) return;
-    const page = parseMovements(res.body);
-    setMovements((prev) => [...prev, ...page.filter((m) => !prev.some((p) => p.id === m.id))]);
-    setMovementTotal(Number((res.body as { total?: unknown }).total ?? 0));
-  };
-
+  const { reload } = history;
   const refresh = useCallback(async () => {
     await loadBase();
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
+    reload();
     if (selected !== null) await loadDetail(selected);
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
-  }, [loadBase, loadDetail, selected]);
+  }, [loadBase, loadDetail, reload, selected]);
 
   const submitMove = async () => {
     if (selected === null || workspaceId === null || inFlight.current) return;
@@ -408,8 +475,8 @@ export function InventoryMovements() {
       movementType: moveDraft.movementType,
       unitCostMinor: cost === '' ? undefined : Number.parseInt(cost, 10),
       effectiveDate: moveDraft.effectiveDate,
-      lotId: moveDraft.lotId.trim() === '' ? undefined : moveDraft.lotId.trim(),
-      serialId: moveDraft.serialId.trim() === '' ? undefined : moveDraft.serialId.trim(),
+      lotId: moveDraft.lotId === '' ? undefined : moveDraft.lotId,
+      serialId: moveDraft.serialId === '' ? undefined : moveDraft.serialId,
       description: moveDraft.description.trim() === '' ? undefined : moveDraft.description.trim(),
       idempotencyKey: moveKey.current,
     });
@@ -480,42 +547,17 @@ export function InventoryMovements() {
     setAllowNegative(next);
   }, [client, workspaceId, allowNegative]);
 
+  const itemColumns = useMemo<TableColumn<Item>[]>(
+    () => [
+      { key: 'name', name: true, header: t('invMovements.listLabel'), value: (i) => i.name },
+      { key: 'sku', header: t('invMovements.col.sku'), value: (i) => i.sku, hidden: true },
+    ],
+    [t],
+  );
+  const itemList = useTableList<Item>({ id: 'movement-items', name: t('invMovements.listLabel'), columns: itemColumns, rows: items, rowKey: itemKey, loads: 'all' });
+
   if (workspaceId === null) return <NoWorkspaceState body={t('invMovements.noWorkspace')} />;
   if (denied) return <PermissionDenied title={t('invMovements.title')} />;
-
-  // The history columns: text left, the quantity/balance/cost numeric and right-aligned via `.t-num`.
-  // The signed quantity keeps its neutral/dim sign class (a quantity ledger, not a money page: the
-  // sign carries the meaning, so the minus stays a fact rather than a red alarm).
-  const itemColumns: DataTableColumn<Item>[] = [
-    { key: 'name', header: t('invMovements.listLabel'), render: (i) => i.name },
-  ];
-
-  const columns: DataTableColumn<Movement>[] = [
-    { key: 'date', header: t('invMovements.col.date'), render: (m) => formatCalendar(m.effectiveDate) },
-    // The kind of movement is a category, not a state: the word alone, no bordered badge (K-22).
-    { key: 'type', header: t('invMovements.col.type'), render: (m) => t(`invMovements.type.${m.movementType}`) },
-    {
-      key: 'qty',
-      header: t('invMovements.col.qty'),
-      numeric: true,
-      render: (m) => <span className={m.qty < 0 ? 'im-neg' : 'im-pos'}>{m.qty > 0 ? `+${m.qty}` : m.qty}</span>,
-    },
-    { key: 'running', header: t('invMovements.col.running'), numeric: true, render: (m) => m.runningBalance ?? '-' },
-    // The unit-cost snapshot is minor units (Rappen) in the workspace base currency; the movement row
-    // carries no currency of its own, so it formats as CHF through the shared formatter (K-71). Before
-    // this it rendered the raw integer (3600 for CHF 36.00, a 100x misread) under a plain "Stückkosten".
-    { key: 'unitCost', header: t('invMovements.col.unitCost'), numeric: true, render: (m) => (m.unitCostMinor === null ? '-' : formatMoney(m.unitCostMinor, 'CHF')) },
-    { key: 'location', header: t('invMovements.col.location'), render: (m) => locName(m.locationId) },
-    {
-      key: 'actor',
-      header: t('invMovements.col.actor'),
-      render: (m) => {
-        if (m.createdBy === null) return '-';
-        const actor = seatLabel(m.createdBy);
-        return <ActorLabel actor={actor} tooltip={t('invMovements.actorTooltip', { id: actor.id })} />;
-      },
-    },
-  ];
 
   // The two write actions ride the SurfaceHeader actions slot (primary top-right). Both act on the
   // open item, so they exist only once an item is open (D152 rule 3: absent, not a grey button, while
@@ -531,20 +573,7 @@ export function InventoryMovements() {
           setWriteError(null);
           setTransferDraft({ ...emptyTransfer(), fromLocationId: locations[0]?.id ?? '', toLocationId: locations[1]?.id ?? '' });
           transferKey.current = newKey();
-          setItemLots([]);
-          if (selected !== null && workspaceId !== null) {
-            const itemId = selected.id;
-            void client.call('lot_list', { workspaceId, itemId }).then((res) => {
-              const rows = isErr(res.body) ? [] : ((res.body as { lots?: unknown }).lots ?? []);
-              setItemLots(
-                Array.isArray(rows)
-                  ? rows
-                      .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
-                      .map((r) => ({ id: String(r.id ?? ''), number: String(r.number ?? '') }))
-                  : [],
-              );
-            });
-          }
+          loadTracked(false);
           setTransferDrawer(true);
         }}
       >
@@ -557,6 +586,7 @@ export function InventoryMovements() {
         onClick={() => {
           setWriteError(null);
           setMoveDraft({ ...emptyMove(), locationId: locations[0]?.id ?? '' });
+          loadTracked(true);
           moveKey.current = newKey();
           setMoveDrawer(true);
         }}
@@ -571,8 +601,13 @@ export function InventoryMovements() {
       <SurfaceHeader
         title={t('invMovements.title')}
         help={<SurfaceHelp surface="InventoryMovements" />}
-        count={showSkeleton ? undefined : items.length}
-        actions={selected === null ? undefined : headerActions}
+        {...(showSkeleton ? {} : itemList.count)}
+        actions={
+          <>
+            {selected !== null && headerActions}
+            <TableGear />
+          </>
+        }
       />
 
       {failed && (
@@ -580,20 +615,19 @@ export function InventoryMovements() {
       )}
 
       {showSkeleton ? (
-        <DataTable columns={columns} rows={[]} rowKey={(m) => m.id} loading skeletonRows={4} />
+        <Skeleton rows={4} height={36} />
       ) : items.length === 0 ? (
         <EmptyState title={t('invMovements.empty.title')} hint={t('invMovements.empty.hint')} action={{ to: '/items', label: t('stock.empty_cta') }} />
       ) : (
         <DataTable
-          columns={itemColumns}
-          rows={items}
-          rowKey={(i) => i.id}
+          list={itemList}
           caption={t('invMovements.listLabel')}
           isRowCurrent={(i) => i.id === selectedId}
           expand={{
             openKey: selectedId,
             onOpenChange: (key) => choose(key),
             label: (i) => t('invMovements.expandLabel', { name: i.name }),
+            name: (i) => i.name,
             render: () =>
               selected === null ? null : (
                 <div className="im-detail">
@@ -608,36 +642,31 @@ export function InventoryMovements() {
 
                   {writeError && !moveDrawer && !transferDrawer && <ErrorBanner error={writeError} message={localError(writeError)} />}
 
-                  <DataTable
-                    columns={columns}
-                    rows={movements}
-                    rowKey={(m) => m.id}
-                    caption={t('invMovements.detailLabel')}
-                    loading={detailLoading}
-                    skeletonRows={3}
-                    emptyState={
-                      <EmptyState
-                        title={t('invMovements.noMovements')}
-                        action={
-                          canWrite && locations.length > 0
-                            ? {
-                                label: t('invMovements.record'),
-                                onClick: () => {
-                                  setWriteError(null);
-                                  setMoveDraft({ ...emptyMove(), locationId: locations[0]?.id ?? '' });
-                                  moveKey.current = newKey();
-                                  setMoveDrawer(true);
-                                },
-                              }
-                            : { to: '/inventory', label: t('invRun.toStock') }
-                        }
-                      />
-                    }
-                  />
-                  {!detailLoading && movements.length < movementTotal && (
-                    <button type="button" className="btn" disabled={loadingMore} onClick={() => void loadMore()}>
-                      {t('invMovements.loadMore')}
-                    </button>
+                  {history.error !== undefined && <ErrorBanner error={history.error} context="read" onRetry={reload} />}
+                  {(history.error === undefined || history.rows.length > 0) && (
+                    <HistoryTable
+                      history={history}
+                      locName={locName}
+                      emptyState={
+                        <EmptyState
+                          title={t('invMovements.noMovements')}
+                          action={
+                            canWrite && locations.length > 0
+                              ? {
+                                  label: t('invMovements.record'),
+                                  onClick: () => {
+                                    setWriteError(null);
+                                    setMoveDraft({ ...emptyMove(), locationId: locations[0]?.id ?? '' });
+                                    loadTracked(true);
+                                    moveKey.current = newKey();
+                                    setMoveDrawer(true);
+                                  },
+                                }
+                              : { to: '/inventory', label: t('invRun.toStock') }
+                          }
+                        />
+                      }
+                    />
                   )}
                 </div>
               ),
@@ -682,21 +711,37 @@ export function InventoryMovements() {
               ariaLabel={t('invMovements.form.location')}
             />
           </Field>
-          <Field label={t('invMovements.form.qty')} info={t('invMovements.form.qtyHint')}>
+          <Field label={t('invMovements.form.qty')} explain="movementSign">
             <input id="im-qty" className="field" type="number" value={moveDraft.qty} onChange={(e) => setMoveDraft({ ...moveDraft, qty: e.target.value })} />
           </Field>
           <Field label={t('invMovements.form.unitCost')}>
             <input id="im-cost" className="field" type="number" min="0" value={moveDraft.unitCostMinor} onChange={(e) => setMoveDraft({ ...moveDraft, unitCostMinor: e.target.value })} />
           </Field>
           <Field label={t('invMovements.form.date')}>
-            <input id="im-date" className="field" type="date" value={moveDraft.effectiveDate} onChange={(e) => setMoveDraft({ ...moveDraft, effectiveDate: e.target.value })} />
+            <DateField draft id="im-date" value={moveDraft.effectiveDate || null} onChange={(iso) => setMoveDraft({ ...moveDraft, effectiveDate: iso ?? '' })} />
           </Field>
-          <Field label={t('invMovements.form.lot')}>
-            <input id="im-lot" className="field" value={moveDraft.lotId} onChange={(e) => setMoveDraft({ ...moveDraft, lotId: e.target.value })} placeholder={t('invMovements.form.optional')} />
-          </Field>
-          <Field label={t('invMovements.form.serial')}>
-            <input id="im-serial" className="field" value={moveDraft.serialId} onChange={(e) => setMoveDraft({ ...moveDraft, serialId: e.target.value })} placeholder={t('invMovements.form.optional')} />
-          </Field>
+          {itemLots.length > 0 && (
+            <Field label={t('invMovements.form.lot')}>
+              <Select
+                id="im-lot"
+                value={moveDraft.lotId}
+                onChange={(value) => setMoveDraft({ ...moveDraft, lotId: value })}
+                options={[{ value: '', label: t('invMovements.form.optional') }, ...itemLots.map((l) => ({ value: l.id, label: l.number }))]}
+                ariaLabel={t('invMovements.form.lot')}
+              />
+            </Field>
+          )}
+          {itemSerials.length > 0 && (
+            <Field label={t('invMovements.form.serial')}>
+              <Select
+                id="im-serial"
+                value={moveDraft.serialId}
+                onChange={(value) => setMoveDraft({ ...moveDraft, serialId: value })}
+                options={[{ value: '', label: t('invMovements.form.optional') }, ...itemSerials.map((x) => ({ value: x.id, label: x.number }))]}
+                ariaLabel={t('invMovements.form.serial')}
+              />
+            </Field>
+          )}
           <Field label={t('invMovements.form.description')}>
             <input id="im-desc" className="field" value={moveDraft.description} onChange={(e) => setMoveDraft({ ...moveDraft, description: e.target.value })} />
           </Field>
@@ -756,7 +801,7 @@ export function InventoryMovements() {
             <input id="im-tqty" className="field" type="number" min="1" value={transferDraft.qty} onChange={(e) => setTransferDraft({ ...transferDraft, qty: e.target.value })} />
           </Field>
           <Field label={t('invMovements.form.date')}>
-            <input id="im-tdate" className="field" type="date" value={transferDraft.effectiveDate} onChange={(e) => setTransferDraft({ ...transferDraft, effectiveDate: e.target.value })} />
+            <DateField draft id="im-tdate" value={transferDraft.effectiveDate || null} onChange={(iso) => setTransferDraft({ ...transferDraft, effectiveDate: iso ?? '' })} />
           </Field>
           <Field label={t('invMovements.form.description')}>
             <input id="im-tdesc" className="field" value={transferDraft.description} onChange={(e) => setTransferDraft({ ...transferDraft, description: e.target.value })} />

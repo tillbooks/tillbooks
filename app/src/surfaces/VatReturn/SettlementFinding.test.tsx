@@ -61,6 +61,49 @@ describe('the settlement feed finding', () => {
     expect(parseSettlementFinding(ENGINE)?.testExcluded).toEqual({ events: 2, vatMinor: 324 });
   });
 
+  it('A43: a source read in two ways is one icon per finding, its days and sum in words', () => {
+    const readings = ['waiting', 'both_booked', 'something_new'].map((what) => ({ system: 'kurswerk', processor: 'zahlfix', what, readings: ['producer'], from: '2026-08-02', to: '2026-08-20', days: 2, events: 2, amountMinor: 16215 }));
+    const finding = parseSettlementFinding({ ...ENGINE, readings });
+    expect(finding?.readings.map((r) => r.what)).toEqual(['waiting', 'both_booked']);
+    expect(parseSettlementFinding(ENGINE)?.readings).toEqual([]);
+    render(
+      <I18nProvider initialLocale="de-CH">
+        <SettlementFinding finding={finding!} currency="CHF" />
+      </I18nProvider>,
+    );
+    expect(screen.getByLabelText(/^kurswerk · zahlfix: 2 Ereignisse über .*162\.15 vom .*08\.2026 bis .*08\.2026 warten/)).toBeInTheDocument();
+    expect(screen.getAllByLabelText(/^kurswerk · zahlfix: /).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('A43 2b: a sale with the number of an own invoice is one icon per finding, in words', () => {
+    const invoiceSales = ['waits', 'booked_beside', 'payment_numbered', 'own_as_payment', 'payment_unplaced', 'payment_elsewhere', 'unknown_number', 'rest', 'left_out', 'something_new'].map((what) => ({ system: 'kurswerk', processor: 'zahlfix', what, from: '2026-08-02', to: '2026-08-20', events: 2, amountMinor: 16215, list: [] }));
+    const finding = parseSettlementFinding({ ...ENGINE, invoiceSales });
+    expect(finding?.invoiceSales.map((r) => r.what)).toEqual(['waits', 'booked_beside', 'payment_numbered', 'own_as_payment', 'payment_unplaced', 'payment_elsewhere', 'unknown_number', 'rest', 'left_out']);
+    expect(parseSettlementFinding(ENGINE)?.invoiceSales).toEqual([]);
+    render(
+      <I18nProvider initialLocale="de-CH">
+        <SettlementFinding finding={finding!} currency="CHF" />
+      </I18nProvider>,
+    );
+    expect(screen.getAllByLabelText(/^kurswerk · zahlfix: /).length).toBeGreaterThanOrEqual(6);
+    expect(screen.getByLabelText(/2 Verkäufe über .*162\.15 .* tragen die Nummer einer Rechnung von dir, und niemand/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/vat\.feed\./)).toBeNull();
+  });
+
+  it('A43 2c: two sources that show the same money are one icon per finding, both named', () => {
+    const sourcePairs = ['waits', 'unstated', 'booked_beside', 'booked_unplaced', 'own_as_payment', 'payment_unplaced', 'payment_elsewhere', 'no_sale', 'no_refund', 'something_new'].map((what) => ({ system: 'kurswerk', processor: 'zahlfix', what, others: [{ system: 'ladenblick', processor: 'kasse' }], from: '2026-08-02', to: '2026-08-20', events: 2, amountMinor: 16215, vatMinor: 1215, list: [] }));
+    const finding = parseSettlementFinding({ ...ENGINE, sourcePairs });
+    expect(finding?.sourcePairs.map((r) => [r.what, r.others])).toEqual(['waits', 'unstated', 'booked_beside', 'booked_unplaced', 'own_as_payment', 'payment_unplaced', 'payment_elsewhere', 'no_sale', 'no_refund'].map((w) => [w, 'ladenblick · kasse']));
+    expect(parseSettlementFinding(ENGINE)?.sourcePairs).toEqual([]);
+    render(
+      <I18nProvider initialLocale="de-CH">
+        <SettlementFinding finding={finding!} currency="CHF" />
+      </I18nProvider>,
+    );
+    expect(screen.getAllByLabelText(/ladenblick · kasse/)).toHaveLength(9);
+    expect(screen.queryByLabelText(/vat\.feed\.|\{/)).toBeNull();
+  });
+
   it('A42: counts the events ignored in the Umsatz review as their VAT magnitude, and shows them as one icon', () => {
     const withIgnored = { ...ENGINE, ignored: { sale: { events: 1, vatMinor: 405 }, refund: { events: 1, vatMinor: -162 }, input: { events: 0, vatMinor: 0 } } };
     const finding = parseSettlementFinding(withIgnored);

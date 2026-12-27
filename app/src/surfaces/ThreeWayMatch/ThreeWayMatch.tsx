@@ -24,10 +24,12 @@ import { useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
+import { billHref, purchaseOrderHref } from '../../lib/addresses';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
 import { EmptyState, NoWorkspaceState } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
 import { DetailDrawer } from '../../components/DetailDrawer';
@@ -50,8 +52,6 @@ interface Exception {
   ageDays: number;
 }
 
-const chf = (rappen: number) => (rappen / 100).toLocaleString('de-CH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
 /** `embedded`: a tab of the Einkauf page, which carries the title and the help (UI pass 25.11.2026). */
 export function ThreeWayMatch({ embedded = false }: { embedded?: boolean } = {}) {
   const t = useT();
@@ -62,12 +62,11 @@ export function ThreeWayMatch({ embedded = false }: { embedded?: boolean } = {})
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [names, setNames] = useState<Record<string, string>>({});
   const [search, setSearch] = useState('');
-  const shown = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return needle === ''
-      ? exceptions
-      : exceptions.filter((r) => `${names[r.supplierId] ?? r.supplierId} ${r.billNumber ?? ''} ${r.poNumber ?? ''}`.toLowerCase().includes(needle));
-  }, [exceptions, search, names]);
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback(
+    (r: Exception) => `${names[r.supplierId] ?? ''} ${r.billNumber ?? ''} ${r.poNumber ?? ''}`.toLowerCase().includes(needle),
+    [needle, names],
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Err | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -97,62 +96,74 @@ export function ThreeWayMatch({ embedded = false }: { embedded?: boolean } = {})
     void load();
   }, [load]);
 
-  const supplierName = (row: Exception) => names[row.supplierId] ?? row.supplierId;
+  const supplierName = useCallback((row: Exception) => names[row.supplierId] ?? t('states.nameMissing'), [names, t]);
 
-  const columns: DataTableColumn<Exception>[] = [
-    { key: 'supplier', header: t('procurement.match.col.supplier'), render: supplierName },
-    {
-      key: 'bill',
-      header: t('procurement.match.colBill'),
-      render: (r) => (
-        <span className="twm-ref">
-          {r.billNumber ?? ''}
-          <IconButton
-            icon="open"
-            name={t('procurement.match.openBill')}
-            context={r.billNumber ?? t('procurement.match.bill')}
-            small
-            onClick={(e) => {
-              e.stopPropagation();
-              navigate(`/bills?bill=${encodeURIComponent(r.billId)}`);
-            }}
-          />
-        </span>
-      ),
-    },
-    {
-      key: 'po',
-      header: t('procurement.match.colPo'),
-      render: (r) =>
-        r.poId === null ? (
-          ''
-        ) : (
+  const columns = useMemo<TableColumn<Exception>[]>(
+    () => [
+      { key: 'supplier', name: true, header: t('procurement.match.col.supplier'), value: supplierName },
+      {
+        key: 'bill',
+        header: t('procurement.match.colBill'),
+        value: (r) => r.billNumber,
+        render: (r) => (
           <span className="twm-ref">
-            {r.poNumber ?? ''}
+            {r.billNumber ?? ''}
             <IconButton
               icon="open"
-              name={t('procurement.match.openPo')}
-              context={r.poNumber ?? t('procurement.match.po')}
+              name={t('procurement.match.openBill')}
+              context={r.billNumber ?? t('procurement.match.bill')}
               small
               onClick={(e) => {
                 e.stopPropagation();
-                navigate(`/purchasing?po=${encodeURIComponent(r.poId ?? '')}`);
+                navigate(billHref(r.billId));
               }}
             />
           </span>
         ),
-    },
-    {
-      key: 'status',
-      header: t('procurement.match.col.status'),
-      render: (r) => <Status kind={MATCH_STATUS_KIND[r.status] ?? 'neutral'} label={t(`procurement.match.status.${r.status}`)} />,
-    },
-    { key: 'atRisk', header: t('procurement.match.col.atRisk'), numeric: true, render: (r) => chf(r.amountAtRiskRappen) },
-    { key: 'age', header: t('procurement.match.col.age'), numeric: true, render: (r) => r.ageDays },
-  ];
+      },
+      {
+        key: 'po',
+        header: t('procurement.match.colPo'),
+        value: (r) => r.poNumber,
+        render: (r) =>
+          r.poId === null ? (
+            ''
+          ) : (
+            <span className="twm-ref">
+              {r.poNumber ?? ''}
+              <IconButton
+                icon="open"
+                name={t('procurement.match.openPo')}
+                context={r.poNumber ?? t('procurement.match.po')}
+                small
+                onClick={(e) => {
+                  e.stopPropagation();
+                  navigate(purchaseOrderHref(r.poId ?? ''));
+                }}
+              />
+            </span>
+          ),
+      },
+      {
+        key: 'status',
+        header: t('procurement.match.col.status'),
+        kind: 'status',
+        value: (r) => t(`procurement.match.status.${r.status}`),
+        render: (r) => <Status kind={MATCH_STATUS_KIND[r.status] ?? 'neutral'} label={t(`procurement.match.status.${r.status}`)} />,
+      },
+      // The amount at risk is in the book currency, Rappen.
+      { key: 'atRisk', header: t('procurement.match.col.atRisk'), kind: 'amount', value: (r) => ({ minor: r.amountAtRiskRappen, currency: 'CHF' }) },
+      { key: 'age', header: t('procurement.match.col.age'), kind: 'number', value: (r) => r.ageDays },
+    ],
+    [t, navigate, supplierName],
+  );
+  const list = useTableList<Exception>({ id: 'match-exceptions', columns, rows: exceptions, rowKey: (r) => r.billId, loads: 'all', keep });
 
   if (workspaceId === null) return <NoWorkspaceState body={t('procurement.match.noWorkspace')} />;
 
+  const noneForSearch = (
+    <EmptyState title={t('procurement.match.emptyTitle')} filtered={{ onClear: () => setSearch(''), clearLabel: t('procurement.match.clearSearch') }} />
+  );
   const selectedRow = exceptions.find((e) => e.billId === selected) ?? null;
   const closeDetail = () => {
     setSelected(null);
@@ -161,7 +172,7 @@ export function ThreeWayMatch({ embedded = false }: { embedded?: boolean } = {})
 
   return (
     <div className="twm-surface">
-      {embedded ? null : <SurfaceHeader title={t('procurement.match.exceptions')} help={<SurfaceHelp surface="ThreeWayMatch" />} count={shown.length} />}
+      {embedded ? null : <SurfaceHeader title={t('procurement.match.exceptions')} help={<SurfaceHelp surface="ThreeWayMatch" />} {...list.count} actions={<TableGear />} />}
 
       <FilterBar
         searchValue={search}
@@ -171,9 +182,7 @@ export function ThreeWayMatch({ embedded = false }: { embedded?: boolean } = {})
       />
 
       <DataTable
-        columns={columns}
-        rows={shown}
-        rowKey={(r) => r.billId}
+        list={list}
         caption={t('procurement.match.exceptions')}
         loading={loading}
         error={error ?? undefined}
@@ -182,18 +191,17 @@ export function ThreeWayMatch({ embedded = false }: { embedded?: boolean } = {})
         onRowClick={(r) => setSelected(r.billId)}
         rowLabel={supplierName}
         isRowCurrent={(r) => r.billId === selected}
-        emptyState={
-          search.trim() !== '' ? (
-            <EmptyState title={t('procurement.match.emptyTitle')} filtered={{ onClear: () => setSearch(''), clearLabel: t('procurement.match.clearSearch') }} />
-          ) : (
-            <EmptyState title={t('procurement.match.emptyTitle')} hint={t('procurement.match.emptyHint')} action={{ label: t('procurement.match.toBills'), to: '/bills' }} />
-          )
-        }
+        emptyState={search.trim() !== '' ? noneForSearch : (
+          <EmptyState title={t('procurement.match.emptyTitle')} hint={t('procurement.match.emptyHint')} action={{ label: t('procurement.match.toBills'), to: '/bills' }} />
+        )}
+        noMatch={search.trim() !== '' && list.view.activeCount === 0 ? noneForSearch : undefined}
       />
 
       {selectedRow !== null && (
         <DetailDrawer
           open
+          // Seven figures and words per line: they do not fit the 480px of a record's fields.
+          width="wide"
           onClose={closeDetail}
           title={supplierName(selectedRow)}
           closeLabel={t('procurement.match.close')}

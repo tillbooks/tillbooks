@@ -29,6 +29,7 @@ export const PAYMENT_INTENT = {
   record: 'post_payment',
   allocate: 'allocate_payment',
   reverse: 'reverse_payment',
+  release: 'release_allocation',
 } as const;
 
 /** One allocation as the wire takes it. */
@@ -40,10 +41,20 @@ export interface AllocationRequest {
   writeOffMinor?: number;
   /** US-A14.13: the Bankspesen the payer's bank deducted. */
   feeMinor?: number;
+  /** D342: our own bank's charge beside a supplier bill. */
+  bankChargeMinor?: number;
   /** D249 per-call overrides of a write-off's VAT correction, each with its audited reason. */
   writeOffVat?: 'none';
   writeOffNetAccountId?: string;
   writeOffReason?: string;
+}
+
+/** What stood on the screen as open: the engine books only while it still is (`open_amount_changed`). */
+export interface SeenOpen {
+  documentId: string;
+  seenOpenMinor: number;
+  /** What stood there as received and not assigned for the customer. */
+  seenUnassignedMinor?: number;
 }
 
 export interface RecordPaymentFields {
@@ -60,8 +71,19 @@ export interface RecordPaymentFields {
   onAccountMinor?: number;
   /** US-A14.11: `guthaben` or `anzahlung`; absent means the engine's default (`guthaben`). */
   onAccountKind?: 'guthaben' | 'anzahlung';
+  seenOpen?: readonly SeenOpen[];
+  /** The rate the person typed for a payment in another currency than the book's; absent: the engine's own rate of the day. */
+  fxRate?: string;
+  /** Pay a bill that is on hold all the same (D172): the engine keeps who, when and which hold. */
+  overrideHold?: true;
+  /** Why, where the company asks for a reason (`bills.hold_reason = typed`). */
+  overrideHoldReason?: string;
   /** Minted once per allocator session, so a double submit converges on one payment (§4 rule 6). */
   idempotencyKey: string;
+  /** US-A14.29: why it is right although it looks typed twice. Asked by the engine, never sent unasked. */
+  duplicateReason?: string;
+  /** The earlier payments that stood on screen when it was typed; with another one the engine refuses. */
+  duplicateReasonFor?: readonly string[];
 }
 
 /** Drop the keys the engine treats as absent, so an empty field is never sent as `null`. */
@@ -88,6 +110,9 @@ export function recordPaymentRequest(fields: RecordPaymentFields): Record<string
       counterpartyKind: fields.counterpartyKind,
       counterpartyId: fields.counterpartyId,
       reference: fields.reference,
+      fxRate: fields.fxRate,
+      overrideHold: fields.overrideHold,
+      overrideHoldReason: fields.overrideHoldReason,
       idempotencyKey: fields.idempotencyKey,
     }),
     // Deliberately outside `compact`: 0 is a legitimate amount to send and must not be dropped.
@@ -95,6 +120,9 @@ export function recordPaymentRequest(fields: RecordPaymentFields): Record<string
     allocations: fields.allocations,
     ...(fields.onAccountMinor === undefined ? {} : { onAccountMinor: fields.onAccountMinor }),
     ...(fields.onAccountKind === undefined ? {} : { onAccountKind: fields.onAccountKind }),
+    ...(fields.duplicateReason === undefined ? {} : { duplicateReason: fields.duplicateReason }),
+    ...(fields.duplicateReasonFor === undefined ? {} : { duplicateReasonFor: fields.duplicateReasonFor }),
+    ...(fields.seenOpen === undefined ? {} : { seenOpen: fields.seenOpen }),
     intent: PAYMENT_INTENT.record,
   };
 }
@@ -104,12 +132,14 @@ export function allocatePaymentRequest(fields: {
   workspaceId: string;
   paymentId: string;
   allocations: AllocationRequest[];
+  seenOpen?: readonly SeenOpen[];
   idempotencyKey: string;
 }): Record<string, unknown> {
   return {
     workspaceId: fields.workspaceId,
     paymentId: fields.paymentId,
     allocations: fields.allocations,
+    ...(fields.seenOpen === undefined ? {} : { seenOpen: fields.seenOpen }),
     idempotencyKey: fields.idempotencyKey,
     intent: PAYMENT_INTENT.allocate,
   };
@@ -141,7 +171,10 @@ export function reversePaymentRequest(fields: {
  * builders that attach one is the clearest statement of which calls move money.
  */
 export function previewPaymentRequest(
-  fields: Omit<RecordPaymentFields, 'idempotencyKey'>,
+  fields: Omit<RecordPaymentFields, 'idempotencyKey'> & {
+    /** Only for an assignment: the parked payment it is about, which is never its own duplicate. */
+    paymentId?: string;
+  },
 ): Record<string, unknown> {
   return {
     ...compact({
@@ -153,10 +186,15 @@ export function previewPaymentRequest(
       counterpartyKind: fields.counterpartyKind,
       counterpartyId: fields.counterpartyId,
       reference: fields.reference,
+      fxRate: fields.fxRate,
+      overrideHold: fields.overrideHold,
+      overrideHoldReason: fields.overrideHoldReason,
+      paymentId: fields.paymentId,
     }),
     amountMinor: fields.amountMinor,
     allocations: fields.allocations,
     ...(fields.onAccountMinor === undefined ? {} : { onAccountMinor: fields.onAccountMinor }),
     ...(fields.onAccountKind === undefined ? {} : { onAccountKind: fields.onAccountKind }),
+    ...(fields.seenOpen === undefined ? {} : { seenOpen: fields.seenOpen }),
   };
 }

@@ -9,7 +9,8 @@ import type { WorkspaceContext } from '../../context.js';
 import { listRegisters } from '../registers.js';
 import type { CashRegister } from '../registers.js';
 import { cashSetting } from '../settings.js';
-import { movementDays, postedBalanceAt, previousDay } from './day.js';
+import { cashBalanceAt } from '../book/balance.js';
+import { movementDays, previousDay } from './day.js';
 import { latestDayEvent } from './state.js';
 import { standingCountsBetween } from './standing.js';
 
@@ -47,7 +48,7 @@ export function evaluateCashCheck(ctx: WorkspaceContext, key: CashCheckKey, peri
       for (const r of registers) {
         const days = [previousDay(from), ...movementDays(ctx, r.ledgerAccountId, from, to)];
         for (const d of days) {
-          const bal = postedBalanceAt(ctx, r.ledgerAccountId, d);
+          const bal = cashBalanceAt(ctx, r, d);
           if (bal < 0) negative.push({ registerId: r.id, day: d, balanceMinor: bal });
         }
       }

@@ -1,0 +1,86 @@
+{
+  "surfaces/Bills/BillPanel.tsx#BillBooking:aria-table:1": {
+    "what": "the booking of one bill",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one bill"
+  },
+  "surfaces/Bills/BillParts.tsx#BillPartsTable:aria-table:1": {
+    "what": "the days one bill is due in parts",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the parts of one bill in the order they are due"
+  },
+  "surfaces/Bills/Bills.tsx#Bills:datatable:1": {
+    "what": "Kreditoren, Rechnungen",
+    "role": "main",
+    "todo": "move",
+    "loads": "cut:1000, `truncated`, no total",
+    "why": "list_vendor_bills: the saved view, the tabs and `payables.columns` stay, the FilterBar facets the heads cover go"
+  },
+  "surfaces/Bills/BillsIO.tsx#BillsImport:table:1": {
+    "what": "the lines of a bill import",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a preview of a file: the lines of a CSV import that are left out, in the file's own order"
+  },
+  "surfaces/Bills/KreditorenReports.tsx#Aging:datatable:1": {
+    "what": "Fälligkeit per supplier",
+    "role": "report",
+    "todo": "done",
+    "loads": "all",
+    "why": "a report with a total: the total follows the filter"
+  },
+  "surfaces/Bills/KreditorenReports.tsx#Spend:datatable:1": {
+    "what": "Ausgaben per supplier",
+    "role": "report",
+    "todo": "done",
+    "loads": "all",
+    "why": "a report with a total: the total follows the filter"
+  },
+  "surfaces/Bills/KreditorenReports.tsx#Statement:datatable:1": {
+    "what": "account statement of one supplier",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a running balance reads in date order only"
+  },
+  "surfaces/Bills/KreditorenReports.tsx#Vorsteuer:datatable:1": {
+    "what": "Vorsteuer per code",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a proof whose total must match the MWST form"
+  },
+  "surfaces/Bills/Prepayments.tsx#Prepayments:datatable:1": {
+    "what": "Anzahlungen",
+    "role": "main",
+    "todo": "done",
+    "loads": "cut:1000, silent",
+    "why": "list_supplier_prepayments: cutAt(rows, 1000)"
+  },
+  "surfaces/Bills/VendorCredits.tsx#CreditForm:rows:1": {
+    "what": "the further amounts of a credit note being entered",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "input rows in the order they are typed"
+  },
+  "surfaces/Bills/VendorCredits.tsx#VendorCredits:datatable:1": {
+    "what": "Gutschriften",
+    "role": "main",
+    "todo": "done",
+    "loads": "cut:1000, silent",
+    "why": "list_vendor_credits: cutAt(rows, 1000)"
+  },
+  "surfaces/Bills/BillsSide.tsx#bills.list.caption:seen": {
+    "what": "the bills beside an open one",
+    "role": "main",
+    "todo": "move",
+    "loads": "all",
+    "why": "the narrow form of the bills: draws `list.rows`, so it follows the same filter"
+  }
+}

@@ -17,13 +17,17 @@
  * `read_master_data`. Without `manage_settings` the list is read-only, the actions hidden, and one line says
  * which right is missing. Counterparty notes a reader without `read_sales` may not see are counted, never
  * shown. Archiving answers in a status line with Rückgängig, which sets the note again on its id.
+ *
+ * ARCHIVED NOTES STAY IN REACH (the owner's pick of 24.12.2026): one folded line under the list, opened there, each with
+ * Wiederherstellen. Nothing stands there while nothing is archived.
  */
 import { Field } from '../../components/Field';
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 
 import { useI18n } from '../../i18n';
 import { formatDate } from '../../i18n';
 import { useWorkspaceId } from '../../app/workspace';
+import { bookDayOf } from '../../lib/bookDay';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCan } from '../../lib/capabilities';
@@ -32,11 +36,16 @@ import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, 
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { DetailDrawer } from '../../components/DetailDrawer';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import type { Hint } from '../../components/HintsChip';
 import { Select } from '../../components/Select';
+import { ChevronDownGlyph, ChevronRightGlyph, VOCABULARY } from '../../components/icons';
+import { OffButton } from '../OpenItems/OffButton';
 import { ActionFeedback } from '../../components/ActionFeedback';
 import './Hausbuch.css';
+
+const RestoreGlyph = VOCABULARY.restore.glyph;
 
 /** The engine's scope kinds (§H-ENUM mirror of `NOTE_SCOPE_KINDS` in `src/core/hausbuch/notes.ts`). */
 export const SCOPE_KINDS = ['workspace', 'account', 'counterparty', 'topic'] as const;
@@ -61,6 +70,9 @@ export function groupNotes(notes: readonly HausbuchNote[]): { kind: ScopeKind; n
   return SCOPE_KINDS.map((kind) => ({ kind, notes: notes.filter((n) => n.scope.kind === kind) })).filter((g) => g.notes.length > 0);
 }
 
+const noteKey = (note: HausbuchNote): string => note.id;
+const NO_NOTES: readonly HausbuchNote[] = [];
+
 let keySeq = 0;
 const newKey = () => `hausbuch-${Date.now().toString(36)}-${(keySeq += 1)}`;
 
@@ -73,7 +85,7 @@ function scopeText(t: (key: string, params?: Record<string, string | number>) =>
 export function Hausbuch() {
   const workspaceId = useWorkspaceId();
   if (workspaceId === null) return <NoWorkspaceState />;
-  return <HausbuchPage workspaceId={workspaceId} />;
+  return <HausbuchPage key={workspaceId} workspaceId={workspaceId} />;
 }
 
 export function HausbuchPage({ workspaceId }: { workspaceId: string }) {
@@ -86,18 +98,22 @@ export function HausbuchPage({ workspaceId }: { workspaceId: string }) {
   const [withheld, setWithheld] = useState(0);
   const [loadError, setLoadError] = useState<Err | null>(null);
   const [editing, setEditing] = useState<HausbuchNote | 'new' | null>(null);
-  const [archived, setArchived] = useState<HausbuchNote | null>(null);
+  const [resting, setResting] = useState<HausbuchNote[]>([]);
+  /** What the last archive or restore did, with its way back. */
+  const [moved, setMoved] = useState<{ note: HausbuchNote; to: 'archived' | 'active' } | null>(null);
+  const [moving, setMoving] = useState<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = useState<Err | null>(null);
 
   const load = useCallback(async () => {
-    const { body } = await client.call('hausbuch_notes', { workspaceId, status: 'active' });
+    const { body } = await client.call('hausbuch_notes', { workspaceId, status: 'all' });
     if (isErr(body)) {
       setLoadError(body);
       return;
     }
     setLoadError(null);
     const answer = body as unknown as { notes: HausbuchNote[]; withheld?: number };
-    setNotes(answer.notes);
+    setNotes(answer.notes.filter((n) => n.status === 'active'));
+    setResting(answer.notes.filter((n) => n.status === 'archived'));
     setWithheld(answer.withheld ?? 0);
   }, [client, workspaceId]);
 
@@ -105,44 +121,55 @@ export function HausbuchPage({ workspaceId }: { workspaceId: string }) {
     if (canRead) void load();
   }, [load, canRead]);
 
-  const who = (actor: string): string => {
-    if (actor === 'agent') return t('hausbuch.actor.agent');
-    if (actor === 'studio') return t('hausbuch.actor.studio');
-    return names.resolve(actor).label;
-  };
-
-  async function archive(note: HausbuchNote) {
+  /** Archive a note, or set an archived one again on its id with the text and scope it had. */
+  async function move(note: HausbuchNote, to: 'archived' | 'active') {
+    if (moving.has(note.id)) return;
+    setMoving((now) => new Set(now).add(note.id));
     setActionError(null);
-    const { body } = await client.call('hausbuch_note_archive', { workspaceId, id: note.id, idempotencyKey: newKey() });
-    if (isErr(body)) {
-      setActionError(body);
-      return;
-    }
-    setArchived(note);
-    void load();
-  }
-
-  async function undoArchive(note: HausbuchNote) {
-    setActionError(null);
+    setMoved(null);
     const scope = note.scope.ref === null ? { kind: note.scope.kind } : { kind: note.scope.kind, ref: note.scope.ref };
-    const { body } = await client.call('hausbuch_note_set', { workspaceId, id: note.id, text: note.text, scope, idempotencyKey: newKey() });
-    if (isErr(body)) {
-      setActionError(body);
-      return;
-    }
-    setArchived(null);
-    void load();
+    const { body } = await (to === 'archived'
+      ? client.call('hausbuch_note_archive', { workspaceId, id: note.id, idempotencyKey: newKey() })
+      : client.call('hausbuch_note_set', { workspaceId, id: note.id, text: note.text, scope, idempotencyKey: newKey() }));
+    setMoving((now) => new Set([...now].filter((id) => id !== note.id)));
+    if (isErr(body)) setActionError(body);
+    else setMoved({ note, to });
+    await load();
   }
 
-  const noteColumns: DataTableColumn<HausbuchNote>[] = [
-    { key: 'note', header: t('hausbuch.col.note'), rowHeader: true, render: (note) => note.text },
-    { key: 'scope', header: t('hausbuch.col.scope'), render: (note) => scopeText(t, note) },
-    {
-      key: 'changed',
-      header: t('hausbuch.col.changed'),
-      render: (note) => t('hausbuch.changedBy', { who: who(note.updatedBy), date: formatDate(note.updatedAt) }),
-    },
-  ];
+  // D311: the shared list, one table with a group per kind. «Geändert» sorts and filters by its day.
+  const noteColumns = useMemo<TableColumn<HausbuchNote>[]>(() => {
+    const who = (actor: string): string => {
+      if (actor === 'agent') return t('hausbuch.actor.agent');
+      if (actor === 'studio') return t('hausbuch.actor.studio');
+      return names.resolve(actor).label;
+    };
+    return [
+      { key: 'note', header: t('hausbuch.col.note'), name: true, fill: true, value: (note) => note.text },
+      { key: 'scope', header: t('hausbuch.col.scope'), kind: 'category', value: (note) => scopeText(t, note) },
+      {
+        key: 'changed',
+        header: t('hausbuch.col.changed'),
+        kind: 'date',
+        value: (note) => bookDayOf(note.updatedAt),
+        render: (note) => t('hausbuch.changedBy', { who: who(note.updatedBy), date: formatDate(note.updatedAt) }),
+      },
+    ];
+  }, [t, names]);
+  const group = useCallback(
+    (rows: readonly HausbuchNote[]) =>
+      groupNotes(rows).map((g) => ({
+        key: g.kind,
+        header: (
+          <h3 className="hausbuch-group-title">
+            {t(`hausbuch.group.${g.kind}`)} <span className="hausbuch-count t-num">{g.notes.length}</span>
+          </h3>
+        ),
+        rows: g.notes,
+      })),
+    [t],
+  );
+  const list = useTableList<HausbuchNote>({ id: 'hausbuch-notes', columns: noteColumns, rows: notes ?? NO_NOTES, rowKey: noteKey, loads: 'all', group });
 
   // D187 (Hinweise A): the read-only line and the withheld count fold into the header chip.
   const hints: Hint[] = [];
@@ -163,11 +190,18 @@ export function HausbuchPage({ workspaceId }: { workspaceId: string }) {
     <SurfaceHeader
       title={t('hausbuch.title')}
       titleId="hausbuch-title"
-      subtitle={t('hausbuch.subtitle')}
+      about="houseBook"
       help={<SurfaceHelp surface="Hausbuch" />}
-      count={notes !== null ? notes.length : undefined}
+      {...(notes !== null ? list.count : {})}
       hints={hints}
-      actions={notes !== null && notes.length > 0 ? addButton : null}
+      actions={
+        notes !== null && notes.length > 0 ? (
+          <>
+            <TableGear />
+            {addButton}
+          </>
+        ) : null
+      }
     />
   );
 
@@ -182,9 +216,9 @@ export function HausbuchPage({ workspaceId }: { workspaceId: string }) {
     body = (
       <>
         {loadError !== null && <ErrorBanner context="read" error={loadError} onRetry={() => void load()} />}
-        {archived !== null && (
-          <ActionFeedback tone="success" message={t('hausbuch.archived', { text: archived.text })}>
-            <button type="button" className="btn btn--secondary btn--sm" onClick={() => void undoArchive(archived)}>
+        {moved !== null && (
+          <ActionFeedback tone="success" message={moved.to === 'archived' ? t('hausbuch.archived', { text: moved.note.text }) : t('hausbuch.restored')}>
+            <button type="button" className="btn btn--secondary btn--sm" onClick={() => void move(moved.note, moved.to === 'archived' ? 'active' : 'archived')}>
               {t('hausbuch.undo')}
             </button>
           </ActionFeedback>
@@ -205,32 +239,24 @@ export function HausbuchPage({ workspaceId }: { workspaceId: string }) {
             <h2 id="hausbuch-notes-title" className="hausbuch-section-title">
               {t('hausbuch.notes')}
             </h2>
-            {groupNotes(notes).map((group) => (
-              <div key={group.kind} className="hausbuch-group" data-kind={group.kind}>
-                <h3 className="hausbuch-group-title">
-                  {t(`hausbuch.group.${group.kind}`)} <span className="hausbuch-count t-num">{group.notes.length}</span>
-                </h3>
-                <DataTable<HausbuchNote>
-                  columns={noteColumns}
-                  rows={group.notes}
-                  rowKey={(note) => note.id}
-                  caption={t(`hausbuch.group.${group.kind}`)}
-                  onRowClick={canWrite ? (note) => setEditing(note) : undefined}
-                  rowLabel={(note) => note.text}
-                  rowActions={
-                    canWrite
-                      ? (note) => [
-                          { key: 'edit', label: t('hausbuch.edit'), onSelect: () => setEditing(note) },
-                          { key: 'archive', label: t('hausbuch.archive'), onSelect: () => void archive(note) },
-                        ]
-                      : undefined
-                  }
-                  rowActionsLabel={(note) => t('hausbuch.more', { text: note.text })}
-                />
-              </div>
-            ))}
+            <DataTable
+              list={list}
+              caption={t('hausbuch.notes')}
+              onRowClick={canWrite ? (note) => setEditing(note) : undefined}
+              rowLabel={(note) => note.text}
+              rowActions={
+                canWrite
+                  ? (note) => [
+                      { key: 'edit', label: t('hausbuch.edit'), onSelect: () => setEditing(note) },
+                      { key: 'archive', label: t('hausbuch.archive'), onSelect: () => void move(note, 'archived') },
+                    ]
+                  : undefined
+              }
+              rowActionsLabel={(note) => t('hausbuch.more', { text: note.text })}
+            />
           </section>
         )}
+        <Archived notes={resting} canWrite={canWrite} moving={moving} onRestore={(note) => void move(note, 'active')} />
         <BriefPreview workspaceId={workspaceId} />
       </>
     );
@@ -247,12 +273,46 @@ export function HausbuchPage({ workspaceId }: { workspaceId: string }) {
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
-            setArchived(null);
+            setMoved(null);
             void load();
           }}
         />
       )}
     </section>
+  );
+}
+
+/** The archived notes: one folded line, opened in place. */
+function Archived({ notes, canWrite, moving, onRestore }: { notes: readonly HausbuchNote[]; canWrite: boolean; moving: ReadonlySet<string>; onRestore: (note: HausbuchNote) => void }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  if (notes.length === 0) return null;
+  return (
+    <div className="hausbuch-archived">
+      <button type="button" className="hausbuch-fold" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? <ChevronDownGlyph size={16} /> : <ChevronRightGlyph size={16} />}
+        <span className="t-num">{t('hausbuch.archivedCount', { count: notes.length })}</span>
+      </button>
+      {open && (
+        <ul aria-label={t('hausbuch.archivedList')}>
+          {notes.map((note) => (
+            <li key={note.id}>
+              <span>{note.text}</span>
+              <span>{scopeText(t, note)}</span>
+              <span className="t-num">{t('hausbuch.archivedOn', { date: formatDate(note.updatedAt) })}</span>
+              {canWrite ? (
+                <button type="button" className="btn btn--ghost btn--sm" disabled={moving.has(note.id)} aria-label={t('hausbuch.restoreOf', { text: note.text })} onClick={() => onRestore(note)}>
+                  <RestoreGlyph size={16} />
+                  {t('hausbuch.restore')}
+                </button>
+              ) : (
+                <OffButton label={t('hausbuch.restore')} reason={t('hausbuch.noRight')} lock />
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

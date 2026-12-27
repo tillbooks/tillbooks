@@ -80,7 +80,9 @@
       "prepared": "{identity}: vorbereitet, produktiv ab {date}",
       "selectorLabel": "Plan",
       "abandon": "Übernahme abbrechen",
-      "abandonConfirm": "Die Übernahme abbrechen? Der Testmandant, den diese Bücher angelegt haben, wird endgültig gelöscht, solange er ein Test ist (nur dieser); ging er produktiv, sind es deine Bücher und er bleibt. Belege bereits übernommener Schritte bleiben erhalten."
+      "abandonConfirm": "Die Übernahme abbrechen? Der Testmandant, den diese Bücher angelegt haben, wird endgültig gelöscht, solange er ein Test ist (nur dieser); ging er produktiv, sind es deine Bücher und er bleibt. Belege bereits übernommener Schritte bleiben erhalten.",
+      "stopped": "{identity}: abgebrochen",
+      "startNew": "Neue Übernahme"
     },
     "source": {
       "adapter": "Format",
@@ -119,6 +121,9 @@
     "diverged": {
       "title": "Die Prüfung nach der Übernahme weicht vom Probelauf ab",
       "reverse": "Schritt rückgängig machen",
+      "reverseLocked": "Der Monat der Eröffnung ist gesperrt. Öffne ihn im Abschluss und versuche es nochmals.",
+      "reverseSealed": "Der Tag der Eröffnung ist abgerechnet oder abgeschlossen und bleibt, wie er ist. Korrigiere mit einer eigenen Buchung an einem offenen Tag.",
+      "reverseOtherYear": "Die Eröffnung wurde von Hand in einem anderen Geschäftsjahr storniert. Storniere zuerst dieses Storno.",
       "reverseError": "Das Rückgängigmachen ist nicht durchgegangen. Der Schritt steht noch auf Abweichung.",
       "restoreHint": "Der zweite Weg zurück: eine Sicherung wiederherstellen, im Bereich",
       "restoreLink": "Daten & Sicherung"
@@ -151,6 +156,7 @@
       "unlinkedOnly": "Diese Kopie zeigt nicht mehr auf den Testmandanten des Originals; das Original behält ihn.",
       "alreadyGone": "Der Testmandant war schon gelöscht; dieser Plan zeigt nicht mehr darauf.",
       "more": "Mehr",
+      "leftOpen": "Nicht als eingereicht markiert: {periods}. Hol es unter MWST nach.",
       "wentLive": "Dieser Arbeitsbereich sind jetzt deine echten Bücher.",
       "err": {
         "checkNotClean": "Die Eröffnungsprüfung ist noch nicht sauber. Kläre jede Kontrolle, bevor du produktiv gehst.",
@@ -385,6 +391,13 @@
       "rowRefused": "{number}: {reason}",
       "panelHint": "Jede Zeile wurde vorher zugeordnet; der Import bucht nichts Eigenes.",
       "cancelConfirm": "Diesen übernommenen Posten stornieren? Die Eröffnungsbilanz wird per Gegenbuchung korrigiert."
+    },
+    "stopped": {
+      "title": "Abgebrochene Übernahmen",
+      "source": "Quellsystem",
+      "date": "Stichtag",
+      "unknown": "Keines angegeben",
+      "open": "Abgebrochene Übernahme ansehen"
     }
   },
   "implProject": {
@@ -473,6 +486,10 @@
       "empty": "Noch keine Einführung geplant",
       "hidden": "Kein Zugriff auf dieses Mandat",
       "daysToCutover": "{n} Tage bis zum Stichtag"
+    },
+    "vatMethod": {
+      "effektiv": "Effektiv",
+      "saldo": "Saldosteuersatz"
     }
   },
   "check": {

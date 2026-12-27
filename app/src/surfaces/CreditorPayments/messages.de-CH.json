@@ -3,6 +3,40 @@
     "creditorPayments": "Kreditorenzahlungen"
   },
   "pay": {
+    "noBill": {
+      "title": "Zahlung ohne Rechnung",
+      "close": "Schliessen",
+      "book": "Zur Zahlung buchen",
+      "payee": "Empfänger",
+      "choosePayee": "Empfänger wählen",
+      "purpose": "Zweck",
+      "account": "Gegenkonto",
+      "amount": "Betrag",
+      "currency": "Währung",
+      "date": "Datum",
+      "due": "Zahlbar am",
+      "reference": "Referenz oder Mitteilung",
+      "needsApproval": "Der Betrag braucht die Freigabe einer zweiten Person.",
+      "draft": "Als Entwurf ablegen",
+      "chooseAccount": "Konto wählen",
+      "missing": "Fehlt noch: {field}"
+    },
+    "papers": {
+      "title": "Unterlagen vor der Zahlung",
+      "ask": "Unterlage verlangen",
+      "askDo": "Verlangen",
+      "name": "Bezeichnung, z. B. Versicherungsnachweis",
+      "missing": "Fehlt",
+      "there": "Vorhanden",
+      "until": "Vorhanden, gültig bis {date}",
+      "expired": "Abgelaufen am {date}",
+      "arrived": "Erhalten eintragen",
+      "arrivedDo": "Festhalten",
+      "validUntil": "Gültig bis",
+      "drop": "Nicht mehr verlangen",
+      "cancel": "Abbrechen",
+      "changeUntil": "Gültigkeit ändern"
+    },
     "title": "Zahlungen an Kreditoren",
     "error": {
       "permission_denied": "Du hast keine Berechtigung, Zahlungsläufe zu sehen.",
@@ -16,7 +50,7 @@
       "mixed_currency": "Ein Lauf hat eine Währung. Wähl Rechnungen in einer Währung.",
       "bill_on_hold": "Eine gewählte Rechnung ist gesperrt. Gib sie frei oder nimm das Häkchen weg.",
       "direct_debit_supplier": "Dieser Lieferant zieht per Lastschrift ein. Die Rechnung gehört in keinen Lauf.",
-      "vendor_on_hold": "Für diesen Lieferanten gilt eine Zahlungssperre.",
+      "vendor_on_hold": "Zahlungssperre: {vendor}. Nimm die Rechnung aus dem Lauf.",
       "iban_change_pending": "Die IBAN des Lieferanten wurde geändert und wartet auf deine Bestätigung.",
       "iban_unconfirmed": "Die IBAN des Lieferanten ist noch nicht bestätigt.",
       "invalid_amount": "Der Betrag muss über 0 und höchstens der offene Betrag sein.",
@@ -26,6 +60,7 @@
       "not_in_batch": "Diese Rechnung ist nicht in diesem Lauf.",
       "debtor_agent_unknown": "Das Belastungskonto ist kein Schweizer oder Liechtensteiner Konto. Wähl ein anderes.",
       "invalid_scor_reference": "Die RF-Referenz einer Rechnung ist ungültig. Korrigiere sie auf der Rechnung.",
+      "nothing_to_transfer": "Die offenen Gutschriften decken alle gewählten Rechnungen. Es gibt nichts zu überweisen.",
       "text_outside_charset": "Ein Name oder eine Mitteilung enthält Zeichen, die die Bank nicht annimmt.",
       "person_only": "Eine IBAN bestätigt nur eine Person.",
       "nothing_to_confirm": "Diese IBAN ist schon bestätigt.",
@@ -33,19 +68,34 @@
       "needs_release": "Dieser Lauf braucht die Freigabe einer zweiten Person, bevor die Datei entsteht.",
       "release_by_creator": "Wer den Lauf erstellt hat, gibt ihn nicht selbst frei. Eine zweite Person gibt frei.",
       "already_released": "Dieser Lauf ist schon freigegeben.",
-      "skonto_window_closed": "Die Skonto-Frist ist am {until} abgelaufen. Zahl den vollen Betrag, oder nenn unten den Grund, wenn der Lieferant den Skonto trotzdem gewährt."
+      "skonto_window_closed": "Die Skonto-Frist ist am {until} abgelaufen. Zahl den vollen Betrag, oder nenn unten den Grund, wenn der Lieferant den Skonto trotzdem gewährt.",
+      "credits_do_not_cover": "Die Gutschriften decken nicht mehr alle gewählten Rechnungen. Es wurde nichts verrechnet.",
+      "preview_stale": "Seit der Anzeige hat sich etwas geändert. Es wurde nichts geschrieben, die Beträge sind neu gelesen.",
+      "run_without_transfer": "Dieser Lauf hat nichts überwiesen. Hebe die Verrechnung auf, um die Rechnungen zu zahlen.",
+      "already_sent": "Das Avis ist schon als verschickt markiert.",
+      "period_locked": "Der Monat ist gesperrt. Es wurde nichts geändert."
     },
     "empty": {
       "title": "Nichts zu bezahlen.",
       "hint": "Es gibt aktuell keine offenen Kreditorenrechnungen.",
-      "toBills": "Zu den Kreditorenrechnungen"
+      "toBills": "Zu den Kreditorenrechnungen",
+      "inRun": "Die offenen Rechnungen stehen schon in einem Zahlungslauf."
     },
     "selectBills": "Rechnungen auswählen",
     "selectOne": "{vendor} auswählen",
     "suggest": {
       "one": "Vorschlag: 1 Zahlung fällig bis {date}, {total}.",
       "other": "Vorschlag: {n} Zahlungen fällig bis {date}, {total}.",
-      "take": "Fällige auswählen"
+      "take": "Fällige auswählen",
+      "left": "Nicht im Vorschlag:",
+      "cause": {
+        "filtered": "Von einem Spaltenfilter ausgeblendet",
+        "other_currency": "Andere Währung",
+        "not_approved": "Wartet auf Freigabe",
+        "approval_rejected": "Freigabe abgelehnt",
+        "draft": "Entwurf, nicht gebucht",
+        "undated": "Ohne Fälligkeitsdatum"
+      }
     },
     "column": {
       "vendor": "Lieferant",
@@ -60,9 +110,11 @@
     "status": {
       "alreadyBatched": "Bereits in einem Zahlungslauf",
       "draft": "Entwurf",
-      "generated": "Generiert",
+      "generated": "Noch nicht bezahlt",
       "paid": "Bezahlt",
-      "discarded": "Verworfen"
+      "discarded": "Verworfen",
+      "set_off": "Verrechnet",
+      "taken_back": "Aufgehoben"
     },
     "needsCreditorIban": "IBAN des Lieferanten fehlt",
     "addCreditorIban": "IBAN hinterlegen",
@@ -101,8 +153,10 @@
     "generate": "pain.001 generieren",
     "generating": "Wird generiert…",
     "needsCapability": "Erfordert die Berechtigung Zahlungen",
-    "valid": "Datei ist gültig",
-    "summary": "{n} Zahlungen, {total}, Ausführung {date}.",
+    "summary": {
+      "one": "1 Zahlung, {total}, Ausführung {date}",
+      "other": "{n} Zahlungen, {total}, Ausführung {date}"
+    },
     "download": "Datei herunterladen",
     "transmitNote": {
       "manual": "Diese Datei wird nicht automatisch übermittelt: lade sie selbst in dein E-Banking hoch.",
@@ -118,10 +172,21 @@
     },
     "valueDate": "Valutadatum",
     "cancel": "Abbrechen",
-    "newBatch": "Neuer Zahlungslauf",
-    "paidOn": "Bezahlt am {date}.",
+    "paidOn": "Bezahlt am {date}",
     "toBillsLink": "Zu den Kreditorenrechnungen",
     "pickAccountInCurrency": "Konto in {currency} wählen",
+    "saved": {
+      "label": "Auswahl",
+      "none": "Keine",
+      "mine": "Meine",
+      "shared": "Geteilt",
+      "save": "Auswahl speichern",
+      "saveContext": "Filter und Suche",
+      "name": "Name der Auswahl",
+      "saveAction": "Speichern",
+      "cancel": "Abbrechen",
+      "delete": "Auswahl löschen"
+    },
     "filter": {
       "search": "Zahlungen suchen",
       "due": "Fällig",
@@ -160,7 +225,10 @@
       "newIban": "neue IBAN",
       "partial": "Teilzahlung",
       "release": "Lauf freigeben",
-      "skonto": "Skonto {amount}"
+      "skonto": "Skonto {amount}",
+      "discardRun": "Lauf verwerfen",
+      "more": "Mehr zum Lauf vom {date}",
+      "file": "Zahlungsdatei herunterladen"
     },
     "discard": {
       "title": "Zahlungslauf verwerfen?",
@@ -176,6 +244,10 @@
       "plan": "Zahlungsplanung"
     },
     "plan": {
+      "account": "Konto",
+      "allAccounts": "Alle Konten",
+      "needsFloor": "Gib den Mindestbestand als Betrag ein.",
+      "needsOneAccount": "Zahlungen gehen von einem Konto aus. Wähle eines.",
       "denied": "Du hast keine Berechtigung, die Liquiditätsplanung zu sehen.",
       "empty": {
         "noBank": "Kein Bankkonto in dieser Währung.",
@@ -187,7 +259,9 @@
       "horizonDays": "{days} Tage",
       "propose": "Vorschlag berechnen",
       "proposing": "Wird berechnet…",
-      "excluded": "{n} Posten sind nicht eingerechnet: {reasons}.",
+      "excluded": "{n} nicht eingerechnet",
+      "vatNoPeriod": "MWST ohne Periode: {amount} abgezogen",
+      "vatOpenIn": "MWST {periods}: {amount} abgezogen",
       "resultTitle": "Zahlungsvorschlag",
       "skontoCaptured": "Skonto möglich",
       "lateInterest": "Verzugszins",
@@ -218,12 +292,12 @@
       "draft": "Zahlungsläufe entwerfen",
       "drafting": "Wird entworfen…",
       "repropose": "Neu berechnen",
-      "draftedNote": "Diese Zahlungsläufe sind Entwürfe. Nichts ist bezahlt oder übermittelt.",
       "batchLine": "{n} Zahlungen, {total}, Ausführung {date}",
       "generate": "pain.001 erzeugen",
       "notDraftedTitle": "Nicht in einen Zahlungslauf übernommen:",
       "notDrafted": {
-        "skonto_needs_reduced_amount": "Skonto möglich: {amount} bis {date}; TILL kann den Abzug noch nicht verbuchen.",
+        "skonto_refused": "Skonto von {amount} (bis {date}) kann TILL hier nicht abziehen.",
+        "skonto_needs_reduced_amount": "Skonto möglich: {amount} bis {date}. Neu berechnen.",
         "needs_creditor_iban": "IBAN des Lieferanten fehlt",
         "needs_qrr_reference": "QR-Referenz fehlt",
         "invalid_reference": "Referenz passt nicht zur IBAN",
@@ -239,10 +313,11 @@
         "iban_change_pending": "Neue IBAN wartet auf Bestätigung",
         "iban_unconfirmed": "IBAN noch nicht bestätigt",
         "text_too_long": "Name oder Mitteilung zu lang für die Bank",
+        "covered_by_credit": "Durch Gutschriften gedeckt",
         "text_outside_charset": "Zeichen, die die Bank nicht annimmt",
         "invalid_creditor_address": "Adresse des Lieferanten ungültig"
       },
-      "inputsTitle": "Was die Planung zusätzlich braucht",
+      "inputsTitle": "Geplante Zahlungen und Skonto",
       "skontoTitle": "Skontobedingungen",
       "noSkonto": "Noch keine Skontobedingung erfasst. TILL nimmt nie einen Skonto an, den du nicht erfasst hast.",
       "skontoNone": "Kein Skonto",
@@ -250,7 +325,6 @@
       "skontoUntil": "{rate} % bis {date}",
       "addSkonto": "Skonto erfassen",
       "flowsTitle": "Geplante Zahlungen",
-      "noFlows": "Noch keine geplante Zahlung, zum Beispiel Miete oder Löhne.",
       "recurrence": {
         "once": "einmalig am {date}",
         "monthly": "monatlich ab {date}",
@@ -277,6 +351,9 @@
       "skontoScopeBill": "Nur diese Rechnung",
       "skontoRate": "Skonto in %",
       "skontoDays": "Innert Tagen ab Rechnungsdatum",
+      "secondRate": "Zweite Stufe in %",
+      "secondDays": "Zweite Stufe innert Tagen",
+      "secondUntil": "Zweite Stufe bis",
       "skontoUntilLabel": "Zahlung eingegangen bis",
       "flowDialogTitle": "Geplante Zahlung erfassen",
       "flowLabel": "Bezeichnung",
@@ -296,7 +373,7 @@
         "reason": "Warum"
       },
       "reason": {
-        "skonto_captured": "Skonto möglich: {skonto}, letzter Tag; TILL kann den Abzug noch nicht verbuchen",
+        "skonto_captured": "Skonto möglich: {skonto}",
         "on_time_latest": "Letzter Tag vor Fälligkeit",
         "skonto_forgone_floor": "Skonto ausgelassen: der Mindestbestand reicht nicht",
         "skonto_forgone_search_limit": "Skonto ausgelassen: Suche vorzeitig beendet",
@@ -304,7 +381,7 @@
         "deferred_floor": "Nicht im Zeitraum bezahlbar, Verzugszins mindestens {interest}",
         "not_due_in_horizon": "Erst nach dem Zeitraum fällig",
         "already_overdue": "Bereits überfällig: am ersten möglichen Tag bezahlt, Verzugszins {interest}",
-        "skonto_remainder": "Offener Skonto-Rest: TILL kann ihn noch nicht ausbuchen. Wird nicht bezahlt.",
+        "skonto_remainder": "Offener Skonto-Rest: wird nicht bezahlt.",
         "late_floor_one": "1 Tag zu spät wegen Mindestbestand, Verzugszins {interest}"
       },
       "chart": {
@@ -340,9 +417,8 @@
         "vat": "MWST"
       },
       "conservative": {
-        "title": "Vorsichtshalber abgezogen",
         "vat_unattributed": "MWST nicht periodengenau zuordenbar: {amount}, vorsichtshalber am {date} abgezogen.",
-        "vat_input_not_settled": "Vorsteuer nicht abgerechnet ({period}): {amount} vorsichtshalber am {date} abgezogen. Schliesse die MWST-Periode ab (Abrechnung buchen), dann entfällt der Betrag.",
+        "vat_input_not_settled": "MWST {period} ist überfällig und am {date} abgezogen. Hast du sie schon bezahlt, buche die Abrechnung dieser Periode.",
         "vat_return_refused": "MWST {period}: Die Abrechnung kann TILL noch nicht berechnen. Die gebuchte Steuer von {amount} ist vorsichtshalber am {date} abgezogen."
       },
       "floorBreach": {
@@ -365,27 +441,48 @@
       },
       "uploadBy": "Lade die Datei spätestens am {date} hoch, sonst kommt die Zahlung zu spät an.",
       "excludedReason": {
-        "other_currency": "andere Währung",
-        "no_due_date": "ohne Fälligkeit",
-        "overdue_beyond_history": "länger überfällig als je zuvor",
-        "overdue_no_history": "überfällig ohne Zahlungsgeschichte",
+        "other_currency": "Andere Währung",
+        "no_due_date": "Ohne Fälligkeit",
+        "overdue_beyond_history": "Länger überfällig als je zuvor",
+        "overdue_no_history": "Überfällig ohne Zahlungsgeschichte",
         "credit_balance": "Gutschriften",
         "customer_credit": "Kundenguthaben",
-        "skonto_remainder": "offene Skonto-Reste",
-        "run_item_missing": "unlesbare Zahlungslauf-Posten",
+        "skonto_remainder": "Offene Skonto-Reste",
+        "run_item_missing": "Unlesbare Zahlungslauf-Posten",
         "vat_not_configured": "MWST nicht eingerichtet",
         "vat_period_not_started": "MWST einer noch nicht begonnenen Periode (nur Serienrechnungen gezählt)",
-        "vat_period_overdue": "überfällige MWST-Periode",
+        "vat_period_overdue": "Überfällige MWST-Periode",
         "vat_unattributed": "MWST auf dem Konto, die keiner Periode zugeordnet werden kann",
         "vat_due_beyond_horizon": "MWST einer Periode, die erst nach dem Zeitraum fällig wird",
         "unsupported": "MWST-Abrechnung, die TILL noch nicht berechnen kann (vereinnahmte Entgelte)",
-        "vat_period_filed_payment_unknown": "eingereichte MWST-Periode, deren Zahlung TILL nicht sieht (Saldosteuersatz)",
-        "other_account": "auf einem anderen Konto",
-        "other": "anderer Grund"
+        "vat_period_filed_payment_unknown": "Eingereichte MWST-Periode, deren Zahlung TILL nicht sieht (Saldosteuersatz)",
+        "planned_purchase_late": "Geplante Anschaffung, ihr Tag ist vorbei",
+        "tax_code_unreadable": "Geplante Anschaffung, ihr MWST-Code gilt nicht mehr",
+        "other_account": "Auf einem anderen Konto",
+        "serie_refused": "Serie, die so keine Rechnung erstellt (z.B. ohne MWST-Code)",
+        "serie_paused_unpaid": "Serie, die wegen einer unbezahlten Rechnung pausiert",
+        "other": "Anderer Grund"
+      },
+      "skontoCause": {
+        "period_locked": "Skonto von {amount} nicht buchbar: Der Monat der Zahlung ist gesperrt.",
+        "needs_fx_rate": "Skonto von {amount} nicht buchbar: Der Wechselkurs fehlt oder ist zu alt.",
+        "needs_account": "Skonto von {amount} nicht buchbar: Ein Konto dafür fehlt oder ist archiviert.",
+        "archived_tax_code": "Skonto von {amount} nicht buchbar: Der Steuercode der Rechnung ist ausgeschaltet.",
+        "missing_cost_centre": "Skonto von {amount} nicht buchbar: Eine Zeile der Buchung braucht eine Kostenstelle und hat keine.",
+        "over_credit": "Skonto von {amount} nicht buchbar: Mit den Gutschriften zusammen wäre er mehr als die Rechnung.",
+        "vat_filed": "Skonto von {amount} nicht buchbar: Die MWST für den Monat der Zahlung ist schon eingereicht."
       }
     },
     "partFor": "Betrag für {vendor}",
     "partInvalid": "Betrag zwischen 0.01 und dem offenen Betrag",
+    "openCredits": "Offene Gutschriften: {list}",
+    "openCredit": "{vendor}, {ref} vom {date}, {amount}",
+    "openCreditNoRef": "{vendor}, vom {date}, {amount}",
+    "setOff": {
+      "done": "Verrechnete Gutschriften: {list}",
+      "noSkonto": "Skonto nicht abgezogen: {list}",
+      "prepayments": "Offene Anzahlungen: {list}"
+    },
     "movedHint": "Nächster Bankwerktag: {date}",
     "conversion": {
       "confirm": "Bank rechnet in {currency} um: trotzdem erstellen"
@@ -453,12 +550,50 @@
       "copy": "Avis kopieren",
       "copied": "Kopiert"
     },
-    "dateFor": "Ausführungsdatum für {vendor}"
+    "dateFor": "Ausführungsdatum für {vendor}",
+    "partDue": "Nur der fällige Teil",
+    "credits": {
+      "title": "Gutschriften",
+      "transfer": "Zu überweisen",
+      "on": "{credit} an {bill}",
+      "noNumber": "Gutschrift ohne Nummer",
+      "billNoNumber": "Rechnung ohne Nummer",
+      "left": "{credit}, noch offen"
+    },
+    "settled": {
+      "act": "Verrechnen",
+      "working": "Wird verrechnet…",
+      "done": "{bills} mit {credits} verrechnet.",
+      "bill": "1 Rechnung",
+      "bills": "{n} Rechnungen",
+      "credit": "1 Gutschrift",
+      "credits": "{n} Gutschriften",
+      "undo": "Verrechnung aufheben",
+      "undone": "Verrechnung aufgehoben.",
+      "on": "{credit} vom {date}"
+    },
+    "steps": {
+      "file": "Datei",
+      "advice": "Avis",
+      "paid": "Bezahlt",
+      "settled": "Verrechnet",
+      "label": "Schritte"
+    },
+    "advice": {
+      "sent": "Als verschickt markieren",
+      "reopen": "Avis wieder öffnen",
+      "reopened": "Avis wieder offen.",
+      "toldOne": "1 Lieferant informiert.",
+      "toldMany": "{n} Lieferanten informiert.",
+      "openOne": "Avis offen: 1 Lieferant",
+      "openMany": "Avis offen: {n} Lieferanten",
+      "toldBy": "Verschickt am {date}, {who}"
+    }
   },
   "help": {
     "CreditorPayments": {
       "title": "Zahlungen an Kreditoren",
-      "body": "Hier wählst du offene Lieferantenrechnungen aus und erzeugst daraus eine Zahlungsdatei, die dein E-Banking einliest. TILL überweist selbst nichts: Du lädst die Datei herunter und gibst sie bei deiner Bank frei. Erst wenn die Bank ausgeführt hat, markierst du den Lauf hier als bezahlt; erst damit gelten die Rechnungen als beglichen.",
+      "body": "Hier wählst du offene Lieferantenrechnungen aus und erzeugst daraus eine Zahlungsdatei, die dein E-Banking einliest. TILL überweist selbst nichts: Du lädst die Datei herunter und gibst sie bei deiner Bank frei. Erst wenn die Bank ausgeführt hat, markierst du den Lauf hier als bezahlt; erst damit gelten die Rechnungen als beglichen.\n\nEinen Filter, den du oft brauchst, speicherst du unter einem Namen. Wählst du ihn wieder, sind die passenden Rechnungen angekreuzt. Von einer Rechnung in Teilen schlägt der Lauf den fälligen Teil vor.",
       "concepts": [],
       "docsPath": "swiss/qr-bill"
     }

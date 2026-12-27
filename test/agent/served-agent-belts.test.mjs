@@ -40,7 +40,7 @@ test('a served agent member: its automation rule lands disabled and its custom f
       workspaceId,
       name: `Regel ${key}`,
       trigger: { event: 'contact.created' },
-      action: { tool: 'contacts_tag', inputTemplate: { contactId: 'x', segments: ['a'] } },
+      action: { tool: 'contacts_tag', inputTemplate: { contactId: 'x', segments: [key] } },
       enabled: true,
       idempotencyKey: `rule-${key}`,
     });

@@ -19,6 +19,7 @@ import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { err, ok } from '../result.js';
 import { getFileContent, uploadFile } from '../files/files.js';
+import { isCalendarDate } from '../instance/dates.js';
 import { dataClassDef, DATA_CLASS_IDS, isDataClass } from './dataClasses.js';
 import { sourceAdapterDef, detectAdapterFromHeaders, SOURCE_ADAPTERS, SOURCE_ADAPTER_IDS } from './adapters/registry.js';
 import { detectClassFromHeaders } from './classSignatures.js';
@@ -27,7 +28,7 @@ import type { SourceEncoding } from './adapters/parse.js';
 import { unzip, type ZipMember } from './adapters/zip.js';
 import { hasPreMigrationBackup } from './seams.js';
 import { isCutoverPending } from './stichtag.js';
-import { deleteOwnedTestmandant, owningPlan } from './testmandant.js';
+import { deleteOwnedTestmandant, owningPlan, sayingShadowLeft, type ShadowOfDeleted } from './testmandant.js';
 import { unlinkPlanTestmandant } from './trialReset.js';
 import { applySavedView } from '../customization/views.js';
 import { listVatPeriods } from '../vat/index.js';
@@ -598,6 +599,8 @@ export function createPlan(
 
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey as string, 'migration_create_plan');
   if (replayed !== undefined) return replayed;
+  // The openings of the plan are booked on this day, so it has to exist.
+  if (!isCalendarDate(input.cutoverDate)) return err('invalid_input', { field: 'cutoverDate' });
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey as string, 'migration_create_plan', () => {
     const id = ctx.ids.next('migplan');
@@ -982,7 +985,7 @@ export function abandonPlan(
   if (plan.status === 'closed') return err('plan_closed', { planId: plan.id });
 
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey as string, 'migration_abandon_plan');
-  if (replayed !== undefined) return replayed;
+  if (replayed !== undefined) return sayingShadowLeft(ctx.store, ctx.actor, replayed);
 
   // US-G09.4, the rule the description, the contract and G09 state: once ANY step has committed to
   // live books, abandoning requires `commit_migration`, not only `manage_import`. The registry boundary
@@ -994,16 +997,15 @@ export function abandonPlan(
     if (!cap.ok) return cap;
   }
 
-  return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey as string, 'migration_abandon_plan', () => {
+  const answer = ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey as string, 'migration_abandon_plan', () => {
     const belegeRetained = loadSourceFiles(ctx, plan.id).map((f) => f.file_id as string);
-    let testmandantDiscarded = false;
+    let shadowOf: ShadowOfDeleted | undefined;
     if (plan.testmandant_workspace_id !== null) {
       const ownership = owningPlan(ctx, plan);
       if (ownership === 'owner') {
         // Only a sandbox is deleted; a Testmandant that became real books (`live`) stays linked.
         if (testmandantKindOf(ctx, plan.testmandant_workspace_id) === 'sandbox') {
-          deleteOwnedTestmandant(ctx, plan, 'abandon');
-          testmandantDiscarded = true;
+          shadowOf = deleteOwnedTestmandant(ctx, plan, 'abandon');
         }
       } else {
         // Not this plan's (a copy) or already gone: drop only this plan's own link.
@@ -1013,8 +1015,9 @@ export function abandonPlan(
     ctx.store.db
       .prepare("UPDATE migration_plan SET status = 'abandoned', closed_at = ? WHERE id = ? AND workspace_id = ?")
       .run(ctx.clock.now(), plan.id, ctx.workspaceId);
-    return ok({ ok: true, testmandantDiscarded, belegeRetained });
+    return ok({ ok: true, testmandantDiscarded: shadowOf !== undefined, belegeRetained, ...(shadowOf === undefined ? {} : { shadowOf }) });
   });
+  return sayingShadowLeft(ctx.store, ctx.actor, answer);
 }
 
 /** The kind of a (sibling) workspace, or undefined when it does not exist. */

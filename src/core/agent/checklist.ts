@@ -1,8 +1,9 @@
 /**
  * A26 US-A26.4, `monthEndChecklist`: aggregate the existing read models into a close checklist. It
  * WRITES NOTHING (readOnlyHint): every item is a count plus its drill-down ids, and the human (or
- * Treuhänder) acts on it. It composes A02 (drafts), A16 (`listOpenItems`) and A07 (`computeVatReturn`)
- * rather than recomputing any of them. The A22 FX line reads the revaluation run row for the month end
+ * Treuhänder) acts on it. It composes A02 (drafts), A16 (`listOpenItems`), A17 (`openPayablesAsOf`), E02 (`claimsWaitingUpTo`) and A07
+ * (`computeVatReturn`) rather than recomputing any of them. Both open-item lines are judged AS OF the month
+ * end: an invoice or a bill paid after that day was still open on it, which is what 1100 and 2000 say too. The A22 FX line reads the revaluation run row for the month end
  * (D129 leg 2, N4): `ok` when the month's revaluation is posted and unreverted or when the books carry
  * no foreign-currency position at the month end, `attention` when positions exist and no run does
  * (the count is the positions, the note names a missing rate). Until 2026-09-10 the line said
@@ -13,8 +14,10 @@ import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { ok, err } from '../result.js';
 import { listOpenItems } from '../debtors/index.js';
-import { computeVatReturn } from '../vat/index.js';
-import { computeFxRevaluation } from '../fx/index.js';
+import { claimsWaitingUpTo } from '../hr/claimViews.js';
+import { openPayablesAsOf } from '../purchase/index.js';
+import { vatReturnFor } from '../vat/index.js';
+import { computeFxRevaluation, isBooked, leftByRun, revaluationRunOf, type FxPosition, type FxUnvaluedPosition } from '../fx/index.js';
 
 export interface MonthEndChecklistInput {
   period?: unknown;
@@ -42,28 +45,39 @@ function monthRange(period: string): { start: string; end: string } | null {
 
 /** The A22 line of the month-end checklist (see the module docblock). */
 function fxRevaluationItem(ctx: WorkspaceContext, periodEnd: string): ChecklistItem {
-  const run = ctx.store.db
-    .prepare('SELECT id, entry_id, storno_entry_id FROM fx_revaluation WHERE workspace_id = ? AND period_end = ?')
-    .get(ctx.workspaceId, periodEnd) as { id: string; entry_id: string | null; storno_entry_id: string | null } | undefined;
-  if (run !== undefined && run.entry_id !== null && run.storno_entry_id === null) {
-    return { kind: 'fx_revaluation', count: 0, drillIds: [run.entry_id], status: 'ok', note: `posted, run ${run.id}` };
+  const run = revaluationRunOf(ctx, periodEnd);
+  const booked = run === undefined || run.reversed_at !== null ? null : (run.entry_id ?? run.residual_entry_id);
+  // D330: an account nobody could value keeps the line open, before the booking and after it.
+  const naming = (left: readonly { accountNumber: string; reason: string }[]): string =>
+    left.length === 0 ? '' : `not valued: ${left.map((p) => `${p.accountNumber} (${p.reason})`).join(', ')}, decide with update_account {fxRevaluation}`;
+  if (run !== undefined && booked !== null) {
+    const left = leftByRun(ctx, run, periodEnd);
+    if (left.length === 0) return { kind: 'fx_revaluation', count: 0, drillIds: [booked], status: 'ok', note: `posted, run ${run.id}` };
+    return { kind: 'fx_revaluation', count: left.length, drillIds: [booked, ...left.map((p) => p.accountId)], status: 'attention', note: `posted, run ${run.id}; ${naming(left)}, then fx_revaluation_reverse and post again` };
   }
   const res = computeFxRevaluation(ctx, { periodEnd });
   if (!res.ok) {
     return { kind: 'fx_revaluation', count: 0, drillIds: [], status: 'not_available', note: `fx_revaluation refused: ${res.error ?? 'refused'}` };
   }
-  const positions = Array.isArray(res.positions) ? (res.positions as { accountId?: string }[]) : [];
+  const undecided = (res.unvaluedPositions as FxUnvaluedPosition[]).filter((p) => p.reason !== 'needs_rate');
+  const named = naming(undecided);
+  const positions = [...(res.positions as { accountId?: string }[]), ...(res.residuals as { accountId?: string }[]), ...undecided];
   const needsRate = Array.isArray(res.needsRate) ? (res.needsRate as unknown[]) : [];
   if (positions.length === 0 && needsRate.length === 0) {
     return { kind: 'fx_revaluation', count: 0, drillIds: [], status: 'ok', note: 'no foreign-currency position at the month end' };
   }
+  // Every value stands as it is, or the company leaves its gains out (US-A22.11): there is nothing to book.
+  const booksNothing = positions.length > 0 && undecided.length === 0 && needsRate.length === 0 && (res.residuals as unknown[]).length === 0 && !(res.positions as FxPosition[]).some(isBooked);
+  if (booksNothing) return { kind: 'fx_revaluation', count: 0, drillIds: positions.map((p) => p.accountId).filter((id): id is string => typeof id === 'string'), status: 'ok', note: `nothing to book at ${periodEnd}: no difference, or only gains the company leaves out` };
+  const again = `post_fx_revaluation {periodEnd: ${periodEnd}, seen: the fingerprint of fx_revaluation}`;
+  const toBook = needsRate.length > 0 ? `${needsRate.length} position(s) without a rate; ${again} once the rates are on file` : positions.length > undecided.length ? `not posted; ${again}` : '';
   const drillIds = positions.map((p) => p.accountId).filter((id): id is string => typeof id === 'string');
   return {
     kind: 'fx_revaluation',
     count: positions.length + needsRate.length,
     drillIds,
     status: 'attention',
-    note: needsRate.length > 0 ? `${needsRate.length} position(s) without a rate; post_fx_revaluation {periodEnd: ${periodEnd}} once the rates are on file` : `not posted; post_fx_revaluation {periodEnd: ${periodEnd}}`,
+    note: [...(named === '' ? [] : [named]), ...(toBook === '' ? [] : [toBook])].join('; '),
   };
 }
 
@@ -79,7 +93,7 @@ export function monthEndChecklist(ctx: WorkspaceContext, input: MonthEndChecklis
     .prepare(
       `SELECT id FROM journal_entry
         WHERE workspace_id = ? AND status = 'draft' AND date <= ?
-        ORDER BY date DESC LIMIT 200`,
+        ORDER BY date DESC`,
     )
     .all(ctx.workspaceId, range.end) as { id: string }[];
   items.push({
@@ -102,23 +116,24 @@ export function monthEndChecklist(ctx: WorkspaceContext, input: MonthEndChecklis
     });
   }
 
-  // A17: open creditor bills (posted vendor bills) as of the period end.
-  const bills = ctx.store.db
-    .prepare(
-      `SELECT id FROM vendor_bill
-        WHERE workspace_id = ? AND status = 'posted' AND bill_date <= ?
-        ORDER BY bill_date DESC LIMIT 200`,
-    )
-    .all(ctx.workspaceId, range.end) as { id: string }[];
+  // A17: the supplier bills open as of the period end. Settlement decides, not the lifecycle status: a paid
+  // bill stays `posted`, and counting those put 50 on a month with 10 bills to pay.
+  const bills = openPayablesAsOf(ctx, range.end);
   items.push({
     kind: 'open_creditors',
-    count: bills.length,
-    drillIds: bills.map((b) => b.id),
-    status: bills.length > 0 ? 'attention' : 'ok',
+    count: bills.count,
+    drillIds: bills.ids,
+    status: bills.count > 0 ? 'attention' : 'ok',
   });
 
+  // E02: expense claims nobody approved yet, with a cost of this month or before.
+  const claims = claimsWaitingUpTo(ctx, range.end);
+  // The ids only for who may open a claim: a role that reads the books learns how many wait, not whose.
+  const opens = ctx.capabilities.assert('hr.manage').ok || ctx.capabilities.assert('spesen.approve').ok;
+  items.push({ kind: 'open_claims', count: claims.length, drillIds: opens ? claims : [], status: claims.length > 0 ? 'attention' : 'ok' });
+
   // A07: a MWST preview for the month (composed).
-  const vat = computeVatReturn(ctx, { periodStart: range.start, periodEnd: range.end } as never);
+  const vat = vatReturnFor(ctx, 'month_checklist', { periodStart: range.start, periodEnd: range.end });
   if (vat.ok) {
     const payableMinor = typeof vat.payableMinor === 'number' ? vat.payableMinor : 0;
     const creditMinor = typeof vat.creditMinor === 'number' ? vat.creditMinor : 0;
@@ -127,7 +142,7 @@ export function monthEndChecklist(ctx: WorkspaceContext, input: MonthEndChecklis
       count: 0,
       drillIds: [],
       status: 'ok',
-      note: `payableMinor=${payableMinor}, creditMinor=${creditMinor}`,
+      note: `payableMinor=${payableMinor}, creditMinor=${creditMinor}, basis=${String(vat.basis)}`,
     });
   }
 

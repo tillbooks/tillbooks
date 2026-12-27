@@ -20,26 +20,19 @@
   border-radius: var(--t-radius-md);
   background: var(--t-bg-elev);
 }
-.kasse-verkauf__lines,
-.kasse-verkauf__list {
+.kasse-verkauf__lines {
   width: 100%;
   border-collapse: collapse;
 }
-.kasse-verkauf__lines th,
-.kasse-verkauf__list th {
+.kasse-verkauf__lines th {
   text-align: left;
   font-weight: 500;
   color: var(--t-text-dim);
   padding: var(--t-space-1) var(--t-space-2);
 }
-.kasse-verkauf__lines td,
-.kasse-verkauf__list td {
+.kasse-verkauf__lines td {
   padding: var(--t-space-1) var(--t-space-2);
   border-top: 1px solid var(--t-border);
-}
-.kasse-verkauf__list .num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 .kasse-verkauf__pay {
   display: flex;

@@ -20,6 +20,8 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import { useT } from '../i18n';
+import { PageExplain, sayExplain } from './PageExplain';
+import type { PageExplainKey } from './pageExplains';
 import { IconButton } from './IconButton';
 import { Tooltip, TooltipPortalContext } from './Tooltip';
 import './SettingRow.css';
@@ -30,11 +32,22 @@ export interface SettingRowProps {
   /** What the setting does: the label's tooltip and the row's accessible description, never a visible line. */
   description?: ReactNode;
   /**
-   * The rare line that must be read BEFORE the click, so it stays visible under the label: a posture the
-   * control publishes (Sync), or a consequence that destroys something (Diagnostics). Never an explanation;
-   * that is `description`. Also the row's accessible description.
+   * An explanation the person may want BEFORE the click: what the control publishes (Sync). Behind the (?) beside the name,
+   * never a line on the page (S15). Also the row's accessible description, so a screen reader hears it with the control.
    */
-  note?: ReactNode;
+  explain?: PageExplainKey;
+  /**
+   * A short hint behind an «i» beside the name: it shows on hover and on keyboard focus (a tooltip, no click), as the
+   * owner picked for Einstellungen › Versionen (26.12.2026). Plain text. Also the row's accessible description.
+   */
+  info?: string;
+  /** On a phone the control stays at the right of the name instead of going under it (a switch, the same pick). */
+  inline?: boolean;
+  /**
+   * What the click costs and nothing asks about again: something is deleted, a deadline runs, the law asks for it. It always
+   * stays in view under the name, and it is part of the row's accessible description (`<labelId>-warning`).
+   */
+  warning?: ReactNode;
   /** The control: a Segmented, a Select, a switch, an input. Labelled by the row's name. */
   children: ReactNode;
   /**
@@ -64,13 +77,15 @@ export interface SettingRowProps {
   lead?: ReactNode;
 }
 
-export function SettingRow({ label, description, note, children, reset, changed, open = false, tools, mark, labelId, status, dataKey, lead }: SettingRowProps) {
+export function SettingRow({ label, description, explain, info, inline = false, warning, children, reset, changed, open = false, tools, mark, labelId, status, dataKey, lead }: SettingRowProps) {
   const t = useT();
   const autoId = useId();
   const nameId = labelId ?? `setting-${autoId}`;
   const descId = description === undefined ? undefined : `${nameId}-desc`;
-  const noteId = note === undefined ? undefined : `${nameId}-note`;
-  const describedBy = [descId, noteId].filter((x) => x !== undefined).join(' ') || undefined;
+  const noteId = explain === undefined ? undefined : `${nameId}-note`;
+  const warningId = warning === undefined ? undefined : `${nameId}-warning`;
+  const infoId = info === undefined ? undefined : `${nameId}-info`;
+  const describedBy = [descId, noteId, infoId, warningId].filter((x) => x !== undefined).join(' ') || undefined;
   const isChanged = changed ?? reset !== undefined;
   const name = (
     <span className="setting-row-label" id={nameId} tabIndex={description === undefined ? undefined : 0}>
@@ -87,6 +102,7 @@ export function SettingRow({ label, description, note, children, reset, changed,
         data-key={dataKey}
         data-changed={isChanged || undefined}
         data-open={open || undefined}
+        data-inline={inline || undefined}
       >
         <div className="setting-row-name">
           {lead !== undefined && <span className="setting-row-lead">{lead}</span>}
@@ -97,22 +113,33 @@ export function SettingRow({ label, description, note, children, reset, changed,
               {name}
             </Tooltip>
           )}
+          {explain !== undefined && (
+            <>
+              <PageExplain of={explain} help={{ label: t('help.surface', { title: typeof label === 'string' ? label : '' }), title: typeof label === 'string' ? label : '' }} />
+              <span id={noteId} className="visually-hidden">
+                {sayExplain(explain, t).said.join(' ')}
+              </span>
+            </>
+          )}
+          {info !== undefined && (
+            <IconButton id={infoId} icon="info" name={info} hint context="" className="setting-row-info" data-testid="setting-row-info" />
+          )}
           {(open || isChanged) && <span className={open ? 'setting-row-dot setting-row-dot--open' : 'setting-row-dot'} aria-hidden="true" />}
         </div>
         <div className="setting-row-control">
           {/* D214 rules: the reset and the history sit beside the control, never beside or over the label. */}
           <div className="setting-row-tools">
             {reset !== undefined && (
-              <IconButton icon="reset" small context={reset.defaultLabel === '' ? label : t('calm.settingResetContext', { value: reset.defaultLabel })} onClick={reset.onReset} />
+              <IconButton icon="reset" small name={t('calm.settingReset')} context={reset.defaultLabel === '' ? label : t('calm.settingResetContext', { value: reset.defaultLabel })} onClick={reset.onReset} />
             )}
             {tools}
           </div>
           {mark}
           {children}
         </div>
-        {note !== undefined && (
-          <p className="setting-row-note" id={noteId}>
-            {note}
+        {warning !== undefined && (
+          <p className="setting-row-warning" id={warningId}>
+            {warning}
           </p>
         )}
         {status !== undefined && <div className="setting-row-status">{status}</div>}
@@ -191,11 +218,19 @@ export function SettingColumns({ groups, layout }: { groups: readonly ColumnGrou
   const ref = useRef<HTMLDivElement | null>(null);
   const [one, setOne] = useState(false);
   const need = useRef(0);
+  // What the last check read once it was done. The effect runs after every render of the page (its groups are new
+  // nodes each time) and each new observer reports once more; all of those with the same reading are skipped.
+  const checked = useRef('');
   const two = mode === 'two_columns' && !one;
   useLayoutEffect(() => {
     const el = ref.current;
     if (el === null || mode !== 'two_columns') return undefined;
     const check = () => {
+      if (reading(el, one) === checked.current) return;
+      place();
+      checked.current = reading(el, one);
+    };
+    const place = () => {
       const width = el.clientWidth;
       if (one) {
         for (const row of el.querySelectorAll<HTMLElement>('.setting-row[data-stack]')) row.removeAttribute('data-stack');
@@ -224,7 +259,12 @@ export function SettingColumns({ groups, layout }: { groups: readonly ColumnGrou
           const inline = rows.filter((row) => !row.hasAttribute('data-stack') && row.closest(`.setting-col-slot[data-col="${col}"]`) !== null);
           const name = inline[0]?.querySelector<HTMLElement>('.setting-row-name') ?? null;
           if (name === null || name.getBoundingClientRect().width >= 11 * rem) break;
-          const widest = inline.reduce<HTMLElement | null>((best, row) => (best === null || controlWidth(row) > controlWidth(best) ? row : best), null);
+          let widest: HTMLElement | null = null;
+          let widestWidth = -1;
+          for (const row of inline) {
+            const w = controlWidth(row);
+            if (w > widestWidth) [widest, widestWidth] = [row, w];
+          }
           if (widest === null) break;
           stackGroup(groupOf(widest));
         }
@@ -259,8 +299,23 @@ export function SettingColumns({ groups, layout }: { groups: readonly ColumnGrou
 }
 
 /** A row's control (or a choice of it) narrower than its content. */
+// What a row opens or says under itself has its own layout: only the row's control counts.
 function squeezedRow(row: HTMLElement): boolean {
-  return [...row.querySelectorAll<HTMLElement>('.setting-row-control, .segmented-option, .select-value')].some((c) => c.scrollWidth > c.clientWidth + 1);
+  return [...row.querySelectorAll<HTMLElement>('.setting-row-control, .segmented-option, .select-value')].some((c) => c.closest('.setting-row-status') === null && c.scrollWidth > c.clientWidth + 1);
+}
+
+/**
+ * Everything the check decides from, as one string: the page's width, and per row its group, its words, what its name and its
+ * control take, whether the control is cut and whether the row is stacked. It only reads, so it costs one layout.
+ */
+function reading(el: HTMLElement, one: boolean): string {
+  const rows = [...el.querySelectorAll<HTMLElement>('.setting-row')].map((row) => {
+    const name = [...(row.querySelector('.setting-row-name')?.children ?? [])].reduce((w, x) => w + x.scrollWidth, 0);
+    const control = row.querySelector('.setting-row-control');
+    const group = row.closest('.setting-group')?.getAttribute('aria-labelledby');
+    return [row.closest('.setting-col-slot')?.getAttribute('data-col'), group, name, controlWidth(row), control?.querySelectorAll('*').length, control?.textContent, squeezedRow(row), row.hasAttribute('data-stack')].join('|');
+  });
+  return [one, el.clientWidth, ...rows].join('\n');
 }
 
 /** What a row's control needs: its visible parts side by side (the cell itself stretches to the track). */

@@ -51,12 +51,16 @@ test('B1: reordering two lines keeps each link on its own order line', () => {
   assert.equal(orderOf(w, id).salesOrder.status, 'invoiced');
 });
 
-test('B1: a line whose description changed drops its link; naming soLineId keeps it', () => {
+test('B1: a line in other words never keeps a link by guess; naming soLineId keeps it', () => {
   const w = book();
   const id = confirmedOrder(w, [A, B]);
   const [soA, soB] = orderOf(w, id).lines;
   const d1 = w.must('sales_order_invoice', { salesOrderId: id, idempotencyKey: w.key('i') });
-  w.must('update_document', { documentId: d1.invoiceId, patch: { lines: [{ ...A, description: 'Coaching' }, B] } });
+  // 22.12.2026: whether «Coaching» is the order line reworded or another one is the caller's to say (`id: null`: another one).
+  assert.equal(w.run('update_document', { documentId: d1.invoiceId, patch: { lines: [{ ...A, description: 'Coaching' }, B] } }).error, 'line_ids_needed');
+  assert.deepEqual(billed(w, id), [['Beratung A', 1000], ['Beratung B', 1000]]);
+  const told = w.must('update_document', { documentId: d1.invoiceId, patch: { lines: [{ ...A, id: null, description: 'Coaching' }, B] } });
+  assert.deepEqual(told.warnings, [{ code: 'order_released', soLineIds: [soA.id], count: 1 }]);
   assert.deepEqual(linksOf(w, d1.invoiceId), [['Beratung B', 'Beratung B', 1000]]);
   assert.deepEqual(billed(w, id), [['Beratung A', 0], ['Beratung B', 1000]]);
   // A line naming its order line keeps the link whatever its text says.
@@ -80,6 +84,7 @@ test('M1: a charge line whose VAT code is not one its goods give it needs the au
     const id = confirmedOrder(w, [{ description: 'Werkzeug', quantityMilli: 1000, unitPriceMinor: 30000, taxCode: 'UST81' }, FREIGHT]);
     const d1 = w.must('sales_order_invoice', { salesOrderId: id, idempotencyKey: w.key('i') });
     const lines = invoiceLines(w, d1.invoiceId).map((l) => ({
+      id: l.id,
       description: l.description,
       quantityMilli: l.quantity_milli,
       unitPriceMinor: l.unit_price_minor,
@@ -105,7 +110,8 @@ test('M1: a charge line whose VAT code is not one its goods give it needs the au
         .prepare("INSERT OR REPLACE INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'invoices.issue_without_tax_code', '\"allow\"', '2026-07-16T00:00:00.000Z', 'owner')")
         .run(w.workspaceId);
       const allowed = w.must('issue_invoice', { invoiceId: d1.invoiceId, overrideReason: 'Export, Versand separat', idempotencyKey: w.key('iss') });
-      assert.deepEqual(allowed.warnings?.map((x) => [x.code, x.positions]), [['uncoded_line_not_in_vat_return', [2]]]);
+      // (An issue also names what its paper lacks, A11 US-A11.7: this book has no MWST number and no addresses.)
+      assert.deepEqual(allowed.warnings.filter((x) => x.positions).map((x) => [x.code, x.positions]), [['uncoded_line_not_in_vat_return', [2]]]);
       continue;
     }
     w.must('issue_invoice', { invoiceId: d1.invoiceId, overrideReason: 'Export, Versand separat', idempotencyKey: w.key('iss') });
@@ -118,6 +124,7 @@ test('D270: an uncoded charge line leaves a way out: the goods code clears both 
   const d1 = w.must('sales_order_invoice', { salesOrderId: id, idempotencyKey: w.key('i') });
   const lines = (code) =>
     invoiceLines(w, d1.invoiceId).map((l) => ({
+      id: l.id,
       description: l.description,
       quantityMilli: l.quantity_milli,
       unitPriceMinor: l.unit_price_minor,
@@ -127,7 +134,7 @@ test('D270: an uncoded charge line leaves a way out: the goods code clears both 
   assert.equal(w.run('issue_invoice', { invoiceId: d1.invoiceId, idempotencyKey: w.key('iss') }).error, 'order_line_differs');
   w.must('update_document', { documentId: d1.invoiceId, patch: { lines: lines('UST81') } });
   const issued = w.must('issue_invoice', { invoiceId: d1.invoiceId, idempotencyKey: w.key('iss') });
-  assert.equal(issued.warnings, undefined);
+  assert.ok(!(issued.warnings ?? []).some((x) => x.code === 'uncoded_line_not_in_vat_return'));
 });
 
 test('M1: a charge line at its goods code issues without a reason', () => {
@@ -257,6 +264,7 @@ test('m2: the exemption is rounding on a charge only; a goods line or a charge p
     const id = twoRates(w);
     const d1 = w.must('sales_order_invoice', { salesOrderId: id, idempotencyKey: w.key('i') });
     const lines = invoiceLines(w, d1.invoiceId).map((l) => ({
+      id: l.id,
       description: l.description,
       quantityMilli: l.quantity_milli,
       taxCode: l.tax_code,
@@ -331,11 +339,16 @@ for (const setup of sendCases()) {
     assert.equal(r.error, 'send_outcome_unknown');
     assert.equal(r.transmitted, null);
     assert.equal(retry.sent.length, 0, 'never silently retried');
+    // Another key does not get past the doubt either: the paper is held, not only the key (27.12.2026).
+    assert.equal(retry.run(verb, { ...input, idempotencyKey: w.key('send') }).error, 'send_running');
+    assert.equal(retry.sent.length, 0);
     // A refusing transport sent nothing: its attempt is cleared and the same key may send once the fault clears.
-    const key2 = w.key('send');
-    assert.equal(relayed(w, 'refuse').run(verb, { ...input, idempotencyKey: key2 }).error, 'email_send_failed');
-    const ok = relayed(w);
-    assert.equal(ok.run(verb, { ...input, idempotencyKey: key2 }).ok, true);
+    const w2 = book();
+    const other = setup(w2);
+    const key2 = w2.key('send');
+    assert.equal(relayed(w2, 'refuse').run(verb, { ...other.input, idempotencyKey: key2 }).error, 'email_send_failed');
+    const ok = relayed(w2);
+    assert.equal(ok.run(verb, { ...other.input, idempotencyKey: key2 }).ok, true);
     assert.equal(ok.sent.length, 1);
   });
 }

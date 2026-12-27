@@ -3,10 +3,35 @@
     "inventoryValuationRuns": "Valuation runs"
   },
   "invRun": {
+    "lower": {
+      "short": "Lower value",
+      "value": "Lower value per unit",
+      "label": "Lower value per unit for {item}",
+      "writeDown": "Write-down",
+      "uncosted": "{qty} without a cost",
+      "wrong": "Enter an amount in francs, for example 12.50.",
+      "stands": "{item} already has a lower value. You can raise it or take it back in the inventory valuation."
+    },
+    "change": {
+      "ofWhich": "of which",
+      "onlyNamed": "not booked",
+      "laterRun": "A run already stands for {date}. That day can be off afterwards, until it is valued again.",
+      "reverseFirst": "Reverse first, in this order: {runs}.",
+      "openFirst": "A later valuation stands in a locked month: {runs}.",
+      "ask": {
+        "counts": "Belongs to the stock value",
+        "beside": "Stays beside it",
+        "label": "Entry of {date} for {amount}",
+        "result": "Adjustment to book",
+        "calculate": "Calculate with this answer"
+      },
+      "byHand": "Booked by hand"
+    },
     "title": "Inventory valuation and reconciliation",
     "noWorkspace": "Pick a workspace to value its inventory and reconcile it to the ledger.",
     "newRun": "New run",
     "reverse": "Reverse",
+    "discard": "Discard",
     "asOf": "Cut-off date",
     "period": "Period",
     "calculate": "Calculate",
@@ -51,8 +76,6 @@
       "delta": "Delta",
       "actions": "Actions",
       "item": "Item",
-      "qty": "Quantity",
-      "unitCost": "Unit cost",
       "value": "Value",
       "account": "Control account",
       "lines": "Lines",
@@ -62,10 +85,12 @@
     "status": {
       "draft": "Draft",
       "posted": "Posted",
-      "reversed": "Reversed"
+      "reversed": "Reversed",
+      "discarded": "Discarded"
     },
     "reconStatus": {
       "balanced": "Balanced",
+      "open": "Question open",
       "drift": "Drift",
       "unposted": "Unposted"
     },
@@ -85,7 +110,7 @@
   "help": {
     "ValuationRuns": {
       "title": "Inventory valuation and reconciliation",
-      "body": "Here inventory is valued, posted into the books and reconciled against the general ledger. A run: pick a cut-off, calculate, review the lines and the proposed adjusting entry, then post or reverse.\n\nThe report shows the authoritative valuation at a cut-off per control account, read straight from the engine.\n\nThe reconciliation sets sub-ledger against general ledger and names every difference. The period close runs the same check.",
+      "body": "Here inventory is valued, posted into the books and reconciled against the general ledger. A run: pick a cut-off, calculate, review the items and the proposed adjusting entry, then post or reverse.\n\nWhere an item can only be sold below its cost, enter the lower value per unit: the selling value less the costs still to come. The write-down stands beside it before anything is posted. Once posted, the value holds until you change it or take it back in the inventory valuation.\n\nThe report shows the valuation at a cut-off per control account. The reconciliation sets the stock against the general ledger and names every difference.",
       "concepts": [],
       "docsPath": "introduction"
     }

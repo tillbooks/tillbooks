@@ -10,6 +10,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import http from 'node:http';
 import { Worker } from 'node:worker_threads';
 import { cleanGitEnv } from '../lib/git-env.mjs';
 
@@ -94,6 +95,24 @@ after(async () => {
 });
 
 const base = () => `http://127.0.0.1:${port}`;
+
+/**
+ * Ask the server what it saw, each time on a connection of its own. The child calls are synchronous and block this
+ * loop for longer than the server keeps an idle connection (5 s): a pooled `fetch` then took the dead one and failed.
+ */
+const ask = (path) =>
+  new Promise((resolve, reject) => {
+    http
+      .get(`${base()}${path}`, { agent: false }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => { chunks.push(c); });
+        res.on('error', reject);
+        res.on('end', () => {
+          try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { reject(e); }
+        });
+      })
+      .on('error', reject);
+  });
 
 function memoryStore() {
   const m = new Map();
@@ -390,7 +409,7 @@ test('the upload child posts the target parameters and the file, and refuses a r
   );
   assert.deepEqual(r, { kind: 'uploaded', status: 201 });
   assert.equal(JSON.stringify(seen[0].args).includes('DEMO-PNG-BYTES'), false, 'the file travels on stdin');
-  const last = await (await fetch(`${base()}/last`)).json();
+  const last = await ask('/last');
   assert.equal(last.method, 'POST');
   assert.match(last.headers['content-type'], /^multipart\/form-data/);
   assert.match(last.body, /name="key"\r\n\r\ntmp\/demo-file\.png/);
@@ -400,7 +419,7 @@ test('the upload child posts the target parameters and the file, and refuses a r
 
   const put = childShopUpload({ url: `${base()}/upload`, method: 'PUT', parameters: [{ name: 'x-goog-acl', value: 'private' }], bytesBase64: Buffer.from('PUT-BYTES').toString('base64'), mimeType: 'image/png', filename: 'demo-file.png', timeoutMs: 5000 });
   assert.equal(put.kind, 'uploaded');
-  const lastPut = await (await fetch(`${base()}/last`)).json();
+  const lastPut = await ask('/last');
   assert.equal(lastPut.method, 'PUT');
   assert.equal(lastPut.headers['x-goog-acl'], 'private');
   assert.equal(lastPut.body, 'PUT-BYTES');
@@ -488,7 +507,7 @@ test('F2: the port the host wires reaches the WorkspaceContext a verb gets', () 
 
 // ---- Critic N1 F4: the suites must bite. Each test below fails under a named mutation of the host.
 
-const hits = async () => (await fetch(`${base()}/hits`)).json();
+const hits = () => ask('/hits');
 const callJob = (over = {}) => ({
   tokenUrl: `${base()}/admin/oauth/access_token`,
   graphqlUrl: `${base()}/admin/api/2026-10/graphql.json`,

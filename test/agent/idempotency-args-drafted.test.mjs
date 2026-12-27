@@ -141,7 +141,7 @@ test('CRITIC 6: a re-proposal with OTHER arguments after the record changed void
   assert.equal(first.drafted, true, JSON.stringify(first));
   handleRest(
     'update_document',
-    { idempotencyKey: 'iad-r12-12', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantity: 1, unitPriceMinor: 250000 }] } },
+    { idempotencyKey: 'iad-r12-12', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 250000 }] } },
     agent,
   );
   const other = handleRest('issue_invoice', { ...input, note: 'anders' }, agent).body;

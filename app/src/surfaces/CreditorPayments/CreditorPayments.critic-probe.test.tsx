@@ -103,7 +103,7 @@ describe('critic probes', () => {
     expect(alpha).toBeEnabled();
     expect(gen()).toBeEnabled();
     await user.click(gen());
-    await screen.findByText('Datei ist gültig');
+    await screen.findByText('Noch nicht bezahlt');
     const creates = calls.filter((c) => c.action === 'create_payment_batch');
     expect(creates).toHaveLength(2);
     expect(creates[1].input.idempotencyKey).toBe(creates[0].input.idempotencyKey);
@@ -134,9 +134,8 @@ describe('critic probes', () => {
     const alpha = screen.getByRole('checkbox', { name: /Alpha Probe/ });
     expect(alpha).toBeChecked();
     await user.click(alpha);
-    expect(alpha).not.toBeChecked();
-    // Unticked, the blocked row cannot be ticked again.
-    expect(alpha).toBeDisabled();
+    // Unticked, the bill is the run's: it leaves the list of what is to pay.
+    expect(screen.queryByRole('checkbox', { name: /Alpha Probe/ })).toBeNull();
     expect(gen()).toBeDisabled();
   });
 
@@ -176,7 +175,7 @@ describe('critic probes', () => {
     await user.type(screen.getByPlaceholderText('CH.. / QR-IBAN'), 'CH9300762011623852957');
     await user.click(screen.getByRole('button', { name: 'Speichern' }));
     await waitFor(() => expect(reads).toBe(2));
-    await waitFor(() => expect(screen.getByRole('checkbox', { name: /Alpha Probe/ })).not.toBeChecked());
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: /Alpha Probe/ })).toBeNull());
     expect(gen()).toBeDisabled();
   });
 
@@ -206,7 +205,7 @@ describe('critic probes', () => {
     await user.type(screen.getByPlaceholderText('CH.. / QR-IBAN'), 'CH9300762011623852957');
     await user.click(screen.getByRole('button', { name: 'Speichern' }));
     await waitFor(() => expect(calls.filter((c) => c === 'list_payable')).toHaveLength(2));
-    await waitFor(() => expect(screen.getByRole('checkbox', { name: /Alpha Probe/ })).not.toBeChecked());
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: /Alpha Probe/ })).toBeNull());
     expect(gen()).toBeDisabled();
   });
 

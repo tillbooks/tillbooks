@@ -47,9 +47,12 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { SERVED_STRANGER_ACTOR } from '../access/actors.js';
 import { isGovernedSeat, isProvisioned, memberFor } from '../access/capability.js';
-import { AGENT_MAY_SET_PREFS } from './prefDefs/agentAccess.js';
+import { AGENT_MAY_SET_PREFS, AGENT_WRITES_THROUGH } from './prefDefs/agentAccess.js';
 import { getSetting } from '../settings/settings.js';
+import { settingDef } from '../settings/registry.js';
 import { isPluginCallActor } from '../plugins/callScope.js';
+import { seesPayers } from '../settlement/entryText.js';
+import { aliasOf, maskChart, unmasked, type BoardReader } from '../settlement/turnoverMask.js';
 import {
   PREF_DEFS,
   assertPrefDefs,
@@ -68,6 +71,8 @@ export type PrefView = {
   key: string;
   value: PrefValue;
   default: PrefValue;
+  /** The setting that holds what the company starts with; `default` is then its value. Null: there is none. */
+  companySetting: string | null;
   /** No stored value is in force: the default applies. */
   isDefault: boolean;
   /** A stored value exists but no longer fits the def, so it is ignored and the default applies. */
@@ -103,6 +108,14 @@ export interface PrefRegistry {
 /** Build (and assert) a registry over `defs`. The live one is built once at module load. */
 export function prefRegistry(defs: readonly PrefDef[]): PrefRegistry {
   assertPrefDefs(defs);
+  // A company start that could hold a value the preference refuses would be ignored in silence.
+  for (const d of defs) {
+    if (d.companySetting === undefined) continue;
+    const setting = settingDef(d.companySetting);
+    if (setting === undefined || canonical(setting.schema) !== canonical(d.schema) || !sameValue(setting.default, d.default)) {
+      throw new Error(`preference registry: '${d.key}' and its company setting '${d.companySetting}' differ`);
+    }
+  }
   const areas: PrefArea[] = [];
   for (const d of defs) if (!areas.some((a) => a.id === d.area.id)) areas.push(d.area);
   return { defs, byKey: new Map(defs.map((d) => [d.key, d])), areas };
@@ -271,12 +284,26 @@ function sameValue(a: unknown, b: unknown): boolean {
   return canonical(a) === canonical(b);
 }
 
-function viewOf(def: PrefDef, row: StoredRow | undefined): PrefView {
+/** The def as it stands in this company: where a workspace setting carries the default, that setting's value. */
+function inCompany(ctx: WorkspaceContext, def: PrefDef): PrefDef {
+  if (def.companyDefault === undefined) return def;
+  const set = getSetting(ctx, def.companyDefault);
+  return prefValueFits(def.schema, set) ? { ...def, default: set } : def;
+}
+
+/** What applies while the person has not chosen: the company's start (this workspace's own), else the shipped default. */
+function defaultFor(ctx: WorkspaceContext, def: PrefDef): PrefValue {
+  return def.companySetting === undefined ? def.default : getSetting(ctx, def.companySetting);
+}
+
+function viewOf(ctx: WorkspaceContext, def: PrefDef, row: StoredRow | undefined): PrefView {
   const stored = storedValue(def, row);
+  const fallback = defaultFor(ctx, def);
   return {
     key: def.key,
-    value: stored ?? def.default,
-    default: def.default,
+    value: stored ?? fallback,
+    default: fallback,
+    companySetting: def.companySetting ?? null,
     isDefault: stored === undefined,
     stale: row !== undefined && stored === undefined,
     scope: def.scope,
@@ -354,7 +381,13 @@ export type PrefPlan = { ctx: WorkspaceContext; defs: readonly PrefDef[] } | { r
  * `explain_permission` runs the same function, so the prediction cannot drift from the verb (critic,
  * 20.11.2026: a parallel copy had). Reads only. The value check of `prefs_set` stays in the verb.
  */
-export function planPrefCall(caller: WorkspaceContext, verb: PrefVerb, input: { key?: unknown; area?: unknown; forPerson?: unknown }, registry: PrefRegistry = LIVE): PrefPlan {
+export function planPrefCall(
+  caller: WorkspaceContext,
+  verb: PrefVerb,
+  input: { key?: unknown; area?: unknown; forPerson?: unknown },
+  registry: PrefRegistry = LIVE,
+  agentKeys: ReadonlySet<string> = AGENT_MAY_SET_PREFS,
+): PrefPlan {
   const seat = notOwnSeat(caller);
   if (seat !== undefined) return { refusal: seat };
   const write = verb === 'prefs_set' || verb === 'prefs_reset';
@@ -399,15 +432,18 @@ export function planPrefCall(caller: WorkspaceContext, verb: PrefVerb, input: { 
   if ('refusal' in subject) return subject;
   if (subject.ctx.actor === caller.actor) return { ctx: subject.ctx, defs };
   // Acting for a person: only the keys an agent may set; the person's own-only preferences stay as they are.
-  const own = defs.filter((d) => !AGENT_MAY_SET_PREFS.has(d.key));
+  const own = defs.filter((d) => !agentKeys.has(d.key));
   if (own.length > 0 && own.length === defs.length) {
+    // A key the agent writes through its own verbs names them, so the refusal says where to go.
+    const use = [...new Set(own.flatMap((d) => AGENT_WRITES_THROUGH.get(d.key) ?? []))];
+    const through = use.length > 0 ? { use } : {};
     return {
       refusal: verb === 'prefs_set'
-        ? notYours('person_only', { key: own[0]!.key, forPerson: subject.ctx.actor })
-        : notYours('person_only', { keys: own.map((d) => d.key), forPerson: subject.ctx.actor }),
+        ? notYours('person_only', { key: own[0]!.key, forPerson: subject.ctx.actor, ...through })
+        : notYours('person_only', { keys: own.map((d) => d.key), forPerson: subject.ctx.actor, ...through }),
     };
   }
-  return { ctx: subject.ctx, defs: defs.filter((d) => AGENT_MAY_SET_PREFS.has(d.key)) };
+  return { ctx: subject.ctx, defs: defs.filter((d) => agentKeys.has(d.key)) };
 }
 
 /**
@@ -440,20 +476,45 @@ export function explainPrefCall(
 export function prefsList(caller: WorkspaceContext, input: { area?: unknown; forPerson?: unknown } = {}, registry: PrefRegistry = LIVE): Result<PrefsListOk> {
   const plan = planPrefCall(caller, 'prefs_list', input, registry);
   if ('refusal' in plan) return plan.refusal;
-  const { ctx, defs } = plan;
+  const { ctx } = plan;
+  const defs = plan.defs.map((d) => inCompany(ctx, d));
   const rows = storedRows(ctx);
-  const prefs = defs.map((d) => viewOf(d, (d.scope === 'person' ? rows.person : rows.workspace).get(d.key)));
+  const prefs = defs.map((d) => seenBy(caller, viewOf(ctx, d, (d.scope === 'person' ? rows.person : rows.workspace).get(d.key))));
   const areas = registry.areas.filter((a) => defs.some((d) => d.area.id === a.id));
   return ok<PrefsListOk>({ prefs, areas });
 }
 
+/**
+ * What this reader may see of a preference. The Umsatz board can name a customer (a filter, a title a person wrote), so
+ * an agent that may not see who paid reads it here as `turnover_board_get` shows it to it (`turnoverMask.ts`).
+ */
+function seenBy(caller: WorkspaceContext, view: PrefView): PrefView {
+  if (view.key !== 'turnover.board' || !Array.isArray(view.value) || view.value.length === 0) return view;
+  const reader = turnoverReader(caller);
+  return { ...view, value: view.value.map((c) => maskChart(c, reader)) };
+}
+
+/** What this caller may read off an Umsatz board: a person everything their role shows, an agent what the company shows it. */
+export function turnoverReader(caller: WorkspaceContext): BoardReader {
+  const person = !isGovernedSeat(caller.store, caller.actor);
+  const payers = seesPayers(caller);
+  const contacts = caller.capabilities.assert('read_master_data').ok;
+  return { payers, contacts, titles: person || (payers && contacts), ...(person ? { alias: (key: string) => aliasOf(caller, key) } : {}) };
+}
+
 /** One preference of the calling actor. An unknown key is refused with the key it most likely meant. */
 export function prefsGet(caller: WorkspaceContext, input: { key?: unknown; forPerson?: unknown }, registry: PrefRegistry = LIVE): Result<PrefsGetOk> {
+  const r = prefsGetWhole(caller, input, registry);
+  return r.ok ? ok<PrefsGetOk>({ pref: seenBy(caller, r.pref) }) : r;
+}
+
+/** `prefsGet` as it is stored, for the engine's own use (the Umsatz board masks its answers itself); never an answer. */
+export function prefsGetWhole(caller: WorkspaceContext, input: { key?: unknown; forPerson?: unknown }, registry: PrefRegistry = LIVE): Result<PrefsGetOk> {
   const plan = planPrefCall(caller, 'prefs_get', input, registry);
   if ('refusal' in plan) return plan.refusal;
   const ctx = plan.ctx;
-  const def = plan.defs[0]!;
-  return ok<PrefsGetOk>({ pref: viewOf(def, storedRow(ctx, def)) });
+  const def = inCompany(ctx, plan.defs[0]!);
+  return ok<PrefsGetOk>({ pref: viewOf(ctx, def, storedRow(ctx, def)) });
 }
 
 export interface PrefsSetInput {
@@ -466,13 +527,53 @@ export interface PrefsSetInput {
 /**
  * Set one preference of the calling actor. The value must fit the def's schema exactly
  * (`invalid_pref_value`, naming the schema and, for `json`, why). A set to the value in force writes
- * nothing; while no value is stored, a set to the default is that case.
+ * nothing; while no value is stored, a set to the default is that case, except where the company sets the start
+ * (`companySetting`): there a choice is always kept, or the company's next change would undo it.
  */
 export function prefsSet(caller: WorkspaceContext, input: PrefsSetInput, registry: PrefRegistry = LIVE): Result<PrefsSetOk> {
-  const plan = planPrefCall(caller, 'prefs_set', input, registry);
+  if (input.key !== 'turnover.board' || !Array.isArray(input.value)) return setPref(caller, input, registry, AGENT_MAY_SET_PREFS);
+  // The Umsatz board takes here what its own verbs take: no customer its writer cannot see (`turnoverMask.ts`).
+  const reader = turnoverReader(caller);
+  const value = (input.value as unknown[]).map((c) => (typeof c === 'object' && c !== null && !Array.isArray(c) ? unmasked(caller, c as Record<string, unknown>, reader) : c));
+  if (value.includes(undefined)) return err('invalid_chart', { field: 'only.customer', reason: 'customer_hidden' });
+  const r = setPref(caller, { ...input, value }, registry, AGENT_MAY_SET_PREFS);
+  const seen = (v: unknown): PrefValue => (Array.isArray(v) ? v.map((c) => maskChart(c, reader)) : v) as PrefValue;
+  // A refusal says what was sent, with the aliases it was sent with.
+  if (!r.ok) return 'value' in r ? ({ ...(r as object), value: input.value } as unknown as Result<PrefsSetOk>) : r;
+  return { ...r, value: seen(r.value), previousValue: seen(r.previousValue) };
+}
+
+/**
+ * D303 point 5: the one write of a key in `AGENT_WRITES_THROUGH` for the person an agent names, every other rule of
+ * `prefs_set` unchanged (membership, the seat, `agent.may_set_person_prefs`, the value's schema). Only the key's own
+ * verbs call it (`src/core/insights/board.ts`, `src/core/settlement/turnoverBoard.ts`, pinned by `test/insights/board-write-path.test.mjs`): they mark the
+ * agent's change before they write, which the generic verb cannot.
+ */
+export function prefsSetThrough(caller: WorkspaceContext, input: PrefsSetInput & { key: string }): Result<PrefsSetOk> {
+  if (!AGENT_WRITES_THROUGH.has(input.key)) return err('invalid_input', { field: 'key', reason: 'not_written_through' });
+  return setPref(caller, input, LIVE, throughKeys(input.key));
+}
+
+function throughKeys(key: string): ReadonlySet<string> {
+  return AGENT_WRITES_THROUGH.has(key) ? new Set([...AGENT_MAY_SET_PREFS, key]) : AGENT_MAY_SET_PREFS;
+}
+
+/**
+ * The refusal a write of `key` for this seat would meet (membership, a plugin write, whose preference: the agent
+ * names the person, the owner's `agent.may_set_person_prefs`, the keys it may set), or undefined: EXACTLY the plan
+ * `prefsSet` / `prefsSetThrough` run, read-only. The Insights verbs ask it before they change anything, and so does
+ * `explain_permission`, through `insightsSeatRefusal` (D303, the round-3 critic of 20.12.2026).
+ */
+export function prefWriteRefusal(caller: WorkspaceContext, key: string, forPerson?: unknown): Result<never> | undefined {
+  const plan = planPrefCall(caller, 'prefs_set', { key, ...(forPerson !== undefined ? { forPerson } : {}) }, LIVE, throughKeys(key));
+  return 'refusal' in plan ? plan.refusal : undefined;
+}
+
+function setPref(caller: WorkspaceContext, input: PrefsSetInput, registry: PrefRegistry, agentKeys: ReadonlySet<string>): Result<PrefsSetOk> {
+  const plan = planPrefCall(caller, 'prefs_set', input, registry, agentKeys);
   if ('refusal' in plan) return plan.refusal;
   const ctx = plan.ctx;
-  const def = plan.defs[0]!;
+  const def = inCompany(ctx, plan.defs[0]!);
   if (!('value' in input) || input.value === undefined) return err('invalid_input', { field: 'value' });
   const next = input.value;
   if (!prefValueFits(def.schema, next)) {
@@ -482,8 +583,9 @@ export function prefsSet(caller: WorkspaceContext, input: PrefsSetInput, registr
   return ctx.store.tx(() => {
     const row = storedRow(ctx, def);
     const before = storedValue(def, row);
-    const previousValue = before ?? def.default;
-    const unchanged = before !== undefined ? sameValue(before, next) : row === undefined && sameValue(next, def.default);
+    const fallback = defaultFor(ctx, def);
+    const previousValue = before ?? fallback;
+    const unchanged = before !== undefined ? sameValue(before, next) : row === undefined && def.companySetting === undefined && sameValue(next, fallback);
     if (unchanged) {
       return ok<PrefsSetOk>({ key: def.key, value: previousValue, previousValue, isDefault: before === undefined, changed: false });
     }

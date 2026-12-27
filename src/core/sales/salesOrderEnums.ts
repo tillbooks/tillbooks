@@ -48,12 +48,15 @@ export function isDnStatus(x: unknown): x is DnStatus {
  * issued (US-D03.10: a confirmed service order lands in `delivered` at confirm and must not be forced into an
  * invoice; `cancelSalesOrder` checks both conditions). `invoiced` means an ISSUED invoice and falls back to the
  * delivery status when that quantity is released (US-D03.9), so it is no longer terminal.
+ *
+ * US-D03.56: the three states a confirmation lands in go back to `draft` while nothing followed it
+ * (`sales_order_unconfirm`; `unconfirmSalesOrder` judges what followed).
  */
 export const SO_TRANSITIONS: Readonly<Record<SoStatus, readonly SoStatus[]>> = {
   draft: ['confirmed', 'partially_delivered', 'delivered', 'cancelled'],
-  confirmed: ['partially_delivered', 'delivered', 'cancelled'],
-  partially_delivered: ['delivered', 'invoiced', 'cancelled'],
-  delivered: ['invoiced', 'cancelled'],
+  confirmed: ['draft', 'partially_delivered', 'delivered', 'cancelled'],
+  partially_delivered: ['draft', 'delivered', 'invoiced', 'cancelled'],
+  delivered: ['draft', 'invoiced', 'cancelled'],
   invoiced: ['partially_delivered', 'delivered'],
   cancelled: [],
 };

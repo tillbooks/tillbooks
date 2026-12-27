@@ -18,18 +18,20 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { RESERVED_EXPENSE_ACCOUNTS } from '../../dist/core/purchase/index.js';
-import { liveBills, liveMismatch, livePreview, AS_OF } from './studio-bills-world.mjs';
+import { liveBills, liveMismatch, livePreview, liveWork, AS_OF } from './studio-bills-world.mjs';
 
 const DIR = new URL('../../app/src/surfaces/Bills/', import.meta.url);
 const read = (name) => JSON.parse(readFileSync(new URL(name, DIR), 'utf8'));
 
 const LIST = read('list-vendor-bills.fixture.json');
 const MISMATCH = read('list-vendor-bills.mismatch.fixture.json');
+const WORK = read('list-vendor-bills.work.fixture.json');
 const PREVIEW = read('vat-preview.fixture.json');
 
 test('the healthy and mismatch recordings are the live answers, value for value', () => {
   assert.deepEqual(LIST, JSON.parse(JSON.stringify(liveBills().list)));
   assert.deepEqual(MISMATCH, JSON.parse(JSON.stringify(liveMismatch())));
+  assert.deepEqual(WORK, JSON.parse(JSON.stringify(liveWork())));
 });
 
 test('the preview recording is vat_preview own answer, value for value', () => {
@@ -39,6 +41,7 @@ test('the preview recording is vat_preview own answer, value for value', () => {
 test('a bill row carries exactly the keys the engine emits, and no invented ones', () => {
   const expected = [
     'amountIsGross',
+    'approvalFingerprint',
     'approvedBy',
     'baseGrossMinor',
     'baseNetMinor',
@@ -66,6 +69,7 @@ test('a bill row carries exactly the keys the engine emits, and no invented ones
     'heldBy',
     'holdReason',
     'id',
+    'lineCount',
     'liveBatchId',
     'netMinor',
     'note',

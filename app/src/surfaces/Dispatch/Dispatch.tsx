@@ -6,7 +6,8 @@
  * the settings-shaped screen is Setup and is A00's), so it lands as a rail item in the
  * workspace-governance cluster, the DocumentTemplates precedent exactly (spec §0 item 8e).
  *
- * THE SEND LINE: this surface changes NO send behaviour. The title's help says so (D152 rule 4:
+ * THE SEND LINE: an invoice or a reminder goes out with the text saved here, as the preview shows it
+ * (US-A11.24), and nothing else about a send changes. The title's help says so (D152 rule 4:
  * words on demand, not a lede at rest), because the operator editing the Mahnung text deserves to
  * know the channels, confirmations and recipients stay with the documents. The Protokoll is
  * append-only: no control here (or anywhere) edits or deletes a logged send.
@@ -27,7 +28,7 @@
  * gates are the Studio convenience over `whoami` (fail-open); the engine is the real gate, and the
  * pre-disabled Speichern carries its reason as a `.lock-note` beside it, never a hover-only title.
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -38,14 +39,19 @@ import { useT } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { Tabs, type TabItem } from '../../components/Tabs';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
-import { FilterBar, type FilterFacet } from '../../components/FilterBar';
+import { DataTable } from '../../components/DataTable';
+import { HeaderFilterButton } from '../../components/HeaderFilter';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
 import { Segmented } from '../../components/Segmented';
 import { Status, type StatusKind } from '../../components/Status';
-import { IconButton } from '../../components/IconButton';
+import { LockGlyph } from '../../components/states/glyphs';
+import { Tooltip } from '../../components/Tooltip';
+import { PageExplain } from '../../components/PageExplain';
 import { dispatchDefaultText } from '../../../../src/core/customization/dispatchDefaults.js';
 import { formatCalendar } from '../../lib/format';
+import { documentHref } from '../../lib/addresses';
+import { HeadSearch } from './HeadSearch';
 import './Dispatch.css';
 
 /** The engine's §H-ENUM kinds, mirrored (anything else is refused with unknown_document_kind). */
@@ -53,6 +59,19 @@ const KINDS = ['invoice', 'quote', 'dunning_run'] as const;
 type Kind = (typeof KINDS)[number];
 
 const KIND_KEY: Record<Kind, string> = { invoice: 'invoice', quote: 'quote', dunning_run: 'dunningRun' };
+
+/**
+ * The word of every kind the send log carries. The log knows more kinds than the texts tab: an order, a slip
+ * and an order confirmation are mailed with a fixed text and logged all the same. A kind without a word here
+ * reads «Dokument», never the name of another document.
+ */
+const LOG_KIND_KEY: Readonly<Record<string, string>> = {
+  ...KIND_KEY,
+  purchase_order: 'purchaseOrder',
+  delivery_note: 'deliveryNote',
+  order_confirmation: 'orderConfirmation',
+};
+const logKindKey = (kind: string): string => (Object.hasOwn(LOG_KIND_KEY, kind) ? (LOG_KIND_KEY[kind] as string) : 'other');
 
 /** The four render locales (P11), mirrored from the engine's TEMPLATE_LOCALES. */
 const LOCALES = ['de-CH', 'en', 'fr-CH', 'it-CH'] as const;
@@ -88,7 +107,7 @@ const OUTCOME_KIND: Record<Outcome, StatusKind> = { sent: 'success', degraded: '
 
 /**
  * The degrade-reason codes the engine emits on a degraded/failed row (§H-ENUM, mirrored from
- * `src/core/sales/invoice.ts` and `src/core/dunning/run.ts`). Each has a `dispatch.log.degradeReason.<code>`
+ * `src/core/sales/invoice.ts`, `src/core/dunning/run.ts` and `src/core/purchase/poMail.ts`). Each has a `dispatch.log.degradeReason.<code>`
  * key in BOTH locales; the sibling channel/outcome columns are already translated, so this closes the
  * one raw-code leak in the Protokoll. Unknown or future codes fall back to a humanised form of the
  * code itself (`some_new_code` -> `Some new code`), never the raw token, so a new engine reason never
@@ -96,6 +115,7 @@ const OUTCOME_KIND: Record<Outcome, StatusKind> = { sent: 'success', degraded: '
  */
 const DEGRADE_CODES = [
   'needs_customer_email',
+  'needs_supplier_email',
   'no_email',
   'settled_since_issue',
   'needs_email_config',
@@ -120,9 +140,18 @@ interface SavedText {
 
 interface LogRow {
   dispatchId: string;
-  documentKind: Kind;
+  /** As the engine wrote it, never narrowed to the text kinds. */
+  documentKind: string;
   documentId: string | null;
   dunningRunId: string | null;
+  /** Who and what, in words (null where the engine names none). */
+  contactName: string | null;
+  documentNumber: string | null;
+  dunningRunDate: string | null;
+  /** The mail's subject: an order, a slip and an order confirmation carry their number only there. */
+  subjectResolved: string | null;
+  /** The right this seat lacks to read the document (or `unknown_kind`): the engine then sends neither number nor day. */
+  withheld: string | null;
   recipientEmail: string | null;
   channel: string;
   outcome: Outcome;
@@ -158,9 +187,14 @@ function parseRows(body: unknown): LogRow[] {
     .filter((x) => typeof x.dispatchId === 'string')
     .map((x) => ({
       dispatchId: x.dispatchId as string,
-      documentKind: (KINDS.includes(x.documentKind as Kind) ? x.documentKind : 'invoice') as Kind,
+      documentKind: typeof x.documentKind === 'string' ? x.documentKind : '',
       documentId: typeof x.documentId === 'string' ? x.documentId : null,
       dunningRunId: typeof x.dunningRunId === 'string' ? x.dunningRunId : null,
+      contactName: typeof x.contactName === 'string' && x.contactName !== '' ? x.contactName : null,
+      documentNumber: typeof x.documentNumber === 'string' && x.documentNumber !== '' ? x.documentNumber : null,
+      dunningRunDate: typeof x.dunningRunDate === 'string' ? x.dunningRunDate : null,
+      subjectResolved: typeof x.subjectResolved === 'string' && x.subjectResolved !== '' ? x.subjectResolved : null,
+      withheld: typeof x.withheld === 'string' ? x.withheld : null,
       recipientEmail: typeof x.recipientEmail === 'string' ? x.recipientEmail : null,
       channel: typeof x.channel === 'string' ? x.channel : 'smtp',
       outcome: (OUTCOMES.includes(x.outcome as Outcome) ? x.outcome : 'sent') as Outcome,
@@ -186,7 +220,6 @@ export function Dispatch() {
   const [subject, setSubject] = useState('');
   const [bodyText, setBodyText] = useState('');
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [outcomeFilter, setOutcomeFilter] = useState<'' | Outcome>('');
   const [logSearch, setLogSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -342,15 +375,121 @@ export function Dispatch() {
     return refusalText(t, error);
   };
 
-  /**
-   * The human label for a row's degrade reason. A known code resolves through the catalogue in the
-   * operator's locale; a prefixed code (`render_failed:<detail>`) resolves on its head so the detail
-   * never bleeds machine text into the cell; anything unknown is humanised from the code itself.
-   */
-  const degradeReasonLabel = (code: string): string => {
-    const head = code.split(':')[0] ?? code;
-    return DEGRADE_CODE_SET.has(head) ? t(`dispatch.log.degradeReason.${head}`) : humaniseDegradeCode(head);
-  };
+  // One column says how it went and by which way («Per E-Mail gesendet»). What nobody sent for you has no way to name.
+  const outcomeLabel = useCallback(
+    (row: LogRow) => {
+      const key = OUTCOME_KEY[row.outcome];
+      if (row.channel === 'artifact_only' || row.outcome === 'artifact_created') return t(`dispatch.log.outcome.${key}`);
+      return t(`dispatch.log.outcomeBy.${key}`, { channel: t(`dispatch.log.channelName.${row.channel}`) });
+    },
+    [t],
+  );
+  /** What the document cell says; a withheld row says only that it is held back, never a number. */
+  const documentText = useCallback(
+    (row: LogRow): string => {
+      if (row.withheld !== null) return t('dispatch.log.withheld');
+      if (row.documentId !== null) return row.documentNumber ?? t('dispatch.log.open');
+      if (row.dunningRunId !== null) return row.dunningRunDate === null ? t('dispatch.log.openRun') : t('dispatch.log.run', { date: formatCalendar(row.dunningRunDate) });
+      return row.subjectResolved ?? '';
+    },
+    [t],
+  );
+
+  // D311: the Protokoll is the shared list. The heads sort and filter it; the search is the magnifier in the page head.
+  const logColumns = useMemo<TableColumn<LogRow>[]>(() => {
+    /**
+     * The human label for a row's degrade reason. A known code resolves through the catalogue in the
+     * operator's locale; a prefixed code (`render_failed:<detail>`) resolves on its head so the detail
+     * never bleeds machine text into the cell; anything unknown is humanised from the code itself.
+     */
+    const degradeReasonLabel = (code: string): string => {
+      const head = code.split(':')[0] ?? code;
+      return DEGRADE_CODE_SET.has(head) ? t(`dispatch.log.degradeReason.${head}`) : humaniseDegradeCode(head);
+    };
+    /** A right in the words the roles page uses (`capability.*`); an id without a word shows as it is. */
+    const capabilityLabel = (capability: string): string => {
+      const label = t(`capability.${capability}`);
+      return label === `capability.${capability}` ? capability : label;
+    };
+    return [
+      { key: 'date', header: t('dispatch.log.date'), kind: 'date', value: (row) => row.sentAt, render: (row) => formatCalendar(row.sentAt) },
+      { key: 'kind', header: t('dispatch.log.kind'), value: (row) => t(`dispatch.kind.${logKindKey(row.documentKind)}`) },
+      {
+        key: 'recipient',
+        header: t('dispatch.log.recipient'),
+        name: true,
+        // The one text column that takes the free room (class j): the others stand whole on one line.
+        fill: true,
+        value: (row) => row.contactName ?? row.recipientEmail ?? '',
+        render: (row) => (
+          <span title={[row.contactName, row.recipientEmail].filter((x) => x !== null).join(' ')}>
+            {row.contactName ?? row.recipientEmail ?? ''}
+            {row.contactName !== null && row.recipientEmail !== null && <span className="dispatch-muted"> {row.recipientEmail}</span>}
+          </span>
+        ),
+      },
+      {
+        key: 'result',
+        header: t('dispatch.log.result'),
+        kind: 'status',
+        value: outcomeLabel,
+        render: (row) => (
+          <>
+            <Status kind={OUTCOME_KIND[row.outcome]} label={outcomeLabel(row)} />
+            {row.degradeReason !== null && (
+              <span className="dispatch-muted dispatch-reason">{degradeReasonLabel(row.degradeReason)}</span>
+            )}
+          </>
+        ),
+      },
+      {
+        key: 'document',
+        header: t('dispatch.log.document'),
+        value: documentText,
+        render: (row) =>
+          row.withheld === 'unknown_kind' ? (
+            // A kind this version does not know: no right is named, because none is known to open it.
+            <span className="dispatch-withheld">
+              <LockGlyph size={14} />
+              {t('dispatch.log.withheld')}
+            </span>
+          ) : row.withheld !== null ? (
+            // No link either: it would open on a refusal.
+            <Tooltip content={t('dispatch.log.withheldRight', { capability: capabilityLabel(row.withheld) })}>
+              <span className="dispatch-withheld" tabIndex={0}>
+                <LockGlyph size={14} />
+                {t('dispatch.log.withheld')}
+              </span>
+            </Tooltip>
+          ) : row.documentId !== null ? (
+            <Link className="link-inline" to={documentHref(row.documentId)}>{documentText(row)}</Link>
+          ) : row.dunningRunId !== null ? (
+            <Link className="link-inline" to="/dunning">
+              {documentText(row)}
+            </Link>
+          ) : (
+            // An order, a slip and an order confirmation have no page of their own to open: their words carry the number.
+            <span className="dispatch-doc" title={documentText(row)}>
+              {documentText(row)}
+            </span>
+          ),
+      },
+    ];
+  }, [t, outcomeLabel, documentText]);
+  const logNeedle = logSearch.trim().toLowerCase();
+  const keep = useCallback(
+    (r: LogRow) => logNeedle === '' || [r.contactName, r.recipientEmail, documentText(r)].some((text) => (text ?? '').toLowerCase().includes(logNeedle)),
+    [logNeedle, documentText],
+  );
+  const list = useTableList<LogRow>({
+    id: 'dispatch.log',
+    columns: logColumns,
+    rows,
+    rowKey: (row) => row.dispatchId,
+    loads: 'all',
+    keep,
+    defaultSort: { key: 'date', dir: 'desc' },
+  });
 
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('dispatch.permissionDenied.read')} />;
@@ -385,26 +524,13 @@ export function Dispatch() {
   // The reset is offered while the text differs from the standard, and on any saved slot: a stored
   // copy of the standard text still freezes the slot, and releasing it is a real reset.
   const canReset = savedSlot !== undefined || !subjectIsStandard || !bodyIsStandard;
-  /** The (i) beside a heading: an icon button whose one-sentence explanation is its tooltip (D152 rule 4). */
-  const info = (label: string, text: string) => (
-    <IconButton icon="info" small name={label} context={text} placement="bottom" />
-  );
 
-  const logNeedle = logSearch.trim().toLowerCase();
-  const visibleRows = rows.filter(
-    (r) =>
-      (outcomeFilter === '' || r.outcome === outcomeFilter) &&
-      (logNeedle === '' || (r.recipientEmail ?? '').toLowerCase().includes(logNeedle)),
-  );
-  const logFacets: FilterFacet[] = [
-    {
-      key: 'outcome',
-      label: t('dispatch.log.result'),
-      options: OUTCOMES.map((o) => ({ value: o, label: t(`dispatch.log.outcome.${OUTCOME_KEY[o]}`) })),
-      value: outcomeFilter === '' ? null : outcomeFilter,
-      onChange: (value) => setOutcomeFilter((value ?? '') as '' | Outcome),
-    },
-  ];
+  const headFiltered = list.view.activeCount > 0;
+  const logFiltered = logNeedle !== '' || headFiltered;
+  const clearLogFilters = () => {
+    setLogSearch('');
+    list.view.clearAll();
+  };
 
   const textsTab = (
     <div className="dispatch-body">
@@ -486,7 +612,7 @@ export function Dispatch() {
           <fieldset className="dispatch-field">
             <legend className="dispatch-field-head">
               {t('dispatch.texts.variables')}
-              {info(t('dispatch.texts.variablesInfo'), t('dispatch.texts.variablesHint'))}
+              <PageExplain of="textVariables" name={t('dispatch.texts.variablesInfo')} placement="bottom" />
             </legend>
             <div className="dispatch-chips">
               {VARIABLES[kind].map((name) => (
@@ -533,7 +659,7 @@ export function Dispatch() {
           <h2 id="dispatch-preview-title" className="dispatch-preview-title">
             {t('dispatch.texts.preview')}
           </h2>
-          {info(t('dispatch.texts.previewInfo'), t('dispatch.texts.previewHint'))}
+          <PageExplain of="textPreview" name={t('dispatch.texts.previewInfo')} placement="bottom" />
         </div>
         {preview !== null && (
           <>
@@ -548,57 +674,21 @@ export function Dispatch() {
     </div>
   );
 
-  // The Protokoll columns for the shared DataTable. All text, left-aligned: no money column here.
-  // The result cell is glyph + label (never colour alone, §10.6); the document cell links out.
-  const logColumns: DataTableColumn<LogRow>[] = [
-    { key: 'date', header: t('dispatch.log.date'), render: (row) => formatCalendar(row.sentAt) },
-    { key: 'kind', header: t('dispatch.log.kind'), render: (row) => t(`dispatch.kind.${KIND_KEY[row.documentKind]}`) },
-    { key: 'recipient', header: t('dispatch.log.recipient'), render: (row) => row.recipientEmail ?? '' },
-    { key: 'channel', header: t('dispatch.log.channel'), render: (row) => t(`dispatch.log.channelName.${row.channel}`) },
-    {
-      key: 'result',
-      header: t('dispatch.log.result'),
-      render: (row) => (
-        <>
-          <Status kind={OUTCOME_KIND[row.outcome]} label={t(`dispatch.log.outcome.${OUTCOME_KEY[row.outcome]}`)} />
-          {row.degradeReason !== null && (
-            <span className="dispatch-muted"> ({degradeReasonLabel(row.degradeReason)})</span>
-          )}
-        </>
-      ),
-    },
-    {
-      key: 'document',
-      header: t('dispatch.log.document'),
-      render: (row) =>
-        row.documentId !== null ? (
-          <Link className="link-inline" to={`/documents/${row.documentId}`}>{t('dispatch.log.open')}</Link>
-        ) : row.dunningRunId !== null ? (
-          <Link className="link-inline" to="/dunning">{t('dispatch.log.openRun')}</Link>
-        ) : null,
-    },
-  ];
+  const nothingFound = (
+    <EmptyState
+      filtered={{ onClear: clearLogFilters, clearLabel: t(headFiltered ? 'dispatch.log.filterClear' : 'dispatch.log.searchClear') }}
+      {...(headFiltered ? {} : { hint: t('dispatch.log.noMatchSearchHint') })}
+    />
+  );
 
   const logTab = (
-    <div className="dispatch-main">
-      <FilterBar
-        searchValue={logSearch}
-        onSearchChange={setLogSearch}
-        searchLabel={t('dispatch.log.search')}
-        searchPlaceholder={t('dispatch.log.search')}
-        onClear={() => {
-          setLogSearch('');
-          setOutcomeFilter('');
-        }}
-        clearLabel={t('dispatch.log.filterClear')}
-        facets={logFacets}
-      />
+    <div className="dispatch-main dispatch-log">
       <DataTable
-        columns={logColumns}
-        rows={visibleRows}
-        rowKey={(row) => row.dispatchId}
+        list={list}
         caption={t('dispatch.log.caption')}
-        emptyState={<EmptyState title={t('dispatch.log.empty')} hint={t('dispatch.log.emptyHint')} />}
+        // The search of the page and the heads' filters say the same, under the heads, with their one way back.
+        {...(logFiltered ? { noMatch: nothingFound } : {})}
+        emptyState={logFiltered ? nothingFound : <EmptyState title={t('dispatch.log.empty')} hint={t('dispatch.log.emptyHint')} />}
       />
     </div>
   );
@@ -608,6 +698,7 @@ export function Dispatch() {
   const panelBody = (content: React.ReactNode) =>
     loading ? <Skeleton rows={4} labelKey="dispatch.loading" /> : failed ? null : content;
 
+  const onLog = tab === 'log' && !loading && !failed;
   const tabs: TabItem[] = [
     { id: 'texts', label: t('dispatch.tab.texts'), panel: panelBody(textsTab) },
     { id: 'log', label: t('dispatch.tab.log'), panel: panelBody(logTab) },
@@ -618,8 +709,17 @@ export function Dispatch() {
       <SurfaceHeader
         title={t('dispatch.title')}
         titleId="dispatch-title"
-        count={tab === 'log' && !loading && !failed ? visibleRows.length : undefined}
+        {...(onLog ? list.count : {})}
         help={<SurfaceHelp surface="Dispatch" />}
+        actions={
+          onLog && rows.length > 0 ? (
+            <>
+              <HeadSearch value={logSearch} onChange={setLogSearch} label={t('dispatch.log.search')} />
+              <HeaderFilterButton view={list.view} />
+              <TableGear />
+            </>
+          ) : undefined
+        }
       />
       {failed && <ErrorBanner context="read" onRetry={() => void load()} />}
 

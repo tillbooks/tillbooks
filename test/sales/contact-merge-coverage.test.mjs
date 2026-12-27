@@ -122,6 +122,7 @@ const WHOLE_CONTACT_PAIRS = {
 
 /** Pairs that never hold a contact id, each with why. */
 const NOT_CONTACT_PAIRS = {
+  'document_part.source_kind': 'BillingSourceKind: an order, a delivery note, a quote, time, an expense or a contract period, never a contact',
   'payment_allocation.target_kind': 'ALLOCATION_TARGET_KINDS: document | vendor_bill | dunning_fee',
   'captures.target_kind': 'CAPTURE_TARGET_KINDS: vendor_bill | expense_line',
   'payment_vat_piece.target_kind': 'the target of the payment allocation the piece belongs to: document | vendor_bill | dunning_fee (D249)',
@@ -132,6 +133,8 @@ const NOT_CONTACT_PAIRS = {
   'dispatches.document_kind': 'a document kind beside document_id; the contact is dispatches.contact_id (classed)',
   'ebics_order_log.related_kind': 'a bank order: statement or payment batch',
   'managed_order_log.related_kind': 'a bank order: statement or payment batch',
+  'item_block_override.line_kind': 'D299: the overridden line, po_line | dn_line | stock_movement (a line or movement id), never a contact',
+  'document_part.source_kind': 'D311: what a source head stands for (an order, a delivery, a quote, time, an expense, a contract), never a contact',
   'implementation_task.owner_kind': 'OWNER_KINDS: human | agent | system (a seat, never a contact)',
   'implementation_task.evidence_kind': 'a file, check, sign-off or archive query',
   'checklist_run_item.evidence_kind': 'CHECKLIST_EVIDENCE_KINDS: files and records of a checklist',
@@ -139,7 +142,9 @@ const NOT_CONTACT_PAIRS = {
   'capture_settlement.entity_kind': 'the booked record that took a receipt (vendor bill, expense claim, journal entry)',
   'receipt_override.target_kind': 'the booked record a receipt evidences',
   'stock_movement.ref_kind': 'what caused a stock movement (stocktake, receipt)',
+  'lot_reservation_change.cause': 'why the goods of a line changed (a person, a merge, a direct delivery); cause_ref is the record that did it, never a contact',
   'asset.purchase_document_type': 'D241: the purchase document of an asset (vendor_bill or another booked record), never a contact; the supplier is asset.supplier_contact_id (classed)',
+  'supplier_prepayment_release.use_kind': 'the use taken back: a refund or a write-off of an Anzahlung, never a contact',
   'hausbuch_note.scope_kind': 'a counterparty note is keyed by the BANK key (iban: / name:), never a contact id; the erasure sweeps its text',
   // K1 round 3: the pairs the wider shape finds (code critic r2 finding 1), none a contact by their enums.
   'bank_txn_link.kind': 'a bank line link: payment, journal entry or payment batch',
@@ -150,6 +155,12 @@ const NOT_CONTACT_PAIRS = {
   // D236 Einkauf: the Veranlagungsverfügung's record and a backorder requisition's source, neither a contact.
   'procurement_evv.entity_kind': 'EVV_ENTITY_KINDS: goods_receipt | vendor_bill (the record the BAZG assessment is filed on)',
   'requisition_source.source_kind': 'a backorder requisition\'s source: sales_order_line',
+  // G24 K1: the configuration ledger's source (direct | package | revert); source_ref is a package apply or the change
+  // set a revert takes back, never a contact.
+  // D00 US-D00.25: where an item change began, never a contact.
+  'item_history.origin': 'DispatchOrigin.kind; origin_ref names a transport, a scheduler step, a rule, a Vorschlag or a plugin',
+  'customer_override.entity_kind': 'D343: the document or sales_order let through with a reason, never a contact; the contact is customer_override.contact_id (classed)',
+  'config_change.source': 'direct | package | revert; source_ref names a package apply or a change set, never a contact',
 };
 
 /**

@@ -20,8 +20,11 @@
  * THE TEST, per S4 decided: the treatment key is `output:<effective rate bp at the supply date>` for an output code
  * (a custom rate keys on its stored rate), `zero` and `exempt`. Each component counts at its single price
  * `default_unit_price_minor` times its quantity, read directly (never `resolvePrice`, which refuses archived items).
- * Amounts are compared in Rappen-milli (price times quantityMilli), so the 70 % test is exact integer arithmetic:
- * part x 100 >= threshold x total. No dated prices or tiers until S2.
+ * A component quantity is in the component's STOCK unit, and its price may be stated per another unit (a box of 12,
+ * `items.units` on): `weighComponents` is the ONE place that brings the price to the stock unit, as an exact fraction
+ * over a common denominator, never rounded. So the 70 % test stays exact integer arithmetic: part x 100 >= threshold x
+ * total (`judgeShares`). A price unit without a factor is refused `set_component_price_unit`. No dated prices or tiers
+ * until S2.
  *
  * §H-TENANT: every read and write is scoped to `ctx.workspaceId`; a foreign item is `not_found`.
  */
@@ -29,10 +32,16 @@
 import type { WorkspaceContext } from '../context.js';
 import { bookToday } from './documentNumbering.js';
 import { ok, err } from '../result.js';
-import type { Result } from '../result.js';
+import type { Err, Result } from '../result.js';
 import { effectiveRateBp } from '../vat/applyVat.js';
 import { methodOn } from '../vat/saldoGenerations.js';
+import { vatRegisteredOn } from '../vat/needsTaxCode.js';
 import { isValidRateDate } from '../vat/rateEras.js';
+import { guardItemPrices } from './priceGuard.js';
+import { priceUnitFactor } from './itemUnits.js';
+import type { UnitFactor } from './itemUnits.js';
+import { valueChanged } from './itemExpected.js';
+import { taxedByFlatRate } from '../vat/flatRate.js';
 
 /**
  * The predominance threshold, a DATED statutory constant (Art. 19 Abs. 2: 70 %). The 55 % consultation
@@ -51,8 +60,6 @@ export function predominanceThresholdOn(day: string): number {
 export const EXPORT_CODE = 'EXPORT0';
 /** At most this many components per set. */
 export const SET_COMPONENTS_MAX = 100;
-/** The VAT methods under which the set test is not yet checked (MWST-Info Saldosteuersätze): sets are refused. */
-const SALDO_METHODS: ReadonlySet<string> = new Set(['saldo', 'pauschal']);
 /** Component code kinds that are purchase-side: never on a sale (`set_component_wrong_direction`). */
 const PURCHASE_KINDS: ReadonlySet<string> = new Set(['input', 'reverse_charge', 'import']);
 
@@ -67,8 +74,16 @@ export interface SetBasisComponent {
   name: string;
   kind: string | null;
   quantityMilli: number;
+  /** The stored price, per `priceUnit` when that is named, else per stock unit. */
   unitPriceMinor: number;
-  /** unitPriceMinor x quantityMilli: Rappen-milli, exact. */
+  /** Named only when the price is stated for another unit than the stock unit: one `priceUnit` is num/den stock units. */
+  priceUnit?: string;
+  priceUnitNum?: number;
+  priceUnitDen?: number;
+  /**
+   * The price per stock unit x quantityMilli, in Rappen-milli. Exact, except that a price unit whose conversion leaves
+   * a fraction is recorded to the nearest Rappen-milli; the test itself compares the exact fraction.
+   */
   amountMilli: number;
   taxCode: string | null;
   treatment: string | null;
@@ -76,7 +91,11 @@ export interface SetBasisComponent {
 
 /** The recorded basis (`document_line.set_basis`, JSON). */
 export interface SetBasis {
-  version: 1;
+  /**
+   * 2 since 22.12.2026: every component weighs its price per STOCK unit. A stored basis of version 1 was judged with
+   * the price as it stood, whatever unit it was for; `scripts/check-set-vat-basis.mjs` looks at those alone.
+   */
+  version: 2;
   setItemId: string;
   supplyDate: string;
   currency: string;
@@ -93,6 +112,60 @@ export interface SetBasis {
 }
 
 export type SetCheckOk = { basis: SetBasis };
+
+/** What one component weighs: its stored price, the unit that price is for (as a factor), and its quantity in stock units. */
+export interface SetPart {
+  unitPriceMinor: number;
+  quantityMilli: number;
+  factor: UnitFactor;
+}
+
+/** The exact weights of the parts, over one common denominator, with their recorded (nearest Rappen-milli) figures. */
+export interface SetWeights {
+  exact: bigint[];
+  exactTotal: bigint;
+  amountMilli: number[];
+  totalMilli: number;
+  toMilli: (exact: bigint) => number;
+}
+
+function gcdBig(a: bigint, b: bigint): bigint {
+  while (b !== 0n) [a, b] = [b, a % b];
+  return a;
+}
+
+/**
+ * THE one basis of a set's components: price per stock unit x quantity. One price unit is num/den stock units, so the
+ * price per stock unit is price x den / num. The fractions are brought to one denominator and stay exact.
+ */
+export function weighComponents(parts: readonly SetPart[]): SetWeights {
+  let common = 1n;
+  for (const p of parts) {
+    const num = BigInt(p.factor.num);
+    common = (common / gcdBig(common, num)) * num;
+  }
+  const exact = parts.map((p) => BigInt(p.unitPriceMinor) * BigInt(p.quantityMilli) * BigInt(p.factor.den) * (common / BigInt(p.factor.num)));
+  const exactTotal = exact.reduce((a, b) => a + b, 0n);
+  const toMilli = (x: bigint): number => Number((x * 2n + common) / (common * 2n));
+  return { exact, exactTotal, amountMilli: exact.map(toMilli), totalMilli: toMilli(exactTotal), toMilli };
+}
+
+/** The shares per treatment and the treatment that reaches the threshold, or why none may lead the set. */
+export function judgeShares(
+  weights: SetWeights,
+  treatments: readonly string[],
+  thresholdPercent: number,
+): { shares: Record<string, number>; predominant: string | null; refusal: 'set_exempt_component' | 'set_mixed_vat' | null } {
+  const exact = new Map<string, bigint>();
+  treatments.forEach((t, i) => exact.set(t, (exact.get(t) ?? 0n) + weights.exact[i]!));
+  const shares: Record<string, number> = {};
+  for (const [t, x] of exact) shares[t] = weights.toMilli(x);
+  const reaches = (share: bigint): boolean => share * 100n >= BigInt(thresholdPercent) * weights.exactTotal;
+  const exemptShare = exact.get('exempt') ?? 0n;
+  if (exemptShare > 0n && !reaches(exemptShare)) return { shares, predominant: null, refusal: 'set_exempt_component' };
+  const predominant = [...exact.keys()].find((key) => reaches(exact.get(key)!)) ?? null;
+  return { shares, predominant, refusal: predominant === null ? 'set_mixed_vat' : null };
+}
 
 interface ItemRow {
   id: string;
@@ -142,12 +215,6 @@ function isComponentOfASet(ctx: WorkspaceContext, itemId: string): string | null
   return row?.set_item_id ?? null;
 }
 
-function vatRegisteredOn(ctx: WorkspaceContext, day: string): { registered: boolean; method: string } {
-  const ws = ctx.store.db.prepare('SELECT vat_registered FROM workspace WHERE id = ?').get(ctx.workspaceId) as { vat_registered: number } | undefined;
-  const method = methodOn(ctx, day).method;
-  return { registered: ws?.vat_registered === 1 && method !== 'none', method };
-}
-
 function codeRow(ctx: WorkspaceContext, code: string): { kind: string; rate_bp: number } | undefined {
   return ctx.store.db
     .prepare('SELECT kind, rate_bp FROM tax_code WHERE workspace_id = ? AND code = ? ORDER BY valid_from DESC LIMIT 1')
@@ -184,7 +251,7 @@ export function checkSetLine(ctx: WorkspaceContext, input: CheckSetLineInput): R
   const thresholdPercent = predominanceThresholdOn(supplyDate);
 
   const basis: SetBasis = {
-    version: 1,
+    version: 2,
     setItemId: set.id,
     supplyDate,
     currency: set.currency,
@@ -200,34 +267,52 @@ export function checkSetLine(ctx: WorkspaceContext, input: CheckSetLineInput): R
 
   // Structure first (it holds whatever the VAT position): every component exists here and is in the set's currency.
   const rows: { component: SetComponent; item: ItemRow }[] = [];
+  const parts: SetPart[] = [];
   for (const component of components) {
     const item = readItem(ctx, component.itemId);
     if (item === undefined) return err('not_found', { itemId: component.itemId, field: 'components' });
     if (item.currency !== set.currency) {
       return err('set_component_currency', { itemId: item.id, componentCurrency: item.currency, setCurrency: set.currency });
     }
-    const amountMilli = item.default_unit_price_minor * component.quantityMilli;
-    basis.totalMilli += amountMilli;
+    const priced = priceUnitFactor(ctx, item.id, supplyDate);
+    if (priced.factor === undefined) {
+      return err('set_component_price_unit', {
+        itemId: item.id,
+        name: item.name,
+        unit: priced.unit,
+        stockUnit: priced.stockUnit,
+        reason: `the price of "${item.name}" is per ${priced.unit}, and that unit has no factor to its stock unit ${priced.stockUnit ?? '(none)'}: give the item the factor (item_unit_set), or state its price per stock unit (update_item patch { unitPrice: null, defaultUnitPriceMinor })`,
+      });
+    }
+    const factor = priced.factor;
     rows.push({ component, item });
+    parts.push({ unitPriceMinor: item.default_unit_price_minor, quantityMilli: component.quantityMilli, factor });
     basis.components.push({
       itemId: item.id,
       name: item.name,
       kind: item.kind,
       quantityMilli: component.quantityMilli,
       unitPriceMinor: item.default_unit_price_minor,
-      amountMilli,
+      ...(priced.unit !== null && priced.unit !== priced.stockUnit ? { priceUnit: priced.unit, priceUnitNum: factor.num, priceUnitDen: factor.den } : {}),
+      amountMilli: 0,
       taxCode: item.default_tax_code,
       treatment: null,
     });
   }
-  if (basis.totalMilli <= 0) return err('set_zero_total', { itemId: set.id, reason: 'the components sum to zero: there is no share to test' });
+  const weights = weighComponents(parts);
+  basis.totalMilli = weights.totalMilli;
+  weights.amountMilli.forEach((amount, i) => {
+    basis.components[i]!.amountMilli = amount;
+  });
+  if (weights.exactTotal <= 0n) return err('set_zero_total', { itemId: set.id, reason: 'the components sum to zero: there is no share to test' });
 
-  const { registered, method } = vatRegisteredOn(ctx, supplyDate);
-  if (!registered) {
+  const { method } = methodOn(ctx, supplyDate);
+  if (!vatRegisteredOn(ctx, supplyDate)) {
     basis.skipped = 'not_registered';
     return ok({ basis });
   }
-  if (SALDO_METHODS.has(method)) {
+  // The set test is not yet checked for a flat rate (MWST-Info Saldosteuersätze): sets are refused.
+  if (taxedByFlatRate(method)) {
     return err('set_saldo_unchecked', { itemId: set.id, method, reason: 'sets are refused under the Saldosteuersatz method until its rule is checked' });
   }
 
@@ -252,12 +337,11 @@ export function checkSetLine(ctx: WorkspaceContext, input: CheckSetLineInput): R
     if (treatment === null) return err('set_component_untaxed', { itemId: item.id, taxCode: code, kind: row.kind });
     if (code === EXPORT_CODE && item.kind !== 'product') return err('set_export_service', { itemId: item.id, taxCode: code, kind: item.kind });
     basis.components[i]!.treatment = treatment;
-    basis.shares[treatment] = (basis.shares[treatment] ?? 0) + basis.components[i]!.amountMilli;
   }
 
-  const reaches = (share: number): boolean => share * 100 >= thresholdPercent * basis.totalMilli;
-  const exemptShare = basis.shares.exempt ?? 0;
-  if (exemptShare > 0 && !reaches(exemptShare)) {
+  const judged = judgeShares(weights, basis.components.map((c) => c.treatment as string), thresholdPercent);
+  basis.shares = judged.shares;
+  if (judged.refusal === 'set_exempt_component') {
     return err('set_exempt_component', {
       itemId: set.id,
       thresholdPercent,
@@ -265,7 +349,7 @@ export function checkSetLine(ctx: WorkspaceContext, input: CheckSetLineInput): R
       basis,
     });
   }
-  const predominant = Object.keys(basis.shares).find((key) => reaches(basis.shares[key]!)) ?? null;
+  const predominant = judged.predominant;
   if (predominant === null) {
     return err('set_mixed_vat', { itemId: set.id, thresholdPercent, reason: 'no treatment reaches the threshold: the components cannot share one code', basis });
   }
@@ -330,6 +414,8 @@ export interface ItemComponentsSetInput {
   itemId: string;
   /** The whole new list; [] makes the item an ordinary item again. Omitted only with `dryRun` (judge the stored list). */
   components?: readonly SetComponent[];
+  /** US-D00.72: the whole list the caller saw, in its order; [] for none. Absent: nothing is compared. */
+  expected?: unknown;
   /** Judge without writing: the check's answer is returned, never refused. */
   dryRun?: boolean;
   /** dryRun only: the line's code to judge (default: the set's own code). */
@@ -369,7 +455,41 @@ function shapeProblem(input: ItemComponentsSetInput): Result | null {
   }
   if (input.taxCode !== undefined && input.taxCode !== null && typeof input.taxCode !== 'string') return err('invalid_input', { field: 'taxCode' });
   if (input.supplyDate !== undefined && !isValidRateDate(input.supplyDate)) return err('invalid_date', { field: 'supplyDate' });
+  return expectedShape(input.expected);
+}
+
+function expectedShape(expected: unknown): Err | null {
+  if (expected === undefined) return null;
+  const refuse = (more: Record<string, unknown> = {}): Err => err('invalid_input', { field: 'expected', reason: 'the components you saw, [{ itemId, quantityMilli }]; an empty list for none', ...more });
+  if (!Array.isArray(expected)) return refuse();
+  for (const [index, c] of expected.entries()) {
+    if (typeof c !== 'object' || c === null || typeof c.itemId !== 'string' || !Number.isInteger(c.quantityMilli)) return refuse({ index });
+    const unknown = Object.keys(c).find((k) => k !== 'itemId' && k !== 'quantityMilli');
+    if (unknown !== undefined) return refuse({ field: unknown, in: 'expected', index });
+  }
   return null;
+}
+
+/** US-D00.72: refused when the list that stands is neither the one the caller saw nor the one this call leaves. */
+function movedList(setItemId: string, stored: readonly SetComponent[], input: ItemComponentsSetInput): Err | null {
+  if (input.expected === undefined) return null;
+  const saw = input.expected as SetComponent[];
+  if (sameList(stored, saw) || (input.components !== undefined && sameList(stored, input.components))) return null;
+  return valueChanged({ itemId: setItemId }, [{ field: 'components', expected: saw, now: stored }]);
+}
+
+/** US-D00.72: what `expected` refuses before a draft is filed. Everything else is judged when the write runs, as before. */
+export function setComponentsExpectedProblem(ctx: WorkspaceContext, input: ItemComponentsSetInput): Err | null {
+  const shape = expectedShape(input.expected);
+  if (shape || input.expected === undefined || typeof input.itemId !== 'string' || readItem(ctx, input.itemId) === undefined) return shape;
+  return movedList(input.itemId, readComponents(ctx, input.itemId), input);
+}
+
+/** Leaves the memo's transaction, so a list that moved is never the remembered answer of the key. */
+class ListMoved extends Error {
+  constructor(readonly result: Err) {
+    super('value_changed');
+  }
 }
 
 function sameList(a: readonly SetComponent[], b: readonly SetComponent[]): boolean {
@@ -382,6 +502,7 @@ function sameList(a: readonly SetComponent[], b: readonly SetComponent[]): boole
  * `set_nested` (a component that is a set, or the item is itself another set's component), `set_not_stockable`
  * (the item tracks stock or has stock history), `set_in_use` (an unissued line, an open order line or a live A12
  * template refers to the set and the list changes), then the VAT test at today with the set's own code.
+ * `expected` (US-D00.72) is compared under the lock right after the item is found, and after the replay of the key.
  */
 export function setItemComponents(ctx: WorkspaceContext, input: ItemComponentsSetInput): Result<ItemComponentsSetOk> {
   const shape = shapeProblem(input);
@@ -390,6 +511,11 @@ export function setItemComponents(ctx: WorkspaceContext, input: ItemComponentsSe
     const set = readItem(ctx, input.itemId);
     if (set === undefined) return err('not_found', { itemId: input.itemId });
     const stored = readComponents(ctx, set.id);
+    const moved = movedList(set.id, stored, input);
+    if (moved) {
+      if (input.dryRun === true) return moved;
+      throw new ListMoved(moved);
+    }
     const next = input.components === undefined ? stored : input.components.map((c) => ({ itemId: c.itemId, quantityMilli: c.quantityMilli }));
     // The Art. 19 test's day when the call names none: the book's day (sales-book-day), never the UTC day.
     const today = bookToday(ctx);
@@ -459,11 +585,17 @@ export function setItemComponents(ctx: WorkspaceContext, input: ItemComponentsSe
     });
   };
   if (input.dryRun === true) return run();
-  const write = (): Result<ItemComponentsSetOk> => ctx.store.tx(run);
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'item_components_set', write);
+  // Security review 20.12.2026: a set's components make its price; under items.price.approval the outcome check holds.
+  const write = (): Result<ItemComponentsSetOk> => ctx.store.tx(() => guardItemPrices(ctx, { itemIds: [input.itemId], partIds: (input.components ?? []).map((c) => c.itemId) }, run) as Result<ItemComponentsSetOk>);
+  try {
+    if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
+      return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'item_components_set', write);
+    }
+    return write();
+  } catch (e) {
+    if (e instanceof ListMoved) return e.result;
+    throw e;
   }
-  return write();
 }
 
 /**

@@ -287,14 +287,34 @@ test('quotes_update: the same refusal through C02, and a fresh fill in the same 
   assert.equal(fresh.document.currency, 'EUR');
 });
 
-test('quotes_update with the flag reads the quote\'s own contact (legacy keeps its no-contact quirk)', () => {
+test('quotes_update prices at the quote\'s own contact, with the flag and without it', () => {
   const b = book();
   const q = okDoc(createQuote(b.ctx, { contactId: b.listed, lines: [] }));
   const flagged = okDoc(updateQuote(b.ctx, { quoteId: q.document.id, patch: { lines: [{ itemId: b.coded, fillFromItem: true }] } }));
   assert.equal(flagged.lines[0].unitPriceMinor, 9000);
   const legacy = okDoc(updateQuote(b.ctx, { quoteId: q.document.id, patch: { lines: [{ itemId: b.coded }] } }));
-  assert.equal(legacy.lines[0].unitPriceMinor, 12000, 'R8-B1: an existing call keeps its figure');
+  assert.equal(legacy.lines[0].unitPriceMinor, 9000, 'the customer on the quote decides, as at quotes_create');
   assert.equal(legacy.lines[0].filledFromItemAt, null, 'legacy fills are not stamped');
+});
+
+test('quotes_update without the flag: who prices a line is the customer the quote has after the edit', () => {
+  const b = book();
+  const lines = [{ itemId: b.coded, quantityMilli: 1000 }];
+  const q = okDoc(createQuote(b.ctx, { contactId: b.listed, lines }));
+  const edit = (patch) => {
+    const r = okDoc(updateQuote(b.ctx, { quoteId: q.document.id, patch }));
+    return [r.document.contactId, r.lines[0].unitPriceMinor];
+  };
+  assert.equal(q.lines[0].unitPriceMinor, 9000);
+  // The edit that lost the customer's price: the same lines again, the customer not named.
+  assert.deepEqual(edit({ intro: 'Guten Tag', lines }), [b.listed, 9000]);
+  // A price in the call always wins, whoever the customer is.
+  assert.deepEqual(edit({ lines: [{ ...lines[0], unitPriceMinor: 9500 }] }), [b.listed, 9500]);
+  // No customer any more, named or not: the item's own price.
+  assert.deepEqual(edit({ contactId: null, lines }), [null, 12000]);
+  assert.deepEqual(edit({ lines }), [null, 12000]);
+  assert.deepEqual(edit({ contactId: b.listed, lines }), [b.listed, 9000]);
+  assert.deepEqual(edit({ contactId: b.plain, lines }), [b.plain, 12000]);
 });
 
 test('sales_order_create with the flag: order contact, line refusals in D03 vocabulary', () => {

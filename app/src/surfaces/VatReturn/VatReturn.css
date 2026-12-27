@@ -5,8 +5,8 @@
  * the product ("Vorsteuerkürzungen: Nicht-Entgelte wie Subventionen, Tourismusabgaben (Art. 33
  * Abs. 2)"), and it is drawn at the FULL form wording rather than the engine's trimmed one:
  *
- *   - Ziffer labels WRAP. They are never truncated and never get an ellipsis, because the operator
- *     is matching them against a paper form and half a label matches nothing.
+ *   - The row carries the short label on one line; the official wording is its title, and the setting
+ *     `vat.return_form_labels` puts it on the row. On a phone a long label wraps.
  *   - Money figures never wrap and never shrink (`.t-money`, K-18). The figure column holds its
  *     width and the label column yields.
  *   - Tabular numerals, so a column of francs lines up digit for digit.
@@ -22,184 +22,33 @@
    cannot touch its neighbour by forgetting one. Margins that remain inside a block are internal. */
 .vr {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--t-space-2);
-}
-
-/* --- the header ------------------------------------------------------------------------------
- * The page header is the shared `SurfaceHeader` primitive (D118 B2): the title, the inline
- * `SurfaceHelp`, the subtitle and the right-pinned action slot come from `SurfaceHeader.css`. The
- * bespoke head/title/subtitle/actions rules this surface once carried are gone. The period trigger
- * sits in the primitive's LEFT filter slot, so `.vr-picker-pop` opens `left: 0` from it, and
- * `useKeepInView` moves it back inside the pane where the pane is narrower than the menu. */
-
-/* --- the one-line rest states (D152) ----------------------------------------------------------
- * The journey, the Abstimmung and the filed state each rest as ONE line: a glyph where a state needs
- * one, the words, an (i) whose card holds the sentence, and a chevron where there is more to open. The
- * 32px icon targets (the D116 dense floor) overhang the line rather than growing it, the way the
- * Offene Posten mismatch line does it. No box and no tinted ground: the warn colour is spent on the
- * glyph alone, and the word "ungeklärt" carries the state for a reader who cannot see it. */
-
-.vr-steps-line,
-.vr-recon-line,
-.vr-filed {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-0-5);
-  margin: 0;
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-}
-
-.vr-steps-line .btn--icon,
-.vr-recon-line .btn--icon,
-.vr-filed .btn--icon {
-  margin-block: calc(var(--t-space-0-5) * -1.5);
-  color: var(--t-text-dim);
-}
-
-/* A step sentence is two sentences: wider than the 240px default so it reads in three lines. */
-.vr-steps-info .tooltip,
-.vr-recon-info .tooltip,
-.vr-filed-info .tooltip {
-  max-width: 360px;
-}
-
-.vr-steps-glyph,
-.vr-recon-glyph {
-  flex: none;
-}
-
-/* On a phone the words wrap INSIDE their own box, so the glyph stays at the start of the line and the
-   (i) and the chevron stay beside the words rather than dropping onto lines of their own. */
-.vr-steps-words,
-.vr-recon-verdict,
-.vr-filed-title {
+  gap: var(--t-space-3);
   min-width: 0;
-}
-
-/* "Periode läuft noch" is a state beside the step, in dim ink (never faint, K-36). */
-.vr-steps-running {
-  color: var(--t-text-dim);
-}
-
-.vr-steps-running::before {
-  content: '·';
-  margin-right: var(--t-space-0-5);
-}
-
-.vr-steps-toggle--on .vr-chevron,
-.vr-recon-toggle--on .vr-chevron {
-  transform: rotate(90deg);
-}
-
-.vr-steps-more[hidden],
-.vr-recon-body[hidden] {
-  display: none;
-}
-
-/* --- the journey strip ---------------------------------------------------------------------- */
-
-.vr-journey {
-  list-style: none;
-  margin: var(--t-space-2) 0 0; /* internal: the strip opens under its own line */
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--t-space-2);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-text-dim);
-}
-
-.vr-step {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-0-5);
-}
-
-.vr-step-no {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--t-radius-full);
-  border: 1px solid var(--t-border);
-  font-size: var(--t-font-xs);
-  line-height: var(--t-lh-xs);
-}
-
-/* A completed step is marked by a WORD ("erledigt"), which is what carries it for a reader who
-   cannot see the weight change. */
-.vr-step--done {
-  color: var(--t-text);
-}
-
-.vr-step--done .vr-step-no {
-  border-color: var(--t-text);
-}
-
-/* The "erledigt" word carries the state, so it is dim, never faint (K-36). */
-.vr-step-done-mark {
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  color: var(--t-text-dim);
-}
-
-/* The portal link is a `link-inline` (K-12): the anchor ink, underlined on hover. */
-.vr-step-link {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--t-space-0-5);
 }
 
 .vr-step-external {
   flex: 0 0 auto;
 }
 
-/* --- the payable strip ---------------------------------------------------------------------- */
-
 /* --- the Abstimmung ------------------------------------------------------------------------- */
 
-/* The warn state. Colour is never alone: the glyph and the word "ungeklärt" carry it too. */
-.vr-recon--warn .vr-recon-glyph {
-  color: var(--t-warn);
-}
-
-/* The unexplained remainder inside the verdict sentence is `.t-money` (nowrap, tabular), at the size
-   of the sentence around it rather than the table size. */
-.vr-recon-verdict .t-money {
-  font-size: inherit;
-}
-
-/* What the chevron opens: the arithmetic and the door into the entries, in a panel under the line. */
-.vr-recon-body {
+.vr-recon > .btn {
   margin-top: var(--t-space-1);
-  padding: var(--t-space-2);
-}
-
-.vr-recon-body > .btn {
-  margin-top: var(--t-space-1);
-}
-
-.vr-recon-group {
-  margin: 0 0 var(--t-space-0-5);
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  font-weight: 500;
-  color: var(--t-text-dim);
 }
 
 .vr-recon-rows {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content;
+  gap: 2px 24px;
   margin: 0;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
 }
 
 .vr-recon-row {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--t-space-2);
-  padding: var(--t-space-0-5) 0;
+  display: contents;
 }
 
 .vr-recon-row dt,
@@ -207,9 +56,27 @@
   margin: 0;
 }
 
-.vr-recon-row--warn {
-  color: var(--t-warn);
-  font-weight: 500;
+.vr-recon-row dt {
+  color: var(--t-text-dim);
+}
+
+.vr-recon-row dd {
+  font-size: inherit;
+  text-align: right;
+}
+
+.vr-recon-row--sum dt,
+.vr-recon-row--sum dd {
+  padding-block-start: 2px;
+  border-block-start: 1px solid var(--t-border);
+}
+
+.vr-recon-row--sum {
+  font-weight: 600;
+}
+
+.vr-recon-row--sum .t-money {
+  font-weight: inherit;
 }
 
 .vr-chevron {
@@ -234,50 +101,6 @@
   gap: var(--t-space-2);
 }
 
-.vr-section {
-  padding: var(--t-space-2);
-}
-
-.vr-section-head {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  margin: 0 0 var(--t-space-1);
-}
-
-.vr-section-title {
-  margin: 0;
-  font-size: var(--t-font-body);
-  line-height: var(--t-lh-body);
-  font-weight: 600;
-}
-
-.vr-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-}
-
-/* The row tokens (K-20): one rhythm with the DataTable lists, in both densities. */
-.vr-table th,
-.vr-table td {
-  padding: var(--t-row-pad-y) var(--t-cell-pad-x);
-  text-align: left;
-  vertical-align: top;
-  border-bottom: 1px solid var(--t-border);
-}
-
-/* The quiet head (K-23/K-36): 12px, weight 500, dim ink, the DataTable head's own voice. */
-.vr-table thead th {
-  height: var(--t-row-head-h);
-  vertical-align: middle;
-  color: var(--t-text-dim);
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  font-weight: 500;
-}
-
 .vr-th-code {
   width: 4.5rem;
   font-variant-numeric: tabular-nums;
@@ -296,10 +119,6 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   width: 9rem;
-}
-
-.vr-table th.vr-num {
-  text-align: right;
 }
 
 .vr-row--total {
@@ -380,115 +199,20 @@
   color: var(--t-text-dim);
 }
 
-/* --- the period picker ---------------------------------------------------------------------- */
-
-.vr-picker {
-  position: relative;
-}
-
-/* A menu-like popup anchored to its trigger: the menu layer (K-28). */
-.vr-picker-pop {
-  position: absolute;
-  top: calc(100% + var(--t-space-0-5));
-  left: 0;
-  z-index: var(--t-z-menu);
-  min-width: 20rem;
-  padding: var(--t-space-1);
-}
-
-.vr-picker-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.vr-picker-item {
-  display: flex;
-  align-items: baseline;
-  gap: var(--t-space-1);
-  width: 100%;
-  background: none;
-  border: 1px solid transparent;
-  padding: var(--t-space-1);
-  border-radius: var(--t-radius-md);
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--t-motion-hover) var(--t-ease-out);
-}
-
-.vr-picker-item:hover {
-  background: var(--t-bg-soft);
-}
-
-.vr-picker-item[aria-checked='true'] {
-  background: var(--t-accent-soft);
-  color: var(--t-accent);
-}
-
-.vr-picker-label {
-  font-weight: 500;
-  flex: 0 0 auto;
-}
-
-.vr-picker-range {
-  color: var(--t-text-dim);
-  font-variant-numeric: tabular-nums;
-  flex: 1 1 auto;
-}
-
-/* The filed/open word carries state, so it is dim, never faint (K-36). */
-.vr-picker-status {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--t-space-0-5);
-  color: var(--t-text-dim);
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  flex: 0 0 auto;
-}
-
-.vr-picker-hint,
-.vr-picker-empty p,
-.vr-picker-error p {
-  margin: 0 0 var(--t-space-0-5);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-text-dim);
-}
-
-/* --- the filed line --------------------------------------------------------------------------
- * One line under the header (D152): the lock glyph in dim ink and the fact in words. Its layout is
- * the shared one-line rule above; the two sentences behind it are in its (i). */
-
-.vr-filed-glyph {
-  flex: none;
-  color: var(--t-text-dim);
-}
-
-.vr-filed-title {
-  font-weight: 500;
-}
-
-/* --- S7, the export outcome ------------------------------------------------------------------
-   Both panels sit directly under the header, where the operator clicked, and neither is a toast:
-   a message that vanishes is how someone comes to believe they have a file they do not have. */
-
-.vr-export-refusal,
-.vr-export-check {
-  padding: var(--t-space-2);
-}
-
-/* The cross-check is not an error. It reports a real Rappen gap between the ESTV's recomputation
-   and the booked tax, on a file that IS valid, so it carries the warn accent and never the danger
-   one. The word "Differenz" in the copy is what does the work; the border only supports it. */
-.vr-export-check {
-  border-left: 3px solid var(--t-warn);
-}
+/* --- S7, the export refusal ------------------------------------------------------------------
+   Directly under the header, where the operator clicked, and no toast: a message that vanishes is
+   how someone comes to believe they have a file they do not have. */
 
 .vr-export-refusal {
+  padding: var(--t-space-2);
   border-left: 3px solid var(--t-danger);
+}
+
+.vr-side-why {
+  margin: 0 0 var(--t-space-1);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
 }
 
 /* --- the refusal ---------------------------------------------------------------------------- */
@@ -516,11 +240,19 @@
   margin: 0 0 var(--t-space-2);
 }
 
-.vr-dialog-facts div {
+/* Where a label and its value do not fit side by side (a phone), the value takes the line below. */
+.vr-dialog-facts > div {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: var(--t-space-2);
+  column-gap: var(--t-space-2);
+  row-gap: var(--t-space-0-5);
   padding: var(--t-space-0-5) 0;
+}
+
+/* The one row that holds a control: its words sit on the middle of the field. */
+.vr-dialog-facts > .vr-dialog-choice {
+  align-items: center;
 }
 
 .vr-dialog-facts dt,
@@ -529,6 +261,7 @@
 }
 
 .vr-dialog-facts dd {
+  margin-inline-start: auto;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -541,6 +274,13 @@
   margin: 0 0 var(--t-space-2);
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
+}
+
+.vr-away {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
 }
 
 .vr-dialog-error {
@@ -581,15 +321,6 @@
 .vr-settle-note {
   margin: var(--t-space-0-5) 0 0;
   color: var(--t-text-dim);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-}
-
-.vr-settle-posted {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  margin: var(--t-space-1) 0 0;
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
 }
@@ -752,153 +483,549 @@
   outline-offset: 2px;
 }
 
-/* --- the MWST-Abrechnung screen of 12.12.2026 (round 3) ------------------------------------------
- * The period list on the left (`vat.return_layout: periods_left`), the compact sticky head, the checks as
- * one line of marks, the paged drill with a receipt mark per row, and the docked receipt column. Tokens
- * only, one ink: the accent stays off this screen; overdue and warn marks use the warn token.
- */
-.vr-layout {
+.vr-main > * {
+  min-width: 0;
+}
+
+/* Positioned, so the words for a screen reader inside it scroll with the page and never lengthen the window. */
+.vr-main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-3);
+  min-width: 0;
+}
+
+/* US-A05.8: the link to the open question of the registration. */
+.vr-registration {
+  align-self: flex-start;
+  justify-self: start;
+}
+
+/* «Bezahlt?» under the head (pick C, 23.12.2026): the words, then the answers; on a phone the answers fill the width. */
+.vr-paid-ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-2);
+  align-items: center;
+}
+
+.vr-paid-ask-words {
+  font-weight: 500;
+}
+
+.vr-paid-mark {
+  color: var(--t-text-dim);
+}
+
+.vr-paid-ask-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+}
+
+.vr-paid-ask-acts > .btn {
+  min-width: 64px;
+}
+
+@media (max-width: 767px) {
+  .vr-paid-ask-acts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+  }
+
+  .vr-paid-ask-acts .btn {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .vr-paid-ask-acts > .tooltip-wrap {
+    grid-column: 1 / -1;
+  }
+}
+
+.vr-proof {
+  gap: var(--t-space-0-5);
+}
+
+.vr-proof--none svg {
+  stroke-dasharray: 2.2 2.2;
+}
+
+.vr-zmark-glyph {
+  color: var(--t-warn);
+}
+
+/* The warn clip with its count on a Ziffer with bookings missing a receipt. */
+.vr-zmark {
+  display: inline-flex;
+  gap: var(--t-space-0-5);
+  align-items: center;
+  margin-left: var(--t-space-1);
+  font-size: var(--t-font-sm);
+}
+
+.vr-row--open {
+  background: var(--t-bg-soft);
+}
+
+/* The bookings behind the Differenz (round 4): one row per booking, opening it in the panel. */
+.vr-diff {
+  margin-top: var(--t-space-2);
+}
+
+.vr-diff-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vr-diff-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content 16px;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  padding: var(--t-space-1) 0;
+  border: 0;
+  border-bottom: 1px solid var(--t-border);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  text-align: left;
+}
+
+button.vr-diff-row {
+  cursor: pointer;
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+}
+
+button.vr-diff-row:hover {
+  background: var(--t-bg-soft);
+}
+
+button.vr-diff-row:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
+.vr-diff-row > * {
+  min-width: 0;
+}
+
+/* One size across the row, dates and words alike. */
+.vr-diff-row .t-money {
+  font-size: inherit;
+}
+
+.vr-diff-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vr-diff-date,
+.vr-diff-row--rest .vr-diff-text,
+.vr-diff-more {
+  color: var(--t-text-dim);
+}
+
+.vr-diff-more {
+  margin: var(--t-space-1) 0 0;
+  font-size: var(--t-font-sm);
+}
+
+/* US-A07.17: a figure entered by hand, one quiet line under its Ziffer: what it is, and the way to take it out. */
+.vr-entered td {
+  height: var(--t-row-h);
+  padding-block: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  box-shadow: inset 0 -1px 0 var(--t-border);
+}
+
+.vr-entered-note {
+  max-width: 0;
+}
+
+.vr-entered-text {
+  display: inline-block;
+  max-width: calc(100% - 2.5rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+@media (max-width: 640px) {
+
+  .vr-entered-text {
+    max-width: 100%;
+    hyphens: auto;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}
+
+.vr-box-amount {
+  position: relative;
   display: block;
+}
+
+.vr-box-amount .field {
+  width: 100%;
+}
+
+.vr-box-minus {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--t-space-1);
+  display: grid;
+  place-items: center;
+  color: var(--t-text-dim);
+  pointer-events: none;
+}
+
+.vr-box-minus + .field {
+  padding-inline-start: calc(var(--t-space-1) * 2 + 0.6em);
+}
+
+.vr-refusal-boxes {
+  display: grid;
+  gap: var(--t-space-0-5);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vr-refusal-boxes li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.vr-refusal-boxes .vr-entered-text {
+  max-width: 100%;
+  text-align: left;
+}
+
+/* --- the page approved on 12.12.2026 (D272) -----------------------------------------------------
+ * The numbers are that page's own: `docs/planning/artifacts/mwst-abrechnung-options.html`, the build sheet is
+ * `docs/ux/mwst-abrechnung-repair-sheet.md`. The page, the period list, the head card, the form, the docked panel. */
+
+.vr-frame {
+  display: flex;
+  align-items: flex-start;
 }
 
 .vr-layout--periods {
   display: grid;
-  grid-template-columns: minmax(10rem, 13rem) minmax(0, 1fr);
-  gap: var(--t-space-3);
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 28px;
   align-items: start;
 }
 
-.vr-layout > *,
-.vr-main > *,
-.vr-work > * {
-  min-width: 0;
+.vr-layout--periods .vr-main {
+  max-width: 1080px;
 }
 
-.vr-main {
+/* A period as a glyph and a word. */
+.vr-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.vr-state svg {
+  flex: none;
+}
+
+/* ---- the period list */
+.vr-periods {
+  position: sticky;
+  top: calc(var(--surface-header-height, 0px) + var(--t-space-1));
+}
+
+.vr-year {
   display: flex;
-  flex-direction: column;
-  gap: var(--t-space-2);
-  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  padding-block-end: var(--t-space-1);
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The vocabulary's steps point up and down; a year lies left and right of the other. */
+.vr-year .btn--icon svg {
+  transform: rotate(-90deg);
+}
+
+.vr-periods ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vr-period {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 2px 12px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-md);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+}
+
+.vr-period .vr-state svg {
+  color: var(--t-text-dim);
+}
+
+.vr-period:hover {
+  background: var(--t-bg-soft);
+}
+
+.vr-period:focus-visible {
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}
+
+.vr-period--current,
+.vr-period--current:hover {
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.vr-period-name {
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.vr-period-fact {
+  display: block;
+  grid-column: 1 / -1;
+  min-height: var(--t-lh-sm);
+  overflow: hidden;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vr-period-amount {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.vr-period-due {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vr-period-due svg {
+  flex: none;
+}
+
+.vr-period-due[data-overdue] svg {
+  color: var(--t-warn);
+}
+
+/* ---- the period menu, on the button that carries the period where the list has no room */
+.vr-picker {
+  position: relative;
 }
 
 .vr--periods-left .vr-picker {
   display: none;
 }
 
-.vr-periods {
-  position: sticky;
-  top: calc(var(--surface-header-height, 0px) + var(--t-space-1));
+/* Nothing in it, no gap for it: the refusal starts on the line of the year. */
+.vr--periods-left .vr-picker-alone:has(> .vr-picker) {
+  display: none;
 }
 
-.vr-periods ul {
-  list-style: none;
+.vr:not(.vr--periods-left) .vr-head-period {
+  display: none;
+}
+
+.vr-picker-trigger {
+  padding: 0 8px 0 12px;
+  border-radius: var(--t-radius-lg);
+  font-size: var(--t-font-body);
+  font-variant-numeric: tabular-nums;
+}
+
+.vr-picker-pop {
+  z-index: var(--t-z-menu);
+  width: min(20rem, calc(100vw - var(--t-space-3)));
+  padding: var(--t-space-1);
+}
+
+.vr-picker-pop .vr-year {
+  padding: 4px 4px 6px 8px;
+}
+
+.vr-picker-pop .vr-year-no {
+  order: -1;
+  margin-inline-end: auto;
+}
+
+.vr-picker-list {
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-0-5);
+  list-style: none;
 }
 
-.vr-period {
+.vr-picker-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0 var(--t-space-1);
+  grid-template-columns: 16px minmax(0, 1fr) max-content;
+  gap: 0 8px;
+  align-items: center;
   width: 100%;
   padding: var(--t-space-1);
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--t-radius-sm);
   background: none;
-  color: var(--t-text);
+  color: inherit;
   font: inherit;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
 }
 
-.vr-period > * {
-  min-width: 0;
-}
-
-.vr-period:hover,
-.vr-period--current {
+.vr-picker-item:hover {
   background: var(--t-bg-soft);
 }
 
-.vr-period-name {
-  display: inline-flex;
-  gap: var(--t-space-0-5);
-  align-items: center;
-  font-weight: 600;
+.vr-picker-label {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
-.vr-period-due,
-.vr-period-amount {
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
+.vr-picker-item .vr-period-fact {
+  grid-column: 2 / -1;
+}
+
+.vr-picker-hint,
+.vr-picker-empty p,
+.vr-picker-error p {
+  margin: 0 0 var(--t-space-0-5);
   color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
 }
 
-.vr-period-amount {
-  grid-column: 2;
-  grid-row: 1;
-  text-align: right;
+/* ---- the head card */
+.vr-card {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  padding: 20px 24px;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
 }
 
-.vr-period[data-due-state='overdue'] .vr-period-due {
-  color: var(--t-warn);
-}
-
-.vr-period-glyph {
-  flex: none;
+.vr-card > * {
+  min-width: 0;
 }
 
 .vr-card-head {
-  position: sticky;
-  top: var(--surface-header-height, 0px);
-  z-index: var(--t-z-sticky);
   display: flex;
   flex-wrap: wrap;
-  gap: var(--t-space-1) var(--t-space-2);
+  gap: 8px 16px;
   align-items: center;
-  padding: var(--t-space-1) 0;
-  background: var(--t-bg);
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+}
+
+.vr-card-head .btn--icon {
+  margin-block: -4px;
 }
 
 .vr-head-period {
+  font-size: var(--t-font-xl);
+  line-height: var(--t-lh-xl);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-.vr-head-amount {
-  margin-left: auto;
-  font-weight: 600;
+h2.vr-head-period,
+p.vr-head-method {
+  margin: 0;
+}
+
+.vr-head-method {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  white-space: nowrap;
 }
 
 .vr-due {
   position: relative;
   display: inline-flex;
-  gap: var(--t-space-1);
+  flex-wrap: wrap;
+  gap: 4px 6px;
   align-items: center;
-  color: var(--t-text-dim);
-}
-
-.vr-due--overdue .vr-due-date {
-  color: var(--t-warn);
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .vr-due-date {
   display: inline-flex;
-  gap: var(--t-space-0-5);
+  gap: 6px;
   align-items: center;
 }
 
-.vr-due-statutory {
-  font-size: var(--t-font-sm);
+.vr-due-glyph {
+  flex: none;
 }
 
-.vr-due-ext {
+.vr-due--overdue .vr-due-glyph {
+  color: var(--t-warn);
+}
+
+.vr-due-rel {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+/* The extension, below the calendar icon. */
+.vr-due-pop {
+  z-index: var(--t-z-menu);
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  width: max-content;
+  padding: var(--t-space-2);
+}
+
+.vr-due-pop-field {
   display: inline-flex;
-  gap: var(--t-space-0-5);
+  gap: var(--t-space-1);
   align-items: center;
-  min-width: 0;
   font-size: var(--t-font-sm);
 }
 
@@ -906,8 +1033,9 @@
   width: 9rem;
 }
 
-.vr-due-note {
-  width: min(16rem, 40vw);
+.vr-due-statutory,
+.vr-due-toast,
+.vr-due-error {
   font-size: var(--t-font-sm);
 }
 
@@ -915,234 +1043,665 @@
   display: inline-flex;
   gap: var(--t-space-1);
   align-items: center;
-  font-size: var(--t-font-sm);
 }
 
 .vr-due-error {
   color: var(--t-danger);
-  font-size: var(--t-font-sm);
 }
 
-.vr-check {
-  display: inline-flex;
-  gap: var(--t-space-0-5);
-  align-items: center;
-  padding: var(--t-space-0-5) var(--t-space-1);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-full);
-  background: none;
-  color: var(--t-text);
-  font: inherit;
-  font-size: var(--t-font-sm);
-}
-
-.vr-check--ok .vr-check-glyph {
-  color: var(--t-success);
-}
-
-.vr-check--warn .vr-check-glyph {
-  color: var(--t-warn);
-}
-
-button.vr-check--warn {
-  cursor: pointer;
-}
-
-.vr-work {
-  display: block;
-}
-
-.vr-work--receipt {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(20rem, 26rem);
-  gap: var(--t-space-2);
-  align-items: start;
-}
-
-.vr-drill-tools {
+.vr-amount-row {
   display: flex;
-  gap: var(--t-space-2);
-  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  align-items: flex-end;
   justify-content: space-between;
-  padding-bottom: var(--t-space-1);
-  font-size: var(--t-font-sm);
 }
 
-.vr-drill-filter {
-  display: inline-flex;
-  gap: var(--t-space-0-5);
-  align-items: center;
+.vr-amount {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 
-.vr-drill-count {
+.vr-amount-label {
   color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
 }
 
-.vr-drill-item {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: var(--t-space-1);
-  align-items: center;
-  border-radius: var(--t-radius-sm);
-}
-
-.vr-drill-item > * {
-  min-width: 0;
-}
-
-.vr-drill-item:hover,
-.vr-drill-item--selected {
-  background: var(--t-bg-soft);
-}
-
-.vr-drill-list--rows .vr-drill-entry {
-  display: grid;
-  grid-template-columns: 6.5rem 7rem minmax(0, 1fr);
-  gap: var(--t-space-1);
-  width: 100%;
-  min-width: 0;
-  text-align: left;
-}
-
-.vr-drill-text,
-.vr-drill-list--rows .vr-drill-ref {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.vr-drill-next {
-  margin-top: var(--t-space-1);
-}
-
-.vr-receipt {
-  position: sticky;
-  /* Below the sticky surface header and the one-line head beside the panel, never under them. */
-  top: calc(var(--surface-header-height, 0px) + var(--t-control-h) + var(--t-space-3));
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-1);
-  max-height: calc(100vh - var(--surface-header-height, 0px) - var(--t-control-h) - 2 * var(--t-space-3));
-  overflow: auto;
-  padding: var(--t-space-2);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-md);
-  background: var(--t-bg-elev);
-}
-
-.vr-receipt--overlay {
-  position: fixed;
-  inset: var(--t-space-3);
-  z-index: var(--t-z-overlay);
-  max-height: none;
-}
-
-.vr-receipt--inline {
-  position: static;
-  max-height: none;
-}
-
-.vr-receipt-head {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--t-space-1);
-  align-items: center;
-}
-
-.vr-receipt-name {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.vr-receipt-date {
-  color: var(--t-text-dim);
-  font-size: var(--t-font-sm);
-}
-
-.vr-receipt-head > * {
-  min-width: 0;
-}
-
-.vr-receipt-title {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.vr-amount .vr-head-amount {
+  font-size: var(--t-font-3xl);
+  line-height: 36px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
-.vr-receipt-actions {
-  display: inline-flex;
-  gap: var(--t-space-0-5);
-  align-items: center;
+.vr-amount-currency {
+  margin-inline-end: 2px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-body);
+  font-weight: 500;
 }
 
-/* The panel body: the facts, the preview, one Belege block, each with room above it. */
-.vr-receipt-body {
+/* The next act in words, the rest as icons, on the line of the amount. */
+.vr-acts {
   display: flex;
-  flex-direction: column;
-  gap: var(--t-space-2);
-  min-width: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-inline-start: auto;
 }
 
-/* With no file yet, the dashed attach area is the empty state: the Files empty card above it would say it twice. */
-.vr-receipt .files-linked:has(.files-linked-drop) .state-panel {
+.vr-act-slot:empty {
   display: none;
 }
 
-@media (max-width: 1500px) {
-  .vr-work--receipt {
-    grid-template-columns: minmax(0, 1fr) 22rem;
-  }
+.vr-act {
+  gap: 8px;
 }
 
-@media (max-width: 900px) {
-  .vr-layout--periods {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .vr-periods {
-    display: none;
-  }
-
-  .vr--periods-left .vr-picker {
-    display: block;
-  }
-
-  .vr-work--receipt {
-    display: block;
-  }
-
-  .vr-receipt {
-    position: fixed;
-    inset: 0;
-    z-index: var(--t-z-overlay);
-    max-height: none;
-    border-radius: 0;
-  }
+.vr-act--ink {
+  background: var(--t-text);
+  color: var(--t-bg);
 }
 
-/* The drill as the mockup's table (Datum, Beleg-Nr., Text, Gegenpartei, Betrag, Steuer, receipt mark, open icon)
- * and its sum line. Real tracks: the amounts and the two icons have fixed minimums, the text columns yield first,
- * and the box's container query DROPS columns when it is narrow instead of overprinting them: beside the docked
- * panel Text and Gegenpartei go (the panel names both), on a phone the Steuer goes too. Rows take the Bank list's
- * dense row height. */
+.vr-act--ink:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--t-text) 86%, var(--t-bg));
+  color: var(--t-bg);
+}
+
+.vr-amount-row > p.vr-head-method {
+  align-self: flex-end;
+}
+
+.vr-act--own {
+  margin-inline-start: auto;
+}
+
+.vr-side-act {
+  align-self: flex-start;
+  margin-block-start: var(--t-space-2);
+}
+
+.vr-periods-none {
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.vr-act--ink:disabled {
+  background: var(--t-bg-soft);
+  color: var(--t-text-faint);
+}
+
+/* ---- the six steps */
+.vr-journey {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  column-gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vr-journey[data-steps='5'] {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.vr-step {
+  position: relative;
+  display: grid;
+  grid-template-rows: 22px minmax(36px, auto) auto;
+  row-gap: 6px;
+  justify-items: start;
+  min-width: 0;
+}
+
+.vr-step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  inset-block-start: 11px;
+  inset-inline: 28px -12px;
+  height: 1px;
+  background: var(--t-border);
+}
+
+.vr-step-dot {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-elev);
+  box-shadow: inset 0 0 0 1.5px var(--t-border-strong);
+  color: var(--t-text);
+  font-size: var(--t-font-xs);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.vr-step--done .vr-step-dot {
+  background: var(--t-bg-soft);
+  box-shadow: none;
+  color: var(--t-success);
+}
+
+.vr-step--warn .vr-step-dot {
+  box-shadow: inset 0 0 0 1.5px var(--t-warn);
+  color: var(--t-warn);
+}
+
+.vr-step--now .vr-step-dot {
+  box-shadow: inset 0 0 0 2px var(--t-text);
+}
+
+.vr-step-name {
+  min-width: 0;
+}
+
+.vr-step-words {
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  text-align: left;
+  overflow-wrap: break-word;
+  cursor: pointer;
+}
+
+.vr-step-words:hover {
+  background: var(--t-bg-soft);
+}
+
+.vr-step-words:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
+.vr-step--done .vr-step-words {
+  color: var(--t-text);
+}
+
+.vr-step--now .vr-step-words {
+  color: var(--t-text);
+  font-weight: 600;
+}
+
+.vr-step-last {
+  white-space: nowrap;
+}
+
+.vr-step-words .vr-step-external {
+  margin-inline-start: 4px;
+  vertical-align: -2px;
+}
+
+.vr-step-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.vr-step-fact .btn--icon {
+  margin-block: -8px;
+}
+
+.vr-step-card {
+  z-index: var(--t-z-menu);
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  width: min(300px, calc(100vw - var(--t-space-3)));
+  padding: 14px 16px;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.vr-step-card strong {
+  font-weight: 600;
+}
+
+.vr-step-out {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Below each other: a phone, and the folded line opened. */
+.vr-journey--list,
+.vr-journey--list[data-steps='5'] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.vr-journey--list .vr-step {
+  grid-template-rows: auto;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 0 10px;
+  padding-block: 6px;
+}
+
+.vr-journey--list .vr-step::before {
+  display: none;
+}
+
+.vr-journey--list .vr-step-fact {
+  grid-column: 2;
+}
+
+.vr-journey--list .vr-step-name {
+  align-self: center;
+}
+
+.vr-steps-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+}
+
+.vr-steps-line > * {
+  flex: 0 0 auto;
+}
+
+.vr-steps-line > .vr-steps-words,
+.vr-steps-line > .vr-steps-running {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.vr-pips {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.vr-pip {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--t-radius-full);
+  box-shadow: inset 0 0 0 1.5px var(--t-border-strong);
+}
+
+.vr-pip--done {
+  background: var(--t-success);
+  box-shadow: none;
+}
+
+.vr-pip--now {
+  background: var(--t-text);
+  box-shadow: none;
+}
+
+.vr-pip--warn {
+  box-shadow: inset 0 0 0 1.5px var(--t-warn);
+}
+
+.vr-steps-running {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.vr-steps-toggle {
+  margin-block: -8px;
+}
+
+.vr-steps-toggle--on .vr-chevron {
+  transform: rotate(90deg);
+}
+
+.vr-steps-more[hidden] {
+  display: none;
+}
+
+.vr-steps-more {
+  padding-block-start: 10px;
+}
+
+/* ---- the problems */
+.vr-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.vr-chip {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px 0 10px;
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+}
+
+.vr-chip:hover {
+  background: var(--t-border);
+}
+
+.vr-chip[aria-pressed='true'] {
+  background: var(--t-bg-elev);
+  box-shadow: inset 0 0 0 1.5px var(--t-text);
+}
+
+.vr-chip:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
+.vr-chip-glyph,
+.vr-zmark-glyph {
+  color: var(--t-warn);
+}
+
+.vr-chip .t-money {
+  font-size: inherit;
+}
+
+.vr-chips--compact {
+  flex-wrap: nowrap;
+}
+
+.vr-chips--compact .vr-chip {
+  padding: 0 10px;
+}
+
+/* ---- the head beside the docked panel: one raised line; what has no room goes to a second one, never cut */
+.vr-minihead {
+  position: sticky;
+  top: var(--surface-header-height, 0px);
+  z-index: var(--t-z-sticky);
+  display: flex;
+  gap: 8px 12px;
+  align-items: center;
+  min-width: 0;
+  padding: 10px 16px;
+  border-radius: var(--t-radius-lg);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  white-space: nowrap;
+  flex-wrap: wrap;
+}
+
+.vr-minihead > * {
+  flex: 0 0 auto;
+}
+
+/* From three problems on the state is its glyph alone; the word stays for a screen reader. Nothing in this line is cut. */
+.vr-minihead[data-full] .vr-state-word {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.vr-minihead .vr-head-period {
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+}
+
+.vr-minihead .vr-head-amount {
+  margin-inline-start: auto;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+/* ---- the form */
+.vr-form-title {
+  margin: 0 0 4px;
+  font-size: var(--t-font-lg);
+  line-height: 28px;
+  font-weight: 600;
+}
+
+.vr-form-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: baseline;
+  margin: 0;
+  padding: 0 0 8px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-body);
+  font-variant-numeric: tabular-nums;
+}
+
+.vr-form-head strong {
+  color: var(--t-text);
+  font-size: var(--t-font-body);
+  font-weight: 600;
+}
+
+.vr-form.vr-estv {
+  gap: 0;
+}
+
+/* The rows reach 8 px past the text at both sides, so their hairlines and grounds frame it. */
+.vr-estv-table {
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  border-collapse: collapse;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+}
+
+.vr-estv-table th,
+.vr-estv-table td {
+  padding: 0 8px;
+  font-weight: 400;
+  text-align: left;
+}
+
+.vr-estv-table thead th {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.vr-estv-table .vr-num {
+  width: auto;
+  text-align: right;
+}
+
+.vr-estv-part th {
+  padding-block: 32px 8px;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 600;
+}
+
+.vr-estv-table thead + tbody .vr-estv-part th {
+  padding-block-start: 16px;
+}
+
+.vr-estv-sub th {
+  padding-block: 16px 4px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+}
+
+.vr-estv-note td {
+  padding-block: 8px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.vr-estv-row th,
+.vr-estv-row td {
+  height: 40px;
+  white-space: nowrap;
+  box-shadow: inset 0 -1px 0 var(--t-border);
+}
+
+.vr-estv-row--click {
+  cursor: pointer;
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+}
+
+.vr-estv-row--click:hover,
+.vr-estv-row--open {
+  background: var(--t-bg-soft);
+}
+
+.vr-estv-row--click:focus-within {
+  box-shadow: var(--t-focus-ring);
+}
+
+.vr-estv-code {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 24px;
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  font-size: var(--t-font-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.vr-estv--list .vr-estv-code {
+  place-items: center start;
+  border: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-body);
+  font-weight: 400;
+}
+
+/* The label column takes the room. A row whose label spans says nothing about it, or the heads would drift with the rows shown. */
+.vr-estv-label {
+  max-width: 0;
+}
+
+.vr-estv-label:not([colspan]),
+.vr-estv-table thead .vr-estv-label-head {
+  width: 100%;
+}
+
+.vr-estv-label-text {
+  display: block;
+  min-width: 6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vr-estv-label-rate {
+  display: none;
+}
+
+.vr-estv-rate-text {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.vr-estv-field {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 128px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg);
+  font-size: inherit;
+  vertical-align: middle;
+}
+
+.vr-estv-field--none {
+  border-color: transparent;
+  background: none;
+}
+
+.vr-form-figure {
+  display: inline-block;
+  min-width: 112px;
+  font-size: inherit;
+}
+
+.vr-estv-row--total .vr-estv-label,
+.vr-estv-row--total .vr-form-figure,
+.vr-estv-row--total .vr-estv-field {
+  font-weight: 600;
+}
+
+.vr-estv-row--total .vr-estv-field:not(.vr-estv-field--none) {
+  border: 2px solid var(--t-text);
+  padding: 0 7px;
+}
+
+/* The warn clip with its count and the chevron sit in tracks of their own at the right edge. */
+.vr-estv-mark {
+  min-width: 40px;
+}
+
+.vr-estv-mark .vr-zmark {
+  margin-inline-start: 0;
+  font-size: var(--t-font-md);
+}
+
+.vr-estv-mark .t-money {
+  font-size: inherit;
+}
+
+.vr-estv-table .vr-estv-x {
+  width: 20px;
+  padding-inline-end: 24px;
+  text-align: center;
+}
+
+.vr-estv-x .vr-drill {
+  display: inline-grid;
+  margin-inline-start: 0;
+}
+
+/* ---- the bookings of an open Ziffer: one ground with their row */
+.vr-drill-row > td {
+  padding: 0;
+  background: var(--t-bg-soft);
+}
+
 .vr-drill-box {
   container: vr-drill / inline-size;
   min-width: 0;
+  padding: 2px 8px 10px;
 }
 
 .vr-drill-grid {
   display: grid;
   /* Eight fixed tracks, every cell placed in its own by `data-col`, so a dropped column leaves its track empty
-     instead of shifting the next cell into it. Datum, Beleg-Nr. and the two amounts at their content width; Text
-     and Gegenpartei share the free width (Text has the smaller floor, so it is cut first). A Ziffer without a
-     Steuer box leaves the Steuer track empty, at zero width. */
-  grid-template-columns: max-content max-content minmax(4rem, 1fr) minmax(7rem, 1fr) max-content max-content 2rem 2rem;
-  column-gap: var(--t-space-1);
+     instead of shifting the next cell into it. */
+  grid-template-columns: max-content max-content minmax(3.25rem, 1.3fr) minmax(4.6rem, 1fr) max-content max-content 44px 32px;
+  column-gap: 14px;
   align-items: center;
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
 }
 
 .vr-drill-head,
@@ -1151,72 +1710,105 @@ button.vr-check--warn {
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
   align-items: center;
+  margin-inline: -6px;
+  padding: 0 6px;
 }
 
 .vr-drill-head {
-  height: var(--t-row-head-h);
-}
-
-.vr-drill-grid > .vr-drill-item {
-  height: var(--t-row-h);
+  min-height: 28px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
 }
 
 .vr-drill-head > span {
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
   text-overflow: ellipsis;
-  color: var(--t-text-dim);
+  white-space: nowrap;
 }
 
-.vr-drill-grid .vr-num {
-  /* The form's money cells are 9rem wide (`.vr-num`); in the drill a money track is as wide as its figures, or the
-     row's icons are pushed past the table's edge beside the docked panel. */
+.vr-drill-grid > .vr-drill-item {
   width: auto;
-  text-align: right;
+  min-height: 36px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  box-shadow: inset 0 1px 0 var(--t-border);
+  cursor: pointer;
+}
+
+.vr-drill-grid > .vr-drill-item:hover {
+  background: color-mix(in srgb, var(--t-bg-elev) 55%, transparent);
+}
+
+.vr-drill-grid > .vr-drill-item:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
+.vr-drill-grid > .vr-drill-item--selected,
+.vr-drill-grid > .vr-drill-item--selected:hover {
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
 }
 
 .vr-drill-grid > .vr-drill-item > [role='cell'] {
   min-width: 0;
   padding: 0;
-  cursor: pointer;
 }
 
-.vr-drill-grid .vr-drill-ref {
+.vr-drill-grid .vr-num {
+  width: auto;
+  text-align: right;
+}
+
+.vr-drill-grid .vr-drill-date,
+.vr-drill-grid .vr-drill-ref,
+.vr-drill-party {
+  color: var(--t-text-dim);
+}
+
+.vr-drill-grid .vr-drill-ref,
+.vr-drill-text,
+.vr-drill-party {
   overflow: hidden;
-  white-space: nowrap;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .vr-drill-grid .vr-drill-receipt,
 .vr-drill-grid .vr-drill-open {
   display: flex;
-  justify-content: center;
   align-items: center;
-}
-
-.vr-drill-grid > .vr-drill-item:hover,
-.vr-drill-grid > .vr-drill-item--selected {
-  background: var(--t-bg-soft);
-}
-
-.vr-drill-party {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--t-text-dim);
+  justify-content: center;
 }
 
 .vr-drill-none {
   grid-column: 1 / -1;
   margin: 0;
+  padding-block: 8px;
   color: var(--t-text-dim);
 }
 
+.vr-drill-detail {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding-block: 8px;
+}
+
 .vr-drill-sum {
-  margin: var(--t-space-1) 0 0;
-  font-size: var(--t-font-sm);
+  margin: 0;
+  padding-block-start: 8px;
   color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.vr-drill-next {
+  margin-block-start: var(--t-space-1);
+}
+
+.vr-drill-grid .t-money {
+  font-size: inherit;
 }
 
 .vr-drill-grid [data-col='date'] {
@@ -1251,397 +1843,202 @@ button.vr-check--warn {
   grid-column: 8;
 }
 
-/* One type size in the drill: the money cells take the row's size, with tabular figures. */
-.vr-drill-grid .t-money,
-.vr-drill-sum.t-money {
-  font-size: inherit;
-}
-
-@container vr-drill (max-width: 44rem) {
-  /* Text and Gegenpartei drop: the Text track is zero, the Gegenpartei track is the free room, and Datum,
-     Beleg-Nr. and both amounts keep their content width (the reference is never cut while the row has room). */
+@container vr-drill (max-width: 34rem) {
+  /* The narrower window with the panel open, as approved: the Text goes (the panel names it), the Gegenpartei stays whole. */
   .vr-drill-grid {
-    grid-template-columns: max-content max-content 0 1fr max-content max-content 2rem 2rem;
+    grid-template-columns: max-content minmax(0, max-content) 0 minmax(5rem, 1fr) max-content max-content 40px 28px;
+    column-gap: 8px;
   }
 
-  .vr-drill-grid [data-col='text'],
-  .vr-drill-grid [data-col='party'] {
+  .vr-drill-grid [data-col='text'] {
     display: none;
   }
 }
 
 @container vr-drill (max-width: 26rem) {
-  /* The phone: the Steuer drops too; the reference yields only when the row has no room left. */
+  /* The phone, as approved: Datum, Text, Betrag, the mark and the open icon. */
   .vr-drill-grid {
-    grid-template-columns: max-content minmax(0, max-content) 0 1fr max-content 0 2rem 2rem;
-    column-gap: var(--t-space-0-5);
+    grid-template-columns: max-content 0 minmax(0, 1fr) 0 max-content 0 40px 32px;
+    column-gap: 4px;
   }
 
+  .vr-drill-grid [data-col='text'] {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+  }
+
+  .vr-drill-grid [data-col='party'],
+  .vr-drill-grid [data-col='ref'],
   .vr-drill-grid [data-col='tax'] {
     display: none;
   }
 }
 
-/* The ESTV look (`vat.return_form_look = estv`): parts, Ziffer boxes, Satz, boxed fields. Tokens only. */
-.vr-estv-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-}
-
-.vr-estv-table th,
-.vr-estv-table td {
-  padding: var(--t-space-0-5) var(--t-space-1);
-  text-align: left;
-  font-weight: 400;
-}
-
-.vr-estv-table thead th {
-  color: var(--t-text-dim);
-}
-
-.vr-estv-part th {
-  padding-top: var(--t-space-2);
-  font-weight: 600;
-  border-bottom: 1px solid var(--t-border);
-}
-
-.vr-estv-sub th {
-  padding-top: var(--t-space-1);
-  color: var(--t-text-dim);
-}
-
-.vr-estv-code {
-  display: inline-block;
-  min-width: 3rem;
-  padding: 0 var(--t-space-0-5);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-sm);
-  text-align: center;
-}
-
-.vr-estv-field {
-  display: inline-block;
-  min-width: 8rem;
-  min-height: 1.5em;
-  padding: 0 var(--t-space-0-5);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-sm);
-  text-align: right;
-}
-
-.vr-estv-field--none {
-  border-color: transparent;
-}
-
-.vr-estv-row--total .vr-estv-label,
-.vr-estv-row--total .vr-estv-field {
-  font-weight: 600;
-}
-
-/* The Satz beside the label shows only where the Satz track is emptied (narrow windows). */
-.vr-estv-label-rate {
-  display: none;
-}
-
-@media (max-width: 900px) {
-  /* The Satz track is emptied, never removed: a row whose label spans the Satz track (200, 289, 299) and a row
-     with a rate keep the same columns, so no box shifts under the wrong header. The rate sits with the label. */
-  .vr-estv-rate-text {
-    display: none;
-  }
-
-  .vr-estv-table .vr-estv-rate {
-    padding-inline: 0;
-  }
-
-  .vr-estv-label-rate {
-    display: inline;
-    margin-left: var(--t-space-1);
-    color: var(--t-text-dim);
-    white-space: nowrap;
-  }
-
-  .vr-estv-field {
-    min-width: 5.5rem;
-  }
-}
-
-/* Round 4 (D272, the owner's go of 12.12.2026, frame §11 and §12). The head card leads, the form follows. Tokens only. */
-.vr-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-1);
-  min-width: 0;
-  padding: var(--t-space-2);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-card);
+/* ---- the docked panel: at the right edge of the window, at its full height, the page moves beside it */
+.vr-dock {
+  position: sticky;
+  z-index: calc(var(--t-z-sticky) + 1);
+  inset-block-start: calc(-1 * var(--main-pad-top, 0px));
+  flex: 0 0 auto;
+  width: 420px;
+  height: 100dvh;
+  margin-block: calc(-1 * var(--main-pad-top, 0px)) calc(-1 * var(--t-space-3));
+  margin-inline: var(--t-space-3) calc(-1 * var(--main-pad-inline, 0px));
+  border-inline-start: 1px solid var(--t-border);
   background: var(--t-bg-elev);
 }
 
-.vr-card .vr-card-head {
-  position: static;
-  padding: 0;
+.vr-dock:empty {
+  display: none;
+}
+
+.vr-receipt {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--t-bg-elev);
+}
+
+.vr-receipt--panel {
+  height: 100%;
+}
+
+.vr-receipt--overlay {
+  width: min(820px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+  border-radius: var(--t-radius-card);
+  box-shadow: var(--t-shadow-overlay);
+}
+
+.vr-receipt--overlay .vr-receipt-body > * {
+  width: min(620px, 100%);
+  margin-inline: auto;
+}
+
+/* The window's box is its receipt's: it only holds the focus. The receipt never outgrows it; its body scrolls. */
+.vr-receipt-window {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  pointer-events: none;
+  outline: none;
+}
+
+.vr-receipt-window > * {
+  flex: 0 1 auto;
+  min-height: 0;
+  pointer-events: auto;
+}
+
+.vr-receipt-scrim {
+  position: fixed;
+  z-index: var(--t-z-overlay);
+  inset: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: 24px;
+  background: var(--t-scrim);
+}
+
+/* Below its row: the head is a card, the facts and the document lie on the ground of the open Ziffer. */
+.vr-receipt--inline {
+  max-width: 600px;
   background: none;
 }
 
-/* Beside the open panel: one line that never wraps; the state word yields first, chips are glyph and count. */
-.vr-minihead {
-  position: sticky;
-  top: var(--surface-header-height, 0px);
-  z-index: var(--t-z-sticky);
+.vr-receipt--inline .vr-receipt-head {
+  border: 0;
+  border-radius: var(--t-radius-lg);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.vr-receipt--inline .vr-receipt-body {
+  padding: 8px 0 0;
+}
+
+.vr-receipt-head {
   display: flex;
-  flex-wrap: nowrap;
-  gap: var(--t-space-1) var(--t-space-2);
+  flex: 0 0 auto;
+  gap: 4px;
   align-items: center;
   min-width: 0;
-  min-height: var(--t-control-h);
-  padding: var(--t-space-1) 0;
-  background: var(--t-bg);
+  min-height: 60px;
+  padding: 10px 10px 10px 16px;
+  border-block-end: 1px solid var(--t-border);
+}
+
+.vr-receipt-name {
+  display: grid;
+  min-width: 0;
+}
+
+.vr-receipt-head > :first-child {
+  flex: 1 1 auto;
+}
+
+.vr-receipt-title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  font-weight: 600;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.vr-minihead > * {
+.vr-receipt-date,
+.vr-receipt-pos {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-body);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vr-receipt-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+}
+
+.vr-receipt-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.vr-receipt-body > * {
   flex: 0 0 auto;
 }
 
-.vr-minihead .vr-due-date {
-  white-space: nowrap;
-}
-
-.vr-minihead-state {
-  flex: 0 1000 auto;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.vr-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--t-space-1);
-  align-items: center;
-  min-width: 0;
-}
-
-.vr-chips--compact {
-  flex-wrap: nowrap;
-}
-
-/* One height per row (button-row-height convention): in the one-line head the chips sit beside the 32px calendar
-   button, so they take the btn--sm height there. */
-.vr-chips--compact .vr-chip {
-  min-height: 32px;
-}
-
-/* The header's «Weitere Aktionen» sits beside the 32px gear and the btn--sm export: the same 32px square. */
-.vr-more .btn--icon {
-  width: 32px;
-  height: 32px;
-}
-
-.vr-chip {
-  display: inline-flex;
-  gap: var(--t-space-0-5);
-  align-items: center;
-  min-height: var(--t-control-h);
-  padding: 0 var(--t-space-1);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-full);
-  background: transparent;
-  color: var(--t-text);
-  font: inherit;
-  font-size: var(--t-font-sm);
-  cursor: pointer;
-  transition: background-color var(--t-motion-hover);
-}
-
-.vr-chip:hover,
-.vr-chip[aria-pressed='true'] {
-  background: var(--t-bg-soft);
-}
-
-.vr-chip:focus-visible {
-  outline: none;
-  box-shadow: var(--t-focus-ring);
-}
-
-.vr-chip-glyph,
-.vr-zmark-glyph {
-  color: var(--t-warn);
-}
-
-/* The warn clip with its count on a Ziffer with bookings missing a receipt. */
-.vr-zmark {
-  display: inline-flex;
-  gap: var(--t-space-0-5);
-  align-items: center;
-  margin-left: var(--t-space-1);
-  font-size: var(--t-font-sm);
-}
-
-/* The whole Ziffer row is the target: hover tint, the chevron is its keyboard control. */
-.vr-row--click,
-.vr-estv-row--click {
-  cursor: pointer;
-  transition: background-color var(--t-motion-hover);
-}
-
-.vr-row--click:hover,
-.vr-estv-row--click:hover,
-.vr-row--open,
-.vr-estv-row--open {
-  background: var(--t-bg-soft);
-}
-
-.vr-row--click:focus-within,
-.vr-estv-row--click:focus-within {
-  box-shadow: var(--t-focus-ring);
-}
-
-/* The ESTV form spans its column, rows of one line with a hairline, the boxes at the right edge. */
-.vr-estv-row th,
-.vr-estv-row td {
-  height: var(--t-row-h);
-  white-space: nowrap;
-  box-shadow: inset 0 -1px 0 var(--t-border);
-}
-
-.vr-estv-label {
-  width: 100%;
-  max-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.vr-estv-row--total .vr-estv-field {
-  border-color: var(--t-border-strong);
-}
-
-/* The label keeps a readable minimum (the short labels: Normal, Total Entgelte) and yields with an ellipsis past it. */
-.vr-estv-label-text {
-  display: block;
-  min-width: 6rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* The warn clip with its count and the chevron sit in fixed tracks at the right edge: one gap on every row. */
-.vr-estv-mark {
-  width: 3.5rem;
-  text-align: right;
-}
-
-.vr-estv-mark .vr-zmark {
-  margin-left: 0;
-}
-
-.vr-estv-x {
-  width: 2rem;
-  text-align: center;
-}
-
-.vr-estv-x .vr-drill {
-  margin-left: 0;
-}
-
-/* Beside the docked panel the form shares the width: tighter cells and boxes, so no label is cut to a letter. */
-.vr-work--receipt .vr-estv-table th,
-.vr-work--receipt .vr-estv-table td {
-  padding-inline: var(--t-space-0-5);
-}
-
-.vr-work--receipt .vr-estv-field {
-  min-width: 6rem;
-}
-
-.vr-work--receipt .vr-estv-label-text {
-  min-width: 5.5rem;
-}
-
-@media (max-width: 640px) {
-  /* Phone: a long Ziffer name wraps instead of being cut. */
-  .vr-estv-row th,
-  .vr-estv-row td {
-    height: auto;
-    min-height: var(--t-row-h);
-  }
-
-  /* The phone: a row may take two lines. The label wraps inside its own cell (never cut, never under a box): it
-     drops the one-line squeeze, so its words set the cell's minimum and the boxes keep their width. */
-  .vr-estv-row .vr-estv-label {
-    max-width: none;
-    white-space: normal;
-  }
-
-  .vr-estv-label-text {
-    display: inline;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    hyphens: auto;
-  }
-
-  .vr-estv-field {
-    white-space: nowrap;
-  }
-
-  /* The phone: tighter cells and boxes so the row fits the width. */
-  .vr-estv-table th,
-  .vr-estv-table td {
-    padding-inline: var(--t-space-0-5);
-  }
-
-  .vr-estv-code {
-    min-width: 2.5rem;
-  }
-
-  .vr-estv-field {
-    min-width: 4.5rem;
-  }
-
-  /* The receipt marks give way on the phone: the head's chip counts them, the drill marks each booking. */
-  .vr-estv-mark,
-  .vr-estv-table thead th:nth-child(6) {
-    display: none;
-  }
-
-  /* The docked panel is a full sheet on the phone. */
-  .vr-side {
-    position: fixed;
-    inset: 0;
-    z-index: var(--t-z-overlay);
-    max-height: none;
-    border-radius: 0;
-  }
-}
-
-/* The extension popover, below the calendar icon; useKeepInView keeps it inside the pane. */
-.vr-due-pop {
-  position: absolute;
-  top: calc(100% + var(--t-space-0-5));
-  left: 0;
-  z-index: var(--t-z-menu);
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-1);
-  width: max-content;
-  padding: var(--t-space-2);
-}
-
-.vr-due-pop-field {
-  display: inline-flex;
-  gap: var(--t-space-1);
-  align-items: center;
-  font-size: var(--t-font-sm);
+/* With no file yet, the dashed attach area is the empty state: the Files empty card above it would say it twice. */
+.vr-receipt .files-linked:has(.files-linked-drop) .state-panel {
+  display: none;
 }
 
 /* The booking's facts at the top of the panel. */
 .vr-facts {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  gap: var(--t-space-0-5) var(--t-space-2);
+  gap: 4px 16px;
   margin: 0;
-  font-size: var(--t-font-sm);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
 }
 
 .vr-facts dt {
@@ -1652,77 +2049,214 @@ button.vr-check--warn {
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
-/* One size for every fact value; money keeps its tabular figures only. */
 .vr-facts .t-money {
   font-size: inherit;
 }
 
-.vr-receipt-pos {
-  margin-right: var(--t-space-0-5);
-  color: var(--t-text-dim);
+/* The «Rundung» panel is the one place the cross-check's figures stand, so an amount is never cut: the long
+   label wraps and the amount keeps its width. */
+.vr-side .vr-facts {
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+.vr-side .vr-facts dd {
   white-space: nowrap;
 }
 
-/* The bookings behind the Differenz (round 4): one row per booking, opening it in the panel. */
-.vr-diff {
-  margin-top: var(--t-space-2);
+/* Beside the panel everything stands closer. */
+.vr--panel-open .vr-layout--periods {
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 20px;
 }
 
-.vr-diff-list {
-  margin: 0;
+.vr--panel-open .vr-period {
+  padding-inline: 8px;
+}
+
+.vr--panel-open .vr-period .vr-state {
+  gap: 4px;
+  font-size: var(--t-font-sm);
+}
+
+.vr--panel-open .vr-estv-table th,
+.vr--panel-open .vr-estv-table td {
+  padding-inline: 6px;
+}
+
+.vr--panel-open .vr-estv-table .vr-estv-label {
+  padding-inline-end: 0;
+}
+
+.vr--panel-open .vr-estv-part th,
+.vr--panel-open .vr-estv-table th:first-child {
+  padding-inline-start: 8px;
+}
+
+.vr--panel-open .vr-estv-table .vr-estv-x {
+  padding-inline-end: 20px;
+}
+
+.vr--panel-open .vr-estv-table .vr-drill-row > td {
   padding: 0;
-  list-style: none;
 }
 
-.vr-diff-row {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) max-content;
-  gap: var(--t-space-2);
-  align-items: baseline;
-  width: 100%;
-  padding: var(--t-space-1) 0;
-  border: 0;
-  border-bottom: 1px solid var(--t-border);
-  background: none;
-  color: var(--t-text);
-  font: inherit;
-  font-size: var(--t-font-sm);
-  text-align: left;
+.vr--panel-open .vr-estv-field {
+  min-width: 104px;
 }
 
-button.vr-diff-row {
-  cursor: pointer;
-  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+@media (max-width: 1500px) {
+  .vr-dock {
+    width: 380px;
+  }
 }
 
-button.vr-diff-row:hover {
-  background: var(--t-bg-soft);
+/* Beside the panel a narrower window has no room for the list: the period button in the head stands in for it. */
+@media (max-width: 1400px) {
+  .vr--panel-open .vr-layout--periods {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .vr--panel-open .vr-periods,
+  .vr--panel-open .vr-head-period {
+    display: none;
+  }
+
+  .vr--panel-open.vr--periods-left .vr-picker {
+    display: block;
+  }
 }
 
-button.vr-diff-row:focus-visible {
-  outline: none;
-  box-shadow: var(--t-focus-ring);
+/* Narrower still, neither the list nor the panel fits beside the form: the button always, the panel over the page. */
+@media (max-width: 1180px) {
+  .vr-layout--periods,
+  .vr--panel-open .vr-layout--periods {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .vr-periods,
+  .vr .vr-head-period {
+    display: none;
+  }
+
+  .vr--periods-left .vr-picker,
+  .vr--periods-left .vr-picker-alone:has(> .vr-picker) {
+    display: block;
+  }
+
+  /* Over the page and under every drawer, dialog and window of it, which stand before it in the document. */
+  .vr-dock {
+    position: fixed;
+    z-index: calc(var(--t-z-overlay) - 1);
+    inset: 0 0 0 auto;
+    width: min(24rem, 100vw);
+    height: auto;
+    margin: 0;
+    box-shadow: var(--t-shadow-overlay);
+  }
 }
 
-.vr-diff-row > * {
-  min-width: 0;
+@media (max-width: 900px) {
+  .vr-dock {
+    inset: 0;
+    width: auto;
+    border: 0;
+  }
+
+  /* The window floats on the phone too, as approved: a narrow edge of the dimmed page around it. */
+  .vr-receipt-scrim {
+    padding: 8px;
+  }
+
+  /* The booking's number stays whole beside the four buttons, which are finger-sized here. */
+  .vr-receipt-head {
+    gap: 0;
+    padding-inline: 12px 0;
+  }
+
+  .vr-receipt-actions {
+    gap: 0;
+  }
+
+  /* The rate sits with the label; its own track is emptied, never removed, so every row keeps the same columns. */
+  .vr-estv-rate-text {
+    display: none;
+  }
+
+  .vr-estv-table .vr-estv-rate {
+    padding-inline: 0;
+  }
+
+  .vr-estv-label-rate {
+    display: inline;
+    margin-inline-start: 4px;
+    white-space: nowrap;
+  }
+
+  .vr-estv-field {
+    min-width: 96px;
+  }
 }
 
-.vr-diff-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+@media (max-width: 767px) {
+  .vr-card {
+    padding: 16px;
+  }
 
-.vr-diff-date,
-.vr-diff-row--rest .vr-diff-text,
-.vr-diff-more {
-  color: var(--t-text-dim);
-}
+  .vr-amount .vr-head-amount {
+    font-size: var(--t-font-2xl);
+    line-height: var(--t-lh-2xl);
+  }
 
-.vr-diff-more {
-  margin: var(--t-space-1) 0 0;
-  font-size: var(--t-font-sm);
+  .vr-acts {
+    width: 100%;
+  }
+
+  .vr-act,
+  .vr-acts > .tooltip-wrap,
+  .vr-act-slot {
+    flex: 1 1 auto;
+  }
+
+  .vr-act-slot,
+  .vr-act-slot > .tooltip-wrap {
+    display: flex;
+  }
+
+  .vr-estv-table {
+    font-size: var(--t-font-md);
+  }
+
+  .vr-estv-table th,
+  .vr-estv-table td {
+    padding-inline: 4px;
+  }
+
+  .vr-estv-table th:first-child {
+    padding-inline-start: 8px;
+  }
+
+  .vr-estv-table .vr-estv-x {
+    width: 16px;
+    padding-inline-end: 8px;
+  }
+
+  /* A long Ziffer name wraps instead of being cut. */
+  .vr-estv-row .vr-estv-label {
+    max-width: none;
+    padding-block: 4px;
+    white-space: normal;
+  }
+
+  .vr-estv-label-text {
+    display: inline;
+    hyphens: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .vr-form-figure {
+    min-width: 0;
+  }
 }

@@ -143,7 +143,7 @@ test('an old package keeps importing: a retired key is listed, a computer or boo
   assert.equal(a.applied, 1);
   assert.equal(count(fx, "SELECT COUNT(*) AS n FROM journal_entry_number WHERE workspace_id = ?", fx.workspaceId), 0, 'nothing numbered');
   assert.equal(person(fx, 'settings_get', { key: 'payroll.nonregular_reason' }).error, 'retired_setting');
-  assert.equal(person(fx, 'config_diff', { package: { format: 'till.config', formatVersion: 2, layers: {} } }).error, 'package_too_new');
+  assert.equal(person(fx, 'config_diff', { package: { format: 'till.config', formatVersion: 3, layers: {} } }).error, 'package_too_new');
   assert.equal(person(fx, 'config_diff', { package: { format: 'other', formatVersion: 1, layers: {} } }).error, 'invalid_package');
 });
 
@@ -174,9 +174,9 @@ test('base mode compares two packages and lists what only the base names as remo
 test('standards, manifest and the upgrade check', () => {
   const fx = fixture();
   const standards = person(fx, 'config_standards', {}).standards;
-  assert.deepEqual(standards.map((s) => s.meta.id), ['freelancer', 'gmbh_stock', 'treuhand_client', 'betriebsart_dienstleistung', 'betriebsart_handel', 'betriebsart_gastronomie', 'betriebsart_handwerk_bau', 'betriebsart_verein', 'betriebsart_alle']);
+  assert.deepEqual(standards.map((s) => s.meta.id), ['team', 'gruppe', 'grossbetrieb', 'freelancer', 'gmbh_stock', 'treuhand_client', 'betriebsart_dienstleistung', 'betriebsart_handel', 'betriebsart_gastronomie', 'betriebsart_handwerk_bau', 'betriebsart_verein', 'betriebsart_alle']);
   const manifest = person(fx, 'config_manifest', {}).manifest;
-  assert.equal(manifest.formatVersion, 1);
+  assert.equal(manifest.formatVersion, 2);
   assert.equal(manifest.settings.find((s) => s.key === 'ledger.belegnummer_mode').portable, 'book');
   // The incoming build moves a followed money default and a followed view default, and retires an overridden key.
   person(fx, 'settings_set', { key: 'attention.tasks_due_days', value: 3, idempotencyKey: 'u1' });

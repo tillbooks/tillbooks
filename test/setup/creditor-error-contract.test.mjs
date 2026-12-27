@@ -31,7 +31,7 @@ import { setup } from './support.mjs';
 
 const CONTRACT_PATH = new URL('../../app/src/surfaces/Setup/creditor-error-contract.json', import.meta.url);
 const SOURCE_PATH = new URL('../../src/core/setup/companyProfile.ts', import.meta.url);
-const SURFACE_PATH = new URL('../../app/src/surfaces/Setup/CompanyProfile.tsx', import.meta.url);
+const SURFACE_PATH = new URL('../../app/src/surfaces/Setup/profile/Channels.tsx', import.meta.url);
 
 const contract = JSON.parse(readFileSync(CONTRACT_PATH, 'utf8'));
 
@@ -58,8 +58,12 @@ const REFUSALS = [
   { code: 'illegal_character', input: { creditorName: 'Nomadik\r\nGmbH', address: ADDRESS, qrIban: QR_IBAN } },
   // The QR-bill's value rules, refused where typed (critic phase0-installable r1, P0.4e-6/7).
   { code: 'invalid_country', input: { creditorName: 'Nomadik GmbH', address: { ...ADDRESS, country: 'SCHWEIZ' }, qrIban: QR_IBAN } },
+  { code: 'invalid_postcode', input: { address: { ...ADDRESS, zip: 'ABC' } } },
   { code: 'field_too_long', input: { creditorName: 'Nomadik GmbH', address: { ...ADDRESS, town: 'X'.repeat(36) }, qrIban: QR_IBAN } },
   { code: 'iban_not_ch_li', input: { creditorName: 'Nomadik GmbH', address: ADDRESS, iban: 'DE89370400440532013000' } },
+  // An address typed against another version than the stored one, and a version without an address.
+  { code: 'address_changed_since', input: { address: ADDRESS, seen: 'an older one' } },
+  { code: 'invalid_input', input: { iban: PLAIN_IBAN, seen: 'an older one' } },
 ];
 
 test('the contract lists a code only if the LIVE engine really emits it', () => {

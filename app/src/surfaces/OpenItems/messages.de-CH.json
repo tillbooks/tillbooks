@@ -128,6 +128,329 @@
         "increasing": "Jede Grenze muss grösser sein als die davor.",
         "max": "Mehr als sechs Zeiträume werden unübersichtlich."
       }
+    },
+    "pay": {
+      "amount": "Betrag {currency}",
+      "received": "Eingang {currency}",
+      "account": "Konto",
+      "chooseAccount": "Konto wählen",
+      "rest": "Es fehlen {amount}",
+      "skontoVat": "MWST {amount} korrigiert",
+      "rate": "Kurs {rate}, {amount}",
+      "fxDiff": "Kursdifferenz {amount}",
+      "crossSingle": "Auf ein Konto in {currency} geht eine Rechnung aufs Mal, bis zum offenen Betrag.",
+      "what": "Zahlung",
+      "restWhat": "Rest",
+      "owedAfterName": "Kunde schuldet danach",
+      "line": {
+        "credit": "Guthaben",
+        "creditNote": "Gutschrift",
+        "refund": "Rückzahlung",
+        "unassigned": "nicht zugewiesen",
+        "partOf": "davon {amount}",
+        "reminder": "Mahnung",
+        "noReminder": "Noch keine"
+      },
+      "post": "Zahlung buchen",
+      "date": "Datum",
+      "owedAfter": "Kunde schuldet danach {amount}",
+      "credit": "Guthaben {amount}",
+      "suggestOverdue": "Vorschlag: {n} fällige, {amount}",
+      "hiddenTicked": "Angehakt: {count} ausgeblendete inklusive",
+      "hiddenSuggested": "Vorschlag: {count} ausgeblendete inklusive",
+      "suggestAll": "Vorschlag: {n} offene, {amount}",
+      "take": "auswählen",
+      "letter": "Mahnbrief",
+      "ask": "Buchen?",
+      "askNo": "Abbrechen",
+      "missing": {
+        "invoice": "Rechnung wählen",
+        "amount": "Betrag fehlt",
+        "account": "Konto wählen",
+        "date": "Datum fehlt",
+        "received": "Eingang fehlt"
+      },
+      "noRight": "Kein Recht: Zahlungen buchen",
+      "to": "an",
+      "tick": "{number} bezahlen",
+      "part": "Zahlung an {number}",
+      "level": "Stufe {level}",
+      "invoices": "Rechnungen dieses Kunden",
+      "column": {
+        "invoice": "Rechnung",
+        "date": "Datum",
+        "days": "Tage",
+        "reminder": "Mahnung",
+        "paid": "Bezahlt",
+        "payment": "Zahlung"
+      },
+      "creditFrom": "Guthaben {amount} vom {date}",
+      "assign": "Guthaben zuweisen",
+      "booked": "Zahlung gebucht: {amount}",
+      "bookedLate": "Die Antwort blieb aus, die Zahlung ist aber gebucht: {amount}",
+      "bookedReversed": "Die Zahlung ohne Antwort war gebucht und ist storniert: {amount}",
+      "left": "noch offen {amount}",
+      "assigned": "Guthaben zugewiesen: {amount}",
+      "reverse": "Stornieren",
+      "reversed": "Storniert",
+      "notReversed": "Nicht storniert. Die Zahlung ist noch gebucht.",
+      "reversalUnknown": "Keine Antwort. Ob storniert ist, steht noch nicht fest.",
+      "offset": "Wird mit {number} verrechnet.",
+      "restAs": {
+        "open": "bleibt offen",
+        "skonto": "Skonto",
+        "bank_fee": "Bankspesen",
+        "write_off": "ausbuchen"
+      },
+      "lost": {
+        "checking": "Keine Antwort. TILL prüft, was gebucht ist.",
+        "unknown": "Keine Antwort. Ob die Zahlung gebucht ist, steht noch nicht fest.",
+        "nothing": "Keine Antwort. Es ist nichts gebucht, die Zahlen sind neu gelesen.",
+        "again": "Nochmals prüfen"
+      },
+      "nothingBooked": "Nichts gebucht. {what}",
+      "notReversedBank": "Nicht storniert. Die Zahlung hängt an einer Bankzeile, löse sie zuerst dort.",
+      "unassigned": "Nicht zugeordnet: {amount}",
+      "paidBack": "Zurückbezahlt, ohne Gutschrift: {amount}",
+      "payOut": "Auszahlen",
+      "assignAmount": "{amount} zuweisen"
+    },
+    "work": {
+      "review": "Prüfen",
+      "letterFailed": "Der Mahnbrief konnte nicht geladen werden.",
+      "count": "{shown} von {total}",
+      "step": {
+        "run": "Mahnlauf bereit",
+        "reminded": "Gemahnt, noch offen",
+        "overdue": "Überfällig, nicht gemahnt",
+        "credit": "Guthaben zuweisen",
+        "upcoming": "Nichts fällig"
+      }
+    },
+    "head": {
+      "searchIn": "Kunde oder Rechnung",
+      "searchClose": "Suche schliessen",
+      "runReady": "Mahnlauf bereit",
+      "of": "{shown} von {all}",
+      "whole": "von {amount}",
+      "rate": "Fremdwährung zum Buchungskurs",
+      "drop": "Filter aufheben",
+      "credits": "Guthaben {amount} nicht abgezogen"
+    },
+    "reminder": {
+      "ready": "Stufe {level} bereit",
+      "sent": "Stufe {level} am {date}",
+      "from": "möglich ab {date}"
+    },
+    "age": {
+      "notDue": "nicht fällig",
+      "between": "{from}–{to} Tage",
+      "over": "über {days} Tage"
+    },
+    "view": {
+      "layout": "Layout",
+      "worklist": "Arbeitsliste",
+      "timeline": "Zeitachse",
+      "account": "Kundenakte",
+      "start": "Start für alle",
+      "startFailed": "Nicht gespeichert.",
+      "rowsBy": "Eine Zeile je",
+      "customers": "Kunden",
+      "customersN": "Kunden {n}",
+      "invoicesN": "Rechnungen {n}",
+      "invoice": "{n} Rechnung",
+      "invoices": "{n} Rechnungen",
+      "foreign": "Fremdwährung",
+      "done": "Alles erledigt.",
+      "nothing": "Nichts passt zu Suche und Filter."
+    },
+    "expected": {
+      "column": "Zahlung erwartet",
+      "about": "ca. {date}",
+      "unknown": "nicht absehbar",
+      "unknownWhy": "Überfällig, länger als jede bisherige Zahlung",
+      "late": "{n} Tage nach Fälligkeit: so spät kamen {share} von 5 Zahlungen {whose} höchstens ({samples} Zahlungen)",
+      "early": "{n} Tage vor Fälligkeit: so spät kamen {share} von 5 Zahlungen {whose} höchstens ({samples} Zahlungen)",
+      "ofCustomer": "dieses Kunden",
+      "ofAll": "aller Kunden",
+      "unknownNew": "Überfällig, noch keine bisherige Zahlung",
+      "onDue": "Am Fälligkeitsdatum: noch keine bisherige Zahlung"
+    },
+    "weeks": {
+      "title": "Erwartet",
+      "how": "Berechnet aus den bisherigen Zahlungen je Kunde",
+      "none": "nicht absehbar",
+      "later": "später",
+      "now": "diese Woche",
+      "week": "KW {n}",
+      "span": "{from} bis {to}",
+      "noneGroup": "Nicht absehbar",
+      "nowGroup": "Diese Woche",
+      "laterGroup": "Später, ab {from}",
+      "bar": "Erwartet {from} bis {to}: {invoices}, {amount}",
+      "after": "Erwartet nach dem {date}",
+      "credit": "Guthaben"
+    },
+    "file": {
+      "back": "Zur Liste",
+      "previous": "Vorheriger Kunde",
+      "next": "Nächster Kunde",
+      "open": "offen",
+      "history": "Verlauf",
+      "nothing": "Noch nichts.",
+      "reminder": "Mahnung Stufe {level}",
+      "what": "Was",
+      "amount": "Betrag"
+    },
+    "note": {
+      "label": "Notiz",
+      "day": "Nachfassen am",
+      "stored": "Notiz gespeichert",
+      "dayStored": "Datum gespeichert",
+      "reset": "Notiz zurückgesetzt",
+      "undo": "Rückgängig",
+      "failed": "Nicht gespeichert."
+    },
+    "closed": {
+      "paid": "bezahlt am {date}",
+      "part": "{amount} bezahlt am {date}",
+      "writtenOff": "ausgebucht am {date}",
+      "reversed": "storniert",
+      "credited": "gutgeschrieben",
+      "currency": "in {currency}",
+      "other": "nicht mehr offen",
+      "until": "Bis dahin zählt die Rechnung als offen."
+    },
+    "moved": {
+      "settled": "inzwischen beglichen",
+      "less": "inzwischen {amount} beglichen, offen {open}",
+      "more": "inzwischen wieder {open} offen",
+      "unassigned": "Nicht zugeordnet: inzwischen {amount}"
+    },
+    "change": {
+      "undo": "Rückgängig",
+      "more": "Mehr zu {number}",
+      "openInvoice": "Rechnung öffnen",
+      "refused": {
+        "permission_denied": "Dafür fehlt dir das Recht.",
+        "lost": "Keine Antwort. Lies die Liste neu, bevor du es nochmals versuchst.",
+        "other": "Nicht gespeichert.",
+        "due": {
+          "before_original_due_date": "Der Tag liegt vor dem gedruckten Fälligkeitstag.",
+          "already_due_then": "Die Rechnung ist bereits auf diesen Tag fällig.",
+          "extension_too_long": "Mehr als {days} Tage erlaubt die Einstellung nicht.",
+          "nothing_open": "Auf dieser Rechnung ist nichts mehr offen.",
+          "nothing_to_take_back": "Es ist keine zusätzliche Zeit vereinbart.",
+          "not_issued": "Die Rechnung ist noch ein Entwurf.",
+          "not_an_invoice": "Mehr Zeit gibt es nur auf einer Rechnung.",
+          "no_day": "Kein Datum"
+        },
+        "held": {
+          "more_than_open": "Mehr als auf der Rechnung offen ist.",
+          "nothing_open": "Auf dieser Rechnung ist nichts mehr offen.",
+          "unknown_reason": "Diesen Grund gibt es in den Einstellungen nicht mehr.",
+          "already_settled": "Dieser Betrag ist bereits abgeschlossen.",
+          "not_settled": "Dieser Betrag ist noch offen."
+        },
+        "release": {
+          "already_released": "Diese Zahlung ist bereits gelöst.",
+          "already_reversed": "Diese Zahlung ist storniert.",
+          "reason_required": "Gib an, warum du die Zahlung löst."
+        },
+        "standing": {
+          "block_reason_required": "Eine Sperre braucht einen Grund.",
+          "contact_merged": "Dieser Kontakt wurde zusammengeführt."
+        },
+        "limit": {
+          "limit_request_waiting": "Eine höhere Limite wartet auf die Freigabe."
+        },
+        "head": {
+          "invalid_head_office": "Dieser Kontakt kann nicht Hauptsitz sein."
+        }
+      },
+      "due": {
+        "label": "Fällig, {number}",
+        "printed": "Gedruckt: {date}",
+        "asPrinted": "Wie gedruckt",
+        "inDays": "In {n} Tagen",
+        "otherDay": "Anderer Tag",
+        "noDay": "Kein Datum: {typed}",
+        "afterPrinted": "Der neue Tag muss nach dem gedruckten liegen",
+        "stored": "Mehr Zeit bis {date}",
+        "back": "Fällig wie gedruckt",
+        "tip": "Mehr Zeit geben"
+      },
+      "paid": {
+        "label": "Zahlungen, {number}",
+        "release": "Von der Rechnung lösen",
+        "releaseOf": "Zahlung vom {date}",
+        "released": "Zahlung {amount} ist frei und liegt als Guthaben",
+        "none": "Keine Zahlung",
+        "reason": "Grund, Zahlung vom {date}",
+        "tip": "Zahlungen"
+      },
+      "held": {
+        "column": "Zurückbehalten",
+        "label": "Zurückbehalten, {number}",
+        "act": "Betrag zurückbehalten",
+        "amount": "Betrag",
+        "stored": "{amount} zurückbehalten, {reason}",
+        "done": "Erledigt",
+        "doneStored": "Nichts mehr zurückbehalten",
+        "first": "Zuerst den Betrag",
+        "most": "Höchstens {amount}",
+        "noAmount": "Kein Betrag: {typed}",
+        "reasons": {
+          "goods_damaged": "Ware beschädigt",
+          "delivery_incomplete": "Lieferung unvollständig",
+          "price_disagreed": "Preis abgemacht",
+          "quality": "Qualität",
+          "deduction_unclear": "Abzug unklar",
+          "other": "Anderes"
+        }
+      },
+      "state": {
+        "label": "Stand",
+        "free": "frei",
+        "blocked": "gesperrt",
+        "ended": "beendet",
+        "pausedUntil": "keine Aufträge bis {date}",
+        "freeChoice": "Frei",
+        "pauseChoice": "Keine Aufträge bis",
+        "blockedChoice": "Gesperrt",
+        "freeStored": "Kunde ist frei",
+        "pausedStored": "Keine Aufträge bis {date}",
+        "blockedStored": "Kunde gesperrt",
+        "blockReason": "Gesperrt in Offene Posten"
+      },
+      "limit": {
+        "label": "Limite",
+        "none": "keine",
+        "noneChoice": "Keine Limite",
+        "share": "{share} Prozent der Limite gebraucht",
+        "stored": "Limite {amount}",
+        "noneStored": "Keine Limite",
+        "waits": "Die höhere Limite wartet auf die Freigabe",
+        "waiting": "{amount} wartet auf Freigabe",
+        "noAmount": "Kein Betrag: {typed}"
+      },
+      "head": {
+        "label": "Zahlt",
+        "self": "selbst",
+        "selfChoice": "Zahlt selbst",
+        "stored": "Zahlt: {name}",
+        "selfStored": "Zahlt selbst"
+      },
+      "credit": "Guthaben",
+      "marks": {
+        "column": "Stand",
+        "blocked": "gesperrt",
+        "pausedUntil": "keine Aufträge bis {date}",
+        "ended": "beendet",
+        "overLimit": "über Limite",
+        "credit": "Guthaben {amount}",
+        "paidBy": "zahlt {name}"
+      }
     }
   },
   "help": {

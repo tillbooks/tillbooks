@@ -20,16 +20,20 @@
  * as issued; discard it and the next tick settles it as `discarded`, which this history renders as
  * its own outcome rather than an error.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
+import { useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
-import { bookDayOf } from '../../lib/bookDay';
+import { bookDayOf, bookToday } from '../../lib/bookDay';
 import { useWorkspaceId } from '../../app/workspace';
 import { useCapabilities, CAP } from '../../lib/capabilities';
+import { displayName as seatName, type SeatMember } from '../../lib/displayName';
 import { useT, useI18n, formatDate, formatMoney } from '../../i18n';
 import { CustomFieldRow, type FieldDefDto } from '../Customization/CustomFieldRow';
+import { DateField } from '../../components/DateField';
 import {
   EmptyState,
   ErrorBanner,
@@ -43,29 +47,40 @@ import {
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { IconButton } from '../../components/IconButton';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { FilterBar, type FilterFacet } from '../../components/FilterBar';
+import { HeaderFilterButton } from '../../components/HeaderFilter';
 import { DetailDrawer } from '../../components/DetailDrawer';
-import type { OverflowMenuItem } from '../../components/OverflowMenu';
+import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
-import { SavedViewPicker, type SavedViewDto } from '../Customization/SavedViewPicker';
+import { SignedAmount } from '../../components/SignedAmount';
+import { TableGear, useTableList, useTablePick, type TableColumn } from '../../components/TableList';
+import { RECURRING_LIST_COLUMNS } from '../../../../src/core/customization/prefDefs/recurring.js';
+import type { SavedViewDto } from '../Customization/SavedViewPicker';
 import { Modal } from '../../components/Modal';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
+import { PageExplain } from '../../components/PageExplain';
 import { usePref } from '../../lib/prefs';
 import { csvText, downloadCsv } from '../../lib/csv';
 import {
   RecurringEditor,
   EMPTY_EDITOR,
   nextFirstOfMonth,
-  parsePriceMinor,
   parsePercentBp,
-  parseQuantityMilli,
   type ContactOption,
-  type EditorLine,
   type EditorValue,
 } from './RecurringEditor';
 import type { VatCode } from '../Vat/types';
 import type { PickerItem } from '../Documents/ItemPicker';
+import { asForm, oneOffAsForm, serieLines, unitsToSay, unreadQuantity } from './serieLine';
+import { unreadNumber } from './wholeNumber';
+import { documentHref } from '../../lib/addresses';
+import { orEmptied } from '../../lib/emptied';
+import { ConfirmDialog } from '../Accounts/ConfirmDialog';
+import { HeadSearch } from '../Dispatch/HeadSearch';
+import { usePhone } from '../Projects/usePhone';
+import { lineGross } from '../../../../src/core/sales/lineAmount';
+// The confirm dialog's own rules live there (the way Artikel takes them).
+import '../Accounts/Accounts.css';
 import './Recurring.css';
 
 /** §H-IDEMPOTENT: a retry with the same key never mints a second schedule. */
@@ -81,6 +96,13 @@ export interface ScheduleLineDto {
   taxCode?: string | null;
   /** D234 W3 (US-A12.12). */
   unit?: string | null;
+  /** G1 re-cut v3.1: the unit's factor, on a line stamped in another unit than stock. */
+  unitNum?: number;
+  unitDen?: number;
+  /** The template line's id: it stays through a save, so the line keeps its discount and its unit. */
+  id?: string;
+  /** D04.3a: what comes off the line, as the engine said it; the form shows none and sends it back as read. */
+  discount?: object;
 }
 
 export interface ScheduleDto {
@@ -101,6 +123,9 @@ export interface ScheduleDto {
   maxOccurrences: number | null;
   occurrencesDone: number;
   autoIssue: boolean;
+  /** US-A12.29. */
+  autoSend?: boolean;
+  sendHeldFor?: 'nobody_allowed';
   status: 'active' | 'paused' | 'ended';
   /** D234 W2: the timing, every N periods, and the one pending change (null: none). */
   billingTiming?: 'advance' | 'arrears';
@@ -161,7 +186,9 @@ export function runPeriodLabel(periodKey: string, prebilled: readonly string[] |
 export interface UpcomingDto {
   periodKey: string;
   dueOn: string;
-  outcome: 'due' | 'skipped' | 'refused' | 'paused_unpaid';
+  outcome: 'due' | 'skipped' | 'refused' | 'paused_unpaid' | 'discarded' | 'issued';
+  /** The period's draft is made and waits (US-A12.10); `amountMinor` is its own net. */
+  waiting?: boolean;
   amountMinor?: number;
   periodText?: string | null;
   reason?: string;
@@ -188,6 +215,8 @@ type LoadState =
   | {
       kind: 'ok';
       schedules: readonly ScheduleDto[];
+      /** Whether TILL can send mail itself. */
+      mailConnected: boolean;
       views: readonly SavedViewDto[];
       contacts: readonly ContactOption[];
       taxCodes: readonly VatCode[];
@@ -222,10 +251,15 @@ const OUTCOME_MARK: Record<RunDto['outcome'], string> = {
 /** The template's total per period, for the list column: one glance answers "how much is this Serie". */
 function templateTotalMinor(lines: readonly ScheduleLineDto[]): number {
   return lines.reduce((sum, line) => {
-    const quantity = line.quantityMilli ?? 1000;
-    return sum + Math.round((line.unitPriceMinor * quantity) / 1000);
+    return sum + lineGross(line.quantityMilli ?? 1000, line.unitPriceMinor);
   }, 0);
 }
+
+/** How many dates the open Serie names after the next invoice. */
+const DATES_AFTER = 3;
+
+/** An amount in the open Serie: the currency stands once, at the total. */
+const amountOnly = (minor: number) => formatMoney(minor, '').trim();
 
 /** D234 W3: how the Wiederkehrend page (layout A) mounts the Serien tab. */
 /**
@@ -253,12 +287,12 @@ export function serienCsv(schedules: readonly ScheduleDto[]): string {
 }
 
 export interface RecurringProps {
-  /** Inside the page: no header of its own, its actions as a toolbar over the list. */
+  /** Inside the page: no header of its own; its search, its rare acts and its one main act stand in the page's head. */
   embedded?: boolean;
+  /** The two places in the page's head: beside the gear, and at the right edge. */
+  headSlots?: { tools: HTMLElement | null; act: HTMLElement | null };
   /** The page's «Offen» line: only the Serien whose last run failed or waits behind a lock. */
   openOnly?: boolean;
-  /** US-A12.33: the columns shown besides the name (`recurring.columns`); undefined shows all. */
-  visibleColumns?: readonly string[];
 }
 
 /** A Serie that needs the person: its last run failed or waits behind a locked period (the page's «Offen»). */
@@ -266,11 +300,107 @@ export function isOpenSchedule(schedule: Pick<ScheduleDto, 'status' | 'lastOutco
   return schedule.status !== 'ended' && (schedule.lastOutcome === 'failed' || schedule.lastOutcome === 'skipped_locked');
 }
 
-export function Recurring({ embedded = false, openOnly = false, visibleColumns }: RecurringProps = {}) {
+/** A period whose document a run made already stands in the history below, not among the dates to come. */
+const isMade = (run: UpcomingDto): boolean => run.waiting === true || run.outcome === 'discarded' || run.outcome === 'issued';
+
+/** The days after the next invoice, on one line: the shared amount once, a run that differs says so beside its day. */
+function DatesAfter({ runs }: { runs: readonly UpcomingDto[] }) {
+  const t = useT();
+  if (runs.length === 0) return null;
+  const amounts = new Set(runs.map((run) => (run.outcome === 'due' ? (run.amountMinor ?? 0) : null)));
+  const [only] = amounts;
+  const shared = amounts.size === 1 && typeof only === 'number' ? only : null;
+  return (
+    <p className="recurring__after">
+      <span className="recurring__reason">{t('recurring.upcoming.after')}</span>
+      {runs.map((run) => (
+        <span key={run.periodKey} className="recurring__day">
+          {formatDate(run.dueOn)}
+          {run.outcome !== 'due' ? (
+            <span className="recurring__reason"> {t(`recurring.upcoming.${run.outcome}`)}</span>
+          ) : shared === null ? (
+            <span className="recurring__reason"> {amountOnly(run.amountMinor ?? 0)}</span>
+          ) : null}
+          {run.changeApplies === true ? <span className="recurring__reason"> {t('recurring.upcoming.change')}</span> : null}
+        </span>
+      ))}
+      {shared !== null ? <span className="recurring__reason">{t('recurring.upcoming.each', { amount: amountOnly(shared) })}</span> : null}
+    </p>
+  );
+}
+
+const NO_SCHEDULES: readonly ScheduleDto[] = [];
+const scheduleKey = (schedule: ScheduleDto): string => schedule.id;
+const isEndedSchedule = (schedule: ScheduleDto): boolean => schedule.status === 'ended';
+const runKey = (run: RunDto): string => run.id;
+const dueKey = (row: DueRow): string => `${row.scheduleId}:${row.periodKey}`;
+
+/** The run history of one Serie: period, outcome (glyph AND text) and the link into the produced document (A10's screen takes over there). */
+function HistoryTable({ scheduleId, runs, reason }: { scheduleId: string; runs: readonly RunDto[]; reason: (error: string) => string }) {
+  const t = useT();
+  const columns = useMemo<TableColumn<RunDto>[]>(
+    () => [
+      { key: 'period', header: t('recurring.col.period'), kind: 'date', value: (run) => run.periodKey, render: (run) => formatDate(run.periodKey) },
+      {
+        key: 'outcome',
+        header: t('recurring.col.outcome'),
+        kind: 'category',
+        value: (run) => t(`recurring.outcome.${run.outcome}`),
+        render: (run) => (
+          <>
+            <span aria-hidden="true">{OUTCOME_MARK[run.outcome]}</span> {t(`recurring.outcome.${run.outcome}`)}
+            {run.error !== null ? <span className="recurring__reason"> {reason(run.error)}</span> : null}
+          </>
+        ),
+      },
+      {
+        key: 'document',
+        header: t('recurring.col.document'),
+        value: (run) => (run.documentId === null ? '' : (run.documentNumber ?? t('recurring.history.draft'))),
+        render: (run) =>
+          run.documentId !== null ? (
+            <Link className="link-inline" to={documentHref(run.documentId)}>{run.documentNumber ?? t('recurring.history.draft')}</Link>
+          ) : (
+            ''
+          ),
+      },
+    ],
+    [t, reason],
+  );
+  // A filter names periods of this Serie, so each one remembers its own.
+  const list = useTableList<RunDto>({ id: 'recurring.runs', headId: `recurring.runs.${scheduleId}`, name: t('recurring.history.title'), columns, rows: runs, rowKey: runKey, loads: 'all' });
+  return <DataTable list={list} caption={t('recurring.history.title')} />;
+}
+
+/** What «Fällige zeigen» would make. It sorts and never filters: the run makes every due row, so none may be out of sight. */
+function DueTable({ rows, nameOf, currencyOf }: { rows: readonly DueRow[]; nameOf: (row: DueRow) => string; currencyOf: (row: DueRow) => string }) {
+  const t = useT();
+  const columns: TableColumn<DueRow>[] = [
+    { key: 'name', name: true, header: t('recurring.col.name'), value: nameOf },
+    {
+      key: 'period',
+      header: t('recurring.col.period'),
+      kind: 'date',
+      value: (row) => row.periodKey,
+      render: (row) => runPeriodLabel(row.periodKey, row.prebilledPeriods, formatDate),
+    },
+    {
+      key: 'amount',
+      header: t('recurring.col.amount'),
+      kind: 'amount',
+      value: (row) => (row.outcome === 'due' ? { minor: row.amountMinor ?? 0, currency: currencyOf(row) } : null),
+      render: (row) => (row.outcome === 'due' ? <SignedAmount minor={row.amountMinor ?? 0} currency={currencyOf(row)} plus={false} spaced /> : t(`recurring.outcome.${row.outcome}`)),
+    },
+  ];
+  const list = useTableList<DueRow>({ id: 'recurring.due', name: t('recurring.due.open'), columns, rows, rowKey: dueKey, loads: 'all', filterable: false });
+  return <DataTable list={list} caption={t('recurring.due.open')} />;
+}
+
+export function Recurring({ embedded = false, headSlots, openOnly = false }: RecurringProps = {}) {
   const t = useT();
   const { locale } = useI18n();
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const phone = usePhone();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const caps = useCapabilities();
@@ -279,7 +409,8 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [busy, setBusy] = useState(false);
   const [savedViewId, setSavedViewId] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ scheduleId: string | null; value: EditorValue } | null>(null);
+  const [editing, setEditing] = useState<{ scheduleId: string | null; value: EditorValue; dueFrom?: string | undefined; sendHeldFor?: ScheduleDto['sendHeldFor'] } | null>(null);
+  const kept = useKeptForm(workspaceId, 'recurring.new', { onAct: () => { setEditorError(null); setEditorErrorField(null); setFeedback(null); } });
   const [editorError, setEditorError] = useState<string | null>(null);
   const [editorErrorField, setEditorErrorField] = useState<string | null>(null);
   const [detail, setDetail] = useState<{
@@ -291,13 +422,32 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
     previewRefusal?: string | null;
     /** D234 W4 (US-A12.23): who changed the Serie, what kind of change, and when, from the audit chain. */
     changes?: readonly ChangeDto[];
+    /** The roster the change list names people from (a courtesy read: refused, the shared seat words stand). */
+    members?: readonly SeatMember[];
     /** D234 W4 (US-A12.24): the term running today and the last day to give notice. */
     contract?: { termEnd: string | null; lastNoticeDay: string | null } | null;
     /** D234 W4 (US-A12.15): the workspace's own fields on a Serie and this Serie's values. */
     fieldDefs?: readonly FieldDefDto[];
     fieldValues?: Readonly<Record<string, unknown>>;
   } | null>(null);
-  const [fieldEdits, setFieldEdits] = useState<Record<string, unknown>>({});
+  /**
+   * The latest read of an open Serie: a new object per read, null once the person closed it. An answer whose read is no
+   * longer this one is late (another Serie is open, or none) and is dropped.
+   */
+  const detailRead = useRef<{ scheduleId: string } | null>(null);
+  const sent = useRef({ payload: '', key: '' });
+  const closeDetail = useCallback(() => {
+    detailRead.current = null;
+    setDetail(null);
+  }, []);
+  // Typed own fields belong to the Serie they were typed in: another one opening meanwhile never takes them over.
+  const [typedFields, setTypedFields] = useState<{ of: string; values: Record<string, unknown> } | null>(null);
+  const fieldEdits = typedFields !== null && typedFields.of === detail?.scheduleId ? typedFields.values : {};
+  /** The never-run Serie the delete dialog asks about. */
+  const [deleteAsk, setDeleteAsk] = useState<ScheduleDto | null>(null);
+  /** The Serie a finished skip hands the focus back to: its form is gone and the list was drawn anew. */
+  const [refocus, setRefocus] = useState<string | null>(null);
+  const root = useRef<HTMLElement>(null);
   // D234 W4 (US-A12.24): the end dialog (a reason, and the confirm of an end before the term is over).
   const [endAsk, setEndAsk] = useState<{ scheduleId: string; termEnd: string | null } | null>(null);
   const [endReason, setEndReason] = useState('');
@@ -321,7 +471,6 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
   const showContract = contractPref === 'on';
   const [bulkPref] = usePref<string>('recurring.bulk_actions');
   const bulkOn = bulkPref === 'on';
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [bulkResults, setBulkResults] = useState<readonly { name: string; text: string; ok: boolean }[] | null>(null);
   const [pauseUntil, setPauseUntil] = useState<string | null>(null);
   const [likFrom, setLikFrom] = useState('');
@@ -361,7 +510,7 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
       client.call('get_company_profile', { workspaceId }),
     ]);
     if (isErr(schedulesRes.body)) return setState({ kind: 'error', error: schedulesRes.body });
-    const schedules = (schedulesRes.body as unknown as { schedules: readonly ScheduleDto[] }).schedules;
+    const { schedules, mailConnected } = schedulesRes.body as unknown as { schedules: readonly ScheduleDto[]; mailConnected?: boolean };
     // The pickers degrade to empty rather than failing the list: a viewer without the master-data
     // read still sees the Serien, which is the read this screen exists for. An empty tax-code list
     // is NOT silent, though: the picker itself renders its needs-config CTA into /vat.
@@ -392,7 +541,7 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
       }
     }
     kept.delete(baseCurrency);
-    setState({ kind: 'ok', schedules, views, contacts, taxCodes, items, currencies: [...kept].sort(), baseCurrency });
+    setState({ kind: 'ok', schedules, views, contacts, taxCodes, items, currencies: [...kept].sort(), baseCurrency, mailConnected: mailConnected === true });
     const mode = await client.call('settings_get', { workspaceId, key: 'recurring.resume_missed' });
     if (!isErr(mode.body)) {
       const value = ((mode.body as { setting?: { value?: unknown } }).setting ?? {}).value;
@@ -407,10 +556,19 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
   }, [load]);
 
   const openDetail = useCallback(
-    async (scheduleId: string) => {
+    async (scheduleId: string, afterWrite = false) => {
+      // An own field typed but not saved stays through a write to the same Serie; opening one starts fresh.
+      if (!afterWrite) setTypedFields(null);
+      const read = { scheduleId };
+      detailRead.current = read;
       const response = await client.call('get_recurring_schedule', { workspaceId, scheduleId });
+      if (detailRead.current !== read) return;
       if (isErr(response.body)) {
-        setFeedback({ tone: 'error', text: refusal(response.body) });
+        // What stood open was read before this: it may name a day or an amount that no longer holds.
+        closeDetail();
+        // The write before this stands and keeps its words: a refusal of the read says «nothing was changed».
+        const why = refusal(response.body);
+        setFeedback((said) => (afterWrite ? { tone: said?.tone ?? 'error', text: [said?.text, t('recurring.notReadAgain')].filter(Boolean).join(' ') } : { tone: 'error', text: why }));
         return;
       }
       const body = response.body as unknown as {
@@ -421,21 +579,23 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
       };
       const preview = await client.call('preview_recurring_invoice', { workspaceId, scheduleId });
       // D234 W4 (US-A12.15): own fields (G00) on a Serie; none defined, no group.
-      const [defsRes, valuesRes] = await Promise.all([
+      const [defsRes, valuesRes, membersRes] = await Promise.all([
         client.call('list_field_defs', { workspaceId, entityKind: 'recurring_schedule' }),
         client.call('list_field_values', { workspaceId, entityKind: 'recurring_schedule', entityId: scheduleId }),
+        client.call('list_members', { workspaceId }),
       ]);
       const fieldDefs = defsRes === undefined || isErr(defsRes.body) ? [] : (((defsRes.body as { fieldDefs?: FieldDefDto[] }).fieldDefs ?? []) as FieldDefDto[]);
       const fieldValues: Record<string, unknown> = {};
       if (valuesRes !== undefined && !isErr(valuesRes.body)) {
         for (const v of ((valuesRes.body as { values?: { key: string; value: unknown }[] }).values ?? [])) fieldValues[v.key] = v.value;
       }
-      setFieldEdits({});
+      if (detailRead.current !== read) return;
       setDetail({
         scheduleId,
         runs: body.runs,
         upcoming: body.upcoming ?? [],
         changes: body.history ?? [],
+        members: membersRes === undefined || isErr(membersRes.body) ? [] : ((membersRes.body as { members?: SeatMember[] }).members ?? []),
         contract: body.contract ?? null,
         fieldDefs,
         fieldValues,
@@ -443,44 +603,44 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
         previewRefusal: isErr(preview.body) ? refusal(preview.body) : null,
       });
     },
-    [client, workspaceId, refusal],
+    [client, workspaceId, refusal, closeDetail, t],
   );
+
+  /** After a write: the list, then the Serie standing open, so its panel never keeps what was true before. */
+  async function reload() {
+    await load();
+    const open = detailRead.current;
+    if (open !== null) await openDetail(open.scheduleId, true);
+  }
+
+  /** The same change sent again goes under its first key: after a lost answer the engine says what it did and does nothing twice. */
+  async function update(change: Record<string, unknown>, about?: unknown) {
+    const payload = JSON.stringify([change, about]);
+    if (sent.current.payload !== payload) sent.current = { payload, key: newIdempotencyKey() };
+    const response = await client.call('update_recurring_schedule', { workspaceId, ...change, idempotencyKey: sent.current.key });
+    if (!isErr(response.body)) sent.current = { payload: '', key: '' };
+    return response;
+  }
 
   async function saveEditor(value: EditorValue) {
     setBusy(true);
     setEditorError(null);
+    setEditorErrorField(null);
     setFeedback(null);
     // F-03 (J3.8): a position left without a description carries the series name.
     const fallbackDescription = value.name.trim();
-    const toLines = (list: readonly EditorLine[]) => list
-      .filter((line) => line.unitPrice.trim() !== '' || line.description.trim() !== '' || line.fill === true)
-      .map((line) => {
-        const quantity = parseQuantityMilli(line.quantity) !== null ? { quantityMilli: parseQuantityMilli(line.quantity) } : {};
-        const unit = (line.unit ?? '').trim() !== '' ? { unit: (line.unit ?? '').trim() } : {};
-        const item = line.itemId !== undefined && line.itemId !== '' ? { itemId: line.itemId } : {};
-        // D234 W3 (US-A12.12): a just-picked line is filled by the engine, once (Artikel's one filler): the item,
-        // the quantity, the code shown, and a text or unit only when typed over the item's.
-        if (line.fill === true && line.itemId !== undefined && line.itemId !== '') {
-          return { ...item, ...quantity, ...unit, fillFromItem: true, ...(line.taxCode !== '' ? { taxCode: line.taxCode } : {}) } as Record<string, unknown> & { unitPriceMinor?: number };
-        }
-        return {
-          ...item,
-          ...(line.description.trim() !== ''
-            ? { description: line.description.trim() }
-            : fallbackDescription !== ''
-              ? { description: fallbackDescription }
-              : {}),
-          ...quantity,
-          ...unit,
-          unitPriceMinor: parsePriceMinor(line.unitPrice) ?? -1,
-          ...(line.taxCode !== '' ? { taxCode: line.taxCode } : {}),
-        } as Record<string, unknown> & { unitPriceMinor?: number };
-      });
-    const lines = toLines(value.lines);
+    const catalog = state.kind === 'ok' ? state.items : null;
+    const facts = {
+      catalog,
+      units: await unitsToSay([...value.lines, ...(value.nextOnly ?? [])], catalog, async (itemId) => (await client.call('item_unit_list', { workspaceId, itemId })).body),
+      fallbackDescription,
+      stored: editing?.scheduleId != null,
+    };
+    const lines = serieLines(value.lines, facts);
     // D234 W4 (US-A12.10): the one-off lines, when the group "Änderung" is shown (an empty list clears them).
     const initialValue = editing?.value;
     const oneOffChanged = JSON.stringify(value.nextOnly ?? []) !== JSON.stringify(initialValue?.nextOnly ?? []);
-    const oneOff = showChange && editing?.scheduleId != null && oneOffChanged ? toLines(value.nextOnly ?? []) : null;
+    const oneOff = showChange && editing?.scheduleId != null && oneOffChanged ? serieLines(value.nextOnly ?? [], facts) : null;
     const indexChanged =
       initialValue !== undefined &&
       (value.indexation !== initialValue.indexation ||
@@ -494,20 +654,56 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
       setEditorError('needs_positions');
       return;
     }
+    for (const [list, sent] of [['lines', value.lines], ['nextOnly', oneOff === null ? [] : (value.nextOnly ?? [])]] as const) {
+      const at = unreadQuantity(sent);
+      if (at === -1) continue;
+      setBusy(false);
+      setEditorError('needs_quantity');
+      setEditorErrorField(`${list}[${at + 1}]`);
+      return;
+    }
+    // A number nobody can read is refused at its field: over HTTP it would arrive as `null`, which clears what was stored.
+    const unread = unreadNumber({
+      ...(value.interval === 'custom' ? { customDays: value.customDays } : { intervalCount: value.intervalCount }),
+      maxOccurrences: value.maxOccurrences,
+      dueDays: value.dueDays,
+      ...(showContract || editing?.scheduleId == null ? { noticeDays: value.noticeDays, renewalMonths: value.renewalMonths } : {}),
+      ...(prebillOn || editing?.scheduleId == null ? { prebillPeriods: value.prebillPeriods } : {}),
+      ...(showChange && editing?.scheduleId != null ? { introPeriods: value.introPeriods } : {}),
+    });
+    if (unread !== null) {
+      setBusy(false);
+      setEditorError('needs_number');
+      setEditorErrorField(unread);
+      return;
+    }
+    // What the stored Serie had and the form shows empty is cleared (`orEmptied`); a new Serie has nothing to clear.
+    const isEdit = editing?.scheduleId != null;
+    const was = isEdit ? initialValue : undefined;
+    const dueDays = orEmptied(value.dueDays.trim() === '' ? null : Number(value.dueDays), was?.dueDays);
+    const notes = orEmptied(value.notes.trim(), was?.notes);
+    const name = orEmptied(value.name.trim(), was?.name);
+    // A stored Serie is told a switch only where this form changed it: repeated as it was read, it would undo what somebody else
+    // switched meanwhile. The issuing repeated is the person's yes to what an agent changed. A sending nobody stands behind shows as off, and is stored as shown.
+    const sends = value.autoIssue && value.autoSend === true;
+    const switches = {
+      ...(value.autoIssue || was?.autoIssue !== false ? { autoIssue: value.autoIssue } : {}),
+      ...(sends !== (was?.autoSend === true) || (editing?.sendHeldFor !== undefined && value.effectiveFrom === '') ? { autoSend: sends } : {}),
+    };
     const shared = {
-      ...(value.name.trim() !== '' ? { name: value.name.trim() } : {}),
+      name,
       ...(value.contactId !== '' ? { contactId: value.contactId } : {}),
       lines,
       interval: value.interval,
       ...(value.interval === 'custom' ? { customDays: Number(value.customDays) } : {}),
       anchorDate: value.anchorDate,
-      ...(value.endDate !== '' ? { endDate: value.endDate } : {}),
-      ...(value.maxOccurrences !== '' ? { maxOccurrences: Number(value.maxOccurrences) } : {}),
-      ...(value.dueDays !== '' ? { dueDays: Number(value.dueDays) } : {}),
-      autoIssue: value.autoIssue,
-      ...(value.notes.trim() !== '' ? { notes: value.notes.trim() } : {}),
+      endDate: orEmptied(value.endDate, was?.endDate),
+      maxOccurrences: orEmptied(value.maxOccurrences.trim() === '' ? null : Number(value.maxOccurrences), was?.maxOccurrences),
+      dueDays,
+      ...switches,
+      notes,
       ...(value.billingTiming !== '' ? { billingTiming: value.billingTiming } : {}),
-      ...(value.interval !== 'custom' && value.intervalCount.trim() !== '' ? { intervalCount: Number(value.intervalCount) } : {}),
+      intervalCount: orEmptied(value.interval === 'custom' || value.intervalCount.trim() === '' ? null : Number(value.intervalCount), was?.intervalCount),
       // D234 W3 (US-A12.13): '' is the base currency; on an edit the patch names it so a switch back clears it.
       ...((value.currency ?? '') !== '' ? { currency: value.currency } : editing?.scheduleId != null ? { currency: null } : {}),
       // D234 W4 (US-A12.22): the index clause, from the group "Änderung" on an edit.
@@ -522,9 +718,9 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
             }
         : {}),
     };
-    // D234 W4 (US-A12.24): the contract terms, from the group "Vertrag"; on an edit a cleared field clears it.
-    if (showContract) {
-      const isEdit = editing?.scheduleId != null;
+    // D234 W4 (US-A12.24): the contract terms, from the group "Vertrag"; on an edit a cleared field clears it. A new Serie
+    // sends what its form shows, also when the setting is off by now or could not be read.
+    if (showContract || !isEdit) {
       const num = (raw: string | undefined) => ((raw ?? '').trim() === '' ? null : Number((raw ?? '').trim()));
       const day = (raw: string | undefined) => ((raw ?? '').trim() === '' ? null : (raw ?? '').trim());
       const terms: Record<string, unknown> = { noticeDays: num(value.noticeDays), minimumTermEnd: day(value.minimumTermEnd), renewalMonths: num(value.renewalMonths) };
@@ -532,11 +728,11 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
         if (v !== null || isEdit) (shared as Record<string, unknown>)[k] = v;
       }
     }
-    // D234 W5 (US-A12.38): periods billed ahead, only while the setting shows the field; '' on an edit resets to 1.
-    if (prebillOn) {
+    // D234 W5 (US-A12.38): periods billed ahead, from the field when the form shows it; '' on an edit resets to 1.
+    if (prebillOn || !isEdit) {
       const raw = (value.prebillPeriods ?? '').trim();
       if (raw !== '') (shared as Record<string, unknown>).prebillPeriods = Number(raw);
-      else if (editing?.scheduleId != null) (shared as Record<string, unknown>).prebillPeriods = null;
+      else if (isEdit) (shared as Record<string, unknown>).prebillPeriods = null;
     }
     // D234 W4 (US-A12.21): an introductory price: the edited lines bill N periods, the stored ones after them.
     const introPeriods = showChange && editing?.scheduleId != null && (value.introPeriods ?? '').trim() !== '' ? Number((value.introPeriods ?? '').trim()) : null;
@@ -546,28 +742,30 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
         ? {
             patch: {
               lines,
-              ...(value.dueDays !== '' ? { dueDays: Number(value.dueDays) } : {}),
-              ...(value.notes.trim() !== '' ? { notes: value.notes.trim() } : {}),
-              ...(value.name.trim() !== '' ? { name: value.name.trim() } : {}),
-              autoIssue: value.autoIssue,
+              dueDays,
+              notes,
+              name,
+              ...switches,
             },
             effectiveFrom: value.effectiveFrom,
           }
         : null;
     const response =
       editing?.scheduleId != null
-        ? await client.call('update_recurring_schedule', {
-            workspaceId,
+        ? await update({
             scheduleId: editing.scheduleId,
+            // Turned off by somebody else while this form stood open, the issuing stays off.
+            ...(switches.autoIssue !== undefined && was !== undefined ? { autoIssueRead: was.autoIssue } : {}),
             ...(introPeriods !== null
               ? { patch: Object.fromEntries(Object.entries(shared).filter(([k]) => k !== 'lines')), introductory: { periods: introPeriods, lines } }
               : (dated ?? { patch: shared })),
-            ...(oneOff !== null ? { nextOnly: oneOff } : {}),
+            // US-A12.10: with the ids this form read, so a line that joined or left the list meanwhile is never dropped unread.
+            ...(oneOff !== null ? { nextOnly: oneOff, nextOnlyRead: (initialValue?.nextOnly ?? []).flatMap((line) => (typeof line.lineId === 'string' ? [line.lineId] : [])) } : {}),
           })
         : await client.call('create_recurring_schedule', {
+            idempotencyKey: kept.key(),
             workspaceId,
             ...shared,
-            idempotencyKey: newIdempotencyKey(),
           });
     setBusy(false);
     if (isErr(response.body)) {
@@ -583,12 +781,14 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
         setEditorError(response.body.error);
         const field = (response.body as { field?: unknown }).field;
         setEditorErrorField(typeof field === 'string' ? field : null);
+        // These two say «open the series again»: the form opened then reads the list, so the list is read now.
+        if (response.body.error === 'line_ids_needed' || response.body.error === 'line_id_unknown') await reload();
       }
       return;
     }
     setEditing(null);
     setFeedback({ tone: 'success', text: t('recurring.saved') });
-    await load();
+    await reload();
   }
 
   // D234 W3 (US-A12.16): a copy for the same customer (auto-issue off), and the delete of a Serie that never ran.
@@ -602,8 +802,8 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
       return;
     }
     setFeedback({ tone: 'success', text: t(action === 'duplicate_recurring_schedule' ? 'recurring.duplicated' : 'recurring.deleted') });
-    if (action === 'delete_recurring_schedule' && detail?.scheduleId === scheduleId) setDetail(null);
-    await load();
+    if (action === 'delete_recurring_schedule' && detailRead.current?.scheduleId === scheduleId) closeDetail();
+    await reload();
   }
 
   async function control(
@@ -644,8 +844,7 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
             : 'recurring.endedNow',
       ),
     });
-    await load();
-    if (detail?.scheduleId === scheduleId) await openDetail(scheduleId);
+    await reload();
   }
 
   async function tickNow() {
@@ -667,8 +866,7 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
       tone: 'success',
       text: generated === 0 ? t('recurring.tick.nothingDue') : t('recurring.tick.done', { n: String(generated) }),
     });
-    await load();
-    if (detail !== null) await openDetail(detail.scheduleId);
+    await reload();
   }
 
   /** US-A12.19: skip the Serie's next period, with the reason typed. */
@@ -689,7 +887,8 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
     }
     setSkipReason(null);
     setFeedback({ tone: 'success', text: t('recurring.skip.done', { date: formatDate(schedule.nextRunDate) }) });
-    await load();
+    await reload();
+    setRefocus(schedule.id);
   }
 
   /** D234 W4 (US-A12.15): write the edited own fields of the open Serie, one value each (G00's verb). */
@@ -706,7 +905,10 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
     }
     setBusy(false);
     setFeedback({ tone: 'success', text: t('recurring.saved') });
-    await openDetail(scheduleId);
+    if (detailRead.current?.scheduleId === scheduleId) {
+      setTypedFields(null);
+      await openDetail(scheduleId, true);
+    }
   }
 
   /** D234 W4 (US-A12.18): pause until a day; the tick resumes the Serie on it with the workspace's choice. */
@@ -722,12 +924,11 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
     const to = Number(likTo.trim().replace(',', '.'));
     setBusy(true);
     setFeedback(null);
-    const response = await client.call('update_recurring_schedule', {
-      workspaceId,
+    const response = await update({
       scheduleId: schedule.id,
       patch: {},
       confirmIndex: lik ? { likFrom: from, likTo: to } : {},
-    });
+    }, schedule.indexProposal); // next year's adjustment is another one, whatever it is confirmed with
     setBusy(false);
     if (isErr(response.body)) {
       setFeedback({ tone: 'error', text: refusal(response.body) });
@@ -736,7 +937,7 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
     setLikFrom('');
     setLikTo('');
     setFeedback({ tone: 'success', text: t('recurring.change.indexConfirmed') });
-    await load();
+    await reload();
   }
 
   /**
@@ -745,10 +946,10 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
    * resume choice; "run" runs only the selected Serien's due periods (`run_due_recurring.scheduleIds`).
    */
   async function bulk(act: 'pause' | 'resume' | 'end' | 'run') {
-    if (state.kind !== 'ok' || selected.size === 0) return;
+    if (state.kind !== 'ok' || pick.rows.length === 0) return;
     setBusy(true);
     setFeedback(null);
-    const chosen = state.schedules.filter((x) => selected.has(x.id));
+    const chosen = pick.rows;
     const results: { name: string; text: string; ok: boolean }[] = [];
     if (act === 'run') {
       const response = await client.call('run_due_recurring', { workspaceId, scheduleIds: chosen.map((x) => x.id) });
@@ -771,8 +972,8 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
     }
     setBusy(false);
     setBulkResults(results);
-    setSelected(new Set());
-    await load();
+    pick.clear();
+    await reload();
   }
 
   /** US-A12.20: list what is due up to the day (a dry run), or make it (`confirm` after the warning). */
@@ -800,25 +1001,22 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
     setDueUntil(null);
     const generated = (response.body as unknown as { generated?: number }).generated ?? 0;
     setFeedback({ tone: 'success', text: generated === 0 ? t('recurring.tick.nothingDue') : t('recurring.tick.done', { n: String(generated) }) });
-    await load();
+    await reload();
   }
 
   function startEdit(schedule: ScheduleDto) {
+    // A key lasts as long as its form: the same words in a form opened later are a change of their own.
+    sent.current = { payload: '', key: '' };
     setEditorError(null);
+    setEditorErrorField(null);
     setEditing({
       scheduleId: schedule.id,
+      sendHeldFor: schedule.sendHeldFor,
+      dueFrom: schedule.status !== 'ended' && schedule.nextRunDate <= bookToday() && (schedule.endDate === null || schedule.nextRunDate <= schedule.endDate) ? schedule.nextRunDate : undefined,
       value: {
         name: schedule.name ?? '',
         contactId: schedule.contactId,
-        lines: schedule.lines.map((line) => ({
-          description: line.description ?? '',
-          quantity: String((line.quantityMilli ?? 1000) / 1000),
-          unitPrice: (line.unitPriceMinor / 100).toFixed(2),
-          taxCode: line.taxCode ?? '',
-          // D234 W3 (US-A12.12): the item is kept across an edit, so its account still books.
-          ...(typeof line.itemId === 'string' && line.itemId !== '' ? { itemId: line.itemId } : {}),
-          ...(typeof line.unit === 'string' ? { unit: line.unit } : {}),
-        })),
+        lines: schedule.lines.map(asForm),
         currency: schedule.currency ?? '',
         interval: schedule.interval,
         customDays: String(schedule.customDays ?? 30),
@@ -827,17 +1025,13 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
         maxOccurrences: schedule.maxOccurrences === null ? '' : String(schedule.maxOccurrences),
         dueDays: schedule.dueDays === null ? '' : String(schedule.dueDays),
         autoIssue: schedule.autoIssue,
+        autoSend: schedule.autoSend === true && schedule.sendHeldFor === undefined,
         notes: schedule.notes ?? '',
         billingTiming: schedule.billingTiming ?? 'advance',
         intervalCount: String(schedule.intervalCount ?? 1),
         effectiveFrom: '',
         // D234 W4: the group "Änderung" starts from what the Serie stores.
-        nextOnly: (schedule.nextOnly ?? []).map((line) => ({
-          description: line.description ?? '',
-          quantity: String((line.quantityMilli ?? 1000) / 1000),
-          unitPrice: (line.unitPriceMinor / 100).toFixed(2),
-          taxCode: line.taxCode ?? '',
-        })),
+        nextOnly: (schedule.nextOnly ?? []).map(oneOffAsForm),
         introPeriods: '',
         indexation: schedule.indexation?.kind ?? 'none',
         indexDate: schedule.indexation?.indexDate ?? '',
@@ -864,107 +1058,156 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
    * anonymised, and the id underneath it is a machine string no operator can read or act on, so it
    * never reaches the screen: the row says the customer is gone, which is the fact.
    */
-  const customerName = (schedule: ScheduleDto): string => schedule.contactName ?? t('recurring.customerGone');
+  const customerName = useCallback((schedule: ScheduleDto): string => schedule.contactName ?? t('recurring.customerGone'), [t]);
 
   /** What the row is called: the given name, else the customer. Never blank, and never an id. */
-  const displayName = (schedule: ScheduleDto): string => schedule.name ?? customerName(schedule);
+  const displayName = useCallback((schedule: ScheduleDto): string => schedule.name ?? customerName(schedule), [customerName]);
+  /** The Serie's own name, null where it has none beside its customer's. */
+  const ownName = (schedule: ScheduleDto): string | null => (displayName(schedule) === customerName(schedule) ? null : displayName(schedule));
 
-  // The schedule LIST, on the shared DataTable (D118 B2): the frame overflow, the sticky header, the
-  // density and the numeric right-alignment are the primitive's now. The name stays a real button so
-  // the row's history is keyboard-reachable, and the row is NOT itself click-to-open, because its
-  // controls column carries its own buttons that a row-level click would swallow.
-  const columns: DataTableColumn<ScheduleDto>[] = [
+  // The schedule LIST, on the shared list (D311). A click anywhere on the row opens the Serie below it; the row's chevron
+  // is the keyboard's control.
+  const cadence = useCallback(
+    (schedule: ScheduleDto): string =>
+      `${t(`recurring.interval.${schedule.interval}`)}${
+        schedule.interval === 'custom' && schedule.customDays !== null
+          ? ` (${t('recurring.customDaysShort', { n: String(schedule.customDays) })})`
+          : (schedule.intervalCount ?? 1) > 1
+            ? ` (${t('recurring.everyN', { n: String(schedule.intervalCount) })})`
+            : ''
+      }${schedule.billingTiming === 'arrears' ? `, ${t('recurring.timing.arrears')}` : ''}`,
+    [t],
+  );
+  const nextRun = (schedule: ScheduleDto): string => (schedule.status === 'ended' ? '' : formatDate(schedule.nextRunDate));
+  const stateCell = useCallback((schedule: ScheduleDto) => (
+    <>
+      <span aria-hidden="true">{STATUS_MARK[schedule.status]}</span>{' '}
+      {t(`recurring.status.${schedule.status}`)}
+      {schedule.autoIssue ? <span className="recurring__badge">{t('recurring.autoIssueBadge')}</span> : null}
+      {/* C5: a schedule whose LAST run failed or waits behind a lock says so on the list, with the
+          reason, instead of hiding the fact in the per-schedule history. Dimmed prose, not an alarm
+          colour: the words carry the state. */}
+      {isOpenSchedule(schedule) ? (
+        <span className="recurring__reason">
+          {' '}
+          {t(`recurring.outcome.${schedule.lastOutcome}`)}
+          {schedule.lastError !== null ? `: ${reason(schedule.lastError)}` : ''}
+        </span>
+      ) : null}
+    </>
+  ), [t, reason]);
+  // A Serie without a currency of its own bills in the book's (the engine's `row.currency ?? baseCurrencyOf`).
+  const baseCurrency = state.kind === 'ok' ? state.baseCurrency : 'CHF';
+  const columns = useMemo<TableColumn<ScheduleDto>[]>(() => [
+    {
+      key: 'name',
+      name: true,
+      header: t('recurring.col.name'),
+      value: displayName,
+      render: (schedule) => (
+        <span className="recurring__name" title={displayName(schedule)}>
+          {displayName(schedule)}
+        </span>
+      ),
+    },
+    {
+      key: 'customer',
+      header: t('recurring.col.customer'),
+      fill: '12ch',
+      value: customerName,
+      render: (schedule) => <span title={customerName(schedule)}>{customerName(schedule)}</span>,
+    },
+    { key: 'interval', header: t('recurring.col.interval'), value: cadence },
+    {
+      key: 'nextRun',
+      header: t('recurring.col.nextRun'),
+      kind: 'date',
+      value: (schedule) => (schedule.status === 'ended' ? '' : schedule.nextRunDate),
+      render: nextRun,
+    },
+    { key: 'status', header: t('recurring.col.status'), value: (schedule) => t(`recurring.status.${schedule.status}`), render: stateCell },
+    {
+      key: 'amount',
+      header: t('recurring.col.amount'),
+      kind: 'amount',
+      value: (schedule) => ({ minor: templateTotalMinor(schedule.lines), currency: schedule.currency ?? baseCurrency }),
+      render: (schedule) => <SignedAmount minor={templateTotalMinor(schedule.lines)} currency={schedule.currency ?? baseCurrency} plus={false} spaced />,
+    },
+  ], [t, displayName, customerName, cadence, stateCell, baseCurrency]);
+  const needle = search.trim().toLowerCase();
+  const schedules = state.kind === 'ok' ? state.schedules : NO_SCHEDULES;
+  // The next invoice first (recurring-1); an ended Serie has none and stands last.
+  const sorted = useMemo(() => {
+    const due = (schedule: ScheduleDto): string => (schedule.status === 'ended' ? '9999' : schedule.nextRunDate);
+    return [...schedules].sort((a, b) => due(a).localeCompare(due(b)));
+  }, [schedules]);
+  const keep = useCallback(
+    (schedule: ScheduleDto) =>
+      (!openOnly || isOpenSchedule(schedule)) && (needle === '' || `${displayName(schedule)} ${customerName(schedule)}`.toLowerCase().includes(needle)),
+    [openOnly, needle, displayName, customerName],
+  );
+  // D262: the column heads sort and filter the list; the search is the magnifier in the page head.
+  const list = useTableList<ScheduleDto>({
+    id: 'recurring',
+    name: t('recurring.title'),
+    columns,
+    rows: sorted,
+    rowKey: scheduleKey,
+    loads: 'all',
+    keep,
+    defaultSort: { key: 'nextRun', dir: 'asc' },
+    choice: { pref: 'recurring.columns', of: RECURRING_LIST_COLUMNS },
+  });
+  const pick = useTablePick(list, {
+    label: (schedule) => t('recurring.bulk.select', { name: displayName(schedule) }),
+    allLabel: t('recurring.bulk.selectAll'),
+    isDisabled: isEndedSchedule,
+  });
+  const shown = list.rows;
+  const filtered = needle !== '' || list.view.activeCount > 0;
+  const shownKeys = new Set(list.columns.map((c) => c.key));
+  const shownColumn = (key: string) => shownKeys.has(key);
+
+  // A phone holds two columns: what the Serie is and for whom, then its amount and its next day. The person's column
+  // choice decides there too, and a state other than running is said under the name.
+  const phoneColumns: DataTableColumn<ScheduleDto>[] = [
     {
       key: 'name',
       header: t('recurring.col.name'),
+      fill: true,
       render: (schedule) => (
-        <button
-          type="button"
-          className="recurring__nameLink"
-          onClick={() => void openDetail(schedule.id)}
-          aria-expanded={detail?.scheduleId === schedule.id}
-        >
-          {displayName(schedule)}
-        </button>
+        <span className="recurring__two">
+          <span>{displayName(schedule)}</span>
+          {shownColumn('customer') ? <span className="recurring__reason">{customerName(schedule)}</span> : null}
+          {shownColumn('status') && (schedule.status !== 'active' || isOpenSchedule(schedule)) ? <span className="recurring__stateLine">{stateCell(schedule)}</span> : null}
+        </span>
       ),
-    },
-    { key: 'customer', header: t('recurring.col.customer'), render: (schedule) => customerName(schedule) },
-    {
-      key: 'interval',
-      header: t('recurring.col.interval'),
-      render: (schedule) =>
-        `${t(`recurring.interval.${schedule.interval}`)}${
-          schedule.interval === 'custom' && schedule.customDays !== null
-            ? ` (${t('recurring.customDaysShort', { n: String(schedule.customDays) })})`
-            : (schedule.intervalCount ?? 1) > 1
-              ? ` (${t('recurring.everyN', { n: String(schedule.intervalCount) })})`
-              : ''
-        }${schedule.billingTiming === 'arrears' ? `, ${t('recurring.timing.arrears')}` : ''}`,
     },
     {
       key: 'amount',
       header: t('recurring.col.amount'),
       numeric: true,
-      render: (schedule) => formatMoney(templateTotalMinor(schedule.lines), schedule.currency ?? 'CHF'),
-    },
-    {
-      key: 'nextRun',
-      header: t('recurring.col.nextRun'),
-      render: (schedule) => (schedule.status === 'ended' ? '' : formatDate(schedule.nextRunDate)),
-    },
-    {
-      key: 'status',
-      header: t('recurring.col.status'),
       render: (schedule) => (
-        <>
-          <span aria-hidden="true">{STATUS_MARK[schedule.status]}</span>{' '}
-          {t(`recurring.status.${schedule.status}`)}
-          {schedule.autoIssue ? <span className="recurring__badge">{t('recurring.autoIssueBadge')}</span> : null}
-          {/* C5: a schedule whose LAST run failed or waits behind a lock says so on the list, with the
-              reason, instead of hiding the fact in the per-schedule history. Dimmed prose, not an alarm
-              colour: the words carry the state. */}
-          {schedule.status !== 'ended' &&
-          (schedule.lastOutcome === 'failed' || schedule.lastOutcome === 'skipped_locked') ? (
-            <span className="recurring__reason">
-              {' '}
-              {t(`recurring.outcome.${schedule.lastOutcome}`)}
-              {schedule.lastError !== null ? `: ${reason(schedule.lastError)}` : ''}
-            </span>
-          ) : null}
-        </>
+        <span className="recurring__two">
+          {shownColumn('amount') ? <span>{formatMoney(templateTotalMinor(schedule.lines), schedule.currency ?? baseCurrency)}</span> : null}
+          {shownColumn('nextRun') ? <span className="recurring__reason">{nextRun(schedule)}</span> : null}
+        </span>
       ),
     },
   ];
 
-  // D187 Listen A: the verbs of a row sit behind its overflow, end last. Disabled (never absent) for an
-  // actor without `issue`, with the reason stated once in prose under the title.
-  const rowActions = (schedule: ScheduleDto): OverflowMenuItem[] =>
+  // The acts of the open Serie: edit in words, pause, skip and duplicate as icons, the rest behind ⋯, end last. Disabled
+  // (never absent) for an actor without `issue`, with the reason stated once in prose over the list.
+  const rareActs = (schedule: ScheduleDto): OverflowMenuItem[] =>
     schedule.status === 'ended'
-      ? // US-A12.16: an ended Serie can still be copied; the copy starts fresh.
-        [{ key: 'duplicate', label: t('recurring.action.duplicate'), disabled: !canIssue || busy, onSelect: () => void copyOrDelete('duplicate_recurring_schedule', schedule.id) }]
+      ? []
       : [
-          { key: 'edit', label: t('recurring.action.edit'), disabled: !canIssue || busy, onSelect: () => startEdit(schedule) },
-          schedule.status === 'active'
-            ? {
-                key: 'pause',
-                label: t('recurring.action.pause'),
-                disabled: !canIssue || busy,
-                onSelect: () => void control('pause_recurring_schedule', schedule.id),
-              }
-            : {
-                key: 'resume',
-                label: t('recurring.action.resume'),
-                disabled: !canIssue || busy,
-                // US-A12.18: the resume asks what to do with the missed periods.
-                onSelect: () =>
-                  resumeMode === 'ask'
-                    ? setResumeAsk({ scheduleId: schedule.id, reasonNeeded: false })
-                    : void control('resume_recurring_schedule', schedule.id),
-              },
-          { key: 'duplicate', label: t('recurring.action.duplicate'), disabled: !canIssue || busy, onSelect: () => void copyOrDelete('duplicate_recurring_schedule', schedule.id) },
+          ...(schedule.status === 'active'
+            ? [{ key: 'pauseUntil', label: t('recurring.pauseUntil.open'), disabled: !canIssue || busy, onSelect: () => setPauseUntil('') }]
+            : []),
           // US-A12.16: only a Serie that never ran can be deleted; every other one is ended.
           ...(schedule.occurrencesDone === 0 && (schedule.lastOutcome ?? null) === null
-            ? [{ key: 'delete', label: t('recurring.action.delete'), disabled: !canIssue || busy, danger: true, onSelect: () => void copyOrDelete('delete_recurring_schedule', schedule.id) }]
+            ? [{ key: 'delete', label: t('recurring.action.delete'), disabled: !canIssue || busy, danger: true, onSelect: () => setDeleteAsk(schedule) }]
             : []),
           {
             key: 'end',
@@ -977,129 +1220,383 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
             },
           },
         ];
+  const acts = (schedule: ScheduleDto) => {
+    const rare = rareActs(schedule);
+    return (
+      <div className="recurring__acts">
+        {schedule.status !== 'ended' ? (
+          <button type="button" className="btn btn--secondary btn--sm" disabled={!canIssue || busy} onClick={() => startEdit(schedule)}>
+            {t('recurring.action.edit')}
+          </button>
+        ) : null}
+        <span className="recurring__actIcons">
+          {schedule.status === 'active' ? (
+            <IconButton
+              icon="pause"
+              small
+              name={t('recurring.action.pause')}
+              context=""
+              disabled={!canIssue || busy}
+              onClick={() => void control('pause_recurring_schedule', schedule.id)}
+            />
+          ) : schedule.status === 'paused' ? (
+            <IconButton
+              icon="resume"
+              small
+              name={t('recurring.action.resume')}
+              context=""
+              disabled={!canIssue || busy}
+              // US-A12.18: the resume asks what to do with the missed periods.
+              onClick={() =>
+                resumeMode === 'ask'
+                  ? setResumeAsk({ scheduleId: schedule.id, reasonNeeded: false })
+                  : void control('resume_recurring_schedule', schedule.id)
+              }
+            />
+          ) : null}
+          {/* US-A12.19: skip the next period without pausing, with a reason. */}
+          {schedule.status !== 'ended' ? (
+            <IconButton
+              icon="skip"
+              small
+              name={t('recurring.skip.confirm')}
+              context={formatDate(schedule.nextRunDate)}
+              disabled={!canIssue || busy}
+              aria-expanded={skipReason !== null}
+              onClick={() => setSkipReason((now) => (now === null ? '' : null))}
+            />
+          ) : null}
+          {/* US-A12.16: an ended Serie can still be copied; the copy starts fresh. */}
+          <IconButton
+            icon="copy"
+            small
+            name={t('recurring.action.duplicate')}
+            context=""
+            disabled={!canIssue || busy}
+            onClick={() => void copyOrDelete('duplicate_recurring_schedule', schedule.id)}
+          />
+          {rare.length > 0 ? <OverflowMenu label={t('recurring.rowActions', { name: displayName(schedule) })} items={rare} /> : null}
+        </span>
+      </div>
+    );
+  };
 
-  // The per-schedule run history, on the same DataTable: period, outcome (glyph AND text) and the
-  // link into the produced document (A10's screen takes over there).
-  // D234 W3 (US-A12.27): the next twelve runs, each with its period in words and its net amount.
-  const upcomingColumns: DataTableColumn<UpcomingDto>[] = [
-    { key: 'due', header: t('recurring.upcoming.due'), render: (run) => formatDate(run.dueOn) },
-    { key: 'period', header: t('recurring.col.period'), render: (run) => runPeriodLabel(run.periodKey, run.prebilledPeriods, formatDate, run.periodText) },
-    {
-      key: 'amount',
-      header: t('recurring.col.amount'),
-      numeric: true,
-      render: (run) =>
-        run.outcome === 'due'
-          ? `${formatMoney(run.amountMinor ?? 0, detailSchedule?.currency ?? 'CHF')}${run.changeApplies === true ? ` · ${t('recurring.upcoming.change')}` : ''}`
-          : t(`recurring.upcoming.${run.outcome}`),
-    },
-  ];
-
-  const historyColumns: DataTableColumn<RunDto>[] = [
-    { key: 'period', header: t('recurring.col.period'), render: (run) => formatDate(run.periodKey) },
-    {
-      key: 'outcome',
-      header: t('recurring.col.outcome'),
-      render: (run) => (
-        <>
-          <span aria-hidden="true">{OUTCOME_MARK[run.outcome]}</span> {t(`recurring.outcome.${run.outcome}`)}
-          {run.error !== null ? <span className="recurring__reason"> {reason(run.error)}</span> : null}
-        </>
-      ),
-    },
-    {
-      key: 'document',
-      header: t('recurring.col.document'),
-      render: (run) =>
-        run.documentId !== null ? (
-          <Link className="link-inline" to={`/documents/${run.documentId}`}>{run.documentNumber ?? t('recurring.history.draft')}</Link>
-        ) : (
-          ''
-        ),
-    },
-  ];
+  // The focus goes to the same Serie's skip control, or to its row where the control is gone (the skip ended the Serie,
+  // or it was closed meanwhile); never away from where the person went in the meantime.
+  useEffect(() => {
+    if (refocus === null) return;
+    setRefocus(null);
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    const control = detail?.scheduleId === refocus ? root.current?.querySelector<HTMLElement>('.recurring__detail [data-icon="skip"]:not([disabled])') : null;
+    const rowToggle = root.current?.querySelectorAll<HTMLElement>('.data-table-expand-toggle')[shown.findIndex((schedule) => schedule.id === refocus)];
+    (control ?? rowToggle)?.focus();
+  }, [refocus, detail, shown]);
 
   if (workspaceId === null) {
     return <NoWorkspaceState body={t('recurring.noWorkspaceHint')} />;
   }
 
-  const needle = search.trim().toLowerCase();
-  const shown =
+  // The head's rare acts, and the saved views while there are any.
+  const headMore: OverflowMenuItem[] =
     state.kind !== 'ok'
       ? []
-      : state.schedules.filter(
-          (schedule) =>
-            (statusFilter === null || schedule.status === statusFilter) &&
-            (!openOnly || isOpenSchedule(schedule)) &&
-            (needle === '' || `${displayName(schedule)} ${customerName(schedule)}`.toLowerCase().includes(needle)),
-        );
-  const facets: FilterFacet[] = [
-    {
-      key: 'status',
-      label: t('recurring.col.status'),
-      options: ['active', 'paused', 'ended'].map((status) => ({ value: status, label: t(`recurring.status.${status}`) })),
-      value: statusFilter,
-      onChange: setStatusFilter,
-    },
-  ];
+      : [
+          { key: 'tick', label: t('recurring.tick.now'), disabled: !canIssue || busy, onSelect: () => void tickNow() },
+          {
+            key: 'due',
+            label: t('recurring.due.open'),
+            disabled: !canIssue || busy,
+            onSelect: () => {
+              setDueRows(null);
+              setDueConfirm(null);
+              setDueUntil(dueUntil === null ? '' : null);
+            },
+          },
+          { key: 'export', label: t('recurring.export'), onSelect: () => downloadCsv('serien.csv', serienCsv(state.schedules)) },
+          ...(state.views.length === 0
+            ? []
+            : [
+                { key: 'view-all', label: t('recurring.savedViewDefault'), group: t('recurring.savedView'), checked: savedViewId === null, onSelect: () => setSavedViewId(null) },
+                ...state.views.map((view) => ({
+                  key: `view-${view.viewId}`,
+                  label: view.name,
+                  group: t('recurring.savedView'),
+                  checked: savedViewId === view.viewId,
+                  onSelect: () => setSavedViewId(view.viewId),
+                })),
+              ]),
+        ];
+  const headTools =
+    state.kind === 'ok' ? (
+      <>
+        <HeadSearch value={search} onChange={setSearch} label={t('recurring.search')} />
+        <HeaderFilterButton view={list.view} />
+        <OverflowMenu label={t('recurring.more')} items={headMore} />
+      </>
+    ) : null;
+  const headAct =
+    state.kind === 'ok' ? (
+      <button
+        type="button"
+        className="btn btn--primary"
+        disabled={!canIssue}
+        onClick={() => {
+          setEditorError(null);
+          setEditorErrorField(null);
+          // F-03 (J3.8): a new series starts next month unless told otherwise.
+          setEditing({ scheduleId: null, value: { ...EMPTY_EDITOR, anchorDate: nextFirstOfMonth(new Date()) } });
+        }}
+      >
+        {t('recurring.new')}
+      </button>
+    ) : null;
 
-  const headerActions =
-          state.kind === 'ok' ? (
-            <>
+  const noRows = filtered ? (
+    <EmptyState
+      filtered={{
+        onClear: () => {
+          setSearch('');
+          list.view.clearAll();
+        },
+      }}
+    />
+  ) : (
+    <EmptyState title={t('recurring.empty.title')} hint={t('recurring.empty.hint')} />
+  );
+  // Ended is a resolved state somebody chose, not a fault, so the row is dimmed (never an alarm colour); the glyph and
+  // words already carry the status for a screen reader.
+  const rowClassName = (schedule: ScheduleDto) => (schedule.status === 'ended' ? 'recurring-row--ended' : undefined);
+  const expand = {
+    render: () => detailPanel,
+    label: (schedule: ScheduleDto) => displayName(schedule),
+    openKey: detail !== null && detailSchedule !== null ? detail.scheduleId : null,
+    onOpenChange: (key: string | null) => {
+      // A form begun on one Serie never stands open in the next one.
+      setSkipReason(null);
+      setPauseUntil(null);
+      if (key === null) closeDetail();
+      else void openDetail(key);
+    },
+  };
+
+  /** The open Serie, below its own row (the shared DataTable expand, as on Bank and Aufträge). */
+  const detailPanel =
+    detail !== null && detailSchedule !== null ? (
+      <section className="recurring__detail" aria-label={displayName(detailSchedule)}>
+        {ownName(detailSchedule) !== null ? <p className="recurring__open">{ownName(detailSchedule)}</p> : null}
+        {acts(detailSchedule)}
+        {detailSchedule.pendingChange != null ? (
+          <p className="recurring__hint">{t('recurring.pendingChange', { date: formatDate(detailSchedule.pendingChange.effectiveFrom) })}</p>
+        ) : null}
+        {detail.contract?.lastNoticeDay != null && detail.contract.termEnd !== null ? (
+          <p className="recurring__hint">
+            {t('recurring.contract.lastNoticeDay', { date: formatDate(detail.contract.lastNoticeDay), end: formatDate(detail.contract.termEnd) })}
+          </p>
+        ) : null}
+        {(detailSchedule.endReason ?? null) !== null ? (
+          <p className="recurring__hint">
+            {t('recurring.contract.endReason', {
+              reason: ['price', 'service_missing', 'provider_switched', 'not_needed', 'job_done', 'other'].includes(detailSchedule.endReason as string)
+                ? t(`recurring.contract.reason.${detailSchedule.endReason as string}`)
+                : (detailSchedule.endReason as string),
+            })}
+          </p>
+        ) : null}
+        {/* D234 W4 (US-A12.18): the day a paused Serie resumes by itself, and "Pausieren bis" on an active one. */}
+        {detailSchedule.status === 'paused' && (detailSchedule.resumeOn ?? null) !== null ? (
+          <p className="recurring__hint">{t('recurring.pauseUntil.resumesOn', { date: formatDate(detailSchedule.resumeOn as string) })}</p>
+        ) : null}
+        {detailSchedule.status === 'active' && pauseUntil !== null ? (
+            <div className="recurring__skip">
+              <Field label={t('recurring.pauseUntil.day')} id="recurring-pause-until">
+                <DateField draft id="recurring-pause-until" value={pauseUntil || null} onChange={(iso) => setPauseUntil(iso ?? '')} />
+              </Field>
               <button
                 type="button"
-                className="btn btn--secondary"
-                disabled={!canIssue || busy}
-                onClick={() => void tickNow()}
+                className="btn btn--primary btn--sm"
+                disabled={busy || pauseUntil === ''}
+                onClick={() => void pauseTill(detailSchedule, pauseUntil)}
               >
-                {t('recurring.tick.now')}
+                {t('recurring.action.pause')}
               </button>
+              <button type="button" className="btn btn--secondary btn--sm" onClick={() => setPauseUntil(null)}>
+                {t('recurring.form.cancel')}
+              </button>
+            </div>
+        ) : null}
+        {/* D234 W4 (US-A12.22): the waiting index adjustment, confirmed here; it never applies by itself. */}
+        {detailSchedule.indexProposal != null ? (
+          <section className="recurring__preview" aria-label={t('recurring.change.indexDue')}>
+            <h4 className="recurring__subhead">{t('recurring.change.indexDue')}</h4>
+            {(detailSchedule.indexProposal.lines ?? []).length > 0 ? (
+              <ul className="recurring__previewLines">
+                {(detailSchedule.indexProposal.lines ?? []).map((line, i) => (
+                  // eslint-disable-next-line react/no-array-index-key
+                  <li key={i} className="recurring__previewLine">
+                    <span>{line.description ?? ''}</span>
+                    <span className="num">
+                      {formatMoney(line.from, detailSchedule.currency ?? 'CHF')} → {formatMoney(line.to, detailSchedule.currency ?? 'CHF')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {detailSchedule.indexProposal.kind === 'lik' ? (
+              <div className="recurring__skip">
+                <Field label={t('recurring.change.likFrom')} id="recurring-lik-from">
+                  <input className="field" id="recurring-lik-from" inputMode="decimal" value={likFrom} onChange={(e) => setLikFrom(e.currentTarget.value)} />
+                </Field>
+                <Field label={t('recurring.change.likTo')} id="recurring-lik-to">
+                  <input className="field" id="recurring-lik-to" inputMode="decimal" value={likTo} onChange={(e) => setLikTo(e.currentTarget.value)} />
+                </Field>
+              </div>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              disabled={!canIssue || busy || (detailSchedule.indexProposal.kind === 'lik' && (likFrom.trim() === '' || likTo.trim() === ''))}
+              onClick={() => void confirmIndex(detailSchedule)}
+            >
+              {t('recurring.change.indexConfirm')}
+            </button>
+          </section>
+        ) : null}
+        {detailSchedule.status !== 'ended' && skipReason !== null ? (
+            <div className="recurring__skip" role="group" aria-label={t('recurring.skip.open', { date: formatDate(detailSchedule.nextRunDate) })}>
+              <Field label={t('recurring.skip.reason')} id="recurring-skip-reason">
+                <input className="field" id="recurring-skip-reason" value={skipReason} onChange={(e) => setSkipReason(e.currentTarget.value)} />
+              </Field>
               <button
                 type="button"
-                className="btn btn--secondary"
-                disabled={!canIssue || busy}
-                aria-expanded={dueUntil !== null}
-                onClick={() => {
-                  setDueRows(null);
-                  setDueConfirm(null);
-                  setDueUntil(dueUntil === null ? '' : null);
-                }}
+                className="btn btn--primary btn--sm"
+                disabled={busy || skipReason.trim() === ''}
+                onClick={() => void skipNext(detailSchedule, skipReason.trim())}
               >
-                {t('recurring.due.open')}
+                {t('recurring.skip.confirm')}
               </button>
-              <IconButton
-                icon="download"
-                context={t('recurring.export')}
-                onClick={() => downloadCsv('serien.csv', serienCsv(state.schedules))}
+              <button type="button" className="btn btn--secondary btn--sm" onClick={() => setSkipReason(null)}>
+                {t('recurring.form.cancel')}
+              </button>
+            </div>
+        ) : null}
+        {detail.preview != null ? (
+          <dl className="recurring__next" aria-label={t('recurring.preview.title')} role="group">
+            <div className="recurring__nextHead">
+              <dt>{t(detailSchedule.status === 'paused' ? 'recurring.preview.nextPaused' : 'recurring.preview.next', { date: formatDate((detail.upcoming ?? []).find((run) => run.periodKey === detail.preview?.periodKey)?.dueOn ?? detail.preview.periodKey) })}</dt>
+              <dd>{t('recurring.preview.amount')}</dd>
+            </div>
+            {detail.preview.lines.map((line, i) => (
+              // eslint-disable-next-line react/no-array-index-key
+              <div key={i}>
+                <dt>
+                  {line.description ?? ''}
+                  {line.quantityMilli !== 1000 ? (
+                    <span className="recurring__reason">
+                      {' '}
+                      {line.quantityMilli / 1000} × {amountOnly(line.unitPriceMinor)}
+                    </span>
+                  ) : null}
+                </dt>
+                <dd className="t-money">{amountOnly(line.netMinor)}</dd>
+              </div>
+            ))}
+            {detail.preview.taxMinor !== 0 ? (
+              <div className="recurring__nextVat">
+                <dt>{t('recurring.preview.vat')}</dt>
+                <dd className="t-money">{amountOnly(detail.preview.taxMinor)}</dd>
+              </div>
+            ) : null}
+            <div className="recurring__nextTotal">
+              <dt>
+                {detail.preview.dueDate === null
+                  ? t('recurring.preview.total')
+                  : t('recurring.preview.totalDue', { date: formatDate(detail.preview.dueDate) })}
+              </dt>
+              <dd className="t-money">{formatMoney(detail.preview.totalMinor, detail.preview.currency)}</dd>
+            </div>
+          </dl>
+        ) : (detail.previewRefusal ?? null) !== null && detailSchedule.status !== 'ended' ? (
+          <section className="recurring__preview" aria-label={t('recurring.preview.title')}>
+            <p className="recurring__fieldError" role="alert">
+              {detail.previewRefusal}
+            </p>
+          </section>
+        ) : null}
+        <DatesAfter runs={(detail.upcoming ?? []).filter((run) => run.periodKey !== detail.preview?.periodKey && !isMade(run)).slice(0, DATES_AFTER)} />
+        {detail.runs.length === 0 ? null : (
+          <section className="recurring__preview" aria-label={t('recurring.history.title')}>
+            <h3 className="recurring__subhead">{t('recurring.history.title')}</h3>
+            <HistoryTable key={detail.scheduleId} scheduleId={detail.scheduleId} runs={detail.runs} reason={reason} />
+            {/* Spec §4b, said where the operator acts: a waiting draft may be issued by hand
+                or discarded, and either way the Serie carries on by itself. */}
+            {detail.runs.some((run) => run.outcome === 'skipped_locked') ? (
+              <p className="recurring__hint">{t('recurring.history.skippedHint')}</p>
+            ) : null}
+          </section>
+        )}
+        {(detail.fieldDefs ?? []).length > 0 ? (
+          <section className="recurring__preview" aria-label={t('recurring.fields.title')}>
+            <h4 className="recurring__subhead">{t('recurring.fields.title')}</h4>
+            {(detail.fieldDefs ?? []).map((def) => (
+              <CustomFieldRow
+                key={def.key}
+                def={def}
+                locale={locale}
+                currency={detailSchedule.currency ?? 'CHF'}
+                disabled={!canIssue || busy}
+                value={def.key in fieldEdits ? fieldEdits[def.key] : (detail.fieldValues ?? {})[def.key] ?? null}
+                onChange={(v) => setTypedFields((prev) => ({ of: detail.scheduleId, values: { ...(prev?.of === detail.scheduleId ? prev.values : {}), [def.key]: v } }))}
               />
-              <button
-                type="button"
-                className="btn btn--primary"
-                disabled={!canIssue}
-                onClick={() => {
-                  setEditorError(null);
-                  // F-03 (J3.8): a new series starts next month unless told otherwise.
-                  setEditing({ scheduleId: null, value: { ...EMPTY_EDITOR, anchorDate: nextFirstOfMonth(new Date()) } });
-                }}
-              >
-                {t('recurring.new')}
-              </button>
-            </>
-          ) : undefined;
+            ))}
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              disabled={!canIssue || busy || Object.keys(fieldEdits).length === 0}
+              onClick={() => void saveFields(detailSchedule.id)}
+            >
+              {t('recurring.form.save')}
+            </button>
+          </section>
+        ) : null}
+        {(detail.changes ?? []).length > 0 ? (
+          <DataTable
+            columns={[
+              { key: 'at', header: t('recurring.changes.at'), render: (c: ChangeDto) => formatDate(bookDayOf(c.at)) },
+              { key: 'actor', header: t('recurring.changes.actor'), render: (c: ChangeDto) => seatName(c.actor, detail.members ?? [], t).label },
+              { key: 'what', name: true, header: t('recurring.changes.what'), render: (c: ChangeDto) => t(`audit.action.${c.action}`) },
+            ]}
+            rows={[...(detail.changes ?? [])].reverse()}
+            rowKey={(c) => `${c.at}:${c.action}`}
+            caption={t('recurring.changes.title')}
+          />
+        ) : null}
+      </section>
+    ) : null;
 
   return (
-    <section className="recurring">
+    <section className="recurring" ref={root}>
       {embedded ? (
-        <div className="recurring__toolbar">{headerActions}</div>
+        <>
+          {headSlots?.tools != null ? createPortal(headTools, headSlots.tools) : null}
+          {headSlots?.act != null ? createPortal(headAct, headSlots.act) : null}
+        </>
       ) : (
       <SurfaceHeader
           title={t('recurring.title')}
           count={state.kind === 'ok' ? shown.length : undefined}
-          actions={headerActions}
+          actions={
+            headTools === null ? undefined : (
+              <>
+                {headTools}
+                <TableGear />
+                {headAct}
+              </>
+            )
+          }
           help={
             <>
               <SurfaceHelp surface="Recurring" />
-              <IconButton icon="info" small context={t('recurring.lede')} />
+              <PageExplain of="recurring" />
             </>
           }
         />
@@ -1123,39 +1620,18 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
           <Skeleton />
         </div>
       ) : state.kind === 'error' ? (
-        <ErrorBanner error={state.error} onRetry={() => void load()} />
+        <ErrorBanner context="read" error={state.error} onRetry={() => void load()} />
       ) : (
         <div className="recurring__panel">
-          <FilterBar
-            searchValue={search}
-            onSearchChange={setSearch}
-            searchLabel={t('recurring.search')}
-            searchPlaceholder={t('recurring.search')}
-            facets={facets}
-          >
-            {state.views.length > 0 ? (
-              <SavedViewPicker
-                views={state.views}
-                selected={savedViewId}
-                label={t('recurring.savedView')}
-                defaultOptionLabel={t('recurring.savedViewDefault')}
-                personalGroupLabel={t('recurring.savedViewPersonal')}
-                sharedGroupLabel={t('recurring.savedViewShared')}
-                onSelect={setSavedViewId}
-              />
-            ) : null}
-          </FilterBar>
-
           {dueUntil !== null ? (
             <section className="recurring__due" aria-label={t('recurring.due.open')}>
               <Field label={t('recurring.due.until')} id="recurring-due-until">
-                <input
-                  className="field"
+                <DateField
+                  draft
                   id="recurring-due-until"
-                  type="date"
-                  value={dueUntil}
-                  onChange={(e) => {
-                    setDueUntil(e.currentTarget.value);
+                  value={dueUntil || null}
+                  onChange={(iso) => {
+                    setDueUntil(iso ?? '');
                     setDueRows(null);
                     setDueConfirm(null);
                   }}
@@ -1169,28 +1645,13 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
                   <p className="recurring__historyEmpty">{t('recurring.due.none')}</p>
                 ) : (
                   <>
-                    <DataTable
-                      columns={[
-                        {
-                          key: 'name',
-                          header: t('recurring.col.name'),
-                          render: (row: DueRow) => {
-                            const s = state.schedules.find((x) => x.id === row.scheduleId);
-                            return s !== undefined ? displayName(s) : '';
-                          },
-                        },
-                        { key: 'period', header: t('recurring.col.period'), render: (row: DueRow) => runPeriodLabel(row.periodKey, row.prebilledPeriods, formatDate) },
-                        {
-                          key: 'amount',
-                          header: t('recurring.col.amount'),
-                          numeric: true,
-                          render: (row: DueRow) =>
-                            row.outcome === 'due' ? formatMoney(row.amountMinor ?? 0, state.schedules.find((x) => x.id === row.scheduleId)?.currency ?? 'CHF') : t(`recurring.outcome.${row.outcome}`),
-                        },
-                      ]}
-                      rows={[...dueRows]}
-                      rowKey={(row) => `${row.scheduleId}:${row.periodKey}`}
-                      caption={t('recurring.due.open')}
+                    <DueTable
+                      rows={dueRows}
+                      nameOf={(row) => {
+                        const of = state.schedules.find((x) => x.id === row.scheduleId);
+                        return of !== undefined ? displayName(of) : '';
+                      }}
+                      currencyOf={(row) => state.schedules.find((x) => x.id === row.scheduleId)?.currency ?? state.baseCurrency}
                     />
                     {dueConfirm !== null ? (
                       <p className="recurring__hint" role="status">
@@ -1308,6 +1769,7 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
             open={editing !== null}
             onClose={() => setEditing(null)}
             title={editing?.scheduleId === null ? t('recurring.new') : t('recurring.action.edit')}
+            {...(editing?.scheduleId === null ? { kept } : {})}
             closeLabel={t('recurring.history.close')}
           >
             {editing !== null ? (
@@ -1325,15 +1787,19 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
                 showChange={showChange}
                 showContract={showContract}
                 showPrebill={prebillOn}
+                mailConnected={state.mailConnected}
+                sendHeldFor={editing.sendHeldFor}
+                dueFrom={editing.dueFrom}
+                {...(editing.scheduleId === null ? { kept } : {})}
                 onSave={(value) => void saveEditor(value)}
                 onCancel={() => setEditing(null)}
               />
             ) : null}
           </DetailDrawer>
 
-          {bulkOn && selected.size > 0 ? (
+          {bulkOn && pick.rows.length > 0 ? (
             <div className="recurring__bulk" role="toolbar" aria-label={t('recurring.bulk.bar')}>
-              <span>{t('recurring.bulk.count', { n: String(selected.size) })}</span>
+              <span>{t('recurring.bulk.count', { n: String(pick.rows.length) })}</span>
               <button type="button" className="btn btn--secondary btn--sm" disabled={!canIssue || busy} onClick={() => void bulk('pause')}>
                 {t('recurring.action.pause')}
               </button>
@@ -1346,7 +1812,7 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
               <button type="button" className="btn btn--danger btn--sm" disabled={!canIssue || busy} onClick={() => void bulk('end')}>
                 {t('recurring.action.end')}
               </button>
-              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setSelected(new Set())}>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={pick.clear}>
                 {t('recurring.form.cancel')}
               </button>
             </div>
@@ -1362,244 +1828,44 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
             </ul>
           ) : null}
 
-          <DataTable
-            columns={visibleColumns === undefined ? columns : columns.filter((c) => c.key === 'name' || visibleColumns.includes(c.key))}
-            selection={
-              bulkOn
-                ? {
-                    isSelected: (schedule) => selected.has(schedule.id),
-                    onToggle: (schedule) =>
-                      setSelected((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(schedule.id)) next.delete(schedule.id);
-                        else next.add(schedule.id);
-                        return next;
-                      }),
-                    label: (schedule) => t('recurring.bulk.select', { name: displayName(schedule) }),
-                    isDisabled: (schedule) => schedule.status === 'ended',
-                    allLabel: t('recurring.bulk.selectAll'),
-                    onToggleAll: (next) => setSelected(next ? new Set(shown.filter((x) => x.status !== 'ended').map((x) => x.id)) : new Set()),
-                  }
-                : undefined
-            }
-            rows={shown}
-            rowKey={(schedule) => schedule.id}
-            caption={t('recurring.title')}
-            rowActions={rowActions}
-            rowActionsLabel={(schedule) => t('recurring.rowActions', { name: displayName(schedule) })}
-            // Ended is a resolved state somebody chose, not a fault, so the row is dimmed (never an
-            // alarm colour); the glyph and words already carry the status for a screen reader.
-            rowClassName={(schedule) => (schedule.status === 'ended' ? 'recurring-row--ended' : undefined)}
-            emptyState={<EmptyState title={t('recurring.empty.title')} hint={t('recurring.empty.hint')} />}
-          />
-
-          {detail !== null && detailSchedule !== null ? (
-            <section className="recurring__detail" aria-label={t('recurring.history.title')}>
-              <h2>
-                {t('recurring.history.title')}: {displayName(detailSchedule)}
-              </h2>
-              {detailSchedule.pendingChange != null ? (
-                <p className="recurring__hint">{t('recurring.pendingChange', { date: formatDate(detailSchedule.pendingChange.effectiveFrom) })}</p>
-              ) : null}
-              {detail.contract?.lastNoticeDay != null && detail.contract.termEnd !== null ? (
-                <p className="recurring__hint">
-                  {t('recurring.contract.lastNoticeDay', { date: formatDate(detail.contract.lastNoticeDay), end: formatDate(detail.contract.termEnd) })}
-                </p>
-              ) : null}
-              {(detailSchedule.endReason ?? null) !== null ? (
-                <p className="recurring__hint">
-                  {t('recurring.contract.endReason', {
-                    reason: ['price', 'service_missing', 'provider_switched', 'not_needed', 'job_done', 'other'].includes(detailSchedule.endReason as string)
-                      ? t(`recurring.contract.reason.${detailSchedule.endReason as string}`)
-                      : (detailSchedule.endReason as string),
-                  })}
-                </p>
-              ) : null}
-              {/* D234 W4 (US-A12.18): the day a paused Serie resumes by itself, and "Pausieren bis" on an active one. */}
-              {detailSchedule.status === 'paused' && (detailSchedule.resumeOn ?? null) !== null ? (
-                <p className="recurring__hint">{t('recurring.pauseUntil.resumesOn', { date: formatDate(detailSchedule.resumeOn as string) })}</p>
-              ) : null}
-              {detailSchedule.status === 'active' ? (
-                pauseUntil === null ? (
-                  <button type="button" className="btn btn--secondary btn--sm" disabled={!canIssue || busy} onClick={() => setPauseUntil('')}>
-                    {t('recurring.pauseUntil.open')}
-                  </button>
-                ) : (
-                  <div className="recurring__skip">
-                    <Field label={t('recurring.pauseUntil.day')} id="recurring-pause-until">
-                      <input className="field" id="recurring-pause-until" type="date" value={pauseUntil} onChange={(e) => setPauseUntil(e.currentTarget.value)} />
-                    </Field>
-                    <button
-                      type="button"
-                      className="btn btn--primary btn--sm"
-                      disabled={busy || pauseUntil === ''}
-                      onClick={() => void pauseTill(detailSchedule, pauseUntil)}
-                    >
-                      {t('recurring.action.pause')}
-                    </button>
-                    <button type="button" className="btn btn--secondary btn--sm" onClick={() => setPauseUntil(null)}>
-                      {t('recurring.form.cancel')}
-                    </button>
-                  </div>
-                )
-              ) : null}
-              {/* D234 W4 (US-A12.22): the waiting index adjustment, confirmed here; it never applies by itself. */}
-              {detailSchedule.indexProposal != null ? (
-                <section className="recurring__preview" aria-label={t('recurring.change.indexDue')}>
-                  <h4 className="recurring__subhead">{t('recurring.change.indexDue')}</h4>
-                  {(detailSchedule.indexProposal.lines ?? []).length > 0 ? (
-                    <ul className="recurring__previewLines">
-                      {(detailSchedule.indexProposal.lines ?? []).map((line, i) => (
-                        // eslint-disable-next-line react/no-array-index-key
-                        <li key={i} className="recurring__previewLine">
-                          <span>{line.description ?? ''}</span>
-                          <span className="num">
-                            {formatMoney(line.from, detailSchedule.currency ?? 'CHF')} → {formatMoney(line.to, detailSchedule.currency ?? 'CHF')}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  {detailSchedule.indexProposal.kind === 'lik' ? (
-                    <div className="recurring__skip">
-                      <Field label={t('recurring.change.likFrom')} id="recurring-lik-from">
-                        <input className="field" id="recurring-lik-from" inputMode="decimal" value={likFrom} onChange={(e) => setLikFrom(e.currentTarget.value)} />
-                      </Field>
-                      <Field label={t('recurring.change.likTo')} id="recurring-lik-to">
-                        <input className="field" id="recurring-lik-to" inputMode="decimal" value={likTo} onChange={(e) => setLikTo(e.currentTarget.value)} />
-                      </Field>
-                    </div>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="btn btn--primary btn--sm"
-                    disabled={!canIssue || busy || (detailSchedule.indexProposal.kind === 'lik' && (likFrom.trim() === '' || likTo.trim() === ''))}
-                    onClick={() => void confirmIndex(detailSchedule)}
-                  >
-                    {t('recurring.change.indexConfirm')}
-                  </button>
-                </section>
-              ) : null}
-              {/* US-A12.19: skip the next period without pausing, with a reason. */}
-              {detailSchedule.status !== 'ended' ? (
-                skipReason === null ? (
-                  <button type="button" className="btn btn--secondary btn--sm" disabled={!canIssue || busy} onClick={() => setSkipReason('')}>
-                    {t('recurring.skip.open', { date: formatDate(detailSchedule.nextRunDate) })}
-                  </button>
-                ) : (
-                  <div className="recurring__skip">
-                    <Field label={t('recurring.skip.reason')} id="recurring-skip-reason">
-                      <input className="field" id="recurring-skip-reason" value={skipReason} onChange={(e) => setSkipReason(e.currentTarget.value)} />
-                    </Field>
-                    <button
-                      type="button"
-                      className="btn btn--primary btn--sm"
-                      disabled={busy || skipReason.trim() === ''}
-                      onClick={() => void skipNext(detailSchedule, skipReason.trim())}
-                    >
-                      {t('recurring.skip.confirm')}
-                    </button>
-                    <button type="button" className="btn btn--secondary btn--sm" onClick={() => setSkipReason(null)}>
-                      {t('recurring.form.cancel')}
-                    </button>
-                  </div>
-                )
-              ) : null}
-              {detail.preview != null || (detail.previewRefusal ?? null) !== null ? (
-                <section className="recurring__preview" aria-label={t('recurring.preview.title')}>
-                  <h4 className="recurring__subhead">{t('recurring.preview.title')}</h4>
-                  {detail.preview != null ? (
-                    <>
-                      <ul className="recurring__previewLines">
-                        {detail.preview.lines.map((line, i) => (
-                          // eslint-disable-next-line react/no-array-index-key
-                          <li key={i} className="recurring__previewLine">
-                            <span>{line.description ?? ''}</span>
-                            <span className="num">{formatMoney(line.netMinor, detail.preview?.currency ?? 'CHF')}</span>
-                          </li>
-                        ))}
-                      </ul>
-                      <p className="recurring__previewTotal">
-                        <span>{t('recurring.preview.vat')}</span> <span className="num">{formatMoney(detail.preview.taxMinor, detail.preview.currency)}</span>{' '}
-                        <span>{t('recurring.preview.total')}</span> <b className="num">{formatMoney(detail.preview.totalMinor, detail.preview.currency)}</b>
-                        {detail.preview.dueDate !== null ? <> · {t('recurring.preview.due', { date: formatDate(detail.preview.dueDate) })}</> : null}
-                      </p>
-                    </>
-                  ) : (
-                    <p className="recurring__fieldError" role="alert">
-                      {detail.previewRefusal}
-                    </p>
-                  )}
-                </section>
-              ) : null}
-              {(detail.upcoming ?? []).length > 0 ? (
-                <DataTable
-                  columns={upcomingColumns}
-                  rows={[...(detail.upcoming ?? [])]}
-                  rowKey={(run) => run.periodKey}
-                  caption={t('recurring.upcoming.title')}
-                />
-              ) : null}
-              {detail.runs.length === 0 ? (
-                <p className="recurring__historyEmpty">{t('recurring.history.empty')}</p>
-              ) : (
-                <>
-                  <DataTable
-                    columns={historyColumns}
-                    rows={[...detail.runs]}
-                    rowKey={(run) => run.id}
-                    caption={t('recurring.history.title')}
-                  />
-                  {/* Spec §4b, said where the operator acts: a waiting draft may be issued by hand
-                      or discarded, and either way the Serie carries on by itself. */}
-                  {detail.runs.some((run) => run.outcome === 'skipped_locked') ? (
-                    <p className="recurring__hint">{t('recurring.history.skippedHint')}</p>
-                  ) : null}
-                </>
-              )}
-              {(detail.fieldDefs ?? []).length > 0 ? (
-                <section className="recurring__preview" aria-label={t('recurring.fields.title')}>
-                  <h4 className="recurring__subhead">{t('recurring.fields.title')}</h4>
-                  {(detail.fieldDefs ?? []).map((def) => (
-                    <CustomFieldRow
-                      key={def.key}
-                      def={def}
-                      locale={locale}
-                      currency={detailSchedule.currency ?? 'CHF'}
-                      disabled={!canIssue || busy}
-                      value={def.key in fieldEdits ? fieldEdits[def.key] : (detail.fieldValues ?? {})[def.key] ?? null}
-                      onChange={(v) => setFieldEdits((prev) => ({ ...prev, [def.key]: v }))}
-                    />
-                  ))}
-                  <button
-                    type="button"
-                    className="btn btn--primary btn--sm"
-                    disabled={!canIssue || busy || Object.keys(fieldEdits).length === 0}
-                    onClick={() => void saveFields(detailSchedule.id)}
-                  >
-                    {t('recurring.form.save')}
-                  </button>
-                </section>
-              ) : null}
-              {(detail.changes ?? []).length > 0 ? (
-                <DataTable
-                  columns={[
-                    { key: 'at', header: t('recurring.changes.at'), render: (c: ChangeDto) => formatDate(bookDayOf(c.at)) },
-                    { key: 'actor', header: t('recurring.changes.actor'), render: (c: ChangeDto) => c.actor ?? '' },
-                    { key: 'what', header: t('recurring.changes.what'), render: (c: ChangeDto) => t(`audit.action.${c.action}`) },
-                  ]}
-                  rows={[...(detail.changes ?? [])].reverse()}
-                  rowKey={(c) => `${c.at}:${c.action}`}
-                  caption={t('recurring.changes.title')}
-                />
-              ) : null}
-              <button type="button" className="btn btn--secondary btn--sm" onClick={() => setDetail(null)}>
-                {t('recurring.history.close')}
-              </button>
-            </section>
-          ) : null}
+          {phone ? (
+            // The phone form of the same list: two columns, and it sorts and filters through the button in the page head.
+            <DataTable
+              columns={phoneColumns}
+              rows={list.rows}
+              rowKey={scheduleKey}
+              tableId="recurring"
+              selection={bulkOn ? pick.selection : undefined}
+              caption={t('recurring.title')}
+              expand={expand}
+              rowClassName={rowClassName}
+              emptyState={noRows}
+            />
+          ) : (
+            <DataTable
+              list={list}
+              pick={bulkOn ? pick : undefined}
+              caption={t('recurring.title')}
+              expand={expand}
+              rowClassName={rowClassName}
+              emptyState={noRows}
+              noMatch={filtered ? noRows : undefined}
+            />
+          )}
         </div>
       )}
+      {deleteAsk !== null ? (
+        <ConfirmDialog
+          message={t('recurring.deleteAsk', { name: displayName(deleteAsk) })}
+          confirmLabel={t('recurring.action.delete')}
+          cancelLabel={t('recurring.form.cancel')}
+          onConfirm={() => {
+            setDeleteAsk(null);
+            void copyOrDelete('delete_recurring_schedule', deleteAsk.id);
+          }}
+          onCancel={() => setDeleteAsk(null)}
+        />
+      ) : null}
     </section>
   );
 }

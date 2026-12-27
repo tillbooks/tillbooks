@@ -1,0 +1,19 @@
+/* A box that is only sized (`SizedBoxes`): its corner comes with the pointer or the focus, as on every box. */
+.sized-box {
+  position: relative;
+}
+
+.sized-box:has(.wsp-outline) {
+  z-index: 5;
+}
+
+@media (hover: hover) {
+  .sized-box:not(:hover, :focus-within) .wsp-corner {
+    opacity: 0;
+  }
+}
+
+/* The corner takes no place among what stands in the box. */
+.sized-box .uebersicht-corner {
+  display: contents;
+}

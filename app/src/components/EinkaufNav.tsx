@@ -16,14 +16,13 @@
  * (`{ tabs: [...] }`), the person's list decides, in the route order, even against the workspace default; an empty
  * list hides the strip for them. "Zurück auf Standard" in the gear hands the choice back to the workspace.
  */
-import { useEffect, useState, type ComponentType } from 'react';
+import type { ComponentType } from 'react';
 import { NavLink, useInRouterContext } from 'react-router-dom';
 
-import { useClient } from '../lib/client-context';
-import { isErr } from '../lib/client';
 import { useWorkspaceId } from '../app/workspace';
 import { useT } from '../i18n';
 import { usePref } from '../lib/prefs';
+import { useSetting } from '../lib/useSetting';
 import { PageViewMenu } from './PageViewMenu';
 import { ChipToggles } from './PrefChips';
 import { EINKAUF_TAB_IDS } from '../../../src/core/customization/prefDefs/purchasing.js';
@@ -65,28 +64,9 @@ export function shownTabs(stored: unknown, workspaceOn: boolean): readonly { pat
   return EINKAUF_TABS.filter((tab) => mine.includes(tabId(tab.path)));
 }
 
-/** Whether the strip shows: `true` only once `settings_get` answered `true` for THIS key. */
+/** Whether the strip shows: `true` only once the setting answered `true`. */
 function useAreaTabs(): boolean {
-  const client = useClient();
-  const workspaceId = useWorkspaceId();
-  const [on, setOn] = useState(false);
-  useEffect(() => {
-    if (workspaceId === null) return undefined;
-    let live = true;
-    void client.call('settings_get', { workspaceId, key: AREA_TABS_KEY }).then(
-      ({ body }) => {
-        const setting = !isErr(body) && body !== null && typeof body === 'object' ? (body as { setting?: { key?: unknown; value?: unknown } }).setting : undefined;
-        if (live) setOn(setting?.key === AREA_TABS_KEY && setting.value === true);
-      },
-      () => {
-        if (live) setOn(false);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [client, workspaceId]);
-  return on;
+  return useSetting(useWorkspaceId(), AREA_TABS_KEY) === true;
 }
 
 /** The strip's gear: one chip per route, turned on shows its tab. The first choice starts from what shows now. */

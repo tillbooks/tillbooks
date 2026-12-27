@@ -23,6 +23,7 @@ import {
   type OverviewTileId,
   type OverviewWidgetId,
 } from '../../../../src/core/customization/prefDefs/overview.js';
+import { BOX_WIDTHS } from '../../components/workspace/useCornerPull';
 
 export type OverviewContent = 'bexio' | 'trends' | 'figures';
 /** D214 point 6 adds `footer`: the waiting count and Bankzeilen buchen as the bank card's last line. */
@@ -35,8 +36,14 @@ export interface Slot<Id extends string = string> {
   on: boolean;
 }
 
-/** A card under the key figures. `w: 'full'` spans the whole row; absent is half. */
-export interface WidgetSlot extends Slot<OverviewWidgetId> {
+/** The size a person pulled a box to (24.12.2026): columns of twelve and rows. Absent, the box has the size it always had. */
+export interface PulledSize {
+  c?: number;
+  r?: number;
+}
+
+/** A card under the key figures. `w: 'full'` spans the whole row; absent is half. A pulled width (`c`) goes before it. */
+export interface WidgetSlot extends Slot<OverviewWidgetId>, PulledSize {
   w?: 'full';
 }
 
@@ -49,7 +56,7 @@ export type CompareMode = (typeof OVERVIEW_COMPARE_MODES)[number];
  * comparison (`compare`, absent follows the page's `overview.compare`) and its twelve-month line (`trend`).
  * D201: the suggestions card spans the whole row (`full`, its default) or two columns (`double`).
  */
-export interface TileSlot extends Slot<OverviewTileId> {
+export interface TileSlot extends Slot<OverviewTileId>, PulledSize {
   w?: 'single' | 'double' | 'full';
   compare?: CompareMode;
   /** D216 U3: the card's own choice of its twelve-month line; absent follows `overview.figure_trend`. */
@@ -71,12 +78,14 @@ export function spansRow(id: string): boolean {
 
 /** D201: whether an item spans the whole row: its own choice, else its default. */
 export function isFull(slot: TileSlot): boolean {
+  if (slot.c !== undefined) return slot.c === 12;
   if (!spansRow(slot.id)) return false;
   return slot.w === undefined || slot.w === 'full';
 }
 
-/** Whether a tile shows double width: its own choice, else its default. */
+/** Whether a tile shows double width, and what a wide one shows: from a half on when pulled, its own choice, else its default. */
 export function isDouble(slot: TileSlot): boolean {
+  if (slot.c !== undefined) return slot.c >= 6 && slot.c < 12;
   if (spansRow(slot.id)) return slot.w === 'double';
   return slot.w === undefined ? DOUBLE_BY_DEFAULT.has(slot.id) : slot.w === 'double';
 }
@@ -93,11 +102,19 @@ export function asCompare(value: unknown): CompareMode {
 const KNOWN_WIDGETS: ReadonlySet<string> = new Set(OVERVIEW_WIDGET_IDS);
 const KNOWN_TILES: ReadonlySet<string> = new Set(OVERVIEW_TILE_IDS);
 
+/** A pulled size as stored: only the named widths and one to three rows count, anything else is as if nobody pulled. */
+function pulledOf(raw: { c?: unknown; r?: unknown }): PulledSize {
+  return {
+    ...(BOX_WIDTHS.some((w) => w === raw.c) ? { c: raw.c as number } : {}),
+    ...(raw.r === 2 || raw.r === 3 ? { r: raw.r } : {}),
+  };
+}
+
 function widgetOf(raw: unknown): WidgetSlot | null {
   if (raw === null || typeof raw !== 'object') return null;
   const { id, on, w } = raw as { id?: unknown; on?: unknown; w?: unknown };
   if (typeof id !== 'string' || !KNOWN_WIDGETS.has(id)) return null;
-  return { id: id as OverviewWidgetId, on: on !== false, ...(w === 'full' ? { w: 'full' as const } : {}) };
+  return { id: id as OverviewWidgetId, on: on !== false, ...(w === 'full' ? { w: 'full' as const } : {}), ...pulledOf(raw) };
 }
 
 function tileOf(raw: unknown): TileSlot | null {
@@ -110,6 +127,7 @@ function tileOf(raw: unknown): TileSlot | null {
     ...(w === 'single' || w === 'double' || (w === 'full' && spansRow(id)) ? { w } : {}),
     ...(typeof compare === 'string' && COMPARE_SET.has(compare) ? { compare: compare as CompareMode } : {}),
     ...(typeof trend === 'boolean' ? { trend } : {}),
+    ...pulledOf(raw),
   };
 }
 
@@ -121,6 +139,7 @@ function storedTile(s: TileSlot): TileSlot {
     ...(s.w !== undefined ? { w: s.w } : {}),
     ...(s.compare !== undefined ? { compare: s.compare } : {}),
     ...(typeof s.trend === 'boolean' ? { trend: s.trend } : {}),
+    ...pulledOf(s),
   };
 }
 
@@ -150,7 +169,7 @@ export function arrangement(content: OverviewContent, stored: unknown): WidgetSl
 
 /** The value to store for the cards: every slot, its width only when it is full. */
 export function withSlots(slots: readonly WidgetSlot[]): WidgetSlot[] {
-  return slots.map((s) => ({ id: s.id, on: s.on, ...(s.w === 'full' ? { w: 'full' as const } : {}) }));
+  return slots.map((s) => ({ id: s.id, on: s.on, ...(s.w === 'full' ? { w: 'full' as const } : {}), ...pulledOf(s) }));
 }
 
 /**
@@ -176,10 +195,20 @@ export function tileArrangement(stored: unknown, available: readonly string[]): 
   return [...lead, ...out];
 }
 
-/** The value to store for the tiles: the arranged slots, then the stored ones not arranged now, kept. */
+/**
+ * The value to store for the tiles: the arranged slots, and the stored ones this person cannot see now, each kept behind
+ * the one it stood behind. The list is one for every company, so a card without the right to it here keeps its place there.
+ */
 export function withTiles(stored: unknown, slots: readonly TileSlot[]): TileSlot[] {
-  const rest = storedSlots(stored, tileOf).filter((s) => !slots.some((t) => t.id === s.id));
-  return [...slots.map(storedTile), ...rest];
+  const out = slots.map(storedTile);
+  const before = storedSlots(stored, tileOf);
+  before.forEach((slot, i) => {
+    if (out.some((s) => s.id === slot.id)) return;
+    // The ones before it are in `out` by now, seen or not, so the first entry leads and every other one has a neighbour.
+    const neighbour = i === 0 ? -1 : out.findIndex((s) => s.id === before[i - 1]?.id);
+    out.splice(neighbour + 1, 0, slot);
+  });
+  return out;
 }
 
 /** `slots` with the one at `index` moved by `delta` (clamped), a new array. */
@@ -202,18 +231,6 @@ export function moveSlotTo<T extends Slot>(slots: readonly T[], id: string, over
 /** `slots` with `id` switched on or off, a new array. */
 export function toggleSlot<T extends Slot>(slots: readonly T[], id: string): T[] {
   return slots.map((s) => (s.id === id ? { ...s, on: !s.on } : s));
-}
-
-/**
- * D186: the tile `id` switched between single and double width, a new array. D201: the suggestions card
- * switches between the whole row and two columns.
- */
-export function toggleTileWidth(slots: readonly TileSlot[], id: string): TileSlot[] {
-  return slots.map((s) => {
-    if (s.id !== id) return s;
-    if (spansRow(s.id)) return { ...s, w: isFull(s) ? ('double' as const) : ('full' as const) };
-    return { ...s, w: isDouble(s) ? ('single' as const) : ('double' as const) };
-  });
 }
 
 /** D186: the tile `id` with its own comparison, or following the page again (`null`), a new array. */
@@ -243,11 +260,12 @@ export function trendShown(slot: Pick<TileSlot, 'trend'>, byDefault: boolean): b
   return slot.trend ?? byDefault;
 }
 
-/** The cards with `id` switched between half and full width, a new array. */
-export function toggleWidth(slots: readonly WidgetSlot[], id: OverviewWidgetId): WidgetSlot[] {
+/** The box `id` pulled to a size, a new array. One row is every box's own height, so it is not stored. */
+export function resizeSlot<T extends Slot & PulledSize>(slots: readonly T[], id: string, size: { w: number | null; h: number }): T[] {
   return slots.map((s) => {
     if (s.id !== id) return s;
-    return s.w === 'full' ? { id: s.id, on: s.on } : { ...s, w: 'full' as const };
+    const { c: _c, r: _r, ...rest } = s;
+    return { ...(rest as T), ...(size.w === null ? {} : { c: size.w }), ...(size.h > 1 ? { r: size.h } : {}) };
   });
 }
 

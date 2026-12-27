@@ -321,9 +321,12 @@ test('the module imports nothing but Node and types: no telemetry, crash report 
   assert.ok(specs.length >= 2, 'the scan found the imports');
   assert.equal(/^\s*(?:export|import)\s[^;]*from\s/m.test(src.replace(/^import\s+(type\s+)?[^;]*?from\s+'[^']+';/gm, '')), false, 'no import or re-export the scan missed');
   assert.equal(/\bimport\s*\(/.test(src), false, 'no dynamic import');
+  // The one module of TILL it may run: the builder of patterns (D361), which itself imports nothing at all.
+  const BUILDER = '../core/text/pattern.js';
+  assert.doesNotMatch(readFileSync(new URL('../../src/core/text/pattern.ts', import.meta.url), 'utf8'), /^\s*import\s|\bimport\s*\(|^\s*export\s[^;]*\sfrom\s/m, 'the builder imports nothing');
   for (const { typeOnly, spec } of specs) {
     assert.doesNotMatch(spec, /telemetr|sentry|crash|diagnos|analytic|update|posthog|segment|metric|bugsnag|datadog/i, spec);
-    assert.ok(spec.startsWith('node:') || typeOnly, `only node: modules at runtime, ${spec} is not type-only`);
+    assert.ok(spec.startsWith('node:') || typeOnly || spec === BUILDER, `only node: modules at runtime, ${spec} is not type-only`);
   }
   assert.deepEqual(specs.filter((s) => s.spec.startsWith('node:')).map((s) => s.spec).sort(), ['node:child_process'], 'no node:fs either: the port reads no file (critic N1 F3)');
 });

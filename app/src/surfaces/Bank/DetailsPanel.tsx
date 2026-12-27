@@ -39,6 +39,7 @@ import { useT, useI18n, formatDate, formatMoney } from '../../i18n';
 import { bookDayOf } from '../../lib/bookDay';
 import { usePref } from '../../lib/prefs';
 import { useSeatNames } from '../../app/useSeatNames';
+import { RefundOver, refundOversOf } from '../../components/RefundOver';
 import { Tooltip } from '../../components/Tooltip';
 import { IconButton } from '../../components/IconButton';
 import { OverflowMenu } from '../../components/OverflowMenu';
@@ -70,7 +71,7 @@ import { useBankCompose, useTargetCompose } from './useBankCompose';
 import { LegsPreview, type PreviewRow } from './LegsPreview';
 import { explainRefusal } from './errors';
 import type { Lookups } from './lookups';
-import { accountLabel, modelStripSentence, partyOf, plural, reasonSentence, satzOf, vatPickerShows } from './lookups';
+import { accountLabel, besideNote, isUndecided, modelStripSentence, ownReasonSentence, partyOf, plural, privateAccountOf, reasonSentence, satzOf, vatPickerShows } from './lookups';
 import { useBatch, useEntry } from './panelData';
 import type { RefusalAction } from './errors';
 import { RefusalNote } from './RefusalNote';
@@ -202,10 +203,11 @@ export function DetailsPanel(props: DetailsPanelProps) {
 
 function ReceiptsEditor({ workspaceId, line, onMode, onReceiptsChanged }: DetailsPanelProps) {
   const t = useT();
+  const { places } = useEntry(workspaceId, line.decision?.entryId ?? null);
   return (
     <DetailSlots>
     <div className="bank-panel__editor">
-      <LinkedFiles workspaceId={workspaceId} entityKind="bank_txn" entityId={line.bankTxnId} title={t('bankInbox.receipts.title')} attachLabel={t('bankInbox.receipts.attach')} onChanged={onReceiptsChanged} />
+      <LinkedFiles workspaceId={workspaceId} entityKind="bank_txn" entityId={line.bankTxnId} places={places} title={t('bankInbox.receipts.title')} attachLabel={t('bankInbox.receipts.attach')} onChanged={onReceiptsChanged} />
       <div className="bank-mode__actions">
         <button type="button" className="btn btn--ghost btn--sm" onClick={() => onMode('details')}>
           {t('bankInbox.panel.close')}
@@ -392,7 +394,7 @@ function BookingBody(props: DetailsPanelProps & { target: DraftTarget | null; re
   const previewed = shown !== 'konto' && needsBookingPreview(target) ? <BookingLines preview={preview} line={line} lookups={lookups} /> : null;
 
   return (
-    <DetailSlots layout={view === 'focus' ? 'beside' : 'stack'} footer={<Actions {...withState} target={target} figures={figures} whyAtField={restZero && target?.kind === 'rule'} />}>
+    <DetailSlots layout={view === 'focus' ? 'beside' : 'stack'} footer={<Actions {...withState} target={target} figures={figures} whyAtField={(restZero && target?.kind === 'rule') || (bookState.reason !== null && bookState.reason === besideNote(t, line))} />}>
       {view === 'smart' ? (
         <>
           <SmartField workspaceId={workspaceId} line={line} lookups={lookups} target={target} busy={busy || !caps.post} onTarget={setTarget} />
@@ -404,8 +406,12 @@ function BookingBody(props: DetailsPanelProps & { target: DraftTarget | null; re
         </ModeSwitch>
       )}
       {previewed}
+      {/* US-A14.25: more than the customer has with us: the owner's bar, before the line is booked. */}
+      {refundOversOf(preview.booking?.refundOverCredit).map((over) => (
+        <RefundOver key={over.currency} over={over} />
+      ))}
       <Woher {...props} vorschlag={vorschlag} />
-      {blocked && <p className="bank-mode__warn bank-panel__line">{reasonSentence(t, lookups, line)}</p>}
+      {blocked && !isUndecided(line) && <p className="bank-mode__warn bank-panel__line">{ownReasonSentence(t, lookups, line)}</p>}
       {vorschlag !== undefined && (
         <VorschlagOnLine
           line={line}
@@ -695,6 +701,7 @@ const REASON_WORDS: Readonly<Record<string, string>> = {
   vendor_bill_amount: 'sameAmount',
   own_account_transfer: 'transfer',
   own_account_transfer_booked: 'transfer',
+  own_account_transfer_other_currency: 'transfer',
 };
 
 export function woherOf(t: (k: string, p?: Record<string, string | number>) => string, l: Lookups, line: BankInboxLine, draft: RowDraft | undefined, vorschlag: LineVorschlag | undefined): WoherView | null {
@@ -822,12 +829,9 @@ function CaseControls(props: DetailsPanelProps & { target: DraftTarget | null })
   return null;
 }
 
-/** The owner's private account for a private payment (IgnoreForm's rule): 2261, else 2850. */
-const PRIVATE_ACCOUNTS = ['2261', '2850'];
-
 function PrivateOffer({ line, lookups, onDraft, caps }: DetailsPanelProps) {
   const t = useT();
-  const account = PRIVATE_ACCOUNTS.map((n) => lookups.chartByNumber.get(n)).find((a) => a !== undefined);
+  const account = privateAccountOf(lookups);
   if (account === undefined || !caps.post) return null;
   return (
     <p className="bank-panel__line">
@@ -1038,7 +1042,7 @@ function Actions(props: DetailsPanelProps & { target: DraftTarget | null; figure
       {/* D178 N3 (A39 §20.6): Betrag / verteilt / Abweichung beside Buchen, which waits until the deviation is 0. */}
       {props.figures != null && <FootFigures figures={props.figures} currency={line.currency} />}
       {/* B5 judge: a disabled Buchen says why in one line beside it, not only on hover. */}
-      {/* A rest of 0 is already said at its field (D177 UX judge round 2, item 3): said once, not twice. */}
+      {/* A rest of 0 is already said at its field (D177 UX judge round 2, item 3), a booking beside the reference under the facts: said once, not twice. */}
       {!bookState.enabled && props.whyAtField !== true && bookState.reason !== null && bookState.reason !== '' && (
         <span className="bank-foot__why" data-book-why="">
           {bookState.reason}

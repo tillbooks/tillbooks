@@ -1,0 +1,9 @@
+{
+  "release": "1.0.0-beta.11",
+  "what": "An invented book of the published release with the order log of a bank connection: six statement files first refused because nobody had registered their account, four of them imported later. The log rows are written in the shape the release writes them (the test has no bank to talk to), then the company is backed up and restored by the release. Every name is invented.",
+  "schemaGeneration": 33,
+  "original": "ws_14d5c2dc-96c8-42f8-9084-d8ae318d5a8c",
+  "restored": "ws_756e3791-feeb-4774-b712-96ae2ecdd95f",
+  "sqlSha256": "dcfadfaf0419cef5ff6726bb13fa2d96e47a1a41f29d47e398c8a1256939064b",
+  "bookDigest": "66514822e4f85fb4eef821e54abbdc2408c6ba6677de4215108058a00d432f2f"
+}

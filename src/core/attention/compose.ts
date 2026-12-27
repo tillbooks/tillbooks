@@ -88,7 +88,7 @@ export function assertProvidersRegistrable(
 
 /** The providers the actor may READ. A denied queue contributes nothing to either face (§6c). */
 function visibleProviders(ctx: WorkspaceContext, providers: readonly QueueProvider[]): QueueProvider[] {
-  return providers.filter((p) => ctx.capabilities.assert(p.readCapability).ok);
+  return providers.filter((p) => (p.mayRead === undefined ? ctx.capabilities.assert(p.readCapability).ok : p.mayRead(ctx)));
 }
 
 /** Rank map by queueId, so an item can be ordered by its provider's declared rank. */
@@ -97,50 +97,14 @@ function rankOf(providers: readonly QueueProvider[]): Map<string, number> {
 }
 
 /**
- * Rank ACROSS queues only: declared urgency, then a fixed queue rank, then `since` (design §5c
- * guarantee 5). The hub never reorders WITHIN a queue, so the provider's own order is the final
- * tie-break, preserved because the sort is stable and the input arrives in provider order.
+ * Rank ACROSS queues only: declared urgency, then the fixed queue rank (design §5c guarantee 5). The sort is
+ * stable and the rows arrive in the order the queues are registered, so equal rows keep that order and the hub
+ * never reorders WITHIN a queue. `since` takes no part: it turned a queue's own order round (24.12.2026).
  */
 function rankItems(items: AttentionItem[], rank: Map<string, number>): AttentionItem[] {
-  return [...items].sort((a, b) => {
-    const u = URGENCY_RANK[b.urgency] - URGENCY_RANK[a.urgency];
-    if (u !== 0) return u;
-    const r = (rank.get(a.queueId) ?? 0) - (rank.get(b.queueId) ?? 0);
-    if (r !== 0) return r;
-    return a.since < b.since ? -1 : a.since > b.since ? 1 : 0;
-  });
-}
-
-/**
- * One entity, one row (design §5c guarantee 11). Items sharing `entityKind`+`entityId` collapse to
- * the highest-ranked queue's row (the LOWER rank number), with the other queue named on the survivor.
- * Each queue's own count is untouched: this only affects the rendered list, never the totals. The
- * input MUST already be ranked, so the first occurrence of a key is the survivor.
- */
-function collapseSameEntity(rankedItems: AttentionItem[], rank: Map<string, number>): AttentionItem[] {
-  const byKey = new Map<string, AttentionItem>();
-  const out: AttentionItem[] = [];
-  for (const item of rankedItems) {
-    const key = `${item.entityKind}::${item.entityId}`;
-    const seen = byKey.get(key);
-    if (seen === undefined) {
-      byKey.set(key, item);
-      out.push(item);
-      continue;
-    }
-    // The survivor is the higher-ranked (lower rank number) queue; ranking already placed it first,
-    // so `seen` wins. Name the collapsed queue on it, once.
-    if (seen.collapsedWithQueueId === undefined && seen.queueId !== item.queueId) {
-      const idx = out.indexOf(seen);
-      const named: AttentionItem = { ...seen, collapsedWithQueueId: item.queueId };
-      out[idx] = named;
-      byKey.set(key, named);
-    }
-  }
-  // `rank` is accepted for symmetry with the ordering contract even though the pre-sort makes it
-  // unnecessary here; referencing it keeps the invariant legible and satisfies the lint.
-  void rank;
-  return out;
+  return [...items].sort(
+    (a, b) => URGENCY_RANK[b.urgency] - URGENCY_RANK[a.urgency] || (rank.get(a.queueId) ?? 0) - (rank.get(b.queueId) ?? 0),
+  );
 }
 
 /** The max urgency present in a set of items, or `open` when there are none. */
@@ -158,19 +122,18 @@ interface ProviderRead {
   items: AttentionItem[];
 }
 
-/** Read every visible provider, isolating a thrown provider into `failed` (design §6a). */
-function readProviders(
-  ctx: WorkspaceContext,
-  providers: QueueProvider[],
-  limit: number,
-): { reads: ProviderRead[]; failed: string[] } {
+/**
+ * Read every visible provider WHOLE (as many rows as its true COUNT), isolating a thrown one into `failed`
+ * (design §6a). Whole, never the first rows: a page, a filter or a leading row cut from a prefix loses what
+ * stands behind it. A queue that counts 0 is not asked for rows.
+ */
+function readProviders(ctx: WorkspaceContext, providers: readonly QueueProvider[]): { reads: ProviderRead[]; failed: string[] } {
   const reads: ProviderRead[] = [];
   const failed: string[] = [];
   for (const provider of providers) {
     try {
       const count = provider.count(ctx);
-      const items = provider.list(ctx, { limit });
-      reads.push({ provider, count, items });
+      reads.push({ provider, count, items: count > 0 ? provider.list(ctx, { limit: count }) : [] });
     } catch {
       failed.push(provider.queueId);
     }
@@ -203,7 +166,7 @@ export function attentionSummary(
   }
 
   const rank = rankOf(providers);
-  const { reads, failed } = readProviders(ctx, visible, topLimit);
+  const { reads, failed } = readProviders(ctx, visible);
 
   // A queue with zero pending items has no row (guarantee 4); a failed queue is not here at all (it
   // is in `failed`). The total sums only what actually answered.
@@ -221,8 +184,7 @@ export function attentionSummary(
   const total = queues.reduce((sum, q) => sum + q.count, 0);
   const routes = routeCounts(reads.filter((r) => r.count > 0));
 
-  const allItems = reads.flatMap((r) => r.items);
-  const top = collapseSameEntity(rankItems(allItems, rank), rank).slice(0, topLimit);
+  const top = rankItems(collapseByRank(reads.flatMap((r) => r.items), rank), rank).slice(0, topLimit);
 
   return ok({
     computedAt,
@@ -280,9 +242,11 @@ function areaIndex(area: string | undefined, extra: readonly string[]): number {
 }
 
 /**
- * One entity, one row, for the grouped list: the survivor is the queue with the LOWER rank number (the
- * collapse tie-break, independent of urgency), it names the collapsed queue, and it takes over the
- * collapsed row's units, so no unit is lost and none is counted twice.
+ * One entity, one row (design §5c guarantee 11), the same row in all three answers: the survivor is the queue
+ * with the LOWER rank number (at equal rank the one registered first), whatever the urgencies. It names the
+ * collapsed queue and takes over its units, so no unit is lost and none is counted twice. When the other row is
+ * more urgent, the survivor takes its urgency AND its due day, as the pair its queue declared. Each queue's own
+ * count is untouched. The rows arrive in the order the queues are registered.
  */
 function collapseByRank(items: AttentionItem[], rank: Map<string, number>): AttentionItem[] {
   const byRank = items
@@ -296,8 +260,10 @@ function collapseByRank(items: AttentionItem[], rank: Map<string, number>): Atte
       survivors.set(key, entry);
       continue;
     }
+    const { dueAt: _dueAt, ...rest } = seen.item;
+    const pressing = URGENCY_RANK[entry.item.urgency] > URGENCY_RANK[seen.item.urgency];
     seen.item = {
-      ...seen.item,
+      ...(pressing ? { ...rest, urgency: entry.item.urgency, ...(entry.item.dueAt !== undefined ? { dueAt: entry.item.dueAt } : {}) } : seen.item),
       count: unitsOf(seen.item) + unitsOf(entry.item),
       ...(seen.item.collapsedWithQueueId === undefined && seen.item.queueId !== entry.item.queueId ? { collapsedWithQueueId: entry.item.queueId } : {}),
     };
@@ -333,13 +299,15 @@ function remainderRow(p: QueueProvider, missing: number, urgency: AttentionUrgen
 
 /**
  * The order inside a section (the owner's words: "Bank transactions must be all the way on top"): under
- * `by_kind` the area order first (Bank, Buchhaltung, Verkauf, System); then the Vorschläge; then the area's
- * lead queue (the bank lines inside Bank); then urgency, queue rank and `since`. The sort is stable, so a
- * queue's own order survives inside it.
+ * `by_kind` a queue declared `first`, then the area order (Bank, Buchhaltung, Verkauf, System); then the Vorschläge; then the area's
+ * lead queue (the bank lines inside Bank); then urgency and queue rank, as in `rankItems`. The sort is stable,
+ * so a queue's own order survives inside it.
  */
-function sectionComparator(grouping: AttentionGrouping, rank: Map<string, number>, lead: ReadonlySet<string>, extraAreas: readonly string[]) {
+function sectionComparator(grouping: AttentionGrouping, rank: Map<string, number>, lead: ReadonlySet<string>, first: ReadonlySet<string>, extraAreas: readonly string[]) {
   return (a: AttentionItem, b: AttentionItem): number => {
     if (grouping === 'by_kind') {
+      const ahead = (first.has(a.queueId) ? 0 : 1) - (first.has(b.queueId) ? 0 : 1);
+      if (ahead !== 0) return ahead;
       const area = areaIndex(a.area, extraAreas) - areaIndex(b.area, extraAreas);
       if (area !== 0) return area;
     }
@@ -352,9 +320,7 @@ function sectionComparator(grouping: AttentionGrouping, rank: Map<string, number
     if (leading !== 0) return leading;
     const u = URGENCY_RANK[b.urgency] - URGENCY_RANK[a.urgency];
     if (u !== 0) return u;
-    const r = (rank.get(a.queueId) ?? 0) - (rank.get(b.queueId) ?? 0);
-    if (r !== 0) return r;
-    return a.since < b.since ? -1 : a.since > b.since ? 1 : 0;
+    return (rank.get(a.queueId) ?? 0) - (rank.get(b.queueId) ?? 0);
   };
 }
 
@@ -394,20 +360,12 @@ function groupedList(ctx: WorkspaceContext, input: AttentionListInput, providers
 
   const rank = rankOf(providers);
   const lead = new Set(visible.filter((p) => p.lead === true).map((p) => p.queueId));
+  const first = new Set(visible.filter((p) => p.first === true).map((p) => p.queueId));
   const extraAreas = [...new Set(visible.map((p) => p.area).filter((a) => !ATTENTION_AREA_ORDER.includes(a)))];
 
   const items: AttentionItem[] = [];
-  const failed: string[] = [];
-  for (const p of visible) {
-    let count: number;
-    let listed: AttentionItem[];
-    try {
-      count = p.count(ctx);
-      listed = count > 0 ? p.list(ctx, { limit: count }) : [];
-    } catch {
-      failed.push(p.queueId);
-      continue;
-    }
+  const { reads, failed } = readProviders(ctx, visible);
+  for (const { provider: p, count, items: listed } of reads) {
     const kind = kindOf(p);
     // The row's own kind wins (a Vorschlag that can no longer be approved is `do`); else the queue's.
     const rows = listed.map((item) => ({ ...item, area: p.area, kind: item.kind ?? kind }));
@@ -427,7 +385,7 @@ function groupedList(ctx: WorkspaceContext, input: AttentionListInput, providers
     grouping === 'by_area'
       ? [...ATTENTION_AREA_ORDER, ...extraAreas]
       : [...ATTENTION_KINDS];
-  const compare = sectionComparator(grouping, rank, lead, extraAreas);
+  const compare = sectionComparator(grouping, rank, lead, first, extraAreas);
 
   const sections: AttentionSection[] = [];
   for (const key of order) {
@@ -481,9 +439,8 @@ export function attentionList(
   if (typeof input.area === 'string') visible = visible.filter((p) => p.area === input.area);
 
   const rank = rankOf(providers);
-  // Read enough from each provider to fill the requested page from the far side of the offset.
-  const { reads, failed } = readProviders(ctx, visible, offset + limit + 1);
-  let all = collapseSameEntity(rankItems(reads.flatMap((r) => r.items), rank), rank);
+  const { reads, failed } = readProviders(ctx, visible);
+  let all = rankItems(collapseByRank(reads.flatMap((r) => r.items), rank), rank);
   if (typeof input.urgency === 'string') all = all.filter((i) => i.urgency === input.urgency);
 
   const page = all.slice(offset, offset + limit);

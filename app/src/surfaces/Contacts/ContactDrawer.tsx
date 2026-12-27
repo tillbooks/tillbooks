@@ -30,6 +30,7 @@ import { isErr } from '../../lib/client';
 import { useT, formatDate } from '../../i18n';
 import { formatCalendar } from '../../lib/format';
 import { useCan, useCapabilities, CAP } from '../../lib/capabilities';
+import { DateField } from '../../components/DateField';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { ErrorBanner, PermissionDenied, Skeleton, refusalText } from '../../components/states';
 import { ActionFeedback } from '../../components/ActionFeedback';
@@ -43,6 +44,7 @@ import { ConsequenceLine } from '../../components/ConsequenceLine';
 import type { Err } from '../../lib/client';
 import { ActivityGlyph, KindGlyph } from './glyphs';
 import { VendorPortalPanel } from './VendorPortalPanel';
+import { SupplierPapers } from '../CreditorPayments/SupplierPapers';
 import { SupplierPurchasing } from '../Purchasing/supplier/SupplierPurchasing';
 import { LinkedFiles } from '../Files/LinkedFiles';
 import {
@@ -55,7 +57,10 @@ import {
   type ActivityKind,
   type Contact,
 } from './model';
+import { OwnRecordFields } from '../Customization/OwnRecordFields';
 import { ContactDeals } from '../Deals/ContactDeals';
+import { RecurrenceField } from '../Tasks/RecurrenceField';
+import { draftOf, recurrenceWords, samePerson, taskErrorText, taskPatch, toInstant, useTaskPeople, type TaskDraft } from '../Tasks/taskFields';
 
 type Tab = 'master' | 'timeline' | 'finance' | 'portal';
 const TABS: readonly Tab[] = ['master', 'timeline', 'finance', 'portal'];
@@ -65,22 +70,28 @@ export interface ContactDrawerProps {
   workspaceId: string;
   /** Every contact currently loaded, so the employer link can be resolved to a name. */
   contacts: readonly Contact[];
+  /** The tab it opens on, for a link that points at one (a missing paper points at «Finanzen»). */
+  initialTab?: Tab;
   onClose: () => void;
   onEdit: () => void;
   /** Called after a write that changes the row, so the list can reload. */
   onChanged: () => void;
+  /** Something was typed and not saved: for this contact («Bearbeiten» leads back into it) or for one merged into it. */
+  unsaved?: boolean;
 }
 
 export function ContactDrawer({
   contact,
   workspaceId,
   contacts,
+  initialTab = 'master',
   onClose,
   onEdit,
   onChanged,
+  unsaved = false,
 }: ContactDrawerProps) {
   const t = useT();
-  const [tab, setTab] = useState<Tab>('master');
+  const [tab, setTab] = useState<Tab>(initialTab);
   // A24. Bearbeiten is an ordinary write on `manage_master_data`; Anonymisieren is the revDSG erasure
   // path and since the F5 retrofit the engine requires `contacts.merge` AS WELL (the ALL-OF in
   // `actionCapabilities.ts`), so its affordance renders only when both are held. Neither is rendered
@@ -94,6 +105,7 @@ export function ContactDrawer({
     <span className="ct-kind-mark">
       <KindGlyph kind={kindOf(contact)} />
       <span className="visually-hidden">{t(`contact.kind.${kindOf(contact)}`)}</span>
+      {unsaved && <Status kind="warn" label={t('shell.kept.notSaved')} />}
     </span>
   );
 
@@ -131,6 +143,7 @@ export function ContactDrawer({
               {/* D235 W3 (C01 US-C01.14): the contact's deals and its derived sales state, a read panel C01 owns. */}
               <ContactDeals workspaceId={workspaceId} contactId={contact.id} />
               <FinanceTab />
+              {contact.partyRole !== 'customer' && <SupplierPapers workspaceId={workspaceId} contactId={contact.id} />}
               {contact.partyRole !== 'customer' && <SupplierPurchasing workspaceId={workspaceId} contactId={contact.id} contactName={contact.name} />}
             </>
           )}
@@ -200,6 +213,8 @@ function MasterTab({
           </>
         )}
       </dl>
+
+      <OwnRecordFields workspaceId={workspaceId} entityKind="contact" entityId={contact.id} titleClass="ct-subsection-title" />
 
       {/* A company's Personen section: the org structure modelled rather than flattened. */}
       {kindOf(contact) === 'company' && people.length > 0 && (
@@ -427,143 +442,7 @@ function parseDrawerTasks(body: unknown): DrawerTask[] | null {
   return items;
 }
 
-/** A `datetime-local` value to a sortable ISO instant; empty stays absent. */
-function toReminderInstant(value: string): string | undefined {
-  if (value === '') return undefined;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString();
-}
-
-/**
- * A stored ISO reminder instant back to a `datetime-local` value in LOCAL wall-clock, so the edit
- * editor PREFILLS the existing reminder. Without this the editor opened blank and an untouched save
- * silently wiped the reminder (`toReminderInstant('')` is null), losing the very field the operator
- * did not intend to touch (canon: a failed/edited action never destroys input it did not ask to).
- */
-function toLocalReminderInput(iso: string | null): string {
-  if (iso === null) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (x: number) => String(x).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-interface TaskDraft {
-  title: string;
-  assigneeUserId: string;
-  dueAt: string;
-  reminderAt: string;
-  recurrenceRule: string;
-}
-
 const EMPTY_TASK_DRAFT: TaskDraft = { title: '', assigneeUserId: '', dueAt: '', reminderAt: '', recurrenceRule: '' };
-
-/** Map a known engine refusal to a friendly line; anything else falls to the generic message. */
-function taskErrorMessage(t: (key: string, params?: Record<string, string | number>) => string, error: Err): string {
-  const known = [
-    'reminder_in_past',
-    'reminder_after_due',
-    'snooze_in_past',
-    'recurrence_invalid',
-    'task_not_open',
-    'invalid_status_transition',
-  ];
-  return refusalText(t, error, { own: 'contact.tasks.error', known, fallback: 'contact.tasks.fallbackError' });
-}
-
-/**
- * The five presets, each mapping a picker key to the exact recurrence STRING it produces. `none`
- * clears the rule. These outputs are the engine's own closed grammar (src/core/tasks/recurrence.ts:
- * `FREQ=DAILY|WEEKLY|MONTHLY|YEARLY`), so a preset can never trip `recurrence_invalid`. The raw
- * value stays an RRULE-style string end to end: the picker is a friendlier way to write and read it,
- * not a new wire shape.
- */
-const RECURRENCE_PRESETS = [
-  { key: 'none', rule: '' },
-  { key: 'daily', rule: 'FREQ=DAILY' },
-  { key: 'weekly', rule: 'FREQ=WEEKLY' },
-  { key: 'monthly', rule: 'FREQ=MONTHLY' },
-  { key: 'yearly', rule: 'FREQ=YEARLY' },
-] as const;
-
-/** Which preset a stored rule maps to, or `custom` for any RRULE outside the five (BYDAY, INTERVAL, ...). */
-function presetKeyOf(rule: string): string {
-  const trimmed = rule.trim();
-  const hit = RECURRENCE_PRESETS.find((p) => p.rule === trimmed);
-  return hit === undefined ? 'custom' : hit.key;
-}
-
-/**
- * Preset picker + an "Erweitert" escape hatch for the full iCalendar RRULE. A wrong free-text rule
- * used to fail only server-side (`recurrence_invalid`); the picker hands most users a valid rule with
- * no typing, while power users keep the raw field.
- *
- * Recognition over recall: the picker's selection is DERIVED from the stored value, so opening a task
- * whose rule matches a preset shows that preset, and a complex rule that matches none selects
- * "Erweitert" and reveals the raw field PRE-FILLED, so an existing rule is never silently discarded.
- */
-function RecurrenceField({
-  value,
-  onChange,
-  idPrefix,
-}: {
-  value: string;
-  onChange: (next: string) => void;
-  idPrefix: string;
-}) {
-  const t = useT();
-  const derivedKey = presetKeyOf(value);
-  // An explicit "advanced open" so choosing Erweitert reveals the raw field even when the current
-  // value happens to equal a preset (extending FREQ=MONTHLY by hand). A stored custom rule opens it
-  // on mount; `derivedKey === 'custom'` keeps it open while the value stays outside the five.
-  const [advancedOpen, setAdvancedOpen] = useState(derivedKey === 'custom');
-  const showAdvanced = advancedOpen || derivedKey === 'custom';
-  const selectValue = showAdvanced ? 'custom' : derivedKey;
-
-  return (
-    <div className="form-stack">
-      <Field label={t('contact.tasks.field.recurrence')}>
-        <Select
-          id={`${idPrefix}-recurrence`}
-          value={selectValue}
-          onChange={(key) => {
-            if (key === 'custom') {
-              // Reveal the raw field but KEEP the current value, so the user extends what is there
-              // (e.g. FREQ=MONTHLY -> add INTERVAL) rather than starting from a wiped field.
-              setAdvancedOpen(true);
-              return;
-            }
-            setAdvancedOpen(false);
-            const preset = RECURRENCE_PRESETS.find((p) => p.key === key);
-            onChange(preset === undefined ? '' : preset.rule);
-          }}
-          options={[
-            ...RECURRENCE_PRESETS.map((p) => ({
-              value: p.key,
-              label: t(`contact.tasks.recurrence.preset.${p.key}`),
-            })),
-            { value: 'custom', label: t('contact.tasks.recurrence.preset.custom') },
-          ]}
-          ariaLabel={t('contact.tasks.field.recurrence')}
-        />
-      </Field>
-      {showAdvanced && (
-        <Field
-          label={t('contact.tasks.recurrence.advancedLabel')}
-          hint={t('contact.tasks.recurrence.advancedHint')}
-        >
-          <input
-            id={`${idPrefix}-recurrence-advanced`}
-            className="field"
-            value={value}
-            placeholder="FREQ=WEEKLY;INTERVAL=2;BYDAY=MO"
-            onChange={(event) => onChange(event.target.value)}
-          />
-        </Field>
-      )}
-    </div>
-  );
-}
 
 /**
  * The compact per-contact task list (US-E03.1/2/3/5). It owns the five states (loading, empty,
@@ -600,6 +479,9 @@ function ContactTasksSection({
   const [draft, setDraft] = useState<TaskDraft>(EMPTY_TASK_DRAFT);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [edit, setEdit] = useState<TaskDraft>(EMPTY_TASK_DRAFT);
+  const [editBefore, setEditBefore] = useState<TaskDraft>(EMPTY_TASK_DRAFT);
+  const people = useTaskPeople(workspaceId, whoami?.actor);
+  const me = whoami?.actor ?? 'studio';
   const [snoozingId, setSnoozingId] = useState<string | null>(null);
   const [snoozeUntil, setSnoozeUntil] = useState('');
 
@@ -646,11 +528,11 @@ function ContactTasksSection({
   const create = useCallback(async () => {
     const body = await write('tasks_create', {
       title: draft.title,
-      assigneeUserId: draft.assigneeUserId === '' ? (whoami?.actor ?? 'studio') : draft.assigneeUserId,
+      assigneeUserId: draft.assigneeUserId === '' ? me : draft.assigneeUserId,
       entityKind: 'contact',
       entityId: contact.id,
       ...(draft.dueAt === '' ? {} : { dueAt: draft.dueAt }),
-      ...(toReminderInstant(draft.reminderAt) === undefined ? {} : { reminderAt: toReminderInstant(draft.reminderAt) }),
+      ...(toInstant(draft.reminderAt) === undefined ? {} : { reminderAt: toInstant(draft.reminderAt) }),
       ...(draft.recurrenceRule.trim() === '' ? {} : { recurrenceRule: draft.recurrenceRule.trim() }),
       idempotencyKey: idemKey('task-create'),
     });
@@ -658,22 +540,14 @@ function ContactTasksSection({
       setCreating(false);
       setDraft(EMPTY_TASK_DRAFT);
     }
-  }, [write, draft, whoami, contact.id]);
+  }, [write, draft, me, contact.id]);
 
   const saveEdit = useCallback(
     async (taskId: string) => {
-      const patch: Record<string, unknown> = { title: edit.title };
-      if (edit.assigneeUserId !== '') patch.assigneeUserId = edit.assigneeUserId;
-      patch.dueAt = edit.dueAt === '' ? null : edit.dueAt;
-      patch.reminderAt = toReminderInstant(edit.reminderAt) ?? null;
-      // The editor now shows and owns the recurrence rule, so send it: an empty picker clears it,
-      // an unchanged rule re-sends the same RRULE string (the engine keeps it). The value is loaded
-      // from the task on open, so opening an existing rule and saving never discards it.
-      patch.recurrenceRule = edit.recurrenceRule.trim() === '' ? null : edit.recurrenceRule.trim();
-      const body = await write('tasks_update', { taskId, patch, idempotencyKey: idemKey('task-update') });
-      if (body !== null) setEditingId(null);
+      const patch = taskPatch(editBefore, { ...edit, recurrenceRule: edit.recurrenceRule.trim() });
+      if (Object.keys(patch).length === 0 || (await write('tasks_update', { taskId, patch, idempotencyKey: idemKey('task-update') })) !== null) setEditingId(null);
     },
-    [write, edit],
+    [write, edit, editBefore],
   );
 
   const complete = useCallback(
@@ -696,7 +570,7 @@ function ContactTasksSection({
 
   const snooze = useCallback(
     async (taskId: string) => {
-      const until = toReminderInstant(snoozeUntil);
+      const until = toInstant(snoozeUntil);
       if (until === undefined) return;
       const body = await write('tasks_snooze', { taskId, until, idempotencyKey: idemKey('task-snooze') });
       if (body !== null) {
@@ -725,23 +599,16 @@ function ContactTasksSection({
           required
         />
       </Field>
-      <Field label={t('contact.tasks.field.assignee')}>
-        <input
+      <Field label={t('contact.tasks.field.assignee')} {...(people.denied ? { info: t('tasks.assignee.needsRight', { right: t('capability.read_members') }) } : {})}>
+        <Select
           id={`${idPrefix}-assignee`}
-          className="field"
-          value={value.assigneeUserId}
-          placeholder={whoami?.actor ?? ''}
-          onChange={(event) => onChange({ ...value, assigneeUserId: event.target.value })}
+          value={value.assigneeUserId === '' ? me : value.assigneeUserId}
+          onChange={(assigneeUserId) => onChange({ ...value, assigneeUserId })}
+          options={people.options(value.assigneeUserId === '' ? me : value.assigneeUserId, me)}
         />
       </Field>
       <Field label={t('contact.tasks.field.due')}>
-        <input
-          id={`${idPrefix}-due`}
-          className="field"
-          type="date"
-          value={value.dueAt}
-          onChange={(event) => onChange({ ...value, dueAt: event.target.value })}
-        />
+        <DateField draft id={`${idPrefix}-due`} value={value.dueAt || null} onChange={(iso) => onChange({ ...value, dueAt: iso ?? '' })} />
       </Field>
       <Field label={t('contact.tasks.field.reminder')}>
         <input
@@ -752,6 +619,7 @@ function ContactTasksSection({
           onChange={(event) => onChange({ ...value, reminderAt: event.target.value })}
         />
       </Field>
+      <RecurrenceField id={`${idPrefix}-recurrence`} value={value.recurrenceRule} onChange={(recurrenceRule) => onChange({ ...value, recurrenceRule })} />
     </div>
   );
 
@@ -777,7 +645,7 @@ function ContactTasksSection({
           dismissLabel={t('contact.close')}
         />
       )}
-      {writeError !== null && <ErrorBanner message={taskErrorMessage(t, writeError)} />}
+      {writeError !== null && <ErrorBanner message={taskErrorText(t, writeError)} />}
 
       {creating && canWrite && (
         <form
@@ -789,18 +657,13 @@ function ContactTasksSection({
           }}
         >
           {editorFields(draft, setDraft, 'ct-task-create')}
-          <RecurrenceField
-            value={draft.recurrenceRule}
-            onChange={(next) => setDraft({ ...draft, recurrenceRule: next })}
-            idPrefix="ct-task-create"
-          />
           <div className="ct-task-editor-actions">
-            <button type="submit" className="btn btn--primary btn--sm" disabled={draft.title.trim() === ''}>
+            <button type="submit" className="btn btn--secondary btn--sm" disabled={draft.title.trim() === ''}>
               {t('contact.tasks.action.save')}
             </button>
             <button
               type="button"
-              className="btn btn--secondary btn--sm"
+              className="btn btn--ghost btn--sm"
               onClick={() => {
                 // Discard means discard: clear the draft so a refused attempt (e.g. a past reminder)
                 // does not silently survive into the next Aufgabe anlegen and get resubmitted.
@@ -830,12 +693,12 @@ function ContactTasksSection({
         <ul className="ct-tasks-list">
           {tasks.map((task) => {
             const live = task.status === 'open' || task.status === 'doing';
-            const mayComplete = canWrite || whoami === null || whoami.actor === task.assigneeUserId;
+            const mayComplete = canWrite || whoami === null || samePerson(whoami.actor, task.assigneeUserId);
             const snoozePastDue =
               task.dueAt !== null &&
               snoozeUntil !== '' &&
-              toReminderInstant(snoozeUntil) !== undefined &&
-              new Date(toReminderInstant(snoozeUntil) as string).getTime() > new Date(task.dueAt).getTime();
+              toInstant(snoozeUntil) !== undefined &&
+              new Date(toInstant(snoozeUntil) as string).getTime() > new Date(task.dueAt).getTime();
             return (
               <li key={task.id} className="ct-task-row">
                 <div className="ct-task-main">
@@ -847,7 +710,7 @@ function ContactTasksSection({
                   />
                   <span className="ct-task-title">{task.title}</span>
                   {task.recurrenceRule !== null && (
-                    <span className="ct-task-badge" title={task.recurrenceRule}>
+                    <span className="ct-task-badge" title={recurrenceWords(task.recurrenceRule, t)}>
                       {t('contact.tasks.recurring.badge')}
                     </span>
                   )}
@@ -891,13 +754,9 @@ function ContactTasksSection({
                             label: t('contact.tasks.action.edit'),
                             onSelect: () => {
                               setEditingId(editingId === task.id ? null : task.id);
-                              setEdit({
-                                title: task.title,
-                                assigneeUserId: task.assigneeUserId,
-                                dueAt: task.dueAt?.slice(0, 10) ?? '',
-                                reminderAt: toLocalReminderInput(task.reminderAt),
-                                recurrenceRule: task.recurrenceRule ?? '',
-                              });
+                              const before = draftOf(task);
+                              setEditBefore(before);
+                              setEdit(before);
                             },
                           },
                           ...(task.reminderAt !== null
@@ -933,16 +792,11 @@ function ContactTasksSection({
                     }}
                   >
                     {editorFields(edit, setEdit, `ct-task-edit-${task.id}`)}
-                    <RecurrenceField
-                      value={edit.recurrenceRule}
-                      onChange={(next) => setEdit({ ...edit, recurrenceRule: next })}
-                      idPrefix={`ct-task-edit-${task.id}`}
-                    />
                     <div className="ct-task-editor-actions">
-                      <button type="submit" className="btn btn--primary btn--sm" disabled={edit.title.trim() === ''}>
+                      <button type="submit" className="btn btn--secondary btn--sm" disabled={edit.title.trim() === ''}>
                         {t('contact.tasks.action.save')}
                       </button>
-                      <button type="button" className="btn btn--secondary btn--sm" onClick={() => setEditingId(null)}>
+                      <button type="button" className="btn btn--ghost btn--sm" onClick={() => setEditingId(null)}>
                         {t('contact.tasks.action.discard')}
                       </button>
                     </div>
@@ -969,10 +823,10 @@ function ContactTasksSection({
                     {/* US-E03.5 boundary: snoozing past the deadline is allowed, but the UI warns once. */}
                     {snoozePastDue && <span className="ct-field-hint">{t('contact.tasks.warnReminderAfterDue')}</span>}
                     <div className="ct-task-editor-actions">
-                      <button type="submit" className="btn btn--primary btn--sm">
+                      <button type="submit" className="btn btn--secondary btn--sm">
                         {t('contact.tasks.action.snooze')}
                       </button>
-                      <button type="button" className="btn btn--secondary btn--sm" onClick={() => setSnoozingId(null)}>
+                      <button type="button" className="btn btn--ghost btn--sm" onClick={() => setSnoozingId(null)}>
                         {t('contact.tasks.action.discard')}
                       </button>
                     </div>
@@ -1256,12 +1110,7 @@ function PortalTab({ contact, workspaceId }: { contact: Contact; workspaceId: st
         <section className="ct-subsection">
           <h3 className="ct-subsection-title">{t('portal.action.create')}</h3>
           <Field label={t('portal.field.expiresAt')} info={t('portal.field.expiresAtHint')}>
-            <input
-              type="date"
-              className="field"
-              value={expiresAt}
-              onChange={(event) => setExpiresAt(event.target.value)}
-            />
+            <DateField draft value={expiresAt || null} onChange={(iso) => setExpiresAt(iso ?? '')} />
           </Field>
           <label className="ct-checkbox">
             <input type="checkbox" checked={allInvoices} onChange={(event) => setAllInvoices(event.target.checked)} />

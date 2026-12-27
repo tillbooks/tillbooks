@@ -203,6 +203,7 @@ describe('D241 an-stamm-split (pure)', () => {
     expect(splitRefusalKey({ ok: false, error: 'period_locked' } as never)).toBe('assets.split.refusal.period_locked');
     expect(splitRefusalKey({ ok: false, error: 'something_new' } as never)).toBeUndefined();
     expect(reverseRefusalKey({ ok: false, error: 'split_asset_has_events' } as never, 'split_out')).toBe('assets.split.reverseRefusal.split_asset_has_events');
+    expect(reverseRefusalKey({ ok: false, error: 'private_share_posted' } as never, 'split_out')).toBe('assets.split.reverseRefusal.private_share_posted');
     expect(reverseRefusalKey({ ok: false, error: 'depreciation_posted' } as never, 'acquisition')).toBeNull();
   });
 

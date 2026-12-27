@@ -10,6 +10,7 @@
       "contactId": "ct_1",
       "currency": "CHF",
       "sourceDocumentId": null,
+      "draftVersion": 1,
       "targetDocumentId": null,
       "postedEntryId": null,
       "subtotalMinor": 4000,
@@ -33,6 +34,7 @@
       "contactId": "ct_1",
       "currency": "CHF",
       "sourceDocumentId": null,
+      "draftVersion": null,
       "targetDocumentId": null,
       "postedEntryId": null,
       "subtotalMinor": 150000,
@@ -45,7 +47,9 @@
       "notes": null,
       "createdAt": "2026-07-16T00:00:00.000Z",
       "creditedDocumentId": null,
-      "origin": "native"
+      "origin": "native",
+      "validUntil": null,
+      "expired": false
     }
   ],
   "truncated": false,

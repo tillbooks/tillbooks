@@ -4,7 +4,7 @@
  * the stored payload, the pin and the replay stay exactly what they were: a decorated row approves the very
  * act it approved before.
  *
- *  - `lineFacts` on a bank-line decision (`book_bank_line`, `ignore_bank_line`, `confirm_match`): the line's
+ *  - `lineFacts` on a bank-line decision (`book_bank_line`, `ignore_bank_line`, `confirm_match`, `answer_bank_line_payout`): the line's
  *    booking date, who the money came from or went to (else the bank's text), and its SIGNED amount (credit
  *    positive, debit negative) with its currency. Null when the line is gone, or names another workspace's
  *    line. Only for a caller who may read the bank (`read_sales`, as `list_bank_inbox`): a seat that reads
@@ -17,6 +17,18 @@
  *    paid at NOW (null when none is set) and the payload's new one, so the change is read before it runs.
  *  - `setting` on a settings change (`settings_set`): the setting's name in both languages, the proposed
  *    value and the value in force now (the latter only for a caller who may read settings).
+ *  - `itemRestore` on a pending put-back of an item field (`item_history_restore`): the item's name, the field, the value
+ *    now and the value to come, so the payload's two ids are never all a person reads. Absent for a seat that may not
+ *    read the item or the field.
+ *  - `trackedStatus` on a pending status change of a lot or a serial number: the status now and the one to come. Absent for
+ *    a seat that may not read the lot.
+ *  - `fieldChange` on a pending change of an own field (`define_field`, `update_field`, `restore_field`): the field as it is
+ *    and as it would be, so the card names it and says what changes instead of an id. Absent for a seat that may not read
+ *    the field's kind of record.
+ *  - `warnings` on a pending payment that looks typed twice (US-A14.29): what approving it now would warn of, the earlier
+ *    payments only for a caller who may read sales (else their count).
+ *  - `backup` on a pending deletion of a backup (`delete_backup`): its kind, time and state, and whether the company loses its
+ *    last way back with it, so the question names more than an id. Absent for a seat that may not list the backups.
  *  - `batchable` on every row: the engine's batch reach (a pending, unchanged bank-line decision,
  *    `isBatchable`), and `approvalBatchMode` on the answer (the setting `attention.approval_batch_mode`).
  *
@@ -25,12 +37,19 @@
 import type { WorkspaceContext } from '../core/context.js';
 import type { Result } from '../core/result.js';
 import { isBatchable, postsEntry } from '../core/attention/vorschlaege.js';
+import { backupFacts } from '../core/data/index.js';
+import { itemHistoryRestoreFacts } from '../core/sales/itemHistoryRestore.js';
+import { CONTACT_TEMPLATE_DEFAULT_SETTING } from '../core/sales/contactTemplateDefault.js';
+import { resolveContactRef } from '../core/sales/contact.js';
 import { settingDef } from '../core/settings/registry.js';
+import { fieldChangeOf } from '../core/customization/fields.js';
 import { getSetting } from '../core/settings/settings.js';
+import { hiddenBelege } from '../core/settlement/payerBelege.js';
 import { presentationOf } from '../core/settings/presentation.js';
+import { allocationProposalWarnings, duplicatePaymentCheck, paymentProposalWarnings } from '../core/payments/index.js';
 
 /** The verbs that decide ONE bank line named by `bankTxnId`, whose line facts the row carries. */
-export const LINE_FACT_VERBS: readonly string[] = ['book_bank_line', 'ignore_bank_line', 'confirm_match'];
+export const LINE_FACT_VERBS: readonly string[] = ['book_bank_line', 'ignore_bank_line', 'confirm_match', 'answer_bank_line_payout'];
 
 /** The supplier IBAN change: the one contact bank-detail write the agent can propose. */
 export const BANK_DETAIL_VERB = 'set_creditor_bank_profile';
@@ -65,7 +84,7 @@ export interface VorschlagSetting {
   value: unknown;
   /** The value in force now, or undefined when the caller may not read settings. */
   current?: unknown;
-  /** The proposed value in words, from the setting's named values (`presentationOf(key).valueLabels`); absent when it has none. */
+  /** The proposed value in words, from the setting's named values (`presentationOf(key).valueLabels`) or the name of the record it names; absent when it has none. */
   valueLabel?: { en: string; 'de-CH': string };
   /** The value in force now in words, the same way; absent when it is not read or has no name. */
   currentLabel?: { en: string; 'de-CH': string };
@@ -137,15 +156,17 @@ export function lineFactsOf(ctx: WorkspaceContext, bankTxnId: unknown): Vorschla
 /** A stored file's name, tenant-bound: a filed file, else one still pending; null when this workspace has none. */
 export function fileNameOf(ctx: WorkspaceContext, fileId: unknown): string | null {
   if (typeof fileId !== 'string' || fileId === '') return null;
-  const filed = ctx.store.db.prepare('SELECT filename FROM stored_file WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, fileId) as { filename: string | null } | undefined;
-  if (filed !== undefined) return text(filed.filename);
+  const filed = ctx.store.db.prepare('SELECT filename, storage_ref FROM stored_file WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, fileId) as { filename: string | null; storage_ref: string } | undefined;
+  if (filed !== undefined) return hiddenBelege(ctx).has(filed.storage_ref) ? null : text(filed.filename);
   const pending = ctx.store.db.prepare('SELECT filename FROM stored_file_pending WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, fileId) as { filename: string | null } | undefined;
   return pending === undefined ? null : text(pending.filename);
 }
 
 /** The supplier's name and the IBAN it is paid at now, tenant-bound, beside the payload's new IBAN. */
 export function bankDetailOf(ctx: WorkspaceContext, payload: Record<string, unknown>): VorschlagBankDetail {
-  const vendorId = typeof payload.vendorId === 'string' ? payload.vendorId : null;
+  // A supplier joined with another since the proposal was drafted is paid at the IBAN of the one that is left.
+  const named = typeof payload.vendorId === 'string' ? payload.vendorId : null;
+  const vendorId = named === null ? null : (resolveContactRef(ctx, named)?.id ?? named);
   let contactName: string | null = null;
   let oldIban: string | null = null;
   if (vendorId !== null) {
@@ -161,17 +182,26 @@ export function bankDetailOf(ctx: WorkspaceContext, payload: Record<string, unkn
   return { contactName, oldIban, newIban: text(payload.iban) };
 }
 
+/** The value of a setting in words: its named values, or, for the default template of new customers, that template's name. */
+function settingWords(ctx: WorkspaceContext, key: string, value: unknown, mayReadMaster: boolean): { en: string; 'de-CH': string } | null {
+  if (key !== CONTACT_TEMPLATE_DEFAULT_SETTING) return namedSettingValue(key, value);
+  if (!mayReadMaster || typeof value !== 'string' || value === '') return null;
+  const row = ctx.store.db.prepare('SELECT name FROM contact_template WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, value) as { name: string } | undefined;
+  return row === undefined ? null : { en: row.name, 'de-CH': row.name };
+}
+
 function settingOf(ctx: WorkspaceContext, payload: Record<string, unknown>): VorschlagSetting | null {
   const key = typeof payload.key === 'string' ? payload.key : null;
   if (key === null) return null;
   const def = settingDef(key);
   const out: VorschlagSetting = { key, label: def === undefined ? null : { en: def.label.en, 'de-CH': def.label['de-CH'] }, value: payload.value };
-  const valueLabel = namedSettingValue(key, payload.value);
+  const mayReadMaster = ctx.capabilities.assert('read_master_data').ok;
+  const valueLabel = settingWords(ctx, key, payload.value, mayReadMaster);
   if (valueLabel !== null) out.valueLabel = valueLabel;
-  if (def !== undefined && ctx.capabilities.assert('read_master_data').ok) {
+  if (def !== undefined && mayReadMaster) {
     try {
       out.current = getSetting(ctx, key);
-      const currentLabel = namedSettingValue(key, out.current);
+      const currentLabel = settingWords(ctx, key, out.current, mayReadMaster);
       if (currentLabel !== null) out.currentLabel = currentLabel;
     } catch {
       // A key the registry knows but cannot read is simply not said.
@@ -186,6 +216,16 @@ function batchModeOf(ctx: WorkspaceContext): string {
   } catch {
     return 'tick';
   }
+}
+
+/**
+ * A pending status change of a lot or a serial number: the status now beside the one to come, so releasing a held lot
+ * never reads as its present status. Absent for a seat that may not read the lot, and for a lot that is gone.
+ */
+function trackedStatusOf(ctx: WorkspaceContext, table: 'lot' | 'serial', id: unknown, status: unknown): { kind: 'lot' | 'serial'; current: string; value: string } | null {
+  if (typeof id !== 'string' || typeof status !== 'string' || !ctx.capabilities.assert('read_master_data').ok) return null;
+  const row = ctx.store.db.prepare(`SELECT status FROM ${table} WHERE workspace_id = ? AND id = ?`).get(ctx.workspaceId, id) as { status: string } | undefined;
+  return row === undefined ? null : { kind: table, current: row.status, value: status };
 }
 
 /**
@@ -228,6 +268,31 @@ export function withVorschlagFacts(ctx: WorkspaceContext, listed: Result): Resul
       else if (verb === 'settings_set') {
         const setting = settingOf(ctx, payload);
         if (setting !== null) out.setting = setting;
+      }
+      else if (verb === 'record_payment' && row.status === 'pending' && row.withheld === undefined) {
+        const warnings = paymentProposalWarnings(ctx, payload as never, duplicatePaymentCheck);
+        if (warnings.length > 0) out.warnings = warnings;
+      }
+      else if (verb === 'allocate_payment' && row.status === 'pending' && row.withheld === undefined) {
+        const warnings = allocationProposalWarnings(ctx, payload as never);
+        if (warnings.length > 0) out.warnings = warnings;
+      }
+      else if (verb === 'item_history_restore' && row.status === 'pending') {
+        const restore = itemHistoryRestoreFacts(ctx, payload);
+        if (restore !== null) out.itemRestore = restore;
+      }
+      else if ((verb === 'lot_set_status' || verb === 'serial_set_status') && row.status === 'pending') {
+        const lot = verb === 'lot_set_status';
+        const tracked = trackedStatusOf(ctx, lot ? 'lot' : 'serial', lot ? payload.lotId : payload.serialId, payload.status);
+        if (tracked !== null) out.trackedStatus = tracked;
+      }
+      else if ((verb === 'define_field' || verb === 'update_field' || verb === 'restore_field') && row.status === 'pending') {
+        const change = fieldChangeOf(ctx, verb, payload);
+        if (change !== null) out.fieldChange = change;
+      }
+      else if (verb === 'delete_backup' && row.status === 'pending' && typeof payload.backupId === 'string' && ctx.capabilities.assert('manage_data_export').ok) {
+        const backup = backupFacts(ctx.store.db, ctx.workspaceId, payload.backupId);
+        if (backup !== undefined) out.backup = backup;
       }
       return out;
     }),

@@ -14,7 +14,18 @@ import { optionalDate, requireString } from '../ledger/inputGuards.js';
 import { applySavedView } from '../customization/views.js';
 import { listOpenItems } from '../debtors/index.js';
 import type { OpenItem } from '../debtors/index.js';
+import { letterTextOf } from './letterText.js';
+import { runEditView } from './runEditLog.js';
+import { agreedLaterThan, dueExtensions } from '../debtors/dueDay.js';
+import { invoicesEverOnRun } from '../debtors/caseSubjects.js';
+import { caseWords } from '../debtors/caseWords.js';
+import { besideTheRun, waitingLettersOf } from './notReminded.js';
+import { splitHeldBack } from './heldBack.js';
 import { DUNNING_RUN_STATUSES } from './config.js';
+import { askOf, creditMarks, readCreditMarks, readNetCreditsOverride, runNetCreditsOf } from './credit.js';
+import type { DunningCreditMark } from './credit.js';
+import { issueCheck, principalOf } from './issueCheck.js';
+import { resolveContactRef } from '../sales/contact.js';
 import { dayInZone, workZone } from '../time/day.js';
 // D252 critic F5: the letter date and the fee chain live in leaves (`./interest.ts`, `./feeChain.ts`), the one source the
 // content pin of an agent proposal reads too; re-exported here for this module's callers.
@@ -187,6 +198,10 @@ export interface ItemRow {
    * where D251 decides it (`ReminderAccount` in `./pdf.ts`). NULL on every other item and on a run issued before.
    */
   reminder_account?: string | null;
+  /** D344 (US-A15.33): the text a person added to this customer's letter before the issue; NULL for none. */
+  letter_text: string | null;
+  /** D344 (US-A16.22): the day this letter was taken back before it left, or null. */
+  taken_back_on: string | null;
 }
 
 /**
@@ -279,16 +294,11 @@ export function readRun(ctx: WorkspaceContext, runId: string): RunRow | undefine
 /** D174: the audit action that records one item's re-freeze without the reversed fee. */
 export const REFREEZE_WITHOUT_FEE_ACTION = 'refreeze_without_fee';
 
-export type DunningItemChange = 'paid' | 'partially_paid' | 'cancelled' | 'credited' | 'fee_reversed';
-
 /**
- * The invoice's OWN open amount on an A16 row: what the row carries minus the booked Mahngebühren
- * riding it, minus its linked credit notes' open offsets. This mirrors `run.ts`'s `principalOf`
- * exactly (the escalation and chaseable-amount base, D68); the two must never diverge.
+ * `more_time` (D344, US-A16.22): the customer has more time than this letter names, and it has not left (or was taken
+ * back). `held_back` (US-A16.23): not sent yet, and `dunning.held_back` leaves its invoice out now.
  */
-function principalOf(item: OpenItem): number {
-  return item.openMinor - item.dunningFeeMinor - item.creditedOpenMinor;
-}
+export type DunningItemChange = 'paid' | 'partially_paid' | 'cancelled' | 'credited' | 'fee_reversed' | 'more_time' | 'held_back';
 
 /** True when the document's own posted entry has a posted reversal dated on or before asOf (A10
  *  cancellation, §H-AUDIT: never a delete), or a migrated document carries status='cancelled'. This
@@ -385,8 +395,8 @@ export function dunningRunChangesSinceIssue(
   if (run.status !== 'issued' && run.status !== 'sent') return changes;
 
   const items = ctx.store.db
-    .prepare('SELECT document_id, principal_minor, overdue_minor, demanded_fee_minor FROM dunning_item WHERE workspace_id = ? AND run_id = ?')
-    .all(ctx.workspaceId, run.id) as Pick<ItemRow, 'document_id' | 'principal_minor' | 'overdue_minor' | 'demanded_fee_minor'>[];
+    .prepare('SELECT document_id, principal_minor, overdue_minor, demanded_fee_minor, sent_at, due_date, taken_back_on FROM dunning_item WHERE workspace_id = ? AND run_id = ?')
+    .all(ctx.workspaceId, run.id) as Pick<ItemRow, 'document_id' | 'principal_minor' | 'overdue_minor' | 'demanded_fee_minor' | 'sent_at' | 'due_date' | 'taken_back_on'>[];
   if (items.length === 0) return changes;
   // D169: the fee the frozen letters demand is gone (reversed by `dunning_fee_reverse`, or by a raw
   // Storno in a book written before it). The invoice's own causes are named first; a letter whose
@@ -403,9 +413,18 @@ export function dunningRunChangesSinceIssue(
     }
   }
 
+  const agreed = dueExtensions(ctx, asOf);
+  const named = new Set(items.filter((i) => i.sent_at === null).map((i) => i.document_id));
+  const heldBack = new Set(splitHeldBack(ctx, [...openByDoc.values()].filter((i) => named.has(i.documentId as string)), asOf).leftOut.map((l) => l.item.documentId));
   for (const item of items) {
-    const change = classifyItemChange(ctx, item, openByDoc, asOf)
-      ?? (feeReversed && item.demanded_fee_minor > 0 ? 'fee_reversed' : null);
+    // More time decides before a part payment or a credit: such a letter is taken back, never recorded as posted with a
+    // reason. An invoice with nothing open has no day any more, so its own cause names it.
+    const current = openByDoc.get(item.document_id);
+    const waits = item.taken_back_on !== null
+      || (item.sent_at === null && current !== undefined && principalOf(current) > 0 && agreedLaterThan(agreed, item.document_id, item.due_date));
+    const change = (waits ? 'more_time' : classifyItemChange(ctx, item, openByDoc, asOf))
+      ?? (feeReversed && item.demanded_fee_minor > 0 ? 'fee_reversed' : null)
+      ?? (heldBack.has(item.document_id) ? 'held_back' : null);
     if (change !== null) changes.set(item.document_id, change);
   }
   return changes;
@@ -468,6 +487,73 @@ interface ItemView {
    * `feeMinor` (the fee this letter asked for before the re-freeze).
    */
   reissuedWithoutFee: boolean;
+  /** D344 (US-A16.22): the day this letter was taken back before it left; it counts for no level then. */
+  takenBackOn: string | null;
+}
+
+/**
+ * US-A15.20: the credit marks of a run. A proposed run is worked out now, as of today in the book's own `time.zone`, the
+ * day an issue would check on; an issued one reads what the issue wrote down.
+ */
+function creditsOfRun(ctx: WorkspaceContext, run: RunRow, items: readonly ItemRow[]): DunningCreditMark[] {
+  if (run.status !== 'proposed') return readCreditMarks(ctx, run.id, 'named');
+  if (runNetCreditsOf(ctx, run.id) === 'ignore') return [];
+  return liveCreditMarks(ctx, run, items);
+}
+
+/** The invoices an issue of this proposed run under `skip` would leave out as the book stands (the agent's pin). */
+export function leftOutAtIssue(ctx: WorkspaceContext, runId: string): string[] {
+  const run = readRun(ctx, runId);
+  if (run === undefined || run.status !== 'proposed') return [];
+  const items = ctx.store.db.prepare('SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ?').all(ctx.workspaceId, runId) as ItemRow[];
+  return liveCreditMarks(ctx, run, items).filter((m) => m.covers).flatMap((m) => m.documentIds).sort();
+}
+
+/**
+ * US-A15.34: the lines of a proposed run that an issue now would ask MORE for than proposed (a credit note cancelled, a
+ * payment taken back, a fee booked since), by invoice, with what it would freeze. A line the issue drops, or asks the same
+ * or less for, is not in it.
+ */
+export function risenAtIssue(ctx: WorkspaceContext, runId: string): Map<string, { overdueMinor: number; principalMinor: number }> {
+  const risen = new Map<string, { overdueMinor: number; principalMinor: number }>();
+  const run = readRun(ctx, runId);
+  if (run === undefined || run.status !== 'proposed') return risen;
+  const today = dayInZone(workZone(ctx), ctx.clock.now());
+  const open = listOpenItems(ctx, { asOf: today });
+  if (!open.ok) return risen;
+  const check = issueCheck(ctx, open.items as OpenItem[], today, run.run_date, run.id);
+  const items = ctx.store.db.prepare('SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ?').all(ctx.workspaceId, runId) as ItemRow[];
+  for (const i of items) {
+    const checked = check(i);
+    if ('drop' in checked || askOf(checked.row, 0) <= i.overdue_minor) continue;
+    risen.set(i.document_id, { overdueMinor: askOf(checked.row, 0), principalMinor: principalOf(checked.row) });
+  }
+  return risen;
+}
+
+function liveCreditMarks(ctx: WorkspaceContext, run: RunRow, items: readonly ItemRow[]): DunningCreditMark[] {
+  const today = dayInZone(workZone(ctx), ctx.clock.now());
+  const open = listOpenItems(ctx, { asOf: today });
+  if (!open.ok) return [];
+  const check = issueCheck(ctx, open.items as OpenItem[], today, run.run_date, run.id);
+  return creditMarks(ctx, open.items as OpenItem[], items.flatMap((i) => {
+    const checked = check(i);
+    // A line the issue drops asks for nothing: paid or cancelled since, issued by another run, too soon, or (D344) more time given.
+    return 'drop' in checked ? [] : [{ documentId: i.document_id, debtorId: i.debtor_id, currency: i.currency, minor: askOf(checked.row, i.fee_minor) }];
+  }));
+}
+
+function besideView(ctx: WorkspaceContext, run: RunRow, items: readonly ItemRow[], changed: boolean): Record<string, unknown> {
+  if (run.status === 'sent') return {};
+  if (run.status === 'issued') {
+    if (!changed) return {};
+    // US-A16.22: the run whose own letter waits names it, with what it waits for and the way out.
+    const now = listOpenItems(ctx, { asOf: dayInZone(workZone(ctx), ctx.clock.now()) });
+    return now.ok ? waitingLettersOf(ctx, now.items as OpenItem[], run.id) : {};
+  }
+  const open = listOpenItems(ctx, { asOf: run.run_date });
+  const on = new Set(items.map((i) => i.document_id));
+  return open.ok ? { ...besideTheRun(ctx, open.items as OpenItem[], run.run_date, on) } : {};
 }
 
 /** The full view of one run: its items, grouped per debtor the way the letters group. */
@@ -561,6 +647,7 @@ export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unkn
     interestDays: i.interest_days,
     changeSinceIssue: changes.get(i.document_id) ?? null,
     reissuedWithoutFee: reissued.has(i.id),
+    takenBackOn: i.taken_back_on,
   }));
 
   const snapshots = new Map<string, PartySnapshot | null>();
@@ -579,6 +666,19 @@ export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unkn
     const { ok: _ok, ...why } = refused as unknown as Record<string, unknown>;
     return { snapshot: null, snapshotRefused: why };
   };
+  // D344 (US-A15.33): the text a person added to this letter, issued or not, withheld like every typed word of an erased
+  // customer (`debtors/caseWords.ts`).
+  const words = caseWords(ctx);
+  // A reason typed for the whole run can name any customer on it, also one who was taken out or dropped since.
+  const override = readNetCreditsOverride(ctx, run.id);
+  const runWords = (text: string | null): string | null =>
+    text === null || [...invoicesEverOnRun(ctx, run.id)].some((documentId) => words(documentId, text) === null) ? null : text;
+  const letterFor = (debtorId: string, its: readonly ItemView[]) => {
+    const parties = snapshotFor(debtorId, its);
+    const texts = items.filter((i) => i.debtor_id === debtorId).map((i) => ({ letter_text: words(i.document_id, i.letter_text) }));
+    return { ...parties, letterText: parties.snapshotRefused === undefined ? letterTextOf(texts) : null };
+  };
+  const credits = creditsOfRun(ctx, run, items);
   const debtors = new Map<string, { debtorId: string; debtorName: string | null; items: ItemView[] }>();
   for (const v of views) {
     const group = debtors.get(v.debtorId) ?? { debtorId: v.debtorId, debtorName: v.debtorName, items: [] };
@@ -599,6 +699,13 @@ export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unkn
     issuedAt: run.issued_at,
     sentAt: run.sent_at,
     items: views,
+    ...runEditView(ctx, run.id),
+    // D344: on a proposal, the overdue invoices left out with why, and the letters still waiting to be taken back.
+    ...besideView(ctx, run, items, changes.size > 0),
+    // US-A15.20: a value chosen for this run instead of the setting, with its reason; null when the setting holds.
+    netCreditsOverride: override === null ? null : { ...override, reason: runWords(override.reason) },
+    // US-A15.20: the customers this run left out because what they have with us covers everything it would ask.
+    leftOut: readCreditMarks(ctx, run.id, 'left_out').map((m) => ({ ...m, debtorName: resolveContactRef(ctx, m.debtorId)?.name ?? null })),
     debtors: [...debtors.values()].map((g) => ({
       debtorId: g.debtorId,
       debtorName: g.debtorName,
@@ -613,6 +720,9 @@ export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unkn
         acc[i.currency] = (acc[i.currency] ?? 0) + i.overdueMinor + fee;
         return acc;
       }, {}),
+      // US-A15.20: what this customer has with us, one entry per currency the run asks in, never one per invoice.
+      // An issued run keeps the contact ids it was issued with, on its lines and on its marks, whatever was merged since.
+      credits: credits.filter((m) => m.debtorId === (run.status === 'proposed' ? resolveContactRef(ctx, g.debtorId)?.id ?? g.debtorId : g.debtorId)),
       sent: g.items.every((i) => i.sentAt !== null),
       sendError: g.items.find((i) => i.sendError !== null)?.sendError ?? null,
       // D254 item 5: the day a person posted this letter (it then counts as sent), or null.
@@ -629,13 +739,15 @@ export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unkn
       changedDocumentIds: g.items.filter((i) => i.changeSinceIssue !== null).map((i) => i.documentId),
       // D174: this debtor's unsent letter was re-issued without the reversed fee.
       reissuedWithoutFee: g.items.some((i) => i.reissuedWithoutFee),
+      // D344 (US-A16.22): the day this customer's letter was taken back, or null.
+      takenBackOn: g.items.find((i) => i.takenBackOn !== null)?.takenBackOn ?? null,
       // D174 Q9: the date this debtor's letter carries (the run date unless re-issued under `today`).
       letterDate: letterDateFor(g.debtorId),
       // D233 (US-A15.7): the party blocks frozen at issue ("Stand bei Ausstellung"), or null (a proposal,
       // or a run issued before P2, whose reprint reads today's data and says so).
       // C00 x D233 (integration critic blocker): an erased debtor's frozen blocks are the retained record, read
       // back under S1a's rule only (a person holding `export`); every other caller sees null and the refusal.
-      ...snapshotFor(g.debtorId, g.items),
+      ...letterFor(g.debtorId, g.items),
       // D233 (US-A15.8): the latest pay-by date this letter names (null before P2 or on no window).
       payByDate: g.items.reduce<string | null>((m, i) => (i.payByDate !== null && (m === null || i.payByDate > m) ? i.payByDate : m), null),
     })),

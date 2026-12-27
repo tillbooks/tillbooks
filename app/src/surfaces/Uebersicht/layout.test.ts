@@ -9,11 +9,10 @@ import {
   isFull,
   moveSlot,
   moveSlotTo,
+  resizeSlot,
   seriesWindow,
   tileArrangement,
   toggleSlot,
-  toggleTileWidth,
-  toggleWidth,
   viewLayout,
   withSlots,
   withTileOrder,
@@ -46,16 +45,14 @@ describe('Übersicht cards: one free library (D180)', () => {
     expect(slots.find((s) => s.id === 'expense_bars')).toEqual({ id: 'expense_bars', on: false });
   });
 
-  it('a card can be full width; the width survives a round trip and toggles back to half', () => {
-    const slots = arrangement('bexio', [{ id: 'money_in_out', on: true, w: 'full' }, { id: 'open_tasks', on: true, w: 'wide' }]);
+  it('a full card stays full until it is pulled; a pulled size survives a round trip, and one row is not stored', () => {
+    const slots = arrangement('bexio', [{ id: 'money_in_out', on: true, w: 'full' }, { id: 'open_tasks', on: true, w: 'wide', c: 5, r: 7 }]);
     expect(slots[0]).toEqual({ id: 'money_in_out', on: true, w: 'full' });
+    // A width or a height the corner never gives is as if nobody pulled.
     expect(slots[1]).toEqual({ id: 'open_tasks', on: true });
-    const wide = toggleWidth(slots, 'open_tasks');
-    expect(withSlots(wide).slice(0, 2)).toEqual([
-      { id: 'money_in_out', on: true, w: 'full' },
-      { id: 'open_tasks', on: true, w: 'full' },
-    ]);
-    expect(toggleWidth(wide, 'money_in_out')[0]).toEqual({ id: 'money_in_out', on: true });
+    const pulled = resizeSlot(slots, 'open_tasks', { w: 9, h: 2 });
+    expect(arrangement('bexio', withSlots(pulled))[1]).toEqual({ id: 'open_tasks', on: true, c: 9, r: 2 });
+    expect(resizeSlot(pulled, 'open_tasks', { w: null, h: 1 })[1]).toEqual({ id: 'open_tasks', on: true });
   });
 
   it('a write stores every card, so a later content switch cannot reshuffle an arranged page', () => {
@@ -82,6 +79,16 @@ describe('Übersicht key figures (D180)', () => {
     expect(ids(slots)).not.toContain('stock_value');
     // And a write keeps it stored for the day it becomes available again.
     expect(withTiles(stored, slots)).toContainEqual({ id: 'stock_value', on: true });
+  });
+
+  it('a card this person cannot see here keeps its place in the list for every company (critic, 23.12.2026)', () => {
+    const saved = ['suggestions', 'cash', 'utilisation', 'revenue', 'ar_aging', 'stock_value'].map((id) => ({ id, on: true }));
+    const ids = (seen: string[]) => withTiles(saved, tileArrangement(saved, seen)).map((s) => s.id);
+    expect(ids(['cash', 'revenue', 'ar_aging'])).toEqual(saved.map((s) => s.id));
+    expect(ids(['suggestions', 'revenue'])).toEqual(saved.map((s) => s.id));
+    // Moved here: the one that is not seen stays behind its neighbour.
+    const moved = moveSlotTo(tileArrangement(saved, ['cash', 'revenue', 'ar_aging']), 'ar_aging', 'cash');
+    expect(withTiles(saved, moved).map((s) => s.id)).toEqual(['suggestions', 'ar_aging', 'stock_value', 'cash', 'utilisation', 'revenue']);
   });
 
   it('moves are clamped at both ends, and a drop lands in the target\'s place', () => {
@@ -172,11 +179,13 @@ describe('D201: the suggestions card in the tile zone', () => {
     const [sugg, revenue] = tileArrangement([], ['suggestions', 'revenue']);
     expect(isFull(sugg!)).toBe(true);
     expect(isDouble(sugg!)).toBe(false);
-    const half = toggleTileWidth([sugg!, revenue!], 'suggestions');
-    expect(half[0]).toMatchObject({ id: 'suggestions', w: 'double' });
+    // Pulled to a half it shows what a double one shows; pulled to the whole line it is full again.
+    const half = resizeSlot([sugg!, revenue!], 'suggestions', { w: 6, h: 1 });
     expect(isFull(half[0]!)).toBe(false);
     expect(isDouble(half[0]!)).toBe(true);
-    expect(toggleTileWidth(half, 'suggestions')[0]).toMatchObject({ w: 'full' });
+    expect(isFull(resizeSlot(half, 'suggestions', { w: 12, h: 1 })[0]!)).toBe(true);
+    // A width chosen before the corner (D201) still stands.
+    expect(isDouble(tileArrangement([{ id: 'suggestions', on: true, w: 'double' }], ['suggestions'])[0]!)).toBe(true);
     // `full` is only the suggestions card's: a stored full on a figure is read as its default.
     const figure = tileArrangement([{ id: 'revenue', on: true, w: 'full' }], ['revenue']);
     expect(figure[0]).toEqual({ id: 'revenue', on: true });

@@ -1,0 +1,51 @@
+{
+  "surfaces/SalesOrders/SalesOrders.tsx#OrdersWork:datatable:1": {
+    "what": "positions of one order",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the printed order of one document"
+  },
+  "surfaces/SalesOrders/SalesOrders.tsx#OrdersWork:datatable:2": {
+    "what": "Lieferscheine",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "from the orders read"
+  },
+  "surfaces/SalesOrders/SalesOrders.tsx#OrdersWork:datatable:3": {
+    "what": "Aufträge",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "sales_order_list; `sales_orders.columns` stays the store of the columns; ticks through `pick` (invoicing)"
+  },
+  "surfaces/SalesOrders/SalesOrders.tsx#OrdersWork:rows:1": {
+    "what": "deliveries of one order",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few deliveries with their acts"
+  },
+  "surfaces/SalesOrders/SalesOrders.tsx#OrdersWork:rows:2": {
+    "what": "history of one order",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history: its order is its meaning"
+  },
+  "surfaces/SalesOrders/SalesOrders.tsx#OrdersWork:rows:3": {
+    "what": "the positions being typed",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an editor grid"
+  },
+  "surfaces/SalesOrders/YearEndAccrualDialog.tsx#YearEndAccrualDialog:table:1": {
+    "what": "the accrual to book",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben, whole or not at all"
+  }
+}

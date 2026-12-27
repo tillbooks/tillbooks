@@ -11,17 +11,20 @@
  * The five states (loading, empty, error, list, no-workspace) follow the house discipline; there is no
  * permission gate here because every verb is a read the engine already gates on read_master_data.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, useTStrict, formatMoney } from '../../i18n';
+import { bookThisYear } from '../../lib/bookDay';
+import { DateField } from '../../components/DateField';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { Field } from '../../components/Field';
 import { FilterBar } from '../../components/FilterBar';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { cut, TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { EmptyState, NoWorkspaceState } from '../../components/states';
 import { Status, type StatusKind } from '../../components/Status';
 import { Tabs } from '../../components/Tabs';
@@ -32,6 +35,8 @@ const chf = (rappen: number) => (rappen / 100).toLocaleString('de-CH', { minimum
 
 const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
 
+type Row = Record<string, unknown>;
+
 interface ReportDef {
   id: string;
   verb: string;
@@ -40,7 +45,12 @@ interface ReportDef {
   needsSince?: boolean;
   needsAsOf?: boolean;
   rows: (body: Record<string, unknown>) => Record<string, unknown>[];
-  columns: [string, string][];
+  /** The engine's field, its name, and `off` for one a person turns on in the gear. */
+  columns: readonly (readonly [key: string, label: string, off?: 'off'])[];
+  /** The field that names the row. */
+  name: string;
+  /** Every row there is, for a verb that answers page by page. */
+  total?: (body: Record<string, unknown>) => number;
   totals?: (body: Record<string, unknown>) => { labelKey: string; value: string }[];
 }
 
@@ -49,6 +59,7 @@ const REPORTS: ReportDef[] = [
     id: 'alerts',
     verb: 'inventory_alerts',
     rows: (b) => arr(b.alerts),
+    name: 'title',
     columns: [
       ['severity', 'inventory.alerts.col.severity'],
       ['type', 'inventory.alerts.col.type'],
@@ -68,12 +79,16 @@ const REPORTS: ReportDef[] = [
   {
     id: 'stockPosition',
     verb: 'inventory_stock_position',
-    input: { include_valuation: true },
+    // The verb answers 500 rows unless it is asked for more, 5000 at the most, and says how many there are.
+    input: { include_valuation: true, limit: 5000 },
     rows: (b) => arr(b.rows),
+    name: 'item_name',
+    total: (b) => Number((b.totals as { count?: number } | undefined)?.count ?? 0),
     columns: [
       ['item_name', 'inventory.alerts.col.item'],
       ['item_number', 'inventory.alerts.col.sku'],
       ['location_name', 'inventory.alerts.col.location'],
+      ['uom', 'inventory.alerts.col.unit', 'off'],
       ['qty', 'inventory.alerts.col.qty'],
       ['extended_value_rappen', 'inventory.alerts.col.value'],
     ],
@@ -90,35 +105,49 @@ const REPORTS: ReportDef[] = [
     id: 'lowStock',
     verb: 'inventory_low_stock',
     rows: (b) => arr(b.items),
+    name: 'item_name',
     columns: [
       ['item_name', 'inventory.alerts.col.item'],
       ['current_qty', 'inventory.alerts.col.currentQty'],
       ['reorder_point', 'inventory.alerts.col.reorderPoint'],
       ['shortfall_qty', 'inventory.alerts.col.shortfall'],
       ['estimated_days_of_cover', 'inventory.alerts.col.daysOfCover'],
+      ['item_number', 'inventory.alerts.col.sku', 'off'],
+      ['uom', 'inventory.alerts.col.unit', 'off'],
+      ['simple_avg_daily_usage', 'inventory.alerts.col.avgDaily', 'off'],
+      ['last_movement_at', 'inventory.alerts.col.lastMovement', 'off'],
     ],
   },
   {
     id: 'reorderCandidates',
     verb: 'inventory_reorder_candidates',
     rows: (b) => arr(b.candidates),
+    name: 'item_name',
     columns: [
       ['item_name', 'inventory.alerts.col.item'],
       ['current_qty', 'inventory.alerts.col.currentQty'],
       ['shortfall_qty', 'inventory.alerts.col.shortfall'],
       ['suggested_qty', 'inventory.alerts.col.suggestedQty'],
       ['estimated_days_of_cover', 'inventory.alerts.col.daysOfCover'],
+      ['item_number', 'inventory.alerts.col.sku', 'off'],
+      ['uom', 'inventory.alerts.col.unit', 'off'],
+      ['reorder_point', 'inventory.alerts.col.reorderPoint', 'off'],
     ],
   },
   {
     id: 'slowMovers',
     verb: 'inventory_slow_movers',
     rows: (b) => arr(b.items),
+    name: 'item_name',
     columns: [
       ['item_name', 'inventory.alerts.col.item'],
       ['current_qty', 'inventory.alerts.col.currentQty'],
       ['days_idle', 'inventory.alerts.col.daysIdle'],
       ['extended_value_rappen', 'inventory.alerts.col.value'],
+      ['item_number', 'inventory.alerts.col.sku', 'off'],
+      ['uom', 'inventory.alerts.col.unit', 'off'],
+      ['last_outbound_at', 'inventory.alerts.col.lastOutbound', 'off'],
+      ['last_movement_at', 'inventory.alerts.col.lastMovement', 'off'],
     ],
   },
   {
@@ -126,6 +155,7 @@ const REPORTS: ReportDef[] = [
     verb: 'inventory_anomalies',
     needsSince: true,
     rows: (b) => arr(b.anomalies),
+    name: 'summary',
     columns: [
       ['severity', 'inventory.alerts.col.severity'],
       ['type', 'inventory.alerts.col.type'],
@@ -145,6 +175,7 @@ const REPORTS: ReportDef[] = [
     needsAsOf: true,
     // A single-object report: wrap the top-level body as one row.
     rows: (b) => (typeof b.status === 'string' ? [b] : []),
+    name: 'status',
     columns: [
       ['status', 'inventory.alerts.col.status'],
       ['current_value_rappen', 'inventory.alerts.col.currentValue'],
@@ -157,12 +188,15 @@ const REPORTS: ReportDef[] = [
     id: 'cycleCounts',
     verb: 'inventory_cycle_count_status',
     rows: (b) => arr(b.sessions),
+    name: 'session_id',
     columns: [
       ['session_id', 'inventory.alerts.col.session'],
       ['status', 'inventory.alerts.col.status'],
       ['freeze_at', 'inventory.alerts.col.freezeAt'],
       ['uncounted_count', 'inventory.alerts.col.uncounted'],
       ['overdue', 'inventory.alerts.col.overdue'],
+      ['line_count', 'inventory.alerts.col.lines', 'off'],
+      ['counted_count', 'inventory.alerts.col.counted', 'off'],
     ],
   },
 ];
@@ -175,8 +209,11 @@ const FILTER_DEBOUNCE_MS = 250;
 
 const MONEY_KEY = /(rappen|value)$/i;
 const PCT_KEY = /_pct$/i;
-/** A column that holds a figure: right-aligned with tabular digits via DataTable's `numeric`. */
-const NUMERIC_KEY = /(qty|_rappen$|_value$|_pct$|reorder_point|days|count)/i;
+/** A column that holds a figure. */
+const NUMERIC_KEY = /(qty|_rappen$|_value$|_pct$|reorder_point|days|count|_daily_usage$)/i;
+const DATE_KEY = /_at$/;
+/** Words from a short list: the funnel offers them. */
+const WORD_KEYS: ReadonlySet<string> = new Set(['severity', 'type', 'suggested_action', 'status', 'overdue', 'location_name', 'uom']);
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -190,8 +227,8 @@ export function InventoryAlerts() {
   const [reportId, setReportId] = useState<string>(REPORTS[0].id);
   const [search, setSearch] = useState('');
   const [severityFilter, setSeverityFilter] = useState<string | null>(null);
-  const [asOf, setAsOf] = useState('2026-12-31');
-  const [since, setSince] = useState('2026-01-01');
+  const [asOf, setAsOf] = useState(() => `${bookThisYear()}-12-31`);
+  const [since, setSince] = useState(() => `${bookThisYear()}-01-01`);
   // What the fields show, committed to the query 250ms after the last change (K-16).
   const [asOfDraft, setAsOfDraft] = useState(asOf);
   const [sinceDraft, setSinceDraft] = useState(since);
@@ -209,14 +246,18 @@ export function InventoryAlerts() {
 
   const report = useMemo(() => REPORTS.find((r) => r.id === reportId) ?? REPORTS[0], [reportId]);
 
+  /** Only the newest question may answer: another report may have been chosen meanwhile. */
+  const asked = useRef(0);
   const load = useCallback(async () => {
     if (workspaceId === null) return;
+    const mine = ++asked.current;
     setLoading(true);
     setError(null);
     const input: Record<string, unknown> = { workspaceId, ...(report.input ?? {}) };
     if (report.needsSince === true) input.since = since;
     if (report.needsAsOf === true) input.as_of = asOf;
     const res = await client.call(report.verb, input);
+    if (mine !== asked.current) return;
     setLoading(false);
     if (isErr(res.body)) {
       setError(res.body);
@@ -230,75 +271,100 @@ export function InventoryAlerts() {
     void load();
   }, [load]);
 
-  if (workspaceId === null) return <NoWorkspaceState body={t('inventory.alerts.noWorkspace')} />;
-
-  const rows = body === null ? [] : report.rows(body);
-  const totals = body !== null && report.totals !== undefined ? report.totals(body) : [];
-
   // The alert feed carries machine tokens (severity / type / suggested_action) and a structured
   // payload; the surface localizes those tokens and rebuilds the money-bearing summary at the edge
   // rather than rendering the engine's English prose or raw minor units.
-  const titleLabel = (row: Record<string, unknown>): string => {
-    const type = row.type;
-    if (type === 'lot_near_expiry') {
-      const expired = isRecord(row.payload) && row.payload.expired === true;
-      return tStrict(expired ? 'inventory.alerts.headline.lot_expired' : 'inventory.alerts.type.lot_near_expiry');
-    }
-    return typeof type === 'string' ? tStrict(`inventory.alerts.type.${type}`) : '–';
-  };
+  const cell = useMemo(() => {
+    const titleLabel = (row: Record<string, unknown>): string => {
+      const type = row.type;
+      if (type === 'lot_near_expiry') {
+        const expired = isRecord(row.payload) && row.payload.expired === true;
+        if (isRecord(row.payload) && row.payload.dayUnreadable === true) return tStrict('inventory.alerts.headline.lot_day_unreadable');
+        return tStrict(expired ? 'inventory.alerts.headline.lot_expired' : 'inventory.alerts.type.lot_near_expiry');
+      }
+      return typeof type === 'string' ? tStrict(`inventory.alerts.type.${type}`) : '–';
+    };
 
-  const summaryLabel = (row: Record<string, unknown>): string => {
-    if (row.type === 'valuation_drift') {
-      const drift = isRecord(row.payload) ? row.payload.driftRappen : undefined;
-      if (typeof drift === 'number') return formatMoney(drift, 'CHF');
-    }
-    return typeof row.summary === 'string' ? row.summary : '–';
-  };
+    const summaryLabel = (row: Record<string, unknown>): string => {
+      if (row.type === 'valuation_drift') {
+        const drift = isRecord(row.payload) ? row.payload.driftRappen : undefined;
+        if (typeof drift === 'number') return formatMoney(drift, 'CHF');
+      }
+      return typeof row.summary === 'string' ? row.summary : '–';
+    };
 
-  const cell = (row: Record<string, unknown>, key: string): string => {
-    const v = row[key];
-    if (key === 'severity' && typeof v === 'string') return tStrict(`inventory.alerts.severity.${v}`);
-    if (key === 'type' && typeof v === 'string') return tStrict(`inventory.alerts.type.${v}`);
-    if (key === 'suggested_action' && typeof v === 'string') return tStrict(`inventory.alerts.action.${v}`);
-    if (key === 'title') return titleLabel(row);
-    if (key === 'summary') return summaryLabel(row);
-    if (v === null || v === undefined) return '–';
-    if (typeof v === 'boolean') return v ? t('inventory.alerts.yes') : t('inventory.alerts.no');
-    if (typeof v === 'number' && PCT_KEY.test(key)) return `${v}%`;
-    if (typeof v === 'number' && MONEY_KEY.test(key)) return chf(v);
-    return String(v);
-  };
+    return (row: Record<string, unknown>, key: string): string => {
+      const v = row[key];
+      if (key === 'severity' && typeof v === 'string') return tStrict(`inventory.alerts.severity.${v}`);
+      if (key === 'type' && typeof v === 'string') return tStrict(`inventory.alerts.type.${v}`);
+      if (key === 'suggested_action' && typeof v === 'string') return tStrict(`inventory.alerts.action.${v}`);
+      if (key === 'title') return titleLabel(row);
+      if (key === 'summary') return summaryLabel(row);
+      if (v === null || v === undefined) return '–';
+      if (key === 'status' && typeof v === 'string') return tStrict(`inventory.alerts.status.${v}`);
+      if (typeof v === 'boolean') return v ? t('inventory.alerts.yes') : t('inventory.alerts.no');
+      if (typeof v === 'number' && PCT_KEY.test(key)) return `${v}%`;
+      if (typeof v === 'number' && MONEY_KEY.test(key)) return chf(v);
+      return String(v);
+    };
+  }, [t, tStrict]);
 
-  // The active report's columns, mapped onto DataTable: figures right-align with tabular digits, the
-  // severity value renders as the surface's status chip, everything else is text formatted at the edge.
-  // D187 List A: the search runs over the text each row shows; the severity facet exists only for the
-  // reports that carry a severity.
-  const hasSeverity = report.columns.some(([key]) => key === 'severity');
-  const needle = search.trim().toLocaleLowerCase();
-  const shown = rows.filter(
-    (row) =>
-      (needle === '' || report.columns.some(([key]) => cell(row, key).toLocaleLowerCase().includes(needle))) &&
-      (severityFilter === null || row.severity === severityFilter),
+  const every = useMemo(() => (body === null ? [] : report.rows(body)), [body, report]);
+  const place = useMemo(() => new Map(every.map((row, i) => [row, String(i)])), [every]);
+  const rowKey = useCallback((row: Row) => place.get(row) ?? '', [place]);
+  const totals = body !== null && report.totals !== undefined ? report.totals(body) : [];
+  const total = body === null || report.total === undefined ? every.length : report.total(body);
+
+  // D311: each report is a list of its own, with its own columns, widths and filters. A figure sorts as a figure and a blank last;
+  // a word sorts and filters as it reads.
+  const columns = useMemo(
+    () =>
+      report.columns.map(([key, label, off]): TableColumn<Row> => {
+        const kind: TableColumn<Row>['kind'] = key === 'severity' || key === 'status' ? 'status' : WORD_KEYS.has(key) ? 'category' : DATE_KEY.test(key) ? 'date' : MONEY_KEY.test(key) ? 'amount' : NUMERIC_KEY.test(key) ? 'number' : 'text';
+        return {
+          key,
+          header: t(label),
+          kind,
+          ...(key === report.name ? { name: true } : {}),
+          ...(off === undefined ? {} : { hidden: true }),
+          value: (row) => {
+            const v = row[key];
+            if (kind === 'amount') return typeof v === 'number' ? { minor: v, currency: 'CHF' } : null;
+            if (kind === 'number') return typeof v === 'number' ? v : null;
+            if (kind === 'date') return typeof v === 'string' ? v.slice(0, 10) : null;
+            const words = cell(row, key);
+            return words === '–' ? null : words;
+          },
+          ...(kind === 'date'
+            ? {}
+            : {
+                render: (row: Row) => (key === 'severity' && typeof row[key] === 'string' ? <Status kind={SEVERITY_KIND[String(row[key])] ?? 'neutral'} label={cell(row, key)} /> : cell(row, key)),
+              }),
+        };
+      }),
+    [report, t, cell],
   );
+  // The search runs over what each row shows at first.
+  const needle = search.trim().toLocaleLowerCase();
+  const keep = useCallback(
+    (row: Row) =>
+      (needle === '' || report.columns.some(([key, , off]) => off === undefined && cell(row, key).toLocaleLowerCase().includes(needle))) &&
+      (severityFilter === null || row.severity === severityFilter),
+    [needle, severityFilter, report, cell],
+  );
+  const list = useTableList<Row>({ id: `stock-report-${report.id}`, columns, rows: every, rowKey, loads: cut({ truncated: total > every.length, total }), keep });
+  // The severity's own column filters it; the choice beside the search is for the heads without their filters.
+  const hasSeverity = !list.view.enabled && report.columns.some(([key]) => key === 'severity');
 
-  const columns: DataTableColumn<Record<string, unknown>>[] = report.columns.map(([key, labelKey]) => ({
-    key,
-    header: t(labelKey),
-    numeric: NUMERIC_KEY.test(key),
-    render: (row) =>
-      key === 'severity' && typeof row[key] === 'string' ? (
-        <Status kind={SEVERITY_KIND[String(row[key])] ?? 'neutral'} label={cell(row, key)} />
-      ) : (
-        cell(row, key)
-      ),
-  }));
+  if (workspaceId === null) return <NoWorkspaceState body={t('inventory.alerts.noWorkspace')} />;
 
   return (
     <div className="invalerts">
       <SurfaceHeader
         title={t('inventory.alerts.title')}
         help={<SurfaceHelp surface="InventoryAlerts" />}
-        count={body === null ? undefined : shown.length}
+        {...(body === null ? {} : list.count)}
+        actions={<TableGear />}
       />
 
       {/* The report list is the vertical Tabs (K-11): one view of the surface at a time, the chosen
@@ -309,7 +375,9 @@ export function InventoryAlerts() {
         tabs={REPORTS.map((r) => ({ id: r.id, label: t(`inventory.alerts.report.${r.id}`) }))}
         activeId={reportId}
         onChange={(id) => {
+          if (id === reportId) return; // the open one again: nothing would read it a second time
           setReportId(id);
+          setBody(null);
           setSearch('');
           setSeverityFilter(null);
         }}
@@ -336,12 +404,12 @@ export function InventoryAlerts() {
           >
             {report.needsAsOf === true && (
               <Field label={t('inventory.alerts.asOf')} size="date">
-                <input className="field" type="date" value={asOfDraft} onChange={(e) => setAsOfDraft(e.target.value)} />
+                <DateField value={asOfDraft || null} onChange={(iso) => setAsOfDraft(iso ?? '')} />
               </Field>
             )}
             {report.needsSince === true && (
               <Field label={t('inventory.alerts.since')} size="date">
-                <input className="field" type="date" value={sinceDraft} onChange={(e) => setSinceDraft(e.target.value)} />
+                <DateField value={sinceDraft || null} onChange={(iso) => setSinceDraft(iso ?? '')} />
               </Field>
             )}
           </FilterBar>
@@ -358,9 +426,7 @@ export function InventoryAlerts() {
           )}
 
           <DataTable
-            columns={columns}
-            rows={shown}
-            rowKey={(row) => String(rows.indexOf(row))}
+            list={list}
             caption={t(`inventory.alerts.report.${report.id}`)}
             loading={loading}
             error={error ?? undefined}

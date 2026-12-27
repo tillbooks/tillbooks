@@ -6,14 +6,21 @@
   gap: var(--t-space-1);
 }
 
-/* The monthly total beside the title: quiet label, tabular money. */
+/* The monthly total beside the title: a quiet chip, tabular money. */
 .wiederkehrend__monthly {
-  color: var(--t-text-dim);
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--t-space-0-5);
+  padding: var(--t-space-0-5) var(--t-space-1);
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-soft);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
   white-space: nowrap;
 }
 
 .wiederkehrend__monthlyValue {
-  color: var(--t-text);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
@@ -39,20 +46,7 @@
   color: var(--t-text-dim);
 }
 
-.wiederkehrend__chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--t-space-0-5);
-}
-
-.wiederkehrend__chip[aria-pressed='true'] {
-  background: var(--t-accent-soft);
-}
-
-/* The embedded Serien tab: its actions as a toolbar over the list. */
-.recurring__toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--t-space-0-5);
+/* The Serien tab's own controls stand in the page's head as if they were written there. */
+.wiederkehrend__slot {
+  display: contents;
 }

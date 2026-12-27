@@ -5,7 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { recordPayment, previewPayment, reversePayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
-import { computeVatReturn, configureVat } from '../../dist/core/vat/index.js';
+import { configureVat } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { createCreditNote, createDocument, createMigratedDocument, transitionDocument } from '../../dist/core/sales/index.js';
 import { setDunningConfig, proposeDunningRun, issueDunningRun } from '../../dist/core/dunning/index.js';
 import { setCreditorProfile } from '../../dist/core/setup/index.js';

@@ -20,12 +20,12 @@
 import type { WorkspaceContext } from '../../context.js';
 import { ok, err } from '../../result.js';
 import type { Result } from '../../result.js';
-import { postEntry } from '../../ledger/postEntry.js';
 import { settingDef } from '../../settings/registry.js';
 import { cashSetting } from '../settings.js';
 import { ensureRegister, isRegisterRejection, resolveRegister } from '../registers.js';
 import { baseCurrency, memoWrite, registerBalance } from './registers.js';
 import { withCashRight } from './cashRight.js';
+import { postEvent } from '../../ledger/postingRules/door.js';
 
 const TEXT_MAX = 200;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -89,7 +89,7 @@ export function transferCash(ctx: WorkspaceContext, input: TransferCashInput): R
     if (isRegisterRejection(src)) return src;
     const dst = ensureRegister(ctx, to.implicit ? undefined : to.id);
     if (isRegisterRejection(dst)) return dst;
-    const posted = postEntry(withCashRight(ctx, 'cash.enter'), {
+    const posted = postEvent(withCashRight(ctx, 'cash.enter'), 'cash transferred', {
       date,
       description: text,
       source: 'manual',

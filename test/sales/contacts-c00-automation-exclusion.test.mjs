@@ -95,6 +95,7 @@ test('the denylist covers every irreversible or compliance-sensitive verb it cla
     'delete_draft',
     'delete_item',
     'item_categories_delete',
+    'contact_template_delete',
     'price_lists_delete',
     'price_lists_unset_price',
     'files_delete',

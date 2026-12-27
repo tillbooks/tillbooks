@@ -21,14 +21,15 @@
   padding: 0;
   list-style: none;
   overflow-x: auto;
-  scrollbar-width: thin;
 }
 
 .einkauf-nav-tab {
   display: inline-flex;
   align-items: center;
   height: var(--t-control-h);
-  padding: 0 var(--t-space-2);
+  /* 8px, not 16px: eight area names at 16px each side ran 6px past the strip at 1512px and drew a
+     scrollbar for those 6px (owner-eye scroll probe, 20.12.2026). The pill still clears its word. */
+  padding: 0 var(--t-space-1);
   border: 1px solid transparent;
   border-radius: var(--t-radius-sm);
   color: var(--t-text-dim);
@@ -55,7 +56,6 @@
 }
 
 .einkauf-nav-tab:focus-visible {
-  outline: none;
   border-color: var(--t-focus-border);
   box-shadow: var(--t-focus-ring);
 }

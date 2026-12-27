@@ -96,7 +96,7 @@ const settle = () =>
   });
 
 describe('D208: the suggestions card has no frame; its tools sit in its heading', () => {
-  it('Ausblenden, Grösse ändern and Mehr are square glyphs in the heading (no pill over the card); Ausblenden takes the card off the page', async () => {
+  it('Ausblenden and Mehr are square glyphs in the heading (no pill over the card); Ausblenden takes the card off the page', async () => {
     renderSurface(canned([suggestion(1)]));
     const region = await card();
     expect(region).not.toHaveClass('panel');
@@ -104,7 +104,7 @@ describe('D208: the suggestions card has no frame; its tools sit in its heading'
     expect(tools).not.toBeNull();
     expect(tools.closest('header')).not.toBeNull();
     const names = [...tools.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
-    expect(names).toEqual(['Ausblenden', 'Grösse ändern', 'Mehr zu Vorschläge']);
+    expect(names).toEqual(['Ausblenden', 'Mehr zu Vorschläge']);
     // The item's own floating pill is not drawn over the card.
     expect(region.closest('[data-slot="suggestions"]')?.querySelector(':scope > .uebersicht-item__group > .uebersicht-tools')).toBeNull();
     fireEvent.click(within(tools).getByRole('button', { name: 'Ausblenden' }));

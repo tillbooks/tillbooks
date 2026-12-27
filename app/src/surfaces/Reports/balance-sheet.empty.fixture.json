@@ -121,6 +121,7 @@
   ],
   "aktivenMinor": 0,
   "passivenMinor": 0,
+  "fremdkapitalMinor": 0,
   "noActivity": true,
   "reconciles": true,
   "reconciliation": {

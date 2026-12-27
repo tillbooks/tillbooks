@@ -11,10 +11,8 @@
  * before these books began and are skipped, `ok` with `started:false`. The bound itself, and the
  * Stichtag that moves it, are pinned in the last tests of this file.
  *
- * Also recorded here, on purpose: without an A05 configuration the `vat_period` rule fires
- * `checklist_start` every day and the verb refuses `needs_vat_config`, which the Verlauf keeps as a
- * failed run row per day. That is the design's own truth (option B, §10.8) and the N4 report raises
- * it for the owner; the test pins it so a change is a decision, not a drift.
+ * A book that filed no VAT this year nor the last has nothing to start: an `ok` run with `skipped: 'no_vat_method'`. A
+ * year without a method never hides the last period of the one before.
  */
 
 import test from 'node:test';
@@ -127,7 +125,7 @@ test('the daily tick starts the last ended month once, the run names the rule as
   assert.equal(forged.createdBy, 'studio', 'a rule id the workspace does not carry falls back to the actor');
 });
 
-test('without an A05 configuration the vat_period rule fires daily and the verb refuses needs_vat_config: a failed run row per day, pinned as the design\'s own truth', () => {
+test('without an A05 configuration the vat_period rule has nothing to start: no failed run row a day, and by hand the verb still says needs_vat_config', () => {
   const w = world('noconfig');
   let today = '2026-08-03T03:00:00.000Z';
   w.deps.clock = { now: () => today };
@@ -135,8 +133,9 @@ test('without an A05 configuration the vat_period rule fires daily and the verb 
   const runs = w.deps.store.db.prepare(RUNS).all(w.wid);
   assert.deepEqual(runs.map((r) => [checklistAutostartTemplateOf(r.rule_id), r.status, r.error_code]), [
     ['month_close', 'ok', null],
-    ['vat_period', 'failed', 'needs_vat_config'],
+    ['vat_period', 'ok', null],
   ]);
+  assert.equal(w.call('checklist_start', { templateId: 'vat_period', period: '2026-Q3', idempotencyKey: 'hand' }).error, 'needs_vat_config');
   assert.equal(must(w.call('checklist_list', {}), 'list').runs.length, 1, 'the month started, the MWST-Periode could not');
 });
 
@@ -197,6 +196,12 @@ test('P0.4a: a company created on 30.09 meets no overdue August close on day 0, 
   must(w.call('run_due_automations', { asOf: '2026-11-02T03:00:00.000Z' }), 'tick November');
   assert.deepEqual(must(w.call('checklist_list', { templateId: 'month_close' }), 'months').runs.map((r) => r.periodLabel), ['2026-10']);
 
+  // A rule never restarts what somebody abandoned, even when its key asks for it.
+  const october = must(w.call('checklist_list', { templateId: 'month_close' }), 'months').runs[0];
+  must(w.call('checklist_abandon', { runId: october.runId, idempotencyKey: 'day0-abandon' }), 'abandon');
+  const byRule = must(w.call('checklist_start', { templateId: 'month_close', restart: true, idempotencyKey: `auto:${monthRuleId}:0123456789abcdee` }), 'auto restart');
+  assert.deepEqual([byRule.created, byRule.status], [false, 'abandoned']);
+
   // A HAND start is never bounded: a person naming August asks for it deliberately.
   const byHand = must(w.call('checklist_start', { templateId: 'month_close', period: '2026-08', idempotencyKey: 'hand-aug' }), 'hand August');
   assert.equal(byHand.created, true);
@@ -223,6 +228,21 @@ test('P0.4a: a Stichtag moves the bound: a migrated company still auto-starts th
   assert.equal(q2.booksStartSource, 'migration_cutover');
 });
 
+test('vat.due_from: no rule opens the MWST checklist of a period before that day; the one the day falls in opens, and a hand start is never bounded', () => {
+  const w = worldCreatedOn('duefrom', '2026-04-01T08:00:00.000Z');
+  const set = (value) => must(w.call('settings_set', { key: 'vat.due_from', value, idempotencyKey: `due-${value}` }), value);
+  const tick = () => must(w.call('run_due_automations', { asOf: '2026-10-01T03:00:00.000Z' }), 'tick');
+  const runs = () => must(w.call('checklist_list', { templateId: 'vat_period' }), 'vat').runs.map((r) => r.periodLabel);
+  w.at('2026-10-01T03:00:00.000Z');
+  set('2026-10-01');
+  const auto = must(w.call('checklist_start', { templateId: 'vat_period', idempotencyKey: `auto:${checklistAutostartRuleId(w.wid, 'vat_period')}:00000000000000ab` }), 'auto');
+  assert.deepEqual([auto.created, auto.skipped, auto.period, runs()], [false, 'before_vat_due_from', '2026-Q3', []]);
+  set('2026-09-30');
+  tick();
+  assert.deepEqual(runs(), ['2026-Q3']);
+  assert.equal(must(w.call('checklist_start', { templateId: 'vat_period', period: '2026-Q2', idempotencyKey: 'hand' }), 'hand').created, true);
+});
+
 test('P0.4a: booksStartOf reads an opening-balance Stichtag, prefers the earlier of two, and ignores an abandoned plan', () => {
   const w = worldCreatedOn('opening', '2026-09-30T08:00:00.000Z');
   const ctx = { store: w.deps.store, workspaceId: w.wid, clock: w.deps.clock };
@@ -243,4 +263,19 @@ test('P0.4a: booksStartOf reads an opening-balance Stichtag, prefers the earlier
   assert.deepEqual(chk.booksStartOf(ctx), { date: '2025-12-31', source: 'migration_cutover', inclusive: false });
   w.deps.store.db.prepare("UPDATE migration_plan SET status = 'abandoned' WHERE workspace_id = ? AND cutover_date = '2025-12-31'").run(w.wid);
   assert.deepEqual(chk.booksStartOf(ctx), { date: '2026-01-01', source: 'opening_balance', inclusive: false });
+});
+
+test('the VAT method ended with the year: its last period still starts in the new one, once, and nothing more after that', () => {
+  const w = world('vat-left');
+  const at = (now) => (w.deps.clock = { now: () => now });
+  at('2026-08-01T08:00:00.000Z');
+  must(w.call('vat_configure', { method: 'effektiv', timing: 'soll', registered: true, vatNumber: 'CHE-123.456.788 MWST', idempotencyKey: 'v1' }), 'registered');
+  must(w.call('vat_configure', { method: 'none', timing: 'soll', registered: false, methodChange: { validFrom: '2027-01-01' }, idempotencyKey: 'v2' }), 'left');
+  at('2027-01-05T08:00:00.000Z');
+  must(w.call('run_due_automations', {}), 'the tick');
+  at('2027-01-06T08:00:00.000Z');
+  must(w.call('run_due_automations', {}), 'the next one');
+  const started = w.deps.store.db.prepare("SELECT period_label AS period FROM checklist_run WHERE workspace_id = ? AND template_id = 'vat_period'").all(w.wid);
+  assert.deepEqual(started.map((r) => r.period), ['2026-Q4']);
+  assert.deepEqual(w.deps.store.db.prepare(RUNS).all(w.wid).filter((r) => r.status === 'failed'), []);
 });

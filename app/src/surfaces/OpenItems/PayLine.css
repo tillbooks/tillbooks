@@ -1,0 +1,283 @@
+/*
+ * The payment in an opened row (`open-items-2`): fields, what it does and the one act on ONE line, the label beside its
+ * control. As a form (`open_items.pay_in_row`) the same parts stand below one another, right of the invoices.
+ */
+.oi-pay {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.pay-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.pay-line-field.form-row {
+  flex-direction: row;
+  align-items: center;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.pay-line-field.form-row > label {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.pay-line .field,
+.pay-line .select-trigger {
+  height: 32px;
+}
+
+.pay-line-amount .field {
+  width: 7rem;
+  text-align: right;
+}
+
+/* As wide as the chosen account, up to its cap: a fixed width cut a long name or pushed the button off the line. */
+.pay-line-account .select {
+  max-width: 15rem;
+}
+
+/* The button never leaves the line for a longer word: what is left of the row is its effect's. */
+.pay-line-end {
+  display: flex;
+  flex: 1 1 28rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.pay-line-effect {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 var(--t-space-1);
+  min-width: 13rem;
+  font-size: var(--t-font-md);
+}
+
+.pay-line-effect > span + span::before {
+  content: '· ';
+}
+
+.pay-line-take {
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pay-line-take:hover {
+  text-decoration: underline;
+}
+
+.pay-line-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-left: auto;
+}
+
+/* The next figures are being read: the button waits without blinking. */
+.pay-line .btn[data-reading]:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+
+.pay-line-note {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--t-space-1);
+  margin: 0;
+  font-size: var(--t-font-md);
+}
+
+.oi-off {
+  border: 1px dashed var(--t-border-strong);
+  background: none;
+  color: var(--t-text-dim);
+  cursor: not-allowed;
+}
+
+.oi-tick {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  appearance: none;
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+/* The boxes of the funnel and of «Spalten» (`hf-check`), in the neutral ink: the accent stays with the one act. */
+.oi-tick:checked {
+  border-color: var(--t-text);
+  background: var(--t-text);
+}
+
+.oi-tick:checked::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 2px;
+  width: 5px;
+  height: 9px;
+  border: solid var(--t-bg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.oi-tick:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.oi-tick:focus-visible {
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}
+
+.oi-part.field {
+  width: 6rem;
+  height: 28px;
+  text-align: right;
+}
+
+.oi-credit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin: 0;
+  font-size: var(--t-font-md);
+}
+
+.pay-line-unassigned {
+  font-size: var(--t-font-md);
+  color: var(--t-warn);
+  white-space: nowrap;
+}
+
+@media (min-width: 1000px) {
+  .oi-pay:has(> .pay-line[data-shape='form']) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-items: start;
+  }
+
+  .oi-pay > .pay-line[data-shape='form'] {
+    display: grid;
+    grid-template-columns: max-content max-content;
+    grid-column: 2;
+    grid-row: 1 / span 9;
+    padding-left: var(--t-space-2);
+    border-left: 1px solid var(--t-border);
+  }
+
+  .pay-line[data-shape='form'] .pay-line-field.form-row {
+    display: contents;
+  }
+
+  .pay-line[data-shape='form'] > :is(.pay-line-legs, .pay-line-unassigned, .pay-line-end, .pay-line-note) {
+    grid-column: 1 / -1;
+  }
+
+  .pay-line[data-shape='form'] .pay-line-end {
+    max-width: 21rem;
+  }
+}
+
+/* A 44px field keeps clear of the lines of its row. */
+@media (max-width: 767px) {
+  .oi-part.field {
+    margin-block: var(--t-space-0-5);
+  }
+}
+
+/*
+ * As lines on the list's columns (`open_items.pay_in_row = lines`, the owner's pick of 24.12.2026): the form is no box of
+ * its own, its lines are lines of the opened row.
+ */
+.pay-lines {
+  display: contents;
+}
+
+.pay-lines-name {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.pay-lines-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--t-space-1);
+  margin: 0;
+  font-weight: 400;
+  color: var(--t-text-dim);
+}
+
+.pay-lines-more > span + span::before {
+  content: '· ';
+}
+
+.row-line [data-negative] {
+  color: var(--t-danger);
+}
+
+/* The rate of a payment in another currency: words, then its field; the amount names its currency in the field. */
+.pay-lines-rate-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  white-space: nowrap;
+}
+
+/* A phone: its name above it. */
+.row-lines[data-phone] .pay-lines-rate-field {
+  display: flex;
+}
+
+.pay-lines-rate-field > .field {
+  width: 84px;
+  text-align: right;
+}
+
+.pay-lines-why {
+  width: 100%;
+}
+
+.pay-lines-money {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+
+.pay-lines-money > .field {
+  width: 100%;
+  text-align: right;
+}
+
+.pay-lines-money::before {
+  content: attr(data-currency);
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--t-text-dim);
+  pointer-events: none;
+}

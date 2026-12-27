@@ -118,7 +118,9 @@ import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatDate, formatMoney } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { ErrorBanner, refusalText } from '../../components/states';
+import { farRateOf, type FarRate } from '../Fx/model';
 import {
   OPENING_BALANCE_ACCOUNT_NAME,
   OPENING_BALANCE_ACCOUNT_NUMBER,
@@ -203,11 +205,16 @@ export function OpeningBalanceStep({
    * this component is the only thing on screen that knows the checkbox was ticked.
    */
   const [rateNotStored, setRateNotStored] = useState<Err | null>(null);
+  /** The balance POSTED at a rate far from the last one, and no preview had said so at the click. */
+  const [farAfter, setFarAfter] = useState<FarRate | null>(null);
   /** The engine's answer to "what would this post", or null when there is nothing to preview yet. */
   const [preview, setPreview] = useState<OpeningPreview | null>(null);
   /** The preview's own refusal, shown before the click. It never disables Buchen: see the header. */
   const [previewError, setPreviewError] = useState<Err | null>(null);
   const [previewing, setPreviewing] = useState(false);
+
+  const farSentence = (far: FarRate): string =>
+    t('bank.fxRate.far', { currency: far.baseCurrency, rate: far.rate, last: far.lastRate, date: formatDate(far.lastAsOf) });
 
   const foreign = account.currency !== baseCurrency && baseCurrency !== '';
 
@@ -355,46 +362,53 @@ export function OpeningBalanceStep({
     setPosting(true);
     setError(null);
 
-    // "Kurs merken", offered only after the operator has typed one. Its own key, its own verb, and
-    // its own answer: `recordExchangeRate` asserts `post` and REFUSES a differing rate under the same
-    // date and source (`rate_conflict`), so the response is read rather than discarded. It is not
-    // awaited into the posting's fate: the memo is a convenience and the balance is the act.
+    const typed = foreign && rate.trim() !== '' ? rate.trim() : null;
+    const response = await client.call('set_bank_opening_balance', {
+      workspaceId,
+      bankAccountId: account.id,
+      amountMinor,
+      date,
+      ...(typed !== null ? { fxRate: typed } : {}),
+      idempotencyKey: idempotency.current.key,
+    });
+    if (isErr(response.body)) {
+      setPosting(false);
+      // Every typed value survives: the step stays open exactly as the operator left it. Nothing is remembered.
+      setError(response.body);
+      return;
+    }
+
+    // "Kurs merken", AFTER the balance stood: a rate remembered for a posting that is then refused would be the last rate
+    // the next try is held against, and a slip would look right (SA-S5). Its own key, its own verb, and its own answer:
+    // `recordExchangeRate` REFUSES a differing rate under the same date and source (`rate_conflict`). The balance is posted
+    // whatever it says. At 0 nothing was converted, so there is no rate to remember.
+    let memo: Record<string, unknown> | null = null;
     let rateRefusal: Err | null = null;
-    if (rememberRate && foreign && rate.trim() !== '') {
+    if (rememberRate && typed !== null && amountMinor !== 0) {
       const rateResponse = await client.call('record_exchange_rate', {
         workspaceId,
         baseCurrency: account.currency,
-        rate: rate.trim(),
+        rate: typed,
         asOf: date,
         source: 'manual',
         method: 'daily',
         idempotencyKey: `${idempotency.current.key}-rate`,
       });
       if (isErr(rateResponse.body)) rateRefusal = rateResponse.body;
+      else memo = rateResponse.body;
     }
-
-    const response = await client.call('set_bank_opening_balance', {
-      workspaceId,
-      bankAccountId: account.id,
-      amountMinor,
-      date,
-      ...(foreign && rate.trim() !== '' ? { fxRate: rate.trim() } : {}),
-      idempotencyKey: idempotency.current.key,
-    });
     setPosting(false);
-    if (isErr(response.body)) {
-      // Every typed value survives: the step stays open exactly as the operator left it.
-      setError(response.body);
-      return;
-    }
-    // The balance is posted either way. When the memo was refused the step holds open to report it,
-    // and its only remaining action closes and re-reads, exactly as `onPosted` always did.
-    if (rateRefusal !== null) {
+
+    // The engine may name a far rate only now: Buchen never waits for the preview, which can be pending, lost or refused.
+    const far = preview?.far != null ? null : (farRateOf(response.body) ?? (memo === null ? null : farRateOf(memo)));
+    // Either is a reason to hold the step open, and its only remaining action closes and re-reads, as `onPosted` always did.
+    if (rateRefusal !== null || far !== null) {
       setRateNotStored(rateRefusal);
+      setFarAfter(far);
       return;
     }
     onPosted();
-  }, [client, workspaceId, account.id, account.currency, amountMinor, date, rate, rememberRate, foreign, onPosted]);
+  }, [client, workspaceId, account.id, account.currency, amountMinor, date, rate, rememberRate, foreign, preview, onPosted]);
 
   return (
     <div className="bank-step">
@@ -427,13 +441,7 @@ export function OpeningBalanceStep({
           <label className="field-label-row" htmlFor="bank-opening-date">
             {t('bank.openingBalance.date')}
           </label>
-          <input
-            id="bank-opening-date"
-            className="field bank-input"
-            type="date"
-            value={date}
-            onChange={(event) => setDate(event.target.value)}
-          />
+          <DateField draft id="bank-opening-date" value={date || null} onChange={(iso) => setDate(iso ?? '')} />
         </div>
 
         {foreign && (
@@ -470,7 +478,7 @@ export function OpeningBalanceStep({
             ) : (
               <p className="field-hint">{t('bank.fxRate.typeIt')}</p>
             )}
-            {rate.trim() !== '' && (
+            {rate.trim() !== '' && amountMinor !== 0 && (
               <label className="bank-check" htmlFor="bank-remember-rate">
                 <input
                   id="bank-remember-rate"
@@ -511,6 +519,9 @@ export function OpeningBalanceStep({
               {preview.posts && (
                 <span className="bank-preview-note"> {t('bank.openingBalance.preview.contra')}</span>
               )}
+              {preview.far !== null && farAfter === null && (
+                <p className="field-error">{farSentence(preview.far)}</p>
+              )}
             </>
           ) : (
             <span className="bank-preview-note">{t('bank.openingBalance.preview.pending')}</span>
@@ -548,7 +559,13 @@ export function OpeningBalanceStep({
 
       {rateNotStored !== null && <RateNotStored error={rateNotStored} />}
 
-      {rateNotStored === null ? (
+      {farAfter !== null && (
+        <div className="bank-blocked" role="alert">
+          <p className="bank-blocked-text">{farSentence(farAfter)}</p>
+        </div>
+      )}
+
+      {rateNotStored === null && farAfter === null ? (
         <div className="form-actions">
           <button type="button" className="btn btn--secondary" onClick={onLater}>
             {t('bank.openingBalance.later')}
@@ -719,7 +736,7 @@ function OpeningError({ error }: { error: Err }) {
     return (
       <div className="bank-blocked" role="alert">
         <p className="bank-blocked-text">{t('bank.error.periodLocked.text', { period })}</p>
-        <Link className="btn btn--secondary btn--sm" to="/periods">
+        <Link className="btn btn--secondary btn--sm" to="/abschluss">
           {t('bank.error.periodLocked.action')}
         </Link>
       </div>
@@ -761,6 +778,20 @@ function OpeningError({ error }: { error: Err }) {
     return (
       <p className="field-error" role="alert">
         {t('bank.error.openingBalanceAlreadySet')}
+      </p>
+    );
+  }
+
+  // The linked account has its opening already: from the balance sheet, a migration or another Bankkonto on it.
+  if (error.error === 'account_already_opened') {
+    const opening = Array.isArray(error.openings) ? (error.openings[0] as { date?: unknown } | undefined) : undefined;
+    const account = Array.isArray(error.accounts) ? (error.accounts[0] as { number?: unknown } | undefined) : undefined;
+    return (
+      <p className="field-error" role="alert">
+        {t('bank.error.accountAlreadyOpened', {
+          account: typeof account?.number === 'string' ? account.number : '',
+          date: typeof opening?.date === 'string' ? formatDate(opening.date) : '',
+        })}
       </p>
     );
   }

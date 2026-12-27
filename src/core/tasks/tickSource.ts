@@ -44,6 +44,7 @@ export const taskDueTickSource: TickSource = {
         // the `schedule` payload shape one source over.
         payload: { input: {}, result: { task }, task },
         eventRef: `task.due:${row.id}:${effectiveAt}`,
+        emittedBy: '',
       };
     });
   },

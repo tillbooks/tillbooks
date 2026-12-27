@@ -20,7 +20,7 @@
  * D253 rebuild and the engine refuses them. The level is then raw, shown as a fixed value, and its
  * existing warning and name confirmation are open from the start.
  */
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { useWorkspaceId } from '../../app/workspace';
@@ -28,8 +28,8 @@ import { isErr } from '../../lib/client';
 import { useT } from '../../i18n';
 import { Modal } from '../../components/Modal';
 import { Select } from '../../components/Select';
-import { envErrorMessage } from './errors';
-import { type EnvironmentRow, type Sanitization, isProtected } from './model';
+import { envErrorText } from './errors';
+import { type EnvironmentRow, type Sanitization, envName, isProtected } from './model';
 
 type Scope = 'instance' | 'mandate';
 type Phase = 'snapshot' | 'restore' | 'sanitize' | 'verify';
@@ -69,6 +69,24 @@ export function CopyRefreshDialog({
   const [source, setSource] = useState(sources[0]?.name ?? '');
   const [scope, setScope] = useState<Scope>('instance');
   const [mandate, setMandate] = useState('');
+  // The companies of the book that is open can be named. Another source has books of its own: there the id is typed.
+  const [companies, setCompanies] = useState<readonly { workspaceId: string; name: string }[]>([]);
+  const sourceOpen = useRef(false);
+  sourceOpen.current = environments.find((e) => e.name === source)?.open === true;
+  useEffect(() => {
+    let live = true;
+    void client.call('list_workspaces', { includeArchived: true }).then(({ body }) => {
+      if (!live || isErr(body)) return;
+      setCompanies((body as unknown as { workspaces?: { workspaceId: string; name: string }[] }).workspaces ?? []);
+      // An id typed before the list came would go out unseen behind the list.
+      if (sourceOpen.current) setMandate('');
+    });
+    return () => {
+      live = false;
+    };
+  }, [client]);
+  const listed = companies.length > 0 && sourceOpen.current;
+  const sameName = (name: string) => companies.filter((c) => c.name === name).length > 1;
   // D258: never a hidden level. With the masked levels off the only level is raw, whatever was picked.
   const [picked, setSanitize] = useState<Sanitization>(maskedCopies ? 'pseudonymize' : 'raw');
   const sanitize: Sanitization = maskedCopies ? picked : 'raw';
@@ -82,7 +100,7 @@ export function CopyRefreshDialog({
 
   const targetIsMain = targetEnv !== undefined && isProtected(targetEnv);
   const rawNeedsName = sanitize === 'raw';
-  const rawConfirmed = !rawNeedsName || confirmName.trim() === target;
+  const rawConfirmed = !rawNeedsName || [target, envName(t, target)].includes(confirmName.trim());
   const mandateOk = scope !== 'mandate' || mandate.trim() !== '';
   const canSubmit =
     source !== '' && !targetIsMain && rawConfirmed && mandateOk && !busy && workspaceId !== null && done === null;
@@ -107,8 +125,7 @@ export function CopyRefreshDialog({
     });
     setBusy(false);
     if (isErr(body)) {
-      const { key, params } = envErrorMessage(body);
-      setError(t(key, params));
+      setError(envErrorText(t, body));
       return;
     }
     const ok = body as unknown as { summary?: { workspacesCopied?: number; piiCellsMasked?: number } };
@@ -128,8 +145,8 @@ export function CopyRefreshDialog({
   }
 
   const leadSentence = t('env.copy_dialog.lead', {
-    source: source || t('env.copy_dialog.source.label'),
-    target,
+    source: source === '' ? t('env.copy_dialog.source.label') : envName(t, source),
+    target: envName(t, target),
     sanitizeSentence: t(`env.copy_dialog.sanitizeSentence.${sanitize}`),
   });
 
@@ -157,7 +174,7 @@ export function CopyRefreshDialog({
       }
     >
       <p className="env-dialog-lead">{leadSentence}</p>
-      <p className="env-dialog-oneway">{t('env.copy_dialog.oneWay', { target })}</p>
+      <p className="env-dialog-oneway">{t('env.copy_dialog.oneWay', { target: envName(t, target) })}</p>
 
       {error !== null && (
         <p className="env-dialog-error" role="alert">
@@ -177,8 +194,11 @@ export function CopyRefreshDialog({
             <span className="env-field-label">{t('env.copy_dialog.source.label')}</span>
             <Select
               value={source}
-              onChange={(value) => setSource(value)}
-              options={sources.map((s) => ({ value: s.name, label: s.name }))}
+              onChange={(value) => {
+                setSource(value);
+                setMandate('');
+              }}
+              options={sources.map((s) => ({ value: s.name, label: envName(t, s.name) }))}
               ariaLabel={t('env.copy_dialog.source.label')}
             />
             <span className="env-field-hint">{t('env.copy_dialog.source.hint')}</span>
@@ -186,7 +206,7 @@ export function CopyRefreshDialog({
 
           <div className="env-field">
             <span className="env-field-label">{t('env.copy_dialog.target.label')}</span>
-            <p className="env-target-fixed env-mono">{target}</p>
+            <p className="env-target-fixed env-mono">{envName(t, target)}</p>
           </div>
 
           <fieldset className="env-field">
@@ -199,7 +219,19 @@ export function CopyRefreshDialog({
               <input type="radio" name="scope" checked={scope === 'mandate'} onChange={() => setScope('mandate')} />
               {t('env.copy_dialog.scope.mandate')}
             </label>
-            {scope === 'mandate' && (
+            {scope === 'mandate' && listed && (
+              <div className="env-field">
+                <span className="env-field-label">{t('env.copy_dialog.scope.mandateLabel')}</span>
+                <Select
+                  value={mandate}
+                  onChange={setMandate}
+                  options={companies.map((c) => ({ value: c.workspaceId, label: sameName(c.name) ? `${c.name} (${c.workspaceId})` : c.name }))}
+                  placeholder={t('env.copy_dialog.scope.mandatePlaceholder')}
+                  ariaLabel={t('env.copy_dialog.scope.mandateLabel')}
+                />
+              </div>
+            )}
+            {scope === 'mandate' && !listed && (
               <label className="env-field" htmlFor={mandateId}>
                 <span className="env-field-label">{t('env.copy_dialog.scope.mandateLabel')}</span>
                 <input
@@ -249,7 +281,7 @@ export function CopyRefreshDialog({
                     className="field"
                     value={confirmName}
                     onChange={(e) => setConfirmName(e.target.value)}
-                    placeholder={t('env.copy_dialog.override.confirmNamePlaceholder', { name: target })}
+                    placeholder={t('env.copy_dialog.override.confirmNamePlaceholder', { name: envName(t, target) })}
                     autoComplete="off"
                   />
                 </label>

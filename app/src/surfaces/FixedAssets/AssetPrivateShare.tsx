@@ -15,7 +15,7 @@
  * The postings, standing and reversed, come from `asset_private_share_list` and are read again after every post or
  * reverse, so an older posting is reversed here too.
  */
-import { MonthField } from './MonthField';
+import { MonthField } from '../../components/MonthField';
 import { useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
@@ -28,13 +28,15 @@ import { Segmented } from '../../components/Segmented';
 import { IconButton } from '../../components/IconButton';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Modal } from '../../components/Modal';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { Status } from '../../components/Status';
 import { ErrorBanner } from '../../components/states';
-import { RUN_FREQUENCIES, runPeriod, type RunFrequency } from './AssetDepreciationRuns';
+import { frequenciesOf, periodHolding, quartersOf, runPeriods, useFiscalYearStart, type RunFrequency } from './runPeriod';
 import { bookThisMonth, bookThisMonthNumber, bookThisYear } from '../../lib/bookDay';
+import { Chf } from './Chf';
 
 const money = (rappen: number): string => formatMoney(rappen, 'CHF');
 const newKey = () => crypto.randomUUID();
@@ -103,10 +105,12 @@ interface SessionPost {
 export interface PrivateShareDrawerProps {
   workspaceId: string;
   canPost: boolean;
+  /** Taking a posting back needs the right to cancel bookings as well. */
+  canCancel: boolean;
   onClose: () => void;
 }
 
-export function PrivateShareDrawer({ workspaceId, canPost, onClose }: PrivateShareDrawerProps) {
+export function PrivateShareDrawer({ workspaceId, canPost, canCancel, onClose }: PrivateShareDrawerProps) {
   const t = useT();
   const cal = useCalendarFormat();
   const client = useClient();
@@ -114,7 +118,16 @@ export function PrivateShareDrawer({ workspaceId, canPost, onClose }: PrivateSha
   const [month, setMonth] = useState(bookThisMonth());
   const [year, setYear] = useState(String(bookThisYear()));
   const [quarter, setQuarter] = useState(String(Math.floor((bookThisMonthNumber() - 1) / 3) + 1));
-  const period = runPeriod(frequency, month, year, quarter);
+  // The business year by its own name where that is no calendar year; the year typed stays the one of the quarter.
+  const yearStart = useFiscalYearStart(workspaceId) ?? '01-01';
+  const [businessYear, setBusinessYear] = useState<string | null>(null);
+  const pickYear = frequency === 'year' && yearStart !== '01-01';
+  const pickedYear = businessYear ?? periodHolding('year', bookThisMonth(), yearStart);
+  const quarters = quartersOf(yearStart).map(String);
+  const pickedQuarter = quarters.includes(quarter) ? quarter : (quarters.at(-1) ?? '4');
+  const typedYear = /^\d{4}$/.test(year) ? year : null;
+  const period =
+    frequency === 'month' ? (month === '' ? null : month) : pickYear ? pickedYear : typedYear === null ? null : frequency === 'year' ? typedYear : `${typedYear}-Q${pickedQuarter}`;
 
   const [all, setAll] = useState<PrivateSharePreview | null>(null);
   const [effective, setEffective] = useState<PrivateSharePreview | null>(null);
@@ -257,15 +270,30 @@ export function PrivateShareDrawer({ workspaceId, canPost, onClose }: PrivateSha
   const canBook = canPost && !busy && period !== null && !missingReason && effective !== null && effective.lines.length > 0;
   const byHand = (effective ?? all)?.warnings.includes('private_share_vat_by_hand') === true;
 
-  const postColumns: DataTableColumn<SessionPost>[] = [
-    { key: 'period', header: t('assets.privateShare.col.period'), rowHeader: true, render: (p) => periodLabel(p.period) },
-    { key: 'total', header: t('assets.privateShare.col.gross'), numeric: true, render: (p) => money(p.totalRappen) },
+  const statusOf = (p: SessionPost): string => (p.reversed ? t('assets.privateShare.reversed') : t('assets.privateShare.posted'));
+  const postColumns = useMemo<TableColumn<SessionPost>[]>(
+    () => [
+    // Sorted by the period itself («2026-03», «2026-Q1»), so the months stand in their order and not by their names.
+    {
+      key: 'period',
+      header: t('assets.privateShare.col.period'),
+      name: true,
+      value: (p) => p.period,
+      bucket: (p) => ({ key: p.period, label: periodLabel(p.period), text: periodLabel(p.period), order: p.period }),
+      render: (p) => periodLabel(p.period),
+    },
+    { key: 'total', header: t('assets.privateShare.col.gross'), kind: 'amount', value: (p) => ({ minor: p.totalRappen, currency: 'CHF' }), render: (p) => <Chf minor={p.totalRappen} /> },
     {
       key: 'status',
       header: t('assets.privateShare.col.status'),
-      render: (p) => <Status kind={p.reversed ? 'inactive' : 'success'} label={p.reversed ? t('assets.privateShare.reversed') : t('assets.privateShare.posted')} />,
+      kind: 'status',
+      value: statusOf,
+      render: (p) => <Status kind={p.reversed ? 'inactive' : 'success'} label={statusOf(p)} />,
     },
-  ];
+  ],
+    [t, cal]
+  );
+  const postList = useTableList<SessionPost>({ id: 'asset-private-share', name: t('assets.privateShare.posts'), columns: postColumns, rows: posts, rowKey: (p) => p.id, loads: 'all' });
   const postActions = (p: SessionPost): OverflowMenuItem[] =>
     p.reversed
       ? []
@@ -274,7 +302,7 @@ export function PrivateShareDrawer({ workspaceId, canPost, onClose }: PrivateSha
             key: 'reverse',
             label: t('assets.privateShare.reverse'),
             danger: true,
-            disabled: !canPost,
+            disabled: !canCancel,
             onSelect: () => {
               setReverseError(null);
               setReverseReason('');
@@ -310,7 +338,7 @@ export function PrivateShareDrawer({ workspaceId, canPost, onClose }: PrivateSha
             label={t('assets.depreciationRun.frequency')}
             value={frequency}
             onChange={setFrequency}
-            options={RUN_FREQUENCIES.map((f) => ({ value: f, label: t(`assets.depreciationRun.frequencyOf.${f}`) }))}
+            options={frequenciesOf(yearStart).map((f) => ({ value: f, label: t(`assets.depreciationRun.frequencyOf.${f}`) }))}
           />
           {frequency === 'month' ? (
             <Field label={t('assets.depreciationRun.period')} id="fa-ps-month" size="date">
@@ -318,16 +346,26 @@ export function PrivateShareDrawer({ workspaceId, canPost, onClose }: PrivateSha
             </Field>
           ) : (
             <Field label={t('assets.depreciationRun.year')} id="fa-ps-year" size="code">
-              <input className="field" id="fa-ps-year" type="number" min={1900} max={2999} value={year} onChange={(e) => setYear(e.target.value)} />
+              {pickYear ? (
+                <Select
+                  id="fa-ps-year"
+                  value={pickedYear}
+                  onChange={setBusinessYear}
+                  options={runPeriods('year', bookThisYear(), yearStart).map((p) => ({ value: p, label: p }))}
+                  ariaLabel={t('assets.depreciationRun.year')}
+                />
+              ) : (
+                <input className="field" id="fa-ps-year" type="number" min={1900} max={2999} value={year} onChange={(e) => setYear(e.target.value)} />
+              )}
             </Field>
           )}
           {frequency === 'quarter' && (
             <Field label={t('assets.depreciationRun.quarter')} id="fa-ps-quarter" size="code">
               <Select
                 id="fa-ps-quarter"
-                value={quarter}
+                value={pickedQuarter}
                 onChange={setQuarter}
-                options={['1', '2', '3', '4'].map((q) => ({ value: q, label: `Q${q}` }))}
+                options={quarters.map((q) => ({ value: q, label: `Q${q}` }))}
                 ariaLabel={t('assets.depreciationRun.quarter')}
               />
             </Field>
@@ -411,9 +449,7 @@ export function PrivateShareDrawer({ workspaceId, canPost, onClose }: PrivateSha
           <section aria-label={t('assets.privateShare.posts')}>
             <h4 className="fa-drawer-subtitle">{t('assets.privateShare.posts')}</h4>
             <DataTable
-              columns={postColumns}
-              rows={posts}
-              rowKey={(p) => p.id}
+              list={postList}
               rowActions={postActions}
               rowActionsLabel={(p) => t('assets.privateShare.postActionsFor', { period: periodLabel(p.period) })}
             />
@@ -432,7 +468,7 @@ export function PrivateShareDrawer({ workspaceId, canPost, onClose }: PrivateSha
           <button
             type="button"
             className="btn btn--danger"
-            disabled={!canPost || busy || reverseReason.trim() === ''}
+            disabled={!canCancel || busy || reverseReason.trim() === ''}
             onClick={() => void reverse()}
           >
             {t('assets.privateShare.reverseConfirm')}

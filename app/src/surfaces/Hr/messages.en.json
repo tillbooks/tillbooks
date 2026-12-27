@@ -69,6 +69,7 @@
         "period": "Period"
       },
       "cancelled": "Cancelled",
+      "recorded": "Recorded",
       "half": {
         "full": "Full day",
         "am": "Morning",
@@ -99,7 +100,8 @@
       "load": "The list could not be loaded.",
       "forbidden": "You are not allowed to do that.",
       "permission_denied": "You are not allowed to do that.",
-      "invalid_pct": "Employment % must be a whole number between 1 and 100.",
+      "invalid_pct": "Employment % must be between 1 and 100, with at most two decimals.",
+      "job_share_day_missing": "This company asks for the day a new job share counts from. This page has no field for it yet. In the settings, under «New job share without a day», you can choose «Counts from today».",
       "invalid_dates": "The end date is before the start date.",
       "self_approval": "You cannot approve your own claim.",
       "period_locked": "The period is locked; the reimbursement cannot post.",
@@ -122,9 +124,9 @@
       "unit_line_no_vat": "Kilometres and meal allowances carry no VAT.",
       "own_note_over_limit": "An own note is not enough for this amount; a receipt is needed.",
       "claim_currency_is_base": "A claim stands in the book currency. Enter a foreign receipt as a line in its currency.",
-      "negative_claim": "The claim total is negative.",
+      "negative_claim": "The claim total is negative. Submit the deduction together with own costs of at least that amount, or pay it back.",
       "needs_account": "An account this posting needs is missing from the chart.",
-      "invalid_reference": "A linked record (project, cost centre or receipt) does not fit.",
+      "invalid_reference": "The project, cost centre or receipt does not fit.",
       "setting_off": "This is switched off in the settings.",
       "not_found": "This entry no longer exists.",
       "needs_reason": "Give a reason.",
@@ -209,6 +211,7 @@
       "foreign_vat": "Foreign VAT is no input VAT",
       "over_unit_rate": "Above the category rate",
       "duplicate_amount": "Same amount on the same day",
+      "claimed_by_another": "Also claimed by {person}: same merchant, day and amount",
       "after_exit": "After the person left",
       "salary_not_expense": "Belongs to the payroll",
       "receipt_missing": "A line has no receipt"
@@ -295,6 +298,7 @@
     "search": "Title or person",
     "rowOpen": "Open claim {title}",
     "bulk": {
+      "refused": "{n} of {of} not approved.",
       "label": "Selected claims",
       "count": "{n} selected",
       "approve": "Approve & post",
@@ -366,7 +370,8 @@
       "supplementary": "Supplementary posting (next to the month's standing wage journal)",
       "supplementaryReason": "Reason for the supplementary posting",
       "warnStanding": "A wage journal for {month} already stands. Check whether this posting adds to it or replaces it; reverse a replaced one in the history below.",
-      "postedWithWarning": "Posted. More than one wage journal now stands for {month}."
+      "postedWithWarning": "Posted. More than one wage journal now stands for {month}.",
+      "dateMissing": "Choose the entry date."
     },
     "preview": {
       "account": "Account",
@@ -414,12 +419,41 @@
       "unbalanced": "Debits and credits differ.",
       "period_locked": "The period is locked; the wage journal cannot post.",
       "unknown_account": "A line names an account that is not in the chart.",
-      "missing_columns": "The file is missing account_number, debit_rappen or credit_rappen.",
+      "missing_columns": "The file is missing a column for account, debit or credit.",
       "unsupported_currency": "A wage journal posts in CHF; remove the currency column.",
-      "invalid_amount": "An amount is not an integer Rappen value.",
+      "invalid_amount": "An amount in the file cannot be read.",
       "forbidden": "You are not allowed to do that.",
       "permission_denied": "You are not allowed to do that.",
-      "reason_required": "This posting needs a reason."
+      "reason_required": "This posting needs a reason.",
+      "amountNotFrancs": "Row {line}: «{value}» can be read as more than one amount. Write 6000.00 in the file and upload it again.",
+      "amountNotRappen": "Row {line}: «{value}» is not an amount in Rappen.",
+      "amount_unit_conflict": "The column \"{header}\" says Rappen and was mapped as francs.",
+      "amount_unit_mixed": "The file names amounts in francs and in Rappen.",
+      "otherCurrency": "A wage entry is booked in CHF; the file names «{currency}».",
+      "comma_without_quotes": "This file uses commas between its values. Save it as CSV with semicolons.",
+      "separator_unclear": "The header uses semicolons and tabs. Save the file as CSV with semicolons.",
+      "row_length": "Row {line} has {cells} values, the header {columns}. Every row needs the same number, and a text with a semicolon belongs in quotes. Correct the file and upload it again.",
+      "text_before_column": "Row {line}: Move the column «{header}» to the end of the file or put the texts in quotes, then upload it again.",
+      "not_an_account": "Row {line}: «{value}» is not an account number. Correct or delete the row in the file and upload it again.",
+      "hash_row": "Row {line} begins with #. Delete it or correct it.",
+      "invalid_quotes": "Row {line}: a quote stands inside a value or is not closed.",
+      "duplicate_column": "The column «{header}» appears twice. Rename one of them.",
+      "unknown_column": "This file has no column «{header}».",
+      "missing_account": "Row {line} has no account.",
+      "no_rows": "The file has no rows to book.",
+      "amountNegative": "Row {line}: «{value}» is negative. Put the amount in the other column of the file without the minus and upload it again.",
+      "dash_before_column": "Row {line}: Write 0 instead of the dash under «{header}» in the file and upload it again.",
+      "invalid_date": "Row {line}: «{value}» is not a date. Write 31.12.2026.",
+      "sides": {
+        "none": "Row {line} has no amount. Enter it in the file or delete the row, then upload it again.",
+        "both": "Row {line} has a debit and a credit. Make two rows of it in the file and upload it again.",
+        "negative": "Row {line} has a negative amount. Put it in the other column of the file without the minus and upload it again."
+      },
+      "at": {
+        "unknown_account": "Row {line}: account {accountNumber} is not in the chart of accounts.",
+        "unknown_cost_center": "Row {line}: there is no cost centre «{costCenter}».",
+        "date_mismatch": "Row {line}: {date} is not in the wage month."
+      }
     },
     "runKind": {
       "label": "Payroll run",
@@ -441,8 +475,8 @@
       "saveCta": "Save",
       "col": {
         "account_number": "Account",
-        "debit_rappen": "Debit (Rappen)",
-        "credit_rappen": "Credit (Rappen)",
+        "debit": "Debit",
+        "credit": "Credit",
         "cost_center": "Cost centre",
         "description": "Text",
         "date": "Date",
@@ -454,6 +488,12 @@
         "invalid_input": "The mapping is incomplete.",
         "forbidden": "You may not do this.",
         "permission_denied": "You may not do this."
+      },
+      "unit": "Are these francs or Rappen?",
+      "unitChoose": "Choose",
+      "unitOf": {
+        "francs": "Francs: {amount}",
+        "rappen": "Rappen: {amount}"
       }
     },
     "reports": {
@@ -517,7 +557,15 @@
         "booked": "Booked, payment open",
         "paid": "Paid",
         "reversed": "Reversed",
-        "none": "Nothing booked yet"
+        "none": "Nothing booked yet",
+        "claim": "Claim",
+        "claimOpen": "Claim {amount}",
+        "claimSettled": "Claim settled",
+        "claimOwed": "Company owes {amount}",
+        "claimExcess": "Written off too much: {amount}",
+        "claimApart": "To transfer between accounts: {amount}",
+        "runUnread": "Payments not loaded",
+        "claimUnread": "Claims not loaded"
       },
       "step": {
         "handoff": "1 Hand-off",
@@ -535,7 +583,8 @@
         "lines": "Wage file with {count} lines"
       },
       "book": {
-        "entry": "Entry {entry}"
+        "entry": "Entry {entry}",
+        "open": "View entry"
       },
       "empty": {
         "title": "No wage month booked yet",
@@ -550,6 +599,12 @@
         "paid": "Net wages paid",
         "open": "Months not booked"
       }
+    },
+    "help": {
+      "label": "Help on the wage file",
+      "title": "What a wage file looks like",
+      "body": "CSV with semicolons, amounts in francs, the text column last.",
+      "example": "Konto;Soll;Haben;Text\n5000;6000.00;;Löhne\n1020;;6000.00;Auszahlung"
     }
   },
   "help": {
@@ -580,6 +635,7 @@
     "ibanWarning": "IBAN differs: the recorded one is paid",
     "spesenLeftOpen": "{count} Spesen claims stay open",
     "previewCaption": "Transfers {month}",
+    "nothingWired": "Nothing transferred",
     "runCaption": "Run {month}",
     "offset": "of which advance offset {amount}",
     "runs": "Net-pay runs",
@@ -600,6 +656,7 @@
       "net": "Net wage",
       "split": "Second account",
       "garnish": "Wage garnishment",
+      "kept": "Offset",
       "spesen": "Spesen"
     },
     "status": {
@@ -613,7 +670,77 @@
       "iban_mismatch": "An IBAN in the list differs from the recorded one.",
       "control_total_mismatch": "The list total does not match.",
       "month_already_paid": "A run for this month already stands.",
-      "unknown_employee": "A line names no known person."
+      "unknown_employee": "A line names no known person.",
+      "release_by_creator": "You prepared this run; another person releases it.",
+      "person_only": "Only a person releases a net-pay run.",
+      "release_plan_changed": "The run differs from the one prepared. Prepare it again.",
+      "release_withdrawn": "This run was withdrawn.",
+      "already_released": "This run is already released.",
+      "entry_reversed": "This run is reversed. There is no payment file for it any more.",
+      "payment_reversed": "An expense payment in this file is reversed. The file is not handed out again."
+    },
+    "awaiting": "Waiting for release: {amount}, prepared by {who}",
+    "release": "Release",
+    "withdraw": "Withdraw the run",
+    "claim": {
+      "caption": "Claims",
+      "settle": "Settle",
+      "settleFor": "Settle the claim on {name}",
+      "settled": "Settled",
+      "locked": "Needs the right to post",
+      "title": "{name}, claim {amount}",
+      "how": "How",
+      "col": {
+        "person": "Person",
+        "claimed": "Claim",
+        "open": "Open"
+      },
+      "kind": {
+        "paid_in": "Paid back",
+        "provider_carried": "Taken off a later pay",
+        "written_off": "Write off"
+      },
+      "noEntry": {
+        "paid_in": "No repayment booked yet",
+        "provider_carried": "No deduction booked yet"
+      },
+      "confirm": {
+        "paid_in": "The payment is from {name}",
+        "provider_carried": "The deduction is for {name}"
+      },
+      "reason": "Reason",
+      "advance": "Advance {date}",
+      "openAfter": "Open afterwards",
+      "owed": "Company owes {amount}",
+      "excess": "Written off too much: {amount}",
+      "apart": "Transfer: debit {debit}, credit {credit}, {amount}, reference {reference}",
+      "titleUnread": "{name}, claim",
+      "unread": "The claims could not be loaded.",
+      "notRecorded": "No answer came back. The claim was read again: the settlement is not recorded.",
+      "unknown": "No answer came back. Loading again shows whether the settlement is recorded.",
+      "recordedBefore": "This settlement was already recorded.",
+      "credits": {
+        "loading": "Loading",
+        "failed": "Entries not loaded",
+        "denied": "You have no right to see entries"
+      },
+      "err": {
+        "invalid_input": "Something is missing or not valid.",
+        "invalid_amount": "Enter an amount above 0.00.",
+        "settle_exceeds_open": "The amount is higher than the open claim.",
+        "claim_settled": "This claim is already settled.",
+        "claim_open_changed": "The open claim has changed.",
+        "claim_unknown": "This claim no longer exists. Reload the page.",
+        "entry_not_claim_credit": "This entry does not fit: reversed, already used or from a pay run.",
+        "entry_not_found": "This entry no longer exists.",
+        "wage_journal_not_found": "This wage entry no longer exists.",
+        "claim_payer_unconfirmed": "Confirm the person and give a reason.",
+        "writeoff_reason_required": "Give a reason for the write-off.",
+        "person_only": "Only a person settles a wage claim.",
+        "account_not_found": "An account is missing from the chart.",
+        "period_locked": "The period is locked.",
+        "permission_denied": "You are not allowed to do this."
+      }
     }
   },
   "settle": {

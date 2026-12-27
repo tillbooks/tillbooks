@@ -6,7 +6,7 @@
  * `sales_orders.bulk_bar`, US-D03.33). Copy assertions go through the
  * catalogue. Synthetic data only.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -219,11 +219,42 @@ describe('SalesOrders W4, the margin under its pref and the bulk bar', () => {
     expect(within(outcome).getByText(de.so.error.no_lines)).toBeInTheDocument();
     expect(asked.filter((x) => x.action === 'sales_order_confirm').map((x) => x.input.salesOrderId)).toEqual(['so_1', 'so_2']);
   });
+
+  it('US-D03.41: with the picking list on, ticked orders make one PDF; what is short or left out is said', async () => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const files: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { files.push(this.download); });
+    URL.createObjectURL = vi.fn(() => 'blob:x');
+    URL.revokeObjectURL = vi.fn();
+    let refuse = true;
+    mount(
+      canned({
+        sales_order_list: ok({ salesOrders: [ORDER({ id: 'so_1', number: 'AU-2026-0001' }), ORDER({ id: 'so_2', number: 'AU-2026-0002', status: 'draft' })] }),
+        settings_get: (input) => ok({ setting: { value: input.key === 'sales_orders.picking_list' ? 'on' : null } }),
+        sales_order_picking_list: () => (refuse ? { status: 403, body: { ok: false, error: 'permission_denied' } } : ok({ day: '2026-07-10', places: [], preview: { base64: 'JVBERg==', mime: 'application/pdf' }, missing: [{ salesOrderId: 'so_1', number: 'AU-2026-0001', name: 'Holzregal', qty: 2 }], leftOut: [{ salesOrderId: 'so_2', number: 'AU-2026-0002', reason: 'draft' }] })),
+      }),
+      asked,
+    );
+    await user.click(await screen.findByRole('checkbox', { name: de.so.bulk.selectAll }));
+    expect(screen.queryByRole('button', { name: de.so.bulk.confirm })).toBeNull();
+    await user.click(await screen.findByRole('button', { name: de.so.bulk.pick }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    refuse = false;
+    await user.click(screen.getByRole('button', { name: de.so.bulk.pick }));
+    const outcome = await screen.findByRole('list', { name: de.so.bulk.outcome });
+    expect(within(outcome).getByText('Es fehlt: 2 × Holzregal')).toBeInTheDocument();
+    expect(within(outcome).getByText(de.so.pick.draft)).toBeInTheDocument();
+    expect(files).toEqual(['Rüstliste 2026-07-10.pdf']);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(asked.filter((x) => x.action === 'sales_order_picking_list')[1]?.input).toMatchObject({ salesOrderIds: ['so_1', 'so_2'], format: 'pdf' });
+    click.mockRestore();
+  });
 });
 
 describe('SalesOrders W4, the parcel in the deliver dialog', () => {
   it('parcelInput trims texts, sends the weight in grams and leaves empty fields out', async () => {
-    const { parcelInput } = await import('./DeliverDialog');
+    const { parcelInput } = await import('./ParcelFields');
     expect(parcelInput({ carrier: ' Post ', trackingNumber: '', trackingUrl: '', packages: '2', weightKg: '1,5' })).toEqual({ carrier: 'Post', packages: 2, weightGrams: 1500 });
     expect(parcelInput({ carrier: '', trackingNumber: '', trackingUrl: '', packages: '', weightKg: '' })).toEqual({});
     expect(parcelInput({ carrier: '', trackingNumber: '', trackingUrl: '', packages: '0', weightKg: '' })).toBe('invalid');
@@ -253,6 +284,156 @@ describe('SalesOrders W4, the parcel in the deliver dialog', () => {
     await user.type(within(dialog).getByRole('textbox', { name: de.dn.field.weightKg }), '2');
     await user.click(within(dialog).getByRole('button', { name: de.so.action.deliver }));
     await waitFor(() => expect(asked.find((a) => a.action === 'delivery_note_create')?.input).toMatchObject({ carrier: 'Post', weightGrams: 2000 }));
+  });
+});
+
+describe('SalesOrders US-D03.44, the lot in the deliver dialog', () => {
+  const order = ORDER({ status: 'confirmed' });
+  const line = (id: string, description: string) => ({ id, itemId: `it_${id}`, description, qty: 3000, unitPriceMinor: 5000, taxCode: 'UST81', deliveredQty: 0, invoicedQty: 0, backorderQty: 0, outstandingQty: 3000 });
+  const lot = (lotId: string, lotNumber: string, expiry: string, lineQty: number) => ({ lotId, lotNumber, expiry, serialId: null, serialNumber: null, qty: lineQty / 1000, lineQty });
+  const base = {
+    sales_order_list: ok({ salesOrders: [order] }),
+    sales_order_get: ok({ salesOrder: order, lines: [line('sl_1', 'Rohmilchkäse'), line('sl_2', 'Holzregal')], deliveryNotes: [], invoiceIds: [], invoices: [] }),
+    stock_on_hand: ok({ locations: [{ id: 'loc_1', name: 'Lager Bern', archived: false }] }),
+    delivery_note_create: ok({ deliveryNote: { id: 'dn_9' } }),
+    delivery_note_issue: ok({ deliveryNote: { id: 'dn_9' } }),
+  };
+
+  it('shows the lots at the place filled in with the suggestion, sends one line per lot and leaves the other line as it was', async () => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    mount(
+      canned({
+        ...base,
+        delivery_note_lots: ok({
+          lines: [{ soLineId: 'sl_1', choices: [lot('lot_a', 'L-3', '2026-08-31', 2000), lot('lot_b', 'L-9', '2027-05-31', 5000)], suggested: [{ lotId: 'lot_a', serialId: null, qty: 2000 }, { lotId: 'lot_b', serialId: null, qty: 1000 }] }],
+        }),
+      }),
+      asked,
+    );
+    await user.click(await openRow());
+    await user.click(await screen.findByRole('button', { name: de.so.action.deliver }));
+    const dialog = await screen.findByRole('dialog');
+    const first = await within(dialog).findByRole('spinbutton', { name: `${de.so.field.qty} Rohmilchkäse L-3` });
+    expect(first).toHaveValue(2);
+    expect(within(dialog).getByText('haltbar bis 31.08.2026')).toBeInTheDocument();
+    expect(within(dialog).getByText('2 am Lager')).toBeInTheDocument();
+    const second = within(dialog).getByRole('spinbutton', { name: `${de.so.field.qty} Rohmilchkäse L-9` });
+    await user.clear(first);
+    await user.clear(second);
+    await user.type(second, '3');
+    await user.click(within(dialog).getByRole('button', { name: de.so.action.deliver }));
+    await waitFor(() => expect(asked.find((a) => a.action === 'delivery_note_create')?.input.lines).toEqual([{ soLineId: 'sl_1', qty: 3000, lotId: 'lot_b' }, { soLineId: 'sl_2', qty: 3000 }]));
+  });
+
+  it('two rules ask two reasons, each under its notice, and the issue keeps both', async () => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const short = { soLineId: 'sl_1', daysNeeded: 30, choices: [lot('lot_a', 'L-3', '2024-01-05', 3000)], suggested: [{ lotId: 'lot_a', serialId: null, qty: 3000 }] };
+    mount(canned({ ...base, delivery_note_lots: ok({ lines: [short] }) }, { 'delivery_notes.old_ship_day': 'refuse', 'delivery_notes.ship_day_days': 92 as never, 'delivery_notes.days_left': 'refuse' }), asked);
+    await user.click(await openRow());
+    await user.click(await screen.findByRole('button', { name: de.so.action.deliver }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText(de.dn.field.shippedOn, { selector: 'input' }), '30.12.2023');
+    await user.tab();
+    await user.type(await within(dialog).findByRole('textbox', { name: de.so.deliver.reasonOldDay }), 'Nachtrag');
+    await user.type(await within(dialog).findByRole('textbox', { name: de.so.deliver.reasonShort }), 'Besprochen');
+    await user.click(within(dialog).getByRole('button', { name: de.so.action.deliver }));
+    await waitFor(() =>
+      expect(asked.find((a) => a.action === 'delivery_note_issue')?.input).toMatchObject({ allowOldShipDay: true, allowShortDated: true, overrideReason: 'Nachtrag; Besprochen' }),
+    );
+  });
+
+  it('a serial number is a tick, and a place without any says so', async () => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const serial = (serialId: string, serialNumber: string) => ({ lotId: null, lotNumber: null, expiry: null, serialId, serialNumber, qty: 1, lineQty: 1000 });
+    mount(
+      canned({
+        ...base,
+        delivery_note_lots: ok({
+          lines: [
+            { soLineId: 'sl_1', choices: [serial('se_1', 'KM-01'), serial('se_2', 'KM-02')], suggested: [{ lotId: null, serialId: 'se_1', qty: 1000 }] },
+            { soLineId: 'sl_2', choices: [], suggested: [] },
+          ],
+        }),
+      }),
+      asked,
+    );
+    await user.click(await openRow());
+    await user.click(await screen.findByRole('button', { name: de.so.action.deliver }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('checkbox', { name: 'Rohmilchkäse KM-01' })).toBeChecked();
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Rohmilchkäse KM-02' }));
+    expect(within(dialog).getByText(de.so.deliver.noLots)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: de.so.action.deliver }));
+    await waitFor(() => expect(asked.find((a) => a.action === 'delivery_note_create')?.input.lines).toEqual([{ soLineId: 'sl_1', qty: 1000, serialId: 'se_1' }, { soLineId: 'sl_1', qty: 1000, serialId: 'se_2' }]));
+  });
+});
+
+describe('SalesOrders US-D03.44, serial numbers and a place that cannot be read', () => {
+  const order = ORDER({ status: 'confirmed' });
+  const serial = (id: string, reserved = false) => ({ lotId: null, lotNumber: null, expiry: null, serialId: id, serialNumber: id.toUpperCase(), qty: 1, reserved, lineQty: 4000 });
+  const base = {
+    sales_order_list: ok({ salesOrders: [order] }),
+    sales_order_get: ok({ salesOrder: order, lines: [{ id: 'sl_1', itemId: 'it_1', description: 'Kaffeemaschine', qty: 8000, unitPriceMinor: 5000, taxCode: 'UST81', deliveredQty: 0, invoicedQty: 0, backorderQty: 0, outstandingQty: 8000 }], deliveryNotes: [], invoiceIds: [], invoices: [] }),
+    delivery_note_create: ok({ deliveryNote: { id: 'dn_9' } }),
+    delivery_note_issue: ok({ deliveryNote: { id: 'dn_9' } }),
+  };
+
+  it('a serial number that covers four units of the line is ticked when it is sent, and a tick sends all four', async () => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    mount(
+      canned({
+        ...base,
+        stock_on_hand: ok({ locations: [{ id: 'loc_1', name: 'Lager Bern', archived: false }] }),
+        delivery_note_lots: ok({ lines: [{ soLineId: 'sl_1', choices: [serial('s1'), serial('s2'), serial('s3', true)], suggested: [{ lotId: null, serialId: 's1', qty: 4000 }] }] }),
+      }),
+      asked,
+    );
+    await user.click(await openRow());
+    await user.click(await screen.findByRole('button', { name: de.so.action.deliver }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('checkbox', { name: 'Kaffeemaschine S1' })).toBeChecked();
+    expect(within(dialog).getByText(de.so.deliver.reserved)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Kaffeemaschine S1' }));
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Kaffeemaschine S2' }));
+    await user.click(within(dialog).getByRole('button', { name: de.so.action.deliver }));
+    await waitFor(() => expect(asked.find((a) => a.action === 'delivery_note_create')?.input.lines).toEqual([{ soLineId: 'sl_1', qty: 4000, serialId: 's2' }]));
+  });
+
+  it('lots that could not be read are read again when the engine asks for one, and another place clears the message', async () => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    let reads = 0;
+    mount(
+      canned({
+        ...base,
+        stock_on_hand: ok({ locations: [{ id: 'loc_1', name: 'Lager Bern', archived: false }, { id: 'loc_2', name: 'Lager Thun', archived: false }] }),
+        delivery_note_create: { status: 409, body: { ok: false, error: 'serial_required', position: 1 } },
+        delivery_note_lots: (i) => {
+          if (i.locationId === 'loc_2') return ok({ lines: [] });
+          reads += 1;
+          return reads === 1 ? { status: 409, body: { ok: false, error: 'invalid_reference' } } : ok({ lines: [{ soLineId: 'sl_1', choices: [serial('s1')], suggested: [] }] });
+        },
+      }),
+      asked,
+    );
+    await user.click(await openRow());
+    await user.click(await screen.findByRole('button', { name: de.so.action.deliver }));
+    const dialog = await screen.findByRole('dialog');
+    const place = async (to: string) => {
+      await user.click(within(dialog).getByRole('combobox', { name: new RegExp(de.so.field.location) }));
+      await user.click(await screen.findByRole('option', { name: to }));
+    };
+    await place('Lager Bern');
+    expect(await within(dialog).findByText(de.so.error.invalid_reference)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: de.so.action.deliver }));
+    expect(await within(dialog).findByText(de.so.error.serial_required)).toBeInTheDocument();
+    expect(await within(dialog).findByRole('checkbox', { name: 'Kaffeemaschine S1' })).not.toBeChecked();
+    await place('Lager Thun');
+    await waitFor(() => expect(within(dialog).queryByText(de.so.error.serial_required)).not.toBeInTheDocument());
   });
 });
 
@@ -288,5 +469,95 @@ describe('SalesOrders W4, several Lieferscheine printed at once', () => {
     await user.click(await screen.findByRole('checkbox', { name: 'Lieferschein LS-2026-0002 auswählen' }));
     await user.click(await screen.findByRole('button', { name: de.dn.action.renderMany }));
     await waitFor(() => expect(asked.find((a) => a.action === 'delivery_note_render')?.input.deliveryNoteIds).toEqual(['dn_1', 'dn_2']));
+  });
+});
+
+describe('SalesOrders US-D03.42, another item on the line', () => {
+  const ITEMS = [{ id: 'item_1', name: 'Holzregal', defaultTaxCode: 'UST81' }, { id: 'item_2', name: 'Eichenregal', defaultTaxCode: 'UST81' }];
+  const other = (itemId: string, name: string, free: number | null) => ({ itemId, name, free });
+  const open = async (settings: Record<string, string>) => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    mount(
+      canned({
+        list_items: ok({ items: ITEMS }),
+        item_substitute_list: (input) => (input.itemId === 'item_1' ? ok({ item: other('item_1', 'Holzregal', 0), substitutes: [other('item_2', 'Eichenregal', 12)] }) : ok({ item: other('item_2', 'Eichenregal', 12), substitutes: [] })),
+        sales_order_create: ok({ salesOrder: ORDER({ status: 'draft' }) }),
+      }, settings),
+      asked,
+    );
+    await user.click(await screen.findByRole('button', { name: de.so.action.new }));
+    await user.click(await screen.findByRole('combobox', { name: de.so.field.item }));
+    await user.click(await screen.findByRole('option', { name: 'Holzregal' }));
+    return { user, asked };
+  };
+
+  it('off (default): the line offers nothing and nothing is read', async () => {
+    const { asked } = await open({});
+    expect(screen.queryByRole('button', { name: 'Ersatz für Holzregal' })).toBeNull();
+    expect(asked.some((a) => a.action === 'item_substitute_list')).toBe(false);
+  });
+
+  it('on: names what is free, takes the other item with one click, and offers nothing where there is none', async () => {
+    const { user } = await open({ 'items.substitutes': 'on' });
+    await user.click(await screen.findByRole('button', { name: 'Ersatz für Holzregal' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Eichenregal 12 Stk. frei' }));
+    expect(screen.getByRole('combobox', { name: de.so.field.item })).toHaveTextContent('Eichenregal');
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Ersatz für/ })).toBeNull());
+  });
+});
+
+describe('SalesOrders, the shared table (D311)', () => {
+  const numbers = () => screen.getAllByRole('row').slice(1).map((r) => r.querySelector('th')?.textContent);
+  const funnel = async (user: ReturnType<typeof userEvent.setup>, column: string, word: string) => {
+    await user.click(screen.getByRole('button', { name: `Filter ${column}` }));
+    await user.click(screen.getByRole('checkbox', { name: new RegExp(`^${word}`) }));
+    await user.keyboard('{Escape}');
+  };
+  const two = () => [ORDER({ id: 'so_1', number: 'AU-2026-0001', status: 'draft' }), ORDER({ id: 'so_2', number: 'AU-2026-0002', status: 'confirmed' })];
+
+  it('sorts by a head and filters by the funnel of the status', async () => {
+    const user = userEvent.setup();
+    mount(canned({ sales_order_list: ok({ salesOrders: two() }) }), []);
+    await screen.findByText('AU-2026-0001');
+    await user.click(screen.getByRole('button', { name: /^Nummer/ }));
+    await user.click(screen.getByRole('button', { name: /^Nummer/ }));
+    expect(numbers()).toEqual(['AU-2026-0002', 'AU-2026-0001']);
+    await funnel(user, de.so.field.status, de.so.status.draft);
+    expect(numbers()).toEqual(['AU-2026-0001']);
+  });
+
+  it('a bulk act takes the ticked orders a filter leaves, never a hidden one', async () => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    mount(canned({ sales_order_list: ok({ salesOrders: two() }), sales_order_confirm: ok() }), asked, { 'sales_orders.bulk_bar': 'on' });
+    await user.click(await screen.findByRole('checkbox', { name: de.so.bulk.selectAll }));
+    await funnel(user, de.so.field.status, de.so.status.draft);
+    expect(screen.getByText(/1 ausgewählt, ausgeblendet/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: de.so.bulk.confirm }));
+    await screen.findByRole('list', { name: de.so.bulk.outcome });
+    expect(asked.filter((x) => x.action === 'sales_order_confirm').map((x) => x.input.salesOrderId)).toEqual(['so_1']);
+  });
+
+  it('one print takes only the picked Lieferscheine a filter leaves', async () => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const note = (id: string, number: string) => ({ id, number, status: 'issued', shippedOn: '2026-07-10' });
+    mount(
+      canned({
+        sales_order_list: ok({
+          salesOrders: [ORDER({ deliveryNotes: [note('dn_1', 'LS-2026-0001')] }), ORDER({ id: 'so_2', number: 'AU-2026-0002', deliveryNotes: [note('dn_2', 'LS-2026-0002')] })],
+        }),
+        delivery_note_render: ok({ notes: [] }),
+      }),
+      asked,
+      { 'sales_orders.bulk_bar': 'on' },
+      '/sales-orders?tab=lieferscheine',
+    );
+    await user.click(await screen.findByRole('checkbox', { name: de.dn.selectAll }));
+    await funnel(user, de.dn.field.order, 'AU-2026-0002');
+    expect(numbers()).toEqual(['LS-2026-0002']);
+    await user.click(screen.getByRole('button', { name: de.dn.action.renderMany }));
+    await waitFor(() => expect(asked.find((a) => a.action === 'delivery_note_render')?.input.deliveryNoteIds).toEqual(['dn_2']));
   });
 });

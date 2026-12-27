@@ -421,6 +421,13 @@ function recordChange(
   return changeId;
 }
 
+/** The counterparty a note already has, named by its own key: it keeps the name it was written with, however long the key. */
+function keptCounterparty(existing: NoteRow | undefined, scope: unknown): { scope: NoteScope } | null {
+  const { kind, ref } = (scope ?? {}) as { kind?: unknown; ref?: unknown };
+  if (existing === undefined || kind !== 'counterparty' || existing.scope_kind !== 'counterparty' || typeof ref !== 'string' || ref !== existing.scope_ref) return null;
+  return { scope: { kind: 'counterparty', ref, label: existing.scope_label } };
+}
+
 export interface SetNoteInput {
   id?: unknown;
   text?: unknown;
@@ -444,16 +451,24 @@ export function setNote(ctx: WorkspaceContext, input: SetNoteInput): Result<Note
   }
   const t = checkText(input.text);
   if ('refusal' in t) return t.refusal;
-  const s = resolveScope(ctx, input.scope);
-  if ('refusal' in s) return s.refusal;
   let existing: NoteRow | undefined;
   if (typeof input.id === 'string') {
     existing = loadNote(ctx, input.id);
     if (existing === undefined) return err('not_found', { noteId: input.id });
   }
+  const s = keptCounterparty(existing, input.scope) ?? resolveScope(ctx, input.scope);
+  if ('refusal' in s) return s.refusal;
   const next = { text: t.text, scope: s.scope };
   return ctx.store.rememberIdempotent(ctx.workspaceId, k.key, 'hausbuch_note_set', (): Result<NoteWriteOk> => {
     const now = ctx.clock.now();
+    // The same words about the same thing are one note: the one that stands is the answer. Whoever may not read bank data
+    // is not told that a note about a counterparty is there (security review r2), so theirs is written.
+    if (existing === undefined && (next.scope.kind !== 'counterparty' || ctx.capabilities.assert(BANK_READ_CAPABILITY).ok)) {
+      const there = ctx.store.db
+        .prepare("SELECT * FROM hausbuch_note WHERE workspace_id = ? AND status = 'active' AND scope_kind = ? AND scope_ref IS ? AND text = ? ORDER BY created_at, id LIMIT 1")
+        .get(ctx.workspaceId, next.scope.kind, next.scope.ref, next.text) as NoteRow | undefined;
+      if (there !== undefined) return ok<NoteWriteOk>({ note: viewOf(ctx, there), changed: false, changeId: null });
+    }
     if (existing === undefined) {
       const id = ctx.ids.next('hbn');
       ctx.store.db

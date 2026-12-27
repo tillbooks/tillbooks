@@ -258,7 +258,9 @@ test('list_documents carries the same FX group as get_document, so the LIST can 
     assert.notEqual(row, undefined, `${arm} is missing from the list`);
     // The list row and the single read must not disagree about the same document, or the Studio
     // would show one figure in the list and another on the detail for the same invoice.
-    assertShape(FIXTURE[arm], row, `list_documents(${arm})`);
+    // The list leaves out the texts of the document (A10 US-A10.26, title and reference included); all else is one shape.
+    const { intro: _intro, outro: _outro, title: _title, reference: _reference, ...listedShape } = FIXTURE[arm];
+    assertShape(listedShape, row, `list_documents(${arm})`);
     const single = readDoc(ctx, workspaceId, ids[arm]);
     for (const key of FX_KEYS) {
       assert.equal(row[key], single[key], `${arm}.${key}: the list and the detail disagree`);

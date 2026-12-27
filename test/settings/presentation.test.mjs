@@ -41,7 +41,7 @@ test('the eleven areas are defined once each, in the home order, with a label an
   for (const a of SETTINGS_AREA_DEFS) {
     assert.ok(a.label['de-CH'].length > 0 && a.label.en.length > 0, a.id);
     assert.ok(a.icon.length > 0, a.id);
-    for (const page of a.pages) assert.match(page.route, /^\/[a-z-]+$/, `${a.id}: ${page.id}`);
+    for (const page of a.pages) assert.match(page.route, /^(\/[a-z-]+)+$/, `${a.id}: ${page.id}`);
   }
 });
 

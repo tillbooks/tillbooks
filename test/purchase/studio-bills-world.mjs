@@ -28,6 +28,9 @@ import { computeLineTax } from '../../dist/core/vat/index.js';
 import {
   createVendorBill,
   recordExpense,
+  createVendorCredit,
+  postVendorCredit,
+  setVendorBillHold,
   voidVendorBill,
   listVendorBills,
 } from '../../dist/core/purchase/index.js';
@@ -160,6 +163,32 @@ export function liveBills() {
     assert.ok(words.has(word), `the recording shows no ${word} row, so that word is untested`);
   }
   return { list, vendorId: world.vendor };
+}
+
+/**
+ * «Nach Arbeit»: the same bills with what to do next, plus one due far off, one on hold, a draft whose number is already in
+ * the books, and a supplier's credit.
+ */
+export function liveWork() {
+  const { t, vendor, second } = seedBills();
+  const at = (iso) => t.at(day(iso));
+  const must = (r) => {
+    assert.equal(r.ok, true, JSON.stringify(r));
+    return r;
+  };
+  must(recordExpense(at('2026-07-15'), { ...billInput(t, second, { idempotencyKey: 'fx-later' }), billDate: '2026-07-15', dueDate: '2026-09-15', vendorReference: 'WA-4602' }));
+  const held = must(recordExpense(at('2026-07-01'), { ...billInput(t, second, { idempotencyKey: 'fx-held' }), billDate: '2026-07-01', dueDate: '2026-07-31', vendorReference: 'WA-4588' }));
+  must(setVendorBillHold(at('2026-07-02'), { vendorBillId: held.vendorBillId, hold: true, reason: 'Ware beschädigt', idempotencyKey: 'fx-hold' }));
+  must(createVendorBill(at('2026-07-13'), { ...billInput(t, second, { idempotencyKey: 'fx-twin' }), billDate: '2026-07-13', dueDate: '2026-08-12', vendorReference: 'WA-4602' }));
+  const credit = must(
+    createVendorCredit(at('2026-07-05'), {
+      vendorId: vendor, creditDate: '2026-07-05', amountMinor: 10810, taxCode: 'VST-M', expenseAccountId: t.acc('6500'), vendorReference: 'GS-118', idempotencyKey: 'fx-credit',
+    }),
+  );
+  must(postVendorCredit(at('2026-07-05'), { vendorCreditId: credit.vendorCreditId, idempotencyKey: 'fx-credit-post' }));
+  const list = must(listVendorBills(at(AS_OF), { worklist: true, payWithinDays: 7 }));
+  assert.equal(list.reconciled, true);
+  return list;
 }
 
 /** The mismatch world: one manual entry straight onto 2000, belonging to nothing. */

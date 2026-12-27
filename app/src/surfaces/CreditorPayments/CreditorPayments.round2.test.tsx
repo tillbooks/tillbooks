@@ -257,7 +257,8 @@ describe('kr-pay-remittance: das Zahlungsavis eines Laufs', () => {
     });
     mount(w.transport);
     await userEvent.click(await screen.findByRole('button', { name: /^Lauf vom 20\.08\.2026/ }));
-    await userEvent.click(await screen.findByRole('button', { name: 'Zahlungsavis' }));
+    await userEvent.click(await screen.findByRole('button', { name: /^Mehr zum Lauf vom/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Zahlungsavis' }));
     await waitFor(() => expect(w.of('payment_batch_remittance')).toHaveLength(1));
     expect(w.of('payment_batch_remittance')[0]).toMatchObject({ batchId: 'pb_gen' });
     const list = await screen.findByRole('list', { name: 'Zahlungsavis' });
@@ -270,7 +271,8 @@ describe('kr-pay-remittance: das Zahlungsavis eines Laufs', () => {
     const w = world({ list_payment_batches: () => ok({ batches: [batchOf('pb_d', 'draft', [ITEM])], total: 1 }) });
     mount(w.transport);
     await userEvent.click(await screen.findByRole('button', { name: /^Lauf vom 20\.08\.2026/ }));
-    expect(screen.queryByRole('button', { name: 'Zahlungsavis' })).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('button', { name: /^Mehr zum Lauf vom/ }));
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Lauf verwerfen']);
   });
 });
 
@@ -296,7 +298,7 @@ describe('kr-pay-date-per-bill: ein Ausführungsdatum pro Rechnung', () => {
     const w = world({ settings_get: setting('off') });
     mount(w.transport);
     await user.click(await screen.findByRole('checkbox', { name: /Synthetica AG/ }));
-    await waitFor(() => expect(w.of('settings_get')).toHaveLength(1));
+    await waitFor(() => expect(w.of('settings_get').filter((call) => call.key === 'creditor_payments.date_per_bill')).toHaveLength(1));
     expect(screen.queryByLabelText('Ausführungsdatum für Synthetica AG')).not.toBeInTheDocument();
   });
 });

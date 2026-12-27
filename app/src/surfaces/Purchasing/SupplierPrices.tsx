@@ -13,9 +13,12 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT, formatMoney, formatDate } from '../../i18n';
+import { useT } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { EmptyState } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
+import { SignedAmount } from '../../components/SignedAmount';
 import { Select } from '../../components/Select';
 import { IconButton } from '../../components/IconButton';
 import { downloadCsv } from '../../lib/csv';
@@ -34,6 +37,8 @@ export interface PriceRow {
   validTo?: string | null;
   source?: string;
   rank?: number | null;
+  purchaseUnit?: string | null;
+  purchaseFactor?: number | null;
 }
 
 interface ItemOpt {
@@ -55,6 +60,16 @@ interface PricesProps {
 }
 
 const CURRENCIES = ['CHF', 'EUR', 'USD', 'GBP'];
+
+/** A price in its currency, with the unit it is for: `60.00 / Karton (12)`; without one it is per main unit. */
+function PriceCell({ price }: { price: PriceRow }) {
+  return (
+    <>
+      <SignedAmount minor={price.priceRappen} currency={price.currency} plus={false} spaced />
+      {price.purchaseUnit ? ` / ${price.purchaseUnit} (${price.purchaseFactor ?? 1})` : ''}
+    </>
+  );
+}
 
 export function SupplierPrices(props: PricesProps) {
   const { prices, contacts, items, t, canWrite, itemName, write, loading, search, searchBar } = props;
@@ -83,13 +98,14 @@ export function SupplierPrices(props: PricesProps) {
   }, [loadCurrent, prices]);
 
   const needle = search.trim().toLocaleLowerCase();
-  const matches = (p: PriceRow) =>
-    needle === '' ||
-    (contacts.get(p.supplierContactId) ?? '').toLocaleLowerCase().includes(needle) ||
-    itemName(p.itemId).toLocaleLowerCase().includes(needle) ||
-    (p.supplierSku ?? '').toLocaleLowerCase().includes(needle);
-  const shownPrices = prices.filter(matches);
-  const shownCurrent = current.filter(matches);
+  const matches = useCallback(
+    (p: PriceRow) =>
+      needle === '' ||
+      (contacts.get(p.supplierContactId) ?? '').toLocaleLowerCase().includes(needle) ||
+      itemName(p.itemId).toLocaleLowerCase().includes(needle) ||
+      (p.supplierSku ?? '').toLocaleLowerCase().includes(needle),
+    [needle, contacts, itemName],
+  );
 
   const [supplierId, setSupplierId] = useState('');
   const [itemId, setItemId] = useState('');
@@ -157,26 +173,35 @@ export function SupplierPrices(props: PricesProps) {
     }
   };
 
-  const supplierCol: DataTableColumn<PriceRow> = { key: 'supplier', header: t('po.field.supplier'), render: (p) => contacts.get(p.supplierContactId) ?? p.supplierContactId };
-  const itemCol: DataTableColumn<PriceRow> = { key: 'item', header: t('po.field.item'), render: (p) => itemName(p.itemId) };
-  const skuCol: DataTableColumn<PriceRow> = { key: 'sku', header: t('sup.field.sku'), render: (p) => p.supplierSku ?? '' };
-  const priceCol: DataTableColumn<PriceRow> = { key: 'price', header: t('po.field.price'), numeric: true, render: (p) => formatMoney(p.priceRappen, p.currency) };
-  const extra: DataTableColumn<PriceRow>[] = [
-    ...(breaksOn ? [{ key: 'minQty', header: t('sup.field.minQty'), numeric: true, render: (p: PriceRow) => (p.minQty !== undefined && p.minQty > 1 ? p.minQty : '') }] : []),
-    ...(endsOn ? [{ key: 'validTo', header: t('sup.field.validTo'), render: (p: PriceRow) => (p.validTo ? formatDate(p.validTo) : '') }] : []),
+  const supplierCol: TableColumn<PriceRow> = { key: 'supplier', name: true, header: t('po.field.supplier'), value: (p) => contacts.get(p.supplierContactId) ?? t('states.nameMissing') };
+  const itemCol: TableColumn<PriceRow> = { key: 'item', name: true, header: t('po.field.item'), value: (p) => itemName(p.itemId) };
+  const skuCol: TableColumn<PriceRow> = { key: 'sku', header: t('sup.field.sku'), value: (p) => p.supplierSku };
+  const priceCol: TableColumn<PriceRow> = {
+    key: 'price',
+    header: t('po.field.price'),
+    kind: 'amount',
+    value: (p) => ({ minor: p.priceRappen, currency: p.currency }),
+    render: (p) => <PriceCell price={p} />,
+  };
+  const leadCol: TableColumn<PriceRow> = { key: 'leadTime', header: t('po.field.leadTime'), kind: 'number', value: (p) => p.leadTimeDays };
+  const extra: TableColumn<PriceRow>[] = [
+    ...(breaksOn ? [{ key: 'minQty', header: t('sup.field.minQty'), kind: 'number' as const, value: (p: PriceRow) => (p.minQty !== undefined && p.minQty > 1 ? p.minQty : null) }] : []),
+    ...(endsOn ? [{ key: 'validTo', header: t('sup.field.validTo'), kind: 'date' as const, value: (p: PriceRow) => p.validTo }] : []),
   ];
 
-  const currentColumns: DataTableColumn<PriceRow>[] = [
+  const currentColumns: TableColumn<PriceRow>[] = [
     itemCol,
     supplierCol,
     skuCol,
     priceCol,
-    { key: 'leadTime', header: t('po.field.leadTime'), numeric: true, render: (p) => p.leadTimeDays ?? '' },
+    leadCol,
     ...(canWrite
       ? [
           {
             key: 'rank',
             header: t('sup.field.rank'),
+            // The arrows move a supplier in the item's own order: the column neither sorts nor filters.
+            control: true,
             render: (p: PriceRow) => {
               const order = orderOf.get(p.itemId) ?? [];
               if (order.length < 2) return '';
@@ -193,16 +218,20 @@ export function SupplierPrices(props: PricesProps) {
       : []),
   ];
 
-  const historyColumns: DataTableColumn<PriceRow>[] = [
+  const historyColumns: TableColumn<PriceRow>[] = [
     supplierCol,
     itemCol,
     skuCol,
     priceCol,
     ...extra,
-    { key: 'validFrom', header: t('po.field.validFrom'), render: (p) => formatDate(p.validFrom) },
-    { key: 'leadTime', header: t('po.field.leadTime'), numeric: true, render: (p) => p.leadTimeDays ?? '' },
-    { key: 'source', header: t('sup.field.source'), render: (p) => t(`sup.source.${p.source ?? 'manual'}`) },
+    { key: 'validFrom', header: t('po.field.validFrom'), kind: 'date', value: (p) => p.validFrom },
+    leadCol,
+    { key: 'source', header: t('sup.field.source'), kind: 'category', value: (p) => t(`sup.source.${p.source ?? 'manual'}`) },
   ];
+
+  const today = useTableList<PriceRow>({ id: 'supplier-prices-today', name: t('sup.prices.today'), columns: currentColumns, rows: current, rowKey: (p) => `cur-${p.id}`, loads: 'all', keep: matches });
+  const history = useTableList<PriceRow>({ id: 'supplier-price-history', name: t('sup.prices.history'), columns: historyColumns, rows: prices, rowKey: (p) => p.id, loads: 'all', keep: matches });
+  const noPrices = <EmptyState title={t('po.emptyPrices')} action={emptyAction} />;
 
   return (
     <>
@@ -237,8 +266,8 @@ export function SupplierPrices(props: PricesProps) {
           <input className="field" type="text" aria-label={t('sup.field.sku')} placeholder={t('sup.field.sku')} value={sku} onChange={(e) => setSku(e.target.value)} />
           <input className="field" type="text" inputMode="decimal" aria-label={t('po.field.price')} placeholder="90.00" value={price} onChange={(e) => setPrice(e.target.value)} />
           <Select ariaLabel={t('sup.field.currency')} value={currency} onChange={setCurrency} options={CURRENCIES.map((c) => ({ value: c, label: c }))} />
-          <input className="field" type="date" aria-label={t('po.field.validFrom')} value={validFrom} onChange={(e) => setValidFrom(e.target.value)} />
-          {endsOn && <input className="field" type="date" aria-label={t('sup.field.validTo')} value={validTo} onChange={(e) => setValidTo(e.target.value)} />}
+          <DateField draft ariaLabel={t('po.field.validFrom')} value={validFrom || null} onChange={(iso) => setValidFrom(iso ?? '')} />
+          {endsOn && <DateField draft ariaLabel={t('sup.field.validTo')} value={validTo || null} onChange={(iso) => setValidTo(iso ?? '')} />}
           {breaksOn && <input className="field" type="number" min="1" aria-label={t('sup.field.minQty')} placeholder={t('sup.field.minQty')} value={minQty} onChange={(e) => setMinQty(e.target.value)} />}
           <input className="field" type="number" min="0" aria-label={t('po.field.leadTime')} value={leadTime} onChange={(e) => setLeadTime(e.target.value)} />
           <button type="submit" className="btn btn--secondary">
@@ -251,8 +280,8 @@ export function SupplierPrices(props: PricesProps) {
         <IconButton icon="download" name={t('sup.prices.export')} context={t('po.tab.prices')} onClick={() => void exportCsv()} />
         {canWrite && importOn && <CsvImport verb="supplier_price_import" label={t('sup.prices.import')} onDone={() => void loadCurrent()} />}
       </div>
-      <DataTable columns={currentColumns} rows={shownCurrent} rowKey={(p) => `cur-${p.id}`} caption={t('sup.prices.today')} loading={loading} emptyState={<EmptyState title={t('po.emptyPrices')} action={emptyAction} />} />
-      <DataTable columns={historyColumns} rows={shownPrices} rowKey={(p) => p.id} caption={t('sup.prices.history')} loading={loading} emptyState={<EmptyState title={t('po.emptyPrices')} action={emptyAction} />} />
+      <DataTable list={today} caption={t('sup.prices.today')} loading={loading} emptyState={noPrices} noMatch={today.view.activeCount === 0 ? noPrices : undefined} />
+      <DataTable list={history} caption={t('sup.prices.history')} loading={loading} emptyState={noPrices} noMatch={history.view.activeCount === 0 ? noPrices : undefined} />
     </>
   );
 }

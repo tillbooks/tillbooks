@@ -10,7 +10,10 @@
  *   five letters or more ("Zahlungsfirst"); never from part of a word, so "beleg" never finds "Bewegung";
  * - the synonym table (`topics.ts`) adds the words that mean the same here.
  *
- * Never the descriptions, the keys or the other locale's words.
+ * - a page (Betrieb, Mitglieder und Rollen) is also found by what a person does there: its own keywords
+ *   (`areas.ts`: "Sicherung", "backup"), because its name alone rarely says it.
+ *
+ * Never the descriptions, the keys or, for a setting, the other locale's words.
  */
 import { STOP_WORDS, foldText, oneEditApart, type SettingsIndexEntry } from '../../lib/settings-index';
 import type { SynonymTable } from '../../../../src/core/search/matcher.js';
@@ -52,6 +55,21 @@ export interface MatchOptions {
   placeWords?: (entry: SettingsIndexEntry) => readonly string[];
 }
 
+/** The page's own keyword that answered the search, when its name does not: a hit has to say why it is one. */
+export function pageReason(entry: SettingsIndexEntry, query: string, opts: MatchOptions): string | null {
+  const tokens = searchWords(query);
+  if (entry.kind !== 'page' || tokens.length === 0) return null;
+  const holds = (text: string, typos: boolean, synonyms: SynonymTable | undefined) => tokens.some((token) => tokenIn(token, wordsOf(text), typos, synonyms));
+  if (holds(entry.label, opts.typos, undefined)) return null;
+  // The exact keyword first, then one a typo away, then a synonym: a near miss never names itself over the real word.
+  return (
+    entry.keywords.find((k) => holds(k, false, undefined)) ??
+    entry.keywords.find((k) => holds(k, opts.typos, undefined)) ??
+    entry.keywords.find((k) => holds(k, opts.typos, opts.synonyms)) ??
+    null
+  );
+}
+
 /** The entries whose own words hold every searched word, those matched by their label first. */
 export function matchSettings(index: readonly SettingsIndexEntry[], query: string, opts: MatchOptions): SettingsIndexEntry[] {
   const tokens = searchWords(query);
@@ -60,7 +78,7 @@ export function matchSettings(index: readonly SettingsIndexEntry[], query: strin
   const rest: SettingsIndexEntry[] = [];
   for (const e of index) {
     const label = wordsOf(e.label);
-    const own = [...label, ...wordsOf(e.subgroup), ...e.valueLabels.flatMap(wordsOf), ...(opts.placeWords?.(e) ?? []).flatMap(wordsOf)];
+    const own = [...label, ...wordsOf(e.subgroup), ...e.valueLabels.flatMap(wordsOf), ...(opts.placeWords?.(e) ?? []).flatMap(wordsOf), ...(e.kind === 'page' ? e.keywords.flatMap(wordsOf) : [])];
     if (!tokens.every((t) => tokenIn(t, own, opts.typos, opts.synonyms))) continue;
     if (tokens.every((t) => tokenIn(t, label, opts.typos, opts.synonyms))) byLabel.push(e);
     else rest.push(e);

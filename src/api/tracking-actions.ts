@@ -1,5 +1,5 @@
 /**
- * J01's eighteen lot & serial tracking verbs (10 writes + 8 reads), defined here and spread into
+ * J01's twenty-one lot & serial tracking verbs (12 writes + 9 reads), defined here and spread into
  * `ACTIONS` as ONE line (the `fxActions` / `assetActions` / `inventoryActions` precedent), so several
  * agents appending to the append-only registry at once collide over a line rather than a block.
  *
@@ -15,6 +15,7 @@ import type { Result } from '../core/result.js';
 import {
   itemSetTrackingMode,
   lotCreate,
+  lotMerge,
   lotUpdate,
   lotSetStatus,
   lotArchive,
@@ -31,6 +32,8 @@ import {
   serialSearch,
   inventoryOnHandByLot,
   inventoryAvailableSerials,
+  lotItemDaysGet,
+  lotItemDaysSet,
 } from '../core/inventory/index.js';
 import type { ActionKind } from './actionKind.js';
 
@@ -55,8 +58,26 @@ function as<T>(input: ActionInput): T {
 
 /** The J01 verbs, in append order (item tracking mode, lot, serial, then the two read models). */
 export function trackingActions(h: TrackingActionHelpers): readonly ActionDef[] {
-  const { ctxAction, ctxSchema, STR, BOOL } = h;
+  const { ctxAction, ctxSchema, STR, INT, BOOL } = h;
   const STR_ARRAY = { type: 'array', items: STR } as const;
+
+  /** The master data and the days a lot gained with its record (US-J01.16, US-J01.17). */
+  const LOT_FACTS = {
+    supplierContactId: STR,
+    originCountry: STR,
+    originRegion: STR,
+    shortName: STR,
+    manufacturer: STR,
+    manufacturerLot: STR,
+    containerCount: INT,
+    receiptRemark: STR,
+    dayKind: STR,
+    bestBeforeDate: STR,
+    sellByDate: STR,
+    availableFromDate: STR,
+    retestDate: STR,
+  } as const;
+  const DAYS = { type: 'integer', minimum: 0 } as const;
 
   const LOT_PATCH = {
     type: 'object',
@@ -66,6 +87,7 @@ export function trackingActions(h: TrackingActionHelpers): readonly ActionDef[] 
       manufacturedDate: STR,
       supplierReference: STR,
       notes: STR,
+      ...LOT_FACTS,
     },
   } as const;
 
@@ -85,7 +107,7 @@ export function trackingActions(h: TrackingActionHelpers): readonly ActionDef[] 
     ctxAction(
       'lot_create',
       'write:correctable:internal',
-      'Create a lot (a batch) against a lot-tracked item. number is 1-60 chars, unique per item case-insensitively (lot_number_taken); the item must be lot-tracked (else tracking_not_applicable). Optional expiryDate, manufacturedDate, supplierReference, notes and an initial status (default open). No quantity column: on-hand is always derived from movements.',
+      'Create a lot (a batch) against a lot-tracked item. number is 1-60 chars, unique per item case-insensitively (lot_number_taken); the item must be lot-tracked (else tracking_not_applicable). Optional expiryDate, manufacturedDate, supplierReference, notes and an initial status (default open). No quantity column: on-hand is always derived from movements. expiryDate and manufacturedDate are days of the calendar as YYYY-MM-DD; anything else is refused (invalid_input with the field). Further optional master data: supplierContactId (a contact; one that was merged away is refused contact_merged with survivorId), originCountry (two capital letters, ISO 3166-1), originRegion, shortName, manufacturer, manufacturerLot, containerCount, receiptRemark; further days, checked the same way: bestBeforeDate, sellByDate, availableFromDate, retestDate. dayKind says what expiryDate is: best_before or use_by (default: the setting inventory.lot.day_kind); bestBeforeDate is the second day of a use_by lot and never after expiryDate. With inventory.lot.numbering = counter or day the number may be left out and the next one of the item is taken. With inventory.lot.shelf_life = on the days the call leaves out come from the item (lot_item_days_set), counted from manufacturedDate or the book day; a best-before, sell-by or sell-from day counted this way that would lie after the last day is not filled and named in warnings (lot_day_not_filled with field, day, expiryDate). warnings names lot_min_remaining when the last day leaves fewer days than the item asks for (inventory.lot.min_remaining = warn).',
       ctxSchema(
         {
           itemId: STR,
@@ -95,46 +117,74 @@ export function trackingActions(h: TrackingActionHelpers): readonly ActionDef[] 
           supplierReference: STR,
           notes: STR,
           status: STR,
+          ...LOT_FACTS,
           idempotencyKey: STR,
         },
-        ['itemId', 'number', 'idempotencyKey'],
+        ['itemId', 'idempotencyKey'],
       ),
       (ctx, input) => lotCreate(ctx, as(input)),
     ),
     ctxAction(
       'lot_update',
       'write:reversible:internal',
-      'Edit a lot through a descriptive patch (number if still unique, expiryDate, manufacturedDate, supplierReference, notes). The status is changed via lot_set_status, not here. Only the fields present in patch change.',
-      ctxSchema({ lotId: STR, patch: LOT_PATCH, idempotencyKey: STR }, ['lotId', 'idempotencyKey']),
+      'Edit a lot through a descriptive patch (number if still unique, expiryDate, manufacturedDate, supplierReference, notes). The status is changed via lot_set_status, not here. Only the fields present in patch change. A changed last day is kept with the old one: lot_get answers expiryChanges. seen.expiryDate (optional) is the last day the person looked at: when another day stands there by now, nothing is written and lot_changed answers both days. A day is a day of the calendar as YYYY-MM-DD or null; anything else is refused. The patch also takes supplierContactId, originCountry, originRegion, shortName, manufacturer, manufacturerLot, containerCount, receiptRemark, dayKind (best_before | use_by), bestBeforeDate, sellByDate, availableFromDate and retestDate; null clears one. Every changed field is kept with its old and new value (lot_get fieldChanges). A number that is no text is refused invalid_input. Once a movement names the lot, its number stays under inventory.lot.number_change = before_first_movement (lot_number_fixed) and its originCountry under inventory.lot.origin_change = before_first_movement (lot_origin_fixed).',
+      ctxSchema({ lotId: STR, patch: LOT_PATCH, seen: { type: 'object', properties: { expiryDate: STR } }, idempotencyKey: STR }, ['lotId', 'idempotencyKey']),
       (ctx, input) => lotUpdate(ctx, as(input)),
     ),
     ctxAction(
       'lot_set_status',
       'write:reversible:internal',
-      'Change a lot status: open | held | expired | closed | archived, with an optional reason. Setting closed or archived while the lot still has non-zero derived on-hand is refused with lot_has_balance (quarantine or expire it instead, which keeps the quantity). Never mints a stock movement.',
+      'Change a lot status: open | held | expired | closed | archived. The reason given is kept with the change (who, when, from, to): lot_get answers statusChanges. Setting closed or archived while goods of the lot are here, or booked in or out for a later day, is refused with lot_has_balance (quarantine or expire it instead, which keeps the quantity). Never mints a stock movement.',
       ctxSchema({ lotId: STR, status: STR, reason: STR, idempotencyKey: STR }, ['lotId', 'status', 'idempotencyKey']),
       (ctx, input) => lotSetStatus(ctx, as(input)),
     ),
     ctxAction(
       'lot_archive',
       'write:reversible:internal',
-      'Soft-archive a lot (status archived). Refused with lot_has_balance while its derived on-hand is non-zero. Deletion is never offered; the movements that reference it keep their lot_id.',
-      ctxSchema({ lotId: STR, idempotencyKey: STR }, ['lotId', 'idempotencyKey']),
+      'Soft-archive a lot (status archived). Refused with lot_has_balance while goods of it are here, or booked in or out for a later day. Deletion is never offered; the movements that reference it keep their lot_id. A reason, when given, is kept with the change (lot_get statusChanges).',
+      ctxSchema({ lotId: STR, reason: STR, idempotencyKey: STR }, ['lotId', 'idempotencyKey']),
       (ctx, input) => lotArchive(ctx, as(input)),
+    ),
+    ctxAction(
+      'lot_merge',
+      'write:correctable:books',
+      'Put goods of one lot (fromLotId) into another lot of the same item (toLotId), where they lie: one location or, without locationId, every location; qty takes a part at one location, without it everything there. Needs the setting stock.lot_merge = on (else setting_off); a reason is optional and kept. Writes one pair of movements per location and no journal entry; quantity, value and the order in which cost is used up stay as they are. Refused with lot_merge_not_possible and a reason: serial_numbers (the item has serial numbers), status (the two lots differ in status, or are closed), lasts_longer (the target lot has a later last day or none), day_unreadable (the last day of one of the lots is no day of the calendar: correct it first), written_down (a stated value stands on one of the lots on any day from effectiveDate on). effectiveDate defaults to today and is never before the last movement of the goods. The way back is the same call the other way round: goods that came out of a lot may go back into it, as many as are still there for certain (everything that left the other lot at that place since counts against them). lot_get lists the merges.',
+      ctxSchema(
+        { fromLotId: STR, toLotId: STR, locationId: STR, qty: { type: 'integer', minimum: 1 }, reason: STR, effectiveDate: STR, idempotencyKey: STR },
+        ['fromLotId', 'toLotId', 'idempotencyKey'],
+      ),
+      (ctx, input) => lotMerge(ctx, as(input)),
     ),
     ctxAction(
       'lot_get',
       'read',
-      'Read one lot by id, plus its derived on-hand (the live SUM of movements for the lot).',
+      'Read one lot by id, plus its derived on-hand (the live SUM of movements for the lot), every change of its last day (expiryChanges: from, to, when, who), of its status (statusChanges) and of every other field (fieldChanges; a change of supplierContactId keeps the ids as written and adds fromName and toName, the name of each party today), the goods merged into or out of it (merges), and createdBy (who entered it, or null). Derived, never stored: itemName and unit, places (where its goods lie), blocked (why none of them are free: held, expired, archived, day_unreadable, or null), notFree and available (onHand less notFree less reserved), reserved and orderCount with reservedOrders (order, line, contactName, day, qty and from: named by a person or planned; withheld without read_sales; all 0 while stock.lot_reservation is off), daysLeft to the last day, lifeShare (the part of its life that is left, 0 to 1), nearExpiry (inside stock.expiry_warning_days with goods here), retestDaysLeft, lastReceiptDay, receipts (the posted goods receipts that name it, with order and supplier), supplier (its own, or from its first receipt) and itemDays (the days of its item).',
       ctxSchema({ lotId: STR }, ['lotId']),
       (ctx, input) => lotGet(ctx, as(input)),
     ),
     ctxAction(
       'lot_list',
       'read',
-      'List lots, filterable by itemId, status, an expiryBefore cutoff (FEFO), and a case-insensitive search over number and supplierReference. Archived lots are hidden unless includeArchived or an explicit status is given. Each row carries its derived on-hand. Accepts a savedViewId (G00 saved-view seam).',
-      ctxSchema({ itemId: STR, status: STR, search: STR, expiryBefore: STR, includeArchived: BOOL, savedViewId: STR }),
+      'List lots, filterable by itemId, status, an expiryBefore cutoff (FEFO), and a case-insensitive search over number and supplierReference. Archived lots are hidden unless includeArchived or an explicit status is given. Each row carries its derived on-hand. One call answers at most 500 lots, ordered by number: limit (1 to 500) and offset page through them, total says how many match and nextOffset where the next page starts. expiryBefore is a day as YYYY-MM-DD; a lot whose stored last day is no day is listed with it too, since nothing says when it expires. A savedViewId (G00) fills the filters the call leaves out; an unknown view is refused. A lot whose stored day is no day of the calendar (written before days were checked) says which in invalidDays, and invalidDays: true lists those lots, for a person to correct with lot_update (a stored timestamp that starts with a real day is a good day). sort: expiry puts what runs out first on top (a lot without a last day last); withStock lists only lots with goods here, locationId only lots with goods at that place, supplierContactId the lots of a supplier (their own, or by the receipt that brought them; a supplier is one party with every contact merged into it). Each row also carries itemName, unit, places, blocked, reserved, orderCount, available, daysLeft, lifeShare, nearExpiry, retestDaysLeft, lastReceiptDay and supplier.',
+      ctxSchema({ itemId: STR, status: STR, search: STR, expiryBefore: STR, includeArchived: BOOL, invalidDays: BOOL, sort: STR, withStock: BOOL, supplierContactId: STR, locationId: STR, limit: INT, offset: INT, savedViewId: STR }),
       (ctx, input) => lotList(ctx, as(input)),
+    ),
+    ctxAction(
+      'lot_item_days_set',
+      'write:reversible:internal',
+      'Set the days a new lot of an item starts with: shelfLifeDays, bestBeforeDays, sellByDays, availableFromDays, retestDays, minRemainingDays (whole numbers from 0; null clears one; a field left out stays) and roundToMonthEnd (the last day goes to the end of its month). They fill a new lot only with inventory.lot.shelf_life = on, and minRemainingDays warns only with inventory.lot.min_remaining = warn. No lot that exists is changed. The item must be followed by lot (else item_not_tracked).',
+      ctxSchema(
+        { itemId: STR, shelfLifeDays: DAYS, bestBeforeDays: DAYS, sellByDays: DAYS, availableFromDays: DAYS, retestDays: DAYS, minRemainingDays: DAYS, roundToMonthEnd: BOOL, idempotencyKey: STR },
+        ['itemId', 'idempotencyKey'],
+      ),
+      (ctx, input) => lotItemDaysSet(ctx, as(input)),
+    ),
+    ctxAction(
+      'lot_item_days_get',
+      'read',
+      'Read the days a new lot of an item starts with (lot_item_days_set); every number is null for an item nobody set any for.',
+      ctxSchema({ itemId: STR }, ['itemId']),
+      (ctx, input) => lotItemDaysGet(ctx, as(input)),
     ),
     ctxAction(
       'lot_search',
@@ -167,14 +217,14 @@ export function trackingActions(h: TrackingActionHelpers): readonly ActionDef[] 
     ctxAction(
       'serial_set_status',
       'write:reversible:internal',
-      'Change a serial status: available | reserved | issued | returned | scrapped | archived, with an optional reason. Scrapping an available unit is allowed and removes it from availability. Never mints a stock movement.',
+      'Change a serial status: available | reserved | issued | returned | scrapped | archived, with an optional reason. Scrapping an available unit is allowed and removes it from availability; archived is refused with serial_has_balance while the unit is still here. Never mints a stock movement.',
       ctxSchema({ serialId: STR, status: STR, reason: STR, idempotencyKey: STR }, ['serialId', 'status', 'idempotencyKey']),
       (ctx, input) => serialSetStatus(ctx, as(input)),
     ),
     ctxAction(
       'serial_archive',
       'write:reversible:internal',
-      'Soft-archive a serial (status archived). Refused with serial_has_balance while the unit is still available or reserved (issue, return or scrap it first). Deletion is never offered.',
+      'Soft-archive a serial (status archived). Refused with serial_has_balance while the unit is available or reserved, or still here by its movements (issue it or book it out as scrap first). Deletion is never offered.',
       ctxSchema({ serialId: STR, idempotencyKey: STR }, ['serialId', 'idempotencyKey']),
       (ctx, input) => serialArchive(ctx, as(input)),
     ),

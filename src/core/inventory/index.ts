@@ -65,11 +65,14 @@ export {
   inventoryAvailableSerials,
   TRACKING_MODES,
   LOT_STATUSES,
+  LOT_DAY_KINDS,
   SERIAL_STATUSES,
 } from './tracking.js';
 export type { TrackingMode, LotStatus, SerialStatus, Lot, Serial } from './tracking.js';
 
 export { TRACKING_SCHEMA_SQL } from './trackingSchema.js';
+export { lotItemDaysGet, lotItemDaysSet } from './lotItemDays.js';
+export type { LotItemDays } from './lotItemDays.js';
 
 // J02 the movement ledger: D01's stock_movement becomes the authoritative append-only ledger. This
 // module owns the ONE write path (inventoryMove + the inventoryTransfer pair), the pure balance /
@@ -154,6 +157,8 @@ export {
   inventoryValuationCreate,
   inventoryValuationPost,
   inventoryValuationReverse,
+  inventoryValuationDiscard,
+  VALUATION_RUN_STATUSES,
   inventoryValuationOpening,
   inventoryValuationGet,
   inventoryValuationList,
@@ -172,6 +177,13 @@ export type {
 } from './reconciliation.js';
 
 export { RECONCILIATION_SCHEMA_SQL } from './reconciliationSchema.js';
+
+// The write-down of stock (OR 960c) as acts of their own, and the check of the runs already booked.
+export { inventoryWriteDownSet, inventoryWriteDownRelease, inventoryWriteDownList, inventoryValuationBookedCheck } from './writedown.js';
+export type { WriteDownSetInput, WriteDownReleaseInput, WriteDownListInput, BookedCheckInput } from './writedown.js';
+export { inventoryWriteDownTakeover, inventoryWriteDownTakeoverPreview } from './writedownTakeover.js';
+export type { TakeoverInput, TakeoverPreviewInput, TakeoverLine } from './writedownTakeover.js';
+export { WRITEDOWN_SCHEMA_SQL } from './writedownSchema.js';
 
 // J04 cycle count / stocktake: a scoped stocktake session that freezes a J02 balance-as-of snapshot,
 // accepts counts (blind or open), surfaces variance against thresholds, and commits every non-zero
@@ -285,3 +297,16 @@ export type {
   AlertsInput,
   CycleCountStatusInput,
 } from './agent.js';
+
+// J02 US-J02.7 (row stock-ask): one place asks another for goods.
+export { STOCK_REPEAT_DAY_REF } from './stockRepeatSchema.js';
+export { closeStockRequest, listStockRequests, saveStockRequest, sendStockRequest, STOCK_REQUEST_LINE_REF } from './stockRequests.js';
+export { STOCK_REQUEST_SCHEMA_SQL } from './stockRequestSchema.js';
+
+// J02 US-J02.8 (row stock-rep): a stock movement that repeats.
+export { bookStockRepeat, closeStockRepeat, listStockRepeats, saveStockRepeat, skipStockRepeat } from './stockRepeats.js';
+export { STOCK_REPEAT_SCHEMA_SQL } from './stockRepeatSchema.js';
+
+// J01 US-J01.14: goods of one lot go into another of the same item.
+export { LOT_MERGE_REF, lotMerge } from './lotMerge.js';
+export type { LotMergeInput } from './lotMerge.js';

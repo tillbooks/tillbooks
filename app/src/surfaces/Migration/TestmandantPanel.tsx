@@ -118,6 +118,9 @@ export function TestmandantPanel(props: {
   // panel lands on its empty state, and this says why nothing was deleted.
   const [notice, setNotice] = useState<'unlinkedOnly' | 'alreadyGone' | null>(null);
 
+  // The old system's VAT periods the promotion could not seal (`periodsLeftOpen`): it runs once, so they are named here.
+  const [leftOpen, setLeftOpen] = useState<string[]>([]);
+
   // promote_workspace AND commit_migration, the two the engine requires together; the disabled
   // control names the FIRST one missing so the operator knows exactly which right to request.
   const missingRight = !caps.can(CAP.promoteWorkspace)
@@ -169,6 +172,7 @@ export function TestmandantPanel(props: {
       return;
     }
     setConfirmName('');
+    setLeftOpen(((res.periodsLeftOpen as { period: string }[] | undefined) ?? []).map((p) => p.period));
     await load();
     onChanged();
   }
@@ -235,6 +239,7 @@ export function TestmandantPanel(props: {
     return (
       <section className="testmandant">
         <p className="testmandant-live" role="status">{t('migration.testmandant.wentLive')}</p>
+        {leftOpen.length > 0 && <p className="testmandant-notice" role="status">{t('migration.testmandant.leftOpen', { periods: leftOpen.join(', ') })}</p>}
       </section>
     );
   }

@@ -10,7 +10,6 @@
     "return": {
       "title": "MWST-Abrechnung",
       "subtitle": "{method} · {timing}",
-      "subtitlePending": "Abrechnungsart und Zeitraum werden geladen.",
       "method": {
         "effektiv": "Effektiv",
         "saldo": "Saldo"
@@ -22,6 +21,32 @@
       "payable": "Zu bezahlender Betrag",
       "credit": "Guthaben der steuerpflichtigen Person",
       "markFiled": "Als eingereicht markieren",
+      "markPaid": "Als bezahlt markieren",
+      "markUnpaid": "Doch nicht bezahlt",
+      "markPaidFailed": "Das wurde nicht gespeichert.",
+      "paidAsk": {
+        "group": "{period} bezahlt?",
+        "plain": "Bezahlt?",
+        "yes": "Ja",
+        "older": "Ja, auch {count} ältere Perioden",
+        "olderOne": "Ja, auch {period}",
+        "olderQuarters": "Ja, auch {count} ältere Quartale",
+        "range": "{from} bis {to}",
+        "saidPaid": "{period} als bezahlt markiert",
+        "countQuarters": "{count} Quartale",
+        "count": "{count} Perioden",
+        "saidBack": "{period} nicht mehr als bezahlt markiert"
+      },
+      "paidMark": {
+        "word": "als bezahlt markiert",
+        "on": "Markiert am {date} durch {who}. TILL prüft die Zahlung nicht.",
+        "onWith": "Markiert am {date} durch {who}, damals {amount}. TILL prüft die Zahlung nicht.",
+        "partly": "teils als bezahlt markiert",
+        "other": "{period}: markiert am {date} durch {who}.",
+        "otherWith": "{period}: markiert am {date} durch {who}, damals {amount}.",
+        "rest": "Offen bleibt {amount}.",
+        "unchecked": "TILL prüft die Zahlung nicht."
+      },
       "markFiledPending": "Wird gesperrt …",
       "markFiledFailed": "Die Periode konnte nicht gesperrt werden. Es wurde nichts verändert.",
       "cancel": "Abbrechen",
@@ -35,17 +60,22 @@
       "period": {
         "open": "offen",
         "ready": "bereit",
-        "filed": "eingereicht"
+        "filed": "eingereicht",
+        "hint": {
+          "open": "Die Periode läuft bis {date}",
+          "ready": "Die Periode ist vorbei und kann eingereicht werden"
+        }
       },
       "periods": {
+        "none": "Noch keine Abrechnungsperioden",
         "empty": "Für diesen Arbeitsbereich sind noch keine Abrechnungsperioden definiert.",
         "emptyHint": "Abrechnungsart und Steuerperiode legst du in den MWST-Einstellungen fest."
       },
       "col": {
-        "ziffer": "Ziff.",
+        "ziffer": "Ziffer",
         "label": "Bezeichnung",
-        "turnover": "Umsatz CHF",
-        "tax": "Steuer CHF",
+        "turnover": "Umsatz {currency}",
+        "tax": "Steuer {currency}",
         "bookings": "Buchungen"
       },
       "section": {
@@ -65,7 +95,6 @@
       "drillCapped": "{shown} von {count} Buchungen. Die restlichen findest du im Journal.",
       "empty": "Keine steuerbare Tätigkeit in diesem Zeitraum.",
       "emptyHint": "Die Abrechnung wird trotzdem erwartet. Du reichst sie als Nullmeldung ein.",
-      "emptyCta": "Journal öffnen",
       "export": {
         "action": "eCH-0217-Datei exportieren",
         "working": "Datei wird erstellt …",
@@ -74,7 +103,8 @@
           "rateSplit": "Mehrere Steuersätze auf einer Ziffer",
           "byHand": "Dieser Zeitraum lässt sich nicht als Datei abbilden",
           "recompute": "Die Abrechnung liess sich nicht mehr berechnen",
-          "failed": "Die Datei konnte nicht erstellt werden"
+          "failed": "Die Datei konnte nicht erstellt werden",
+          "box280": "Angaben zu Ziffer 280 sind zu lang"
         },
         "uid": "Jede eCH-0217-Deklaration nennt die UID der Firma. Im Firmenprofil steht keine oder keine im Format CHE-###.###.###, darum lässt sich die Datei nicht erstellen.",
         "uidCta": "Firmenprofil öffnen",
@@ -91,20 +121,12 @@
         "reloadCta": "Abrechnung neu laden",
         "failed": "Es wurde nichts verändert und keine Datei geschrieben.",
         "retryCta": "Erneut exportieren",
-        "crossCheckTitle": "Die ESTV wird eine andere Steuer errechnen",
-        "crossCheck": "Die Datei nennt pro Satz nur Satz und Umsatz, keinen Steuerbetrag. Daraus errechnet die ESTV {recomputed}. Deine Buchungen ergeben {booked}, also eine Differenz von {difference}.",
-        "crossCheckCause": "Meist stammt das aus Fremdwährungsbelegen, wo einmal pro Beleg gerundet wird. Die Datei ist gültig, und du weisst die Differenz jetzt hier statt erst bei der ESTV."
+        "box280": "In der ESTV-Datei ist dafür zusammen Platz für 50 Zeichen. Entferne einen Betrag und trage ihn mit einem kürzeren Text nochmals ein. Ist die Periode als eingereicht markiert, lassen sich die Beträge hier nicht mehr ändern: Trage die Zahlen im ePortal von Hand ein.",
+        "again": "eCH-0217-Datei erneut exportieren"
       },
       "journey": {
         "label": "Ablauf der Abrechnung",
-        "done": "erledigt",
-        "1": "berechnet",
-        "2": "geprüft",
-        "3": "exportiert",
-        "4": "im ePortal eingereicht (du, ausserhalb von TILL)",
-        "5": "als eingereicht markiert",
         "portalUrl": "https://www.estv.admin.ch/de/mwst-online-abrechnen",
-        "exportedAt": "exportiert am {date}",
         "attestedAt": "bestätigt am {date} durch {who}",
         "openRun": "Zur Checkliste",
         "actor": {
@@ -113,39 +135,35 @@
           "member": "ein Mitglied",
           "unknown": "jemanden"
         },
-        "6": "MWST-Konten saldiert",
-        "settledAt": "saldiert am {date}"
+        "portal": "Im ePortal einreichen"
       },
       "recon": {
-        "match": "Abstimmung MWST-Konten: stimmt überein",
-        "open": "Abstimmung MWST-Konten: {amount} ungeklärt",
-        "notApplicableShort": "Abstimmung MWST-Konten: nicht anwendbar",
-        "noAccountShort": "Abstimmung MWST-Konten: nicht möglich",
         "notApplicable": "Die Saldomethode lässt sich nicht gegen Konto 2200 prüfen, weil verrechnete und geschuldete MWST auseinanderfallen (Art. 37 MWSTG).",
-        "noAccount": "Das MWST-Konto fehlt im Kontenplan, darum lässt sich die Abrechnung nicht gegen die Buchhaltung prüfen.",
-        "noAccountCta": "Kontenplan öffnen",
-        "group": {
-          "output": "Umsatzsteuer"
-        },
         "line399": "Ziff. 399 Total geschuldete Steuer",
         "booked": "Bewegung Konto {account}",
-        "unexplained": "ungeklärt",
-        "matchNote": "Die geschuldete Steuer entspricht der Bewegung auf dem MWST-Konto.",
+        "unexplained": "Differenz",
         "noCauses": "TILL ordnet die Differenz noch keiner Ursache zu, darum steht sie ganz unter ungeklärt. Häufig ist es eine MWST-Zahlung an die ESTV für eine frühere Periode oder eine Buchung direkt auf das MWST-Konto ohne MWST-Code.",
         "investigate": "Buchungen auf den MWST-Konten prüfen",
-        "info": "Was die Abstimmung bedeutet",
-        "disclosure": "Abstimmung im Detail"
+        "matchNote": "Die geschuldete Steuer entspricht der Bewegung auf dem MWST-Konto.",
+        "noAccount": "Das MWST-Konto fehlt im Kontenplan, darum lässt sich die Abrechnung nicht gegen die Buchhaltung prüfen."
       },
-      "filedBanner": "Eingereicht: {period} ist gesperrt.",
-      "filedRecomputed": "Es können keine Buchungen mehr dazukommen. Die Zahlen unten werden neu berechnet und sind keine gespeicherte Kopie.",
+      "filedBanner": "{period} ist gesperrt.",
+      "filedRecomputed": "Was jetzt gesperrt ist, steht in der Hilfe der Seite «Abschluss». Die Zahlen unten werden neu berechnet und sind keine gespeicherte Kopie.",
       "filedCorrection": "Korrekturen laufen über die Jahresabstimmung nach Art. 72 MWSTG, die TILL noch nicht erstellt.",
       "confirmTitle": "Abrechnung {period} als eingereicht markieren?",
-      "confirmBody": "TILL hält fest, dass du diese Abrechnung eingereicht hast, und sperrt die Periode. Es wird nichts an die ESTV übermittelt: das Hochladen im ePortal machst du selbst.",
-      "confirmIrreversible": "Die Sperre lässt sich hier nicht rückgängig machen. Entsperren geht nur unter Perioden.",
       "confirmPeriod": "Zeitraum",
+      "reductionsLine": "Gutschriften, Skonti und Verluste",
+      "reductionsKept": "Diese Periode war schon eingereicht, mit «{way}». Dabei bleibt es, deine Wahl wurde nicht übernommen.",
+      "reductionsPick": "Wählen",
+      "reductionsWay": {
+        "in_200": "In Ziffer 200 abgezogen",
+        "own_line": "Eigene Zeile (Ziffer 235)"
+      },
       "confirmAck": "Ich habe die ungeklärte Differenz von {amount} geprüft.",
       "needsConfig": "MWST ist für diesen Arbeitsbereich noch nicht eingerichtet, darum gibt es keine Abrechnung zu berechnen.",
+      "needsConfigShort": "Keine Abrechnung ohne Einrichtung",
       "needsConfigCta": "MWST einrichten",
+      "registrationQuestion": "Ist dein Unternehmen MWST-pflichtig?",
       "checkVatSettingsCta": "MWST-Einstellungen öffnen",
       "saldoSplitRequired": "Für diesen Arbeitsbereich sind {count} Saldosteuersätze hinterlegt. Jeder Satz gehört zu einer Geschäftstätigkeit, und die Mehrwertsteuerverordnung verlangt, dass du den Ertrag pro Satz separat verbuchst (MWSTV Art. 84 Abs. 3). In TILL sagt bisher keine Buchung, zu welcher Tätigkeit sie gehört. TILL kann den Umsatz darum nicht aufteilen und die Abrechnung nicht berechnen.",
       "saldoRateRow": "{position}. Satz: {rate} Prozent",
@@ -158,20 +176,29 @@
           "needsConfig": "MWST ist noch nicht eingerichtet",
           "saldoSplit": "Umsatz pro Tätigkeit fehlt",
           "saldoRateNotValidForPeriod": "Saldosteuersatz passt nicht zum Zeitraum",
-          "istTiming": "Ist-Abrechnung ist noch nicht gebaut"
+          "istTiming": "Ist-Abrechnung ist noch nicht gebaut",
+          "boxNotOnForm": "Eingetragene Beträge passen nicht zur Methode"
         }
       },
       "istNotImplementedCite": "MWSTG Art. 39 Abs. 2",
       "markFiledMore": "Weitere Aktionen zur Abrechnung",
-      "filedInfo": "Was die Sperre bedeutet",
+      "bookingsTable": "Buchungen als Tabelle",
+      "away": {
+        "stored": "{name} ist gespeichert, hängt aber nicht an der Buchung.",
+        "period": "{name} ist gespeichert, hängt aber nicht an der Periode.",
+        "lost": "{name} wurde nicht gespeichert.",
+        "booked": "Dieser Beleg belegt schon eine Buchung.",
+        "assigned": "Dieser Beleg ist schon einer Bankzeile zugeordnet."
+      },
+      "bookingsTableFailed": "Die Tabelle liess sich nicht erstellen. Versuch es nochmals.",
       "steps": {
         "line": "Schritt {n} von {total}: {step}",
         "allDone": "Alle {total} Schritte erledigt",
         "running": "Periode läuft noch",
-        "info": "Was dieser Schritt bedeutet",
         "disclosure": "Alle Schritte der Abrechnung",
         "next": {
           "1": "berechnen",
+          "2": "prüfen",
           "3": "exportieren",
           "4": "im ePortal einreichen",
           "5": "als eingereicht markieren",
@@ -179,13 +206,28 @@
         },
         "why": {
           "1": "TILL berechnet die Abrechnung aus deinen verbuchten Belegen.",
-          "3": "TILL erstellt die eCH-0217-Datei (Version 2.0.0) und du lädst sie herunter. In Schritt 4 lädst du sie selbst im ESTV ePortal hoch: eine Schnittstelle zur ESTV gibt es nicht.",
-          "4": "Lade die Datei selbst im ESTV ePortal hoch: eine Schnittstelle zur ESTV gibt es nicht. Danach markierst du die Periode hier als eingereicht, und TILL sperrt sie.",
-          "5": "Die Einreichung im ePortal ist bestätigt. Markiere die Periode jetzt als eingereicht, und TILL sperrt sie.",
-          "6": "Die Periode ist eingereicht und gesperrt. Zum Schluss überträgst du die Salden der MWST-Konten auf 2201.",
+          "2": "Die geschuldete Steuer wird mit der Bewegung auf dem MWST-Konto verglichen. Eine Differenz warnt, sie blockiert nichts.",
+          "3": "TILL erstellt die eCH-0217-Datei (Version 2.0.0). In Schritt 4 lädst du sie selbst im ESTV ePortal hoch.",
+          "4": "Lade die Datei selbst im ESTV ePortal hoch: eine Schnittstelle zur ESTV gibt es nicht. Danach markierst du die Periode hier als eingereicht.",
+          "5": "Markiere die Periode als eingereicht, und TILL sperrt sie.",
+          "6": "Nach dem Einreichen bucht TILL die MWST-Konten der Periode auf die Schuld gegenüber der ESTV um (Konto 2201).",
           "done5": "Die Periode ist eingereicht und gesperrt.",
           "done6": "Die Periode ist eingereicht, gesperrt und die MWST-Konten sind saldiert."
-        }
+        },
+        "done": {
+          "1": "berechnet",
+          "2": "geprüft",
+          "3": "exportiert",
+          "4": "im ePortal eingereicht",
+          "5": "als eingereicht markiert",
+          "6": "MWST-Konten saldiert"
+        },
+        "on": "am {date}",
+        "attested": "bestätigt am {date}",
+        "ongoing": "laufend",
+        "unexplained": "{amount} ungeklärt",
+        "behind": "erledigt",
+        "portal": "ESTV ePortal öffnen"
       },
       "drillOnlyMissing": "nur ohne Beleg",
       "drillCount": "{shown} von {count}",
@@ -241,7 +283,14 @@
         "statutory": "Gesetzlich {date}",
         "extendedHint": "Verlängert; Verzugszins läuft ab dem gesetzlichen Fälligkeitsdatum, {date}.",
         "savedUntil": "Verlängert bis {date}",
-        "removed": "Verlängerung entfernt, fällig {date}"
+        "removed": "Verlängerung entfernt, fällig {date}",
+        "on": "fällig am {date}",
+        "shifted": "{date}, verlängert bis {until}",
+        "in": "in {count} Tagen",
+        "inOne": "in 1 Tag",
+        "today": "heute fällig",
+        "since": "überfällig seit {count} Tagen",
+        "sinceOne": "überfällig seit 1 Tag"
       },
       "drillTable": "Buchungen der Ziffer",
       "drillNone": "Keine Buchung ohne Beleg in dieser Ziffer",
@@ -260,8 +309,8 @@
       "estv": {
         "caption": "MWST-Abrechnung wie das ESTV-Formular",
         "rate": "Satz",
-        "turnover": "Umsatz CHF",
-        "tax": "Steuer CHF"
+        "turnover": "Umsatz {currency}",
+        "tax": "Steuer {currency}"
       },
       "short": {
         "200": "Total Entgelte",
@@ -283,6 +332,7 @@
         "405": "Vorsteuer Investitionen und Betriebsaufwand",
         "410": "Einlageentsteuerung",
         "415": "Vorsteuerkorrekturen",
+        "415_saldo": "Steuerkorrekturen",
         "420": "Vorsteuerkürzungen",
         "479": "Total Vorsteuer",
         "500": "Zu bezahlender Betrag",
@@ -322,14 +372,78 @@
       "side": {
         "diff": "Differenz {period}",
         "round": "Rundung {period}",
+        "proof": "Bestätigung der ESTV {period}",
         "roundEstv": "Aus Satz und Umsatz errechnet die ESTV",
         "roundBooks": "Deine Buchungen ergeben",
         "roundDiff": "Differenz",
+        "roundWhy": "Die Datei nennt pro Satz nur Satz und Umsatz, keinen Steuerbetrag. Meist stammt die Differenz aus Fremdwährungsbelegen, einmal pro Beleg gerundet. Die Datei ist gültig.",
         "roundOpen": "Ziffer 303 öffnen",
         "diffRows": "Buchungen hinter der Differenz",
         "diffNone": "nicht zugeordnet",
         "diffMore": "{count} weitere"
-      }
+      },
+      "box": {
+        "act": "Betrag eintragen",
+        "title": "Betrag eintragen, {period}",
+        "code": "Ziffer",
+        "choose": "Ziffer wählen",
+        "amount": "Betrag in {currency}",
+        "amountBare": "Betrag",
+        "note": "Was ist es?",
+        "save": "Eintragen",
+        "remove": "Entfernen",
+        "removed": "Ziffer {ziffer}, {amount} entfernt: «{note}»",
+        "option280": "Diverses, z. B. Wert des Bodens",
+        "badAmount": "Betrag wie 1'976.50 eingeben.",
+        "notOnForm": "Diese Beträge stehen in Ziffern, die deine heutige Abrechnungsmethode nicht hat. Entferne sie, dann rechnet TILL die Abrechnung wieder.",
+        "effect": {
+          "effektiv": {
+            "none": "Der Betrag zählt in der Abrechnung dieser Periode. Gebucht wird nichts.",
+            "205": "Teil von Ziffer 200, den du freiwillig versteuerst. Kein Total ändert sich.",
+            "225": "Erhöht Ziffer 200 und die Abzüge um denselben Betrag. Die Steuer bleibt gleich.",
+            "280": "Erhöht Ziffer 200 und die Abzüge um denselben Betrag. Die Steuer bleibt gleich.",
+            "410": "Erhöht deine Vorsteuer. Buche sie auch auf 1170 oder 1171.",
+            "415": "Der Betrag kürzt deine Vorsteuer. Buche ihn auch auf 1170 oder 1171.",
+            "420": "Der Betrag kürzt deine Vorsteuer. Buche ihn auch auf 1170 oder 1171.",
+            "900": "Steht nur zur Information auf der Abrechnung. Die Steuer bleibt gleich.",
+            "910": "Steht nur zur Information auf der Abrechnung. Die Steuer bleibt gleich."
+          },
+          "saldo": {
+            "none": "Der Betrag zählt in der Abrechnung dieser Periode. Gebucht wird nichts.",
+            "225": "Inklusive Steuer. Erhöht Ziffer 200 und die Abzüge um denselben Betrag. Die Steuer bleibt gleich.",
+            "280": "Inklusive Steuer. Erhöht Ziffer 200 und die Abzüge um denselben Betrag. Die Steuer bleibt gleich.",
+            "415": "Kommt zur geschuldeten Steuer dazu.",
+            "900": "Steht nur zur Information auf der Abrechnung. Die Steuer bleibt gleich.",
+            "910": "Steht nur zur Information auf der Abrechnung. Die Steuer bleibt gleich."
+          }
+        },
+        "error": {
+          "vat_boxes_off": "Das Eintragen ist in den Einstellungen der MWST ausgeschaltet.",
+          "box_not_on_form": "Diese Ziffer gibt es in der Abrechnung dieser Periode nicht.",
+          "period_filed": "Die Periode ist eingereicht.",
+          "box_280_description": "Für Ziffer 280 hat die Datei der ESTV zusammen 50 Zeichen Platz. Kürze den Text.",
+          "not_found": "Der Betrag ist schon entfernt.",
+          "failed": "Das hat nicht geklappt. Versuch es nochmals."
+        }
+      },
+      "head": {
+        "toDate": "{label} bis heute",
+        "credit": "Guthaben",
+        "nilLabel": "Abrechnung",
+        "nil": "Nullmeldung",
+        "method": "Methode und Abrechnungsart aus den MWST-Einstellungen"
+      },
+      "form": {
+        "estv": "ESTV-Formular",
+        "list": "Formular",
+        "method": {
+          "effektiv": "MWST-Abrechnung, effektive Methode",
+          "saldo": "MWST-Abrechnung, Saldosteuersatzmethode"
+        }
+      },
+      "year": "Jahr {year}",
+      "openChecklist": "Zur Checkliste",
+      "openJournal": "Journal öffnen"
     },
     "settlement": {
       "title": "MWST-Konten saldieren",
@@ -365,9 +479,9 @@
       "confirmBody": "TILL bucht die Übertragung per {date}, innerhalb der eingereichten Periode. Die eingereichte Abrechnung ändert sich nicht; die einzige Korrektur danach ist eine Stornobuchung.",
       "reverseTitle": "Saldierung von {period} stornieren?",
       "reverseBody": "TILL bucht eine Stornobuchung per {date}. Die Saldierung bleibt als storniert erhalten; du kannst die Periode danach erneut saldieren.",
-      "openPeriods": "Perioden öffnen",
+      "openPeriods": "Abschluss öffnen",
       "openChart": "Kontenplan öffnen",
-      "openJournal": "Journal öffnen",
+      "openEntries": "Buchungen auf {account}",
       "error": {
         "period_not_filed": "Die Periode ist noch nicht als eingereicht markiert. Die Saldierung wartet auf die Einreichung.",
         "nothing_to_settle": "Nichts zu saldieren: Die MWST-Konten haben in dieser Periode keine Bewegung.",
@@ -386,6 +500,32 @@
       "stepHintSaldo": "Überträgt den Saldo auf 2200 per Periodenende auf 2201 und bucht die Differenz zur Saldosteuer auf 3809; die eingereichte Abrechnung ändert sich nicht."
     },
     "feed": {
+      "reading": {
+        "waiting": "{source}: {count} Ereignisse über {amount} vom {from} bis {to} warten. Die Quelle wird auf zwei Arten gelesen, und niemand hat gesagt, welche für diese Tage zählt",
+        "both_booked": "{source}: Vom {from} bis {to} haben beide Arten, die Quelle zu lesen, gebucht ({count} Ereignisse, {amount}). Prüfe, ob etwas doppelt ist"
+      },
+      "sale": {
+        "waits": "{source}: {count} Verkäufe über {amount} vom {from} bis {to} tragen die Nummer einer Rechnung von dir, und niemand hat gesagt, ob sie sie bezahlen",
+        "booked_beside": "{source}: {count} Verkäufe über {amount} vom {from} bis {to} sind als Umsatz gebucht und tragen die Nummer einer Rechnung von dir. Prüfe, ob der Umsatz doppelt ist",
+        "payment_numbered": "{source}: {count} Zahlungen über {amount} vom {from} bis {to} sind einer anderen Quelle zugeordnet und tragen die Nummer einer Rechnung von dir. Sag, wozu sie gehören",
+        "unknown_number": "{source}: {count} offene Verkäufe über {amount} vom {from} bis {to} wurden ohne Nummer gelesen. Lies die Datei oder den Feed nochmals ein, dann zeigt sich, ob sie eine Rechnung bezahlen",
+        "rest": "{source}: {count} Verkäufe vom {from} bis {to} brachten {amount} mehr, als auf ihrer Rechnung offen war. Der Rest steht auf dem Durchlaufkonto",
+        "left_out": "{source}: {count} Verkäufe über {amount} vom {from} bis {to} hat jemand wegen ihrer Nummer draussen gelassen. Das Geld dafür steht auf dem Durchlaufkonto",
+        "own_as_payment": "{source}: {count} Verkäufe über {amount} vom {from} bis {to} haben eine Rechnung von dir bezahlt, und nach deiner Angabe sind es eigene Verkäufe. Der Umsatz fehlt",
+        "payment_unplaced": "{source}: {count} Verkäufe über {amount} vom {from} bis {to} haben eine Rechnung von dir bezahlt, und nach deiner Angabe ist offen, ob sie das sind. Sag, was sie sind",
+        "payment_elsewhere": "{source}: {count} Verkäufe über {amount} vom {from} bis {to} haben eine Rechnung von dir bezahlt, und nach deiner Angabe sind es Zahlungen einer anderen Quelle. Storniere die Zahlungen"
+      },
+      "pair": {
+        "waits": "{source}: {count} Verkäufe über {amount} vom {from} bis {to} warten. {others} bucht auch Umsatz, und niemand hat gesagt, ob sie Zahlungen davon sind",
+        "unstated": "{source} und {others} buchen vom {from} bis {to} beide Umsatz ({count} Verkäufe, {amount} bei {source}). Prüfe, ob es dieselben Verkäufe sind",
+        "booked_beside": "{source}: {count} Verkäufe über {amount} vom {from} bis {to} sind als Umsatz gebucht, obwohl sie Zahlungen von {others} sind. Storniere die Buchungen",
+        "booked_unplaced": "{source}: {count} Verkäufe über {amount} vom {from} bis {to} sind als Umsatz gebucht, und offen ist, ob sie Zahlungen von {others} sind. Sag es für jeden, oder storniere die Buchung",
+        "own_as_payment": "{source}: {count} Verkäufe über {amount} vom {from} bis {to} sind als Zahlungen von {others} gebucht, und nach deiner Angabe sind es eigene Verkäufe. Der Umsatz fehlt",
+        "no_sale": "{source}: Vom {from} bis {to} gingen {count} Zahlungen über {amount} an {others}, aber dort ist kein Verkauf dazu gebucht. Dieser Umsatz fehlt",
+        "no_refund": "{source}: Vom {from} bis {to} gingen {count} Rückzahlungen über {amount} an {others}, aber dort ist keine Rückerstattung dazu gebucht. Dieser Umsatz ist zu hoch",
+        "payment_unplaced": "{source}: {count} Verkäufe über {amount} vom {from} bis {to} sind als Zahlungen von {others} gebucht, und nach deiner Angabe ist offen, ob sie das sind. Sag es, oder storniere die Buchung",
+        "payment_elsewhere": "{source}: {count} Zahlungen über {amount} vom {from} bis {to} sind {others} zugeordnet, und nach deiner Angabe gehören sie zu einer anderen Quelle. Storniere die Buchungen"
+      },
       "title": "Abrechnungs-Feed",
       "gap": "{source}: nicht abgeholt vom {from} bis {to}",
       "show": "Ereignisse zeigen",
@@ -417,7 +557,7 @@
   "help": {
     "VatReturn": {
       "title": "MWST-Abrechnung",
-      "body": "TILL berechnet die Abrechnung aus deinen verbuchten Belegen und zeigt jede Position mit ihrer Ziffer des ESTV-Formulars, damit du die Zahlen im ePortal direkt zuordnen kannst. Eingereicht wird ausserhalb von TILL; danach markierst du die Periode hier als eingereicht, und sie ist gesperrt. Korrekturen laufen über eine Korrekturabrechnung, nie über das Umschreiben einer gesperrten Periode.",
+      "body": "TILL berechnet die Abrechnung aus deinen verbuchten Belegen und zeigt jede Position mit ihrer Ziffer des ESTV-Formulars, damit du die Zahlen im ePortal direkt zuordnen kannst. Die Buchungen hinter den Ziffern lädst du im Menü «Weitere Aktionen» als Tabelle herunter. Beträge, die keine Buchung erreicht, zum Beispiel Subventionen oder eine Vorsteuerkorrektur, trägst du dort selbst ein, sobald das unter «Einstellungen», «Buchhaltung und MWST», eingeschaltet ist. Eingereicht wird ausserhalb von TILL; danach markierst du die Periode hier als eingereicht. Die Bestätigung der ESTV hängst du mit der Büroklammer an die Periode. Was dann gesperrt ist, steht in der Hilfe der Seite «Abschluss». Korrekturen laufen über eine Korrekturabrechnung, nie über das Umschreiben einer gesperrten Periode.",
       "concepts": [
         "ziffer",
         "steuerperiode",

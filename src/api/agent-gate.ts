@@ -21,16 +21,19 @@
  * diagnostics entry (the `emitAutomationEvents` posture).
  */
 
+import { erasedContactInInput } from '../core/sales/erasedContacts.js';
 import { createHash } from 'node:crypto';
 import { ok, err } from '../core/result.js';
 import type { Result } from '../core/result.js';
+import { pinFor } from '../core/agent/vorschlagPin.js';
+import { SECOND_PERSON_NEEDED, nobodyElse, secondPersonAsked, secondPersonExists, tryCancelling } from '../core/access/secondPerson.js';
 import { SCHEMA_NEWER_THAN_RUNTIME, SchemaNewerThanRuntimeError, refusalFields } from '../core/store/generation.js';
 import { BOOK_HELD, BookHeldError } from '../core/store/hold.js';
 import { isBusyError } from '../core/store/sqlite-store.js';
 import { makeContext } from '../core/context.js';
 import { bookToday } from '../core/time/day.js';
 import type { WorkspaceContext } from '../core/context.js';
-import { capabilityFor, capabilityPort, isGovernedSeat, requiredCapabilitiesFor } from '../core/access/index.js';
+import { actionBlockRefusal, capabilityFor, capabilityPort, isGovernedSeat, requiredCapabilitiesFor } from '../core/access/index.js';
 import { agentDecisionGrantFor } from '../core/agent/decisionGrant.js';
 import {
   governedDialCapability,
@@ -42,13 +45,17 @@ import {
   instanceEffectiveDialLevel,
   INSTANCE_WIDE_DIAL_ACTIONS,
   enqueueDraftedAction,
+  liveDraftPayload,
   entityRefOf,
   recordAgentCall,
 } from '../core/agent/index.js';
 import type { ActionDef, ActionInput, ApiDeps } from './registry.js';
-import { actionInputTypeMismatch, actionInputRequiredGap, normalizeActionInput, bindGovernedDispatch, getAction } from './registry.js';
-import { unknownFields, unknownFieldsMode, unknownFieldRefusal, type UnknownFieldWarning } from './input-boundary.js';
+import { actionInputTypeMismatch, actionInputRequiredGap, normalizeActionInput, bindGovernedDispatch, getAction, wiredContext, capabilityOutOfRangeAnswer, CapabilityOutOfRangeError } from './registry.js';
+import { admitOrigin, originOf } from './origin.js';
+import { answerAsRole } from './role-view.js';
+import { TEXT_MAX_LENGTH_DEFAULT, TEXT_MAX_LENGTH_MIN, TEXT_MAX_LENGTH_SETTING, UNKNOWN_NESTED_FIELDS_SETTING, oldFieldNames, overlongText, textMaxLength, textTooLongRefusal, SEARCH_MAX_LENGTH_MIN, SEARCH_MAX_LENGTH_DEFAULT, SEARCH_MAX_LENGTH_SETTING, overlongSearch, searchMaxLength, searchTooLongRefusal, tellsOldFieldNames, translateCommonNames, type OldFieldNameNote, unknownFields, unknownFieldsMode, unknownFieldRefusal, unknownNestedFields, unknownNestedFieldsMode, type UnknownFieldWarning } from './input-boundary.js';
 import { undoHintFor, UNDO_HINTS_SETTING } from './undo-hints.js';
+import { STALL_ACTION_SETTING, STALL_SECONDS_DEFAULT, STALL_SECONDS_MIN, STALL_SECONDS_SETTING, underStallClock, type StallRule } from './stall-clock.js';
 import { getSetting } from '../core/settings/settings.js';
 import { assertCapability } from '../core/access/index.js';
 import { planAgentSettingsCall, refuseTooManyProposals, SETTINGS_WRITE_VERBS, type AgentSettingsPlan } from '../core/settings/agentAccess.js';
@@ -58,7 +65,9 @@ import { isGrantLive, type PortalGrantRow } from '../core/portal/index.js';
 import type { DraftAttachPrep } from '../core/files/index.js';
 import { addVorschlagHolders, draftReceiptHolders, isProposeInstead, type ReceiptHolder } from '../core/files/receiptGuard.js';
 import { refuseReservedIdempotencyKey } from '../core/store/idempotencyArgs.js';
+import { keptArgs } from '../core/agent/keptArgs.js';
 import { stripSecretsDeep } from '../core/agent/secretArgs.js';
+import { shadowPersonOnlyRefusal } from '../core/agent/trace.js';
 
 /**
  * D161 (owner, via coordinator): the token verbs the seam governs although they take no
@@ -146,6 +155,8 @@ function contextFor(deps: ApiDeps, workspaceId: string): WorkspaceContext {
   return makeContext(deps.store, {
     workspaceId,
     actor: deps.actor,
+    // G24 K6b: the seam files a governed seat's call under the call's own origin (recorded with the Vorschlag).
+    origin: originOf(deps),
     clock: deps.clock,
     ids: deps.ids,
     capabilities: capabilityPort(deps.store, workspaceId, deps.actor, deps.identitySource),
@@ -264,6 +275,16 @@ function isDraftPrep(value: unknown): value is DraftAttachPrep {
   return typeof value === 'object' && value !== null && typeof (value as { stage?: unknown }).stage === 'function';
 }
 
+/** A07 §15: the input to draft (`ActionDef.completeDraft`), the fields of the live Vorschlag under the same key, or a refusal. */
+function completeDraftInput(action: ActionDef, ctx: WorkspaceContext, input: ActionInput): { input: ActionInput } | Result {
+  const rule = action.completeDraft;
+  if (rule === undefined) return { input };
+  const held = typeof input.idempotencyKey === 'string' ? liveDraftPayload(ctx, action.name, input.idempotencyKey) : undefined;
+  if (held === undefined) return rule.settle(ctx, input);
+  const missing = rule.fields.filter((f) => input[f] === undefined && held[f] !== undefined);
+  return { input: { ...input, ...Object.fromEntries(missing.map((f) => [f, held[f]])) } };
+}
+
 /** N02 (D183): a draft's staging refused (or its enqueue did); thrown inside the draft transaction to roll it back. */
 class DraftStagingRefused extends Error {
   /** `recorded`: a staging refusal is traced as not_draftable; an enqueue that failed answers as it always did. */
@@ -275,11 +296,59 @@ class DraftStagingRefused extends Error {
   }
 }
 
+/** O01 §2e: tell the host that a verb arrived (`ApiDeps.verbSeen`), where a host listens. It never touches the call. */
+function tellVerbSeen(deps: ApiDeps, action: ActionDef): void {
+  if (deps.verbSeen === undefined) return;
+  try {
+    deps.verbSeen({ name: action.name, kind: action.kind, governed: isGovernedSeat(deps.store, deps.actor) });
+  } catch {
+    // A listener that fails has heard nothing; the call goes on as it would have.
+  }
+}
+
+/**
+ * What the stall clock is set to for this call: the two settings of the call's workspace, the defaults when the call
+ * names none or it cannot be read. Nothing of it is told to the caller.
+ */
+function stallRuleOf(deps: ApiDeps, input: ActionInput): StallRule {
+  const fallback: StallRule = { seconds: STALL_SECONDS_DEFAULT, action: 'end_if_restarted' };
+  const workspaceId = typeof input?.workspaceId === 'string' && input.workspaceId.length > 0 ? input.workspaceId : undefined;
+  if (workspaceId === undefined) return fallback;
+  if (deps.store.db.prepare('SELECT 1 AS p FROM workspace WHERE id = ?').get(workspaceId) === undefined) return fallback;
+  const ctx = contextFor(deps, workspaceId);
+  const seconds = getSetting<number>(ctx, STALL_SECONDS_SETTING);
+  const action = getSetting<string>(ctx, STALL_ACTION_SETTING);
+  // 0 turns the watch off. Anything else counts as at least `STALL_SECONDS_MIN`: the clock can end the process for
+  // every company in it, so one workspace's setting must not make an ordinary command look stalled.
+  const held = !Number.isInteger(seconds) || seconds < 0 ? fallback.seconds : seconds === 0 ? 0 : Math.max(seconds, STALL_SECONDS_MIN);
+  return { seconds: held, action: action === 'log' ? 'log' : 'end_if_restarted' };
+}
+
 /**
  * Dispatch one transport call. For every non-agent actor this IS `action.run`, byte for byte. For
  * the agent seat it records the call, and for a dial-governed write it routes execute/draft/deny.
  */
 export function runGoverned(deps: ApiDeps, action: ActionDef, input: ActionInput): Result {
+  tellVerbSeen(deps, action);
+  try {
+    // D361: the whole call runs under the stall clock (`stall-clock.ts`), the answer for another role included.
+    return underStallClock(
+      action.name,
+      () => stallRuleOf(deps, input),
+      () => answerAsRole(deps, action, input, (rest) => runGovernedInner(deps, action, rest)) ?? runGovernedInner(deps, action, input),
+    );
+  } catch (e) {
+    if (e instanceof CapabilityOutOfRangeError) return capabilityOutOfRangeAnswer(deps, action.name, e);
+    throw e;
+  }
+}
+
+function runGovernedInner(deps: ApiDeps, action: ActionDef, given: ActionInput): Result {
+  let input = given;
+  // G24 K6b (US-G24.46, ruling R38): the origin gate is the FIRST statement, before the book check, the trace row and
+  // the plan, so a call the gate would refuse is refused and never filed as a Vorschlag; nothing is written for it.
+  const notAdmitted = admitOriginAtSeam(deps, action, input);
+  if (notAdmitted !== undefined) return notAdmitted;
   const unavailable = refuseUnavailableBook(deps, action.name);
   if (unavailable !== undefined) return unavailable;
   // N01 security review: a key only the system mints is refused at the door, for every face and actor.
@@ -287,12 +356,56 @@ export function runGoverned(deps: ApiDeps, action: ActionDef, input: ActionInput
   if (reserved !== undefined) return reserved;
   const screened = screenTransportInput(deps, action, input);
   if ('refused' in screened) return screened.refused;
+  input = keptInput(deps, action, screened.input);
   const outcome = withinStoredRuleTx(deps, action, () => {
     const plan = planGoverned(deps, action, input);
     if ('done' in plan) return plan.done;
-    return plan.execute(action.run(deps, input));
+    return askSecondPerson(deps, action, input, plan.execute(action.run(deps, input)));
   });
   return finishTransport(deps, action, input, screened.warnings, outcome);
+}
+
+const needsSecondPerson = (outcome: Result): boolean => !outcome.ok && outcome.error === SECOND_PERSON_NEEDED;
+
+/** The act's own refusal, where a second person's yes would not help: asked before a proposal is filed for anybody. */
+function refusedAnyway(deps: ApiDeps, action: ActionDef, input: ActionInput, outcome: Result): Result | undefined {
+  if (!needsSecondPerson(outcome)) return undefined;
+  const tried = tryCancelling(contextFor(deps, input.workspaceId as string), () => action.run(deps, input));
+  return tried.ok ? undefined : tried;
+}
+
+/**
+ * A person cancelled and somebody else has to say yes (`core/access/secondPerson.ts`): the refused call is filed as a proposal in
+ * their name, under the call's own key, and the refusal names it. Asked again under another key, the one that waits is named. A
+ * governed seat's call became its own proposal above; an approval's replay never passes here.
+ */
+function askSecondPerson(deps: ApiDeps, action: ActionDef, input: ActionInput, outcome: Result): Result {
+  if (outcome.ok || !needsSecondPerson(outcome) || outcome.actionId !== undefined) return outcome;
+  const refused = refusedAnyway(deps, action, input, outcome);
+  if (refused !== undefined) return refused;
+  const ctx = contextFor(deps, input.workspaceId as string);
+  if (!secondPersonExists(ctx, deps.actor, requiredCapabilitiesFor(action.name, input))) return nobodyElse(outcome);
+  const sameCall = (raw: string): string => JSON.stringify({ ...(JSON.parse(raw) as ActionInput), idempotencyKey: undefined });
+  const call = sameCall(JSON.stringify(input));
+  return ctx.store.tx(() => {
+    const waiting = (
+      ctx.store.db
+        .prepare("SELECT id, payload_json AS payload, pin_digest AS pin FROM agent_action WHERE workspace_id = ? AND action_tool = ? AND actor = ? AND status = 'pending' ORDER BY created_at DESC, id DESC")
+        .all(ctx.workspaceId, action.name, deps.actor) as { id: string; payload: string; pin: string | null }[]
+    ).find((row) => sameCall(row.payload) === call && (row.pin ?? undefined) === pinFor(ctx, action.name, JSON.parse(row.payload) as ActionInput)?.digest);
+    if (waiting !== undefined) return secondPersonAsked(ctx, outcome, waiting.id);
+    const filed = enqueueDraftedAction(ctx, { actionTool: action.name, payload: input, dialCapability: null, screened: true });
+    if (!filed.ok) return filed;
+    // The key was asked for before: carried out since, its answer is the answer.
+    if (filed.status === 'executed' && typeof filed.result === 'object' && filed.result !== null) return filed.result as Result;
+    return filed.status === 'rejected' ? { ...outcome, actionId: filed.actionId, rejected: true } : secondPersonAsked(ctx, outcome, filed.actionId as string);
+  });
+}
+
+/** G24 K6b: the seam's origin check, the same judge the wrapped `run` and `enqueueDraftedAction` call. */
+function admitOriginAtSeam(deps: ApiDeps, action: ActionDef, input: ActionInput): Result | undefined {
+  const workspaceId = typeof input.workspaceId === 'string' ? input.workspaceId : '';
+  return admitOrigin(action.name, originOf(deps), input as Record<string, unknown>, { phase: 'run', actor: deps.actor, workspaceId, ctx: wiredContext(deps, workspaceId) });
 }
 
 // N01: the batch verbs and `call_tool` dispatch their items through THIS door (a binding, so the module
@@ -306,7 +419,8 @@ export const AGENT_REASON_MAX_LENGTH = 500;
  * N01, the transport half of the input boundary (US-N01.4, US-N01.8), run for EVERY seat at both doors and
  * never for an internal invoke (those call `action.run` directly). `agentReason` must be a string of at most
  * 500 characters. An unknown top-level field is a warning, a refusal or nothing, by the seat's setting
- * (`mcp.unknown_fields_agent` for a governed agent seat, `mcp.unknown_fields_studio` for every other seat).
+ * (`mcp.unknown_fields_agent` for a governed agent seat, `mcp.unknown_fields_studio` for every other seat). An
+ * unknown field inside a line or a nested object is the setting `mcp.unknown_nested_fields`, which refuses.
  * A refusal waits for the A24 gate: a caller the verb would deny is told `permission_denied` by the verb, and
  * never learns how a workspace it may not read is set.
  */
@@ -314,39 +428,103 @@ function screenTransportInput(
   deps: ApiDeps,
   action: ActionDef,
   input: ActionInput,
-): { refused: Result } | { warnings: UnknownFieldWarning[] } {
+): { refused: Result } | { input: ActionInput; warnings: TransportNote[] } {
   const reason = input.agentReason;
   if (reason !== undefined && reason !== null && (typeof reason !== 'string' || reason.length > AGENT_REASON_MAX_LENGTH)) {
     return { refused: err('invalid_input', { field: 'agentReason', maxLength: AGENT_REASON_MAX_LENGTH, reason: 'agentReason is one sentence of at most 500 characters' }) };
   }
-  const unknown = unknownFields(action.inputSchema, input);
-  if (unknown.length === 0) return { warnings: [] };
-  const workspaceId = typeof input.workspaceId === 'string' && input.workspaceId.length > 0 ? input.workspaceId : undefined;
-  const known = workspaceId !== undefined && deps.store.db.prepare('SELECT 1 AS p FROM workspace WHERE id = ?').get(workspaceId) !== undefined;
-  const ctx = known && workspaceId !== undefined ? contextFor(deps, workspaceId) : undefined;
-  // N01 critic: the workspace's setting is read only for a caller the verb's own A24 rule admits; anyone
-  // else gets the default (warn) and meets the verb's own denial, learning nothing of how the book is set.
-  let admitted = ctx !== undefined && workspaceId !== undefined;
-  if (admitted && workspaceId !== undefined) {
-    const port = capabilityPort(deps.store, workspaceId, deps.actor, deps.identitySource);
-    admitted = requiredCapabilitiesFor(action.name, input).every((capability) => port.assert(capability).ok);
+  // The workspace's settings are read only for a caller the verb's own A24 rule admits (N01 critic); anyone else gets
+  // the defaults and meets the verb's own denial, learning nothing of how the book is set. Resolved once, when asked.
+  let resolved: { ctx: WorkspaceContext | undefined; admitted: boolean; workspaceId: string | undefined } | undefined;
+  const seat = (): { ctx: WorkspaceContext | undefined; admitted: boolean; workspaceId: string | undefined } => {
+    if (resolved !== undefined) return resolved;
+    const workspaceId = typeof input.workspaceId === 'string' && input.workspaceId.length > 0 ? input.workspaceId : undefined;
+    const known = workspaceId !== undefined && deps.store.db.prepare('SELECT 1 AS p FROM workspace WHERE id = ?').get(workspaceId) !== undefined;
+    const ctx = known && workspaceId !== undefined ? contextFor(deps, workspaceId) : undefined;
+    let admitted = ctx !== undefined && workspaceId !== undefined;
+    if (admitted && workspaceId !== undefined) {
+      const port = capabilityPort(deps.store, workspaceId, deps.actor, deps.identitySource);
+      admitted = requiredCapabilitiesFor(action.name, input).every((capability) => port.assert(capability).ok);
+    }
+    resolved = { ctx, admitted, workspaceId };
+    return resolved;
+  };
+  // D361, the length of text, BEFORE anything reads a character of the call: a text over the workspace's limit
+  // (`mcp.text_max_length`; the default for a caller the verb does not admit) refuses here. File contents are exempt.
+  const skipped = action.dispatches === true ? DISPATCHED_FIELDS : [];
+  const suspect = overlongText(action.inputSchema, input, TEXT_MAX_LENGTH_MIN, skipped);
+  // Nested too deep to measure: refused whatever the limit is, so no setting is read for it.
+  if (suspect?.deep === true) return { refused: textTooLongRefusal(suspect, TEXT_MAX_LENGTH_DEFAULT) };
+  // A search field has the tighter limit (`mcp.search_max_length`) and names it, so it is asked first. Where the
+  // workspace holds all text shorter than its searches, the general limit below is the one that speaks.
+  if (overlongSearch(action.name, action.inputSchema, input, SEARCH_MAX_LENGTH_MIN, skipped) !== null) {
+    const { ctx: searchCtx, admitted: searchAdmitted } = seat();
+    const searchMax = searchAdmitted ? searchMaxLength(searchCtx) : SEARCH_MAX_LENGTH_DEFAULT;
+    const textMax = searchAdmitted ? textMaxLength(searchCtx) : TEXT_MAX_LENGTH_DEFAULT;
+    const tooLong = searchMax <= textMax ? overlongSearch(action.name, action.inputSchema, input, searchMax, skipped) : null;
+    if (tooLong !== null) return { refused: searchTooLongRefusal(tooLong, searchMax, searchAdmitted ? SEARCH_MAX_LENGTH_SETTING : undefined) };
   }
+  if (suspect !== null) {
+    const { ctx: textCtx, admitted: textAdmitted } = seat();
+    const maxLength = textAdmitted ? textMaxLength(textCtx) : TEXT_MAX_LENGTH_DEFAULT;
+    const tooLong = overlongText(action.inputSchema, input, maxLength, skipped);
+    if (tooLong !== null) return { refused: textTooLongRefusal(tooLong, maxLength, textAdmitted ? TEXT_MAX_LENGTH_SETTING : undefined) };
+  }
+  const unknown = unknownFields(action.inputSchema, input);
+  const nested = unknownNestedFields(action.inputSchema, input, skipped);
+  // One name per thing: everything behind this line (the dial, a draft, its pin, the trace) sees the verb's own names.
+  const translated = translateCommonNames(action.inputSchema, input);
+  if (!translated.ok) return { refused: translated.error };
+  const old = oldFieldNames(action.inputSchema, input);
+  if (unknown.length === 0 && nested.length === 0 && old.length === 0) return { input: translated.input, warnings: [] };
+  const { ctx, admitted, workspaceId } = seat();
   const mode = admitted ? unknownFieldsMode(ctx, isAgentSeat(deps)) : 'warn';
-  if (mode === 'ignore') return { warnings: [] };
-  if (mode === 'warn') return { warnings: unknown };
-  return { refused: unknownFieldRefusal(action.name, unknown) };
+  if (mode === 'refuse' && unknown.length > 0) return { refused: unknownFieldRefusal(action.name, unknown) };
+  // Below the top level the default refuses, a call that names no workspace included. A caller who names one the
+  // verb will not let them into keeps the verb's own denial, and the setting is named to an admitted caller only.
+  const nestedMode = admitted || workspaceId === undefined ? unknownNestedFieldsMode(ctx) : 'warn';
+  // A field of the wrong type keeps its own answer at every door: the verb refuses it as `invalid_input`, unread.
+  if (nestedMode === 'refuse' && nested.length > 0 && actionInputTypeMismatch(action.inputSchema, input) === undefined) {
+    return { refused: unknownFieldRefusal(action.name, nested, admitted ? UNKNOWN_NESTED_FIELDS_SETTING : undefined) };
+  }
+  const told = old.length > 0 && tellsOldFieldNames(admitted ? ctx : undefined, isAgentSeat(deps)) ? old : [];
+  return { input: translated.input, warnings: [...(mode === 'warn' ? unknown : []), ...(nestedMode === 'warn' ? nested : []), ...told] };
 }
+
+/**
+ * C00 §2d: a governed seat's call goes on without the texts its act does not declare, so the act, a Vorschlag, the hash of its key
+ * and the record all see the same input. The field stays, marked: an act that refuses an unknown field still does.
+ */
+const keptInput = (deps: ApiDeps, action: ActionDef, input: ActionInput): ActionInput =>
+  isAgentSeat(deps) ? (keptArgs(action.name, input) as ActionInput) : input;
+
+/** What the transport adds to an answer's `warnings`: a field it did not know, or an older name for one it did. */
+type TransportNote = UnknownFieldWarning | OldFieldNameNote;
+
+/**
+ * The fields of a dispatcher (`ActionDef.dispatches`) that hold whole calls. Each one goes through this door by
+ * itself, so its fields are judged there, against its own verb and as its own answer: one slip never stops the
+ * other items of a batch.
+ */
+const DISPATCHED_FIELDS: readonly string[] = ['items', 'args'];
 
 /**
  * N01: what the transport adds to an answer, never to the stored act: the unknown-field warnings (appended
  * to a verb's own `warnings` when it has them) and, for an executed write that has an unambiguous inverse,
  * the undo hint (`src/api/undo-hints.ts`, setting `agent.undo_hints`).
  */
-function finishTransport(deps: ApiDeps, action: ActionDef, input: ActionInput, warnings: readonly UnknownFieldWarning[], outcome: Result): Result {
+function finishTransport(deps: ApiDeps, action: ActionDef, input: ActionInput, warnings: readonly TransportNote[], outcome: Result): Result {
   let result = outcome;
   if (warnings.length > 0) {
     const own = (result as { warnings?: unknown }).warnings;
-    result = { ...result, warnings: [...(Array.isArray(own) ? own : []), ...warnings] } as Result;
+    // A verb that judges its own nested fields (`withNestedFieldSetting`) has named them already: one line per field.
+    // Only a path below the top level: a top-level name can be the outer verb's own (`call_tool`), another cause.
+    const said = new Set((Array.isArray(own) ? own : []).filter((w): w is { code: string; field: string } => typeof w === 'object' && w !== null && typeof (w as { field?: unknown }).field === 'string').map((w) => `${w.code}|${w.field}`));
+    const added = warnings.filter((w) => {
+      const { code, field = '' } = w as { code?: string; field?: string };
+      return !/[.[]/.test(field) || !said.has(`${code}|${field}`);
+    });
+    result = { ...result, warnings: [...(Array.isArray(own) ? own : []), ...added] } as Result;
   }
   const hint = action.kind === 'write' ? undoHintFor(action.name, input, result) : undefined;
   if (hint !== undefined && undoHintsOn(deps, input)) result = { ...result, undo: hint } as Result;
@@ -394,6 +572,24 @@ function withinStoredRuleTx(deps: ApiDeps, action: ActionDef, run: () => Result)
  * `runGoverned`. The trace, the dial and the refusals are the ones `planGoverned` decides for both.
  */
 export async function runGovernedAsync(deps: ApiDeps, action: ActionDef, input: ActionInput): Promise<Result> {
+  tellVerbSeen(deps, action);
+  try {
+    return (
+      underStallClock(action.name, () => stallRuleOf(deps, input), () => answerAsRole(deps, action, input, (rest) => runGovernedInner(deps, action, rest))) ??
+      (await runGovernedAsyncInner(deps, action, input))
+    );
+  } catch (e) {
+    if (e instanceof CapabilityOutOfRangeError) return capabilityOutOfRangeAnswer(deps, action.name, e);
+    throw e;
+  }
+}
+
+async function runGovernedAsyncInner(deps: ApiDeps, action: ActionDef, given: ActionInput): Promise<Result> {
+  let input = given;
+  // G24 K6b (US-G24.46, ruling R38): the origin gate is the FIRST statement, before the book check, the trace row and
+  // the plan, so a call the gate would refuse is refused and never filed as a Vorschlag; nothing is written for it.
+  const notAdmitted = admitOriginAtSeam(deps, action, input);
+  if (notAdmitted !== undefined) return notAdmitted;
   const unavailable = refuseUnavailableBook(deps, action.name);
   if (unavailable !== undefined) return unavailable;
   const reserved = refuseReservedIdempotencyKey(input);
@@ -401,12 +597,33 @@ export async function runGovernedAsync(deps: ApiDeps, action: ActionDef, input: 
   // A stored-rule write has no `runAsync`: it takes the synchronous door, so its read and its write
   // share one transaction there (critic L2).
   if (action.runAsync === undefined && readsStoredRule(action.name)) return runGoverned(deps, action, input);
-  const screened = screenTransportInput(deps, action, input);
-  if ('refused' in screened) return screened.refused;
-  const plan = planGoverned(deps, action, input);
-  if ('done' in plan) return finishTransport(deps, action, input, screened.warnings, plan.done);
-  const outcome = action.runAsync !== undefined ? await action.runAsync(deps, input) : action.run(deps, input);
-  return finishTransport(deps, action, input, screened.warnings, plan.execute(outcome));
+  const runAsync = action.runAsync;
+  // D361: a verb that runs on this thread is under the stall clock from the screening of its input to its answer,
+  // as on the door that cannot wait (`runGoverned`). A verb with a `runAsync` is awaited: what it does before and
+  // after is watched, its own body is not (it waits for a bank or runs off this thread; where a host wires no runner
+  // it can compute here unwatched, a stated limit).
+  const before = (): { refused: Result } | { done: Result } | { plan: Extract<GovernedPlan, { execute: unknown }>; warnings: TransportNote[] } => {
+    const screened = screenTransportInput(deps, action, input);
+    if ('refused' in screened) return { refused: screened.refused };
+    input = keptInput(deps, action, screened.input);
+    const plan = planGoverned(deps, action, input);
+    if ('done' in plan) return { done: finishTransport(deps, action, input, screened.warnings, plan.done) };
+    return { plan, warnings: screened.warnings };
+  };
+  const rule = (): StallRule => stallRuleOf(deps, given);
+  if (runAsync === undefined) {
+    return underStallClock(action.name, rule, () => {
+      const ready = before();
+      if ('refused' in ready) return ready.refused;
+      if ('done' in ready) return ready.done;
+      return finishTransport(deps, action, input, ready.warnings, askSecondPerson(deps, action, input, ready.plan.execute(action.run(deps, input))));
+    });
+  }
+  const ready = underStallClock(action.name, rule, before);
+  if ('refused' in ready) return ready.refused;
+  if ('done' in ready) return ready.done;
+  const outcome = await runAsync(deps, input);
+  return underStallClock(action.name, rule, () => finishTransport(deps, action, input, ready.warnings, askSecondPerson(deps, action, input, ready.plan.execute(outcome))));
 }
 
 function planGoverned(deps: ApiDeps, action: ActionDef, input: ActionInput): GovernedPlan {
@@ -469,6 +686,28 @@ function planGoverned(deps: ApiDeps, action: ActionDef, input: ActionInput): Gov
     });
     return { done: refused };
   }
+  // V11 (US-A07.30): only a PERSON says that a correction code on the opposite side is meant; the same place and shape.
+  if (action.kind === 'write' && input.correctionSide !== undefined && input.correctionSide !== null) {
+    const refused = err('human_only', { field: 'correctionSide', reason: 'only a person says that a correction on the opposite side is meant; an agent books the mirrored line or proposes' });
+    record(deps, workspaceId, {
+      verb: action.name, kind: action.kind, input, mode: 'deny', reason: 'human_only', result: refused, durationMs: Date.now() - started,
+    });
+    return { done: refused };
+  }
+  // Lohn L2 (Q00 "Shadow payroll", point 1): a governed seat never writes into the shadow payroll, and nothing of a
+  // shadow write is ever drafted (a Vorschlag would need its values). Refused here, before the dial is consulted and
+  // before any `agent_action` row, the place and shape of the `bookAgain` refusal above. The call row keeps field
+  // names only (`insertCall`).
+  // An input the verb could not take is answered invalid_input first, then a missing right, as the registry door does.
+  if (action.kind === 'write' && action.realm === 'shadow') {
+    const gap = undraftableField(action, input);
+    const port = capabilityPort(deps.store, workspaceId, deps.actor, deps.identitySource);
+    const lacking = requiredCapabilitiesFor(action.name, input).map((c) => port.assert(c)).find((r) => !r.ok);
+    const refused = gap !== undefined ? err('invalid_input', { field: gap }) : (lacking ?? shadowPersonOnlyRefusal(action.name));
+    const reason = gap !== undefined ? 'not_draftable' : lacking !== undefined ? 'permission_denied' : 'person_only';
+    record(deps, workspaceId, { verb: action.name, kind: action.kind, input, mode: 'deny', reason, result: refused, durationMs: Date.now() - started });
+    return { done: refused };
+  }
   // THE ONE TIER PICK (D141.5, critic R4-1): the name-keyed map, then the input-keyed rules (G22: the
   // ePortal attestation input of checklist_item_complete is governed under vat-file, the rest of the
   // verb is not), and for a write that lets an automation rule fire, the tier of the verb the STORED
@@ -522,6 +761,15 @@ function planGoverned(deps: ApiDeps, action: ActionDef, input: ActionInput): Gov
       }
     }
     const ctx = contextFor(deps, workspaceId);
+    // D281 V5: a blocked action is refused before the dial drafts it, the same answer the registry door gives.
+    const blocked = actionBlockRefusal(ctx, deps.actor, action.name);
+    if (blocked !== null) {
+      record(deps, workspaceId, {
+        verb: action.name, kind: action.kind, input, mode: 'deny', reason: 'permission_denied',
+        dialCapability, result: blocked, durationMs: Date.now() - started,
+      });
+      return { done: blocked };
+    }
     const decision = decideAction({
       isRead: false,
       permitted: true,
@@ -544,12 +792,23 @@ function planGoverned(deps: ApiDeps, action: ActionDef, input: ActionInput): Gov
         return { done: normalized.error };
       }
       input = normalized.input;
+      // A07 §15: what the caller left out and the Vorschlag has to show is settled now, or refused, never at the approval.
+      const completed = completeDraftInput(action, ctx, input);
+      if ('ok' in completed) {
+        record(deps, workspaceId, {
+          verb: action.name, kind: action.kind, input, mode: 'deny', reason: 'not_draftable',
+          dialCapability, result: completed, durationMs: Date.now() - started,
+        });
+        return { done: completed };
+      }
+      input = completed.input;
       // D158: a verb that declares its own pure validation (`ActionDef.prevalidate`) runs it BEFORE a
       // draft is queued. An input the verb would refuse gets the verb's own Result here, the same one a
       // direct call answers, so drafting never turns a refusal into a 200 (A04's REST/MCP parity broke
       // that way for the opening position), and the approver is never handed a proposal that can only
       // fail. Generic by construction: no verb name is read here. Recorded as the not-draftable refusal.
-      const invalid = action.prevalidate?.(deps, input);
+      // C00 US-C00.6: a call about an erased contact is refused here too, never queued for a person.
+      const invalid = (action.dispatches === true ? null : erasedContactInInput(ctx, action.name, input)) ?? action.prevalidate?.(deps, input);
       if (invalid !== undefined) {
         record(deps, workspaceId, {
           verb: action.name, kind: action.kind, input, mode: 'deny', reason: 'not_draftable',
@@ -562,9 +821,11 @@ function planGoverned(deps: ApiDeps, action: ActionDef, input: ActionInput): Gov
       return { done: decision.reason === 'dial_ask' ? decideInOneCall(deps, action, ctx, workspaceId, drafted) : drafted };
     }
     return {
-      execute: (outcome) => {
+      execute: (first) => {
+        const outcome = refusedAnyway(deps, action, input, first) ?? first;
         // R1: the act met a receipt that already evidences another live booking. An agent never books
         // it a second time, at any dial: the call becomes a Vorschlag whose card shows the holders.
+        if (needsSecondPerson(outcome)) return draftCall(deps, action, input, ctx, workspaceId, 'cancel', 'second_person', started);
         if (isProposeInstead(outcome)) return draftCall(deps, action, input, ctx, workspaceId, dialCapability, 'receipt_already_booked', started, outcome.holders);
         record(deps, workspaceId, {
           verb: action.name, kind: action.kind, input, mode: 'execute', reason: decision.reason,
@@ -576,9 +837,11 @@ function planGoverned(deps: ApiDeps, action: ActionDef, input: ActionInput): Gov
   }
 
   return {
-    execute: (outcome) => {
+    execute: (first) => {
+      const outcome = refusedAnyway(deps, action, input, first) ?? first;
       // R1: an ungoverned door that met a receipt holder is proposed too, so a person decides on the
       // second booking (filed under the verb's own dial family, else `RECEIPT_DIAL_FALLBACK`).
+      if (needsSecondPerson(outcome)) return draftCall(deps, action, input, contextFor(deps, workspaceId), workspaceId, 'cancel', 'second_person', started);
       if (isProposeInstead(outcome)) {
         return draftCall(deps, action, input, contextFor(deps, workspaceId), workspaceId, governable[0] ?? RECEIPT_DIAL_FALLBACK, 'receipt_already_booked', started, outcome.holders);
       }
@@ -674,7 +937,7 @@ function planSettingsRoute(
   const ctx = contextFor(deps, workspaceId);
   const crowded = refuseTooManyProposals(ctx, action.name, input);
   if (crowded !== null) return deny(crowded, plan.dialCapability);
-  const invalid = action.prevalidate?.(deps, input);
+  const invalid = (action.dispatches === true ? null : erasedContactInInput(ctx, action.name, input)) ?? action.prevalidate?.(deps, input);
   if (invalid !== undefined) return deny(invalid, plan.dialCapability);
   // The cap again, inside the draft's own transaction (critic L2): the check above answers early, this one
   // holds against a second process that drafted meanwhile.

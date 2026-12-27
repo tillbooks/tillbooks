@@ -30,14 +30,18 @@
  *   - Every corner control is an `IconButton` of the closed vocabulary (Ausblenden, Einblenden, Grösse
  *     ändern, Mehr), so each has a name, a context and a tooltip. There are no text buttons.
  */
-import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode } from 'react';
+import { useCallback, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 
 import { useT } from '../i18n';
+import { BoxCorner } from './BoxCorner';
+import { useBoxPlace, type Box } from './BoxGrid';
 import { GripGlyph } from './icons';
 import { IconButton } from './IconButton';
 import { OverflowMenu, type OverflowMenuItem } from './OverflowMenu';
+import { BoxRows, ROW_PX } from './workspace/boxRows';
+import type { Landing } from './workspace/useCornerPull';
 import './EditItem.css';
 
 export interface EditItemProps {
@@ -54,7 +58,17 @@ export interface EditItemProps {
   count: number;
   /** A move by one place, earlier (-1) or later (+1). */
   onMove: (delta: -1 | 1) => void;
-  /** The pill's icons before Mehr (Ausblenden or Einblenden, Grösse ändern). */
+  /** The size its corner was pulled to, and what a pull stores. Without `onSize` the item has no corner. */
+  size?: Omit<Box, 'id'>;
+  /** `words` names the new size, for the live region. */
+  onSize?: (size: { w: number | null; h: number }, words: string) => void;
+  /** The most rows it has something to show in; at 1 its corner sets the width only. */
+  most?: number;
+  /** How many px one row more is; a row of the Übersicht when absent. */
+  rowPx?: number;
+  /** The place a size takes the item to when it goes to another grid of the page. */
+  lands?: Landing;
+  /** The pill's icons before Mehr (Ausblenden or Einblenden). */
   tools?: ReactNode;
   /** A hidden item while editing: drawn as a ghost in its slot. */
   ghost?: boolean;
@@ -70,7 +84,7 @@ const LATER = new Set(['ArrowDown', 'ArrowRight']);
 /** A press on the pill is a press on an icon, never the start of a drag. */
 const keepPressHere = (event: PointerEvent<HTMLElement>): void => event.stopPropagation();
 
-export function EditItem({ id, name, mode, as: Tag, className, index, count, onMove, tools, ghost = false, menuItems = [], children }: EditItemProps) {
+export function EditItem({ id, name, mode, as: Tag, className, index, count, onMove, tools, size = { own: 1 }, onSize, most = 3, rowPx = ROW_PX, lands, ghost = false, menuItems = [], children }: EditItemProps) {
   const t = useT();
   const editing = mode === 'editing';
   const arranging = mode !== 'rest';
@@ -78,6 +92,15 @@ export function EditItem({ id, name, mode, as: Tag, className, index, count, onM
 
   // dnd-kit decides WHEN the neighbours glide (never right after a drop, which would flicker); the
   // HOW is the Reveal token, so the reduced-motion kill switch zeroes it like every other transition.
+  const { style: placed, rows, widths } = useBoxPlace(id, size);
+  const box = useRef<HTMLElement | null>(null);
+  const attach = useCallback(
+    (el: HTMLElement | null) => {
+      box.current = el;
+      setNodeRef(el);
+    },
+    [setNodeRef],
+  );
   const style: CSSProperties = {
     transform: CSS.Translate.toString(transform),
     transition: transition === undefined || transition === null ? undefined : 'transform var(--t-motion-reveal) var(--t-ease-out)',
@@ -98,14 +121,14 @@ export function EditItem({ id, name, mode, as: Tag, className, index, count, onM
     { key: 'back', label: t('dashboard.edit.back'), onSelect: () => onMove(1), disabled: index === count - 1 },
   ];
 
-  const classes = ['uebersicht-item', className ?? '', editing ? 'is-editing' : '', mode === 'inline' ? 'is-inline' : '', ghost ? 'is-ghost' : '', isDragging ? 'is-dragging' : '']
+  const classes = ['uebersicht-item', className ?? '', editing ? 'is-editing' : '', mode === 'inline' ? 'is-inline' : '', ghost ? 'is-ghost' : '', rows.room > 1 ? 'has-rows' : '', rows.fills ? 'fills' : '', isDragging ? 'is-dragging' : '']
     .filter(Boolean)
     .join(' ');
 
   return (
     <Tag
-      ref={setNodeRef}
-      style={arranging ? style : undefined}
+      ref={attach}
+      style={arranging ? { ...style, ...placed } : placed}
       className={classes}
       data-slot={id}
       data-arrive-key={id}
@@ -122,7 +145,7 @@ export function EditItem({ id, name, mode, as: Tag, className, index, count, onM
         {/* The item's own face. While editing it is inert: a keyboard never tabs into a link or a card's
             controls mid-arrangement, and a press on it is a press on the item. */}
         <div className="uebersicht-item__face" inert={editing}>
-          {children}
+          <BoxRows.Provider value={rows}>{children}</BoxRows.Provider>
         </div>
         {arranging ? (
           <>
@@ -142,6 +165,7 @@ export function EditItem({ id, name, mode, as: Tag, className, index, count, onM
             </div>
           </>
         ) : null}
+        {onSize === undefined || ghost ? null : <BoxCorner box={box} name={name} size={size} most={most} rowPx={rowPx} lands={lands} widths={widths} onSize={onSize} />}
       </div>
     </Tag>
   );

@@ -20,6 +20,9 @@
  *    `three_way_match`, or a legacy `po_match`).
  *  - **accrued_purchases**: received-but-not-yet-billed D02 quantity at `unit_price_base_rappen`.
  *  - **expense_claims** (pj-exp-cost): E02 claim lines tagged with the project on a posted, not reversed claim.
+ *  - **journal** (KR1-C1, US-A01.K28): posted P&L lines whose own `journal_line.project_id` names the project, on
+ *    entries no side table owns (a hand booking, a wage storno never); income lines join `revenue`, expense lines
+ *    are the `journal` cost component. A side table's own posting is counted by its component, never twice.
  *  - **committed**: the open order balance, reported BESIDE the P&L, never inside `costMinor`.
  *
  * §H-TENANT: every query filters `workspace_id`, and every project resolves through B00's workspace-fenced
@@ -61,8 +64,9 @@ import {
   ALL_TIME_STATUSES,
   APPROVED_STATUSES,
 } from './components.js';
-import type { Components, ValuedTime } from './components.js';
+import type { Components, JournalLineRow, ValuedTime } from './components.js';
 import { budgetFigures } from './budget.js';
+import { goodsWithoutCost } from './goods.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -260,7 +264,10 @@ export function costingProjectPl(ctx: WorkspaceContext, input: ProjectPlInput): 
       purchasesMinor: computed.purchasesMinor,
       accruedPurchasesMinor: computed.accruedPurchasesMinor,
       expenseClaimsMinor: computed.claimsMinor,
+      journalMinor: computed.journalCostMinor,
+      ...(computed.goodsShown ? { goodsMinor: computed.goodsMinor } : {}),
     },
+    ...(computed.goodsShown ? { goodsWithoutCost: goodsWithoutCost(computed.goods) } : {}),
     revenueBreakdown: revenueByOrigin(computed),
     committedMinor: computed.committedMinor,
     marginMinor,
@@ -271,16 +278,18 @@ export function costingProjectPl(ctx: WorkspaceContext, input: ProjectPlInput): 
   });
 }
 
-/** The gross posted invoice lines by where they came from (credit notes are netted in `revenueMinor` only). */
-function revenueByOrigin(c: Components): { timeMinor: number; feeMinor: number; retainerMinor: number; creditedMinor: number } {
-  const out = { timeMinor: 0, feeMinor: 0, retainerMinor: 0, creditedMinor: 0 };
+/** The gross posted invoice lines by where they came from (credit notes are netted in `revenueMinor` only), and the journal lines' revenue. */
+function revenueByOrigin(c: Components): { timeMinor: number; feeMinor: number; retainerMinor: number; creditedMinor: number; journalMinor: number; goodsMinor?: number } {
+  const out = { timeMinor: 0, feeMinor: 0, retainerMinor: 0, creditedMinor: 0, journalMinor: c.journalRevenueMinor };
+  let goodsMinor = 0;
   for (const line of c.invoiceLines) {
     if (line.origin === 'fee') out.feeMinor += line.baseMinor;
     else if (line.origin === 'retainer') out.retainerMinor += line.baseMinor;
+    else if (line.origin === 'goods') goodsMinor += line.baseMinor;
     else out.timeMinor += line.baseMinor;
   }
   for (const line of c.creditLines) out.creditedMinor += line.baseMinor;
-  return out;
+  return c.goodsShown ? { ...out, goodsMinor } : out;
 }
 
 /**
@@ -359,6 +368,7 @@ export function costingPlList(ctx: WorkspaceContext, input: PlListInput = {}): R
       budgetUsedBp: budget.ok ? budget.usedBp : null,
       overBudget: budget.ok ? budget.standing.overBudget || budget.standing.overHours : null,
       unbilledMinor: unbilledMinorOf(ctx, project.id, computed.baseCurrency, rates),
+      ...(goodsWithoutCost(computed.goods).length > 0 ? { goodsWithoutCost: goodsWithoutCost(computed.goods) } : {}),
     });
   }
   rows.sort((a, b) => (b.marginMinor as number) - (a.marginMinor as number));
@@ -402,8 +412,11 @@ export function costingBudgetVsActual(ctx: WorkspaceContext, input: BudgetVsActu
     minutesToDate: s.actualMinutes,
     hoursToDate: s.actualHours,
     breakdown: figures.breakdown,
+    ...(figures.goodsWithoutCost === undefined ? {} : { goodsWithoutCost: figures.goodsWithoutCost }),
     policy: figures.policy,
     unattributableComponents: [...UNATTRIBUTABLE_COMPONENTS],
+    ...(figures.forecast !== undefined ? { forecast: figures.forecast } : {}),
+    ...(figures.forecastMissingRates !== undefined ? { forecastMissingRates: figures.forecastMissingRates } : {}),
   };
   if (!figures.budgeted) {
     // No fake 0-budget overrun (US-B03.2 empty): cost-to-date only.
@@ -436,6 +449,24 @@ interface DrilldownRow {
   amountMinor: number;
   orderKey: string;
   [key: string]: unknown;
+}
+
+/** A journal line as a drilldown row: the posting behind it is the row itself (OR 957a). */
+function journalDrillRow(row: JournalLineRow): DrilldownRow {
+  return {
+    id: row.line_id,
+    sourceKind: 'journal_line',
+    amountMinor: row.baseMinor,
+    orderKey: `${row.date}|${row.line_id}`,
+    date: row.date,
+    ref: row.ref,
+    description: row.description,
+    accountId: row.account_id,
+    accountNumber: row.account_number,
+    costCenterId: row.cost_center_id,
+    postedEntryId: row.entry_id,
+    ...(row.reverses_entry_id !== null ? { reversesEntryId: row.reverses_entry_id } : {}),
+  };
 }
 
 /** The contributing rows for one component (US-B03.3), keyset-paginated, Σ(rows) == card figure. */
@@ -526,6 +557,41 @@ export function costingDrilldown(ctx: WorkspaceContext, input: DrilldownInput): 
       claimId: row.claim_id,
       postedEntryId: row.posted_entry_id,
     }));
+  } else if (input.component === 'journal') {
+    // KR1-C1: the expense lines carrying the project in their own column, on entries no side table owns.
+    totalMinor = computed.journalCostMinor;
+    all = computed.journalLines
+      .filter((row) => row.account_type === 'expense')
+      .map((row) => journalDrillRow(row));
+  } else if (input.component === 'goods') {
+    totalMinor = computed.goodsMinor;
+    all = [
+      ...computed.goods.map((row): DrilldownRow => ({
+        id: row.movementId,
+        sourceKind: 'stock_movement',
+        amountMinor: row.costMinor,
+        orderKey: `${row.day}|${row.movementId}`,
+        movedOn: row.day,
+        itemId: row.itemId,
+        itemName: row.itemName,
+        phaseId: row.phaseId,
+        locationId: row.locationId,
+        qty: row.qty,
+        ...(row.costedQty < row.qty ? { qtyWithoutCost: row.qty - row.costedQty } : {}),
+      })),
+      // Bought for this project and counted with the purchase already: one purchase is one cost.
+      ...computed.goodsCovered.map((row, i): DrilldownRow => ({
+        id: row.sourceId,
+        sourceKind: 'goods_from_purchase',
+        purchaseKind: row.sourceKind,
+        amountMinor: -row.coveredMinor,
+        orderKey: `${row.day}|${row.sourceId}|${String(i).padStart(6, '0')}`,
+        movedOn: row.day,
+        itemId: row.itemId,
+        itemName: row.itemName,
+        qty: row.qty,
+      })),
+    ].sort((a, b) => (a.orderKey < b.orderKey ? -1 : a.orderKey > b.orderKey ? 1 : 0));
   } else if (input.component === 'accrued_purchases' || input.component === 'committed') {
     // A project-tagged D02 PO line: the accrual leg or the open order balance. Zero-quantity lines are omitted so
     // Σ(rows) == the card figure with no zero-amount padding.
@@ -577,7 +643,8 @@ export function costingDrilldown(ctx: WorkspaceContext, input: DrilldownInput): 
       postedEntryId: row.posted_entry_id,
       creditedDocumentId: row.credited_document_id,
     }));
-    all = [...invoiceRows, ...creditRows].sort((a, b) => a.orderKey.localeCompare(b.orderKey));
+    const journalRows: DrilldownRow[] = computed.journalLines.filter((row) => row.account_type === 'income').map((row) => journalDrillRow(row));
+    all = [...invoiceRows, ...creditRows, ...journalRows].sort((a, b) => a.orderKey.localeCompare(b.orderKey));
   }
 
   const limit = Math.min(Math.max(input.limit ?? DRILLDOWN_LIMIT, 1), DRILLDOWN_LIMIT_MAX);
@@ -593,6 +660,7 @@ export function costingDrilldown(ctx: WorkspaceContext, input: DrilldownInput): 
     basis: basis.basis,
     basisDegraded: basis.basis === 'cost' && computed.costRateMissing,
     totalMinor,
+    ...(input.component === 'goods' ? { goodsWithoutCost: goodsWithoutCost(computed.goods) } : {}),
     rows: window.map(({ orderKey, ...row }) => ({ ...row, cursor: orderKey })),
     nextCursor,
     ...(grouping !== undefined ? { groupBy: grouping.key } : {}),

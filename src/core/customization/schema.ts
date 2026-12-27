@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS custom_field_def (
   type          TEXT NOT NULL,
   -- JSON array for select/multiselect, NULL otherwise.
   options       TEXT,
+  -- K0 fix-field-options: the options a define dropped while stored values still held them (JSON array, NULL
+  -- when none). Kept so the records keep and show their value; never offered for a new value.
+  retired_options TEXT,
   required      INTEGER NOT NULL DEFAULT 0,
   -- JSON-encoded, so NULL ("no default") and the literal null are distinguishable.
   default_value TEXT,
@@ -82,7 +85,11 @@ CREATE TABLE IF NOT EXISTS saved_view (
   layout        TEXT NOT NULL,
   is_default    INTEGER NOT NULL DEFAULT 0,
   created_at    TEXT NOT NULL,
-  updated_at    TEXT NOT NULL
+  updated_at    TEXT NOT NULL,
+  -- US-G00.17: the table of the Studio the view belongs to. NULL: a view of the kind's list verb (savedViewId).
+  table_id      TEXT,
+  -- The columns' widths in px, JSON. NULL: none is set.
+  widths        TEXT
 );
 
 CREATE INDEX IF NOT EXISTS saved_view_by_kind

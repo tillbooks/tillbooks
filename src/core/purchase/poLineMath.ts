@@ -108,6 +108,22 @@ export function receiptLineValueFor(l: { qty: number; unit_cost_rappen: number; 
   return take === l.qty ? l.value_rappen : lineValueForQty(l.value_rappen, l.qty, take);
 }
 
+/**
+ * The value of the next `take` units of a receipt line of which `before` are billed already: the value up to them less the
+ * value up to `before`, so the parts of a line add up to it whatever number of bills takes them.
+ */
+export function receiptPartValue(l: { qty: number; unit_cost_rappen: number; value_rappen?: number | null }, before: number, take: number): number {
+  return receiptLineValueFor(l, before + take) - receiptLineValueFor(l, before);
+}
+
+/**
+ * Nobody has a price for this order line (`price_source = 'unknown'`): its stored amounts are 0 and mean "not known". A line
+ * written before the source was kept (NULL) reads as it did, and a typed 0.00 is a price (a free sample).
+ */
+export function priceIsUnknown(l: object): boolean {
+  return (l as { price_source?: string | null }).price_source === 'unknown';
+}
+
 /** The money of one stored line, reading a pre-D236 row (no micro column yet) exactly as it was. */
 export function lineMoneyOf(l: PoLineRow): { qtyMilli: number; unitPriceMicro: number; priceUnit: number; lineTotalRappen: number; lineTotalBaseRappen: number } {
   const x = l as PoLineRow & Partial<{ qty_milli: number | null; unit_price_micro: number | null; price_unit: number | null; line_total_rappen: number | null; line_total_base_rappen: number | null }>;
@@ -120,3 +136,11 @@ export function lineMoneyOf(l: PoLineRow): { qtyMilli: number; unitPriceMicro: n
   };
 }
 
+/**
+ * The one tolerance rule of both verbs (ek-match-tolerance): round-once(|expected| * bp / 10000), floored at
+ * the absolute minimum. Integer arithmetic at a single rounding point (P2).
+ */
+export function toleranceMinorFor(expectedMinor: number, toleranceBp: number, floorMinor: number): number {
+  const pct = Math.round((Math.abs(expectedMinor) * toleranceBp) / 10000);
+  return Math.max(pct, floorMinor);
+}

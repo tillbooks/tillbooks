@@ -1,8 +1,8 @@
 {
   "name": "tillbooks",
-  "version": "1.0.0-beta.11",
+  "version": "1.0.0-beta.12",
   "mcpName": "io.github.tillbooks/tillbooks",
-  "description": "Agent-first ERP for Swiss SMEs: accounting and bookkeeping, QR-bills, MWST/VAT, sales, purchasing, payments, stock and projects, in one local SQLite file. 51 MCP tools by default, and call_tool reaches almost all of the 1165 verbs. Your agent runs it, the Studio shows what it did. An open-source (MIT) bexio alternative.",
+  "description": "Agent-first ERP for Swiss SMEs: accounting and bookkeeping, QR-bills, MWST/VAT, sales, purchasing, payments, stock and projects, in one local SQLite file. 51 MCP tools by default, and call_tool reaches almost all of the 1486 verbs. Your agent runs it, the Studio shows what it did. An open-source (MIT) bexio alternative.",
   "type": "module",
   "license": "MIT",
   "author": "Nomadik GmbH",
@@ -18,7 +18,9 @@
     "node": ">=22"
   },
   "till": {
-    "bookGeneration": 33
+    "bookGeneration": 84,
+    "publishedBookGeneration": 33,
+    "securityVersion": "1.0.0-beta.11.1"
   },
   "keywords": [
     "accounting",
@@ -80,7 +82,9 @@
     "postgate": "node scripts/pre-push-gate.mjs --record gate",
     "gate:plan": "node scripts/pre-push-gate.mjs --plan",
     "gate:status": "node scripts/pre-push-gate.mjs --status",
-    "gate:studio": "cd app && npm run build && npx vitest run --maxWorkers=${TILL_STUDIO_WORKERS:-4}",
+    "gate:settle": "node scripts/pre-push-gate.mjs --settle",
+    "gate:cloud": "node scripts/gate-cloud.mjs",
+    "gate:studio": "cd app && npm run build && node ../scripts/gate-studio.mjs",
     "seed:demo": "npm run build && TILL_DB_PATH=$HOME/.till/till-demo.db node scripts/seed-demo-rich.mjs",
     "seed:demo:reset": "npm run build && TILL_DB_PATH=$HOME/.till/till-demo.db node scripts/seed-demo-rich.mjs --reset",
     "seed:kaizen": "npm run build && TILL_DB_PATH=$HOME/.till/till-kaizen-golden.db TILL_SEED_TODAY=$(date +%F) node scripts/seed-demo-rich.mjs --reset",
@@ -95,8 +99,9 @@
     "@modelcontextprotocol/client": "2.5.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "jsqr": "^1.4.0",
+    "recheck": "4.6.2",
     "typescript": "^5.7.2"
   },
   "dependencies": {

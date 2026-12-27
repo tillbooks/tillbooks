@@ -5,32 +5,24 @@
   "reports": {
     "title": "Berichte",
     "loading": "Auswertung wird geladen",
-    "tablist": "Auswertung wählen",
-    "headerActions": "Weitere Exporte",
-    "delta": "Δ",
+    "headerActions": "Mehr",
     "account": "Konto",
     "total": "Total",
-    "subtotal": "Zwischentotal",
     "aktiven": "Aktiven",
     "passiven": "Passiven",
     "totalAktiven": "Total Aktiven",
     "totalPassiven": "Total Passiven",
-    "reingewinn": "Jahresgewinn",
-    "reinverlust": "Jahresverlust",
-    "reingewinnOderReinverlust": "Jahresgewinn oder Jahresverlust",
     "openingBalance": "Eröffnungssaldo",
     "closingBalance": "Schlusssaldo",
-    "lineCount": "{n} Zeilen",
     "rowActionsFor": "Kontoblatt für {account} öffnen",
     "openEntry": "Buchung öffnen",
-    "noOpening": "Keine Eröffnung",
-    "asOf": "Stichtag",
     "currencyNote": "Alle Beträge in {currency}",
     "tab": {
       "trialBalance": "Saldenbilanz",
       "balanceSheet": "Bilanz",
       "incomeStatement": "Erfolgsrechnung",
-      "generalLedger": "Kontoblatt"
+      "generalLedger": "Kontoblatt",
+      "own": "Meine Berichte"
     },
     "heading": {
       "trialBalance": "Saldenbilanz {from} bis {to}",
@@ -40,15 +32,24 @@
     },
     "period": {
       "from": "Von",
-      "to": "Bis"
+      "to": "Bis",
+      "label": "Periode",
+      "quarter": "{n}. Quartal {year}",
+      "quarterShort": "Q{n} {year}",
+      "quarterButton": "Q{n}",
+      "range": "{from} bis {to}",
+      "until": "{period} bis {date}",
+      "yearBack": "Jahr zurück",
+      "yearNext": "Jahr vor",
+      "locked": "Periode gesperrt"
     },
     "compare": {
       "label": "Vergleich",
-      "none": "kein",
+      "none": "Ohne Vergleich",
       "priorPeriod": "Vorperiode",
       "priorYear": "Vorjahr",
-      "columnBalance": "Saldo per {date}",
-      "archive": "Vorsystem (Archiv)"
+      "archive": "Vorsystem (Archiv)",
+      "archiveShort": "Vorsystem"
     },
     "picker": {
       "pick": "Konto auswählen",
@@ -69,8 +70,9 @@
       "ref": "Beleg",
       "description": "Text",
       "source": "Herkunft",
-      "name": "Bezeichnung",
-      "number": "Konto"
+      "account": "Konto",
+      "position": "Position",
+      "amount": "Betrag"
     },
     "source": {
       "close": "Abschluss",
@@ -100,27 +102,23 @@
     "export": {
       "pdf": "Als PDF exportieren",
       "csv": "Als CSV exportieren",
-      "working": "Wird erstellt",
       "needsAccount": "Wähl zuerst ein Konto, dann kannst du das Kontoblatt exportieren.",
-      "notArchival": "Das PDF ist eine Druckdatei, kein PDF/A.",
-      "archiveCompare": "Der Vorsystem-Vergleich ist eine Bildschirmspalte; exportiere ohne Vergleich."
+      "notArchival": "Druckdatei, kein PDF/A",
+      "archiveCompare": "Der Vorsystem-Vergleich steht nur am Bildschirm. Exportiere ohne Vergleich.",
+      "listPdf": "Die Liste mit ihren Spalten als Druckdatei",
+      "denied": "Dir fehlt die Berechtigung, Listen auszuführen."
     },
     "empty": {
-      "trialBalance": "Keine Buchungen in dieser Periode. Sobald du buchst, steht hier jedes Konto mit seinem Saldo.",
-      "trialBalanceAction": "Buchung erfassen",
-      "structure": "Keine Buchungen in dieser Periode. Die Gliederung steht trotzdem, mit 0.00 auf jeder Position.",
       "structureAction": "Buchung erfassen",
       "ledgerNoMovement": "In dieser Periode hat sich auf diesem Konto nichts bewegt. Eröffnungssaldo und Schlusssaldo stehen oben und unten.",
       "noAccountPicked": "Wähl ein Konto, dann siehst du jede Buchung darauf mit laufendem Saldo.",
-      "noWorkspaceHint": "Richte zuerst einen Arbeitsbereich ein, dann kannst du auswerten."
+      "noWorkspaceHint": "Richte zuerst einen Arbeitsbereich ein, dann kannst du auswerten.",
+      "period": "Keine Buchungen in dieser Periode."
     },
     "reconciled": {
       "trial": "Stimmt mit dem Journal überein",
       "balance": "Aktiven und Passiven stimmen überein, und das Journal geht auf.",
-      "ledger": "Der Schlusssaldo stimmt mit dem Journal überein",
-      "hintLabel": "Was die Abstimmung prüft",
-      "hintTitle": "Was verglichen wurde",
-      "hintBody": "Verglichen wurden zwei Rechenwege über dieselben Buchungen: die Summen dieser Auswertung und eine unabhängige Abfrage im Journal. Das prüft die Periodengrenzen und die Vollständigkeit. Es prüft nicht, ob ein Konto im richtigen Abschnitt steht."
+      "ledger": "Der Schlusssaldo stimmt mit dem Journal überein"
     },
     "mismatch": {
       "title": "Diese Auswertung stimmt nicht mit dem Journal überein.",
@@ -131,38 +129,36 @@
       "aktivenEqualPassiven": "Aktiven und Passiven unterscheiden sich. Das ist ein Fehler in der Zuordnung der Konten zu den Abschnitten, nicht in deinen Buchungen.",
       "ledgerNetsToZero": "Das Journal geht nicht auf null auf. Das betrifft die Datenbank selbst, nicht diese Auswertung.",
       "everyAccountClassifiedOnce": "Nicht jedes Konto ist genau einmal in einem Abschnitt gelandet.",
-      "resultTiesToLedger": "Die Summe der Positionen ergibt nicht denselben Wert wie die Abfrage nach Kontoart."
+      "resultTiesToLedger": "Die Summe der Positionen ergibt nicht denselben Wert wie die Abfrage nach Kontoart.",
+      "chip": "Stimmt nicht mit dem Journal überein",
+      "chipOne": "1 Konto weicht ab",
+      "chipMany": "{n} Konten weichen ab",
+      "flag": "Weicht vom Journal ab",
+      "report": "Bericht",
+      "journal": "Journal",
+      "ledger": "Kontoblatt öffnen"
     },
     "balanceSheet": {
-      "coverage": "Die Abschnitte sind Gruppierungen über deinen Kontenplan, nicht die Positionsnamen von OR Art. 959a.",
-      "coverageLabel": "Was die Gliederung abdeckt",
-      "coverageTitle": "OR Art. 959a und diese Bilanz",
-      "coverageHint": "OR Art. 959a verlangt 24 einzeln benannte Positionen in fester Reihenfolge. TILL bildet die sieben Obergruppen ab und listet darunter deine Konten nach Nummer. Mit dem mitgelieferten Kontenrahmen KMU ergibt das die richtige Reihenfolge. Wenn du deine Konten umnummerierst, stimmt die Reihenfolge nicht mehr, und keine Abstimmung merkt das."
-    },
-    "computedEquity": {
-      "label": "Warum diese Positionen kein Konto haben",
-      "title": "Berechnete Positionen",
-      "hint": "Diese beiden Positionen werden aus dem Ergebnis berechnet, sie sind nicht auf ein Konto gebucht. Darum lässt sich hier nichts aufklappen."
+      "structure": "Sieben Obergruppen, darunter deine Konten nach Nummer. Die einzelnen Positionen des Gesetzes sind nicht benannt."
     },
     "incomeStatement": {
-      "signNote": "Jede Position steht als Beitrag zum Gewinn: Ertrag positiv, Aufwand negativ.",
-      "closedYearLabel": "Abschlussbuchung und Erfolgsrechnung",
-      "closedYearTitle": "Ein abgeschlossenes Jahr",
-      "closedYearHint": "Die Abschlussbuchung zählt hier nicht mit, in der Bilanz dagegen schon. Darum zeigt ein abgeschlossenes Jahr hier seinen echten Erfolg und in der Bilanz das Ergebnis im Eigenkapital."
+      "structure": "Jede Zeile ist ein Beitrag zum Gewinn: Ertrag positiv, Aufwand negativ. Abschlussbuchungen zählen nicht mit."
     },
     "generalLedger": {
-      "naturalSideLabel": "Vorzeichen auf diesem Konto",
       "naturalSideTitle": "Soll oder Haben",
       "naturalSide": {
         "debit": "Dieses Konto steht normalerweise im Soll.",
         "credit": "Dieses Konto steht normalerweise im Haben, darum ist der Saldo hier negativ und in der Bilanz positiv."
       },
       "signFromStatement": "Im Kontoblatt steht der Saldo so, wie ihn das Journal führt. In der Erfolgsrechnung steht er mit umgekehrtem Vorzeichen, weil dort jede Position als Beitrag zum Gewinn gezeigt wird.",
-      "closedYearNote": "In dieser Periode liegt eine Abschlussbuchung. Sie steht hier drin und in der Erfolgsrechnung nicht, darum kann der Schlusssaldo null sein, obwohl das Konto im Jahr bewegt wurde."
+      "closedYearNote": "In dieser Periode liegt eine Abschlussbuchung. Sie steht hier drin und in der Erfolgsrechnung nicht, darum kann der Schlusssaldo null sein, obwohl das Konto im Jahr bewegt wurde.",
+      "closeLeftOut": "Die Abschlussbuchung vom {date} steht hier nicht drin.",
+      "priorYears": "Aus früheren, noch offenen Jahren stehen {amount} auf diesem Konto. Sie zählen hier nicht mit."
     },
     "trialBalance": {
-      "totalsLabel": "Warum hier null steht",
       "totalsTitle": "Eröffnung und Saldo im Total",
+      "wholeTotal": "Total der ganzen Saldenbilanz ({shown} von {total} Konten gezeigt)",
+      "classPart": "{shown} von {total} gezeigt",
       "totalsNetToZero": "Ein Buch, das aufgeht, summiert sich in der Eröffnungs- und in der Saldo-Spalte auf null. Steht dort etwas anderes als 0.00, stimmt etwas nicht."
     },
     "kmuClass": {
@@ -180,23 +176,174 @@
       "accountNotFound": "Dieses Konto gibt es in deinem Kontenplan nicht mehr. Wähl ein anderes.",
       "export": "Die Datei konnte nicht erstellt werden. Es wurde nichts heruntergeladen.",
       "exportRetry": "Erneut versuchen",
-      "permissionDenied": "Dir fehlt die Berechtigung, Auswertungen zu sehen.",
-      "accountList": "Die Konten konnten nicht geladen werden."
+      "accountList": "Die Konten konnten nicht geladen werden.",
+      "bookings": "Die Buchungen konnten nicht geladen werden.",
+      "shelf": "Deine Berichte konnten nicht geladen werden.",
+      "act": "Das hat nicht geklappt. Es wurde nichts geändert.",
+      "saveDenied": "Dir fehlt die Berechtigung, Berichte zu speichern.",
+      "retention": "Dieser Bericht hat aufbewahrte Läufe (OR 958f). Er lässt sich erst nach Ablauf der Frist löschen.",
+      "savedMissing": "Diesen gespeicherten Bericht gibt es nicht mehr.",
+      "sourceUnavailable": "Diese Datenquelle ist in deinem Arbeitsbereich nicht verfügbar.",
+      "changedMeanwhile": "Der Bericht wurde inzwischen weiter geändert. Im Verlauf kommst du zu jedem Stand zurück."
     },
     "comparative": {
       "prior": "Vorsystem {system}, {from} bis {to}",
       "noData": "Keine Daten im Archiv für diesen Zeitraum",
-      "partialPeriod": "Zeitraum unvollständig im Archiv"
+      "partialPeriod": "Zeitraum unvollständig im Archiv",
+      "only": "Nur im Vorsystem",
+      "onlyTip": "Konten ohne Zeile in diesem Bericht: {accounts}",
+      "unassigned": "Ohne zugeordnetes Konto",
+      "unassignedTip": "Das Archiv enthält Buchungen auf Konten, die keinem Konto hier zugeordnet sind"
     },
-    "cite": {
-      "citeLabel": "Rechtsgrundlage zu {section}",
-      "citeBody": "Diese Position folgt der gesetzlichen Gliederung."
+    "difference": "Differenz",
+    "differenceTo": "Differenz zu {what}:",
+    "booking": "Buchung",
+    "earlier": "{n} frühere Buchungen",
+    "earlierOne": "1 frühere Buchung",
+    "balanceOn": "Saldo am {date}",
+    "noBookings": "Keine Buchungen",
+    "noAccounts": "Keine Konten",
+    "bookingCount": "{n} Buchungen",
+    "bookingCountOne": "1 Buchung",
+    "shelf": {
+      "label": "Bericht wählen",
+      "fixed": "Abschluss",
+      "own": "Meine Berichte",
+      "newList": "Neue Liste"
+    },
+    "computed": {
+      "year": {
+        "profit": "Jahresgewinn",
+        "loss": "Jahresverlust",
+        "zero": "Jahresgewinn oder Jahresverlust"
+      },
+      "carried": {
+        "profit": "Gewinnvortrag, berechnet",
+        "loss": "Verlustvortrag, berechnet",
+        "zero": "Gewinnvortrag oder Verlustvortrag, berechnet"
+      },
+      "yearTip": "Berechnet, kein Konto. Öffnet die Erfolgsrechnung.",
+      "carriedTip": "Berechnet, kein Konto."
+    },
+    "result": {
+      "profit": "Gewinn",
+      "loss": "Verlust",
+      "zero": "Gewinn oder Verlust"
+    },
+    "save": {
+      "title": "Bericht merken",
+      "period": "Zeitraum",
+      "moving": "Immer aktuell",
+      "fixed": "Fester Zeitraum",
+      "rule": {
+        "current": {
+          "year": "laufendes Jahr",
+          "quarter": "laufendes Quartal",
+          "month": "laufender Monat"
+        },
+        "last": {
+          "year": "letztes Jahr",
+          "quarter": "letztes Quartal",
+          "month": "letzter Monat"
+        }
+      }
+    },
+    "action": {
+      "schedule": "Zeitplan",
+      "rename": "Umbenennen",
+      "duplicate": "Duplizieren",
+      "delete": "Löschen",
+      "history": "Verlauf"
+    },
+    "remove": {
+      "title": "«{name}» löschen?",
+      "body": "Der Bericht, sein Zeitplan und seine Läufe werden entfernt. Deine Buchungen bleiben, wie sie sind.",
+      "keep": "Abbrechen",
+      "act": "Bericht löschen"
+    },
+    "schedule": {
+      "frequency": "Häufigkeit",
+      "daily": "Täglich",
+      "weekly": "Wöchentlich",
+      "monthly": "Monatlich",
+      "weekdayLabel": "Wochentag",
+      "dayOfMonth": "Tag im Monat",
+      "time": "Uhrzeit",
+      "recipients": "Empfänger",
+      "format": "Format",
+      "cloud": "Vorgemerkt, Versand nur in der Cloud",
+      "remove": "Zeitplan entfernen",
+      "invalid": "Den Zeitplan gibt es nur täglich, wöchentlich oder monatlich, am 1. bis 28. Tag.",
+      "invalidInput": "Prüf die Empfänger: E-Mail-Adressen, mit Komma getrennt.",
+      "words": {
+        "daily": "Täglich, {at}",
+        "weekly": "Wöchentlich, {weekday}, {at}",
+        "monthly": "Monatlich, am {day}., {at}"
+      },
+      "weekday": {
+        "0": "Sonntag",
+        "1": "Montag",
+        "2": "Dienstag",
+        "3": "Mittwoch",
+        "4": "Donnerstag",
+        "5": "Freitag",
+        "6": "Samstag"
+      }
+    },
+    "list": {
+      "newName": "{source} (neu)",
+      "columns": "Spalten",
+      "count": "{n} Zeilen",
+      "countOne": "1 Zeile",
+      "cut": "{n} von {total} Zeilen",
+      "empty": "Keine Daten für diese Liste.",
+      "yes": "Ja",
+      "no": "Nein",
+      "reload": "Neu laden"
+    },
+    "toast": {
+      "saved": "«{name}» ist bei deinen Berichten",
+      "copied": "Kopie angelegt",
+      "deleted": "«{name}» gelöscht",
+      "file": "{file} ist heruntergeladen",
+      "undo": "Rückgängig",
+      "changed": "«{name}» geändert",
+      "restored": "«{name}» ist wieder auf dem früheren Stand"
+    },
+    "own": {
+      "name": "Name",
+      "source": "Quelle",
+      "empty": "Noch keine eigenen Berichte.",
+      "hint": "Hier stehen deine Auswertungen und Listen.",
+      "start": "Bilanz öffnen"
+    },
+    "name": {
+      "label": "Name des Berichts",
+      "empty": "Ein Bericht braucht einen Namen."
+    },
+    "history": {
+      "made": "Angelegt",
+      "name": "Name: {name}",
+      "none": "keiner",
+      "back": "Zurück auf diesen Stand",
+      "failed": "Der Verlauf konnte nicht geladen werden.",
+      "filters": "Filter"
+    },
+    "kept": {
+      "label": "Im Bericht gespeichert",
+      "view": "Nur jetzt ansehen",
+      "rule": "Laufende Periode des Berichts",
+      "from": "Bericht von",
+      "to": "Bericht bis",
+      "compare": "Vergleich im Bericht",
+      "account": "Konto im Bericht",
+      "back": "Zurück zum Bericht"
     }
   },
   "help": {
     "Reports": {
-      "title": "Abschluss",
-      "body": "Bilanz, Erfolgsrechnung, Saldenbilanz und Kontoblatt, berechnet aus dem Journal in seiner gesetzlichen Gliederung. Jede Position trägt ihre Rechtsgrundlage als Zitat. Die Zahlen sind jederzeit nachvollziehbar: Ein Klick auf eine Position führt zum Kontoblatt, das jede Buchung dahinter zeigt. Exportiert wird dieselbe Berechnung, darum können Bildschirm und Datei nie voneinander abweichen.",
+      "title": "Berichte",
+      "body": "Links stehen die vier Auswertungen des Abschlusses und darunter deine eigenen Berichte. «Bericht merken» legt eine Auswertung mit ihrer Periode und ihrem Vergleich dort ab, immer aktuell oder für einen festen Zeitraum. Abgelegt werden nur die Einstellungen, nie die Zahlen. Periode und Vergleich auf der Seite sind nur eine Ansicht. Was ein eigener Bericht behält, steht oben im Menü der Periode und gilt sofort, der Verlauf führt zurück. Eine Zeile öffnet die neusten Buchungen dahinter, von dort geht es zum Kontoblatt. Die Datei rechnet dasselbe wie der Bildschirm. Ein Zeitplan ist nur vorgemerkt, versendet wird hier nichts. Aufbewahrte Läufe von Listen der Buchhaltung bleiben zehn Jahre.",
       "concepts": [
         "verrechnungssteuer"
       ]

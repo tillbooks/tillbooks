@@ -30,7 +30,7 @@ const clock = { now: () => '2026-09-30T10:00:00.000Z' };
 function book(dir, name, prefix) {
   const store = new SqliteStore({ location: join(dir, `${name}.sqlite`), clock });
   const ids = { next: ((g) => (p) => `${prefix}${g.next(p)}`)(sequenceIdGen()) };
-  const deps = { store, clock, ids, actor: 'user_1', backupDir: join(dir, `${name}-backups`) };
+  const deps = { store, clock, ids, actor: 'user_1', backupDir: join(dir, `${name}-backups`), embedder: /** @type {true} */ (true) }; // clause 5 re-cut 10.2: a declared harness
   const ws = getAction('create_workspace').run(deps, { name: `${name} GmbH`, idempotencyKey: 'ws' });
   assert.equal(ws.ok, true, JSON.stringify(ws));
   const accId = (n) => store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ws.workspaceId, n).id;

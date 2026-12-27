@@ -38,6 +38,10 @@
  * re-issued letter's, so neither the old hard `before_letter_date` refusal (under `today`) nor the old silent accept
  * (under `run_date`) remains. A posting on or after the re-freeze day is unaffected.
  *
+ * A LETTER WHOSE CUSTOMER WAS GIVEN MORE TIME (D344, US-A16.22): posted on a day after the day of the agreement it is
+ * refused (`letter_held_for_more_time`), whatever the reason says. Posted on that day or earlier it left rightly: the
+ * cause `more_time` joins `changedItems`, so recording it once the agreement is in the book needs a reason as above.
+ *
  * A LETTER WHOSE EMAIL OUTCOME IS UNKNOWN (`dispatching`, owner 27.11.2026, answer A) CAN be posted: the person knows
  * it went into the post, and the posting day is then when it left. The posting settles the marker and stamps
  * `sent_at`; an email the relay confirms afterwards is recorded (its `sent` dispatch row and a
@@ -58,8 +62,11 @@ import type { Result } from '../result.js';
 import { optionalDate, requireString } from '../ledger/inputGuards.js';
 import { isGovernedSeat } from '../access/capability.js';
 import { dayInZone, workZone } from '../time/day.js';
+import { agreedLaterThan, dueExtensions } from '../debtors/dueDay.js';
+import { onTheWire } from './heldLetter.js';
 import { verbFeeMirrorDay } from './feeChain.js';
 import {
+  addDaysIso,
   readRun,
   letterDateOf,
   dunningRunChangesSinceIssue,
@@ -103,6 +110,8 @@ function refusalOf(ctx: WorkspaceContext, runId: string, debtorId: string, group
   const posted = postingsOfRun(ctx, runId);
   const already = group.map((i) => posted.get(i.id)).find((d) => d !== undefined);
   if (already !== undefined) return err('already_posted', { runId, debtorId, postedOn: already });
+  const back = group.find((i) => i.taken_back_on !== null);
+  if (back !== undefined) return err('letter_taken_back', { runId, debtorId, takenBackOn: back.taken_back_on });
   const sent = group.find((i) => i.sent_at !== null);
   if (sent !== undefined) return err('already_sent', { runId, debtorId, sentAt: sent.sent_at });
   // A `dispatching` group (its email outcome unknown) is NOT refused (owner answer A): the posting is when it left.
@@ -136,6 +145,12 @@ function refrozenDays(ctx: WorkspaceContext, runId: string, group: readonly Item
     if (row.at !== null) out.set(item.id, mirrorDay ?? dayInZone(zone, row.at));
   }
   return out;
+}
+
+/** The invoices of a letter whose customer had been given more time than it says before the day it was posted. */
+function agreedBeforePosting(ctx: WorkspaceContext, group: readonly ItemRow[], postedOn: string): Set<string> {
+  const before = dueExtensions(ctx, addDaysIso(postedOn, -1));
+  return new Set(group.filter((i) => agreedLaterThan(before, i.document_id, i.due_date)).map((i) => i.document_id));
 }
 
 /** The audit action prefix of a letter recorded although its invoices changed since issue (owner answer C). */
@@ -229,6 +244,20 @@ export function markDunningLetterPosted(ctx: WorkspaceContext, input: MarkDunnin
     const changedItems: { documentId: string; reason: PostingChange }[] = group
       .filter((i) => changes.has(i.document_id))
       .map((i) => ({ documentId: i.document_id, reason: changes.get(i.document_id) as DunningItemChange }));
+    // D344 (US-A16.22): the customer had more time before the day named, so this letter must not go out; no reason lets it.
+    // One whose email outcome is unknown may have left before the agreement: that stays a change with a reason.
+    const agreedBefore = agreedBeforePosting(ctx, group, postedOn);
+    const wire = onTheWire(group);
+    if (!wire && changedItems.some((c) => c.reason === 'more_time' && agreedBefore.has(c.documentId))) {
+      return err('letter_held_for_more_time', { runId, debtorId, postedOn, changedItems, takeBackWith: 'send_dunning_run' });
+    }
+    // Posted on the day of the agreement or earlier it left rightly. The agreement is in the book now, so recording it
+    // afterwards needs a reason.
+    const named = new Set(changedItems.map((c) => c.documentId));
+    const agreed = dueExtensions(ctx);
+    for (const i of group) {
+      if (!named.has(i.document_id) && agreedLaterThan(agreed, i.document_id, i.due_date)) changedItems.push({ documentId: i.document_id, reason: 'more_time' });
+    }
     // Owner's answer 2 after the D254 landing: posted before the re-freeze, the paper carried the fee the record no
     // longer shows. Named per item, beside any other cause of the same invoice.
     const refrozen = refrozenDays(ctx, run.id, group);
@@ -284,7 +313,7 @@ export function markDunningLetterPosted(ctx: WorkspaceContext, input: MarkDunnin
       }
       // The run is sent once every letter has left, by email or by post (the `send_dunning_run` rule).
       const remaining = ctx.store.db
-        .prepare('SELECT COUNT(*) AS n FROM dunning_item WHERE workspace_id = ? AND run_id = ? AND sent_at IS NULL')
+        .prepare('SELECT COUNT(*) AS n FROM dunning_item WHERE workspace_id = ? AND run_id = ? AND sent_at IS NULL AND taken_back_on IS NULL')
         .get(ctx.workspaceId, runId) as { n: number };
       if (remaining.n === 0) {
         ctx.store.db

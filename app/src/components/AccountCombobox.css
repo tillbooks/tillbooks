@@ -289,7 +289,6 @@
 }
 
 .picker-clear:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
 }
 
@@ -346,4 +345,34 @@
   color: var(--t-text-dim);
   font-size: var(--t-font-sm);
   line-height: var(--t-lh-sm);
+}
+
+/* A held choice that has left the list is a value, not an empty field. */
+.combobox__input[data-gone]::placeholder {
+  color: var(--t-text);
+}
+
+/* A dropdown that also takes typing (the Zahlungsfrist): the chevron of `Select`, at the field's end. A press on it
+   reaches the field under it, which opens the list. */
+.combobox--caret .combobox__input {
+  padding-inline-end: var(--t-space-4);
+}
+
+.combobox__caret {
+  position: absolute;
+  inset-inline-end: var(--t-space-1);
+  top: 50%;
+  translate: 0 -50%;
+  color: var(--t-text-dim);
+  pointer-events: none;
+}
+
+/* The current value is the bold row and carries no band of its own; the band belongs to the row under the pointer or the arrows. */
+.combobox__list--bold .combobox__option--current {
+  font-weight: 600;
+}
+
+.combobox__list--bold .combobox__option[aria-selected='true']:not(.combobox__option--active),
+.combobox__list--bold:not([data-keyed]) .combobox__option--active:not(:hover) {
+  background: transparent;
 }

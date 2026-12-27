@@ -12,6 +12,8 @@ import { axe } from 'jest-axe';
 import Journal from './index';
 import { TillClient, type Transport, type RestResponse } from '../../lib/client';
 import { TillClientProvider } from '../../lib/client-context';
+import { summaryOf } from './journal-answer.fixture';
+import type { JournalEntry } from './types';
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 
@@ -61,25 +63,8 @@ const QUERY_OK: RestResponse = {
   body: { ok: true, entries: [archiveEntry()], page: 1, pageSize: 50, total: 1, provenance: PROVENANCE },
 };
 
-const LIVE_LIST: RestResponse = {
-  status: 200,
-  body: {
-    ok: true,
-    entries: [
-      {
-        id: 'je_live',
-        date: '2026-03-31',
-        ref: 'L-1',
-        description: 'Live Buchung',
-        status: 'posted',
-        source: 'manual',
-        reversesEntryId: null,
-        total: 5000,
-        currency: 'CHF',
-      },
-    ],
-  },
-};
+const LIVE = { id: 'je_live', date: '2026-03-31', ref: 'L-1', description: 'Live Buchung', status: 'posted', source: 'manual', reversesEntryId: null, total: 5000, currency: 'CHF' } as unknown as JournalEntry;
+const LIVE_LIST: Handlers = { journal_summary: { status: 200, body: summaryOf([LIVE]) }, list_journal: { status: 200, body: { ok: true, entries: [] } } };
 
 function renderJournal(handlers: Handlers) {
   const calls: { action: string; input: Record<string, unknown> }[] = [];
@@ -104,9 +89,10 @@ function renderJournal(handlers: Handlers) {
 }
 
 async function openArchive(handlers: Handlers) {
-  const utils = renderJournal({ list_journal: LIVE_LIST, ...handlers });
+  const utils = renderJournal({ ...LIVE_LIST, ...handlers });
   await screen.findByText('Live Buchung');
-  await userEvent.click(screen.getByRole('tab', { name: 'Archive' }));
+  await userEvent.click(screen.getByRole('button', { name: 'More' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: /Archive/ }));
   return utils;
 }
 
@@ -128,7 +114,7 @@ describe('the Archiv tab: safeguards and the hard partition', () => {
     // worlds are different components, so no state exists in which both lists render.
     expect(screen.queryByText('Live Buchung')).not.toBeInTheDocument();
     // And the archive face never re-queried the live journal to build its list.
-    const afterSwitch = calls.filter((c) => c.action === 'list_journal').length;
+    const afterSwitch = calls.filter((c) => c.action === 'journal_summary').length;
     expect(calls.filter((c) => c.action === 'gl_archive_query').length).toBe(1);
     expect(afterSwitch).toBe(1);
 
@@ -162,11 +148,12 @@ describe('the Archiv tab: safeguards and the hard partition', () => {
     expect(screen.getByRole('link', { name: 'Open the migration plan' })).toHaveAttribute('href', '/migration');
   });
 
-  it('renders the A24 padlock naming read_books on a denied query', async () => {
+  it('renders the A24 padlock naming the right in words on a denied query', async () => {
     await openArchive({
       gl_archive_query: { status: 403, body: { ok: false, error: 'permission_denied' } },
     });
-    expect(await screen.findByText(/read_books/)).toBeInTheDocument();
+    expect(await screen.findByText(/“Read the books and reports”/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('read_books');
   });
 
   it('renders the error banner with a retry on a failed query', async () => {
@@ -246,11 +233,10 @@ describe('the Archiv tab: safeguards and the hard partition', () => {
 });
 
 describe('the Journal face is untouched by the tab (regression)', () => {
-  it('still renders the live list with its filters and composer on the default tab', async () => {
-    renderJournal({ list_journal: LIVE_LIST });
+  it('shows the live list with its composer first, and asks nothing of the archive', async () => {
+    renderJournal(LIVE_LIST);
     expect(await screen.findByText('Live Buchung')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'New entry' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Journal' })).toHaveAttribute('aria-selected', 'true');
     // The archive read is LAZY: nothing was asked of the archive while the live face is showing.
     expect(screen.queryByTestId('archive-provenance')).not.toBeInTheDocument();
   });
@@ -268,6 +254,35 @@ describe('the Journal face is untouched by the tab (regression)', () => {
       </TillClientProvider>,
     );
     await waitFor(() => expect(screen.getByText(/journal belongs to a workspace/i)).toBeInTheDocument());
-    expect(screen.queryByRole('tab', { name: 'Archive' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument();
+  });
+});
+
+describe('the Archiv tab on the shared table', () => {
+  const many = [
+    archiveEntry(),
+    archiveEntry({ entryId: 'glarch_2', sourceEntryId: 'B-78', date: '2019-04-02', description: 'Miete', lines: [{ ...archiveEntry().lines[0], debitMinor: 250000 }] }),
+  ];
+  const rows = () => screen.getAllByRole('row').map((r) => r.textContent ?? '').filter((text) => text.includes('B-7'));
+
+  it('sorts by amount and filters by description', async () => {
+    await openArchive({ gl_archive_query: { status: 200, body: { ok: true, entries: many, page: 1, pageSize: 50, total: 2, provenance: PROVENANCE } } });
+    await screen.findByText('B-77');
+    await userEvent.click(screen.getByRole('button', { name: /^Amount/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Amount/ }));
+    expect(rows().map((text) => text.includes('B-77'))).toEqual([false, true]);
+    await userEvent.click(screen.getByRole('button', { name: 'Filter Description' }));
+    await userEvent.type(within(screen.getByRole('group', { name: 'Filter Description' })).getByRole('textbox'), 'Miete');
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(screen.queryByText('B-77')).not.toBeInTheDocument();
+  });
+
+  it('a large archive keeps its pages and neither sorts nor filters one of them', async () => {
+    const { calls } = await openArchive({ gl_archive_query: { status: 200, body: { ok: true, entries: many, page: 1, pageSize: 50, total: 9000, provenance: PROVENANCE } } });
+    await screen.findByText('B-77');
+    expect(screen.queryByRole('button', { name: 'Filter Description' })).not.toBeInTheDocument();
+    expect(calls.filter((c) => c.action === 'gl_archive_query')).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(calls.filter((c) => c.action === 'gl_archive_query').at(-1)?.input.page).toBe(2));
   });
 });

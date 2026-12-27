@@ -128,19 +128,21 @@ describe('InventoryMovements, the append-only ledger surface', () => {
     renderSurface(canned);
     // D152 rule 5: the item opens by the person's act.
     await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
-    expect(await screen.findByText('CHF 36.00')).toBeInTheDocument();
+    expect(await screen.findByText('36.00')).toBeInTheDocument();
+    // The head names the currency once.
+    expect(screen.getByRole('columnheader', { name: new RegExp(`^${de.invMovements.col.unitCost} CHF`) })).toBeInTheDocument();
     // The exact defect: the bare integer must not be on screen as the cost.
     expect(screen.queryByText('3600')).not.toBeInTheDocument();
   });
 
-  it('renders a dash for a movement with no unit-cost snapshot', async () => {
+  it('leaves the cell empty for a movement with no unit-cost snapshot', async () => {
     const canned = baseCanned();
     canned.inventory_movement_list = ok({ items: [MOVEMENT({ unitCostMinor: null })], total: 1, limit: 200, offset: 0 });
     renderSurface(canned);
     // D152 rule 5: the item opens by the person's act.
     await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
-    // A null cost stays a dash, never "CHF 0.00" (absent is not zero).
-    await waitFor(() => expect(screen.queryByText('CHF 0.00')).not.toBeInTheDocument());
+    // A null cost stays empty, never "0.00" (absent is not zero).
+    await waitFor(() => expect(screen.queryByText('0.00')).not.toBeInTheDocument());
   });
 
   it('records a movement through inventory_move and re-reads the ledger', async () => {
@@ -155,7 +157,7 @@ describe('InventoryMovements, the append-only ledger surface', () => {
     const dialog = await screen.findByRole('dialog', { name: de.invMovements.form.recordTitle });
     expect(dialog).toBeInTheDocument();
 
-    await userEvent.type(screen.getByLabelText(de.invMovements.form.qty), '5');
+    await userEvent.type(screen.getByLabelText(de.invMovements.form.qty, { selector: 'input' }), '5');
     await userEvent.click(screen.getByRole('button', { name: de.invMovements.save }));
 
     await waitFor(() => expect(asked.some((a) => a.action === 'inventory_move')).toBe(true));
@@ -165,6 +167,7 @@ describe('InventoryMovements, the append-only ledger surface', () => {
     expect(call?.input.movementType).toBe('receipt');
     expect(call?.input.itemId).toBe('it_1');
     expect(typeof call?.input.idempotencyKey).toBe('string');
+    await waitFor(() => expect(asked.filter((a) => a.action === 'inventory_movement_list').length).toBe(2));
   });
 
   it('lg-mv-double: a double click on save books once (one key per drawer, no second call in flight)', async () => {
@@ -180,7 +183,7 @@ describe('InventoryMovements, the append-only ledger surface', () => {
     await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
     await userEvent.click(screen.getByRole('button', { name: de.invMovements.record }));
     await screen.findByRole('dialog', { name: de.invMovements.form.recordTitle });
-    await userEvent.type(screen.getByLabelText(de.invMovements.form.qty), '5');
+    await userEvent.type(screen.getByLabelText(de.invMovements.form.qty, { selector: 'input' }), '5');
     const save = screen.getByRole('button', { name: de.invMovements.save });
     await userEvent.dblClick(save);
     await userEvent.click(save);
@@ -194,21 +197,36 @@ describe('InventoryMovements, the append-only ledger surface', () => {
     expect(asked.filter((a) => a.action === 'inventory_move').length).toBe(1);
   });
 
-  it('lg-mv-history: a history longer than one page says so and loads the next page on request', async () => {
+  it('lg-mv-history: a history longer than one page is read to its end, and another item never shows its rows', async () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
     const canned = baseCanned();
     canned.inventory_movement_list = (input) =>
       Number(input.offset ?? 0) === 0
-        ? ok({ items: [MOVEMENT({ id: 'mv_a' })], total: 2, limit: 200, offset: 0 })
-        : ok({ items: [MOVEMENT({ id: 'mv_b', effectiveDate: '2026-02-01' })], total: 2, limit: 200, offset: 1 });
+        ? ok({ items: [MOVEMENT({ id: 'mv_a' })], total: 2, limit: 500, offset: 0 })
+        : ok({ items: [MOVEMENT({ id: 'mv_b', effectiveDate: '2026-02-01' })], total: 2, limit: 500, offset: 1 });
     renderSurface(canned, asked);
     await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
-    const more = await screen.findByRole('button', { name: de.invMovements.loadMore });
-    await userEvent.click(more);
-    await waitFor(() => expect(screen.queryByRole('button', { name: de.invMovements.loadMore })).not.toBeInTheDocument());
-    const page2 = asked.filter((a) => a.action === 'inventory_movement_list').at(-1);
-    expect(page2?.input.offset).toBe(1);
     expect(await screen.findByText('01.02.2026')).toBeInTheDocument();
+    expect(asked.filter((a) => a.action === 'inventory_movement_list').map((a) => a.input.offset)).toEqual([0, 1]);
+  });
+
+  it('a history read in part says so above its rows and offers the rest', async () => {
+    const canned = baseCanned();
+    canned.inventory_movement_list = (input) =>
+      Number(input.offset ?? 0) === 0 ? ok({ items: [MOVEMENT({ id: 'mv_a' })], total: 2, limit: 500, offset: 0 }) : reject('transport_error', {}, 500);
+    renderSurface(canned);
+    await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
+    expect(await screen.findByText('Die ersten 1, weitere fehlen')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Rest laden/ })).toBeInTheDocument();
+  });
+
+  it('a history that cannot be read says so, never «no movements»', async () => {
+    const canned = baseCanned();
+    canned.inventory_movement_list = reject('transport_error', {}, 500);
+    renderSurface(canned);
+    await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText(de.invMovements.noMovements)).toBeNull();
   });
 
   it('lg-tr-lot: a lot item can be transferred, the transfer carries the chosen lot', async () => {
@@ -229,6 +247,48 @@ describe('InventoryMovements, the append-only ledger surface', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: de.invMovements.form.transferTitle })).not.toBeInTheDocument());
   });
 
+  it('a movement booked by hand offers the lots and serial numbers of the item by their number and sends the ids', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const canned = baseCanned();
+    canned.lot_list = ok({ lots: [{ id: 'lot_7', number: 'F-2026-01', status: 'open', expiryDate: null, onHand: 4 }] });
+    canned.serial_list = ok({ serials: [{ id: 'ser_3', number: 'SN-0042', status: 'available' }] });
+    canned.inventory_move = ok({ movement: { id: 'mv_9' } });
+    renderSurface(canned, asked);
+    await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
+    await userEvent.click(screen.getByRole('button', { name: de.invMovements.record }));
+    const dialog = await screen.findByRole('dialog', { name: de.invMovements.form.recordTitle });
+    await userEvent.click(await within(dialog).findByRole('combobox', { name: de.invMovements.form.lot }));
+    await userEvent.click(screen.getByRole('option', { name: 'F-2026-01' }));
+    await userEvent.click(await within(dialog).findByRole('combobox', { name: de.invMovements.form.serial }));
+    await userEvent.click(screen.getByRole('option', { name: 'SN-0042' }));
+    await userEvent.type(within(dialog).getByLabelText(de.invMovements.form.qty), '1');
+    await userEvent.click(within(dialog).getByRole('button', { name: de.invMovements.save }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'inventory_move')).toBe(true));
+    expect(asked.find((a) => a.action === 'inventory_move')?.input).toMatchObject({ lotId: 'lot_7', serialId: 'ser_3' });
+  });
+
+  it('the first movement, begun from the empty history, offers the lots of the item too', async () => {
+    const canned = baseCanned();
+    canned.inventory_movement_list = ok({ items: [], total: 0, limit: 200, offset: 0 });
+    canned.lot_list = ok({ lots: [{ id: 'lot_7', number: 'F-2026-01', status: 'open', expiryDate: null, onHand: 0 }] });
+    renderSurface(canned);
+    await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
+    await screen.findByText(de.invMovements.noMovements);
+    await userEvent.click(screen.getAllByRole('button', { name: de.invMovements.record }).at(-1) as HTMLElement);
+    const dialog = await screen.findByRole('dialog', { name: de.invMovements.form.recordTitle });
+    expect(await within(dialog).findByRole('combobox', { name: de.invMovements.form.lot })).toBeInTheDocument();
+  });
+
+  it('an item without lots or serial numbers shows neither field', async () => {
+    renderSurface(baseCanned());
+    await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
+    await userEvent.click(screen.getByRole('button', { name: de.invMovements.record }));
+    const dialog = await screen.findByRole('dialog', { name: de.invMovements.form.recordTitle });
+    expect(within(dialog).queryByRole('combobox', { name: de.invMovements.form.lot })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('combobox', { name: de.invMovements.form.serial })).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(de.invMovements.form.lot)).not.toBeInTheDocument();
+  });
+
   it('surfaces insufficient_stock with the surface-scoped message', async () => {
     const canned = baseCanned();
     canned.inventory_move = reject('insufficient_stock', { available: 10, requested: -15 });
@@ -241,7 +301,7 @@ describe('InventoryMovements, the append-only ledger surface', () => {
     // Switch to an issue so the negative-sign path is exercised, then submit.
     await userEvent.click(screen.getByRole('combobox', { name: de.invMovements.form.type }));
     await userEvent.click(screen.getByRole('option', { name: 'Abgang' }));
-    await userEvent.type(screen.getByLabelText(de.invMovements.form.qty), '15');
+    await userEvent.type(screen.getByLabelText(de.invMovements.form.qty, { selector: 'input' }), '15');
     await userEvent.click(screen.getByRole('button', { name: de.invMovements.save }));
 
     expect(await screen.findByText(de.invMovements.errors.insufficient_stock)).toBeInTheDocument();
@@ -258,7 +318,7 @@ describe('InventoryMovements, the append-only ledger surface', () => {
     await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
     await userEvent.click(screen.getByRole('button', { name: de.invMovements.record }));
     await screen.findByRole('dialog', { name: de.invMovements.form.recordTitle });
-    await userEvent.type(screen.getByLabelText(de.invMovements.form.qty), '1');
+    await userEvent.type(screen.getByLabelText(de.invMovements.form.qty, { selector: 'input' }), '1');
     await userEvent.click(screen.getByRole('button', { name: de.invMovements.save }));
 
     expect(await screen.findByText(de.invMovements.errors.serial_already_in_stock)).toBeInTheDocument();

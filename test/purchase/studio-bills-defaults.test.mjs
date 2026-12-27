@@ -103,6 +103,31 @@ test('D163 spot checks: null takes the default, 0 does not, own terms win', () =
   assert.equal(defaultDueDate('2026-01-31', null), '2026-01-31');
 });
 
+test('A00 §12: with a rule on either step the Studio\'s default is the engine\'s, over every rule, term and month length', () => {
+  const RULES = [undefined, 'days', 'month_end_days', 'days_month_end', 'unbekannt'];
+  const days = [...DATES, '2026-02-28', '2028-02-29', '2026-04-30', '2026-12-31'];
+  let n = 0;
+  for (const billDate of days) {
+    for (const terms of [null, 0, 10, 30, 365]) {
+      for (const workspaceDefault of [null, 0, 20]) {
+        for (const contact of RULES) {
+          for (const workspace of RULES) {
+            const engine = deriveDueDate({ documentDate: billDate, contactTermsDays: terms, contactTermsRule: contact, workspaceDefaultDays: workspaceDefault, workspaceDefaultRule: workspace });
+            const where = `${billDate} ${terms} ${contact} / ${workspaceDefault} ${workspace}`;
+            assert.equal(defaultDueDate(billDate, terms, workspaceDefault, { contact, workspace }), engine.dueDate, where);
+            const basis = dueDateBasis(terms, workspaceDefault, { contact, workspace });
+            assert.deepEqual([basis.source, basis.days, basis.rule], [engine.source, engine.days, engine.rule ?? 'days'], where);
+            n += 1;
+          }
+        }
+      }
+    }
+  }
+  assert.equal(n, days.length * 5 * 3 * 25);
+  assert.equal(defaultDueDate('2026-01-31', 30, 20, { contact: 'days_month_end' }), '2026-03-31');
+  assert.equal(defaultDueDate('2026-01-31', 30, 20, { workspace: 'days_month_end' }), '2026-03-02', 'a vendor with days of its own takes no rule of the company');
+});
+
 test('critic M1: a legacy out-of-range vendor term falls through to the default in the Studio as in the engine', () => {
   for (const legacy of [366, 3_000_000, 100_000_000]) {
     for (const workspaceDefault of [null, 20]) {

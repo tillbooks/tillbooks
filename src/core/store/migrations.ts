@@ -34,9 +34,15 @@
  * Neither is expressed at the rate scale, so history says the same thing before and after.
  */
 
+import { GRANT_FROZEN_TRIGGER } from '../banking/autobookSchema.js';
+import { CANCELLED_WITH, CANCEL_RIGHT } from '../access/cancelRight.js';
+import { backfillOwnerBounds } from '../access/ownerBoundBackfill.js';
+import { linkRetainedRuns } from '../files/retainedRunRepair.js';
+import { markOldAccountSheets } from '../reportbuilder/oldAccountSheets.js';
 import { randomUUID } from 'node:crypto';
 import type { Database } from 'better-sqlite3';
 
+import { establishMigratedRates } from '../fx/migratedRate.js';
 import { parseRate } from '../fx/rateMath.js';
 import { NOT_AUTOMATABLE } from '../automation/denylist.js';
 import { pinPreviousDefault } from '../settings/pin.js';
@@ -47,6 +53,10 @@ import { systemIdGen } from '../ids.js';
 import { DEFAULT_TAX_CODES } from '../vat/enums.js';
 import { BOOK_AREAS, bookAreaKey } from '../settings/bookAreas.js';
 import { SETTINGS_SCHEMA_SQL } from '../settings/schema.js';
+import { bookGenerationOf } from './generation.js';
+import { SUPPLIER_PREPAYMENT_TABLE_SQL } from '../purchase/kreditorenSchema.js';
+import { NET_CLAIM_MOVES_TABLE_SQL, NET_PAY_RUNS_TABLE_SQL } from '../payroll/payoutSchema.js';
+import { HELD_BACK_TABLE_SQL } from '../debtors/caseSchema.js';
 import { ENTRY_NUMBER_SCHEMA_SQL } from '../ledger/entryNumberSchema.js';
 import { numberUnnumberedEntries, numberingConfigOf } from '../ledger/entryNumber.js';
 import {
@@ -63,6 +73,8 @@ import type { SqliteStore } from './sqlite-store.js';
 // tested beside its engine.
 import { migrateReceiptConfigToSettings, pinReceiptFxRateAtOrder } from '../procurement/receipt.js';
 import { pinMatchCurrencyBase, pinMatchToleranceI04 } from '../procurement/threeWayMatch.js';
+import { repairBillBase } from '../purchase/billBaseRepair.js';
+import { writeChargeTerms } from '../assets/chargeTermsStep.js';
 import { backfillPoD236, pinPoD236Defaults } from '../purchase/poD236Migrate.js';
 import { pinPoW3Defaults } from '../purchase/poW3Migrate.js';
 
@@ -1082,6 +1094,106 @@ function wageRunKind(db: Database): void {
 }
 
 /**
+ * Generation 35 (G22 §11.2, 22.12.2026): a checklist can be started over, so the unique index over EVERY run of a period
+ * goes; the partial one over the live runs rides the checklists DDL and is checked here through the table's own pragma.
+ * DDL only, no row is read or rewritten. Idempotent.
+ */
+function liveChecklistRunIndex(db: Database): void {
+  db.exec('DROP INDEX IF EXISTS checklist_run_one_per_period');
+  const indexes = new Set((db.pragma('index_list(checklist_run)') as { name: string }[]).map((i) => i.name));
+  if (!indexes.has('checklist_run_one_live_per_period')) throw new Error('generation 35: the index checklist_run_one_live_per_period is missing');
+}
+
+/**
+ * Generation 36 (G22 §11.6, 22.12.2026): a day whose revaluation was reversed can be revalued again, so the table
+ * constraint UNIQUE (workspace_id, period_end) goes. SQLite drops a table constraint only by a rebuild: every row is
+ * copied with its rowid and compared with the original, and nothing in it is rewritten. Idempotent: a table without the
+ * constraint is left alone. Nothing references this table, so no foreign key looks at the swap.
+ */
+function standingRevaluationIndex(db: Database): void {
+  const table = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'fx_revaluation'").get() as { sql: string } | undefined;
+  if (table === undefined) throw new Error('generation 36: the table fx_revaluation is missing');
+  const unique = /,\s*UNIQUE\s*\(\s*workspace_id\s*,\s*period_end\s*\)/i;
+  if (unique.test(table.sql)) {
+    const ddl = table.sql.replace(unique, '').replace(/^CREATE TABLE (IF NOT EXISTS\s+)?("?)fx_revaluation\2/i, 'CREATE TABLE fx_revaluation_rebuild');
+    if (!ddl.startsWith('CREATE TABLE fx_revaluation_rebuild')) throw new Error(`generation 36: cannot parse the stored fx_revaluation definition: ${table.sql}`);
+    const columns = (db.pragma('table_info(fx_revaluation)') as { name: string }[]).map((c) => c.name).join(', ');
+    const rows = (): string => JSON.stringify(db.prepare(`SELECT rowid, ${columns} FROM fx_revaluation ORDER BY rowid`).all());
+    const attached = db.prepare("SELECT sql FROM sqlite_master WHERE tbl_name = 'fx_revaluation' AND type IN ('index', 'trigger') AND sql IS NOT NULL").all() as { sql: string }[];
+    const before = rows();
+    db.exec(ddl);
+    db.exec(`INSERT INTO fx_revaluation_rebuild (rowid, ${columns}) SELECT rowid, ${columns} FROM fx_revaluation`);
+    db.exec('DROP TABLE fx_revaluation');
+    db.exec('ALTER TABLE fx_revaluation_rebuild RENAME TO fx_revaluation');
+    for (const object of attached) db.exec(object.sql);
+    if (rows() !== before) throw new Error('generation 36: the fx_revaluation rebuild changed a row');
+  }
+  const indexes = new Set((db.pragma('index_list(fx_revaluation)') as { name: string }[]).map((i) => i.name));
+  // The shape pass writes today's index (generation 42 renamed it), before any data step runs.
+  if (!indexes.has('fx_revaluation_one_unreversed')) throw new Error('generation 36: the index fx_revaluation_one_unreversed is missing');
+}
+
+/**
+ * Generation 42 (D330, A22 §4a.4, 23.12.2026): a revaluation run stands until `reversed_at` is set, because a run of a
+ * residual only never gets a `storno_entry_id`. The shape pass has written the index over that column; the one of
+ * generation 36 goes, since it would refuse a second run after such a reversal. DDL only, no row is read or rewritten.
+ * Idempotent.
+ */
+function unreversedRevaluationIndex(db: Database): void {
+  db.exec('DROP INDEX IF EXISTS fx_revaluation_one_standing');
+  const indexes = new Set((db.pragma('index_list(fx_revaluation)') as { name: string }[]).map((i) => i.name));
+  if (!indexes.has('fx_revaluation_one_unreversed')) throw new Error('generation 42: the index fx_revaluation_one_unreversed is missing');
+  if (!hasColumn(db, 'fx_revaluation', 'residual_entry_id')) throw new Error('generation 42: fx_revaluation.residual_entry_id is missing');
+}
+
+/**
+ * Generation 60 (Q04 L5 slice A): every person gets their first employment entry, the two dates their record holds. The day
+ * they were entered is not known, and neither is any change before this build (paper 5 §4). Only persons without an entry.
+ */
+function openingEmployments(db: Database): void {
+  db.prepare(
+    `INSERT INTO employee_employment_entry (id, workspace_id, employee_id, seq, starts_on, ends_on, entered_at)
+     SELECT 'empl_' || lower(hex(randomblob(12))), e.workspace_id, e.id, 1, e.starts_on, e.ends_on, ?
+       FROM employee e
+      WHERE NOT EXISTS (SELECT 1 FROM employee_employment_entry x WHERE x.workspace_id = e.workspace_id AND x.employee_id = e.id)`,
+  ).run(new Date().toISOString());
+}
+
+/** Generation 71 (E02 US-E02.16): the share each record holds, since the beginning. Who has a row already is left alone. */
+function openingJobShares(db: Database): void {
+  db.prepare(
+    `INSERT INTO employee_job_share (id, workspace_id, employee_id, seq, valid_from, pct, entered_at)
+     SELECT 'empj_' || lower(hex(randomblob(12))), e.workspace_id, e.id, 1, NULL, e.employment_pct, ?
+       FROM employee e
+      WHERE NOT EXISTS (SELECT 1 FROM employee_job_share x WHERE x.workspace_id = e.workspace_id AND x.employee_id = e.id)`,
+  ).run(new Date().toISOString());
+}
+
+/**
+ * Generation 46 (A07 US-A07.18, 24.12.2026): the shape pass has written the two VAT tables and the view over months, quarters,
+ * halves and years. A view cannot be altered in place, so the one that knew quarters and halves only has another name and goes
+ * here. DDL only, no row is read or rewritten. Idempotent.
+ */
+function filingPeriodView(db: Database): void {
+  db.exec('DROP VIEW IF EXISTS vat_period_record');
+  // Each of the three is named once: SQLite refuses the statement when the shape pass did not write it.
+  for (const read of ['SELECT id FROM vat_box_entry LIMIT 0', 'SELECT id FROM vat_filing_rhythm LIMIT 0', 'SELECT id FROM vat_filing_period_record LIMIT 0']) db.prepare(read).get();
+}
+
+/**
+ * Generation 39 (N04, 23.12.2026): a bank line refused because its month was closed is looked at again once the month is
+ * open, so the unique index over EVERY autopilot row of a grant and line goes. The two partial ones (one decision, one
+ * lock note) ride the autopilot's DDL and are checked here. DDL only, no row is read or rewritten. Idempotent.
+ */
+function autobookLockNotes(db: Database): void {
+  db.exec('DROP INDEX IF EXISTS autobook_run_once_per_grant_line');
+  const indexes = new Set((db.pragma('index_list(autobook_run)') as { name: string }[]).map((i) => i.name));
+  for (const needed of ['autobook_run_decided_once', 'autobook_run_lock_noted_once']) {
+    if (!indexes.has(needed)) throw new Error(`generation 39: the index ${needed} is missing`);
+  }
+}
+
+/**
  * Generation 15 (D175, 15.10.2026): Buchungsregeln. DDL only, no row is read or rewritten. The four recipe
  * columns on `bank_standard` and the widened one-live index `bank_standard_one_live_rule` are created by the
  * shape pass before any data step (ADDITIVE_COLUMNS, ADDITIVE_INDEXES); this step retires D167's narrower
@@ -1333,10 +1445,11 @@ function closeQuotesWithSalesOrders(db: Database): void {
  * asking for today's account). A workspace created after the migration follows the new defaults (`refuse`,
  * `none`). Reads the recorded change, so the value pinned and the ledger can never disagree.
  */
-function u3Pin(key: string): (db: Database) => void {
+function u3Pin(key: string, generation?: number): (db: Database) => void {
   return (db) => {
-    const change = SETTING_DEFAULT_CHANGES.find((c) => c.key === key);
-    if (change === undefined) throw new Error(`u3-default-pin: no SETTING_DEFAULT_CHANGES entry for ${key}`);
+    // A key whose default moved more than once has one step per change: each names its own generation.
+    const change = SETTING_DEFAULT_CHANGES.find((c) => c.key === key && (generation === undefined || c.generation === generation));
+    if (change === undefined) throw new Error(`u3-default-pin: no SETTING_DEFAULT_CHANGES entry for ${key}${generation === undefined ? '' : ` at generation ${generation}`}`);
     pinPreviousDefault(db, change);
   };
 }
@@ -1459,6 +1572,39 @@ function grantProjectRights(db: Database): void {
     for (const c of add) if (!next.includes(c)) next.push(c);
     if (next.length === caps.length) continue;
     db.prepare('UPDATE role_def SET capabilities_json = ? WHERE workspace_id = ? AND id = ?').run(JSON.stringify(next), role.workspace_id, role.id);
+  }
+}
+
+/**
+ * Generation 72 (owner, 26.12.2026): the right to cancel bookings starts with every role that could cancel (`CANCELLED_WITH`). What an
+ * owner set as the most a person or a role may hold grows by the same rule, or a manager could no longer give a role it already gave.
+ */
+function giveCancelRight(db: Database): void {
+  const at = new Date().toISOString();
+  const grown = (held: unknown): string[] | null =>
+    Array.isArray(held) && !held.includes(CANCEL_RIGHT) && CANCELLED_WITH.some((c) => held.includes(c)) ? [...held, CANCEL_RIGHT] : null;
+  const read = (json: string): unknown => {
+    try {
+      return JSON.parse(json);
+    } catch {
+      return null;
+    }
+  };
+  for (const role of db.prepare('SELECT id, workspace_id AS ws, capabilities_json AS held FROM role_def ORDER BY workspace_id, id').all() as { id: string; ws: string; held: string }[]) {
+    const next = grown(read(role.held));
+    if (next === null) continue;
+    db.prepare('UPDATE role_def SET capabilities_json = ? WHERE workspace_id = ? AND id = ?').run(JSON.stringify(next), role.ws, role.id);
+    appendAuditLog({ store: { db } as SqliteStore, workspaceId: role.ws, ids: systemIdGen }, { entityKind: 'role_def', entityId: role.id, action: 'cancel_right_given', actor: 'system', at });
+  }
+  for (const b of db.prepare('SELECT workspace_id AS ws, role_id AS id, caps FROM role_owner_bound').all() as { ws: string; id: string; caps: string }[]) {
+    const next = grown(read(b.caps));
+    if (next !== null) db.prepare('UPDATE role_owner_bound SET caps = ? WHERE workspace_id = ? AND role_id = ?').run(JSON.stringify(next.sort()), b.ws, b.id);
+  }
+  const caps = db.prepare("SELECT workspace_id AS ws, user_id AS id, bound FROM member_owner_bound WHERE dimension = 'role_cap'").all() as { ws: string; id: string; bound: string }[];
+  for (const b of caps) {
+    const most = read(b.bound) as { caps?: unknown } | null;
+    const next = grown(most?.caps);
+    if (next !== null) db.prepare("UPDATE member_owner_bound SET bound = ? WHERE workspace_id = ? AND user_id = ? AND dimension = 'role_cap'").run(JSON.stringify({ ...most, caps: next.sort() }), b.ws, b.id);
   }
 }
 
@@ -1607,6 +1753,122 @@ function retainerTaxCodeAndVoidableDrafts(db: Database): void {
       { store: { db } as SqliteStore, workspaceId: r.ws, ids: systemIdGen },
       { entityKind: 'retainer', entityId: r.id, action: 'retainer_tax_code_backfilled', actor: 'system', at: now },
     );
+  }
+}
+
+/**
+ * Rebuild one table from its fresh CREATE, keeping every row and its rowid (Lohn R-L40).
+ *
+ * The order matters. A table whose children hold rows cannot be swapped by a rename under `defer_foreign_keys`: the
+ * violations its DROP leaves are cleared only by inserting the parent rows again under the REAL name. So: the rows are
+ * copied to a staging table, the old table is dropped (no trigger fires), the new one is created under its own name,
+ * the rows go back with their rowid, and only then the indexes and the append-only triggers return, as they were.
+ */
+function rebuildTableInPlace(db: Database, table: string, createSql: string): void {
+  db.pragma('defer_foreign_keys = ON');
+  const attached = db
+    .prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name = ? AND sql IS NOT NULL AND type IN ('index', 'trigger') ORDER BY type, name")
+    .all(table) as { type: string; name: string; sql: string }[];
+  const columns = (db.pragma(`table_info(${table})`) as { name: string }[]).map((c) => c.name).join(', ');
+  const rowsOf = (from: string, rid: string): string => JSON.stringify(db.prepare(`SELECT ${rid} AS rid, ${columns} FROM ${from} ORDER BY ${rid}`).all());
+  const before = rowsOf(table, 'rowid');
+  const staging = `${table}_staging`;
+  db.exec(`CREATE TABLE ${staging} AS SELECT rowid AS staged_rowid, ${columns} FROM ${table}`);
+  db.exec(`DROP TABLE ${table}`);
+  db.exec(createSql);
+  db.exec(`INSERT INTO ${table} (rowid, ${columns}) SELECT staged_rowid, ${columns} FROM ${staging} ORDER BY staged_rowid`);
+  db.exec(`DROP TABLE ${staging}`);
+  for (const object of attached) db.exec(object.sql);
+  if (rowsOf(table, 'rowid') !== before) throw new Error(`the ${table} rebuild changed a row`);
+  const present = new Set((db.prepare("SELECT name FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger')").all(table) as { name: string }[]).map((o) => o.name));
+  const lost = attached.filter((o) => !present.has(o.name)).map((o) => o.name);
+  if (lost.length > 0) throw new Error(`the ${table} rebuild lost ${lost.join(', ')}`);
+}
+
+/** The rebuild of Lohn L4 (Q02 US-Q02.13, R-L66). A book whose tables have the new shape already is left alone. */
+function payrollRefundAndSetOff(db: Database): void {
+  const has = (table: string, column: string): boolean => (db.pragma(`table_info(${table})`) as { name: string }[]).some((c) => c.name === column);
+  if (!has('payroll_net_pay_runs', 'total_refund_minor')) rebuildTableInPlace(db, 'payroll_net_pay_runs', NET_PAY_RUNS_TABLE_SQL);
+  if (!has('payroll_net_claim_moves', 'from_claim_id')) rebuildTableInPlace(db, 'payroll_net_claim_moves', NET_CLAIM_MOVES_TABLE_SQL);
+}
+
+/** A47 (US-A47.3): an Anzahlung that came with a bill names no bank account. A book whose table has the new shape is left alone. */
+function prepaymentFromBill(db: Database): void {
+  const bank = (db.pragma('table_info(supplier_prepayment)') as { name: string; notnull: number }[]).find((c) => c.name === 'bank_account_id');
+  if (bank?.notnull === 1) rebuildTableInPlace(db, 'supplier_prepayment', SUPPLIER_PREPAYMENT_TABLE_SQL);
+}
+
+/**
+ * Generation 59 (A16, 26.12.2026): a held back note can be taken back, a fifth outcome (`withdrawn`) in the CHECK of
+ * `invoice_held_back`. SQLite alters no CHECK, so the table is rebuilt from its own text: every row and rowid as it was,
+ * the index and the two append-only triggers back. A book whose table takes the outcome already is left alone.
+ */
+function heldBackTakenBack(db: Database): void {
+  const table = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'invoice_held_back'").get() as { sql: string } | undefined;
+  if (table === undefined) throw new Error('generation 59: the table invoice_held_back is missing');
+  if (!table.sql.includes("'withdrawn'")) rebuildTableInPlace(db, 'invoice_held_back', HELD_BACK_TABLE_SQL.replace('CREATE TABLE IF NOT EXISTS', 'CREATE TABLE'));
+  const after = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'invoice_held_back'").get() as { sql: string }).sql;
+  if (!after.includes("'withdrawn'")) throw new Error('generation 59: invoice_held_back does not take the outcome withdrawn after the rebuild');
+}
+
+/** The last book format a build could have without letting the clock into a shared book (M01 US-M01.7 landed during 45). */
+const CLOCK_KNEW_SHARED_BOOKS_AFTER = 45;
+
+/**
+ * M01 US-M01.7, the upgrade: up to beta.11 the scheduler was refused in every book with a member list, so its timed rules
+ * stood still, some for months. The clock is let in now, and without this step all of them would run in the first minute
+ * after an update and could send or book something nobody expects any more. So a book that has a member list AND a rule
+ * that is on and waits for the clock keeps its rules still: `automations.scheduler_role` = `none`, one history row (seat
+ * `system`). The Automations page says so with the way to the setting, and a person switches it on (human-only). A book
+ * nobody was invited to ran its rules all along and is left alone, like a book without such a rule and one where
+ * somebody answered already (an answer taken back leaves its history row). The two rules every book is born
+ * with only open a checklist: alone they hold nothing. A book from a build after the clock was let in
+ * (`CLOCK_KNEW_SHARED_BOOKS_AFTER`) runs its rules already: nothing
+ * stops there. The events are written out, because a step must not change when a later build adds one.
+ */
+function holdRulesThatStoodStill(db: Database): void {
+  if (bookGenerationOf(db) > CLOCK_KNEW_SHARED_BOOKS_AFTER) return;
+  const at = new Date().toISOString();
+  const workspaces = db
+    .prepare(
+      `SELECT DISTINCT r.workspace_id AS id FROM automation_rule r
+        WHERE r.enabled = 1 AND r.archived = 0
+          AND r.trigger_event IN ('schedule.daily', 'schedule.weekly', 'schedule.monthly', 'task.due', 'project.budget_reached', 'asset.warranty_due')
+          AND NOT (r.id LIKE 'builtin:checklist_autostart:%' AND r.action_tool = 'checklist_start')
+          AND EXISTS (SELECT 1 FROM workspace_member m WHERE m.workspace_id = r.workspace_id)
+          AND NOT EXISTS (SELECT 1 FROM workspace_setting s WHERE s.workspace_id = r.workspace_id AND s.key = 'automations.scheduler_role')
+          AND NOT EXISTS (SELECT 1 FROM workspace_setting_change c WHERE c.workspace_id = r.workspace_id AND c.key = 'automations.scheduler_role')`,
+    )
+    .all() as { id: string }[];
+  for (const { id } of workspaces) {
+    db.prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'automations.scheduler_role', '\"none\"', ?, 'system')").run(id, at);
+    db.prepare(
+      `INSERT INTO workspace_setting_change
+         (id, workspace_id, key, kind, old_value_json, new_value_json, reason, actor, at, seat, via, approved_by, drafted_action_id, capability)
+       VALUES (?, ?, 'automations.scheduler_role', 'set', NULL, '"none"', ?, 'system', ?, 'system', 'direct', NULL, NULL, 'migration')`,
+    ).run(`wsc_${randomUUID()}`, id, 'M01: rules on a schedule stood still in this shared book; they start again when a person says so', at);
+  }
+}
+
+/**
+ * Generation 49 (A12 US-A12.10): a one-off line is named by its id from now on, whatever `items.units` says. Only a line without
+ * one is touched, so a second run changes nothing. No audit row: nobody changed the Serie, and the look at the drafts from before
+ * reads the Serie's history to learn whether a person did.
+ */
+function oneOffLineIds(db: Database): void {
+  const rows = db.prepare('SELECT rowid AS at, next_only FROM recurring_schedule WHERE next_only IS NOT NULL').all() as { at: number; next_only: string }[];
+  const write = db.prepare('UPDATE recurring_schedule SET next_only = ? WHERE rowid = ?');
+  for (const row of rows) {
+    let lines: unknown;
+    try {
+      lines = JSON.parse(row.next_only);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(lines)) continue;
+    const without = (l: unknown): boolean => typeof l === 'object' && l !== null && typeof (l as { id?: unknown }).id !== 'string';
+    if (!lines.some(without)) continue;
+    write.run(JSON.stringify(lines.map((l) => (without(l) ? { ...(l as object), id: `rtline_${randomUUID()}` } : l))), row.at);
   }
 }
 
@@ -1775,5 +2037,276 @@ export const DATA_MIGRATIONS: readonly DataMigration[] = [
     generation: 33,
     name: 'u3-default-pin-payroll.pay_day_calendar: every existing workspace keeps moving the pay day off weekends and its own list only (own_list); a new book also skips the SIC closing days (D273)',
     apply: u3Pin('payroll.pay_day_calendar'),
+  },
+  {
+    generation: 34,
+    name: 'verwaltung-owner-bounds: seed member_owner_bound and member_revocation where the latest audit row of a dimension is an owner act; nothing on an unprovisioned book (the Selbstbindungs-Riegel)',
+    apply: (db) => {
+      backfillOwnerBounds(db);
+    },
+  },
+  {
+    generation: 35,
+    name: 'g22-checklist-restart: retire the unique index over every checklist run; one live run per period stays unique, an abandoned one no longer holds the place',
+    apply: liveChecklistRunIndex,
+  },
+  {
+    generation: 36,
+    name: 'g22-revalue-after-reversal: fx_revaluation keeps every row and loses its one-row-per-day constraint; one standing run per day stays unique',
+    apply: standingRevaluationIndex,
+  },
+  {
+    generation: 37,
+    name: 'f01-retained-runs: a report run that was to be kept (OR 958f) is linked to its file and locked to its date, as reports_run should have done; a file filed elsewhere since stays there and gets its date',
+    apply: (db) => {
+      linkRetainedRuns(db);
+    },
+  },
+  {
+    generation: 38,
+    name: 'lohn-l4-refund-set-off: payroll_net_pay_runs gains total_refund_minor (0 on every stored run) in its sum CHECK; payroll_net_claim_moves takes the set-off kinds and their columns; rows and rowids unchanged',
+    apply: payrollRefundAndSetOff,
+  },
+  {
+    generation: 39,
+    name: 'n04-lock-note: retire the unique index over every autopilot row of a grant and line; one decision and one lock note per pair stay unique',
+    apply: autobookLockNotes,
+  },
+  {
+    generation: 40,
+    name: 'a07-reversed-day: journal_entry.reversed_day and vat_reversal_statement; no stored row changes, so no filed return moves',
+    apply: () => {},
+  },
+  {
+    generation: 41,
+    name: 'u3-default-pin-creditor_payments.vendor_hold: every existing workspace keeps paying a supplier on payment hold (off, the hold is stored only); a new book keeps its bills out of the run and the file',
+    apply: u3Pin('creditor_payments.vendor_hold'),
+  },
+  {
+    generation: 42,
+    name: 'd330-revaluation-stands-until-reversed: the unique index over standing revaluation runs asks reversed_at, so a run of a residual only can be reversed and booked again; no row changes',
+    apply: unreversedRevaluationIndex,
+  },
+  {
+    generation: 43,
+    name: 'f01-old-account-sheets: a report file drawn before TILL noted payers on a file is marked, unless its run and its report still prove a kind that cannot name a payer; an agent is then refused the file as it is for a new one',
+    apply: (db) => {
+      markOldAccountSheets(db);
+    },
+  },
+  {
+    generation: 44,
+    name: 'a43-readings: settlement_source_statement and settlement_reading_row (additive, made by the schema): one source read in two ways; no stored row changes. Each source that shows sales already is noted as in use (§2c), so an upgrade holds none of its sales',
+    apply: (db) => {
+      db.prepare(
+        `INSERT INTO settlement_source_statement (id, workspace_id, source_system, source_processor, topic, reading, answer, actor, at)
+         SELECT 'stlstm_' || lower(hex(randomblob(12))), workspace_id, source_system, source_processor, 'in_use', '', 'in_use', 'system', ?
+          FROM (SELECT workspace_id, source_system, source_processor FROM settlement_feed_event WHERE kind = 'sale'
+                UNION SELECT workspace_id, source_system, source_processor FROM settlement_event WHERE kind = 'sale')`,
+      ).run(new Date().toISOString());
+    },
+  },
+  {
+    generation: 45,
+    name: 'u3-default-pin-creditor_payments.open_credits: every existing workspace keeps a payment run that says nothing about open supplier credit notes (off); a new book names them',
+    apply: u3Pin('creditor_payments.open_credits', 45),
+  },
+  {
+    generation: 46,
+    name: 'a07-boxes-and-rhythm: vat_box_entry and vat_filing_rhythm, and one view over every filing period; no row changes, so no return moves',
+    apply: filingPeriodView,
+  },
+  {
+    generation: 47,
+    name: 'm01-rules-wait: a shared book whose rules on a schedule stood still keeps them still (automations.scheduler_role = none) until a person switches them on; every other book is left alone',
+    apply: holdRulesThatStoodStill,
+  },
+  {
+    generation: 48,
+    name: 'd00-unit-change: item_unit_change (additive, made by the schema): from a day on a unit of an item holds another number; no row changes. An older TILL would read the factor before the first change on every day, so it does not open the book',
+    apply: () => undefined,
+  },
+  {
+    generation: 49,
+    name: 'a12-one-off-line-ids: every stored one-off line of a Serie gets an id; its text and its price stay as they are',
+    apply: oneOffLineIds,
+  },
+  {
+    generation: 50,
+    name: 'u3-default-pin-stock.oversell: every existing workspace keeps confirming more than is free without a word (off); a new book says it',
+    apply: u3Pin('stock.oversell'),
+  },
+  {
+    generation: 51,
+    name: 'u3-default-pin-sales_orders.backorder_after_reserved: every existing workspace keeps counting a backlog against the whole shelf (false); a new book counts goods once',
+    apply: u3Pin('sales_orders.backorder_after_reserved'),
+  },
+  {
+    generation: 52,
+    name: 'u3-default-pin-bank.own_iban_notice: every existing workspace keeps saying nothing when its own IBAN changes (off); in a new book the owners hear',
+    apply: u3Pin('bank.own_iban_notice'),
+  },
+  {
+    generation: 53,
+    name: 'g21-migrated-rates: a migrated open item in a foreign currency keeps the rate it was taken over at',
+    apply: establishMigratedRates,
+  },
+  {
+    generation: 54,
+    name: 'u3-default-pin-creditor_payments.open_credits: a workspace that named the open supplier credit notes of a payment run without a word of its own keeps naming them (name); a new book sets them off',
+    apply: u3Pin('creditor_payments.open_credits', 54),
+  },
+  {
+    generation: 55,
+    name: "a11-invoice-account-choice: the account chosen for a customer's or a draft's invoices (additive, made by the schema); no row changes. An older TILL would print another account, so it does not open the book",
+    apply: () => undefined,
+  },
+  {
+    generation: 56,
+    name: 'a22-rate-loads: exchange_rate_load (additive, made by the schema): when TILL asked for the published rates and what came back; no row changes',
+    apply: () => undefined,
+  },
+  {
+    generation: 57,
+    name: 'h02-charge-terms: every posted depreciation charge gets the terms it was charged at (asset_charge_terms), so a supplier refund reads them instead of working them out; the register of a company that an older release restored goes back into the order it was written in; no other row changes. An older TILL would charge a degressive asset on the wrong opening value after such a refund',
+    apply: writeChargeTerms,
+  },
+  {
+    generation: 58,
+    name: 'a42-clearing-day: settlement_clearing_day and settlement_clearing_entry (additive, made by the schema): from a day on a source has another clearing account; no row changes. An older TILL would book every day on the newest one',
+    apply: () => undefined,
+  },
+  {
+    generation: 59,
+    name: 'h01-cost-center-shares: asset_cost_center_share and asset_depreciation_line_part (additive, made by the schema): one asset serves several cost centres; no row changes. An older TILL would charge such an asset to one cost centre only, so it does not open the book',
+    apply: () => undefined,
+  },
+  {
+    generation: 60,
+    name: 'q04-employments: employee_employment_entry (additive, made by the schema) gets one entry for each person, the dates of the record as they stand; no stored row changes',
+    apply: openingEmployments,
+  },
+  {
+    generation: 61,
+    name: 'j01-lot-status-trail: lot_status_change (additive, made by the schema): who blocked, released or closed a lot, when and why; no row changes. An older TILL would change a lot without writing its trail',
+    apply: () => undefined,
+  },
+  {
+    generation: 62,
+    name: 'u3-default-pin-bills.hold_stops: every existing workspace keeps setting a credit note off against a held bill (payment); in a new book a hold stops the set-off too. vendor_bill_hold_override (additive, made by the schema) keeps who paid a held bill and why',
+    apply: u3Pin('bills.hold_stops', 62),
+  },
+  {
+    generation: 63,
+    name: 'u3-default-pin-fx.rate_check_percent: every existing workspace keeps storing a typed exchange rate without a word (0); a new book is told when it is far from the last one',
+    apply: u3Pin('fx.rate_check_percent'),
+  },
+  {
+    generation: 64,
+    name: 'a00-terms-rule: how the days of a Zahlungsfrist are counted, the templates for new customers, the saved sets of lines and the corrections of an issued invoice (all made by the schema, NULL or empty); no stored row changes, so no due date moves',
+    apply: () => {},
+  },
+  {
+    generation: 65,
+    name: 'a42-payout-lines: settlement_payout_line (additive, made by the schema): which payout a bank line took, and the answer that a line is no payout; no row changes. An older TILL would offer a payout a line took to a second line',
+    apply: () => undefined,
+  },
+  {
+    generation: 66,
+    name: "u3-default-pin-inventory.lot.number_change: every existing workspace keeps changing the number of a lot at any time (always); in a new book it stays once a movement names the lot. With it the record of a lot (13 columns on lot, lot_field_change, lot_item_days; additive, made by the schema): an older TILL would write a backup without a lot's origin, days and trail, so it does not open the book",
+    apply: u3Pin('inventory.lot.number_change'),
+  },
+  {
+    generation: 67,
+    name: 'a17-bill-cost: a posted supplier bill with a discount line, a split line or input VAT below zero gets its cost in the book currency from its own entry again (vendor_bill and its corrections, one audit row per bill); no entry changes',
+    apply: repairBillBase,
+  },
+  {
+    generation: 68,
+    name: 'a12-draft-periods: recurring_draft_period (additive, made by the schema): which periods stand on a document of a Serie, and the customer reference of a Serie (NULL); no row changes. An older TILL would make a draft without them and could bill a period twice',
+    apply: () => undefined,
+  },
+  {
+    generation: 69,
+    name: 'a47-prepayment-release: supplier_prepayment_application_release (additive, made by the schema): who took the set-off of a prepayment back, when and by which entry; no row changes. An older TILL would leave those rows out of a backup',
+    apply: () => undefined,
+  },
+  {
+    generation: 70,
+    name: 'q04-pension-answer, q02-wage-paid-again: the pension fund figures and the answer that a person needs no fund, and the returned transfer a payment pays again (all made by the schema); no row changes. An older TILL would deduct from an exempt person and count a wage paid again twice, so it does not open the book',
+    apply: () => undefined,
+  },
+  {
+    generation: 71,
+    name: 'a16-held-back-taken-back: invoice_held_back takes the outcome withdrawn (a note taken back) in its CHECK; the table is rebuilt, rows and rowids unchanged. An older TILL could not read such a note',
+    apply: heldBackTakenBack,
+  },
+  {
+    generation: 72,
+    name: "g04-restored-powers: restored_agent_power and content_by on an automation, a Serie and a Dauerbuchung (additive, made by the schema): what a restore switched off, and who wrote what a row does by itself; no row changes. An older TILL would let an agent rewrite such a row and leave `person` on it, so it does not open the book",
+    apply: () => undefined,
+  },
+  {
+    generation: 73,
+    name: 'a12-serie-terms-rule: how the days of a Serie are counted (made by the schema, NULL is plain days); no row changes. An older TILL would print a wrong due day on its invoices, so it does not open the book',
+    apply: () => undefined,
+  },
+  {
+    generation: 74,
+    name: 'h01-planned-purchases: asset_plan (additive, made by the schema): what a company means to buy, an input of the depreciation forecast and the cash plan; no row changes. An older TILL would write a backup without it',
+    apply: () => undefined,
+  },
+  {
+    generation: 75,
+    name: 'e02-job-share: employee_job_share (additive, made by the schema) gets one row for each person, the job share of the record since the beginning, and payroll_profile.working_time (additive) holds the working days agreed for a job share; no stored row changes',
+    apply: openingJobShares,
+  },
+  {
+    generation: 76,
+    name: 'a24-cancel-right: cancelling a booking is a right of its own; every stored role that could cancel gets it, one audit row per role; no entry changes. An older TILL would cancel without asking for it, so it does not open the book',
+    apply: giveCancelRight,
+  },
+  {
+    generation: 77,
+    name: 'n04-ceiling-moves: the limit of a rule that books on its own may move, each move a row; the guard of its grant is written anew and no row changes. An older TILL does not know the moves, so it does not open the book',
+    apply: (db) => {
+      db.exec('DROP TRIGGER IF EXISTS rule_autobook_grant_frozen');
+      db.exec(GRANT_FROZEN_TRIGGER);
+    },
+  },
+  {
+    generation: 78,
+    name: 'a12-serie-sends: auto_send and auto_send_by on a Serie and the table recurring_send, and by_person on a sent mail (additive, made by the schema, NULL is off): a Serie that mails the invoices it issues; no row changes. An older TILL would issue and never mail, so it does not open the book',
+    apply: () => undefined,
+  },
+  {
+    generation: 79,
+    name: 'u3-default-pin-stock.lot_reservation: every existing workspace keeps reserving items only (off); in a new book an order also reserves lots (first_expired). With it lot_reservation_change (additive, made by the schema): an older TILL would give away goods named for an order, so it does not open the book',
+    apply: u3Pin('stock.lot_reservation'),
+  },
+  {
+    generation: 80,
+    name: 'u3-default-pin-bills.reclass_vat_box: every existing workspace keeps leaving the VAT line of a supplier bill that moves to another account and naming it (name); in a new book the line goes along',
+    apply: u3Pin('bills.reclass_vat_box'),
+  },
+  {
+    generation: 81,
+    name: 'a11-mail-connection: the mailbox a company sends from and its changes (made by the schema); no row changes. An older TILL would carry the mailbox into a backup or a copy, so it does not open the book',
+    apply: () => undefined,
+  },
+  {
+    generation: 82,
+    name: 'a07-kept-return: vat_return_kept (additive, made by the schema): the return as it was filed; no row changes. Periods sealed before it get their row at the open, with the figures of that day. An older TILL would mark a period filed without keeping its return, so it does not open the book',
+    apply: () => undefined,
+  },
+  {
+    generation: 83,
+    name: 'g22-own-steps, a04-opening-draft: checklist_own_step, checklist_run_own_step, checklist_item_note and opening_draft (additive, made by the schema): steps a company added to its lists, and an opening position somebody is typing; no row changes. An older TILL would close a month that an own step holds, so it does not open the book',
+    apply: () => undefined,
+  },
+  {
+    generation: 84,
+    name: 'a47-prepayment-uses: supplier_prepayment names the bill it came from (source_bill_id), and its bank account is empty then; every row keeps its values. With it the write-off, the taking back of a refund or a loss, the francs of an Anzahlung in another currency and the Skonto per VAT code (additive, made by the schema). An older TILL would count a lost Anzahlung as open, so it does not open the book',
+    apply: prepaymentFromBill,
   },
 ];

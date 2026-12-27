@@ -16,7 +16,7 @@ export type DunningRunStatus = (typeof DUNNING_RUN_STATUSES)[number];
 /** K-31 f2: the distinct cause a named invoice changed since the run was issued; D169 adds the
  *  run's fee reversed while the frozen letter still demands it; the D254 owner's answer 2 after the landing
  *  (08.12.2026) adds, on a posting refusal only, a letter posted before a fee reversal re-froze it without the fee. */
-export const DUNNING_ITEM_CHANGES = ['paid', 'partially_paid', 'cancelled', 'credited', 'fee_reversed', 'letter_refrozen'] as const;
+export const DUNNING_ITEM_CHANGES = ['paid', 'partially_paid', 'cancelled', 'credited', 'fee_reversed', 'letter_refrozen', 'more_time', 'held_back'] as const;
 export type DunningItemChange = (typeof DUNNING_ITEM_CHANGES)[number];
 
 function parseChange(value: unknown): DunningItemChange | null {
@@ -123,6 +123,8 @@ export interface DunningDebtorGroup {
   changeReason: DunningItemChange | null;
   /** Every invoice on this letter that changed since issue. */
   changedDocumentIds: string[];
+  /** D344 (US-A16.22): the day this letter was taken back before it left, because its customer got more time. */
+  takenBackOn: string | null;
   /** D174: the unsent letter was re-issued without the run's reversed fee (now sendable). */
   reissuedWithoutFee: boolean;
   /** D174 (Q9): the date this letter carries; differs from the run date only when re-issued under `today`. */
@@ -136,6 +138,44 @@ export interface DunningDebtorGroup {
    * holding export reads them). Read from `snapshotRefused`, never inferred from a null snapshot.
    */
   partiesWithheld: boolean;
+  /** US-A15.33: the text of its own in this letter, set before the issue, or null. */
+  letterText: string | null;
+}
+
+/** US-A15.20: what a customer still has with us beside what the run asks for, one per customer and currency. */
+export interface DunningCredit {
+  debtorId: string;
+  debtorName: string | null;
+  currency: string;
+  askedMinor: number;
+  /** Free to set off. */
+  creditMinor: number;
+  /** Known prepayments, named apart. */
+  prepaidMinor: number;
+}
+
+/** One invoice named beside a run. */
+export interface DunningNamed {
+  documentId: string;
+  number: string | null;
+  debtorId: string | null;
+  debtorName: string | null;
+  why: string | null;
+  /** The held letter of an invoice, where that is what this line is about. */
+  letter: { runDate: string; level: number; waitsFor: 'more_time' | 'held_back'; feeShared: boolean; feePaid: boolean } | null;
+}
+
+/** One invoice a person took out of a proposed run. */
+export interface DunningTakenOut {
+  documentId: string;
+  number: string | null;
+  debtorId: string | null;
+  debtorName: string | null;
+  /** What its line said when it was taken out; null on a line taken out before the book kept this. */
+  currency: string | null;
+  overdueMinor: number | null;
+  daysOverdue: number | null;
+  dueDate: string | null;
 }
 
 export interface DunningRunView {
@@ -154,6 +194,15 @@ export interface DunningRunView {
   sentAt: string | null;
   items: DunningItemView[];
   debtors: DunningDebtorGroup[];
+  /** US-A15.33: the invoices a person took out of this proposal; each comes back with the level, fee and text it had. */
+  takenOut: DunningTakenOut[];
+  /** US-A15.20: the customers in the run who have something with us, and the ones left out because it covers all. */
+  credits: DunningCredit[];
+  leftOut: DunningCredit[];
+  /** D344 (US-A16.22, US-A16.23): the overdue invoices the run leaves out, each with why. */
+  notReminded: DunningNamed[];
+  /** D344 (US-A16.22): the invoices on a letter that is held and never left. */
+  waitingLetters: DunningNamed[];
 }
 
 export interface DunningRunSummary {
@@ -300,6 +349,7 @@ function parseGroup(value: unknown): DunningDebtorGroup | null {
     changedSinceIssue: raw.changedSinceIssue === true,
     changeReason: parseChange(raw.changeReason),
     changedDocumentIds,
+    takenBackOn: str(raw.takenBackOn),
     reissuedWithoutFee: raw.reissuedWithoutFee === true,
     letterDate: str(raw.letterDate),
     payByDate: str(raw.payByDate),
@@ -307,12 +357,56 @@ function parseGroup(value: unknown): DunningDebtorGroup | null {
     // letter never reads as "Stand heute" (integration critic r2, minor 4b).
     partiesFrozen: (raw.snapshot !== null && typeof raw.snapshot === 'object') || isRefusal(raw.snapshotRefused),
     partiesWithheld: isRefusal(raw.snapshotRefused),
+    letterText: str(raw.letterText),
   };
 }
 
 /** `snapshotRefused` on a run view's debtor group: the engine's refusal object, or anything else (none). */
 function isRefusal(v: unknown): boolean {
   return v !== null && typeof v === 'object' && typeof (v as { error?: unknown }).error === 'string';
+}
+
+/** The credit marks of a run or a refusal; a field a run from before US-A15.20 does not carry reads as none. */
+export function parseCredits(value: unknown, debtorName: string | null = null): DunningCredit[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const raw = (entry ?? {}) as Record<string, unknown>;
+    const debtorId = str(raw.debtorId);
+    const currency = str(raw.currency);
+    const askedMinor = num(raw.askedMinor);
+    const creditMinor = num(raw.creditMinor);
+    const prepaidMinor = num(raw.prepaidMinor);
+    if (debtorId === null || currency === null || askedMinor === null || creditMinor === null || prepaidMinor === null) return [];
+    return [{ debtorId, debtorName: str(raw.debtorName) ?? debtorName, currency, askedMinor, creditMinor, prepaidMinor }];
+  });
+}
+
+export function parseNamed(value: unknown): DunningNamed[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const raw = (entry ?? {}) as Record<string, unknown>;
+    const documentId = str(raw.documentId);
+    if (documentId === null) return [];
+    const runDate = str(raw.runDate);
+    const level = num(raw.level);
+    const letter =
+      runDate === null || level === null
+        ? null
+        : { runDate, level, waitsFor: raw.waitsFor === 'held_back' ? ('held_back' as const) : ('more_time' as const), feeShared: raw.feeShared === true, feePaid: raw.feePaid === true };
+    return [{ documentId, number: str(raw.number), debtorId: str(raw.debtorId), debtorName: str(raw.debtorName), why: str(raw.why), letter }];
+  });
+}
+
+/** What an issue left out because of an agreement or an amount held back: the invoice and the message key of why. */
+export function droppedByAgreement(body: Record<string, unknown>): { documentId: string; key: string }[] {
+  const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []);
+  const accepted = new Set(parseNamed(body.notReminded).filter((n) => n.why === 'accepted_not_booked').map((n) => n.documentId));
+  return [
+    ...ids(body.droppedMoreTime).map((documentId) => ({ documentId, key: 'moreTime' })),
+    ...ids(body.droppedHeldBack).map((documentId) => ({ documentId, key: accepted.has(documentId) ? 'accepted' : 'heldBack' })),
+    ...ids(body.droppedLetterWaits).map((documentId) => ({ documentId, key: 'letterWaits' })),
+    ...ids(body.droppedLetterTakenBack).map((documentId) => ({ documentId, key: 'letterTakenBack' })),
+  ];
 }
 
 export function parseRun(body: Record<string, unknown>): DunningRunView | null {
@@ -345,6 +439,24 @@ export function parseRun(body: Record<string, unknown>): DunningRunView | null {
     sentAt: str(body.sentAt),
     items,
     debtors,
+    // Two groups of one merged customer carry the same mark: it is one credit, so it is shown once.
+    credits: [
+      ...new Map(
+        body.debtors
+          .flatMap((raw, i) => parseCredits((raw as Record<string, unknown>).credits, debtors[i]?.debtorName ?? null))
+          .map((m) => [`${m.debtorId}-${m.currency}`, m] as const),
+      ).values(),
+    ],
+    leftOut: parseCredits(body.leftOut),
+    takenOut: Array.isArray(body.takenOut)
+      ? (body.takenOut as unknown[]).flatMap((entry): DunningTakenOut[] => {
+          const raw = (entry ?? {}) as Record<string, unknown>;
+          const documentId = str(raw.documentId);
+          return documentId === null ? [] : [{ documentId, number: str(raw.number), debtorId: str(raw.debtorId), debtorName: str(raw.debtorName), currency: str(raw.currency), overdueMinor: num(raw.overdueMinor), daysOverdue: num(raw.daysOverdue), dueDate: str(raw.dueDate) }];
+        })
+      : [],
+    notReminded: parseNamed(body.notReminded),
+    waitingLetters: parseNamed(body.waitingLetters),
   };
 }
 

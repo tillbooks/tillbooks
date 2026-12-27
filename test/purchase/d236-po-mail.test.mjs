@@ -49,6 +49,7 @@ test('ek-send-mail: a sent order mails the PDF po_send filed, byte for byte, and
   const filed = must(call(s.deps, 'files_get_content', { workspaceId: s.workspaceId, fileId: sent.fileId }), 'files_get_content');
   assert.equal(relay.sent[0].pdfBase64, filed.contentBase64, 'the mailed bytes are the filed bytes');
   assert.match(relay.sent[0].subject, /^Bestellung /);
+  assert.ok(relay.sent[0].body.includes(`Im Anhang finden Sie: ${relay.sent[0].subject}.`));
   assert.deepEqual(dispatches(s).map((d) => d.outcome), ['sent']);
   const cols = mailedCols(s);
   assert.equal(cols.mailed_to, 'einkauf@lieferant-muster.example');

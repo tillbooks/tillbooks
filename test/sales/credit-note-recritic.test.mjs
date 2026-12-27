@@ -136,13 +136,15 @@ test('Q1a: baseAmountMinor is unreachable through every agent-facing verb, twice
     assert.equal(r.error, 'invalid_source');
   }
 
-  // The REST twin is the same dispatcher, so it inherits both gates.
-  const rest = handleRest('post_entry', {
-    workspaceId, date: '2026-07-16', source: 'credit_note', description: 'x',
-    idempotencyKey: 'rest-1', lines: linesWithBase,
+  // The REST twin is the same dispatcher, so it inherits both gates, and a door has one more before them: the field is
+  // not in the schema, so it is refused by name. A book that ignores unknown fields still meets gate 2.
+  const door = (idempotencyKey) => handleRest('post_entry', {
+    workspaceId, date: '2026-07-16', source: 'credit_note', description: 'x', idempotencyKey, lines: linesWithBase,
   }, deps);
-  assert.equal(rest.status, 422);
-  assert.equal(rest.body.error, 'invalid_source');
+  assert.equal(door('rest-1').status, 422);
+  assert.equal(door('rest-1').body.error, 'unknown_field');
+  assert.equal(getAction('settings_set').run({ ...deps, actor: 'studio' }, { workspaceId, key: 'mcp.unknown_nested_fields', value: 'ignore', idempotencyKey: 'q1a-set' }).ok, true);
+  assert.equal(door('rest-2').body.error, 'invalid_source');
 
   // And no other registered verb carries journal lines a caller could smuggle the field through:
   // save_draft hardcodes source 'manual' and does not persist a base column at all.

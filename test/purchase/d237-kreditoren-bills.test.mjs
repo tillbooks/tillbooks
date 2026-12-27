@@ -196,9 +196,10 @@ test('kr-use-ref-edit: number and payment reference of a POSTED bill change with
   assert.equal(row.entry_id, entry, 'the posting is untouched');
 });
 
-test('kr-pay-hold-bill: a hold needs a reason, shows on the bill and is lifted by a release', () => {
+test('kr-pay-hold-bill: a hold needs a reason where the company asks (`bills.hold_reason`), shows on the bill and is lifted by a release', () => {
   const { t, vendor } = fresh();
   const bill = recordExpense(t.ctx, billInput(t, vendor, { idempotencyKey: 'h-1' }));
+  assert.equal(settingsSet(t.ctx, { key: 'bills.hold_reason', value: 'typed', idempotencyKey: 'h-why' }).ok, true);
   assert.equal(setVendorBillHold(t.ctx, { vendorBillId: bill.vendorBillId, hold: true, idempotencyKey: 'h-a' }).error, 'needs_reason');
   const held = setVendorBillHold(t.ctx, { vendorBillId: bill.vendorBillId, hold: true, reason: 'Ware beschädigt', idempotencyKey: 'h-b' });
   assert.equal(held.ok, true);

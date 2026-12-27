@@ -1,0 +1,611 @@
+/* Arbeitsfläche (D324): the workspace kit. One board, its boxes, the tabs that move, the fields and the docked panel, by the
+   approved item page (docs/ux/arbeitsflaeche-frame.md). Tokens only; the page brings its own content. */
+
+.wsp-cut {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- the page and its one panel: the panel docks on the right edge of the window, the page moves beside it */
+.wsp {
+  display: flex;
+  align-items: flex-start;
+}
+
+.wsp-page {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wsp-panel {
+  position: sticky;
+  z-index: calc(var(--t-z-sticky) + 1);
+  inset-block-start: calc(-1 * var(--main-pad-top, 0px));
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  width: 372px;
+  height: 100dvh;
+  margin-block: calc(-1 * var(--main-pad-top, 0px)) calc(-1 * var(--t-space-3));
+  margin-inline: var(--t-space-4) calc(-1 * var(--main-pad-inline, 0px));
+  border-inline-start: 1px solid var(--t-border);
+  background: var(--t-bg-elev);
+}
+
+.wsp-panel--narrow {
+  width: 256px;
+  margin-inline-start: var(--t-space-3);
+}
+
+/* Its names start under the title, their menus stand under the cross. */
+.wsp-panel--narrow .wsp-panel__body {
+  padding-inline: var(--t-space-2) 12px;
+}
+
+.wsp-panel__head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 64px;
+  padding-inline: var(--t-space-3) 12px;
+}
+
+.wsp-panel__title {
+  margin: 0;
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+  font-weight: 600;
+}
+
+.wsp-panel__icon {
+  display: grid;
+}
+
+.wsp-panel__sub {
+  color: var(--t-text-dim);
+  line-height: var(--t-lh-lg);
+}
+
+.wsp-panel__head > :last-child {
+  margin-inline-start: auto;
+}
+
+/* The way on stands at the cross. */
+.wsp-panel__head:has(.wsp-panel__act) > .wsp-panel__title {
+  margin-inline-end: auto;
+}
+
+.wsp-panel__head:has(.wsp-panel__act) > :last-child {
+  margin-inline-start: 0;
+}
+
+.wsp-panel__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 2px var(--t-space-3) var(--t-space-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* ---- the board */
+.wsp-board {
+  display: grid;
+  gap: var(--t-space-2);
+  align-items: stretch;
+}
+
+/* Boxes with a place: rows of 8 px (grid.ts ROW), so a box is as high as its content. */
+.wsp-board--rows {
+  position: relative;
+  grid-auto-rows: 8px;
+}
+
+/* ---- a box: a summary and the door to its tab */
+.wsp-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.wsp-box:focus-visible {
+  outline: 1px solid var(--t-text-dim);
+  outline-offset: 2px;
+}
+
+.wsp-box__head {
+  display: flex;
+  flex: 0 0 44px;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding-inline: 18px 6px;
+  color: var(--t-text-dim);
+  user-select: none;
+}
+
+.wsp-box__head.is-mobile {
+  cursor: grab;
+  touch-action: none;
+}
+
+.wsp-box__icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.wsp-box__title {
+  margin: 0 auto 0 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 500;
+}
+
+.wsp-box__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0 18px 16px;
+  overflow: hidden;
+}
+
+/* The figures of the content decide the height, so nothing of it may collapse out of its box. */
+.wsp-box__content {
+  display: flow-root;
+}
+
+@media (hover: hover) {
+  .wsp-box:not(:hover, :focus-within, .is-pulled) .wsp-corner {
+    opacity: 0;
+  }
+
+  .wsp-box:not(:hover, :focus-within) :is(.wsp-box__more, .wsp-box__open) {
+    opacity: 0.55;
+  }
+}
+
+.wsp-box.is-held {
+  position: absolute;
+  z-index: 5;
+  box-shadow: var(--t-shadow-overlay);
+}
+
+.wsp-box.is-held .wsp-box__head {
+  cursor: grabbing;
+}
+
+.wsp-box.is-pulled {
+  z-index: 4;
+  outline: 1.5px solid var(--t-text-dim);
+}
+
+.wsp-box__size {
+  position: absolute;
+  inset-block-end: 8px;
+  inset-inline-end: 36px;
+  padding: 1px 6px;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-text);
+  color: var(--t-bg);
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.wsp-ghost {
+  border: 1.5px dashed var(--t-text-dim);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-soft);
+}
+
+.wsp-board.is-live {
+  user-select: none;
+}
+
+/* ---- the corner that sizes a card */
+.wsp-corner {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-end: 0;
+}
+
+.wsp-corner__grip.btn {
+  display: block;
+  inline-size: 24px;
+  block-size: 24px;
+  min-block-size: 0;
+  padding: 0;
+  border-radius: 0 0 var(--t-radius-card) 0;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+/* The corner of the box itself, drawn a little inside it (Insights, 20.12.2026; every box since 24.12.2026). */
+.wsp-corner__grip > svg {
+  display: none;
+}
+
+.wsp-corner__grip::after {
+  content: '';
+  position: absolute;
+  inset-block-end: 4px;
+  inset-inline-end: 4px;
+  inline-size: 10px;
+  block-size: 10px;
+  border: solid var(--t-text-dim);
+  border-width: 0 2px 2px 0;
+  border-end-end-radius: calc(var(--t-radius-card) - 4px);
+}
+
+.wsp-corner__grip:is(:hover, :focus-visible)::after {
+  border-color: var(--t-text);
+}
+
+@media (hover: none) {
+  .wsp-corner__grip.btn {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+}
+
+/* On a phone every box has the whole width: nothing to pull. */
+@media (max-width: 40rem) {
+  .wsp-corner {
+    display: none;
+  }
+}
+
+/* ---- a card in the hand, and the size it would take */
+.wsp-outline {
+  position: absolute;
+  z-index: 6;
+  inset-block-start: -1px;
+  inset-inline-start: -1px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: var(--t-space-1) var(--t-space-3);
+  border: 1.5px solid var(--t-text);
+  border-radius: var(--t-radius-lg);
+  pointer-events: none;
+}
+
+.wsp-outline > span,
+.wsp-carried__name {
+  padding: 1px 6px;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-text);
+  color: var(--t-bg);
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+}
+
+.wsp-carried > * {
+  position: fixed;
+  z-index: var(--t-z-listbox);
+  pointer-events: none;
+}
+
+.wsp-carried__line {
+  border-radius: calc(var(--t-radius-sm) / 3);
+  background: var(--t-text);
+}
+
+/* ---- what just happened, and the way back */
+/* In the middle of the page beside the menu (the Shell sets --rail-w on the frame), not of the window. */
+.wsp-toast {
+  position: fixed;
+  z-index: var(--t-z-overlay);
+  inset-block-end: 20px;
+  inset-inline-start: calc(50% + var(--rail-w, 0px) / 2);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - var(--rail-w, 0px) - 24px);
+  min-height: 40px;
+  padding: 4px 6px 4px 14px;
+  border-radius: var(--t-radius-md);
+  background: var(--t-text);
+  color: var(--t-bg);
+  box-shadow: var(--t-shadow-overlay);
+  transform: translateX(-50%);
+}
+
+.wsp-toast .btn {
+  color: inherit;
+}
+
+.wsp-toast .btn:hover:not(:disabled) {
+  color: inherit;
+  background: color-mix(in srgb, var(--t-bg) 20%, transparent);
+}
+
+/* Above the phone's menu bar, never on it. */
+@media (max-width: 767px) {
+  .wsp-toast {
+    inset-block-end: calc(80px + env(safe-area-inset-bottom, 0px));
+    width: max-content;
+  }
+
+  /* A message is never cut there. */
+  .wsp-toast .wsp-cut {
+    white-space: normal;
+  }
+}
+
+.wsp-toast--top {
+  inset-block: 12px auto;
+}
+
+/* ---- the fields on the first page: a name over its value, four beside each other, two on a phone */
+.wsp-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(max(130px, 22%), 1fr));
+  gap: var(--t-space-2) var(--t-space-3);
+  border-radius: var(--t-radius-md);
+}
+
+.wsp-fields.is-over {
+  background: var(--t-bg-soft);
+  box-shadow: 0 0 0 8px var(--t-bg-soft);
+}
+
+.wsp-field {
+  min-width: 0;
+}
+
+.wsp-field.is-held {
+  opacity: 0.35;
+}
+
+.wsp-field__label {
+  display: block;
+  overflow: hidden;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wsp-slot {
+  min-height: 36px;
+  border: 1.5px dashed var(--t-text-dim);
+  border-radius: var(--t-radius-md);
+}
+
+/* ---- the drawer «Felder» */
+.wsp-search {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  height: 36px;
+  padding-inline: 10px;
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-md);
+  color: var(--t-text-dim);
+}
+
+.wsp-search > svg {
+  flex: 0 0 auto;
+}
+
+.wsp-search:focus-within {
+  border-color: var(--t-text);
+}
+
+.wsp-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+}
+
+.wsp-picks__head,
+.wsp-picks__group {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  margin: var(--t-space-1) 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+  text-align: start;
+}
+
+.wsp-picks__group {
+  gap: var(--t-space-1);
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+.wsp-picks__group:hover {
+  color: var(--t-text);
+}
+
+.wsp-picks__turn {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.wsp-picks__group[aria-expanded='true'] .wsp-picks__turn {
+  rotate: 90deg;
+}
+
+.wsp-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: calc(100% + 16px);
+  min-height: 32px;
+  margin-inline: -8px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.wsp-pick:hover {
+  background: var(--t-bg-soft);
+}
+
+:is(.wsp-pick, .wsp-picks__group, .wsp-menu__row):focus-visible {
+  outline: 1px solid var(--t-text-dim);
+  outline-offset: -1px;
+}
+
+.wsp-pick > :is(.wsp-pick__grip, .wsp-pick__pin) {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--t-text-faint);
+}
+
+.wsp-pick > .wsp-pick__grip {
+  width: 16px;
+  color: var(--t-text-dim);
+}
+
+.wsp-pick[aria-pressed='true'] .wsp-pick__pin {
+  color: var(--t-text);
+}
+
+.wsp-pick[aria-pressed='true'][data-pick] .wsp-pick__pin svg {
+  fill: currentcolor;
+}
+
+/* The name first: the value takes the room that is left and is cut only when there is none. */
+.wsp-pick > .wsp-cut:not(.wsp-pick__value) {
+  flex: 0 0 auto;
+  max-width: 65%;
+}
+
+.wsp-pick__value {
+  flex: 0 1 auto;
+  margin-inline-start: auto;
+  color: var(--t-text-dim);
+}
+
+.wsp-picks__cut {
+  margin: var(--t-space-1) 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+/* ---- the views, and any short list under a button */
+.wsp-views {
+  max-width: 260px;
+}
+
+.wsp-views__word {
+  color: var(--t-text-dim);
+  font-weight: 400;
+}
+
+.wsp-menu {
+  width: min(320px, calc(100vw - 16px));
+  padding: var(--t-space-1);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay);
+}
+
+.wsp-menu__line {
+  display: flex;
+  align-items: center;
+}
+
+.wsp-menu__row {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding-inline: var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.wsp-menu__row:hover:not(:disabled) {
+  background: var(--t-bg-soft);
+}
+
+.wsp-menu__row:disabled {
+  color: var(--t-text-faint);
+  cursor: default;
+}
+
+.wsp-menu__check {
+  display: inline-flex;
+  flex: 0 0 16px;
+}
+
+.wsp-menu__note {
+  margin-inline-start: auto;
+  color: var(--t-text-dim);
+}
+
+.wsp-menu__keep {
+  display: flex;
+  gap: var(--t-space-1);
+  margin-block: var(--t-space-1);
+  padding-block: var(--t-space-1);
+  border-block: 1px solid var(--t-border);
+}
+
+.wsp-menu__keep .field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* In a short head the views' button says its view alone. */
+@container surface-header (max-width: 400px) {
+  .wsp-views__word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+/* ---- the phone: the panel is a sheet */
+@media (max-width: 767px) {
+  .wsp-panel {
+    position: fixed;
+    z-index: var(--t-z-overlay);
+    inset: 0;
+    width: auto;
+    margin: 0;
+    border: 0;
+  }
+
+  .wsp-pick,
+  .wsp-picks__group {
+    min-height: 44px;
+  }
+}

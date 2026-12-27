@@ -15,9 +15,9 @@
  *     kinds. `test/sales/invoice-gui-fixture.test.mjs` is the reason: a keys-and-kinds comparison let
  *     a fixture spelling Zürich in ASCII sit against a seed spelling it with the umlaut and pass 6/6
  *     green, and the same blindness let eight wrong account names ride in three Studio suites.
- *  2. ABSENT: the engine does NOT send the four fields the A08 design was tempted to read. Only the
- *     Kontoblatt carries `entryId`; a KMU class header carries no `openingMinor` (F6); a section
- *     subtotal carries no `deltaMinor` (F4); and no report carries `truncated` or a ceiling of any
+ *  2. ABSENT: the engine does NOT send the three fields the A08 design was tempted to read. Only the
+ *     Kontoblatt carries `entryId`; a section
+ *     subtotal carries `subtotalDeltaMinor` (A08 §11); and no report carries `truncated` or a ceiling of any
  *     kind (F7). A surface reading any of them would render `undefined` under a passing
  *     reconciliation mark, which is the worst possible place for it.
  *  3. LOAD-BEARING: the recordings differ in the ways the surface branches on. An "empty" Saldenbilanz
@@ -147,29 +147,34 @@ test('ONLY the Kontoblatt carries an entryId, so a Saldenbilanz row drills to an
   assert.ok(LEDGER.lines.every((line) => typeof line.entryId === 'string' && line.entryId.length > 0));
 });
 
-test('a KMU class header carries three figures and NOT an opening one (finding F6)', () => {
+test('a KMU class header carries the four figures of its rows, summed, the opening included', () => {
   assert.ok(TRIAL.groups.length > 0, 'the recording holds no class groups at all');
   for (const group of TRIAL.groups) {
     assert.deepEqual(
       Object.keys(group).sort(),
-      ['accounts', 'closingMinor', 'creditMinor', 'debitMinor', 'key', 'labels'],
+      ['accounts', 'closingMinor', 'creditMinor', 'debitMinor', 'key', 'labels', 'openingMinor'],
       JSON.stringify(group.key),
     );
-    assert.equal('openingMinor' in group, false, group.key);
+    const rows = TRIAL.rows.filter((row) => group.accounts.includes(row.account.number));
+    assert.equal(group.openingMinor, rows.reduce((sum, row) => sum + row.openingMinor, 0), group.key);
   }
 });
 
-test('section subtotals and grand totals carry a compare figure and NO delta (finding F4)', () => {
-  for (const section of BALANCE_COMPARE.sections) {
-    assert.equal(typeof section.compareSubtotalMinor, 'number', section.key);
-    assert.equal('deltaMinor' in section, false, section.key);
+test('groups and totals carry a compare figure AND the engine\'s own difference (A08 §11, which closes finding F4)', () => {
+  // F4 recorded that the engine sent no difference here, so the screen left the cell blank. It sends one now, under its
+  // own name, and the screen still never subtracts two figures.
+  for (const section of [...BALANCE_COMPARE.sections, ...INCOME_COMPARE.sections]) {
+    assert.equal(section.subtotalDeltaMinor, section.subtotalMinor - section.compareSubtotalMinor, section.key);
     for (const line of section.lines) {
       assert.equal(typeof line.deltaMinor, 'number', `${section.key}/${line.key}`);
     }
   }
-  assert.equal(typeof BALANCE_COMPARE.compareAktivenMinor, 'number');
-  assert.equal('deltaMinor' in BALANCE_COMPARE, false);
-  assert.equal('deltaMinor' in TRIAL_COMPARE.totals, false);
+  assert.equal(BALANCE_COMPARE.aktivenDeltaMinor, BALANCE_COMPARE.aktivenMinor - BALANCE_COMPARE.compareAktivenMinor);
+  assert.equal(BALANCE_COMPARE.passivenDeltaMinor, BALANCE_COMPARE.passivenMinor - BALANCE_COMPARE.comparePassivenMinor);
+  assert.equal(INCOME_COMPARE.reingewinnDeltaMinor, INCOME_COMPARE.reingewinnMinor - INCOME_COMPARE.compareReingewinnMinor);
+  for (const group of [...TRIAL_COMPARE.groups, TRIAL_COMPARE.totals]) {
+    assert.equal(group.deltaMinor, group.closingMinor - group.compareClosingMinor);
+  }
 });
 
 test('no report carries a truncated flag or a row ceiling of any kind (finding F7)', () => {

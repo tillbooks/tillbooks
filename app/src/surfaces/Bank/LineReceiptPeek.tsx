@@ -11,10 +11,10 @@ import { useLinkedFiles } from './InlineStrip';
 /** The files the preview shows, in this order: attached, coming with the Vorschlag, else the candidate's. */
 export function peekFilesOf(line: BankInboxLine, attached: readonly BelegPreviewFile[], coming: readonly string[]): BelegPreviewFile[] {
   const named = new Map<string, string>();
-  for (const g of line.belegCandidates ?? []) for (const f of g.files) named.set(f.fileId, f.filename);
+  for (const g of line.belegCandidates ?? []) for (const f of g.files) named.set(f.fileId, f.filename ?? '');
   const out: BelegPreviewFile[] = [...attached];
   for (const id of coming) if (!out.some((f) => f.fileId === id)) out.push({ fileId: id, filename: named.get(id) ?? '' });
-  if (out.length === 0) for (const f of line.belegCandidates?.[0]?.files ?? []) out.push({ fileId: f.fileId, filename: f.filename });
+  if (out.length === 0) for (const f of line.belegCandidates?.[0]?.files ?? []) out.push({ fileId: f.fileId, filename: f.filename ?? '' });
   return out;
 }
 

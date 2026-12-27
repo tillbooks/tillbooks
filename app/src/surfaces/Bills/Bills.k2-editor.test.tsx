@@ -18,6 +18,8 @@ import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import { useT } from '../../i18n';
 import { billErrorMessage } from './BillEditor';
+import { PrefsProvider } from '../../lib/prefs';
+import { seededPrefs } from '../Items/testPrefs';
 import Bills from './index';
 
 import listFixture from './list-vendor-bills.fixture.json';
@@ -71,7 +73,9 @@ function renderBills(canned: Record<string, Handler>, route = '/bills') {
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
           <TillClientProvider client={new TillClient(transport)}>
-            <Bills />
+            <PrefsProvider store={seededPrefs({ 'payables.page_layout': 'list', 'payables.row_open': 'panel', 'payables.aging': 'show' })}>
+              <Bills />
+            </PrefsProvider>
           </TillClientProvider>
         </WorkspaceProvider>
       </I18nProvider>
@@ -462,7 +466,7 @@ describe('US-A18.13 (kr-pay-hold-bill): hold a bill with a reason from its detai
   const route = '/bills?bill=vbill_2';
 
   it('Zahlung sperren asks for the reason, then sends set_vendor_bill_hold with it', async () => {
-    const calls = renderBills({ ...BASE, set_vendor_bill_hold: ok({ vendorBillId: 'vbill_2', held: true }) }, route);
+    const calls = renderBills({ ...BASE, settings_get: (input: Record<string, unknown>) => ok({ setting: input.key === 'bills.hold_reason' ? { key: 'bills.hold_reason', value: 'typed' } : { key: 'audit.ask_reason', value: 'never' } }), set_vendor_bill_hold: ok({ vendorBillId: 'vbill_2', held: true }) }, route);
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Zahlung sperren' }));
     const act = within(dialog).getByRole('button', { name: 'Sperren' });
@@ -480,6 +484,7 @@ describe('US-A18.13 (kr-pay-hold-bill): hold a bill with a reason from its detai
       {
         ...BASE,
         list_vendor_bills: ok({ ...listFixture, bills: [{ ...posted, holdReason: 'Lieferung unvollständig' }] }),
+        get_vendor_bill: ok({ vendorBill: { ...posted, holdReason: 'Lieferung unvollständig' } }),
         set_vendor_bill_hold: ok({ vendorBillId: 'vbill_2', held: false }),
       },
       route,

@@ -113,7 +113,8 @@
     },
     "allocateCredit": {
       "label": "Allocate credit",
-      "warning": "This allocation can only be undone by reversing the whole payment, which also reopens the first allocation."
+      "warning": "This allocation can only be undone by reversing the whole payment, which also reopens the first allocation.",
+      "warningBooked": "An assignment with a discount, bank charges or a write-off can only be undone by reversing the whole payment."
     },
     "match": {
       "exact_reference": "Reference matches",
@@ -148,10 +149,14 @@
       "needs_counterparty": "A credit needs a customer. Choose who the money came from first.",
       "needs_bank_account": "Add a bank or cash account first.",
       "needs_account": "An account for this posting is missing from the chart of accounts.",
-      "period_locked": "Period {period} is locked. Nothing is posted in a locked period.",
+      "period_locked": "Period {period} is locked, so nothing was posted.",
       "document_already_settled": "{number} has been settled in the meantime.",
+      "document_cancelled": "{number} is cancelled and takes no payment.",
       "already_reversed": "This payment has already been reversed.",
       "advance_offset_in_claim": "This advance is set off against an expense claim. Reverse that claim first, then this payment.",
+      "bill_on_hold": "This bill is on hold: {reason}. Release the hold, then it can be paid.",
+      "vendor_on_hold": "The supplier is on hold: {reason}. Lift the hold on the supplier, then the bill can be paid.",
+      "in_payment_run": "A bill this payment settles is in a payment run. Take it out or discard the run first, then reverse this payment.",
       "payment_refunded": "This payment was partly refunded to the contact. Reverse the refund first (take the refund line back under Bank), then this payment.",
       "needs_fx_rate": "The rate for {pair} on {date} is missing.",
       "permission_denied": "You do not have permission to post payments.",
@@ -159,22 +164,32 @@
       "qrr_all_zeros": "A QR reference of zeros only is not allowed.",
       "reference_unknown": "This reference belongs to no open item in this workspace.",
       "currency_mismatch": "A payment in {payCur} cannot settle a document in {docCur}.",
+      "open_amount_changed": "Nothing was posted: the open amount has changed since{which}.",
       "intent_required": "The payment was sent without an explicit intent, so nothing was posted.",
       "unexpected": "The payment could not be posted.",
+      "vatBeforeTill": "Invoice {number} was taken over, and TILL does not know how its VAT was reported before. Set it in the settings under Bank, Payments, or book below without a VAT correction, with a reason.",
+      "vatBeforeTillDiffers": "The VAT of invoice {number} from the time before TILL is not clear, so TILL gives none back. Book below without a VAT correction, with a reason, and correct the VAT with the ESTV.",
+      "vatBeforeTillSkonto": "Invoice {number} was taken over, and TILL does not know how its VAT was reported before. If it was always as on the invoice or by the method in TILL, set that in the settings under Bank, Payments, for all invoices taken over. Otherwise let your agent book the payment without the discount and write off the rest without VAT in the same booking, and correct the VAT with the ESTV.",
+      "vatBeforeTillSkontoDiffers": "TILL cannot give back the VAT of invoice {number} from the time before TILL the way it was reported. Let your agent book the payment without the discount and write off the rest without VAT in the same booking, and correct the VAT with the ESTV. If it was reported by the method in TILL, set that in the settings under Bank, Payments.",
       "ownedByBankLine": "This payment belongs to a bank line. Take the line back under Bank: a payment booked there is reversed with it; one only matched there you reverse here afterwards.",
       "nothing_to_allocate": "This payment has no credit left to allocate.",
       "write_off_vat_needs_decision": "TILL cannot correct the VAT of this write-off on {number} by itself. Choose an account below or book it without a VAT correction, with a reason.",
       "write_off_exceeds_principal": "After its credit notes only {principal} is open on {number}. You cannot write off more.",
       "recovery_exceeds_write_off": "Less is written off on {number} than you are recording as received.",
       "write_off_has_recovery": "Part of this write-off was paid later after all. Reverse that payment first, then this one.",
-      "recovery_under_credit_note": "A credit note was issued after this payment. Cancel the credit note first, then this payment."
+      "recovery_under_credit_note": "A credit note was issued after this payment. Cancel the credit note first, then this payment.",
+      "duplicate_reason_required": "The same amount is already booked for this customer. Say why both are right, or do not record this payment.",
+      "duplicate_payments_changed": "Since you gave the reason, the same amount was booked again. This payment is not booked. Say why all of them are right, or do not record it.",
+      "refund_credit_moved": "The credit has become smaller since you checked the payment. Nothing was booked: check the amount, then book again.",
+      "needs_reason": "This payment is more than the customer has with you. Book it with a reason."
     },
     "errorCta": {
       "needs_bank_account": "Go to setup",
-      "period_locked": "Open periods",
+      "period_locked": "Open closing",
       "needs_fx_rate": "Add the rate",
       "document_already_settled": "Reload the suggestions",
       "currency_mismatch": "Record a journal entry",
+      "in_payment_run": "Open the payment run",
       "ownedByBankLine": "Show the bank line"
     },
     "errorExplain": {
@@ -185,6 +200,7 @@
       "postDetail": "The entry is created and can only be undone with a reversal.",
       "postSuppress": "Do not show again",
       "reverse": "Reverse the payment of {date} for {amount}? A reversing entry is posted. The payment and its entry are kept, and {number} is open again afterwards.",
+      "reverseBill": "the supplier bill",
       "reverseWhole": "A payment is always reversed as a whole. For a different allocation, reverse it and record it again.",
       "reverseDate": "Reversal date",
       "discard": "Discard what you entered?",
@@ -192,7 +208,6 @@
       "discardKeep": "Keep editing",
       "changed": "The allocation changed while you were confirming. Nothing was posted: check it and post again."
     },
-    "openRow": "Open the payment of {date} for {amount}",
     "rowActionsFor": "Actions for the payment of {date} for {amount}",
     "detail": {
       "title": "Payment of {date} for {amount}",
@@ -203,7 +218,8 @@
         "manual": "Manual"
       },
       "journalEntry": "View the entry",
-      "documentMissing": "Document not found"
+      "documentMissing": "Document not found",
+      "released": "Document cancelled"
     },
     "showBankLine": "Show the bank line",
     "prompt": {
@@ -222,11 +238,50 @@
     "showAll": "Show all open items ({n})",
     "showSuggestions": "Show suggestions only",
     "pick": "Assign {number}",
+    "skontoHigh": "Skonto of {amount} without a term on this bill: more than {percent} %.",
     "clearedByDisposal": "The disposal of fixed asset {asset} on {date} cleared this invoice: a Skonto or write-off stays on its account, and the disposal's gain is stated before it.",
     "fee": {
       "field": "Bank charges"
     },
-    "distribute": "Distribute the rest"
+    "distribute": "Distribute the rest",
+    "release": {
+      "off": "taken off on {date}"
+    },
+    "duplicate": {
+      "warning": "Maybe entered twice: {amount} is already booked for this customer, on {when}.",
+      "more": "and {count} more",
+      "withheld": "Maybe entered twice: earlier payments of this amount for this customer: {count}. Your role does not show them.",
+      "reason": "Why both are right"
+    },
+    "skontoCheck": "Large Skonto on {number}: {skonto} of {total}, which is {share} %.",
+    "refundOver": {
+      "over": "{amount} too much",
+      "missing": "{amount} not received",
+      "bar": "Credit {credit}, this payment {refund}",
+      "credit": "Credit",
+      "tooMuch": "Too much",
+      "billed": "Billed",
+      "credited": "Credited",
+      "received": "Received",
+      "deducted": "Discounts and deductions",
+      "refunded": "Already paid back",
+      "stillOpen": "Still open",
+      "due": "Other invoices due",
+      "refund": "This payment",
+      "bankLine": "Receipt not assigned",
+      "otherCustomer": "Same amount on another customer",
+      "dueInvoice": "Invoice {number} due",
+      "laterInvoice": "Invoice {number}",
+      "dueOn": "due on {date}",
+      "nothingFound": "No matching payment found",
+      "take": "Pay {amount}",
+      "payOut": "Pay out",
+      "reason": "Reason",
+      "anyway": "Pay anyway",
+      "close": "Close",
+      "approveTitle": "Approve this payment out?",
+      "approveAnyway": "Approve anyway"
+    }
   },
   "help": {
     "Payments": {

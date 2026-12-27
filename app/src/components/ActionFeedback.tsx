@@ -36,6 +36,8 @@ export interface ActionFeedbackProps {
   /** When set, renders the shared dismiss control. `dismissLabel` is its text and accessible name. */
   onDismiss?: () => void;
   dismissLabel?: string;
+  /** The one act this confirmation offers (Rückgängig), beside the dismiss control. */
+  act?: ReactNode;
   /** Extra body content: an inline CTA, a copy affordance, a custom detail block. */
   children?: ReactNode;
   /** Passed through for the rare layout tweak (e.g. a max-width notice). */
@@ -64,6 +66,7 @@ export function ActionFeedback({
   role,
   onDismiss,
   dismissLabel,
+  act,
   children,
   className,
   landed = false,
@@ -79,7 +82,7 @@ export function ActionFeedback({
   return (
     <div
       ref={ref}
-      className={`action-feedback action-feedback--${tone}${className !== undefined ? ` ${className}` : ''}`}
+      className={`action-feedback action-feedback--${tone}${act !== undefined ? ' action-feedback--act' : ''}${className !== undefined ? ` ${className}` : ''}`}
       role={resolvedRole}
     >
       <Glyph className="action-feedback__glyph" size={18} />
@@ -88,6 +91,7 @@ export function ActionFeedback({
         {detail !== undefined && <div className="action-feedback__detail">{detail}</div>}
         {children}
       </div>
+      {act}
       {onDismiss !== undefined && (
         <button
           type="button"

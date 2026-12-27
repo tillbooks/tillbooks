@@ -1,5 +1,5 @@
 /* The chart primitive (D178): tokens only, recessive axes, thin marks. Text wears the text tokens; a
-   coloured mark beside it carries identity. The entrance classes (.chart-grow, .chart-draw) live in
+   coloured mark beside it carries identity. The entrance class (.chart-grow) lives in
    styles/motion.css with the motion levels. */
 
 .chart {
@@ -91,14 +91,21 @@
 }
 
 .chart--donut {
-  display: grid;
-  grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+  flex-flow: row wrap;
   align-items: center;
+  justify-content: center;
   gap: var(--t-space-2) var(--t-space-3);
 }
 
+/* The ring beside its list; in a narrow box (a quarter of the line, a phone) the list goes under the ring. */
+.chart--donut .chart-svg {
+  flex: 0 1 10rem;
+  min-width: 0;
+  max-width: 10rem;
+}
+
 .chart--donut .chart-table {
-  grid-column: 1 / -1;
+  flex: 1 0 100%;
 }
 
 .chart-hole-label {
@@ -123,11 +130,12 @@
   min-width: 0;
 }
 
+/* A name and its figures: the name gives way first, then the figures take a line of their own. They are never cut. */
 .chart-parts li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--t-space-1);
+  gap: 0 var(--t-space-1);
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
 }
@@ -139,9 +147,19 @@
 }
 
 .chart-parts__label {
+  flex: 1 1 6rem;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.chart-parts__figures {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-left: auto;
 }
 
 .chart-parts__share {
@@ -166,6 +184,8 @@
 
 .chart--donut .chart-legend {
   display: block;
+  flex: 1 1 12rem;
+  min-width: 0;
 }
 
 .chart-key::before {
@@ -262,11 +282,23 @@
   line-height: var(--t-lh-xs);
   color: var(--t-text-dim);
   text-align: center;
+  container-type: inline-size;
 }
 
 .chart-axis-x li {
   overflow: hidden;
   white-space: nowrap;
+}
+
+/* Twelve month names do not fit a narrow box: every other one carries the axis, in the room of two. */
+@container (max-width: 20rem) {
+  .chart-axis-x:has(> :nth-child(8)) li {
+    overflow: visible;
+  }
+
+  .chart-axis-x:has(> :nth-child(8)) li:nth-child(even) {
+    visibility: hidden;
+  }
 }
 
 .chart-table summary {
@@ -328,21 +360,8 @@
 }
 
 @media (max-width: 30rem) {
-  .chart--donut {
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: center;
-  }
-
-  .chart--donut .chart-svg {
-    max-width: 10rem;
-  }
-
-  .chart--donut .chart-legend {
-    width: 100%;
-  }
-
   /* Twelve month labels do not fit a phone: every other one carries the axis. */
-  .chart-axis-x li:nth-child(even) {
+  .chart-axis-x:has(> :nth-child(8)) li:nth-child(even) {
     visibility: hidden;
   }
 }

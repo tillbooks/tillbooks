@@ -62,8 +62,41 @@
   "totalOpenMinor": 407500,
   "baseTotalOpenMinor": 407500,
   "baseOverdueMinor": 322400,
+  "claims": {
+    "overdue": {
+      "count": 4,
+      "baseMinor": 322400,
+      "feeOnlyCount": 0,
+      "feeOnlyBaseMinor": 0,
+      "oldest": {
+        "number": "R-2026-0006",
+        "documentId": "doc_6",
+        "daysOverdue": 140,
+        "baseMinor": 48100,
+        "feeOnly": false
+      },
+      "creditedBaseMinor": 0
+    },
+    "dueOnDay": {
+      "count": 0,
+      "baseMinor": 0,
+      "feeOnlyCount": 0,
+      "feeOnlyBaseMinor": 0
+    },
+    "notDue": {
+      "count": 1,
+      "baseMinor": 108100,
+      "feeOnlyCount": 0,
+      "feeOnlyBaseMinor": 0
+    },
+    "againstBaseMinor": -35000,
+    "paidOutBaseMinor": 12000,
+    "roundingBaseMinor": 0
+  },
   "baseCurrency": "CHF",
   "receivablesBalanceMinor": 407500,
+  "revaluationMinor": 0,
+  "settlementDifferenceMinor": 0,
   "reconciled": true,
   "reconciliationDifferenceMinor": 0,
   "ok": true

@@ -73,7 +73,7 @@ export function useBelegOpen(actionId: string): { read: (fileId: string) => Prom
         return;
       }
       if (!TAB_TYPES.includes(preview.sniffed)) {
-        downloadContent({ contentBase64: preview.content, mime: 'application/octet-stream', filename: b.filename });
+        downloadContent({ contentBase64: preview.content, mime: 'application/octet-stream', filename: b.filename ?? '' });
         return;
       }
       const bytes = Uint8Array.from(atob(preview.content), (c) => c.charCodeAt(0));
@@ -121,7 +121,7 @@ export function VorschlagBelege({ actionId, belege, canPreview }: { actionId: st
               <img
                 className="vorschlag-beleg-thumb"
                 src={thumbs[b.fileId]}
-                alt={t('agent.belege.thumbAlt', { name: b.filename })}
+                alt={t('agent.belege.thumbAlt', { name: b.filename ?? t('belegPreview.unnamed') })}
                 // An image too small to read would draw as a stray dot beside the name: the name carries it.
                 onLoad={(e) => {
                   if (e.currentTarget.naturalWidth < 16 || e.currentTarget.naturalHeight < 16) e.currentTarget.hidden = true;
@@ -129,7 +129,7 @@ export function VorschlagBelege({ actionId, belege, canPreview }: { actionId: st
               />
             ) : null}
             <span className="vorschlag-beleg-name">
-              {t(`agent.belege.kind.${kindKey(b.mime)}`)}: {b.filename}
+              {t(`agent.belege.kind.${kindKey(b.mime)}`)}: {b.filename ?? t('belegPreview.unnamed')}
             </span>
             {b.source === 'drop' ? <span className="vorschlag-beleg-note">{t('agent.belege.dropped')}</span> : null}
             {canPreview ? (

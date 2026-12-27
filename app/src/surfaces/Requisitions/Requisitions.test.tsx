@@ -4,7 +4,7 @@
  * through the list catalogue, and copy is read from the message fragment, never typed here.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -107,7 +107,21 @@ describe('Requisitions, the list', () => {
     renderSurface(baseCanned());
     expect(await screen.findByText('REQ-2026-0001')).toBeInTheDocument();
     expect(screen.getByText(de.requisitions.status.draft)).toBeInTheDocument();
-    expect(screen.getByText('CHF 100.00')).toBeInTheDocument();
+    // One currency in every row stands once, in the head (`tables.currency_place`).
+    expect(screen.getByRole('columnheader', { name: `${de.requisitions.col.total} CHF` })).toBeInTheDocument();
+    expect(screen.getByText('100.00')).toBeInTheDocument();
+  });
+
+  it('sorts by the estimate', async () => {
+    renderSurface({
+      ...baseCanned(),
+      requisition_list: ok({ requisitions: [REQ({ id: 'req_1', number: 'REQ-2026-0001', totalEstimatedRappen: 90000 }), REQ({ id: 'req_2', number: 'REQ-2026-0002', totalEstimatedRappen: 1000 })] }),
+    });
+    await screen.findByText('REQ-2026-0001');
+    const order = () => screen.getAllByRole('rowheader').map((h) => h.textContent);
+    expect(order()).toEqual(['REQ-2026-0001', 'REQ-2026-0002']);
+    await userEvent.setup().click(within(screen.getByRole('columnheader', { name: (n) => n.includes(de.requisitions.col.total) })).getAllByRole('button')[0]!);
+    expect(order()).toEqual(['REQ-2026-0002', 'REQ-2026-0001']);
   });
 
   it('shows the empty state with a create CTA when there are none', async () => {
@@ -198,6 +212,12 @@ describe('Requisitions, the detail actions', () => {
     expect(call?.input.requisitionId).toBe('req_1');
     expect(call?.input.idempotencyKey).toBeTypeOf('string');
   });
+
+  it('D352: the open request says by when to order, before anybody edits it', async () => {
+    renderSurface({ ...baseCanned(), po_advice: ok({ orderBy: { neededOn: '2026-09-01', leadTimeDays: 14, orderBy: '2026-08-18', late: false }, minimum: null, lines: [] }) });
+    await userEvent.click(await screen.findByText('REQ-2026-0001'));
+    expect(await screen.findByText(/18\.08\.2026/)).toBeInTheDocument();
+  });
 });
 
 describe('Requisitions, the permission gate', () => {
@@ -205,5 +225,49 @@ describe('Requisitions, the permission gate', () => {
     withCapabilities({ ...baseCanned(), whoami: whoamiWith(['read_master_data']) });
     const newBtn = await screen.findByText(de.requisitions.new);
     await waitFor(() => expect(newBtn).toBeDisabled());
+  });
+});
+
+describe('Requisitions, a half-typed new request (D315)', () => {
+  it('is there again after the page changed, and the form opens empty once saved', async () => {
+    const canned: Canned = { ...baseCanned(), requisition_list: ok({ requisitions: [] }), requisition_upsert: ok({ requisition: DETAIL() }) };
+    const open = async () => {
+      const page = renderSurface(canned);
+      await userEvent.click(await screen.findByText(de.requisitions.empty.cta));
+      return { page, line: screen.getByLabelText(`${de.requisitions.field.description} 1`) };
+    };
+    let form = await open();
+    await userEvent.type(form.line, 'Schmiermittel');
+    form.page.unmount();
+    form = await open();
+    expect(form.line).toHaveValue('Schmiermittel');
+    await userEvent.type(screen.getByLabelText(`${de.requisitions.field.qty} 1`), '2');
+    await userEvent.click(screen.getByText(de.requisitions.action.save));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    form.page.unmount();
+    expect((await open()).line).toHaveValue('');
+  });
+
+  it('correcting a stored request sends a key of its own and leaves the half-typed one alone', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const canned: Canned = { ...baseCanned(), requisition_upsert: ok({ requisition: DETAIL() }) };
+    render(tree(canned, 'ws_test', false, asked));
+    const line = () => screen.getByLabelText(`${de.requisitions.field.description} 1`);
+    await userEvent.click(await screen.findByRole('button', { name: de.requisitions.new }));
+    await userEvent.type(line(), 'Kabel');
+    await userEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: de.requisitions.action.back })[0]);
+    await userEvent.click(screen.getByText('REQ-2026-0001'));
+    for (let sent = 1; sent <= 2; sent += 1) {
+      await userEvent.click(await screen.findByRole('button', { name: 'Bearbeiten' }));
+      expect(line()).toHaveValue('Schmiermittel');
+      expect(screen.queryByRole('button', { name: 'Eingaben verwerfen' })).toBeNull();
+      await userEvent.click(screen.getByText(de.requisitions.action.save));
+      await waitFor(() => expect(asked.filter((a) => a.action === 'requisition_upsert')).toHaveLength(sent));
+    }
+    const keys = asked.filter((a) => a.action === 'requisition_upsert').map((a) => a.input.idempotencyKey);
+    expect(new Set(keys).size).toBe(2);
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(await screen.findByRole('button', { name: de.requisitions.new }));
+    expect(line()).toHaveValue('Kabel');
   });
 });

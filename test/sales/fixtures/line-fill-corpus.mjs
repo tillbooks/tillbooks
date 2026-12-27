@@ -221,6 +221,10 @@ const ADDED_READ_KEYS = new Set([
   'billableQty',
   'closedQty',
   'originOrder',
+  // D03 US-D03.54: what came back with credit notes; no case credits goods that came back.
+  'returnedQty',
+  // and what a credit note means for the order, null where the invoice bills none.
+  'orderEffect',
 ]);
 
 /**
@@ -243,6 +247,8 @@ const ADDED_ORDER_KEYS = new Set([
   'onHold',
   'hold',
   'released',
+  // D03 US-D03.52: the quote's title; no case gives a quote one.
+  'title',
 ]);
 
 /** The answer with the new read-model keys removed. */
@@ -252,6 +258,8 @@ export function project(value, parentKey) {
   const out = {};
   for (const [k, v] of Object.entries(value)) {
     if (ADDED_READ_KEYS.has(k)) continue;
+    // D03 US-D03.51: the order's own version word; a quote's `version` is in the golden and stays.
+    if (k === 'version' && 'salesOrder' in value) continue;
     if (parentKey === 'salesOrder' && ADDED_ORDER_KEYS.has(k)) continue;
     out[k] = project(v, k);
   }

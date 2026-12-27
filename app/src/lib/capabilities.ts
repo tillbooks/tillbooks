@@ -25,7 +25,7 @@
  * failing open shows a control that then returns a specific `permission_denied` the surface renders.
  * The expensive mistake is the opposite one: believing this hook IS the enforcement.
  */
-import { createContext, useContext } from 'react';
+import { createContext, useCallback, useContext } from 'react';
 
 // The ENGINE's own kind-to-capability lookup, imported at runtime rather than mirrored. The module is
 // pure (its only import is a type), so this is the `Documents/currency.ts` pattern: the rule on
@@ -56,6 +56,18 @@ export interface Whoami {
   identitySource?: 'local_client' | 'served_subject';
   /** M01: the proxy-attested subject in served mode, or null locally. The chip names it; never parsed. */
   subject?: string | null;
+  /** D278 V1: the member is paused by a person, or her last day has passed; she holds no right meanwhile. */
+  suspended?: boolean;
+  expired?: boolean;
+  /** start-1: the names of the areas this book's menu shows. A seated person only; absent everywhere else. */
+  areas?: readonly string[];
+  /** start-1: `show` while the book keeps pages a person cannot open in the menu (`access.menu_by_role`). */
+  lockedPages?: 'show';
+  /**
+   * G23 US-G23.20 (D278.3): a second person works in the book, the Team profile is not applied, `access.profile_hint`
+   * is `once` and this person (holding `manage_settings`) has not closed the notice yet. Absent otherwise.
+   */
+  profileHint?: true;
 }
 
 export interface Capabilities {
@@ -65,6 +77,13 @@ export interface Capabilities {
   can: (capability: string) => boolean;
   /** Re-read after a role change, so a promotion takes effect without a reload. */
   refresh: () => void;
+  /**
+   * Where the read stands: `loading` before the first answer for the open company, `ready`, or `failed` (no answer
+   * came). Absent without a provider, which reads as "everything allowed" like `whoami: null`.
+   */
+  status?: 'loading' | 'ready' | 'failed';
+  /** Re-read when the answer in hand is older than half a minute (a role given on another computer). */
+  refreshIfStale?: () => void;
 }
 
 /**
@@ -94,6 +113,8 @@ export function useCan(capability: string): boolean {
 
 /** The capability ids the Studio gates on, so a typo is a compile error rather than a silent true. */
 export const CAP = {
+  /** Reading the ledger and the figures made from it (`turnover_summary`, `settlement_periods`). */
+  readBooks: 'read_books',
   readMasterData: 'read_master_data',
   post: 'post',
   pay: 'pay',
@@ -111,9 +132,15 @@ export const CAP = {
   // D239 (B00 pj-perm-projects, pj-perm-reopen): the project master's own rights.
   projectsManage: 'projects.manage',
   projectsReopen: 'projects.reopen',
+  // D00 G3 (US-D00.46): overriding a refuse item block once, audited.
+  // Cancelling a booking (reversing, voiding, taking a set-off back) needs this beside the area's own right.
+  cancelBookings: 'cancel_bookings',
+  overrideItemBlock: 'override_item_block',
   // C00's elevated right (F5 retrofit): merge and anonymise require this AND `manageMasterData`,
   // mirroring the engine's ALL-OF declaration.
   contactsMerge: 'contacts.merge',
+  // D00 G1 (row preis-approve): accepting a waiting price row needs this AND `manageMasterData`.
+  approvePrice: 'approve_price',
   // I04 three-way match: recording a match (create) needs `purchasingMatch`; overriding an
   // out-of-tolerance match and reversing a permanent one need `purchasingMatchOverride`. The Studio
   // pre-disables the Confirm / Override controls behind these; the engine gate decides.
@@ -267,6 +294,18 @@ export const CAP = {
   cashClose: 'cash.close',
 } as const;
 
+/** A right by its name in `CAP`. */
+export type Right = (typeof CAP)[keyof typeof CAP];
+
+/**
+ * May this person see a thing that is not even named to somebody without the right (a table's cost column)? Unlike `useCan` it
+ * waits: before the engine has said who is here, or where it did not answer, only what everybody may see stands.
+ */
+export function useMaySee(): (needs: Right | undefined) => boolean {
+  const { can, status } = useContext(CapabilitiesContext);
+  return useCallback((needs) => needs === undefined || ((status === undefined || status === 'ready') && can(needs)), [can, status]);
+}
+
 /**
  * The registered OP3 entity kinds, as a literal union so a caller's typo is a compile error rather
  * than a silent padlock (`can()` on a name nobody holds fails closed).
@@ -280,6 +319,8 @@ export const CAP = {
  */
 export const ENTITY_KINDS = [
   'contact',
+  // G22, with its row in the engine's `entities.ts`: the files kept on a step of a checklist.
+  'checklist_run_item',
   'item',
   'bank_account',
   'account',
@@ -301,6 +342,8 @@ export const ENTITY_KINDS = [
   'bank_txn',
   // A18, with its row in the engine's `entities.ts` (editCapability 'pay'), by the same route.
   'payment_batch',
+  // A18 US-A18 bills-saved: the kind a saved choice of what a payment run takes is kept under.
+  'payable_item',
   // A23, with its row in the engine's `entities.ts` (editCapability 'manage_settings', the
   // self-tenant kind: linking or annotating targets only ever the current mandate itself).
   'workspace',
@@ -488,6 +531,8 @@ export const ENTITY_KINDS = [
   'implementation_project',
   'implementation_task',
   'implementation_signoff',
+  // A07 US-A07.16: a VAT period carries the receipt of the ESTV.
+  'vat_period',
 ] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
 

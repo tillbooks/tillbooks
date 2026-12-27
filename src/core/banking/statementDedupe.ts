@@ -42,6 +42,7 @@
  * lines of each.
  */
 
+import { normalizeText } from '../text/normalize.js';
 import type { WorkspaceContext } from '../context.js';
 import { err } from '../result.js';
 import type { Err } from '../result.js';
@@ -138,9 +139,7 @@ const NAME_NOISE = new Set([
 /** A counterparty name as its significant words: lower case, accents folded, legal forms and titles out. */
 export function nameTokens(name: string | null | undefined): ReadonlySet<string> | null {
   if (name === null || name === undefined) return null;
-  const folded = name
-    .slice(0, 200)
-    .normalize('NFD')
+  const folded = normalizeText(name.slice(0, 200), 'NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase();
   const words = folded.split(/[^a-z0-9]+/).filter((w) => w.length >= 2 && !NAME_NOISE.has(w));

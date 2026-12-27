@@ -6,7 +6,7 @@
  * (`nav.phone`). One case per value where it changes what shows, the default first. Every name here is invented.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 import { I18nProvider } from '../i18n';
@@ -53,14 +53,18 @@ const QUEUES = [
   { queueId: 'dunning_due', labelKey: 'attention.queue.dunning', area: 'sales', count: 4 },
 ];
 
-async function renderShell(path: string, prefs: Record<string, PrefValue> = {}, summary: { routes?: unknown[]; queues?: unknown[]; openTotal?: number } = {}) {
+async function renderShell(path: string, prefs: Record<string, PrefValue> = {}, summary: { routes?: unknown[]; queues?: unknown[]; openTotal?: number; rights?: readonly string[]; asked?: string[] } = {}) {
   const engine = fakePrefsEngine();
   for (const [key, value] of Object.entries(prefs)) engine.put('ws_1', key, value);
   const prefsTransport = engine.transport;
   const transport: Transport = async (action, input): Promise<RestResponse> => {
+    summary.asked?.push(action);
     if (action === 'list_workspaces') return { status: 200, body: workspacesFixture as unknown as RestResponse['body'] };
     if (action === 'attention_summary') {
       return { status: 200, body: { ok: true, computedAt: '2026-11-22T10:00:00.000Z', visibleQueues: 3, total: 138, incomplete: false, queues: summary.queues ?? QUEUES, routes: summary.routes ?? ROUTES, top: [], failed: [] } };
+    }
+    if (action === 'whoami' && summary.rights !== undefined) {
+      return { status: 200, body: { ok: true, actor: 'person_a', provisioned: true, isMember: true, role: 'custom', capabilities: summary.rights, areas: ['projekte', 'personal'] } as unknown as RestResponse['body'] };
     }
     if (action === 'list_bank_inbox') {
       return { status: 200, body: { ok: true, lines: [], nextCursor: null, total: summary.openTotal ?? 0, summary: [] } as unknown as RestResponse['body'] };
@@ -122,7 +126,7 @@ describe('D222: nav.counts, what waits for a page stands beside it', () => {
     // Verkauf is folded on the Bank page: Mahnwesen's 4 shows on the group's row, beside the chevron.
     const sales = group(view.container, 'sales');
     expect(sales?.getAttribute('aria-expanded')).toBe('false');
-    // D276: the figure itself (its words ride along in its tooltip).
+    // D276: the figure itself (its words ride along as its description; no tooltip in the menu since 21.12.2026).
     expect(sales?.querySelector('.rail-count__figure')?.textContent).toBe('4');
     // A page with nothing waiting shows nothing, never a zero.
     expect(leaf(view.container, 'umsatz')?.querySelector('.rail-count')).toBeNull();
@@ -233,11 +237,42 @@ describe('D222: nav.phone, the bar at the bottom of the phone', () => {
     expect(view.container.querySelector('.frame')?.classList.contains('frame--phone-bar')).toBe(true);
   });
 
+  it('start-1: a page this person cannot open gives its place to the next page of her menu', async () => {
+    phone();
+    const view = await renderShell('/overview', {}, { rights: ['time.read', 'hr.read'] });
+    const words = () => [...view.container.querySelectorAll('.phone-bar-word')].map((w) => w.textContent);
+    await waitFor(() => expect(words()).toEqual(['Übersicht', 'Pendenzen', 'Zeit', 'Suchen', 'Menü']));
+    expect(view.container.querySelector('.phone-bar a[href="/bank"]')).toBeNull();
+  });
+
   it('drawer keeps D89: no bar, the menu icon opens the drawer', async () => {
     phone();
     const view = await renderShell('/overview', { 'nav.phone': 'drawer' });
     expect(view.container.querySelector('.phone-bar')).toBeNull();
     expect(view.container.querySelector('.frame')?.classList.contains('frame--phone-bar')).toBe(false);
+  });
+});
+
+describe('start-1: opening a page asks for the rights again when the answer is old', () => {
+  it('after half a minute, not on every page', async () => {
+    const asked: string[] = [];
+    const view = await renderShell('/overview', {}, { rights: ['time.read', 'hr.read', 'read_books'], asked });
+    const reads = () => asked.filter((a) => a === 'whoami').length;
+    await waitFor(() => expect(leaf(view.container, 'attention')).not.toBeNull());
+    expect(reads()).toBe(1);
+    const open = async (navId: string) => {
+      act(() => leaf(view.container, navId)!.click());
+      await settle();
+    };
+    await open('attention');
+    expect(reads()).toBe(1);
+    const later = Date.now() + 31_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => later);
+    await open('overview');
+    expect(reads()).toBe(2);
+    await open('attention');
+    expect(reads()).toBe(2);
+    clock.mockRestore();
   });
 });
 

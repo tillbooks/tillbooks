@@ -10,16 +10,23 @@
     "country": "Land",
     "addressGroup": "Adresse",
     "vatNumber": "MWST-Nummer",
-    "vatNumberHint": "Format: CHE-123.456.789 MWST",
+    "vatNumberExample": "CHE-123.456.789 MWST",
     "email": "E-Mail",
+    "lang": "Sprache",
+    "segment": "Segment",
+    "segmentNone": "Keines",
+    "template": "Vorlage",
+    "templateNone": "Keine",
+    "templateGone": "Gelöscht",
+    "fromTemplate": "Aus Vorlage",
+    "langs": {"none": "Keine", "de-CH": "Deutsch", "fr-CH": "Französisch", "it-CH": "Italienisch", "en": "Englisch"},
     "defaultCurrency": "Standardwährung",
     "paymentTerms": "Zahlungsfrist",
-    "paymentTermsUnit": "Tage",
     "paymentTermsStandard": "Standard ({days} Tage)",
+    "paymentTermsStandardRule": "Standard ({terms})",
     "paymentTermsStandardImmediate": "Standard (sofort)",
     "paymentTermsStandardUnknown": "Standard",
-    "paymentTermsImmediate": "sofort",
-    "paymentTermsHelp": "Leer lassen: Es gilt die Standard-Zahlungsfrist aus dem Firmenprofil. 0 heisst sofort fällig, am Rechnungsdatum.",
+    "paymentTermsHelp": "Leer lassen: Es gilt die Standard-Zahlungsfrist aus dem Firmenprofil.",
     "description": "Notiz",
     "partyRole": "Rolle",
     "role": {
@@ -28,6 +35,7 @@
       "both": "Kunde und Lieferant"
     },
     "archive": "Archivieren",
+    "restore": "Wiederherstellen",
     "archived": "Archiviert",
     "qrReady": "QR-bereit",
     "needsStructuredAddress": "Adresse nötig",
@@ -90,6 +98,9 @@
     },
     "error": {
       "employerMustBeCompany": "Der Arbeitgeber muss eine Firma sein.",
+      "merged": "Dieser Kontakt wurde inzwischen mit einem anderen zusammengeführt. Deine Eingaben stehen beim Kontakt, der geblieben ist.",
+      "movedSince": "Seit dem Klick hat sich etwas geändert, und es wurde nichts gespeichert. Schau es dir an und speichere nochmals.",
+      "mergedOnly": "Dieser Kontakt wurde inzwischen mit einem anderen zusammengeführt. Deine Eingaben sind nicht gespeichert.",
       "nameRequired": "Name fehlt.",
       "paymentTerms": "Die Zahlungsfrist ist eine ganze Zahl von Tagen, von 0 bis 365. 0 heisst sofort, leer heisst Standard."
     },
@@ -186,6 +197,10 @@
       "discards": "Wird verworfen",
       "diffCaption": "Vergleich der beiden Kontakte",
       "confirm": "{source} wird in {target} zusammengeführt. Das kann nicht rückgängig gemacht werden.",
+      "ownFieldsKept": "Eigene Felder, in denen beide etwas anderes sagten, behalten den Wert von {target}: {fields}.",
+      "headOfficeStaysEnded": "{target} gehört zu keinem Hauptsitz mehr. Das bleibt so, auch wenn {source} noch einem zugeordnet war.",
+      "priceMoves": "Damit ändern sich Preise, und Preisänderungen prüft eine zweite Person: {prices}. Wer Einstellungen ändern darf, schaltet «Preisänderungen prüft eine zweite Person» dafür aus und danach wieder ein.",
+      "priceMove": "{item} {after} statt {before}",
       "action": "Zusammenführen"
     },
     "anonymise": {
@@ -196,16 +211,81 @@
       "inOpenPaymentBatch": "Dieser Kontakt steht noch in einem Entwurf eines Zahlungslaufs (Ausführungsdatum {dates}). Verwirf den Entwurf unter Kreditorenzahlungen oder erstelle und bezahle ihn, und anonymisiere den Kontakt dann erneut. Es wurde nichts geändert."
     },
     "import": {
-      "paste": "CSV-Inhalt einfügen",
-      "hint": "Erste Zeile sind die Spaltennamen: name, rolle, art, email, mwst, strasse, hausnummer, plz, ort, land, währung, zahlungsfrist, sprache.",
-      "parsed": "{n} Zeilen erkannt",
-      "action": "Importieren",
-      "emptyHint": "Füge zuerst CSV-Inhalt mit einer Kopfzeile ein.",
-      "created": "{n} Kontakte angelegt.",
-      "duplicates": "{n} mögliche Duplikate gefunden",
-      "duplicatesHint": "Diese Zeilen wurden nicht angelegt. Prüfe sie und führe sie bei Bedarf zusammen.",
-      "duplicateRow": "Zeile {row}",
-      "noDuplicates": "Keine Duplikate gefunden."
+      "title": "Kontakte importieren",
+      "pasted": "Eingefügter Text",
+      "otherFile": "Andere Datei",
+      "drop": "Kontakte: Datei hierher ziehen",
+      "template": "Vorlage",
+      "templateSaved": "Vorlage gespeichert: {name}",
+      "reading": "{name} wird gelesen",
+      "cancelled": "Abgebrochen, nichts gelesen",
+      "copyMessage": "Meldung kopieren",
+      "refused": {
+        "terms": "Zeile {row}, Zahlungsfrist: «{value}» ist keine Zahl von 0 bis 365. Es kam kein Kontakt herein.",
+        "currency": "Zeile {row}, Währung: «{value}» kennt TILL nicht. Es kam kein Kontakt herein.",
+        "row": "Zeile {row} lässt sich nicht lesen. Es kam kein Kontakt herein.",
+        "noRows": "Die Datei hat keine Zeile mit einem Kontakt. Es kam kein Kontakt herein."
+      },
+      "asks": "Bekannt?",
+      "fileRows": "Zeilen der Datei",
+      "all": "Alle {n}",
+      "allSkip": "Alle nicht anlegen",
+      "allAnyway": "Alle trotzdem anlegen",
+      "allOpen": "Alle {n} wieder offen",
+      "skip": "Nicht anlegen",
+      "anywayAct": "Trotzdem anlegen",
+      "change": "Antwort ändern",
+      "lineWhy": "Zeile {row}, {why} wie",
+      "fileRow": "Zeile {row}",
+      "inFile": "steht auch in der Datei",
+      "empty": "leer",
+      "uid": "UID",
+      "stand": "Stand",
+      "archivedWord": "archiviert",
+      "lastInvoice": "letzte Rechnung {day}",
+      "showAll": "{shown} von {n}, alle zeigen",
+      "showMore": "{shown} von {n}, mehr zeigen",
+      "why": {
+        "email": "gleiche E-Mail",
+        "uid": "gleiche UID",
+        "name_zip": "gleicher Name, gleiche PLZ"
+      },
+      "said": {
+        "skip": "nicht anlegen",
+        "import": "anlegen",
+        "restore": "wiederherstellen"
+      },
+      "col": {
+        "line": "Zeile",
+        "then": "Beim Import"
+      },
+      "then": {
+        "new": "neu",
+        "open": "bekannt?",
+        "skip": "nicht anlegen",
+        "import": "anlegen",
+        "restore": "wiederherstellen",
+        "similar": "neu, ähnlich wie {who}"
+      },
+      "create": "{n} anlegen",
+      "take": "{n} übernehmen",
+      "foot": {
+        "make": "{n} anlegen",
+        "back": "{n} wiederherstellen",
+        "skip": "{n} nicht anlegen"
+      },
+      "openLeft": "{n} offen, ohne Antwort nicht angelegt",
+      "nothing": "Keine Zeile zum Anlegen",
+      "noRight": "Dein Zugriff erlaubt kein Importieren. Eine Person mit Adminrechten kann ihn geben",
+      "done": {
+        "created": "{n} angelegt",
+        "restored": "{n} wiederhergestellt",
+        "left": "{n} nicht angelegt"
+      },
+      "lines": "{n} Zeilen",
+      "sort": "Sortieren",
+      "sortedUp": "{column}, aufsteigend",
+      "sortedDown": "{column}, absteigend"
     }
   },
   "portal": {
@@ -244,7 +324,7 @@
     "empty": "Noch keine Portal-Freigaben.",
     "empty_scopes": "Nichts zum Freigeben vorhanden.",
     "error": {
-      "invalid_scope": "Die Freigabe muss sich auf Datensätze dieses Kontakts beziehen.",
+      "invalid_scope": "Die Freigabe darf nur Belege und Projekte dieses Kontakts umfassen.",
       "grant_denied": "Dieser Link ist nicht mehr gültig."
     },
     "not_hosted": "Lokal erstellt. Hosting nicht konfiguriert.",
@@ -295,12 +375,37 @@
       "grant_invalid": "Dieser Zugangslink ist nicht mehr gültig."
     }
   },
+  "errors": {
+    "contact_template_not_found": "Diese Vorlage gibt es nicht mehr.",
+    "contact_template_name_taken": "Eine Vorlage mit diesem Namen gibt es schon.",
+    "contact_template_limit": "Mehr als 100 Vorlagen sind nicht möglich.",
+    "contact_template_is_default": "Diese Vorlage gilt für jeden neuen Kunden. Schalte das zuerst aus, dann kannst du sie löschen."
+  },
   "help": {
     "Contacts": {
       "title": "Kontakte",
       "body": "Alle Kunden und Lieferanten dieses Arbeitsbereichs: Firmen und Personen, mit Rollen, Segmenten und einer Detailansicht mit Stammdaten, Verlauf und Finanzen.\n\nDuplikate führst du über Zusammenführen zusammen. Grössere Bestände holst du über den Import mit Duplikatprüfung herein.\n\nGelöscht wird nie: Ein Kontakt, auf den Belege verweisen, wird archiviert, damit jeder ausgestellte Beleg seinen Empfänger behält.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "attention": {
+    "queue": {
+      "creditLimitRequests": "Kreditlimiten"
+    },
+    "queueLabel": {
+      "credit_limit_requests": "Kreditlimiten"
+    },
+    "item": {
+      "creditLimitRequest": {
+        "title": "Höhere Kreditlimite für {name}",
+        "titleNone": "{name} soll ohne Kreditlimite bestellen"
+      }
+    },
+    "option": {
+      "creditLimitAccept": "Freigeben",
+      "creditLimitReject": "Ablehnen",
+      "creditLimitOpen": "Öffnen"
     }
   }
 }

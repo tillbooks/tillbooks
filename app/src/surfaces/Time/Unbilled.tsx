@@ -30,6 +30,7 @@ import { usePref } from '../../lib/prefs';
 import { formatMinutes } from './model';
 import './Unbilled.css';
 import { bookDayOf } from '../../lib/bookDay';
+import { documentHref } from '../../lib/addresses';
 
 const newKey = () => crypto.randomUUID();
 
@@ -41,6 +42,8 @@ interface PreviewEntry {
   billedMinutes?: number;
   notes: string | null;
   valueRappen: number;
+  /** Travel written on the entry (US-B01.29): an invoice from hours has no line for it. */
+  travel?: { minutes: number; km: number; costMinor: number };
 }
 interface PreviewPhase {
   phaseId: string | null;
@@ -94,8 +97,11 @@ function totalsOf(raw: { totals?: unknown; totalRappen?: unknown }, fallbackCurr
   if (typeof raw.totalRappen === 'number') return [{ currency: fallbackCurrency, totalRappen: raw.totalRappen }];
   return null;
 }
-function parseGroups(body: unknown): { groups: PreviewContact[]; totals: CurrencyTotal[]; drafts: DraftHolding[]; credited: CreditHolding[] } | null {
-  const raw = body as { groups?: unknown; totals?: unknown; totalRappen?: unknown; drafts?: unknown; credited?: unknown };
+/** Two entries of one person at the same time (US-B01.19), as `billing_unbilled_preview` answers them. */
+type OverlapPair = { entryIds: string[]; minutes: number; from: string; billedEntryId?: string };
+
+function parseGroups(body: unknown): { groups: PreviewContact[]; totals: CurrencyTotal[]; drafts: DraftHolding[]; credited: CreditHolding[]; overlaps: OverlapPair[] } | null {
+  const raw = body as { groups?: unknown; totals?: unknown; totalRappen?: unknown; drafts?: unknown; credited?: unknown; overlaps?: unknown };
   if (!Array.isArray(raw?.groups)) return null;
   const groups = raw.groups as PreviewContact[];
   const totals = totalsOf(raw, groups[0]?.currency ?? 'CHF');
@@ -105,6 +111,7 @@ function parseGroups(body: unknown): { groups: PreviewContact[]; totals: Currenc
     totals,
     drafts: Array.isArray(raw.drafts) ? (raw.drafts as DraftHolding[]) : [],
     credited: Array.isArray(raw.credited) ? (raw.credited as CreditHolding[]) : [],
+    overlaps: Array.isArray(raw.overlaps) ? (raw.overlaps as OverlapPair[]) : [],
   };
 }
 function parseWip(body: unknown): { rows: WipRow[]; totals: CurrencyTotal[] } | null {
@@ -154,6 +161,7 @@ export function Unbilled({ embedded = false, onSummary }: { embedded?: boolean; 
   const [totals, setTotals] = useState<CurrencyTotal[]>([]);
   const [drafts, setDrafts] = useState<DraftHolding[]>([]);
   const [credited, setCredited] = useState<CreditHolding[]>([]);
+  const [overlaps, setOverlaps] = useState<OverlapPair[]>([]);
   const [wip, setWip] = useState<WipRow[]>([]);
   // D239 pj-bill-period: the period the pile shows and bills (Swiss days); empty means everything open.
   const [fromDate, setFromDate] = useState<string | null>(null);
@@ -237,6 +245,7 @@ export function Unbilled({ embedded = false, onSummary }: { embedded?: boolean; 
     setTotals(parsed.totals);
     setDrafts(parsed.drafts);
     setCredited(parsed.credited);
+    setOverlaps(parsed.overlaps);
     const contactByEntry = new Map<string, string | null>();
     for (const c of parsed.groups) {
       for (const p of c.projects) {
@@ -346,6 +355,45 @@ export function Unbilled({ embedded = false, onSummary }: { embedded?: boolean; 
     return sum;
   }, [groups, selected]);
 
+  // What the draft will not carry, said before it is made: afterwards these hours are on no open list.
+  const travelLeft = useMemo(() => {
+    const of = groups
+      .flatMap((c) => c.projects.flatMap((p) => p.phases.flatMap((ph) => ph.entries.map((e) => ({ id: e.id, travel: e.travel, currency: p.currency ?? c.currency ?? '' })))))
+      .filter((e) => selected.has(e.id) && e.travel !== undefined);
+    if (of.length === 0) return null;
+    const sum = (k: 'minutes' | 'km' | 'costMinor', list = of) => list.reduce((n, e) => n + (e.travel?.[k] ?? 0), 0);
+    const [minutes, km] = [sum('minutes'), sum('km')];
+    // One figure per currency of the projects, never a sum across them.
+    const costs = [...new Set(of.map((e) => e.currency))].map((c) => sum('costMinor', of.filter((e) => e.currency === c))).filter((x) => x > 0);
+    return [
+      ...(minutes > 0 ? [`${formatMinutes(minutes)} h`] : []),
+      ...(km > 0 ? [`${km} km`] : []),
+      // The entry names no currency for it, so none is claimed here.
+      ...costs.map((cost) => t('billing.travelCost', { amount: formatMoney(cost, '').trim() })),
+    ].join(', ');
+  }, [groups, selected, t]);
+
+  // Minutes of one person that would be billed twice: per chosen entry, the part that a billed entry or an earlier chosen
+  // one already holds (a pair names the earlier entry first), each minute once.
+  const twice = useMemo(() => {
+    const held = new Map<string, { from: number; to: number }[]>();
+    for (const o of overlaps) {
+      if (!o.entryIds.every((id) => selected.has(id) || id === o.billedEntryId)) continue;
+      const entry = (o.entryIds[1] === o.billedEntryId ? o.entryIds[0] : o.entryIds[1]) as string;
+      const from = Date.parse(o.from);
+      held.set(entry, [...(held.get(entry) ?? []), { from, to: from + o.minutes * 60000 }]);
+    }
+    let sum = 0;
+    for (const spans of held.values()) {
+      let end = -Infinity;
+      for (const s of spans.sort((a, b) => a.from - b.from)) {
+        sum += Math.max(0, s.to - Math.max(s.from, end));
+        end = Math.max(end, s.to);
+      }
+    }
+    return Math.round(sum / 60000);
+  }, [overlaps, selected]);
+
   // The page header carries the pile's size and its totals per currency (pick A), not a total line of its own.
   useEffect(() => {
     if (onSummary === undefined) return;
@@ -372,12 +420,12 @@ export function Unbilled({ embedded = false, onSummary }: { embedded?: boolean; 
     }
     const invoiceId = (response.body as { invoiceId?: string }).invoiceId;
     setSelected(new Set());
-    if (typeof invoiceId === 'string') navigate(`/documents/${invoiceId}`);
+    if (typeof invoiceId === 'string') navigate(documentHref(invoiceId));
     else await load();
   }, [client, workspaceId, activeContact, selected, groupBy, navigate, load]);
 
   const errorMessage = (error: Err): string => {
-    const known = ['mixed_contacts', 'already_billed', 'currency_mismatch', 'invoice_not_draft', 'empty_selection', 'vat_code_missing', 'time_backed_lines', 'credit_time_stays_billed'];
+    const known = ['mixed_contacts', 'already_billed', 'currency_mismatch', 'invoice_not_draft', 'empty_selection', 'vat_code_missing', 'time_backed_lines', 'credit_time_stays_billed', 'ceiling_reached', 'ceiling_other_currency', 'ceiling_changed_meanwhile'];
     return refusalText(t, error, { own: 'billing.error', known, fallback: 'billing.error.transport' });
   };
 
@@ -642,12 +690,14 @@ export function Unbilled({ embedded = false, onSummary }: { embedded?: boolean; 
                 }}
               />
             ) : (
-              <EmptyState title={t('billing.empty.unbilled')} action={{ label: t('billing.empty.toTime'), to: '/time' }} />
+              <EmptyState title={t('billing.empty.unbilled')} {...(can(CAP.timeRead) ? { action: { label: t('billing.empty.toTime'), to: '/time' } } : {})} />
             )
           ) : (
             <>
               {phone ? phoneRows : table}
               {draftBar}
+              {travelLeft !== null && <Status kind="warn" label={t('billing.travelNotBilled', { travel: travelLeft })} />}
+              {twice > 0 && <Status kind="warn" label={t('billing.minutesTwice', { hours: formatMinutes(twice) })} />}
             </>
           ))}
 
@@ -659,7 +709,7 @@ export function Unbilled({ embedded = false, onSummary }: { embedded?: boolean; 
             releaseLabel={t('billing.drafts.release')}
             canRelease={canGenerate}
             busy={busy}
-            onOpen={(id) => navigate(`/documents/${id}`)}
+            onOpen={(id) => navigate(documentHref(id))}
             onRelease={(id) => void release(id)}
             onBack={() => setHeld('open')}
             backLabel={t('billing.held.open')}
@@ -674,7 +724,7 @@ export function Unbilled({ embedded = false, onSummary }: { embedded?: boolean; 
             releaseLabel={t('billing.credited.release')}
             canRelease={canGenerate}
             busy={busy}
-            onOpen={(id) => navigate(`/documents/${id}`)}
+            onOpen={(id) => navigate(documentHref(id))}
             onRelease={(id) => void releaseCredited(id)}
             onBack={() => setHeld('open')}
             backLabel={t('billing.held.open')}

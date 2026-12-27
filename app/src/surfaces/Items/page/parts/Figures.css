@@ -1,0 +1,109 @@
+/* Figures beside each other on a tab of the item page (parts/Figures.tsx). Only --t-* tokens. */
+.ip-tab {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-2);
+}
+.ip-figs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--t-space-2);
+  min-width: 0;
+  margin-left: -14px;
+}
+.ip-figs__item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+}
+button.ip-figs__item {
+  cursor: pointer;
+}
+button.ip-figs__item:is(:focus-visible, [aria-expanded='true']) {
+  background: var(--t-bg-soft);
+}
+@media (hover: hover) {
+  button.ip-figs__item:hover {
+    background: var(--t-bg-soft);
+  }
+}
+.ip-figs__label,
+.ip-figs__sub {
+  min-height: 16px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+}
+.ip-figs__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+}
+.ip-figs__item[aria-expanded='true'] .ip-figs__label svg {
+  transform: rotate(180deg);
+}
+.ip-figs__value {
+  font-size: var(--t-font-xl);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 32px;
+  white-space: nowrap;
+}
+.ip-figs__value[data-negative] {
+  color: var(--t-danger);
+}
+.ip-figs__unit {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-body);
+  font-weight: 400;
+  letter-spacing: 0;
+  /* A small unit beside a large figure must not make its line taller than the others. */
+  line-height: 1;
+}
+/* Narrow, the figures take two lines: every tinted one stands on the edge of the card below. */
+@container ipage-tab (max-width: 800px) {
+  .ip-figs {
+    margin-left: 0;
+  }
+}
+@container ipage-tab (max-width: 560px) {
+  .ip-figs {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    margin-left: 0;
+  }
+  .ip-figs__item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    min-height: 44px;
+    padding: 8px;
+    border-top: 1px solid var(--t-border);
+    border-radius: 0;
+  }
+  .ip-figs__item:first-child {
+    border-top: 0;
+  }
+  .ip-figs__label {
+    font-size: var(--t-font-body);
+  }
+  .ip-figs__value {
+    font-size: var(--t-font-lg);
+    line-height: 24px;
+    text-align: right;
+  }
+  .ip-figs__sub {
+    grid-column: 1 / -1;
+    min-height: 0;
+  }
+}

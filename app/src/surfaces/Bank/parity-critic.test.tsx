@@ -269,4 +269,29 @@ describe('N3 critic probes', () => {
     await waitFor(() => expect(books(calls)).toHaveLength(1));
     expect(books(calls)[0]?.input.target).toMatchObject({ kind: 'accounts', legs: [{ accountId: EXPENSE, amountMinor: 30_000 }] });
   });
+
+  // US-A14.25: more than the customer has with us stands on the line as the owner's bar, before Buchen, which stays free.
+  it('a refund beyond the credit shows the bar, and the answer says so', async () => {
+    const all = [line('bt_r')];
+    const over = {
+      code: 'refund_over_credit', customerId: 'c_1', currency: 'CHF', refundMinor: 50_000, creditMinor: 20_000, overMinor: 30_000, heldMinor: 50_000, missingMinor: 0,
+      figures: { billedMinor: 30_000, creditedMinor: 0, receivedMinor: 50_000, deductedMinor: 0, refundedMinor: 0, stillOpenMinor: 0 }, dueInvoices: [], laterInvoices: [], likely: [],
+    };
+    const { transport, calls } = recording(
+      canned(() => all, { compose_entry: ok(booking(true, { warnings: ['refund_over_credit'], refundOverCredit: [over] })), book_bank_line: ok({ state: 'booked', warnings: ['refund_over_credit'], refundOverCredit: [over] }) }),
+    );
+    renderBank(transport);
+    await open('bt_r');
+    await userEvent.click(within(within(area()).getByRole('radiogroup', { name: 'Buchungsart' })).getByRole('radio', { name: 'Kontakt' }));
+    await waitFor(() => expect(within(area()).getByRole('button', { name: /^Kontakt/ })).not.toBeDisabled());
+    expect(area().querySelector('.refund-over')).toBeNull();
+    await userEvent.click(within(area()).getByRole('button', { name: /^Kontakt/ }));
+    await userEvent.click(await screen.findByRole('option', { name: /Probe Kunde AG/ }));
+    await waitFor(() => expect(area().querySelectorAll('.refund-over')).toHaveLength(1));
+    expect(area().querySelector('.refund-over')).toHaveTextContent('300.00');
+    await waitFor(() => expect(buchen()).not.toHaveAttribute('aria-disabled'));
+    await userEvent.click(buchen());
+    await waitFor(() => expect(books(calls)).toHaveLength(1));
+    expect(await screen.findByText(/mehr, als der Kunde bei dir gut hatte/)).toBeInTheDocument();
+  });
 });

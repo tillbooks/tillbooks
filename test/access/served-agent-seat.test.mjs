@@ -263,6 +263,8 @@ test('a pre-F-08 file gains user.kind on open, and every existing identity reads
 
     // Make it a pre-F-08 file: drop the column the way a file written before this commit lacks it.
     const raw = new Database(file);
+    // A file that old predates the access gate too: its triggers (which name every user column) go first.
+    for (const { name } of raw.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'access_gate_%'").all()) raw.exec(`DROP TRIGGER "${name}"`);
     raw.exec('ALTER TABLE user DROP COLUMN kind');
     assert.ok(!raw.prepare('PRAGMA table_info(user)').all().some((c) => c.name === 'kind'));
     raw.close();

@@ -20,21 +20,19 @@
  * ENGINE's `contentType`, so the file the browser writes is the file the verb described.
  *
  * A SUCCESSFUL EXPORT GETS NO CONFIRMATION. The file arriving is the feedback, per DESIGN.md, and
- * `ExportAction` set the precedent. The ONE exception is the tax cross-check, and it is not a
- * confirmation: eCH-0217 carries no per-rate tax figure, so the ESTV recomputes from the declared
- * turnovers, and where the books rounded differently the gap is REAL and lands at the authority. It
- * is shown only when it is non-zero, because a nil difference is the thing that needs no telling.
- *
- * A FAILED EXPORT RENDERS ON THE PAGE WITH A NEXT STEP, and is never a toast. Twelve refusal codes
- * group into four remedies plus a plain failure: `exportRefusalOf` in `model.ts` owns that mapping
- * and documents why each code sits where it does.
+ * `ExportAction` set the precedent. The tax cross-check is not a confirmation: eCH-0217 carries no
+ * per-rate tax figure, so the ESTV recomputes from the declared turnovers, and where the books rounded
+ * differently the gap is REAL and lands at the authority. It is the «Rundung» chip of the head card
+ * (D272), never a box of its own.
  */
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { Link } from 'react-router-dom';
 
 import { isErr } from '../../lib/client';
 import { useClient } from '../../lib/client-context';
-import { useT, formatMoney } from '../../i18n';
+import { useT } from '../../i18n';
+import { IconButton } from '../../components/IconButton';
+import { VOCABULARY } from '../../components/icons';
 import { ExternalGlyph } from './glyphs';
 import { exportRefusalOf, parseEch0217, type ExportRefusal, type TaxCrossCheck } from './model';
 
@@ -54,21 +52,25 @@ export interface VatExportState {
   working: boolean;
   /**
    * The verb answered with a file for the period on screen, in this session (D152: the journey line
-   * moves on to step 4 and "Als eingereicht markieren" joins the header). Keyed on the workspace AND
-   * the period, so switching either never carries one export over to another, and cleared when a new
-   * run starts. It is never the strip's
+   * moves on to step 4 and "Als eingereicht markieren" joins the header). Held per period, so another
+   * period never takes it over, and cleared when a new run starts. It is never the strip's
    * "exportiert am": that tick stays on the engine's recorded evidence.
    */
   exported: boolean;
   refusal: ExportRefusal | null;
   crossCheck: TaxCrossCheck | null;
   run: () => Promise<void>;
+  /** The figures changed since: the file handed over is no longer the return on screen. */
+  forget: () => void;
 }
 
 export interface UseVatExportInput {
   workspaceId: string;
   periodStart: string;
   periodEnd: string;
+  /** The export of THIS period, held outside its page (`VatReturn`): an answer that comes after the person went on still counts. */
+  held: ExportRun;
+  onHeld: (change: (current: ExportRun) => ExportRun) => void;
   /**
    * G22 (D127): called after the verb SUCCEEDED and the file was handed to the browser. The checklist
    * completes its export item through `checklist_item_complete`, which re-runs the export in the
@@ -84,37 +86,32 @@ export interface UseVatExportInput {
  * picker, while the outcome needs the body's full measure to be readable: a refusal naming an ESTV
  * Ziffer and a next step does not belong squeezed under a right-aligned toolbar.
  */
-/**
- * What one export run left behind, stamped with the workspace and period it was run FOR.
- *
- * Every field is read back only while that stamp matches what the screen shows (critic F1 of the D152
- * pass): a file exported for Q2 in one workspace must not move another workspace, or another period,
- * to step 4, and a refusal or a cross-check about one period's file must not sit above another
- * period's figures. Before the stamp, the refusal and the cross-check already survived a switch.
- */
+/** What one export run left behind. */
 interface ExportOutcome {
-  key: string;
   exported: boolean;
   refusal: ExportRefusal | null;
   crossCheck: TaxCrossCheck | null;
 }
 
-export function useVatExport({ workspaceId, periodStart, periodEnd, onExported }: UseVatExportInput): VatExportState {
+/** The export of one period: whether a run is on its way, and what the last one left behind. */
+export interface ExportRun {
+  working: boolean;
+  /** A figure changed while the run was on its way: whether its file holds the figure is unknown, so it does not count as exported. */
+  overtaken: boolean;
+  outcome: ExportOutcome | null;
+}
+
+export const NO_EXPORT: ExportRun = { working: false, overtaken: false, outcome: null };
+
+export function useVatExport({ workspaceId, periodStart, periodEnd, held, onHeld, onExported }: UseVatExportInput): VatExportState {
   const client = useClient();
-  const key = `${workspaceId}/${periodStart}/${periodEnd}`;
-  const [workingFor, setWorkingFor] = useState<string | null>(null);
-  const [outcome, setOutcome] = useState<ExportOutcome | null>(null);
 
   const run = useCallback(async () => {
-    const runKey = `${workspaceId}/${periodStart}/${periodEnd}`;
-    setWorkingFor(runKey);
     // A new run forgets the last one first: a re-export that fails must not leave the journey on
     // step 4 beside its own refusal (critic F2).
-    setOutcome(null);
-    const settle = (next: Omit<ExportOutcome, 'key'>) => {
-      setOutcome({ key: runKey, ...next });
-      setWorkingFor((current) => (current === runKey ? null : current));
-    };
+    onHeld(() => ({ working: true, overtaken: false, outcome: null }));
+    const settle = (next: ExportOutcome) =>
+      onHeld((current) => ({ working: false, overtaken: false, outcome: current.overtaken && next.exported ? null : next }));
     const { body, status } = await client.call('vat_export_ech0217', {
       workspaceId,
       periodStart,
@@ -136,23 +133,30 @@ export function useVatExport({ workspaceId, periodStart, periodEnd, onExported }
     settle({ exported: true, refusal: null, crossCheck: artifact.crossCheck });
     // G22: only AFTER the verb succeeded and the file was handed over. The checklist re-verifies.
     if (onExported !== undefined) await onExported();
-  }, [client, workspaceId, periodStart, periodEnd, onExported]);
+  }, [client, workspaceId, periodStart, periodEnd, onHeld, onExported]);
 
-  const mine = outcome !== null && outcome.key === key ? outcome : null;
+  const forget = useCallback(() => onHeld((current) => ({ ...current, overtaken: current.working, outcome: null })), [onHeld]);
+
   return {
-    working: workingFor === key,
-    exported: workspaceId !== '' && periodStart !== '' && mine !== null && mine.exported,
-    refusal: mine?.refusal ?? null,
-    crossCheck: mine?.crossCheck ?? null,
+    working: held.working,
+    exported: held.outcome?.exported === true,
+    refusal: held.outcome?.refusal ?? null,
+    crossCheck: held.outcome?.crossCheck ?? null,
     run,
+    forget,
   };
 }
 
-/** The one solid `.btn--primary` on this surface (W3). */
-export function VatExportButton({ working, onRun }: { working: boolean; onRun: () => void }) {
+/**
+ * The export: in words while it is the next act, in the filled ink (S17: the accent stays with what posts), and one icon
+ * once the file was made (`again`). A filed period keeps it: the lock does not stop you fetching the file again.
+ */
+export function VatExportButton({ working, again = false, small = false, onRun }: { working: boolean; again?: boolean; small?: boolean; onRun: () => void }) {
   const t = useT();
+  if (small) return <IconButton icon="download" name={t(again ? 'vat.return.export.again' : 'vat.return.export.action')} context="" disabled={working} onClick={onRun} />;
   return (
-    <button type="button" className="btn btn--primary btn--sm" disabled={working} onClick={onRun}>
+    <button type="button" className="btn vr-act vr-act--ink" disabled={working} onClick={onRun}>
+      <VOCABULARY.download.glyph size={16} />
       {working ? t('vat.return.export.working') : t('vat.return.export.action')}
     </button>
   );
@@ -160,8 +164,6 @@ export function VatExportButton({ working, onRun }: { working: boolean; onRun: (
 
 export interface VatExportOutcomeProps {
   refusal: ExportRefusal | null;
-  crossCheck: TaxCrossCheck | null;
-  currency: string;
   /** Re-read the return, so `RefusalPanel` says the compute refusal once and authoritatively. */
   onReload: () => void;
   /** Open the drill-down on a Ziffer the refusal named. */
@@ -169,35 +171,13 @@ export interface VatExportOutcomeProps {
   onRetry: () => void;
 }
 
-export function VatExportOutcome({
-  refusal,
-  crossCheck,
-  currency,
-  onReload,
-  onInvestigate,
-  onRetry,
-}: VatExportOutcomeProps) {
-  const t = useT();
-
-  if (refusal !== null) return <ExportRefusalPanel refusal={refusal} onReload={onReload} onInvestigate={onInvestigate} onRetry={onRetry} />;
-
-  // Silent on a nil difference: the file arriving is the feedback, and a "0.00 abweichend" line
-  // would train the reader to skip the one place this note ever matters.
-  if (crossCheck === null || crossCheck.differenceMinor === 0) return null;
-
-  return (
-    <div className="state-panel panel vr-export-check" role="note">
-      <h2 className="state-title">{t('vat.return.export.crossCheckTitle')}</h2>
-      <p className="state-body">
-        {t('vat.return.export.crossCheck', {
-          recomputed: formatMoney(crossCheck.recomputedTaxMinor, currency),
-          booked: formatMoney(crossCheck.engineTaxMinor, currency),
-          difference: formatMoney(crossCheck.differenceMinor, currency),
-        })}
-      </p>
-      <p className="state-body">{t('vat.return.export.crossCheckCause')}</p>
-    </div>
-  );
+/**
+ * Only a refusal lands in the body. The tax cross-check of a successful export is the «Rundung» chip
+ * (D272), which opens its figures and their explanation in the side panel.
+ */
+export function VatExportOutcome({ refusal, onReload, onInvestigate, onRetry }: VatExportOutcomeProps) {
+  if (refusal === null) return null;
+  return <ExportRefusalPanel refusal={refusal} onReload={onReload} onInvestigate={onInvestigate} onRetry={onRetry} />;
 }
 
 function ExportRefusalPanel({
@@ -217,6 +197,8 @@ function ExportRefusalPanel({
   const body =
     refusal.band === 'uid'
       ? t('vat.return.export.uid')
+      : refusal.band === 'box280'
+        ? t('vat.return.export.box280')
       : refusal.band === 'rateSplit'
         ? t('vat.return.export.rateSplit', { ziffern: zifferList })
         : refusal.band === 'recompute'

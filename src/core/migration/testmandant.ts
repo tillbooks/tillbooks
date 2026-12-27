@@ -36,20 +36,24 @@
  * row types are type-only imports and erase at compile time.
  */
 
+import { isAccessTrigger, withBothGates } from '../access/accessGate.js';
 import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { err, ok } from '../result.js';
-import { isGovernedSeat, capabilityPort } from '../access/capability.js';
+import { bindingActive, capabilityPort, isGovernedSeat, isProvisioned, memberFor } from '../access/capability.js';
+import { applyAccessChange } from '../access/accessWrite.js';
 import { makeContext } from '../context.js';
 import { createWorkspace, type SetupDeps } from '../setup/workspace.js';
 import { appendAuditLog } from '../ledger/auditLog.js';
 import { allowAllCapabilities } from '../ports.js';
 import { tillTables } from '../store/schemaShape.js';
 import { listVatPeriods, markVatPeriodFiled } from '../vat/index.js';
+import { vatReductionsLineOf } from '../vat/reductionsLine.js';
 import { runCheck } from './check.js';
 import type { PlanRow, StepRow } from './plan.js';
 import { isCutoverPending, cutoverInFuture } from './stichtag.js';
 import { unlinkPlanTestmandant } from './trialReset.js';
+import { shadowDeleteGone } from '../payroll/inhouse/shadowStore.js';
 
 // --- §H-ENUM: the workspace-kind enum, single-sourced here (no CHECK in schema.ts, the §D0 convention) ---
 
@@ -122,19 +126,14 @@ export function testmandantWorkspaceId(plan: { testmandant_workspace_id?: string
   return plan.testmandant_workspace_id ?? null;
 }
 
-/** Is `actor` a member of `workspaceId`? Mirrors `listWorkspaces`: an unprovisioned workspace is everyone's. */
-function isMemberOf(ctx: WorkspaceContext, workspaceId: string): boolean {
-  const provisioned = ctx.store.db
-    .prepare('SELECT 1 FROM workspace_member WHERE workspace_id = ? LIMIT 1')
-    .get(workspaceId) as unknown;
-  if (provisioned === undefined) return true;
-  const seat = ctx.store.db
-    .prepare(
-      `SELECT 1 FROM workspace_member m JOIN user u ON u.id = m.user_id
-        WHERE m.workspace_id = ? AND u.actor_id = ? AND m.accepted_at IS NOT NULL LIMIT 1`,
-    )
-    .get(workspaceId, ctx.actor) as unknown;
-  return seat !== undefined;
+/**
+ * Does the caller hold an ACTIVE membership of `workspaceId` (accepted, not paused, not past her last day)? The one
+ * resolver (`memberFor` + `bindingActive`), never a second reading of the table. An unprovisioned workspace is the
+ * file holder's: a local caller passes, a served one holds nothing (M01 F1).
+ */
+function holdsActiveSeat(ctx: WorkspaceContext, workspaceId: string): boolean {
+  if (!isProvisioned(ctx.store, workspaceId)) return ctx.identitySource === undefined || ctx.identitySource === 'local_client';
+  return bindingActive(memberFor(ctx.store, workspaceId, ctx.actor));
 }
 
 // --- createTestmandant (US-G12.1) ----------------------------------------------------------------
@@ -164,6 +163,11 @@ export function createTestmandant(
   if (plan.testmandant_workspace_id !== null) {
     return ok({ workspaceId: plan.testmandant_workspace_id, created: false });
   }
+
+  // Clause 5 (Verwaltung rebuild): a Testmandant is a copy of this book's standing; it needs an active human owner
+  // of the source book (with `access.self_binding` on), judged before anything is minted.
+  const copy = applyAccessChange(ctx, { kind: 'workspace.copy_from', source: ctx.workspaceId, via: 'testmandant' });
+  if (!copy.ok) return copy;
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey as string, 'migration_create_testmandant', () => {
     // The source workspace names the trial so the operator recognises whose books it stands in for.
@@ -241,7 +245,7 @@ export function diffTestmandantToLive(ctx: WorkspaceContext, input: { planId: un
   if (live === undefined) return ok({ live: null });
 
   // The two-workspace membership fence: this read touches TWO tenants and demands membership of EACH.
-  if (!isMemberOf(ctx, testmandant.id) || !isMemberOf(ctx, live.id)) {
+  if (!holdsActiveSeat(ctx, testmandant.id) || !holdsActiveSeat(ctx, live.id)) {
     return err('forbidden', { reason: 'diff_requires_both_memberships' });
   }
 
@@ -410,11 +414,11 @@ export function goProductive(
     // and the whole freeze replays under go_productive's key. The opening entry, dated AT the
     // Stichtag, sits in a period the freeze does NOT touch: only months STRICTLY before the Stichtag's
     // month seal, so the Stichtag period stays unsealed (US-G09.6 boundary).
-    const frozenPeriods = freezeFiledVatPeriods(ctx, testmandant.id, plan.cutover_date);
+    const { frozen: frozenPeriods, open } = freezeFiledVatPeriods(ctx, testmandant.id, plan.cutover_date);
 
     // OP8: `promotedWorkspaceId` resolves the `migration.went_productive` occurrence (null on the
     // staged and already-live paths, so exactly the moment that happened emits one).
-    return ok({ workspaceId: testmandant.id, promotedAt: now, promotedWorkspaceId: testmandant.id, frozenPeriods });
+    return ok({ workspaceId: testmandant.id, promotedAt: now, promotedWorkspaceId: testmandant.id, frozenPeriods, ...(open.length === 0 ? {} : { periodsLeftOpen: open }) });
   });
 }
 
@@ -431,10 +435,13 @@ export function goProductive(
  * migration's own record of how far back the books reach). Enumeration goes through A07's own period
  * model (`listVatPeriods`), which reads the method that governed each year; a year with no VAT method
  * configured yields no periods and is skipped. Returns the labels of the periods newly frozen (an
- * already-filed period is a no-op and is not listed). A malformed or absent Stichtag freezes nothing.
+ * already-filed period is a no-op and is not listed), and beside them each one that could not be sealed, with its reason: a
+ * promotion runs once, so a period left open is said (`periodsLeftOpen`), never only missing from a list. A malformed or absent Stichtag freezes nothing.
  */
-function freezeFiledVatPeriods(ctx: WorkspaceContext, liveWorkspaceId: string, stichtag: string | null): string[] {
-  if (typeof stichtag !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(stichtag)) return [];
+function freezeFiledVatPeriods(ctx: WorkspaceContext, liveWorkspaceId: string, stichtag: string | null): { frozen: string[]; open: { period: string; reason: string }[] } {
+  const frozen: string[] = [];
+  const open: { period: string; reason: string }[] = [];
+  if (typeof stichtag !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(stichtag)) return { frozen, open };
   const stichtagMonth = stichtag.slice(0, 7); // 'YYYY-MM'
   const stichtagYear = Number(stichtag.slice(0, 4));
   // A system-capable context scoped to the workspace that just became real books: the freeze is a
@@ -451,7 +458,9 @@ function freezeFiledVatPeriods(ctx: WorkspaceContext, liveWorkspaceId: string, s
     stichtagYear - 1,
     earliestArchived !== null ? Number(earliestArchived.slice(0, 4)) : stichtagYear,
   );
-  const frozen: string[] = [];
+  // The old system sent these returns, so an export of the Testmandant says nothing about them: the setting says how it showed
+  // its reductions (A07 §15). Left out, a recorded export of the other way would refuse the seal.
+  const reductionsLine = vatReductionsLineOf(liveCtx);
   for (let year = floorYear; year <= stichtagYear; year += 1) {
     const listed = listVatPeriods(liveCtx, { year: String(year) });
     if (!listed.ok) continue; // needs_vat_config: no VAT method that year, nothing to freeze.
@@ -463,12 +472,13 @@ function freezeFiledVatPeriods(ctx: WorkspaceContext, liveWorkspaceId: string, s
       // K1: the key is derivable from the workspace and the period label, so the seal runs in this
       // composite's own idempotency scope, never the public `lock_period` one a caller could pre-claim.
       const r = ctx.store.innerWrite('go_productive', () =>
-        markVatPeriodFiled(liveCtx, { period: p.label, idempotencyKey: `migfreeze:${liveWorkspaceId}:${p.label}` }),
+        markVatPeriodFiled(liveCtx, { period: p.label, reductionsLine, idempotencyKey: `migfreeze:${liveWorkspaceId}:${p.label}` }, 'cutover'),
       );
       if (r.ok) frozen.push(p.label);
+      else open.push({ period: p.label, reason: r.error });
     }
   }
-  return frozen;
+  return { frozen, open };
 }
 
 /** A demo-seeded row in a workspace, or null: `is_demo` set, or any posting stamped `source='demo_seed'`. */
@@ -569,7 +579,7 @@ export type TestmandantDeletionVia = 'discard' | 'abandon';
  * workspace's id: a foreign workspace id in a row of the source makes every later backup of the
  * source refuse to restore as a foreign reference. Returns the deleted workspace's id.
  */
-export function deleteOwnedTestmandant(ctx: WorkspaceContext, plan: PlanRow, via: TestmandantDeletionVia): string {
+export function deleteOwnedTestmandant(ctx: WorkspaceContext, plan: PlanRow, via: TestmandantDeletionVia): ShadowOfDeleted {
   const sandboxId = plan.testmandant_workspace_id;
   if (sandboxId === null || owningPlan(ctx, plan) !== 'owner') {
     throw new Error(`deleteOwnedTestmandant: plan ${plan.id} does not own a Testmandant`);
@@ -577,7 +587,7 @@ export function deleteOwnedTestmandant(ctx: WorkspaceContext, plan: PlanRow, via
   if (loadWorkspace(ctx, sandboxId)?.kind !== 'sandbox') {
     throw new Error(`deleteOwnedTestmandant: the Testmandant of plan ${plan.id} is not a sandbox`);
   }
-  hardDeleteWorkspace(ctx, sandboxId);
+  const shadowOf = hardDeleteWorkspace(ctx, sandboxId);
   ctx.store.db
     .prepare('UPDATE migration_plan SET testmandant_workspace_id = NULL WHERE id = ? AND workspace_id = ?')
     .run(plan.id, ctx.workspaceId);
@@ -585,7 +595,7 @@ export function deleteOwnedTestmandant(ctx: WorkspaceContext, plan: PlanRow, via
     { store: ctx.store, workspaceId: ctx.workspaceId, ids: ctx.ids },
     { entityKind: 'migration_plan', entityId: plan.id, action: `testmandant_deleted_by_${via}`, actor: ctx.actor, at: ctx.clock.now() },
   );
-  return sandboxId;
+  return shadowOf;
 }
 
 // --- discardTestmandant (US-G12.4) ---------------------------------------------------------------
@@ -622,7 +632,7 @@ export function discardTestmandant(
   // byte-identical stored result: after a discard the plan's link is null, and without this replay a
   // retry of a done discard would reject with not_a_testmandant (the store's recallIdempotent contract).
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey as string, 'discard_testmandant');
-  if (replayed !== undefined) return replayed;
+  if (replayed !== undefined) return sayingShadowLeft(ctx.store, ctx.actor, replayed);
 
   if (plan.testmandant_workspace_id === null) return err('not_a_testmandant', { planId: plan.id });
   const linkedId = plan.testmandant_workspace_id;
@@ -665,8 +675,8 @@ export function discardTestmandant(
     if (!cap.ok) return cap;
   }
 
-  return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey as string, 'discard_testmandant', () => {
-    const targetId = deleteOwnedTestmandant(ctx, plan, 'discard');
+  const answer = ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey as string, 'discard_testmandant', () => {
+    const shadowOf = deleteOwnedTestmandant(ctx, plan, 'discard');
     // A plan that left the journey (abandoned, closed) keeps its status and its steps as they stood.
     if (!TERMINAL_PLAN_STATES.has(plan.status)) {
       // Reset the plan: back to `planned`, every non-terminal step to `mapped`, approvals voided, so
@@ -684,8 +694,9 @@ export function discardTestmandant(
       }
     }
     // OP8: `discardedWorkspaceId` resolves the `migration.testmandant_discarded` occurrence.
-    return ok({ ok: true, discardedWorkspaceId: targetId, planId: plan.id });
+    return ok({ ok: true, discardedWorkspaceId: shadowOf.workspaceId, planId: plan.id, shadowOf });
   });
+  return sayingShadowLeft(ctx.store, ctx.actor, answer);
 }
 
 // --- discardOrphanTestmandant (US-G12.4, the orphan exit) ------------------------------------------
@@ -718,7 +729,7 @@ export function discardOrphanTestmandant(deps: SetupDeps, input: DiscardOrphanTe
   const workspaceId = input.workspaceId as string;
   const memoKey = `${workspaceId}:${input.idempotencyKey as string}`;
   const replayed = deps.store.recallIdempotent<Result>('_system', memoKey, 'discard_orphan_testmandant');
-  if (replayed !== undefined) return replayed;
+  if (replayed !== undefined) return sayingShadowLeft(deps.store, deps.actor ?? 'system', replayed);
 
   const ctx = makeContext(deps.store, { workspaceId, actor: deps.actor ?? 'system', clock: deps.clock, ids: deps.ids });
   const self = loadWorkspace(ctx, workspaceId);
@@ -730,10 +741,10 @@ export function discardOrphanTestmandant(deps: SetupDeps, input: DiscardOrphanTe
   if (self.kind !== 'sandbox') return err('not_a_testmandant', { workspaceId, kind: self.kind });
   if (plansLinking(ctx, workspaceId).length > 0) return err('testmandant_linked', { workspaceId });
   if (input.confirmed !== true) return err('needs_confirmation', { workspaceId });
-  return deps.store.rememberIdempotent('_system', memoKey, 'discard_orphan_testmandant', () => {
-    hardDeleteWorkspace(ctx, workspaceId);
-    return ok({ ok: true, discardedWorkspaceId: workspaceId });
+  const answer = deps.store.rememberIdempotent('_system', memoKey, 'discard_orphan_testmandant', () => {
+    return ok({ ok: true, discardedWorkspaceId: workspaceId, shadowOf: hardDeleteWorkspace(ctx, workspaceId) });
   });
+  return sayingShadowLeft(deps.store, deps.actor ?? 'system', answer);
 }
 
 /**
@@ -763,16 +774,59 @@ export function discardOrphanTestmandant(deps: SetupDeps, input: DiscardOrphanTe
  * healed by `CREATE TRIGGER IF NOT EXISTS` in SCHEMA_SQL on the next open (`store/migrations.ts`
  * note 4).
  */
-export function hardDeleteWorkspace(ctx: WorkspaceContext, workspaceId: string): void {
+export function hardDeleteWorkspace(ctx: WorkspaceContext, workspaceId: string): ShadowOfDeleted {
+  const shadowOf = shadowOfDeleted(ctx, workspaceId);
   const db = ctx.store.db;
   // Defer FK enforcement to COMMIT (settable inside a transaction, unlike `foreign_keys`); it resets
   // when the transaction ends. The idempotency wrapper already opened one around this compute.
   db.pragma('defer_foreign_keys = ON');
   // Lift the protective triggers for the fenced delete, remembering their DDL to restore below.
-  const triggers = db
+  // The access triggers (`access_gate_*`, Verwaltung rebuild point 2) are NOT dropped: lifting them would lift the
+  // access guard for the span of the discard. They stay, and the discard opens both gates by name instead.
+  const triggers = (db
     .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")
-    .all() as { name: string; sql: string | null }[];
+    .all() as { name: string; sql: string | null }[]).filter((t) => !isAccessTrigger(t.name));
   for (const t of triggers) db.exec(`DROP TRIGGER IF EXISTS ${t.name}`);
+  withBothGates(ctx.store, 'testmandant_discard', () => deleteWorkspaceRows(db, workspaceId));
+  // Restore every trigger in the same transaction, so the walls are up before anything else runs.
+  for (const t of triggers) {
+    if (t.sql !== null) db.exec(t.sql);
+  }
+  // Lohn L2 (Q00 "The seam", r6 critic M2): a discarded Testmandant or demo workspace leaves no shadow payroll file.
+  // Only once the delete has committed: a discard that rolls back keeps the workspace and its file.
+  ctx.store.afterCommit(() => void shadowDeleteGone(ctx.store, workspaceId));
+  return shadowOf;
+}
+
+/**
+ * What the stored answer of a discard remembers of the payroll test file it deletes: whose it was, and who may be told
+ * about it (`toldTo`, null for a seat without both payroll rights in that workspace: such a seat hears nothing of it).
+ * Judged while the workspace stands, because afterwards nobody holds a right in it. Never part of an answer.
+ */
+export interface ShadowOfDeleted {
+  readonly workspaceId: string;
+  readonly toldTo: string | null;
+}
+
+function shadowOfDeleted(ctx: WorkspaceContext, workspaceId: string): ShadowOfDeleted {
+  const port = capabilityPort(ctx.store, workspaceId, ctx.actor, ctx.identitySource);
+  return { workspaceId, toldTo: port.assert('hr.payroll').ok && port.assert('hr.sensitive').ok ? ctx.actor : null };
+}
+
+/**
+ * The answer of a discard or an abandon once it has committed, the replay included. While the payroll test file of the
+ * deleted workspace still lies beside the book, asking again tries again to remove it, and the caller who may know is
+ * told `shadow_not_removed`.
+ */
+export function sayingShadowLeft<R extends Result>(store: WorkspaceContext['store'], actor: string, stored: R): R {
+  const { shadowOf, ...rest } = stored as R & { shadowOf?: ShadowOfDeleted };
+  const answer = rest as unknown as R;
+  if (shadowOf === undefined || store.db.inTransaction || shadowDeleteGone(store, shadowOf.workspaceId) || shadowOf.toldTo !== actor) return answer;
+  return { ...answer, warnings: [{ code: 'shadow_not_removed', workspaceIds: [shadowOf.workspaceId] }] };
+}
+
+/** The fenced delete of `hardDeleteWorkspace`, run with both access gates open (reason `testmandant_discard`). */
+function deleteWorkspaceRows(db: WorkspaceContext['store']['db'], workspaceId: string): void {
   // TILL's tables only (`tillTables`, the one chokepoint): a tool's table inside the file (a
   // `_`-prefixed one such as Litestream's) is the tool's, even when it carries a `workspace_id`.
   const tables = tillTables(db).map((name) => ({ name }));
@@ -813,8 +867,4 @@ export function hardDeleteWorkspace(ctx: WorkspaceContext, workspaceId: string):
     }
   }
   db.prepare('DELETE FROM workspace WHERE id = ?').run(workspaceId);
-  // Restore every trigger in the same transaction, so the walls are up before anything else runs.
-  for (const t of triggers) {
-    if (t.sql !== null) db.exec(t.sql);
-  }
 }

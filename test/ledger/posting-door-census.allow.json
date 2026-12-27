@@ -1,0 +1,487 @@
+{
+  "primitives": [
+    "src/core/ledger/innerPosting.ts|postEntryInternalChecked",
+    "src/core/ledger/postEntry.ts|postEntry",
+    "src/core/ledger/postEntry.ts|postEntryInternal",
+    "src/core/ledger/postEntry.ts|postEntryUnder"
+  ],
+  "wrappers": [
+    "src/core/banking/anzahlungVat.ts|clearAnzahlungVat",
+    "src/core/banking/anzahlungVat.ts|clearAnzahlungVatOnAllocation",
+    "src/core/banking/bankAccounts.ts|setBankOpeningBalance",
+    "src/core/banking/bankBooking.ts|bookBankLine",
+    "src/core/banking/bankBooking.ts|composeBankLine",
+    "src/core/banking/bankBooking.ts|performBooking",
+    "src/core/banking/bankBooking.ts|prevalidateBookBankLine",
+    "src/core/banking/bankBooking.ts|reopenBankLine",
+    "src/core/banking/bankTemplates.ts|postEntryFromTemplate",
+    "src/core/ledger/openingBalances.ts|setOpeningBalances",
+    "src/core/ledger/reverseEntry.ts|bookMirrorWithEntry",
+    "src/core/ledger/reverseEntry.ts|reverseEntry",
+    "src/core/ledger/reverseEntry.ts|reverseEntryInternal",
+    "src/core/ledger/reverseEntry.ts|reverseOwnedEntry",
+    "src/core/ledger/yearClose.ts|hardCloseYear"
+  ],
+  "rows": [
+    {
+      "key": "src/api/bank-actions.ts|verb:set_bank_opening_balance|setBankOpeningBalance",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "set_bank_opening_balance"
+      ],
+      "reason": "the set_bank_opening_balance handler: a Bankkonto's opening balance as the person states it, on that Bankkonto's own ledger account against 9100 Eröffnungsbilanz (A04's counter account), an opening position, not a statement fact"
+    },
+    {
+      "key": "src/api/bank-inbox-actions.ts|verb:book_bank_line|bookBankLine",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "book_bank_line"
+      ],
+      "reason": "the book_bank_line handler: the bank leg is the statement's, every other leg is an account the person names on the line (or the rule or contact decision the person chose), posted by the bank engine's statement posters"
+    },
+    {
+      "key": "src/api/bank-inbox-actions.ts|verb:book_bank_line|prevalidateBookBankLine",
+      "count": 1,
+      "lines": "caller",
+      "rollsBack": true,
+      "reason": "book_bank_line's pre-draft check: the booking the line would make, run inside a transaction that always rolls back, so nothing it posts survives"
+    },
+    {
+      "key": "src/api/bank-inbox-actions.ts|verb:reopen_bank_line|reopenBankLine",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "the reopen_bank_line handler: undoes a line's booking by reversing the entries the booking wrote (the faithful mirror), so it chooses no account"
+    },
+    {
+      "key": "src/api/compose-actions.ts|verb:compose_entry|composeBankLine",
+      "count": 1,
+      "lines": "caller",
+      "rollsBack": true,
+      "reason": "compose_entry on a bank line: a preview of the booking the person composes, run inside a transaction that always rolls back, so nothing it posts survives"
+    },
+    {
+      "key": "src/api/opening-actions.ts|verb:set_opening_balances|setOpeningBalances",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "set_opening_balances"
+      ],
+      "reason": "the set_opening_balances handler: an opening position, every line's account the one the person names, and a difference booked only on a clarification account the caller names (A04)"
+    },
+    {
+      "key": "src/api/registry.ts|verb:post_entry|postEntry",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "post_entry"
+      ],
+      "reason": "the manual journal (postEntryAction): the caller names every account; posting rules never apply to a manual entry, whoever calls (A35 dial `post` decides the seat); of the posters it alone passes MANUAL_DOOR"
+    },
+    {
+      "key": "src/api/registry.ts|verb:post_entry|postEntryFromTemplate",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "post_entry"
+      ],
+      "reason": "the manual journal from a Vorlage: composes the lines of a Vorlage a person saved and posts them under the post_entry verb and scope, every account one a person named"
+    },
+    {
+      "key": "src/api/registry.ts|verb:reverse_entry|reverseEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "the reverse_entry handler: a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/accruals/accrual.ts|postPairWithin|bookMirrorWithEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/accruals/accrual.ts|reversePairWithin|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/accruals/provision.ts|releaseReverseLocked|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/accruals/provision.ts|reverseLocked|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/accruals/vatSettlement.ts|reverseLocked|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/agent/undoBookings.ts|refile|prevalidateBookBankLine",
+      "count": 1,
+      "lines": "caller",
+      "rollsBack": true,
+      "reason": "re-checks the Vorschlag an undone approval gives back with the pre-draft dry run, whose transaction always rolls back, so nothing it posts survives"
+    },
+    {
+      "key": "src/core/assets/depreciationRun.ts|assetDepreciationRunReverse|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/assets/privateShare.ts|assetPrivateShareReverse|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/assets/reversal.ts|assetTransactionReverse|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/assets/reversal.ts|takeBackRefund|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/banking/anzahlungVat.ts|clearAnzahlungVatOnAllocation|clearAnzahlungVat",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "POSTS PAST THE DOOR until K6r (a bank file, lane note N3): A14's allocation hook clears the receipt-VAT pair the bank engine booked on a customer's Anzahlung (D178 E3), its lines read from that receipt entry (1300 and 2200 at the receipt's code and rate), so it chooses no account; it moves onto the door as an event of its own with K6r"
+    },
+    {
+      "key": "src/core/banking/anzahlungVat.ts|clearAnzahlungVat|postEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "POSTS PAST THE DOOR until K6r (a bank file, lane note N3): the mirror of the receipt-VAT pair the bank engine booked on a customer's Anzahlung (D178 E3), its lines read from that receipt entry (1300 and 2200 at the receipt's code and rate), so it chooses no account"
+    },
+    {
+      "key": "src/core/banking/bankAccounts.ts|setBankOpeningBalanceUnderLock|postEntryInternalChecked",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "set_bank_opening_balance"
+      ],
+      "reason": "a Bankkonto's opening balance as the person states it, on that Bankkonto's own ledger account against 9100 Eröffnungsbilanz, A04's counter account: an opening position, not a statement fact"
+    },
+    {
+      "key": "src/core/banking/bankBooking.ts|bookBankLine|performBooking",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "book_bank_line"
+      ],
+      "reason": "the bank leg is the statement's; every other leg is an account the person names on the line, the contact decision they chose, or the Buchungsregel a person saved, posted by the statement posters below"
+    },
+    {
+      "key": "src/core/banking/bankBooking.ts|bookContact|clearAnzahlungVat",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a refunded Guthaben on a bank line: the receipt-VAT correction through clearAnzahlungVat, the mirror of the pair the receipt booked (a statement fact), so it chooses no account"
+    },
+    {
+      "key": "src/core/banking/bankBooking.ts|bookContact|postEntry",
+      "count": 3,
+      "lines": "caller",
+      "verbs": [
+        "book_bank_line",
+        "create_entry_for_txn"
+      ],
+      "reason": "the bank leg is the statement's; the counter leg is the account the person's decision names (the Anzahlungen account in mode anzahlung, with its conversion), and the receipt-VAT pair on 1300 and 2200 (D178 E3); a Guthaben goes through recordPayment and so through the door"
+    },
+    {
+      "key": "src/core/banking/bankBooking.ts|bookPayoutBreakdown|postEntry",
+      "count": 1,
+      "lines": "event",
+      "reason": "a payout of a payment provider: the bank leg is the statement's, every member leg and its VAT is a figure the stored settlement states, and one clearing line; the person confirms the plan, never names an account"
+    },
+    {
+      "key": "src/core/banking/bankBooking.ts|bookToAccountsFx|postEntry",
+      "count": 2,
+      "lines": "caller",
+      "verbs": [
+        "book_bank_line",
+        "create_entry_for_txn"
+      ],
+      "reason": "the bank leg is the statement's; every other leg is an account the person names on the line, and the FX conversion planFxAccounts derives from them"
+    },
+    {
+      "key": "src/core/banking/bankBooking.ts|bookToAccounts|postEntry",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "book_bank_line",
+        "create_entry_for_txn"
+      ],
+      "reason": "the bank leg is the statement's; every other leg is an account the person names on the line"
+    },
+    {
+      "key": "src/core/banking/bankBooking.ts|dryRunBooking|performBooking",
+      "count": 1,
+      "lines": "caller",
+      "rollsBack": true,
+      "reason": "a dry run of the booking a line would make: its transaction always rolls back (DryRunDone), so nothing it posts survives"
+    },
+    {
+      "key": "src/core/banking/bankBooking.ts|dryRunCapture|performBooking",
+      "count": 1,
+      "lines": "caller",
+      "rollsBack": true,
+      "reason": "a dry run that captures the entries a booking would write: its transaction always rolls back (DryRunDone), so nothing it posts survives"
+    },
+    {
+      "key": "src/core/banking/bankBooking.ts|prevalidateBookBankLine|composeBankLine",
+      "count": 1,
+      "lines": "caller",
+      "rollsBack": true,
+      "reason": "the pre-draft check reads the composed booking, a dry run whose transaction always rolls back, so nothing it posts survives"
+    },
+    {
+      "key": "src/core/banking/bankBooking.ts|reverseOneEntry|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "reopening a bank line reverses each entry its booking wrote: a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/banking/bankBooking.ts|reviveLineDraftsOnReopen|prevalidateBookBankLine",
+      "count": 1,
+      "lines": "caller",
+      "rollsBack": true,
+      "reason": "re-checks a revived Vorschlag of a reopened line with the pre-draft dry run, whose transaction always rolls back, so nothing it posts survives"
+    },
+    {
+      "key": "src/core/banking/bankTemplates.ts|postEntryFromTemplate|postEntry",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "post_entry"
+      ],
+      "reason": "composes the lines of a Vorlage a person saved and posts them under the post_entry verb and scope: every account is one a person named"
+    },
+    {
+      "key": "src/core/banking/camtReconcile.ts|confirmCamtMatch|performBooking",
+      "count": 1,
+      "lines": "event",
+      "reason": "confirms a camt line against an open item or an existing entry: the open item is settled through recordPayment (the door's `payment received`), an existing entry is linked and nothing is posted; the person names no account"
+    },
+    {
+      "key": "src/core/banking/camtReconcile.ts|createEntryForTxn|performBooking",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "create_entry_for_txn"
+      ],
+      "reason": "a person's booking of a camt line to the counter account they name (kind accounts, contraAccountId): the bank leg is the statement's, the other the caller's"
+    },
+    {
+      "key": "src/core/banking/revenueEstimate.ts|revenueEstimate|composeBankLine",
+      "count": 1,
+      "lines": "caller",
+      "rollsBack": true,
+      "reason": "the revenue estimate reads composed bookings, a dry run whose transaction always rolls back, so nothing it posts survives"
+    },
+    {
+      "key": "src/core/cash/count/count.ts|reverseCashCount|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/cash/pos/sale.ts|posSaleVoid|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/checklists/runs.ts|closeYearLocked|hardCloseYear",
+      "count": 1,
+      "lines": "computed",
+      "reason": "the guarded year close: every line is computed by hardCloseYear (below), never named by a caller"
+    },
+    {
+      "key": "src/core/dunning/run.ts|reverseDunningFee|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/fx/revaluation.ts|revalueLocked|bookMirrorWithEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/fx/revaluation.ts|reverseLocked|reverseOwnedEntry",
+      "count": 2,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls; and the mirror of the posted residual entry of the same run (D330), which has no booking back of its own."
+    },
+    {
+      "key": "src/core/hr/claims.ts|reverseClaim|reverseOwnedEntry",
+      "count": 2,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/inventory/reconciliation.ts|inventoryValuationReverse|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/ledger/importMigration.ts|importMigration|setOpeningBalances",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "import_opening_balances"
+      ],
+      "reason": "the migration import posts an opening position: every line's account is the one the imported source names (mapped by the person), a difference only on a clarification account the caller names (A04)"
+    },
+    {
+      "key": "src/core/ledger/openingBalances.ts|setOpeningBalances|postEntryInternalChecked",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "import_opening_balances",
+        "migration_commit_step",
+        "set_opening_balances"
+      ],
+      "reason": "an opening position: every line's account is the one the person or the imported source names, and a difference is booked only on a clarification account the caller names (A04)"
+    },
+    {
+      "key": "src/core/ledger/reverseEntry.ts|reverse|postEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/ledger/yearClose.ts|hardCloseYear|postEntryInternal",
+      "count": 2,
+      "lines": "computed",
+      "reason": "the year close zeroes each P&L account by its own balance and carries the result over 2979 to 2970, the year-result accounts A03 fixes: every line's account is the account whose balance it closes or a fixed result account, never one an event chooses"
+    },
+    {
+      "key": "src/core/migration/steps.ts|commitRoute|setOpeningBalances",
+      "count": 1,
+      "lines": "caller",
+      "verbs": [
+        "migration_commit_step"
+      ],
+      "reason": "the migration step's commit posts the opening position the plan mapped: every line's account the one the source and the person's map name, a difference only on a clarification account the caller names (A04)"
+    },
+    {
+      "key": "src/core/migration/steps.ts|reverseOpening|reverseEntryInternal",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "rolling a migration step back reverses the entry it committed: a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/payments/payment.ts|allocatePayment|clearAnzahlungVatOnAllocation",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "POSTS PAST THE DOOR until K6r (a bank file, lane note N3): allocate_payment's hook clears the receipt VAT of the Anzahlung it applies, the mirror of the pair the receipt booked, so it chooses no account"
+    },
+    {
+      "key": "src/core/payments/payment.ts|reversePayment|reverseOwnedEntry",
+      "count": 3,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/payroll/reverse.ts|wageJournalReverse|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/purchase/supplierPrepayment.ts|voidSupplierPrepayment|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/purchase/vendorBill.ts|voidVendorBill|reverseOwnedEntry",
+      "count": 2,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/purchase/prepaymentRelease.ts|release|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/purchase/vendorCredit.ts|reverseDifference|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/purchase/vendorCredit.ts|voidVendorCredit|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/sales/containers.ts|takeKeepBack|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/sales/creditNote.ts|creditNotePoster|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/sales/document.ts|reversingPoster|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    },
+    {
+      "key": "src/core/sales/invoice.ts|invoicePoster|reverseOwnedEntry",
+      "count": 1,
+      "lines": "mirror",
+      "reason": "a reversal: posts the faithful mirror of an entry already posted (every line on the original's account, debit and credit swapped, through `reverse`), so it chooses no account, whoever calls"
+    }
+  ],
+  "dryRunsByFlag": [
+    {
+      "key": "src/api/opening-actions.ts|verb:preview_opening_import|importMigration",
+      "reason": "the read verb pins `dryRun: true` over the caller's input, and `importMigration` under the flag returns the preview from `planImport` before it reaches `setOpeningBalances`, so nothing is posted whoever calls",
+      "proof": {
+        "file": "test/opening/opening-api.test.mjs",
+        "test": "preview_opening_import cannot be turned into a write, and the write cannot be turned into a read"
+      }
+    }
+  ],
+  "computedImports": [
+    {
+      "key": "src/api/bank-sync-worker.ts|resolvePorts|value:import:<non-literal>",
+      "reason": "loads the bank-sync host's own ports module, named in the job the host built, and reads `resolveWorkerPorts` from it alone; the answer is used as the bank wire's transport and keystore, never called with a workspace context"
+    },
+    {
+      "key": "src/api/host-runtime.ts|buildEbicsPorts|value:import:<non-literal>",
+      "reason": "loads the bank wire (the private EBICS module) the host's recipe names and reads its transport factory; the wire reads statements and gets no workspace context, so it can call no poster"
+    },
+    {
+      "key": "src/api/plugin-jail-bootstrap.ts|mod|value:import:<non-literal>",
+      "reason": "loads the plugin's entry file inside the jail process, which holds no store: the plugin reaches a verb only through its host port, whose calls carry a plugin origin the gate refuses on every caller-lines verb"
+    }
+  ]
+}

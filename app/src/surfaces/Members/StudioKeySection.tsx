@@ -21,6 +21,8 @@ import { useId, useState } from 'react';
 import { useT } from '../../i18n';
 import { ActionFeedback } from '../../components/ActionFeedback';
 import { Modal } from '../../components/Modal';
+import { keepOnlyOf } from '../../lib/keptStore';
+import { forgetMenus } from '../../lib/menu-memory';
 import { hasStudioKey, rotateStudioKey } from '../../lib/studio-key';
 
 /** Held as a value, like the revoke confirm, so the modal-role source guard sees no literal role attribute. */
@@ -40,6 +42,10 @@ export function StudioKeySection() {
     setConfirming(false);
     setBusy(true);
     const result = await rotateStudioKey();
+    if (result.ok) {
+      forgetMenus();
+      keepOnlyOf(null);
+    }
     setBusy(false);
     setFeedback(
       result.ok

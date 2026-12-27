@@ -22,8 +22,8 @@ export const CASH_BOOK_SETTINGS: readonly SettingDef[] = [
     area: { id: 'A14', label: { en: 'Payments', 'de-CH': 'Zahlungen' } },
     label: { en: 'Accounts a payment may land on', 'de-CH': 'Konten für Zahlungen' },
     description: {
-      en: 'registered (default): a payment lands only on a money account, the ledger account of a Bankkonto or of a Kasse (while no Bankkonto is registered, 1020 counts as the bank). any_asset: any asset account outside the receivables, VAT and correction accounts, the rule before D243.',
-      'de-CH': 'registered (Standard): eine Zahlung landet nur auf einem Geldkonto, dem Konto eines Bankkontos oder einer Kasse (solange kein Bankkonto erfasst ist, gilt 1020 als Bank). any_asset: jedes Aktivkonto ausser Forderungen, MWST und Korrekturkonten, die Regel vor D243.',
+      en: 'registered (default): a payment lands only on a money account, the ledger account of a Bankkonto or of a Kasse (while no Bankkonto is registered, 1020 counts as the bank), and a Bankkonto links only to an account of the group 100 Flüssige Mittel. any_asset, for both: any asset account outside the receivables, VAT and correction accounts, the rule before D243.',
+      'de-CH': 'registered (Standard): eine Zahlung landet nur auf einem Geldkonto, dem Konto eines Bankkontos oder einer Kasse (solange kein Bankkonto erfasst ist, gilt 1020 als Bank), und ein Bankkonto lässt sich nur mit einem Konto der Gruppe 100 Flüssige Mittel verknüpfen. any_asset, für beides: jedes Aktivkonto ausser Forderungen, MWST und Korrekturkonten, die Regel vor D243.',
     },
   },
   {
@@ -80,6 +80,47 @@ export const CASH_BOOK_SETTINGS: readonly SettingDef[] = [
     },
   },
   {
+    key: 'cash.future_entry',
+    schema: { type: 'enum', values: ['warn', 'refuse', 'off'] },
+    default: 'warn',
+    owningCapability: 'manage_settings',
+    dialCapability: 'post',
+    area: AREA,
+    label: { en: 'Cash entry dated ahead', 'de-CH': 'Kassenbuchung in der Zukunft' },
+    description: {
+      en: 'warn (default): a cash entry dated after today is booked with a warning. refuse: not booked. off: no check.',
+      'de-CH': 'warn (Standard): eine Kassenbuchung mit einem Datum nach heute wird gebucht, mit Warnung. refuse: nicht gebucht. off: keine Prüfung.',
+    },
+  },
+  {
+    key: 'cash.control_accounts',
+    schema: { type: 'enum', values: ['warn', 'refuse', 'off'] },
+    default: 'warn',
+    owningCapability: 'manage_settings',
+    dialCapability: 'post',
+    moneyPath: true,
+    area: AREA,
+    label: { en: 'Cash straight onto receivables or payables', 'de-CH': 'Kasse direkt auf Debitoren oder Kreditoren' },
+    description: {
+      en: 'A cash entry straight onto 1100 or 2000 settles no invoice and no bill, so the open items no longer agree with the account. warn (default): booked with a warning. refuse: not booked, and the answer names the payment to use instead. off: no check.',
+      'de-CH': 'Eine Kassenbuchung direkt auf 1100 oder 2000 gleicht keine Rechnung aus, und die offenen Posten stimmen nicht mehr mit dem Konto überein. warn (Standard): gebucht, mit Warnung. refuse: nicht gebucht, und die Antwort nennt die Zahlung, die es dafür braucht. off: keine Prüfung.',
+    },
+  },
+  {
+    key: 'cash.import_duplicates',
+    schema: { type: 'enum', values: ['skip', 'warn', 'off'] },
+    default: 'skip',
+    owningCapability: 'manage_settings',
+    dialCapability: 'post',
+    moneyPath: true,
+    area: AREA,
+    label: { en: 'Rows already in the cash book', 'de-CH': 'Zeilen, die schon im Kassenbuch stehen' },
+    description: {
+      en: 'A row of an imported cash book with the same day, direction, amount, reason, VAT code, text and party as a standing entry of the Kasse. skip (default): not booked again, and listed. warn: booked, with a warning. off: no check. Two equal rows in one file are two entries. A slip booked in parts is found by its total or by each part, whatever the VAT code.',
+      'de-CH': 'Eine Zeile eines eingelesenen Kassenbuchs mit gleichem Tag, gleicher Richtung und gleichem Betrag, Grund, MWST-Code, Text und gleicher Partei wie eine bestehende Buchung der Kasse. skip (Standard): nicht nochmals gebucht, und aufgeführt. warn: gebucht, mit Warnung. off: keine Prüfung. Zwei gleiche Zeilen in einer Datei sind zwei Buchungen. Ein Beleg in mehreren Teilen wird über sein Total oder jeden Teil gefunden, unabhängig vom MWST-Code.',
+    },
+  },
+  {
     key: 'ledger.belegnummer_cash_series',
     schema: { type: 'boolean' },
     default: false,
@@ -106,6 +147,32 @@ export const CASH_BOOK_SETTINGS: readonly SettingDef[] = [
     },
   },
   {
+    key: 'cash.deposit_wait_days',
+    schema: { type: 'integer', min: 0, max: 365, unit: 'days' },
+    default: 5,
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    area: AREA,
+    label: { en: 'Remind when money does not reach the bank', 'de-CH': 'Erinnern, wenn Geld nicht bei der Bank ankommt' },
+    description: {
+      en: 'Days within which money on the transit account should be booked as received by the bank. What is not after that many days becomes a Pendenz. 5 is the default, 0 turns it off. It works while deposits go through the transit account (cash.deposit_via_transit). An exchange difference left on the account counts too, until it is squared. How a lost bag among daily ones is found: cash.deposit_check.',
+      'de-CH': 'Tage, in denen Geld auf dem Geldtransferkonto als Bankeingang gebucht sein sollte. Was es nach so vielen Tagen nicht ist, wird zur Pendenz. Standard ist 5, 0 schaltet es aus. Es wirkt, solange Einzahlungen über das Geldtransferkonto laufen (cash.deposit_via_transit). Auch eine Kursdifferenz, die auf dem Konto stehen bleibt, zählt, bis sie ausgebucht ist. Wie eine verlorene Tasche unter täglichen gefunden wird: cash.deposit_check.',
+    },
+  },
+  {
+    key: 'cash.deposit_check',
+    schema: { type: 'enum', values: ['overdue', 'standing'] },
+    default: 'overdue',
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    area: AREA,
+    label: { en: 'How missing money is found', 'de-CH': 'Wie fehlendes Geld gefunden wird' },
+    description: {
+      en: 'overdue (default): what was put on the transit account at least the days above ago, less everything that has come off it since. Money that is only under way is not named, but where new bags follow all the time a lost one shows in full only when none has left for that many days. standing: the amount that never left the transit account during these days, reversed entries not counted. It finds a lost bag once those days have passed, if your cash is at the bank before the next bag leaves; otherwise it names money that is under way.',
+      'de-CH': 'overdue (Standard): was seit mindestens so vielen Tagen auf das Geldtransferkonto gebucht ist, abzüglich allem, was seither davon abging. Geld, das nur unterwegs ist, wird nicht genannt. Folgt aber immer eine neue Tasche, zeigt sich eine verlorene erst ganz, wenn so viele Tage keine mehr abging. standing: der Betrag, der in diesen Tagen immer auf dem Geldtransferkonto stand, stornierte Buchungen nicht gezählt. Das findet eine verlorene Tasche nach Ablauf dieser Tage, wenn dein Bargeld bei der Bank ist, bevor die nächste Tasche geht. Sonst nennt es Geld, das unterwegs ist.',
+    },
+  },
+  {
     key: 'cash.require_beleg',
     schema: { type: 'boolean' },
     default: false,
@@ -129,20 +196,6 @@ export const CASH_BOOK_SETTINGS: readonly SettingDef[] = [
     description: {
       en: 'Off (default): a captured receipt waits for its bank line. On: a captured receipt paid in cash becomes a draft cash entry; nothing posts until you book it.',
       'de-CH': 'Aus (Standard): ein erfasster Beleg wartet auf seine Bankzeile. Ein: ein bar bezahlter Beleg wird ein Entwurf im Kassenbuch; gebucht wird erst, wenn du buchst.',
-    },
-  },
-  {
-    key: 'cash.private_goods',
-    schema: { type: 'boolean' },
-    default: false,
-    owningCapability: 'manage_settings',
-    dialCapability: 'post',
-    moneyPath: true,
-    area: AREA,
-    label: { en: 'Goods for private use', 'de-CH': 'Warenbezug privat' },
-    description: {
-      en: 'Off (default): no reason for it. On: the reason Warenbezug privat books the goods at cost against Privat and corrects the input tax (ESTV MWST-Info 08 Ziff. 2.2), never as turnover.',
-      'de-CH': 'Aus (Standard): kein Grund dafür. Ein: der Grund Warenbezug privat bucht die Ware zum Einstandswert gegen Privat und korrigiert die Vorsteuer (ESTV MWST-Info 08 Ziff. 2.2), nie als Umsatz.',
     },
   },
   {
@@ -227,6 +280,20 @@ export const CASH_BOOK_SETTINGS: readonly SettingDef[] = [
     description: {
       en: 'The account a withdrawal or contribution of an AG shareholder books on. The KMU seed has no shareholder Kontokorrent yet, so the default is 2850; set the Kontokorrent number your Treuhänder uses.',
       'de-CH': 'Das Konto für Bezug oder Einlage eines Aktionärs der AG. Der KMU-Kontenplan hat noch kein Kontokorrent Aktionär, darum ist 2850 der Standard; trag die Nummer ein, die dein Treuhänder führt.',
+    },
+  },
+  {
+    key: 'cash.private_account.without_owner',
+    schema: { type: 'string', maxLength: 6 },
+    default: '',
+    owningCapability: 'manage_settings',
+    dialCapability: 'post',
+    moneyPath: true,
+    area: AREA,
+    label: { en: 'Private account, association, cooperative, foundation', 'de-CH': 'Privatkonto, Verein, Genossenschaft, Stiftung' },
+    description: {
+      en: 'Nobody owns an association, a cooperative or a foundation, so no account is set (default) and Privatbezug and Privateinlage are not booked. Enter an equity account to allow them.',
+      'de-CH': 'Ein Verein, eine Genossenschaft und eine Stiftung haben keinen Inhaber. Darum ist kein Konto gesetzt (Standard), und Privatbezug und Privateinlage werden nicht gebucht. Trag ein Eigenkapitalkonto ein, wenn du sie brauchst.',
     },
   },
 ];

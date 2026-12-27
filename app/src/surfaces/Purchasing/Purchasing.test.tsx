@@ -4,7 +4,7 @@
  * that answers `whoami`, a loading assertion waits for the read to have STARTED, and every copy
  * assertion goes through the catalogue rather than a literal typed here.
  */
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -14,6 +14,7 @@ import { TillClient, type RestResponse, type Transport } from '../../lib/client'
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
+import { personIs } from '../../lib/person';
 import { neverSettles, watchReads } from '../../test-transport';
 import Purchasing from './index';
 import de from './messages.de-CH.json';
@@ -66,9 +67,9 @@ const baseCanned = (pos: Record<string, unknown>[] = [PO()]): Canned => ({
   stock_on_hand: ok({ locations: [{ id: 'loc_1', name: 'Wareneingang', archived: false }] }),
 });
 
-function tree(canned: Canned, workspaceId: string | null, withProvider: boolean) {
+function tree(canned: Canned, workspaceId: string | null, withProvider: boolean, at = '/') {
   const inner = (
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[at]}>
       <Purchasing />
     </MemoryRouter>
   );
@@ -160,6 +161,17 @@ describe('Purchasing, the permission gate', () => {
   });
 });
 
+describe('Purchasing, opened from the item page', () => {
+  it('?show=prices opens the prices of the suppliers with their entry form, any other address the orders', async () => {
+    const { unmount } = render(tree(baseCanned(), 'ws_test', false, '/purchasing?show=prices'));
+    expect(await screen.findByRole('tab', { name: de.po.tab.prices })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('form', { name: de.po.action.addPrice })).toBeInTheDocument();
+    unmount();
+    render(tree(baseCanned(), 'ws_test', false, '/purchasing?show=else'));
+    expect(await screen.findByRole('tab', { name: de.po.tab.orders })).toHaveAttribute('aria-selected', 'true');
+  });
+});
+
 describe('Purchasing, the Offene Mengen tab', () => {
   it('lists open lines from po_open_lines', async () => {
     const user = userEvent.setup();
@@ -214,11 +226,32 @@ describe('Purchasing, the I05 scorecard tab', () => {
     const user = userEvent.setup();
     renderSurface(scorecardCanned());
     await user.click(await screen.findByRole('tab', { name: de.po.tab.scorecard }));
-    const picker = await screen.findByLabelText(de.po.scorecard.supplier);
+    const picker = await screen.findByRole('combobox', { name: de.po.scorecard.supplier });
     await user.click(picker);
     await user.click(await screen.findByRole('option', { name: 'Lieferant GmbH' }));
-    expect(await screen.findByText(de.po.scorecard.metric.otif_pct)).toBeInTheDocument();
+    expect(await screen.findByText(de.po.scorecard.metric.otif_pct, { selector: 'dt' })).toBeInTheDocument();
     // The OTIF card value renders from the picked supplier's scorecard.
     expect(await screen.findByText('80%')).toBeInTheDocument();
+  });
+});
+
+describe('Purchasing, a new order half typed (D315 point 4)', () => {
+  // The page frame opens a page only when the person is known (`PersonGate`).
+  beforeEach(() => personIs('studio'));
+
+  it('is there again after the page was left; «Eingaben verwerfen» empties the open form', async () => {
+    const user = userEvent.setup();
+    const open = async () => user.click((await screen.findAllByRole('button', { name: de.po.action.new }))[0]);
+    const field = async () => (await screen.findByRole('dialog')).querySelector<HTMLInputElement>('.po-lines input.po-num')!;
+    const first = withCapabilities(baseCanned());
+    await open();
+    const before = (await field()).value;
+    await user.type(await field(), '7');
+    first.unmount();
+    withCapabilities(baseCanned());
+    await open();
+    expect(await field()).toHaveValue(`${before}7`);
+    await user.click(screen.getByRole('button', { name: 'Eingaben verwerfen' }));
+    expect(await field()).toHaveValue(before);
   });
 });

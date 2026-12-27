@@ -36,19 +36,23 @@
  * through still surfaces the engine's own `permission_denied`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
+import { useKept, useKeptDay, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT } from '../../i18n';
+import { formatDate, useT } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { Field } from '../../components/Field';
+import { Tooltip } from '../../components/Tooltip';
 import { Select } from '../../components/Select';
 import { ActionFeedback } from '../../components/ActionFeedback';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Modal } from '../../components/Modal';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
@@ -79,9 +83,13 @@ type PendingWrite = 'commit' | 'cancel';
 const J04_ERROR_CODES = new Set([
   'stocktake_not_open',
   'uncounted_or_unapproved_lines',
+  'count_changed',
   'already_committed',
   'period_locked',
   'insufficient_stock',
+  'count_day_needed',
+  'count_book_changed',
+  'stocktake_counted_elsewhere',
 ]);
 
 const newKey = (): string => crypto.randomUUID();
@@ -96,6 +104,10 @@ interface SessionSummary {
   totalLines: number;
   countedLines: number;
   reviewRequiredLines: number;
+  /** US-J04.9: how many people count each line; 1 unless the session says more. */
+  countsPerLine: number;
+  /** Opened through the stock verbs (D01): listed here only while it waits, to be cancelled. */
+  legacy: boolean;
 }
 
 interface Line {
@@ -105,9 +117,18 @@ interface Line {
   locationId: string;
   locationName: string | null;
   bookQty: number | null;
+  /** What moved between the freeze and the day of the count; 0 or null where nothing did. */
+  movedQty: number | null;
   countedQty: number | null;
   varianceQty: number | null;
   status: string;
+  lotId?: string;
+  serialId?: string;
+  /** The lot or serial number that tells two lines of one item apart. */
+  tracked: string;
+  countsTaken: number;
+  /** Who counted what, once enough have counted and they differ. */
+  differing: { countedBy: string; qty: number; countedOn?: string | null }[] | null;
 }
 
 interface Detail {
@@ -134,6 +155,8 @@ function parseSession(raw: unknown): SessionSummary | null {
     totalLines: num(r.totalLines),
     countedLines: num(r.countedLines),
     reviewRequiredLines: num(r.reviewRequiredLines),
+    countsPerLine: num(r.countsPerLine, 1),
+    legacy: r.legacy === true,
   };
 }
 
@@ -148,15 +171,20 @@ function parseLine(raw: unknown): Line | null {
     locationId: String(r.locationId ?? ''),
     locationName: typeof r.locationName === 'string' ? r.locationName : null,
     bookQty: typeof r.bookQty === 'number' ? r.bookQty : null,
+    movedQty: typeof r.movedQty === 'number' ? r.movedQty : null,
     countedQty: typeof r.countedQty === 'number' ? r.countedQty : null,
     varianceQty: typeof r.varianceQty === 'number' ? r.varianceQty : null,
     status: String(r.status ?? 'pending'),
+    ...(typeof r.lotId === 'string' ? { lotId: r.lotId } : {}),
+    ...(typeof r.serialId === 'string' ? { serialId: r.serialId } : {}),
+    tracked: [r.lotNumber, r.serialNumber].filter((x) => typeof x === 'string').join(' · '),
+    countsTaken: num(r.countsTaken),
+    differing: r.countsDiffer === true && Array.isArray(r.counts) ? (r.counts as { countedBy: string; qty: number; countedOn?: string | null }[]) : null,
   };
 }
 
 interface CreateDraft {
   type: SessionType;
-  freezeAt: string;
   blindCount: boolean;
   varianceQtyThreshold: string;
   variancePctThreshold: string;
@@ -164,12 +192,20 @@ interface CreateDraft {
 }
 const emptyCreate = (): CreateDraft => ({
   type: 'full',
-  freezeAt: bookToday(),
   blindCount: false,
   varianceQtyThreshold: '0',
   variancePctThreshold: '0',
   notes: '',
 });
+
+const byId = (row: { id: string }) => row.id;
+
+/** The lines of one count. «Buchen» takes every one, so the list sorts and hides none. */
+function LineTable({ columns, lines, loading }: { columns: readonly TableColumn<Line>[]; lines: readonly Line[]; loading: boolean }) {
+  const t = useT();
+  const list = useTableList<Line>({ id: 'count-lines', name: t('cycleCounts.detailLabel'), columns, rows: lines, rowKey: byId, loads: 'all', sortOnly: true });
+  return <DataTable list={list} caption={t('cycleCounts.detailLabel')} loading={loading} skeletonRows={3} emptyState={<p className="cc-muted">{t('cycleCounts.noLines')}</p>} />;
+}
 
 /** `embedded`: mounted as the Lager page's Inventur tab (area 8), the page head is the Lager head, so this one draws
  * only its action row. */
@@ -181,7 +217,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
   const canWrite = can(CAP.manageMasterData);
 
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const focusParam = params.get('focus');
   // D152 rule 5: nothing is selected on load. Only a deep link selects before the person acts, and a
   // link that arrives while the surface is mounted (a search hit, the /w/:ws/ handover) opens too.
@@ -218,8 +254,12 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
 
   const [createDrawer, setCreateDrawer] = useState(false);
-  const [createDraft, setCreateDraft] = useState<CreateDraft>(emptyCreate);
+  const kept = useKeptForm(workspaceId, 'cycleCounts.new', { onAct: () => setWriteError(null) });
+  const [createDraft, setCreateDraft] = useKept<CreateDraft>(kept, 'draft', emptyCreate);
+  const [freezeAt, setFreezeAt, seedFreezeAt] = useKeptDay(kept, 'freezeAt', bookToday);
   const [countInputs, setCountInputs] = useState<Record<string, string>>({});
+  // US-J04.11: the day the figures were counted; null until the person names it. TILL asks (count_day_needed) only where goods moved since the freeze.
+  const [countedOn, setCountedOn] = useState<string | null>(null);
   // The synchronous human confirm the top two approval tiers require (DESIGN C4): the commit fronts a
   // statutory Inventar filing plus permanent inventory movements, and the cancel discards an open
   // session. Neither write fires until the operator confirms in this dialog.
@@ -243,7 +283,6 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
       setDetail(null);
       setWriteError(null);
       setCreateDrawer(false);
-      setCreateDraft(emptyCreate());
       setCountInputs({});
       setPendingWrite(null);
     }
@@ -251,13 +290,19 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
 
   const localError = useCallback(
     (e: Err | null): string | undefined =>
-      e !== null && J04_ERROR_CODES.has(e.error) ? refusalText(t, e, { own: 'cycleCounts.errors' }) : undefined,
+      e === null || !J04_ERROR_CODES.has(e.error)
+        ? undefined
+        : // Two causes, two ways out: a movement dated on or before the freeze needs a new count (also when only one line has it); one after it, the line counted again.
+          e.error === 'count_book_changed' && !((e as { lines?: { movedQtyNow?: unknown; countsAgree?: unknown }[] }).lines ?? [{}]).every((l) => l.movedQtyNow !== undefined || l.countsAgree === false)
+          ? t('cycleCounts.errors.count_book_changed_before')
+          : refusalText(t, e, { own: 'cycleCounts.errors' }),
     [t],
   );
 
   // Every list read is numbered; only the latest may answer, so a read from the workspace just left
   // (or one a refresh overtook) never lands on screen.
   const listSeq = useRef(0);
+  const listed = useRef<readonly SessionSummary[]>([]);
   const loadList = useCallback(async () => {
     if (workspaceId === null) {
       setLoading(false);
@@ -268,7 +313,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
     const mine = ++listSeq.current;
     setFailed(false);
     setDenied(false);
-    const res = await client.call('inventory_stocktake_list', { workspaceId });
+    const res = await client.call('inventory_stocktake_list', { workspaceId, includeLegacy: true });
     if (mine !== listSeq.current || liveWorkspace.current !== workspaceId) return;
     if (isErr(res.body)) {
       if (res.body.error === 'permission_denied' || res.status === 403) setDenied(true);
@@ -276,8 +321,10 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
       setLoading(false);
       return;
     }
-    const rows = (res.body as { sessions?: unknown }).sessions;
-    const parsed = Array.isArray(rows) ? rows.map(parseSession).filter((s): s is SessionSummary => s !== null) : [];
+    const { sessions: rows, legacy } = res.body as { sessions?: unknown; legacy?: unknown };
+    const parse = (list: unknown) => (Array.isArray(list) ? list.map(parseSession).filter((s): s is SessionSummary => s !== null) : []);
+    const parsed = [...parse(legacy).filter((s) => s.status === 'open'), ...parse(rows)];
+    listed.current = parsed;
     setSessions(parsed);
     // A session that left the list closes; nothing takes its place (D152 rule 5).
     setSelectedId((prev) => (prev !== null && parsed.some((s) => s.id === prev) ? prev : null));
@@ -293,7 +340,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
       if (liveWorkspace.current !== workspaceId) return;
       const mine = ++detailSeq.current;
       setDetailLoading(true);
-      const res = await client.call('inventory_stocktake_report', { workspaceId, sessionId: id });
+      const res = await client.call(listed.current.some((s) => s.id === id && s.legacy) ? 'inventory_stocktake_get' : 'inventory_stocktake_report', { workspaceId, sessionId: id });
       if (mine !== detailSeq.current || liveWorkspace.current !== workspaceId) return;
       if (isErr(res.body)) {
         setDetail(null);
@@ -327,6 +374,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
     // close retires any read still on its way.
     detailSeq.current += 1;
     setDetail(null);
+    setCountedOn(null);
     setDetailLoading(false);
     if (selectedId !== null) void loadDetail(selectedId);
   }, [selectedId, loadDetail]);
@@ -342,14 +390,14 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
     if (workspaceId === null) return;
     setWriteError(null);
     const res = await client.call('inventory_stocktake_create', {
+      idempotencyKey: kept.key(),
       workspaceId,
       type: createDraft.type,
-      freezeAt: createDraft.freezeAt,
+      freezeAt,
       blindCount: createDraft.blindCount,
       varianceQtyThreshold: Number.parseInt(createDraft.varianceQtyThreshold || '0', 10),
       variancePctThreshold: Number.parseInt(createDraft.variancePctThreshold || '0', 10),
       notes: createDraft.notes.trim() === '' ? undefined : createDraft.notes.trim(),
-      idempotencyKey: newKey(),
     });
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     if (isErr(res.body)) {
@@ -357,12 +405,11 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
       return;
     }
     setCreateDrawer(false);
-    setCreateDraft(emptyCreate());
     const id = (res.body as { session?: { id?: string } }).session?.id ?? null;
     await loadList();
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     if (id !== null) choose(id);
-  }, [client, workspaceId, createDraft, loadList, choose]);
+  }, [client, workspaceId, createDraft, freezeAt, loadList, choose, kept]);
 
   const saveCount = useCallback(
     async (line: Line) => {
@@ -378,7 +425,8 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
       const res = await client.call('inventory_stocktake_count', {
         workspaceId,
         sessionId: detail.session.id,
-        lines: [{ itemId: line.itemId, locationId: line.locationId, countedQty: n }],
+        lines: [{ itemId: line.itemId, locationId: line.locationId, ...(line.lotId === undefined ? {} : { lotId: line.lotId }), ...(line.serialId === undefined ? {} : { serialId: line.serialId }), countedQty: n }],
+        ...(countedOn === null ? {} : { countedOn }),
         idempotencyKey: newKey(),
       });
       if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
@@ -389,7 +437,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
       await refresh();
       if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     },
-    [client, workspaceId, detail, countInputs, refresh],
+    [client, workspaceId, detail, countInputs, countedOn, refresh],
   );
 
   const approveAll = useCallback(async () => {
@@ -399,11 +447,14 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
       workspaceId,
       sessionId: detail.session.id,
       lineIds: 'all_review_required',
+      // The figures on this screen: one that was counted anew meanwhile is not approved unseen.
+      seen: detail.lines.filter((l) => l.status === 'review_required').map((l) => ({ lineId: l.id, countedQty: l.countedQty })),
       idempotencyKey: newKey(),
     });
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     if (isErr(res.body)) {
       setWriteError(res.body);
+      if (res.body.error === 'count_changed') await refresh();
       return;
     }
     await refresh();
@@ -447,7 +498,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
   const cancel = useCallback(async () => {
     if (workspaceId === null || detail === null) return;
     setWriteError(null);
-    const res = await client.call('inventory_stocktake_cancel', { workspaceId, sessionId: detail.session.id, idempotencyKey: newKey() });
+    const res = await client.call(detail.session.legacy ? 'stock_stocktake_cancel' : 'inventory_stocktake_cancel', { workspaceId, sessionId: detail.session.id, idempotencyKey: newKey() });
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     if (isErr(res.body)) {
       setWriteError(res.body);
@@ -479,25 +530,48 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
   }, [detail, t]);
 
   const selected = useMemo(() => sessions.find((s) => s.id === selectedId) ?? null, [sessions, selectedId]);
-  const isOpenLike = detail !== null && (detail.session.status === 'open' || detail.session.status === 'review');
+  const isOpenLike = detail !== null && !detail.session.legacy && (detail.session.status === 'open' || detail.session.status === 'review');
+  const perLine = detail?.session.countsPerLine ?? 1;
   const hideBook = detail !== null && detail.session.blindCount && detail.session.status === 'open';
 
   // The variance line grid, built from the current session detail. Book, counted and variance are
   // numeric (right-aligned tabular figures); the book/variance pair drops out of the column set while
   // a blind session is still open, so a blind counter never sees the frozen figure.
-  const lineColumns = useMemo<DataTableColumn<Line>[]>(() => {
+  const lineColumns = useMemo<TableColumn<Line>[]>(() => {
     const showBook = !hideBook;
-    const cols: DataTableColumn<Line>[] = [
-      { key: 'item', header: t('cycleCounts.col.item'), render: (l) => l.itemName ?? l.itemId },
-      { key: 'location', header: t('cycleCounts.col.location'), render: (l) => l.locationName ?? l.locationId },
+    // What the approval and «Buchen» are judged by stays in the row (`name`): only the place may go.
+    const cols: TableColumn<Line>[] = [
+      {
+        key: 'item',
+        name: true,
+        header: t('cycleCounts.col.item'),
+        // The lot or serial number is part of what the line is: it is found and sorted with the item.
+        value: (l) => (l.tracked === '' ? (l.itemName ?? l.itemId) : `${l.itemName ?? l.itemId} ${l.tracked}`),
+        render: (l) => (l.tracked === '' ? (l.itemName ?? l.itemId) : <>{l.itemName ?? l.itemId} <span className="cc-muted">{l.tracked}</span></>),
+      },
+      { key: 'location', header: t('cycleCounts.col.location'), kind: 'category', value: (l) => l.locationName ?? l.locationId },
     ];
     if (showBook) {
-      cols.push({ key: 'book', header: t('cycleCounts.col.book'), numeric: true, render: (l) => l.bookQty ?? '-' });
+      cols.push({ key: 'book', name: true, header: t('cycleCounts.col.book'), kind: 'number', value: (l) => l.bookQty });
+      // Only where goods moved between the freeze and the count: without it book, counted and difference do not add up.
+      if (detail !== null && detail.lines.some((l) => (l.movedQty ?? 0) !== 0)) {
+        cols.push({
+          key: 'moved',
+          name: true,
+          header: t('cycleCounts.col.moved'),
+          kind: 'number',
+          value: (l) => l.movedQty,
+          render: (l) => (l.movedQty === null ? '-' : l.movedQty > 0 ? `+${l.movedQty}` : l.movedQty),
+        });
+      }
     }
     cols.push({
       key: 'counted',
+      name: true,
       header: t('cycleCounts.col.counted'),
-      numeric: true,
+      kind: 'number',
+      value: (l) => l.countedQty,
+      control: isOpenLike,
       render: (l) =>
         isOpenLike ? (
           <input
@@ -515,8 +589,10 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
     if (showBook) {
       cols.push({
         key: 'variance',
+        name: true,
         header: t('cycleCounts.col.variance'),
-        numeric: true,
+        kind: 'number',
+        value: (l) => l.varianceQty,
         render: (l) => (
           <span className={l.varianceQty !== null && l.varianceQty < 0 ? 'cc-neg' : l.varianceQty !== null && l.varianceQty > 0 ? 'cc-pos' : undefined}>
             {l.varianceQty === null ? '-' : l.varianceQty > 0 ? `+${l.varianceQty}` : l.varianceQty}
@@ -526,12 +602,33 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
     }
     cols.push({
       key: 'status',
+      name: true,
       header: t('cycleCounts.col.status'),
-      render: (l) => <Status kind={LINE_KIND[l.status] ?? 'neutral'} label={t(`cycleCounts.lineStatus.${l.status}`)} />,
+      kind: 'status',
+      // What the cell says is what it is filtered and sorted by: counts that differ, counts taken so far, else the status.
+      value: (l) => (l.differing !== null ? l.differing.map((c) => c.qty).join(' / ') : l.status === 'pending' && l.countsTaken > 0 ? t('cycleCounts.countsTaken', { n: l.countsTaken, of: perLine }) : t(`cycleCounts.lineStatus.${l.status}`)),
+      render: (l) =>
+        l.differing !== null ? (
+          <Tooltip content={t('cycleCounts.countsDiffer', { counts: l.differing.map((c) => `${c.countedBy} ${c.qty}${typeof c.countedOn === 'string' ? ` (${formatDate(c.countedOn)})` : ''}`).join(', ') })}>
+            <span className="cc-differ" tabIndex={0}>
+              <Status kind="warn" label={l.differing.map((c) => c.qty).join(' / ')} />
+            </span>
+          </Tooltip>
+        ) : l.status === 'pending' && l.countsTaken > 0 ? (
+          <Tooltip content={t('cycleCounts.countsTakenOf', { n: l.countsTaken, of: perLine })}>
+            <span className="cc-differ" tabIndex={0}>
+              <Status kind="pending" label={t('cycleCounts.countsTaken', { n: l.countsTaken, of: perLine })} />
+            </span>
+          </Tooltip>
+        ) : (
+          <Status kind={LINE_KIND[l.status] ?? 'neutral'} label={t(`cycleCounts.lineStatus.${l.status}`)} />
+        ),
     });
     if (isOpenLike) {
       cols.push({
         key: 'actions',
+        name: true,
+        control: true,
         header: t('cycleCounts.col.actions'),
         // K-21: the count's own commit stays beside its field; Nachzählen sits behind the overflow.
         render: (l) => (
@@ -539,7 +636,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
             <button type="button" className="btn btn--secondary btn--sm" disabled={!canWrite} onClick={() => void saveCount(l)}>
               {t('cycleCounts.saveCount')}
             </button>
-            {l.countedQty !== null && canWrite && (
+            {(l.countedQty !== null || l.countsTaken > 0) && canWrite && (
               <OverflowMenu
                 quiet
                 label={t('cycleCounts.lineActions', { item: l.itemName ?? l.itemId })}
@@ -551,33 +648,49 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
       });
     }
     return cols;
-  }, [t, hideBook, isOpenLike, countInputs, canWrite, saveCount, requestRecount]);
+  }, [t, detail, hideBook, perLine, isOpenLike, countInputs, canWrite, saveCount, requestRecount]);
+
+  // D187 List A: the search, and the two facets while the heads' own filters are switched off.
+  const typeWord = useCallback((sn: SessionSummary): string => t(`cycleCounts.type.${sn.legacy ? 'stock' : sn.type}`), [t]);
+  const needle = search.trim().toLocaleLowerCase();
+  const keep = useCallback(
+    (sn: SessionSummary) =>
+      (needle === '' ||
+        typeWord(sn).toLocaleLowerCase().includes(needle) ||
+        formatCalendar(sn.freezeAt).toLocaleLowerCase().includes(needle)) &&
+      (statusFilter === null || sn.status === statusFilter) &&
+      (typeFilter === null || (!sn.legacy && sn.type === typeFilter)),
+    [needle, typeWord, statusFilter, typeFilter],
+  );
+  const sessionColumns = useMemo<TableColumn<SessionSummary>[]>(() => {
+    // A count of the stock verbs says nothing about its lines.
+    const figure = (of: (sn: SessionSummary) => number) => (sn: SessionSummary) => (sn.legacy ? null : of(sn));
+    return [
+      { key: 'type', name: true, header: t('cycleCounts.form.type'), kind: 'category', value: typeWord, render: (sn) => <span className="cc-li-type">{typeWord(sn)}</span> },
+      {
+        key: 'status',
+        header: t('cycleCounts.col.status'),
+        kind: 'status',
+        value: (sn) => t(`cycleCounts.status.${sn.status}`),
+        render: (sn) => <Status kind={SESSION_KIND[sn.status] ?? 'neutral'} label={t(`cycleCounts.status.${sn.status}`)} />,
+      },
+      { key: 'freeze', header: t('cycleCounts.freeze'), kind: 'date', value: (sn) => sn.freezeAt },
+      { key: 'progress', header: t('cycleCounts.progress'), kind: 'number', value: figure((sn) => sn.progressPct), render: (sn) => (sn.legacy ? '' : `${sn.progressPct}%`) },
+      { key: 'lines', header: t('cycleCounts.lineCount', { n: '' }).trim(), kind: 'number', value: figure((sn) => sn.totalLines) },
+      { key: 'counted', header: t('cycleCounts.lineStatus.counted'), kind: 'number', value: figure((sn) => sn.countedLines), hidden: true },
+      { key: 'review', header: t('cycleCounts.lineStatus.review_required'), kind: 'number', value: figure((sn) => sn.reviewRequiredLines), hidden: true },
+    ];
+  }, [t, typeWord]);
+  const list = useTableList<SessionSummary>({ id: 'counts', name: t('cycleCounts.listLabel'), columns: sessionColumns, rows: sessions, rowKey: byId, loads: 'all', keep });
 
   if (workspaceId === null) return <NoWorkspaceState body={t('cycleCounts.noWorkspace')} />;
   if (denied) return <PermissionDenied title={t('cycleCounts.title')} />;
 
-  // D187 List A: the search and the two facets narrow the sessions.
-  const needle = search.trim().toLocaleLowerCase();
-  const shownSessions = sessions.filter(
-    (sn) =>
-      (needle === '' ||
-        t(`cycleCounts.type.${sn.type}`).toLocaleLowerCase().includes(needle) ||
-        formatCalendar(sn.freezeAt).toLocaleLowerCase().includes(needle)) &&
-      (statusFilter === null || sn.status === statusFilter) &&
-      (typeFilter === null || sn.type === typeFilter),
-  );
   const clearFilters = () => {
     setSearch('');
     setStatusFilter(null);
     setTypeFilter(null);
   };
-  const sessionColumns: DataTableColumn<SessionSummary>[] = [
-    { key: 'type', header: t('cycleCounts.form.type'), render: (sn) => <span className="cc-li-type">{t(`cycleCounts.type.${sn.type}`)}</span> },
-    { key: 'status', header: t('cycleCounts.col.status'), render: (sn) => <Status kind={SESSION_KIND[sn.status] ?? 'neutral'} label={t(`cycleCounts.status.${sn.status}`)} /> },
-    { key: 'freeze', header: t('cycleCounts.freeze'), render: (sn) => formatCalendar(sn.freezeAt) },
-    { key: 'progress', header: t('cycleCounts.progress'), numeric: true, render: (sn) => `${sn.progressPct}%` },
-    { key: 'lines', header: t('cycleCounts.lineCount', { n: '' }).trim(), numeric: true, headerHidden: true, render: (sn) => t('cycleCounts.lineCount', { n: sn.totalLines }) },
-  ];
 
   const newCount = (
     <button
@@ -586,7 +699,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
       disabled={!canWrite}
       onClick={() => {
         setWriteError(null);
-        setCreateDraft(emptyCreate());
+        seedFreezeAt(bookToday());
         setCreateDrawer(true);
       }}
     >
@@ -602,8 +715,13 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
         <SurfaceHeader
           title={t('cycleCounts.title')}
           help={<SurfaceHelp surface="CycleCounts" />}
-          count={showSkeleton ? undefined : shownSessions.length}
-          actions={newCount}
+          {...(showSkeleton ? {} : list.count)}
+          actions={
+            <>
+              {newCount}
+              <TableGear />
+            </>
+          }
         />
       )}
 
@@ -611,9 +729,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
         <ErrorBanner context="read" message={t('cycleCounts.error.transport')} onRetry={() => void loadList()} />
       )}
 
-      {showSkeleton ? (
-        <DataTable columns={[]} rows={[]} rowKey={() => ''} loading skeletonRows={4} />
-      ) : sessions.length === 0 ? (
+      {!showSkeleton && sessions.length === 0 ? (
         <EmptyState
           title={t('cycleCounts.empty.title')}
           hint={t('cycleCounts.empty.hint')}
@@ -623,7 +739,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
                   label: t('cycleCounts.new'),
                   onClick: () => {
                     setWriteError(null);
-                    setCreateDraft(emptyCreate());
+                    seedFreezeAt(bookToday());
                     setCreateDrawer(true);
                   },
                 },
@@ -637,7 +753,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
             onSearchChange={setSearch}
             searchLabel={t('cycleCounts.search')}
             searchPlaceholder={t('cycleCounts.search')}
-            facets={[
+            facets={list.view.enabled ? undefined : [
               {
                 key: 'status',
                 label: t('cycleCounts.col.status'),
@@ -655,12 +771,12 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
             ]}
           />
           <DataTable
-            columns={sessionColumns}
-            rows={shownSessions}
-            rowKey={(sn) => sn.id}
+            list={list}
             caption={t('cycleCounts.listLabel')}
+            loading={showSkeleton}
+            skeletonRows={4}
             isRowCurrent={(sn) => sn.id === selectedId}
-            rowLabel={(sn) => `${t(`cycleCounts.type.${sn.type}`)} ${formatCalendar(sn.freezeAt)}`}
+            rowLabel={(sn) => `${typeWord(sn)} ${formatCalendar(sn.freezeAt)}`}
             emptyState={
               <EmptyState
                 title={t('cycleCounts.emptyFiltered')}
@@ -672,7 +788,8 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
             expand={{
               openKey: selectedId,
               onOpenChange: (key) => choose(key),
-              label: (sn) => t('cycleCounts.expandLabel', { type: t(`cycleCounts.type.${sn.type}`), date: formatCalendar(sn.freezeAt) }),
+              label: (sn) => t('cycleCounts.expandLabel', { type: typeWord(sn), date: formatCalendar(sn.freezeAt) }),
+              name: (sn) => `${typeWord(sn)} ${formatCalendar(sn.freezeAt)}`,
               render: () =>
                 selected === null || detail === null ? null : (
                   <section className="cc-detail" aria-label={t('cycleCounts.detailLabel')}>
@@ -680,11 +797,12 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
                 <div className="cc-detail-head">
                   <div>
                     <h2 className="cc-detail-title">
-                      {t(`cycleCounts.type.${detail.session.type}`)}{' '}
+                      {typeWord(detail.session)}{' '}
                       <Status kind={SESSION_KIND[detail.session.status] ?? 'neutral'} label={t(`cycleCounts.status.${detail.session.status}`)} />
                     </h2>
                     <p className="cc-muted">
-                      {t('cycleCounts.freeze')}: {formatCalendar(detail.session.freezeAt)} · {t('cycleCounts.progress')}: {detail.session.progressPct}%
+                      {t('cycleCounts.freeze')}: {formatCalendar(detail.session.freezeAt)}
+                      {!detail.session.legacy && ` · ${t('cycleCounts.progress')}: ${detail.session.progressPct}%`}
                     </p>
                   </div>
                   {/* D152 rule 2: the session's actions exist only while it is open or in review.
@@ -698,7 +816,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
                       message={t('cycleCounts.reviewBanner', { n: detail.session.reviewRequiredLines })}
                     />
                   )}
-                  {isOpenLike && (
+                  {(isOpenLike || detail.session.legacy) && detail.session.status !== 'cancelled' && (
                   <div className="cc-actions">
                     {detail.session.reviewRequiredLines > 0 && (
                       <button
@@ -714,9 +832,11 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
                         (`inventory_stocktake_commit`), so it is not the money tint (K-08, the C2 money
                         critic, F5). The header holds the one primary, so this is secondary; the
                         consequence confirm it opens carries the primary. */}
-                    <button type="button" className="btn btn--secondary" disabled={!canWrite} onClick={() => setPendingWrite('commit')}>
-                      {t('cycleCounts.commit')}
-                    </button>
+                    {isOpenLike && (
+                      <button type="button" className="btn btn--secondary" disabled={!canWrite} onClick={() => setPendingWrite('commit')}>
+                        {t('cycleCounts.commit')}
+                      </button>
+                    )}
                     <button type="button" className="btn btn--ghost" disabled={!canWrite} onClick={() => setPendingWrite('cancel')}>
                       {t('cycleCounts.cancel')}
                     </button>
@@ -736,15 +856,14 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
 
                 {writeError && <ErrorBanner error={writeError} message={localError(writeError)} />}
 
-                <DataTable
-                  columns={lineColumns}
-                  rows={detail.lines}
-                  rowKey={(l) => l.id}
-                  caption={t('cycleCounts.detailLabel')}
-                  loading={detailLoading}
-                  skeletonRows={3}
-                  emptyState={<p className="cc-muted">{t('cycleCounts.noLines')}</p>}
-                />
+                {/* The day matters only when the freeze is not today: goods may have moved in between. */}
+                {isOpenLike && canWrite && detail.session.freezeAt !== bookToday() && (
+                  <Field label={t('cycleCounts.countedOn')} size="date">
+                    <DateField draft id="cc-counted-on" value={countedOn} max={bookToday()} onChange={setCountedOn} />
+                  </Field>
+                )}
+
+                <LineTable columns={lineColumns} lines={detail.lines} loading={detailLoading} />
               </>
                   </section>
                 ),
@@ -758,6 +877,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
         onClose={() => setCreateDrawer(false)}
         title={t('cycleCounts.form.title')}
         closeLabel={t('cycleCounts.close')}
+        kept={kept}
         footer={
           <>
             <button type="button" className="btn btn--secondary" onClick={() => setCreateDrawer(false)}>
@@ -781,7 +901,7 @@ export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
           />
         </Field>
         <Field label={t('cycleCounts.form.freeze')} size="date">
-          <input id="cc-freeze" className="field" type="date" value={createDraft.freezeAt} onChange={(e) => setCreateDraft({ ...createDraft, freezeAt: e.target.value })} />
+          <DateField draft id="cc-freeze" value={freezeAt || null} onChange={(iso) => setFreezeAt(iso ?? '')} />
         </Field>
         <label className="cc-check">
           <input type="checkbox" checked={createDraft.blindCount} onChange={(e) => setCreateDraft({ ...createDraft, blindCount: e.target.checked })} />

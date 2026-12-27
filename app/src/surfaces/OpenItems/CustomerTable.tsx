@@ -12,31 +12,31 @@
  * ignore, so the word appears nowhere on this surface. `oldestOverdueDays` is a count of days past a
  * due date and the column says exactly that, without borrowing a legal term.
  *
- * THE EXPANSION AFFORDANCE IS THE SHIPPED CHEVRON, in the same shape `Payments.tsx` uses for its own
- * expandable rows, with the expanded row rendered as a sibling `<tr>` carrying a `colSpan` cell.
+ * BOTH TABLES ARE THE SHARED LIST (D311): sorting, filters, widths and columns come from `useTableList`, and a row opens
+ * below itself through `expand`.
  *
  * ZUWEISEN HANGS OFF EACH PARKED ROW, NEVER OFF THE AGGREGATE. `customer_balance` returns `items`,
  * which may hold several parked rows with different `paymentId`s, and `/payments/new?allocate=<id>` takes
  * exactly one. One button on an aggregate could not say which payment it opens, so the aggregate
  * figure is a figure and the action sits where the id is unambiguous.
  *
- * THE ROW THAT BELONGS TO NOBODY has NO expand control at all: `customer_balance` requires a customer
- * id, so there is nothing to expand to, and an expander that opens an empty panel is the dead end the
- * canon names first. No shipped write verb can produce such a row today, and the branch is here
- * because the read model types it, not because a workspace has one.
+ * THE ROW THAT BELONGS TO NOBODY: `customer_balance` requires a customer id, so there is no balance to open. No shipped
+ * write verb can produce such a row today; the branch is here because the read model types it.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 
+import { useBackHere } from '../../components/SurfaceHeader';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
+import { allocateHref, documentHref } from '../../lib/addresses';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney, formatDate } from '../../i18n';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
+import { RefundOver, RefundOverMark } from '../../components/RefundOver';
 import { ErrorBanner, Skeleton } from '../../components/states';
-import { ChevronRightGlyph } from '../../components/icons';
 import {
-  customerLabelKey,
   onAccountNoteKey,
   parkedKindKey,
   parseCustomerBalance,
@@ -45,111 +45,76 @@ import {
   type OpenItem,
 } from './model';
 
+const NO_ITEMS: readonly OpenItem[] = [];
+const itemKey = (item: OpenItem) => item.documentId ?? item.paymentId ?? '';
+
 export interface CustomerTableProps {
   rows: readonly CustomerAging[];
   baseCurrency: string;
   asOf: string;
+  /** Another day than today is on screen: its amounts are not what could be paid back now. */
+  historical: boolean;
+  /** The page's search, by customer name. */
+  search: string;
   /** The customer whose row is expanded, from `?expand=`, or null. */
   expandedId: string | null;
   onToggle: (customerId: string | null) => void;
 }
 
-export function CustomerTable({ rows, baseCurrency, asOf, expandedId, onToggle }: CustomerTableProps) {
+export function CustomerTable({ rows, baseCurrency, asOf, historical, search, expandedId, onToggle }: CustomerTableProps) {
   const t = useT();
+  const columns = useMemo<TableColumn<CustomerAging>[]>(
+    () => [
+      { key: 'customer', header: t('openItems.column.customer'), name: true, value: (row) => row.customerName ?? t('openItems.noCustomer') },
+      { key: 'itemCount', header: t('openItems.column.itemCount'), kind: 'number', value: (row) => row.openItemCount },
+      {
+        key: 'oldestOverdue',
+        header: t('openItems.column.oldestOverdue'),
+        kind: 'number',
+        value: (row) => row.oldestOverdueDays,
+        render: (row) => (row.oldestOverdueDays === 0 ? t('openItems.noOverdue') : t('openItems.days', { n: row.oldestOverdueDays })),
+      },
+      { key: 'open', header: t('openItems.column.open'), kind: 'amount', value: (row) => ({ minor: row.baseTotalOpenMinor, currency: baseCurrency }), render: (row) => formatMoney(row.baseTotalOpenMinor, baseCurrency) },
+    ],
+    [t, baseCurrency],
+  );
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback((row: CustomerAging) => needle === '' || (row.customerName ?? '').toLowerCase().includes(needle), [needle]);
+  const list = useTableList<CustomerAging>({ id: 'open-items-customers', columns, rows, rowKey: (row) => row.customerId ?? 'none', loads: 'all', keep });
   return (
-    <div className="oi-table-wrap">
-      <table className="oi-table">
-        <thead>
-          <tr>
-            <th scope="col">{t('openItems.column.customer')}</th>
-            <th scope="col" className="oi-num">
-              {t('openItems.column.itemCount')}
-            </th>
-            <th scope="col" className="oi-num">
-              {t('openItems.column.oldestOverdue')}
-            </th>
-            <th scope="col" className="oi-num">
-              {t('openItems.column.open')}
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <CustomerRow
-              key={row.customerId ?? 'none'}
-              row={row}
-              baseCurrency={baseCurrency}
-              asOf={asOf}
-              expanded={row.customerId !== null && expandedId === row.customerId}
-              onToggle={() =>
-                onToggle(row.customerId !== null && expandedId === row.customerId ? null : row.customerId)
-              }
-            />
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      list={list}
+      caption={t('openItems.tab.byCustomer')}
+      expand={{
+        // `customer_balance` needs a customer: the row that belongs to nobody has no balance to read.
+        render: (row) => (row.customerId === null ? t('openItems.noCustomer') : <CustomerBalancePanel customerId={row.customerId} asOf={asOf} historical={historical} />),
+        label: (row) => row.customerName ?? t('openItems.noCustomer'),
+        openKey: expandedId,
+        onOpenChange: onToggle,
+      }}
+    />
   );
 }
 
-interface CustomerRowProps {
-  row: CustomerAging;
-  baseCurrency: string;
-  asOf: string;
-  expanded: boolean;
-  onToggle: () => void;
-}
-
-function CustomerRow({ row, baseCurrency, asOf, expanded, onToggle }: CustomerRowProps) {
-  const t = useT();
-  const missing = customerLabelKey(row.customerName);
-  const name = missing === null ? (row.customerName ?? '') : t(missing);
-
-  return (
-    <>
-      <tr>
-        <th scope="row" className="oi-customer-cell">
-          {/* No expand control at all when there is no id: `customer_balance` has nothing to open. */}
-          {row.customerId === null ? (
-            <span className="oi-customer-name">{name}</span>
-          ) : (
-            <button
-              type="button"
-              className={`oi-expander${expanded ? ' oi-expander--on' : ''}`}
-              aria-expanded={expanded}
-              onClick={onToggle}
-            >
-              <ChevronRightGlyph size={14} className="oi-expander-glyph" />
-              <span className="oi-customer-name">{name}</span>
-            </button>
-          )}
-        </th>
-        <td className="oi-num">{row.openItemCount}</td>
-        <td className="oi-num">
-          {row.oldestOverdueDays === 0 ? t('openItems.noOverdue') : t('openItems.days', { n: row.oldestOverdueDays })}
-        </td>
-        <td className="oi-num oi-money t-money">{formatMoney(row.baseTotalOpenMinor, baseCurrency)}</td>
-      </tr>
-      {expanded && row.customerId !== null && (
-        <tr className="oi-expansion-row">
-          <td colSpan={4}>
-            <CustomerBalancePanel customerId={row.customerId} asOf={asOf} />
-          </td>
-        </tr>
-      )}
-    </>
-  );
+/** The payment form with this credit note's whole amount: the form says what is too much, and offers what is there. */
+function payOutHref(customerId: string, item: OpenItem): string {
+  const minor = Math.abs(item.openMinor);
+  const amount = `${Math.floor(minor / 100)}.${String(minor % 100).padStart(2, '0')}`;
+  return `/payments/new?${new URLSearchParams({ direction: 'outgoing', counterparty: customerId, amount }).toString()}`;
 }
 
 /** D-S3: one customer's items and their signed parked position, read from `customer_balance`. */
-function CustomerBalancePanel({ customerId, asOf }: { customerId: string; asOf: string }) {
+function CustomerBalancePanel({ customerId, asOf, historical }: { customerId: string; asOf: string; historical: boolean }) {
   const t = useT();
+  const back = useBackHere(t('openItems.title'));
   const client = useClient();
   const workspaceId = useWorkspaceId();
 
   const [view, setView] = useState<CustomerBalanceView | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  /** The credit note whose box is open under its row. */
+  const [openCredit, setOpenCredit] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (workspaceId === null) {
@@ -178,45 +143,63 @@ function CustomerBalancePanel({ customerId, asOf }: { customerId: string; asOf: 
     void load();
   }, [load]);
 
+  const overOf = useCallback(
+    (item: OpenItem) => (historical || item.documentId === null ? undefined : view?.creditRefunds.find((r) => r.documentId === item.documentId)),
+    [historical, view],
+  );
+  const ownCurrency = view?.baseCurrency;
+
   // The nested items table, on the shared DataTable (frame overflow, sticky header, density). The
   // panel above owns loading/error/empty, so this renders only settled rows. Every figure comes
   // VERBATIM from `customer_balance` via `formatMoney`; nothing is summed in the browser.
-  const itemColumns: DataTableColumn<OpenItem>[] = [
-    {
-      key: 'document',
-      header: t('openItems.column.document'),
-      render: (item) =>
-        item.kind === 'document' && item.documentId !== null ? (
-          <Link className="oi-doc-link link-inline" to={`/documents/${item.documentId}`}>{item.number ?? ''}</Link>
-        ) : (
-          <span className="oi-chip">{t(parkedKindKey(item))}</span>
-        ),
-    },
-    {
-      key: 'dueDate',
-      header: t('openItems.column.dueDate'),
-      render: (item) => (item.dueDate === null ? t('openItems.noDueDate') : formatDate(item.dueDate)),
-    },
-    {
-      key: 'open',
-      header: t('openItems.column.open'),
-      numeric: true,
-      render: (item) => formatMoney(item.openMinor, item.currency),
-    },
-    {
-      key: 'actions',
-      header: t('openItems.rowActions'),
-      headerHidden: true,
-      // Zuweisen hangs off each parked row (never an aggregate): `/payments/new?allocate=<id>` takes
-      // exactly one payment id. This surface performs no allocation; it navigates to where it happens.
-      render: (item) =>
-        item.kind === 'on_account' && item.paymentId !== null ? (
-          <Link className="btn btn--ghost btn--sm" to={`/payments/new?allocate=${item.paymentId}`}>
-            {t('openItems.assignCredit')}
-          </Link>
-        ) : null,
-    },
-  ];
+  const itemColumns = useMemo<TableColumn<OpenItem>[]>(
+    () => [
+      {
+        key: 'document',
+        header: t('openItems.column.document'),
+        name: true,
+        value: (item) => item.number ?? t(parkedKindKey(item)),
+        render: (item) =>
+          item.kind === 'document' && item.documentId !== null ? (
+            <Link className="oi-doc-link link-inline" to={documentHref(item.documentId)} state={back}>{item.number ?? ''}</Link>
+          ) : (
+            <span className="oi-chip">{t(parkedKindKey(item))}</span>
+          ),
+      },
+      { key: 'dueDate', header: t('openItems.column.dueDate'), kind: 'date', value: (item) => item.dueDate, render: (item) => (item.dueDate === null ? t('openItems.noDueDate') : formatDate(item.dueDate)) },
+      { key: 'open', header: t('openItems.column.open'), kind: 'amount', value: (item) => ({ minor: item.openMinor, currency: item.currency }), render: (item) => {
+        const over = overOf(item);
+        const money = formatMoney(item.openMinor, item.currency);
+        if (over === undefined) return money;
+        return (
+          <span className="oi-open-over">
+            {money}
+            <RefundOverMark over={over} open={openCredit === over.documentId} onToggle={() => setOpenCredit(openCredit === over.documentId ? null : over.documentId)} />
+          </span>
+        );
+      } },
+      {
+        key: 'actions',
+        header: t('openItems.rowActions'),
+        control: true,
+        // Zuweisen hangs off each parked row (never an aggregate): `/payments/new?allocate=<id>` takes
+        // exactly one payment id. This surface performs no allocation; it navigates to where it happens.
+        render: (item) =>
+          item.kind === 'on_account' && item.paymentId !== null ? (
+            <Link className="btn btn--ghost btn--sm" to={allocateHref(item.paymentId)}>
+              {t('openItems.assignCredit')}
+            </Link>
+          ) : !historical && item.kind === 'document' && item.direction === 'outgoing' && item.openMinor < 0 && item.currency === ownCurrency ? (
+            // The form books in the base currency, so a credit note in another one has no button here.
+            <Link className="btn btn--ghost btn--sm" to={payOutHref(customerId, item)}>
+              {t('payment.refundOver.payOut')}
+            </Link>
+          ) : null,
+      },
+    ],
+    [t, overOf, openCredit, historical, ownCurrency, customerId],
+  );
+  const list = useTableList<OpenItem>({ id: 'open-items-of-customer', name: t('openItems.balance.itemsCaption'), columns: itemColumns, rows: view?.items ?? NO_ITEMS, rowKey: itemKey, loads: 'all' });
 
   if (loading) return <Skeleton rows={3} />;
   if (failed || view === null) {
@@ -257,10 +240,22 @@ function CustomerBalancePanel({ customerId, asOf }: { customerId: string; asOf: 
       </dl>
 
       <DataTable
-        columns={itemColumns}
-        rows={view.items}
-        rowKey={(item) => item.documentId ?? item.paymentId ?? ''}
+        list={list}
         caption={t('openItems.balance.itemsCaption')}
+        {...(historical || view.creditRefunds.length === 0
+          ? {}
+          : {
+              expand: {
+                canExpand: (item: OpenItem) => overOf(item) !== undefined,
+                label: (item: OpenItem) => item.number ?? '',
+                openKey: openCredit,
+                onOpenChange: setOpenCredit,
+                render: (item: OpenItem) => {
+                  const over = overOf(item);
+                  return over === undefined ? null : <RefundOver over={over} wide />;
+                },
+              },
+            })}
       />
     </div>
   );

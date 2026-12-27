@@ -23,24 +23,27 @@
  * No `Provenance` (C3): the reason read model carries no author/timestamp to show. No `ConsequenceLine`
  * (C4): the reason verbs carry no engine consequence sentence to render.
  */
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { useClient } from '../../lib/client-context';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, refusalText } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
 import { Status } from '../../components/Status';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
-import { IconButton } from '../../components/IconButton';
+import { KeptMark, KeptScope } from '../../components/KeptMark';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
+import { PageExplain } from '../../components/PageExplain';
 import './ReasonCodes.css';
 
 /** The §H-ENUM reason categories, mirrored from `src/core/inventory/reason.ts`. */
@@ -62,6 +65,7 @@ type Category = (typeof CATEGORIES)[number];
 /** The J05 reason rejection codes with a surface-scoped message. Others fall through to the global map. */
 const REASON_ERROR_CODES = new Set(['duplicate_code']);
 
+const reasonKey = (r: { id: string }): string => r.id;
 const newKey = (): string => crypto.randomUUID();
 
 interface Reason {
@@ -124,11 +128,10 @@ export function ReasonCodes() {
   const [showArchived, setShowArchived] = useState(false);
 
   const [search, setSearch] = useState('');
-  const [addDraft, setAddDraft] = useState<{ code: string; name: string; category: Category }>({
-    code: '',
-    name: '',
-    category: 'shrinkage',
-  });
+  const kept = useKeptForm(workspaceId, 'reasonCodes.new', { onAct: () => setWriteError(null) });
+  const [addDraft, setAddDraft] = useKept(kept, 'draft', { code: '', name: '' });
+  // The category stays for the next code after a save, and alone it is nobody's entry.
+  const [addCategory, setAddCategory] = useKept<Category>(kept, 'category', 'shrinkage', { beside: 'stays' });
   const [drawer, setDrawer] = useState(false);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [writeError, setWriteError] = useState<Err | null>(null);
@@ -204,22 +207,21 @@ export function ReasonCodes() {
     if (workspaceId === null) return;
     setWriteError(null);
     const res = await client.call('inventory_reason_create', {
+      idempotencyKey: kept.key(),
       workspaceId,
       code: addDraft.code.trim(),
       name: addDraft.name.trim(),
-      category: addDraft.category,
+      category: addCategory,
       requiresNote: false,
       defaultForStocktake: false,
       description: undefined,
-      idempotencyKey: newKey(),
     });
     if (isErr(res.body)) {
       setWriteError(res.body);
       return;
     }
-    setAddDraft({ code: '', name: '', category: addDraft.category });
     await load();
-  }, [client, workspaceId, addDraft, load]);
+  }, [client, workspaceId, addDraft, addCategory, load, kept]);
 
   const archive = useCallback(
     async (r: Reason) => {
@@ -235,32 +237,35 @@ export function ReasonCodes() {
     [client, workspaceId, load],
   );
 
+  // D311: the shared list. The code and the name name the row; every column sorts and filters by its words. An archived row
+  // dims via the rowClassName hook; its Status word still carries the state, so colour is never the only signal.
+  const columns = useMemo<TableColumn<Reason>[]>(
+    () => [
+      { key: 'code', header: t('reasonCodes.col.code'), name: true, render: (r) => <span className="rc-code">{r.code}</span> },
+      { key: 'name', header: t('reasonCodes.col.name'), name: true, fill: true },
+      { key: 'category', header: t('reasonCodes.col.category'), kind: 'category', value: (r) => t(`reasonCodes.category.${r.category}`) },
+      { key: 'note', header: t('reasonCodes.col.note'), kind: 'category', value: (r) => (r.requiresNote ? t('reasonCodes.noteRequiredMark') : null) },
+      {
+        key: 'state',
+        header: t('reasonCodes.col.state'),
+        kind: 'status',
+        value: (r) => t(r.isActive ? 'reasonCodes.state.active' : 'reasonCodes.state.archived'),
+        render: (r) => (
+          <Status
+            kind={r.isActive ? 'success' : 'inactive'}
+            label={t(r.isActive ? 'reasonCodes.state.active' : 'reasonCodes.state.archived')}
+          />
+        ),
+      },
+    ],
+    [t],
+  );
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback((r: Reason) => needle === '' || `${r.code} ${r.name}`.toLowerCase().includes(needle), [needle]);
+  const list = useTableList<Reason>({ id: 'reason-codes', columns, rows: reasons, rowKey: reasonKey, loads: 'all', keep });
+
   if (workspaceId === null) return <NoWorkspaceState body={t('reasonCodes.noWorkspace')} />;
   if (denied) return <PermissionDenied title={t('reasonCodes.title')} />;
-
-  // The list columns: text left, the category as plain text, the state as the shared Status (K-22).
-  // An archived row dims via the rowClassName hook; its Status word still carries the state, so colour
-  // is never the only signal. The row opens the editor; Archivieren sits behind the row overflow (K-21).
-  const columns: DataTableColumn<Reason>[] = [
-    { key: 'code', header: t('reasonCodes.col.code'), render: (r) => <span className="rc-code">{r.code}</span> },
-    { key: 'name', header: t('reasonCodes.col.name'), render: (r) => r.name },
-    {
-      key: 'category',
-      header: t('reasonCodes.col.category'),
-      render: (r) => t(`reasonCodes.category.${r.category}`),
-    },
-    { key: 'note', header: t('reasonCodes.col.note'), render: (r) => (r.requiresNote ? t('reasonCodes.noteRequiredMark') : '') },
-    {
-      key: 'state',
-      header: t('reasonCodes.col.state'),
-      render: (r) => (
-        <Status
-          kind={r.isActive ? 'success' : 'inactive'}
-          label={t(r.isActive ? 'reasonCodes.state.active' : 'reasonCodes.state.archived')}
-        />
-      ),
-    },
-  ];
 
   // K-21: the row's other verbs behind ONE overflow; archiving is the last item and reads as danger.
   const rowActions = (r: Reason): OverflowMenuItem[] =>
@@ -272,9 +277,6 @@ export function ReasonCodes() {
             : []),
         ]
       : [];
-
-  const needle = search.trim().toLowerCase();
-  const shown = needle === '' ? reasons : reasons.filter((r) => `${r.code} ${r.name}`.toLowerCase().includes(needle));
 
   const drawerFooter: ReactNode = (
     <>
@@ -289,7 +291,7 @@ export function ReasonCodes() {
 
   return (
     <div className="rc">
-      <SurfaceHeader title={t('reasonCodes.title')} help={<SurfaceHelp surface="ReasonCodes" />} count={shown.length} />
+      <SurfaceHeader title={t('reasonCodes.title')} help={<SurfaceHelp surface="ReasonCodes" />} {...list.count} actions={<TableGear />} />
 
       <FilterBar
         searchValue={search}
@@ -308,7 +310,9 @@ export function ReasonCodes() {
       />
 
       {canWrite && (
+        <KeptScope form={kept}>
         <form
+          {...kept.mark}
           className="form-line"
           onSubmit={(event) => {
             event.preventDefault();
@@ -330,25 +334,25 @@ export function ReasonCodes() {
             onChange={(e) => setAddDraft({ ...addDraft, name: e.target.value })}
           />
           <Select
-            value={addDraft.category}
-            onChange={(value) => setAddDraft({ ...addDraft, category: value as Category })}
+            value={addCategory}
+            onChange={(value) => setAddCategory(value as Category)}
             options={CATEGORIES.map((c) => ({ value: c, label: t(`reasonCodes.category.${c}`) }))}
             ariaLabel={t('reasonCodes.form.category')}
           />
           <button type="submit" className="btn btn--secondary" disabled={addDraft.code.trim() === '' || addDraft.name.trim() === ''}>
             {t('reasonCodes.add')}
           </button>
-          <IconButton icon="info" context={t('reasonCodes.addInfo')} />
+          <PageExplain of="reasonCode" size="normal" />
+          <KeptMark form={kept} />
         </form>
+        </KeptScope>
       )}
 
       {failed && <ErrorBanner context="read" message={t('reasonCodes.error.transport')} onRetry={() => void load()} />}
       {writeError && !drawer && <ErrorBanner error={writeError} message={localError(writeError)} />}
 
       <DataTable
-        columns={columns}
-        rows={shown}
-        rowKey={(r) => r.id}
+        list={list}
         caption={t('reasonCodes.list.caption')}
         loading={loading}
         skeletonRows={4}

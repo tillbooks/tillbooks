@@ -30,11 +30,13 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { applySavedView } from '../customization/views.js';
 import { getSetting } from '../settings/settings.js';
-import { ADAPTERS, bodySha256, directionOf, DraftGoneError, MailStoreBusyError, MailStoreChangedError, parseHeaders, PreparedDraftWrite, recheckPreparedWrite } from './adapters.js';
+import { schemaShapeOf } from '../store/schemaShape.js';
+import { ADAPTERS, bodySha256, directionOf, DraftGoneError, MailStoreBusyError, MailStoreChangedError, NoMailFolderError, parseHeaders, PreparedDraftWrite, recheckPreparedWrite } from './adapters.js';
 import type { MailStoreAdapter, MboxClientGuard, WalkedMessage } from './adapters.js';
 import { isMailAdapter, isMailBucket, MAIL_ADAPTERS, MAIL_BUCKETS } from './enums.js';
-import type { MailBucket } from './enums.js';
-import { existsSync, statSync } from 'node:fs';
+import type { MailAdapterKind, MailBucket } from './enums.js';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 export interface MailAccountRow {
   id: string;
@@ -136,6 +138,7 @@ function readThread(ctx: WorkspaceContext, threadId: unknown): MailThreadRow | u
  */
 function draftWriteRefusal(e: unknown, storePath: string, draftId?: string): Result {
   if (e instanceof DraftGoneError) return err('draft_gone', { draftId });
+  if (e instanceof NoMailFolderError) return err('needs_mailstore', { storePath });
   if (e instanceof MailStoreBusyError) {
     // D172: a check that could not answer is a choice the workspace can change, so the refusal names it.
     return err('mail_store_busy', { storePath, evidence: e.evidence, reason: e.reason, ...(e.reason === 'mail_client_unknown' ? { settingKey: 'mail.mbox_client_guard' } : {}) });
@@ -160,6 +163,8 @@ export interface ConnectMailInput {
   adapter: string;
   storePath: string;
   address: string;
+  /** Whose folder this is, when its letters do not say so by themselves: a restored account that waits for one, or `new`. */
+  accountId?: string;
   idempotencyKey?: string;
 }
 
@@ -190,15 +195,39 @@ export function connectMailStore(ctx: WorkspaceContext, input: ConnectMailInput)
     return err('unknown_mail_adapter', { storePath: input.storePath, adapter: input.adapter });
   }
 
+  const chosen = typeof input.accountId === 'string' ? input.accountId : undefined;
+  const storePath = withoutEndSlash(input.storePath);
+  const place = placeOf(storePath);
+  // Read before the write lock, like a reindex, and only while a restored account waits for its folder.
+  const wanted = chosen !== undefined && chosen !== NEW_ACCOUNT;
+  const letters: ReadonlyMap<string, string> =
+    wanted || (chosen === undefined && [...accountsWithoutFolder(ctx, input.adapter, input.address), ...accountsAwaitingLetters(ctx, input.adapter, input.address)].length > 0) ? lettersIn(input.adapter, input.storePath) : new Map();
   const run = (): Result => {
     // Natural idempotency beyond the key (US-E04.1 Boundary): the same store under the same
     // address is ONE account however often it is connected. A DIFFERENT store or address is a
     // second account; mail_account is many-per-workspace.
-    const existing = ctx.store.db
-      .prepare('SELECT * FROM mail_account WHERE workspace_id = ? AND adapter = ? AND store_path = ? AND address = ?')
-      .get(ctx.workspaceId, input.adapter, input.storePath, input.address) as MailAccountRow | undefined;
+    const existing = (
+      ctx.store.db.prepare(`SELECT * FROM mail_account WHERE workspace_id = ? AND adapter = ? AND ${SAME_ADDRESS}`).all(ctx.workspaceId, input.adapter, input.address) as MailAccountRow[]
+    ).find((a) => a.store_path !== '' && placeOf(a.store_path) === place);
     if (existing !== undefined) {
+      if (wanted && chosen !== existing.id) return err('invalid_input', { field: 'accountId', reason: 'folder_in_use', accountId: existing.id });
       return ok({ accountId: existing.id, account: mapAccount(existing), created: false });
+    }
+    // An account a restore brought in without its folder (G04 item 16) is the same mailbox: it takes the folder, so its
+    // threads and drafts open again instead of standing beside a second, empty account.
+    const waitingAccounts = accountsWithoutFolder(ctx, input.adapter, input.address);
+    // By name, an account that still awaits letters can be given another folder: the first answer may have been the wrong one.
+    const waiting =
+      chosen === undefined
+        ? (accountForFolder(ctx, waitingAccounts, letters) ?? (accountsMissing(ctx, input, letters).length > 0 ? 'unclear' : undefined))
+        : [...waitingAccounts, ...accountsAwaitingLetters(ctx, input.adapter, input.address)].find((a) => a.id === chosen);
+    if (wanted && waiting === undefined) return err('not_found', { accountId: chosen });
+    // The letters do not say whose folder this is: nothing is written until the caller says so (critic F1).
+    if (waiting === 'unclear') return err('invalid_input', { field: 'accountId', reason: 'account_unclear', newAccount: NEW_ACCOUNT });
+    if (waiting !== undefined) {
+      ctx.store.db.prepare('UPDATE mail_account SET store_path = ?, updated_at = ? WHERE id = ? AND workspace_id = ?').run(storePath, ctx.clock.now(), waiting.id, ctx.workspaceId);
+      placeLetters(ctx, waiting.id, letters, waitingAccounts.every((a) => a.id !== waiting.id));
+      return ok({ accountId: waiting.id, account: mapAccount(readAccount(ctx, waiting.id) as MailAccountRow), created: false });
     }
     const id = ctx.ids.next('mailacc');
     const now = ctx.clock.now();
@@ -207,15 +236,150 @@ export function connectMailStore(ctx: WorkspaceContext, input: ConnectMailInput)
         `INSERT INTO mail_account (id, workspace_id, adapter, address, store_path, enabled, last_indexed_at, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, 1, NULL, ?, ?)`,
       )
-      .run(id, ctx.workspaceId, input.adapter, input.address, input.storePath, now, now);
+      .run(id, ctx.workspaceId, input.adapter, input.address, storePath, now, now);
     const row = readAccount(ctx, id) as MailAccountRow;
     return ok({ accountId: id, account: mapAccount(row), created: true });
   };
 
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'mail_connect', run);
+  const result = typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0 ? ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'mail_connect', run) : ctx.store.tx(run);
+  // The accounts that wait are named to a seat that may list them, and never kept under the key: another seat may repeat it (critic G3).
+  if (!result.ok && result.reason === 'account_unclear' && ctx.capabilities.assert('mail.read').ok) {
+    return { ...result, waiting: sharesOf(ctx, [...accountsWithoutFolder(ctx, input.adapter, input.address), ...accountsMissing(ctx, input, letters)], letters) };
   }
-  return ctx.store.tx(run);
+  return result;
+}
+
+/** `accountId` of a caller who wants an account of its own for a folder no restored account claims. */
+const NEW_ACCOUNT = 'new';
+
+/** One folder, one spelling: the slash at the end says nothing. */
+const withoutEndSlash = (path: string): string => path.replace(/(?<=.)(?<!.\/)\/+$/, '');
+
+/** The folder a path means, however it is spelled or linked (critic G4); a folder that is not here now is told by its spelling. */
+function placeOf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/**
+ * The locator of a letter that has not arrived in the folder its account was given: nothing lies there. A restored account
+ * brings letters it knows from another folder, and a mail program that is still fetching has not put them here yet. Such a letter
+ * was never deleted, so a reindex leaves it, with the drafts and field values of its thread, until it arrives (critic G1).
+ */
+const NOT_ARRIVED = '';
+
+/** One mailbox, however its address is written: capitals say nothing. */
+const SAME_ADDRESS = 'lower(address) = lower(?)';
+
+/**
+ * The threads something hangs on, beyond the index: a draft, a field value, a task, a file, a voice exemplar. The tables are read
+ * from the book itself (every one that names a record by `entity_kind` and `entity_id`, or a thread by `thread_id`), so one that
+ * is added later counts without a list to keep. The audit log is no work: it names what was, also when it is gone.
+ * Only TILL's own tables (`schemaShapeOf`): what another tool keeps in the file says nothing about a letter.
+ */
+function threadsWithWork(ctx: WorkspaceContext): Set<string> {
+  const { db } = ctx.store;
+  const threads = new Set<string>();
+  const add = (sql: string): void => (db.prepare(sql).pluck().all(ctx.workspaceId) as string[]).forEach((id) => threads.add(id));
+  for (const [table, columns] of Object.entries(schemaShapeOf(db))) {
+    const has = new Set(columns);
+    if (!has.has('workspace_id') || table === 'audit_log' || table === 'mail_message') continue;
+    if (has.has('entity_kind') && has.has('entity_id')) add(`SELECT DISTINCT entity_id FROM "${table}" WHERE workspace_id = ? AND entity_kind = 'mail_thread' AND entity_id IS NOT NULL`);
+    if (has.has('thread_id')) add(`SELECT DISTINCT thread_id FROM "${table}" WHERE workspace_id = ? AND thread_id IS NOT NULL`);
+  }
+  add("SELECT DISTINCT m.thread_id FROM voice_exemplar e JOIN mail_message m ON m.workspace_id = e.workspace_id AND m.id = e.source_ref WHERE e.workspace_id = ? AND e.source_kind = 'sent_mail'");
+  return threads;
+}
+
+/**
+ * Give every letter the account knows its place in the folder it was just given, so nothing opens another letter's text before
+ * the first reindex, and a letter that is here now and deleted before that reindex leaves with it. A letter that is not here has
+ * not arrived. Only when the account had another folder before (the wrong one) does a letter read there leave its old place
+ * standing, for the reindex to remove, unless something hangs on it.
+ */
+function placeLetters(ctx: WorkspaceContext, accountId: string, folder: ReadonlyMap<string, string>, hadFolder: boolean): void {
+  const known = ctx.store.db
+    .prepare('SELECT id, thread_id, message_id, store_ref FROM mail_message WHERE workspace_id = ? AND account_id = ?')
+    .all(ctx.workspaceId, accountId) as { id: string; thread_id: string; message_id: string; store_ref: string }[];
+  const work = hadFolder ? threadsWithWork(ctx) : undefined;
+  const place = ctx.store.db.prepare('UPDATE mail_message SET store_ref = ? WHERE id = ? AND workspace_id = ?');
+  for (const letter of known) {
+    const here = folder.get(letter.message_id);
+    if (here === undefined && work !== undefined && !work.has(letter.thread_id)) continue;
+    if ((here ?? NOT_ARRIVED) !== letter.store_ref) place.run(here ?? NOT_ARRIVED, letter.id, ctx.workspaceId);
+  }
+}
+
+/**
+ * What the index calls a letter. A missing Message-ID is repaired rather than fatal: the content hash is a stable identity
+ * for exactly as long as the message itself is unchanged, which is all the index promises.
+ */
+const letterId = (raw: string, messageId: string | undefined): string => messageId ?? `sha256:${bodySha256(raw)}`;
+
+/** Every letter of a mail folder by the id a reindex gives it, with its place there; none when the folder cannot be read (connecting itself reads no letter). */
+function lettersIn(adapter: MailAdapterKind, storePath: string): Map<string, string> {
+  const found = new Map<string, string>();
+  try {
+    for (const m of ADAPTERS[adapter].walk(storePath)) {
+      const id = letterId(m.raw, parseHeaders(m.raw)?.messageId ?? undefined);
+      // The first of two copies is the letter, as in a reindex.
+      if (!found.has(id)) found.set(id, m.storeRef);
+    }
+    return found;
+  } catch {
+    return new Map();
+  }
+}
+
+/** The accounts of one address a restore brought in without their folder, the oldest first. */
+function accountsWithoutFolder(ctx: WorkspaceContext, adapter: string, address: string): { id: string }[] {
+  return ctx.store.db
+    .prepare("SELECT id FROM mail_account WHERE workspace_id = ? AND adapter = ? AND lower(address) = lower(?) AND store_path = '' ORDER BY created_at, id")
+    .all(ctx.workspaceId, adapter, address) as { id: string }[];
+}
+
+/** The accounts of one address that have a folder and still await letters of the backup they came with. */
+function accountsAwaitingLetters(ctx: WorkspaceContext, adapter: string, address: string): { id: string }[] {
+  return ctx.store.db
+    .prepare(
+      `SELECT id FROM mail_account WHERE workspace_id = ? AND adapter = ? AND ${SAME_ADDRESS} AND store_path <> ''
+          AND EXISTS (SELECT 1 FROM mail_message m WHERE m.workspace_id = mail_account.workspace_id AND m.account_id = mail_account.id AND m.store_ref = '${NOT_ARRIVED}')`,
+    )
+    .all(ctx.workspaceId, adapter, address) as { id: string }[];
+}
+
+/** Of those, the ones whose missing letters lie in this folder: it may be the folder that was meant all along. */
+function accountsMissing(ctx: WorkspaceContext, input: ConnectMailInput, folder: ReadonlyMap<string, string>): { id: string }[] {
+  const missing = ctx.store.db.prepare('SELECT message_id FROM mail_message WHERE workspace_id = ? AND account_id = ? AND store_ref = ?').pluck();
+  return accountsAwaitingLetters(ctx, input.adapter, input.address).filter(({ id }) => (missing.all(ctx.workspaceId, id, NOT_ARRIVED) as string[]).some((m) => folder.has(m)));
+}
+
+/** For each account how many letters its index knows (`letters`), how many of them lie in the folder (`found`), the date of its newest one, and whether it has a folder now. */
+function sharesOf(ctx: WorkspaceContext, accounts: readonly { id: string }[], folder: ReadonlyMap<string, string>): { accountId: string; letters: number; found: number; newest: string | null; connected: boolean }[] {
+  const known = ctx.store.db.prepare('SELECT message_id FROM mail_message WHERE workspace_id = ? AND account_id = ?').pluck();
+  const newest = ctx.store.db.prepare('SELECT MAX(sent_at) FROM mail_message WHERE workspace_id = ? AND account_id = ?').pluck();
+  const folderOf = ctx.store.db.prepare('SELECT store_path FROM mail_account WHERE workspace_id = ? AND id = ?').pluck();
+  return accounts.map(({ id }) => {
+    const own = known.all(ctx.workspaceId, id) as string[];
+    return { accountId: id, letters: own.length, found: own.filter((m) => folder.has(m)).length, newest: newest.get(ctx.workspaceId, id) as string | null, connected: folderOf.get(ctx.workspaceId, id) !== '' };
+  });
+}
+
+/**
+ * Whose folder this is: the account with the largest share of its indexed letters in it, at least half. When none of the
+ * accounts that wait ever read a letter, the oldest takes it. Anything else is `unclear` and the caller's to say (critic C4, D1,
+ * D2, E1 to E3, F1, F2, G2). A letter is known by its id: fetched again on another computer, its text may differ.
+ */
+function accountForFolder(ctx: WorkspaceContext, waiting: readonly { id: string }[], folder: ReadonlyMap<string, string>): { id: string } | 'unclear' | undefined {
+  if (waiting.length === 0) return undefined;
+  const counted = sharesOf(ctx, waiting, folder);
+  const share = (c: { letters: number; found: number }): number => (c.letters === 0 ? 0 : c.found / c.letters);
+  const best = Math.max(...counted.map(share));
+  const taker = best >= 0.5 ? counted.find((c) => share(c) === best) : counted.every((c) => c.letters === 0) ? counted[0] : undefined;
+  return taker === undefined ? 'unclear' : { id: taker.accountId };
 }
 
 /** The connected accounts (P5). The GUI's Konto panel and every agent loop start here. */
@@ -249,20 +413,20 @@ export interface ReindexInput {
 }
 
 /**
- * What a reindex's walk is compared against (critic R5-2): the account's last index time and the
+ * What a reindex's walk is compared against (critic R5-2): the account's folder, its last index time and the
  * EXACT set of message ids in its index (a digest of the sorted list, so a fixed clock or a reused
  * rowid cannot hide a change). Read before the lock-free walk and again under the lock: the index can
  * only have moved in between if another connection committed to it.
  */
 function indexStamp(ctx: WorkspaceContext, accountId: string): string {
   const account = ctx.store.db
-    .prepare('SELECT last_indexed_at FROM mail_account WHERE workspace_id = ? AND id = ?')
-    .get(ctx.workspaceId, accountId) as { last_indexed_at: string | null } | undefined;
+    .prepare('SELECT last_indexed_at, store_path FROM mail_account WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, accountId) as { last_indexed_at: string | null; store_path: string } | undefined;
   const ids = ctx.store.db
     .prepare('SELECT message_id FROM mail_message WHERE workspace_id = ? AND account_id = ? ORDER BY message_id')
     .pluck()
     .all(ctx.workspaceId, accountId) as string[];
-  return `${account?.last_indexed_at ?? ''}|${ids.length}|${bodySha256(ids.join('\n'))}`;
+  return `${JSON.stringify(account?.store_path ?? '')}|${account?.last_indexed_at ?? ''}|${ids.length}|${bodySha256(ids.join('\n'))}`;
 }
 
 /**
@@ -270,7 +434,9 @@ function indexStamp(ctx: WorkspaceContext, accountId: string): string {
  * `mail_thread`, storing a LOCATOR and a HASH only, never a body (OP6 "index, never copy").
  * A message the adapter cannot parse is skipped and counted, never fatal (one malformed `.emlx`
  * must not cost the user their morning); a message deleted in the mail client disappears from the
- * index because the store is the authority (self-healing, asserted by test).
+ * index because the store is the authority (self-healing, asserted by test). A letter that has not
+ * arrived yet (`NOT_ARRIVED`) was not deleted: it stays, counted as `awaited`, unless the company
+ * chose otherwise (`mail.letters_not_arrived`).
  */
 export function reindexMailStore(ctx: WorkspaceContext, input: ReindexInput): Result {
   const account = readAccount(ctx, input.accountId);
@@ -295,7 +461,10 @@ export function reindexMailStore(ctx: WorkspaceContext, input: ReindexInput): Re
     // account while the walk ran), the walk is stale: the self-healing below would delete what the
     // other process just indexed, and the drafts and field values on its threads with it. So the rare
     // path walks again, here, under the lock; the common path keeps the walk taken outside it.
-    const walked = indexStamp(ctx, account.id) === stampBeforeWalk ? walkedBeforeLock : adapter.walk(account.store_path);
+    // Its folder may be another one by now: a restored account can be given the right one in between.
+    const folderNow = readAccount(ctx, account.id)?.store_path ?? '';
+    if (folderNow !== account.store_path && !existsSync(folderNow)) return err('needs_mailstore', { storePath: folderNow });
+    const walked = indexStamp(ctx, account.id) === stampBeforeWalk ? walkedBeforeLock : adapter.walk(folderNow);
     const now = ctx.clock.now();
     let indexed = 0;
     let skipped = 0;
@@ -316,9 +485,7 @@ export function reindexMailStore(ctx: WorkspaceContext, input: ReindexInput): Re
         skip('unparseable');
         continue;
       }
-      // A missing Message-ID is repaired rather than fatal: the content hash is a stable identity
-      // for exactly as long as the message itself is unchanged, which is all the index promises.
-      const messageId = headers.messageId ?? `sha256:${bodySha256(message.raw)}`;
+      const messageId = letterId(message.raw, headers.messageId);
       if (seenMessageIds.has(messageId)) {
         skip('duplicate_message_id');
         continue;
@@ -397,13 +564,25 @@ export function reindexMailStore(ctx: WorkspaceContext, input: ReindexInput): Re
     // field values hung on those threads: derived state never outlives its source.
     const ids = [...seenMessageIds];
     const placeholders = ids.map(() => '?').join(', ');
+    const kept = getSetting<string>(ctx, 'mail.letters_not_arrived') === 'remove' ? '' : ` AND store_ref <> '${NOT_ARRIVED}'`;
     const removed = ctx.store.db
       .prepare(
         ids.length === 0
-          ? 'DELETE FROM mail_message WHERE account_id = ?'
-          : `DELETE FROM mail_message WHERE account_id = ? AND message_id NOT IN (${placeholders})`,
+          ? `DELETE FROM mail_message WHERE account_id = ?${kept}`
+          : `DELETE FROM mail_message WHERE account_id = ? AND message_id NOT IN (${placeholders})${kept}`,
       )
       .run(account.id, ...ids).changes;
+    // A letter that has not arrived is linked to its contact all the same, so an erasure of that person takes it too.
+    const link = ctx.store.db.prepare('UPDATE mail_message SET contact_id = ? WHERE id = ? AND workspace_id = ?');
+    const linkThread = ctx.store.db.prepare('UPDATE mail_thread SET contact_id = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND contact_id IS NULL');
+    for (const letter of ctx.store.db
+      .prepare('SELECT id, thread_id, direction, from_address, to_address FROM mail_message WHERE workspace_id = ? AND account_id = ? AND store_ref = ? AND contact_id IS NULL')
+      .all(ctx.workspaceId, account.id, NOT_ARRIVED) as { id: string; thread_id: string; direction: string; from_address: string | null; to_address: string | null }[]) {
+      const contactId = resolveContact(ctx, (letter.direction === 'inbound' ? letter.from_address : letter.to_address) ?? undefined);
+      if (contactId === null) continue;
+      link.run(contactId, letter.id, ctx.workspaceId);
+      linkThread.run(contactId, now, letter.thread_id, ctx.workspaceId);
+    }
     const emptyThreads = ctx.store.db
       .prepare(
         `SELECT id FROM mail_thread WHERE account_id = ?
@@ -433,7 +612,8 @@ export function reindexMailStore(ctx: WorkspaceContext, input: ReindexInput): Re
     ctx.store.db
       .prepare('UPDATE mail_account SET last_indexed_at = ?, updated_at = ? WHERE id = ?')
       .run(now, now, account.id);
-    return ok({ accountId: account.id, indexed, skipped, removed, skippedReasons });
+    const awaited = ctx.store.db.prepare('SELECT COUNT(*) FROM mail_message WHERE workspace_id = ? AND account_id = ? AND store_ref = ?').pluck().get(ctx.workspaceId, account.id, NOT_ARRIVED) as number;
+    return ok({ accountId: account.id, indexed, skipped, removed, awaited, skippedReasons });
   };
 
   if (key !== undefined) return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'mail_reindex', run);
@@ -548,6 +728,7 @@ export function listMailThreads(ctx: WorkspaceContext, filter: ThreadsListFilter
 
 /**
  * One thread with its messages, BODIES READ ON DEMAND from `store_ref`, never from SQLite (OP6).
+ * A letter that has not arrived in the folder yet yields `error:'message_awaited'`.
  * A locator that no longer resolves yields `error:'message_moved'` for THAT message while the
  * thread still renders the rest; a body whose re-read hash disagrees with `body_sha256` comes
  * back flagged `stale:true`, because a draft built on it would be built on sand (US-E04.3).
@@ -579,7 +760,7 @@ export function getMailThread(ctx: WorkspaceContext, input: { threadId: string }
       storeRef: row.store_ref,
     };
     const raw = adapter.readBody(account.store_path, row.store_ref);
-    if (raw === undefined) return { ...base, body: null, error: 'message_moved' as const };
+    if (raw === undefined) return { ...base, body: null, error: row.store_ref === NOT_ARRIVED ? ('message_awaited' as const) : ('message_moved' as const) };
     const stale = bodySha256(raw) !== row.body_sha256;
     return stale ? { ...base, body: raw, stale: true as const } : { ...base, body: raw };
   });

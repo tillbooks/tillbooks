@@ -34,24 +34,33 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
-import type { Result } from '../result.js';
-import { AGENT_ACTOR, isTokenActor, SERVED_MEMBER_ACTOR_PREFIX } from '../access/actors.js';
+import type { Err, Result } from '../result.js';
+import { applySavedView } from '../customization/views.js';
 import { isGovernedSeat } from '../access/capability.js';
 import { computeFxRevaluation } from '../fx/index.js';
-import { methodsGoverning, currentExtensions, vatFilingDueDate } from '../vat/index.js';
+import { methodsGoverning, currentExtensions, endsBeforeVatDueFrom, listedPeriodOf, vatFilingDueDate } from '../vat/index.js';
 import { checklistTemplate, CHECKLIST_TEMPLATE_IDS } from './canon/index.js';
 import { YEAR_CLOSE_TEMPLATE_ID } from './canon/yearClose.js';
-import { deadlineRuleOf, resolveDueDates } from './deadlines.js';
+import { MONTH_CLOSE_TEMPLATE_ID } from './canon/monthClose.js';
+import { accountsTermOf, ASSOCIATION_SETTING, FOUNDATION_SETTING, type AccountsTermAnswers } from './accountsTerm.js';
+import { addDays, addMonths, deadlineRuleOf, resolveDueDates } from './deadlines.js';
+import { getSetting } from '../settings/settings.js';
 import { vatDueDateFor, vatDueRuleOf } from '../vat/dueRule.js';
 import { evaluateCheck, type CheckResult } from './checks.js';
 import { readMemoOf, verbEvidenceOf, verbInputValueOf, pointerIsEmpty, type ReadMemo, type VerbEvidence } from './anchor.js';
 import { evaluateProbe, type ProbeResult } from './probes.js';
-import { evaluateValidation, type ValidationResult } from './validations.js';
+import { describeActor, type ChecklistActorKind } from './actor.js';
+import { BANK_BALANCE_ITEM_ID, BANK_BALANCE_TYPED_ITEM_ID, LINES_EMPTIED, LINE_UPDATED, sayBankFigures, typedRowAsks } from './bankCheck.js';
+import { evaluateValidation, NO_SHARE_CERTIFICATES, storeSealedBankAnswer, type ValidationResult } from './validations.js';
+import { yearDraftKinds } from './yearDrafts.js';
+import { waitingForPayout, type PayoutWaits } from '../settlement/yearSales.js';
 import { fiscalYearOf, hardCloseYear } from '../ledger/index.js';
+import { yearNotClosable } from '../ledger/yearClose.js';
 import { automationRuleIdOfKey } from '../automation/fire.js';
 // Q04 (D242): the Lohn checklists' derived answers (a leaf read over E02 and the payroll profile).
 import { payrollDeriveAnswer } from '../payroll/checklistDerive.js';
-import { booksStartOf, fiscalYearBounds, periodPredatesBooks, fiscalYearStartOf, resolveChecklistPeriod, yearSealedOf, type ChecklistPeriod } from './periods.js';
+import { filesOfRun, holdingStepIds, insertOwnItem, notesBefore, notesOfRun, openForBookings, ownItemsOfRun, ownStepsFor, withOwnSteps, type ItemNote, type OwnItem } from './ownStepRows.js';
+import { bookMonthsBetween, booksStartOf, fiscalYearBounds, monthBounds, periodPredatesBooks, fiscalYearStartOf, resolveChecklistPeriod, yearSealedOf, type ChecklistPeriod } from './periods.js';
 import {
   prerequisitesOf,
   type ChecklistChoiceOption,
@@ -60,7 +69,7 @@ import {
   type ChecklistTemplateItem,
   type ChecklistSignoffKind,
 } from './types.js';
-import { bookDayOf } from '../time/day.js';
+import { bookDayOf, bookToday } from '../time/day.js';
 
 // --- §H-ENUM single sources ----------------------------------------------------------------------
 
@@ -79,8 +88,7 @@ export type ChecklistItemStatus = (typeof CHECKLIST_ITEM_STATUSES)[number];
 export const CHECKLIST_DERIVED_ITEM_STATUSES = ['open', 'done', 'skipped', 'excluded'] as const;
 export type ChecklistDerivedItemStatus = (typeof CHECKLIST_DERIVED_ITEM_STATUSES)[number];
 
-/** How an actor id is named on screen: the words for a seat, or a member's display name. */
-export type ChecklistActorKind = 'agent' | 'studio' | 'member' | 'unknown';
+export { describeActor, type ChecklistActorKind } from './actor.js';
 
 /** The prefix a stored choice answer carries in `evidence_ref`. */
 const CHOICE_REF_PREFIX = 'choice:';
@@ -181,6 +189,12 @@ export interface ChecklistItemView {
   readonly requiresEvidenceRef: boolean;
   readonly prerequisiteItemIds: readonly string[];
   readonly dueAt: string | null;
+  /**
+   * The last day to SUBMIT the accounts to the organ in charge (Art. 958 Abs. 3 OR), on `accounts_approved` only. It is no
+   * due date of the item, which records the approval: the law sets no day for that, so `dueAt` stays null and nothing
+   * reads as overdue. `onlyIfRegistered`: it holds only for a Verein that must be in the Handelsregister.
+   */
+  readonly submitBy: { readonly date: string; readonly onlyIfRegistered: boolean } | null;
   readonly undeletable: boolean;
   /** The LIVE status the read derives. */
   readonly status: ChecklistDerivedItemStatus;
@@ -224,6 +238,14 @@ export interface ChecklistItemView {
   readonly previewResult: ChecklistPreviewView | null;
   readonly probeResult: ProbeResult | null;
   readonly validationResult: ValidationResult | null;
+  // --- §13 ---
+  /** A step the company added; null on every shipped item. */
+  readonly ownStep: { readonly stepId: string; readonly instruction: string | null; readonly userId: string | null; readonly holdsClose: boolean } | null;
+  /** The note at this step in this list, and what the last period before it said there. */
+  readonly note: ItemNote | null;
+  readonly noteBefore: (ItemNote & { readonly period: string }) | null;
+  /** The papers at this step (`files_link`, entity kind `checklist_run_item`, the `runItemId`). */
+  readonly fileCount: number;
 }
 
 export interface ChecklistRunView {
@@ -241,6 +263,8 @@ export interface ChecklistRunView {
   readonly abandonedAt: string | null;
   readonly abandonedBy: string | null;
   readonly abandonReason: string | null;
+  /** The book files no return for this period any more (US-A07.18): it reads as abandoned, and lives again if the period comes back. */
+  readonly superseded: boolean;
   /** The first open item whose prerequisites are all settled, or null. */
   readonly nextItemId: string | null;
   readonly openCount: number;
@@ -271,9 +295,12 @@ function loadRun(ctx: WorkspaceContext, runId: unknown): RunRow | undefined {
 
 function loadItems(ctx: WorkspaceContext, runId: string): ItemRow[] {
   return ctx.store.db
-    .prepare('SELECT * FROM checklist_run_item WHERE run_id = ? AND workspace_id = ? ORDER BY position ASC')
+    .prepare('SELECT * FROM checklist_run_item WHERE run_id = ? AND workspace_id = ? ORDER BY position ASC, rowid ASC')
     .all(runId, ctx.workspaceId) as ItemRow[];
 }
+
+/** The two rows of the bank point: in a sealed year neither takes a word any more. */
+const isBankRow = (itemId: string): boolean => itemId === BANK_BALANCE_ITEM_ID || itemId === BANK_BALANCE_TYPED_ITEM_ID;
 
 /** The live (non-voided) sign-off per run item, the latest one when several exist. */
 function loadLiveSignoffs(ctx: WorkspaceContext, runId: string): Map<string, SignoffRow> {
@@ -286,24 +313,6 @@ function loadLiveSignoffs(ctx: WorkspaceContext, runId: string): Map<string, Sig
   const out = new Map<string, SignoffRow>();
   for (const r of rows) out.set(r.run_item_id, r);
   return out;
-}
-
-/**
- * Who an actor id is, in words (DESIGN.md C3: an agent origin is named in words, a machine id never
- * reaches the screen). The G15 provider's own resolution, so both surfaces name a person the same way.
- */
-function describeActor(ctx: WorkspaceContext, actor: string | null): { kind: ChecklistActorKind; name: string | null } {
-  if (actor === null || actor === '') return { kind: 'unknown', name: null };
-  if (actor === AGENT_ACTOR || isTokenActor(actor)) return { kind: 'agent', name: null };
-  if (actor === 'studio') return { kind: 'studio', name: null };
-  const user = ctx.store.db
-    .prepare('SELECT display_name, email, kind FROM user WHERE actor_id = ? LIMIT 1')
-    .get(actor) as { display_name: string | null; email: string | null; kind: string | null } | undefined;
-  if (user === undefined) return { kind: 'unknown', name: null };
-  if (user.kind === 'agent') return { kind: 'agent', name: null };
-  const name = user.display_name ?? user.email;
-  if (name === null && !actor.startsWith(SERVED_MEMBER_ACTOR_PREFIX)) return { kind: 'unknown', name: null };
-  return { kind: 'member', name };
 }
 
 function periodOf(run: RunRow): ChecklistPeriod {
@@ -320,10 +329,16 @@ function periodOf(run: RunRow): ChecklistPeriod {
  *    `vat.due_rule` (`vatDueDateFor`), never an extension (the payment is not extended; interest runs from it);
  *  - `vat_filing_60`: the filing date in force, `vatFilingDueDate(statutory, extension)`, the same function
  *    `vat_periods.filingDueDate` uses.
- * Every other item keeps its stored date (pacing offsets, the fiscal-year rules). Matched by RULE, never by date.
+ * The paced items of `month_close` follow `closing.due_days` the same way. Every other item keeps its stored date. Matched by RULE, never by date.
  */
-function liveVatDueDates(ctx: WorkspaceContext, template: ChecklistTemplate, run: RunRow): ReadonlyMap<string, string> {
+function liveDueDates(ctx: WorkspaceContext, template: ChecklistTemplate, run: RunRow): ReadonlyMap<string, string> {
   const out = new Map<string, string>();
+  if (template.templateId === MONTH_CLOSE_TEMPLATE_ID) {
+    // `closing.due_days` (G22 §11.4): the month's pacing is the book's choice, so it is derived like the MWST dates.
+    const due = addDays(run.period_end, getSetting<number>(ctx, 'closing.due_days'));
+    for (const item of template.items) if (item.dueOffsetDays !== undefined) out.set(item.itemId, due);
+    return out;
+  }
   if (template.periodKind !== 'vat_period') return out;
   const statutory = vatDueDateFor(ctx, run.period_end);
   const filing = vatFilingDueDate(statutory, currentExtensions(ctx).get(run.period_label)?.extendedUntil ?? null);
@@ -335,10 +350,11 @@ function liveVatDueDates(ctx: WorkspaceContext, template: ChecklistTemplate, run
   return out;
 }
 
-function templateOf(run: RunRow): ChecklistTemplate {
+/** What this list asks: the shipped template and the company's own steps in it (§13). */
+function templateOf(ctx: WorkspaceContext, run: RunRow, own: readonly OwnItem[] = ownItemsOfRun(ctx, run.id)): ChecklistTemplate {
   const template = checklistTemplate(run.template_id);
   if (template === undefined) throw new Error(`checklist run ${run.id} names unknown template ${run.template_id}`);
-  return template;
+  return withOwnSteps(template, own);
 }
 
 /** The stored human answer of a choice row, or null. */
@@ -370,9 +386,9 @@ function deriveChoice(ctx: WorkspaceContext, key: ChecklistDeriveKey, period: Ch
       case 'has_fc_positions': {
         const res = computeFxRevaluation(ctx, { periodEnd: period.periodEnd });
         if (!res.ok) return null;
-        const positions = Array.isArray(res.positions) ? res.positions : [];
-        const needsRate = Array.isArray(res.needsRate) ? res.needsRate : [];
-        return admits(positions.length > 0 || needsRate.length > 0 ? 'yes' : 'no');
+        // Valued, emptied with francs left, or named and not valued: each of them is something to look at (D330).
+        // Counted here and not by `openCount`, which leaves out a gain the company does not book: the money is there.
+        return admits([res.positions, res.residuals, res.unvaluedPositions].some((list) => (list as unknown[]).length > 0) ? 'yes' : 'no');
       }
       case 'has_assets': {
         // Active only: a fully depreciated asset has nothing left to charge, and counting it would
@@ -412,17 +428,97 @@ interface PartialItem {
   validationResult: ValidationResult | null;
 }
 
+/** A link to the MWST page from a run over ONE MWST period names that period (`?period=2026-Q3`). */
+function vatLink(run: Pick<RunRow, 'template_id' | 'period_label'>, link: string | null): string | null {
+  if (link !== '/mwst' || checklistTemplate(run.template_id)?.periodKind !== 'vat_period') return link;
+  return `${link}?period=${encodeURIComponent(run.period_label)}`;
+}
+
 /**
  * The live view of one run: every item derived against the anchor, the checks, the probes and the
  * validations, the next item, the counts and the run status. Exported for the prompt and the G15
  * provider, so the three faces (verb, prompt, hub) read one derivation.
  */
 export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView {
-  const template = templateOf(run);
+  return deriveRows(ctx, run, ownItemsOfRun(ctx, run.id), withLateItem(ctx, run, loadItems(ctx, run.id)), loadLiveSignoffs(ctx, run.id));
+}
+
+/**
+ * The one step that joined `year_close` after runs had been started: a Genossenschaft, a Verein or a Stiftung had no row
+ * for the approval of its accounts, so an open run would have sealed the year without a word about it.
+ */
+const LATE_ITEM = 'accounts_approved';
+const LATE_ITEM_AFTER = 'gv_approved';
+const lateItemId = (runId: string): string => `${runId}:${LATE_ITEM}`;
+
+/** A run that knows no such row reads as if it had it, while its year is not sealed. The first write on it stores it. */
+function withLateItem(ctx: WorkspaceContext, run: RunRow, rows: ItemRow[]): ItemRow[] {
+  if (run.template_id !== YEAR_CLOSE_TEMPLATE_ID || run.status !== 'open' || rows.some((r) => r.item_id === LATE_ITEM)) return rows;
+  const at = rows.findIndex((r) => r.item_id === LATE_ITEM_AFTER);
+  const item = templateOf(ctx, run).items.find((i) => i.itemId === LATE_ITEM);
+  if (at < 0 || item === undefined || evaluateProbe(ctx, 'seal_on_year', periodOf(run)).found !== false) return rows;
+  const late: ItemRow = {
+    id: lateItemId(run.id), workspace_id: ctx.workspaceId, run_id: run.id, item_id: LATE_ITEM, position: (rows[at] as ItemRow).position, owner_kind: item.ownerKind,
+    due_at: null, status: 'open', completed_by: null, completed_at: null, completed_key: null, evidence_kind: null, evidence_ref: null,
+    evidence_hash: null, skip_reason: null, skipped_by: null, skipped_at: null, created_at: run.created_at, updated_at: run.created_at,
+  };
+  return [...rows.slice(0, at + 1), late, ...rows.slice(at + 1)];
+}
+
+/** Store the late row under the id the view already gave it, before something is written on it. */
+function storeLateItem(ctx: WorkspaceContext, run: RunRow, item: ChecklistItemView, now: string): void {
+  if (item.runItemId !== lateItemId(run.id)) return;
+  ctx.store.db
+    .prepare(
+      `INSERT INTO checklist_run_item (id, workspace_id, run_id, item_id, position, owner_kind, due_at, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, 'open', ?, ?) ON CONFLICT DO NOTHING`,
+    )
+    .run(item.runItemId, ctx.workspaceId, run.id, item.itemId, item.position, item.ownerKind, now, now);
+}
+
+/**
+ * Spec G22 §11.2: the same derivation over a period that has NO stored run, so a page can show a month as the books
+ * have it without starting anything by looking. Every row reads as freshly started; `answersFrom` (the open
+ * `year_close` run over the month) lends its stored answers, acknowledgements and skips for the items both
+ * templates carry, because no month run may start beside it (§10.6). The view's `runId` is empty: it names no row.
+ */
+export function deriveUnstored(ctx: WorkspaceContext, templateId: string, period: ChecklistPeriod, answersFrom?: RunRow): ChecklistRunView {
+  const shipped = checklistTemplate(templateId);
+  if (shipped === undefined) throw new Error(`unknown checklist template ${templateId}`);
+  const own = ownStepsFor(ctx, templateId, period);
+  const template = withOwnSteps(shipped, own);
+  const ownDue = new Map(own.map((o) => [o.stepId, o.dueDays === null ? null : addDays(period.periodEnd, o.dueDays)]));
+  const now = ctx.clock.now();
+  const run: RunRow = {
+    id: '', workspace_id: ctx.workspaceId, template_id: templateId, period_label: period.label, period_start: period.periodStart,
+    period_end: period.periodEnd, status: 'open', created_by: '', created_key: '', created_at: now, abandoned_at: null, abandoned_by: null, abandon_reason: null,
+  };
+  const lent = new Map((answersFrom === undefined ? [] : loadItems(ctx, answersFrom.id)).map((row) => [row.item_id, row]));
+  const due = resolveDueDates(template.items, period.periodEnd, template.periodKind, vatDueRuleOf(ctx));
+  const rows = template.items.map((item, i): ItemRow => {
+    const from = lent.get(item.itemId);
+    const base: ItemRow = {
+      id: `unstored:${item.itemId}`, workspace_id: ctx.workspaceId, run_id: '', item_id: item.itemId, position: i + 1, owner_kind: item.ownerKind,
+      due_at: due.get(item.itemId) ?? ownDue.get(item.itemId) ?? null, status: 'open', completed_by: null, completed_at: null, completed_key: null, evidence_kind: null,
+      evidence_ref: null, evidence_hash: null, skip_reason: null, skipped_by: null, skipped_at: null, created_at: now, updated_at: now,
+    };
+    return from === undefined ? base : { ...from, position: i + 1, due_at: base.due_at };
+  });
+  return deriveRows(ctx, run, own, rows, answersFrom === undefined ? new Map() : loadLiveSignoffs(ctx, answersFrom.id), answersFrom?.id);
+}
+
+function deriveRows(ctx: WorkspaceContext, run: RunRow, own: readonly OwnItem[], stored: readonly ItemRow[], signoffs: ReadonlyMap<string, SignoffRow>, answersFromId?: string): ChecklistRunView {
+  const template = templateOf(ctx, run, own);
+  const place = new Map(template.items.map((i, index) => [i.itemId, index]));
+  // An own step is stored behind the shipped rows and stands where the company put it.
+  const rows = own.length === 0 ? stored : [...stored].sort((a, b) => (place.get(a.item_id) ?? 0) - (place.get(b.item_id) ?? 0)).map((row, i) => ({ ...row, position: i + 1 }));
+  const ownById = new Map(own.map((o) => [o.stepId, o]));
+  const notesFrom = answersFromId ?? run.id;
+  const notes = notesOfRun(ctx, notesFrom);
+  const earlier = notesBefore(ctx, run.template_id, { periodStart: run.period_start });
+  const files = filesOfRun(ctx, notesFrom);
   const period = periodOf(run);
-  const rows = loadItems(ctx, run.id);
-  const liveDue = liveVatDueDates(ctx, template, run);
-  const signoffs = loadLiveSignoffs(ctx, run.id);
+  const liveDue = liveDueDates(ctx, template, run);
   const memo: ReadMemo = readMemoOf(ctx, template, period);
   const anchor = memo.anchor;
   const byItemId = new Map(template.items.map((i) => [i.itemId, i]));
@@ -441,6 +537,14 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
     const derived = item.derive === undefined ? null : deriveChoice(ctx, item.derive, period, item.options ?? []);
     answers.set(item.itemId, derived === null ? null : { optionId: derived, source: 'derived' });
   }
+
+  // Art. 958 Abs. 3 OR: whether the six months hold depends on the form this run stands on, so the day is derived when read.
+  const legalForm = answers.get('legal_form')?.optionId ?? null;
+  const accountsTerm = accountsTermOf(legalForm, {
+    associationMustRegister: getSetting<AccountsTermAnswers['associationMustRegister']>(ctx, ASSOCIATION_SETTING),
+    foundationWithoutAuditor: getSetting<AccountsTermAnswers['foundationWithoutAuditor']>(ctx, FOUNDATION_SETTING),
+  });
+  const submitBy = accountsTerm === 'none' ? null : { date: addMonths(run.period_end, 6), onlyIfRegistered: accountsTerm === 'if_registered' };
 
   // Pass 2: exclusion by the governing choice (spec §10.1 `includedWhen`).
   const excludedBy = new Map<string, ChecklistItemView['excludedBy']>();
@@ -468,6 +572,7 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
   const statuses = new Map<string, ChecklistDerivedItemStatus>();
   const partial: PartialItem[] = [];
   const previewEmpty = new Map<string, boolean>();
+  let bankFigures: Record<string, unknown> = {};
   for (const row of rows) {
     const item = byItemId.get(row.item_id);
     if (item === undefined) continue;
@@ -475,7 +580,7 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
     const preconditionResult = item.precondition === undefined ? null : evaluateCheck(ctx, item.precondition, period, memo);
     const signoff = signoffs.get(row.id) ?? null;
     const choice = answers.get(item.itemId) ?? null;
-    const exclusion = excludedBy.get(item.itemId) ?? null;
+    let exclusion = excludedBy.get(item.itemId) ?? null;
     let status: ChecklistDerivedItemStatus = 'open';
     let stale = false;
     let previewResult: ChecklistPreviewView | null = null;
@@ -511,7 +616,11 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
       const pairedPreviewExcluded = item.previewOf === undefined ? false : excludedBy.has(item.previewOf) || (pairedPreviewEmpty && probeResult?.found === false);
       // The probe wins (spec §10.1): `excluded` only when the governing choice or the paired preview
       // excludes the row AND the probe finds nothing.
-      if (probeResult?.found === true) status = 'done';
+      // Booked, with accounts the booking named and did not value (D330): the row waits for a person's word on them, or
+      // for a skip with a reason. The other probes name none.
+      const unvalued = probeResult?.found === true && Number(probeResult.detail.notValued ?? 0) > 0;
+      if (unvalued) status = row.status === 'skipped' ? 'skipped' : 'open';
+      else if (probeResult?.found === true) status = 'done';
       else if (exclusion !== null) status = 'excluded';
       else if (row.status === 'skipped') status = 'skipped';
       else if (pairedPreviewExcluded && probeResult?.found === false) status = 'excluded';
@@ -525,8 +634,10 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
     } else if (item.evidenceKind === 'choice') {
       status = choice === null ? 'open' : 'done';
     } else if (item.evidenceKind === 'validation') {
-      validationResult = item.validation === undefined ? null : evaluateValidation(ctx, item.validation, period);
-      if (validationResult?.result === 'pass') {
+      validationResult = item.validation === undefined ? null : evaluateValidation(ctx, item.validation, period, legalForm);
+      if (validationResult?.reason === NO_SHARE_CERTIFICATES) {
+        status = 'excluded';
+      } else if (validationResult?.result === 'pass') {
         status = 'done';
       } else if (validationResult?.result === 'fail' && item.severity === 'warn') {
         if (signoff !== null && signoff.kind === 'validation_acknowledged') {
@@ -546,12 +657,25 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
         stale = signoff.hash !== null && (anchor.hash === null || signoff.hash !== anchor.hash);
         status = stale ? 'open' : 'done';
       }
+      // §12.3: the row takes figures and confirmations line by line, so it is open while a line waits for one, whatever was
+      // said before. While none does it asks for nothing, and is no step of its own.
+      if (item.itemId === BANK_BALANCE_TYPED_ITEM_ID) {
+        const point = statuses.get(BANK_BALANCE_ITEM_ID);
+        if (point === 'open' && typedRowAsks(bankFigures)) status = 'open';
+        else if (row.status !== 'done' || point === 'skipped') {
+          status = 'excluded';
+          exclusion = { itemId: BANK_BALANCE_ITEM_ID, optionId: null };
+        }
+      }
     }
+    if (item.itemId === BANK_BALANCE_ITEM_ID) bankFigures = validationResult?.figures ?? {};
     statuses.set(row.item_id, status);
     partial.push({ row, item, status, stale, checkResult, preconditionResult, signoff, choice, excludedBy: exclusion, previewResult, probeResult, validationResult });
   }
 
   const settled = (id: string): boolean => {
+    // A year sealed before the late step existed has no row for it, and nobody could ever settle it.
+    if (id === LATE_ITEM && !rowByItemId.has(id)) return true;
     const s = statuses.get(id);
     return s === 'done' || s === 'skipped' || s === 'excluded';
   };
@@ -573,11 +697,12 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
       check: item.check ?? null,
       precondition: item.precondition ?? null,
       verb: item.verb ?? null,
-      deepLink: item.deepLink ?? null,
+      deepLink: vatLink(run, item.deepLink ?? null),
       signoffKind: item.signoffKind ?? null,
       requiresEvidenceRef: item.requiresEvidenceRef === true,
       prerequisiteItemIds: prerequisites,
       dueAt: liveDue.get(row.item_id) ?? row.due_at,
+      submitBy: item.itemId === LATE_ITEM ? submitBy : null,
       undeletable: item.undeletable === true,
       status,
       storedStatus: row.status,
@@ -619,12 +744,16 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
       previewOf: item.previewOf ?? null,
       validation: item.validation ?? null,
       severity: item.severity ?? null,
-      fixLink: item.fixLink ?? null,
+      fixLink: vatLink(run, item.fixLink ?? null),
       includedWhen: item.includedWhen ?? null,
       excludedBy: p.excludedBy,
       previewResult: p.previewResult,
       probeResult: p.probeResult,
       validationResult: p.validationResult,
+      ownStep: ownStepView(ownById.get(row.item_id)),
+      note: notes.get(row.item_id) ?? null,
+      noteBefore: earlier.get(row.item_id) ?? null,
+      fileCount: files.get(row.id) ?? 0,
     };
   });
 
@@ -633,7 +762,8 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
   const skippedCount = items.filter((i) => i.status === 'skipped').length;
   const excludedCount = items.filter((i) => i.status === 'excluded').length;
   const nextItemId = items.find((i) => i.status === 'open' && i.blockedBy === null)?.itemId ?? null;
-  const status: ChecklistRunStatus = run.status === 'abandoned' ? 'abandoned' : openCount === 0 ? 'done' : 'open';
+  const superseded = isSuperseded(ctx, run) && (run.status === 'abandoned' || openCount > 0);
+  const status: ChecklistRunStatus = run.status === 'abandoned' || superseded ? 'abandoned' : openCount === 0 ? 'done' : 'open';
 
   return {
     runId: run.id,
@@ -649,7 +779,8 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
     createdAt: run.created_at,
     abandonedAt: run.abandoned_at,
     abandonedBy: run.abandoned_by,
-    abandonReason: run.abandon_reason,
+    abandonReason: superseded ? null : run.abandon_reason,
+    superseded,
     nextItemId,
     openCount,
     doneCount,
@@ -664,6 +795,9 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
   };
 }
 
+const ownStepView = (own: OwnItem | undefined): ChecklistItemView['ownStep'] =>
+  own === undefined ? null : { stepId: own.stepId, instruction: own.instruction, userId: own.userId, holdsClose: own.holdsClose };
+
 /** The open runs of a workspace, oldest period first: what the G15 provider and the prompt scan. */
 export function openRunRows(ctx: WorkspaceContext): RunRow[] {
   return ctx.store.db
@@ -671,11 +805,32 @@ export function openRunRows(ctx: WorkspaceContext): RunRow[] {
     .all(ctx.workspaceId) as RunRow[];
 }
 
-/** The run for a template and period start, or undefined. */
-export function runRowFor(ctx: WorkspaceContext, templateId: string, periodStart: string): RunRow | undefined {
+/** The run of a template and period: the live one, else the newest abandoned one. */
+export function runRowFor(ctx: WorkspaceContext, templateId: string, period: Pick<ChecklistPeriod, 'periodStart' | 'label'>): RunRow | undefined {
+  // A month, a quarter and a year can start on the same day, so a MWST run is found by its label too (US-A07.18).
   return ctx.store.db
-    .prepare('SELECT * FROM checklist_run WHERE workspace_id = ? AND template_id = ? AND period_start = ?')
-    .get(ctx.workspaceId, templateId, periodStart) as RunRow | undefined;
+    .prepare(
+      `SELECT * FROM checklist_run WHERE workspace_id = ? AND template_id = ? AND period_start = ? AND (template_id <> 'vat_period' OR period_label = ?)
+        ORDER BY CASE WHEN status = 'abandoned' THEN 1 ELSE 0 END, abandoned_at DESC, created_at DESC, rowid DESC LIMIT 1`,
+    )
+    .get(ctx.workspaceId, templateId, period.periodStart, period.label) as RunRow | undefined;
+}
+
+/** Stored where a run gave its place to the run of the period that is filed now. Never a person's words. */
+const NO_FILING_PERIOD = 'not_a_filing_period';
+
+/** The book files another period over these days now (its method or its rhythm changed): there is no return left to work on. */
+function isSuperseded(ctx: WorkspaceContext, run: RunRow): boolean {
+  if (run.template_id !== 'vat_period') return false;
+  if (run.status === 'abandoned') return run.abandon_reason === NO_FILING_PERIOD;
+  // Days no period is listed for (a stub a mid-year switch cut) keep the run they have: they still have to be declared.
+  return ![null, run.period_label].includes(listedPeriodOf(ctx, run.period_start));
+}
+
+/** Why nothing can be answered on `run` any more, or null. */
+function endedRefusal(ctx: WorkspaceContext, run: RunRow): Result | null {
+  if (isSuperseded(ctx, run)) return err('not_a_filing_period', { runId: run.id, period: run.period_label });
+  return run.status === 'abandoned' ? err('run_abandoned', { runId: run.id, reason: run.abandon_reason }) : null;
 }
 
 // --- checklist_start -----------------------------------------------------------------------------
@@ -684,6 +839,11 @@ export interface ChecklistStartInput {
   templateId: unknown;
   /** Optional since leg 2 (spec §10.3): the last ENDED period of the template's kind when omitted. */
   period?: unknown;
+  /**
+   * Open a fresh run where the period's run was abandoned. The abandoned run stays as it is and its answers stay with
+   * it. Without this the abandoned run is returned, and a rule's own start never restarts what somebody abandoned.
+   */
+  restart?: unknown;
   idempotencyKey: unknown;
 }
 
@@ -697,17 +857,17 @@ export interface ChecklistStartInput {
  * The non-abandoned `year_close` run over the fiscal year a month ENDS, when that month is the
  * year's last (spec §10.6); undefined for every other month and when no such run exists.
  */
-function yearCloseRunOverLastMonth(ctx: WorkspaceContext, month: ChecklistPeriod): { id: string; period_label: string } | undefined {
+export function yearCloseRunOverLastMonth(ctx: WorkspaceContext, month: ChecklistPeriod): RunRow | undefined {
   const fys = fiscalYearStartOf(ctx);
   const fy = fiscalYearBounds(fiscalYearOf(month.periodEnd, fys), fys);
   if (month.periodEnd !== fy.periodEnd) return undefined;
   return ctx.store.db
     .prepare(
-      `SELECT id, period_label FROM checklist_run
+      `SELECT * FROM checklist_run
         WHERE workspace_id = ? AND template_id = ? AND period_label = ? AND status <> 'abandoned'
         ORDER BY created_at DESC LIMIT 1`,
     )
-    .get(ctx.workspaceId, YEAR_CLOSE_TEMPLATE_ID, fy.label) as { id: string; period_label: string } | undefined;
+    .get(ctx.workspaceId, YEAR_CLOSE_TEMPLATE_ID, fy.label) as RunRow | undefined;
 }
 
 /**
@@ -730,6 +890,42 @@ export interface CloseYearInput {
   year?: unknown;
   idempotencyKey?: unknown;
   runId?: unknown;
+  /** `closing.year_missing_rates` = warn: the currencies the person saw named as missing their closing rate. */
+  missingRatesSeen?: unknown;
+  /** `closing.year_missing_rates` = refuse: the currencies a person closes this one year without all the same (D287, recorded). */
+  overrideMissingRates?: unknown;
+  overrideReason?: unknown;
+  /** The sales the person saw named as waiting for their payout: number and sum (`year_sales_wait_for_payout`). */
+  payoutSalesSeen?: unknown;
+}
+
+const MISSING_RATES_SETTING = 'closing.year_missing_rates';
+
+export type YearPayoutSales = PayoutWaits;
+const PAYOUT_FIGURES = ['events', 'amountMinor', 'others', 'othersAmountMinor'] as const;
+
+/** What only a payout books, on a day of the year, and has not (D358); null when none is, or the company closes over what is open. */
+export function yearPayoutSales(ctx: WorkspaceContext, year: string): YearPayoutSales | null {
+  if (getSetting<string>(ctx, OPEN_DRAFTS_SETTING) === 'allow') return null;
+  const waits = waitingForPayout(ctx, fiscalYearBounds(year, fiscalYearStartOf(ctx)));
+  return waits.events + waits.others === 0 ? null : waits;
+}
+
+export interface YearMissingRates {
+  readonly mode: 'warn' | 'refuse';
+  readonly periodEnd: string;
+  readonly currencies: readonly string[];
+}
+
+/** The foreign currencies the book still holds at the year end without a closing rate; null when none is, or nobody asks. */
+export function yearMissingRates(ctx: WorkspaceContext, year: string): YearMissingRates | null {
+  const mode = getSetting<string>(ctx, MISSING_RATES_SETTING);
+  if (mode !== 'warn' && mode !== 'refuse') return null;
+  const { periodEnd } = fiscalYearBounds(year, fiscalYearStartOf(ctx));
+  const res = computeFxRevaluation(ctx, { periodEnd });
+  const needs = res.ok && Array.isArray(res.needsRate) ? (res.needsRate as { currency: string }[]) : [];
+  const currencies = [...new Set(needs.map((n) => n.currency))].sort();
+  return currencies.length === 0 ? null : { mode, periodEnd, currencies };
 }
 
 /**
@@ -750,11 +946,18 @@ export interface CloseYearInput {
  *    (`run_year_mismatch`), and its `year_sealed` row is unblocked (`prerequisite_open`, naming the
  *    blocking row).
  *
+ * Then, on both paths, what still waits to be booked inside the year (`year_has_drafts`, `closing.year_open_drafts`):
+ * sealed over, it could never be booked. Then the sales that wait only for their payout (`year_sales_wait_for_payout`): their number
+ * and sum are said, and `payoutSalesSeen` with the same four figures closes over them. Last the closing rates (§11.6): a foreign-currency balance nobody could value at the year end is named
+ * (`year_rates_missing`) before the seal, because the seal cannot be taken back. `warn` asks for `missingRatesSeen`,
+ * `refuse` for `overrideMissingRates`, a person's word only (a governed seat hears `human_only`). Either names the
+ * currencies that were seen: one that went missing since is asked again. It is recorded with the seal in one transaction.
+ *
  * The order keeps every earlier guarantee: the `manage_periods` gate first (nothing about a run is
  * revealed to a caller who may not seal), then the input shape, then the replay of a key that already
  * sealed (it returns its stored result whatever has happened since), then a sealed year answers
- * `year_already_closed` (through `hardCloseYear`'s own check), and only then the run rules. SQLite is
- * synchronous here, so nothing can start a run between this check and the close.
+ * `year_already_closed` (through `hardCloseYear`'s own check), and only then the run rules. All of it is
+ * read in the transaction that seals, so nothing can start a run between this check and the close.
  */
 export function closeYearGuarded(ctx: WorkspaceContext, input: CloseYearInput): Result {
   const capable = ctx.capabilities.assert('manage_periods');
@@ -771,11 +974,100 @@ export function closeYearGuarded(ctx: WorkspaceContext, input: CloseYearInput): 
   }
   const year = String(yearNum);
   const key = input.idempotencyKey;
-  const close = (): Result => hardCloseYear(ctx, { year, idempotencyKey: key });
+  for (const field of ['missingRatesSeen', 'overrideMissingRates'] as const) {
+    const said = input[field];
+    if (said !== undefined && !(Array.isArray(said) && said.every((c) => typeof c === 'string'))) return err('invalid_input', { field, reason: 'the list of currencies you saw named' });
+  }
+  const sales = input.payoutSalesSeen as Partial<Record<string, unknown>> | null | undefined;
+  if (sales !== undefined && !(typeof sales === 'object' && sales !== null && PAYOUT_FIGURES.every((f) => Number.isSafeInteger(sales[f])))) {
+    return err('invalid_input', { field: 'payoutSalesSeen', reason: 'what you saw named: { events, amountMinor, others, othersAmountMinor }' });
+  }
+  if (input.overrideReason !== undefined && typeof input.overrideReason !== 'string') return err('invalid_input', { field: 'overrideReason' });
+  // The run, its steps and the rates are read under the same lock as the seal they are the condition of.
+  return ctx.store.tx(() => closeYearLocked(ctx, input, year, key));
+}
+
+const OPEN_DRAFTS_SETTING = 'closing.year_open_drafts';
+
+/**
+ * A record that waits on a day of a sealed year can never be booked again, so the year waits until each is booked or
+ * dropped (`year_has_drafts`, naming each kind with its number and its oldest day), unless the company lets it close over
+ * them (`closing.year_open_drafts` = allow). Which kinds count, and why the others do not: `yearDrafts.ts`.
+ * Read at the seal, on both doors: the guided run's own point «Keine Entwürfe» can be set to not applicable.
+ */
+function draftsRefusal(ctx: WorkspaceContext, year: string): Result | null {
+  if (getSetting<string>(ctx, OPEN_DRAFTS_SETTING) === 'allow') return null;
+  const kinds = yearDraftKinds(ctx, fiscalYearBounds(year, fiscalYearStartOf(ctx)));
+  if (kinds.length === 0) return null;
+  return err('year_has_drafts', { year, period: year, count: kinds.reduce((n, k) => n + k.count, 0), kinds, setting: OPEN_DRAFTS_SETTING });
+}
+
+/** What waits for its payout does not hold the year: whoever closes says having seen number and sum. */
+function payoutSalesRefusal(ctx: WorkspaceContext, input: CloseYearInput, year: string): Result | null {
+  const now = yearPayoutSales(ctx, year);
+  if (now === null) return null;
+  const seen = input.payoutSalesSeen as Partial<YearPayoutSales> | undefined;
+  if (seen !== undefined && PAYOUT_FIGURES.every((f) => seen[f] === now[f])) return null;
+  return err('year_sales_wait_for_payout', {
+    year, ...now, confirm: 'payoutSalesSeen', setting: OPEN_DRAFTS_SETTING,
+    reason: 'their payout books them, in their own year: if it comes after the seal it is refused (period_locked). Book the payout first, or close with payoutSalesSeen',
+  });
+}
+
+/** What stands against the seal while closing rates are missing, or null: the confirmation names every currency missing now. */
+function ratesRefusal(ctx: WorkspaceContext, input: CloseYearInput, year: string, missing: YearMissingRates | null): Result | null {
+  if (missing === null) return null;
+  const field = missing.mode === 'warn' ? 'missingRatesSeen' : 'overrideMissingRates';
+  const seen = Array.isArray(input[field]) ? (input[field] as unknown[]) : [];
+  if (missing.mode === 'refuse' && input[field] !== undefined && isGovernedSeat(ctx.store, ctx.actor)) {
+    return err('human_only', { field, reason: 'only a person closes a year against the refusal' });
+  }
+  if (missing.currencies.every((c) => seen.includes(c))) return null;
+  return err('year_rates_missing', { year, ...missing, confirm: field, setting: MISSING_RATES_SETTING });
+}
+
+/**
+ * Before an agent's seal waits for a person: a proposal that names no missing currency, or that would override the
+ * refusal, is refused now, so an approval never confirms what its card did not say.
+ */
+export function prevalidateCloseYear(ctx: WorkspaceContext, input: CloseYearInput): Result | undefined {
+  if (input.overrideMissingRates !== undefined && isGovernedSeat(ctx.store, ctx.actor)) {
+    return err('human_only', { field: 'overrideMissingRates', reason: 'only a person closes a year against the refusal' });
+  }
+  const year = Number(input.year);
+  if (!Number.isInteger(year) || year < 1000 || year > 9998 || yearSealedOf(ctx, String(year))) return undefined;
+  return yearNotClosable(ctx, String(year)) ?? yearStepsHolding(ctx, String(year)) ?? draftsRefusal(ctx, String(year)) ?? payoutSalesRefusal(ctx, input, String(year)) ?? ratesRefusal(ctx, input, String(year), yearMissingRates(ctx, String(year))) ?? undefined;
+}
+
+function closeYearLocked(ctx: WorkspaceContext, input: CloseYearInput, year: string, key: string): Result {
+  const seal = (): Result => hardCloseYear(ctx, { year, idempotencyKey: key });
+  const close = (): Result => {
+    const drafts = draftsRefusal(ctx, year);
+    if (drafts !== null) return drafts;
+    const waiting = payoutSalesRefusal(ctx, input, year);
+    if (waiting !== null) return waiting;
+    const missing = yearMissingRates(ctx, year);
+    const refused = ratesRefusal(ctx, input, year, missing);
+    if (refused !== null) return refused;
+    const bank = evaluateValidation(ctx, BANK_BALANCE_ITEM_ID, fiscalYearBounds(year, fiscalYearStartOf(ctx)));
+    const closed = seal();
+    if (closed.ok) storeSealedBankAnswer(ctx, year, bank);
+    if (!closed.ok || missing === null) return closed;
+    const [id, at] = [ctx.ids.next('yearexc'), ctx.clock.now()];
+    const reason = typeof input.overrideReason === 'string' && input.overrideReason.trim() !== '' ? input.overrideReason.trim() : null;
+    ctx.store.db
+      .prepare('INSERT INTO year_close_exception (id, workspace_id, year, mode, currencies, reason, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, ctx.workspaceId, year, missing.mode, JSON.stringify(missing.currencies), reason, at, ctx.actor);
+    ctx.audit.record({ entityKind: 'year_close_exception', entityId: id, action: missing.mode === 'refuse' ? 'override' : 'confirm', actor: ctx.actor, at });
+    return closed;
+  };
 
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, key, 'close_year');
   if (replayed !== undefined) return replayed;
-  if (yearSealedOf(ctx, year)) return close();
+  if (yearSealedOf(ctx, year)) return seal();
+  // Before the run and the rates are asked: a year that cannot be sealed yet needs no other answer.
+  const notYet = yearNotClosable(ctx, year);
+  if (notYet !== null) return notYet;
 
   if (input.runId === undefined) {
     const open = ctx.store.db
@@ -786,7 +1078,7 @@ export function closeYearGuarded(ctx: WorkspaceContext, input: CloseYearInput): 
       )
       .get(ctx.workspaceId, YEAR_CLOSE_TEMPLATE_ID, year) as { id: string } | undefined;
     if (open !== undefined) return err('year_close_in_progress', { year, fiscalYear: year, yearRunId: open.id });
-    return close();
+    return yearStepsHolding(ctx, year) ?? close();
   }
 
   const run = loadRun(ctx, input.runId);
@@ -795,16 +1087,64 @@ export function closeYearGuarded(ctx: WorkspaceContext, input: CloseYearInput): 
   if (run.template_id !== YEAR_CLOSE_TEMPLATE_ID) return err('run_not_year_close', { runId: run.id, templateId: run.template_id });
   const runYear = verbInputValueOf('year', periodOf(run));
   if (runYear !== year) return err('run_year_mismatch', { runId: run.id, runYear, year });
-  const seal = deriveRun(ctx, run).items.find((i) => i.itemId === SEAL_ITEM_ID);
-  if (seal === undefined) return err('not_found', { runId: run.id, itemId: SEAL_ITEM_ID });
-  if (seal.blockedBy !== null) return err('prerequisite_open', { runId: run.id, itemId: SEAL_ITEM_ID, prerequisiteItemId: seal.blockedBy });
-  return close();
+  const sealRow = deriveRun(ctx, run).items.find((i) => i.itemId === SEAL_ITEM_ID);
+  if (sealRow === undefined) return err('not_found', { runId: run.id, itemId: SEAL_ITEM_ID });
+  if (sealRow.blockedBy !== null) return err('prerequisite_open', { runId: run.id, itemId: SEAL_ITEM_ID, prerequisiteItemId: sealRow.blockedBy });
+  return yearStepsHolding(ctx, year) ?? close();
+}
+
+/** An own step a close still waits for, with the period and the list it is answered in (null: no list started yet). */
+interface HoldingStep {
+  readonly itemId: string;
+  readonly title: string;
+  readonly period: string;
+  readonly runId: string | null;
+}
+
+/**
+ * §13: the company's own steps that still hold one period. A period without a list of its own is asked as the books have
+ * it, so a step holds whether or not somebody started the list.
+ */
+function stepsHolding(ctx: WorkspaceContext, templateId: string, period: ChecklistPeriod): HoldingStep[] {
+  // Most books have no such step: then nothing is derived.
+  const holding = holdingStepIds(ctx, templateId, period);
+  if (holding.size === 0) return [];
+  const found = runRowFor(ctx, templateId, period);
+  const run = found?.status === 'abandoned' ? undefined : found;
+  const year = run !== undefined || templateId !== MONTH_CLOSE_TEMPLATE_ID ? undefined : yearCloseRunOverLastMonth(ctx, period);
+  const view = run === undefined ? deriveUnstored(ctx, templateId, period, year) : deriveRun(ctx, run);
+  return view.items.filter((i) => holding.has(i.itemId) && i.status === 'open').map((i) => ({ itemId: i.itemId, title: i.title, period: period.label, runId: run?.id ?? year?.id ?? null }));
+}
+
+const holdingRefusal = (period: string, steps: readonly HoldingStep[]): Err | null => (steps.length === 0 ? null : err('own_steps_open', { period, steps }));
+
+export function monthStepsHolding(ctx: WorkspaceContext, label: string): Err | null {
+  const month = monthBounds(label);
+  return openForBookings(ctx, month) ? holdingRefusal(label, stepsHolding(ctx, MONTH_CLOSE_TEMPLATE_ID, month)) : null;
+}
+
+/** The month steps every month of a year still waits for, the closed months left out. */
+function monthsHolding(ctx: WorkspaceContext, bounds: ChecklistPeriod): HoldingStep[] {
+  const months = bookMonthsBetween(ctx, bounds).map(monthBounds).filter((month) => openForBookings(ctx, month));
+  return months.flatMap((month) => stepsHolding(ctx, MONTH_CLOSE_TEMPLATE_ID, month));
+}
+
+/** A year closes its months with it: its seal waits for its own steps and for those of every month nobody closed. */
+export function yearStepsHolding(ctx: WorkspaceContext, year: string): Err | null {
+  const bounds = fiscalYearBounds(year, fiscalYearStartOf(ctx));
+  return holdingRefusal(year, [...monthsHolding(ctx, bounds), ...stepsHolding(ctx, YEAR_CLOSE_TEMPLATE_ID, bounds)]);
+}
+
+/** A lock on a year shuts its months too, but it is no seal: it comes before the steps of the year (the general meeting) in the list itself. */
+export function yearLockHolding(ctx: WorkspaceContext, year: string): Err | null {
+  return holdingRefusal(year, monthsHolding(ctx, fiscalYearBounds(year, fiscalYearStartOf(ctx))));
 }
 
 export function checklistStart(ctx: WorkspaceContext, input: ChecklistStartInput): Result {
   const guard = reqStr(input.templateId, 'templateId') ?? reqStr(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
   if (input.period !== undefined && input.period !== null && typeof input.period !== 'string') return err('invalid_input', { field: 'period' });
+  if (input.restart !== undefined && typeof input.restart !== 'boolean') return err('invalid_input', { field: 'restart' });
   const key = input.idempotencyKey as string;
   const template = checklistTemplate(input.templateId);
   if (template === undefined) return err('unknown_template', { templateId: input.templateId, known: CHECKLIST_TEMPLATE_IDS });
@@ -813,11 +1153,17 @@ export function checklistStart(ctx: WorkspaceContext, input: ChecklistStartInput
   if (replayed !== undefined) return replayed;
 
   const resolved = resolveChecklistPeriod(ctx, template.periodKind, input.period);
+  // A book that filed no VAT this year nor the last (not registered, or not answered yet) has no VAT period: a rule's own
+  // start has nothing to do, as before the books start, and is no daily failure.
+  if (!resolved.ok && resolved.error === 'needs_vat_config' && !input.period && firingRuleOf(ctx, key) !== undefined) {
+    return ok({ created: false, started: false, skipped: 'no_vat_method', templateId: template.templateId });
+  }
   if (!resolved.ok) return resolved;
   const match = resolved;
 
-  const existing = runRowFor(ctx, template.templateId, match.periodStart);
-  if (existing !== undefined) {
+  const existing = runRowFor(ctx, template.templateId, match);
+  const restarts = existing?.status === 'abandoned' && ((input.restart === true && firingRuleOf(ctx, key) === undefined) || existing.abandon_reason === NO_FILING_PERIOD);
+  if (existing !== undefined && !restarts) {
     return ok({ created: false, ...deriveRun(ctx, existing) });
   }
 
@@ -831,6 +1177,10 @@ export function checklistStart(ctx: WorkspaceContext, input: ChecklistStartInput
   const firingRule = periodNamed ? undefined : firingRuleOf(ctx, key);
   if (firingRule !== undefined) {
     const booksStart = booksStartOf(ctx);
+    // `vat.due_from`: a MWST period before it is not due in TILL, so no rule opens its run either.
+    if (template.periodKind === 'vat_period' && endsBeforeVatDueFrom(ctx, match.periodEnd)) {
+      return ok({ created: false, started: false, skipped: 'before_vat_due_from', templateId: template.templateId, period: match.label, periodEnd: match.periodEnd });
+    }
     if (periodPredatesBooks(match.periodEnd, booksStart)) {
       return ok({
         created: false,
@@ -856,6 +1206,21 @@ export function checklistStart(ctx: WorkspaceContext, input: ChecklistStartInput
     }
   }
 
+  // One live run per first day: the run of a period that is not filed any more gives its place up. Not while a person's word stands on
+  // it that its return was handed in: that word keeps the period (`recordFilingRhythm`) until it is taken back on that run.
+  const old = ctx.store.db
+    .prepare(
+      `SELECT r.id, r.period_label AS label, i.status AS handedIn FROM checklist_run r
+         LEFT JOIN checklist_run_item i ON i.run_id = r.id AND i.workspace_id = r.workspace_id AND i.item_id = 'eportal_filed'
+        WHERE r.workspace_id = ? AND r.template_id = 'vat_period' AND r.template_id = ? AND r.period_start = ? AND r.period_label <> ? AND r.status <> 'abandoned'`,
+    )
+    .get(ctx.workspaceId, template.templateId, match.periodStart, match.label) as { id: string; label: string; handedIn: string | null } | undefined;
+  if (old?.handedIn === 'done') {
+    // A rule's own start does its job by waiting, as before the books start.
+    if (firingRule !== undefined) return ok({ created: false, started: false, skipped: 'handed_in', templateId: template.templateId, period: match.label, handedInPeriod: old.label, runId: old.id });
+    return err('period_filed', { period: old.label, runId: old.id });
+  }
+
   return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'checklist_start', () => {
     const now = ctx.clock.now();
     const runId = ctx.ids.next('chkrun');
@@ -864,6 +1229,12 @@ export function checklistStart(ctx: WorkspaceContext, input: ChecklistStartInput
     // rule id (`auto:<ruleId>:<digest>`), and that key is the smallest seam there is: no column, no
     // change to the fire path. A key naming a rule this workspace does not carry is not provenance.
     const createdBy = firingRuleOf(ctx, key) ?? ctx.actor;
+    if (old !== undefined) {
+      ctx.store.db
+        .prepare(`UPDATE checklist_run SET status = 'abandoned', abandoned_at = ?, abandoned_by = ?, abandon_reason = ? WHERE id = ? AND workspace_id = ?`)
+        .run(now, ctx.actor, NO_FILING_PERIOD, old.id, ctx.workspaceId);
+      ctx.audit.record({ entityKind: 'checklist_run', entityId: old.id, action: 'cancel', actor: ctx.actor, at: now });
+    }
     ctx.store.db
       .prepare(
         `INSERT INTO checklist_run (id, workspace_id, template_id, period_label, period_start, period_end, status, created_by, created_key, created_at)
@@ -878,6 +1249,7 @@ export function checklistStart(ctx: WorkspaceContext, input: ChecklistStartInput
     template.items.forEach((item, i) => {
       insert.run(ctx.ids.next('chkitem'), ctx.workspaceId, runId, item.itemId, i + 1, item.ownerKind, due.get(item.itemId) ?? null, now, now);
     });
+    for (const own of ownStepsFor(ctx, template.templateId, match)) insertOwnItem(ctx, { id: runId, period_end: match.periodEnd }, own, now);
     ctx.audit.record({ entityKind: 'checklist_run', entityId: runId, action: 'create', actor: ctx.actor, at: now });
     const row = loadRun(ctx, runId) as RunRow;
     return ok({ created: true, ...deriveRun(ctx, row) });
@@ -886,12 +1258,17 @@ export function checklistStart(ctx: WorkspaceContext, input: ChecklistStartInput
 
 // --- checklist_get / checklist_list -------------------------------------------------------------
 
-export function checklistGet(ctx: WorkspaceContext, input: { runId: unknown }): Result {
+export function checklistGet(ctx: WorkspaceContext, input: { runId: unknown; status?: unknown; savedViewId?: string }): Result {
   const guard = reqStr(input.runId, 'runId');
   if (guard) return guard;
+  const viewed = applySavedView(ctx, 'checklist_run_item', input);
+  if (!viewed.ok) return viewed;
+  const { status } = viewed.filter;
+  if (status !== undefined && !(CHECKLIST_DERIVED_ITEM_STATUSES as readonly unknown[]).includes(status)) return err('invalid_input', { field: 'status', expected: CHECKLIST_DERIVED_ITEM_STATUSES });
   const run = loadRun(ctx, input.runId);
   if (run === undefined) return err('not_found', { runId: input.runId });
-  return ok(deriveRun(ctx, run) as unknown as Record<string, unknown>);
+  const view = deriveRun(ctx, run);
+  return ok({ ...view, items: status === undefined ? view.items : view.items.filter((i) => i.status === status) });
 }
 
 export interface ChecklistListInput {
@@ -1008,6 +1385,19 @@ function markDone(
     .run(ctx.actor, now, key, evidence.kind, evidence.ref, evidence.hash, now, runItemId, ctx.workspaceId);
 }
 
+/** The row as it was before anybody did anything on it. */
+function openAgain(ctx: WorkspaceContext, runItemId: string, now: string): void {
+  ctx.store.db
+    .prepare(
+      `UPDATE checklist_run_item
+          SET status = 'open', completed_by = NULL, completed_at = NULL, completed_key = NULL,
+              evidence_kind = NULL, evidence_ref = NULL, evidence_hash = NULL,
+              skip_reason = NULL, skipped_by = NULL, skipped_at = NULL, updated_at = ?
+        WHERE id = ? AND workspace_id = ?`,
+    )
+    .run(now, runItemId, ctx.workspaceId);
+}
+
 /**
  * The items a choice governs that are already done and are a posting or a sign-off: re-answering
  * would exclude a row whose artefact or attestation stands (spec §10.1 `choice_locked`).
@@ -1034,7 +1424,8 @@ export function checklistItemComplete(ctx: WorkspaceContext, input: ChecklistIte
 
   const run = loadRun(ctx, input.runId);
   if (run === undefined) return err('not_found', { runId: input.runId });
-  if (run.status === 'abandoned') return err('run_abandoned', { runId: run.id, reason: run.abandon_reason });
+  const ended = endedRefusal(ctx, run);
+  if (ended !== null) return ended;
   const view = deriveRun(ctx, run);
   const item = itemOf(view, input.itemId as string);
   if (item === undefined) return err('not_found', { runId: run.id, itemId: input.itemId });
@@ -1047,11 +1438,12 @@ export function checklistItemComplete(ctx: WorkspaceContext, input: ChecklistIte
   if (item.ownerKind === 'human' && isGovernedSeat(ctx.store, ctx.actor)) {
     return err('capability_forbidden', { reason: 'needs_a_person', runId: run.id, itemId: item.itemId, ownerKind: item.ownerKind });
   }
-  const fullTemplate = templateOf(run);
+  const fullTemplate = templateOf(ctx, run);
   const template = fullTemplate.items.find((i) => i.itemId === item.itemId) as ChecklistTemplateItem;
   const evidence = (input.evidence ?? {}) as { kind?: unknown; ref?: unknown; reason?: unknown };
   const suppliedRef = typeof evidence.ref === 'string' && evidence.ref.length > 0 ? evidence.ref : null;
 
+  if (item.itemId === BANK_BALANCE_TYPED_ITEM_ID) return bankFiguresSaid(ctx, run, item, key, suppliedRef);
   if (item.status === 'excluded') {
     return err('item_excluded', { itemId: item.itemId, excludedBy: item.excludedBy });
   }
@@ -1098,6 +1490,12 @@ export function checklistItemComplete(ctx: WorkspaceContext, input: ChecklistIte
       }
     }
     return ok({ runId: run.id, itemId: item.itemId, alreadyDone: true, item });
+  }
+  // V7 (23.12.2026): nobody has filed on a day that has not come, by the book's own calendar. Asked before the key is
+  // taken: the answer changes with the day, so a proposal refused too early can be approved once its day is there.
+  if (template.evidenceKind === 'filed_attestation' && evidence.kind === 'filed_attestation' && suppliedRef !== null && ISO_DAY.test(suppliedRef)) {
+    const today = bookToday(ctx);
+    if (suppliedRef > today) return err('attestation_in_future', { itemId: item.itemId, attestedOn: suppliedRef, today });
   }
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'checklist_item_complete', () => {
@@ -1185,6 +1583,7 @@ export function checklistItemComplete(ctx: WorkspaceContext, input: ChecklistIte
       const signedAt = signedAtInstant !== undefined ? bookDayOf(ctx, signedAtInstant) : null;
       const reason = typeof evidence.reason === 'string' && evidence.reason.trim().length > 0 ? evidence.reason.trim() : null;
       const ref = reason === null ? date : `${date}:${reason}`;
+      storeLateItem(ctx, run, item, now);
       const signoffId = insertSignoff(ctx, run, item.runItemId, kind, ref, memo.anchor.hash, now);
       markDone(ctx, item.runItemId, key, { kind, ref, hash: memo.anchor.hash }, now);
       return ok({ ...(finish() as Record<string, unknown>), signoffId, warnedBeforeStatements: signedAt !== null && date < signedAt });
@@ -1218,6 +1617,33 @@ export function checklistItemComplete(ctx: WorkspaceContext, input: ChecklistIte
   });
 }
 
+/**
+ * The figures of the bank, line by line (§12.3). What stands is read, merged and written in one transaction, so two people on
+ * two lines both survive. A refusal writes nothing and binds no key.
+ */
+function bankFiguresSaid(ctx: WorkspaceContext, run: RunRow, item: ChecklistItemView, key: string, ref: string | null): Result {
+  if (ref === null) return err('evidence_required', { itemId: item.itemId, evidenceKind: 'signoff', expected: 'one line or several, like 1020 CHF 5000.00' });
+  return ctx.store.tx(() => {
+    if (yearSealedOf(ctx, run.period_label)) return err('year_already_closed', { runId: run.id, itemId: item.itemId, period: run.period_label });
+    const said = sayBankFigures(ctx, periodOf(run), ref);
+    if (!said.ok) return said;
+    return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'checklist_item_complete', () => {
+      // Remembered too: a late retry of this key must not write over what somebody typed since.
+      if (said.unchanged === true) return ok({ runId: run.id, itemId: item.itemId, alreadyDone: true, item: itemOf(deriveRun(ctx, run), item.itemId) });
+      const now = ctx.clock.now();
+      const text = said.text as string;
+      const live = liveSignoffFor(ctx, item.runItemId);
+      if (live !== undefined) voidSignoff(ctx, live.id, text === '' ? LINES_EMPTIED : LINE_UPDATED, now);
+      const signoffId = text === '' ? null : insertSignoff(ctx, run, item.runItemId, 'validation_acknowledged', text, null, now);
+      if (text === '') openAgain(ctx, item.runItemId, now);
+      else markDone(ctx, item.runItemId, key, { kind: 'signoff', ref: text, hash: null }, now);
+      ctx.audit.record({ entityKind: 'checklist_run', entityId: run.id, action: 'complete', actor: ctx.actor, at: now });
+      const fresh = deriveRun(ctx, run);
+      return ok({ runId: run.id, itemId: item.itemId, alreadyDone: false, item: itemOf(fresh, item.itemId) as ChecklistItemView, signoffId });
+    });
+  });
+}
+
 // --- checklist_item_skip / checklist_item_reopen ------------------------------------------------
 
 export interface ChecklistItemSkipInput {
@@ -1237,18 +1663,23 @@ export function checklistItemSkip(ctx: WorkspaceContext, input: ChecklistItemSki
   const reason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? input.reason.trim() : null;
   const run = loadRun(ctx, input.runId);
   if (run === undefined) return err('not_found', { runId: input.runId });
-  if (run.status === 'abandoned') return err('run_abandoned', { runId: run.id, reason: run.abandon_reason });
+  const ended = endedRefusal(ctx, run);
+  if (ended !== null) return ended;
   const view = deriveRun(ctx, run);
   const item = itemOf(view, input.itemId as string);
   if (item === undefined) return err('not_found', { runId: run.id, itemId: input.itemId });
   if (item.status === 'excluded') return err('item_excluded', { itemId: item.itemId, excludedBy: item.excludedBy });
   if (item.undeletable) return err('undeletable', { itemId: item.itemId });
+  if (isBankRow(item.itemId) && item.status !== 'open' && yearSealedOf(ctx, run.period_label)) {
+    return err('year_already_closed', { runId: run.id, itemId: item.itemId, period: run.period_label });
+  }
   if (item.status === 'skipped' && item.skipReason === reason) {
     return ok({ runId: run.id, itemId: item.itemId, alreadySkipped: true, item });
   }
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'checklist_item_skip', () => {
     const now = ctx.clock.now();
+    storeLateItem(ctx, run, item, now);
     const existing = liveSignoffFor(ctx, item.runItemId);
     if (existing !== undefined) voidSignoff(ctx, existing.id, 'skipped', now);
     ctx.store.db
@@ -1278,7 +1709,8 @@ export function checklistItemReopen(ctx: WorkspaceContext, input: ChecklistItemR
   if (replayed !== undefined) return replayed;
   const run = loadRun(ctx, input.runId);
   if (run === undefined) return err('not_found', { runId: input.runId });
-  if (run.status === 'abandoned') return err('run_abandoned', { runId: run.id, reason: run.abandon_reason });
+  // An answer given can be taken back on the run of a period that is not filed any more too, a word that it was handed in above all.
+  if (run.status === 'abandoned') return endedRefusal(ctx, run) as Result;
   const view = deriveRun(ctx, run);
   const item = itemOf(view, input.itemId as string);
   if (item === undefined) return err('not_found', { runId: run.id, itemId: input.itemId });
@@ -1288,8 +1720,11 @@ export function checklistItemReopen(ctx: WorkspaceContext, input: ChecklistItemR
   if (item.evidenceKind === 'choice' && item.choice?.source === 'human') {
     // Clearing a human answer falls back to the derived one (or to open), which may exclude rows
     // whose artefact stands: the same lock as re-answering (spec §10.1 `choice_locked`).
-    const locked = governedDoneItems(view, templateOf(run), item.itemId);
+    const locked = governedDoneItems(view, templateOf(ctx, run), item.itemId);
     if (locked.length > 0) return err('choice_locked', { itemId: item.itemId, current: item.choice.optionId, lockedBy: locked });
+  }
+  if (isBankRow(item.itemId) && yearSealedOf(ctx, run.period_label)) {
+    return err('year_already_closed', { runId: run.id, itemId: item.itemId, period: run.period_label });
   }
   if (item.storedStatus === 'open' && item.signoff === null) {
     return ok({ runId: run.id, itemId: item.itemId, alreadyOpen: true, item });
@@ -1303,15 +1738,7 @@ export function checklistItemReopen(ctx: WorkspaceContext, input: ChecklistItemR
       voidSignoff(ctx, existing.id, 'reopened', now);
       voidedSignoffId = existing.id;
     }
-    ctx.store.db
-      .prepare(
-        `UPDATE checklist_run_item
-            SET status = 'open', completed_by = NULL, completed_at = NULL, completed_key = NULL,
-                evidence_kind = NULL, evidence_ref = NULL, evidence_hash = NULL,
-                skip_reason = NULL, skipped_by = NULL, skipped_at = NULL, updated_at = ?
-          WHERE id = ? AND workspace_id = ?`,
-      )
-      .run(now, item.runItemId, ctx.workspaceId);
+    openAgain(ctx, item.runItemId, now);
     ctx.audit.record({ entityKind: 'checklist_run', entityId: run.id, action: 'reopen', actor: ctx.actor, at: now });
     const fresh = deriveRun(ctx, loadRun(ctx, run.id) as RunRow);
     return ok({ runId: run.id, itemId: item.itemId, alreadyOpen: false, voidedSignoffId, item: itemOf(fresh, item.itemId) as ChecklistItemView });
@@ -1326,6 +1753,17 @@ export interface ChecklistAbandonInput {
   idempotencyKey: unknown;
 }
 
+/** The last month of a year whose closing runs gets no second list (§10.6): what the abandoned one asked, the year's list asks now. */
+function carryLastMonthIntoYear(ctx: WorkspaceContext, month: RunRow, now: string): void {
+  const year = yearCloseRunOverLastMonth(ctx, periodOf(month));
+  if (year === undefined) return;
+  const view = deriveRun(ctx, year);
+  if (view.status !== 'open') return;
+  for (const own of ownStepsFor(ctx, YEAR_CLOSE_TEMPLATE_ID, periodOf(year))) {
+    if (!view.items.some((i) => i.itemId === own.stepId)) insertOwnItem(ctx, year, own, now);
+  }
+}
+
 export function checklistAbandon(ctx: WorkspaceContext, input: ChecklistAbandonInput): Result {
   const guard = reqStr(input.runId, 'runId') ?? reqStr(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
@@ -1334,6 +1772,7 @@ export function checklistAbandon(ctx: WorkspaceContext, input: ChecklistAbandonI
   if (replayed !== undefined) return replayed;
   // D204: abandoning needs no reason; a given one is kept on the run.
   const abandonReason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? input.reason.trim() : null;
+  if (abandonReason === NO_FILING_PERIOD) return err('invalid_input', { field: 'reason', reserved: NO_FILING_PERIOD });
   const run = loadRun(ctx, input.runId);
   if (run === undefined) return err('not_found', { runId: input.runId });
   if (run.status === 'abandoned') return ok({ alreadyAbandoned: true, ...deriveRun(ctx, run) });
@@ -1344,6 +1783,7 @@ export function checklistAbandon(ctx: WorkspaceContext, input: ChecklistAbandonI
       .prepare(`UPDATE checklist_run SET status = 'abandoned', abandoned_at = ?, abandoned_by = ?, abandon_reason = ? WHERE id = ? AND workspace_id = ?`)
       .run(now, ctx.actor, abandonReason, run.id, ctx.workspaceId);
     ctx.audit.record({ entityKind: 'checklist_run', entityId: run.id, action: 'cancel', actor: ctx.actor, at: now });
+    if (run.template_id === MONTH_CLOSE_TEMPLATE_ID) carryLastMonthIntoYear(ctx, run, now);
     return ok({ alreadyAbandoned: false, ...deriveRun(ctx, loadRun(ctx, run.id) as RunRow) });
   });
 }

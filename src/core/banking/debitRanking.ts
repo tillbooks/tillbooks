@@ -5,6 +5,8 @@
  * (fuzzy amounts on the money path invite wrong bookings, A36 §6b Fixed).
  */
 
+import { normalizeText } from '../text/normalize.js';
+import { containsText } from '../search/contains.js';
 import type { WorkspaceContext } from '../context.js';
 import type { QrMatchConfidence } from './qrMatch.js';
 import { settledOnVendorBill } from '../purchase/reads.js';
@@ -114,6 +116,28 @@ function openVendorBills(ctx: WorkspaceContext, currency: string): OpenBill[] {
     .filter((r) => r.openMinor > 0);
 }
 
+/**
+ * The open bills of the book as ONE read of many lines shares them: per currency on first use, then by open amount, the
+ * ranker's mandatory gate. The bills are not filtered by the line, so a page of 200 lines read and settled every posted
+ * bill 200 times. Only for a pure read (`proposalContext`): a caller that writes between two lines passes none.
+ */
+export type OpenBillsRead = Map<string, Map<number, OpenBill[]>>;
+
+function openBillsOver(ctx: WorkspaceContext, currency: string, amountMinor: number, shared: OpenBillsRead | undefined): OpenBill[] {
+  if (shared === undefined) return openVendorBills(ctx, currency).filter((b) => b.openMinor === amountMinor);
+  let byAmount = shared.get(currency);
+  if (byAmount === undefined) {
+    byAmount = new Map();
+    for (const b of openVendorBills(ctx, currency)) {
+      const same = byAmount.get(b.openMinor);
+      if (same === undefined) byAmount.set(b.openMinor, [b]);
+      else same.push(b);
+    }
+    shared.set(currency, byAmount);
+  }
+  return byAmount.get(amountMinor) ?? [];
+}
+
 /** The contact's display name, for counterparty token overlap. */
 function contactName(ctx: WorkspaceContext, contactId: string): string | null {
   const row = ctx.store.db
@@ -127,7 +151,7 @@ const LEGAL_FORM_STOPWORDS = new Set(['ag', 'gmbh', 'sa', 'sarl', 'sagl', 'ltd',
 /** Lowercase, diacritic-fold, split on non-letters, drop legal-form stopwords and 1-char tokens. */
 function nameTokens(s: string | null): Set<string> {
   if (s === null) return new Set();
-  const folded = s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const folded = normalizeText(s, 'NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const out = new Set<string>();
   for (const tok of folded.split(/[^a-z0-9]+/)) {
     if (tok.length >= 2 && !LEGAL_FORM_STOPWORDS.has(tok)) out.add(tok);
@@ -181,13 +205,13 @@ function batchJoin(ctx: WorkspaceContext, row: BankTxnRow): CamtMatchProposal | 
  * text, or EndToEndId equality). The reason is a composed list of matched SIGNALS the GUI renders and
  * the agent reads. Pure read; suggestion only, never a booking.
  */
-export function rankDebitCandidates(ctx: WorkspaceContext, row: BankTxnRow, config: CamtMatchConfig): CamtMatchProposal | null {
+export function rankDebitCandidates(ctx: WorkspaceContext, row: BankTxnRow, config: CamtMatchConfig, shared?: OpenBillsRead): CamtMatchProposal | null {
   // The batch join wins when it fires: it is the strongest possible signal (TILL wrote that PmtInfId).
   const batch = batchJoin(ctx, row);
   if (batch !== null) return batch;
 
   // THE MANDATORY GATE: exact amount + currency. openVendorBills already filtered to `row.currency`.
-  const gated = openVendorBills(ctx, row.currency).filter((b) => b.openMinor === row.amount_minor);
+  const gated = openBillsOver(ctx, row.currency, row.amount_minor, shared);
   if (gated.length === 0) return null;
 
   // A39: the counterparty of a DEBIT is its creditor (`RltdPties/Cdtr`), and the supplier's invoice
@@ -221,7 +245,7 @@ export function rankDebitCandidates(ctx: WorkspaceContext, row: BankTxnRow, conf
     }
     // Reference: the supplier's invoice number quoted in the remittance / EndToEndId.
     const vref = (bill.vendorReference ?? '').toLowerCase();
-    if (vref.length >= 3 && (ref.includes(vref) || entryRef.includes(vref))) {
+    if (vref.length >= 3 && (containsText(ref, vref) || containsText(entryRef, vref))) {
       signals.push('reference');
       score += 4;
     }

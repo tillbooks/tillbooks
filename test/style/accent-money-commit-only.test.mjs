@@ -65,19 +65,22 @@ export const PROVEN_POSTING_VERBS = [
   {
     verb: 'issue_invoice',
     why: 'the A10 onIssue delegate posts the balanced VAT entry when the invoice issues',
-    hops: [{ at: 'src/core/sales/invoice.ts:468', fn: 'buildInvoicePosting', calls: 'postEntry' }],
+    hops: [{ at: 'src/core/sales/invoice.ts:526', fn: 'buildInvoicePosting', calls: 'postEvent' }],
   },
   {
     verb: 'issue_credit_note',
     why: 'the A13 onIssue delegate posts the mirror entry when the credit note issues',
-    hops: [{ at: 'src/core/sales/creditNote.ts:1073', fn: 'buildCreditNotePosting', calls: 'postEntry' }],
+    hops: [
+      { at: 'src/core/sales/creditNote.ts:1316', fn: 'buildCreditNotePosting', calls: 'postCreditMirror' },
+      { at: 'src/core/sales/creditNote.ts:1643', fn: 'postCreditMirror', calls: 'postEvent' },
+    ],
   },
   {
     verb: 'mark_batch_paid',
     why: 'books one outgoing payment per item through A14 recordPayment',
     hops: [
-      { at: 'src/core/banking/pain001.ts:1942', fn: 'markBatchPaid', calls: 'recordPayment' },
-      { at: 'src/core/payments/payment.ts:2725', fn: 'recordPayment', calls: 'postEntry' },
+      { at: 'src/core/banking/pain001.ts:2561', fn: 'markBatchPaid', calls: 'recordPayment' },
+      { at: 'src/core/payments/payment.ts:3972', fn: 'recordPayment', calls: 'postEvent' },
     ],
   },
   {
@@ -87,22 +90,42 @@ export const PROVEN_POSTING_VERBS = [
     verb: 'book_bank_line',
     why: 'books a bank line to accounts: performBooking (N03: with its provenance bound) hands an accounts target to dispatchBooking, which routes it to bookToAccounts, which posts the entry',
     hops: [
-      { at: 'src/core/banking/bankBooking.ts:1054', fn: 'bookBankLine', calls: 'performBooking' },
-      { at: 'src/core/banking/bankBooking.ts:1176', fn: 'performBooking', calls: 'dispatchBooking' },
-      { at: 'src/core/banking/bankBooking.ts:1243', fn: 'dispatchBooking', calls: 'bookToAccounts' },
-      { at: 'src/core/banking/bankBooking.ts:2670', fn: 'bookToAccounts', calls: 'postEntry' },
+      { at: 'src/core/banking/bankBooking.ts:1075', fn: 'bookBankLine', calls: 'performBooking' },
+      { at: 'src/core/banking/bankBooking.ts:1198', fn: 'performBooking', calls: 'dispatchBooking' },
+      { at: 'src/core/banking/bankBooking.ts:1265', fn: 'dispatchBooking', calls: 'bookToAccounts' },
+      { at: 'src/core/banking/bankBooking.ts:2747', fn: 'bookToAccounts', calls: 'postEntry' },
     ],
   },
   {
     verb: 'issue_dunning_run',
     why: 'books the Mahngebühr of each fee-bearing item at issue (and on the C8 recovery)',
-    hops: [{ at: 'src/core/dunning/run.ts:923', fn: 'issueUnit', calls: 'postEntryInternalChecked' }],
+    hops: [{ at: 'src/core/dunning/run.ts:887', fn: 'issueUnit', calls: 'postEventInternalChecked' }],
+  },
+  {
+    // G22 §11 (option A, picked 22.12.2026): the dial files the year's close under the periods; it books the closing entry.
+    verb: 'close_year',
+    why: 'books the closing entry (income and expense to 2979) and seals the year',
+    hops: [
+      { at: 'src/core/checklists/runs.ts:987', fn: 'closeYearGuarded', calls: 'closeYearLocked' },
+      { at: 'src/core/checklists/runs.ts:1043', fn: 'closeYearLocked', calls: 'hardCloseYear' },
+      { at: 'src/core/ledger/yearClose.ts:313', fn: 'hardCloseYear', calls: 'postEntryInternal' },
+    ],
   },
   {
     // Q02 (D242): the dial keys it `pay` (it hands out a payment file), and it books the payment itself.
     verb: 'payroll_net_pay',
     why: 'books the net-pay run (Debit the clearing account, Credit advances and the bank) through A02 on confirm',
-    hops: [{ at: 'src/core/payroll/payout.ts:1037', fn: 'payrollNetPay', calls: 'postEntryInternalChecked' }],
+    hops: [
+      { at: 'src/core/payroll/payout.ts:918', fn: 'payrollNetPay', calls: 'netPayRun' },
+      { at: 'src/core/payroll/payout.ts:1519', fn: 'netPayRun', calls: 'postEventInternalChecked' },
+    ],
+  },
+  {
+    // Lohn L1c: human-only, so the dial map does not know it. Only its `written_off` kind posts (the other kinds name
+    // an entry that is booked already), so the surface tints the commit for that kind alone.
+    verb: 'payroll_claim_settle',
+    why: 'books a write-off of a net-pay claim (Debit the write-off account, Credit the advance account) on confirm',
+    hops: [{ at: 'src/core/payroll/netClaims.ts:558', fn: 'payrollClaimSettle', calls: 'postEventInternalChecked' }],
   },
 ];
 
@@ -132,7 +155,7 @@ const KNOWN_NON_POSTING = ['create_credit_note', 'stock_run_valuation', 'stock_s
 export const APPROVAL_COMMIT = {
   verb: 'approve_drafted_action',
   why: 'replays the drafted verb as the approver through the shared dispatch; the batch reaches only the bank-line decisions',
-  replay: { at: 'src/core/agent/draftedActions.ts:905', fn: 'approveOnce', calls: 'invoke' },
+  replay: { at: 'src/core/agent/draftedActions.ts:1230', fn: 'approveOnce', calls: 'invoke' },
   reach: { file: 'src/core/banking/bankLines.ts', name: 'BANK_BATCHABLE_VERBS' },
   surface: 'app/src/surfaces/Attention/Batch.tsx',
 };
@@ -141,7 +164,8 @@ export const APPROVAL_COMMIT = {
  * The one posting path: every journal entry the engine mints goes through one of these. The internal
  * doors (K1) are the same posting under an engine-internal idempotency scope.
  */
-const POSTING_PATH = new Set(['postEntry', 'reverseEntry', 'postEntryInternal', 'postEntryInternalChecked', 'reverseEntryInternal']);
+// G24 K6b (US-G24.46): the one door's three twins are posting hops too; every moved poster is cited at its door call.
+const POSTING_PATH = new Set(['postEntry', 'reverseEntry', 'postEntryInternal', 'postEntryInternalChecked', 'reverseEntryInternal', 'postEvent', 'postEventInternal', 'postEventInternalChecked']);
 
 /** @param {string} rel @returns {ts.SourceFile} */
 function parse(rel, source = readFileSync(join(ROOT, rel), 'utf8')) {
@@ -483,7 +507,7 @@ test('every proven posting verb really reaches postEntry at the cited line, and 
 
 test('the proof check bites: a moved line, a wrong function and a non-posting last hop all fail', () => {
   const read = (/** @type {string} */ rel) => readFileSync(join(ROOT, rel), 'utf8');
-  const moved = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/sales/invoice.ts:1', fn: 'buildInvoicePosting', calls: 'postEntry' }] }, read);
+  const moved = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/sales/invoice.ts:1', fn: 'buildInvoicePosting', calls: 'postEvent' }] }, read);
   assert.equal(moved.length, 1, moved.join('\n'));
   assert.match(moved[0] ?? '', /buildInvoicePosting calls it at src\/core\/sales\/invoice\.ts:\d+/);
   // The RIGHT line with the WRONG function. The line is the proof table's own citation (held true by the test
@@ -491,10 +515,10 @@ test('the proof check bites: a moved line, a wrong function and a non-posting la
   // function check unexercised.
   const invoiceHop = PROVEN_POSTING_VERBS.find((p) => p.verb === 'issue_invoice')?.hops[0];
   assert.ok(invoiceHop !== undefined && invoiceHop.fn === 'buildInvoicePosting', 'the issue_invoice proof is the probe this test needs');
-  const wrongFn = checkProof({ verb: 'x', why: '', hops: [{ at: invoiceHop.at, fn: 'issueInvoice', calls: 'postEntry' }] }, read);
+  const wrongFn = checkProof({ verb: 'x', why: '', hops: [{ at: invoiceHop.at, fn: 'issueInvoice', calls: 'postEvent' }] }, read);
   assert.equal(wrongFn.length, 1, wrongFn.join('\n'));
   assert.match(wrongFn.join('\n'), /sits in buildInvoicePosting, not issueInvoice/);
-  const notPosting = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/banking/pain001.ts:1942', fn: 'markBatchPaid', calls: 'recordPayment' }] }, read);
+  const notPosting = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/banking/pain001.ts:2561', fn: 'markBatchPaid', calls: 'recordPayment' }] }, read);
   assert.match(notPosting.join('\n'), /the last hop calls recordPayment, not postEntry or reverseEntry/);
 });
 
@@ -617,8 +641,8 @@ test('the guard bites on the real pre-fix buttons: the F5 accents fail as they w
   // The credit-note dialog as it was: the accent on "Entwurf erstellen", with the draft verb claimed.
   const credit = mutate(
     'app/src/surfaces/Documents/CreditNoteDialog.tsx',
-    'className="btn btn--primary"\n            disabled={busy || overCap || nothingSelected}',
-    'className="btn btn--accent"\n            data-money-commit="create_credit_note"\n            disabled={busy || overCap || nothingSelected}',
+    "<DialogAct why={notYet} busy={busy} onPress={() => void onCreate()}>\n            {t('creditNote.createAction')}\n          </DialogAct>",
+    '<button className="btn btn--accent" data-money-commit="create_credit_note" onClick={() => void onCreate()} />',
   );
   assert.match(credit.join('\n'), /'create_credit_note', which is not a posting verb/);
   // The report-only valuation step (it only moves to the review, it posts nothing) as an accent with nothing to attribute it to.

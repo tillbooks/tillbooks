@@ -7,7 +7,14 @@
       "baseCurrency": "EUR",
       "fiscalYearStart": "01-01",
       "archived": false,
-      "createdAt": "2026-07-16T00:00:00.000Z"
+      "createdAt": "2026-07-16T00:00:00.000Z",
+      "town": null,
+      "uid": null,
+      "vatMethod": null,
+      "missing": [
+        "iban",
+        "address"
+      ]
     },
     {
       "workspaceId": "ws_2",
@@ -16,7 +23,14 @@
       "baseCurrency": "CHF",
       "fiscalYearStart": "01-01",
       "archived": false,
-      "createdAt": "2026-07-16T00:00:00.000Z"
+      "createdAt": "2026-07-16T00:00:00.000Z",
+      "town": null,
+      "uid": null,
+      "vatMethod": null,
+      "missing": [
+        "iban",
+        "address"
+      ]
     },
     {
       "workspaceId": "ws_1",
@@ -25,7 +39,14 @@
       "baseCurrency": "CHF",
       "fiscalYearStart": "01-01",
       "archived": false,
-      "createdAt": "2026-07-16T00:00:00.000Z"
+      "createdAt": "2026-07-16T00:00:00.000Z",
+      "town": null,
+      "uid": null,
+      "vatMethod": null,
+      "missing": [
+        "iban",
+        "address"
+      ]
     }
   ],
   "ok": true

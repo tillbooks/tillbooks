@@ -329,11 +329,12 @@ test('X5: a cadence edit that re-anchors ONTO a settled period converges instead
   assert.equal(call(deps, 'run_due_recurring', { workspaceId, asOf: '2026-07-16' }).results[0].outcome, 'issued');
   assert.equal(count(deps, 'SELECT COUNT(*) AS n FROM journal_entry WHERE workspace_id = ?', workspaceId), 1);
 
-  // Re-anchor onto today, which is the period that just settled: the cursor walks back onto it.
+  // A new rhythm from today, which is the period that just settled: the cursor walks back onto it. (The same rhythm sent
+  // again is no change and leaves the cursor where it is.)
   const patched = call(deps, 'update_recurring_schedule', {
     workspaceId,
     scheduleId: created.id,
-    patch: { anchorDate: '2026-07-16', interval: 'monthly' },
+    patch: { anchorDate: '2026-07-16', interval: 'quarterly' },
   });
   assert.equal(patched.ok, true, JSON.stringify(patched));
   assert.equal(patched.schedule.nextRunDate, '2026-07-16', 'the cursor did not walk back, so this probe is stale');
@@ -351,7 +352,7 @@ test('X5: a cadence edit that re-anchors ONTO a settled period converges instead
   );
   assert.equal(
     deps.store.db.prepare('SELECT next_run_date FROM recurring_schedule WHERE id = ?').get(created.id).next_run_date,
-    '2026-08-16',
+    '2026-10-16',
   );
 });
 

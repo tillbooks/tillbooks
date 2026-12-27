@@ -227,18 +227,20 @@ test('auto_rate and receipt_rate count the window\'s decided lines by the inbox\
   assert.equal(receipts.valueBp, 0);
 });
 
-test('free_cash is the books (bank ledger less 2000 less MWST owed); runway divides the bank figure', () => {
+test('free_cash is the books (bank ledger less 2000 less MWST owed); runway divides the same money at hand', () => {
   const { t } = scene();
   const o = overviewOf(t);
-  const bank = tileOf(o, 'bank_balance').valueRappen;
   const free = tileOf(o, 'free_cash');
   assert.equal(free.basis, 'books');
   assert.deepEqual(free.detail.bankAccounts, ['1020']);
   assert.equal(free.valueRappen, free.detail.bankMinor - free.detail.payablesMinor - free.detail.vatDueMinor);
   const runway = tileOf(o, 'runway');
-  assert.equal(runway.detail.bankMinor, bank);
-  assert.equal(runway.detail.months, 6);
-  assert.equal(tileOf(overviewOf(t, t.ctx, { runwayMonths: 12 }), 'runway').detail.months, 12);
+  // Walk 10 (Geld 10): the books, as free_cash, never the statement the bank tile shows.
+  assert.equal(runway.detail.bankMinor, free.detail.bankMinor);
+  assert.notEqual(runway.detail.bankMinor, tileOf(o, 'bank_balance').valueRappen, 'this scene\'s statement holds unbooked lines');
+  // The choice is the most it looks back; it counts the whole months these books have.
+  assert.equal(runway.detail.monthsAsked, 6);
+  assert.equal(tileOf(overviewOf(t, t.ctx, { runwayMonths: 12 }), 'runway').detail.monthsAsked, 12);
 });
 
 test('RBAC: without read_sales the bank tiles are omitted and the revenue tile carries no estimate', () => {

@@ -34,6 +34,7 @@ import { frozenPmtInfId, frozenEndToEndId } from './frozen-refs-support.mjs';
 import { buildQrrReference } from '../../dist/core/payments/reference.js';
 import { postEntry, reverseEntry, softCloseMonth } from '../../dist/core/ledger/index.js';
 import { evaluateCheck } from '../../dist/core/checklists/index.js';
+import { openBankLinesIn } from '../../dist/core/vat/index.js';
 import { settledOnVendorBill } from '../../dist/core/purchase/reads.js';
 import { applySanitization } from '../../dist/core/landscape/sanitize.js';
 import Database from 'better-sqlite3';
@@ -679,6 +680,36 @@ test('B17.2: the check compares the statement balance with the ledger and names 
   res = bankReconciledForPeriod(t.ctx, '2026-07-01', '2026-09-30');
   assert.equal(res.passed, false);
   assert.equal(res.accounts[0].differenceMinor, -300);
+});
+
+test('the checklist step and the MWST page count the same open bank lines, whatever else keeps the period open', () => {
+  const t = world();
+  const Q3 = ['2026-07-01', '2026-09-30'];
+  // The main account covers the quarter with two open lines; the savings account's statement stops in July
+  // with one more, so it also fails for a missing statement. That is three open lines, not four.
+  importLines(t, { statementId: 'HAUPT', to: '2026-09-30', entries: [
+    { ref: 'A', amountMinor: 700, cd: 'DBIT', date: '2026-07-10' },
+    { ref: 'B', amountMinor: 900, cd: 'DBIT', date: '2026-08-10' },
+  ] });
+  const savings = must(createBankAccount(t.ctx, { name: 'Sparkonto', iban: SAVINGS_IBAN, currency: 'CHF', ledgerAccountId: t.acc('1000'), idempotencyKey: 'spar' })).bankAccountId;
+  importLines(t, { statementId: 'SPAR', iban: SAVINGS_IBAN, to: '2026-07-31', entries: [{ ref: 'C', amountMinor: 400, cd: 'DBIT', date: '2026-07-12' }] }, { bankAccountId: savings });
+
+  const res = bankReconciledForPeriod(t.ctx, ...Q3);
+  assert.equal(res.accounts.find((a) => a.bankAccountId === savings).status, 'not_covered');
+  assert.equal(res.accounts.find((a) => a.bankAccountId === savings).openLines, 1, 'its open line is seen, statement or not');
+  const check = evaluateCheck(t.ctx, 'bank_reconciled', { periodStart: Q3[0], periodEnd: Q3[1], label: '2026-Q3' }, {});
+  assert.equal(check.passed, false);
+  assert.equal(check.count, 3);
+  assert.equal(check.count, openBankLinesIn(t.ctx, ...Q3), 'the MWST page (Prüfpunkte)');
+  assert.equal(check.count, must(listBankInbox(t.ctx, { status: 'open', from: Q3[0], to: Q3[1] })).total, 'the Bank page');
+
+  // With every line decided the missing statement still fails the step, and is not called an open line.
+  for (const line of must(listBankInbox(t.ctx, { status: 'open', from: Q3[0], to: Q3[1] })).lines) {
+    must(ignoreBankLine(t.ctx, { bankTxnId: line.bankTxnId, idempotencyKey: `ign-${line.bankTxnId}` }));
+  }
+  const after = evaluateCheck(t.ctx, 'bank_reconciled', { periodStart: Q3[0], periodEnd: Q3[1], label: '2026-Q3' }, {});
+  assert.equal(after.passed, false);
+  assert.equal(after.count, 0);
 });
 
 test('B17.3: an old open line counts only in its OWN period, never in every later one', () => {

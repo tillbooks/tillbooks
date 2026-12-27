@@ -1,0 +1,347 @@
+/* The names of a table's views on its page (US-G00.17): a row of tabs, a menu at the title, a column. Tokens only; the open
+   one is a step of the ground and a weight, never a bar at its side and never the accent. */
+
+.view-names {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+/* The tabs belong to the list under them: closer to it than a page's title is. */
+.surface-header:has(> .surface-header-toolbar > .view-names) {
+  padding-bottom: var(--t-space-1);
+  margin-bottom: calc(-1 * var(--t-space-0-5));
+}
+
+.view-names__row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.view-names__tabs {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.view-names__cell {
+  display: inline-flex;
+  flex: none;
+  min-width: 0;
+  margin-inline-end: 2px;
+}
+
+.view-names__cell[hidden] {
+  display: none;
+}
+
+/* The first name after TILL's own stands a little apart. */
+.view-names__cell--begins {
+  margin-inline-start: var(--t-space-2);
+}
+
+.view-names__cell > .overflow-menu,
+.view-names__cell > .tooltip-wrap {
+  min-width: 0;
+}
+
+.view-names__tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 240px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--t-motion-hover) var(--t-ease-out),
+    color var(--t-motion-hover) var(--t-ease-out);
+}
+
+/* 32px to see, 44px to hit. */
+.view-names__tab::after {
+  content: '';
+  position: absolute;
+  inset: -6px 0;
+}
+
+.view-names__tab:hover {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+}
+
+.view-names__tab--on,
+.view-names__tab--on:hover {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  font-weight: 500;
+}
+
+.view-names__tab:focus-visible,
+.view-title__open:focus-visible {
+  outline: none;
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}
+
+.view-names__words {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-names__sign {
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+.view-names__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--t-radius-full);
+  background: var(--t-text-dim);
+}
+
+.view-names__count {
+  margin-inline-start: auto;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 400;
+}
+
+.view-names__rest {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+/* The name as a field, on the spot it stood. */
+.field.view-names__field {
+  width: 200px;
+  max-width: 100%;
+  height: 32px;
+  min-height: 0;
+  padding: 0 9px;
+  font-size: var(--t-font-body);
+  font-weight: 500;
+}
+
+/* What there is to say: a name that is taken, a view that is gone, a save that failed. */
+.view-names__line {
+  margin: var(--t-space-1) 0 0;
+}
+
+.view-names__removed {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.view-names__removed > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---- the column ---- */
+.view-names--side {
+  flex: 0 0 196px;
+}
+
+.view-names--side .view-names__tabs {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.view-names--side .view-names__cell {
+  display: flex;
+  margin: 0 0 1px;
+}
+
+.view-names--side .view-names__cell > * {
+  flex: 1 1 auto;
+}
+
+.view-names--side .view-names__tab {
+  width: 100%;
+  max-width: none;
+}
+
+/* The lines stand close: the hit area is the line. */
+.view-names--side .view-names__tab::after {
+  content: none;
+}
+
+.view-names--side .view-names__field {
+  width: 100%;
+}
+
+.view-names__group {
+  padding: var(--t-space-1) 10px 2px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+}
+
+.view-names__group:first-child {
+  padding-top: 0;
+}
+
+.view-names--side .view-names__rest {
+  padding-top: var(--t-space-0-5);
+}
+
+/* Its plus stands where the names begin. */
+.view-names__new {
+  gap: var(--t-space-0-5);
+  padding-inline: 11px;
+  white-space: nowrap;
+}
+
+/* ---- the menu at the title ---- */
+.view-title {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.view-title > .overflow-menu {
+  min-width: 0;
+}
+
+.view-title > .overflow-menu,
+.view-title__open.overflow-menu-trigger {
+  position: static;
+}
+
+.view-title__open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 420px;
+  min-height: 32px;
+  padding: 0 var(--t-space-0-5);
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-xl);
+  font-weight: 700;
+  line-height: var(--t-lh-xl);
+  cursor: pointer;
+}
+
+/* The title is part of the button: a press on either opens the names. */
+.view-title__open::before {
+  content: '';
+  position: absolute;
+  inset: 0 var(--view-title-after, 0px) 0 calc(-1 * var(--t-space-0-5));
+  border-radius: var(--t-radius-sm);
+}
+
+/* What stands after it, the word on an idle filter, is a button of its own. */
+.surface-header-name:has(.view-title > .overflow-menu ~ .tooltip-wrap) {
+  --view-title-after: 32px;
+}
+
+.surface-header-name:has(.view-title__open:hover, .view-title__open[aria-expanded='true'])::before {
+  content: '';
+  position: absolute;
+  inset: 0 var(--view-title-after, 0px) 0 calc(-1 * var(--t-space-0-5));
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+}
+
+.surface-header-name:has(.view-title) > .surface-header-title {
+  position: relative;
+  /* The name of the view gives way first, the title of the page last. */
+  flex: 0 1 auto;
+}
+
+.surface-header-name > .view-title {
+  flex: 0 99999 auto;
+  /* Its sign. */
+  min-width: 32px;
+}
+
+.surface-header-name:has(.view-title__open .view-names__words, .view-names__field) > .surface-header-title {
+  color: var(--t-text-dim);
+}
+
+.view-title__open > * {
+  position: relative;
+}
+
+.view-title .tooltip-wrap {
+  z-index: var(--t-z-raised);
+}
+
+/* ---- the phone: the row is swiped, a finger's height ---- */
+@media (max-width: 767px) {
+  .view-names__row {
+    /* The row cuts what stands out of it: the margin leaves the focus ring its room. */
+    margin: calc(-1 * var(--t-space-0-5)) calc(-1 * var(--t-space-2));
+    padding: var(--t-space-0-5) var(--t-space-2);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  /* A long name leaves the next one its beginning: there is more to swipe to. */
+  .view-names__tab {
+    height: 44px;
+    min-width: 44px;
+    max-width: 168px;
+    justify-content: center;
+  }
+
+  .view-names__tab::after {
+    content: none;
+  }
+
+  .field.view-names__field {
+    height: 44px;
+    font-size: var(--t-font-lg);
+  }
+
+  .view-title__open {
+    min-height: 44px;
+  }
+
+  /* One row has no room for both: the name of the open view stands where the page's title was, which stays for a reader. */
+  .surface-header-name:has(.view-title__open .view-names__words, .view-names__field) > .surface-header-title[class] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .surface-header-name:has(.view-title__open .view-names__words, .view-names__field) > .view-title {
+    flex: 0 1 auto;
+    margin-left: calc(-1 * var(--t-space-0-5) - 1px);
+  }
+
+  /* With the drawer in place of the bar the menu's button stands before it, as before a title (global.css). */
+  .frame:not(.frame--phone-bar) .surface-header-name:has(.view-title__open .view-names__words, .view-names__field) > .view-title {
+    margin-left: calc(44px - var(--t-space-0-5) - 1px);
+  }
+}

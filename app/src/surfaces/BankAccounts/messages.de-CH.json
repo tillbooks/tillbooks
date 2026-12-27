@@ -19,6 +19,9 @@
     "archive": "Archivieren",
     "unarchive": "Wiederherstellen",
     "archivedDone": "«{name}» ist archiviert.",
+    "archivedStillNamed": "Neue Rechnungen tragen weiterhin seine IBAN, bis du sie im Firmenprofil änderst.",
+    "archivedRefused": "Rechnungen in {currencies} lassen sich erst ausstellen, wenn du dafür ein anderes Bankkonto wählst.",
+    "archivedWithoutPart": "Rechnungen in {currencies} haben keinen Zahlteil, bis du dafür ein anderes Bankkonto wählst.",
     "iban": {
       "label": "IBAN",
       "copy": "IBAN von {name} kopieren"
@@ -27,6 +30,7 @@
       "label": "Verknüpftes Konto",
       "choose": "Konto wählen",
       "unknown": "kein Konto",
+      "notMoney": "Kein Geldkonto",
       "foreignHint": "Für ein Fremdwährungskonto legst du üblicherweise ein eigenes Konto an, zum Beispiel 1021 Bankkonto EUR."
     },
     "status": {
@@ -67,6 +71,7 @@
       "typed": "Diesen Kurs hast du selber eingetragen.",
       "typeIt": "Für dieses Datum ist kein Kurs hinterlegt. Trag ihn hier ein.",
       "remember": "Kurs merken",
+      "far": "Der Kurs {rate} für {currency} liegt weit weg vom letzten: {last} am {date}.",
       "notStored": {
         "text": "Der Saldo ist gebucht. Der Kurs wurde nicht gespeichert.",
         "conflict": "Für dieses Datum ist schon der Kurs {stored} hinterlegt, und eine gebuchte Zeile kann daran hängen. Trag eine Korrektur auf ein anderes Datum ein.",
@@ -93,7 +98,7 @@
         "action": "Konto hinzufügen"
       },
       "noAssetAccounts": {
-        "text": "Dein Kontenplan hat noch keine Aktivkonten. Ein Bankkonto braucht eines.",
+        "text": "Dein Kontenplan hat noch kein Geldkonto. Ein Bankkonto braucht eines, zum Beispiel 1020.",
         "action": "Kontenplan öffnen"
       }
     },
@@ -129,12 +134,17 @@
         "action": "Zur Liste"
       },
       "periodLocked": {
-        "text": "Die Periode {period} ist gesperrt. Buch den Saldo auf ein anderes Datum oder öffne die Periode.",
-        "action": "Perioden öffnen",
+        "text": "Die Periode {period} ist gesperrt. Buch den Saldo auf ein Datum in einer offenen Periode.",
+        "action": "Abschluss öffnen",
         "unnamed": "dieses Datums"
       },
       "needsFxRate": "Für {currency} auf den {date} ist kein Kurs hinterlegt. Trag den Kurs hier ein.",
       "openingBalanceAlreadySet": "Für dieses Konto ist schon ein Eröffnungssaldo gebucht. Eine Korrektur ist eine Stornobuchung im Journal.",
+      "accountAlreadyOpened": "Für Konto {account} gilt schon eine Eröffnung per {date}.",
+      "accountBooked": "Währung und verknüpftes Konto sind gesperrt, denn am {date} ist darauf gebucht.",
+      "currencyBooked": "Die Währung ist gesperrt, denn am {date} ist auf dem Konto gebucht.",
+      "currencyInRun": "Die Währung ist gesperrt, solange ein Zahlungslauf offen ist.",
+      "currencyOnlyTo": "Auf dem Konto ist gebucht. Als Währung geht nur noch {currency}, so führt die Bank das Konto.",
       "accountInUse": "Gesperrt, seit der Eröffnungssaldo gebucht ist. Den Namen kannst du weiterhin ändern.",
       "permissionDenied": {
         "write": "Dir fehlt die Berechtigung, Bankkonten zu erfassen.",
@@ -320,7 +330,9 @@
       "multipage": "Auszug {n} ist auf mehrere Dateien verteilt. TILL liest solche Auszüge noch nicht: importiere ihn aus dem eBanking.",
       "camt054Lines": "Dieses Konto enthält Buchungen aus camt.054. Es kann nicht über EBICS laufen, weil die camt.053-Zeilen sie verdoppeln würden.",
       "unmatchedAccount": "Auszug für die IBAN {iban}, die keinem zugeordneten Konto gehört. Ordne das Konto zu, dann ruf erneut ab.",
-      "readyToImport": "Auszug {n} passt jetzt: der nächste Abruf importiert ihn."
+      "readyToImport": "Auszug {n} passt jetzt: der nächste Abruf importiert ihn.",
+      "tooLarge": "Dieser Auszug ist grösser als 25 MB. TILL liest ihn nicht ein.",
+      "batchKept": "Mindestens eine Sammelbuchung ist nur als eine Zeile importiert, ohne ihre einzelnen Zahlungen: Die Texte der Bank dazu sind viel länger, als der Bankstandard erlaubt."
     },
     "keyReview": {
       "fetch": "Bankschlüssel abrufen und vergleichen",
@@ -400,7 +412,8 @@
       "bankKeysReview": "Bank: Schlüssel vergleichen",
       "bankActivation": "Bank: Freischaltung",
       "bankStatementGap": "Bank: Auszüge fehlen",
-      "bankFetchFailed": "Bank: Abruf fehlgeschlagen"
+      "bankFetchFailed": "Bank: Abruf fehlgeschlagen",
+      "bankAccountWatch": "Bankkonten"
     },
     "item": {
       "bankKeysReview": {
@@ -453,6 +466,11 @@
         "untrusted": "Die Antwort der Bank liess sich nicht prüfen. Lade den Tag im eBanking herunter und importiere ihn. Wiederholt es sich, ruf die Bank an.",
         "local": "Der Abruf konnte auf diesem Gerät nicht fertig werden. Ruf die Auszüge unter Bankkonten von Hand ab.",
         "other": "Der Abruf endete mit {code}. Öffne die Bankkonten und ruf erneut ab."
+      },
+      "bankAccountWatch": {
+        "low": "{bank}: {amountMinor} auf dem Konto, weniger als {lowestMinor}",
+        "lowByStatement": "{bank}: laut Auszug vom {day} {amountMinor}, weniger als {lowestMinor}",
+        "statement": "{bank}: letzter Auszug vor {days} Tagen ({day})"
       }
     },
     "act": {
@@ -521,6 +539,7 @@
     "templateSaved": "Buchungsvorlage gespeichert."
   },
   "settlementTemplate": {
+    "notStored": "Nicht gespeichert.",
     "title": "Buchungsvorlage",
     "denied": "Eine Buchungsvorlage bearbeiten braucht das Recht zu buchen.",
     "label": "Buchungsvorlage von {system} / {processor}",
@@ -562,7 +581,33 @@
       "archived_tax_code": "Dieser Steuercode ist archiviert.",
       "tax_code_unsupported": "Eine Abrechnung bucht nur Umsatzsteuer-, Vorsteuer-, Null- oder befreite Codes.",
       "invalid_input": "In der Vorlage fehlt etwas.",
-      "payout_not_turnover": "Eine Auszahlung ist nie Umsatz: buche sie auf ein Durchlaufkonto oder das Bankkonto, nicht auf ein Erlöskonto."
+      "payout_not_turnover": "Eine Auszahlung ist nie Umsatz: buche sie auf ein Durchlaufkonto oder das Bankkonto, nicht auf ein Erlöskonto.",
+      "clearing_from_required": "Das alte Konto ist gebraucht: Ab welchem Tag gilt das neue?",
+      "clearing_days_required": "Das Konto hat schon einmal gewechselt: Ab welchem Tag galt welches?",
+      "clearing_days_not_rising": "Jedes Konto gilt ab einem späteren Tag als das davor.",
+      "clearing_days_last": "Das letzte Konto der Liste ist das der Vorlage.",
+      "clearing_account_is_bank": "Das ist das Konto einer Bankverbindung: Dort kommt die Auszahlung an."
+    },
+    "from": {
+      "label": "Gilt ab",
+      "day": "Erster Tag",
+      "beginning": "Von Anfang an",
+      "other": "Anderer Tag",
+      "take": "Übernehmen",
+      "closed": "{period} ist gesperrt: Auszahlungen {before} werden {after}",
+      "left": "{amount} von {from} auf {to}, {date}",
+      "stays": "{amount} auf {account}",
+      "move": "Umbuchen",
+      "entryLine": "{to} an {from}, {date}",
+      "moved": "Umgebucht: {what}",
+      "noRight": "Kein Recht zu buchen",
+      "locked": "Diese Periode ist gesperrt, es wurde nichts gebucht.",
+      "unsure": "TILL hat keine Antwort erhalten. Ob gebucht wurde, zeigt das Journal.",
+      "lockedBack": "Diese Periode ist gesperrt, es wurde nichts zurückgenommen.",
+      "openClosing": "Abschluss öffnen",
+      "entry": "Umbuchung von {account}",
+      "rule": "Die Bankregel «{rule}» bucht noch auf {account}",
+      "ruleHidden": "Eine Bankregel bucht noch auf {account}"
     }
   }
 }

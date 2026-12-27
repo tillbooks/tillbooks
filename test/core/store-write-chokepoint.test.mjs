@@ -49,7 +49,7 @@ import { handleRest } from '../../dist/api/rest.js';
 import { fixedClock, systemClock } from '../../dist/core/clock.js';
 import { systemIdGen } from '../../dist/core/ids.js';
 import { ADAPTERS } from '../../dist/core/mail/adapters.js';
-import { SCENARIOS, READ_SCENARIOS, fixture } from '../api/conformance-contract.mjs';
+import { SCENARIOS, READ_SCENARIOS, fixture, seatFor } from '../api/conformance-contract.mjs';
 import { lockHolder } from '../support/lock-holder.mjs';
 import { makeMaildirStore, rfc822, sampleMessages, tempStoreDir } from '../mail/fixtures.mjs';
 
@@ -323,7 +323,8 @@ test('the key-less census: over every conformance scenario, not one write runs o
             keyless += 1;
           }
           current = { name, db: fx.deps.store.db };
-          const r = action.run(fx.deps, input);
+          // An access write (an invite, a restore) runs as the local person, as in the conformance suite (`seatFor`).
+          const r = action.run(seatFor(fx, name), input);
           outcomes.push({ name, kind, ok: r.ok === true, error: r.ok ? undefined : r.error });
         } finally {
           current = null;
@@ -385,12 +386,15 @@ function readBook(path, sql, ...params) {
   }
 }
 
+/** The read of `create_item` that asks for a stated number, before its transaction opens. */
+const SKU_READ = /SELECT .* FROM item WHERE workspace_id = \? AND item_sku = \?/;
+
 const KEYLESS_MONEY = [
   {
     verb: 'vat_code_upsert',
     setup: (call) => {
       assert.equal(call('vat_configure', { method: 'effektiv', timing: 'soll', registered: true, idempotencyKey: 'vc' }).ok, true);
-      return { code: 'UST81X', kind: 'output', rateBp: 810, formLine: '303', label: 'Normalsatz' };
+      return { code: 'UST81X', kind: 'output', rateBp: 770, formLine: '302', label: 'Normalsatz' };
     },
     pattern: /INSERT INTO tax_code/,
     table: 'tax_code',
@@ -399,8 +403,9 @@ const KEYLESS_MONEY = [
   },
   {
     verb: 'create_item',
-    setup: () => ({ name: 'Beratung Q13', defaultUnitPriceMinor: 15000 }),
-    pattern: /INSERT INTO item\b/,
+    // US-D00.71: the item is written in a transaction of its own, so the newer TILL comes in at the last read before it.
+    setup: () => ({ name: 'Beratung Q13', sku: 'Q13', defaultUnitPriceMinor: 15000 }),
+    pattern: SKU_READ,
     table: 'item',
     column: 'default_unit_price_minor',
     where: "name = 'Beratung Q13'",
@@ -434,7 +439,7 @@ for (const c of KEYLESS_MONEY) {
       const newer = await newerTillAt(store, path, c.pattern, c.table, c.column);
       const res = call(c.verb, input);
       await newer.finish();
-      assert.equal(newer.took(), true, 'premise: the newer TILL took the lock mid-verb (a key-less write holds no transaction)');
+      assert.equal(newer.took(), true, 'premise: the newer TILL took the lock mid-verb (the call holds no transaction there)');
       assert.equal(res.ok, false, JSON.stringify(res));
       assert.equal(res.error, SCHEMA_NEWER_THAN_RUNTIME);
       assert.equal(res.partial, false, 'nothing of this call reached the book');
@@ -447,6 +452,27 @@ for (const c of KEYLESS_MONEY) {
     }
   });
 }
+
+test('US-D00.71: a key-less create_item holds the lock while it writes, so a newer TILL migrates its row too', async () => {
+  const dir = tempDir();
+  const path = join(dir, 'book.db');
+  const store = new SqliteStore({ location: path });
+  try {
+    const deps = { store, clock: systemClock, ids: systemIdGen, actor: 'studio' };
+    const workspaceId = getAction('create_workspace').run(deps, { name: 'Satz Beispiel AG', idempotencyKey: 'ws' }).workspaceId;
+    const newer = await newerTillAt(store, path, /INSERT INTO item\b/, 'item', 'default_unit_price_minor');
+    const res = getAction('create_item').run(deps, { workspaceId, name: 'Beratung ganz', defaultUnitPriceMinor: 15000 });
+    await newer.finish();
+    assert.equal(newer.took(), false, 'the newer TILL waits for the write in progress');
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const book = readBook(path, "SELECT default_unit_price_minor AS price FROM item WHERE name = 'Beratung ganz'");
+    assert.equal(book.generation, NEWER, 'premise: it migrated the book afterwards');
+    assert.equal(book.row.price, 1500000, 'the row was there to be migrated: no old-meaning amount is left in the newer book');
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('q18: the agent door takes a key-less create_item; racing a newer TILL it is refused, with no row and no trace row', async () => {
   const dir = tempDir();
@@ -470,8 +496,8 @@ test('q18: the agent door takes a key-less create_item; racing a newer TILL it i
     assert.equal(readBook(path, "SELECT COUNT(*) AS n FROM item WHERE name = 'Beratung ruhig'").row.n, 1, 'premise: the quiet call WROTE an item, it drafted nothing');
     const calls = () => readBook(path, 'SELECT COUNT(*) AS n FROM agent_call').row.n;
     const callsBefore = calls();
-    const newer = await newerTillAt(store, path, /INSERT INTO item\b/, 'item', 'default_unit_price_minor');
-    const res = tool('create_item', { workspaceId: ws.workspaceId, name: 'Beratung Q18', defaultUnitPriceMinor: 15000 });
+    const newer = await newerTillAt(store, path, SKU_READ, 'item', 'default_unit_price_minor');
+    const res = tool('create_item', { workspaceId: ws.workspaceId, name: 'Beratung Q18', sku: 'Q18', defaultUnitPriceMinor: 15000 });
     await newer.finish();
     assert.equal(newer.took(), true, 'premise: the newer TILL took the lock mid-verb');
     assert.equal(res.ok, false, JSON.stringify(res));
@@ -841,6 +867,8 @@ test('R3-3: delete_backup under another process`s held lock waits and then delet
     const workspaceId = getAction('create_workspace').run(d, { name: 'Sicherung AG', idempotencyKey: 'ws' }).workspaceId;
     const b = getAction('create_backup').run(d, { workspaceId, idempotencyKey: 'b1' });
     assert.equal(b.ok, true, JSON.stringify(b));
+    // The last way back asks first: another backup stays beside this one.
+    assert.equal(getAction('create_backup').run(d, { workspaceId, idempotencyKey: 'b2' }).ok, true);
     const backupId = b.backupId ?? b.backup?.id;
     const ref = store.db.prepare('SELECT storage_ref FROM backups WHERE id = ?').get(backupId).storage_ref;
     assert.equal(existsSync(ref), true, 'premise: the bundle is on disk');

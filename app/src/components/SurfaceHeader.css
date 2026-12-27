@@ -39,6 +39,11 @@
   pointer-events: none;
 }
 
+/* The edge of a card is drawn just outside its box: as it passes under the head it stood there as a line on each side. */
+.surface-header[data-stuck] {
+  box-shadow: -2px 0 var(--t-bg), 2px 0 var(--t-bg);
+}
+
 .surface-header[data-stuck]::after {
   background: var(--t-border);
 }
@@ -84,10 +89,36 @@
   transform: scaleX(-1);
 }
 
+/* A help that moved into the agent leaves a hidden anchor only: its slot takes no room and no gap. */
+.surface-header-help:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
 .surface-header-titleline {
   display: flex;
-  align-items: baseline;
+  /* 20.12.2026: one centre line for the title, its count, the help "?" and a status pill, never baseline for some and
+     centre for others (the "?" sat 5px low beside a pill). */
+  align-items: center;
   gap: var(--t-space-1);
+  min-width: 0;
+}
+
+/* Rows are ticked: their acts take the title's row and its height, so the list stays where it is. */
+.surface-header-instead {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-width: 0;
+  min-height: 36px;
+}
+
+/* The title and the menu that belongs to it (US-G00.17): one thing to press, the menu's button drawn over both. */
+.surface-header-name {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
   min-width: 0;
 }
 
@@ -99,6 +130,16 @@
 
 .surface-header-titleline > .hints-chip-root {
   align-self: center;
+}
+
+/* A status pill beside the title (Bank's balance check): the space token between it and the "?" whose circle is
+   32px with the glyph 16px inside it, so the pill never touches the glyph. Shared by every header with an aside. */
+.surface-header-aside {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  align-self: center;
+  margin-inline-start: var(--t-space-1);
 }
 
 .surface-header-subtitle {
@@ -120,27 +161,39 @@
    (DESIGN.md: the accent is "never a header action and never an export"): it creates a record, opens a form or
    writes a file. So the one primary of a header (Neuer Kontakt, Neuer Artikel, Neue Bestellung, Als PDF
    exportieren, eCH-0217 exportieren) is OUTLINED: the page ground, an ink edge and ink text, never the accent
-   fill. One rule for every surface, held by `test/style/brass-posts-only.test.mjs`. A disabled primary keeps the
+   fill. The head of a document (`.beleg-head`, Senden) is the same place, and so are its cards (`.beleg-issue`, `.beleg-containers`). One rule for every surface, held by `test/style/brass-posts-only.test.mjs`. A disabled primary keeps the
    base disabled look. The person preference `appearance.header_primary = filled` (stamped on the root as
    `data-header-primary`) brings the fill back (D172). */
-:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:not(:disabled) {
+:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:not(:disabled),
+:root:not([data-header-primary='filled']) .beleg-head .btn--primary:not(:disabled),
+:root:not([data-header-primary='filled']) .beleg-issue .btn--primary:not(:disabled),
+:root:not([data-header-primary='filled']) .beleg-containers .btn--primary:not(:disabled) {
   background: var(--t-bg-elev);
   color: var(--t-text);
   border-color: var(--t-text);
   box-shadow: none;
 }
 
-:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:hover:not(:disabled) {
+:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:hover:not(:disabled),
+:root:not([data-header-primary='filled']) .beleg-head .btn--primary:hover:not(:disabled),
+:root:not([data-header-primary='filled']) .beleg-issue .btn--primary:hover:not(:disabled),
+:root:not([data-header-primary='filled']) .beleg-containers .btn--primary:hover:not(:disabled) {
   background: var(--t-bg-soft);
   color: var(--t-text);
   border-color: var(--t-text);
 }
 
-:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:active:not(:disabled) {
+:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:active:not(:disabled),
+:root:not([data-header-primary='filled']) .beleg-head .btn--primary:active:not(:disabled),
+:root:not([data-header-primary='filled']) .beleg-issue .btn--primary:active:not(:disabled),
+:root:not([data-header-primary='filled']) .beleg-containers .btn--primary:active:not(:disabled) {
   color: var(--t-text);
 }
 
-:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:focus-visible {
+:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:focus-visible,
+:root:not([data-header-primary='filled']) .beleg-head .btn--primary:focus-visible,
+:root:not([data-header-primary='filled']) .beleg-issue .btn--primary:focus-visible,
+:root:not([data-header-primary='filled']) .beleg-containers .btn--primary:focus-visible {
   color: var(--t-text);
   box-shadow: var(--t-focus-ring);
 }
@@ -197,6 +250,163 @@
   margin-left: var(--t-space-1);
 }
 
+/* The area's links stand in the title's place; the title is only read out. */
+@media (min-width: 768px) {
+  .surface-header--nav .surface-header-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* Its rules follow its own width: the menu at the side may be open or not. */
+  .surface-header--nav {
+    container: surface-header-nav / inline-size;
+    flex-wrap: wrap;
+    row-gap: var(--t-space-1);
+  }
+
+  .surface-header--nav > .surface-header-titles {
+    flex: 1 1 0;
+  }
+}
+
+.surface-header-nav {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.surface-header-nav .einkauf-nav {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.surface-header-nav .einkauf-nav-tab--active,
+.surface-header-nav .einkauf-nav-tab--active:hover {
+  background: none;
+  color: var(--t-text);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--t-text);
+  border-radius: 0;
+}
+
+.surface-header-nav .einkauf-nav-tab--active:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
+/* What stands beside the links takes the line under them before they are cut; past that they scroll. */
+@container surface-header-nav (max-width: 1260px) {
+  .surface-header--nav > .surface-header-titles > .surface-header-titleline {
+    flex-wrap: wrap;
+    row-gap: var(--t-space-1);
+  }
+
+  .surface-header--nav .surface-header-nav {
+    max-width: calc(100% - 40px);
+  }
+
+  .surface-header--nav .surface-header-aside {
+    flex: 0 0 100%;
+    margin-inline-start: 0;
+  }
+}
+
+/* Narrower still, the links keep the whole first line; what stands beside them and the acts share the second. */
+@container surface-header-nav (max-width: 800px) {
+  .surface-header--nav > .surface-header-titles,
+  .surface-header--nav > .surface-header-titles > .surface-header-titleline {
+    display: contents;
+  }
+
+  .surface-header--nav .surface-header-help {
+    margin-inline-end: auto;
+  }
+
+  .surface-header--nav .surface-header-aside {
+    order: 1;
+    flex: 1 0 40%;
+  }
+
+  .surface-header--nav > .surface-header-actions {
+    order: 2;
+    margin-inline-start: auto;
+  }
+}
+
+/* D324: the head of a record, one line. The name is as quiet as a line of text (the page's own large name is in the card)
+   and gives way first; its number stands beside it in the dim ink. */
+.surface-header--record {
+  flex-wrap: wrap;
+  align-items: center;
+  /* Its rules follow its own width: beside an open panel it is short in a wide window. */
+  container: surface-header / inline-size;
+  /* The cards scroll under it: their edges reach a pixel past its own. */
+  box-shadow: -16px 0 0 var(--t-bg), 16px 0 0 var(--t-bg);
+}
+
+.surface-header--record > .surface-header-titles {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* The name gives way before what leads to other records. */
+.surface-header--record .surface-header-titleline {
+  flex: 0 1000 auto;
+}
+
+.surface-header--record .surface-header-back {
+  flex: 0 0 auto;
+  min-height: 32px;
+  margin: 0 0 0 calc(-1 * var(--t-space-0-5));
+  color: var(--t-text);
+  font-weight: 500;
+}
+
+.surface-header--record .surface-header-title {
+  display: block;
+  overflow: hidden;
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.surface-header--record .surface-header-title[data-shown='false'],
+.surface-header--record .surface-header-title[data-shown='false'] ~ .surface-header-aside {
+  visibility: hidden;
+}
+
+.surface-header--record .surface-header-aside {
+  margin-inline-start: 0;
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
+/* Where the row gets short the number leaves before the name is cut. */
+@container surface-header (max-width: 960px) {
+  .surface-header--record .surface-header-aside {
+    display: none;
+  }
+}
+
+/* Too short for one row: the way back first, the acts under it. */
+@container surface-header (max-width: 560px) {
+  .surface-header--record > .surface-header-titles {
+    flex-basis: 100%;
+  }
+
+  .surface-header--record > .surface-header-actions {
+    gap: var(--t-space-0-5);
+    margin-inline: auto calc(-1 * var(--t-space-1));
+  }
+}
+
 /* --- D216 round 4 (the judge's fix list, item 1): ONE phone header for every page -------------------------------
    Below the collapse width (the hamburger shows, 767px) every page header reads the same, as the owner-confirmed
    preview: ROW 1 the title (its count and help beside it) with the page's icon actions at the right edge; ROW 2 one
@@ -210,6 +420,8 @@
   .surface-header {
     flex-wrap: wrap;
     align-items: center;
+    /* The actions push themselves to the edge; where they wrap, the count stays beside its title. */
+    justify-content: flex-start;
     column-gap: var(--t-space-1);
     row-gap: 0;
     /* The page's own gap is the space under the header, the same on every page (Bank had 12px, Pendenzen 32px). */
@@ -236,6 +448,36 @@
     overflow-wrap: anywhere;
   }
 
+  .surface-header > .surface-header-instead {
+    order: 1;
+    flex: 1 1 100%;
+    min-height: 44px;
+  }
+
+  .surface-header > .surface-header-titles.visually-hidden {
+    display: block;
+  }
+
+  .surface-header-name {
+    order: 1;
+    flex: 0 1 auto;
+  }
+
+  .surface-header-titleline > .tooltip-wrap {
+    order: 1;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .surface-header-titleline > .tooltip-wrap > .surface-header-name {
+    max-width: 100%;
+  }
+
+  /* Inside the name the title comes first and its menu after it. */
+  .surface-header-name > .surface-header-title {
+    order: 0;
+  }
+
   .surface-header-count,
   .surface-header-help {
     order: 1;
@@ -253,6 +495,55 @@
     margin-left: auto;
   }
 
+  /* ONE ROW, ALWAYS, where the actions are icons (COMPONENTS.md 1). The icons stand edge to edge, their targets touching and
+     the last glyph near the page's edge; the name asks for no room of its own when the row is laid (basis 0), so nothing
+     wraps, then grows to its words: only it can end up short, and the title's own words are the last to be cut. A head with
+     its main act in words keeps the rule above. */
+  .surface-header:where(:not(.surface-header--record):has(> .surface-header-actions .btn--icon):not(:has(> .surface-header-actions :is(button, a, select):not(.btn--icon)))) {
+    column-gap: var(--t-space-0-5);
+  }
+
+  .surface-header:where(:not(.surface-header--record):has(> .surface-header-actions .btn--icon):not(:has(> .surface-header-actions :is(button, a, select):not(.btn--icon)))) .surface-header-titleline > .tooltip-wrap {
+    flex: 1 1 0;
+    max-width: max-content;
+  }
+
+  .surface-header:where(:not(.surface-header--record):has(> .surface-header-actions .btn--icon):not(:has(> .surface-header-actions :is(button, a, select):not(.btn--icon)))) .surface-header-title {
+    display: block;
+    min-height: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .surface-header:where(:not(.surface-header--record):has(> .surface-header-actions .btn--icon):not(:has(> .surface-header-actions :is(button, a, select):not(.btn--icon)))) > .surface-header-actions {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 0;
+    margin-inline-end: calc(-1 * var(--t-space-1));
+  }
+
+  /* The sign of a menu brings its own air; bare words need the row's. */
+  .surface-header:where(:not(.surface-header--record):has(> .surface-header-actions .btn--icon):not(:has(> .surface-header-actions :is(button, a, select):not(.btn--icon)))) .surface-header-titleline > .tooltip-wrap:not(:has(.overflow-menu)) + .surface-header-count {
+    margin-inline-start: var(--t-space-0-5);
+  }
+
+  /* A title that would be cut: the count leaves the row first (SurfaceHeader.tsx), a reader still hears it. */
+  .surface-header[data-count-away] .surface-header-count {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* A page that hands them over in a wrapper of its own. */
+  .surface-header:where(:not(.surface-header--record):has(> .surface-header-actions .btn--icon):not(:has(> .surface-header-actions :is(button, a, select):not(.btn--icon)))) > .surface-header-actions > span {
+    gap: 0;
+  }
+
   .surface-header-subtitle {
     order: 3;
     flex: 0 0 100%;
@@ -268,6 +559,15 @@
   }
 
   /* Row 2, the chip strip: the status chip(s) first, the update chip after them, each as wide as its words. */
+  .surface-header--nav > .surface-header-actions {
+    gap: 0;
+  }
+
+  .surface-header-nav {
+    order: 5;
+    flex: 0 0 100%;
+  }
+
   .surface-header-aside,
   .surface-header .hints-chip-root,
   .surface-header > .surface-header-notice:not(:empty) {
@@ -275,6 +575,7 @@
     flex: 0 0 auto;
     max-width: 100%;
     margin-top: var(--t-space-1);
+    margin-inline-start: 0;
   }
 
   .surface-header > .surface-header-notice:not(:empty) {
@@ -288,6 +589,33 @@
   .surface-header > .surface-header-toolbar {
     order: 6;
     margin-top: var(--t-space-1);
+  }
+
+  /* A record on a phone: the way back, its neighbours and the actions share the first row; the name is the page's. */
+  .surface-header--record {
+    justify-content: flex-start;
+  }
+
+  .surface-header--record .surface-header-back {
+    flex: 0 1 auto;
+    margin-inline-end: auto;
+  }
+
+  .surface-header--record > .surface-header-actions {
+    gap: var(--t-space-0-5);
+    margin-inline-end: calc(-1 * var(--t-space-1));
+  }
+
+  .surface-header--record :is(.surface-header-title, .surface-header-aside)[class] {
+    display: none;
+  }
+
+  .surface-header--record h1.surface-header-title[class] {
+    display: block;
+    order: 3;
+    flex: 1 0 100%;
+    margin-left: 0;
+    min-height: 0;
   }
 }
 

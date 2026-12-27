@@ -22,6 +22,7 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { poLineValueSql } from './poLineMath.js';
+import { notPrepaymentInvoice, setOffCosts } from './setOffCosts.js';
 import { registerCostSource } from '../projects/index.js';
 import type { ProjectRow } from '../projects/index.js';
 
@@ -32,11 +33,13 @@ registerCostSource({
       .prepare(
         `SELECT COALESCE(SUM(base_net_minor), 0) AS total
            FROM vendor_bill
-          WHERE workspace_id = ? AND project_id = ? AND status = 'posted'`,
+          WHERE workspace_id = ? AND project_id = ? AND status = 'posted' AND ${notPrepaymentInvoice('vendor_bill')}`,
       )
       .get(ctx.workspaceId, project.id) as { total: number };
-    if (row.total === 0) return [];
-    return [{ phaseId: null, costMinor: row.total, hours: 0 }];
+    // A47: and what set-offs of Anzahlungen booked on the cost of these bills.
+    const total = row.total + setOffCosts(ctx).reduce((n, r) => n + (r.projectId === project.id ? r.netBaseMinor : 0), 0);
+    if (total === 0) return [];
+    return [{ phaseId: null, costMinor: total, hours: 0 }];
   },
 });
 

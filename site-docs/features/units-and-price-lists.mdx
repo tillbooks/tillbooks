@@ -1,0 +1,122 @@
+---
+title: "Units and price lists per item"
+description: "Sell a box of 12 and stock single pieces, price by validity and quantity, and have a second person accept price changes."
+---
+
+An item has one unit by default. This page covers the additions to Items (D00, slice G1): several
+units per item, richer price lists, and a second-person check on price changes. Every one of them is
+**off or as today by default**, so a book that never touches them prices and converts as before.
+
+Today you reach them through your agent over MCP and through the settings. The item editor does not
+show a unit table or the price-group, credit-price and set-discount fields yet. The **Price lists** page
+(**Master data > Items**, behind the three dots) takes the valid-from and valid-to dates and the quantity
+break of a price row and shows them in the list; the unit of a price row goes through your agent.
+
+## Several units per item
+
+1. A person switches on **Several units per item** (`items.units`, default `off`) under
+   **Settings > Sales and purchasing > Items**. Only a person can switch it: an agent can propose it, and you
+   approve the proposal.
+2. Ask your agent to add a unit with `item_unit_set`: a short code (`BOX`), and the factor as
+   `num` and `den`. One unit is `num/den` of the item's stock unit, so a box of 12 is `num 12, den 1`.
+   `gtin` is optional.
+3. The item can name one unit each to buy (`unitPurchase`), sell (`unitSales`), price (`unitPrice`)
+   and ship (`unitShip`). No pointer means the stock unit. `item_unit_list` reads the units and the
+   pointers.
+
+What you can rely on:
+
+- A document line **keeps the factor it was filled with**. Change the factor later and lines already
+  filled do not move.
+- A quantity or price that does not convert exactly is refused (`unit_conversion_inexact`), never
+  rounded silently.
+- With units off, the price of an item is read as the price of one piece, also when it was set per box.
+  Set such an item to its price per piece before you switch units off (`update_item` with
+  `unitPrice: null` and the new price). The VAT rate of a set follows the same number: in the 70 % test
+  the price of the box then counts as the price of one piece.
+- With units on, a part of a set counts at its price per piece in the 70 % test, also when it is priced per box.
+- Changing the factor of a unit that is already in use needs a reason (`reason_required`).
+- **A new factor can start on a day.** From 1 February the box holds 10 pieces, no longer 12: send `item_unit_set` with
+  `num: 10` and `validFrom: "2027-02-01"`, early if you like. A line takes the factor of its own day (its supply date,
+  else the date of the document), so a January delivery you write in February still counts 12. If you move the day of a
+  draft over the change, its lines take the factor of the new day and the answer says so. `correct: true` repairs a wrong
+  factor where it stands. What a call with neither does is a setting (`items.unit_change_from`, default `correct`).
+  Removing a unit that a price row, a filled line or an item pointer still uses is refused
+  (`unit_in_use`).
+- The stock unit itself, a zero or a negative factor are refused (`unit_factor_invalid`).
+
+### Your own conversions
+
+**Own unit conversions of the company** (`items.units_by_company`, default `off`, needs
+`items.units`) lets the company keep a table such as 1 crate = 6 bottles (`unit_conversion_set`,
+`unit_conversion_list`). TILL converts in this order: the item's own factor, then the company's table,
+then the shared standards (kg, g).
+
+## Price lists
+
+A price list belongs to exactly one customer, or one segment. The same call (`price_lists_upsert`)
+refuses a second list for the same customer or segment (`scope_taken`).
+
+A price row (`price_lists_set_price`) now carries:
+
+- **valid from and valid to** (`validFrom`, `validTo`). After the end date the price falls through to
+  the next level, never back to an older row.
+- **a unit** (`unit`), when `items.units` is on, so a box and a piece can have different prices.
+- **a quantity break** (`minQtyMilli`, in thousandths of the row unit).
+
+Two rows of the same list, item, unit and break that cover the same day are refused
+(`price_rows_overlap`). A group row that names the item's own unit (15.00 per kg, for flour kept in kg)
+prices that item like a row without a unit. The two may stand side by side: on a day both count, the one
+with the later first day wins, and when it ends the other one applies again. A new price is a new row and the older rows stay. Only an explicit removal
+(`price_lists_unset_price`, for a row that was a mistake) takes a row away.
+
+**Group prices** (`price_lists_set_group_price`): every item whose price group (`priceGroup` on the
+item) is this group takes the price in this list, unless the list has a row of its own for that item.
+Give exactly one of a fixed price, an amount off the base price, or a percentage in basis points
+(`-1000` is 10 % off, rounded once, half-up, to the Rappen). `price_resolve` says which rule applied.
+
+### Settings that change how prices are found
+
+| Setting | Default | What the other values do |
+|---|---|---|
+| `items.price.site_scope` Price lists per warehouse | `off` | `on`: a list can belong to a warehouse; it applies after the customer's list and before the item price. |
+| `items.price.credit` Price of a return without an invoice | `same` | `own`: a credit line that names no invoice line takes the item's credit price, when it has one. A credit of an invoice always credits the invoiced price. |
+| `items.price.segment_order` Price for a customer in several segments | `contact_order`: the first segment on the customer whose list has the item. | `lowest_price`: the lowest of these list prices. Prices in different currencies are not compared. |
+| `items.price.kit_mode` Price of a set | `own` | `sum`: the sum of the components. `sum_discounted`: that sum less the set discount (`kitDiscountBp` on the item). A list price for the set still wins. |
+
+A customer belongs to a segment when the contact carries it (`segments`, in the order they stand there;
+upper and lower case do not matter). `price_resolve` names the segment that won and, with several lists,
+the ones that competed. `price_lists_list` with `segmentEffects: true` lists every customer and item
+whose price differs because of a segment list, with the price before and after and the day from which
+it applies. Archived customers are in the list, marked: with a reason they still take an invoice.
+
+## Have a second person accept price changes
+
+**Price changes checked by a second person** (`items.price.approval`, default `off`; the other value
+is `by_other`). With `by_other`, a new list price waits as **pending**. Until another person accepts
+it, the old price stays in force. `price_change_decide` accepts or rejects it, and so do **Approve
+price** and **Reject price** on the row of the Price lists page.
+
+While it is `by_other`, a change to an item's own price, unit factor or price group is refused
+(`price_change_needs_approval`) and does not wait for a decision. Switch the setting off for that
+change and back on afterwards.
+
+A change of who the customer is counts as well. Giving a contact another segment, or merging two
+contacts, is refused the same way when a customer would pay another price, and the answer names the
+prices (`prices`). Give the customer a price list of their own instead (its prices wait for the other
+person), or have a person who may change settings switch the check off for the change and on again. A
+change that moves no price goes through.
+
+- The person who entered the price cannot decide it (`approval_by_submitter`). The agent that entered
+  it cannot either.
+- Deciding needs the master-data right and the right to approve prices (`approve_price`), which only
+  the owner holds by default.
+- Removing an accepted price becomes a close request that another person decides the same way.
+- A row already decided cannot be decided again (`price_change_decided`).
+
+## What is not here yet
+
+- The Studio unit table and the item editor fields for price group, credit price and set discount.
+- Units on purchase order lines, receipt lines and copied documents.
+- Dual units (a second quantity such as pieces and kilograms for one item).
+- Natural discounts such as «10+1», rebates with a claim date, and rounding to 0.05.

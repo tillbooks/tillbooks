@@ -103,6 +103,8 @@ describe('the QR completion plan (pure)', () => {
   it('readiness now counts the creditor address, which the engine refuses as needs_creditor_address', () => {
     expect(creditorAddressComplete({ name: 'Beispiel GmbH', address: null })).toBe(false);
     expect(creditorAddressComplete({ name: 'Beispiel GmbH', address: { street: 'S', buildingNo: '1', zip: '8', town: 'T', country: 'CH' } })).toBe(true);
+    // No house number is a whole address: the QR-bill leaves it out, and the engine stores it.
+    expect(creditorAddressComplete({ name: 'Beispiel GmbH', address: { street: 'Dorfplatz', zip: '8', town: 'T', country: 'CH' } })).toBe(true);
     expect(creditorAddressComplete({ name: '', address: { street: 'S', buildingNo: '1', zip: '8', town: 'T', country: 'CH' } })).toBe(false);
     const contact = { id: 'ct_1', name: 'Muster AG', address: { street: 'Musterweg', houseNo: '7', zip: '3000', city: 'Bern', country: 'CH' } };
     const withoutCreditor = qrReadiness({ contact, iban: 'CH9300762011623852957', currency: 'CHF', issueDate: '2026-09-30', creditor: { name: 'X', address: null } });
@@ -153,7 +155,7 @@ describe('IssueDialog asks before the first invoice issues', () => {
             totalMinor={32430}
             currency="CHF"
             qrGaps={[{ key: 'invoice.qr.needsCreditorAddress' }, { key: 'invoice.qr.missingAddress', fields: ['street'] }]}
-            qrFix={{ needs: opts.needs ?? NEEDS_ALL, initial, onSave: onSave as never }}
+            qrFix={{ needs: opts.needs ?? NEEDS_ALL, initial, onSave: onSave as never, onMoved: () => {} }}
             busy={false}
             error={null}
             onConfirm={onConfirm}

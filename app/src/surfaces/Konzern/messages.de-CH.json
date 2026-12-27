@@ -1,0 +1,170 @@
+{
+  "nav": {
+    "konzern": "Konzern",
+    "konzernSettings": "Gruppe"
+  },
+  "konzern": {
+    "title": "Konzern",
+    "settingsTitle": "Gruppe",
+    "settings": "Einstellungen der Gruppe",
+    "settingsHint": "Tiefe, Kontenplan-Quelle, Kurse, Agent",
+    "noWorkspace": "Wähle eine Firma, um ihren Konzern zu sehen.",
+    "noGroup": "Diese Firma gehört zu keiner Gruppe",
+    "toSettings": "Zu den Einstellungen",
+    "off": "Der Konzern ist ausgeschaltet",
+    "offGroup": {
+      "one": "{name}, 1 Firma",
+      "other": "{name}, {n} Firmen"
+    },
+    "switchOn": "Gruppensicht einschalten",
+    "add": "Hinzufügen",
+    "openRow": "{label} öffnen",
+    "bar": {
+      "label": "Firma",
+      "group": "Gruppe"
+    },
+    "tab": {
+      "label": "Bereich",
+      "chart": "Konzernkonten {count}",
+      "mapping": "Zuordnung {count}",
+      "rates": "Kurse {count}",
+      "vat": "MWST {count}",
+      "check": "Prüfung {count}"
+    },
+    "col": {
+      "number": "Konto",
+      "name": "Name",
+      "type": "Art",
+      "icRole": "Konzernrolle",
+      "groupAccount": "Konzernkonto",
+      "validFrom": "Ab",
+      "pair": "Währungen",
+      "asOf": "Datum",
+      "period": "Gilt für",
+      "rate": "Kurs",
+      "company": "Firma",
+      "finding": "Befund",
+      "amount": "Betrag",
+      "partner": "Partner",
+      "senderCode": "Code des Partners",
+      "senderRate": "Satz",
+      "receiverCode": "Dein Vorsteuercode"
+    },
+    "type": {
+      "asset": "Aktiven",
+      "liability": "Passiven",
+      "equity": "Eigenkapital",
+      "income": "Ertrag",
+      "expense": "Aufwand"
+    },
+    "icRole": {
+      "none": "Keine",
+      "receivable": "Forderung Konzern",
+      "payable": "Verbindlichkeit Konzern",
+      "income": "Ertrag Konzern",
+      "expense": "Aufwand Konzern"
+    },
+    "period": {
+      "day": "Tag",
+      "month": "Monat"
+    },
+    "chart": {
+      "caption": "Konzernkontenplan",
+      "empty": "Noch kein Konzernkontenplan",
+      "create": "Konzernkontenplan anlegen",
+      "hidden": "Den Konzernkontenplan siehst du erst mit Zugriff auf jede Firma der Gruppe",
+      "toMapping": "Zur Zuordnung deiner Firma"
+    },
+    "mapping": {
+      "caption": "Zuordnung der Konten",
+      "same": "Gleiche Nummer",
+      "excluded": "Ausgeschlossen",
+      "empty": "Diese Firma hat keine Konten, die du lesen darfst",
+      "toChart": "Zum Kontenplan"
+    },
+    "rate": {
+      "caption": "Kurse der Gruppe",
+      "base": "Fremdwährung",
+      "quote": "Währung der Gruppe",
+      "empty": "Noch kein Kurs der Gruppe",
+      "first": "Ersten Kurs erfassen"
+    },
+    "check": {
+      "hiddenOne": "Nicht geprüft: 1 Firma, die du nicht lesen darfst.",
+      "noAccounts": "Die Konten dieser Firma konnten nicht gelesen werden.",
+      "retry": "Erneut lesen",
+      "denied": "Zum Prüfen brauchst du das Recht, die Gruppe zu verwalten.",
+      "hidden": "Nicht geprüft: {count} Firmen, die du nicht lesen darfst.",
+      "dateUntil": "Bis {until}",
+      "dateRange": "Von {since} bis {until}",
+      "cleanHint": "Jeder Saldo zählt auf ein Konzernkonto.",
+      "assign": "Zuordnen",
+      "padlock": "Zum Zuordnen fehlt dir das Kontenplanrecht in dieser Firma",
+      "caption": "Befunde vor einem Lauf",
+      "clean": "Keine Befunde",
+      "toChart": "Zu den Konzernkonten",
+      "fromStart": "Ab Beginn",
+      "fromOptional": "Gültig ab, optional",
+      "view": "Ansicht anpassen"
+    },
+    "finding": {
+      "unmapped_balance": "Saldo ohne Konzernkonto",
+      "excluded_balance": "Saldo ausgeschlossen",
+      "ic_role_mismatch": "Konzernrolle passt nicht"
+    },
+    "vat": {
+      "caption": "MWST-Zuordnung der Partner",
+      "byRate": "Nach gleichem Satz",
+      "empty": "Noch keine MWST-Zuordnung",
+      "first": "Erste Zuordnung erfassen"
+    },
+    "key": {
+      "depth": "Tiefe",
+      "chartsource": "Konzernkontenplan aus",
+      "fxsharedrates": "Kurse der Gruppe für die Firmen",
+      "agentmanagers": "Agent darf die Gruppe verwalten",
+      "fxratetypes": "Kursarten"
+    },
+    "value": {
+      "depth": {
+        "off": "Aus",
+        "view": "Gruppensicht",
+        "intercompany": "Intercompany",
+        "consolidation": "Konsolidierung"
+      },
+      "chartsource": {
+        "parent": "Kontenplan der Muttergesellschaft",
+        "member": "Kontenplan einer Firma",
+        "own": "Leer"
+      },
+      "fxsharedrates": {
+        "off": "Aus",
+        "on": "Ein"
+      },
+      "agentmanagers": {
+        "refuse": "Nein",
+        "allow": "Ja, wenn eine Person es erlaubt"
+      },
+      "fxratetypes": {
+        "closing": "Stichtag",
+        "average": "Durchschnitt",
+        "historical": "Historisch",
+        "budget": "Budget"
+      }
+    }
+  },
+  "help": {
+    "Konzern": {
+      "title": "Konzern",
+      "body": "Der Konzernkontenplan, die Zuordnung der Konten jeder Firma, die Kurse der Gruppe und die Prüfung vor einem Lauf. Oben wählst du die Firma oder die Gruppe. Den Konzernkontenplan siehst du nur, wenn du jede Firma der Gruppe lesen darfst. Jede Änderung ist eine neue Version, nichts wird überschrieben.",
+      "concepts": [],
+      "docsPath": "introduction"
+    },
+    "KonzernSettings": {
+      "title": "Gruppe",
+      "body": "Die Einstellungen der Gruppe. Die Tiefe bestimmt, was die Gruppe nutzt: Gruppensicht öffnet Kontenplan, Zuordnung, Kurse und Prüfung, Intercompany die Partnerfirmen und Konzernkonten. Senken blendet nur aus, es löscht nichts. Nur eine Person mit dem Recht, die Gruppe zu verwalten, ändert sie.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

@@ -8,13 +8,56 @@
  * chart-only. The marks are the caller's children; the geometry helpers live in `./scale.ts`.
  *
  * Colours are tokens only (`--t-chart-in`, `--t-chart-out`, the text and border tokens), never a hex.
- * Motion is the level's (`.chart-grow`, `.chart-draw` in `styles/motion.css`): a mark opts in by class.
+ * Motion is the level's (`.chart-grow` in `styles/motion.css`): a mark opts in by class.
  */
-import type { ReactNode } from 'react';
+import { useContext, useLayoutEffect, useState, type CSSProperties, type ReactNode } from 'react';
+
+import { BoxRows, askOf } from '../workspace/boxRows';
+import { useWidth } from '../workspace/useWidth';
 
 import './charts.css';
 
+/** How a chart takes the height of its box: `measure` goes on the figure, `plot` and `basis` on the SVG. */
+export interface PlotFit {
+  measure: (el: HTMLElement | null) => void;
+  plot?: (el: SVGSVGElement | null) => void;
+  /** The height the plot asks for, in px; a box that is higher gives it more. */
+  basis?: number;
+}
+
+/**
+ * The plot's height in its own units: `base`, and in a box pulled higher `ROW_PX` more on the screen for every row more
+ * (`BoxRows`), so a taller box draws a taller chart. In a box as high as its line (`fills`) the plot grows to the foot of it:
+ * it asks for its own height only and draws what it got, so it never holds the line open by itself.
+ */
+export function usePlotHeight(width: number, base: number): { height: number; fit: PlotFit } {
+  const [measure, shown] = useWidth();
+  const { own, fills } = useContext(BoxRows);
+  const [svg, plot] = useState<SVGSVGElement | null>(null);
+  const [got, setGot] = useState(0);
+  useLayoutEffect(() => {
+    if (svg === null || !fills || typeof ResizeObserver === 'undefined') {
+      setGot(0);
+      return undefined;
+    }
+    const read = () => setGot(svg.getBoundingClientRect().height);
+    read();
+    const seen = new ResizeObserver(read);
+    seen.observe(svg);
+    return () => seen.disconnect();
+  }, [svg, fills]);
+  const more = askOf(own);
+  const basis = Math.round((base * shown) / width + more);
+  const px = fills && got > 0 ? got : basis;
+  return {
+    height: more === 0 && !fills ? base : Math.max(base, Math.round((px * width) / shown)),
+    fit: fills ? { measure, plot, basis } : { measure },
+  };
+}
+
 export interface ChartFigureProps {
+  /** `usePlotHeight`'s, on a chart that grows with its box. */
+  fit?: PlotFit;
   /** The viewBox size; the SVG scales to its container. */
   width: number;
   height: number;
@@ -33,12 +76,14 @@ export interface ChartFigureProps {
   /** Anything between the SVG and the legend (axis labels as HTML). */
   after?: ReactNode;
   className?: string;
+  style?: CSSProperties;
   svgClassName?: string;
   legendClassName?: string;
   tableClassName?: string;
 }
 
 export function ChartFigure({
+  fit,
   width,
   height,
   summary,
@@ -50,12 +95,13 @@ export function ChartFigure({
   preserveAspectRatio,
   after,
   className = 'chart',
+  style,
   svgClassName = 'chart-svg',
   legendClassName = 'chart-legend',
   tableClassName = 'chart-table',
 }: ChartFigureProps) {
   return (
-    <figure className={className}>
+    <figure className={className} style={style} ref={fit?.measure}>
       <svg
         viewBox={`0 0 ${width} ${height}`}
         width="100%"
@@ -63,6 +109,8 @@ export function ChartFigure({
         role="img"
         aria-label={summary}
         className={svgClassName}
+        ref={fit?.plot}
+        {...(fit?.basis === undefined ? {} : { style: { flex: `1 0 ${fit.basis}px`, minHeight: 0 } })}
       >
         {children}
       </svg>

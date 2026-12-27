@@ -50,6 +50,9 @@ test('E06 Art. 321: a grounded generate leaves no composition byte in the SQLite
   // D232: this suite is about containment, not the issue preflight, so the workspace keeps today's issue
   // behaviour (the U3 rows): its invoice issues without a QR-IBAN, as before Verkauf S1a.
   pinLegacyIssue(store.db, created.workspaceId);
+  // The invoice's own archived PDF prints its amounts as a composition does (4'271.93, since the new sheet), and belongs in
+  // the book. Without it, every byte of that figure in the file would be a composition's.
+  assert.equal(call('settings_set', { key: 'documents.archive_pdf', value: false, idempotencyKey: 'sn-pdf' }).ok, true);
 
   const { adapter, prompts } = recordingAdapter();
   registerRuntime(adapter, stubManifest());
@@ -82,7 +85,7 @@ test('E06 Art. 321: a grounded generate leaves no composition byte in the SQLite
   const doc = call('create_document', {
     type: 'invoice',
     contactId: contact.contact.id,
-    lines: [{ description: 'Beratung September', quantity: 1, unitPriceMinor: 427193 }],
+    lines: [{ description: 'Beratung September', quantityMilli: 1000, unitPriceMinor: 427193 }],
     idempotencyKey: 'sn-doc',
   });
   const issued = call('issue_invoice', { invoiceId: doc.document.id, idempotencyKey: 'sn-iss' });

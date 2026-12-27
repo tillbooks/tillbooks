@@ -26,6 +26,11 @@
  * A REPLAY IS NOT RE-CHECKED. A commit whose idempotencyKey is already spent (`idempotency_args`) answers its
  * first outcome; recomputing the preview after the act moved the book would refuse an honest retry.
  *
+ * A WITHHELD PREVIEW GIVES NO DIGEST. `dispatch_preview` answers `withheld` to a caller who may not read the
+ * document: nothing was shown, so there is no receipt, and a digest of the real content would let a caller test
+ * guesses at it. The commit's recompute never answers its content, so it runs unwithheld (`COMMIT_RECOMPUTE`):
+ * what one person saw stays valid when another, who may send but not read, approves it.
+ *
  * THE SETTING (D172). `agent.require_preview_digest` (`off` default | `on`): on, an agent seat
  * (`isGovernedSeat`) calling a paired commit without `expectPreviewSha256` is refused `invalid_input`, field
  * `expectPreviewSha256`, reason `preview_digest_required`, direct or drafted. A person's call is never
@@ -48,6 +53,8 @@ import type { Result } from '../core/result.js';
 import { err } from '../core/result.js';
 import { isGovernedSeat } from '../core/access/index.js';
 import { getSetting } from '../core/settings/settings.js';
+import { dispatchPreviewForCommit } from '../core/customization/dispatch.js';
+import type { DispatchPreviewInput } from '../core/customization/dispatch.js';
 import { notOwnSeat } from '../core/customization/prefs.js';
 import { normalizeAccountRefs } from './input-boundary.js';
 
@@ -93,9 +100,21 @@ export const PREVIEW_PAIRS: readonly PreviewPair[] = [
   {
     preview: 'preview_payment',
     commit: 'record_payment',
-    fields: same('direction', 'date', 'amountMinor', 'currency', 'fxRate', 'bankAccountId', 'counterpartyKind', 'counterpartyId', 'reference', 'allocations', 'onAccountMinor', 'onAccountKind', 'source'),
-    folded: ['intent'],
-    commitOnly: {},
+    fields: same('direction', 'date', 'amountMinor', 'currency', 'fxRate', 'bankAccountId', 'counterpartyKind', 'counterpartyId', 'reference', 'allocations', 'onAccountMinor', 'onAccountKind', 'source', 'seenOpen', 'duplicateReason', 'overrideHold', 'overrideHoldReason'),
+    folded: ['intent', 'refundReason'],
+    commitOnly: { expectedRefundOver: 'what the caller saw as too much: it can only refuse (refund_credit_moved), never change what books', duplicateReasonFor: 'the earlier payments the reason was given for: it can only refuse (duplicate_payments_changed), never change what books' },
+    atomic: 'tx',
+  },
+  {
+    // US-A18.25: which credit settles which bill, and what is left to transfer, as the bar shows it before the click.
+    preview: 'preview_payment_batch',
+    commit: 'create_payment_batch',
+    fields: same('itemIds', 'items', 'executionDate', 'openCredits'),
+    folded: ['bankAccountId'],
+    commitOnly: {
+      confirmConversion: 'the yes to paying from an account in another currency: without it the run is refused, with it the same bills are paid',
+      setOffOnly: 'it can only refuse, never change which credit settles which bill: a selection the credits cover whole is refused without it (nothing_to_transfer), any other is refused with it (credits_do_not_cover)',
+    },
     atomic: 'tx',
   },
   {
@@ -109,6 +128,14 @@ export const PREVIEW_PAIRS: readonly PreviewPair[] = [
     preview: 'preview_opening_balances',
     commit: 'set_opening_balances',
     fields: same('asOf', 'lines', 'differenceAccount', 'reference', 'description'),
+    commitOnly: {},
+    atomic: 'tx',
+  },
+  // D285 KR1 (US-A01.K28): the link run inserts exactly the rows its dry run names; the digest pins that plan.
+  {
+    preview: 'project_line_link_preview',
+    commit: 'project_line_link',
+    fields: {},
     commitOnly: {},
     atomic: 'tx',
   },
@@ -172,6 +199,13 @@ export const PREVIEW_PAIRS: readonly PreviewPair[] = [
     atomic: 'tx',
   },
   {
+    preview: 'asset_reduce_cost_preview',
+    commit: 'asset_reduce_cost',
+    fields: same('assetId', 'date', 'amountRappen', 'debitAccountId', 'vendorCreditId', 'refundOf', 'taxCode', 'inputTaxRappen', 'vatAccountId', 'treatment', 'correctionAccountId', 'depreciationStartDate'),
+    commitOnly: { description: 'the text of the booking, kept with the entry; it changes no figure', reason: 'the optional audit reason; it changes no figure' },
+    atomic: 'tx',
+  },
+  {
     // D241 an-ch-private-use: the period's lines are what the post books.
     preview: 'asset_private_share_preview',
     commit: 'asset_private_share_post',
@@ -186,7 +220,13 @@ export const PREVIEW_PAIRS: readonly PreviewPair[] = [
     // D236 (ek-gr-short): `rest: close` waives the order's open rest in the same transaction, so it changes what
     // the post does and is folded into the digest; the reason is the audit text on the receipt's event.
     folded: ['rest'],
-    commitOnly: { reason: 'the audit reason recorded on the receipt\'s rest_closed event; what is received and closed is the receipt and rest' },
+    commitOnly: {
+      reason: 'the audit reason recorded on the receipt\'s rest_closed event; what is received and closed is the receipt and rest',
+      // D299: the site-block override changes no booked figure. It only lifts a refusal at a refusing site, and it is
+      // recorded once with its reason on the item_block_override row; what is received is the receipt as previewed.
+      overrideBlock: 'D299: lifts a site refusal only (no amount, quantity or account changes), recorded on item_block_override',
+      overrideReason: 'D299: the audit reason stored on the item_block_override row',
+    },
     atomic: 'tx',
   },
   {
@@ -247,22 +287,28 @@ export const PREVIEW_EXCLUDED: Readonly<Record<string, string>> = {
   vat_preview: 'no commit twin: a calculator for one line; post_entry computes the tax itself',
   // D243 R03: not yet paired (open point in the build status): post_cash_takings recomputes the same split from its own input.
   preview_cash_takings: 'post_cash_takings recomputes net and tax per rate and the tender check from its own input in the same run; the preview is the form\'s live arithmetic, so the commit books exactly what its input says',
+  issue_preview: 'its commit issue_invoice takes only the draft and has its own guard: expectVersion refuses the issue of a draft changed since it was looked at. The number and the day are those of the issue, so a digest over them would refuse every issue on a later day or after another invoice',
   tax_provision_preview: 'no commit takes its input: provision_create carries the amount itself, so what is booked is what the caller passes',
   preview_document_template: 'no commit twin: renders a saved template against a sample; no write takes its input',
   settlement_review: 'the commit already has its own digest: reviewSha256 with expectReviewSha256 on import_settlement and pull_settlement (A42)',
+  inventory_writedown_takeover_preview: 'the commit already has its own digest, and it is required: inventory_writedown_takeover repeats `seen` and works it out again in its own transaction, refusing takeover_changed (J06 §11.12)',
   shop_push_preview: 'the commit already has its own digest: shop_push repeats previewSha256 as expectPreviewSha256 and recomputes the same preview in its own run, refusing preview_stale (P00, D229)',
   review_status: 'a read-only report (review coverage of a period)',
+  review_checks: 'a read-only report (the entries of a period with what to look at)',
   reports_preview: 'a read-only report (the report builder live preview)',
   review_bank_txn: 'a write, not a preview: it flags one bank line for a person',
+  payroll_run_review: 'a write, not a preview: it marks the stored calculation of a draft as reviewed (Lohn L4); payroll_run_release takes that very calculation by its id and refuses run_not_reviewed after any newer one',
   preview_feedback: 'no digest can hold: the report it renders carries the moment it is written, and prepare_feedback writes a file outside the book and sends nothing (TILL cannot send)',
   files_pending_preview: 'no commit twin: reads a Beleg of a pending Vorschlag; the approval pins the Vorschlag itself (D165)',
   billing_unbilled_preview: 'its commit billing_generate_invoice stops at an invoice DRAFT (P8) the person reviews before issue_invoice, and the preview lists the whole unbilled pile, not the selected timeEntryIds',
   asset_depreciation_preview: 'its commit asset_depreciation_run_create stores a DRAFT run, which is itself the reviewed artefact; asset_depreciation_run_post posts that stored run by id',
+  asset_depreciation_run_preview: 'the commit already has its own digest: asset_depreciation_run_create takes the preview\'s selectionHash as expectedSelectionHash and recomputes the same plan in its own run, refusing run_changed (H04 US-H04.16)',
   compose_entry: 'its commits (post_entry, book_bank_line) carry what they book: plain lines are booked exactly as passed and shown line by line on a Vorschlag; a template is pinned by its id (an edited Vorlage gets a new id, the old one is refused rule_not_found), and its lines are built again at posting from the book as it then is, which the Vorschlag shows before a person approves',
   project_import_preview: 'its commit project_import_commit takes expectPreviewSha256 of this exact CSV and refuses preview_stale itself, and re-runs every line through project_create or create_item (D239 pj-io-import-projects)',
   time_import_preview: 'its commit time_import_commit takes expectPreviewSha256 of this exact CSV and refuses preview_stale itself, and re-runs every line through the time_log path (rates, settings, locks)',
   items_import_preview: 'its commit items_import_commit takes the stored preview by previewId and re-checks every matched item itself, refusing stale_preview per row (D00 S6)',
   preview_recurring_invoice: 'no commit takes its input: run_due_recurring runs every due Serie on the book\'s day (time.zone) through the same decisions and drafts what the stored schedule says at that moment (an unnumbered draft unless autoIssue), so a digest of one schedule\'s next run has no call to bind',
+  approval_route_preview: 'no commit takes its input: «Weg zeigen» (A44 FR2.19, US-A44.57) reads the route of a document or of typed values; a decision binds the document itself through its own fingerprint (expectedFingerprint, A44 §4.1 and US-A44 FR6.05), never a digest of this read',
   inventory_valuation_preview: 'its commit inventory_valuation_create stores a DRAFT run, which is itself the reviewed artefact; inventory_valuation_post posts it by id and refuses stale_draft on its own',
 };
 
@@ -271,7 +317,20 @@ export const PREVIEW_EXCLUDED: Readonly<Record<string, string>> = {
  * does. Empty today: the guard test previews every pair twice and an hour apart and finds none. A preview that
  * gains one names it here.
  */
-export const PREVIEW_VOLATILE: Readonly<Record<string, readonly string[]>> = {};
+export const PREVIEW_VOLATILE: Readonly<Record<string, readonly string[]>> = {
+  // US-A14.25: where missing money MAY be. Another customer's receipt changes it and changes nothing about this payment.
+  // The day an invoice is due: more time given meanwhile (US-A16.22) changes nothing about what this payment books.
+  preview_payment: ['warnings.likely', 'rows.dueDate'],
+};
+
+/**
+ * A preview's `error` that only says a commit-only field does not fit. The digest reads it as no error, on both sides: the
+ * commit's recompute does not carry the field, and the commit judges it itself. What the error is about stays covered, here
+ * the earlier payments, which stand in `warnings`.
+ */
+const PREVIEW_GUARD_ERRORS: Readonly<Record<string, readonly string[]>> = {
+  preview_payment: ['duplicate_payments_changed'],
+};
 
 /** The verbs that name a preview: the population the guard test holds to the two lists above. */
 export function looksLikePreview(name: string): boolean {
@@ -299,6 +358,12 @@ export function canonicalJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
 }
 
+/** A list entry less the parts named `<list>.<field>` in `PREVIEW_VOLATILE`. */
+function without(item: unknown, list: string, drop: ReadonlySet<string>): unknown {
+  if (typeof item !== 'object' || item === null || Array.isArray(item)) return item;
+  return Object.fromEntries(Object.entries(item).filter(([f]) => !drop.has(`${list}.${f}`)));
+}
+
 /**
  * The digest of a preview's ok answer: what the commit would do (the answer, less `ok`, the digest itself, the
  * folded echo and the clock), the folded commit fields' values (`folded`, undefined ones dropped), and the
@@ -314,7 +379,9 @@ export function previewDigest(
 ): string {
   const drop = new Set(['ok', 'previewSha256', 'commitFields', ...(PREVIEW_VOLATILE[preview] ?? [])]);
   const body: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(answer)) if (!drop.has(k)) body[k] = v;
+  for (const [k, v] of Object.entries(answer)) if (!drop.has(k)) body[k] = Array.isArray(v) ? v.map((item: unknown) => without(item, k, drop)) : v;
+  const code = (body.error as { code?: unknown } | null | undefined)?.code;
+  if (typeof code === 'string' && (PREVIEW_GUARD_ERRORS[preview] ?? []).includes(code)) body.error = null;
   return createHash('sha256').update(canonicalJson({ v: 2, preview, body, commitFields: folded, asked })).digest('hex');
 }
 
@@ -354,6 +421,16 @@ const SHOW_FOLDED: Readonly<Record<string, (answer: Record<string, unknown>, giv
       ? answer
       : { ...answer, messages: answer.messages.map((m) => (m !== null && typeof m === 'object' ? { ...(m as Record<string, unknown>), recipient: given.email } : m)) },
 };
+
+/** The unwithheld recompute of a preview that can answer `withheld`; its result is only ever digested. */
+const COMMIT_RECOMPUTE: Readonly<Record<string, (ctx: WorkspaceContext, input: ActionInput) => Result>> = {
+  dispatch_preview: (ctx, input) => dispatchPreviewForCommit(ctx, input as unknown as DispatchPreviewInput),
+};
+
+/** Whether this answer held the preview back from its caller. */
+function heldBack(preview: string, answer: Result): boolean {
+  return COMMIT_RECOMPUTE[preview] !== undefined && answer.ok && (answer as Record<string, unknown>).withheld !== undefined;
+}
 
 /** The installed preview verbs, by name (set once by `installPreviewDigests`). */
 const PREVIEW_DEFS = new Map<string, ActionDef>();
@@ -457,7 +534,7 @@ export function installPreviewDigests(actions: readonly ActionDef[], wiring: Pre
       const engineInput: ActionInput = { ...input };
       for (const f of folded) delete engineInput[f];
       const answer = raw(deps, engineInput);
-      if (!answer.ok) return answer;
+      if (!answer.ok || heldBack(name, answer)) return answer;
       const echo = Object.keys(given).length > 0 ? { commitFields: given } : {};
       const shown = shownAnswer(name, answer as Record<string, unknown>, given);
       const ws = typeof input.workspaceId === 'string' ? input.workspaceId : '';
@@ -504,7 +581,10 @@ function digestRefusal(
   const workspaceId = typeof input.workspaceId === 'string' ? input.workspaceId : '';
   if (expected === undefined) return requiredRefusal(deps, pair, workspaceId, wiring);
   if (keySpent(deps, pair.commit, workspaceId, input.idempotencyKey)) return undefined;
-  const recomputed = rawPreview(deps, previewInputFor(pair, input));
+  const previewInput = previewInputFor(pair, input);
+  const seen = rawPreview(deps, previewInput);
+  const full = COMMIT_RECOMPUTE[pair.preview];
+  const recomputed = full !== undefined && heldBack(pair.preview, seen) ? full(wiring.contextFor(deps, workspaceId), previewInput) : seen;
   const stale = (extra: Record<string, unknown>): Result =>
     err(PREVIEW_STALE, {
       preview: pair.preview,
@@ -515,7 +595,7 @@ function digestRefusal(
     });
   if (!recomputed.ok) return stale({ previewError: recomputed.error });
   const given = pickFolded(input, pair.folded ?? []);
-  const asked = askedOf(wiring.contextFor(deps, workspaceId), previewDef(pair), previewInputFor(pair, input));
+  const asked = askedOf(wiring.contextFor(deps, workspaceId), previewDef(pair), previewInput);
   if (previewDigest(pair.preview, shownAnswer(pair.preview, recomputed as Record<string, unknown>, given), given, asked) !== expected) return stale({});
   return undefined;
 }

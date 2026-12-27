@@ -34,13 +34,12 @@ import { useCapabilities } from '../../lib/capabilities';
 import { ErrorBanner, Skeleton } from '../../components/states';
 import { LockGlyph } from '../../components/states/glyphs';
 import { StatusNeutralGlyph, StatusSuccessGlyph } from '../../components/icons';
-import { HelpHint } from '../../components/HelpHint';
-import { IconButton } from '../../components/IconButton';
 import { Modal } from '../../components/Modal';
+import { PageExplain } from '../../components/PageExplain';
 import { docsUrl } from '../../lib/guidance';
 import { bookThisYear, bookToday } from '../../lib/bookDay';
 
-/** The A23 archive confirm is consequential. Held as a value, the DataBackup precedent, so the
+/** The A23 archive confirm is consequential. Held as a value, so the
  *  modal-role source guard never sees a literal role attribute. */
 const ALERT_DIALOG = 'alertdialog' as const;
 
@@ -69,7 +68,7 @@ type Load =
 
 type Rung = 'local' | 'selfhost' | 'managed';
 
-/** A tiny idempotency key per press (the DataBackup `g04-` precedent). */
+/** A tiny idempotency key per press. */
 const key = () => `m03-${Date.now()}`;
 
 /** The two ends of a stored direction (`local_to_selfhost` -> ['local','selfhost']). */
@@ -445,7 +444,7 @@ export function HostingJourney({ workspaceId }: { workspaceId: string }) {
           steps={steps}
           footer={
             <div className="hosting-checklist-foot">
-              <IconButton icon="info" small context={t('journey.step.manual_note')} />
+              <PageExplain of="otherMachine" />
               <button
                 type="button"
                 className="btn btn--ghost"
@@ -504,7 +503,7 @@ export function HostingJourney({ workspaceId }: { workspaceId: string }) {
           hears the model before it reaches the first choice. */}
       <div className="hosting-head">
         <h3 className="diag-subtitle">{t('journey.hosting.title')}</h3>
-        <IconButton icon="info" small placement="bottom" name={t('journey.hosting.modelLabel')} context={t('journey.hosting.model')} />
+        <PageExplain of="oneLedger" placement="bottom" name={t('journey.hosting.modelLabel')} />
       </div>
       {actionError !== null && <ErrorBanner error={actionError} />}
       <div className="hosting-rungs" role="radiogroup" aria-label={t('journey.hosting.title')} aria-description={t('journey.hosting.model')}>
@@ -529,7 +528,7 @@ export function HostingJourney({ workspaceId }: { workspaceId: string }) {
                   {disabled && <span className="hosting-rung-soon"> {t('journey.hosting.rung.managed.soon')}</span>}
                 </span>
               </button>
-              <IconButton icon="info" small context={t(`journey.hosting.rung.${rung}.hint`)} />
+              <PageExplain of={rung === 'local' ? 'hostingLocal' : rung === 'selfhost' ? 'hostingSelf' : 'hostingManaged'} />
               {rung === 'selfhost' && (
                 <>
                   {/* D119 posture 2 (Phase 3 landed the image): the rung leads with the compose
@@ -543,11 +542,7 @@ export function HostingJourney({ workspaceId }: { workspaceId: string }) {
                 </>
               )}
               {rung === 'managed' && (
-                <HelpHint
-                  label={t('journey.hosting.rung.managed.more')}
-                  title={t('journey.hosting.rung.managed.label')}
-                  body={t('journey.hosting.rung.managed.moreBody')}
-                />
+                <PageExplain of="managedWhen" help={{ label: t('journey.hosting.rung.managed.more'), title: t('journey.hosting.rung.managed.label') }} />
               )}
             </div>
           );

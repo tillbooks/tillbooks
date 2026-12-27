@@ -21,6 +21,7 @@ import type {
 } from './model';
 import { formatIban, isCredit, lineDate, proposalRuleId, ruleAsksOf, ruleComputedOf, severalRuleIds, taxCodeOnChoosing, vatCanApply, vatNeverApplies } from './model';
 import { routeInWords, ruleName } from './rules';
+import { FORMS_WITHOUT_OWNER } from '../Setup/profile/model';
 
 type T = (key: string, params?: Record<string, string | number>) => string;
 
@@ -44,6 +45,19 @@ export interface Lookups {
   standardById: ReadonlyMap<string, BankStandard>;
   /** D177: the generated payment runs a money-out line can settle (the picker's "Zahlungsläufe"). */
   batches: BatchOption[];
+  /** The company's legal form; null while it is not known or may not be read. */
+  legalForm: string | null;
+}
+
+/**
+ * Where a private payment from the business account goes: the shareholder's current account (2261,
+ * "Kontokorrent Gesellschafter", in a GmbH chart that carries it), else the owner's Privatkonto (2850,
+ * seeded in the KMU chart). 2260 is NOT a candidate: the seed uses it for payables to employees.
+ * A Verein, a Genossenschaft and a Stiftung have no owner, so nothing is offered.
+ */
+export function privateAccountOf(l: Lookups): ChartAccount | undefined {
+  if (l.legalForm !== null && FORMS_WITHOUT_OWNER.has(l.legalForm)) return undefined;
+  return ['2261', '2850'].map((n) => l.chartByNumber.get(n)).find((a) => a !== undefined);
 }
 
 export function buildLookups(input: {
@@ -56,13 +70,15 @@ export function buildLookups(input: {
   dial: Readonly<Record<string, string>> | null;
   standards?: BankStandard[];
   batches?: BatchOption[];
+  legalForm?: string | null;
 }): Lookups {
   const byLine = new Map<string, LineVorschlag[]>();
   for (const v of input.vorschlaege) byLine.set(v.bankTxnId, [...(byLine.get(v.bankTxnId) ?? []), v]);
-  const { standards = [], batches = [], ...rest } = input;
+  const { standards = [], batches = [], legalForm = null, ...rest } = input;
   return {
     ...rest,
     batches,
+    legalForm,
     standardById: new Map(standards.map((x) => [x.id, x])),
     chartById: new Map(input.chart.map((a) => [a.id, a])),
     chartByNumber: new Map(input.chart.map((a) => [a.number, a])),
@@ -293,6 +309,39 @@ export function taxPhrase(t: T, l: Lookups, code: string): string {
  * The engine returns no prose (P11); every code has a sentence in both locales.
  */
 export function reasonSentence(t: T, l: Lookups, line: BankInboxLine): string {
+  const note = besideNote(t, line);
+  if (note === null) return ownReasonSentence(t, l, line);
+  return isUndecided(line) ? note : `${ownReasonSentence(t, l, line)} ${note}`;
+}
+
+/** Nobody can know whose money the equal booking is, so the engine proposes nothing to click (A39 §4.3). */
+export const isUndecided = (line: BankInboxLine): boolean => (line.proposal?.reasonParams as Record<string, unknown> | undefined)?.undecided === true;
+
+/**
+ * What an open line with a reference says about a booking of the same amount that has no bank line yet (A39 §4.3):
+ * the document still open beside a proposed booking, or both and the ask to choose. Null when the line has nothing of the kind to say.
+ */
+export function besideNote(t: T, line: BankInboxLine): string | null {
+  const params = (line.proposal?.reasonParams ?? {}) as Record<string, unknown>;
+  const words = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
+  const [number, contact] = [words(params.openDocumentNumber), words(params.openContactName)];
+  const open =
+    words(params.openBatchId) !== null
+      ? t('bankInbox.beside.openRun')
+      : words(params.openDocumentId) === null
+        ? null
+        : number !== null && contact !== null
+          ? t('bankInbox.beside.openBoth', { number, contact })
+          : number !== null
+            ? t('bankInbox.beside.openNumber', { number })
+            : t('bankInbox.beside.openContact', { contact: contact ?? partyOf(t, line) });
+  if (!isUndecided(line) || typeof params.entryDate !== 'string') return open;
+  const entry = t('bankInbox.beside.entry', { date: formatDate(params.entryDate) });
+  return [entry, open, t('bankInbox.beside.choose')].filter((x) => x !== null).join(' ');
+}
+
+/** The proposal's own reason, without what `besideNote` already says elsewhere on the open line. */
+export function ownReasonSentence(t: T, l: Lookups, line: BankInboxLine): string {
   const proposal = line.proposal;
   if (proposal === null) return '';
   const params = proposal.reasonParams as Record<string, unknown>;
@@ -354,6 +403,14 @@ export function reasonSentence(t: T, l: Lookups, line: BankInboxLine): string {
       return days === 0
         ? t('bankInbox.reason.own_account_transfer_booked_same_day', { name, date: date(params.entryDate) })
         : plural(t, 'bankInbox.reason.own_account_transfer_booked', days, { name, date: date(params.entryDate), days });
+    }
+    case 'own_account_transfer_other_currency': {
+      const other = l.bankById.get(sp(params.otherBankAccountId) ?? '');
+      return t('bankInbox.reason.own_account_transfer_other_currency', {
+        name: other?.name ?? t('bankInbox.target.otherAccount'),
+        date: date(params.entryDate),
+        currency: sp(params.entryCurrency) ?? '',
+      });
     }
     case 'history':
       return t('bankInbox.reason.history', { date: date(params.lastDate), account: account(params.accountId), vat: vat(params.taxCode), count: Number(params.count ?? 1) });

@@ -19,9 +19,8 @@
  *    no capacity model, so this is billable ÷ total logged, stated as such, never a fake capacity.
  *  - **project_margin**: B03 `costingPlList` at the range end, summed across projects; B03's own
  *    per-row fx degradation is carried through, never silently mixed.
- *  - **mwst_due**: A07 `listVatPeriods` to find the settlement period containing the range end,
- *    then `computeVatReturn` for exactly that period; `payableMinor` verbatim (MWSTG authority is
- *    A07, F00 recomputes nothing).
+ *  - **mwst_due**: the oldest ended settlement period nobody said is paid (`vat_mark_paid`), filed or not: A07's return
+ *    for exactly that period, a credit as a negative figure (MWSTG authority is A07, F00 recomputes nothing).
  *  - **stock_value**: D01 `valuationReport` at the range end with no method, so every item is valued
  *    under its resolved J03 method through the one calculator, the figure J06 posts.
  *  - **bank_inbox** (D142, the Übersicht's Bankeingang band): A39 `bankInboxAttention`, the SAME
@@ -51,7 +50,9 @@ import type { Result } from '../result.js';
 import { computeGeneralLedger } from '../reports/index.js';
 import { agingReport, listOpenItems } from '../debtors/index.js';
 import { listVendorBills } from '../purchase/index.js';
-import { computeVatReturn, listVatPeriods } from '../vat/index.js';
+import { listVatPeriods } from '../vat/index.js';
+import { netOfReturn, paidCover, paidWords, periodsOfYear, unpaidPeriods, withoutTaxCodeMinor } from '../vat/paidWords.js';
+import { bookToday } from '../time/day.js';
 import { timeList } from '../time/index.js';
 import { costingPlList } from '../costing/index.js';
 import { valuationReport } from '../stock/index.js';
@@ -61,13 +62,14 @@ import { getBankChannelStatus, readStatementGaps } from '../banking/ebics/index.
 import { listSavedViews } from '../customization/index.js';
 import { DASHBOARD_TILES, TILE_REGISTRY, tileDef } from './tiles.js';
 import type { DashboardTileDef } from './tiles.js';
-import { RUNWAY_MONTHS, booksFreeCash, autoRateFigure, bankFigures, comparisonsOf, dsoFigure, estimateOf, lastWholeMonths, ltmWindow, newKpiEnv, receiptRateFigure, statementFigures, topCustomerFigure } from './kpis.js';
+import { RUNWAY_MONTHS, VAT_FIGURES, atHandOf, booksFreeCash, autoRateFigure, bankFigures, comparisonsOf, dsoFigure, estimateOf, lastWholeMonths, monthsWithBooks, ltmWindow, newKpiEnv, receiptRateFigure, statementFigures, topCustomerFigure } from './kpis.js';
 import { liquidityForecast } from '../liquidity/index.js';
+import type { MoneyAtHand } from '../liquidity/index.js';
 import { listRegisters } from '../cash/registers.js';
 import { cashBalanceAt } from '../cash/book/balance.js';
 import { getSetting } from '../settings/settings.js';
-import type { KpiEnv, StatementFigures } from './kpis.js';
-import { COMPARE_CUTS } from './compare.js';
+import type { KpiEnv, StatementFigures, VatFigure } from './kpis.js';
+import { COMPARE_CUTS, changeBp } from './compare.js';
 import type { CompareCut } from './compare.js';
 import { REVENUE_ESTIMATE_BASES, revenueEstimate } from '../banking/revenueEstimate.js';
 import type { RevenueEstimateBasis } from '../banking/revenueEstimate.js';
@@ -79,6 +81,8 @@ export interface DashboardKpiOptions {
   runwayMonths?: number | undefined;
   estimateBasis?: string | undefined;
   compareCut?: string | undefined;
+  /** `overview.vat_figure`: the oldest ended MWST period nobody said is paid (default) or the running period. */
+  vatFigure?: string | undefined;
 }
 
 export interface DashboardOverviewInput extends DashboardKpiOptions {
@@ -122,14 +126,16 @@ function addDays(date: string, days: number): string {
 }
 
 /** D186: the options validated, or the refusal naming the field. */
-function kpiOptions(input: DashboardKpiOptions): Result | { runwayMonths: number; estimateBasis: RevenueEstimateBasis; compareCut: CompareCut } {
+function kpiOptions(input: DashboardKpiOptions): Result | { runwayMonths: number; estimateBasis: RevenueEstimateBasis; compareCut: CompareCut; vatFigure: VatFigure } {
   const runwayMonths = input.runwayMonths ?? 6;
   if (!(RUNWAY_MONTHS as readonly number[]).includes(runwayMonths)) return err('invalid_input', { field: 'runwayMonths', allowed: [...RUNWAY_MONTHS] });
   const basis = input.estimateBasis ?? 'rules';
   if (!(REVENUE_ESTIMATE_BASES as readonly string[]).includes(basis)) return err('invalid_input', { field: 'estimateBasis', allowed: [...REVENUE_ESTIMATE_BASES] });
   const cut = input.compareCut ?? 'same_day';
   if (!(COMPARE_CUTS as readonly string[]).includes(cut)) return err('invalid_input', { field: 'compareCut', allowed: [...COMPARE_CUTS] });
-  return { runwayMonths, estimateBasis: basis as RevenueEstimateBasis, compareCut: cut as CompareCut };
+  const vatFigure = input.vatFigure ?? 'next_open';
+  if (!(VAT_FIGURES as readonly string[]).includes(vatFigure)) return err('invalid_input', { field: 'vatFigure', allowed: [...VAT_FIGURES] });
+  return { runwayMonths, estimateBasis: basis as RevenueEstimateBasis, compareCut: cut as CompareCut, vatFigure: vatFigure as VatFigure };
 }
 
 /** A numeric field off an open source payload, or 0: a source never sends a non-number here. */
@@ -244,8 +250,7 @@ function revenueLtmTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: str
   const year = ltmWindow(`${Number(through.slice(0, 4)) - 1}${through.slice(4)}`.replace(/-02-29$/, '-02-28'));
   const before = statementFigures(ctx, env, year);
   const base = 'error' in before ? null : before.revenueMinor;
-  const changeBp = base === null || base === 0 ? null : Math.round(((current.revenueMinor - base) * 10000) / Math.abs(base));
-  const comparison = base === null ? null : { from: year.from, to: year.to, value: base, changeBp };
+  const comparison = base === null ? null : { from: year.from, to: year.to, value: base, changeBp: changeBp(current.revenueMinor, base) };
   return {
     tile: def.tile,
     ok: true,
@@ -283,7 +288,7 @@ function bankBalanceTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: st
  * statement's truth; an open line explains the gap there, never here.
  */
 function freeCashTile(ctx: WorkspaceContext, def: DashboardTileDef, from: string, to: string, env: KpiEnv): Tile {
-  const f = booksFreeCash(ctx, env.today);
+  const f = booksFreeCash(ctx, env.today, atHandOf(ctx, env));
   return {
     tile: def.tile,
     ok: true,
@@ -293,29 +298,31 @@ function freeCashTile(ctx: WorkspaceContext, def: DashboardTileDef, from: string
     basis: 'books',
     glyph: def.glyph,
     drill: drillOf(ctx, def, { tile: 'free_cash', from, to }),
-    detail: { bankMinor: f.bankMinor, bankAccounts: f.bankAccounts, payablesMinor: f.payablesMinor, vatDueMinor: f.vatDueMinor },
+    detail: { bankMinor: f.bankMinor, bankAccounts: f.bankAccounts, payablesMinor: f.payablesMinor, payablesOpenBillsMinor: f.payablesOpenBillsMinor, payablesWithoutBillMinor: f.payablesWithoutBillMinor, vatDueMinor: f.vatDueMinor, moneyAtHand: atHandOf(ctx, env) },
   };
 }
 
-/** D186: how many months the bank figure covers the average monthly expense of the last N whole months. */
+/** D186: how many months the money at hand (the books, `moneyAtHand`, as free_cash and low_point) covers the average monthly expense of the last N whole months the books have (`monthsWithBooks`). */
 function runwayTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: string, _to: string, env: KpiEnv): Tile {
   const base = baseCurrencyOf(ctx);
-  const b = bankFigures(ctx, env, base);
-  const window = lastWholeMonths(env.today, env.runwayMonths);
+  const atHand = atHandOf(ctx, env);
+  const lived = monthsWithBooks(ctx, env.today, env.runwayMonths);
+  const window = lived?.window ?? lastWholeMonths(env.today, env.runwayMonths);
   const f = statementFigures(ctx, env, window);
   if ('error' in f) return degraded(def, f.error);
-  const monthlyExpenseMinor = Math.round(f.expenseMinor / env.runwayMonths);
-  // Tenths of a month, one rounding (P2). Null when nothing is spent: an endless runway is not a figure.
-  const valueTenths = monthlyExpenseMinor <= 0 ? null : Math.round((b.totalMinor * 10) / monthlyExpenseMinor);
+  const monthlyExpenseMinor = lived === null ? 0 : Math.round(f.expenseMinor / lived.months);
+  // Tenths of a month, one rounding (P2). Null when nothing is spent, or when the books have no whole month yet: no figure, never an endless one.
+  const valueTenths = monthlyExpenseMinor <= 0 ? null : Math.round((atHand.totalMinor * 10) / monthlyExpenseMinor);
   return {
     tile: def.tile,
     ok: true,
     valueQuantity: valueTenths === null ? null : { value: valueTenths, decimals: 1, unit: 'months' },
     currency: base,
     asOf: env.today,
+    basis: 'books',
     glyph: def.glyph,
     drill: drillOf(ctx, def, { periodStart: window.from, periodEnd: window.to }),
-    detail: { bankMinor: b.totalMinor, monthlyExpenseMinor, months: env.runwayMonths, window },
+    detail: { bankMinor: atHand.totalMinor, monthlyExpenseMinor, months: lived?.months ?? 0, monthsAsked: env.runwayMonths, window, moneyAtHand: atHand },
   };
 }
 
@@ -325,7 +332,14 @@ function cashTile(ctx: WorkspaceContext, def: DashboardTileDef, from: string, to
   const rows = accounts.bankAccounts as { id: string; name: string; ledgerAccountId: string; currency: string }[];
   let valueRappen = 0;
   const perAccount: Record<string, unknown>[] = [];
+  const counted = new Set<string>();
   for (const row of rows) {
+    // Two Bankkonten on one ledger account: its balance counts once, on the first (as in `moneyAtHand`).
+    if (counted.has(row.ledgerAccountId)) {
+      perAccount.push({ bankAccountId: row.id, name: row.name, currency: row.currency, closingMinor: 0 });
+      continue;
+    }
+    counted.add(row.ledgerAccountId);
     const konto = computeGeneralLedger(ctx, { accountId: row.ledgerAccountId, periodStart: from, periodEnd: to });
     if (!konto.ok) return degraded(def, konto.error);
     const closingMinor = num(konto, 'closingMinor');
@@ -340,7 +354,6 @@ function cashTile(ctx: WorkspaceContext, def: DashboardTileDef, from: string, to
   const scope = getSetting<string>(ctx, 'dashboard.cash_scope') === 'bank_only' ? 'bank_only' : 'liquidity';
   const perRegister: Record<string, unknown>[] = [];
   if (scope === 'liquidity') {
-    const counted = new Set(rows.map((r) => r.ledgerAccountId));
     for (const reg of listRegisters(ctx)) {
       if (counted.has(reg.ledgerAccountId)) continue;
       counted.add(reg.ledgerAccountId);
@@ -497,31 +510,47 @@ function projectMarginTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: 
   };
 }
 
-function mwstDueTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: string, to: string): Tile {
-  const periods = listVatPeriods(ctx, { year: to.slice(0, 4) });
-  if (!periods.ok) return degraded(def, periods.error);
-  const rows = periods.periods as { label: string; periodStart: string; periodEnd: string; filed: boolean }[];
-  const current = rows.find((p) => p.periodStart <= to && to <= p.periodEnd);
-  if (current === undefined) return degraded(def, 'needs_vat_config');
-  const vatReturn = computeVatReturn(ctx, { periodStart: current.periodStart, periodEnd: current.periodEnd });
-  // A07's refusals (Ist timing, a method change inside the period) degrade the tile with A07's own
-  // code: a signable figure A07 refuses to compute is not a figure F00 may invent.
-  if (!vatReturn.ok) return degraded(def, vatReturn.error);
+/**
+ * «MWST fällig» (owner, 23.12.2026): the OLDEST ended MWST period nobody said is paid, from the first one of the books or `vat.due_from`,
+ * filed or not. Its net sum is the return's, a credit below zero; a return A07 refuses gives no sum and its own code. TILL judges
+ * nothing here: not whether it is paid, not whether it is overdue. Beside it, what the return leaves out (`withoutTaxCodeMinor`). None left:
+ * the period of today. Like the open creditors it is a current figure, so the page range does not move it.
+ * `vatFigure: running` names the period of the range end instead, as before.
+ */
+function mwstDueTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: string, to: string, env: KpiEnv): Tile {
+  const waiting = env.vatFigure === 'running' ? [] : unpaidPeriods(ctx);
+  const day = env.vatFigure === 'running' ? to : bookToday(ctx);
+  const lead = waiting[0] ?? periodsOfYear(ctx, Number(day.slice(0, 4))).find((p) => p.periodStart <= day && day <= p.periodEnd);
+  if (lead === undefined) {
+    const listed = listVatPeriods(ctx, { year: day.slice(0, 4) });
+    return degraded(def, listed.ok ? 'needs_vat_config' : listed.error);
+  }
+  const whole = netOfReturn(ctx, lead);
+  // After another rhythm or method a part of it can be marked as paid already: the figure is the rest.
+  const { words: parts, paidMinor: paid = 0 } = env.vatFigure === 'running' ? { words: [] } : paidCover(ctx, paidWords(ctx), lead);
+  const netMinor = whole.netMinor === null || paid === null ? null : whole.netMinor - paid;
+  const refusal = whole.refusal ?? (paid === null ? 'paid_part_unknown' : null);
   return {
     tile: def.tile,
     ok: true,
-    valueRappen: num(vatReturn, 'payableMinor'),
+    valueRappen: netMinor,
     currency: baseCurrencyOf(ctx),
-    asOf: current.periodEnd,
+    asOf: lead.periodEnd,
     glyph: def.glyph,
-    drill: drillOf(ctx, def, { periodStart: current.periodStart, periodEnd: current.periodEnd }),
+    // The page names a period by its label (`?period=2026-Q3`), the verb by its two days.
+    drill: { ...drillOf(ctx, def, { periodStart: lead.periodStart, periodEnd: lead.periodEnd }), studioParams: { period: lead.label } },
     detail: {
-      creditMinor: num(vatReturn, 'creditMinor'),
-      period: current.label,
-      periodStart: current.periodStart,
-      periodEnd: current.periodEnd,
-      filed: current.filed,
-      method: vatReturn.method,
+      figure: env.vatFigure,
+      period: lead.label,
+      periodStart: lead.periodStart,
+      periodEnd: lead.periodEnd,
+      dueDate: lead.dueDate,
+      filed: lead.filed,
+      creditMinor: netMinor === null ? null : Math.max(0, -netMinor),
+      refusal,
+      withoutTaxCodeMinor: withoutTaxCodeMinor(ctx, lead.periodStart, lead.periodEnd),
+      ...(parts.length === 0 ? {} : { paidParts: parts.map((w) => ({ period: w.label, at: w.at })), paidMinor: paid }),
+      unmarked: waiting.map((p) => ({ period: p.label, dueDate: p.dueDate, filed: p.filed })),
     },
   };
 }
@@ -549,15 +578,19 @@ function stockValueTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: str
     drill: drillOf(ctx, def, { asOf: to }),
     detail: {
       method: report.method,
-      postedValueMinor: num(report, 'postedValueMinor'),
-      unpostedDeltaMinor: num(report, 'unpostedDeltaMinor'),
+      // Null in a book with several stock accounts: nobody can say it (J06 §12), and 0.00 would be a figure.
+      postedValueMinor: report.postedValueMinor ?? null,
+      unpostedDeltaMinor: report.unpostedDeltaMinor ?? null,
     },
   };
 }
 
-/** D186: the lowest projected bank balance of the next 30 days, A40's forecast verbatim (`lowest`). */
+/**
+ * D186: the lowest projected balance of the next 30 days, A40's forecast verbatim (`lowest`), over the money at
+ * hand (`scope: 'money_at_hand'`), so it starts from the same figure as free_cash and runway.
+ */
 function lowPointTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: string, _to: string, env: KpiEnv): Tile {
-  const forecast = liquidityForecast(ctx, { horizonDays: 30 });
+  const forecast = liquidityForecast(ctx, { horizonDays: 30, scope: 'money_at_hand' });
   if (!forecast.ok) return degraded(def, forecast.error);
   const lowest = forecast.lowest as { date: string; balanceMinor: number };
   const assumptions = (forecast.assumptions ?? {}) as Record<string, unknown>;
@@ -568,13 +601,17 @@ function lowPointTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: strin
     currency: typeof forecast.currency === 'string' ? forecast.currency : baseCurrencyOf(ctx),
     asOf: env.today,
     glyph: def.glyph,
-    drill: drillOf(ctx, def, { horizonDays: 30 }),
+    drill: drillOf(ctx, def, { horizonDays: 30, scope: 'money_at_hand' }),
     detail: {
       lowestDate: lowest.date,
       horizonEnd: forecast.horizonEnd,
       openingBalanceMinor: num(forecast, 'openingBalanceMinor'),
       // A40 starts from the books (`openingSource: 'ledger'`), not the statement: said, never hidden.
       openingSource: assumptions.openingSource ?? null,
+      moneyAtHand: forecast.moneyAtHand,
+      // Foreign planned flows and recurring invoices: no booked value, so named, never converted. Zero where the
+      // setting leaves the foreign accounts out anyway (`moneyAtHand.leftOut` says that).
+      foreignNotCounted: (forecast.moneyAtHand as MoneyAtHand).accountsRule === 'base_currency' ? 0 : (forecast.excluded as { reason: string }[]).filter((x) => x.reason === 'other_currency').length,
     },
   };
 }
@@ -597,7 +634,7 @@ function dsoTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: string, to
   const now = dsoFigure(ctx, t.range);
   const before = dsoFigure(ctx, t.before);
   const comparison =
-    before.days === null ? null : { from: t.before.from, to: t.before.to, value: before.days, changeBp: now.days === null || before.days === 0 ? null : Math.round(((now.days - before.days) * 10000) / before.days) };
+    before.days === null ? null : { from: t.before.from, to: t.before.to, value: before.days, changeBp: now.days === null ? null : changeBp(now.days, before.days) };
   return {
     tile: def.tile,
     ok: true,

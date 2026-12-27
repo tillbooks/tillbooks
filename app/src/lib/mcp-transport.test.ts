@@ -99,6 +99,16 @@ describe('mcpTransportOver', () => {
     expect(isErr(body) && body.error).toBe('transport_error');
   });
 
+  it('names a 401 as signed out, at the opening and in the middle of a session, and keeps status 0 for the key guard', async () => {
+    const refused = Object.assign(new Error('missing_subject'), { code: 401 });
+    const opening = mcpTransportOver(async () => { throw refused; });
+    expect(await opening('whoami', {})).toMatchObject({ status: 0, signedOut: true, body: { error: 'transport_error' } });
+    const later = mcpTransportOver(async () => ({ callTool: async () => { throw refused; } }));
+    expect(await later('whoami', {})).toMatchObject({ status: 0, signedOut: true });
+    const lost = mcpTransportOver(async () => { throw Object.assign(new Error('bad gateway'), { code: 502 }); });
+    expect(await lost('whoami', {})).not.toHaveProperty('signedOut');
+  });
+
   it('retries the handshake on the next call rather than staying dead after one failure', async () => {
     let attempt = 0;
     const transport = mcpTransportOver(async () => {

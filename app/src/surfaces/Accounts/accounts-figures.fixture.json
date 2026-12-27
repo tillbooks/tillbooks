@@ -1,0 +1,2252 @@
+{
+ "today": "2026-12-22",
+ "fiscalYearStart": "07-01",
+ "accounts": [
+  {
+   "id": "acc_1",
+   "workspaceId": "ws_1",
+   "number": "1000",
+   "name": "Kassenbestand",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": true,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_2",
+   "workspaceId": "ws_1",
+   "number": "1020",
+   "name": "Bankkonto",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_3",
+   "workspaceId": "ws_1",
+   "number": "1060",
+   "name": "Kurzfristig gehaltene Wertpapiere",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": true,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_4",
+   "workspaceId": "ws_1",
+   "number": "1100",
+   "name": "Forderungen aus Lieferungen und Leistungen",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_5",
+   "workspaceId": "ws_1",
+   "number": "1109",
+   "name": "Wertberichtigung auf Forderungen",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_6",
+   "workspaceId": "ws_1",
+   "number": "1170",
+   "name": "Vorsteuer auf Material- und Dienstleistungsaufwand",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_7",
+   "workspaceId": "ws_1",
+   "number": "1171",
+   "name": "Vorsteuer auf Investitionen und übrigem Betriebsaufwand",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_8",
+   "workspaceId": "ws_1",
+   "number": "1176",
+   "name": "Guthaben Verrechnungssteuer",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_9",
+   "workspaceId": "ws_1",
+   "number": "1200",
+   "name": "Vorräte Handelswaren",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_10",
+   "workspaceId": "ws_1",
+   "number": "1300",
+   "name": "Aktive Rechnungsabgrenzung",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_11",
+   "workspaceId": "ws_1",
+   "number": "1500",
+   "name": "Maschinen und Produktionsanlagen",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_64",
+   "workspaceId": "ws_1",
+   "number": "1509",
+   "name": "Wertberichtigung Maschinen und Produktionsanlagen",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_12",
+   "workspaceId": "ws_1",
+   "number": "1510",
+   "name": "Betriebseinrichtungen und Mobiliar",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_65",
+   "workspaceId": "ws_1",
+   "number": "1519",
+   "name": "Wertberichtigung Betriebseinrichtungen und Mobiliar",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_13",
+   "workspaceId": "ws_1",
+   "number": "1520",
+   "name": "Informatik- und Kommunikationsanlagen",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_66",
+   "workspaceId": "ws_1",
+   "number": "1529",
+   "name": "Wertberichtigung Informatik- und Kommunikationsanlagen",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_14",
+   "workspaceId": "ws_1",
+   "number": "1530",
+   "name": "Fahrzeuge",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_67",
+   "workspaceId": "ws_1",
+   "number": "1539",
+   "name": "Wertberichtigung Fahrzeuge",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_68",
+   "workspaceId": "ws_1",
+   "number": "1540",
+   "name": "Werkzeuge und Geräte",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_69",
+   "workspaceId": "ws_1",
+   "number": "1549",
+   "name": "Wertberichtigung Werkzeuge und Geräte",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_70",
+   "workspaceId": "ws_1",
+   "number": "1600",
+   "name": "Geschäftsliegenschaften",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_71",
+   "workspaceId": "ws_1",
+   "number": "1609",
+   "name": "Wertberichtigung Geschäftsliegenschaften",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_72",
+   "workspaceId": "ws_1",
+   "number": "1700",
+   "name": "Immaterielle Werte",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_73",
+   "workspaceId": "ws_1",
+   "number": "1709",
+   "name": "Wertberichtigung immaterielle Werte",
+   "type": "asset",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_15",
+   "workspaceId": "ws_1",
+   "number": "2000",
+   "name": "Verbindlichkeiten aus Lieferungen und Leistungen",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_16",
+   "workspaceId": "ws_1",
+   "number": "2100",
+   "name": "Kurzfristige Bankschulden",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_17",
+   "workspaceId": "ws_1",
+   "number": "2200",
+   "name": "Geschuldete MWST auf Erlösen",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_18",
+   "workspaceId": "ws_1",
+   "number": "2201",
+   "name": "MWST-Abrechnung mit der ESTV",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_19",
+   "workspaceId": "ws_1",
+   "number": "2260",
+   "name": "Verbindlichkeiten gegenüber Personal",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_20",
+   "workspaceId": "ws_1",
+   "number": "2270",
+   "name": "Sozialversicherungen und Vorsorgeeinrichtungen",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_21",
+   "workspaceId": "ws_1",
+   "number": "2279",
+   "name": "Quellensteuer",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_22",
+   "workspaceId": "ws_1",
+   "number": "2300",
+   "name": "Passive Rechnungsabgrenzung",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_23",
+   "workspaceId": "ws_1",
+   "number": "2330",
+   "name": "Kurzfristige Rückstellungen",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_24",
+   "workspaceId": "ws_1",
+   "number": "2400",
+   "name": "Langfristige Bankschulden",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_25",
+   "workspaceId": "ws_1",
+   "number": "2450",
+   "name": "Langfristige Darlehen",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_26",
+   "workspaceId": "ws_1",
+   "number": "2600",
+   "name": "Rückstellungen",
+   "type": "liability",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_27",
+   "workspaceId": "ws_1",
+   "number": "2800",
+   "name": "Grund-, Gesellschafter- oder Stiftungskapital",
+   "type": "equity",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_28",
+   "workspaceId": "ws_1",
+   "number": "2850",
+   "name": "Privatkonto",
+   "type": "equity",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_29",
+   "workspaceId": "ws_1",
+   "number": "2970",
+   "name": "Gewinnvortrag oder Verlustvortrag",
+   "type": "equity",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_30",
+   "workspaceId": "ws_1",
+   "number": "2979",
+   "name": "Jahresgewinn oder Jahresverlust",
+   "type": "equity",
+   "vatCodeDefault": null,
+   "costCenterAllowed": false,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_31",
+   "workspaceId": "ws_1",
+   "number": "3000",
+   "name": "Erlöse aus eigener Produktion",
+   "type": "income",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_32",
+   "workspaceId": "ws_1",
+   "number": "3200",
+   "name": "Erlöse aus Handelswaren",
+   "type": "income",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_33",
+   "workspaceId": "ws_1",
+   "number": "3400",
+   "name": "Erlöse aus Dienstleistungen",
+   "type": "income",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_34",
+   "workspaceId": "ws_1",
+   "number": "3600",
+   "name": "Übrige betriebliche Erlöse",
+   "type": "income",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_35",
+   "workspaceId": "ws_1",
+   "number": "3800",
+   "name": "Rabatte, Skonti und Gutschriften",
+   "type": "income",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_36",
+   "workspaceId": "ws_1",
+   "number": "3805",
+   "name": "Verluste aus Forderungen und Veränderung der Wertberichtigung",
+   "type": "income",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_37",
+   "workspaceId": "ws_1",
+   "number": "3806",
+   "name": "Kursdifferenzen auf Forderungen",
+   "type": "income",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_38",
+   "workspaceId": "ws_1",
+   "number": "3809",
+   "name": "Ertragsminderung MWST Saldosteuersatz",
+   "type": "income",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_39",
+   "workspaceId": "ws_1",
+   "number": "4000",
+   "name": "Materialaufwand Fertigung",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_40",
+   "workspaceId": "ws_1",
+   "number": "4200",
+   "name": "Einkauf Handelswaren",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_41",
+   "workspaceId": "ws_1",
+   "number": "4400",
+   "name": "Bezogene Fremdleistungen",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_42",
+   "workspaceId": "ws_1",
+   "number": "4900",
+   "name": "Erhaltene Rabatte und Skonti",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_43",
+   "workspaceId": "ws_1",
+   "number": "4906",
+   "name": "Kursdifferenzen auf Verbindlichkeiten",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_44",
+   "workspaceId": "ws_1",
+   "number": "5000",
+   "name": "Löhne und Gehälter",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_45",
+   "workspaceId": "ws_1",
+   "number": "5700",
+   "name": "Sozialversicherungsbeiträge Arbeitgeber",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_46",
+   "workspaceId": "ws_1",
+   "number": "5710",
+   "name": "FAK-Beiträge",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_47",
+   "workspaceId": "ws_1",
+   "number": "5720",
+   "name": "Vorsorgeeinrichtungen",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_48",
+   "workspaceId": "ws_1",
+   "number": "5730",
+   "name": "Unfallversicherung",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_49",
+   "workspaceId": "ws_1",
+   "number": "5740",
+   "name": "Krankentaggeldversicherung",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_50",
+   "workspaceId": "ws_1",
+   "number": "5800",
+   "name": "Übrige Personalkosten",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_51",
+   "workspaceId": "ws_1",
+   "number": "6000",
+   "name": "Miete und Nebenkosten Geschäftsräume",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_52",
+   "workspaceId": "ws_1",
+   "number": "6100",
+   "name": "Unterhalt und Reparaturen an Anlagen",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_53",
+   "workspaceId": "ws_1",
+   "number": "6200",
+   "name": "Fahrzeug- und Transportkosten",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_54",
+   "workspaceId": "ws_1",
+   "number": "6300",
+   "name": "Versicherungen, Gebühren und Bewilligungen",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_55",
+   "workspaceId": "ws_1",
+   "number": "6400",
+   "name": "Energie und Entsorgung",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_56",
+   "workspaceId": "ws_1",
+   "number": "6500",
+   "name": "Verwaltungs- und Bürokosten",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_57",
+   "workspaceId": "ws_1",
+   "number": "6570",
+   "name": "Informatik, Software und Lizenzen",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_58",
+   "workspaceId": "ws_1",
+   "number": "6600",
+   "name": "Werbung und Marketing",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_59",
+   "workspaceId": "ws_1",
+   "number": "6700",
+   "name": "Übriger betrieblicher Aufwand",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_60",
+   "workspaceId": "ws_1",
+   "number": "6800",
+   "name": "Abschreibungen und Wertberichtigungen auf Positionen des Anlagevermögens",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_61",
+   "workspaceId": "ws_1",
+   "number": "6900",
+   "name": "Finanzaufwand",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": true,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_62",
+   "workspaceId": "ws_1",
+   "number": "6949",
+   "name": "Währungsverluste",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_74",
+   "workspaceId": "ws_1",
+   "number": "8514",
+   "name": "Gewinn aus Veräusserung von Anlagevermögen",
+   "type": "income",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  },
+  {
+   "id": "acc_63",
+   "workspaceId": "ws_1",
+   "number": "8900",
+   "name": "Direkte Steuern",
+   "type": "expense",
+   "vatCodeDefault": null,
+   "costCenterAllowed": true,
+   "archived": false,
+   "statementIsVoucher": false,
+   "relatedParty": null,
+   "inUse": true
+  }
+ ],
+ "trial": {
+  "period": {
+   "start": "2026-07-01",
+   "end": "2026-12-22"
+  },
+  "baseCurrency": "CHF",
+  "groupBy": "kmu",
+  "rows": [
+   {
+    "account": {
+     "id": "acc_1",
+     "number": "1000",
+     "name": "Kassenbestand",
+     "type": "asset"
+    },
+    "kmuClass": "1",
+    "openingMinor": 500000,
+    "debitMinor": 0,
+    "creditMinor": 0,
+    "closingMinor": 500000
+   },
+   {
+    "account": {
+     "id": "acc_2",
+     "number": "1020",
+     "name": "Bankkonto",
+     "type": "asset"
+    },
+    "kmuClass": "1",
+    "openingMinor": 1795500,
+    "debitMinor": 167440,
+    "creditMinor": 94022,
+    "closingMinor": 1868918
+   },
+   {
+    "account": {
+     "id": "acc_4",
+     "number": "1100",
+     "name": "Forderungen aus Lieferungen und Leistungen",
+     "type": "asset"
+    },
+    "kmuClass": "1",
+    "openingMinor": 1051000,
+    "debitMinor": 1,
+    "creditMinor": 0,
+    "closingMinor": 1051001
+   },
+   {
+    "account": {
+     "id": "acc_11",
+     "number": "1500",
+     "name": "Maschinen und Produktionsanlagen",
+     "type": "asset"
+    },
+    "kmuClass": "1",
+    "openingMinor": 1000000,
+    "debitMinor": 0,
+    "creditMinor": 0,
+    "closingMinor": 1000000
+   },
+   {
+    "account": {
+     "id": "acc_15",
+     "number": "2000",
+     "name": "Verbindlichkeiten aus Lieferungen und Leistungen",
+     "type": "liability"
+    },
+    "kmuClass": "2",
+    "openingMinor": -685000,
+    "debitMinor": 0,
+    "creditMinor": 31456,
+    "closingMinor": -716456
+   },
+   {
+    "account": {
+     "id": "acc_17",
+     "number": "2200",
+     "name": "Geschuldete MWST auf Erlösen",
+     "type": "liability"
+    },
+    "kmuClass": "2",
+    "openingMinor": -121500,
+    "debitMinor": 0,
+    "creditMinor": 0,
+    "closingMinor": -121500
+   },
+   {
+    "account": {
+     "id": "acc_24",
+     "number": "2400",
+     "name": "Langfristige Bankschulden",
+     "type": "liability"
+    },
+    "kmuClass": "2",
+    "openingMinor": -1000000,
+    "debitMinor": 0,
+    "creditMinor": 0,
+    "closingMinor": -1000000
+   },
+   {
+    "account": {
+     "id": "acc_27",
+     "number": "2800",
+     "name": "Grund-, Gesellschafter- oder Stiftungskapital",
+     "type": "equity"
+    },
+    "kmuClass": "2",
+    "openingMinor": -2000000,
+    "debitMinor": 0,
+    "creditMinor": 0,
+    "closingMinor": -2000000
+   },
+   {
+    "account": {
+     "id": "acc_32",
+     "number": "3200",
+     "name": "Erlöse aus Handelswaren",
+     "type": "income"
+    },
+    "kmuClass": "3",
+    "openingMinor": 0,
+    "debitMinor": 0,
+    "creditMinor": 1,
+    "closingMinor": -1
+   },
+   {
+    "account": {
+     "id": "acc_33",
+     "number": "3400",
+     "name": "Erlöse aus Dienstleistungen",
+     "type": "income"
+    },
+    "kmuClass": "3",
+    "openingMinor": 0,
+    "debitMinor": 0,
+    "creditMinor": 167440,
+    "closingMinor": -167440
+   },
+   {
+    "account": {
+     "id": "acc_40",
+     "number": "4200",
+     "name": "Einkauf Handelswaren",
+     "type": "expense"
+    },
+    "kmuClass": "4",
+    "openingMinor": 0,
+    "debitMinor": 31456,
+    "creditMinor": 0,
+    "closingMinor": 31456
+   },
+   {
+    "account": {
+     "id": "acc_56",
+     "number": "6500",
+     "name": "Verwaltungs- und Bürokosten",
+     "type": "expense"
+    },
+    "kmuClass": "6",
+    "openingMinor": 0,
+    "debitMinor": 94022,
+    "creditMinor": 0,
+    "closingMinor": 94022
+   }
+  ],
+  "priorYears": {
+   "key": "ergebnisvortrag",
+   "labels": {
+    "de": "Gewinnvortrag oder Verlustvortrag",
+    "fr": "Bénéfice reporté ou perte reportée",
+    "it": "Utile o perdita riportati",
+    "en": "Profit or loss carried forward"
+   },
+   "cite": "OR Art. 959a Abs. 2 Ziff. 3 lit. f",
+   "kmuClass": "2",
+   "openingMinor": -540000,
+   "debitMinor": 0,
+   "creditMinor": 0,
+   "closingMinor": -540000
+  },
+  "groups": [
+   {
+    "key": "1",
+    "labels": {
+     "de": "Aktiven",
+     "fr": "Actifs",
+     "it": "Attivi",
+     "en": "Assets"
+    },
+    "accounts": [
+     "1000",
+     "1020",
+     "1100",
+     "1500"
+    ],
+    "openingMinor": 4346500,
+    "debitMinor": 167441,
+    "creditMinor": 94022,
+    "closingMinor": 4419919
+   },
+   {
+    "key": "2",
+    "labels": {
+     "de": "Passiven",
+     "fr": "Passifs",
+     "it": "Passivi",
+     "en": "Liabilities and equity"
+    },
+    "accounts": [
+     "2000",
+     "2200",
+     "2400",
+     "2800"
+    ],
+    "openingMinor": -4346500,
+    "debitMinor": 0,
+    "creditMinor": 31456,
+    "closingMinor": -4377956
+   },
+   {
+    "key": "3",
+    "labels": {
+     "de": "Betrieblicher Ertrag",
+     "fr": "Produits d'exploitation",
+     "it": "Ricavi d'esercizio",
+     "en": "Operating income"
+    },
+    "accounts": [
+     "3200",
+     "3400"
+    ],
+    "openingMinor": 0,
+    "debitMinor": 0,
+    "creditMinor": 167441,
+    "closingMinor": -167441
+   },
+   {
+    "key": "4",
+    "labels": {
+     "de": "Materialaufwand",
+     "fr": "Charges de matériel",
+     "it": "Costi per il materiale",
+     "en": "Material expenses"
+    },
+    "accounts": [
+     "4200"
+    ],
+    "openingMinor": 0,
+    "debitMinor": 31456,
+    "creditMinor": 0,
+    "closingMinor": 31456
+   },
+   {
+    "key": "6",
+    "labels": {
+     "de": "Übriger betrieblicher Aufwand",
+     "fr": "Autres charges d'exploitation",
+     "it": "Altri costi d'esercizio",
+     "en": "Other operating expenses"
+    },
+    "accounts": [
+     "6500"
+    ],
+    "openingMinor": 0,
+    "debitMinor": 94022,
+    "creditMinor": 0,
+    "closingMinor": 94022
+   }
+  ],
+  "totals": {
+   "openingMinor": 0,
+   "debitMinor": 292919,
+   "creditMinor": 292919,
+   "closingMinor": 0
+  },
+  "noActivity": false,
+  "reconciles": true,
+  "reconciliation": {
+   "debitEqualsCredit": true,
+   "closingTiesToLedger": true,
+   "everyAccountRenderedOnce": true
+  },
+  "ok": true
+ },
+ "ledgers": {
+  "acc_1": {
+   "account": {
+    "id": "acc_1",
+    "number": "1000",
+    "name": "Kassenbestand",
+    "type": "asset"
+   },
+   "naturalSide": "debit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "1",
+   "openingMinor": 500000,
+   "lines": [],
+   "closingMinor": 500000,
+   "noActivity": true,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  },
+  "acc_2": {
+   "account": {
+    "id": "acc_2",
+    "number": "1020",
+    "name": "Bankkonto",
+    "type": "asset"
+   },
+   "naturalSide": "debit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "1",
+   "openingMinor": 1795500,
+   "lines": [
+    {
+     "date": "2026-07-03",
+     "entryId": "entry_11",
+     "number": "10",
+     "ref": "B-100",
+     "description": "Beratung 0",
+     "source": "manual",
+     "debitMinor": 12345,
+     "creditMinor": 0,
+     "runningMinor": 1807845
+    },
+    {
+     "date": "2026-07-04",
+     "entryId": "entry_12",
+     "number": "11",
+     "ref": "B-101",
+     "description": "Beratung 1",
+     "source": "manual",
+     "debitMinor": 14062,
+     "creditMinor": 0,
+     "runningMinor": 1821907
+    },
+    {
+     "date": "2026-07-05",
+     "entryId": "entry_13",
+     "number": "12",
+     "ref": "B-102",
+     "description": "Büromaterial 2",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 15779,
+     "runningMinor": 1806128
+    },
+    {
+     "date": "2026-08-06",
+     "entryId": "entry_14",
+     "number": "13",
+     "ref": "B-103",
+     "description": "Beratung 3",
+     "source": "manual",
+     "debitMinor": 17496,
+     "creditMinor": 0,
+     "runningMinor": 1823624
+    },
+    {
+     "date": "2026-08-07",
+     "entryId": "entry_15",
+     "number": "14",
+     "ref": "B-104",
+     "description": "Beratung 4",
+     "source": "manual",
+     "debitMinor": 19213,
+     "creditMinor": 0,
+     "runningMinor": 1842837
+    },
+    {
+     "date": "2026-08-08",
+     "entryId": "entry_16",
+     "number": "15",
+     "ref": "B-105",
+     "description": "Büromaterial 5",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 20930,
+     "runningMinor": 1821907
+    },
+    {
+     "date": "2026-09-09",
+     "entryId": "entry_17",
+     "number": "16",
+     "ref": "B-106",
+     "description": "Beratung 6",
+     "source": "manual",
+     "debitMinor": 22647,
+     "creditMinor": 0,
+     "runningMinor": 1844554
+    },
+    {
+     "date": "2026-09-10",
+     "entryId": "entry_18",
+     "number": "17",
+     "ref": "B-107",
+     "description": "Beratung 7",
+     "source": "manual",
+     "debitMinor": 24364,
+     "creditMinor": 0,
+     "runningMinor": 1868918
+    },
+    {
+     "date": "2026-09-11",
+     "entryId": "entry_19",
+     "number": "18",
+     "ref": "B-108",
+     "description": "Büromaterial 8",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 26081,
+     "runningMinor": 1842837
+    },
+    {
+     "date": "2026-10-12",
+     "entryId": "entry_20",
+     "number": "19",
+     "ref": "B-109",
+     "description": "Beratung 9",
+     "source": "manual",
+     "debitMinor": 27798,
+     "creditMinor": 0,
+     "runningMinor": 1870635
+    },
+    {
+     "date": "2026-10-13",
+     "entryId": "entry_21",
+     "number": "20",
+     "ref": "B-110",
+     "description": "Beratung 10",
+     "source": "manual",
+     "debitMinor": 29515,
+     "creditMinor": 0,
+     "runningMinor": 1900150
+    },
+    {
+     "date": "2026-10-14",
+     "entryId": "entry_22",
+     "number": "21",
+     "ref": "B-111",
+     "description": "Büromaterial 11",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 31232,
+     "runningMinor": 1868918
+    }
+   ],
+   "closingMinor": 1868918,
+   "noActivity": false,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  },
+  "acc_4": {
+   "account": {
+    "id": "acc_4",
+    "number": "1100",
+    "name": "Forderungen aus Lieferungen und Leistungen",
+    "type": "asset"
+   },
+   "naturalSide": "debit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "1",
+   "openingMinor": 1051000,
+   "lines": [
+    {
+     "date": "2026-12-22",
+     "entryId": "entry_24",
+     "number": "23",
+     "ref": null,
+     "description": "Verkauf heute",
+     "source": "manual",
+     "debitMinor": 1,
+     "creditMinor": 0,
+     "runningMinor": 1051001
+    }
+   ],
+   "closingMinor": 1051001,
+   "noActivity": false,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  },
+  "acc_11": {
+   "account": {
+    "id": "acc_11",
+    "number": "1500",
+    "name": "Maschinen und Produktionsanlagen",
+    "type": "asset"
+   },
+   "naturalSide": "debit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "1",
+   "openingMinor": 1000000,
+   "lines": [],
+   "closingMinor": 1000000,
+   "noActivity": true,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  },
+  "acc_15": {
+   "account": {
+    "id": "acc_15",
+    "number": "2000",
+    "name": "Verbindlichkeiten aus Lieferungen und Leistungen",
+    "type": "liability"
+   },
+   "naturalSide": "credit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "2",
+   "openingMinor": -685000,
+   "lines": [
+    {
+     "date": "2026-11-30",
+     "entryId": "entry_23",
+     "number": "22",
+     "ref": null,
+     "description": "Lieferant in EUR",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 31456,
+     "runningMinor": -716456
+    }
+   ],
+   "closingMinor": -716456,
+   "noActivity": false,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  },
+  "acc_17": {
+   "account": {
+    "id": "acc_17",
+    "number": "2200",
+    "name": "Geschuldete MWST auf Erlösen",
+    "type": "liability"
+   },
+   "naturalSide": "credit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "2",
+   "openingMinor": -121500,
+   "lines": [],
+   "closingMinor": -121500,
+   "noActivity": true,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  },
+  "acc_24": {
+   "account": {
+    "id": "acc_24",
+    "number": "2400",
+    "name": "Langfristige Bankschulden",
+    "type": "liability"
+   },
+   "naturalSide": "credit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "2",
+   "openingMinor": -1000000,
+   "lines": [],
+   "closingMinor": -1000000,
+   "noActivity": true,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  },
+  "acc_27": {
+   "account": {
+    "id": "acc_27",
+    "number": "2800",
+    "name": "Grund-, Gesellschafter- oder Stiftungskapital",
+    "type": "equity"
+   },
+   "naturalSide": "credit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "2",
+   "openingMinor": -2000000,
+   "lines": [],
+   "closingMinor": -2000000,
+   "noActivity": true,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  },
+  "acc_32": {
+   "account": {
+    "id": "acc_32",
+    "number": "3200",
+    "name": "Erlöse aus Handelswaren",
+    "type": "income"
+   },
+   "naturalSide": "credit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "3",
+   "openingMinor": 0,
+   "lines": [
+    {
+     "date": "2026-12-22",
+     "entryId": "entry_24",
+     "number": "23",
+     "ref": null,
+     "description": "Verkauf heute",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 1,
+     "runningMinor": -1
+    }
+   ],
+   "closingMinor": -1,
+   "noActivity": false,
+   "priorYearsMinor": -500000,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  },
+  "acc_33": {
+   "account": {
+    "id": "acc_33",
+    "number": "3400",
+    "name": "Erlöse aus Dienstleistungen",
+    "type": "income"
+   },
+   "naturalSide": "credit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "3",
+   "openingMinor": 0,
+   "lines": [
+    {
+     "date": "2026-07-03",
+     "entryId": "entry_11",
+     "number": "10",
+     "ref": "B-100",
+     "description": "Beratung 0",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 12345,
+     "runningMinor": -12345
+    },
+    {
+     "date": "2026-07-04",
+     "entryId": "entry_12",
+     "number": "11",
+     "ref": "B-101",
+     "description": "Beratung 1",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 14062,
+     "runningMinor": -26407
+    },
+    {
+     "date": "2026-08-06",
+     "entryId": "entry_14",
+     "number": "13",
+     "ref": "B-103",
+     "description": "Beratung 3",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 17496,
+     "runningMinor": -43903
+    },
+    {
+     "date": "2026-08-07",
+     "entryId": "entry_15",
+     "number": "14",
+     "ref": "B-104",
+     "description": "Beratung 4",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 19213,
+     "runningMinor": -63116
+    },
+    {
+     "date": "2026-09-09",
+     "entryId": "entry_17",
+     "number": "16",
+     "ref": "B-106",
+     "description": "Beratung 6",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 22647,
+     "runningMinor": -85763
+    },
+    {
+     "date": "2026-09-10",
+     "entryId": "entry_18",
+     "number": "17",
+     "ref": "B-107",
+     "description": "Beratung 7",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 24364,
+     "runningMinor": -110127
+    },
+    {
+     "date": "2026-10-12",
+     "entryId": "entry_20",
+     "number": "19",
+     "ref": "B-109",
+     "description": "Beratung 9",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 27798,
+     "runningMinor": -137925
+    },
+    {
+     "date": "2026-10-13",
+     "entryId": "entry_21",
+     "number": "20",
+     "ref": "B-110",
+     "description": "Beratung 10",
+     "source": "manual",
+     "debitMinor": 0,
+     "creditMinor": 29515,
+     "runningMinor": -167440
+    }
+   ],
+   "closingMinor": -167440,
+   "noActivity": false,
+   "priorYearsMinor": -1000000,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  },
+  "acc_40": {
+   "account": {
+    "id": "acc_40",
+    "number": "4200",
+    "name": "Einkauf Handelswaren",
+    "type": "expense"
+   },
+   "naturalSide": "debit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "4",
+   "openingMinor": 0,
+   "lines": [
+    {
+     "date": "2026-11-30",
+     "entryId": "entry_23",
+     "number": "22",
+     "ref": null,
+     "description": "Lieferant in EUR",
+     "source": "manual",
+     "debitMinor": 31456,
+     "creditMinor": 0,
+     "runningMinor": 31456
+    }
+   ],
+   "closingMinor": 31456,
+   "noActivity": false,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  },
+  "acc_56": {
+   "account": {
+    "id": "acc_56",
+    "number": "6500",
+    "name": "Verwaltungs- und Bürokosten",
+    "type": "expense"
+   },
+   "naturalSide": "debit",
+   "period": {
+    "start": "2026-07-01",
+    "end": "2026-12-22"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "kmuClass": "6",
+   "openingMinor": 0,
+   "lines": [
+    {
+     "date": "2026-07-05",
+     "entryId": "entry_13",
+     "number": "12",
+     "ref": "B-102",
+     "description": "Büromaterial 2",
+     "source": "manual",
+     "debitMinor": 15779,
+     "creditMinor": 0,
+     "runningMinor": 15779
+    },
+    {
+     "date": "2026-08-08",
+     "entryId": "entry_16",
+     "number": "15",
+     "ref": "B-105",
+     "description": "Büromaterial 5",
+     "source": "manual",
+     "debitMinor": 20930,
+     "creditMinor": 0,
+     "runningMinor": 36709
+    },
+    {
+     "date": "2026-09-11",
+     "entryId": "entry_19",
+     "number": "18",
+     "ref": "B-108",
+     "description": "Büromaterial 8",
+     "source": "manual",
+     "debitMinor": 26081,
+     "creditMinor": 0,
+     "runningMinor": 62790
+    },
+    {
+     "date": "2026-10-14",
+     "entryId": "entry_22",
+     "number": "21",
+     "ref": "B-111",
+     "description": "Büromaterial 11",
+     "source": "manual",
+     "debitMinor": 31232,
+     "creditMinor": 0,
+     "runningMinor": 94022
+    }
+   ],
+   "closingMinor": 94022,
+   "noActivity": false,
+   "priorYearsMinor": 120000,
+   "reconciles": true,
+   "reconciliation": {
+    "closingTiesToLedger": true
+   },
+   "ok": true
+  }
+ },
+ "journal": [
+  {
+   "accountId": "acc_1",
+   "entryId": "entry_1",
+   "date": "2025-12-31",
+   "debitMinor": 500000,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_1",
+   "date": "2025-12-31",
+   "debitMinor": 2000000,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_11",
+   "entryId": "entry_1",
+   "date": "2025-12-31",
+   "debitMinor": 1200000,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_15",
+   "entryId": "entry_1",
+   "date": "2025-12-31",
+   "debitMinor": 0,
+   "creditMinor": 700000
+  },
+  {
+   "accountId": "acc_24",
+   "entryId": "entry_1",
+   "date": "2025-12-31",
+   "debitMinor": 0,
+   "creditMinor": 1000000
+  },
+  {
+   "accountId": "acc_27",
+   "entryId": "entry_1",
+   "date": "2025-12-31",
+   "debitMinor": 0,
+   "creditMinor": 2000000
+  },
+  {
+   "accountId": "acc_4",
+   "entryId": "entry_2",
+   "date": "2026-01-15",
+   "debitMinor": 1081000,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_33",
+   "entryId": "entry_2",
+   "date": "2026-01-15",
+   "debitMinor": 0,
+   "creditMinor": 1000000
+  },
+  {
+   "accountId": "acc_17",
+   "entryId": "entry_2",
+   "date": "2026-01-15",
+   "debitMinor": 0,
+   "creditMinor": 81000
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_3",
+   "date": "2026-02-03",
+   "debitMinor": 540500,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_32",
+   "entryId": "entry_3",
+   "date": "2026-02-03",
+   "debitMinor": 0,
+   "creditMinor": 500000
+  },
+  {
+   "accountId": "acc_17",
+   "entryId": "entry_3",
+   "date": "2026-02-03",
+   "debitMinor": 0,
+   "creditMinor": 40500
+  },
+  {
+   "accountId": "acc_35",
+   "entryId": "entry_4",
+   "date": "2026-02-10",
+   "debitMinor": 30000,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_4",
+   "entryId": "entry_4",
+   "date": "2026-02-10",
+   "debitMinor": 0,
+   "creditMinor": 30000
+  },
+  {
+   "accountId": "acc_44",
+   "entryId": "entry_5",
+   "date": "2026-02-25",
+   "debitMinor": 600000,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_5",
+   "date": "2026-02-25",
+   "debitMinor": 0,
+   "creditMinor": 600000
+  },
+  {
+   "accountId": "acc_56",
+   "entryId": "entry_6",
+   "date": "2026-03-05",
+   "debitMinor": 120000,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_6",
+   "date": "2026-03-05",
+   "debitMinor": 0,
+   "creditMinor": 120000
+  },
+  {
+   "accountId": "acc_15",
+   "entryId": "entry_8",
+   "date": "2026-03-10",
+   "debitMinor": 15000,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_42",
+   "entryId": "entry_8",
+   "date": "2026-03-10",
+   "debitMinor": 0,
+   "creditMinor": 15000
+  },
+  {
+   "accountId": "acc_61",
+   "entryId": "entry_9",
+   "date": "2026-03-20",
+   "debitMinor": 25000,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_9",
+   "date": "2026-03-20",
+   "debitMinor": 0,
+   "creditMinor": 25000
+  },
+  {
+   "accountId": "acc_60",
+   "entryId": "entry_7",
+   "date": "2026-03-31",
+   "debitMinor": 200000,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_11",
+   "entryId": "entry_7",
+   "date": "2026-03-31",
+   "debitMinor": 0,
+   "creditMinor": 200000
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_11",
+   "date": "2026-07-03",
+   "debitMinor": 12345,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_33",
+   "entryId": "entry_11",
+   "date": "2026-07-03",
+   "debitMinor": 0,
+   "creditMinor": 12345
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_12",
+   "date": "2026-07-04",
+   "debitMinor": 14062,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_33",
+   "entryId": "entry_12",
+   "date": "2026-07-04",
+   "debitMinor": 0,
+   "creditMinor": 14062
+  },
+  {
+   "accountId": "acc_56",
+   "entryId": "entry_13",
+   "date": "2026-07-05",
+   "debitMinor": 15779,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_13",
+   "date": "2026-07-05",
+   "debitMinor": 0,
+   "creditMinor": 15779
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_14",
+   "date": "2026-08-06",
+   "debitMinor": 17496,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_33",
+   "entryId": "entry_14",
+   "date": "2026-08-06",
+   "debitMinor": 0,
+   "creditMinor": 17496
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_15",
+   "date": "2026-08-07",
+   "debitMinor": 19213,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_33",
+   "entryId": "entry_15",
+   "date": "2026-08-07",
+   "debitMinor": 0,
+   "creditMinor": 19213
+  },
+  {
+   "accountId": "acc_56",
+   "entryId": "entry_16",
+   "date": "2026-08-08",
+   "debitMinor": 20930,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_16",
+   "date": "2026-08-08",
+   "debitMinor": 0,
+   "creditMinor": 20930
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_17",
+   "date": "2026-09-09",
+   "debitMinor": 22647,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_33",
+   "entryId": "entry_17",
+   "date": "2026-09-09",
+   "debitMinor": 0,
+   "creditMinor": 22647
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_18",
+   "date": "2026-09-10",
+   "debitMinor": 24364,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_33",
+   "entryId": "entry_18",
+   "date": "2026-09-10",
+   "debitMinor": 0,
+   "creditMinor": 24364
+  },
+  {
+   "accountId": "acc_56",
+   "entryId": "entry_19",
+   "date": "2026-09-11",
+   "debitMinor": 26081,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_19",
+   "date": "2026-09-11",
+   "debitMinor": 0,
+   "creditMinor": 26081
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_20",
+   "date": "2026-10-12",
+   "debitMinor": 27798,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_33",
+   "entryId": "entry_20",
+   "date": "2026-10-12",
+   "debitMinor": 0,
+   "creditMinor": 27798
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_21",
+   "date": "2026-10-13",
+   "debitMinor": 29515,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_33",
+   "entryId": "entry_21",
+   "date": "2026-10-13",
+   "debitMinor": 0,
+   "creditMinor": 29515
+  },
+  {
+   "accountId": "acc_56",
+   "entryId": "entry_22",
+   "date": "2026-10-14",
+   "debitMinor": 31232,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_22",
+   "date": "2026-10-14",
+   "debitMinor": 0,
+   "creditMinor": 31232
+  },
+  {
+   "accountId": "acc_40",
+   "entryId": "entry_23",
+   "date": "2026-11-30",
+   "debitMinor": 31456,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_15",
+   "entryId": "entry_23",
+   "date": "2026-11-30",
+   "debitMinor": 0,
+   "creditMinor": 31456
+  },
+  {
+   "accountId": "acc_4",
+   "entryId": "entry_24",
+   "date": "2026-12-22",
+   "debitMinor": 1,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_32",
+   "entryId": "entry_24",
+   "date": "2026-12-22",
+   "debitMinor": 0,
+   "creditMinor": 1
+  },
+  {
+   "accountId": "acc_51",
+   "entryId": "entry_25",
+   "date": "2026-12-31",
+   "debitMinor": 777700,
+   "creditMinor": 0
+  },
+  {
+   "accountId": "acc_2",
+   "entryId": "entry_25",
+   "date": "2026-12-31",
+   "debitMinor": 0,
+   "creditMinor": 777700
+  }
+ ]
+}

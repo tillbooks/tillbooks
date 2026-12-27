@@ -13,6 +13,7 @@ import {
   reactivateTaxCode,
   setAccountTaxDefault,
 } from '../../dist/core/vat/index.js';
+import { createAccount, updateAccount } from '../../dist/core/accounts/index.js';
 import { setup } from './support.mjs';
 
 test('seedTaxCodes is idempotent: a second seed adds nothing, no duplicates', () => {
@@ -27,12 +28,12 @@ test('seedTaxCodes is idempotent: a second seed adds nothing, no duplicates', ()
 
 test('configureVat writes method/timing/registration and reflects it in getVatConfig', () => {
   const { ctx } = setup({ registered: false });
-  const res = configureVat(ctx, { method: 'effektiv', timing: 'soll', registered: true, vatNumber: 'CHE-123.456.789 MWST', idempotencyKey: 'c1' });
+  const res = configureVat(ctx, { method: 'effektiv', timing: 'soll', registered: true, vatNumber: 'CHE-123.456.788 MWST', idempotencyKey: 'c1' });
   assert.equal(res.ok, true);
   assert.equal(res.config.method, 'effektiv');
   assert.equal(res.config.timing, 'soll');
   assert.equal(res.config.registered, true);
-  assert.equal(res.config.vatNumber, 'CHE-123.456.789 MWST');
+  assert.equal(res.config.vatNumber, 'CHE-123.456.788 MWST');
   // Enabling MWST with no codes seeds the default set.
   assert.equal(getVatConfig(ctx).ok, true);
   assert.equal(listTaxCodes(ctx).taxCodes.length, 14);
@@ -88,12 +89,12 @@ test('configureVat is idempotent on its key', () => {
 
 test('upsertTaxCode adds a new code and edits an existing one', () => {
   const { ctx } = setup({ registered: true });
-  const add = upsertTaxCode(ctx, { code: 'UST77', kind: 'output', rateBp: 770, formLine: '301', label: 'Legacy 7.7%', idempotencyKey: 'u1' });
+  const add = upsertTaxCode(ctx, { code: 'UST77', kind: 'output', rateBp: 770, formLine: '303', label: 'Legacy 7.7%', idempotencyKey: 'u1' });
   assert.equal(add.ok, true);
   const codes = listTaxCodes(ctx, { includeArchived: true }).taxCodes;
   assert.ok(codes.find((c) => c.code === 'UST77' && c.rateBp === 770));
 
-  const edit = upsertTaxCode(ctx, { code: 'UST77', kind: 'output', rateBp: 770, formLine: '302', label: 'Legacy 7.7% (edited)', idempotencyKey: 'u2' });
+  const edit = upsertTaxCode(ctx, { code: 'UST77', kind: 'output', rateBp: 770, formLine: '302', label: 'Legacy 7.7% (edited)', idempotencyKey: 'u2', ifExists: 'replace' });
   assert.equal(edit.ok, true);
   assert.equal(listTaxCodes(ctx, { includeArchived: true }).taxCodes.find((c) => c.code === 'UST77').formLine, '302');
 });
@@ -174,4 +175,70 @@ test('A05 tripwire: the vat surface exposes no delete verb (codes archive, never
   for (const name of Object.keys(vat).filter((k) => typeof vat[k] === 'function')) {
     assert.ok(!/delete|remove|drop/i.test(name), `vat surface must expose no delete verb, found: ${name}`);
   }
+});
+
+test('erf-V8: an archived code is no new proposal of an account, and archiving names the accounts that still propose it', () => {
+  const { ctx } = setup({ registered: true });
+  const id = (number) => ctx.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ctx.workspaceId, number).id;
+  const proposal = (number) => ctx.store.db.prepare('SELECT vat_code_default AS c FROM account WHERE workspace_id = ? AND number = ?').get(ctx.workspaceId, number).c;
+  assert.equal(setAccountTaxDefault(ctx, { accountId: id('3400'), taxCode: 'UST26' }).ok, true);
+  const gone = deactivateTaxCode(ctx, { code: 'UST26' });
+  assert.equal(gone.ok, true);
+  assert.ok(gone.stillProposedBy.some((a) => a.number === '3400' && a.accountId === id('3400')), JSON.stringify(gone));
+  assert.equal(proposal('3400'), 'UST26', 'never taken away in silence: a booking without the tax would be worse');
+  const before = proposal('3200');
+  for (const r of [
+    setAccountTaxDefault(ctx, { accountId: id('3200'), taxCode: 'UST26' }),
+    updateAccount(ctx, { accountId: id('3200'), vatCodeDefault: 'UST26' }),
+    createAccount(ctx, { number: '3499', name: 'Probe', type: 'income', vatCodeDefault: 'UST26' }),
+  ]) {
+    assert.deepEqual([r.ok, r.error, r.taxCode], [false, 'archived_tax_code', 'UST26']);
+  }
+  assert.equal(proposal('3200'), before);
+  assert.equal(updateAccount(ctx, { accountId: id('3400'), name: 'Dienstleistungen', vatCodeDefault: 'UST26' }).ok, true, 'a form that sends back what stands can still rename');
+  assert.equal(reactivateTaxCode(ctx, { code: 'UST26' }).ok, true);
+  assert.equal(setAccountTaxDefault(ctx, { accountId: id('3200'), taxCode: 'UST26' }).ok, true);
+});
+
+test('erf-V8: a second company keeps its own codes: its archived code refuses nothing here, its accounts are not named', () => {
+  const mine = setup({ registered: true });
+  const theirs = setup({ registered: true });
+  const db = mine.ctx.store.db;
+  // The other book's rows, in this store: UST26 archived there, and an account that proposes it.
+  const other = 'ws-other';
+  db.exec('PRAGMA foreign_keys = OFF');
+  const put = (table, row) => {
+    const cols = Object.keys(row);
+    db.prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => row[c]));
+  };
+  const from = theirs.ctx.store.db;
+  const code = from.prepare("SELECT * FROM tax_code WHERE workspace_id = ? AND code = 'UST26'").get(theirs.ctx.workspaceId);
+  const account = from.prepare("SELECT * FROM account WHERE workspace_id = ? AND number = '3400'").get(theirs.ctx.workspaceId);
+  // First in the table, so a read that forgot the company would meet it before our own.
+  put('tax_code', { rowid: -1, ...code, id: 'a-code', workspace_id: other, code: 'UST26', active: 0 });
+  put('account', { ...account, id: 'x-account', workspace_id: other, number: '9977', vat_code_default: 'UST26' });
+  const id = db.prepare("SELECT id FROM account WHERE workspace_id = ? AND number = '3200'").get(mine.ctx.workspaceId).id;
+  assert.equal(setAccountTaxDefault(mine.ctx, { accountId: id, taxCode: 'UST26' }).ok, true);
+  const gone = deactivateTaxCode(mine.ctx, { code: 'UST26' });
+  assert.equal(gone.stillProposedBy.some((a) => a.number === '9977'), false);
+  assert.ok(gone.stillProposedBy.some((a) => a.number === '3200'));
+});
+
+test('erf-V10: the start day is a real day, a change without it keeps it, null clears it', () => {
+  const { ctx } = setup({ registered: true });
+  const base = { code: 'NEU81', kind: 'output', rateBp: 810, formLine: '303', label: 'Neu' };
+  const stands = () => ctx.store.db.prepare("SELECT valid_from AS d FROM tax_code WHERE workspace_id = ? AND code = 'NEU81'").get(ctx.workspaceId)?.d;
+  for (const validFrom of ['31.12.2027', '2027-02-30', '2027-01-01T00:00:00Z', 2027]) {
+    const no = upsertTaxCode(ctx, { ...base, validFrom });
+    assert.deepEqual([no.ok, no.error, no.field], [false, 'invalid_input', 'validFrom'], String(validFrom));
+  }
+  assert.equal(stands(), undefined);
+  assert.equal(upsertTaxCode(ctx, { ...base, validFrom: '2027-01-01' }).ok, true);
+  assert.equal(upsertTaxCode(ctx, { ...base, label: 'Normalsatz neu' }).ok, true);
+  assert.equal(stands(), '2027-01-01');
+  assert.equal(upsertTaxCode(ctx, { ...base, validFrom: null }).ok, true);
+  assert.equal(stands(), null);
+  // A stored oddity of an old import does not block the row it stands on.
+  ctx.store.db.prepare("UPDATE tax_code SET valid_from = '01.01.2027' WHERE workspace_id = ? AND code = 'NEU81'").run(ctx.workspaceId);
+  assert.equal(upsertTaxCode(ctx, { ...base, label: 'x', validFrom: '01.01.2027' }).ok, true);
 });

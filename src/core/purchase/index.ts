@@ -12,6 +12,14 @@
 
 import './costSeams.js';
 
+export { correctVendorBill } from './billFix.js';
+export { listVendorPapers } from './vendorPapers.js';
+export { dropVendorPaper } from './vendorPapers.js';
+export { setVendorPaper } from './vendorPapers.js';
+export { payableSelection } from './payableSelection.js';
+export { listVendorBillParts } from './billParts.js';
+export { setVendorBillParts } from './billParts.js';
+export { changeVendorBillDueDate } from './billDueDate.js';
 export {
   createVendorBill,
   recordExpense,
@@ -31,10 +39,12 @@ export {
   billsWithSameNumber,
   PURCHASE_SOURCE,
   RESERVED_EXPENSE_ACCOUNTS,
+  listDraftBillsToPay,
 } from './vendorBill.js';
 
 export {
   reclassifyVendorBill,
+  vendorBillReclassVat,
   correctVendorBillVat,
   getVendorBillHistory,
   effectiveBillCoding,
@@ -44,12 +54,14 @@ export {
   createVendorCredit,
   postVendorCredit,
   applyVendorCredit,
+  releaseVendorCreditApplication,
   refundVendorCredit,
   voidVendorCredit,
+  openCreditsOfVendors,
   listVendorCredits,
   getVendorCredit,
 } from './vendorCredit.js';
-export type { CreateVendorCreditInput, ApplyVendorCreditInput, RefundVendorCreditInput } from './vendorCredit.js';
+export type { CreateVendorCreditInput, ApplyVendorCreditInput, ReleaseVendorCreditApplicationInput, RefundVendorCreditInput } from './vendorCredit.js';
 export { importVendorBills } from './billImport.js';
 export { linkBillLine } from './vendorBillLines.js';
 export type { VendorBillLineInput } from './vendorBillLines.js';
@@ -70,11 +82,14 @@ export {
 } from './kreditorenReports.js';
 export {
   createSupplierPrepayment,
-  applySupplierPrepayment,
   refundSupplierPrepayment,
+  writeOffSupplierPrepayment,
   voidSupplierPrepayment,
   listSupplierPrepayments,
 } from './supplierPrepayment.js';
+export { applySupplierPrepayment } from './prepaymentSetOff.js';
+export { releaseSupplierPrepaymentApplication, releaseSupplierPrepaymentUse } from './prepaymentRelease.js';
+export { createSupplierPrepaymentInvoice } from './prepaymentInvoice.js';
 
 export type {
   CreateVendorBillInput,
@@ -96,7 +111,11 @@ export {
   payablesBalanceAsOf,
   // G22 leg 2: the two as-of halves of the 2000 reconciliation, read by the open_items_creditors validation.
   workspaceBaseOpenMinor,
+  openPayablesAsOf,
   supplierOnAccountMinor,
+  // D330 (A22 §4a): the whole 2000 comparison on a day, and the open payables per foreign currency.
+  payableTieAsOf,
+  foreignPayablesAsOf,
   vendorBillEcho,
   VENDOR_BILL_LIST_CEILING,
 } from './reads.js';
@@ -130,6 +149,7 @@ export {
   listCaptures,
   countCaptures,
   getCapture,
+  captureFingerprintOf,
 } from './capture.js';
 export type {
   CaptureIntakeInput,

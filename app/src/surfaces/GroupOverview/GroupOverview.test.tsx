@@ -5,6 +5,8 @@
  * Rendered inside the rail's real model (`renderWithRail`), so the overview reads the same personal
  * tree the rail does. SYNTHETIC BY CONSTRUCTION: no data beyond the shipped navigation model.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -18,10 +20,11 @@ import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { GroupOverview } from './GroupOverview';
 
 /** D210, D257: the book's default areas and the compact menu leaves Lager, Anlagen and Projekte out of the rail (and so out of the tiles). */
-async function renderAllAreas(path: string) {
+async function renderAllAreas(path: string, assetsPlace?: string) {
   const engine = fakePrefsEngine();
   engine.put('ws_a', 'nav.menu_scope', 'all');
   showEveryArea(engine, 'ws_a');
+  if (assetsPlace !== undefined) engine.putSetting('ws_a', 'assets.menu_place', assetsPlace);
   const view = renderWithRail(
     <Routes>
       <Route path="area/:groupId" element={<GroupOverview />} />
@@ -55,7 +58,7 @@ describe('GroupOverview: the tiles of one menu area (D201)', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Stammdaten' })).toBeInTheDocument();
     const own = screen.getByRole('list', { name: 'Stammdaten' });
     expect(within(own).getByRole('link', { name: 'Kontakte' })).toHaveAttribute('href', '/contacts');
-    expect(within(own).getAllByRole('link')).toHaveLength(4);
+    expect(within(own).getAllByRole('link')).toHaveLength(5);
     expect(screen.queryByRole('list', { name: 'Lager' })).toBeNull();
     // D276 (owner 16.12.2026: the menu's numbers must align): the title carries no tile count; «Bank 5» beside the
     // menu's «Bank 6» counted tiles, not what waits.
@@ -74,20 +77,30 @@ describe('GroupOverview: the tiles of one menu area (D201)', () => {
     // The nested parents follow as their own sections, a heading and their tiles.
     expect(screen.getByRole('heading', { level: 2, name: 'Lager' })).toBeInTheDocument();
     const lager = screen.getByRole('list', { name: 'Lager' });
-    expect(within(lager).getAllByRole('link')).toHaveLength(10);
-    expect(screen.getByRole('list', { name: 'Anlagen' })).toBeInTheDocument();
+    expect(within(lager).getAllByRole('link')).toHaveLength(11);
+    // assets-3 (owner, 22.12.2026): Anlagen stands under Buchhaltung.
+    expect(within(own).queryByRole('link', { name: 'Anlagen' })).toBeNull();
     // D276: the title carries no count of tiles (the menu's figures count what waits, not pages).
     expect(document.querySelector('.surface-header-count')).toBeNull();
+  });
+
+  it('shows Anlagen under Buchhaltung, or under Stammdaten where the book keeps it there', async () => {
+    const first = await renderAllAreas('/area/accounting');
+    expect(within(screen.getByRole('list', { name: 'Buchhaltung' })).getByRole('link', { name: 'Anlagen' })).toHaveAttribute('href', '/assets');
+    first.unmount();
+    await renderAllAreas('/area/master-data', 'master_data');
+    expect(await within(screen.getByRole('list', { name: 'Stammdaten' })).findByRole('link', { name: 'Anlagen' })).toHaveAttribute('href', '/assets');
   });
 
   it('serves a nested parent too, with its own pages only', () => {
     renderArea('/area/lager-group');
     expect(screen.getByRole('heading', { level: 1, name: 'Lager' })).toBeInTheDocument();
-    expect(screen.getAllByRole('link', { name: /./ }).filter((a) => a.classList.contains('group-tile'))).toHaveLength(10);
+    expect(screen.getAllByRole('link', { name: /./ }).filter((a) => a.classList.contains('group-tile'))).toHaveLength(11);
   });
 
   it('filters the tiles as you type, accent-tolerant, with a filtered-empty state and the way back', async () => {
     renderArea('/area/accounting');
+    await userEvent.click(screen.getByRole('button', { name: 'In Buchhaltung suchen' }));
     const search = screen.getByRole('searchbox');
     await userEvent.type(search, 'jour');
     const tiles = [...document.querySelectorAll('.group-tile')].map((a) => a.textContent);
@@ -97,8 +110,27 @@ describe('GroupOverview: the tiles of one menu area (D201)', () => {
     await userEvent.type(search, 'zzz');
     expect(document.querySelectorAll('.group-tile')).toHaveLength(0);
     await userEvent.click(screen.getByRole('button', { name: 'Filter zurücksetzen' }));
-    expect(screen.getByRole('searchbox')).toHaveValue('');
     expect(document.querySelectorAll('.group-tile').length).toBeGreaterThan(5);
+  });
+
+  it('overview-3: the search is the magnifier in the head, `/` opens it in the same row, Escape on an empty field closes it', async () => {
+    renderArea('/area/accounting');
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(document.querySelector('.filter-bar')).toBeNull();
+    const actions = document.querySelector<HTMLElement>('.surface-header-actions')!;
+    expect(within(actions).getByRole('button', { name: 'In Buchhaltung suchen' })).toBeInTheDocument();
+    await userEvent.keyboard('/');
+    expect(within(actions).getByRole('searchbox', { name: 'In Buchhaltung suchen' })).toHaveFocus();
+    expect(screen.getByRole('searchbox')).toHaveValue('');
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    await waitFor(() => expect(within(actions).getByRole('button', { name: 'In Buchhaltung suchen' })).toHaveFocus());
+  });
+
+  it('overview-3: one rule sets the columns of every tile grid', () => {
+    const css = readFileSync(join(process.cwd(), 'src/surfaces/GroupOverview/GroupOverview.css'), 'utf8');
+    const rules = [...css.matchAll(/([^{}]*)\{[^{}]*grid-template-columns:[^{}]*\}/g)].map((m) => m[1]!.replace(/\/\*[\s\S]*?\*\//g, '').trim());
+    expect(rules.filter((r) => r.includes('group-overview-grid'))).toEqual(['.group-overview-grid']);
   });
 
   it('hands the page a tile opens the way back to this overview (the SurfaceHeader back slot)', async () => {

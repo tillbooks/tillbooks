@@ -1,0 +1,58 @@
+{
+  "surfaces/Migration/ExtractionChecklist.tsx#ExtractionChecklist:rows:1": {
+    "what": "what to fetch from the old system",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "steps in their order"
+  },
+  "surfaces/Migration/MappingEditor.tsx#MappingEditor:datatable:1": {
+    "what": "old accounts to new accounts",
+    "role": "editor",
+    "todo": "done",
+    "loads": "all",
+    "why": "sort and filter find the open ones; the act takes every row"
+  },
+  "surfaces/Migration/Migration.tsx#Migration:datatable:1": {
+    "what": "take-overs that were stopped",
+    "role": "state",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the few stopped plans of an otherwise empty page, two columns, each row opens its plan"
+  },
+  "surfaces/Migration/Migration.tsx#Migration:rows:1": {
+    "what": "steps of the take-over",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "steps in their order"
+  },
+  "surfaces/Migration/OpeningCheck.tsx#OpeningCheck:rows:1": {
+    "what": "checks of the opening",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "checks in their order"
+  },
+  "surfaces/Migration/SourceIntake.tsx#SourceIntake:rows:1": {
+    "what": "files read in",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few files with their progress"
+  },
+  "surfaces/Migration/SourceIntake.tsx#SourceIntake:rows:2": {
+    "what": "files not read",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few files with their reason"
+  },
+  "surfaces/Migration/TestmandantPanel.tsx#testmandant-diff-rows:seen": {
+    "what": "differences between two books",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a proof, one row per account group"
+  }
+}

@@ -262,7 +262,11 @@ export type DeliverNotificationOk = {
  * when the recipient muted the moment. Never transmits anything (reconciled §0.7): the in-app
  * inbox is the whole local effect, and outbound channels belong to `runDigest` on the cloud tier.
  */
-export function deliverNotification(ctx: WorkspaceContext, input: DeliverNotificationInput): Result<DeliverNotificationOk> {
+/**
+ * `evenIfMuted` is the engine's own (never on the wire): a warning that somebody else could silence, because whoever holds
+ * `manage_members` may set another person's preference, stands in the inbox all the same (`banking/ownIbanNotice.ts`).
+ */
+export function deliverNotification(ctx: WorkspaceContext, input: DeliverNotificationInput, options: { evenIfMuted?: boolean } = {}): Result<DeliverNotificationOk> {
   if (typeof input.userId !== 'string' || input.userId.length === 0) {
     return err('invalid_input', { field: 'userId' });
   }
@@ -288,7 +292,7 @@ export function deliverNotification(ctx: WorkspaceContext, input: DeliverNotific
 
   const run = (): Result<DeliverNotificationOk> => {
     const pref = resolvePreference(ctx, input.userId, input.event, 'inbox');
-    if (!pref.enabled) {
+    if (!pref.enabled && options.evenIfMuted !== true) {
       // A muted delivery is a successful non-delivery (US-G06.3), never an error: the rule that
       // fired is fine, the recipient just chose silence for this moment.
       return ok<DeliverNotificationOk>({ delivered: false, notificationId: null, reason: 'muted', item: null });

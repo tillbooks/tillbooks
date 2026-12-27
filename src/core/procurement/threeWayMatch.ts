@@ -27,16 +27,20 @@
  * area 7), so a match line is one row per PO line and the value leg is checked at the bill aggregate.
  */
 
+import { containsText } from '../search/contains.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
-import { runTx, readPo, readPoLines } from '../purchase/poShared.js';
+import { isPrepaymentInvoice, notPrepaymentInvoice } from '../purchase/setOffCosts.js';
+import { itemNameOf, runTx, readPo, readPoLines } from '../purchase/poShared.js';
 import type { PoLineRow, PoRow } from '../purchase/poShared.js';
 import { poKindOf } from '../purchase/poW3.js';
-import { poLineValue, receiptLineValueFor } from '../purchase/poLineMath.js';
+import { poLineValue, receiptPartValue, toleranceMinorFor } from '../purchase/poLineMath.js';
+import { purchasePartOfTheDay, vatIsCostOn } from '../purchase/purchaseDay.js';
 import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
 import { getSetting } from '../settings/settings.js';
 import { convertMinor, parseRate } from '../fx/rateMath.js';
+import { tryMovePoStatus } from '../purchase/poStatusWrite.js';
 
 const READ_CAP = 'read_master_data';
 const MATCH_CAP = 'purchasing.match';
@@ -105,14 +109,7 @@ export function readMatchPolicy(ctx: WorkspaceContext): MatchPolicy {
   };
 }
 
-/**
- * The one tolerance rule of both verbs (ek-match-tolerance): round-once(|expected| * bp / 10000), floored at
- * the absolute minimum. Integer arithmetic at a single rounding point (P2).
- */
-export function toleranceMinorFor(expectedMinor: number, toleranceBp: number, floorMinor: number): number {
-  const pct = Math.round((Math.abs(expectedMinor) * toleranceBp) / 10000);
-  return Math.max(pct, floorMinor);
-}
+export { toleranceMinorFor };
 
 // --- Evaluation shapes ----------------------------------------------------------------------------
 
@@ -125,6 +122,8 @@ export interface EvaluationLine {
   poNumber: string;
   poLineId: string;
   itemId: string | null;
+  /** The item's name, for a line without a text of its own. */
+  itemName: string | null;
   description: string | null;
   taxCode: string | null;
   orderedQty: number;
@@ -229,6 +228,7 @@ interface MatchBillRow {
   tax_code: string | null;
   vendor_reference: string | null;
   bill_date: string;
+  supply_date: string | null;
   fx_rate: string | null;
 }
 
@@ -236,7 +236,7 @@ function readMatchBill(ctx: WorkspaceContext, billId: unknown): MatchBillRow | u
   if (typeof billId !== 'string' || billId.length === 0) return undefined;
   return ctx.store.db
     .prepare(
-      `SELECT id, contact_id, currency, net_minor, base_net_minor, status, tax_code, vendor_reference, bill_date, fx_rate
+      `SELECT id, contact_id, currency, net_minor, base_net_minor, status, tax_code, vendor_reference, bill_date, supply_date, fx_rate
          FROM vendor_bill WHERE workspace_id = ? AND id = ?`,
     )
     .get(ctx.workspaceId, billId) as MatchBillRow | undefined;
@@ -379,9 +379,11 @@ function resolveCandidatePos(ctx: WorkspaceContext, billSupplier: string, explic
 interface ReceiptConsume {
   id: string;
   take: number;
-  /** The CHF value of `take`, pro rata of the receipt line's frozen value, rounded once. */
+  /** The CHF value of `take`: the receipt line's frozen value up to it less what was billed of the line before. */
   valueRappen: number;
   taxCode: string | null;
+  /** The day of the receipt. */
+  day: string;
 }
 
 let receiptTaxColumn: boolean | undefined;
@@ -403,12 +405,12 @@ function openReceiptLines(
   poLineId: string,
   receiptIds?: readonly string[],
   reserved: Reserved = NO_RESERVATION,
-): { id: string; qty: number; openQty: number; unitCostRappen: number; valueRappen: number | null; taxCode: string | null }[] {
+): { id: string; qty: number; openQty: number; unitCostRappen: number; valueRappen: number | null; taxCode: string | null; day: string }[] {
   const taxCol = receiptHasTaxCode(ctx) ? 'l.tax_code' : 'NULL';
   const only = receiptIds !== undefined && receiptIds.length > 0 ? ` AND d.id IN (${receiptIds.map(() => '?').join(', ')})` : '';
   const rows = ctx.store.db
     .prepare(
-      `SELECT l.id AS id, l.qty AS qty, (l.qty - l.billed_qty) AS open_qty, l.unit_cost_rappen AS unit_cost, l.value_rappen AS value_rappen, ${taxCol} AS tax_code
+      `SELECT l.id AS id, l.qty AS qty, (l.qty - l.billed_qty) AS open_qty, l.unit_cost_rappen AS unit_cost, l.value_rappen AS value_rappen, ${taxCol} AS tax_code, d.received_at AS received_at
          FROM goods_receipt_doc_line l
          JOIN goods_receipt_doc d ON d.id = l.gr_id AND d.workspace_id = l.workspace_id
         WHERE l.workspace_id = ? AND d.status = 'posted'
@@ -416,22 +418,26 @@ function openReceiptLines(
           AND l.billed_qty < l.qty AND l.po_line_id = ?${only}
         ORDER BY d.received_at, d.number, l.line_no, l.id`,
     )
-    .all(ctx.workspaceId, poLineId, ...(receiptIds ?? [])) as { id: string; qty: number; open_qty: number; unit_cost: number; value_rappen: number | null; tax_code: string | null }[];
+    .all(ctx.workspaceId, poLineId, ...(receiptIds ?? [])) as { id: string; qty: number; open_qty: number; unit_cost: number; value_rappen: number | null; tax_code: string | null; received_at: string }[];
   return rows
-    .map((r) => ({ id: r.id, qty: r.qty, openQty: r.open_qty - (reserved.receiptLines.get(r.id) ?? 0), unitCostRappen: r.unit_cost, valueRappen: r.value_rappen, taxCode: r.tax_code }))
+    .map((r) => ({ id: r.id, qty: r.qty, openQty: r.open_qty - (reserved.receiptLines.get(r.id) ?? 0), unitCostRappen: r.unit_cost, valueRappen: r.value_rappen, taxCode: r.tax_code, day: r.received_at.slice(0, 10) }))
     .filter((r) => r.openQty > 0);
 }
 
-/** Consume `qty` across a PO line's open receipt lines, FIFO. Returns the (id, take) pairs to mark. */
-function planReceiptConsumption(ctx: WorkspaceContext, poLineId: string, qty: number, receiptIds?: readonly string[], reserved: Reserved = NO_RESERVATION): ReceiptConsume[] {
+/**
+ * Consume `qty` across a PO line's open receipt lines, oldest first; `first` names the lines the match was worked out on
+ * (a bill drafted from the last delivery takes that delivery, not the first one). Returns what to mark on each.
+ */
+function planReceiptConsumption(ctx: WorkspaceContext, poLineId: string, qty: number, receiptIds?: readonly string[], reserved: Reserved = NO_RESERVATION, first: readonly unknown[] = []): ReceiptConsume[] {
   const plan: ReceiptConsume[] = [];
   let remaining = qty;
-  for (const rl of openReceiptLines(ctx, poLineId, receiptIds, reserved)) {
+  const open = openReceiptLines(ctx, poLineId, receiptIds, reserved);
+  for (const rl of [...open.filter((r) => first.includes(r.id)), ...open.filter((r) => !first.includes(r.id))]) {
     if (remaining <= 0) break;
     const take = Math.min(remaining, rl.openQty);
     if (take > 0) {
-      const valueRappen = receiptLineValueFor({ qty: rl.qty, unit_cost_rappen: rl.unitCostRappen, value_rappen: rl.valueRappen }, take);
-      plan.push({ id: rl.id, take, valueRappen, taxCode: rl.taxCode });
+      const valueRappen = receiptPartValue({ qty: rl.qty, unit_cost_rappen: rl.unitCostRappen, value_rappen: rl.valueRappen }, rl.qty - rl.openQty, take);
+      plan.push({ id: rl.id, take, valueRappen, taxCode: rl.taxCode, day: rl.day });
       remaining -= take;
     }
   }
@@ -444,13 +450,14 @@ function planReceiptConsumption(ctx: WorkspaceContext, poLineId: string, qty: nu
  * The value of `qty` units of a PO line, in CHF base and in the order's currency. The ONE place a line is
  * priced, so a change of the stored price unit (micro unit, decimal quantity) lands here only.
  * With `priceBasis='receipt'` (ek-use-match-price) the received part is valued at the cost each receipt
- * froze; the rest (a D02-path receipt, an ordered-not-received quantity) at the order price.
+ * froze; the rest (a D02-path receipt, an ordered-not-received quantity) at the order price. `before` is what other
+ * bills hold of the line, so the parts of a line add up to it, as `po_bill_draft` states them.
  */
-function priceLine(line: PoLineRow, qty: number, plan: readonly ReceiptConsume[], basis: PriceBasis, sameCurrency: boolean): { base: number; doc: number } {
+function priceLine(line: PoLineRow, qty: number, before: number, plan: readonly ReceiptConsume[], basis: PriceBasis, sameCurrency: boolean): { base: number; doc: number } {
   // ek-ch-unit-precision: pro rata of the stored line totals, rounded once (the micro unit price), never
   // qty x the whole-Rappen `unit_price_base_rappen` (10'000 x CHF 0.1235 is CHF 1'235.00, not CHF 1'200.00).
-  const orderBase = poLineValue(line, qty, 'base');
-  const orderDoc = poLineValue(line, qty, 'doc');
+  const orderBase = poLineValue(line, before + qty, 'base') - poLineValue(line, before, 'base');
+  const orderDoc = poLineValue(line, before + qty, 'doc') - poLineValue(line, before, 'doc');
   if (basis !== 'receipt' || plan.length === 0) return { base: orderBase, doc: orderDoc };
   let covered = 0;
   let base = 0;
@@ -458,8 +465,7 @@ function priceLine(line: PoLineRow, qty: number, plan: readonly ReceiptConsume[]
     covered += p.take;
     base += p.valueRappen;
   }
-  const rest = Math.max(0, qty - covered);
-  base += poLineValue(line, rest, 'base');
+  if (covered < qty) base += poLineValue(line, before + qty, 'base') - poLineValue(line, before + covered, 'base');
   // The receipt froze a CHF cost only; a base-currency order's document value is that same figure.
   const doc = sameCurrency ? base : orderDoc;
   return { base, doc };
@@ -486,7 +492,7 @@ function evaluateLine(
   }
   const billedNowQty = openForBillingQty;
   const plan = billedNowQty > 0 ? planReceiptConsumption(ctx, line.id, billedNowQty, receiptIds, reserved) : [];
-  const priced = priceLine(line, billedNowQty, plan, policy.priceBasis, po.currency === baseCurrency);
+  const priced = priceLine(line, billedNowQty, alreadyBilledQty + (reserved.lines.get(line.id) ?? 0), plan, policy.priceBasis, po.currency === baseCurrency);
   const qtyVariance = receivedQty - orderedQty;
   const qtyVariancePct = orderedQty > 0 ? (Math.abs(qtyVariance) / orderedQty) * 100 : 0;
   // The quantity leg is shown, never held (D100); the over-delivery mark uses the same bp tolerance.
@@ -506,6 +512,7 @@ function evaluateLine(
     poNumber: po.number,
     poLineId: line.id,
     itemId: line.item_id,
+    itemName: itemNameOf(ctx, line.item_id),
     description: line.description,
     taxCode: taxFromReceipt ?? line.tax_code,
     orderedQty,
@@ -556,6 +563,50 @@ function vatCheck(ctx: WorkspaceContext, bill: MatchBillRow, lines: readonly Eva
   const only = kinds[0];
   const same = only !== undefined && (only.code === bill.tax_code || (only.k !== null && billKind !== null && only.k.kind === billKind.kind && only.k.rate_bp === billKind.rate_bp));
   return { status: same ? 'ok' : 'mismatch', billTaxCode: bill.tax_code, expectedTaxCodes: expected };
+}
+
+/**
+ * On a bill without Swiss VAT, the VAT the supplier charged is in the amount wherever the book could not deduct it on the day of
+ * the delivery (`purchaseDay.ts`): what is expected is then the net and that VAT, and the line expects no code. The net per code is
+ * summed first and the VAT rounded once, as `po_bill_draft` does. A bill for what was ordered can be older than its goods: they count on
+ * its own supply date, the day it was drafted by. Returns the lines as they are when there is none.
+ */
+function withVatAsCost(ctx: WorkspaceContext, bill: MatchBillRow, control: BillControl, lines: (EvaluationLine & { plan: ReceiptConsume[] })[]): (EvaluationLine & { plan: ReceiptConsume[] })[] {
+  if (!expectsNoVatOnBill(taxKind(ctx, bill.tax_code))) return lines;
+  const billDay = bill.supply_date ?? bill.bill_date;
+  const dayOf = (receipt: string): string => (control === 'ordered' && receipt > billDay ? billDay : receipt);
+  /** Per code: the last day, and what each line holds of it. */
+  const cost = new Map<string, { day: string; parts: { line: number; base: number; doc: number }[] }>();
+  const allCost = new Set<number>();
+  lines.forEach((line, index) => {
+    if (line.billedNowQty <= 0) return;
+    const received = line.plan.reduce((sum, p) => sum + p.take, 0);
+    const pieces = line.plan.map((p) => ({ code: p.taxCode ?? line.taxCode, day: dayOf(p.day), qty: p.take }));
+    if (received < line.billedNowQty) pieces.push({ code: line.taxCode, day: billDay, qty: line.billedNowQty - received });
+    const base = splitOnce(line.extendedPoRappen, pieces.map((p) => p.qty));
+    const doc = splitOnce(line.extendedDocMinor, pieces.map((p) => p.qty));
+    if (pieces.every((p) => vatIsCostOn(ctx, p.code, p.day))) allCost.add(index);
+    pieces.forEach((p, i) => {
+      if (p.code === null || !vatIsCostOn(ctx, p.code, p.day)) return;
+      const held = cost.get(p.code) ?? { day: p.day, parts: [] };
+      if (p.day > held.day) held.day = p.day;
+      held.parts.push({ line: index, base: base[i] as number, doc: doc[i] as number });
+      cost.set(p.code, held);
+    });
+  });
+  if (cost.size === 0) return lines;
+  const out = lines.map((line, index) => (allCost.has(index) ? { ...line, taxCode: 'none' } : { ...line }));
+  for (const [taxCode, { day, parts }] of cost) {
+    for (const [field, of] of [['extendedPoRappen', 'base'], ['extendedDocMinor', 'doc']] as const) {
+      const netMinor = parts.reduce((sum, p) => sum + p[of], 0);
+      const own = purchasePartOfTheDay(ctx, { taxCode, netMinor, day });
+      if (!own.ok) continue;
+      splitOnce(own.amountMinor - netMinor, parts.map((p) => p[of])).forEach((vat, i) => {
+        (out[(parts[i] as { line: number }).line] as EvaluationLine)[field] += vat;
+      });
+    }
+  }
+  return out;
 }
 
 /** Split `total` over `weights` by largest remainder, so the parts sum to `total` exactly. */
@@ -630,6 +681,19 @@ function normaliseIds(poId: unknown, poIds: unknown): string[] {
   return out;
 }
 
+/**
+ * D309 (critic R1-2, the same class): the orders `match_three_way_create` and `_override` would match this bill against
+ * now, by the verb's own reading: `poId` and `poIds` together, else the orders the bill is linked to, else the supplier's
+ * oldest open one. The approval pin digests exactly these. Read only.
+ */
+export function matchOrderIds(ctx: WorkspaceContext, input: { billId?: unknown; poId?: unknown; poIds?: unknown }): string[] {
+  const explicit = normaliseIds(input.poId, input.poIds);
+  if (explicit.length > 0) return explicit;
+  const bill = typeof input.billId === 'string' ? readMatchBill(ctx, input.billId) : undefined;
+  if (bill === undefined) return [];
+  return resolveCandidatePos(ctx, survivor(ctx, bill.contact_id), [], readMatchPolicy(ctx).billControl, bill.id).pos.map((p) => p.id);
+}
+
 function evaluateInternal(ctx: WorkspaceContext, billId: string, policy: MatchPolicy, opts: EvaluateOptions): EvaluationInternal | 'bill_not_found' | { invalidPo: string } {
   const bill = readMatchBill(ctx, billId);
   if (bill === undefined) return 'bill_not_found';
@@ -661,12 +725,12 @@ function evaluateInternal(ctx: WorkspaceContext, billId: string, policy: MatchPo
   // A bill drafted for some lines (one VAT code) or from named receipts covers those only (ek-use-bill-link).
   const scope = linkScope(ctx, bill.id);
   const receiptIds = opts.receiptIds !== undefined && opts.receiptIds.length > 0 ? opts.receiptIds : scope.receiptIds.length > 0 ? scope.receiptIds : undefined;
-  const evaluated = pos.flatMap((po) => {
+  const evaluated = withVatAsCost(ctx, bill, policy.billControl, pos.flatMap((po) => {
     const reserved = reservedByBills(ctx, po.id, bill.id);
     return readPoLines(ctx, po.id)
       .filter((l) => scope.lineIds.size === 0 || scope.lineIds.has(l.id))
       .map((l) => evaluateLine(ctx, po, l, policy, base, receiptIds, reserved));
-  });
+  }));
   const plans = new Map<string, ReceiptConsume[]>();
   const lines: EvaluationLine[] = evaluated.map(({ plan, ...line }) => {
     plans.set(line.poLineId, plan);
@@ -954,7 +1018,7 @@ function poLineRow(ctx: WorkspaceContext, lineId: string): PoLineRow | undefined
 }
 
 /**
- * Consume a match: raise `po_line.billed_qty` by what each line recorded, mark the I02 receipt lines FIFO,
+ * Consume a match: raise `po_line.billed_qty` by what each line recorded, mark the I02 receipt lines it recorded,
  * close every order now fully billed (the D02 `received -> closed` move, decision e1). Refuses ('stale')
  * without writing when a recorded quantity is no longer open (a draft whose quantity another bill took).
  */
@@ -979,7 +1043,7 @@ function applyConsumption(ctx: WorkspaceContext, matchId: string, control: BillC
   for (const l of lines) {
     const before = poLineRow(ctx, l.po_line_id);
     ctx.store.db.prepare('UPDATE po_line SET billed_qty = billed_qty + ? WHERE workspace_id = ? AND id = ?').run(l.billed_qty, ctx.workspaceId, l.po_line_id);
-    const plan = planReceiptConsumption(ctx, l.po_line_id, l.billed_qty, undefined, before === undefined ? NO_RESERVATION : heldOf(before.po_id));
+    const plan = planReceiptConsumption(ctx, l.po_line_id, l.billed_qty, undefined, before === undefined ? NO_RESERVATION : heldOf(before.po_id), parseJson<unknown[]>(l.receipt_line_ids, []));
     consumed[l.po_line_id] = plan.map((p) => [p.id, p.take]);
     for (const c of plan) {
       ctx.store.db.prepare('UPDATE goods_receipt_doc_line SET billed_qty = billed_qty + ? WHERE workspace_id = ? AND id = ?').run(c.take, ctx.workspaceId, c.id);
@@ -993,8 +1057,8 @@ function applyConsumption(ctx: WorkspaceContext, matchId: string, control: BillC
     if (po === undefined || po.status !== 'received') continue;
     // Fully billed: every line billed to its ordered quantity (received may exceed it, I02 over-delivery).
     if (readPoLines(ctx, poId).every((pl) => pl.billed_qty >= pl.qty)) {
-      ctx.store.db.prepare("UPDATE purchase_order SET status = 'closed', updated_at = ? WHERE workspace_id = ? AND id = ?").run(ctx.clock.now(), ctx.workspaceId, poId);
-      closed.push(poId);
+      // K0 fix-po-edges: through the table and the guarded write; an edge the table refuses leaves the order received.
+      if (tryMovePoStatus(ctx, { poId, from: 'received', to: 'closed' }).moved) closed.push(poId);
     }
   }
   ctx.store.db
@@ -1046,7 +1110,8 @@ function undoConsumption(ctx: WorkspaceContext, matchId: string): void {
   }
   const closed = ext === undefined ? [] : parseJson<unknown[]>(ext.closed_po_ids, []).filter((x): x is string => typeof x === 'string');
   for (const poId of closed) {
-    ctx.store.db.prepare("UPDATE purchase_order SET status = 'received', updated_at = ? WHERE workspace_id = ? AND id = ? AND status = 'closed'").run(ctx.clock.now(), ctx.workspaceId, poId);
+    // K0 fix-po-edges: the undo walks `closed -> received` through the table; an order no longer closed is left as is.
+    tryMovePoStatus(ctx, { poId, from: 'closed', to: 'received' });
   }
 }
 
@@ -1113,6 +1178,8 @@ export function createMatchCore(ctx: WorkspaceContext, mode: MatchMode, input: M
   const bill = readMatchBill(ctx, billId);
   if (bill === undefined) return err('not_found', { billId });
   if (bill.status === 'void') return err('bill_not_matchable', { billId, reason: 'void' });
+  // A47: the order's quantity is billed by the final bill.
+  if (isPrepaymentInvoice(ctx, billId)) return err('bill_not_matchable', { billId, reason: 'an Anzahlungsrechnung' });
 
   // The at-most-one-active-match guard fires FIRST, over BOTH tables (ek-use-two-matches).
   const existing = activeMatchForBill(ctx, billId);
@@ -1351,12 +1418,13 @@ export function settleBillMatches(ctx: WorkspaceContext, billId: string): void {
 
 // --- Verbs 5-8: reads ----------------------------------------------------------------------------
 
-function mapLineOut(l: Record<string, unknown>): Record<string, unknown> {
+function mapLineOut(ctx: WorkspaceContext, l: Record<string, unknown>): Record<string, unknown> {
   const receiptLineIds = parseJson<unknown[]>(l.receipt_line_ids as string, []).filter((x): x is string => typeof x === 'string');
   return {
     id: l.id,
     poLineId: l.po_line_id,
     itemId: l.item_id,
+    itemName: itemNameOf(ctx, l.item_id),
     description: l.description,
     orderedQty: l.ordered_qty,
     receivedQty: l.received_qty,
@@ -1426,7 +1494,7 @@ export function matchThreeWayGet(ctx: WorkspaceContext, input: MatchThreeWayGetI
     .all(ctx.workspaceId, header.id) as Record<string, unknown>[];
   return ok({
     match: mapHeaderOut(ctx, header as unknown as Record<string, unknown>),
-    lines: lines.map(mapLineOut),
+    lines: lines.map((l) => mapLineOut(ctx, l)),
     evaluationSnapshot: parseJson<unknown>(header.evaluation_snapshot, null),
   });
 }
@@ -1548,7 +1616,7 @@ export function matchThreeWayExceptions(ctx: WorkspaceContext, input: MatchThree
   const capable = ctx.capabilities.assert(READ_CAP);
   if (!capable.ok) return capable;
 
-  const clauses: string[] = ['b.workspace_id = ?', "b.status IN ('draft', 'posted')"];
+  const clauses: string[] = ['b.workspace_id = ?', "b.status IN ('draft', 'posted')", notPrepaymentInvoice('b')];
   const params: unknown[] = [ctx.workspaceId];
   if (typeof input.supplierId === 'string' && input.supplierId.length > 0) {
     // Over the merge identity (US-C00.8): a posted bill of a merged-away supplier names the tombstone.
@@ -1793,7 +1861,7 @@ function proposePo(ctx: WorkspaceContext, billId: string): Record<string, unknow
     if (po === undefined || !hasOpenQty(ctx, id, policy.billControl, billId)) continue;
     let score = 1;
     let basis = 'supplier';
-    if (ref.length > 0 && ref.includes(po.number.toLowerCase())) {
+    if (ref.length > 0 && containsText(ref, po.number.toLowerCase())) {
       score = 3;
       basis = 'reference';
     } else {

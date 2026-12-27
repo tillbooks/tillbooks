@@ -28,6 +28,7 @@
  * so a search hit is exactly as hard to see as the row it points at.
  */
 
+import { correctedWordSql } from '../sales/issuedChanges.js';
 import type { Capability } from '../access/capabilities.js';
 
 /** One searchable kind. Declarative facts only: the fan-out in `searchGlobal.ts` reads, never switches. */
@@ -52,7 +53,7 @@ export interface SearchableKindDef {
 }
 
 /**
- * The v1 roster: nine human-named kinds. The A10 `document` row covers quotes, orders, invoices and
+ * The named kinds. The A10 `document` row covers quotes, orders, invoices and
  * credit notes at once (they are one table and one OP3 kind). Growing the roster is one row here
  * plus a seed line in `test/search/search-global.test.mjs`, the OP3 growth rule.
  */
@@ -80,7 +81,8 @@ export const SEARCHABLE_ENTITY_KINDS: readonly SearchableKindDef[] = [
     // honest (a draft has no number to find it by; its notes still match).
     kind: 'document',
     table: 'document',
-    matchColumns: ['number', 'notes'],
+    // A10 US-A10.34: the note as it was issued (the column) and as it stands now.
+    matchColumns: ['number', 'notes', correctedWordSql('document', 'notes')],
     titleSql: "COALESCE(number, type)",
     readCapability: 'read_sales',
     route: '/documents',
@@ -91,6 +93,8 @@ export const SEARCHABLE_ENTITY_KINDS: readonly SearchableKindDef[] = [
     matchColumns: ['name', 'code'],
     titleSql: 'name',
     readCapability: 'read_master_data',
+    // As the project list: a template is no project to open.
+    extraWhere: 'COALESCE(is_template, 0) = 0',
     route: '/projects',
   },
   {
@@ -133,6 +137,17 @@ export const SEARCHABLE_ENTITY_KINDS: readonly SearchableKindDef[] = [
     readCapability: 'read_master_data',
     route: '/purchasing',
   },
+  {
+    // «The machine»: what stands on it and what the register calls it. Never what it cost.
+    kind: 'asset',
+    table: 'asset',
+    matchColumns: ['number', 'name', 'serial_number', 'barcode', 'manufacturer', 'model'],
+    titleSql: "number || ' ' || name",
+    readCapability: 'read_master_data',
+    // As the register shows by itself.
+    extraWhere: "status != 'archived'",
+    route: '/assets',
+  },
 ];
 
 const BY_KIND: ReadonlyMap<string, SearchableKindDef> = new Map(
@@ -172,6 +187,10 @@ export const SEARCHABLE_RECORD_KINDS: readonly SearchableRecordKindDef[] = [
   { kind: 'bank_rule', readCapability: 'read_sales', route: '/bank' },
   { kind: 'settlement_event', readCapability: 'read_books', route: '/umsatz' },
   { kind: 'vorschlag', readCapability: 'read_books', route: '/attention' },
+  // People and contracts (`papers.ts`): `hr_employee_list` `hr.read`, `retainer_list` `billing.read`, `list_recurring_schedules` `read_sales`.
+  { kind: 'employee', readCapability: 'hr.read', route: '/personal' },
+  { kind: 'retainer', readCapability: 'billing.read', route: '/recurring' },
+  { kind: 'recurring_schedule', readCapability: 'read_sales', route: '/recurring' },
 ];
 
 const RECORD_BY_KIND: ReadonlyMap<string, SearchableRecordKindDef> = new Map(

@@ -47,6 +47,16 @@ export interface DocumentLine {
   optional?: boolean;
   /** D00 S1: when the engine filled the line from its item (`fillFromItem: true`); sent back on every save. */
   filledFromItemAt?: string | null;
+  /** D00 US-D00.54: the values the fill took from the item (present only on a filled line); sent back on every save. */
+  filledPriceMinor?: number;
+  filledTaxCode?: string;
+  filledAccountId?: string;
+  /** D00 G1: the unit stamp (only on a line in another unit than the stock unit); sent back unchanged on every save. */
+  unit?: string | null;
+  unitNum?: number | null;
+  unitDen?: number | null;
+  /** G1 v4.3 (R1): a stored label (a unit name with no factor), answered with units on only; sent back as read. */
+  unitLabel?: string | null;
 }
 
 /**
@@ -140,6 +150,8 @@ interface DocumentCore {
   type: DocumentType;
   number: string | null;
   status: DocumentStatus;
+  /** An offer in the list: its last day is over, though the stored state may not say so yet. */
+  expired?: boolean;
   contactId: string | null;
   currency: string;
   sourceDocumentId: string | null;
@@ -151,6 +163,8 @@ interface DocumentCore {
    */
   targetDocumentId: string | null;
   postedEntryId: string | null;
+  /** 'migrated': an open item taken over from another system, whose amount is what the customer owes. */
+  origin?: 'native' | 'migrated';
   subtotalMinor: number;
   taxMinor: number;
   totalMinor: number;
@@ -159,6 +173,11 @@ interface DocumentCore {
    *  the issue date. A line's own `supplyDate` wins (`effectiveSupplyDate`). */
   supplyDate?: string | null;
   dueDate: string | null;
+  /** The terms an invoice froze from its order (US-D03.18), there only when the order named some; the issue counts with them. */
+  paymentTermsDays?: number;
+  paymentTermsRule?: string;
+  /** US-A16.22: the day the customer was given instead, present only when they were; `dueDate` is what the paper says. */
+  effectiveDueDate?: string;
   /**
    * The address this invoice was really emailed to, or null. Written ONLY after a transmission the
    * relay accepted, which makes it evidence rather than decoration: a non-null value means the mail
@@ -253,7 +272,8 @@ export function documentStatusKind(status: string, overdue = false): StatusKind 
  */
 const TRANSITIONS: Record<DocumentType, Partial<Record<DocumentStatus, DocumentStatus[]>>> = {
   quote: {
-    draft: ['issued', 'cancelled'],
+    // An offer leaves its draft by being sent (`quotes_send`, on its page): numbered alone, it has nothing to accept it by.
+    draft: ['cancelled'],
     issued: ['sent', 'cancelled'],
     sent: ['accepted', 'declined', 'expired', 'superseded', 'cancelled'],
     declined: ['superseded'],
@@ -308,6 +328,14 @@ const TRANSITION_LABEL: Partial<Record<DocumentStatus, string>> = {
 /** True once a document has posted a ledger entry, so cancel is a Storno (reversal), never a delete. */
 export function isPosted(doc: DocumentDto): boolean {
   return doc.postedEntryId !== null;
+}
+
+/**
+ * The engine writes the VAT into `totalMinor` when it posts: before that (a draft, a quote) the sum is net. An open
+ * item taken over from another system never posts an entry of its own, and its amount is gross, VAT known or not.
+ */
+export function totalIsNet(doc: DocumentDto): boolean {
+  return !isPosted(doc) && doc.origin !== 'migrated' && doc.taxMinor === 0;
 }
 
 /**
@@ -393,8 +421,5 @@ export function parseMilli(raw: string): number {
   return Number(match[1]) * 1000 + Number((match[2] ?? '').padEnd(3, '0'));
 }
 
-/** A line net total in Rappen, half away from zero, matching the engine's lineTotal. */
-export function lineTotalMinor(quantityMilli: number, unitPriceMinor: number): number {
-  const scaled = quantityMilli * unitPriceMinor;
-  return scaled < 0 ? -Math.round(-scaled / 1000) : Math.round(scaled / 1000);
-}
+/** What a line comes to: the engine's own arithmetic. */
+export { lineGross as lineTotalMinor } from '../../../../src/core/sales/lineAmount';

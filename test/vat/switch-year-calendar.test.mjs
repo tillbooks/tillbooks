@@ -27,7 +27,7 @@ import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
 import { getAction } from '../../dist/api/registry.js';
 
-const AT = '2026-12-31T00:00:00.000Z';
+const AT = '2027-01-15T00:00:00.000Z';
 
 /** A Saldo book (620 bp) whose rate the ESTV adjusts to 680 bp on `switchDay`, switching to effektiv that day. */
 function switchYearBook(switchDay) {

@@ -68,6 +68,11 @@
   color: var(--t-text-faint);
 }
 
+/* A drawing stands on the middle of its word, not on its line. */
+.overflow-menu-item-glyph {
+  display: inline-flex;
+}
+
 /* The break between the ordinary verbs and the destructive ones (K-21): one hairline, inset. */
 .overflow-menu-separator {
   height: 1px;
@@ -101,6 +106,21 @@
   white-space: nowrap;
 }
 
+/* An item with a fact below its name: the name wraps, so the list stays narrow enough to open under its trigger. */
+.overflow-menu-list--portal .btn--menu-two {
+  max-width: 240px;
+  height: auto;
+  padding-block: var(--t-space-0-5);
+  text-align: start;
+  white-space: normal;
+}
+
+.overflow-menu-detail {
+  display: block;
+  color: var(--t-text-dim);
+  font-weight: 400;
+}
+
 /* D187: a word trigger (a filter chip, "+ Filter") opens its menu under its LEADING edge, since it sits
    at the start of a toolbar, not the end of a row. */
 .overflow-menu-list--start {
@@ -109,10 +129,47 @@
 }
 
 /* The quiet heading over a group of items (the filter menu's facet name). */
+/* A choice of its own beside the group's one: the drawn box of a checkbox, in the check's slot. */
+.overflow-menu-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--t-text-dim);
+  border-radius: calc(var(--t-radius-sm) / 2);
+}
+
+.overflow-menu-box[data-mixed]::after {
+  content: '';
+  width: 8px;
+  height: 1px;
+  background: var(--t-text);
+}
+
 .overflow-menu-group {
   padding: var(--t-space-1) var(--t-space-1) var(--t-space-0-5);
   font-size: var(--t-font-sm);
   color: var(--t-text-dim);
+}
+
+.overflow-menu-heading {
+  padding: var(--t-space-1) var(--t-space-1) 0;
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+/* The heading of a conflict's ways out is a sentence, not a label: it wraps inside the menu. */
+.overflow-menu-group--warn {
+  max-width: 34ch;
+  color: var(--t-warn);
+}
+
+.overflow-menu-heading + .overflow-menu-group:not(:first-child) {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 
 .overflow-menu-group:not(:first-child) {
@@ -123,4 +180,104 @@
 /* A word trigger carries no 44px pseudo-target: its words are the target. */
 .overflow-menu-trigger--words::after {
   content: none;
+}
+
+/* A short fact at the end of a line; a long name gives way before it. */
+.overflow-menu-words {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+}
+
+.overflow-menu-sign {
+  display: inline-flex;
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+.overflow-menu-end {
+  flex: none;
+  margin-inline-start: auto;
+  padding-inline-start: var(--t-space-2);
+  color: var(--t-text-dim);
+  font-weight: 400;
+}
+
+/* The glyph of a line stands on the middle of its words. */
+.overflow-menu-item-glyph {
+  display: inline-flex;
+  flex: none;
+}
+
+/* A menu of a list's row (`rows`): its items are as high as the rows, in the plain weight, below the dots. */
+.overflow-menu-list--rows {
+  gap: 0;
+}
+
+.overflow-menu-list--rows .btn--menu {
+  width: 100%;
+  min-height: 36px;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  font-weight: 400;
+}
+
+.overflow-menu-list--rows > .tooltip-wrap {
+  display: flex;
+}
+
+/* An act that is off: the padlock says so, not the fading alone. */
+.overflow-menu-list .btn--menu[aria-disabled='true'] > svg {
+  flex: none;
+}
+
+/* On a phone (`sheet`): from the bottom, above the tab bar, over the full width. */
+.overflow-menu-list--portal.overflow-menu-list--sheet {
+  position: fixed;
+  inset: auto 0 calc(65px + env(safe-area-inset-bottom, 0px));
+  width: auto;
+  max-width: none;
+  padding: var(--t-space-1) var(--t-space-1) 12px;
+  border-width: 0;
+  border-radius: var(--t-radius-lg) var(--t-radius-lg) 0 0;
+}
+
+.overflow-menu-list--sheet .btn--menu {
+  min-height: 44px;
+  padding-inline: 12px;
+}
+
+/* `below` (opt-in): a long list under its trigger. The component gives it the height of the room under the trigger; an
+   entry keeps its own height there (a flex column would press a two-line entry to its minimum) and the list scrolls. */
+.overflow-menu-list--below {
+  overscroll-behavior: contain;
+  /* As wide as drawn: 380 px, and the window less its margins on a phone. */
+  min-width: min(380px, calc(100vw - 32px));
+}
+
+.overflow-menu-list--below.overflow-menu-list--portal .btn--menu-two {
+  max-width: none;
+}
+
+.overflow-menu-list--below .btn--menu {
+  flex: none;
+}
+
+.overflow-menu-list--below .btn--menu-two {
+  height: auto;
+  min-height: 44px;
+}
+
+/* `plain` (opt-in): a drawn value menu. Words in the regular weight, the check at the end of the chosen entry. */
+.overflow-menu-list--plain .btn--menu {
+  font-weight: 400;
+}
+
+.overflow-menu-check--end {
+  margin-inline-start: auto;
+  padding-inline-start: var(--t-space-1);
+  box-sizing: content-box;
+  color: var(--t-text-dim);
 }

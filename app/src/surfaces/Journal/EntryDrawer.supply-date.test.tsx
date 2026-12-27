@@ -101,7 +101,7 @@ describe('a SAVED taxed line keeps its stored Leistungsdatum when the booking da
     expect(within(dialog).queryByText(/^Supply date/)).toBeNull();
     // The way out: the booking date moves to the first open day, the lines are kept.
     await userEvent.click(within(dialog).getByRole('button', { name: 'Change the booking date' }));
-    expect(within(dialog).getByLabelText('Date')).toHaveValue('2024-01-01');
+    expect(within(dialog).getByLabelText('Date')).toHaveValue('01.01.2024');
     expect(await within(dialog).findByText(/^Supply date 15\.12\.2023$/)).toBeInTheDocument();
     await waitFor(() => expect(postButton(dialog)).toBeEnabled());
     await userEvent.click(postButton(dialog));

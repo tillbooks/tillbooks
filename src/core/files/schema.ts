@@ -111,6 +111,8 @@ CREATE TABLE IF NOT EXISTS stored_file_blob (
   sha256       TEXT NOT NULL,
   bytes        INTEGER NOT NULL,
   content      BLOB NOT NULL,
+  -- 1 when a report drew these bytes with the text of a settlement booking in them (A42 §4.6).
+  names_payers INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (workspace_id, sha256)
 );
 `;

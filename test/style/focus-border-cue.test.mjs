@@ -42,6 +42,9 @@ const GLOBAL_CSS = 'app/src/styles/global.css';
 
 /** The six kinds a keyboard can land on, in the order the token rule lists them. */
 const FOCUSABLE_KINDS = ['a', 'button', 'input', 'select', 'textarea', '[tabindex]'];
+/** D297: the central rule is split. Fields take the border cue, the rest take the keyboard-only outline. */
+const FIELD_KINDS = ['input', 'select', 'textarea'];
+const KEYBOARD_KINDS = ['a', 'button', '[tabindex]'];
 
 /**
  * The focusable control classes of `global.css`. Each one must declare a border with a width, so
@@ -382,20 +385,33 @@ function specificity(selector) {
  * @param {string} selector
  * @returns {string[]}
  */
-function focusSelectorProblems(selector) {
+function focusSelectorProblems(selector, kinds = FOCUSABLE_KINDS) {
   /** @type {string[]} */
   const problems = [];
   const s = selector.replace(/\s+/g, ' ').trim();
   if (!s.startsWith(':is(')) problems.push('it does not open with `:is(`');
   if (s.includes(':where(')) problems.push('it still uses `:where(`, which leaves the selector at (0,1,0)');
   if (!s.endsWith(':focus-visible')) problems.push('it does not end in `:focus-visible`');
-  const inner = /^:is\(([^()]*)\)/.exec(s)?.[1] ?? '';
-  const members = splitTopLevel(inner, ',');
-  for (const kind of FOCUSABLE_KINDS) {
-    if (!members.includes(kind)) problems.push(`it does not list \`${kind}\``);
+  // The inner list of the leading `:is(`, read to its balanced close (a field member carries `:not(...)`).
+  let depth = 0;
+  let end = -1;
+  for (let k = 3; k < s.length; k += 1) {
+    if (s.charAt(k) === '(') depth += 1;
+    else if (s.charAt(k) === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        end = k;
+        break;
+      }
+    }
+  }
+  const inner = end > 4 ? s.slice(4, end) : '';
+  const members = splitTopLevel(inner, ',').map((m) => m.trim());
+  for (const kind of kinds) {
+    if (!members.some((m) => m === kind || m.startsWith(`${kind}:not(`) || m.startsWith(`${kind}[`))) problems.push(`it does not list \`${kind}\``);
   }
   const spec = specificity(s);
-  if (spec.join(',') !== '0,2,0') problems.push(`it computes to (${spec.join(',')}), not (0,2,0)`);
+  if (spec[0] !== 0 || spec[1] < 2) problems.push(`it computes to (${spec.join(',')}), below (0,2,0)`);
   return problems;
 }
 
@@ -404,7 +420,7 @@ const read = (/** @type {string} */ file) => readFileSync(join(ROOT, file), 'utf
 /** The token rule that paints the focus ring: its selector ends in :focus-visible. */
 function tokenFocusRules() {
   return rulesOf(read(TOKENS_FILE)).filter(
-    (r) => /:focus-visible\s*$/.test(r.selector) && declarationsOf(r.body).some(([p, v]) => p === 'box-shadow' && v === 'var(--t-focus-ring)'),
+    (r) => /:focus-visible\s*$/.test(r.selector) && !/data-focus-style/.test(r.selector) && declarationsOf(r.body).some(([p, v]) => p === 'box-shadow' && v === 'var(--t-focus-ring)'),
   );
 }
 
@@ -416,7 +432,7 @@ test('global.css and the token file are present and read', () => {
   const rules = rulesOf(read(GLOBAL_CSS));
   assert.ok(rules.length >= 150, `only ${rules.length} rules were read out of ${GLOBAL_CSS}; the walker is not reading the file`);
   assert.ok(clickableClasses(read(GLOBAL_CSS)).size >= 20, 'fewer than 20 clickable classes found in global.css; the cursor scan is not reading the file');
-  assert.equal(tokenFocusRules().length, 1, `${TOKENS_FILE} must carry exactly one focus rule that paints var(--t-focus-ring)`);
+  assert.equal(tokenFocusRules().length, 2, `${TOKENS_FILE} must carry two focus rules that paint var(--t-focus-ring): fields, and keyboard-only controls (D297)`);
 });
 
 // -------------------------------------------------------------------------------------------
@@ -466,16 +482,41 @@ test('mechanism (b)-(d): the pre-K-10 borderless controls are caught, the fixed 
 // The guard proper
 // -------------------------------------------------------------------------------------------
 
-test('(a) the token focus selector is the (0,2,0) :is() form over the six focusable kinds', () => {
-  const rule = tokenFocusRules()[0];
-  assert.ok(rule !== undefined);
-  assert.deepEqual(
-    focusSelectorProblems(rule.selector),
-    [],
-    `the focus rule at ${TOKENS_FILE}:${rule.line} is \`${rule.selector}\`. It must be ` +
-      '`:is(a, button, input, select, textarea, [tabindex]):focus-visible`, specificity (0,2,0), so a resting ' +
-      'single-class border never outranks the brass border cue.',
-  );
+test('(a) D297: the token file splits the focus rule, fields take the border cue and the rest take the keyboard-only outline', () => {
+  const rules = tokenFocusRules();
+  const fields = rules.find((r) => /^:is\(\s*input/.test(r.selector));
+  const keyboard = rules.find((r) => /^:is\(\s*a\s*,/.test(r.selector));
+  assert.ok(fields !== undefined, `${TOKENS_FILE} has no focus rule for fields (input, select, textarea)`);
+  assert.ok(keyboard !== undefined, `${TOKENS_FILE} has no focus rule for keyboard-only controls (a, button, [tabindex])`);
+  assert.deepEqual(focusSelectorProblems(fields.selector, FIELD_KINDS), [], `the field rule at ${TOKENS_FILE}:${fields.line} is \`${fields.selector}\``);
+  assert.deepEqual(focusSelectorProblems(keyboard.selector, KEYBOARD_KINDS), [], `the keyboard rule at ${TOKENS_FILE}:${keyboard.line} is \`${keyboard.selector}\``);
+  const fieldDecls = Object.fromEntries(declarationsOf(fields.body));
+  assert.equal(fieldDecls['outline'], 'none', 'a field draws no outline (D297: its own border steps)');
+  assert.equal(fieldDecls['border-color'], 'var(--t-focus-border)');
+  const keyDecls = Object.fromEntries(declarationsOf(keyboard.body));
+  assert.equal(keyDecls['outline'], 'var(--t-focus-outline)', 'a keyboard-only control draws the 1px neutral line');
+  assert.equal(keyDecls['outline-offset'], 'var(--t-focus-outline-offset)');
+});
+
+test('(a2) D297: the focus tokens are neutral by default, never brass, and `heute` restores the brass pair', () => {
+  const tokens = read(TOKENS_FILE);
+  assert.match(tokens, /--t-focus-ring:\s*0 0 0 0 transparent;/, 'the default ring is a zero-width shadow: no halo');
+  assert.match(tokens, /--t-focus-border:\s*var\(--t-text-dim\);/, 'the default focus border is the neutral text-dim');
+  assert.match(tokens, /--t-focus-outline:\s*1px solid var\(--t-text-dim\);/);
+  assert.match(tokens, /:root\[data-focus-style='heute'\]\s*\{[^}]*--t-focus-border:\s*var\(--t-accent\);/, 'heute brings today\'s brass border back');
+  assert.match(tokens, /:root\[data-focus-style='hauch'\]\s*\{[^}]*0 0 0 3px color-mix\(in srgb, var\(--t-text\) 6%, transparent\)/);
+  assert.match(tokens, /:root\[data-focus-style='grund'\][^{]*\{[^}]*--t-focus-border:\s*var\(--t-border-strong\)/);
+  assert.match(tokens, /:root\[data-hover-edge='akzent'\]\s*\{[^}]*--t-hover-edge:\s*var\(--t-accent\)/);
+});
+
+test('(a3) D297: the three keyboard outlines are the one neutral line, not a 2px brass box', () => {
+  for (const file of [
+    'app/src/components/Buchungszeile/Buchungszeile.css',
+    'app/src/components/Buchungszeile/BzBooking.css',
+    'app/src/surfaces/Uebersicht/UebersichtGear.css',
+  ]) {
+    assert.doesNotMatch(read(file), /outline:\s*2px solid var\(--t-accent\)/, `${file} still draws a 2px brass outline`);
+  }
 });
 
 test('(b) every focusable control class in global.css declares a border for the focus cue to colour', () => {

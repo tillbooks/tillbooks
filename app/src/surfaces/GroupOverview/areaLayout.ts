@@ -4,7 +4,7 @@
  * `moveSlotTo` and `toggleSlot` arrange these slots too).
  *
  * THE VALUE. One object for every area page, keyed by the area's navId; each value the ordered list of
- * that area's tiles, `{ id, on, size? }`. An area the object does not name is the default arrangement.
+ * that area's tiles, `{ id, on, size?, c? }`. An area the object does not name is the default arrangement.
  *
  * NORMALISED ON EVERY READ against the area's pages in the person's menu (`menuIds`): a stored id that is
  * not a page of the area now is dropped, a page the list never names is appended, shown, at its menu
@@ -12,8 +12,10 @@
  * on an area page, and a preference never shows a page the menu no longer has.
  *
  * SIZE. `large` or `small` when the person chose one. Absent, the page's own default applies: large when
- * it carries a key figure, small otherwise (`isLarge`).
+ * it carries a key figure, small otherwise (`isLarge`). `c` is the width its corner was pulled to, in columns of twelve;
+ * absent, the tile is as wide as a column of the page.
  */
+import { BOX_WIDTHS } from '../../components/workspace/useCornerPull';
 import type { PrefValue } from '../../lib/prefs';
 
 export type AreaTileSize = 'large' | 'small';
@@ -26,13 +28,19 @@ export interface AreaSlot {
   id: string;
   on: boolean;
   size?: AreaTileSize;
+  c?: number;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 function slotOf(raw: unknown): AreaSlot | null {
   if (!isRecord(raw) || typeof raw.id !== 'string' || raw.id === '') return null;
-  return { id: raw.id, on: raw.on !== false, ...(raw.size === 'large' || raw.size === 'small' ? { size: raw.size } : {}) };
+  return {
+    id: raw.id,
+    on: raw.on !== false,
+    ...(raw.size === 'large' || raw.size === 'small' ? { size: raw.size } : {}),
+    ...(BOX_WIDTHS.some((w) => w === raw.c) ? { c: raw.c as number } : {}),
+  };
 }
 
 /** The stored list of `areaId`, each id once in the stored order (nothing for an area never arranged). */
@@ -63,11 +71,31 @@ export function areaArrangement(value: unknown, areaId: string, menuIds: readonl
   return out;
 }
 
+/**
+ * `slots` with the stored tiles of `areaId` that are not on the page now, each behind the tile it stood behind: a page
+ * the person may not open today (start-1) keeps its place and its size for the day the right returns.
+ */
+function withUnseen(value: unknown, areaId: string, slots: readonly AreaSlot[]): AreaSlot[] {
+  const out = [...slots];
+  let before: string | null = null;
+  for (const slot of storedOf(value, areaId)) {
+    if (!out.some((s) => s.id === slot.id)) out.splice(before === null ? 0 : out.findIndex((s) => s.id === before) + 1, 0, slot);
+    before = slot.id;
+  }
+  return out;
+}
+
 /** The whole preference with `areaId` set to `slots` (only what differs from nothing), the rest kept. */
 export function withArea(value: unknown, areaId: string, slots: readonly AreaSlot[]): PrefValue {
   const base = isRecord(value) ? { ...value } : {};
-  base[areaId] = slots.map((s) => ({ id: s.id, on: s.on, ...(s.size !== undefined ? { size: s.size } : {}) }));
+  base[areaId] = withUnseen(value, areaId, slots).map((s) => ({ id: s.id, on: s.on, ...(s.size !== undefined ? { size: s.size } : {}), ...(s.c !== undefined ? { c: s.c } : {}) }));
   return base as unknown as PrefValue;
+}
+
+/** The whole preference with `areaId` as `before` held it (nothing there: its default), every other area kept. */
+export function withStoredArea(value: unknown, before: unknown, areaId: string): PrefValue {
+  if (!isArranged(before, areaId)) return withoutArea(value, areaId);
+  return { ...(isRecord(value) ? value : {}), [areaId]: (before as Record<string, unknown>)[areaId] } as unknown as PrefValue;
 }
 
 /** The whole preference without `areaId`: that area back to its default, every other area kept. */
@@ -85,19 +113,17 @@ export function isLarge(slot: AreaSlot, hasFigure: boolean): boolean {
   return slot.size === undefined ? hasFigure : slot.size === 'large';
 }
 
-/** `slots` with `id` switched between large and small, from what it shows now, a new array. */
-export function toggleSize(slots: readonly AreaSlot[], id: string, largeNow: boolean): AreaSlot[] {
-  return slots.map((s) => (s.id === id ? { ...s, size: largeNow ? ('small' as const) : ('large' as const) } : s));
-}
+/** The rows of a small and of a large tile, as its corner counts them. */
+export const rowsOf = (large: boolean): number => (large ? 2 : 1);
 
 /**
- * The column count a grid of `count` large tiles allows at most, so no row is left nearly empty and a
- * lone tile never stretches over the whole width: two for one or two tiles, the count itself up to four,
- * then three or four, whichever fills the last row better (the Übersicht's `balancedColumns` rule).
+ * `slots` with `id` pulled to a size, a new array: the width when one was chosen, large or small only where the pull
+ * changed it, so a tile pulled wider still follows its figure.
  */
-export function largeColumns(count: number): number {
-  if (count <= 2) return 2;
-  if (count <= 4) return count;
-  const fill = (cols: number): number => (count % cols === 0 ? 1 : (count % cols) / cols);
-  return fill(3) > fill(4) ? 3 : 4;
+export function resizeTile(slots: readonly AreaSlot[], id: string, to: { w: number | null; h: number }, largeNow: boolean): AreaSlot[] {
+  return slots.map((s) => {
+    if (s.id !== id) return s;
+    const large = to.h > 1;
+    return { ...s, ...(large === largeNow ? {} : { size: large ? ('large' as const) : ('small' as const) }), ...(to.w === null ? {} : { c: to.w }) };
+  });
 }

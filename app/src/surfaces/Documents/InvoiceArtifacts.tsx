@@ -28,7 +28,7 @@ import { useT, formatDate, formatMoney } from '../../i18n';
 import { Skeleton } from '../../components/states';
 import { Modal } from '../../components/Modal';
 import { CopyButton } from '../../components/CopyButton';
-import { HelpHint } from '../../components/HelpHint';
+import { PageExplain } from '../../components/PageExplain';
 import {
   formatQrReference,
   invoiceErrorKey,
@@ -100,7 +100,7 @@ export function QrPanel({ doc, qr }: QrPanelProps) {
     // a dead end, and the round trip back regenerates the QR with no extra step (M9). The mapping is
     // shared with S7's send refusal, so the panel and the dialog can never name different cures for
     // the same cause, and a missing creditor ADDRESS no longer offers "IBAN hinterlegen".
-    const wayOut = qrGapWayOut(qr.reason);
+    const wayOut = qrGapWayOut(qr.reason, doc.contactId);
     return (
       <section className="invoice-qr-panel panel" aria-label={t('invoice.qr.title')}>
         <h2 className="documents-section-title">{t('invoice.qr.unavailable')}</h2>
@@ -150,11 +150,7 @@ export function QrPanel({ doc, qr }: QrPanelProps) {
                 either word. Which one an invoice carries is decided by the creditor's IBAN kind and
                 is not a choice anyone makes here, so the honest affordance is an explanation on
                 demand rather than a control. */}
-            <HelpHint
-              label={t('invoice.qr.referenceHelpLabel')}
-              title={t(`invoice.qr.referenceHelp.${bill.referenceType === 'QRR' ? 'qrr' : 'scor'}.title`)}
-              body={t(`invoice.qr.referenceHelp.${bill.referenceType === 'QRR' ? 'qrr' : 'scor'}.body`)}
-            />
+            <PageExplain of={bill.referenceType === 'QRR' ? 'qrrReference' : 'scorReference'} help={{ label: t('invoice.qr.referenceHelpLabel'), title: t(`invoice.qr.referenceHelp.${bill.referenceType === 'QRR' ? 'qrr' : 'scor'}.title`) }} />
           </dt>
           <dd>
             <span className="t-num">

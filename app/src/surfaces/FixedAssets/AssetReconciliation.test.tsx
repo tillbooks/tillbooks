@@ -15,6 +15,7 @@ import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import { AssetReconciliation } from './AssetReconciliation';
 import de from './messages.de-CH.json';
+import core from '../../i18n/de-CH.json';
 
 type CannedHandler = (input: Record<string, unknown>) => RestResponse;
 type Canned = Record<string, RestResponse | CannedHandler>;
@@ -86,6 +87,13 @@ function renderSurface(canned: Canned, workspaceId: string | null = 'ws_test') {
 }
 
 describe('AssetReconciliation', () => {
+  it('without the right it shows the padlock, not a red error', async () => {
+    renderSurface({ asset_reconciliation_report: { status: 403, body: { ok: false, error: 'permission_denied' } } });
+    expect(await screen.findByText(core.states.permission.body)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: de.assets.reconciliation.title })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('renders a balanced report with the control-account row and summary cards', async () => {
     renderSurface({ asset_reconciliation_report: balancedReport });
     expect((await screen.findAllByText(/1500 Maschinen/)).length).toBeGreaterThan(0);

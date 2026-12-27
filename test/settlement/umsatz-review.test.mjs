@@ -343,9 +343,9 @@ test('[H2] the feed review fetches without booking; the pull books what was revi
 });
 
 test('the feed review defaults to the quarter of settlement.review_period around today; several sources must be named', () => {
-  assert.deepEqual(periodAround('2026-11-13', 'quarter'), { from: '2026-10-01', to: '2026-12-31' });
-  assert.deepEqual(periodAround('2026-02-10', 'month'), { from: '2026-02-01', to: '2026-02-28' });
-  assert.deepEqual(periodAround('2026-08-31', 'year'), { from: '2026-01-01', to: '2026-12-31' });
+  assert.deepEqual(periodAround('2026-11-13', 'quarter', '01-01'), { from: '2026-10-01', to: '2026-12-31' });
+  assert.deepEqual(periodAround('2026-02-10', 'month', '01-01'), { from: '2026-02-01', to: '2026-02-28' });
+  assert.deepEqual(periodAround('2026-08-31', 'year', '01-01'), { from: '2026-01-01', to: '2026-12-31' });
   const t = reviewWorld({ now: '2026-08-20T08:00:00.000Z' });
   must(setSettlementSource(t.fctx, { system: SYSTEM, processor: PROCESSOR, baseUrl: BASE, fromDate: '2026-07-01', feedToken: TOKEN, idempotencyKey: 'src' }));
   t.box.doc = docOf(JULY);
@@ -634,11 +634,20 @@ test('[code r2 pre-mortem] a member before the source\'s from-date is left off b
 
 test('[code r2 L1] a changed payer text changes what is booked, so the digest refuses the booking review_stale', () => {
   const t = reviewWorld();
+  setting(t, 'settlement.entry_text_payer', 'name');
   const seen = must(fileReview(t, JULY));
   const renamed = { ...SALE, counterparty: 'Erfundene Person Neu' };
   refused(importSettlement(t.fctx, { settlement: docOf([renamed, FEE, TRANSFER, PAYOUT]), expectReviewSha256: seen.reviewSha256, idempotencyKey: 'imp-l1' }), 'review_stale');
   assert.equal(count(t, 'settlement_event'), 0);
   must(importSettlement(t.fctx, { settlement: docOf(JULY), expectReviewSha256: seen.reviewSha256, idempotencyKey: 'imp-l1-ok' }));
+});
+
+test('[S20] under the default (omit) the payer is not booked, so a changed payer leaves the digest alone; a changed text still refuses', () => {
+  const t = reviewWorld();
+  const seen = must(fileReview(t, JULY));
+  const book = (sale, key) => importSettlement(t.fctx, { settlement: docOf([sale, FEE, TRANSFER, PAYOUT]), expectReviewSha256: seen.reviewSha256, idempotencyKey: key });
+  refused(book({ ...SALE, description: 'Erfundener Text Neu' }, 'imp-s20-text'), 'review_stale');
+  must(book({ ...SALE, counterparty: 'Erfundene Person Neu' }, 'imp-s20-payer'));
 });
 
 // --- the counterparty refs and privacy -----------------------------------------------------------

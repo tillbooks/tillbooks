@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter } from 'react-router-dom';
@@ -24,6 +24,7 @@ import {
   type DataTableColumn,
   type DataTableFooterCell,
   type DataTableGroup,
+  type DataTableProps,
   type SortState,
 } from './DataTable';
 
@@ -69,6 +70,7 @@ interface HarnessProps {
   groups?: DataTableGroup<Invoice>[];
   collapsibleGroups?: boolean;
   defaultCollapsedGroups?: string[];
+  expand?: DataTableProps<Invoice>['expand'];
 }
 
 function renderTable({
@@ -474,6 +476,20 @@ describe('DataTable, the optional grouped/tree model', () => {
     expect(screen.getByText('RE-003')).toBeInTheDocument();
   });
 
+  it('draws a group\'s sum in the column it sums, and the row still spans the table', () => {
+    const { container } = renderTable({ groups: [{ ...groups[0]!, sum: { key: columns()[1]!.key, content: '42.00' } }] });
+    const cells = [...container.querySelectorAll<HTMLTableCellElement>('td.data-table-group-cell')];
+    expect(cells.map((c) => c.textContent)).toEqual(['Aktiven', '42.00']);
+    expect(cells.reduce((n, c) => n + c.colSpan, 0)).toBe(2);
+  });
+
+  it('puts the chevron before the first column when asked, and every row keeps the same number of cells', () => {
+    const { container } = renderTable({ groups, expand: { render: () => 'mehr', label: () => 'Zeile', lead: true } });
+    const rows = [...container.querySelectorAll<HTMLTableRowElement>('tr')];
+    expect(container.querySelector('.data-table-row')!.firstElementChild).toHaveClass('data-table-expand');
+    expect(new Set(rows.map((r) => [...r.cells].reduce((n, c) => n + c.colSpan, 0)))).toEqual(new Set([3]));
+  });
+
   it('leaves group headers as plain labels (no disclosure) unless collapsibleGroups is set', () => {
     renderTable({ groups });
     expect(screen.queryByRole('button', { name: /Aktiven/ })).toBeNull();
@@ -607,10 +623,14 @@ describe('DataTable, the stylesheet honours the layout law', () => {
   // vitest runs with the app root as cwd; resolve the co-located stylesheet from there.
   const css = readFileSync(resolve(process.cwd(), 'src/components/DataTable.css'), 'utf8');
 
-  it('gives an OVERFLOWING frame its own horizontal scroll with a reserved gutter', () => {
+  it('gives an OVERFLOWING frame its own horizontal scroll, sideways only and with no vertical gutter', () => {
     // K-19: `scroll`, not `auto`, so the thin bar is drawn at rest and the cut is visible.
     expect(css).toMatch(/\.data-table-frame\[data-overflow\]\s*\{[^}]*overflow-x:\s*scroll/);
-    expect(css).toMatch(/\.data-table-frame\[data-overflow\]\s*\{[^}]*scrollbar-gutter:\s*stable/);
+    // Owner, 20.12.2026: the frame is as tall as its table, so it never scrolls vertically, and
+    // `scrollbar-gutter: stable` (which reserves the VERTICAL gutter) took 15px from a sideways frame.
+    expect(css).toMatch(/\.data-table-frame\[data-overflow\]\s*\{[^}]*overflow-y:\s*hidden/);
+    const rule = /\.data-table-frame\[data-overflow\]\s*\{([^}]*)\}/.exec(css);
+    expect(rule![1]).not.toMatch(/scrollbar-gutter/);
   });
 
   it('F-04: leaves a FITTING frame transparent to scrolling, so <main> stays the sticky containing block', () => {
@@ -743,5 +763,154 @@ describe('DataTable, F-04: the sticky header never covers the first row at scrol
       if (widths.scrollWidth) Object.defineProperty(Element.prototype, 'scrollWidth', widths.scrollWidth);
       if (widths.clientWidth) Object.defineProperty(Element.prototype, 'clientWidth', widths.clientWidth);
     }
+  });
+});
+
+describe('DataTable, a record being added (newRow)', () => {
+  const columnsOf: DataTableColumn<Invoice>[] = [
+    { key: 'number', header: 'Nummer', render: (r) => r.number },
+    { key: 'amount', header: 'Betrag', numeric: true, render: (r) => r.amountMinor },
+  ];
+  const draw = (rows: Invoice[], newRow?: string) =>
+    render(
+      <I18nProvider>
+        <DataTable
+          caption="Rechnungen"
+          columns={columnsOf}
+          rows={rows}
+          rowKey={(r) => r.id}
+          emptyState={<p>Noch keine Rechnung</p>}
+          expand={{ render: (r) => r.number, label: (r) => r.number }}
+          {...(newRow === undefined ? {} : { newRow: <input aria-label={newRow} /> })}
+        />
+      </I18nProvider>,
+    );
+
+  it('stands first, over the rows, as wide as the table', () => {
+    draw(ROWS, 'Neue Nummer');
+    const first = screen.getAllByRole('row')[1]!;
+    expect(within(first).getByRole('textbox', { name: 'Neue Nummer' })).toBeInTheDocument();
+    expect(first.querySelector('td')).toHaveAttribute('colspan', '3');
+    expect(screen.getByText('RE-001')).toBeInTheDocument();
+  });
+
+  it('draws the table for the first record of an empty list, and the empty state without it', () => {
+    const { unmount } = draw([], 'Neue Nummer');
+    expect(screen.getByRole('columnheader', { name: 'Nummer' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Neue Nummer' })).toBeInTheDocument();
+    expect(screen.queryByText('Noch keine Rechnung')).not.toBeInTheDocument();
+    unmount();
+    draw([]);
+    expect(screen.getByText('Noch keine Rechnung')).toBeInTheDocument();
+  });
+});
+
+describe('DataTable, the quiet list (`plain`), a column’s `sub`, `expand.byRow` and a `fixed` group', () => {
+  const columnsOf: DataTableColumn<Invoice>[] = [
+    { key: 'number', header: 'Nummer', rowHeader: true, render: (r) => r.number },
+    { key: 'amount', header: 'Betrag', sub: 'in Rappen', numeric: true, render: (r) => r.amountMinor },
+  ];
+  const draw = (props: Pick<DataTableProps<Invoice>, 'plain' | 'expand' | 'groups' | 'collapsibleGroups'> = {}) =>
+    render(
+      <I18nProvider>
+        <DataTable<Invoice> caption="Rechnungen" columns={columnsOf} rows={ROWS} rowKey={(r) => r.id} {...props} />
+      </I18nProvider>,
+    );
+  const expand = { render: (r: Invoice) => <p>{`Innen ${r.number}`}</p>, label: (r: Invoice) => r.number };
+
+  it('`plain`: the whole row opens and carries no chevron; the button for the keyboard stands unseen in the name', async () => {
+    const user = userEvent.setup();
+    const { container } = draw({ plain: true, expand });
+    expect(container.querySelector('.data-table-wrap')).toHaveAttribute('data-plain');
+    expect(container.querySelector('.data-table-expand')).toBeNull();
+    const row = screen.getByRole('rowheader', { name: /RE-002/ }).closest('tr') as HTMLElement;
+    const toggle = within(row).getByRole('button', { name: /^RE-002: / });
+    expect(toggle).toHaveClass('visually-hidden');
+    expect(toggle.closest('th')).not.toBeNull();
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(within(row).getByText('-4200'));
+    expect(screen.getByText('Innen RE-002')).toBeInTheDocument();
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await user.click(toggle);
+    expect(screen.queryByText('Innen RE-002')).toBeNull();
+  });
+
+  it('without `plain` the chevron has its own cell', () => {
+    const { container } = draw({ expand });
+    expect(container.querySelector('.data-table-wrap')).not.toHaveAttribute('data-plain');
+    expect(container.querySelectorAll('td.data-table-expand')).toHaveLength(3);
+  });
+
+  it('a column’s `sub` stands under its name in the head', () => {
+    draw();
+    const head = screen.getByRole('columnheader', { name: /^Betrag/ });
+    expect(head.querySelector('.data-table-head-sub')).toHaveTextContent('in Rappen');
+    expect(screen.getByRole('columnheader', { name: 'Nummer' }).querySelector('.data-table-head-sub')).toBeNull();
+  });
+
+  it('`expand.byRow: false`: a press on the row opens nothing, and no toggle is drawn; the caller opens it', async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const { rerender } = draw({ expand: { ...expand, byRow: false, openKey: null, onOpenChange } });
+    const row = screen.getByRole('rowheader', { name: 'RE-001' }).closest('tr') as HTMLElement;
+    await user.click(within(row).getByText('125000'));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /RE-001/ })).toBeNull();
+    expect(row).not.toHaveClass('data-table-row--clickable');
+    rerender(
+      <I18nProvider>
+        <DataTable<Invoice> caption="Rechnungen" columns={columnsOf} rows={ROWS} rowKey={(r) => r.id} expand={{ ...expand, byRow: false, openKey: 'a', onOpenChange }} />
+      </I18nProvider>,
+    );
+    expect(screen.getByText('Innen RE-001')).toBeInTheDocument();
+  });
+
+  it('a `fixed` group’s head is words, never a toggle, also where the groups fold', async () => {
+    const user = userEvent.setup();
+    draw({
+      plain: true,
+      collapsibleGroups: true,
+      groups: [
+        { key: 'open', header: 'Offen', rows: [ROWS[0]!], fixed: true },
+        { key: 'done', header: 'Erledigt', rows: [ROWS[1]!] },
+      ],
+    });
+    expect(screen.getByText('Offen')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Offen' })).toBeNull();
+    const fold = screen.getByRole('button', { name: 'Erledigt' });
+    expect(fold).toHaveAttribute('aria-expanded', 'true');
+    await user.click(fold);
+    expect(screen.queryByText('RE-002')).toBeNull();
+    expect(screen.getByText('RE-001')).toBeInTheDocument();
+  });
+});
+
+describe('the empty room at the end of a row with acts', () => {
+  it('a press out there opens the row, one beside «…» does not', () => {
+    const onRowClick = vi.fn();
+    render(
+      <I18nProvider>
+        <DensityProvider>
+          <DataTable
+            columns={[{ key: 'name', header: 'Name', render: (r: { id: string }) => r.id }]}
+            rows={[{ id: 'A' }]}
+            rowKey={(r) => r.id}
+            caption="Listen"
+            onRowClick={onRowClick}
+            rowLabel={(r) => r.id}
+            rowActions={() => [{ key: 'x', label: 'Löschen', onSelect: () => undefined }]}
+            rowActionsLabel={() => 'Aktionen'}
+          />
+        </DensityProvider>
+      </I18nProvider>,
+    );
+    const cell = document.querySelector('td.data-table-actions') as HTMLElement;
+    cell.getBoundingClientRect = () => ({ left: 400, right: 1000, top: 0, bottom: 38, width: 600, height: 38, x: 400, y: 0, toJSON: () => ({}) });
+    fireEvent.click(cell, { clientX: 980 });
+    expect(onRowClick).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Aktionen' }), { clientX: 500 });
+    expect(onRowClick).not.toHaveBeenCalled();
+    fireEvent.click(cell, { clientX: 600 });
+    expect(onRowClick).toHaveBeenCalledTimes(1);
   });
 });

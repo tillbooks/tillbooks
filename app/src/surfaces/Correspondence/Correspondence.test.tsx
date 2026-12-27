@@ -26,6 +26,7 @@ import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
 import { neverSettles, watchReads } from '../../test-transport';
 import Correspondence from './index';
 import de from './messages.de-CH.json';
+import shared from '../../i18n/de-CH.json';
 
 type CannedHandler = (input: Record<string, unknown>) => RestResponse;
 type Canned = Record<string, RestResponse | CannedHandler>;
@@ -163,6 +164,38 @@ describe('Korrespondenz, the queue', () => {
     expect(screen.getAllByText(new RegExp(de.mail.draft.badge)).length).toBeGreaterThan(1);
   });
 
+  it('sorts inside the states by the message count and filters by direction, the groups standing', async () => {
+    renderMail({
+      ...baseCanned(),
+      mail_threads_list: ok({
+        items: [
+          THREAD({ id: 'mailthr_1', subject: 'Viele', messageCount: 9 }),
+          THREAD({ id: 'mailthr_2', subject: 'Wenige', messageCount: 1, lastDirection: 'outbound' }),
+          THREAD({ id: 'mailthr_3', subject: 'Fertig', messageCount: 5, bucket: 'done' }),
+        ],
+        total: 3,
+      }),
+    });
+    const rows = () => screen.queryAllByRole('row', { name: new RegExp(`^${de.mail.action.open}: `) }).map((row) => row.getAttribute('aria-label')?.split(': ')[1]);
+    await screen.findByRole('table');
+    expect(rows()).toEqual(['Viele', 'Wenige', 'Fertig']);
+    await userEvent.click(screen.getByRole('button', { name: de.mail.column.messages }));
+    expect(rows()).toEqual(['Wenige', 'Viele', 'Fertig']);
+    await userEvent.click(screen.getByRole('button', { name: `Filter ${de.mail.column.direction}` }));
+    await userEvent.click(screen.getByRole('checkbox', { name: new RegExp(de.mail.direction.outbound) }));
+    expect(rows()).toEqual(['Wenige']);
+    expect(screen.getByRole('heading', { name: new RegExp(de.mail.bucket.done) })).toBeInTheDocument();
+  });
+
+  it('a filter that matches nothing says so and offers the way back', async () => {
+    renderMail({ ...baseCanned(), mail_threads_list: ok({ items: [THREAD({ id: 'mailthr_1', subject: 'Eins' })], total: 1 }) });
+    await screen.findByRole('table');
+    await userEvent.click(screen.getByRole('button', { name: `Filter ${de.mail.column.messages}` }));
+    await userEvent.type(screen.getByRole('textbox'), '>900');
+    await userEvent.click(await screen.findByRole('button', { name: shared.states.empty.clearFilter }));
+    expect(await screen.findByText('Eins')).toBeInTheDocument();
+  });
+
   it('opens a thread and renders bodies, the stale warning in words, and message_moved per message', async () => {
     const canned: Canned = {
       ...baseCanned(),
@@ -246,6 +279,80 @@ describe('Korrespondenz, the writes', () => {
       // The first reindex rides the connect (US-E04.1: "the first reindex is queued").
       expect(asked.find((a) => a.action === 'mail_reindex')?.input.accountId).toBe('mailacc_9');
     });
+  });
+
+  it('asks whose folder it is when the letters do not say so, and presets no answer', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderMail(
+      {
+        ...baseCanned(),
+        mail_threads_list: ok({ items: [], total: 0 }),
+        mail_accounts_list: ok({ accounts: [], supportedAdapters: ['apple_mail', 'thunderbird'] }),
+        mail_connect: reject('invalid_input', { field: 'accountId', reason: 'account_unclear', newAccount: 'new', waiting: [{ accountId: 'mailacc_r', letters: 5, found: 2 }] }),
+      },
+      asked,
+    );
+    await screen.findByText(de.mail.empty);
+    await userEvent.click(screen.getByRole('button', { name: de.mail.action.connect }));
+    await userEvent.type(screen.getByLabelText(de.mail.connect.storePath), '/Users/x/Mail');
+    await userEvent.type(screen.getByLabelText(de.mail.connect.address), 'a@muster.example');
+    const submit = () => userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: de.mail.action.connect }));
+    await submit();
+    expect(await screen.findByText(de.mail.error.account_unclear)).toBeInTheDocument();
+    await submit();
+    const sent = () => asked.filter((a) => a.action === 'mail_connect').map((a) => a.input.accountId);
+    await waitFor(() => expect(sent()).toEqual([undefined, undefined]));
+    await userEvent.click(screen.getByLabelText(de.mail.connect.owner));
+    await userEvent.click(await screen.findByRole('option', { name: de.mail.connect.owner_waiting.replace('{found}', '2').replace('{letters}', '5') }));
+    await submit();
+    await waitFor(() => expect(sent()).toEqual([undefined, undefined, 'mailacc_r']));
+  });
+
+  it('tells two restored accounts with the same counts apart by their newest letter', async () => {
+    const two = [
+      { accountId: 'mailacc_r', letters: 5, found: 0, newest: '2026-07-14T09:00:00.000Z' },
+      { accountId: 'mailacc_s', letters: 5, found: 0, newest: '2026-03-02T09:00:00.000Z', connected: true },
+    ];
+    renderMail({
+      ...baseCanned(),
+      mail_threads_list: ok({ items: [], total: 0 }),
+      mail_accounts_list: ok({ accounts: [], supportedAdapters: ['apple_mail', 'thunderbird'] }),
+      mail_connect: reject('invalid_input', { field: 'accountId', reason: 'account_unclear', newAccount: 'new', waiting: two }),
+    });
+    await screen.findByText(de.mail.empty);
+    await userEvent.click(screen.getByRole('button', { name: de.mail.action.connect }));
+    await userEvent.type(screen.getByLabelText(de.mail.connect.storePath), '/Users/x/Mail');
+    await userEvent.type(screen.getByLabelText(de.mail.connect.address), 'a@muster.example');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: de.mail.action.connect }));
+    await userEvent.click(await screen.findByLabelText(de.mail.connect.owner));
+    expect(await screen.findByRole('option', { name: /14\.07\.2026/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /02\.03\.2026/ })).toHaveTextContent(de.mail.connect.owner_connected.split(',')[0]!);
+  });
+
+  it('reads only accounts that have a folder', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderMail(
+      {
+        ...baseCanned(),
+        mail_accounts_list: ok({
+          accounts: [{ ...ACCOUNT, storePath: '/Users/x/Mail' }, { ...ACCOUNT, id: 'mailacc_r', address: 'b@muster.example', storePath: '' }],
+          supportedAdapters: ['apple_mail', 'thunderbird'],
+        }),
+        mail_reindex: ok({ accountId: 'mailacc_1', indexed: 1, skipped: 0, removed: 0, awaited: 0, skippedReasons: {} }),
+      },
+      asked,
+    );
+    await userEvent.click((await screen.findAllByRole('button', { name: new RegExp(`^${de.mail.action.reindex}`) }))[0]!);
+    await waitFor(() => expect(asked.filter((a) => a.action === 'mail_reindex').map((a) => a.input.accountId)).toEqual(['mailacc_1']));
+  });
+
+  it('does not call an account connected whose folder a restore left out', async () => {
+    renderMail({
+      ...baseCanned(),
+      mail_accounts_list: ok({ accounts: [{ ...ACCOUNT, id: 'mailacc_r', address: 'b@muster.example', storePath: '' }], supportedAdapters: ['apple_mail', 'thunderbird'] }),
+    });
+    expect(await screen.findByText(de.mail.account.noFolder.replace('{address}', 'b@muster.example'))).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(de.mail.account.never))).toBeNull();
   });
 
   it('renders needs_mailstore as the named-clients refusal, never a stack trace', async () => {

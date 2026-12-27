@@ -1,0 +1,22 @@
+{
+  "nav": {
+    "contactTemplates": "Vorlagen für Kunden"
+  },
+  "contactTemplates": {
+    "new": "Neue Vorlage",
+    "currency": "Währung",
+    "default": "Standard",
+    "isDefault": "{name} ist Standard",
+    "empty": "Noch keine Vorlagen",
+    "noWorkspace": "Wähle einen Arbeitsbereich.",
+    "unread": "Die Vorlagen konnten nicht gelesen werden."
+  },
+  "help": {
+    "ContactTemplates": {
+      "title": "Vorlagen für Kunden",
+      "body": "Eine Vorlage hält die üblichen Werte eines neuen Kunden: Art, Währung, Zahlungsfrist, Sprache und Segmente. Im Formular für einen neuen Kontakt wählst du sie aus, und TILL füllt die Felder vor.\n\nDie Werte werden kopiert, nicht verknüpft: Änderst du die Vorlage später, bleiben bestehende Kunden, wie sie sind. Eine Vorlage als Standard gilt für jeden neuen Kunden, bis du im Formular eine andere wählst.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

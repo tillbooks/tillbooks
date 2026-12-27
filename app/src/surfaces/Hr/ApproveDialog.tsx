@@ -41,7 +41,7 @@ interface Preview {
   totalBaseMinor: number;
   legs: Leg[];
   payableAccountNumber: string | null;
-  warnings: { lineId: string; code: string }[];
+  warnings: { lineId: string; code: string; person: string }[];
   forPayroll: { lineId: string; amountBaseMinor: number }[];
 }
 
@@ -59,7 +59,7 @@ function parsePreview(body: unknown): Preview | null {
       credit: typeof l.credit === 'number' ? l.credit : 0,
     })),
     payableAccountNumber: typeof r.payableAccountNumber === 'string' ? r.payableAccountNumber : null,
-    warnings: list(r.warnings).map((w) => ({ lineId: String(w.lineId ?? ''), code: String(w.code ?? '') })),
+    warnings: list(r.warnings).map((w) => ({ lineId: String(w.lineId ?? ''), code: String(w.code ?? ''), person: String(w.otherEmployeeName ?? '') })),
     forPayroll: list(r.forPayroll).map((f) => ({ lineId: String(f.lineId ?? ''), amountBaseMinor: typeof f.amountBaseMinor === 'number' ? f.amountBaseMinor : 0 })),
   };
 }
@@ -234,7 +234,7 @@ export function ApproveDialog({ claim, onClose, onDone }: ApproveDialogProps) {
                 {preview.warnings.map((w, i) => (
                   <li key={`${w.lineId}-${w.code}-${i}`}>
                     {lineName(w.lineId) !== '' ? `${lineName(w.lineId)}: ` : ''}
-                    {warningText(t, w.code)}
+                    {warningText(t, w.code, { person: w.person })}
                   </li>
                 ))}
               </ul>

@@ -150,8 +150,7 @@ test('C4: Q7 on a multi-day camt.053 over the period end reads the balance at th
     { ref: 'y', amountMinor: 7000, cd: 'DBIT', date: '2026-04-02' },
   ] }), idempotencyKey: key() }));
   const v = evaluateValidation(t.ctx, 'bank_balance_matches', { label: '2026-03', periodStart: '2026-03-01', periodEnd: '2026-03-31' });
-  assert.equal(v.figures.accounts[0].statementMinor, 99000);
-  assert.equal(v.figures.accounts[0].differenceMinor, 0);
+  assert.deepEqual([v.figures.lines[0].bankMinor, v.figures.lines[0].status], [99000, 'equal']);
   const w = evaluateValidation(t.ctx, 'bank_balance_matches', { label: '2026-04', periodStart: '2026-04-01', periodEnd: '2026-04-03' });
-  assert.equal(w.figures.accounts[0].statementMinor, 92000);
+  assert.equal(w.figures.lines[0].bankMinor, 92000);
 });

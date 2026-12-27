@@ -8,6 +8,9 @@
  *   - a BILL override: "r % if paid by this date", which wins over the vendor default. `rateBp = 0`
  *     on a bill is an explicit "this bill has no Skonto", so one bill can opt out of a default.
  *
+ * A term may carry a SECOND, lower step with a later day (D342, bills-skonto: 3 % in 10 days, 2 % in 30). The step a
+ * payment earns is the highest one whose day it still meets.
+ *
  * A Skonto is a CONTRACT term (never statutory), so nothing here invents one: a bill with neither a
  * default nor an override has no Skonto, and the optimiser never assumes otherwise.
  *
@@ -24,6 +27,7 @@ import type { Result } from '../result.js';
 import { optionalId, requireString } from '../ledger/inputGuards.js';
 import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
 import { addDays } from './calendar.js';
+import { markerOf } from '../purchase/prepaymentMarker.js';
 
 /** §H-ENUM: what a Skonto term is attached to. */
 export const SKONTO_SCOPES = ['vendor', 'bill'] as const;
@@ -48,6 +52,10 @@ export interface SetSkontoTermInput {
   rateBp: number;
   days?: number;
   untilDate?: string;
+  /** The second step: a lower rate for a later day (`secondDays` on a vendor default, `secondUntilDate` on a bill). */
+  secondRateBp?: number;
+  secondDays?: number;
+  secondUntilDate?: string;
   idempotencyKey: string;
 }
 
@@ -58,6 +66,9 @@ interface SkontoRow {
   rate_bp: number;
   days: number | null;
   until_date: string | null;
+  rate2_bp: number | null;
+  days2: number | null;
+  until2_date: string | null;
   created_by: string | null;
   created_at: string;
   updated_by: string | null;
@@ -74,6 +85,9 @@ function view(row: SkontoRow, name: string | null) {
     rateBp: row.rate_bp,
     days: row.days,
     untilDate: row.until_date,
+    secondRateBp: row.rate2_bp,
+    secondDays: row.days2,
+    secondUntilDate: row.until2_date,
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedBy: row.updated_by,
@@ -97,6 +111,15 @@ export function setSkontoTerm(ctx: WorkspaceContext, input: SetSkontoTermInput):
     return err('invalid_input', { field: 'rateBp', min: 0, max: SKONTO_MAX_BP });
   }
 
+  const second = input.secondRateBp ?? null;
+  if (second === null) {
+    if (input.secondDays !== undefined || input.secondUntilDate !== undefined) return err('invalid_input', { field: 'secondRateBp' });
+  } else if (!Number.isSafeInteger(second) || second < 1 || second >= input.rateBp) {
+    return err('invalid_input', { field: 'secondRateBp', min: 1, max: input.rateBp - 1, reason: 'the second step is lower than the first' });
+  }
+  let days2: number | null = null;
+  let until2: string | null = null;
+
   let scope: SkontoScope;
   let scopeId: string;
   let days: number | null = null;
@@ -114,6 +137,15 @@ export function setSkontoTerm(ctx: WorkspaceContext, input: SetSkontoTermInput):
       }
       days = input.days as number;
     }
+    if (input.secondUntilDate !== undefined) {
+      return err('invalid_input', { field: 'secondUntilDate', reason: 'a vendor default takes secondDays, a bill takes secondUntilDate' });
+    }
+    if (second !== null) {
+      if (!Number.isSafeInteger(input.secondDays) || (input.secondDays as number) <= (days as number) || (input.secondDays as number) > SKONTO_MAX_DAYS) {
+        return err('invalid_input', { field: 'secondDays', min: (days as number) + 1, max: SKONTO_MAX_DAYS, reason: 'the second step runs longer than the first' });
+      }
+      days2 = input.secondDays as number;
+    }
     const vendor = ctx.store.db
       .prepare("SELECT id FROM contact WHERE workspace_id = ? AND id = ? AND party_role IN ('vendor', 'both')")
       .get(ctx.workspaceId, scopeId) as { id: string } | undefined;
@@ -128,10 +160,22 @@ export function setSkontoTerm(ctx: WorkspaceContext, input: SetSkontoTermInput):
       if (!isIsoDay(input.untilDate)) return err('invalid_input', { field: 'untilDate' });
       untilDate = input.untilDate;
     }
+    if (input.secondDays !== undefined) {
+      return err('invalid_input', { field: 'secondDays', reason: 'a vendor default takes secondDays, a bill takes secondUntilDate' });
+    }
+    if (second !== null) {
+      if (!isIsoDay(input.secondUntilDate) || input.secondUntilDate <= (untilDate as string)) {
+        return err('invalid_input', { field: 'secondUntilDate', reason: 'the second step runs longer than the first' });
+      }
+      until2 = input.secondUntilDate;
+    }
     const bill = ctx.store.db
       .prepare('SELECT id FROM vendor_bill WHERE workspace_id = ? AND id = ?')
       .get(ctx.workspaceId, scopeId) as { id: string } | undefined;
     if (bill === undefined) return err('not_found', { vendorBillId: scopeId });
+    if (input.rateBp > 0 && markerOf(ctx, scopeId) !== undefined) {
+      return err('unsupported', { field: 'vendorBillId', reason: 'skonto_on_prepayment_invoice', vendorBillId: scopeId, hint: 'a deduction on an Anzahlungsrechnung is a credit note on it (create_vendor_credit with correctsBillId)' });
+    }
   }
 
   const scopedKey = JSON.stringify(['liquidity_skonto_set', input.idempotencyKey]);
@@ -146,19 +190,19 @@ export function setSkontoTerm(ctx: WorkspaceContext, input: SetSkontoTermInput):
       ctx.store.db
         .prepare(
           `INSERT INTO skonto_term
-             (id, workspace_id, scope_kind, scope_id, rate_bp, days, until_date, idempotency_key,
+             (id, workspace_id, scope_kind, scope_id, rate_bp, days, until_date, rate2_bp, days2, until2_date, idempotency_key,
               created_by, created_at, updated_by, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(id, ctx.workspaceId, scope, scopeId, input.rateBp, days, untilDate, input.idempotencyKey, ctx.actor, now, ctx.actor, now);
+        .run(id, ctx.workspaceId, scope, scopeId, input.rateBp, days, untilDate, second, days2, until2, input.idempotencyKey, ctx.actor, now, ctx.actor, now);
     } else {
       id = existing.id;
       ctx.store.db
         .prepare(
-          `UPDATE skonto_term SET rate_bp = ?, days = ?, until_date = ?, updated_by = ?, updated_at = ?
+          `UPDATE skonto_term SET rate_bp = ?, days = ?, until_date = ?, rate2_bp = ?, days2 = ?, until2_date = ?, updated_by = ?, updated_at = ?
             WHERE workspace_id = ? AND id = ?`,
         )
-        .run(input.rateBp, days, untilDate, ctx.actor, now, ctx.workspaceId, id);
+        .run(input.rateBp, days, untilDate, second, days2, until2, ctx.actor, now, ctx.workspaceId, id);
     }
     const row = ctx.store.db
       .prepare('SELECT * FROM skonto_term WHERE workspace_id = ? AND id = ?')
@@ -194,11 +238,43 @@ export function listSkontoTerms(ctx: WorkspaceContext, input: { vendorId?: strin
   return ok({ terms: rows.map((r) => view(r, r.name)), total: rows.length });
 }
 
+/** One step of a Skonto: the rate, and the last day a payment still earns it. */
+export interface SkontoStep {
+  rateBp: number;
+  untilDate: string;
+}
+
 /** The Skonto a bill carries: its override, else its vendor's default resolved from the bill date. */
 export interface ResolvedSkonto {
+  /** The first (highest) step. */
   rateBp: number;
   untilDate: string | null;
+  /** The second, lower step with a later day, or null. */
+  second: SkontoStep | null;
   source: 'bill' | 'vendor' | 'none';
+}
+
+type TermRow = Pick<SkontoRow, 'scope_kind' | 'scope_id' | 'rate_bp' | 'days' | 'until_date' | 'rate2_bp' | 'days2' | 'until2_date'>;
+const TERM_COLUMNS = 'scope_kind, scope_id, rate_bp, days, until_date, rate2_bp, days2, until2_date';
+
+/** A term's steps on a bill of `billDate`, the highest first. Empty: no Skonto. */
+function stepsOf(row: TermRow, billDate: string): SkontoStep[] {
+  const step = (rate: number | null, days: number | null, until: string | null): SkontoStep[] => {
+    const untilDate = until ?? (days === null ? null : addDays(billDate, days));
+    return rate !== null && rate > 0 && untilDate !== null ? [{ rateBp: rate, untilDate }] : [];
+  };
+  return [...step(row.rate_bp, row.days, row.until_date), ...step(row.rate2_bp, row.days2, row.until2_date)];
+}
+
+/** The steps ONE bill's Skonto has (its own term, else its supplier's default), for the payment that takes it. */
+export function skontoStepsOfBill(ctx: WorkspaceContext, bill: { id: string; vendorId: string; billDate: string }): SkontoStep[] {
+  const read = (kind: SkontoScope, id: string): TermRow | undefined =>
+    ctx.store.db.prepare(`SELECT ${TERM_COLUMNS} FROM skonto_term WHERE workspace_id = ? AND scope_kind = ? AND scope_id = ?`).get(ctx.workspaceId, kind, id) as
+      | TermRow
+      | undefined;
+  if (markerOf(ctx, bill.id) !== undefined) return []; // A47 (M7): an Anzahlungsrechnung is settled by money alone.
+  const term = read('bill', bill.id) ?? read('vendor', bill.vendorId);
+  return term === undefined ? [] : stepsOf(term, bill.billDate);
 }
 
 /** Resolve every bill's Skonto in one pass (one read of the table). */
@@ -206,25 +282,22 @@ export function resolveSkonto(
   ctx: WorkspaceContext,
   bills: ReadonlyArray<{ id: string; vendorId: string; billDate: string }>,
 ): Map<string, ResolvedSkonto> {
-  const rows = ctx.store.db
-    .prepare('SELECT scope_kind, scope_id, rate_bp, days, until_date FROM skonto_term WHERE workspace_id = ?')
-    .all(ctx.workspaceId) as Pick<SkontoRow, 'scope_kind' | 'scope_id' | 'rate_bp' | 'days' | 'until_date'>[];
-  const byBill = new Map<string, (typeof rows)[number]>();
-  const byVendor = new Map<string, (typeof rows)[number]>();
+  const rows = ctx.store.db.prepare(`SELECT ${TERM_COLUMNS} FROM skonto_term WHERE workspace_id = ?`).all(ctx.workspaceId) as TermRow[];
+  const byBill = new Map<string, TermRow>();
+  const byVendor = new Map<string, TermRow>();
   for (const r of rows) (r.scope_kind === 'bill' ? byBill : byVendor).set(r.scope_id, r);
+  const marked = new Set((ctx.store.db.prepare('SELECT vendor_bill_id AS id FROM vendor_bill_prepayment WHERE workspace_id = ?').all(ctx.workspaceId) as { id: string }[]).map((r) => r.id));
   const out = new Map<string, ResolvedSkonto>();
   for (const b of bills) {
-    const own = byBill.get(b.id);
-    if (own !== undefined) {
-      out.set(b.id, own.rate_bp > 0 ? { rateBp: own.rate_bp, untilDate: own.until_date, source: 'bill' } : { rateBp: 0, untilDate: null, source: 'bill' });
-      continue;
-    }
-    const def = byVendor.get(b.vendorId);
-    if (def !== undefined && def.rate_bp > 0 && def.days !== null) {
-      out.set(b.id, { rateBp: def.rate_bp, untilDate: addDays(b.billDate, def.days), source: 'vendor' });
-      continue;
-    }
-    out.set(b.id, { rateBp: 0, untilDate: null, source: 'none' });
+    const own = marked.has(b.id) ? undefined : byBill.get(b.id);
+    const term = own ?? (marked.has(b.id) ? undefined : byVendor.get(b.vendorId));
+    const [first, second] = term === undefined ? [] : stepsOf(term, b.billDate);
+    out.set(b.id, {
+      rateBp: first?.rateBp ?? 0,
+      untilDate: first?.untilDate ?? null,
+      second: second ?? null,
+      source: own !== undefined ? 'bill' : first !== undefined ? 'vendor' : 'none',
+    });
   }
   return out;
 }

@@ -121,6 +121,37 @@ describe('the Belegeingang queue', () => {
     expect(await screen.findByText('Keine Belege zur Prüfung.')).toBeInTheDocument();
   });
 
+  it('LONG QUEUE (benchmark 23.12.2026): one answer holds 500 receipts; the list reads on until the oldest is there', async () => {
+    const page = (from: number, to: number, nextOffset: number | null) =>
+      ok({ captures: Array.from({ length: to - from }, (_, i) => ({ id: `cap${from + i}`, status: 'needs_review', qrPresent: false, swicoPresent: false, createdAt: '2026-03-01T09:00:00.000Z', targetKind: null, targetId: null, fields: [] })), total: 5, truncated: nextOffset !== null, ceiling: 3, nextOffset });
+    const asked: unknown[] = [];
+    renderCapture({
+      list_captures: (input: Record<string, unknown>) => {
+        asked.push(input.offset);
+        // One receipt arrived between the two pages: the second one starts with a row already read.
+        return input.offset === 3 ? page(2, 5, null) : page(0, 3, 3);
+      },
+    });
+    await screen.findAllByText('Zu prüfen');
+    expect(asked).toEqual([undefined, 3]);
+    expect(screen.getAllByText('Zu prüfen')).toHaveLength(5);
+  });
+
+  it('the shared list: the queue sorts by the day it came in and filters by its state', async () => {
+    window.localStorage.clear();
+    const row = (id: string, day: string, status: string) => ({ id, status, qrPresent: false, swicoPresent: false, createdAt: `${day}T09:00:00.000Z`, targetKind: null, targetId: null, fields: [] });
+    renderCapture({ list_captures: ok({ captures: [row('a', '2026-03-03', 'needs_review'), row('b', '2026-03-02', 'committed'), row('c', '2026-03-01', 'needs_review')] }) });
+    await screen.findByText('03.03.2026');
+    const days = () => [...document.querySelectorAll('tbody [data-col="createdAt"]')].map((c) => c.textContent);
+    expect(days()).toEqual(['03.03.2026', '02.03.2026', '01.03.2026']);
+    await userEvent.click(screen.getByRole('button', { name: /^Eingegangen/ }));
+    expect(days()).toEqual(['01.03.2026', '02.03.2026', '03.03.2026']);
+    await userEvent.click(screen.getByRole('button', { name: 'Filter Status' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Filter Status' }), 'prüfen');
+    expect(days()).toEqual(['01.03.2026', '03.03.2026']);
+    window.localStorage.clear();
+  });
+
   it('QUEUE + REVIEW: renders proposed fields with provenance and the formatted amount', async () => {
     renderCapture({ list_captures: QUEUE_ONE, get_capture: DETAIL_WITH_FIELDS }, { route: '/capture-inbox?capture=cap1' });
     // the field label and its QR provenance badge

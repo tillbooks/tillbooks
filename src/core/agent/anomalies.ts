@@ -5,7 +5,7 @@
  *
  * The detections are pure reads over the posted ledger, so A26 stays self-contained: probable
  * duplicates (same date and same absolute base total in a window), stale/unbalanced drafts,
- * missing tax codes on income/expense lines, and round-number outliers.
+ * missing tax codes where one belongs, and round-number outliers.
  *
  * A25 is now wired: flagging a surfaced anomaly for Treuhänder review calls `ReviewSeam.flagEntry`
  * (reviewSeam.ts), backed by A25's real review module. It is DELIBERATELY still NOT called from this
@@ -15,9 +15,10 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { reviewPeriodOf } from '../review/shared.js';
 import type { Result } from '../result.js';
 import { ok, err } from '../result.js';
-import { VAT_FREE_ENTRY_SOURCES } from '../ledger/postEntry.js';
+import { entriesMissingCode } from '../vat/missingCode.js';
 
 export interface DetectAnomaliesInput {
   period?: unknown;
@@ -29,10 +30,10 @@ export interface Anomaly {
   severity: 'low' | 'medium' | 'high';
 }
 
-/** `YYYY` or `YYYY-MM` -> an inclusive [start, end] day fence, or the all-time fence when absent. */
-function fence(period: unknown): { start: string; end: string } {
+/** `YYYY` (the business year, as the review verbs read it) or `YYYY-MM` -> an inclusive [start, end] day fence, or the all-time fence when absent. */
+function fence(ctx: WorkspaceContext, period: unknown): { start: string; end: string } {
   if (typeof period === 'string') {
-    if (/^\d{4}$/.test(period)) return { start: `${period}-01-01`, end: `${period}-12-31` };
+    if (/^\d{4}$/.test(period)) return reviewPeriodOf(ctx, period) as { start: string; end: string };
     const m = /^(\d{4})-(\d{2})$/.exec(period);
     if (m) return { start: `${period}-01`, end: `${period}-31` };
   }
@@ -43,7 +44,7 @@ export function detectAnomalies(ctx: WorkspaceContext, input: DetectAnomaliesInp
   if (input.period !== undefined && typeof input.period !== 'string') {
     return err('invalid_input', { field: 'period' });
   }
-  const { start, end } = fence(input.period);
+  const { start, end } = fence(ctx, input.period);
   const anomalies: Anomaly[] = [];
 
   // Probable duplicates: two or more posted entries on the same date whose base total (summed from
@@ -51,27 +52,25 @@ export function detectAnomalies(ctx: WorkspaceContext, input: DetectAnomaliesInp
   const posted = ctx.store.db
     .prepare(
       `SELECT je.id AS id, je.date AS date,
-              COALESCE(SUM(jl.base_debit_minor), 0) AS total,
-              SUM(CASE WHEN jl.tax_code IS NULL AND a.type IN ('income','expense') AND je.source NOT IN (${VAT_FREE_ENTRY_SOURCES.map(() => '?').join(', ')}) THEN 1 ELSE 0 END) AS untaxed
+              COALESCE(SUM(jl.base_debit_minor), 0) AS total
          FROM journal_entry je
          JOIN journal_line jl ON jl.entry_id = je.id
-         JOIN account a ON a.id = jl.account_id
         WHERE je.workspace_id = ? AND je.status = 'posted' AND je.date >= ? AND je.date <= ?
         GROUP BY je.id
         ORDER BY je.date, je.id`,
     )
-    .all(...VAT_FREE_ENTRY_SOURCES, ctx.workspaceId, start, end) as { id: string; date: string; total: number; untaxed: number }[];
+    .all(ctx.workspaceId, start, end) as { id: string; date: string; total: number }[];
 
   const seen = new Map<string, string[]>();
   const duplicateIds: string[] = [];
-  const untaxedIds: string[] = [];
+  // The rule of the review and the checklists, so the three never disagree (`vat/missingCode.ts`).
+  const untaxedIds = entriesMissingCode(ctx, start, end);
   const roundOutlierIds: string[] = [];
   for (const e of posted) {
     const key = `${e.date}:${e.total}`;
     const bucket = seen.get(key);
     if (bucket === undefined) seen.set(key, [e.id]);
     else bucket.push(e.id);
-    if (e.untaxed > 0) untaxedIds.push(e.id);
     // A round-number outlier: an entry total that is an exact multiple of CHF 1'000.00 and non-trivial.
     if (e.total >= 100000 && e.total % 100000 === 0) roundOutlierIds.push(e.id);
   }

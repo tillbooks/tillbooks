@@ -1,0 +1,71 @@
+{
+  "openAsk": {
+    "q": {
+      "today": "What is there to do today?",
+      "overdue": "What is overdue?",
+      "debtors": "Who owes the most?",
+      "happened": "What happened to {number}?",
+      "credits": "What credit is there?",
+      "revenue": "What makes up the turnover?"
+    },
+    "k": {
+      "today": "today do tasks open pending bank due",
+      "overdue": "overdue late remind invoices",
+      "debtors": "owes most largest debtors customers open",
+      "happened": "issued due reminder history invoice open",
+      "credits": "credit note payment unassigned",
+      "revenue": "turnover revenue accounts"
+    },
+    "inbox": "Waiting for you",
+    "bank": "Bank lines",
+    "dueToday": "Due today",
+    "invoices": {
+      "one": "{count} invoice",
+      "other": "{count} invoices"
+    },
+    "fees": {
+      "one": "{count} invoice, only reminder fees left",
+      "other": "{count} invoices, only reminder fees left"
+    },
+    "days": {
+      "one": "{count} day",
+      "other": "{count} days"
+    },
+    "daysFee": {
+      "one": "due {count} day ago, only reminder fees left",
+      "other": "due {count} days ago, only reminder fees left"
+    },
+    "oldest": "Longest",
+    "credited": "Credit notes already taken off",
+    "nothingOverdue": "Nothing is overdue.",
+    "nothingToday": "Nothing for today that you may see.",
+    "nobodyOwes": "After their credits, nobody owes anything.",
+    "noRight": "You do not have the right for this.",
+    "issued": "Issued",
+    "due": "Due",
+    "reminder": "Reminder {level}",
+    "credit": "Credit",
+    "unassigned": "not assigned yet",
+    "unassignedSum": "Not assigned yet",
+    "open": "Open",
+    "dueSince": {
+      "one": "due for {count} day",
+      "other": "due for {count} days"
+    },
+    "dueNow": "due today",
+    "notDue": "not due yet",
+    "notOpen": "Nothing is open on it any more.",
+    "noCredit": "This customer has no credit.",
+    "paidIn": "Payment, not assigned yet",
+    "paidOut": "Paid out, not assigned yet",
+    "creditNote": "Credit note {number}",
+    "creditOf": "Credit from {number}",
+    "feeOnly": "only reminder fees left",
+    "noneFree": "No credit is left to use.",
+    "used": "already taken off",
+    "usedOn": "already taken off {number}",
+    "together": "Together",
+    "range": "{from} to {to}",
+    "otherDay": "As of today. The page shows {date}."
+  }
+}

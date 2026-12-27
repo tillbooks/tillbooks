@@ -10,7 +10,11 @@
  * §H-TENANT on every query: each statement names `workspace_id`, and the account join checks the account's too.
  */
 
+import { jobSharesOf, shareOn } from '../hr/jobShares.js';
+import type { JobShare } from '../hr/jobShares.js';
 import type { WorkspaceContext } from '../context.js';
+import { employedWithin, employmentsOfAll, employmentsOrRecord } from '../hr/employments.js';
+import type { Employment } from '../hr/employments.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { getSetting } from '../settings/settings.js';
@@ -154,6 +158,7 @@ function entryCost(ctx: WorkspaceContext, entryId: string, ranges: readonly Acco
 }
 
 interface EmployeeRow {
+  id: string;
   starts_on: string;
   ends_on: string | null;
   employment_pct: number;
@@ -161,21 +166,20 @@ interface EmployeeRow {
 }
 
 /** People and their summed employment percentage in one month, on the chosen basis. */
-function headcountFor(employees: readonly EmployeeRow[], first: string, last: string, basis: HeadcountBasis): { headcount: number; pctSum: number } {
+function headcountFor(employees: readonly (EmployeeRow & { readonly jobs: readonly Employment[]; readonly shares: readonly JobShare[] })[], first: string, last: string, basis: HeadcountBasis): { headcount: number; pctSum: number } {
   let headcount = 0;
   let pctSum = 0;
   for (const e of employees) {
     // Archived without an end date: gone on a day nobody recorded, so never counted (US-Q05.4 boundary).
     if (e.archived === 1 && e.ends_on === null) continue;
-    const employed =
-      basis === 'month_end'
-        ? e.starts_on <= last && (e.ends_on === null || e.ends_on >= last)
-        : e.starts_on <= last && (e.ends_on === null || e.ends_on >= first);
-    if (!employed) continue;
+    const days = employedWithin(e.jobs, basis === 'month_end' ? last : first, last).at(-1);
+    if (days === undefined) continue;
     headcount += 1;
-    pctSum += e.employment_pct;
+    // The share of the last day they worked in the month: a later change leaves the month as it was.
+    pctSum += shareOn(e.shares, days.to);
   }
-  return { headcount, pctSum };
+  // Shares have two decimals at most; a sum of them has no more.
+  return { headcount, pctSum: Math.round(pctSum * 100) / 100 };
 }
 
 /** The reconciliation of one year: the booked wage (every posted entry of the year) against the newest declaration. */
@@ -228,9 +232,10 @@ export function payrollYear(ctx: WorkspaceContext, input: PayrollYearInput): Res
         WHERE workspace_id = ? AND entry_date >= ? AND entry_date <= ? ORDER BY entry_date, created_at, rowid`,
     )
     .all(ctx.workspaceId, `${year}-01-01`, `${year}-12-31`) as PostingRow[];
-  const employees = ctx.store.db
-    .prepare('SELECT starts_on, ends_on, employment_pct, archived FROM employee WHERE workspace_id = ?')
-    .all(ctx.workspaceId) as EmployeeRow[];
+  const states = employmentsOfAll(ctx);
+  const people = ctx.store.db.prepare('SELECT id, starts_on, ends_on, employment_pct, archived FROM employee WHERE workspace_id = ?').all(ctx.workspaceId) as EmployeeRow[];
+  const shares = jobSharesOf(ctx, people);
+  const employees = people.map((e) => ({ ...e, jobs: employmentsOrRecord(states.get(e.id), e), shares: shares.get(e.id) as JobShare[] }));
 
   const months: PayrollYearMonth[] = [];
   for (let m = 1; m <= 12; m += 1) {

@@ -1,0 +1,944 @@
+/* Lager -> Wiederholungen (J02 US-J02.8), the owner's picks of 25.12.2026. Tokens only; the table, the head, the drawer and
+   the buttons are the shared ones. An opened day stands on the columns of its list: 24px in, 12px between them. */
+
+.stock-repeats__name {
+  display: block;
+  min-width: 0;
+}
+
+.stock-repeats__name small,
+.stock-repeats__item small {
+  display: block;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  font-weight: 400;
+}
+
+.stock-repeats__nameAct {
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stock-repeats__nameAct:focus-visible,
+.stock-repeats__mark:focus-visible,
+.stock-repeats__dayRow:focus-visible,
+.stock-repeats__link:focus-visible,
+button.stock-repeats__fix:focus-visible {
+  outline: 2px solid var(--t-focus-border);
+  outline-offset: 2px;
+  border-radius: var(--t-radius-sm);
+}
+
+.stock-repeats__kind,
+.stock-repeats__due,
+.stock-repeats__state,
+.stock-repeats__missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  vertical-align: top;
+}
+
+.stock-repeats__due {
+  justify-content: flex-end;
+  white-space: nowrap;
+}
+
+.stock-repeats__due[data-late] svg:first-child,
+.stock-repeats__missing svg {
+  color: var(--t-warn);
+}
+
+.stock-repeats__count {
+  color: var(--t-text-dim);
+  font-weight: 400;
+  margin-inline-start: 4px;
+}
+
+.stock-repeats__gap {
+  flex: 1;
+}
+
+.stock-repeats__dim {
+  color: var(--t-text-dim);
+}
+
+/* What opens. */
+.stock-repeats__op {
+  padding: 4px 0 12px 24px;
+  background: var(--t-bg-soft);
+}
+
+.stock-repeats__day {
+  padding-bottom: 12px;
+}
+
+.stock-repeats__line {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr) 176px 184px 104px 132px;
+  gap: 0 12px;
+  align-items: center;
+  min-height: 44px;
+  padding: 4px 16px;
+}
+
+.stock-repeats__day[data-size='mid'] .stock-repeats__line {
+  grid-template-columns: 92px minmax(0, 1fr) 116px 84px 116px;
+}
+
+.stock-repeats__day[data-size='phone'] .stock-repeats__line {
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 52px;
+}
+
+.stock-repeats__line.stock-repeats__linesHead {
+  min-height: 28px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+}
+
+.stock-repeats__item {
+  min-width: 0;
+}
+
+.stock-repeats__right {
+  min-width: 0;
+  text-align: right;
+}
+
+.stock-repeats__lot,
+.stock-repeats__lot .select {
+  display: block;
+  min-width: 0;
+  width: 100%;
+}
+
+.stock-repeats__day[data-size='phone'] .stock-repeats__lot {
+  margin-top: 4px;
+}
+
+.stock-repeats__field {
+  display: inline-grid;
+  grid-template-columns: 72px 34px;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+}
+
+.stock-repeats__field .field {
+  width: 100%;
+  padding-inline: 8px;
+  text-align: right;
+}
+
+.stock-repeats__field .field[aria-invalid='true'] {
+  border-color: var(--t-warn);
+}
+
+.stock-repeats__unit {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stock-repeats__was s {
+  margin-inline-end: 8px;
+  color: var(--t-text-dim);
+}
+
+/* What stops, right under the field it belongs to. */
+.stock-repeats__say {
+  display: flex;
+  justify-content: flex-end;
+  min-height: 24px;
+  padding: 0 16px 8px;
+}
+
+.stock-repeats__fix {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  line-height: 18px;
+  text-align: left;
+}
+
+button.stock-repeats__fix {
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.stock-repeats__fix svg {
+  flex: none;
+  color: var(--t-warn);
+}
+
+.stock-repeats__fix.is-hard,
+.stock-repeats__fix.is-hard svg {
+  color: var(--t-danger);
+}
+
+.stock-repeats__link {
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  line-height: 18px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.stock-repeats__short {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 16px;
+  color: var(--t-danger);
+  font-size: var(--t-font-md);
+  line-height: 18px;
+}
+
+.stock-repeats__short svg {
+  flex: none;
+}
+
+.stock-repeats__short .stock-repeats__link {
+  color: inherit;
+  text-align: right;
+}
+
+.stock-repeats__gone {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stock-repeats__gone li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 16px;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
+}
+
+.stock-repeats__number {
+  white-space: nowrap;
+}
+
+.stock-repeats__rhythm {
+  white-space: normal;
+}
+
+.stock-repeats__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 16px 0;
+}
+
+/* The pencil's glyph, not its target, stands on the edge. */
+.stock-repeats__acts > .tooltip-wrap:first-child {
+  margin-inline-start: -10px;
+}
+
+.stock-repeats__state svg {
+  flex: none;
+}
+
+.stock-repeats__state[data-status='booked'] svg {
+  color: var(--t-success);
+}
+
+.stock-repeats__state[data-status='skipped'] {
+  color: var(--t-text-dim);
+}
+
+.stock-repeats__date {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-end: 8px;
+}
+
+.stock-repeats__dateLabel {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.stock-repeats__ink {
+  border-color: var(--t-text);
+  background: var(--t-text);
+  color: var(--t-bg-elev);
+}
+
+.stock-repeats__locked {
+  border: 1px dashed var(--t-border-strong);
+  background: transparent;
+  color: var(--t-text-dim);
+  cursor: default;
+}
+
+/* On the soft ground, and alone on a line, a grey button is a step darker, as picked. */
+:is(.stock-repeats__op, .stock-repeats__one, .stock-repeats__foot) .btn--secondary {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--t-text) 10%, transparent);
+}
+
+:is(.stock-repeats__op, .stock-repeats__one, .stock-repeats__foot) .btn--secondary:hover:not(:disabled) {
+  color: var(--t-text);
+  background: color-mix(in srgb, var(--t-text) 16%, transparent);
+}
+
+/* «Je Wiederholung»: the days under their repeat. */
+.stock-repeats__dayRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 16px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stock-repeats__dayRow:hover {
+  background: color-mix(in srgb, var(--t-text) 4%, transparent);
+}
+
+.stock-repeats__dayRow[aria-expanded='true'] {
+  font-weight: 500;
+}
+
+.stock-repeats__dayRow > svg {
+  color: var(--t-text-dim);
+}
+
+.stock-repeats__dayOn {
+  width: 92px;
+}
+
+/* One line where the list would stand, and the list before its rows are read. */
+.stock-repeats__one,
+.stock-repeats__wait {
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.stock-repeats__one {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 68px;
+  padding: 16px;
+}
+
+.stock-repeats__none {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  color: var(--t-text-dim);
+}
+
+.stock-repeats .data-table-new-row > td:has(.stock-repeats__none) {
+  background: var(--t-bg-elev);
+}
+
+.stock-repeats__wait > div {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) 120px;
+  gap: 24px;
+  align-items: center;
+  min-height: 36px;
+  padding: 12px 16px;
+}
+
+.stock-repeats__wait > div + div {
+  border-top: 1px solid var(--t-border);
+}
+
+.stock-repeats__wait i {
+  height: 12px;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+}
+
+/* «Wochenplan». */
+.stock-repeats__planNav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin: -8px 0 8px -10px;
+}
+
+.stock-repeats__range {
+  font-weight: 500;
+}
+
+.stock-repeats__plan .data-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.stock-repeats__plan .data-table > thead > tr > th:first-child {
+  width: 286px;
+}
+
+.stock-repeats__plan[data-size='mid'] .data-table > thead > tr > th:first-child {
+  width: 198px;
+}
+
+.stock-repeats .stock-repeats__plan .data-table-wrap[data-plain] .data-table > thead > tr > th {
+  height: 44px;
+}
+
+.stock-repeats__plan .data-table > thead > tr > th:not(:first-child) {
+  text-align: center;
+}
+
+.stock-repeats__plan[data-now='0'] .data-table > thead > tr > th:nth-child(2),
+.stock-repeats__plan[data-now='1'] .data-table > thead > tr > th:nth-child(3),
+.stock-repeats__plan[data-now='2'] .data-table > thead > tr > th:nth-child(4),
+.stock-repeats__plan[data-now='3'] .data-table > thead > tr > th:nth-child(5),
+.stock-repeats__plan[data-now='4'] .data-table > thead > tr > th:nth-child(6),
+.stock-repeats__plan[data-now='5'] .data-table > thead > tr > th:nth-child(7) {
+  color: var(--t-text);
+  font-weight: 600;
+}
+
+.stock-repeats .stock-repeats__plan .data-table-wrap[data-plain] .data-table > tbody > tr:not(.data-table-detail-row) > :is(td, th) {
+  height: 52px;
+  padding-block: 4px;
+}
+
+.stock-repeats__week {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+
+.stock-repeats__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 88px;
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-md);
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.stock-repeats__mark:hover {
+  border-color: var(--t-border-strong);
+  color: var(--t-text);
+}
+
+.stock-repeats__mark[data-status='due'] {
+  background: color-mix(in srgb, var(--t-text) 10%, transparent);
+  color: var(--t-text);
+  font-weight: 600;
+}
+
+.stock-repeats__mark[data-status='due']:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--t-text) 16%, transparent);
+}
+
+.stock-repeats__mark[data-status='due'] svg {
+  color: var(--t-warn);
+}
+
+.stock-repeats__mark[aria-expanded='true'] {
+  color: var(--t-text);
+}
+
+.stock-repeats__mark[aria-expanded='true']:not([data-status='due']) {
+  border-color: var(--t-text);
+}
+
+.stock-repeats__dayHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px 4px;
+}
+
+.stock-repeats__dayHead b {
+  font-weight: 600;
+}
+
+/* The form of a repeat stands at the right edge, as high as the window. A wide window makes room for it. */
+.stock-repeats__dock {
+  position: fixed;
+  z-index: var(--t-z-overlay);
+  inset-block: 0;
+  inset-inline-end: 0;
+  display: flex;
+  flex-direction: column;
+  width: 372px;
+  border-inline-start: 1px solid var(--t-border);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay);
+}
+
+.stock-repeats__dock:focus {
+  outline: none;
+}
+
+.stock-repeats__dockHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 72px;
+  padding: 24px 16px 12px 24px;
+}
+
+.stock-repeats__dockHead h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--t-font-body);
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.stock-repeats__dockBody {
+  flex: 1;
+  min-height: 0;
+  padding: 0 24px 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* What the page says stands beside the open form, on a phone over it: its «Rückgängig» stays in reach. */
+body:has(.stock-repeats__dock) .rail-undo-toast {
+  inset-inline-end: calc(372px + var(--t-space-3));
+}
+
+@media (min-width: 1400px) {
+  .stock-repeats__dock {
+    box-shadow: none;
+  }
+
+  .frame > main:has(.stock-repeats__dock) {
+    margin-inline-end: 372px;
+  }
+}
+
+.stock-repeats__form {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.stock-repeats__form > .form-row {
+  display: contents;
+}
+
+.stock-repeats__form > .form-row > label {
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  font-weight: 400;
+}
+
+.stock-repeats__form :is(.field, .select, .date-field) {
+  width: 100%;
+}
+
+.stock-repeats__form :is(.field, .select-trigger) {
+  padding-inline: 12px;
+}
+
+.stock-repeats .stock-repeats__form .field::placeholder {
+  color: var(--t-text-dim);
+}
+
+.stock-repeats__form .stock-repeats__say {
+  grid-column: 2;
+  justify-content: flex-start;
+  padding: 0;
+}
+
+.stock-repeats__every {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.stock-repeats__every .field {
+  text-align: end;
+}
+
+.stock-repeats__until {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stock-repeats__preview {
+  grid-column: 2;
+  margin: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+}
+
+.stock-repeats__formHead {
+  grid-column: 1 / -1;
+  margin: 8px 0 -4px;
+  font-size: var(--t-font-body);
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.stock-repeats__formLines {
+  display: grid;
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stock-repeats__formLines[hidden] {
+  display: none;
+}
+
+.stock-repeats__formLine {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 34px 36px;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+}
+
+.stock-repeats__formLine > .tooltip-wrap {
+  justify-self: center;
+}
+
+.stock-repeats__formLine[data-cost] {
+  padding-block: 4px;
+}
+
+.stock-repeats__formLine[data-cost] input + .stock-repeats__unit:last-child {
+  grid-column: 3;
+}
+
+.stock-repeats__formLine[data-cost] > input[inputmode='decimal'] {
+  grid-column: 2;
+}
+
+.stock-repeats__form .stock-repeats__formLine .field {
+  padding-inline: 8px;
+  text-align: end;
+}
+
+/* The list of the articles behind a plus, right under the last line. */
+.stock-repeats__formLines:not([hidden]) + * {
+  margin-block-start: -8px;
+}
+
+.stock-repeats__form > :has(> .stock-repeats__add) {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.stock-repeats__form .stock-repeats__add {
+  width: auto;
+}
+
+.stock-repeats__form .stock-repeats__add .select-trigger {
+  justify-content: center;
+  width: 36px;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+}
+
+.stock-repeats__add .select-trigger:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--t-bg-soft);
+}
+
+.stock-repeats__add :is(.select-value, .select-caret) {
+  display: none;
+}
+
+.stock-repeats__add .select-leading {
+  margin: 0;
+  color: var(--t-text);
+}
+
+.stock-repeats__add .select-trigger:disabled .select-leading {
+  color: var(--t-text-dim);
+}
+
+.stock-repeats__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 60px;
+  padding: 12px 24px;
+  border-block-start: 1px solid var(--t-border);
+  font-size: var(--t-font-md);
+  line-height: 18px;
+}
+
+/* The calendar stands at the end of a date, as every arrow of a choice does. */
+.stock-repeats .date-field__glyph {
+  inset-inline: auto 12px;
+}
+
+.stock-repeats .date-field input.field.date-field__input {
+  width: 100%;
+  padding-inline: 12px 34px;
+}
+
+.stock-repeats__op .date-field {
+  width: 134px;
+}
+
+.stock-repeats .select-value--placeholder {
+  color: var(--t-text-dim);
+}
+
+/* Without the right a choice is read, not pressed: its value stays as legible as the fields beside it. */
+.stock-repeats .select-trigger:disabled {
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+}
+
+/* The buttons of the page. */
+.stock-repeats .btn:not(.btn--icon) {
+  padding-inline: 12px;
+  font-size: var(--t-font-md);
+  line-height: 18px;
+}
+
+/* The phone: a row on two lines without heads, a finger's height for what is pressed. */
+@media (max-width: 719px) {
+  .stock-repeats[data-view='due_days'] > .data-table-wrap {
+    margin-block-start: 10px;
+  }
+
+  .stock-repeats__planNav {
+    margin-block-start: 4px;
+  }
+
+  .stock-repeats .stock-repeats__plan .data-table > tbody > tr:last-child:not(.data-table-detail-row) {
+    border-bottom: 0;
+  }
+
+  body:has(.stock-repeats__dock) .rail-undo-toast {
+    z-index: calc(var(--t-z-overlay) + 1);
+    inset-inline-end: var(--t-space-2);
+  }
+
+  .stock-repeats__dock {
+    inset: 0;
+    width: 100%;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .stock-repeats__dockHead {
+    min-height: 0;
+    padding: 12px 8px 8px 16px;
+  }
+
+  .stock-repeats__dockBody,
+  .stock-repeats__foot {
+    padding-inline: 16px;
+  }
+
+  .stock-repeats[data-view='due_days'] .data-table > thead,
+  .stock-repeats[data-view='per_repeat'] .data-table > thead {
+    display: none;
+  }
+
+  .stock-repeats .data-table-wrap[data-plain] .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th) {
+    height: 56px;
+    padding-block: 8px;
+  }
+
+  .stock-repeats .data-table-wrap[data-plain] .data-table > tbody > tr:not(.data-table-detail-row) > :first-child {
+    white-space: normal;
+  }
+
+  .stock-repeats .data-table-frame > .data-table > tbody > .data-table-detail-row > td {
+    height: auto;
+  }
+
+  .stock-repeats__plan .data-table > tbody > .data-table-row[data-open] {
+    background: var(--t-bg-soft);
+  }
+
+  .stock-repeats[data-view='due_days'] > .data-table-wrap .data-table > tbody > tr:first-child,
+  .stock-repeats[data-view='due_days'] > .data-table-wrap .data-table > tbody > tr:first-child > td {
+    border-radius: var(--t-radius-card) var(--t-radius-card) 0 0;
+  }
+
+  /* Every row gives its name what its own words at the right leave free. */
+  .stock-repeats[data-view='due_days'] > .data-table-wrap .data-table-frame > .data-table,
+  .stock-repeats[data-view='due_days'] > .data-table-wrap .data-table-frame > .data-table > tbody,
+  .stock-repeats[data-view='due_days'] > .data-table-wrap .data-table-frame > .data-table > tbody > tr:is(.data-table-detail-row, .data-table-group-row),
+  .stock-repeats[data-view='due_days'] > .data-table-wrap .data-table-frame > .data-table > tbody > tr:is(.data-table-detail-row, .data-table-group-row) > td {
+    display: block;
+  }
+
+  .stock-repeats[data-view='due_days'] > .data-table-wrap .data-table-frame > .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .stock-repeats[data-view='due_days'] > .data-table-wrap .data-table-frame > .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th) {
+    display: flex;
+    align-items: center;
+    width: auto;
+    min-width: 0;
+    height: auto;
+    min-height: 56px;
+  }
+
+
+  .stock-repeats__op {
+    padding-left: 12px;
+  }
+
+  .stock-repeats__field {
+    grid-template-columns: 80px 34px;
+  }
+
+  .stock-repeats__op :is(.field, .btn, .select-trigger),
+  .stock-repeats__dayRow,
+  .stock-repeats__one .btn {
+    min-height: 44px;
+  }
+
+  .stock-repeats__lot .select {
+    width: fit-content;
+    max-width: 100%;
+  }
+
+  .stock-repeats__say {
+    justify-content: flex-start;
+  }
+
+  .stock-repeats__fix,
+  .stock-repeats__link {
+    min-height: 44px;
+  }
+
+  .stock-repeats__acts > .stock-repeats__gap {
+    display: none;
+  }
+
+  .stock-repeats__acts > .stock-repeats__state {
+    width: 100%;
+  }
+
+  .stock-repeats__acts > .stock-repeats__date {
+    flex: 1 1 200px;
+    margin: 0;
+  }
+
+  .stock-repeats__date > :last-child {
+    flex: 1;
+  }
+
+  .stock-repeats__acts > .btn,
+  .stock-repeats__acts > .tooltip-wrap:has(.stock-repeats__locked) {
+    flex: 1 1 40%;
+  }
+
+  .stock-repeats__acts .stock-repeats__locked {
+    width: 100%;
+  }
+
+  /* The week plan: the name on its own line, the weeks under it. */
+  .stock-repeats__plan .data-table,
+  .stock-repeats__plan .data-table > :is(thead, tbody),
+  .stock-repeats__plan .data-table > tbody > .data-table-detail-row,
+  .stock-repeats__plan .data-table > tbody > .data-table-detail-row > td {
+    display: block;
+  }
+
+  .stock-repeats__plan .data-table > :is(thead, tbody) > tr:not(.data-table-detail-row) {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px 8px;
+    padding: 4px 12px;
+    border-bottom: 1px solid var(--t-border);
+  }
+
+  .stock-repeats .stock-repeats__plan .data-table-wrap[data-plain] .data-table > :is(thead, tbody) > tr:not(.data-table-detail-row) > :is(td, th) {
+    display: block;
+    width: auto;
+    height: auto;
+    padding: 0;
+    border: 0;
+  }
+
+  .stock-repeats__plan .data-table > thead > tr {
+    border-radius: var(--t-radius-card) var(--t-radius-card) 0 0;
+    background: var(--t-bg-soft);
+  }
+
+  .stock-repeats .stock-repeats__plan .data-table-wrap[data-plain] .data-table > thead > tr > th:first-child {
+    display: none;
+  }
+
+  .stock-repeats__plan .data-table > tbody > tr:not(.data-table-detail-row) > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .stock-repeats__nameAct {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .stock-repeats__mark {
+    width: 100%;
+    min-width: 0;
+    height: 44px;
+  }
+}

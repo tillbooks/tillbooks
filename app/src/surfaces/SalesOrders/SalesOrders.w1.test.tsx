@@ -68,7 +68,7 @@ const LINES = [
 function canned(over: Canned = {}, settings: Record<string, string> = {}): Canned {
   const order = ORDER();
   return {
-    whoami: ok({ actor: 'studio', role: null, isMember: true, provisioned: true, memberId: 'm1', userId: 'u1', capabilities: ['read_sales', 'issue'] }),
+    whoami: ok({ actor: 'studio', role: null, isMember: true, provisioned: true, memberId: 'm1', userId: 'u1', capabilities: ['read_sales', 'issue', 'cancel_bookings'] }),
     sales_order_list: ok({ salesOrders: [order] }),
     sales_order_get: ok({
       salesOrder: order,
@@ -94,16 +94,41 @@ describe('SalesOrders W1, the header and the linked documents', () => {
     mount(canned(), []);
     await user.click(await openRow());
     expect(await screen.findByText('PO-4711')).toBeInTheDocument();
-    expect(screen.getByText(de.so.field.days.replace('{n}', '10'))).toBeInTheDocument();
+    expect(screen.getByText('10 Tage')).toBeInTheDocument();
     expect(screen.getByText(/Baustelle Nord/)).toBeInTheDocument();
     const link = screen.getByRole('link', { name: 'RE-2026-0004' });
     expect(link).toHaveAttribute('href', '/documents/doc_1');
   });
 
+  it('says terms counted from the month end that way (A00 §12)', async () => {
+    const ruled = ORDER({ paymentTermsRule: 'month_end_days' });
+    mount(canned({ sales_order_list: ok({ salesOrders: [ruled] }), sales_order_get: ok({ salesOrder: ruled, lines: LINES, deliveryNotes: [], invoiceIds: [], invoices: [] }) }), []);
+    await userEvent.click(await openRow());
+    expect(await screen.findByText('10 Tage ab Monatsende')).toBeInTheDocument();
+  });
+
   it('headerInput sends every field, an empty text as null, the terms as a number', () => {
     expect(
-      headerInput({ currency: 'EUR', customerReference: ' ', expectedOn: '2026-08-03', deliveryAddress: '', paymentTermsDays: '10', notes: 'Rampe', intro: '', outro: '' }),
-    ).toEqual({ customerReference: null, expectedOn: '2026-08-03', deliveryAddress: null, paymentTermsDays: 10, notes: 'Rampe', intro: null, outro: null });
+      headerInput({ currency: 'EUR', title: ' Umbau ', customerReference: ' ', expectedOn: '2026-08-03', wantedOn: null, deliveryAddress: '', paymentTermsDays: '10', notes: 'Rampe', intro: '', outro: '' }),
+    ).toEqual({ title: ' Umbau ', customerReference: null, expectedOn: '2026-08-03', deliveryAddress: null, paymentTermsDays: 10, notes: 'Rampe', intro: null, outro: null });
+  });
+
+  it('headerInput sends the rule only when the order names one, and never without days', () => {
+    const header = { currency: 'CHF', title: '', customerReference: '', expectedOn: null, wantedOn: null, deliveryAddress: '', paymentTermsDays: '10', notes: '', intro: '', outro: '' };
+    expect(headerInput(header)).not.toHaveProperty('paymentTermsRule');
+    expect(headerInput({ ...header, paymentTermsRule: 'month_end_days' })).toMatchObject({ paymentTermsDays: 10, paymentTermsRule: 'month_end_days' });
+    const cleared = headerInput({ ...header, paymentTermsDays: '', paymentTermsRule: 'month_end_days' });
+    expect(cleared.paymentTermsDays).toBeNull();
+    expect(cleared).not.toHaveProperty('paymentTermsRule');
+  });
+
+  it('the editor says the terms of the order in words', async () => {
+    const ruled = ORDER({ paymentTermsRule: 'month_end_days' });
+    mount(canned({ sales_order_list: ok({ salesOrders: [ruled] }), sales_order_get: ok({ salesOrder: ruled, lines: LINES, deliveryNotes: [], invoiceIds: [], invoices: [] }) }, { 'sales_orders.edit_after_confirm': 'remainder' }), []);
+    await userEvent.click(await openRow());
+    await userEvent.click(await screen.findByRole('button', { name: /Bearbeiten/ }));
+    const form = await screen.findByRole('form', { name: de.so.action.edit });
+    expect(within(form).getByLabelText(de.so.field.paymentTerms)).toHaveValue('10 Tage ab Monatsende');
   });
 });
 
@@ -165,6 +190,33 @@ describe('SalesOrders W1, Rest streichen and the reversal', () => {
     expect(await within(dialog).findByText(de.so.error.already_invoiced)).toBeInTheDocument();
     expect(asked.find((a) => a.action === 'delivery_note_reverse')?.input.deliveryNoteId).toBe('dn_1');
   });
+
+  it('US-D03.40: takes back one line of a note, and the whole note when every line is ticked', async () => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const line = (id: string, soLineId: string, lotNumber: string | null, takenBack = false) => ({ id, soLineId, qty: 1000, lotNumber, serialNumber: null, takenBack });
+    const note = { id: 'dn_1', number: 'LS-2026-0001', status: 'issued', shippedOn: '2026-07-10', artifactDocumentId: null, lines: [line('dl_1', 'sl_1', 'L-07'), line('dl_2', 'sl_2', null), line('dl_3', 'sl_1', 'L-08', true)] };
+    mount(canned({ sales_order_get: ok({ salesOrder: ORDER({ status: 'partially_delivered' }), lines: LINES, deliveryNotes: [note], invoiceIds: [], invoices: [] }), delivery_note_reverse: ok() }), asked);
+    await user.click(await openRow());
+    const reverse = async (all: boolean, words: string) => {
+      await user.click(await screen.findByRole('button', { name: new RegExp(de.dn.action.reverse) }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getAllByRole('checkbox')).toHaveLength(2);
+      for (const box of within(dialog).getAllByRole('checkbox')) expect(box).not.toBeChecked();
+      const none = within(dialog).getByRole('button', { name: de.dn.action.reverse });
+      expect(none).toHaveAttribute('aria-disabled', 'true');
+      expect(none).toHaveAccessibleDescription(de.so.why.lines);
+      await user.click(within(dialog).getAllByRole('checkbox')[1] as HTMLElement);
+      if (all) await user.click(within(dialog).getByRole('checkbox', { name: '1 × Holzregal · L-07' }));
+      expect(dialog).toHaveAccessibleName(`${words} LS-2026-0001`);
+      await user.type(within(dialog).getByRole('textbox', { name: de.so.field.reason }), 'Falsch gepackt');
+      await user.click(within(dialog).getByRole('button', { name: words }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    };
+    await reverse(false, '1 Position stornieren');
+    await reverse(true, de.dn.action.reverse);
+    expect(asked.filter((a) => a.action === 'delivery_note_reverse').map((a) => a.input.dnLineIds)).toEqual([['dl_2'], undefined]);
+  });
 });
 
 describe('SalesOrders W1, the invoice line picker and the policy', () => {
@@ -182,6 +234,65 @@ describe('SalesOrders W1, the invoice line picker and the policy', () => {
     await user.type(shelf, '1');
     await user.click(within(dialog).getByRole('button', { name: de.so.action.invoice }));
     await waitFor(() => expect(asked.find((a) => a.action === 'sales_order_invoice')?.input.lines).toEqual([{ soLineId: 'sl_1', quantityMilli: 1000 }]));
+  });
+
+  it('asks which day an open shipping charge belongs to, and sends the picked one; a new quantity asks afresh', async () => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const refusal: RestResponse = {
+      status: 409,
+      body: {
+        ok: false,
+        error: 'charge_day_required',
+        charges: [{ soLineId: 'sl_9', description: 'Versand', taxCode: 'UST81', quantityMilli: 1000 }],
+        choices: [{ day: '2023-12-20', deliveryNotes: ['LS-2023-0001'], otherVatRate: true, taxCodes: ['UST81'] }, { day: null, deliveryNotes: [], otherVatRate: false, taxCodes: ['UST81'] }],
+      },
+    } as RestResponse;
+    mount(canned({ sales_order_invoice: (input: Record<string, unknown>) => (input.chargeDay === undefined ? refusal : ok({ invoiceId: 'doc_2' })) }), asked);
+    await user.click(await openRow());
+    await user.click(await screen.findByRole('button', { name: de.so.action.invoice }));
+    const dialog = await screen.findByRole('dialog');
+    const send = within(dialog).getByRole('button', { name: de.so.action.invoice });
+    await user.click(send);
+    await within(dialog).findByRole('combobox', { name: de.so.chargeDay.one });
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+    expect(send).toHaveAttribute('aria-disabled', 'true');
+    expect(send).toHaveAccessibleDescription(de.so.why.chargeDay);
+    await user.type(within(dialog).getByRole('textbox', { name: `${de.so.field.qty} Holzregal` }), '{Backspace}1');
+    expect(within(dialog).queryByRole('combobox')).toBeNull();
+    await user.click(send);
+    await user.click(await within(dialog).findByRole('combobox', { name: de.so.chargeDay.one }));
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([expect.stringMatching(/2023.*LS-2023-0001, anderer MWST-Satz/), de.so.chargeDay.none]);
+    await user.click(screen.getByRole('option', { name: de.so.chargeDay.none }));
+    await user.click(send);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(asked.filter((a) => a.action === 'sales_order_invoice').map((a) => a.input.chargeDay)).toEqual([undefined, undefined, null]);
+  });
+
+  it('a charge of two VAT codes asks once per code, each with its own days', async () => {
+    const user = userEvent.setup();
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const choice = (day: string, taxCode: string) => ({ day, deliveryNotes: [], otherVatRate: false, taxCodes: [taxCode] });
+    const body = {
+      ok: false,
+      error: 'charge_day_required',
+      charges: ['UST81', 'UST26'].map((taxCode) => ({ soLineId: 'sl_9', description: 'Versand', taxCode, quantityMilli: 500 })),
+      choices: [choice('2023-12-20', 'UST81'), choice('2023-12-21', 'UST26'), choice('2024-01-15', 'UST81'), choice('2024-01-16', 'UST26')],
+    };
+    mount(canned({ sales_order_invoice: (input: Record<string, unknown>) => (input.chargeDay === undefined ? ({ status: 409, body } as RestResponse) : ok({ invoiceId: 'doc_2' })) }), asked);
+    await user.click(await openRow());
+    await user.click(await screen.findByRole('button', { name: de.so.action.invoice }));
+    const dialog = await screen.findByRole('dialog');
+    const send = within(dialog).getByRole('button', { name: de.so.action.invoice });
+    await user.click(send);
+    for (const [code, option] of [['UST81', 0], ['UST26', 1]] as const) {
+      expect(send).toHaveAttribute('aria-disabled', 'true');
+      await user.click(await within(dialog).findByRole('combobox', { name: de.so.chargeDay.label.replace('{charge}', `Versand (${code})`) }));
+      expect(screen.getAllByRole('option')).toHaveLength(2);
+      await user.click(screen.getAllByRole('option')[option] as HTMLElement);
+    }
+    await user.click(send);
+    await waitFor(() => expect(asked.filter((a) => a.action === 'sales_order_invoice').at(-1)?.input.chargeDay).toEqual({ UST81: '2023-12-20', UST26: '2024-01-16' }));
   });
 
   it('billableQty: delivered minus invoiced by default, ordered minus invoiced under ordered', () => {
@@ -237,7 +348,7 @@ describe('SalesOrders W1 riders (US-D03.22, US-D03.23)', () => {
       {
         ...base,
         sales_order_get: ok({ ...detail, totals: { netMinor: 33000, taxMinor: 2673, grossMinor: 35673 }, paymentStatus: 'partly_paid', creditedMinor: 1000, currentTotalMinor: 7648 }),
-        sales_order_history: ok({ history: [{ at: '2026-07-01T08:00:00.000Z', event: 'created', actor: 'user_1' }, { at: '2026-07-02T08:00:00.000Z', event: 'cancelled', actor: 'user_1', reason: 'Kunde' }] }),
+        sales_order_history: ok({ history: [{ at: '2026-07-01T08:00:00.000Z', event: 'created', actor: 'user_1' }, { at: '2026-07-02T08:00:00.000Z', event: 'cancelled', actor: 'user_1', reason: 'Doppelt erfasst' }, { at: '2026-07-03T08:00:00.000Z', event: 'changed', actor: 'user_1', changes: [{ field: 'quantityMilli', line: 1, from: '5000', to: '3000' }, { field: 'wantedOn', from: null, to: '2026-08-10' }, { field: 'title' }] }] }),
       },
       [],
     );
@@ -247,7 +358,9 @@ describe('SalesOrders W1 riders (US-D03.22, US-D03.23)', () => {
     expect(screen.getByText(/76\.48/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: new RegExp(de.so.action.history) }));
     expect(await screen.findByText(de.so.history.event.created)).toBeInTheDocument();
-    expect(screen.getByText('Kunde')).toBeInTheDocument();
+    expect(screen.getByText(de.so.history.event.changed)).toBeInTheDocument();
+    expect(screen.getByText('Menge (Position 1): 5 → 3, Wunschtermin: 10.08.2026, Titel')).toBeInTheDocument();
+    expect(screen.getByText('Doppelt erfasst')).toBeInTheDocument();
   });
 
   it('cancel offers the workspace reasons, sends a picked one, and sends none when none is given', async () => {
@@ -274,12 +387,13 @@ describe('SalesOrders W1 riders (US-D03.22, US-D03.23)', () => {
     await waitFor(() => expect(asked.find((a) => a.action === 'sales_order_cancel')?.input.reason).toBe('Doppelt erfasst'));
   });
 
-  it('the copy icon makes a new draft through sales_order_duplicate', async () => {
+  it('«Mehr» › «Kopieren» makes a new draft through sales_order_duplicate', async () => {
     const user = userEvent.setup();
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
     mount(canned({ sales_order_duplicate: ok({ salesOrder: ORDER({ id: 'so_2', number: 'AU-2026-0002', status: 'draft' }) }) }), asked);
     await user.click(await openRow());
-    await user.click(await screen.findByRole('button', { name: new RegExp(de.so.action.duplicate) }));
+    await user.click(await screen.findByRole('button', { name: de.so.action.more }));
+    await user.click(await screen.findByRole('menuitem', { name: de.so.action.duplicate }));
     await waitFor(() => expect(asked.find((a) => a.action === 'sales_order_duplicate')?.input.salesOrderId).toBe('so_1'));
   });
 });

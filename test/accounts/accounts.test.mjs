@@ -15,6 +15,8 @@ import {
   deleteCostCenter,
   listCostCenters,
 } from '../../dist/core/accounts/index.js';
+import { TILL_CHART } from '../../dist/core/accounts/holders.js';
+import { createItem } from '../../dist/core/sales/item.js';
 import { createWorkspace } from '../../dist/core/setup/index.js';
 import { postEntry } from '../../dist/core/ledger/index.js';
 import { setup } from '../setup/support.mjs';
@@ -82,8 +84,10 @@ test('an account carrying postings can be archived but never deleted', () => {
 
   assert.equal(deleteAccount(ctx, { accountId: acc('6500'), idempotencyKey: 'd1' }).error, 'account_in_use');
   assert.equal(archiveAccount(ctx, { accountId: acc('6500') }).ok, true);
-  // an untouched account still deletes
-  assert.equal(deleteAccount(ctx, { accountId: acc('3000'), idempotencyKey: 'd2' }).ok, true);
+  // an untouched account of TILL's own chart stays too; one a person added goes
+  assert.equal(deleteAccount(ctx, { accountId: acc('3000'), idempotencyKey: 'd2' }).usedBy, 'till');
+  const own = createAccount(ctx, { number: '3010', name: 'Eigener Ertrag', type: 'income' }).accountId;
+  assert.equal(deleteAccount(ctx, { accountId: own, idempotencyKey: 'd3' }).ok, true);
 });
 
 test('updateAccount patches name / vat default / cost-center flag but never number or type', () => {
@@ -184,14 +188,16 @@ test('a cost center in use cannot be deleted, an unused one can', () => {
 // `archive_account` was unreachable. jsdom missed it because fixtures hand-set `inUse`; these
 // tests pin the LIVE shape.
 
-test('listAccounts reports inUse per row, true exactly for accounts the journal touches', () => {
+test('listAccounts reports inUse per row: what the journal touches, and the chart of TILL', () => {
   const { store, ctx, ws } = seededWorkspace();
   const acc = (number) => store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ws, number).id;
 
+  // A fresh book holds TILL's own chart only, and all of it.
+  assert.equal(createAccount(ctx, { number: '6942', name: 'Eigenes Konto', type: 'expense' }).ok, true);
   const before = listAccounts(ctx);
   assert.equal(before.ok, true);
   for (const row of before.accounts) {
-    assert.equal(row.inUse, false, `fresh account ${row.number} must report inUse false, not ${row.inUse}`);
+    assert.equal(row.inUse, TILL_CHART.has(row.number), `fresh account ${row.number}`);
   }
 
   postEntry(ctx, {
@@ -209,7 +215,8 @@ test('listAccounts reports inUse per row, true exactly for accounts the journal 
   const byNumber = new Map(after.accounts.map((a) => [a.number, a]));
   assert.equal(byNumber.get('6500').inUse, true);
   assert.equal(byNumber.get('1000').inUse, true);
-  assert.equal(byNumber.get('3000').inUse, false);
+  assert.equal(byNumber.get('2979').inUse, true);
+  assert.equal(byNumber.get('6942').inUse, false);
 });
 
 test('listCostCenters reports inUse per row, true exactly for cost centres the journal touches', () => {
@@ -235,4 +242,23 @@ test('listCostCenters reports inUse per row, true exactly for cost centres the j
   const byCode = new Map(list.costCenters.map((c) => [c.code, c]));
   assert.equal(byCode.get('CC1').inUse, true);
   assert.equal(byCode.get('CC2').inUse, false);
+});
+
+test('an account an item, an order line or another record names is not deleted either: account_in_use, never a raw database error', () => {
+  const { ctx, ws, store } = seededWorkspace();
+  const make = (number, type) => createAccount(ctx, { number, name: `Konto ${number}`, type }).accountId;
+  const [goods, sales, parcel, free] = [make('4410', 'expense'), make('3210', 'income'), make('6511', 'expense'), make('6510', 'expense')];
+  const refused = (accountId, table) => assert.deepEqual(deleteAccount(ctx, { accountId, idempotencyKey: `d-${accountId}` }), { ok: false, error: 'account_in_use', accountId, usedBy: 'record', table });
+  const item = createItem(ctx, { name: 'Versandkarton', defaultUnitPriceMinor: 400, expenseAccountId: goods, revenueAccountId: sales });
+  assert.equal(item.ok, true, JSON.stringify(item));
+  refused(goods, 'item');
+  refused(sales, 'item');
+  store.db.prepare("INSERT INTO contact (id, workspace_id, name, party_role, created_at) VALUES ('c1', ?, 'Karton Beispiel AG', 'vendor', '2026-01-01')").run(ws);
+  store.db.prepare("INSERT INTO purchase_order (id, workspace_id, number, supplier_contact_id, status, created_at, updated_at) VALUES ('po1', ?, 'BE-1', 'c1', 'draft', '2026-01-01', '2026-01-01')").run(ws);
+  store.db.prepare("INSERT INTO po_line (id, workspace_id, po_id, description, qty, unit_price_rappen, unit_price_base_rappen, sort, expense_account_id) VALUES ('l1', ?, 'po1', 'Karton', 1, 100, 100, 0, ?)").run(ws, parcel);
+  refused(parcel, 'po_line');
+  // Nothing was kept of the refusals: freed, the same key deletes.
+  store.db.prepare('DELETE FROM po_line').run();
+  assert.equal(deleteAccount(ctx, { accountId: parcel, idempotencyKey: `d-${parcel}` }).ok, true);
+  assert.equal(deleteAccount(ctx, { accountId: free }).ok, true);
 });

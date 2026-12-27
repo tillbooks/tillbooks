@@ -26,23 +26,30 @@
 
 import { createHash } from 'node:crypto';
 
+import { withShareOn } from '../hr/jobShares.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { uploadFile, linkFile, fileLinkedTo, getFileContent } from '../files/index.js';
 import type { LineInput } from '../ledger/postEntry.js';
-import { postEntryInternalChecked } from '../ledger/innerPosting.js';
 import { applySavedView } from '../customization/views.js';
 import { wageJournalReversalOf, wageJournalChain } from './reverse.js';
 import { getSetting } from '../settings/settings.js';
+import { SUMMARY_MARKER, payrollGlDetail, summaryLines } from './glDetail.js';
+import type { WageRunSource } from './runLinks.js';
+import { maskPayrollOutcome } from './fieldMap.js';
 import { ensureWageFileRecord } from './wageFile.js';
-import { resolveColumnMap, mergeColumnMap } from './mappings.js';
+import { resolveColumnMap, mergeColumnMap, FRANC_COLUMNS, RAPPEN_COLUMNS } from './mappings.js';
+import { parseWageFile } from './wageFileReader.js';
+import type { RawWageLine, WageFileUnit } from './wageFileReader.js';
 import { buildExportExtras } from './handoffExtras.js';
+import { PUBLIC_HOLIDAYS_UNREADABLE, publicHolidaysOf } from './profile.js';
 import { ahvCheckOf } from './ahv.js';
 import type { ExportExtras } from './handoffExtras.js';
 import { PROFILE_FIELDS } from './profileFields.js';
 import { formulaSafe } from '../tabular/formulaSafe.js';
 import { bookThisMonth, bookToday } from '../time/day.js';
+import { postEventInternalChecked } from '../ledger/postingRules/door.js';
 
 /** `journal_entry.source` for the wage journal: the existing §D0 `import` value (no enum change). */
 export const WAGE_JOURNAL_SOURCE = 'import';
@@ -316,9 +323,11 @@ export function payrollHandoffExport(ctx: WorkspaceContext, input: PayrollHandof
 
   // §H-TENANT: only this workspace's employees. The full master (including archived / ended), because
   // the payroll provider needs the complete roster, not the currently-active subset.
-  const employees = ctx.store.db
-    .prepare('SELECT * FROM employee WHERE workspace_id = ? ORDER BY last_name, first_name, id')
-    .all(ctx.workspaceId) as EmployeeRow[];
+  // Each with the job share of today (`../hr/jobShares.ts`), like every other field of the record.
+  const employees = withShareOn(
+    ctx,
+    ctx.store.db.prepare('SELECT * FROM employee WHERE workspace_id = ? ORDER BY last_name, first_name, id').all(ctx.workspaceId) as EmployeeRow[],
+  );
   if (employees.length === 0) return err('no_employees', {});
 
   const ahvIncluded = holds(ctx, 'hr.sensitive');
@@ -342,6 +351,8 @@ export function payrollHandoffExport(ctx: WorkspaceContext, input: PayrollHandof
     }
   }
 
+  if (getSetting<string>(ctx, 'payroll.export_absences') === 'on' && publicHolidaysOf(ctx) === null) return err('invalid_setting', PUBLIC_HOLIDAYS_UNREADABLE);
+
   const previous = ctx.store.db
     .prepare('SELECT * FROM payroll_handoff_exports WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
     .get(ctx.workspaceId) as ExportRow | undefined;
@@ -355,7 +366,7 @@ export function payrollHandoffExport(ctx: WorkspaceContext, input: PayrollHandof
     sensitiveIncluded: ahvIncluded,
     month: input.month ?? bookThisMonth(ctx, at),
   });
-  const mutations = previousAsOf === null ? [] : employees.filter((e) => e.updated_at > previousAsOf || extras.profileChanged.has(e.id));
+  const mutations = previousAsOf === null ? [] : employees.filter((e) => e.updated_at > previousAsOf || extras.profileChanged.has(e.id) || extras.shareChanged.has(e.id));
 
   const asOf = at;
   const artifact = buildArtifact(
@@ -464,7 +475,7 @@ export interface WageJournalPostInput {
   fileRef?: string;
   /** For the `fileRef` path: a map from canonical column name to the provider file's header. */
   columnMap?: Record<string, string>;
-  /** A saved-mapping label, recorded for provenance only (never resolved to a second posting path). */
+  /** A saved mapping (its columns read the `fileRef` file), or a free label recorded for provenance only. */
   mappingId?: string;
   entryDate?: string;
   /** Q01 lo-use-wage-month: the wage month (YYYY-MM) beside the posting date, under `payroll.wage_month_from=own_field`. */
@@ -553,149 +564,26 @@ interface PreparedWageLine {
   project: string | null;
 }
 
-/** A raw (pre-resolution) wage line, from `lines[]` or a parsed file row. */
-interface RawWageLine {
-  accountNumber?: string;
-  accountId?: string;
-  debitMinor: number;
-  creditMinor: number;
-  costCenter?: string;
-  description?: string;
-  date?: string;
-  project?: string;
-}
-
-const CANONICAL_WAGE_COLUMNS = [
-  'account_number',
-  'debit_rappen',
-  'credit_rappen',
-  'cost_center',
-  'description',
-  // Q01 lo-use-date-column (A34 §106 specified it; the parser never read it) and lo-use-project.
-  'date',
-  'project',
-] as const;
-
-/** A minimal RFC-4180-ish CSV row splitter (handles quoted fields and doubled quotes). */
-function splitCsvLine(line: string): string[] {
-  const out: string[] = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (line[i + 1] === '"') {
-          cur += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        cur += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ',') {
-      out.push(cur);
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  out.push(cur);
-  return out;
-}
-
-/** Parse an integer Rappen amount from a cell; empty is 0, anything non-integer is a defect. */
-function parseRappen(value: string | undefined): number | null {
-  const s = (value ?? '').trim();
-  if (s === '') return 0;
-  if (!/^-?\d+$/.test(s)) return null;
-  return Number(s);
-}
-
-/**
- * Parse a provider wage file (CSV) into raw lines, translating provider headers through `columnMap`
- * (canonical column -> provider header) when given. Refuses a non-CHF currency column rather than
- * converting (a Swiss wage journal posts in CHF; a foreign line arrives pre-converted, §H-FX absent).
- */
-function parseWageFile(content: string, columnMap: Record<string, string> | undefined): { ok: true; lines: RawWageLine[] } | { ok: false; error: Result } {
-  const rows = content
-    .split(/\r?\n/)
-    .filter((l) => l.trim() !== '' && !l.trimStart().startsWith('#'));
-  if (rows.length === 0) return { ok: false, error: err('no_rows', {}) };
-  // Q01 lo-imp-empty (Fix): a header-only file has no rows. It answered `unbalanced` ("at least two lines")
-  // before, which sent the person looking for a balance error in a file that holds nothing (A34 §145).
-  if (rows.length === 1) return { ok: false, error: err('no_rows', { reason: 'the wage file holds a header and no rows' }) };
-  const header = splitCsvLine(rows[0] as string).map((h) => h.trim());
-  // Resolve which file column supplies each canonical field.
-  const colIndex: Record<string, number> = {};
-  for (const canonical of CANONICAL_WAGE_COLUMNS) {
-    const providerHeader = columnMap?.[canonical] ?? canonical;
-    const idx = header.indexOf(providerHeader);
-    if (idx >= 0) colIndex[canonical] = idx;
-  }
-  // A currency column is refused outright (CHF-only, stated honestly rather than half-supported).
-  const currencyHeader = columnMap?.['currency'] ?? 'currency';
-  if (header.indexOf(currencyHeader) >= 0) {
-    return { ok: false, error: err('unsupported_currency', { reason: 'a wage journal posts in CHF; remove the currency column' }) };
-  }
-  if (colIndex['account_number'] === undefined || colIndex['debit_rappen'] === undefined || colIndex['credit_rappen'] === undefined) {
-    return { ok: false, error: err('missing_columns', { required: ['account_number', 'debit_rappen', 'credit_rappen'], header }) };
-  }
-  const lines: RawWageLine[] = [];
-  for (let r = 1; r < rows.length; r += 1) {
-    const cells = splitCsvLine(rows[r] as string);
-    const at = (canonical: string): string | undefined => {
-      const idx = colIndex[canonical];
-      return idx === undefined ? undefined : cells[idx];
-    };
-    const debit = parseRappen(at('debit_rappen'));
-    const credit = parseRappen(at('credit_rappen'));
-    if (debit === null || credit === null) {
-      return { ok: false, error: err('invalid_amount', { row: r, reason: 'debit_rappen / credit_rappen must be integer Rappen' }) };
-    }
-    const accountNumber = (at('account_number') ?? '').trim();
-    if (accountNumber === '') {
-      return { ok: false, error: err('missing_account', { row: r }) };
-    }
-    const costCenter = (at('cost_center') ?? '').trim();
-    const description = (at('description') ?? '').trim();
-    const date = (at('date') ?? '').trim();
-    const project = (at('project') ?? '').trim();
-    lines.push({
-      accountNumber,
-      debitMinor: debit,
-      creditMinor: credit,
-      ...(costCenter !== '' ? { costCenter } : {}),
-      ...(description !== '' ? { description } : {}),
-      ...(date !== '' ? { date } : {}),
-      ...(project !== '' ? { project } : {}),
-    });
-  }
-  return { ok: true, lines };
-}
-
 /** Resolve raw lines to accounts and validate each side. §H-TENANT: accounts are workspace-scoped. */
 function prepareWageLines(
   ctx: WorkspaceContext,
   raw: RawWageLine[],
   wageMonth: string,
+  projects: 'off' | 'on',
 ): { ok: true; lines: PreparedWageLine[] } | { ok: false; error: Result } {
   // Q01 lo-imp-empty: nothing to book is `no_rows`, never a balance error.
   if (raw.length === 0) return { ok: false, error: err('no_rows', { reason: 'the wage journal holds no lines' }) };
   if (raw.length < 2) return { ok: false, error: err('unbalanced', { reason: 'at least two lines are required' }) };
-  const projectMode = getSetting<'off' | 'on'>(ctx, 'payroll.line_project');
   const prepared: PreparedWageLine[] = [];
   for (const [i, line] of raw.entries()) {
+    const where = { index: i, ...(line.line === undefined ? {} : { line: line.line }) };
     const debit = line.debitMinor ?? 0;
     const credit = line.creditMinor ?? 0;
     if (!Number.isSafeInteger(debit) || !Number.isSafeInteger(credit) || debit < 0 || credit < 0) {
-      return { ok: false, error: err('invalid_line', { index: i, reason: 'debit/credit must be non-negative integer Rappen' }) };
+      return { ok: false, error: err('invalid_line', { ...where, sides: 'negative', reason: 'debit/credit must be non-negative integer Rappen' }) };
     }
     if (debit > 0 === credit > 0) {
-      return { ok: false, error: err('invalid_line', { index: i, reason: 'each line is exactly one of debit or credit' }) };
+      return { ok: false, error: err('invalid_line', { ...where, sides: debit > 0 ? 'both' : 'none', reason: 'each line is exactly one of debit or credit' }) };
     }
     // Resolve the account by id or by number, both §H-TENANT scoped.
     let accountId: string | undefined;
@@ -704,47 +592,47 @@ function prepareWageLines(
       const row = ctx.store.db
         .prepare('SELECT id, number FROM account WHERE workspace_id = ? AND id = ?')
         .get(ctx.workspaceId, line.accountId) as { id: string; number: string } | undefined;
-      if (row === undefined) return { ok: false, error: err('unknown_account', { index: i, accountId: line.accountId }) };
+      if (row === undefined) return { ok: false, error: err('unknown_account', { ...where, accountId: line.accountId }) };
       accountId = row.id;
       accountNumber = row.number;
     } else if (typeof line.accountNumber === 'string' && line.accountNumber.length > 0) {
       const row = ctx.store.db
         .prepare('SELECT id, number FROM account WHERE workspace_id = ? AND number = ?')
         .get(ctx.workspaceId, line.accountNumber) as { id: string; number: string } | undefined;
-      if (row === undefined) return { ok: false, error: err('unknown_account', { index: i, accountNumber: line.accountNumber }) };
+      if (row === undefined) return { ok: false, error: err('unknown_account', { ...where, accountNumber: line.accountNumber }) };
       accountId = row.id;
       accountNumber = row.number;
     } else {
-      return { ok: false, error: err('invalid_line', { index: i, reason: 'each line names an accountNumber or accountId' }) };
+      return { ok: false, error: err('invalid_line', { ...where, reason: 'each line names an accountNumber or accountId' }) };
     }
     let costCenterId: string | null = null;
     if (typeof line.costCenter === 'string' && line.costCenter.length > 0) {
       const cc = ctx.store.db
         .prepare('SELECT id FROM cost_center WHERE workspace_id = ? AND code = ?')
         .get(ctx.workspaceId, line.costCenter) as { id: string } | undefined;
-      if (cc === undefined) return { ok: false, error: err('unknown_cost_center', { index: i, costCenter: line.costCenter }) };
+      if (cc === undefined) return { ok: false, error: err('unknown_cost_center', { ...where, costCenter: line.costCenter }) };
       costCenterId = cc.id;
     }
     // Q01 lo-use-date-column (Fix): a row's own date must lie in the wage month. Before, the column was
     // never read and a row of another month posted silently under the entry date.
     if (line.date !== undefined) {
       if (typeof line.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(line.date)) {
-        return { ok: false, error: err('invalid_line', { index: i, field: 'date', reason: 'a row date is YYYY-MM-DD' }) };
+        return { ok: false, error: err('invalid_line', { ...where, field: 'date', reason: 'a row date is YYYY-MM-DD' }) };
       }
       if (line.date.slice(0, 7) !== wageMonth) {
-        return { ok: false, error: err('date_mismatch', { index: i, date: line.date, wageMonth, hint: 'every row of a wage journal lies in its wage month; split the file per month' }) };
+        return { ok: false, error: err('date_mismatch', { ...where, date: line.date, wageMonth, hint: 'every row of a wage journal lies in its wage month; split the file per month' }) };
       }
     }
     // Q01 lo-use-project: a project only when the workspace turned it on, never ignored silently.
     let projectId: string | null = null;
     if (typeof line.project === 'string' && line.project.length > 0) {
-      if (projectMode !== 'on') {
-        return { ok: false, error: err('feature_off', { index: i, field: 'project', setting: 'payroll.line_project', hint: 'turn payroll.line_project on, or remove the project column' }) };
+      if (projects !== 'on') {
+        return { ok: false, error: err('feature_off', { ...where, field: 'project', setting: 'payroll.line_project', hint: 'turn payroll.line_project on, or remove the project column' }) };
       }
       const pr = ctx.store.db
         .prepare('SELECT id FROM project WHERE workspace_id = ? AND code = ?')
         .get(ctx.workspaceId, line.project) as { id: string } | undefined;
-      if (pr === undefined) return { ok: false, error: err('unknown_project', { index: i, project: line.project }) };
+      if (pr === undefined) return { ok: false, error: err('unknown_project', { ...where, project: line.project }) };
       projectId = pr.id;
     }
     prepared.push({
@@ -900,7 +788,7 @@ function distinctLineTexts(lines: PreparedWageLine[]): string[] {
  * `post` capability, §H-LEDGER balance and §H-PERIOD, and §H-IDEMPOTENT; a `{ok:false}` from it is
  * raised as an abort so a failed post leaves ZERO rows (the tx-commit-on-err trap).
  */
-export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInput): Result {
+export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInput, source?: WageRunSource): Result {
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) {
     return err('invalid_input', { field: 'idempotencyKey' });
   }
@@ -933,13 +821,22 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
       return err('feature_off', { field: 'wageMonth', setting: 'payroll.wage_month_from', hint: 'set payroll.wage_month_from to own_field to name a wage month beside the posting date' });
     }
   }
-  const wageMonth = wageMonthMode === 'own_field' && typeof input.wageMonth === 'string' ? input.wageMonth : input.entryDate.slice(0, 7);
+  const wageMonth = source !== undefined ? source.month : wageMonthMode === 'own_field' && typeof input.wageMonth === 'string' ? input.wageMonth : input.entryDate.slice(0, 7);
   const lineText = getSetting<WageLineTextMode>(ctx, 'payroll.line_text');
+
+  // Replay a completed post before the state-dependent guards, so a retry returns the original
+  // posted entry rather than posting a second one (§H-IDEMPOTENT, asserted on ROWS). D309: before the file is read too,
+  // because the saved mapping it is read by may have changed since the post.
+  if (input.confirm === true) {
+    const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'wage_journal_post');
+    if (replayed !== undefined) return replayed;
+  }
 
   // Build the raw lines. The file path reads the stored provider file (E00) and parses it; the agent
   // path takes pre-structured rows directly. Both are validated BEFORE any write.
   let sourceSha256: string | null = null;
   let raw: RawWageLine[];
+  let amountUnit: WageFileUnit | null = null;
   if (hasFile) {
     const content = getFileContent(ctx, { fileId: input.fileRef as string });
     if (!content.ok) return content;
@@ -949,14 +846,19 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
     // Q05 lo-imp-saved-mapping: a mappingId naming a saved mapping supplies its columns (an explicit columnMap
     // wins key by key); an archived one is refused. Any other mappingId stays the A34 provenance label.
     let effectiveMap = input.columnMap;
+    let unitFromSaved = false;
     if (typeof input.mappingId === 'string' && input.mappingId !== '') {
       const saved = resolveColumnMap(ctx, input.mappingId);
-      if (saved.ok) effectiveMap = mergeColumnMap(saved.columnMap, input.columnMap);
+      if (saved.ok) {
+        effectiveMap = mergeColumnMap(saved.columnMap, input.columnMap);
+        unitFromSaved = ![...FRANC_COLUMNS, ...RAPPEN_COLUMNS].some((c) => typeof input.columnMap?.[c] === 'string');
+      }
       else if (saved.error === 'mapping_archived') return saved;
     }
-    const parsed = parseWageFile(Buffer.from(b64, 'base64').toString('utf8'), effectiveMap);
+    const parsed = parseWageFile(Buffer.from(b64, 'base64'), effectiveMap, unitFromSaved);
     if (!parsed.ok) return parsed.error;
     raw = parsed.lines;
+    amountUnit = parsed.unit;
   } else {
     const arr = input.lines as WageJournalLineInput[];
     raw = arr.map((l) => ({
@@ -971,7 +873,7 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
     }));
   }
 
-  const prepared = prepareWageLines(ctx, raw, wageMonth);
+  const prepared = prepareWageLines(ctx, raw, wageMonth, source !== undefined ? 'on' : getSetting<'off' | 'on'>(ctx, 'payroll.line_project'));
   if (!prepared.ok) return prepared.error;
 
   // The balance is validated at the control (preview time), BEFORE A02 sees it, so an unbalanced file
@@ -996,10 +898,19 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
     ...(runKind !== 'regular' && runKindReason !== '' ? [`${RUN_KIND_LABEL_DE[runKind]}: ${runKindReason}`] : []),
     ...(wageMonth !== input.entryDate.slice(0, 7) ? [`Lohnmonat ${wageMonth}`] : []),
   ];
+  // D296: under `payroll.gl_detail = summary` the entry carries the module's marker and one line per account (and
+  // cost centre); the caller's text (description, reasons, line texts) stays on `wage_journal_post_detail`.
+  const summary = payrollGlDetail(ctx) === 'summary';
+  // (code critic 19.12.2026 sweep: under `summary` the line texts `payroll.line_text = entry_description` asks for are
+  // MOVED with the rest of the caller's text to `wage_journal_post_detail`, never dropped.)
   const lineTexts = lineText === 'drop' ? [] : distinctLineTexts(prepared.lines);
-  const entryDescription =
+  const callerDescription =
     (notes.length > 0 ? `${baseDescription} (${notes.join('; ')})` : baseDescription) +
     (lineTexts.length > 0 ? ` | ${lineTexts.join('; ')}` : '');
+  const entryDescription = summary ? SUMMARY_MARKER.wageJournal(wageMonth) : callerDescription;
+  const ledgerLines: PreparedWageLine[] = summary
+    ? summaryLines(prepared.lines).map((l) => ({ ...l, description: null, projectId: null, project: null }))
+    : prepared.lines;
 
   // P8: the dial-off preview writes nothing and does not consume the key. It is never refused by the
   // guard; under `refuse` or `warn` it names the standing posting(s) so the person sees it before confirming.
@@ -1007,20 +918,15 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
     const guardMode = guardModeNow();
     const standingNow = guardMode === 'off' ? [] : standingWageJournalsForMonth(ctx, wageMonth);
     return ok({
-      preview: previewPayload(input.entryDate, wageMonth, prepared.lines, lineText, entryDescription),
+      preview: { ...previewPayload(input.entryDate, wageMonth, ledgerLines, lineText, entryDescription), ...(amountUnit === null ? {} : { amountUnit }) },
       monthGuard: guardMode,
       runKind,
       ...(standingNow.length > 0 ? { warnings: [monthWarning(wageMonth, standingNow)] } : {}),
     });
   }
 
-  // Replay a completed post before the state-dependent guards, so a retry returns the original
-  // posted entry rather than posting a second one (§H-IDEMPOTENT, asserted on ROWS).
-  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'wage_journal_post');
-  if (replayed !== undefined) return replayed;
-
   const entryDate = input.entryDate;
-  const postingLines: LineInput[] = prepared.lines.map((l) => ({
+  const postingLines: LineInput[] = ledgerLines.map((l) => ({
     account: l.accountId,
     ...(l.debitMinor > 0 ? { debit: l.debitMinor } : { credit: l.creditMinor }),
     ...(l.costCenterId !== null ? { costCenter: l.costCenterId } : {}),
@@ -1040,9 +946,9 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
     // returned, or the surrounding tx would commit the partial write.
     // K1: `postEntryInternalChecked` posts under this composite's own idempotency scope and reads the entry back,
     // so a `post_entry` made first under `K:wjp` can never be recorded as this wage journal.
-    const posted = postEntryInternalChecked(ctx, {
+    const posted = postEventInternalChecked(ctx, 'wage journal posted', {
       date: entryDate,
-      ...(input.ref !== undefined ? { ref: input.ref } : {}),
+      ...(source !== undefined ? { ref: `payroll_run:${source.runId}` } : input.ref !== undefined && !summary ? { ref: input.ref } : {}),
       description,
       lines: postingLines,
       source: WAGE_JOURNAL_SOURCE,
@@ -1085,7 +991,15 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
         `INSERT INTO wage_journal_post_detail (wage_journal_post_id, workspace_id, wage_month, source_file_id, entry_description, created_at)
          VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .run(wjpId, ctx.workspaceId, wageMonth === entryDate.slice(0, 7) ? null : wageMonth, sourceFileId, description, at);
+      .run(
+        wjpId,
+        ctx.workspaceId,
+        wageMonth === entryDate.slice(0, 7) ? null : wageMonth,
+        sourceFileId,
+        // D296: under `summary` the caller's own text (and reference) is kept here, behind the payroll gates.
+        summary ? (input.ref !== undefined ? `${callerDescription} [${input.ref}]` : callerDescription) : description,
+        at,
+      );
     // Q01 lo-use-project: the reporting tag of each project line (never a journal leg, like vendor_bill.project_id).
     prepared.lines.forEach((l, index) => {
       if (l.projectId === null) return;
@@ -1116,6 +1030,7 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
       ...(runKind !== 'regular' && runKindReason !== '' ? { runKindReason } : {}),
       ...(supplementary ? { supplementary: true, supplementaryReason: supplementaryReason === '' ? null : supplementaryReason } : {}),
       wageMonth,
+      ...(amountUnit === null ? {} : { amountUnit }),
       ...(sourceFileId !== null ? { sourceFileId } : {}),
       ...(standing.length > 0 ? { warnings: [monthWarning(wageMonth, standing)] } : {}),
     });
@@ -1163,6 +1078,13 @@ export function listPayrollHandoffs(ctx: WorkspaceContext, input: ListPayrollHan
       .prepare('SELECT wage_journal_post_id, wage_month, source_file_id FROM wage_journal_post_detail WHERE workspace_id = ?')
       .all(ctx.workspaceId) as { wage_journal_post_id: string; wage_month: string | null; source_file_id: string | null }[]).map((d) => [d.wage_journal_post_id, d]),
   );
+  // D296 (code critic 19.12.2026 F1): the reason a summary mirror kept out of its text, by mirror (§H-TENANT).
+  const reversalReasons = new Map(
+    (ctx.store.db.prepare('SELECT reversal_entry_id, reason FROM wage_journal_reversal_detail WHERE workspace_id = ?').all(ctx.workspaceId) as {
+      reversal_entry_id: string;
+      reason: string;
+    }[]).map((d) => [d.reversal_entry_id, d.reason]),
+  );
   const exportKeep = range(exports);
   const postingKeep = range(postings);
 
@@ -1186,6 +1108,8 @@ export function listPayrollHandoffs(ctx: WorkspaceContext, input: ListPayrollHan
   });
   postings.forEach((p, i) => {
     if (!postingKeep[i]) return;
+    const reversalEntryId = wageJournalReversalOf(ctx, p.posted_entry_id);
+    const reversalReason = reversalEntryId !== null ? reversalReasons.get(reversalEntryId) : undefined;
     rows.push({
       type: 'posting',
       id: p.id,
@@ -1195,7 +1119,9 @@ export function listPayrollHandoffs(ctx: WorkspaceContext, input: ListPayrollHan
       postedEntryId: p.posted_entry_id,
       // D171: the mirror that reversed this posting (derived from the ledger chain, never stored, since
       // the row is append-only by trigger), or null while it stands.
-      reversalEntryId: wageJournalReversalOf(ctx, p.posted_entry_id),
+      reversalEntryId,
+      // D296 (F1): the summary mirror's reason, read under the payroll field map (`hr.payroll`), when one was given.
+      ...(reversalReason !== undefined ? { reversalReason } : {}),
       mappingId: p.mapping_id,
       lineCount: p.line_count,
       // D173 (Q12): legacy rows read 'regular' through the generation-14 column default.
@@ -1212,5 +1138,5 @@ export function listPayrollHandoffs(ctx: WorkspaceContext, input: ListPayrollHan
     .all(ctx.workspaceId) as { id: string; file_id: string; sha256: string; actor: string; created_at: string }[])
     .filter((w) => range([w])[0])
     .map((w) => ({ id: w.id, fileId: w.file_id, sha256: w.sha256, actor: w.actor, createdAt: w.created_at }));
-  return ok({ handoffs: rows, total: rows.length, wageFiles });
+  return maskPayrollOutcome('list_payroll_handoffs', ok({ handoffs: rows, total: rows.length, wageFiles }), (capability) => ctx.capabilities.assert(capability).ok);
 }

@@ -26,9 +26,11 @@ import { createHash } from 'node:crypto';
 
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
-import type { Result } from '../result.js';
+import type { Err, Result } from '../result.js';
 import { uploadFile, getFileContent, linkFile, fileLinkedTo } from '../files/index.js';
-import { createVendorBill, attachReceipt, validatePaymentReference } from './vendorBill.js';
+import { createVendorBill, attachReceipt, validatePaymentReference, approvalFingerprintOf } from './vendorBill.js';
+import type { PossibleDuplicate } from './vendorBill.js';
+import { readVendorBillRow } from './reads.js';
 import { getSetting } from '../settings/settings.js';
 import { vatRegisteredOn } from '../vat/needsTaxCode.js';
 import { proposeCreditorIbanFromCapture } from '../banking/pain001.js';
@@ -40,6 +42,8 @@ import {
   isCaptureConfidence,
   isCaptureTargetKind,
   CAPTURE_ACCEPTED_MIMES,
+  CAPTURE_FIELD_KEYS,
+  CAPTURE_MONEY_SHAPE,
   CAPTURE_TARGET_KINDS,
   isCaptureQrPayloadSource,
   CAPTURE_QR_DECODER_MAX,
@@ -57,10 +61,15 @@ import { applySavedView } from '../customization/views.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { intakeSeatOf, isMachineAct } from './intakeSeat.js';
 import type { IntakeSeat } from './intakeSeat.js';
+import { currencyCode } from '../banking/belegFigures.js';
 import { engineFieldRefusal } from './captureFieldGuard.js';
 import { applyHoldPlan, holdPlan, type HoldPlan } from '../banking/belegHold.js';
 import { assignmentOnCaptureCommitted, assignmentOnCaptureDiscarded, assignmentOnFiguresChanged } from '../banking/belegAssignmentStore.js';
-import { bookToday } from '../time/day.js';
+import { bookToday, dayStartUtc, isCalendarDay, throughDayUtc } from '../time/day.js';
+import type { FiguresCheckStatus, PrintedTotals } from './printedFigures.js';
+import { icOutboxSend } from '../intercompany/outbox.js';
+import { icBillParts, icContactOf, icFixedRefusal, icItemOfDraft, icSupplyDate } from './icInbox.js';
+import type { IcBillPart } from './icInbox.js';
 
 // --- Rows ---------------------------------------------------------------------------------------
 
@@ -135,6 +144,28 @@ function liveFieldByKey(ctx: WorkspaceContext, captureId: string, key: string): 
     .get(ctx.workspaceId, captureId, key) as FieldRow | undefined;
 }
 
+/**
+ * Round 5 of the approval race (R4-F1): the stamp of a capture's LIVE fields as a reader saw them, `cfp1:` + the
+ * sha256 of every live (key, stored value) pair in key order. `get_capture` and `list_captures` answer it, and
+ * `capture_commit` with `expectedCaptureFingerprint` refuses `figures_changed` when the fields moved since (a second
+ * writer re-extracted the amount, the IBAN or the reference between the person's look and the commit). §H-TENANT
+ * scoped through `liveFields`.
+ */
+export function captureFingerprintOf(ctx: WorkspaceContext, captureId: string): string {
+  return fingerprintOfRows(liveFields(ctx, captureId));
+}
+
+/**
+ * Round 6 (R5-F1): the stamp of field rows ALREADY read, so a reader answers the stamp of exactly the rows it shows
+ * (one read, one source). A second read outside a transaction let another connection commit in between: the response
+ * showed the old fields under the new stamp. Takes the live subset (`superseded = 0`, one row per key by the
+ * `capture_fields_live` index) in the order the rows were read; every caller reads them `ORDER BY key` first.
+ */
+function fingerprintOfRows(rows: readonly FieldRow[]): string {
+  const pairs = rows.filter((r) => Number(r.superseded) === 0).map((r) => [r.key, r.value]);
+  return `cfp1:${createHash('sha256').update(JSON.stringify(pairs)).digest('hex')}`;
+}
+
 /** JSON-safe read of a stored field value. */
 function fieldValue(row: FieldRow | undefined): unknown {
   if (row === undefined) return undefined;
@@ -187,12 +218,25 @@ function bytesBill(parsed: ReturnType<typeof deterministicParse>): Bill {
     // character, an IBAN failing its check digits) is not landed: the intake still succeeds, the field stays
     // empty for a person to state (refusing the whole document would lose the receipt).
     fields: parsed.fields
-      .filter((f) => engineFieldRefusal(f.key, f.value) === null)
+      // A currency nobody can read stays as the paper states it: without it the receipt would seem to state no amount.
+      .filter((f) => [undefined, 'invalid_currency'].includes(engineFieldRefusal(f.key, f.value)?.error))
       .map((f) => ({ key: f.key, value: f.value, confidence: f.confidence, provenance: f.provenance })),
     uid: parsed.swicoUid,
     identity: parsed.identity,
   };
 }
+
+/** A field key outside the registry, answered with the keys there are. */
+const unknownFieldKey = (key: unknown): Err => err('unknown_field_key', { key, allowed: [...CAPTURE_FIELD_KEYS] });
+
+/** A commit without a usable amount, answered with where and in which shape to give it. */
+const needsAmount = (captureId: string): Err =>
+  err('needs_amount', {
+    captureId,
+    field: 'corrections',
+    reason: `state the total in corrections or with capture_extract, as key amount and value ${CAPTURE_MONEY_SHAPE}`,
+    example: { key: 'amount', value: { minor: 5405, currency: 'CHF' } },
+  });
 
 // --- Intake -------------------------------------------------------------------------------------
 
@@ -480,7 +524,7 @@ export function captureExtract(ctx: WorkspaceContext, input: CaptureExtractInput
     if (!Array.isArray(input.fields)) return err('invalid_input', { field: 'fields' });
     for (const f of input.fields) {
       if (f === null || typeof f !== 'object' || !isCaptureFieldKey((f as { key?: unknown }).key)) {
-        return err('unknown_field_key', { key: (f as { key?: unknown })?.key });
+        return unknownFieldKey((f as { key?: unknown } | null)?.key);
       }
       const key = (f as { key: string }).key;
       const value = (f as { value?: unknown }).value;
@@ -607,8 +651,9 @@ function parseVatBreakdown(value: unknown): { rate: number; netMinor: number | n
 }
 
 function commitCurrency(ctx: WorkspaceContext, captureId: string, amount: { currency?: unknown }, stated: unknown): string {
-  const fromAmount = typeof amount.currency === 'string' ? amount.currency : undefined;
-  const fromField = typeof stated === 'string' ? stated : undefined;
+  const read = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? (currencyCode(v) ?? v) : undefined);
+  const fromAmount = read(amount.currency);
+  const fromField = read(stated);
   if (fromAmount !== undefined && fromField !== undefined && fromAmount !== fromField) {
     throw new CaptureAbort(err('currency_conflict', { captureId, amountCurrency: fromAmount, currency: fromField }));
   }
@@ -646,6 +691,14 @@ export interface CaptureCommitInput {
    */
   bookAgain?: boolean;
   overrideReason?: string;
+  /** A person says the bill is another one than the earlier one TILL names (`possible_duplicate`), as `create_vendor_bill` asks. */
+  confirmDuplicate?: boolean;
+  /**
+   * Round 5 (R4-F1): the `captureFingerprint` of the capture as the person saw it (`get_capture`). Compared with the
+   * live fields INSIDE the commit's transaction, before the corrections land; a difference refuses `figures_changed`
+   * and writes nothing. D172: absent, the commit reads the fields as they stand (today's behaviour).
+   */
+  expectedCaptureFingerprint?: string;
   idempotencyKey: string;
 }
 
@@ -671,15 +724,14 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scoped, 'capture_commit');
   if (replayed !== undefined) return replayed;
 
-  const capture = readCapture(ctx, input.captureId);
-  if (capture === undefined) return err('not_found', { captureId: input.captureId });
-  if (capture.status !== 'needs_review') {
-    return err('invalid_state', { captureId: capture.id, status: capture.status });
+  const expected = input.expectedCaptureFingerprint;
+  if (expected !== undefined && (typeof expected !== 'string' || expected.length === 0)) {
+    return err('invalid_input', { field: 'expectedCaptureFingerprint' });
   }
   if (Array.isArray(input.corrections)) {
     for (const c of input.corrections) {
       if (c === null || typeof c !== 'object' || !isCaptureFieldKey((c as { key?: unknown }).key)) {
-        return err('unknown_field_key', { key: (c as { key?: unknown })?.key });
+        return unknownFieldKey((c as { key?: unknown } | null)?.key);
       }
       if ((c as { value?: unknown }).value === undefined) return err('invalid_input', { field: 'value', key: (c as { key: string }).key });
       // A41.3 (security review): corrections land as operator fields; the same engine-field rule.
@@ -687,36 +739,55 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
       if (unsafe !== null) return unsafe;
     }
   }
-  // A41.3 re-cut v3 (D10), THE WRITE-ORDER RULE: the assignment hold is decided FIRST, read-only. `capture_commit`
-  // keeps its own rule (H4, I-D): a PERSON's commit releases the assignment, person or engine row, as
-  // `capture_committed` (the line then follows the bill's payment); a MACHINE's is refused `receipt_assigned`.
-  const holdTarget = { kind: target.kind === 'expense_line' ? 'expense_claim' : 'vendor_bill', id: null };
-  const commitHold = holdPlan(ctx, { sha256: capture.sha256, fileId: capture.document_id, target: holdTarget, act: 'commit' });
-  if ((commitHold as { ok?: unknown }).ok === false) return commitHold as Result;
-  const releasedLines = new Set((commitHold as HoldPlan).releases.map((r) => r.bankTxnId));
-  // N02 (D183, critic F1): a capture whose OWN document already evidences a BOOKING (a person linked it
-  // by hand) is never committed over it: re-linking would MOVE the Beleg off that booking (a file has one
-  // primary link). Refused before anything is written, naming the holder. A document filed on a record
-  // that books nothing (a contact, a project) is moved to the bill, as `files_link` would move it. A41.3: a
-  // document filed on the OPEN line whose assignment this commit releases is unfiled by the plan, not refused.
-  const documentLink = ctx.store.db
-    .prepare('SELECT entity_kind, entity_id FROM stored_file WHERE workspace_id = ? AND id = ?')
-    .get(ctx.workspaceId, capture.document_id) as { entity_kind: string | null; entity_id: string | null } | undefined;
-  const unfiledByPlan = documentLink?.entity_kind === 'bank_txn' && documentLink.entity_id !== null && releasedLines.has(documentLink.entity_id);
-  if (documentLink !== undefined && documentLink.entity_kind !== null && isReceiptBookingKind(documentLink.entity_kind) && !unfiledByPlan) {
-    return err('document_already_linked', {
-      captureId: capture.id,
-      fileId: capture.document_id,
-      entityKind: documentLink.entity_kind,
-      entityId: documentLink.entity_id,
-    });
-  }
-  // R1 (N02): the same RECEIPT evidencing another live booking (another filing row, a receipt pointer, a
-  // Vorschlag's reservation) is judged by the receipt guard at the door the commit reaches: the bill's
-  // `attach_receipt` (which links the document) or the expense line's `expense_line_upsert`. A refusal
-  // there rolls the whole commit back, and a person's `bookAgain` + `overrideReason` is recorded there.
-
   const run = (): Result => {
+    // Round 5 (R4-F1): the status read, the fields stamp, the hold plan and the file-link check run INSIDE the commit's
+    // one IMMEDIATE transaction (the memo's own), so a second connection cannot change the capture between this read
+    // and the write. Every refusal below THROWS, so the transaction rolls back and no memo is stored.
+    const capture = readCapture(ctx, input.captureId);
+    if (capture === undefined) throw new CaptureAbort(err('not_found', { captureId: input.captureId }));
+    if (capture.status !== 'needs_review') {
+      throw new CaptureAbort(err('invalid_state', { captureId: capture.id, status: capture.status }));
+    }
+    if (expected !== undefined) {
+      const actual = captureFingerprintOf(ctx, capture.id);
+      if (actual !== expected) {
+        throw new CaptureAbort(err('figures_changed', { captureId: capture.id, expectedCaptureFingerprint: expected, actualCaptureFingerprint: actual }));
+      }
+    }
+    // A46 K3 (US-A46.94): a draft that stands for an invoice of a partner company books as that invoice, and only as a bill.
+    const fromPartner = icItemOfDraft(ctx, capture.id);
+    if (fromPartner !== undefined && target.kind !== 'vendor_bill') {
+      throw new CaptureAbort(err('invalid_input', { field: 'target.kind', reason: 'partner_invoice', itemId: fromPartner.id, allowed: ['vendor_bill'] }));
+    }
+    // A41.3 re-cut v3 (D10), THE WRITE-ORDER RULE: the assignment hold is decided FIRST, read-only. `capture_commit`
+    // keeps its own rule (H4, I-D): a PERSON's commit releases the assignment, person or engine row, as
+    // `capture_committed` (the line then follows the bill's payment); a MACHINE's is refused `receipt_assigned`.
+    const holdTarget = { kind: target.kind === 'expense_line' ? 'expense_claim' : 'vendor_bill', id: null };
+    const commitHold = holdPlan(ctx, { sha256: capture.sha256, fileId: capture.document_id, target: holdTarget, act: 'commit' });
+    if ((commitHold as { ok?: unknown }).ok === false) throw new CaptureAbort(commitHold as Result);
+    const releasedLines = new Set((commitHold as HoldPlan).releases.map((r) => r.bankTxnId));
+    // N02 (D183, critic F1): a capture whose OWN document already evidences a BOOKING (a person linked it
+    // by hand) is never committed over it: re-linking would MOVE the Beleg off that booking (a file has one
+    // primary link). Refused before anything is written, naming the holder. A document filed on a record
+    // that books nothing (a contact, a project) is moved to the bill, as `files_link` would move it. A41.3: a
+    // document filed on the OPEN line whose assignment this commit releases is unfiled by the plan, not refused.
+    const documentLink = ctx.store.db
+      .prepare('SELECT entity_kind, entity_id FROM stored_file WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, capture.document_id) as { entity_kind: string | null; entity_id: string | null } | undefined;
+    const unfiledByPlan = documentLink?.entity_kind === 'bank_txn' && documentLink.entity_id !== null && releasedLines.has(documentLink.entity_id);
+    if (documentLink !== undefined && documentLink.entity_kind !== null && isReceiptBookingKind(documentLink.entity_kind) && !unfiledByPlan) {
+      throw new CaptureAbort(err('document_already_linked', {
+        captureId: capture.id,
+        fileId: capture.document_id,
+        entityKind: documentLink.entity_kind,
+        entityId: documentLink.entity_id,
+      }));
+    }
+    // R1 (N02): the same RECEIPT evidencing another live booking (another filing row, a receipt pointer, a
+    // Vorschlag's reservation) is judged by the receipt guard at the door the commit reaches: the bill's
+    // `attach_receipt` (which links the document) or the expense line's `expense_line_upsert`. A refusal
+    // there rolls the whole commit back, and a person's `bookAgain` + `overrideReason` is recorded there.
+
     // A41.3 v3: the hold plan is the commit's FIRST write; a later refusal is thrown, so it rolls back whole.
     applyHoldPlan(ctx, commitHold as HoldPlan);
     // Corrections land as operator fields FIRST, so the delegated write reads the corrected values.
@@ -737,17 +808,23 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
     const notOwn = (innerVerb: string, detail: Record<string, unknown>): Result =>
       err('inner_write_not_own', { composite: 'capture_commit', inner: innerVerb, captureId: capture.id, ...detail });
     let targetId: string;
+    // The printed-figures check's verdict on a vendor bill, so the commit answer says what was checked.
+    let figuresCheck: FiguresCheckStatus | undefined;
+    let possibleDuplicates: { possibleDuplicateOf?: string[]; possibleDuplicates?: PossibleDuplicate[] } = {};
+    let partnerHint: { icItem?: unknown } = {};
     if (target.kind === 'vendor_bill') {
-      const vendorId = target.vendorId ?? (typeof field('vendor_contact_id') === 'string' ? (field('vendor_contact_id') as string) : undefined);
+      const vendorId = target.vendorId ?? (typeof field('vendor_contact_id') === 'string' ? (field('vendor_contact_id') as string) : fromPartner !== undefined ? icContactOf(ctx, fromPartner.from) ?? undefined : undefined);
       if (typeof vendorId !== 'string' || vendorId.length === 0) {
         throw new CaptureAbort(err('needs_vendor', { captureId: capture.id }));
       }
-      if (typeof target.expenseAccountId !== 'string' || target.expenseAccountId.length === 0) {
+      // US-A46.90: the default account of the partner stands on the draft; a target names another.
+      const accountId = target.expenseAccountId ?? (fromPartner !== undefined && typeof field('expense_account_id') === 'string' ? (field('expense_account_id') as string) : undefined);
+      if (typeof accountId !== 'string' || accountId.length === 0) {
         throw new CaptureAbort(err('needs_account', { field: 'expenseAccountId', captureId: capture.id }));
       }
       const amount = field('amount') as { minor?: number; currency?: unknown } | undefined;
       if (amount === undefined || typeof amount.minor !== 'number') {
-        throw new CaptureAbort(err('needs_amount', { captureId: capture.id }));
+        throw new CaptureAbort(needsAmount(capture.id));
       }
       const currency = commitCurrency(ctx, capture.id, amount, field('currency'));
       // D237 (kr-use-capture-date, Fehler): a capture without an invoice date used to book TODAY as the bill
@@ -761,12 +838,24 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
         }));
       }
       const billDate = statedDate ?? bookToday(ctx);
-      const supplyDate = target.supplyDate ?? (typeof field('supply_date') === 'string' ? (field('supply_date') as string) : undefined);
+      const supplyDate = target.supplyDate ?? (typeof field('supply_date') === 'string' ? (field('supply_date') as string) : fromPartner !== undefined ? icSupplyDate(fromPartner.payload) : undefined);
+      // A date that is no calendar day is refused HERE, with the refusal the bill itself gives further down. Before
+      // (26.12.2026) the VAT question below was asked first, and a text that sorts before every day (`,`) found no VAT
+      // era at all: the commit answered `unexpected_error`.
+      if (!isCalendarDay(billDate)) throw new CaptureAbort(err('invalid_input', { field: 'billDate' }));
+      if (supplyDate !== undefined && !isCalendarDay(supplyDate)) throw new CaptureAbort(err('invalid_input', { field: 'supplyDate' }));
       const taxCode = target.taxCode !== undefined ? target.taxCode : typeof field('tax_code') === 'string' ? (field('tax_code') as string) : undefined;
       // D237 (kr-use-capture-vat, Fehler): the paper shows VAT (a rate above 0 or a VAT amount) and the commit
       // names no input code, or "keine MWST": in a registered workspace that would lose the Vorsteuer without
       // a word, so it is refused with what the paper shows.
-      const shownVat = captureShowsVat(field('vat_rate'), field('vat_breakdown'), field('vat_amount'));
+      let icParts: IcBillPart[] | undefined;
+      if (fromPartner !== undefined) {
+        const parts = icBillParts(ctx, fromPartner, taxCode, target.taxCode !== undefined || liveFieldByKey(ctx, capture.id, 'tax_code')?.provenance === 'operator');
+        if (!Array.isArray(parts)) throw new CaptureAbort({ ...parts, captureId: capture.id });
+        icParts = parts;
+      }
+      // The partner's own VAT rows are told by the item, not read off its paper.
+      const shownVat = icParts === undefined && captureShowsVat(field('vat_rate'), field('vat_breakdown'), field('vat_amount'));
       if (shownVat && (taxCode === undefined || taxCode === null || taxCode === 'none') && vatRegisteredOn(ctx, supplyDate ?? billDate)) {
         throw new CaptureAbort(err('needs_input_tax_code', {
           captureId: capture.id,
@@ -779,14 +868,21 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
       }
       // D237 (kr-use-capture-multirate): a QR-bill with two VAT rates is one paper and two bills (A45 brings
       // lines). It is refused with the split proposed, one bill per rate, until the commit names the split.
-      const breakdown = parseVatBreakdown(field('vat_breakdown'));
+      const breakdown = icParts === undefined ? parseVatBreakdown(field('vat_breakdown')) : [];
       // Rates that differ only by era (7.7 and 8.1 on a straddle) are still two rates here: the paper lists
       // them apart, and one code per rate prices each at its own supply date. The same rate twice is one.
-      const rates = [...new Set(breakdown.map((b) => b.rate))];
+      // The nets are collected per rate in ONE pass over the paper's list (a Map keeps the order in which
+      // the rates first appear). A list of many thousand rates used to cost its square here.
+      const netByRate = new Map<number, number | null>();
+      for (const b of breakdown) {
+        const sofar = netByRate.get(b.rate);
+        if (sofar === undefined) netByRate.set(b.rate, b.netMinor);
+        else netByRate.set(b.rate, sofar === null || b.netMinor === null ? null : sofar + b.netMinor);
+      }
+      const rates = [...netByRate.keys()];
       if (rates.length > 1) {
         const proposal = rates.map((rate) => {
-          const nets = breakdown.filter((b) => b.rate === rate).map((b) => b.netMinor);
-          const netMinor = nets.every((n) => n !== null) ? (nets as number[]).reduce((a, b) => a + b, 0) : null;
+          const netMinor = netByRate.get(rate) ?? null;
           const taxMinor = netMinor === null ? null : Math.round((netMinor * rate) / 100);
           return { rate, netMinor, taxMinor, grossMinor: netMinor === null || taxMinor === null ? null : netMinor + taxMinor, suggestedTaxCode: suggestedInputCode(rate) };
         });
@@ -820,7 +916,40 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
       const message = typeof field('payment_message') === 'string' ? (field('payment_message') as string).slice(0, 140) : undefined;
       const invoiceNo = typeof field('invoice_no') === 'string' ? (field('invoice_no') as string) : undefined;
       const amountMinor = amount.minor;
-      const expenseAccountId = target.expenseAccountId;
+      const expenseAccountId = accountId;
+      const onlyPart = icParts?.length === 1 ? icParts[0] : undefined;
+      const billCode = onlyPart !== undefined ? onlyPart.taxCode : taxCode;
+      // The printed-figures check (`./printedFigures.ts`): the paper's total (the amount), its VAT and its net go
+      // to A17 as printed, and A17 refuses `figures_disagree` before anything is written. The net is the read
+      // `net_amount`, else the net of a single-rate Swico `/32/` breakdown. A figure in another currency than
+      // the bill's is not this bill's figure and is left out.
+      // Zero counts (a paper that prints VAT 0.00 states it); `moneyOf` reads positive amounts only.
+      const printedIn = (v: unknown): number | undefined => {
+        if (v === null || typeof v !== 'object') return undefined;
+        const m = v as { minor?: unknown; currency?: unknown };
+        const minor = m.minor;
+        if (!Number.isSafeInteger(minor) || (minor as number) < 0) return undefined;
+        return m.currency === undefined || m.currency === null || currencyCode(m.currency) === currency ? (minor as number) : undefined;
+      };
+      const swicoNets = breakdown.map((b) => b.netMinor);
+      const swicoNet = rates.length === 1 && swicoNets.length > 0 && swicoNets.every((n) => n !== null) ? (swicoNets as number[]).reduce((a, b) => a + b, 0) : undefined;
+      const printedNet = printedIn(field('net_amount')) ?? swicoNet;
+      const printedVat = printedIn(field('vat_amount'));
+      // The printed rounding is signed (printedIn reads none below zero); A17 refuses one beyond 2 Rappen.
+      const roundingField = field('rounding_amount') as { minor?: unknown; currency?: unknown } | undefined;
+      const printedRounding =
+        roundingField !== undefined && Number.isSafeInteger(roundingField.minor) && (roundingField.currency === undefined || currencyCode(roundingField.currency) === currency)
+          ? (roundingField.minor as number)
+          : undefined;
+      const printedTotals: PrintedTotals | undefined =
+        icParts !== undefined || (printedNet === undefined && printedVat === undefined)
+          ? undefined
+          : {
+              grossMinor: amountMinor,
+              ...(printedNet !== undefined ? { netMinor: printedNet } : {}),
+              ...(printedVat !== undefined ? { vatMinor: printedVat } : {}),
+              ...(printedRounding !== undefined && printedRounding !== 0 ? { roundingMinor: printedRounding } : {}),
+            };
       const created = ctx.store.innerWrite('capture_commit', () => createVendorBill(ctx, {
         vendorId,
         billDate,
@@ -831,14 +960,22 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
         ...(message !== undefined ? { paymentMessage: message } : {}),
         amountMinor,
         currency,
-        amountIsGross: true,
-        ...(taxCode !== undefined ? { taxCode } : {}),
+        amountIsGross: onlyPart?.net !== true,
+        ...(printedTotals !== undefined ? { printedTotals } : {}),
+        ...(billCode !== undefined ? { taxCode: billCode } : {}),
         expenseAccountId,
+        ...(icParts !== undefined && icParts.length > 1 ? { lines: icParts.map((part) => ({ ...(part.text === undefined ? {} : { text: part.text }), amountMinor: part.grossMinor, taxCode: part.taxCode, accountId: expenseAccountId, ...(target.costCenterId ? { costCenterId: target.costCenterId } : {}), ...(target.projectId ? { projectId: target.projectId } : {}) })) } : {}),
         ...(target.costCenterId ? { costCenterId: target.costCenterId } : {}),
         ...(target.projectId ? { projectId: target.projectId } : {}),
+        ...(input.confirmDuplicate === true ? { confirmDuplicate: true } : {}),
         idempotencyKey: `${delegatedKey}:vb`,
-      }));
+      }, { captureId: capture.id }));
       if (!created.ok) throw new CaptureAbort(created);
+      if (fromPartner !== undefined) {
+        // Judged on the bill as it was priced: whatever way a figure came in, it is the sender's or nothing is booked.
+        const fixed = icFixedRefusal(ctx, fromPartner, (created as unknown as { vendorBillId: string }).vendorBillId);
+        if (fixed !== null) throw new CaptureAbort({ ...fixed, captureId: capture.id });
+      }
       // D237 (kr-use-capture-iban): the QR-bill's IBAN reaches the supplier, never silently: a supplier
       // with none gets it (confirmed, or waiting under vendors.new_iban_confirm), a different one waits as
       // a proposal for a person (decision 4). From an agent seat it is always a proposal.
@@ -848,16 +985,36 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
         if (!proposed.ok && proposed.code !== 'invalid_iban') throw new CaptureAbort(proposed);
       }
       targetId = (created as unknown as { vendorBillId: string }).vendorBillId;
+      figuresCheck = (created as unknown as { figuresCheck?: FiguresCheckStatus }).figuresCheck;
+      // US-A17.19: an earlier bill that may be the same one is named here too, not only on a typed bill.
+      const dup = created as unknown as { possibleDuplicateOf?: string[]; possibleDuplicates?: PossibleDuplicate[] };
+      if ('icItem' in created && fromPartner === undefined) partnerHint = { icItem: created.icItem };
+      if (dup.possibleDuplicateOf !== undefined) possibleDuplicates = { possibleDuplicateOf: dup.possibleDuplicateOf, possibleDuplicates: dup.possibleDuplicates ?? [] };
       // D237 (kr-ch-s1-skonto, off by default): the Swico S1 /40/ conditions (`2:10;0:30`, percent:days) become the
       // bill's own Skonto term, the first one with a discount; A48 then takes it within its window.
+      // `steps` (D342, bills-skonto) takes a second, lower one with a longer window too.
       const conditions = field('payment_conditions');
-      if (getSetting<string>(ctx, 'bills.capture_skonto') === 'on' && typeof conditions === 'string') {
-        const first = conditions.split(';').map((c) => c.split(':').map((x) => Number(x.trim()))).find(([pct, days]) => Number.isFinite(pct) && Number.isFinite(days) && (pct as number) > 0 && (pct as number) < 100 && Number.isInteger(days) && (days as number) >= 0);
+      const take = getSetting<string>(ctx, 'bills.capture_skonto');
+      if (take !== 'off' && typeof conditions === 'string') {
+        const billDate = (ctx.store.db.prepare('SELECT bill_date FROM vendor_bill WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, targetId) as { bill_date: string }).bill_date;
+        // A window far out of range (`2:99999999999`) ends on no day an ISO date can write: it is no term,
+        // as an impossible net term is no due date (`deriveDueDate`). The bill is taken in without it.
+        const until = (days: number): string | null => {
+          const d = new Date(`${billDate}T00:00:00Z`);
+          d.setUTCDate(d.getUTCDate() + days);
+          return Number.isNaN(d.getTime()) || d.getUTCFullYear() > 9999 ? null : d.toISOString().slice(0, 10);
+        };
+        const stated = conditions.split(';').map((c) => c.split(':').map((x) => Number(x.trim())) as [number, number]).filter(([pct, days]) => Number.isFinite(pct) && pct > 0 && pct < 100 && Number.isInteger(days) && days >= 0 && until(days) !== null);
+        const first = stated[0];
+        const second = take === 'steps' && first !== undefined ? stated.find(([pct, days]) => pct < first[0] && days > first[1]) : undefined;
         if (first !== undefined) {
-          const billDate = (ctx.store.db.prepare('SELECT bill_date FROM vendor_bill WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, targetId) as { bill_date: string }).bill_date;
-          const until = new Date(`${billDate}T00:00:00Z`);
-          until.setUTCDate(until.getUTCDate() + (first[1] as number));
-          const term = setSkontoTerm(ctx, { vendorBillId: targetId, rateBp: Math.round((first[0] as number) * 100), untilDate: until.toISOString().slice(0, 10), idempotencyKey: `capture-skonto-${ctx.ids.next('csk')}` });
+          const term = setSkontoTerm(ctx, {
+            vendorBillId: targetId,
+            rateBp: Math.round(first[0] * 100),
+            untilDate: until(first[1]) as string,
+            ...(second !== undefined ? { secondRateBp: Math.round(second[0] * 100), secondUntilDate: until(second[1]) as string } : {}),
+            idempotencyKey: `capture-skonto-${ctx.ids.next('csk')}`,
+          });
           if (!term.ok) throw new CaptureAbort(term);
         }
       }
@@ -915,7 +1072,7 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
       }
       const amount = field('amount') as { minor?: number; currency?: unknown } | undefined;
       if (amount === undefined || typeof amount.minor !== 'number') {
-        throw new CaptureAbort(err('needs_amount', { captureId: capture.id }));
+        throw new CaptureAbort(needsAmount(capture.id));
       }
       // The expense line carries its own currency and converts it ONCE through §H-FX (E02), so a
       // foreign receipt books its base amount at the rate, never its minor units relabelled as base; an
@@ -963,7 +1120,25 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
     // A41.3 re-cut v2 (D184, I-D, H4): committed into its own bill or expense line, the receipt is no bank
     // line's Beleg any more; the line follows the bill's payment, never a second expense.
     assignmentOnCaptureCommitted(ctx, capture.id);
-    return ok({ captureId: capture.id, targetKind: target.kind, targetId });
+    // US-A46.3: the partner reads that its invoice was booked, once; nothing else of this book is told.
+    if (fromPartner !== undefined) {
+      const told = icOutboxSend(ctx, { kind: 'receipt_booked', itemId: fromPartner.id });
+      if (!told.ok) throw new CaptureAbort(told);
+      partnerHint = { icItem: { itemId: fromPartner.id, documentNumber: fromPartner.documentNumber, state: told.item.state } };
+    }
+    // Round 4 of the approval race: the stamp of the draft this commit made from what the person reviewed, so the
+    // Belegerfassung's Buchen posts that draft or nothing (`post_vendor_bill` expectedFingerprint).
+    const draftRow = target.kind === 'vendor_bill' ? readVendorBillRow(ctx, targetId) : undefined;
+    const approvalFingerprint = draftRow !== undefined ? approvalFingerprintOf(ctx, draftRow) : undefined;
+    return ok({
+      captureId: capture.id,
+      targetKind: target.kind,
+      targetId,
+      ...(figuresCheck !== undefined ? { figuresCheck } : {}),
+      ...possibleDuplicates,
+      ...partnerHint,
+      ...(approvalFingerprint !== undefined ? { approvalFingerprint } : {}),
+    });
   };
 
   return runGuarded(() => ctx.store.rememberIdempotent(ctx.workspaceId, scoped, 'capture_commit', run));
@@ -1062,9 +1237,18 @@ export interface ListCapturesInput {
   from?: string;
   to?: string;
   savedViewId?: string;
+  /** Where the page starts: `nextOffset` of the page before. */
+  offset?: number;
 }
 
-/** The queue read model (P5). The default view excludes `discarded`; a status filter overrides it. */
+/** How many captures one `list_captures` answer holds. */
+export const CAPTURE_LIST_CEILING = 500;
+
+/**
+ * The queue read model (P5), newest first. The default view excludes `discarded`; a status filter overrides it. `from`
+ * and `to` are whole days of the book (`time.zone`), both included; a moment is taken as it stands. One answer holds
+ * `CAPTURE_LIST_CEILING` captures and says when there are more: `truncated`, the true `total`, `nextOffset`.
+ */
 export function listCaptures(ctx: WorkspaceContext, input: ListCapturesInput): Result {
   // The G00 seam (OP10): a stored view's filters merge underneath anything named explicitly here.
   const applied = applySavedView(ctx, 'capture', {
@@ -1075,6 +1259,8 @@ export function listCaptures(ctx: WorkspaceContext, input: ListCapturesInput): R
   });
   if (!applied.ok) return applied;
   const filter = applied.filter as ListCapturesInput;
+  const offset = input.offset ?? 0;
+  if (!Number.isInteger(offset) || offset < 0) return err('invalid_input', { field: 'offset' });
 
   const clauses = ['workspace_id = ?'];
   const params: (string | number)[] = [ctx.workspaceId];
@@ -1086,21 +1272,25 @@ export function listCaptures(ctx: WorkspaceContext, input: ListCapturesInput): R
   }
   if (typeof filter.from === 'string' && filter.from.length > 0) {
     clauses.push('created_at >= ?');
-    params.push(filter.from);
+    params.push(isCalendarDay(filter.from) ? dayStartUtc(ctx, filter.from) : filter.from);
   }
   if (typeof filter.to === 'string' && filter.to.length > 0) {
-    clauses.push('created_at <= ?');
-    params.push(filter.to);
+    const day = isCalendarDay(filter.to);
+    clauses.push(day ? 'created_at < ?' : 'created_at <= ?');
+    params.push(day ? throughDayUtc(ctx, filter.to) : filter.to);
   }
   const rows = ctx.store.db
-    .prepare(`SELECT * FROM captures WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC, rowid DESC LIMIT 500`)
-    .all(...params) as CaptureRow[];
+    .prepare(`SELECT * FROM captures WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`)
+    .all(...params, CAPTURE_LIST_CEILING, offset) as CaptureRow[];
+  const { n: total } = ctx.store.db.prepare(`SELECT COUNT(*) AS n FROM captures WHERE ${clauses.join(' AND ')}`).get(...params) as { n: number };
   const captures = rows.map((row) => {
     const projected = projectCapture(row);
-    const fields = liveFields(ctx, row.id).map(projectField);
-    return { ...projected, fields };
+    // Round 6 (R5-F1): the stamp is of the rows shown, from this one read, never a second one.
+    const live = liveFields(ctx, row.id);
+    return { ...projected, fields: live.map(projectField), captureFingerprint: fingerprintOfRows(live) };
   });
-  return ok({ captures, total: captures.length });
+  const truncated = offset + captures.length < total && captures.length > 0;
+  return ok({ captures, total, truncated, ceiling: CAPTURE_LIST_CEILING, nextOffset: truncated ? offset + captures.length : null });
 }
 
 /**
@@ -1126,11 +1316,17 @@ export function getCapture(ctx: WorkspaceContext, input: GetCaptureInput): Resul
   const fields = ctx.store.db
     .prepare('SELECT * FROM capture_fields WHERE workspace_id = ? AND capture_id = ? ORDER BY key, superseded, created_at')
     .all(ctx.workspaceId, row.id) as FieldRow[];
+  const item = icItemOfDraft(ctx, row.id);
   return ok({
     capture: projectCapture(row),
+    ...(item === undefined ? {} : { icItem: { itemId: item.id, partnerCompanyId: item.from, documentNumber: item.documentNumber, state: item.state } }),
     fields: fields.map(projectField),
     qrPayloads: qrPayloadsOf(ctx, row.id),
     documentId: row.document_id,
+    // Round 5 (R4-F1): the stamp of the live fields shown here; capture_commit expectedCaptureFingerprint pins it.
+    // Round 6 (R5-F1): computed from the rows read above (`ORDER BY key` first, so the live subset is in key order),
+    // never from a second read another connection could commit before.
+    captureFingerprint: fingerprintOfRows(fields),
   });
 }
 

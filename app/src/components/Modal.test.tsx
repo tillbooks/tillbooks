@@ -28,10 +28,13 @@ function Host({
   role,
   onClose,
   theme = 'light',
+  ...closing
 }: {
   role?: ModalRole;
   onClose?: () => void;
   theme?: Theme;
+  scrimCloses?: boolean;
+  escapeCloses?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const close = () => {
@@ -47,6 +50,7 @@ function Host({
         open={open}
         onClose={close}
         role={role}
+        {...closing}
         title="Buchung stornieren"
         closeLabel="Schliessen"
         footer={
@@ -147,6 +151,16 @@ describe('Modal, the dialog contract', () => {
     // A click inside the panel is stopped, and the scrim ignores the click for an alertdialog.
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  });
+
+  it('a window that keeps what was given in it closes on neither the scrim nor Escape, only on its own control', async () => {
+    const onClose = vi.fn();
+    await open({ onClose, scrimCloses: false, escapeCloses: false });
+    await userEvent.click(screen.getByRole('dialog').parentElement as HTMLElement);
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Schliessen' }));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it('a click inside the panel never closes the dialog', async () => {

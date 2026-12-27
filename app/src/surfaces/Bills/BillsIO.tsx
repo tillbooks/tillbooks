@@ -10,11 +10,11 @@
  *  - Herunterladen: bills or their payments as the engine's CSV (`export_vendor_bills`), saved under
  *    the filename the engine names. Read-only.
  */
-import { useRef, useState } from 'react';
+import { useRef, useState, type RefObject } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
-import { useT } from '../../i18n';
+import { useT, formatDate } from '../../i18n';
 import { IconButton } from '../../components/IconButton';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { DetailDrawer } from '../../components/DetailDrawer';
@@ -23,7 +23,8 @@ import { downloadCsv } from '../../lib/csv';
 import { fileToText, importReasonKey, parseImport, type ImportAnswer } from './kreditorenModel';
 import { kreditorenErrorMessage } from './kreditorenErrors';
 
-export function BillsImport({ workspaceId, canPost, onImported }: { workspaceId: string; canPost: boolean; onImported: () => void }) {
+/** `ask`: the page starts it from a menu of its own, so no button is drawn here. */
+export function BillsImport({ workspaceId, canPost, onImported, ask: askRef }: { workspaceId: string; canPost: boolean; onImported: () => void; ask?: RefObject<(() => void) | null> }) {
   const t = useT();
   const client = useClient();
   const input = useRef<HTMLInputElement>(null);
@@ -53,6 +54,7 @@ export function BillsImport({ workspaceId, canPost, onImported }: { workspaceId:
   };
 
   const applied = answer !== null && !answer.preview;
+  if (askRef !== undefined) askRef.current = () => input.current?.click();
 
   return (
     <>
@@ -76,13 +78,9 @@ export function BillsImport({ workspaceId, canPost, onImported }: { workspaceId:
           });
         }}
       />
-      <IconButton
-        icon="import"
-        name={t('bills.io.import')}
-        context={t('bills.io.importContext')}
-        disabled={!canPost}
-        onClick={() => input.current?.click()}
-      />
+      {askRef === undefined && (
+        <IconButton icon="import" name={t('bills.io.import')} context={t('bills.io.importContext')} disabled={!canPost} onClick={() => input.current?.click()} />
+      )}
       {file !== null && (
         <DetailDrawer
           open
@@ -150,7 +148,8 @@ export function BillsImport({ workspaceId, canPost, onImported }: { workspaceId:
   );
 }
 
-export function BillsExport({ workspaceId }: { workspaceId: string }) {
+/** `day`: the past day the list shows. The file is then that day's, and the engine puts the day in its name. */
+export function BillsExport({ workspaceId, day, ask: askRef }: { workspaceId: string; day: string | null; ask?: RefObject<((what: 'bills' | 'payments') => void) | null> }) {
   const t = useT();
   const client = useClient();
   const [failure, setFailure] = useState<Err | null>(null);
@@ -158,7 +157,7 @@ export function BillsExport({ workspaceId }: { workspaceId: string }) {
 
   const fetchCsv = async (what: 'bills' | 'payments') => {
     setFailure(null);
-    const response = await client.call('export_vendor_bills', { workspaceId, what });
+    const response = await client.call('export_vendor_bills', { workspaceId, what, ...(day === null ? {} : { openAsOf: day }) });
     if (isErr(response.body)) {
       setFailure(response.body);
       return;
@@ -169,18 +168,19 @@ export function BillsExport({ workspaceId }: { workspaceId: string }) {
     downloadCsv(name, body.csv);
     setLast(name);
   };
+  if (askRef !== undefined) askRef.current = (what) => void fetchCsv(what);
 
   return (
     <>
-      <OverflowMenu
+      {askRef === undefined && <OverflowMenu
         icon="download"
         label={t('bills.io.export')}
-        tooltip={t('bills.io.exportContext')}
+        tooltip={day === null ? t('bills.io.exportContext') : t('bills.io.exportDay', { date: formatDate(day) })}
         items={[
           { key: 'bills', label: t('bills.io.exportBills'), onSelect: () => void fetchCsv('bills') },
           { key: 'payments', label: t('bills.io.exportPayments'), onSelect: () => void fetchCsv('payments') },
         ]}
-      />
+      />}
       {last !== null && (
         <span className="visually-hidden" role="status">
           {t('bills.io.exported', { file: last })}

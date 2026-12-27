@@ -69,7 +69,7 @@ test('lockPeriod is idempotent and blocks posting; listPeriodLocks shows it', ()
   assert.equal(lockPeriodSealed(ctx, { period: '2026-06', reason: 'vat_filed', idempotencyKey: 'l1' }).ok, true);
   assert.equal(lockPeriodSealed(ctx, { period: '2026-06', reason: 'vat_filed', idempotencyKey: 'l2' }).ok, true);
 
-  const blocked = postEntry(ctx, entry(byNumber, { debitNo: '6500', creditNo: '1000', amount: 100, date: '2026-06-15', idempotencyKey: 'k1' }));
+  const blocked = postEntry(ctx, entry(byNumber, { debitNo: '1000', creditNo: '3200', amount: 100, date: '2026-06-15', idempotencyKey: 'k1' }));
   const refusal = errOf(blocked, 'postEntry into a hard-locked month');
   assert.equal(refusal.error, 'period_locked');
   assert.equal(refusal.kind, 'hard');

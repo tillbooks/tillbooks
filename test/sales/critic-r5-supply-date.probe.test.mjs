@@ -58,7 +58,7 @@ test('PROBE backup/restore: the document-level Leistungsdatum survives, and the 
     assert.equal(d.ok, true);
     const bk = w.run('create_backup', { idempotencyKey: 'bk' });
     assert.equal(bk.ok, true, JSON.stringify(bk));
-    const restored = getAction('restore_backup').run(w.deps, { source: bk.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
+    const restored = getAction('restore_backup').run({ ...w.deps, embedder: /** @type {true} */ (true) }, { source: bk.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
     assert.equal(restored.ok, true, JSON.stringify(restored));
     const ws2 = restored.workspaceId;
     const docs = getAction('list_documents').run(w.deps, { workspaceId: ws2 });

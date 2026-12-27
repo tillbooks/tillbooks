@@ -27,6 +27,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { DEPRECIATION_METHODS } from './category.js';
+import { getSetting } from '../settings/settings.js';
 
 /** The asset lifecycle (§H-ENUM, §5). `draft` is the only mutable-financials state; a posted
  * acquisition (H02) moves it to `active`, which locks the baseline. `fully_depreciated` (H04),
@@ -75,7 +76,7 @@ interface AssetRow {
   updated_at: string;
   created_by: string | null;
   // D241 (anSchema.ts), all nullable.
-  depreciation_start_date?: string | null;
+  depreciation_start_date: string | null;
   [extra: string]: unknown;
 }
 
@@ -103,6 +104,7 @@ export const ASSET_EXTRA_FIELDS: readonly { key: string; col: string; kind: Extr
   { key: 'leaseEndDate', col: 'lease_end_date', kind: 'date' },
   { key: 'pledged', col: 'pledged', kind: 'bool' },
   { key: 'retentionOfTitle', col: 'retention_of_title', kind: 'bool' },
+  { key: 'unitName', col: 'unit_name', kind: 'text' },
 ];
 
 /** Validate and normalise one D241 extra field. Returns `{ value }` (null clears) or `{ error }`. */
@@ -586,7 +588,7 @@ export function createAsset(ctx: WorkspaceContext, input: CreateAssetInput): Res
         .prepare(`UPDATE asset SET ${d241.map((e) => `${e.col} = ?`).join(', ')} WHERE workspace_id = ? AND id = ?`)
         .run(...d241.map((e) => e.value), ctx.workspaceId, id);
     }
-    return ok({ asset: mapAsset(readAsset(ctx, id) as AssetRow) });
+    return ok({ asset: mapAsset(readAsset(ctx, id) as AssetRow), ...sameSerial(ctx, id) });
   };
 
   try {
@@ -622,9 +624,10 @@ const FINANCIAL_FIELDS = [
   'glAssetAccountId',
   'glAccumDeprAccountId',
   'glDeprExpenseAccountId',
-  // D241: the depreciation start and the degressive rate decide what posts, so they freeze too.
+  // D241: the depreciation start, the degressive rate and the estimated total units decide what posts, so they freeze too.
   'depreciationStartDate',
   'decliningRateBp',
+  'totalEstimatedUnits',
 ] as const;
 
 export interface UpdateAssetInput {
@@ -750,6 +753,18 @@ export function updateAsset(ctx: WorkspaceContext, input: UpdateAssetInput): Res
     return err('missing_declining_rate', { depreciationMethod: method, field: 'decliningRateBp' });
   }
   if (rateNext !== current.declining_rate_bp) extras.push({ col: 'declining_rate_bp', value: rateNext });
+  // The total used to be accepted here and never stored: an asset without one could not be repaired on its own form.
+  let unitsNext = current.total_estimated_units;
+  if (patch.totalEstimatedUnits !== undefined) {
+    const u = patch.totalEstimatedUnits;
+    if (u !== null && (typeof u !== 'number' || !Number.isSafeInteger(u) || u <= 0)) return err('invalid_total_units', { totalEstimatedUnits: u });
+    unitsNext = u as number | null;
+  }
+  if (method !== 'units_of_production') unitsNext = null;
+  if (method === 'units_of_production' && unitsNext === null && (patch.totalEstimatedUnits !== undefined || patch.depreciationMethod !== undefined)) {
+    return err('missing_units_estimate', { depreciationMethod: method, field: 'totalEstimatedUnits' });
+  }
+  if (unitsNext !== current.total_estimated_units) extras.push({ col: 'total_estimated_units', value: unitsNext });
 
   // A descriptive helper: undefined leaves the column, '' clears it to NULL.
   const desc = (key: string, col: string | null): string | null => {
@@ -800,13 +815,31 @@ export function updateAsset(ctx: WorkspaceContext, input: UpdateAssetInput): Res
         .prepare(`UPDATE asset SET ${extras.map((e) => `${e.col} = ?`).join(', ')} WHERE workspace_id = ? AND id = ?`)
         .run(...extras.map((e) => e.value), ctx.workspaceId, input.assetId);
     }
-    return ok({ asset: mapAsset(readAsset(ctx, input.assetId as string) as AssetRow) });
+    const after = readAsset(ctx, input.assetId as string) as AssetRow;
+    const touched = after.serial_number !== current.serial_number || after.manufacturer !== current.manufacturer;
+    return ok({ asset: mapAsset(after), ...(touched ? sameSerial(ctx, after.id) : {}) });
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'asset_update', run);
   }
   return run();
+}
+
+/**
+ * US-H01.10 (M-A2): the assets that carry the serial number and the maker of this one, as a hint beside the write. Blanks
+ * and upper case do not count, an archived asset is not named. Never a refusal: two makers may use one number.
+ */
+function sameSerial(ctx: WorkspaceContext, assetId: string): { warnings?: { code: 'same_serial_number'; assetId: string; assetNumber: string; assetName: string }[] } {
+  if (getSetting<string>(ctx, 'assets.same_serial') !== 'warn') return {};
+  const plain = (v: string | null): string => (v ?? '').trim().toLocaleLowerCase('de-CH');
+  const own = readAsset(ctx, assetId) as AssetRow;
+  if (plain(own.serial_number) === '') return {};
+  const others = ctx.store.db
+    .prepare("SELECT id, number, name, serial_number, manufacturer FROM asset WHERE workspace_id = ? AND id <> ? AND status <> 'archived' AND serial_number IS NOT NULL ORDER BY number")
+    .all(ctx.workspaceId, assetId) as { id: string; number: string; name: string; serial_number: string; manufacturer: string | null }[];
+  const same = others.filter((o) => plain(o.serial_number) === plain(own.serial_number) && plain(o.manufacturer) === plain(own.manufacturer));
+  return same.length === 0 ? {} : { warnings: same.map((o) => ({ code: 'same_serial_number' as const, assetId: o.id, assetNumber: o.number, assetName: o.name })) };
 }
 
 export function getAsset(ctx: WorkspaceContext, input: { assetId?: string }): Result {
@@ -858,7 +891,14 @@ export function listAsset(ctx: WorkspaceContext, input: ListAssetInput = {}): Re
   const rows = ctx.store.db
     .prepare(`SELECT * FROM asset WHERE ${clauses.join(' AND ')} ORDER BY number`)
     .all(...params) as AssetRow[];
-  return ok({ assets: rows.map(mapAsset), total: rows.length });
+  // assets-3: the sums of the listed assets that are IN USE, so a screen never adds up money itself. A draft was never
+  // bought and a disposed asset is gone: neither is worth anything in the books.
+  const inUse = rows.filter((r) => r.status === 'active' || r.status === 'fully_depreciated');
+  const totals = {
+    acquisitionCostRappen: inUse.reduce((t, r) => t + r.acquisition_cost_rappen, 0),
+    netBookValueRappen: inUse.reduce((t, r) => t + r.net_book_value_rappen, 0),
+  };
+  return ok({ assets: rows.map(mapAsset), total: rows.length, totals });
 }
 
 export function searchAsset(ctx: WorkspaceContext, input: { query?: string }): Result {

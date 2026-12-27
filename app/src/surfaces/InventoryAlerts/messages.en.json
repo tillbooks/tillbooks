@@ -40,7 +40,8 @@
         "low_stock": "Low stock"
       },
       "headline": {
-        "lot_expired": "Lot expired"
+        "lot_expired": "Lot expired",
+        "lot_day_unreadable": "Lot: last day is not a date"
       },
       "action": {
         "investigate_movements": "Investigate movements",
@@ -77,7 +78,13 @@
         "session": "Session",
         "freezeAt": "Frozen at",
         "uncounted": "Uncounted",
-        "overdue": "Overdue"
+        "overdue": "Overdue",
+        "unit": "Unit",
+        "avgDaily": "Usage per day",
+        "lastMovement": "Last movement",
+        "lastOutbound": "Last issue",
+        "lines": "Lines",
+        "counted": "Counted"
       },
       "total": {
         "critical": "Critical",
@@ -86,6 +93,17 @@
         "positions": "Positions",
         "qty": "Total qty",
         "value": "Total value"
+      },
+      "status": {
+        "aligned": "Matches",
+        "drift_present": "Differs",
+        "entries_open": "Entries open",
+        "never_posted": "Never posted",
+        "several_stock_accounts": "Several stock accounts",
+        "open": "Open",
+        "review": "Review",
+        "committed": "Posted",
+        "cancelled": "Cancelled"
       }
     }
   },

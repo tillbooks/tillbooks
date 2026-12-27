@@ -28,7 +28,8 @@ import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter } from 'react-router-dom';
 import { PrefsProvider } from '../../lib/prefs';
-import { seededPrefs, SHEET_VIEW } from './testPrefs';
+import { CapabilitiesContext, type Capabilities } from '../../lib/capabilities';
+import { more, seededPrefs, SHEET_VIEW } from './testPrefs';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -99,20 +100,33 @@ const HAPPY: Canned = {
 interface RenderOptions {
   workspaceId?: string | null;
   transport?: Transport;
+  /** A fixed capability set, so the fail-open default cannot mask a gate. */
+  held?: readonly string[];
+}
+
+function caps(held: readonly string[]): Capabilities {
+  return {
+    whoami: { actor: 'studio', provisioned: true, isMember: true, memberId: 'm1', userId: 'u1', role: 'custom', capabilities: [...held] },
+    can: (capability) => held.includes(capability),
+    refresh: () => undefined,
+  };
 }
 
 function renderItems(canned: Canned = HAPPY, options: RenderOptions = {}) {
-  const { workspaceId = 'ws_test', transport } = options;
+  const { workspaceId = 'ws_test', transport, held } = options;
   const client = new TillClient(transport ?? fakeTransport(canned));
+  const tree = (
+    <MemoryRouter>
+      <PrefsProvider store={seededPrefs(SHEET_VIEW)}>
+        <Items />
+      </PrefsProvider>
+    </MemoryRouter>
+  );
   return render(
     <TillClientProvider client={client}>
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
-          <MemoryRouter>
-            <PrefsProvider store={seededPrefs(SHEET_VIEW)}>
-            <Items />
-          </PrefsProvider>
-            </MemoryRouter>
+          {held === undefined ? tree : <CapabilitiesContext.Provider value={caps(held)}>{tree}</CapabilitiesContext.Provider>}
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
@@ -122,14 +136,14 @@ function renderItems(canned: Canned = HAPPY, options: RenderOptions = {}) {
 /**
  * Render, wait for the catalog read to settle, and switch to Preislisten.
  *
- * The tabs only exist once `Items.tsx` is past its skeleton, so waiting for the tab itself is the
- * settle condition: it is present in every branch this file exercises, empty catalog included.
+ * The three dots only exist once `Items.tsx` has a workspace, so waiting for them is the settle
+ * condition: they are present in every branch this file exercises, empty catalog included.
  */
 async function openPriceLists(canned: Canned = HAPPY, options: RenderOptions = {}) {
   const view = renderItems(canned, options);
-  // The Katalog/Preislisten switch is the shared WAI-ARIA Tabs now (D118 B2): a real tablist, so the
-  // switch is a `role="tab"`, not the old `aria-pressed` toggle button.
-  await userEvent.click(await screen.findByRole('tab', { name: 'Preislisten' }));
+  // The price lists are a part of the page behind its three dots, with an address and a way back.
+  await screen.findByRole('button', { name: 'Mehr zu den Artikeln' });
+  await more('Preislisten');
   return view;
 }
 
@@ -160,8 +174,8 @@ function panel(container: HTMLElement, name: 'create' | 'prices' | 'resolve'): H
 
 /** Select one price list by name and wait for its price rows to be asked for. */
 async function selectList(name: string): Promise<void> {
-  await userEvent.click(await screen.findByRole('button', { name }));
-  await screen.findByRole('heading', { name: 'Preise' });
+  await userEvent.click(await screen.findByRole('row', { name }));
+  await screen.findByRole('heading', { name: `Preise: ${name}` });
 }
 
 // --- the tab itself -------------------------------------------------------------------------------
@@ -178,13 +192,11 @@ describe('Items, the Preislisten tab', () => {
     expect(await screen.findByRole('heading', { name: 'Preisliste anlegen' })).toBeInTheDocument();
   });
 
-  it('marks the active tab with aria-selected so the state is not carried by colour alone', async () => {
+  it('is a page part of its own: its name in the head, and the way back to the items', async () => {
     await openPriceLists();
 
-    // The shared Tabs primitive is a WAI-ARIA tablist (D118 B2): the selected tab is carried by
-    // `aria-selected` on a `role="tab"`, the successor to the old `aria-pressed` toggle buttons.
-    expect(screen.getByRole('tab', { name: 'Preislisten' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('tab', { name: 'Katalog' })).toHaveAttribute('aria-selected', 'false');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Preislisten' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Artikel/ })).toHaveAttribute('href', '/items');
   });
 
   it('withdraws the catalog primary action, which cannot act on a price list', async () => {
@@ -222,13 +234,14 @@ describe('Items, the Preislisten tab', () => {
   it('POPULATED: renders each list with the scope it is actually bound to', async () => {
     await openPriceLists();
 
-    const contactRow = (await screen.findByRole('button', { name: 'Meier AG' })).closest('li') as HTMLElement;
+    const contactRow = await screen.findByRole('row', { name: 'Meier AG' });
     expect(within(contactRow).getByText('Kunde')).toBeInTheDocument();
     // CHANGED 2026-07-30: the scope value is the contact's NAME now, not the raw `c_meier` id the
     // operator never chose and cannot read. The id is still the fallback when the register is unreadable.
-    expect(contactRow.querySelector('.item-unit')?.textContent).toBe('Meier AG');
+    expect(within(contactRow).getAllByText('Meier AG')).toHaveLength(2);
+    expect(within(contactRow).queryByText('c_meier')).toBeNull();
 
-    const segmentRow = screen.getByRole('button', { name: 'Wiederverkauf' }).closest('li') as HTMLElement;
+    const segmentRow = screen.getByRole('row', { name: 'Wiederverkauf' });
     expect(within(segmentRow).getByText('Segment')).toBeInTheDocument();
     expect(within(segmentRow).getByText('Wiederverkäufer')).toBeInTheDocument();
     // A populated register never also claims to be empty.
@@ -402,7 +415,7 @@ describe('Preislisten, creating a list', () => {
     await userEvent.type(screen.getByLabelText('Segment'), 'Wiederverkäufer');
     await userEvent.click(screen.getByRole('button', { name: 'Preisliste anlegen' }));
 
-    expect(await screen.findByRole('button', { name: 'Grosshandel' })).toBeInTheDocument();
+    expect(await screen.findByRole('row', { name: 'Grosshandel' })).toBeInTheDocument();
     expect(listCalls).toBeGreaterThanOrEqual(2);
     expect(screen.queryByText('Noch keine Preislisten.')).not.toBeInTheDocument();
   });
@@ -504,8 +517,8 @@ describe('Preislisten, the append-only price rows', () => {
     // The item NAME, resolved from the catalog the parent handed down, never the raw id.
     expect(screen.getAllByText('Beratung').length).toBeGreaterThan(0);
     // Both history rows survive: a price list is append-only, so the superseded row is not hidden.
-    expect(screen.getByText('CHF 135.00')).toBeInTheDocument();
-    expect(screen.getByText('CHF 120.00')).toBeInTheDocument();
+    expect(screen.getByText('135.00')).toBeInTheDocument();
+    expect(screen.getByText('120.00')).toBeInTheDocument();
     // Swiss display (D15/C1), not the ISO string the engine sent.
     expect(screen.getByText('01.01.2026')).toBeInTheDocument();
     expect(screen.getByText('01.07.2025')).toBeInTheDocument();
@@ -520,8 +533,11 @@ describe('Preislisten, the append-only price rows', () => {
     });
     await selectList('Meier AG');
 
-    expect(await screen.findByText('EUR 99.00')).toBeInTheDocument();
-    expect(screen.queryByText('CHF 99.00')).not.toBeInTheDocument();
+    // One currency in the whole column stands in its head.
+    const table = await screen.findByRole('table', { name: 'Preise' });
+    expect(await within(table).findByText('99.00')).toBeInTheDocument();
+    expect(within(table).getByRole('columnheader', { name: /Verkaufspreis/ })).toHaveTextContent('EUR');
+    expect(table).not.toHaveTextContent('CHF');
   });
 
   it('falls back to the raw item id for a price row whose item is not in the loaded catalog', async () => {
@@ -540,12 +556,12 @@ describe('Preislisten, the append-only price rows', () => {
     await openPriceLists({ ...HAPPY, price_lists_get: PRICES });
     await selectList('Meier AG');
     // K-22: the list whose prices show is the CURRENT row, announced with aria-current.
-    expect(screen.getByRole('button', { name: 'Meier AG' })).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByRole('row', { name: 'Meier AG' })).toHaveAttribute('aria-current', 'true');
 
-    await userEvent.click(screen.getByRole('button', { name: 'Meier AG' }));
+    await userEvent.click(screen.getByRole('row', { name: 'Meier AG' }));
 
-    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Preise' })).not.toBeInTheDocument());
-    expect(screen.getByRole('button', { name: 'Meier AG' })).not.toHaveAttribute('aria-current');
+    await waitFor(() => expect(screen.queryByRole('heading', { name: /^Preise: / })).not.toBeInTheDocument());
+    expect(screen.getByRole('row', { name: 'Meier AG' })).not.toHaveAttribute('aria-current');
   });
 
   it('sets a price as integer Rappen against the selected list, never a float', async () => {
@@ -557,7 +573,7 @@ describe('Preislisten, the append-only price rows', () => {
     await userEvent.click(within(prices).getByRole('combobox', { name: 'Artikel' }));
     await userEvent.click(screen.getByRole('option', { name: 'Beratung' }));
     await userEvent.type(within(prices).getByLabelText('Verkaufspreis'), '99.50');
-    await userEvent.type(within(prices).getByLabelText('Gültig ab'), '2026-03-01');
+    await userEvent.type(within(prices).getByLabelText('Gültig ab', { selector: 'input' }), '2026-03-01');
     await userEvent.click(within(prices).getByRole('button', { name: 'Preis festlegen' }));
 
     await waitFor(() => expect(setSpy).toHaveBeenCalledOnce());
@@ -582,7 +598,7 @@ describe('Preislisten, the append-only price rows', () => {
     await userEvent.click(within(prices).getByRole('combobox', { name: 'Artikel' }));
     await userEvent.click(screen.getByRole('option', { name: 'Workshop' }));
     await userEvent.type(within(prices).getByLabelText('Verkaufspreis'), "1'234.55");
-    await userEvent.type(within(prices).getByLabelText('Gültig ab'), '2026-03-01');
+    await userEvent.type(within(prices).getByLabelText('Gültig ab', { selector: 'input' }), '2026-03-01');
     await userEvent.click(within(prices).getByRole('button', { name: 'Preis festlegen' }));
 
     await waitFor(() => expect(setSpy).toHaveBeenCalledOnce());
@@ -602,7 +618,7 @@ describe('Preislisten, the append-only price rows', () => {
 
     await userEvent.click(within(prices).getByRole('combobox', { name: 'Artikel' }));
     await userEvent.click(screen.getByRole('option', { name: 'Beratung' }));
-    await userEvent.type(within(prices).getByLabelText('Gültig ab'), '2026-03-01');
+    await userEvent.type(within(prices).getByLabelText('Gültig ab', { selector: 'input' }), '2026-03-01');
 
     await userEvent.type(within(prices).getByLabelText('Verkaufspreis'), '12,50');
     await userEvent.click(within(prices).getByRole('button', { name: 'Preis festlegen' }));
@@ -629,7 +645,7 @@ describe('Preislisten, the append-only price rows', () => {
 
     // No item chosen.
     await userEvent.type(within(prices).getByLabelText('Verkaufspreis'), '10');
-    await userEvent.type(within(prices).getByLabelText('Gültig ab'), '2026-03-01');
+    await userEvent.type(within(prices).getByLabelText('Gültig ab', { selector: 'input' }), '2026-03-01');
     await userEvent.click(within(prices).getByRole('button', { name: 'Preis festlegen' }));
     expect(setSpy).not.toHaveBeenCalled();
 
@@ -637,12 +653,12 @@ describe('Preislisten, the append-only price rows', () => {
     // without one has no meaning at all.
     await userEvent.click(within(prices).getByRole('combobox', { name: 'Artikel' }));
     await userEvent.click(screen.getByRole('option', { name: 'Beratung' }));
-    await userEvent.clear(within(prices).getByLabelText('Gültig ab'));
+    await userEvent.clear(within(prices).getByLabelText('Gültig ab', { selector: 'input' }));
     await userEvent.click(within(prices).getByRole('button', { name: 'Preis festlegen' }));
     expect(setSpy).not.toHaveBeenCalled();
 
     // Both present: the write happens, so the two refusals above are the guard and not a dead button.
-    await userEvent.type(within(prices).getByLabelText('Gültig ab'), '2026-03-01');
+    await userEvent.type(within(prices).getByLabelText('Gültig ab', { selector: 'input' }), '2026-03-01');
     await userEvent.click(within(prices).getByRole('button', { name: 'Preis festlegen' }));
     await waitFor(() => expect(setSpy).toHaveBeenCalledOnce());
   });
@@ -667,13 +683,13 @@ describe('Preislisten, the append-only price rows', () => {
     await userEvent.click(within(prices).getByRole('combobox', { name: 'Artikel' }));
     await userEvent.click(screen.getByRole('option', { name: 'Beratung' }));
     await userEvent.type(within(prices).getByLabelText('Verkaufspreis'), '99.50');
-    await userEvent.type(within(prices).getByLabelText('Gültig ab'), '2026-03-01');
+    await userEvent.type(within(prices).getByLabelText('Gültig ab', { selector: 'input' }), '2026-03-01');
     await userEvent.click(within(prices).getByRole('button', { name: 'Preis festlegen' }));
 
-    expect(await screen.findByText('CHF 99.50')).toBeInTheDocument();
+    expect(await screen.findByText('99.50')).toBeInTheDocument();
     expect(getCalls).toBeGreaterThanOrEqual(2);
     expect(within(prices).getByLabelText('Verkaufspreis')).toHaveValue('');
-    expect(within(prices).getByLabelText('Gültig ab')).toHaveValue('2026-03-01');
+    expect(within(prices).getByLabelText('Gültig ab', { selector: 'input' })).toHaveValue('01.03.2026');
   });
 
   it('reports a refused set_price by NAME and keeps the amount for the correction', async () => {
@@ -685,7 +701,7 @@ describe('Preislisten, the append-only price rows', () => {
     await userEvent.click(within(prices).getByRole('combobox', { name: 'Artikel' }));
     await userEvent.click(screen.getByRole('option', { name: 'Beratung' }));
     await userEvent.type(within(prices).getByLabelText('Verkaufspreis'), '99.50');
-    await userEvent.type(within(prices).getByLabelText('Gültig ab'), '2026-03-01');
+    await userEvent.type(within(prices).getByLabelText('Gültig ab', { selector: 'input' }), '2026-03-01');
     await userEvent.click(within(prices).getByRole('button', { name: 'Preis festlegen' }));
 
     const alert = await screen.findByRole('alert');
@@ -695,7 +711,7 @@ describe('Preislisten, the append-only price rows', () => {
 
   it('reports a refused price_lists_get instead of showing an empty price history', async () => {
     await openPriceLists({ ...HAPPY, price_lists_get: reject('not_found') });
-    await userEvent.click(await screen.findByRole('button', { name: 'Meier AG' }));
+    await userEvent.click(await screen.findByRole('row', { name: 'Meier AG' }));
 
     expect(await screen.findByRole('alert')).toBeInTheDocument();
   });
@@ -992,7 +1008,7 @@ describe('Preislisten, the two removals', () => {
     });
     await selectList('Meier AG');
 
-    const row = (await screen.findByRole('button', { name: 'Meier AG' })).closest('li') as HTMLElement;
+    const row = await screen.findByRole('row', { name: 'Meier AG' });
     await userEvent.click(within(row).getByRole('button', { name: 'Aktionen für Preisliste Meier AG' }));
     expect(screen.getByRole('menuitem', { name: 'Preisliste löschen' })).toHaveClass('btn--danger');
     await userEvent.click(screen.getByRole('menuitem', { name: 'Preisliste löschen' }));
@@ -1018,7 +1034,7 @@ describe('Preislisten, the two removals', () => {
     });
     await selectList('Meier AG');
 
-    const row = (await screen.findByRole('button', { name: 'Meier AG' })).closest('li') as HTMLElement;
+    const row = await screen.findByRole('row', { name: 'Meier AG' });
     await userEvent.click(within(row).getByRole('button', { name: 'Aktionen für Preisliste Meier AG' }));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Preisliste löschen' }));
 
@@ -1032,8 +1048,8 @@ describe('Preislisten, the two removals', () => {
     expect(deleteSpy.mock.calls[0][0]).toMatchObject({ workspaceId: 'ws_test', priceListId: 'pl_meier' });
     expect(typeof deleteSpy.mock.calls[0][0].idempotencyKey).toBe('string');
     // The price editor is gone with the list: left pointed at a deleted id it would read `not_found`.
-    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Preise' })).not.toBeInTheDocument());
-    expect(screen.queryByRole('button', { name: 'Meier AG' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('heading', { name: /^Preise: / })).not.toBeInTheDocument());
+    expect(screen.queryByRole('row', { name: 'Meier AG' })).not.toBeInTheDocument();
   });
 
   it('reports a refused list delete by NAME and keeps the list on screen', async () => {
@@ -1041,9 +1057,9 @@ describe('Preislisten, the two removals', () => {
       ...HAPPY,
       price_lists_delete: reject('price_list_referenced', 422, { refs: ['custom_field_value'] }),
     });
-    await screen.findByRole('button', { name: 'Meier AG' });
+    await screen.findByRole('row', { name: 'Meier AG' });
 
-    const row = (screen.getByRole('button', { name: 'Meier AG' })).closest('li') as HTMLElement;
+    const row = screen.getByRole('row', { name: 'Meier AG' });
     await userEvent.click(within(row).getByRole('button', { name: 'Aktionen für Preisliste Meier AG' }));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Preisliste löschen' }));
     await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Preisliste löschen' }));
@@ -1051,7 +1067,7 @@ describe('Preislisten, the two removals', () => {
     const alert = await screen.findByRole('alert');
     expect(within(alert).getByText(/Diese Preisliste wird noch verwendet/)).toBeInTheDocument();
     expect(within(alert).queryByRole('button', { name: 'Diesen Fehler melden' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Meier AG' })).toBeInTheDocument();
+    expect(screen.getByRole('row', { name: 'Meier AG' })).toBeInTheDocument();
     expect(container.querySelector('.pricelists')).not.toBeNull();
   });
 
@@ -1071,5 +1087,132 @@ describe('Preislisten, the two removals', () => {
 
     const alert = await screen.findByRole('alert');
     expect(within(alert).getByText(/schon die Preisliste Wiederverkauf/)).toBeInTheDocument();
+  });
+});
+
+// --- D00 G1 (US-D00.48): end day, quantity break, the second-person check -----------------------------
+
+describe('Preislisten, G1 rows', () => {
+  it('a row of today shows no state and offers no decision; the form sends no G1 key when left empty', async () => {
+    const setSpy = vi.fn<CannedHandler>(() => ok({ priceListItem: { id: 'p9' } }));
+    const { container } = await openPriceLists({
+      ...HAPPY,
+      price_lists_set_price: setSpy,
+      price_lists_get: ok({ prices: [{ id: 'p1', itemId: 'i1', priceMinor: 13500, currency: 'CHF', validFrom: '2026-01-01' }] }),
+    });
+    await selectList('Meier AG');
+    const prices = panel(container, 'prices');
+    expect(within(prices).queryByText('Wartet auf Freigabe')).toBeNull();
+    await userEvent.click(within(prices).getByRole('button', { name: 'Aktionen für den Preis von Beratung' }));
+    expect(screen.queryByRole('menuitem', { name: 'Preis freigeben' })).toBeNull();
+    await userEvent.keyboard('{Escape}');
+  });
+
+  it('sends the end day and the break in thousandths; a waiting row is accepted through price_change_decide', async () => {
+    const setSpy = vi.fn<CannedHandler>(() => ok({ priceListItem: { id: 'p9' } }));
+    const decideSpy = vi.fn<CannedHandler>(() => ok({ priceRowId: 'p2', status: 'accepted' }));
+    const { container } = await openPriceLists({
+      ...HAPPY,
+      price_lists_set_price: setSpy,
+      price_change_decide: decideSpy,
+      price_lists_get: ok({
+        prices: [{ id: 'p2', itemId: 'i1', priceMinor: 12000, currency: 'CHF', validFrom: '2026-07-01', validTo: '2026-07-31', minQtyMilli: 10000, status: 'pending' }],
+      }),
+    });
+    await selectList('Meier AG');
+    const prices = panel(container, 'prices');
+    await userEvent.click(within(prices).getByRole('button', { name: 'Aktionen für den Preis von Beratung' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Preis freigeben' }));
+    await waitFor(() => expect(decideSpy).toHaveBeenCalledOnce());
+    expect(decideSpy.mock.calls[0][0]).toMatchObject({ priceRowId: 'p2', decision: 'accept' });
+
+    await userEvent.click(within(prices).getByRole('combobox', { name: 'Artikel' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Beratung' }));
+    await userEvent.type(within(prices).getByLabelText('Verkaufspreis', { selector: 'input' }), '120');
+    await userEvent.type(within(prices).getByLabelText('Gültig ab', { selector: 'input' }), '2026-08-01');
+    await userEvent.type(within(prices).getByLabelText('Gültig bis', { selector: 'input' }), '2026-08-31');
+    await userEvent.type(within(prices).getByLabelText('Ab Menge', { selector: 'input' }), '10');
+    await userEvent.click(within(prices).getByRole('button', { name: 'Preis festlegen' }));
+    await waitFor(() => expect(setSpy).toHaveBeenCalledOnce());
+    expect(setSpy.mock.calls[0][0]).toMatchObject({ validFrom: '2026-08-01', validTo: '2026-08-31', minQtyMilli: 10000 });
+  });
+
+  it('without approve_price the accept and reject of a waiting row are locked (the engine ALL-OF)', async () => {
+    const decideSpy = vi.fn<CannedHandler>(() => ok({ priceRowId: 'p2', status: 'accepted' }));
+    const { container } = await openPriceLists(
+      {
+        ...HAPPY,
+        price_change_decide: decideSpy,
+        price_lists_get: ok({ prices: [{ id: 'p2', itemId: 'i1', priceMinor: 12000, currency: 'CHF', validFrom: '2026-07-01', status: 'pending' }] }),
+      },
+      { held: ['read_master_data', 'manage_master_data'] },
+    );
+    await selectList('Meier AG');
+    const prices = panel(container, 'prices');
+    await userEvent.click(within(prices).getByRole('button', { name: 'Aktionen für den Preis von Beratung' }));
+    expect(screen.getByRole('menuitem', { name: 'Preis freigeben' })).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.keyboard('{Escape}');
+    expect(decideSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('Preislisten, on the shared table (D311)', () => {
+  const PRICES = ok({
+    prices: [
+      { id: 'p1', itemId: 'i1', priceMinor: 13500, currency: 'CHF', validFrom: '2026-01-01' },
+      { id: 'p2', itemId: 'i1', priceMinor: 12000, currency: 'CHF', validFrom: '2025-07-01', validTo: '2025-12-31', minQtyMilli: 10000, status: 'pending' },
+    ],
+  });
+  const rows = (table: string) => within(screen.getByRole('table', { name: table })).getAllByRole('row').slice(1);
+
+  it('sorts and filters the lists, and the prices of the chosen one', async () => {
+    await openPriceLists({ ...HAPPY, price_lists_get: PRICES });
+    await screen.findByRole('row', { name: 'Meier AG' });
+    await userEvent.click(screen.getByRole('button', { name: 'Filter Geltungsbereich' }));
+    await userEvent.click(within(screen.getByRole('group', { name: 'Filter Geltungsbereich' })).getByRole('checkbox', { name: /Kunde/ }));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('row', { name: 'Wiederverkauf' })).toBeNull());
+    await selectList('Meier AG');
+    await screen.findByText('135.00');
+    await userEvent.click(within(screen.getByRole('table', { name: 'Preise' })).getByRole('button', { name: /^Verkaufspreis/ }));
+    await waitFor(() => expect(rows('Preise')[0]).toHaveTextContent('120.00'));
+    expect(rows('Preise')[0]).toHaveTextContent('31.12.2025');
+    expect(rows('Preise')[0]).toHaveTextContent('Wartet auf Freigabe');
+  });
+
+  it('«Preis entfernen» counts every dated price of the item, also those a filter hides; the next list starts unfiltered', async () => {
+    await openPriceLists({ ...HAPPY, price_lists_get: PRICES });
+    await selectList('Meier AG');
+    expect(screen.getByRole('heading', { name: 'Preise: Meier AG' })).toBeInTheDocument();
+    await screen.findByText('135.00');
+    await userEvent.click(within(screen.getByRole('table', { name: 'Preise' })).getByRole('button', { name: 'Filter Verkaufspreis' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Filter Verkaufspreis' }), '135');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(rows('Preise')).toHaveLength(1));
+    await userEvent.click(within(rows('Preise')[0]!).getByRole('button', { name: /Aktionen/ }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Preis entfernen' }));
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Alle 2 Preise');
+    expect(dialog).toHaveTextContent('Ausgefiltert, aber auch dabei: 1.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Abbrechen' }));
+    await userEvent.click(screen.getByRole('row', { name: 'Wiederverkauf' }));
+    await waitFor(() => expect(rows('Preise')).toHaveLength(2));
+  });
+
+  it('the answer of the list just left never shows under the next one', async () => {
+    let answerFirst: (r: RestResponse) => void = () => undefined;
+    const first = new Promise<RestResponse>((resolve) => { answerFirst = resolve; });
+    await openPriceLists({
+      ...HAPPY,
+      price_lists_get: ((input: Record<string, unknown>) =>
+        input.priceListId === 'pl_meier' ? first : ok({ prices: [{ id: 'q1', itemId: 'i1', priceMinor: 7700, currency: 'CHF', validFrom: '2026-01-01' }] })) as unknown as CannedHandler,
+    });
+    await selectList('Meier AG');
+    await userEvent.click(screen.getByRole('row', { name: 'Wiederverkauf' }));
+    expect(await screen.findByText('77.00')).toBeInTheDocument();
+    answerFirst(PRICES as RestResponse);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText('135.00')).toBeNull();
+    expect(screen.getByText('77.00')).toBeInTheDocument();
   });
 });

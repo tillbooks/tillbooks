@@ -17,7 +17,8 @@ import type { Err } from '../result.js';
 import type { LineInput } from '../ledger/postEntry.js';
 import { PAYMENT_INTENTS, SETTLEABLE_STATUSES, writeOffThresholdOf } from '../payments/payment.js';
 import type { AllocationInput, RecordPaymentInput } from '../payments/payment.js';
-import { ROLE_ACCOUNT_NUMBER, resolveRole, isRejection } from '../payments/accounts.js';
+import { ROLE_ACCOUNT_NUMBER, isRejection } from '../payments/accounts.js';
+import { resolveDifferenceAccount } from '../payments/differenceAccounts.js';
 import { resolveContactRef } from '../sales/contact.js';
 import { settledOnVendorBill } from '../purchase/reads.js';
 import { readClaimRow } from '../hr/reads.js';
@@ -26,7 +27,7 @@ import { plannedOffsetAfter } from '../hr/advances.js';
 import { baseCurrencyOf, resolveFxRate } from '../fx/rates.js';
 import { convertMinor } from '../fx/rateMath.js';
 import { getSetting } from '../settings/settings.js';
-import { invoiceSettlementFigures, planInvoiceSettlement } from './qrMatch.js';
+import { invoiceSettlementFigures, planInvoiceSettlement, nothingOpenReason } from './qrMatch.js';
 import { liveBatchOfBill } from './pain001.js';
 import { bankTargetRefusal, foreignCurrencySettlementRefusal } from './bankTargetCatalogue.js';
 import { controlAccountRoleOf, lineBookingDate } from './bankLines.js';
@@ -208,7 +209,7 @@ export function planContact(
     const rate = resolved.resolved.rate;
     const baseMinor = convertMinor(amount, resolved.resolved.rateScaled);
     if (baseMinor <= 0) return { error: err('invalid_input', { field: 'target', reason: 'the line converts to nothing in the base currency' }) };
-    const role = resolveRole(ctx, moneyIn ? 'salesFxRealised' : 'purchaseFxRealised');
+    const role = resolveDifferenceAccount(ctx, moneyIn ? 'sales' : 'purchase', 'loss', row.currency);
     if (isRejection(role)) return { error: role as Err };
     const conversionLines: LineInput[] = moneyIn
       ? [
@@ -301,10 +302,6 @@ export function planAllocations(
   if (!moneyIn && writeOff) {
     return { error: err('unsupported', { field: 'target.remainder', reason: 'write_off_only_on_incoming_invoice_payments' }) };
   }
-  // The one A14 payment books in the base currency (the Guthaben rule of `planContact`).
-  if (row.currency !== baseCurrencyOf(ctx)) {
-    return { error: foreignCurrencySettlementRefusal({ field: 'target.allocations', bankTxnId: row.id, lineCurrency: row.currency }) };
-  }
   const docs: AllocationDocView[] = [];
   const paymentAllocations: AllocationInput[] = [];
   const seen = new Set<string>();
@@ -333,9 +330,9 @@ export function planAllocations(
       }
       const due = fig.principalMinor + fig.feesOpenMinor;
       if (!SETTLEABLE_STATUSES.has(fig.status) && fig.feesOpenMinor <= 0) {
-        return { error: err(due <= 0 ? 'already_paid' : 'not_settleable', { documentId: fig.documentId, status: fig.status }) };
+        return { error: err(due <= 0 || fig.status === 'cancelled' ? nothingOpenReason(fig.status) : 'not_settleable', { documentId: fig.documentId, status: fig.status }) };
       }
-      if (due <= 0) return { error: err('already_paid', { documentId: fig.documentId, status: fig.status }) };
+      if (due <= 0) return { error: err(nothingOpenReason(fig.status), { documentId: fig.documentId, status: fig.status }) };
       if (a.amountMinor > due) {
         return { error: bankTargetRefusal('allocation_exceeds_open', { field: `target.allocations[${i}].amountMinor`, documentId: fig.documentId, openMinor: due, allocatedMinor: a.amountMinor }) };
       }
@@ -517,6 +514,8 @@ export function planExpenseClaims(ctx: WorkspaceContext, row: BankTxnRow, claimI
       };
     }
     const claimTotal = claim.total_base_minor ?? 0;
+    // US-E02.14: this claim is a debt of the person; the next reimbursement keeps it back by itself.
+    if (claimTotal < 0) return { error: err('nothing_to_reimburse', { field: `target.claimIds[${i}]`, claimId: claim.id, totalBaseMinor: claimTotal, reason: 'person_owes', hint: 'the person owes this one: it is kept back from their next claim, or paid in (expense_debt_settle)' }) };
     const offset = claimTotal > 0 ? plannedOffsetAfter(ctx, claim.employee_id, claimTotal, taken.get(claim.employee_id) ?? 0) : 0;
     if (claimTotal > 0 && offset >= claimTotal) {
       return {
@@ -524,7 +523,7 @@ export function planExpenseClaims(ctx: WorkspaceContext, row: BankTxnRow, claimI
           field: `target.claimIds[${i}]`,
           claimId: claim.id,
           reason: 'covered_by_advance',
-          hint: 'an open expense advance covers this claim in full, so no money goes out for it: close it with expense_claim_reimburse',
+          hint: 'an open expense advance or debt of the person covers this claim in full, so no money goes out for it: close it with expense_claim_reimburse',
         }),
       };
     }

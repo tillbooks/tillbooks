@@ -76,7 +76,7 @@ jobs:
           node-version: '22'
       - name: Install and build
         shell: bash
-        run: npm ci --no-audit --no-fund && npm run build
+        run: npm ci --no-audit --no-fund --ignore-scripts && npm run build
       - name: Node suites on Windows (inventory, never fails the run)
         shell: bash
         env:
@@ -90,7 +90,7 @@ jobs:
           grep -E '^# (pass|fail|cancelled)' suite-windows.log
           grep -E '^not ok' suite-windows.log | head -100
           exit $code
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: suite-windows-log

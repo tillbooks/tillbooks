@@ -31,6 +31,7 @@ import {
   convertQuote,
   getQuote,
   listQuotes,
+  listDocuments,
 } from '../../dist/core/sales/index.js';
 
 const AT = '2026-07-16T00:00:00.000Z';
@@ -322,6 +323,11 @@ test('sweepExpiredQuotes moves only sent quotes past validity, and is a no-op ot
   sendQuote(ctx, { quoteId: past, idempotencyKey: 'sp' });
   sendQuote(ctx, { quoteId: future, idempotencyKey: 'sf' });
   const later = makeContext(store, { workspaceId: ctx.workspaceId, actor: 'sweeper', clock: fixedClock('2026-10-01T00:00:00.000Z'), ids: deps.ids });
+  // Before the sweep both lists already say it, and neither writes it.
+  const stands = (list) => Object.fromEntries(list.documents.map((d) => [d.id, [d.status, d.expired, d.validUntil]]));
+  const asWritten = { [past]: ['sent', true, '2026-08-31'], [future]: ['sent', false, '2027-06-30'] };
+  assert.deepEqual(stands(listDocuments(later)), asWritten);
+  assert.deepEqual(stands(listQuotes(later, {})), asWritten);
   const r = sweepExpiredQuotes(later, { idempotencyKey: 'sw' });
   assert.equal(r.expired, 1, 'the sweep expired the wrong number of quotes');
   assert.equal(getQuote(later, { quoteId: past }).document.status, 'expired');

@@ -5,13 +5,12 @@
   "help": {
     "Environments": {
       "title": "Umgebungen",
-      "body": "Eine Umgebung ist eine eigenständige Kopie von TILL mit eigenen Daten und eigenem Code-Kanal. So arbeitest du an realistischen Daten, ohne die echten Bücher je anzufassen.\n\nDaten fliessen nur nach unten (von main in test, von test in develop), Code nur nach oben. main ist die Live-Umgebung und gegen Zurücksetzen, Überschreiben und Löschen geschützt.\n\nEine Kopie aus main ist eine rohe, unmaskierte Kopie mit echten Personendaten, darum kann nur eine Person sie machen. Bank- und Zugangsschlüssel werden neutralisiert, ausser die Inhaberin oder der Inhaber behält sie, eine Kopie kann also standardmässig keine echten Zahlungen auslösen. Pseudonymisierte Kopien kommen mit dem Neubau der Maskierung zurück.",
+      "body": "Eine Umgebung ist ein eigenes TILL mit eigenen Daten. So übst du an realistischen Daten, ohne die echten Bücher je anzufassen.\n\nDaten fliessen nur in eine Richtung: von den echten Büchern in den Test, vom Test in die Übung. Die echten Bücher sind gegen Zurücksetzen, Überschreiben und Löschen geschützt.\n\nEine Kopie der echten Bücher enthält die echten Namen, darum kann nur eine Person sie machen. Bank- und Zugangsschlüssel werden unbrauchbar gemacht, ausser die Inhaberin oder der Inhaber behält sie. Eine Kopie löst also normalerweise keine echten Zahlungen aus. Kopien mit ersetzten Namen kommen später zurück.",
       "docsPath": "self-hosting/served-access"
     }
   },
   "env": {
     "title": "Umgebungen",
-    "subtitle": "Deine main-, test- und develop-Umgebungen und alle benannten Umgebungen an einem Ort.",
     "create": "Umgebung erstellen",
     "tiers": {
       "heading": "Standard-Umgebungen",
@@ -30,21 +29,10 @@
     },
     "col": {
       "name": "Name",
-      "codeChannel": "Code-Kanal",
       "dataPolicy": "Daten",
       "guard": "Schutz",
       "lastRefresh": "Zuletzt aktualisiert",
       "size": "Grösse"
-    },
-    "policy": {
-      "synthetic": "Synthetisch",
-      "copy": "Kopie",
-      "live": "Live"
-    },
-    "policyLong": {
-      "synthetic": "Synthetisch (aus einem Seed erzeugt)",
-      "copy": "Kopie aus einer Quelle",
-      "live": "Live (echte Bücher)"
     },
     "guard": {
       "protected": "Geschützt",
@@ -58,12 +46,8 @@
     "badge": {
       "current": "Aktiv",
       "readOnly": "Nur lesen",
-      "missing": "Datenwurzel fehlt"
-    },
-    "sanitizeBadge": {
-      "raw": "roh (1:1)",
-      "pseudonymize": "pseudonymisiert",
-      "structure_synthetic": "maskiert, Beträge skaliert"
+      "empty": "Noch leer",
+      "gone": "Daten fehlen"
     },
     "row": {
       "open": "Öffnen",
@@ -75,11 +59,11 @@
     },
     "never": "Nie",
     "loadError": "Die Umgebungsliste konnte nicht gelesen werden.",
-    "integrityError": "Die Landschaftsdatei hat ihre Integritätsprüfung nicht bestanden. Sie wurde möglicherweise von Hand verändert. Es wurde nichts geändert.",
+    "integrityError": "Die Liste der Umgebungen wurde ausserhalb von TILL verändert und lässt sich nicht mehr lesen. Es wurde nichts geändert.",
     "noWorkspaceHint": "Wähle zuerst einen Arbeitsbereich, dann kannst du die Umgebungen verwalten.",
     "reload": "Neu laden",
     "emptyTitle": "Erstelle deine erste Testumgebung",
-    "emptyHint": "Bisher gibt es nur main, deine Live-Umgebung. Kopiere sie in eine test-Umgebung, um sicher an echten Daten zu üben.",
+    "emptyHint": "Bisher gibt es nur deine echten Bücher. Kopiere sie in eine Umgebung und übe dort.",
     "feedback": {
       "created": "Umgebung «{name}» erstellt.",
       "reset": "Umgebung «{name}» zurückgesetzt.",
@@ -89,51 +73,52 @@
       "dismiss": "Ausblenden"
     },
     "error": {
-      "environment_protected": "main ist geschützt. Diese Aktion ist gegen main nicht möglich.",
+      "environment_protected": "Die echten Bücher sind geschützt. Das geht hier nicht.",
       "standard_tier": "«{name}» ist eine feste Stufe. Setze sie zurück, statt sie zu löschen.",
       "environment_active": "«{name}» ist gerade aktiv. Wechsle zuerst zu einer anderen Umgebung.",
       "environment_exists": "Eine Umgebung «{name}» gibt es bereits. Aktualisiere sie oder wähle einen anderen Namen.",
       "environment_not_found": "Diese Umgebung wurde nicht gefunden.",
-      "data_root_is_main": "Diese Datenwurzel zeigt auf main. Eine andere Umgebung darf das nicht.",
-      "data_root_collision": "Diese Datenwurzel gehört bereits «{collidesWith}».",
+      "data_root_is_main": "Dort liegen die echten Bücher. Eine andere Umgebung darf sie nicht benutzen.",
+      "data_root_collision": "Dieser Ablageort gehört bereits «{collidesWith}».",
+      "ledger_unreadable": "TILL kann einen Ablageort nicht lesen und weiss darum nicht, welche Bücher dort liegen. Es wurde nichts geändert. Prüfe, ob du die Ordner deiner Umgebungen öffnen darfst, und versuche es nochmals.",
       "source_unreachable": "Die Quelle «{source}» ist nicht erreichbar. Versuche es erneut, sobald sie läuft.",
       "mandate_not_found": "Der Mandant «{mandate}» wurde in der Quelle nicht gefunden.",
-      "target_is_main": "main ist geschützt und kann kein Ziel sein.",
-      "unknown_seed": "Diesen Seed gibt es nicht.",
-      "seed_failed": "Der Seed ist in der Phase «{phase}» fehlgeschlagen. Die vorherige Umgebung ist unverändert.",
-      "phase_b_not_implemented": "Der Kopier- und Anonymisierungspfad kommt mit Phase B. Synthetische und Live-Umgebungen lassen sich schon jetzt anlegen und zurücksetzen.",
+      "target_is_main": "Die echten Bücher sind geschützt und können kein Ziel sein.",
+      "unknown_seed": "Diese Beispieldaten gibt es nicht.",
+      "seed_failed": "Die Beispieldaten konnten nicht geladen werden. Die vorherige Umgebung ist unverändert.",
+      "phase_b_not_implemented": "So lässt sich keine Kopie anlegen. Erstelle die Umgebung mit Beispieldaten und kopiere danach mit «Aktualisieren» hinein.",
       "invalid_input": "Eine Eingabe war ungültig. Bitte prüfe die Felder.",
       "swap_refused": "Die neue Version konnte nicht sicher eingesetzt werden. Die bisherige Umgebung ist unverändert.",
       "target_in_use": "«{name}» ist gerade geöffnet. Ist sie die aktive Umgebung, wechsle zuerst zu einer anderen Umgebung; sonst beende das Programm, das sie nutzt, und versuche es nochmals. Es wurde nichts geändert.",
       "target_data_missing": "Das Hauptbuch von «{name}» fehlt. Baue die Umgebung mit «Zurücksetzen» oder einer vollständigen Kopie neu auf und kopiere danach den Mandanten.",
       "target_backup_failed": "Das Hauptbuch von «{name}» stammt von einer älteren TILL-Version, und TILL konnte vorher keine Sicherungskopie davon in {folder} speichern: {cause}. Es wurde nichts geändert. Gib Speicherplatz frei oder mach den Ordner beschreibbar und kopiere danach erneut.",
       "copy_gate_failed": "Die Kopie hat die Schlussprüfung nicht bestanden und wurde verworfen. Das Ziel ist unverändert.",
-      "masked_copy_unavailable": "Maskierte Kopien sind ausgeschaltet, weil sie noch echte Daten enthalten können. Sie kommen mit dem Neubau der Maskierung zurück. Kopiere roh oder schalte sie in den Einstellungen ein. Es wurde nichts geändert.",
-      "raw_copy_needs_person": "Eine rohe Kopie enthält die echten Bücher 1:1. Nur eine Person kann sie machen, nicht der Agent. Es wurde nichts geändert.",
+      "masked_copy_unavailable": "Kopien mit ersetzten Namen sind ausgeschaltet, weil sie noch echte Daten enthalten können. Kopiere mit echten Namen oder schalte sie in den Einstellungen ein. Es wurde nichts geändert.",
+      "raw_copy_needs_person": "Diese Kopie enthält die echten Bücher mit echten Namen. Nur eine Person kann sie machen, nicht der Agent. Es wurde nichts geändert.",
       "generic": "Die Aktion konnte nicht abgeschlossen werden. Es wurde nichts geändert."
     },
     "create_dialog": {
       "title": "Umgebung erstellen",
-      "lead": "Lege eine neue Umgebung mit eigenen Daten und eigenem Code-Kanal an. main bleibt unberührt.",
+      "lead": "Eine neue Umgebung mit eigenen Daten. Die echten Bücher bleiben unberührt.",
       "name": {
         "label": "Name",
         "placeholder": "z. B. test-migration",
-        "hint": "Ein kurzer Name ohne Schrägstriche. Er ist zugleich der Ordnername der Datenwurzel."
+        "hint": "Ein kurzer Name ohne Schrägstriche. Der Ordner mit den Daten heisst gleich."
       },
       "policy": {
         "label": "Daten",
-        "synthetic": "Synthetisch (aus einem Seed)",
-        "copy": "Kopie aus einer Quelle (Phase B)",
-        "live": "Live (leere Bücher)",
-        "copyNote": "Der Kopierpfad mit Anonymisierung kommt mit Phase B. Nutze so lange die Aktualisieren-Aktion einer bestehenden Umgebung."
+        "synthetic": "Beispieldaten",
+        "copy": "Kopie",
+        "live": "Leere Bücher",
+        "copyNote": "Erstelle die Umgebung mit Beispieldaten und kopiere danach mit «Aktualisieren» hinein."
       },
       "seed": {
-        "label": "Seed",
-        "hint": "Welche synthetischen Daten geladen werden. Standard ist das Seeblick-Musterbuch."
+        "label": "Beispieldaten",
+        "hint": "Welche Beispieldaten geladen werden. Ohne Angabe ist es das Musterbuch Seeblick."
       },
       "codeChannel": {
-        "label": "Code-Kanal",
-        "hint": "Der Git-Zweig, den diese Umgebung anpinnt. Standard ist ihr eigener Name."
+        "label": "Programmstand",
+        "hint": "Welcher Stand von TILL hier läuft. Ohne Angabe heisst er wie die Umgebung."
       },
       "runtime": {
         "label": "Laufzeit",
@@ -146,9 +131,9 @@
       "plan": {
         "name": "Name",
         "policy": "Daten",
-        "seed": "Seed",
-        "codeChannel": "Code-Kanal",
-        "dbPath": "Datenwurzel"
+        "seed": "Beispieldaten",
+        "codeChannel": "Programmstand",
+        "dbPath": "Ablageort"
       },
       "confirm": "Anlegen"
     },
@@ -156,9 +141,9 @@
       "title": "Kopieren und ersetzen",
       "lead": "Die Daten aus «{source}» ersetzen «{target}». {sanitizeSentence}",
       "sanitizeSentence": {
-        "raw": "Namen, Adressen und IBANs werden 1:1 übernommen. Bank- und Zugangsschlüssel werden trotzdem neutralisiert.",
-        "pseudonymize": "Jeder Text wird maskiert, abgelegte Dateien bleiben weg. Bank- und Zugangsschlüssel werden neutralisiert.",
-        "structure_synthetic": "Jeder Text wird maskiert und jeder Betrag mit 7 multipliziert; die Verhältnisse bleiben sichtbar. Bank- und Zugangsschlüssel werden neutralisiert."
+        "raw": "Namen, Adressen und IBANs werden unverändert übernommen. Bank- und Zugangsschlüssel werden trotzdem unbrauchbar gemacht.",
+        "pseudonymize": "Jeder Text wird ersetzt, abgelegte Dateien bleiben weg. Bank- und Zugangsschlüssel werden unbrauchbar gemacht.",
+        "structure_synthetic": "Jeder Text wird ersetzt und jeder Betrag mit 7 multipliziert; die Verhältnisse bleiben sichtbar. Bank- und Zugangsschlüssel werden unbrauchbar gemacht."
       },
       "oneWay": "Das ist eine Einbahn: die Daten in «{target}» werden ersetzt. Bei einem Fehler bleibt «{target}» unverändert.",
       "source": {
@@ -167,7 +152,7 @@
       },
       "target": {
         "label": "Ziel",
-        "hint": "Welche Umgebung ersetzt wird. main kann kein Ziel sein."
+        "hint": "Welche Umgebung ersetzt wird. Die echten Bücher können kein Ziel sein."
       },
       "scope": {
         "label": "Umfang",
@@ -177,16 +162,16 @@
         "mandatePlaceholder": "Mandant wählen"
       },
       "sanitize": {
-        "label": "Maskierung",
-        "raw": "Roh (1:1-Kopie)",
-        "pseudonymize": "Pseudonymisiert (empfohlen)",
-        "structure_synthetic": "Maskiert, Beträge skaliert"
+        "label": "Namen",
+        "raw": "Echte Namen",
+        "pseudonymize": "Namen ersetzt (empfohlen)",
+        "structure_synthetic": "Namen und Beträge ersetzt"
       },
       "phases": {
         "label": "Ablauf",
-        "snapshot": "Schnappschuss der Quelle",
-        "restore": "Wiederherstellen ins Ziel",
-        "sanitize": "Maskieren",
+        "snapshot": "Quelle lesen",
+        "restore": "Ins Ziel schreiben",
+        "sanitize": "Namen und Schlüssel ersetzen",
         "verify": "Prüfen",
         "pending": "ausstehend",
         "running": "läuft",
@@ -194,24 +179,24 @@
       },
       "override": {
         "summary": "Erweiterte Optionen",
-        "rawWarning": "Eine rohe 1:1-Kopie enthält echte Personendaten. Gib zur Bestätigung den Zielnamen ein.",
+        "rawWarning": "Diese Kopie enthält echte Personendaten. Gib zur Bestätigung den Zielnamen ein.",
         "retainSecrets": "Bank- und Zugangsschlüssel behalten (nur Inhaber)",
-        "retainSecretsWarning": "Behaltene Schlüssel können echte Banken erreichen und echtes Geld bewegen. Nur für einen echten Volldiagnose-Fall.",
+        "retainSecretsWarning": "Behaltene Schlüssel können echte Banken erreichen und echtes Geld bewegen. Nur für eine Fehlersuche, die sonst nicht geht.",
         "confirmName": "Zielname zur Bestätigung",
         "confirmNamePlaceholder": "{name} eingeben"
       },
       "submit": "Kopieren und ersetzen",
       "cancel": "Abbrechen",
       "running": "Wird kopiert",
-      "summary": "{workspaces} Arbeitsbereiche kopiert, {masked} Felder maskiert.",
+      "summary": "{workspaces} Buchhaltungen kopiert, {masked} Felder ersetzt.",
       "toTarget": "Zu «{target}»"
     },
     "reset_dialog": {
       "title": "«{name}» zurücksetzen",
-      "lead": "«{name}» wird geleert und aus seiner Datenpolitik neu aufgebaut. Der Aufbau geschieht daneben und wird nur bei Erfolg übernommen, damit «{name}» bei einem Fehler unverändert bleibt.",
+      "lead": "«{name}» wird geleert und neu aufgebaut. Bei einem Fehler bleibt «{name}» unverändert.",
       "seed": {
-        "label": "Seed",
-        "hint": "Welche synthetischen Daten neu geladen werden."
+        "label": "Beispieldaten",
+        "hint": "Welche Beispieldaten neu geladen werden."
       },
       "planTitle": "Das wird zurückgesetzt",
       "confirm": "Zurücksetzen",
@@ -219,35 +204,34 @@
     },
     "delete_dialog": {
       "title": "«{name}» löschen",
-      "lead": "Die Datenwurzel von «{name}» und ihr Eintrag in der Landschaft werden entfernt. Das lässt sich nicht rückgängig machen.",
+      "lead": "«{name}» wird mit allen Daten gelöscht. Das lässt sich nicht rückgängig machen.",
       "planTitle": "Das wird entfernt",
-      "dataRoot": "Datenwurzel",
+      "dataRoot": "Ablageort",
       "confirm": "Löschen",
       "cancel": "Abbrechen"
     },
     "detail": {
       "title": "Umgebung «{name}»",
-      "codeChannel": "Code-Kanal",
+      "codeChannel": "Programmstand",
       "dataPolicy": "Daten",
       "guard": "Schutz",
       "runtime": "Laufzeit",
       "tierRank": "Rang",
       "source": "Quelle",
-      "sanitization": "Maskierung",
-      "seed": "Seed",
+      "seed": "Beispieldaten",
       "created": "Erstellt",
       "lastRefresh": "Zuletzt aktualisiert",
-      "dbPath": "Datenwurzel",
+      "dbPath": "Ablageort",
       "size": "Grösse",
       "drift": {
-        "label": "Code-Kanal-Abgleich",
+        "label": "Programmstand geprüft",
         "none": "Kein Unterschied",
-        "drifted": "Weicht ab: gebaut aus «{built}»",
+        "drifted": "Weicht ab: läuft mit «{built}»",
         "unknown": "Unbekannt"
       },
-      "verifyTitle": "Maskierung prüfen",
-      "verifyHint": "Kopiere erneut maskiert, wenn diese Umgebung echte Personendaten aus main enthalten könnte.",
-      "verifyAction": "Aktualisieren und maskieren",
+      "verifyTitle": "Namen prüfen",
+      "verifyHint": "Kopiere erneut mit ersetzten Namen, wenn diese Umgebung echte Personendaten enthalten könnte.",
+      "verifyAction": "Aktualisieren und Namen ersetzen",
       "switch": "Aktiv setzen",
       "readOnlyNote": "Diese Umgebung ist nur lesend.",
       "close": "Schliessen",
@@ -262,8 +246,20 @@
       "test": "Test",
       "served": "Gehostet",
       "readOnlyServed": "nur lesen (gehostet)",
-      "missing": "Umgebung nicht gefunden, zurück auf develop."
+      "missing": "Umgebung nicht gefunden, zurück auf «Übung»."
     },
-    "manageDenied": "Dafür brauchst du das Recht «landscape.manage»."
+    "tier": {
+      "main": "Echte Bücher",
+      "test": "Test",
+      "develop": "Übung"
+    },
+    "data": {
+      "live": "Echt",
+      "synthetic": "Beispieldaten",
+      "raw": "Kopie, echte Namen",
+      "pseudonymize": "Kopie, Namen ersetzt",
+      "structure_synthetic": "Kopie, Namen und Beträge ersetzt"
+    },
+    "needsRight": "Dafür brauchst du das Recht «{right}»."
   }
 }

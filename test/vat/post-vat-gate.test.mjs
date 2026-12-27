@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 
 import { postEntry, reverseEntry } from '../../dist/core/ledger/index.js';
 import { buildVatLines, computeLineTax } from '../../dist/core/vat/index.js';
+import { settingsSet } from '../../dist/core/settings/settings.js';
 import { setup } from './support.mjs';
 
 /** Look up the seeded KMU account id by its number. */
@@ -478,4 +479,29 @@ test('B2: an import posting tags the 1170 line with the assessed tax and reconci
   const line = storedLines(ctx, r.entryId).find((l) => l.account_id === acc(ctx, '1170'));
   assert.equal(line.tax_base_minor, 0);
   assert.equal(line.tax_amount_minor, 15500);
+});
+
+test('erf-V10: a code before its start day is not booked, by the day of the supply; a reversal and the setting are free', () => {
+  const { ctx } = setup({ method: 'effektiv' });
+  const from = (day) => ctx.store.db.prepare("UPDATE tax_code SET valid_from = ? WHERE workspace_id = ? AND code = 'UST81'").run(day, ctx.workspaceId);
+  const sale = (over = {}) => [
+    { account: acc(ctx, '1100'), debit: 108100 },
+    { account: acc(ctx, '3200'), credit: 100000, taxCode: 'UST81', ...over },
+    { account: acc(ctx, '2200'), credit: 8100 },
+  ];
+  const booked = post(ctx, sale());
+  assert.equal(booked.ok, true, JSON.stringify(booked));
+  from('2099-01-01');
+  const early = post(ctx, sale());
+  assert.deepEqual([early.ok, early.error, early.taxCode, early.validFrom], [false, 'tax_code_not_valid_yet', 'UST81', '2099-01-01']);
+  assert.equal(reverseEntry(ctx, { entryId: booked.entryId, idempotencyKey: 'rev-start-day' }).ok, true, 'what stands can always be taken back');
+  // The day of the supply decides, on the start day itself and on both sides of it.
+  from('2026-03-10');
+  assert.equal(post(ctx, sale({ supplyDate: '2026-03-09' })).error, 'tax_code_not_valid_yet');
+  assert.equal(post(ctx, sale({ supplyDate: '2026-03-10' })).ok, true);
+  from('31.12.2099');
+  assert.equal(post(ctx, sale()).ok, true, 'a stored text that is no day judges nothing');
+  from('2099-01-01');
+  assert.equal(settingsSet(ctx, { key: 'vat.code_start_day', value: 'off', idempotencyKey: 'start-day-off' }).ok, true);
+  assert.equal(post(ctx, sale()).ok, true);
 });

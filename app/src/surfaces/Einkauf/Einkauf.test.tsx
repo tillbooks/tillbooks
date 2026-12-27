@@ -19,6 +19,7 @@ import { Einkauf, EINKAUF_TAB_ROUTES, pageLayoutOf, type EinkaufTab } from './Ei
 import { chainMarks } from '../Purchasing/OrderPanel';
 import de from './messages.de-CH.json';
 import po from '../Purchasing/messages.de-CH.json';
+import shared from '../../i18n/de-CH.json';
 
 type Handler = (input: Record<string, unknown>) => RestResponse;
 type Canned = Record<string, RestResponse | Handler>;
@@ -125,6 +126,15 @@ describe('Einkauf page, pick A (default)', () => {
     expect(await screen.findByTestId('other-tab')).toHaveTextContent('gr');
   });
 
+  it('an order line in cartons says how many pieces one is, and that the price is for one carton', async () => {
+    const user = userEvent.setup();
+    const carton = LINE('l1', 'Tannenbrett gehobelt 27 mm', 2, 0, { purchaseUnit: 'Karton', purchaseFactor: 12 });
+    mount('po', {}, canned({ po_get: ok({ po: ORDERS[0], lines: [carton], receipts: [], matches: [] }) }));
+    await user.click(await screen.findByText('BE-2026-0007'));
+    expect(await screen.findByRole('cell', { name: '2 Karton (12)' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: /60\.00 \/ Karton$/ })).toBeInTheDocument();
+  });
+
   it('a row opens the order under itself: lines with ordered, delivered and open, the receipt, the missing VAT code', async () => {
     const user = userEvent.setup();
     mount('po');
@@ -171,5 +181,22 @@ describe('Einkauf page, pick C (`purchasing.page_layout` = split)', () => {
     expect(pick).toHaveAttribute('aria-current', 'true');
     expect(await screen.findByText('Tannenbrett gehobelt 27 mm')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'BE-2026-0007' })).toBeInTheDocument();
+  });
+
+  it('a filter set in the narrow list stays on the page, and can go, when the page shows the table again', async () => {
+    const user = userEvent.setup();
+    mount('po', { 'purchasing.page_layout': 'split' });
+    await screen.findByRole('list', { name: P.list.caption });
+    await user.click(screen.getByRole('button', { name: shared.calm.filterAddLabel }));
+    await user.click(await screen.findByRole('menuitem', { name: `${P.field.status}: ${P.status.draft}` }));
+    expect(screen.queryByText('BE-2026-0007')).toBeNull();
+    const head = screen.getByRole('heading', { name: E.title }).closest('header') as HTMLElement;
+    await user.click(within(head).getAllByRole('button').at(-1) as HTMLElement);
+    await user.click(await screen.findByRole('radio', { name: 'Liste' }));
+    await user.keyboard('{Escape}');
+    await screen.findByRole('table', { name: P.list.caption });
+    expect(screen.queryByText('BE-2026-0007')).toBeNull();
+    await user.click(screen.getByRole('button', { name: shared.calm.filterRemove }));
+    expect(await screen.findByText('BE-2026-0007')).toBeInTheDocument();
   });
 });

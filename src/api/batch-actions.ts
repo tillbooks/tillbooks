@@ -36,6 +36,8 @@ import { hasSecretArgs } from '../core/agent/secretArgs.js';
 import { getSetting } from '../core/settings/settings.js';
 import { BATCHABLE_VERBS } from '../core/attention/vorschlaege.js';
 import { REJECT_REASON_MAX_LENGTH } from '../core/agent/draftedActions.js';
+import { undoApproval, undoEntry } from '../core/agent/undoBookings.js';
+import type { UndoCall } from '../core/agent/undoBookings.js';
 
 /** The workspace's `attention.approval_batch_mode`, or its default (`tick`) when it cannot be read. */
 function approvalBatchMode(ctx: WorkspaceContext): string {
@@ -167,6 +169,9 @@ function checkItems(ctx: WorkspaceContext, value: unknown, field: string): Resul
 export function callToolExclusion(action: ActionDef): string | undefined {
   if (action.name === 'call_tool') return 'recursive';
   if (action.consequenceTag === 'human-only') return 'human_only';
+  // Lohn L2 (Q00 "Shadow payroll", point 3): a shadow-realm verb keeps its own door, so its values never sit in the
+  // outer call's arguments where the trace could keep them.
+  if (action.realm === 'shadow') return 'shadow_realm';
   if (hasSecretArgs(action.name)) return 'secret_argument';
   if (action.runAsync !== undefined) return 'async';
   if ('token' in action.inputSchema.properties) return 'token_workspace';
@@ -339,10 +344,40 @@ export function batchActions(h: BatchActionHelpers): ActionDef[] {
         return ok({ items: answers, count: answers.length, okCount, refusedCount: answers.length - okCount, outcomes });
       },
     ),
+    ctxAction(
+      'undo_bookings',
+      'write:correctable:books',
+      'Take back SEVERAL bookings in one call, by reversal only, nothing is deleted (the Übersicht\'s "Rückgängig" after a group approval and on "Vom Agenten gebucht"). Give entryIds (journal entries, for example from agent_booked) or actionIds (approved bank-line Vorschläge, from approve_drafted_actions), never both. Each item goes back through the verb that owns it, as its own governed call under your seat (permissions, the agent dial: under ask each item is its own Vorschlag, period locks, refusals): an entry nothing else holds by reverse_entry, an entry a bank line booked by reopen_bank_line (the line is open again). An actionId is undone only while its line still carries the decision that approval made (else line_not_open); the same proposal then waits again as a new Vorschlag (refiledActionId, null when it can no longer be booked as it was, and when your dial made the undoing itself a Vorschlag). Any other booking (a payment, a bill, a run) refuses not_undoable with wayBack, the verb that takes it back in its own place; so does an entry a bank line was only matched with (reason matched_line) and an entry that is itself a reversal (reason is_reversal: reversing it would book again). Never all or nothing: the answer lists every item in order, { index, entryId or actionId, ok, result: { reversedEntryIds, bankTxnId, refiledActionId, alreadyUndone, drafted? } } or { ..., ok: false, refusal }, plus count, okCount, refusedCount and draftedCount. Key-exempt: a booking is taken back once, a second call answers alreadyUndone. The way back is the act that booked it, run again (book_bank_line on the open line, post_entry, or approving the refiled Vorschlag); reversing the reversal does not bring back what hung on the booking, such as the parts of a payout. actionIds refuse batch_undo_off while the setting attention.batch_undo is off. More items than the setting agent.batch_max_items (default 200) refuses batch_too_large before any item runs. reason: one sentence, kept on each reversal.',
+      ctxSchema({ entryIds: { type: 'array', items: STR }, actionIds: { type: 'array', items: STR }, reason: STR }, []),
+      (ctx, input, deps) => {
+        const byAction = input.actionIds !== undefined;
+        if (byAction === (input.entryIds !== undefined)) return err('invalid_input', { field: 'entryIds', reason: 'give entryIds or actionIds, exactly one of them' });
+        if (input.reason !== undefined && (typeof input.reason !== 'string' || input.reason.length > REJECT_REASON_MAX_LENGTH)) {
+          return err('invalid_input', { field: 'reason', maxLength: REJECT_REASON_MAX_LENGTH });
+        }
+        const field = byAction ? 'actionIds' : 'entryIds';
+        const name = byAction ? 'actionId' : 'entryId';
+        const refused = checkItems(ctx, input[field], field);
+        if (refused !== undefined) return refused;
+        if (byAction && getSetting<string>(ctx, 'attention.batch_undo') === 'off') return err('batch_undo_off', { setting: 'attention.batch_undo' });
+        const reason = typeof input.reason === 'string' && input.reason.trim() !== '' ? input.reason.trim() : undefined;
+        const call: UndoCall = (verb, args) => governedRun(deps, verb, { workspaceId: ctx.workspaceId, ...args });
+        const seen = new Set<string>();
+        const answers = (input[field] as unknown[]).map((id, index): BatchItemAnswer => {
+          if (typeof id !== 'string' || id.length === 0) return answerOf(index, err('invalid_input', { field: `${field}[${index}]` }));
+          if (seen.has(id)) return answerOf(index, err('duplicate_in_batch', { field: `${field}[${index}]`, [name]: id }), { [name]: id });
+          seen.add(id);
+          const result = byAction ? undoApproval(ctx, call, id, reason) : undoEntry(ctx, call, id, reason);
+          return answerOf(index, result, { [name]: id });
+        });
+        // An item under an asking dial says so in its own answer; the batch counts it like every other batch does.
+        return batchAnswer(answers);
+      },
+    ),
     depsAction(
       'call_tool',
       'write:final:books',
-      'Call ANY registered TILL verb by name: name is the verb (get_api_catalog { query } finds it and its input schema), args its input exactly as the verb takes it, workspaceId included. It runs through the same door as calling the verb directly, under your seat: the same permissions, the same agent dial (a governed write at ask returns a Vorschlag), the same refusals, the same idempotency. The answer is the verb\'s own, plus calledTool { name, kind, reversibility, consequenceTag } saying what ran. For a connection that lists only the essentials tools (till mcp --profile essentials). Refuses unknown_action, and call_tool_not_dispatchable (reason recursive, async: bank_sync runs on its own tool, token_workspace: a portal token verb, instance_wide: the environment verbs, human_only: a verb only a person may call, secret_argument: a verb that takes a credential) for the verbs that keep their own tools.',
+      'Call ANY registered TILL verb by name: name is the verb (get_api_catalog { query } finds it and its input schema), args its input exactly as the verb takes it, workspaceId included. It runs through the same door as calling the verb directly, under your seat: the same permissions, the same agent dial (a governed write at ask returns a Vorschlag), the same refusals, the same idempotency. The answer is the verb\'s own, plus calledTool { name, kind, reversibility, consequenceTag } saying what ran. For a connection that lists only the essentials tools (till mcp --profile essentials). Refuses unknown_action, and call_tool_not_dispatchable (reason recursive, async: bank_sync runs on its own tool, token_workspace: a portal token verb, instance_wide: the environment verbs, human_only: a verb only a person may call, secret_argument: a verb that takes a credential, shadow_realm: a payroll set-up verb whose values stay off the trace) for the verbs that keep their own tools.',
       depsSchema({ name: STR, args: { type: 'object' } }, ['name']),
       (deps, input) => {
         const name = input.name;

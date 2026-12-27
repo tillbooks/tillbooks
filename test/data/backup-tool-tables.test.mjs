@@ -28,6 +28,7 @@ import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { isTillTable, tillTables, schemaShapeOf, schemaFingerprint } from '../../dist/core/store/schemaShape.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
 import { manualPost } from '../api/support.mjs';
+import '../support/own-install.mjs';
 
 const clock = { now: () => '2026-10-13T10:00:00.000Z' };
 
@@ -66,7 +67,7 @@ const tableNames = (db) =>
 function book(dir, name, prefix) {
   const store = new SqliteStore({ location: join(dir, `${name}.sqlite`), clock });
   const ids = { next: ((g) => (p) => `${prefix}${g.next(p)}`)(sequenceIdGen()) };
-  const deps = { store, clock, ids, actor: 'user_1', backupDir: join(dir, `${name}-backups`) };
+  const deps = { store, clock, ids, actor: 'user_1', backupDir: join(dir, `${name}-backups`), embedder: /** @type {true} */ (true) }; // clause 5 re-cut 10.2: a declared harness
   const ws = getAction('create_workspace').run(deps, { name: `${name} GmbH`, idempotencyKey: 'ws' });
   assert.equal(ws.ok, true, JSON.stringify(ws));
   const accId = (n) => store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ws.workspaceId, n).id;
@@ -80,7 +81,7 @@ function book(dir, name, prefix) {
 function freshInstall(dir, name, prefix) {
   const store = new SqliteStore({ location: join(dir, `${name}.sqlite`), clock });
   const ids = { next: ((g) => (p) => `${prefix}${g.next(p)}`)(sequenceIdGen()) };
-  return { store, deps: { store, clock, ids, actor: 'user_1', backupDir: join(dir, `${name}-backups`) } };
+  return { store, deps: { store, clock, ids, actor: 'user_1', backupDir: join(dir, `${name}-backups`), embedder: /** @type {true} */ (true) } }; // clause 5 re-cut 10.2
 }
 
 /** The restored workspace's posted entries, each footed. */

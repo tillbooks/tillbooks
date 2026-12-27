@@ -63,7 +63,6 @@
 }
 
 .filter-chip:focus-visible {
-  outline: none;
   border-color: var(--t-focus-border);
   box-shadow: var(--t-focus-ring);
 }

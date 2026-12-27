@@ -16,14 +16,17 @@
  * Synthetic data only: the conformance scenarios and the Seeblick presentation ledger.
  */
 
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, copyFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { setImmediate as turn } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { RestoreIdMap, NATURAL_KEY_COLUMNS } from '../../dist/core/data/idRemap.js';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { systemIdGen } from '../../dist/core/ids.js';
@@ -60,19 +63,35 @@ function untolerated(leaks, sourceIds) {
 }
 
 function ctxOf(store, clock, ids, ws) {
-  return makeContext(store, { workspaceId: ws, actor: 'user_1', clock, ids });
+  return makeContext(store, { workspaceId: ws, actor: 'studio', clock, ids });
 }
+
+/** One conformance world whose book is closed after its test: left open, each held some 100 MB to the end of the file. */
+const opened = [];
+function oneWorld() {
+  const [w] = conformanceWorlds(1);
+  opened.push(w.fx.deps.store);
+  return w;
+}
+// SQLite's memory for the statements of a call comes back only when the event loop turns, as it does between two calls of a
+// server; a test that never turns held over 6 GB.
+afterEach(async () => {
+  for (const store of opened.splice(0)) store.close();
+  await turn();
+});
 
 /** Back up `ws`, restore it into `target` (beside the original when target is the same store). */
 function roundTrip(source, target, ws, dir) {
-  const deps = { store: source.store, clock: source.clock, ids: source.ids, actor: 'user_1', backupDir: join(dir, `b-${Math.random().toString(36).slice(2)}`) };
+  const deps = { store: source.store, clock: source.clock, ids: source.ids, actor: 'studio', backupDir: join(dir, `b-${Math.random().toString(36).slice(2)}`) };
   const backup = createBackup(deps, { workspaceId: ws, idempotencyKey: `gate-${ws}` });
   assert.equal(backup.ok, true, JSON.stringify(backup));
-  const tdeps = { store: target.store, clock: target.clock, ids: target.ids, actor: 'user_1', backupDir: deps.backupDir };
+  const tdeps = { store: target.store, clock: target.clock, ids: target.ids, actor: 'studio', backupDir: deps.backupDir };
   const restored = restoreBackup(tdeps, { source: backup.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
   assert.equal(restored.ok, true, JSON.stringify(restored));
   return { backup, restored };
 }
+
+const SWITCHED_OFF = "FROM workspace_setting_change WHERE reason LIKE 'restore: a right of the agent%'";
 
 /** The gate for one restored workspace: zero untolerated leaks, and a chain that verifies. */
 function assertClean(label, target, restored, backup) {
@@ -82,9 +101,16 @@ function assertClean(label, target, restored, backup) {
   assert.equal(restored.auditChain.verified, true, `${label}: the source chain verified, so the copy must be re-sealed`);
   const audit = getAuditLog(ctxOf(target.store, target.clock, target.ids, restored.workspaceId));
   assert.equal(audit.chainVerified, true, `${label}: the restored audit chain must verify (${JSON.stringify(audit.brokenAtId)})`);
-  // Every carried row, plus the one row that records the restore itself (critic R1-L1).
-  assert.equal(audit.rows.length, restored.auditChain.rows + 1);
-  assert.equal(audit.rows.at(-1).action, 'import');
+  // Every carried row, plus the one row that records the restore itself (critic R1-L1), plus one per setting of the agent
+  // that landed off (G04 item 18), each beside its line in the settings history.
+  const [own, ...off] = audit.rows.slice(restored.auditChain.rows);
+  assert.equal(own.action, 'import');
+  // The history of a copy's copy carries what the first restore wrote: only what this one added counts.
+  const snap = new Database(join(backup.artifactRef, 'data.sqlite'), { readonly: true });
+  const carried = snap.prepare(`SELECT count(*) ${SWITCHED_OFF}`).pluck().get();
+  snap.close();
+  const history = target.store.db.prepare(`SELECT key ${SWITCHED_OFF} AND workspace_id = ? ORDER BY rowid`).pluck().all(restored.workspaceId).slice(carried);
+  assert.deepEqual(off.map((r) => [r.entityKind, r.entityId, r.action]), history.map((key) => ['workspace_setting', key, 'update']));
   return sourceIds.size;
 }
 
@@ -111,14 +137,16 @@ test('the natural-key allowlist and the prose columns name real, non-FK columns,
 test('GATE conformance worlds: a restore BESIDE the original leaves no source id in any restored row', () => {
   const dir = mkdtempSync(join(tmpdir(), 'g04-gate-'));
   try {
-    const worlds = conformanceWorlds();
     const covered = new Set();
     let scanned = 0;
-    worlds.forEach((w, i) => {
+    conformanceWorlds(6, (w, i) => {
       const t = { store: w.fx.deps.store, clock: w.fx.deps.clock, ids: w.fx.deps.ids };
       for (const table of Object.keys(populatedTables(t.store.db, w.fx.workspaceId))) covered.add(table);
       const { backup, restored } = roundTrip(t, t, w.fx.workspaceId, dir);
       scanned += assertClean(`world ${i}`, t, restored, backup);
+      // X1: the backup of a COPY restores too, beside the copy and the first book.
+      const again = roundTrip(t, t, restored.workspaceId, dir);
+      assertClean(`world ${i}, the copy of the copy`, t, again.restored, again.backup);
     });
     // Not vacuous: the worlds reach most of the schema and move thousands of ids.
     assert.ok(covered.size >= 130, `the worlds reached only ${covered.size} tables`);
@@ -131,7 +159,7 @@ test('GATE conformance worlds: a restore BESIDE the original leaves no source id
 test('GATE conformance world: a restore into an EMPTY book leaves no source id in any restored row', () => {
   const dir = mkdtempSync(join(tmpdir(), 'g04-gate-'));
   try {
-    const [w] = conformanceWorlds(1);
+    const w = oneWorld();
     const source = { store: w.fx.deps.store, clock: w.fx.deps.clock, ids: w.fx.deps.ids };
     // A uuid generator: a fresh sequence would mint `ws_1` again, a NAME equal to the source's id.
     const fresh = { store: new SqliteStore({ location: join(dir, 'empty.sqlite') }), clock: w.fx.deps.clock, ids: systemIdGen };
@@ -147,7 +175,7 @@ test('GATE conformance world: a restore into an EMPTY book leaves no source id i
   }
 });
 
-test('GATE Seeblick ledger: both workspaces restore beside the original and into an empty book with no source id left', () => {
+test('GATE Seeblick ledger: both workspaces restore beside the original and into an empty book with no source id left', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'g04-gate-'));
   try {
     const path = seeblickWorld(dir);
@@ -160,8 +188,13 @@ test('GATE Seeblick ledger: both workspaces restore beside the original and into
       for (const ws of wss) {
         const beside = roundTrip(source, source, ws, dir);
         assertClean(`Seeblick ${ws} beside`, source, beside.restored, beside.backup);
+        await turn();
+        const again = roundTrip(source, source, beside.restored.workspaceId, dir);
+        assertClean(`Seeblick ${ws}, the copy of the copy`, source, again.restored, again.backup);
+        await turn();
         const empty = roundTrip(source, fresh, ws, dir);
         assertClean(`Seeblick ${ws} into an empty book`, fresh, empty.restored, empty.backup);
+        await turn();
       }
     } finally {
       fresh.store.close();
@@ -192,11 +225,13 @@ function landscape(dir, worldPath) {
   return deps;
 }
 
-function copyAndScan(deps, dir, level) {
+async function copyAndScan(deps, dir, level) {
   const tgt = envCreate(deps, { name: `dst-${level}`, policy: 'synthetic', seed: 'minimal', tierRank: 40, confirmed: true });
   assert.equal(tgt.ok, true, JSON.stringify(tgt));
+  await turn();
   const res = envCopy(deps, { source: 'src', target: `dst-${level}`, sanitize: level, confirmed: true });
   assert.equal(res.ok, true, JSON.stringify(res));
+  await turn();
   const src = new Database(join(dir, 'environments', 'src', 'till.db'), { readonly: true });
   const sourceIds = sourceIdsOfDatabase(src);
   src.close();
@@ -210,7 +245,7 @@ function copyAndScan(deps, dir, level) {
   }
 }
 
-test('GATE env_copy of the Seeblick ledger, plain and pseudonymized: the target names no source row', () => {
+test('GATE env_copy of the Seeblick ledger, plain and pseudonymized: the target names no source row', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'g04-gate-'));
   try {
     const path = seeblickWorld(dir);
@@ -218,20 +253,26 @@ test('GATE env_copy of the Seeblick ledger, plain and pseudonymized: the target 
     s.checkpoint();
     s.close();
     const deps = landscape(dir, path);
-    for (const level of ['raw', 'pseudonymize']) assert.ok(copyAndScan(deps, dir, level) > 1000);
+    for (const level of ['raw', 'pseudonymize']) {
+      assert.ok(await copyAndScan(deps, dir, level) > 1000);
+      await turn();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('GATE env_copy of the conformance world, plain and pseudonymized: the target names no source row', () => {
+test('GATE env_copy of the conformance world, plain and pseudonymized: the target names no source row', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'g04-gate-'));
   try {
-    const [w] = conformanceWorlds(1);
+    const w = oneWorld();
     const path = join(dir, 'conformance.db');
     writeFileSync(path, w.fx.deps.store.db.serialize());
     const deps = landscape(dir, path);
-    for (const level of ['raw', 'pseudonymize']) assert.ok(copyAndScan(deps, dir, level) > 500);
+    for (const level of ['raw', 'pseudonymize']) {
+      assert.ok(await copyAndScan(deps, dir, level) > 500);
+      await turn();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -257,15 +298,15 @@ function withMutant(mutant, fn) {
 function underMutant(mutant, into = 'beside') {
   const dir = mkdtempSync(join(tmpdir(), 'g04-gate-'));
   try {
-    const [w] = conformanceWorlds(1);
+    const w = oneWorld();
     const t = { store: w.fx.deps.store, clock: w.fx.deps.clock, ids: w.fx.deps.ids };
     const target = into === 'beside' ? t : { store: new SqliteStore({ location: join(dir, 'empty.sqlite') }), clock: t.clock, ids: systemIdGen };
     try {
       return withMutant(mutant, () => {
-        const deps = { ...t, actor: 'user_1', backupDir: join(dir, 'b') };
+        const deps = { ...t, actor: 'studio', backupDir: join(dir, 'b') };
         const backup = createBackup(deps, { workspaceId: w.fx.workspaceId, idempotencyKey: 'mutant' });
         assert.equal(backup.ok, true, JSON.stringify(backup));
-        const restored = restoreBackup({ ...target, actor: 'user_1', backupDir: deps.backupDir }, { source: backup.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
+        const restored = restoreBackup({ ...target, actor: 'studio', backupDir: deps.backupDir }, { source: backup.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
         if (!restored.ok) return { refused: restored, leaks: [] };
         const sourceIds = sourceIdsOfBackup(backup.artifactRef);
         return { refused: null, leaks: untolerated(scanRestoredWorkspace(target.store.db, restored.workspaceId, sourceIds), sourceIds) };
@@ -317,7 +358,7 @@ test('the gate BITES: a chokepoint that does nothing is refused beside the origi
 test('the gate BITES: an id planted in prose outside the prose columns fails it (the scan is stricter than the chokepoint)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'g04-gate-'));
   try {
-    const [w] = conformanceWorlds(1);
+    const w = oneWorld();
     const t = { store: w.fx.deps.store, clock: w.fx.deps.clock, ids: w.fx.deps.ids };
     const contacts = t.store.db.prepare('SELECT id FROM contact WHERE workspace_id = ? ORDER BY rowid LIMIT 2').all(w.fx.workspaceId);
     assert.equal(contacts.length, 2);

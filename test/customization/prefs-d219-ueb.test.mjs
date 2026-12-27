@@ -42,3 +42,15 @@ test('D261: the Vorschläge card grouped by kind (the 04.12.2026 pick A), the on
     assert.ok((d.valueLabels?.[v]?.en ?? '') !== '' && (d.valueLabels?.[v]?.['de-CH'] ?? '') !== '', `${v}: both locales`);
   }
 });
+
+test('a key figure opens the page that shows it; the band under its box is a value, off until the owner picked it (26.12.2026)', () => {
+  const d = prefDef('overview.figure_open');
+  assert.ok(d !== undefined, 'overview.figure_open is registered');
+  assert.deepEqual(d.schema, { type: 'enum', values: ['band', 'page'] });
+  assert.equal(d.default, 'page', 'the band on the Übersicht was never drawn for the owner');
+  assert.equal(d.scope, 'person');
+  assert.equal(d.area.id, 'overview');
+  for (const v of ['band', 'page']) {
+    assert.ok((d.valueLabels?.[v]?.en ?? '') !== '' && (d.valueLabels?.[v]?.['de-CH'] ?? '') !== '', `${v}: both locales`);
+  }
+});

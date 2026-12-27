@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { postEntry, saveDraft, getEntry, ledgerPorts, lockPeriod } from '../../dist/core/ledger/index.js';
 import { composeEntry } from '../../dist/core/ledger/compose.js';
-import { computeVatReturn } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { makeContext } from '../../dist/core/context.js';
 import { setup } from './support.mjs';
 

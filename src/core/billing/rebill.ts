@@ -13,11 +13,13 @@
  *    ancillary cost shares the principal supply's treatment; `billing.expense_vat_code = with_hours`, e23), or an
  *    output code at the purchase code's rate (`purchase_rate`); a pass-through item (durchlaufender Posten,
  *    MWSTG Art. 24 Abs. 6 lit. b) carries no VAT.
- * Without a registered source nothing changes: the preview lists no expenses and generation takes none.
+ * The first source is goods taken from the store (`./stockGoods.ts`, US-B02.36): sold at their own price (`sale`), so
+ * neither the mark-up nor the expense VAT rule touches them. A source with nothing open changes nothing.
  */
 
 import type { WorkspaceContext } from '../context.js';
 import { getSetting } from '../settings/settings.js';
+import { lineGross } from '../sales/lineAmount.js';
 
 /** One open billable cost a source offers. Amounts in minor units of `currency`. */
 export interface RebillItem {
@@ -30,8 +32,8 @@ export interface RebillItem {
   day: string;
   description: string;
   currency: string;
-  /** The cost, net of input VAT. */
-  costMinor: number;
+  /** The cost, net of input VAT. Null for goods sold at a price (`sale`). */
+  costMinor: number | null;
   /** pj-exp-units: a unit item (kilometres) bills `quantityMilli x unitPriceMinor`; both set or both absent. */
   quantityMilli?: number;
   unitPriceMinor?: number;
@@ -42,6 +44,8 @@ export interface RebillItem {
   passThrough: boolean;
   /** pj-exp-receipts: the receipt file, when the source knows one. */
   receiptFileId?: string | null;
+  /** US-B02.36: an article sold at its price, with its own VAT code and account. `noPrice` names why it has none. */
+  sale?: { itemId: string; taxCode: string | null; noPrice?: string };
 }
 
 export interface RebillFilter {
@@ -62,8 +66,8 @@ export interface RebillSource {
   linked(ctx: WorkspaceContext, invoiceLineIds: readonly string[]): { id: string; invoiceLineId: string }[];
   /** Move a claim to a rewritten line. */
   repoint(ctx: WorkspaceContext, id: string, invoiceLineId: string): void;
-  /** Give items back (open and billable again); returns the ids released. */
-  release(ctx: WorkspaceContext, ids: readonly string[]): string[];
+  /** Give items back (open and billable again); returns the ids released. A credit note that did it is named. */
+  release(ctx: WorkspaceContext, ids: readonly string[], by?: { creditNoteId: string }): string[];
 }
 
 const SOURCES = new Map<string, RebillSource>();
@@ -92,13 +96,18 @@ export function openRebillItems(ctx: WorkspaceContext, filter: RebillFilter): Re
 
 /** The price an item bills: its cost or units, plus the mark-up rounded once (P2 for expenses). */
 export function rebillPriceOf(ctx: WorkspaceContext, item: RebillItem): { quantityMilli: number; unitPriceMinor: number; totalMinor: number } {
+  if (item.sale !== undefined) {
+    const quantityMilli = item.quantityMilli ?? 1000;
+    const unitPriceMinor = item.unitPriceMinor ?? 0;
+    return { quantityMilli, unitPriceMinor, totalMinor: lineGross(quantityMilli, unitPriceMinor) };
+  }
   const markup = Math.max(0, getSetting<number>(ctx, 'billing.expense_markup_percent'));
   const withMarkup = (minor: number): number => Math.round((minor * (100 + markup)) / 100);
   if (typeof item.quantityMilli === 'number' && typeof item.unitPriceMinor === 'number' && item.quantityMilli > 0) {
     const unit = withMarkup(item.unitPriceMinor);
-    return { quantityMilli: item.quantityMilli, unitPriceMinor: unit, totalMinor: Math.round((item.quantityMilli * unit) / 1000) };
+    return { quantityMilli: item.quantityMilli, unitPriceMinor: unit, totalMinor: lineGross(item.quantityMilli, unit) };
   }
-  const total = withMarkup(item.costMinor);
+  const total = withMarkup(item.costMinor ?? 0);
   return { quantityMilli: 1000, unitPriceMinor: total, totalMinor: total };
 }
 
@@ -119,13 +128,13 @@ export function outputCodeAtPurchaseRate(ctx: WorkspaceContext, purchaseTaxCode:
   return out?.code ?? null;
 }
 
-/** Give back every item claimed onto these lines (a cancelled or rewritten draft, a hand release). */
-export function releaseRebillOnLines(ctx: WorkspaceContext, invoiceLineIds: readonly string[]): string[] {
+/** Give back every item claimed onto these lines (a cancelled or rewritten draft, a hand release, a credit note). */
+export function releaseRebillOnLines(ctx: WorkspaceContext, invoiceLineIds: readonly string[], by?: { creditNoteId: string }): string[] {
   if (invoiceLineIds.length === 0) return [];
   const released: string[] = [];
   for (const s of rebillSources()) {
     const linked = s.linked(ctx, invoiceLineIds);
-    if (linked.length > 0) released.push(...s.release(ctx, linked.map((l) => l.id)));
+    if (linked.length > 0) released.push(...s.release(ctx, linked.map((l) => l.id), by));
   }
   return released;
 }

@@ -151,7 +151,7 @@ test('F3 validator catches a B-level NbOfTxs/CtrlSum mismatch', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// F4: discard frees the bills; discarded status excluded by liveBatchFor.
+// F4: discard frees the bills; discarded status excluded by liveRunOfBill.
 // ---------------------------------------------------------------------------------------------
 test('F4 discard a draft frees its bill and writes discarded (no row deleted)', () => {
   const { ctx, acc, store } = prodEnv();

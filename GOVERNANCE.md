@@ -27,6 +27,27 @@ to move more decisions into the open. That evolution will be recorded here.
   a new statutory regime) are decided by the maintainers, in the open where
   possible, in an issue.
 
+## Roles
+
+| Role | Can | How you get it |
+|---|---|---|
+| Contributor | Open issues and pull requests from a fork | Anyone |
+| Triager | Label, assign and close issues and pull requests | Regular, helpful work on issues, by invitation |
+| Committer | Review and merge pull requests in the areas CODEOWNERS gives them | A record of merged, well-tested pull requests, by invitation |
+| Maintainer | Everything a committer can, plus releases and direction | Appointed by Nomadik GmbH, named here |
+
+Every outside change reaches `develop` or `main` through a pull request with green checks and a code owner's
+approval. The money path stays with the maintainers.
+
+Maintainers today: Nomadik GmbH (`@bondigoo-admin`).
+
+## Continuity
+
+If the maintainers do not respond to issues or pull requests for 90 days, Nomadik GmbH or its legal
+successor appoints a new maintainer and records it here. Nomadik GmbH will name a second administrator
+of the tillbooks organisation for this. And because TILL is MIT licensed, anyone may fork it and carry
+it on, whatever happens to the project.
+
 ## Principles that are not up for negotiation
 
 - **The ledger contract.** Posted entries are append-only; corrections are

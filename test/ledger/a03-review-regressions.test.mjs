@@ -19,10 +19,13 @@ import { lockPeriodSealed } from '../../dist/core/ledger/periods.js';
 import { setup, entry, balanceOf, idOf } from './a03-support.mjs';
 import { errOf, obj, objs, okOf, strCol } from '../support/narrow.mjs';
 
+/** A day on which the years these tests seal are over (D328). */
+const YEAR_OVER = '2027-02-15T00:00:00.000Z';
+
 const denyAll = { assert: (capability) => ({ ok: false, error: 'not_permitted', capability }) };
 
 // F1: a hard filing seal over a soft-closed month must actually seal it (upgrade), not silently no-op.
-test('F1: lockPeriod upgrades a soft lock to a hard seal, which then refuses reopen', () => {
+test('F1: lockPeriod upgrades a soft lock to a hard seal, which no reopen lifts', () => {
   const { ctx, byNumber } = setup();
   assert.equal(softCloseMonth(ctx, { period: '2026-06', idempotencyKey: 's1' }).ok, true);
 
@@ -38,10 +41,14 @@ test('F1: lockPeriod upgrades a soft lock to a hard seal, which then refuses reo
   assert.equal(row.kind, 'hard');
   assert.equal(row.reason, 'vat_filed');
 
-  // The filed month now refuses a casual reopen and refuses a post.
-  assert.equal(reopenMonth(ctx, { period: '2026-06', idempotencyKey: 'r1' }).error, 'hard_lock_sealed');
-  const blocked = postEntry(ctx, entry(byNumber, { debitNo: '6500', creditNo: '1000', amount: 1, date: '2026-06-15', idempotencyKey: 'k1' }));
-  assert.equal(errOf(blocked, 'postEntry into a filed month').error, 'period_locked');
+  // The month was closed by a person first, so it refuses every post, VAT or not (D327).
+  const plain = (key) => postEntry(ctx, entry(byNumber, { debitNo: '6500', creditNo: '1000', amount: 1, date: '2026-06-15', idempotencyKey: key }));
+  assert.equal(errOf(plain('k1'), 'postEntry into a closed and filed month').kind, 'soft');
+  // Reopening takes off that person's lock and leaves the filing, which nothing reopens.
+  assert.deepEqual(reopenMonth(ctx, { period: '2026-06', idempotencyKey: 'r1' }).stillLocked, { kind: 'hard', reason: 'vat_filed' });
+  assert.equal(reopenMonth(ctx, { period: '2026-06', idempotencyKey: 'r2' }).error, 'hard_lock_sealed');
+  const blocked = postEntry(ctx, entry(byNumber, { debitNo: '1000', creditNo: '3200', amount: 1, date: '2026-06-15', idempotencyKey: 'k2' }));
+  assert.equal(errOf(blocked, 'postEntry of turnover into a filed month').error, 'period_locked');
 });
 
 test('F1: a same-or-weaker lock over an existing one reports the real current state, never a false seal', () => {
@@ -100,7 +107,7 @@ test('F3: a source=close line may not carry a VAT trace', () => {
 });
 
 test('F3: source=close may post over a vat_filed lock but NOT into a year-close-sealed year', () => {
-  const { ctx, byNumber } = setup();
+  const { ctx, byNumber } = setup({ at: YEAR_OVER });
   // A filing lock on a month: a close entry (no VAT trace) may still land there. Balance-sheet lines
   // only: a close-sourced line on a P&L account is one the sweep does not see, and since critic R6-1
   // the close refuses to seal a year whose P&L does not net to zero (year-close-internal-scope.test.mjs).
@@ -135,7 +142,7 @@ test('F3: source=close may post over a vat_filed lock but NOT into a year-close-
 
 // F4: a pre-existing soft or manual lock on the YYYY period does not crash or mislabel a first close.
 test('F4: hardCloseYear upgrades a pre-existing soft year-lock instead of throwing a raw DB error', () => {
-  const { ctx, byNumber } = setup();
+  const { ctx, byNumber } = setup({ at: YEAR_OVER });
   postEntry(ctx, entry(byNumber, { debitNo: '1020', creditNo: '3000', amount: 5000, date: '2026-05-01', idempotencyKey: 'inc' }));
   lockPeriod(ctx, { period: '2026', kind: 'soft', idempotencyKey: 'soft-year' });
 
@@ -150,7 +157,7 @@ test('F4: hardCloseYear upgrades a pre-existing soft year-lock instead of throwi
 });
 
 test('F4: a manual (non year-close) hard lock on the year does not block the first real close', () => {
-  const { ctx, byNumber } = setup();
+  const { ctx, byNumber } = setup({ at: YEAR_OVER });
   postEntry(ctx, entry(byNumber, { debitNo: '1020', creditNo: '3000', amount: 5000, date: '2026-05-01', idempotencyKey: 'inc' }));
   lockPeriod(ctx, { period: '2026', kind: 'hard', reason: 'manual_freeze', idempotencyKey: 'mf' });
 
@@ -189,7 +196,7 @@ test('F6: unlockPeriod replays its success on retry after the lock is gone', () 
 
 // Opus F5: a stray manual posting to 2979 during the year is swept so 2979 opens at zero.
 test('Opus F5: year-close carries 2979 to zero even if 2979 held a residual before the close', () => {
-  const { ctx, store, workspaceId, byNumber } = setup();
+  const { ctx, store, workspaceId, byNumber } = setup({ at: YEAR_OVER });
   // Normal P&L activity.
   postEntry(ctx, entry(byNumber, { debitNo: '1020', creditNo: '3000', amount: 10000, date: '2026-05-01', idempotencyKey: 'inc' }));
   // A stray manual posting straight to 2979 during the year (misuse, but must not leave a residual).

@@ -5,7 +5,11 @@
  *
  * WHAT COUNTS. The lines of every invoice and credit note that left draft and was not cancelled, dated
  * by the document's issue date inside the period. A credit note subtracts (its quantity and its net
- * amount), so a returned item reads as returned. Quotes and orders never count: nothing was invoiced.
+ * amount), so a returned item reads as returned. A credit of an AMOUNT gives money back and no goods
+ * (`creditsQuantity`): it lowers the turnover and the margin, never the quantity or the cost. Quotes and
+ * orders never count: nothing was invoiced.
+ * A deposit charged for a container (J02 US-J02.10) is a debt and no sale, so its line counts nowhere here; what
+ * customers still have is `container_balance`.
  *
  * MONEY. `line_total_minor` is the line's NET amount in integer Rappen (P2); the figures are summed per
  * document currency and never converted, so a EUR invoice is never added to a CHF one at a guessed
@@ -16,7 +20,9 @@
  * D228 point 5). Until a book carries it, or for a line written before it, the line counts as
  * UNCOSTED: its turnover is in the figures, its margin is unknown, and the margin is computed only
  * over the costed lines and reported with how many lines it leaves out. A margin over no costed line
- * is null, never a 100 % made up from a missing cost.
+ * is null, never a 100 % made up from a missing cost. A credited amount counts where the line it was given
+ * for has a cost. A share of a turnover of zero or below (more credited than sold in the period) says
+ * nothing, so `marginBp` is null there; the margin itself stands.
  *
  * WHO SEES WHAT (A24). The verb needs `read_master_data` AND `read_sales` (the registry rule). The cost and margin
  * fields need the item-cost right of US-D00.27 too; until `read_item_costs` exists the engine asks for
@@ -30,7 +36,13 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { ITEM_COSTS_CAPABILITY } from '../access/itemCosts.js';
 import { fiscalYearOf } from '../ledger/periods.js';
+import { RATE_ONE, parseRate } from '../fx/rateMath.js';
+import { baseCurrencyOf } from '../fx/rates.js';
+import { creditsQuantity, givenBackSql } from './creditLine.js';
+import { stampedStockMilli } from './itemUnits.js';
+import { costOfLine } from './lineStamp.js';
 import { fiscalYearBounds, fiscalYearStartOf, todayOf } from '../checklists/periods.js';
 
 /** The periods a summary covers (§H-ENUM, mirrored by the `items.stats_period` pref). */
@@ -50,15 +62,15 @@ export interface ItemSalesCurrencyFigure {
   costMinor: number | null;
   /** costedNetMinor minus costMinor, or null when unknown. */
   marginMinor: number | null;
-  /** The margin as basis points of the costed net (2500 = 25 %), or null when unknown. */
+  /** The margin as basis points of the costed net (2500 = 25 %), or null when unknown or when that net is not above zero. */
   marginBp: number | null;
-  /** How many lines in this currency carry no cost snapshot (their margin is unknown). */
+  /** How many lines in this currency carry no cost snapshot, or no posted rate to put it into this currency (their margin is unknown). */
   uncostedLines: number;
 }
 
 export interface ItemSalesFigure {
   itemId: string;
-  /** Σ quantity in thousandths, credit notes subtracted. */
+  /** Σ quantity in thousandths of the item's stock unit, credit notes subtracted. */
   quantityMilli: number;
   /** How many invoice and credit-note lines are counted. */
   lines: number;
@@ -76,7 +88,7 @@ export type ItemSalesSummaryOk = {
 };
 
 /** The right the cost and margin fields need, until US-D00.27's `read_item_costs` exists. */
-export const ITEM_COSTS_CAPABILITY = 'read_books';
+export { ITEM_COSTS_CAPABILITY };
 
 function addMonths(isoDay: string, months: number): string {
   const [y, m, d] = isoDay.split('-').map(Number) as [number, number, number];
@@ -139,6 +151,7 @@ export function itemSalesSummary(
     `d.status NOT IN (${COUNTED_EXCLUDED_STATUSES.map(() => '?').join(', ')})`,
     'd.issue_date IS NOT NULL',
     'd.issue_date <= ?',
+    'NOT EXISTS (SELECT 1 FROM container_deposit cd WHERE cd.workspace_id = l.workspace_id AND cd.document_id = COALESCE(d.credited_document_id, d.id) AND cd.position = COALESCE(l.credited_line_position, l.position))',
   ];
   const params: (string | number)[] = [ctx.workspaceId, ctx.workspaceId, ...COUNTED_EXCLUDED_STATUSES, range.to];
   if (range.from !== null) {
@@ -153,13 +166,20 @@ export function itemSalesSummary(
   const rows = ctx.store.db
     .prepare(
       `SELECT l.item_id AS itemId, d.currency AS currency, d.type AS type,
-              l.quantity_milli AS qty, l.line_total_minor AS net, ${cost} AS cost
+              l.quantity_milli AS qty, CASE WHEN l.skonto_minor IS NULL THEN l.line_total_minor ELSE ${givenBackSql('l')} END AS net, ${cost} AS cost, l.unit_num, l.unit_den,
+              l.unit_price_minor AS price, l.price_origin AS priceOrigin,
+              sold.quantity_milli AS soldQty, sold.unit_price_minor AS soldPrice, ${lineCostTracked ? 'sold.cost_price_minor' : 'NULL'} AS soldCost,
+              (SELECT jl.fx_rate FROM journal_line jl
+                WHERE jl.entry_id = d.posted_entry_id AND jl.fx_rate IS NOT NULL LIMIT 1) AS rate
          FROM document_line l JOIN document d ON d.id = l.document_id
+         LEFT JOIN document_line sold ON d.type = 'credit_note' AND sold.workspace_id = l.workspace_id
+               AND sold.document_id = d.credited_document_id AND sold.position = l.credited_line_position
         WHERE ${where.join(' AND ')}
         ORDER BY l.item_id, d.currency`,
     )
-    .all(...params) as { itemId: string; currency: string; type: string; qty: number; net: number; cost: number | null }[];
+    .all(...params) as { itemId: string; currency: string; type: string; qty: number; net: number; cost: number | null; unit_num: number | null; unit_den: number | null; rate: string | null; price: number; priceOrigin: string | null; soldQty: number | null; soldPrice: number | null; soldCost: number | null }[];
 
+  const base = baseCurrencyOf(ctx);
   const byItem = new Map<string, { quantityMilli: number; lines: number; cur: Map<string, { net: number; costedNet: number; cost: number; costed: number; uncosted: number }> }>();
   for (const r of rows) {
     const sign = r.type === 'credit_note' ? -1 : 1;
@@ -168,7 +188,11 @@ export function itemSalesSummary(
       it = { quantityMilli: 0, lines: 0, cur: new Map() };
       byItem.set(r.itemId, it);
     }
-    it.quantityMilli += sign * r.qty;
+    // Money given back without goods: written as one unit at the amount, which is no quantity and has no cost of its own.
+    const moneyOnly = r.soldQty !== null && r.soldPrice !== null && !creditsQuantity({ quantityMilli: r.qty, unitPriceMinor: r.price, priceOrigin: r.priceOrigin }, { quantityMilli: r.soldQty, unitPriceMinor: r.soldPrice });
+    const unitCost = moneyOnly ? r.soldCost : r.cost;
+    // Bund and metres of one item add up in its stock unit.
+    if (!moneyOnly) it.quantityMilli += sign * (stampedStockMilli(r, r.qty) ?? Math.round((r.qty * (r.unit_num as number)) / (r.unit_den as number)));
     it.lines += 1;
     let c = it.cur.get(r.currency);
     if (c === undefined) {
@@ -176,11 +200,12 @@ export function itemSalesSummary(
       it.cur.set(r.currency, c);
     }
     c.net += sign * r.net;
-    if (r.cost === null || r.cost === undefined) c.uncosted += 1;
+    const rate = r.currency === base ? RATE_ONE : parseRate(r.rate);
+    if (unitCost === null || unitCost === undefined || rate === null) c.uncosted += 1;
     else {
-      // The line's cost is per unit (the item's Einstandspreis at the time), so it scales with the
-      // quantity in thousandths, rounded half away from zero once per line (P2).
-      const lineCost = Math.sign(r.cost * r.qty) * Math.round(Math.abs(r.cost * r.qty) / 1000);
+      // The item's Einstandspreis at the time, per stock unit and in the company's currency, put into the unit and, at the
+      // rate the document was posted with, into the money of the line. Rounded once per line (P2).
+      const lineCost = moneyOnly ? 0 : costOfLine(unitCost, r.qty, r, rate);
       c.costedNet += sign * r.net;
       c.cost += sign * lineCost;
       c.costed += 1;
@@ -200,7 +225,7 @@ export function itemSalesSummary(
         costedNetMinor: costsVisible ? c.costedNet : 0,
         costMinor: known ? c.cost : null,
         marginMinor: margin,
-        marginBp: margin !== null && c.costedNet !== 0 ? Math.round((margin * 10000) / c.costedNet) : null,
+        marginBp: margin !== null && c.costedNet > 0 ? Math.round((margin * 10000) / c.costedNet) : null,
         uncostedLines: c.uncosted,
       };
     }),

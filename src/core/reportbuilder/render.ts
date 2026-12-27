@@ -6,7 +6,7 @@
  * formatted exactly once at output; it is NEVER parsed back into a float. The CSV artifact stays
  * MACHINE-NEUTRAL (raw integer Rappen, ISO-8601 dates, the column keys as its header) so a re-import
  * round-trips regardless of the viewer's locale (P11); the PDF is the human artifact and formats money
- * de-CH style (1'234.50) and dates as ISO days.
+ * de-CH style (1'234.50) and days as 24.12.2026.
  *
  * These are pure functions of (columns, rows): no clock, no store, no locale global. The caller passes
  * the resolved column list and the projected rows, so the same input renders byte-identically every
@@ -14,6 +14,10 @@
  */
 
 import type { ColumnType } from './enums.js';
+import { PAGE_HEIGHT, PAGE_WIDTH } from '../sales/sheet/model.js';
+import type { SheetOp, SheetPage } from '../sales/sheet/model.js';
+import { drawSheetPdf } from '../sales/sheet/pdf.js';
+import { printable, textWidth, wrap } from '../sales/sheet/text.js';
 
 export interface RenderColumn {
   readonly key: string;
@@ -29,6 +33,7 @@ export interface RenderInput {
     readonly workspaceName: string;
     readonly reportName: string;
     readonly filterSummary: string;
+    /** Printed as given; a list says it as a person reads it («24.12.2026, 09:15»). */
     readonly ranAt: string;
   };
   /** The de-CH empty-result line for the PDF when there are no rows. */
@@ -97,79 +102,155 @@ export function renderCsv(input: RenderInput): Buffer {
 
 // --- PDF -----------------------------------------------------------------------------------------
 
-/** Escape the three characters a PDF literal string reserves. */
-function pdfEscape(s: string): string {
-  return s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+const MARGIN = 40;
+const WIDTH = PAGE_WIDTH - 2 * MARGIN;
+const TOP = 44;
+/** The last line a row may reach; the page number stands below it. */
+const BOTTOM = PAGE_HEIGHT - 48;
+const GAP = 10;
+const DIM = 0.35;
+/** The least a text column gets beside figures, in points. */
+const NARROWEST = 24;
+/** How wide the name of a figure column may make it, in letter heights; a longer name wraps. */
+const NAME_WIDEST = 9;
+const RIGHT_TYPES: ReadonlySet<ColumnType> = new Set(['money', 'number']);
+
+/** A cell as a person reads it: a calendar day as «24.12.2026», money as «1'234.50», everything else as it is. */
+export function shownCell(value: unknown, type: ColumnType): string {
+  const cell = humanCell(value, type);
+  const day = type === 'date' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(cell) : null;
+  return day === null ? cell : `${day[3]}.${day[2]}.${day[1]}`;
+}
+
+const sum = (list: readonly number[]): number => list.reduce((a, b) => a + b, 0);
+
+/**
+ * The columns' widths: each what its longest cell needs. Where the page is too narrow, a figure and a day keep theirs
+ * (`least`), or a number would be read as two, and the widest texts give way to one common width. Nothing is cut: a text
+ * that is wider wraps. `least` is null for a text.
+ */
+function columnWidths(natural: readonly number[], least: readonly (number | null)[], room: number): number[] {
+  if (sum(natural) <= room) return [...natural];
+  const kept = sum(least.map((w) => w ?? 0));
+  const texts = least.filter((w) => w === null).length;
+  // More figures than a page takes even in the smallest letters: then all give way.
+  const keep = kept + texts * NARROWEST <= room;
+  let left = keep ? room - kept : room;
+  const out = natural.map((_, i) => (keep ? least[i] ?? 0 : 0));
+  const open = natural.map((w, i) => ({ w, i })).filter(({ i }) => !(keep && least[i] !== null)).sort((a, b) => a.w - b.w);
+  open.forEach(({ w, i }, k) => {
+    out[i] = Math.min(w, left / (open.length - k));
+    left -= out[i]!;
+  });
+  return out;
 }
 
 /**
- * A minimal but genuinely valid single-page PDF: one Helvetica text object, one line per source row,
- * with the report header on top. It is not a typeset table (the cloud tier owns rich rendering); it is
- * an honest, openable local artifact that carries the report name, the filter summary, the run time,
- * the column headers and the formatted rows. Latin-1 encoded (WinAnsi), which covers de-CH umlauts.
+ * The list as a PDF: as many pages as it needs, the column names on each, figures under each other at the right edge, a
+ * long text on more lines, and «Seite 2 von 3» at the foot. Drawn by the invoice sheet's writer
+ * (`src/core/sales/sheet/pdf.ts`), so a name Helvetica has no letters for («Łukasz») is printed as it is written.
  */
 export function renderPdf(input: RenderInput): Buffer {
-  const textLines: string[] = [];
-  textLines.push(input.meta.reportName);
-  textLines.push(`${input.meta.workspaceName}  |  ${input.meta.ranAt}`);
-  if (input.meta.filterSummary.length > 0) textLines.push(input.meta.filterSummary);
-  textLines.push('');
-  textLines.push(input.columns.map((c) => c.label).join('  |  '));
-  textLines.push('------------------------------------------------------------');
-  if (input.rows.length === 0) {
-    textLines.push(input.emptyLabel);
-  } else {
-    for (const row of input.rows) {
-      textLines.push(input.columns.map((c) => humanCell(row[c.key], c.type)).join('  |  '));
-    }
-  }
-
-  // Build the content stream: a text object stepping down the page one line at a time.
-  const leading = 14;
-  const top = 800;
-  const contentParts: string[] = ['BT', '/F1 10 Tf', `${leading} TL`, `40 ${top} Td`];
-  textLines.forEach((line, i) => {
-    if (i > 0) contentParts.push('T*');
-    contentParts.push(`(${pdfEscape(line)}) Tj`);
-  });
-  contentParts.push('ET');
-  const content = contentParts.join('\n');
-  const contentBytes = Buffer.from(content, 'latin1');
-
-  // Five objects: catalog, pages, page, font, content stream. Assembled with a real xref table.
-  const objects: string[] = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-    `<< /Length ${contentBytes.length} >>\nstream\n${content}\nendstream`,
-  ];
-
-  const chunks: Buffer[] = [];
-  let offset = 0;
-  const push = (b: Buffer): void => {
-    chunks.push(b);
-    offset += b.length;
+  const pages: SheetOp[][] = [];
+  let ops: SheetOp[] = [];
+  let y = 0;
+  const text = (value: string, x: number, size: number, over: { bold?: boolean; gray?: number; right?: boolean } = {}, at = y): void => {
+    if (value === '') return;
+    const bold = over.bold === true;
+    const width = textWidth(value, size, bold);
+    ops.push({ op: 'text', x: over.right === true ? x - width : x, y: at, size, bold, gray: over.gray ?? 0, text: value, width });
   };
-  const offsets: number[] = [];
+  const rule = (at: number, gray: number): void => {
+    ops.push({ op: 'rule', x1: MARGIN, y1: at, x2: MARGIN + WIDTH, y2: at, thickness: 0.5, gray });
+  };
 
-  push(Buffer.from('%PDF-1.4\n', 'latin1'));
-  objects.forEach((body, i) => {
-    offsets[i] = offset;
-    push(Buffer.from(`${i + 1} 0 obj\n${body}\nendobj\n`, 'latin1'));
+  const { columns, meta } = input;
+  const heads = columns.map((c) => printable(c.label));
+  const cells = input.rows.map((row) => columns.map((c) => printable(shownCell(row[c.key], c.type))));
+  // Many columns get smaller letters before they get many lines.
+  const inCells = columns.map((_, i) => {
+    let w = 0;
+    for (const row of cells) for (const part of row[i]!.split('\n')) w = Math.max(w, textWidth(part, 1));
+    return w;
   });
-  const xrefStart = offset;
-  let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (const off of offsets) {
-    xref += `${String(off).padStart(10, '0')} 00000 n \n`;
-  }
-  push(Buffer.from(xref, 'latin1'));
-  push(
-    Buffer.from(
-      `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`,
-      'latin1',
-    ),
-  );
+  const names = heads.map((h) => textWidth(h, 1, true));
+  const widest = inCells.map((w, i) => Math.max(w, names[i]!));
+  const natural = (size: number): number[] => widest.map((w) => w * size + 0.01);
+  const room = WIDTH - GAP * Math.max(0, columns.length - 1);
+  const whole = columns.map((c) => RIGHT_TYPES.has(c.type) || c.type === 'date');
+  const least = (size: number): (number | null)[] => inCells.map((w, i) => (whole[i] ? Math.max(w, Math.min(names[i]!, NAME_WIDEST)) * size + 0.01 : null));
+  const figures = (s: number): number => sum(least(s).map((w) => w ?? NARROWEST));
+  const size = [9, 8, 7].find((s) => sum(natural(s)) <= room) ?? (columns.length > 8 ? [7, 6, 5] : [8, 7, 6, 5]).find((s) => figures(s) <= room) ?? 5;
+  const widths = columnWidths(natural(size), least(size), room);
+  const leading = size + 3.5;
+  const at: number[] = [];
+  widths.reduce((x, w, i) => ((at[i] = x), x + w + GAP), MARGIN);
 
-  return Buffer.concat(chunks);
+  const table = (row: readonly string[], bold: boolean): string[][] => row.map((cell, i) => wrap(cell, widths[i]!, size, bold));
+  const height = (lines: readonly string[][]): number => Math.max(1, ...lines.map((l) => l.length)) * leading;
+  const line = (lines: readonly string[][], from: number, count: number, bold: boolean): void => {
+    lines.forEach((cell, i) => {
+      const right = RIGHT_TYPES.has(columns[i]!.type);
+      cell.slice(from, from + count).forEach((part, k) => text(part, right ? at[i]! + widths[i]! : at[i]!, size, { bold, right }, y + size + k * leading));
+    });
+    y += count * leading;
+  };
+  const head = table(heads, true);
+  const named = heads.some((h) => h !== '');
+  const openPage = (): void => {
+    ops = [];
+    pages.push(ops);
+    y = TOP;
+  };
+  const drawHead = (): void => {
+    if (named) {
+      line(head, 0, Math.max(...head.map((h) => h.length)), true);
+      y += 3;
+    }
+    rule(y, 0.6);
+    y += 4;
+  };
+  const turn = (): void => {
+    openPage();
+    drawHead();
+  };
+
+  openPage();
+  for (const part of wrap(printable(meta.reportName), WIDTH, 13.5, true)) {
+    if (y + 18 > BOTTOM) openPage();
+    text(part, MARGIN, 13.5, { bold: true }, y + 12);
+    y += 18;
+  }
+  for (const part of [`${meta.workspaceName}, ${meta.ranAt}`, meta.filterSummary].filter((p) => p !== '').flatMap((p) => wrap(printable(p), WIDTH, 9))) {
+    if (y + 12.5 > BOTTOM) openPage();
+    text(part, MARGIN, 9, { gray: DIM }, y + 9);
+    y += 12.5;
+  }
+  y += 10;
+  // The names of the columns never stand alone at the foot.
+  if (y + height(head) + 7 + leading > BOTTOM) openPage();
+  drawHead();
+  if (cells.length === 0) text(printable(input.emptyLabel), MARGIN, 9, { gray: DIM }, y + 9);
+
+  for (const row of cells) {
+    const lines = table(row, false);
+    const count = Math.max(1, ...lines.map((l) => l.length));
+    // A row stays whole; only one longer than a page goes on over the next.
+    if (y + height(lines) > BOTTOM) turn();
+    for (let from = 0; from < count; ) {
+      const fits = Math.max(1, Math.floor((BOTTOM - y) / leading));
+      const now = Math.min(fits, count - from);
+      line(lines, from, now, false);
+      from += now;
+      if (from < count) turn();
+    }
+    y += 2;
+  }
+
+  const drawn: SheetPage[] = pages.map((own, i) => {
+    ops = own;
+    if (pages.length > 1) text(`Seite ${i + 1} von ${pages.length}`, MARGIN + WIDTH, 8, { gray: DIM, right: true }, PAGE_HEIGHT - 28);
+    return { number: i + 1, width: PAGE_WIDTH, height: PAGE_HEIGHT, ops: own };
+  });
+  return Buffer.from(drawSheetPdf(drawn, { title: meta.reportName, language: 'de-CH', graphic: null, payload: null, comment: null }), 'latin1');
 }

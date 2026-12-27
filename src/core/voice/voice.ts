@@ -35,6 +35,7 @@ import type { Result } from '../result.js';
 import { ADAPTERS, bodySha256 } from '../mail/index.js';
 import type { MailStoreAdapter } from '../mail/index.js';
 import { registeredRuntime, readRuntimeSelection } from './runtime.js';
+import { storedFileReadRefusal } from '../files/files.js';
 import type { Op6Adapter } from './runtime.js';
 
 /** The floor below which a profile would be a guess presented as a voice (US-E05.1 Empty). */
@@ -297,7 +298,7 @@ export function distilStyleCard(bodies: readonly string[]): Record<string, unkno
     }
 
     const text = lines.join(' ');
-    const sentences = text.split(/[.!?]+\s/).filter((s) => s.trim().length > 0);
+    const sentences = text.split(/(?<![.!?])[.!?]+\s/).filter((s) => s.trim().length > 0);
     for (const sentence of sentences) {
       const words = sentence.split(/\s+/).filter((w) => w.length > 0);
       sentenceWords += words.length;
@@ -404,6 +405,12 @@ export function buildVoiceProfile(ctx: WorkspaceContext, input: BuildVoiceProfil
       .prepare('SELECT id, mime, sha256, storage_ref, pending_delete FROM stored_file WHERE workspace_id = ? AND id = ?')
       .get(ctx.workspaceId, documentId) as StoredFileMetaRow | undefined;
     if (file === undefined || file.pending_delete === 1) return err('unknown_document', { documentId });
+    // Security audit 12.2026 (files-relink critic r2 F1): the corpus reads a file's bytes only under the file's own
+    // read gate (a payroll file needs hr.payroll); a refused one is skipped and counted, never read.
+    if (storedFileReadRefusal(ctx, file.id) !== null) {
+      skip('content_refused');
+      continue;
+    }
     if (!TEXT_MIME_RE.test(file.mime)) {
       // A mime the extractor cannot read is skipped and counted, never fatal (US-E05.2 Error).
       skip('unsupported_mime');
@@ -596,6 +603,9 @@ function readExemplarBody(ctx: WorkspaceContext, exemplar: VoiceExemplarRow): st
     .prepare('SELECT storage_ref, pending_delete FROM stored_file WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, exemplar.source_ref) as { storage_ref: string; pending_delete: number } | undefined;
   if (file === undefined || file.pending_delete === 1) return undefined;
+  // Critic r2 F1: retrieval (and E06's prompt, which reads through it) serves a body only under the file's read gate,
+  // as the CURRENT caller: a profile someone else built over a payroll file serves nothing to a reader without the right.
+  if (storedFileReadRefusal(ctx, exemplar.source_ref) !== null) return undefined;
   const blob = ctx.store.db
     .prepare('SELECT content FROM stored_file_blob WHERE workspace_id = ? AND sha256 = ?')
     .get(ctx.workspaceId, file.storage_ref) as { content: Buffer } | undefined;

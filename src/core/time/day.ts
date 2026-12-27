@@ -65,6 +65,34 @@ export function dayInZone(zone: string, given: string): string {
   return partsIn(zone, ms).date;
 }
 
+/** An instant as a person reads it, in the book's zone: «24.12.2026, 09:15». */
+export function momentShown(ctx: WorkspaceContext, instant: string): string {
+  return momentIn(workZone(ctx), instant);
+}
+
+/** The same in a named zone, for an instant of a company that is not in this ledger. */
+export function momentIn(zone: string, instant: string): string {
+  const { date, time } = partsIn(zone, Date.parse(instant));
+  return `${date.slice(8, 10)}.${date.slice(5, 7)}.${date.slice(0, 4)}, ${time.slice(0, 5)}`;
+}
+
+/** An instant as the clock on the wall of the book reads it: `2026-03-16T07:00:30`. Two readings compare as text. */
+export function wallReadingOf(ctx: WorkspaceContext, instant: string): string {
+  const { date, time } = partsIn(workZone(ctx), Date.parse(instant));
+  return `${date}T${time}`;
+}
+
+/** The day and the full hour of an instant in the book's zone, for what is due at a time of day. */
+export function hourOf(ctx: WorkspaceContext, instant: string): { day: string; hour: number } {
+  const { date, time } = partsIn(workZone(ctx), Date.parse(instant));
+  return { day: date, hour: Number(time.slice(0, 2)) };
+}
+
+/** The instant a full hour of a day begins in the book's zone; of an hour that comes twice in autumn, the first. */
+export function instantOfHour(ctx: WorkspaceContext, day: string, hour: number): number {
+  return wallToUtcMs(workZone(ctx), Date.parse(`${day}T${String(hour).padStart(2, '0')}:00:00Z`));
+}
+
 /** The work day of an instant in this book's zone. */
 export function workDayOf(ctx: WorkspaceContext, instant: string): string {
   return dayInZone(workZone(ctx), instant);
@@ -87,7 +115,7 @@ export function workMonthOf(ctx: WorkspaceContext, instant: string): string {
 // old `slice(0, 10)` cut for the clock's own ISO form (`YYYY-MM-DDTHH:MM:SS.sssZ`), the form every stored instant has.
 
 /** A written instant that names its own offset (`Z`, `+01:00`, `-0500`): a point in time, not a wall-clock reading. */
-const ZONED_INSTANT = /T[^]*(?:Z|[+-]\d{2}:?\d{2})$/i;
+const ZONED_INSTANT = /^[^T]*T[^]*(?:Z|[+-]\d{2}:?\d{2})$/i;
 
 /**
  * The book's calendar day of an instant (`time.zone`). A bare `YYYY-MM-DD` passes through unchanged.

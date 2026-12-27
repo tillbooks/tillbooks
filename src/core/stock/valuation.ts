@@ -31,6 +31,7 @@ import { valueItemsAt } from '../inventory/valuationPolicy.js';
 import type { ValuationMethod as J03Method } from '../inventory/valuation.js';
 import { normaliseMethod } from '../inventory/valuation.js';
 import { postedInventoryBaseline } from '../inventory/reconciliation.js';
+import { askOldWriteDowns } from '../inventory/writedownQuestion.js';
 
 interface RunRow {
   id: string;
@@ -85,8 +86,7 @@ export function computeInventoryValue(
       qty: r.qtyOnHand,
       unitCostMinor: r.unitCostMinor ?? 0,
       valueMinor: r.totalValueMinor,
-      // OR 960c lower-of-cost-or-market: J03 applies it when a net realisable value is supplied; the
-      // report supplies none, so the clamp is at cost and a write-down is J06's at period end.
+      // OR 960c: true when a recorded write-down (`inventory_writedown`) lowers this figure, as it lowers J06's.
       lowerOfCostOrMarket: r.lcmApplied,
       method: r.method,
     });
@@ -153,6 +153,9 @@ export function runValuation(ctx: WorkspaceContext, input: RunValuationInput): R
   // §H-PERIOD, checked BEFORE the run row is written so a locked target leaves nothing half-written.
   const periodOpen = ctx.periods.assertOpen(asOf);
   if (!periodOpen.ok) return periodOpen;
+  // The figure kept here is the one the reports show, so an old book is asked before it is kept (J06 §11.12).
+  const open = askOldWriteDowns(ctx, asOf);
+  if (open !== null) return open;
 
   const current = computeInventoryValue(ctx, method, asOf);
   const latest = activeRun(ctx);
@@ -257,7 +260,8 @@ export function valuationReport(ctx: WorkspaceContext, input: ValuationReportInp
     totalValueMinor: value.totalMinor,
     perItem: value.perItem,
     postedValueMinor: postedValue,
-    unpostedDeltaMinor: value.totalMinor - postedValue,
+    unpostedDeltaMinor: postedValue === null ? null : value.totalMinor - postedValue,
+    ...(posted.several === null ? {} : { severalStockAccounts: posted.several }),
     methodChanged,
     priorMethod: posted.method,
     bestandesnachweis: stocktake === undefined ? null : { sessionId: stocktake.id, inventarDocumentId: stocktake.inventar_document_id },

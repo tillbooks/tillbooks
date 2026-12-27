@@ -53,8 +53,8 @@ export function mailActions(h: MailActionHelpers): readonly ActionDef[] {
     ctxAction(
       'mail_connect',
       'write:final:access',
-      'Verbinde einen lokalen Mail-Speicher: point TILL at the store a mail client on this machine already writes (adapter apple_mail reads .emlx, thunderbird reads Maildir and mbox). Takes NO credential and never signs in anywhere: an unreadable path answers needs_mailstore, a readable path that matches no adapter answers unknown_mail_adapter. The same store under the same address stays ONE account.',
-      ctxSchema({ adapter: STR, storePath: STR, address: STR, idempotencyKey: STR }, ['adapter', 'storePath', 'address']),
+      'Verbinde einen lokalen Mail-Speicher: point TILL at the store a mail client on this machine already writes (adapter apple_mail reads .emlx, thunderbird reads Maildir and mbox). Takes NO credential and never signs in anywhere: an unreadable path answers needs_mailstore, a readable path that matches no adapter answers unknown_mail_adapter. The same store under the same address stays ONE account. An account a restore brought without its folder takes the folder when at least half of its letters lie in it. When the letters do not say whose folder it is, nothing is written and the refusal account_unclear lists the accounts that wait, each with how many of its letters lie there: call again with accountId of one of them, or accountId new for an account of its own.',
+      ctxSchema({ adapter: STR, storePath: STR, address: STR, accountId: STR, idempotencyKey: STR }, ['adapter', 'storePath', 'address']),
       (ctx, input) => connectMailStore(ctx, as(input)),
     ),
     ctxAction(
@@ -67,7 +67,7 @@ export function mailActions(h: MailActionHelpers): readonly ActionDef[] {
     ctxAction(
       'mail_reindex',
       'write:final:erase',
-      'Lies den Mail-Speicher neu ein: walk the store and derive the index (threads and messages keyed on Message-ID), storing a locator and a sha256 per message and NEVER a body (OP6 index-never-copy). Senders matching a contact e-mail resolve to that contact; unknown senders stay indexed with none. Messages deleted in the mail client leave the index (the store is the authority); unparseable ones are skipped and counted, never fatal. Answers { indexed, skipped, removed, skippedReasons }.',
+      'Lies den Mail-Speicher neu ein: walk the store and derive the index (threads and messages keyed on Message-ID), storing a locator and a sha256 per message and NEVER a body (OP6 index-never-copy). Senders matching a contact e-mail resolve to that contact; unknown senders stay indexed with none. Messages deleted in the mail client leave the index (the store is the authority); letters a restored account knows that have not arrived in its new folder yet stay and count as awaited (setting mail.letters_not_arrived); unparseable ones are skipped and counted, never fatal. Answers { indexed, skipped, removed, awaited, skippedReasons }.',
       ctxSchema({ accountId: STR, idempotencyKey: STR }, ['accountId']),
       (ctx, input) => reindexMailStore(ctx, as(input)),
     ),

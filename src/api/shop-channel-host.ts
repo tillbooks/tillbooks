@@ -51,6 +51,7 @@ import type {
   ShopChannelUploadAnswer,
   ShopChannelUploadRequest,
 } from '../core/context.js';
+import { textPattern } from '../core/text/pattern.js';
 
 /** The Keychain service of the shop channels' client credentials. */
 export const SHOP_KEYCHAIN_SERVICE = 'till-shop-channel';
@@ -329,7 +330,7 @@ function blankOne(body: string, secret: string): string {
     if (ch === '+') forms.add('%2[bB]');
     return `(?:${[...forms].join('|')})`;
   };
-  return body.replace(new RegExp([...secret].map(spellings).join('\\s*'), 'gi'), '[secret]');
+  return body.replace(textPattern([...secret].map(spellings).join('\\s*'), 'gi'), '[secret]');
 }
 
 /** The body with every spelling of each secret blanked (one `blankOne` per secret). */

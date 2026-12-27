@@ -201,6 +201,17 @@ describe('keepInView: one popup, the visible box', () => {
     expect(pop.style.maxHeight).toBe('300px');
   });
 
+  it('adds its shift to the translate its owner set (a card that follows its button), and gives that one back', () => {
+    const { pop } = mount({ left: -127, top: 140, width: 366, height: 200 });
+    pop.style.translate = '118px 0px';
+    keepInView(pop, pop.parentElement);
+    inside(pop, { left: 0, top: 0, right: 1000, bottom: 800 });
+    expect(pop.style.translate).toMatch(/^135px( 0px)?$/);
+    place(pop, { left: 100, top: 140, width: 366, height: 200 });
+    keepInView(pop, pop.parentElement);
+    expect(pop.style.translate).toMatch(/^118px( 0px)?$/);
+  });
+
   it('does nothing to a popup with no box (display: none)', () => {
     const { pop } = mount({ left: 0, top: 0, width: 0, height: 0 });
     expect(keepInView(pop, null).dx).toBe(0);

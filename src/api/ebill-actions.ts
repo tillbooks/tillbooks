@@ -60,8 +60,8 @@ export function ebillActions(h: EbillActionHelpers): readonly ActionDef[] {
     ctxAction(
       'set_ebill_config',
       'write:reversible:internal',
-      'Record the eBill-Biller-ID after enrolling with a certified network partner (a commercial step outside the product). Validates the SWP billerPid shape (41 followed by 15 digits) and upserts the one config row per workspace; a malformed id returns invalid_biller_pid and persists nothing. Naturally idempotent (asserts an absolute state), so it takes no idempotency key. Posts nothing.',
-      ctxSchema({ billerPid: STR }, ['billerPid']),
+      'Record the eBill-Biller-ID after enrolling with a certified network partner (a commercial step outside the product). Validates the SWP billerPid shape (41 followed by 15 digits) and upserts the one config row per workspace; a malformed or missing id returns invalid_biller_pid and persists nothing. remove: true, without an id, takes the stored id out. Naturally idempotent (asserts an absolute state), so it takes no idempotency key. Posts nothing.',
+      ctxSchema({ billerPid: STR, remove: BOOL }, []),
       (ctx, input) => setEbillConfig(ctx, as(input)),
     ),
     ctxAction(

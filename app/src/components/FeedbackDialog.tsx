@@ -46,6 +46,7 @@ import { isErr } from '../lib/client';
 import { useWorkspaceId } from '../app/workspace';
 import { usePref } from '../lib/prefs';
 import type { FeedbackRequest } from './FeedbackProvider';
+import { useFocusTrap } from './useFocusTrap';
 import './FeedbackDialog.css';
 
 /** Handing the URI to the OS. A seam, so a test can assert the payload without jsdom navigating. */
@@ -63,19 +64,6 @@ const defaultOpenExternal: OpenExternal = (url) => {
 };
 
 type Channel = 'github' | 'email';
-
-const FOCUSABLE = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(',');
-
-function focusablesIn(node: HTMLElement): HTMLElement[] {
-  return Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE));
-}
 
 /**
  * The environment block for a browser-composed report.
@@ -373,42 +361,14 @@ export function FeedbackDialog({
     }
   }, []);
 
-  // Escape closes, Tab cycles. Neither is inherited from `ConfirmDialog`, which has neither.
-  useEffect(() => {
-    const node = dialogRef.current;
-    if (node === null) return undefined;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const items = focusablesIn(node);
-      if (items.length === 0) return;
-      const first = items[0] as HTMLElement;
-      const last = items[items.length - 1] as HTMLElement;
-      const index = items.indexOf(document.activeElement as HTMLElement);
-      if (index === -1) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-        return;
-      }
-      if (event.shiftKey && index === 0) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && index === items.length - 1) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener('keydown', onKey, true);
-    return () => document.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  // The shared trap: Escape closes, Tab cycles, and a control disabled under the person (the submit while
+  // it is in flight, the box a refusal takes away) never strands focus on the page behind. Focus lands on
+  // the dialog itself, so its name is read before the first control.
+  useFocusTrap(dialogRef, { onEscape: onClose, initialFocus: dialogRef });
 
-  // Focus lands in the dialog on open and again when the state swaps the controls out from under it.
+  // And lands there again when the outcome swaps the form out from under it.
   useEffect(() => {
-    dialogRef.current?.focus();
+    if (outcome !== null) dialogRef.current?.focus();
   }, [outcome]);
 
   // And goes back where it came from on the way out.

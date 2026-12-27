@@ -25,15 +25,18 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { placeOf } from './linePlaces.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { runTx, readPo, poNotFound } from './poShared.js';
+import { runTx, readPo, readPoLines, poNotFound } from './poShared.js';
 import { goodsReceiptCreateAt, goodsReceiptUpsertLines, goodsReceiptPost } from '../procurement/receipt.js';
 import { bookToday } from '../time/day.js';
 
 export interface ReceiptLineInput {
   poLineId?: string;
   qty?: number;
+  /** D354 buy-places: where the goods of this line are, when not at the receipt's place. */
+  locationId?: string | null;
 }
 
 export interface ReceiptRecordInput {
@@ -46,6 +49,9 @@ export interface ReceiptRecordInput {
   /** D236 (ek-gr-dn-ref): the supplier's delivery-note number. */
   supplierDeliveryNote?: string | null;
   idempotencyKey?: string;
+  /** D299 rule 1b: override a refusing site (not kept, purchase block refuse) for this receipt once, with a reason. */
+  overrideBlock?: boolean | null;
+  overrideReason?: string | null;
 }
 
 interface PostedLine {
@@ -74,6 +80,15 @@ export function receiptRecord(ctx: WorkspaceContext, input: ReceiptRecordInput):
     }
     const requested = Array.isArray(input.lines) ? input.lines : [];
     if (requested.length === 0) return err('invalid_input', { field: 'lines' });
+    // D354 buy-places: one place for the whole call never quietly moves a line ordered for another branch.
+    const statedAt = (l: ReceiptLineInput): string | null => (typeof l.locationId === 'string' && l.locationId.length > 0 ? l.locationId : null);
+    const orderedFor = new Map(readPoLines(ctx, po.id).map((l) => [l.id, placeOf(l)]));
+    for (const l of requested) {
+      const place = orderedFor.get(l.poLineId ?? '') ?? null;
+      if (place !== null && statedAt(l) === null && place !== input.locationId) {
+        return err('line_place_differs', { poLineId: l.poLineId, orderedLocationId: place, locationId: input.locationId });
+      }
+    }
 
     // One clock read for the act (engine-book-day): the default receipt day and the GR number year come from it.
     const at = ctx.clock.now();
@@ -97,13 +112,13 @@ export function receiptRecord(ctx: WorkspaceContext, input: ReceiptRecordInput):
         op: 'add',
         ...(l.poLineId !== undefined ? { poLineId: l.poLineId } : {}),
         ...(l.qty !== undefined ? { qty: l.qty } : {}),
-        locationId: input.locationId as string,
+        locationId: statedAt(l) ?? (input.locationId as string),
       })),
       idempotencyKey: `${callKey}#lines`,
     }));
     if (!filled.ok) return filled;
 
-    const posted = ctx.store.innerWrite('receipt_record', () => goodsReceiptPost(ctx, { grId, idempotencyKey: `${callKey}#post` }));
+    const posted = ctx.store.innerWrite('receipt_record', () => goodsReceiptPost(ctx, { grId, idempotencyKey: `${callKey}#post`, overrideBlock: input.overrideBlock ?? null, overrideReason: input.overrideReason ?? null }));
     if (!posted.ok) return posted;
     const p = posted as unknown as {
       goodsReceipt: { id: string; number: string; receivedAt: string; lines: PostedLine[] };

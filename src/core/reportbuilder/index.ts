@@ -9,6 +9,8 @@ export {
   reportsSave,
   reportsUpdate,
   reportsDuplicate,
+  reportsHistory,
+  reportsRestore,
   reportsDelete,
   reportsRun,
   reportsSchedule,

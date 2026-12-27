@@ -1,0 +1,82 @@
+{
+  "itemEinkauf": {
+    "suppliers": "Suppliers",
+    "main": "main supplier",
+    "makeMain": "Make main supplier",
+    "done": "{name} is now the main supplier",
+    "empty": "No supplier has a price for this item yet.",
+    "prices": "Prices over time",
+    "orders": "Orders and receipts",
+    "day": "{n} day",
+    "days": "{n} days",
+    "col": {
+      "supplier": "Supplier",
+      "price": "Price",
+      "lead": "Lead time",
+      "sku": "Their item number",
+      "state": "State",
+      "from": "From",
+      "to": "To",
+      "minQty": "from quantity",
+      "order": "Order",
+      "ordered": "Ordered",
+      "arrived": "Arrived",
+      "qty": "Quantity",
+      "days": "Days",
+      "priceFor": "Price per {unit}",
+      "packs": "Ordered as"
+    },
+    "fact": {
+      "validTo": "Price valid until"
+    },
+    "state": {
+      "valid": "valid",
+      "expired": "price expired",
+      "later": "price not valid yet",
+      "none": "no price",
+      "from": "from {n}"
+    },
+    "open": {
+      "due": "expected {day}",
+      "noDay": "no date",
+      "rest": " {n} to come",
+      "waits": "{n} in inspection"
+    },
+    "errors": {
+      "holds": "A pack holds at least 2.",
+      "invalid_reference": "This supplier no longer exists. Reload the page.",
+      "price": "Enter an amount.",
+      "whole": "Enter a whole number.",
+      "pack": "A pack needs its name and its contents.",
+      "late": "That is before «Valid from».",
+      "unsure": "No answer. Try again: nothing is recorded twice.",
+      "setting_off": "This setting has been switched off. Reload the page.",
+      "price_breaks_off": "Prices from a quantity are switched off.",
+      "price_valid_to_off": "Prices with an end are switched off.",
+      "read_again": "No answer. The list shows what applies."
+    },
+    "agreed": "agreed",
+    "per": "per {unit}",
+    "kept": "The price is recorded. The list could not be read again afterwards.",
+    "add": "Record a price",
+    "pack": "Pack",
+    "forPack": "for {n}",
+    "record": "Record",
+    "pick": "Choose a supplier",
+    "currency": "Currency",
+    "validFrom": "Valid from",
+    "leadDays": "Lead time (days)",
+    "holds": "Contents ({unit})",
+    "missing": "Missing: {what}",
+    "until": "Valid until",
+    "least": "From quantity"
+  },
+  "help": {
+    "ItemEinkauf": {
+      "title": "Purchasing of an item",
+      "body": "Here are all suppliers that have a price for this item, or that you have ordered it from. The main supplier stands first, the others follow in the order you set.\n\nOpen a supplier to see its prices over time and every order with the day the goods came. The days run from the order to the first receipt.\n\n«Record a price» takes what a supplier asks from a day on. A price is never changed: the next one applies from its day, and a wrong amount is put right by recording the right one for the same day, quantity and end.\n\nPurchase prices are costs. People who may not see costs do not see this page.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

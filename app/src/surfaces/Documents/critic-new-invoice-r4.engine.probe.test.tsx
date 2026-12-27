@@ -21,6 +21,9 @@ import { axe } from 'jest-axe';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
+
 // The root engine, loaded by NODE's own require (Node 22 requires ESM), not by vite, whose module
 // order breaks an engine import cycle. `dist/` must be built first (`npx tsc -p tsconfig.json`).
 const DIST = `${resolve(process.cwd(), '..', 'dist')}/`;
@@ -157,7 +160,7 @@ describe('R4 engine probe: the confirm equals what the engine posts', () => {
     setNow('2024-01-04T09:00:00.000Z');
     renderAt(w.transport, w.workspaceId, `/documents/${id}`);
     await screen.findByLabelText('Bezeichnung 1');
-    await waitFor(() => expect(screen.getByLabelText('Datum')).toHaveValue('2023-12-28'));
+    await waitFor(() => expect(screen.getByLabelText('Datum')).toHaveValue('28.12.2023'));
     await waitFor(() => expect(document.querySelector('.documents-editor-totals')).toHaveTextContent("1'077.00"));
     const said = await issueThroughConfirm();
     await waitFor(() => expect(w.row(id).status).not.toBe('draft'));

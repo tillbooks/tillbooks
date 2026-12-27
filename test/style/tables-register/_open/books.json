@@ -1,0 +1,6 @@
+[
+  "surfaces/Checklists/RowBodies.tsx#PreviewBody:table:1",
+  "surfaces/Periods/AccrualEditor.tsx#AccrualEditor:table:1",
+  "surfaces/VatReturn/FormLineTable.tsx#DrillPanel:aria-table:1",
+  "surfaces/VatSettings/VatSettings.tsx#TaxCodeRegister:datatable:1"
+]

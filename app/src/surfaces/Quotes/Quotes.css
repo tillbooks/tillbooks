@@ -7,13 +7,17 @@
    status is the shared `Status` word (K-22), the inputs are `.field` (K-15), money outside the table
    is `.t-money` (K-18), and every size and gap is a token (K-37). What remains is genuinely
    Quotes-specific: the saved-view picker and the show-superseded toggle that ride the header, the
-   create and decline forms the drawer body hosts, the drawer fact grid and the honest cloud-tier
-   note. */
+   create and decline forms the drawer body hosts, the drawer fact grid. */
 
 .quotes {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
+}
+
+/* As in Belege: ink for what stands with the customer or was agreed, dim for a draft and for what is over. */
+.quotes-row--dim td {
+  color: var(--t-text-dim);
 }
 
 /* The saved-view picker and the show-superseded toggle ride the SurfaceHeader actions slot. */
@@ -88,42 +92,32 @@
   line-height: var(--t-lh-sm);
 }
 
-/* The drawer fact grid: label and value in two columns. */
+/* The drawer facts (quotes-2): the customer at the left, the day it ends at the right edge, each under its label. */
 .quotes-drawer-facts {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: var(--t-space-0-5) var(--t-space-2);
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-2);
   margin: 0 0 var(--t-space-2);
 }
 
 .quotes-drawer-facts dt {
   color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
 }
 
 .quotes-drawer-facts dd {
-  margin: 0;
+  margin: var(--t-space-0-5) 0 0;
+  overflow-wrap: anywhere;
 }
 
-/* The honest cloud-tier note: the local artifact is made, the send is a Cloud function. A soft
-   ground separates it, never a box around it (K-09). */
-.quotes-cloud-note {
-  padding: var(--t-space-2);
-  background: var(--t-bg-soft);
-  border-radius: var(--t-radius-md);
-  margin-bottom: var(--t-space-2);
-  font-size: var(--t-font-body);
-  line-height: var(--t-lh-body);
+.quotes-drawer-facts > div:first-child dd {
+  font-weight: 600;
 }
 
-.quotes-cloud-note p {
-  margin: 0;
+.quotes-drawer-facts > div:not(:first-child) {
+  flex: none;
 }
-
-.quotes-cloud-link {
-  width: 100%;
-  margin-top: var(--t-space-1);
-}
-
 
 /* US-C02.6 (S5a): the full quote form. A position wraps on a narrow drawer: the text takes the row,
    quantity, price, VAT code and the Option toggle follow it. */
@@ -156,6 +150,11 @@
   gap: var(--t-space-2);
 }
 
+/* The currency picker's own label reads like the Field labels beside it. */
+.quotes-editor-row .documents-field-head {
+  font-weight: 500;
+}
+
 .quotes-editor-totals {
   display: grid;
   grid-template-columns: auto auto;
@@ -173,17 +172,81 @@
   text-align: right;
 }
 
-/* US-C02.11: the options the customer takes, and the positions a convert takes. */
-.quotes-pick {
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-md);
-  padding: var(--t-space-2);
-  margin: 0 0 var(--t-space-2);
-  display: flex;
-  flex-direction: column;
+/* The open quote's lines and their sums, in the drawer. */
+.quotes-lines-table {
+  margin-bottom: var(--t-space-2);
 }
 
-.quotes-pick-row {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
+/* Flush with the facts above and the sums below: the panel is narrow, and an amount is never cut. */
+.quotes-lines-table .data-table thead th {
+  background: transparent;
+}
+
+.quotes-lines-table .data-table :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+
+.quotes-lines-table .data-table :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+/* The number never breaks beside the long status word (phone). */
+.quotes .drawer-title {
+  white-space: nowrap;
+}
+
+/* The three dots carry their own room, so the row's gap would count twice. */
+.quotes-more {
+  display: inline-flex;
+  margin-inline-end: calc(-1 * var(--t-space-0-5));
+}
+
+/* The short message after an act: over the scrim, and beside the open panel, so it covers no button of it. On a phone
+   the panel is the whole screen: there it stands above the button row. */
+.quotes-note {
+  z-index: calc(var(--t-z-overlay) + 1);
+}
+
+@media (min-width: 768px) {
+  .quotes-note[data-beside-panel] {
+    right: calc(480px + var(--t-space-3));
+  }
+}
+
+@media (max-width: 767px) {
+  .quotes-note[data-beside-panel] {
+    bottom: 96px;
+  }
+}
+
+.quotes-pick-title {
+  margin: 0 0 var(--t-space-1);
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  font-weight: 600;
+}
+
+/* The figures end on the amount column's edge. */
+.quotes-sums {
+  margin: var(--t-space-1) 0 0;
+}
+
+.quotes-sums > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  padding: var(--t-space-0-5) 0;
+}
+
+.quotes-sums dt {
+  color: var(--t-text-dim);
+}
+
+.quotes-sums dd {
+  margin: 0;
+}
+
+.quotes-sums > [data-sum='total'] > * {
+  color: var(--t-text);
+  font-weight: 600;
 }

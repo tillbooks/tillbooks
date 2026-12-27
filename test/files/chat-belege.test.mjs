@@ -677,7 +677,7 @@ test('critic F3: a backup of books that minted a drop link restores beside the o
   try {
     const clock = fixedClock('2026-06-15T10:00:00.000Z');
     const store = new SqliteStore({ location: join(dir, 'book.sqlite'), clock });
-    const deps = { store, clock, ids: sequenceIdGen(), actor: 'studio', backupDir: join(dir, 'backups') };
+    const deps = { store, clock, ids: sequenceIdGen(), actor: 'studio', backupDir: join(dir, 'backups'), embedder: /** @type {true} */ (true) };
     const { workspaceId, accId } = mintWorkspace(deps);
     const entry = getAction('post_entry').run(deps, postInput(workspaceId, accId, 'e1'));
     const link = getAction('files_drop_link').run(deps, { workspaceId, target: { kind: 'journal_entry', id: entry.entryId }, idempotencyKey: 'dl' });
@@ -1031,7 +1031,7 @@ test('critic R2-A: a pending Vorschlag survives backup and restore beside the or
   try {
     const clock = fixedClock('2026-06-15T10:00:00.000Z');
     const store = new SqliteStore({ location: join(dir, 'book.sqlite'), clock });
-    const deps = { store, clock, ids: sequenceIdGen(), actor: 'studio', backupDir: join(dir, 'backups'), localFiles: { home: h.home } };
+    const deps = { store, clock, ids: sequenceIdGen(), actor: 'studio', backupDir: join(dir, 'backups'), embedder: /** @type {true} */ (true), localFiles: { home: h.home } };
     const { workspaceId, accId } = mintWorkspace(deps);
     const drafted = agentMcp(deps, 'post_entry', postInput(workspaceId, accId, 'd1', { attach: [{ sourcePath: '~/.claude/uploads/s1/r.jpg' }] }));
     const bkp = human(deps, 'create_backup', { workspaceId, idempotencyKey: 'bk' });

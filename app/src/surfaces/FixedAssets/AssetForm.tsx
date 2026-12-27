@@ -19,16 +19,17 @@
  */
 import { useEffect, useState, type ReactNode } from 'react';
 
+import type { KeptForm } from '../../lib/useKeptForm';
+
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useI18n, useT } from '../../i18n';
 import { usePref } from '../../lib/prefs';
+import { DateField } from '../../components/DateField';
 import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
 import { PageViewMenu } from '../../components/PageViewMenu';
-
-export const DEPRECIATION_METHODS = ['straight_line', 'declining_balance', 'units_of_production', 'none'] as const;
-export type Method = (typeof DEPRECIATION_METHODS)[number];
+import { takesRate, takesUnits, useMethodChoices, withStored } from './storedValue';
 
 /** The standard groups of the `asset` form (`src/core/customization/forms/defs.ts`), until it loads. */
 export const ASSET_FORM_GROUPS = ['basics', 'purchase', 'fx', 'tracking', 'insurance', 'vat', 'leasing', 'anhang'] as const;
@@ -52,9 +53,10 @@ export interface AssetFormDraft {
   acquisitionDate: string;
   costMajor: string;
   depreciationStartDate: string;
-  depreciationMethod: Method;
+  depreciationMethod: string;
   usefulLifeMonths: string;
   decliningRatePct: string;
+  totalUnits: string;
   residualMajor: string;
   costCenterId: string;
   locationId: string;
@@ -79,6 +81,7 @@ export interface AssetFormDraft {
   leaseEndDate: string;
   pledged: boolean;
   retentionOfTitle: boolean;
+  unitName: string;
 }
 
 export const EMPTY_FORM: AssetFormDraft = {
@@ -90,6 +93,7 @@ export const EMPTY_FORM: AssetFormDraft = {
   depreciationMethod: 'straight_line',
   usefulLifeMonths: '',
   decliningRatePct: '',
+  totalUnits: '',
   residualMajor: '',
   costCenterId: '',
   locationId: '',
@@ -114,6 +118,18 @@ export const EMPTY_FORM: AssetFormDraft = {
   leaseEndDate: '',
   pledged: false,
   retentionOfTitle: false,
+  unitName: '',
+};
+
+/** The fields of the groups a workspace or a person can hide: a new asset shows such a group while it holds something. */
+const GROUP_FIELDS: Record<string, readonly (keyof AssetFormDraft)[]> = {
+  purchase: ['supplierContactId', 'purchaseDocumentId'],
+  fx: ['purchaseCurrency', 'purchaseAmountMajor', 'purchaseFxRate'],
+  tracking: ['serialNumber', 'barcode', 'manufacturer', 'model', 'warrantyUntil'],
+  insurance: ['insuranceMajor'],
+  vat: ['inputTaxMajor', 'vatPropertyKind'],
+  leasing: ['ownership'],
+  anhang: ['pledged', 'retentionOfTitle'],
 };
 
 /** The asset fields the form reads, as the asset reads answer them (each null when the engine has none). */
@@ -126,6 +142,7 @@ export interface AssetMasterFields {
   usefulLifeMonths: number | null;
   depreciationMethod: string;
   decliningRateBp: number | null;
+  totalEstimatedUnits: number | null;
   depreciationStartDate: string | null;
   costCenterId: string | null;
   locationId: string | null;
@@ -151,6 +168,8 @@ export interface AssetMasterFields {
   leaseEndDate: string | null;
   pledged: boolean | null;
   retentionOfTitle: boolean | null;
+  /** What a units-of-production asset is counted in (m², km); null when nobody named it. */
+  unitName: string | null;
 }
 
 const major = (minor: number | null): string => (minor === null ? '' : (minor / 100).toFixed(2));
@@ -166,9 +185,10 @@ export function formFromAsset(a: AssetMasterFields): AssetFormDraft {
     acquisitionDate: a.acquisitionDate,
     costMajor: major(a.acquisitionCostRappen),
     depreciationStartDate: a.depreciationStartDate ?? '',
-    depreciationMethod: (DEPRECIATION_METHODS as readonly string[]).includes(a.depreciationMethod) ? (a.depreciationMethod as Method) : 'straight_line',
+    depreciationMethod: a.depreciationMethod,
     usefulLifeMonths: a.usefulLifeMonths === null ? '' : String(a.usefulLifeMonths),
     decliningRatePct: pct(a.decliningRateBp),
+    totalUnits: typeof a.totalEstimatedUnits === 'number' ? String(a.totalEstimatedUnits) : '',
     residualMajor: a.residualValueRappen === 0 ? '' : major(a.residualValueRappen),
     costCenterId: a.costCenterId ?? '',
     locationId: a.locationId ?? '',
@@ -193,12 +213,18 @@ export function formFromAsset(a: AssetMasterFields): AssetFormDraft {
     leaseEndDate: a.leaseEndDate ?? '',
     pledged: a.pledged === true,
     retentionOfTitle: a.retentionOfTitle === true,
+    unitName: a.unitName ?? '',
   };
 }
 
 /** True when the draft can be saved: a declining asset names its rate (an-meth-declining-rate). */
 export function decliningRateMissing(d: AssetFormDraft): boolean {
   return d.depreciationMethod === 'declining_balance' && (d.decliningRatePct.trim() === '' || !(Number(d.decliningRatePct) > 0));
+}
+
+/** True when an asset depreciated by output names no whole total: no run could ever charge it. */
+export function totalUnitsMissing(d: AssetFormDraft): boolean {
+  return takesUnits(d.depreciationMethod) && !(Number.isSafeInteger(Number(d.totalUnits)) && Number(d.totalUnits) > 0);
 }
 
 /** The financial baseline the engine freezes once the asset left draft. */
@@ -208,6 +234,7 @@ const FINANCIAL_KEYS = new Set([
   'depreciationMethod',
   'usefulLifeMonths',
   'decliningRateBp',
+  'totalEstimatedUnits',
   'residualValueRappen',
   'depreciationStartDate',
 ]);
@@ -222,7 +249,8 @@ export function engineFields(d: AssetFormDraft): Record<string, unknown> {
     depreciationStartDate: text(d.depreciationStartDate),
     depreciationMethod: d.depreciationMethod,
     usefulLifeMonths: d.depreciationMethod === 'none' || life === '' ? null : Number(life),
-    decliningRateBp: d.depreciationMethod === 'declining_balance' ? toBp(d.decliningRatePct) : null,
+    decliningRateBp: takesRate(d.depreciationMethod) ? toBp(d.decliningRatePct) : null,
+    totalEstimatedUnits: takesUnits(d.depreciationMethod) && d.totalUnits.trim() !== '' ? Number(d.totalUnits) : null,
     residualValueRappen: toMinor(d.residualMajor) ?? 0,
     costCenterId: text(d.costCenterId),
     notes: text(d.notes),
@@ -246,6 +274,7 @@ export function engineFields(d: AssetFormDraft): Record<string, unknown> {
     leaseEndDate: d.ownership === 'leased' ? text(d.leaseEndDate) : null,
     pledged: d.pledged,
     retentionOfTitle: d.retentionOfTitle,
+    unitName: text(d.unitName),
   };
 }
 
@@ -254,8 +283,11 @@ export function createInputOf(d: AssetFormDraft): Record<string, unknown> {
   const out: Record<string, unknown> = { categoryId: d.categoryId };
   for (const [k, v] of Object.entries(engineFields(d))) {
     if (v === null || v === false) continue;
-    if (k === 'residualValueRappen' && v === 0) continue;
+    // An empty residual is the category's; a typed 0 is the person's own.
+    if (k === 'residualValueRappen' && d.residualMajor.trim() === '') continue;
     if (k === 'ownership' && v === 'owned') continue;
+    // The unit's field stands only with this method: typed for it and left behind, it stays here.
+    if (k === 'unitName' && d.depreciationMethod !== 'units_of_production') continue;
     out[k] = v;
   }
   if (text(d.locationId) !== null) out.locationId = d.locationId;
@@ -277,7 +309,6 @@ export function patchOf(d: AssetFormDraft, before: AssetFormDraft, locked: boole
     if (JSON.stringify(v) === JSON.stringify(was[k])) continue;
     patch[k] = v === null && typeof was[k] === 'string' ? '' : v;
   }
-  if (patch.name === undefined) patch.name = now.name;
   return patch;
 }
 
@@ -305,8 +336,13 @@ export function useAssetFormLayout(workspaceId: string | null): {
       live = false;
     };
   }, [client, workspaceId]);
-  const all = (personHidden as Record<string, string[]> | undefined) ?? {};
-  const mine = all.asset ?? [];
+  const mine = personHidden?.asset ?? [];
+  // On what is stored by then: the map holds the groups of every form.
+  const hide = (key: string, hidden: boolean): void =>
+    void setPersonHidden((all) => {
+      const others = (all?.asset ?? []).filter((k) => k !== key);
+      return { ...all, asset: hidden ? [...others, key] : others };
+    });
   const order = form?.groups.map((g) => g.key) ?? ASSET_FORM_GROUPS;
   const isHidden = (key: string): boolean => {
     const g = form?.groups.find((x) => x.key === key);
@@ -329,10 +365,7 @@ export function useAssetFormLayout(workspaceId: string | null): {
                 <input
                   type="checkbox"
                   checked={!mine.includes(g.key)}
-                  onChange={(event) => {
-                    const next = event.target.checked ? mine.filter((k) => k !== g.key) : [...mine, g.key];
-                    void setPersonHidden({ ...all, asset: next });
-                  }}
+                  onChange={(event) => hide(g.key, !event.target.checked)}
                 />
                 <span>{labelOf(g.label)}</span>
               </label>
@@ -351,8 +384,13 @@ export interface PickOption {
 
 export interface AssetFormGroupsProps {
   draft: AssetFormDraft;
+  /** The asset as it was read: its values stay choosable whatever the lists offer. */
+  before: AssetFormDraft;
+  workspaceId: string | null;
   onChange: (next: AssetFormDraft) => void;
   mode: 'create' | 'edit';
+  /** The kept entry of a new asset: a field it holds something in stands, also while it is emptied. */
+  kept?: KeptForm;
   /** The financial baseline is frozen (the asset left draft). */
   locked: boolean;
   order: readonly string[];
@@ -364,6 +402,8 @@ export interface AssetFormGroupsProps {
   people: PickOption[];
   suppliers: PickOption[];
   bills: PickOption[];
+  /** The name of a stored record the lists no longer offer (archived, a supplier who is none any more). */
+  nameOf?: (id: string) => { label: string; archived: boolean } | undefined;
   /** D241 an-ch-private-use: the private share is drawn only while `assets.private_use` is on. */
   privateUse?: boolean;
   /** The share a newly ticked private use suggests, as a percent a month (`assets.private_share_bp` / 100). */
@@ -380,12 +420,20 @@ export function privateShareDefaultPct(body: unknown): string {
 export function AssetFormGroups(props: AssetFormGroupsProps) {
   const t = useT();
   const { draft: d, onChange, mode, locked } = props;
-  const set = (patch: Partial<AssetFormDraft>) => onChange({ ...d, ...patch });
-  const input = (key: keyof AssetFormDraft, id: string, type: 'text' | 'date' | 'money' | 'number' = 'text', disabled = false) => (
+  // The share emptied to be typed again keeps its field; only the tick takes it away.
+  const [privateEmptied, setPrivateEmptied] = useState(false);
+  const set = (patch: Partial<AssetFormDraft>) => {
+    if (patch.privateSharePct !== undefined) setPrivateEmptied(true);
+    onChange({ ...d, ...patch });
+  };
+  const input = (key: keyof AssetFormDraft, id: string, type: 'text' | 'date' | 'money' | 'number' = 'text', disabled = false) =>
+    type === 'date' ? (
+      <DateField draft id={id} value={(d[key] as string) || null} disabled={disabled} onChange={(iso) => set({ [key]: iso ?? '' } as Partial<AssetFormDraft>)} />
+    ) : (
     <input
       className="field"
       id={id}
-      type={type === 'money' || type === 'number' ? 'number' : type}
+      type={type === 'text' ? 'text' : 'number'}
       {...(type === 'money' ? { min: 0, step: '0.01' } : {})}
       {...(type === 'number' ? { min: 0, step: 'any' } : {})}
       value={d[key] as string}
@@ -393,42 +441,57 @@ export function AssetFormGroups(props: AssetFormGroupsProps) {
       onChange={(e) => set({ [key]: e.target.value } as Partial<AssetFormDraft>)}
     />
   );
-  const pick = (key: keyof AssetFormDraft, id: string, label: string, options: PickOption[], none: string, disabled = false) => (
-    <Field label={label} id={id}>
-      <Select
-        id={id}
-        value={d[key] as string}
-        disabled={disabled}
-        onChange={(value) => set({ [key]: value } as Partial<AssetFormDraft>)}
-        options={[{ value: '', label: none }, ...options]}
-        ariaLabel={label}
-      />
-    </Field>
-  );
+  const pick = (key: keyof AssetFormDraft, id: string, label: string, options: PickOption[], none: string) => {
+    const known = props.nameOf?.(d[key] as string);
+    return (
+      <Field label={label} id={id} {...(known?.archived === true ? { info: t('assets.status.archived') } : {})}>
+        <Select
+          id={id}
+          value={d[key] as string}
+          onChange={(value) => set({ [key]: value } as Partial<AssetFormDraft>)}
+          options={withStored(
+            [{ value: '', label: none }, ...options],
+            [props.before[key] as string, d[key] as string],
+            (v) => props.nameOf?.(v)?.label ?? t('assets.form.stored.unlisted'),
+          )}
+          ariaLabel={label}
+        />
+      </Field>
+    );
+  };
+  const methods = useMethodChoices(props.workspaceId);
+  const methodOff = methods.reason(d.depreciationMethod);
   const rateMissing = decliningRateMissing(d);
+  const unitsMissing = totalUnitsMissing(d);
   // an-ch-private-use: ticking the private use suggests the workspace's share, editable; unticking clears it.
   const privateOn = d.privateSharePct.trim() !== '';
+  const holds = (field: string, now: boolean): boolean => mode === 'create' && (props.kept?.stands(field, now) ?? now);
   const privateField =
-    props.privateUse === true ? (
+    props.privateUse === true || holds('private', privateOn) ? (
       <>
         <label className="fa-check">
           <input
             type="checkbox"
             checked={privateOn}
-            onChange={(e) => set({ privateSharePct: e.target.checked ? props.privateShareDefaultPct ?? '0.9' : '' })}
+            onChange={(e) => {
+              set({ privateSharePct: e.target.checked ? props.privateShareDefaultPct ?? '0.9' : '' });
+              setPrivateEmptied(false);
+            }}
           />
           <span>{t('assets.form.field.privateUse')}</span>
         </label>
-        {privateOn && (
+        {(privateOn || privateEmptied) && (
           <Field label={t('assets.form.field.privateShare')} id="fa-private" size="code" info={t('assets.form.field.privateShareInfo')}>
             {input('privateSharePct', 'fa-private', 'number')}
           </Field>
         )}
       </>
     ) : null;
+  const stands = (key: string): boolean =>
+    (props.order.includes(key) && !props.isHidden(key)) || holds(key, (GROUP_FIELDS[key] ?? []).some((f) => d[f] !== EMPTY_FORM[f]));
   // The private share belongs to the MWST group; while that group is hidden it follows the basics instead, so
   // switching the private use on never needs a second switch to see its field.
-  const privateInBasics = privateField !== null && (!props.order.includes('vat') || props.isHidden('vat'));
+  const privateInBasics = privateField !== null && !stands('vat');
 
   const GROUPS: Record<string, ReactNode> = {
     basics: (
@@ -456,13 +519,13 @@ export function AssetFormGroups(props: AssetFormGroupsProps) {
         <Field label={t('assets.form.field.depreciationStart')} id="fa-depr-start" size="date">
           {input('depreciationStartDate', 'fa-depr-start', 'date', locked)}
         </Field>
-        <Field label={t('assets.register.field.method')} id="fa-method">
+        <Field label={t('assets.register.field.method')} id="fa-method" {...(methodOff === undefined ? {} : { info: methodOff })}>
           <Select
             id="fa-method"
             value={d.depreciationMethod}
             disabled={locked}
-            onChange={(value) => set({ depreciationMethod: value as Method })}
-            options={DEPRECIATION_METHODS.map((m) => ({ value: m, label: t(`assets.method.${m}`) }))}
+            onChange={(value) => set({ depreciationMethod: value })}
+            options={methods.options([...(mode === 'edit' ? [props.before.depreciationMethod] : []), d.depreciationMethod])}
             ariaLabel={t('assets.register.field.method')}
           />
         </Field>
@@ -479,7 +542,7 @@ export function AssetFormGroups(props: AssetFormGroupsProps) {
             />
           </Field>
         )}
-        {d.depreciationMethod === 'declining_balance' && (
+        {takesRate(d.depreciationMethod) && (
           <Field
             label={t('assets.form.field.decliningRate')}
             id="fa-rate"
@@ -487,6 +550,21 @@ export function AssetFormGroups(props: AssetFormGroupsProps) {
             error={rateMissing && !locked ? t('assets.form.error.rateMissing') : undefined}
           >
             {input('decliningRatePct', 'fa-rate', 'number', locked)}
+          </Field>
+        )}
+        {takesUnits(d.depreciationMethod) && (
+          <Field
+            label={t('assets.form.field.totalUnits')}
+            id="fa-total-units"
+            size="amount"
+            error={unitsMissing && !locked ? t('assets.form.error.totalUnitsMissing') : undefined}
+          >
+            {input('totalUnits', 'fa-total-units', 'number', locked)}
+          </Field>
+        )}
+        {d.depreciationMethod === 'units_of_production' && (
+          <Field label={t('assets.form.field.unitName')} id="fa-unit" size="code" info={t('assets.form.field.unitNameInfo')}>
+            {input('unitName', 'fa-unit')}
           </Field>
         )}
         <Field label={t('assets.form.field.residual')} id="fa-residual" size="amount">
@@ -602,7 +680,7 @@ export function AssetFormGroups(props: AssetFormGroupsProps) {
     ),
   };
 
-  const shown = props.order.filter((k) => GROUPS[k] !== undefined && !props.isHidden(k));
+  const shown = [...new Set([...props.order, ...ASSET_FORM_GROUPS])].filter((k) => GROUPS[k] !== undefined && stands(k));
   return (
     <>
       {shown.map((key) => (

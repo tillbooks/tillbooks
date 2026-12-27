@@ -65,10 +65,11 @@ interface Call {
 
 function LocationProbe() {
   const location = useLocation();
+  const from = (location.state as { from?: { path: string; label: string } } | null)?.from;
   return (
     <>
       <div data-testid="location">{location.pathname + location.search}</div>
-      <div data-testid="from">{(location.state as { from?: string } | null)?.from ?? ''}</div>
+      <div data-testid="from">{from === undefined ? '' : `${from.path} ${from.label}`}</div>
     </>
   );
 }
@@ -136,6 +137,16 @@ describe('D201 pick B: the suggestions card', () => {
     expect(calls.filter((x) => x.action === 'list_drafted_actions').length).toBeGreaterThan(1);
   });
 
+  it('Freigeben of a card whose payment file stays where it is says why (US-A18.13)', async () => {
+    const c = canned();
+    c.approve_drafted_action = ok({ status: 'executed', fileRefused: { ok: false, error: 'batch_discarded' } });
+    renderSurface(c);
+    const region = await card();
+    await within(region).findByText('Beispiel Lieferant 1');
+    await userEvent.click(within(document.querySelector('[data-action-id="va_1"]') as HTMLElement).getByRole('button', { name: 'Freigeben' }));
+    expect(await screen.findByText(/^Abgeschlossen\. Der Zahlungslauf ist verworfen/)).toBeInTheDocument();
+  });
+
   it('Ablehnen is one click that asks nothing: no reason field, no reason sent', async () => {
     const c = canned();
     c.reject_drafted_action = ok({ status: 'rejected' });
@@ -198,9 +209,10 @@ describe('D201 pick B: the suggestions card', () => {
     expect(await within(region).findByText('Beispiel Lieferant 1')).toBeInTheDocument();
   });
 
-  it('without the right to read them, the card shows the padlock, never an empty list', async () => {
+  it('without the right to read them and `overview.denied_card = lock`, the card shows the padlock, never an empty list', async () => {
     const c = canned();
     c.list_drafted_actions = refused('permission_denied');
+    c.settings_get = ok({ setting: { key: 'overview.denied_card', value: 'lock' } });
     renderSurface(c);
     const region = await card();
     expect(await within(region).findByText('Dir fehlt das Recht, die Vorschläge zu lesen.')).toBeInTheDocument();
@@ -231,13 +243,18 @@ describe('D201 pick A: arranged in place, no mode', () => {
     expect(items()).toContain('revenue');
   });
 
-  it('the suggestions card resizes between the whole row and two columns', async () => {
+  it('the suggestions card is pulled from the whole row to three quarters of it', async () => {
     renderSurface(canned([]));
     const region = await card();
     await within(region).findByText('Nichts offen');
-    await userEvent.click(screen.getByRole('button', { name: 'Grösse ändern', description: 'Vorschläge: doppelt breit' }));
+    // The test DOM has no widths: the row it stands on is said here.
+    const slot = document.querySelector('[data-slot="suggestions"]') as HTMLElement;
+    Object.defineProperty(slot, 'clientWidth', { configurable: true, value: 1200 });
+    Object.defineProperty(slot.parentElement, 'clientWidth', { configurable: true, value: 1200 });
+    act(() => screen.getByRole('button', { name: 'Grösse ändern', description: 'Vorschläge' }).focus());
+    await userEvent.keyboard('{ArrowLeft}');
     expect(document.querySelector('[data-slot="suggestions"]')).toHaveClass('uebersicht-item--double');
-    expect((store.value('overview.tiles') as { id: string; w?: string }[]).find((s) => s.id === 'suggestions')).toMatchObject({ w: 'double' });
+    expect((store.value('overview.tiles') as { id: string; w?: string }[]).find((s) => s.id === 'suggestions')).toMatchObject({ c: 9 });
   });
 
   it('Alt+Arrow moves an item without a drag (WCAG 2.5.7)', async () => {
@@ -250,11 +267,14 @@ describe('D201 pick A: arranged in place, no mode', () => {
     expect(after.indexOf('ar_aging')).toBe(before.indexOf('ar_aging') - 1);
   });
 
-  it('a drill carries the way back: the page it opens gets { from: /overview }', async () => {
-    renderSurface(canned([]));
+  it('a drill carries the way back: the page it opens leads back to the same period', async () => {
+    renderSurface(canned([]), { 'overview.figure_open': 'page' });
+    await screen.findAllByRole('button', { name: /^Debitoren offen/ });
+    await userEvent.click(within(screen.getAllByRole('radiogroup', { name: 'Zeitraum' })[0]!).getByRole('radio', { name: 'Quartal' }));
+    expect(screen.getByTestId('location')).toHaveTextContent('/overview?range=quarter');
     await userEvent.click((await screen.findAllByRole('button', { name: /^Debitoren offen/ }))[0]!);
     expect(screen.getByTestId('location')).toHaveTextContent('/open-items?bucket=overdue');
-    expect(screen.getByTestId('from')).toHaveTextContent('/overview');
+    expect(screen.getByTestId('from')).toHaveTextContent('/overview?range=quarter Übersicht');
   });
 
   it('the old key-figure address opens the page with the card sheet; closing it lands on /overview', async () => {

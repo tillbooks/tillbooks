@@ -8,6 +8,8 @@
   "bills": {
     "title": "Vendor bills",
     "headerTotal": "Open {total}",
+    "headerTotalOn": "Open on {date} {total}",
+    "leaveDay": "Show today",
     "list": {
       "caption": "List of vendor bills"
     },
@@ -18,6 +20,8 @@
     "due": {
       "info": "Where the due date comes from",
       "fromTerms": "From the vendor's payment terms: {days} days from the bill date.",
+      "fromTermsRule": "From the vendor's payment terms: {terms}.",
+      "fromDefaultRule": "The vendor has no payment terms of its own, so the standard terms from the company profile apply: {terms}.",
       "noTerms": "Neither the vendor nor the company profile sets payment terms, so the bill is due on its bill date.",
       "blankFromTerms": "Left empty: due on {date} from the payment terms.",
       "blankBillDate": "Left empty: due on {date}, the bill date.",
@@ -30,11 +34,16 @@
     "net": "Net",
     "gross": "Gross",
     "amount": "Amount",
+    "vatPaper": "VAT as printed",
+    "vatPaperMax": "At most {max} centimes off",
     "vat": "MWST",
+    "linesNet": "Lines net",
+    "linesGross": "Lines gross",
     "amountIs": "The amount is",
     "vatCode": "Input VAT",
     "noVat": "No MWST",
     "expenseAccount": "Expense or asset account",
+    "onLines": "The amount, account and input tax stand on the lines of this bill.",
     "chooseVendor": "Choose a vendor",
     "chooseAccount": "Choose an account",
     "costCenter": "Cost centre",
@@ -48,6 +57,16 @@
     "fxRate": "Rate ({base} for 1 {currency})",
     "fxRateInfo": "Where the rate comes from",
     "fxRateFromFile": "The rate on file from {date}. Overwrite it when the bill names another.",
+    "typo": {
+      "in_future": "In the future",
+      "long_ago": "A long time ago",
+      "before_bill_date": "Before the invoice date",
+      "far_from_bill_date": "Far from the invoice date",
+      "far_from_table_rate": "The rate on file is {compared}",
+      "receivedDate": "Date received",
+      "rate": "Rate",
+      "rateLine": "Rate {value}, on file {compared}"
+    },
     "voidConfirm": {
       "voidQuestion": "Void this bill? TILL books the reversing entry; the bill stays in the journal.",
       "discardQuestion": "Discard this draft? Nothing is booked.",
@@ -76,13 +95,16 @@
     "column": {
       "reference": "Number",
       "billDate": "Date",
-      "gross": "Gross",
+      "gross": "Total incl. VAT",
       "open": "Open",
       "status": "Status",
       "number": "No.",
       "account": "Account",
       "signs": "Signs",
-      "vendorReference": "Reference"
+      "vendorReference": "Reference",
+      "openOn": "Open on {date}",
+      "openToday": "Open today",
+      "days": "Days"
     },
     "status": {
       "draft": "Draft",
@@ -146,7 +168,9 @@
       "name": "View name",
       "saveAction": "Save",
       "cancel": "Cancel",
-      "delete": "Delete view"
+      "delete": "Delete view",
+      "refused": "A filter of the view “{name}” is not valid.",
+      "leave": "Leave the view"
     },
     "reconciliation": {
       "short": "Differs from account 2000: {difference}",
@@ -185,7 +209,10 @@
       "invalidCurrency": "TILL does not know this currency. Pick CHF, EUR or USD.",
       "invalidAmount": "Enter an amount above 0.",
       "invalidAmountIs": "Choose whether the amount is gross or net.",
+      "vatChangeTooLarge": "The VAT is more than {max} centimes off the computed one. Check the amount and the code.",
+      "vatChangeNotPossible": "The VAT cannot be changed with this code.",
       "invalidTaxCode": "This VAT code is not valid. Pick one from the list.",
+      "taxCodeNotValidYet": "This VAT code is not valid yet on the day of the supply. Pick the code that was valid then.",
       "archivedTaxCode": "This VAT code is archived. Pick another.",
       "vatBuildFailed": "TILL could not compute the VAT for this code. Check the VAT code.",
       "postingCheckFailed": "The posting did not balance in the check, so TILL booked nothing.",
@@ -217,6 +244,7 @@
       "unmapped": "TILL refused ({code}).",
       "needsApproval": "This bill is above the approval amount: a second person approves and posts it. Save it as a draft.",
       "approvalByDrafter": "You recorded this bill: another person approves it.",
+      "approvalVersionMismatch": "The bill changed since you opened it. Open it again and check it before you go on.",
       "personOnly": "A person approves a bill, not an agent.",
       "changesPayable": "This code would change what the supplier is owed (reverse charge or import). Void the bill and record it again.",
       "nothingToMove": "Nothing is left on the current account to move.",
@@ -243,11 +271,14 @@
       "reason": "Reason for the hold",
       "action": "Hold",
       "held": "Payment on hold: {reason}",
-      "release": "Release"
+      "release": "Release",
+      "heldPlain": "Payment on hold"
     },
     "history": {
       "title": "History",
+      "dueChanged": "due {to} instead of {from}",
       "kind": {
+        "set_parts": "due in parts",
         "create": "captured",
         "post": "posted",
         "reverse": "voided",
@@ -256,8 +287,10 @@
         "update_reference": "reference corrected",
         "hold": "held",
         "release": "released",
+        "replace": "replaces a voided bill",
         "reclassify": "reclassified",
         "correct_vat": "VAT corrected",
+        "reclass_vat_box_once": "Input tax box chosen for this move",
         "attach_receipt": "receipt attached",
         "in_run": "in a payment run",
         "paid": "paid",
@@ -297,7 +330,7 @@
       "newVat": "New VAT code",
       "question": {
         "reference": "Correct the invoice number and the payment reference. Nothing is posted.",
-        "reclass": "Move to another account or cost centre. TILL posts a reclassification today; payables and input VAT stay the same.",
+        "reclass": "Move to another account or cost centre. TILL posts a reclassification today; payables and the amount of input VAT stay the same.",
         "vat": "Correct the VAT code. TILL posts a correction today on the same gross amount.",
         "retention": "Release the retention as an open item?"
       },
@@ -314,6 +347,13 @@
         "retention": "Retention released."
       },
       "vatDone": "VAT corrected, input VAT {delta}.",
+      "vatLine": "Input VAT",
+      "vatLines": {
+        "400": "Box 400, material and services",
+        "405": "Box 405, investments, other expenses"
+      },
+      "vatLineMoved": "Reclassified. Input VAT {amount} now in box {line}.",
+      "vatLineStays": "Reclassified. Input VAT {amount} stays in box {line}.",
       "retention": "Release retention {amount}",
       "retentionDue": "Due on"
     },
@@ -330,6 +370,19 @@
       "more": "More on this credit note",
       "forBillLoading": "Reading the bill",
       "forBill": "Corrects {ref} from {vendor} for {gross}. The supplier, account and VAT come from the bill.",
+      "forBillAccount": "Corrects {ref} from {vendor} for {gross}. The supplier and VAT come from the bill.",
+      "forBillLines": "Corrects {ref} from {vendor} for {gross}.",
+      "back": "Credited",
+      "backOf": "Credited: {name}",
+      "whole": "Whole bill",
+      "row": "Line {number}",
+      "rowAmount": "Amount of line {number}",
+      "rowAccount": "Account of line {number}",
+      "rowVat": "Input VAT of line {number}",
+      "rowRemove": "Remove line {number}",
+      "rowAdd": "Add a line",
+      "lines": "Lines of the credit note",
+      "arrived": "Received in {currency}",
       "status": {
         "draft": "Draft",
         "open": "Open",
@@ -400,7 +453,8 @@
         "unknownSupplier": "Supplier unknown or not unique",
         "duplicate": "Already recorded: same supplier, same invoice number",
         "account": "No active account {number}"
-      }
+      },
+      "exportDay": "Vendor bills on {date} as a CSV file"
     },
     "reports": {
       "label": "Report",
@@ -418,8 +472,20 @@
       "kind": "Kind",
       "kinds": {
         "bill": "Bill",
-        "credit": "Credit note"
+        "credit": "Credit note",
+        "on_account": "On account"
       },
+      "toLedger": "From the bills to account 2000",
+      "way": {
+        "openCredit": "Open credit notes",
+        "notOnDay": "Dated or reversed later",
+        "onAccount": "Paid on account",
+        "settlementDifference": "Exchange difference",
+        "revaluation": "Currency valuation",
+        "ledger": "Account 2000",
+        "bills": "Open bills"
+      },
+      "prepaid": "Prepayment of {date}",
       "balance": "Balance",
       "balanceIn": "Balance {currency} on {date}",
       "base": "Base",
@@ -436,20 +502,25 @@
       "needs2000": "Account 2000 payables is missing from the chart of accounts.",
       "reservedAccount": "TILL posts to this account itself: choose an expense or asset account.",
       "needsAccount": "Choose the account the credit note reduces.",
-      "foreignCredit": "TILL cannot post a credit note in a foreign currency yet.",
+      "needsRate": "No rate for this day: enter the rate.",
       "unsupportedCode": "TILL cannot post a credit note on reverse charge or import VAT yet.",
       "notADraft": "This is no longer a draft.",
       "alreadyVoid": "Already voided.",
       "alreadyRefunded": "The supplier has already refunded this credit note: void the refund first.",
       "alreadySettled": "Already set off or refunded: reverse that entry first.",
+      "billOnHold": "This bill is on hold: release the hold first.",
+      "vendorOnHold": "The supplier is on hold: lift the hold on the supplier first.",
       "inPaymentRun": "This bill is in a payment run: take it out of the run first.",
       "periodLocked": "The period is closed: choose a date in an open period.",
       "duplicateBill": "Row {line} is already recorded (same supplier, same invoice number). Remove it, or skip such rows in the settings.",
       "notFound": "Not found.",
       "alreadyImported": "This status report has already been read in.",
       "creditAboveBill": "The credit note is higher than the bill it corrects.",
+      "creditAboveCode": "More than the bill still carries with {code}.",
       "billNotPosted": "This bill is not posted.",
       "needsOrder": "A prepayment names its purchase order here (setting: prepayment needs an order).",
+      "creditInPaymentRun": "A bill this credit is set off against is in a payment run: take it out or discard the run first.",
+      "dateTaken": "An earlier set-off still counted before: choose {earliest} or later.",
       "dateBefore": "The date is before the credit note.",
       "toBeforeFrom": "The to date is before the from date.",
       "asOfFuture": "The as-of date is in the future.",
@@ -459,7 +530,10 @@
       "otherSupplier": "This bill is from another supplier.",
       "otherCurrency": "This bill is in another currency.",
       "sameBillTwice": "The same bill appears twice.",
-      "amount": "Enter a positive amount."
+      "amount": "Enter a positive amount.",
+      "billOfOrder": "This bill belongs to a purchase order. Void it and draft it from the order again.",
+      "severalCodes": "The VAT code of these lines cannot be changed any more. Void the bill and record it again.",
+      "oldCodeInUse": "Skonto or a credit note is already on the old VAT code. Take that back first."
     },
     "retention": "Retention",
     "more": {
@@ -476,7 +550,7 @@
       "debit": "Debit",
       "credit": "Credit",
       "inputVat": "Input VAT {code}",
-      "payables": "Payables",
+      "payables": "2000 Payables",
       "retention": "Retention",
       "total": "Total",
       "amount": "Amount",
@@ -487,26 +561,340 @@
       "held": "On hold: {reason}",
       "rejected": "Sent back: {reason}",
       "voided": "Voided: {reason}",
+      "correct": "Correct",
+      "correctDo": "Void and open again",
+      "replacedBy": "Replaced by",
+      "replaces": "Replaces",
+      "open": "Open",
+      "changeDue": "Change due date",
+      "newDue": "New due date",
+      "dueReason": "Reason",
       "holdReason": "Reason for the hold",
+      "waive": "Release for payment",
+      "waiveReason": "Reason to pay without the papers",
+      "accountAbroad": "Account abroad ({country}), without a BIC: a fee is possible",
+      "papersHold": "Payment held, missing: {papers}",
+      "papersOwed": "Missing from the supplier: {papers}",
+      "paperExpired": "{name} (ran out on {date})",
       "hold": "Hold",
       "release": "Release hold",
       "toRun": "Into the payment run",
       "original": "Original",
       "originalHide": "Hide original",
-      "edit": "Edit"
+      "edit": "Edit",
+      "reasonFirst": "Give the reason first",
+      "leftBehind": "Stays with the voided bill: {items}",
+      "reasonFree": "Reason (optional)",
+      "dueChoose": "Choose a new date",
+      "dueReasonNeeded": "Give a reason",
+      "toVendor": "To the supplier",
+      "twin": "Another bill of this supplier already has this number:",
+      "twinOpen": "Open {number}",
+      "rate": "Enter the rate",
+      "rateNote": "Without a rate the amount in {currency} is not known yet.",
+      "amountBase": "Amount in {currency}"
+    },
+    "parts": {
+      "title": "Pay in parts",
+      "change": "Change parts",
+      "day": "Part {n}, due",
+      "amount": "Part {n}, amount",
+      "rest": "Rest",
+      "remove": "Remove",
+      "part": "Part {n}",
+      "add": "Add a part",
+      "save": "Save parts",
+      "one": "Back to one sum"
     },
     "side": {
       "pane": "Bill {row}",
       "more": "Show {n} more"
+    },
+    "openToday": "Open today {amount}",
+    "offset": {
+      "credits": "Credit notes {amount}",
+      "reversals": "Reversals {amount}"
+    },
+    "leftBehind": {
+      "reclassification": "reclassification",
+      "vat_code": "VAT correction",
+      "vendor_credit": "credit note",
+      "asset": "asset",
+      "landed_cost": "landed cost"
+    },
+    "vatStated": "per document",
+    "work": {
+      "column": {
+        "number": "Invoice",
+        "state": "State",
+        "hint": "Note"
+      },
+      "step": {
+        "post": "Post",
+        "approve": "Approve",
+        "pay": "Pay, overdue and next {n} days",
+        "payShort": "Pay, {n} days",
+        "run": "In a payment run",
+        "held": "On hold",
+        "later": "Due later",
+        "credit": "Credits",
+        "paid": "Paid",
+        "void": "Void"
+      },
+      "state": {
+        "open": "Open",
+        "partly": "Partly paid",
+        "draftAgent": "Draft from the agent",
+        "creditNote": "Credit note",
+        "overpaid": "Paid too much",
+        "day": "Overdue, 1 day",
+        "days": "Overdue, {n} days",
+        "sentBack": "Paid back",
+        "noBill": "Payment without a bill"
+      },
+      "hint": {
+        "approve": "Waits for approval",
+        "approveOther": "You entered it: another person approves it",
+        "rejected": "Sent back",
+        "twin": "Twice",
+        "order": "Differs",
+        "rest": "of {amount}",
+        "noOriginal": "No original",
+        "twinOf": "Number already entered: {number}",
+        "leftPay": "Left out",
+        "leftPost": "Not posted",
+        "leftUnknown": "No answer"
+      },
+      "owed": "Owed",
+      "open": "Open",
+      "owedHint": "Open bills less what suppliers owe you",
+      "owedFiltered": "Open in this selection",
+      "differenceShort": "Difference",
+      "chipOff": "{name}: remove filter",
+      "more": "More actions",
+      "menu": {
+        "exportBills": "Download bills",
+        "exportPayments": "Download payments"
+      },
+      "unpriced": "{n} without a rate",
+      "toRuns": "Open",
+      "pick": "Select {name}",
+      "pickAll": "Select all",
+      "select": "Select",
+      "bar": "Selected bills",
+      "picked": "{n} selected",
+      "unpick": "Clear selection",
+      "prepare": "Prepare {n} payments",
+      "prepareOne": "Prepare 1 payment",
+      "prepareShort": "Prepare {n}",
+      "post": "Post {n}",
+      "booked": "{n} bills posted",
+      "bookedOne": "1 bill posted",
+      "prepared": "Payment run: {n} bills, {amount}, from {account}",
+      "preparedOne": "Payment run: 1 bill, {amount}, from {account}",
+      "undo": "Undo",
+      "undone": "The payment run is discarded",
+      "left": {
+        "post": "{n} bills not posted",
+        "postOne": "1 bill not posted",
+        "pay": "{n} bills not in the payment run",
+        "payOne": "1 bill not in the payment run",
+        "unknown": "no answer for {n} bills",
+        "unknownOne": "no answer for 1 bill"
+      },
+      "twinWhy": "Number used twice ({number}): open it and check it on its own.",
+      "amountMoved": "{amount} is open by now. Check it again.",
+      "noAccount": "No debit account in {currency}.",
+      "layout": {
+        "jobs": "By work",
+        "list": "List",
+        "side": "Side by side"
+      },
+      "start": "Start for everybody",
+      "startFailed": "Not saved",
+      "preparedRuns": "{runs} payment runs: {n} bills, {amount}, from {account}",
+      "undoneRuns": "The payment runs are discarded",
+      "differenceHint": "List {list}, account 2000 {ledger}. Something is posted to 2000 that belongs to no bill.",
+      "noFile": "{currency} does not go into a payment file: pay it in e-banking, then «Record a payment» on the bill.",
+      "doneAndLeft": "{done}. {left}.",
+      "differenceAccount": "to account 2000",
+      "noAnswer": {
+        "post": "No answer received. The list shows whether the bill is posted.",
+        "pay": "No answer received. The list shows whether the bill is in the payment run.",
+        "undo": "No answer received. The list shows whether the payment run is discarded."
+      },
+      "undoGone": "Somebody changed or discarded the payment run meanwhile. The list shows what is still in a run.",
+      "undoFile": "The payment run already has a file. Discard it under Supplier payments.",
+      "short": {
+        "prepared": "Payment run: {n} bills",
+        "preparedOne": "Payment run: 1 bill",
+        "preparedRuns": "{runs} payment runs: {n} bills",
+        "pay": "{n} left out",
+        "post": "{n} not posted",
+        "unknown": "{n} without an answer"
+      },
+      "undonePart": "{n} of {of} payment runs discarded. {why}"
+    },
+    "lines": {
+      "applyAsk": "Set off {amount}, asks first",
+      "heldNoSetOff": "On hold: release the hold first",
+      "owedAfter": "We owe after it {amount}",
+      "owedAfterName": "We owe after it",
+      "paidIn": "Paid in {currency}",
+      "paidInMissing": "Amount paid is missing",
+      "crossSingle": "From an account in {currency} one bill goes at a time, up to its open amount.",
+      "inRun": "in a payment run",
+      "credit": "Credit note",
+      "prepayment": "Prepayment",
+      "partOf": "of which {amount}",
+      "applyAmount": "Set off {amount}",
+      "noRightSetOff": "No right: book payments",
+      "beleg": "Receipt",
+      "noBeleg": "No receipt",
+      "belegMore": "{name} and {n} more",
+      "view": "View",
+      "hide": "Hide",
+      "notRead": "Nothing booked. The bill could not be read again.",
+      "nothingBooked": "Nothing booked. The bill is now: {what}.",
+      "openNow": "open {amount}",
+      "booked": "booked",
+      "assigned": "assigned",
+      "undo": "Undo",
+      "undoUnknown": "No answer. Whether it was taken back is not known yet.",
+      "nothingOpen": "Nothing open any more",
+      "legDebit": "debit",
+      "legCredit": "credit",
+      "rate": "Rate",
+      "rateOne": "1 {currency} = {base}",
+      "fxLoss": "Exchange loss, booked at {rate}",
+      "fxGain": "Exchange gain, booked at {rate}",
+      "run": "Payment run",
+      "runNew": "New run",
+      "runFrom": "New run, {account}",
+      "plan": "Schedule",
+      "debits": "Supplier collects it",
+      "runBy": "by {name}",
+      "takeOut": "Take out",
+      "takenOut": "taken out",
+      "hold": "Hold",
+      "release": "Release",
+      "released": "released",
+      "papers": "Papers missing: {papers}",
+      "vendorHeld": "Supplier on hold",
+      "openVendor": "Open supplier",
+      "heldBy": "{name}: {reason}",
+      "payOver": "Pay anyway",
+      "bookedOver": "booked, despite the hold",
+      "draft": "Draft",
+      "positionOne": "1 line",
+      "positions": "{n} lines",
+      "by": "recorded by {name}",
+      "twin": "number already used by {number}",
+      "sentBack": "sent back: {reason}",
+      "discarded": "discarded",
+      "bill": "Bill",
+      "fixed": "voided, a new draft",
+      "voided": "Voided",
+      "voidedWhy": "Voided: {reason}",
+      "reload": "Reload",
+      "nowInRun": "Nothing booked. The bill is in a payment run by now.",
+      "nowHeld": "Nothing booked. The bill is on hold by now.",
+      "noRightPost": "No right: book bills",
+      "byBank": "Belongs to a bank line: undo it there",
+      "withOthers": "Pays other items too: undo it under payments",
+      "nowOtherHold": "Nothing booked. The hold is another one by now.",
+      "againChanged": "The draft is no longer as the voided bill was",
+      "againBooked": "Is booked again already",
+      "againUnknown": "No answer. Whether the bill is booked again is not known yet.",
+      "againLocked": "Its booking day is locked",
+      "againOtherDay": "The reversal and the bill stand on different days"
+    },
+    "word": {
+      "open": "open",
+      "overdue": "overdue",
+      "held": "on hold",
+      "run": "in a run",
+      "runOn": "in run {day}",
+      "paid": "settled",
+      "discarded": "discarded",
+      "why": "{who}, {day}"
+    },
+    "dock": {
+      "editor": "Edit everything",
+      "creditForm": "Full form",
+      "day": "Document date",
+      "vat": "Input VAT",
+      "total": "Total {currency}",
+      "number": "Document no.",
+      "sameNumber": "This vendor already has a bill with this number.",
+      "parts": "Parts",
+      "none": "None",
+      "tooSmall": "Too little is open for so many parts",
+      "creditText": "Discount on {number}",
+      "amount": "Amount {currency}",
+      "account": "Account",
+      "creditBook": "Post credit note",
+      "creditDraft": "It is kept as a draft under credit notes.",
+      "creditAsked": "No answer. Whether the credit note was recorded is not known yet. “Post credit note” asks for the same one, never a second.",
+      "creditDenied": "No right: book bills. Whether the credit note was recorded is not known yet.",
+      "creditChecking": "No answer. TILL is checking whether the credit note is booked.",
+      "creditUnknown": "No answer. Whether the credit note is booked is not known yet.",
+      "creditStillDraft": "Not booked yet: it stands as a draft under credit notes.",
+      "creditWasBooked": "The credit note from before is booked.",
+      "creditCheck": "Check again"
+    },
+    "act": {
+      "edit": "Edit",
+      "discard": "Discard",
+      "run": "Open the payment run",
+      "more": "More",
+      "fixPaid": "Take the payment back first",
+      "due": "Due",
+      "dueDone": "Now due on {day}",
+      "gearActs": "Acts",
+      "gearStates": "States"
     }
   },
   "help": {
     "Bills": {
       "title": "Vendor bills",
-      "body": "The payables list: every supplier bill with its open amount, due date and state. Input VAT arises on these bills.\n\nA bill opens below its row, with its booking in debit and credit. There you post a draft, put a bill on hold with a reason or send it to the payment run. The gear shows the page as a list or side by side with the original.\n\nThe list reconciles back to the creditors account in the ledger. Any difference is stated rather than hidden.",
+      "body": "The payables list: every supplier bill with its open amount, due date and state. Input VAT arises on these bills.\n\nA bill opens below its row, with its booking in debit and credit. There you post a draft, put a bill on hold with a reason or send it to the payment run. The gear shows the page as a list or side by side with the original.\n\nThe menu of a posted bill lets you correct it, change its due date or split it into several payments. The payables settings decide which of these appear.\n\nThe list reconciles back to the creditors account in the ledger. Any difference is stated rather than hidden.",
       "concepts": [
         "vorsteuer"
       ]
+    }
+  },
+  "attention": {
+    "queue": {
+      "billSeries": "Recurring supplier bills",
+      "supplierPrepaymentsOpen": "Open advance payments to suppliers"
+    },
+    "queueLabel": {
+      "bill_series": "Recurring bills",
+      "supplier_prepayments_open": "Open advance payments"
+    },
+    "item": {
+      "billSeriesRefused": {
+        "title": "{series}: the bill for {period} could not be made ({code})",
+        "needsVendor": "{series}: the bill for {period} could not be made, the supplier is missing or archived",
+        "needsAccount": "{series}: the bill for {period} could not be made, the expense account is missing or archived",
+        "needsTaxCode": "{series}: the bill for {period} could not be made, the VAT code is missing or not valid",
+        "periodLocked": "{series}: the bill for {period} could not be made, the period is locked",
+        "duplicateBill": "{series}: the bill for {period} could not be made, it seems to exist already"
+      },
+      "billSeriesWaiting": {
+        "title": "{series}: {count} periods from {from} to {to} wait for your decision"
+      },
+      "supplierPrepaymentsOpen": {
+        "one": "1 advance payment to a supplier has been open for more than {days} days, since {since}",
+        "title": "{count} advance payments to suppliers have been open for more than {days} days, the oldest since {since}"
+      }
+    },
+    "option": {
+      "billSeries": {
+        "draft": "Make them",
+        "skip": "Skip them"
+      }
     }
   }
 }

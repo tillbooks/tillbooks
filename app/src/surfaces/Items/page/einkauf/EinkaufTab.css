@@ -1,0 +1,89 @@
+.einkauf-main,
+.einkauf-open-qty {
+  color: var(--t-text-dim);
+  font-weight: 400;
+}
+.einkauf-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-3) var(--t-space-4);
+  align-items: start;
+  padding: var(--t-space-2) 0;
+}
+.einkauf-open h3 {
+  margin: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+  line-height: var(--t-lh-sm);
+}
+.einkauf-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px var(--t-space-4);
+  margin: 0;
+}
+.einkauf-facts > div {
+  display: flex;
+  gap: var(--t-space-2);
+}
+.einkauf-facts dt {
+  flex: none;
+  color: var(--t-text-dim);
+}
+.einkauf-facts dd {
+  min-width: 0;
+  margin: 0;
+  font-weight: 500;
+}
+/* The prices beside the orders they became, where both have their room, as approved. */
+.einkauf-tables {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--t-space-3) var(--t-space-4);
+  min-width: 0;
+}
+/* The lines and the first and last word of a table stand on the edges of its title. */
+.ip-card .einkauf-tables .data-table > :is(thead, tbody) > tr:not(.data-table-detail-row) > :first-child {
+  padding-inline-start: 0;
+}
+.ip-card .einkauf-tables .data-table > :is(thead, tbody) > tr:not(.data-table-detail-row) > :last-child {
+  padding-inline-end: 0;
+}
+.einkauf-tables:empty {
+  display: none;
+}
+@container ipage-tab (min-width: 1400px) {
+  .einkauf-tables:has(> :nth-child(2)) {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 9fr);
+  }
+}
+@container ipage-tab (max-width: 560px) {
+  .ip-stack .einkauf-facts {
+    padding: 0;
+  }
+  .einkauf-facts > div {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+.data-table > tbody > tr.einkauf-fresh > td,
+.ip-stack > li.einkauf-fresh {
+  animation: einkauf-fresh calc(var(--t-motion-tint) * 2.5) var(--t-ease-out) 1;
+}
+@keyframes einkauf-fresh {
+  0%,
+  40% {
+    background: var(--t-accent-soft);
+  }
+  100% {
+    background: transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .data-table > tbody > tr.einkauf-fresh > td,
+  .ip-stack > li.einkauf-fresh {
+    animation: none;
+  }
+}

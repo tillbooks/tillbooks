@@ -34,6 +34,7 @@ export const WORLD_SKIPPED_VERBS = {
   discard_demo_workspace: 'discards a workspace',
   archive_workspace: 'archives the world itself',
   env_switch: 'machine-level environment verb',
+  env_rename: 'machine-level environment verb',
   env_create: 'machine-level environment verb',
   env_reset: 'machine-level environment verb',
   env_delete: 'machine-level environment verb',
@@ -46,6 +47,14 @@ export const WORLD_SKIPPED_VERBS = {
   create_backup: 'the gate runs G04 itself',
   delete_backup: 'the gate runs G04 itself',
   restore_backup: 'the gate runs G04 itself',
+  // Lohn L4: both scenarios switch the world to payroll in TILL by hand (R-L44), which creates the live payroll tables no
+  // build can create yet. Until L12 owns the switch a restore refuses such a backup by its shape and writes nothing (R-L86).
+  payroll_run_release: 'switches the book to payroll in TILL, which only a test can before L12 (R-L86)',
+  payroll_run_correct: 'switches the book to payroll in TILL, which only a test can before L12 (R-L86)',
+  payroll_run_post: 'switches the book to payroll in TILL, which only a test can before L12 (R-L86)',
+  payroll_run_reverse: 'switches the book to payroll in TILL, which only a test can before L12 (R-L86)',
+  payroll_run_pay: 'switches the book to payroll in TILL, which only a test can before L12 (R-L86)',
+  payroll_year_choices_set: 'switches the book to payroll in TILL, which only a test can before L12 (R-L86)',
 };
 
 /**
@@ -82,13 +91,19 @@ export function conformanceWorld(names = Object.keys(SCENARIOS)) {
 /**
  * Worlds until no scenario is left that a fresh world could still run: the first drives every
  * scenario, each next one drives only what failed before, stopping when a round makes no progress.
+ * With `each`, a world is handed over as soon as it stands and its in-memory book is closed after: six open
+ * books, each restored, took one test past 3.7 GB.
  */
-export function conformanceWorlds(maxWorlds = 6) {
+export function conformanceWorlds(maxWorlds = 6, each = undefined) {
   const worlds = [];
   let names = Object.keys(SCENARIOS);
   for (let i = 0; i < maxWorlds && names.length > 0; i += 1) {
     const w = conformanceWorld(names);
-    worlds.push(w);
+    if (each === undefined) worlds.push(w);
+    else {
+      each(w, i);
+      w.fx.deps.store.close();
+    }
     if (w.ran.length === 0) break;
     names = w.failed;
   }

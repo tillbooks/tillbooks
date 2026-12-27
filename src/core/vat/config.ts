@@ -47,6 +47,8 @@
  * same Tätigkeit, and its accounts still belong to it.
  */
 
+import { ownVatNumberExpected, readOwnVatNumber } from '../setup/ownVatNumber.js';
+import { withProfileHistory } from '../setup/profileHistory.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -54,29 +56,44 @@ import { VAT_METHODS, VAT_TIMINGS } from './enums.js';
 import { electedFxMethod, taxPeriodOf } from '../fx/method.js';
 import { CURRENT_RATE_ERA_FROM, isValidRateDate, vatRatesOn } from './rateEras.js';
 import { seedTaxCodes } from './taxCodes.js';
+import { VAT_DUE_EXTENSION_REASON_MAX } from './dueExtension.js';
+import { filingRhythmReport } from './filingRhythm.js';
+import { FROM_THE_START, askForTheDay, correctionStarts, methodChangeStarts, methodHistoryReport, openSince, recordMethodCorrection } from './methodSwitch.js';
+import type { MethodMove } from './methodSwitch.js';
+import { lastGovernedDay, layApprovals, layMethod, replacedApprovals, replacedMethods, saldoIsOpen } from './methodTimeline.js';
+import { refuseMethodWithoutRegistration, registrationQuestion } from './registration.js';
 import {
   OPEN_FROM_THE_START,
+  allMethodEras,
+  approvalFingerprint,
   closeGenerationsBefore,
   electedDeclarationBasis,
   latestGenerationFrom,
+  listApprovals,
   listDeclarationElections,
   listGenerations,
   methodOn,
+  methodsGoverning,
   openGeneration,
+  nextDay,
   previousDay,
-  recordMethodChange,
+  storeApprovals,
+  storeMethodEras,
   writeDeclarationElection,
   writeGeneration,
+  type Approval,
+  type MethodEra,
   type SaldoActivityRow,
   type SaldoDeclarationBasis,
 } from './saldoGenerations.js';
 import { bookToday } from '../time/day.js';
+import { writeCompanyFacts } from '../setup/companyTrace.js';
+import { taxedByFlatRate } from './flatRate.js';
 
 /** MWSTV Art. 87's cap, and the day it stopped binding (AS 2024 485, in force 01.01.2025). */
 const SALDO_RATE_CAP_BEFORE_2025 = 2;
 const SALDO_RATE_CAP_LIFTED_FROM = '2025-01-01';
 
-const VAT_NUMBER_RE = /^CHE-\d{3}\.\d{3}\.\d{3} MWST$/;
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TAX_PERIOD_RE = /^\d{4}$/;
 /** The ESTV Tätigkeitscode is exactly five characters (eCH-0217 `activityIDTurnoverTaxRateType`). */
@@ -92,7 +109,7 @@ export interface SaldoActivityInput {
   name: string;
   /** The Saldosteuersatz the ESTV approved for it, in basis points. Must be one of `saldoRates`. */
   rateBp: number;
-  /** The ESTV's five-character Tätigkeitscode, required by eCH-0217 from 01.01.2025. */
+  /** The ESTV's five-character Tätigkeitscode, required by eCH-0217 from 01.01.2025. Left out, the code on record stays; null removes it. */
   activityCode?: string | null;
   /** The Ertragskonten whose turnover is this Tätigkeit's, by account NUMBER. */
   accounts?: string[];
@@ -116,6 +133,11 @@ export interface ConfigureVatInput {
    */
   methodChange?: { validFrom: string; basis?: string };
   /**
+   * US-A05.9: the method on record was wrong. Moves the open periods from `validFrom` on, one of `correctionStarts` ('start': the
+   * beginning of the book); with one possible start it can be left out. The reason is kept (`methodSwitch.ts`).
+   */
+  methodCorrection?: { reason: string; validFrom?: string };
+  /**
    * The date of the PERIOD the rates are being configured for (`YYYY-MM-DD`, or a full ISO
    * timestamp). Selects the statutory era the Saldosteuersatz ladder and the Normalsatz ceiling are
    * taken from, so configuring a correction return for 2023 validates against the 2023 ladder rather
@@ -131,9 +153,6 @@ function validate(input: ConfigureVatInput): Result | null {
   }
   if (!VAT_METHODS.has(input.method)) return err('invalid_vat_method', { method: input.method });
   if (!VAT_TIMINGS.has(input.timing)) return err('invalid_vat_accounting', { timing: input.timing });
-  if (input.vatNumber !== undefined && input.vatNumber !== null && !VAT_NUMBER_RE.test(input.vatNumber)) {
-    return err('invalid_vat_number', { vatNumber: input.vatNumber, expected: 'CHE-###.###.### MWST' });
-  }
   for (const [field, value] of [
     ['saldoGrant.validFrom', input.saldoGrant?.validFrom],
     ['methodChange.validFrom', input.methodChange?.validFrom],
@@ -147,6 +166,13 @@ function validate(input: ConfigureVatInput): Result | null {
   if (input.methodChange?.basis !== undefined && input.methodChange.basis !== MWSTV_81_2) {
     return err('invalid_input', { field: 'methodChange.basis', value: input.methodChange.basis, expected: [MWSTV_81_2] });
   }
+  if (input.methodCorrection !== undefined) {
+    if (typeof input.methodCorrection?.reason !== 'string' || input.methodCorrection.reason.trim() === '') return err('reason_required', { field: 'methodCorrection.reason' });
+    if (input.methodCorrection.reason.trim().length > VAT_DUE_EXTENSION_REASON_MAX) return err('invalid_input', { field: 'methodCorrection.reason', maxLength: VAT_DUE_EXTENSION_REASON_MAX });
+    if (input.methodChange !== undefined) {
+      return err('invalid_input', { field: 'methodCorrection', reason: 'a save is either a change from a day or a correction, never both' });
+    }
+  }
   if (input.saldoGrant !== undefined && input.saldoCorrection === true) {
     return err('invalid_input', {
       field: 'saldoCorrection',
@@ -157,7 +183,7 @@ function validate(input: ConfigureVatInput): Result | null {
   const rates = input.saldoRates ?? [];
   // Saldo rates belong only to the saldo method: reject them under effektiv/none rather than persisting
   // an incoherent config (method=effektiv with saldo rates) every downstream reader must defend against.
-  if (rates.length > 0 && input.method !== 'saldo') {
+  if (rates.length > 0 && !taxedByFlatRate(input.method)) {
     return err('invalid_saldo_rate', { reason: 'saldo rates require method=saldo', method: input.method });
   }
   // The rates are judged against the era in force FOR THE PERIOD, not against today's. `asOf`
@@ -234,12 +260,12 @@ function validate(input: ConfigureVatInput): Result | null {
     if (seen.has(r.rateBp)) return err('invalid_saldo_rate', { reason: 'duplicate saldo rate', rateBp: r.rateBp });
     seen.add(r.rateBp);
   }
-  if (input.method === 'saldo' && rates.length === 0) {
+  if (taxedByFlatRate(input.method) && rates.length === 0) {
     return err('invalid_saldo_rate', { reason: 'saldo method needs at least one rate' });
   }
 
   const activities = input.saldoActivities ?? [];
-  if (activities.length > 0 && input.method !== 'saldo') {
+  if (activities.length > 0 && !taxedByFlatRate(input.method)) {
     return err('invalid_saldo_activity', {
       reason: 'Saldo Tätigkeiten require method=saldo',
       method: input.method,
@@ -308,15 +334,9 @@ function hasPostedEntries(ctx: WorkspaceContext): boolean {
   return row !== undefined;
 }
 
-/** The months of a period label that carry a filing lock, so a filed approval cannot be rewritten. */
-function isFiledOnOrAfter(ctx: WorkspaceContext, from: string): boolean {
-  const row = ctx.store.db
-    .prepare(
-      `SELECT 1 AS x FROM period_lock
-        WHERE workspace_id = ? AND kind = 'hard' AND reason = 'vat_filed' AND period >= ? LIMIT 1`,
-    )
-    .get(ctx.workspaceId, from.slice(0, 7)) as { x: number } | undefined;
-  return row !== undefined;
+/** Whether a filed month was Saldo under this approval, so its figure stands on it. A month filed under another method does not. */
+function governsAFiledMonth(ctx: WorkspaceContext, approval: { validFrom: string; validTo: string | null }): boolean {
+  return filedMonthsFrom(ctx, approval.validFrom).some((month) => (approval.validTo === null || `${month}-01` <= approval.validTo) && taxedByFlatRate(methodOn(ctx, `${month}-01`).method));
 }
 
 /**
@@ -369,7 +389,7 @@ function refuseMidYearChange(ctx: WorkspaceContext, input: ConfigureVatInput): R
   const onThatDay = generations.findIndex((g) => g.validFrom === change.validFrom);
   const unmet: string[] = [];
   if (change.basis !== MWSTV_81_2) unmet.push('basis');
-  if (methodOn(ctx, previousDay(change.validFrom)).method !== 'saldo' || input.method !== 'effektiv') {
+  if (!taxedByFlatRate(methodOn(ctx, previousDay(change.validFrom)).method) || input.method !== 'effektiv') {
     unmet.push('from_saldo_to_effektiv');
   }
   if (onThatDay === -1) unmet.push('saldo_rate_adjusted_on_that_day');
@@ -433,6 +453,13 @@ function currentMethodOnRow(ctx: WorkspaceContext): { method: string; timing: st
   return { method: ws?.vat_method ?? 'none', timing: ws?.vat_accounting ?? 'soll' };
 }
 
+/** What a call moves on the workspace row. */
+function methodMove(ctx: WorkspaceContext, to: { method: string; timing: string }): MethodMove {
+  const from = currentMethodOnRow(ctx);
+  const changed = [...(to.method === from.method ? [] : ['method']), ...(to.timing === from.timing ? [] : ['timing'])];
+  return { changed, from, to: { method: to.method, timing: to.timing } };
+}
+
 /** The latest month carrying a filing lock, or null when nothing has been filed. */
 function latestFiledMonth(ctx: WorkspaceContext): string | null {
   const row = ctx.store.db
@@ -442,6 +469,12 @@ function latestFiledMonth(ctx: WorkspaceContext): string | null {
     )
     .get(ctx.workspaceId) as { p: string | null } | undefined;
   return row?.p ?? null;
+}
+
+/** The last day a filing covers, or null. */
+function endOfFiled(ctx: WorkspaceContext): string | null {
+  const filed = latestFiledMonth(ctx);
+  return filed === null ? null : endOfMonth(filed);
 }
 
 /** The last DAY of a `YYYY-MM` month, in integer arithmetic (no Date, no timezone). */
@@ -468,7 +501,7 @@ function filedMonthsFrom(ctx: WorkspaceContext, from: string): string[] {
 /**
  * The months of ONE Steuerperiode that carry a filing lock, oldest first.
  *
- * Scoped to the calendar year rather than reusing `isFiledOnOrAfter`, because the Art. 88 Abs. 6
+ * Scoped to the calendar year rather than reusing `filedMonthsFrom`, because the Art. 88 Abs. 6
  * election is keyed to the Steuerperiode (MWSTG Art. 34 Abs. 2) while Saldo files SEMI-ANNUALLY
  * (Art. 35 Abs. 1). Electing for 2026 with 2026-H1 already sent is the ordinary case, not a
  * contrived one, and a filing in some later year says nothing about this one.
@@ -484,24 +517,6 @@ function filedMonthsOfTaxPeriod(ctx: WorkspaceContext, taxPeriod: string): strin
   return rows.map((r) => r.period);
 }
 
-/** The shape of an approval that a return reads, as one comparable string. */
-function approvalFingerprint(
-  rates: readonly { rateBp: number }[],
-  activities: readonly { activityId: string; activityCode: string | null; position: number; accountIds: readonly string[] }[],
-): string {
-  // NAME IS DELIBERATELY ABSENT. It is a label the operator picked, it never reaches a return, a
-  // Ziffer or the eCH-0217 wire, and refusing a typo fix on a filed period would be a guard that
-  // only teaches people to work around it. Everything else here moves a figure or an identity that
-  // was submitted: the rate ladder, which rate each Tätigkeit sits at, the Ertragskonten whose
-  // turnover is attributed to it, and the ESTV Tätigkeitscode the file declares it under.
-  const r = rates.map((x) => x.rateBp).join(',');
-  const a = [...activities]
-    .map((x) => `${x.activityId}|${x.activityCode ?? ''}|${x.position}|${[...x.accountIds].sort().join('+')}`)
-    .sort()
-    .join(';');
-  return `${r}#${a}`;
-}
-
 /**
  * Would writing this approval in place change what an already-computed return would answer?
  *
@@ -515,18 +530,13 @@ function approvalFingerprint(
 function approvalWouldChange(
   stored: NonNullable<ReturnType<typeof openGeneration>>,
   rates: SaldoRateInput[],
-  activities: readonly { activityId: string; activityCode: string | null; position: number; accountIds: string[] }[],
+  activities: Approval['activities'],
 ): boolean {
-  const before = approvalFingerprint(
-    stored.rates,
-    (stored.activities as SaldoActivityRow[]).map((a) => ({
-      activityId: a.activityId,
-      activityCode: a.activityCode,
-      position: a.position,
-      accountIds: a.accounts.map((x) => x.accountId),
-    })),
-  );
-  return before !== approvalFingerprint(rates, activities);
+  const before = {
+    rates: stored.rates,
+    activities: stored.activities.map((a) => ({ activityId: a.activityId, name: a.name, activityCode: a.activityCode, position: a.position, accountIds: a.accounts.map((x) => x.accountId) })),
+  };
+  return approvalFingerprint(before) !== approvalFingerprint({ rates, activities: [...activities] });
 }
 
 /**
@@ -584,7 +594,7 @@ function approvalWouldChange(
  */
 function refuseWritesReachingFiledPeriods(ctx: WorkspaceContext, input: ConfigureVatInput): Result | null {
   const lastFiled = latestFiledMonth(ctx);
-  if (lastFiled === null) return null;
+  if (lastFiled === null) return refuseUndatedMethodChange(ctx, input, 'vat_configure');
   // The last day the filing locks cover. Locks are written per MONTH by `markVatPeriodFiled`.
   const filedThrough = endOfMonth(lastFiled);
   const firstUnfiledFrom = nextUnfiledMonthStart(ctx);
@@ -618,11 +628,33 @@ function refuseWritesReachingFiledPeriods(ctx: WorkspaceContext, input: Configur
   return refuseUndatedMethodChange(ctx, input, 'vat_configure');
 }
 
+/** A correction names a start that holds no filed day after it, and moves something: an `ok` that changes nothing would hide the fault. */
+function refuseCorrection(ctx: WorkspaceContext, validFrom: string | undefined, starts: string[], moved: string[]): Result | null {
+  const day = validFrom ?? (starts.length === 1 ? starts[0] : undefined);
+  if (starts.length > 0 && (day === undefined || !starts.includes(day))) {
+    return err('vat_method_correction_needs_start', {
+      correctionStarts: starts,
+      ...(validFrom === undefined ? {} : { validFrom }),
+      reason: 'The book has more than one recorded method, and a correction counts from the start of one of them, never on a filed day.',
+      hint: "Pass methodCorrection: { reason, validFrom } with one of correctionStarts ('start' is the beginning of the book). The recorded starts from there on are replaced by the method you state, and kept in methodCorrections.",
+    });
+  }
+  if (starts.length > 0 && (moved.length > 0 || correctionDay(ctx, day) < openSince(ctx))) return null;
+  return err('vat_method_correction_moves_nothing', {
+    correctionStarts: starts,
+    reason: 'The method and the timing you state are already on record for these days, so there is nothing to put right.',
+    hint: 'State the method that was right. For the rates of a Saldo approval use saldoCorrection or saldoGrant.',
+  });
+}
+
+const correctionDay = (ctx: WorkspaceContext, day: string | undefined): string => (day === FROM_THE_START ? OPEN_FROM_THE_START : (day ?? openSince(ctx)));
+
 /**
  * The method or timing moving with NO dated change to carry it, once any MWST period is filed.
  * `methodChange` is what writes the closed era that keeps the old method alive for the days it
  * governed; without one the workspace row is the only answer and every past period silently adopts
- * the new value. Null when nothing is filed (onboarding sets the method freely) or nothing moves.
+ * the new value. Null when nothing moves. With nothing filed, a book with VAT booked is asked for the day
+ * (`methodSwitch.ts`, US-A05.9), and one without sets the method freely (onboarding).
  *
  * EXPORTED FOR `set_vat_method` (D160.5). That A00 verb writes the same two columns and used to write
  * them with no guard, so it reached around this one: measured, a Saldo half-year filed at a payable of
@@ -632,16 +664,25 @@ function refuseWritesReachingFiledPeriods(ctx: WorkspaceContext, input: Configur
  */
 export function refuseUndatedMethodChange(
   ctx: WorkspaceContext,
-  input: { method: string; timing: string; methodChange?: { validFrom: string } },
+  input: { method: string; timing: string; methodChange?: { validFrom: string }; methodCorrection?: { reason: string; validFrom?: string } },
   verb: 'vat_configure' | 'set_vat_method',
 ): Result | null {
-  if (latestFiledMonth(ctx) === null) return null;
+  const { changed: moved, from: current } = methodMove(ctx, input);
+  const filedThrough = endOfFiled(ctx);
+  const openFrom = openSince(ctx);
+  const filed = { through: filedThrough, earliestChangeFrom: earliestMethodChangeFrom(ctx) };
+  if (input.methodChange !== undefined) {
+    const day = input.methodChange.validFrom;
+    if (day < openFrom || day === OPEN_FROM_THE_START) return refuseChangeOutOfOrder(openFrom, day);
+    // On the day the open method starts, a change puts another one in its place: with VAT booked under it that is a correction.
+    return day === openFrom && moved.length > 0 ? askForTheDay(ctx, methodMove(ctx, input), verb, filed) : null;
+  }
+  const starts = correctionStarts(ctx, filedThrough);
+  if (input.methodCorrection !== undefined && (starts.length > 0 || moved.length === 0)) return refuseCorrection(ctx, input.methodCorrection.validFrom, starts, moved);
+  if (moved.length === 0) return null;
+  // The open method holds no filed day, so only the VAT booked under it can move.
+  if (filedThrough === null || openFrom > filedThrough) return askForTheDay(ctx, methodMove(ctx, input), verb, filed);
   const firstUnfiledFrom = nextUnfiledMonthStart(ctx);
-  const current = currentMethodOnRow(ctx);
-  const moved: string[] = [];
-  if (input.method !== current.method) moved.push('method');
-  if (input.timing !== current.timing) moved.push('timing');
-  if (moved.length === 0 || input.methodChange !== undefined) return null;
   const earliestChangeFrom = earliestMethodChangeFrom(ctx);
   const how =
     verb === 'set_vat_method'
@@ -654,20 +695,84 @@ export function refuseUndatedMethodChange(
     filedMonths: filedMonthsFrom(ctx, '0001-01-01'),
     firstUnfiledFrom,
     earliestChangeFrom,
+    changeStarts: methodChangeStarts(ctx, earliestChangeFrom),
+    correctionStarts: starts,
     reason:
       'Changing the method or the accounting timing without dating the change rewrites how every past period is computed, including periods already filed with the ESTV, because an undated change leaves no era boundary behind it.',
     hint: `${how}, dated from ${String(earliestChangeFrom)}, the first start of a Steuerperiode not yet filed (\`earliestChangeFrom\`). MWSTG Art. 37 Abs. 4 and Art. 39 Abs. 3 put a switch at the start of a Steuerperiode, the calendar year; the one exception (MWSTV Art. 81 Abs. 2, Saldo to effektiv on the day the ESTV adjusted a Saldosteuersatz, basis 'mwstv_81_2') can land later than this and never on a filed day.`,
   });
 }
 
+/** The refusals `vat_configure` can tell from the call and the number on file, for a proposal before it is filed. Writes nothing. */
+export function prevalidateConfigureVat(ctx: WorkspaceContext, input: ConfigureVatInput): Result | undefined {
+  const invalid = validate(input);
+  if (invalid) return invalid;
+  const number = judgedNumber(ctx, input);
+  return 'refused' in number ? number.refused : undefined;
+}
+
+function judgedNumber(ctx: WorkspaceContext, input: ConfigureVatInput): { value: string | null | undefined } | { refused: Result } {
+  // A call that is done already is replayed below, whatever number is on file by now.
+  if (input.vatNumber === undefined || input.vatNumber === null || ctx.store.recallIdempotent(ctx.workspaceId, input.idempotencyKey, 'configure_vat') !== undefined) return { value: input.vatNumber };
+  const number = readOwnVatNumber(ctx, input.vatNumber);
+  return 'reason' in number ? { refused: err('invalid_vat_number', { vatNumber: input.vatNumber, ...ownVatNumberExpected(number.reason) }) } : number;
+}
+
+function refuseChangeOutOfOrder(openFrom: string, day: string): Result {
+  return err('vat_method_change_out_of_order', {
+    validFrom: day,
+    earliestValidFrom: nextDay(openFrom),
+    previousEraValidTo: openFrom === OPEN_FROM_THE_START ? null : previousDay(openFrom),
+    reason:
+      'A method change starts after the era it supersedes. Dating it earlier would leave a method era ending before it begins, and every period around it would then refuse as straddling a method change.',
+    hint: 'MWSTG Art. 37 Abs. 4 puts a method change at the start of a Steuerperiode. Record it from a day after the previous era ends, or leave the recorded history alone if it is already correct. The recorded day itself is wrong: first put the method before it back with methodCorrection { reason, validFrom }, then date the change anew.',
+  });
+}
+
+/** Store what `methodTimeline.ts` worked out, and keep what it replaced (US-A05.9). `dated`: a real change, whose earlier days are history. */
+function storeMethod(ctx: WorkspaceContext, was: { eras: MethodEra[]; approvals: Approval[] }, next: MethodEra[], move: MethodMove, day: string, how: { dated: boolean; reason: string | null; key: string | null }): void {
+  storeMethodEras(ctx, was.eras, next);
+  const reached = (span: { validFrom: string }): boolean => !how.dated || span.validFrom >= day;
+  const methods = replacedMethods(was.eras, next).filter(reached);
+  const approvals = replacedApprovals(was.approvals, listApprovals(ctx)).filter(reached);
+  const dropped = approvals.length > 0 || methods.some((e) => e.validTo !== null || e.validFrom !== OPEN_FROM_THE_START);
+  if (how.reason !== null || dropped) recordMethodCorrection(ctx, move, day, how.reason, { methods, approvals }, how.key);
+}
+
+/** The write of `set_vat_method`: the method on record, from the day it starts, is this one. Saldo goes on with the last approval on record. */
+export function replaceOpenMethod(ctx: WorkspaceContext, to: { method: string; timing: string }): void {
+  const move = methodMove(ctx, to);
+  if (move.changed.length === 0) {
+    // A company nobody answered for yet reads as `none`, `soll`. Saying exactly that is an answer and is stored; the same again writes nothing.
+    writeCompanyFacts(ctx, { vat_method: to.method, vat_accounting: to.timing });
+    return;
+  }
+  const was = { eras: allMethodEras(ctx), approvals: listApprovals(ctx) };
+  const day = openSince(ctx);
+  const next = layMethod(was.eras, day, { ...to, registered: was.eras[was.eras.length - 1]!.registered === true });
+  writeCompanyFacts(ctx, { vat_method: to.method, vat_accounting: to.timing });
+  const last = was.approvals[was.approvals.length - 1];
+  if (taxedByFlatRate(to.method) && last !== undefined) storeApprovals(ctx, was.approvals, layApprovals(was.eras, next, was.approvals, day, { terms: last, dated: false }));
+  storeMethod(ctx, was, next, move, day, { dated: false, reason: null, key: null });
+}
+
 export function configureVat(ctx: WorkspaceContext, input: ConfigureVatInput): Result {
   const invalid = validate(input);
   if (invalid) return invalid;
+  const number = judgedNumber(ctx, input);
+  if ('refused' in number) return number.refused;
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'configure_vat', () => {
     const rates = input.saldoRates ?? [];
+    const was = { eras: allMethodEras(ctx), approvals: listApprovals(ctx) };
     const stored = openGeneration(ctx);
-    const leavingSaldo = input.method !== 'saldo';
+    const leavingSaldo = !taxedByFlatRate(input.method);
+
+    // Back to Saldo with an approval on record, or a Saldo that lost its open approval: the days decide which terms count from when.
+    const enters = !leavingSaldo && was.approvals.length > 0 && !saldoIsOpen(was.eras, was.approvals);
+
+    const contradiction = refuseMethodWithoutRegistration(ctx, input);
+    if (contradiction !== null) return contradiction;
 
     // A dated change lands on a 01.01, or exactly on an MWSTV Art. 81 Abs. 2 adjustment day.
     const midYear = refuseMidYearChange(ctx, input);
@@ -678,7 +783,7 @@ export function configureVat(ctx: WorkspaceContext, input: ConfigureVatInput): R
     // supersedes or reopen a period that is already filed under the one before it, and the resulting
     // two-generations-govern-one-day state has no correct return.
     if (!leavingSaldo && input.saldoGrant !== undefined) {
-      const latest = latestGenerationFrom(ctx);
+      const latest = enters ? lastGovernedDay(was.eras, was.approvals) : latestGenerationFrom(ctx);
       if (latest !== null && input.saldoGrant.validFrom <= latest) {
         return err('saldo_grant_out_of_order', {
           validFrom: input.saldoGrant.validFrom,
@@ -693,6 +798,33 @@ export function configureVat(ctx: WorkspaceContext, input: ConfigureVatInput): R
     // ONE GATE OVER EVERY DATED WRITE THIS FUNCTION PERFORMS, run before anything is written.
     const filedRefusal = refuseWritesReachingFiledPeriods(ctx, input);
     if (filedRefusal !== null) return filedRefusal;
+
+    // US-A05.9: the day the method said now counts from. A dated change names it, a correction names a recorded start, and otherwise it
+    // takes the place of the open method. Null: a save that leaves the method.
+    const move = methodMove(ctx, input);
+    const dated = input.methodChange !== undefined;
+    const openFrom = openSince(ctx);
+    const day =
+      input.methodCorrection !== undefined
+        ? correctionDay(ctx, input.methodCorrection.validFrom ?? correctionStarts(ctx, endOfFiled(ctx))[0])
+        : move.changed.length > 0 || was.eras[was.eras.length - 1]!.registered !== input.registered
+          ? (input.methodChange?.validFrom ?? openFrom)
+          : enters
+            ? openFrom
+            : null;
+    if (input.methodCorrection !== undefined && input.saldoGrant !== undefined && enters) {
+      return err('invalid_input', { field: 'saldoGrant', reason: 'a correction back to Saldo takes the approval from the day it counts from; record a later approval as a save of its own' });
+    }
+    // The Saldo days from the day that is said up to a later approval would have none (critic F1). Only a dated change on days the open approval governs leaves no gap.
+    if (input.saldoGrant !== undefined && day !== null && day < input.saldoGrant.validFrom && (input.methodCorrection !== undefined || (dated && !saldoIsOpen(was.eras, was.approvals)))) {
+      return err('invalid_input', {
+        field: 'saldoGrant',
+        countsFrom: day === OPEN_FROM_THE_START ? FROM_THE_START : day,
+        reason: 'the approval would start after the day Saldo counts from, and the days between would have none',
+        hint: 'Leave saldoGrant out and state the rates that were approved for that day: they count from it. Record the later approval as a save of its own.',
+      });
+    }
+    const carried = enters ? (listGenerations(ctx).pop() ?? null) : stored;
 
     // --- The Tätigkeiten, carried by activityId when the caller does not restate them -------------
     //
@@ -713,6 +845,8 @@ export function configureVat(ctx: WorkspaceContext, input: ConfigureVatInput): R
 
     if (!leavingSaldo) {
       if (input.saldoActivities !== undefined) {
+        // V6: a caller that does not say the code has not said that there is none. Without it the file for the ESTV is refused.
+        const codeOnRecord = new Map((carried?.activities ?? []).map((x) => [x.activityId, x.activityCode]));
         for (const a of input.saldoActivities) {
           const resolved = resolveAccounts(ctx, a.accounts ?? []);
           if ('unknown' in resolved) {
@@ -725,12 +859,12 @@ export function configureVat(ctx: WorkspaceContext, input: ConfigureVatInput): R
           activities.push({
             activityId: a.activityId,
             name: a.name,
-            activityCode: a.activityCode ?? null,
+            activityCode: a.activityCode === undefined ? (codeOnRecord.get(a.activityId) ?? null) : a.activityCode,
             position: rateBpToPosition.get(a.rateBp) as number,
             accountIds: resolved.ids,
           });
         }
-      } else if (stored !== null) {
+      } else if (carried !== null) {
         // THE CARRY FOLLOWS THE TÄTIGKEIT. Matched by `activityId`, re-pointed at whichever position
         // its rate now occupies. A Tätigkeit whose rate this approval no longer carries is DROPPED
         // rather than re-pointed, and the return then refuses on the unmapped Ertragskonto, which
@@ -751,7 +885,7 @@ export function configureVat(ctx: WorkspaceContext, input: ConfigureVatInput): R
         // restating the Bewilligung incompletely, and applying the ladder to a typo would move real
         // turnover onto a neighbouring rate silently. TILL cannot tell the two apart from what it
         // holds, so it declines to guess which premise it is standing on.
-        for (const a of stored.activities as SaldoActivityRow[]) {
+        for (const a of carried.activities as SaldoActivityRow[]) {
           const position = rateBpToPosition.get(a.rateBp);
           if (position === undefined) continue;
           activities.push({
@@ -793,36 +927,36 @@ export function configureVat(ctx: WorkspaceContext, input: ConfigureVatInput): R
     if (!leavingSaldo) {
       if (input.saldoGrant !== undefined) {
         validFrom = input.saldoGrant.validFrom;
-      } else if (stored === null) {
-        // NO OPEN APPROVAL. Either this workspace has never had one, or it LEFT Saldo and is coming
-        // back, and those two need different days.
-        //
-        // Defaulting to `OPEN_FROM_THE_START` in both cases destroyed the approval history, and it
-        // did so even when every method change was lawfully dated after the filed period.
-        // `writeGeneration` DELETEs the rows at the `valid_from` it is about to write, so re-entering
-        // Saldo deleted the ORIGINAL generation that still sat at `0001-01-01` and replaced it with
-        // today's rates. Measured: the 620/370 approval vanished, one generation remained, and a
-        // filed 2026-H1 recomputed from 109'111 to 129'007. The module header claimed the history
-        // could not be lost to a re-save; this was the route.
-        const historical = latestGenerationFrom(ctx);
-        if (historical === null) {
-          validFrom = OPEN_FROM_THE_START;
-        } else if (input.methodChange !== undefined && input.methodChange.validFrom > historical) {
-          // Re-entry on a dated method change: the new approval starts the day the method did.
-          validFrom = input.methodChange.validFrom;
-        } else {
+      } else if (enters) {
+        // The approvals on record are never written over: `methodTimeline.ts` lets them stand, go on or end by their days. One case has no
+        // answer: a Saldo that lost its approval over days that are filed already.
+        const governed = lastGovernedDay(was.eras, was.approvals);
+        const filedThrough = endOfFiled(ctx);
+        const from = governed === null || governed < openFrom ? openFrom : nextDay(governed);
+        if (move.changed.length === 0 && input.methodCorrection === undefined && filedThrough !== null && from <= filedThrough) {
           return err('saldo_grant_required_on_reentry', {
-            latestValidFrom: historical,
+            latestValidFrom: latestGenerationFrom(ctx),
             reason:
               'This workspace has recorded a Saldo approval before and none is open now, so re-entering the Saldo method needs the day the new approval takes effect. Without one it would be written over the closed approval and the record of what earlier periods were filed with would be lost.',
             hint: 'Pass `saldoGrant: { validFrom }` with the day the ESTV approval takes effect, or `methodChange: { validFrom }` dated after the previous approval when the method change itself carries the date.',
           });
         }
+      } else if (stored === null) {
+        // The first approval of this book counts from the day the method does.
+        validFrom = day ?? openFrom;
       } else {
         // An in-place rewrite of the OPEN approval, whether or not the caller named it one.
         validFrom = stored.validFrom;
         if (approvalWouldChange(stored, rates, activities)) {
-          if (isFiledOnOrAfter(ctx, stored.validFrom)) {
+          // The day of a method change says nothing about the open approval, so other rates beside it have no day (critic F2).
+          if (dated && input.saldoCorrection !== true) {
+            return err('invalid_input', {
+              field: 'methodChange',
+              reason: 'Saldo is on record already and other rates or Tätigkeiten are a new approval, whose day methodChange does not say',
+              hint: 'Pass `saldoGrant: { validFrom }` with the day the ESTV granted them from, or `saldoCorrection: true` when what TILL recorded was wrong.',
+            });
+          }
+          if (governsAFiledMonth(ctx, stored)) {
             // NO ESCAPE HATCH HERE, deliberately: `saldoCorrection: true` does not unlock this. What
             // TILL recorded may well have been wrong, but the figure built on it has been submitted,
             // and the lawful repair for a submitted figure is a Korrekturabrechnung, not a silent
@@ -861,19 +995,18 @@ export function configureVat(ctx: WorkspaceContext, input: ConfigureVatInput): R
       }
     }
 
-    // --- The dated method change (MWSTG Art. 37 Abs. 4) -------------------------------------------
-    if (input.methodChange !== undefined) {
-      const refusal = recordMethodChange(ctx, { validFrom: input.methodChange.validFrom });
-      if (refusal !== null) return refusal;
-    }
+    const next = day === null ? was.eras : layMethod(was.eras, day, input);
 
-    const sets = ['vat_method = ?', 'vat_accounting = ?', 'vat_registered = ?'];
-    const params: (string | number | null)[] = [input.method, input.timing, input.registered ? 1 : 0];
-    if (input.vatNumber !== undefined) {
-      sets.push('mwst_no = ?');
-      params.push(input.vatNumber ?? null);
-    }
-    ctx.store.db.prepare(`UPDATE workspace SET ${sets.join(', ')} WHERE id = ?`).run(...params, ctx.workspaceId);
+    // The VAT number is a value of the company profile, so its history says who set it.
+    withProfileHistory(ctx, () => {
+      writeCompanyFacts(ctx, {
+        vat_method: input.method,
+        vat_accounting: input.timing,
+        vat_registered: input.registered ? 1 : 0,
+        ...(number.value !== undefined ? { mwst_no: number.value } : {}),
+      });
+      return ok();
+    });
 
     if (leavingSaldo) {
       // THE APPROVAL HISTORY SURVIVES. Deleting it on the way out was the previous behaviour and it
@@ -881,10 +1014,17 @@ export function configureVat(ctx: WorkspaceContext, input: ConfigureVatInput): R
       // approval is CLOSED at the day the method changed (or, absent a dated change, left open,
       // because nothing dates the departure and an invented date is a claim about the ESTV).
       if (input.methodChange !== undefined) closeGenerationsBefore(ctx, input.methodChange.validFrom);
+    } else if (enters && day !== null) {
+      const said = { terms: { rates, activities }, dated, ...(input.saldoGrant === undefined ? {} : { grantedFrom: input.saldoGrant.validFrom }) };
+      storeApprovals(ctx, was.approvals, layApprovals(was.eras, next, was.approvals, day, said));
     } else if (validFrom !== null) {
       if (input.saldoGrant !== undefined) closeGenerationsBefore(ctx, validFrom);
       writeGeneration(ctx, { validFrom, rates, activities });
+      const now = listApprovals(ctx);
+      if (day !== null && input.saldoGrant === undefined) storeApprovals(ctx, now, layApprovals(was.eras, next, now, day, null));
     }
+
+    if (day !== null) storeMethod(ctx, was, next, move, day, { dated, reason: input.methodCorrection?.reason.trim() ?? null, key: input.idempotencyKey });
 
     // On enabling MWST with no codes yet, seed the default Swiss set (US-A05.5's one-sentence setup).
     if (input.registered) {
@@ -915,6 +1055,7 @@ export function getVatConfig(ctx: WorkspaceContext): Result {
   // is a different question and `vat_return` answers it from the period's own dates.
   const today = bookToday(ctx);
   const current = openGeneration(ctx);
+  const lastApproved = listGenerations(ctx).pop();
 
   // §H-FX: the MWSTV Art. 45 conversion basis is MWST configuration too, so it is REPORTED where the
   // rest of the MWST configuration is read. It is not WRITTEN here, deliberately: the election is
@@ -940,11 +1081,16 @@ export function getVatConfig(ctx: WorkspaceContext): Result {
       // had no data at all without it and a screen that cannot show what it saved cannot be verified.
       saldoActivities: current?.activities ?? [],
       saldoValidFrom: current?.validFrom ?? null,
+      // Back to Saldo starts from what was approved last: rates, Tätigkeiten and their codes, instead of an empty form.
+      ...(current === null && lastApproved !== undefined ? { saldoLastApproved: { validTo: lastApproved.validTo, rates: lastApproved.rates, activities: lastApproved.activities } } : {}),
       saldoDeclarationBasis: electedDeclarationBasis(ctx, period),
       saldoDeclarationTaxPeriod: period,
       fxMethod: fx?.method ?? null,
       fxMethodTaxPeriod: period,
       fxMethodElectedFor: fx?.electedFor ?? null,
+      ...filingRhythmReport(ctx, today),
+      ...registrationQuestion(ctx),
+      ...methodHistoryReport(ctx),
     },
   });
 }
@@ -1009,12 +1155,11 @@ export function setSaldoDeclarationBasis(ctx: WorkspaceContext, input: SetSaldoD
   const basis = input.basis as SaldoDeclarationBasis;
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'set_saldo_declaration_basis', () => {
-    const method = ctx.store.db
-      .prepare('SELECT vat_method FROM workspace WHERE id = ?')
-      .get(ctx.workspaceId) as { vat_method: string | null } | undefined;
-    if (method?.vat_method !== 'saldo') {
+    // The methods of the Steuerperiode asked about, not the open one: 2026 can be Saldo and 2027 already effektiv.
+    const eras = methodsGoverning(ctx, `${input.taxPeriod}-01-01`, `${input.taxPeriod}-12-31`);
+    if (!eras.some((e) => taxedByFlatRate(e.method))) {
       return err('invalid_vat_method', {
-        method: method?.vat_method ?? 'none',
+        method: eras[eras.length - 1]?.method ?? 'none',
         reason: 'MWSTV Art. 88 Abs. 6 is a Saldosteuersatz simplification and has no meaning under the effektive Methode.',
       });
     }

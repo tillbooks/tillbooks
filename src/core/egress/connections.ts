@@ -1,6 +1,6 @@
 /**
- * E07, the connections a person set up: what the standing indicator says about the three ways TILL
- * can dial out on purpose (a settlement source, a Shopify store, a bank over EBICS).
+ * E07, the connections a person set up: what the standing indicator says about the ways TILL
+ * can dial out on purpose (a settlement source, a Shopify store, a bank over EBICS, new versions, exchange rates).
  *
  * WHY THIS EXISTS BESIDE THE SOCKET MONITOR. `monitor.ts` watches the sockets of the main thread. None
  * of the three connections opens one there: the settlement and shop requests run in a child process,
@@ -30,10 +30,11 @@
  */
 
 /**
- * The closed set of connections a person can set up (§H-ENUM; the public copy names the same four). `updates` is the
- * once-a-day npm version check (O01 small notice), on only after the person said yes (`releases.update_check`).
+ * The closed set of connections a person can set up (§H-ENUM; the public copy names the same five). `updates` is the
+ * once-a-day npm version check (O01 small notice), on only after the person said yes (`releases.update_check`). `rates` is the
+ * published exchange rates (US-A22.9), asked for only while `fx.rates_load` is on.
  */
-export const OUTBOUND_CONNECTIONS = ['settlement', 'shop', 'bank', 'updates'] as const;
+export const OUTBOUND_CONNECTIONS = ['settlement', 'shop', 'bank', 'updates', 'rates'] as const;
 export type OutboundConnection = (typeof OUTBOUND_CONNECTIONS)[number];
 
 export function isOutboundConnection(value: unknown): value is OutboundConnection {

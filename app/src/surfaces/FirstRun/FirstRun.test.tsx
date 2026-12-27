@@ -147,8 +147,8 @@ describe('FirstRun', () => {
     expect((apply.input.package as { meta: { id: string } }).meta.id).toBe('betriebsart_handel');
     expect(apply.input.expectPreviewSha256).toBe('sha-preview');
     expect(typeof apply.input.idempotencyKey).toBe('string');
-    // The act settles: "Anlegen" is a button again once the package is applied.
-    await screen.findByRole('button', { name: 'Anlegen' });
+    // The first company goes on in steps: what the person brings along comes next.
+    await screen.findByRole('heading', { name: 'Was bringst du mit?' });
   });
 
   it('D257: a package that cannot be applied still opens the new book (its default menu, one switch away)', async () => {
@@ -164,7 +164,7 @@ describe('FirstRun', () => {
     await waitFor(() => expect(calls.some((c) => c.action === 'config_standards')).toBe(true));
     expect(calls.some((c) => c.action === 'config_apply')).toBe(false);
     expect(screen.queryByRole('alert')).toBeNull();
-    await screen.findByRole('button', { name: 'Anlegen' });
+    await screen.findByRole('heading', { name: 'Was bringst du mit?' });
   });
 
   it('restores a backup through restore_backup with confirmed:true', async () => {
@@ -190,6 +190,34 @@ describe('FirstRun', () => {
     await user.type(screen.getByLabelText(/Backup-Datei/), '/tmp/books.tillbackup');
     await user.click(screen.getByRole('button', { name: 'Wiederherstellen' }));
     expect(await screen.findByText(/2 Portal-Links bleiben zu, bis du sie wieder freigibst/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Weiter' })).toBeInTheDocument();
+  });
+
+  it('restore critic K2: a setting that was made for another computer is named before it leaves', async () => {
+    const user = userEvent.setup();
+    setup({
+      verify_backup: VERIFIED,
+      restore_backup: ok({ workspaceId: 'ws_r', portalLinksAwaitingHandover: 0, settingsLeftOut: [{ key: 'files.belegeingang_folder', label: { en: 'Belegeingang folder', 'de-CH': 'Ordner Belegeingang' } }] }),
+      delivery_status: ok({ mode: 'up', scheduler: { enabled: false, lastTickAt: null, nextTickAt: null } }),
+    });
+    await openRestore(user);
+    await user.type(screen.getByLabelText(/Backup-Datei/), '/tmp/books.tillbackup');
+    await user.click(screen.getByRole('button', { name: 'Wiederherstellen' }));
+    expect(await screen.findByText(/für einen anderen Computer eingestellt: Ordner Belegeingang\./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Weiter' })).toBeInTheDocument();
+  });
+
+  it('G04 item 17: where the source is not here it says the day of the backup and the next invoice before it leaves', async () => {
+    const user = userEvent.setup();
+    setup({
+      verify_backup: VERIFIED,
+      restore_backup: ok({ workspaceId: 'ws_r', documentNumbers: { backupTakenAt: '2026-07-16T09:00:00.000Z', source: 'not_here', rule: 'say', series: [{ series: 'invoice', place: '2026', next: 'R-2026-0002', sourceKnown: false }] } }),
+      delivery_status: ok({ mode: 'up', scheduler: { enabled: false, lastTickAt: null, nextTickAt: null } }),
+    });
+    await openRestore(user);
+    await user.type(screen.getByLabelText(/Backup-Datei/), '/tmp/books.tillbackup');
+    await user.click(screen.getByRole('button', { name: 'Wiederherstellen' }));
+    expect(await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent === 'Ob nach der Sicherung vom 16.07.2026 noch Rechnungen verschickt wurden, weiss TILL hier nicht. Die nächste ist R-2026-0002.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Weiter' })).toBeInTheDocument();
   });
 
@@ -507,7 +535,7 @@ describe('FirstRun, adopting an existing book without a terminal (D166 point 8)'
     expect(headers.get('content-type')).toBe('application/json');
     expect(JSON.parse(String(adoptCall?.[1]?.body))).toEqual({ path: '/Users/du/Dokumente/till.db' });
     // Adoption is host configuration: no verb of the action registry is called for it.
-    expect(calls.some((c) => !['list_workspaces', 'list_restorable_backups', 'delivery_status'].includes(c.action))).toBe(false);
+    expect(calls.some((c) => !['list_workspaces', 'list_restorable_backups', 'delivery_status', 'migration_list_source_adapters'].includes(c.action))).toBe(false);
   });
 
   it('inside TILL.app, picks the file through the tillPick bridge, shows its name, and adopts that path', async () => {

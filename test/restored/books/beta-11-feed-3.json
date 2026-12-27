@@ -1,0 +1,9 @@
+{
+  "release": "1.0.0-beta.11",
+  "what": "An invented book that the published release wrote: a company without VAT, a settlement feed with one sale of 100.00 and one refund of 50.00, booked as one payout with its events in one entry, then a backup and a restore of the company by the same release. Every name and amount is invented.",
+  "schemaGeneration": 33,
+  "original": "ws_ad502f80-7f78-40be-a426-2d358bd4f601",
+  "restored": "ws_b19afd23-94df-4565-a1cf-4cea76afa5d1",
+  "sqlSha256": "379129b1a0bd7fb5d1491ac03bdb119c7184db0997c669068e992e577a1f418c",
+  "bookDigest": "76a5cc72bf8695204bae571a50d56f8cf3849ecc2ddaeee6028547bf77f7fdae"
+}

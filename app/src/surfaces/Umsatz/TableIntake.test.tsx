@@ -14,7 +14,9 @@ import { TillClient, type Transport, type RestResponse } from '../../lib/client'
 import { I18nProvider } from '../../i18n';
 import { CapabilitiesContext, ALLOW_ALL } from '../../lib/capabilities';
 import { WorkspaceProvider } from '../../app/workspace';
-import { UmsatzPage, EdgeDays, base64Of } from './Umsatz';
+import { UmsatzPage, base64Of } from './Umsatz';
+import { EdgeDays } from './Settlements';
+import { boardRoutes } from './board.test-support';
 import type { FromTable } from './TableIntake';
 // The engine's own list_accounts answer for the shipped chart (pinned by test/accounts/studio-list-accounts-fixture.test.mjs).
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
@@ -69,7 +71,15 @@ const REVIEW = {
 
 type Route = RestResponse | ((input: Record<string, unknown>, n: number) => RestResponse);
 
-function renderPage(routes: Record<string, Route>) {
+function renderPage(given: Record<string, Route>) {
+  // No question about a source is open in these tests.
+  const none: Record<string, Route> = {
+    settlement_readings: ok({ sources: [], rows: null, preview: null }),
+    settlement_pair_questions: ok({ pairs: [], waiting: [], toBook: [], pair: null }),
+    settlement_sale_questions: ok({ sources: [] }),
+    list_drafted_actions: ok({ actions: [] }),
+  };
+  const routes: Record<string, Route> = { ...boardRoutes().routes, ...none, ...given };
   const calls: { action: string; input: Record<string, unknown> }[] = [];
   const transport: Transport = async (action, input) => {
     calls.push({ action, input });
@@ -206,7 +216,7 @@ describe('the table door on /umsatz', () => {
     expect(screen.getByRole('combobox', { name: 'MWST auf Gebühren' })).toHaveTextContent('Keine');
   });
 
-  it('without the right to post there is the padlock and no file to load', () => {
+  it('without the right to read the books there is the padlock and no file to load', () => {
     render(
       <MemoryRouter>
         <TillClientProvider client={new TillClient(async () => refusal('permission_denied'))}>
@@ -221,7 +231,7 @@ describe('the table door on /umsatz', () => {
       </MemoryRouter>,
     );
     expect(screen.queryByTestId('umsatz-file-input')).toBeNull();
-    expect(screen.getByText('Abrechnungsereignisse prüfen braucht das Recht zu buchen.', { exact: false })).toBeInTheDocument();
+    expect(screen.getByText('Dafür brauchst du das Recht «Bücher und Auswertungen lesen».')).toBeInTheDocument();
   });
 
   it('a legacy workbook is refused in words', async () => {

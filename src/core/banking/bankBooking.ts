@@ -39,25 +39,28 @@ import type { LineInput } from '../ledger/postEntry.js';
 import { reverseOwnedEntry } from '../ledger/reverseEntry.js';
 import { recordPayment, reversePayment, PAYMENT_INTENTS, settledMinor, writeOffThresholdOf, openGuthabenOf, recordRefundNetting } from '../payments/payment.js';
 import { resolveRole, isRejection } from '../payments/accounts.js';
+import { resolveDifferenceAccount } from '../payments/differenceAccounts.js';
 import { computeLineTax, buildVatLines, mirrorVatLine, vatIntentRules } from '../vat/applyVat.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { RATE_MAX_SCALED, RATE_SCALE, formatRate, isCurrencyCode } from '../fx/rateMath.js';
 import { reimburseClaim } from '../hr/claims.js';
+import { refundAnswerForReader, refundOversOf, type RefundOverCredit } from '../debtors/refundCredit.js';
 import { MAX_TARGET_ITEMS, planAllocations, planContact, planExpenseClaims } from './bankTargets.js';
 import type { AllocationDocView, BankTargetRemainder, ClaimView } from './bankTargets.js';
 import { FX_COUNTER_LEG_CONSEQUENCE, bankTargetRefusal } from './bankTargetCatalogue.js';
-import { anzahlungVatClearingsOf, anzahlungVatCorrectionsOfLink, clearAnzahlungVat, planAnzahlungVat, refundableVatGuthabenOf } from './anzahlungVat.js';
+import { anzahlungVatClearingsOf, anzahlungVatCorrectionsOfLink, clearAnzahlungVat, clearedButFreeOf, planAnzahlungVat, refundableVatGuthabenOf } from './anzahlungVat.js';
 import { getSetting } from '../settings/settings.js';
 import { readLineFee } from './statementFacts.js';
 import type { AnzahlungVatPlan } from './anzahlungVat.js';
 import type { BankTargetConsequence } from './bankTargetCatalogue.js';
 import { settledOnVendorBill } from '../purchase/reads.js';
-import { invoiceSettlementFigures, planInvoiceSettlement } from './qrMatch.js';
+import { invoiceSettlementFigures, planInvoiceSettlement, nothingOpenReason } from './qrMatch.js';
 import { markBatchPaid, liveBatchOfBill } from './pain001.js';
 import { expandEntry } from '../ledger/compose.js';
 import { pinFor } from '../agent/vorschlagPin.js';
 import { appendDraftHistory } from '../agent/draftHistory.js';
 import { DRAFT_SUPERSEDED_REASON } from '../agent/draftedActions.js';
+import { moneyReleaseRefusal } from '../agent/moneyRelease.js';
 import type { ComposeExpandOk } from '../ledger/compose.js';
 import { counterpartyKeyOf } from './bankProposals.js';
 import { directionOf, factorAmountMinor, invalidViaReason, readLiveRule, recipeOfRow, restLegIndex } from './bankStandards.js';
@@ -72,6 +75,7 @@ import {
   DRAFT_LINE_DECIDED_REASON,
   HAS_REVERSAL_SQL,
   bankLegsOf,
+  paymentCashOfLeg,
   reversalOf,
   controlAccountRoleOf,
   claimedLegs,
@@ -85,9 +89,11 @@ import {
   withDecisionProvenance,
   writeLineLink,
 } from './bankLines.js';
+import { isTransferAccount, ownLedgerOfIban, sideWaitingFor, transferAccounts, transferOnItsWay } from './onTheWay.js';
+import { otherCurrencyTransferOf, transferInOtherCurrency } from './ownTransfer.js';
 import { computeRuleProvenance } from './ruleStats.js';
 import { markBookedMembers, planPayout, PayoutAbort, postPlanSideEntries, payoutEntryText, payoutBookingModeOf } from '../settlement/payoutBreakdown.js';
-import { payoutsMatching } from '../settlement/payoutLink.js';
+import { payoutAnswerOf, payoutCandidatesOf, payoutOfferedTo, recordPayoutAnswer, recordPayoutLine } from '../settlement/payoutPairs.js';
 import type { PayoutPlan } from '../settlement/payoutBreakdown.js';
 import { applyLegOverrides, readLegOverrides, recordLegOverrides } from '../settlement/payoutLegOverrides.js';
 import type { AppliedLegOverride, PayoutLegOverrideInput } from '../settlement/payoutLegOverrides.js';
@@ -134,6 +140,11 @@ function abort(result: Err): never {
 }
 
 export const MAX_TEXT = 500;
+/**
+ * The most legs of a split a person or an agent types. The legs of a payout breakdown (`target.settlement`) are the
+ * payout's own parts, as many as it has: the booking takes them only when they are exactly the plan's
+ * (`payout_breakdown_changed` otherwise), so naming a settlement never carries a leg of the caller's.
+ */
 const MAX_LEGS = 20;
 
 /**
@@ -335,8 +346,10 @@ function validateTarget(raw: unknown): { target: BookBankLineTarget } | { error:
   }
   const via = t['viaAccountId'];
   if (via !== undefined && (typeof via !== 'string' || via.length === 0)) return { error: err('invalid_input', { field: 'target.viaAccountId' }) };
+  const another = t['anotherTransfer'];
+  if (another !== undefined && typeof another !== 'boolean') return { error: err('invalid_input', { field: 'target.anotherTransfer' }) };
   const legsRaw = t['legs'];
-  if (!Array.isArray(legsRaw) || legsRaw.length === 0 || legsRaw.length > MAX_LEGS) {
+  if (!Array.isArray(legsRaw) || legsRaw.length === 0 || (legsRaw.length > MAX_LEGS && t['settlement'] === undefined)) {
     return { error: err('invalid_input', { field: 'target.legs', reason: `one to ${MAX_LEGS} legs` }) };
   }
   const legs: BankLineLeg[] = [];
@@ -418,6 +431,7 @@ function validateTarget(raw: unknown): { target: BookBankLineTarget } | { error:
       kind: 'accounts',
       legs,
       ...(typeof via === 'string' ? { viaAccountId: via } : {}),
+      ...(another === true ? { anotherTransfer: true } : {}),
       ...(ack === true ? { acknowledgeFx: true } : {}),
       ...(settlement !== undefined ? { settlement } : {}),
     },
@@ -569,6 +583,8 @@ export type BankBookingPreview = {
    */
   readonly entries: { currency: string; date?: string; lines: BankPreviewLine[] }[];
   readonly warnings: string[];
+  /** US-A14.25: with the warning `refund_over_credit`, how much is too much and what it is made of, per currency. */
+  readonly refundOverCredit?: RefundOverCredit[];
   readonly consequences: BankTargetConsequence[];
   /** What the caller must acknowledge on the target before it books (`fx_counter_leg`: `acknowledgeFx: true`). */
   readonly acknowledgementsRequired: string[];
@@ -743,7 +759,7 @@ function composeSettlement(ctx: WorkspaceContext, row: BankTxnRow, given: Exclud
   if (done !== null && done.remainder !== null && extra.remainder === undefined) {
     extra = { ...extra, remainder: { kind: done.remainder.kind, amountMinor: done.remainder.amountMinor } };
   }
-  const booking = bookingPreviewOf(given.kind, verdict, { ...extra, entries: run.entries, warnings: done?.warnings ?? [] });
+  const booking = bookingPreviewOf(given.kind, verdict, { ...extra, entries: run.entries, warnings: done?.warnings ?? [], ...(done?.refundOverCredit !== undefined ? { refundOverCredit: done.refundOverCredit } : {}) });
   return ok<ComposeBankLineOk>({
     mode: 'expand',
     composed: verdict.ok,
@@ -910,6 +926,8 @@ export function composeBankLine(ctx: WorkspaceContext, input: ComposeBankLineInp
       booking: bookingPreviewOf('accounts', built.error, { deviationMinor }),
     });
   }
+  const twice = transferBookedTwice(ctx, row, bank.ledgerAccountId, target.legs, target.anotherTransfer === true);
+  if (twice !== null) return refused(twice, target);
   const base = baseCurrencyOf(ctx);
   const composed = expandEntry(ctx, { date: lineBookingDate(row), lines: built.lines }, row.currency !== base ? { currency: row.currency } : {});
   if (!composed.ok) return composed;
@@ -992,6 +1010,8 @@ export type BookBankLineOk = {
    * each with the plan's and the booked account, code and VAT, the leg's gross and the reason. Absent without one.
    */
   payoutOverrides?: AppliedLegOverride[];
+  /** US-A14.25: with the warning `refund_over_credit`, how much is too much and what it is made of, per currency. */
+  refundOverCredit?: RefundOverCredit[];
 };
 
 /**
@@ -1026,7 +1046,7 @@ export function bookBankLine(ctx: WorkspaceContext, input: BookBankLineInput): R
 
   const scopedKey = bookingScopedKey(input.bankTxnId as string, input.idempotencyKey as string, given);
   const replayed = ctx.store.recallIdempotent<Result<BookBankLineOk>>(ctx.workspaceId, scopedKey, 'book_bank_line');
-  if (replayed !== undefined) return replayed;
+  if (replayed !== undefined) return refundAnswerForReader(ctx, replayed);
 
   const row = readBankTxn(ctx, input.bankTxnId as string);
   if (row === undefined) return err('not_found', { bankTxnId: input.bankTxnId });
@@ -1048,7 +1068,8 @@ export function bookBankLine(ctx: WorkspaceContext, input: BookBankLineInput): R
     target = given;
   }
 
-  return runGuarded(() =>
+  // Cut again on the way out: the same key may have booked elsewhere since the look above, for somebody who reads more.
+  const answer = runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'book_bank_line', () =>
       {
         const booked = performBooking(ctx, row, target, { text: input.text, ...(given.kind === 'rule' ? { ruleId: given.standardId, restLeg } : {}) });
@@ -1059,6 +1080,7 @@ export function bookBankLine(ctx: WorkspaceContext, input: BookBankLineInput): R
       },
     ),
   );
+  return refundAnswerForReader(ctx, answer);
 }
 
 /**
@@ -1200,7 +1222,7 @@ function withPayoutWarning(
   if (row.credit_debit !== 'CRDT' || payoutBookingModeOf(ctx) === 'transfer_only') return ok<BookBankLineOk>(booked);
   const date = lineBookingDate(row);
   const left: { system: string; processor: string; payoutEventId: string; eventIds: string[] }[] = [];
-  for (const m of payoutsMatching(ctx, { amountMinor: row.amount_minor, day: date }, null)) {
+  for (const m of payoutCandidatesOf(ctx, row.id)) { // A42 section 19: the payouts still free for this line; a taken one, or a line called no payout, warns nothing
     const planned = planPayout(ctx, { system: m.row.source_system, processor: m.row.source_processor, payoutEventId: m.row.event_id, line: { bankTxnId: row.id, ledgerAccountId: bankLedgerId, date, amountMinor: row.amount_minor } });
     if (!planned.ok) continue;
     const eventIds = (planned as unknown as PayoutPlan).members.filter((x) => x.outcome === 'booked').map((x) => x.eventId);
@@ -1240,7 +1262,7 @@ function dispatchBooking(
       if (target.legs.some((l) => l.fx !== undefined)) {
         return bookToAccountsFx(ctx, row, bankLedgerId, target, withText, warnings);
       }
-      return bookToAccounts(ctx, row, bankLedgerId, target.legs, withText, warnings, target.viaAccountId);
+      return bookToAccounts(ctx, row, bankLedgerId, target.legs, { ...withText, ...(target.anotherTransfer === true ? { anotherTransfer: true } : {}) }, warnings, target.viaAccountId);
     }
     case 'contact':
       return bookContact(ctx, row, bankLedgerId, target, opts, warnings);
@@ -1328,7 +1350,7 @@ function bookOpenItem(
       abort(err('currency_mismatch', { bankTxnId: row.id, lineCurrency: row.currency, documentCurrency: fig.currency }));
     }
     const principal = fig.principalMinor;
-    if (principal <= 0 && fig.feesOpenMinor <= 0) abort(err('already_paid', { documentId: fig.documentId, status: fig.status }));
+    if (principal <= 0 && fig.feesOpenMinor <= 0) abort(err(nothingOpenReason(fig.status), { documentId: fig.documentId, status: fig.status }));
     const dueMinor = principal + fig.feesOpenMinor;
     const surplus = row.amount_minor > dueMinor;
     if (surplus && mode === 'write_off') {
@@ -1341,7 +1363,7 @@ function bookOpenItem(
       abort(err('invalid_input', { field: 'target.remainder', reason: 'a shortfall stays open or is written off; on_account is for a surplus' }));
     }
     const plan = planInvoiceSettlement(fig, row.amount_minor, mode === 'write_off');
-    if (plan.allocations.length === 0) abort(err('already_paid', { documentId: fig.documentId, status: fig.status }));
+    if (plan.allocations.length === 0) abort(err(nothingOpenReason(fig.status), { documentId: fig.documentId, status: fig.status }));
     // US-A14.13 (D233 decision 5): `fee` books the invoice's shortfall as Bankspesen the payer's bank deducted
     // (A14's `feeMinor`, on `bank.fee_account`). When the statement names the charges (camt `Chrgs`, A20's
     // facts, structured only), the shortfall must be exactly them AND deducted from this credit (`ChrgInclInd` true): anything
@@ -1679,7 +1701,7 @@ function bookContact(
   // against that contact's open Guthaben in A14, oldest first, so the cash it hands back is no longer there
   // to allocate. A refund larger than the open Guthaben is refused unless the call states it
   // (`target.beyondGuthaben`), which books the rest on account as before.
-  const netting: { paymentId: string; amountMinor: number; cashMinor: number }[] = [];
+  const netting: { paymentId: string; amountMinor: number; cashMinor: number; usedBeforeMinor: number; vatKeptMinor: number }[] = [];
   const isRefund = plan.payment !== null && ((plan.counterpartyKind === 'customer' && !moneyIn) || (plan.counterpartyKind === 'supplier' && moneyIn));
   if (isRefund) {
     const guthaben = openGuthabenOf(ctx, plan.contactId, moneyIn ? 'outgoing' : 'incoming');
@@ -1700,7 +1722,7 @@ function bookContact(
     for (const g of guthaben) {
       if (left <= 0) break;
       const cash = Math.min(left, g.openMinor);
-      netting.push({ paymentId: g.paymentId, amountMinor: g.amountMinor, cashMinor: cash });
+      netting.push({ paymentId: g.paymentId, amountMinor: g.amountMinor, cashMinor: cash, usedBeforeMinor: g.amountMinor - g.openMinor, vatKeptMinor: 0 });
       left -= cash;
     }
   }
@@ -1712,7 +1734,9 @@ function bookContact(
     const open = netting
       .flatMap((n) => {
         const v = vatOpen.get(n.paymentId);
-        return v === undefined ? [] : [{ paymentId: n.paymentId, amountMinor: v.amountMinor, openMinor: Math.min(n.cashMinor, v.openMinor) }];
+        // Money a cancel gave back whose VAT is cleared already leaves first, as when it is set off again (US-A14.26).
+        const cash = v === undefined ? 0 : n.cashMinor - clearedButFreeOf(ctx, n.paymentId, n.usedBeforeMinor);
+        return v === undefined ? [] : [{ paymentId: n.paymentId, amountMinor: v.amountMinor, openMinor: Math.min(cash, v.openMinor) }];
       })
       .filter((o) => o.openMinor > 0);
     if (open.length > 0) {
@@ -1750,6 +1774,8 @@ function bookContact(
           left -= cash;
         }
       } else {
+        // On record, so that this money is never taken for money whose VAT is cleared (`clearedButFreeOf`).
+        for (const n of netting) n.vatKeptMinor = open.find((o) => o.paymentId === n.paymentId)?.openMinor ?? 0;
         warnings.push('anzahlung_vat_refund_uncorrected');
       }
     }
@@ -1761,6 +1787,9 @@ function bookContact(
     const paymentId = paid['paymentId'] as string;
     const entryId = typeof paid['entryId'] === 'string' ? (paid['entryId'] as string) : null;
     recordRefundNetting(ctx, paymentId, netting);
+    // US-A14.25: the money has left, so the line books; that it is more than the customer had is said, never swallowed.
+    const refundOver = refundOversOf(paid['warnings']);
+    if (refundOver.length > 0) warnings.push('refund_over_credit');
     // Owner, 21.10.2026 (setting `bank.anzahlung_vat`, default off): the Umsatzsteuer on a received customer
     // Anzahlung, booked now on 1300 and cleared when A14 applies the Guthaben to the invoice. The decision
     // names this entry (so the raw Storno refuses it, L3); the payment's entry is held by the line's claim.
@@ -1817,6 +1846,7 @@ function bookContact(
       warnings,
       entryIds: [entryId, vatEntryId, ...correctionIds].filter((e): e is string => e !== null),
       contact: contactAnswer,
+      ...(refundOver.length > 0 ? { refundOverCredit: refundOver } : {}),
     });
   }
   const entry = plan.entry;
@@ -2023,7 +2053,8 @@ export function planFxAccounts(
     }
   }
   const moneyIn = row.credit_debit === 'CRDT';
-  const role = resolveRole(ctx, moneyIn ? 'salesFxRealised' : 'purchaseFxRealised');
+  // One account for both legs, so it nets to zero whatever the company names for gains and losses.
+  const role = resolveDifferenceAccount(ctx, moneyIn ? 'sales' : 'purchase', 'loss', currency);
   if (isRejection(role)) return { error: role as Err };
   const baseMinor = fxLegs.reduce((s, x) => s + x.leg.amountMinor, 0);
   const foreignMinor = fxLegs.reduce((s, x) => s + x.leg.fx!.amountMinor, 0);
@@ -2288,6 +2319,10 @@ function bookPaymentBatch(
 
   let state: 'booked' | 'matched' = 'matched';
   if (batch.status === 'generated') {
+    // D284 `agent.money_release`: marking a run paid from a line is a money release under `person_only` (the
+    // statement may be one the agent imported itself). Inside the transaction, so the refusal writes nothing.
+    const released = moneyReleaseRefusal(ctx, 'book_bank_line');
+    if (released !== null) abort(released as Err);
     // A18 books ONE payment per item of the run, dated the line's booking date; it writes no link.
     // K1: the key is derivable from the line and its generation, and `mark_batch_paid` is public, so the
     // run is marked paid in this composite's own idempotency scope: a `mark_batch_paid` made first under
@@ -2400,7 +2435,13 @@ function matchExistingEntry(
     .all(entryId, bankLedgerId) as { id: string; signed: number; currency: string }[];
   if (legs.length === 0) abort(err('entry_not_on_bank_account', { entryId, ledgerAccountId: bankLedgerId }));
   const claimed = claimedLegs(ctx);
-  const free = legs.filter((l) => !claimed.lineIds.has(l.id));
+  const free = legs
+    .filter((l) => !claimed.lineIds.has(l.id))
+    .map((l) => {
+      // A payment recorded before the statement came books its base value; the bank shows its cash.
+      const cash = l.currency === row.currency ? undefined : paymentCashOfLeg(ctx, bankLedgerId, row.currency, { entryId, signedMinor: l.signed });
+      return cash === undefined ? l : { ...l, signed: cash, currency: row.currency };
+    });
   if (free.length === 0) {
     abort(err('entry_already_linked', { entryId, bankTxnId: claimed.holderOf.get(legs[0]!.id) ?? null }));
   }
@@ -2409,6 +2450,9 @@ function matchExistingEntry(
   // matches a debit of the bank account, money out a credit; the other side is a different movement.
   const sameDirection = free.filter((l) => l.currency === row.currency && Math.sign(l.signed) === Math.sign(signed));
   if (sameDirection.length === 0) {
+    // B2: the leg is there and runs the line's way, in the other own account's currency. Its amount is not the bank's.
+    const foreign = otherCurrencyTransferOf(ctx, row, bankLedgerId, { entryId });
+    if (foreign !== null) abort(transferInOtherCurrency(row, foreign));
     abort(err('direction_mismatch', {
       bankTxnId: row.id,
       entryId,
@@ -2609,22 +2653,14 @@ export function buildAccountsLines(
   return { lines: merged };
 }
 
-function bookToAccounts(
-  ctx: WorkspaceContext,
-  row: BankTxnRow,
-  bankLedgerId: string,
-  legs: readonly BankLineLeg[],
-  opts: { text?: string | undefined; ruleId?: string },
-  warnings: string[],
-  viaAccountId?: string,
-): Result<BookBankLineOk> {
-  const date = lineBookingDate(row);
-  const built = buildAccountsLines(ctx, row, bankLedgerId, legs, lineBookingDate(row), viaAccountId);
-  if ('error' in built) abort(built.error);
-  // Critic A39R2-2: an own-account transfer is booked ONCE. A leg onto another own Bankkonto's ledger while
-  // an unclaimed leg with this line's signed amount already sits on THIS ledger, in a live entry that also
-  // books that account, is the transfer the other side already booked: refuse and name it to match. This
-  // is the engine's own guard, so booking every `sure` proposal of one inbox read cannot post it twice.
+/**
+ * Critic A39R2-2: an own-account transfer is booked ONCE. A leg onto another own Bankkonto's ledger while an unclaimed
+ * leg with this line's signed amount already sits on THIS ledger, in a live entry that also books that account, is the
+ * transfer the other side already booked: refused, naming it to match. This is the engine's own guard, so booking every
+ * `sure` proposal of one inbox read cannot post it twice. B2: between two currencies the amounts never agree, so any
+ * such leg of the other account's currency refuses (`ownTransfer.ts`). The preview asks the same question.
+ */
+function transferBookedTwice(ctx: WorkspaceContext, row: BankTxnRow, bankLedgerId: string, legs: readonly BankLineLeg[], anotherTransfer: boolean): Err | null {
   const ownLedgers = new Map(
     (
       ctx.store.db
@@ -2632,9 +2668,20 @@ function bookToAccounts(
         .all(ctx.workspaceId, row.bank_account_id) as { id: string; ledger_account_id: string }[]
     ).map((a) => [a.ledger_account_id, a.id]),
   );
+  const booking: { ledgerId: string; bankAccountId: string; onItsWay: boolean }[] = [];
   for (const leg of legs) {
-    const otherBankAccountId = ownLedgers.get(leg.accountId);
-    if (otherBankAccountId === undefined) continue;
+    const direct = ownLedgers.get(leg.accountId);
+    if (direct !== undefined) booking.push({ ledgerId: leg.accountId, bankAccountId: direct, onItsWay: false });
+    else if (!anotherTransfer && isTransferAccount(ctx, leg.accountId)) {
+      // A39 §22: its other side may stand here in one entry already. The line's IBAN says which own account that is; without
+      // one, any of them. Where a side waits on such an account, this is its arrival, and an older entry is another transfer.
+      const from = lineOtherLedger(ctx, row);
+      const others = [...ownLedgers].filter(([ledgerId]) => ledgerId !== bankLedgerId && (from === null || from === ledgerId));
+      if (sideWaitingFor(transferAccounts(ctx), row, bankLedgerId, from)?.currency === row.currency) continue;
+      for (const [ledgerId, bankAccountId] of others) booking.push({ ledgerId, bankAccountId, onItsWay: true });
+    }
+  }
+  for (const { ledgerId, bankAccountId: otherBankAccountId, onItsWay } of booking) {
     const booked = ctx.store.db
       .prepare(
         `SELECT jl.entry_id AS entryId FROM journal_line jl JOIN journal_entry e ON e.id = jl.entry_id
@@ -2645,16 +2692,46 @@ function bookToAccounts(
             AND NOT ${HAS_REVERSAL_SQL('e.id', 'e.workspace_id')}
           ORDER BY jl.rowid LIMIT 1`,
       )
-      .get(ctx.workspaceId, bankLedgerId, signedAmountOf(row), row.currency, leg.accountId) as { entryId: string } | undefined;
+      .get(ctx.workspaceId, bankLedgerId, signedAmountOf(row), row.currency, ledgerId) as { entryId: string } | undefined;
     if (booked !== undefined) {
-      abort(err('transfer_already_booked', {
+      return err('transfer_already_booked', {
         bankTxnId: row.id,
         entryId: booked.entryId,
         otherBankAccountId,
-        reason: 'the other side already booked this transfer; match it with target existing_entry',
-      }));
+        reason: onItsWay
+          ? 'the other side already booked this transfer; match it with target existing_entry, or say anotherTransfer: true if this line is a different transfer'
+          : 'the other side already booked this transfer; match it with target existing_entry',
+      });
     }
+    // Without an IBAN nothing says that a transfer in another currency is this one.
+    const foreign = onItsWay && lineOtherLedger(ctx, row) === null ? null : otherCurrencyTransferOf(ctx, row, bankLedgerId, { accountId: ledgerId });
+    if (foreign !== null) return transferInOtherCurrency(row, foreign);
+    const waiting = onItsWay || anotherTransfer ? null : transferOnItsWay(ctx, row, bankLedgerId, ledgerId);
+    if (waiting !== null) return waiting;
   }
+  return null;
+}
+
+/** The ledger account of the own bank account the line's counterparty IBAN names, or null. */
+function lineOtherLedger(ctx: WorkspaceContext, row: BankTxnRow): string | null {
+  const detail = ctx.store.db.prepare('SELECT counterparty_iban AS iban FROM bank_txn_detail WHERE workspace_id = ? AND bank_txn_id = ?').get(ctx.workspaceId, row.id) as { iban: string | null } | undefined;
+  return ownLedgerOfIban(ctx, detail?.iban);
+}
+
+function bookToAccounts(
+  ctx: WorkspaceContext,
+  row: BankTxnRow,
+  bankLedgerId: string,
+  legs: readonly BankLineLeg[],
+  opts: { text?: string | undefined; ruleId?: string; anotherTransfer?: boolean },
+  warnings: string[],
+  viaAccountId?: string,
+): Result<BookBankLineOk> {
+  const date = lineBookingDate(row);
+  const built = buildAccountsLines(ctx, row, bankLedgerId, legs, lineBookingDate(row), viaAccountId);
+  if ('error' in built) abort(built.error);
+  const twice = transferBookedTwice(ctx, row, bankLedgerId, legs, opts.anotherTransfer === true);
+  if (twice !== null) abort(twice);
   // Critic A39-11 (owner decision): a hand-typed leg onto the Debitoren or Kreditoren control account is
   // allowed (a correction, an opening difference), but it moves a receivable or payable with no document,
   // so the answer says so; settling an open item is `open_item`.
@@ -2689,6 +2766,8 @@ function bookToAccounts(
     entryId,
     // Critic D175-C5: the Buchungsregel that booked the line, on the decision row itself.
     ruleId: opts.ruleId ?? null,
+    // A39 §22: the person's word that the transfer the refusal names is another one, on the decision itself.
+    ...(opts.anotherTransfer === true ? { note: 'Anderer Übertrag als der schon gebuchte' } : {}),
     claims: bankLegsOf(ctx, bankLedgerId, [entryId]).map((l) => l.lineId),
   });
   syncCreditRow(ctx, row, 'dismissed');
@@ -2865,6 +2944,88 @@ export function ignoreBankLine(ctx: WorkspaceContext, input: IgnoreBankLineInput
       return ok<IgnoreBankLineOk>({ bankTxnId: row.id, state: 'ignored', linkId, reason, alreadyIgnored: false });
     }),
   );
+}
+
+// --- answer_bank_line_payout (A42 section 19, the chooser) -----------------------------------------------
+
+export interface AnswerBankLinePayoutInput {
+  bankTxnId?: string;
+  answer?: string;
+  idempotencyKey?: string;
+}
+
+export type AnswerBankLinePayoutOk = {
+  bankTxnId: string;
+  /** What stands for the line now: `none` (a person said it is no payout) or `ask` (the book answers again). */
+  answer: 'none' | 'ask';
+  recordId: string | null;
+  /** False where the line already stood so: nothing was written. */
+  changed: boolean;
+};
+
+/**
+ * A person says that ONE open bank line is no payout of a payment provider (`none`), or takes that back (`ask`). The line
+ * then goes on to the rules and accounts like any other line, and the payouts it could have been stay free for the other
+ * lines. One append-only row (`settlement_payout_line`), no entry, no decision on the line.
+ *
+ * Refused: a line that is not open (`line_not_open`: a booked line keeps the payout it took, and a `none` there would
+ * read as if it had none), a line no payout is offered to (`not_a_payout_line`), and `transfer_only`, where TILL pairs
+ * no payout with a line (`payout_booking_off`). The same answer twice writes once.
+ */
+export function answerBankLinePayout(ctx: WorkspaceContext, input: AnswerBankLinePayoutInput): Result<AnswerBankLinePayoutOk> {
+  const screened = screenPayoutAnswer(ctx, input);
+  if ('done' in screened) return screened.done;
+  const { row, answer, scopedKey } = screened;
+  return runGuarded(() =>
+    ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'answer_bank_line_payout', () => {
+      const recordId = recordPayoutAnswer(ctx, row.id, answer);
+      return ok<AnswerBankLinePayoutOk>({ bankTxnId: row.id, answer, recordId, changed: true });
+    }),
+  );
+}
+
+/**
+ * Everything `answer_bank_line_payout` checks before it writes: `done` is the verb's whole answer (a refusal, a replay,
+ * or the line already standing so), else the row to write. One screen for the verb and for the pre-draft check.
+ */
+function screenPayoutAnswer(
+  ctx: WorkspaceContext,
+  input: AnswerBankLinePayoutInput,
+): { done: Result<AnswerBankLinePayoutOk>; replayed?: true } | { row: BankTxnRow; answer: 'none' | 'ask'; scopedKey: string } {
+  const capable = ctx.capabilities.assert('post');
+  if (!capable.ok) return { done: capable };
+  const guard = requireString(input.bankTxnId, 'bankTxnId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return { done: guard };
+  if (input.answer !== 'none' && input.answer !== 'ask') return { done: err('invalid_input', { field: 'answer', allowed: ['none', 'ask'] }) };
+  const answer: 'none' | 'ask' = input.answer;
+  const scopedKey = JSON.stringify(['answer_bank_line_payout', input.bankTxnId, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result<AnswerBankLinePayoutOk>>(ctx.workspaceId, scopedKey, 'answer_bank_line_payout');
+  if (replayed !== undefined) return { done: replayed, replayed: true };
+  const row = readBankTxn(ctx, input.bankTxnId as string);
+  if (row === undefined) return { done: err('not_found', { bankTxnId: input.bankTxnId }) };
+  if (payoutBookingModeOf(ctx) === 'transfer_only') return { done: err('payout_booking_off', { setting: 'settlement.book_with_bank_line' }) };
+  const current = lineStateOf(ctx, row);
+  if (current.state !== 'open') return { done: lineNotOpen(row, current.state, current.link) };
+  // As a booking and an ignore: a line that may be a duplicate is decided as such first. `none` would take it out of
+  // its row and let the other lines of the row be answered before anybody said whether the line exists twice.
+  const duplicate = duplicateDecisionPending(ctx, row.id);
+  if (duplicate !== null) return { done: duplicate };
+  const stands = payoutAnswerOf(ctx, row.id);
+  const saidNone = stands.kind === 'no_payout';
+  if (answer === 'none' && stands.kind !== 'one' && stands.kind !== 'pick' && !saidNone) return { done: err('not_a_payout_line', { bankTxnId: row.id }) };
+  if ((answer === 'none') === saidNone) return { done: ok<AnswerBankLinePayoutOk>({ bankTxnId: row.id, answer, recordId: null, changed: false }) };
+  return { row, answer, scopedKey };
+}
+
+/**
+ * The pre-draft check of `answer_bank_line_payout`: a governed seat's call that can only fail never queues as a
+ * Vorschlag. A key that already answered once is refused on the line it answered (a new answer takes a new key).
+ */
+export function prevalidateAnswerBankLinePayout(ctx: WorkspaceContext, input: AnswerBankLinePayoutInput): Err | undefined {
+  const screened = screenPayoutAnswer(ctx, input);
+  if (!('done' in screened)) return undefined;
+  if (screened.replayed === true) return err('idempotency_key_conflict', { bankTxnId: input.bankTxnId, reason: 'this key already answered the line: a new answer takes a new key' });
+  return screened.done.ok ? undefined : screened.done;
 }
 
 /** Retire the line's decision on record (superseded, never deleted; its claims released with it). */
@@ -3240,6 +3401,9 @@ function bookPayoutBreakdown(
     abort(err('payout_not_this_line', { bankTxnId: row.id, reason: 'a payout is money in, in the workspace currency' }));
   }
   const date = lineBookingDate(row);
+  // A42 section 19: how the payout comes to this line, read BEFORE anything is posted (the rule's answer, or a
+  // person's pick), kept with the booking below. A payout the line cannot take is refused by the plan.
+  const offered = payoutOfferedTo(ctx, row.id, ref);
   const planned = planPayout(ctx, {
     system: ref.system,
     processor: ref.processor,
@@ -3247,6 +3411,7 @@ function bookPayoutBreakdown(
     line: { bankTxnId: row.id, ledgerAccountId: bankLedgerId, date, amountMinor: row.amount_minor },
   });
   if (!planned.ok) abort(planned as Err);
+  if (offered === null) abort(err('payout_not_this_line', { bankTxnId: row.id, payoutEventId: ref.payoutEventId }));
   const plan = planned as unknown as PayoutPlan;
   const legKey = (l: { accountId: string; amountMinor: number; taxCode?: string | undefined; taxAmountMinor?: number | undefined }): string =>
     JSON.stringify([l.accountId, l.amountMinor, l.taxCode ?? null, l.taxAmountMinor ?? null]);
@@ -3310,6 +3475,9 @@ function bookPayoutBreakdown(
     claims: bankLegsOf(ctx, bankLedgerId, [entryId]).map((l) => l.lineId),
   });
   markBookedMembers(ctx, plan, ids as string[], `booked with bank line ${row.id}`);
+  // A42 section 19, point 1: which payout this line took, in this transaction. The payout is never offered to another
+  // line while this booking stands; reopening the line reverses the entry and frees both.
+  recordPayoutLine(ctx, { bankTxnId: row.id, system: ref.system, processor: ref.processor, payoutEventId: plan.payoutEventId ?? ref.payoutEventId, entryId, how: offered.how, dayDistance: offered.dayDistance });
   // UI pilot unit 2: one append-only record per override (plan and booked account, code and VAT, the reason, who,
   // when), and one audit-chain row each, in this transaction.
   for (const id of recordLegOverrides(ctx, plan, { bankTxnId: row.id, linkId, entryId }, applied)) {

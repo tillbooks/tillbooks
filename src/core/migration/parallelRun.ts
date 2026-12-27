@@ -10,7 +10,7 @@
  * THIS FILE COMPUTES NOTHING BEYOND INTEGER-RAPPEN SUBTRACTION (P2 by absence). Every TILL-side figure
  * is FETCHED from the read model that owns it: A08 `computeTrialBalance` per period, A07
  * `computeVatReturn` per Ziffer for the workspace's method, A16 `listOpenItems` and A17
- * `listPayableOpenItems` for the open-item counts and totals. The difference is integer subtraction;
+ * `openPayablesAsOf` for the open-item counts and totals. The difference is integer subtraction;
  * there is no rounding because there is no arithmetic beyond subtraction.
  *
  * ZERO TOLERANCE, NO DIAL (spec §6b Fixed): a 0-Rappen difference passes, ANY nonzero difference
@@ -31,9 +31,10 @@ import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { err, ok } from '../result.js';
 import { computeTrialBalance } from '../reports/index.js';
-import { computeVatReturn, monthsOfVatPeriod } from '../vat/index.js';
+import { vatReturnFor, monthsOfVatPeriod } from '../vat/index.js';
 import { listOpenItems } from '../debtors/index.js';
-import { listPayableOpenItems } from '../banking/index.js';
+import { openPayablesAsOf } from '../purchase/index.js';
+import { taxedByFlatRate } from '../vat/flatRate.js';
 
 /** The MWST filing methods (§H-ENUM, single-sourced here): effektiv quarterly, saldo semi-annual. */
 export const MWST_METHODS = ['effektiv', 'saldo'] as const;
@@ -133,7 +134,7 @@ function periodBounds(method: MwstMethod, period: unknown): { start: string; end
   if (method === 'effektiv' && !isQuarter) {
     return { error: err('period_outside_window', { period, method, boundary: 'quarter', expected: 'YYYY-Qn' }) };
   }
-  if (method === 'saldo' && !isSemester) {
+  if (taxedByFlatRate(method) && !isSemester) {
     return { error: err('period_outside_window', { period, method, boundary: 'semester', expected: 'YYYY-Hn' }) };
   }
   const months = monthsOfVatPeriod(period);
@@ -231,18 +232,18 @@ export function declareParallelFigures(
 /** The TILL figure for one declared reference, or null when the read model could not answer it. */
 function computeFigure(ctx: WorkspaceContext, kind: FigureKind, ref: string, bounds: { start: string; end: string }): number | null {
   if (kind === 'trial_balance') {
-    const tb = computeTrialBalance(ctx, { periodStart: bounds.start, periodEnd: bounds.end });
+    const tb = computeTrialBalance(ctx, { periodStart: bounds.start, periodEnd: bounds.end }, { ledger: true });
     if (!tb.ok) return null;
     const rows = tb.rows as ReadonlyArray<{ account: { number: string }; closingMinor: number }>;
     const row = rows.find((r) => r.account.number === ref);
     return row === undefined ? 0 : row.closingMinor;
   }
   if (kind === 'vat_return') {
-    const ret = computeVatReturn(ctx, { periodStart: bounds.start, periodEnd: bounds.end });
+    const ret = vatReturnFor(ctx, 'parallel_run', { periodStart: bounds.start, periodEnd: bounds.end });
     if (!ret.ok) return null;
     if (ref === 'payable') return ret.payableMinor as number;
     if (ref === 'credit') return ret.creditMinor as number;
-    if (ref === 'net') return (ret.totalTaxDueMinor as number) - (ret.totalInputTaxMinor as number);
+    if (ref === 'net') return (ret.payableMinor as number) - (ret.creditMinor as number);
     const lines = ret.lines as ReadonlyArray<{ code: string; baseMinor: number; taxMinor: number; rateBp: number | null }>;
     const line = lines.find((l) => l.code === ref);
     if (line === undefined) return 0;
@@ -259,13 +260,12 @@ function computeFigure(ctx: WorkspaceContext, kind: FigureKind, ref: string, bou
     // 'total' (or any other ref) reads the base-currency open total the tiles show.
     return op.baseTotalOpenMinor as number;
   }
-  // open_items_ap: A17's payable open items. No asOf filter exists, so this is the point-in-time
-  // payable position; the Rappen comparison is exact on whatever the read model returns.
-  const ap = listPayableOpenItems(ctx, {});
-  if (!ap.ok) return null;
-  const items = ap.items as ReadonlyArray<{ amountMinor: number }>;
-  if (ref === 'count') return items.length;
-  return items.reduce((n, i) => n + i.amountMinor, 0);
+  // open_items_ap: A17's supplier bills open AS OF the period end (D286 op-tie-date): a bill dated after the
+  // period never counts, and a payment after the period end leaves a bill open on that day, the same bound the
+  // AR side reads with `asOf`.
+  const ap = openPayablesAsOf(ctx, bounds.end);
+  if (ref === 'count') return ap.count;
+  return ap.totalMinor;
 }
 
 // --- runParallelCheck (US-G20.3) ----------------------------------------------------------------

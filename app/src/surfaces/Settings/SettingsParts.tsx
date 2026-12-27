@@ -5,7 +5,7 @@
  * link (`?focus=` deep link), the mark column (`settings.scope_mark` on every person row) and the marked words of a
  * search.
  */
-import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { formatDate, useI18n } from '../../i18n';
@@ -34,12 +34,17 @@ import { IconButton } from '../../components/IconButton';
 import { Tooltip } from '../../components/Tooltip';
 import { refusalText } from '../../components/states';
 import { LockGlyph } from '../../components/states/glyphs';
+import { ChevronRightGlyph } from '../../components/icons';
+import { SURFACE_CATALOG, type NavIconName } from '../../app/nav';
 import { NavIcon } from '../../app/nav-icons';
 import { useSeatNames } from '../../app/useSeatNames';
 import { PrefRow } from '../MySettings/MySettings';
 import { SettingControl } from './SettingControl';
 import { numberRangeExtras, type NumberRange } from './NumberRanges';
 import { PaymentDials } from './PaymentDials';
+import { ContactTemplateName, DEFAULT_CONTACT_TEMPLATE_SETTING } from './DefaultContactTemplate';
+import { ITEM_NUMBER_RANGES_SETTING, itemNumberRangeWords } from './ItemNumberRanges';
+import { SOD_RULES_KEY, pairWords, pairsOf } from './SodPairs';
 import { ApiTokens } from './ApiTokens';
 import { RateCards } from '../Time/RateCards';
 import { bookDayOf } from '../../lib/bookDay';
@@ -86,7 +91,8 @@ export interface Toast {
 export type Write = (s: SettingEntryView, next: SettingValue | null, isUndo?: boolean, reason?: string) => Promise<void>;
 
 /** Saving on change: the value in flight, the refusals per row, the toast with Rückgängig. */
-export function useSettingWrites(workspaceId: string | null, locale: Locale) {
+/** `onStored` hears every change that was stored, the Rückgängig of the toast included. */
+export function useSettingWrites(workspaceId: string | null, locale: Locale, onStored?: () => void) {
   const client = useClient();
   const [pending, setPending] = useState<Record<string, SettingValue>>({});
   const [errors, setErrors] = useState<Record<string, Err>>({});
@@ -106,6 +112,8 @@ export function useSettingWrites(workspaceId: string | null, locale: Locale) {
     return () => window.clearTimeout(id);
   }, [toast]);
 
+  const heard = useRef(onStored);
+  heard.current = onStored;
   const write: Write = useCallback(
     async (s, next, isUndo = false, reason) => {
       if (workspaceId === null) return;
@@ -130,6 +138,7 @@ export function useSettingWrites(workspaceId: string | null, locale: Locale) {
         return;
       }
       reloadSettingsCatalog();
+      heard.current?.();
       setToast({
         label: textOf(s.presentation.label, locale),
         undo: isUndo ? null : () => void write({ ...s, overridden: true }, before.overridden ? before.value : null, true),
@@ -179,22 +188,37 @@ export function MineMark({ title }: { title: string }) {
   );
 }
 
+/** Pages under another page's route, which stand in no menu and so not in its catalog. */
+const OWN_ICONS: Readonly<Record<string, NavIconName>> = { '/operations/backups': 'captureInbox' };
+
+/** The glyph a page wears in the menu and the palette, found by its route. */
+export function pageIcon(route: string): NavIconName | null {
+  return SURFACE_CATALOG.find((s) => s.path === route)?.icon ?? OWN_ICONS[route] ?? null;
+}
+
 /**
  * A settings page of the area: the word itself is the link, the whole row its target (D214 rules, the owner's
- * "1990s button" finding S2). No Öffnen glyph in the control column and no hover tint.
+ * "1990s button" finding S2). Its own glyph stands in the mark column and an arrow closes the row, so it reads as a
+ * way to another page and never as a setting without a control. Never a button, and no hover tint.
  */
-export function PageRow({ label, id, route, lead }: { label: ReactNode; id: string; route: string; lead?: ReactNode }) {
+export function PageRow({ label, id, route, why }: { label: ReactNode; id: string; route: string; why?: ReactNode }) {
+  const icon = pageIcon(route);
   return (
     <SettingRow
       label={
-        <Link className="settings-page-link" to={route}>
-          {label}
-        </Link>
+        <>
+          <Link className="settings-page-link" to={route}>
+            {label}
+          </Link>
+          {why !== undefined && <span className="settings-page-why">{why}</span>}
+        </>
       }
       dataKey={`page:${id}`}
-      {...(lead !== undefined ? { lead } : {})}
+      lead={icon === null ? null : <NavIcon name={icon} size={16} />}
     >
-      {null}
+      <span className="settings-page-arrow" aria-hidden="true">
+        <ChevronRightGlyph size={16} />
+      </span>
     </SettingRow>
   );
 }
@@ -241,7 +265,8 @@ export function Row({
   const fixed = s.fixed === true;
   const allowed = !fixed && can(s.owningCapability);
   const label = textOf(s.presentation.label, locale);
-  const description = plainDescription(s, locale);
+  // The pairs' registry text explains the stored text to an agent (commas, ids); a person picks names here.
+  const description = s.key === SOD_RULES_KEY ? t('settingsHub.pairs.tip') : plainDescription(s, locale);
   // A41 ask-first, unanswered: the row's dot in the warn ink and these words first on the label's tip; the
   // answer is the row's own "Vorschlag übernehmen" (or any pick in the control), never a line under the row.
   const open = s.askFirst && !s.answered;
@@ -265,7 +290,7 @@ export function Row({
       {...(tip !== undefined ? { description: tip } : {})}
       changed={s.overridden}
       open={open}
-      reset={allowed && (s.overridden || s.stale === true) ? { defaultLabel: valueWords(s, s.default, locale, areas), onReset } : undefined}
+      reset={allowed && (s.overridden || s.stale === true) ? { defaultLabel: s.key === ITEM_NUMBER_RANGES_SETTING ? itemNumberRangeWords(s.default, t) : s.key === DEFAULT_CONTACT_TEMPLATE_SETTING ? t('settingsHub.contactTemplates.none') : valueWords(s, s.default, locale, areas), onReset } : undefined}
       tools={
         <>
           {open && allowed && (
@@ -273,7 +298,7 @@ export function Row({
           )}
           {numbers.tools}
           {onCopyLink !== undefined && <CopyLink context={label} onCopy={onCopyLink} />}
-          {!fixed && <IconButton icon="history" small context={label} aria-expanded={historyOpen} onClick={() => setHistoryOpen((o) => !o)} />}
+          {!fixed && <IconButton icon="history" small name={t('settingsHub.history.name')} context={label} aria-expanded={historyOpen} onClick={() => setHistoryOpen((o) => !o)} />}
         </>
       }
       mark={
@@ -289,7 +314,7 @@ export function Row({
         <>
           {error !== null && (
             <p className="status-line status-error" role="alert">
-              {refusalText(t, error, { own: 'settingsHub.refusal', params: refusalParams(error) })}
+              {refusalText(t, error, { own: 'settingsHub.refusal', params: refusalParams(error), ...(s.key === STOCK_ACCOUNT_SETTING ? { keys: { reason_required: 'settingsHub.refusal.stock_account_reason' } } : {}) })}
             </p>
           )}
           {error !== null && error.error === 'reason_required' && allowed && <ReasonField context={label} onSubmit={onReason} />}
@@ -297,10 +322,13 @@ export function Row({
         </>
       }
     >
-      <SettingControl setting={s} value={value} areas={areas} labelId={labelId} disabled={!allowed} locale={locale} onChange={onChange} />
+      <SettingControl setting={s} value={value} areas={areas} labelId={labelId} disabled={!allowed} locale={locale} onChange={(next) => (s.key === DEFAULT_CONTACT_TEMPLATE_SETTING && next === '' ? onReset() : onChange(next))} />
     </SettingRow>
   );
 }
+
+/** Moving the stock account can cost the book its valuation, so its `reason_required` says that first. */
+const STOCK_ACCOUNT_SETTING = 'inventory.control_account';
 
 /** The refusal's own words for its message placeholders (`{minimum}`, `{highestNumber}`, `{display}`, ...). */
 function refusalParams(error: Err): Record<string, string> {
@@ -389,7 +417,12 @@ export function History({ setting: s, areas, workspaceId, locale }: { setting: S
   }, [client, workspaceId, s.key, s.value]);
   if (changes === null) return null;
   if (changes.length === 0) return <p className="settings-history-empty">{t('settingsHub.history.none')}</p>;
-  const words = (v: SettingValue | null) => valueWords(s, v ?? s.default, locale, areas);
+  const words = (v: SettingValue | null) => {
+    if (s.key === ITEM_NUMBER_RANGES_SETTING) return itemNumberRangeWords(v ?? s.default, t);
+    if (s.key === DEFAULT_CONTACT_TEMPLATE_SETTING) return <ContactTemplateName id={String(v ?? '')} />;
+    if (s.key === SOD_RULES_KEY && pairsOf(v ?? s.default).length > 0) return pairsOf(v ?? s.default).map((pair) => pairWords(locale, t, pair)).join('; ');
+    return valueWords(s, v ?? s.default, locale, areas);
+  };
   return (
     <ul className="settings-history" aria-label={t('settingsHub.history.name')}>
       {changes.map((c) => (
@@ -416,26 +449,6 @@ export async function copyText(text: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/** A letter of a query and its umlaut, so "ander" marks "änder" (the matcher folds the same way). */
-const UMLAUT: Readonly<Record<string, string>> = { a: '[aä]', o: '[oö]', u: '[uü]' };
-
-/**
- * D260 point 4: the searched words marked in a name. Every word of two letters or more is marked wherever it stands,
- * an umlaut or not, case ignored.
- */
-export function markWords(text: string, query: string): ReactNode {
-  const words = query
-    .trim()
-    .split(/\s+/)
-    .filter((w) => w.length >= 2)
-    .map((w) => [...w.toLowerCase()].map((c) => UMLAUT[c] ?? c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(''));
-  if (words.length === 0) return text;
-  const re = new RegExp(`(${words.join('|')})`, 'gi');
-  const parts = text.split(re);
-  if (parts.length === 1) return text;
-  return parts.map((part, i) => (i % 2 === 1 ? <mark key={i} className="settings-mark">{part}</mark> : part));
 }
 
 /**

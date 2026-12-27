@@ -16,6 +16,7 @@ import { useState } from 'react';
 
 import type { Err } from '../../lib/client';
 import { useT, formatMoney, formatDate } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PaymentError } from './PaymentError';
@@ -39,7 +40,7 @@ export function ReverseDialog({ payment, error, onConfirm, onCancel }: ReverseDi
       message={t('payment.confirm.reverse', {
         date: formatDate(payment.date),
         amount: formatMoney(payment.amountMinor, payment.currency),
-        number: summary.kind === 'one' ? summary.value : t('payment.documentCount', { n: summary.value }),
+        number: summary.kind === 'one' ? summary.value ?? t('payment.confirm.reverseBill') : t('payment.documentCount', { n: summary.value }),
       })}
       confirmLabel={t('payment.reverse')}
       onConfirm={() => onConfirm(date)}
@@ -52,7 +53,7 @@ export function ReverseDialog({ payment, error, onConfirm, onCancel }: ReverseDi
       <ConsequenceLine verb="reverse_payment" />
       <label className="pay-field">
         <span>{t('payment.confirm.reverseDate')}</span>
-        <input className="field" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+        <DateField draft value={date || null} onChange={(iso) => setDate(iso ?? '')} />
       </label>
       {error !== null && <PaymentError error={error} currency={payment.currency} />}
     </ConfirmDialog>

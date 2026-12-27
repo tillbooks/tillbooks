@@ -11,7 +11,10 @@
  *    `settlement_event_override`): `handled_outside` marks the event handled outside the import (a person
  *    booked it by hand, or it needs no booking): the import books nothing for it (`skipped`, reason
  *    `handled_outside`) and the pre-filing check does not list it `missing`. `withdraw_handled` takes that
- *    back. It books nothing and links to no entry. The row keeps how many restatements the event had when it
+ *    back. It books nothing. With `entryId` (A43 §2c) it names the entry a person booked the event with by hand: posted,
+ *    standing, of this company, moving the source's clearing account by the event's amount, and no other event's booking. The
+ *    event is then on the books by that entry, for as long as it stands: reversed, the event is `missing` again, and
+ *    `withdraw_handled` with the same `entryId` takes a wrong link back. The row keeps how many restatements the event had when it
  *    was written (`amendments_seen`): a restatement arriving later lists the event `override_check` until a
  *    person sets the override again (or withdraws it and the import books it).
  *
@@ -30,10 +33,22 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { isGovernedSeat } from '../access/index.js';
-import { readSource } from './template.js';
+import { readSource, readStoredTemplate } from './template.js';
 import { decidingTestResolution, flaggedTest, keyValuesOf, testResolutionsOf } from './flags.js';
-import { restatementsOf } from './restated.js';
+import { latestStatedOf, restatementsOf } from './restated.js';
+import { bookedByLines, isSaleKind, linesOfEntry, recordBooking, standsIn } from './bookings.js';
+import type { SaleBooking } from './bookings.js';
+import { PAYOUT_KINDS } from './revenueAccounts.js';
+import { clearingAccountOfEntry, clearingListOf } from './clearingDays.js';
+import type { ClearingList } from './clearingDays.js';
+import { noteClearing, NOT_TAKEN_BACK } from './clearingMoney.js';
+import type { PaidFor } from './clearingMoney.js';
 import { handledOutsideOf, standingMarksOf } from './overrides.js';
+import { InvoiceQuestions } from './saleInvoice.js';
+import { judge } from './saleJudge.js';
+import type { BookedName } from './saleJudge.js';
+import { SourcePairs } from './salePair.js';
+import type { SourceName } from './salePair.js';
 import { decisionReplayCovers } from '../agent/decisionGrant.js';
 
 /** The two answers of the test track (D198 stateless check S5). */
@@ -51,6 +66,12 @@ export const RESOLUTION_REFUSALS: Readonly<Record<string, string>> = {
   human_only: 'only a person resolves a settlement event; an agent\'s call becomes a Vorschlag a person approves',
   event_not_observed: 'this source never showed TILL an event with this id',
   override_not_active: 'this event carries no active handled_outside override to withdraw',
+  entry_not_found: 'there is no posted entry with this id in this company',
+  entry_reversed: 'this entry was reversed: link one that stands',
+  entry_of_another_event: 'this entry books another event of a settlement source already',
+  entry_amount: 'this entry does not move the clearing account of the source by the amount of the event',
+  entry_not_linked: 'nobody linked this entry to the event by hand, so there is no link to take back',
+  settlement_template_missing: 'the source has no booking template yet, so its clearing account is not known (set_settlement_template)',
   booked_with_payout: 'this event was booked with its payout (entryId); while that booking stands it can be neither overridden nor withdrawn: reverse the booking to bring the event back to the import',
 };
 
@@ -59,6 +80,8 @@ export interface ResolveSettlementEventInput {
   processor?: unknown;
   eventId?: unknown;
   resolution?: unknown;
+  /** With `handled_outside` or `withdraw_handled`: the entry that books the event by hand. */
+  entryId?: unknown;
   reason?: unknown;
   idempotencyKey?: unknown;
 }
@@ -68,6 +91,7 @@ interface Prepared {
   processor: string;
   eventId: string;
   resolution: SettlementResolution;
+  entryId: string | null;
   reason: string;
 }
 
@@ -82,6 +106,8 @@ export type ResolveSettlementEventOk = {
    * the override answers decide for the named event only and list nothing.
    */
   events: { eventId: string; kind: string; day: string; amountMinor: number }[];
+  /** With a linked entry: what the check before filing names the sale now, by the table of `saleJudge.ts`, or null. The link holds either way. */
+  bookedOtherwise?: BookedName | null;
 };
 
 function isErr<T>(x: T | Err): x is Err {
@@ -111,12 +137,17 @@ function prepare(ctx: WorkspaceContext, input: ResolveSettlementEventInput): Pre
   if (typeof input.resolution !== 'string' || !(SETTLEMENT_RESOLUTIONS as readonly string[]).includes(input.resolution)) {
     return err('invalid_input', { field: 'resolution', reason: `one of ${SETTLEMENT_RESOLUTIONS.join(', ')}` }) as Err;
   }
+  const entryId = input.entryId ?? null;
+  if (entryId !== null && (typeof entryId !== 'string' || entryId.trim().length === 0)) return err('invalid_input', { field: 'entryId', reason: 'the id of the posted entry that books the event' }) as Err;
+  if (entryId !== null && !(OVERRIDE_RESOLUTIONS as readonly string[]).includes(input.resolution)) {
+    return err('invalid_input', { field: 'entryId', reason: 'only with handled_outside or withdraw_handled' }) as Err;
+  }
   // D203 point 5: the reason is optional; absent, null or blank is stored as an empty text (who and when stay).
   if (input.reason !== undefined && input.reason !== null && (typeof input.reason !== 'string' || input.reason.length > 500)) {
     return err('invalid_input', { field: 'reason', reason: 'optional; a line of at most 500 characters, kept with the resolution' }) as Err;
   }
   const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
-  return { system: source.system, processor: source.processor, eventId: input.eventId.trim(), resolution: input.resolution as SettlementResolution, reason };
+  return { system: source.system, processor: source.processor, eventId: input.eventId.trim(), resolution: input.resolution as SettlementResolution, entryId: entryId === null ? null : (entryId as string).trim(), reason };
 }
 
 function wasSeen(ctx: WorkspaceContext, system: string, processor: string, eventId: string): boolean {
@@ -139,6 +170,62 @@ function wasSeen(ctx: WorkspaceContext, system: string, processor: string, event
   );
 }
 
+/**
+ * Did a person link this entry to the event, or did TILL mark it when it booked? A sale's or refund's link is kept as such. A
+ * payout itself TILL never marks, only its parts. Any other event's link is known by the row of its money (`noteClearing`); one
+ * from before those rows were kept cannot be told from TILL's mark, and only reversing the entry takes it back.
+ */
+const linkedByHand = (ctx: WorkspaceContext, system: string, processor: string, eventId: string, entryId: string): boolean =>
+  ctx.store.db
+    .prepare(
+      `SELECT 1 FROM settlement_booking WHERE workspace_id = @ws AND source_system = @system AND source_processor = @processor AND event_id = @eventId AND entry_id = @entryId AND made_by = 'hand'
+        UNION ALL SELECT 1 FROM settlement_feed_event WHERE workspace_id = @ws AND source_system = @system AND source_processor = @processor AND event_id = @eventId AND kind IN (${[...PAYOUT_KINDS].map((k) => `'${k}'`).join(', ')})
+        UNION ALL SELECT 1 FROM settlement_clearing_entry r JOIN settlement_event_override o ON o.workspace_id = r.workspace_id AND o.id = r.link_id
+         WHERE r.workspace_id = @ws AND r.entry_id = @entryId AND o.source_system = @system AND o.source_processor = @processor AND o.event_id = @eventId LIMIT 1`,
+    )
+    .get({ ws: ctx.workspaceId, system, processor, eventId, entryId }) !== undefined;
+
+/** The entry a person booked an event with, checked, and what its lines say the event was booked as; else the refusal. */
+function linkOf(ctx: WorkspaceContext, system: string, processor: string, eventId: string, entryId: string): Pick<SaleBooking, 'as' | 'of' | 'word' | 'amountMinor' | 'vatMinor'> & { kind: string; clearing: string; pays: PaidFor[] } | Err {
+  const db = ctx.store.db;
+  const at = { system, processor, eventId, entryId };
+  if (db.prepare("SELECT 1 FROM journal_entry WHERE workspace_id = ? AND id = ? AND status = 'posted' AND reverses_entry_id IS NULL").get(ctx.workspaceId, entryId) === undefined) return refuse('entry_not_found', at);
+  if (!standsIn(ctx, entryId)) return refuse('entry_reversed', at);
+  const taken = db
+    .prepare(
+      `SELECT 1 FROM settlement_event WHERE workspace_id = @ws AND entry_id = @entryId
+        UNION ALL SELECT 1 FROM settlement_event_override o WHERE o.workspace_id = @ws AND o.entry_id = @entryId AND NOT (o.source_system = @system AND o.source_processor = @processor AND o.event_id = @eventId)
+           AND o.resolution = 'handled_outside' AND ${NOT_TAKEN_BACK} LIMIT 1`,
+    )
+    .get({ ws: ctx.workspaceId, ...at });
+  if (taken !== undefined) return refuse('entry_of_another_event', at);
+  const template = readStoredTemplate(ctx, system, processor)?.template;
+  if (template === undefined) return refuse('settlement_template_missing', { system, processor });
+  const stated = latestStatedOf(ctx, system, processor, eventId)?.figures;
+  const lines = linesOfEntry(ctx, entryId);
+  // The clearing account of the entry's day, else the one of the source's the entry touches (A42 §18).
+  const clearing = clearingAccountOfEntry(ctx, clearingListOf(ctx, system, processor) as ClearingList, entryId);
+  const moved = lines.filter((l) => l.accountId === clearing).reduce((sum, l) => sum + l.signedMinor, 0);
+  if (stated === undefined || moved === 0 || moved !== stated.amountMinor) return refuse('entry_amount', { ...at, amountMinor: stated?.amountMinor ?? null, movedMinor: moved });
+  const figures = { kind: stated.kind, amountMinor: stated.amountMinor, vatMinor: stated.vatMinor, clearing, pays: [] };
+  if (db.prepare('SELECT 1 FROM payment WHERE workspace_id = ? AND journal_entry_id = ?').get(ctx.workspaceId, entryId) !== undefined) return { ...figures, as: 'pays_invoice', of: null, word: null };
+  const { day } = db.prepare('SELECT date AS day FROM journal_entry WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, entryId) as { day: string };
+  const own = lines.filter((l) => l.accountId !== clearing);
+  const { on, ...as } = bookedByLines(ctx, { system, processor }, own, 'hand', day);
+  const pays = !isSaleKind(stated.kind) || as.of === null || on === null ? [] : [{ of: as.of, accountId: on, amountMinor: own.reduce((sum, l) => sum + (l.accountId === on ? l.signedMinor : 0), 0) }];
+  return { ...figures, ...as, pays };
+}
+
+/** What the table makes of a sale and the entry a person just linked to it. */
+function nameOfLink(ctx: WorkspaceContext, s: SourceName, eventId: string, link: Pick<SaleBooking, 'as' | 'of' | 'word'>): BookedName | null {
+  const e = ctx.store.db
+    .prepare('SELECT event_id AS eventId, kind, day, amount_minor AS amountMinor FROM settlement_feed_event WHERE workspace_id = ? AND source_system = ? AND source_processor = ? AND event_id = ?')
+    .get(ctx.workspaceId, s.system, s.processor, eventId) as { eventId: string; kind: string; day: string; amountMinor: number } | undefined;
+  if (e === undefined || !isSaleKind(e.kind)) return null;
+  const pairs = new SourcePairs(ctx);
+  return judge(pairs, s, { ...link, madeBy: 'hand' }, pairs.saysOf(new InvoiceQuestions(ctx, s.system, s.processor), e)).name;
+}
+
 // The readers of the answers per event live in `overrides.ts` (A42 added the inclusion rows); re-exported here
 // for the callers that imported them from this module.
 export { activeOverridesOf, handledOutsideOf } from './overrides.js';
@@ -151,7 +238,7 @@ export function resolveSettlementEvent(ctx: WorkspaceContext, input: ResolveSett
   // D213 R9: a person's act. The agent's call is drafted before this runs; a governed seat never executes it on its
   // own call. D213 P4a: the replay of the owner's decision on this very Vorschlag (their words) runs.
   if (isGovernedSeat(ctx.store, ctx.actor) && !decisionReplayCovers(ctx, 'resolve_settlement_event', input as Record<string, unknown>)) return refuse('human_only');
-  const { system, processor, eventId, resolution, reason } = prepared;
+  const { system, processor, eventId, resolution, entryId, reason } = prepared;
   const scopedKey = JSON.stringify(['resolve_settlement_event', system, processor, input.idempotencyKey]);
   const replay = ctx.store.recallIdempotent<Result<ResolveSettlementEventOk>>(ctx.workspaceId, scopedKey, 'resolve_settlement_event');
   if (replay !== undefined) return replay;
@@ -165,20 +252,30 @@ export function resolveSettlementEvent(ctx: WorkspaceContext, input: ResolveSett
         // ANY mark of it stands, neither answer of the override is taken: a withdraw would let the import book it a
         // second time, and an override on top of the mark is a later row that could be withdrawn the same way.
         const marks = standingMarksOf(ctx, system, processor, eventId).get(eventId) ?? [];
-        if (marks.length > 0) throw new ResolutionAbort(refuse('booked_with_payout', { system, processor, eventId, entryId: marks[0], entryIds: marks }));
+        const takesBack = resolution === 'withdraw_handled' && entryId !== null;
+        if (takesBack && !(marks.includes(entryId) && linkedByHand(ctx, system, processor, eventId, entryId))) throw new ResolutionAbort(refuse('entry_not_linked', { system, processor, eventId, entryId }));
+        if (marks.length > 0 && !takesBack) throw new ResolutionAbort(refuse('booked_with_payout', { system, processor, eventId, entryId: marks[0], entryIds: marks }));
         const active = handledOutsideOf(ctx, system, processor, eventId).get(eventId);
-        if (resolution === 'withdraw_handled' && active === undefined) {
+        if (resolution === 'withdraw_handled' && !takesBack && active === undefined) {
           throw new ResolutionAbort(refuse('override_not_active', { system, processor, eventId }));
         }
+        const link = resolution === 'handled_outside' && entryId !== null ? linkOf(ctx, system, processor, eventId, entryId) : null;
+        if (link !== null && isErr(link)) throw new ResolutionAbort(link);
         const seen = restatementsOf(ctx, system, processor, eventId).get(eventId)?.length ?? 0;
         ctx.store.db
           .prepare(
-            `INSERT INTO settlement_event_override (id, workspace_id, source_system, source_processor, event_id, resolution, amendments_seen, reason, actor, at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO settlement_event_override (id, workspace_id, source_system, source_processor, event_id, resolution, amendments_seen, reason, actor, at, entry_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(resolutionId, ctx.workspaceId, system, processor, eventId, resolution, seen, reason, ctx.actor, now);
+          .run(resolutionId, ctx.workspaceId, system, processor, eventId, resolution, seen, reason, ctx.actor, now, entryId);
+        if (link !== null && entryId !== null) {
+          const { clearing, pays, ...as } = link;
+          recordBooking(ctx, { system, processor }, { ...as, eventId, entryId, madeBy: 'hand' });
+          noteClearing(ctx, entryId, { system, processor, accountId: clearing }, pays, resolutionId);
+        }
         ctx.audit.record({ entityKind: 'settlement_event_override', entityId: resolutionId, action: 'create', actor: ctx.actor, at: now });
-        return ok<ResolveSettlementEventOk>({ resolutionId, system, processor, eventId, resolution, events: [] });
+        const bookedOtherwise = link === null ? null : nameOfLink(ctx, { system, processor }, eventId, link);
+        return ok<ResolveSettlementEventOk>({ resolutionId, system, processor, eventId, resolution, events: [], ...(link === null ? {} : { bookedOtherwise }) });
       }
       const keys = keyValuesOf(ctx, system, processor, eventId);
       ctx.store.db
@@ -191,7 +288,7 @@ export function resolveSettlementEvent(ctx: WorkspaceContext, input: ResolveSett
       // Every observed event of the source this row now decides, among those its flags mark test.
       const rows = testResolutionsOf(ctx, system, processor);
       const observed = ctx.store.db
-        .prepare('SELECT event_id, kind, day, amount_minor FROM settlement_feed_event WHERE workspace_id = ? AND source_system = ? AND source_processor = ? ORDER BY day, rowid')
+        .prepare(`SELECT event_id, kind, day, amount_minor FROM settlement_feed_event WHERE workspace_id = ? AND source_system = ? AND source_processor = ? ORDER BY day, rowid`)
         .all(ctx.workspaceId, system, processor) as { event_id: string; kind: string; day: string; amount_minor: number }[];
       const events = observed
         .filter((o) => flaggedTest(ctx, system, processor, o.event_id))

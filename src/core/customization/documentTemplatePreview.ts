@@ -18,6 +18,7 @@ import type { Result } from '../result.js';
 import { renderInvoicePdf, buildMinimalPdf, pdfEscape } from '../sales/invoice.js';
 import { renderCreditNotePdf } from '../sales/creditNote.js';
 import { renderDunningPdf } from '../dunning/pdf.js';
+import { withheldByKind } from './dispatch.js';
 import { resolveRenderTemplate } from './documentTemplates.js';
 
 interface TemplateRowLite {
@@ -44,7 +45,7 @@ function latestDunningTarget(ctx: WorkspaceContext): { runId: string; debtorId: 
     .prepare(
       `SELECT i.run_id AS runId, i.debtor_id AS debtorId
          FROM dunning_item i JOIN dunning_run r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
-        WHERE i.workspace_id = ? AND r.status IN ('issued', 'sent')
+        WHERE i.workspace_id = ? AND r.status IN ('issued', 'sent') AND i.taken_back_on IS NULL
         ORDER BY r.run_date DESC, i.rowid ASC LIMIT 1`,
     )
     .get(ctx.workspaceId) as { runId: string; debtorId: string } | undefined;
@@ -102,6 +103,10 @@ function sampleBodyPdf(
 /**
  * Preview a template (spec US-G05.2): against `sampleDocumentId`, else the most recent real
  * document of the template's kind, else synthetic sample data. Read-only in every branch.
+ *
+ * A real document is rendered only for a caller who may read it (`withheldByKind`, the send log's rule): the verb
+ * opens with `read_master_data`, and the PDF is the whole invoice. Everybody else gets the sample plus `withheld`,
+ * decided before any lookup, so neither a named id nor the automatic pick tells whether a document exists.
  */
 export function previewDocumentTemplate(
   ctx: WorkspaceContext,
@@ -112,10 +117,13 @@ export function previewDocumentTemplate(
     .get(ctx.workspaceId, input.templateId) as TemplateRowLite | undefined;
   if (template === undefined) return err('not_found', { templateId: input.templateId });
   const kind = template.document_kind;
+  // The kinds with a real render below; a credit note is read by the invoice's own verb, `get_document`.
+  const rendersReal = kind === 'invoice' || kind === 'credit_note' || kind === 'dunning_run';
+  const withheld = rendersReal ? withheldByKind(ctx)(kind === 'credit_note' ? 'invoice' : kind) : null;
 
   // A real document of the kind, when one exists, rendered by ITS OWN render path with the
   // template override: what the preview shows is what the artifact would be, not a facsimile.
-  if (kind === 'invoice' || kind === 'credit_note') {
+  if (withheld === null && (kind === 'invoice' || kind === 'credit_note')) {
     const documentId = input.sampleDocumentId ?? latestDocumentOf(ctx, kind);
     if (documentId !== undefined) {
       const rendered =
@@ -138,7 +146,7 @@ export function previewDocumentTemplate(
     }
   }
 
-  if (kind === 'dunning_run' && input.sampleDocumentId === undefined) {
+  if (withheld === null && kind === 'dunning_run' && input.sampleDocumentId === undefined) {
     const target = latestDunningTarget(ctx);
     if (target !== undefined) {
       const rendered = renderDunningPdf(ctx, {
@@ -159,8 +167,8 @@ export function previewDocumentTemplate(
     }
   }
 
-  // No real document yet (or a quote, which has no renderer today, spec §0 item 2): the synthetic
-  // MUSTER sample, under the candidate template's own locale and footer.
+  // No real document yet, none this caller may read (or a quote, which has no renderer today, spec §0
+  // item 2): the synthetic MUSTER sample, under the candidate template's own locale and footer.
   const resolved = resolveRenderTemplate(ctx, { documentKind: kind, templateId: template.id });
   const pdf = sampleBodyPdf(ctx, kind, resolved.footerLines);
   const base64 = Buffer.from(pdf, 'latin1').toString('base64');
@@ -170,5 +178,6 @@ export function previewDocumentTemplate(
     sourceDocumentId: null,
     templateId: template.id,
     locale: resolved.locale,
+    ...(withheld === null ? {} : { withheld }),
   });
 }

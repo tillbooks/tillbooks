@@ -27,6 +27,7 @@
  * actually changed (A20-C2).
  */
 
+import { refundAnswerForReader, refundOversOf, type RefundOverCredit } from '../debtors/refundCredit.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
@@ -36,7 +37,9 @@ import { baseCurrencyOf } from '../fx/rates.js';
 import { normalizeIban } from '../setup/iban.js';
 import { applySavedView } from '../customization/views.js';
 import { recordIncomingCredit, matchIncomingByQrr } from './qrMatch.js';
-import { parseCamt, hashCamtStatement } from './camt.js';
+import type { InvoiceReads } from './qrMatch.js';
+import { CAMT_INPUT_MAX_BYTES, parseCamt, hashCamtStatement } from './camt.js';
+import { claimPayrollBatch } from '../payroll/bankBatch.js';
 import { decideSuccessor, isEbicsFedAccount, readFeedBook } from './ebics/feed.js';
 import type { FeedPosition, FeedSkippedRange, FeedStatementRef } from './ebics/feed.js';
 import type { CamtClassification, CamtCreditDebit, ParsedBankStatement, ParsedCamtEntry, CamtSkipReason } from './camt.js';
@@ -58,7 +61,7 @@ import { coverageOf, lineDayOf, movementKeyOf, periodOf, storedMovements } from 
 import type { PossibleDuplicate } from './statementDedupe.js';
 import type { LineDecision, PossibleDuplicateReason } from './statementDedupe.js';
 import { readCamtMatchConfig, rankDebitCandidates, needsReviewFor, CONFIDENCE_RANK } from './debitRanking.js';
-import type { CamtMatchConfig, CamtMatchProposal } from './debitRanking.js';
+import type { CamtMatchConfig, CamtMatchProposal, OpenBillsRead } from './debitRanking.js';
 import {
   BANK_LINE_WRAPPERS,
   LINE_STATE_EXPR,
@@ -248,6 +251,8 @@ export type ImportCamtOk = {
    * A39 L7 (c): stable codes a surface renders. `not_day_end_statement`: a camt.053 without
    * `ElctrncSeqNb` or without a closing balance (CLBD), an ad-hoc export the EBICS feed (A36) cannot
    * chain to; import that day's day-end statement too. Always present, possibly empty.
+   * `batch_kept_as_one_line`: a collective booking whose entry-level texts are far longer than ISO 20022 allows is
+   * ONE line of its amount, without its single payments (`CAMT_FANOUT_RATIO`).
    * A36 adds `statement_number_jump` on an EBICS-fed account: the statement chained by its balances but
    * skipped numbers (named in `feed.jump`), which the owner imports by hand if they exist.
    */
@@ -338,6 +343,9 @@ export function importCamt(ctx: WorkspaceContext, input: ImportCamtInput): Resul
     requireString(input.xml, 'xml') ??
     requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
+  // Security audit 12.2026 (camt critic r1 F-A2): one camt file within the statement import's input cap, whatever the transport.
+  // r2 F-R2-3: its own code, so a bank channel can tell it from a broken file and keep the member pending, unparsed.
+  if (Buffer.byteLength(input.xml as string, 'utf8') > CAMT_INPUT_MAX_BYTES) return err('camt_too_large', { field: 'xml', maxBytes: CAMT_INPUT_MAX_BYTES });
   if (input.allowDuplicateEntries !== undefined && typeof input.allowDuplicateEntries !== 'boolean') {
     return err('invalid_input', { field: 'allowDuplicateEntries' });
   }
@@ -369,6 +377,8 @@ export function importCamt(ctx: WorkspaceContext, input: ImportCamtInput): Resul
     });
   }
   const warnings = stmt.messageType === 'camt053' && (stmt.electronicSeqNb === null || stmt.closingBalanceMinor === null) ? ['not_day_end_statement'] : [];
+  // Camt critic r4 F-R4-2: a batch the fan-out budget kept as one line lost its details, so the import says so.
+  if (stmt.batchesKeptWhole !== undefined) warnings.push(BATCH_KEPT_AS_ONE_LINE);
 
   if (stmt.iban !== null && normalizeIban(stmt.iban) !== normalizeIban(account.iban)) {
     // A39 D-A39.9 (walk B2.2): name BOTH IBANs, and the account the file really belongs to when it is
@@ -479,6 +489,17 @@ export { formatFamilyOf };
 /** The window a resemblance is named in (kept under its first name; `statementDedupe.NEAR_DAYS`). */
 export const CROSS_FORMAT_NEAR_DAYS = NEAR_DAYS;
 
+/** The warning of an import that kept a batch as one line (`CAMT_FANOUT_RATIO`). */
+export const BATCH_KEPT_AS_ONE_LINE = 'batch_kept_as_one_line';
+
+/**
+ * Write one statement and its lines, each SQL text compiled once for the whole statement (`reusingStatements`, critic
+ * r4 F-R4-4): the lines go through `recordIncomingCredit` and the open items, about twenty texts a line.
+ */
+export function insertStatement(...args: Parameters<typeof insertStatementLines>): ReturnType<typeof insertStatementLines> {
+  return args[0].store.reusingStatements(() => insertStatementLines(...args));
+}
+
 /**
  * Write one statement and its lines (the body `importCamt` memoises under its key; D178: the same body
  * for MT940 and CSV, `statementImport.ts`). D178 point 19, re-cut (A20 §11.4):
@@ -493,7 +514,7 @@ export const CROSS_FORMAT_NEAR_DAYS = NEAR_DAYS;
  * A flagged line waits for the person: never sure, and no decision but an ignore can be written for it
  * (the chokepoint in writeLineLink and the trigger on `bank_line_decision`).
  */
-export function insertStatement(
+function insertStatementLines(
   ctx: WorkspaceContext,
   account: { id: string },
   stmt: ParsedBankStatement,
@@ -510,6 +531,15 @@ export function insertStatement(
   warnings: string[];
   nearDuplicates?: NearCrossFormatDuplicate[];
 } {
+  // D296 (A24 US-A24.11): the ONE named handoff into payroll. Under `payroll.gl_detail = summary` every payment order
+  // payroll created comes back as one line with a neutral marker, claimed BEFORE any bank row is written, so no name
+  // or IBAN of a person reaches `bank_txn`, `bank_txn_detail` or `bank_txn_fact`. Null under `per_person` (today).
+  const payrollClaim = claimPayrollBatch(ctx, stmt.entries);
+  if (payrollClaim !== null) {
+    const origin = payrollClaim.origin;
+    stmt = { ...stmt, entries: payrollClaim.entries };
+    if (forced.size > 0) forced = new Map(origin.flatMap((from, at) => (forced.has(from) ? [[at, forced.get(from) as readonly PossibleDuplicate[]] as const] : [])));
+  }
   const now = ctx.clock.now();
   const statementRowId = ctx.ids.next('bstmt');
 
@@ -648,6 +678,9 @@ export function insertStatement(
 
   // A20 §13.3 (critic round 1, L2): the money of the entries skipped as already held, recorded on a gap fill.
   let heldMinor = 0;
+  // Critic r4 F-R4-5: where the search for a free `~dup` number goes on, per key (every lower number is taken). It
+  // started at 1 for each line, quadratic in the lines under one key; the numbers given are the same.
+  const nextDup = new Map<string, number>();
   for (let index = 0; index < stmt.entries.length; index += 1) {
     const entry = stmt.entries[index] as (typeof stmt.entries)[number];
     let storageKey = entry.entryKey;
@@ -659,8 +692,9 @@ export function insertStatement(
     if (existingKeys.has(storageKey)) {
       // A bank reference the caller admits as a genuine second booking (D81's escape), or a storage label
       // already taken: a distinct storage key, never a relaxed index.
-      let n = 1;
+      let n = nextDup.get(entry.entryKey) ?? 1;
       while (existingKeys.has(`${entry.entryKey}~dup${n}`)) n += 1;
+      nextDup.set(entry.entryKey, n);
       storageKey = `${entry.entryKey}~dup${n}`;
     }
     // D178 point 19 (A20 §11.4), `auto_strong` only: the same movement another format already brought in,
@@ -726,6 +760,7 @@ export function insertStatement(
       );
     // A39: the counterparty facts the inbox and the proposals read, kept beside the line (never in its
     // identity key or the statement hash, so a pre-A39 file still re-imports as a duplicate).
+    // (D296: a payroll payment claimed above carries only its marker here, no counterparty and no facts.)
     insertDetail.run(txnId, ctx.workspaceId, entry.counterpartyName, entry.counterpartyIban, entry.remittanceText, entry.endToEndId);
     // D178 (A20 §11.1): the facts beyond the booked amount, once, beside the line.
     if (entry.facts !== undefined) writeLineFacts(ctx, txnId, entry.facts);
@@ -819,6 +854,9 @@ export function suggestCamtMatches(
     .all(ctx.workspaceId, stmt.id) as BankTxnRow[];
 
   const config = readCamtMatchConfig(ctx);
+  // One read of the open bills and the invoices for the whole statement, not one per line.
+  const openBills: OpenBillsRead = new Map();
+  const invoices: InvoiceReads = {};
 
   const txns: CamtTxnProposal[] = rows.map((row) => {
     if (row.classification === 'incoming_credit') {
@@ -827,7 +865,7 @@ export function suggestCamtMatches(
         amountMinor: row.amount_minor,
         currency: row.currency,
         ...(row.value_date !== null ? { valueDate: row.value_date } : {}),
-      });
+      }, invoices);
       const proposal: CamtMatchProposal | null =
         scored.ok && scored.match.invoiceId !== null
           ? {
@@ -841,7 +879,7 @@ export function suggestCamtMatches(
       // (A21 owns its `qr_match.needs_review`), so a credit never reports needsReview here.
       return { bankTxnId: row.id, classification: row.classification, proposal, needsReview: false };
     }
-    const proposal = rankDebitCandidates(ctx, row, config);
+    const proposal = rankDebitCandidates(ctx, row, config, openBills);
     return {
       bankTxnId: row.id,
       classification: row.classification,
@@ -1030,6 +1068,8 @@ export type ConfirmCamtMatchOk = {
   // settled as an A18 batch (F2): confirm_match then books nothing and just echoes the existing link.
   kind: 'payment' | 'journal_entry' | 'payment_batch';
   targetId: string;
+  /** US-A14.25: a split over a customer's credit notes that pays back more than the customer had, per currency. */
+  refundOverCredit?: RefundOverCredit[];
 }
 
 /**
@@ -1078,7 +1118,7 @@ export function confirmCamtMatch(ctx: WorkspaceContext, input: ConfirmCamtMatchI
 
   const scopedKey = JSON.stringify(['confirm_match', input.bankTxnId, input.idempotencyKey]);
   const replayed = ctx.store.recallIdempotent<Result<ConfirmCamtMatchOk>>(ctx.workspaceId, scopedKey, 'confirm_match');
-  if (replayed !== undefined) return replayed;
+  if (replayed !== undefined) return refundAnswerForReader(ctx, replayed);
 
   const row = readTxnRow(ctx, input.bankTxnId as string);
   if (row === undefined) return err('not_found', { bankTxnId: input.bankTxnId });
@@ -1107,7 +1147,8 @@ export function confirmCamtMatch(ctx: WorkspaceContext, input: ConfirmCamtMatchI
   const duplicatePending = duplicateDecisionPending(ctx, row.id);
   if (duplicatePending !== null) return duplicatePending;
 
-  return runBankGuarded(() =>
+  // Cut again on the way out: the same key may have booked elsewhere since the look above, for somebody who reads more.
+  const answer = runBankGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'confirm_match', () => {
       if (input.allocations === undefined) {
         const target: BookBankLineTarget =
@@ -1168,10 +1209,12 @@ export function confirmCamtMatch(ctx: WorkspaceContext, input: ConfirmCamtMatchI
           claims: bankLegsOf(ctx, bankAccount.ledger_account_id, [paid['entryId'] as string | undefined]).map((l) => l.lineId),
         });
         ctx.audit.record({ entityKind: 'bank_txn', entityId: row.id, action: 'confirm', actor: ctx.actor, at: ctx.clock.now() });
-        return ok<ConfirmCamtMatchOk>({ bankTxnId: row.id, kind: 'payment', targetId: paymentId });
+        const refundOver = refundOversOf(paid['warnings']);
+        return ok<ConfirmCamtMatchOk>({ bankTxnId: row.id, kind: 'payment', targetId: paymentId, ...(refundOver.length > 0 ? { refundOverCredit: refundOver } : {}) });
       });
     }),
   );
+  return refundAnswerForReader(ctx, answer);
 }
 
 // --- createEntryForTxn (US-A20.4) --------------------------------------------------------------------

@@ -17,11 +17,12 @@
  * THE PERMISSION GATE HERE IS A CONVENIENCE (the standing Studio rule): `whoami` is the one source,
  * it fails open, and the engine is the real gate. Write controls disable behind `manage_master_data`.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
-import { isErr, type Err } from '../../lib/client';
+import { isErr, UNREADABLE_ANSWER, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
@@ -32,17 +33,22 @@ import { formatDate, formatMoney, useT } from '../../i18n';
 import { useCalendarFormat } from '../../lib/format';
 import { Status, type StatusKind } from '../../components/Status';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
+import { ActionFeedback } from '../../components/ActionFeedback';
+import { HeaderFilterButton } from '../../components/HeaderFilter';
+import { LockGlyph } from '../../components/states/glyphs';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { useTableList, useTablePick, type TableColumn, type TableList } from '../../components/TableList';
 import { DetailDrawer } from '../../components/DetailDrawer';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { Modal } from '../../components/Modal';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { TaxCodeCombobox, type TaxCodeLike } from '../../components/TaxCodeCombobox';
 import { displayRateBp } from '../../lib/vatRates';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton } from '../../components/states';
+import { EmptyState, ErrorBanner, NoWorkspaceState, isRightRefusal, Skeleton } from '../../components/states';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 import { usePref } from '../../lib/prefs';
 import { PageViewMenu } from '../../components/PageViewMenu';
@@ -55,6 +61,7 @@ import {
   EMPTY_FORM,
   createInputOf,
   decliningRateMissing,
+  totalUnitsMissing,
   formFromAsset,
   patchOf,
   useAssetFormLayout,
@@ -64,12 +71,26 @@ import {
   type PickOption,
 } from './AssetForm';
 import { AssetRecordView, AssetRowDetail } from './AssetRowDetail';
+import { AssetCostCentersPart, useCostCenterShares } from './AssetCostCenters';
+import { useUndoToast } from '../../components/UndoToast';
 import { ExportMenu, ScheduleReport } from './AssetReports';
 import { usePhone } from './usePhone';
+import { useColumnRoom } from './useColumnRoom';
+import { AssetPlans, PlanEndedChoice, type PlanView } from './AssetPlans';
+import { usePlannedPurchases, usePlanVoice } from './usePlanDesk';
 import type { AssetRowPart } from './AssetRowParts';
 import { ExtraDepreciationDrawer, MethodChangeDrawer, SplitDrawer } from './AssetCorrections';
 import { AssetBillDrafts } from './AssetBillDrafts';
-import { bookToday } from '../../lib/bookDay';
+import { bookThisMonth, bookToday } from '../../lib/bookDay';
+import { entryHref } from '../../lib/addresses';
+import { ANLAGEN_VIEWS, AnlagenMenu, AnlagenSwitch, AssetsRefused, KEY_HREF, PLAN_HREF, PLAN_PARAM, RUN_PARAM, keyAsked as keyViewAsked, SETUP_ROUTES, WaitMark, viewWasChosen } from './AnlagenPage';
+import { AssetCostCenterKey, parseKey } from './AssetCostCenterKey';
+import { percentLabel, type Share } from './costCenterShares';
+import { useLandingTab } from '../../lib/page-access';
+import { AssetRun, parsePreview, savedArgs, type BookedRun } from './AssetRun';
+import { PrivateShareDrawer } from './AssetPrivateShare';
+import { useRunPeriodLabel } from './runPeriod';
+import { PageExplain } from '../../components/PageExplain';
 
 const AddGlyph = VOCABULARY.add.glyph;
 
@@ -85,6 +106,8 @@ const ALERT_DIALOG = 'alertdialog' as const;
  * from these; they carry NO dialCapability in command-source today, so it renders nothing
  * (NEEDS-ENGINE-DATA), lighting up only when the engine dials the verb, with no UI change here. */
 const DISPOSE_VERB = 'asset_dispose';
+/** While a company divides assets over cost centres, that column is the last optional one to wait for room. */
+const KEEP_COST_CENTER = ['costCenter'] as const;
 
 export interface Asset extends AssetMasterFields {
   id: string;
@@ -132,6 +155,7 @@ interface CostCenter {
   id: string;
   code: string;
   name: string;
+  archived: boolean;
 }
 
 function parseCostCenters(body: unknown): CostCenter[] {
@@ -139,7 +163,7 @@ function parseCostCenters(body: unknown): CostCenter[] {
   if (!Array.isArray(rows)) return [];
   return rows
     .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
-    .map((r) => ({ id: String(r.id ?? ''), code: String(r.code ?? ''), name: String(r.name ?? '') }))
+    .map((r) => ({ id: String(r.id ?? ''), code: String(r.code ?? ''), name: String(r.name ?? ''), archived: r.archived === true }))
     .filter((c) => c.id !== '');
 }
 
@@ -149,8 +173,24 @@ function suppliersOf(body: unknown): PickOption[] {
   if (!Array.isArray(rows)) return [];
   return rows
     .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
-    .filter((r) => (r.partyRole === 'vendor' || r.partyRole === 'both') && typeof r.id === 'string')
+    .filter((r) => (r.partyRole === 'vendor' || r.partyRole === 'both') && r.archived !== true && typeof r.id === 'string')
     .map((r) => ({ value: String(r.id), label: String(r.name ?? r.id) }));
+}
+
+interface StoredName {
+  label: string;
+  archived: boolean;
+}
+
+/** Every contact's name, the archived ones included: an asset keeps naming its supplier. */
+function contactNamesOf(body: unknown): Map<string, StoredName> {
+  const rows = (body as { contacts?: unknown })?.contacts;
+  if (!Array.isArray(rows)) return new Map();
+  return new Map(
+    rows
+      .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object' && typeof r.id === 'string')
+      .map((r) => [String(r.id), { label: String(r.name ?? r.id), archived: r.archived === true }]),
+  );
 }
 
 /** One posted vendor bill a purchase invoice may be picked from, with its vendor. */
@@ -199,10 +239,10 @@ export interface LedgerEvent {
 
 /** D170: the events `asset_transaction_reverse` takes back (depreciation goes with its run); D241 an-ch-extra adds
  * the Zusatzabschreibung and the Wertberichtigung. */
-const REVERSIBLE_TYPES = new Set(['acquisition', 'additional_capitalisation', 'opening', 'disposal', 'extra_depreciation', 'impairment', 'split_out']);
+const REVERSIBLE_TYPES = new Set(['acquisition', 'additional_capitalisation', 'opening', 'disposal', 'extra_depreciation', 'impairment', 'split_out', 'cost_reduction']);
 
 /** D241 an-stamm-split: the reverse refusals that have their own sentence in the confirm. */
-const REVERSE_REFUSALS = ['depreciation_posted', 'split_asset_has_events'] as const;
+const REVERSE_REFUSALS = ['depreciation_posted', 'split_asset_has_events', 'private_share_posted'] as const;
 
 /** The sentence key of a reverse refusal for the event's type, or null for the shared banner. */
 export function reverseRefusalKey(error: Err | null, type: string): string | null {
@@ -385,6 +425,25 @@ function parseTransfers(body: unknown): AssetTransferRow[] {
     .filter((tr) => tr.id !== '');
 }
 
+/** The engine's sums over the assets in use (`asset_list`), or null: no sum is ever taken in the browser. */
+export function parseTotals(body: unknown): { cost: number; nbv: number } | null {
+  const totals = (body as { totals?: { acquisitionCostRappen?: unknown; netBookValueRappen?: unknown } } | null)?.totals;
+  return typeof totals?.acquisitionCostRappen === 'number' && typeof totals.netBookValueRappen === 'number'
+    ? { cost: totals.acquisitionCostRappen, nbv: totals.netBookValueRappen }
+    : null;
+}
+
+/** The register's folded groups (assets-3): what is in use leads; drafts, disposed and archived assets fold below. */
+export function assetGroups(rows: readonly Asset[]): { key: 'use' | 'draft' | 'disposed' | 'archived'; rows: Asset[] }[] {
+  const of = (key: 'use' | 'draft' | 'disposed' | 'archived', keep: (a: Asset) => boolean) => ({ key, rows: rows.filter(keep) });
+  return [
+    of('use', (a) => a.status !== 'draft' && a.status !== 'disposed' && a.status !== 'archived'),
+    of('draft', (a) => a.status === 'draft'),
+    of('disposed', (a) => a.status === 'disposed'),
+    of('archived', (a) => a.status === 'archived'),
+  ].filter((g) => g.rows.length > 0);
+}
+
 function parseAssets(body: unknown): Asset[] | null {
   const rows = (body as { assets?: unknown })?.assets;
   if (!Array.isArray(rows)) return null;
@@ -418,6 +477,7 @@ function parseAssets(body: unknown): Asset[] | null {
       lastDepreciationPeriod: str(a.lastDepreciationPeriod),
       // D241: the master fields the area 11 rows add; each null where the engine has none.
       decliningRateBp: numOrNull(a.decliningRateBp),
+      totalEstimatedUnits: numOrNull(a.totalEstimatedUnits),
       depreciationStartDate: str(a.depreciationStartDate),
       costCenterId: str(a.costCenterId),
       locationId: str(a.locationId),
@@ -430,6 +490,7 @@ function parseAssets(body: unknown): Asset[] | null {
       purchaseFxRate: str(a.purchaseFxRate),
       insuranceValueRappen: numOrNull(a.insuranceValueRappen),
       inputTaxRappen: numOrNull(a.inputTaxRappen),
+      unitName: str(a.unitName),
       vatPropertyKind: str(a.vatPropertyKind),
       privateShareBp: numOrNull(a.privateShareBp),
       ownership: str(a.ownership),
@@ -460,6 +521,8 @@ function parseCategories(body: unknown): Category[] {
 // place. The asset register is kept in the workspace base currency and carries no per-row currency,
 // so the base (CHF) is passed explicitly rather than assumed inside the formatter.
 const money = (rappen: number): string => formatMoney(rappen, 'CHF');
+/** The figure alone, in a list whose every row is in the book's own currency. */
+const figure = (rappen: number): string => money(rappen).slice('CHF '.length);
 
 /** An asset's lifecycle on the shared Status vocabulary (K-22): glyph plus word, one weight. */
 export function assetStatusKind(status: string): StatusKind {
@@ -675,6 +738,7 @@ const DISPOSAL_WARNINGS = [
   'sale_in_other_month',
   'sale_in_other_financial_year',
   'abgrenzung_period_locked',
+  'abgrenzung_vat_return_ready',
   // D241
   'trade_in',
   'related_party_below_value',
@@ -760,8 +824,52 @@ const EMPTY_DISPOSE: DisposeDraft = {
 /** The phone list row's cells besides number and name (the pick's two lines). */
 const PHONE_LIST_COLUMNS = ['category', 'status', 'nbv'] as const;
 
+
+const assetKey = (a: Asset): string => a.id;
+const eventKey = (tr: LedgerEvent): string => tr.id;
+
+/** The movements of one asset (H07), verbatim. The book value after each is a running figure: it stands in date order only. */
+function LedgerList({ events, entryNumbers, rowActions }: { events: readonly LedgerEvent[]; entryNumbers: ReadonlyMap<string, string>; rowActions: (tr: LedgerEvent) => OverflowMenuItem[] }) {
+  const t = useT();
+  const cal = useCalendarFormat();
+  const columns: TableColumn<LedgerEvent>[] = [
+    { key: 'date', header: t('assets.ledger.col.date'), kind: 'date', name: true, value: (tr) => tr.date, render: (tr) => cal.date(tr.date) },
+    // The event TYPE is a word, not a status: plain text, no badge (K-22 keeps Status for states).
+    {
+      key: 'type',
+      header: t('assets.ledger.col.type'),
+      kind: 'category',
+      fill: true,
+      value: (tr) => t(`assets.acquisition.txnType.${tr.type}`),
+      render: (tr) => (
+        <>
+          {t(`assets.acquisition.txnType.${tr.type}`)}
+          {tr.reversedByTransactionId !== null && <> <Status kind="inactive" label={t('assets.ledger.reversed')} /></>}
+        </>
+      ),
+    },
+    { key: 'deltaCost', header: t('assets.ledger.col.deltaCost'), kind: 'amount', value: (tr) => (tr.deltaCostRappen === 0 ? null : { minor: tr.deltaCostRappen, currency: 'CHF' }), render: (tr) => (tr.deltaCostRappen === 0 ? '-' : figure(tr.deltaCostRappen)) },
+    { key: 'deltaAccum', header: t('assets.ledger.col.deltaAccum'), kind: 'amount', value: (tr) => (tr.deltaAccumDeprRappen === 0 ? null : { minor: tr.deltaAccumDeprRappen, currency: 'CHF' }), render: (tr) => (tr.deltaAccumDeprRappen === 0 ? '-' : figure(tr.deltaAccumDeprRappen)) },
+    { key: 'nbv', header: t('assets.ledger.col.nbv'), kind: 'amount', ownOrder: true, value: (tr) => ({ minor: tr.netBookValueAfterRappen, currency: 'CHF' }), render: (tr) => figure(tr.netBookValueAfterRappen) },
+    {
+      key: 'journal',
+      header: t('assets.ledger.col.journal'),
+      value: (tr) => entryNumbers.get(tr.journalEntryId) || null,
+      render: (tr) =>
+        tr.journalEntryId === '' ? (
+          '-'
+        ) : (
+          <Link className="fa-ref fa-code" to={entryHref(tr.journalEntryId)}>
+            {entryNumbers.get(tr.journalEntryId) || t('assets.ledger.openEntry')}
+          </Link>
+        ),
+    },
+  ];
+  const list = useTableList<LedgerEvent>({ id: 'asset-movements', name: t('assets.acquisition.transactions'), columns, rows: events, rowKey: eventKey, loads: 'all' });
+  return <DataTable list={list} caption={t('assets.acquisition.transactions')} rowActions={rowActions} rowActionsLabel={(tr) => t('assets.ledger.reverseActionsLabel', { date: cal.date(tr.date) })} />;
+}
+
 export function AssetRegister() {
-  const navigate = useNavigate();
   const t = useT();
   const cal = useCalendarFormat();
   const client = useClient();
@@ -778,7 +886,10 @@ export function AssetRegister() {
   const [yearFilter, setYearFilter] = useState('');
   const [responsibleFilter, setResponsibleFilter] = useState('');
   // D241 (an-use-journal-link, layout A): the open row is the URL's `?asset=`, so a journal entry links to it.
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
+  // Without a word in the address the page opens on the first view the person may read (ui87, A5a).
+  const location = useLocation();
+  const landing = useLandingTab('assets', ANLAGEN_VIEWS, location.search !== '' || viewWasChosen(location.state) ? 'register' : null);
   const openId = params.get('asset');
   const setOpenId = useCallback(
     (id: string | null) => {
@@ -794,14 +905,73 @@ export function AssetRegister() {
     },
     [setParams],
   );
+  // assets-3 (pick A): the run lives in this list; the address says so, so «back» leaves it and a link opens it.
+  const runAsked = params.get(RUN_PARAM);
+  // 26.12.2026: so does the Verteilschlüssel, for a person who changes the cost centres there.
+  const setRun = useCallback(
+    (period: string | null) => {
+      setParams(
+        (cur) => {
+          const next = new URLSearchParams(cur);
+          if (period === null) next.delete(RUN_PARAM);
+          else next.set(RUN_PARAM, period);
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setParams],
+  );
+  const [booked, setBooked] = useState<BookedRun | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const [undoError, setUndoError] = useState<Err | null>(null);
+  const [privateOpen, setPrivateOpen] = useState(false);
+  // How far the books are written off, and the assets that are not there yet (`asset_depreciation_run_preview`, a read).
+  const [through, setThrough] = useState<{ month: string | null; behind: string[] }>({ month: null, behind: [] });
+  const [totals, setTotals] = useState<{ cost: number; nbv: number } | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const periodLabel = useRunPeriodLabel();
   // UI pass 25.11.2026 (pick A): the step the opened asset shows on its right.
   const [part, setPart] = useState<AssetRowPart>('plan');
   // The page's layout (`assets.page_layout`): A `list` (default) or the kept C `split`; a phone shows C as the list.
   const [storedLayout] = usePref<string>('assets.page_layout');
   const splitLayout = storedLayout === 'split';
+  // Kostenstellen einer Anlage (26.12.2026): on while the company switched it on; the view is the person's own.
+  const ccShares = useCostCenterShares(workspaceId);
+  const [ccView] = usePref<string>('assets.cost_center_view');
+  const ccToast = useUndoToast();
+  // Only a company that gives an asset several cost centres has the table; the address alone opens nothing.
+  const keyAsked = keyViewAsked(params, ccShares);
+  // The shares that count today, for the column «Kostenstelle»: one read for the whole register.
+  const [sharesToday, setSharesToday] = useState<Map<string, Share[]>>(new Map());
+  const loadShares = useCallback(async () => {
+    if (workspaceId === null || !ccShares) return;
+    const res = await client.call('asset_cost_center_key', { workspaceId });
+    const key = isErr(res.body) ? null : parseKey(res.body);
+    if (key !== null) setSharesToday(new Map(key.assets.map((k) => [k.assetId, k.shares])));
+  }, [client, workspaceId, ccShares]);
+  useEffect(() => {
+    void loadShares();
+  }, [loadShares]);
+  // Geplante Anschaffungen (26.12.2026): in a company that plans them, drawn as the person chose.
+  const planned = usePlannedPurchases(workspaceId);
+  usePlanVoice(planned ? workspaceId : null, ccToast);
+  const [storedPlanView] = usePref<string>('assets.plan_view');
+  const [openOn] = usePref<string>('assets.open_on');
+  const planView: PlanView = storedPlanView === 'register' || storedPlanView === 'year' ? storedPlanView : 'outlook';
+  // A link into the register and a click on «Register» are the register; else the page opens where the person said.
+  const planAsked = planned && planView !== 'register' && !keyAsked && (params.get(PLAN_PARAM) !== null || (openOn === 'plans' && location.search === '' && !viewWasChosen(location.state)));
+  const navigate = useNavigate();
+  const planViewWas = useRef(planView);
+  useEffect(() => {
+    const was = planViewWas.current;
+    planViewWas.current = planView;
+    // Chosen in the gear over the register's own list: the person sees what they chose.
+    if (planned && was === 'register' && planView !== 'register') void navigate(PLAN_HREF, { replace: true });
+  }, [planned, planView, navigate]);
   const phone = usePhone();
   // D241 (an-list-columns): the person's columns.
-  const [storedColumns, setStoredColumns] = usePref<string[]>('assets.columns');
+  const [storedColumns] = usePref<string[]>('assets.columns');
   const shownColumns = assetListColumns(storedColumns);
   // D241 (an-loc-bulk-studio, an-list-bulk): the selection, and whether archive and dispose run over it.
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -809,6 +979,8 @@ export function AssetRegister() {
   const [bulkArchiving, setBulkArchiving] = useState(false);
   const [bulkOutcome, setBulkOutcome] = useState<{ id: string; number: string; ok: boolean; error: Err | null }[] | null>(null);
   const [disposeQueue, setDisposeQueue] = useState<string[]>([]);
+  /** How many assets the running disposal of a selection walks through; 0 for a single one. */
+  const [disposeTotal, setDisposeTotal] = useState(0);
   // D241 (an-meth-change, an-ch-extra, an-acq-auto-draft): which corrections the workspace has switched on, and
   // the asset a correction drawer is open for.
   const [corrections, setCorrections] = useState({ methodChange: false, extra: false, draftFromBill: false, split: false });
@@ -824,12 +996,19 @@ export function AssetRegister() {
   const [people, setPeople] = useState<PickOption[]>([]);
   const [suppliers, setSuppliers] = useState<PickOption[]>([]);
   const [bills, setBills] = useState<BillOption[]>([]);
+  const [contactNames, setContactNames] = useState<ReadonlyMap<string, StoredName>>(new Map());
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const [denied, setDenied] = useState(false);
+  const [failed, setFailed] = useState<Err | null>(null);
   const [writeError, setWriteError] = useState<Err | null>(null);
+  // The asset just saved carries the serial number of this one (`same_serial_number`), until the next write.
+  const [sameSerial, setSameSerial] = useState<{ number: string; name: string } | null>(null);
   const [drawer, setDrawer] = useState<'closed' | 'create' | string>('closed');
-  const [draft, setDraft] = useState<AssetFormDraft>(EMPTY_FORM);
+  const kept = useKeptForm(workspaceId, 'assets.asset.new', { onAct: () => setWriteError(null) });
+  const [newDraft, setNewDraft] = useKept<AssetFormDraft>(kept, 'draft', EMPTY_FORM);
+  const [editDraft, setEditDraft] = useState<AssetFormDraft>(EMPTY_FORM);
+  const creating = drawer === 'create';
+  const draft = creating ? newDraft : editDraft;
+  const setDraft = creating ? setNewDraft : setEditDraft;
   const [draftBefore, setDraftBefore] = useState<AssetFormDraft>(EMPTY_FORM);
   const [editing, setEditing] = useState<Asset | null>(null);
   const [archiving, setArchiving] = useState<Asset | null>(null);
@@ -883,6 +1062,7 @@ export function AssetRegister() {
   // A capitalisation posts a journal, so the honest gate is the posting capability; the register CRUD
   // stays on manage_master_data. `whoami` fails open and the engine is the real gate (the standing rule).
   const canPost = can(CAP.post);
+  const canCancel = canPost && can(CAP.cancelBookings);
   const creditAccounts = useMemo(() => accounts.filter((a) => CREDIT_TYPES.has(a.type)), [accounts]);
   // H06: the proceeds picker offers money-side accounts, the gain/loss picker income/expense accounts.
   const proceedsAccounts = useMemo(() => accounts.filter((a) => PROCEEDS_TYPES.has(a.type)), [accounts]);
@@ -895,20 +1075,19 @@ export function AssetRegister() {
       return;
     }
     setLoading(true);
-    setFailed(false);
-    setDenied(false);
+    setFailed(null);
     const trimmed = search.trim();
     const listCall = trimmed
       ? client.call('asset_search', { workspaceId, query: trimmed })
       : client.call('asset_list', { workspaceId, includeArchived: true });
-    const [listed, cats, accts, locs, centers, members, contacts, bulk, methodChange, extra, draftFromBill, split, privUse, privBp] = await Promise.all([
+    const [listed, cats, accts, locs, centers, members, contacts, bulk, methodChange, extra, draftFromBill, split, privUse, privBp, runNow] = await Promise.all([
       listCall,
       client.call('asset_category_list', { workspaceId }),
       client.call('list_accounts', { workspaceId }),
       client.call('asset_location_list', { workspaceId, active: true }),
-      client.call('list_cost_centers', { workspaceId }),
+      client.call('list_cost_centers', { workspaceId, includeArchived: true }),
       client.call('list_members', { workspaceId }),
-      client.call('list_contacts', { workspaceId }),
+      client.call('list_contacts', { workspaceId, includeArchived: true }),
       client.call('settings_get', { workspaceId, key: 'assets.bulk_actions' }),
       // D241 (an-meth-change, an-ch-extra, an-acq-auto-draft): each correction shows only while its setting is on.
       client.call('settings_get', { workspaceId, key: 'assets.method_change' }),
@@ -919,27 +1098,33 @@ export function AssetRegister() {
       // D241 an-ch-private-use.
       client.call('settings_get', { workspaceId, key: 'assets.private_use' }),
       client.call('settings_get', { workspaceId, key: 'assets.private_share_bp' }),
+      client.call('asset_depreciation_run_preview', { workspaceId, period: bookThisMonth() }),
     ]);
     if (isErr(listed.body)) {
-      if (listed.body.error === 'permission_denied' || listed.status === 403) setDenied(true);
-      else setFailed(true);
+      setFailed(listed.body);
       setLoading(false);
       return;
     }
     const parsed = parseAssets(listed.body);
     if (parsed === null) {
-      setFailed(true);
+      setFailed(UNREADABLE_ANSWER);
       setLoading(false);
       return;
     }
     setAssets(parsed);
+    setTotals(parseTotals(listed.body));
+    const now = isErr(runNow.body) ? null : parsePreview(runNow.body);
+    setThrough({ month: now?.bookedThrough ?? null, behind: now?.behindAssetIds ?? [] });
     if (!isErr(cats.body)) setCategories(parseCategories(cats.body));
     // Render the credit-account picker from the RECORDED payload, never a literal chart.
     if (!isErr(accts.body)) setAccounts(parseAccounts(accts.body));
     if (!isErr(locs.body)) setLocations(parseLocations(locs.body));
     if (!isErr(centers.body)) setCostCenters(parseCostCenters(centers.body));
     if (!isErr(members.body)) setPeople(peopleOf(members.body));
-    if (!isErr(contacts.body)) setSuppliers(suppliersOf(contacts.body));
+    if (!isErr(contacts.body)) {
+      setSuppliers(suppliersOf(contacts.body));
+      setContactNames(contactNamesOf(contacts.body));
+    }
     setBulkActions(settingOn(bulk.body));
     setCorrections({
       methodChange: settingOn(methodChange.body),
@@ -955,28 +1140,28 @@ export function AssetRegister() {
     void load();
   }, [load]);
 
-  const visible = useMemo(
-    () =>
-      assets.filter(
-        (a) =>
-          (categoryFilter === '' || a.categoryId === categoryFilter) &&
-          (statusFilter === '' || a.status === statusFilter) &&
-          (locationFilter === '' || a.locationId === locationFilter) &&
-          (yearFilter === '' || a.acquisitionDate.startsWith(yearFilter)) &&
-          (responsibleFilter === '' || a.responsibleUserId === responsibleFilter),
-      ),
-    [assets, categoryFilter, statusFilter, locationFilter, yearFilter, responsibleFilter],
+  const keep = useCallback(
+    (a: Asset) =>
+      (categoryFilter === '' || a.categoryId === categoryFilter) &&
+      (statusFilter === '' || a.status === statusFilter) &&
+      (locationFilter === '' || a.locationId === locationFilter) &&
+      (yearFilter === '' || a.acquisitionDate.startsWith(yearFilter)) &&
+      (responsibleFilter === '' || a.responsibleUserId === responsibleFilter),
+    [categoryFilter, statusFilter, locationFilter, yearFilter, responsibleFilter],
   );
 
   const write = useCallback(
     async (action: string, input: Record<string, unknown>): Promise<boolean> => {
       if (workspaceId === null) return false;
       setWriteError(null);
+      setSameSerial(null);
       const response = await client.call(action, { workspaceId, ...input });
       if (isErr(response.body)) {
         setWriteError(response.body);
         return false;
       }
+      const said = (response.body as { warnings?: { code: string; assetNumber?: string; assetName?: string }[] }).warnings?.find((w) => w.code === 'same_serial_number');
+      if (said !== undefined) setSameSerial({ number: said.assetNumber ?? '', name: said.assetName ?? '' });
       await load();
       return true;
     },
@@ -992,7 +1177,6 @@ export function AssetRegister() {
   const openCreate = () => {
     setWriteError(null);
     setEditing(null);
-    setDraft(EMPTY_FORM);
     setDraftBefore(EMPTY_FORM);
     setDrawer('create');
     void loadBills();
@@ -1000,7 +1184,7 @@ export function AssetRegister() {
   const openEdit = (a: Asset) => {
     setWriteError(null);
     setEditing(a);
-    setDraft(formFromAsset(a));
+    setEditDraft(formFromAsset(a));
     setDraftBefore(formFromAsset(a));
     setDrawer(a.id);
     void loadBills();
@@ -1013,7 +1197,7 @@ export function AssetRegister() {
   // When a category is chosen while creating, pull its resolved defaults and prefill the trio.
   const onCategoryChange = useCallback(
     async (categoryId: string) => {
-      setDraft((d) => ({ ...d, categoryId }));
+      setNewDraft((d) => ({ ...d, categoryId }));
       if (categoryId === '' || workspaceId === null) return;
       const resolved = await client.call('asset_category_resolve_defaults', { workspaceId, categoryId });
       if (isErr(resolved.body)) return;
@@ -1021,13 +1205,13 @@ export function AssetRegister() {
       // The defaults read names no rate yet; the category list carries it (the engine inherits the same one).
       const fromList = catById.get(categoryId)?.decliningRateBp ?? null;
       if (!defaults) return;
-      setDraft((d) => {
+      setNewDraft((d) => {
+        // The entry may have been let go, stored or moved to another category while this was read.
+        if (d.categoryId !== categoryId) return d;
         const method = String(defaults.depreciationMethod ?? '');
         return {
           ...d,
-          depreciationMethod: (['straight_line', 'declining_balance', 'units_of_production', 'none'].includes(method)
-            ? method
-            : 'straight_line') as AssetFormDraft['depreciationMethod'],
+          depreciationMethod: method === '' ? d.depreciationMethod : method,
           usefulLifeMonths: typeof defaults.usefulLifeMonths === 'number' ? String(defaults.usefulLifeMonths) : '',
           // an-cat-rate / an-meth-declining-rate: the category's degressive rate, the asset's until changed here.
           decliningRatePct:
@@ -1044,7 +1228,7 @@ export function AssetRegister() {
         };
       });
     },
-    [client, workspaceId, catById],
+    [client, workspaceId, catById, setNewDraft],
   );
 
   const financialLocked = editing !== null && editing.status !== 'draft';
@@ -1053,13 +1237,14 @@ export function AssetRegister() {
   const submit = useCallback(async () => {
     let ok = false;
     if (drawer === 'create') {
-      ok = await write('asset_create', { ...createInputOf(draft), idempotencyKey: newKey() });
+      ok = await write('asset_create', { idempotencyKey: kept.key(), ...createInputOf(draft) });
     } else {
       // Only what changed; the financial baseline only while still draft (the engine is the gate).
-      ok = await write('asset_update', { assetId: drawer, patch: patchOf(draft, draftBefore, financialLocked), idempotencyKey: newKey() });
+      const patch = patchOf(draft, draftBefore, financialLocked);
+      ok = Object.keys(patch).length === 0 || (await write('asset_update', { assetId: drawer, patch, idempotencyKey: newKey() }));
     }
     if (ok) closeDrawer();
-  }, [write, draft, draftBefore, drawer, financialLocked]);
+  }, [write, draft, draftBefore, drawer, financialLocked, kept]);
 
   const confirmArchive = useCallback(async () => {
     if (archiving === null) return;
@@ -1217,7 +1402,7 @@ export function AssetRegister() {
           key: 'reverse',
           label: t('assets.ledger.reverse'),
           danger: true,
-          disabled: !canPost,
+          disabled: !canCancel,
           onSelect: () => {
             setWriteError(null);
             setReverseReason('');
@@ -1367,6 +1552,7 @@ export function AssetRegister() {
     })();
   };
   const closeDispose = () => {
+    setDisposeTotal(0);
     setDisposing(null);
     setDispDraft(EMPTY_DISPOSE);
     setDispPreview(null);
@@ -1379,6 +1565,7 @@ export function AssetRegister() {
     if (first === undefined) return;
     openDispose(first);
     setDisposeQueue(rest.map((a) => a.id));
+    setDisposeTotal(list.length);
   };
   const nextDispose = () => {
     const [nextId, ...rest] = disposeQueue;
@@ -1403,6 +1590,7 @@ export function AssetRegister() {
       setDisposing(null);
       setDispPreview(null);
       setDisposeQueue([]);
+      setDisposeTotal(0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openId]);
@@ -1508,21 +1696,6 @@ export function AssetRegister() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [write, disposing, dispDraft, dispDerived, disposeQueue]);
 
-  // D241 (an-list-bulk): archive the selection one asset after the other, each its own `asset_archive`; the
-  // outcome names every asset with done or the refusal its own call answered.
-  const confirmBulkArchive = useCallback(async () => {
-    if (workspaceId === null) return;
-    const outcome: { id: string; number: string; ok: boolean; error: Err | null }[] = [];
-    for (const a of assets.filter((x) => selected.has(x.id))) {
-      const res = await client.call('asset_archive', { workspaceId, assetId: a.id, idempotencyKey: newKey() });
-      outcome.push({ id: a.id, number: a.number, ok: !isErr(res.body), error: isErr(res.body) ? res.body : null });
-    }
-    setBulkOutcome(outcome);
-    setBulkArchiving(false);
-    setSelected(new Set());
-    await load();
-  }, [client, workspaceId, assets, selected, load]);
-
   const disposeValid =
     disposing !== null &&
     dispDraft.disposalDate !== '' &&
@@ -1566,20 +1739,47 @@ export function AssetRegister() {
   // Every figure renders VERBATIM from the read models: acquisition cost and net book value from
   // asset_list/asset_search; the UI computes no depreciation or NBV.
   const ccById = useMemo(() => new Map(costCenters.map((c) => [c.id, c])), [costCenters]);
+  // What a stored record of the form is called once its list no longer offers it.
+  const storedName = (id: string): StoredName | undefined => {
+    const cc = ccById.get(id);
+    if (cc !== undefined) return { label: `${cc.code} ${cc.name}`, archived: cc.archived };
+    const bill = bills.find((b) => b.value === id);
+    return bill === undefined ? contactNames.get(id) : { label: bill.label, archived: false };
+  };
   const personLabel = useCallback((id: string | null): string => (id === null ? '' : people.find((p) => p.value === id)?.label ?? id), [people]);
-  const optional: Record<string, DataTableColumn<Asset>> = {
-    category: { key: 'category', header: t('assets.register.col.category'), render: (a) => catById.get(a.categoryId)?.code ?? '-' },
+  // Only what is in use, or a filter at work: one plain list. Else drafts and what is gone fold below it. The folds are of the
+  // rows shown, so this says only whether the page folds; which state the name cell names follows it.
+  const filtering =
+    search.trim() !== '' || categoryFilter !== '' || statusFilter !== '' || locationFilter !== '' || yearFilter !== '' || responsibleFilter !== '';
+  // Set once the list has filtered its rows; the cells read it when they are drawn, which is after that.
+  let grouped = false;
+  // In use is the usual case, and in the folded list each fold names its state.
+  const usualState = (a: Asset): boolean => a.status === 'active' || (grouped && a.status !== 'fully_depreciated');
+  const optional: Record<string, TableColumn<Asset>> = {
+    category: { key: 'category', header: t('assets.register.col.category'), kind: 'category', value: (a) => {
+      // The name is what the list says; the code still finds it.
+      const c = catById.get(a.categoryId);
+      return c === undefined ? null : [c.name, c.code];
+    }, render: (a) => {
+      const c = catById.get(a.categoryId);
+      return c === undefined ? '-' : <span className="fa-place" title={`${c.code} ${c.name}`}>{c.name}</span>;
+    } },
     status: {
       key: 'status',
       header: t('assets.register.col.status'),
-      render: (a) => <Status kind={assetStatusKind(a.status)} label={t(`assets.status.${a.status}`)} />,
+      kind: 'category',
+      value: (a) => t(`assets.status.${a.status}`),
+      // On a phone the word stands only where the fold above does not say it. A person who chose the column gets it whole.
+      render: (a) => (phone && usualState(a) ? null : <Status kind={assetStatusKind(a.status)} label={t(`assets.status.${a.status}`)} />),
     },
-    acquired: { key: 'acquired', header: t('assets.register.col.acquired'), render: (a) => cal.date(a.acquisitionDate) },
-    cost: { key: 'cost', header: t('assets.register.col.cost'), numeric: true, render: (a) => money(a.acquisitionCostRappen) },
-    nbv: { key: 'nbv', header: t('assets.register.col.nbv'), numeric: true, render: (a) => money(a.netBookValueRappen) },
+    acquired: { key: 'acquired', header: t('assets.register.col.acquired'), kind: 'date', value: (a) => a.acquisitionDate, render: (a) => cal.date(a.acquisitionDate) },
+    cost: { key: 'cost', header: t('assets.register.col.cost'), kind: 'amount', value: (a) => ({ minor: a.acquisitionCostRappen, currency: 'CHF' }), render: (a) => figure(a.acquisitionCostRappen) },
+    nbv: { key: 'nbv', header: t('assets.register.col.nbv'), kind: 'amount', value: (a) => ({ minor: a.netBookValueRappen, currency: 'CHF' }), render: (a) => figure(a.netBookValueRappen) },
     location: {
       key: 'location',
       header: t('assets.register.col.location'),
+      kind: 'category',
+      value: (a) => (a.locationId === null ? null : locations.find((l) => l.id === a.locationId)?.name ?? locLabel(a.locationId)),
       // Class j: the asset's Name is the one fill column; a place stops at its own short cut (12ch, its full words on
       // hover), so a long place never takes the Name's width at 1512.
       render: (a) =>
@@ -1591,36 +1791,64 @@ export function AssetRegister() {
           </span>
         ),
     },
-    responsible: { key: 'responsible', header: t('assets.register.col.responsible'), render: (a) => personLabel(a.responsibleUserId) },
+    responsible: { key: 'responsible', header: t('assets.register.col.responsible'), kind: 'category', value: (a) => personLabel(a.responsibleUserId) || null, render: (a) => personLabel(a.responsibleUserId) },
     costCenter: {
       key: 'costCenter',
       header: t('assets.register.col.costCenter'),
-      render: (a) => (a.costCenterId === null ? '' : ccById.get(a.costCenterId)?.code ?? a.costCenterId),
+      kind: 'category',
+      value: (a) => (a.costCenterId === null ? null : ccById.get(a.costCenterId)?.code ?? a.costCenterId),
+      render: (a) => {
+        // The pick (26.12.2026): the name, as a person says it; the number stands in the opened row and on hover.
+        const name = (id: string | null) => (id === null ? '' : (ccById.get(id)?.name ?? id));
+        const full = (id: string | null) => {
+          const c = id === null ? undefined : ccById.get(id);
+          return c === undefined ? (id ?? '') : `${c.code} ${c.name}`;
+        };
+        const shares = sharesToday.get(a.id);
+        if (shares === undefined || shares.length < 2) {
+          const id = shares?.[0]?.costCenterId ?? a.costCenterId;
+          return <span className="fa-place fa-place--cc" title={full(id)}>{name(id)}</span>;
+        }
+        // Several cost centres: the largest with its share, and how many more; all of them on hover.
+        const first = [...shares].sort((x, y) => y.bp - x.bp)[0] as Share;
+        return (
+          <span className="fa-place fa-place--cc" title={shares.map((s) => `${full(s.costCenterId)} ${percentLabel(s.bp)}`).join(' · ')}>
+            {t('assets.cc.more', { first: `${name(first.costCenterId)} ${percentLabel(first.bp)}`, count: shares.length - 1 })}
+          </span>
+        );
+      },
     },
-    serial: { key: 'serial', header: t('assets.register.col.serial'), render: (a) => a.serialNumber ?? '' },
-    warranty: { key: 'warranty', header: t('assets.register.col.warranty'), render: (a) => (a.warrantyUntil === null ? '' : cal.date(a.warrantyUntil)) },
+    serial: { key: 'serial', header: t('assets.register.col.serial'), value: (a) => a.serialNumber, render: (a) => a.serialNumber ?? '' },
+    warranty: { key: 'warranty', header: t('assets.register.col.warranty'), kind: 'date', value: (a) => a.warrantyUntil, render: (a) => (a.warrantyUntil === null ? '' : cal.date(a.warrantyUntil)) },
   };
   // Every figure renders VERBATIM from the read models: acquisition cost and net book value from
   // asset_list/asset_search; the UI computes no depreciation or NBV.
-  const assetColumns: DataTableColumn<Asset>[] = [
+  const assetColumns: TableColumn<Asset>[] = [
     {
       key: 'number',
       header: t('assets.register.col.number'),
-      rowHeader: true,
+      name: true,
+      value: (a) => a.number,
       render: (a) => <span className="fa-code">{a.number}</span>,
     },
     {
       key: 'name',
       header: t('assets.register.col.name'),
-      fill: '12rem',
+      name: true,
+      fill: '10rem',
+      value: (a) => a.name,
       render: (a) => (
-        <span className="fa-lead" title={a.name}>
-          {a.name}
-        </span>
+        <>
+          <span className="fa-lead" title={a.name}>
+            {a.name}
+          </span>
+          {/* A state no fold says (written off in full, or any while a filter takes the folds away) stands beside the name. */}
+          {!phone && !shownColumns.includes('status') && !usualState(a) && <span className={grouped ? 'fa-state fa-state--icon' : 'fa-state'} title={t(`assets.status.${a.status}`)}> <Status kind={grouped ? 'success' : assetStatusKind(a.status)} label={t(`assets.status.${a.status}`)} /></span>}
+        </>
       ),
     },
     // Round 3 (new 7): a phone row is the pick's two lines: the name and its Buchwert, then number, category, status.
-    ...((phone ? PHONE_LIST_COLUMNS : shownColumns) as readonly string[]).map((c) => optional[c]).filter((c): c is DataTableColumn<Asset> => c !== undefined),
+    ...((phone ? PHONE_LIST_COLUMNS : ASSET_LIST_COLUMNS) as readonly string[]).map((c) => optional[c]).filter((c): c is TableColumn<Asset> => c !== undefined),
   ];
 
   // K-21: the row itself opens the asset (the edit drawer, or the read-only transactions for a
@@ -1663,38 +1891,6 @@ export function AssetRegister() {
     return items;
   };
 
-  // H07 per-asset ledger: every running balance renders VERBATIM from asset_ledger_get.
-  const ledgerColumns: DataTableColumn<LedgerEvent>[] = [
-    { key: 'date', header: t('assets.ledger.col.date'), render: (tr) => cal.date(tr.date) },
-    // The event TYPE is a word, not a status: plain text, no badge (K-22 keeps Status for states).
-    {
-      key: 'type',
-      header: t('assets.ledger.col.type'),
-      fill: true,
-      render: (tr) => (
-        <>
-          {t(`assets.acquisition.txnType.${tr.type}`)}
-          {tr.reversedByTransactionId !== null && <> <Status kind="inactive" label={t('assets.ledger.reversed')} /></>}
-        </>
-      ),
-    },
-    { key: 'deltaCost', header: t('assets.ledger.col.deltaCost'), numeric: true, render: (tr) => (tr.deltaCostRappen === 0 ? '-' : money(tr.deltaCostRappen)) },
-    { key: 'deltaAccum', header: t('assets.ledger.col.deltaAccum'), numeric: true, render: (tr) => (tr.deltaAccumDeprRappen === 0 ? '-' : money(tr.deltaAccumDeprRappen)) },
-    { key: 'nbv', header: t('assets.ledger.col.nbv'), numeric: true, render: (tr) => money(tr.netBookValueAfterRappen) },
-    {
-      key: 'journal',
-      header: t('assets.ledger.col.journal'),
-      render: (tr) =>
-        tr.journalEntryId === '' ? (
-          '-'
-        ) : (
-          <Link className="fa-ref fa-code" to={`/journal?entry=${encodeURIComponent(tr.journalEntryId)}`}>
-            {entryNumbers.get(tr.journalEntryId) || t('assets.ledger.openEntry')}
-          </Link>
-        ),
-    },
-  ];
-
   const transferHistoryColumns: DataTableColumn<AssetTransferRow>[] = [
     { key: 'date', header: t('assets.transfer.col.date'), render: (h) => cal.date(h.date) },
     { key: 'from', header: t('assets.transfer.col.from'), render: (h) => locLabel(h.fromLocationId) },
@@ -1704,14 +1900,100 @@ export function AssetRegister() {
 
   const formLayout = useAssetFormLayout(workspaceId);
 
-  if (workspaceId === null) return <NoWorkspaceState body={t('assets.register.noWorkspace')} />;
-  if (denied) return <PermissionDenied title={t('assets.register.title')} />;
+  // D311: the register is the shared list. `assets.columns` stays the store of its optional columns (the gear acts on it);
+  // a phone shows its own three, which nobody chooses there.
+  const list = useTableList<Asset>({
+    id: phone ? 'assets.register.phone' : 'assets.register',
+    headId: `assets.register.${workspaceId ?? ''}`,
+    columns: assetColumns,
+    rows: assets,
+    rowKey: assetKey,
+    loads: 'all',
+    keep,
+    // Over the planned purchases the gear speaks of those only.
+    configurable: !phone && !(planAsked && runAsked === null),
+    ...(phone ? {} : { choice: { pref: 'assets.columns', of: ASSET_LIST_COLUMNS } }),
+  });
+  // Where the chosen columns run past the card, the least telling ones wait (never one that filters or sorts).
+  const { ref: listRef, noRoom } = useColumnRoom(list.columns.map((c) => c.key).filter((k) => ASSET_LIST_COLUMNS.includes(k)), ccShares ? KEEP_COST_CENTER : []);
+  const waits = noRoom.filter((k) => (list.view.state.filters[k] ?? '') === '' && list.view.state.sort?.key !== k);
+  const pick = useTablePick(list, {
+    label: (a: Asset) => t('assets.bulk.select', { number: a.number }),
+    allLabel: t('assets.bulk.selectAll'),
+    ticked: [...selected],
+    onTicked: (keys) => setSelected(new Set(keys)),
+  });
+  const groups = assetGroups(list.rows);
+  grouped = !filtering && list.view.activeCount === 0 && groups.some((g) => g.key !== 'use');
 
-  const selectedAssets = assets.filter((a) => selected.has(a.id));
+  // D241 (an-list-bulk): archive the ticked assets one after the other, each its own `asset_archive`; the outcome names
+  // every asset with done or the refusal its own call answered.
+  const confirmBulkArchive = async () => {
+    if (workspaceId === null) return;
+    const outcome: { id: string; number: string; ok: boolean; error: Err | null }[] = [];
+    for (const a of pick.rows) {
+      const res = await client.call('asset_archive', { workspaceId, assetId: a.id, idempotencyKey: newKey() });
+      outcome.push({ id: a.id, number: a.number, ok: !isErr(res.body), error: isErr(res.body) ? res.body : null });
+    }
+    setBulkOutcome(outcome);
+    setBulkArchiving(false);
+    setSelected(new Set());
+    await load();
+  };
+
+  if (workspaceId === null) return <NoWorkspaceState body={t('assets.register.noWorkspace')} />;
+  if (landing === 'runs') return <Navigate to="/depreciation-runs" replace />;
+  if (failed !== null && isRightRefusal(failed)) return <AssetsRefused title={t('assets.page.title')} aside={<AnlagenSwitch view="register" />} actions={<AnlagenMenu />} error={failed} />;
+
+
+  // The way back right after booking: the run is reversed (a booked run is never changed). A company that asks for a
+  // reason gets the run's own page, where the reason is a field.
+  const undoRun = async ({ runId, period, input }: BookedRun) => {
+    setUndoing(true);
+    setUndoError(null);
+    const res = await client.call('asset_depreciation_run_reverse', { workspaceId, runId, idempotencyKey: `undo-${runId}` });
+    if (!isErr(res.body) && Object.keys(savedArgs(input)).length > 0) {
+      // Booking cleared what was typed; the run comes back with it.
+      await client.call('asset_depreciation_run_input_save', { workspaceId, period, ...savedArgs(input), idempotencyKey: `undo-input-${runId}` });
+    }
+    setUndoing(false);
+    if (isErr(res.body)) {
+      setUndoError(res.body);
+      return;
+    }
+    setBooked(null);
+    await load();
+  };
+
+  // The search and the filters fold behind one icon; while one is on they stay in sight, so a short list says why.
+  const filterRow = filtersOpen || filtering;
+  // The engine sums the assets in use, so the row stands only under the whole list.
+  // Where the company divides assets, «Kostenstelle» stands beside the category, before the amounts (26.12.2026), unless the
+  // person has put the columns in an order of their own.
+  const drawnColumns = list.columns.filter((c) => !waits.includes(c.key));
+  const shownKeys = list.layout.shown.filter((k) => ASSET_LIST_COLUMNS.includes(k));
+  const inPrefOrder = shownKeys.join(' ') === shownColumns.filter((k) => shownKeys.includes(k)).join(' ');
+  const costCenter = drawnColumns.find((c) => c.key === 'costCenter');
+  const beside = ccShares && inPrefOrder && costCenter !== undefined && drawnColumns.some((c) => c.key === 'category')
+    ? drawnColumns.flatMap((c) => (c.key === 'costCenter' ? [] : c.key === 'category' ? [c, costCenter] : [c]))
+    : drawnColumns;
+  const shownList: TableList<Asset> = {
+    ...list,
+    columns: beside,
+    groups: grouped ? groups.map((g) => ({ key: g.key, header: `${t(`assets.register.group.${g.key}`)} ${g.rows.length}`, rows: g.rows })) : undefined,
+  };
+  const footer =
+    totals === null || filtering || list.view.activeCount > 0 || !groups.some((g) => g.key === 'use')
+      ? undefined
+      : [
+          { key: 'name', content: t('assets.register.totalInUse') },
+          { key: 'cost', content: figure(totals.cost) },
+          { key: 'nbv', content: figure(totals.nbv) },
+        ].filter((c) => beside.some((col) => col.key === c.key));
   const supplierBills = bills.filter((b) => draft.supplierContactId === '' || b.vendorId === draft.supplierContactId);
   const disposeStep =
-    disposing !== null && (disposeQueue.length > 0 || selected.size > 1)
-      ? t('assets.bulk.step', { n: String(selected.size - disposeQueue.length), of: String(selected.size) })
+    disposing !== null && disposeTotal > 1
+      ? t('assets.bulk.step', { n: String(disposeTotal - disposeQueue.length), of: String(disposeTotal) })
       : null;
 
   // The props an opened asset shares in both layouts (A: below its row; C: beside the list).
@@ -1726,12 +2008,35 @@ export function AssetRegister() {
     locationLabel: a.locationId === null ? '' : locLabel(a.locationId),
     responsibleLabel: personLabel(a.responsibleUserId),
     costCenterLabel: (() => {
-      const c = a.costCenterId === null ? undefined : ccById.get(a.costCenterId);
-      return c === undefined ? '' : `${c.code} ${c.name}`;
+      const label = (id: string | null) => {
+        const c = id === null ? undefined : ccById.get(id);
+        return c === undefined ? '' : ccShares ? c.name : `${c.code} ${c.name}`;
+      };
+      // Several cost centres today: the fact says them all, never the one of the form beside other shares.
+      const shares = ccShares ? sharesToday.get(a.id) : undefined;
+      if (shares !== undefined && shares.length > 1) return shares.map((s) => `${label(s.costCenterId)} ${percentLabel(s.bp)}`).join(' · ');
+      return label(shares?.[0]?.costCenterId ?? a.costCenterId);
     })(),
-    supplierLabel: a.supplierContactId === null ? '' : suppliers.find((x) => x.value === a.supplierContactId)?.label ?? '',
+    supplierLabel: a.supplierContactId === null ? '' : contactNames.get(a.supplierContactId)?.label ?? '',
     canWrite,
     onEdit: () => openEdit(a),
+    ...(ccShares
+      ? {
+          costCentersNode: (
+            <AssetCostCentersPart
+              workspaceId={workspaceId ?? ''}
+              asset={a}
+              costCenters={costCenters.map((c) => ({ value: c.id, label: c.name, archived: c.archived }))}
+              canWrite={canPost}
+              view={ccView === 'timeline' ? 'timeline' : ccView === 'key' ? 'key' : 'in_row'}
+              keyHref={KEY_HREF}
+              toast={ccToast}
+              onStored={() => void loadShares()}
+              personLabel={personLabel}
+            />
+          ),
+        }
+      : {}),
     // Round 3 (new 6): Mehr carries every verb of the row's own menu but the two the head shows as icons.
     ...(canWrite && a.status !== 'disposed' && a.status !== 'archived' ? { onTransfer: () => void openTransfer([a]) } : {}),
     more: [
@@ -1773,7 +2078,7 @@ export function AssetRegister() {
   );
   const splitList = (
     <ul className="fa-split-list" aria-label={t('assets.register.title')}>
-      {visible.map((a) => (
+      {list.rows.map((a) => (
         <li key={a.id}>
           <button type="button" className="fa-split-item" aria-pressed={a.id === openId} onClick={() => setOpenId(a.id === openId ? null : a.id)}>
             <span className="fa-split-name">
@@ -1800,14 +2105,7 @@ export function AssetRegister() {
       ) : txns.length === 0 ? (
         <p className="fa-mute">{t('assets.row.mov.empty')}</p>
       ) : (
-        <DataTable
-          columns={ledgerColumns}
-          rows={txns}
-          rowKey={(tr) => tr.id}
-          caption={t('assets.acquisition.transactions')}
-          rowActions={ledgerActions}
-          rowActionsLabel={(tr) => t('assets.ledger.reverseActionsLabel', { date: cal.date(tr.date) })}
-        />
+        <LedgerList events={txns} entryNumbers={entryNumbers} rowActions={ledgerActions} />
       )}
     </section>
   );
@@ -1846,7 +2144,7 @@ export function AssetRegister() {
             />
           </Field>
           <Field label={t('assets.transfer.effectiveDate')} id="fa-trf-date">
-            <DateField id="fa-trf-date" value={transferDraft.effectiveDate || null} onChange={(v) => setTransferDraft({ ...transferDraft, effectiveDate: (v ?? '') })} />
+            <DateField draft id="fa-trf-date" value={transferDraft.effectiveDate || null} onChange={(v) => setTransferDraft({ ...transferDraft, effectiveDate: (v ?? '') })} />
           </Field>
           <Field label={t('assets.transfer.reason')} id="fa-trf-reason">
             <input className="field"
@@ -1901,7 +2199,7 @@ export function AssetRegister() {
           id="fa-disp-date"
           error={dispPreviewError?.field === 'date' ? t(dispPreviewError.key) : undefined}
         >
-          <DateField id="fa-disp-date" value={dispDraft.disposalDate || null} onChange={(v) => {
+          <DateField draft id="fa-disp-date" value={dispDraft.disposalDate || null} onChange={(v) => {
               setDispDateTouched(true);
               setDispDraft({ ...dispDraft, disposalDate: (v ?? '') });
             }} />
@@ -1935,7 +2233,7 @@ export function AssetRegister() {
             />
             <span>{t('assets.disposal.tradeIn')}</span>
           </label>
-          <IconButton icon="info" small context={t('assets.disposal.tradeInInfo')} />
+          <PageExplain of="tradeIn" />
         </span>
         {!dispDerived && (
         <Field label={dispDraft.tradeIn ? t('assets.disposal.marketValue') : t('assets.disposal.proceeds')} id="fa-disp-proceeds">
@@ -2080,74 +2378,177 @@ export function AssetRegister() {
       </section>
     );
 
-  return (
-    <div className="fa">
-      <SurfaceHeader
-        title={t('assets.register.title')}
-        help={<SurfaceHelp surface="FixedAssets" />}
-        count={visible.length}
-        actions={
-          <>
-            {/* D241 an-acq-auto-draft: the bill lines on asset accounts become drafts, while assets.draft_from_bill is on. */}
-            {corrections.draftFromBill && (
-              <IconButton
-                icon="import"
-                name={t('assets.billDrafts.open')}
-                context={t('assets.billDrafts.context')}
-                onClick={() => setBillDraftsOpen(true)}
-              />
-            )}
-            {/* STOP 3 (1, 14, 41): the register's import (the Übernahme report) and export, left of the gear. */}
-            <IconButton icon="import" context={t('assets.register.importHint')} onClick={() => navigate('/asset-reports?tab=import')} />
-            <ExportMenu report="register" params={{}} />
-            <PageViewMenu
-              keys={['assets.page_layout', 'assets.columns']}
-              allHref="/my-settings?area=assets"
-              name={t('assets.register.view')}
-              extra={(close) => (
+  // The run takes the page; the Verteilschlüssel keeps what works on it (the month and «Abschreiben»), and leaves
+  // out what acts on the list alone (search, download, a new asset).
+  const running = runAsked !== null || keyAsked || planAsked;
+  const onRun = runAsked !== null;
+  const onPlan = planAsked && !onRun;
+  const header = (
+    <SurfaceHeader
+      title={t('assets.page.title')}
+      help={<SurfaceHelp surface="FixedAssets" />}
+      titleAside={
+        <span className="fa-page-aside">
+          <AnlagenSwitch view={onRun ? 'register' : keyAsked ? 'key' : onPlan ? 'plans' : 'register'} />
+          {!onRun && !onPlan && through.month !== null && (
+            <span className="fa-through">
+              {t('assets.page.through', { month: periodLabel(through.month) })}
+              {through.behind.length > 0 && (
+                <WaitMark
+                  words={t('assets.page.behind', {
+                    assets: through.behind.map((id) => assets.find((a) => a.id === id)?.number ?? '').filter((n) => n !== '').join(', '),
+                    month: periodLabel(through.month),
+                  })}
+                />
+              )}
+            </span>
+          )}
+        </span>
+      }
+      actions={
+        <>
+          {!running && <IconButton icon="search" context={t('assets.page.search')} aria-expanded={filterRow} onClick={() => setFiltersOpen((o) => !o)} />}
+          {/* The list beside an open asset has no heads: this opens them, so a filter it follows can be seen and cleared. */}
+          {splitLayout && !running && <HeaderFilterButton view={list.view} />}
+          {!running && <ExportMenu report="register" params={{}} />}
+          <AnlagenMenu
+            extra={
+              // D241 an-acq-auto-draft: the bill lines on asset accounts become drafts, while assets.draft_from_bill is on.
+              corrections.draftFromBill ? [{ key: 'bill-drafts', label: t('assets.billDrafts.open'), onSelect: () => setBillDraftsOpen(true) }] : []
+            }
+          />
+          <PageViewMenu
+            keys={[
+              ...(planned ? ['assets.plan_view', ...(planView === 'register' ? [] : ['assets.open_on'])] : []),
+              ...(onPlan ? [] : ['assets.page_layout', ...(ccShares ? ['assets.cost_center_view'] : [])]),
+            ]}
+            resetAlso={planned ? ['assets.plan_ended'] : []}
+            allHref="/my-settings?area=assets"
+            name={t('assets.register.view')}
+            extra={(close) => (
+              <>
+                <Link className="btn btn--ghost btn--sm page-view__all" to={SETUP_ROUTES.categories} onClick={close}>
+                  {t('assets.page.setup')}
+                </Link>
                 <Link className="btn btn--ghost btn--sm page-view__all" to={ASSET_SETTINGS_HREF} onClick={close}>
                   {t('assets.settings.context')}
                 </Link>
-              )}
-              lead={
-                <div className="page-view__choice" data-pref="assets.columns">
-                  <span className="page-view__label" id="fa-cols-label">
-                    {t('assets.register.columns')}
-                  </span>
-                  <div className="fa-colchips" role="group" aria-labelledby="fa-cols-label">
-                    {ASSET_LIST_COLUMNS.map((c) => {
-                      const pressed = shownColumns.includes(c);
-                      return (
-                        <button
-                          key={c}
-                          type="button"
-                          className="btn btn--ghost btn--sm fa-colchip"
-                          aria-pressed={pressed}
-                          onClick={() => void setStoredColumns(pressed ? shownColumns.filter((x) => x !== c) : ASSET_LIST_COLUMNS.filter((x) => x === c || shownColumns.includes(x)))}
-                        >
-                          {t(`assets.register.col.${c}`)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              }
-            />
-            {/* STOP 3 (a): creating an asset posts nothing, so it is the neutral button with the plus, never brass. */}
+              </>
+            )}
+            lead={planned && (onPlan || planView === 'register') ? <PlanEndedChoice /> : undefined}
+          />
+          {/* D241 an-ch-private-use: the private share of the business vehicles, while its setting is on. */}
+          {privateUse.on && !onPlan && (
+            <button type="button" className="btn btn--secondary" onClick={() => setPrivateOpen(true)}>
+              {t('assets.privateShare.open')}
+            </button>
+          )}
+          {!onRun && !onPlan && (
+            <button type="button" className="btn btn--secondary" onClick={() => setRun('neu')} disabled={!canPost || !assets.some(correctable)} title={canPost ? undefined : t('assets.run.noRight')}>
+              {!canPost && <LockGlyph size={16} />}
+              {t('assets.run.open')}
+            </button>
+          )}
+          {/* STOP 3 (a): creating an asset posts nothing, so it is the neutral button with the plus, never brass. */}
+          {!running && (phone ? (
+            <IconButton icon="add" name={t('assets.register.new')} context={t('assets.page.title')} onClick={openCreate} disabled={!canWrite || noCategories} />
+          ) : (
             <button type="button" className="btn btn--secondary fa-new" onClick={openCreate} disabled={!canWrite || noCategories}>
               <AddGlyph size={16} aria-hidden="true" />
               {t('assets.register.new')}
             </button>
-          </>
-        }
-      />
+          ))}
+        </>
+      }
+    />
+  );
 
-      <FilterBar
+  if (keyAsked && runAsked === null) {
+    return (
+      <div className="fa">
+        {header}
+        <AssetCostCenterKey workspaceId={workspaceId} assets={assets} canWrite={canPost} toast={ccToast} />
+        {ccToast.toast}
+      </div>
+    );
+  }
+
+  const plans = planned && workspaceId !== null && (onPlan || planView === 'register') && <AssetPlans key={workspaceId} workspaceId={workspaceId} view={planView} assets={assets} canWrite={can(CAP.manageSettings)} toast={ccToast} />;
+  if (onPlan) {
+    return (
+      <div className="fa">
+        {header}
+        {plans}
+        {ccToast.toast}
+      </div>
+    );
+  }
+
+  // assets-3 (pick A): the page stays, its list becomes the run.
+  if (runAsked !== null) {
+    return (
+      <div className="fa">
+        {header}
+        {privateOpen && <PrivateShareDrawer key={workspaceId} workspaceId={workspaceId} canPost={canPost} canCancel={canCancel} onClose={() => setPrivateOpen(false)} />}
+        <AssetRun
+          workspaceId={workspaceId}
+          period={runAsked}
+          onPeriod={setRun}
+          onClose={() => setRun(null)}
+          onBooked={(b) => {
+            setBooked(b);
+            setUndoError(null);
+            setRun(null);
+            void load();
+          }}
+          assets={assets}
+          categories={categories}
+          costCenters={costCenters.map((c) => ({ value: c.id, label: `${c.code} ${c.name}` }))}
+          accounts={accounts}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="fa">
+      {header}
+
+      {privateOpen && <PrivateShareDrawer key={workspaceId} workspaceId={workspaceId} canPost={canPost} canCancel={canCancel} onClose={() => setPrivateOpen(false)} />}
+      {booked !== null && (
+        <ActionFeedback
+          tone="success"
+          landed
+          message={t('assets.run.booked', { period: periodLabel(booked.period), amount: money(booked.amountRappen) })}
+          onDismiss={() => setBooked(null)}
+          dismissLabel={t('assets.common.close')}
+        >
+          <span className="fa-booked-acts">
+            {askReason ? (
+              <Link className="btn btn--ghost btn--sm" to={`/depreciation-runs?run=${encodeURIComponent(booked.runId)}`}>
+                {t('assets.depreciationRun.reverse')}
+              </Link>
+            ) : (
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => void undoRun(booked)} disabled={undoing}>
+                {t('assets.run.undoBooking')}
+              </button>
+            )}
+            <Link className="btn btn--ghost btn--sm" to={`/depreciation-runs?run=${encodeURIComponent(booked.runId)}`}>
+              {t('assets.run.show')}
+            </Link>
+          </span>
+          {undoError !== null && <ErrorBanner error={undoError} />}
+        </ActionFeedback>
+      )}
+
+      {plans}
+
+      {filterRow && <FilterBar
         searchValue={search}
         onSearchChange={setSearch}
         searchLabel={t('assets.register.searchPlaceholder')}
         searchPlaceholder={t('assets.register.searchPlaceholder')}
-        active={search.trim() !== '' || categoryFilter !== '' || statusFilter !== '' || locationFilter !== '' || yearFilter !== '' || responsibleFilter !== ''}
+        active={filtering}
         onClear={() => {
           setSearch('');
           setCategoryFilter('');
@@ -2195,14 +2596,14 @@ export function AssetRegister() {
             onChange: (value) => setResponsibleFilter(value ?? ''),
           },
         ]}
-      />
+      />}
 
       {/* D241 (an-loc-bulk-studio, an-list-bulk): what the selection can do. Moving several needs no setting;
           archive and dispose show under assets.bulk_actions, each still its own call. */}
-      {canWrite && selected.size > 0 && (
+      {canWrite && pick.rows.length > 0 && (
         <div className="fa-bulk" role="toolbar" aria-label={t('assets.bulk.label')}>
-          <span className="fa-num">{t('assets.bulk.count', { n: String(selected.size) })}</span>
-          <button type="button" className="btn btn--secondary" onClick={() => void openTransfer(selectedAssets)}>
+          <span className="fa-num">{t('assets.bulk.count', { n: String(pick.rows.length) })}</span>
+          <button type="button" className="btn btn--secondary" onClick={() => void openTransfer([...pick.rows])}>
             {t('assets.transfer.action')}
           </button>
           {bulkActions && (
@@ -2214,13 +2615,13 @@ export function AssetRegister() {
                 type="button"
                 className="btn btn--secondary"
                 disabled={!canPost}
-                onClick={() => startDisposeQueue(selectedAssets.filter((a) => a.status === 'active' || a.status === 'fully_depreciated'))}
+                onClick={() => startDisposeQueue(pick.rows.filter((a) => a.status === 'active' || a.status === 'fully_depreciated'))}
               >
                 {t('assets.disposal.action')}
               </button>
             </>
           )}
-          <IconButton icon="close" small name={t('assets.bulk.clear')} context={t('assets.bulk.label')} onClick={() => setSelected(new Set())} />
+          <IconButton icon="close" small name={t('assets.bulk.clear')} context={t('assets.bulk.label')} onClick={pick.clear} />
         </div>
       )}
       {transferring !== null && transferring.length > 1 && <section className="fa-bulk-panel" aria-label={t('assets.transfer.title')}>{transferForm}</section>}
@@ -2235,9 +2636,11 @@ export function AssetRegister() {
         </ul>
       )}
 
-      {failed ? (
-        <ErrorBanner message={t('assets.register.error.transport')} onRetry={() => void load()} />
-      ) : splitLayout && visible.length > 0 ? (
+      {sameSerial !== null && <Status kind="warn" label={t('assets.register.sameSerial', sameSerial)} />}
+
+      {failed !== null ? (
+        <ErrorBanner error={failed} context="read" message={t('assets.register.error.transport')} onRetry={() => void load()} />
+      ) : splitLayout && list.rows.length > 0 ? (
         phone ? (
           openAsset !== undefined ? recordView(openAsset) : splitList
         ) : (
@@ -2253,30 +2656,23 @@ export function AssetRegister() {
           </div>
         )
       ) : (
+        <div className="fa-register fa-card" ref={listRef}>
         <DataTable
-          columns={assetColumns}
-          rows={visible}
-          rowKey={(a) => a.id}
-          caption={t('assets.register.title')}
-          loading={loading}
-          rowClassName={(a) => (a.status === 'archived' ? 'fa-row-archived' : undefined)}
-          {...(canWrite
+          list={shownList}
+          // The folds are seeded when the table mounts, so it mounts anew once the assets are there.
+          key={assets.length === 0 ? 'empty' : 'assets'}
+          {...(grouped
             ? {
-                selection: {
-                  isSelected: (a: Asset) => selected.has(a.id),
-                  onToggle: (a: Asset) =>
-                    setSelected((cur) => {
-                      const next = new Set(cur);
-                      if (next.has(a.id)) next.delete(a.id);
-                      else next.add(a.id);
-                      return next;
-                    }),
-                  label: (a: Asset) => t('assets.bulk.select', { number: a.number }),
-                  allLabel: t('assets.bulk.selectAll'),
-                  onToggleAll: (next: boolean) => setSelected(next ? new Set(visible.map((a) => a.id)) : new Set()),
-                },
+                collapsibleGroups: true,
+                // An asset opened by its address is never hidden in a fold.
+                defaultCollapsedGroups: groups.some((g) => g.key === 'use') ? groups.filter((g) => g.key !== 'use' && !g.rows.some((a) => a.id === openId)).map((g) => g.key) : [],
               }
             : {})}
+          {...(footer === undefined ? {} : { footer })}
+          caption={t('assets.page.title')}
+          loading={loading}
+          rowClassName={(a) => (a.status === 'archived' ? 'fa-row-archived' : undefined)}
+          {...(canWrite ? { pick } : {})}
           expand={{
             render: (a) => (
               <AssetRowDetail
@@ -2302,8 +2698,8 @@ export function AssetRegister() {
               setOpenId(id);
             },
           }}
-          rowActions={assetActions}
-          rowActionsLabel={(a) => t('assets.register.rowActionsFor', { number: a.number })}
+          // On a phone the opened asset's «Mehr» holds the same verbs, so the list keeps one line of them less.
+          {...(phone ? {} : { rowActions: assetActions, rowActionsLabel: (a: Asset) => t('assets.register.rowActionsFor', { number: a.number }) })}
           emptyState={
             <EmptyState
               title={noCategories ? t('assets.register.empty.noCatTitle') : t('assets.register.empty.title')}
@@ -2312,7 +2708,10 @@ export function AssetRegister() {
             />
           }
         />
+        </div>
       )}
+
+      {ccToast.toast}
 
       <DetailDrawer
         open={drawer !== 'closed'}
@@ -2320,6 +2719,7 @@ export function AssetRegister() {
         title={drawer === 'create' ? t('assets.register.form.createTitle') : t('assets.register.form.editTitle')}
         closeLabel={t('assets.common.close')}
         {...(formLayout.gear === null ? {} : { headerExtra: formLayout.gear })}
+        {...(creating ? { kept } : {})}
         footer={
           <>
             <button type="button" className="btn btn--ghost" onClick={closeDrawer}>
@@ -2329,7 +2729,7 @@ export function AssetRegister() {
               type="button"
               className="btn btn--secondary"
               onClick={() => void submit()}
-              disabled={!canWrite || terminal || (drawer === 'create' && draft.categoryId === '') || (!financialLocked && decliningRateMissing(draft))}
+              disabled={!canWrite || terminal || (drawer === 'create' && draft.categoryId === '') || (!financialLocked && (decliningRateMissing(draft) || totalUnitsMissing(draft)))}
             >
               {t('assets.register.save')}
             </button>
@@ -2348,14 +2748,18 @@ export function AssetRegister() {
         )}
         <AssetFormGroups
           draft={draft}
+          before={draftBefore}
+          workspaceId={workspaceId}
+          nameOf={storedName}
           onChange={setDraft}
           mode={drawer === 'create' ? 'create' : 'edit'}
+          {...(drawer === 'create' ? { kept } : {})}
           locked={financialLocked}
           order={formLayout.order}
           isHidden={formLayout.isHidden}
           categories={categories.map((c) => ({ value: c.id, label: `${c.code} ${c.name}` }))}
           onCategoryChange={(id) => void onCategoryChange(id)}
-          costCenters={costCenters.map((c) => ({ value: c.id, label: `${c.code} ${c.name}` }))}
+          costCenters={costCenters.filter((c) => !c.archived).map((c) => ({ value: c.id, label: `${c.code} ${c.name}` }))}
           locations={locations.map((l) => ({ value: l.id, label: `${l.code} ${l.name}` }))}
           people={people}
           suppliers={suppliers}
@@ -2403,7 +2807,7 @@ export function AssetRegister() {
           </>
         }
       >
-        <p>{t('assets.bulk.confirmArchive', { n: String(selected.size) })}</p>
+        <p>{t('assets.bulk.confirmArchive', { n: String(pick.rows.length) })}</p>
       </Modal>
 
       <DetailDrawer
@@ -2445,7 +2849,7 @@ export function AssetRegister() {
         )}
 
           <Field label={t('assets.acquisition.date')} id="fa-acq-date">
-            <DateField id="fa-acq-date" value={acqDraft.date || null} onChange={(v) => setAcqDraft(withTax({ ...acqDraft, date: (v ?? '') }))} />
+            <DateField draft id="fa-acq-date" value={acqDraft.date || null} onChange={(v) => setAcqDraft(withTax({ ...acqDraft, date: (v ?? '') }))} />
           </Field>
           <Field label={acqIsPrimary ? t('assets.acquisition.cost') : t('assets.acquisition.amount')} id="fa-acq-amount">
             <input className="field"
@@ -2457,6 +2861,11 @@ export function AssetRegister() {
               onChange={(e) => setAcqDraft(withTax({ ...acqDraft, amountMajor: e.target.value }))}
             />
           </Field>
+          {!acqIsPrimary && acqAmountRappen < 0 && (
+            <p role="alert" className="fa-hint" data-testid="fa-acq-negative">
+              {t('assets.acquisition.refusal.negative_amount')}
+            </p>
+          )}
           {/* D241 an-ch-capitalise-min: below the threshold the engine refuses and says to book an expense; one case
               may be capitalised anyway, with the reason the engine requires and audits. */}
           {acqBelowShown && (
@@ -2494,7 +2903,7 @@ export function AssetRegister() {
             <div className="form-row">
               <span className="field-label-row">
                 <span>{t('assets.acquisition.taxCode')}</span>
-                <IconButton icon="info" small context={t('assets.acquisition.taxCodeInfo')} />
+                <PageExplain of="assetInputTax" />
               </span>
               <TaxCodeCombobox
                 label={t('assets.acquisition.taxCode')}
@@ -2610,7 +3019,7 @@ export function AssetRegister() {
             <button
               type="button"
               className="btn btn--danger"
-              disabled={!canPost}
+              disabled={!canCancel}
               onClick={() => void confirmReverse()}
             >
               {t('assets.ledger.reverseConfirm')}
@@ -2673,7 +3082,7 @@ export function AssetRegister() {
         <AssetBillDrafts
           workspaceId={workspaceId}
           canWrite={canWrite}
-          supplierName={(id) => suppliers.find((x) => x.value === id)?.label ?? ''}
+          supplierName={(id) => contactNames.get(id)?.label ?? ''}
           accountName={(id) => {
             const acc = accounts.find((x) => x.id === id);
             return acc === undefined ? '' : `${acc.number} ${acc.name}`;
@@ -2747,7 +3156,7 @@ export function AssetRegister() {
           {writeError && <ErrorBanner error={writeError} />}
 
           <Field label={t('assets.ledger.date')} id="fa-open-date">
-            <DateField id="fa-open-date" value={openDraft.date || null} onChange={(v) => setOpenDraft({ ...openDraft, date: (v ?? '') })} />
+            <DateField draft id="fa-open-date" value={openDraft.date || null} onChange={(v) => setOpenDraft({ ...openDraft, date: (v ?? '') })} />
           </Field>
           <Field label={t('assets.ledger.cost')} id="fa-open-cost">
             <input className="field"

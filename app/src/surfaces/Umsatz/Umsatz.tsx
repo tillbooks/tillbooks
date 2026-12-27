@@ -1,171 +1,64 @@
 /**
- * A42 and D203, Umsatz (`/umsatz`, Bank group): the turnover of a period from the books, the settlement events
- * still to book, and the rules behind them, in two tabs (pick B): Zahlen (the KPIs first, pick A, then the months,
- * the sources, the customers and the events) and Regeln (the booking template, the settings, the bank rules).
+ * A42, D203 and turnover-2, Umsatz (`/umsatz`, Bank group): the turnover of a period from the books, on a board every
+ * person arranges, and the rules behind it in a second tab.
  *
- * THE FIGURES ARE THE BOOKS (D203 point 2): `turnover_summary`, posted entries on 3xxx and 2200, never a payout
- * and never the feed. THE EVENTS ARE THE IMPORT, ROLLED BACK: `settlement_review` runs the real import, so a
- * status or a check here is what the import does. A feed outage or a missing source takes away the events, never
- * the figures. No source at all is a calm start (`mode: 'none'`): "Datei laden" and "Quelle verbinden".
+ * THE BOARD (`Board.tsx`, `useBoard.ts`): «Meine Ansicht» holds the person's own charts, figures and lists; the four
+ * views beside it show the turnover along a month, a source, an account or a customer and are never stored. Every value
+ * opens its bookings, and they add up to it.
  *
- * WHAT IS BOOKED IS WHAT WAS SEEN. A loaded file is booked with `import_settlement` and the same file; the
- * feed with `pull_settlement` over the same range and `expectReviewSha256`, which refuses `review_stale` when
- * the feed, an answer or a setting moved since the review. Buchen is a bar that is there only while something
- * is ready to book (pick A); with nothing to book there is no button at all.
+ * THE FIGURES ARE THE BOOKS (D203 point 2): `turnover_chart_data`, posted entries on 3xxx and 2200, never a payout and
+ * never the feed. THE EVENTS ARE THE IMPORT, ROLLED BACK: `settlement_review` runs the real import, so a status or a
+ * check here is what the import does. A feed outage or a missing source takes away the events, never the figures.
+ *
+ * WHAT IS BOOKED IS WHAT WAS SEEN. A loaded file is booked with `import_settlement` and the same file; the feed with
+ * `pull_settlement` over the same range and `expectReviewSha256`, which refuses `review_stale` when the feed, an answer
+ * or a setting moved since the review. Buchen is there only while something is ready to book: in the head of
+ * «Abrechnungen» and beside the rows behind «Zu buchen». A loaded file puts «Abrechnungen» first in every view.
  *
  * A43 §2: the file input takes JSON, CSV and XLSX, sniffed by content. A table goes through `TableIntake` (name,
  * mapping, template when none exists), which hands back ONE till-settlement/v1 document; from there the screen
  * reviews and books it exactly as a loaded JSON file, so there is no second import path.
  *
- * D206, a table read by WHOLE DAYS: the days the door left out are listed above the rows, one line each ("01.09.
- * schon im Buch", "01.09. weicht ab: gebucht CHF ..., Datei CHF ..."), and a first or last day the import holds back
- * (`edge_day_unconfirmed`) gets its own check: the person's answer goes to the review and to Buchen as
- * `confirmEdgeDays`, never inside the document.
- *
- * Low cognitive load (DESIGN.md rule 7, "The calm Studio"): glyphs with their words on hover, no helper
- * sentence, no reason asked (D203 point 5: the change log keeps who and when); an ignored row is struck through
- * and stays.
+ * D206, a table read by WHOLE DAYS: the days the door left out are listed above the rows, one line each, and a first or
+ * last day the import holds back (`edge_day_unconfirmed`) gets its own check: the person's answer goes to the review and
+ * to Buchen as `confirmEdgeDays`, never inside the document.
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 
-import { useI18n, formatMoney, formatDate } from '../../i18n';
+import { useAddressState } from '../../lib/addressState';
+
+import { useI18n, formatDate } from '../../i18n';
 import { useWorkspaceId } from '../../app/workspace';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCan } from '../../lib/capabilities';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
+import { bookToday } from '../../lib/bookDay';
+import { ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
+import { RefundOvers, refundOversIn, type RefundOverCredit } from '../../components/RefundOver';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { IconButton } from '../../components/IconButton';
-import { Tooltip } from '../../components/Tooltip';
+import { useUndo } from '../../components/workspace/useUndo';
 import { Select } from '../../components/Select';
 import { Segmented } from '../../components/Segmented';
 import { Tabs } from '../../components/Tabs';
-import { DetailDrawer } from '../../components/DetailDrawer';
-import {
-  BankGlyph,
-  ExchangeGlyph,
-  HelpGlyph,
-  PersonGlyph,
-  PointGlyph,
-  ResetGlyph,
-  StatusDangerGlyph,
-  StatusInactiveGlyph,
-  StatusPendingGlyph,
-  StatusSuccessGlyph,
-  StatusWarnGlyph,
-  TagGlyph,
-  UploadGlyph,
-} from '../../components/icons';
-import { KIND_GLYPHS } from '../../components/icons/kinds';
-import { TableIntake, type DayView } from './TableIntake';
-import { KpiTiles, Breakdowns, type TurnoverSummary, type ToBook } from './Figures';
+import { PageViewMenu } from '../../components/PageViewMenu';
+import { usePhone } from '../Projects/usePhone';
+import { UmsatzBoard } from './Board';
+import { OpenQuestions, sourceNames } from './Offen';
+import { answeredToBook, useQuestions } from './questions';
+import { VIEWS, type BoardChart, type View } from './boardModel';
+import { BookCurrency } from './bookCurrency';
+import { type PeriodUnit, CALENDAR_YEAR, AddChart, PeriodBar, periodAround, periodFromSearch, unitOfWindow, type SettlementPeriod, type ShownPeriod } from './PageTools';
+import { TemplateRead } from './TemplateRead';
 import { UmsatzRules } from './Rules';
+import { Settled } from './Settled';
+import { BookNow, Checks, DayLines, EdgeDays, EventTable, ToBookPanel, toBookOf, type Review, type ReviewRow } from './Settlements';
+import { TableIntake, type DayView } from './TableIntake';
+import { useBoard } from './useBoard';
+import '../../components/charts/insight-chart.css';
 import './Umsatz.css';
-import { bookDayOf, bookToday } from '../../lib/bookDay';
-
-/** One row of `settlement_review` (the engine's `ReviewRow`). */
-export interface ReviewRow {
-  /** The row's identity, unique by construction; an event without an id has an empty `eventId`. */
-  rowKey?: string;
-  eventId: string;
-  kind: string;
-  day: string;
-  outsidePeriod: boolean;
-  amountMinor: number;
-  netMinor: number;
-  vatMinor: number | null;
-  counterparty: { email: string | null; name: string | null; masked: boolean; document: string | null; chargeId: string | null };
-  test: boolean;
-  included: boolean;
-  inclusion: { state: 'ignored' | 'included'; source: string; reason: string | null; actor: string | null; at: string | null };
-  status: 'booked' | 'to_book' | 'skipped' | 'refused';
-  reason: string | null;
-  code: string | null;
-  sentence: string | null;
-  entryId: string | null;
-  vatPostedMinor: number;
-  toggleable: boolean;
-  includeVia: 'inclusion' | 'not_test';
-  derivation: Derivation | null;
-  /** What the producer states now could not be read: never booked from this document (one row per event). */
-  unreadable?: boolean;
-}
-
-/** How the producer derived an event (the engine's `SettlementDerivation`); display only. */
-export interface Derivation {
-  derivedFrom: string | null;
-  sellerRole: string | null;
-  vatRule: string | null;
-  vatRatePercent: string | null;
-  platformFee: { bp: number | null; amountMinor: number | null; waived: boolean | null; waiverReason: string | null };
-  processingFeeMinor: number | null;
-  processingFeeSource: string | null;
-  payoutNetMinor: number | null;
-  coachPayoutExpectedMinor: number | null;
-  selfBill: { number: string | null; amountMinor: number | null; hasVat: boolean | null };
-  coachTransferMinor: number | null;
-  coachPayoutAdjustmentMinor: number | null;
-  coachVatRegistered: boolean | null;
-  ids: { bookingId: string | null; sessionId: string | null; liveSessionId: string | null; paymentIntentId: string | null; chargeId: string | null; transferId: string | null; payoutId: string | null };
-  stated: { ok: boolean | null; diffMinor: number | null };
-  till: boolean | null;
-  ok: boolean | null;
-  refsTrimmed: boolean;
-}
-
-/** One payout of check (a), as this screen reads it. */
-export interface PayoutLine {
-  eventId: string;
-  day: string;
-  basis: string;
-  restMinor: number | null;
-  testRestMinor: number;
-  skippedRestMinor: number;
-  openingRestMinor?: number;
-  unexplainedMinor: number | null;
-}
-
-type CheckState = 'ok' | 'differs' | 'unknown';
-
-/** One period of `settlement_periods`: whether TILL observed events there and whether any waits. */
-export interface SettlementPeriod {
-  from: string;
-  to: string;
-  state: 'to_book' | 'booked' | 'empty';
-  booked: number;
-  waiting: number;
-  observed: number;
-}
-
-/** The engine's `settlement_review` answer, as this screen reads it. */
-export interface Review {
-  /** `none`: no file and no source saved, a calm start (D203 point 3). */
-  mode: 'file' | 'feed' | 'none';
-  system: string;
-  processor: string;
-  period: { from: string; to: string; unit: string };
-  reviewSha256: string;
-  rows: ReviewRow[];
-  toBook: number;
-  totals: {
-    turnoverNetMinor: number;
-    outputVat: { amountMinor: number; formLines: string[] };
-    inputVat: { amountMinor: number; formLines: string[] };
-    ignored: { events: number; vatMinor: number };
-    test: { events: number; vatMinor: number };
-    notBooked: { events: number; vatMinor: number };
-  };
-  checks: {
-    payouts: { state: CheckState; payouts: PayoutLine[] };
-    vat: { state: CheckState; statedMinor: number; bookedMinor: number; differing: string[] };
-  };
-  warnings: string[];
-}
-
-/** D206: the whole-day codes a review row can carry, worded by this screen (`umsatz.dayCode.<code>`). */
-const DAY_CODES = ['day_differs', 'day_not_over', 'edge_day_excluded', 'edge_day_unconfirmed'] as const;
 
 /** The refusals this screen words itself (`umsatz.refusal.<code>`). */
 const KNOWN = [
@@ -186,21 +79,8 @@ const KNOWN = [
   'unsupported_schema',
 ] as const;
 
-const CURRENCY = 'CHF';
-
 let keySeq = 0;
 const newKey = (act: string) => `umsatz-${act}-${Date.now().toString(36)}-${(keySeq += 1)}`;
-
-/** The same period one step earlier or later (a quarter, a month, a year; a custom or file range by quarter). */
-export function shiftPeriod(from: string, unit: string, dir: -1 | 1): { from: string; to: string } {
-  const months = unit === 'month' ? 1 : unit === 'year' ? 12 : 3;
-  const y = Number(from.slice(0, 4));
-  const m = Number(from.slice(5, 7)) - 1 + dir * months;
-  const start = new Date(Date.UTC(y, m, 1));
-  const end = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + months, 0));
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
-  return { from: iso(start), to: iso(end) };
-}
 
 /**
  * The part of a loaded file the person reviewed and books: the same document with only the events dated in the
@@ -226,18 +106,11 @@ export function base64Of(bytes: Uint8Array): string {
   return btoa(text);
 }
 
-const KIND_GLYPH: Record<string, (p: { size?: number }) => ReactElement> = {
-  sale: KIND_GLYPHS.sales,
-  refund: ResetGlyph,
-  processing_fee: ExchangeGlyph,
-  service_fee: ExchangeGlyph,
-  third_party_payout: PersonGlyph,
-  third_party_payout_reversal: PersonGlyph,
-  bank_payout: BankGlyph,
-  bank_payout_summary: BankGlyph,
-  reserve: PointGlyph,
-  other: HelpGlyph,
-};
+/** The refusals of the review that a configuration answers (a calm line with the way there, never a retry). */
+const CONFIG_STATES = new Set(['settlement_source_missing', 'settlement_template_missing', 'settlement_template_incomplete', 'source_ambiguous', 'token_missing', 'feed_unauthorized']);
+
+/** Who may neither post nor read the books has no Umsatz; the padlock names the right that opens it. */
+const NO_BOOKS: Err = { ok: false, error: 'permission_denied', capability: CAP.readBooks };
 
 export function Umsatz() {
   const workspaceId = useWorkspaceId();
@@ -245,68 +118,42 @@ export function Umsatz() {
   return <UmsatzPage workspaceId={workspaceId} />;
 }
 
-/** The refusals of the review that a configuration answers (a calm line with the way there, never a retry). */
-const CONFIG_STATES = new Set(['settlement_source_missing', 'settlement_template_missing', 'settlement_template_incomplete', 'source_ambiguous', 'token_missing', 'feed_unauthorized']);
+const NONE: ReadonlySet<string> = new Set();
 
-/** The unit a review period steps by (a custom range steps by quarter). */
-const unitOf = (unit: string | undefined): PeriodUnit => (unit === 'month' || unit === 'year' ? unit : 'quarter');
-type PeriodUnit = 'month' | 'quarter' | 'year';
+const viewOf = (search: string): View => VIEWS.find((v) => v === new URLSearchParams(search).get('view')) ?? 'mine';
 
-const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
-
-/** `?from=&to=` as a review period (a quarter when it is one, else a custom range), or null. */
-export function periodFromSearch(search: string): { from: string; to: string; unit: string } | null {
-  const q = new URLSearchParams(search);
-  const from = q.get('from');
-  const to = q.get('to');
-  if (from === null || to === null || !ISO_DAY.test(from) || !ISO_DAY.test(to) || to < from) return null;
-  const quarter = periodAround(from, 'quarter');
-  return { from, to, unit: quarter.from === from && quarter.to === to ? 'quarter' : 'custom' };
-}
-
-/** The period of `unit` around a day (the engine's `periodAround`). */
-export function periodAround(day: string, unit: string): { from: string; to: string } {
-  const y = Number(day.slice(0, 4));
-  const m = Number(day.slice(5, 7));
-  const start = unit === 'year' ? 0 : unit === 'month' ? m - 1 : Math.floor((m - 1) / 3) * 3;
-  const months = unit === 'year' ? 12 : unit === 'month' ? 1 : 3;
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
-  return { from: iso(new Date(Date.UTC(y, start, 1))), to: iso(new Date(Date.UTC(y, start + months, 0))) };
-}
-
-/**
- * What Buchen would add, from ONE row set (critic r1 F2): every row the dry run books (`to_book`), the ones a
- * producer dated outside the period included, because Buchen books them too. The count, the turnover (sales and
- * refunds) and the VAT all come from that set; `outside` names how many of them fall outside the period.
- */
-export function toBookOf(review: Review | null): ToBook | null {
-  if (review === null) return null;
-  const rows = review.rows.filter((r) => r.status === 'to_book');
-  const turnover = rows.filter((r) => r.kind === 'sale' || r.kind === 'refund');
-  return {
-    count: rows.length,
-    netMinor: turnover.reduce((s, r) => s + r.netMinor, 0),
-    vatMinor: turnover.reduce((s, r) => s + (r.vatMinor ?? 0), 0),
-    outside: rows.filter((r) => r.outsidePeriod).length,
-  };
+/** What `settlement_periods` and `settlement_review` say about the book; the same object while nothing changed, so nothing is drawn twice. */
+function bookOf(was: { yearStart: string; currency: string }, body: unknown): { yearStart: string; currency: string } {
+  const { yearStart = was.yearStart, currency = was.currency } = body as { yearStart?: string; currency?: string };
+  return yearStart === was.yearStart && currency === was.currency ? was : { yearStart, currency };
 }
 
 export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
   const { t } = useI18n();
   const client = useClient();
-  const canPost = useCan(CAP.post);
+  const navigate = useNavigate();
+  // Two rights, two halves: the figures need `read_books`, the review with the file, Buchen and the rules needs `post`.
+  // A person with one of them keeps that half; only a person with neither is turned away.
+  const mayPost = useCan(CAP.post);
+  // The engine decides: a review it refuses for the right is a person who only reads, whatever the page thought.
+  const [postRefused, setPostRefused] = useState(false);
+  const canPost = mayPost && !postRefused;
+  const canRead = useCan(CAP.readBooks);
+  const phone = usePhone();
   const titleId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   const { search } = useLocation();
   // D210: `?tab=regeln` opens the rules (the Pendenzen door "Als Umsatz buchen" without a template).
-  const [tab, setTab] = useState<'zahlen' | 'regeln'>(() => (new URLSearchParams(search).get('tab') === 'regeln' ? 'regeln' : 'zahlen'));
+  const [askedTab, setTab] = useState<'zahlen' | 'regeln'>(() => (new URLSearchParams(search).get('tab') === 'regeln' ? 'regeln' : 'zahlen'));
+  // The view is in the address, so back returns to it and a link opens it.
+  const view = viewOf(search);
   const [file, setFile] = useState<{ name: string; content: string } | null>(null);
   // A43: a CSV or XLSX export on its way to a document (the bytes, base64).
   const [table, setTable] = useState<{ name: string; contentBase64: string } | null>(null);
   // A43 §2, event identity: the table's events whose id is already booked, marked in the review (never swallowed):
   // the same figures, and the same id with other figures (the import refuses those event_amended).
-  const [sameAsBooked, setSameAsBooked] = useState<ReadonlySet<string>>(new Set());
-  const [sameIdOther, setSameIdOther] = useState<ReadonlySet<string>>(new Set());
+  const [sameAsBooked, setSameAsBooked] = useState<ReadonlySet<string>>(NONE);
+  const [sameIdOther, setSameIdOther] = useState<ReadonlySet<string>>(NONE);
   // D206: the days a whole-day table left out (shown above the rows), and the first or last days the person says
   // are complete (sent with the review and with Buchen, never written into the document).
   const [tableDays, setTableDays] = useState<DayView[]>([]);
@@ -314,36 +161,77 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
   const [fileDays, setFileDays] = useState<{ first: string; last: string } | null>(null);
   // The period the person picked; until then the URL's (`?from=&to=`, the MWST feed chip lands here with its
   // quarter), else the review's own (the setting settlement.review_period).
-  const urlPeriod = useMemo(() => periodFromSearch(search), [search]);
-  const [period, setPeriod] = useState<{ from: string; to: string; unit: string } | null>(urlPeriod);
-  const [compare, setCompare] = useState<'previous_period' | 'previous_year'>('previous_period');
+  // Which day the business year starts on and the currency of the book: `settlement_periods` names both.
+  const [ofBook, setOfBook] = useState({ yearStart: CALENDAR_YEAR, currency: 'CHF' });
+  const { yearStart } = ofBook;
+  const asked = periodFromSearch(search, yearStart);
+  const urlPeriod = useMemo<ShownPeriod | null>(() => asked, [asked?.from, asked?.to]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [period, setPeriod] = useState<ShownPeriod | null>(urlPeriod);
+  const [, setAddress] = useAddressState();
+  // The period a person picks goes into the address, so «Zurück» finds it. What this page wrote itself is no new link.
+  const wrote = useRef<string | null>(null);
+  const pickPeriod = (p: ShownPeriod | null): void => {
+    setPeriod(p);
+    wrote.current = p === null ? '' : `${p.from}/${p.to}`;
+    // The opened list belonged to the period before.
+    setAddress({ from: p?.from ?? null, to: p?.to ?? null, figure: null, value: null, series: null });
+  };
   const [review, setReview] = useState<Review | null>(null);
-  const [summary, setSummary] = useState<TurnoverSummary | null>(null);
-  const [summaryError, setSummaryError] = useState<Err | null>(null);
   const [periods, setPeriods] = useState<SettlementPeriod[]>([]);
   const [loadError, setLoadError] = useState<Err | null>(null);
   const [actionError, setActionError] = useState<Err | null>(null);
+  const [overs, setOvers] = useState<RefundOverCredit[]>([]);
+  const [waitingOpen, setWaitingOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState<string | null>(null);
-  const [detail, setDetail] = useState<ReviewRow | null>(null);
-  const [onlyToBook, setOnlyToBook] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [reveal, setReveal] = useState<string | null>(null);
+  const [clearing, setClearing] = useState<string[]>([]);
+  // The company's review unit for a person who gets no review (`settlement_periods` names it).
+  const [ownUnit, setOwnUnit] = useState<PeriodUnit | null>(null);
   const [tick, setTick] = useState(0);
+  const board = useBoard(workspaceId, canRead);
+  const showFigures = canRead && board.loadError?.error !== 'permission_denied';
+
+  // What a source leaves to a person: the card «Offen», and its lines under Regeln.
+  const questions = useQuestions(workspaceId, canRead, tick);
+  const [openQuestion, setOpenQuestion] = useState<{ key: string; change: boolean } | null>(null);
+  const [ruleSource, setRuleSource] = useState<string | null>(null);
+  // A link to one source's rules (`?tab=regeln&system=&processor=`, the Pendenz «Rest auf altem Durchlaufkonto») opens its row.
+  const linkedSource = useMemo(() => {
+    const q = new URLSearchParams(search);
+    const [s, p] = [q.get('system'), q.get('processor')];
+    return q.get('tab') === 'regeln' && s !== null && p !== null ? `${s}|${p}` : null;
+  }, [search]);
+
+  // Without `post` there are no tabs: a link to one source's rules shows that template to read, any other link the figures.
+  const tab = canPost ? askedTab : linkedSource === null ? 'zahlen' : 'regeln';
+  // The rules have their own way back.
+  const { say, hush, line } = useUndo({ canUndo: () => tab === 'zahlen' && board.canUndo(), undo: board.undo, top: phone && editing !== null });
 
   // A workspace switch resets the surface (DESIGN.md, D153).
+  const shownFor = useRef(workspaceId);
   useEffect(() => {
+    const switched = shownFor.current !== workspaceId;
+    shownFor.current = workspaceId;
+    if (!switched && wrote.current === (urlPeriod === null ? '' : `${urlPeriod.from}/${urlPeriod.to}`)) return;
+    if (switched && wrote.current !== null) setAddress({ from: null, to: null });
+    const linked = switched && wrote.current !== null ? null : urlPeriod;
+    wrote.current = null;
     setFile(null);
     setTable(null);
     setTableDays((prev) => (prev.length === 0 ? prev : []));
     setConfirmEdgeDays((prev) => (prev.length === 0 ? prev : []));
     setFileDays(null);
-    setPeriod(urlPeriod);
+    setPeriod(linked);
     setReview(null);
-    setSummary(null);
-    setDetail(null);
-    setDone(null);
+    setPostRefused(false);
+    setOwnUnit(null);
     setActionError(null);
-    setOnlyToBook(false);
-  }, [workspaceId, urlPeriod]);
+    setEditing(null);
+    setOpenQuestion(null);
+    setRuleSource(null);
+    hush();
+  }, [workspaceId, urlPeriod, hush, setAddress]);
 
   const loadSeq = useRef(0);
   const load = useCallback(async () => {
@@ -360,46 +248,64 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
     // An answer overtaken by a newer read (another period, a file, a workspace switch) is dropped (D153).
     if (seq !== loadSeq.current) return;
     if (isErr(body)) {
+      if (body.error === 'permission_denied') {
+        setPostRefused(true);
+        setLoadError(null);
+        setReview(null);
+        return;
+      }
       setLoadError(body);
       setReview(null);
       return;
     }
     setLoadError(null);
     setReview(body as unknown as Review);
+    // Who may only book is not answered by `settlement_periods`: the review names the book's year and currency too.
+    setOfBook((was) => bookOf(was, body));
   }, [client, workspaceId, file, period, confirmEdgeDays, fileDays]);
 
   useEffect(() => {
     if (canPost) void load();
   }, [load, canPost]);
 
-  // The period shown: the person's pick, else the review's, else the quarter around today (a refused review).
-  const shown = period ?? (review !== null ? review.period : null) ?? (loadError !== null ? { ...periodAround(todayIso(), 'quarter'), unit: 'quarter' } : null);
-  const unit = unitOf(period?.unit ?? review?.period.unit);
-
-  // THE FIGURES FROM THE BOOKS (D203 point 2): read for the period shown, whatever the review answered.
-  const summarySeq = useRef(0);
+  // Without the review nothing names the period, so ask for the company's unit (`settlement.review_period`).
   useEffect(() => {
-    if (!canPost || shown === null) return;
-    const seq = (summarySeq.current += 1);
-    void client.call('turnover_summary', { workspaceId, from: shown.from, to: shown.to, compare }).then(({ body }) => {
-      if (seq !== summarySeq.current) return;
-      if (isErr(body)) {
-        setSummaryError(body);
-        setSummary(null);
-        return;
-      }
-      setSummaryError(null);
-      setSummary(body as unknown as TurnoverSummary);
+    if (canPost || !canRead) return undefined;
+    let live = true;
+    void client.call('settlement_periods', { workspaceId }).then(({ body }) => {
+      const named = isErr(body) ? undefined : (body as unknown as { unit?: string }).unit;
+      if (live && !isErr(body)) setOfBook((was) => bookOf(was, body));
+      if (live) setOwnUnit(named === 'month' || named === 'year' ? named : 'quarter');
     });
-  }, [client, workspaceId, shown?.from, shown?.to, compare, canPost, tick]);
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, canPost, canRead]);
+  const around = !canPost ? ownUnit : loadError !== null ? 'quarter' : null;
+
+  // The period shown: the person's pick, else the review's, else the one around today (no review, or a refused one).
+  const window = period ?? (review !== null ? review.period : null) ?? (around !== null ? periodAround(todayIso(), around, yearStart) : null);
+  const shown: ShownPeriod | null = window === null ? null : { from: window.from, to: window.to, unit: unitOfWindow(window.from, window.to, yearStart) };
+  const unit = shown === null || shown.unit === 'custom' ? 'quarter' : shown.unit;
 
   // Each period's booking state, for the period control (booked, to book, empty).
   useEffect(() => {
-    if (!canPost || shown === null) return;
+    if (!canRead || shown === null) return;
     void client.call('settlement_periods', { workspaceId, unit, around: shown.from }).then(({ body }) => {
-      if (!isErr(body)) setPeriods(((body as unknown as { periods?: SettlementPeriod[] }).periods ?? []) as SettlementPeriod[]);
+      if (isErr(body)) return;
+      setPeriods(((body as unknown as { periods?: SettlementPeriod[] }).periods ?? []) as SettlementPeriod[]);
+      setOfBook((was) => bookOf(was, body));
     });
-  }, [client, workspaceId, unit, shown?.from, canPost, tick]);
+  }, [client, workspaceId, unit, shown?.from, canRead, tick]);
+
+  // The clearing accounts, for the rules only: the figures never wait on them.
+  useEffect(() => {
+    if (!canPost || !canRead || tab !== 'regeln' || shown === null) return;
+    void client.call('turnover_summary', { workspaceId, from: shown.from, to: shown.to, compare: 'none', top: 0 }).then(({ body }) => {
+      if (!isErr(body)) setClearing((body as unknown as { accounts: { clearing: string[] } }).accounts.clearing);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, workspaceId, shown?.from, shown?.to, canPost, canRead, tab, tick]);
 
   const word = (e: Err): string => refusalText(t, e, { own: 'umsatz.refusal', known: KNOWN });
 
@@ -407,7 +313,6 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
   async function toggle(row: ReviewRow) {
     if (review === null) return;
     setActionError(null);
-    setDone(null);
     const ignore = row.included;
     const { body } =
       !ignore && row.includeVia === 'not_test'
@@ -438,7 +343,7 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
     if (review === null || review.toBook === 0 || busy) return;
     setBusy(true);
     setActionError(null);
-    setDone(null);
+    setOvers([]);
     const { body } =
       review.mode === 'file' && file !== null
         ? await client.call('import_settlement', {
@@ -465,10 +370,10 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
       setBusy(false);
       return;
     }
+    setOvers(refundOversIn(body));
     const report = body as unknown as { booked?: number; import?: { booked?: number } | null };
-    setDone(t('umsatz.booked', { count: report.booked ?? report.import?.booked ?? 0 }));
-    setOnlyToBook(false);
-    // The bar stays busy until the new review lands, so a second click never meets the old digest.
+    say(t('umsatz.booked', { count: report.booked ?? report.import?.booked ?? 0 }));
+    // The button stays busy until the new review lands, so a second click never meets the old digest.
     await load();
     setTick((n) => n + 1);
     setBusy(false);
@@ -483,15 +388,14 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
   async function pickFile(list: FileList | null) {
     const picked = list?.[0];
     if (picked === undefined) return;
-    setPeriod(null);
-    setDone(null);
+    pickPeriod(null);
     setActionError(null);
     setTab('zahlen');
     const bytes = new Uint8Array(await picked.arrayBuffer());
     // Sniffed by content, never by name: a JSON document starts with `{` (after a BOM or blanks).
     const head = new TextDecoder('utf-8').decode(bytes.subarray(0, 64)).replace(/^﻿/, '').trimStart();
-    setSameAsBooked(new Set());
-    setSameIdOther(new Set());
+    setSameAsBooked(NONE);
+    setSameIdOther(NONE);
     // Critic r1 L3: the whole-day marks of an earlier table never stay above another file.
     clearDayMarks();
     if (head.startsWith('{')) {
@@ -503,26 +407,39 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
     setTable({ name: picked.name, contentBase64: base64Of(bytes) });
   }
 
-  if (!canPost) return <PermissionDenied title={t('umsatz.title')} body={t('umsatz.denied')} />;
+  const reread = useCallback(() => {
+    if (canPost) void load();
+    board.reload();
+    setTick((n) => n + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [load, canPost, board.reload]);
+
+  if (!canPost && !showFigures) return <PermissionDenied title={t('umsatz.title')} refusal={NO_BOOKS} />;
 
   const openFile = () => fileInput.current?.click();
+  // The loaded file says its name where it is reviewed, and its cross takes it away.
+  const loaded = (name: string) => (
+    <span className="umsatz-file">
+      <span className="umsatz-cut" title={name}>
+        {name}
+      </span>
+      <IconButton
+        icon="close"
+        small
+        name={t('umsatz.closeFile')}
+        context={name}
+        onClick={() => {
+          setFile(null);
+          setTable(null);
+          pickPeriod(null);
+          clearDayMarks();
+        }}
+      />
+    </span>
+  );
   const fileControl = (
     <>
-      {file === null && table === null ? (
-        <IconButton icon="import" name={t('umsatz.loadFile')} context={t('umsatz.loadFileContext')} onClick={openFile} />
-      ) : (
-        <IconButton
-          icon="close"
-          name={t('umsatz.closeFile')}
-          context={file?.name ?? table?.name ?? ''}
-          onClick={() => {
-            setFile(null);
-            setTable(null);
-            setPeriod(null);
-            clearDayMarks();
-          }}
-        />
-      )}
+      <IconButton icon="import" name={t('umsatz.loadFile')} context={t('umsatz.loadFileContext')} onClick={openFile} />
       <input
         ref={fileInput}
         type="file"
@@ -539,6 +456,48 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
     </>
   );
 
+  const top = () => document.getElementById(titleId)?.scrollIntoView?.({ block: 'end' });
+  const go = (to: View) => {
+    const q = new URLSearchParams(search);
+    if (to === 'mine') q.delete('view');
+    else q.set('view', to);
+    setEditing(null);
+    navigate({ search: q.toString() }, { replace: true });
+    top();
+  };
+  const added = (id: string, edit: boolean) => {
+    if (view !== 'mine') go('mine');
+    setReveal(id);
+    if (edit) setEditing(id);
+  };
+  const add = !showFigures ? null : (
+    <AddChart
+      charts={board.charts ?? []}
+      proposals={board.proposals}
+      palette={board.palette}
+      phone={phone}
+      canPost={canPost}
+      onAdd={(fields) => {
+        const id = board.add(fields);
+        added(id, fields.groupBy !== undefined && fields.groupBy !== 'none');
+      }}
+    />
+  );
+  const views = VIEWS.map((v) => ({ value: v, label: t(`umsatz.board.view.${v}`) }));
+  const periodBar =
+    shown === null ? null : (
+      <PeriodBar
+        yearStart={yearStart}
+        shown={shown}
+        states={periods}
+        phone={phone}
+        onPick={(p) => {
+          setEditing(null);
+          pickPeriod(p);
+        }}
+      />
+    );
+
   const header = (
     <SurfaceHeader
       title={t('umsatz.title')}
@@ -546,29 +505,53 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
       help={<SurfaceHelp surface="Umsatz" />}
       actions={
         <>
-          {shown !== null && (
-            <span className="umsatz-period">
-              <Segmented
-                label={t('umsatz.unit.label')}
-                value={unit}
-                options={(['month', 'quarter', 'year'] as const).map((u) => ({ value: u, label: t(`umsatz.unit.${u}`) }))}
-                onChange={(u) => setPeriod({ ...periodAround(shown.from, u), unit: u })}
-              />
-              {/* The period is the shared Select (DESIGN.md rule 7: it opens below its trigger), each period with
-                  its booking state in words. */}
-              <Select
-                id={`${titleId}-period`}
-                value={`${shown.from}|${shown.to}`}
-                onChange={(value) => {
-                  const [from, to] = value.split('|');
-                  if (from !== undefined && to !== undefined) setPeriod({ from, to, unit });
+          {phone || tab !== 'zahlen' ? null : periodBar}
+          {phone || tab !== 'zahlen' || table !== null ? null : add}
+          {canPost && tab === 'zahlen' ? fileControl : null}
+          {canPost && tab === 'zahlen' ? <IconButton icon="link" name={t('umsatz.start.connect')} context={t('umsatz.start.connectContext')} onClick={() => navigate('/bank-accounts')} /> : null}
+          {!showFigures || tab !== 'zahlen' ? null : (
+            <PageViewMenu
+            keys={[]}
+            allHref="/my-settings?area=turnover"
+            small={false}
+            reset={false}
+            lead={
+              <div className="page-view__choice">
+                <span className="page-view__label umsatz-gear" id={`${titleId}-empty`}>
+                  {t('umsatz.board.emptyFigures')}
+                </span>
+                <Segmented labelledBy={`${titleId}-empty`} value={board.empty} options={['show', 'hide'].map((v) => ({ value: v, label: t(`umsatz.board.empty.${v}`) }))} onChange={board.setEmpty} />
+              </div>
+            }
+            extra={(close) => (
+              <>
+              <button
+                type="button"
+                className="umsatz-option umsatz-option--flush"
+                onClick={() => {
+                  close();
+                  setEditing(null);
+                  board.reset();
                 }}
-                options={periodOptions(shown, unit, periods, t)}
-                ariaLabel={t('umsatz.period')}
-              />
-            </span>
+              >
+                {t('umsatz.board.reset')}
+              </button>
+              {board.canUndo() && (
+                <button
+                  type="button"
+                  className="umsatz-option umsatz-option--flush"
+                  onClick={() => {
+                    close();
+                    board.undo();
+                  }}
+                >
+                  {t('arrange.undo')}
+                </button>
+              )}
+              </>
+            )}
+          />
           )}
-          {fileControl}
         </>
       }
     />
@@ -578,6 +561,7 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
     return (
       <section className="umsatz" aria-labelledby={titleId}>
         {header}
+        {loaded(table.name)}
         <TableIntake
           key={table.contentBase64.length + table.name}
           workspaceId={workspaceId}
@@ -601,556 +585,185 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
   }
 
   const toBook = toBookOf(review);
-  const rows = review === null ? [] : onlyToBook ? review.rows.filter((r) => r.status === 'to_book') : review.rows;
-
-  const events = (() => {
+  const waits = review !== null && toBook !== null && review.toBook > 0;
+  // What was answered in the card «Offen» and not booked: «Zu buchen» counts it too, beside what the review shows.
+  const answered = answeredToBook(questions.data, review === null || review.mode === 'none' ? null : { system: review.system ?? '', processor: review.processor ?? '' });
+  const answeredCount = answered.reduce((n, a) => n + a.n.events, 0);
+  const eventTable = (rows: readonly ReviewRow[], width: number, cap: number, waiting = false) => (
+    <EventTable
+      rows={rows}
+      processor={review?.processor ?? ''}
+      waiting={waiting}
+      caption={review === null ? t('umsatz.events') : t('umsatz.caption', { from: formatDate(review.period.from), to: formatDate(review.period.to) })}
+      width={width}
+      cap={cap}
+      onToggle={(row) => void toggle(row)}
+      sameAsBooked={sameAsBooked}
+      sameIdOther={sameIdOther}
+    />
+  );
+  const settled = (width: number) => (shown === null ? null : <Settled workspaceId={workspaceId} window={shown} tick={tick} width={width} cap={8} caption={t('umsatz.events')} />);
+  const events = (width: number, chart: BoardChart) => {
+    if (!canPost) return { head: null, body: settled(width) };
     if (loadError !== null && review === null) {
       // A configuration state is a calm line with the way there; only a transient read offers a retry.
-      if (CONFIG_STATES.has(loadError.error)) {
-        return (
-          <div className="umsatz-calm" role="status">
-            <span>{word(loadError)}</span>
-            <Link className="btn btn--ghost btn--sm" to="/bank-accounts">
-              {t('umsatz.start.connect')}
-            </Link>
-          </div>
-        );
-      }
-      return <ErrorBanner message={word(loadError)} onRetry={() => void load()} context="read" />;
-    }
-    if (review === null) return <Skeleton />;
-    if (review.mode === 'none') {
-      // D203 point 3: no source is a calm start, never an error. Two ways in.
-      return (
-        <div className="umsatz-start" aria-label={t('umsatz.start.label')}>
-          <button type="button" className="umsatz-start-way" onClick={openFile}>
-            <UploadGlyph size={20} />
-            <span>{t('umsatz.start.file')}</span>
-          </button>
-          <Link className="umsatz-start-way" to="/bank-accounts">
-            <BankGlyph size={20} />
-            <span>{t('umsatz.start.connect')}</span>
+      const body = CONFIG_STATES.has(loadError.error) ? (
+        <div className="umsatz-calm" role="status">
+          <span>{word(loadError)}</span>
+          <Link className="btn btn--ghost btn--sm" to="/bank-accounts">
+            {t('umsatz.start.connect')}
           </Link>
         </div>
+      ) : (
+        <ErrorBanner error={loadError} message={word(loadError)} onRetry={() => void load()} context="read" />
       );
+      return { head: null, body };
     }
-    return (
-      <>
-        <div className="umsatz-events-head">
-          <h2 className="umsatz-subhead">{t('umsatz.events')}</h2>
-          <Check label={t('umsatz.checkPayouts')} state={review.checks.payouts.state} lines={payoutLines(t, review)} />
-          <Check
-            label={t('umsatz.checkVat')}
-            state={review.checks.vat.state}
-            lines={[t(`umsatz.check.vat.${review.checks.vat.state}`, { count: review.checks.vat.differing.length })]}
+    if (review === null) return { head: null, body: <Skeleton /> };
+    // D203 point 3: no source is a calm start, never an error. The two ways in are the head's icons.
+    const none = review.mode === 'none' || review.rows.length === 0;
+    return {
+      head:
+        review.mode === 'none' ? null : (
+          <>
+            {file === null ? null : loaded(file.name)}
+            <Checks review={review} />
+            {waits && toBook !== null && !waitingOpen ? <BookNow toBook={toBook} busy={busy} onBook={() => void book()} words={width > 700} /> : null}
+          </>
+        ),
+      body: (
+        <>
+          <DayLines days={tableDays} />
+          <EdgeDays
+            days={[...new Set(review.rows.filter((r) => r.code === 'edge_day_unconfirmed').map((r) => r.day))].sort()}
+            confirmed={confirmEdgeDays}
+            near={tableDays}
+            onConfirm={(day) => setConfirmEdgeDays((prev) => (prev.includes(day) ? prev : [...prev, day]))}
+            onUndo={(day) => setConfirmEdgeDays((prev) => prev.filter((d) => d !== day))}
           />
-          {onlyToBook && (
-            <IconButton icon="close" small name={t('umsatz.showAll')} context={t('umsatz.figures.toBook')} onClick={() => setOnlyToBook(false)} />
-          )}
-        </div>
-        {rows.length === 0 ? (
-          <EmptyState title={t('umsatz.empty')} hint="" />
-        ) : (
-          <table className="umsatz-table">
-            <caption className="visually-hidden">{t('umsatz.caption', { from: formatDate(review.period.from), to: formatDate(review.period.to) })}</caption>
-            <thead>
-              <tr>
-                <th scope="col">{t('umsatz.col.day')}</th>
-                <th scope="col">
-                  <span className="visually-hidden">{t('umsatz.col.kind')}</span>
-                </th>
-                <th scope="col">{t('umsatz.col.who')}</th>
-                <th scope="col" className="num">
-                  {t('umsatz.col.amount')}
-                </th>
-                <th scope="col" className="num">
-                  {t('umsatz.col.vat')}
-                </th>
-                <th scope="col">
-                  <span className="visually-hidden">{t('umsatz.col.derivation')}</span>
-                </th>
-                <th scope="col">
-                  <span className="visually-hidden">{t('umsatz.col.status')}</span>
-                </th>
-                <th scope="col">
-                  <span className="visually-hidden">{t('umsatz.col.include')}</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, i) => (
-                <EventRow
-                  key={row.rowKey ?? `${row.eventId}:${i}`}
-                  row={row}
-                  onToggle={() => void toggle(row)}
-                  onDetail={() => setDetail(row)}
-                  sameAsBooked={sameAsBooked.has(row.eventId)}
-                  sameIdOther={sameIdOther.has(row.eventId)}
-                />
-              ))}
-            </tbody>
-          </table>
-        )}
-      </>
-    );
-  })();
+          {none && file === null && showFigures ? (
+            // No provider answers for this period: what the book has from settlements still stands here.
+            settled(width)
+          ) : none ? (
+            <p className="umsatz-none">{t('umsatz.empty')}</p>
+          ) : eventTable(review.rows, width, file === null ? chart.top : 20)}
+        </>
+      ),
+    };
+  };
+
 
   const zahlen = (
-    <div className="umsatz-zahlen">
-      <div className="umsatz-compare">
-        <Segmented
-          label={t('umsatz.figures.compareLabel')}
-          value={compare}
-          options={[
-            { value: 'previous_period', label: t('umsatz.figures.compareWord.previous_period') },
-            { value: 'previous_year', label: t('umsatz.figures.compareWord.previous_year') },
-          ]}
-          onChange={setCompare}
-        />
-      </div>
-      {summaryError !== null && <ErrorBanner message={word(summaryError)} context="read" />}
-      <KpiTiles summary={summary} toBook={toBook} onlyToBook={onlyToBook} onToBook={() => setOnlyToBook((v) => !v)} />
-      {summary !== null && <Breakdowns summary={summary} />}
+    <>
       {actionError !== null && <ErrorBanner message={word(actionError)} />}
-      {done !== null && (
-        <p className="umsatz-done" role="status">
-          {done}
-        </p>
+      <RefundOvers overs={overs} wide={!phone} />
+      {!canRead ? null : (
+        <OpenQuestions
+          workspaceId={workspaceId}
+          read={questions}
+          phone={phone}
+          mayAnswer={canPost}
+          openKey={openQuestion}
+          onOpenKey={setOpenQuestion}
+          onChanged={reread}
+          onRules={(source) => {
+            setRuleSource(`${source.system}|${source.processor}`);
+            setTab('regeln');
+          }}
+          say={say}
+        />
       )}
-      <DayLines days={tableDays} />
-      <EdgeDays
-        days={[...new Set((review?.rows ?? []).filter((r) => r.code === 'edge_day_unconfirmed').map((r) => r.day))].sort()}
-        confirmed={confirmEdgeDays}
-        near={tableDays}
-        onConfirm={(day) => setConfirmEdgeDays((prev) => (prev.includes(day) ? prev : [...prev, day]))}
-        onUndo={(day) => setConfirmEdgeDays((prev) => prev.filter((d) => d !== day))}
-      />
-      <section className="umsatz-events" aria-label={t('umsatz.events')}>
-        {events}
-      </section>
-    </div>
+      {shown === null ? (
+        <Skeleton />
+      ) : (
+        <UmsatzBoard
+          workspaceId={workspaceId}
+          // Without the figures the settlements stand alone.
+          board={showFigures ? board : { ...board, charts: null }}
+          view={showFigures ? view : 'mine'}
+          window={shown}
+          tick={tick}
+          phone={phone}
+          toBook={toBook === null ? null : { ...toBook, count: toBook.count + answeredCount }}
+          toBookPanel={(width, onClose) =>
+            review === null || toBook === null ? null : <ToBookPanel review={review} toBook={toBook} answered={answered.map((a) => ({ key: a.key, name: sourceNames(questions.data)(a.source), n: a.n }))} onAnswered={(key) => setOpenQuestion({ key, change: false })} busy={busy} onBook={() => void book()} onClose={onClose} onShown={setWaitingOpen} table={(rows) => eventTable(rows, width, 8, true)} />
+          }
+          events={events}
+          eventsFirst={file !== null || !showFigures}
+          canPost={canPost}
+          editing={editing}
+          onEditing={setEditing}
+          reveal={reveal}
+          onKept={(id) => {
+            added(id, true);
+          }}
+          say={say}
+        />
+      )}
+    </>
   );
 
   return (
-    <section className={`umsatz${review !== null && review.toBook > 0 ? ' umsatz--bar' : ''}`} aria-labelledby={titleId}>
+    <BookCurrency.Provider value={ofBook.currency}>
+    <section className={`umsatz${phone ? ' umsatz--phone' : ''}`} aria-labelledby={titleId}>
       {header}
-      <Tabs
-        label={t('umsatz.tabs')}
-        activeId={tab}
-        onChange={(id) => setTab(id === 'regeln' ? 'regeln' : 'zahlen')}
-        tabs={[
-          { id: 'zahlen', label: t('umsatz.tab.zahlen'), panel: zahlen },
-          {
-            id: 'regeln',
-            label: t('umsatz.tab.regeln'),
-            // Read only while the tab is open: the figures never wait on the rules.
-            panel:
-              tab === 'regeln' ? (
-                <UmsatzRules
-                  workspaceId={workspaceId}
-                  clearing={summary?.accounts.clearing ?? []}
-                  onChanged={() => {
-                    void load();
-                    setTick((n) => n + 1);
-                  }}
-                />
-              ) : null,
-          },
-        ]}
-      />
-      {/* D203 point 4: Buchen is a bar that is there only while something is ready to book (pick A). */}
-      {review !== null && toBook !== null && review.toBook > 0 && (
-        <div className="umsatz-bookbar" role="region" aria-label={t('umsatz.bookBar')}>
-          <span className="umsatz-bookbar-what">
-            {t('umsatz.bookBarWhat', { count: toBook.count, net: formatMoney(toBook.netMinor, CURRENCY), vat: formatMoney(toBook.vatMinor, CURRENCY) })}
+      {phone && tab === 'zahlen' ? periodBar : null}
+      <div className="umsatz-tabs">
+        {!canPost ? null : (
+          <Tabs
+            label={t('umsatz.tabs')}
+            activeId={tab}
+            onChange={(id) => {
+              setEditing(null);
+              setTab(id === 'regeln' ? 'regeln' : 'zahlen');
+            }}
+            tabs={[
+              { id: 'zahlen', label: t('umsatz.tab.zahlen'), panel: tab === 'zahlen' ? zahlen : null },
+              {
+                id: 'regeln',
+                label: t('umsatz.tab.regeln'),
+                // Read only while the tab is open: the figures never wait on the rules.
+                panel:
+                  tab === 'regeln' ? (
+                    <UmsatzRules
+                      workspaceId={workspaceId}
+                      clearing={showFigures ? clearing : null}
+                      questions={questions.data}
+                      first={ruleSource ?? linkedSource}
+                      onAnswer={(key, change) => {
+                        setOpenQuestion({ key, change });
+                        setTab('zahlen');
+                      }}
+                      onChanged={reread}
+                    />
+                  ) : null,
+              },
+            ]}
+          />
+        )}
+        {tab !== 'zahlen' || !showFigures ? null : (
+          <span className="umsatz-views">
+            {phone ? (
+              <>
+                <Select ariaLabel={t('umsatz.board.views')} value={view} options={views} onChange={(v) => go(v as View)} />
+                {add}
+              </>
+            ) : (
+              <Segmented label={t('umsatz.board.views')} value={view} options={views} onChange={go} />
+            )}
           </span>
-          {toBook.outside > 0 && (
-            <Tooltip content={t('umsatz.outsidePeriod')}>
-              <span className="umsatz-bookbar-outside" tabIndex={0} role="img" aria-label={`${t('umsatz.bookBarOutside', { count: toBook.outside })}: ${t('umsatz.outsidePeriod')}`}>
-                {t('umsatz.bookBarOutside', { count: toBook.outside })}
-              </span>
-            </Tooltip>
-          )}
-          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void book()}>
-            {busy ? t('umsatz.booking') : t('umsatz.book')}
-          </button>
-        </div>
-      )}
-      {detail !== null && <DerivationDrawer row={detail} onClose={() => setDetail(null)} />}
+        )}
+      </div>
+      {canPost ? null : linkedSource === null ? zahlen : <TemplateRead key={linkedSource} workspaceId={workspaceId} source={linkedSource} />}
+      {line}
     </section>
+    </BookCurrency.Provider>
   );
 }
 
 /** Today on the book's calendar, as the engine reads it, for a page whose review was refused (engine-book-day EBD-7). */
 function todayIso(): string {
   return bookToday();
-}
-
-/**
- * The periods a person can pick: eight before the one shown, the one shown and four after, in its unit (a custom
- * range steps by quarter); the one shown is always among them. Each carries its booking state in words when
- * `settlement_periods` named it.
- */
-export function periodOptions(
-  shown: { from: string; to: string },
-  unit: string,
-  states: readonly SettlementPeriod[] = [],
-  t?: (key: string) => string,
-): { value: string; label: string }[] {
-  const before: { from: string; to: string }[] = [];
-  let p = shown;
-  for (let k = 0; k < 8; k += 1) {
-    p = shiftPeriod(p.from, unit, -1);
-    before.unshift(p);
-  }
-  const after: { from: string; to: string }[] = [];
-  p = shown;
-  for (let k = 0; k < 4; k += 1) {
-    p = shiftPeriod(p.from, unit, 1);
-    after.push(p);
-  }
-  const stateOf = new Map(states.map((s) => [`${s.from}|${s.to}`, s.state]));
-  return [...before, shown, ...after].map((r) => {
-    const value = `${r.from}|${r.to}`;
-    const range = `${formatDate(r.from)} – ${formatDate(r.to)}`;
-    const state = stateOf.get(value);
-    return { value, label: state !== undefined && t !== undefined ? `${range} · ${t(`umsatz.periodState.${state}`)}` : range };
-  });
-}
-
-/** D206: one line per day the whole-day table left out of the document, with both sides where they differ. */
-export function DayLines({ days }: { days: DayView[] }) {
-  const { t } = useI18n();
-  const shown = days.filter((d) => d.status !== 'new' && d.status !== 'passed' && d.status !== 'edge_unconfirmed' && d.status !== 'edge_excluded');
-  if (shown.length === 0) return null;
-  return (
-    <ul className="umsatz-days" aria-label={t('umsatz.days.label')}>
-      {shown.map((d) => {
-        const Glyph = d.status === 'in_books' ? StatusSuccessGlyph : d.status === 'differs' ? StatusDangerGlyph : StatusInactiveGlyph;
-        const text = t(`umsatz.days.${d.status}`, {
-          day: formatDate(d.day),
-          booked: formatMoney(d.books?.amountMinor ?? 0, CURRENCY),
-          file: formatMoney(d.file.amountMinor, CURRENCY),
-        });
-        return (
-          <li key={d.day}>
-            <Glyph size={16} /> {text}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-/**
- * D206: a day of a whole-day file the import holds back until the person answers: the first or last day (is it
- * complete?) or a day next to a booked day sharing an amount (is it its own row?, critic r4 H-1).
- */
-export function EdgeDays({
-  days,
-  confirmed,
-  near = [],
-  onConfirm,
-  onUndo,
-}: {
-  days: string[];
-  confirmed: string[];
-  /** Critic r2 M-A: the door's days, so an edge next to a held day names the amounts it shares with it. */
-  near?: DayView[];
-  onConfirm: (day: string) => void;
-  onUndo: (day: string) => void;
-}) {
-  const { t } = useI18n();
-  const askText = (day: string): string => {
-    const n = near.find((d) => d.day === day)?.nearHeld;
-    if (n === undefined) return t('umsatz.edge.ask', { day: formatDate(day) });
-    return t('umsatz.edge.near', { day: formatDate(day), amounts: n.amountsMinor.map((a) => formatMoney(a, CURRENCY)).join(', '), neighbour: formatDate(n.day) });
-  };
-  const asked = days.filter((d) => !confirmed.includes(d));
-  if (asked.length === 0 && confirmed.length === 0) return null;
-  return (
-    <ul className="umsatz-days" aria-label={t('umsatz.edge.label')}>
-      {asked.map((day) => (
-        <li key={day}>
-          <StatusWarnGlyph size={16} /> {askText(day)}
-          <IconButton icon="approve" small name={t('umsatz.edge.confirm', { day: formatDate(day) })} context={t('umsatz.edge.context')} onClick={() => onConfirm(day)} />
-        </li>
-      ))}
-      {/* Critic r1 L3: a confirmed edge day stays visible, with its undo, until Buchen. */}
-      {confirmed.map((day) => (
-        <li key={`c-${day}`}>
-          <StatusSuccessGlyph size={16} /> {t('umsatz.edge.confirmed', { day: formatDate(day) })}
-          <IconButton icon="restore" small name={t('umsatz.edge.undo', { day: formatDate(day) })} context={t('umsatz.edge.context')} onClick={() => onUndo(day)} />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/**
- * The words of check (a): its state, then every payout the books do not explain (its rest) and every payout its
- * stated members leave a gap in (the gap), and, only beside a gap, the producer's warnings as its stated causes
- * (owner 13.11.2026: never silently passed or failed).
- */
-export function payoutLines(t: (key: string, vars?: Record<string, string | number>) => string, review: Review): string[] {
-  const lines = [t(`umsatz.check.payouts.${review.checks.payouts.state}`)];
-  for (const p of review.checks.payouts.payouts) {
-    const day = formatDate(p.day);
-    if (p.restMinor !== null && p.restMinor !== 0) lines.push(t('umsatz.check.payouts.rest', { day, amount: formatMoney(p.restMinor, CURRENCY) }));
-    // What the engine set apart is never silent (code critic r4 M1): the clearing account keeps it.
-    if (p.testRestMinor !== 0) lines.push(t('umsatz.check.payouts.test', { day, amount: formatMoney(p.testRestMinor, CURRENCY) }));
-    if (p.skippedRestMinor !== 0) lines.push(t('umsatz.check.payouts.skipped', { day, amount: formatMoney(p.skippedRestMinor, CURRENCY) }));
-    if ((p.openingRestMinor ?? 0) !== 0) lines.push(t('umsatz.check.payouts.opening', { day, amount: formatMoney(p.openingRestMinor ?? 0, CURRENCY) }));
-  }
-  const gaps = review.checks.payouts.payouts.filter((p) => p.unexplainedMinor !== null && p.unexplainedMinor !== 0);
-  for (const p of gaps) lines.push(t('umsatz.check.payouts.gap', { day: formatDate(p.day), amount: formatMoney(p.unexplainedMinor ?? 0, CURRENCY) }));
-  if (gaps.length > 0) for (const w of review.warnings ?? []) lines.push(w);
-  return lines;
-}
-
-function Check({ label, state, lines }: { label: string; state: CheckState; lines: string[] }) {
-  const Glyph = state === 'ok' ? StatusSuccessGlyph : state === 'differs' ? StatusDangerGlyph : StatusWarnGlyph;
-  const content = (
-    <span className="umsatz-lines">
-      {lines.map((l, i) => (
-        <span key={i}>{l}</span>
-      ))}
-    </span>
-  );
-  return (
-    <span className="umsatz-checkline">
-      <span>{label}</span>
-      <Tooltip content={content}>
-        <span className={`umsatz-check umsatz-check--${state}`} role="img" tabIndex={0} aria-label={lines.join('. ')}>
-          <Glyph size={18} />
-        </span>
-      </Tooltip>
-    </span>
-  );
-}
-
-/** One event in the row: Ignorieren and Einbeziehen at once, no reason asked (D203 point 5). */
-function EventRow({
-  row,
-  onToggle,
-  onDetail,
-  sameAsBooked = false,
-  sameIdOther = false,
-}: {
-  row: ReviewRow;
-  onToggle: () => void;
-  onDetail: () => void;
-  /** A43: a table row whose id is already booked with the same figures. */
-  sameAsBooked?: boolean;
-  /** A43: a table row whose id is booked with other figures (the import refuses it event_amended). */
-  sameIdOther?: boolean;
-}) {
-  const { t } = useI18n();
-  const Kind = KIND_GLYPH[row.kind] ?? HelpGlyph;
-  // A booked row that carries a code (the producer restated it, or what it states now cannot be read) says so: the
-  // warning glyph and the sentence beside "Gebucht", never a plain booked row (code critic r7 M1).
-  const bookedNote =
-    row.status === 'booked' && sameAsBooked
-      ? t('umsatz.status.sameAsBooked')
-      : row.status === 'booked' && (row.unreadable === true || (row.code !== null && row.code !== undefined))
-        ? (row.sentence ?? row.code)
-        : null;
-  const statusWord = sameIdOther
-    ? t('umsatz.status.sameIdOther')
-    : bookedNote !== null
-      ? t('umsatz.status.bookedNote', { note: bookedNote })
-      : row.status === 'booked' || row.status === 'to_book'
-        ? t(`umsatz.status.${row.status}`)
-        : row.code !== null && row.code !== undefined && (DAY_CODES as readonly string[]).includes(row.code)
-          ? t(`umsatz.dayCode.${row.code}`)
-          : (row.sentence ?? t(`umsatz.status.${row.status}`));
-  const StatusGlyph =
-    bookedNote !== null
-      ? StatusWarnGlyph
-      : row.status === 'booked'
-        ? StatusSuccessGlyph
-        : row.status === 'to_book'
-          ? StatusPendingGlyph
-          : row.status === 'refused'
-            ? StatusDangerGlyph
-            : StatusInactiveGlyph;
-  const who = row.counterparty;
-  const first = who.email ?? who.name ?? who.document ?? who.chargeId ?? (row.eventId !== '' ? row.eventId : t('umsatz.noId'));
-  const second = who.email !== null ? who.name : null;
-  return (
-    <tr className={['umsatz-row', row.included ? '' : 'umsatz-row--ignored', row.outsidePeriod ? 'umsatz-row--outside' : ''].filter(Boolean).join(' ')} data-event={row.eventId !== '' ? row.eventId : row.rowKey}>
-      <td>
-        {row.outsidePeriod ? (
-          <Tooltip content={t('umsatz.outsidePeriod')}>
-            <span role="img" tabIndex={0} aria-label={`${formatDate(row.day)}, ${t('umsatz.outsidePeriod')}`}>
-              {formatDate(row.day)}
-            </span>
-          </Tooltip>
-        ) : (
-          formatDate(row.day)
-        )}
-      </td>
-      <td className="umsatz-kind">
-        <Tooltip content={t(`umsatz.kind.${row.kind}`)}>
-          <span role="img" tabIndex={0} aria-label={t(`umsatz.kind.${row.kind}`)}>
-            <Kind size={16} />
-          </span>
-        </Tooltip>
-        {row.test && (
-          <Tooltip content={t('umsatz.test')}>
-            <span role="img" tabIndex={0} aria-label={t('umsatz.test')} className="umsatz-test">
-              <TagGlyph size={14} />
-            </span>
-          </Tooltip>
-        )}
-      </td>
-      <td className="umsatz-who">
-        <span>{who.masked ? t('umsatz.masked') : first}</span>
-        {second !== null && <span className="umsatz-who-second">{second}</span>}
-      </td>
-      <td className="num t-money">{formatMoney(row.amountMinor, CURRENCY)}</td>
-      <td className="num t-money">{row.vatMinor === null ? '' : formatMoney(row.vatMinor, CURRENCY)}</td>
-      <td className="umsatz-derivation">{row.derivation !== null && <DerivationChips row={row} derivation={row.derivation} onOpen={onDetail} />}</td>
-      <td>
-        <Tooltip content={statusWord}>
-          <span role="img" tabIndex={0} aria-label={statusWord} className={`umsatz-status umsatz-status--${row.status}`}>
-            <StatusGlyph size={16} />
-          </span>
-        </Tooltip>
-      </td>
-      <td>
-        {row.toggleable &&
-          (row.included ? (
-            <IconButton icon="ignore" small context={inclusionWho(t, row)} onClick={onToggle} />
-          ) : (
-            <IconButton icon="restore" small name={t('umsatz.include')} context={inclusionWho(t, row)} onClick={onToggle} />
-          ))}
-      </td>
-    </tr>
-  );
-}
-
-/** Who answered and when, the change log's words on the toggle's hover (no reason is asked). */
-function inclusionWho(t: (key: string, vars?: Record<string, string | number>) => string, row: ReviewRow): string {
-  const i = row.inclusion;
-  if (i.actor === null || i.at === null) return '';
-  return t('umsatz.answeredBy', { who: i.actor, at: formatDate(bookDayOf(i.at)) });
-}
-
-/** A platform fee in basis points as a rate (990: 9.9 %). */
-function rateOfBp(bp: number | null): string {
-  return bp === null ? '' : `${(bp / 100).toFixed(2).replace(/\.?0+$/, '')} %`;
-}
-
-/** One glyph chip: its mark, its words on hover (the chip is no tab stop: the info button opens every figure). */
-function Chip({ words, tone, children }: { words: string; tone?: 'waived' | 'ok' | 'bad'; children: ReactElement | string }) {
-  return (
-    <Tooltip content={words}>
-      <span className={`umsatz-chip${tone !== undefined ? ` umsatz-chip--${tone}` : ''}`} role="img" aria-label={words}>
-        {children}
-      </span>
-    </Tooltip>
-  );
-}
-
-/**
- * How a sale is derived, at one glance: the platform fee (taken with its rate and amount, or waived with its
- * reason), the processing fee, the coach payout, the VAT rate, the verdict. Each figure on hover; everything in
- * the drawer. A refund or a fee row shows what its refs state (the VAT rate, the verdict).
- */
-export function DerivationChips({ row, derivation: d, onOpen }: { row: ReviewRow; derivation: Derivation; onOpen: () => void }) {
-  const { t } = useI18n();
-  const money = (m: number) => formatMoney(m, CURRENCY);
-  const fee = d.platformFee;
-  const coach = d.coachTransferMinor ?? d.selfBill.amountMinor ?? d.coachPayoutExpectedMinor;
-  return (
-    <span className="umsatz-chips">
-      {row.kind === 'sale' && fee.waived === true && (
-        <Chip tone="waived" words={t('umsatz.derivation.feeWaived', { reason: t(`umsatz.derivation.waiver.${fee.waiverReason ?? 'none'}`) })}>
-          %
-        </Chip>
-      )}
-      {row.kind === 'sale' && fee.waived !== true && fee.amountMinor !== null && (
-        <Chip words={t('umsatz.derivation.fee', { rate: rateOfBp(fee.bp), amount: money(fee.amountMinor) })}>%</Chip>
-      )}
-      {row.kind === 'sale' && d.processingFeeMinor !== null && (
-        <Chip words={t('umsatz.derivation.processing', { amount: money(d.processingFeeMinor) })}>
-          <ExchangeGlyph size={14} />
-        </Chip>
-      )}
-      {row.kind === 'sale' && coach !== null && (
-        <Chip words={t('umsatz.derivation.coach', { amount: money(coach) })}>
-          <PersonGlyph size={14} />
-        </Chip>
-      )}
-      {d.vatRatePercent !== null && <Chip words={t('umsatz.derivation.vat', { rate: d.vatRatePercent })}>{d.vatRatePercent}</Chip>}
-      {d.ok !== null && (
-        <Chip tone={d.ok ? 'ok' : 'bad'} words={t(d.ok ? 'umsatz.derivation.ok' : 'umsatz.derivation.notOk')}>
-          {d.ok ? <StatusSuccessGlyph size={14} /> : <StatusDangerGlyph size={14} />}
-        </Chip>
-      )}
-      <IconButton icon="info" small name={t('umsatz.derivation.open')} context="" onClick={onOpen} />
-    </span>
-  );
-}
-
-/** Every figure and id of one event's derivation, in the shared drawer; a figure the refs do not state is left out. */
-export function DerivationDrawer({ row, onClose }: { row: ReviewRow; onClose: () => void }) {
-  const { t } = useI18n();
-  const d = row.derivation;
-  const money = (m: number | null) => (m === null ? null : formatMoney(m, CURRENCY));
-  const yesNo = (b: boolean | null) => (b === null ? null : t(b ? 'umsatz.derivation.yes' : 'umsatz.derivation.no'));
-  const verdict = (b: boolean | null) => (b === null ? null : t(b ? 'umsatz.derivation.ok' : 'umsatz.derivation.notOk'));
-  const fee = d?.platformFee;
-  const feeText =
-    fee === undefined
-      ? null
-      : fee.waived === true
-        ? t('umsatz.derivation.feeWaived', { reason: t(`umsatz.derivation.waiver.${fee.waiverReason ?? 'none'}`) })
-        : fee.amountMinor !== null
-          ? [rateOfBp(fee.bp), money(fee.amountMinor)].filter((x) => x !== null && x !== '').join(', ')
-          : null;
-  const items: [string, string | null][] = [
-    ['gross', money(row.amountMinor)],
-    ['vat', row.vatMinor === null ? null : [money(row.vatMinor), d !== null && d.vatRatePercent !== null ? `${d.vatRatePercent} %` : null].filter(Boolean).join(', ')],
-    ['net', money(row.netMinor)],
-    ['payoutNet', money(d?.payoutNetMinor ?? null)],
-    ['fee', feeText],
-    ['processing', [money(d?.processingFeeMinor ?? null), d?.processingFeeSource ?? null].filter(Boolean).join(', ') || null],
-    ['expected', money(d?.coachPayoutExpectedMinor ?? null)],
-    ['selfBill', [d?.selfBill.number ?? null, money(d?.selfBill.amountMinor ?? null)].filter(Boolean).join(', ') || null],
-    ['transfer', money(d?.coachTransferMinor ?? null)],
-    ['adjustment', money(d?.coachPayoutAdjustmentMinor ?? null)],
-    ['coachVat', yesNo(d?.coachVatRegistered ?? null)],
-    ['producer', d === null ? null : [verdict(d.stated.ok), d.stated.diffMinor !== null && d.stated.diffMinor !== 0 ? money(d.stated.diffMinor) : null].filter(Boolean).join(', ') || null],
-    ['till', verdict(d?.till ?? null)],
-    ['derivedFrom', d?.derivedFrom ?? null],
-    ['sellerRole', d?.sellerRole ?? null],
-    ['vatRule', d?.vatRule ?? null],
-    ['bookingId', d?.ids.bookingId ?? null],
-    ['sessionId', d?.ids.sessionId ?? null],
-    ['liveSessionId', d?.ids.liveSessionId ?? null],
-    ['paymentIntentId', d?.ids.paymentIntentId ?? null],
-    ['chargeId', d?.ids.chargeId ?? row.counterparty.chargeId],
-    ['transferId', d?.ids.transferId ?? null],
-    ['payoutId', d?.ids.payoutId ?? null],
-    ['document', row.counterparty.document],
-    ['trimmed', d?.refsTrimmed === true ? t('umsatz.derivation.yes') : null],
-  ];
-  return (
-    <DetailDrawer open title={`${t(`umsatz.kind.${row.kind}`)}, ${formatDate(row.day)}`} closeLabel={t('umsatz.derivation.close')} onClose={onClose}>
-      <dl className="umsatz-derivation-list">
-        {items
-          .filter((it): it is [string, string] => it[1] !== null && it[1] !== '')
-          .map(([key, value]) => (
-            <div key={key} className="umsatz-derivation-item">
-              <dt>{t(`umsatz.derivation.field.${key}`)}</dt>
-              <dd className={key.endsWith('Id') || key === 'derivedFrom' || key === 'sellerRole' || key === 'vatRule' ? 'umsatz-code' : 'num t-money'}>{value}</dd>
-            </div>
-          ))}
-      </dl>
-    </DetailDrawer>
-  );
 }
 
 export default Umsatz;

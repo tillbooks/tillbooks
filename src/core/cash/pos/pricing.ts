@@ -18,6 +18,10 @@ import type { VatJournalLine } from '../../vat/applyVat.js';
 import { findAccountByNumber } from '../accounts.js';
 import { cashSetting } from '../settings.js';
 import { businessOf, roundDiv, settingOn, toMilli } from './shared.js';
+import { resolvePrice } from '../../sales/priceLists.js';
+import { ownPricePerStockUnit } from '../../sales/itemUnits.js';
+import { baseCurrencyOf as baseCurrency, resolveFxRate } from '../../fx/rates.js';
+import { convertMinor } from '../../fx/rateMath.js';
 import type { VatGroupView } from './shared.js';
 
 export interface PricedLine {
@@ -40,17 +44,23 @@ interface ItemRow {
   id: string;
   name: string;
   default_unit_price_minor: number;
+  /** The currency and the unit the price is stated in (`unit_price` null: the stock unit). */
+  currency: string;
+  unit: string | null;
+  unit_price: string | null;
   default_tax_code: string | null;
   revenue_account_id: string | null;
   category_id: string | null;
   track_stock: number;
   archived: number;
+  /** US-D00.10 (`active | draft`), read for `pos.price_source` = `resolver`. */
+  status: string | null;
 }
 
 export function loadItem(ctx: WorkspaceContext, id: string): ItemRow | undefined {
   return ctx.store.db
     .prepare(
-      'SELECT id, name, default_unit_price_minor, default_tax_code, revenue_account_id, category_id, track_stock, archived FROM item WHERE workspace_id = ? AND id = ?',
+      'SELECT id, name, default_unit_price_minor, currency, unit, unit_price, default_tax_code, revenue_account_id, category_id, track_stock, archived, status FROM item WHERE workspace_id = ? AND id = ?',
     )
     .get(ctx.workspaceId, id) as ItemRow | undefined;
 }
@@ -110,6 +120,38 @@ export interface PriceContext {
   priceMode: 'gross' | 'net';
   consumption: 'onsite' | 'takeaway' | null;
   vatRegistered: boolean;
+  /** D00 US-D00.55: the sale's contact, whose price list the resolver reads under `pos.price_source` = `resolver`. */
+  contactId?: string | null;
+}
+
+/**
+ * D00 US-D00.55: an item's NET price for a till line, per stock unit (the till sells pieces) and in the book's
+ * currency. `pos.price_source` = `item` (default) reads the item's own price; `resolver` reads `price_resolve` (the
+ * contact's list, its segment, the item's price) and refuses a draft item (`item_draft`). Either way a price in
+ * another currency is refused `pos_currency_unsupported` unless `pos.currency` = `convert` (the day's rate, A22).
+ */
+function itemNetPrice(ctx: WorkspaceContext, item: ItemRow, pc: PriceContext, field: string): number | Err {
+  if (String(cashSetting<string>(ctx, 'pos.price_source')) !== 'resolver') {
+    const own = ownPricePerStockUnit(ctx, item, pc.date);
+    if (!own.ok) return { ...own, field: `${field}.itemId` } as Err;
+    return inBookCurrency(ctx, item, own.priceMinor, item.currency, pc, field);
+  }
+  if (item.status === 'draft') return err('item_draft', { field: `${field}.itemId`, itemId: item.id });
+  const priced = resolvePrice(ctx, { itemId: item.id, contactId: pc.contactId ?? null, at: pc.date });
+  if (!priced.ok) return { ...priced, field: `${field}.itemId` } as Err;
+  const p = priced as unknown as { priceMinor: number; currency: string };
+  return inBookCurrency(ctx, item, p.priceMinor, p.currency, pc, field);
+}
+
+/** A price in the book's currency: itself, or per `pos.currency` refused (default) or converted at the day's rate. */
+function inBookCurrency(ctx: WorkspaceContext, item: ItemRow, priceMinor: number, currency: string, pc: PriceContext, field: string): number | Err {
+  if (currency === baseCurrency(ctx)) return priceMinor;
+  if (String(cashSetting<string>(ctx, 'pos.currency')) !== 'convert') {
+    return err('pos_currency_unsupported', { field: `${field}.itemId`, itemId: item.id, currency, setting: 'pos.currency' });
+  }
+  const rate = resolveFxRate(ctx, { currency, date: pc.date });
+  if (!rate.ok) return { ...rate, field: `${field}.itemId` } as Err;
+  return convertMinor(priceMinor, rate.resolved.rateScaled);
 }
 
 /** The fallback revenue account (`pos.revenue_account`), or a refusal when the chart has no such account. */
@@ -173,6 +215,11 @@ export function priceSaleLines(ctx: WorkspaceContext, rawLines: unknown, rawSale
       if (eligible) code = pc.consumption === 'takeaway' ? takeawayCode : onsiteCode;
     }
     if (!pc.vatRegistered) code = null;
+    // D00 US-D00.55 (c), decision 5 of round 2: in a VAT-registered book a line whose code resolves to nothing is
+    // refused, never sold at 0 % (a repair, no setting). Typing `none` on the line is the per-call override.
+    if (pc.vatRegistered && (code === null || code.trim() === '')) {
+      return err('tax_code_required', { field: `${field}.taxCode`, reason: 'a VAT-registered book: the line needs a VAT code, or none' });
+    }
     const checked = checkSaleCode(ctx, code, pc.date, `${field}.taxCode`);
     if ('ok' in checked) return checked;
 
@@ -182,7 +229,9 @@ export function priceSaleLines(ctx: WorkspaceContext, rawLines: unknown, rawSale
       if (!isMinor(raw['unitPriceMinor'])) return err('invalid_input', { field: `${field}.unitPriceMinor` });
       unit = raw['unitPriceMinor'];
     } else if (item !== undefined) {
-      unit = item.default_unit_price_minor;
+      const net = itemNetPrice(ctx, item, pc, field);
+      if (typeof net !== 'number') return net;
+      unit = net;
       if (pc.priceMode === 'gross' && code !== null) {
         const g = computeLineTax(ctx, { amountMinor: unit, amountIsGross: false, taxCode: code, supplyDate: pc.date });
         if (!g.ok) return { ...g, field: `${field}.taxCode` } as Err;
@@ -303,4 +352,4 @@ export function buildSaleVat(ctx: WorkspaceContext, lines: readonly PricedLine[]
   return { lines: out, groups: [...views.values()], totalMinor: total };
 }
 
-export const isVatRegistered = (ctx: WorkspaceContext): boolean => businessOf(ctx).registered;
+export const isVatRegistered = (ctx: WorkspaceContext, day: string): boolean => businessOf(ctx, day).registered;

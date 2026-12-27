@@ -275,6 +275,8 @@ const sale = (id, day, amount, net, vat) => ({ id, kind: 'sale', day, currency: 
 
 test('7. a day held through the JSON door: its table rows never reach the import, equal or not; zero new entries', () => {
   const t = dayWorld();
+  // As before there were readings (`settlement.same_event_again` = `book`); under `hold` the table waits (A43 §2a).
+  setting(t, 'settlement.same_event_again', 'book');
   book(t, jsonDoc([sale('json-1', '2026-09-01', '12.50', '11.56', '0.94'), sale('json-2', '2026-09-01', '7.80', '7.22', '0.58')]));
   const held = books(t);
   const equal = must(read(t, D1));
@@ -290,6 +292,8 @@ test('7. a day held through the JSON door: its table rows never reach the import
 
 test('7b. F4 through another door: a table read while the day was new, booked after a JSON file booked it, refuses day_differs', () => {
   const t = dayWorld();
+  // Under `hold` (the default) another reading's day is a question of its own (A43 §2a, two-readings.test.mjs).
+  setting(t, 'settlement.same_event_again', 'book');
   const table = must(read(t, D1));
   book(t, jsonDoc([sale('json-1', '2026-09-01', '12.50', '11.56', '0.94'), sale('json-2', '2026-09-01', '7.80', '7.22', '0.58')]));
   const held = books(t);
@@ -492,6 +496,8 @@ test('a governed seat proposes the whole-day flag; a person confirms it, audited
 
 test('F7: after a confirmed change from whole days to an id column, the days held by whole-day ids stay gated', () => {
   const t = dayWorld();
+  // Under `hold` (the default) another reading's day is a question of its own (A43 §2a, two-readings.test.mjs).
+  setting(t, 'settlement.same_event_again', 'book');
   book(t, must(read(t, D1)).settlement);
   const held = books(t);
   const withId = { ...DAY_MAPPING, wholeDays: false, columns: { ...DAY_MAPPING.columns, id: ['Datum', 'Text'] } };
@@ -674,6 +680,8 @@ test('10d. fileDays is a person\'s input that must cover the document: an agent 
 
 test('F7 inside the import (critic r1 L2): an id-column event on a day held by whole-day ids refuses day_differs', () => {
   const t = dayWorld();
+  // Under `hold` (the default) another reading's day is a question of its own (A43 §2a, two-readings.test.mjs).
+  setting(t, 'settlement.same_event_again', 'book');
   book(t, must(read(t, D1)).settlement);
   const held = books(t);
   const withId = { ...DAY_MAPPING, wholeDays: false, columns: { ...DAY_MAPPING.columns, id: ['Datum', 'Text'] } };

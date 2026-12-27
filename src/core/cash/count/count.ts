@@ -28,11 +28,15 @@ import type { WorkspaceContext } from '../../context.js';
 import { withCashRight } from '../admin/cashRight.js';
 import { ok, err } from '../../result.js';
 import type { Err, Result } from '../../result.js';
-import { postEntry } from '../../ledger/postEntry.js';
+import { markDifferenceLine } from '../../ledger/postEntry.js';
 import { reverseOwnedEntry } from '../../ledger/reverseEntry.js';
+import { resolveFxRate, baseCurrencyOf } from '../../fx/rates.js';
+import { convertMinor } from '../../fx/rateMath.js';
 import { reversalChainOf } from '../../ledger/reversalChain.js';
+import { assertOpenForLines, linesOfEntry } from '../../ledger/vatTouch.js';
 import type { LineInput } from '../../ledger/postEntry.js';
 import { computeLineTax } from '../../vat/applyVat.js';
+import { outsideVatDuty } from '../../vat/saldoGenerations.js';
 import { fiscalYearEnd } from '../../files/retention.js';
 import { uploadFileBytes } from '../../files/files.js';
 import { ensureRegister, isRegisterRejection, listRegisters, resolveRegister } from '../registers.js';
@@ -40,11 +44,13 @@ import { requiredCapabilitiesFor } from '../../access/actionCapabilities.js';
 import type { CashRegister } from '../registers.js';
 import { findAccountByNumber } from '../accounts.js';
 import { cashSetting } from '../settings.js';
-import { businessDayOf, isIsoDay, postedBalanceAt, sumDenominations } from './day.js';
+import { businessDayOf, isIsoDay, sumDenominations } from './day.js';
+import { cashBalanceAt, isForeignKasse, unstatedBaseUpTo } from '../book/balance.js';
 import { CountAbort, closedDaysFrom, humanOnlyRefusal, isDayClosed, optionalReason } from './state.js';
 import { chf, swissDay, textPdf } from './pdf.js';
 import { bookedEntryId, countById, countsBetween, isBooked, placeOf, standingAfterNewCount, standingCountsOfDay } from './standing.js';
 import type { CashCountView } from './standing.js';
+import { postEvent } from '../../ledger/postingRules/door.js';
 
 export type { CashCountView } from './standing.js';
 export { countById, countsBetween } from './standing.js';
@@ -62,6 +68,14 @@ function resolveDay(ctx: WorkspaceContext, v: unknown): string | Err {
 
 // --- cash_count_expected -----------------------------------------------------------------------------------------
 
+/**
+ * ka-count-blind: is what the books expect still withheld from the counter of this day? D248: only a STANDING count of
+ * the day ends the withholding; a reversed count counted nothing.
+ */
+function countIsBlind(ctx: WorkspaceContext, register: CashRegister, day: string): boolean {
+  return cashSetting<boolean>(ctx, 'cash.blind_count') === true && (register.implicit || standingCountsOfDay(ctx, register.id, day).length === 0);
+}
+
 /** ka-count-expected / ka-count-blind: the expected balance for the form, withheld while blind and not yet counted. */
 export function cashCountExpected(ctx: WorkspaceContext, input: { registerId?: unknown; day?: unknown }): Result {
   const register = resolveRegister(ctx, input.registerId);
@@ -69,19 +83,49 @@ export function cashCountExpected(ctx: WorkspaceContext, input: { registerId?: u
   const day = resolveDay(ctx, input.day);
   if (typeof day !== 'string') return day;
   const blind = cashSetting<boolean>(ctx, 'cash.blind_count') === true;
-  // D248: only a STANDING count of the day ends the withholding; a reversed count counted nothing.
   const counted = register.implicit ? [] : standingCountsOfDay(ctx, register.id, day);
-  const withheld = blind && counted.length === 0;
+  const withheld = countIsBlind(ctx, register, day);
   return ok({
     registerId: register.id,
     businessDay: day,
     blind,
-    expectedMinor: withheld ? null : postedBalanceAt(ctx, register.ledgerAccountId, day),
+    expectedMinor: withheld ? null : cashBalanceAt(ctx, register, day),
     currency: register.currency,
+    ...(withheld ? {} : unstatedFacts(ctx, register, day)),
     countForm: String(cashSetting<string>(ctx, 'cash.count_form')),
     dayClosed: register.implicit ? false : isDayClosed(ctx, register.id, day),
     counts: counted.length,
   });
+}
+
+/** A foreign Kasse with lines in another currency on its account: what they are, for the form and the refusal. */
+function unstatedFacts(ctx: WorkspaceContext, register: CashRegister, day: string): { unstated?: { netBaseMinor: number; baseCurrency: string; entryIds: readonly string[] } } {
+  const u = unstatedBaseUpTo(ctx, register, day);
+  return u.netBaseMinor === 0 ? {} : { unstated: { netBaseMinor: u.netBaseMinor, baseCurrency: baseCurrencyOf(ctx), entryIds: u.entryIds } };
+}
+
+/**
+ * A difference found in a foreign Kasse whose account holds francs nobody said the euros of (`unstatedBaseUpTo`): it may
+ * be those euros and no difference at all, so nothing is booked on a guess. A difference that is real all the same goes
+ * through with `overrideReason`, which is stored on the count and audited.
+ */
+function refuseUnstated(ctx: WorkspaceContext, register: CashRegister, p: PreparedCount, measured: { differenceMinor?: number }): boolean {
+  const { unstated } = unstatedFacts(ctx, register, p.day);
+  if (unstated === undefined) return false;
+  if (p.overrideReason !== null) return true;
+  throw new CountAbort(
+    err('cash_currency_unstated', {
+      registerId: register.id,
+      day: p.day,
+      currency: register.currency,
+      ...measured,
+      baseCurrency: unstated.baseCurrency,
+      entryIds: unstated.entryIds,
+      ...(measured.differenceMinor === undefined ? {} : { netBaseMinor: unstated.netBaseMinor }),
+      field: 'overrideReason',
+      reason: `the account of this Kasse in ${register.currency} holds ${unstated.baseCurrency} lines that do not say how much ${register.currency} moved, so the difference may be theirs: reverse the entries named and book them in ${register.currency} (a false difference of an earlier count is reversed with reverse_cash_count, cash_differences names it), then count again; or give overrideReason when the difference is real`,
+    }),
+  );
 }
 
 // --- list_cash_counts --------------------------------------------------------------------------------------------
@@ -178,14 +222,18 @@ function accountOfType(ctx: WorkspaceContext, settingKey: string, types: readonl
   return { id: acc.id, number: acc.number };
 }
 
-/** The difference entry's lines (never VAT on a shortfall), or a refusal. */
+/**
+ * The difference entry's lines (never VAT on a shortfall), or a refusal. D285 KR2 (US-A01.K31, KR-7): the line on the
+ * difference (or surplus, or surplus-as-sale) account is the engine's own difference and carries its mark, so an
+ * account rule `required` never refuses or lists the Kassendifferenz; the Kasse line and the VAT line are judged as any.
+ */
 function differenceLines(ctx: WorkspaceContext, register: CashRegister, day: string, diff: number, asSale: boolean): LineInput[] | Err {
   const kasse = register.ledgerAccountId;
   if (diff < 0) {
     const acc = accountOfType(ctx, 'cash.difference_account', ['expense', 'income']);
     if ('ok' in acc) return acc;
     return [
-      { account: acc.id, debit: -diff },
+      markDifferenceLine({ account: acc.id, debit: -diff }),
       { account: kasse, credit: -diff },
     ];
   }
@@ -196,8 +244,10 @@ function differenceLines(ctx: WorkspaceContext, register: CashRegister, day: str
     const tax = computeLineTax(ctx, { amountMinor: diff, amountIsGross: true, taxCode, supplyDate: day });
     if (!tax.ok) return tax;
     const t = tax as unknown as { netMinor: number; taxMinor: number; kind: string };
+    // Outside the VAT duty the surplus is a sale without VAT.
+    if (outsideVatDuty(ctx, day)) return [{ account: kasse, debit: diff }, markDifferenceLine({ account: revenue.id, credit: diff })];
     if (t.kind !== 'output') return err('invalid_tax_code', { taxCode, reason: 'a surplus taxed as a sale needs an output code', setting: 'cash.surplus_sale_tax_code' });
-    const lines: LineInput[] = [{ account: kasse, debit: diff }, { account: revenue.id, credit: t.netMinor, taxCode }];
+    const lines: LineInput[] = [{ account: kasse, debit: diff }, markDifferenceLine({ account: revenue.id, credit: t.netMinor, taxCode })];
     if (t.taxMinor !== 0) {
       const vat = findAccountByNumber(ctx, '2200');
       if (vat === undefined) return err('needs_account', { number: '2200' });
@@ -210,7 +260,7 @@ function differenceLines(ctx: WorkspaceContext, register: CashRegister, day: str
   if ('ok' in acc) return acc;
   return [
     { account: kasse, debit: diff },
-    { account: acc.id, credit: diff },
+    markDifferenceLine({ account: acc.id, credit: diff }),
   ];
 }
 
@@ -223,12 +273,23 @@ export function isFiscalYearEnd(ctx: WorkspaceContext, day: string): boolean {
   return fiscalYearEnd(day, fiscalYearStart(ctx)) === day;
 }
 
-/** The count protocol's lines (also `cash_count_protocol`). */
-export function protocolLines(register: { name: string; ledgerAccountNumber: string }, c: Omit<CashCountView, 'protocolFileId' | 'confirmed' | 'confirmedBy' | 'status'> & { confirmedBy?: string | null }): string[] {
+/**
+ * The count protocol's lines (also `cash_count_protocol`). `comparedIn` names the base currency for a count of a foreign
+ * Kasse from before the repair: its Soll and its difference are francs beside a counted amount in euros, and say so.
+ */
+export function protocolLines(
+  register: { name: string; ledgerAccountNumber: string; currency: string },
+  foreign: boolean,
+  c: Omit<CashCountView, 'protocolFileId' | 'confirmed' | 'confirmedBy' | 'status'> & { confirmedBy?: string | null },
+  comparedIn: string | null = null,
+): string[] {
+  const own = comparedIn === null ? '' : `  ${register.currency}`;
+  const compared = comparedIn === null ? '' : `  ${comparedIn}`;
   const lines = [
     'Kassensturzprotokoll',
     '',
     `Kasse:          ${register.name} (Konto ${register.ledgerAccountNumber})`,
+    ...(foreign ? [`Währung:        ${register.currency}`] : []),
     `Geschäftstag:   ${swissDay(c.businessDay)}`,
     `Gezählt am:     ${c.countedAt}`,
     `Gezählt von:    ${c.createdBy}`,
@@ -241,9 +302,10 @@ export function protocolLines(register: { name: string; ledgerAccountNumber: str
     }
     lines.push('');
   }
-  lines.push(`Gezählt (Ist):   ${chf(c.countedMinor).padStart(12)}`);
-  lines.push(`Erwartet (Soll): ${chf(c.expectedMinor).padStart(12)}`);
-  lines.push(`Differenz:       ${chf(c.differenceMinor).padStart(12)}`);
+  lines.push(`Gezählt (Ist):   ${chf(c.countedMinor).padStart(12)}${own}`);
+  lines.push(`Erwartet (Soll): ${chf(c.expectedMinor).padStart(12)}${compared}`);
+  lines.push(`Differenz:       ${chf(c.differenceMinor).padStart(12)}${compared}`);
+  if (comparedIn !== null) lines.push(`Hinweis:         Dieser Kassensturz verglich ${register.currency} mit ${comparedIn}. Die Differenz gab es so nicht.`);
   if (c.reason !== null) lines.push(`Begründung:      ${c.reason}`);
   const entry = bookedEntryId(c);
   if (entry !== null) lines.push(`Buchung:         ${entry}`);
@@ -266,8 +328,8 @@ const BACKDATED_SETTING = 'cash.backdated_count';
 export type CashAct =
   | { readonly verb: 'reverse_cash_count'; readonly registerId: string; readonly registerName: string; readonly countId: string; readonly day: string }
   | { readonly verb: 'reopen_cash_day'; readonly registerId: string; readonly registerName: string; readonly day: string };
-/** What must change first: a setting, a locked period, or the caller's right (`actCapability` names it). */
-export type CashActBlocked = 'cash.day_reopen' | 'period_locked' | 'rights';
+/** What must change first: a setting, a locked period, a VAT return that is ready (A03 §3b), or the caller's right (`actCapability` names it). */
+export type CashActBlocked = 'cash.day_reopen' | 'period_locked' | 'vat_return_ready' | 'rights';
 export interface NextAct {
   readonly act?: CashAct;
   readonly actBlocked?: CashActBlocked;
@@ -317,7 +379,10 @@ export function nextActToReverse(ctx: WorkspaceContext, count: CashCountView, sk
   }
   const closed = closedDaysFrom(ctx, count.registerId, count.businessDay);
   if (closed.length > 0) return reopenAct(ctx, count.registerId, closed[0] as string);
-  if (!ctx.periods.assertOpen(count.businessDay).ok) return { actBlocked: 'period_locked' };
+  // Its entry's own lines decide in a month whose VAT return is filed (D327); evidence books nothing.
+  const entryId = bookedEntryId(count);
+  const open = assertOpenForLines(ctx, count.businessDay, entryId === null ? [] : linesOfEntry(ctx, entryId));
+  if (!open.ok) return { actBlocked: open.error === 'vat_return_ready' ? 'vat_return_ready' : 'period_locked' };
   return offered(ctx, { verb: 'reverse_cash_count', registerId: count.registerId, registerName: registerNameOf(ctx, count.registerId), countId: count.id, day: count.businessDay });
 }
 
@@ -327,7 +392,8 @@ export function nextStepText(next: NextAct): string {
   if (next.act?.verb === 'reopen_cash_day') return `next: reopen_cash_day ${next.act.day} of the Kasse ${next.act.registerName} (registerId ${next.act.registerId}) with a reason (the engine accepts it now)`;
   if (next.actBlocked === 'rights') return `no act is possible without the right ${next.actCapability ?? ''}: a person who holds it acts, or a person who manages access grants it`;
   if (next.actBlocked === 'cash.day_reopen') return 'no act is possible while cash.day_reopen is never: a person who manages settings sets it to with_reason first';
-  if (next.actBlocked === 'period_locked') return 'no act is possible while the period is locked: a person with the right to manage periods unlocks it first';
+  if (next.actBlocked === 'vat_return_ready') return 'no act is possible while the VAT return of the period is ready and vat.ready_period_booking is refuse: a person who manages VAT sets it to warn or off first';
+  if (next.actBlocked === 'period_locked') return 'no act is possible while the period is locked: a lock somebody set is lifted by a person with the right to manage periods, a closed year stays shut';
   return 'nothing is left to reverse';
 }
 
@@ -415,7 +481,7 @@ export function writeCashCount(ctx: WorkspaceContext, register: CashRegister, p:
     // D248 round 6: evidence WITH a difference can close its day only once the later counts are reversed, and that
     // needs their closed days reopened. Under cash.day_reopen = never that can never happen: the day would stay open
     // for good. Refused before it is written (a zero difference closes its day, so it passes).
-    if (facts.reopenBlocked === true && p.counted !== postedBalanceAt(ctx, register.ledgerAccountId, p.day)) {
+    if (facts.reopenBlocked === true && p.counted !== cashBalanceAt(ctx, register, p.day)) {
       throw new CountAbort(
         err('later_day_sealed', {
           ...facts,
@@ -432,27 +498,41 @@ export function writeCashCount(ctx: WorkspaceContext, register: CashRegister, p:
   // of its day stays true, and its correction (if it booked one) stays the one booking of that money. The override
   // reason is stored on the count and audited.
   const backdated = later.length > 0;
-  const expected = postedBalanceAt(ctx, register.ledgerAccountId, p.day);
+  const expected = cashBalanceAt(ctx, register, p.day);
   const diff = p.counted - expected;
+  // ka-count-blind: until a count of the day stands, a refusal says what is missing and never how far off the count is,
+  // or the counter would read the Soll out of the refusal and count again.
+  const measured = countIsBlind(ctx, register, p.day) ? {} : { differenceMinor: diff };
   const vatMode = String(cashSetting<string>(ctx, 'cash.difference_vat'));
   const asSale = !backdated && diff > 0 && (p.saleReason !== null || vatMode === 'surplus_as_turnover');
-  if (diff < 0 && p.saleReason !== null) throw new CountAbort(err('shortfall_never_vat', { differenceMinor: diff }));
+  if (diff < 0 && p.saleReason !== null) throw new CountAbort(err('shortfall_never_vat', measured));
   const ownReason = p.saleReason ?? p.reason;
-  const reason = backdated ? (ownReason === null ? p.overrideReason : `${ownReason}; ${p.overrideReason as string}`) : ownReason;
-  if (asSale && reason === null) throw new CountAbort(err('reason_required', { field: 'surplusAsSale.reason', differenceMinor: diff }));
+  const overUnstated = !backdated && diff !== 0 && refuseUnstated(ctx, register, p, measured);
+  const reason = backdated || overUnstated ? (ownReason === null ? p.overrideReason : `${ownReason}; ${p.overrideReason as string}`) : ownReason;
+  if (asSale && reason === null) throw new CountAbort(err('reason_required', { field: 'surplusAsSale.reason', ...measured }));
+  // A foreign Kasse's difference is booked in its currency at the rate of the day (§H-FX, the store or a refusal); the
+  // threshold is a setting in Rappen, so it is compared with the francs. Evidence books nothing and needs no rate.
+  const foreign = isForeignKasse(ctx, register);
+  let baseDiff = diff;
+  if (foreign && diff !== 0) {
+    const rate = resolveFxRate(ctx, { currency: register.currency, date: p.day });
+    if (rate.ok) baseDiff = convertMinor(diff, rate.resolved.rateScaled);
+    else if (!backdated) throw new CountAbort({ ...rate, registerId: register.id, day: p.day, ...measured } as Err);
+  }
   const threshold = Number(cashSetting<number>(ctx, 'cash.difference_reason_above_minor'));
-  if (threshold > 0 && Math.abs(diff) > threshold && reason === null) {
-    throw new CountAbort(err('reason_required', { field: 'reason', differenceMinor: diff, thresholdMinor: threshold }));
+  if (threshold > 0 && Math.abs(baseDiff) > threshold && reason === null) {
+    throw new CountAbort(err('reason_required', { field: 'reason', ...measured, thresholdMinor: threshold }));
   }
   let entryId: string | null = null;
   if (diff !== 0 && !backdated) {
     const lines = differenceLines(ctx, register, p.day, diff, asSale);
     if (!Array.isArray(lines)) throw new CountAbort(lines);
-    const posted = postEntry(ctx, {
+    const posted = postEvent(ctx, 'cash count difference booked', {
       date: p.day,
       ref: 'Kassensturz',
       description: `${diff < 0 ? 'Kassenfehlbetrag' : 'Kassenüberschuss'} ${register.name} ${swissDay(p.day)}${reason !== null ? `: ${reason}` : ''}`,
       lines,
+      ...(foreign ? { currency: register.currency } : {}),
       source: 'manual',
       idempotencyKey: `cashcount:${ctx.ids.next('cdiff')}`,
     });
@@ -484,7 +564,7 @@ export function writeCashCount(ctx: WorkspaceContext, register: CashRegister, p:
   // ka-count-year-end: the count on the fiscal year's last day files its protocol as a Beleg in the E00 store.
   let protocolFileId: string | null = null;
   if (isFiscalYearEnd(ctx, p.day)) {
-    const bytes = textPdf('Kassensturzprotokoll', protocolLines(register, view));
+    const bytes = textPdf('Kassensturzprotokoll', protocolLines(register, foreign, view));
     const stored = uploadFileBytes(ctx, bytes, {
       title: `Kassensturzprotokoll ${register.name} ${swissDay(p.day)}`,
       filename: `kassensturz-${p.day}-${id}.pdf`,
@@ -520,6 +600,7 @@ export function writeCashCount(ctx: WorkspaceContext, register: CashRegister, p:
   ctx.audit.record({ entityKind: 'cash_count', entityId: id, action: 'create', actor: ctx.actor, at: now });
   if (asSale) ctx.audit.record({ entityKind: 'cash_count', entityId: id, action: 'cash.surplus_as_sale', actor: ctx.actor, at: now });
   if (backdated) ctx.audit.record({ entityKind: 'cash_count', entityId: id, action: 'cash.backdated_count_override', actor: ctx.actor, at: now });
+  if (overUnstated) ctx.audit.record({ entityKind: 'cash_count', entityId: id, action: 'cash.currency_unstated_override', actor: ctx.actor, at: now });
   // The count as every reader sees it, through the one select (`./standing.ts`).
   return countById(ctx, id) as CashCountView;
 }

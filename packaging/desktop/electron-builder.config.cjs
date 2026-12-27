@@ -26,6 +26,8 @@ module.exports = {
   files: ['main.mjs', 'lib.mjs', 'preload.cjs', 'package.json', 'build/icon.png'],
   // The server payload (build-payload.mjs) beside the app, at resources/app.
   extraResources: [{ from: 'payload', to: 'app', filter: ['**/*'] }],
+  // The copy above never takes a `node_modules` folder, so the payload's dependencies follow here.
+  afterPack: require('./after-pack.cjs'),
   asar: true,
   electronLanguages: ['de', 'en-US', 'en-GB', 'fr', 'it'],
   win: {

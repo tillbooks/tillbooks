@@ -1,0 +1,37 @@
+{
+  "surfaces/Agent/Agent.tsx#Gespraeche:datatable:1": {
+    "what": "Agent, Gespräche",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_agent_sessions, one month"
+  },
+  "surfaces/Agent/Agent.tsx#TrustGroup:datatable:1": {
+    "what": "Agent, Berechtigungen",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a fixed matrix of rights, grouped by module, its order is the module's"
+  },
+  "surfaces/Agent/VorschlagBelege.tsx#VorschlagBelege:rows:1": {
+    "what": "the receipts of one Vorschlag",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "one to three receipts of one proposal"
+  },
+  "surfaces/Agent/Vorschlaege.tsx#vq-rows:seen": {
+    "what": "Vorschläge to decide",
+    "role": "main",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a card per proposal with its preview and its acts, not columns"
+  },
+  "surfaces/Agent/TurnList.tsx#agent-trace:seen": {
+    "what": "the steps of one conversation",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a log in its order"
+  }
+}

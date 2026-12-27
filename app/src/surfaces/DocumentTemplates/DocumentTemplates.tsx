@@ -20,8 +20,7 @@
  * pre-disabled controls carry the reason as a `.lock-note` beside them, never a hover-only title.
  */
 import { Field } from '../../components/Field';
-import { IconButton } from '../../components/IconButton';
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -30,15 +29,18 @@ import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { Select } from '../../components/Select';
 import { Tabs } from '../../components/Tabs';
 import { Segmented } from '../../components/Segmented';
 import { DetailDrawer } from '../../components/DetailDrawer';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { Status } from '../../components/Status';
 import { FileDrop } from '../../components/FileDrop';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
+import { PageExplain } from '../../components/PageExplain';
 import './DocumentTemplates.css';
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
@@ -59,8 +61,8 @@ const KIND_KEY: Record<Kind, string> = {
 /** The four render locales (P11), mirrored from the engine's TEMPLATE_LOCALES. */
 const LOCALES = ['de-CH', 'en', 'fr-CH', 'it-CH'] as const;
 
-/** The OPTIONAL, non-legal columns the engine admits; legal columns are never on offer. */
-const COLUMNS = ['discount', 'sku', 'project', 'unit'] as const;
+/** The optional columns a paper prints. The engine keeps `discount`, `project` and `unit` a template holds; none changes a paper this page offers a template for, so it does not offer them (SA-S7). */
+const COLUMNS = ['sku'] as const;
 
 interface Template {
   templateId: string;
@@ -83,13 +85,23 @@ interface Editor {
   fixedLocale: string;
   lineItemColumns: string[];
   logoFileId: string | null;
-  pendingLogo: { base64: string; mime: string; name: string } | null;
+}
+
+/** What a person types into a template; the logo file is not among it, a file is never kept. */
+type Typed = Omit<Editor, 'templateId' | 'logoFileId'>;
+
+interface Logo {
+  base64: string;
+  mime: string;
+  name: string;
 }
 
 interface Preview {
   base64: string;
   sample: boolean;
   locale: string;
+  /** The right this seat lacks to see a document of its own in the preview; null when nothing is held back. */
+  withheld: string | null;
 }
 
 function parseTemplates(body: unknown): Template[] {
@@ -113,18 +125,7 @@ function parseTemplates(body: unknown): Template[] {
     }));
 }
 
-function emptyEditor(): Editor {
-  return {
-    templateId: null,
-    name: '',
-    footerI18n: {},
-    languageMode: 'fixed',
-    fixedLocale: 'de-CH',
-    lineItemColumns: [],
-    logoFileId: null,
-    pendingLogo: null,
-  };
-}
+const EMPTY_TYPED: Typed = { name: '', footerI18n: {}, languageMode: 'fixed', fixedLocale: 'de-CH', lineItemColumns: [] };
 
 function editorOf(template: Template): Editor {
   return {
@@ -135,7 +136,6 @@ function editorOf(template: Template): Editor {
     fixedLocale: template.fixedLocale,
     lineItemColumns: [...template.lineItemColumns],
     logoFileId: template.logoFileId,
-    pendingLogo: null,
   };
 }
 
@@ -149,7 +149,20 @@ export function DocumentTemplates() {
 
   const [templates, setTemplates] = useState<Template[]>([]);
   const [kind, setKind] = useState<Kind>('invoice');
-  const [editor, setEditor] = useState<Editor | null>(null);
+  const kept = useKeptForm(workspaceId, 'documentTemplates.new', { onAct: () => setWriteError(null) });
+  const [fresh, setFresh] = useKept<Typed>(kept, 'template', EMPTY_TYPED);
+  const [creating, setCreating] = useState(false);
+  const [stored, setStored] = useState<Editor | null>(null);
+  const [pendingLogo, setPendingLogo] = useState<Logo | null>(null);
+  const editor: Editor | null = stored ?? (creating ? { templateId: null, logoFileId: null, ...fresh } : null);
+  const change = (patch: Partial<Typed>) => {
+    if (stored === null) setFresh((current) => ({ ...current, ...patch }));
+    else setStored({ ...stored, ...patch });
+  };
+  const closeEditor = useCallback(() => {
+    setStored(null);
+    setCreating(false);
+  }, []);
   const [footerLocale, setFooterLocale] = useState<string>('de-CH');
   const [preview, setPreview] = useState<Preview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -194,8 +207,9 @@ export function DocumentTemplates() {
         pdf: { base64: string };
         sample: boolean;
         locale: string;
+        withheld?: string;
       };
-      setPreview({ base64: body.pdf.base64, sample: body.sample === true, locale: body.locale });
+      setPreview({ base64: body.pdf.base64, sample: body.sample === true, locale: body.locale, withheld: typeof body.withheld === 'string' ? body.withheld : null });
     },
     [client, workspaceId],
   );
@@ -203,7 +217,9 @@ export function DocumentTemplates() {
   const pick = useCallback(
     (template: Template) => {
       setWriteError(null);
-      setEditor(editorOf(template));
+      setCreating(false);
+      setStored(editorOf(template));
+      setPendingLogo(null);
       setFooterLocale(template.fixedLocale);
       void renderPreview(template.templateId);
     },
@@ -217,12 +233,12 @@ export function DocumentTemplates() {
 
     // The logo is an ordinary E00 file: upload first, then hand the id to the template write.
     let logoDocumentId: string | undefined;
-    if (editor.pendingLogo !== null) {
+    if (pendingLogo !== null) {
       const uploaded = await client.call('files_upload', {
         workspaceId,
-        title: editor.pendingLogo.name,
-        mime: editor.pendingLogo.mime,
-        contentBase64: editor.pendingLogo.base64,
+        title: pendingLogo.name,
+        mime: pendingLogo.mime,
+        contentBase64: pendingLogo.base64,
         idempotencyKey: newKey(),
       });
       if (isErr(uploaded.body)) {
@@ -245,10 +261,10 @@ export function DocumentTemplates() {
     const response =
       editor.templateId === null
         ? await client.call('create_document_template', {
+            idempotencyKey: kept.key(),
             workspaceId,
             documentKind: kind,
             ...fields,
-            idempotencyKey: newKey(),
           })
         : await client.call('update_document_template', {
             workspaceId,
@@ -263,9 +279,9 @@ export function DocumentTemplates() {
     }
     const saved = (response.body as unknown as { template: { templateId: string } }).template.templateId;
     await load();
-    setEditor(null);
+    closeEditor();
     void renderPreview(saved);
-  }, [client, workspaceId, editor, kind, load, renderPreview]);
+  }, [client, workspaceId, editor, pendingLogo, kind, load, renderPreview, kept, closeEditor]);
 
   const setDefault = useCallback(
     async (templateId: string) => {
@@ -299,10 +315,10 @@ export function DocumentTemplates() {
         setWriteError(response.body);
         return;
       }
-      if (editor?.templateId === templateId) setEditor(null);
+      if (editor?.templateId === templateId) closeEditor();
       await load();
     },
-    [client, workspaceId, editor, load],
+    [client, workspaceId, editor, load, closeEditor],
   );
 
   const pickLogo = useCallback((file: File | undefined) => {
@@ -311,9 +327,7 @@ export function DocumentTemplates() {
     reader.onload = () => {
       const url = typeof reader.result === 'string' ? reader.result : '';
       const base64 = url.slice(url.indexOf(',') + 1);
-      setEditor((current) =>
-        current === null ? null : { ...current, pendingLogo: { base64, mime: file.type, name: file.name } },
-      );
+      setPendingLogo({ base64, mime: file.type, name: file.name });
     };
     reader.readAsDataURL(file);
   }, []);
@@ -326,30 +340,40 @@ export function DocumentTemplates() {
     return refusalText(t, error);
   };
 
+  const ofKind = useMemo(() => templates.filter((x) => x.documentKind === kind), [templates, kind]);
+  const columns = useMemo<TableColumn<Template>[]>(
+    () => [
+      { key: 'name', name: true, header: t('docTemplate.name'), value: (template) => template.name },
+      {
+        key: 'status',
+        header: t('docTemplate.statusCol'),
+        kind: 'status',
+        value: (template) => (template.isDefault ? t('docTemplate.default') : template.archived ? t('docTemplate.archived') : null),
+        render: (template) =>
+          // K-22: the shared Status (glyph plus word), never a ★ dingbat or a bold-only word.
+          template.isDefault ? (
+            <Status kind="success" label={t('docTemplate.default')} />
+          ) : template.archived ? (
+            <Status kind="inactive" label={t('docTemplate.archived')} />
+          ) : null,
+      },
+      {
+        key: 'language',
+        header: t('docTemplate.languageMode.label'),
+        kind: 'category',
+        hidden: true,
+        value: (template) =>
+          template.languageMode === 'fixed' ? t(`docTemplate.localeName.${template.fixedLocale}`) : t('docTemplate.languageMode.perContactLang'),
+      },
+    ],
+    [t],
+  );
+  const list = useTableList<Template>({ id: 'document-templates', columns, rows: ofKind, rowKey: (template) => template.templateId, loads: 'all' });
+
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('docTemplate.permissionDenied.read')} />;
 
-  const ofKind = templates.filter((x) => x.documentKind === kind);
   const active = ofKind.filter((x) => !x.archived);
-
-  // The template list is the shared DataTable (frame overflow, sticky header, density and the five
-  // states), so the bespoke `<ul>` and its row CSS are gone. A row opens the editor beside the live
-  // Vorschau; the per-row lifecycle controls (Als Standard festlegen, Archivieren) live in the last
-  // column and stop the row-open click, so they stay independent affordances inside a clickable row.
-  const columns: DataTableColumn<Template>[] = [
-    { key: 'name', header: t('docTemplate.name'), render: (template) => template.name },
-    {
-      key: 'status',
-      header: t('docTemplate.statusCol'),
-      render: (template) =>
-        // K-22: the shared Status (glyph plus word), never a ★ dingbat or a bold-only word.
-        template.isDefault ? (
-          <Status kind="success" label={t('docTemplate.default')} />
-        ) : template.archived ? (
-          <Status kind="inactive" label={t('docTemplate.archived')} />
-        ) : null,
-    },
-  ];
 
   // K-21: the row opens the editor; its other verbs sit behind ONE overflow, archive last.
   const rowActions = (template: Template): OverflowMenuItem[] => {
@@ -373,11 +397,11 @@ export function DocumentTemplates() {
     return items;
   };
 
-  const list = (
+  // The template list is the shared list (frame overflow, sort, filter, columns). A row opens the editor
+  // beside the live Vorschau; the per-row lifecycle controls sit behind the row's menu.
+  const table = (
     <DataTable
-      columns={columns}
-      rows={ofKind}
-      rowKey={(template) => template.templateId}
+      list={list}
       caption={t('docTemplate.listCaption')}
       onRowClick={pick}
       rowLabel={(template) => template.name}
@@ -398,18 +422,18 @@ export function DocumentTemplates() {
       }}
     >
       <Field label={t('docTemplate.name')} size="name">
-        <input className="field" type="text" value={editor.name} onChange={(e) => setEditor({ ...editor, name: e.target.value })} />
+        <input className="field" type="text" value={editor.name} onChange={(e) => change({ name: e.target.value })} />
       </Field>
 
       <fieldset className="doctpl-field">
         <legend>
           {t('docTemplate.logo')}
-          <IconButton icon="info" small context={t('docTemplate.logoNote')} />
+          <PageExplain of="templateLogo" />
         </legend>
-        {editor.logoFileId !== null && editor.pendingLogo === null && (
+        {editor.logoFileId !== null && pendingLogo === null && (
           <p className="doctpl-muted">{t('docTemplate.logoCurrent')}</p>
         )}
-        {editor.pendingLogo !== null && <p className="doctpl-muted">{editor.pendingLogo.name}</p>}
+        {pendingLogo !== null && <p className="doctpl-muted">{pendingLogo.name}</p>}
         {/* K-13: the one FileDrop (the real input stays the keyboard target), never the browser's
             own English "Choose File" control. */}
         <FileDrop
@@ -436,7 +460,7 @@ export function DocumentTemplates() {
           aria-label={t('docTemplate.footerFor', { locale: footerLocale })}
           value={editor.footerI18n[footerLocale] ?? ''}
           onChange={(e) =>
-            setEditor({ ...editor, footerI18n: { ...editor.footerI18n, [footerLocale]: e.target.value } })
+            change({ footerI18n: { ...editor.footerI18n, [footerLocale]: e.target.value } })
           }
         />
       </fieldset>
@@ -448,7 +472,7 @@ export function DocumentTemplates() {
             type="radio"
             name="doctpl-lang"
             checked={editor.languageMode === 'fixed'}
-            onChange={() => setEditor({ ...editor, languageMode: 'fixed' })}
+            onChange={() => change({ languageMode: 'fixed' })}
           />{' '}
           {t('docTemplate.languageMode.fixed')}
         </label>
@@ -457,14 +481,14 @@ export function DocumentTemplates() {
             type="radio"
             name="doctpl-lang"
             checked={editor.languageMode === 'per_contact_lang'}
-            onChange={() => setEditor({ ...editor, languageMode: 'per_contact_lang' })}
+            onChange={() => change({ languageMode: 'per_contact_lang' })}
           />{' '}
           {t('docTemplate.languageMode.perContactLang')}
         </label>
         <Field label={t('docTemplate.fixedLocale')} size="short">
           <Select
             value={editor.fixedLocale}
-            onChange={(val) => setEditor({ ...editor, fixedLocale: val })}
+            onChange={(val) => change({ fixedLocale: val })}
             options={LOCALES.map((locale) => ({ value: locale, label: t(`docTemplate.localeName.${locale}`) }))}
             ariaLabel={t('docTemplate.fixedLocale')}
           />
@@ -475,7 +499,7 @@ export function DocumentTemplates() {
         <fieldset className="doctpl-field">
           <legend>
             {t('docTemplate.columns')}
-            <IconButton icon="info" small context={t('docTemplate.columnsNote')} />
+            <PageExplain of="templateColumns" />
           </legend>
           {COLUMNS.map((column) => (
             <label key={column} className="doctpl-check">
@@ -483,8 +507,7 @@ export function DocumentTemplates() {
                 type="checkbox"
                 checked={editor.lineItemColumns.includes(column)}
                 onChange={(e) =>
-                  setEditor({
-                    ...editor,
+                  change({
                     lineItemColumns: e.target.checked
                       ? [...editor.lineItemColumns, column]
                       : editor.lineItemColumns.filter((c) => c !== column),
@@ -508,7 +531,11 @@ export function DocumentTemplates() {
         <p className="doctpl-muted">{t('docTemplate.previewHint')}</p>
       ) : (
         <>
-          {preview.sample && <p className="doctpl-muted">{t('docTemplate.samplePreview')}</p>}
+          {preview.sample && (
+            <p className="doctpl-muted">
+              {preview.withheld === null ? t('docTemplate.samplePreview') : t('docTemplate.sampleWithheld', { capability: t(`capability.${preview.withheld}`) })}
+            </p>
+          )}
           <p className="doctpl-muted">{t('docTemplate.previewLocale', { locale: preview.locale })}</p>
           <object
             className="doctpl-preview-pdf"
@@ -525,7 +552,9 @@ export function DocumentTemplates() {
 
   const openNew = () => {
     setWriteError(null);
-    setEditor(emptyEditor());
+    setStored(null);
+    setPendingLogo(null);
+    setCreating(true);
     setFooterLocale('de-CH');
   };
 
@@ -547,9 +576,14 @@ export function DocumentTemplates() {
         title={t('docTemplate.title')}
         titleId="doctpl-title"
         help={<SurfaceHelp surface="DocumentTemplates" />}
-        count={loading || failed ? undefined : ofKind.length}
+        {...(loading || failed ? {} : list.count)}
         hints={!canManage ? [{ key: 'permission', title: t('docTemplate.hintTitle.permission'), body: t('docTemplate.needsPermission') }] : []}
-        actions={newTemplate}
+        actions={
+          <>
+            <TableGear />
+            {newTemplate}
+          </>
+        }
       />
       {/* The statutory line, in place: what a template can NEVER change. */}
       <p className="doctpl-lede">{t('docTemplate.lede')}</p>
@@ -561,7 +595,7 @@ export function DocumentTemplates() {
         activeId={kind}
         onChange={(id) => {
           setKind(id as (typeof KINDS)[number]);
-          setEditor(null);
+          closeEditor();
           setPreview(null);
         }}
       >
@@ -579,7 +613,7 @@ export function DocumentTemplates() {
                 action={canManage ? { label: t('docTemplate.create'), onClick: openNew } : undefined}
               />
             ) : (
-              list
+              table
             )}
           </div>
         )}
@@ -589,12 +623,13 @@ export function DocumentTemplates() {
         <DetailDrawer
           open
           width="wide"
-          onClose={() => setEditor(null)}
+          onClose={closeEditor}
           title={editor.templateId === null ? t('docTemplate.new') : editor.name || t('docTemplate.title')}
           closeLabel={t('docTemplate.cancel')}
+          {...(stored === null ? { kept } : {})}
           footer={
             <>
-              <button type="button" className="btn btn--secondary" disabled={busy} onClick={() => setEditor(null)}>
+              <button type="button" className="btn btn--secondary" disabled={busy} onClick={closeEditor}>
                 {t('docTemplate.cancel')}
               </button>
               <button type="submit" form={formId} className="btn btn--primary" disabled={!canManage || busy || editor.name.trim() === ''}>

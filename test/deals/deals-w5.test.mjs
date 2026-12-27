@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { book } from '../sales/so-w0-support.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 const deal = (w, title = 'Ladenbau Filiale Thun', valueMinor = 120000, extra = {}) =>
   w.must('deals_create', { contactId: w.contactId, title, valueMinor, idempotencyKey: w.key('dc'), ...extra });
@@ -18,8 +19,8 @@ const set = (w, key, value) => w.must('settings_set', { key, value, idempotencyK
 /** An accepted member of the workspace (the owner a deal may name). The first member also seats the actor as owner. */
 function member(w, userId, actorId = null, role = 'member') {
   if (actorId === null && w.store.db.prepare('SELECT COUNT(*) AS n FROM workspace_member WHERE workspace_id = ?').get(w.workspaceId).n === 0) member(w, 'usr_owner', 'user_1', 'owner');
-  w.store.db.prepare('INSERT INTO user (id, actor_id, email, created_at) VALUES (?, ?, ?, ?)').run(userId, actorId, `${userId}@feldmann.example`, '2026-01-01');
-  w.store.db
+  fixtureDb(w.store).prepare('INSERT INTO user (id, actor_id, email, created_at) VALUES (?, ?, ?, ?)').run(userId, actorId, `${userId}@feldmann.example`, '2026-01-01');
+  fixtureDb(w.store)
     .prepare(`INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES (?, ?, ?, ?, ?, ?, 'user_1')`)
     .run(`wm_${userId}`, w.workspaceId, userId, role, '2026-01-01', '2026-01-01');
 }
@@ -219,13 +220,14 @@ test('US-C01.11 integrity: a deal linked only through document.deal_id refuses t
 });
 
 test('US-C01.19 integrity: after a merge no link row names the merged deal; its own history stays', () => {
+  // D00 US-D00.55 (c): a deal line in a VAT-registered book states its code (tax_code_required otherwise).
   const w = book();
   set(w, 'deals.allow_merge', 'on');
   const a = deal(w, 'Umbau Praxis', 60000);
   const b = w.must('deals_create', {
     contactId: w.contactId,
     title: 'Umbau Praxis (doppelt)',
-    lines: [{ description: 'Planung', quantityMilli: 1000, unitPriceMinor: 20000 }],
+    lines: [{ description: 'Planung', quantityMilli: 1000, unitPriceMinor: 20000, taxCode: 'UST81' }],
     idempotencyKey: w.key('dc'),
   });
   w.must('deals_log_activity', { dealId: b.dealId, kind: 'call', body: 'Rückruf', idempotencyKey: w.key('la') });

@@ -19,6 +19,7 @@
     "needs_fx_rate": "No rate is recorded for this currency. Record one, or state it directly."
   },
   "project": {
+    "gone": "This project is no longer there.",
     "route": {
       "title": "Projects"
     },
@@ -65,6 +66,8 @@
       "subprojectOf": "Sub-project of {code}",
       "billingFilter": "Billing"
     },
+    "stillToBill": "Not billed yet: {what}",
+    "stillToBillExpenses": "{count} expenses",
     "detail": {
       "contact": "Client",
       "dates": "Duration",

@@ -24,6 +24,9 @@ export const CATEGORY_UNITS = ['amount', 'km', 'meal'] as const;
 export type CategoryUnit = (typeof CATEGORY_UNITS)[number];
 /** The Lohnausweis classes a line can fall in (ESTV Wegleitung zum Lohnausweis, Ziffer 13; `salary` = Ziffer 1/2). */
 export const LOHNAUSWEIS_CLASSES = ['13.1.1', '13.1.2', '13.2', 'salary'] as const;
+/** What a category's maximum counts: each line for itself, or one person's lines of the category on one day. */
+export const CAP_PER = ['line', 'day'] as const;
+export type CapPer = (typeof CAP_PER)[number];
 export const CATEGORY_REQUIREMENTS = ['text', 'guests', 'receipt'] as const;
 
 export interface CategoryDef {
@@ -34,6 +37,8 @@ export interface CategoryDef {
   unit: CategoryUnit;
   unitPriceMinor: number | null;
   capMinor: number | null;
+  /** What `capMinor` counts: one line, or one person's lines of this kind on one day. */
+  capPer: CapPer;
   requires: string[];
   lohnausweisClass: string;
   archived: boolean;
@@ -44,7 +49,7 @@ export interface CategoryDef {
 export const DEFAULT_KM_RATE_MINOR = 75;
 
 /** The Swiss starter list of a new book (e6). Accounts by kind of cost as today (e8). */
-export const SWISS_CATEGORY_SEED: readonly Omit<CategoryDef, 'archived' | 'builtin'>[] = [
+export const SWISS_CATEGORY_SEED: readonly Omit<CategoryDef, 'archived' | 'builtin' | 'capPer'>[] = [
   { id: 'public_transport', label: 'öV', accountNumber: '6200', defaultTaxCode: 'VST-I', unit: 'amount', unitPriceMinor: null, capMinor: null, requires: [], lohnausweisClass: '13.1.1' },
   { id: 'car_km', label: 'Auto km', accountNumber: '6200', defaultTaxCode: null, unit: 'km', unitPriceMinor: DEFAULT_KM_RATE_MINOR, capMinor: null, requires: ['text'], lohnausweisClass: '13.1.1' },
   { id: 'meals', label: 'Verpflegung', accountNumber: '6700', defaultTaxCode: 'VST-I', unit: 'amount', unitPriceMinor: null, capMinor: null, requires: [], lohnausweisClass: '13.1.1' },
@@ -62,6 +67,12 @@ const LEGACY_LABELS: Readonly<Record<string, string>> = {
   other: 'Übriges',
 };
 
+/** The ids TILL gives its own categories, the same in every company. */
+export const SHIPPED_CATEGORY_IDS: ReadonlySet<string> = new Set([...SWISS_CATEGORY_SEED.map((c) => c.id), ...EXPENSE_CATEGORIES.map((c) => c.category)]);
+
+/** The old kinds that are no travel, meal or night: 13.1.2, «other effective expenses». */
+export const NEVER_TRAVEL_KINDS: ReadonlySet<string> = new Set(['supplies', 'it', 'other']);
+
 function legacy(): CategoryDef[] {
   return EXPENSE_CATEGORIES.map((c, i) => ({
     id: c.category,
@@ -71,8 +82,9 @@ function legacy(): CategoryDef[] {
     unit: 'amount' as CategoryUnit,
     unitPriceMinor: null,
     capMinor: null,
+    capPer: 'line' as CapPer,
     requires: [],
-    lohnausweisClass: '13.1.1',
+    lohnausweisClass: NEVER_TRAVEL_KINDS.has(c.category) ? '13.1.2' : '13.1.1',
     archived: false,
     builtin: true,
     ...{ sort: i },
@@ -87,6 +99,7 @@ interface CategoryRow {
   unit: string;
   unit_price_minor: number | null;
   cap_minor: number | null;
+  cap_per: string;
   requires: string | null;
   lohnausweis_class: string;
   archived: number;
@@ -101,6 +114,7 @@ function fromRow(r: CategoryRow): CategoryDef {
     unit: ((CATEGORY_UNITS as readonly string[]).includes(r.unit) ? r.unit : 'amount') as CategoryUnit,
     unitPriceMinor: r.unit_price_minor,
     capMinor: r.cap_minor,
+    capPer: r.cap_per === 'day' ? 'day' : 'line',
     requires: (r.requires ?? '').split(',').map((x) => x.trim()).filter((x) => x !== ''),
     lohnausweisClass: r.lohnausweis_class,
     archived: r.archived === 1,
@@ -129,13 +143,13 @@ export function resolveCategory(ctx: WorkspaceContext, id: unknown): CategoryDef
   return legacy().find((c) => c.id === id);
 }
 
-function insert(ctx: WorkspaceContext, c: Omit<CategoryDef, 'archived' | 'builtin'> & { archived?: boolean }, sort: number, now: string): void {
+function insert(ctx: WorkspaceContext, c: Omit<CategoryDef, 'archived' | 'builtin' | 'capPer'> & { archived?: boolean; capPer?: CapPer }, sort: number, now: string): void {
   ctx.store.db
     .prepare(
-      `INSERT INTO expense_category (id, workspace_id, label, account_number, default_tax_code, unit, unit_price_minor, cap_minor, requires, lohnausweis_class, archived, sort, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO expense_category (id, workspace_id, label, account_number, default_tax_code, unit, unit_price_minor, cap_minor, cap_per, requires, lohnausweis_class, archived, sort, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(c.id, ctx.workspaceId, c.label, c.accountNumber, c.defaultTaxCode, c.unit, c.unitPriceMinor, c.capMinor, c.requires.join(',') || null, c.lohnausweisClass, c.archived === true ? 1 : 0, sort, now, now);
+    .run(c.id, ctx.workspaceId, c.label, c.accountNumber, c.defaultTaxCode, c.unit, c.unitPriceMinor, c.capMinor, c.capPer ?? 'line', c.requires.join(',') || null, c.lohnausweisClass, c.archived === true ? 1 : 0, sort, now, now);
 }
 
 /** The Swiss list for a NEW book (called once by `createWorkspace`; a second call writes nothing). */
@@ -154,6 +168,7 @@ export interface CategoryUpsertInput {
     unit?: string;
     unitPriceMinor?: number | null;
     capMinor?: number | null;
+    capPer?: string;
     requires?: string[];
     lohnausweisClass?: string;
     archived?: boolean;
@@ -183,6 +198,7 @@ export function upsertCategory(ctx: WorkspaceContext, input: CategoryUpsertInput
     unit: (c.unit ?? existing?.unit ?? 'amount') as CategoryUnit,
     unitPriceMinor: c.unitPriceMinor !== undefined ? c.unitPriceMinor : (existing?.unitPriceMinor ?? null),
     capMinor: c.capMinor !== undefined ? c.capMinor : (existing?.capMinor ?? null),
+    capPer: (c.capPer ?? existing?.capPer ?? 'line') as CapPer,
     requires: c.requires ?? existing?.requires ?? [],
     lohnausweisClass: c.lohnausweisClass ?? existing?.lohnausweisClass ?? '13.1.1',
     archived: c.archived ?? existing?.archived ?? false,
@@ -196,6 +212,7 @@ export function upsertCategory(ctx: WorkspaceContext, input: CategoryUpsertInput
     if (next.defaultTaxCode !== null) return err('invalid_input', { field: 'category.defaultTaxCode', reason: 'a km or meal allowance carries no input VAT' });
   }
   if (next.capMinor !== null && (!Number.isSafeInteger(next.capMinor) || next.capMinor <= 0)) return err('invalid_input', { field: 'category.capMinor' });
+  if (!(CAP_PER as readonly string[]).includes(next.capPer)) return err('invalid_input', { field: 'category.capPer', allowed: [...CAP_PER] });
   const acc = ctx.store.db.prepare('SELECT type, archived FROM account WHERE workspace_id = ? AND number = ?').get(ctx.workspaceId, next.accountNumber) as { type: string; archived: number } | undefined;
   if (acc === undefined || acc.archived === 1 || (acc.type !== 'expense' && acc.type !== 'asset')) return err('needs_account', { field: 'category.accountNumber', number: next.accountNumber });
   if (next.defaultTaxCode !== null) {
@@ -214,10 +231,10 @@ export function upsertCategory(ctx: WorkspaceContext, input: CategoryUpsertInput
     } else {
       ctx.store.db
         .prepare(
-          `UPDATE expense_category SET label = ?, account_number = ?, default_tax_code = ?, unit = ?, unit_price_minor = ?, cap_minor = ?, requires = ?, lohnausweis_class = ?, archived = ?, updated_at = ?
+          `UPDATE expense_category SET label = ?, account_number = ?, default_tax_code = ?, unit = ?, unit_price_minor = ?, cap_minor = ?, cap_per = ?, requires = ?, lohnausweis_class = ?, archived = ?, updated_at = ?
             WHERE workspace_id = ? AND id = ?`,
         )
-        .run(next.label, next.accountNumber, next.defaultTaxCode, next.unit, next.unitPriceMinor, next.capMinor, next.requires.join(',') || null, next.lohnausweisClass, next.archived ? 1 : 0, now, ctx.workspaceId, next.id);
+        .run(next.label, next.accountNumber, next.defaultTaxCode, next.unit, next.unitPriceMinor, next.capMinor, next.capPer, next.requires.join(',') || null, next.lohnausweisClass, next.archived ? 1 : 0, now, ctx.workspaceId, next.id);
     }
     ctx.audit.record({ entityKind: 'expense_category', entityId: next.id, action: stored === undefined ? 'create' : 'update', actor: ctx.actor, at: now });
     return ok({ category: resolveCategory(ctx, next.id) });

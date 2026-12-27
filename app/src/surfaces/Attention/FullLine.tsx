@@ -61,8 +61,9 @@ import {
 import { legPairsOf, netOn } from '../../components/Buchungszeile/legs';
 import { BzBooking, useBookingView } from '../../components/Buchungszeile/BzBooking';
 import { captionsPerLeg, draftedSteps, foldVatParts, inputTaxCodeFor, readableBankText, stepEditSide, stepSide, stepTaxCode, throughSteps, withPartEdits, type BookingPart, type BookingStep, type DraftedLeg, type PartEdit, type PayoutEventFact } from '../../components/Buchungszeile/steps';
-import { ruleColumnWords, ruleDisplayName, ruleMatchWords, type RuleShape } from '../../components/Buchungszeile/ruleEffect';
+import { ruleColumnWords, ruleDisplayName, ruleHintWords, ruleMatchWords, type RuleShape } from '../../components/Buchungszeile/ruleEffect';
 import { RejectControl } from '../Agent/RejectControl';
+import { staleKeys } from '../Agent/model';
 import { VorschlagBelege, useBelegOpen } from '../Agent/VorschlagBelege';
 import { ReceiptMark } from '../../components/Buchungszeile/ReceiptMark';
 import { attachIdsOf, receiptMissing, receiptStateOf } from '../../components/Buchungszeile/receipt';
@@ -73,6 +74,7 @@ import { useTargetCompose } from '../Bank/useBankCompose';
 import { previewLinesOf, vatAccountIdsOf } from '../Bank/bankCompose';
 import { useLedgerLines } from '../Bank/panelData';
 import { draftLegs, isRevenueNumber, type LineContext, type RuleInfo } from './lineContext';
+import { Departures, departsId, departuresOf } from './Departures';
 import { accountGroups, type LineCommit, type LineTarget, type PendenzLineProps } from './PendenzLine';
 import { draftedOverridesOf, mergedPayoutOverrides, previewOverrideRefusal, sameOverrides, withPayoutOverrides } from './payoutOverrides';
 import { refusalText } from '../../components/states/refusalText';
@@ -109,6 +111,8 @@ function shapeOf(rule: RuleInfo): RuleShape {
     viaAccountId: rule.viaAccountId,
     label: rule.label,
     counterpartyLabel: rule.counterpartyLabel,
+    direction: rule.direction,
+    matchText: rule.matchText,
   };
 }
 
@@ -154,13 +158,14 @@ export function PendenzFullLine({
   // UI pilot: the person's view of the open booking (each a setting, the owner's pick the default).
   const [multiPref] = usePref<string>('lines.multi_view');
   const [startPref] = usePref<string>('lines.multi_start');
+  const [allPlacePref] = usePref<string>('lines.multi_all_place');
   const [partFieldsPref] = usePref<string>('lines.part_fields');
   const [vatMarkPref] = usePref<string>('lines.vat_mark');
   const [namesPref] = usePref<string>('lines.account_names');
   const [detailsPref] = usePref<string>('lines.details_place');
   const [bankTextPref] = usePref<string>('lines.bank_text');
   const [partNamesPref] = usePref<string>('lines.part_names');
-  const bookingView = useBookingView(multiPref, startPref, partFieldsPref, vatMarkPref, namesPref);
+  const bookingView = useBookingView(multiPref, startPref, partFieldsPref, vatMarkPref, namesPref, allPlacePref);
   const detailsPlace: 'left' | 'right' | 'top' = detailsPref === 'right' || detailsPref === 'top' ? detailsPref : 'left';
   const [ruleNamePref] = usePref<string>('bank.rule_name');
   // D216 Z2 (`lines.rare_place`, with D215's `lines.rare_actions`): icons in the actions column by default.
@@ -430,7 +435,7 @@ export function PendenzFullLine({
     const ids = ctx.lines.get(bankTxnId)?.ruleIds ?? [];
     return ids.flatMap((id) => {
       const r = ctx.rules.get(id);
-      return r === undefined ? [] : [{ id, rule: r, name: ruleDisplayName(t, ruleNamePref, shapeOf(r), accountOf, taxKind), match: ruleMatchWords(t, r) }];
+      return r === undefined ? [] : [{ id, rule: r, name: ruleDisplayName(t, ruleNamePref, shapeOf(r), accountOf, taxKind), match: ruleHintWords(t, ruleNamePref, shapeOf(r), accountOf, taxKind) }];
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx, bankTxnId, ruleNamePref, t]);
@@ -534,10 +539,12 @@ export function PendenzFullLine({
           <IconButton
             icon="approve"
             small
-            placement="bottom"
+            // Below stands what departs: the bubble never covers it.
+            placement={departuresOf(action).length > 0 ? 'top' : 'bottom'}
+            {...departsId(action)}
             className={['bz-commit pl-approve', open ? 'pl-commit' : '', staleBlocked ? 'pl-approve--disabled' : ''].filter(Boolean).join(' ')}
             name={commitName}
-            context={staleBlocked ? t('agent.vq.staleReason') : open && blocked ? blockedWhy : open && payoutWhy !== null ? payoutWhy : ''}
+            context={staleBlocked ? t(staleKeys(action).reason) : open && blocked ? blockedWhy : open && payoutWhy !== null ? payoutWhy : ''}
             aria-disabled={commitInert ? true : undefined}
             onClick={() => {
               if (!commitInert) approveRow();
@@ -601,7 +608,7 @@ export function PendenzFullLine({
   // keeps its state line.
   const stateLine = status?.tone === 'error' ? <Status kind="warn" label={status.text} className="pl-state" /> : null;
   const ruleGone = draftRuleId !== null && ctx !== null && bankTxnId !== null && ctx.lines.has(bankTxnId) && !ctx.rules.has(draftRuleId);
-  const staleWords = (stale || ruleGone) && status === null ? (staleText !== undefined ? `${staleText}. ${t('lines.stale')}` : t('lines.stale')) : null;
+  const staleWords = (stale || ruleGone) && status === null ? (stale && action.staleReason !== undefined ? t(staleKeys(action).reason) : staleText !== undefined ? `${staleText}. ${t('lines.stale')}` : t('lines.stale')) : null;
 
   // --- the open line ------------------------------------------------------------------------------------
   // A changed draft is the person's to book, as on Bank: its fields stay open.
@@ -635,12 +642,14 @@ export function PendenzFullLine({
       </Tooltip>
     ) : undefined;
 
+  const payoutRuleId = ctx === null || bankTxnId === null ? null : str(ctx.lines.get(bankTxnId)?.payoutRuleId);
+  const payoutRule = payoutDraft && payoutRuleId !== null ? ctx?.rules.get(payoutRuleId) : undefined;
   // UI pilot (item 4): the proposal without a rule shows where it comes from, first in the rule list.
   const pilotSource: { kind: 'payout' | 'agent' | 'item'; label: string; hint?: string } | null =
     !pilot || sourceRule !== null || stale
       ? null
       : payoutDraft
-        ? { kind: 'payout', label: payoutName, hint: t('lines.source.payout') }
+        ? { kind: 'payout', label: payoutRule !== undefined ? ruleDisplayName(t, ruleNamePref, shapeOf(payoutRule), accountOf, taxKind) : payoutName, hint: t('lines.source.payout') }
         : itemDoc !== null
           ? { kind: 'item', label: itemName ?? facts.kind, hint: t('lines.source.item') }
           : shownSource === 'agent'
@@ -653,11 +662,17 @@ export function PendenzFullLine({
   // rule (adapted on save), else the one standing in the slot.
   const replacedName = openLine?.rule != null ? ruleDisplayName(t, ruleNamePref, shapeOf(openLine.rule), accountOf, taxKind) : (openLine?.replaces ?? null);
   const newRuleOffered = !starMode && openLine?.starOffered === true && mode === 'draft' && pos.length <= 1;
+  // 20.12.2026: the rule the line was made by is named even when it is not among the line's own rules (a payout
+  // rule, a rule keyed otherwise): never "Keine Regel" while a rule applied.
+  const appliedRuleId = ruleValue.startsWith('rule:') && ruleValue !== RULE_NONE && ruleValue !== RULE_NEW && ruleValue !== RULE_SOURCE ? ruleValue.slice(5) : (payoutRule !== undefined && ruleValue === RULE_NONE && !noRule && !pilot ? payoutRuleId : null);
+  const appliedRuleOf = appliedRuleId === null ? undefined : ctx?.rules.get(appliedRuleId);
+  const appliedOption = appliedRuleOf === undefined || appliedRuleId === null ? null : { id: appliedRuleId, name: ruleDisplayName(t, ruleNamePref, shapeOf(appliedRuleOf), accountOf, taxKind), match: ruleHintWords(t, ruleNamePref, shapeOf(appliedRuleOf), accountOf, taxKind) };
   const ruleField = booking ? (
     <BzRuleSelect
       party={facts.subject}
       rules={ruleOptions.map((r) => ({ id: r.id, name: r.name, match: r.match }))}
-      value={ruleValue}
+      applied={appliedOption}
+      value={appliedRuleId !== null && ruleValue === RULE_NONE ? `rule:${appliedRuleId}` : ruleValue}
       // Review item 5: always in the list under `dropdown`, disabled with its reason where this line cannot be one.
       newRule={
         starMode
@@ -1186,7 +1201,7 @@ export function PendenzFullLine({
         reference={pilot && reference !== null && bankText !== null && alreadySays(bankText, reference) ? null : reference}
         // D216 Z4: on a phone the legs drop the bank side; the facts say it once.
         against={bankSide.kind === 'plain' ? `${bankSide.number} ${bankSide.name}`.trim() : null}
-        beleg={own === undefined ? null : { name: own.filename, onOpen: () => void beleg.open(own) }}
+        beleg={own === undefined ? null : { name: own.filename ?? t('belegPreview.unnamed'), onOpen: () => void beleg.open(own) }}
         extra={
           payout && isRevenueNumber(chartAccount(chart, first?.accountId ?? null)?.number) ? (
             <Tooltip content={t('attention.line.payoutWarn')}>
@@ -1428,7 +1443,14 @@ export function PendenzFullLine({
             </>
           ) : null
         }
-        state={stateLine}
+        state={
+          stateLine !== null || departuresOf(action).length > 0 ? (
+            <>
+              <Departures action={action} open={open} />
+              {stateLine}
+            </>
+          ) : null
+        }
         busy={busy}
         current={current}
         {...(rowRef !== undefined ? { rowRef } : {})}
@@ -1436,6 +1458,7 @@ export function PendenzFullLine({
         {...(onRowFocus !== undefined ? { onRowFocus } : {})}
         {...(onRowKeyDown !== undefined ? { onRowKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => onRowKeyDown(e, approveRow) } : {})}
         ariaLabel={facts.subject}
+        {...departsId(action)}
         openLabel={t('attention.line.openLabel')}
         listItem={false}
       />

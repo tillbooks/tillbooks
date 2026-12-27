@@ -74,11 +74,16 @@ const renderSurface = (canned: Canned, workspaceId: string | null = 'ws_test', a
 const withCapabilities = (canned: Canned, workspaceId: string | null = 'ws_test') => render(tree(canned, workspaceId, true));
 
 describe('AssetLocations, the list', () => {
-  it('renders a location row with its code, name and active badge once loaded', async () => {
+  it('renders a location row with its code and name once loaded', async () => {
     renderSurface(baseCanned());
     expect(await screen.findByText('ZH-HQ')).toBeInTheDocument();
     expect(screen.getByText('Zürich HQ')).toBeInTheDocument();
-    expect(screen.getByText(de.assets.locations.active)).toBeInTheDocument();
+    expect(screen.queryByText(de.assets.locations.archived)).toBeNull();
+  });
+
+  it('says beside its name only that a location is archived', async () => {
+    renderSurface({ ...baseCanned(), asset_location_list: ok({ locations: [LOCATION({ active: false })] }) });
+    expect(await screen.findByText(de.assets.locations.archived)).toBeInTheDocument();
   });
 
   it('shows the empty state with a create CTA when there are no locations', async () => {
@@ -162,5 +167,82 @@ describe('AssetLocations, the permission gate', () => {
     withCapabilities({ ...baseCanned(), whoami: whoamiWith(['read_master_data']) });
     const newBtn = await screen.findByText(de.assets.locations.new);
     await waitFor(() => expect(newBtn).toBeDisabled());
+  });
+});
+
+describe('AssetLocations, a half-typed location (D315)', () => {
+  it('survives a change of page and is gone once saved', async () => {
+    const canned: Canned = { ...baseCanned(), asset_location_create: ok({ location: LOCATION() }) };
+    const open = async () => {
+      const page = renderSurface(canned);
+      await userEvent.click(await screen.findByRole('button', { name: de.assets.locations.new }));
+      return page;
+    };
+    const name = () => screen.getByRole('textbox', { name: de.assets.locations.field.name });
+    let page = await open();
+    await userEvent.type(screen.getByRole('textbox', { name: de.assets.locations.field.code }), 'BE');
+    await userEvent.type(name(), 'Lager Bern');
+    page.unmount();
+    page = await open();
+    expect(name()).toHaveValue('Lager Bern');
+    await userEvent.click(screen.getByText(de.assets.locations.save));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await userEvent.click(screen.getByRole('button', { name: de.assets.locations.new }));
+    expect(name()).toHaveValue('');
+    page.unmount();
+    await open();
+    expect(name()).toHaveValue('');
+  });
+});
+
+describe('the parent is changed in its cell (docs/ux/tables-howto.md, «Editable»)', () => {
+  const two = () => ok({ locations: [LOCATION(), LOCATION({ id: 'aloc_2', code: 'ZH-L2', name: 'Lager 2' })] });
+
+  it('sends the one field, through the verb of the form', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const user = userEvent.setup();
+    renderSurface({ ...baseCanned(), asset_location_list: two(), asset_location_update: ok({ location: {} }) }, 'ws_test', asked);
+    await user.click(await screen.findByRole('button', { name: new RegExp(`^${de.assets.locations.col.parent} ändern, ZH-L2`) }));
+    expect(screen.queryByRole('radio', { name: 'ZH-L2 Lager 2' })).toBeNull();
+    await user.click(screen.getByRole('radio', { name: 'ZH-HQ Zürich HQ' }));
+    await waitFor(() => expect(asked.filter((a) => a.action === 'asset_location_update')).toHaveLength(1));
+    expect(asked.find((a) => a.action === 'asset_location_update')?.input).toMatchObject({ workspaceId: 'ws_test', locationId: 'aloc_2', patch: { parentId: 'aloc_1' } });
+    expect(Object.keys(asked.find((a) => a.action === 'asset_location_update')?.input.patch as object)).toEqual(['parentId']);
+  });
+
+  const change = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole('button', { name: new RegExp(`^${de.assets.locations.col.parent} ändern, ZH-L2`) }));
+    await user.click(screen.getByRole('radio', { name: 'ZH-HQ Zürich HQ' }));
+  };
+
+  it('a refusal of the engine is shown, and nothing is claimed', async () => {
+    const user = userEvent.setup();
+    renderSurface({ ...baseCanned(), asset_location_list: two(), asset_location_update: reject('location_cycle') });
+    await change(user);
+    expect(await screen.findByRole('alert')).not.toBeEmptyDOMElement();
+    expect(screen.queryByRole('button', { name: 'Rückgängig' })).toBeNull();
+  });
+
+  it('reads the list again behind it: no loading shape, and a read that fails leaves the rows and the way back', async () => {
+    const user = userEvent.setup();
+    let calls = 0;
+    renderSurface({ ...baseCanned(), asset_location_list: () => ((calls += 1) === 1 ? two() : reject('transport')), asset_location_update: ok({ location: {} }) });
+    await change(user);
+    expect(await screen.findByRole('button', { name: 'Rückgängig' })).toBeInTheDocument();
+    expect(calls).toBe(2);
+    expect(screen.getByText('ZH-L2')).toBeInTheDocument();
+  });
+
+  it('one that is put away is plain', async () => {
+    renderSurface({ ...baseCanned(), asset_location_list: ok({ locations: [LOCATION(), LOCATION({ id: 'aloc_2', code: 'ZH-L2', name: 'Lager 2', active: false })] }) });
+    await screen.findByRole('button', { name: /ändern, ZH-HQ/ });
+    expect(screen.queryByRole('button', { name: /ändern, ZH-L2/ })).toBeNull();
+  });
+
+  it('is plain without the right', async () => {
+    withCapabilities({ ...baseCanned(), whoami: whoamiWith(['read_master_data']) });
+    expect(await screen.findByText('ZH-HQ')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: de.assets.locations.new })).toBeDisabled());
+    expect(screen.queryByRole('button', { name: / ändern, / })).toBeNull();
   });
 });

@@ -22,7 +22,7 @@ export function rfc822({ from, to, subject, messageId, inReplyTo, references, da
     `From: ${from}`,
     `To: ${to}`,
     `Subject: ${subject}`,
-    `Date: ${date ?? 'Wed, 15 Jul 2026 09:00:00 +0200'}`,
+    `Date: ${date ?? 'Wed, 15 Jul 2015 09:00:00 +0200'}`,
     `Message-ID: <${messageId}>`,
   ];
   if (inReplyTo !== undefined) lines.push(`In-Reply-To: <${inReplyTo}>`);
@@ -53,7 +53,7 @@ export function makeMboxStore(root, messages, name = 'INBOX') {
   const file = join(root, name);
   writeFileSync(file, '');
   for (const message of messages) {
-    appendFileSync(file, `From - Thu Jul 16 00:00:00 2026\n${message.raw.replace(/^From /gm, '>From ')}\n\n`);
+    appendFileSync(file, `From - Thu Jul 16 00:00:00 2015\n${message.raw.replace(/^From /gm, '>From ')}\n\n`);
   }
   return file;
 }
@@ -78,7 +78,7 @@ export function sampleMessages(accountAddress = 'praxis@example.ch', clientAddre
     to: accountAddress,
     subject: 'Terminverschiebung',
     messageId: 'thread-1-msg-1@example.org',
-    date: 'Mon, 13 Jul 2026 08:00:00 +0200',
+    date: 'Mon, 13 Jul 2015 08:00:00 +0200',
     body: 'Guten Tag\r\nKönnen wir den Termin verschieben?\r\nFreundliche Grüsse',
   });
   const reply = rfc822({
@@ -88,7 +88,7 @@ export function sampleMessages(accountAddress = 'praxis@example.ch', clientAddre
     messageId: 'thread-1-msg-2@example.ch',
     inReplyTo: 'thread-1-msg-1@example.org',
     references: ['thread-1-msg-1@example.org'],
-    date: 'Mon, 13 Jul 2026 10:00:00 +0200',
+    date: 'Mon, 13 Jul 2015 10:00:00 +0200',
     body: 'Guten Tag\r\nJa, das geht.\r\nFreundliche Grüsse',
   });
   const second = rfc822({
@@ -98,7 +98,7 @@ export function sampleMessages(accountAddress = 'praxis@example.ch', clientAddre
     messageId: 'thread-1-msg-3@example.org',
     inReplyTo: 'thread-1-msg-2@example.ch',
     references: ['thread-1-msg-1@example.org', 'thread-1-msg-2@example.ch'],
-    date: 'Tue, 14 Jul 2026 09:30:00 +0200',
+    date: 'Tue, 14 Jul 2015 09:30:00 +0200',
     body: 'Danke! Passt Donnerstag 14 Uhr?',
   });
   const unrelated = rfc822({
@@ -106,7 +106,7 @@ export function sampleMessages(accountAddress = 'praxis@example.ch', clientAddre
     to: accountAddress,
     subject: 'Fachzeitschrift Juli',
     messageId: 'newsletter-7@verlag.example',
-    date: 'Wed, 15 Jul 2026 06:00:00 +0200',
+    date: 'Wed, 15 Jul 2015 06:00:00 +0200',
     body: 'Die Juli-Ausgabe ist da.',
   });
   return [

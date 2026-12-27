@@ -271,6 +271,14 @@
         "other": "{count} expense claims"
       }
     },
+    "beside": {
+      "entry": "An entry of {date} for the same amount has no bank line yet.",
+      "openBoth": "Invoice {number} of {contact} is still open.",
+      "openNumber": "Invoice {number} is still open.",
+      "openContact": "An invoice of {contact} is still open.",
+      "openRun": "The payment run with this reference is still open.",
+      "choose": "Choose yourself what belongs to this line."
+    },
     "reason": {
       "payout_breakdown": "Payout with all its parts",
       "existing_entry_reference": "The books already hold an entry of {date} with the same reference: {description}. Matching links both; no new entry is made.",
@@ -300,6 +308,7 @@
       "payment_batch_item_amount_differs": "The reference names one payment of a payment run, but the amount differs: payment {item}, bank {line}. The line cannot be matched to the run this way. Discard the run under Creditor payments, record the executed payments by hand under Payments, and ignore this line as \"Booked elsewhere\".",
       "payment_batch_total_differs_paid": "The bank reports the reference of a payment run, but the amount differs: run {batch}, bank {line}. The run is already marked paid and can no longer be discarded: ignore this line as \"Booked elsewhere\" and reverse under Payments every payment of the run the bank did not carry out.",
       "payment_batch_item_amount_differs_paid": "The reference names one payment of a payment run, but the amount differs: payment {item}, bank {line}. The run is already marked paid and can no longer be discarded: ignore this line as \"Booked elsewhere\" and reverse under Payments every payment of the run the bank did not carry out.",
+      "own_account_transfer_other_currency": "A transfer with \"{name}\" of {date} in {currency} is already on the books here, still without a bank line. If it belongs to this line, take the other side back, reverse the entry if it still stands, and book both sides to a transit account you add to the chart. If it does not, book only this line there.",
       "own_account_transfer_booked_other_month": "The transfer from \"{name}\" is booked there on {date}, in another month than this line. It cannot be matched that way: take the other side back and book each side on its own day through a transit account you add to the chart.",
       "model_suggested": "An AI model on this device suggests {account}, {percent} % likely ({count} accounts to choose from). Nobody has checked it yet: look before you book.",
       "standard": "Your booking rule for this counterparty: {account}, {vat}.",
@@ -538,11 +547,13 @@
       "accepted_difference": "The difference is recorded with your reason and shows in the balance.",
       "reversal_line": "The line is a reversal by the bank.",
       "batch_payments_kept": "The payment run's payments stay booked. Reverse one of them under Payments.",
+      "refund_over_credit": "That is more than the customer had with you.",
       "not_day_end_statement": "This is not a day-end statement: it has no sequence number or no closing balance. Import the day-end camt.053 for this day as well.",
       "statement_number_jump": "The statement number jumps: numbers are missing between the last statement in the books and this one. Import those statements by hand if they exist.",
       "possible_cross_format_duplicate": "A new line resembles a line from another file format. TILL imported it and marked it: check it in the bank lines and ignore it as a duplicate if it is one.",
       "overlap_same_movement": "New lines match movements already in the books. TILL imported and marked them: decide line by line, or all exact matches at once.",
-      "covered_period_new_line": "New lines fall on days a statement already covers. TILL marked them: check whether they are new."
+      "covered_period_new_line": "New lines fall on days a statement already covers. TILL marked them: check whether they are new.",
+      "batch_kept_as_one_line": "At least one collective booking was imported as a single line, without its single payments: its texts are far longer than the bank standard allows."
     },
     "vorschlag": {
       "kicker": "The agent's proposal",
@@ -715,6 +726,7 @@
           "overlap_same_movement": "Some lines are already in the books from another delivery of the same days. They wait in the bank lines: answer Duplikat or Kein Duplikat.",
           "covered_period_new_line": "Some lines fall on days the books already hold a statement for and match nothing there. Check them in the bank lines.",
           "not_day_end_statement": "The file is not a day-end statement: import that day's day-end statement too.",
+          "batch_kept_as_one_line": "At least one collective booking was imported as a single line, without its single payments: its texts are far longer than the bank standard allows.",
           "csv_fill_untied": "A range does not meet the statements. It was imported anyway (setting); the gap stays open.",
           "csv_fill_chain_broken": "In a range the balance does not add up. It was imported anyway (setting).",
           "csv_fill_open_end": "A range ends inside the export. It was imported anyway (setting).",
@@ -834,6 +846,10 @@
         "one": "One line could not be booked; the reason is on the line.",
         "other": "{count} lines could not be booked; the reason is on the line."
       },
+      "bulkSettled": {
+        "one": "One line was already done.",
+        "other": "{count} lines were already done."
+      },
       "ignored": "{party} ignored. The line stays in the bank balance.",
       "unignored": "{party} is back to booking.",
       "reopened": "Reversed: {party} is back to booking. The original entry stays in the journal.",
@@ -934,11 +950,23 @@
       },
       "periodLocked": {
         "title": "The period {period} is locked.",
-        "body": "Nothing is booked there, not even on another date. Reopen the month under Periods, then try again."
+        "body": "Nothing is booked there, not even on another date. Lift the lock under Periods, then try again."
       },
       "periodSealed": {
-        "title": "The period {period} is sealed (VAT filed or year closed).",
+        "title": "The period {period} belongs to a closed year.",
         "body": "Nothing more is booked there. Ignore the line as \"Booked elsewhere\"; if the money is not in the books yet, book the movement by hand in the open period. A wrong booking is corrected by a reclassification entry in the open period."
+      },
+      "periodFiledBooking": {
+        "title": "The VAT return for {period} is filed.",
+        "body": "This booking no longer goes in there. Ignore the line as \"Booked elsewhere\"; if the money is not in the books yet, book the movement by hand in the open period. A wrong booking is corrected by a reclassification entry in the open period."
+      },
+      "periodFiled": {
+        "title": "The VAT return for {period} is filed. The entry on account {number} concerns VAT.",
+        "body": "If no VAT belongs to it, try it without a tax code, for example on an expense account. Otherwise ignore the line as \"Booked elsewhere\" and book the movement by hand in the open period."
+      },
+      "periodFiledDecided": {
+        "title": "The VAT return for {period} is filed. The entry on account {number} concerns VAT.",
+        "body": "A wrong booking is corrected by a reclassification entry in the open period."
       },
       "lineNotOpen": {
         "title": "This line is already decided.",
@@ -1016,6 +1044,10 @@
         "title": "The invoice is already paid.",
         "body": "Choose another invoice or book the line to an account. Reload the list to see the open invoices."
       },
+      "documentCancelled": {
+        "title": "The invoice is cancelled.",
+        "body": "A cancelled invoice takes no payment. Choose another invoice or book the line to an account."
+      },
       "notSettleable": {
         "title": "This supplier bill is not posted yet.",
         "body": "It is {status}. Post it under supplier bills first."
@@ -1043,6 +1075,10 @@
       "taxCodeInactive": {
         "title": "The VAT code {code} is no longer active.",
         "body": "Choose an active code, or reactivate it in the VAT settings."
+      },
+      "taxCodeNotValidYet": {
+        "title": "The VAT code {code} only counts from {date}.",
+        "body": "Choose the code that was valid on the day of the supply."
       },
       "rateEraUnknown": {
         "title": "TILL knows no VAT rate for this date.",
@@ -1114,6 +1150,10 @@
           "body": "Download the statement again from your e-banking as camt.053."
         }
       },
+      "camtTooLarge": {
+        "title": "The file is larger than 25 MB.",
+        "body": "TILL does not read it. If it covers several days, download a shorter period from e-banking."
+      },
       "statementAmended": {
         "title": "The bank delivered this statement changed.",
         "body": "Changed: {changes}. TILL did not overwrite the existing statement. Check the lines and, if in doubt, ask your bank."
@@ -1147,6 +1187,10 @@
         "title": "The payment run is in another currency.",
         "body": "The line is in {line}, the run in {batch}. Mark the run paid under Creditor payments, ignore this line as \"Booked elsewhere\" and book the exchange difference by hand."
       },
+      "inPaymentRun": {
+        "title": "A bill of this line is in a payment run.",
+        "body": "Take it out of the run or discard the run first, then take the line back."
+      },
       "alreadyBatched": {
         "title": "The supplier bill is in a payment run.",
         "body": "The run pays it. Match the line to the payment run, or discard the run first under Creditor payments."
@@ -1154,6 +1198,10 @@
       "transferAlreadyBooked": {
         "title": "The other side of this transfer is already booked.",
         "body": "The other bank account already booked the transfer. Match this line to that entry instead of booking it twice."
+      },
+      "transferOnItsWay": {
+        "title": "The other side of this transfer is already booked.",
+        "body": "The money stands on account {account}. Book this line to that account, not to the other bank account."
       },
       "ownedByLine": {
         "title": "This entry belongs to another bank line.",
@@ -1170,6 +1218,10 @@
       "camt054": {
         "title": "That is a credit notification (camt.054), not a statement.",
         "body": "TILL reads only the day-end statement camt.053. Download it from your e-banking and import it."
+      },
+      "transferInOtherCurrency": {
+        "title": "A transfer in {currency} is already on the books here.",
+        "body": "It is from {date} and has no bank line on this account yet. If it belongs to this line, take the other side back, reverse the entry if it still stands, and book both sides to a transit account you add to the chart. If it does not, book only this line there."
       },
       "transferCrossesPeriod": {
         "title": "The other side of this transfer is booked in another month.",
@@ -1210,6 +1262,10 @@
       },
       "feedRule": {
         "body": "This account runs over EBICS: TILL imports a statement only when it follows the statements in the books without a gap. Bank accounts shows which statement in the books is the newest."
+      },
+      "vorschlagSingle": {
+        "title": "This proposal can only be approved on its own.",
+        "body": "Open the line and approve it there."
       },
       "vorschlagStale": {
         "title": "Not run: this proposal is out of date.",
@@ -1995,7 +2051,8 @@
         "payout_nothing_to_book": "Nothing of this payout is left to book.",
         "payout_breakdown_changed": "The payout changed: read it again.",
         "open_events_within_grace": "Open events still wait for their bank line.",
-        "other": "The payout cannot be booked this way."
+        "other": "The payout cannot be booked this way.",
+        "payout_pick": "Choose the payout first."
       },
       "earlierPeriod": "Earlier VAT period",
       "entry": "Entry of {date}",
@@ -2009,6 +2066,67 @@
       "unfold": "Unfold",
       "emptyNeeds": "No line needs you",
       "emptyReady": "Nothing ready"
+    },
+    "payoutChooser": {
+      "label": "Payout",
+      "choose": "Choose the payout",
+      "none": "No payout",
+      "why": {
+        "payouts": {
+          "one": "{count} payout of {amount}",
+          "other": "{count} payouts of {amount}"
+        },
+        "lines": {
+          "one": "{count} bank line",
+          "other": "{count} bank lines"
+        }
+      },
+      "col": {
+        "day": "Day",
+        "number": "Number",
+        "sales": "Sales",
+        "fees": "Fees",
+        "refunds": "Refunds",
+        "apart": "Distance"
+      },
+      "sort": "Sort by {column}",
+      "apart": {
+        "same": "same day",
+        "before": {
+          "one": "{count} day before",
+          "other": "{count} days before"
+        },
+        "after": {
+          "one": "{count} day after",
+          "other": "{count} days after"
+        }
+      },
+      "option": "{day} · {number} · {sales}",
+      "taken": "{number} has been booked with another line meanwhile",
+      "readOnly": "Read only: you lack the right to book bank lines",
+      "chosenTip": "Chosen by you",
+      "saidNone": "Line of {date}: no payout",
+      "tookPayout": "Line of {date}: payout {number}",
+      "chosen": "Payout {number}",
+      "pairs": {
+        "line": "Bank line",
+        "payout": "Payout",
+        "payoutOf": "Payout of the line of {day}",
+        "left": "Stays open",
+        "nothing": "Nothing",
+        "book": {
+          "one": "Book {count} line",
+          "other": "Book {count} lines"
+        },
+        "booked": {
+          "one": "Booked: {count} payout, {amount}",
+          "other": "Booked: {count} payouts, {amount}"
+        }
+      },
+      "sales": {
+        "one": "{count} sale",
+        "other": "{count} sales"
+      }
     }
   },
   "qrmatch": {
@@ -2023,6 +2141,7 @@
       "currency_differs": "Currency differs from the invoice",
       "no_invoice": "No open invoice for this reference",
       "already_paid": "The invoice is already settled",
+      "document_cancelled": "The invoice is cancelled",
       "ambiguous_reference": "Several open invoices claim this reference",
       "reference_invalid": "The reference has an invalid check digit",
       "no_reference": "No structured reference"
@@ -2144,7 +2263,8 @@
       "table_too_many_rows": "The file has too many rows. Export a shorter period.",
       "csv_mapping_invalid": "Map the columns for the date and the amount.",
       "csv_fill_needs_balance": "Map the balance column: TILL checks against it that no row is missing.",
-      "csv_mapping_separator_mismatch": "The file writes its amounts with the other decimal separator. Correct the decimal separator."
+      "csv_mapping_separator_mismatch": "The file writes its amounts with the other decimal separator. Correct the decimal separator.",
+      "camt_too_large": "One of the files is larger than 25 MB. TILL does not read it."
     },
     "titleAll": "Statements {ranges} are missing",
     "whyAllChain": "No money is missing: the balances chain exactly.",
@@ -2172,6 +2292,12 @@
       "payment_reversed": "a payment was reversed",
       "changed_booking": "a booking was changed",
       "granter_lost_capability": "the person who switched it on can no longer post"
+    },
+    "limit": {
+      "change": "Change limit",
+      "name": "Limit per line",
+      "invalid": "Please enter an amount above 0",
+      "aboveEarned": "This rule has earned up to {earned}. The setting allows no more."
     },
     "switch": {
       "label": "Book automatically from now on",

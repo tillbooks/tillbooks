@@ -39,6 +39,7 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { getSetting } from '../settings/settings.js';
+import { LINE_HAS_RECEIPT_SQL } from '../files/entryReceipts.js';
 import { IS_HEAD } from '../files/head.js';
 import { RECEIPT_BOOKING_KINDS, receiptHolders } from '../files/receiptGuard.js';
 import { baseCurrencyOf, resolveFxRate } from '../fx/rates.js';
@@ -50,6 +51,7 @@ import type { BankTxnDetailRow, BankTxnRow } from './bankLines.js';
 import type { BankLineFacts } from './statementFacts.js';
 import { readLineFactsMap } from './statementFacts.js';
 import { calendarDay, engineFieldsOf, parseFieldRows, receiptFigures } from './belegFigures.js';
+import { fileNameFor, hiddenBelege } from '../settlement/payerBelege.js';
 
 // --- Views ---------------------------------------------------------------------------------------------
 
@@ -57,7 +59,9 @@ import { calendarDay, engineFieldsOf, parseFieldRows, receiptFigures } from './b
 export interface BelegCandidateFile {
   fileId: string;
   captureId: string;
-  filename: string;
+  /** Null (`nameHidden`) for a settlement Beleg this reader may not see the name of (`payerBelege.ts`). */
+  filename: string | null;
+  nameHidden?: true;
   vendorName: string | null;
   invoiceDate: string | null;
   amountMinor: number;
@@ -263,6 +267,7 @@ export function belegPool(ctx: WorkspaceContext, opts: { forEnginePass?: boolean
     )
     .all(ctx.workspaceId, ...RECEIPT_BOOKING_KINDS) as PoolRow[];
   const base = baseCurrencyOf(ctx);
+  const hidden = hiddenBelege(ctx);
   const out: PoolBeleg[] = [];
   for (const r of rows) {
     // R1: a receipt that already evidences a live booking (or waits for another Vorschlag) is never offered.
@@ -271,14 +276,14 @@ export function belegPool(ctx: WorkspaceContext, opts: { forEnginePass?: boolean
     // pool, because it re-validates that row.
     const own = opts.forEnginePass === true ? { keepEngineCaptureId: r.capture_id } : {};
     if (receiptHolders(ctx, r.sha256, { target: { kind: 'capture', id: r.capture_id }, exceptFileIds: [r.document_id], ...own }).length > 0) continue;
-    const beleg = poolBelegOf(ctx, r, base);
+    const beleg = poolBelegOf(ctx, r, base, hidden);
     if (beleg !== null) out.push(beleg);
   }
   return out;
 }
 
 /** One capture read as the matcher reads it (the pool and the filed receipts of a line share it). */
-function poolBelegOf(ctx: WorkspaceContext, r: PoolRow, base: string): PoolBeleg | null {
+function poolBelegOf(ctx: WorkspaceContext, r: PoolRow, base: string, hidden: ReadonlySet<string>): PoolBeleg | null {
   // Critic A41.3 r1 S1/S2: the matcher reads a capture ONLY through the engine's field set, the very set a
   // person's confirmation (or the QR read) must cover for the engine to pair it.
   const fields = engineFieldsOf(fieldsOf(ctx, r.capture_id)) as ReadonlyMap<string, unknown>;
@@ -300,7 +305,7 @@ function poolBelegOf(ctx: WorkspaceContext, r: PoolRow, base: string): PoolBeleg
     file: {
       fileId: r.document_id,
       captureId: r.capture_id,
-      filename: r.filename,
+      ...fileNameFor(hidden, r.sha256, r.filename),
       vendorName: vendor,
       invoiceDate,
       amountMinor: figures.amountMinor,
@@ -494,24 +499,20 @@ export function belegCandidatesForLine(ctx: WorkspaceContext, mc: BelegMatchCont
 // --- The capture side ----------------------------------------------------------------------------------
 
 /**
- * SQL, true when the booked line `t` is booked to accounts and holds no receipt (on the line or on its entry)
+ * SQL, true when the booked line `t` is booked to accounts and holds no receipt (`LINE_HAS_RECEIPT_SQL`)
  * and its statement is not its voucher: the "Ohne Beleg" facet's own definition (`needsReceipt`), for a
  * line with active decision `d`. Tenant-bound through `t.workspace_id`.
  */
 export function OHNE_BELEG_SQL(t: string, d: string, coversSql: string): string {
   return `(${d}.state = 'booked' AND ${d}.target_kind = 'accounts'
       AND NOT ${coversSql}
-      AND NOT EXISTS (
-        SELECT 1 FROM stored_file rf
-         WHERE rf.workspace_id = ${t}.workspace_id AND ${IS_HEAD('rf')}
-           AND ((rf.entity_kind = 'bank_txn' AND rf.entity_id = ${t}.id)
-             OR (${d}.entry_id IS NOT NULL AND rf.entity_kind = 'journal_entry' AND rf.entity_id = ${d}.entry_id))))`;
+      AND NOT ${LINE_HAS_RECEIPT_SQL(`${t}.id`, `${d}.entry_id`, `${t}.workspace_id`)})`;
 }
 
 /**
  * For each capture of the pool: the open or "Ohne Beleg" debit lines it fits, nearest first. One read of the
  * lines inside the pool's date range, then the same matcher per line. `coversSql(entryExpr, bankExpr, wsExpr)`
- * is the inbox's `STATEMENT_COVERS_SQL`, passed in so this module does not import the inbox.
+ * is `STATEMENT_COVERS_SQL` (`files/entryReceipts.ts`).
  */
 export function bankLineCandidatesForCaptures(
   ctx: WorkspaceContext,

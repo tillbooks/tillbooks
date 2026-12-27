@@ -120,7 +120,7 @@ export function AssetBillDrafts({ workspaceId, canWrite, supplierName, accountNa
 
   const columns: DataTableColumn<BillCandidate>[] = [
     { key: 'date', header: t('assets.billDrafts.col.date'), render: (r) => cal.date(r.billDate) },
-    { key: 'supplier', header: t('assets.billDrafts.col.supplier'), render: (r) => supplierName(r.contactId) },
+    { key: 'supplier', name: true, header: t('assets.billDrafts.col.supplier'), render: (r) => supplierName(r.contactId) },
     { key: 'account', header: t('assets.billDrafts.col.account'), render: (r) => accountName(r.accountId) || r.accountNumber },
     { key: 'open', header: t('assets.billDrafts.col.open'), numeric: true, render: (r) => money(r.openRappen) },
   ];

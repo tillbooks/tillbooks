@@ -34,6 +34,9 @@
  *                               that resolve to no invoice NOW (unlinked, or linked to a payment that
  *                               does not lie wholly on one invoice): a sale of a Betriebsmittel the
  *                               books hold and no invoice declared, the ESTV's Sonderposten
+ *   + reductions on Ziffer 235  what the returns declared as Entgeltsminderungen on their own line
+ *                               (`vat.reductions_line` = own_line): the statements' revenue is net of them,
+ *                               Ziffer 200 is not. Absent while they stay inside 200 (the default)
  *   = adjustedRevenueMinor      compared against Σ Ziffer 200 of the year's returns
  *
  * D192 (critic r1 F2, a defect on develop before it): `source='asset_disposal'` entries and every mirror
@@ -63,14 +66,20 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { computeVatReturn, listVatPeriods, OUTPUT_VAT_ACCOUNT, INPUT_VAT_ACCOUNTS } from '../vat/abrechnung.js';
+import { listVatPeriods, OUTPUT_VAT_ACCOUNT, INPUT_VAT_ACCOUNTS } from '../vat/abrechnung.js';
+import { vatReturnFor } from '../vat/returnReaders.js';
+import { BOXES_IN_200, boxSums, enteredBoxesOf } from '../vat/boxEntries.js';
 import { VAT_SETTLEMENT_SOURCE } from '../ledger/postEntry.js';
+import { settlesNowSql } from '../payments/releasedAllocation.js';
+import { taxedByFlatRate } from '../vat/flatRate.js';
 
 export type ReconciliationStatus = 'match' | 'warn' | 'unavailable';
 
 export interface ReconciliationAdjustment {
-  readonly kind: 'accrual' | 'asset_disposal' | 'vat_settlement';
-  readonly accountNumber: string;
+  readonly kind: 'accrual' | 'asset_disposal' | 'vat_settlement' | 'vat_box' | 'vat_reductions';
+  /** The account the adjustment comes from; null for `vat_reductions`, which comes from Ziffer 235 (`formLine`). */
+  readonly accountNumber: string | null;
+  readonly formLine?: '235';
   /** Signed: the amount ADDED to the statements' revenue to reach the figure the return declares. */
   readonly amountMinor: number;
 }
@@ -87,10 +96,14 @@ interface PeriodFigures {
   readonly computed: boolean;
   readonly error: string | null;
   readonly ziffer200Minor: number;
+  /** Only on a period whose return has a Ziffer 235, so every other answer stays as it was. */
+  readonly ziffer235Minor?: number;
   readonly ziffer399Minor: number;
   readonly ziffer400405Minor: number;
   readonly payableMinor: number;
   readonly creditMinor: number;
+  /** Only on a period kept as filed: how its figures came to be kept (`vat_return_kept.origin`). */
+  readonly keptOrigin?: string;
 }
 
 interface SumRow {
@@ -141,7 +154,7 @@ function paymentWhollyOnOneInvoice(ctx: WorkspaceContext, paymentId: string): bo
               COALESCE(SUM(a.payment_amount_minor), 0) AS used,
               COALESCE(SUM(CASE WHEN a.target_kind = 'document' AND d.type = 'invoice' THEN 0 ELSE 1 END), 0) AS other
          FROM payment p
-         LEFT JOIN payment_allocation a ON a.payment_id = p.id AND a.workspace_id = p.workspace_id
+         LEFT JOIN payment_allocation a ON a.payment_id = p.id AND a.workspace_id = p.workspace_id AND ${settlesNowSql('a')}
          LEFT JOIN document d ON d.id = a.target_id AND d.workspace_id = a.workspace_id
         WHERE p.workspace_id = ? AND p.id = ?`,
     )
@@ -251,12 +264,12 @@ export function vatAnnualReconciliation(ctx: WorkspaceContext, input: VatAnnualR
     return listed;
   }
   const method = listed.method as string;
-  const saldo = method === 'saldo';
+  const saldo = taxedByFlatRate(method);
 
   const periods: PeriodFigures[] = (
     listed.periods as { label: string; periodStart: string; periodEnd: string; filed: boolean }[]
   ).map((p) => {
-    const ret = computeVatReturn(ctx, { periodStart: p.periodStart, periodEnd: p.periodEnd });
+    const ret = vatReturnFor(ctx, 'vat_annual_reconciliation', { periodStart: p.periodStart, periodEnd: p.periodEnd });
     if (!ret.ok) {
       return {
         label: p.label,
@@ -274,6 +287,7 @@ export function vatAnnualReconciliation(ctx: WorkspaceContext, input: VatAnnualR
     }
     const lines = ret.lines as { code: string; baseMinor: number }[];
     const z200 = lines.find((l) => l.code === '200');
+    const z235 = lines.find((l) => l.code === '235');
     return {
       label: p.label,
       periodStart: p.periodStart,
@@ -282,10 +296,12 @@ export function vatAnnualReconciliation(ctx: WorkspaceContext, input: VatAnnualR
       computed: true,
       error: null,
       ziffer200Minor: z200 === undefined ? 0 : z200.baseMinor,
+      ...(z235 !== undefined ? { ziffer235Minor: z235.baseMinor } : {}),
       ziffer399Minor: ret.totalTaxDueMinor as number,
       ziffer400405Minor: ret.totalInputTaxMinor as number,
       payableMinor: ret.payableMinor as number,
       creditMinor: ret.creditMinor as number,
+      ...(ret.basis === 'kept' ? { keptOrigin: (ret.kept as { origin: string }).origin } : {}),
     };
   });
 
@@ -312,6 +328,18 @@ export function vatAnnualReconciliation(ctx: WorkspaceContext, input: VatAnnualR
     // Already excluded from the first line (the Saldo tax effect on 3809 is not turnover). Reported
     // with amount 0 so the reader sees what was left out rather than wondering where it went.
     adjustments.push({ kind: 'vat_settlement', accountNumber: row.number, amountMinor: 0 });
+  }
+  // US-A07.17: a figure a person entered raised Ziffer 200. Whether it went through a revenue account the book does not say
+  // (the land may have, the transferred goods rarely do): it is named with amount 0 and stays in the difference if it did not.
+  const entered = boxSums(enteredBoxesOf(ctx, start, end));
+  for (const code of BOXES_IN_200) {
+    if (entered.has(code)) adjustments.push({ kind: 'vat_box', accountNumber: code, amountMinor: 0 });
+  }
+  const declaredZiffer235Minor = periods.reduce((sum, p) => sum + (p.ziffer235Minor ?? 0), 0);
+  if (declaredZiffer235Minor !== 0) {
+    // The books carry revenue net of its reductions; a return that shows them on 235 declares 200 before them.
+    adjustments.push({ kind: 'vat_reductions', accountNumber: null, formLine: '235', amountMinor: declaredZiffer235Minor });
+    adjustedRevenueMinor += declaredZiffer235Minor;
   }
   const declaredZiffer200Minor = periods.reduce((sum, p) => sum + p.ziffer200Minor, 0);
   const umsatzDifference = adjustedRevenueMinor - declaredZiffer200Minor;

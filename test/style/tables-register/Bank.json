@@ -1,0 +1,79 @@
+{
+  "surfaces/Bank/Bank.tsx#Bank:table:1": {
+    "what": "the older bank table (`bank.list_model`)",
+    "role": "main",
+    "todo": "keep",
+    "loads": "paged",
+    "why": "Bank: its own table with its own widths and heads, approved"
+  },
+  "surfaces/Bank/CsvFillStep.tsx#CsvFillStep:rows:1": {
+    "what": "the result of a CSV fill",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the result of one import"
+  },
+  "surfaces/Bank/CsvMappingStep.tsx#CsvMappingStep:table:1": {
+    "what": "the first lines of a CSV with their column choices",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a mapping editor, its heads are the fields"
+  },
+  "surfaces/Bank/InlineStrip.tsx#StripLegs:table:1": {
+    "what": "Soll and Haben of one line",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the legs of one booking"
+  },
+  "surfaces/Bank/InlineStrip.tsx#StripLegs:table:2": {
+    "what": "Soll and Haben of one line",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the legs of one booking"
+  },
+  "surfaces/Bank/LegsPreview.tsx#LegsPreview:table:1": {
+    "what": "Soll and Haben of one line",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the legs of one booking"
+  },
+  "surfaces/Bank/PayoutComposition.tsx#PayoutComposition:table:1": {
+    "what": "what one payout is made of",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a sum from gross to net, in that order"
+  },
+  "surfaces/Bank/PayoutEntries.tsx#PayoutEntriesTable:table:1": {
+    "what": "the bookings of one payout",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one payout"
+  },
+  "surfaces/Bank/RulesSheet.tsx#RulesSheetPanel:rows:1": {
+    "what": "Regeln der Bank",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Bank: cards with an editor each"
+  },
+  "surfaces/Bank/RulesSheet.tsx#RulesSheetPanel:rows:2": {
+    "what": "own rules",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Bank: cards with an editor each"
+  },
+  "surfaces/Bank/TrustLine.tsx#TrustDetails:table:1": {
+    "what": "the proof of the bank balance",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a proof from opening to closing balance"
+  }
+}

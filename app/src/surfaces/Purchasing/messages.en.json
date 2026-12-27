@@ -72,7 +72,7 @@
       "new": "New purchase order",
       "send": "Send purchase order",
       "receipt": "Record goods receipt",
-      "closeShort": "Close remaining quantity",
+      "toRates": "Open rates", "closeShort": "Close remaining quantity",
       "cancel": "Cancel purchase order",
       "revise": "Change purchase order",
       "match": "Match bill",
@@ -141,12 +141,12 @@
     "savedViewDefault": "Default view",
     "savedViewPersonal": "My views",
     "savedViewShared": "Shared views",
-    "billing": { "nothing_to_bill": "Nothing to bill", "to_bill": "Waiting for a bill", "billed": "Billed" },
-    "priceSource": { "supplier": "Supplier price in {currency}", "item_cost": "Item cost price in {currency}" },
+    "billing": { "in_draft": "Bill in draft", "nothing_to_bill": "Nothing to bill", "to_bill": "Waiting for a bill", "billed": "Billed" },
+    "priceSource": { "supplier": "Supplier price in {currency}", "blanket": "Agreement price in {currency}", "item_cost": "Item cost price in {currency}" },
     "detailTab": { "lines": "Lines", "history": "History", "files": "Files" },
     "matchStatus": { "matched": "Matched", "variance": "Variance", "overridden": "Released despite the variance" },
     "w3": {
-      "field": {"lineProject": "Line project", "projectOfOrder": "Project of the order", "lineDate": "Line delivery date", "deliverToKind": "Deliver to", "deliverToCustomer": "Customer", "pick": "Choose", "confirmBy": "Confirm by", "buyer": "Buyer", "project": "Project", "kind": "Kind", "validFrom": "Valid from", "validTo": "Valid to", "purchaseUnit": "Purchase unit", "purchaseFactor": "Pieces per unit"},
+      "field": {"lineProject": "Line project", "projectOfOrder": "Project of the order", "linePlace": "Line delivery place", "placeOfOrder": "Place of the order", "lineDate": "Line delivery date", "deliverToKind": "Deliver to", "deliverToCustomer": "Customer", "pick": "Choose", "confirmBy": "Confirm by", "buyer": "Buyer", "project": "Project", "kind": "Kind", "validFrom": "Valid from", "validTo": "Valid to", "purchaseUnit": "Purchase unit", "purchaseFactor": "Pieces per unit"},
       "deliverTo": {"own": "Our address", "location": "Location", "customer": "Customer"},
       "action": {"print": "Download as PDF", "submit": "Submit for approval", "approve": "Approve", "reject": "Reject", "reopen": "Reopen", "delete": "Delete draft", "callOff": "Create a call-off"},
       "approval": {"pending": "Approval pending", "approved": "Approved", "rejected": "Rejected"},
@@ -158,20 +158,74 @@
     },
     "d236": {
       "field": {
-        "orderDate": "Order date", "billing": "Billing", "total": "Total", "currency": "Currency", "taxCode": "VAT code",
-        "taxCodePick": "Choose a VAT code", "noVat": "No VAT", "freeText": "Free text", "text": "Text", "priceUnit": "Price unit",
+        "priceIn": "Price in {currency}", "orderDate": "Order date", "billing": "Billing", "total": "Total", "currency": "Currency", "taxCode": "VAT code",
+        "taxCodePick": "Choose a VAT code", "noVat": "Without VAT", "freeText": "Free text", "text": "Text", "priceUnit": "Price unit",
         "perUnits": "per {n}", "note": "Internal note", "deliverTo": "Deliver to", "incoterm": "Incoterm", "incotermPlace": "Place",
-        "shipVia": "Ship via", "paymentTerms": "Payment terms (days)", "headerText": "Header text", "footerText": "Footer text",
+        "shipVia": "Ship via", "paymentTerms": "Payment terms", "headerText": "Header text", "footerText": "Footer text",
         "amount": "Amount", "supplierReference": "Supplier reference", "confirmedDeliveryOn": "Confirmed delivery date",
-        "net": "Net", "vat": "VAT (expected)", "gross": "Gross", "reason": "Reason", "own": "Own fields"
+        "net": "Net", "vat": "VAT (expected)", "gross": "Total incl. VAT", "reason": "Reason", "own": "Own fields"
       },
       "action": { "edit": "Edit draft", "duplicate": "Copy", "moreFields": "More details", "confirm": "Record confirmation" }
+    },
+    "hold": {
+      "mark": "On hold",
+      "said": "Since {day}: {reason}",
+      "reason": "Reason for the hold",
+      "hold": "Put on hold",
+      "release": "Release"
+    },
+    "lastPrices": {
+      "title": "Last prices",
+      "titlePer": "Last prices per {unit}",
+      "here": "This supplier",
+      "elsewhere": "Other suppliers",
+      "everyone": "All suppliers",
+      "qty": "{qty} ×",
+      "none": "Never ordered yet.",
+      "otherCurrency": "Other currency",
+      "takeRow": "Take {price} of {day}, {who}",
+      "takeBack": "Take the price back"
+    },
+    "minimum": {"add": "Add something", "sendAnyway": "Send anyway", "reasonMissing": "Reason missing", "reading": "Reading the minimum order value", "sentBelow": "Sent below the minimum order value"},
+    "callOff": {"start": "Call off", "caption": "Call off from the agreement", "from": "Called off from", "left": "Still open", "qty": "Call off", "qtyIn": "Call off, {unit}", "qtyOf": "Quantity {line}", "noItem": "Cannot be called off", "over": "{qty} too many", "take": "Take {qty}", "all": "Everything", "nothing": "No quantity yet", "term": "Valid"},
+    "advice": {
+      "orderBy": "Order by {day}",
+      "orderByLate": "Order by {day}, already past",
+      "below": "{missing} missing to the minimum order value of {minimum}",
+      "otherCurrency": "Minimum order value {minimum}, another currency than the order",
+      "step": "From {qty} {price}, total {next} instead of {now}",
+      "take": "Set quantity to {qty}"
+    },
+    "fill": {
+      "accountSkipped": "Line {n}: account {value} not used ({reason})",
+      "codeSkipped": "Line {n}: VAT code {value} not used ({reason})",
+      "accountReset": "Line {n}: expense account now {value}",
+      "codeReset": "Line {n}: VAT code now {value}",
+      "agreementLineAssumed": "Line {n}: this item stands on several lines of the blanket order. The call-off takes the first one.",
+      "placeCleared": "Line {n}: delivery place {value} removed",
+      "agreedPlace": "Line {n}: the agreed delivery place is {value}",
+      "priceIsTillsOwn": "Position {n}: TILL worked this price out itself, so the supplier price list does not learn it. If it really is their price, enter it there.",
+      "priceIsAgreed": "Position {n}: The price comes from a blanket order, so the supplier price list does not learn it.",
+      "reason": {
+        "unknown": "no longer exists",
+        "archived": "archived",
+        "not_an_expense_or_asset_account": "not an expense or asset account",
+        "reserved_account": "booked by TILL itself",
+        "purchase_account_is_inventory": "the stock valuation books on it",
+        "wrong_direction": "not an input code",
+        "import_code": "import tax",
+        "inactive": "inactive",
+        "not_valid_on_date": "not valid on this date",
+        "supplier_not_foreign": "supplier in Switzerland",
+        "supplier_foreign": "supplier abroad"
+      }
     },
     "error": {
       "needs_supplier_email": "The supplier has no email address. Add one to the contact.",
       "needs_email_config": "No mail sending is set up for this workspace.",
       "needs_email_transport": "Mail sending is set up but not reachable right now.",
       "email_send_failed": "The mail could not be sent.",
+      "send_running": "This order is being sent right now. Wait a moment before you send it again.",
       "needs_confirmation": "Sending needs your confirmation.",
       "send_outcome_unknown": "An earlier send may have left. Check with the supplier before sending again.",
       "blanket_not_billable": "A blanket order is not billed, only its call-offs.",
@@ -192,6 +246,7 @@
       "invalid_transition": "This step is not possible in the current status.",
       "invalid_reference": "This reference does not exist.",
       "supplier_required": "Choose a supplier.",
+      "invalid_unit": "A purchase unit needs a whole number of pieces per unit. Fill in both or clear both.",
       "invalid_price": "Enter a price, for example 12.50.",
       "not_found": "This purchase order no longer exists.",
       "invalid_input": "One of the entries is not valid.",
@@ -199,6 +254,13 @@
       "tax_code_wrong_direction": "This VAT code belongs to sales. Choose an input tax code or No VAT.",
       "tax_code_required": "Every line needs a VAT code, No VAT included.",
       "currency_mismatch": "The supplier price is in another currency than the order.",
+      "price_unknown": "Line {position} has no price yet. Enter it, 0.00 for a free sample.",
+      "agreement_line_needed": "Line {position}: this item stands on several lines of the blanket order. Call it off there with “Call off”.",
+      "agreement_on_hold": "The framework agreement is on hold: release that first.",
+      "below_supplier_minimum": "The order is below the supplier's minimum or cannot be compared with it. Add something, or change the minimum on the supplier's page.",
+      "order_on_hold": "The order is on hold: release it first.",
+      "release_by_holder": "Another person releases this order.",
+      "person_only": "Only a person does this.",
       "approval_required": "This order needs an approval first.",
       "approval_not_required": "This order needs no approval.",
       "setting_off": "This is turned off in the settings.",
@@ -238,6 +300,8 @@
       "noBill": "No bill yet",
       "bill": "Bill",
       "billDraft": "Draft",
+      "draftNet": "Draft net",
+      "voidNet": "Voided net",
       "billedNet": "Billed net",
       "match": "Match",
       "variance": "Variance",
@@ -249,7 +313,7 @@
   "help": {
     "Purchasing": {
       "title": "Purchase orders",
-      "body": "Purchasing from the order through goods receipt to the match against the bill. Alongside you track the open quantities and the supplier prices here.\n\nAn order moves through its stations: send, record a goods receipt, close short, cancel or revise. What is available follows its status.\n\nA goods receipt moves stock. This area posts no money, that happens only with the supplier bill.",
+      "body": "Purchasing from the order through goods receipt to the match against the bill, with open quantities and supplier prices.\n\nWhat you can do with an order follows its status: send, record a goods receipt, close short, cancel or revise.\n\nA goods receipt moves stock. Only the supplier bill posts money.\n\nBefore sending, an order can tell you by when to order, what is missing to the minimum order value and from which quantity it gets cheaper.\n\nFor several branches, each line has its own delivery place, and each branch receives its own lines.\n\nAn order on hold goes to the supplier only once you release it.\n\nChoose what appears in the settings under “Purchasing”.",
       "concepts": [],
       "docsPath": "introduction"
     }

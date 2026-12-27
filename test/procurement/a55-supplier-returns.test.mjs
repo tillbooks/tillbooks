@@ -20,7 +20,7 @@ import { makeContext } from '../../dist/core/context.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
 import { createWorkspace } from '../../dist/core/setup/index.js';
-import { createItem, createContact } from '../../dist/core/sales/index.js';
+import { createItem, createContact, mergeContacts } from '../../dist/core/sales/index.js';
 import { poUpsert, poSend } from '../../dist/core/purchase/purchaseOrders.js';
 import { createVendorBill, postVendorBill } from '../../dist/core/purchase/vendorBill.js';
 import { makePeriodPort } from '../../dist/core/ledger/index.js';
@@ -246,11 +246,31 @@ test('A55 period: a return dated into a sealed period is refused, zero rows', ()
   const { ctx } = freshCtx();
   const w = receivedWorld(ctx, { seed: 'pl', qty: 4 });
   const r = draft(ctx, w, 'pl-c', 1);
-  must(lockPeriodSealed(ctx, { period: '2026-08', reason: 'vat_filed', idempotencyKey: 'pl-lock' }), 'lock');
+  must(lockPeriodSealed(ctx, { period: '2026', reason: 'year_close', idempotencyKey: 'pl-lock' }), 'lock');
   const before = footprint(ctx, w.poLineId);
   refused(supplierReturnSend(ctx, { returnId: r.id, idempotencyKey: 'pl-s' }), 'period_locked', 'send into a sealed month');
   refused(supplierReturnCreate(ctx, { grId: w.grId, returnDate: TODAY, lines: [{ grLineId: w.grLineId, qty: 1 }], idempotencyKey: 'pl-c2' }), 'period_locked', 'create');
   assert.deepEqual(footprint(ctx, w.poLineId), before);
+});
+
+test('A55 period, D327: a filed VAT return lets the goods go back (stock only, no VAT); `periods.vat_filed_lock` = all refuses it', () => {
+  const { ctx } = freshCtx();
+  const w = receivedWorld(ctx, { seed: 'vf', qty: 4 });
+  const r = draft(ctx, w, 'vf-c', 1);
+  must(lockPeriodSealed(ctx, { period: '2026-08', reason: 'vat_filed', idempotencyKey: 'vf-lock' }), 'lock');
+  const vatLines = () =>
+    ctx.store.db
+      .prepare("SELECT COUNT(*) AS n FROM journal_line l JOIN account a ON a.id = l.account_id WHERE a.workspace_id = ? AND (l.tax_code IS NOT NULL OR a.number IN ('1170', '1171', '2200', '2201') OR a.number LIKE '3%')")
+      .get(ctx.workspaceId).n;
+  const vatBefore = vatLines();
+  const before = footprint(ctx, w.poLineId);
+  must(settingsSet(ctx, { key: 'periods.vat_filed_lock', value: 'all', reason: 'Test', idempotencyKey: 'vf-all' }), 'setting');
+  refused(supplierReturnSend(ctx, { returnId: r.id, idempotencyKey: 'vf-s1' }), 'period_locked', 'send under all');
+  assert.deepEqual(footprint(ctx, w.poLineId), before);
+  must(settingsSet(ctx, { key: 'periods.vat_filed_lock', value: 'closing_entries', reason: 'Test', idempotencyKey: 'vf-default' }), 'setting');
+  must(supplierReturnSend(ctx, { returnId: r.id, idempotencyKey: 'vf-s2' }), 'send');
+  assert.equal(onHand(ctx, w.itemId), 3);
+  assert.equal(vatLines(), vatBefore, 'nothing the return reads moved');
 });
 
 // --- idempotency and the frozen document --------------------------------------------------------------------------
@@ -515,4 +535,19 @@ test('A55 close and reopen: a closed return goes back to sent, and the trail kee
   assert.equal(back.supplierReturn.status, 'sent');
   assert.equal(back.reopenedReturnId, r.id);
   assert.deepEqual(back.events.map((e) => e.eventType), ['created', 'sent', 'closed', 'reopened'], 'the trail is append-only');
+});
+
+test('A55 joined suppliers: a return from a receipt before the join names the one that stays, a sent one keeps its name', () => {
+  const { ctx } = freshCtx();
+  const w = receivedWorld(ctx, { seed: 'jn', qty: 10 });
+  const sent = draft(ctx, w, 'jn-1', 2);
+  must(supplierReturnSend(ctx, { returnId: sent.id, idempotencyKey: 'jn-s' }), 'send');
+  const stays = must(createContact(ctx, { partyRole: 'vendor', name: 'Beispiel Lieferant neu', idempotencyKey: 'jn-v2' }), 'vendor').contact.id;
+  must(mergeContacts(ctx, { sourceId: w.vendorId, targetId: stays, idempotencyKey: 'jn-m' }), 'merge');
+  assert.equal(must(supplierReturnReturnable(ctx, { grId: w.grId }), 'returnable').supplierContactId, stays);
+  const next = must(supplierReturnCreate(ctx, { grId: w.grId, returnDate: TODAY, lines: [{ grLineId: w.grLineId, qty: 3 }], idempotencyKey: 'jn-2' }), 'create');
+  assert.deepEqual([next.supplierReturn.supplierContactId, next.supplierReturn.supplierName], [stays, 'Beispiel Lieferant neu']);
+  assert.equal(supplierReturnGet(ctx, { returnId: sent.id }).supplierReturn.supplierContactId, w.vendorId, 'the supplier received it under that name');
+  assert.equal(goodsReceiptGet(ctx, { grId: w.grId }).goodsReceipt.supplierContactId, w.vendorId, 'the receipt stays as posted');
+  assert.equal(must(supplierReturnList(ctx, { supplierContactId: stays }), 'list').supplierReturns.length, 2);
 });

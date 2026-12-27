@@ -1,8 +1,8 @@
 /**
  * A14, payments and matching: the settlement half of the money path.
  *
- * The public surface is deliberately narrow. THREE verbs write (`recordPayment`, `allocatePayment`,
- * `reversePayment`) and they are the only writers of `payment`, `payment_allocation`, and of any
+ * The public surface is deliberately narrow. FOUR verbs write (`recordPayment`, `allocatePayment`,
+ * `reversePayment`, `releasePaymentAllocation`) and they are the only writers of `payment`, `payment_allocation`, and of any
  * journal entry a settlement produces (Pattern P3). Everything else here reads.
  *
  * `planPayment` is exported because the P3 guard test asserts on this surface, and because the two
@@ -10,9 +10,20 @@
  * It writes nothing.
  */
 
+export { duplicatePaymentCheck } from './duplicateCheck.js';
+export type { DuplicatePaymentWarning, PaymentCheck } from './duplicateCheck.js';
+export { skontoShareWarning } from './skontoCheck.js';
+export type { SkontoShareItem, SkontoShareWarning } from './skontoCheck.js';
 export {
   recordPayment,
+  recordPaymentAsked,
+  paymentProposalRefusal,
+  paymentProposalReasonFor,
+  paymentProposalWarnings,
   allocatePayment,
+  allocatePaymentAsked,
+  allocationProposalRefusal,
+  allocationProposalWarnings,
   reversePayment,
   previewPayment,
   getPayment,
@@ -37,6 +48,7 @@ export type {
   AllocationInput,
   RecordPaymentInput,
   AllocatePaymentInput,
+  AllocatePaymentCall,
   ReversePaymentInput,
   PaymentDirection,
   PaymentStatus,
@@ -47,6 +59,10 @@ export type {
   CounterpartyKind,
   MatchKind,
 } from './payment.js';
+
+export { releasePaymentAllocation, releaseProposalRefusal } from './release.js';
+export type { ReleaseAllocationInput } from './release.js';
+export { liveAllocation } from './allocationLive.js';
 
 export { suggestPaymentMatches } from './matching.js';
 export type { SuggestMatchesInput } from './matching.js';

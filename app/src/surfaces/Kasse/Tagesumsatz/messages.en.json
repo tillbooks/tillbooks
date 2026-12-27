@@ -49,6 +49,9 @@
     "refusal": {
       "tenders_do_not_match": "The tenders do not add up to the gross takings.",
       "takings_off": "Daily takings are switched off in the settings.",
+      "takings_same_day": "Takings for this day are already booked on this register.",
+      "takings_same_day_new": "Not booked: takings for this day have been booked on this register in the meantime.",
+      "transport_error": "No connection to TILL.",
       "takings_span_month": "A whole month as one figure needs a reason.",
       "vouchers_off": "Vouchers are switched off in the settings.",
       "saldo_activity_unknown": "The revenue account belongs to no approved activity.",

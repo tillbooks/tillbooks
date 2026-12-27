@@ -1,0 +1,16 @@
+{
+  "surfaces/SupplierReturns/SupplierReturns.tsx#SupplierReturns:datatable:1": {
+    "what": "positions of one return",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "positions of one document"
+  },
+  "surfaces/SupplierReturns/SupplierReturns.tsx#SupplierReturns:datatable:2": {
+    "what": "the loading and error state of Rücksendungen",
+    "role": "state",
+    "todo": "done",
+    "loads": "all",
+    "why": "goes: the one table shows its own states"
+  }
+}

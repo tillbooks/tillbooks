@@ -13,6 +13,8 @@
  * re-exports), which is the point of running the same list through both.
  */
 
+import { normalizeText } from '../text/normalize.js';
+
 type Localised = { en: string; 'de-CH': string };
 type Locale = 'en' | 'de-CH';
 
@@ -55,9 +57,7 @@ export interface SpelledEntry {
 
 /** Lower case, accents dropped, words joined by one space: the Studio findable suite's "spells it whole". */
 function wholeWords(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFD')
+  return normalizeText(text.toLowerCase(), 'NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)

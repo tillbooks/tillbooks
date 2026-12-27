@@ -389,10 +389,30 @@ test('abandon: keeps a given reason, stays listed under the filter, every later 
   const listed = must(w.call('checklist_list', { status: 'abandoned' }), 'list abandoned');
   assert.equal(listed.runs.length, 1);
   assert.equal(must(w.call('checklist_list', { status: 'open' }), 'list open').runs.length, 0);
-  // A new run for the same period is refused by the natural key: the abandoned run still occupies it.
+  // Without `restart` the period's abandoned run is handed back.
   const again = must(w.call('checklist_start', { templateId: 'vat_period', period: '2026-Q2', idempotencyKey: key('e') }), 'start again');
   assert.equal(again.created, false);
   assert.equal(again.status, 'abandoned');
+});
+
+test('start over: restart opens one fresh run beside the abandoned one, takes no answer over, and a live run is never doubled', () => {
+  const w = world('restart');
+  const run = start(w);
+  must(w.call('checklist_item_skip', { runId: run.runId, itemId: 'abstimmung_reviewed', reason: 'Beispiel.', idempotencyKey: key('s') }), 'skip');
+  const live = must(w.call('checklist_start', { templateId: 'vat_period', period: '2026-Q2', restart: true, idempotencyKey: key('l') }), 'restart on a live run');
+  assert.deepEqual([live.created, live.runId], [false, run.runId], 'a live run is not replaced');
+  must(w.call('checklist_abandon', { runId: run.runId, idempotencyKey: key('b') }), 'abandon');
+  const again = { templateId: 'vat_period', period: '2026-Q2', restart: true, idempotencyKey: key('r') };
+  const fresh = must(w.call('checklist_start', again), 'restart');
+  assert.equal(fresh.created, true);
+  assert.notEqual(fresh.runId, run.runId);
+  assert.notEqual(fresh.items.find((i) => i.itemId === 'abstimmung_reviewed').status, 'skipped');
+  assert.equal(must(w.call('checklist_start', again), 'replay').runId, fresh.runId, 'the same key is the same start');
+  assert.equal(must(w.call('checklist_start', { ...again, idempotencyKey: key('r2') }), 'second').created, false);
+  assert.equal(must(w.call('checklist_list', { status: 'abandoned' }), 'list').runs[0].runId, run.runId);
+  assert.equal(must(w.call('checklist_list', { status: 'open' }), 'list').runs.length, 1);
+  assert.equal(must(w.call('checklist_get', { runId: run.runId }), 'old').items.find((i) => i.itemId === 'abstimmung_reviewed').status, 'skipped');
+  refuse(w.call('checklist_start', { ...again, restart: 'ja', idempotencyKey: key('bad') }), 'invalid_input', 'restart is a boolean');
 });
 
 test('list: open first, then done, then abandoned; newest period first within a group', () => {
@@ -440,7 +460,7 @@ test('G15: the provider registers, counts open items due within 14 days (overdue
   const q1Rows = list.items.filter((i) => i.deepLink.params.run === q1.runId);
   assert.ok(q1Rows.length >= 1);
   assert.equal(q1Rows[0].urgency, 'overdue');
-  assert.equal(q1Rows[0].deepLink.route, '/checklisten');
+  assert.equal(q1Rows[0].deepLink.route, '/abschluss');
   assert.equal(queue.count, list.items.length, 'count equals the untruncated derived set');
   const q2Rows = list.items.filter((i) => i.deepLink.params.run !== q1.runId);
   assert.ok(q2Rows.every((i) => i.urgency === 'due'));

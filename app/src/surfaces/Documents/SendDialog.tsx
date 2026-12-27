@@ -40,8 +40,9 @@ export interface SendDialogProps {
    * after a transport accepted the message), so the caller reads the fact instead of being told it.
    * The old signature handed back `body.sentToEmail ?? email.trim()`, and that fallback would have
    * displayed the TYPED address as though it were a confirmed one.
+   * `earlierTo`: this press mailed nothing, it recorded a mail that had already left, to that address.
    */
-  onSent: () => void;
+  onSent: (earlierTo: string | null) => void;
   onCancel: () => void;
   /** Opens S8, the way out when no relay is configured (M18). */
   onOpenPdf: () => void;
@@ -76,7 +77,7 @@ export function SendDialog({ doc, customerEmail, onSent, onCancel, onOpenPdf }: 
       setError(body);
       return;
     }
-    onSent();
+    onSent(body.recordedEarlier === true ? String(body.sentToEmail) : null);
   }
 
   const fileName = `Rechnung-${doc.number ?? doc.id}.pdf`;
@@ -97,7 +98,7 @@ export function SendDialog({ doc, customerEmail, onSent, onCancel, onOpenPdf }: 
    */
   const qrGap = error?.error === 'needs_qr_bill' ? error : null;
   const qrGapCopyKey = qrGap === null ? null : qrGapKey(qrGap.reason);
-  const qrGapLink = qrGap === null ? null : qrGapWayOut(qrGap.reason);
+  const qrGapLink = qrGap === null ? null : qrGapWayOut(qrGap.reason, doc.contactId);
   const qrGapDetail =
     qrGap !== null && qrGapCopyKey === null && typeof qrGap.detail === 'string' && qrGap.detail !== 'unknown'
       ? qrGap.detail

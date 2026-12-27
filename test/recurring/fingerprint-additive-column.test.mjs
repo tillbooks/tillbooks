@@ -23,7 +23,7 @@ import { getAction } from '../../dist/api/registry.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
 const human = (deps, name, input) => getAction(name).run({ ...deps, actor: 'studio' }, input);
-const EXCLUDED = new Set(['status', 'number', 'posted_entry_id', 'issue_date', 'due_date', 'sent_to_email']);
+const EXCLUDED = new Set(['status', 'number', 'posted_entry_id', 'issue_date', 'due_date', 'sent_to_email', 'draft_version']);
 
 /**
  * The columns added after S1, which a pre-S1 fingerprint never saw: D00 S4a's `set_basis`, Verkauf's (D232)
@@ -129,4 +129,23 @@ test('a value cleared to NULL during the lock is still caught by the non-null fo
   const after = unlockAndTick(deps, workspaceId);
   assert.equal(after.error, 'draft_diverged', JSON.stringify(after));
   deps.store.close();
+});
+
+test('A10 D315: a text put on the waiting draft is an edit; the stored version alone is not', () => {
+  {
+    const { deps, workspaceId, documentId } = waitingDraft();
+    const edited = human(deps, 'document_edit', { workspaceId, documentId, ops: [{ op: 'part_add', place: 'foot', part: { kind: 'text', body: 'Bitte vor Ort melden' } }], idempotencyKey: 'h-text' });
+    assert.equal(edited.ok, true, JSON.stringify(edited));
+    const after = unlockAndTick(deps, workspaceId);
+    assert.equal(after.error, 'draft_diverged', JSON.stringify(after));
+    deps.store.close();
+  }
+  {
+    const { deps, workspaceId, documentId } = waitingDraft();
+    const edited = human(deps, 'document_edit', { workspaceId, documentId, ops: [{ op: 'part_add', place: 'foot', part: { kind: 'text', body: 'Bitte vor Ort melden' } }], idempotencyKey: 'h-text' });
+    const back = human(deps, 'document_undo', { workspaceId, documentId, revisionId: edited.revisionId, idempotencyKey: 'h-undo' });
+    assert.equal(back.document.draftVersion, 3, JSON.stringify(back));
+    assert.equal(unlockAndTick(deps, workspaceId).outcome, 'issued');
+    deps.store.close();
+  }
 });

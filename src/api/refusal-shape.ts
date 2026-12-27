@@ -37,6 +37,8 @@ export const RETRYABLE_REFUSALS: ReadonlySet<string> = new Set([
   'plugin_host_unavailable',
   'plugin_sandbox_unavailable',
   'source_unavailable',
+  // The file of a backup could not be removed: once no program holds it, or the folder may be written, the same call does it.
+  'backup_file_not_removed',
 ]);
 
 /** What a refusal says would change it. */

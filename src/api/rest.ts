@@ -16,7 +16,7 @@ import { shapeRefusal } from './refusal-shape.js';
 import { refuseKeylessAgentCall } from './idempotency-contract.js';
 import type { ApiDeps } from './registry.js';
 import { BOOK_HELD } from '../core/store/hold.js';
-import { SERVED_STRANGER_ACTOR, isProvisioned, memberFor, resolveCapabilities } from '../core/access/index.js';
+import { SERVED_STRANGER_ACTOR, bindingActive, isProvisioned, memberFor, resolveCapabilities } from '../core/access/index.js';
 import { workZone, type TimeZoneSetting } from '../core/time/day.js';
 
 export interface RestResponse {
@@ -67,7 +67,8 @@ function seatedOn(deps: ApiDeps, workspaceId: string): boolean {
   if (deps.actor === SERVED_STRANGER_ACTOR) return false;
   if (!isProvisioned(deps.store, workspaceId)) return deps.identitySource !== 'served_subject';
   const member = memberFor(deps.store, workspaceId, deps.actor);
-  if (member === undefined || !member.accepted) return false;
+  // D278 V1: a paused or lapsed membership is not seated, the same answer `capabilityFor` gives.
+  if (!bindingActive(member)) return false;
   return resolveCapabilities(deps.store, workspaceId, member.role).length > 0;
 }
 

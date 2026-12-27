@@ -217,6 +217,7 @@ test('C3: an issue with overrideReason records the deviations it accepted beside
   const id = confirmedOrder(w, [G81, G26, FREIGHT]);
   const d = invoice(w, id);
   const lines = invoiceLines(w, d).map((l) => ({
+    id: l.id,
     description: l.description,
     quantityMilli: l.quantity_milli,
     unitPriceMinor: l.description === 'Werkzeug' ? 50000 : l.unit_price_minor,

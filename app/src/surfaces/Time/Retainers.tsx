@@ -9,7 +9,7 @@
  * create/generate/close/run-due controls are HIDDEN without `retainer.manage` (spec §6: never
  * shown-then-rejected); the whole tab shows a lock state when even `billing.read` is missing.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -19,7 +19,10 @@ import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, useI18n, formatDate, formatMoney } from '../../i18n';
 import { EmptyState, ErrorBanner, PermissionDenied, Skeleton, refusalText } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
+import { HeaderStrip } from '../../components/HeaderFilter/HeaderFilter';
+import { RETAINER_LIST_COLUMNS } from '../../../../src/core/customization/prefDefs/recurring.js';
 import { Select } from '../../components/Select';
 import { DateField } from '../../components/DateField';
 import { Status, type StatusKind } from '../../components/Status';
@@ -29,6 +32,7 @@ import { formatMinutes } from './model';
 import { SavedViewPicker, type SavedViewDto } from '../Customization/SavedViewPicker';
 import { IconButton } from '../../components/IconButton';
 import { csvText, downloadCsv } from '../../lib/csv';
+import { documentHref } from '../../lib/addresses';
 import { usePhone } from '../Projects/usePhone';
 import './Retainers.css';
 
@@ -228,7 +232,10 @@ export interface RetainersProps {
   embedded?: boolean;
   /** The page's «Offen» line: only the Mandate whose last period failed to draft. */
   openOnly?: boolean;
-  /** US-A12.33: the columns shown besides the customer (`retainers.columns`); undefined shows all. */
+  /**
+   * US-A12.33: the columns shown besides the customer (`retainers.columns`). The list reads that preference itself; a
+   * page that mounts the tab hands it over too, and there the hours past the cap stay off until turned on in the gear.
+   */
   visibleColumns?: readonly string[];
 }
 
@@ -390,7 +397,7 @@ export function Retainers({ embedded = false, openOnly = false, visibleColumns }
         setGenFor(null);
         setGenMonth('');
         const invoiceId = (body as { invoiceId?: string }).invoiceId;
-        if (typeof invoiceId === 'string') navigate(`/documents/${invoiceId}`);
+        if (typeof invoiceId === 'string') navigate(documentHref(invoiceId));
       }
     },
     [write, genMonth, navigate],
@@ -507,82 +514,6 @@ export function Retainers({ embedded = false, openOnly = false, visibleColumns }
     });
   };
 
-  // The retainer list is the shared DataTable now (D118 B2). The fee is numeric (right-aligned,
-  // tabular); the burn-down stays a glyph+number bar (never colour alone); the actions column hosts
-  // the Generieren/Beenden controls, the inline generate form and the "seit" date.
-  const burnKey = [...burn.values()].map((b) => b.periodKey).find((k) => /^\d{4}-\d{2}$/.test(k)) ?? null;
-  const burnPeriod =
-    burnKey === null ? null : new Intl.DateTimeFormat(locale, { month: 'long', timeZone: 'UTC' }).format(new Date(`${burnKey}-01T12:00:00.000Z`));
-  const retainerColumns: DataTableColumn<Retainer>[] = [
-    // US-B04.15: the Mandat's name before the customer.
-    { key: 'contact', header: t('retainer.col.contact'), render: (r) => (r.name ? `${r.name} · ${contactLabel(r.contactId)}` : contactLabel(r.contactId)) },
-    {
-      key: 'period',
-      header: t('retainer.col.period'),
-      render: (r) => t(`retainer.field.period.${r.period}`),
-    },
-    {
-      key: 'fee',
-      header: t('retainer.col.fee'),
-      numeric: true,
-      render: (r) => formatMoney(r.feeRappen, r.currency),
-    },
-    {
-      key: 'burndown',
-      // #29: the period the figure covers, in the head ("Verbrauch November").
-      header: burnPeriod === null ? t('retainer.col.burndown') : `${t('retainer.col.burndown')} ${burnPeriod}`,
-      render: (r) => {
-        const b = burn.get(r.id);
-        if (b === undefined) return '–';
-        const pct = b.coverageMinutes > 0 ? Math.min(100, Math.round((b.coveredMinutes / b.coverageMinutes) * 100)) : 0;
-        return (
-          <div className="retainer-burn" role="group" aria-label={t('retainer.col.burndown')}>
-            <div className="retainer-burn-bar" aria-hidden="true">
-              <span className="retainer-burn-fill" style={{ transform: `scaleX(${pct / 100})` }} />
-            </div>
-            <span className="retainer-burn-label">
-              {t('retainer.burndown.of', { used: formatMinutes(b.coveredMinutes), total: formatMinutes(b.coverageMinutes) })}
-              {b.carryoverInMinutes > 0 && ` (${t('retainer.burndown.carryover')} ${formatMinutes(b.carryoverInMinutes)})`}
-            </span>
-          </div>
-        );
-      },
-    },
-    // #29: the hours past the cap in a column of their own, shown while any Mandat has some.
-    ...([...burn.values()].some((b) => b.overCapMinutes > 0)
-      ? [
-          {
-            key: 'overage',
-            header: t('retainer.col.overage'),
-            numeric: true,
-            render: (r: Retainer) => {
-              const b = burn.get(r.id);
-              return b === undefined || b.overCapMinutes === 0 ? '' : <Status className="retainer-overcap" kind="warn" label={formatMinutes(b.overCapMinutes)} />;
-            },
-          } satisfies DataTableColumn<Retainer>,
-        ]
-      : []),
-    {
-      key: 'status',
-      header: t('retainer.col.status'),
-      render: (r) => (
-        <>
-          <Status kind={RETAINER_STATUS_KIND[r.status] ?? 'neutral'} label={t(`retainer.status.${r.status}`)} />
-          {/* US-B04.14: a failed period stays visible until it drafts; its code on hover. */}
-          {r.lastRun?.outcome === 'failed' && (
-            <>
-              {' '}
-              <span title={refusalText(t, r.lastRun.error ?? 'transport', { own: 'retainer.error', fallback: 'retainer.error.transport' })}>
-                <Status kind="warn" label={t('retainer.run.failed', { period: r.lastRun.periodKey })} />
-              </span>
-            </>
-          )}
-        </>
-      ),
-    },
-    { key: 'since', header: t('retainer.col.since'), render: (r) => formatDate(r.startsOn) },
-  ];
-
   // K-21: Generieren and Beenden sit behind the row's one overflow; Beenden, which ends the retainer,
   // comes last and is marked destructive.
   // US-B04.10: "Bearbeiten" is shown to everyone; without retainer.manage it is disabled and says why.
@@ -602,6 +533,100 @@ export function Retainers({ embedded = false, openOnly = false, visibleColumns }
           },
         ]
       : [];
+  // D311: the shared list. The fee is an amount; the burn-down stays a glyph+number bar (never colour alone).
+  const burnKey = [...burn.values()].map((b) => b.periodKey).find((k) => /^\d{4}-\d{2}$/.test(k)) ?? null;
+  const burnPeriod =
+    burnKey === null ? null : new Intl.DateTimeFormat(locale, { month: 'long', timeZone: 'UTC' }).format(new Date(`${burnKey}-01T12:00:00.000Z`));
+  const embeddedChoice = visibleColumns !== undefined;
+  const columns = useMemo<TableColumn<Retainer>[]>(
+    () => [
+      // US-B04.15: the Mandat's name before the customer.
+      { key: 'contact', name: true, header: t('retainer.col.contact'), value: (r) => (r.name ? `${r.name} · ${contactLabel(r.contactId)}` : contactLabel(r.contactId)) },
+      { key: 'period', header: t('retainer.col.period'), kind: 'category', value: (r) => t(`retainer.field.period.${r.period}`) },
+      { key: 'fee', header: t('retainer.col.fee'), kind: 'amount', value: (r) => ({ minor: r.feeRappen, currency: r.currency }) },
+      {
+        key: 'burndown',
+        // #29: the period the figure covers, in the head ("Verbrauch November").
+        header: burnPeriod === null ? t('retainer.col.burndown') : `${t('retainer.col.burndown')} ${burnPeriod}`,
+        kind: 'number',
+        align: 'start',
+        // The hours used, as the cell says first.
+        value: (r) => {
+          const b = burn.get(r.id);
+          return b === undefined ? null : Math.round((b.coveredMinutes / 60) * 100) / 100;
+        },
+        render: (r) => {
+          const b = burn.get(r.id);
+          if (b === undefined) return '–';
+          const pct = b.coverageMinutes > 0 ? Math.min(100, Math.round((b.coveredMinutes / b.coverageMinutes) * 100)) : 0;
+          return (
+            <div className="retainer-burn" role="group" aria-label={t('retainer.col.burndown')}>
+              <div className="retainer-burn-bar" aria-hidden="true">
+                <span className="retainer-burn-fill" style={{ transform: `scaleX(${pct / 100})` }} />
+              </div>
+              <span className="retainer-burn-label">
+                {t('retainer.burndown.of', { used: formatMinutes(b.coveredMinutes), total: formatMinutes(b.coverageMinutes) })}
+                {b.carryoverInMinutes > 0 && ` (${t('retainer.burndown.carryover')} ${formatMinutes(b.carryoverInMinutes)})`}
+              </span>
+            </div>
+          );
+        },
+      },
+      // #29: the hours past the cap in a column of their own, while any Mandat has some.
+      ...([...burn.values()].some((b) => b.overCapMinutes > 0)
+        ? [
+            {
+              key: 'overage',
+              header: t('retainer.col.overage'),
+              kind: 'number',
+              hidden: embeddedChoice,
+              value: (r: Retainer) => {
+                const b = burn.get(r.id);
+                return b === undefined || b.overCapMinutes === 0 ? null : Math.round((b.overCapMinutes / 60) * 100) / 100;
+              },
+              render: (r: Retainer) => {
+                const b = burn.get(r.id);
+                return b === undefined || b.overCapMinutes === 0 ? '' : <Status className="retainer-overcap" kind="warn" label={formatMinutes(b.overCapMinutes)} />;
+              },
+            } satisfies TableColumn<Retainer>,
+          ]
+        : []),
+      {
+        key: 'status',
+        header: t('retainer.col.status'),
+        kind: 'status',
+        value: (r) => t(`retainer.status.${r.status}`),
+        render: (r) => (
+          <>
+            <Status kind={RETAINER_STATUS_KIND[r.status] ?? 'neutral'} label={t(`retainer.status.${r.status}`)} />
+            {/* US-B04.14: a failed period stays visible until it drafts; its code on hover. */}
+            {r.lastRun?.outcome === 'failed' && (
+              <>
+                {' '}
+                <span title={refusalText(t, r.lastRun.error ?? 'transport', { own: 'retainer.error', fallback: 'retainer.error.transport' })}>
+                  <Status kind="warn" label={t('retainer.run.failed', { period: r.lastRun.periodKey })} />
+                </span>
+              </>
+            )}
+          </>
+        ),
+      },
+      { key: 'since', header: t('retainer.col.since'), kind: 'date', value: (r) => r.startsOn },
+    ],
+    [t, contactLabel, burn, burnPeriod, embeddedChoice],
+  );
+  // The page's «Offen» line: only the Mandate whose last period failed to draft.
+  const keep = useCallback((r: Retainer) => !openOnly || r.lastRun?.outcome === 'failed', [openOnly]);
+  const list = useTableList<Retainer>({
+    id: 'retainers',
+    columns,
+    rows: retainers,
+    rowKey: (r) => r.id,
+    loads: 'all',
+    keep,
+    choice: { pref: 'retainers.columns', of: RETAINER_LIST_COLUMNS },
+  });
+
   const generating = genFor === null ? undefined : retainers.find((r) => r.id === genFor);
   const editing = editFor === null ? undefined : retainers.find((r) => r.id === editFor);
   const ending = endFor === null ? undefined : retainers.find((r) => r.id === endFor);
@@ -616,10 +641,6 @@ export function Retainers({ embedded = false, openOnly = false, visibleColumns }
       </section>
     );
   }
-
-  const shownRetainers = openOnly ? retainers.filter((r) => r.lastRun?.outcome === 'failed') : retainers;
-  const shownColumns =
-    visibleColumns === undefined ? retainerColumns : retainerColumns.filter((c) => c.key === 'contact' || visibleColumns.includes(c.key));
 
   return (
     <section className="retainer" {...(embedded ? { 'aria-label': t('retainer.tab.title') } : { 'aria-labelledby': 'retainer-title' })}>
@@ -640,6 +661,7 @@ export function Retainers({ embedded = false, openOnly = false, visibleColumns }
             onSelect={setSavedViewId}
           />
         ) : null}
+        {!embedded && <TableGear />}
         {canManage && retainers.length > 0 && (
           <div className="retainer-head-actions">
             <IconButton icon="download" context={t('retainer.action.export')} onClick={() => downloadCsv('mandate.csv', mandateCsv(retainers, contactLabel))} />
@@ -773,8 +795,10 @@ export function Retainers({ embedded = false, openOnly = false, visibleColumns }
         <>
           {phone ? (
             // The phone: a two-line row per Mandat (STOP 3 B3), never the squeezed desktop table.
+            <>
+            <HeaderStrip view={list.view} />
             <ul className="pz-rows" aria-label={t('retainer.tableCaption')}>
-              {shownRetainers.map((r) => {
+              {list.rows.map((r) => {
                 const b = burn.get(r.id);
                 return (
                   <li key={r.id} className="pz-row">
@@ -792,11 +816,12 @@ export function Retainers({ embedded = false, openOnly = false, visibleColumns }
                 );
               })}
             </ul>
+            </>
           ) : (
           <DataTable
-            columns={shownColumns}
-            rows={shownRetainers}
-            rowKey={(r) => r.id}
+            list={list}
+            // «Offen» without a failed period leaves nothing: the list says it as it did before.
+            {...(openOnly && list.view.activeCount === 0 ? { noMatch: <EmptyState /> } : {})}
             caption={t('retainer.tableCaption')}
             rowActions={retainerActions}
             rowActionsLabel={(r) => t('retainer.rowActions', { contact: contactLabel(r.contactId) })}
@@ -933,7 +958,7 @@ export function Retainers({ embedded = false, openOnly = false, visibleColumns }
                   columns={[
                     { key: 'at', header: t('retainer.changes.at'), render: (c: RetainerChange) => formatDate(bookDayOf(c.at)) },
                     { key: 'actor', header: t('retainer.changes.actor'), render: (c: RetainerChange) => c.actor ?? '' },
-                    { key: 'what', header: t('retainer.changes.what'), render: (c: RetainerChange) => t(`audit.action.${c.action}`) },
+                    { key: 'what', name: true, header: t('retainer.changes.what'), render: (c: RetainerChange) => t(`audit.action.${c.action}`) },
                   ]}
                   rows={[...(editing.history ?? [])].reverse()}
                   rowKey={(c) => `${c.at}:${c.action}`}

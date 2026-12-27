@@ -21,8 +21,18 @@ export const PLAN_LINE_REASONS = [
 ] as const;
 export type PlanLineReason = (typeof PLAN_LINE_REASONS)[number];
 
+/** The causes of a `skonto_refused` line with a sentence of their own. Each states the fact and gives no advice: what to
+ *  do differs by book, and an instruction that fits one case misleads in the next. Any other cause reads the general one. */
+const SKONTO_CAUSES = ['period_locked', 'vat_filed', 'needs_fx_rate', 'needs_account', 'archived_tax_code', 'missing_cost_centre', 'over_credit'];
+
+/** The message of a bill the draft left out. */
+export function notDraftedKey(n: { reason: string; cause?: string }): string {
+  return n.reason === 'skonto_refused' && n.cause !== undefined && SKONTO_CAUSES.includes(n.cause) ? `pay.plan.skontoCause.${n.cause}` : `pay.plan.notDrafted.${n.reason}`;
+}
+
 /** §H-ENUM mirror of `NOT_DRAFTED_REASONS` (src/core/liquidity/plan.ts). */
 export const NOT_DRAFTED_REASONS = [
+  'skonto_refused',
   'skonto_needs_reduced_amount',
   'needs_creditor_iban',
   'needs_qrr_reference',
@@ -40,6 +50,7 @@ export const NOT_DRAFTED_REASONS = [
   'iban_unconfirmed',
   'text_too_long',
   'text_outside_charset',
+  'covered_by_credit',
   'invalid_creditor_address',
 ] as const;
 export type NotDraftedReason = (typeof NOT_DRAFTED_REASONS)[number];
@@ -65,6 +76,10 @@ export const EXCLUDED_REASON_WORDS = [
   'unsupported',
   'vat_period_filed_payment_unknown',
   'other_account',
+  'serie_refused',
+  'serie_paused_unpaid',
+  'planned_purchase_late',
+  'tax_code_unreadable',
 ] as const;
 
 /** The distinct excluded reasons, known ones by name and the rest as `other`, in a stable order. */
@@ -133,6 +148,8 @@ export interface ForecastView {
   horizonEnd: string;
   currency: string;
   openingBalanceMinor: number;
+  /** On all accounts only: what the money at hand is made of, and what the setting leaves out. */
+  moneyAtHand?: { accounts: { names: string[]; currency: string; foreign: boolean }[]; leftOut: { names: string[] }[] };
   days?: ForecastDay[];
   flows: ForecastFlow[];
   lowest: { date: string; balanceMinor: number };
@@ -172,7 +189,7 @@ export interface PlanLine {
 
 export interface DraftResult {
   batches: { batchId: string; executionDate: string; itemCount: number; totalMinor: number; itemIds?: string[] }[];
-  notDrafted: { vendorBillId: string; payDate: string; reason: NotDraftedReason }[];
+  notDrafted: { vendorBillId: string; payDate: string; reason: NotDraftedReason; cause?: string }[];
 }
 
 /**
@@ -258,6 +275,10 @@ export interface SkontoTermView {
   rateBp: number;
   days: number | null;
   untilDate: string | null;
+  /** The second, lower step (D342). */
+  secondRateBp?: number | null;
+  secondDays?: number | null;
+  secondUntilDate?: string | null;
 }
 
 export interface PlannedFlowView {

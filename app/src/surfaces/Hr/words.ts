@@ -8,9 +8,9 @@ import { hasMessage } from '../../components/states';
 
 type Translate = (key: string, params?: TParams) => string;
 
-export function warningText(t: Translate, code: string): string {
+export function warningText(t: Translate, code: string, params: { person?: string } = {}): string {
   const key = `spesen.warning.${code}`;
-  return hasMessage(key) ? t(key) : code;
+  return hasMessage(key) ? t(key, { person: params.person ?? '' }) : code;
 }
 
 export function historyText(t: Translate, action: string): string {

@@ -36,6 +36,7 @@ import { WorkspaceProvider } from '../../app/workspace';
 import { installMemoryStorage } from '../../lib/test-support';
 import { hang, neverSettles, watchReads } from '../../test-transport';
 import BankAccounts from './index';
+import de from './messages.de-CH.json';
 
 import activeFixture from './list-bank-accounts.fixture.json';
 import archivedFixture from './list-bank-accounts.archived.fixture.json';
@@ -268,6 +269,19 @@ describe('BankAccounts, five states', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 
+  it('POPULATED: the IBAN copy is the copy icon named for its account, never a "Kopieren" word in the row (owner, 20.12.2026)', async () => {
+    renderBank();
+
+    const qr = (await screen.findByText('PostFinance QR')).closest('tr') as HTMLElement;
+    // The icon's words are its accessible name (and its tooltip), not a caption in the cell.
+    const copy = within(qr).getByRole('button', { name: 'IBAN von PostFinance QR kopieren' });
+    expect(copy).toHaveClass('icon-button');
+    expect(within(qr).queryByText('Kopieren')).not.toBeInTheDocument();
+    // One centred line: the masked IBAN, its icon and the QR chip share the one inline wrapper the
+    // stylesheet keeps no taller than the row.
+    expect(copy.closest('.bank-iban-cell')).not.toBeNull();
+  });
+
   it('POPULATED: renders the recorded rows, masked IBAN, chart number and posted balance', async () => {
     renderBank();
 
@@ -282,7 +296,9 @@ describe('BankAccounts, five states', () => {
     // 1250000 Rappen and 2026-07-19, linked to the entry it posted.
     const balance = within(qr).getByRole('link');
     expect(balance).toHaveAttribute('href', '/journal');
-    expect(balance.textContent).toContain("CHF 12'500.00");
+    // The one currency with a balance stands once, in the column's head.
+    expect(balance.textContent).toContain("12'500.00");
+    expect(screen.getByRole('button', { name: /^Eröffnungssaldo CHF/ })).toBeInTheDocument();
     expect(balance.textContent).toContain('19.07.2026');
 
     const eur = screen.getByText('Raiffeisen EUR').closest('tr') as HTMLElement;
@@ -317,6 +333,36 @@ describe('BankAccounts, five states', () => {
       rules: { region: { enabled: false }, 'page-has-heading-one': { enabled: false } },
     });
     expect(results).toHaveNoViolations();
+  });
+});
+
+// --- the shared list ------------------------------------------------------------------------------
+
+describe('the register on the shared list', () => {
+  const three = () => {
+    const base = activeFixture.bankAccounts[0]!;
+    const account = (id: string, name: string, openingBalanceMinor: number, currency: string) => ({ ...base, id, name, currency, openingBalanceMinor, openingEntryId: `e_${id}`, openingBalanceDate: '2026-01-01' });
+    return ok({ bankAccounts: [account('a', 'Alpha', 100_000, 'CHF'), account('b', 'Beta', 9_000, 'CHF'), account('c', 'Gamma', 20_000, 'CHF')] });
+  };
+  const names = () => [...document.querySelectorAll('tbody [data-col="name"] .bank-row-name')].map((n) => n.textContent);
+
+  it('sorts the opening balance by value and filters by name', async () => {
+    renderBank({ ...HAPPY, list_bank_accounts: three() });
+    await screen.findByText('Alpha');
+    await userEvent.click(screen.getByRole('button', { name: /^Eröffnungssaldo CHF/ }));
+    expect(['Beta,Gamma,Alpha', 'Alpha,Gamma,Beta']).toContain(names().join());
+    await userEvent.click(screen.getByRole('button', { name: `Filter ${de.bank.name}` }));
+    await userEvent.type(screen.getByRole('textbox', { name: `Filter ${de.bank.name}` }), 'Gam');
+    expect(names()).toEqual(['Gamma']);
+  });
+
+  it('accounts in two currencies: each balance says its own', async () => {
+    const base = activeFixture.bankAccounts[0]!;
+    renderBank({ ...HAPPY, list_bank_accounts: ok({ bankAccounts: [{ ...base, openingBalanceMinor: 100_000, openingEntryId: 'e1' }, { ...base, id: 'x', name: 'Euro', currency: 'EUR', openingBalanceMinor: 5_000, openingEntryId: 'e2' }] }) });
+    await screen.findByText('Euro');
+    const cellsOf = [...document.querySelectorAll('tbody [data-col="opening"]')].map((c) => c.textContent);
+    expect(cellsOf[0]).toContain("CHF 1'000.00");
+    expect(cellsOf[1]).toContain('EUR 50.00');
   });
 });
 
@@ -456,6 +502,15 @@ describe('the row overflow, and what governs it', () => {
     expect(screen.getByRole('menuitem', { name: 'Archivieren' })).toBeInTheDocument();
   });
 
+  it('B4: offers it again once the first balance was reversed, and shows no figure', async () => {
+    const reversed = { ...QR, openingBalanceMinor: null, openingBalanceDate: null, openingEntryId: null, reversedOpeningEntryId: 'entry_1' };
+    renderBank({ ...HAPPY, list_bank_accounts: ok({ bankAccounts: [reversed] }) });
+    const row = (await screen.findByText('PostFinance QR')).closest('tr') as HTMLElement;
+    expect(within(row).getByText('noch keiner')).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole('button', { name: 'Aktionen für PostFinance QR' }));
+    expect(screen.getByRole('menuitem', { name: 'Eröffnungssaldo erfassen' })).toBeInTheDocument();
+  });
+
   it('offers it on a row that has no opening entry yet', async () => {
     renderBank();
     const eur = (await screen.findByText('Raiffeisen EUR')).closest('tr') as HTMLElement;
@@ -539,6 +594,18 @@ describe('archiving', () => {
     expect(unarchiveSpy.mock.calls[0][0]).toMatchObject({ bankAccountId: QR.id });
   });
 
+  it.each([
+    [[{ currency: 'CHF', outcome: 'still_named' }, { currency: 'EUR', outcome: 'still_named' }], '«PostFinance QR» ist archiviert. Neue Rechnungen tragen weiterhin seine IBAN, bis du sie im Firmenprofil änderst.'],
+    [[{ currency: 'EUR', outcome: 'refused' }], '«PostFinance QR» ist archiviert. Rechnungen in EUR lassen sich erst ausstellen, wenn du dafür ein anderes Bankkonto wählst.'],
+    [[{ currency: 'EUR', outcome: 'without_payment_part' }], '«PostFinance QR» ist archiviert. Rechnungen in EUR haben keinen Zahlteil, bis du dafür ein anderes Bankkonto wählst.'],
+  ])('B5: says what happens to the invoices that used the account: %j', async (invoices, sentence) => {
+    renderBank({ ...HAPPY, archive_bank_account: ok({ archived: true, invoices }) });
+    const qr = (await screen.findByText('PostFinance QR')).closest('tr') as HTMLElement;
+    await userEvent.click(within(qr).getByRole('button', { name: 'Aktionen für PostFinance QR' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Archivieren' }));
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+  });
+
   it('says which write right is missing, where the write was attempted', async () => {
     renderBank({ ...HAPPY, archive_bank_account: reject('permission_denied', 403) });
     const qr = (await screen.findByText('PostFinance QR')).closest('tr') as HTMLElement;
@@ -555,6 +622,10 @@ describe('archiving', () => {
 });
 
 // --- B-S2, the editor drawer ----------------------------------------------------------------------
+
+/** What holds a key field, as the engine answers it (B1). */
+const HOLD = { reason: 'booked', entryId: 'entry_1', entryDate: '2026-07-10' };
+const RUN = { reason: 'payment_batch', batchId: 'batch_1' };
 
 describe('the BankAccountEditor drawer', () => {
   it('LOADING: proves get_bank_account went in flight before showing its skeleton', async () => {
@@ -584,7 +655,7 @@ describe('the BankAccountEditor drawer', () => {
     expect(within(drawer).getByLabelText('Währung')).toHaveTextContent('EUR');
   });
 
-  it('offers only asset accounts in the picker, never 9100 Eröffnungsbilanz', async () => {
+  it('offers only money accounts in the picker, never 1109, 1060 or 9100', async () => {
     renderBank(HAPPY, { route: `/bank-accounts?account=${EUR.id}` });
     const drawer = await screen.findByRole('dialog', { name: 'Bankkonto bearbeiten' });
     const picker = await within(drawer).findByLabelText('Verknüpftes Konto');
@@ -597,8 +668,38 @@ describe('the BankAccountEditor drawer', () => {
     // The recorded chart's own asset rows, by number AND name, so a renamed seed fails here.
     expect(labels).toContain('1000 Kassenbestand');
     expect(labels).toContain('1020 Bankkonto');
-    // 9100 is equity, and `resolveLedgerAccount` would refuse it, so the picker never offers it.
-    expect(labels.some((label) => label?.startsWith('9100'))).toBe(false);
+    // The engine refuses every other account, so the picker never offers one: not even another asset account.
+    expect(labels.slice(1).map((label) => label?.slice(0, 4))).toEqual(['1000', '1020']);
+  });
+
+  it('under payments.money_accounts = any_asset the picker offers the other asset accounts too', async () => {
+    renderBank({ ...HAPPY, list_money_accounts: ok({ rule: 'any_asset', accounts: [] }) }, { route: `/bank-accounts?account=${EUR.id}` });
+    const drawer = await screen.findByRole('dialog', { name: 'Bankkonto bearbeiten' });
+    await userEvent.click(await within(drawer).findByLabelText('Verknüpftes Konto'));
+    expect(screen.getAllByRole('option').some((option) => option.textContent?.startsWith('1060'))).toBe(true);
+    expect(screen.getAllByRole('option').some((option) => option.textContent?.startsWith('9100'))).toBe(false);
+  });
+
+  it('a Bankkonto on 1109 says so in the list, and its editor still shows and keeps the account', async () => {
+    const wrong = chartFixture.accounts.find((account) => account.number === '1109')!;
+    const old = {
+      ...EUR,
+      ledgerAccountId: wrong.id,
+      ledgerAccountNumber: '1109',
+      ledgerAccountProblem: { reason: 'not_a_money_account', accountNumber: '1109', accountName: wrong.name },
+    };
+    const { container } = renderBank({ ...HAPPY, list_bank_accounts: ok({ bankAccounts: [old] }), get_bank_account: ok({ bankAccount: old }) });
+    await settled(container, old.name);
+    expect(screen.getByText('Kein Geldkonto')).toBeInTheDocument();
+    await userEvent.click(screen.getByText(old.name));
+    const drawer = await screen.findByRole('dialog');
+    expect(await within(drawer).findByLabelText('Verknüpftes Konto')).toHaveTextContent(`1109 ${wrong.name}`);
+  });
+
+  it('a Bankkonto on a money account shows no such word', async () => {
+    const { container } = renderBank();
+    await settled(container, EUR.name);
+    expect(screen.queryByText('Kein Geldkonto')).not.toBeInTheDocument();
   });
 
   it('freezes IBAN, Währung and Konto once an opening entry exists, and SHOWS the reason', async () => {
@@ -640,6 +741,47 @@ describe('the BankAccountEditor drawer', () => {
     expect(sent.iban).toBeUndefined();
     expect(sent.currency).toBeUndefined();
     expect(sent.ledgerAccountId).toBeUndefined();
+  });
+
+  it('B1: IBAN, currency and link are free again once the first balance was reversed, as the engine does', async () => {
+    const reversed = ok({ bankAccount: { ...QR, openingBalanceMinor: null, openingBalanceDate: null, openingEntryId: null, reversedOpeningEntryId: 'entry_1' } });
+    renderBank({ ...HAPPY, get_bank_account: reversed }, { route: `/bank-accounts?account=${QR.id}` });
+    const drawer = await screen.findByRole('dialog', { name: 'Bankkonto bearbeiten' });
+    expect(await within(drawer).findByLabelText('IBAN')).not.toHaveAttribute('readonly');
+  });
+
+  it('B1: greys currency and link once something is booked, keeps the IBAN open and sends no frozen field', async () => {
+    const updateSpy = vi.fn<CannedHandler>(() => ok());
+    const lined = ok({ bankAccount: { ...EUR, locked: { currency: HOLD, ledgerAccountId: HOLD } } });
+    renderBank({ ...HAPPY, get_bank_account: lined, update_bank_account: updateSpy }, { route: `/bank-accounts?account=${EUR.id}` });
+    const drawer = await screen.findByRole('dialog', { name: 'Bankkonto bearbeiten' });
+    expect(await within(drawer).findByLabelText('IBAN')).not.toHaveAttribute('readonly');
+    expect(within(drawer).getByLabelText('Währung')).toBeDisabled();
+    expect(within(drawer).getByLabelText('Verknüpftes Konto')).toBeDisabled();
+    expect(within(drawer).getByText('Währung und verknüpftes Konto sind gesperrt, denn am 10.07.2026 ist darauf gebucht.')).toBeInTheDocument();
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledOnce());
+    expect(updateSpy.mock.calls[0][0].currency).toBeUndefined();
+    expect(updateSpy.mock.calls[0][0].ledgerAccountId).toBeUndefined();
+  });
+
+  it('B1: offers only the currency the bank states when lines are booked in it', async () => {
+    const lined = ok({ bankAccount: { ...EUR, locked: { currency: { ...HOLD, mayBecome: 'CHF' }, ledgerAccountId: HOLD } } });
+    renderBank({ ...HAPPY, get_bank_account: lined }, { route: `/bank-accounts?account=${EUR.id}` });
+    const drawer = await screen.findByRole('dialog', { name: 'Bankkonto bearbeiten' });
+    expect(await within(drawer).findByText('Auf dem Konto ist gebucht. Als Währung geht nur noch CHF, so führt die Bank das Konto.')).toBeInTheDocument();
+    expect(within(drawer).getByLabelText('Verknüpftes Konto')).toBeDisabled();
+    await userEvent.click(within(drawer).getByLabelText('Währung'));
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['EUR', 'CHF']);
+  });
+
+  it('B1: an open payment run greys the currency only', async () => {
+    const lined = ok({ bankAccount: { ...EUR, locked: { iban: RUN, currency: RUN } } });
+    renderBank({ ...HAPPY, get_bank_account: lined }, { route: `/bank-accounts?account=${EUR.id}` });
+    const drawer = await screen.findByRole('dialog', { name: 'Bankkonto bearbeiten' });
+    expect(await within(drawer).findByText('Die Währung ist gesperrt, solange ein Zahlungslauf offen ist.')).toBeInTheDocument();
+    expect(within(drawer).getByLabelText('Währung')).toBeDisabled();
+    expect(within(drawer).getByLabelText('Verknüpftes Konto')).toBeEnabled();
   });
 
   it('names the clashing account on duplicate_iban rather than echoing the number', async () => {
@@ -695,7 +837,7 @@ describe('the BankAccountEditor drawer', () => {
     );
     const drawer = await screen.findByRole('dialog', { name: 'Bankkonto erfassen' });
     expect(
-      await within(drawer).findByText('Dein Kontenplan hat noch keine Aktivkonten. Ein Bankkonto braucht eines.'),
+      await within(drawer).findByText('Dein Kontenplan hat noch kein Geldkonto. Ein Bankkonto braucht eines, zum Beispiel 1020.'),
     ).toBeInTheDocument();
     expect(within(drawer).getByRole('link', { name: 'Kontenplan öffnen' })).toHaveAttribute(
       'href',
@@ -1081,6 +1223,20 @@ describe('the Eröffnungssaldo step', () => {
     expect(await screen.findByText('Das Konto 9100 gibt es schon. Lad die Seite neu.')).toBeInTheDocument();
   });
 
+  it('V1: an account the opening balance sheet holds is refused in one sentence, naming account and day', async () => {
+    await openStep({
+      ...HAPPY,
+      preview_bank_opening_balance: reject('account_already_opened', 422, {
+        accounts: [{ number: '1021', balanceMinor: 1_000_000 }],
+        openings: [{ entryId: 'entry_9', date: '2026-01-01', description: null, balanceMinor: 1_000_000, openedBy: 'opening_balances' }],
+      }),
+    });
+    await userEvent.type(screen.getByLabelText(/Eröffnungssaldo \(EUR\)/), '10000.00');
+    expect(
+      await screen.findByText('Für Konto 1021 gilt schon eine Eröffnung per 01.01.2026.'),
+    ).toBeInTheDocument();
+  });
+
   it('B10: period_locked keeps the step open, names the period and offers both ways out', async () => {
     await openStep({
       ...HAPPY,
@@ -1092,12 +1248,12 @@ describe('the Eröffnungssaldo step', () => {
 
     expect(
       await screen.findByText(
-        'Die Periode 2026-Q1 ist gesperrt. Buch den Saldo auf ein anderes Datum oder öffne die Periode.',
+        'Die Periode 2026-Q1 ist gesperrt. Buch den Saldo auf ein Datum in einer offenen Periode.',
       ),
     ).toBeInTheDocument();
     // A dialog that vanishes on rejection makes the operator rebuild a decision they already made.
     expect(amount).toHaveValue('500.00');
-    expect(screen.getByRole('link', { name: 'Perioden öffnen' })).toHaveAttribute('href', '/periods');
+    expect(screen.getByRole('link', { name: 'Abschluss öffnen' })).toHaveAttribute('href', '/abschluss');
   });
 
   it('B11: prefills the rate for a foreign account and says where it came from', async () => {
@@ -1213,6 +1369,19 @@ describe('the Eröffnungssaldo step', () => {
     expect(screen.getByRole('button', { name: 'Fertig' })).toBeInTheDocument();
   });
 
+  it('SA-S5: a typed rate far from the last one is said beside the figure, before Buchen, and goes with the rate', async () => {
+    const preview = vi.fn<CannedHandler>((input) =>
+      ok({ ...previewFixture, fxRate: input.fxRate, ...(input.fxRate === '9.5' ? { warnings: [{ code: 'rate_far_from_last', baseCurrency: 'EUR', rate: '9.5', lastRate: '0.95', lastAsOf: '2026-07-01', percent: 10 }] } : {}) }),
+    );
+    await openStep({ ...HAPPY, get_exchange_rate: reject('needs_fx_rate', 422), preview_bank_opening_balance: preview });
+    await userEvent.type(screen.getByLabelText(/Eröffnungssaldo \(EUR\)/), '250.00');
+    await userEvent.type(screen.getByLabelText('Kurs EUR zu CHF'), '9.5');
+    expect(await screen.findByText('Der Kurs 9.5 für EUR liegt weit weg vom letzten: 0.95 am 01.07.2026.')).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText('Kurs EUR zu CHF'));
+    await userEvent.type(screen.getByLabelText('Kurs EUR zu CHF'), '0.95');
+    await waitFor(() => expect(screen.queryByText(/liegt weit weg vom letzten/)).not.toBeInTheDocument());
+  });
+
   it('F7: a rate that records cleanly closes the step exactly as before', async () => {
     const postSpy = vi.fn<CannedHandler>(() => ok());
     await openStep({
@@ -1233,6 +1402,86 @@ describe('the Eröffnungssaldo step', () => {
     );
   });
 
+
+  describe('SA-S5: a far rate is never stored or booked without a word', () => {
+    const FAR = { warnings: [{ code: 'rate_far_from_last', baseCurrency: 'EUR', rate: '9.5', lastRate: '0.95', lastAsOf: '2026-07-01', percent: 10 }] };
+    const SENTENCE = 'Der Kurs 9.5 für EUR liegt weit weg vom letzten: 0.95 am 01.07.2026.';
+    const order: string[] = [];
+    const call = (name: string, answer: () => ReturnType<CannedHandler>) => vi.fn<CannedHandler>(() => (order.push(name), answer()));
+    /** 9.5 typed for EUR `amount`; the preview answers `preview`, and the box is ticked when `remember`. */
+    const type = async (amount: string, canned: { preview: CannedHandler; post: () => ReturnType<CannedHandler>; memo?: () => ReturnType<CannedHandler>; remember?: boolean }) => {
+      order.length = 0;
+      const memo = call('memo', canned.memo ?? (() => ok()));
+      await openStep({
+        ...HAPPY,
+        get_exchange_rate: reject('needs_fx_rate', 422),
+        preview_bank_opening_balance: canned.preview,
+        record_exchange_rate: memo,
+        set_bank_opening_balance: call('post', canned.post),
+      });
+      await userEvent.type(screen.getByLabelText(/Eröffnungssaldo \(EUR\)/), amount);
+      await userEvent.type(screen.getByLabelText('Kurs EUR zu CHF'), '9.5');
+      if (canned.remember !== false) await userEvent.click(screen.getByLabelText('Kurs merken'));
+      return memo;
+    };
+    const stays = async () => {
+      expect(await screen.findByText(SENTENCE)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Buchen' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Fertig' })).toBeInTheDocument();
+    };
+    const lost: CannedHandler = () => reject('period_locked', 422);
+
+    it('a posting that is refused remembers no rate', async () => {
+      const memo = await type('1000.00', { preview: lost, post: () => reject('period_locked', 422) });
+      await clickBuchen();
+      await waitFor(() => expect(order).toEqual(['post']));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Buchen' })).toBeEnabled());
+      expect(memo).not.toHaveBeenCalled();
+    });
+
+    it('the rate is remembered after the posting, and what the preview could not say is said then', async () => {
+      await type('1000.00', { preview: lost, post: () => ok(), memo: () => ok(FAR) });
+      await clickBuchen();
+      await stays();
+      expect(order).toEqual(['post', 'memo']);
+      expect(screen.queryByText(/Der Kurs wurde nicht gespeichert/)).not.toBeInTheDocument();
+    });
+
+    it('without the box, Buchen before the preview answered: the posting itself says it', async () => {
+      // LOADING-PROOF-EXEMPT: no loading state is asserted: the preview is asked and never answers on purpose, and the sentence awaited is the posting's own.
+      const preview = vi.fn<CannedHandler>(() => new Promise<never>(() => {}) as never);
+      const memo = await type('1000.00', { preview, post: () => ok(FAR), remember: false });
+      await waitFor(() => expect(preview).toHaveBeenCalled());
+      await clickBuchen();
+      await stays();
+      expect(memo).not.toHaveBeenCalled();
+    });
+
+    it('the memo refused as well: both are said', async () => {
+      await type('1000.00', { preview: lost, post: () => ok(FAR), memo: () => reject('rate_conflict', 422, { storedRate: '0.95' }) });
+      await clickBuchen();
+      await stays();
+      expect(screen.getByText('Der Saldo ist gebucht. Der Kurs wurde nicht gespeichert.')).toBeInTheDocument();
+    });
+
+    it('said in the preview already: the step closes', async () => {
+      await type('1000.00', { preview: () => ok({ ...previewFixture, fxRate: '9.5', ...FAR }), post: () => ok(FAR), memo: () => ok(FAR) });
+      expect(await screen.findByText(SENTENCE)).toBeInTheDocument();
+      await clickBuchen();
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Eröffnungssaldo' })).not.toBeInTheDocument());
+      expect(order).toEqual(['post', 'memo']);
+    });
+
+    it('at 0 nothing is converted: the box goes, and a tick from before stores nothing', async () => {
+      const memo = await type('5', { preview: lost, post: () => ok() });
+      await userEvent.clear(screen.getByLabelText(/Eröffnungssaldo \(EUR\)/));
+      await userEvent.type(screen.getByLabelText(/Eröffnungssaldo \(EUR\)/), '0');
+      expect(screen.queryByLabelText('Kurs merken')).not.toBeInTheDocument();
+      await clickBuchen();
+      await waitFor(() => expect(order).toEqual(['post']));
+      expect(memo).not.toHaveBeenCalled();
+    });
+  });
 
   it('F6: Escape closes the row-launched step, exactly as it closes the editor drawer', async () => {
     // One job, one component. The row-launched drawer hand-rolled the overlay and the dialog panel
@@ -1439,7 +1688,7 @@ describe('the Eröffnungssaldo step', () => {
     await userEvent.type(screen.getByLabelText(/Eröffnungssaldo \(EUR\)/), '100.00');
     expect(
       await screen.findByText(
-        'Die Periode 2026-Q1 ist gesperrt. Buch den Saldo auf ein anderes Datum oder öffne die Periode.',
+        'Die Periode 2026-Q1 ist gesperrt. Buch den Saldo auf ein Datum in einer offenen Periode.',
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Buchen' })).toBeEnabled();
@@ -1462,7 +1711,7 @@ describe('the Eröffnungssaldo step', () => {
     await clickBuchen();
 
     const refusal =
-      'Die Periode 2026-Q1 ist gesperrt. Buch den Saldo auf ein anderes Datum oder öffne die Periode.';
+      'Die Periode 2026-Q1 ist gesperrt. Buch den Saldo auf ein Datum in einer offenen Periode.';
     expect(await screen.findByText(refusal)).toBeInTheDocument();
 
     // One change event to a second readable amount, for the reason the figure test spells out.
@@ -1489,14 +1738,14 @@ describe('the Eröffnungssaldo step', () => {
     await clickBuchen();
 
     await screen.findByText(
-      'Die Periode 2026-Q1 ist gesperrt. Buch den Saldo auf ein anderes Datum oder öffne die Periode.',
+      'Die Periode 2026-Q1 ist gesperrt. Buch den Saldo auf ein Datum in einer offenen Periode.',
     );
 
     fireEvent.change(amount, { target: { value: '250.00' } });
 
     expect(
       await screen.findByText(
-        'Die Periode 2026-Q3 ist gesperrt. Buch den Saldo auf ein anderes Datum oder öffne die Periode.',
+        'Die Periode 2026-Q3 ist gesperrt. Buch den Saldo auf ein Datum in einer offenen Periode.',
       ),
     ).toBeInTheDocument();
   });
@@ -1615,7 +1864,7 @@ describe('the Eröffnungssaldo step', () => {
     await transport.started('preview_bank_opening_balance');
 
     await screen.findByText(
-      'Die Periode 2026-Q1 ist gesperrt. Buch den Saldo auf ein anderes Datum oder öffne die Periode.',
+      'Die Periode 2026-Q1 ist gesperrt. Buch den Saldo auf ein Datum in einer offenen Periode.',
     );
     await waitFor(() => expect(screen.queryByText('wird berechnet')).not.toBeInTheDocument());
     // Nothing is being calculated, so the readout is absent rather than pending.
@@ -1688,7 +1937,7 @@ describe('the Eröffnungssaldo step', () => {
     // A different account, in ITS own currency, with nothing typed and its own creation date.
     const amount = await screen.findByLabelText(/Eröffnungssaldo \(CHF\)/);
     expect(amount).toHaveValue('');
-    expect(screen.getByLabelText('Datum')).toHaveValue(QR.createdAt.slice(0, 10));
+    expect(screen.getByLabelText('Datum')).toHaveValue(QR.createdAt.slice(0, 10).split('-').reverse().join('.'));
   });
 
   it('has no axe violations on a SETTLED opening step', async () => {

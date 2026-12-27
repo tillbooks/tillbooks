@@ -1,0 +1,51 @@
+{
+  "surfaces/Kasse/Kassen/Kassen.tsx#Kassen:datatable:1": {
+    "what": "Kassen",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_cash_registers"
+  },
+  "surfaces/Kasse/Kassenbuch/Kassenbuch.tsx#Kassenbuch:datatable:1": {
+    "what": "Kassenbuch",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "cash_book for one month; the running balance neither sorts nor filters, and hides while another order is on"
+  },
+  "surfaces/Kasse/Kassensturz/Kassensturz.tsx#Kassensturz:datatable:1": {
+    "what": "Kassenstürze, by state",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "grouped rows"
+  },
+  "surfaces/Kasse/Statement/Statement.tsx#Statement:datatable:1": {
+    "what": "the cash book as a statement",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a running balance reads in date order only"
+  },
+  "surfaces/Kasse/Tagesumsatz/Tagesumsatz.tsx#Tagesumsatz:datatable:1": {
+    "what": "Tagesumsätze",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_cash_takings, one month"
+  },
+  "surfaces/Kasse/Tagesumsatz/Tagesumsatz.tsx#TakingsForm:rows:1": {
+    "what": "lines of one day's takings",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "fields, one line per rate"
+  },
+  "surfaces/Kasse/Verkauf/Verkauf.tsx#Verkauf:table:1": {
+    "what": "positions of the sale being typed",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an editor grid"
+  }
+}

@@ -26,6 +26,7 @@
  * because both deliveries resolve the same id and therefore the same `event_ref`.
  */
 
+
 /** One triggerable moment. Four facts, and adding a fifth row is the entire opt-in. */
 export interface AutomationEventDef {
   /** The stable id used on the wire as `trigger.event`. */
@@ -42,6 +43,21 @@ export interface AutomationEventDef {
    * The entity id a condition reads stays `entityIdPath`.
    */
   readonly occurrenceIdPaths?: readonly string[];
+  /** For an event no single verb emits: the verbs a rule on it may not name as its action (`isSelfTriggering`). */
+  readonly selfTriggers?: readonly string[];
+  /**
+   * A verb that does one act to several records (A25 §11 `approve_entries`): the dot path of the list in the payload.
+   * Each element is one occurrence, dispatched as if its own single verb had done it: `result` is the element, and
+   * `input` carries it too. `entityIdPath` reads that payload.
+   */
+  readonly eachOf?: string;
+  /**
+   * For an event the engine builds itself (`emittedBy: ''`): the part its payload has beside `input` and `result`. Absent
+   * on such a row: core never raises it, so nobody here knows its payload. `payload-parts.test.mjs` holds it to the producer.
+   */
+  readonly part?: string;
+  /** The dispatch sets the entity kind per occurrence, so the record may be of any kind (`entityKind` is absent). */
+  readonly anyKind?: true;
 }
 
 /**
@@ -90,6 +106,7 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
 
   // --- A14, payments ---------------------------------------------------------------------------
   { event: 'payment.recorded', emittedBy: 'record_payment', entityKind: 'payment', entityIdPath: 'result.paymentId' },
+  { event: 'payment.allocation_released', emittedBy: 'release_payment_allocation', entityKind: 'payment', entityIdPath: 'result.paymentId' },
   { event: 'payment.reversed', emittedBy: 'reverse_payment', entityKind: 'payment', entityIdPath: 'input.paymentId' },
 
   // --- A17, vendor bills -----------------------------------------------------------------------
@@ -111,22 +128,30 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   { event: 'vendor_bill.hold_changed', emittedBy: 'set_vendor_bill_hold', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
   { event: 'vendor_bill.draft_updated', emittedBy: 'update_vendor_bill_draft', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
   { event: 'vendor_bill.reference_updated', emittedBy: 'update_vendor_bill_reference', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'vendor_bill.due_date_changed', emittedBy: 'change_vendor_bill_due_date', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'vendor_bill.replaced', emittedBy: 'correct_vendor_bill', entityKind: 'vendor_bill', entityIdPath: 'result.vendorBillId' },
   { event: 'vendor_bill.written_off', emittedBy: 'write_off_migrated_vendor_bill', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
   { event: 'bill_series.generated', emittedBy: 'run_due_bill_series', entityKind: 'bill_series', entityIdPath: 'input.idempotencyKey' },
   { event: 'vendor_bill.approved', emittedBy: 'approve_vendor_bill', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
   { event: 'vendor_bill.rejected', emittedBy: 'reject_vendor_bill', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
   { event: 'vendor_bill.reclassified', emittedBy: 'reclassify_vendor_bill', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
   { event: 'vendor_bill.vat_corrected', emittedBy: 'correct_vendor_bill_vat', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'supplier_prepayment.invoice_drafted', emittedBy: 'create_supplier_prepayment_invoice', entityKind: 'vendor_bill', entityIdPath: 'result.vendorBillId' },
   { event: 'supplier_prepayment.recorded', emittedBy: 'create_supplier_prepayment', entityKind: 'supplier_prepayment', entityIdPath: 'result.supplierPrepaymentId' },
   { event: 'vendor_bill.retention_released', emittedBy: 'release_bill_retention', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
   { event: 'supplier_prepayment.applied', emittedBy: 'apply_supplier_prepayment', entityKind: 'supplier_prepayment', entityIdPath: 'input.supplierPrepaymentId' },
+  { event: 'supplier_prepayment.written_off', emittedBy: 'write_off_supplier_prepayment', entityKind: 'supplier_prepayment', entityIdPath: 'input.supplierPrepaymentId' },
+  { event: 'supplier_prepayment.use_released', emittedBy: 'release_supplier_prepayment_use', entityKind: 'supplier_prepayment', entityIdPath: 'result.supplierPrepaymentId' },
+  { event: 'supplier_prepayment.application_released', emittedBy: 'release_supplier_prepayment_application', entityKind: 'supplier_prepayment', entityIdPath: 'result.supplierPrepaymentId' },
   { event: 'vendor_credit.posted', emittedBy: 'post_vendor_credit', entityKind: 'vendor_credit', entityIdPath: 'input.vendorCreditId' },
   { event: 'vendor_credit.applied', emittedBy: 'apply_vendor_credit', entityKind: 'vendor_credit', entityIdPath: 'input.vendorCreditId' },
+  { event: 'vendor_credit.application_released', emittedBy: 'release_vendor_credit_application', entityKind: 'vendor_credit', entityIdPath: 'result.vendorCreditId' },
   { event: 'vendor_credit.refunded', emittedBy: 'refund_vendor_credit', entityKind: 'vendor_credit', entityIdPath: 'input.vendorCreditId' },
   { event: 'vendor_credit.voided', emittedBy: 'void_vendor_credit', entityKind: 'vendor_credit', entityIdPath: 'input.vendorCreditId' },
   { event: 'creditor_iban.decided', emittedBy: 'confirm_creditor_iban', entityKind: 'contact', entityIdPath: 'input.vendorId' },
   { event: 'payment_batch.item_removed', emittedBy: 'remove_payment_batch_item', entityKind: 'payment_batch', entityIdPath: 'input.batchId' },
   { event: 'payment_batch.status_report', emittedBy: 'import_pain002', entityKind: 'payment_batch', entityIdPath: 'result.batchId' },
+  { event: 'payment_batch.advice_marked', emittedBy: 'mark_payment_advice_sent', entityKind: 'payment_batch', entityIdPath: 'input.batchId' },
   { event: 'payment_batch.released', emittedBy: 'release_payment_batch', entityKind: 'payment_batch', entityIdPath: 'input.batchId' },
 
   // --- A15, dunning ----------------------------------------------------------------------------
@@ -154,6 +179,9 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   // (the `events.ts` warning above, verbatim). A36 closed this at its root: the event rides A36's
   // dedicated `review_bank_txn` verb, one call per booked debit, resolving `result.needsReviewTxnId`
   // (null-collapsed like `qr_match.needs_review`, so a txn with a good proposal emits no occurrence).
+  // A19 US-A19.9: the IBAN of one of our own accounts. `result.ibanChange` is there only when it really changed, so another
+  // edit emits nothing; the trace row names the occurrence, because one account can change twice.
+  { event: 'bank_account.iban_changed', emittedBy: 'update_bank_account', entityKind: 'bank_account', entityIdPath: 'result.ibanChange.bankAccountId', occurrenceIdPaths: ['result.ibanChange.traceId'] },
   { event: 'bank_statement.imported', emittedBy: 'import_camt', entityIdPath: 'result.statementId' },
   { event: 'bank_txn.needs_review', emittedBy: 'review_bank_txn', entityKind: 'bank_txn', entityIdPath: 'result.needsReviewTxnId' },
   { event: 'bank_txn.matched', emittedBy: 'confirm_match', entityKind: 'bank_txn', entityIdPath: 'input.bankTxnId' },
@@ -237,7 +265,10 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   // `period.closed` shape, so a re-prepare of one period is ONE occurrence however often it re-runs.
   { event: 'review.entry_commented', emittedBy: 'comment_entry', entityKind: 'entry_review', entityIdPath: 'result.reviewId' },
   { event: 'review.entry_flagged', emittedBy: 'flag_entry', entityKind: 'entry_review', entityIdPath: 'result.reviewId' },
+  // Several at once: one occurrence per entry approved, the skipped ones none. Before the single verb's row, which names the event.
+  { event: 'review.entry_approved', emittedBy: 'approve_entries', entityKind: 'entry_review', entityIdPath: 'result.reviewId', eachOf: 'result.approved' },
   { event: 'review.entry_approved', emittedBy: 'approve_entry', entityKind: 'entry_review', entityIdPath: 'result.reviewId' },
+  { event: 'review.entry_unflagged', emittedBy: 'unflag_entry', entityKind: 'entry_review', entityIdPath: 'result.reviewId' },
   { event: 'review.period_prepared', emittedBy: 'prepare_period', entityIdPath: 'input.period' },
 
   // --- A26, agent bookkeeping (§6b: A26 emits, so a rule elsewhere can react) -------------------
@@ -388,12 +419,12 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   // (`src/core/tasks/tickSource.ts`), reading the SAME predicate `tasks_reminders_due` answers
   // with. The occurrence key is `task.due:<taskId>:<effective instant>`, so one due-moment fires
   // once however many ticks see it, and a snooze expiry is a genuinely new occurrence.
-  { event: 'task.due', emittedBy: '', entityKind: 'task', entityIdPath: '' },
+  { event: 'task.due', emittedBy: '', entityKind: 'task', entityIdPath: '', part: 'task' },
   // D239 pj-bud-alert: `project.budget_reached` has NO emitting verb either: a budget is reached by work being
   // recorded, so it fires from the tick through B03's `TICK_SOURCES` row (`src/core/costing/tickSource.ts`), over
   // the same predicate `costing_budget_alerts` answers with. The occurrence key is
   // `project.budget_reached:<project>:<threshold>:<budget>:<period>`, so each threshold fires once per project.
-  { event: 'project.budget_reached', emittedBy: '', entityKind: 'project', entityIdPath: '' },
+  { event: 'project.budget_reached', emittedBy: '', entityKind: 'project', entityIdPath: '', part: 'budget' },
 
   // --- C01, leads & deals (spec §6b: OP8) ------------------------------------------------------
   // Three moments a rule may react to ("when a deal enters Offerte, log a follow-up"; "when a deal
@@ -471,17 +502,15 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   { event: 'remittance_advice.created', emittedBy: 'vendor_portal_remittance_create', entityKind: 'remittance_advice', entityIdPath: 'result.adviceId' },
 
   // --- D01, inventory / stock (spec §6b: OP8) --------------------------------------------------
-  // `stock.low_stock_reached` rides `stock_move` and resolves from `result.lowStockReachedItemId`,
-  // which the engine sets to the item id ONLY on a DOWNWARD crossing of the D00 reorder point (a move
-  // that drives total on-hand from above the reorder point to at/below it) and null otherwise (the
-  // `dunning.proposed` null-collapse, used deliberately): a move that does not cross emits no
-  // occurrence, so a rule fires once per crossing rather than once per movement. Checked against
-  // `recordStockMove`'s real payload in `core/stock/movements.ts`. `entityKind` is `item`, the
-  // OP3-registered kind, so a condition can read a custom field off the item. A transfer nets zero on
-  // total on-hand and so never crosses. The plausible rule (§6b) is "when an item goes low, draft a
-  // D02 purchase"; `stock_move` and `stock_location_upsert` stay legal automation ACTIONS, while
-  // `stock_run_valuation` and `stock_stocktake_commit` are on the denylist.
-  { event: 'stock.low_stock_reached', emittedBy: 'stock_move', entityKind: 'item', entityIdPath: 'result.lowStockReachedItemId' },
+  // `stock.low_stock_reached` has NO single emitting verb (D01 §12): a delivery, a till sale, a count, an adjustment or a
+  // supplier return empties a shelf as well as `stock_move` does. The one writer of `stock_movement` notes the item's
+  // total before the act (`core/stock/crossingFrame.ts`), and the registry hands every DOWNWARD crossing of the D00
+  // reorder point to G01 after the commit (`core/stock/lowStockEvents.ts`), once per item and act, so an act that
+  // crosses nothing emits nothing. `entityKind` is `item`, so a condition can read a custom field off the item. The
+  // plausible rule (§6b) is "when an item goes low, draft a D02 purchase"; `stock_move` and `stock_location_upsert` stay
+  // legal automation ACTIONS (not of a rule on this very event, see `selfTriggers`), while `stock_run_valuation` and
+  // `stock_stocktake_commit` are on the denylist.
+  { event: 'stock.low_stock_reached', emittedBy: '', entityKind: 'item', entityIdPath: 'result.lowStockReachedItemId', selfTriggers: ['stock_move', 'inventory_move'], part: 'lowStock' },
 
   // --- D03, sales orders & delivery notes (spec §5/§6b: OP8) ----------------------------------
   // The six fulfilment moments. Each `entityKind` is the OP3-registered D03 kind so a rule condition
@@ -681,12 +710,17 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   // not an OP3 workspace entity kind (the `period.closed` shape).
   { event: 'environment.created', emittedBy: 'env_create', entityIdPath: 'result.environment.name' },
   { event: 'environment.switched', emittedBy: 'env_switch', entityIdPath: 'result.active' },
+  { event: 'environment.renamed', emittedBy: 'env_rename', entityIdPath: 'result.name' },
   { event: 'environment.reset', emittedBy: 'env_reset', entityIdPath: 'result.name' },
   { event: 'environment.deleted', emittedBy: 'env_delete', entityIdPath: 'result.name' },
   // Phase B: a copy finished. Resolves from the CONFIRMED result`s `target` (a P8 plan carries none, so
   // an unconfirmed preview emits nothing). No entityKind: an environment is host-level (the env_* shape).
   { event: 'environment.copied', emittedBy: 'env_copy', entityIdPath: 'result.target' },
 
+  // --- A12, recurring invoices (US-A12.31) -------------------------------------------------------
+  // `recurring.renewal_soon` has no emitting verb: a yearly run comes closer by time passing, so it fires from the tick
+  // (`src/core/recurring/renewal.ts`) under `recurring.renewal_notice_days`, once per Serie and run date.
+  { event: 'recurring.renewal_soon', emittedBy: '', entityKind: 'recurring_schedule', entityIdPath: '', part: 'renewal' },
   // --- H02/H04/H06/H08, fixed assets (D241 an-api-events and an-mnt-warranty, US-H09.14, US-H08.7) ---
   // Four moments a rule may react to. Acquired and disposed key on `input.assetId` (both verbs require
   // it and an `idempotencyKey`, so a replay is ONE occurrence and a re-acquisition after an undo, under
@@ -702,7 +736,7 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   { event: 'asset.acquired', emittedBy: 'asset_acquire', entityKind: 'asset', entityIdPath: 'input.assetId' },
   { event: 'asset_depreciation_run.posted', emittedBy: 'asset_depreciation_run_post', entityIdPath: 'result.postedRunId' },
   { event: 'asset.disposed', emittedBy: 'asset_dispose', entityKind: 'asset', entityIdPath: 'input.assetId' },
-  { event: 'asset.warranty_due', emittedBy: '', entityKind: 'asset', entityIdPath: '' },
+  { event: 'asset.warranty_due', emittedBy: '', entityKind: 'asset', entityIdPath: '', part: 'asset' },
   // --- D236 Einkauf (slice LC, ek-agent-events): landed cost allocated and reversed. Each resolves from a
   // null-collapse id the verb returns ONLY on the act that happened (`allocatedVoucherId` on a confirm that
   // allocated, `reversedVoucherId` on a reverse that reversed), so a refusal or replay emits nothing new.
@@ -718,9 +752,9 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   { event: 'supplier_return.credited', emittedBy: 'supplier_return_link_credit', entityIdPath: 'result.creditedReturnId' },
 
   // --- G01, the cadences. No emitting verb: `tick.ts` produces these. --------------------------
-  { event: 'schedule.daily', emittedBy: '', entityIdPath: '' },
-  { event: 'schedule.weekly', emittedBy: '', entityIdPath: '' },
-  { event: 'schedule.monthly', emittedBy: '', entityIdPath: '' },
+  { event: 'schedule.daily', emittedBy: '', entityIdPath: '', part: 'schedule' },
+  { event: 'schedule.weekly', emittedBy: '', entityIdPath: '', part: 'schedule' },
+  { event: 'schedule.monthly', emittedBy: '', entityIdPath: '', part: 'schedule' },
   // --- R01, the Kassenbuch (D243). Events between this banner and its end marker. -------------------------------------------------
   // A booked cash entry is a posted journal entry: a rule may REACT to it (never cause it, the verb is denied).
   { event: 'cash.entry_booked', emittedBy: 'book_cash_entry', entityKind: 'journal_entry', entityIdPath: 'result.entryId' },
@@ -762,6 +796,18 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
 
   // --- R07, reports, procedure and agent (D243). Events between this banner and its end marker. -------------------------------------------------
   // (R07 end)
+
+  // --- K6, the one status door (G24 US-G24.27). Events between this banner and its end marker. ----------------------------------------------
+  // `document.status_changed` has NO single emitting verb: every legal-status move of every document family goes
+  // through the one status door (`customization/process/statusDoor.ts`), whichever verb or tick made it, so the
+  // registry hands the moves a committed write made to G01 itself (`customization/process/statusEvents.ts`), after
+  // the commit, never from inside the transaction. The payload is versioned (`change.version`, 1) and carries the
+  // family, the kind, the document id, `from` and `to` of the legal tier, and the work tier's `workFrom`/`workTo`
+  // (null until K7). The occurrence key names the move itself (`family:id:from>to:at:n`), so one move fires once.
+  // The entity id a condition reads is `change.documentId`; `entityKind` stays unset because the families span
+  // several OP3 kinds (the dispatch sets the kind per move where the family has one).
+  { event: 'document.status_changed', emittedBy: '', entityIdPath: 'change.documentId', part: 'change', anyKind: true },
+  // (K6 end)
 ];
 
 const BY_EVENT: ReadonlyMap<string, AutomationEventDef> = new Map(
@@ -783,6 +829,11 @@ const BY_VERB: ReadonlyMap<string, readonly AutomationEventDef[]> = (() => {
 /** The registry row for an event id, or undefined when it is not registered. */
 export function automationEventDef(event: unknown): AutomationEventDef | undefined {
   return typeof event === 'string' ? BY_EVENT.get(event) : undefined;
+}
+
+/** Every row of an event: several verbs may emit one, each with its own input. */
+export function automationEventRows(event: string): readonly AutomationEventDef[] {
+  return AUTOMATION_EVENTS.filter((e) => e.event === event);
 }
 
 /** Every registered event id, for the Studio's picker and for a message that names them. */

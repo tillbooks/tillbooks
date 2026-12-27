@@ -84,7 +84,20 @@ export function inventoryBalanceByLocation(ctx: WorkspaceContext, input: Balance
     }
   }
 
-  return ok({ rows, warehouseTotals: [...rollup.values()] });
+  // The day of the last movement these quantities count. A movement can be dated ahead (a count for the year end), so who
+  // sets a value beside a quantity takes the value at least as of this day. Older books can hold a movement whose date is no
+  // date (`stock_move` took any text): it is left out, or nobody could ask for a value at that day.
+  const last = ctx.store.db
+    .prepare(
+      `SELECT MAX(m.moved_at) AS movedAt
+         FROM stock_movement m
+         JOIN stock_location l ON l.id = m.location_id
+        WHERE ${clauses.join(' AND ')}
+          AND m.moved_at = date(m.moved_at)`,
+    )
+    .get(...params) as { movedAt: string | null };
+
+  return ok({ rows, warehouseTotals: [...rollup.values()], lastMovementDate: last.movedAt });
 }
 
 export function inventoryEnsureDefaultLocation(ctx: WorkspaceContext): Result {

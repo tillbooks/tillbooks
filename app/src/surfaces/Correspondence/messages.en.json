@@ -34,11 +34,20 @@
       "adapter_apple_mail": "Apple Mail",
       "adapter_thunderbird": "Thunderbird",
       "storePath": "Path to the mail store",
-      "address": "Email address"
+      "address": "Email address",
+      "owner": "Belongs to",
+      "owner_info": "An account from the backup knows other messages than this folder holds. Give it the folder if your mail program is still fetching. With 0 messages, check the path first.",
+      "owner_info_connected": "A connected account misses messages that are here. If you give it this folder, it leaves its present one.",
+      "owner_connected": "Connected account, {found} of {letters} messages here, newest {date}",
+      "owner_pick": "Choose",
+      "owner_waiting": "Account from the backup, {found} of {letters} messages here",
+      "owner_waiting_newest": "Account from the backup, {found} of {letters} messages here, newest {date}",
+      "owner_new": "New account"
     },
     "account": {
       "title": "Account",
       "connected": "Connected: {address}",
+      "noFolder": "Not connected: {address}",
       "lastIndexed": "Last indexed: {at}",
       "never": "Never indexed"
     },
@@ -83,7 +92,9 @@
       "permissionDenied": {
         "read": "This needs the \"Read the local mail index and threads\" right.",
         "write": "This needs the \"Connect a local mail store and write drafts\" right."
-      }
+      },
+      "account_unclear": "Choose under \"Belongs to\" whose folder this is. Nothing was changed.",
+      "message_awaited": "This message is not in your mail folder yet."
     },
     "search": "Search threads",
     "filter": {

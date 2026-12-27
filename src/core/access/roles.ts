@@ -16,9 +16,9 @@
  * never changes a meaning, and `capability.ts` reads the same bundle either way.
  */
 
+import { applyAccessChange } from './accessWrite.js';
 import { ok, err } from '../result.js';
-import { isTokenActor } from './actors.js';
-import type { Result } from '../result.js';
+import type { Err, Result } from '../result.js';
 import type { WorkspaceContext } from '../context.js';
 import { requireString, optionalId } from '../ledger/inputGuards.js';
 import type { Capability } from './capabilities.js';
@@ -27,11 +27,15 @@ import {
   EDITABLE_BUILTIN_ROLES,
   OWNER_ROLE,
   VIEWER_ROLE,
-  defaultCapabilitiesFor,
   isCapability,
   isFixedRole,
 } from './capabilities.js';
 import { resolveCapabilities } from './capability.js';
+import { actionNeeds, actionRightsOn, blockedActionsOf, sodConflictsOf, sodMode } from './accessRules.js';
+import { AREA_TABLE, ROLE_TEMPLATE_IDS, placeOfAction, readAreas, templateRights } from './areaWords.js';
+import type { AreaState } from './areaWords.js';
+import { lastRoleChanges, originOf } from './roleAreas.js';
+import type { RoleOrigin } from './roleAreas.js';
 
 export interface RoleView {
   id: string;
@@ -44,6 +48,44 @@ export interface RoleView {
   archived: boolean;
   /** How many members currently hold this role, so the Roles tab can warn before an archive. */
   memberCount: number;
+  /** The role in the words of `areaWords.ts` (US-A24.29), one entry per area in the table's order. */
+  areas: readonly AreaState[];
+  /** Blocked actions per area, only while `access.action_rights` is on and the role blocks one there. */
+  blockedByArea?: Readonly<Record<string, number>>;
+  /** The `access.sod_rules` pairs the role combines, only while `access.sod_mode` is on. */
+  conflicts?: readonly string[];
+  /** The last change the audit log holds; absent for a role nobody has changed. */
+  changedAt?: string;
+  changedBy?: string | null;
+  /** What it was copied from and the areas that differ from it now (US-A24.28). */
+  origin?: RoleOrigin;
+}
+
+/** What the table and the log add to a role, read once per answer. */
+function roleReader(ctx: WorkspaceContext): (roleId: string, rights: readonly Capability[], copiedFrom?: string | null) => Pick<RoleView, 'areas' | 'blockedByArea' | 'conflicts' | 'changedAt' | 'changedBy' | 'origin'> {
+  const changes = lastRoleChanges(ctx);
+  const blocksOn = actionRightsOn(ctx);
+  const pairsOn = sodMode(ctx) !== 'off';
+  return (roleId, rights, copiedFrom = null) => {
+    const held = new Set(rights);
+    const change = changes.get(roleId);
+    const origin = originOf(ctx, copiedFrom, held);
+    const blocked: Record<string, number> = {};
+    if (blocksOn && !isFixedRole(roleId)) {
+      for (const action of blockedActionsOf(ctx, roleId)) {
+        const { area } = placeOfAction(actionNeeds(action));
+        blocked[area] = (blocked[area] ?? 0) + 1;
+      }
+    }
+    const conflicts = pairsOn ? sodConflictsOf(ctx, roleId, rights) : [];
+    return {
+      areas: readAreas(held),
+      ...(Object.keys(blocked).length > 0 ? { blockedByArea: blocked } : {}),
+      ...(conflicts.length > 0 ? { conflicts } : {}),
+      ...(change === undefined ? {} : { changedAt: change.at, changedBy: change.actor }),
+      ...(origin === undefined ? {} : { origin }),
+    };
+  };
 }
 
 interface RoleDefRow {
@@ -52,6 +94,7 @@ interface RoleDefRow {
   capabilities_json: string;
   is_builtin: number;
   archived: number;
+  copied_from: string | null;
 }
 
 /**
@@ -61,27 +104,9 @@ interface RoleDefRow {
  * every read path, and it never overwrites a bundle a workspace has already tuned.
  */
 export function seedBuiltinRoles(ctx: WorkspaceContext): void {
-  const now = ctx.clock.now();
-  const insert = ctx.store.db.prepare(
-    `INSERT INTO role_def
-       (id, workspace_id, name, capabilities_json, is_builtin, archived, created_by, created_at, updated_at)
-     SELECT ?, ?, ?, ?, 1, 0, ?, ?, ?
-      WHERE NOT EXISTS (SELECT 1 FROM role_def WHERE workspace_id = ? AND id = ?)`,
-  );
-  for (const roleId of EDITABLE_BUILTIN_ROLES) {
-    const defaults = defaultCapabilitiesFor(roleId) ?? [];
-    insert.run(
-      roleId,
-      ctx.workspaceId,
-      roleId,
-      JSON.stringify(defaults),
-      ctx.actor,
-      now,
-      now,
-      ctx.workspaceId,
-      roleId,
-    );
-  }
+  // Written by `accessWrite.ts` (`system.seed_roles`): the code defaults, never a change of meaning.
+  const seeded = applyAccessChange(ctx, { kind: 'system.seed_roles' });
+  if (!seeded.ok) throw new Error(`seedBuiltinRoles: ${seeded.error}`);
 }
 
 function memberCounts(ctx: WorkspaceContext): Map<string, number> {
@@ -108,16 +133,20 @@ function memberCounts(ctx: WorkspaceContext): Map<string, number> {
  * owner precisely because an operator can SEE the grant on this screen and narrow it, so a screen
  * that under-reports access removes the mitigation the decision was bought with.
  */
-function anchorViews(ctx: WorkspaceContext, counts: Map<string, number>): RoleView[] {
-  return [OWNER_ROLE, VIEWER_ROLE].map((roleId) => ({
-    id: roleId,
-    name: roleId,
-    isBuiltin: true,
-    isFixed: true,
-    capabilities: resolveCapabilities(ctx.store, ctx.workspaceId, roleId),
-    archived: false,
-    memberCount: counts.get(roleId) ?? 0,
-  }));
+function anchorViews(ctx: WorkspaceContext, counts: Map<string, number>, readRole: ReturnType<typeof roleReader>): RoleView[] {
+  return [OWNER_ROLE, VIEWER_ROLE].map((roleId) => {
+    const capabilities = resolveCapabilities(ctx.store, ctx.workspaceId, roleId);
+    return {
+      id: roleId,
+      name: roleId,
+      isBuiltin: true,
+      isFixed: true,
+      capabilities,
+      archived: false,
+      memberCount: counts.get(roleId) ?? 0,
+      ...readRole(roleId, capabilities),
+    };
+  });
 }
 
 /**
@@ -139,9 +168,10 @@ function anchorViews(ctx: WorkspaceContext, counts: Map<string, number>): RoleVi
  */
 export function listRoles(ctx: WorkspaceContext): Result {
   const counts = memberCounts(ctx);
+  const readRole = roleReader(ctx);
   const rows = ctx.store.db
     .prepare(
-      'SELECT id, name, capabilities_json, is_builtin, archived FROM role_def WHERE workspace_id = ? ORDER BY is_builtin DESC, name',
+      'SELECT id, name, capabilities_json, is_builtin, archived, copied_from FROM role_def WHERE workspace_id = ? ORDER BY is_builtin DESC, name',
     )
     .all(ctx.workspaceId) as RoleDefRow[];
 
@@ -151,33 +181,44 @@ export function listRoles(ctx: WorkspaceContext): Result {
   // resolver would disagree: an anchor id that reached `role_def` past `defineRole`'s `builtin_fixed`
   // (a migration, a hand-edited SQLite file) is still short-circuited to its constant here, exactly
   // as `capabilityFor` short-circuits it, instead of advertising a bundle nothing will honour.
-  const stored: RoleView[] = rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    isBuiltin: row.is_builtin === 1,
-    isFixed: false,
-    capabilities: resolveCapabilities(ctx.store, ctx.workspaceId, row.id),
-    archived: row.archived === 1,
-    memberCount: counts.get(row.id) ?? 0,
-  }));
+  const stored: RoleView[] = rows.map((row) => {
+    const capabilities = resolveCapabilities(ctx.store, ctx.workspaceId, row.id);
+    return {
+      id: row.id,
+      name: row.name,
+      isBuiltin: row.is_builtin === 1,
+      isFixed: false,
+      capabilities,
+      archived: row.archived === 1,
+      memberCount: counts.get(row.id) ?? 0,
+      ...readRole(row.id, capabilities, row.copied_from),
+    };
+  });
 
   // The editable built-ins this workspace has never tuned: present in the answer at their shipped
   // defaults, so the Roles tab shows five roles in a fresh workspace exactly as it does in a
   // reshaped one, with no row having had to exist for it.
   const storedIds = new Set(stored.map((r) => r.id));
-  const unseeded: RoleView[] = EDITABLE_BUILTIN_ROLES.filter((id) => !storedIds.has(id)).map((id) => ({
-    id,
-    name: id,
-    isBuiltin: true,
-    isFixed: false,
-    capabilities: resolveCapabilities(ctx.store, ctx.workspaceId, id),
-    archived: false,
-    memberCount: counts.get(id) ?? 0,
-  }));
+  const unseeded: RoleView[] = EDITABLE_BUILTIN_ROLES.filter((id) => !storedIds.has(id)).map((id) => {
+    const capabilities = resolveCapabilities(ctx.store, ctx.workspaceId, id);
+    return {
+      id,
+      name: id,
+      isBuiltin: true,
+      isFixed: false,
+      capabilities,
+      archived: false,
+      memberCount: counts.get(id) ?? 0,
+      ...readRole(id, capabilities),
+    };
+  });
 
   return ok({
-    roles: [...anchorViews(ctx, counts), ...unseeded, ...stored],
+    roles: [...anchorViews(ctx, counts, readRole), ...unseeded, ...stored],
     registry: CAPABILITIES.map((c) => ({ id: c.id, group: c.group })),
+    // US-A24.29: the table area -> word -> rights, once per answer. Nobody else holds a copy.
+    areas: AREA_TABLE,
+    templates: ROLE_TEMPLATE_IDS.map((id) => ({ id, capabilities: templateRights(id) })),
   });
 }
 
@@ -186,6 +227,44 @@ export interface DefineRoleInput {
   name?: string;
   capabilities?: unknown;
   idempotencyKey?: string;
+}
+
+interface Definition {
+  readonly roleId: string | undefined;
+  /** US-A24.29: a rename names no rights, so it cannot carry an older set over a change made in between. */
+  readonly renames: boolean;
+  readonly capabilities: Capability[];
+}
+
+/** What a `define_role` call asks for, or why its input asks for nothing. */
+function definitionOf(input: DefineRoleInput): Definition | Err {
+  const guard =
+    // D156 critic F1: the schema requires the key, so the engine does too.
+    optionalId(input.roleId, 'roleId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  const roleId = input.roleId;
+  if (isFixedRole(roleId)) return err('builtin_fixed', { roleId });
+  const renames = roleId !== undefined && input.capabilities === undefined;
+  if (!renames && !Array.isArray(input.capabilities)) return err('invalid_input', { field: 'capabilities' });
+  const asked = (input.capabilities ?? []) as readonly unknown[];
+  const unknown = asked.find((c) => !isCapability(c));
+  if (unknown !== undefined) return err('unknown_capability', { capability: unknown });
+  const nameGuard = roleId !== undefined ? optionalId(input.name, 'name') : requireString(input.name, 'name');
+  if (nameGuard) return nameGuard;
+  // De-duplicated so a bundle is a SET, which is what "recombine the registry" means, and so two
+  // spellings of the same grant cannot make a stored bundle disagree with itself.
+  return { roleId, renames, capabilities: [...new Set(asked as Capability[])] };
+}
+
+/** What a definition would be refused for on its input, before an agent's Vorschlag is drafted. */
+export function prevalidateDefineRole(ctx: WorkspaceContext, input: DefineRoleInput): Err | undefined {
+  const allowed = ctx.capabilities.assert('manage_members');
+  if (!allowed.ok) return allowed;
+  const asks = definitionOf(input);
+  if ('ok' in asks) return asks;
+  // An archived role is still renamed by the call itself, so it is no reason to refuse the draft.
+  const known = asks.roleId === undefined || isAssignableRole(ctx, asks.roleId) || ctx.store.db.prepare('SELECT 1 FROM role_def WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, asks.roleId) !== undefined;
+  return known ? undefined : err('role_not_found', { roleId: asks.roleId });
 }
 
 /**
@@ -205,27 +284,14 @@ export interface DefineRoleInput {
 export function defineRole(ctx: WorkspaceContext, input: DefineRoleInput): Result {
   const allowed = ctx.capabilities.assert('manage_members');
   if (!allowed.ok) return allowed;
-  // D264: who may sit in this workspace is a person's call; a personal API token never makes it.
-  if (isTokenActor(ctx.actor)) return err('person_only', { reason: 'api_token' });
 
-  const guard =
-    // D156 critic F1: the schema requires the key, so the engine does too.
-    optionalId(input.roleId, 'roleId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
-  if (guard) return guard;
-
-  const roleId = input.roleId;
-  if (isFixedRole(roleId)) return err('builtin_fixed', { roleId });
-
-  if (!Array.isArray(input.capabilities)) return err('invalid_input', { field: 'capabilities' });
-  const unknown = input.capabilities.find((c) => !isCapability(c));
-  if (unknown !== undefined) return err('unknown_capability', { capability: unknown });
-  // De-duplicated so a bundle is a SET, which is what "recombine the registry" means, and so two
-  // spellings of the same grant cannot make a stored bundle disagree with itself.
-  const capabilities = [...new Set(input.capabilities as Capability[])];
-
+  const asks = definitionOf(input);
+  if ('ok' in asks) return asks;
+  const { roleId, renames, capabilities } = asks;
   const isUpdate = roleId !== undefined;
-  const nameGuard = isUpdate ? optionalId(input.name, 'name') : requireString(input.name, 'name');
-  if (nameGuard) return nameGuard;
+
+  // Person only, her own role, the ceiling (effective rights: capabilities AND the role's stored blocks), the owner's
+  // bound on the role and the segregation pairs are judged by `applyAccessChange` (`role.define`).
 
   const key = input.idempotencyKey;
   const hasKey = typeof key === 'string' && key.length > 0;
@@ -237,43 +303,14 @@ export function defineRole(ctx: WorkspaceContext, input: DefineRoleInput): Resul
   seedBuiltinRoles(ctx);
 
   const run = (): Result => {
-    const now = ctx.clock.now();
     if (isUpdate) {
       const existing = ctx.store.db
         .prepare('SELECT name FROM role_def WHERE workspace_id = ? AND id = ?')
         .get(ctx.workspaceId, roleId) as { name: string } | undefined;
       if (existing === undefined) return err('role_not_found', { roleId });
-      ctx.store.db
-        .prepare(
-          'UPDATE role_def SET name = ?, capabilities_json = ?, updated_at = ? WHERE workspace_id = ? AND id = ?',
-        )
-        .run(input.name ?? existing.name, JSON.stringify(capabilities), now, ctx.workspaceId, roleId);
-      ctx.audit.record({
-        entityKind: 'role_def',
-        entityId: roleId as string,
-        action: 'update',
-        actor: ctx.actor,
-        at: now,
-      });
-      return ok({ roleId, capabilities });
+      return applyAccessChange(ctx, { kind: 'role.define', roleId: roleId as string, name: (input.name as string | undefined) ?? existing.name, capabilities: renames ? resolveCapabilities(ctx.store, ctx.workspaceId, roleId as string) : capabilities });
     }
-
-    const id = ctx.ids.next('role');
-    ctx.store.db
-      .prepare(
-        `INSERT INTO role_def
-           (id, workspace_id, name, capabilities_json, is_builtin, archived, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?)`,
-      )
-      .run(id, ctx.workspaceId, input.name, JSON.stringify(capabilities), ctx.actor, now, now);
-    ctx.audit.record({
-      entityKind: 'role_def',
-      entityId: id,
-      action: 'create',
-      actor: ctx.actor,
-      at: now,
-    });
-    return ok({ roleId: id, capabilities });
+    return applyAccessChange(ctx, { kind: 'role.define', name: input.name as string, capabilities });
   };
 
   return hasKey
@@ -296,8 +333,6 @@ export interface ArchiveRoleInput {
 export function archiveRole(ctx: WorkspaceContext, input: ArchiveRoleInput): Result {
   const allowed = ctx.capabilities.assert('manage_members');
   if (!allowed.ok) return allowed;
-  // D264: who may sit in this workspace is a person's call; a personal API token never makes it.
-  if (isTokenActor(ctx.actor)) return err('person_only', { reason: 'api_token' });
 
   const guard = requireString(input.roleId, 'roleId') ?? optionalId(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
@@ -327,20 +362,7 @@ export function archiveRole(ctx: WorkspaceContext, input: ArchiveRoleInput): Res
     .get(ctx.workspaceId, roleId) as { n: number };
   if (held.n > 0) return err('role_in_use', { roleId, memberCount: held.n });
 
-  const run = (): Result => {
-    const now = ctx.clock.now();
-    ctx.store.db
-      .prepare('UPDATE role_def SET archived = 1, updated_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(now, ctx.workspaceId, roleId);
-    ctx.audit.record({
-      entityKind: 'role_def',
-      entityId: roleId,
-      action: 'archive',
-      actor: ctx.actor,
-      at: now,
-    });
-    return ok({ roleId });
-  };
+  const run = (): Result => applyAccessChange(ctx, { kind: 'role.archive', roleId });
 
   return hasKey
     ? ctx.store.rememberIdempotent(ctx.workspaceId, key as string, 'archive_role', run)

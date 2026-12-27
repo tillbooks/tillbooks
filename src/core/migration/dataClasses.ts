@@ -88,10 +88,10 @@ export const DATA_CLASS_REGISTRY: readonly DataClassDef[] = [
   // --- Eröffnungsposition (opening position): the money path's single entry ----------------------
   { dataClass: 'opening_balances', owner: 'A04', commitVerb: 'set_opening_balances', commitBuilt: true, matchKey: ['account'], moneyPath: true, firstScope: true },
   // --- Offene Posten (open items): the migrated A10 document that posts NOTHING (D86 §2) ----------
-  // The migrated-document shape is owned by A10 (`origin='migrated'`), extended in A10's own commit,
-  // not here. Until that lands the commit is unavailable and says so rather than inventing a writer.
-  { dataClass: 'open_items_ar', owner: 'A10/A16', commitVerb: null, commitBuilt: false, matchKey: ['document_number'], moneyPath: true, firstScope: true },
-  { dataClass: 'open_items_ap', owner: 'A17', commitVerb: null, commitBuilt: false, matchKey: ['vendor+vendor_reference'], moneyPath: true, firstScope: true },
+  // D286 (op-list): a step reads the open-item list from its file (`openItemsFile.ts`) and commits through
+  // G21's `import_open_items`, whose migrated A10/A17 rows post nothing.
+  { dataClass: 'open_items_ar', owner: 'A10/A16', commitVerb: 'import_open_items', commitBuilt: true, matchKey: ['document_number'], moneyPath: true, firstScope: true },
+  { dataClass: 'open_items_ap', owner: 'A17', commitVerb: 'import_open_items', commitBuilt: true, matchKey: ['vendor+vendor_reference'], moneyPath: true, firstScope: true },
   // --- Historie und Belege (history and vouchers) --------------------------------------------------
   // `firstScope` flipped true by G18 R5 in the same commit that wired their commitRoute arms: the
   // PHASE4 runbook (A3/B5) scopes and commits all three, and `setScope` creates a step only for a

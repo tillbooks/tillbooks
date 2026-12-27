@@ -53,6 +53,19 @@
   line-height: var(--t-lh-md);
 }
 
+/* A supplier's reorder group: the name on its own line, then one sum per currency and the order button, never touching. */
+.req-reorder-head {
+  margin: var(--t-space-2) 0 var(--t-space-1);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+}
+
+.req-reorder-head > .req-lines-title {
+  flex-basis: 100%;
+}
+
 /* Section heading inside a drawer (Positionen, Freigabeverlauf, Bestellungen). */
 .req-lines-title {
   margin: var(--t-space-1) 0 0;
@@ -108,3 +121,37 @@
 
 /* D236 (ek-po-fields): the own fields of the requisition. */
 .req-own-fields { display: flex; flex-direction: column; gap: var(--t-space-1); margin-top: var(--t-space-2); }
+
+/* A number and its unit stay on one line, in the narrowest cell too. */
+.req-keep {
+  white-space: nowrap;
+}
+
+/* On a phone the item has its own line, and need, open and amount stand under it: nothing runs off the panel. */
+@media (max-width: 640px) {
+  .req-detail-table,
+  .req-detail-table tbody {
+    display: block;
+  }
+
+  .req-detail-table tr {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    column-gap: var(--t-space-1);
+    border-bottom: 1px solid var(--t-border);
+  }
+
+  /* One rule under the whole item, none between it and its own figures. */
+  .req-detail-table td {
+    border-bottom: 0;
+  }
+
+  .req-detail-table td:first-child {
+    grid-column: 1 / -1;
+    padding-bottom: 0;
+  }
+
+  .req-detail-table td:nth-child(2) {
+    text-align: start;
+  }
+}

@@ -31,6 +31,11 @@ updates:
     labels:
       - dependencies
     target-branch: develop
+    ignore:
+      # jsdom 31.3.0 breaks pointer capture in the Studio tests ("No active
+      # pointer with the given id"): 53 tests in 10 files went red (20.12.2026).
+      # Pinned at 31.0.1 until a newer jsdom passes the Bank and RailResizer suites.
+      - dependency-name: jsdom
     groups:
       studio-dependencies:
         update-types:

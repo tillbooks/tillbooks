@@ -26,6 +26,10 @@ export function memoryStorage(): Storage {
   };
 }
 
+/** Every value a storage holds, by name. `Object.keys(localStorage)` sees nothing in `memoryStorage`, so a test on it proves nothing. */
+export const storedIn = (storage: Storage): Record<string, string> =>
+  Object.fromEntries(Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? '').map((name) => [name, storage.getItem(name) ?? '']));
+
 /** Replace `window.localStorage` with a fresh in-memory one. Call it in `beforeEach`. */
 export function installMemoryStorage(): Storage {
   const storage = memoryStorage();

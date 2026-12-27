@@ -52,7 +52,15 @@ export const CAPTURE_FIELD_KEYS = [
   'vat_amount',
   // D237 (kr-use-swico-31): the Leistungsdatum from Swico `/31/` (or typed by a person), which prices the VAT.
   'supply_date',
+  // The printed-figures check (16.12.2026): the net the paper prints, `{ minor, currency }`, read on its own so
+  // net + VAT = total can be held at commit. Never booked (TILL computes the net); never read by the bank matcher.
+  'net_amount',
+  // The cash rounding the paper prints ("Rundung"), `{ minor, currency }`, signed, at most 2 Rappen either way.
+  'rounding_amount',
 ] as const;
+/** The money fields, and the one shape they take. */
+export const CAPTURE_MONEY_KEYS: readonly string[] = ['amount', 'vat_amount', 'net_amount', 'rounding_amount'];
+export const CAPTURE_MONEY_SHAPE = '{ "minor": 5405, "currency": "CHF" }: minor is a whole number of the smallest unit (54.05 is 5405), never text';
 export type CaptureFieldKey = (typeof CAPTURE_FIELD_KEYS)[number];
 export function isCaptureFieldKey(v: unknown): v is CaptureFieldKey {
   return typeof v === 'string' && (CAPTURE_FIELD_KEYS as readonly string[]).includes(v);

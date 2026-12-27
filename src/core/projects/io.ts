@@ -25,6 +25,8 @@ import type { Result } from '../result.js';
 import { createItem } from '../sales/item.js';
 import { csvCell, detectSeparator, parseDate, splitLine } from '../time/io.js';
 import { createProject, listProjects } from './projects.js';
+import { ownFieldsProblem, ownFieldsTold } from '../customization/ownValues.js';
+import { keySpent } from '../sales/itemExpected.js';
 import { budgetMinutesFromHours } from './record.js';
 
 const PROJECT_HEADERS: Record<string, readonly string[]> = {
@@ -87,7 +89,8 @@ function digest(kind: string, csv: string): string {
   return createHash('sha256').update(`${kind}\n${csv}`).digest('hex');
 }
 
-function parse(ctx: WorkspaceContext, csv: string, kind: 'projects' | 'activities'): Line[] | Result {
+/** `spokenFor` takes every item number the file states, on a refused line too (US-D00.71). */
+function parse(ctx: WorkspaceContext, csv: string, kind: 'projects' | 'activities', spokenFor = new Set<string>()): Line[] | Result {
   const rows = csv.replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim() !== '');
   if (rows.length < 2) return err('invalid_input', { field: 'csv', reason: 'a header row and at least one line' });
   const sep = detectSeparator(rows[0] as string);
@@ -102,8 +105,9 @@ function parse(ctx: WorkspaceContext, csv: string, kind: 'projects' | 'activitie
       const get = (k: string) => (col[k] === undefined ? '' : (cells[col[k] as number] ?? '').trim());
       const line = i + 2;
       const name = get('name');
-      if (name === '') return void out.push({ line, ok: false, error: 'invalid_input', detail: { field: 'name' } });
       const sku = get('sku');
+      if (sku !== '') spokenFor.add(sku);
+      if (name === '') return void out.push({ line, ok: false, error: 'invalid_input', detail: { field: 'name' } });
       if (sku !== '' && skus.has(sku)) return void out.push({ line, ok: false, error: 'sku_taken', detail: { sku } });
       if (sku !== '') skus.add(sku);
       const price = parseAmount(get('price'));
@@ -195,7 +199,8 @@ export function projectImportCommit(ctx: WorkspaceContext, input: ProjectImportI
   const csv = input.csv;
   const run = (): Result => {
     if (digest(kind, csv) !== input.expectPreviewSha256) return err('preview_stale', { expected: input.expectPreviewSha256 });
-    const parsed = parse(ctx, csv, kind);
+    const spokenFor = new Set<string>();
+    const parsed = parse(ctx, csv, kind, spokenFor);
     if (!Array.isArray(parsed)) return parsed;
     const importable = parsed.filter((l) => l.ok);
     if (importable.length === 0) return err('nothing_to_import', { refused: parsed.length });
@@ -206,18 +211,26 @@ export function projectImportCommit(ctx: WorkspaceContext, input: ProjectImportI
           const res =
             kind === 'projects'
               ? createProject(ctx, l.project as NonNullable<Line['project']>)
-              : createItem(ctx, { ...(l.activity as NonNullable<Line['activity']>), kind: 'service', unit: 'hour' });
+              : createItem(ctx, { ...(l.activity as NonNullable<Line['activity']>), kind: 'service', unit: 'hour' }, spokenFor);
           if (!res.ok) throw new ImportAbort(err('import_line_refused', { line: l.line, refusal: res }));
           const body = res as unknown as { project?: { id: string }; item?: { id: string } };
           ids.push((body.project?.id ?? body.item?.id) as string);
         }
-        return ok({ kind, importedCount: ids.length, ids, refusedLines: parsed.filter((l) => !l.ok).map((l) => l.line) });
+        // Under `mark` the projects are made and the answer names what each of them still lacks, once.
+        return ok({ kind, importedCount: ids.length, ids, refusedLines: parsed.filter((l) => !l.ok).map((l) => l.line), ...(kind === 'projects' && ids[0] !== undefined ? ownFieldsTold(ctx, 'project', ids[0]) : {}) });
       });
     } catch (e) {
       if (e instanceof ImportAbort) return e.result;
       throw e;
     }
   };
+  // US-G00.10: a file has no column for an own field. Under `stop` a project is not made without its compulsory
+  // ones, so the import says so before it writes and before it remembers its key (the rule of `ownFieldsRefusal`):
+  // the same call goes through once the field has a start value. A key that already wrote is answered as it was.
+  if (kind === 'projects' && !keySpent(ctx, 'project_import_commit', input.idempotencyKey)) {
+    const lacks = ownFieldsProblem(ctx, 'project', undefined);
+    if (lacks !== undefined) return err('import_line_refused', { refusal: lacks });
+  }
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'project_import_commit', run);
   }

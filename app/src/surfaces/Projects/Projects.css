@@ -77,17 +77,6 @@
   white-space: nowrap;
 }
 
-/* B03: the computed Marge cell on a list row, fed by costing_pl_list. Money reads in ink; a negative figure
-   carries its minus in the danger colour (DESIGN Money, STOP 3 B22). */
-.projects-margin {
-  color: var(--t-text);
-  white-space: nowrap;
-}
-
-.projects-minus {
-  color: var(--t-danger);
-}
-
 /* The drawer body: the meta line and actions, the Budget vs. Ist panel, the phases, Projekterfolg. */
 .projects-detail {
   display: flex;

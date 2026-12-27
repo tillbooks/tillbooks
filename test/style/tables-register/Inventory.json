@@ -1,0 +1,23 @@
+{
+  "surfaces/Inventory/Lager.tsx#MovementTable:datatable:1": {
+    "what": "Lagerbewegungen, and the last six of one item",
+    "role": "main",
+    "todo": "done",
+    "loads": "paged:200 of n, offset, silent",
+    "why": "inventory_movement_list answers total: useAllRows"
+  },
+  "surfaces/Inventory/Lager.tsx#StockList:datatable:1": {
+    "what": "Bestand",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "`inventory.columns` stays"
+  },
+  "surfaces/Inventory/ValuationSteps.tsx#ValuationSteps:rows:1": {
+    "what": "figures of one valuation",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few figures"
+  }
+}

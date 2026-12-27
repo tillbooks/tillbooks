@@ -1,0 +1,71 @@
+{
+  "openAsk": {
+    "q": {
+      "today": "Was ist heute zu tun?",
+      "overdue": "Was ist überfällig?",
+      "debtors": "Wer schuldet am meisten?",
+      "happened": "Was ist mit {number} passiert?",
+      "credits": "Welche Guthaben gibt es?",
+      "revenue": "Woraus entsteht der Umsatz?"
+    },
+    "k": {
+      "today": "heute tun aufgaben offen pendenzen bank fällig",
+      "overdue": "überfällig verfallen mahnen rechnungen",
+      "debtors": "schuldet meisten grösste schuldner kunden offen",
+      "happened": "gestellt fällig mahnung verlauf rechnung offen",
+      "credits": "guthaben gutschrift zahlung nicht zugewiesen",
+      "revenue": "umsatz erlöse konten zusammensetzung"
+    },
+    "inbox": "Pendenzen",
+    "bank": "Bankzeilen",
+    "dueToday": "Heute fällig",
+    "invoices": {
+      "one": "{count} Rechnung",
+      "other": "{count} Rechnungen"
+    },
+    "fees": {
+      "one": "{count} Rechnung, nur noch Mahngebühren offen",
+      "other": "{count} Rechnungen, nur noch Mahngebühren offen"
+    },
+    "days": {
+      "one": "{count} Tag",
+      "other": "{count} Tage"
+    },
+    "daysFee": {
+      "one": "fällig vor {count} Tag, nur noch Mahngebühren offen",
+      "other": "fällig vor {count} Tagen, nur noch Mahngebühren offen"
+    },
+    "oldest": "Am längsten",
+    "credited": "Gutschriften bereits abgezogen",
+    "nothingOverdue": "Nichts ist überfällig.",
+    "nothingToday": "Für heute steht nichts an, das du sehen darfst.",
+    "nobodyOwes": "Nach Abzug der Guthaben schuldet niemand etwas.",
+    "noRight": "Dafür fehlt dir das Recht.",
+    "issued": "Gestellt",
+    "due": "Fällig",
+    "reminder": "{level}. Mahnung",
+    "credit": "Guthaben",
+    "unassigned": "noch nicht zugewiesen",
+    "unassignedSum": "Noch nicht zugewiesen",
+    "open": "Offen",
+    "dueSince": {
+      "one": "seit {count} Tag fällig",
+      "other": "seit {count} Tagen fällig"
+    },
+    "dueNow": "heute fällig",
+    "notDue": "noch nicht fällig",
+    "notOpen": "Darauf ist nichts mehr offen.",
+    "noCredit": "Dieser Kunde hat kein Guthaben.",
+    "paidIn": "Zahlung, noch nicht zugewiesen",
+    "paidOut": "Auszahlung, noch nicht zugewiesen",
+    "creditNote": "Gutschrift {number}",
+    "creditOf": "Guthaben aus {number}",
+    "feeOnly": "nur noch Mahngebühren",
+    "noneFree": "Kein Guthaben ist mehr frei.",
+    "used": "schon abgezogen",
+    "usedOn": "bei {number} schon abgezogen",
+    "together": "Zusammen",
+    "range": "{from} bis {to}",
+    "otherDay": "Stand heute. Die Seite zeigt den {date}."
+  }
+}

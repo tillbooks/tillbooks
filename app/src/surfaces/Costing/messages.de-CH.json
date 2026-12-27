@@ -12,6 +12,9 @@
       "expenses": "Spesen",
       "purchases": "Einkäufe",
       "accrued_purchases": "Abgegrenzte Einkäufe",
+      "expense_claims": "Spesenabrechnungen",
+      "journal": "Journalbuchungen",
+      "goods": "Ware aus dem Lager",
       "committed": "Bestellt (offen)",
       "revenue": "Ertrag"
     },
@@ -22,6 +25,7 @@
     },
     "hint": {
       "costRateMissing": "Kein Kostensatz hinterlegt; Verrechnungssatz verwendet.",
+      "goodsWithoutCost": "Ohne bekannten Einstand, darum nicht gezählt: {goods}.",
       "unattributable": "Einzelne Kostenkomponenten können noch keinem Projekt zugeordnet werden; ihre Nullen sind fehlende Zuordnung, keine Messwerte."
     },
     "budget": {
@@ -45,6 +49,8 @@
       "creditNoteLine": "Gutschriftsposition",
       "vendorBill": "Kreditorenrechnung",
       "poLine": "Bestellposition",
+      "stockMovement": "Lagerbewegung",
+      "goodsFromPurchase": "Schon als Einkauf gezählt",
       "empty": "Keine Positionen in dieser Komponente.",
       "aria": "Belege des Projekterfolgs"
     },

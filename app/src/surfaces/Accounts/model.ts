@@ -38,6 +38,13 @@ export const ACCOUNT_TYPES: readonly AccountType[] = [
   'expense',
 ];
 
+export const FX_REVALUATION_MODES = ['auto', 'always', 'never'] as const;
+export type FxRevaluationMode = (typeof FX_REVALUATION_MODES)[number];
+
+/** What is owned or owed can be valued in a foreign currency, never the tax (the engine refuses it there). */
+const VAT_NUMBERS: ReadonlySet<string> = new Set(['1170', '1171', '2200', '2201']);
+export const canRevalue = (a: Pick<Account, 'type' | 'number'>): boolean => (a.type === 'asset' || a.type === 'liability') && !VAT_NUMBERS.has(a.number);
+
 export interface Account {
   id: string;
   number: string;
@@ -50,6 +57,10 @@ export interface Account {
   inUse?: boolean;
   /** D142 amendment: "Beleg = Kontoauszug", the bank statement is this account's voucher (effective value). */
   statementIsVoucher?: boolean;
+  /** D330 (A22): valued at the closing rate? Absent: `auto`, the rules decide. */
+  fxRevaluation?: FxRevaluationMode;
+  /** A46 K2 (US-A46.84): a Konzernkonto. Absent on every account of a book outside a group (D278). */
+  icAccount?: boolean;
 }
 
 export interface CostCenter {
@@ -95,8 +106,8 @@ export function isInUse(row: { inUse?: boolean }): boolean {
   return row.inUse === true;
 }
 
-/** Case-insensitive match of a query against an account's number or name. */
-export function matchesSearch(account: Account, query: string): boolean {
+/** Case-insensitive match of a query against a number (or code) and a name. */
+export function matchesSearch(account: { number: string; name: string }, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (q === '') return true;
   return (

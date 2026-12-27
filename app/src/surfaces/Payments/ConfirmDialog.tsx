@@ -6,11 +6,13 @@
  * Accounts copy is another surface's file and this agent does not own it, so importing it would
  * couple two surfaces through a file neither of them owns. The markup, the roles and the button
  * variants are identical, so the two behave the same and either can be lifted into
- * `components/` later as one move.
+ * `components/` later as one move. Focus is the shared `useFocusTrap` in both: it opens on the first
+ * control (the safe way out, or the date a Storno posts on), Escape cancels, and focus goes back.
  */
-import { useId, type ReactNode } from 'react';
+import { useId, useRef, type ReactNode } from 'react';
 
 import { useT } from '../../i18n';
+import { useFocusTrap } from '../../components/useFocusTrap';
 
 export interface ConfirmDialogProps {
   /** The confirmation question, already resolved. */
@@ -38,6 +40,8 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const t = useT();
   const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(panelRef, { onEscape: onCancel });
 
   return (
     <div className="pay-confirm-overlay" role="presentation" onClick={onCancel}>
@@ -46,6 +50,8 @@ export function ConfirmDialog({
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        tabIndex={-1}
+        ref={panelRef}
         onClick={(event) => event.stopPropagation()}
       >
         <p id={titleId} className="pay-confirm-message" data-motion-item="1">

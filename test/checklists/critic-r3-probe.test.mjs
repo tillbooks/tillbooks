@@ -185,7 +185,7 @@ function readyWorld() {
   assert.equal(item(v, 'open_items_debtors').status, 'done', 'every customer paid: 1100 reads zero and so do the open items');
   assert.equal(item(v, 'open_items_creditors').status, 'done');
   assert.equal(item(v, 'bank_balance_matches').status, 'open');
-  assert.equal(item(v, 'bank_balance_matches').validationResult.reason, 'no_statement_no_typed_balance');
+  assert.equal(item(v, 'bank_balance_matches').validationResult.reason, 'bank_lines_open');
   assert.equal(item(v, 'balance_equation').status, 'done');
   // The seal: blocked, never the hand's; the bare close_year refuses over the open run, naming it.
   assert.notEqual(item(v, 'year_sealed').blockedBy, null);
@@ -204,8 +204,8 @@ function readyWorld() {
   must(complete(w, run.runId, 'bank_balance_typed', { kind: 'signoff', ref: `${(balance / 100).toFixed(2)}` }), 'type the balance');
   v = get(w, run.runId);
   assert.equal(item(v, 'bank_balance_matches').status, 'done');
-  assert.equal(item(v, 'bank_balance_matches').validationResult.figures.source, 'typed');
-  assert.equal(item(v, 'bank_balance_matches').validationResult.figures.typedMinor, balance);
+  const [line] = item(v, 'bank_balance_matches').validationResult.figures.lines;
+  assert.deepEqual([line.account, line.from, line.bankMinor], ['1020', 'typed', balance]);
 
   // Abgrenzungen: the human answers yes, the preview binds the draft list, the post flips the row,
   // the block validation on the reversal passes by construction, and the choice is then locked.

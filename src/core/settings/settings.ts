@@ -25,7 +25,7 @@ import type { Err, Result } from '../result.js';
 import { afterBelegnummerSettingChange, refuseBelegnummerSetting } from '../ledger/entryNumber.js';
 // A10 US-A10.15: the start numbers of the document series (forward only, a reason after a migration or a gap).
 import { numberStartLapsed, recordNumberStart, refuseNumberStartSetting, refuseZoneChangeBackdates } from '../sales/documentNumbering.js';
-import { capabilityFor, isGovernedSeat } from '../access/capability.js';
+import { heldCapabilityFor, isGovernedSeat } from '../access/capability.js';
 import { AGENT_ACTOR, isTokenActor } from '../access/actors.js';
 import { isPluginCallActor } from '../plugins/callScope.js';
 import { approvingActionIds } from '../agent/approving.js';
@@ -36,10 +36,18 @@ import { isPersonOnlyQuestionKey, PERSON_ONLY_QUESTION_REFUSAL } from '../onboar
 import { SETTINGS_AREA_DEFS, parseSettingsSections, settingsSectionsProblem, type SettingsArea } from './areas.js';
 import { ownerWordExcludedProblem } from '../agent/ownerWordExcluded.js';
 import { grantFamiliesProblem } from '../agent/grantFamilies.js';
+import { PERSONNEL_RIGHTS } from '../agent/personnelNeeds.js';
+import { sodRulesProblem } from '../access/sodRules.js';
+import { applyAccessChange, judgeAccessChange } from '../access/accessWrite.js';
 // Verkauf S1a (D232): the bank account per currency, checked against this book's accounts (a leaf module).
-import { accountMappingProblem } from '../sales/accountMapping.js';
+import { readAccountNumber } from '../accounts/number.js';
+import { ACCOUNT_MAPPING_KEY, accountMappingProblem } from '../sales/accountMapping.js';
 import { reservedBalanceAccountReason } from '../accruals/lines.js';
 import { presentationOf, type SettingPresentation } from './presentation.js';
+import { GROUP_COMPANY_SETTINGS } from './groupSettings.js';
+import { groupFactsOf } from '../intercompany/groupFacts.js';
+import { bookToday } from '../time/day.js';
+import { isRealIsoDay } from '../vat/dueDate.js';
 import {
   SETTINGS,
   retiredSetting,
@@ -50,6 +58,25 @@ import {
   type SettingSchema,
   type SettingValue,
 } from './registry.js';
+import { controlSettingRefusal } from '../access/controlSettings.js';
+import { stockAccountMove } from '../inventory/stockAccount.js';
+// D282 (Lohn L1): `payroll.mode = inhouse` stays unreachable until the in-house engine is complete.
+import { payrollModeWriteRefusal } from '../payroll/mode.js';
+import { refuseCashTransitAccount, refuseTransferAccount } from '../banking/onTheWay.js';
+import { CASH_TRANSIT_SETTING, TRANSFER_ACCOUNT_SETTING } from '../banking/transferSettings.js';
+import { refuseDifferenceAccounts } from '../payments/differenceAccounts.js';
+import { DIFFERENCE_ACCOUNT_SETTINGS } from './differenceAccountSettings.js';
+import { RATES_LOAD_CURRENCIES_SETTING, RATES_LOAD_TIME_SETTING, isRatesLoadTime, ratesLoadCurrenciesProblem } from '../fx/rateLoadSettings.js';
+import { NEW_RULE_TIME_SETTING, isRuleTime } from '../automation/newRuleTime.js';
+import { LOT_NUMBER_PATTERN_SETTING, lotNumberPatternProblem } from '../inventory/lotNumberPattern.js';
+import { PUBLIC_HOLIDAY_FORMS, unreadableHoliday } from '../payroll/absenceDays.js';
+import { computeTrialBalance } from '../reports/statements.js';
+// G24 K1: the one configuration ledger every configuration writer calls.
+import { byHand, recordConfigChange } from '../customization/package/ledger.js';
+import { settleRestoredPower } from '../data/restoredPowerSettled.js';
+import { givesAgentMore } from './agentPowerSettings.js';
+import { refuseItemNumberRanges } from '../sales/itemNumberRanges.js';
+import { refuseDefaultContactTemplate } from '../sales/contactTemplateDefault.js';
 
 /** What `settings_list` and `settings_get` say about one setting. */
 export type SettingView = {
@@ -160,6 +187,22 @@ export function getSetting<T extends SettingValue = SettingValue>(ctx: Workspace
 }
 
 /**
+ * Every value a setting ever had in this workspace: its default, each value the change ledger names, and today's. For a
+ * reader that must recognise what was booked under an earlier value (an account that was changed since).
+ */
+export function everySettingValue(ctx: WorkspaceContext, key: string): SettingValue[] {
+  const out = new Set<SettingValue>([getSetting(ctx, key)]);
+  const def = settingDef(key);
+  if (def !== undefined) out.add(def.default);
+  const rows = ctx.store.db.prepare('SELECT old_value_json, new_value_json FROM workspace_setting_change WHERE workspace_id = ? AND key = ?').all(ctx.workspaceId, key) as {
+    old_value_json: string | null;
+    new_value_json: string | null;
+  }[];
+  for (const r of rows) for (const json of [r.old_value_json, r.new_value_json]) if (json !== null) out.add(JSON.parse(json) as SettingValue);
+  return [...out];
+}
+
+/**
  * D257 item 5: does ANY workspace of this book hold `value` for `key`? For the one setting that governs a property
  * of a door rather than of a workspace: the HTTP door's tool list (`agent.http_tools`), because the MCP handshake
  * names no workspace. It deliberately reads across the book's active (not archived) workspaces and answers one
@@ -197,6 +240,17 @@ export function answeredSetting<T extends SettingValue = SettingValue>(ctx: Work
   return a.answered ? a.value : null;
 }
 
+/**
+ * D282 (Lohn L1): the values a person is offered. `payroll.mode = inhouse` is left out of the served schema while
+ * `PAYROLL_INHOUSE_READY` is false (a write of it is refused anyway), unless the book already holds it (a test
+ * fixture), so the Studio `Select` never shows a value it cannot save. Every other key is served as registered.
+ */
+function offeredSchema(def: SettingDef, stored: SettingValue | undefined): SettingDef['schema'] {
+  if (def.key !== 'payroll.mode' || def.schema.type !== 'enum' || stored === 'inhouse') return def.schema;
+  if (payrollModeWriteRefusal('inhouse') === null) return def.schema;
+  return { ...def.schema, values: def.schema.values.filter((v) => v !== 'inhouse') };
+}
+
 function viewOf(ctx: WorkspaceContext, def: SettingDef): SettingView {
   const row = storedRow(ctx, def.key);
   const stored = storedValue(def, row);
@@ -206,7 +260,7 @@ function viewOf(ctx: WorkspaceContext, def: SettingDef): SettingView {
     value: stored ?? def.default,
     default: def.default,
     overridden: stored !== undefined,
-    schema: def.schema,
+    schema: offeredSchema(def, stored),
     owningCapability: def.owningCapability,
     dialCapability: def.dialCapability,
     area: def.area,
@@ -254,10 +308,17 @@ export function settingInForce<T extends SettingValue = SettingValue>(
   };
 }
 
+/** The company-scope Konzern keys (`groupSettings.ts`), listed only inside a group at `intercompany` (US-A46.22). */
+const GROUP_COMPANY_KEYS: ReadonlySet<string> = new Set(GROUP_COMPANY_SETTINGS.map((d) => d.key));
+
 export function settingsList(ctx: WorkspaceContext): Result<SettingsListOk> {
   const capable = ctx.capabilities.assert('read_master_data');
   if (!capable.ok) return capable;
-  const settings = SETTINGS.map((def) => viewOf(ctx, def));
+  // A46 K2 (US-A46.22, D278; code critic F2): the company's Konzernkonto keys are listed only to a company of a group at
+  // `intercompany` or deeper. A book outside a group lists exactly what it listed before K2, so no group word reaches
+  // its settings screen or its search. The keys stay readable and settable by name (settings_get, settings_set).
+  const inGroup = groupFactsOf(ctx, bookToday(ctx), 'intercompany') !== null;
+  const settings = SETTINGS.filter((def) => inGroup || !GROUP_COMPANY_KEYS.has(def.key)).map((def) => viewOf(ctx, def));
   const granted = new Set<string>(liveSettingsAreaGrant(ctx)?.areas ?? []);
   const areas: SettingsAreaView[] = SETTINGS_AREA_DEFS.map((a) => ({
     id: a.id,
@@ -288,7 +349,7 @@ export function liveSettingsAreaGrant(ctx: WorkspaceContext): { areas: SettingsA
   const areas = parseSettingsSections(inForce.value);
   if (areas.length === 0) return null;
   if (isGovernedSeat(ctx.store, inForce.updatedBy)) return null;
-  if (!capabilityFor(ctx.store, ctx.workspaceId, inForce.updatedBy, 'manage_agent_dial')) return null;
+  if (!heldCapabilityFor(ctx.store, ctx.workspaceId, inForce.updatedBy, 'manage_agent_dial')) return null;
   return { areas, grantedBy: inForce.updatedBy, grantedAt: inForce.updatedAt };
 }
 
@@ -346,6 +407,11 @@ interface SettingRule {
   /** `reason` is the change's own reason, trimmed ('' when none): a rule may require one (A10 US-A10.15). */
   refuse(ctx: WorkspaceContext, key: string, value: SettingValue, reason: string, now: string): Err | null;
   /**
+   * What only a person may do, by hand on the settings page: the refusal every other way meets (`byHand`), or null when the
+   * change is free. Asked before `refuse`, whose own words are then for that person alone.
+   */
+  byHandOnly?(ctx: WorkspaceContext, key: string, value: SettingValue): Err | null;
+  /**
    * Runs after an accepted change (`changed: true`), inside the change's own transaction and memo. Optional
    * (G23): a key whose rule HAS one acts on its own book and is `portable: 'book'` (asserted below).
    */
@@ -379,6 +445,26 @@ const SETTINGS_SECTIONS_RULE: SettingRule = {
   refuse: (_ctx, key, value) => {
     const problem = settingsSectionsProblem(value);
     return problem === null ? null : err('invalid_setting_value', { key, value, ...problem });
+  },
+};
+
+/**
+ * D278 / US-A24.19: an access rule is loosened only by an owner, «otherwise the ceiling could lift itself». The one
+ * judge of `access/accessWrite.ts` answers it (its setting branch, the rank table of `access/accessRank.ts`), so
+ * `settings_set`, `settings_reset` and `config_apply` (which screens a package item through `settingRuleProblem`) meet
+ * the same answer as the write itself. A person who manages members may switch a rule on or make it stricter.
+ */
+function accessJudge(ctx: WorkspaceContext, key: string, next: unknown): Err | null {
+  const judged = judgeAccessChange(ctx, { kind: 'setting', key, value: next as SettingValue });
+  return (judged as { ok?: unknown }).ok === false ? (judged as Err) : null;
+}
+const ACCESS_RULE: SettingRule = { refuse: (ctx, key, value) => accessJudge(ctx, key, value) };
+
+/** D278 / US-A24.54: the segregation pairs parse (`a+b`, each side a right or an action id); empty is allowed (none). */
+const SOD_RULES_RULE: SettingRule = {
+  refuse: (ctx, key, value) => {
+    const problem = sodRulesProblem(value);
+    return problem === null ? accessJudge(ctx, key, value) : err('invalid_setting_value', { key, value, ...problem });
   },
 };
 
@@ -423,6 +509,30 @@ const DEFAULT_REVENUE_ACCOUNT_RULE: SettingRule = {
 };
 
 /**
+ * A46 K2 (US-A46.87): `group.ic_account_style` changes how new lines on a Konzernkonto name their partner. A switch
+ * while a Konzernkonto still carries a balance would leave old lines and new ones under two styles on one account, so
+ * it is refused, listing those accounts with their balances (read in the seat through `computeTrialBalance`). Posted
+ * lines keep their partner either way. Re-setting the value in force is never refused.
+ */
+const IC_ACCOUNT_STYLE_RULE: SettingRule = {
+  refuse: (ctx, key, value) => {
+    if (value === getSetting(ctx, key)) return null;
+    const flagged = ctx.store.db
+      .prepare('SELECT id FROM account WHERE workspace_id = ? AND ic_account = 1')
+      .all(ctx.workspaceId) as { id: string }[];
+    if (flagged.length === 0) return null;
+    const ids = new Set(flagged.map((r) => r.id));
+    const tb = computeTrialBalance(ctx, { periodStart: '1900-01-01', periodEnd: '9999-12-31' }, { ledger: true });
+    if (!tb.ok) return tb as Err;
+    const open = (tb.rows as { account: { id: string; number: string }; closingMinor: number }[])
+      .filter((r) => ids.has(r.account.id) && r.closingMinor !== 0)
+      .map((r) => ({ number: r.account.number, balanceMinor: r.closingMinor }));
+    if (open.length === 0) return null;
+    return err('invalid_input', { field: 'value', key, reason: 'ic_account_balance', accounts: open }) as Err;
+  },
+};
+
+/**
  * A10 US-A10.14 (D232, S3a, orchestrator option b): `new_rate` waits for S3b, which must first pin the priced
  * date on a credit note; until then a partial credit would book 7.7 % on Ziffer 302 against an 8.1 % invoice.
  */
@@ -436,6 +546,39 @@ const PERIOD_ACROSS_RATE_CHANGE_RULE: SettingRule = {
           hint: 'new_rate becomes available once credit notes pin the date an invoice line was priced at (slice S3b)',
         }) as Err)
       : null,
+};
+
+/**
+ * J06 §12: the stock account is written the way the chart stores a new number, or left empty for the default. It stays while a
+ * valuation or freight of TILL stands on it (owner, 23.12.2026): the book could never be valued again. When only entries made by
+ * hand, things taken back or bookings nobody can take back cost it the valuation, a person may move it with a reason, which is kept.
+ * Any move that costs the valuation is a person's, by hand: `byHandOnly` refuses the agent, a revert, a package and a rule.
+ */
+const STOCK_ACCOUNT_RULE: SettingRule = {
+  byHandOnly: (ctx, key, value) => {
+    const move = stockAccountMove(ctx, value);
+    if (move === null) return null;
+    return err('stock_account_person_only', {
+      key,
+      value,
+      stockAccountNumber: move.stockAccountNumber,
+      reason: {
+        'de-CH': `Das Buch lässt sich nur auf Konto ${move.stockAccountNumber} bewerten. Ein anderes Lagerkonto wählt nur ein Mensch, von Hand unter Einstellungen, «Konto für den Lagerbestand». TILL sagt dort, was es kostet.`,
+        en: `The book can only be valued on account ${move.stockAccountNumber}. Only a person chooses another inventory account, by hand under Settings, "Inventory account". TILL says there what it costs.`,
+      },
+    }) as Err;
+  },
+  refuse: (ctx, key, value, reason) => {
+    const read = value === '' ? null : readAccountNumber(String(value));
+    if (read !== null && ('ok' in read || read.number !== value)) {
+      return err('invalid_setting_value', { key, value, reason: 'an account number has no white space around or inside it' }) as Err;
+    }
+    const move = stockAccountMove(ctx, value);
+    if (move === null) return null;
+    const { why, ...said } = move;
+    if (why === 'in_use') return err('stock_account_in_use', { key, value, ...said }) as Err;
+    return reason === '' ? (err('reason_required', { key, value, ...said, why: 'no_stock_valuation', reason: 'the book gets no stock valuation after this change: say why' }) as Err) : null;
+  },
 };
 
 /**
@@ -509,8 +652,137 @@ const SETUP_LIST_RULE: SettingRule = {
   },
 };
 
+/**
+ * D281 (critic r1, the payer who weakens four-eyes): under payroll.run_release_lock=manage_members only a holder
+ * of manage_members changes payroll.run_release_by_other. The default (`pay`) keeps today's ownership.
+ */
+const RUN_RELEASE_RULE: SettingRule = {
+  refuse: (ctx, key) => {
+    if (getSetting<string>(ctx, 'payroll.run_release_lock') !== 'manage_members') return null;
+    const held = ctx.capabilities.assert('manage_members');
+    return held.ok ? null : err('setting_locked', { key, lockedBy: 'payroll.run_release_lock', needs: 'manage_members' });
+  },
+};
+
+/**
+ * D282 (Lohn L1, Q00 "Money-path rows"): a write that would leave `payroll.mode = inhouse` in force is refused
+ * `payroll_inhouse_not_ready` until slice L12 flips `PAYROLL_INHOUSE_READY`, and `payroll_switch_required` after
+ * it. `settings_set`, `settings_reset` and `config_apply` all meet this rule; `off` and `handoff` pass as today.
+ */
+const PAYROLL_MODE_RULE: SettingRule = {
+  refuse: (_ctx, _key, value) => payrollModeWriteRefusal(value),
+};
+
+/**
+ * Security audit 12.2026 (US-A24.15; critic r2 F4, r3 F1 and F2): `access.agent_record_scope = book_readers` shows
+ * every read_books holder every personnel field of the agent's records, so it is guarded by everything it opens:
+ *
+ * 1. it is an access key, and only an owner loosens an access key (the one judge and the rank table, as
+ *    `ACCESS_RULE`); going back to `by_right` is a tightening and stays open to the key's owning capability;
+ * 2. whoever chooses `book_readers` holds EVERY personnel right, read from the same list the record scope withholds
+ *    by (`PERSONNEL_RIGHTS`), so the guard cannot fall behind a right the scope gains.
+ */
+const AGENT_RECORD_SCOPE_RULE: SettingRule = {
+  refuse: (ctx, key, value) => {
+    const judged = accessJudge(ctx, key, value);
+    if (judged !== null) return judged;
+    if (value !== 'book_readers') return null;
+    const missing = PERSONNEL_RIGHTS.find((capability) => !ctx.capabilities.assert(capability).ok);
+    return missing === undefined ? null : err('setting_locked', { key, lockedBy: key, needs: missing });
+  },
+};
+
+/**
+ * D321 (critic v2-r3 F3: the key this one replaces had none of these guards). `automation.personnel_flow` decides
+ * where a rule may copy personnel data, so it is guarded like the record scope: only an owner loosens it (the one
+ * judge and the rank table: `never` to `hr_actions`), and whoever loosens it holds every personnel right. Tightening
+ * to `never` stays open to the key's owning capability.
+ */
+const PERSONNEL_FLOW_RULE: SettingRule = {
+  refuse: (ctx, key, value) => {
+    const judged = accessJudge(ctx, key, value);
+    if (judged !== null) return judged;
+    if (value !== 'hr_actions' || getSetting<string>(ctx, key) === 'hr_actions') return null;
+    const missing = PERSONNEL_RIGHTS.find((capability) => !ctx.capabilities.assert(capability).ok);
+    return missing === undefined ? null : err('setting_locked', { key, lockedBy: key, needs: missing });
+  },
+};
+
+/**
+ * D321 (critic v2-r3 F1): `automation.edit_keeps_author` = on lets whoever edits a rule act with its first author's
+ * rights, so turning it on is a loosening only an owner makes (the one judge and the rank table).
+ */
+const EDIT_KEEPS_AUTHOR_RULE: SettingRule = { refuse: (ctx, key, value) => accessJudge(ctx, key, value) };
+
+/**
+ * Lohn L2 (R-L10, r6 LOW m): `payroll.shadow_in_backup = never` narrows, so whoever owns the key sets it; a write that
+ * leaves `with_payroll_right` in force while `never` stands widens where salary data travels, and needs `hr.payroll`
+ * and `hr.sensitive` as well (`setting_locked`, `needs` naming the missing right).
+ */
+const SHADOW_IN_BACKUP_RULE: SettingRule = {
+  refuse: (ctx, key, value) => {
+    if (value !== 'with_payroll_right' || getSetting<string>(ctx, key) !== 'never') return null;
+    for (const right of ['hr.payroll', 'hr.sensitive'] as const) {
+      if (!ctx.capabilities.assert(right).ok) return err('setting_locked', { key, needs: right, reason: 'carrying payroll data in backups again needs hr.payroll and hr.sensitive' });
+    }
+    return null;
+  },
+};
+
+/** `vat.due_from`: empty, or a real calendar day (a mistyped one would silently leave the bound off). */
+const VAT_DUE_FROM_RULE: SettingRule = {
+  refuse: (_ctx, key, value) => (value === '' || isRealIsoDay(value) ? null : err('invalid_setting_value', { key, value, expected: 'YYYY-MM-DD or empty' })),
+};
+
+/** US-A22.9: a time nobody can read would load at another hour, a mistyped currency would never get a rate. */
+const RATES_LOAD_TIME_RULE: SettingRule = {
+  refuse: (_ctx, key, value) => (isRatesLoadTime(String(value)) ? null : err('invalid_setting_value', { key, value, expected: 'HH:MM' })),
+};
+/** `automation.new_rule_time`: an hour nobody can read would start every new rule at another one. */
+const NEW_RULE_TIME_RULE: SettingRule = {
+  refuse: (_ctx, key, value) => (isRuleTime(value) ? null : err('invalid_setting_value', { key, value, expected: 'HH:MM' })),
+};
+const RATES_LOAD_CURRENCIES_RULE: SettingRule = {
+  refuse: (_ctx, key, value) => {
+    const problem = ratesLoadCurrenciesProblem(String(value));
+    return problem === null ? null : err('invalid_setting_value', { key, value, ...problem, expected: 'currency codes with a comma between them, or empty' });
+  },
+};
+
+/** `hr.public_holidays` (Q04): a list with a part nobody can read (`01.05.`) would stop every holiday balance. */
+const PUBLIC_HOLIDAYS_RULE: SettingRule = {
+  refuse: (_ctx, key, value) => {
+    const part = unreadableHoliday(value as string);
+    return part === null ? null : err('invalid_setting_value', { key, value, part, expected: PUBLIC_HOLIDAY_FORMS });
+  },
+};
+
+/** US-A22.10: an account that cannot be booked on would refuse the next payment, so the setting refuses it. */
+const DIFFERENCE_ACCOUNT_RULE: SettingRule = { refuse: (ctx, key, value) => refuseDifferenceAccounts(ctx, key, value) };
+
+/** US-J01.16: a pattern nobody can number a lot with (no counter, an unknown token, too long) is refused when it is stored. */
+const LOT_NUMBER_PATTERN_RULE: SettingRule = {
+  refuse: (_ctx, key, value) => {
+    const problem = lotNumberPatternProblem(value);
+    return problem === null ? null : err('invalid_setting_value', { key, value, ...problem });
+  },
+};
+
 const SETTING_RULES: Readonly<Record<string, SettingRule>> = {
+  [LOT_NUMBER_PATTERN_SETTING]: LOT_NUMBER_PATTERN_RULE,
+  'hr.public_holidays': PUBLIC_HOLIDAYS_RULE,
+  'vat.due_from': VAT_DUE_FROM_RULE,
+  ...Object.fromEntries(DIFFERENCE_ACCOUNT_SETTINGS.map((key) => [key, DIFFERENCE_ACCOUNT_RULE])),
+  [TRANSFER_ACCOUNT_SETTING]: { refuse: (ctx, key, value, reason) => refuseTransferAccount(ctx, key, value, reason) },
+  [CASH_TRANSIT_SETTING]: { refuse: (ctx, key, value) => refuseCashTransitAccount(ctx, key, value) },
+  [RATES_LOAD_TIME_SETTING]: RATES_LOAD_TIME_RULE,
+  [NEW_RULE_TIME_SETTING]: NEW_RULE_TIME_RULE,
+  [RATES_LOAD_CURRENCIES_SETTING]: RATES_LOAD_CURRENCIES_RULE,
+  'access.agent_record_scope': AGENT_RECORD_SCOPE_RULE,
+  'automation.personnel_flow': PERSONNEL_FLOW_RULE,
+  'automation.edit_keeps_author': EDIT_KEEPS_AUTHOR_RULE,
   'time.zone': TIME_ZONE_RULE,
+  'group.ic_account_style': IC_ACCOUNT_STYLE_RULE,
   'documents.number_start.invoice': NUMBER_START_RULE,
   'documents.number_start.quote': NUMBER_START_RULE,
   'documents.number_start.order': NUMBER_START_RULE,
@@ -518,8 +790,14 @@ const SETTING_RULES: Readonly<Record<string, SettingRule>> = {
   'setup.channels': SETUP_LIST_RULE,
   'setup.connect': SETUP_LIST_RULE,
   'setup.skipped_steps': SETUP_LIST_RULE,
+  'setup.sources': SETUP_LIST_RULE,
+  'inventory.control_account': STOCK_ACCOUNT_RULE,
   'sales_orders.year_end_accrual_account': SO_YEAR_END_ACCRUAL_ACCOUNT_RULE,
   'invoices.bank_account_by_currency': ACCOUNT_MAPPING_RULE,
+  // D00 US-D00.71: readable ranges over this company's own categories.
+  'items.number.ranges': { refuse: (ctx, key, value) => refuseItemNumberRanges(ctx, key, value, getSetting<string>(ctx, key)) },
+  // C00 US-C00.40: a template of this company, or none.
+  'contacts.default_template': { refuse: refuseDefaultContactTemplate },
   'invoices.default_revenue_account': DEFAULT_REVENUE_ACCOUNT_RULE,
   'billing.time_revenue_account': DEFAULT_REVENUE_ACCOUNT_RULE, // D239 pj-acct-revenue: the same active class-3 rule
   'invoices.period_across_rate_change': PERIOD_ACROSS_RATE_CHANGE_RULE,
@@ -531,6 +809,17 @@ const SETTING_RULES: Readonly<Record<string, SettingRule>> = {
   'ledger.belegnummer_prefix': BELEGNUMMER_RULE,
   'ledger.belegnummer_split_voucher': BELEGNUMMER_RULE,
   'hausbuch.brief_sections': BRIEF_SECTIONS_RULE,
+  'access.sod_rules': SOD_RULES_RULE,
+  'access.grant_ceiling': ACCESS_RULE,
+  'access.sod_mode': ACCESS_RULE,
+  'access.action_rights': ACCESS_RULE,
+  'access.self_binding': ACCESS_RULE,
+  'access.anchor_requires_human': ACCESS_RULE,
+  'access.agent_setup': ACCESS_RULE,
+  'access.agent_restore': ACCESS_RULE,
+  'payroll.run_release_by_other': RUN_RELEASE_RULE,
+  'payroll.mode': PAYROLL_MODE_RULE,
+  'payroll.shadow_in_backup': SHADOW_IN_BACKUP_RULE,
 };
 
 // G23 (D230) principle 2: a key whose rule acts on the book after a change never travels in a package.
@@ -540,12 +829,28 @@ for (const [key, rule] of Object.entries(SETTING_RULES)) {
   }
 }
 
+// G24 K1 (US-G24.5): a runtime key never travels in a package either, so it is always `portable: 'book'`.
+for (const def of SETTINGS) {
+  if (def.runtime === true && def.portable !== 'book') {
+    throw new Error(`settings: '${def.key}' is a runtime key, so its registry row must say portable: 'book' (G24 US-G24.5)`);
+  }
+}
+
 /**
  * G23: the key's own rule on `value` (the value it would leave in force), or null. The configuration package
  * screens every portable item with it; no portable key has an `afterChange`, so the rule is all that runs.
  */
 export function settingRuleProblem(ctx: WorkspaceContext, key: string, value: SettingValue): Err | null {
-  return SETTING_RULES[key]?.refuse(ctx, key, value, '', ctx.clock.now()) ?? null;
+  return ruleRefusal(ctx, key, value, '', ctx.clock.now(), false);
+}
+
+/**
+ * THE one place a key's own rule is asked, by every writer of a setting: `settings_set`, `settings_reset`, the agent's screen, a
+ * revert and a package. Who acts is read off the seat and the scope of the act (`byHand`), never off the call.
+ */
+function ruleRefusal(ctx: WorkspaceContext, key: string, value: SettingValue, reason: string, now: string, hand = byHand(ctx)): Err | null {
+  const rule = SETTING_RULES[key];
+  return (hand ? null : rule?.byHandOnly?.(ctx, key, value)) ?? rule?.refuse(ctx, key, value, reason, now) ?? null;
 }
 
 /**
@@ -590,12 +895,18 @@ function validateChange(
   }
   const def = settingDef(input.key);
   if (def === undefined) return { refusal: err('unknown_setting', { key: input.key }) };
+  // A46 K2 (§4.1): a group key is set by `group_setting_set` in its group, never in a company.
+  if (def.holder === 'group') return { refusal: err('invalid_input', { field: 'key', reason: 'group_key', verb: 'group_setting_set' }) };
   const humanOnly = refuseHumanOnly(ctx, def.key);
   if (humanOnly !== null) return { refusal: humanOnly };
   // The registry's own gate, in the engine too: an embedder calling the verb directly (not through
   // the registry, whose A24 map asks the same capability) still needs the owning capability.
   const capable = ctx.capabilities.assert(def.owningCapability);
   if (!capable.ok) return { refusal: capable };
+  // D281 `act-control-settings`: under `access.control_settings_owner = manage_settings` a key that can weaken a
+  // control also needs the settings right (`../access/controlSettings.ts`). `config_apply` holds it at its boundary.
+  const control = controlSettingRefusal(ctx, def.key);
+  if (control !== null) return { refusal: control };
   // D202 point 6 (owner, 15.11.2026): no mandatory reason. A reason given is kept as written (trimmed); none
   // is stored as ''. Only a reason that is not text is refused.
   if (input.reason !== undefined && input.reason !== null && typeof input.reason !== 'string') {
@@ -622,6 +933,7 @@ export function screenSettingsChange(
   }
   const def = settingDef(input.key);
   if (def === undefined) return { refusal: err('unknown_setting', { key: input.key }) as Err };
+  if (def.holder === 'group') return { refusal: err('invalid_input', { field: 'key', reason: 'group_key', verb: 'group_setting_set' }) as Err };
   if (input.reason !== undefined && input.reason !== null && typeof input.reason !== 'string') {
     return { refusal: err('invalid_input', { field: 'reason', reason: 'a reason is optional text' }) as Err };
   }
@@ -630,7 +942,7 @@ export function screenSettingsChange(
   }
   const judged = verb === 'settings_set' ? (input.value as SettingValue) : def.default;
   const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
-  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, judged, reason, ctx.clock.now()) ?? null;
+  const refused = ruleRefusal(ctx, def.key, judged, reason, ctx.clock.now());
   if (refused !== null) return { refusal: refused };
   return { def };
 }
@@ -705,6 +1017,13 @@ export function unchangedAnswer(ctx: WorkspaceContext, def: SettingDef, verb: 's
   return unchanged ? { key: def.key, value: previousValue, previousValue, overridden: before !== undefined, changed: false, changeId: null } : null;
 }
 
+/** An `access.*` write the judge refused between the key's rule and the write (a race); rolls the change back. */
+class AccessSettingRefused extends Error {
+  constructor(readonly outcome: Err) {
+    super(`access setting refused: ${outcome.error}`);
+  }
+}
+
 /** Writes the row change, the history row and the audit-chain row; runs inside the memo transaction. */
 function applyChange(
   ctx: WorkspaceContext,
@@ -731,20 +1050,36 @@ function applyChange(
         ? before === next
         : // A41: answering an ask-first setting with its suggestion IS an answer, so it is stored.
           row === undefined && next === def.default && def.askFirst !== true && options.pin !== true;
+  const settle = (): void =>
+    settleRestoredPower(ctx, 'setting', def.key, (was) =>
+      // Another value than the backup's is still the right switched on, as long as it gives the agent more than a new company does or than it had.
+      kind === 'set' && (was === JSON.stringify(next) || givesAgentMore(def.key, next as SettingValue, previousValue)) ? { on: next } : 'left_off',
+    );
   if (unchanged) {
+    // Nothing to write, yet a person has said it: a right a restore left open is decided by it.
+    settle();
     return { key: def.key, value: previousValue, previousValue, overridden: before !== undefined, changed: false, changeId: null };
   }
-  if (kind === 'set') {
-    ctx.store.db
-      .prepare(
-        `INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(workspace_id, key) DO UPDATE SET value_json = excluded.value_json,
-           updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-      )
-      .run(ctx.workspaceId, def.key, JSON.stringify(next), now, ctx.actor);
-  } else {
-    ctx.store.db.prepare('DELETE FROM workspace_setting WHERE workspace_id = ? AND key = ?').run(ctx.workspaceId, def.key);
-  }
+  const writeRow = (): void => {
+    if (kind === 'set') {
+      ctx.store.db
+        .prepare(
+          `INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(workspace_id, key) DO UPDATE SET value_json = excluded.value_json,
+             updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+        )
+        .run(ctx.workspaceId, def.key, JSON.stringify(next), now, ctx.actor);
+    } else {
+      ctx.store.db.prepare('DELETE FROM workspace_setting WHERE workspace_id = ? AND key = ?').run(ctx.workspaceId, def.key);
+    }
+  };
+  // An `access.*` row sits behind the access gate: `accessWrite.ts` judges and writes it (the rule above ran the same
+  // judge on the same state; a refusal here is a change between the two and rolls the whole change back).
+  if (def.key.startsWith('access.')) {
+    const written = applyAccessChange(ctx, { kind: 'setting', key: def.key, value: kind === 'set' ? (next as SettingValue) : null });
+    if (!written.ok) throw new AccessSettingRefused(written);
+  } else writeRow();
+  settle();
   const changeId = ctx.ids.next('wsc');
   const how = options.how ?? provenanceOf(ctx, def);
   ctx.store.db
@@ -769,6 +1104,19 @@ function applyChange(
       how.draftedActionId,
       how.capability,
     );
+  // G24 K1 (US-G24.3): the configuration ledger's row, naming this history row. In the same transaction, so a replay
+  // (answered from the memo before this runs) writes none and a refusal below rolls it back with the change.
+  recordConfigChange(ctx, {
+    area: 'settings',
+    object: `settings.${def.key}`,
+    op: kind,
+    before: row === undefined ? null : row.value_json,
+    after: kind === 'set' ? JSON.stringify(next) : null,
+    areaRowId: changeId,
+    seat: how.seat,
+    ...(how.draftedActionId !== null ? { vorschlag: how.draftedActionId } : {}),
+    reason,
+  });
   // The chain row says THAT the setting changed (`update`, the generic change word the audit vocabulary
   // already carries); the history row above says set or reset, from what to what, and why.
   ctx.audit.record({ entityKind: 'workspace_setting', entityId: def.key, action: 'update', actor: ctx.actor, at: now });
@@ -799,6 +1147,78 @@ export function writeSettingFromPackage(
 }
 
 /**
+ * US-A11.36: `set_invoice_account` writes the account of ONE currency into the mapping. The verb judged that account; the
+ * others stay as they stand, so a second one that no longer holds never blocks the repair of the first. The gates of
+ * `settings_set` run here all the same (a person, the owning right, the control settings). null: written.
+ */
+export function writeInvoiceAccountMapping(ctx: WorkspaceContext, value: string, reason: string, now: string): Err | null {
+  const def = settingDef(ACCOUNT_MAPPING_KEY) as SettingDef;
+  const humanOnly = refuseHumanOnly(ctx, def.key);
+  if (humanOnly !== null) return humanOnly;
+  const capable = ctx.capabilities.assert(def.owningCapability);
+  if (!capable.ok) return capable as Err;
+  const control = controlSettingRefusal(ctx, def.key);
+  if (control !== null) return control as Err;
+  if (value === '') applyChange(ctx, def, 'reset', undefined, reason, { now });
+  else applyChange(ctx, def, 'set', value, reason, { now });
+  return null;
+}
+
+/**
+ * G04 item 17: a restored company goes on behind the last number its source used. The start setting of the series,
+ * written by the system with its history row, its ledger row and its year (`recordNumberStart`), so it reads and is
+ * changed like a start a person set. The caller (the restore) judged that it moves forward and holds the transaction.
+ */
+export function continueNumberStart(ctx: WorkspaceContext, key: string, value: number, reason: string, now: string): void {
+  const def = settingDef(key);
+  if (def === undefined || SETTING_RULES[key] !== NUMBER_START_RULE) throw new Error(`continueNumberStart: '${key}' is no start of a series`);
+  applyChange(ctx, def, 'set', value, reason, { now, how: { seat: 'system', via: 'direct', approvedBy: null, draftedActionId: null, capability: def.owningCapability } });
+}
+
+/**
+ * G24 K1 (US-G24.4): the configuration revert's writer of ONE setting, back to `beforeJson` (the raw stored JSON the
+ * reverted change replaced; null: no override was stored, so the way back is a reset). Every check `settings_set` or
+ * `settings_reset` runs runs here, in the same order: a group key, human-only, the owning capability, the
+ * control-setting gate, the schema and the key's own rule. Then the same `applyChange` writes the row, the history
+ * row, the A03 row and the ledger row. A value restored explicitly stays explicit (`pin`), so a pinned default comes
+ * back pinned. Runs inside the revert's transaction and memo; answers the refusal, or what changed.
+ */
+export function restoreSettingForRevert(ctx: WorkspaceContext, def: SettingDef, beforeJson: string | null, reason: string): Err | SettingsSetOk {
+  if (def.holder === 'group') return err('invalid_input', { field: 'key', reason: 'group_key', verb: 'group_setting_set' }) as Err;
+  const humanOnly = refuseHumanOnly(ctx, def.key);
+  if (humanOnly !== null) return humanOnly;
+  const capable = ctx.capabilities.assert(def.owningCapability);
+  if (!capable.ok) return capable as Err;
+  const control = controlSettingRefusal(ctx, def.key);
+  if (control !== null) return control as Err;
+  const now = ctx.clock.now();
+  if (beforeJson === null) {
+    const refused = ruleRefusal(ctx, def.key, def.default, reason, now);
+    if (refused !== null) return refused;
+    return applyChange(ctx, def, 'reset', undefined, reason, { now });
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(beforeJson) as unknown;
+  } catch {
+    return err('invalid_setting_value', { key: def.key, value: beforeJson, schema: def.schema }) as Err;
+  }
+  if (!valueFitsSchema(def.schema, value)) return err('invalid_setting_value', { key: def.key, value: value as SettingValue, schema: def.schema }) as Err;
+  const refused = ruleRefusal(ctx, def.key, value, reason, now);
+  if (refused !== null) return refused;
+  return applyChange(ctx, def, 'set', value, reason, { now, pin: true });
+}
+
+/**
+ * G24 K1: the raw stored JSON of `key` right now (null: no override, or a lapsed one), as the ledger records it, with
+ * who stored it and when (the revert names them when the value moved outside the ledger).
+ */
+export function currentSettingState(ctx: WorkspaceContext, key: string): { json: string | null; by: string | null; at: string | null } {
+  const row = storedRow(ctx, key);
+  return { json: row?.value_json ?? null, by: row?.updated_by ?? null, at: row?.updated_at ?? null };
+}
+
+/**
  * Change one setting. `value` must fit the key's schema exactly (`invalid_setting_value`); `reason` is
  * optional (D202); the owning capability is required (`permission_denied`).
  */
@@ -813,7 +1233,7 @@ export function settingsSet(ctx: WorkspaceContext, input: SettingsSetInput): Res
   }
   const next = input.value;
   const now = ctx.clock.now(); // the act's one read (critic r2 R2-2)
-  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, next, reason, now) ?? null;
+  const refused = ruleRefusal(ctx, def.key, next, reason, now);
   if (refused !== null) return refused;
   return ctx.store.rememberIdempotent(ctx.workspaceId, idempotencyKey, 'settings_set', () =>
     ok<SettingsSetOk>(applyChange(ctx, def, 'set', next, reason, { now })),
@@ -830,7 +1250,7 @@ export function settingsReset(ctx: WorkspaceContext, input: SettingsResetInput):
   const replayed = ctx.store.recallIdempotent<Result<SettingsSetOk>>(ctx.workspaceId, idempotencyKey, 'settings_reset');
   if (replayed !== undefined) return replayed;
   const now = ctx.clock.now(); // the act's one read (critic r2 R2-2)
-  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, def.default, reason, now) ?? null;
+  const refused = ruleRefusal(ctx, def.key, def.default, reason, now);
   if (refused !== null) return refused;
   return ctx.store.rememberIdempotent(ctx.workspaceId, idempotencyKey, 'settings_reset', () =>
     ok<SettingsSetOk>(applyChange(ctx, def, 'reset', undefined, reason, { now })),

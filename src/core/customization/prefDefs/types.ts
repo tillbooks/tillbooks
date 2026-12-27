@@ -53,10 +53,21 @@ export interface PrefDef {
   readonly schema: PrefSchema;
   /** The decided rule (D172/D178). Must fit `schema` (asserted at load). */
   readonly default: PrefValue;
+  /**
+   * The workspace setting that carries this preference's default in a company. While a person has chosen nothing, they
+   * follow it; `default` is then only what the setting itself starts with. It must take the same values.
+   */
+  readonly companyDefault?: string;
   readonly scope: PrefScope;
   readonly area: PrefArea;
   readonly label: LocalisedText;
   readonly description: LocalisedText;
   /** An `enum` only, and then required for EVERY value: a person picks "Dunkel", not `dark`. */
   readonly valueLabels?: Readonly<Record<string, LocalisedText>>;
+  /**
+   * The workspace setting that says what everybody in the company starts with (same schema, asserted in `../prefs.ts`).
+   * Order: the person's own choice, else this setting, else `default`. The person's choice is then stored even when it
+   * equals the value in force, so a later change of the company never moves it. Any preference may name one.
+   */
+  readonly companySetting?: string;
 }

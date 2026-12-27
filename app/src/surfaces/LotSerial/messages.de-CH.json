@@ -9,13 +9,16 @@
     "detailLabel": "Artikel-Verfolgung",
     "search": "Artikel suchen",
     "emptyFiltered": "Keine Artikel für diesen Filter.",
-    "filter": { "clear": "Filter zurücksetzen" },
+    "filter": {
+      "clear": "Filter zurücksetzen"
+    },
     "expandLabel": "Details zu {name}",
     "modeLabel": "Verfolgungsmodus",
     "notTracked": "Dieser Artikel wird nicht per Charge oder Seriennummer verfolgt. Wähle oben einen Modus, um zu starten.",
     "col": {
       "item": "Artikel",
-      "actions": "Aktionen"
+      "actions": "Aktionen",
+      "sku": "Artikelnummer"
     },
     "cancel": "Abbrechen",
     "save": "Speichern",
@@ -49,6 +52,7 @@
       "archived": "Archiviert"
     },
     "lots": {
+      "dayUnreadable": "{text}: kein Datum",
       "title": "Chargen",
       "new": "Neue Charge",
       "empty": "Noch keine Chargen. Lege eine an, sobald du die erste Charge erhältst.",
@@ -92,7 +96,7 @@
       "lot_number_taken": "Für diesen Artikel gibt es bereits eine Charge mit dieser Nummer.",
       "serial_number_taken": "Für diesen Artikel gibt es bereits eine Seriennummer mit dieser Nummer.",
       "lot_has_balance": "Diese Charge hat noch Bestand und kann nicht abgeschlossen oder archiviert werden.",
-      "serial_has_balance": "Diese Seriennummer ist noch am Lager. Liefere, nimm sie zurück oder verschrotte sie vor dem Archivieren.",
+      "serial_has_balance": "Diese Seriennummer ist noch am Lager. Liefere sie oder buche sie als Ausschuss aus, bevor du sie archivierst.",
       "lot_reference_required": "Dieser Artikel braucht Charge und Seriennummer, wähle also eine Charge für die Seriennummer.",
       "lot_item_mismatch": "Diese Charge gehört zu einem anderen Artikel.",
       "invalid_lot_status": "Das ist kein gültiger Chargenstatus.",

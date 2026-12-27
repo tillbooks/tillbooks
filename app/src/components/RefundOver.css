@@ -1,0 +1,168 @@
+/* US-A14.25 «The bar»: the box that says a refund is more than the customer has with you. Token fills only. */
+.refund-over {
+  display: grid;
+  gap: var(--t-space-2);
+  padding: var(--t-space-2);
+  border: 1px solid var(--t-danger);
+  border-radius: var(--t-radius-md);
+  background: var(--t-danger-soft);
+  color: var(--t-text);
+  text-align: left;
+}
+
+.refund-over--wide {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 340px);
+  gap: var(--t-space-3);
+}
+
+.refund-over__main,
+.refund-over__side {
+  display: grid;
+  gap: var(--t-space-1);
+  align-content: start;
+  min-width: 0;
+}
+
+.refund-over__head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin: 0;
+  color: var(--t-danger);
+  font-size: var(--t-font-xl);
+  line-height: var(--t-lh-xl);
+  font-variant-numeric: tabular-nums;
+}
+
+.refund-over__bar {
+  display: flex;
+  height: var(--t-control-h);
+  overflow: hidden;
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+}
+
+.refund-over__have {
+  flex: none;
+  background: var(--t-text-dim);
+}
+
+.refund-over__too {
+  flex: 1;
+  background: var(--t-danger);
+}
+
+.refund-over__under {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.refund-over__under-too,
+.refund-over__under-too .t-money {
+  color: var(--t-danger);
+}
+
+.refund-over__figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-3);
+  margin: 0;
+}
+
+.refund-over__figures dt {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.refund-over__figures dd {
+  margin: 0;
+}
+
+.refund-over__door {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 44px;
+  padding: var(--t-space-0-5) var(--t-space-1);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  text-decoration: none;
+}
+
+.refund-over__door:hover {
+  background: var(--t-bg-soft);
+}
+
+.refund-over__door > svg {
+  flex: none;
+}
+
+.refund-over__door-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.refund-over__door-detail {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.refund-over__reason {
+  display: grid;
+  gap: var(--t-space-0-5);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.refund-over-mark {
+  display: inline-grid;
+  justify-items: end;
+  gap: var(--t-space-0-5);
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-danger);
+  font: inherit;
+  cursor: pointer;
+}
+
+.refund-over-mark__bar {
+  display: block;
+  width: 160px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-danger);
+}
+
+.refund-over-mark__bar > span {
+  display: block;
+  height: 100%;
+  background: var(--t-text-dim);
+}
+
+.refund-over-mark__text {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@media (max-width: 899px) {
+  .refund-over--wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

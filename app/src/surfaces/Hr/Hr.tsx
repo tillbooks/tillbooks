@@ -20,8 +20,10 @@
  * code when a write is refused anyway. Status is always glyph AND label, never colour alone (WCAG 2.2).
  */
 import { useCallback, useRef, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 import { useCan } from '../../lib/capabilities';
+import { useLandingTab } from '../../lib/page-access';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney } from '../../i18n';
 import { usePref } from '../../lib/prefs';
@@ -33,11 +35,13 @@ import { IconButton } from '../../components/IconButton';
 import { PageViewMenu } from '../../components/PageViewMenu';
 import { VOCABULARY } from '../../components/icons';
 import { NoWorkspaceState } from '../../components/states';
-import { PayrollPage, PayrollTools, type PayrollPageHandle, type PayrollView } from './PayrollPage';
+import { PAYROLL_VIEWS, PayrollPage, PayrollTools, type PayrollPageHandle, type PayrollView } from './PayrollPage';
 import { EmployeesTab } from './EmployeesTab';
 import { AbsencesTab } from './AbsencesTab';
 import { ClaimsTab } from './ClaimsTab';
 import { PersonView } from './PersonView';
+import { payrollModeOf } from './payrollMode';
+import { useSettingsCatalog } from '../../lib/settings-index';
 import { usePersonalSummary, type PersonalSummary } from './summary';
 import type { HrCommand } from './model';
 import './Hr.css';
@@ -70,11 +74,18 @@ export function OwedTotal({ summary }: { summary: PersonalSummary | null }) {
 
 function HrSurface() {
   const t = useT();
+  // D282 point 2: `payroll.mode = off` hides the Lohn page; nothing booked changes.
+  const { catalog } = useSettingsCatalog(useWorkspaceId());
+  const lohnShown = payrollModeOf(catalog) !== 'off';
   const canSubmit = useCan('spesen.submit');
   const canApprove = useCan('spesen.approve');
   const canManage = useCan('hr.manage');
   const [layout] = usePref<string>('spesen.page_layout');
-  const [tab, setTab] = useState<Tab>('employees');
+  // `?tab=claims` opens the page on that tab (the year's refusal leads to the claims that still wait).
+  const [params] = useSearchParams();
+  const [chosenTab, setTab] = useState<Tab | null>(TABS.find((id) => id === params.get('tab')) ?? null);
+  const shownTabs = lohnShown ? TABS : TABS.filter((id) => id !== 'lohn');
+  const tab = useLandingTab('personal', shownTabs, chosenTab !== null && shownTabs.includes(chosenTab) ? chosenTab : null);
   const [command, setCommand] = useState<HrCommand | null>(null);
   const [tick, setTick] = useState(0);
   const summary = usePersonalSummary(tick);
@@ -84,7 +95,8 @@ function HrSurface() {
   const byPerson = layout === 'person';
 
   // The Lohn page (owner pick 25.11.2026): its own tabs, and its head tools in this header while it is open.
-  const [lohnView, setLohnView] = useState<PayrollView>('month');
+  const [chosenView, setLohnView] = useState<PayrollView | null>(null);
+  const lohnView = useLandingTab('personal.lohn', PAYROLL_VIEWS, chosenView);
   const lohnRef = useRef<PayrollPageHandle | null>(null);
 
   function panel(id: Tab): ReactNode {
@@ -106,7 +118,7 @@ function HrSurface() {
     if (id === 'claims') return summary.claims?.length ?? null;
     return null;
   };
-  const tabs: TabItem[] = TABS.map((id) => {
+  const tabs: TabItem[] = shownTabs.map((id) => {
     const n = count(id);
     return { id, label: n === null ? t(`hr.tab.${id}`) : `${t(`hr.tab.${id}`)} ${n}`, panel: panel(id) };
   });

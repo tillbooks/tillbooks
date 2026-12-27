@@ -3,17 +3,21 @@
   position: fixed;
   left: 50%;
   bottom: var(--t-space-6);
-  z-index: var(--t-z-popover);
+  /* Over an open list and over a window with its scrim: it says what was just done, or not done, there. */
+  z-index: calc(var(--t-z-listbox) + 1);
   transform: translateX(-50%);
+  /* Fixed at the middle, it would shrink to half the page: one letter per line on a phone. */
+  width: max-content;
   max-width: calc(100vw - 32px);
   pointer-events: none;
 }
 
 .vtoast {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: var(--t-space-2);
-  max-width: 560px;
+  max-width: min(640px, 100%);
   padding: var(--t-space-1) var(--t-space-1) var(--t-space-1) var(--t-space-3);
   color: var(--t-text);
   background: var(--t-bg-elev);
@@ -38,8 +42,16 @@
 }
 
 .vtoast-message {
+  flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* Above the phone bar, never over it. */
+@media (max-width: 767px) {
+  .frame--phone-bar .vtoast-region {
+    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 @keyframes vtoast-in {
@@ -56,5 +68,12 @@
 @media (prefers-reduced-motion: reduce) {
   .vtoast {
     animation: none;
+  }
+}
+
+/* The phone's tab bar keeps the foot of the page: the line stands above it. */
+@media (max-width: 767px) {
+  .vtoast-region {
+    bottom: calc(80px + env(safe-area-inset-bottom, 0px));
   }
 }

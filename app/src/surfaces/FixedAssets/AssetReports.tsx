@@ -22,12 +22,13 @@
  * "Übernehmen"), and two download icons on every report (CSV, PDF) that hand over the engine's own
  * `asset_report_export` artifact, so the file carries the figures on screen.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import type { ReactElement, ReactNode } from 'react';
 
 import { useClient } from '../../lib/client-context';
-import { isErr } from '../../lib/client';
+import { isErr, UNREADABLE_ANSWER, type Err } from '../../lib/client';
+import { useLandingTab } from '../../lib/page-access';
 import { useIdempotencyKey } from '../../lib/idempotency';
 import { FileDrop } from '../../components/FileDrop';
 import { AccountCombobox } from '../../components/AccountCombobox';
@@ -37,15 +38,18 @@ import { formatDate, formatMoney, useI18n, useT } from '../../i18n';
 import { useCalendarFormat } from '../../lib/format';
 import { Status } from '../../components/Status';
 import { assetStatusKind } from './AssetRegister';
-import { EmptyState, ErrorBanner, NoWorkspaceState } from '../../components/states';
+import { EmptyState, ErrorBanner, NoWorkspaceState, isRightRefusal } from '../../components/states';
 import { IconButton } from '../../components/IconButton';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { DateField } from '../../components/DateField';
-import { MonthField } from './MonthField';
+import { MonthField } from '../../components/MonthField';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { DataTable, type DataTableColumn, type DataTableFooterCell } from '../../components/DataTable';
+import { TableGear, useAllRows, useTableList, type TableColumn, type TableLoads } from '../../components/TableList';
+import { Chf, chfValue } from './Chf';
 import { Tabs } from '../../components/Tabs';
+import { PageExplain } from '../../components/PageExplain';
 import './FixedAssets.css';
 import { bookThisMonth, bookThisYear } from '../../lib/bookDay';
 
@@ -60,6 +64,8 @@ const figure = (rappen: number): string => formatMoney(rappen, 'CHF').replace(/^
 
 /** A report row is an untyped read-model record; the column renderers pull fields by name. */
 type Row = Record<string, unknown>;
+/** An asset's number and name, as a column sorts and filters them. */
+const assetText = (r: Row): string => `${str(r.assetNumber ?? r.number)} ${str(r.name)}`;
 
 type GatedTab = 'taxSchedule' | 'taxAllowable' | 'anhang' | 'insurance';
 type ReportTab = 'register' | 'forecast' | 'disposals' | 'acquisitions' | 'nbv' | 'endOfLife' | 'schedule' | GatedTab | 'import';
@@ -120,7 +126,7 @@ function useReport<T>(
   const workspaceId = useWorkspaceId();
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<Err | null>(null);
 
   const load = useCallback(async () => {
     if (workspaceId === null) {
@@ -128,16 +134,16 @@ function useReport<T>(
       return;
     }
     setLoading(true);
-    setFailed(false);
+    setFailed(null);
     const res = await client.call(verb, { workspaceId, ...buildParams() });
     if (isErr(res.body)) {
-      setFailed(true);
+      setFailed(res.body);
       setLoading(false);
       return;
     }
     const parsed = parse(res.body);
     if (parsed === null) {
-      setFailed(true);
+      setFailed(UNREADABLE_ANSWER);
       setLoading(false);
       return;
     }
@@ -254,12 +260,31 @@ const useSettingOn = (key: string): boolean => useSettingValue(key) === true;
 /** The year field the yearly reports share; the last full year by default is not assumed: this year. */
 const thisYear = (): string => String(bookThisYear());
 
+/** The tab's padlock: its report is refused, so there is nothing to filter, export or list. */
+const Refused = ({ error }: { error: Err | null }) => <ErrorBanner context="read" error={error ?? undefined} />;
+
 /**
- * A report body: the filter row, then the shared DataTable which owns loading, empty, error and the
- * frame. `failed` renders the error banner above the table; the table then shows nothing while data
- * is null. Keeps every report's shape identical.
+ * The engine's own total cell of a report: a franc figure (`minor`) or words and counts (`content`). A figure leaves «CHF»
+ * out where its column's head names it.
+ */
+interface ReportTotal {
+  key: string;
+  content?: ReactNode;
+  minor?: number;
+  tone?: 'fa-gain' | 'fa-loss';
+}
+
+/**
+ * A report body: the filter row, then the shared list which owns loading, empty, error and the frame. `failed` renders the
+ * error banner above the table; the table then shows nothing while data is null. Refused for a missing right, the padlock
+ * stands alone. Keeps every report's shape identical.
+ *
+ * The totals: while every row of the report is shown, the engine's own figures stand under it. Once a column filter hides
+ * a row, the list sums the rows shown instead and says so («Total, 1 von 2»).
  */
 function ReportBody({
+  id,
+  caption,
   filters,
   failed,
   onRetry,
@@ -268,32 +293,42 @@ function ReportBody({
   columns,
   rows,
   rowKey,
+  loads = 'all',
   footer,
   emptyTitle,
   emptyHint,
 }: {
+  id: string;
+  caption: string;
   filters: ReactNode;
-  failed: boolean;
+  failed: Err | null;
   onRetry: () => void;
   errorMessage: string;
   loading: boolean;
-  columns: DataTableColumn<Row>[];
-  rows: Row[];
+  columns: TableColumn<Row>[];
+  rows: readonly Row[];
   rowKey: (r: Row) => string;
-  footer?: DataTableFooterCell[];
+  loads?: 'all' | TableLoads;
+  footer?: ReportTotal[];
   emptyTitle: string;
   emptyHint: string;
 }) {
+  const list = useTableList<Row>({ id, columns, rows, rowKey, loads });
+  if (isRightRefusal(failed)) return <Refused error={failed} />;
+  const unitOf = (key: string) => list.columns.find((c) => c.key === key)?.unit;
+  const engine: DataTableFooterCell[] | undefined = footer?.map((cell) => {
+    const content = cell.minor === undefined ? cell.content : unitOf(cell.key) === 'CHF' ? figure(cell.minor) : money(cell.minor);
+    return { key: cell.key, content: cell.tone === undefined ? content : <span className={cell.tone}>{content}</span> };
+  });
   return (
     <>
       {filters}
-      {failed && <ErrorBanner message={errorMessage} onRetry={onRetry} />}
+      {failed !== null && <ErrorBanner context="read" error={failed} message={errorMessage} onRetry={onRetry} />}
       <DataTable
-        columns={columns}
-        rows={rows}
-        rowKey={rowKey}
+        list={list}
+        caption={caption}
         loading={loading}
-        footer={rows.length > 0 ? footer : undefined}
+        footer={rows.length > 0 && list.rows.length === list.every.length ? engine : undefined}
         emptyState={<EmptyState title={emptyTitle} hint={emptyHint} />}
       />
     </>
@@ -306,28 +341,48 @@ function RegisterReport() {
   const t = useT();
   const [q, setQ] = useState('');
   const applied = useSettled(q.trim());
-  const { data, loading, failed, reload } = useReport(
-    'asset_register_report',
-    () => ({ filter: applied.length > 0 ? { q: applied } : {}, limit: 500 }),
-    (body) => ({ rows: rowsOf(body, 'rows'), totals: (body as Record<string, unknown>).totals ?? {}, message: str((body as Record<string, unknown>).message) }),
-    [applied],
+  const client = useClient();
+  const workspaceId = useWorkspaceId();
+  // The engine's totals are of the whole filtered register, whichever page says them.
+  const [totals, setTotals] = useState<Record<string, unknown>>({});
+  // Page after page until every row is here, so that a sort and a filter look at the whole register.
+  const read = useCallback(
+    async ({ cursor }: { offset: number; cursor: string | null }) => {
+      const res = await client.call('asset_register_report', {
+        workspaceId: workspaceId ?? '',
+        filter: applied.length > 0 ? { q: applied } : {},
+        limit: 5000,
+        ...(cursor === null ? {} : { cursor }),
+      });
+      if (isErr(res.body)) return res.body;
+      const b = res.body as Record<string, unknown>;
+      const sums = (b.totals ?? {}) as Record<string, unknown>;
+      setTotals(sums);
+      return { rows: rowsOf(b, 'rows'), cursor: typeof b.nextCursor === 'string' ? b.nextCursor : null, ...(typeof sums.count === 'number' ? { total: sums.count } : {}) };
+    },
+    [client, workspaceId, applied],
   );
-  const totals = (data?.totals ?? {}) as Record<string, unknown>;
-  const columns: DataTableColumn<Row>[] = [
-    { key: 'number', header: t('assets.reports.register.col.number'), render: (r) => <span className="fa-code">{str(r.number)}</span> },
-    { key: 'name', header: t('assets.reports.register.col.name'), render: (r) => str(r.name) },
-    { key: 'category', header: t('assets.reports.register.col.category'), render: (r) => str(r.categoryCode) },
+  const all = useAllRows<Row>(workspaceId === null ? null : read);
+  const columns = useMemo<TableColumn<Row>[]>(
+    () => [
+    { key: 'number', name: true, header: t('assets.reports.register.col.number'), value: (r) => str(r.number), render: (r) => <span className="fa-code">{str(r.number)}</span> },
+    { key: 'name', name: true, fill: true, header: t('assets.reports.register.col.name'), value: (r) => str(r.name) },
+    { key: 'category', header: t('assets.reports.register.col.category'), kind: 'category', value: (r) => str(r.categoryCode) },
     {
       key: 'status',
       header: t('assets.reports.register.col.status'),
+      kind: 'status',
+      value: (r) => t(`assets.reports.status.${str(r.status)}`),
       render: (r) => (
         <Status kind={assetStatusKind(str(r.status) || 'draft')} label={t(`assets.reports.status.${str(r.status)}`)} />
       ),
     },
-    { key: 'cost', header: t('assets.reports.register.col.cost'), numeric: true, render: (r) => money(num(r.acquisitionCostRappen)) },
-    { key: 'accum', header: t('assets.reports.register.col.accum'), numeric: true, render: (r) => money(num(r.accumulatedDeprRappen)) },
-    { key: 'nbv', header: t('assets.reports.register.col.nbv'), numeric: true, render: (r) => money(num(r.netBookValueRappen)) },
-  ];
+    { key: 'cost', header: t('assets.reports.register.col.cost'), kind: 'amount', total: true, value: (r) => chfValue(num(r.acquisitionCostRappen)), render: (r) => <Chf minor={num(r.acquisitionCostRappen)} /> },
+    { key: 'accum', header: t('assets.reports.register.col.accum'), kind: 'amount', total: true, value: (r) => chfValue(num(r.accumulatedDeprRappen)), render: (r) => <Chf minor={num(r.accumulatedDeprRappen)} /> },
+    { key: 'nbv', header: t('assets.reports.register.col.nbv'), kind: 'amount', total: true, value: (r) => chfValue(num(r.netBookValueRappen)), render: (r) => <Chf minor={num(r.netBookValueRappen)} /> },
+  ],
+    [t],
+  );
   return (
     <ReportBody
       filters={
@@ -343,18 +398,21 @@ function RegisterReport() {
           <ExportMenu report="register" params={{ filter: applied.length > 0 ? { q: applied } : {} }} />
         </div>
       }
-      failed={failed}
-      onRetry={() => void reload()}
+      id="asset-report-register"
+      caption={t('assets.reports.tab.register')}
+      failed={all.error ?? null}
+      onRetry={all.reload}
       errorMessage={t('assets.reports.error.transport')}
-      loading={loading}
+      loading={all.loading}
       columns={columns}
-      rows={data?.rows ?? []}
+      rows={all.rows}
       rowKey={(r) => str(r.id)}
+      loads={all.loads}
       footer={[
         { key: 'number', content: t('assets.reports.register.totals', { count: String(num(totals.count)) }) },
-        { key: 'cost', content: money(num(totals.costRappen)) },
-        { key: 'accum', content: money(num(totals.accumRappen)) },
-        { key: 'nbv', content: money(num(totals.nbvRappen)) },
+        { key: 'cost', minor: num(totals.costRappen) },
+        { key: 'accum', minor: num(totals.accumRappen) },
+        { key: 'nbv', minor: num(totals.nbvRappen) },
       ]}
       emptyTitle={t('assets.reports.empty.title')}
       emptyHint={t('assets.reports.empty.hint')}
@@ -386,6 +444,7 @@ function ForecastReport() {
     { key: 'period', header: t('assets.reports.forecast.col.period'), render: (r) => cal.month(str(r.period)) },
     { key: 'amount', header: t('assets.reports.forecast.col.amount'), numeric: true, render: (r) => money(num(r.totalAmountRappen)) },
   ];
+  if (isRightRefusal(failed)) return <Refused error={failed} />;
   return (
     <>
       <div className="fa-filters">
@@ -412,7 +471,7 @@ function ForecastReport() {
           {t('assets.reports.forecast.productionDataRequired')}
         </div>
       )}
-      {failed && <ErrorBanner message={t('assets.reports.forecast.invalidPeriodRange')} onRetry={() => void reload()} />}
+      {failed !== null && <ErrorBanner context="read" error={failed} message={t('assets.reports.forecast.invalidPeriodRange')} onRetry={() => void reload()} />}
       {(data?.periods.length ?? 0) > 0 && !loading && (
         <p className="fa-hint">
           {t('assets.reports.forecast.summary', {
@@ -451,31 +510,40 @@ function DisposalsReport() {
     [applied],
   );
   const totals = (data?.totals ?? {}) as Record<string, unknown>;
-  const columns: DataTableColumn<Row>[] = [
+  const columns = useMemo<TableColumn<Row>[]>(
+    () => [
     {
       key: 'asset',
+      name: true,
       header: t('assets.reports.disposals.col.asset'),
+      value: assetText,
       render: (r) => (
         <>
           <span className="fa-code">{str(r.assetNumber)}</span> {str(r.name)}
         </>
       ),
     },
-    { key: 'date', header: t('assets.reports.disposals.col.date'), render: (r) => formatDate(str(r.disposalDate)) },
-    { key: 'nbv', header: t('assets.reports.disposals.col.nbv'), numeric: true, render: (r) => money(num(r.nbvAtDisposalRappen)) },
-    { key: 'proceeds', header: t('assets.reports.disposals.col.proceeds'), numeric: true, render: (r) => money(num(r.proceedsRappen)) },
+    { key: 'date', header: t('assets.reports.disposals.col.date'), kind: 'date', value: (r) => str(r.disposalDate) },
+    { key: 'nbv', header: t('assets.reports.disposals.col.nbv'), kind: 'amount', value: (r) => chfValue(num(r.nbvAtDisposalRappen)), render: (r) => <Chf minor={num(r.nbvAtDisposalRappen)} /> },
+    { key: 'proceeds', header: t('assets.reports.disposals.col.proceeds'), kind: 'amount', total: true, value: (r) => chfValue(num(r.proceedsRappen)), render: (r) => <Chf minor={num(r.proceedsRappen)} /> },
     {
       key: 'gainLoss',
       header: t('assets.reports.disposals.col.gainLoss'),
-      numeric: true,
+      kind: 'amount',
+      total: true,
+      value: (r) => chfValue(num(r.gainLossRappen)),
       render: (r) => {
         const gl = num(r.gainLossRappen);
-        return <span className={gl > 0 ? 'fa-gain' : gl < 0 ? 'fa-loss' : undefined}>{money(gl)}</span>;
+        return <span className={gl > 0 ? 'fa-gain' : gl < 0 ? 'fa-loss' : undefined}><Chf minor={gl} /></span>;
       },
     },
-  ];
+  ],
+    [t],
+  );
   return (
     <ReportBody
+      id="asset-report-disposals"
+      caption={t('assets.reports.tab.disposals')}
       filters={
         <div className="fa-filters">
           <label htmlFor="fa-dp-from">{t('assets.reports.range.from')}</label>
@@ -494,15 +562,8 @@ function DisposalsReport() {
       rowKey={(r) => str(r.transactionId)}
       footer={[
         { key: 'asset', content: t('assets.reports.disposals.totals', { count: String(num(totals.count)) }) },
-        { key: 'proceeds', content: money(num(totals.proceedsRappen)) },
-        {
-          key: 'gainLoss',
-          content: (
-            <span className={num(totals.netGainLossRappen) >= 0 ? 'fa-gain' : 'fa-loss'}>
-              {money(num(totals.netGainLossRappen))}
-            </span>
-          ),
-        },
+        { key: 'proceeds', minor: num(totals.proceedsRappen) },
+        { key: 'gainLoss', minor: num(totals.netGainLossRappen), tone: num(totals.netGainLossRappen) >= 0 ? 'fa-gain' : 'fa-loss' },
       ]}
       emptyTitle={t('assets.reports.disposals.emptyTitle')}
       emptyHint={t('assets.reports.disposals.emptyHint')}
@@ -524,23 +585,30 @@ function AcquisitionsReport() {
     [applied],
   );
   const totals = (data?.totals ?? {}) as Record<string, unknown>;
-  const columns: DataTableColumn<Row>[] = [
+  const columns = useMemo<TableColumn<Row>[]>(
+    () => [
     {
       key: 'asset',
+      name: true,
       header: t('assets.reports.acquisitions.col.asset'),
+      value: assetText,
       render: (r) => (
         <>
           <span className="fa-code">{str(r.assetNumber)}</span> {str(r.name)}
         </>
       ),
     },
-    { key: 'date', header: t('assets.reports.acquisitions.col.date'), render: (r) => formatDate(str(r.acquisitionDate)) },
-    { key: 'category', header: t('assets.reports.acquisitions.col.category'), render: (r) => str(r.categoryCode) },
-    { key: 'source', header: t('assets.reports.acquisitions.col.source'), render: (r) => t(`assets.reports.acquisitions.source.${str(r.source)}`) },
-    { key: 'cost', header: t('assets.reports.acquisitions.col.cost'), numeric: true, render: (r) => money(num(r.costRappen)) },
-  ];
+    { key: 'date', header: t('assets.reports.acquisitions.col.date'), kind: 'date', value: (r) => str(r.acquisitionDate) },
+    { key: 'category', header: t('assets.reports.acquisitions.col.category'), kind: 'category', value: (r) => str(r.categoryCode) },
+    { key: 'source', header: t('assets.reports.acquisitions.col.source'), kind: 'category', value: (r) => t(`assets.reports.acquisitions.source.${str(r.source)}`) },
+    { key: 'cost', header: t('assets.reports.acquisitions.col.cost'), kind: 'amount', total: true, value: (r) => chfValue(num(r.costRappen)), render: (r) => <Chf minor={num(r.costRappen)} /> },
+  ],
+    [t],
+  );
   return (
     <ReportBody
+      id="asset-report-acquisitions"
+      caption={t('assets.reports.tab.acquisitions')}
       filters={
         <div className="fa-filters">
           <label htmlFor="fa-ac-from">{t('assets.reports.range.from')}</label>
@@ -559,7 +627,7 @@ function AcquisitionsReport() {
       rowKey={(r) => str(r.transactionId)}
       footer={[
         { key: 'asset', content: t('assets.reports.acquisitions.totals', { count: String(num(totals.count)) }) },
-        { key: 'cost', content: money(num(totals.costRappen)) },
+        { key: 'cost', minor: num(totals.costRappen) },
       ]}
       emptyTitle={t('assets.reports.acquisitions.emptyTitle')}
       emptyHint={t('assets.reports.acquisitions.emptyHint')}
@@ -580,15 +648,20 @@ function NbvReport() {
     [applied],
   );
   const total = (data?.grandTotal ?? {}) as Record<string, unknown>;
-  const columns: DataTableColumn<Row>[] = [
-    { key: 'group', header: t('assets.reports.nbv.col.group'), render: (r) => str(r.key) },
-    { key: 'count', header: t('assets.reports.nbv.col.count'), numeric: true, render: (r) => num(r.count) },
-    { key: 'cost', header: t('assets.reports.nbv.col.cost'), numeric: true, render: (r) => money(num(r.sumCostRappen)) },
-    { key: 'accum', header: t('assets.reports.nbv.col.accum'), numeric: true, render: (r) => money(num(r.sumAccumRappen)) },
-    { key: 'nbv', header: t('assets.reports.nbv.col.nbv'), numeric: true, render: (r) => money(num(r.sumNbvRappen)) },
-  ];
+  const columns = useMemo<TableColumn<Row>[]>(
+    () => [
+    { key: 'group', name: true, header: t('assets.reports.nbv.col.group'), value: (r) => str(r.key) },
+    { key: 'count', header: t('assets.reports.nbv.col.count'), kind: 'number', total: true, value: (r) => num(r.count), render: (r) => num(r.count) },
+    { key: 'cost', header: t('assets.reports.nbv.col.cost'), kind: 'amount', total: true, value: (r) => chfValue(num(r.sumCostRappen)), render: (r) => <Chf minor={num(r.sumCostRappen)} /> },
+    { key: 'accum', header: t('assets.reports.nbv.col.accum'), kind: 'amount', total: true, value: (r) => chfValue(num(r.sumAccumRappen)), render: (r) => <Chf minor={num(r.sumAccumRappen)} /> },
+    { key: 'nbv', header: t('assets.reports.nbv.col.nbv'), kind: 'amount', total: true, value: (r) => chfValue(num(r.sumNbvRappen)), render: (r) => <Chf minor={num(r.sumNbvRappen)} /> },
+  ],
+    [t],
+  );
   return (
     <ReportBody
+      id="asset-report-nbv"
+      caption={t('assets.reports.tab.nbv')}
       filters={
         <div className="fa-filters">
           <label htmlFor="fa-nbv-group">{t('assets.reports.nbv.groupBy')}</label>
@@ -617,9 +690,9 @@ function NbvReport() {
       footer={[
         { key: 'group', content: t('assets.reports.nbv.totalLabel') },
         { key: 'count', content: num(total.count) },
-        { key: 'cost', content: money(num(total.sumCostRappen)) },
-        { key: 'accum', content: money(num(total.sumAccumRappen)) },
-        { key: 'nbv', content: money(num(total.sumNbvRappen)) },
+        { key: 'cost', minor: num(total.sumCostRappen) },
+        { key: 'accum', minor: num(total.sumAccumRappen) },
+        { key: 'nbv', minor: num(total.sumNbvRappen) },
       ]}
       emptyTitle={t('assets.reports.empty.title')}
       emptyHint={t('assets.reports.empty.hint')}
@@ -644,26 +717,33 @@ function EndOfLifeReport() {
     [applied],
   );
   const approaching = data?.mode === 'approaching';
-  const columns: DataTableColumn<Row>[] = [
+  const columns = useMemo<TableColumn<Row>[]>(
+    () => [
     {
       key: 'asset',
+      name: true,
       header: t('assets.reports.endOfLife.col.asset'),
+      value: (r) => `${str(r.number)} ${str(r.name)}`,
       render: (r) => (
         <>
           <span className="fa-code">{str(r.number)}</span> {str(r.name)}
         </>
       ),
     },
-    { key: 'nbv', header: t('assets.reports.endOfLife.col.nbv'), numeric: true, render: (r) => money(num(r.netBookValueRappen)) },
+    { key: 'nbv', header: t('assets.reports.endOfLife.col.nbv'), kind: 'amount', value: (r) => chfValue(num(r.netBookValueRappen)), render: (r) => <Chf minor={num(r.netBookValueRappen)} /> },
     ...(approaching
       ? ([
-          { key: 'remaining', header: t('assets.reports.endOfLife.col.remaining'), numeric: true, render: (r: Row) => num(r.remainingMonths) },
-          { key: 'next', header: t('assets.reports.endOfLife.col.next'), numeric: true, render: (r: Row) => money(num(r.nextDepreciationRappen)) },
-        ] as DataTableColumn<Row>[])
+          { key: 'remaining', header: t('assets.reports.endOfLife.col.remaining'), kind: 'number', value: (r: Row) => num(r.remainingMonths), render: (r: Row) => num(r.remainingMonths) },
+          { key: 'next', header: t('assets.reports.endOfLife.col.next'), kind: 'amount', value: (r: Row) => chfValue(num(r.nextDepreciationRappen)), render: (r: Row) => <Chf minor={num(r.nextDepreciationRappen)} /> },
+        ] as TableColumn<Row>[])
       : []),
-  ];
+  ],
+    [t, approaching],
+  );
   return (
     <ReportBody
+      id="asset-report-end-of-life"
+      caption={t('assets.reports.tab.endOfLife')}
       filters={
         <div className="fa-filters">
           <label htmlFor="fa-eol-status">{t('assets.reports.endOfLife.mode')}</label>
@@ -812,6 +892,7 @@ export function ScheduleReport({ compact = false }: { compact?: boolean } = {}) 
         { key: 'closingAccum', header: t('assets.reports.schedule.col.closingAccum'), numeric: true, render: m('closingAccumRappen') },
         { key: 'closingNbv', header: t('assets.reports.schedule.col.closingNbv'), numeric: true, render: m('closingNbvRappen') },
       ];
+  if (isRightRefusal(failed)) return <Refused error={failed} />;
   if (compact) {
     const cats = data?.categories ?? [];
     const ok = cats.filter((c) => c.reconciles === true).length;
@@ -826,7 +907,7 @@ export function ScheduleReport({ compact = false }: { compact?: boolean } = {}) 
           <YearField id="fa-spg-year" value={year} onChange={setYear} />
           <ExportMenu report="schedule" params={{ year: applied }} />
         </div>
-        {failed && <ErrorBanner message={t('assets.reports.error.transport')} onRetry={() => void reload()} />}
+        {failed !== null && <ErrorBanner context="read" error={failed} message={t('assets.reports.error.transport')} onRetry={() => void reload()} />}
         <DataTable
           columns={columns}
           rows={cats}
@@ -872,7 +953,7 @@ export function ScheduleReport({ compact = false }: { compact?: boolean } = {}) 
           {t('assets.reports.schedule.reconcileFailed')}
         </div>
       )}
-      {failed && <ErrorBanner message={t('assets.reports.error.transport')} onRetry={() => void reload()} />}
+      {failed !== null && <ErrorBanner context="read" error={failed} message={t('assets.reports.error.transport')} onRetry={() => void reload()} />}
       <DataTable
         columns={columns}
         rows={data?.categories ?? []}
@@ -912,15 +993,20 @@ function TaxScheduleReport() {
     [applied],
   );
   const totals = data?.totals ?? {};
-  const columns: DataTableColumn<Row>[] = [
-    { key: 'asset', header: t('assets.reports.taxSchedule.col.asset'), render: assetCell },
-    { key: 'date', header: t('assets.reports.taxSchedule.col.date'), render: (r) => formatDate(str(r.acquisitionDate)) },
-    { key: 'cost', header: t('assets.reports.taxSchedule.col.cost'), numeric: true, render: (r) => money(num(r.costRappen)) },
-    { key: 'writtenOff', header: t('assets.reports.taxSchedule.col.writtenOff'), numeric: true, render: (r) => money(num(r.writtenOffRappen)) },
-    { key: 'remaining', header: t('assets.reports.taxSchedule.col.remaining'), numeric: true, render: (r) => money(num(r.remainingRappen)) },
-  ];
+  const columns = useMemo<TableColumn<Row>[]>(
+    () => [
+    { key: 'asset', name: true, header: t('assets.reports.taxSchedule.col.asset'), value: assetText, render: assetCell },
+    { key: 'date', header: t('assets.reports.taxSchedule.col.date'), kind: 'date', value: (r) => str(r.acquisitionDate) },
+    { key: 'cost', header: t('assets.reports.taxSchedule.col.cost'), kind: 'amount', total: true, value: (r) => chfValue(num(r.costRappen)), render: (r) => <Chf minor={num(r.costRappen)} /> },
+    { key: 'writtenOff', header: t('assets.reports.taxSchedule.col.writtenOff'), kind: 'amount', total: true, value: (r) => chfValue(num(r.writtenOffRappen)), render: (r) => <Chf minor={num(r.writtenOffRappen)} /> },
+    { key: 'remaining', header: t('assets.reports.taxSchedule.col.remaining'), kind: 'amount', total: true, value: (r) => chfValue(num(r.remainingRappen)), render: (r) => <Chf minor={num(r.remainingRappen)} /> },
+  ],
+    [t],
+  );
   return (
     <ReportBody
+      id="asset-report-tax-schedule"
+      caption={t('assets.reports.tab.taxSchedule')}
       filters={
         <div className="fa-filters">
           <YearField id="fa-tsr-year" value={year} onChange={setYear} />
@@ -936,9 +1022,9 @@ function TaxScheduleReport() {
       rowKey={(r) => str(r.assetId)}
       footer={[
         { key: 'asset', content: t('assets.reports.totalLabel') },
-        { key: 'cost', content: money(num(totals.costRappen)) },
-        { key: 'writtenOff', content: money(num(totals.writtenOffRappen)) },
-        { key: 'remaining', content: money(num(totals.remainingRappen)) },
+        { key: 'cost', minor: num(totals.costRappen) },
+        { key: 'writtenOff', minor: num(totals.writtenOffRappen) },
+        { key: 'remaining', minor: num(totals.remainingRappen) },
       ]}
       emptyTitle={t('assets.reports.taxSchedule.emptyTitle')}
       emptyHint={t('assets.reports.taxSchedule.emptyHint')}
@@ -959,30 +1045,39 @@ function TaxAllowableReport() {
     [applied],
   );
   const totals = data?.totals ?? {};
-  const columns: DataTableColumn<Row>[] = [
-    { key: 'asset', header: t('assets.reports.taxAllowable.col.asset'), render: assetCell },
-    { key: 'basis', header: t('assets.reports.taxAllowable.col.basis'), render: (r) => t(`assets.reports.taxAllowable.basis.${str(r.basis) || 'cost'}`) },
-    { key: 'rate', header: t('assets.reports.taxAllowable.col.rate'), numeric: true, render: (r) => (typeof r.rateBp === 'number' ? `${r.rateBp / 100} %` : '') },
-    { key: 'months', header: t('assets.reports.taxAllowable.col.months'), numeric: true, render: (r) => num(r.monthsHeld) },
+  const columns = useMemo<TableColumn<Row>[]>(
+    () => [
+    { key: 'asset', name: true, header: t('assets.reports.taxAllowable.col.asset'), value: assetText, render: assetCell },
+    { key: 'basis', header: t('assets.reports.taxAllowable.col.basis'), kind: 'category', value: (r) => t(`assets.reports.taxAllowable.basis.${str(r.basis) || 'cost'}`) },
+    { key: 'rate', header: t('assets.reports.taxAllowable.col.rate'), kind: 'number', value: (r) => (typeof r.rateBp === 'number' ? r.rateBp / 100 : null), render: (r) => (typeof r.rateBp === 'number' ? `${r.rateBp / 100} %` : '') },
+    { key: 'months', header: t('assets.reports.taxAllowable.col.months'), kind: 'number', value: (r) => num(r.monthsHeld), render: (r) => num(r.monthsHeld) },
     {
       key: 'max',
       header: t('assets.reports.taxAllowable.col.max'),
-      numeric: true,
-      render: (r) => (typeof r.maxAllowedRappen === 'number' ? money(r.maxAllowedRappen) : <span className="fa-hint">{t('assets.reports.taxAllowable.noRate')}</span>),
+      kind: 'amount',
+      total: true,
+      value: (r) => chfValue(typeof r.maxAllowedRappen === 'number' ? r.maxAllowedRappen : null),
+      render: (r) => (typeof r.maxAllowedRappen === 'number' ? <Chf minor={r.maxAllowedRappen} /> : <span className="fa-hint">{t('assets.reports.taxAllowable.noRate')}</span>),
     },
-    { key: 'booked', header: t('assets.reports.taxAllowable.col.booked'), numeric: true, render: (r) => money(num(r.bookedRappen)) },
+    { key: 'booked', header: t('assets.reports.taxAllowable.col.booked'), kind: 'amount', total: true, value: (r) => chfValue(num(r.bookedRappen)), render: (r) => <Chf minor={num(r.bookedRappen)} /> },
     {
       key: 'excess',
       header: t('assets.reports.taxAllowable.col.excess'),
-      numeric: true,
+      kind: 'amount',
+      total: true,
+      value: (r) => chfValue(num(r.excessRappen)),
       render: (r) => {
         const x = num(r.excessRappen);
-        return <span className={x > 0 ? 'fa-loss' : undefined}>{money(x)}</span>;
+        return <span className={x > 0 ? 'fa-loss' : undefined}><Chf minor={x} /></span>;
       },
     },
-  ];
+  ],
+    [t],
+  );
   return (
     <ReportBody
+      id="asset-report-tax-allowable"
+      caption={t('assets.reports.tab.taxAllowable')}
       filters={
         <div className="fa-filters">
           <YearField id="fa-tar-year" value={year} onChange={setYear} />
@@ -998,9 +1093,9 @@ function TaxAllowableReport() {
       rowKey={(r) => str(r.assetId)}
       footer={[
         { key: 'asset', content: t('assets.reports.totalLabel') },
-        { key: 'max', content: money(num(totals.maxAllowedRappen)) },
-        { key: 'booked', content: money(num(totals.bookedRappen)) },
-        { key: 'excess', content: money(num(totals.excessRappen)) },
+        { key: 'max', minor: num(totals.maxAllowedRappen) },
+        { key: 'booked', minor: num(totals.bookedRappen) },
+        { key: 'excess', minor: num(totals.excessRappen) },
       ]}
       emptyTitle={t('assets.reports.taxAllowable.emptyTitle')}
       emptyHint={t('assets.reports.taxAllowable.emptyHint')}
@@ -1054,6 +1149,7 @@ function AnhangReport() {
       />
     </section>
   );
+  if (isRightRefusal(failed)) return <Refused error={failed} />;
   return (
     <>
       <div className="fa-filters">
@@ -1061,7 +1157,7 @@ function AnhangReport() {
         <DateField id="fa-anh-asof" value={asOf || null} onChange={(v) => setAsOf(v ?? '')} />
         <ExportMenu report="anhang" params={{ asOf: applied }} />
       </div>
-      {failed && <ErrorBanner message={t('assets.reports.error.transport')} onRetry={() => void reload()} />}
+      {failed !== null && <ErrorBanner context="read" error={failed} message={t('assets.reports.error.transport')} onRetry={() => void reload()} />}
       {section(t('assets.reports.anhang.pledged'), data?.pledged, bookColumns, 'totalBookValueRappen')}
       {section(t('assets.reports.anhang.retention'), data?.retention, bookColumns, 'totalBookValueRappen')}
       {section(t('assets.reports.anhang.leasing'), data?.leasing, leaseColumns, 'totalRemainingRappen')}
@@ -1083,19 +1179,26 @@ function InsuranceReport() {
     [],
   );
   const totals = data?.totals ?? {};
-  const columns: DataTableColumn<Row>[] = [
-    { key: 'asset', header: t('assets.reports.insurance.col.asset'), render: assetCell },
-    { key: 'location', header: t('assets.reports.insurance.col.location'), render: (r) => str(r.locationName) || <span className="fa-hint">{t('assets.reports.insurance.unplaced')}</span> },
+  const columns = useMemo<TableColumn<Row>[]>(
+    () => [
+    { key: 'asset', name: true, header: t('assets.reports.insurance.col.asset'), value: assetText, render: assetCell },
+    { key: 'location', header: t('assets.reports.insurance.col.location'), kind: 'category', value: (r) => str(r.locationName), blankLabel: t('assets.reports.insurance.unplaced'), render: (r) => str(r.locationName) || <span className="fa-hint">{t('assets.reports.insurance.unplaced')}</span> },
     {
       key: 'insured',
       header: t('assets.reports.insurance.col.insured'),
-      numeric: true,
-      render: (r) => (typeof r.insuranceValueRappen === 'number' ? money(r.insuranceValueRappen) : <Status kind="warn" label={t('assets.reports.insurance.missing')} />),
+      kind: 'amount',
+      total: true,
+      value: (r) => chfValue(typeof r.insuranceValueRappen === 'number' ? r.insuranceValueRappen : null),
+      render: (r) => (typeof r.insuranceValueRappen === 'number' ? <Chf minor={r.insuranceValueRappen} /> : <Status kind="warn" label={t('assets.reports.insurance.missing')} />),
     },
-    { key: 'nbv', header: t('assets.reports.insurance.col.nbv'), numeric: true, render: (r) => money(num(r.netBookValueRappen)) },
-  ];
+    { key: 'nbv', header: t('assets.reports.insurance.col.nbv'), kind: 'amount', value: (r) => chfValue(num(r.netBookValueRappen)), render: (r) => <Chf minor={num(r.netBookValueRappen)} /> },
+  ],
+    [t],
+  );
   return (
     <ReportBody
+      id="asset-report-insurance"
+      caption={t('assets.reports.tab.insurance')}
       filters={
         <div className="fa-filters">
           <ExportMenu report="insurance" params={{}} />
@@ -1110,7 +1213,7 @@ function InsuranceReport() {
       rowKey={(r) => str(r.assetId)}
       footer={[
         { key: 'asset', content: t('assets.reports.totalLabel') },
-        { key: 'insured', content: money(num(totals.insuredRappen)) },
+        { key: 'insured', minor: num(totals.insuredRappen) },
       ]}
       emptyTitle={t('assets.reports.insurance.emptyTitle')}
       emptyHint={t('assets.reports.insurance.emptyHint')}
@@ -1192,21 +1295,21 @@ function ImportPanel() {
   };
 
   const totals = plan?.totals ?? {};
-  const columns: DataTableColumn<Row>[] = [
-    { key: 'number', header: t('assets.import.col.number'), render: (r) => <span className="fa-code">{str(r.number)}</span> },
-    { key: 'name', header: t('assets.import.col.name'), render: (r) => str(r.name) },
-    { key: 'status', header: t('assets.import.col.status'), render: (r) => <Status kind={importStatusKind(str(r.status))} label={t(`assets.import.status.${str(r.status) || 'error'}`)} /> },
-    { key: 'cost', header: t('assets.import.col.cost'), numeric: true, render: (r) => money(num(r.costRappen)) },
-    { key: 'accum', header: t('assets.import.col.accum'), numeric: true, render: (r) => money(num(r.accumulatedDeprRappen)) },
-    {
-      key: 'errors',
-      header: t('assets.import.col.errors'),
-      render: (r) =>
-        Array.isArray(r.errors)
-          ? (r.errors as Row[]).map((e) => `${str(e.field)}: ${str(e.code)}`).join(', ')
-          : '',
-    },
-  ];
+  const errorsOf = (r: Row): string =>
+    Array.isArray(r.errors) ? (r.errors as Row[]).map((e) => `${str(e.field)}: ${str(e.code)}`).join(', ') : '';
+  const columns = useMemo<TableColumn<Row>[]>(
+    () => [
+    { key: 'number', name: true, header: t('assets.import.col.number'), value: (r) => str(r.number), render: (r) => <span className="fa-code">{str(r.number)}</span> },
+    { key: 'name', name: true, fill: true, header: t('assets.import.col.name'), value: (r) => str(r.name) },
+    { key: 'status', header: t('assets.import.col.status'), kind: 'status', value: (r) => t(`assets.import.status.${str(r.status) || 'error'}`), render: (r) => <Status kind={importStatusKind(str(r.status))} label={t(`assets.import.status.${str(r.status) || 'error'}`)} /> },
+    { key: 'cost', header: t('assets.import.col.cost'), kind: 'amount', value: (r) => chfValue(num(r.costRappen)), render: (r) => <Chf minor={num(r.costRappen)} /> },
+    { key: 'accum', header: t('assets.import.col.accum'), kind: 'amount', value: (r) => chfValue(num(r.accumulatedDeprRappen)), render: (r) => <Chf minor={num(r.accumulatedDeprRappen)} /> },
+    { key: 'errors', header: t('assets.import.col.errors'), value: errorsOf },
+  ],
+    [t],
+  );
+  // The takeover takes every row of the file, so no row may be out of sight: the list sorts and does not filter.
+  const list = useTableList<Row>({ id: 'asset-import', columns, rows: plan?.rows ?? [], rowKey: (r) => `${num(r.index)}-${str(r.number)}`, loads: 'all', filterable: false });
   // `assets.import_error_rows`: with `skip` the good rows may be taken over while others are in error.
   const skipErrors = useSettingValue('assets.import_error_rows') === 'skip';
   const canCommit = plan !== null && !plan.committed && (skipErrors || num(totals.error) === 0) && num(totals.create) > 0 && !busy;
@@ -1214,7 +1317,7 @@ function ImportPanel() {
     <>
       <div className="fa-filters">
         <label htmlFor="fa-imp-cutover">{t('assets.import.cutover')}</label>
-        <DateField id="fa-imp-cutover" value={cutover || null} onChange={(v) => setCutover(v ?? '')} />
+        <DateField draft id="fa-imp-cutover" value={cutover || null} onChange={(v) => setCutover(v ?? '')} />
         <label htmlFor="fa-imp-offset">{t('assets.import.offset')}</label>
         <AccountCombobox id="fa-imp-offset" ariaLabel={t('assets.import.offset')} accounts={accounts} value={offset} onChange={setOffset} />
         <FileDrop variant="button" accept=".csv,text/csv,text/plain" onFiles={onFiles} label={t('assets.import.file')} prompt={t('assets.import.prompt')} />
@@ -1234,9 +1337,8 @@ function ImportPanel() {
         </p>
       )}
       <DataTable
-        columns={columns}
-        rows={plan?.rows ?? []}
-        rowKey={(r) => `${num(r.index)}-${str(r.number)}`}
+        list={list}
+        caption={t('assets.reports.tab.import')}
         loading={busy && plan === null}
         emptyState={<EmptyState title={t('assets.import.emptyTitle')} hint={t('assets.import.emptyHint')} />}
       />
@@ -1264,7 +1366,7 @@ export function AssetReports() {
   const workspaceId = useWorkspaceId();
   // STOP 3 (1): the register's import icon lands here on `?tab=import`.
   const [params] = useSearchParams();
-  const [tab, setTab] = useState<ReportTab>(() => ((TABS as readonly string[]).includes(params.get('tab') ?? '') ? (params.get('tab') as ReportTab) : 'register'));
+  const [chosen, setTab] = useState<ReportTab | null>(() => TABS.find((name) => name === params.get('tab')) ?? null);
   // D241: an optional report's tab exists only while its setting is on (each off by default).
   const gates: Record<GatedTab, boolean> = {
     taxSchedule: useSettingOn('assets.tax_schedule_report'),
@@ -1273,11 +1375,13 @@ export function AssetReports() {
     insurance: useSettingOn('assets.insurance_list'),
   };
 
+  const visible = TABS.filter((name) => !(name in gates) || gates[name as GatedTab]);
+  const tab = useLandingTab('asset-reports', visible, chosen);
+
   if (workspaceId === null) return <NoWorkspaceState body={t('assets.reports.noWorkspace')} />;
 
   // The panel loads its report ONLY while selected: an inactive panel renders nothing, so its
   // useReport never mounts and the six reads are not fired at once. Switching mounts the new report.
-  const visible = TABS.filter((name) => !(name in gates) || gates[name as GatedTab]);
   const tabs = visible.map((name) => {
     const Active = RENDERERS[name];
     return { id: name, label: t(`assets.reports.tab.${name}`), panel: name === tab ? <Active /> : null };
@@ -1287,10 +1391,11 @@ export function AssetReports() {
     <div className="fa fa-reports">
       <SurfaceHeader
         title={t('assets.reports.title')}
+        actions={<TableGear />}
         help={
           <>
             <SurfaceHelp surface="FixedAssets" />
-            <IconButton icon="info" small context={t('assets.reports.explainer')} />
+            <PageExplain of="assetReports" />
           </>
         }
       />

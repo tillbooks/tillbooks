@@ -39,13 +39,17 @@
  * new answer arrives and discards a late one.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { bookToday } from '../../lib/bookDay';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { useBookAgain } from '../../components/BookAgain';
+import { useApprovalQuestion, type ApprovalSeen } from '../Agent/approvalQuestion';
 import { isErr, type RestResponse } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
-import { useCan, useCapabilities } from '../../lib/capabilities';
+import { CAP, useCan, useCapabilities } from '../../lib/capabilities';
+import { offerId, useClearingOffers } from '../BankAccounts/useClearingOffers';
+import { booksHere, ClearingLeftRow, offerIdOf } from './ClearingLeftRow';
 import { useArriveLeave } from '../../lib/motion';
 import { usePref, type PrefValue } from '../../lib/prefs';
 import { useFeedback } from '../../components/FeedbackProvider';
@@ -55,13 +59,14 @@ import { IconButton } from '../../components/IconButton';
 import { BzGrid } from '../../components/Buchungszeile/Buchungszeile';
 import { HeaderFilterButton, HeaderFilterEmpty, HeaderFilterHead, useHeaderFilter, type HeaderColumn, type MoreFilter } from '../../components/HeaderFilter';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
-import { SurfaceHeader } from '../../components/SurfaceHeader';
+import { SurfaceHeader, useBackHere } from '../../components/SurfaceHeader';
 import { RecordCredit } from './RecordCredit';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
 import { FilterChips } from '../../components/FilterChips';
 import { TooltipPortalContext } from '../../components/Tooltip';
 import { EmptyState, ErrorBanner, NoWorkspaceState, Padlock, Skeleton, refusalText } from '../../components/states';
 import { ActionFeedback, type FeedbackTone } from '../../components/ActionFeedback';
+import { PageExplain } from '../../components/PageExplain';
 import { EventsZone } from './EventsZone';
 import { businessDate, parseVorschlaege, type VorschlagItem } from '../Agent/vorschlagView';
 import type { VorschlagStatus } from '../Agent/VorschlagLine';
@@ -81,10 +86,12 @@ import { BatchConfirm, SelectionDock, batchTotalsOf, parseBatchAnswer } from './
 import { IssueDunningConfirm } from './IssueDunningConfirm';
 import { AutobookDigestLines, parseWaiting, type WaitingLine } from './AutobookDigestLines';
 import { PayoutPlanLines, itemPlanSha, payoutPlansOf, planForItem, type PayoutPlanView } from './payoutPlan';
+import { noFileWords } from '../Agent/noFileWords';
 import { leftOpenWords, payoutEventsLeftOpenWords } from '../Bank/payoutWarning';
 import { Amount } from './Amount';
 import { verbLabel, type DecisionOption } from './RowDecision';
 import { itemSubtitle, itemTitle, queueName } from './itemText';
+import { AGENT_RIGHTS_QUEUE, AgentRightsLine } from './AgentRightsLine';
 import { announceAttentionChanged } from './attentionSummary';
 import { appendPage, isVorschlag, parseGrouped, standTime, vorschlagOf, type Grouped, type Item, type RuleProposal } from './model';
 import './Attention.css';
@@ -130,6 +137,7 @@ const KNOWN_ACT_ERRORS: ReadonlySet<string> = new Set([
   'cannot_self_approve',
   'already_applied',
   'already_paid',
+  'document_cancelled',
   'currency_mismatch',
   'already_executed',
   'already_resolved',
@@ -146,7 +154,12 @@ const ACT_WORDING = {
   own: 'attention.act.error',
   known: KNOWN_ACT_ERRORS,
   fallback: 'attention.act.error.generic',
-  keys: { vorschlag_stale: 'attention.vorschlag.stale' },
+  keys: {
+    vorschlag_stale: 'attention.vorschlag.stale',
+    stale_draft: 'errors.stale_draft',
+    in_payment_run: 'errors.in_payment_run',
+    stock_account_person_only: 'errors.stock_account_person_only',
+  },
 } as const;
 
 /** What a line decision books onto, in words, when the engine names no account or rule. */
@@ -222,6 +235,7 @@ export function Attention() {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actFeedback, setActFeedback] = useState<{ tone: FeedbackTone; message: string; id?: number } | null>(null);
   const { ask: askBookAgain, dialog: bookAgainDialog } = useBookAgain();
+  const { ask: askFirst, dialog: approvalQuestion } = useApprovalQuestion();
   const feedbackSeq = useRef(0);
   const [moreBusy, setMoreBusy] = useState(false);
   // The multi-select: the ticked Vorschläge (by action id), a run in flight, each row's part, the confirm.
@@ -237,16 +251,18 @@ export function Attention() {
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set());
   // D207: the Vorschläge whose details are open (a click on the row), and the ones showing their rule confirm.
   // D219 (`overview.open_in_card = pendenzen`): a Vorschlag opened from the Übersicht arrives open, in view.
-  const arrivedWith = (useLocation().state as { openRow?: unknown } | null)?.openRow;
+  // A search hit names it in the address (`?open=`).
+  const arrived = useLocation();
+  const arrivedWith = (arrived.state as { openRow?: unknown } | null)?.openRow ?? new URLSearchParams(arrived.search).get('open');
   const openFromOverview = typeof arrivedWith === 'string' ? arrivedWith : null;
-  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => (openFromOverview === null ? new Set() : new Set([openFromOverview])));
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(new Set());
   const broughtIntoView = useRef(false);
   useEffect(() => {
     if (openFromOverview === null || broughtIntoView.current) return;
     const row = document.querySelector<HTMLElement>(`.pl[data-action-id="${CSS.escape(openFromOverview)}"]`);
     if (row === null) return;
     broughtIntoView.current = true;
-    row.scrollIntoView({ block: 'center' });
+    row.scrollIntoView?.({ block: 'center' });
   });
   const keepRowInPlace = useKeepRowInPlace(openRows);
   // The rule each asking row confirms, with its slot as read before anything was booked (critic D207 F3).
@@ -307,6 +323,8 @@ export function Attention() {
     setIssueConfirm(null);
     setOpenGroups(new Set());
     setOpenRows(new Set());
+    setKeptRights(null);
+    setRightsHidden(false);
     setRuleAsk(new Map());
     setPendingRules([]);
     setUndoRule(null);
@@ -317,14 +335,39 @@ export function Attention() {
     setSearch('');
   }, [workspaceId]);
 
+  // The row the person came for opens, on arrival and while the page is open. After the reset above, which closes every row.
+  useEffect(() => {
+    if (openFromOverview === null) return;
+    broughtIntoView.current = false;
+    setOpenRows((now) => (now.has(openFromOverview) ? now : new Set([...now, openFromOverview])));
+  }, [openFromOverview]);
+
   useEffect(() => {
     void load();
   }, [load]);
 
+  // A42 §18: the rest on an old clearing account, booked in its row where the company set it so.
+  const clearing = useClearingOffers({
+    workspaceId,
+    title: t('attention.title'),
+    place: 'book',
+    wanted: data?.sections.some((s) => s.items.some(booksHere)) === true,
+    version: data,
+    reload: load,
+  });
+  const mayBook = useCan(CAP.post);
+  // Another act on the page has its own line, with its own way back.
+  const forgetMove = clearing.forget;
+  useEffect(() => {
+    if (actFeedback !== null) forgetMove();
+  }, [actFeedback, forgetMove]);
+
+  const here = useRef<unknown>(null);
+  here.current = useBackHere(t('attention.title'));
   const openLink = useCallback(
     (link: { route: string; params: Record<string, string> }) => {
       const qs = new URLSearchParams(link.params).toString();
-      navigate(qs === '' ? link.route : `${link.route}?${qs}`);
+      navigate(qs === '' ? link.route : `${link.route}?${qs}`, { state: here.current });
     },
     [navigate],
   );
@@ -369,13 +412,14 @@ export function Attention() {
    * verb itself (the Mahnlauf's confirmed issue).
    */
   const act = useCallback(
-    async (
+    async function act(
       item: Item,
       option: DecisionOption,
       reason?: string,
       sendOverride?: (input: Record<string, unknown>) => Promise<RestResponse>,
       onLanded?: () => Promise<void>,
-    ) => {
+      seen?: ApprovalSeen,
+    ): Promise<void> {
       if (workspaceId === null || option.verb === null || busyKey !== null || batchRunning) return;
       const ws = workspaceId;
       const rowKey = keyOf(item);
@@ -386,6 +430,7 @@ export function Attention() {
         ...option.input,
         ...(option.humanConfirm ? { confirmed: true } : {}),
         ...(reason !== undefined && reason !== '' ? { reason } : {}),
+        ...seen,
       };
       const verb = option.verb;
       const call = (body: Record<string, unknown>) => (sendOverride !== undefined ? sendOverride(body) : send(verb, body));
@@ -395,9 +440,10 @@ export function Attention() {
       const landed = async () => {
         // D216 W3/F4: an approved booking that took a payout line another way says the events it left open.
         const leftOpen = isErr(res.body) ? null : payoutEventsLeftOpenWords(t, res.body);
+        const noFile = isErr(res.body) ? null : noFileWords(t, res.body);
         setActFeedback({
-          tone: leftOpen === null ? 'success' : 'warn',
-          message: leftOpen === null ? t(`attention.act.done.${option.id}`) : `${t(`attention.act.done.${option.id}`)} ${leftOpen}`,
+          tone: leftOpen === null && noFile === null ? 'success' : 'warn',
+          message: noFile !== null ? noFile : leftOpen === null ? t(`attention.act.done.${option.id}`) : `${t(`attention.act.done.${option.id}`)} ${leftOpen}`,
           id: ++feedbackSeq.current,
         });
         setUndoRule(null);
@@ -416,6 +462,8 @@ export function Attention() {
       };
       if (isErr(res.body)) {
         const code = res.body.error;
+        // More than the customer has with you, or the last backup: the same act again with what the person saw.
+        if (verb === 'approve_drafted_action' && askFirst(res.body, (seen) => void act(item, option, reason, sendOverride, onLanded, seen))) return;
         // N02 R1: approving would book a receipt a second time: the person confirms, and the same approval
         // is sent again with it.
         const asked =
@@ -429,7 +477,7 @@ export function Attention() {
               void load();
             } else void landed();
             return null;
-          });
+          }, item.subtitleParams?.tool === 'files_link' ? 'attach' : 'book');
         if (asked) return;
         // D216 W3: a payout's plan moved since the row showed it. Nothing was written; the list is read again.
         if (code === 'payout_breakdown_changed') {
@@ -443,10 +491,28 @@ export function Attention() {
       }
       await landed();
     },
-    [askBookAgain, batchRunning, busyKey, load, send, t, workspaceId],
+    [askBookAgain, askFirst, batchRunning, busyKey, load, send, t, workspaceId],
   );
 
-  const allItems = useMemo(() => (data?.sections ?? []).flatMap((s) => s.items), [data]);
+  // The line of the agent's rights stays where it was pressed until the page is left, also when the feed counts it no more.
+  const rightsWanted = useSearchParams()[0].get('open') === AGENT_RIGHTS_QUEUE;
+  const [keptRights, setKeptRights] = useState<Item | null>(null);
+  const [rightsHidden, setRightsHidden] = useState(false);
+  const allItems = useMemo(() => {
+    const items = (data?.sections ?? []).flatMap((s) => s.items);
+    const rights = items.find((i) => i.queueId === AGENT_RIGHTS_QUEUE);
+    const rest = items.filter((i) => i !== rights);
+    const line = rights ?? keptRights;
+    if (line === null) return items;
+    return [{ ...line, count: rights === undefined || rightsHidden ? 0 : line.count }, ...rest];
+  }, [data, keptRights, rightsHidden]);
+  useEffect(() => {
+    const rights = allItems.find((i) => i.queueId === AGENT_RIGHTS_QUEUE);
+    if (rights !== undefined && rights.count > 0) setKeptRights((was) => (was?.since === rights.since && was.entityId === rights.entityId ? was : rights));
+  }, [allItems]);
+  // Left off altogether: the line keeps its place for «Rückgängig», and the feed, read again, counts it no more by itself.
+  const onlyHidden = rightsHidden && allItems.every((i) => i.queueId === AGENT_RIGHTS_QUEUE);
+  const hiddenCounted = rightsHidden && (data?.sections ?? []).some((s) => s.items.some((i) => i.queueId === AGENT_RIGHTS_QUEUE));
 
   // D167: the Vorschlag lines read the drafted payloads (Details) and the dial, once per list.
   const agentIds = allItems.filter(isVorschlag).map((i) => i.entityId).join(',');
@@ -736,7 +802,7 @@ export function Attention() {
       }
       const { done, failed: refused } = parseBatchAnswer(res.body, ids);
       const causes = new Map(
-        refused.map((f) => [f.id, { tone: 'error' as const, text: f.refusal.error === 'vorschlag_stale' ? t('attention.vorschlag.staleShort') : refusalText(t, f.refusal, ACT_WORDING) }]),
+        refused.map((f) => [f.id, { tone: 'error' as const, text: f.refusal.error === 'vorschlag_stale' && f.refusal.reason !== 'no_pin' ? t('attention.vorschlag.staleShort') : refusalText(t, f.refusal, ACT_WORDING) }]),
       );
       setRowStatus(causes);
       setTicked(new Set(refused.map((f) => f.id)));
@@ -831,7 +897,7 @@ export function Attention() {
     );
   }
 
-  const celebratory = data.failed.length === 0 && (data.total ?? 0) === 0;
+  const celebratory = data.failed.length === 0 && (data.total ?? 0) - (hiddenCounted ? 1 : 0) === 0;
   let flatIndex = 0;
   const nextFocus = () => {
     const index = flatIndex;
@@ -1237,7 +1303,7 @@ export function Attention() {
             lineHref: item.ruleProposal !== undefined ? `/bank?${new URLSearchParams({ line: item.ruleProposal.bankTxnId, rule: 'save' }).toString()}` : recordRouteOf(action),
             ruleHref: null,
             bankTxnId: null,
-            readback: [...extra.map((r) => r.value), ...readbackRows(t, locale, action, { accountNames, omit: ['text'] }).filter((r) => r.key !== '__proposed').map((r) => r.value)]
+            readback: [...extra.map((r) => r.value), ...readbackRows(t, locale, action, { accountNames, omit: ['text'] }).filter((r) => r.key !== '__proposed' && !r.key.startsWith('__departs')).map((r) => r.value)]
               .filter((x): x is string => typeof x === 'string' && x !== '')
               .join(' · '),
             onCommit: (v) => void commitLine(item, action, v, null, { known: false }),
@@ -1422,10 +1488,39 @@ export function Attention() {
     </li>
   );
 
+  /** The agent's rights after a restore: a line that opens in place on its own rows, never a link away. */
+  const renderRights = (item: Item) => {
+    const focus = focusProps(nextFocus());
+    return (
+      // Its own controls keep their keys: the arrows of a menu or a field are no walk through the list.
+      <li key={keyOf(item)} data-arrive-key={keyOf(item)} className={itemClass(item, 'att-item--rights')} hidden={rightsHidden} onKeyDown={(e) => (e.target as HTMLElement).closest('.att-rights-in') !== null && e.stopPropagation()}>
+        <AgentRightsLine
+          key={`${workspaceId}:${item.entityId}`}
+          workspaceId={workspaceId as string}
+          count={Number(item.titleParams.count ?? 1)}
+          since={item.since}
+          today={bookToday()}
+          arrives={rightsWanted}
+          focusRef={focus.ref}
+          tabIndex={focus.tabIndex}
+          onFocus={focus.onFocus}
+          onHide={setRightsHidden}
+        />
+      </li>
+    );
+  };
+
   const renderRow = (item: Item, member = false) => {
     const index = nextFocus();
     const focus = focusProps(index);
     const rowKey = keyOf(item);
+    // Entries that could not be read, or are gone: the plain row, which opens the template.
+    if (booksHere(item) && !clearing.failed && (clearing.offers === null || clearing.offers.some((o) => offerId(o) === offerIdOf(item))))
+      return (
+        <li key={rowKey} data-arrive-key={rowKey} className={itemClass(item)}>
+          <ClearingLeftRow item={item} lead={plainLead(item)} rest={{ ...clearing, move: (line) => (setActFeedback(null), clearing.move(line)) }} mayBook={mayBook} locked={busyKey !== null || batchRunning} focusRef={focus.ref} focusTabIndex={focus.tabIndex} focusCurrent={focus.current} onFocusIn={focus.onFocus} />
+        </li>
+      );
     return (
       <li key={rowKey} data-arrive-key={rowKey} className={itemClass(item, member ? 'att-item--member' : '')} {...(member ? { 'data-member': '' } : {})}>
         <AttentionRow
@@ -1523,7 +1618,7 @@ export function Attention() {
                 </button>
               </div>
               <span className="att-disclose-cell">
-                <IconButton icon="info" small context={t('attention.group.info')} />
+                <PageExplain of="looseMoney" />
               </span>
             </span>
           </div>
@@ -1543,6 +1638,11 @@ export function Attention() {
     let i = 0;
     while (i < rows.length) {
       const item = rows[i] as Item;
+      if (item.queueId === AGENT_RIGHTS_QUEUE) {
+        out.push(renderRights(item));
+        i += 1;
+        continue;
+      }
       if (isVorschlag(item)) {
         out.push(renderVorschlag(item, section));
         i += 1;
@@ -1598,6 +1698,12 @@ export function Attention() {
   // The dialog names the same money as the dock: only what Freigeben books (critic D261 round 3).
   const approveTotals = batchTotalsOf(toApprove.filter((r) => r.posts));
 
+  const nothing = celebratory ? (
+    <EmptyState title={t('attention.empty.title')} hint={t('attention.empty.hint')} action={{ label: t('attention.empty.action'), to: '/overview' }} />
+  ) : (
+    <p className="att-empty-partial">{t('attention.empty.hint')}</p>
+  );
+
   const page = (
     <section className="att" aria-labelledby="att-title">
       {header(
@@ -1611,7 +1717,7 @@ export function Attention() {
           <IconButton icon="refresh" context={stand ?? t('attention.refresh')} name={t('attention.refresh')} className="att-refresh" small data-stand={stand ?? undefined} onClick={() => void load()} />
         </>,
         // D262 round 3: while the heads hide bank lines, the count reads "n von N" (the mockup's pick B).
-        (data.total ?? allItems.reduce((n, i) => n + i.count, 0)) - headHidden,
+        (data.total ?? allItems.reduce((n, i) => n + i.count, 0)) - headHidden - (hiddenCounted ? 1 : 0),
         headHidden > 0 ? (data.total ?? allItems.reduce((n, i) => n + i.count, 0)) : undefined,
       )}
 
@@ -1626,6 +1732,7 @@ export function Attention() {
       ))}
 
       {bookAgainDialog}
+      {approvalQuestion}
       {actFeedback !== null && (
         <ActionFeedback
           key={actFeedback.id ?? 0}
@@ -1653,14 +1760,10 @@ export function Attention() {
       )}
 
       {allItems.length === 0 && pendingRules.length === 0 ? (
-        celebratory ? (
-          <EmptyState title={t('attention.empty.title')} hint={t('attention.empty.hint')} action={{ label: t('attention.empty.action'), to: '/overview' }} />
-        ) : (
-          <p className="att-empty-partial">{t('attention.empty.hint')}</p>
-        )
+        nothing
       ) : (
         <>
-          <div className="att-filters">
+          {onlyHidden && pendingRules.length === 0 ? nothing : <div className="att-filters">
             <FilterBar
               // D216 P1: the filter as an icon after the segment, one height with the search and the segment.
               facetsAsIcon
@@ -1696,7 +1799,7 @@ export function Attention() {
                 </>
               ) : undefined}
             </FilterBar>
-          </div>
+          </div>}
 
           {visible.length === 0 && pendingRules.length === 0 ? (
             <EmptyState title={t('attention.filter.empty')} filtered={{ onClear: clearFilters, clearLabel: t('attention.filter.clear') }} />
@@ -1721,7 +1824,7 @@ export function Attention() {
                 const gaps = key === 'todo' ? rows.filter((i) => i.queueId === 'bank_statement_gap') : [];
                 const importLink = gapImportPref === 'heading' ? gaps.find((i) => i.deepLink.route !== '')?.deepLink : undefined;
                 return (
-                  <section key={key} className="att-section bz-sub" data-section={key} aria-labelledby={headId}>
+                  <section key={key} className="att-section bz-sub" data-section={key} aria-labelledby={headId} hidden={rightsHidden && rows.length === 1 && rows[0]?.queueId === AGENT_RIGHTS_QUEUE}>
                     <div className="att-section-head bz-sub">
                       <span className="att-lead-box">
                         {pickable.length > 0 && (
@@ -1829,6 +1932,7 @@ export function Attention() {
 
       {/* D207: a filter narrows the WHOLE page; an event has no kind, area or sender, so it steps away. */}
       {!filtered && <EventsZone />}
+      {clearing.toast}
     </section>
   );
   focusCount.current = flatIndex;

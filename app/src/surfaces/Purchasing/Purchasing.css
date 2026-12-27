@@ -48,7 +48,7 @@
 }
 .po-form { display: flex; flex-direction: column; gap: var(--t-space-2); }
 .po-field { display: flex; flex-direction: column; gap: var(--t-space-0-5); }
-.po-lines {
+fieldset.po-lines {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-1);
@@ -57,8 +57,11 @@
   background: var(--t-bg-soft);
   padding: var(--t-space-1) var(--t-space-2);
   margin: 0;
+  /* A fieldset is as wide as its widest line by default; the line wraps inside the drawer instead. */
+  min-width: 0;
 }
 .po-line-row { display: flex; gap: var(--t-space-1); align-items: center; }
+.po-line-row > * { min-width: 0; max-width: 100%; }
 .po-receipt { margin-top: var(--t-space-2); }
 .po-receipts,
 .po-matches { margin-top: var(--t-space-2); }
@@ -149,11 +152,66 @@
 .po-receipt input.field { width: 6rem; }
 .form-line > input.field[type='number'] { width: 6rem; }
 .form-line > input.field[type='text'] { width: 7rem; }
-.form-line > input.field[type='date'] { width: 9.5rem; }
 
 /* --- D236 Einkauf, slice PO: the order form, the detail facts, history, confirmation ------------------ */
 .po-form-row { display: flex; gap: var(--t-space-2); flex-wrap: wrap; align-items: flex-end; }
-.po-line-row { flex-wrap: wrap; }
+.po-line-row { flex-wrap: wrap; align-items: flex-start; }
+.po-line-row + .po-line-row { padding-top: var(--t-space-1); border-top: 1px solid var(--t-border); }
+.po-line-row input.field[type='text'] { width: 100%; }
+.po-line-row__why { display: flex; flex-wrap: wrap; align-items: center; gap: var(--t-space-1); flex: 1 0 100%; }
+.po-advice { list-style: none; margin: 0; padding: 0; min-width: 0; display: grid; gap: var(--t-space-0-5); }
+.drawer-body > :is(.po-advice, .po-hold, .po-cancel) { margin-bottom: var(--t-space-1); }
+.po-advice__step { display: flex; flex-wrap: wrap; align-items: center; gap: var(--t-space-1); }
+:is(td, th) .po-advice__step { min-width: 12rem; color: var(--t-text-dim); font-size: var(--t-font-xs); font-weight: 400; }
+.po-advice .status-word { white-space: normal; }
+.po-acts { display: inline-flex; gap: var(--t-space-1); }
+.po-price { display: flex; align-items: flex-start; gap: var(--t-space-0-5); }
+/* On the middle of the field: its label (one line of the small size) and the 4px under it stand above. */
+.po-price__acts { display: inline-flex; padding-top: calc(1lh + 6px); font-size: var(--t-font-sm); }
+.po-last { display: inline-flex; }
+.po-last__card { display: grid; gap: var(--t-space-1); width: max-content; max-width: min(28rem, calc(100vw - 32px)); padding: var(--t-space-2); background: var(--t-bg-elev); border: 1px solid var(--t-border); border-radius: var(--t-radius-md); box-shadow: var(--t-shadow-overlay); }
+.po-last__card :is(h3, h4, p, ul) { margin: 0; padding: 0; list-style: none; }
+.po-last__card h3 { font-size: var(--t-font-md); font-weight: 600; }
+.po-last__card h4 { font-size: var(--t-font-sm); font-weight: 500; color: var(--t-text-dim); }
+.po-last__row { display: grid; grid-template-columns: 5.25rem minmax(0, 1fr) minmax(2.75rem, auto) minmax(5.25rem, auto); gap: var(--t-space-1); align-items: baseline; padding-block: var(--t-space-0-5); }
+.po-last__who { overflow-wrap: break-word; hyphens: auto; }
+.po-last__qty, .po-last__price { text-align: right; }
+/* A price to take: the whole row is the button, its hover one quiet band. */
+.po-last__row--take { width: calc(100% + 2 * var(--t-space-1)); margin-inline: calc(-1 * var(--t-space-1)); padding-inline: var(--t-space-1); min-height: 32px; border: 0; border-radius: var(--t-radius-sm); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.po-last__row--take:hover { background: var(--t-bg-soft); }
+.po-last__row--read { color: var(--t-text-dim); }
+
+/* The reason of a send below the minimum stands on its own line over the two acts. */
+.po-send__reason { flex: 1 0 100%; }
+
+/* D236 ek-blanket-calloff: the agreement's lines with a quantity each. */
+.po-lines.po-calloff td { vertical-align: middle; }
+.po-calloff__off { color: var(--t-text-dim); }
+.po-calloff .field { width: 6rem; margin-inline-start: auto; display: block; }
+.po-calloff__over { display: block; width: 6rem; margin-inline-start: auto; padding: var(--t-space-0-5) 0 0; border: 0; background: none; color: var(--t-warn); font: inherit; font-size: var(--t-font-xs); text-align: right; white-space: normal; cursor: pointer; }
+.po-calloff__over b { display: block; color: var(--t-text); font-weight: 600; }
+.po-lines__sub.po-calloff__priceBelow { display: none; }
+.po-calloff__net { flex: 1; }
+@media (max-width: 767px) {
+  .po-calloff__price { display: none; }
+  .po-lines__sub.po-calloff__priceBelow { display: block; }
+  .po-calloff :is(.field, .po-calloff__over) { width: 5rem; }
+  .po-last__row--take { min-height: 44px; }
+  /* On the phone the card is a sheet at the foot: the line it prices stays in sight. */
+  .po-last__card { inset: auto 0 0 0 !important; width: 100%; max-width: none; border-radius: var(--t-radius-md) var(--t-radius-md) 0 0; }
+  .po-last__row { grid-template-columns: minmax(0, 1fr) auto minmax(5.25rem, auto); row-gap: 0; }
+  .po-last__who { grid-row: 2; grid-column: 1 / -1; color: var(--t-text-dim); font-size: var(--t-font-sm); }
+}
+.sup-bonus { margin-block: var(--t-space-2); }
+.sup-bonus p { margin: 0 0 var(--t-space-1); }
+.sup-bonus__head { display: flex; align-items: center; gap: var(--t-space-1); }
+.sup-bonus__head h4 { margin: 0; font-size: var(--t-font-md); font-weight: 600; }
+.sup-minimum { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--t-space-2); margin-block: var(--t-space-2); }
+.po-hold, .po-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--t-space-1) var(--t-space-2); min-width: 0; }
+.po-hold .status-word { white-space: normal; }
+.po-fill-warnings { list-style: none; margin: 0; padding: 0; min-width: 0; }
+.po-fill-warnings .status-word { white-space: normal; }
+:is(.drawer-body, .data-table-detail) > .po-fill-warnings { margin-bottom: var(--t-space-2); }
 /* Layout only: a field's tabular figures come from `.t-num`, which the global restore rule lists. */
 .po-num { width: 7rem; text-align: right; }
 .po-more { display: flex; flex-direction: column; gap: var(--t-space-2); }

@@ -121,7 +121,7 @@ test('a partly invoiced line proposes only the rest; a fully invoiced one nothin
   const inv = w.must('sales_order_invoice', { salesOrderId: id, idempotencyKey: w.key('i') });
   const line = w.store.db.prepare('SELECT * FROM document_line WHERE workspace_id = ? AND document_id = ?').get(w.workspaceId, inv.invoiceId);
   // Bill one of the four Regale.
-  w.must('update_document', { documentId: inv.invoiceId, patch: { lines: [{ itemId, description: 'Holzregal', quantityMilli: 1000, unitPriceMinor: 120000, taxCode: 'UST81', soLineId: line.so_line_id ?? undefined }] } });
+  w.must('update_document', { documentId: inv.invoiceId, patch: { lines: [{ id: line.id, itemId, description: 'Holzregal', quantityMilli: 1000, unitPriceMinor: 120000, taxCode: 'UST81' }] } });
   // A draft invoice is not revenue yet: the whole delivery is still proposed.
   assert.equal(propose(w).proposals[0].amountMinor, 480000);
   w.must('issue_invoice', { invoiceId: inv.invoiceId, idempotencyKey: w.key('iss') });
@@ -238,4 +238,69 @@ test('a control, VAT or cash account is refused at settings_set and by accrual_c
     idempotencyKey: w.key('ok'),
   });
   assert.equal(ok1300.accrual.balanceAccountNumber, '1300');
+});
+
+test('an order of an erased customer is named and not proposed; what an invoice dated after the closing date bills stays', () => {
+  for (const billed of [false, true]) {
+    const w = book();
+    const at = (day) => { w.ctx.clock.now = () => `${day}T10:00:00.000Z`; };
+    setSetting(w, 'sales_orders.year_end_accrual', 'propose');
+    at('2026-12-01');
+    const id = confirmedOrder(w, [SERVICE, { ...SERVICE, description: 'Wartung', unitPriceMinor: 100000 }]);
+    const [first] = w.store.db.prepare('SELECT id FROM so_line WHERE workspace_id = ? AND sales_order_id = ? ORDER BY sort').all(w.workspaceId, id);
+    const answer = () => {
+      const { proposals, skipped, totalMinor } = propose(w);
+      return [proposals.map((p) => p.amountMinor), skipped.map((s) => [s.salesOrderId, s.reason, s.accruals]), totalMinor];
+    };
+    assert.deepEqual(answer(), [[580000], [], 580000], 'while the customer stands, both lines are accrued');
+    at('2027-01-05');
+    if (billed) {
+      const { invoiceId } = w.must('sales_order_invoice', { salesOrderId: id, lines: [{ soLineId: first.id, quantityMilli: 1000 }], idempotencyKey: w.key('i') });
+      w.must('issue_invoice', { invoiceId, idempotencyKey: w.key('iss') });
+      const total = w.store.db.prepare('SELECT total_minor FROM document WHERE workspace_id = ? AND id = ?').pluck().get(w.workspaceId, invoiceId);
+      const bank = w.store.db.prepare("SELECT id FROM account WHERE workspace_id = ? AND number = '1020'").pluck().get(w.workspaceId);
+      w.must('record_payment', { direction: 'incoming', date: '2027-01-05', amountMinor: total, bankAccountId: bank, allocations: [{ documentId: invoiceId, amountMinor: total }], intent: 'post_payment', idempotencyKey: w.key('p') });
+    }
+    w.must('contacts_anonymise', { contactId: w.contactId, confirmed: true, idempotencyKey: w.key('e') });
+    assert.deepEqual(answer(), [billed ? [480000] : [], [[id, 'contact_erased', []]], billed ? 480000 : 0], `billed ${billed}`);
+  }
+});
+
+test('an erased customer: a later credit note on an invoice of the year takes nothing from what a January invoice bills', () => {
+  const w = book();
+  const at = (day) => { w.ctx.clock.now = () => `${day}T10:00:00.000Z`; };
+  setSetting(w, 'sales_orders.year_end_accrual', 'propose');
+  at('2026-12-01');
+  const id = confirmedOrder(w, [{ ...SERVICE, quantityMilli: 3000, unitPriceMinor: 3335 }]);
+  const line = w.store.db.prepare('SELECT id FROM so_line WHERE workspace_id = ? AND sales_order_id = ?').get(w.workspaceId, id);
+  const bank = w.store.db.prepare("SELECT id FROM account WHERE workspace_id = ? AND number = '1020'").pluck().get(w.workspaceId);
+  const total = (doc) => w.store.db.prepare('SELECT total_minor FROM document WHERE workspace_id = ? AND id = ?').pluck().get(w.workspaceId, doc);
+  const bill = (day, quantityMilli) => {
+    at(day);
+    const { invoiceId } = w.must('sales_order_invoice', { salesOrderId: id, lines: [{ soLineId: line.id, quantityMilli }], idempotencyKey: w.key('i') });
+    w.must('issue_invoice', { invoiceId, idempotencyKey: w.key('iss') });
+    return invoiceId;
+  };
+  const pay = (doc, direction) =>
+    w.must('record_payment', { direction, date: '2027-01-05', amountMinor: total(doc), bankAccountId: bank, counterpartyKind: 'customer', counterpartyId: w.contactId, allocations: [{ documentId: doc, amountMinor: total(doc) }], intent: 'post_payment', idempotencyKey: w.key('p') });
+  const december = bill('2026-12-10', 1000);
+  const january = bill('2027-01-05', 2000);
+  pay(december, 'incoming');
+  pay(january, 'incoming');
+  const cn = w.must('create_credit_note', { fromInvoiceId: december, orderEffect: 'bill_again', idempotencyKey: w.key('cn') });
+  w.must('issue_credit_note', { creditNoteId: cn.document.id, idempotencyKey: w.key('icn') });
+  pay(cn.document.id, 'outgoing');
+  w.must('contacts_anonymise', { contactId: w.contactId, confirmed: true, idempotencyKey: w.key('e') });
+  const res = propose(w);
+  assert.deepEqual([res.proposals.map((p) => p.amountMinor), res.skipped], [[6670], []]);
+});
+
+test('an erased customer: the accrual made before the erasure is named on the row of the order', () => {
+  const w = book();
+  setSetting(w, 'sales_orders.year_end_accrual', 'propose');
+  confirmedOrder(w, [SERVICE]);
+  const made = w.must('accrual_create', propose(w).proposals[0].accrualCreate).accrual;
+  w.must('contacts_anonymise', { contactId: w.contactId, confirmed: true, idempotencyKey: w.key('e') });
+  const res = propose(w);
+  assert.deepEqual([res.proposals, res.skipped.map((s) => [s.reason, s.accruals])], [[], [['contact_erased', [{ id: made.id, amountMinor: 480000, status: 'draft' }]]]]);
 });

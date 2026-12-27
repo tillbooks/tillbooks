@@ -40,6 +40,8 @@ TILL seeds does not carry 9100, so create the account before you name it.
 | `unbalanced` | Debit and credit differ, and no difference account is named. |
 | `opening_balance_already_set` | This fiscal year already has an opening entry. Reverse it first, then post again. |
 | `account_already_has_balance` | An account in the set already carries a balance on that date, often a bank account whose opening balance came with a statement. |
+| `account_already_opened` | An account in the set already has an opening of another day, earlier or later. The answer names the entry and its day. |
+| `opening_carries_result` | The list contains income and expenses and is dated on the first day of a business year. Date it on the day it was made for, or use the list after the closing entry. |
 | `carried_forward` | The year before is closed, so this year opens on the balance carried forward. |
 | `unknown_account`, `duplicate_account`, `invalid_line` | An account that does not exist, an account twice, or a line with both sides, a negative amount or a fraction of a Rappen. |
 | `period_locked` | The period of the opening date is locked. |
@@ -74,3 +76,7 @@ are in Rappen.
 becomes a Vorschlag that a person approves in the Studio. `get_opening_balances` tells whether the year
 has an opening entry, whether it came from a migration, and whether it can still be reversed.
 `read_opening_import_file` reads a CSV or Excel file without writing anything.
+
+An agent can put a half-typed opening aside with `save_opening_draft` and read it back with `get_opening_draft`, which also says what
+the posting would answer today. Nothing is booked by it, and the draft goes when the same figures are posted. For a day after the first
+of the business year it also offers the income and expense accounts (`ledger.opening_accounts_listed`).

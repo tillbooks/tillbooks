@@ -100,7 +100,7 @@ export function EvvSlot({
               value={fileId}
               onChange={setFileId}
               ariaLabel={t('po.d.evv.file')}
-              options={[{ value: '', label: t('po.d.evv.noFile') }, ...files.map((f) => ({ value: f.id, label: f.title }))]}
+              options={[{ value: '', label: t('po.d.evv.noFile') }, ...files.map((f) => ({ value: f.id, label: f.title || t('belegPreview.unnamed') }))]}
             />
           </Field>
           <button type="submit" className="btn btn--primary btn--sm" disabled={busy || number.trim() === ''}>

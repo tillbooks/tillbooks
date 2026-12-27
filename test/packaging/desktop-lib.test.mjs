@@ -7,12 +7,14 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
   classifyNavigation,
+  isAgentLink,
+  AGENT_LINKS,
   defaultLogFile,
   deriveTicket,
   expandTilde,
@@ -162,6 +164,36 @@ test('navigation: the Swift policy, scheme by scheme', () => {
   assert.equal(classifyNavigation('file:///etc/passwd', p), 'block');
   assert.equal(classifyNavigation('ms-settings:privacy', p), 'block');
   assert.equal(classifyNavigation('javascript:alert(1)', p), 'block');
+});
+
+test('agent links: the four known ones with a coded question, and nothing beside', () => {
+  for (const start of AGENT_LINKS) assert.equal(isAgentLink(`${start}${encodeURIComponent('Was fehlt noch? «Bank» (R-1) & mehr=1#x')}`), true, start);
+  for (const bad of [
+    'claude://claude.ai/new?q=',
+    'claude://claude.ai/new?q=a&file=/etc/passwd',
+    'claude://claude.ai/new?q=a#x',
+    'claude://claude.ai/new?q=a b',
+    'claude://claude.ai/new?q=a\n',
+    'claude://claude.ai/new?q=%zz',
+    'claude://claude.ai/settings?q=a',
+    'claude://evil.example/new?q=a',
+    ' claude://claude.ai/new?q=a',
+    'codex://threads/new?path=/tmp',
+    'cursor://anysphere.cursor-deeplink/mcp/install?name=x',
+    'file:///etc/passwd',
+    `claude://claude.ai/new?q=${'a'.repeat(13_000)}`,
+    null,
+    { toString: () => 'claude://claude.ai/new?q=a' },
+  ]) assert.equal(isAgentLink(bad), false, String(bad).slice(0, 60));
+  for (const start of AGENT_LINKS) assert.equal(classifyNavigation(`${start}a`, 8799), 'block', 'a page that follows such a link by itself is still blocked');
+});
+
+test('agent links: the Mac app, the desktop app and the Studio carry the same list', () => {
+  const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+  for (const path of ['packaging/macos/TillApp.swift', 'app/src/app/agent/agentApp.ts']) {
+    const text = read(path);
+    for (const start of AGENT_LINKS) assert.ok(text.includes(`${start}`), `${path}: ${start}`);
+  }
 });
 
 test('messages: only the Studio main frame on 127.0.0.1 may ask', () => {

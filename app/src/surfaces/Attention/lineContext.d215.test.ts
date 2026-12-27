@@ -25,7 +25,7 @@ const rule = (over: Partial<RuleInfo> = {}): RuleInfo => ({
   recipe: [],
   ...over,
 });
-const line: LineInfo = { standardId: 'std_it', ruleIds: ['std_it'], reasonCode: 'standard', receiptCount: 0 };
+const line: LineInfo = { standardId: 'std_it', ruleIds: ['std_it'], reasonCode: 'standard', payoutRuleId: null, receiptCount: 0 };
 const draft = (target: Record<string, unknown>) => ({ actionTool: 'book_bank_line', actor: 'agent', payload: { bankTxnId: 'btx_1', target } });
 const ctx = (r: RuleInfo) => ({ lines: new Map([['btx_1', line]]), rules: new Map([['std_it', r]]) });
 

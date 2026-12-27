@@ -14,7 +14,8 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
-import { isErr } from '../../lib/client';
+import { isErr, type Err } from '../../lib/client';
+import { VAT_PERIOD_LABEL } from '../../lib/vatPeriodLabel';
 import { useWorkspaceId } from '../../app/workspace';
 import type { AreaFigure, AreaFigureSub, AreaFigureValue } from '../../../../src/core/dashboards/areaFigures';
 
@@ -24,14 +25,14 @@ export type { AreaFigure, AreaFigureSub, AreaFigureValue };
 export type AreaFiguresState =
   | { status: 'loading' }
   | { status: 'ready'; figures: ReadonlyMap<string, AreaFigure> }
-  | { status: 'error' };
+  | { status: 'error'; error: Err; retry: () => void };
 
 /** How long a focus or visibility change waits before it reads, so the two arrive as one read. */
 export const AREA_FIGURES_REFOCUS_MS = 300;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Number.isInteger(v);
-const PERIOD = /^\d{4}-\d{2}$/;
+const MONTH = /^\d{4}-\d{2}$/;
 
 function valueOf(raw: unknown): AreaFigureValue | null {
   if (!isRecord(raw)) return null;
@@ -43,7 +44,7 @@ function valueOf(raw: unknown): AreaFigureValue | null {
     case 'percent':
       return isInt(raw.bp) ? { kind: 'percent', bp: raw.bp } : null;
     case 'period':
-      return typeof raw.period === 'string' && PERIOD.test(raw.period) ? { kind: 'period', period: raw.period } : null;
+      return typeof raw.period === 'string' && (MONTH.test(raw.period) || VAT_PERIOD_LABEL.test(raw.period)) ? { kind: 'period', period: raw.period } : null;
     default:
       return null;
   }
@@ -104,7 +105,7 @@ export function useAreaFigures(areaId: string, enabled: boolean, settled = true)
       // Overtaken by a newer read, or the page moved on: this answer is not the current truth.
       if (!live || mine !== seq.current) return;
       const figures = isErr(res.body) ? null : parseAreaFigures(res.body);
-      setState({ key, value: figures === null ? { status: 'error' } : { status: 'ready', figures } });
+      setState({ key, value: figures === null ? { status: 'error', error: isErr(res.body) ? res.body : { ok: false, error: 'unexpected_error' }, retry: () => void read() } : { status: 'ready', figures } });
     };
     const later = (): void => {
       if (timer !== null) clearTimeout(timer);

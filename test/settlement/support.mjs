@@ -11,6 +11,13 @@ import { settingsSet } from '../../dist/core/settings/settings.js';
 
 export { must, refused } from '../banking/bank-inbox-support.mjs';
 
+/** The entries of `bookedOtherwise` with one name: how many sales, their sum and VAT, their periods and ids. */
+export function otherwise(answer, what) {
+  const list = answer.bookedOtherwise.filter((b) => b.what === what);
+  const sum = (k) => list.reduce((n, b) => n + b[k], 0);
+  return { events: sum('events'), amountMinor: sum('amountMinor'), vatMinor: sum('vatMinor'), periods: list.flatMap((b) => b.periods), ids: list.flatMap((b) => b.eventIds) };
+}
+
 export const SYSTEM = 'Kurswerk';
 export const PROCESSOR = 'Zahlfix';
 
@@ -23,11 +30,17 @@ export const PROCESSOR = 'Zahlfix';
  * under which the import observes every event and books none: skip reason `with_payout`).
  */
 export function settlementWorld(opts = {}) {
-  const { payoutBooking = 'transfer_only', ...rest } = opts;
+  const { payoutBooking = 'transfer_only', payers = 'Zahlfix Payments; Zahlfix', ...rest } = opts;
   const t = world(rest);
   if (payoutBooking !== null) {
     const pinned = settingsSet(t.ctx, { key: 'settlement.book_with_bank_line', value: payoutBooking, reason: 'test world', idempotencyKey: 'pin-payout-booking' });
     assert.equal(pinned.ok, true, JSON.stringify(pinned));
+  }
+  // A42 section 19: in these books the provider's payer is known (`settlement.payout_payers`), so a payout's bank line is
+  // proposed as before; `payers: null` leaves a new provider (the first payout is then a person's pick).
+  if (payers !== null) {
+    const known = settingsSet(t.ctx, { key: 'settlement.payout_payers', value: payers, reason: 'test world', idempotencyKey: 'pin-payout-payers' });
+    assert.equal(known.ok, true, JSON.stringify(known));
   }
   const made = createAccount(t.ctx, { number: '1095', name: 'Durchlaufkonto Zahlfix', type: 'asset', idempotencyKey: 'acc-1095' });
   assert.equal(made.ok, true, JSON.stringify(made));

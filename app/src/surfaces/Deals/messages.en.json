@@ -3,6 +3,7 @@
     "deals": "Pipeline"
   },
   "deals": {
+    "gone": "This deal is no longer there.",
     "route": {
       "title": "Pipeline"
     },

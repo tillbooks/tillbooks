@@ -17,6 +17,9 @@ import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import DocumentsSurface from './index';
 
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
+
 type CannedHandler = (input: Record<string, unknown>) => RestResponse | Promise<RestResponse>;
 type Canned = Record<string, RestResponse | CannedHandler>;
 const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200, body: { ok: true, ...data } });
@@ -42,6 +45,8 @@ interface StoredDoc {
 }
 
 interface StoredLine {
+  /** Every stored line has one; the invented ones take it from their words. */
+  id: string;
   description: string;
   quantityMilli: number;
   unitPriceMinor: number;
@@ -132,6 +137,7 @@ const invoiceDoc = (overrides: Record<string, unknown> = {}) => ({
 });
 
 const line = (supplyDate: string | null, description = 'Beratung'): StoredLine => ({
+  id: `dl_${description}`,
   description,
   quantityMilli: 1000,
   unitPriceMinor: 100000,
@@ -213,7 +219,7 @@ describe('"Datum unless stated", provenance by structure (D164)', () => {
   it('a stored document date loads as the Datum, stated, and stays on save', async () => {
     const e = engine({ doc_inv: { document: invoiceDoc({ supplyDate: '2023-12-28' }), lines: [line(null)] } });
     renderAt(e.transport, '/documents/doc_inv');
-    await waitFor(() => expect(screen.getByLabelText('Datum')).toHaveValue('2023-12-28'));
+    await waitFor(() => expect(screen.getByLabelText('Datum')).toHaveValue('28.12.2023'));
     await waitFor(() => expect(e.previews.at(-1)?.supplyDate).toBe('2023-12-28'));
     await userEvent.click(screen.getByRole('button', { name: 'Entwurf speichern' }));
     await waitFor(() => expect(e.updates).toHaveLength(1));

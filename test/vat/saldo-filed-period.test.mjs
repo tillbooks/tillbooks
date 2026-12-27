@@ -439,11 +439,11 @@ test('F11: a filed period is sealed, so its turnover cannot be edited, only reve
     source: 'manual',
     idempotencyKey: 'fp-seal-post',
     lines: [
-      { account: accId('6500'), debit: 5000 },
-      { account: accId('1000'), credit: 5000 },
+      { account: accId('1000'), debit: 5000 },
+      { account: accId('3400'), credit: 5000 },
     ],
   });
-  assert.equal(intoSealed.ok, false, 'a posting landed inside a filed half-year');
+  assert.equal(intoSealed.ok, false, 'a turnover posting landed inside a filed half-year');
   assert.equal(journal(deps, workspaceId), before, 'the refused post still wrote to the journal');
 
   // Unlocking a filing seal is refused as well: the lock is the record that a statement was made.

@@ -46,7 +46,6 @@ button.pl-main {
 }
 
 button.pl-main:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
 }
 
@@ -211,6 +210,46 @@ button.pl-main:focus-visible {
   font-size: var(--t-font-sm);
   color: var(--t-text-dim);
   white-space: nowrap;
+}
+
+/* What an invoice bills other than agreed: a line of its own under the row, as wide as the row, never cut. */
+.pl-departs {
+  display: flex;
+  align-items: baseline;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+  padding-bottom: var(--t-space-0-5);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  color: var(--t-text);
+}
+
+.pl-departs__glyph {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-top: calc((var(--t-lh-md) - 14px) / 2);
+  color: var(--t-warn);
+}
+
+/* One line and its two prices stay together while the row has the room. */
+.pl-departs__words {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--t-space-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* On a narrow list the date stands right of the name: the line starts at the name, to have the whole width. */
+@container bz-list (max-width: 719px) {
+  .pl--full .bz-state {
+    grid-column: status / end;
+  }
+}
+
+/* The compact row has no grid of its own to place it on: it starts where the name does. */
+.pl:not(.pl--full) > .pl-departs {
+  padding: 0 var(--t-space-1) var(--t-space-1) calc(20px + var(--t-space-2));
 }
 
 .pl-stateline {

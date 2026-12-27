@@ -38,7 +38,7 @@ function served(deps, subject) {
 
 /** Seat `subject` as a real served member of `workspaceId` (invite + served accept). */
 function seatServedMember(deps, workspaceId, email, role, key) {
-  const invited = call(deps, 'invite_member', { workspaceId, email, role, idempotencyKey: `${key}:inv` });
+  const invited = call({ ...deps, actor: 'studio' }, 'invite_member', { workspaceId, email, role, idempotencyKey: `${key}:inv` });
   assert.equal(invited.ok, true, `invite failed: ${JSON.stringify(invited)}`);
   const accepted = call(served(deps, email), 'accept_invite', { token: invited.token });
   assert.equal(accepted.ok, true, `accept failed: ${JSON.stringify(accepted)}`);
@@ -95,6 +95,7 @@ test('F1 served fence: a served OWNER is refused every env_* write, and the sent
   // env_switch / env_reset / env_delete are refused the same way.
   for (const [name, input] of [
     ['env_switch', { workspaceId: w1, name: 'main', confirmed: true, idempotencyKey: 'sw1' }],
+    ['env_rename', { workspaceId: w1, name: 'demo', newName: 'other', confirmed: true, idempotencyKey: 'rn1' }],
     ['env_reset', { workspaceId: w1, name: 'develop', confirmed: true, idempotencyKey: 'rs1' }],
     ['env_delete', { workspaceId: w1, name: 'develop', force: true, confirmed: true, idempotencyKey: 'dl1' }],
   ]) {

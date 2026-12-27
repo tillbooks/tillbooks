@@ -30,7 +30,23 @@ import type { PoLineTaxResolution } from '../purchase/poTaxCode.js';
 import { applySavedView } from '../customization/views.js';
 import { isGovernedSeat, samePerson } from '../access/capability.js';
 import { getSetting } from '../settings/settings.js';
-import { bookThisYear } from '../time/day.js';
+import { baseCurrencyOf } from '../fx/rates.js';
+import { reachesThreshold, thresholdRuleOf, type ThresholdRule } from '../settings/thresholdRule.js';
+import { bookThisYear, bookToday } from '../time/day.js';
+import { fourEyesOn } from '../access/fourEyes.js';
+import { nextInSeries } from './yearSeries.js';
+import { requisitionBaseRappen, unpricedNeedsApproval, unpricedRequisitions } from './requisitionAmount.js';
+import { orderedBefore } from './requisitionOrdered.js';
+import type { OrderedBefore } from './requisitionOrdered.js';
+import { priceMissing } from './requisitionPrice.js';
+import { microToRappen } from '../purchase/poLineMath.js';
+import { factorOf, orderedOf, priceOf, valueAt } from '../purchase/orderUnit.js';
+import type { MainUnitPrice, NeedOnOrder } from '../purchase/orderUnit.js';
+import { conversionSuppliers, countsInMainUnit, estimateOf, isUnitUnknown, likelySupplier, orderedFact, orderedLine, uomFactorOf } from './requisitionOrder.js';
+import type { OrderedLine } from './requisitionOrder.js';
+import { formatMoneyMinor } from '../reportbuilder/render.js';
+import { convertsFrom } from '../customization/process/convertTable.js';
+import { moveStatus } from '../customization/process/statusDoor.js';
 
 // --- Controlled enums (§H-ENUM) ----------------------------------------------------------------
 
@@ -97,6 +113,19 @@ interface RequisitionLineRow {
   converted_qty_milli: number;
   /** D236 (slice REQVAT): the VAT code chosen for the line (a purchase code or `none`), NULL = not chosen. */
   tax_code: string | null;
+  /** The price behind the estimate, exactly: `price_rappen` buys `price_main_milli` of the main unit. NULL: the line orders as it reads. */
+  price_rappen: number | null;
+  price_main_milli: number | null;
+  /** The main units one `uom` is (1 Karton = 12), NULL when the line names none or nobody knows. */
+  uom_factor: number | null;
+  /** What the line will order, in thousandths of `order_unit` of `order_factor` main units. NULL: the line orders as it reads. */
+  order_qty_milli: number | null;
+  order_unit: string | null;
+  order_factor: number | null;
+  /** 1: nobody has a price for the line; its amounts are stored as 0 and mean "not known". */
+  price_unknown: number | null;
+  /** 1: TILL made the price itself, converted or from the item's cost. */
+  price_of_till: number | null;
 }
 
 interface ApprovalEventRow {
@@ -129,7 +158,8 @@ interface ConversionRow {
 
 // --- Mappers -----------------------------------------------------------------------------------
 
-function mapRequisition(row: RequisitionRow) {
+/** `unpriced`: a line has no price, so the total is not known (null), never the sum of the others. */
+function mapRequisition(row: RequisitionRow, unpriced: boolean) {
   return {
     id: row.id,
     workspaceId: row.workspace_id,
@@ -142,7 +172,7 @@ function mapRequisition(row: RequisitionRow) {
     projectId: row.project_id,
     description: row.description,
     currency: row.currency,
-    totalEstimatedRappen: row.total_estimated_rappen,
+    totalEstimatedRappen: unpriced ? null : row.total_estimated_rappen,
     createdAt: row.created_at,
     createdBy: row.created_by,
     updatedAt: row.updated_at,
@@ -150,6 +180,21 @@ function mapRequisition(row: RequisitionRow) {
     approvedAt: row.approved_at,
     closedAt: row.closed_at,
   };
+}
+
+/** What a line will order, beside what it needs (both in main units), and what that costs. */
+function orderOf(row: RequisitionLineRow): Record<string, unknown> | null {
+  if (row.order_qty_milli === null) return null;
+  const packs = factorOf(row.order_factor) > 1;
+  const need: NeedOnOrder = {
+    needMilli: row.qty_milli * (row.uom_factor ?? 1),
+    orderMilli: row.order_qty_milli * factorOf(row.order_factor),
+    purchaseUnit: packs ? row.order_unit : null,
+    purchaseFactor: packs ? row.order_factor : null,
+    purchaseQty: packs ? row.order_qty_milli / MILLI : null,
+    line: { qtyMilli: row.order_qty_milli },
+  };
+  return { ...orderedOf(need), valueRappen: row.price_unknown === 1 ? null : row.estimated_total_rappen };
 }
 
 function mapLine(row: RequisitionLineRow) {
@@ -160,14 +205,23 @@ function mapLine(row: RequisitionLineRow) {
     description: row.description,
     qtyMilli: row.qty_milli,
     uom: row.uom,
-    estimatedUnitCostRappen: row.estimated_unit_cost_rappen,
-    estimatedTotalRappen: row.estimated_total_rappen,
+    // Main units per `uom`, as the line was written with (1 Karton = 12). Null: the main unit itself, or nobody knows.
+    uomFactor: row.uom_factor,
+    // Null while nobody has a price: not known is never 0.00.
+    estimatedUnitCostRappen: row.price_unknown === 1 ? null : row.estimated_unit_cost_rappen,
+    estimatedTotalRappen: row.price_unknown === 1 ? null : row.estimated_total_rappen,
     preferredSupplierId: row.preferred_supplier_id,
     convertedQtyMilli: row.converted_qty_milli,
     openQtyMilli: row.qty_milli - row.converted_qty_milli,
     taxCode: row.tax_code ?? null,
+    // The supplier's price the estimate comes from (60.00 for 12 pieces), null on a line without one.
+    price: row.price_rappen === null || row.price_main_milli === null ? null : { rappen: row.price_rappen, qtyMilli: row.price_main_milli },
+    // Need and order: 10 pieces needed, 1 Palette of 144 ordered for 720.00. Null on a line that orders as it reads.
+    order: orderOf(row),
   };
 }
+
+const hasNoPrice = (l: Pick<RequisitionLineRow, 'price_unknown'>): boolean => l.price_unknown === 1;
 
 // --- Row readers (§H-TENANT: every read is scoped by workspace) --------------------------------
 
@@ -264,11 +318,8 @@ function runTx(ctx: WorkspaceContext, verb: string, idempotencyKey: string | und
 function nextNumber(ctx: WorkspaceContext, now: string): string {
   const year = bookThisYear(ctx, now);
   const prefix = `REQ-${year}-`;
-  const row = ctx.store.db
-    .prepare("SELECT number FROM requisition WHERE workspace_id = ? AND number LIKE ? ORDER BY number DESC LIMIT 1")
-    .get(ctx.workspaceId, `${prefix}%`) as { number: string } | undefined;
-  const last = row === undefined ? 0 : Number.parseInt(row.number.slice(prefix.length), 10);
-  return `${prefix}${String(last + 1).padStart(4, '0')}`;
+  // K0 fix-number-max: the numeric maximum of the sequence part, never the text order (GR-2026-9999 < GR-2026-10000).
+  return nextInSeries(ctx, 'requisition', prefix);
 }
 
 // --- The approval policy evaluator (PURE, §7 invariant 7) ---------------------------------------
@@ -282,25 +333,35 @@ function nextNumber(ctx: WorkspaceContext, now: string): string {
  *
  * D236 ek-req-threshold (decisions e9, e17): the threshold is whole Rappen, net, CHF, read from
  * `requisitions.approval_threshold_rappen`. Its default `1` is today's rule (every non-zero estimate
- * needs one approval); `0` means no approval at all ("leer = keine Freigabe").
+ * needs one approval); `0` means no approval at all ("leer = keine Freigabe"). `valueUnknown`: nobody has a price for a
+ * line, so no limit can pass it and it asks for the approval whatever the threshold says.
  */
-export function evaluateApprovalPolicy(context: { amountRappen: number; thresholdRappen?: number }): {
+export function evaluateApprovalPolicy(context: { amountRappen: number; thresholdRappen?: number; rule?: ThresholdRule; valueUnknown?: boolean }): {
   decision: 'auto_approve' | 'require_approval';
   steps: { requiredCapability: string }[];
 } {
   const threshold = context.thresholdRappen ?? 1;
-  if (threshold <= 0) return { decision: 'auto_approve', steps: [] };
-  if (context.amountRappen < threshold) return { decision: 'auto_approve', steps: [] };
+  // D284 point 5: the one comparison of every approval site (`approvals.threshold_rule`, default «ab»).
+  if (context.valueUnknown !== true && !reachesThreshold(context.amountRappen, threshold, context.rule)) return { decision: 'auto_approve', steps: [] };
   return { decision: 'require_approval', steps: [{ requiredCapability: WRITE_CAP }] };
 }
 
 // --- D236: who may approve (ek-req-approver, ek-req-self) --------------------------------------
 
-/** The named approvers, or null when any holder of the write capability may approve (`writers`). */
-function namedApprovers(ctx: WorkspaceContext): Set<string> | null {
+/**
+ * The named approvers, or null when any holder of the write capability may approve (`writers`). Exported with
+ * `isRequisitionApprover` so the approval engine's preview and «Regeln prüfen» judge the list exactly as
+ * `requisition_approve` does (A44 step 1, critic M2): an entry matches an ACTOR, never a user id.
+ */
+export function namedApprovers(ctx: WorkspaceContext): Set<string> | null {
   const raw = String(getSetting<string>(ctx, 'requisitions.approvers') ?? 'writers').trim();
   if (raw === '' || raw === 'writers') return null;
   return new Set(raw.split(',').map((s) => s.trim()).filter((s) => s.length > 0));
+}
+
+/** May `actor` decide under the named list `named` (null: every holder of the right)? The site's one comparison. */
+export function isRequisitionApprover(named: ReadonlySet<string> | null, actor: string): boolean {
+  return named === null || named.has(actor);
 }
 
 /**
@@ -311,8 +372,9 @@ function namedApprovers(ctx: WorkspaceContext): Set<string> | null {
 function approvalBlock(ctx: WorkspaceContext, req: RequisitionRow, actor: string): { code: string } | null {
   if (isGovernedSeat(ctx.store, actor) && raisedBy(ctx, req, actor)) return { code: 'self_approval' };
   const named = namedApprovers(ctx);
-  if (named !== null && !named.has(actor)) return { code: 'not_an_approver' };
-  if (getSetting<string>(ctx, 'requisitions.self_approve') === 'forbidden' && raisedBy(ctx, req, actor)) {
+  if (!isRequisitionApprover(named, actor)) return { code: 'not_an_approver' };
+  // D281 `sod-one-key`: the requisition's row of the one four-eyes table (`requisitions.self_approve`).
+  if (fourEyesOn(ctx, 'requisition') && raisedBy(ctx, req, actor)) {
     return { code: 'self_approval' };
   }
   return null;
@@ -325,21 +387,17 @@ function approvalBlock(ctx: WorkspaceContext, req: RequisitionRow, actor: string
  * quantities exist, a fractional requisition line is refused at submit (`qty_not_convertible`), so no
  * request is approved that cannot be ordered in full. `requisitions.fractional_qty = round_up` is the
  * alternative: the order carries the next whole unit and the whole requested quantity converts. Once PO
- * lines take a milli quantity (row ek-line-decimal), this is the one function that changes: it hands
- * the milli quantity through instead.
+ * lines take a milli quantity (row ek-line-decimal), `requisitionOrder.ts` hands the milli quantity through instead.
  */
 function fractionalMode(ctx: WorkspaceContext): 'refuse' | 'round_up' {
   return getSetting<string>(ctx, 'requisitions.fractional_qty') === 'round_up' ? 'round_up' : 'refuse';
-}
-
-function poQtyFor(qtyMilli: number): number {
-  return Math.ceil(qtyMilli / MILLI);
 }
 
 // --- Detail assembly ---------------------------------------------------------------------------
 
 function requisitionDetail(ctx: WorkspaceContext, id: string) {
   const row = readRequisition(ctx, id) as RequisitionRow;
+  const lines = readLines(ctx, id);
   const conversions = readConversions(ctx, id).map((c) => {
     const cls = ctx.store.db
       .prepare('SELECT requisition_line_id, qty_milli FROM requisition_conversion_line WHERE workspace_id = ? AND conversion_id = ?')
@@ -358,8 +416,8 @@ function requisitionDetail(ctx: WorkspaceContext, id: string) {
     };
   });
   return {
-    ...mapRequisition(row),
-    lines: readLines(ctx, id).map(mapLine),
+    ...mapRequisition(row, lines.some(hasNoPrice)),
+    lines: lines.map(mapLine),
     approvalEvents: readEvents(ctx, id).map((e) => ({
       id: e.id,
       taskId: e.task_id,
@@ -389,23 +447,66 @@ function readSource(ctx: WorkspaceContext, requisitionId: string): { kind: strin
 
 // --- Line resolution (validation + exact integer estimated totals) -----------------------------
 
-interface ResolvedLine {
-  itemId: string | null;
-  description: string;
-  qtyMilli: number;
-  uom: string | null;
-  estimatedUnitCostRappen: number;
-  estimatedTotalRappen: number;
-  preferredSupplierId: string | null;
-  taxCode: string | null;
+/** A line as it is stored, worked out before the first write. */
+type ResolvedLine = Pick<
+  RequisitionLineRow,
+  'item_id' | 'description' | 'qty_milli' | 'uom' | 'uom_factor' | 'estimated_unit_cost_rappen' | 'preferred_supplier_id' | 'tax_code' | 'price_rappen' | 'price_main_milli' | 'price_unknown' | 'price_of_till'
+>;
+
+/** The exact estimate the draft being edited already holds for a line that says the same item, unit and rounded price. */
+type KnownPrice = (line: { itemId: string; uom: string | null; uomFactor: number | null; estimatedUnitCostRappen: number }) => { price: MainUnitPrice; ofTill: number | null } | null;
+
+/** The stored line each line sent back is (by its place in the save); undefined: a new line. */
+type StoodThere = (position: number) => RequisitionLineRow | undefined;
+
+/**
+ * A draft is saved whole, and a line that stood there before stays that line: it keeps its `id`, and the size its unit was
+ * written with, as an order line does. 2 Kartons of 12 stay 24 pieces when only the date changes after the Karton holds 10.
+ *
+ * The `id` a line is sent back with says which one it was. As soon as one line says it (`null`: this one is new), only ids
+ * count, so a line without one, or with one that no longer stands in the draft, is new. A save that says nothing about any
+ * line is read by what the lines hold: of the same item, unit and supplier, the pair that agrees on most goes first (words,
+ * then price, then quantity, then place).
+ */
+function linesThatStood(held: readonly RequisitionLineRow[], sent: readonly LineInput[]): StoodThere {
+  const found = new Map<number, RequisitionLineRow>();
+  const left = new Map(held.map((h) => [h.id, h]));
+  if (sent.some((line) => line.id !== undefined)) {
+    for (const [i, line] of sent.entries()) {
+      const h = typeof line.id === 'string' ? left.get(line.id) : undefined;
+      if (h === undefined) continue;
+      left.delete(h.id);
+      found.set(i, h);
+    }
+    return (position) => found.get(position);
+  }
+  const agreement = (h: RequisitionLineRow, line: LineInput): number =>
+    (h.description === said(line.description) ? 4 : 0) +
+    ((h.price_unknown === 1 ? null : h.estimated_unit_cost_rappen) === (line.estimatedUnitCostRappen ?? null) ? 2 : 0) +
+    (h.qty_milli === line.qtyMilli ? 1 : 0);
+  const pairs = sent
+    .flatMap((line, i) => held.flatMap((h, at) => (sameUnit(h, line) ? [{ i, h, agrees: agreement(h, line), apart: Math.abs(at - i) }] : [])))
+    .sort((a, b) => b.agrees - a.agrees || a.apart - b.apart || a.i - b.i);
+  for (const { i, h } of pairs) if (!found.has(i) && left.delete(h.id)) found.set(i, h);
+  return (position) => found.get(position);
+}
+
+const said = (text: unknown): string => (typeof text === 'string' ? text.trim() : '');
+
+/** Whether the line still counts in the unit it was written with: another item, unit or supplier takes the size of today. */
+function sameUnit(h: RequisitionLineRow, line: LineInput): boolean {
+  return h.item_id === (line.itemId || null) && said(h.uom) === said(line.uom) && h.preferred_supplier_id === (line.preferredSupplierId || null);
 }
 
 interface LineInput {
+  /** The line of the draft this one is, as `requisition_get` answers it; null: a new one (`linesThatStood`). */
+  id?: string | null;
   itemId?: string | null;
   description?: string | null;
   qtyMilli?: number;
   uom?: string | null;
-  estimatedUnitCostRappen?: number;
+  /** Per `uom`. Absent or null: not stated, so it is looked up (`requisitionPrice.ts`); 0 is a price (a free sample). */
+  estimatedUnitCostRappen?: number | null;
   preferredSupplierId?: string | null;
   /** D236 (slice REQVAT): the VAT code for the ordered line, a purchase code or `none`; absent = chosen at conversion. */
   taxCode?: string | null;
@@ -442,7 +543,7 @@ function checkRequisitionTaxCode(
 }
 // --- end D236 Einkauf (slice REQVAT) -------------------------------------------------------------
 
-function resolveLines(ctx: WorkspaceContext, lines: LineInput[]): Result | { resolved: ResolvedLine[] } {
+function resolveLines(ctx: WorkspaceContext, lines: LineInput[], known: KnownPrice, stoodThere: StoodThere): Result | { resolved: ResolvedLine[] } {
   if (!Array.isArray(lines) || lines.length === 0) return err('invalid_line', { reason: 'no_lines' });
   const resolved: ResolvedLine[] = [];
   for (const line of lines) {
@@ -460,7 +561,9 @@ function resolveLines(ctx: WorkspaceContext, lines: LineInput[]): Result | { res
     if (typeof line.qtyMilli !== 'number' || !Number.isInteger(line.qtyMilli) || line.qtyMilli <= 0) {
       return err('invalid_qty', { qtyMilli: line.qtyMilli });
     }
-    const unit = line.estimatedUnitCostRappen ?? 0;
+    // An empty cost is not stated, and not 0.00: `priceMissing` looks it up once every line is read.
+    const stated = line.estimatedUnitCostRappen ?? null;
+    const unit = stated ?? 0;
     if (!Number.isInteger(unit) || unit < 0) return err('invalid_amount', { estimatedUnitCostRappen: unit });
     if (line.preferredSupplierId !== undefined && line.preferredSupplierId !== null && line.preferredSupplierId !== '') {
       if (!contactExists(ctx, line.preferredSupplierId)) {
@@ -471,19 +574,33 @@ function resolveLines(ctx: WorkspaceContext, lines: LineInput[]): Result | { res
       typeof line.preferredSupplierId === 'string' && line.preferredSupplierId.length > 0 ? line.preferredSupplierId : null;
     const tax = checkRequisitionTaxCode(ctx, line.taxCode, { position: resolved.length + 1, itemId, supplierContactId: supplierForTax });
     if ('ok' in tax) return tax;
+    const uom = typeof line.uom === 'string' && line.uom.length > 0 ? line.uom : null;
+    // The unit the line counts in: the item's main unit (factor 1), or a unit of its own whose factor is known (1 Karton
+    // is 12 pieces). Its price is kept as the ratio it is, so the order it becomes can be stated in the supplier's unit:
+    // 60.00 for a carton of 12 reads 5.00 a piece here and is 60.00 a carton there, never 600.00.
+    const before = stoodThere(resolved.length);
+    const keptSize = before !== undefined && sameUnit(before, line) ? before.uom_factor : null;
+    const uomFactor = itemId === null || uom === null || countsInMainUnit(ctx, itemId, uom)
+      ? null
+      : (keptSize ?? uomFactorOf(ctx, itemId, uom, likelySupplier(ctx, { item_id: itemId, preferred_supplier_id: supplierForTax })));
+    const counted = itemId !== null && (uomFactor !== null || countsInMainUnit(ctx, itemId, uom));
+    const mainMilli = (uomFactor ?? 1) * MILLI;
+    const priced = counted && stated !== null;
+    const held = priced ? known({ itemId: itemId as string, uom, uomFactor, estimatedUnitCostRappen: unit }) : null;
+    const exact = held?.price ?? null;
     resolved.push({
-      itemId,
+      item_id: itemId,
       description,
-      qtyMilli: line.qtyMilli,
-      uom: typeof line.uom === 'string' && line.uom.length > 0 ? line.uom : null,
-      estimatedUnitCostRappen: unit,
-      // Exact integer arithmetic (§4): trunc(qty_milli * unit / 1000), never a float.
-      estimatedTotalRappen: Math.trunc((line.qtyMilli * unit) / MILLI),
-      preferredSupplierId:
-        line.preferredSupplierId !== undefined && line.preferredSupplierId !== null && line.preferredSupplierId !== ''
-          ? line.preferredSupplierId
-          : null,
-      taxCode: tax.taxCode,
+      qty_milli: line.qtyMilli,
+      uom,
+      uom_factor: uomFactor,
+      estimated_unit_cost_rappen: exact === null ? unit : valueAt(exact, mainMilli),
+      price_rappen: !priced ? null : exact === null ? unit : microToRappen(exact.micro),
+      price_main_milli: !priced ? null : exact === null ? mainMilli : exact.mainMilli,
+      price_unknown: stated === null ? 1 : null,
+      price_of_till: held?.ofTill ?? null,
+      preferred_supplier_id: supplierForTax,
+      tax_code: tax.taxCode,
     });
   }
   return { resolved };
@@ -517,11 +634,17 @@ function requisitionForSource(ctx: WorkspaceContext, kind: string, sourceId: str
   return row?.requisition_id;
 }
 
+/**
+ * Create or edit a DRAFT request. A line without a cost takes price and currency from the supplier's offer, else the
+ * item's cost, else it has none (`requisitionPrice.ts`). An edit keeps the exact price of a line whose item and shown price
+ * it does not change, and the id of a line and the size of its unit (`linesThatStood`).
+ */
 export function requisitionUpsert(ctx: WorkspaceContext, input: RequisitionUpsertInput): Result {
   const isUpdate = typeof input.id === 'string' && input.id.length > 0;
 
   const run = (): Result => {
     const now = ctx.clock.now();
+    const day = bookToday(ctx, now); // cut first: the number, the row and the day of its prices are one day
     let existing: RequisitionRow | undefined;
     if (isUpdate) {
       existing = readRequisition(ctx, input.id as string);
@@ -554,7 +677,7 @@ export function requisitionUpsert(ctx: WorkspaceContext, input: RequisitionUpser
     const urgency = input.urgency ?? existing?.urgency ?? 'normal';
     if (!URGENCY_SET.has(urgency)) return err('invalid_urgency', { urgency, allowed: [...REQUISITION_URGENCIES] });
 
-    const currency = input.currency ?? existing?.currency ?? 'CHF';
+    const stated = input.currency ?? existing?.currency ?? 'CHF';
 
     const costCenterId = input.costCenterId !== undefined ? input.costCenterId : existing?.cost_center_id ?? null;
     if (costCenterId !== null && costCenterId !== '' && !costCenterExists(ctx, costCenterId)) {
@@ -565,10 +688,20 @@ export function requisitionUpsert(ctx: WorkspaceContext, input: RequisitionUpser
       return err('invalid_reference', { projectId });
     }
 
-    const lineResult = resolveLines(ctx, input.lines ?? []);
+    const stood = isUpdate ? readLines(ctx, input.id as string) : [];
+    const held = stated === existing?.currency ? stood : [];
+    const known: KnownPrice = (line) => {
+      const same = held.find((h) => h.item_id === line.itemId && h.uom === line.uom && h.uom_factor === line.uomFactor && h.price_unknown !== 1 && h.estimated_unit_cost_rappen === line.estimatedUnitCostRappen && h.price_rappen !== null && h.price_main_milli !== null);
+      return same === undefined ? null : { price: priceOf(same.price_rappen as number, same.price_main_milli as number), ofTill: same.price_of_till };
+    };
+    const stoodThere = linesThatStood(stood, Array.isArray(input.lines) ? input.lines : []);
+    const lineResult = resolveLines(ctx, input.lines ?? [], known, stoodThere);
     if ('ok' in lineResult) return lineResult;
-    const resolved = lineResult.resolved;
-    const totalEstimated = resolved.reduce((sum, l) => sum + l.estimatedTotalRappen, 0);
+    // The currency comes with the price while no line states a cost of its own: EUR 60.00 is never CHF 60.00.
+    const { currency, lines: priced } = priceMissing(ctx, { currency: stated, ordered: false }, lineResult.resolved, (l) => likelySupplier(ctx, l), day);
+    // The estimate is the value of what will be ORDERED (1 Palette of 144), never of the need alone (10 pieces).
+    const resolved = priced.map((l) => ({ ...l, ...estimateOf(ctx, l) }));
+    const totalEstimated = resolved.reduce((sum, l) => sum + l.valueRappen, 0);
 
     const description = input.description !== undefined ? input.description : existing?.description ?? null;
 
@@ -593,7 +726,7 @@ export function requisitionUpsert(ctx: WorkspaceContext, input: RequisitionUpser
           ctx.workspaceId,
           id,
         );
-      // Draft lines are fully replaced on every edit; a draft has no downstream references (§H-AUDIT
+      // Draft lines are fully replaced on every edit, under the ids they had; a draft has no downstream references (§H-AUDIT
       // starts at submit), so a rewrite is honest here.
       ctx.store.db.prepare('DELETE FROM requisition_line WHERE workspace_id = ? AND requisition_id = ?').run(ctx.workspaceId, id);
     } else {
@@ -631,22 +764,31 @@ export function requisitionUpsert(ctx: WorkspaceContext, input: RequisitionUpser
       ctx.store.db
         .prepare(
           `INSERT INTO requisition_line (id, workspace_id, requisition_id, line_no, item_id, description, qty_milli, uom,
-             estimated_unit_cost_rappen, estimated_total_rappen, preferred_supplier_id, converted_qty_milli, tax_code)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+             estimated_unit_cost_rappen, estimated_total_rappen, preferred_supplier_id, converted_qty_milli, tax_code, price_rappen, price_main_milli,
+             uom_factor, order_qty_milli, order_unit, order_factor, price_unknown, price_of_till)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
-          ctx.ids.next('reqline'),
+          stoodThere(i)?.id ?? ctx.ids.next('reqline'),
           ctx.workspaceId,
           id,
           i + 1,
-          l.itemId,
+          l.item_id,
           l.description,
-          l.qtyMilli,
+          l.qty_milli,
           l.uom,
-          l.estimatedUnitCostRappen,
-          l.estimatedTotalRappen,
-          l.preferredSupplierId,
-          l.taxCode,
+          l.estimated_unit_cost_rappen,
+          l.valueRappen,
+          l.preferred_supplier_id,
+          l.tax_code,
+          l.price_rappen,
+          l.price_main_milli,
+          l.uom_factor,
+          l.orderQtyMilli,
+          l.orderUnit,
+          l.orderFactor,
+          l.price_unknown,
+          l.price_of_till,
         );
     });
 
@@ -686,6 +828,69 @@ function writeEvent(
     );
 }
 
+/** Store what a line will order and what that costs. */
+function writeEstimate(ctx: WorkspaceContext, lineId: string, e: { valueRappen: number; orderQtyMilli: number | null; orderUnit: string | null; orderFactor: number | null }): void {
+  ctx.store.db
+    .prepare('UPDATE requisition_line SET estimated_total_rappen = ?, order_qty_milli = ?, order_unit = ?, order_factor = ? WHERE workspace_id = ? AND id = ?')
+    .run(e.valueRappen, e.orderQtyMilli, e.orderUnit, e.orderFactor, ctx.workspaceId, lineId);
+}
+
+/** Store the prices found for lines that had none, and the currency they are in. Answers the lines as they stand now. */
+function fillPrices(ctx: WorkspaceContext, req: RequisitionRow, lines: RequisitionLineRow[], supplierOf: (line: RequisitionLineRow) => string | null | undefined): RequisitionLineRow[] {
+  const next = priceMissing(ctx, { currency: req.currency, ordered: lines.some((l) => l.converted_qty_milli > 0) }, lines, supplierOf);
+  if (next.currency !== req.currency) {
+    ctx.store.db.prepare('UPDATE requisition SET currency = ? WHERE workspace_id = ? AND id = ?').run(next.currency, ctx.workspaceId, req.id);
+    req.currency = next.currency;
+  }
+  return next.lines.map((l, i) => {
+    if (l === lines[i]) return l;
+    ctx.store.db
+      .prepare('UPDATE requisition_line SET price_rappen = ?, price_main_milli = ?, uom_factor = ?, estimated_unit_cost_rappen = ?, price_unknown = NULL, price_of_till = ? WHERE workspace_id = ? AND id = ?')
+      .run(l.price_rappen, l.price_main_milli, l.uom_factor, l.estimated_unit_cost_rappen, l.price_of_till, ctx.workspaceId, l.id);
+    const estimate = estimateOf(ctx, l, supplierOf(l) ?? null);
+    writeEstimate(ctx, l.id, estimate);
+    return { ...l, estimated_total_rappen: estimate.valueRappen, order_qty_milli: estimate.orderQtyMilli, order_unit: estimate.orderUnit, order_factor: estimate.orderFactor };
+  });
+}
+
+/** The request total is the sum of its lines, as they stand. */
+function sumEstimates(ctx: WorkspaceContext, requisitionId: string): RequisitionRow {
+  ctx.store.db
+    .prepare(
+      `UPDATE requisition SET total_estimated_rappen =
+         (SELECT COALESCE(SUM(l.estimated_total_rappen), 0) FROM requisition_line l WHERE l.workspace_id = requisition.workspace_id AND l.requisition_id = requisition.id)
+       WHERE workspace_id = ? AND id = ?`,
+    )
+    .run(ctx.workspaceId, requisitionId);
+  return readRequisition(ctx, requisitionId) as RequisitionRow;
+}
+
+/**
+ * The approval an amount needs. The threshold is in the base currency, so a EUR request is judged at its converted value.
+ * Without a rate for today nobody can say it stays below the threshold: it asks for the approval unless approvals are off
+ * (threshold 0). A request with a line nobody has a price for asks for it under every threshold, unless
+ * `requisitions.unpriced_approval` is `by_limit`: then the unknown part counts 0.00.
+ */
+function approvalFor(ctx: WorkspaceContext, amount: { currency: string; total_estimated_rappen: number; unpriced: boolean }): ReturnType<typeof evaluateApprovalPolicy> {
+  return evaluateApprovalPolicy({
+    amountRappen: requisitionBaseRappen(ctx, amount) ?? Number.MAX_SAFE_INTEGER,
+    thresholdRappen: getSetting<number>(ctx, 'requisitions.approval_threshold_rappen'),
+    rule: thresholdRuleOf(ctx),
+    valueUnknown: amount.unpriced && unpricedNeedsApproval(ctx),
+  });
+}
+
+function openApprovalTasks(ctx: WorkspaceContext, requisitionId: string, steps: readonly { requiredCapability: string }[], now: string): void {
+  steps.forEach((step, i) => {
+    ctx.store.db
+      .prepare(
+        `INSERT INTO requisition_approval_task (id, workspace_id, requisition_id, required_capability, status, step_no, created_at)
+         VALUES (?, ?, ?, ?, 'open', ?, ?)`,
+      )
+      .run(ctx.ids.next('reqtask'), ctx.workspaceId, requisitionId, step.requiredCapability, i + 1, now);
+  });
+}
+
 export function requisitionSubmit(ctx: WorkspaceContext, input: RequisitionSimpleInput): Result {
   const run = (): Result => {
     const req = readRequisition(ctx, input.requisitionId as string);
@@ -704,27 +909,19 @@ export function requisitionSubmit(ctx: WorkspaceContext, input: RequisitionSimpl
 
     const now = ctx.clock.now();
     writeEvent(ctx, req.id, 'submitted');
-    const policy = evaluateApprovalPolicy({
-      amountRappen: req.total_estimated_rappen,
-      thresholdRappen: getSetting<number>(ctx, 'requisitions.approval_threshold_rappen'),
-    });
+    // What is approved is what would be ordered TODAY: a draft written before the supplier's price changed is valued again.
+    // A line without a price takes the one somebody entered since.
+    const priced = fillPrices(ctx, req, reqLines, (l) => likelySupplier(ctx, l));
+    for (const l of priced) writeEstimate(ctx, l.id, estimateOf(ctx, l));
+    const policy = approvalFor(ctx, { ...sumEstimates(ctx, req.id), unpriced: priced.some(hasNoPrice) });
     if (policy.decision === 'auto_approve') {
       writeEvent(ctx, req.id, 'auto_approved');
-      ctx.store.db
-        .prepare("UPDATE requisition SET status = 'approved', submitted_at = ?, approved_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
-        .run(now, now, now, ctx.workspaceId, req.id);
+      // K6: through the one status door (`draft -> approved`, auto-approved under the threshold).
+      moveStatus(ctx, { family: 'requisition', id: req.id, from: req.status, to: 'approved', set: { submitted_at: now, approved_at: now, updated_at: now } });
     } else {
-      policy.steps.forEach((step, i) => {
-        ctx.store.db
-          .prepare(
-            `INSERT INTO requisition_approval_task (id, workspace_id, requisition_id, required_capability, status, step_no, created_at)
-             VALUES (?, ?, ?, ?, 'open', ?, ?)`,
-          )
-          .run(ctx.ids.next('reqtask'), ctx.workspaceId, req.id, step.requiredCapability, i + 1, now);
-      });
-      ctx.store.db
-        .prepare("UPDATE requisition SET status = 'pending_approval', submitted_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
-        .run(now, now, ctx.workspaceId, req.id);
+      openApprovalTasks(ctx, req.id, policy.steps, now);
+      // K6: through the one status door (`draft -> pending_approval`).
+      moveStatus(ctx, { family: 'requisition', id: req.id, from: req.status, to: 'pending_approval', set: { submitted_at: now, updated_at: now } });
     }
     // D236 ek-agent-events: `requisition.submitted` always; `requisition.approved` only when it auto-approved.
     return ok({
@@ -800,9 +997,10 @@ export function requisitionApprove(ctx: WorkspaceContext, input: RequisitionDeci
     // Approved once every required step is satisfied (single-step policy: this completes it).
     const done = readOpenTasks(ctx, req.id).length === 0;
     if (done) {
-      ctx.store.db
-        .prepare("UPDATE requisition SET status = 'approved', approved_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
-        .run(now, now, ctx.workspaceId, req.id);
+      // K6: through the one status door (`pending_approval -> approved`). A request a part of which was ordered before it
+      // came back for approval goes on where it was.
+      const to = readConversions(ctx, req.id).length > 0 ? 'partially_converted' : 'approved';
+      moveStatus(ctx, { family: 'requisition', id: req.id, from: req.status, to, set: { approved_at: now, updated_at: now } });
     } else {
       ctx.store.db.prepare('UPDATE requisition SET updated_at = ? WHERE workspace_id = ? AND id = ?').run(now, ctx.workspaceId, req.id);
     }
@@ -821,9 +1019,8 @@ export function requisitionReject(ctx: WorkspaceContext, input: RequisitionDecis
     const now = ctx.clock.now();
     cancelOpenTasks(ctx, req.id);
     writeEvent(ctx, req.id, 'rejected', { comment: reason });
-    ctx.store.db
-      .prepare("UPDATE requisition SET status = 'rejected', updated_at = ? WHERE workspace_id = ? AND id = ?")
-      .run(now, ctx.workspaceId, req.id);
+    // K6: through the one status door (`pending_approval -> rejected`).
+    moveStatus(ctx, { family: 'requisition', id: req.id, from: req.status, to: 'rejected', set: { updated_at: now } });
     return ok({ requisition: requisitionDetail(ctx, req.id), rejectedRequisitionId: req.id });
   };
   return runTx(ctx, 'requisition_reject', input.idempotencyKey, run);
@@ -836,14 +1033,15 @@ export function requisitionReturn(ctx: WorkspaceContext, input: RequisitionDecis
     const req = readRequisition(ctx, input.requisitionId as string);
     if (req === undefined) return err('not_found', { requisitionId: input.requisitionId });
     if (req.status !== 'pending_approval') return err('invalid_transition', { requisitionId: req.id, from: req.status });
+    // An edit of a draft writes its lines anew: a line that was ordered from would lose its order. Reject ends the rest.
+    if (readConversions(ctx, req.id).length > 0) return err('has_conversions', { requisitionId: req.id });
     const now = ctx.clock.now();
     cancelOpenTasks(ctx, req.id);
     writeEvent(ctx, req.id, 'returned', { comment: reason });
     // Return sends the document back to draft: the requester edits and re-submits, a fresh cycle
     // begins, and the prior events stay queryable (§H-AUDIT).
-    ctx.store.db
-      .prepare("UPDATE requisition SET status = 'draft', submitted_at = NULL, updated_at = ? WHERE workspace_id = ? AND id = ?")
-      .run(now, ctx.workspaceId, req.id);
+    // K6: through the one status door (`pending_approval -> draft`).
+    moveStatus(ctx, { family: 'requisition', id: req.id, from: req.status, to: 'draft', set: { submitted_at: null, updated_at: now } });
     return ok({ requisition: requisitionDetail(ctx, req.id), returnedRequisitionId: req.id });
   };
   return runTx(ctx, 'requisition_return', input.idempotencyKey, run);
@@ -876,6 +1074,19 @@ interface ConversionPlanLine {
   qtyMilli: number;
   /** D236 (slice REQVAT): the code the PO line is asked to carry (override, else the line's), null = PO decides. */
   taxCode: string | null;
+  /** The supplier it is ordered from and what it becomes there (`requisitionOrder.ts`), known before any write. */
+  supplier: string;
+  ordered: OrderedLine;
+}
+
+/** One order a conversion made. `sent` false under `createAs = sent`: `unpricedLines` have no price, so it stays a draft. */
+interface MadeOrder {
+  purchaseOrderId: string;
+  conversionId: string;
+  supplierContactId: string;
+  lines: Record<string, unknown>[];
+  sent: boolean;
+  unpricedLines: { requisitionLineId: string; lineNo: number; itemId: string | null; description: string }[];
 }
 
 /** Mint ONE PO for `plan` from `supplier` through D02's own contract, and record the conversion link. */
@@ -886,15 +1097,12 @@ function convertGroup(
   plan: ConversionPlanLine[],
   createAs: 'draft' | 'sent',
   key: string | undefined,
-): Result | { purchaseOrderId: string; conversionId: string } {
+): Result | (Omit<MadeOrder, 'supplierContactId'> & { warnings?: Record<string, unknown>[] }) {
   // Build the D02 PO through its OWN contract (poUpsert), so the purchasing pipeline owns the PO and
   // I01 can later swap in the advanced-PO contract behind the same call site.
+  const ordered = plan.map((p) => ({ requisitionLineId: p.line.id, itemId: p.line.item_id, ...orderedFact(p.ordered, p.qtyMilli) }));
   const poLines: PoLineInput[] = plan.map((p) => {
-    const base: PoLineInput = {
-      description: p.line.description,
-      qty: poQtyFor(p.qtyMilli),
-      unitPriceRappen: p.line.estimated_unit_cost_rappen,
-    };
+    const base: PoLineInput = { description: p.line.description, ...p.ordered.members, priceCarried: true };
     // Only set itemId when the requisition line names one (exactOptionalPropertyTypes: never pass
     // an explicit `undefined`); a free-text line becomes a free-text PO line.
     if (p.line.item_id !== null) base.itemId = p.line.item_id;
@@ -938,7 +1146,10 @@ function convertGroup(
     return err('inner_write_not_own', { composite: 'requisition_convert_to_po', inner: 'po_upsert', purchaseOrderId, requisitionId: req.id });
   }
 
-  if (createAs === 'sent') {
+  // An order is never sent at 0.00 because nobody knew the price: it stays a draft that names the line.
+  const unpricedLines = plan.filter((p) => p.ordered.unpriced).map((p) => ({ requisitionLineId: p.line.id, lineNo: p.line.line_no, itemId: p.line.item_id, description: p.line.description }));
+  const send = createAs === 'sent' && unpricedLines.length === 0;
+  if (send) {
     const sendInput: PoSendInput = { poId: purchaseOrderId };
     const sent = ctx.store.innerWrite('requisition_convert_to_po', () =>
       poSend(ctx, { ...sendInput, ...(key ? { idempotencyKey: `${key}:send` } : {}) }),
@@ -957,22 +1168,127 @@ function convertGroup(
   for (const p of plan) {
     ctx.store.db
       .prepare(
-        `INSERT INTO requisition_conversion_line (id, workspace_id, conversion_id, requisition_line_id, qty_milli)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO requisition_conversion_line (id, workspace_id, conversion_id, requisition_line_id, qty_milli, order_total_rappen, order_main_milli)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(ctx.ids.next('reqconvline'), ctx.workspaceId, conversionId, p.line.id, p.qtyMilli);
+      .run(ctx.ids.next('reqconvline'), ctx.workspaceId, conversionId, p.line.id, p.qtyMilli, p.ordered.valueRappen, p.ordered.need?.orderMilli ?? null);
     ctx.store.db
       .prepare('UPDATE requisition_line SET converted_qty_milli = converted_qty_milli + ? WHERE workspace_id = ? AND id = ?')
       .run(p.qtyMilli, ctx.workspaceId, p.line.id);
   }
-  return { purchaseOrderId, conversionId };
+  // US-D00.14a: what the order said about a line (an item value it had to skip) travels to the conversion's answer.
+  const warnings = (poResult as unknown as { warnings?: Record<string, unknown>[] }).warnings;
+  return { purchaseOrderId, conversionId, lines: ordered, sent: send, unpricedLines, ...(warnings !== undefined && warnings.length > 0 ? { warnings } : {}) };
+}
+
+/** Did the limit approve the request, and no person? The last approval on its trail says. */
+function approvedByLimit(ctx: WorkspaceContext, requisitionId: string): boolean {
+  const last = ctx.store.db
+    .prepare(
+      `SELECT decision FROM requisition_approval_event WHERE workspace_id = ? AND requisition_id = ? AND decision IN ('approved', 'auto_approved')
+        ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    )
+    .get(ctx.workspaceId, requisitionId) as { decision: string } | undefined;
+  return last?.decision === 'auto_approved';
+}
+
+/** A line of the request with what was, is now and will still be ordered for it. */
+interface NextAmount {
+  line: RequisitionLineRow;
+  now: readonly ConversionPlanLine[];
+  before: OrderedBefore;
+  done: boolean;
+  rappen: number;
+}
+
+/** Store the amount worked out for a line, and what is ordered for it. */
+function storeAmount(ctx: WorkspaceContext, n: NextAmount): void {
+  const first = n.now[0];
+  if (first === undefined) {
+    if (n.rappen !== n.line.estimated_total_rappen) writeEstimate(ctx, n.line.id, { valueRappen: n.rappen, orderQtyMilli: n.line.order_qty_milli, orderUnit: n.line.order_unit, orderFactor: n.line.order_factor });
+    return;
+  }
+  // The order of the whole line: what was and is now ordered when that is all of it, else the line worked out as one.
+  const whole = n.done ? null : orderedLine(ctx, first.supplier, n.line, n.line.qty_milli);
+  const need = whole !== null && !isUnitUnknown(whole) ? whole.need : first.ordered.need;
+  const nowMilli = n.now.reduce<number | null>((sum, p) => (sum === null || p.ordered.need === null ? null : sum + p.ordered.need.orderMilli), 0);
+  const mainMilli = whole !== null ? (need?.orderMilli ?? null) : n.before.mainMilli === null || nowMilli === null ? null : n.before.mainMilli + nowMilli;
+  const factor = mainMilli !== null && mainMilli % factorOf(need?.purchaseFactor) === 0 ? factorOf(need?.purchaseFactor) : 1;
+  writeEstimate(ctx, n.line.id, {
+    valueRappen: n.rappen,
+    orderQtyMilli: mainMilli === null ? null : mainMilli / factor,
+    orderUnit: factor > 1 ? (need?.purchaseUnit ?? null) : null,
+    orderFactor: mainMilli === null ? null : factor,
+  });
+}
+
+/**
+ * What the request costs once `plan` is ordered: for each line what was and is now ordered, and for what stays open at
+ * least what was approved. When that is above the approved total and the new amount needs an approval (the same policy as
+ * at submit: below the threshold, or with approvals off, it goes on), nothing is ordered. The request goes back to
+ * `pending_approval` with the new amounts on its lines, one open task and an event that names both amounts, and the
+ * answer says so (`returnedForApproval`). Null: the order may be placed. Without the rate of an earlier part: `needs_fx_rate`.
+ *
+ * The price is the one the request states, so only what is ordered can move the amount: a new carton, another supplier, a
+ * changed rounding, or two halves of one request that each open a carton. Two approvals carry less than an amount: one of a
+ * request nobody had a price for (`approvedKnown` false) carries no price found since, and one the limit gave by itself
+ * is judged again at today's rate, so EUR 500.00 that passed at 0.95 ask at 1.05. What was judged for an unpriced
+ * request is stored on its lines, so the next part is held against that amount and not against one nobody judged.
+ */
+function returnAboveApproval(ctx: WorkspaceContext, req: RequisitionRow, lines: readonly RequisitionLineRow[], plan: readonly ConversionPlanLine[], approvedKnown: boolean): Result | null {
+  const next = lines.map((line): NextAmount => {
+    const now = plan.filter((p) => p.line.id === line.id);
+    const before = orderedBefore(ctx, req.currency, line);
+    const ordered = before.rappen + now.reduce((sum, p) => sum + p.ordered.valueRappen, 0);
+    const openMilli = line.qty_milli - now.reduce((sum, p) => sum + p.qtyMilli, line.converted_qty_milli);
+    const done = openMilli <= 0;
+    if (done) return { line, now, before, done, rappen: ordered };
+    // A part ordered before the price was known costs what its order says, so only the rest is valued at the price of today.
+    const rest = before.late ? orderedLine(ctx, now[0]?.supplier ?? likelySupplier(ctx, line), line, openMilli) : null;
+    const rappen = rest === null || isUnitUnknown(rest) ? Math.max(ordered, line.estimated_total_rappen) : ordered + rest.valueRappen;
+    return { line, now, before, done, rappen };
+  });
+  // An earlier part in a currency without a rate: the amount is not known. The order of this part would need that rate too.
+  const noRate = next.find((n) => n.before.refused !== null)?.before.refused;
+  if (noRate) return noRate;
+  const orderRappen = next.reduce((sum, n) => sum + n.rappen, 0);
+  const approvedRappen = req.total_estimated_rappen;
+  const byLimit = approvedByLimit(ctx, req.id);
+  const goesOn = (): null => {
+    if (!approvedKnown) for (const n of next) if (n.rappen !== n.line.estimated_total_rappen) storeAmount(ctx, n);
+    return null;
+  };
+  if (orderRappen <= approvedRappen && !byLimit) return goesOn();
+  const policy = approvalFor(ctx, { currency: req.currency, total_estimated_rappen: orderRappen, unpriced: byLimit && lines.some(hasNoPrice) });
+  if (policy.decision === 'auto_approve') return goesOn();
+
+  for (const n of next) storeAmount(ctx, n);
+  sumEstimates(ctx, req.id);
+  const now = ctx.clock.now();
+  openApprovalTasks(ctx, req.id, policy.steps, now);
+  const words = (rappen: number | null, currency = req.currency): string => (rappen === null ? '?' : `${currency} ${formatMoneyMinor(rappen)}`);
+  const order = words(lines.some(hasNoPrice) ? null : orderRappen);
+  // The same amount at another rate says what it is in the base currency today; in the base currency (the limit was lowered) it is one amount.
+  const inBase = words(requisitionBaseRappen(ctx, { currency: req.currency, total_estimated_rappen: orderRappen }), baseCurrencyOf(ctx));
+  const comment = orderRappen > approvedRappen ? `${words(approvedKnown ? approvedRappen : null)} → ${order}` : req.currency === baseCurrencyOf(ctx) ? order : `${order} = ${inBase}`;
+  writeEvent(ctx, req.id, 'above_approval', { comment });
+  // K6: through the one status door (`approved` or `partially_converted -> pending_approval`).
+  moveStatus(ctx, { family: 'requisition', id: req.id, from: req.status, to: 'pending_approval', set: { approved_at: null, updated_at: now } });
+  return ok({
+    requisition: requisitionDetail(ctx, req.id),
+    purchaseOrderId: null,
+    conversionId: null,
+    purchaseOrders: [],
+    returnedForApproval: { approvedRappen: approvedKnown ? approvedRappen : null, orderRappen, currency: req.currency },
+  });
 }
 
 export function requisitionConvertToPo(ctx: WorkspaceContext, input: RequisitionConvertInput): Result {
   const run = (): Result => {
     const req = readRequisition(ctx, input.requisitionId as string);
     if (req === undefined) return err('not_found', { requisitionId: input.requisitionId });
-    if (req.status !== 'approved' && req.status !== 'partially_converted') {
+    // K6: the one convert table names the statuses a requisition converts from (`approved`, `partially_converted`).
+    if (!convertsFrom('requisition', 'purchase_order', req.status)) {
       return err('invalid_transition', { requisitionId: req.id, from: req.status });
     }
     const createAs = input.createAs === 'sent' ? 'sent' : 'draft';
@@ -991,7 +1307,7 @@ export function requisitionConvertToPo(ctx: WorkspaceContext, input: Requisition
 
     const fraction = fractionalMode(ctx);
     // Validate every requested line against its open quantity BEFORE any write.
-    const plan: ConversionPlanLine[] = [];
+    const chosen: Omit<ConversionPlanLine, 'supplier' | 'ordered'>[] = [];
     for (const r of requested) {
       const line = typeof r.lineId === 'string' ? byId.get(r.lineId) : undefined;
       if (line === undefined) return err('not_found', { lineId: r.lineId });
@@ -1004,9 +1320,10 @@ export function requisitionConvertToPo(ctx: WorkspaceContext, input: Requisition
       if (qtyMilli % MILLI !== 0 && fraction === 'refuse') {
         return err('qty_not_convertible', { lineId: line.id, qtyMilli });
       }
-      const open = line.qty_milli - line.converted_qty_milli;
+      // A line named twice draws on the same open quantity.
+      const open = line.qty_milli - line.converted_qty_milli - chosen.reduce((sum, c) => sum + (c.line.id === line.id ? c.qtyMilli : 0), 0);
       if (qtyMilli > open) return err('over_conversion', { lineId: line.id, openQtyMilli: open, requestedQtyMilli: qtyMilli });
-      plan.push({ line, qtyMilli, taxCode: line.tax_code });
+      chosen.push({ line, qtyMilli, taxCode: line.tax_code });
     }
 
     // D236 (slice REQVAT): the per-call VAT codes, checked like a PO line code before any write. A key that
@@ -1014,7 +1331,7 @@ export function requisitionConvertToPo(ctx: WorkspaceContext, input: Requisition
     const taxCodes = input.taxCodes;
     if (taxCodes !== undefined && taxCodes !== null) {
       if (typeof taxCodes !== 'object' || Array.isArray(taxCodes)) return err('invalid_input', { field: 'taxCodes' });
-      const planned = new Map(plan.map((p) => [p.line.id, p]));
+      const planned = new Map(chosen.map((p) => [p.line.id, p]));
       for (const [lineId, code] of Object.entries(taxCodes)) {
         const p = planned.get(lineId);
         if (p === undefined) return err('not_found', { field: 'taxCodes', lineId });
@@ -1025,32 +1342,39 @@ export function requisitionConvertToPo(ctx: WorkspaceContext, input: Requisition
       }
     }
 
-    const override = typeof input.supplierContactId === 'string' && input.supplierContactId.length > 0 ? input.supplierContactId : null;
     // Group the plan by supplier. Without `bySupplier` the override wins for the whole selection;
     // otherwise the shared preferred supplier of the selected lines. A PO is per-supplier, so a mixed
     // selection with no override is refused unless the caller asked for the split.
-    const groups = new Map<string, ConversionPlanLine[]>();
-    if (bySupplier) {
-      for (const p of plan) {
-        const sup = p.line.preferred_supplier_id ?? override;
-        if (sup === null) return err('missing_supplier', { requisitionId: req.id, lineId: p.line.id });
-        groups.set(sup, [...(groups.get(sup) ?? []), p]);
-      }
-    } else {
-      let supplier = override;
-      if (supplier === null) {
-        const suppliers = new Set(plan.map((p) => p.line.preferred_supplier_id).filter((x): x is string => x !== null));
-        if (suppliers.size === 1) supplier = [...suppliers][0] ?? null;
-      }
-      if (supplier === null) return err('missing_supplier', { requisitionId: req.id });
-      groups.set(supplier, plan);
-    }
-    for (const sup of groups.keys()) {
+    const suppliers = conversionSuppliers(input, chosen.map((p) => p.line));
+    if (!(suppliers instanceof Map)) return err('missing_supplier', { requisitionId: req.id, ...(suppliers.missing === null ? {} : { lineId: suppliers.missing }) });
+    for (const sup of new Set(suppliers.values())) {
       if (!contactExists(ctx, sup)) return err('invalid_reference', { supplierContactId: sup });
     }
+    // A chosen line nobody had a price for takes the one its supplier states by now, before it is held against the approval.
+    const approvedKnown = !lines.some(hasNoPrice);
+    const today = approvedKnown ? lines : fillPrices(ctx, req, lines, (l) => suppliers.get(l.id));
+    const plan: ConversionPlanLine[] = [];
+    const groups = new Map<string, ConversionPlanLine[]>();
+    for (const asked of chosen) {
+      const c = { ...asked, line: today.find((l) => l.id === asked.line.id) as RequisitionLineRow };
+      const supplier = suppliers.get(c.line.id) as string;
+      const ordered = orderedLine(ctx, supplier, c.line, c.qtyMilli);
+      if (isUnitUnknown(ordered)) {
+        return err('unit_unknown_to_supplier', { requisitionId: req.id, lineId: c.line.id, lineNo: c.line.line_no, itemId: c.line.item_id, unit: ordered.unitUnknown, supplierContactId: supplier });
+      }
+      const p = { ...c, supplier, ordered };
+      plan.push(p);
+      groups.set(supplier, [...(groups.get(supplier) ?? []), p]);
+    }
+
+    // An order above what was approved is not placed: the request goes back to approval with the new amount.
+    const back = returnAboveApproval(ctx, req, today, plan, approvedKnown);
+    if (back !== null) return back;
+    if (!approvedKnown) sumEstimates(ctx, req.id);
 
     const callerKey = input.idempotencyKey;
-    const made: { purchaseOrderId: string; conversionId: string; supplierContactId: string }[] = [];
+    const made: MadeOrder[] = [];
+    const warnings: Record<string, unknown>[] = [];
     let index = 0;
     for (const [sup, group] of groups) {
       // One supplier keeps the historic derived key (`K:po`); a split derives one per group, in a
@@ -1059,7 +1383,9 @@ export function requisitionConvertToPo(ctx: WorkspaceContext, input: Requisition
       index += 1;
       const r = convertGroup(ctx, req, sup, group, createAs, key);
       if ('ok' in r) return r;
-      made.push({ ...r, supplierContactId: sup });
+      const { warnings: said = [], ...order } = r;
+      for (const w of said) warnings.push({ purchaseOrderId: order.purchaseOrderId, ...w });
+      made.push({ ...order, supplierContactId: sup });
     }
 
     // Recompute status from the OPEN quantity across ALL lines.
@@ -1067,9 +1393,8 @@ export function requisitionConvertToPo(ctx: WorkspaceContext, input: Requisition
     const fresh = readLines(ctx, req.id);
     const anyOpen = fresh.some((l) => l.qty_milli - l.converted_qty_milli > 0);
     const status = anyOpen ? 'partially_converted' : 'converted';
-    ctx.store.db
-      .prepare('UPDATE requisition SET status = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(status, now, ctx.workspaceId, req.id);
+    // K6: the recomputed status through the one status door (a derived move; the same status is a touch).
+    moveStatus(ctx, { family: 'requisition', id: req.id, from: req.status, to: status, set: { updated_at: now }, derived: true });
 
     const first = made[0] as { purchaseOrderId: string; conversionId: string };
     return ok({
@@ -1077,6 +1402,7 @@ export function requisitionConvertToPo(ctx: WorkspaceContext, input: Requisition
       purchaseOrderId: first.purchaseOrderId,
       conversionId: first.conversionId,
       purchaseOrders: made,
+      ...(warnings.length > 0 ? { warnings } : {}),
     });
   };
   return runTx(ctx, 'requisition_convert_to_po', input.idempotencyKey, run);
@@ -1103,9 +1429,8 @@ export function requisitionCancel(ctx: WorkspaceContext, input: RequisitionCance
     }
     const now = ctx.clock.now();
     cancelOpenTasks(ctx, req.id);
-    ctx.store.db
-      .prepare("UPDATE requisition SET status = 'cancelled', closed_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
-      .run(now, now, ctx.workspaceId, req.id);
+    // K6: through the one status door (draft, pending or approved `-> cancelled`).
+    moveStatus(ctx, { family: 'requisition', id: req.id, from: req.status, to: 'cancelled', set: { closed_at: now, updated_at: now } });
     return ok({ requisition: requisitionDetail(ctx, req.id) });
   };
   return runTx(ctx, 'requisition_cancel', input.idempotencyKey, run);
@@ -1119,9 +1444,8 @@ export function requisitionClose(ctx: WorkspaceContext, input: RequisitionSimple
       return err('invalid_transition', { requisitionId: req.id, from: req.status });
     }
     const now = ctx.clock.now();
-    ctx.store.db
-      .prepare("UPDATE requisition SET status = 'closed', closed_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
-      .run(now, now, ctx.workspaceId, req.id);
+    // K6: through the one status door (converted or partially converted `-> closed`).
+    moveStatus(ctx, { family: 'requisition', id: req.id, from: req.status, to: 'closed', set: { closed_at: now, updated_at: now } });
     return ok({ requisition: requisitionDetail(ctx, req.id) });
   };
   return runTx(ctx, 'requisition_close', input.idempotencyKey, run);
@@ -1197,10 +1521,17 @@ export function requisitionList(ctx: WorkspaceContext, input: RequisitionListInp
     const like = `%${f.q.trim().toLowerCase()}%`;
     params.push(like, like);
   }
+  // K0 critic L2: newest first BY THE NUMBER, not by its text (`REQ-2026-9999` sorted above `REQ-2026-10000`). The
+  // series is `REQ-YYYY-` (nine characters, `nextNumber` above) and then the sequence: the year part orders as
+  // text, the sequence as an integer; a number outside the shape falls back to the text order as the tie-break.
   const rows = ctx.store.db
-    .prepare(`SELECT * FROM requisition WHERE ${clauses.join(' AND ')} ORDER BY number DESC`)
+    .prepare(
+      `SELECT * FROM requisition WHERE ${clauses.join(' AND ')}
+        ORDER BY substr(number, 1, 9) DESC, CAST(substr(number, 10) AS INTEGER) DESC, number DESC`,
+    )
     .all(...params) as RequisitionRow[];
-  return ok({ requisitions: rows.map(mapRequisition) });
+  const unpriced = unpricedRequisitions(ctx);
+  return ok({ requisitions: rows.map((r) => mapRequisition(r, unpriced.has(r.id))) });
 }
 
 /**
@@ -1225,7 +1556,8 @@ export interface PendingApprovalTask {
   requesterId: string;
   neededBy: string;
   urgency: string;
-  totalEstimatedRappen: number;
+  /** Null while a line has no price. */
+  totalEstimatedRappen: number | null;
   currency: string;
   createdAt: string;
 }
@@ -1246,6 +1578,7 @@ export function pendingApprovalsFor(ctx: WorkspaceContext, actor: string): Pendi
        ORDER BY r.needed_by, t.created_at`,
     )
     .all(ctx.workspaceId) as (RequisitionRow & { task_id: string; required_capability: string; step_no: number; task_created_at: string })[];
+  const unpriced = unpricedRequisitions(ctx);
   return rows
     .filter((r) => approvalBlock(ctx, r, actor) === null)
     .map((r) => ({
@@ -1258,7 +1591,7 @@ export function pendingApprovalsFor(ctx: WorkspaceContext, actor: string): Pendi
       requesterId: r.requester_id,
       neededBy: r.needed_by,
       urgency: r.urgency,
-      totalEstimatedRappen: r.total_estimated_rappen,
+      totalEstimatedRappen: unpriced.has(r.id) ? null : r.total_estimated_rappen,
       currency: r.currency,
       createdAt: r.task_created_at,
     }));

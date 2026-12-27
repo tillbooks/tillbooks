@@ -18,9 +18,15 @@
 import type { WorkspaceContext } from '../context.js';
 import { getSetting } from '../settings/settings.js';
 import { getFileContent } from '../files/index.js';
+import { absenceDays, evenWeek } from './absenceDays.js';
+import type { CountedAbsence } from './absenceDays.js';
 import { ahvCheckOf } from './ahv.js';
 import { PROFILE_FIELDS, isSensitiveField } from './profileFields.js';
-import { profileDataOn, profileDataKnownAt, profileVersionsWrittenSince, withoutSensitive, absenceDetailOf, workingDaysBetween, todayOf } from './profile.js';
+import { profileDataOn, profileDataKnownAt, profileVersionsWrittenSince, withoutSensitive, absenceDetailOf, publicHolidaysOf, todayOf, weekdayHours, cutAt } from './profile.js';
+import { WORKING_FIELDS, shareStarts } from './workingTime.js';
+import { jobSharesOf } from '../hr/jobShares.js';
+import type { JobShare } from '../hr/jobShares.js';
+import { bookToday } from '../time/day.js';
 import type { ProfileData } from './profile.js';
 
 /** The E02 fields A34's record carries, compared for the mutation detail. */
@@ -74,6 +80,8 @@ export interface ExportExtras {
   month: string;
   /** Employees whose profile changed since the previous export (beyond E02's own `updated_at`). */
   profileChanged: ReadonlySet<string>;
+  /** Employees whose job share changed by itself since the previous export: a change entered earlier for a day that has come. */
+  shareChanged: ReadonlySet<string>;
   recordExtra(e: EmployeeLike): Record<string, unknown>;
   changesOf(e: EmployeeLike): FieldChange[];
   absences: Array<Record<string, unknown>>;
@@ -161,6 +169,13 @@ export function buildExportExtras(
     for (const e of input.employees) if (profileVersionsWrittenSince(ctx, e.id, prevAt).length > 0) profileChanged.add(e.id);
   }
 
+  const shares = jobSharesOf(ctx, input.employees);
+  const shareChanged = new Set<string>();
+  if (prevAt !== null) {
+    const then = bookToday(ctx, prevAt);
+    for (const [id, own] of shares) if (shareStarts(own).some((day) => day > then && day <= today)) shareChanged.add(id);
+  }
+
   let prevRecords: Map<string, Record<string, unknown>> | null | undefined;
   const prevRecordOf = (id: string): Record<string, unknown> | null | undefined => {
     if (input.previous === null) return undefined;
@@ -175,7 +190,7 @@ export function buildExportExtras(
       .prepare(
         `SELECT c.employee_id AS employee_id, l.category AS category, SUM(l.amount_base_minor) AS total
            FROM expense_claim c JOIN expense_line l ON l.claim_id = c.id AND l.workspace_id = c.workspace_id
-          WHERE c.workspace_id = ? AND c.status = 'approved'
+          WHERE c.workspace_id = ? AND c.status = 'approved' AND l.lohnausweis_class IS NOT 'private'
           GROUP BY c.employee_id, l.category`,
       )
       .all(ctx.workspaceId) as Array<{ employee_id: string; category: string; total: number }>;
@@ -189,24 +204,31 @@ export function buildExportExtras(
 
   const absences: Array<Record<string, unknown>> = [];
   if (exportAbsences) {
+    const isHoliday = publicHolidaysOf(ctx) ?? (() => false); // unreadable: refused before the file is built (handoff.ts)
     const from = `${input.month}-01`;
     const to = new Date(Date.UTC(Number(input.month.slice(0, 4)), Number(input.month.slice(5, 7)), 0)).toISOString().slice(0, 10);
     const rows = ctx.store.db
       .prepare(
-        `SELECT id, employee_id, kind, from_date, to_date, status FROM absence
+        `SELECT id, employee_id, kind, from_date, to_date, half_day, hours_milli, open_end FROM absence
           WHERE workspace_id = ? AND status = 'recorded' AND from_date <= ? AND to_date >= ?
           ORDER BY employee_id, from_date, id`,
       )
-      .all(ctx.workspaceId, to, from) as Array<{ id: string; employee_id: string; kind: string; from_date: string; to_date: string; status: string }>;
+      .all(ctx.workspaceId, to, from) as Array<CountedAbsence & { id: string; employee_id: string; kind: string; open_end: number }>;
     for (const a of rows) {
       const detail = absenceDetailOf(ctx, a.id);
+      const own = shares.get(a.employee_id) as JobShare[];
       absences.push({
         absenceId: a.id,
         employeeId: a.employee_id,
         kind: a.kind,
         fromDate: a.from_date,
-        toDate: a.to_date,
-        workingDaysInMonth: workingDaysBetween(a.from_date > from ? a.from_date : from, a.to_date < to ? a.to_date : to),
+        toDate: a.open_end === 1 ? null : a.to_date,
+        openEnd: a.open_end === 1,
+        halfDay: a.half_day,
+        hours: a.hours_milli === null ? null : a.hours_milli / 1000,
+        // Days of a full job; the job share is the person's own field. Hours are their part of that day of the person.
+        // A public holiday is no day of a holiday. Hours of a month with a new job share are parts of a day of their own time.
+        workingDaysInMonth: Math.round(cutAt(from, to, shareStarts(own)).reduce((n, s) => n + absenceDays([a], s.from, s.to, evenWeek(1), weekdayHours(ctx, a.employee_id, own, s.to), a.kind === 'vacation' ? isHoliday : () => false), 0) * 100) / 100,
         continuedPayPct: detail?.continuedPayPct ?? null,
         incapacityPct: detail?.incapacityPct ?? null,
       });
@@ -219,6 +241,7 @@ export function buildExportExtras(
     exportSpesen,
     month: input.month,
     profileChanged,
+    shareChanged,
     absences,
     header: {
       exportFields,
@@ -266,11 +289,13 @@ export function buildExportExtras(
           changes.push({ field: f.key, old: then[f.key] ?? null, new: now[f.key] ?? null });
         }
         // Versions dated in the future, written since the previous export: announced with their date.
-        for (const v of profileVersionsWrittenSince(ctx, e.id, input.previous.as_of)) {
-          if (v.validFrom <= today) continue;
+        // Of several for one day the last one counts: what it put right is not announced.
+        const ahead = profileVersionsWrittenSince(ctx, e.id, input.previous.as_of).filter((v) => v.validFrom > today);
+        const speaks = (v: (typeof ahead)[number], key: string): boolean => !WORKING_FIELDS.some((k) => k === key) || v.says.includes(key);
+        for (const v of ahead) {
           const prior = profileDataOn(ctx, e.id, today) ?? {};
           for (const f of PROFILE_FIELDS) {
-            if (same(prior[f.key], v.data[f.key])) continue;
+            if (same(prior[f.key], v.data[f.key]) || ahead.findLast((x) => x.validFrom === v.validFrom && speaks(x, f.key)) !== v) continue;
             const hide = isSensitiveField(f.key) && !input.sensitiveIncluded;
             changes.push({ field: f.key, old: hide ? null : (prior[f.key] ?? null), new: hide ? null : (v.data[f.key] ?? null), validFrom: v.validFrom, ...(hide ? { oldKnown: false as const } : {}) });
           }

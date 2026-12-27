@@ -25,7 +25,7 @@ import { createItem, createContact } from '../../dist/core/sales/index.js';
 import { poUpsert, poSend, poGet } from '../../dist/core/purchase/purchaseOrders.js';
 import { receiptRecord } from '../../dist/core/purchase/receipts.js';
 import { makePeriodPort } from '../../dist/core/ledger/index.js';
-import { lockPeriodSealed } from '../../dist/core/ledger/periods.js';
+import { lockPeriod } from '../../dist/core/ledger/index.js';
 import { inventoryEnsureDefaultLocation } from '../../dist/core/inventory/index.js';
 import { recordExchangeRate } from '../../dist/core/fx/rates.js';
 import { settingsSet } from '../../dist/core/settings/settings.js';
@@ -167,7 +167,7 @@ test('D236 facade REFUSAL WRITES ZERO ROWS: an unknown line, a locked period and
   assert.equal(noLines.error, 'invalid_input');
 
   // The period lock now applies to the facade, against the receipt's own date (it did not before D236).
-  must(lockPeriodSealed(ctx, { period: '2026-07', reason: 'vat_filed', idempotencyKey: 'f3-lock' }), 'lock');
+  must(lockPeriod(ctx, { period: '2026-07', kind: 'hard', idempotencyKey: 'f3-lock' }), 'lock');
   const locked = receiptRecord(ctx, { poId: w.poId, locationId: w.locationId, receivedAt: '2026-07-20', lines: [{ poLineId: w.poLineId, qty: 1 }], idempotencyKey: 'f3-d' });
   assert.equal(locked.error, 'period_locked');
 

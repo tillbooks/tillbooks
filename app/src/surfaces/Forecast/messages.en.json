@@ -7,7 +7,7 @@
       "title": "Forecast"
     },
     "loading": "Loading forecast",
-    "disclaimer": "Projection, not an accounting figure.",
+    "weighted": "Weighted",
     "empty": "No open deals.",
     "emptyHint": "Create deals in the pipeline and the weighted forecast appears here.",
     "emptyCta": "Open the pipeline",
@@ -16,8 +16,7 @@
       "label": "Group by",
       "stage": "Stage",
       "month": "Month",
-      "quarter": "Quarter",
-      "custom": "Group by field"
+      "quarter": "Quarter"
     },
     "horizon": {
       "label": "Horizon",
@@ -53,18 +52,20 @@
       "col": {
         "period": "Period",
         "weighted": "Weighted open",
-        "wonUninvoiced": "Won, not yet invoiced",
-        "openQuotes": "Open quotes (without deal)",
+        "wonUninvoiced": "Won, open",
+        "openQuotes": "Quotes without deal",
         "total": "Total",
-        "orders": "Confirmed orders"
+        "orders": "Orders"
       }
     },
     "excluded": {
-      "fx": "Excluded: missing exchange rate"
+      "fx": "Excluded: missing exchange rate",
+      "quotes": { "one": "1 quote", "other": "{n} quotes" },
+      "orders": { "one": "1 order", "other": "{n} orders" }
     },
     "vsActual": {
       "title": "Forecast vs actual",
-      "actual": "Actual (A08, net)",
+      "actual": "Actual (net)",
       "pipeline": "Pipeline (won)",
       "delta": "Delta",
       "over": "above pipeline",

@@ -29,6 +29,7 @@ import {
   BUILTIN_DEFAULT_METHOD,
   DEFAULT_ENABLED_METHODS,
   VALUATION_METHODS,
+  calculateIssueCosts,
   calculateItemValue,
   calculateItemByLocation,
   calculateValuationBatch,
@@ -39,8 +40,12 @@ import {
   normaliseMethod,
   requiresStandardCost,
 } from './valuation.js';
-import type { ItemSnapshot, MovementLine, ValuationMethod, ValuationResult } from './valuation.js';
+import type { IssueCost, ItemSnapshot, MovementLine, ValuationMethod, ValuationResult } from './valuation.js';
 import { bookToday } from '../time/day.js';
+import { RECEIPT_SOURCE_DOCUMENT_TYPE, SUPPLIER_RETURN_SOURCE_DOCUMENT_TYPE } from '../procurement/receiptEnums.js';
+import { factPayload, laterStatements, openTest, scopeNames, statementsAt, triedAct } from './writedownFacts.js';
+import { OLD_WRITE_DOWNS_OPEN, TAKEOVER_VERB, openWriteDowns } from './writedownQuestion.js';
+import type { ActLike, StandingFact } from './writedownFacts.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -178,6 +183,8 @@ interface MovementDbRow {
   idempotency_key: string;
   lot_id: string | null;
   serial_id: string | null;
+  ref_kind: string | null;
+  ref_id: string | null;
 }
 
 /** §H-TENANT: the ONE item lookup, workspace-scoped, so a foreign id is simply absent. */
@@ -242,6 +249,30 @@ function transferGroupOf(r: MovementDbRow, type: string): string | null {
 }
 
 /**
+ * The receipt a movement takes back, as the receipt's own line has kept the two since the first cancelled receipt. So a
+ * book that holds such pairs from before this rule is read right as well, and nothing is written for it.
+ */
+function receiptTakenBack(ctx: WorkspaceContext, r: MovementDbRow): string | null {
+  if (r.qty >= 0 || r.ref_kind !== RECEIPT_SOURCE_DOCUMENT_TYPE || r.ref_id === null) return null;
+  const line = ctx.store.db
+    .prepare('SELECT movement_id FROM goods_receipt_doc_line WHERE workspace_id = ? AND gr_id = ? AND reversal_movement_id = ?')
+    .get(ctx.workspaceId, r.ref_id, r.id) as { movement_id: string | null } | undefined;
+  return line?.movement_id ?? null;
+}
+
+/**
+ * The goods a supplier return sent out, on the movement that takes the return back (A55), read from the return's own line.
+ * The two are a cancelling pair (D01 §11): the goods never left. Null on every other movement.
+ */
+function sentBackAndTakenBack(ctx: WorkspaceContext, r: MovementDbRow): string | null {
+  if (r.qty <= 0 || r.ref_kind !== SUPPLIER_RETURN_SOURCE_DOCUMENT_TYPE || r.ref_id === null) return null;
+  const line = ctx.store.db
+    .prepare('SELECT movement_id FROM supplier_return_line WHERE workspace_id = ? AND return_id = ? AND reversal_movement_id = ?')
+    .get(ctx.workspaceId, r.ref_id, r.id) as { movement_id: string | null } | undefined;
+  return line?.movement_id ?? null;
+}
+
+/**
  * One item's movement stream up to `asOf`, oldest first (§H-TENANT on every column of the filter).
  * The ORDER BY is `(moved_at, created_at, id)`: FIFO consumption depends on the order, so it has to
  * be total and stable rather than merely by date, or two receipts on one day could swap between two
@@ -257,7 +288,7 @@ function movementsFor(ctx: WorkspaceContext, itemId: string, asOf: string): Move
   const rows = ctx.store.db
     .prepare(
       `SELECT id, qty, unit_cost_minor, cost_amount_minor, total_cost_minor, ref_movement_id, moved_at, movement_type,
-              reason, location_id, transfer_group_id, idempotency_key, lot_id, serial_id
+              reason, location_id, transfer_group_id, idempotency_key, lot_id, serial_id, ref_kind, ref_id
          FROM stock_movement WHERE workspace_id = ? AND item_id = ? AND moved_at <= ?
         ORDER BY moved_at ASC, created_at ASC, id ASC`,
     )
@@ -271,10 +302,11 @@ function movementsFor(ctx: WorkspaceContext, itemId: string, asOf: string): Move
       unitCostMinor: r.unit_cost_minor,
       costAmountMinor: r.cost_amount_minor,
       totalCostMinor: r.total_cost_minor,
-      refMovementId: r.ref_movement_id,
+      refMovementId: r.ref_movement_id ?? sentBackAndTakenBack(ctx, r),
       movementType,
       locationId: r.location_id,
       transferGroupId: transferGroupOf(r, movementType),
+      takesBackReceiptId: receiptTakenBack(ctx, r),
       lotId: r.lot_id,
       serialId: r.serial_id,
     };
@@ -304,9 +336,12 @@ function snapshotFor(
   locationId: string | null,
   methodOverride: ValuationMethod | undefined,
   movements?: MovementLine[],
-): { snapshot: ItemSnapshot; resolved: ResolvedMethod } {
+  writeDownOverride?: readonly StandingFact[],
+): { snapshot: ItemSnapshot; resolved: ResolvedMethod; standing: readonly StandingFact[] } {
   const resolved = resolveMethodAt(ctx, item.id, asOf);
   const method = methodOverride ?? resolved.method;
+  // The recorded write-downs enter HERE, the one builder every valuation goes through.
+  const standing = writeDownOverride ?? statementsAt(ctx, item.id, asOf);
   return {
     snapshot: {
       itemId: item.id,
@@ -315,9 +350,20 @@ function snapshotFor(
       standardCostMinor: resolved.standardCostMinor,
       movements: movements ?? movementsFor(ctx, item.id, asOf),
       locationId,
+      writeDowns: standing,
     },
     resolved,
+    standing,
   };
+}
+
+/**
+ * US-J02.9: what the goods of one item that left by `asOf` cost, by movement, under the method in force that day. An
+ * item of another workspace has none (§H-TENANT).
+ */
+export function goodsIssuedCost(ctx: WorkspaceContext, itemId: string, asOf: string): Map<string, IssueCost> {
+  const item = readItem(ctx, itemId);
+  return item === undefined ? new Map() : calculateIssueCosts(snapshotFor(ctx, item, asOf, null, undefined, undefined, []).snapshot);
 }
 
 // --- the four reads -----------------------------------------------------------------------------
@@ -422,16 +468,45 @@ export function inventoryValuationPreview(ctx: WorkspaceContext, input: PreviewI
   }
 
   const nrvMap = input.netRealisableValues ?? {};
-  const rows: (ValuationResult & { methodSource: string; methodEffectiveFrom: string | null; locationName: string | null })[] = [];
+  // Read at cost, and named: nobody has answered yet for what an older version had written down (J06 §11.12).
+  const openItems = openWriteDowns(ctx, asOf, Array.isArray(input.itemIds) && input.itemIds.length > 0 ? items.map((i) => i.id) : undefined);
+  const isOpen = new Set(openItems.map((o) => o.itemId));
+  const rows: (ValuationResult & {
+    methodSource: string;
+    methodEffectiveFrom: string | null;
+    locationName: string | null;
+    costValueMinor: number;
+    standingWriteDown: StandingFact | null;
+    standingWriteDowns: readonly (StandingFact & { coveredQty: number; reductionMinor: number; boundQty: number; locationName: string | null; lotNumber: string | null })[];
+  })[] = [];
   let totalValueMinor = 0;
   let totalWriteDownMinor = 0;
+  // Every value given is answered, also one that changes nothing or names an item this valuation does not reach.
+  const givenValues = new Map<string, Record<string, unknown>>();
+  for (const [itemId, value] of Object.entries(nrvMap)) {
+    givenValues.set(itemId, { itemId, givenUnitValueRappen: value, lowers: false, reason: Number.isInteger(value) && value >= 0 ? 'nothing_to_write_down' : 'invalid_net_realisable_value' });
+  }
   for (const item of items) {
     // Read the stream ONCE per item, whatever the mode: the per-location rows are the same stream
     // reported through different windows, so a breakdown cannot disagree with the total it sums to.
     const movements = movementsFor(ctx, item.id, asOf);
-    const { snapshot, resolved } = snapshotFor(ctx, item, asOf, null, methodOverride, movements);
-    const nrv = nrvMap[item.id];
+    const { snapshot, resolved, standing } = snapshotFor(ctx, item, asOf, null, methodOverride, movements);
+    const typed = nrvMap[item.id];
+    // A value given for an open item is not applied: the takeover is the one way to say it.
+    const nrv = isOpen.has(item.id) ? undefined : typed;
+    if (typed !== undefined && nrv === undefined) givenValues.set(item.id, { itemId: item.id, itemName: item.name, givenUnitValueRappen: typed, lowers: false, reason: OLD_WRITE_DOWNS_OPEN, hint: TAKEOVER_VERB });
     const valuationContext = { asOf, netRealisableValueMinor: typeof nrv === 'number' ? nrv : null };
+    const whole = calculateItemValue(snapshot, valuationContext);
+    // Each standing statement with what it does to this figure now: 0 units when its place or lot is empty.
+    const applied = new Map(whole.writeDowns.map((w) => [w.id, w]));
+    const standingWriteDowns = standing.map((f) => ({
+      ...f,
+      coveredQty: applied.get(f.id)?.coveredQty ?? 0,
+      reductionMinor: applied.get(f.id)?.reductionMinor ?? 0,
+      boundQty: applied.get(f.id)?.boundQty ?? 0,
+      ...scopeNames(ctx, f),
+    }));
+    const forAll = standing.find((f) => f.locationId === null && f.lotId === null) ?? null;
     const decorate = (r: ValuationResult, locationName: string | null): void => {
       totalValueMinor += r.totalValueMinor;
       totalWriteDownMinor += r.writeDownMinor;
@@ -440,11 +515,43 @@ export function inventoryValuationPreview(ctx: WorkspaceContext, input: PreviewI
         methodSource: methodOverride === undefined ? resolved.source : 'override',
         methodEffectiveFrom: resolved.effectiveFrom,
         locationName,
+        costValueMinor: r.totalValueMinor + r.writeDownMinor,
+        standingWriteDown: forAll,
+        standingWriteDowns,
       });
     };
 
+    // The item as a whole decides: a value above the recorded write-down is refused here, for the preview, the report
+    // and the run alike, because all three come through this door. So is one that is lower on this day and lifts a later one.
+    const given = whole.givenValue;
+    const rises =
+      given === null ? null
+      : given.reason === 'write_down_stands' ? asOf
+      : given.lowers ? (firstLift(ctx, item.id, actForAll(item.id, asOf, given.unitValueMinor))?.day ?? null)
+      : null;
+    if (rises !== null) {
+      return err('write_down_stands', {
+        itemId: item.id,
+        unitValueMinor: forAll?.unitValueMinor ?? whole.unitCostMinor,
+        since: forAll?.since ?? standing[0]?.since ?? null,
+        givenUnitValueMinor: nrv,
+        risesOn: rises === OPEN_ENDED ? null : rises,
+        hint: 'inventory_writedown_release takes the write-down back; inventory_writedown_set with allowIncrease raises it',
+      });
+    }
+    if (given !== null) {
+      const named = (ids: readonly string[]): Record<string, unknown>[] => standing.filter((f) => ids.includes(f.id)).map((f) => factPayload(ctx, f));
+      givenValues.set(item.id, {
+        itemId: item.id, itemName: item.name, givenUnitValueRappen: given.unitValueMinor, lowers: given.lowers, reason: given.reason,
+        replaced: given.lowers && forAll !== null ? factPayload(ctx, forAll) : null,
+        nowBinds: given.lowers ? named(given.binds) : [],
+        notReached: named(given.passes),
+        laterStatements: laterStatements(ctx, item.id, { locationId: null, lotId: null }, asOf).map((f) => factPayload(ctx, f)),
+      });
+    }
+
     if (!breakdown && onlyLocation === null) {
-      decorate(calculateItemValue(snapshot, valuationContext), null);
+      decorate(whole, null);
       continue;
     }
 
@@ -476,6 +583,8 @@ export function inventoryValuationPreview(ctx: WorkspaceContext, input: PreviewI
     items: rows,
     totalValueMinor,
     totalWriteDownMinor,
+    givenValues: [...givenValues.values()],
+    openWriteDowns: openItems,
   });
 }
 
@@ -894,7 +1003,7 @@ export function inventoryValuationSetItemMethod(ctx: WorkspaceContext, input: Se
 
 /**
  * I03 seam (read-only): the total book value of ONE item, in Rappen, via the SAME J03 path the
- * preview uses (method resolved as of today, the pure calculator, no LCM). It exists so
+ * preview uses (method resolved as of today, the pure calculator, the recorded write-downs included). It exists so
  * `landed_cost_allocate_confirm` can read an item's value BEFORE and AFTER it writes its cost
  * movements and debit inventory control by EXACTLY that delta: the capitalizable share is then, by
  * construction, whatever J03 will actually carry (the on-hand fraction for weighted-average and FIFO,
@@ -902,9 +1011,9 @@ export function inventoryValuationSetItemMethod(ctx: WorkspaceContext, input: Se
  * Deriving the split from this shared path rather than re-deriving it is what stops the two drifting.
  *
  * Valued OPEN-ENDED on purpose: the confirm measures the delta of the movements it just wrote, and an
- * open-ended read on both sides isolates exactly that, whatever the movement's effective date. No NRV
- * is supplied, so no OR 960c write-down enters the capitalization figure (that clamp is J06's at
- * period end, not the acquisition-cost split's). A foreign or unknown item id is value 0 (§H-TENANT:
+ * open-ended read on both sides isolates exactly that, whatever the movement's effective date. A recorded
+ * write-down counts on both sides: freight on goods already carried at their lower value adds nothing J03 will
+ * carry, so it is not capitalised. A foreign or unknown item id is value 0 (§H-TENANT:
  * `readItem` is workspace-scoped). Asserts no capability of its own: the sole caller has already
  * asserted the `procurement.landed_cost` write capability.
  */
@@ -929,6 +1038,71 @@ export function valueItemsAt(ctx: WorkspaceContext, asOf: string, methodOverride
     const { snapshot } = snapshotFor(ctx, item, at, null, methodOverride);
     return calculateItemValue(snapshot, { asOf: at, netRealisableValueMinor: null });
   });
+}
+
+/**
+ * One item at a day, with named write-downs in place of the recorded ones. For the acts in `writedown.ts` and the check
+ * of booked runs. Undefined for an unknown or foreign item.
+ */
+export function valueItemWith(
+  ctx: WorkspaceContext,
+  itemId: string,
+  asOf: string,
+  over: { writeDowns?: readonly StandingFact[]; methodOverride?: ValuationMethod; locationId?: string },
+): ValuationResult | undefined {
+  const item = readItem(ctx, itemId);
+  if (item === undefined) return undefined;
+  const { snapshot } = snapshotFor(ctx, item, asOf, over.locationId ?? null, over.methodOverride, undefined, over.writeDowns);
+  return calculateItemValue(snapshot, { asOf, netRealisableValueMinor: null });
+}
+
+/** A value given to a run or a preview, as the act a person would make for all of the item. */
+export function actForAll(itemId: string, asOf: string, unitValueMinor: number): ActLike {
+  return triedAct({ id: 'input', itemId, locationId: null, lotId: null, since: asOf, qty: null, unitValueMinor });
+}
+
+/**
+ * The first day from the act's own day on that would stand higher with it than without it, null when none does. A figure
+ * can only change on a day something is recorded for (a movement, an act, a booked run, a change of method), so those days
+ * and the open end are all the days there are. Once a later act of the same scope counts, this one has no say any more.
+ */
+export function firstLift(ctx: WorkspaceContext, itemId: string, tried: ActLike): { day: string; valueNow: number; valueThen: number } | null {
+  const item = readItem(ctx, itemId);
+  if (item === undefined) return null;
+  // The widest scope, all of it, and no higher than what it replaces: it only ever lowers units (J06 §11.4), so there is
+  // no day to look at. This is what a run given a value for every item asks, once per item.
+  if (tried.locationId === null && tried.lotId === null && tried.qty === null) {
+    const replaced = statementsAt(ctx, itemId, tried.since).find((f) => f.locationId === null && f.lotId === null);
+    if (replaced === undefined || replaced.unitValueMinor >= (tried.unitValueMinor as number)) return null;
+  }
+  const all = movementsFor(ctx, itemId, OPEN_ENDED);
+  const days = new Set<string>([tried.since, ...all.map((m) => m.movedAt)]);
+  const said = ctx.store.db.prepare(
+    `SELECT as_of AS day FROM inventory_writedown WHERE workspace_id = ? AND item_id = ?
+     UNION SELECT as_of FROM inventory_valuation_run WHERE workspace_id = ? AND status IN ('posted', 'reversed')
+     UNION SELECT effective_from FROM inventory_valuation_method WHERE workspace_id = ? AND (item_id IS NULL OR item_id = ?)`,
+  );
+  for (const { day } of said.all(ctx.workspaceId, itemId, ctx.workspaceId, ctx.workspaceId, itemId) as { day: string }[]) days.add(day);
+  days.add(OPEN_ENDED);
+  const isOpen = openTest(ctx, itemId);
+  for (const day of [...days].filter((d) => d >= tried.since).sort()) {
+    // Read at cost with and without it, until a person answers for the old book on that day.
+    if (isOpen(day)) continue;
+    const then = statementsAt(ctx, itemId, day, tried);
+    if (!then.some((f) => f.id === tried.id)) return null;
+    const movements = all.filter((m) => m.movedAt <= day);
+    const value = (facts: readonly StandingFact[]): number =>
+      calculateItemValue(snapshotFor(ctx, item, day, null, undefined, movements, facts).snapshot, { asOf: day, netRealisableValueMinor: null }).totalValueMinor;
+    const valueNow = value(statementsAt(ctx, itemId, day));
+    const valueThen = value(then);
+    if (valueThen > valueNow) return { day, valueNow, valueThen };
+  }
+  return null;
+}
+
+/** The ids of the items with a movement up to `asOf`: what a run at that day values. */
+export function itemIdsAt(ctx: WorkspaceContext, asOf: string): string[] {
+  return itemsWithMovements(ctx, asOf, null).map((i) => i.id);
 }
 
 /** Re-exported for J06, which values the same way the preview does or it values differently. */

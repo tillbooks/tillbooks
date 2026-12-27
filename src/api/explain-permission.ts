@@ -19,9 +19,10 @@
  */
 
 import type { WorkspaceContext } from '../core/context.js';
+import { missingWholeCopyRights, wholeCopyList, wholeCopyRefusalDetail } from '../core/access/wholeCopyList.js';
 import { ok, err } from '../core/result.js';
 import type { Result } from '../core/result.js';
-import { capabilityFor, isGovernedSeat, requiredCapabilitiesFor } from '../core/access/index.js';
+import { capabilityFor, isGovernedSeat, memberChanges, planCopyRole, requiredCapabilitiesFor, roleAreaChange } from '../core/access/index.js';
 import {
   governedDialCapability,
   dialCapabilityIsForceAsk,
@@ -46,6 +47,12 @@ import { decisionCallRefusal } from './decision-call.js';
 import { AGENT_DECISION_FAMILIES_SETTING, grantFamilyOf } from '../core/agent/grantFamilies.js';
 import { grantRejectNeedsReason } from '../core/agent/draftedActions.js';
 import { getSetting } from '../core/settings/settings.js';
+import { AGENT_SETUP_SETTING } from '../core/access/accessRank.js';
+import { agentRestoreGrant, agentRestoreRefusal, agentSetupLetsThrough, type AccessChange } from '../core/access/accessWrite.js';
+import { agentRestoreReasonRefusal, recordedBundleBook } from '../core/data/portability.js';
+import type { Capability } from '../core/access/capabilities.js';
+import { isTokenActor } from '../core/access/actors.js';
+import { isPluginCallActor } from '../core/plugins/callScope.js';
 
 /**
  * D196 item 8's one-call path, mirrored from `agent-gate.ts` (`ONE_CALL_UNDER_GRANT_VERBS`, `ONE_CALL_SETTING`).
@@ -55,6 +62,8 @@ import { getSetting } from '../core/settings/settings.js';
 export const EXPLAIN_ONE_CALL_VERBS: ReadonlySet<string> = new Set(['ignore_bank_line']);
 export const EXPLAIN_ONE_CALL_SETTING = 'agent.ignore_under_grant';
 import { explainPrefCall, notOwnSeat } from '../core/customization/prefs.js';
+import { insightsSeatRefusal } from '../core/insights/index.js';
+import { turnoverSeatRefusal } from '../core/settlement/index.js';
 import type { ActionDef, ActionInput } from './registry.js';
 
 export interface ExplainPermissionHelpers {
@@ -206,10 +215,24 @@ export function explainPermission(ctx: WorkspaceContext, getAction: (name: strin
   if (keyRefusal !== undefined && !keyRefusal.ok) {
     return answer('refuse', 'idempotency_key_required', { capabilities, refusal: keyRefusal }, [{ who: 'you', what: 'pass an idempotencyKey of your own' }]);
   }
+  // A46 K1: a verb judged by its own door instead of A24 (the group verbs, against `group_grant`) is asked THAT
+  // door, the very function its run asks (`ActionDef.door`), for every seat and for reads too, so the prediction
+  // can never drift from the rule the call applies. The door reads only.
+  // The host's local-file grant travels as a yes or no (`fileHolder`), so the file holder is predicted as it is judged.
+  const localFiles = ctx.fileHolder === true ? { localFiles: { home: '' } } : {};
+  const door = action.door?.({ store: ctx.store, clock: ctx.clock, ids: ctx.ids, actor: ctx.actor, origin: ctx.origin, identitySource: ctx.identitySource, ...localFiles }, args);
+  if (door !== undefined && !door.ok) {
+    return answer('refuse', door.error, { capabilities, refusal: door });
+  }
   // R1 (N02): only a person confirms a second booking of a receipt; the dispatch refuses an agent's `bookAgain`
   // on any write before anything else, a preference write included (critic, 20.11.2026).
   if (governed && action.kind === 'write' && !noTenant && args.bookAgain !== undefined && args.bookAgain !== false) {
     return answer('refuse', 'human_only', { capabilities, field: 'bookAgain' }, [{ who: 'a person', what: 'only a person confirms a second booking of a receipt' }]);
+  }
+  // Lohn L2 (Q00 "Shadow payroll" point 1): the dispatch refuses a governed seat every shadow-realm write before the
+  // dial is asked and drafts nothing, so no dial, grant or word releases it.
+  if (governed && action.kind === 'write' && action.realm === 'shadow') {
+    return answer('refuse', 'person_only', { capabilities }, [{ who: 'a person', what: `${verb} is payroll set-up: ask your person to do it` }]);
   }
   // D213 (R13): with `agent.require_preview_digest` on, a paired commit without the preview's digest is refused,
   // run now or drafted (`preview-digest.ts`). The stale check itself needs the recompute, so it is not predicted.
@@ -248,17 +271,60 @@ export function explainPermission(ctx: WorkspaceContext, getAction: (name: strin
     if (pref.ok) return answer('execute', governed && action.kind === 'write' ? 'person_pref' : action.kind === 'read' ? 'read' : 'person', { capabilities, forPerson: pref.forPerson });
     return answer('refuse', pref.refusal.error, { capabilities, refusal: pref.refusal }, pref.fixes);
   }
+  // D303 point 5: an Insights write asks the verbs' own seat check (`insightsSeatRefusal`), for every seat: the
+  // person's acts (Gesehen, Zurück auf Standard, X on a seen chart) and the charts the seat may not read.
+  if (action.kind === 'write' && verb.startsWith('insights_')) {
+    const seat = insightsSeatRefusal(ctx, verb, args);
+    if (seat !== undefined && !seat.ok) {
+      const personal = seat.error === 'pref_not_yours';
+      return answer('refuse', seat.error, { capabilities, refusal: seat }, personal ? [{ who: 'a person', what: `${verb} is the person's act on their board: ask them to do it in Insights` }] : []);
+    }
+  }
+  // The Umsatz board asks its own seat check the same way (`turnoverSeatRefusal`).
+  if (action.kind === 'write' && verb.startsWith('turnover_')) {
+    const seat = turnoverSeatRefusal(ctx, verb, args);
+    if (seat !== undefined && !seat.ok) {
+      const personal = seat.error === 'pref_not_yours';
+      return answer('refuse', seat.error, { capabilities, refusal: seat }, personal ? [{ who: 'a person', what: `${verb} is the person's act on their Umsatz page: ask them to do it there` }] : []);
+    }
+  }
   if (!governed || action.kind === 'read') return answer('execute', action.kind === 'read' ? 'read' : 'person', { capabilities });
+
+  // L3 (small-settings critic): an agent restore under a live `access.agent_restore` grant is predicted by the engine's
+  // own judge (`agentRestoreRefusal`) in the book the bundle was recorded for, read from the `backups` table only (no
+  // file is opened). Anything else keeps today's `person_only` prediction below, never less strict than the engine.
+  if (verb === 'restore_backup') {
+    const predicted = predictAgentRestore(ctx, args);
+    if (predicted !== null && !predicted.ok) {
+      return answer('refuse', predicted.error, { capabilities, refusal: predicted }, [{ who: 'a person', what: 'a person restores it, or gives the agent a role there that may back up the book' }]);
+    }
+    if (predicted !== null) {
+      // L-A / ruling S2: what only the call can judge, named instead of read (a prediction opens no file).
+      return answer('execute', 'agent_restore', {
+        capabilities,
+        setting: 'access.agent_restore',
+        book: predicted.book,
+        actsFor: predicted.actsFor,
+        rootBookJudgesAtCall: true,
+        checkedAtCall: AGENT_RESTORE_CHECKED_AT_CALL,
+      });
+    }
+  }
 
   // 1. A person's act. A `human-only` verb refuses the agent seat when it RUNS; at dial ask the dispatch drafts
   // it and a person's click runs it (critic, 20.11.2026: `confirm_statement_gap`). So it is refused only on the
   // paths below that would run it for the agent now.
   // A decision verb the owner's grant or word covers runs for the agent, its human-only tag notwithstanding (D196).
   const personsAct = action.consequenceTag === 'human-only' && !decisionDelegated('manage_agent_dial');
+  // The one Selbstbindungs-Riegel: a governed seat that reaches an access write as itself is refused `person_only` by
+  // `applyAccessChange` (step 2), whatever its dial says.
+  const accessAct = judgesAccess(verb, args) && !agentSetupPasses(ctx, verb, args);
   const runsNow = (reason: string, more: Record<string, unknown>): Result =>
-    personsAct
-      ? answer('refuse', 'human_only', { capabilities, ...more }, [{ who: 'a person', what: `${verb} is a person's act: ask your person to do it in the Studio` }])
-      : answer('execute', reason, { capabilities, ...more });
+    accessAct
+      ? answer('refuse', 'person_only', { capabilities, ...more }, [{ who: 'a person', what: `${verb} changes who may act: ask your person to do it in the Studio` }])
+      : personsAct
+        ? answer('refuse', 'human_only', { capabilities, ...more }, [{ who: 'a person', what: `${verb} is a person's act: ask your person to do it in the Studio` }])
+        : answer('execute', reason, { capabilities, ...more });
 
   if (noTenant) return runsNow('pre_workspace', {});
 
@@ -323,9 +389,144 @@ export function explainPermissionActions(h: ExplainPermissionHelpers): ActionDef
     ctxAction(
       'explain_permission',
       'read',
-      'May I make this call, and if not, what would let me? verb is a tool name, input its arguments (optional; some rules read them). Answers verdict (execute, draft: a Vorschlag a person releases, refuse, or for approving or rejecting a Vorschlag decide_per_vorschlag: you may decide and each Vorschlag answers for itself), the reason, the A24 capabilities, the dial family and level, how a draft is released (click, grant, owner_word) and fixes: the setting or verb that would change it and who can. Reads only; the verb may still refuse a field or a state. A caller that is not a member is told only permission_denied (an invitee accepts its invite first).',
+      'May I make this call, and if not, what would let me? verb is a tool name, input its arguments (optional; some rules read them). Answers verdict (execute, draft: a Vorschlag a person releases, refuse, or for approving or rejecting a Vorschlag decide_per_vorschlag: you may decide and each Vorschlag answers for itself), the reason, the A24 capabilities, the dial family and level, how a draft is released (click, grant, owner_word) and fixes: the setting or verb that would change it and who can. Reads only; the verb may still refuse a field or a state, and checkedAtCall names what only the call judges (an agent restore: bundle_files, root_book). A caller that is not a member is told only permission_denied (an invitee accepts its invite first).',
       ctxSchema({ verb: STR, input: { type: 'object' } }, ['verb']),
       (ctx, input) => explainPermission(ctx, getAction, input),
     ),
   ];
+}
+
+/** The verbs whose write goes through `applyAccessChange` for these arguments (the judge refuses a governed seat). */
+const ACCESS_JUDGED_VERBS = new Set([
+  'invite_member',
+  'set_role',
+  'revoke_member',
+  'define_role',
+  'archive_role',
+  'set_member_suspended',
+  'set_member_expiry',
+  'set_role_action_rights',
+  'set_role_area',
+  'copy_role',
+  'set_members',
+  'mint_api_token',
+  'revoke_api_token',
+  'env_copy',
+  // Clause 5 (critic V2): the copier judges every book a reset of a copy environment re-copies.
+  'env_reset',
+  'migration_create_testmandant',
+]);
+
+/**
+ * D278 (critic V): under `access.agent_setup` = `as_today` (the default) the judge lets the agent seat through on what
+ * it could do before the Riegel. An access verb is predicted by the engine's own rule (`agentSetupLetsThrough`) on the
+ * change its arguments name; D258's copy only at a masked level (the copy-level gate refuses the rest); a restore stays
+ * `person_only` (a prediction never reads the bundle): never less strict than the engine.
+ */
+function agentSetupPasses(ctx: WorkspaceContext, verb: string, args: Record<string, unknown>): boolean {
+  if (isTokenActor(ctx.actor) || isPluginCallActor(ctx.actor)) return false;
+  if (getSetting<string>(ctx, AGENT_SETUP_SETTING) !== 'as_today') return false;
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  if (verb === 'set_members') {
+    // All or nothing: the act passes only when every single change of it does.
+    const changes = memberChanges(ctx, args);
+    return changes === null || changes.every((c) => agentSetupLetsThrough(ctx, c));
+  }
+  const change = ((): AccessChange | null => {
+    switch (verb) {
+      case 'set_role_area':
+        return roleAreaChange(ctx, args);
+      case 'copy_role': {
+        // Giving the copy to a person in the same act is a person's call (`prevalidateCopyRole`).
+        if (args.memberId !== undefined) return null;
+        const plan = planCopyRole(ctx, args);
+        return 'ok' in plan ? null : plan;
+      }
+      case 'set_role':
+        return { kind: 'member.role', memberId: str(args.memberId), role: str(args.role) };
+      case 'revoke_member':
+        return { kind: 'member.revoke', memberId: str(args.memberId) };
+      case 'set_member_suspended':
+        return { kind: 'member.suspend', memberId: str(args.memberId), suspended: args.suspended === true };
+      case 'set_member_expiry':
+        return { kind: 'member.expiry', memberId: str(args.memberId), expiresOn: typeof args.expiresOn === 'string' ? args.expiresOn : null };
+      case 'set_role_action_rights':
+        return { kind: 'role.blocks', roleId: str(args.roleId), blocked: list(args.blocked) };
+      case 'define_role':
+        return typeof args.roleId === 'string'
+          ? { kind: 'role.define', roleId: args.roleId, capabilities: list(args.capabilities) as Capability[] }
+          : { kind: 'role.define', capabilities: list(args.capabilities) as Capability[] };
+      case 'archive_role':
+        return { kind: 'role.archive', roleId: str(args.roleId) };
+      case 'revoke_api_token':
+        return { kind: 'token.revoke', tokenId: str(args.tokenId), at: '' };
+      case 'migration_create_testmandant':
+        return { kind: 'workspace.copy_from', source: ctx.workspaceId, via: 'testmandant' };
+      default:
+        return null;
+    }
+  })();
+  if (change !== null) return agentSetupLetsThrough(ctx, change);
+  switch (verb) {
+    case 'env_reset':
+      // A reset re-copies at the environment's stored level, which only the engine reads; under as_today the access
+      // judge lets the agent through, and D258's own gate answers a raw level.
+      return true;
+    case 'env_copy':
+    case 'env_create':
+      // Only a masked level without kept secrets: D258 refuses the agent a raw or secret-keeping copy whatever this says.
+      return (verb === 'env_copy' || args.policy === 'copy') && (args.sanitize === 'pseudonymize' || args.sanitize === 'structure_synthetic') && args.retainSecrets !== true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * L-A / ruling S2 (small-settings critic round 2): what an agent restore's `execute` prediction cannot see, because it
+ * reads no file, and the call judges again. `bundle_files`: the staged snapshot's own hash against the one this ledger
+ * recorded (D258: swapped files refuse `raw_copy_needs_person`) and its whole-copy list. The roles and access settings
+ * of the copy come from the live source (ruling S6), so nothing in the bundle can widen the seat. `root_book`: a book whose root sits in another ledger (a landscape copy) is
+ * judged there, its grant and the agent's seat included. Everything the prediction can read stays never less strict.
+ */
+export const AGENT_RESTORE_CHECKED_AT_CALL: readonly string[] = Object.freeze(['bundle_files', 'root_book']);
+
+/**
+ * L3: the engine's answer to an agent's `restore_backup`, where it can be read without a file: null keeps today's
+ * `person_only` prediction (a token or plugin call, a bundle this ledger did not record, no live grant in its book). A
+ * book copied from another environment is judged again in its ROOT book at the call (`rootBookJudgesAtCall`), and the
+ * bundle's files are read only there (`AGENT_RESTORE_CHECKED_AT_CALL`).
+ */
+function predictAgentRestore(ctx: WorkspaceContext, args: Record<string, unknown>): { ok: true; book: string; actsFor: string } | { ok: false; error: string } | null {
+  if (isTokenActor(ctx.actor) || isPluginCallActor(ctx.actor)) return null;
+  if (typeof args.source !== 'string' || args.source.length === 0) return null;
+  const book = recordedBundleBook(ctx.store.db, args.source);
+  if (book === undefined) return null;
+  const inBook: WorkspaceContext = { ...ctx, workspaceId: book };
+  const grant = agentRestoreGrant(inBook);
+  if (grant === null) return null;
+  const refusal = agentRestoreRefusal(inBook, book);
+  if (refusal !== null) return refusal.error === 'person_only' ? null : refusal;
+  // C5: the whole-copy list of the LIVE book, readable without a file; the snapshot's own list is `bundle_files`.
+  const list = wholeCopyList(ctx.store.db, book);
+  const missing = missingWholeCopyRights(ctx.store, book, ctx.actor, list);
+  if (missing.length > 0) return err('permission_denied', wholeCopyRefusalDetail(book, missing)) as { ok: false; error: string };
+  // Only a confirmed restore reaches the load (P8: an unconfirmed one returns a plan); its reason is judged there.
+  if (args.confirmed === true) {
+    const reason = agentRestoreReasonRefusal(args.reason);
+    if (reason !== null && !reason.ok) return reason as { ok: false; error: string };
+  }
+  return { ok: true, book, actsFor: grant.actsFor };
+}
+
+function judgesAccess(verb: string, args: Record<string, unknown>): boolean {
+  if (ACCESS_JUDGED_VERBS.has(verb)) return true;
+  if (verb === 'env_create') return args.policy === 'copy';
+  if (verb === 'settings_set' || verb === 'settings_reset' || verb === 'config_apply') return typeof args.key === 'string' && args.key.startsWith('access.');
+  // Clause 5: a bundle whose book is on this install is a copy of that book (`portability.ts`, step 0). Which book a
+  // bundle holds is known only by reading it, and a prediction never touches the filesystem (security review,
+  // 18.12.2026: a caller-named path is no read oracle), so a governed seat's restore is predicted person_only always:
+  // never less strict than the engine.
+  if (verb === 'restore_backup') return true;
+  return false;
 }

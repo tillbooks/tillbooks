@@ -1,0 +1,68 @@
+/* The opened template: its name and its five values on one line where there is room, set in under the row (owner,
+   24.12.2026). It stays in the part of the table that is seen, also on a phone, where two fields share a line. */
+.contact-template-open {
+  gap: var(--t-space-1);
+}
+
+.contact-template-open .ct-presets {
+  display: contents;
+}
+
+/* The name 232 wide, then the five in the widths of the picked page (`Contacts.css`, `.ct-presets--five`). */
+.contact-template-open > .form-row {
+  flex: 0 1 232px;
+  width: 232px;
+  min-width: 0;
+}
+
+@media (max-width: 767px) {
+  /* Three columns fit the screen: the Zahlungsfrist takes a second line before the table scrolls sideways (the
+     picked page). */
+  .contact-templates .data-table {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .contact-templates .data-table > :is(thead, tbody) > tr > :is(td, th)[data-col-key] {
+    width: auto !important;
+    min-width: 0 !important;
+    white-space: normal;
+  }
+
+  .contact-templates .data-table > tbody > tr:not(.data-table-detail-row) > td:nth-child(2),
+  .contact-templates .data-table > tbody > tr:not(.data-table-detail-row) > td:nth-child(2) * {
+    white-space: normal !important;
+  }
+
+  .contact-templates .data-table > :is(thead, tbody) > tr > :is(td, th)[data-col-key='terms'] {
+    width: 100px !important;
+  }
+
+  .contact-templates .data-table > :is(thead, tbody) > tr > :is(td, th)[data-col-key='default'] {
+    width: 60px !important;
+  }
+
+  .contact-templates .data-table > :is(thead, tbody) > tr > .data-table-expand {
+    width: 56px !important;
+  }
+
+  .contact-template-open {
+    position: sticky;
+    left: var(--t-space-2);
+    width: calc(var(--data-table-frame-w) - var(--t-space-4));
+  }
+
+  .contact-template-open .ct-presets > .form-row {
+    flex: 1 1 40%;
+  }
+
+  .contact-template-open > .form-row,
+  .contact-template-open .ct-presets > .ct-preset-terms {
+    flex-basis: 100%;
+  }
+}
+
+/* The box stands under its heading, the target around it reaches out. */
+.contact-templates .check-cell {
+  margin-inline-start: calc(-1 * var(--t-space-1));
+}

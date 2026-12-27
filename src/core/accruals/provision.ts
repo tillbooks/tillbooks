@@ -20,12 +20,11 @@
  * Idempotency and atomicity follow `accrual.ts`: the key on the row, the throw as the only abort.
  */
 
+import { fingerprintOf, movedSince, seenGuard } from './seen.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result, Err } from '../result.js';
 import { requireString, requireDate, optionalText, optionalId, optionalDate } from '../ledger/inputGuards.js';
-import { postEntry } from '../ledger/postEntry.js';
-import { postEntryInternalChecked } from '../ledger/innerPosting.js';
 import { reverseOwnedEntry } from '../ledger/reverseEntry.js';
 import { applySavedView } from '../customization/views.js';
 import { baseCurrencyOf } from '../fx/rates.js';
@@ -43,7 +42,8 @@ import {
   provisionLinesOf,
   releaseLinesOf,
 } from './lines.js';
-import type { LineView, ProvisionReason, ProvisionStatus } from './lines.js';
+import type { AccountRef, LineView, ProvisionReason, ProvisionStatus } from './lines.js';
+import { postEvent, postEventInternalChecked } from '../ledger/postingRules/door.js';
 
 class ProvisionAbort {
   constructor(public readonly result: Err) {}
@@ -59,6 +59,10 @@ function runGuarded<T extends Result>(body: () => T): T | Err {
 }
 
 const PROVISION_ENTITY_KIND = 'provision';
+
+/** Every column the entry is made of. */
+const draftFingerprint = (r: ProvisionRow): string =>
+  fingerprintOf(['provision', r.id, r.reason, r.period_end, r.amount_minor, r.provision_account_id, r.expense_account_id, r.description]);
 
 /**
  * The two owners of a `provision` entry in `OWNED_REVERSAL_SOURCES` (resolved by row there): the
@@ -133,6 +137,8 @@ export interface ProvisionView {
   readonly reverseReason: string | null;
   readonly discardedAt: string | null;
   readonly discardReason: string | null;
+  /** What a booking of this draft depends on, in one word: send it back as `seen`. Null once it is no draft. */
+  readonly fingerprint: string | null;
 }
 
 export interface ReleaseView {
@@ -224,6 +230,7 @@ function viewOf(ctx: WorkspaceContext, row: ProvisionRow, releases: readonly Rel
     reverseReason: row.reverse_reason,
     discardedAt: row.discarded_at,
     discardReason: row.discard_reason,
+    fingerprint: row.status === 'draft' ? draftFingerprint(row) : null,
   };
 }
 
@@ -274,17 +281,8 @@ export interface ProvisionCreateInput {
   idempotencyKey: string;
 }
 
-export function provisionCreate(ctx: WorkspaceContext, input: ProvisionCreateInput): Result {
-  const capable = ctx.capabilities.assert('post');
-  if (!capable.ok) return capable;
-  const guard =
-    requireString(input.idempotencyKey, 'idempotencyKey') ??
-    requireDate(input.periodEnd, 'periodEnd') ??
-    requireString(input.provisionAccount, 'provisionAccount') ??
-    requireString(input.expenseAccount, 'expenseAccount') ??
-    requireString(input.description, 'description');
-  if (guard) return guard;
-
+/** The reason, its text and the amount of a draft: the one check of the create and the change. */
+function draftShape(input: { reason: string; description: string; amountMinor: number }): Err | null {
   if (!isProvisionReason(input.reason)) {
     return err('invalid_reason', { reason: input.reason, allowed: [...PROVISION_REASONS] });
   }
@@ -298,12 +296,11 @@ export function provisionCreate(ctx: WorkspaceContext, input: ProvisionCreateInp
   if (!isPositiveMinor(input.amountMinor)) {
     return err('invalid_amount', { amountMinor: input.amountMinor, reason: 'a positive integer of minor units' });
   }
+  return null;
+}
 
-  const existing = ctx.store.db
-    .prepare(`SELECT ${COLUMNS} FROM provision WHERE workspace_id = ? AND idempotency_key = ?`)
-    .get(ctx.workspaceId, input.idempotencyKey) as ProvisionRow | undefined;
-  if (existing !== undefined) return ok(draftAnswer(ctx, existing));
-
+/** The two accounts of a draft. §H-TENANT. */
+function draftAccounts(ctx: WorkspaceContext, input: { provisionAccount: string; expenseAccount: string }): Result<{ provisionAccount: AccountRef; expenseAccount: AccountRef }> {
   const provisionAccount = findAccount(ctx, input.provisionAccount);
   if (provisionAccount === undefined) {
     if (input.provisionAccount === SHORT_TERM_PROVISION_ACCOUNT || input.provisionAccount === LONG_TERM_PROVISION_ACCOUNT) {
@@ -324,6 +321,31 @@ export function provisionCreate(ctx: WorkspaceContext, input: ProvisionCreateInp
   if (provisionAccount.archived === 1 || expenseAccount.archived === 1) {
     return err('invalid_account', { account: provisionAccount.archived === 1 ? provisionAccount.number : expenseAccount.number, reason: 'archived' });
   }
+  return ok({ provisionAccount, expenseAccount });
+}
+
+export function provisionCreate(ctx: WorkspaceContext, input: ProvisionCreateInput): Result {
+  const capable = ctx.capabilities.assert('post');
+  if (!capable.ok) return capable;
+  const guard =
+    requireString(input.idempotencyKey, 'idempotencyKey') ??
+    requireDate(input.periodEnd, 'periodEnd') ??
+    requireString(input.provisionAccount, 'provisionAccount') ??
+    requireString(input.expenseAccount, 'expenseAccount') ??
+    requireString(input.description, 'description');
+  if (guard) return guard;
+
+  const shape = draftShape(input);
+  if (shape !== null) return shape;
+
+  const existing = ctx.store.db
+    .prepare(`SELECT ${COLUMNS} FROM provision WHERE workspace_id = ? AND idempotency_key = ?`)
+    .get(ctx.workspaceId, input.idempotencyKey) as ProvisionRow | undefined;
+  if (existing !== undefined) return ok(draftAnswer(ctx, existing));
+
+  const accounts = draftAccounts(ctx, input);
+  if (!accounts.ok) return accounts;
+  const { provisionAccount, expenseAccount } = accounts;
 
   const id = ctx.ids.next('provision');
   const at = ctx.clock.now();
@@ -340,6 +362,70 @@ export function provisionCreate(ctx: WorkspaceContext, input: ProvisionCreateInp
   const row = readRow(ctx, id);
   if (row === undefined) return err('not_found', { provisionId: id });
   return ok(draftAnswer(ctx, row));
+}
+
+export interface ProvisionUpdateInput {
+  provisionId: string;
+  reason?: string;
+  periodEnd?: string;
+  amountMinor?: number;
+  provisionAccount?: string;
+  expenseAccount?: string;
+  description?: string;
+  idempotencyKey: string;
+}
+
+const PROVISION_PATCH_FIELDS = ['reason', 'periodEnd', 'amountMinor', 'provisionAccount', 'expenseAccount', 'description'] as const;
+
+/** Change a DRAFT (G22 §11.5), `accrual_update`'s twin: the fields named, judged as the create judges them. Nothing is posted. */
+export function provisionUpdate(ctx: WorkspaceContext, input: ProvisionUpdateInput): Result {
+  const capable = ctx.capabilities.assert('post');
+  if (!capable.ok) return capable;
+  const guard = requireString(input.provisionId, 'provisionId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  if (PROVISION_PATCH_FIELDS.every((f) => input[f] === undefined)) return err('invalid_input', { field: 'provisionId', reason: 'name at least one field to change', fields: [...PROVISION_PATCH_FIELDS] });
+  const done = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'provision_update');
+  if (done !== undefined) return done;
+
+  // Read and judged under the write lock: Studio and an agent's server share one file, and a draft read before the lock
+  // may have been posted or changed by the other one meanwhile.
+  return ctx.store.tx(() => {
+    const row = readRow(ctx, input.provisionId);
+    if (row === undefined) return err('not_found', { provisionId: input.provisionId });
+    if (row.status === 'discarded') return err('draft_discarded', { provisionId: row.id, discardedAt: row.discarded_at });
+    if (row.status !== 'draft') return err('already_posted', { provisionId: row.id, entryId: row.entry_id });
+    const next = {
+      reason: input.reason ?? row.reason,
+      periodEnd: input.periodEnd ?? row.period_end,
+      amountMinor: input.amountMinor ?? row.amount_minor,
+      provisionAccount: input.provisionAccount ?? row.provision_account_id,
+      expenseAccount: input.expenseAccount ?? row.expense_account_id,
+      description: input.description ?? row.description,
+    };
+    const bad =
+      requireDate(next.periodEnd, 'periodEnd') ??
+      requireString(next.provisionAccount, 'provisionAccount') ??
+      requireString(next.expenseAccount, 'expenseAccount') ??
+      requireString(next.description, 'description');
+    if (bad) return bad;
+    const shape = draftShape(next);
+    if (shape !== null) return shape;
+    const accounts = draftAccounts(ctx, next);
+    if (!accounts.ok) return accounts;
+
+    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'provision_update', () => {
+      const at = ctx.clock.now();
+      ctx.store.db
+        .prepare(
+          `UPDATE provision SET reason = ?, period_end = ?, amount_minor = ?, provision_account_id = ?, expense_account_id = ?, description = ?, updated_at = ?
+            WHERE workspace_id = ? AND id = ? AND status = 'draft'`,
+        )
+        .run(next.reason, next.periodEnd, next.amountMinor, accounts.provisionAccount.id, accounts.expenseAccount.id, next.description, at, ctx.workspaceId, row.id);
+      ctx.audit.record({ entityKind: 'provision', entityId: row.id, action: 'update', actor: ctx.actor, at });
+      // `changedFrom` says which draft was changed: a caller that knew another one has not seen all of this one.
+      return ok({ ...draftAnswer(ctx, readRow(ctx, row.id) ?? row), changedFrom: draftFingerprint(row) });
+    });
+  });
 }
 
 export interface ProvisionIdInput {
@@ -364,6 +450,8 @@ export function provisionGet(ctx: WorkspaceContext, input: ProvisionIdInput): Re
 }
 
 export interface ProvisionListInput {
+  /** From this day on. With `periodEnd` the days between the two, both included; without it `periodEnd` is one exact day. */
+  periodStart?: string;
   periodEnd?: string;
   status?: string;
   reason?: string;
@@ -374,13 +462,14 @@ export function provisionList(ctx: WorkspaceContext, input: ProvisionListInput =
   const capable = ctx.capabilities.assert('read_books');
   if (!capable.ok) return capable;
   const guard =
+    optionalId(input.periodStart, 'periodStart') ??
     optionalId(input.periodEnd, 'periodEnd') ??
     optionalId(input.status, 'status') ??
     optionalId(input.reason, 'reason') ??
     optionalId(input.savedViewId, 'savedViewId');
   if (guard) return guard;
-  if (input.periodEnd !== undefined) {
-    const dateGuard = requireDate(input.periodEnd, 'periodEnd');
+  for (const field of ['periodStart', 'periodEnd'] as const) {
+    const dateGuard = input[field] === undefined ? null : requireDate(input[field], field);
     if (dateGuard) return dateGuard;
   }
   const viewed = applySavedView(ctx, PROVISION_ENTITY_KIND, input);
@@ -395,8 +484,12 @@ export function provisionList(ctx: WorkspaceContext, input: ProvisionListInput =
 
   const clauses = ['workspace_id = ?'];
   const params: unknown[] = [ctx.workspaceId];
+  if (filter.periodStart !== undefined) {
+    clauses.push('period_end >= ?');
+    params.push(filter.periodStart);
+  }
   if (filter.periodEnd !== undefined) {
-    clauses.push('period_end = ?');
+    clauses.push(filter.periodStart === undefined ? 'period_end = ?' : 'period_end <= ?');
     params.push(filter.periodEnd);
   }
   // `posted` and `released` are one stored family told apart by the balance (`statusOf`), so the
@@ -427,6 +520,8 @@ export function provisionList(ctx: WorkspaceContext, input: ProvisionListInput =
 export interface ProvisionDiscardInput {
   provisionId: string;
   reason?: string;
+  /** The `fingerprint` the caller was shown: another draft than that is not taken away. */
+  seen?: string;
   idempotencyKey: string;
 }
 
@@ -436,31 +531,39 @@ export function provisionDiscard(ctx: WorkspaceContext, input: ProvisionDiscardI
   const guard =
     requireString(input.provisionId, 'provisionId') ??
     requireString(input.idempotencyKey, 'idempotencyKey') ??
-    optionalText(input.reason, 'reason');
+    optionalText(input.reason, 'reason') ??
+    seenGuard(input.seen);
   if (guard) return guard;
-  const row = readRow(ctx, input.provisionId);
-  if (row === undefined) return err('not_found', { provisionId: input.provisionId });
-  if (row.status === 'discarded') {
-    if (row.reverse_idempotency_key === input.idempotencyKey) return ok({ provision: viewOf(ctx, row, []) });
-    return err('draft_discarded', { provisionId: row.id, discardedAt: row.discarded_at });
-  }
-  if (row.status !== 'draft') return err('already_posted', { provisionId: row.id, entryId: row.entry_id });
-  const at = ctx.clock.now();
-  ctx.store.tx(() => {
-    ctx.store.db
-      .prepare(
-        `UPDATE provision SET status = 'discarded', discarded_at = ?, discard_reason = ?, reverse_idempotency_key = ?, updated_at = ?
-          WHERE workspace_id = ? AND id = ?`,
-      )
-      .run(at, input.reason ?? null, input.idempotencyKey, at, ctx.workspaceId, row.id);
-    ctx.audit.record({ entityKind: 'provision', entityId: row.id, action: 'discard', actor: ctx.actor, at });
+  // Read and judged under the write lock: Studio and an agent's server share one file, and a draft read before the lock
+  // may have been posted or changed by the other one meanwhile.
+  return ctx.store.tx(() => {
+    const row = readRow(ctx, input.provisionId);
+    if (row === undefined) return err('not_found', { provisionId: input.provisionId });
+    if (row.status === 'discarded') {
+      if (row.reverse_idempotency_key === input.idempotencyKey) return ok({ provision: viewOf(ctx, row, []) });
+      return err('draft_discarded', { provisionId: row.id, discardedAt: row.discarded_at });
+    }
+    if (row.status !== 'draft') return err('already_posted', { provisionId: row.id, entryId: row.entry_id });
+    if (movedSince(input.seen, draftFingerprint(row))) return err('draft_changed', { provisionId: row.id });
+    const at = ctx.clock.now();
+    ctx.store.tx(() => {
+      ctx.store.db
+        .prepare(
+          `UPDATE provision SET status = 'discarded', discarded_at = ?, discard_reason = ?, reverse_idempotency_key = ?, updated_at = ?
+            WHERE workspace_id = ? AND id = ?`,
+        )
+        .run(at, input.reason ?? null, input.idempotencyKey, at, ctx.workspaceId, row.id);
+      ctx.audit.record({ entityKind: 'provision', entityId: row.id, action: 'discard', actor: ctx.actor, at });
+    });
+    const after = readRow(ctx, row.id) ?? row;
+    return ok({ provision: viewOf(ctx, after, []) });
   });
-  const after = readRow(ctx, row.id) ?? row;
-  return ok({ provision: viewOf(ctx, after, []) });
 }
 
 export interface ProvisionPostInput {
   provisionId: string;
+  /** The `fingerprint` the caller was shown: a draft that says something else is not posted. */
+  seen?: string;
   idempotencyKey: string;
 }
 
@@ -468,22 +571,25 @@ export interface ProvisionPostInput {
 export function provisionPost(ctx: WorkspaceContext, input: ProvisionPostInput): Result {
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
-  const guard = requireString(input.provisionId, 'provisionId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  const guard = requireString(input.provisionId, 'provisionId') ?? requireString(input.idempotencyKey, 'idempotencyKey') ?? seenGuard(input.seen);
   if (guard) return guard;
-  const row = readRow(ctx, input.provisionId);
-  if (row === undefined) return err('not_found', { provisionId: input.provisionId });
-  if (row.status === 'discarded') return err('draft_discarded', { provisionId: row.id, discardedAt: row.discarded_at });
-  if (row.status !== 'draft') {
-    if (row.post_idempotency_key === input.idempotencyKey && row.entry_id !== null) {
-      return ok({ provisionId: row.id, entryId: row.entry_id, provision: viewOf(ctx, row, releasesOf(ctx, row.id)) });
-    }
-    return err('already_posted', { provisionId: row.id, entryId: row.entry_id, postedAt: row.posted_at });
-  }
-
-  const lines = provisionLinesOf({ amountMinor: row.amount_minor, provisionAccountId: row.provision_account_id, expenseAccountId: row.expense_account_id });
+  // Read and judged under the write lock: Studio and an agent's server share one file, and a draft read before the lock
+  // may have been posted or changed by the other one meanwhile.
   return runGuarded(() =>
-    ctx.store.tx(() => {
-      const posted = postEntryInternalChecked(ctx, {
+    ctx.store.tx((): Result => {
+      const row = readRow(ctx, input.provisionId);
+      if (row === undefined) return err('not_found', { provisionId: input.provisionId });
+      if (row.status === 'discarded') return err('draft_discarded', { provisionId: row.id, discardedAt: row.discarded_at });
+      if (row.status !== 'draft') {
+        if (row.post_idempotency_key === input.idempotencyKey && row.entry_id !== null) {
+          return ok({ provisionId: row.id, entryId: row.entry_id, provision: viewOf(ctx, row, releasesOf(ctx, row.id)) });
+        }
+        return err('already_posted', { provisionId: row.id, entryId: row.entry_id, postedAt: row.posted_at });
+      }
+      if (movedSince(input.seen, draftFingerprint(row))) return err('draft_changed', { provisionId: row.id });
+
+      const lines = provisionLinesOf({ amountMinor: row.amount_minor, provisionAccountId: row.provision_account_id, expenseAccountId: row.expense_account_id });
+      const posted = postEventInternalChecked(ctx, 'provision posted', {
         date: row.period_end,
         source: PROVISION_SOURCE,
         idempotencyKey: `provision:${row.id}`,
@@ -541,7 +647,11 @@ export function provisionRelease(ctx: WorkspaceContext, input: ProvisionReleaseI
   if (!isPositiveMinor(input.amountMinor)) {
     return err('invalid_amount', { amountMinor: input.amountMinor, reason: 'a positive integer of minor units' });
   }
+  // Read and judged under the write lock (G22 §11.5): the other process on this file may have acted in between.
+  return ctx.store.tx(() => releaseLocked(ctx, input));
+}
 
+function releaseLocked(ctx: WorkspaceContext, input: ProvisionReleaseInput): Result<ProvisionReleaseOk> {
   const row = readRow(ctx, input.provisionId);
   if (row === undefined) return err('not_found', { provisionId: input.provisionId });
 
@@ -598,7 +708,7 @@ export function provisionRelease(ctx: WorkspaceContext, input: ProvisionReleaseI
   const lines = releaseLinesOf({ amountMinor: input.amountMinor, provisionAccountId: row.provision_account_id, targetAccountId: target.id });
   return runGuarded(() =>
     ctx.store.tx(() => {
-      const posted = postEntry(ctx, {
+      const posted = postEvent(ctx, 'provision released', {
         date: input.date,
         source: PROVISION_SOURCE,
         idempotencyKey: `provision-release:${releaseId}`,
@@ -657,7 +767,11 @@ export function provisionReleaseReverse(ctx: WorkspaceContext, input: ProvisionR
     optionalDate(input.date, 'date') ??
     optionalText(input.reason, 'reason');
   if (guard) return guard;
+  // Read and judged under the write lock (G22 §11.5): the other process on this file may have acted in between.
+  return ctx.store.tx(() => releaseReverseLocked(ctx, input));
+}
 
+function releaseReverseLocked(ctx: WorkspaceContext, input: ProvisionReleaseReverseInput): Result<ProvisionReleaseReverseOk> {
   const link = ctx.store.db
     .prepare('SELECT provision_id FROM provision_release WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, input.releaseId) as { provision_id: string } | undefined;
@@ -718,6 +832,11 @@ export function provisionReverse(ctx: WorkspaceContext, input: ProvisionReverseI
     optionalDate(input.date, 'date') ??
     optionalText(input.reason, 'reason');
   if (guard) return guard;
+  // Read and judged under the write lock (G22 §11.5): the other process on this file may have acted in between.
+  return ctx.store.tx(() => reverseLocked(ctx, input));
+}
+
+function reverseLocked(ctx: WorkspaceContext, input: ProvisionReverseInput): Result {
   const row = readRow(ctx, input.provisionId);
   if (row === undefined) return err('not_found', { provisionId: input.provisionId });
   if (row.status === 'draft' || row.status === 'discarded') return err('not_posted', { provisionId: row.id, status: row.status });

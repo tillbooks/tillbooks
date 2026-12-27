@@ -1,0 +1,16 @@
+{
+  "surfaces/Extensions/Extensions.tsx#Extensions:datatable:1": {
+    "what": "installed extensions",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_plugins"
+  },
+  "surfaces/Extensions/Extensions.tsx#Extensions:datatable:2": {
+    "what": "extensions to install",
+    "role": "main",
+    "todo": "done",
+    "loads": "paged by page",
+    "why": "search_plugin_registry searches the registry itself: sort and filter only when every page is read"
+  }
+}

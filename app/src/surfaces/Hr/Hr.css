@@ -156,13 +156,18 @@
 
 /* An open month: the four steps one below the other, a hairline between them. */
 .payroll-month { display: flex; flex-direction: column; gap: var(--t-space-2); padding: var(--t-space-1) 0; min-width: 0; }
-.payroll-step { display: grid; gap: var(--t-space-1); padding-top: var(--t-space-2); border-top: 1px solid var(--t-border); min-width: 0; }
+.payroll-step { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--t-space-1); padding-top: var(--t-space-2); border-top: 1px solid var(--t-border); min-width: 0; }
 .payroll-step:first-child { border-top: 0; padding-top: 0; }
 .payroll-step-head { margin: 0; font-size: var(--t-font-md); line-height: var(--t-lh-md); font-weight: 600; }
 .payroll-step-meta { margin: 0; color: var(--t-text-dim); }
-.payroll-step-body { display: grid; gap: var(--t-space-2); min-width: 0; }
+.payroll-step-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--t-space-2); min-width: 0; }
 .payroll-step-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--t-space-2); }
+/* The fields hold their line when one shows an error; the file's name stands level with its button. */
+.payroll-step-row--top { align-items: flex-start; }
+.payroll-step-row--file { align-items: center; overflow-wrap: anywhere; }
 .payroll-check { display: inline-flex; align-items: center; gap: var(--t-space-1); }
+/* What the company owes and what was written off too much, side by side, below each other where it is narrow. */
+.payroll-said { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--t-space-0-5) var(--t-space-2); }
 
 /* The Buchung as booked by hand: account, Soll, Haben; the sums tie under a hairline. */
 .payroll-book { display: grid; grid-template-columns: minmax(0, 30rem) max-content max-content; gap: var(--t-space-0-5) var(--t-space-2); align-items: center; }
@@ -182,12 +187,12 @@
 .payroll-split { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: var(--t-space-3); align-items: start; }
 .payroll-strip { display: grid; gap: 2px; }
 .payroll-strip-item {
-  display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: var(--t-space-2); align-items: center; width: 100%;
+  display: grid; grid-template-columns: minmax(0, 1fr) fit-content(6rem); gap: var(--t-space-2); align-items: center; width: 100%;
   padding: var(--t-space-1) var(--t-space-2); border: 0; border-radius: var(--t-radius-sm); background: transparent; color: var(--t-text); text-align: left; cursor: pointer;
 }
 .payroll-strip-item:hover { background: var(--t-bg-soft); }
 .payroll-strip-item[aria-pressed='true'] { background: var(--t-bg-soft); font-weight: 500; }
-.payroll-strip-n { color: var(--t-text-dim); }
+.payroll-strip-n { color: var(--t-text-dim); text-align: end; }
 .payroll-split-month { display: grid; gap: var(--t-space-2); padding: var(--t-space-3); border-radius: var(--t-radius-md); background: var(--t-bg-elev); min-width: 0; }
 .payroll-split-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--t-space-2); }
 .payroll-split-head h2 { margin: 0; font-size: var(--t-font-lg); line-height: var(--t-lh-lg); font-weight: 600; }
@@ -199,6 +204,10 @@
   .payroll-strip-item { grid-template-columns: minmax(0, 1fr); justify-items: center; padding: var(--t-space-1) 2px; }
   .payroll-strip-n { display: none; }
   .payroll-kpis-wrap { flex-direction: column; }
+  .payroll-split-month { padding: var(--t-space-2); }
+  /* A month's state can hold several amounts: on a phone it takes a second line, it is never cut. */
+  .payroll-page .status-word { white-space: normal; text-align: start; }
+  .payroll-step-body { --t-cell-pad-x: var(--t-space-0-5); --t-font-table: var(--t-font-sm); font-size: var(--t-font-sm); }
 }
 
 /* --- Area 10 build to the owner's pick of 25.11.2026: A «Reiter mit Zeile», C «Pro Person» --- */
@@ -254,7 +263,7 @@
 }
 .hr-person:hover { background: var(--t-bg-soft); }
 .hr-person[aria-current='true'] { background: var(--t-bg-soft); }
-.hr-person:focus-visible { outline: none; box-shadow: var(--t-focus-ring); }
+.hr-person:focus-visible { box-shadow: var(--t-focus-ring); }
 .hr-person__name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hr-person__meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--t-space-1); color: var(--t-text-dim); font-size: var(--t-font-sm); }
 .hr-pane { display: flex; flex-direction: column; gap: var(--t-space-1); min-width: 0; }
@@ -308,6 +317,7 @@
     row-gap: 2px;
     align-items: baseline;
     padding-block: var(--t-space-2);
+    padding-inline-start: var(--t-space-2);
     border-bottom: 1px solid var(--t-border);
   }
   .hr-ph.hr-ph .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th) {
@@ -320,7 +330,7 @@
     border: 0;
     background: transparent;
   }
-  .hr-ph.hr-ph .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):has(> [data-ph='a']) {
+  .hr-ph.hr-ph .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):has([data-ph='a']) {
     display: block;
     grid-row: 1;
     grid-column: 1;
@@ -328,24 +338,25 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .hr-ph.hr-ph .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):has(> [data-ph='b']) {
+  .hr-ph.hr-ph .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):has([data-ph='b']) {
     display: block;
     grid-row: 1;
     grid-column: 2;
     text-align: end;
     white-space: nowrap;
   }
-  .hr-ph.hr-ph .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):has(> [data-ph='c']) {
+  .hr-ph.hr-ph .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):has([data-ph='c']) {
     display: block;
     grid-row: 2;
     grid-column: 1;
+    text-align: start;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--t-text-dim);
     font-size: var(--t-font-sm);
   }
-  .hr-ph.hr-ph .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):has(> [data-ph='d']) {
+  .hr-ph.hr-ph .data-table > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):has([data-ph='d']) {
     display: block;
     grid-row: 2;
     grid-column: 2;
@@ -366,6 +377,12 @@
     grid-row: 1 / 3;
     grid-column: 4;
     align-self: center;
+  }
+  /* The shared table lays the words of the cell that names the row in a block of their own: it is cut with «…» too. */
+  .hr-ph .data-table-lines:has([data-ph]) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .hr-ph [data-ph] .hr-ph-only {
     display: inline;
@@ -411,3 +428,8 @@
     flex-wrap: wrap;
   }
 }
+
+/* The wage file: the help beside a refusal, and the good file it shows, line by line. */
+.payroll-map-refusal { display: flex; align-items: flex-start; gap: var(--t-space-2); }
+.payroll-map-refusal .error-banner { flex: 1; min-width: 0; }
+.payroll-file-example { margin: var(--t-space-2) 0 0; font: inherit; font-variant-numeric: tabular-nums; white-space: pre; overflow-x: auto; }

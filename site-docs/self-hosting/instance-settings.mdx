@@ -1,0 +1,58 @@
+---
+title: "Instance settings: who decides for the whole server"
+description: "One level above a company's settings: the choices that hold for every company on one TILL install."
+---
+
+A company's settings hold for that company. When one TILL install serves several companies, a few
+decisions belong to the install itself. These are the **instance settings** (M01). They sit one level
+above the workspace settings and never travel in a [configuration package](/features/config-package).
+
+Today there is exactly one: **Instance admins** (`instance.admins`). The host command and the people
+named as instance admins reach it, and so does an agent a person has named (it can only read). The
+Studio has no screen for it yet.
+
+## Who is an instance admin
+
+- **Whoever holds the file.** On a local install, or for whoever runs the server, this is automatic: the
+  person who can run a command beside the book file holds the instance decisions.
+- **The people named in `instance.admins`**, as a list of e-mail addresses (trimmed, lower case), on a
+  served instance.
+
+No role in any company makes anyone an instance admin, and an instance admin holds no seat in any
+company by that fact. The default is an empty list: only whoever holds the file decides.
+
+An agent counts as an instance admin only when a person names its address, and then it can only read.
+
+## Name the first admin on a served instance
+
+On a served instance nobody is on the list yet, so the host names the first one from the command line,
+beside the file:
+
+```
+till instance set instance.admins anna@firma.ch
+```
+
+From then on a listed person can change it. A listed person cannot empty the list, or leave it with
+agents only, while the instance is served (`last_instance_admin`); whoever holds the file still can.
+
+## Read and change a setting
+
+Through the host command, or through the verbs a person calls (an agent can read, never change):
+
+- `till instance list` or `instance_settings_list`: every key with its value in force, its default and
+  who changed it last.
+- `till instance get <key>` or `instance_settings_get`: one key.
+- `till instance set <key> <value> --reason <text>` or `instance_settings_set`: change it for every
+  company on the install. The reason is optional and recorded. Setting the value already in force
+  records nothing.
+- `till instance reset <key>` or `instance_settings_reset`: back to the default.
+- `till instance history [<key>]` or `instance_settings_history`: the log of changes, newest first,
+  with who and when.
+
+Changing an instance setting is a person's act: an agent, a token or a plugin is refused. A person who
+is not an instance admin is refused too.
+
+## What is not here yet
+
+Further instance settings, and a Studio screen for them. A key is added only together with the
+behaviour it controls.

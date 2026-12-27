@@ -76,6 +76,7 @@ import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen, systemIdGen } from '../../dist/core/ids.js';
 import { freshDeps, mintWorkspace, manualPost } from '../api/support.mjs';
 import { makeContext } from '../../dist/core/context.js';
+import { seatOrigin } from '../../dist/core/origin.js';
 import { mergeContacts, anonymiseContact } from '../../dist/core/sales/contactMerge.js';
 import { importContacts } from '../../dist/core/sales/contactImport.js';
 import { dispatchAutomationEvent } from '../../dist/core/automation/index.js';
@@ -567,8 +568,11 @@ function agentRows(db) {
 /** An agent-seat world over a real book: `makeApiDeps` is the `till mcp` door, actor `agent`. */
 function agentWorld(dir) {
   const path = join(dir, 'book.db');
-  const { deps, store } = makeApiDeps(path);
-  assert.equal(deps.actor, 'agent', 'premise: the till mcp door seats the agent');
+  const { deps: base, store } = makeApiDeps(path);
+  assert.equal(base.actor, 'agent', 'premise: the till mcp door seats the agent');
+  // G24 K6b: the host's base deps are admitted by no gated verb; each MCP request re-mints the agent's seat
+  // (`sessionDeps` in mcp.ts), which this world calls `callTool` with directly.
+  const deps = { ...base, origin: seatOrigin('agent', 'mcp') };
   const tool = (name, args) => JSON.parse(callTool(deps, name, args).content[0].text);
   const ws = tool('create_workspace', { name: 'Agent Beispiel AG', idempotencyKey: 'ws' });
   assert.equal(ws.ok, true, JSON.stringify(ws));

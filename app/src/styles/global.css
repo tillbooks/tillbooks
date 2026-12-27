@@ -27,15 +27,60 @@ html:has(.frame) body {
   overflow: hidden;
 }
 
-/* Thin, token-driven scrollbars everywhere (D118 B1, recommendation A: native CSS, zero dependency).
-   `scrollbar-width` and `scrollbar-color` INHERIT, so declaring them on the root reaches every scroll
-   container (the main content, drawers, code blocks) without touching one of them. The thumb is the
-   control-boundary gray and the track is the page ground, both real tokens, so the bar is correct in
-   light and dark alike. No `::-webkit-scrollbar` pseudo-bars (that was option B, rejected): this is
-   the native thin bar, which the modern engines all honour. */
-html {
-  scrollbar-width: thin;
-  scrollbar-color: var(--t-border-strong) var(--t-bg);
+/* One thin scrollbar for every frame of the Studio, 4px (owner, 24.12.2026: "the thickness of the scrollbar across our
+   platform is also way too thick, please reduce it drastically"). It replaces the native thin bar of D118 B1, which is
+   still 11px in Chromium and in the macOS app and cannot be made thinner.
+   The box is 10px so the grip can be caught; the thumb paints 4px of it (a transparent 3px edge, clipped away). No track,
+   a little darker under the pointer. `scrollbar-width` or `scrollbar-color` on an element switches these pseudo-bars off
+   in Chrome 121+ and Safari 18.2+, so no page sets either; only a strip that shows no bar says `scrollbar-width: none`.
+   Guard: `test/style/thin-scrollbars.test.mjs`. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--t-radius-md);
+  background-color: var(--t-border-strong);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:vertical {
+  min-height: 32px;
+}
+
+::-webkit-scrollbar-thumb:horizontal {
+  min-width: 32px;
+}
+
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--t-text-dim);
+}
+
+/* Firefox has no such pseudo-bar: its own thin one, without a track. The width does not inherit, the colour does. */
+@supports not selector(::-webkit-scrollbar) {
+  :where(html, html *) {
+    scrollbar-width: thin;
+  }
+
+  html {
+    scrollbar-color: var(--t-border-strong) transparent;
+  }
+}
+
+/* Forced colours: the system draws its own bar in its own colours (setting the width hands it over). */
+@media (forced-colors: active) {
+  :where(html, html *) {
+    scrollbar-width: thin;
+    scrollbar-color: auto;
+  }
 }
 
 /* The body sits on the type scale's body step (K-37): 14px on a 20px line. The line height is
@@ -190,7 +235,6 @@ body {
    COMBINE the two: the specificity-0 :where() rule in tokens.css would otherwise drop the resting
    control shadow the moment the tile is focused. */
 .panel--interactive:focus-visible {
-  outline: none;
   border-color: var(--t-focus-border);
   box-shadow: var(--t-shadow-control), var(--t-focus-ring);
 }
@@ -218,8 +262,8 @@ body {
    a flex column so the theme toggle can pin to the foot. The border-right is a real boundary between
    two regions, which is exactly where a hairline is allowed. */
 .rail {
-  width: 256px;
-  flex: 0 0 256px;
+  width: 278px;
+  flex: 0 0 278px;
   display: flex;
   flex-direction: column;
   background: var(--t-bg-elev);
@@ -585,18 +629,12 @@ body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  /* D201/D204: nothing in the rail scrolls sideways, and when the band does scroll (a short viewport, a
-     long open group) its bar is the thin native one, transparent at rest and shown while the pointer
-     is over the rail or focus is inside it, overlaying nothing. Never a `::-webkit-scrollbar`
-     pseudo-bar (B1). An engine without `scrollbar-color` keeps its own overlay bar. */
+  /* D201/D204: nothing in the rail scrolls sideways. 21.12.2026 (owner: "for the menu we don't even need it"): when
+     the band scrolls (a short window, a long open group) it shows NO bar, so nothing appears, disappears or takes
+     width from the rows; the wheel, the trackpad and keyboard focus still scroll it. `scrollbar-width` (WebKit since
+     Safari 18.2, so the macOS app too) hides it. */
   overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-}
-
-.rail:hover .rail-nav,
-.rail-nav:focus-within {
-  scrollbar-color: var(--t-border-strong) transparent;
+  scrollbar-width: none;
 }
 
 /* The tree itself (A1): a flat column of rows. A row's depth reads from the inset of its
@@ -632,11 +670,12 @@ body {
 }
 
 /* THE FIT (owner, 21.10.2026: "shrink when needed depending on screen size"). The 30px pitch holds
-   while the rows fit the band; when they would overflow, Shell.tsx (`useRailFit`) steps the pitch
-   down one notch at a time, and only as far as needed: 28 (a 26px row), 26, then 24 (a 22px row
+   while the COLLAPSED menu fits the band; when it would overflow, Shell.tsx (`useRailFit`) steps the
+   pitch down one notch at a time, and only as far as needed: 28 (a 26px row), 26, then 24 (a 22px row
    whose targets sit 24px apart, the WCAG 2.2 spacing floor). Past that the band scrolls. Only the
    block padding gives way; the type, the icon column and the gap stay. The phone drawer keeps its
-   44px rows and is never stepped. */
+   44px rows and is never stepped. 21.12.2026 (owner, the calm menu): the window sets the pitch, never
+   an open group; a group that opens grows below its header and the band scrolls past it. */
 .rail-nav[data-pitch='28'] {
   --rail-row: 26px;
   --rail-row-pad: calc(var(--t-space-0-5) - 2px);
@@ -699,6 +738,10 @@ body {
 .rail {
   --rail-hover: color-mix(in srgb, var(--t-text) 4%, transparent);
   --rail-current: color-mix(in srgb, var(--t-text) 9%, transparent);
+  /* The same two fills over the rail's ground, opaque: a control that lies over a row's end on hover (Mehr) wears
+     them, so it covers what is under it in the row's own colour instead of making room (the calm menu, 21.12.2026). */
+  --rail-hover-solid: color-mix(in srgb, var(--t-text) 4%, var(--t-bg-elev));
+  --rail-current-solid: color-mix(in srgb, var(--t-text) 9%, var(--t-bg-elev));
 }
 
 .rail-treeitem:hover,
@@ -1158,9 +1201,21 @@ body {
   pointer-events: auto;
 }
 
-.rail-fav-list[data-fav-hover='grip'] .rail-fav-row:hover .rail-fav-link,
-.rail-fav-list[data-fav-hover='grip'] .rail-fav-row:focus-within .rail-fav-link {
-  padding-right: calc(2 * 24px + var(--t-space-1) + var(--t-space-0-5));
+/* 21.12.2026 (owner, the calm menu): hover changes fill and ink only, so the label never makes room for the
+   controls (it did, by padding, and a long label re-cut under the pointer). The controls lie over the row's end on
+   the row's own hover fill, opaque, so they cover the label's last letters without moving one. */
+@media (hover: hover) {
+  .rail-fav-controls {
+    border-radius: var(--t-radius-sm);
+  }
+
+  .rail-fav-row:is(:hover, :focus-within) > .rail-fav-controls {
+    background: var(--rail-hover-solid);
+  }
+
+  .rail-fav-row:has(> .rail-fav-link[aria-current='page']) > .rail-fav-controls {
+    background: var(--rail-current-solid);
+  }
 }
 
 .rail-fav-row:hover .rail-fav-star,
@@ -1186,7 +1241,6 @@ body {
 
 .rail-fav-btn:hover:not(:disabled) {
   color: var(--t-text);
-  background: var(--t-bg-soft);
 }
 
 .rail-fav-btn:disabled {
@@ -1814,7 +1868,6 @@ body {
    danger have no resting shadow, so the ring alone is correct; the raised --primary re-states the
    combined shadow just below. The accent border is the primary cue on the flat variants. */
 .btn:focus-visible {
-  outline: none;
   border-color: var(--t-focus-border);
   box-shadow: var(--t-focus-ring);
   text-decoration: none;
@@ -2029,6 +2082,38 @@ body {
 
 .btn--icon.btn--sm {
   width: 32px;
+}
+
+/* An icon alone has no square behind it (owner, 24.12.2026: "less is more here"): dim at rest, the text colour under the
+   pointer and while its menu is open. The keyboard keeps its ring (`.btn:focus-visible`). */
+:where(.btn--ghost).btn--icon {
+  color: var(--t-text-dim);
+}
+
+:where(.btn--ghost).btn--icon:is(:hover, [aria-expanded='true']):not(:disabled) {
+  background: transparent;
+  color: var(--t-text);
+}
+
+/* A box without its tick is an outline on the ground it stands on. The platform's own is filled, in the dark theme a cool
+   grey that reads as disabled. Ticked, half ticked and every size a surface sets stay as they are; no weight of its own, so
+   a surface's own drawing of a box wins. */
+:where(input[type='checkbox'], input[type='radio']):where(:not(:checked, :indeterminate)) {
+  appearance: none;
+  box-sizing: border-box;
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--t-border-strong);
+  border-radius: calc(var(--t-radius-sm) / 2);
+  background: transparent;
+}
+
+:where(input[type='radio']):where(:not(:checked, :indeterminate)) {
+  border-radius: var(--t-radius-full);
+}
+
+:where(input[type='checkbox'], input[type='radio']):where(:not(:checked, :indeterminate):disabled) {
+  opacity: 0.5;
 }
 
 /* A table checkbox's target (K-14, D137). A bare checkbox measures 13px, and on the creditor payment
@@ -2299,6 +2384,22 @@ textarea.field:disabled {
 .select-check {
   flex: 0 0 auto;
   color: var(--t-accent);
+}
+/* The tick before the words, as in the lists of `ChoiceCell`: its column stands for every option, so the words begin
+   on one line, and the chosen one keeps the ink. */
+.select-pop--tick-before .select-option {
+  position: relative;
+  justify-content: flex-start;
+  padding-inline-start: calc(20px + 2 * var(--t-space-1));
+}
+.select-pop--tick-before .select-option[aria-selected='true'] {
+  color: var(--t-text);
+  font-weight: 500;
+}
+.select-pop--tick-before .select-check {
+  position: absolute;
+  inset-inline-start: var(--t-space-1);
+  color: var(--t-text);
 }
 
 /* Form layout primitives. One pattern, shared by every surface that stacks labelled controls.
@@ -2579,7 +2680,9 @@ textarea.field:disabled {
 .state-body {
   color: var(--t-text-dim);
   margin: 0;
-  max-width: 48ch;
+  /* One sentence, and it names a right: at 48ch its last word stood alone on a second line of a card with room. */
+  max-width: 72ch;
+  text-wrap: pretty;
 }
 
 /* The state panels' action used to carry its own `.state-action` button style: a second, parallel
@@ -2667,6 +2770,11 @@ textarea.field:disabled {
   opacity: 0;
   visibility: hidden;
   transition: opacity var(--t-motion-pill) var(--t-ease-out);
+}
+
+/* One sentence that belongs on one line (why an act is held back). */
+.tooltip--line {
+  max-width: min(480px, calc(100vw - 2 * var(--t-space-1)));
 }
 
 .tooltip-top {
@@ -3017,8 +3125,9 @@ textarea.field:disabled {
   cursor: pointer;
   text-align: left;
 }
+/* D297: a field under the pointer steps to the neutral edge (`appearance.hover_edge = akzent` restores the accent). */
 .rail-search:hover {
-  border-color: var(--t-accent);
+  border-color: var(--t-hover-edge);
 }
 .rail-search-label {
   flex: 1 1 auto;
@@ -3211,11 +3320,19 @@ textarea.field:disabled {
   border: 1px solid transparent;
   border-radius: var(--t-radius-md);
   background: transparent;
+  color: var(--t-text-dim);
   cursor: pointer;
 }
 
 .rail-env-btn:hover {
-  background: var(--t-bg-soft);
+  color: var(--t-text);
+}
+
+.rail-env-btn,
+.rail-fav-btn,
+.rail-fav-icon,
+.rail-icon-btn {
+  transition: color var(--t-motion-hover) var(--t-ease-out);
 }
 
 .rail-status {
@@ -3362,7 +3479,8 @@ textarea.field:disabled {
      the header's padding, so the chip strip and the toolbar under it start on the page's 16px edge with no negative
      margins, and the title's left edge is the same 60px on every page (SurfaceHeader.css lays the rows out). */
   .frame > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) {
-    min-height: 48px;
+    /* A head whose search is open keeps the height it stood in (HeadSearch.tsx). */
+    min-height: max(48px, var(--head-rest-height, 0px));
     padding-top: 0;
   }
   .frame > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) :is(.surface-header-back, .surface-header-title, .surface-header-subtitle) {
@@ -3370,7 +3488,7 @@ textarea.field:disabled {
   }
   /* A full-row part under the indent takes the row less the indent: at 100% plus 44px the subtitle hung 28px past the
      390px phone edge (class j, 26.11.2026, found on Kasse). */
-  .frame > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) :is(.surface-header-back, .surface-header-subtitle) {
+  .frame > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(.surface-header--record):not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) :is(.surface-header-back, .surface-header-subtitle) {
     flex-basis: calc(100% - 44px);
   }
   .rail-hamburger {
@@ -3478,7 +3596,6 @@ textarea.field:disabled {
 }
 
 .rail-resizer:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
 }
 
@@ -3522,15 +3639,9 @@ textarea.field:disabled {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  /* A thin scrollbar only if the strip outgrows a short viewport, transparent until the pointer is on
-     the rail (D201); the flyouts are fixed, so this never clips them. */
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-}
-
-.rail:hover .rail-icons,
-.rail-icons:focus-within {
-  scrollbar-color: var(--t-border-strong) transparent;
+  /* No bar, like the menu band above (owner, 21.12.2026: "for the menu we don't even need it"): a strip that outgrows
+     a short viewport scrolls by the wheel, the trackpad and the keyboard. The flyouts are fixed, so this never clips them. */
+  scrollbar-width: none;
 }
 
 .rail-icon-entry {
@@ -3555,14 +3666,6 @@ textarea.field:disabled {
 
 .rail-icon-btn:hover {
   color: var(--t-text);
-}
-
-/* The icon strip's hover follows the rail's (judge round 1 M2): weaker than the active pill, and only
-   on a pointer that hovers. */
-@media (hover: hover) {
-  .rail-icon-btn:hover {
-    background: var(--rail-hover, var(--t-bg-soft));
-  }
 }
 
 /* The active surface's icon: the same soft accent-tinted pill the tree's active row uses, so the
@@ -4000,7 +4103,6 @@ input[type='search']::-webkit-search-cancel-button {
 }
 @media (hover: hover) {
   .rail-fav-icon:hover {
-    background: var(--rail-hover);
     color: var(--t-text);
   }
 }
@@ -4089,7 +4191,7 @@ input[type='search']::-webkit-search-cancel-button {
   .frame--phone-bar > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) :is(.surface-header-back, .surface-header-title, .surface-header-subtitle) {
     margin-left: 0;
   }
-  .frame--phone-bar > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) :is(.surface-header-back, .surface-header-subtitle) {
+  .frame--phone-bar > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(.surface-header--record):not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) :is(.surface-header-back, .surface-header-subtitle) {
     flex-basis: 100%;
   }
   .frame--phone-bar .phone-bar {
@@ -4107,6 +4209,10 @@ input[type='search']::-webkit-search-cancel-button {
   .frame--phone-bar main,
   .frame--phone-bar #main-content {
     padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  }
+  /* The undo line stands above the bar, never under it. */
+  body:has(.frame--phone-bar) .rail-undo-toast {
+    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
   }
 }
 .phone-bar-item {
@@ -4167,7 +4273,11 @@ input[type='search']::-webkit-search-cancel-button {
   right: calc(var(--t-space-1) - 2px);
   margin: 0;
   transform: translateY(-50%);
-  background: var(--t-bg-elev);
+  /* The row's own hover fill, opaque, so the star covers a long label's end in the row's colour (the calm menu). */
+  background: var(--rail-hover-solid);
+}
+.rail-tree .rail-leaf[aria-current='page'] > .rail-pin {
+  background: var(--rail-current-solid);
 }
 /* The menu's view menu sits beside the fold toggle, at the head's right. */
 .rail-head-row > .page-view {
@@ -4307,18 +4417,10 @@ input[type='search']::-webkit-search-cancel-button {
   margin-left: auto;
 }
 /* An empty slot gives its width back at rest (nothing cut while the row has room, capture of 04.12: a long alias lost
-   its end to an empty slot). Under the pointer it keeps only what Mehr needs beyond the link's own padding (judge
-   04.12: "Lieferantenrechnungen" lost its end on hover): Mehr sits 4px from the row's edge, so the label may run to
-   Mehr's 24px target, and a label that fits at rest does not move. */
+   its end to an empty slot). It keeps that width under the pointer too (the calm menu, 21.12.2026: a hover never
+   re-lays a row): Mehr lies over the row's end on the row's opaque hover fill. */
 .rail-fav-slot:empty {
   min-width: 0;
-}
-.rail-fav-row:hover .rail-fav-slot:empty,
-.rail-fav-row:focus-within .rail-fav-slot:empty {
-  /* 24px target + its 2px inset, less the link's padding (16px - 1px) and the link's 8px gap, less the 5px the
-     glyph's dots leave at the target's left: the label may run to 4px before the dots (judge r3, measured 04.12:
-     "Lieferantenrechnungen" needs 154px, the old 5px slot left it 152px). */
-  min-width: 2px;
 }
 .rail-fav-slot > .rail-count {
   margin-left: 0;
@@ -4351,7 +4453,6 @@ input[type='search']::-webkit-search-cancel-button {
     visibility: visible;
   }
 }
-/* A menu row's Mehr ("Zu Favoriten"): over the count's place on hover and focus, like the D178 star it replaces. */
 .rail-leaf-more {
   position: absolute;
   top: 50%;
@@ -4359,7 +4460,7 @@ input[type='search']::-webkit-search-cancel-button {
   display: inline-flex;
   transform: translateY(-50%);
   border-radius: var(--t-radius-sm);
-  background: var(--t-bg-elev);
+  background: var(--rail-hover-solid);
   opacity: 0;
 }
 .rail-leaf-more .overflow-menu-trigger {
@@ -4376,51 +4477,28 @@ input[type='search']::-webkit-search-cancel-button {
 .rail-leaf-more:has([aria-expanded='true']) {
   opacity: 1;
 }
-/* D276 fix (owner's pick: every number names what it counts on hover): on a row that shows a count, Mehr never takes
-   the count's place. Under the pointer (or focus) it steps in BESIDE the count, on its left, so the count stays where
-   it was, its words on its own hover, and Mehr is one step to its left. Before, Mehr covered the count (even at rest,
-   invisible), so a real pointer on the number met «Mehr» and the count's words were never reachable. */
+.rail-leaf[aria-current='page'] > .rail-leaf-more {
+  background: var(--rail-current-solid);
+}
+/* The calm menu (owner, 21.12.2026: "no change of position in any way on hover"). Mehr ALWAYS lies over the row's end
+   and takes the count's place (D261), never a place of its own in the row: D276 let it step into the row beside the
+   count, which narrowed the label (a long one re-cut) and, at the fitted 22px pitch, made its 24px target push the row
+   taller, so every row below moved by 2px. The count's words left with the menu's tooltips, so the count simply steps
+   out under Mehr and comes back when the pointer leaves. */
 @media (hover: hover) {
-  .rail-leaf:has(> .rail-count, > .rail-badge) > .rail-leaf-more {
-    position: static;
-    order: 1;
-    flex: 0 0 auto;
-    display: none;
-    transform: none;
-    opacity: 1;
+  .rail-leaf:is(:hover, :focus-within) > :is(.rail-count, .rail-badge),
+  .rail-leaf:has(> .rail-leaf-more [aria-expanded='true']) > :is(.rail-count, .rail-badge) {
+    visibility: hidden;
   }
 
-  .rail-leaf:is(:hover, :focus-within):has(> .rail-count, > .rail-badge) > .rail-leaf-more,
-  .rail-leaf:has(> .rail-count, > .rail-badge) > .rail-leaf-more:has([aria-expanded='true']) {
-    display: inline-flex;
-  }
-
-  .rail-leaf:has(> .rail-leaf-more) > :is(.rail-count, .rail-badge) {
-    order: 2;
-  }
-
-  .rail-leaf:is(:hover, :focus-within):has(> .rail-leaf-more) > :is(.rail-count, .rail-badge) {
-    margin-left: 0;
-    padding-left: 0;
-  }
-
-  /* The same in Favoriten (calm): the count keeps a slot as wide as three digits at the row's end, and Mehr opens
-     left of that slot instead of over it. */
+  /* The same in Favoriten (calm): the count keeps a slot as wide as three digits at the row's end, and Mehr takes
+     that slot under the pointer (the count steps out, D261), so the label never meets it. */
   .rail-fav-list[data-fav-hover='calm'] {
     --rail-fav-count-w: 28px;
   }
 
   .rail-fav-list[data-fav-hover='calm'] .rail-fav-slot:has(> .rail-count, > .rail-badge) {
     min-width: var(--rail-fav-count-w);
-  }
-
-  .rail-fav-list[data-fav-hover='calm'] .rail-fav-row:is(:hover, :focus-within, :has([aria-expanded='true'])) .rail-fav-slot:has(> .rail-count, > .rail-badge),
-  .rail-fav-list[data-fav-hover='calm'] .rail-fav-row:is(:hover, :focus-within) .rail-fav-slot > .rail-badge {
-    visibility: visible;
-  }
-
-  .rail-fav-list[data-fav-hover='calm'] .rail-fav-row:has(.rail-fav-slot > :is(.rail-count, .rail-badge)) .rail-fav-controls {
-    right: calc(var(--t-space-2) + var(--rail-fav-count-w));
   }
 }
 @media (hover: none) {
@@ -4441,4 +4519,17 @@ input[type='search']::-webkit-search-cancel-button {
   .rail-leaf:has(> .rail-leaf-more) > .rail-count {
     visibility: visible;
   }
+}
+
+/* D297 (`appearance.row_actions = bei_hover`): the brass action button of a row stays neutral until the
+   row is under the pointer or holds focus. The default (`voll`) leaves the D137/D138 brass as it is. */
+:root[data-row-actions='bei_hover'] :is(tr, [role='row'], .bank-row):not(:hover, :focus-within) :is(.btn--accent, .bank-row__approve) {
+  background: transparent;
+  border-color: var(--t-border-strong);
+  color: var(--t-text-dim);
+}
+
+/* A document number in running text keeps to one line (`WholeNumbers`). */
+.whole-number {
+  white-space: nowrap;
 }

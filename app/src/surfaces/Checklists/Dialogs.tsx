@@ -8,6 +8,7 @@
  * front of every domain verb a posting row calls, D118 C4). Each carries its consequence sentence in
  * the body, keeps the typed value across a validation error, and renders its refusal inline.
  */
+import { DateField } from '../../components/DateField';
 import { Field } from '../../components/Field';
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
@@ -35,7 +36,7 @@ export interface StartDialogProps {
   /** The refusal code the last start returned, or null. */
   refusal: string | null;
   refusalPeriods: string[];
-  /** The `year_close` run that blocks a December start (`year_close_in_progress`). */
+  /** The run that blocks the start: the `year_close` run (`year_close_in_progress`), or the one a return was handed in on (`period_filed`). */
   refusalRunId: string | null;
   working: boolean;
   onStart: (templateId: TemplateId, period: string) => void;
@@ -137,10 +138,16 @@ export function StartDialog({ open, onClose, periodsFor, defaultPeriodFor, refus
         {refusal === 'year_close_in_progress' && (
           <p className="chk-dialog-error" role="alert">
             {t('checklists.start.yearInProgress')}{' '}
-            {refusalRunId !== null && <Link className="link-inline" to={`/checklisten?run=${encodeURIComponent(refusalRunId)}`}>{t('checklists.start.yearInProgressCta')}</Link>}
+            {refusalRunId !== null && <Link className="link-inline" onClick={onClose} to={`/abschluss?run=${encodeURIComponent(refusalRunId)}`}>{t('checklists.start.yearInProgressCta')}</Link>}
           </p>
         )}
-        {refusal !== null && !['needs_vat_config', 'period_not_filable', 'period_not_ended', 'year_already_closed', 'year_close_in_progress'].includes(refusal) && (
+        {refusal === 'period_filed' && (
+          <p className="chk-dialog-error" role="alert">
+            {t('checklists.start.handedIn', { period: refusalPeriods.map(periodTitle).join(', ') })}{' '}
+            {refusalRunId !== null && <Link className="link-inline" onClick={onClose} to={`/abschluss?run=${encodeURIComponent(refusalRunId)}`}>{t('checklists.start.handedInCta')}</Link>}
+          </p>
+        )}
+        {refusal !== null && !['needs_vat_config', 'period_not_filable', 'period_not_ended', 'year_already_closed', 'year_close_in_progress', 'period_filed'].includes(refusal) && (
           <p className="chk-dialog-error" role="alert">
             {t('checklists.error.refused', { code: refusal })}
           </p>
@@ -181,7 +188,7 @@ export function AttestDialog({ open, onClose, exportedAt, today, portalUrl, refu
     setLocalError(null);
     onAttest(date);
   };
-  const error = localError ?? (refusal === null ? null : refusal === 'attestation_before_export' && refusalDetail !== null ? t('checklists.attest.beforeExport', { exportedAt: refusalDetail }) : refusal === 'already_attested' ? t('checklists.attest.alreadyAttested', { date: refusalDetail ?? '' }) : t('checklists.error.refused', { code: refusal }));
+  const error = localError ?? (refusal === null ? null : refusal === 'attestation_before_export' && refusalDetail !== null ? t('checklists.attest.beforeExport', { exportedAt: refusalDetail }) : refusal === 'attestation_in_future' ? t('checklists.attest.inFuture') : refusal === 'already_attested' ? t('checklists.attest.alreadyAttested', { date: refusalDetail ?? '' }) : t('checklists.error.refused', { code: refusal }));
   return (
     <Modal
       open={open}
@@ -207,7 +214,7 @@ export function AttestDialog({ open, onClose, exportedAt, today, portalUrl, refu
           </a>
         </p>
         <Field label={t('checklists.attest.date')}>
-          <input className="field" id={`${id}-date`} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <DateField draft id={`${id}-date`} value={date || null} onChange={(iso) => setDate(iso ?? '')} />
         </Field>
         <p id={`${id}-consequence`} className="chk-consequence">
           {t('checklists.attest.consequence')}
@@ -223,6 +230,8 @@ export function AttestDialog({ open, onClose, exportedAt, today, portalUrl, refu
 }
 
 export interface GvDialogProps {
+  /** The step's own words: who approved differs with the legal form. */
+  title: string;
   open: boolean;
   onClose: () => void;
   today: string;
@@ -234,7 +243,7 @@ export interface GvDialogProps {
 }
 
 /** The GV attestation (S7): a date; a GV before the sign-off warns (D204: an optional note only when the workspace asks). */
-export function GvDialog({ open, onClose, today, signedAt, refusal, working, onAttest }: GvDialogProps) {
+export function GvDialog({ title, open, onClose, today, signedAt, refusal, working, onAttest }: GvDialogProps) {
   const t = useT();
   const askReason = useAskReason();
   const id = useId();
@@ -256,7 +265,7 @@ export function GvDialog({ open, onClose, today, signedAt, refusal, working, onA
     <Modal
       open={open}
       onClose={onClose}
-      title={t('checklists.gv.title')}
+      title={title}
       closeLabel={t('checklists.dialog.close')}
       describedById={`${id}-consequence`}
       footer={
@@ -272,7 +281,7 @@ export function GvDialog({ open, onClose, today, signedAt, refusal, working, onA
     >
       <form id={`${id}-form`} onSubmit={submit} className="chk-dialog-form">
         <Field label={t('checklists.gv.date')}>
-          <input className="field" id={`${id}-date`} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <DateField draft id={`${id}-date`} value={date || null} onChange={(iso) => setDate(iso ?? '')} />
         </Field>
         {predates && askReason && (
           <Field label={t('checklists.gv.reason')}>
@@ -374,13 +383,15 @@ export interface SignoffDialogProps {
   needsReference: boolean;
   referenceLabel?: string;
   referenceHint?: string;
+  /** The refusal in words, where the row has some; else the code. */
+  refusalWords?: string;
   refusal: string | null;
   working: boolean;
   onConfirm: (reference: string | null) => void;
 }
 
 /** The bridge review, the payment sign-off, the typed bank balance and the statements release: a confirm with an optional reference field. */
-export function SignoffDialog({ open, onClose, title, consequence, needsReference, referenceLabel, referenceHint, refusal, working, onConfirm }: SignoffDialogProps) {
+export function SignoffDialog({ open, onClose, title, consequence, needsReference, referenceLabel, referenceHint, refusalWords, refusal, working, onConfirm }: SignoffDialogProps) {
   const t = useT();
   const id = useId();
   const [reference, setReference] = useState('');
@@ -394,7 +405,7 @@ export function SignoffDialog({ open, onClose, title, consequence, needsReferenc
     setLocalError(null);
     onConfirm(needsReference ? reference.trim() : null);
   };
-  const error = localError ?? (refusal === null ? null : t('checklists.error.refused', { code: refusal }));
+  const error = localError ?? (refusal === null ? null : (refusalWords ?? t('checklists.error.refused', { code: refusal })));
   return (
     <Modal
       open={open}

@@ -199,7 +199,7 @@ function asGraphic(source: SwissQrSource): SwissQrCodeGraphic {
 // --- Geometry shared by both renderers ----------------------------------------------------------
 
 /** One axis-aligned rectangle in millimetres, relative to the top-left of the rendered graphic. */
-interface Rect {
+export interface Rect {
   x: number;
   y: number;
   width: number;
@@ -280,7 +280,7 @@ function darkRects(graphic: SwissQrCodeGraphic): ModuleRect[] {
  * The recognition symbol, centred on the code (IG v2.3 section 6.4.2), as its three drawn layers:
  * the white frame, the black square, and the two white bars that form the cross.
  */
-function crossRects(centreMm: number): Rect[] {
+export function crossRects(centreMm: number): Rect[] {
   const { sizeMm, whiteBorderMm, blackSquareMm, barThicknessMm, barLengthMm } = SWISS_CROSS;
   const centred = (edge: number): number => centreMm - edge / 2;
   return [

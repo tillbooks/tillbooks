@@ -42,7 +42,13 @@ import type { Result } from '../result.js';
 import { getSetting } from '../settings/settings.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { revenueAccountFor } from './invoice.js';
+import { isContainer } from './containerDeposits.js';
+import { standsErased } from './erasedContacts.js';
 import { bookDayOf, throughDayUtc } from '../time/day.js';
+import { sumLinks, type LinkQty } from './orderInvoiceLink.js';
+import { NOTHING, ceilMilli, isMore, lessExact, valueOf, whole, type Exact } from './unitMath.js';
+import { partAsAgreed, type BilledSoFar } from './lineAmount.js';
+import { discountOf } from './lineDiscount.js';
 
 export interface SoYearEndAccrualProposal {
   salesOrderId: string;
@@ -81,7 +87,13 @@ export type SoYearEndAccrualsOk = {
   closingDate: string;
   balanceAccount: string;
   proposals: SoYearEndAccrualProposal[];
-  skipped: { salesOrderId: string; orderNumber: string; reason: 'foreign_currency' | 'no_revenue_account' }[];
+  /** `accruals`, on `contact_erased` alone: the live accruals of the order that no proposal names. */
+  skipped: {
+    salesOrderId: string;
+    orderNumber: string;
+    reason: 'foreign_currency' | 'no_revenue_account' | 'contact_erased';
+    accruals?: { id: string; amountMinor: number; status: 'draft' | 'posted' }[];
+  }[];
   totalMinor: number;
   /** True when the caller lacks `read_sales`, so the order lines were left out of every proposal. */
   linesOmitted: boolean;
@@ -97,6 +109,7 @@ interface OrderRow {
   id: string;
   number: string;
   currency: string;
+  contact_id: string;
   order_date: string;
   confirmed_at: string | null;
   on_hold: number | null;
@@ -108,6 +121,11 @@ interface LineRow {
   description: string | null;
   unit_price_rappen: number;
   delivered_qty: number;
+  unit_num: number | null;
+  unit_den: number | null;
+  discount_kind: string | null;
+  discount_value: number | null;
+  discount_qty: number | null;
 }
 
 function accountNumberOf(ctx: WorkspaceContext, accountId: string): string | undefined {
@@ -119,13 +137,14 @@ function accountNumberOf(ctx: WorkspaceContext, accountId: string): string | und
 
 /**
  * The quantity (thousandths) of a line delivered by the closing date, as it stood then (D235 critic r3 MINOR 6): a
- * Lieferschein reversed after the closing date still counts as delivered at it.
+ * Lieferschein reversed after the closing date still counts as delivered at it, and so does one line of it (US-D03.40).
  */
 function deliveredBy(ctx: WorkspaceContext, order: OrderRow, line: LineRow, closingDate: string): number {
   const notes = ctx.store.db
     .prepare(
       `SELECT COUNT(*) AS n,
               COALESCE(SUM(CASE WHEN (dn.status = 'issued' OR (dn.status = 'reversed' AND dn.reversed_at >= ?))
+                                 AND (dl.reversed_at IS NULL OR dl.reversed_at >= ?)
                                  AND COALESCE(dn.shipped_on, substr(dn.issued_at, 1, 10)) <= ? THEN dl.qty ELSE 0 END), 0) AS qty
          FROM dn_line dl
          JOIN delivery_note dn ON dn.workspace_id = dl.workspace_id AND dn.id = dl.delivery_note_id
@@ -133,7 +152,7 @@ function deliveredBy(ctx: WorkspaceContext, order: OrderRow, line: LineRow, clos
     )
     // `reversed_at` is an instant: reversed after the closing date is on or after the start of the next BOOK day
     // (engine-book-day; the return movement is dated on that book day too, critic r3 R3-A4).
-    .get(throughDayUtc(ctx, closingDate), closingDate, ctx.workspaceId, line.id) as { n: number; qty: number };
+    .get(throughDayUtc(ctx, closingDate), throughDayUtc(ctx, closingDate), closingDate, ctx.workspaceId, line.id) as { n: number; qty: number };
   if (notes.n > 0) return notes.qty;
   // No Lieferschein: a line delivered at confirm (a service line). It counts from the confirm day.
   const day = order.confirmed_at !== null ? bookDayOf(ctx, order.confirmed_at) : order.order_date;
@@ -145,19 +164,38 @@ function deliveredBy(ctx: WorkspaceContext, order: OrderRow, line: LineRow, clos
  * notes dated by then, each as it stood at the closing date (D235 critic r3 M1): a document cancelled after it still
  * counts while its reversal entry is dated after the closing date, and a credit note dated after it reduces nothing.
  */
-function invoicedBy(ctx: WorkspaceContext, line: LineRow, closingDate: string): number {
-  const row = ctx.store.db
+function invoicedBy(ctx: WorkspaceContext, line: LineRow, closingDate: string): BilledSoFar {
+  const rows = ctx.store.db
     .prepare(
-      `SELECT COALESCE(SUM(l.qty), 0) AS qty FROM so_line_invoice l
+      `SELECT l.qty, l.net_minor AS net, d.type = 'credit_note' AS credit, COALESCE(dl.quantity_milli, 0) AS quantityMilli, dl.item_id AS itemId, dl.unit_num AS unitNum, dl.unit_den AS unitDen FROM so_line_invoice l
          JOIN document d ON d.workspace_id = l.workspace_id AND d.id = l.invoice_id
+         LEFT JOIN document_line dl ON dl.workspace_id = l.workspace_id AND dl.id = l.invoice_line_id
         WHERE l.workspace_id = ? AND l.so_line_id = ? AND d.posted_entry_id IS NOT NULL
           AND d.issue_date IS NOT NULL AND d.issue_date <= ?
           AND (d.status <> 'cancelled' OR EXISTS (
                 SELECT 1 FROM journal_entry r
                  WHERE r.workspace_id = d.workspace_id AND r.reverses_entry_id = d.posted_entry_id AND r.date > ?))`,
     )
-    .get(ctx.workspaceId, line.id, closingDate, closingDate) as { qty: number };
-  return row.qty;
+    .all(ctx.workspaceId, line.id, closingDate, closingDate) as (LinkQty & { net: number | null })[];
+  return { qty: sumLinks(rows, { itemId: line.item_id, unitNum: line.unit_num, unitDen: line.unit_den }), netMinor: rows.reduce((n, r) => n + (r.net ?? 0), 0) };
+}
+
+/**
+ * The exact quantity of a line that invoices dated AFTER the closing date bill, less what was credited on those same
+ * invoices. A credit note against an invoice of the year says nothing about them.
+ */
+function billedAfter(ctx: WorkspaceContext, line: LineRow, closingDate: string): Exact {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT l.qty, d.type = 'credit_note' AS credit, COALESCE(dl.quantity_milli, 0) AS quantityMilli, dl.item_id AS itemId, dl.unit_num AS unitNum, dl.unit_den AS unitDen FROM so_line_invoice l
+         JOIN document d ON d.workspace_id = l.workspace_id AND d.id = l.invoice_id
+         LEFT JOIN document o ON o.workspace_id = d.workspace_id AND o.id = d.credited_document_id
+         LEFT JOIN document_line dl ON dl.workspace_id = l.workspace_id AND dl.id = l.invoice_line_id
+        WHERE l.workspace_id = ? AND l.so_line_id = ? AND d.posted_entry_id IS NOT NULL AND d.status <> 'cancelled'
+          AND COALESCE(o.issue_date, d.issue_date) > ?`,
+    )
+    .all(ctx.workspaceId, line.id, closingDate) as LinkQty[];
+  return sumLinks(rows, { itemId: line.item_id, unitNum: line.unit_num, unitDen: line.unit_den });
 }
 
 export function salesOrderYearEndAccruals(ctx: WorkspaceContext, input: { closingDate?: unknown }): Result<SoYearEndAccrualsOk> {
@@ -172,14 +210,14 @@ export function salesOrderYearEndAccruals(ctx: WorkspaceContext, input: { closin
 
   const orders = ctx.store.db
     .prepare(
-      `SELECT id, number, currency, order_date, confirmed_at, on_hold FROM sales_order
+      `SELECT id, number, currency, contact_id, order_date, confirmed_at, on_hold FROM sales_order
         WHERE workspace_id = ? AND status NOT IN ('draft', 'cancelled') AND order_date <= ?
         ORDER BY order_date, number`,
     )
     .all(ctx.workspaceId, closingDate) as OrderRow[];
   const lineStmt = ctx.store.db.prepare(
     // D235 critic r3 M2 (coordinator decision): a charge line (shipping, packing) is left out entirely, conservative.
-    'SELECT id, item_id, description, unit_price_rappen, delivered_qty FROM so_line WHERE workspace_id = ? AND sales_order_id = ? AND ancillary = 0 ORDER BY sort',
+    'SELECT id, item_id, description, unit_price_rappen, delivered_qty, unit_num, unit_den, discount_kind, discount_value, discount_qty FROM so_line WHERE workspace_id = ? AND sales_order_id = ? AND ancillary = 0 ORDER BY sort',
   );
   // Critic r4 MAJOR 2: the one live (draft or posted) accrual of this order, account and period, whatever its amount.
   const existingStmt = ctx.store.db.prepare(
@@ -194,14 +232,38 @@ export function salesOrderYearEndAccruals(ctx: WorkspaceContext, input: { closin
       WHERE workspace_id = ? AND source_ref = ? AND period_end = ? AND status IN ('discarded', 'reversed')`,
   );
 
+  // The live accruals of an order on accounts that no proposal names.
+  const liveStmt = ctx.store.db.prepare(
+    `SELECT id, amount_minor AS amountMinor, status, source_ref AS ref FROM accrual
+      WHERE workspace_id = ? AND substr(source_ref, 1, length(?)) = ? AND period_end = ? AND status IN ('draft', 'posted')
+      ORDER BY rowid`,
+  );
+
   for (const order of orders) {
     const byAccount = new Map<string, SoYearEndAccrualProposal['lines']>();
     let missingAccount = false;
+    // An erased customer is billed nothing more: only what an invoice after the closing date bills is accrued.
+    const erased = standsErased(ctx, order.contact_id);
+    let neverBilled = false;
     for (const line of lineStmt.all(ctx.workspaceId, order.id) as LineRow[]) {
-      const open = deliveredBy(ctx, order, line, closingDate) - invoicedBy(ctx, line, closingDate);
-      if (open <= 0) continue;
-      const netMinor = Math.round((open * line.unit_price_rappen) / 1000);
+      // The amount from the exact quantity: a thousandth of a pallet of 2400 is 2.4 pieces of revenue.
+      const billed = invoicedBy(ctx, line, closingDate);
+      const delivered = lessExact(whole(deliveredBy(ctx, order, line, closingDate)), billed.qty);
+      let open = delivered;
+      if (erased && isMore(delivered, NOTHING)) {
+        const billedLater = billedAfter(ctx, line, closingDate);
+        if (isMore(delivered, billedLater)) {
+          if (!isContainer(ctx, line.item_id)) neverBilled = true;
+          open = billedLater;
+        }
+      }
+      if (!isMore(open, NOTHING)) continue;
+      // D04.3a: with a discount, what the open part adds to what was billed by then. The ordered quantity is not asked.
+      const discount = discountOf(line);
+      const netMinor = discount === null ? valueOf(open, line.unit_price_rappen) : partAsAgreed({ unitPriceMinor: line.unit_price_rappen, discount }, billed, open);
       if (netMinor <= 0) continue;
+      // A deposit is a debt, not earned by the delivery (J02 US-J02.10).
+      if (isContainer(ctx, line.item_id)) continue;
       const accountId = revenueAccountFor(ctx, line);
       const number = accountId === undefined ? undefined : accountNumberOf(ctx, accountId);
       if (number === undefined) {
@@ -209,8 +271,14 @@ export function salesOrderYearEndAccruals(ctx: WorkspaceContext, input: { closin
         continue;
       }
       const list = byAccount.get(number) ?? [];
-      list.push({ soLineId: line.id, description: line.description, openQtyMilli: open, unitPriceMinor: line.unit_price_rappen, netMinor });
+      list.push({ soLineId: line.id, description: line.description, openQtyMilli: ceilMilli(open), unitPriceMinor: line.unit_price_rappen, netMinor });
       byAccount.set(number, list);
+    }
+    if (neverBilled) {
+      const prefix = `sales_order:${order.id}:`;
+      const live = liveStmt.all(ctx.workspaceId, prefix, prefix, closingDate) as { id: string; amountMinor: number; status: 'draft' | 'posted'; ref: string }[];
+      const accruals = live.filter((a) => !byAccount.has(a.ref.slice(prefix.length))).map(({ id, amountMinor, status }) => ({ id, amountMinor, status }));
+      out.skipped.push({ salesOrderId: order.id, orderNumber: order.number, reason: 'contact_erased', accruals });
     }
     if (byAccount.size === 0 && !missingAccount) continue;
     if (order.currency !== base) {

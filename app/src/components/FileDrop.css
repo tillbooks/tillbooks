@@ -89,3 +89,11 @@
   border-color: var(--t-focus-border);
   box-shadow: var(--t-focus-ring);
 }
+
+/* The button and a second act beside it, on one line. */
+.file-drop-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}

@@ -31,6 +31,11 @@ import { weightedMinor } from '../deals/deals.js';
 import { lostReasonList } from '../deals/dealsW3.js';
 import type { DealRow } from '../deals/deals.js';
 import { computeIncomeStatement } from '../reports/statements.js';
+import { DEPOSITS_IN_NET_SQL, isContainer } from '../sales/containerDeposits.js';
+import { billedExact } from '../sales/orderInvoiceLink.js';
+import { inProportion } from '../sales/lineAmount.js';
+import { openNetIssued } from '../sales/orderDiscount.js';
+import { NOTHING, isMore, lessExact, valueOf, whole } from '../sales/unitMath.js';
 import { bookDayOf, bookToday, fromDayUtc, throughDayUtc } from '../time/day.js';
 
 /** The §H-ENUM base grouping set: single source, extended (never redefined) by a `deal` custom field. */
@@ -534,25 +539,25 @@ function ordersUninvoiced(ctx: WorkspaceContext, base: string): { id: string; qu
     )
     .all(ctx.workspaceId) as { id: string; quote_id: string | null; currency: string; expected_on: string | null }[];
   const lines = ctx.store.db.prepare(
-    `SELECT sl.qty, sl.closed_qty, sl.unit_price_rappen, sl.unit_price_base_rappen,
-            COALESCE((SELECT SUM(l.qty) FROM so_line_invoice l
-                        JOIN document inv ON inv.workspace_id = l.workspace_id AND inv.id = l.invoice_id
-                       WHERE l.workspace_id = sl.workspace_id AND l.so_line_id = sl.id
-                         AND inv.status NOT IN ('draft', 'cancelled')), 0) AS issued_qty
+    `SELECT sl.id, sl.item_id, sl.qty, sl.closed_qty, sl.unit_price_rappen, sl.unit_price_base_rappen, sl.discount_kind, sl.discount_value, sl.discount_qty
        FROM so_line sl WHERE sl.workspace_id = ? AND sl.sales_order_id = ?`,
   );
   return orders.map((o) => {
     let openMinor = 0;
     let reason: string | null = null;
-    for (const l of lines.all(ctx.workspaceId, o.id) as { qty: number; closed_qty: number; unit_price_rappen: number; unit_price_base_rappen: number | null; issued_qty: number }[]) {
-      const open = Math.max(0, l.qty - l.closed_qty - l.issued_qty);
-      if (open === 0) continue;
+    for (const l of lines.all(ctx.workspaceId, o.id) as { id: string; item_id: string | null; qty: number; closed_qty: number; unit_price_rappen: number; unit_price_base_rappen: number | null; discount_kind: string | null; discount_value: number | null; discount_qty: number | null }[]) {
+      // J02 US-J02.10: the deposit of a container will be a debt, no turnover.
+      if (isContainer(ctx, l.item_id)) continue;
+      const open = lessExact(whole(l.qty - l.closed_qty), billedExact(ctx, l.id, { issued: true }));
+      if (!isMore(open, NOTHING)) continue;
       const price = o.currency === base ? l.unit_price_rappen : l.unit_price_base_rappen;
       if (price === null) {
         reason = 'needs_fx_rate';
         break;
       }
-      openMinor += divideRoundHalfAway(open * price, 1000);
+      const gross = valueOf(open, l.unit_price_rappen);
+      // D04.3a: with a discount, in the proportion the open net has to the open gross.
+      openMinor += l.discount_kind === null ? valueOf(open, price) : inProportion(valueOf(open, price), openNetIssued(ctx, l, gross), gross);
     }
     return { id: o.id, quoteId: o.quote_id, expectedOn: o.expected_on, openMinor: reason === null ? openMinor : 0, reason };
   });
@@ -570,7 +575,7 @@ interface QuoteRowLite {
  * exactly one (see the module docblock): (a) weighted open deals by expected-close month (overdue
  * or dateless closes land in the FIRST period, the "could close now" bucket), (b) won deals with
  * no reachable invoice at 100 %, (c) sent, unexpired, DEAL-LESS quotes at 100 % of their
- * base-currency total. Foreign-currency quotes degrade into `excluded[]` (P9, §H-FX).
+ * base-currency total (without the deposits of containers, which are no turnover). Foreign-currency quotes degrade into `excluded[]` (P9, §H-FX).
  */
 export function revenue(ctx: WorkspaceContext, input: RevenueInput): Result {
   if (!Number.isInteger(input.horizonMonths) || input.horizonMonths < HORIZON_MIN || input.horizonMonths > HORIZON_MAX) {
@@ -640,7 +645,9 @@ export function revenue(ctx: WorkspaceContext, input: RevenueInput): Result {
   // (c) sent, unexpired quotes with NO deal on either side of the link (dedup, deal preferred).
   const quotes = ctx.store.db
     .prepare(
-      `SELECT q.id, q.currency, q.total_minor, q.valid_until FROM document q
+      `SELECT q.id, q.currency, q.valid_until, q.total_minor - COALESCE((SELECT SUM(l.line_total_minor) FROM document_line l
+                 JOIN container_item c ON c.workspace_id = l.workspace_id AND c.item_id = l.item_id AND c.ended_at IS NULL
+                WHERE l.workspace_id = q.workspace_id AND l.document_id = q.id AND COALESCE(l.optional, 0) = 0), 0) AS total_minor FROM document q
         WHERE q.workspace_id = ? AND q.type = 'quote' AND q.status = 'sent'
           AND q.deal_id IS NULL
           AND (q.valid_until IS NULL OR q.valid_until >= ?)
@@ -808,12 +815,12 @@ export function vsActual(ctx: WorkspaceContext, input: VsActualInput): Result {
   }
 
   // POSTED invoices issued in the period whose source chain reaches no deal: the revenue that never
-  // went through the pipeline, at `subtotal_minor` (net, matching the actual side).
+  // went through the pipeline, at `subtotal_minor` (net and without deposits, matching the actual side).
   const invoices = ctx.store.db
     .prepare(
-      `SELECT id, subtotal_minor, source_document_id FROM document
-        WHERE workspace_id = ? AND type = 'invoice' AND posted_entry_id IS NOT NULL
-          AND issue_date >= ? AND issue_date <= ?`,
+      `SELECT d.id, d.subtotal_minor - ${DEPOSITS_IN_NET_SQL} AS subtotal_minor, d.source_document_id FROM document d
+        WHERE d.workspace_id = ? AND d.type = 'invoice' AND d.posted_entry_id IS NOT NULL
+          AND d.issue_date >= ? AND d.issue_date <= ?`,
     )
     .all(ctx.workspaceId, window.start, window.end) as InvoiceRowLite[];
   let invoicedWithoutDealMinor = 0;

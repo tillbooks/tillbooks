@@ -259,7 +259,9 @@ test('list_documents carries the franc VAT on the new arms too, so the list cann
   for (const arm of Object.keys(ids)) {
     const row = listed.documents.find((d) => d.id === ids[arm]);
     assert.notEqual(row, undefined, `${arm} is missing from the list`);
-    assertShape(FIXTURE[arm], row, `list_documents(${arm})`);
+    // The list leaves out the texts of the document (A10 US-A10.26, title and reference included); all else is one shape.
+    const { intro: _intro, outro: _outro, title: _title, reference: _reference, ...listedShape } = FIXTURE[arm];
+    assertShape(listedShape, row, `list_documents(${arm})`);
     const single = readDoc(ctx, workspaceId, ids[arm]);
     for (const key of FX_KEYS) {
       assert.equal(row[key], single[key], `${arm}.${key}: the list and the detail disagree`);

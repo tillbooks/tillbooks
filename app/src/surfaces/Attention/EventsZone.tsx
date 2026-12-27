@@ -43,6 +43,10 @@ const KNOWN_SUMMARIES = new Set([
   'notifications.summary.invoice_sent',
   'notifications.summary.deal_stage_changed',
   'notifications.summary.payment_recorded',
+  'notifications.summary.own_iban_changed',
+  'notifications.summary.own_iban_added',
+  'notifications.summary.own_iban_returned',
+  'notifications.summary.own_iban_company',
 ]);
 
 function parseEvents(body: unknown): EventRow[] | null {

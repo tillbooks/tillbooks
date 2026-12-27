@@ -289,9 +289,7 @@ test('[FINDING F8] after the manual Skonto payment the Studio asks for, the next
   const p1 = w.call('liquidity_plan_propose', { floorMinor: 1_000_000, idempotencyKey: 'p1' });
   const line = p1.plan.lines.find((l) => l.vendorBillId === billId);
   assert.equal(line.reason, 'skonto_captured');
-  const d1 = w.call('liquidity_plan_draft_batches', { planId: p1.planId, bankAccountId: w.bankAccountId, idempotencyKey: 'd1' });
-  assert.equal(d1.error, 'nothing_to_draft');
-  assert.equal(d1.notDrafted[0].reason, 'skonto_needs_reduced_amount');
+  // Since 23.12.2026 the draft takes the Skonto itself (skonto-draft.test.mjs); this is the person who pays by hand.
   // "Zahle diese Rechnung selbst mit Abzug": the person pays CHF 1'059.38 at the bank and books it.
   const paid = w.call('record_payment', {
     direction: 'outgoing',
@@ -342,7 +340,7 @@ test('[FINDING F6] backup then restore: every Skonto term, plan-line vendor and 
 
   const bkp = w.call('create_backup', { idempotencyKey: 'bkp' });
   assert.equal(bkp.ok, true, JSON.stringify(bkp));
-  const restored = getAction('restore_backup').run(deps, { source: bkp.artifactRef, newWorkspaceName: 'Wiederhergestellt GmbH', confirmed: true, idempotencyKey: 'rb' });
+  const restored = getAction('restore_backup').run({ ...deps, embedder: /** @type {true} */ (true) }, { source: bkp.artifactRef, newWorkspaceName: 'Wiederhergestellt GmbH', confirmed: true, idempotencyKey: 'rb' });
   assert.equal(restored.ok, true, JSON.stringify(restored));
   const ws = restored.workspaceId;
   const db = deps.store.db;

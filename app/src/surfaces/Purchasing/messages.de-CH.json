@@ -72,7 +72,7 @@
       "new": "Neue Bestellung",
       "send": "Bestellung senden",
       "receipt": "Wareneingang erfassen",
-      "closeShort": "Restmenge schliessen",
+      "toRates": "Kurse öffnen", "closeShort": "Restmenge schliessen",
       "cancel": "Bestellung stornieren",
       "revise": "Bestellung ändern",
       "match": "Rechnung abgleichen",
@@ -141,12 +141,12 @@
     "savedViewDefault": "Standardansicht",
     "savedViewPersonal": "Meine Ansichten",
     "savedViewShared": "Geteilte Ansichten",
-    "billing": { "nothing_to_bill": "Nichts zu verrechnen", "to_bill": "Wartet auf Rechnung", "billed": "Verrechnet" },
-    "priceSource": { "supplier": "Lieferantenpreis in {currency}", "item_cost": "Einstandspreis des Artikels in {currency}" },
+    "billing": { "in_draft": "Rechnung im Entwurf", "nothing_to_bill": "Nichts zu verrechnen", "to_bill": "Wartet auf Rechnung", "billed": "Verrechnet" },
+    "priceSource": { "supplier": "Lieferantenpreis in {currency}", "blanket": "Preis des Rahmenvertrags in {currency}", "item_cost": "Einstandspreis des Artikels in {currency}" },
     "detailTab": { "lines": "Positionen", "history": "Verlauf", "files": "Dateien" },
     "matchStatus": { "matched": "Abgeglichen", "variance": "Abweichung", "overridden": "Trotz Abweichung freigegeben" },
     "w3": {
-      "field": {"lineProject": "Projekt der Position", "projectOfOrder": "Projekt der Bestellung", "lineDate": "Liefertermin der Position", "deliverToKind": "Lieferung an", "deliverToCustomer": "Kunde", "pick": "Wählen", "confirmBy": "Bestätigung bis", "buyer": "Einkäufer", "project": "Projekt", "kind": "Art", "validFrom": "Gültig ab", "validTo": "Gültig bis", "purchaseUnit": "Einkaufseinheit", "purchaseFactor": "Stück pro Einheit"},
+      "field": {"lineProject": "Projekt der Position", "projectOfOrder": "Projekt der Bestellung", "linePlace": "Lieferort der Position", "placeOfOrder": "Ort der Bestellung", "lineDate": "Liefertermin der Position", "deliverToKind": "Lieferung an", "deliverToCustomer": "Kunde", "pick": "Wählen", "confirmBy": "Bestätigung bis", "buyer": "Einkäufer", "project": "Projekt", "kind": "Art", "validFrom": "Gültig ab", "validTo": "Gültig bis", "purchaseUnit": "Einkaufseinheit", "purchaseFactor": "Stück pro Einheit"},
       "deliverTo": {"own": "Unsere Adresse", "location": "Lagerort", "customer": "Kunde"},
       "action": {"print": "Als PDF herunterladen", "submit": "Zur Freigabe einreichen", "approve": "Freigeben", "reject": "Ablehnen", "reopen": "Wieder öffnen", "delete": "Entwurf löschen", "callOff": "Abruf erstellen"},
       "approval": {"pending": "Freigabe offen", "approved": "Freigegeben", "rejected": "Abgelehnt"},
@@ -158,20 +158,74 @@
     },
     "d236": {
       "field": {
-        "orderDate": "Bestelldatum", "billing": "Verrechnung", "total": "Total", "currency": "Währung", "taxCode": "MWST-Code",
-        "taxCodePick": "MWST-Code wählen", "noVat": "Keine MWST", "freeText": "Freier Text", "text": "Text", "priceUnit": "Preiseinheit",
+        "priceIn": "Preis in {currency}", "orderDate": "Bestelldatum", "billing": "Verrechnung", "total": "Total", "currency": "Währung", "taxCode": "MWST-Code",
+        "taxCodePick": "MWST-Code wählen", "noVat": "Ohne MWST", "freeText": "Freier Text", "text": "Text", "priceUnit": "Preiseinheit",
         "perUnits": "pro {n}", "note": "Interne Notiz", "deliverTo": "Lieferadresse", "incoterm": "Incoterm", "incotermPlace": "Ort",
-        "shipVia": "Versandart", "paymentTerms": "Zahlungsfrist (Tage)", "headerText": "Kopftext", "footerText": "Fusstext",
+        "shipVia": "Versandart", "paymentTerms": "Zahlungsfrist", "headerText": "Kopftext", "footerText": "Fusstext",
         "amount": "Betrag", "supplierReference": "Referenz des Lieferanten", "confirmedDeliveryOn": "Bestätigter Liefertermin",
-        "net": "Netto", "vat": "MWST (erwartet)", "gross": "Brutto", "reason": "Grund", "own": "Eigene Felder"
+        "net": "Netto", "vat": "MWST (erwartet)", "gross": "Total inkl. MWST", "reason": "Grund", "own": "Eigene Felder"
       },
       "action": { "edit": "Entwurf bearbeiten", "duplicate": "Kopieren", "moreFields": "Weitere Angaben", "confirm": "Bestätigung erfassen" }
+    },
+    "hold": {
+      "mark": "Angehalten",
+      "said": "Seit {day}: {reason}",
+      "reason": "Grund für das Anhalten",
+      "hold": "Anhalten",
+      "release": "Freigeben"
+    },
+    "lastPrices": {
+      "title": "Letzte Preise",
+      "titlePer": "Letzte Preise pro {unit}",
+      "here": "Dieser Lieferant",
+      "elsewhere": "Andere Lieferanten",
+      "everyone": "Alle Lieferanten",
+      "qty": "{qty} ×",
+      "none": "Noch nie bestellt.",
+      "otherCurrency": "Andere Währung",
+      "takeRow": "{price} vom {day} übernehmen, {who}",
+      "takeBack": "Preis zurücknehmen"
+    },
+    "minimum": {"add": "Ergänzen", "sendAnyway": "Trotzdem senden", "reasonMissing": "Grund fehlt", "reading": "Mindestbestellwert wird gelesen", "sentBelow": "Unter Mindestbestellwert gesendet"},
+    "callOff": {"start": "Abrufen", "caption": "Aus der Rahmenbestellung abrufen", "from": "Abruf aus", "left": "Noch offen", "qty": "Abruf", "qtyIn": "Abruf, {unit}", "qtyOf": "Menge {line}", "noItem": "Nicht abrufbar", "over": "{qty} zu viel", "take": "{qty} nehmen", "all": "Alles", "nothing": "Noch keine Menge", "term": "Gültig"},
+    "advice": {
+      "orderBy": "Bestellen bis {day}",
+      "orderByLate": "Bestellen bis {day}, schon vorbei",
+      "below": "{missing} fehlen bis zum Mindestbestellwert {minimum}",
+      "otherCurrency": "Mindestbestellwert {minimum}, andere Währung als die Bestellung",
+      "step": "Ab {qty} {price}, total {next} statt {now}",
+      "take": "Menge auf {qty}"
+    },
+    "fill": {
+      "accountSkipped": "Position {n}: Konto {value} nicht übernommen ({reason})",
+      "codeSkipped": "Position {n}: MWST-Code {value} nicht übernommen ({reason})",
+      "accountReset": "Position {n}: Aufwandkonto neu {value}",
+      "codeReset": "Position {n}: MWST-Code neu {value}",
+      "agreementLineAssumed": "Position {n}: Dieser Artikel steht auf mehreren Positionen der Rahmenbestellung. Der Abruf nimmt die erste.",
+      "placeCleared": "Position {n}: Lieferort {value} entfernt",
+      "agreedPlace": "Position {n}: Vereinbarter Lieferort ist {value}",
+      "priceIsTillsOwn": "Position {n}: TILL hat diesen Preis selbst berechnet, darum lernt die Lieferantenpreisliste ihn nicht. Ist es wirklich sein Preis, trag ihn dort ein.",
+      "priceIsAgreed": "Position {n}: Der Preis kommt aus einer Rahmenbestellung, darum lernt die Lieferantenpreisliste ihn nicht.",
+      "reason": {
+        "unknown": "gibt es nicht mehr",
+        "archived": "archiviert",
+        "not_an_expense_or_asset_account": "kein Aufwand- oder Aktivkonto",
+        "reserved_account": "von TILL selbst bebucht",
+        "purchase_account_is_inventory": "die Lagerbewertung bucht darauf",
+        "wrong_direction": "kein Vorsteuer-Code",
+        "import_code": "Einfuhrsteuer",
+        "inactive": "inaktiv",
+        "not_valid_on_date": "an diesem Datum nicht gültig",
+        "supplier_not_foreign": "Lieferant im Inland",
+        "supplier_foreign": "Lieferant im Ausland"
+      }
     },
     "error": {
       "needs_supplier_email": "Der Lieferant hat keine E-Mail-Adresse. Ergänze sie beim Kontakt.",
       "needs_email_config": "Für diesen Arbeitsbereich ist kein Mailversand eingerichtet.",
       "needs_email_transport": "Der Mailversand ist eingerichtet, aber gerade nicht erreichbar.",
       "email_send_failed": "Die Mail konnte nicht gesendet werden.",
+      "send_running": "Diese Bestellung wird gerade versendet. Warte einen Moment, bevor du sie noch einmal schickst.",
       "needs_confirmation": "Das Senden braucht deine Bestätigung.",
       "send_outcome_unknown": "Ein früherer Versand ist vielleicht schon weg. Kläre es mit dem Lieferanten, bevor du nochmals sendest.",
       "blanket_not_billable": "Eine Rahmenbestellung wird nicht verrechnet, nur ihre Abrufe.",
@@ -192,6 +246,7 @@
       "invalid_transition": "Dieser Schritt ist im aktuellen Status nicht möglich.",
       "invalid_reference": "Diese Referenz existiert nicht.",
       "supplier_required": "Wähle einen Lieferanten.",
+      "invalid_unit": "Zur Einkaufseinheit gehört eine ganze Zahl Stück pro Einheit. Fülle beides aus oder leere beides.",
       "invalid_price": "Gib einen Preis ein, zum Beispiel 12,50.",
       "not_found": "Diese Bestellung gibt es nicht mehr.",
       "invalid_input": "Eine Angabe ist ungültig.",
@@ -199,6 +254,13 @@
       "tax_code_wrong_direction": "Dieser MWST-Code gehört zum Verkauf. Wähle einen Vorsteuer-Code oder «Keine MWST».",
       "tax_code_required": "Jede Position braucht einen MWST-Code, auch «Keine MWST».",
       "currency_mismatch": "Der Lieferantenpreis ist in einer anderen Währung als die Bestellung.",
+      "price_unknown": "Position {position} hat noch keinen Preis. Trage ihn ein, bei einem Gratismuster 0.00.",
+      "agreement_line_needed": "Position {position}: Dieser Artikel steht auf mehreren Positionen der Rahmenbestellung. Rufe ihn dort mit «Abrufen» ab.",
+      "agreement_on_hold": "Die Rahmenbestellung ist angehalten: gib zuerst sie frei.",
+      "below_supplier_minimum": "Die Bestellung liegt unter dem Mindestbestellwert des Lieferanten oder lässt sich nicht damit vergleichen. Ergänze sie, oder ändere den Mindestbestellwert beim Lieferanten.",
+      "order_on_hold": "Die Bestellung ist angehalten: gib sie zuerst frei.",
+      "release_by_holder": "Eine andere Person gibt diese Bestellung frei.",
+      "person_only": "Das macht nur eine Person.",
       "approval_required": "Diese Bestellung braucht zuerst eine Freigabe.",
       "approval_not_required": "Diese Bestellung braucht keine Freigabe.",
       "setting_off": "Das ist in den Einstellungen ausgeschaltet.",
@@ -238,6 +300,8 @@
       "noBill": "Noch keine Rechnung",
       "bill": "Rechnung",
       "billDraft": "Entwurf",
+      "draftNet": "Entwurf netto",
+      "voidNet": "Storniert netto",
       "billedNet": "Verrechnet netto",
       "match": "Abgleich",
       "variance": "Abweichung",
@@ -249,7 +313,7 @@
   "help": {
     "Purchasing": {
       "title": "Bestellungen",
-      "body": "Der Einkauf von der Bestellung über den Wareneingang bis zum Abgleich mit der Rechnung. Daneben führst du hier die offenen Mengen und die Lieferantenpreise.\n\nEine Bestellung durchläuft ihre Stationen: senden, Wareneingang erfassen, kurz schliessen, stornieren oder anpassen. Was möglich ist, folgt ihrem Status.\n\nDer Wareneingang bewegt den Lagerbestand. Geld bucht dieser Bereich nicht, das geschieht erst mit der Lieferantenrechnung.",
+      "body": "Der Einkauf von der Bestellung über den Wareneingang bis zum Abgleich mit der Rechnung, dazu die offenen Mengen und die Lieferantenpreise.\n\nWas mit einer Bestellung möglich ist, folgt ihrem Status: senden, Wareneingang erfassen, kurz schliessen, stornieren oder anpassen.\n\nDer Wareneingang bewegt den Lagerbestand. Geld bucht erst die Lieferantenrechnung.\n\nVor dem Senden kann dir eine Bestellung sagen, bis wann du bestellen musst, was bis zum Mindestbestellwert fehlt und ab welcher Menge es günstiger wird.\n\nGeht sie an mehrere Filialen, hat jede Position ihren eigenen Lieferort, und jede Filiale nimmt ihre Positionen selbst an.\n\nEine angehaltene Bestellung geht erst zum Lieferanten, wenn du sie freigibst.\n\nWas davon erscheint, wählst du in den Einstellungen unter «Einkauf».",
       "concepts": [],
       "docsPath": "introduction"
     }

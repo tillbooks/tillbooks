@@ -4,7 +4,7 @@
  * owner memory), and none writes: a filed figure is touched only as a read, the VAT return is never changed.
  *
  * The card check's provider side is the A43 settlement events already imported (`settlement_event`) for a source
- * whose booking template's clearing account IS the tender's account (1045 for cards, 1046 for TWINT). The provider
+ * whose clearing account on that day IS the tender's account (1045 for cards, 1046 for TWINT). The provider
  * API itself is the existing `SettlementFeedPort` / `pull_settlement` seam (D198, ka-card-api): no code here.
  */
 import type { WorkspaceContext } from '../../context.js';
@@ -13,6 +13,7 @@ import type { Result } from '../../result.js';
 import { findAccountByNumber } from '../accounts.js';
 import { cashSetting } from '../settings.js';
 import { TENDER_ACCOUNT_SETTING } from '../tenders.js';
+import { accountAt, ClearingBook } from '../../settlement/clearingDays.js';
 import { isTakingsDay, takingsInRange } from './takings.js';
 import type { TakingsView } from './takings.js';
 
@@ -83,6 +84,7 @@ export function cashCardCheck(ctx: WorkspaceContext, input: { from?: string; to?
   const takings = takingsInRange(ctx, range).filter((t) => t.entryStatus === 'posted');
   const findings: CardFinding[] = [];
   const checked: { tender: 'card' | 'twint'; accountNumber: string; sources: string[] }[] = [];
+  const book = new ClearingBook(ctx);
   for (const tender of ['card', 'twint'] as const) {
     const number = String(cashSetting<string>(ctx, TENDER_ACCOUNT_SETTING[tender]));
     const account = findAccountByNumber(ctx, number);
@@ -91,21 +93,13 @@ export function cashCardCheck(ctx: WorkspaceContext, input: { from?: string; to?
       const sum = t.tenders.filter((x) => x.tender === tender).reduce((s, x) => s + x.amountMinor, 0);
       if (sum !== 0) booked.set(t.day, (booked.get(t.day) ?? 0) + sum);
     }
-    // The sources whose template clears on this tender's account.
-    const sources = account === undefined
-      ? []
-      : (ctx.store.db.prepare('SELECT source_system, source_processor, template_json FROM settlement_template WHERE workspace_id = ?').all(ctx.workspaceId) as {
-          source_system: string;
-          source_processor: string;
-          template_json: string;
-        }[]).filter((s) => {
-          try {
-            return (JSON.parse(s.template_json) as { clearingAccountId?: string }).clearingAccountId === account.id;
-          } catch {
-            return false;
-          }
-        });
-    checked.push({ tender, accountNumber: number, sources: sources.map((s) => `${s.source_system}/${s.source_processor}`) });
+    // The sources that clear on this tender's account on some day of the range, each compared on those days only.
+    const clears = (day: string): boolean => account !== undefined && book.on(day).has(account.id);
+    const sources = account === undefined ? [] : book.lists.filter((l) => l.rows.some((r, i) => {
+      const next = l.rows[i + 1]?.from ?? null;
+      return r.accountId === account.id && (r.from === null || r.from <= range.to) && (next === null || next > range.from);
+    }));
+    checked.push({ tender, accountNumber: number, sources: sources.map((s) => `${s.system}/${s.processor}`) });
     // Only a day a tender was taken, or a provider states sales, is a finding candidate; no source: nothing to compare.
     if (sources.length === 0) continue;
     const provider = new Map<string, number>();
@@ -115,11 +109,12 @@ export function cashCardCheck(ctx: WorkspaceContext, input: { from?: string; to?
         GROUP BY day`,
     );
     for (const s of sources) {
-      for (const r of stmt.all(ctx.workspaceId, s.source_system, s.source_processor, range.from, range.to) as { day: string; total: number }[]) {
+      for (const r of stmt.all(ctx.workspaceId, s.system, s.processor, range.from, range.to) as { day: string; total: number }[]) {
+        if (accountAt(s.rows, r.day) !== account?.id) continue;
         provider.set(r.day, (provider.get(r.day) ?? 0) + r.total);
       }
     }
-    const days = [...new Set([...booked.keys(), ...provider.keys()])].sort();
+    const days = [...new Set([...booked.keys(), ...provider.keys()])].filter(clears).sort();
     for (const day of days) {
       const b = booked.get(day) ?? 0;
       const p = provider.get(day);

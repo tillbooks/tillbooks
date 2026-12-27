@@ -1,247 +1,225 @@
 /**
- * R-S2, the Saldenbilanz: every account that carries something, with the movement that produced it
- * and the proof that Soll equals Haben.
+ * The Saldenbilanz of the shelf (A08 §11): every account by class with opening, Soll, Haben and balance. A class folds,
+ * an account leads to its Kontoblatt for the same period.
  *
- * THE CLASS HEADERS ARE THE ENGINE'S OWN, not this component's. `groupByKmuClass` returns one bucket
- * per KMU leading digit with its labels, its account numbers and its `debitMinor`, `creditMinor` and
- * `closingMinor` subtotals. Those subtotals are rendered, never re-added in the browser. The header's
- * Eröffnung cell renders a dash because the bucket carries NO `openingMinor` (finding F6): a dash
- * beside three real figures is honest, and a computed fourth would be the browser doing arithmetic on
- * money.
+ * It opens in the chart's order and sorts and filters like every list (owner, 26.12.2026, in the place of D262). EVERY SUBTOTAL AND
+ * THE TOTAL ARE THE ENGINE'S, for the whole statement: a filter hides rows and never changes them, and their words say
+ * so. The files are the engine's too, and hold every account.
  *
- * THE TOTAL ROW'S Eröffnung AND Saldo ARE STRUCTURALLY ZERO, and this says so rather than letting it
- * look broken. `computeTrialBalance` accumulates both as `debit - credit` summed over every account,
- * so in any book that balances both are exactly `0.00`. Rendering them blank was considered and
- * rejected: `0.00` there is a real result, and hiding a real result to avoid explaining it is the
- * opposite of data honesty. A NON-ZERO figure in either cell is a genuine alarm, and it is exactly
- * what `debitEqualsCredit` and `closingTiesToLedger` are for.
- *
- * A ROW DRILLS TO AN ACCOUNT, NOT TO AN ENTRY. Only the Kontoblatt carries `entryId`
- * (`statements.ts:854`); a trial-balance row carries `account` and nothing else. So the row opens
- * that account's Kontoblatt for the same period, which is the honest one-hop path and the one
- * US-A08.1 actually describes. The chevron is PERSISTENT, never a hover reveal.
- *
- * ACCOUNT NAMES RENDER IN FULL. They are chart data, not labels this surface owns: the KMU seed's own
- * name for 1100 runs to 41 characters. The Bezeichnung column takes the remaining width and WRAPS
- * rather than truncating, because an operator who follows a row into `/accounts` has to find the name
- * they just read.
- *
- * THE EMPTY STATE IS A PANEL, and this is the one report where that is right. The engine skips any
- * account that neither moved nor carries a balance, so an empty Saldenbilanz has literally nothing to
- * draw. The Bilanz and the Erfolgsrechnung do render their structure at zero, and their copy differs
- * from this one's for exactly that reason.
+ * A row drills to an ACCOUNT and never to one booking: `trial_balance` carries no entry ids, by design.
  */
-import { useState } from 'react';
+import { useCallback, useMemo, type ReactNode } from 'react';
 
-import { useT, formatMoney, formatDate } from '../../i18n';
-import { EmptyState } from '../../components/states';
-import { HelpHint } from '../../components/HelpHint';
-import { ChevronGlyph } from './glyphs';
-import type { KmuGroup, TrialBalanceRow, TrialBalanceView } from './model';
+import { useT, formatDate } from '../../i18n';
+import { DataTable, type DataTableGroup } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList/useTableList';
+import { Tooltip } from '../../components/Tooltip';
+import { PageExplain } from '../../components/PageExplain';
+import { AlertGlyph } from './glyphs';
+import { archiveHead } from './BalanceSheet';
+import { Amount, CompareFigure, archiveOnly, figure, type FigureColumns, type Figures, isZero, signedFigure } from './parts';
+import type { KmuGroup, TrialBalanceView } from './model';
 
 export interface TrialBalanceProps {
   view: TrialBalanceView;
   locale: 'de' | 'en';
-  /** Open that account's Kontoblatt for the same period, in place (R27). */
-  onDrill: (accountId: string) => void;
+  phone: boolean;
+  hideZero: boolean;
+  info: ReactNode;
+  flagged: ReadonlySet<string>;
+  /** The address of that account's Kontoblatt for the same period. */
+  ledgerHref: (accountId: string) => string;
 }
 
-/** The rows of one class bucket, in the engine's own chart order. */
-function rowsOf(view: TrialBalanceView, group: KmuGroup): TrialBalanceRow[] {
-  const numbers = new Set(group.accounts);
-  return view.rows.filter((row) => numbers.has(row.account.number));
+interface Movement {
+  openingMinor: number;
+  debitMinor: number;
+  creditMinor: number;
+  closingMinor: number;
+  compareClosingMinor?: number;
+  deltaMinor?: number;
 }
 
-export function TrialBalance({ view, locale, onDrill }: TrialBalanceProps) {
+/** An account, or the computed result of earlier years (D331), which is no account and leads nowhere. */
+interface Line extends Movement {
+  key: string;
+  /** The class it stands in. */
+  group: string;
+  accountId: string | null;
+  number: string;
+  name: string;
+}
+
+const figuresOf = (row: Movement): Figures => ({ main: row.closingMinor, compare: row.compareClosingMinor, delta: row.deltaMinor });
+const nothing = (row: Movement): boolean => row.openingMinor === 0 && row.debitMinor === 0 && row.creditMinor === 0 && isZero(figuresOf(row));
+
+export function TrialBalance({ view, locale, phone, hideZero, info, flagged, ledgerHref }: TrialBalanceProps) {
   const t = useT();
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const currency = view.baseCurrency;
-  const comparing = view.compareTo !== undefined;
-  // G13: with an archive comparative, the column header carries the Vorsystem label and covered
-  // range ITSELF (spec §6 safeguard 5), and an absent figure renders a dash with its reason on
-  // hover, never a zero and never an empty cell that could read as one.
-  const compareHead =
-    view.comparative !== undefined
-      ? t('reports.comparative.prior', {
-          system: view.comparative.system ?? '?',
-          from: view.comparative.coveredFrom ?? '?',
-          to: view.comparative.coveredTo ?? '?',
-        })
-      : t('reports.compare.columnBalance', { date: formatDate(view.compareTo?.end ?? '') });
-  const compareCell = (value: number | undefined) =>
-    value !== undefined ? (
-      formatMoney(value, currency)
-    ) : view.comparative === undefined ? (
-      ''
-    ) : (
-      <span
-        title={
-          view.comparative.status === 'partial'
-            ? t('reports.comparative.partialPeriod')
-            : t('reports.comparative.noData')
-        }
-      >
-        {'\u2013'}
-      </span>
-    );
+  const compare = useMemo(
+    () => (view.compareTo === undefined ? null : view.comparative !== undefined ? archiveHead(view.comparative, t) : { head: formatDate(view.compareTo.end), tip: null }),
+    [view.compareTo, view.comparative, t],
+  );
+  const cols = useMemo<FigureColumns>(
+    () => ({ currency, head: t('reports.column.balance'), compare, deltaColumn: true, comparative: view.comparative, phone }),
+    [currency, compare, view.comparative, phone, t],
+  );
 
-  if (view.rows.length === 0) {
-    return (
-      <EmptyState
-        title={t('reports.tab.trialBalance')}
-        hint={t('reports.empty.trialBalance')}
-        action={{ label: t('reports.empty.trialBalanceAction'), to: '/journal' }}
-      />
-    );
-  }
-
-  const toggle = (key: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
+  const rows = useMemo<Line[]>(() => {
+    const all = view.groups.flatMap((group) => {
+      const numbers = new Set(group.accounts);
+      const lines = view.rows
+        .filter((row) => numbers.has(row.account.number))
+        .map((row): Line => ({ ...row, key: row.account.id, group: group.key, accountId: row.account.id, number: row.account.number, name: row.account.name }))
+        .filter((row) => !(hideZero && nothing(row)));
+      const prior = view.priorYears?.kmuClass === group.key ? view.priorYears : undefined;
+      if (prior === undefined) return lines;
+      const name = t(`reports.computed.carried.${prior.closingMinor === 0 ? 'zero' : prior.closingMinor > 0 ? 'loss' : 'profit'}`);
+      return [...lines, { ...prior, key: `prior:${group.key}`, group: group.key, accountId: null, number: '', name }];
     });
-  };
+    return all;
+  }, [view, hideZero, t]);
+
+  /** The figures of a line that is no row, under the columns that show them. */
+  const under = useCallback(
+    (row: Movement): Record<string, ReactNode> => ({
+      ...(phone
+        ? {}
+        : {
+            opening: <Amount text={figure(row.openingMinor, currency)} />,
+            debit: <Amount text={figure(row.debitMinor, currency)} />,
+            credit: <Amount text={figure(row.creditMinor, currency)} />,
+          }),
+      balance: <Balance row={figuresOf(row)} cols={cols} />,
+      ...(phone || cols.compare === null
+        ? {}
+        : {
+            compare: <CompareFigure value={row.compareClosingMinor} cols={cols} delta={row.deltaMinor} />,
+            difference: row.deltaMinor === undefined ? '–' : <Amount text={signedFigure(row.deltaMinor, currency)} />,
+          }),
+    }),
+    [phone, currency, cols],
+  );
+
+  const columns = useMemo<TableColumn<Line>[]>(() => {
+    const amount = (key: string, header: string, of: (row: Line) => number | undefined, tip?: string | null): TableColumn<Line> => ({
+      key,
+      header,
+      kind: 'amount',
+      ...(tip === null || tip === undefined ? {} : { tip }),
+      value: (row) => {
+        const minor = of(row);
+        return minor === undefined ? null : { minor, currency };
+      },
+      render: (row) => under(row)[key],
+    });
+    return [
+      {
+        key: 'account',
+        header: t('reports.column.account'),
+        kind: 'account',
+        name: true,
+        value: (row) => ({ number: row.number, name: row.name }),
+        render: (row) =>
+          row.accountId === null ? (
+            <Tooltip content={t('reports.computed.carriedTip')}>
+              <span tabIndex={0}>{row.name}</span>
+            </Tooltip>
+          ) : (
+            <>
+              {flagged.has(row.accountId) && <AlertGlyph className="rp-flag" size={16} aria-label={t('reports.mismatch.flag')} />}
+              <span className="rp-account-no">{row.number}</span> {row.name}
+            </>
+          ),
+      },
+      ...(phone
+        ? []
+        : [
+            amount('opening', t('reports.column.opening'), (r) => r.openingMinor),
+            amount('debit', t('reports.column.debit'), (r) => r.debitMinor),
+            amount('credit', t('reports.column.credit'), (r) => r.creditMinor),
+          ]),
+      amount('balance', t('reports.column.balance'), (r) => r.closingMinor, phone && compare !== null ? `${t('reports.column.balance')} / ${compare.tip ?? compare.head}` : null),
+      ...(phone || compare === null ? [] : [amount('compare', compare.head, (r) => r.compareClosingMinor, compare.tip), amount('difference', t('reports.difference'), (r) => r.deltaMinor)]),
+    ];
+  }, [t, phone, compare, currency, under, flagged]);
+
+  const group = useCallback(
+    (shown: readonly Line[]): DataTableGroup<Line>[] =>
+      view.groups.flatMap((one) => {
+        const mine = shown.filter((row) => row.group === one.key);
+        const all = rows.filter((row) => row.group === one.key).length;
+        // A class whose every row is filtered out goes with them; one without an account in it stays, as its subtotal is part of the total.
+        if (mine.length === 0 && (all > 0 || hideZero || shown.length < rows.length)) return [];
+        return [{ key: one.key, header: <ClassName group={one} locale={locale} of={mine.length === all ? null : { shown: mine.length, total: all }} />, rows: mine, figures: under(one), ...(one.key === '?' ? { aside: <PageExplain of="outsideChart" help={{ label: t('reports.kmuClass.unclassifiedLabel'), title: t('reports.kmuClass.unclassifiedTitle') }} /> } : {}) }];
+      }),
+    [view.groups, rows, hideZero, locale, under, t],
+  );
+
+  const list = useTableList<Line>({
+    // A phone has other columns: a choice made on the desktop would leave it without its figures.
+    id: phone ? 'reports.trial.phone' : 'reports.trial',
+    columns,
+    rows,
+    rowKey: (row) => row.key,
+    loads: 'all',
+    group,
+    fixed: ({ rows: shown, narrowed }) => {
+      const only = [archiveOnly(view.comparative?.unlisted, t), archiveOnly(view.comparative?.unassignedNetMinor, t)];
+      return {
+        // What the prior system alone holds is part of its total, so it stands with it, also under a filter.
+        last: only.flatMap((one, at) =>
+          one === null || cols.compare === null
+            ? []
+            : [{
+                key: String(at),
+                words: <Tooltip content={one.tip}><span className="rp-dim" tabIndex={0}>{one.words}</span></Tooltip>,
+                figures: { [phone ? 'balance' : 'compare']: phone ? <small className="rp-under"><Amount text={figure(one.amountMinor, currency)} /></small> : <Amount text={figure(one.amountMinor, currency)} /> },
+              }],
+        ),
+        foot: {
+          words: (
+            <>
+              {narrowed ? t('reports.trialBalance.wholeTotal', { shown: shown.length, total: rows.length }) : t('reports.total')}
+              {info}
+            </>
+          ),
+          figures: under(view.totals),
+        },
+      };
+    },
+  });
 
   return (
-    <div className="rp-table-wrap">
-      <table className="rp-table">
-        <caption className="rp-sr">
-          {t('reports.heading.trialBalance', {
-            from: formatDate(view.period.start),
-            to: formatDate(view.period.end),
-          })}
-        </caption>
-        <thead>
-          <tr>
-            <th scope="col">{t('reports.column.number')}</th>
-            <th scope="col">{t('reports.column.name')}</th>
-            <th scope="col" className="rp-num">
-              {t('reports.column.opening')}
-            </th>
-            <th scope="col" className="rp-num">
-              {t('reports.column.debit')}
-            </th>
-            <th scope="col" className="rp-num">
-              {t('reports.column.credit')}
-            </th>
-            <th scope="col" className="rp-num">
-              {t('reports.column.balance')}
-            </th>
-            {comparing && (
-              <>
-                <th scope="col" className="rp-num">
-                  {compareHead}
-                </th>
-                <th scope="col" className="rp-num">
-                  {t('reports.delta')}
-                </th>
-              </>
-            )}
-            <th scope="col">
-              <span className="rp-sr">{t('reports.account')}</span>
-            </th>
-          </tr>
-        </thead>
-        {view.groups.map((group) => {
-          const isCollapsed = collapsed.has(group.key);
-          const label = locale === 'de' ? group.labels.de : group.labels.en;
-          return (
-            <tbody key={group.key}>
-              <tr className="rp-group">
-                <th scope="colgroup" colSpan={2}>
-                  <button
-                    type="button"
-                    className="rp-collapse"
-                    aria-expanded={!isCollapsed}
-                    onClick={() => toggle(group.key)}
-                  >
-                    <ChevronGlyph className={`rp-chev${isCollapsed ? '' : ' rp-chev--open'}`} />
-                    <span>{label}</span>
-                  </button>
-                  {group.key === '?' && (
-                    <HelpHint
-                      label={t('reports.kmuClass.unclassifiedLabel')}
-                      title={t('reports.kmuClass.unclassifiedTitle')}
-                      body={t('reports.kmuClass.unclassifiedHint')}
-                    />
-                  )}
-                </th>
-                {/* No `openingMinor` on a bucket (F6): a dash, never a figure this component added. */}
-                <td className="rp-num rp-dim">{t('reports.noOpening')}</td>
-                <td className="rp-num rp-money t-money">{formatMoney(group.debitMinor, currency)}</td>
-                <td className="rp-num rp-money t-money">{formatMoney(group.creditMinor, currency)}</td>
-                <td className="rp-num rp-money t-money">{formatMoney(group.closingMinor, currency)}</td>
-                {comparing && (
-                  <>
-                    <td className="rp-num" />
-                    <td className="rp-num" />
-                  </>
-                )}
-                <td />
-              </tr>
-              {!isCollapsed &&
-                rowsOf(view, group).map((row) => (
-                  <tr key={row.account.id}>
-                    <th scope="row" className="rp-numeric-cell">
-                      {row.account.number}
-                    </th>
-                    <td className="rp-name">{row.account.name}</td>
-                    <td className="rp-num rp-money t-money">{formatMoney(row.openingMinor, currency)}</td>
-                    <td className="rp-num rp-money t-money">{formatMoney(row.debitMinor, currency)}</td>
-                    <td className="rp-num rp-money t-money">{formatMoney(row.creditMinor, currency)}</td>
-                    <td className="rp-num rp-money t-money">{formatMoney(row.closingMinor, currency)}</td>
-                    {comparing && (
-                      <>
-                        <td className="rp-num rp-money t-money">{compareCell(row.compareClosingMinor)}</td>
-                        <td className="rp-num rp-money t-money">
-                          {row.deltaMinor === undefined ? '' : formatMoney(row.deltaMinor, currency)}
-                        </td>
-                      </>
-                    )}
-                    <td className="rp-row-action">
-                      <button
-                        type="button"
-                        className="rp-drill"
-                        onClick={() => onDrill(row.account.id)}
-                        aria-label={t('reports.rowActionsFor', {
-                          account: `${row.account.number} ${row.account.name}`,
-                        })}
-                      >
-                        <ChevronGlyph />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-            </tbody>
-          );
-        })}
-        <tfoot>
-          <tr>
-            <th scope="row" colSpan={2}>
-              {t('reports.total')}
-              <HelpHint
-                label={t('reports.trialBalance.totalsLabel')}
-                title={t('reports.trialBalance.totalsTitle')}
-                body={t('reports.trialBalance.totalsNetToZero')}
-                placement="top"
-              />
-            </th>
-            <td className="rp-num rp-money t-money">{formatMoney(view.totals.openingMinor, currency)}</td>
-            <td className="rp-num rp-money t-money">{formatMoney(view.totals.debitMinor, currency)}</td>
-            <td className="rp-num rp-money t-money">{formatMoney(view.totals.creditMinor, currency)}</td>
-            <td className="rp-num rp-money t-money">{formatMoney(view.totals.closingMinor, currency)}</td>
-            {comparing && (
-              <>
-                <td className="rp-num" />
-                <td className="rp-num" />
-              </>
-            )}
-            <td />
-          </tr>
-        </tfoot>
-      </table>
-    </div>
+    <DataTable
+      list={list}
+      caption={t('reports.heading.trialBalance', { from: formatDate(view.period.start), to: formatDate(view.period.end) })}
+      collapsibleGroups
+      rowHref={(row) => (row.accountId === null ? undefined : ledgerHref(row.accountId))}
+    />
+  );
+}
+
+/** The balance of a line; on a phone the comparison stands below it. */
+function Balance({ row, cols }: { row: Figures; cols: FigureColumns }) {
+  return (
+    <>
+      <Amount text={figure(row.main, cols.currency)} />
+      {cols.phone && cols.compare !== null && (
+        <small className="rp-under">
+          <CompareFigure value={row.compare} cols={cols} delta={row.delta} />
+        </small>
+      )}
+    </>
+  );
+}
+
+function ClassName({ group, locale, of }: { group: KmuGroup; locale: 'de' | 'en'; of: { shown: number; total: number } | null }) {
+  const t = useT();
+  return (
+    <>
+      {locale === 'de' ? group.labels.de : group.labels.en}
+      {of !== null && <span className="rp-dim"> {t('reports.trialBalance.classPart', of)}</span>}
+    </>
   );
 }

@@ -26,6 +26,11 @@ export const COSTING_COMPONENTS = [
   'revenue',
   // D239 pj-exp-cost: E02 expense-claim lines tagged with the project, on a posted, not reversed claim.
   'expense_claims',
+  // D285 KR1-C1 (US-A01.K28): expense lines carrying the project in their own journal_line.project_id column, on
+  // entries no side table owns. Their income lines join 'revenue'.
+  'journal',
+  // Row stock-job (J02 US-J02.9): goods taken from the store for the project.
+  'goods',
 ] as const;
 export type CostingComponent = (typeof COSTING_COMPONENTS)[number];
 

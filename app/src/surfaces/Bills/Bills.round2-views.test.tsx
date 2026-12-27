@@ -93,6 +93,35 @@ describe('A49: supplier credit notes', () => {
     expect(writesOf(calls, 'create_vendor_credit')).toHaveLength(1);
   });
 
+  it('US-D00.14a: a bill on several accounts asks which one the credit reduces, from the accounts the engine names', async () => {
+    const calls = renderBills(
+      {
+        ...CREDITS,
+        create_vendor_credit: (input) =>
+          input.expenseAccountId === undefined
+            ? reject({ error: 'needs_account', field: 'expenseAccountId', reason: 'several_accounts', accounts: [{ accountId: 'acc_56', number: '6500', netMinor: 100000 }, { accountId: 'acc_x', number: '4400', netMinor: 50000 }] })
+            : ok({ vendorCreditId: 'vcr_4' }),
+        post_vendor_credit: ok({ vendorCreditId: 'vcr_4', entryId: 'je_11' }),
+      },
+      '/bills?tab=credits&creditFor=vbill_2',
+    );
+    const dialog = await screen.findByRole('dialog', { name: 'Gutschrift erfassen' });
+    await within(dialog).findByText(/Korrigiert LG-2026-0093/);
+    expect(within(dialog).queryByLabelText('Aufwand- oder Aktivkonto')).not.toBeInTheDocument();
+    await userEvent.type(dialog.querySelector('#credit-amount') as HTMLElement, '50');
+    const post = within(dialog).getByRole('button', { name: 'Buchen' });
+    await userEvent.click(post);
+    expect(await within(dialog).findByText('Wähle das Konto, das die Gutschrift mindert.')).toBeInTheDocument();
+    expect(within(dialog).getByText(/Lieferant und MWST kommen von der Rechnung/)).toBeInTheDocument();
+    expect(post).toBeDisabled();
+    await userEvent.click(within(dialog).getByLabelText('Aufwand- oder Aktivkonto'));
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['6500 Verwaltungs- und Bürokosten', '4400']);
+    await userEvent.click(screen.getByRole('option', { name: '4400' }));
+    await userEvent.click(post);
+    await waitFor(() => expect(writesOf(calls, 'post_vendor_credit')).toHaveLength(1));
+    expect(writesOf(calls, 'create_vendor_credit')[1]).toMatchObject({ correctsBillId: 'vbill_2', expenseAccountId: 'acc_x' });
+  });
+
   it('without a bill the supplier, account and code are asked, and an output code reads in words', async () => {
     const calls = renderBills(
       { ...CREDITS, create_vendor_credit: reject({ error: 'needs_input_tax_code', taxCode: 'UST81' }) },
@@ -190,6 +219,7 @@ describe('A47: Anzahlungen', () => {
     await waitFor(() => expect(writesOf(calls, 'apply_supplier_prepayment')).toHaveLength(1));
     // The amount defaults to the smaller of the bill's and the Anzahlung's open amount.
     expect(writesOf(calls, 'apply_supplier_prepayment')[0]).toMatchObject({ supplierPrepaymentId: 'spp_1', vendorBillId: 'vbill_3', amountMinor: 108100 });
+    expect(writesOf(calls, 'apply_supplier_prepayment')[0], 'the engine chooses the day').not.toHaveProperty('date');
   });
 
   it('a chart without 1190 reads "Konto 1190 fehlt im Kontenplan"', async () => {
@@ -262,8 +292,10 @@ describe('the Kreditoren reports', () => {
       asOf: '2026-06-30',
       baseCurrency: 'CHF',
       bucketKeys: ['0-30', '31-60', '61-90', '90+'],
-      vendors: [{ vendorId: 'contact_3', vendorName: 'Werkstoff AG', notDueMinor: 0, buckets: { '0-30': 0, '31-60': 0, '61-90': 0, '90+': 216200 }, totalMinor: 216200, bills: 2 }],
-      totalMinor: 216200,
+      vendors: [{ vendorId: 'contact_3', vendorName: 'Werkstoff AG', notDueMinor: 0, buckets: { '0-30': 0, '31-60': 0, '61-90': 0, '90+': 216200 }, totalMinor: 216200, bills: 2 },
+        { vendorId: 'contact_4', vendorName: 'Papier Probe GmbH', notDueMinor: 50000, buckets: { '0-30': 10810, '31-60': 0, '61-90': 0, '90+': 0 }, totalMinor: 60810, bills: 2 }],
+      columnTotals: { notDueMinor: 50000, buckets: { '0-30': 10810, '31-60': 0, '61-90': 0, '90+': 216200 } },
+      totalMinor: 277010,
     }),
     vendor_vorsteuer: ok({
       from: '2026-01-01',
@@ -287,9 +319,40 @@ describe('the Kreditoren reports', () => {
     renderBills(REPORTS, '/bills?tab=reports');
     const row = await screen.findByRole('row', { name: /Werkstoff AG/ });
     expect(row).toHaveTextContent(/2['’]?162\.00/);
-    expect(screen.getByRole('columnheader', { name: 'Über 90 Tage' })).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'Bis 30 Tage' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Über 90 Tage/ })).toBeInTheDocument();
     expect(row.querySelector('.t-num')).not.toBeNull();
+  });
+
+  it('bills-3: the Fälligkeit columns are apart (nicht fällig, then from 1 day), empty where nothing stands, and each has its total', async () => {
+    renderBills(REPORTS, '/bills?tab=reports');
+    const row = await screen.findByRole('row', { name: /Papier Probe GmbH/ });
+    const cells = (r: HTMLElement) => [...r.querySelectorAll('th:not(.data-table-end), td:not(.data-table-end)')].map((c) => (c.textContent ?? '').replace('’', "'"));
+    expect([...document.querySelectorAll('th[data-col-key]')].map((h) => h.getAttribute('data-col-key'))).toEqual(['vendor', 'notDue', 'b:0-30', 'b:31-60', 'b:61-90', 'b:90+', 'total']);
+    // One currency, so it stands once in each head and the figures leave it out.
+    expect(screen.getByRole('columnheader', { name: /^Nicht fällig/ })).toHaveTextContent('CHF');
+    expect(cells(row)).toEqual(['Papier Probe GmbH', '500.00', '108.10', '', '', '', '608.10']);
+    expect(cells(screen.getByRole('row', { name: /^Total/ }))).toEqual(['Total', '500.00', '108.10', '', '', "2'162.00", "2'770.10"]);
+  });
+
+  it('D341: Fälligkeit asks for a past day, and names the way to account 2000 when credits or money on account lower it', async () => {
+    const aging = (REPORTS.vendor_aging as { body: Record<string, unknown> }).body;
+    const calls = renderBills({ ...REPORTS, vendor_aging: ok({ ...aging, openCreditMinor: 10810, notOnDayMinor: 7000, onAccountMinor: 0, payablesBalanceMinor: 259200 }) }, '/bills?tab=reports');
+    const way = await screen.findByLabelText('Von den Rechnungen zu Konto 2000');
+    expect(way).toHaveTextContent(/Offene Rechnungen.*Offene Gutschriften.*108\.10.*Später datiert oder storniert.*70\.00.*Konto 2000.*2.592\.00/);
+    expect(within(way).queryByText('Auf Konto bezahlt')).toBeNull();
+    expect(within(way).queryByText('Fremdwährungsbewertung')).toBeNull();
+    expect(writesOf(calls, 'vendor_aging').at(-1)).not.toHaveProperty('asOf');
+    const day = screen.getByLabelText('Stichtag');
+    await userEvent.clear(day);
+    await userEvent.type(day, '31.05.2026{Enter}');
+    await waitFor(() => expect(writesOf(calls, 'vendor_aging').at(-1)).toMatchObject({ asOf: '2026-05-31' }));
+  });
+
+  it('D341: a year-end valuation and an exchange difference stand on that way, each with its sign', async () => {
+    const aging = (REPORTS.vendor_aging as { body: Record<string, unknown> }).body;
+    renderBills({ ...REPORTS, vendor_aging: ok({ ...aging, openCreditMinor: 0, notOnDayMinor: 0, onAccountMinor: 0, settlementDifferenceMinor: -2000, revaluationMinor: 6000, payablesBalanceMinor: 281010 }) }, '/bills?tab=reports');
+    const way = await screen.findByLabelText('Von den Rechnungen zu Konto 2000');
+    expect(way).toHaveTextContent(/Offene Rechnungen.*Kursdifferenz.*20\.00.*Fremdwährungsbewertung.*60\.00.*Konto 2000.*2.810\.10/);
   });
 
   it('Vorsteuer reads from and to, and Offene Posten the supplier and the Stichtag', async () => {

@@ -1,0 +1,135 @@
+{
+  "surfaces/Hr/AbsencesTab.tsx#AbsencesTab:datatable:1": {
+    "what": "Abwesenheiten",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "hr_absence_list"
+  },
+  "surfaces/Hr/ApproveDialog.tsx#ApproveDialog:table:1": {
+    "what": "the bookings an approval makes",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben, whole or not at all"
+  },
+  "surfaces/Hr/ClaimDetail.tsx#ClaimDetail:datatable:1": {
+    "what": "lines of one claim",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "lines of one claim with their editor"
+  },
+  "surfaces/Hr/ClaimDetail.tsx#ClaimDetail:rows:1": {
+    "what": "history of one claim",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history: its order is its meaning"
+  },
+  "surfaces/Hr/ClaimsTab.tsx#ClaimsTab:datatable:1": {
+    "what": "Spesen",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "expense_claim_list; ticks through `pick` (approval posts)"
+  },
+  "surfaces/Hr/EmployeesTab.tsx#EmployeesTab:datatable:1": {
+    "what": "Mitarbeitende",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "hr_employee_list"
+  },
+  "surfaces/Hr/PayrollClaims.tsx#PayrollClaims:datatable:1": {
+    "what": "open net pay claims of one wage month",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the few claims of one wage month, each with its act; the shared list is the next step when it grows"
+  },
+  "surfaces/Hr/PayrollClaims.tsx#SettleClaim:datatable:1": {
+    "what": "the booking that settles one claim",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one booking"
+  },
+  "surfaces/Hr/PayrollNetPay.tsx#PayrollNetPay:datatable:1": {
+    "what": "transfers of one wage run",
+    "role": "detail",
+    "todo": "done",
+    "loads": "all",
+    "why": "the file takes every row: sortOnly"
+  },
+  "surfaces/Hr/PayrollNetPay.tsx#PayrollNetPay:datatable:2": {
+    "what": "transfers a file would carry",
+    "role": "preview",
+    "todo": "done",
+    "loads": "all",
+    "why": "the file takes every row: sortOnly"
+  },
+  "surfaces/Hr/PayrollPage.tsx#(module):datatable:1": {
+    "what": "Lohnmonate",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_payroll_runs"
+  },
+  "surfaces/Hr/PayrollPage.tsx#MonthDetail:aria-table:1": {
+    "what": "the booking of one wage month",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one month"
+  },
+  "surfaces/Hr/PayrollPage.tsx#WageImport:datatable:1": {
+    "what": "lines of a wage import",
+    "role": "preview",
+    "todo": "done",
+    "loads": "all",
+    "why": "booked whole: sortOnly"
+  },
+  "surfaces/Hr/PayrollProfile.tsx#PayrollProfile:datatable:1": {
+    "what": "Lohnstammdaten",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "hr_employee_list"
+  },
+  "surfaces/Hr/PayrollProfile.tsx#PayrollProfile:rows:1": {
+    "what": "versions of one person's wage",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history, newest first"
+  },
+  "surfaces/Hr/PayrollReports.tsx#PayrollReports:datatable:1": {
+    "what": "the wage year by month",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "January to December"
+  },
+  "surfaces/Hr/PayrollReports.tsx#PayrollReports:datatable:2": {
+    "what": "bookings of one wage month",
+    "role": "detail",
+    "todo": "done",
+    "loads": "all",
+    "why": "the bookings of one month"
+  },
+  "surfaces/Hr/PayrollSettlements.tsx#PayrollSettlements:datatable:1": {
+    "what": "Abrechnungen of the insurers",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_payroll_settlements"
+  },
+  "surfaces/Hr/PayrollSettlements.tsx#PayrollSettlements:datatable:2": {
+    "what": "the booking of one settlement",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one settlement"
+  }
+}

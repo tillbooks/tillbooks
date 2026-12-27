@@ -35,12 +35,14 @@ import './BzBooking.css';
 export interface BzBookingView {
   multi: 'steps' | 'list' | 'statement';
   start: 'first_with_fields' | 'all';
+  /** `lines.multi_all_place`: the tab "Alle" before the step tabs or after them. */
+  allPlace: 'first' | 'last';
   partFields: 'fields' | 'read';
   vatMark: 'pct' | 'chip' | 'hover';
   names: 'once' | 'always';
 }
 
-export const BZ_BOOKING_VIEW_DEFAULT: BzBookingView = { multi: 'steps', start: 'first_with_fields', partFields: 'fields', vatMark: 'pct', names: 'once' };
+export const BZ_BOOKING_VIEW_DEFAULT: BzBookingView = { multi: 'steps', start: 'all', allPlace: 'first', partFields: 'fields', vatMark: 'pct', names: 'once' };
 
 export interface BzBookingProps {
   steps: readonly BookingStep[];
@@ -433,6 +435,7 @@ export function BzBooking({ steps, currency, lineMinor, bankId, viaId = null, vi
       <>
         <StepTabs
           two={two}
+          allPlace={view.allPlace}
           steps={steps}
           current={current}
           seen={seen}
@@ -601,9 +604,11 @@ function StepBlock({ children }: { children: ReactNode }) {
 /** D261: up to this many steps every step tab keeps its name (two rows); past it only the shown one does. */
 const MANY_STEPS = 6;
 
-function StepTabs({ two = false, steps, current, seen, figure, stepName, onPick }: { two?: boolean; steps: readonly BookingStep[]; current: number | 'all'; seen: ReadonlySet<number>; figure: (minor: number) => string; stepName: (step: Pick<BookingStep, 'kind' | 'name'>) => string; onPick: (v: number | 'all') => void }) {
+function StepTabs({ two = false, allPlace = 'first', steps, current, seen, figure, stepName, onPick }: { two?: boolean; allPlace?: 'first' | 'last'; steps: readonly BookingStep[]; current: number | 'all'; seen: ReadonlySet<number>; figure: (minor: number) => string; stepName: (step: Pick<BookingStep, 'kind' | 'name'>) => string; onPick: (v: number | 'all') => void }) {
   const t = useT();
-  const order: (number | 'all')[] = [...steps.map((_, i) => i), 'all'];
+  const stepOrder = steps.map((_, i) => i);
+  // 20.12.2026 (`lines.multi_all_place`): "Alle" comes first by default, the person may keep it last.
+  const order: (number | 'all')[] = allPlace === 'last' ? [...stepOrder, 'all'] : ['all', ...stepOrder];
   // Side-by-side round 1, item 3: one line always; the least words that fit (BzBooking.css `data-fit`).
   const listRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -630,6 +635,36 @@ function StepTabs({ two = false, steps, current, seen, figure, stepName, onPick 
     const el = (e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])[order.indexOf(next)];
     el?.focus();
   };
+  const allTab = (
+    <button
+      type="button"
+      role="tab"
+      className="bzb-tab bzb-tab--all"
+      aria-selected={current === 'all'}
+      tabIndex={current === 'all' ? 0 : -1}
+      aria-label={t('lines.steps.allHead')}
+      onClick={() => onPick('all')}
+      onKeyDown={(e) => onKey(e, 'all')}
+      {...(two ? { title: `${t('lines.steps.all')} ${t('lines.steps.parts', { count: partCount(steps) })}` } : {})}
+    >
+      {two ? (
+        // D261 (pick A): "Alle 12", the count of its parts (a VAT share is its part's code, not a part); "Alle 12
+        // Teile" on hover. The one-row layout keeps its "n Zeilen".
+        <>
+          <span className="bzb-tab__b">{t('lines.steps.all')}</span>
+          <span className="bzb-tab__n t-num">{partCount(steps)}</span>
+        </>
+      ) : (
+        <>
+          <span className="bzb-tab__k">
+            <TextLinesGlyph size={16} />
+          </span>
+          {t('lines.steps.all')}
+          <span className="bzb-tab__n t-num">{t('lines.steps.allLegs', { count: legCount(steps) })}</span>
+        </>
+      )}
+    </button>
+  );
   return (
     <div
       className="bzb-tabs"
@@ -641,6 +676,7 @@ function StepTabs({ two = false, steps, current, seen, figure, stepName, onPick 
       // one its name and sum on hover (and in its accessible name), so 12 steps fit on a line or two.
       data-many={two && steps.length > MANY_STEPS ? '' : undefined}
     >
+      {allPlace !== 'last' && allTab}
       {steps.map((s, i) => {
         const on = current === i;
         const wasSeen = seen.has(i) && !on;
@@ -678,34 +714,7 @@ function StepTabs({ two = false, steps, current, seen, figure, stepName, onPick 
           </button>
         );
       })}
-      <button
-        type="button"
-        role="tab"
-        className="bzb-tab bzb-tab--all"
-        aria-selected={current === 'all'}
-        tabIndex={current === 'all' ? 0 : -1}
-        aria-label={t('lines.steps.allHead')}
-        onClick={() => onPick('all')}
-        onKeyDown={(e) => onKey(e, 'all')}
-        {...(two ? { title: `${t('lines.steps.all')} ${t('lines.steps.parts', { count: partCount(steps) })}` } : {})}
-      >
-        {two ? (
-          // D261 (pick A): "Alle 12", the count of its parts (a VAT share is its part's code, not a part); "Alle 12
-          // Teile" on hover. The one-row layout keeps its "n Zeilen".
-          <>
-            <span className="bzb-tab__b">{t('lines.steps.all')}</span>
-            <span className="bzb-tab__n t-num">{partCount(steps)}</span>
-          </>
-        ) : (
-          <>
-            <span className="bzb-tab__k">
-              <TextLinesGlyph size={16} />
-            </span>
-            {t('lines.steps.all')}
-            <span className="bzb-tab__n t-num">{t('lines.steps.allLegs', { count: legCount(steps) })}</span>
-          </>
-        )}
-      </button>
+      {allPlace === 'last' && allTab}
     </div>
   );
 }
@@ -829,11 +838,12 @@ function Statement({
 }
 
 /** The person's view of an open booking, from the preferences (each a setting with the owner's pick as default). */
-export function bookingViewOf(v: { multi: unknown; start: unknown; partFields: unknown; vatMark: unknown; names: unknown }): BzBookingView {
+export function bookingViewOf(v: { multi: unknown; start: unknown; allPlace?: unknown; partFields: unknown; vatMark: unknown; names: unknown }): BzBookingView {
   const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(value as T) ? (value as T) : fallback);
   return {
     multi: pick(v.multi, ['steps', 'list', 'statement'], 'steps'),
-    start: pick(v.start, ['first_with_fields', 'all'], 'first_with_fields'),
+    start: pick(v.start, ['first_with_fields', 'all'], 'all'),
+    allPlace: pick(v.allPlace, ['first', 'last'], 'first'),
     partFields: pick(v.partFields, ['fields', 'read'], 'fields'),
     vatMark: pick(v.vatMark, ['pct', 'chip', 'hover'], 'pct'),
     names: pick(v.names, ['once', 'always'], 'once'),
@@ -841,6 +851,6 @@ export function bookingViewOf(v: { multi: unknown; start: unknown; partFields: u
 }
 
 /** A memo of the view for a host that reads the preferences itself. */
-export function useBookingView(multi: unknown, start: unknown, partFields: unknown, vatMark: unknown, names: unknown): BzBookingView {
-  return useMemo(() => bookingViewOf({ multi, start, partFields, vatMark, names }), [multi, start, partFields, vatMark, names]);
+export function useBookingView(multi: unknown, start: unknown, partFields: unknown, vatMark: unknown, names: unknown, allPlace?: unknown): BzBookingView {
+  return useMemo(() => bookingViewOf({ multi, start, allPlace, partFields, vatMark, names }), [multi, start, allPlace, partFields, vatMark, names]);
 }

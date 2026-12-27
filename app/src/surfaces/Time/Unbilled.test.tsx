@@ -8,7 +8,7 @@
  * Copy is asserted through the catalogue, never as a literal typed here.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -160,6 +160,78 @@ describe('B02 Unverrechnet panel', () => {
     expect(gen).toBeDefined();
     expect(gen?.input.contactId).toBe('c1');
     expect(gen?.input.timeEntryIds).toEqual(['te_1']);
+  });
+
+  it('says how many minutes stand twice once both entries of the pair are chosen', async () => {
+    const canned = baseCanned();
+    const preview = JSON.parse(JSON.stringify(PREVIEW())) as { body: { overlaps?: unknown } };
+    preview.body.overlaps = [{ entryIds: ['te_1', 'te_2'], userId: 'u', minutes: 45, from: '2026-06-11T08:00:00.000Z' }];
+    canned.billing_unbilled_preview = preview as unknown as RestResponse;
+    renderPanel(canned);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Website Relaunch' }));
+    const boxes = await screen.findAllByRole('checkbox', { name: de.billing.col.selectEntry.replace('{project}', 'P-0001 Website Relaunch') });
+    await user.click(boxes[0]);
+    expect(screen.queryByText(/stehen doppelt/)).toBeNull();
+    await user.click(boxes[1]);
+    expect(screen.getByText('0:45 h stehen doppelt in den gewählten Einträgen')).toBeInTheDocument();
+  });
+
+  it('counts an hour that is billed already as soon as its twin is chosen, and three entries of one hour as two', async () => {
+    const canned = baseCanned();
+    const preview = JSON.parse(JSON.stringify(PREVIEW())) as { body: { overlaps?: unknown } };
+    preview.body.overlaps = [
+      { entryIds: ['te_billed', 'te_1'], userId: 'u', minutes: 60, from: '2026-06-11T08:00:00.000Z', billedEntryId: 'te_billed' },
+      { entryIds: ['te_billed', 'te_2'], userId: 'u', minutes: 60, from: '2026-06-11T08:00:00.000Z', billedEntryId: 'te_billed' },
+      { entryIds: ['te_1', 'te_2'], userId: 'u', minutes: 60, from: '2026-06-11T08:00:00.000Z' },
+    ];
+    canned.billing_unbilled_preview = preview as unknown as RestResponse;
+    renderPanel(canned);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Website Relaunch' }));
+    const boxes = await screen.findAllByRole('checkbox', { name: de.billing.col.selectEntry.replace('{project}', 'P-0001 Website Relaunch') });
+    await user.click(boxes[0]);
+    expect(screen.getByText('1:00 h stehen doppelt in den gewählten Einträgen')).toBeInTheDocument();
+    await user.click(boxes[1]);
+    expect(screen.getByText('2:00 h stehen doppelt in den gewählten Einträgen')).toBeInTheDocument();
+  });
+
+  it('counts each minute once when two billed entries hold the same or another part of the chosen one', async () => {
+    const sumOf = async (from: string) => {
+      const canned = baseCanned();
+      const preview = JSON.parse(JSON.stringify(PREVIEW())) as { body: { overlaps?: unknown } };
+      preview.body.overlaps = [
+        { entryIds: ['te_1', 'te_b1'], userId: 'u', minutes: 60, from: '2026-06-11T08:00:00.000Z', billedEntryId: 'te_b1' },
+        { entryIds: ['te_1', 'te_b2'], userId: 'u', minutes: 60, from, billedEntryId: 'te_b2' },
+      ];
+      canned.billing_unbilled_preview = preview as unknown as RestResponse;
+      const view = renderPanel(canned);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole('button', { name: 'Website Relaunch' }));
+      await user.click((await screen.findAllByRole('checkbox', { name: de.billing.col.selectEntry.replace('{project}', 'P-0001 Website Relaunch') }))[0]);
+      const text = screen.getByText(/stehen doppelt/).textContent;
+      cleanup();
+      void view;
+      return text;
+    };
+    expect(await sumOf('2026-06-11T08:00:00.000Z')).toContain('1:00 h');
+    expect(await sumOf('2026-06-11T09:30:00.000Z')).toContain('2:00 h');
+  });
+
+  it('names the travel a chosen hour carries, because the invoice has no line for it', async () => {
+    const canned = baseCanned();
+    const preview = JSON.parse(JSON.stringify(PREVIEW())) as { body: { groups: { projects: { phases: { entries: Record<string, unknown>[] }[] }[] }[] } };
+    const entry = preview.body.groups[0]?.projects[0]?.phases[0]?.entries[1];
+    if (entry !== undefined) entry.travel = { minutes: 45, km: 62, costMinor: 4300 };
+    canned.billing_unbilled_preview = preview as unknown as RestResponse;
+    renderPanel(canned);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Website Relaunch' }));
+    const boxes = await screen.findAllByRole('checkbox', { name: de.billing.col.selectEntry.replace('{project}', 'P-0001 Website Relaunch') });
+    await user.click(boxes[0]);
+    expect(screen.queryByText(/Reise kommt nicht auf die Rechnung/)).toBeNull();
+    await user.click(boxes[1]);
+    expect(screen.getByText('Reise kommt nicht auf die Rechnung: 0:45 h, 62 km, Kosten 43.00')).toBeInTheDocument();
   });
 
   // D239 pj-bill-period: one box on the contact row ticks every open entry of that contact.

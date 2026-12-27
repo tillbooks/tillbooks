@@ -36,7 +36,15 @@ function both(ctx, input) {
       return `throws ${e instanceof Error ? e.message : String(e)}`;
     }
   };
-  return { live: run(buildVatLines), frozen: run(frozenBuildVatLines) };
+  // D285 wo-counter-leg (F4): the live builder no longer stamps the cost centre on the counter line; the frozen
+  // builder still does. Every other byte must match, so only that one field is dropped from the oracle.
+  const frozenNoCounterCc = (c, i) =>
+    frozenBuildVatLines(c, i).map((l) => {
+      if (l.account !== i.counterAccount || i.counterAccount === i.revenueOrExpenseAccount || !('costCenter' in l)) return l;
+      const { costCenter: _cc, ...rest } = l;
+      return rest;
+    });
+  return { live: run(buildVatLines), frozen: run(frozenNoCounterCc) };
 }
 
 function worlds() {

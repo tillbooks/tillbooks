@@ -139,7 +139,7 @@ export function SelectionDock({ count, approveCount, rejectCount, totals, books,
         count={count}
         totals={totals}
         // Judge D261: the money is what Freigeben books, so when not every ticked row goes along it says so on hover.
-        {...(approveCount > 0 && approveCount < count ? { sumTip: t('attention.batch.approveSum', { count: approveCount }) } : {})}
+        {...(approveCount > 0 && approveCount < count ? { sumTip: t('attention.batch.approveSum', { count: approveCount }), sent: approveCount } : {})}
         running={running}
         commit={approveCount === 0 ? <></> : approveTip === undefined ? approveButton : <Tooltip content={approveTip} descriptionId={infoId}>{approveButton}</Tooltip>}
         reject={

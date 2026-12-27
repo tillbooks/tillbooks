@@ -123,6 +123,7 @@ export {
   discardTestmandant,
   discardOrphanTestmandant,
   hardDeleteWorkspace,
+  sayingShadowLeft,
 } from './testmandant.js';
 export type { WorkspaceKind, DiscardOrphanTestmandantInput } from './testmandant.js';
 

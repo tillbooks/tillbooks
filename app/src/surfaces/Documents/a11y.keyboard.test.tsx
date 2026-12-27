@@ -5,7 +5,7 @@
  * on the shared Modal (which carries the focus trap), and the type facet is a FilterBar facet, not a
  * hand-rolled tablist. These tests keep them fixed.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -17,6 +17,9 @@ import { WorkspaceProvider } from '../../app/workspace';
 import DocumentsSurface from './index';
 import { IssueDialog } from './IssueDialog';
 import listFixture from './list-documents.fixture.json';
+
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
 
 const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200, body: { ok: true, ...data } });
 

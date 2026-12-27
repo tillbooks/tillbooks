@@ -267,13 +267,14 @@ test('the contact on a decision is frozen like the rest of the row', () => {
   );
 });
 
-/** A EUR Bankkonto (an invented second account on 1060) with two EUR credits from the customer. */
+/** A EUR Bankkonto (an invented second account on 1025) with two EUR credits from the customer. */
 function eurWorld() {
   const t = world();
   seedRate(t.ctx, { currency: 'EUR', rate: '0.95', asOf: '2026-07-20' });
   seedRate(t.ctx, { currency: 'EUR', rate: '0.90', asOf: '2026-07-31' });
   must(createAccount(t.ctx, { number: '2030', name: 'Erhaltene Anzahlungen', type: 'liability', idempotencyKey: 'acc-2030' }), '2030');
-  const eur = must(createBankAccount(t.ctx, { name: 'EUR-Konto', iban: SAVINGS_IBAN, currency: 'EUR', ledgerAccountId: t.acc('1060'), idempotencyKey: 'eur-acc' }), 'eur');
+  must(createAccount(t.ctx, { number: '1025', name: 'Zweites Bankkonto', type: 'asset', idempotencyKey: 'acc-1025' }), '1025');
+  const eur = must(createBankAccount(t.ctx, { name: 'EUR-Konto', iban: SAVINGS_IBAN, currency: 'EUR', ledgerAccountId: t.acc('1025'), idempotencyKey: 'eur-acc' }), 'eur');
   const { lines } = importLines(
     t,
     { statementId: 'e3c-eur', currency: 'EUR', iban: SAVINGS_IBAN, entries: [{ ref: 'EU1', amountMinor: 20000, cd: 'CRDT', name: 'Muster AG' }, { ref: 'EU2', amountMinor: 10000, cd: 'CRDT', name: 'Muster AG' }] },
@@ -299,7 +300,7 @@ test('an Anzahlung on a EUR Bankkonto is FIXED in CHF at the receipt rate (the d
   const [conversion, fixed] = anz.entryIds;
   assert.equal(anz.entryId, fixed, 'the decision names the CHF entry');
   assert.deepEqual(entryRows(t, conversion), [
-    { number: '1060', currency: 'EUR', debit: 20000, credit: 0, baseDebit: 19000, baseCredit: 0 },
+    { number: '1025', currency: 'EUR', debit: 20000, credit: 0, baseDebit: 19000, baseCredit: 0 },
     { number: '3806', currency: 'EUR', debit: 0, credit: 20000, baseDebit: 0, baseCredit: 19000 },
   ]);
   assert.deepEqual(entryRows(t, fixed), [
@@ -310,7 +311,7 @@ test('an Anzahlung on a EUR Bankkonto is FIXED in CHF at the receipt rate (the d
   assert.equal(balanceOf(t.store, t.workspaceId, '2030'), -19000);
   // At the period end the EUR money on the bank is revalued, the Anzahlung is not.
   const numbers = must(computeFxRevaluation(t.ctx, { periodEnd: '2026-07-31' }), 'reval').positions.map((p) => p.accountNumber);
-  assert.ok(numbers.includes('1060'), 'the EUR bank balance is a monetary position');
+  assert.ok(numbers.includes('1025'), 'the EUR bank balance is a monetary position');
   assert.ok(!numbers.includes('2030'), 'the fixed Anzahlung is never revalued');
   // A Guthaben from a EUR account is refused by name (A14 books payments in the base currency).
   const counts = rowCounts(t.store, t.workspaceId);
@@ -321,7 +322,7 @@ test('an Anzahlung on a EUR Bankkonto is FIXED in CHF at the receipt rate (the d
   // The undo reverses both entries.
   const undone = must(reopenBankLine(t.ctx, { bankTxnId: lines['EU1'], reason: 'falsch', idempotencyKey: 'eu1-r' }), 'reopen');
   assert.deepEqual([...undone.reversedEntryIds].sort(), [...anz.entryIds].sort());
-  for (const n of ['1060', '2030', '3806']) assert.equal(balanceOf(t.store, t.workspaceId, n), 0, n);
+  for (const n of ['1025', '2030', '3806']) assert.equal(balanceOf(t.store, t.workspaceId, n), 0, n);
 });
 
 test('the setting bank.anzahlung_fx_mode foreign keeps the Anzahlung in EUR, revalued at the period end', () => {
@@ -336,7 +337,7 @@ test('the setting bank.anzahlung_fx_mode foreign keeps the Anzahlung in EUR, rev
   assert.deepEqual(
     entryRows(t, anz.entryId).map((r) => [r.number, r.currency, r.debit + r.credit, r.baseDebit + r.baseCredit]),
     [
-      ['1060', 'EUR', 20000, 19000],
+      ['1025', 'EUR', 20000, 19000],
       ['2030', 'EUR', 20000, 19000],
     ],
   );

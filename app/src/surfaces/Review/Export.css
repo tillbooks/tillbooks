@@ -9,8 +9,17 @@
   color: var(--t-text-dim);
 }
 
-.ex-range-date {
-  width: 9.5rem;
+/* What cuts the file, on one line together: too long for the kinds' line, it moves below them whole. */
+.ex-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ex-filters > .filter-bar {
+  margin-bottom: 0;
 }
 
 /* The FilterBar's search is the account field here: a number, so a small field, not a search strip. */

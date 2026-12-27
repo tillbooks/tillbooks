@@ -11,8 +11,11 @@ import { postEntry, hardCloseYear } from '../../dist/core/ledger/index.js';
 import { setup, entry } from './a03-support.mjs';
 import { row, str } from '../support/narrow.mjs';
 
+/** A day on which the years these tests seal are over (D328). */
+const YEAR_OVER = '2027-02-15T00:00:00.000Z';
+
 test('a posted source=close entry is immutable at the DB layer (no update, no delete)', () => {
-  const { ctx, store, byNumber } = setup();
+  const { ctx, store, byNumber } = setup({ at: YEAR_OVER });
   postEntry(ctx, entry(byNumber, { debitNo: '1020', creditNo: '3000', amount: 10000, date: '2026-05-01', idempotencyKey: 'inc' }));
   const closed = hardCloseYear(ctx, { year: 2026, idempotencyKey: 'close-2026' });
   assert.equal(closed.ok, true);

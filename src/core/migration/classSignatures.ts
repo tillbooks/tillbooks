@@ -1,6 +1,7 @@
 /**
  * Owner 02.12.2026: the HEADER SIGNATURES that route a generic CSV or XLSX to one of the three
- * sub-ledger and payroll master classes (`inventory`, `fixed_assets`, `payroll_master`).
+ * sub-ledger and payroll master classes (`inventory`, `fixed_assets`, `payroll_master`), and since D286
+ * the two open-item lists (`open_items_ar`, `open_items_ap`).
  *
  * WHY A SIGNATURE AND NOT THE BROAD LIST. A generic tabular file is tagged with every class the
  * generic adapter lists, and a step reads every file tagged with its class (`streamStepBatches`). Put
@@ -18,7 +19,7 @@
 import { normalizeToken } from './locale/registry.js';
 
 interface ClassSignature {
-  readonly dataClass: 'inventory' | 'fixed_assets' | 'payroll_master';
+  readonly dataClass: 'inventory' | 'fixed_assets' | 'payroll_master' | 'open_items_ar' | 'open_items_ap';
   readonly slots: readonly (readonly string[])[];
 }
 
@@ -47,6 +48,24 @@ const SIGNATURES: readonly ClassSignature[] = [
       ['sku', 'artikelnummer', 'artikelnr', 'artnr', 'itemnumber', 'item', 'artikel'],
       ['serial', 'serialnumber', 'seriennummer', 'seriennr', 'serienr'],
       ['unitcost', 'unitcostminor', 'einstandspreis', 'stückkosten', 'stückpreis', 'value', 'valueminor', 'wert', 'lagerwert', 'bestandeswert', 'inventarwert'],
+    ],
+  },
+  {
+    // D286 (op-list): a supplier open-item list per Stichtag: a supplier, a document number and an open amount.
+    dataClass: 'open_items_ap',
+    slots: [
+      ['kreditor', 'kreditorname', 'lieferant', 'lieferantenname', 'vendor', 'supplier', 'fournisseur', 'fornitore'],
+      ['rechnungsnummer', 'rechnungsnr', 'belegnummer', 'belegnr', 'referenz', 'lieferantenreferenz', 'vendorreference', 'billnumber', 'invoicenumber', 'number'],
+      ['offen', 'offenchf', 'offenerbetrag', 'offenerbetragchf', 'restbetrag', 'saldo', 'open', 'openamount', 'openminor', 'soldeouvert', 'saldoaperto'],
+    ],
+  },
+  {
+    // D286 (op-list): a customer open-item list per Stichtag: a customer, a document number and an open amount.
+    dataClass: 'open_items_ar',
+    slots: [
+      ['debitor', 'debitorname', 'kunde', 'kundenname', 'customer', 'client', 'cliente'],
+      ['rechnungsnummer', 'rechnungsnr', 'renr', 'belegnummer', 'belegnr', 'invoicenumber', 'documentnumber', 'number'],
+      ['offen', 'offenchf', 'offenerbetrag', 'offenerbetragchf', 'restbetrag', 'saldo', 'open', 'openamount', 'openminor', 'soldeouvert', 'saldoaperto'],
     ],
   },
   {

@@ -15,7 +15,8 @@ import { requireString, requireDate, optionalText } from '../ledger/inputGuards.
 import { applySavedView } from '../customization/views.js';
 import { isAbsenceKind } from './enums.js';
 import { getSetting } from '../settings/settings.js';
-import { holds, ownEmployeeId } from './reads.js';
+import { ownEmployeeId } from './reads.js';
+import { widensList } from '../access/recordReaders.js';
 import type { AbsenceRow } from './reads.js';
 
 export interface AbsenceRecordInput {
@@ -208,7 +209,7 @@ export function listAbsences(ctx: WorkspaceContext, input: AbsenceListInput): Re
   if (!viewed.ok) return viewed;
   const merged = viewed.filter as { employeeId?: string; from?: string; to?: string };
 
-  const full = holds(ctx, 'hr.manage');
+  const full = widensList(ctx, 'absence');
   let scopedEmployee: string | null | undefined;
   if (full) {
     scopedEmployee = merged.employeeId ?? undefined;

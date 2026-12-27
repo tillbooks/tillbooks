@@ -5,7 +5,7 @@
  * The pin must not import the run engine (`../dunning/run.ts`) or the reminder renderer (`../dunning/pdf.ts`)
  * statically: they pull the whole dunning, ledger and sales graph under the pin, which the drafted-action queue (and
  * with it much of the core) imports, and the module cycle that makes breaks the evaluation order of unrelated modules
- * (measured: `generate-tools-json` failed with a TDZ in `sales/contactMerge.ts`). So the run engine provides the two
+ * (measured: `generate-tools-json` failed with a TDZ in `sales/contactMerge.ts`). So the run engine provides these
  * functions here when it loads, and the pin reads them. A leaf: it imports types only.
  *
  * Fail closed: until the engine has provided them (a process that never loaded the dunning engine), the pin digests the
@@ -14,7 +14,7 @@
 
 import type { WorkspaceContext } from '../context.js';
 
-/** The two functions of the issue the pin recomputes an item's frozen columns with. */
+/** The functions of the issue the pin recomputes an item's frozen columns with. */
 export interface DunningIssueFills {
   /** `partySnapshotNow` (`../dunning/run.ts`): the party snapshot the issue freezes for a debtor, now. */
   readonly partySnapshotNow: (ctx: WorkspaceContext, debtorId: string) => { readonly creditorIban: string | null } | null;
@@ -25,6 +25,12 @@ export interface DunningIssueFills {
     profileIban: string | null,
     runDate: string,
   ) => string | null;
+  /** US-A15.20, `leftOutAtIssue` (`../dunning/reads.ts`): the invoices an issue under `skip` would leave out, now. */
+  readonly leftOutAtIssue: (ctx: WorkspaceContext, runId: string) => string[];
+  /** US-A15.34, `risenAtIssue` (`../dunning/reads.ts`): the lines an issue would ask more for than proposed, now. */
+  readonly risenAtIssue: (ctx: WorkspaceContext, runId: string) => ReadonlyMap<string, { overdueMinor: number; principalMinor: number }>;
+  /** US-A15.20, `runNetCreditsOf` (`../dunning/credit.ts`): the value that holds for this run. */
+  readonly netCreditsOf: (ctx: WorkspaceContext, runId: string) => string;
 }
 
 let provided: DunningIssueFills | undefined;

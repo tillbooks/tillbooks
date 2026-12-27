@@ -248,6 +248,9 @@ function deriveDueDate(invoiceIso: string | null, conditions: string): string | 
   const base = new Date(`${invoiceIso}T00:00:00.000Z`);
   if (Number.isNaN(base.getTime())) return null;
   base.setUTCDate(base.getUTCDate() + netDays);
+  // A term far out of range (`0:99999999999`) leaves no date at all, or a year that an ISO day cannot
+  // write in four digits. Neither is a due date: the paper then states none, and the bill is still taken in.
+  if (Number.isNaN(base.getTime()) || base.getUTCFullYear() > 9999) return null;
   return base.toISOString().slice(0, 10);
 }
 

@@ -71,6 +71,7 @@ export {
   testFixturesEnabled,
 } from './canon/index.js';
 export { CHECKLISTS_SCHEMA_SQL } from './schema.js';
+export { checklistStepSave, checklistStepRemove, checklistSteps, checklistNoteSave, closeMonthGuarded, lockPeriodGuarded, prevalidateCloseMonth, type ChecklistStepSaveInput } from './ownSteps.js';
 export { DEADLINE_DAYS_AFTER_PERIOD_END, MONTHS_6, VAT_DUE, addDays, addMonths, dayBefore, endOfMonth, resolveDueDates } from './deadlines.js';
 export {
   resolveChecklistPeriod,
@@ -79,6 +80,7 @@ export {
   fiscalYearBounds,
   fiscalYearStartOf,
   monthBounds,
+  bookMonthsBetween,
   monthsBetween,
   todayOf,
   yearSealedOf,
@@ -98,7 +100,9 @@ export {
 } from './anchor.js';
 export type { LiveAnchor, ReadMemo, VerbEvidence, VerbEvidenceFn } from './anchor.js';
 export { evaluateProbe, NEEDS_A38 } from './probes.js';
+export { yearDraftsOf } from './yearDrafts.js';
 export type { ProbeResult } from './probes.js';
+export type { BankLine, BankLineStatus } from './bankCheck.js';
 export { evaluateValidation, PRIOR_YEAR_PCT_BAND, PRIOR_YEAR_MINOR_BAND, CAPITAL_LOSS_RATIO } from './validations.js';
 export type { ValidationResult, ValidationOutcome } from './validations.js';
 export {
@@ -117,6 +121,9 @@ export {
   CHECKLIST_ITEM_STATUSES,
   CHECKLIST_DERIVED_ITEM_STATUSES,
   deriveRun,
+  deriveUnstored,
+  describeActor,
+  yearCloseRunOverLastMonth,
   openRunRows,
   runRowFor,
   checklistStart,
@@ -127,6 +134,11 @@ export {
   checklistItemReopen,
   checklistAbandon,
   closeYearGuarded,
+  yearMissingRates,
+  yearPayoutSales,
+  prevalidateCloseYear,
+  type YearMissingRates,
+  type YearPayoutSales,
   type CloseYearInput,
 } from './runs.js';
 export type {

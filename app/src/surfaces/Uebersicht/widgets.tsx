@@ -9,9 +9,10 @@
  * against the ledger. The open creditors are A17's `list_vendor_bills`, the open tasks `tasks_list`.
  * Nothing here adds, rounds or reclassifies a figure; the charts only draw what the engine answered.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
+import { useBackHere } from '../../components/SurfaceHeader';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { formatDate, formatMoney, useI18n } from '../../i18n';
@@ -25,8 +26,11 @@ import { BalanceLines } from '../../components/charts/BalanceLines';
 import { HelpHint } from '../../components/HelpHint';
 import { Segmented } from '../../components/Segmented';
 import { usePref } from '../../lib/prefs';
+import { billHref } from '../../lib/addresses';
 import type { CompareMode, OverviewWidgetId } from './layout';
+import { BoxRows, askOf } from '../../components/workspace/boxRows';
 import { Fill } from './Fill';
+import { PageExplain } from '../../components/PageExplain';
 
 // --- the reads ------------------------------------------------------------------------------------
 
@@ -86,7 +90,7 @@ export interface SeriesView {
   /** D186: the Erfolgsrechnung per month with the same month a year earlier; null from an older engine. */
   result: { month: string; revenueMinor: number; expenseMinor: number; previousYear: { revenueMinor: number; expenseMinor: number } }[] | null;
   /** D186: the bank and the books at each month end; null without the right to read bank lines. */
-  balances: { month: string; date: string; bankMinor: number | null; bookedMinor: number }[] | null;
+  balances: { month: string; date: string; bankMinor: number | null; bookedMinor: number; atHandMinor?: number }[] | null;
   /** D186: the expenses by vendor; null without the right to read bank lines. */
   topVendors: { name: string; contactId: string | null; amountMinor: number }[] | null;
   otherVendorsMinor: number;
@@ -178,10 +182,25 @@ function parseTasks(body: unknown): TaskRow[] | null {
 }
 
 /** How many rows a list widget shows; the link under it opens the whole list. */
-const LIST_ROWS = 5;
+export const LIST_ROWS = 5;
+
+/** How many further rows one row more of its box holds (24.12.2026): how far its corner may be pulled. */
+export const ROWS_A_ROW = 2;
+
+/** Says how many entries a list card has. */
+type ListLength = (id: string, length: number) => void;
+
+/** The room a list asks for under its first rows, in px: a box pulled higher asks for more of it. Says how long the list is. */
+function useListAsk(id: string, length: number | undefined, onLength: ListLength | undefined): number {
+  const { own } = useContext(BoxRows);
+  useEffect(() => {
+    if (length !== undefined) onLength?.(id, length);
+  }, [id, length, onLength]);
+  return askOf(own);
+}
 
 /** D215 point 9: at most this many further rows fill a list card its row made taller; the ones that fit whole show. */
-const FILL_ROWS = 10;
+const FILL_ROWS = 14;
 
 // --- the card -------------------------------------------------------------------------------------
 
@@ -291,6 +310,8 @@ function ExpenseParts({ series, reload, form }: SeriesWidgetProps & { form: 'don
   // that are not part of it, sit behind the (i).
   const info =
     series.state === 'ready' && series.data.grossExpenseMinor > 0 ? (
+      <>
+      <PageExplain of="expenseRing" values={{ gross: formatMoney(series.data.grossExpenseMinor, series.data.currency) }} draw={() => (
       <HelpHint
         label={t('dashboard.widget.expenses.infoLabel')}
         title={t('dashboard.widget.expenses.infoTitle')}
@@ -304,6 +325,9 @@ function ExpenseParts({ series, reload, form }: SeriesWidgetProps & { form: 'don
             : '')
         }
       />
+      )} />
+      {series.data.expenseReductionsMinor < 0 && <PageExplain of="expenseReductions" quiet values={{ reductions: formatMoney(series.data.expenseReductionsMinor, series.data.currency), net: formatMoney(series.data.expenseTotalMinor, series.data.currency) }} />}
+      </>
     ) : undefined;
   const switcher = canVendor ? (
     <Segmented
@@ -468,14 +492,16 @@ function CashFlow({ series, reload }: SeriesWidgetProps) {
   );
 }
 
-function OpenCreditors({ workspaceId, fill = false }: { workspaceId: string; fill?: boolean }) {
+function OpenCreditors({ workspaceId, fill = false, onLength }: { workspaceId: string; fill?: boolean; onLength?: ListLength | undefined }) {
   const { t } = useI18n();
+  const back = useBackHere(t('dashboard.route.title'));
   const client = useClient();
   const run = useMemo(() => () => client.call('list_vendor_bills', { workspaceId }), [client, workspaceId]);
   const [load, reload] = useRead(run, parseCreditors);
+  const ask = useListAsk('open_creditors', load.state === 'ready' ? load.data.bills.length : undefined, onLength);
   const billRow = (b: BillRow): ReactNode => (
               <li key={b.id}>
-                <Link to={`/bills?bill=${encodeURIComponent(b.id)}`} className="uebersicht-list__name">
+                <Link to={billHref(b.id)} state={back} className="uebersicht-list__name">
                   {b.vendorName ?? t('dashboard.widget.creditors.unnamed')}
                 </Link>
                 <span className="uebersicht-list__meta">
@@ -485,7 +511,8 @@ function OpenCreditors({ workspaceId, fill = false }: { workspaceId: string; fil
               </li>
   );
   const state = useStateBody(load, reload, <Skeleton rows={LIST_ROWS} height={24} />);
-  let body = state;
+  // The room asked for is there while the list is read, so nothing jumps by it.
+  let body: ReactNode = load.state === 'loading' && ask > 0 ? <>{state}<Fill as="div" ask={ask}>{null}</Fill></> : state;
   if (body === null && load.state === 'ready') {
     const v = load.data;
     body =
@@ -495,8 +522,8 @@ function OpenCreditors({ workspaceId, fill = false }: { workspaceId: string; fil
         <>
           <ul className="uebersicht-list">{v.bills.slice(0, LIST_ROWS).map(billRow)}</ul>
           {/* D215 point 9: further bills in the room a taller row gives the card. */}
-          {fill && v.bills.length > LIST_ROWS ? (
-            <Fill as="ul" align="start" className="uebersicht-list">
+          {(fill || ask > 0) && v.bills.length > LIST_ROWS ? (
+            <Fill as="ul" align="start" ask={ask} className="uebersicht-list">
               {v.bills.slice(LIST_ROWS, LIST_ROWS + FILL_ROWS).map(billRow)}
             </Fill>
           ) : null}
@@ -504,7 +531,7 @@ function OpenCreditors({ workspaceId, fill = false }: { workspaceId: string; fil
             <span>
               {t('dashboard.widget.creditors.total')} <span className="t-money">{formatMoney(v.totalMinor, v.currency)}</span>
             </span>
-            <Link to="/bills">{t('dashboard.widget.creditors.all', { count: v.bills.length })}</Link>
+            <Link to="/bills" state={back}>{t('dashboard.widget.creditors.all', { count: v.bills.length })}</Link>
           </p>
         </>
       );
@@ -516,14 +543,16 @@ function OpenCreditors({ workspaceId, fill = false }: { workspaceId: string; fil
   );
 }
 
-function OpenTasks({ workspaceId, fill = false }: { workspaceId: string; fill?: boolean }) {
+function OpenTasks({ workspaceId, fill = false, onLength }: { workspaceId: string; fill?: boolean; onLength?: ListLength | undefined }) {
   const { t } = useI18n();
+  const back = useBackHere(t('dashboard.route.title'));
   const client = useClient();
   const run = useMemo(() => () => client.call('tasks_list', { workspaceId }), [client, workspaceId]);
   const [load, reload] = useRead(run, parseTasks);
+  const ask = useListAsk('open_tasks', load.state === 'ready' ? load.data.length : undefined, onLength);
   const taskRow = (task: TaskRow): ReactNode => (
               <li key={task.id}>
-                <Link to="/tasks" className="uebersicht-list__name">
+                <Link to={`/tasks?focus=${encodeURIComponent(task.id)}`} state={back} className="uebersicht-list__name">
                   {task.title}
                 </Link>
                 <span className={task.bucket === 'overdue' ? 'uebersicht-list__meta is-overdue' : 'uebersicht-list__meta'}>
@@ -532,7 +561,7 @@ function OpenTasks({ workspaceId, fill = false }: { workspaceId: string; fill?: 
               </li>
   );
   const state = useStateBody(load, reload, <Skeleton rows={LIST_ROWS} height={24} />);
-  let body = state;
+  let body: ReactNode = load.state === 'loading' && ask > 0 ? <>{state}<Fill as="div" ask={ask}>{null}</Fill></> : state;
   if (body === null && load.state === 'ready') {
     const rows = load.data;
     body =
@@ -542,14 +571,14 @@ function OpenTasks({ workspaceId, fill = false }: { workspaceId: string; fill?: 
         <>
           <ul className="uebersicht-list">{rows.slice(0, LIST_ROWS).map(taskRow)}</ul>
           {/* D215 point 9: further tasks in the room a taller row gives the card. */}
-          {fill && rows.length > LIST_ROWS ? (
-            <Fill as="ul" align="start" className="uebersicht-list">
+          {(fill || ask > 0) && rows.length > LIST_ROWS ? (
+            <Fill as="ul" align="start" ask={ask} className="uebersicht-list">
               {rows.slice(LIST_ROWS, LIST_ROWS + FILL_ROWS).map(taskRow)}
             </Fill>
           ) : null}
           <p className="uebersicht-widget__foot">
             <span />
-            <Link to="/tasks">{t('dashboard.widget.tasks.all', { count: rows.length })}</Link>
+            <Link to="/tasks" state={back}>{t('dashboard.widget.tasks.all', { count: rows.length })}</Link>
           </p>
         </>
       );
@@ -573,6 +602,7 @@ export function OverviewWidget({
   compare = 'previous_year',
   estimateMinor = 0,
   fill = false,
+  onLength,
 }: {
   id: OverviewWidgetId;
   workspaceId: string;
@@ -582,6 +612,7 @@ export function OverviewWidget({
   estimateMinor?: number;
   /** D215 point 9 (`overview.item_height = row_filled`): a list card its row made taller shows further rows. */
   fill?: boolean;
+  onLength?: ListLength;
 }) {
   switch (id) {
     case 'revenue_months':
@@ -597,9 +628,9 @@ export function OverviewWidget({
     case 'cash_flow':
       return <CashFlow series={series} reload={reloadSeries} />;
     case 'open_creditors':
-      return <OpenCreditors workspaceId={workspaceId} fill={fill} />;
+      return <OpenCreditors workspaceId={workspaceId} fill={fill} onLength={onLength} />;
     case 'open_tasks':
-      return <OpenTasks workspaceId={workspaceId} fill={fill} />;
+      return <OpenTasks workspaceId={workspaceId} fill={fill} onLength={onLength} />;
     default:
       return null;
   }

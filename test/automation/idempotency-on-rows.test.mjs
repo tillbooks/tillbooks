@@ -194,7 +194,7 @@ test('G01: the tick REPORTS which of the four outcomes each occurrence was', () 
       event: 'schedule.daily',
       tool: 'post_entry',
       template: postTemplate(accId),
-      condition: { all: [{ field: 'input.nichtVorhanden', op: 'gt', value: 1 }] },
+      condition: { all: [{ field: 'schedule.dueAt', op: 'gt', value: 1 }] },
     },
     'af-outcome-skipped',
   );
@@ -212,7 +212,7 @@ test('G01: the tick REPORTS which of the four outcomes each occurrence was', () 
   // ALREADY ACCOUNTED: rewind the bookmarks by hand so the same due instant is produced a second
   // time. That is the only way to reach this branch from the tick, and it is exactly the shape a
   // crashed process leaves behind.
-  deps.store.db.prepare('UPDATE automation_rule SET last_fired_at = NULL WHERE workspace_id = ?').run(workspaceId);
+  deps.store.db.prepare('UPDATE automation_rule SET last_fired_at = NULL, last_served = NULL WHERE workspace_id = ?').run(workspaceId);
   const second = call(deps, 'run_due_automations', { workspaceId, asOf: '2026-03-10T17:00:00.000Z' });
   assert.equal(second.ok, true, JSON.stringify(second));
   // ONE, not two, and the asymmetry is the mechanism rather than an off-by-one. The condition check

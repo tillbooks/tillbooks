@@ -8,8 +8,8 @@
  *
  * P8: both money verbs answer a PREVIEW without `confirm:true` and write nothing, without consuming the key.
  *
- * THE SUM RULE. The file total equals the net-pay list total minus the advance offsets the preview shows,
- * and nothing else: a split and a garnishment only re-route a person's amount. The engine asserts it twice
+ * THE SUM RULE. The file total equals the net-pay list total minus the offsets (advances, and from L4 claims) plus the
+ * amounts owed back on a claim (L4) the preview shows, plus Spesen, and nothing else: a split and a garnishment only re-route a person's amount. The engine asserts it twice
  * (on the computed transfers and on the rendered file's CtrlSum), and the table CHECK holds it a third time.
  *
  * §H-TENANT: every read names `workspace_id`. §H-AUDIT: every Q02 row is append-only by trigger
@@ -25,8 +25,8 @@ import { buildPain001Xml, validatePain001 } from '../banking/pain001.js';
 import { isBankingDay } from '../banking/bankingCalendar.js';
 import type { FrozenBatch } from '../banking/pain001.js';
 import { compactReference, mintFrozenReference, isBlankName } from '../banking/pain001Refs.js';
-import { postEntryInternalChecked } from '../ledger/innerPosting.js';
 import { getSetting } from '../settings/settings.js';
+import { SUMMARY_MARKER, payrollGlDetail } from './glDetail.js';
 import { settingDef } from '../settings/registry.js';
 import { uploadFile, linkFile, getFileContent, setFileRetention, storedFileRow } from '../files/index.js';
 import { getCompanyProfile } from '../setup/companyProfile.js';
@@ -35,6 +35,26 @@ import { reimburseClaim } from '../hr/claims.js';
 import { plannedOffsetAfter } from '../hr/advances.js';
 import type { ClaimReimburseInput } from '../hr/claims.js';
 import { postingChain } from '../assets/reversal.js';
+import { isGovernedSeat, samePerson } from '../access/capability.js';
+import { createHash } from 'node:crypto';
+import { writeRunClaims, writeRunClaimMoves, providerBookedClaim, openClaimsOf } from './netClaims.js';
+import type { CarriedLine } from './netClaims.js';
+import { monthPayments, settledWages } from './settledWages.js';
+import { correctionPayments, runOfRow } from './runLinks.js';
+import type { NetPaySource } from './runLinks.js';
+import { advanceStates, overKept, overKeptWarning } from './advanceState.js';
+import { byAccount } from './claimAccounts.js';
+import { planOffsets, garnishOf, garnishOfMonth } from './offsets.js';
+import { resentBy, returnedLeft } from './resendChain.js';
+import type { ClaimShare, PersonOffsets } from './offsets.js';
+import { deductionOrder } from './deductionOrder.js';
+import { storedPayFileRefusal } from './payFileRefusal.js';
+import type { DeductionRow } from './deductionOrder.js';
+import { effectivePayrollMode } from './mode.js';
+import { bookToday, isCalendarDay } from '../time/day.js';
+import { isLiveNow } from '../ledger/reversalChain.js';
+import { MONTH_GUARD_RUN_KINDS } from './payoutSchema.js';
+import { postEventInternalChecked } from '../ledger/postingRules/door.js';
 
 /** The entity kind a run's files (the pain.001 and the net-pay list) are linked under (E00, OP3). */
 export const NET_PAY_RUN_ENTITY_KIND = 'payroll_net_pay_run';
@@ -102,6 +122,9 @@ export interface ProfileRow {
   garnish_amount_minor: number | null;
   garnish_share_bp: number | null;
   garnish_reference: string | null;
+  existenzminimum_minor: number | null;
+  garnish_floor_minor: number | null;
+  garnish_until: string | null;
   reason: string | null;
   actor: string;
   created_at: string;
@@ -142,7 +165,11 @@ function profileView(p: ProfileRow): Record<string, unknown> {
             amountMinor: p.garnish_amount_minor,
             shareBp: p.garnish_share_bp,
             reference: p.garnish_reference,
+            // US-Q02.14: shown only when set, so a profile without them reads as before.
+            ...(p.garnish_floor_minor !== null ? { floorMinor: p.garnish_floor_minor } : {}),
+            ...(p.garnish_until !== null ? { until: p.garnish_until } : {}),
           },
+    ...(p.existenzminimum_minor !== null ? { existenzminimumMinor: p.existenzminimum_minor } : {}),
     reason: p.reason,
     actor: p.actor,
     createdAt: p.created_at,
@@ -164,6 +191,10 @@ export interface GarnishmentInput {
   iban: string;
   amountMinor?: number;
   shareBp?: number;
+  /** US-Q02.14: everything above this amount goes to the payee. Instead of `amountMinor` or `shareBp`. */
+  floorMinor?: number;
+  /** The last day the order holds (YYYY-MM-DD). Left out keeps the day of an order to the same IBAN, null ends it. */
+  until?: string | null;
   reference?: string;
 }
 
@@ -174,6 +205,11 @@ export interface PayoutProfileSetInput {
   splitIban?: string;
   splitShareBp?: number;
   garnishment?: GarnishmentInput | null;
+  /**
+   * US-Q02.13: the part of the net no offset may touch under `payroll.offset_cap = existenzminimum`, from the
+   * Betreibungsamt's order or the canton's figure. Left out keeps the figure on file, null removes it (R-L71).
+   */
+  existenzminimumMinor?: number | null;
   reason?: string;
   idempotencyKey: string;
 }
@@ -211,7 +247,7 @@ export function payrollPayoutProfileSet(ctx: WorkspaceContext, input: PayoutProf
     splitShareBp = input.splitShareBp as number;
   }
 
-  let garnish: { payee: string; iban: string; amount: number | null; share: number | null; reference: string | null } | null = null;
+  let garnish: { payee: string; iban: string; amount: number | null; share: number | null; floor: number | null; until: string | null | undefined; reference: string | null } | null = null;
   if (input.garnishment !== undefined && input.garnishment !== null) {
     const g = input.garnishment;
     if (typeof g !== 'object') return err('invalid_input', { field: 'garnishment' });
@@ -225,7 +261,10 @@ export function payrollPayoutProfileSet(ctx: WorkspaceContext, input: PayoutProf
     }
     const hasAmount = g.amountMinor !== undefined;
     const hasShare = g.shareBp !== undefined;
-    if (hasAmount === hasShare) return err('invalid_input', { field: 'garnishment', reason: 'give exactly one of amountMinor or shareBp' });
+    const hasFloor = g.floorMinor !== undefined;
+    if ([hasAmount, hasShare, hasFloor].filter(Boolean).length !== 1) return err('invalid_input', { field: 'garnishment', reason: 'give exactly one of amountMinor, shareBp or floorMinor' });
+    if (hasFloor && (!Number.isInteger(g.floorMinor) || (g.floorMinor as number) < 0)) return err('invalid_input', { field: 'garnishment.floorMinor' });
+    if (g.until !== undefined && g.until !== null && (typeof g.until !== 'string' || !isCalendarDay(g.until))) return err('invalid_input', { field: 'garnishment.until', reason: 'the last day of the order, YYYY-MM-DD' });
     if (hasAmount && (!Number.isInteger(g.amountMinor) || (g.amountMinor as number) <= 0)) {
       return err('invalid_input', { field: 'garnishment.amountMinor' });
     }
@@ -240,8 +279,14 @@ export function payrollPayoutProfileSet(ctx: WorkspaceContext, input: PayoutProf
       iban: (payee as unknown as { iban: string }).iban,
       amount: hasAmount ? (g.amountMinor as number) : null,
       share: hasShare ? (g.shareBp as number) : null,
+      floor: hasFloor ? (g.floorMinor as number) : null,
+      until: g.until,
       reference: g.reference?.trim() || null,
     };
+  }
+
+  if (input.existenzminimumMinor !== undefined && input.existenzminimumMinor !== null && (!Number.isInteger(input.existenzminimumMinor) || input.existenzminimumMinor <= 0)) {
+    return err('invalid_input', { field: 'existenzminimumMinor', reason: 'a positive amount in Rappen, or null to remove it' });
   }
 
   const personnelRef = typeof input.personnelRef === 'string' && input.personnelRef.trim() !== '' ? input.personnelRef.trim() : null;
@@ -254,19 +299,23 @@ export function payrollPayoutProfileSet(ctx: WorkspaceContext, input: PayoutProf
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'payroll_payout_profile_set', () => {
     const previous = currentProfile(ctx, employee.id);
+    // R-L71: a caller that does not know these two fields must not drop them with a new version.
+    const existenzminimum = input.existenzminimumMinor === undefined ? (previous?.existenzminimum_minor ?? null) : input.existenzminimumMinor;
+    const until = garnish === null ? null : garnish.until !== undefined ? garnish.until : previous?.garnish_iban === garnish.iban ? previous.garnish_until : null;
     const id = ctx.ids.next('ppp');
     const at = ctx.clock.now();
     ctx.store.db
       .prepare(
         `INSERT INTO payroll_payout_profiles
            (id, workspace_id, employee_id, version, iban, personnel_ref, split_iban, split_share_bp, garnish_payee_name,
-            garnish_iban, garnish_amount_minor, garnish_share_bp, garnish_reference, reason, actor, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            garnish_iban, garnish_amount_minor, garnish_share_bp, garnish_reference, existenzminimum_minor, garnish_floor_minor,
+            garnish_until, reason, actor, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id, ctx.workspaceId, employee.id, (previous?.version ?? 0) + 1, main.iban, personnelRef, splitIban, splitShareBp,
         garnish?.payee ?? null, garnish?.iban ?? null, garnish?.amount ?? null, garnish?.share ?? null, garnish?.reference ?? null,
-        reason, ctx.actor, at,
+        existenzminimum, garnish?.floor ?? null, until, reason, ctx.actor, at,
       );
     ctx.audit.record({ entityKind: 'payroll_payout_profile', entityId: id, action: previous === undefined ? 'create' : 'update', actor: ctx.actor, at });
     const garnishBefore = previous === undefined ? null : JSON.stringify(profileView(previous).garnishment);
@@ -332,6 +381,13 @@ function debitAccount(ctx: WorkspaceContext, bankAccountId: unknown): DebitAccou
     return err('unsupported_currency', { currency: view.currency, allowed: ['CHF'], reason: 'net wages are paid in francs' });
   }
   return { bankAccountId, ledgerAccountId: view.ledgerAccountId as string, iban: view.iban as string, currency: 'CHF' };
+}
+
+/** B1: the link the plan was made on must still stand when the act is booked; another connection may have moved it. */
+function assertSameLink(ctx: WorkspaceContext, planned: DebitAccount): void {
+  const now = debitAccount(ctx, planned.bankAccountId);
+  if ('ok' in now) throw new PayoutAbort(now);
+  if (now.ledgerAccountId !== planned.ledgerAccountId) throw new PayoutAbort(err('needs_bank_account', { reason: 'link_changed', hint: 'the bank account was linked to another ledger account meanwhile; run the preview again' }));
 }
 
 /** The InitgPty/Dbtr name, the A18 rule (`debtorNameOf`): the company profile's creditor name, else its name. */
@@ -477,48 +533,53 @@ export function nextBankDay(date: string, holidays: { recurring: Set<string>; da
   return d;
 }
 
-/** Day `payroll.pay_day` of the run month, clamped to the month end, on the next bank day of `payroll.pay_day_calendar`. */
+/**
+ * The last day on or before `date` that is not a weekend, not a listed bank holiday and, under `sic`, a day SIX SIC
+ * clears: the mirror of `nextBankDay` for `payroll.pay_day_roll = previous` (li-run-schedule, D282 point 3).
+ */
+export function previousBankDay(date: string, holidays: { recurring: Set<string>; dated: Set<string> }, calendar: PayDayCalendar): string {
+  const closed = (day: string): boolean => {
+    const dow = new Date(`${day}T00:00:00Z`).getUTCDay();
+    return dow === 0 || dow === 6 || holidays.dated.has(day) || holidays.recurring.has(day.slice(5)) || (calendar === 'sic' && !isBankingDay('SIC', day));
+  };
+  const d = new Date(`${date}T00:00:00Z`);
+  // A bounded walk, as in `nextBankDay`.
+  for (let i = 0; i < 400 && closed(d.toISOString().slice(0, 10)); i += 1) d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * `payroll.pay_day_roll` (li-run-schedule, D282 point 3): where a pay day that is no bank day moves. `previous`
+ * (default): the bank day before, so the salary never slips into the next month (OR 323 Abs. 1: the wage is due at
+ * the end of the month); when the day before would leave the month (a pay day early in the month after a closing
+ * run), the next bank day of the same month. `next`: the bank day after, the behaviour before 17.12.2026, which may
+ * cross into the next month and then says so (`pay_day_next_month`).
+ */
+export type PayDayRoll = 'previous' | 'next';
+
+/** Day `payroll.pay_day` of the run month, clamped to the month end, rolled to a bank day per `payroll.pay_day_roll`. */
 export function payDateFor(ctx: WorkspaceContext, runMonth: string): string {
   const day = getSetting<number>(ctx, 'payroll.pay_day');
   const [y, m] = runMonth.split('-').map(Number) as [number, number];
   const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const holidays = parseBankHolidays(getSetting<string>(ctx, 'payroll.bank_holidays')) ?? { recurring: new Set<string>(), dated: new Set<string>() };
   const calendar: PayDayCalendar = getSetting<string>(ctx, 'payroll.pay_day_calendar') === 'own_list' ? 'own_list' : 'sic';
-  return nextBankDay(`${runMonth}-${String(Math.min(day, last)).padStart(2, '0')}`, holidays, calendar);
+  const target = `${runMonth}-${String(Math.min(day, last)).padStart(2, '0')}`;
+  const roll: PayDayRoll = getSetting<string>(ctx, 'payroll.pay_day_roll') === 'next' ? 'next' : 'previous';
+  if (roll === 'next') return nextBankDay(target, holidays, calendar);
+  const before = previousBankDay(target, holidays, calendar);
+  if (before.slice(0, 7) === runMonth) return before;
+  const after = nextBankDay(target, holidays, calendar);
+  // A month with no bank day at all cannot exist under any real calendar; the date before stays the answer then.
+  return after.slice(0, 7) === runMonth ? after : before;
 }
 
 // --- Advances (lo-pay-advance) -------------------------------------------------------------------------
 
-interface OpenAdvance {
-  id: string;
-  open: number;
-}
-
-/** The person's open advances, oldest first: amount minus the offsets of STANDING runs. */
-function openAdvances(ctx: WorkspaceContext, employeeId: string): OpenAdvance[] {
-  const rows = ctx.store.db
-    .prepare(
-      `SELECT a.id, a.amount_minor, a.entry_id FROM payroll_advances a
-        WHERE a.workspace_id = ? AND a.employee_id = ? ORDER BY a.paid_on, a.created_at, a.id`,
-    )
-    .all(ctx.workspaceId, employeeId) as { id: string; amount_minor: number; entry_id: string }[];
-  const out: OpenAdvance[] = [];
-  for (const r of rows) {
-    if (isReversed(ctx, r.entry_id)) continue;
-    const offsets = ctx.store.db
-      .prepare(
-        `SELECT o.amount_minor, r.entry_id FROM payroll_advance_offsets o
-           JOIN payroll_net_pay_runs r ON r.id = o.run_id AND r.workspace_id = o.workspace_id
-          WHERE o.workspace_id = ? AND o.advance_id = ?`,
-      )
-      .all(ctx.workspaceId, r.id) as { amount_minor: number; entry_id: string }[];
-    const used = offsets.filter((o) => !isReversed(ctx, o.entry_id)).reduce((n, o) => n + o.amount_minor, 0);
-    if (r.amount_minor - used > 0) out.push({ id: r.id, open: r.amount_minor - used });
-  }
-  return out;
-}
-
-/** Whether a posted entry has been reversed (a `reversal` entry names it), §H-TENANT. */
+/**
+ * Whether a posted reversal ever named the entry, §H-TENANT. NOT whether it stands (that is `isLiveNow`, R-L23): used
+ * only to tell a REVIVED run (reversed, then its reversal reversed) for the warning `run_revived`.
+ */
 export function isReversed(ctx: WorkspaceContext, entryId: string): boolean {
   const row = ctx.store.db
     .prepare("SELECT 1 AS hit FROM journal_entry WHERE workspace_id = ? AND reverses_entry_id = ? AND status = 'posted' LIMIT 1")
@@ -533,6 +594,11 @@ export interface NetPayLineInput {
   personnelRef?: string;
   netMinor: number;
   iban?: string;
+  /**
+   * US-Q02.13: a person lifts `payroll.offset_cap` for THIS person's open claims in this run (a claim for damage done on
+   * purpose, OR 323b Abs. 2), with the reason. Audited; never an agent, never an advance (R-L69).
+   */
+  offsetUnlimitedReason?: string;
 }
 
 /** The provider's CSV: a header row naming `employee_id` or `personnel_ref`, `net_rappen`, optional `iban`. */
@@ -553,7 +619,8 @@ export function parseNetPayList(text: string): { lines: NetPayLineInput[] } | Re
   for (const [n, raw] of rows.slice(1).entries()) {
     const cells = raw.split(sep).map((c) => c.trim());
     const net = cells[iNet] ?? '';
-    if (!/^\d+$/.test(net)) return err('invalid_amount', { row: n + 2, value: net, reason: 'net_rappen is an integer in Rappen' });
+    // A line of 0 or below reads; whether it stops the run is `payroll.zero_net` / `payroll.negative_net`.
+    if (!/^-?\d+$/.test(net)) return err('invalid_amount', { row: n + 2, value: net, reason: 'net_rappen is an integer in Rappen' });
     lines.push({
       ...(iEmp >= 0 && (cells[iEmp] ?? '') !== '' ? { employeeId: cells[iEmp] as string } : {}),
       ...(iRef >= 0 && (cells[iRef] ?? '') !== '' ? { personnelRef: cells[iRef] as string } : {}),
@@ -584,9 +651,64 @@ export interface PayrollNetPayInput {
    * row; it pays only people no standing run of the month has paid (`employee_already_paid` otherwise).
    */
   supplementary?: boolean;
+  /**
+   * D281 (loh-run-release): release a run another person prepared while `payroll.run_release_by_other` was on.
+   * Give it with runMonth and bankAccountId (they must match the prepared run) and nothing of the list: the run is
+   * recomputed from the prepared input and must come out exactly as prepared. Without confirm it previews.
+   */
+  releaseRequestId?: string;
+  /** With `releaseRequestId`: withdraw the prepared run instead of releasing it (a stale or wrong list). */
+  withdraw?: boolean;
+  /**
+   * US-Q02.21 (lohn-8): pay transfers the bank sent back again, each named with the entry its money came back with.
+   * Instead of a list: the amounts are those of the returned transfers, the IBANs those recorded today.
+   */
+  resend?: ResendInput[];
+  /** US-Q02.12: the preview also shows each person's steps from net to transfer (`deductionOrder`). */
+  showSteps?: boolean;
   confirm?: boolean;
   idempotencyKey: string;
 }
+
+export interface ResendInput {
+  /** The returned transfer (`transferId` of `list_payroll_net_pay_runs`). */
+  transferId: string;
+  /** The entry that booked the returned money: Debit the bank, Credit `payroll.net_pay_account`. */
+  returnedEntryId: string;
+  /**
+   * What the payment is: the person, the amount and the IBAN it goes to, as the preview shows them. Asked with `confirm`,
+   * compared when given: whoever approves or releases sees whom and what they pay, and a changed IBAN is not paid unseen.
+   */
+  employeeId?: string;
+  amountMinor?: number;
+  iban?: string;
+}
+
+/** A run prepared under `payroll.run_release_by_other = on`, waiting for another person's release. */
+interface ReleaseRequestRow {
+  id: string;
+  run_month: string;
+  bank_account_id: string;
+  input_json: string;
+  plan_sha256: string;
+  total_net_minor: number;
+  file_total_minor: number;
+  actor: string;
+  created_at: string;
+}
+
+export function readReleaseRequest(ctx: WorkspaceContext, id: string): ReleaseRequestRow | undefined {
+  return ctx.store.db.prepare('SELECT * FROM payroll_net_pay_requests WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, id) as ReleaseRequestRow | undefined;
+}
+
+function releaseOf(ctx: WorkspaceContext, requestId: string): { run_id: string | null; actor: string; kind: string } | undefined {
+  return ctx.store.db.prepare('SELECT run_id, actor, kind FROM payroll_net_pay_releases WHERE workspace_id = ? AND request_id = ?').get(ctx.workspaceId, requestId) as
+    | { run_id: string | null; actor: string; kind: string }
+    | undefined;
+}
+
+/** The idempotency scope of a release or withdrawal, apart from the preparer's own key (a reused key never replays the prepare). */
+const releaseKey = (idem: string): string => JSON.stringify(['payroll_net_pay_release', idem]);
 
 interface Transfer {
   employeeId: string;
@@ -606,6 +728,9 @@ interface PersonPlan {
   netMinor: number;
   advanceOffsetMinor: number;
   offsets: { advanceId: string; amountMinor: number }[];
+  /** L4: shown only when the run takes or adds something for a claim. */
+  claimOffsetMinor?: number;
+  refundMinor?: number;
   garnishMinor: number;
   splitMinor: number;
   mainMinor: number;
@@ -679,48 +804,81 @@ interface RunRow {
   total_net_minor: number;
   total_offset_minor: number;
   total_spesen_minor: number;
+  total_refund_minor: number;
   file_total_minor: number;
   nb_of_txs: number;
-  msg_id: string;
+  msg_id: string | null;
   entry_id: string;
-  pain_file_id: string;
+  pain_file_id: string | null;
   list_file_id: string | null;
   actor: string;
   created_at: string;
 }
 
-/** The runs of a month that still stand (their entry not reversed). */
-function standingRuns(ctx: WorkspaceContext, runMonth: string): RunRow[] {
-  const rows = ctx.store.db
-    .prepare('SELECT * FROM payroll_net_pay_runs WHERE workspace_id = ? AND run_month = ? ORDER BY created_at')
-    .all(ctx.workspaceId, runMonth) as RunRow[];
-  return rows.filter((r) => !isReversed(ctx, r.entry_id));
+/** A standing run of a month: a net-pay run or a claim-only run (R-L21), with whether it was revived. */
+interface StandingRun {
+  id: string;
+  kind: 'net_pay' | 'claim_only';
+  entry_id: string;
+  created_at: string;
+  /** A posted reversal named its entry and a reversal of that reversal revived it (R-L23, `run_revived`). */
+  revived: boolean;
+  /** 1 for a run that pays returned transfers again (US-Q02.21). */
+  resend: number;
 }
 
 /**
- * Critic 25.11: a supplementary run pays only people the month's standing runs have not paid. Any transfer kind
- * counts (net, split, garnishment, Spesen), and so does an advance offset: a person whose whole net an advance
- * covered has no transfer but was paid. A person a standing run touched is a refusal naming them, never a second
- * wage.
+ * The runs of a month that still stand: their entry is live now (Lohn ruling R-L13, r6 critic M5: a reversed entry is
+ * dead, a reversed reversal revives it, at any depth; `isLiveNow`, `src/core/ledger/reversalChain.ts`). Both run
+ * tables (R-L21): a standing claim-only run counts as a run of its month exactly as a net-pay run of the same kind
+ * does, and only the kinds the guard counts (`MONTH_GUARD_RUN_KINDS`, R-L25); every net-pay run is one of them today.
  */
-function alreadyPaid(ctx: WorkspaceContext, standing: RunRow[], plans: PersonPlan[]): Result | undefined {
-  if (standing.length === 0) return undefined;
+function standingRuns(ctx: WorkspaceContext, runMonth: string): StandingRun[] {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT r.id, 'net_pay' AS kind, r.entry_id, r.created_at,
+              EXISTS (SELECT 1 FROM payroll_net_pay_items i WHERE i.workspace_id = r.workspace_id AND i.run_id = r.id AND i.resends_item_id IS NOT NULL) AS resend
+         FROM payroll_net_pay_runs r WHERE r.workspace_id = ? AND r.run_month = ?
+       UNION ALL
+       SELECT id, 'claim_only' AS kind, entry_id, created_at, 0 AS resend FROM payroll_net_claim_runs
+        WHERE workspace_id = ? AND run_month = ? AND run_kind IN (${MONTH_GUARD_RUN_KINDS.map((k) => `'${k}'`).join(', ')})
+       ORDER BY created_at, id`,
+    )
+    .all(ctx.workspaceId, runMonth, ctx.workspaceId, runMonth) as { id: string; kind: 'net_pay' | 'claim_only'; entry_id: string; created_at: string; resend: number }[];
+  const corrections = correctionPayments(ctx);
+  return rows.filter((r) => !corrections.has(r.id) && isLiveNow(ctx, r.entry_id)).map((r) => ({ ...r, revived: isReversed(ctx, r.entry_id) }));
+}
+
+/**
+ * R-L23: a revived run that makes two standing runs of one month under `payroll.net_pay_once_per = month` is named,
+ * with every standing run of the month, so the person reverses one of them. Null when there is none.
+ */
+function runRevivedWarning(all: readonly StandingRun[], runMonth: string): Record<string, unknown> | null {
+  // A returned transfer paid again is no second run of the month (US-Q02.21).
+  const standing = all.filter((r) => r.resend === 0);
+  if (standing.length < 2 || !standing.some((r) => r.revived)) return null;
+  return {
+    code: 'run_revived',
+    runMonth,
+    revivedRunIds: standing.filter((r) => r.revived).map((r) => r.id),
+    runIds: standing.map((r) => r.id),
+    hint: 'a reversed run stands again because its reversal was reversed: two runs of the month stand; reverse one of them with reverse_entry',
+  };
+}
+
+/**
+ * Critic 25.11: a supplementary run pays only people whose wage of the month no standing run settled, in whatever way
+ * (`settledWages`, R-L87: wired, kept for an advance or a claim, carried as a claim). Anyone else is a refusal naming
+ * them, never a second wage.
+ */
+function alreadyPaid(ctx: WorkspaceContext, runMonth: string, standing: readonly StandingRun[], plans: readonly { employeeId: string; employeeName: string }[]): Result | undefined {
+  // A correction computed in TILL may have paid somebody the month left out.
+  const counted = new Set([...standing.map((r) => r.id), ...correctionPayments(ctx)]);
   const paid = new Map<string, string>();
-  for (const r of standing) {
-    const rows = ctx.store.db
-      .prepare(
-        `SELECT employee_id FROM payroll_net_pay_items WHERE workspace_id = ? AND run_id = ?
-         UNION
-         SELECT a.employee_id FROM payroll_advance_offsets o
-           JOIN payroll_advances a ON a.workspace_id = o.workspace_id AND a.id = o.advance_id
-          WHERE o.workspace_id = ? AND o.run_id = ?`,
-      )
-      .all(ctx.workspaceId, r.id, ctx.workspaceId, r.id) as { employee_id: string }[];
-    for (const row of rows) if (!paid.has(row.employee_id)) paid.set(row.employee_id, r.id);
-  }
+  for (const w of settledWages(ctx, { runMonth })) if (counted.has(w.runId) && !paid.has(w.employeeId)) paid.set(w.employeeId, w.runId);
   const twice = plans.filter((p) => paid.has(p.employeeId)).map((p) => ({ employeeId: p.employeeId, employeeName: p.employeeName, runId: paid.get(p.employeeId) as string }));
   if (twice.length === 0) return undefined;
-  return err('employee_already_paid', { employees: twice, hint: 'a supplementary run pays only people the month\'s standing runs left out' });
+  return err('employee_already_paid', { employees: twice, hint: 'a supplementary run pays only people the month\'s standing runs left out; a transfer the bank sent back is paid again with resend' });
 }
 
 /**
@@ -728,24 +886,174 @@ function alreadyPaid(ctx: WorkspaceContext, standing: RunRow[], plans: PersonPla
  * in E00 and linked to the run, and ONE A02 entry: Debit the net-pay clearing account with the list total,
  * Credit the advance account with the offsets, Credit the bank with the file total.
  */
-export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput): Result {
+/**
+ * The in-house flag (US-Q02.9, R-L27, R-L38): it is never an input of the MCP verb. A call whose input or any of whose
+ * lines carries one of these keys is refused `invalid_input`, so a hand-off list can never switch the claim on behind
+ * `payroll.negative_net` and `payroll.claim_only_list`. It stays a guard only and records nothing in-house: the
+ * claim-only run is hand-off only (R-L38), and an in-house run writes its own net-pay run row (L7).
+ */
+export const INHOUSE_FLAG_KEYS = ['inhouse', 'inhouseClaim', 'inhouseRunId'] as const;
+
+function carriesInhouseFlag(value: unknown): string | null {
+  if (value === null || typeof value !== 'object') return null;
+  for (const k of INHOUSE_FLAG_KEYS) if (Object.prototype.hasOwnProperty.call(value, k)) return k;
+  return null;
+}
+
+/** `source`: the run computed in TILL whose net wages these are; only the in-house pay step names one (`payroll_run_pay`). */
+export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput, source?: NetPaySource): Result {
   const denied = requirePayroll(ctx);
   if (denied) return denied;
   const idem = key(input.idempotencyKey);
   if (idem === null) return err('invalid_input', { field: 'idempotencyKey' });
+  const flagged = carriesInhouseFlag(input);
+  if (flagged !== null) return err('invalid_input', { field: flagged, reason: 'the in-house flag is internal to the in-house pay step; it is not an input of payroll_net_pay' });
+  if (Array.isArray(input.lines)) {
+    for (const [i, line] of input.lines.entries()) {
+      const k = carriesInhouseFlag(line);
+      if (k !== null) return err('invalid_input', { field: `lines[${i}].${k}`, reason: 'the in-house flag is internal to the in-house pay step; it is not an input of payroll_net_pay' });
+    }
+  }
+  if (input.releaseRequestId !== undefined) return releaseNetPayRun(ctx, input, idem, source);
+  return netPayRun(ctx, input, idem, null, source);
+}
+
+/**
+ * D281 (loh-run-release, F6): a person releases a run another person prepared. A governed seat never releases
+ * (`person_only`); under `payroll.run_release_by_other = on` the person who prepared it is refused
+ * (`release_by_creator`). The prepared input is run again and must give exactly the prepared plan (the same
+ * people, amounts, IBANs and pay date), or the release is refused (`release_plan_changed`): the release is bound to
+ * the file it makes.
+ */
+function releaseNetPayRun(ctx: WorkspaceContext, input: PayrollNetPayInput, idem: string, source?: NetPaySource): Result {
+  if (typeof input.releaseRequestId !== 'string' || input.releaseRequestId === '') return err('invalid_input', { field: 'releaseRequestId' });
+  if (input.lines !== undefined || input.fileRef !== undefined || input.resend !== undefined || input.controlTotalMinor !== undefined || input.executionDate !== undefined || input.supplementary !== undefined) {
+    return err('invalid_input', { field: 'releaseRequestId', reason: 'a release names only the prepared run (releaseRequestId, runMonth, bankAccountId)' });
+  }
+  if (input.withdraw !== undefined && typeof input.withdraw !== 'boolean') return err('invalid_input', { field: 'withdraw' });
+  if (input.confirm === true) {
+    const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, releaseKey(idem), 'payroll_net_pay');
+    if (replayed !== undefined) return storedPayFileRefusal(ctx, replayed) ?? replayed;
+    if (input.withdraw !== true && isGovernedSeat(ctx.store, ctx.actor)) return err('person_only', { reason: 'a person releases a net-pay run; an agent may prepare one' });
+  }
+  const request = readReleaseRequest(ctx, input.releaseRequestId);
+  if (request === undefined) return err('not_found', { releaseRequestId: input.releaseRequestId });
+  // Lohn L7: the payment of a run computed in TILL is released through that run, whose frozen lines say who owes what.
+  const preparedFor = runOfRow(ctx, 'pay_request', request.id);
+  if (preparedFor !== (source?.runId ?? null)) {
+    return preparedFor === null
+      ? err('release_mismatch', { releaseRequestId: request.id, reason: 'this payment was prepared from a list, not from a payroll run' })
+      : err('owned_by', { verb: 'payroll_run_pay', runId: preparedFor, releaseRequestId: request.id, hint: 'this payment belongs to a payroll run computed in TILL: payroll_run_pay releases or withdraws it' });
+  }
+  if (input.runMonth !== request.run_month || input.bankAccountId !== request.bank_account_id) {
+    return err('release_mismatch', { releaseRequestId: request.id, runMonth: request.run_month, bankAccountId: request.bank_account_id, reason: 'runMonth and bankAccountId must be the prepared run\'s' });
+  }
+  const released = releaseOf(ctx, request.id);
+  if (released !== undefined && released.kind === 'withdraw') return err('release_withdrawn', { releaseRequestId: request.id, withdrawnBy: released.actor });
+  if (released !== undefined) {
+    // R-L25: a released claim-only list has no net-pay run; its claim-only run names the request.
+    const claimRun = released.run_id === null ? claimRunOfRequest(ctx, request.id) : undefined;
+    return err('already_released', { releaseRequestId: request.id, runId: released.run_id, ...(claimRun !== undefined ? { claimRunId: claimRun } : {}), releasedBy: released.actor });
+  }
+  if (input.withdraw === true) return withdrawNetPayRun(ctx, request, input.confirm === true, idem);
+  // A prepared run exists only because a second person had to release it when it was prepared. Switching the
+  // setting off afterwards does not let its preparer release it (critic r1: the payer could weaken four-eyes).
+  if (samePerson(ctx.store, ctx.workspaceId, request.actor, ctx.actor)) {
+    return err('release_by_creator', { releaseRequestId: request.id, hint: 'another person releases this run' });
+  }
+  const prepared = JSON.parse(request.input_json) as PayrollNetPayInput;
+  return netPayRun(ctx, { ...prepared, ...(input.confirm === true ? { confirm: true } : { confirm: false }), idempotencyKey: input.idempotencyKey }, idem, request, source);
+}
+
+/** The claim-only run a release of a prepared request made (R-L25), if any. */
+function claimRunOfRequest(ctx: WorkspaceContext, requestId: string): string | undefined {
+  return (ctx.store.db.prepare('SELECT id FROM payroll_net_claim_runs WHERE workspace_id = ? AND request_id = ?').get(ctx.workspaceId, requestId) as { id: string } | undefined)?.id;
+}
+
+/**
+ * Withdraw a prepared run nobody released yet (a stale or wrong list): it can never be released afterwards. The
+ * preparer or any person holding `pay` may withdraw; an agent may too, since withdrawing pays nothing. Append-only:
+ * the withdrawal is a row in `payroll_net_pay_releases` with kind `withdraw`, the request row stays.
+ */
+function withdrawNetPayRun(ctx: WorkspaceContext, request: ReleaseRequestRow, confirm: boolean, idem: string): Result {
+  if (!confirm) return ok({ preview: { withdraw: request.id, runMonth: request.run_month, totalNetMinor: request.total_net_minor, preparedBy: request.actor } });
+  return ctx.store.rememberIdempotent(ctx.workspaceId, releaseKey(idem), 'payroll_net_pay', () => {
+    const at = ctx.clock.now();
+    ctx.store.db
+      .prepare("INSERT INTO payroll_net_pay_releases (id, workspace_id, request_id, run_id, actor, kind, created_at) VALUES (?, ?, ?, NULL, ?, 'withdraw', ?)")
+      .run(ctx.ids.next('pnl'), ctx.workspaceId, request.id, ctx.actor, at);
+    ctx.audit.record({ entityKind: 'payroll_net_pay_request', entityId: request.id, action: 'withdraw', actor: ctx.actor, at });
+    return ok({ withdrawn: true, releaseRequestId: request.id, runMonth: request.run_month });
+  });
+}
+
+/** A decision only a person takes (R-L69, R-L72): the refusal for a governed seat, also before its call is drafted. */
+export function personsPayoutField(ctx: WorkspaceContext, field: string): Result | undefined {
+  if (!isGovernedSeat(ctx.store, ctx.actor)) return undefined;
+  return err('person_only', { field, reason: 'a person gives this reason, never an agent' });
+}
+
+/** US-Q02.12: one person's steps from net to transfer, in the fixed order. */
+function stepsOf(p: PersonPlan): DeductionRow[] {
+  return deductionOrder(p.netMinor, [
+    { step: 'advance', amountMinor: p.advanceOffsetMinor },
+    { step: 'offset', amountMinor: p.claimOffsetMinor ?? 0 },
+    { step: 'garnishment', amountMinor: p.garnishMinor },
+    { step: 'split', amountMinor: p.splitMinor },
+  ]);
+}
+
+/** What a run says about its offsets, refunds and garnishments (L4): warnings are appended, the info is returned. */
+function offsetNotes(
+  ctx: WorkspaceContext,
+  plans: readonly PersonPlan[],
+  offsets: ReadonlyMap<string, PersonOffsets>,
+  garnishNothing: readonly { employeeId: string; employeeName: string; reason: 'ended' | 'below_floor' }[],
+  warnings: Record<string, unknown>[],
+): Record<string, unknown>[] {
+  const named = plans.map((p) => ({ employeeId: p.employeeId, employeeName: p.employeeName, planned: offsets.get(p.employeeId) as PersonOffsets }));
+  const people = (of: typeof named): { employeeId: string; employeeName: string }[] => of.map(({ employeeId, employeeName: n }) => ({ employeeId, employeeName: n }));
+  const missing = named.filter((n) => n.planned.basisMissing);
+  if (missing.length > 0) {
+    warnings.push({ code: 'offset_basis_missing', employees: people(missing), setting: 'payroll.offset_cap', hint: 'nothing was deducted: enter the Existenzminimum in the payout profile (payroll_payout_profile_set, existenzminimumMinor)' });
+  }
+  const excess = named.flatMap((n) => n.planned.excessWriteoffs.map((e) => ({ employeeId: n.employeeId, ...e })));
+  if (excess.length > 0) warnings.push({ code: 'claim_writeoff_excess', claims: excess, hint: 'a write-off stands beyond what remains of the claim; it is not owed to the person and not paid out: reverse the write-off with reverse_entry' });
+  if (garnishNothing.length > 0) warnings.push({ code: 'garnishment_zero', employees: garnishNothing, hint: 'below_floor: the wage is not above the floor. ended: the last day of the order has passed' });
+  const offset = named.filter((n) => n.planned.claims.length > 0);
+  if (offset.length === 0) return [];
+  // r5 critic LOW g: outside in-house payroll the payroll program may have deducted the same claim already.
+  if (effectivePayrollMode(ctx) !== 'inhouse') {
+    warnings.push({ code: 'claim_offset_on_handoff', employees: people(offset), setting: 'payroll.claim_offset', hint: 'the net comes from your payroll program: if it already deducted the claim, the person pays twice; then settle the claim as provider_carried instead' });
+  }
+  if (getSetting<string>(ctx, 'payroll.offset_cap') !== 'none') return [];
+  return [{ code: 'offset_uncapped', employees: people(offset), setting: 'payroll.offset_cap', reason: 'OR 323b Abs. 2 lets an employer deduct a claim only from the part of the wage that can be seized' }];
+}
+
+/** The run itself: preview, prepare (release on) or write. `release` is the prepared run being released. */
+/** Asked when an agent drafts the payment of a returned wage: what nobody could approve is never queued. */
+export function prevalidateResend(ctx: WorkspaceContext, input: PayrollNetPayInput): Result | undefined {
+  if (input.resend === undefined || input.releaseRequestId !== undefined) return undefined;
+  const looked = requirePayroll(ctx) ?? (getSetting<string>(ctx, 'payroll.pay_net') === 'on' ? resendRun(ctx, { ...input, confirm: false }, '', null, true) : netPayRun(ctx, input, '', null));
+  return looked.ok ? undefined : looked;
+}
+
+function netPayRun(ctx: WorkspaceContext, input: PayrollNetPayInput, idem: string, release: ReleaseRequestRow | null, source?: NetPaySource): Result {
   if (typeof input.runMonth !== 'string' || !MONTH_RE.test(input.runMonth)) return err('invalid_input', { field: 'runMonth', reason: 'YYYY-MM' });
   if (getSetting<string>(ctx, 'payroll.pay_net') !== 'on') {
     return err('net_pay_off', { setting: 'payroll.pay_net', reason: 'paying net wages is off; a person switches payroll.pay_net on once every IBAN is recorded' });
   }
 
-  if (input.confirm === true) {
+  if (input.confirm === true && release === null) {
     const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, JSON.stringify(['payroll_net_pay', idem]), 'payroll_net_pay');
-    if (replayed !== undefined) return replayed;
+    if (replayed !== undefined) return storedPayFileRefusal(ctx, replayed) ?? replayed;
   }
+
+  if (input.resend !== undefined) return resendRun(ctx, input, idem, release);
 
   const hasLines = Array.isArray(input.lines);
   const hasFile = typeof input.fileRef === 'string' && input.fileRef.length > 0;
-  if (hasLines === hasFile) return err('invalid_input', { field: 'lines/fileRef', reason: 'give exactly one of lines[] or fileRef' });
+  if (hasLines === hasFile) return err('invalid_input', { field: 'lines/fileRef', reason: 'give exactly one of lines[], fileRef or resend[]' });
   if (input.supplementary !== undefined && typeof input.supplementary !== 'boolean') return err('invalid_input', { field: 'supplementary' });
   const supplementary = input.supplementary === true;
   const supplementaryReason = supplementary && typeof input.overrideReason === 'string' ? input.overrideReason.trim().slice(0, 500) : '';
@@ -773,10 +1081,13 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
   const noIban: { employeeId: string; employeeName: string }[] = [];
   const mismatches: { employeeId: string; listIban: string; storedIban: string }[] = [];
   const seen = new Set<string>();
-  const resolved: { employee: EmployeeRow; profile: ProfileRow; netMinor: number }[] = [];
+  const resolved: { employee: EmployeeRow; profile: ProfileRow; netMinor: number; unlimitedReason?: string }[] = [];
+  const skippedLines: { line: number; employeeId: string; employeeName: string; netMinor: number; reason: 'zero_net' | 'negative_net' }[] = [];
+  // Lohn US-Q02.9 (slice L1c): the negative nets carried as a claim under `payroll.negative_net = carry_forward`.
+  const carried: CarriedLine[] = [];
   for (const [i, line] of raw.entries()) {
     if (line === null || typeof line !== 'object') return err('invalid_input', { field: `lines[${i}]` });
-    if (!Number.isInteger(line.netMinor) || line.netMinor <= 0) return err('invalid_amount', { line: i, netMinor: line.netMinor ?? null });
+    if (!Number.isInteger(line.netMinor)) return err('invalid_amount', { line: i, netMinor: line.netMinor ?? null });
     const employeeId =
       typeof line.employeeId === 'string' && line.employeeId !== ''
         ? line.employeeId
@@ -788,8 +1099,41 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
       unknown.push({ line: i, employeeId: line.employeeId ?? null, personnelRef: line.personnelRef ?? null });
       continue;
     }
+    let unlimitedReason: string | undefined;
+    if (line.offsetUnlimitedReason !== undefined) {
+      unlimitedReason = typeof line.offsetUnlimitedReason === 'string' ? line.offsetUnlimitedReason.trim().slice(0, 500) : '';
+      if (unlimitedReason === '') return err('invalid_input', { field: `lines[${i}].offsetUnlimitedReason`, reason: 'why this claim may be deducted without the limit' });
+      const forPerson = personsPayoutField(ctx, 'offsetUnlimitedReason');
+      if (forPerson !== undefined) return forPerson;
+    }
     if (seen.has(employee.id)) return err('duplicate_line', { line: i, employeeId: employee.id, reason: 'one line per person and run' });
     seen.add(employee.id);
+    // D282 point 3 (li-net-zero): a line of 0 or below is never a transfer. Under `skip` it is left out and named;
+    // under `refuse` it stops the run, as before. Checked before the IBAN: a person paid nothing needs none.
+    if (source !== undefined && line.netMinor < 0) {
+      const always = source.alwaysOwed.get(employee.id) ?? { amountMinor: 0, lineKind: 'negative_net' as const };
+      const open = -line.netMinor - always.amountMinor;
+      const mode = getSetting<string>(ctx, 'payroll.negative_net');
+      if (open > 0 && mode === 'refuse') {
+        return err('negative_net', { line: i, employeeId: employee.id, netMinor: -open, setting: 'payroll.negative_net', reason: 'a negative net is never transferred; carry_forward records it as a claim, skip leaves it open' });
+      }
+      const recorded = always.amountMinor + (mode === 'carry_forward' ? open : 0);
+      if (recorded > 0) carried.push({ employeeId: employee.id, employeeName: employeeName(employee), netMinor: -recorded, lineKind: open > 0 && mode === 'carry_forward' ? 'negative_net' : always.lineKind });
+      if (recorded < -line.netMinor) skippedLines.push({ line: i, employeeId: employee.id, employeeName: employeeName(employee), netMinor: line.netMinor + recorded, reason: 'negative_net' });
+      continue;
+    }
+    if (line.netMinor <= 0) {
+      const zero = line.netMinor === 0;
+      const setting = zero ? 'payroll.zero_net' : 'payroll.negative_net';
+      if (getSetting<string>(ctx, setting) === 'refuse') {
+        return zero
+          ? err('invalid_amount', { line: i, employeeId: employee.id, netMinor: 0, setting, reason: 'a net of 0 stops the run while payroll.zero_net = refuse' })
+          : err('negative_net', { line: i, employeeId: employee.id, netMinor: line.netMinor, setting, reason: 'a negative net is never transferred; payroll.negative_net = skip leaves it to the next run of the payroll program' });
+      }
+      skippedLines.push({ line: i, employeeId: employee.id, employeeName: employeeName(employee), netMinor: line.netMinor, reason: zero ? 'zero_net' : 'negative_net' });
+      if (!zero && getSetting<string>(ctx, 'payroll.negative_net') === 'carry_forward') carried.push({ employeeId: employee.id, employeeName: employeeName(employee), netMinor: line.netMinor });
+      continue;
+    }
     const profile = currentProfile(ctx, employee.id);
     if (profile === undefined) {
       noIban.push({ employeeId: employee.id, employeeName: employeeName(employee) });
@@ -800,7 +1144,7 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
       const listIban = listed.ok ? (listed as unknown as { iban: string }).iban : String(line.iban);
       if (listIban !== profile.iban) mismatches.push({ employeeId: employee.id, listIban, storedIban: profile.iban });
     }
-    resolved.push({ employee, profile, netMinor: line.netMinor });
+    resolved.push({ employee, profile, netMinor: line.netMinor, ...(unlimitedReason !== undefined ? { unlimitedReason } : {}) });
   }
   if (unknown.length > 0) return err('unknown_employee', { lines: unknown });
   if (noIban.length > 0) {
@@ -814,8 +1158,10 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
   const totalNet = resolved.reduce((n, r) => n + r.netMinor, 0);
   if (input.controlTotalMinor !== undefined) {
     if (!Number.isInteger(input.controlTotalMinor)) return err('invalid_input', { field: 'controlTotalMinor' });
-    if (input.controlTotalMinor !== totalNet) {
-      return err('control_total_mismatch', { controlTotalMinor: input.controlTotalMinor, listTotalMinor: totalNet, differenceMinor: totalNet - input.controlTotalMinor });
+    // The control total is the payroll program's list total, every line as listed, skipped lines included.
+    const listTotal = totalNet + skippedLines.reduce((n, l) => n + l.netMinor, 0);
+    if (input.controlTotalMinor !== listTotal) {
+      return err('control_total_mismatch', { controlTotalMinor: input.controlTotalMinor, listTotalMinor: listTotal, differenceMinor: listTotal - input.controlTotalMinor });
     }
   }
 
@@ -828,7 +1174,8 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
   // Critic 25.11 (area 12): when the payroll program already deducted the advance from the net it lists
   // (`payroll.advance_deducted_by_provider=true`), TILL offsets nothing, or the person is docked twice. False
   // (default) offsets as before and the result names that risk.
-  const providerDeducts = getSetting<boolean>(ctx, 'payroll.advance_deducted_by_provider') === true;
+  // Of a run computed in TILL nobody else deducted anything.
+  const providerDeducts = source === undefined && getSetting<boolean>(ctx, 'payroll.advance_deducted_by_provider') === true;
   // Q03 lo-use-spesen-salary: off by default; on pays each person's approved Spesen with the salary. Paying a
   // claim is the Spesen approver's act, so without `spesen.approve` the claims stay open and the preview says so.
   const spesenSetting = getSetting<string>(ctx, 'payroll.spesen_with_salary') === 'on';
@@ -854,29 +1201,36 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
   const transfers: Transfer[] = [];
   const spesenSkipped: { employeeId: string; claimId: string; reason: string }[] = [];
   const spesenByClaim = new Map<string, SalaryClaim>();
-  const text = `Lohn ${input.runMonth}`;
+  const correction = source?.kind === 'correction';
+  const text = `Lohn ${input.runMonth}${correction ? ' Korrektur' : ''}`;
+  // US-Q02.13 (L4): what each person's net loses to an open advance or claim and gains from an overpaid one.
+  const advancesOf = new Map(resolved.map((r) => [r.employee.id, advanceStates(ctx, r.employee.id)]));
+  const offsetsOf = (r: (typeof resolved)[number]): PersonOffsets =>
+    planOffsets(ctx, {
+      employeeId: r.employee.id,
+      netMinor: r.netMinor,
+      existenzminimumMinor: r.profile.existenzminimum_minor,
+      openAdvances: advancesOn && !providerDeducts ? (advancesOf.get(r.employee.id) ?? []).filter((a) => a.openMinor > 0) : [],
+      ...(r.unlimitedReason !== undefined ? { unlimitedReason: r.unlimitedReason } : {}),
+    });
+  const offsetPlans = new Map<string, PersonOffsets>();
+  const garnishNothing: { employeeId: string; employeeName: string; reason: 'ended' | 'below_floor' }[] = [];
   for (const r of resolved) {
-    let offset = 0;
-    const offsets: { advanceId: string; amountMinor: number }[] = [];
-    if (advancesOn && !providerDeducts) {
-      for (const a of openAdvances(ctx, r.employee.id)) {
-        const take = Math.min(a.open, r.netMinor - offset);
-        if (take <= 0) break;
-        offsets.push({ advanceId: a.id, amountMinor: take });
-        offset += take;
-      }
-    }
-    const payable = r.netMinor - offset;
+    const planned = offsetsOf(r);
+    offsetPlans.set(r.employee.id, planned);
+    const offsets = planned.advances;
+    const offset = offsets.reduce((n, o) => n + o.amountMinor, 0);
+    const claimOffset = planned.claims.reduce((n, c) => n + c.amountMinor, 0);
+    const refund = planned.refunds.reduce((n, c) => n + c.amountMinor, 0);
+    const payable = r.netMinor - offset - claimOffset;
     const p = r.profile;
-    const garnish =
-      p.garnish_iban === null || payable === 0
-        ? 0
-        : p.garnish_amount_minor !== null
-          ? Math.min(p.garnish_amount_minor, payable)
-          : shareOf(payable, p.garnish_share_bp as number);
+    const garnished = source === undefined ? garnishOf(p, payable, executionDate, shareOf) : garnishOfMonth(p, payable, planned.claims.filter((c) => c.claimMonth === input.runMonth).reduce((n, c) => n + c.amountMinor, 0), monthPayments(ctx, r.employee.id, input.runMonth, p), executionDate, shareOf);
+    if (garnished.nothing !== undefined) garnishNothing.push({ employeeId: r.employee.id, employeeName: employeeName(r.employee), reason: garnished.nothing });
+    const garnish = garnished.amountMinor;
     const rest = payable - garnish;
     const split = p.split_iban === null || rest === 0 ? 0 : shareOf(rest, p.split_share_bp as number);
-    const main = rest - split;
+    // «Guthaben aus Lohnforderung»: money owed back is no wage of this month, so it is never garnished or split.
+    const main = rest - split + refund;
     const name = employeeName(r.employee);
     const claims = spesenSetting ? salaryClaims(ctx, r.employee.id) : { pay: [], skipped: [] };
     if (spesenSetting && !spesenRight) {
@@ -885,7 +1239,7 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
     }
     for (const sk of claims.skipped) spesenSkipped.push({ employeeId: r.employee.id, ...sk });
     const spesenMinor = claims.pay.reduce((n, c) => n + c.amountMinor, 0);
-    plans.push({ employeeId: r.employee.id, employeeName: name, netMinor: r.netMinor, advanceOffsetMinor: offset, offsets, garnishMinor: garnish, splitMinor: split, mainMinor: main, spesenMinor });
+    plans.push({ employeeId: r.employee.id, employeeName: name, netMinor: r.netMinor, advanceOffsetMinor: offset, offsets, ...(claimOffset > 0 ? { claimOffsetMinor: claimOffset } : {}), ...(refund > 0 ? { refundMinor: refund } : {}), garnishMinor: garnish, splitMinor: split, mainMinor: main, spesenMinor });
     if (main > 0) transfers.push({ employeeId: r.employee.id, kind: 'net', netMinor: r.netMinor, creditorName: name, creditorIban: p.iban, amountMinor: main, reference: text });
     if (split > 0) transfers.push({ employeeId: r.employee.id, kind: 'split', netMinor: r.netMinor, creditorName: name, creditorIban: p.split_iban as string, amountMinor: split, reference: text });
     if (garnish > 0) {
@@ -896,7 +1250,7 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
         creditorName: (p.garnish_payee_name as string).slice(0, 70),
         creditorIban: p.garnish_iban as string,
         amountMinor: garnish,
-        reference: (p.garnish_reference ?? `Lohnpfändung ${name} ${input.runMonth}`).slice(0, 140),
+        reference: garnishReference(p, name, input.runMonth),
       });
     }
     // The Spesen go to the salary IBAN as one transfer per claim, never into a garnishment or the split: they
@@ -906,11 +1260,13 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
       transfers.push({ employeeId: r.employee.id, kind: 'spesen', claimId: c.claimId, netMinor: r.netMinor, creditorName: name, creditorIban: p.iban, amountMinor: c.amountMinor, reference: `Spesen ${c.title}`.slice(0, 140) });
     }
   }
-  const totalOffset = plans.reduce((n, p) => n + p.advanceOffsetMinor, 0);
+  const totalAdvanceOffset = plans.reduce((n, p) => n + p.advanceOffsetMinor, 0);
+  const totalOffset = totalAdvanceOffset + plans.reduce((n, p) => n + (p.claimOffsetMinor ?? 0), 0);
+  const totalRefund = plans.reduce((n, p) => n + (p.refundMinor ?? 0), 0);
   const totalSpesen = plans.reduce((n, p) => n + p.spesenMinor, 0);
   const fileTotal = transfers.reduce((n, t) => n + t.amountMinor, 0);
-  if (fileTotal !== totalNet - totalOffset + totalSpesen) {
-    const expected = totalNet - totalOffset + totalSpesen;
+  const expected = totalNet - totalOffset + totalSpesen + totalRefund;
+  if (fileTotal !== expected) {
     return err('sum_mismatch', { fileTotalMinor: fileTotal, expectedMinor: expected, differenceMinor: fileTotal - expected });
   }
   // The run's own entry credits the bank with the wage part; each claim's A14 payment credits its own amount.
@@ -922,35 +1278,103 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
     const payDayOpen = ctx.periods.assertOpen(executionDate);
     if (!payDayOpen.ok) return payDayOpen;
   }
-  if (transfers.length === 0) return err('nothing_to_pay', { reason: 'every line is offset in full by an open advance' });
+  if (source !== undefined && transfers.length === 0 && totalOffset === 0 && carried.length === 0) {
+    return err('no_rows', { reason: 'nobody in this run is owed or owes anything that is paid or recorded', ...(skippedLines.length > 0 ? { skippedLines } : {}) });
+  }
+  // A run computed in TILL always writes its own run (R-L38), also when it only records what somebody owes.
+  if (source === undefined && transfers.length === 0 && totalOffset === 0) {
+    // R-L94: a list whose wages were kept for an advance or a claim wires nothing and is a run all the same (no payment
+    // file: a pain.001 holds at least one transfer). What reaches here settled nobody's wage.
+    // Ruling R-L21 (r7 critic M2, replaces R-L09): such a list has no net-pay run. Whether it records its
+    // negative nets is `payroll.claim_only_list`: `refuse` (default, today) answers nothing_to_pay and, when a negative
+    // net was carried, the info claim_not_recorded; `post` posts a claim-only run. (Hand-off only, R-L38: an in-house run writes its own net-pay run row, L7.)
+    const claimOnly = carried.length > 0 && getSetting<string>(ctx, 'payroll.claim_only_list') === 'post';
+    if (!claimOnly) {
+      return err('nothing_to_pay', {
+        reason: 'every line is 0 or below 0',
+        ...(skippedLines.length > 0 ? { skippedLines } : {}),
+        ...(carried.length > 0
+          ? {
+              info: [
+                {
+                  code: 'claim_not_recorded',
+                  employees: carried.map((c) => ({ employeeId: c.employeeId, netMinor: c.netMinor })),
+                  setting: 'payroll.claim_only_list',
+                  hint: 'a list with nothing to wire records no claim while payroll.claim_only_list = refuse; switch it to post and send the same list again (the month is still free)',
+                },
+              ],
+            }
+          : {}),
+      });
+    }
+    return claimOnlyRun(ctx, {
+      input, idem, release, carried, skippedLines, mismatches, account, clearing, clearingNumber,
+      executionDate, executionReason, supplementary, supplementaryReason,
+    });
+  }
+  // Lohn US-Q02.9 (r7): the carried negative nets ride in the run's own entry, debit the advance account, credit the
+  // net-pay clearing account. Zero, and absent from every answer, unless this list carries one.
+  const claimTotal = carried.reduce((n, c) => n - c.netMinor, 0);
 
+  // The setting says where a NEW claim goes; an offset and a refund follow the account of what they settle (R-L89).
   let advanceAccount: string | null = null;
-  if (totalOffset > 0) {
+  if (claimTotal > 0) {
     const adv = accountByNumber(ctx, getSetting<string>(ctx, 'payroll.advance_account'), 'payroll.advance_account');
     if (typeof adv !== 'string') return adv;
     advanceAccount = adv;
   }
 
+  const planned = [...offsetPlans.values()];
+  const offsetsBooked = byAccount(ctx, planned.flatMap((p) => [...p.advances, ...p.claims.flatMap((c) => c.parts)]));
+  const refundsBooked = byAccount(ctx, planned.flatMap((p) => p.refunds.flatMap((c) => c.parts)));
+
   const warnings: Record<string, unknown>[] = [];
   if (mismatches.length > 0) warnings.push({ code: 'iban_mismatch', mismatches, paid: 'stored_iban' });
+  if (skippedLines.length > 0) warnings.push({ code: 'net_lines_skipped', lines: skippedLines });
+  if (carried.length > 0) {
+    warnings.push({ code: 'negative_net_carried', employees: carried.map((c) => ({ employeeId: c.employeeId, netMinor: c.netMinor })), setting: 'payroll.negative_net' });
+    // r6 critic LOW j: the provider's wage journal of the month already debits the advance account.
+    const booked = source === undefined ? providerBookedClaim(ctx, input.runMonth, advanceAccount as string) : [];
+    if (booked.length > 0) warnings.push({ code: 'provider_booked_claim', wageJournalPostIds: booked, setting: 'payroll.negative_net', hint: 'the claim would debit the advance account a second time: keep skip for this month, or settle provider_carried on the provider\'s line' });
+  }
   if (spesenSkipped.length > 0) warnings.push({ code: 'spesen_left_open', claims: spesenSkipped });
-  if (totalOffset > 0) {
+  warnings.push(...overKeptWarning([...advancesOf].flatMap(([employeeId, states]) => overKept(states).map((a) => ({ employeeId, ...a })))));
+  const info = offsetNotes(ctx, plans, offsetPlans, garnishNothing, warnings);
+  if (totalAdvanceOffset > 0 && source === undefined) {
     warnings.push({
       code: 'advance_double_dock_risk',
       setting: 'payroll.advance_deducted_by_provider',
-      totalOffsetMinor: totalOffset,
+      totalOffsetMinor: totalAdvanceOffset,
       reason: 'TILL deducts the open advances from the listed net; if the payroll program already deducted them, the person is docked twice: switch payroll.advance_deducted_by_provider on',
     });
   }
-  const standingNow = standingRuns(ctx, input.runMonth);
-  if (supplementary) {
-    const twice = alreadyPaid(ctx, standingNow, plans);
+  if (executionReason === null && executionDate.slice(0, 7) !== input.runMonth) {
+    warnings.push({ code: 'pay_day_next_month', executionDate, runMonth: input.runMonth, setting: 'payroll.pay_day_roll', hint: 'payroll.pay_day_roll = previous pays on the bank day before' });
+  }
+  // A run computed in TILL is paid once by its own rule, and whoever another payment of the month settled is asked about before
+  // (`payroll_run_pay`); a correction pays a difference beside the run of its month (US-Q04.40).
+  const standingOf = (): StandingRun[] => (source !== undefined ? [] : standingRuns(ctx, input.runMonth));
+  const standingNow = standingOf();
+  // D282 point 3 (li-netpay-per-run): `payroll.net_pay_once_per = run` pays each run's whole list, also people a
+  // standing run of the month paid; the run names those runs. `month` (default) keeps one payment per month.
+  const oncePerRun = getSetting<string>(ctx, 'payroll.net_pay_once_per') === 'run';
+  if (supplementary && !oncePerRun) {
+    const twice = alreadyPaid(ctx, input.runMonth, standingNow, [...plans, ...carried]);
     if (twice !== undefined) return twice;
   }
+  if (source === undefined && !supplementary) {
+    const corrections = correctionPayments(ctx);
+    const listed = new Set([...plans, ...carried].map((p) => p.employeeId));
+    const paidToo = corrections.size === 0 ? [] : settledWages(ctx, { runMonth: input.runMonth }).filter((w) => corrections.has(w.runId) && listed.has(w.employeeId));
+    if (paidToo.length > 0) warnings.push({ code: 'correction_paid', employees: paidToo.map((w) => ({ employeeId: w.employeeId, runId: w.runId, netMinor: w.netMinor })), hint: 'a correction of this month was paid to them beside this list' });
+  }
+  const advanceNumber = getSetting<string>(ctx, 'payroll.advance_account');
   const posting = [
-    { accountNumber: clearingNumber, debitMinor: totalNet },
-    ...(totalOffset > 0 ? [{ accountNumber: getSetting<string>(ctx, 'payroll.advance_account'), creditMinor: totalOffset }] : []),
-    { accountId: account.ledgerAccountId, creditMinor: wageBankMinor },
+    ...(totalNet > 0 ? [{ accountNumber: clearingNumber, debitMinor: totalNet }] : []),
+    ...(claimTotal > 0 ? [{ accountNumber: advanceNumber, debitMinor: claimTotal }, { accountNumber: clearingNumber, creditMinor: claimTotal }] : []),
+    ...refundsBooked.map((b) => ({ accountNumber: b.accountNumber, debitMinor: b.amountMinor })),
+    ...offsetsBooked.map((b) => ({ accountNumber: b.accountNumber, creditMinor: b.amountMinor })),
+    ...(wageBankMinor > 0 ? [{ accountId: account.ledgerAccountId, creditMinor: wageBankMinor }] : []),
   ];
   // The account the inner reimbursement debits is area 10's employee-payable account (`spesen.payable_account`,
   // default 2260), the same rule `reimburseClaim` resolves; the preview shows that account, never a constant.
@@ -971,7 +1395,12 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
         paymentDate: executionDate,
       };
     });
+  const sharesOf = (pick: 'claims' | 'refunds'): (ClaimShare & { employeeId: string })[] =>
+    plans.flatMap((p) => (offsetPlans.get(p.employeeId) as PersonOffsets)[pick].map((c) => ({ employeeId: p.employeeId, ...c })));
+  const claimOffsets = sharesOf('claims');
+  const refunds = sharesOf('refunds');
   const summary = {
+    ...(source === undefined ? {} : { payrollRunId: source.runId, kind: source.kind }),
     runMonth: input.runMonth,
     bankAccountId: account.bankAccountId,
     executionDate,
@@ -979,6 +1408,7 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
     totalNetMinor: totalNet,
     totalOffsetMinor: totalOffset,
     totalSpesenMinor: totalSpesen,
+    ...(totalRefund > 0 ? { totalRefundMinor: totalRefund } : {}),
     fileTotalMinor: fileTotal,
     nbOfTxs: transfers.length,
     ...(supplementary ? { supplementary: true, supplementaryReason } : {}),
@@ -986,34 +1416,84 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
     transfers: transfers.map((t, i) => ({ seq: i + 1, ...t })),
     posting,
     ...(spesenPayments.length > 0 ? { spesenPayments } : {}),
+    ...(carried.length > 0 ? { claims: carried.map((c) => ({ employeeId: c.employeeId, netMinor: c.netMinor })) } : {}),
+    ...(claimOffsets.length > 0 ? { claimOffsets: claimOffsets.map(({ parts: _p, ...c }) => c) } : {}),
+    ...(refunds.length > 0 ? { refunds: refunds.map(({ parts: _p, ...c }) => ({ ...c, text: 'Guthaben aus Lohnforderung' })) } : {}),
   };
 
-  if (input.confirm !== true) {
-    if (standingNow.length > 0 && !supplementary) warnings.push({ code: 'month_already_paid', runIds: standingNow.map((r) => r.id) });
-    return ok({ preview: summary, ...(warnings.length > 0 ? { warnings } : {}) });
+  // The plan a release is bound to: every person, transfer, IBAN, amount and the pay date.
+  const planSha256 = createHash('sha256').update(JSON.stringify(summary)).digest('hex');
+  const releaseOn = getSetting<string>(ctx, 'payroll.run_release_by_other') === 'on';
+  if (release !== null && release.plan_sha256 !== planSha256) {
+    return err('release_plan_changed', { releaseRequestId: release.id, hint: 'the run would differ from the one prepared (a list, IBAN, advance or setting changed): prepare it again' });
   }
 
-  const scopedKey = JSON.stringify(['payroll_net_pay', idem]);
+  if (input.confirm !== true) {
+    if (release !== null) warnings.push({ code: 'release_preview', releaseRequestId: release.id, preparedBy: release.actor, preparedAt: release.created_at });
+    else if (releaseOn) warnings.push({ code: 'release_by_other', setting: 'payroll.run_release_by_other', reason: 'with confirm the run is prepared and waits for another person\'s release' });
+    if (standingNow.length > 0 && oncePerRun) warnings.push({ code: 'month_has_runs', runIds: standingNow.map((r) => r.id), setting: 'payroll.net_pay_once_per' });
+    else if (standingNow.length > 0 && !supplementary) warnings.push({ code: 'month_already_paid', runIds: standingNow.map((r) => r.id) });
+    const revived = oncePerRun ? null : runRevivedWarning(standingNow, input.runMonth);
+    if (revived !== null) warnings.push(revived);
+    // US-Q02.9: the listed people's open claims («offene Forderung»), shown, never part of the plan hash.
+    const openClaims = openClaimsOf(ctx, [...plans.map((p) => p.employeeId), ...carried.map((c) => c.employeeId)]);
+    const steps = input.showSteps === true ? plans.map((p) => ({ employeeId: p.employeeId, steps: stepsOf(p) })) : undefined;
+    return ok({
+      preview: summary,
+      ...(steps !== undefined ? { steps } : {}),
+      ...(openClaims.length > 0 ? { openClaims } : {}),
+      ...(info.length > 0 ? { info } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    });
+  }
+
+  const scopedKey = release === null ? JSON.stringify(['payroll_net_pay', idem]) : releaseKey(idem);
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'payroll_net_pay', () => {
-      const standing = standingRuns(ctx, input.runMonth);
-      if (standing.length > 0 && !supplementary) {
+      assertSameLink(ctx, account);
+      const standing = standingOf();
+      if (standing.length > 0 && oncePerRun) warnings.push({ code: 'month_has_runs', runIds: standing.map((r) => r.id), setting: 'payroll.net_pay_once_per' });
+      if (standing.length > 0 && !supplementary && !oncePerRun) {
         throw new PayoutAbort(
           err('month_already_paid', {
             runMonth: input.runMonth,
             runIds: standing.map((r) => r.id),
-            hint: 'a net-pay run for this month stands; reverse its entry with reverse_entry if this one replaces it, or pay a person it left out with supplementary:true and an overrideReason',
+            hint: 'a net-pay run for this month stands; reverse its entry with reverse_entry if this one replaces it, pay a person it left out with supplementary:true and an overrideReason, or pay a transfer the bank sent back again with resend',
           }),
         );
       }
-      if (supplementary) {
-        const twice = alreadyPaid(ctx, standing, plans);
+      if (supplementary && !oncePerRun) {
+        const twice = alreadyPaid(ctx, input.runMonth, standing, [...plans, ...carried]);
         if (twice !== undefined) throw new PayoutAbort(twice);
+      }
+      // L4: what is open on an advance or a claim is read again here. A settlement made since the plan must neither be
+      // deducted a second time nor paid out twice.
+      for (const r of resolved) {
+        if (JSON.stringify(offsetsOf(r)) !== JSON.stringify(offsetPlans.get(r.employee.id))) {
+          throw new PayoutAbort(err('offset_changed', { employeeId: r.employee.id, retryable: true, hint: 'an advance or a claim of this person changed meanwhile: preview the run again' }));
+        }
+      }
+      // D281 (loh-run-release): with the setting on, confirm PREPARES the run and writes nothing to the books or
+      // the files; its posting and payment file are made only by another person's release.
+      if (release === null && releaseOn) {
+        const requestId = ctx.ids.next('pnq');
+        const at = ctx.clock.now();
+        const { confirm: _c, idempotencyKey: _k, releaseRequestId: _r, withdraw: _w, showSteps: _s, ...prepared } = input;
+        ctx.store.db
+          .prepare(
+            `INSERT INTO payroll_net_pay_requests (id, workspace_id, run_month, bank_account_id, input_json, plan_sha256, total_net_minor, file_total_minor, idempotency_key, actor, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(requestId, ctx.workspaceId, input.runMonth, account.bankAccountId, JSON.stringify(prepared), planSha256, totalNet, fileTotal, idem, ctx.actor, at);
+        ctx.audit.record({ entityKind: 'payroll_net_pay_request', entityId: requestId, action: 'create', actor: ctx.actor, at });
+        return ok({ awaitingRelease: true, releaseRequestId: requestId, transmitted: false, run: summary, ...(warnings.length > 0 ? { warnings } : {}) });
       }
       const runId = ctx.ids.next('pnr');
       const at = ctx.clock.now();
-      const msgId = mintFrozenReference(compactReference('M', runId), takenAnywhere(ctx, 'msg_id'));
-      const pmtInfId = mintFrozenReference(compactReference('P', runId), takenAnywhere(ctx, 'pmt_inf_id'));
+      const refs = transfers.length === 0 ? null : {
+        msgId: mintFrozenReference(compactReference('M', runId), takenAnywhere(ctx, 'msg_id')),
+        pmtInfId: mintFrozenReference(compactReference('P', runId), takenAnywhere(ctx, 'pmt_inf_id')),
+      };
       const instrTaken = takenAnywhere(ctx, 'instr_id');
       const e2eTaken = takenAnywhere(ctx, 'end_to_end_id');
       const minted = transfers.map((t, i) => {
@@ -1021,25 +1501,27 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
         return { ...t, itemId, seq: i + 1, instrId: mintFrozenReference(compactReference('I', itemId), instrTaken), endToEndId: mintFrozenReference(compactReference('E', itemId), e2eTaken) };
       });
       const dName = debtorName(ctx);
-      const xml = renderChecked(
+      const xml = refs === null ? null : renderChecked(
         frozenForRenderer(
-          { msgId, pmtInfId, debtorName: dName, debtorIban: account.iban, creDtTm: at, executionDate, bankAccountId: account.bankAccountId },
+          { ...refs, debtorName: dName, debtorIban: account.iban, creDtTm: at, executionDate, bankAccountId: account.bankAccountId },
           minted.map((m) => ({ instrId: m.instrId, endToEndId: m.endToEndId, seq: m.seq, amountMinor: m.amountMinor, creditorIban: m.creditorIban, creditorName: m.creditorName, reference: m.reference })),
         ),
         fileTotal,
       );
 
       const lines = [
-        { account: clearing, debit: totalNet },
-        ...(totalOffset > 0 ? [{ account: advanceAccount as string, credit: totalOffset }] : []),
-        { account: account.ledgerAccountId, credit: wageBankMinor },
+        ...(totalNet > 0 ? [{ account: clearing, debit: totalNet }] : []),
+        ...(claimTotal > 0 ? [{ account: advanceAccount as string, debit: claimTotal }, { account: clearing, credit: claimTotal }] : []),
+        ...refundsBooked.map((b) => ({ account: b.accountId, debit: b.amountMinor })),
+        ...offsetsBooked.map((b) => ({ account: b.accountId, credit: b.amountMinor })),
+        ...(wageBankMinor > 0 ? [{ account: account.ledgerAccountId, credit: wageBankMinor }] : []),
       ];
-      const posted = postEntryInternalChecked(ctx, {
+      const posted = postEventInternalChecked(ctx, 'net pay run posted', {
         date: executionDate,
         // A fixed marker only: the free-text reason may name a person and read_books reads the entry, so the
         // reason stays in the run record (hr.payroll) and its audit row.
-        description: supplementary ? `Nettolöhne ${input.runMonth}, Nachzahlung` : `Nettolöhne ${input.runMonth}`,
-        ref: msgId,
+        description: `Nettolöhne ${input.runMonth}${correction ? ', Korrektur' : supplementary ? ', Nachzahlung' : ''}`,
+        ...(refs !== null ? { ref: refs.msgId } : {}),
         lines,
         source: NET_PAY_SOURCE,
         idempotencyKey: `payroll_net_pay:${runId}`,
@@ -1047,26 +1529,29 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
       if (!posted.ok) throw new PayoutAbort(posted);
       const entryId = (posted as unknown as { entryId: string }).entryId;
 
-      const uploaded = uploadFile(ctx, {
-        contentBase64: Buffer.from(xml, 'utf8').toString('base64'),
-        mime: 'application/xml',
-        filename: `pain001-nettolohn-${input.runMonth}.xml`,
-        title: `Nettolöhne ${input.runMonth}`,
-      });
-      if (!uploaded.ok) throw new PayoutAbort(uploaded);
-      const painFileId = (uploaded as unknown as { file: { id: string } }).file.id;
+      let painFileId: string | null = null;
+      if (xml !== null) {
+        const uploaded = uploadFile(ctx, {
+          contentBase64: Buffer.from(xml, 'utf8').toString('base64'),
+          mime: 'application/xml',
+          filename: `pain001-nettolohn-${input.runMonth}.xml`,
+          title: `Nettolöhne ${input.runMonth}`,
+        });
+        if (!uploaded.ok) throw new PayoutAbort(uploaded);
+        painFileId = (uploaded as unknown as { file: { id: string } }).file.id;
+      }
 
       ctx.store.db
         .prepare(
           `INSERT INTO payroll_net_pay_runs
              (id, workspace_id, run_month, bank_account_id, execution_date, execution_reason, supplementary_reason, currency, total_net_minor,
-              total_offset_minor, total_spesen_minor, file_total_minor, nb_of_txs, msg_id, pmt_inf_id, debtor_name, debtor_iban,
+              total_offset_minor, total_spesen_minor, total_refund_minor, file_total_minor, nb_of_txs, msg_id, pmt_inf_id, debtor_name, debtor_iban,
               cre_dt_tm, entry_id, pain_file_id, list_file_id, source_sha256, idempotency_key, actor, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'CHF', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'CHF', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           runId, ctx.workspaceId, input.runMonth, account.bankAccountId, executionDate, executionReason, supplementary ? supplementaryReason : null, totalNet, totalOffset,
-          totalSpesen, fileTotal, minted.length, msgId, pmtInfId, dName, account.iban, at, entryId, painFileId,
+          totalSpesen, totalRefund, fileTotal, minted.length, refs?.msgId ?? null, refs?.pmtInfId ?? null, dName, account.iban, refs === null ? null : at, entryId, painFileId,
           hasFile ? (input.fileRef as string) : null, sourceSha256, idem, ctx.actor, at,
         );
       for (const m of minted) {
@@ -1124,11 +1609,19 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
         }
       }
 
+      // US-Q02.13 (L4): each claim this run deducted from or paid back, tied to its entry, so it stands and falls with it.
+      writeRunClaimMoves(ctx, { runId, runEntryId: entryId, offsets: claimOffsets, refunds });
+
+      // Lohn US-Q02.9 (r7): one claim line per carried person, naming this run and its entry, in this transaction.
+      const claimsWritten = carried.length > 0 ? writeRunClaims(ctx, { runId, runEntryId: entryId, runMonth: input.runMonth, accountId: advanceAccount as string, carried }) : [];
+
       // OP3: the pain.001 and the provider's list are filed on the run, read back only with `hr.payroll`
       // (`fileContentRefusal`), and kept for `hr.retention_years` (lo-perm-retention).
-      const linked = linkFile(ctx, { fileId: painFileId, entityKind: 'payroll_net_pay_run', entityId: runId });
-      if (!linked.ok) throw new PayoutAbort(linked);
-      retainFile(ctx, painFileId, executionDate);
+      if (painFileId !== null) {
+        const linked = linkFile(ctx, { fileId: painFileId, entityKind: 'payroll_net_pay_run', entityId: runId });
+        if (!linked.ok) throw new PayoutAbort(linked);
+        retainFile(ctx, painFileId, executionDate);
+      }
       if (hasFile) {
         const listRow = storedFileRow(ctx, input.fileRef as string);
         if (listRow !== undefined && listRow.entity_kind === null) {
@@ -1146,14 +1639,443 @@ export function payrollNetPay(ctx: WorkspaceContext, input: PayrollNetPayInput):
       if (supplementary) {
         ctx.audit.record({ entityKind: 'payroll_net_pay_supplementary', entityId: runId, action: 'create', actor: ctx.actor, at });
       }
+      if (release !== null) {
+        // UNIQUE (workspace_id, request_id): a second release of the same prepared run fails the whole write.
+        ctx.store.db
+          .prepare("INSERT INTO payroll_net_pay_releases (id, workspace_id, request_id, run_id, actor, kind, created_at) VALUES (?, ?, ?, ?, ?, 'release', ?)")
+          .run(ctx.ids.next('pnl'), ctx.workspaceId, release.id, runId, ctx.actor, at);
+        ctx.audit.record({ entityKind: 'payroll_net_pay_request', entityId: release.id, action: 'release', actor: ctx.actor, at });
+      }
       return ok({
         runId,
         entryId,
         painFileId,
-        filename: `pain001-nettolohn-${input.runMonth}.xml`,
-        xmlBase64: Buffer.from(xml, 'utf8').toString('base64'),
+        ...(xml !== null ? { filename: `pain001-nettolohn-${input.runMonth}.xml`, xmlBase64: Buffer.from(xml, 'utf8').toString('base64') } : {}),
         transmitted: false,
+        ...(release !== null ? { releaseRequestId: release.id, preparedBy: release.actor } : {}),
         run: summary,
+        ...(claimsWritten.length > 0 ? { claims: claimsWritten } : {}),
+        ...(info.length > 0 ? { info } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
+      });
+    }),
+  );
+}
+
+/** The remittance text of a garnished part: the office's own reference, else whose wage of which month it is. */
+function garnishReference(p: ProfileRow, name: string, runMonth: string): string {
+  return (p.garnish_reference ?? `Lohnpfändung ${name} ${runMonth}`).slice(0, 140);
+}
+
+/** Why an entry does not show the money of a returned wage coming back, or undefined when it does. */
+function notAReturn(ctx: WorkspaceContext, entryId: unknown, paidOn: string): string | undefined {
+  if (typeof entryId !== 'string') return 'name the entry';
+  const e = ctx.store.db.prepare('SELECT date, status, reverses_entry_id FROM journal_entry WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, entryId) as
+    | { date: string; status: string; reverses_entry_id: string | null }
+    | undefined;
+  if (e === undefined) return 'no such entry';
+  if (e.status !== 'posted' || !isLiveNow(ctx, entryId)) return 'the entry does not stand';
+  if (e.reverses_entry_id !== null) return 'the entry is a reversal, no money that came back';
+  if (e.date < paidOn) return 'the entry is older than the transfer';
+  const bank = ctx.store.db
+    .prepare('SELECT 1 AS hit FROM journal_line l JOIN bank_account b ON b.workspace_id = ? AND b.ledger_account_id = l.account_id WHERE l.entry_id = ? AND l.debit_minor > 0 LIMIT 1')
+    .get(ctx.workspaceId, entryId);
+  return bank === undefined ? 'the entry debits no bank account' : undefined;
+}
+
+interface ReturnedTransfer {
+  id: string;
+  employee_id: string;
+  kind: Transfer['kind'];
+  net_minor: number;
+  amount_minor: number;
+  creditor_iban: string;
+  reference: string;
+  run_id: string;
+  run_month: string;
+  execution_date: string;
+  entry_id: string;
+}
+
+/**
+ * US-Q02.21 (lohn-8): the bank sent a wage back. A run of the month's kind that pays exactly the named transfers again:
+ * the same amount, for the IBAN recorded today. It never starts from the net: what the first run kept for an advance, a
+ * claim or a garnishment stays kept. The book does not know on its own that a transfer came back, so a person or an agent
+ * names the entry the returned money is booked with, and that entry covers each franc once (`resendChain.ts` keeps the
+ * first run and that entry standing as long as this one does). ONE entry, Debit
+ * `payroll.net_pay_account` / Credit the bank. `reverse_entry` on it undoes it, and the transfer can be sent again.
+ */
+function resendRun(ctx: WorkspaceContext, input: PayrollNetPayInput, idem: string, release: ReleaseRequestRow | null, stated = input.confirm === true): Result {
+  if (getSetting<string>(ctx, 'payroll.net_pay_resend') !== 'on') {
+    return err('resend_off', { setting: 'payroll.net_pay_resend', reason: 'paying a returned wage by itself is off; reverse the whole run to pay the month again' });
+  }
+  if (input.lines !== undefined || input.fileRef !== undefined || input.controlTotalMinor !== undefined || input.supplementary !== undefined || input.overrideReason !== undefined) {
+    return err('invalid_input', { field: 'resend', reason: 'a returned wage is paid again as it was: no list, control total, supplementary or overrideReason beside resend' });
+  }
+  if (!Array.isArray(input.resend) || input.resend.length === 0) return err('invalid_input', { field: 'resend', reason: 'one {transferId, returnedEntryId} per returned transfer' });
+  const account = debitAccount(ctx, input.bankAccountId);
+  if ('ok' in account) return account;
+  const clearingNumber = getSetting<string>(ctx, 'payroll.net_pay_account');
+  const clearing = accountByNumber(ctx, clearingNumber, 'payroll.net_pay_account');
+  if (typeof clearing !== 'string') return clearing;
+  const holidays = parseBankHolidays(getSetting<string>(ctx, 'payroll.bank_holidays'));
+  if (holidays === null) return err('invalid_setting', { setting: 'payroll.bank_holidays', reason: 'comma-separated MM-DD or YYYY-MM-DD days' });
+  if (input.executionDate !== undefined && (typeof input.executionDate !== 'string' || !isCalendarDay(input.executionDate))) return err('invalid_input', { field: 'executionDate' });
+  // The month's pay day has passed: the next bank day, unless the caller names a day.
+  const executionDate = input.executionDate ?? nextBankDay(bookToday(ctx), holidays, getSetting<string>(ctx, 'payroll.pay_day_calendar') === 'own_list' ? 'own_list' : 'sic');
+
+  const read = (transferId: unknown): ReturnedTransfer | undefined =>
+    typeof transferId !== 'string'
+      ? undefined
+      : (ctx.store.db
+          .prepare(
+            `SELECT i.id, i.employee_id, i.kind, i.net_minor, i.amount_minor, i.creditor_iban, i.reference, r.id AS run_id, r.run_month, r.execution_date, r.entry_id
+               FROM payroll_net_pay_items i JOIN payroll_net_pay_runs r ON r.id = i.run_id AND r.workspace_id = i.workspace_id WHERE i.workspace_id = ? AND i.id = ?`,
+          )
+          .get(ctx.workspaceId, transferId) as ReturnedTransfer | undefined);
+  /** The reference belongs to the office: the one recorded today goes with the office recorded today, never an old one's. */
+  const referenceOf = (t: ReturnedTransfer, profile: ProfileRow, name: string): string => (t.kind === 'garnish' ? garnishReference(profile, name, t.run_month) : t.reference);
+  /** The whole plan, read again inside the write: two calls must not pay one returned transfer twice. */
+  const plan = (): Result | (Transfer & { resends: string; returnedEntryId: string; returnedIban: string })[] => {
+    const seen = new Set<string>();
+    const wanted = new Map<string, number>();
+    const out: (Transfer & { resends: string; returnedEntryId: string; returnedIban: string })[] = [];
+    for (const [i, row] of (input.resend as unknown[]).entries()) {
+      const r = (row !== null && typeof row === 'object' ? row : {}) as Partial<ResendInput>;
+      const t = read(r.transferId);
+      if (t === undefined) return err('not_found', { field: `resend[${i}].transferId`, transferId: r.transferId ?? null });
+      if (seen.has(t.id)) return err('duplicate_line', { line: i, transferId: t.id, reason: 'one line per returned transfer' });
+      seen.add(t.id);
+      if (t.run_month !== input.runMonth) return err('invalid_input', { field: 'runMonth', reason: 'the month of the returned transfer', transferId: t.id, transferMonth: t.run_month });
+      if (t.kind === 'spesen') return err('resend_spesen', { transferId: t.id, reason: 'Spesen are paid and undone in their own area; this pays a returned wage' });
+      if (!isLiveNow(ctx, t.entry_id)) return err('resend_run_reversed', { transferId: t.id, runId: t.run_id, reason: 'the run of this transfer does not stand: pay the month again instead' });
+      const again = resentBy(ctx, t.id);
+      if (again !== undefined) return err('already_resent', { transferId: t.id, runId: again, hint: 'if that transfer came back as well, name it instead' });
+      const why = notAReturn(ctx, r.returnedEntryId, t.execution_date);
+      if (why !== undefined) return err('not_a_return', { transferId: t.id, returnedEntryId: r.returnedEntryId ?? null, reason: why, hint: `book the returned money first: Debit the bank, Credit ${clearingNumber}` });
+      const entryId = r.returnedEntryId as string;
+      const need = (wanted.get(entryId) ?? 0) + t.amount_minor;
+      const left = returnedLeft(ctx, entryId, clearing);
+      if (need > left) return err('return_too_small', { returnedEntryId: entryId, transferId: t.id, neededMinor: need, leftMinor: Math.max(0, left), account: clearingNumber, hint: `the entry credits ${clearingNumber} with less than the transfers it is named for; book a bank charge on its own account` });
+      wanted.set(entryId, need);
+      const employee = readEmployee(ctx, t.employee_id) as EmployeeRow;
+      const profile = currentProfile(ctx, t.employee_id);
+      const to =
+        profile === undefined
+          ? undefined
+          : t.kind === 'garnish'
+            ? profile.garnish_iban === null ? undefined : { creditorName: (profile.garnish_payee_name as string).slice(0, 70), creditorIban: profile.garnish_iban }
+            : { creditorName: employeeName(employee), creditorIban: t.kind === 'split' && profile.split_iban !== null ? profile.split_iban : profile.iban };
+      if (to === undefined) return err('needs_employee_iban', { employees: [{ employeeId: t.employee_id, employeeName: employeeName(employee) }], transferId: t.id, kind: t.kind, hint: 'record where the money goes with payroll_payout_profile_set first' });
+      const { creditorName, creditorIban } = to;
+      const pays = { employeeId: t.employee_id, amountMinor: t.amount_minor, iban: creditorIban };
+      for (const field of ['employeeId', 'amountMinor', 'iban'] as const) {
+        const checked = field === 'iban' && r.iban !== undefined ? validateIban(r.iban) : undefined;
+        const said = checked?.ok === true ? (checked as unknown as { iban: string }).iban : r[field];
+        if (said === undefined && !stated) continue;
+        if (said === undefined) return err('invalid_input', { field: `resend[${i}].${field}`, reason: 'say whom, how much and to which IBAN, as the preview shows it' });
+        if (said !== pays[field]) return err('resend_differs', { field: `resend[${i}].${field}`, transferId: t.id, given: said, recorded: pays[field], hint: 'the payment is another one than the call says: preview it again' });
+      }
+      out.push({ employeeId: t.employee_id, kind: t.kind, netMinor: t.net_minor, creditorName, creditorIban, amountMinor: t.amount_minor, reference: referenceOf(t, profile as ProfileRow, employeeName(employee)), resends: t.id, returnedEntryId: entryId, returnedIban: t.creditor_iban });
+    }
+    const late = out.find((t) => (ctx.store.db.prepare('SELECT date FROM journal_entry WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, t.returnedEntryId) as { date: string }).date > executionDate);
+    if (late !== undefined) return err('invalid_input', { field: 'executionDate', reason: 'the money goes out again on the day it came back or later', executionDate });
+    return out;
+  };
+  const transfers = plan();
+  if (!Array.isArray(transfers)) return transfers;
+
+  const total = transfers.reduce((n, t) => n + t.amountMinor, 0);
+  const summary = {
+    runMonth: input.runMonth,
+    resend: true,
+    bankAccountId: account.bankAccountId,
+    executionDate,
+    fileTotalMinor: total,
+    nbOfTxs: transfers.length,
+    transfers: transfers.map((t, i) => ({ seq: i + 1, ...t })),
+    posting: [{ accountNumber: clearingNumber, debitMinor: total }, { accountId: account.ledgerAccountId, creditMinor: total }],
+  };
+  const sameIban = transfers.filter((t) => t.creditorIban === t.returnedIban).map((t) => ({ employeeId: t.employeeId, transferId: t.resends }));
+  const warnings: Record<string, unknown>[] = sameIban.length > 0 ? [{ code: 'resend_same_iban', transfers: sameIban, hint: 'the bank sent the money back from this very IBAN: correct it with payroll_payout_profile_set if it is wrong' }] : [];
+  // An order that ended since: the part was kept from the wage while it ran and is still the office's; a person looks.
+  const ended = transfers.filter((t) => t.kind === 'garnish' && (currentProfile(ctx, t.employeeId)?.garnish_until ?? '9999-12-31') < executionDate);
+  if (ended.length > 0) warnings.push({ code: 'resend_garnish_ended', transfers: ended.map((t) => ({ employeeId: t.employeeId, transferId: t.resends })), hint: 'the order has ended since: ask the office whether it still wants this part' });
+  // A repeat that was reversed left a payment file: at most one of the two may reach the bank.
+  const earlier = transfers.flatMap((t) =>
+    (ctx.store.db
+      .prepare('SELECT r.id AS runId, r.entry_id AS entryId, r.pain_file_id AS painFileId FROM payroll_net_pay_items i JOIN payroll_net_pay_runs r ON r.id = i.run_id AND r.workspace_id = i.workspace_id WHERE i.workspace_id = ? AND i.resends_item_id = ? ORDER BY i.id')
+      .all(ctx.workspaceId, t.resends) as { runId: string; entryId: string; painFileId: string }[]).map((r) => ({ transferId: t.resends, ...r })),
+  );
+  if (earlier.length > 0) warnings.push({ code: 'resend_file_exists', earlier, hint: 'this transfer was paid again once before and that run was reversed: if its payment file went to the bank and the money did not come back, do not upload the new one' });
+  const noted = (): Record<string, unknown> => (warnings.length > 0 ? { warnings } : {});
+  const planSha256 = createHash('sha256').update(JSON.stringify(summary)).digest('hex');
+  const releaseOn = getSetting<string>(ctx, 'payroll.run_release_by_other') === 'on';
+  if (release !== null && release.plan_sha256 !== planSha256) {
+    return err('release_plan_changed', { releaseRequestId: release.id, hint: 'the run would differ from the one prepared (an IBAN, a day or a setting changed): prepare it again' });
+  }
+  if (input.confirm !== true) {
+    if (release !== null) warnings.push({ code: 'release_preview', releaseRequestId: release.id, preparedBy: release.actor, preparedAt: release.created_at });
+    else if (releaseOn) warnings.push({ code: 'release_by_other', setting: 'payroll.run_release_by_other', reason: 'with confirm the run is prepared and waits for another person\'s release' });
+    return ok({ preview: summary, ...noted() });
+  }
+
+  return runGuarded(() =>
+    ctx.store.rememberIdempotent(ctx.workspaceId, release === null ? JSON.stringify(['payroll_net_pay', idem]) : releaseKey(idem), 'payroll_net_pay', () => {
+      assertSameLink(ctx, account);
+      const now = plan();
+      if (!Array.isArray(now)) throw new PayoutAbort(now);
+      if (JSON.stringify(now) !== JSON.stringify(transfers)) throw new PayoutAbort(err('resend_changed', { retryable: true, hint: 'a profile or a name changed meanwhile: preview the payment again' }));
+      const at = ctx.clock.now();
+      if (release === null && releaseOn) {
+        const requestId = ctx.ids.next('pnq');
+        // The day is part of what is released, so the prepared run keeps the one it was shown with.
+        const prepared = { runMonth: input.runMonth, bankAccountId: input.bankAccountId, resend: input.resend, executionDate };
+        ctx.store.db
+          .prepare(
+            `INSERT INTO payroll_net_pay_requests (id, workspace_id, run_month, bank_account_id, input_json, plan_sha256, total_net_minor, file_total_minor, idempotency_key, actor, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(requestId, ctx.workspaceId, input.runMonth, account.bankAccountId, JSON.stringify(prepared), planSha256, total, total, idem, ctx.actor, at);
+        ctx.audit.record({ entityKind: 'payroll_net_pay_request', entityId: requestId, action: 'create', actor: ctx.actor, at });
+        return ok({ awaitingRelease: true, releaseRequestId: requestId, transmitted: false, run: summary, ...noted() });
+      }
+      const runId = ctx.ids.next('pnr');
+      const refs = {
+        msgId: mintFrozenReference(compactReference('M', runId), takenAnywhere(ctx, 'msg_id')),
+        pmtInfId: mintFrozenReference(compactReference('P', runId), takenAnywhere(ctx, 'pmt_inf_id')),
+      };
+      const minted = transfers.map((t, i) => {
+        const itemId = ctx.ids.next('pni');
+        return { ...t, itemId, seq: i + 1, instrId: mintFrozenReference(compactReference('I', itemId), takenAnywhere(ctx, 'instr_id')), endToEndId: mintFrozenReference(compactReference('E', itemId), takenAnywhere(ctx, 'end_to_end_id')) };
+      });
+      const dName = debtorName(ctx);
+      const xml = renderChecked(
+        frozenForRenderer(
+          { ...refs, debtorName: dName, debtorIban: account.iban, creDtTm: at, executionDate, bankAccountId: account.bankAccountId },
+          minted.map((m) => ({ instrId: m.instrId, endToEndId: m.endToEndId, seq: m.seq, amountMinor: m.amountMinor, creditorIban: m.creditorIban, creditorName: m.creditorName, reference: m.reference })),
+        ),
+        total,
+      );
+      const posted = postEventInternalChecked(ctx, 'net pay run posted', {
+        date: executionDate,
+        // A fixed marker, no person: read_books reads the entry.
+        description: `Nettolöhne ${input.runMonth}, erneute Zahlung`,
+        ref: refs.msgId,
+        lines: [{ account: clearing, debit: total }, { account: account.ledgerAccountId, credit: total }],
+        source: NET_PAY_SOURCE,
+        idempotencyKey: `payroll_net_pay:${runId}`,
+      }, 'payroll_net_pay_internal');
+      if (!posted.ok) throw new PayoutAbort(posted);
+      const entryId = (posted as unknown as { entryId: string }).entryId;
+      const filename = `pain001-nettolohn-${input.runMonth}-erneut.xml`;
+      const xmlBase64 = Buffer.from(xml, 'utf8').toString('base64');
+      const uploaded = uploadFile(ctx, { contentBase64: xmlBase64, mime: 'application/xml', filename, title: `Nettolöhne ${input.runMonth}, erneute Zahlung` });
+      if (!uploaded.ok) throw new PayoutAbort(uploaded);
+      const painFileId = (uploaded as unknown as { file: { id: string } }).file.id;
+      ctx.store.db
+        .prepare(
+          `INSERT INTO payroll_net_pay_runs
+             (id, workspace_id, run_month, bank_account_id, execution_date, currency, total_net_minor, total_offset_minor, file_total_minor, nb_of_txs,
+              msg_id, pmt_inf_id, debtor_name, debtor_iban, cre_dt_tm, entry_id, pain_file_id, idempotency_key, actor, created_at)
+           VALUES (?, ?, ?, ?, ?, 'CHF', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(runId, ctx.workspaceId, input.runMonth, account.bankAccountId, executionDate, total, total, minted.length, refs.msgId, refs.pmtInfId, dName, account.iban, at, entryId, painFileId, idem, ctx.actor, at);
+      for (const m of minted) {
+        ctx.store.db
+          .prepare(
+            `INSERT INTO payroll_net_pay_items
+               (id, workspace_id, run_id, seq, employee_id, kind, net_minor, creditor_name, creditor_iban, amount_minor,
+                reference, instr_id, end_to_end_id, created_at, resends_item_id, returned_entry_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(m.itemId, ctx.workspaceId, runId, m.seq, m.employeeId, m.kind, m.netMinor, m.creditorName, m.creditorIban, m.amountMinor, m.reference, m.instrId, m.endToEndId, at, m.resends, m.returnedEntryId);
+      }
+      const linked = linkFile(ctx, { fileId: painFileId, entityKind: 'payroll_net_pay_run', entityId: runId });
+      if (!linked.ok) throw new PayoutAbort(linked);
+      retainFile(ctx, painFileId, executionDate);
+      ctx.audit.record({ entityKind: 'payroll_net_pay_run', entityId: runId, action: 'create', actor: ctx.actor, at });
+      if (release !== null) {
+        ctx.store.db
+          .prepare("INSERT INTO payroll_net_pay_releases (id, workspace_id, request_id, run_id, actor, kind, created_at) VALUES (?, ?, ?, ?, ?, 'release', ?)")
+          .run(ctx.ids.next('pnl'), ctx.workspaceId, release.id, runId, ctx.actor, at);
+        ctx.audit.record({ entityKind: 'payroll_net_pay_request', entityId: release.id, action: 'release', actor: ctx.actor, at });
+      }
+      return ok({ runId, entryId, painFileId, filename, xmlBase64, transmitted: false, ...(release !== null ? { releaseRequestId: release.id, preparedBy: release.actor } : {}), run: summary, ...noted() });
+    }),
+  );
+}
+
+/** What `netPayRun` has resolved when the list wires nothing but carries a negative net (R-L21). */
+interface ClaimOnlyArgs {
+  input: PayrollNetPayInput;
+  idem: string;
+  release: ReleaseRequestRow | null;
+  carried: readonly CarriedLine[];
+  skippedLines: readonly { line: number; employeeId: string; employeeName: string; netMinor: number; reason: 'zero_net' | 'negative_net' }[];
+  mismatches: readonly { employeeId: string; listIban: string; storedIban: string }[];
+  account: DebitAccount;
+  clearing: string;
+  clearingNumber: string;
+  executionDate: string;
+  executionReason: string | null;
+  supplementary: boolean;
+  supplementaryReason: string;
+}
+
+/**
+ * Lohn US-Q02.9, the claim-only run (ruling R-L21, R-L25): a list with no transfer but a negative net, under
+ * `payroll.claim_only_list = post`. ONE entry «Nettolöhne YYYY-MM», the same writer and
+ * text as a net-pay run, key `payroll_net_pay:<claimRunId>`, dated the pay day, holding ONLY the two claim lines
+ * (Debit `payroll.advance_account`, Credit `payroll.net_pay_account`, each the carried negative nets); a row of
+ * `payroll_net_claim_runs` and one claim line per person. No pain file, no bank line, no item. It counts as a run of
+ * its month (`standingRuns`), is prepared and released under `payroll.run_release_by_other` like any run (the plan hash
+ * covers its posting and claims), takes the supplementary override, replays its key, and `reverse_entry` on its entry
+ * undoes it and frees the month. A list with a wage kept for an advance or a claim is a net-pay run (R-L94), never this.
+ */
+function claimOnlyRun(ctx: WorkspaceContext, a: ClaimOnlyArgs): Result {
+  const { input, idem, release, carried } = a;
+  const advanceNumber = getSetting<string>(ctx, 'payroll.advance_account');
+  const advanceAccount = accountByNumber(ctx, advanceNumber, 'payroll.advance_account');
+  if (typeof advanceAccount !== 'string') return advanceAccount;
+  const claimTotal = carried.reduce((n, c) => n - c.netMinor, 0);
+
+  const warnings: Record<string, unknown>[] = [];
+  if (a.mismatches.length > 0) warnings.push({ code: 'iban_mismatch', mismatches: a.mismatches, paid: 'stored_iban' });
+  if (a.skippedLines.length > 0) warnings.push({ code: 'net_lines_skipped', lines: a.skippedLines });
+  warnings.push({ code: 'negative_net_carried', employees: carried.map((c) => ({ employeeId: c.employeeId, netMinor: c.netMinor })), setting: 'payroll.negative_net' });
+  const booked = providerBookedClaim(ctx, input.runMonth, advanceAccount);
+  if (booked.length > 0) warnings.push({ code: 'provider_booked_claim', wageJournalPostIds: booked, setting: 'payroll.negative_net', hint: 'the claim would debit the advance account a second time: keep skip for this month, or settle provider_carried on the provider\'s line' });
+  if (a.executionReason === null && a.executionDate.slice(0, 7) !== input.runMonth) {
+    warnings.push({ code: 'pay_day_next_month', executionDate: a.executionDate, runMonth: input.runMonth, setting: 'payroll.pay_day_roll', hint: 'payroll.pay_day_roll = previous pays on the bank day before' });
+  }
+
+  const standingNow = standingRuns(ctx, input.runMonth);
+  const oncePerRun = getSetting<string>(ctx, 'payroll.net_pay_once_per') === 'run';
+  if (a.supplementary && !oncePerRun) {
+    const twice = alreadyPaid(ctx, input.runMonth, standingNow, carried);
+    if (twice !== undefined) return twice;
+  }
+  const summary = {
+    runMonth: input.runMonth,
+    kind: 'claim_only',
+    bankAccountId: a.account.bankAccountId,
+    executionDate: a.executionDate,
+    executionReason: a.executionReason,
+    totalClaimMinor: claimTotal,
+    ...(a.supplementary ? { supplementary: true, supplementaryReason: a.supplementaryReason } : {}),
+    posting: [
+      { accountNumber: advanceNumber, debitMinor: claimTotal },
+      { accountNumber: a.clearingNumber, creditMinor: claimTotal },
+    ],
+    claims: carried.map((c) => ({ employeeId: c.employeeId, netMinor: c.netMinor })),
+  };
+  const planSha256 = createHash('sha256').update(JSON.stringify(summary)).digest('hex');
+  const releaseOn = getSetting<string>(ctx, 'payroll.run_release_by_other') === 'on';
+  if (release !== null && release.plan_sha256 !== planSha256) {
+    return err('release_plan_changed', { releaseRequestId: release.id, hint: 'the run would differ from the one prepared (a list, IBAN, advance or setting changed): prepare it again' });
+  }
+
+  if (input.confirm !== true) {
+    if (release !== null) warnings.push({ code: 'release_preview', releaseRequestId: release.id, preparedBy: release.actor, preparedAt: release.created_at });
+    else if (releaseOn) warnings.push({ code: 'release_by_other', setting: 'payroll.run_release_by_other', reason: 'with confirm the run is prepared and waits for another person\'s release' });
+    if (standingNow.length > 0 && oncePerRun) warnings.push({ code: 'month_has_runs', runIds: standingNow.map((r) => r.id), setting: 'payroll.net_pay_once_per' });
+    else if (standingNow.length > 0 && !a.supplementary) warnings.push({ code: 'month_already_paid', runIds: standingNow.map((r) => r.id) });
+    const revived = oncePerRun ? null : runRevivedWarning(standingNow, input.runMonth);
+    if (revived !== null) warnings.push(revived);
+    const openClaims = openClaimsOf(ctx, carried.map((c) => c.employeeId));
+    return ok({ preview: summary, ...(openClaims.length > 0 ? { openClaims } : {}), warnings });
+  }
+
+  const scopedKey = release === null ? JSON.stringify(['payroll_net_pay', idem]) : releaseKey(idem);
+  return runGuarded(() =>
+    ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'payroll_net_pay', () => {
+      const standing = standingRuns(ctx, input.runMonth);
+      if (standing.length > 0 && oncePerRun) warnings.push({ code: 'month_has_runs', runIds: standing.map((r) => r.id), setting: 'payroll.net_pay_once_per' });
+      if (standing.length > 0 && !a.supplementary && !oncePerRun) {
+        throw new PayoutAbort(
+          err('month_already_paid', {
+            runMonth: input.runMonth,
+            runIds: standing.map((r) => r.id),
+            hint: 'a net-pay run for this month stands; reverse its entry with reverse_entry if this one replaces it, pay a person it left out with supplementary:true and an overrideReason, or pay a transfer the bank sent back again with resend',
+          }),
+        );
+      }
+      if (a.supplementary && !oncePerRun) {
+        const twice = alreadyPaid(ctx, input.runMonth, standing, carried);
+        if (twice !== undefined) throw new PayoutAbort(twice);
+      }
+      if (release === null && releaseOn) {
+        const requestId = ctx.ids.next('pnq');
+        const at = ctx.clock.now();
+        const { confirm: _c, idempotencyKey: _k, releaseRequestId: _r, withdraw: _w, showSteps: _s, ...prepared } = input;
+        ctx.store.db
+          .prepare(
+            `INSERT INTO payroll_net_pay_requests (id, workspace_id, run_month, bank_account_id, input_json, plan_sha256, total_net_minor, file_total_minor, idempotency_key, actor, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
+          )
+          .run(requestId, ctx.workspaceId, input.runMonth, a.account.bankAccountId, JSON.stringify(prepared), planSha256, idem, ctx.actor, at);
+        ctx.audit.record({ entityKind: 'payroll_net_pay_request', entityId: requestId, action: 'create', actor: ctx.actor, at });
+        return ok({ awaitingRelease: true, releaseRequestId: requestId, transmitted: false, run: summary, ...(warnings.length > 0 ? { warnings } : {}) });
+      }
+      // The row stores the bare key while a release remembers its scoped one, so a releaser reusing an earlier
+      // claim-only run's key misses the memo: answer a refusal naming that run instead of the UNIQUE exception.
+      const reused = ctx.store.db
+        .prepare('SELECT id FROM payroll_net_claim_runs WHERE workspace_id = ? AND idempotency_key = ?')
+        .get(ctx.workspaceId, idem) as { id: string } | undefined;
+      if (reused !== undefined) {
+        throw new PayoutAbort(
+          err('idempotency_key_conflict', {
+            idempotencyKey: idem,
+            claimRunId: reused.id,
+            hint: 'an earlier claim-only run was posted with this idempotency key: send a fresh key',
+          }),
+        );
+      }
+      const claimRunId = ctx.ids.next('pcr');
+      const at = ctx.clock.now();
+      const posted = postEventInternalChecked(ctx, 'net claim run posted', {
+        date: a.executionDate,
+        // The same fixed marker as a net-pay run (no person, no reason): the run record keeps the rest.
+        description: a.supplementary ? `Nettolöhne ${input.runMonth}, Nachzahlung` : `Nettolöhne ${input.runMonth}`,
+        lines: [
+          { account: advanceAccount, debit: claimTotal },
+          { account: a.clearing, credit: claimTotal },
+        ],
+        source: NET_PAY_SOURCE,
+        idempotencyKey: `payroll_net_pay:${claimRunId}`,
+      }, 'payroll_net_pay_internal');
+      if (!posted.ok) throw new PayoutAbort(posted);
+      const entryId = (posted as unknown as { entryId: string }).entryId;
+      ctx.store.db
+        .prepare(
+          `INSERT INTO payroll_net_claim_runs
+             (id, workspace_id, run_month, entry_id, run_kind, supplementary_reason, request_id, idempotency_key, actor, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          claimRunId, ctx.workspaceId, input.runMonth, entryId, a.supplementary ? 'supplementary' : 'regular', a.supplementary ? a.supplementaryReason : null,
+          release?.id ?? null, idem, ctx.actor, at,
+        );
+      const claimsWritten = writeRunClaims(ctx, { claimRunId, runEntryId: entryId, runMonth: input.runMonth, accountId: advanceAccount, carried });
+      ctx.audit.record({ entityKind: 'payroll_net_claim_run', entityId: claimRunId, action: 'create', actor: ctx.actor, at });
+      if (a.executionReason !== null) ctx.audit.record({ entityKind: 'payroll_pay_date_override', entityId: claimRunId, action: 'create', actor: ctx.actor, at });
+      if (a.supplementary) ctx.audit.record({ entityKind: 'payroll_net_pay_supplementary', entityId: claimRunId, action: 'create', actor: ctx.actor, at });
+      if (release !== null) {
+        // R-L25: the release row names no net-pay run (run_id NULL); the claim-only run names the request. UNIQUE
+        // (workspace_id, request_id) still refuses a second release.
+        ctx.store.db
+          .prepare("INSERT INTO payroll_net_pay_releases (id, workspace_id, request_id, run_id, actor, kind, created_at) VALUES (?, ?, ?, NULL, ?, 'release', ?)")
+          .run(ctx.ids.next('pnl'), ctx.workspaceId, release.id, ctx.actor, at);
+        ctx.audit.record({ entityKind: 'payroll_net_pay_request', entityId: release.id, action: 'release', actor: ctx.actor, at });
+      }
+      return ok({
+        claimRunId,
+        entryId,
+        transmitted: false,
+        ...(release !== null ? { releaseRequestId: release.id, preparedBy: release.actor } : {}),
+        run: summary,
+        claims: claimsWritten,
         ...(warnings.length > 0 ? { warnings } : {}),
       });
     }),
@@ -1177,6 +2099,14 @@ export function listPayrollNetPayRuns(ctx: WorkspaceContext, raw: { runMonth?: s
         ORDER BY run_month DESC, created_at DESC, id DESC`,
     )
     .all(...(input.runMonth !== undefined ? [ctx.workspaceId, input.runMonth] : [ctx.workspaceId])) as RunRow[];
+  // Whose wage a run kept entirely: no transfer names them, and they are settled all the same (R-L87).
+  const kept = settledWages(ctx, input.runMonth === undefined ? {} : { runMonth: input.runMonth }).filter((w) => w.kind === 'net_pay' && w.netMinor > 0 && w.wiredMinor === 0);
+  const keptEntirely = (runId: string): Record<string, unknown> => {
+    const people = kept
+      .filter((w) => w.runId === runId)
+      .map((w) => ({ employeeId: w.employeeId, employeeName: employeeName(readEmployee(ctx, w.employeeId) as EmployeeRow), netMinor: w.netMinor }));
+    return people.length === 0 ? {} : { keptEntirely: people };
+  };
   const runs = rows.map((r) => {
     const items = ctx.store.db
       .prepare('SELECT * FROM payroll_net_pay_items WHERE workspace_id = ? AND run_id = ? ORDER BY seq')
@@ -1189,8 +2119,10 @@ export function listPayrollNetPayRuns(ctx: WorkspaceContext, raw: { runMonth?: s
       )
       .all(ctx.workspaceId, r.id) as { item_id: string; claim_id: string; payment_id: string | null; payment_status: string | null }[];
     const claimByItem = new Map(claimRows.map((c) => [c.item_id, { claimId: c.claim_id, paymentId: c.payment_id, paymentStatus: c.payment_status }]));
+    const payrollRunId = runOfRow(ctx, 'pay', r.id);
     return {
       runId: r.id,
+      ...(payrollRunId === null ? {} : { payrollRunId }),
       runMonth: r.run_month,
       bankAccountId: r.bank_account_id,
       executionDate: r.execution_date,
@@ -1199,16 +2131,19 @@ export function listPayrollNetPayRuns(ctx: WorkspaceContext, raw: { runMonth?: s
       totalNetMinor: r.total_net_minor,
       totalOffsetMinor: r.total_offset_minor,
       totalSpesenMinor: r.total_spesen_minor,
+      ...(r.total_refund_minor > 0 ? { totalRefundMinor: r.total_refund_minor } : {}),
       fileTotalMinor: r.file_total_minor,
       nbOfTxs: r.nb_of_txs,
       msgId: r.msg_id,
       entryId: r.entry_id,
       painFileId: r.pain_file_id,
       listFileId: r.list_file_id,
-      status: isReversed(ctx, r.entry_id) ? 'reversed' : 'standing',
+      // R-L23: one predicate for "stands" (a double-stornoed run stands again).
+      status: isLiveNow(ctx, r.entry_id) ? 'standing' : 'reversed',
       actor: r.actor,
       createdAt: r.created_at,
       transfers: items.map((it) => ({
+        transferId: it.id,
         seq: it.seq,
         employeeId: it.employee_id,
         kind: it.kind,
@@ -1216,8 +2151,11 @@ export function listPayrollNetPayRuns(ctx: WorkspaceContext, raw: { runMonth?: s
         creditorIban: it.creditor_iban,
         amountMinor: it.amount_minor,
         reference: it.reference,
+        ...(it.resends_item_id !== null ? { resendsTransferId: it.resends_item_id, returnedEntryId: it.returned_entry_id } : {}),
+        ...(resentBy(ctx, it.id as string) !== undefined ? { resentByRunId: resentBy(ctx, it.id as string) } : {}),
         ...(claimByItem.has(it.id as string) ? { claim: claimByItem.get(it.id as string) } : {}),
       })),
+      ...keptEntirely(r.id),
     };
   });
   const advanceRows = ctx.store.db
@@ -1227,18 +2165,91 @@ export function listPayrollNetPayRuns(ctx: WorkspaceContext, raw: { runMonth?: s
         WHERE a.workspace_id = ? ORDER BY a.paid_on DESC, a.created_at DESC, a.id DESC`,
     )
     .all(ctx.workspaceId) as (Record<string, unknown> & { id: string; employee_id: string; entry_id: string; first_name: string; last_name: string })[];
+  const states = new Map([...new Set(advanceRows.map((a) => a.employee_id))].flatMap((id) => advanceStates(ctx, id).map((s) => [s.id, s] as const)));
   const advances = advanceRows.map((a) => ({
     advanceId: a.id,
     employeeId: a.employee_id,
     employeeName: `${a.first_name} ${a.last_name}`.trim(),
     amountMinor: a.amount_minor,
-    openMinor: isReversed(ctx, a.entry_id) ? 0 : (openAdvances(ctx, a.employee_id).find((o) => o.id === a.id)?.open ?? 0),
+    openMinor: states.get(a.id)!.openMinor,
+    ...(states.get(a.id)!.overMinor > 0 ? { overOffsetMinor: states.get(a.id)!.overMinor } : {}),
     paidOn: a.paid_on,
     entryId: a.entry_id,
     painFileId: a.pain_file_id,
-    status: isReversed(ctx, a.entry_id) ? 'reversed' : 'standing',
+    ...(typeof a.limit_override_reason === 'string' ? { limitOverrideReason: a.limit_override_reason } : {}),
+    status: isLiveNow(ctx, a.entry_id) ? 'standing' : 'reversed',
   }));
-  return ok({ runs, total: runs.length, advances });
+  // D281 (loh-run-release): the prepared runs no release names yet, oldest first.
+  const awaitingRelease = (
+    ctx.store.db
+      .prepare(
+        `SELECT q.id, q.run_month, q.bank_account_id, q.total_net_minor, q.file_total_minor, q.actor, q.created_at FROM payroll_net_pay_requests q
+          WHERE q.workspace_id = ?${input.runMonth !== undefined ? ' AND q.run_month = ?' : ''}
+            AND NOT EXISTS (SELECT 1 FROM payroll_net_pay_releases r WHERE r.workspace_id = q.workspace_id AND r.request_id = q.id)
+          ORDER BY q.created_at, q.id`,
+      )
+      .all(...(input.runMonth !== undefined ? [ctx.workspaceId, input.runMonth] : [ctx.workspaceId])) as {
+      id: string; run_month: string; bank_account_id: string; total_net_minor: number; file_total_minor: number; actor: string; created_at: string;
+    }[]
+  ).map((q) => ({
+    releaseRequestId: q.id,
+    ...(((payrollRunId) => (payrollRunId === null ? {} : { payrollRunId }))(runOfRow(ctx, 'pay_request', q.id))),
+    runMonth: q.run_month,
+    bankAccountId: q.bank_account_id,
+    totalNetMinor: q.total_net_minor,
+    fileTotalMinor: q.file_total_minor,
+    preparedBy: q.actor,
+    preparedAt: q.created_at,
+  }));
+  // R-L28: the claim-only runs (R-L21) are listed among the runs with kind claim_only, only when one exists; a
+  // net-pay run's row carries no kind, so a book without one reads as before.
+  const claimRuns = (
+    ctx.store.db
+      .prepare(
+        `SELECT * FROM payroll_net_claim_runs WHERE workspace_id = ?${input.runMonth !== undefined ? ' AND run_month = ?' : ''}
+          ORDER BY run_month DESC, created_at DESC, id DESC`,
+      )
+      .all(...(input.runMonth !== undefined ? [ctx.workspaceId, input.runMonth] : [ctx.workspaceId])) as {
+      id: string; run_month: string; entry_id: string; run_kind: string; supplementary_reason: string | null; request_id: string | null; actor: string; created_at: string;
+    }[]
+  ).map((c) => {
+    const lines = ctx.store.db
+      .prepare('SELECT claim_id, employee_id, net_minor FROM payroll_net_claim_lines WHERE workspace_id = ? AND claim_run_id = ? ORDER BY employee_id')
+      .all(ctx.workspaceId, c.id) as { claim_id: string; employee_id: string; net_minor: number }[];
+    const entryDate = (ctx.store.db.prepare('SELECT date FROM journal_entry WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, c.entry_id) as { date: string } | undefined)?.date ?? null;
+    return {
+      runId: c.id,
+      kind: 'claim_only' as const,
+      runMonth: c.run_month,
+      runKind: c.run_kind,
+      requestId: c.request_id,
+      executionDate: entryDate,
+      supplementaryReason: c.supplementary_reason,
+      totalClaimMinor: lines.reduce((n, l) => n - l.net_minor, 0),
+      nbOfTxs: 0,
+      entryId: c.entry_id,
+      status: isLiveNow(ctx, c.entry_id) ? 'standing' : 'reversed',
+      actor: c.actor,
+      createdAt: c.created_at,
+      transfers: [],
+      claims: lines.map((l) => ({ claimId: l.claim_id, employeeId: l.employee_id, netMinor: l.net_minor })),
+    };
+  });
+  const allRuns: Record<string, unknown>[] =
+    claimRuns.length === 0
+      ? runs
+      : [...runs, ...claimRuns].sort((x, y) =>
+          String(y.runMonth).localeCompare(String(x.runMonth)) || String(y.createdAt).localeCompare(String(x.createdAt)) || String(y.runId).localeCompare(String(x.runId)),
+        );
+  // R-L23: a month where a revived run stands beside another standing run under `month` is named.
+  const warnings = overKeptWarning(advanceRows.flatMap((a) => overKept([states.get(a.id)!]).map((o) => ({ employeeId: a.employee_id, ...o }))));
+  if (getSetting<string>(ctx, 'payroll.net_pay_once_per') !== 'run') {
+    for (const month of [...new Set(allRuns.map((r) => String(r.runMonth)))]) {
+      const w = runRevivedWarning(standingRuns(ctx, month), month);
+      if (w !== null) warnings.push(w);
+    }
+  }
+  return ok({ runs: allRuns, total: allRuns.length, advances, awaitingRelease, ...(warnings.length > 0 ? { warnings } : {}) });
 }
 
 // --- payroll_advance_post ------------------------------------------------------------------------------
@@ -1248,8 +2259,25 @@ export interface PayrollAdvancePostInput {
   amountMinor: number;
   date: string;
   bankAccountId: string;
+  /** US-Q02.15: a person pays this one advance although it is above `payroll.advance_limit_pct`, with the reason. */
+  limitOverrideReason?: string;
   confirm?: boolean;
   idempotencyKey: string;
+}
+
+/**
+ * US-Q02.15 (R-L72): the limit on a person's open advances, or null while `payroll.advance_limit_pct` is 0 (default).
+ * Percent of the net of the newest wage a standing run settled (`settledWages`); without one there is no basis and the
+ * limit is 0.
+ */
+function advanceLimit(ctx: WorkspaceContext, employeeId: string, amountMinor: number): { limitMinor: number; openMinor: number; pct: number; basis: { runMonth: string; netMinor: number } | null; over: boolean } | null {
+  const pct = getSetting<number>(ctx, 'payroll.advance_limit_pct');
+  if (pct === 0) return null;
+  // A month whose net was below zero is no basis; one kept entirely for a claim or an advance is (R-L87).
+  const last = settledWages(ctx, { employeeId }).filter((w) => w.netMinor > 0 && !w.correction).pop();
+  const limitMinor = last === undefined ? 0 : Math.floor((last.netMinor * pct) / 100);
+  const openMinor = advanceStates(ctx, employeeId).reduce((n, a) => n + a.openMinor - a.overMinor, 0);
+  return { limitMinor, openMinor, pct, basis: last === undefined ? null : { runMonth: last.runMonth, netMinor: last.netMinor }, over: openMinor + amountMinor > limitMinor };
 }
 
 /**
@@ -1267,7 +2295,7 @@ export function payrollAdvancePost(ctx: WorkspaceContext, input: PayrollAdvanceP
   }
   if (input.confirm === true) {
     const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, JSON.stringify(['payroll_advance_post', idem]), 'payroll_advance_post');
-    if (replayed !== undefined) return replayed;
+    if (replayed !== undefined) return storedPayFileRefusal(ctx, replayed) ?? replayed;
   }
   const employee = readEmployee(ctx, input.employeeId);
   if (employee === undefined) return err('not_found', { field: 'employeeId', employeeId: input.employeeId ?? null });
@@ -1283,6 +2311,25 @@ export function payrollAdvancePost(ctx: WorkspaceContext, input: PayrollAdvanceP
   const advanceAccount = accountByNumber(ctx, advanceNumber, 'payroll.advance_account');
   if (typeof advanceAccount !== 'string') return advanceAccount;
 
+  const overrideReason = typeof input.limitOverrideReason === 'string' ? input.limitOverrideReason.trim().slice(0, 500) : '';
+  if (input.limitOverrideReason !== undefined && overrideReason === '') return err('invalid_input', { field: 'limitOverrideReason', reason: 'why this advance may be above the limit' });
+  const forPerson = overrideReason === '' ? undefined : personsPayoutField(ctx, 'limitOverrideReason');
+  if (forPerson !== undefined) return forPerson;
+  /** The refusal of an advance above the limit, or null. Read again inside the write: two advances share one limit. */
+  const overLimit = (): Result | null => {
+    const l = advanceLimit(ctx, employee.id, input.amountMinor);
+    if (l === null || !l.over || overrideReason !== '') return null;
+    return err('advance_over_limit', {
+      employeeId: employee.id, amountMinor: input.amountMinor, limitMinor: l.limitMinor, openMinor: l.openMinor, limitPct: l.pct, basis: l.basis, setting: 'payroll.advance_limit_pct',
+      reason: l.basis === null ? 'no net-pay run of this person stands yet, so there is no net to measure the limit on' : 'the open advances would be above the limit',
+      hint: 'a person may approve this one advance with limitOverrideReason',
+    });
+  };
+  const refused = overLimit();
+  if (refused !== null) return refused;
+  const limit = advanceLimit(ctx, employee.id, input.amountMinor);
+  const overridden = limit !== null && limit.over;
+
   const name = employeeName(employee);
   const preview = {
     employeeId: employee.id,
@@ -1295,11 +2342,15 @@ export function payrollAdvancePost(ctx: WorkspaceContext, input: PayrollAdvanceP
       { accountNumber: advanceNumber, debitMinor: input.amountMinor },
       { accountId: account.ledgerAccountId, creditMinor: input.amountMinor },
     ],
+    ...(limit !== null ? { limit: { limitMinor: limit.limitMinor, openMinor: limit.openMinor, limitPct: limit.pct, basis: limit.basis, ...(overridden ? { overrideReason } : {}) } } : {}),
   };
   if (input.confirm !== true) return ok({ preview });
 
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, JSON.stringify(['payroll_advance_post', idem]), 'payroll_advance_post', () => {
+      assertSameLink(ctx, account);
+      const tooMuch = overLimit();
+      if (tooMuch !== null) throw new PayoutAbort(tooMuch);
       const advanceId = ctx.ids.next('pad');
       const at = ctx.clock.now();
       const msgId = mintFrozenReference(compactReference('M', advanceId), takenAnywhere(ctx, 'msg_id'));
@@ -1318,9 +2369,10 @@ export function payrollAdvancePost(ctx: WorkspaceContext, input: PayrollAdvanceP
         ),
         input.amountMinor,
       );
-      const posted = postEntryInternalChecked(ctx, {
+      const posted = postEventInternalChecked(ctx, 'payroll advance posted', {
         date: input.date,
-        description: `Lohnvorschuss ${name}`,
+        // D296 (US-A24.21): under `payroll.gl_detail = summary` the neutral marker; the name stays on the advance.
+        description: payrollGlDetail(ctx) === 'summary' ? SUMMARY_MARKER.advance() : `Lohnvorschuss ${name}`,
         ref: msgId,
         lines: [
           { account: advanceAccount, debit: input.amountMinor },
@@ -1343,14 +2395,15 @@ export function payrollAdvancePost(ctx: WorkspaceContext, input: PayrollAdvanceP
         .prepare(
           `INSERT INTO payroll_advances
              (id, workspace_id, employee_id, amount_minor, paid_on, bank_account_id, creditor_iban, msg_id, entry_id, pain_file_id,
-              idempotency_key, actor, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              idempotency_key, actor, created_at, limit_override_reason)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(advanceId, ctx.workspaceId, employee.id, input.amountMinor, input.date, account.bankAccountId, profile.iban, msgId, entryId, painFileId, idem, ctx.actor, at);
+        .run(advanceId, ctx.workspaceId, employee.id, input.amountMinor, input.date, account.bankAccountId, profile.iban, msgId, entryId, painFileId, idem, ctx.actor, at, overridden ? overrideReason : null);
       const linked = linkFile(ctx, { fileId: painFileId, entityKind: 'payroll_advance', entityId: advanceId });
       if (!linked.ok) throw new PayoutAbort(linked);
       retainFile(ctx, painFileId, input.date);
       ctx.audit.record({ entityKind: 'payroll_advance', entityId: advanceId, action: 'create', actor: ctx.actor, at });
+      if (overridden) ctx.audit.record({ entityKind: 'payroll_advance_limit_override', entityId: advanceId, action: 'create', actor: ctx.actor, at });
       return ok({
         advanceId,
         entryId,

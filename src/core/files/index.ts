@@ -10,6 +10,8 @@ export {
   updateFile,
   newFileVersion,
   linkFile,
+  isFileRetained,
+  prevalidateLinkFile, storedFileReadRefusal,
   fileLinkedTo,
   listLinkedFiles,
   searchFiles,
@@ -72,7 +74,7 @@ export { FILE_UPLOAD_SCHEMA_SQL } from './uploadSchema.js';
 
 // N02 (D183), Chat Belege: the confined reader, the attach seam, pending files, the drop link and the
 // Belegeingang.
-export { uploadFileBytes, isPendingFile, headFilesBySha, fileView, fileContentRefusal, storedFileRow } from './files.js';
+export { uploadFileBytes, isPendingFile, headFilesBySha, fileView, fileContentRefusal, markContentNamesPayers, storedFileRow } from './files.js';
 export type { UploadBytesMeta } from './files.js';
 export { readConfinedFile, sniffType, expandHome, parseRoots, realRoots, isInside, SOURCE_PATH_TYPES } from './sourcePath.js';
 export type { LocalFileGrant, ConfinedFile, SourcePathType } from './sourcePath.js';

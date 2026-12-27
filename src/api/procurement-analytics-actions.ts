@@ -36,6 +36,7 @@ import {
   procurementItemPriceTrend,
 } from '../core/procurement/index.js';
 import type { ActionKind } from './actionKind.js';
+import { COMMITMENT_FILTER, SPEND_FILTER, VARIANCE_FILTER } from './nested-schemas.js';
 
 export interface ProcurementAnalyticsActionHelpers {
   ctxAction(
@@ -56,7 +57,6 @@ function as<T>(input: ActionInput): T {
   return input as unknown as T;
 }
 
-const OBJ = { type: 'object' } as const;
 const STR_ARRAY = { type: 'array', items: { type: 'string' } } as const;
 
 /** The I06 verbs, in append order. */
@@ -67,8 +67,8 @@ export function procurementAnalyticsActions(h: ProcurementAnalyticsActionHelpers
     ctxAction(
       'procurement_open_commitments',
       'read',
-      `Offene Bestellverpflichtungen (open purchase commitments): every still-open PO line with its ordered, received and billed quantities and the residual commitment value (ordered minus billed, at the PO base price in integer CHF Rappen), plus aging-bucketed totals (0-30 / 31-60 / 61-90 / 90+ days). Cancelled POs contribute nothing and closed POs are omitted unless includeClosed. Pass group_by (supplier / item / aging) for a rollup, or leave it flat with cursor pagination (default 500, max 5000 rows). A DERIVED read: it computes over the live D02 po_line counters and posts nothing. Empty answers ok with zero totals. A supplier or item id from another workspace simply matches nothing (tenant isolation).`,
-      ctxSchema({ filter: OBJ, group_by: STR, cursor: STR, limit: INT, format: STR }),
+      `Offene Bestellverpflichtungen (open purchase commitments): every still-open PO line with its ordered, received and billed quantities and the residual commitment value (ordered minus billed, at the PO base price in integer CHF Rappen), plus aging-bucketed totals (0-30 / 31-60 / 61-90 / 90+ days). Cancelled POs contribute nothing and closed POs are omitted unless includeClosed. Pass group_by (supplier / item / aging) for a rollup, or leave it flat with cursor pagination (default 500, max 5000 rows). A DERIVED read: it computes over the live D02 po_line counters and posts nothing. A draft line nobody has a price for has a null value and counts in without_price. Empty answers ok with zero totals. A supplier or item id from another workspace simply matches nothing (tenant isolation).`,
+      ctxSchema({ filter: COMMITMENT_FILTER, group_by: STR, cursor: STR, limit: INT, format: STR }),
       (ctx, input) => procurementOpenCommitments(ctx, as(input)),
     ),
     ctxAction(
@@ -81,21 +81,21 @@ export function procurementAnalyticsActions(h: ProcurementAnalyticsActionHelpers
     ctxAction(
       'procurement_spend_summary',
       'read',
-      `Einkaufsauswertung (procurement spend summary): grouped spend over the PO lines whose order date falls in the window, by supplier, item, item category or order month. Each row carries the document count and the ordered, received and billed value (the po_line counters times the base price, integer CHF Rappen); an optional compare_prior_period adds the prior equal window's billed value and the delta. All figures are DERIVED from the live PO lines and reproducible; nothing is posted. Empty range answers ok with zero totals. (Buyer and cost-centre groupings are not available: a PO carries neither, per the I06 spec reconciliation).`,
-      ctxSchema({ from_date: STR, to_date: STR, group_by: STR, filter: OBJ, compare_prior_period: BOOL, format: STR }),
+      `Einkaufsauswertung (procurement spend summary): grouped spend over the PO lines whose order date falls in the window, by supplier, item, item category or order month. Each row carries the document count and the ordered, received and billed value (the po_line counters times the base price, integer CHF Rappen; a draft line nobody has a price for is in no sum and counts in without_price); an optional compare_prior_period adds the prior equal window's billed value and the delta. All figures are DERIVED from the live PO lines and reproducible; nothing is posted. Empty range answers ok with zero totals. (Buyer and cost-centre groupings are not available: a PO carries neither, per the I06 spec reconciliation).`,
+      ctxSchema({ from_date: STR, to_date: STR, group_by: STR, filter: SPEND_FILTER, compare_prior_period: BOOL, format: STR }),
       (ctx, input) => procurementSpendSummary(ctx, as(input)),
     ),
     ctxAction(
       'procurement_supplier_scorecard',
       'read',
-      `Lieferanten-Scorecards (supplier scorecards) for a window: one row per supplier with the I05 overall score, on-time delivery %, average days late, price and quantity variance %, match-override and rejection rates, plus the live open commitment and in-period spend in Rappen. The metric math is DELEGATED to I05 (supplier_scorecard_get); this verb only adds the open commitment and spend and never writes or recalculates a score. Suppliers are the requested set, or every supplier with a PO in the window; those below min_activity are dropped and thin-data suppliers carry an insufficient_data warning. Posts nothing.`,
+      `Lieferanten-Scorecards (supplier scorecards) for a window: one row per supplier with the I05 overall score, on-time delivery %, average days late, price and quantity variance %, match-override and rejection rates, plus the live open commitment (openCommitmentWithoutPrice counts the draft lines without a price, which are not in it) and in-period spend in Rappen. The metric math is DELEGATED to I05 (supplier_scorecard_get); this verb only adds the open commitment and spend and never writes or recalculates a score. Suppliers are the requested set, or every supplier with a PO in the window; those below min_activity are dropped and thin-data suppliers carry an insufficient_data warning. Posts nothing.`,
       ctxSchema({ supplier_ids: STR_ARRAY, from_date: STR, to_date: STR, include_trend: BOOL, min_activity: INT }),
       (ctx, input) => procurementSupplierScorecard(ctx, as(input)),
     ),
     ctxAction(
       'procurement_requisition_pipeline',
       'read',
-      `Bestellanforderungs-Pipeline (requisition pipeline): the summary count and estimated value by status (draft / pending_approval / approved / partially_converted / converted / rejected / cancelled / closed), the open requisition rows with days-in-status, the linked PO and the conversion lag, and the conversion rate plus the average request-to-PO cycle over the window. Requisitions stalled beyond the workspace threshold are flagged. A DERIVED read over the live I00 requisition + conversion tables; posts nothing. Filter by status, requester or minimum aging.`,
+      `Bestellanforderungs-Pipeline (requisition pipeline): the summary count and estimated value by status (draft / pending_approval / approved / partially_converted / converted / rejected / cancelled / closed), the open requisition rows with days-in-status, the linked PO and the conversion lag, and the conversion rate plus the average request-to-PO cycle over the window. A requisition with a line nobody has a price for has a null value and counts in withoutPrice, one without a rate in withoutRate; neither is in a sum. Requisitions stalled beyond the workspace threshold are flagged. A DERIVED read over the live I00 requisition + conversion tables; posts nothing. Filter by status, requester or minimum aging.`,
       ctxSchema({ status: STR_ARRAY, requester_ids: STR_ARRAY, aging_days_min: INT, from_date: STR, to_date: STR }),
       (ctx, input) => procurementRequisitionPipeline(ctx, as(input)),
     ),
@@ -110,7 +110,7 @@ export function procurementAnalyticsActions(h: ProcurementAnalyticsActionHelpers
       'procurement_landed_cost_variance',
       'read',
       `Landed-Cost-Abweichung (landed-cost variance): for each allocated I03 voucher in the window, the planned total cost against the capitalized and expensed (variance) split the confirm actually posted, with the freight / duty / insurance / other component breakdown and the variance percentage. Largest absolute variance first. All figures are integer CHF Rappen read from the live landed_cost_voucher / landed_cost_line; posts nothing. No I03 activity answers ok with an empty list.`,
-      ctxSchema({ from_date: STR, to_date: STR, filter: OBJ, format: STR }),
+      ctxSchema({ from_date: STR, to_date: STR, filter: VARIANCE_FILTER, format: STR }),
       (ctx, input) => procurementLandedCostVariance(ctx, as(input)),
     ),
     ctxAction(
@@ -130,7 +130,7 @@ export function procurementAnalyticsActions(h: ProcurementAnalyticsActionHelpers
     ctxAction(
       'procurement_po_history',
       'read',
-      `Vollständige Bestellhistorie (complete PO history) for one po_id: an ordered timeline of creation, I01 revisions/amendments, posted I02 goods receipts, I03 landed-cost allocations and I04 three-way matches, each with its timestamp, actor, summary, amount / quantity and a deep-link ref. The running open quantity and open value are the live commitment (ordered minus billed) for the PO and reconcile to it exactly. A DERIVED read; posts nothing. A po_id from another workspace is not_found (tenant isolation); a just-created PO returns only its creation event.`,
+      `Vollständige Bestellhistorie (complete PO history) for one po_id: an ordered timeline of creation, I01 revisions/amendments, posted I02 goods receipts, I03 landed-cost allocations and I04 three-way matches, each with its timestamp, actor, summary, amount / quantity and a deep-link ref. The running open quantity and open value are the live commitment (ordered minus billed) for the PO and reconcile to it exactly (the value is null while a draft line has no price). A DERIVED read; posts nothing. A po_id from another workspace is not_found (tenant isolation); a just-created PO returns only its creation event.`,
       ctxSchema({ po_id: STR, from_date: STR, to_date: STR }, ['po_id']),
       (ctx, input) => procurementPoHistory(ctx, as(input)),
     ),
@@ -138,7 +138,7 @@ export function procurementAnalyticsActions(h: ProcurementAnalyticsActionHelpers
     ctxAction(
       'procurement_item_price_trend',
       'read',
-      `Einkaufspreis eines Artikels über die Zeit (purchase price trend of one item): per supplier, every order line of the item (sent, received or closed orders, dated by the order day, with the price in the order currency and its CHF base) and every supplier price row (dated by its valid-from day, with its minimum quantity), oldest first, each point naming its source (order or price_list). Filter by supplierContactId and a from / to day. A DERIVED read; posts nothing. An itemId from another workspace is not_found.`,
+      `Einkaufspreis eines Artikels über die Zeit (purchase price trend of one item): per supplier, every order line of the item (sent, received or closed orders, dated by the order day, with the price in the order currency and its CHF base) and every supplier price row (dated by its valid-from day, with its minimum quantity), oldest first, each point naming its source (order or price_list) and priced per main unit (purchaseUnit and purchaseFactor say what it was quoted in). Filter by supplierContactId and a from / to day. A DERIVED read; posts nothing. An itemId from another workspace is not_found.`,
       ctxSchema({ itemId: STR, supplierContactId: STR, from: STR, to: STR }, ['itemId']),
       (ctx, input) => procurementItemPriceTrend(ctx, as(input)),
     ),

@@ -125,17 +125,17 @@ async function rowVerb(user: ReturnType<typeof userEvent.setup>, label: string):
 }
 
 describe('AssetRegister, the list', () => {
-  it('renders an asset row with its number, name and status once loaded', async () => {
+  it('renders an asset row with its number and name once loaded; its fold names the state, not the row', async () => {
     renderSurface(baseCanned());
     expect(await screen.findByText('FA-0001')).toBeInTheDocument();
     expect(screen.getByText('CNC Fräsmaschine')).toBeInTheDocument();
-    // the status is the shared Status word in the row (K-22); the same label is also a filter option
     const row = screen.getByText('FA-0001').closest('tr') as HTMLElement;
-    expect(within(row).getByText(de.assets.status.draft)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: new RegExp(de.assets.register.group.draft) })).toBeInTheDocument();
+    expect(within(row).queryByText(de.assets.status.draft)).toBeNull();
     // the acquisition date is the house format, never the ISO value (K-38)
     expect(within(row).getByText('15.03.2026')).toBeInTheDocument();
-    // cost rendered in CHF major units (cost and NBV both read 125000.00 for a fresh asset)
-    expect(screen.getAllByText("CHF 125'000.00").length).toBe(2);
+    // cost in the book's own currency, which no row repeats (cost and NBV both read 125000.00 for a fresh asset)
+    expect(screen.getAllByText("125'000.00").length).toBe(2);
   });
 
   it('shows the empty state with a create CTA when there are assets-none but a category exists', async () => {
@@ -219,7 +219,7 @@ describe('AssetRegister, the financial-field lock', () => {
     expect(screen.getByLabelText(de.assets.register.field.cost)).toBeDisabled();
     expect(screen.getByLabelText(de.assets.register.field.method)).toBeDisabled();
     // a descriptive field stays editable
-    expect(screen.getByLabelText(de.assets.register.field.name)).not.toBeDisabled();
+    expect(screen.getByLabelText(de.assets.register.field.name, { selector: 'input' })).not.toBeDisabled();
   });
 });
 
@@ -289,6 +289,16 @@ describe('AssetRegister, H02 acquisition', () => {
     expect(call?.input.creditAccountId).toBe(CREDITOR_ID);
   });
 
+  it('a negative addition says the way for a price cut instead of a silent button', async () => {
+    renderSurface({ ...baseCanned(), asset_list: ok({ assets: [ASSET({ status: 'active' })], total: 1 }) }, []);
+    const user = userEvent.setup();
+    await rowVerb(user, de.assets.acquisition.addCapitalisation);
+    expect(screen.queryByTestId('fa-acq-negative')).toBeNull();
+    await user.type(screen.getByLabelText(de.assets.acquisition.amount), '-900');
+    expect(screen.getByTestId('fa-acq-negative')).toHaveTextContent(de.assets.acquisition.refusal.negative_amount);
+    expect(screen.getByText(de.assets.acquisition.post)).toBeDisabled();
+  });
+
   it('the Transactions view renders the running-balance ledger from the recorded payload', async () => {
     const canned: Canned = {
       ...baseCanned(),
@@ -317,7 +327,7 @@ describe('AssetRegister, H02 acquisition', () => {
     const dialog = await screen.findByRole('region', { name: de.assets.acquisition.transactions });
     expect(await within(dialog).findByText(de.assets.acquisition.txnType.acquisition)).toBeInTheDocument();
     // The running net book value after the acquisition is CHF 125000.00.
-    expect(within(dialog).getAllByText("CHF 125'000.00").length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText("125'000.00").length).toBeGreaterThan(0);
     // The journal link is surfaced (US-H07.1) by its Belegnummer, never the engine's id (STOP 3, 39).
     expect(within(dialog).getByRole('link', { name: de.assets.ledger.openEntry })).toHaveAttribute('href', '/journal?entry=e1');
     expect(within(dialog).queryByText('e1')).toBeNull();
@@ -865,5 +875,35 @@ describe('AssetRegister, D192 clear via the invoice', () => {
     );
     expect(screen.getByLabelText(de.assets.disposal.proceeds)).toBeInTheDocument();
     expect(screen.getByText(de.assets.disposal.proceedsDocLinked)).toBeInTheDocument();
+  });
+});
+
+describe('AssetRegister, a half-typed asset (D315)', () => {
+  it('survives a change of page and is gone once saved', async () => {
+    const canned: Canned = {
+      ...baseCanned(),
+      asset_list: ok({ assets: [], total: 0 }),
+      asset_category_resolve_defaults: ok({ defaults: { depreciationMethod: 'straight_line', usefulLifeMonths: 60 } }),
+      asset_create: ok({ asset: ASSET() }),
+    };
+    const open = async () => {
+      const page = renderSurface(canned);
+      await userEvent.click(await screen.findByText(de.assets.register.empty.cta));
+      return page;
+    };
+    const name = () => screen.getByLabelText(de.assets.register.field.name);
+    let page = await open();
+    await userEvent.type(name(), 'CNC');
+    await pickOption(userEvent.setup(), de.assets.register.field.category, 'ac_1');
+    page.unmount();
+    page = await open();
+    expect(name()).toHaveValue('CNC');
+    await userEvent.click(screen.getByText(de.assets.register.save));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await userEvent.click(screen.getByText(de.assets.register.empty.cta));
+    expect(name()).toHaveValue('');
+    page.unmount();
+    await open();
+    expect(name()).toHaveValue('');
   });
 });

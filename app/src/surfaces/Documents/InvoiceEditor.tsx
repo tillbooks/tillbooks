@@ -18,6 +18,7 @@
  * the inputs are ready: a structured customer address (M10), an IBAN (M9), a QR currency (M13). The
  * QR itself first appears on S3.
  */
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { useT, formatDate } from '../../i18n';
@@ -32,6 +33,13 @@ import {
   type QrGapLine,
   type DueDateDerivation,
 } from './invoice';
+import { useWorkspaceId } from '../../app/workspace';
+import { DateField } from '../../components/DateField';
+import { PageExplain } from '../../components/PageExplain';
+import type { PageExplainKey } from '../../components/pageExplains';
+import { isErr } from '../../lib/client';
+import { useClient } from '../../lib/client-context';
+import { paymentTermsRuleOf, termsWords, type PaymentTermsRule } from '../../lib/paymentTerms';
 
 /**
  * The named A11 surface (spec §6): S2 with the type pinned to invoice. It is the shared editor, not a
@@ -57,6 +65,25 @@ export interface InvoiceTermsProps {
   disabled?: boolean;
 }
 
+/** How the company counts its standard days (A00 §12), read only while they are what applies; null until it is known. */
+function useCompanyTermsRule(needed: boolean): PaymentTermsRule | null {
+  const client = useClient();
+  const workspaceId = useWorkspaceId();
+  const [read, setRead] = useState<{ workspaceId: string; rule: PaymentTermsRule } | null>(null);
+  useEffect(() => {
+    if (!needed || workspaceId === null) return undefined;
+    let live = true;
+    void client.call('get_company_profile', { workspaceId }).then(({ body }) => {
+      if (!live || isErr(body)) return;
+      setRead({ workspaceId, rule: paymentTermsRuleOf((body.profile as { defaultPaymentTermsRule?: string } | undefined)?.defaultPaymentTermsRule) });
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, needed]);
+  return read !== null && read.workspaceId === workspaceId ? read.rule : null;
+}
+
 /**
  * The Konditionen row (D152 rule 1, infer before asking). An untouched due date is not a blank to
  * fill: the engine derives it at issue from the issue date it stamps and the customer's payment
@@ -68,24 +95,43 @@ export interface InvoiceTermsProps {
 export function InvoiceTerms({ dueDate, onDueDateChange, derivedFrom, reference, disabled = false }: InvoiceTermsProps) {
   const t = useT();
   const hasReference = reference !== undefined && reference !== null && reference !== '';
+  const companyRule = useCompanyTermsRule(derivedFrom?.source === 'workspace');
+  // Until the company's rule is read, the row says nothing rather than plain days that may not be true.
+  const rule = derivedFrom?.source === 'workspace' ? companyRule : (derivedFrom?.rule ?? 'days');
+  const terms = derivedFrom === null || rule === null || rule === 'days' ? null : termsWords(t, derivedFrom.days, rule);
   const hint =
-    derivedFrom === null
+    derivedFrom === null || rule === null
       ? null
-      : derivedFrom.days > 0
+      : terms !== null
+        ? t('invoice.terms.derivedRule', { terms })
+        : derivedFrom.days > 0
         ? t('invoice.terms.derivedDays', { days: derivedFrom.days })
         : t('invoice.terms.derivedImmediate');
-  const info = [
-    derivedFrom === null
+  const from: PageExplainKey | null =
+    derivedFrom === null || rule === null
       ? null
-      : derivedFrom.source === 'contact'
+      : derivedFrom.source === 'order'
+        ? 'termsOrder'
+      : terms !== null
+        ? derivedFrom.source === 'contact' ? 'termsContactRule' : 'termsCompanyRule'
+        : derivedFrom.source === 'contact'
         ? derivedFrom.days > 0
-          ? t('invoice.terms.fromTerms', { name: derivedFrom.name, days: derivedFrom.days })
-          : t('invoice.terms.fromTermsImmediate', { name: derivedFrom.name })
+          ? 'termsContact'
+          : 'termsContactNow'
         : derivedFrom.source === 'workspace'
-          ? t('invoice.terms.fromDefault', { name: derivedFrom.name, days: derivedFrom.days })
-          : t('invoice.terms.fromNone', { name: derivedFrom.name }),
-    hasReference ? null : t('invoice.terms.referencePending'),
-  ].filter((line): line is string => line !== null);
+          ? 'termsCompany'
+          : 'termsNone';
+  // The reference waits for the issue: at the spot one (i) says both, in the agent they are two questions.
+  const explain = (of: PageExplainKey) => (
+    <PageExplain
+      of={of}
+      {...(derivedFrom === null ? {} : { values: { name: derivedFrom.name, days: derivedFrom.days, terms: rule === null ? '' : termsWords(t, derivedFrom.days, rule) } })}
+      quiet={of === 'payReference' && from !== null}
+      draw={(say) => (
+        <EditorInfo label={t('invoice.terms.infoLabel')}>{[...say.said, ...(of === 'payReference' || hasReference ? [] : [t('invoice.terms.referencePending')])].join(' ')}</EditorInfo>
+      )}
+    />
+  );
 
   return (
     <section className="invoice-terms panel" aria-label={t('invoice.terms.title')}>
@@ -96,14 +142,15 @@ export function InvoiceTerms({ dueDate, onDueDateChange, derivedFrom, reference,
         <div className="documents-field">
           <span className="documents-field-head">
             <span aria-hidden="true">{t('invoice.terms.dueDate')}</span>
-            {info.length > 0 && <EditorInfo label={t('invoice.terms.infoLabel')}>{info.join(' ')}</EditorInfo>}
+            {from !== null && explain(from)}
+            {!hasReference && explain('payReference')}
           </span>
-          <input className="field"
-            type="date"
-            value={dueDate}
+          <DateField
+            draft
+            value={dueDate || null}
             disabled={disabled}
-            onChange={(e) => onDueDateChange(e.target.value)}
-            aria-label={t('invoice.terms.dueDate')}
+            onChange={(iso) => onDueDateChange(iso ?? '')}
+            ariaLabel={t('invoice.terms.dueDate')}
             aria-describedby={hint !== null ? 'invoice-terms-derived' : undefined}
           />
         </div>
@@ -153,7 +200,7 @@ export function QrReadinessPanel({ contact, iban, currency, issueDate, creditor 
   const head = (
     <h2 className="documents-section-title documents-section-title--info">
       {t('invoice.qr.readiness')}
-      <EditorInfo label={t('invoice.qr.infoLabel')}>{t('invoice.qr.pendingIssue')}</EditorInfo>
+      <PageExplain of="qrPart" draw={(say) => <EditorInfo label={t('invoice.qr.infoLabel')}>{say.said.join(' ')}</EditorInfo>} />
     </h2>
   );
 

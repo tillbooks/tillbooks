@@ -1,0 +1,30 @@
+{
+  "surfaces/GoodsReceipt/GoodsReceipt.tsx#GoodsReceipt:datatable:1": {
+    "what": "the loading and error state of Wareneingänge",
+    "role": "state",
+    "todo": "move",
+    "loads": "all",
+    "why": "goes: the one table shows its own states"
+  },
+  "surfaces/GoodsReceipt/GoodsReceipt.tsx#GoodsReceipt:datatable:2": {
+    "what": "Wareneingänge",
+    "role": "main",
+    "todo": "move",
+    "loads": "all",
+    "why": "goods_receipt_list; `goods_receipts.columns` stays the store of the columns"
+  },
+  "surfaces/GoodsReceipt/GoodsReceipt.tsx#GoodsReceipt:datatable:3": {
+    "what": "positions of one receipt",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "positions of one document with their acts, booked whole"
+  },
+  "surfaces/GoodsReceipt/GoodsReceipt.tsx#GoodsReceipt:rows:1": {
+    "what": "history of one receipt",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history, newest first"
+  }
+}

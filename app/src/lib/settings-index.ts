@@ -15,8 +15,8 @@
  * ONE matcher of the settings field, Cmd K and /search (`search.typo_tolerance`, `one` default).
  *
  * THE CATALOG. `useSettingsCatalog` reads `settings_list` once per workspace and shares the answer between
- * the Einstellungen and the palette. It reads again after every write (`reloadSettingsCatalog`), whenever
- * the window regains focus or the tab becomes visible, and when a reader mounts on an answer older than
+ * the Einstellungen and the palette. It takes over and reads again after every change of a setting, whoever wrote it
+ * (`./live-settings`), whenever the window regains focus or the tab becomes visible, and when a reader mounts on an answer older than
  * half a minute: the owner's search for a setting added after the tab opened (D209's
  * `agent.approve_on_owner_word`, 18.11.2026) found nothing, because the first answer was kept for good.
  */
@@ -24,8 +24,9 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import { useClient } from './client-context';
 import { isErr, type Err } from './client';
+import { onLiveChange } from './live-settings';
 import { usePref, usePrefsCatalog } from './prefs';
-import { HOST_BACKUP_AREA, MINE_LABEL, buildPrefsIndex, buildSettingsIndex, hostBackupEntry, type Locale, type SettingEntryView, type SettingsCatalog } from '../../../src/core/search/settingsIndex.js';
+import { HOST_BACKUP_AREA, MINE_LABEL, buildPrefsIndex, buildSettingsIndex, hostBackupEntry, type Locale, type SettingEntryView, type SettingValue, type SettingsCatalog } from '../../../src/core/search/settingsIndex.js';
 import type { SettingsIndexEntry } from '../../../src/core/search/matcher.js';
 
 export {
@@ -73,11 +74,20 @@ let loadedAt = 0;
 let readSeq = 0;
 const STALE_MS = 30_000;
 let refreshBound = false;
+let queued: ReturnType<typeof setTimeout> | null = null;
 
-/** Read again when the person comes back to the window: a setting may have been added or changed meanwhile. */
+/**
+ * Read again when a setting changed (`./live-settings`; the answered value shows before the read is back), and when the
+ * person comes back to the window: a setting may have been added or changed meanwhile.
+ */
 function bindRefresh(): void {
   if (refreshBound || typeof window === 'undefined') return;
   refreshBound = true;
+  onLiveChange((change) => {
+    if (change.kind !== 'settings' || change.workspaceId !== state.workspaceId) return;
+    if (change.setting !== undefined) take(change.setting);
+    reloadSettingsCatalog();
+  });
   const refresh = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     if (state.loading) return;
@@ -92,14 +102,26 @@ function publish(next: CatalogState) {
   for (const l of listeners) l();
 }
 
+/** The value the engine just stored, on the row in hand. */
+function take({ key, value, overridden }: { key: string; value: unknown; overridden: boolean }): void {
+  const catalog = state.catalog;
+  if (catalog === null || !catalog.settings.some((s) => s.key === key)) return;
+  publish({ ...state, catalog: { ...catalog, settings: catalog.settings.map((s) => (s.key === key ? { ...s, value: value as SettingValue, overridden } : s)) } });
+}
+
 function subscribe(l: () => void): () => void {
   listeners.add(l);
   return () => listeners.delete(l);
 }
 
-/** Read `settings_list` again (after a write), for every reader at once. */
+/** Read `settings_list` again, for every reader at once. A write of a setting does this by itself. */
 export function reloadSettingsCatalog(): void {
-  if (loader !== null && state.workspaceId !== null) void loader(state.workspaceId);
+  if (queued !== null) return;
+  // One read for a write and for the writer that asks as well: both come in the same task.
+  queued = setTimeout(() => {
+    queued = null;
+    if (loader !== null && state.workspaceId !== null) void loader(state.workspaceId);
+  }, 0);
 }
 
 /** For tests: forget the cached catalog. */
@@ -107,6 +129,8 @@ export function resetSettingsCatalogForTests(): void {
   state = { workspaceId: null, catalog: null, error: null, loading: false };
   loader = null;
   loadedAt = 0;
+  if (queued !== null) clearTimeout(queued);
+  queued = null;
   hostRow = undefined;
 }
 

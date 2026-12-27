@@ -19,7 +19,10 @@ import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
 import { EmptyState, ErrorBanner, Skeleton } from '../../components/states';
 import { Select } from '../../components/Select';
+import { SizedBox, SizedBoxes } from '../../components/SizedBoxes';
 import { Status, type StatusKind } from '../../components/Status';
+import { DataTable } from '../../components/DataTable';
+import { cut, useTableList, type TableColumn } from '../../components/TableList';
 import { IconButton } from '../../components/IconButton';
 
 /** The metric vocabulary the engine admits (mirrors PERFORMANCE_METRICS), overall first for the badge. */
@@ -90,6 +93,8 @@ function asArray<T>(value: unknown): T[] {
 }
 
 const WINDOWS = [30, 90, 365] as const;
+/** The most the ranking verb answers. */
+const RANK_MOST = 500;
 
 interface Props {
   contacts: Map<string, string>;
@@ -108,6 +113,8 @@ export function SupplierScorecard({ contacts, fixedSupplierId }: Props) {
   const fixed = fixedSupplierId !== undefined;
   const [scorecard, setScorecard] = useState<Scorecard | null>(null);
   const [ranking, setRanking] = useState<RankRow[]>([]);
+  /** Every supplier the engine ranked, also the ones beyond what it sends. */
+  const [ranked, setRanked] = useState(0);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -118,12 +125,17 @@ export function SupplierScorecard({ contacts, fixedSupplierId }: Props) {
     if (workspaceId === null || fixed) return;
     setLoading(true);
     setFailed(false);
-    const [ranked, alerted] = await Promise.all([
-      client.call('supplier_performance_rank', { workspaceId, metric: 'overall_score', windowDays, minActivity: 1 }),
+    const [answer, alerted] = await Promise.all([
+      client.call('supplier_performance_rank', { workspaceId, metric: 'overall_score', windowDays, minActivity: 1, limit: RANK_MOST }),
       client.call('supplier_performance_alerts', { workspaceId, windowDays }),
     ]);
-    if (isErr(ranked.body)) setFailed(true);
-    else setRanking(asArray<RankRow>((ranked.body as { rows?: unknown }).rows));
+    if (isErr(answer.body)) setFailed(true);
+    else {
+      const b = answer.body as { rows?: unknown; total?: unknown };
+      const list = asArray<RankRow>(b.rows);
+      setRanking(list);
+      setRanked(typeof b.total === 'number' ? b.total : list.length);
+    }
     if (!isErr(alerted.body)) setAlerts(asArray<Alert>((alerted.body as { alerts?: unknown }).alerts));
     setLoading(false);
   }, [client, workspaceId, windowDays, fixed]);
@@ -157,6 +169,42 @@ export function SupplierScorecard({ contacts, fixedSupplierId }: Props) {
     return `${m.value}`;
   };
   const lightLabel = (status: string) => t(`po.scorecard.light.${status}`);
+
+  const rankColumns = useMemo<TableColumn<RankRow>[]>(
+    () => [
+      {
+        key: 'supplier',
+        name: true,
+        header: t('po.scorecard.rankSupplier'),
+        value: (r) => r.name,
+        // The row's opener in the text ink at 500, the underline only on hover (K-12).
+        render: (r) => (
+          <button type="button" className="po-linkish link-inline" aria-current={supplierId === r.supplierId ? 'true' : undefined} onClick={() => setSupplierId(r.supplierId)}>
+            {r.name}
+          </button>
+        ),
+      },
+      { key: 'score', header: t('po.scorecard.rankScore'), kind: 'number', value: (r) => r.score, render: (r) => (r.score === null ? t('po.scorecard.noData') : r.score) },
+      { key: 'activity', header: t('po.scorecard.rankActivity'), kind: 'number', value: (r) => r.activityCount },
+      {
+        key: 'delta',
+        header: t('po.scorecard.rankDelta'),
+        kind: 'number',
+        value: (r) => r.previousDelta,
+        render: (r) => (r.previousDelta === null ? '' : `${r.previousDelta >= 0 ? '▲' : '▼'} ${Math.abs(r.previousDelta)}`),
+      },
+    ],
+    [t, supplierId],
+  );
+  const rankList = useTableList<RankRow>({
+    id: 'supplier-ranking',
+    name: t('po.scorecard.leaderboard'),
+    columns: rankColumns,
+    rows: ranking,
+    rowKey: (r) => r.supplierId,
+    loads: cut({ truncated: ranking.length < ranked, total: ranked }),
+    configurable: !fixed,
+  });
 
   return (
     <section className="po-scorecard" aria-label={t('po.tab.scorecard')}>
@@ -208,30 +256,35 @@ export function SupplierScorecard({ contacts, fixedSupplierId }: Props) {
             <EmptyState title={t('po.scorecard.emptyWindow')} hint={t('po.scorecard.emptyWindowHint')} action={windowDays < 365 ? { label: t('po.scorecard.windowDays', { n: 365 }), onClick: () => setWindowDays(365) } : { label: t('po.tab.orders'), to: '/purchasing' }} />
           ) : (
             <>
-              <dl className="po-scorecard-metrics">
+              <SizedBoxes page="supplier_scorecard" boxes={METRIC_ORDER.filter((id) => scorecard.metrics.some((m) => m.id === id)).map((id) => ({ id, own: 1 }))} min={176} gap={8} as="dl" className="po-scorecard-metrics">
                 {METRIC_ORDER.map((id) => {
                   const m = scorecard.metrics.find((x) => x.id === id);
                   if (m === undefined) return null;
                   return (
-                    <div key={id} className="po-scorecard-metric" data-status={m.status}>
-                      <dt>{metricLabel(id)}</dt>
-                      <dd>
-                        <span className="po-scorecard-metric-value">{formatValue(m)}</span>
-                        <Status kind={LIGHT_KIND[m.status] ?? 'neutral'} label={lightLabel(m.status)} />
-                        {/* D236 ek-perf-trend: the metric's trend and derivation, one icon away. */}
-                        <IconButton
-                          icon="trend"
-                          small
-                          name={`${t('sup.perf.trend')}: ${metricLabel(id)}`}
-                          context={t('sup.perf.explain')}
-                          aria-expanded={openMetric === id}
-                          onClick={() => setOpenMetric(openMetric === id ? null : id)}
-                        />
-                      </dd>
-                    </div>
+                    <SizedBox key={id} id={id} name={metricLabel(id)} className="po-scorecard-metric" data-status={m.status}>
+                      {(corner) => (
+                        <>
+                          <dt>{metricLabel(id)}</dt>
+                          <dd>
+                            <span className="po-scorecard-metric-value">{formatValue(m)}</span>
+                            <Status kind={LIGHT_KIND[m.status] ?? 'neutral'} label={lightLabel(m.status)} />
+                            {/* D236 ek-perf-trend: the metric's trend and derivation, one icon away. */}
+                            <IconButton
+                              icon="trend"
+                              small
+                              name={`${t('sup.perf.trend')}: ${metricLabel(id)}`}
+                              context={t('sup.perf.explain')}
+                              aria-expanded={openMetric === id}
+                              onClick={() => setOpenMetric(openMetric === id ? null : id)}
+                            />
+                            {corner}
+                          </dd>
+                        </>
+                      )}
+                    </SizedBox>
                   );
                 })}
-              </dl>
+              </SizedBoxes>
 
               {openMetric !== null && (
                 <MetricDetail
@@ -278,42 +331,13 @@ export function SupplierScorecard({ contacts, fixedSupplierId }: Props) {
       {!fixed && (
       <div className="po-scorecard-rank">
         <h4>{t('po.scorecard.leaderboard')}</h4>
-        {loading ? (
-          <Skeleton rows={3} height={36} />
-        ) : ranking.length === 0 ? (
-          <EmptyState title={t('po.scorecard.emptyRank')} action={windowDays < 365 ? { label: t('po.scorecard.windowDays', { n: 365 }), onClick: () => setWindowDays(365) } : { label: t('po.tab.orders'), to: '/purchasing' }} />
-        ) : (
-          <table className="po-table">
-            <thead>
-              <tr>
-                <th>{t('po.scorecard.rankSupplier')}</th>
-                <th>{t('po.scorecard.rankScore')}</th>
-                <th>{t('po.scorecard.rankActivity')}</th>
-                <th>{t('po.scorecard.rankDelta')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ranking.map((r) => (
-                <tr key={r.supplierId} className={supplierId === r.supplierId ? 'po-scorecard-rank--active' : undefined}>
-                  <td>
-                    {/* The row's opener in the text ink at 500, the underline only on hover (K-12). */}
-                    <button
-                      type="button"
-                      className="po-linkish link-inline"
-                      aria-current={supplierId === r.supplierId ? 'true' : undefined}
-                      onClick={() => setSupplierId(r.supplierId)}
-                    >
-                      {r.name}
-                    </button>
-                  </td>
-                  <td>{r.score === null ? t('po.scorecard.noData') : r.score}</td>
-                  <td>{r.activityCount}</td>
-                  <td>{r.previousDelta === null ? '' : `${r.previousDelta >= 0 ? '▲' : '▼'} ${Math.abs(r.previousDelta)}`}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+        <DataTable
+          list={rankList}
+          loading={loading}
+          skeletonRows={3}
+          rowClassName={(r) => (supplierId === r.supplierId ? 'po-scorecard-rank--active' : undefined)}
+          emptyState={<EmptyState title={t('po.scorecard.emptyRank')} action={windowDays < 365 ? { label: t('po.scorecard.windowDays', { n: 365 }), onClick: () => setWindowDays(365) } : { label: t('po.tab.orders'), to: '/purchasing' }} />}
+        />
       </div>
       )}
     </section>

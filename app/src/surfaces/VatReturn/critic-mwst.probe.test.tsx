@@ -21,6 +21,7 @@ import { TillClient, type Transport, type RestResponse } from '../../lib/client'
 import { WorkspaceProvider, useWorkspace } from '../../app/workspace';
 import { PrefsProvider, PrefsStore } from '../../lib/prefs';
 import { VatReturn } from './VatReturn';
+import { companyProfile, stepsLine } from './steps.testkit';
 
 import returnFixture from './vat-return.fixture.json';
 import periodsFixture from './vat-periods.fixture.json';
@@ -43,7 +44,7 @@ const exportOk = at({
 const base: Record<string, RestResponse> = {
   vat_periods: at(periodsFixture),
   vat_return: at(returnFixture),
-  get_company_profile: at({ ok: true, baseCurrency: 'CHF' }),
+  get_company_profile: at(companyProfile()),
   vat_settlement_preview: at(settlementFixture),
 };
 
@@ -81,14 +82,8 @@ function captureDownload() {
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 }
 
-/** What the journey line SHOWS: its words without the (i)'s card, which itself mentions "Schritt 4". */
-const line = () => {
-  const el = document.querySelector('.vr-steps-line');
-  if (el === null) return '';
-  const copy = el.cloneNode(true) as HTMLElement;
-  copy.querySelectorAll('[role="tooltip"]').forEach((tip) => tip.remove());
-  return (copy.textContent ?? '').replace(/\s+/g, ' ').trim();
-};
+/** The steps as one sentence. */
+const line = stepsLine;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -135,12 +130,12 @@ describe('F1: a workspace switch', () => {
     };
     mount(transport);
     await screen.findByRole('rowheader', { name: '303' });
-    // In ws_1: pick Q1, open both disclosures, and let an export fail.
+    // In ws_1: pick Q1, open a step and a Ziffer, and let an export fail.
     await userEvent.click(screen.getByRole('button', { name: 'Zeitraum: Q2/2026' }));
     await userEvent.click(screen.getByRole('menuitemradio', { name: /Q1\/2026/ }));
     await screen.findByRole('button', { name: 'Zeitraum: Q1/2026' });
     await screen.findByRole('rowheader', { name: '303' });
-    await userEvent.click(screen.getByRole('button', { name: 'Alle Schritte der Abrechnung' }));
+    await userEvent.click(screen.getByRole('button', { name: /^3\. ?exportieren/ }));
     // D272: the Abstimmung left the page (it is the Differenz chip's panel); a Ziffer's bookings are the disclosure here.
     await userEvent.click(screen.getByRole('button', { name: 'Buchungen zu Ziffer 303 anzeigen' }));
     await userEvent.click(screen.getByRole('button', { name: 'eCH-0217-Datei exportieren' }));
@@ -171,7 +166,7 @@ describe('F2: a failed re-export', () => {
     await screen.findByRole('rowheader', { name: '303' });
     await userEvent.click(screen.getByRole('button', { name: 'eCH-0217-Datei exportieren' }));
     await screen.findByRole('button', { name: 'Als eingereicht markieren' });
-    await userEvent.click(screen.getByRole('button', { name: 'eCH-0217-Datei exportieren' }));
+    await userEvent.click(screen.getByRole('button', { name: 'eCH-0217-Datei erneut exportieren' }));
     await screen.findByText('Es wurde nichts verändert und keine Datei geschrieben.');
     expect(line()).not.toMatch(/Schritt 4/);
   });

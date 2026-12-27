@@ -87,7 +87,8 @@ function hasPlaceholder(value: unknown): boolean {
 
 /**
  * The tiers the verb a rule fires can draft at: the exact tier of its literal input, plus, when the
- * template still holds a placeholder, every tier an input-keyed rule of that verb can resolve to.
+ * template still holds a placeholder, every tier an input-keyed rule of that verb can resolve to. A rule that reads the
+ * book adds its tier whenever the input is one it could govern.
  */
 function firedTiers(tool: unknown, template: unknown): string[] {
   if (typeof tool !== 'string' || tool.length === 0) return [];
@@ -97,10 +98,12 @@ function firedTiers(tool: unknown, template: unknown): string[] {
   const input = isPlainObject(template) ? template : {};
   const tiers: string[] = [];
   tiers.push(...dialCapabilitiesForCall(tool, input));
-  if (hasPlaceholder(input)) {
-    for (const rule of INPUT_KEYED_DIAL_RULES) {
-      if (rule.action === tool) tiers.push(rule.capability);
-    }
+  // A rule judged against the book (`whenBook`) cannot be judged here: the lot may be blocked only after the automation is
+  // switched on. So every input it could govern takes its tier (A07b: a held lot was released under `customize` alone).
+  const templated = hasPlaceholder(input);
+  for (const rule of INPUT_KEYED_DIAL_RULES) {
+    if (rule.action !== tool) continue;
+    if (templated || (rule.whenBook !== undefined && (rule.whenBookNeeds === undefined || rule.whenBookNeeds(input)))) tiers.push(rule.capability);
   }
   return tiers;
 }
@@ -169,11 +172,11 @@ function ruleWriteCandidates(ctx: WorkspaceContext, kind: 'create' | 'update' | 
     if (!('trigger' in patch) && !('condition' in patch) && !('action' in patch)) return null;
     const row = readRuleRow(ctx, input.ruleId);
     if (row === undefined || row.archived === 1) return null;
-    // The engine's own merge (`updateAutomationRule`): the patched tool over the stored one, the patched
-    // template over the stored one, each independently.
+    // The engine's own merge (`updateAutomationRule`): the patched tool over the stored one; the patched template,
+    // else the stored one for the same tool, else none (another action starts with no inputs).
     const action = isPlainObject(patch.action) ? patch.action : undefined;
     const tool = action?.tool ?? row.action_tool;
-    const template = action?.inputTemplate !== undefined ? action.inputTemplate : parseObject(row.action_input);
+    const template = action?.inputTemplate !== undefined ? action.inputTemplate : tool !== row.action_tool ? {} : parseObject(row.action_input);
     return [...firedTiers(tool, template), FLOOR];
   }
   if (kind === 'enable') {

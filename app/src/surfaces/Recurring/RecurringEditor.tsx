@@ -22,18 +22,25 @@
  */
 import { useId, useState } from 'react';
 
-import { useT } from '../../i18n';
+import { formatDate, useT } from '../../i18n';
 // The ENGINE's own enum, imported (pure module, type-erased safe): the intervals this select offers
 // and the intervals the engine admits are ONE array, so the §H-ENUM mirror guard has nothing to police.
-import { RECURRING_INTERVALS } from '../../../../src/core/recurring/enums';
+import { RECURRING_INTERVALS, type RecurringInterval } from '../../../../src/core/recurring/enums';
+import { firstOccurrenceOnOrAfter } from '../../../../src/core/recurring/dates';
 import { TaxCodePicker, isWrongSideForSales } from '../Vat/TaxCodePicker';
 import type { VatCode } from '../Vat/types';
+import { DateField } from '../../components/DateField';
+import { KeptItemGone } from '../../components/KeptMark';
 import { Modal } from '../../components/Modal';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
+import { Status } from '../../components/Status';
 import { refusalText } from '../../components/states';
 import { ItemPicker, type PickerItem } from '../Documents/ItemPicker';
-import { bookThisMonthNumber, bookThisYear } from '../../lib/bookDay';
+import { readQuantity } from '../Documents/page/figures';
+import { bookThisMonthNumber, bookThisYear, bookToday } from '../../lib/bookDay';
+import { useKept, useKeptForm, type KeptForm } from '../../lib/useKeptForm';
+import { pickedLine } from './serieLine';
 
 /**
  * The auto-issue confirm is a consequential dialog, so it is the shared `Modal` as an alertdialog
@@ -62,6 +69,12 @@ export interface EditorLine {
   unit?: string;
   /** D234 W3 (US-A12.12): picked and not yet filled: the save sends `fillFromItem` for this line only. */
   fill?: boolean;
+  /** The stored line's id, sent back with the line. `null`: a line added in this form, said as new. Undefined: stored without one. */
+  lineId?: string | null;
+  /** What a stored line was read with, set once when the form opens: its article and its unit, the factor with it when it has one. */
+  read?: { itemId?: string; unit: string; stamp?: { unit: string; unitNum: number; unitDen: number } };
+  /** D04.3a: the discount of a one-off line stored without an id, sent back as read; a line with an id keeps its own by the id. */
+  discount?: object;
 }
 
 export interface EditorValue {
@@ -75,6 +88,8 @@ export interface EditorValue {
   maxOccurrences: string;
   dueDays: string;
   autoIssue: boolean;
+  /** US-A12.29: the Serie mails what it issues; only together with `autoIssue`. */
+  autoSend?: boolean;
   notes: string;
   /** D234 W2 (US-A12.7): '' leaves it to `recurring.billing_timing` on create. */
   billingTiming: '' | 'advance' | 'arrears';
@@ -102,10 +117,12 @@ export interface EditorValue {
   prebillPeriods?: string;
 }
 
+const EMPTY_LINE: EditorLine = { lineId: null, itemId: '', description: '', quantity: '1', unitPrice: '', taxCode: '' };
+
 export const EMPTY_EDITOR: EditorValue = {
   name: '',
   contactId: '',
-  lines: [{ description: '', quantity: '1', unitPrice: '', taxCode: '' }],
+  lines: [{ ...EMPTY_LINE }],
   interval: 'monthly',
   customDays: '30',
   anchorDate: '',
@@ -113,10 +130,16 @@ export const EMPTY_EDITOR: EditorValue = {
   maxOccurrences: '',
   dueDays: '',
   autoIssue: false,
+  autoSend: false,
   notes: '',
   billingTiming: '',
   intervalCount: '1',
   effectiveFrom: '',
+  currency: '',
+  noticeDays: '',
+  minimumTermEnd: '',
+  renewalMonths: '',
+  prebillPeriods: '',
 };
 
 /**
@@ -153,13 +176,10 @@ export function parsePercentBp(raw: string): number | null {
   return match[1] === '-' ? -bp : bp;
 }
 
-/** Exact units-to-milli parse ("10.5" -> 10500). Null for blank or malformed. */
+/** A quantity in thousandths, read as on the page of an invoice: "10.5" and "10,5" are 10500. Null for none, a malformed one or one below 0. */
 export function parseQuantityMilli(raw: string): number | null {
-  const cleaned = raw.trim().replace(/[\s']/g, '');
-  if (cleaned === '') return null;
-  const match = /^(\d+)(?:\.(\d{1,3}))?$/.exec(cleaned);
-  if (match === null) return null;
-  return Number(match[1]) * 1000 + Number((match[2] ?? '').padEnd(3, '0'));
+  const milli = readQuantity(raw);
+  return milli === null || milli < 0 ? null : milli;
 }
 
 export interface RecurringEditorProps {
@@ -187,8 +207,22 @@ export interface RecurringEditorProps {
   showContract?: boolean;
   /** D234 W5 (US-A12.38): the field "Perioden im Voraus", only while `recurring.prebill` is on. */
   showPrebill?: boolean;
+  /** Whether TILL can send mail itself; without it the switch for sending says so. */
+  mailConnected?: boolean;
+  /** The sending of a stored Serie was on, and nobody who may send stands behind it any more: it shows as off until a person turns it on. */
+  sendHeldFor?: 'nobody_allowed' | undefined;
+  /** A stored Serie's first period that is due and not drafted yet: a new rhythm starts from today and leaves it out. */
+  dueFrom?: string | undefined;
+  /** Holds a new Serie half typed; absent while a stored one is edited. */
+  kept?: KeptForm;
   onSave: (value: EditorValue) => void;
   onCancel: () => void;
+}
+
+/** True when the rhythm typed bills that very day itself: due today and due today again is nothing left out. */
+function startsOn(value: EditorValue, day: string): boolean {
+  if (value.anchorDate === '') return false;
+  return firstOccurrenceOnOrAfter(value.anchorDate, value.interval as RecurringInterval, Number(value.customDays) || 1, bookToday(), { count: Number(value.intervalCount) || 1 }) === day;
 }
 
 export function RecurringEditor({
@@ -205,17 +239,29 @@ export function RecurringEditor({
   showChange = false,
   showContract = false,
   showPrebill = false,
+  mailConnected = true,
+  sendHeldFor,
+  dueFrom,
+  kept: held,
   onSave,
   onCancel,
 }: RecurringEditorProps) {
   const t = useT();
-  const [value, setValue] = useState<EditorValue>(initial);
+  const none = useKeptForm(null, 'recurring.new');
+  const kept = held ?? none;
+  const [value, setValue] = useKept<EditorValue>(kept, 'value', initial);
   // D78: the OFF-to-ON auto-issue flip waits behind an explicit confirm. While this is true the
   // checkbox still shows OFF, because the value only moves when the person confirms.
   const [confirmAutoIssue, setConfirmAutoIssue] = useState(false);
+  const [confirmAutoSend, setConfirmAutoSend] = useState(false);
   const nameId = useId();
   const contactFieldId = useId();
   const intervalId = useId();
+  const newRhythm =
+    value.effectiveFrom === '' &&
+    (value.interval !== initial.interval ||
+      value.anchorDate !== initial.anchorDate ||
+      (value.interval === 'custom' ? Number(value.customDays) !== Number(initial.customDays) : Number(value.intervalCount || 1) !== Number(initial.intervalCount || 1)));
   const customDaysId = useId();
   const anchorId = useId();
   const endId = useId();
@@ -224,6 +270,10 @@ export function RecurringEditor({
   const autoIssueId = useId();
   const autoIssueHintId = useId();
   const autoIssueConfirmId = useId();
+  const autoSendId = useId();
+  const sendHint =
+    value.autoSend !== true ? (sendHeldFor === undefined ? undefined : t('recurring.form.sendHeld')) : mailConnected ? undefined : t('recurring.form.autoSendNoMail');
+  const autoSendConfirmId = useId();
   const notesId = useId();
   const timingId = useId();
   const countId = useId();
@@ -254,20 +304,24 @@ export function RecurringEditor({
   const taxLineMatch = errorCode === 'invalid_input' && typeof errorField === 'string' ? /^lines\[(\d+)\]\.taxCode$/.exec(errorField) : null;
   const missingTaxLine = taxLineMatch !== null ? Number(taxLineMatch[1]) - 1 : null;
   const currencyError = errorCode === 'invalid_input' && errorField === 'currency';
+  // A number nobody can read is refused at the field that holds it (`unreadNumber`).
+  const unreadNumberAt = (field: string) => (errorCode === 'needs_number' && errorField === field ? t('recurring.error.needs_number') : undefined);
   // D234 W4: the group "Änderung" names its own fields (`nextOnly[1].taxCode`, `introductory.periods`, `indexDate`).
   const changeError =
-    errorCode !== null && typeof errorField === 'string' && /^(nextOnly|introductory|indexation|indexDate|indexPercentBp|indexBothWays|noticeDays|minimumTermEnd|renewalMonths)/.test(errorField);
+    errorCode !== null && errorCode !== 'needs_number' && typeof errorField === 'string' && /^(nextOnly|introductory|indexation|indexDate|indexPercentBp|indexBothWays|noticeDays|minimumTermEnd|renewalMonths)/.test(errorField);
   const setOneOff = (index: number, patch: Partial<EditorLine>) =>
     setValue((v) => ({ ...v, nextOnly: (v.nextOnly ?? []).map((line, i) => (i === index ? { ...line, ...patch } : line)) }));
   // US-A12.12: a refusal of the item or its fill names the line (`lines[2].itemId`, `lines[2]`).
   const itemLineMatch = errorCode !== null && typeof errorField === 'string' ? /^lines\[(\d+)\](?:\.itemId)?$/.exec(errorField) : null;
   const itemErrorLine = itemLineMatch !== null ? Number(itemLineMatch[1]) - 1 : null;
   const otherError =
-    errorCode !== null && !customerError && !positionsError && !endDateError && missingTaxLine === null && !fromError && !pendingError && !currencyError && itemErrorLine === null && !changeError;
+    errorCode !== null && errorCode !== 'needs_number' && !customerError && !positionsError && !endDateError && missingTaxLine === null && !fromError && !pendingError && !currencyError && itemErrorLine === null && !changeError;
   // US-A12.13: the currency shows when the workspace keeps a foreign one, or the Serie already bills in one.
+  // What was typed into a new Serie shows, also when its setting is off: it is sent with the rest.
+  const typed = (group: string, ...held: (string | undefined)[]) => !editing && kept.stands(group, held.some((one) => (one ?? '') !== ''));
   const showCurrency = currencies.some((c) => c !== baseCurrency) || (value.currency ?? '') !== '';
   const pickItem = (index: number, item: PickerItem) =>
-    setLine(index, { itemId: item.id, description: item.name, unitPrice: '', fill: true, ...(item.defaultTaxCode ? { taxCode: item.defaultTaxCode } : {}) });
+    setValue((v) => ({ ...v, lines: v.lines.map((line, i) => (i === index ? { ...line, ...pickedLine(line, item) } : line)) }));
   // US-A12.17: weekly stays behind its form option (hidden by default); a Serie that already is weekly keeps it.
   const intervals = RECURRING_INTERVALS.filter((interval) => interval !== 'weekly' || initial.interval === 'weekly');
   // US-A12.7: a timing switch on a running Serie moves one period's VAT into the next return; said once.
@@ -336,6 +390,7 @@ export function RecurringEditor({
                 />
               )}
             </Field>
+            <KeptItemGone id={line.itemId} items={items} />
             {itemErrorLine === index ? (
               <p className="recurring__fieldError" role="alert">
                 {refusalText(t, errorCode ?? '', { own: 'recurring.error' })}
@@ -389,7 +444,7 @@ export function RecurringEditor({
             </div>
             <button
               type="button"
-              className="btn btn--secondary btn--sm"
+              className="btn btn--secondary"
               disabled={value.lines.length === 1}
               onClick={() => setValue((v) => ({ ...v, lines: v.lines.filter((_, i) => i !== index) }))}
             >
@@ -408,7 +463,7 @@ export function RecurringEditor({
           onClick={() =>
             setValue((v) => ({
               ...v,
-              lines: [...v.lines, { description: '', quantity: '1', unitPrice: '', taxCode: '' }],
+              lines: [...v.lines, { ...EMPTY_LINE }],
             }))
           }
         >
@@ -451,7 +506,7 @@ export function RecurringEditor({
         </Field>
 
         {value.interval === 'custom' ? (
-          <Field label={t('recurring.form.customDays')} id={customDaysId}>
+          <Field label={t('recurring.form.customDays')} id={customDaysId} error={unreadNumberAt('customDays')}>
             <input
               className="field"
               id={customDaysId}
@@ -463,7 +518,7 @@ export function RecurringEditor({
         ) : null}
 
         {value.interval !== 'custom' ? (
-          <Field label={t('recurring.form.intervalCount')} id={countId}>
+          <Field label={t('recurring.form.intervalCount')} id={countId} error={unreadNumberAt('intervalCount')}>
             <input
               className="field"
               id={countId}
@@ -488,8 +543,8 @@ export function RecurringEditor({
           />
         </Field>
 
-        {showPrebill ? (
-          <Field label={t('recurring.form.prebillPeriods')} id={`${timingId}-prebill`}>
+        {showPrebill || typed('prebill', value.prebillPeriods) ? (
+          <Field label={t('recurring.form.prebillPeriods')} id={`${timingId}-prebill`} error={unreadNumberAt('prebillPeriods')}>
             <input
               className="field"
               id={`${timingId}-prebill`}
@@ -507,28 +562,26 @@ export function RecurringEditor({
         ) : null}
 
         <Field label={t('recurring.form.anchorDate')} id={anchorId}>
-          <input
-            className="field"
-            id={anchorId}
-            type="date"
-            required
-            value={value.anchorDate}
-            onChange={(e) => set({ anchorDate: e.currentTarget.value })}
-          />
+          <DateField draft id={anchorId} required value={value.anchorDate || null} onChange={(iso) => set({ anchorDate: iso ?? '' })} />
         </Field>
+
+        {newRhythm && dueFrom !== undefined && !startsOn(value, dueFrom) ? (
+          <p className="recurring__dropped" role="status">
+            <Status kind="warn" label={t('recurring.form.droppedDue', { date: formatDate(dueFrom) })} />
+          </p>
+        ) : null}
 
         <Field label={t('recurring.form.endDate')} id={endId} error={endDateError ? t('recurring.error.end_before_anchor') : undefined}>
-          <input
-            className="field"
+          <DateField
+            draft
             id={endId}
-            type="date"
             aria-invalid={endDateError || undefined}
-            value={value.endDate}
-            onChange={(e) => set({ endDate: e.currentTarget.value })}
+            value={value.endDate || null}
+            onChange={(iso) => set({ endDate: iso ?? '' })}
           />
         </Field>
 
-        <Field label={t('recurring.form.maxOccurrences')} id={maxId}>
+        <Field label={t('recurring.form.maxOccurrences')} id={maxId} error={unreadNumberAt('maxOccurrences')}>
           <input
             className="field"
             id={maxId}
@@ -538,7 +591,7 @@ export function RecurringEditor({
           />
         </Field>
 
-        <Field label={t('recurring.form.dueDays')} id={dueDaysId}>
+        <Field label={t('recurring.form.dueDays')} id={dueDaysId} error={unreadNumberAt('dueDays')}>
           <input
             className="field"
             id={dueDaysId}
@@ -561,22 +614,21 @@ export function RecurringEditor({
           id={fromId}
           error={fromError ? t('recurring.error.effectiveFrom') : pendingError ? t('recurring.error.pendingChange') : undefined}
         >
-          <input
-            className="field"
+          <DateField
+            draft
             id={fromId}
-            type="date"
             aria-invalid={fromError || pendingError || undefined}
-            value={value.effectiveFrom}
-            onChange={(e) => set({ effectiveFrom: e.currentTarget.value })}
+            value={value.effectiveFrom || null}
+            onChange={(iso) => set({ effectiveFrom: iso ?? '' })}
           />
         </Field>
       ) : null}
 
-      {showContract ? (
+      {showContract || typed('contract', value.noticeDays, value.minimumTermEnd, value.renewalMonths) ? (
         <fieldset className="recurring__lines" aria-label={t('recurring.contract.group')}>
           <legend>{t('recurring.contract.group')}</legend>
           <div className="recurring__formGrid">
-            <Field label={t('recurring.contract.noticeDays')} id={noticeId}>
+            <Field label={t('recurring.contract.noticeDays')} id={noticeId} error={unreadNumberAt('noticeDays')}>
               <input
                 className="field"
                 id={noticeId}
@@ -587,16 +639,15 @@ export function RecurringEditor({
               />
             </Field>
             <Field label={t('recurring.contract.minimumTermEnd')} id={termId}>
-              <input
-                className="field"
+              <DateField
+                draft
                 id={termId}
-                type="date"
                 aria-invalid={errorField === 'minimumTermEnd' || undefined}
-                value={value.minimumTermEnd ?? ''}
-                onChange={(e) => set({ minimumTermEnd: e.currentTarget.value })}
+                value={value.minimumTermEnd || null}
+                onChange={(iso) => set({ minimumTermEnd: iso ?? '' })}
               />
             </Field>
-            <Field label={t('recurring.contract.renewalMonths')} id={renewId}>
+            <Field label={t('recurring.contract.renewalMonths')} id={renewId} error={unreadNumberAt('renewalMonths')}>
               <input
                 className="field"
                 id={renewId}
@@ -644,7 +695,7 @@ export function RecurringEditor({
               </div>
               <button
                 type="button"
-                className="btn btn--secondary btn--sm"
+                className="btn btn--secondary"
                 onClick={() => setValue((v) => ({ ...v, nextOnly: (v.nextOnly ?? []).filter((_, i) => i !== index) }))}
               >
                 {t('recurring.form.lineRemove')}
@@ -654,13 +705,13 @@ export function RecurringEditor({
           <button
             type="button"
             className="btn btn--secondary btn--sm"
-            onClick={() => setValue((v) => ({ ...v, nextOnly: [...(v.nextOnly ?? []), { description: '', quantity: '1', unitPrice: '', taxCode: '' }] }))}
+            onClick={() => setValue((v) => ({ ...v, nextOnly: [...(v.nextOnly ?? []), { ...EMPTY_LINE }] }))}
           >
             {t('recurring.change.oneOffAdd')}
           </button>
 
           <div className="recurring__formGrid">
-            <Field label={t('recurring.change.introPeriods')} id={introId}>
+            <Field label={t('recurring.change.introPeriods')} id={introId} error={unreadNumberAt('introPeriods')}>
               <input
                 className="field"
                 id={introId}
@@ -680,13 +731,12 @@ export function RecurringEditor({
             </Field>
             {value.indexation === 'percent' || value.indexation === 'lik' ? (
               <Field label={t('recurring.change.indexDate')} id={indexDateId}>
-                <input
-                  className="field"
+                <DateField
+                  draft
                   id={indexDateId}
-                  type="date"
                   aria-invalid={errorField === 'indexDate' || undefined}
-                  value={value.indexDate ?? ''}
-                  onChange={(e) => set({ indexDate: e.currentTarget.value })}
+                  value={value.indexDate || null}
+                  onChange={(iso) => set({ indexDate: iso ?? '' })}
                 />
               </Field>
             ) : null}
@@ -732,7 +782,7 @@ export function RecurringEditor({
             // OFF-to-ON is the one transition that arms unattended posting, so it asks first
             // (D78). ON-to-OFF is the safe direction and flips immediately.
             if (e.currentTarget.checked && !value.autoIssue) setConfirmAutoIssue(true);
-            else set({ autoIssue: false });
+            else set({ autoIssue: false, autoSend: false });
           }}
         />
         <span>{t('recurring.form.autoIssue')}</span>
@@ -771,6 +821,53 @@ export function RecurringEditor({
         }
       >
         <p id={autoIssueConfirmId}>{t('recurring.form.autoIssueConfirm')}</p>
+      </Modal>
+
+      {value.autoIssue ? (
+        <Field label={t('recurring.form.autoSend')} id={autoSendId} hint={sendHint}>
+          <Select
+            id={autoSendId}
+            value={value.autoSend === true ? 'on' : 'off'}
+            // As with the issuing: switching it on asks first, switching it off does not.
+            onChange={(v) => (v === 'on' ? value.autoSend !== true && setConfirmAutoSend(true) : set({ autoSend: false }))}
+            options={[
+              { value: 'off', label: t('recurring.form.autoSendOff') },
+              { value: 'on', label: t('recurring.form.autoSendOn') },
+            ]}
+            ariaLabel={t('recurring.form.autoSend')}
+          />
+        </Field>
+      ) : null}
+
+      <Modal
+        open={confirmAutoSend}
+        role={ALERT_DIALOG}
+        title={t('recurring.form.autoSendConfirmTitle')}
+        closeLabel={t('recurring.history.close')}
+        describedById={autoSendConfirmId}
+        onClose={() => setConfirmAutoSend(false)}
+        footer={
+          <>
+            <button type="button" className="btn btn--secondary" onClick={() => setConfirmAutoSend(false)}>
+              {t('recurring.form.autoSendConfirmCancel')}
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => {
+                set({ autoSend: true });
+                setConfirmAutoSend(false);
+              }}
+            >
+              {t('recurring.form.autoSendOn')}
+            </button>
+          </>
+        }
+      >
+        <p id={autoSendConfirmId}>
+          {t('recurring.form.autoSendConfirm')}
+          {mailConnected ? '' : ` ${t('recurring.form.autoSendNoMail')}`}
+        </p>
       </Modal>
 
       <Field label={t('recurring.form.notes')} id={notesId}>

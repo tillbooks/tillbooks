@@ -29,6 +29,7 @@
  *     web domain `.example.invalid`, invented street and town names, a 4-digit postal code, country CH.
  */
 
+import { normalizeText } from '../text/normalize.js';
 import { createHmac, randomBytes } from 'node:crypto';
 
 import { normalisedName } from '../banking/bankProposals.js';
@@ -122,7 +123,7 @@ const TOWNS = ['Musterwil', 'Beispielberg', 'Testingen', 'Probau', 'Musterhofen'
 function normalised(family: string, value: string): string {
   // D253 M4: an idempotency key is matched byte for byte by the store, so it is keyed exactly.
   if (family === 'idempotency') return value;
-  const v = value.normalize('NFC').trim().replace(/\s+/g, ' ');
+  const v = normalizeText(value, 'NFC').trim().replace(/\s+/g, ' ');
   switch (family) {
     case 'name':
       // D253 m2: the name family is keyed the way the bank ladder keys a counterparty (`name:<normalisedName>`), so the
@@ -132,7 +133,7 @@ function normalised(family: string, value: string): string {
       return v.replace(/\s+/g, '').toUpperCase();
     case 'taxid':
       // `CHE-123.456.789`, `CHE123456789 MWST` and `CHE-123.456.789 TVA` are one company.
-      return v.toUpperCase().replace(/\s*(MWST|TVA|IVA)\s*$/, '').replace(/[^A-Z0-9]/g, '');
+      return v.toUpperCase().replace(/(?<!\s)\s*(MWST|TVA|IVA)\s*$/, '').replace(/[^A-Z0-9]/g, '');
     case 'ahv':
       return v.replace(/\D/g, '');
     case 'email':

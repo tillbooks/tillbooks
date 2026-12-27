@@ -133,15 +133,42 @@ test('waits for a signal', async () => {
   });
 });
 
-test('the wall-clock timeout kills the run, fails it, and still removes the temp root', async () => {
-  const hang = `
+// D279: the runner stops a run for SILENCE, not for taking long. These three pin the difference.
+const HANGS = `
 import test from 'node:test';
 test('never finishes', async () => { await new Promise((resolve) => setTimeout(resolve, 60000)); });
 `;
-  await withSandbox(hang, ({ base, fixture }) => {
-    const run = runRunner(fixture, base, { TILL_TEST_WALL_MS: '2500' });
+const SLOW_BUT_WORKING = `
+import test from 'node:test';
+for (let i = 0; i < 12; i += 1) {
+  test('step ' + i, async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+}
+`;
+
+test('a run that goes silent is stopped as HUNG, fails, and still removes the temp root', async () => {
+  await withSandbox(HANGS, ({ base, fixture }) => {
+    const run = runRunner(fixture, base, { TILL_TEST_IDLE_MS: '2500' });
     assert.equal(run.status, 1, run.stdout + run.stderr);
-    assert.match(run.stderr, /WALL-CLOCK TIMEOUT/);
+    assert.match(run.stderr, /HUNG: no output for \d+s/);
+    assert.deepEqual(readdirSync(base), [], 'nothing is left in the temp folder');
+  });
+});
+
+test('a run that is slow but keeps reporting is NOT stopped, though it lasts far past the idle limit', async () => {
+  await withSandbox(SLOW_BUT_WORKING, ({ base, fixture }) => {
+    const started = Date.now();
+    const run = runRunner(fixture, base, { TILL_TEST_IDLE_MS: '1500' });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.ok(Date.now() - started > 3000, 'the run took longer than twice the idle limit');
+    assert.doesNotMatch(run.stderr, /HUNG|CAP:/);
+  });
+});
+
+test('the last-resort cap (TILL_TEST_WALL_MS) still ends a run that keeps reporting', async () => {
+  await withSandbox(SLOW_BUT_WORKING, ({ base, fixture }) => {
+    const run = runRunner(fixture, base, { TILL_TEST_IDLE_MS: '60000', TILL_TEST_WALL_MS: '2000' });
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    assert.match(run.stderr, /CAP: the run passed its last-resort limit/);
     assert.deepEqual(readdirSync(base), [], 'nothing is left in the temp folder');
   });
 });
@@ -228,4 +255,35 @@ test('ratchet: every full-gate entry checks the free space first, and the backgr
   assert.ok(full.indexOf('checkFreeSpace()') >= 0 && full.indexOf('checkFreeSpace()') < full.indexOf('withLock('), 'the blocking push gate checks before the lock');
   assert.match(cli, /markUntested\(target, space\.message\);\n\s+return 2;/, 'the background gate reports untested');
   assert.match(cli, /options\.env = \{ \.\.\.options\.env, TILL_GATE_MIN_FREE_GB: '0' \};/, 'and its nested gate does not refuse a second time (that would be RED)');
+});
+
+// D279 (17.12.2026): the run goes through node's run() API (scripts/lib/run-files.mjs) so the given file order holds;
+// these pin that it still behaves as `node --test` did: the order, a failure, a failing TODO.
+test('the runner starts the files in the order it is given (node --test would sort them)', async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'till-order-'));
+  try {
+    const log = join(sandbox, 'log');
+    const files = ['z', 'a', 'm'].map((n) => {
+      const f = join(sandbox, `${n}.test.mjs`);
+      writeFileSync(f, `import test from 'node:test';\nimport { appendFileSync } from 'node:fs';\ntest('${n}', () => { appendFileSync(${JSON.stringify(log)}, '${n}'); });\n`);
+      return f;
+    });
+    const run = spawnSync(process.execPath, [RUNNER, ...files], { cwd: ROOT, encoding: 'utf8', env: cleanEnv({ TILL_TEST_CONCURRENCY: '1' }), timeout: 120000 });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(readFileSync(log, 'utf8'), 'zam');
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('a failing test fails the run; a failing TODO test does not', async () => {
+  await withSandbox(`import test from 'node:test';\ntest('fails', () => { throw new Error('boom'); });\n`, ({ base, fixture }) => {
+    const run = runRunner(fixture, base);
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    assert.match(run.stdout, /not ok 1 - fails/);
+  });
+  await withSandbox(`import test from 'node:test';\ntest('known gap', { todo: 'later' }, () => { throw new Error('boom'); });\n`, ({ base, fixture }) => {
+    const run = runRunner(fixture, base);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+  });
 });

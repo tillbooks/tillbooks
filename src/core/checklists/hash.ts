@@ -18,7 +18,14 @@ export function returnHashOf(payload: Record<string, unknown>): string {
   // D198 (critic r1 F1): `settlement` is the settlement feed's pre-filing FINDING, not a figure of the return.
   // It is left out, so its arrival on upgrade moves no bound hash and a pull or a bank line that changes only
   // the finding never makes a signed-off return read stale.
-  const { ok: _ok, settlement: _settlement, ...rest } = payload;
+  // V9 (26.12.2026): `inputTaxCheck` is a finding too (input tax booked beside every code), and it changes no Ziffer.
+  // It is left out, and `reconciled` enters as the 2200 check alone, which is what it said before the input side was
+  // compared: no hash bound before that moves.
+  const { ok: _ok, settlement: _settlement, inputTaxCheck: _inputTaxCheck, ...rest } = payload;
+  const output = rest.reconciliation as { applicable?: boolean; driftMinor?: number } | undefined;
+  if ('reconciled' in rest && _inputTaxCheck !== undefined && output !== undefined) {
+    rest.reconciled = output.applicable === false ? null : output.driftMinor === 0;
+  }
   return createHash('sha256').update(JSON.stringify(rest)).digest('hex');
 }
 

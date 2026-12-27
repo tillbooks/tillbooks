@@ -31,6 +31,11 @@
  * is on both tables and every read and write filters on it.
  */
 
+/** US-J04.9: how many people must count each line. 1 is one count per line, as before the column existed. */
+export const STOCKTAKE_ADDITIVE_COLUMNS = [
+  { table: 'cycle_count_session', column: 'counts_per_line', ddl: 'counts_per_line INTEGER NOT NULL DEFAULT 1' },
+] as const;
+
 export const STOCKTAKE_SCHEMA_SQL = `
 -- J04: one cycle-count / stocktake session. type is 'full' (an OR 958c Abs. 2 Inventur frozen at a
 -- balance-sheet date) or 'cycle' (an ongoing count of a scope without a full freeze). status is
@@ -102,6 +107,39 @@ CREATE UNIQUE INDEX IF NOT EXISTS cycle_count_line_key
 
 CREATE INDEX IF NOT EXISTS cycle_count_line_by_session
   ON cycle_count_line (workspace_id, session_id, status);
+
+-- US-J04.9 (row stock-two): in a session with counts_per_line of 2 or more, every count of every person. A person's later
+-- count of a line, and a recount, supersede the earlier row; no row is edited otherwise and none is deleted.
+CREATE TABLE IF NOT EXISTS cycle_count_entry (
+  id             TEXT PRIMARY KEY,
+  workspace_id   TEXT NOT NULL REFERENCES workspace(id),
+  session_id     TEXT NOT NULL REFERENCES cycle_count_session(id),
+  line_id        TEXT NOT NULL REFERENCES cycle_count_line(id),
+  -- Whose count it is: the name on the sheet, else the signed-in person. Who typed it stands in entered_by.
+  counted_by     TEXT NOT NULL,
+  entered_by     TEXT NOT NULL,
+  qty            INTEGER NOT NULL,
+  counted_at     TEXT NOT NULL,
+  -- US-J04.11: the day this person counted. It decides the figure as much as qty does, so it is as fixed as qty.
+  -- What moved since the freeze is read from the movements whenever the counts are compared, never stored here.
+  counted_on     TEXT,
+  superseded_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS cycle_count_entry_of ON cycle_count_entry (workspace_id, line_id, superseded_at);
+
+CREATE TRIGGER IF NOT EXISTS cycle_count_entry_no_delete
+BEFORE DELETE ON cycle_count_entry
+BEGIN
+  SELECT RAISE(ABORT, 'cycle_count_entry_immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS cycle_count_entry_only_superseded
+BEFORE UPDATE ON cycle_count_entry
+WHEN OLD.superseded_at IS NOT NULL OR NEW.qty <> OLD.qty OR NEW.counted_by <> OLD.counted_by OR NEW.entered_by <> OLD.entered_by
+  OR NEW.line_id <> OLD.line_id OR NEW.counted_at <> OLD.counted_at OR NEW.counted_on IS NOT OLD.counted_on
+  OR (SELECT status FROM cycle_count_session WHERE id = OLD.session_id) IN ('committed', 'cancelled')
+BEGIN
+  SELECT RAISE(ABORT, 'cycle_count_entry_immutable');
+END;
 
 -- A session is never deleted (it is the durable Bestandesnachweis).
 CREATE TRIGGER IF NOT EXISTS cycle_count_session_no_delete

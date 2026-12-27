@@ -22,11 +22,12 @@ import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useCan, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
-import { useI18n, useT, formatDate, formatMoney } from '../../i18n';
+import { useI18n, useT, formatDate } from '../../i18n';
 import { usePref } from '../../lib/prefs';
 import { formatMonth } from '../../lib/format';
 import { downloadCsv } from '../../lib/csv';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useJustAdded, useTableList, useTablePick, type TableColumn } from '../../components/TableList';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
 import { IconButton } from '../../components/IconButton';
 import { Modal } from '../../components/Modal';
@@ -39,6 +40,7 @@ import { EmptyState, ErrorBanner, PermissionDenied, refusalText } from '../../co
 import { ApproveDialog } from './ApproveDialog';
 import { ReimburseDialog } from './ReimburseDialog';
 import { ReasonConfirm } from './ReasonConfirm';
+import { Money, PhoneHeads, useHeldOpen } from './listParts';
 import { ClaimDetail } from './ClaimDetail';
 import {
   AMOUNT_BANDS,
@@ -65,6 +67,9 @@ import { bookDayOf, bookToday } from '../../lib/bookDay';
 const EXPENSE_TAX_KINDS: readonly string[] = ['input', 'import', 'reverse_charge'];
 // The confirm's role, passed as a value the way LandedCosts does (the modal-role guard reads literals).
 const ALERT_DIALOG = 'alertdialog' as const;
+const claimKey = (c: Claim): string => c.id;
+/** Only a submitted claim can be approved. */
+const notSubmitted = (c: Claim): boolean => c.status !== 'submitted';
 
 type ReasonAct = { kind: 'reject' | 'return' | 'cancel' | 'reverse'; claim: Claim };
 type View = 'open' | 'all' | 'mine';
@@ -103,6 +108,7 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
   const canApprove = useCan('spesen.approve');
   const canManage = useCan('hr.manage');
   const canPost = useCan('post');
+  const canCancel = useCan('cancel_bookings');
   const canPay = useCan('pay');
   const [columnsPref] = usePref<string>('spesen.columns');
   const [lineVatPref] = usePref<string>('spesen.line_vat');
@@ -133,7 +139,10 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
   const [costCenters, setCostCenters] = useState<Option[]>([]);
   const [lookedUp, setLookedUp] = useState(false);
   const [bulkOn, setBulkOn] = useState(false);
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  /** What the last bulk approval did not approve, each claim with its reason. */
+  const [bulkRefused, setBulkRefused] = useState<string | null>(null);
+  // The claim just made is seen, whatever the heads filter (`useJustAdded`).
+  const added = useRef<(key: string | null | undefined) => void>(() => {});
 
   const [approving, setApproving] = useState<Claim | null>(null);
   const [paying, setPaying] = useState<Claim | null>(null);
@@ -231,14 +240,18 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
   }, [load, onChanged]);
 
   const write = useCallback(
-    async (verb: string, input: Record<string, unknown>): Promise<boolean> => {
+    async (verb: string, input: Record<string, unknown>, answered?: (body: Record<string, unknown>) => void): Promise<boolean> => {
       if (workspaceId === null) return false;
       setWriteError(null);
+      setBulkRefused(null);
       const res = await client.call(verb, { workspaceId, ...input, idempotencyKey: newKey() });
       if (isErr(res.body)) {
         setWriteError(res.body);
         return false;
       }
+      // A copy is a new claim: a head's filter must not hide it.
+      if (verb === 'expense_claim_duplicate') added.current(String((res.body as { claimId?: unknown }).claimId ?? ''));
+      answered?.(res.body as Record<string, unknown>);
       await reread();
       return true;
     },
@@ -250,11 +263,6 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
     (c: Claim, v: View): boolean => (v === 'open' ? OPEN_CLAIM_STATUSES.includes(c.status) : v === 'mine' ? ownEmployee !== undefined && c.employeeId === ownEmployee.id : true),
     [ownEmployee],
   );
-
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return claims.filter((c) => inView(c, view) && (q === '' || `${c.number ?? ''} ${c.title} ${c.employeeName ?? ''}`.toLowerCase().includes(q)));
-  }, [claims, search, view, inView]);
 
   const filtersOn = status !== null || personFacet !== null || period !== null || projectId !== null || band !== null || search.trim() !== '';
   const clearFilters = () => {
@@ -338,7 +346,7 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
                 {t('spesen.action.reimburse')}
               </button>
             )}
-            {canPost && (
+            {canPost && canCancel && (
               <button type="button" className="btn btn--ghost" onClick={() => setReasonAct({ kind: 'reverse', claim: c })}>
                 {t('spesen.action.reverse')}
               </button>
@@ -357,42 +365,106 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
 
   // At phone width a claim reads as two lines (Hr.css `hr-ph`), as the pick draws it: the person (in one person's
   // list, the title) and the total, then the state and the number. The other columns leave the phone row.
-  const columns: DataTableColumn<Claim>[] = [
-    { key: 'no', header: t('spesen.col.no'), render: (c) => <span className="t-num" data-ph="d">{c.number ?? ''}</span> },
-    ...(fixedEmployee === undefined ? [{ key: 'person', header: t('spesen.col.person'), render: (c: Claim) => <span data-ph="a">{c.employeeName ?? ''}</span> }] : []),
-    {
-      key: 'title',
-      header: t('hr.claim.title'),
-      rowHeader: true,
-      fill: true,
-      render: (c) => {
-        const warned = c.lines.filter((l) => l.warnings.length > 0).length;
-        return (
-          <span className="hr-title" {...(fixedEmployee !== undefined ? { 'data-ph': 'a' } : {})} title={c.title}>
-            {warned > 0 && (
-              <span className="hr-glyph hr-glyph--warn" role="img" aria-label={t('spesen.col.warned', { n: String(warned) })} title={t('spesen.col.warned', { n: String(warned) })}>
-                <WarnTriangleGlyph size={14} />
-              </span>
-            )}
-            <span className="hr-ellip">{c.title}</span>
-          </span>
-        );
+  const as = useHeldOpen(claims, openId, claimKey);
+  const columns = useMemo<TableColumn<Claim>[]>(
+    () => [
+      { key: 'no', header: t('spesen.col.no'), value: (c) => c.number, render: (c) => <span className="t-num" data-ph="d">{c.number ?? ''}</span> },
+      ...(fixedEmployee === undefined ? [{ key: 'person', header: t('spesen.col.person'), value: (c: Claim) => c.employeeName, render: (c: Claim) => <span data-ph="a">{c.employeeName ?? ''}</span> }] : []),
+      {
+        key: 'title',
+        header: t('hr.claim.title'),
+        name: true,
+        fill: true,
+        value: (c) => c.title,
+        render: (c) => {
+          const warned = c.lines.filter((l) => l.warnings.length > 0).length;
+          return (
+            <span className="hr-title" {...(fixedEmployee !== undefined ? { 'data-ph': 'a' } : {})} title={c.title}>
+              {warned > 0 && (
+                <span className="hr-glyph hr-glyph--warn" role="img" aria-label={t('spesen.col.warned', { n: String(warned) })} title={t('spesen.col.warned', { n: String(warned) })}>
+                  <WarnTriangleGlyph size={14} />
+                </span>
+              )}
+              <span className="hr-ellip">{c.title}</span>
+            </span>
+          );
+        },
       },
-    },
-    ...(extraColumns ? [{ key: 'period', header: t('spesen.col.period'), render: (c: Claim) => (c.period !== null ? formatMonth(c.period, locale) : '') }] : []),
-    { key: 'lines', header: t('spesen.col.lines'), numeric: true, render: (c) => (c.lineCount === null ? '' : String(c.lineCount)) },
-    { key: 'status', header: t('hr.claim.status'), render: (c) => <span data-ph="c"><Status kind={CLAIM_KIND[c.status] ?? 'neutral'} label={t(`spesen.status.${c.status}`)} /></span> },
-    { key: 'submitted', header: t('spesen.col.submitted'), render: (c) => <span className="t-num">{c.submittedAt !== null ? formatDate(bookDayOf(c.submittedAt)) : '–'}</span> },
-    { key: 'total', header: t('hr.claim.total'), numeric: true, render: (c) => (c.totalBaseMinor === null || c.currency === '' ? '' : <span data-ph="b">{formatMoney(c.totalBaseMinor, c.currency)}</span>) },
-  ];
+      // `spesen.columns` = all shows the month from the start; else it waits in the gear.
+      { key: 'period', header: t('spesen.col.period'), hidden: !extraColumns, value: (c) => (c.period !== null ? formatMonth(c.period, locale) : null), order: (c) => (c.period !== null ? Number(c.period.replace('-', '')) : null) },
+      { key: 'lines', header: t('spesen.col.lines'), kind: 'number', value: (c) => as(c).lineCount, render: (c) => (c.lineCount === null ? '' : String(c.lineCount)) },
+      {
+        key: 'status',
+        header: t('hr.claim.status'),
+        kind: 'status',
+        value: (c) => t(`spesen.status.${as(c).status}`),
+        order: (c) => (CLAIM_STATUSES as readonly string[]).indexOf(as(c).status),
+        render: (c) => <span data-ph="c"><Status kind={CLAIM_KIND[c.status] ?? 'neutral'} label={t(`spesen.status.${c.status}`)} /></span>,
+      },
+      {
+        key: 'submitted',
+        header: t('spesen.col.submitted'),
+        kind: 'date',
+        value: (c) => {
+          const at = as(c).submittedAt;
+          return at !== null ? bookDayOf(at) : null;
+        },
+        render: (c) => <span className="t-num">{c.submittedAt !== null ? formatDate(bookDayOf(c.submittedAt)) : '–'}</span>,
+      },
+      // What an approval books and a reimbursement pays: never hidden.
+      {
+        key: 'total',
+        header: t('hr.claim.total'),
+        kind: 'amount',
+        always: true,
+        value: (c) => {
+          const { totalBaseMinor, currency } = as(c);
+          return totalBaseMinor === null || currency === '' ? null : { minor: totalBaseMinor, currency };
+        },
+        render: (c) => (c.totalBaseMinor === null || c.currency === '' ? '' : <span data-ph="b"><Money minor={c.totalBaseMinor} currency={c.currency} /></span>),
+      },
+    ],
+    [t, locale, fixedEmployee, extraColumns, as],
+  );
+  const keep = useCallback(
+    (c: Claim) => inView(c, view) && (search.trim() === '' || `${c.number ?? ''} ${c.title} ${c.employeeName ?? ''}`.toLowerCase().includes(search.trim().toLowerCase())),
+    [inView, view, search],
+  );
+  const list = useTableList<Claim>({
+    id: 'hr-claims',
+    // Filters that name a person or an amount are one company's own.
+    headId: `hr-claims.${workspaceId ?? ''}`,
+    name: t('hr.tab.claims'),
+    columns,
+    rows: claims,
+    rowKey: claimKey,
+    loads: 'all',
+    keep,
+    // One person's list is another one each time: its filter and sort end with it.
+    ...(fixedEmployee === undefined ? {} : { remember: false }),
+  });
+  added.current = useJustAdded(list);
+  // The bulk approval takes the ticked claims the view, the search and the filters leave, never one out of sight.
+  const pick = useTablePick(list, { label: (c) => t('spesen.bulk.select', { title: c.title }), allLabel: t('spesen.bulk.selectAll'), isDisabled: notSubmitted });
 
   const bulkCandidates = claims.filter((c) => c.status === 'submitted');
   const showBulk = bulkOn && canApprove && canPost;
 
   const runBulk = async () => {
     setBulkConfirm(false);
-    const ok = await write('expense_claim_approve_many', { claimIds: [...selected], confirm: true });
-    if (ok) setSelected(new Set());
+    const asked = pick.rows;
+    // The engine answers per claim: a refused one stays ticked and is said with its reason, never passed over as approved.
+    await write('expense_claim_approve_many', { claimIds: asked.map(claimKey), confirm: true }, (body) => {
+      const results = Array.isArray(body.results) ? (body.results as { claimId?: unknown; ok?: unknown; error?: unknown }[]) : [];
+      const refused = results.filter((r) => r.ok !== true);
+      pick.set(refused.map((r) => String(r.claimId)));
+      if (refused.length === 0) return;
+      const why = refused.map((r) => {
+        const claim = asked.find((c) => c.id === r.claimId);
+        return `«${claim?.title ?? String(r.claimId)}»: ${refusalText(t, { ok: false, error: String(r.error ?? '') }, { own: 'hr.error' })}`;
+      });
+      setBulkRefused([t('spesen.bulk.refused', { n: String(refused.length), of: String(asked.length) }), ...why].join(' '));
+    });
   };
 
   if (denied) return <PermissionDenied title={t('hr.denied.title')} body={t('hr.denied.body')} />;
@@ -401,6 +473,15 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
   const viewCount = (v: View) => claims.filter((c) => inView(c, v)).length;
   const views: View[] = ownEmployee !== undefined && fixedEmployee === undefined ? ['open', 'all', 'mine'] : ['open', 'all'];
   const viewNarrows = view !== 'all' && claims.length > 0;
+
+  // The page's own words where its view, its search or the engine's filters leave nothing.
+  const emptyState = filtersOn ? (
+    <EmptyState title={t('hr.empty.claims')} filtered={{ onClear: clearFilters, clearLabel: t('spesen.filter.clear') }} />
+  ) : viewNarrows ? (
+    <EmptyState title={t('spesen.view.empty')} filtered={{ onClear: () => setView('all'), clearLabel: t('spesen.view.showAll') }} />
+  ) : (
+    <EmptyState title={t('hr.empty.claims')} {...(canSubmit ? { action: { label: t('spesen.action.new'), onClick: () => setCreating(true) } } : {})} />
+  );
 
   return (
     <div className="hr-panel hr-ph">
@@ -423,26 +504,26 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
           active={filtersOn}
           facets={facets}
         >
+          <PhoneHeads view={list.view} />
           {aside}
         </FilterBar>
       </div>
 
       {writeError !== null && <ErrorBanner error={writeError} message={refusalText(t, writeError, { own: 'hr.error' })} />}
+      {bulkRefused !== null && <ErrorBanner message={bulkRefused} />}
 
-      {showBulk && selected.size > 0 && (
+      {showBulk && pick.rows.length > 0 && (
         <div className="hr-bulk" role="toolbar" aria-label={t('spesen.bulk.label')}>
-          <span className="t-num">{t('spesen.bulk.count', { n: String(selected.size) })}</span>
+          <span className="t-num">{t('spesen.bulk.count', { n: String(pick.rows.length) })}</span>
           <button type="button" className="btn btn--primary" onClick={() => setBulkConfirm(true)}>
             {t('spesen.bulk.approve')}
           </button>
-          <IconButton icon="close" small name={t('spesen.bulk.clear')} context={t('spesen.bulk.label')} onClick={() => setSelected(new Set())} />
+          <IconButton icon="close" small name={t('spesen.bulk.clear')} context={t('spesen.bulk.label')} onClick={pick.clear} />
         </div>
       )}
 
       <DataTable
-        columns={columns}
-        rows={visible}
-        rowKey={(c) => c.id}
+        list={list}
         loading={loading}
         caption={t('hr.tab.claims')}
         rowClassName={(c) => (CLOSED_CLAIM_STATUSES.includes(c.status) ? 'hr-row--closed' : undefined)}
@@ -467,32 +548,9 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
           openKey: openId,
           onOpenChange: setOpenId,
         }}
-        {...(showBulk && bulkCandidates.length > 0
-          ? {
-              selection: {
-                isSelected: (c: Claim) => selected.has(c.id),
-                onToggle: (c: Claim) =>
-                  setSelected((cur) => {
-                    const next = new Set(cur);
-                    if (next.has(c.id)) next.delete(c.id);
-                    else next.add(c.id);
-                    return next;
-                  }),
-                isDisabled: (c: Claim) => c.status !== 'submitted',
-                label: (c: Claim) => t('spesen.bulk.select', { title: c.title }),
-                allLabel: t('spesen.bulk.selectAll'),
-              },
-            }
-          : {})}
-        emptyState={
-          filtersOn ? (
-            <EmptyState title={t('hr.empty.claims')} filtered={{ onClear: clearFilters, clearLabel: t('spesen.filter.clear') }} />
-          ) : viewNarrows ? (
-            <EmptyState title={t('spesen.view.empty')} filtered={{ onClear: () => setView('all'), clearLabel: t('spesen.view.showAll') }} />
-          ) : (
-            <EmptyState title={t('hr.empty.claims')} {...(canSubmit ? { action: { label: t('spesen.action.new'), onClick: () => setCreating(true) } } : {})} />
-          )
-        }
+        {...(showBulk && bulkCandidates.length > 0 ? { pick } : {})}
+        emptyState={emptyState}
+        noMatch={list.view.activeCount === 0 ? emptyState : undefined}
       />
 
       {approving !== null && (
@@ -535,7 +593,7 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
           open
           onClose={() => setBulkConfirm(false)}
           role={ALERT_DIALOG}
-          title={t('spesen.bulk.title', { n: String(selected.size) })}
+          title={t('spesen.bulk.title', { n: String(pick.rows.length) })}
           closeLabel={t('spesen.reverseDialog.cancel')}
           footer={
             <>
@@ -562,6 +620,8 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
           onCreated={(id) => {
             setCreating(false);
             setView('open');
+            setSearch('');
+            added.current(id);
             void reread().then(() => setOpenId(id));
           }}
         />

@@ -6,7 +6,9 @@
  * nothing: these provide one.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
+
+import { MemoryRouter } from 'react-router-dom';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -52,7 +54,9 @@ function renderWith(held: readonly string[]) {
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
           <CapabilitiesContext.Provider value={caps(held)}>
-            <Accounts />
+            <MemoryRouter>
+              <Accounts />
+            </MemoryRouter>
           </CapabilitiesContext.Provider>
         </WorkspaceProvider>
       </I18nProvider>
@@ -68,7 +72,8 @@ describe('Kontenplan, the A24 padlock (F5)', () => {
     expect(screen.getByRole('button', { name: 'Neues Konto' })).toBeTruthy();
     // K-21: the account name is the edit opener (named "Konto <nr> <name> bearbeiten").
     expect(screen.getAllByRole('button', { name: /^Konto .* bearbeiten$/ }).length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: 'Neue Kostenstelle' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: /^Kostenstellen/ }));
+    expect(await screen.findByRole('button', { name: 'Neue Kostenstelle' })).toBeTruthy();
   });
 
   it('HIDES the create, edit and row overflows without it, while the chart still reads', async () => {
@@ -77,9 +82,10 @@ describe('Kontenplan, the A24 padlock (F5)', () => {
 
     expect(screen.queryByRole('button', { name: 'Neues Konto' })).toBeNull();
     expect(screen.queryAllByRole('button', { name: /^Konto .* bearbeiten$/ })).toHaveLength(0);
-    expect(screen.queryByRole('button', { name: 'Neue Kostenstelle' })).toBeNull();
     // The list itself still renders: the padlock hides writes, it does not blank the screen.
     expect(screen.getByText('Bankkonto')).toBeTruthy();
-    expect(screen.getByText('Vertrieb')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: /^Kostenstellen/ }));
+    expect(await screen.findByText('Vertrieb')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Neue Kostenstelle' })).toBeNull();
   });
 });

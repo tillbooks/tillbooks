@@ -33,7 +33,8 @@ const CLAIM_A = {
   id: 'clm_a', employeeId: 'emp_a', employeeName: 'Selina Amrein-Lüthi', title: 'Montage Thun, November', number: 'SP-2026-031', period: '2026-11', status: 'submitted',
   currency: 'CHF', totalBaseMinor: 3250, lineCount: 1, postedEntryId: null, submittedAt: '2026-11-24T16:42:00.000Z', lines: [LINE],
 };
-const CLAIM_B = { ...CLAIM_A, id: 'clm_b', employeeId: 'emp_b', employeeName: 'Jonas Rüegg', title: 'Berufsschule Oktober', number: 'SP-2026-030', status: 'approved' };
+const CLAIM_B = { ...CLAIM_A, id: 'clm_b', employeeId: 'emp_b', employeeName: 'Jonas Rüegg', title: 'Berufsschule Oktober', number: 'SP-2026-030', status: 'approved',
+  lines: [{ ...LINE, id: 'ln_2', projectId: 'p1', billable: true }, { ...LINE, id: 'ln_3', projectId: 'p1', billable: false }] };
 
 function prefRow(key: string, value: string, fallback: string, values: string[]) {
   return { key, value, default: fallback, isDefault: value === fallback, stale: false, scope: 'person', schema: { type: 'enum', values }, area: { id: 'spesen', label: { en: 'x', 'de-CH': 'x' } }, label: { en: key, 'de-CH': key }, description: { en: 'x', 'de-CH': 'x' }, valueLabels: null, updatedAt: null };
@@ -47,7 +48,7 @@ function transport(asked: Asked, prefs: { layout?: string; lineVat?: string } = 
     hr_employee_balance: ok({ currency: 'CHF', balances: [{ employeeId: 'emp_a', owedBaseMinor: 0 }, { employeeId: 'emp_b', owedBaseMinor: 23200 }] }),
     expense_category_list: ok({ categories: [{ id: 'meals', label: 'Verpflegung', defaultTaxCode: 'VST81', unit: 'amount', unitPriceMinor: null, archived: false }] }),
     vat_codes: ok({ taxCodes: [{ code: 'VST81', kind: 'input', rateBp: 810, label: 'Vorsteuer Material und Dienstleistungen', active: true }] }),
-    project_list: ok({ projects: [] }),
+    project_list: ok({ projects: [{ id: 'p1', code: 'P-0007', name: 'Halle Süd', status: 'active' }] }),
     list_cost_centers: ok({ costCenters: [] }),
     files_list_linked: ok({ files: [] }),
     prefs_list: ok({
@@ -123,6 +124,14 @@ describe('Personal: layout A is the default, with counts, the head tools and the
     expect(within(lines).getAllByText('CHF 2.44').length).toBeGreaterThan(0);
     expect(within(lines).getByRole('img', { name: 'Beleg angehängt' })).toBeInTheDocument();
     expect(within(lines).getByText('Total 1 Positionen')).toBeInTheDocument();
+  });
+
+  it('a line on a project says «verrechenbar» only when it is marked for the customer', async () => {
+    renderHr([]);
+    await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /^Abrechnung Berufsschule Oktober öffnen/ }));
+    const lines = await screen.findByRole('table', { name: 'Positionen von Berufsschule Oktober' });
+    expect((await within(lines).findAllByText(/Halle Süd/)).map((x) => /^verrechenbar /.test(x.textContent ?? ''))).toEqual([true, false]);
   });
 
   it('spesen.line_vat hidden: the opened claim shows amounts only', async () => {

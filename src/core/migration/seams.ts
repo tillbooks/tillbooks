@@ -13,7 +13,7 @@
 import type Database from 'better-sqlite3';
 
 import type { WorkspaceContext } from '../context.js';
-import { backupBundleOnDisk } from '../data/portability.js';
+import { backupBundleOnDisk, parseBackupRef } from '../data/portability.js';
 import type { Result } from '../result.js';
 import { seamCheckStep } from './check.js';
 import { archiveImport } from './archive.js';
@@ -81,8 +81,9 @@ export function glArchiveImport(ctx: WorkspaceContext, input: unknown): Result {
 /**
  * // INTEGRATION-SEAM(G04), BOUND (G18 R1): the `create_backup` precondition of the first live
  * commit (commit gate condition 6, a canon blocker). The plan's `backup_ref` is non-null exactly
- * when `create_backup` was called with this plan's id AFTER the plan reached `planned`, in this
- * workspace (portability.ts writes it only under those conditions, §H-TENANT). A backup taken while
+ * when a backup of this workspace was taken AFTER the plan reached `planned`, with this plan's id or
+ * without one (then it replaces an intact earlier one only before the first commit; portability.ts writes it
+ * only under those conditions, §H-TENANT). A backup taken while
  * the plan was still `draft` leaves `backup_ref` null, so the leg stays unsatisfied: the since-
  * `planned` condition is enforced by the writer.
  *
@@ -100,16 +101,9 @@ export function preMigrationBackupStatus(
   plan: { backup_ref?: string | null },
 ): PreMigrationBackupStatus {
   if (plan.backup_ref === null || plan.backup_ref === undefined) return { ok: false, reason: 'no_backup_on_record' };
-  let ref: { backupId?: unknown; sha256?: unknown };
-  try {
-    ref = JSON.parse(plan.backup_ref) as { backupId?: unknown; sha256?: unknown };
-  } catch {
-    return { ok: false, reason: 'backup_ref_unreadable' };
-  }
-  if (ref === null || typeof ref !== 'object' || typeof ref.backupId !== 'string' || typeof ref.sha256 !== 'string') {
-    return { ok: false, reason: 'backup_ref_unreadable' };
-  }
-  return backupBundleOnDisk(db, workspaceId, { backupId: ref.backupId, sha256: ref.sha256 });
+  const ref = parseBackupRef(plan.backup_ref);
+  if (ref === null) return { ok: false, reason: 'backup_ref_unreadable' };
+  return backupBundleOnDisk(db, workspaceId, ref);
 }
 
 /** Why the pre-migration backup leg is (not) met. `ok: false` carries a machine reason. */

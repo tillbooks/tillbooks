@@ -13,6 +13,8 @@
  * when `currency` or `budgetMinor` change (never silently re-rated).
  */
 
+import { erasedContactRefusal } from '../sales/erasedContacts.js';
+import { holdsTyped } from '../search/sqlFold.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result, Err } from '../result.js';
@@ -20,14 +22,19 @@ import { tillTables } from '../store/schemaShape.js';
 import { baseCurrencyOf, resolveFxRate } from '../fx/rates.js';
 import { convertMinor, isCurrencyCode, parseRate } from '../fx/rateMath.js';
 import { applySavedView } from '../customization/views.js';
+import { beginOwnFields, startValuesOnly } from '../customization/ownValues.js';
 import { isProjectStatus, isLegalTransition } from './enums.js';
+import { statusMoveRefusal, tryMoveStatus } from '../customization/process/statusDoor.js';
 import type { ProjectStatus } from './enums.js';
 import { mapPhase, budgetMinutesOf, hoursOfMinutes } from './shared.js';
 import type { PhaseRow } from './shared.js';
 import { bookToday, workDayOf } from '../time/day.js';
+import { customerLeavesRecord } from '../sales/customerRecordWas.js';
 import { getSetting } from '../settings/settings.js';
 import { budgetMinutesFromHours, isUniqueViolation, judgeRecord, recordDefaults, suggestMaskedCode } from './record.js';
 import type { RecordColumns, RecordInput } from './record.js';
+import { additionRows, additionSums, agreementOf, mapAddition } from './additions.js';
+import { estimateRows, mapEstimate } from './estimates.js';
 
 export interface ProjectRow {
   id: string;
@@ -49,6 +56,7 @@ export interface ProjectRow {
   // D239 (B00), PROJECT_ADDITIVE_COLUMNS: NULL on a row from before reads as today's behaviour.
   billing_method?: string | null;
   fixed_fee_minor?: number | null;
+  ceiling_minor?: number | null;
   kind?: string | null;
   budget_minutes?: number | null;
   manager_user_id?: string | null;
@@ -79,6 +87,7 @@ export function mapProject(row: ProjectRow) {
     parentId: row.parent_id,
     billingMethod: row.billing_method ?? 'hourly',
     fixedFeeMinor: row.fixed_fee_minor ?? null,
+    ceilingMinor: row.ceiling_minor ?? null,
     kind: row.kind ?? 'client',
     managerUserId: row.manager_user_id ?? null,
     description: row.description ?? null,
@@ -119,6 +128,15 @@ export function registerCloseGuard(guard: CloseGuard): void {
   CLOSE_GUARDS.push(guard);
 }
 
+/** What closing leaves behind, said in the answer and never a refusal. B02 registers the hours nobody billed. */
+export type CloseNotice = (ctx: WorkspaceContext, project: ProjectRow) => Record<string, unknown> | undefined;
+
+const CLOSE_NOTICES = new Map<string, CloseNotice>();
+
+export function registerCloseNotice(field: string, notice: CloseNotice): void {
+  CLOSE_NOTICES.set(field, notice);
+}
+
 /** The next free auto-suggested code under `projects.number_mask` (`P-0001` upward by default), per workspace. */
 function suggestCode(ctx: WorkspaceContext): string {
   return suggestMaskedCode(ctx, workDayOf(ctx, ctx.clock.now()));
@@ -129,6 +147,7 @@ function recordOf(row: ProjectRow): RecordColumns {
   return {
     billing_method: (row.billing_method ?? 'hourly') as RecordColumns['billing_method'],
     fixed_fee_minor: row.fixed_fee_minor ?? null,
+    ceiling_minor: row.ceiling_minor ?? null,
     kind: (row.kind ?? 'client') as RecordColumns['kind'],
     manager_user_id: row.manager_user_id ?? null,
     description: row.description ?? null,
@@ -143,13 +162,14 @@ function recordOf(row: ProjectRow): RecordColumns {
 function writeRecord(ctx: WorkspaceContext, projectId: string, rec: RecordColumns): void {
   ctx.store.db
     .prepare(
-      `UPDATE project SET billing_method = ?, fixed_fee_minor = ?, kind = ?, manager_user_id = ?, description = ?,
+      `UPDATE project SET billing_method = ?, fixed_fee_minor = ?, ceiling_minor = ?, kind = ?, manager_user_id = ?, description = ?,
          customer_reference = ?, contact_person_id = ?, is_template = ?, cost_center_id = ?
        WHERE workspace_id = ? AND id = ?`,
     )
     .run(
       rec.billing_method,
       rec.fixed_fee_minor,
+      rec.ceiling_minor,
       rec.kind,
       rec.manager_user_id,
       rec.description,
@@ -222,6 +242,8 @@ function snapshotBudgetBase(
 }
 
 export interface CreateProjectInput {
+  /** US-G00.10: the record's own fields by field key (`customization/ownValues.ts`). */
+  customFields?: Record<string, unknown>;
   name?: string;
   contactId?: string;
   code?: string;
@@ -237,7 +259,8 @@ export interface CreateProjectInput {
 
 export type CreateProjectFullInput = CreateProjectInput & RecordInput & { sourceQuoteId?: string };
 
-export function createProject(ctx: WorkspaceContext, input: CreateProjectFullInput): Result {
+/** `ownFieldsFrom`: the project whose own fields come along (US-G00.10); no outside input reaches it. */
+export function createProject(ctx: WorkspaceContext, input: CreateProjectFullInput, ownFieldsFrom?: string): Result {
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   if (name.length === 0) return err('invalid_input', { field: 'name' });
 
@@ -271,6 +294,8 @@ export function createProject(ctx: WorkspaceContext, input: CreateProjectFullInp
     if (!contactExists(ctx, input.contactId as string)) {
       return err('contact_not_found', { contactId: input.contactId });
     }
+    const erased = erasedContactRefusal(ctx, input.contactId as string);
+    if (erased !== null) return erased;
     if (input.parentId !== undefined) {
       const parent = readProject(ctx, input.parentId);
       // Same workspace by construction: readProject is tenant-scoped, so a cross-tenant parent id is
@@ -291,6 +316,8 @@ export function createProject(ctx: WorkspaceContext, input: CreateProjectFullInp
 
     const snapshot = snapshotBudgetBase(ctx, currency, budgetMinor, input.fxRate);
     if (!snapshot.ok) return snapshot;
+    const own = beginOwnFields(ctx, 'project', input.customFields, ownFieldsFrom);
+    if (!own.ok) return own;
 
     const id = ctx.ids.next('project');
     const now = ctx.clock.now();
@@ -323,7 +350,8 @@ export function createProject(ctx: WorkspaceContext, input: CreateProjectFullInp
     ctx.store.db
       .prepare('UPDATE project SET budget_minutes = ?, source_quote_id = ? WHERE workspace_id = ? AND id = ?')
       .run(budgetMinutes, input.sourceQuoteId ?? null, ctx.workspaceId, id);
-    return ok({ project: mapProject(readProject(ctx, id) as ProjectRow) });
+    own.store(id);
+    return ok({ project: mapProject(readProject(ctx, id) as ProjectRow), ...own.told });
   };
 
   // pj-proj-code-race (n7, D12): the code read and the insert share ONE immediate transaction, so two writers
@@ -396,6 +424,13 @@ export function updateProject(
     if ('ok' in rec && rec.ok === false) return rec;
     const record = rec as RecordColumns;
 
+    // US-B00.14: additions are amounts of the project's currency, so it stays while one counts.
+    if (currency !== current.currency && additionRows(ctx, current.id).some((a) => a.withdrawn_at === null)) {
+      return err('currency_locked_additions', { projectId: current.id, message: 'Auf diesem Projekt sind Nachträge vereinbart: seine Währung bleibt.' });
+    }
+    const locked = firstFiguresLocked(ctx, current, { budgetMinor, budgetMinutes, ceilingMinor: record.ceiling_minor, currency });
+    if (locked !== null) return locked;
+
     // pj-proj-billed-change: once an hour is billed, the currency stays and a client change is confirmed.
     const billed = (patch.currency !== undefined && currency !== current.currency) || (patch.contactId !== undefined && contactId !== current.contact_id)
       ? billedHoursOf(ctx, current.id)
@@ -459,6 +494,7 @@ export function updateProject(
       fxRate = snapshot.fxRate;
     }
 
+    customerLeavesRecord(ctx, 'project', current.id, contactId);
     ctx.store.db
       .prepare(
         `UPDATE project SET
@@ -485,6 +521,7 @@ export function updateProject(
       );
     writeRecord(ctx, current.id, record);
     ctx.store.db.prepare('UPDATE project SET budget_minutes = ? WHERE workspace_id = ? AND id = ?').run(budgetMinutes, ctx.workspaceId, current.id);
+    recordBudgetChange(ctx, current, { budgetMinor, budgetMinutes, ceilingMinor: record.ceiling_minor, currency });
     return ok({ project: mapProject(readProject(ctx, current.id) as ProjectRow) });
   };
 
@@ -501,6 +538,51 @@ export function updateProject(
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'project_update', guarded);
   }
   return guarded();
+}
+
+/**
+ * US-B00.14 (`projects.first_budget_lock`, off by default): once the project left draft, what was agreed first stays,
+ * and a change is an addition beside it (`additions.ts`). Below the additions a first figure never falls either way.
+ */
+function firstFiguresLocked(ctx: WorkspaceContext, before: ProjectRow, after: { budgetMinor: number; budgetMinutes: number; ceilingMinor: number | null; currency: string }): Err | null {
+  const was = { budgetMinor: before.budget_minor, budgetMinutes: budgetMinutesOf(before), ceilingMinor: before.ceiling_minor ?? null };
+  // 1'000 francs are not 1'000 euros: with an amount agreed, its currency is part of it.
+  const currencyMoved = after.currency !== before.currency && (was.budgetMinor !== 0 || was.ceilingMinor !== null);
+  const moved = (['budgetMinor', 'budgetMinutes', 'ceilingMinor'] as const).filter((k) => was[k] !== after[k]);
+  if (moved.length === 0 && !currencyMoved) return null;
+  if (before.status !== 'draft' && getSetting<string>(ctx, 'projects.first_budget_lock') === 'on') {
+    return err('first_budget_locked', {
+      projectId: before.id,
+      fields: currencyMoved ? [...moved, 'currency'] : moved,
+      setting: 'projects.first_budget_lock',
+      wayOut: 'project_addition_add',
+      message: 'Das erste Budget bleibt, wie es vereinbart wurde. Erfasse die Änderung als Nachtrag.',
+    });
+  }
+  const added = additionSums(ctx, before.id);
+  const left = { budgetMinor: after.budgetMinor + added.amountMinor, budgetMinutes: after.budgetMinutes + added.minutes, ceilingMinor: after.ceilingMinor === null ? 0 : after.ceilingMinor + added.ceilingMinor };
+  const below = moved.find((k) => left[k] < 0);
+  return below === undefined ? null : err('addition_below_zero', { projectId: before.id, field: below, after: left[below], message: 'Damit wäre weniger als nichts vereinbart: prüfe den Betrag oder die Nachträge.' });
+}
+
+/** US-B00.13: the old and the new figure of a budget that moved, in the transaction that moves it. Nothing moved: no row. */
+function recordBudgetChange(ctx: WorkspaceContext, before: ProjectRow, after: { budgetMinor: number; budgetMinutes: number; ceilingMinor: number | null; currency: string }): void {
+  const was = { budgetMinor: before.budget_minor, budgetMinutes: budgetMinutesOf(before), ceilingMinor: before.ceiling_minor ?? null, currency: before.currency };
+  const changes = Object.fromEntries((['budgetMinor', 'budgetMinutes', 'ceilingMinor', 'currency'] as const).filter((k) => was[k] !== after[k]).map((k) => [k, [was[k], after[k]]]));
+  if (Object.keys(changes).length === 0) return;
+  const at = ctx.clock.now();
+  ctx.store.db
+    .prepare('INSERT INTO project_budget_change (id, workspace_id, project_id, changes, actor, at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(ctx.ids.next('project_budget_change'), ctx.workspaceId, before.id, JSON.stringify(changes), ctx.actor, at);
+  ctx.audit.record({ entityKind: 'project', entityId: before.id, action: 'budget_change', actor: ctx.actor, at });
+}
+
+/** The trail of a project's budget, newest first. */
+function budgetChangesOf(ctx: WorkspaceContext, projectId: string): { at: string; actor: string; changes: Record<string, [unknown, unknown]> }[] {
+  const rows = ctx.store.db
+    .prepare('SELECT at, actor, changes FROM project_budget_change WHERE workspace_id = ? AND project_id = ? ORDER BY at DESC, rowid DESC')
+    .all(ctx.workspaceId, projectId) as { at: string; actor: string; changes: string }[];
+  return rows.map((r) => ({ at: r.at, actor: r.actor, changes: JSON.parse(r.changes) as Record<string, [unknown, unknown]> }));
 }
 
 export function setProjectStatus(
@@ -538,9 +620,10 @@ export function setProjectStatus(
       }
     }
 
-    ctx.store.db
-      .prepare('UPDATE project SET status = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(to, ctx.clock.now(), ctx.workspaceId, current.id);
+    // K6: the one status door (guarded on the status judged above; a row another process moved answers status_changed).
+    const move = { family: 'project' as const, id: current.id, from, to, set: { updated_at: ctx.clock.now() } };
+    const moved = tryMoveStatus(ctx, move);
+    if (!moved.moved) return statusMoveRefusal(move, moved);
     // The reopen trail (spec §0/US-B00.5): who reopened a closed project, and when, through the A03
     // audit port. Only the reopen: the ordinary transitions are visible on the row itself.
     if (from === 'closed' && to === 'active') {
@@ -561,14 +644,25 @@ export function setProjectStatus(
     return ok({ project: mapProject(readProject(ctx, current.id) as ProjectRow) });
   };
 
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'project_set_status', run);
+  const keyed = typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0;
+  const done = keyed ? ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey as string, 'project_set_status', run) : run();
+  return done.ok && input.status === 'closed' ? withCloseNotices(ctx, done, input.projectId) : done;
+}
+
+/** What the closing leaves behind, read for THIS caller and never stored: a replay may come from somebody with fewer rights. */
+function withCloseNotices(ctx: WorkspaceContext, done: Result, projectId: string): Result {
+  const project = readProject(ctx, projectId);
+  if (project === undefined || !done.ok) return done;
+  const left: Record<string, unknown> = {};
+  for (const [field, notice] of CLOSE_NOTICES) {
+    const said = notice(ctx, project);
+    if (said !== undefined) left[field] = said;
   }
-  return run();
+  return ok({ ...done, ...left });
 }
 
 /** The planning rows a draft owns outright, deleted with it (the phases are handled beside them). */
-const OWNED_PLANNING_TABLES = ['project_member', 'project_activity', 'time_project_rate_basis', 'project_budget_policy', 'project_budget_split'] as const;
+const OWNED_PLANNING_TABLES = ['project_member', 'project_activity', 'time_project_rate_basis', 'project_budget_policy', 'project_budget_split', 'project_budget_change', 'project_addition', 'project_estimate'] as const;
 
 function tableExists(ctx: WorkspaceContext, name: string): boolean {
   return ctx.store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
@@ -662,7 +756,8 @@ export function deleteProject(
           ') LIMIT 1',
       )
       .get(ctx.workspaceId, current.id, ...phaseIds) as { entity_id: string } | undefined;
-    if (valueRef !== undefined) refs.push('custom_field_value');
+    // US-G00.10: start values nobody typed hold nothing back and go with the project.
+    if (valueRef !== undefined && !startValuesOnly(ctx, 'project', [current.id, ...phaseIds])) refs.push('custom_field_value');
     const fileRef = ctx.store.db
       .prepare(
         "SELECT id FROM stored_file WHERE workspace_id = ? AND entity_kind IN ('project', 'project_phase') AND entity_id IN (" +
@@ -690,9 +785,11 @@ export function deleteProject(
         if (!tableExists(ctx, owned)) continue;
         ctx.store.db.prepare(`DELETE FROM ${owned} WHERE workspace_id = ? AND project_id = ?`).run(ctx.workspaceId, current.id);
       }
+      customerLeavesRecord(ctx, 'project', current.id);
       ctx.store.db
         .prepare('DELETE FROM project_phase WHERE workspace_id = ? AND project_id = ?')
         .run(ctx.workspaceId, current.id);
+      ctx.store.db.prepare("DELETE FROM custom_field_value WHERE workspace_id = ? AND entity_kind = 'project' AND entity_id = ?").run(ctx.workspaceId, current.id);
       ctx.store.db.prepare('DELETE FROM project WHERE workspace_id = ? AND id = ?').run(ctx.workspaceId, current.id);
       return ok({ projectId: current.id, deleted: true });
     });
@@ -754,9 +851,8 @@ export function listProjects(
   }
   if (filter.includeTemplates !== true) clauses.push('COALESCE(is_template, 0) = 0');
   if (filter.query !== undefined && filter.query.length > 0) {
-    clauses.push('(name LIKE ? OR code LIKE ?)');
-    const like = `%${filter.query}%`;
-    params.push(like, like);
+    clauses.push(holdsTyped(['name', 'code']));
+    params.push(filter.query, filter.query);
   }
   const rows = ctx.store.db
     .prepare(`SELECT * FROM project WHERE ${clauses.join(' AND ')} ORDER BY code`)
@@ -791,5 +887,8 @@ export function getProject(
   const activities = (ctx.store.db
     .prepare('SELECT item_id, billable FROM project_activity WHERE workspace_id = ? AND project_id = ? ORDER BY item_id')
     .all(ctx.workspaceId, row.id) as { item_id: string; billable: number }[]).map((a) => ({ itemId: a.item_id, billable: a.billable === 1 }));
-  return ok({ project: { ...mapProject(row), phases: phases.map(mapPhase), members, activities } });
+  const budgetChanges = budgetChangesOf(ctx, row.id);
+  const additions = additionRows(ctx, row.id).map(mapAddition);
+  const estimates = estimateRows(ctx, row.id).map(mapEstimate);
+  return ok({ project: { ...mapProject(row), phases: phases.map(mapPhase), members, activities, ...(budgetChanges.length > 0 ? { budgetChanges } : {}), ...(additions.length > 0 ? { additions, agreement: agreementOf(ctx, row.id) } : {}), ...(estimates.length > 0 ? { estimates } : {}) } });
 }

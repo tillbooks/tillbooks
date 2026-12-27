@@ -16,7 +16,9 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 
 import { useClient } from '../../lib/client-context';
-import { isErr, type Err } from '../../lib/client';
+import type { Err } from '../../lib/client';
+import { receiptFilesAt } from '../../lib/receipt-places';
+import { useEntry } from './panelData';
 import { useT, formatDate, formatMoney } from '../../i18n';
 import { Tooltip } from '../../components/Tooltip';
 import { CopyButton } from '../../components/CopyButton';
@@ -216,23 +218,17 @@ export function useLinkedFiles(workspaceId: string, line: BankInboxLine): BelegP
   const [files, setFiles] = useState<{ key: string; files: BelegPreviewFile[] } | null>(null);
   const key = `${line.bankTxnId}:${line.receiptCount}:${line.belegAssignment?.files.length ?? 0}`;
   const any = line.receiptCount > 0 || (line.belegAssignment?.files.length ?? 0) > 0;
+  const { places } = useEntry(workspaceId, any ? (line.decision?.entryId ?? null) : null);
   useEffect(() => {
-    if (!any) return undefined;
+    if (!any || places === null) return undefined;
     let live = true;
-    void client.call('files_list_linked', { workspaceId, entityKind: 'bank_txn', entityId: line.bankTxnId }).then(({ body }) => {
-      if (!live) return;
-      const raw = isErr(body) ? [] : (body as unknown as { files?: unknown }).files;
-      const parsed: BelegPreviewFile[] = [];
-      for (const f of Array.isArray(raw) ? (raw as unknown[]) : []) {
-        const r = typeof f === 'object' && f !== null ? (f as Record<string, unknown>) : null;
-        if (r !== null && typeof r.id === 'string') parsed.push({ fileId: r.id, filename: typeof r.filename === 'string' ? r.filename : '' });
-      }
-      setFiles({ key, files: parsed });
+    void receiptFilesAt(client, workspaceId, [{ kind: 'bank_txn', id: line.bankTxnId }, ...places]).then((found) => {
+      if (live) setFiles({ key, files: found });
     });
     return () => {
       live = false;
     };
-  }, [client, workspaceId, line.bankTxnId, key, any]);
+  }, [client, workspaceId, line.bankTxnId, places, key, any]);
   if (!any) return [];
   return files !== null && files.key === key ? files.files : null;
 }
@@ -259,7 +255,7 @@ function StripReceipt({ workspaceId, line, canAttach, onAttach, onAssignCandidat
       return (
         <div className="bank-doc">
           <span className="bank-doc__text">
-            <span className="bank-doc__name">{candidate.filename}</span>
+            <span className="bank-doc__name">{candidate.filename ?? t('belegPreview.unnamed')}</span>
             <button type="button" className="bank-strip__link" onClick={onAssignCandidate}>
               {t('bankInbox.inline.assignCandidate')}
             </button>
@@ -317,6 +313,8 @@ export interface InlineStripProps {
   lead: number;
   /** An editor the row cannot hold, shown beside the facts instead of the source, Soll/Haben and receipt. */
   panel: ReactNode | null;
+  /** The possible-duplicate question of a flagged line (it locks Buchen), with its two answers; null when none. */
+  question: ReactNode | null;
   refusal: Err | null;
   onRefusalAction: (action: RefusalAction) => void;
   canAttach: boolean;
@@ -326,7 +324,7 @@ export interface InlineStripProps {
   reader: ReactNode;
 }
 
-export function InlineStrip({ workspaceId, line, draft, lookups, vorschlag, presetActive, lead, panel, refusal, onRefusalAction, canAttach, onAttach, onAssignCandidate, reader }: InlineStripProps) {
+export function InlineStrip({ workspaceId, line, draft, lookups, vorschlag, presetActive, lead, panel, question, refusal, onRefusalAction, canAttach, onAttach, onAssignCandidate, reader }: InlineStripProps) {
   const t = useT();
   const target = draft?.target ?? null;
   const source = sourceWords(t, lookups, line, draft, vorschlag);
@@ -338,12 +336,14 @@ export function InlineStrip({ workspaceId, line, draft, lookups, vorschlag, pres
       </td>
       {panel !== null ? (
         <td className="bank-strip__cell bank-strip__cell--panel" colSpan={5}>
+          {question}
           {panel}
         </td>
       ) : (
         <>
           <td className="bank-strip__cell bank-strip__cell--why">
             <div className="bank-strip__why">
+              {question}
               {source !== null && <p className="bank-strip__source">{source}</p>}
               {presetActive ? <PayoutComposition workspaceId={workspaceId} bankTxnId={line.bankTxnId} currency={line.currency} /> : <StripLegs workspaceId={workspaceId} line={line} lookups={lookups} target={target} />}
               {refusal !== null && <RefusalNote error={refusal} context={{ currency: line.currency, lineState: line.state }} onAction={onRefusalAction} />}

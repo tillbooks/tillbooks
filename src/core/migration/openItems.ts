@@ -36,8 +36,7 @@ import { createMigratedDocument, refuseTakenNumbers } from '../sales/index.js';
 import { listOpenItems, receivablesBalanceAsOf } from '../debtors/index.js';
 import {
   createMigratedVendorBill,
-  listVendorBills,
-  payablesBalanceAsOf,
+  payableTieAsOf,
 } from '../purchase/index.js';
 import { resolveTax } from '../vat/index.js';
 import { baseCurrencyOf, resolveFxRate } from '../fx/rates.js';
@@ -179,7 +178,7 @@ function vendorRole(ctx: WorkspaceContext, vendorId: unknown): 'ok' | 'missing' 
  * then re-resolves for the migrated receivable's base.
  */
 function baseRateFor(ctx: WorkspaceContext, currency: string, date: string): ResolvedRate | 'needs_fx_rate' {
-  const resolution = resolveFxRate(ctx, { currency, date });
+  const resolution = resolveFxRate(ctx, { currency, date, closing: true });
   if (!resolution.ok) return 'needs_fx_rate';
   return resolution.resolved;
 }
@@ -262,6 +261,7 @@ function prepareArRow(
       issueDate: r.issueDate,
       dueDate: r.dueDate ?? null,
       currency: r.currency,
+      ...(rate.rateSource === 'base' ? {} : { fxRate: rate.rate }),
       lines: r.lines.map((l) => ({
         description: l.description ?? null,
         netMinor: l.netMinor,
@@ -382,12 +382,16 @@ function controlFor(ctx: WorkspaceContext, side: Side, asOf: string, hypothetica
     const read = listOpenItems(ctx, { asOf });
     const open = (read.ok ? (read.workspaceBaseTotalOpenMinor as number) : 0) + hypotheticalExtraMinor;
     const control = receivablesBalanceAsOf(ctx, asOf);
-    return finishControl('ar_control', ROLE_ACCOUNT_NUMBER.receivable, control, open);
+    // A22 §4a.5: the revaluation standing on 1100 and the francs a foreign credit left there are no open item.
+    const explained = read.ok ? (read.settlementDifferenceMinor as number) + (read.revaluationMinor as number) : 0;
+    return finishControl('ar_control', ROLE_ACCOUNT_NUMBER.receivable, control, open, explained);
   }
-  const read = listVendorBills(ctx, {});
-  const open = (read.ok ? (read.workspaceBaseTotalOpenMinor as number) : 0) + hypotheticalExtraMinor;
-  const control = payablesBalanceAsOf(ctx, asOf);
-  return finishControl('ap_control', ROLE_ACCOUNT_NUMBER.payable, control, open);
+  // D286 (op-tie-date): the open side stops at the same Stichtag as the 2000 balance. The list read
+  // answers as of the book's today, so a bill dated after the Stichtag turned the tie-out falsely red
+  // (or falsely green when it offset a real gap).
+  const tie = payableTieAsOf(ctx, asOf);
+  const open = tie.openMinor + hypotheticalExtraMinor;
+  return finishControl('ap_control', ROLE_ACCOUNT_NUMBER.payable, tie.payablesBalanceMinor, open, tie.settlementDifferenceMinor + tie.revaluationMinor);
 }
 
 function finishControl(
@@ -395,8 +399,9 @@ function finishControl(
   number: string,
   controlAccountMinor: number,
   migratedOpenMinor: number,
+  explainedMinor: number,
 ): ControlView {
-  const differenceMinor = migratedOpenMinor - controlAccountMinor;
+  const differenceMinor = migratedOpenMinor + explainedMinor - controlAccountMinor;
   // G11's three-status honesty carried verbatim: nothing loaded is `not_asserted` (never green);
   // a Rappen-exact tie is `passed`; any nonzero difference is `failed`.
   const status: ControlView['status'] =
@@ -439,14 +444,15 @@ function prepareBatch(ctx: WorkspaceContext, input: PreviewOpenItemsInput): Prep
       if ('reason' in prepared) refusals.push(prepared);
       else {
         ar.push(prepared);
-        proposedOpenMinor += prepared.openBaseMinor;
+        // The tie-out stops at the Stichtag (D286 op-tie-date), so the preview counts what the control will count.
+        if (prepared.input.issueDate <= asOf) proposedOpenMinor += prepared.openBaseMinor;
       }
     } else {
       const prepared = prepareApRow(ctx, row, index, priorYear);
       if ('reason' in prepared) refusals.push(prepared);
       else {
         ap.push(prepared);
-        proposedOpenMinor += prepared.openBaseMinor;
+        if (prepared.input.billDate <= asOf) proposedOpenMinor += prepared.openBaseMinor;
       }
     }
   });

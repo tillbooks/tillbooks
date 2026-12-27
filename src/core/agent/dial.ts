@@ -20,6 +20,7 @@ import type { Result } from '../result.js';
 import { ok, err } from '../result.js';
 import { requireString } from '../ledger/inputGuards.js';
 import { isGovernedSeat } from '../access/capability.js';
+import { settleRestoredPower } from '../data/restoredPowerSettled.js';
 
 /** The closed set of dial-governed capabilities (§4/§6b: a fixed list, an unknown value is rejected). */
 export const DIAL_CAPABILITIES: readonly string[] = [
@@ -51,6 +52,12 @@ export const DIAL_CAPABILITIES: readonly string[] = [
   // (create_item, update_item, items_upsert, items_import_commit, items_bulk_update, price_lists_set_price,
   // item_set_tracking_mode, and price_lists_upsert when it re-scopes a list). An ordinary ask.
   'catalog',
+  // stock-takeover (J06 §11.12): a person's answer to what an older version had written down. A line of its own, so a
+  // firm that lets an agent move stock has not said that the agent may answer for old values too. An ordinary ask.
+  'stock-takeover',
+  // cancel (owner, 26.12.2026): taking back what is booked, whatever family made it. On top of that family, never instead: the
+  // agent cancels alone only where both stand on auto (`access/cancelRight.ts` names the acts). An ordinary ask.
+  'cancel',
 ];
 const DIAL_CAPABILITY_SET = new Set(DIAL_CAPABILITIES);
 
@@ -203,6 +210,7 @@ export function writeDialLevel(ctx: WorkspaceContext, capability: string, level:
          updated_at      = excluded.updated_at`,
     )
     .run(ctx.workspaceId, capability, level, idempotencyKey, ctx.actor, ctx.clock.now());
+  settleRestoredPower(ctx, 'dial', capability, () => (level === 'auto' ? 'on' : 'left_off'));
 }
 
 /**

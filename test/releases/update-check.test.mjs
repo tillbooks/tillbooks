@@ -14,7 +14,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-  DIST_TAGS_URL,
   UPDATE_CHECK_INTERVAL_MS,
   UPDATE_INTERVALS,
   channelOf,
@@ -25,9 +24,11 @@ import {
   runningInstallKind,
   updateCommand,
   updateStatus,
+  VERSION_LIST_URL,
   versionDocUrl,
 } from '../../dist/core/releases/updateCheck.js';
 import { SCHEMA_GENERATION } from '../../dist/core/store/schema.js';
+import { DATA_MIGRATIONS } from '../../dist/core/store/migrations.js';
 import { TILL_PACKAGE_VERSION } from '../../dist/core/version.js';
 import { getAction } from '../../dist/api/registry.js';
 import { withinPluginCall } from '../../dist/core/plugins/callScope.js';
@@ -51,7 +52,7 @@ function bumped(version = TILL_PACKAGE_VERSION, by = 1) {
 
 /**
  * A registry recorder: every URL asked, and the answers it gives.
- * @param {{ latest?: string, generation?: number | null, failTags?: boolean, failDoc?: boolean }} opts
+ * @param {{ latest?: string, generation?: number | null, securityVersion?: unknown, failTags?: boolean, failDoc?: boolean, versions?: unknown }} opts
  */
 function recorder(opts = {}) {
   /** @type {string[]} */
@@ -62,12 +63,12 @@ function recorder(opts = {}) {
     /** @param {string} url */
     async getJson(url) {
       calls.push(url);
-      if (url === DIST_TAGS_URL) {
+      if (url === VERSION_LIST_URL) {
         if (opts.failTags) throw new Error('offline');
-        return { [channel]: opts.latest ?? bumped() };
+        return { name: 'tillbooks', 'dist-tags': { [channel]: opts.latest ?? bumped() }, versions: opts.versions ?? { [TILL_PACKAGE_VERSION]: {}, [bumped()]: {} } };
       }
       if (opts.failDoc) throw new Error('offline');
-      return opts.generation === null || opts.generation === undefined ? { name: 'tillbooks', version: opts.latest } : { name: 'tillbooks', till: { bookGeneration: opts.generation } };
+      return opts.generation === null || opts.generation === undefined ? { name: 'tillbooks', version: opts.latest } : { name: 'tillbooks', till: { bookGeneration: opts.generation, securityVersion: opts.securityVersion } };
     },
   };
 }
@@ -87,6 +88,10 @@ function fixture(feed, now = T0) {
   const status = async () => /** @type {any} */ (await getAction('get_update_status')?.runAsync?.(deps, { workspaceId }));
   return { dir, deps, workspaceId, setCheck, status, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
+
+test('the newest data migration is the generation of this build: a step past it never runs, and an older TILL would open the book', () => {
+  assert.equal(DATA_MIGRATIONS.at(-1)?.generation, SCHEMA_GENERATION);
+});
 
 test('package.json declares the book generation this build writes (till.bookGeneration === SCHEMA_GENERATION)', () => {
   const pkg = JSON.parse(readFileSync(new URL('package.json', ROOT), 'utf8'));
@@ -152,7 +157,7 @@ test('on: one request a day, the answer names the newer version, the notes and t
     assert.equal(r.installKind, runningInstallKind());
     assert.equal(r.command, updateCommand(channelOf(TILL_PACKAGE_VERSION), runningInstallKind()));
     assert.equal(r.checkedAt, T0);
-    assert.deepEqual(feed.calls, [DIST_TAGS_URL, versionDocUrl(latest)]);
+    assert.deepEqual(feed.calls, [VERSION_LIST_URL, versionDocUrl(latest)]);
     // The same day: answered from the cache, no second request.
     await fx.status();
     await fx.status();
@@ -224,6 +229,28 @@ test('format line: no declared generation (an older release) and an unreadable d
   }
 });
 
+test('security: true when the way to the newest version holds a security repair this install lacks, never guessed', async () => {
+  const fix = bumped();
+  const later = bumped(TILL_PACKAGE_VERSION, 2);
+  for (const [opts, expected] of /** @type {const} */ ([
+    [{ latest: fix, securityVersion: fix }, true],
+    [{ latest: later, securityVersion: fix }, true], // the repair was skipped: the later version still says so
+    [{ latest: later, securityVersion: TILL_PACKAGE_VERSION }, false], // this install has the repair
+    [{ latest: later }, false],
+    [{ latest: later, securityVersion: 'soon' }, false],
+    [{ latest: later, securityVersion: fix, failDoc: true }, false],
+  ])) {
+    const fx = fixture(recorder({ generation: SCHEMA_GENERATION, ...opts }));
+    try {
+      assert.equal((await fx.status()).security, false, 'nothing is claimed before the check is on');
+      fx.setCheck('on');
+      assert.equal((await fx.status()).security, expected, JSON.stringify(opts));
+    } finally {
+      fx.done();
+    }
+  }
+});
+
 test('the same version on the channel is not newer, and its document is not fetched', async () => {
   const feed = recorder({ latest: TILL_PACKAGE_VERSION });
   const fx = fixture(feed);
@@ -232,7 +259,7 @@ test('the same version on the channel is not newer, and its document is not fetc
     const r = await fx.status();
     assert.equal(r.newer, false);
     assert.equal(r.releaseNotesUrl, null);
-    assert.deepEqual(feed.calls, [DIST_TAGS_URL]);
+    assert.deepEqual(feed.calls, [VERSION_LIST_URL]);
   } finally {
     fx.done();
   }
@@ -309,7 +336,7 @@ test('the update line follows the install kind: npx run, global install, anythin
   assert.equal(updateCommand('latest', 'global'), 'npm install -g tillbooks@latest');
   assert.equal(updateCommand('beta', 'other'), null);
   /** @type {import('../../dist/core/releases/updateCheck.js').UpdateCache} */
-  const cache = { installed: '1.0.0-beta.1', channel: 'beta', attemptedAt: T0, checkedAt: T0, latest: '1.0.0-beta.2', bookGeneration: 1 };
+  const cache = { installed: '1.0.0-beta.1', channel: 'beta', attemptedAt: T0, checkedAt: T0, latest: '1.0.0-beta.2', bookGeneration: 1, securityVersion: null, warnings: {}, warningsCheckedAt: null };
   /** @type {Array<[import('../../dist/core/releases/updateCheck.js').InstallKind, string | null]>} */
   const kinds = [['npx', 'npx -y tillbooks@beta up'], ['global', 'npm install -g tillbooks@beta'], ['other', null]];
   for (const [kind, command] of kinds) {

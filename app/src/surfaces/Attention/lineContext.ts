@@ -25,6 +25,8 @@ export interface LineInfo {
   /** Every live rule of the line's counterparty and direction (the slot's rule is the one without a text). */
   ruleIds: string[];
   reasonCode: string | null;
+  /** The payout rule that made the line's proposal (`reasonParams.payoutRuleId`), or null. */
+  payoutRuleId: string | null;
   receiptCount: number;
 }
 
@@ -110,6 +112,7 @@ export function parseLines(body: unknown): Map<string, LineInfo> {
       standardId: str(l.standardId),
       ruleIds: Array.isArray(l.ruleIds) ? l.ruleIds.filter((x): x is string => typeof x === 'string') : [],
       reasonCode: str(rec(l.proposal).reasonCode),
+      payoutRuleId: str(rec(rec(rec(l.proposal).reasonParams)).payoutRuleId),
       receiptCount: typeof l.receiptCount === 'number' ? l.receiptCount : 0,
     });
   }

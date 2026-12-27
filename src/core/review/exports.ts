@@ -21,13 +21,17 @@
  * itself (a `scope` record) and in its name, so an extract is never mistaken for the whole journal.
  */
 
+import { VAT_PERIOD_LABEL_EXPECTED } from '../vat/filingCalendar.js';
 import type { WorkspaceContext } from '../context.js';
+import { entryTextHidden } from '../settlement/entryText.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { exportStatement, EXPORT_FORMATS } from '../reports/index.js';
-import { computeVatReturn, filingPeriodsOfYear, monthsOfVatPeriod, isMwstYear, MWST_FIRST_YEAR, stubsTouching } from '../vat/index.js';
+import { vatReturnFor, filingPeriodsOfYear, monthsOfVatPeriod, isMwstYear, MWST_FIRST_YEAR, stubsTouching } from '../vat/index.js';
 import type { VatReturnLine } from '../vat/index.js';
-import { parseReviewPeriod } from './shared.js';
+import { swissDay } from '../cash/count/pdf.js';
+import { workDayOf } from '../time/day.js';
+import { parseReviewPeriod, reviewPeriodOf } from './shared.js';
 import { requireDate } from '../ledger/inputGuards.js';
 import { isJournalSource, journalSources } from '../ledger/postEntry.js';
 import type { ReviewPeriod } from './shared.js';
@@ -43,8 +47,8 @@ function csvLine(fields: (string | number | null)[]): string {
   return fields.map(csvField).join(',');
 }
 
-function periodOf(input: { period?: unknown }): ReviewPeriod | Result {
-  const period = parseReviewPeriod(input?.period);
+function periodOf(ctx: WorkspaceContext, input: { period?: unknown }): ReviewPeriod | Result {
+  const period = reviewPeriodOf(ctx, input?.period);
   if (period === undefined) {
     return err('invalid_period', { period: input?.period, expected: 'YYYY-MM or YYYY' });
   }
@@ -52,7 +56,7 @@ function periodOf(input: { period?: unknown }): ReviewPeriod | Result {
 }
 
 /**
- * The period of a VAT export: everything `periodOf` takes, plus the labels A07 names its reporting
+ * The period of a VAT export: a month or a CALENDAR year, whatever the business year is (the tax period), plus the labels A07 names its reporting
  * periods with, `YYYY-Qn` (effektiv, quarterly) and `YYYY-Hn` (Saldo, half-yearly), MWSTG Art. 35
  * Abs. 1. A label resolves through A07's own `monthsOfVatPeriod`, the function `vat_periods` and
  * `vat_mark_filed` resolve it with, so a quarter is its three months and a half-year its six, first
@@ -66,7 +70,7 @@ function vatPeriodOf(input: { period?: unknown }): ReviewPeriod | Result {
   const refuse = () =>
     err('invalid_period', {
       period: input?.period,
-      expected: 'YYYY-MM, YYYY-Qn, YYYY-Hn or YYYY',
+      expected: `YYYY-MM, YYYY or ${VAT_PERIOD_LABEL_EXPECTED}`,
       earliestYear: MWST_FIRST_YEAR,
     });
   const raw = input?.period;
@@ -89,7 +93,7 @@ function isErr<T extends object>(value: T | Result): value is Result {
 
 /**
  * What an export covers. `period` names the period when the dates are exactly one (a month `YYYY-MM` or
- * a calendar year `YYYY`), and is null for any other range; `ranged` is true exactly when it is null.
+ * a business year `YYYY`), and is null for any other range; `ranged` is true exactly when it is null.
  */
 interface ExportScope {
   period: string | null;
@@ -108,13 +112,14 @@ function lastDayOfMonth(year: number, month: number): number {
 }
 
 /**
- * The period a range IS, when it is exactly one: a calendar month or a calendar year. Such a range answers
+ * The period a range IS, when it is exactly one: a calendar month or a business year of this book. Such a range answers
  * that period's own file, byte for byte, so the same books never come back as two different files under
  * one name, and "a whole month as from/to" and "the month as period" are the same export by construction.
  */
-function periodOfRange(from: string, to: string): string | null {
+function periodOfRange(ctx: WorkspaceContext, from: string, to: string): string | null {
   const year = from.slice(0, 4);
-  if (from === `${year}-01-01` && to === `${year}-12-31`) return year;
+  const whole = reviewPeriodOf(ctx, year);
+  if (from === whole?.start && to === whole.end) return year;
   const month = from.slice(0, 7);
   if (from === `${month}-01` && to.slice(0, 7) === month) {
     const last = lastDayOfMonth(Number(year), Number(from.slice(5, 7)));
@@ -129,7 +134,7 @@ function periodOfRange(from: string, to: string): string | null {
  * alone (`range_incomplete`, naming the missing one), a bound that is not a calendar date (`invalid_input`
  * with its `field`), and `from` after `to` (`range_inverted`). Both bounds are inclusive.
  */
-function scopeOf(input: { period?: unknown; from?: unknown; to?: unknown }): ExportScope | Result {
+function scopeOf(ctx: WorkspaceContext, input: { period?: unknown; from?: unknown; to?: unknown }): ExportScope | Result {
   const hasPeriod = given(input?.period);
   const hasFrom = given(input?.from);
   const hasTo = given(input?.to);
@@ -142,7 +147,7 @@ function scopeOf(input: { period?: unknown; from?: unknown; to?: unknown }): Exp
     });
   }
   if (hasPeriod) {
-    const period = periodOf(input);
+    const period = periodOf(ctx, input);
     if (isErr(period)) return period;
     return { period: period.period, start: period.start, end: period.end, ranged: false };
   }
@@ -158,7 +163,7 @@ function scopeOf(input: { period?: unknown; from?: unknown; to?: unknown }): Exp
   const from = input.from as string;
   const to = input.to as string;
   if (from > to) return err('range_inverted', { from, to });
-  const period = periodOfRange(from, to);
+  const period = periodOfRange(ctx, from, to);
   return { period, start: from, end: to, ranged: period === null };
 }
 
@@ -207,6 +212,7 @@ interface JournalCsvRow {
   tax_base_minor: number | null;
   tax_amount_minor: number | null;
   supply_date: string | null;
+  reversed_day: string | null;
 }
 
 const JOURNAL_HEADER = [
@@ -229,6 +235,12 @@ const JOURNAL_HEADER = [
   'tax_amount_minor',
   'supply_date',
 ];
+
+/** Engine-only options (the verb and its REST twin never pass them: they call with two arguments). */
+export interface ExportJournalInternal {
+  /** The stored texts whoever asks: only for a caller that lets nothing but a hash out (`checklists/anchor.ts`). */
+  asStored?: boolean;
+}
 
 export interface ExportJournalInput {
   /** `YYYY-MM` or `YYYY`; the alternative to `from`/`to` (exactly one form, D190). */
@@ -333,8 +345,8 @@ function fileSafe(value: string): string {
  * the lines IN THIS FILE, and its name says `auszug` when filtered. A whole-period unfiltered file is
  * byte-identical to what this verb answered before D190.
  */
-export function exportJournal(ctx: WorkspaceContext, input: ExportJournalInput): Result {
-  const scope = scopeOf(input);
+export function exportJournal(ctx: WorkspaceContext, input: ExportJournalInput, internal: ExportJournalInternal = {}): Result {
+  const scope = scopeOf(ctx, input);
   if (isErr(scope)) return scope;
   const filters = journalFiltersOf(ctx, (input ?? {}) as unknown as Record<string, unknown>);
   if (isErr(filters)) return filters;
@@ -359,7 +371,7 @@ export function exportJournal(ctx: WorkspaceContext, input: ExportJournalInput):
               a.number AS account_number, a.name AS account_name,
               l.debit_minor, l.credit_minor, l.currency,
               l.base_debit_minor, l.base_credit_minor, l.fx_rate,
-              l.tax_code, l.tax_base_minor, l.tax_amount_minor, l.supply_date
+              l.tax_code, l.tax_base_minor, l.tax_amount_minor, l.supply_date, e.reversed_day
          FROM journal_entry e
          JOIN journal_line l ON l.entry_id = e.id
          JOIN account a ON a.id = l.account_id
@@ -371,16 +383,23 @@ export function exportJournal(ctx: WorkspaceContext, input: ExportJournalInput):
   let baseDebitMinor = 0;
   let baseCreditMinor = 0;
   const entryIds = new Set<string>();
+  const hidden = internal.asStored === true ? () => false : entryTextHidden(ctx);
+  const withheld = new Set<string>();
+  // A07 §3.1b. The column stands only in a file with a day in it: G22 hashes the bytes of every signed-off period.
+  const undoes = rows.some((r) => r.reversed_day !== null);
+  const undone = (day: string | null) => (undoes ? [day] : []);
   const lines = rows.map((row) => {
     baseDebitMinor += row.base_debit_minor;
     baseCreditMinor += row.base_credit_minor;
     entryIds.add(row.entry_id);
+    const hide = row.description !== null && (withheld.has(row.entry_id) || hidden(row.entry_id));
+    if (hide) withheld.add(row.entry_id);
     return csvLine([
       'line',
       row.entry_id,
       row.date,
       row.ref,
-      row.description,
+      hide ? null : row.description,
       row.source,
       row.account_number,
       row.account_name,
@@ -394,6 +413,7 @@ export function exportJournal(ctx: WorkspaceContext, input: ExportJournalInput):
       row.tax_base_minor,
       row.tax_amount_minor,
       row.supply_date,
+      ...undone(row.reversed_day),
     ]);
   });
 
@@ -421,6 +441,7 @@ export function exportJournal(ctx: WorkspaceContext, input: ExportJournalInput):
           null,
           null,
           null,
+          ...undone(null),
         ]),
       ]
     : [];
@@ -444,8 +465,9 @@ export function exportJournal(ctx: WorkspaceContext, input: ExportJournalInput):
     null,
     null,
     null,
+    ...undone(null),
   ]);
-  const text = `${[csvLine(JOURNAL_HEADER), ...scopeRecord, ...lines, total].join('\n')}\n`;
+  const text = `${[csvLine([...JOURNAL_HEADER, ...(undoes ? ['reversed_day'] : [])]), ...scopeRecord, ...lines, total].join('\n')}\n`;
 
   const filename = filtered
     ? `journal-auszug-${scope.start}-bis-${scope.end}` +
@@ -481,6 +503,8 @@ export function exportJournal(ctx: WorkspaceContext, input: ExportJournalInput):
         }
       : {}),
     entryCount: entryIds.size,
+    // Only when something was withheld, so the file never passes for the person's full journal.
+    ...(withheld.size > 0 ? { descriptionsHidden: withheld.size } : {}),
     lineCount: rows.length,
     baseDebitMinor,
     baseCreditMinor,
@@ -528,7 +552,7 @@ export interface ExportStatementsInput {
  * miss the Abgrenzungen booked at the month end, and the person downloading it is told so.
  */
 export function exportStatements(ctx: WorkspaceContext, input: ExportStatementsInput): Result {
-  const scope = scopeOf(input);
+  const scope = scopeOf(ctx, input);
   if (isErr(scope)) return scope;
   const raw = (input ?? {}) as unknown as Record<string, unknown>;
   for (const field of ['account', 'source', 'status', 'number', 'savedViewId']) {
@@ -573,7 +597,7 @@ const VAT_HEADER = ['record_type', 'form_line', 'label', 'kind', 'rate_bp', 'bas
 
 /**
  * A07's MWST-Abrechnung figures as a per-form-line CSV working paper: every Ziffer line exactly as
- * `computeVatReturn` answered it (stored trace values, never recomputed), plus the payable/credit
+ * `vatReturnFor` answered it (stored trace values, never recomputed), plus the payable/credit
  * totals as their own records. The ESTV upload artifact stays A07's `vat_export_ech0217`; this file
  * is what a Treuhänder hands to the annual accounts beside it. A07's rejections (for example
  * `needs_vat_config`) pass through unchanged. The period is a month, a calendar year, or a VAT
@@ -586,7 +610,7 @@ export function exportVat(ctx: WorkspaceContext, input: ExportVatInput): Result 
   const raw = (input ?? {}) as unknown as Record<string, unknown>;
   if (given(raw.from) || given(raw.to)) {
     return err('unsupported_range', {
-      expected: 'period: YYYY-MM, YYYY-Qn, YYYY-Hn or YYYY',
+      expected: `period: YYYY-MM, YYYY or ${VAT_PERIOD_LABEL_EXPECTED}`,
       reason: 'MWST periods are fixed (MWSTG Art. 35); a range is offered on the journal and the statements only',
     });
   }
@@ -595,7 +619,7 @@ export function exportVat(ctx: WorkspaceContext, input: ExportVatInput): Result 
   const format = input.format ?? 'csv';
   if (format !== 'csv') return err('invalid_input', { field: 'format', supported: ['csv'] });
 
-  const model = computeVatReturn(ctx, { periodStart: period.start, periodEnd: period.end });
+  const model = vatReturnFor(ctx, 'export_vat', { periodStart: period.start, periodEnd: period.end });
   if (!model.ok) return model;
 
   const lines = (model.lines as VatReturnLine[]).map((line) =>
@@ -605,7 +629,10 @@ export function exportVat(ctx: WorkspaceContext, input: ExportVatInput): Result 
     csvLine(['total', '500', 'Zu bezahlender Betrag', null, null, null, model.payableMinor as number]),
     csvLine(['total', '510', 'Guthaben der steuerpflichtigen Person', null, null, null, model.creditMinor as number]),
   ];
-  const text = `${[csvLine(VAT_HEADER), ...lines, ...totals].join('\n')}\n`;
+  // A filed period shows what was kept for it, and the file says so in one line of its own.
+  const kept = model.basis === 'kept' ? (model.kept as { takenAt: string }) : null;
+  const notes = kept === null ? [] : [csvLine(['note', null, `Zahlen der eingereichten Periode, festgehalten am ${swissDay(workDayOf(ctx, kept.takenAt))}`, null, null, null, null])];
+  const text = `${[csvLine(VAT_HEADER), ...lines, ...totals, ...notes].join('\n')}\n`;
   const empty = model.empty === true;
   const isLabel = monthsOfVatPeriod(period.period) !== null;
   const filename = isLabel ? `mwst-${period.period}.csv` : `mwst-${period.start}-bis-${period.end}.csv`;
@@ -615,7 +642,7 @@ export function exportVat(ctx: WorkspaceContext, input: ExportVatInput): Result 
   // one of that year's filing periods (as vat_periods lists them, by the method of that year) says so,
   // so a file named like a return is never mistaken for one. `vat_mark_filed` REFUSES such a label.
   // The meaning of the period outranks its emptiness for the single `notice`; `empty` still says that.
-  // A month or a year is not a label and gets no verdict. `computeVatReturn` already refused a book
+  // A month or a year is not a label and gets no verdict. `vatReturnFor` already refused a book
   // with no VAT method, and a label spanning two method eras (period_straddles_method_change), so one
   // method governs the label here: `filingMethod` is that method, the same as `artifact.method`
   // (critic L-R2-3, R3-M1). In a MWSTV Art. 81 Abs. 2 switch year the calendar comes from the eras, and
@@ -648,6 +675,9 @@ export function exportVat(ctx: WorkspaceContext, input: ExportVatInput): Result 
     payableMinor: model.payableMinor,
     creditMinor: model.creditMinor,
     empty,
+    basis: model.basis,
+    ...(kept === null ? {} : { kept }),
+    ...('overSealed' in model ? { overSealed: model.overSealed } : {}),
     ...(empty ? { notice: 'empty_period' } : {}),
     ...verdict,
   });

@@ -50,6 +50,12 @@
 .kasse-entry__go {
   white-space: nowrap;
 }
+/* «Rückgängig» stands under the icon it answers, so «Buchen» stays where it was. */
+.kasse-entry > .kept-mark--undo {
+  order: 1;
+  flex: 1 0 100%;
+  justify-content: flex-end;
+}
 .kasse-entry .kasse-entry__go:disabled {
   background: none;
   color: var(--t-text-faint);
@@ -215,6 +221,9 @@
   .kasse-entry__go {
     flex: 1 1 100%;
     width: auto;
+  }
+  .kept-mark + .kasse-entry__go {
+    flex: 1 1 50%;
   }
   .kasse-entry .form-row.kasse-entry__dir,
   .kasse-entry .form-row.kasse-entry__amount {

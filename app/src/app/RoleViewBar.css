@@ -1,0 +1,84 @@
+/* US-A24.32: the bar of a role view lies over the content column, beside the menu, and the page starts under it. */
+.frame--role-view {
+  --role-view-h: 56px;
+  position: relative;
+}
+
+.frame--role-view > main {
+  margin-top: var(--role-view-h);
+}
+
+@media (min-width: 768px) {
+  .frame--role-view > main {
+    --main-pad-top: var(--t-space-1);
+  }
+}
+
+.role-view-bar {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: var(--rail-w) 0;
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  height: var(--role-view-h);
+  padding-inline: var(--t-space-3);
+  background: var(--t-bg);
+}
+
+.role-view-bar__back {
+  margin-inline-start: calc(-1 * var(--t-space-1));
+}
+
+.role-view-bar__title {
+  font-size: var(--t-font-xl);
+  line-height: var(--t-lh-xl);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.role-view-bar__role {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 280px;
+}
+
+.role-view-bar__only {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  margin-inline-start: auto;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  white-space: nowrap;
+}
+
+/* The bar carries the title of the screen now; the page under it reads as its part. */
+.frame--role-view > main .surface-header-title {
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+}
+
+@media (max-width: 767px) {
+  .role-view-bar {
+    padding-inline: var(--t-space-2);
+  }
+
+  .role-view-bar__title {
+    font-size: var(--t-font-lg);
+    line-height: var(--t-lh-lg);
+  }
+
+  .role-view-bar__word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .frame--role-view .rail-hamburger {
+    top: calc(var(--role-view-h) + var(--t-space-0-5));
+  }
+}

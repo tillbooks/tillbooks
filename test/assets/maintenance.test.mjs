@@ -257,6 +257,17 @@ test('a descriptive update within the window edits the fields and posts nothing'
   assert.equal(r.log.notes, 'Nachtrag');
 });
 
+test('an update clears a cost with null and keeps the ones it does not name', () => {
+  const { ctx, draftAsset } = setup();
+  const asset = draftAsset();
+  const log = assetMaintenanceLogCreate(ctx, validLog(asset.id, { costRappen: 9_000, partsCostRappen: 3_000 }));
+  assert.equal(log.ok, true);
+  const res = assetMaintenanceLogUpdate(ctx, { id: log.log.id, patch: { costRappen: null } });
+  assert.equal(res.ok, true);
+  assert.equal(res.log.costRappen, null);
+  assert.equal(res.log.partsCostRappen, 3_000);
+});
+
 test('an update AFTER the 90-day soft-edit window is refused with log_locked; cancel still works', () => {
   const { store, workspaceId, ids, draftAsset, ctx } = setup();
   const asset = draftAsset();

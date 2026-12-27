@@ -24,6 +24,9 @@ export {
   listBankAccounts,
   getBankAccount,
 } from './bankAccounts.js';
+export { bankAccountBalances } from './accountBalances.js';
+export { bankAccountUses } from './bankAccountUses.js';
+export type { AccountBalance } from './accountBalances.js';
 export type {
   BankAccountRow,
   BankAccountView,
@@ -153,7 +156,7 @@ export type {
   ClaimedLegs,
   BankLeg,
 } from './bankLines.js';
-export { bookBankLine, buildAccountsLines, ignoreBankLine, prevalidateBookBankLine, prevalidateIgnoreBankLine, reopenBankLine } from './bankBooking.js';
+export { answerBankLinePayout, bookBankLine, buildAccountsLines, ignoreBankLine, prevalidateAnswerBankLinePayout, prevalidateBookBankLine, prevalidateIgnoreBankLine, reopenBankLine } from './bankBooking.js';
 export type {
   BookBankLineInput,
   BookBankLineOk,
@@ -167,6 +170,7 @@ export {
   BANK_PROPOSAL_CERTAINTIES,
   BANK_PROPOSAL_REASONS,
   EXISTING_ENTRY_WINDOW_DAYS,
+  payoutChoiceProposal,
   proposalContext,
   proposeForLine,
 } from './bankProposals.js';
@@ -251,12 +255,14 @@ export {
   validatePain001,
   getPaymentBatch,
   listPaymentBatches,
+  previewRunCredits,
   markBatchPaid,
   discardPaymentBatch,
   confirmCreditorIban,
   setCreditorPaymentOptions,
   getCreditorBankProfile,
   removePaymentBatchItem,
+  markPaymentAdviceSent,
   releasePaymentBatch,
 } from './pain001.js';
 export { importPain002Guarded as importPain002, parsePain002 } from './pain002.js';

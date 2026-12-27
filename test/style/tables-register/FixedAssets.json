@@ -1,0 +1,247 @@
+{
+  "surfaces/FixedAssets/AssetBillDrafts.tsx#AssetBillDrafts:datatable:1": {
+    "what": "assets to make from a bill",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the batch is made whole"
+  },
+  "surfaces/FixedAssets/AssetCategories.tsx#AssetCategories:datatable:1": {
+    "what": "Anlagekategorien",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "asset_category_list"
+  },
+  "surfaces/FixedAssets/AssetCorrections.tsx#MethodChangeHistory:rows:1": {
+    "what": "method changes of one asset",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history, newest first"
+  },
+  "surfaces/FixedAssets/AssetCorrections.tsx#SplitDrawer:table:1": {
+    "what": "the parts an asset is split into",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "every cell is a field, the sum must match"
+  },
+  "surfaces/FixedAssets/AssetDepreciation.tsx#AssetDepreciation:datatable:1": {
+    "what": "the plan of one asset",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "year by year, each on the one before"
+  },
+  "surfaces/FixedAssets/AssetDepreciation.tsx#AssetDepreciation:datatable:2": {
+    "what": "methods",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few fixed rows"
+  },
+  "surfaces/FixedAssets/AssetDepreciationRuns.tsx#AssetDepreciationRuns:datatable:1": {
+    "what": "Abschreibungsläufe",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "asset_depreciation_run_list"
+  },
+  "surfaces/FixedAssets/AssetLocations.tsx#AssetLocations:datatable:1": {
+    "what": "Anlagestandorte",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "asset_location_list"
+  },
+  "surfaces/FixedAssets/AssetMaintenance.tsx#AssetMaintenance:datatable:1": {
+    "what": "Wartungsprotokoll",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "asset_maintenance_log_list; the total is the sum of the rows shown, a cancelled entry counts in none"
+  },
+  "surfaces/FixedAssets/AssetPrivateShare.tsx#PrivateShareDrawer:datatable:1": {
+    "what": "booked private shares",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "asset_private_share_list"
+  },
+  "surfaces/FixedAssets/AssetPrivateShare.tsx#PrivateShareDrawer:table:1": {
+    "what": "the private share to book",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one booking"
+  },
+  "surfaces/FixedAssets/AssetReconciliation.tsx#AssetReconciliation:datatable:1": {
+    "what": "register against ledger",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a proof, one row per account"
+  },
+  "surfaces/FixedAssets/AssetReconciliation.tsx#AssetReconciliation:rows:1": {
+    "what": "the bookings behind one difference",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "cut:50",
+    "why": "a short extract of one account"
+  },
+  "surfaces/FixedAssets/AssetRegister.tsx#LedgerList:datatable:1": {
+    "what": "transactions of one asset",
+    "role": "detail",
+    "todo": "done",
+    "loads": "all",
+    "why": "asset_ledger_get answers every event; the book value after each is a running figure (`ownOrder`)"
+  },
+  "surfaces/FixedAssets/AssetRegister.tsx#AssetRegister:datatable:1": {
+    "what": "places of one asset",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history of a few rows, newest first"
+  },
+  "surfaces/FixedAssets/AssetRegister.tsx#AssetRegister:datatable:2": {
+    "what": "Anlagenverzeichnis",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "asset_list answers every asset"
+  },
+  "surfaces/FixedAssets/AssetReports.tsx#AnhangReport:datatable:1": {
+    "what": "Anhang, Anlagen",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a statement of the annual accounts"
+  },
+  "surfaces/FixedAssets/AssetReports.tsx#ForecastReport:datatable:1": {
+    "what": "Abschreibungen ahead, per period",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "period by period"
+  },
+  "surfaces/FixedAssets/AssetReports.tsx#ImportPanel:datatable:1": {
+    "what": "the rows of an import",
+    "role": "preview",
+    "todo": "done",
+    "loads": "all",
+    "why": "the dry run of an import; the takeover takes every row of the file, so it sorts and does not filter (`filterable: false`)"
+  },
+  "surfaces/FixedAssets/AssetReports.tsx#ReportBody:datatable:1": {
+    "what": "Berichte with one row per asset",
+    "role": "report",
+    "todo": "done",
+    "loads": "cut:500 (5000), offset",
+    "why": "the register report is read to its end (useAllRows); the engine's totals stand while every row shows, else the sum of the rows shown"
+  },
+  "surfaces/FixedAssets/AssetReports.tsx#ScheduleReport:datatable:1": {
+    "what": "Anlagespiegel, per category",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a statement of the annual accounts"
+  },
+  "surfaces/FixedAssets/AssetReports.tsx#ScheduleReport:datatable:2": {
+    "what": "Anlagespiegel, sums",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a statement of the annual accounts"
+  },
+  "surfaces/FixedAssets/AssetRowParts.tsx#AssetMaintenancePart:datatable:1": {
+    "what": "maintenance of one asset, opened in its row",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few rows inside an opened row"
+  },
+  "surfaces/FixedAssets/AssetRowParts.tsx#AssetPlanPart:datatable:1": {
+    "what": "plan of one asset, opened in its row",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "year by year"
+  },
+  "surfaces/FixedAssets/AssetRegister.tsx#fa-split-list:seen": {
+    "what": "the assets beside an open one",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "the narrow form of the register: draws `list.rows`, so it follows the same filter"
+  },
+  "surfaces/FixedAssets/AssetRun.tsx#AssetRun:rows:1": {
+    "what": "units produced per asset, typed in",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "every row is a field"
+  },
+  "surfaces/FixedAssets/AssetCostCenterKey.tsx#AssetCostCenterKey:datatable:1": {
+    "what": "the shares of every asset for one day, on a phone",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "every row opens its shares; drawn as picked by the owner on 26.12.2026"
+  },
+  "surfaces/FixedAssets/AssetCostCenterKey.tsx#AssetCostCenterKey:datatable:2": {
+    "what": "the shares of every asset for one day",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "every cell is a field, one column per cost centre; drawn as picked by the owner on 26.12.2026"
+  },
+  "surfaces/FixedAssets/AssetCostCenters.tsx#AssetCostCentersPart:rows:1": {
+    "what": "the cost centres and percents of one asset",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "every row is a field"
+  },
+  "surfaces/FixedAssets/AssetCostCenters.tsx#History:table:1": {
+    "what": "which shares counted from which day, one asset",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few rows inside an opened row, in the order of the days"
+  },
+  "surfaces/FixedAssets/AssetRun.tsx#AssetRun:datatable:1": {
+    "what": "the run per cost centre",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "one row per cost centre and the foot is the total of the run"
+  },
+  "surfaces/FixedAssets/AssetRun.tsx#PartsTable:table:1": {
+    "what": "one amount of the run on its cost centres",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few rows inside an opened row, with their sum"
+  },
+  "surfaces/FixedAssets/AssetRun.tsx#CenterAssets:table:1": {
+    "what": "the assets behind one cost centre of the run",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few rows inside an opened row"
+  },
+  "surfaces/FixedAssets/AssetPlans.tsx#Ended:table:1": {
+    "what": "the planned purchases that were bought or dropped",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "shown on request under the plans, the newest first; drawn as picked by the owner on 26.12.2026"
+  },
+  "surfaces/FixedAssets/AssetPlans.tsx#YearPlan:table:1": {
+    "what": "the planned purchases over the twelve months of a year",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "sorts and filters in its first head (name, day, category); the other columns are the months a purchase is moved in; drawn as picked by the owner on 26.12.2026"
+  }
+}

@@ -9,7 +9,7 @@
  * here is per-person pay, so the whole card needs `hr.payroll` (decision l18); without it the card shows
  * only its title and a lock status. The engine is the real gate; this surface only pre-hides.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -17,15 +17,20 @@ import { ALLOW_ALL, useCan, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney } from '../../i18n';
 import { formatCalendar } from '../../lib/format';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
 import { Select } from '../../components/Select';
 import { IconButton } from '../../components/IconButton';
 import { Field } from '../../components/Field';
 import { ErrorBanner, refusalText } from '../../components/states';
 import { FileDrop } from '../../components/FileDrop';
 import { Status } from '../../components/Status';
+import { PageExplain } from '../../components/PageExplain';
+import { PayrollClaims, isListed, type NetClaim, type ReadClaims } from './PayrollClaims';
 
 const newKey = () => crypto.randomUUID();
+const NO_TRANSFERS: Transfer[] = [];
+const transferKey = (r: Transfer): string => String(r.seq);
 
 interface Transfer {
   seq: number;
@@ -45,6 +50,8 @@ export interface Run {
   nbOfTxs: number;
   status: string;
   transfers: Transfer[];
+  /** Lohn L1c (R-L28, R-L38): a claim-only run records what a person owes back and pays nothing. */
+  claimOnly: boolean;
 }
 
 interface Preview {
@@ -58,6 +65,14 @@ interface Preview {
   transfers: Transfer[];
   ibanWarning: boolean;
   spesenLeftOpen: number;
+}
+
+/** D281 (loh-run-release): a run prepared under payroll.run_release_by_other, waiting for another person. */
+interface Awaiting {
+  releaseRequestId: string;
+  bankAccountId: string;
+  fileTotalMinor: number;
+  preparedBy: string;
 }
 
 interface BankOption {
@@ -105,9 +120,13 @@ function download(filename: string, xmlBase64: string): void {
   URL.revokeObjectURL(url);
 }
 
-/** One run as `list_payroll_net_pay_runs` sends it. */
+/** One run as `list_payroll_net_pay_runs` sends it. Someone whose whole wage was kept has no transfer and is listed too. */
 export function asRun(x: unknown): Run {
   const r = x as Record<string, unknown>;
+  const transfers = asTransfers(r.transfers);
+  const kept = (Array.isArray(r.keptEntirely) ? (r.keptEntirely as Record<string, unknown>[]) : []).map((k, i) => ({
+    seq: transfers.length + i + 1, employeeId: String(k.employeeId ?? ''), kind: 'kept', creditorName: String(k.employeeName ?? ''), creditorIban: '', amountMinor: 0,
+  }));
   return {
     runId: String(r.runId),
     runMonth: String(r.runMonth ?? ''),
@@ -116,7 +135,8 @@ export function asRun(x: unknown): Run {
     totalOffsetMinor: Number(r.totalOffsetMinor ?? 0),
     nbOfTxs: Number(r.nbOfTxs ?? 0),
     status: String(r.status ?? 'standing'),
-    transfers: asTransfers(r.transfers),
+    transfers: [...transfers, ...kept],
+    claimOnly: r.kind === 'claim_only',
   };
 }
 
@@ -126,7 +146,18 @@ export function useCanPayroll(): boolean {
   return caps.can('hr.payroll') && (caps === ALLOW_ALL || caps.whoami !== null);
 }
 
-export function PayrollNetPay({ runMonth, run, onPaid }: { runMonth: string; run: Run | null; onPaid: () => void }) {
+const unread: ReadClaims = () => Promise.resolve(null);
+
+export function PayrollNetPay({ runMonth, run, claims = null, claimsFailed = false, onReadClaims = unread, onClaimSettled, onPaid }: {
+  runMonth: string;
+  run: Run | null;
+  /** The month's net-pay claims (`list_payroll_net_claims`), or null while they are unread or `claimsFailed`. */
+  claims?: NetClaim[] | null;
+  claimsFailed?: boolean;
+  onReadClaims?: ReadClaims;
+  onClaimSettled?: () => void;
+  onPaid: () => void;
+}) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -142,6 +173,57 @@ export function PayrollNetPay({ runMonth, run, onPaid }: { runMonth: string; run
   const [bankAccountId, setBankAccountId] = useState('');
   const [preview, setPreview] = useState<Preview | null>(null);
   const [paid, setPaid] = useState<{ filename: string; xmlBase64: string } | null>(null);
+  const [awaiting, setAwaiting] = useState<Awaiting[]>([]);
+
+  // Who is paid and how much is never hidden.
+  const transferColumns = useMemo<TableColumn<Transfer>[]>(
+    () => [
+      { key: 'name', header: t('netpay.col.payee'), name: true, fill: true, value: (r) => r.creditorName },
+      { key: 'kind', header: t('netpay.col.kind'), kind: 'category', value: (r) => t(`netpay.kind.${r.kind}`) },
+      { key: 'iban', header: t('netpay.col.iban'), value: (r) => r.creditorIban },
+      { key: 'amount', header: t('netpay.col.amount'), kind: 'amount', always: true, value: (r) => ({ minor: r.amountMinor, currency: 'CHF' }) },
+    ],
+    [t],
+  );
+  // The transfers of a run stand or fall together (one file): they sort, and none is ever filtered out of sight. Another
+  // month is another list, so no sort of one is remembered for the next.
+  const paidList = useTableList<Transfer>({
+    id: 'hr-net-pay',
+    name: t('payroll.page.step.net'),
+    columns: transferColumns,
+    rows: run?.transfers ?? NO_TRANSFERS,
+    rowKey: transferKey,
+    loads: 'all',
+    filterable: false,
+    remember: false,
+    configurable: canPayroll && run !== null && !run.claimOnly,
+  });
+  // What is about to be paid: the form of the file, every column of it stands.
+  const previewList = useTableList<Transfer>({
+    id: 'hr-net-pay-preview',
+    columns: transferColumns,
+    rows: preview?.transfers ?? NO_TRANSFERS,
+    rowKey: transferKey,
+    loads: 'all',
+    filterable: false,
+    remember: false,
+    configurable: false,
+  });
+
+  const loadAwaiting = useCallback(async () => {
+    if (workspaceId === null || !canPayroll || run !== null) return;
+    const res = await client.call('list_payroll_net_pay_runs', { workspaceId, runMonth });
+    if (isErr(res.body)) return;
+    const list = (res.body as Record<string, unknown>).awaitingRelease;
+    setAwaiting(
+      (Array.isArray(list) ? list : []).map((x) => {
+        const r = x as Record<string, unknown>;
+        return { releaseRequestId: String(r.releaseRequestId), bankAccountId: String(r.bankAccountId ?? ''), fileTotalMinor: Number(r.fileTotalMinor ?? 0), preparedBy: String(r.preparedBy ?? '') };
+      }),
+    );
+  }, [client, workspaceId, canPayroll, run, runMonth]);
+
+  useEffect(() => { void loadAwaiting(); }, [loadAwaiting]);
 
   const loadBanks = useCallback(async () => {
     if (workspaceId === null || !canPayroll || run !== null) return;
@@ -203,17 +285,35 @@ export function PayrollNetPay({ runMonth, run, onPaid }: { runMonth: string; run
     setBusy(false);
     if (isErr(res.body)) { setError(res.body); return; }
     const body = res.body as Record<string, unknown>;
-    setPaid({ filename: String(body.filename ?? 'pain001.xml'), xmlBase64: String(body.xmlBase64 ?? '') });
     setPreview(null);
+    // Under payroll.run_release_by_other the confirm only prepares: nothing is booked and no file exists yet.
+    if (body.awaitingRelease === true) { void loadAwaiting(); return; }
+    setPaid({ filename: String(body.filename ?? 'pain001.xml'), xmlBase64: String(body.xmlBase64 ?? '') });
     onPaid();
-  }, [client, workspaceId, preview, onPaid]);
+  }, [client, workspaceId, preview, onPaid, loadAwaiting]);
 
-  const transferColumns: DataTableColumn<Transfer>[] = [
-    { key: 'name', header: t('netpay.col.payee'), rowHeader: true, render: (r) => r.creditorName },
-    { key: 'kind', header: t('netpay.col.kind'), render: (r) => t(`netpay.kind.${r.kind}`) },
-    { key: 'iban', header: t('netpay.col.iban'), render: (r) => r.creditorIban },
-    { key: 'amount', header: t('netpay.col.amount'), numeric: true, render: (r) => formatMoney(r.amountMinor, 'CHF') },
-  ];
+  /** Release (another person) or withdraw a prepared run. The engine refuses the preparer and an agent seat. */
+  const decide = useCallback(async (item: Awaiting, withdraw: boolean) => {
+    if (workspaceId === null) return;
+    setError(null);
+    setBusy(true);
+    const res = await client.call('payroll_net_pay', {
+      workspaceId,
+      runMonth,
+      bankAccountId: item.bankAccountId,
+      releaseRequestId: item.releaseRequestId,
+      ...(withdraw ? { withdraw: true } : {}),
+      confirm: true,
+      idempotencyKey: newKey(),
+    });
+    setBusy(false);
+    if (isErr(res.body)) { setError(res.body); return; }
+    void loadAwaiting();
+    if (withdraw) return;
+    const body = res.body as Record<string, unknown>;
+    setPaid({ filename: String(body.filename ?? 'pain001.xml'), xmlBase64: String(body.xmlBase64 ?? '') });
+    onPaid();
+  }, [client, workspaceId, runMonth, onPaid, loadAwaiting]);
 
   if (!canPayroll) {
     return caps.can('hr.payroll') ? null : <Status kind="inactive" label={t('netpay.locked')} />;
@@ -228,26 +328,43 @@ export function PayrollNetPay({ runMonth, run, onPaid }: { runMonth: string; run
     </p>
   );
 
+  const listed = claims === null ? null : claims.filter(isListed);
+  const claimList = (listed === null || listed.length > 0) && (
+    <PayrollClaims claims={listed} failed={claimsFailed} onRead={onReadClaims} onSettled={onClaimSettled ?? onPaid} />
+  );
+
+  if (run !== null && run.claimOnly) {
+    return (
+      <div className="payroll-step-body">
+        {run.status === 'reversed' ? (
+          <Status kind="inactive" label={t('netpay.status.reversed')} />
+        ) : (
+          claimList || <Status kind="warn" label={t('payroll.page.state.claim')} />
+        )}
+      </div>
+    );
+  }
+
   if (run !== null) {
     return (
       <div className="payroll-step-body">
         {paidNote}
         <DataTable
-          columns={transferColumns}
-          rows={run.transfers}
-          rowKey={(r) => String(r.seq)}
+          list={paidList}
           caption={t('netpay.runCaption', { month: formatCalendar(run.runMonth) })}
           footer={[
             { key: 'name', content: <b>{t('netpay.col.total')}</b> },
             { key: 'kind', content: '' },
             { key: 'iban', content: '' },
-            { key: 'amount', content: <b>{formatMoney(run.fileTotalMinor, 'CHF')}</b> },
+            { key: 'amount', content: <b>{run.nbOfTxs === 0 ? t('netpay.nothingWired') : formatMoney(run.fileTotalMinor, 'CHF')}</b> },
           ]}
         />
         <p className="payroll-step-meta">
           {run.executionDate === '' ? null : formatCalendar(run.executionDate)}
           {run.status === 'reversed' ? <>{' · '}<Status kind="inactive" label={t('netpay.status.reversed')} /></> : null}
         </p>
+        {/* A run that paid others can carry one person's negative net: it is settled here too. */}
+        {claimList}
       </div>
     );
   }
@@ -256,6 +373,23 @@ export function PayrollNetPay({ runMonth, run, onPaid }: { runMonth: string; run
     <div className="payroll-step-body">
       {error !== null && <ErrorBanner error={error} message={refusalText(t, error, { own: 'netpay.err' })} />}
       {paidNote}
+      {/* No run stands, but money may: a repayment or a write-off of a run that was reversed. */}
+      {claimList}
+      {awaiting.map((item) => (
+        <div key={item.releaseRequestId} className="payroll-step-row">
+          <Status kind="warn" label={t('netpay.awaiting', { amount: formatMoney(item.fileTotalMinor, 'CHF'), who: item.preparedBy })} />
+          <button
+            type="button"
+            className="btn btn--accent payroll-action"
+            data-money-commit="payroll_net_pay"
+            disabled={busy || !canPay}
+            onClick={() => void decide(item, false)}
+          >
+            {t('netpay.release')}
+          </button>
+          <IconButton quiet={false} icon="close" small context={t('netpay.withdraw')} disabled={busy || !canPay} onClick={() => void decide(item, true)} />
+        </div>
+      ))}
       <div className="payroll-step-row">
         <Field label={t('netpay.bank')}>
           <Select
@@ -272,7 +406,7 @@ export function PayrollNetPay({ runMonth, run, onPaid }: { runMonth: string; run
           disabled={busy || !canPay || bankAccountId === ''}
           onFiles={(files) => void onFile(files[0])}
         />
-        <IconButton icon="info" small context={t('netpay.oss')} />
+        <PageExplain of="wagePayment" />
       </div>
       {preview !== null && (
         <div className="payroll-preview">
@@ -287,13 +421,11 @@ export function PayrollNetPay({ runMonth, run, onPaid }: { runMonth: string; run
             </p>
           )}
           <DataTable
-            columns={transferColumns}
-            rows={preview.transfers}
-            rowKey={(r) => String(r.seq)}
+            list={previewList}
             caption={t('netpay.previewCaption', { month: formatCalendar(preview.runMonth) })}
           />
           <p>
-            {formatCalendar(preview.executionDate)}{' · '}{formatMoney(preview.fileTotalMinor, 'CHF')}
+            {formatCalendar(preview.executionDate)}{' · '}{preview.transfers.length === 0 ? t('netpay.nothingWired') : formatMoney(preview.fileTotalMinor, 'CHF')}
             {preview.totalOffsetMinor > 0 && <>{' · '}{t('netpay.offset', { amount: formatMoney(preview.totalOffsetMinor, 'CHF') })}</>}
           </p>
           <button

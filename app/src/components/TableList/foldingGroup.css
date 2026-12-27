@@ -1,0 +1,42 @@
+/* A group of a list that folds (`foldingGroup`). */
+
+.data-table-group-label:has(> .fold-step) {
+  display: block;
+}
+
+.fold-step {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 28px;
+}
+
+.fold-step-toggle {
+  text-align: start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.fold-step-toggle:focus-visible {
+  box-shadow: var(--t-focus-ring);
+}
+
+.fold-step-count {
+  margin-inline-start: var(--t-space-0-5);
+  font-weight: 400;
+  color: var(--t-text-dim);
+}
+
+@media (max-width: 767px) {
+  .fold-step-toggle {
+    min-height: 44px;
+  }
+}

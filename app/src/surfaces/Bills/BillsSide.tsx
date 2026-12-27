@@ -14,7 +14,7 @@ import { Status } from '../../components/Status';
 import { Skeleton } from '../../components/states';
 import { BillSigns, billStatusKind } from './BillSigns';
 import { BillPanel, useBillFiles, type BillPanelProps } from './BillPanel';
-import type { VendorBill } from './model';
+import { billOnDay, changedSince, type VendorBill } from './model';
 
 /** The 40-row window of the side list (the mockup's "40 Zeilen"); the rest waits behind "Weitere zeigen". */
 export const SIDE_PAGE = 40;
@@ -34,7 +34,7 @@ function SidePane({ bill, ...rest }: Omit<BillPanelProps, 'showOriginalToggle'>)
       <div className="bills-side-body">
         <div className="bills-side-head">
           <b>{bill.entryNumber ?? bill.vendorReference ?? t('bills.noReference')}</b>
-          <Status kind={billStatusKind(bill)} label={t(`bills.status.${bill.displayStatus}`)} />
+          <Status kind={billStatusKind(billOnDay(bill))} label={t(`bills.status.${billOnDay(bill).displayStatus}`)} />
         </div>
         <BillPanel bill={bill} {...rest} showOriginalToggle={false} />
       </div>
@@ -53,6 +53,7 @@ export function BillsSide({
   idle,
   panel,
 }: {
+  /** The bills as the engine answered them; on a past day the rows show the day, the pane acts on today's bill. */
   bills: readonly VendorBill[];
   loading: boolean;
   selectedId: string | null;
@@ -77,7 +78,7 @@ export function BillsSide({
           empty
         ) : (
           <ul aria-label={t('bills.list.caption')}>
-            {visible.map((bill) => (
+            {visible.map((bill) => ({ bill, shown: billOnDay(bill) })).map(({ bill, shown }) => (
               <li key={bill.id}>
                 <button
                   type="button"
@@ -87,11 +88,12 @@ export function BillsSide({
                   onClick={() => onSelect(bill.id === selectedId ? null : bill.id)}
                 >
                   <span className="bills-side-vendor">{bill.vendorName ?? t('bills.unknownVendor')}</span>
-                  <span className="t-num">{bill.status === 'posted' ? formatMoney(bill.openMinor, bill.currency) : formatMoney(bill.grossMinor, bill.currency)}</span>
+                  <span className="t-num">{formatMoney(shown.status === 'posted' ? shown.openMinor : shown.grossMinor, bill.currency)}</span>
                   <span className="bills-side-sub">
                     {bill.entryNumber !== null && <span>{bill.entryNumber}</span>}
                     {bill.dueDate !== null && <span>{formatDate(bill.dueDate)}</span>}
-                    <BillSigns bill={bill} />
+                    {changedSince(bill) && <span className="t-num">{t('bills.openToday', { amount: formatMoney(bill.openMinor, bill.currency) })}</span>}
+                    <BillSigns bill={shown} />
                   </span>
                 </button>
               </li>

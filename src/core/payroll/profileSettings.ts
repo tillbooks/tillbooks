@@ -55,6 +55,19 @@ export const Q04_SETTINGS: readonly SettingDef[] = [
       'de-CH': 'Die Stunden einer Vollzeitwoche. Ohne eigene Wochenstunden gilt diese Zahl mal das Pensum.',
     },
   },
+  {
+    key: 'hr.job_share_change',
+    schema: { type: 'enum', values: ['today', 'ask', 'whole'] },
+    default: 'today',
+    owningCapability: 'hr.manage',
+    dialCapability: 'customize',
+    area: AREA,
+    label: { en: 'New job share without a day', 'de-CH': 'Neues Pensum ohne Tag' },
+    description: {
+      en: 'today (default): a new job share counts from today, the months before stay. If the share of today was itself entered today, it corrects that entry. ask: the day must be given. whole: it counts for the whole past too. A change that lies ahead stays in every case.',
+      'de-CH': 'today (Standard): Ein neues Pensum gilt ab heute, die Monate davor bleiben. Wurde das heutige Pensum selbst erst heute eingetragen, korrigiert es diesen Eintrag. ask: Der Tag muss angegeben werden. whole: Es gilt auch für die ganze Zeit davor. Eine Änderung, die erst noch kommt, bleibt in jedem Fall.',
+    },
+  },
   onOff('hr.dated_changes', 'off', ['Changes from a date', 'Änderungen ab Datum'], [
     'off (default): a change to the payroll profile applies from today. on: a change may apply from another day; the earlier state stays visible.',
     'off (Standard): Eine Änderung am Lohnprofil gilt ab heute. on: Sie kann ab einem anderen Tag gelten; der frühere Stand bleibt sichtbar.',
@@ -75,6 +88,21 @@ export const Q04_SETTINGS: readonly SettingDef[] = [
     'on: the payroll profile carries the source tax canton and tariff code (A0N) and whether the spouse is Swiss or holds a C permit.',
     'on: Das Lohnprofil führt Quellensteuer-Kanton und Tarifcode (A0N) und ob der Ehepartner Schweizer ist oder die C-Bewilligung hat.',
   ]),
+  // D282 point 3 (li-qst-letters, 17.12.2026): `law` (default) admits exactly the ESTV tariff codes
+  // (`profileFields.ts`, the 2027 record format); `shape` keeps the form check before 17.12.2026.
+  {
+    key: 'payroll.qst_code_check',
+    schema: { type: 'enum', values: ['law', 'shape'] },
+    default: 'law',
+    owningCapability: 'hr.manage',
+    dialCapability: 'customize',
+    area: AREA,
+    label: { en: 'Source tax code check', 'de-CH': 'Prüfung des Quellensteuer-Codes' },
+    description: {
+      en: 'law (default): only the tariff codes the ESTV defines, with their child and canton rules (A0N, H1Y, G9N, HEN). shape: any letter, digit and Y or N, for a code your canton issues before TILL knows it.',
+      'de-CH': 'law (Standard): nur die Tarifcodes der ESTV, mit ihren Regeln zu Kindern und Kanton (A0N, H1Y, G9N, HEN). shape: jeder Buchstabe mit Ziffer und Y oder N, für einen Code deines Kantons, den TILL noch nicht kennt.',
+    },
+  },
   onOff('payroll.cross_border', 'off', ['Cross-border workers', 'Grenzgänger'], [
     'on: the payroll profile carries the country of residence abroad and the certificate of residence.',
     'on: Das Lohnprofil führt den Wohnsitzstaat im Ausland und die Ansässigkeitsbescheinigung.',
@@ -151,6 +179,45 @@ export const Q04_SETTINGS: readonly SettingDef[] = [
     description: {
       en: '0 (default): the year\'s 2270 balance must be exactly zero. A higher figure accepts a rounding difference up to that many Rappen.',
       'de-CH': '0 (Standard): Der Saldo 2270 des Jahres muss genau null sein. Eine höhere Zahl lässt eine Rundungsdifferenz bis zu so vielen Rappen zu.',
+    },
+  },
+  {
+    key: 'hr.holiday_day_count',
+    schema: { type: 'enum', values: ['person_days', 'full_days'] },
+    default: 'person_days',
+    owningCapability: 'hr.manage',
+    dialCapability: 'customize',
+    area: AREA,
+    label: { en: 'Holidays counted in', 'de-CH': 'Ferien gezählt in' },
+    description: {
+      en: 'person_days (default): the right and the days taken are days the person works; without named working days every weekday counts the job share. full_days: both are days of a full job, a week is 5 for everybody. A week away costs one week of the right in both.',
+      'de-CH': 'person_days (Standard): Anspruch und bezogene Tage sind Tage, an denen die Person arbeitet; ohne genannte Arbeitstage zählt jeder Wochentag so viel wie das Pensum. full_days: beides sind Tage einer Vollzeitstelle, eine Woche sind für alle 5. Eine Woche weg kostet in beiden Fällen eine Woche Anspruch.',
+    },
+  },
+  {
+    key: 'hr.public_holidays_base',
+    schema: { type: 'enum', values: ['common', 'none'] },
+    default: 'common',
+    owningCapability: 'hr.manage',
+    dialCapability: 'customize',
+    area: AREA,
+    label: { en: 'Public holidays of every canton', 'de-CH': 'Feiertage aller Kantone' },
+    description: {
+      en: 'common (default): 1 January, Ascension, 1 August and 25 December are no holidays taken. none: only your own days are.',
+      'de-CH': 'common (Standard): 1. Januar, Auffahrt, 1. August und 25. Dezember zählen nicht als Ferientag. none: nur deine eigenen Tage.',
+    },
+  },
+  {
+    key: 'hr.public_holidays',
+    schema: { type: 'string', maxLength: 2000 },
+    default: '',
+    owningCapability: 'hr.manage',
+    dialCapability: 'customize',
+    area: AREA,
+    label: { en: 'More public holidays', 'de-CH': 'Weitere Feiertage' },
+    description: {
+      en: 'Empty (default): no more days. A comma-separated list of MM-DD (every year), YYYY-MM-DD, good_friday, easter_monday, ascension, whit_monday or corpus_christi: a holiday on such a day is not a day taken.',
+      'de-CH': 'Leer (Standard): keine weiteren Tage. Eine Liste, durch Komma getrennt: MM-TT (jedes Jahr), JJJJ-MM-TT, good_friday (Karfreitag), easter_monday (Ostermontag), ascension (Auffahrt), whit_monday (Pfingstmontag) oder corpus_christi (Fronleichnam). Ferien an einem solchen Tag zählen nicht als bezogen.',
     },
   },
   {

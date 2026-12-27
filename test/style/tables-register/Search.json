@@ -1,0 +1,23 @@
+{
+  "surfaces/Search/SearchPalette.tsx#SearchPalette:rows:1": {
+    "what": "hits of the search",
+    "role": "main",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the best hit first is the order"
+  },
+  "surfaces/Search/SearchPalette.tsx#SearchPalette:rows:2": {
+    "what": "hits by kind",
+    "role": "main",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the best hit first is the order"
+  },
+  "surfaces/Search/Search.tsx#search-hit-list:seen": {
+    "what": "hits of the search page",
+    "role": "main",
+    "todo": "keep",
+    "loads": "paged, by cursor",
+    "why": "the best hit first is the order"
+  }
+}

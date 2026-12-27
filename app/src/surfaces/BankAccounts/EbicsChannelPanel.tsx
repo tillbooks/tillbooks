@@ -22,7 +22,7 @@ import { Skeleton, ErrorBanner, refusalText } from '../../components/states';
 import { Select } from '../../components/Select';
 import { ActionFeedback } from '../../components/ActionFeedback';
 import { OverflowMenu } from '../../components/OverflowMenu';
-import { IconButton } from '../../components/IconButton';
+import { PageExplain } from '../../components/PageExplain';
 import { maskIban, type BankAccount } from './model';
 import { AutoSyncControl, type AutoSyncDto } from './AutoSyncControl';
 import { bankParams, channelRefusal, jumpsOfSync, numberJumpText, type NumberJump } from './channelWording';
@@ -213,7 +213,7 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
   const [keysMatch, setKeysMatch] = useState(false);
   // The connection whose bank keys were just confirmed: its status line says so in one word.
   const [keysConfirmed, setKeysConfirmed] = useState<string | null>(null);
-  const [fetched, setFetched] = useState<{ connectionId: string; imported: number; waiting: number; jumps: NumberJump[] } | null>(null);
+  const [fetched, setFetched] = useState<{ connectionId: string; imported: number; waiting: number; jumps: NumberJump[]; batchKept: boolean } | null>(null);
   const [connectOpen, setConnectOpen] = useState(false);
   const [form, setForm] = useState({ url: '', hostId: '', partnerId: '', userId: '', bankAccountId: '' });
   // A36-U4: a stable id base so each EBICS host field carries a visible <label for>, matching the
@@ -436,12 +436,13 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
         setNoticeBank(bankOfConnection(connectionId));
         setNotice(body);
       } else {
-        const statements = ((body as Record<string, unknown>).statements as { final?: boolean; outcome?: string; notice?: unknown; jump?: unknown }[] | undefined) ?? [];
+        const statements = ((body as Record<string, unknown>).statements as { final?: boolean; outcome?: string; notice?: unknown; jump?: unknown; warnings?: string[] }[] | undefined) ?? [];
         setFetched({
           connectionId,
           imported: statements.filter((x) => x.outcome === 'imported').length,
           waiting: statements.filter((x) => x.final !== true).length,
           jumps: jumpsOfSync(statements),
+          batchKept: statements.some((x) => x.warnings?.includes('batch_kept_as_one_line') === true),
         });
       }
       void load();
@@ -511,11 +512,14 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
   const hasChannel = channels.some((c) => c.state !== 'retired');
   const showAddMenu = canPay && hasChannel && !connectOpen && !managedOpen;
 
+  // What the last fetch warns of: number jumps, a batch kept as one line.
+  const fetchedNotes = fetched === null ? [] : [...fetched.jumps.map((j) => numberJumpText(t, j)), ...(fetched.batchKept ? [t('channel.feed.batchKept')] : [])];
+
   return (
     <section className="bank-channel" aria-label={t('channel.title')}>
       <div className="bank-channel-header">
         <h2 className="bank-channel-title">{t('channel.title')}</h2>
-        {!hasChannel && <IconButton icon="info" small context={t('channel.filePathNote')} />}
+        {!hasChannel && <PageExplain of="bankByHand" />}
         {showAddMenu && (
           <OverflowMenu
             quiet
@@ -680,11 +684,11 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
 
             {fetched !== null && fetched.connectionId === c.connectionId && (
               <ActionFeedback
-                tone={fetched.jumps.length > 0 ? 'warn' : 'success'}
+                tone={fetchedNotes.length > 0 ? 'warn' : 'success'}
                 landed
                 className="bank-channel-notice"
                 message={fetched.imported === 0 && fetched.waiting === 0 ? t('bankInbox.header.fetchedNothing') : t('bankInbox.header.fetched', { imported: fetched.imported, waiting: fetched.waiting })}
-                {...(fetched.jumps.length > 0 ? { detail: fetched.jumps.map((j) => numberJumpText(t, j)).join(' ') } : {})}
+                {...(fetchedNotes.length > 0 ? { detail: fetchedNotes.join(' ') } : {})}
                 onDismiss={() => setFetched(null)}
                 dismissLabel={t('channel.keyReview.close')}
               />
@@ -883,7 +887,7 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
           >
             <span className="field-label-row">
               <label htmlFor="managed-bankref">{t('channel.managed.bankRef')}</label>
-              <IconButton icon="info" small context={t('channel.managed.formIntro')} />
+              <PageExplain of="bankConsent" />
             </span>
             <input
               className="field"
@@ -1002,6 +1006,7 @@ const FEED_KEYS: Readonly<Record<string, string>> = {
   unsupported_multipage_statement: 'channel.feed.multipage',
   camt054_lines_refused: 'channel.feed.camt054Lines',
   unmatched_account: 'channel.feed.unmatchedAccount',
+  camt_too_large: 'channel.feed.tooLarge',
 };
 
 /** A waiting statement in words: what it is, why it waits, and what the owner does about it. */

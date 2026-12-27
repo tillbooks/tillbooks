@@ -16,6 +16,9 @@ import {
   getSettlementTableMapping,
   settlementReview,
   importSettlement,
+  settlementReadings,
+  stateSettlementPair,
+  stateSettlementReading,
   setSettlementTemplate,
   prevalidateSetSettlementTableMapping,
   prevalidateImportSettlement,
@@ -256,7 +259,10 @@ test('US-A43.3: two overlapping exports book every row once; changed money is ev
   // L2: the import refuses a document minted under a derivation nobody saved; the person saves it, confirmed.
   refused(importSettlement(t.ctx, { settlement: stripe.settlement, idempotencyKey: 'ov-4x' }), 'event_id_derivation_changed');
   must(setSettlementTableMapping(t.ctx, { ...src, mapping: stripe.mapping, headers: stripe.headers, confirmIdChange: true, idempotencyKey: 'ov-map' }));
-  must(importSettlement(t.ctx, { settlement: stripe.settlement, idempotencyKey: 'ov-4' }));
+  const waits = must(importSettlement(t.ctx, { settlement: stripe.settlement, idempotencyKey: 'ov-4' }));
+  assert.ok(waits.events.every((e) => e.outcome !== 'booked'), 'A43 §2a: the ids are confirmed; which days the second reading counts for is asked');
+  const asks = must(settlementReadings(t.ctx, src)).sources[0].asks;
+  must(stateSettlementReading(t.ctx, { ...src, reading: asks[0], answer: 'beside', idempotencyKey: 'ov-state' }));
   const restated = must(settlementFromTable(t.ctx, { ...src, content: STRIPE.replace('216.20,6.57,209.63', '216.25,6.57,209.68'), mapping: stripe.mapping }));
   const res = must(importSettlement(t.ctx, { settlement: restated.settlement, idempotencyKey: 'ov-5' }));
   assert.equal(res.events.find((e) => e.id === 'txn_inv0000000001').code, 'event_amended');
@@ -302,6 +308,8 @@ test('round 1 probe: two files with an equal 29.00 on the same day are refused i
   const head = SHOPIFY.split('\n')[0];
   const shop = { system: 'shop', processor: 'payments' };
   must(setSettlementTemplate(t.ctx, { ...shop, clearingAccountId: t.acc('1095'), kinds: templateKinds(t), idempotencyKey: 'tpl-shop' }));
+  // A43 §2c: the shop's charges are sales of its own, not the payments of the till's.
+  must(stateSettlementPair(t.ctx, { ...shop, answer: 'own', others: [{ system: src.system, processor: src.processor }], idempotencyKey: 'own-shop' }));
   const sa = must(settlementFromTable(t.ctx, { ...shop, content: [head, '2026-07-10 09:00:00 +0200,charge,#9101,visa,online,paid,2026-07-12,2026-07-12,29.00,0.87,28.13'].join('\n') }));
   const sb = must(settlementFromTable(t.ctx, { ...shop, content: [head, '2026-07-10 16:30:00 +0200,charge,#9102,visa,online,paid,2026-07-13,2026-07-13,29.00,0.87,28.13'].join('\n') }));
   assert.equal(must(importSettlement(t.ctx, { settlement: sa.settlement, idempotencyKey: 'r1-sa' })).booked + must(importSettlement(t.ctx, { settlement: sb.settlement, idempotencyKey: 'r1-sb' })).booked, 4);
@@ -980,6 +988,8 @@ test('US-A43.2 property: random gross amounts at 2.6, 3.8 and 8.1 % never refuse
   for (let seed = 1; seed <= SEEDS; seed += 1) {
     const t = settlementWorld();
     const next = rng(seed);
+    // A43 §2c: each of the three invented tills has sales of its own.
+    must(setSetting(t.ctx, { key: 'settlement.same_event_again', value: 'book', reason: 'Testfall (erfunden): jede Quelle hat eigene Verkäufe', idempotencyKey: `own-sales-${seed}` }));
     for (const c of codes) {
       const system = `prop-${c.code.toLowerCase()}`;
       must(setSettlementTemplate(t.ctx, {

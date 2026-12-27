@@ -15,7 +15,7 @@ import { settingsSet } from '../../dist/core/settings/index.js';
 import { createAccount } from '../../dist/core/accounts/index.js';
 import { allocatePayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
 import { reverseEntry } from '../../dist/core/ledger/index.js';
-import { computeVatReturn } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { computeFxRevaluation } from '../../dist/core/fx/index.js';
 
 afterEach(assertClaimInvariantHolds);
@@ -111,7 +111,8 @@ test('R2-6: a fixed-CHF EUR Anzahlung: 3806/4906 nets to zero, 2030 is CHF only,
   const t = world();
   seedRate(t.ctx, { currency: 'EUR', rate: '0.95', asOf: '2026-07-20' });
   must(createAccount(t.ctx, { number: '2030', name: 'Erhaltene Anzahlungen', type: 'liability', idempotencyKey: 'r2-6-2030' }), '2030');
-  const eur = must(createBankAccount(t.ctx, { name: 'EUR-Konto', iban: SAVINGS_IBAN, currency: 'EUR', ledgerAccountId: t.acc('1060'), idempotencyKey: 'r2-6-eur' }), 'eur');
+  must(createAccount(t.ctx, { number: '1025', name: 'Zweites Bankkonto', type: 'asset', idempotencyKey: 'acc-1025' }), '1025');
+  const eur = must(createBankAccount(t.ctx, { name: 'EUR-Konto', iban: SAVINGS_IBAN, currency: 'EUR', ledgerAccountId: t.acc('1025'), idempotencyKey: 'r2-6-eur' }), 'eur');
   const { lines } = importLines(t, { statementId: 'r2-6', currency: 'EUR', iban: SAVINGS_IBAN, entries: [{ ref: 'E', amountMinor: 20000, cd: 'CRDT', name: 'Muster AG' }] }, { bankAccountId: eur.bankAccountId });
   const input = { bankTxnId: lines['E'], target: { kind: 'contact', contactId: t.customerId, mode: 'anzahlung', overrideReason: 'Vorschuss' }, idempotencyKey: 'r2-6' };
   const res = must(bookBankLine(t.ctx, input), 'book');
@@ -125,7 +126,7 @@ test('R2-6: a fixed-CHF EUR Anzahlung: 3806/4906 nets to zero, 2030 is CHF only,
   for (const id of res.entryIds) assert.equal(reverseEntry(t.ctx, { entryId: id, idempotencyKey: `raw-${id}` }).ok, false, 'raw Storno refused');
   const undone = must(reopenBankLine(t.ctx, { bankTxnId: lines['E'], reason: 'falsch', idempotencyKey: 'r2-6-r' }), 'reopen');
   assert.equal(undone.reversedEntryIds.length, 2);
-  for (const n of ['1060', '2030', '3806', '4906']) assert.equal(balanceOf(t.store, t.workspaceId, n), 0, n);
+  for (const n of ['1025', '2030', '3806', '4906']) assert.equal(balanceOf(t.store, t.workspaceId, n), 0, n);
   assert.deepEqual(must(computeFxRevaluation(t.ctx, { periodEnd: '2026-07-31' }), 'reval').positions, []);
 });
 

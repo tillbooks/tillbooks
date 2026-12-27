@@ -1,0 +1,9 @@
+{
+  "surfaces/CycleCounts/CycleCounts.tsx#CycleCounts:datatable:1": {
+    "what": "the loading and error state of Inventuren",
+    "role": "state",
+    "todo": "done",
+    "loads": "all",
+    "why": "goes: the one table shows its own states"
+  }
+}

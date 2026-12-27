@@ -21,6 +21,7 @@ import {
   createBankAccount,
   setCreditorBankProfile,
   listPayableOpenItems,
+  countPayableOpenItems,
   createPaymentBatch,
   generatePain001,
   getPaymentBatch,
@@ -76,12 +77,17 @@ test('A18: a 2-bill batch generates a valid pain.001 with the exact NbOfTxs/Ctrl
 
   const payable = must(listPayableOpenItems(ctx, {}), 'list_payable');
   assert.equal(payable.items.length, 2);
+  assert.equal(must(countPayableOpenItems(ctx), 'count').n, 2, 'both bills are still to pay');
   assert.ok(payable.items.every((i) => i.hasCreditorProfile && i.batchable));
 
   const batch = must(
     createPaymentBatch(ctx, { bankAccountId, itemIds: bills, executionDate: '2027-01-11', idempotencyKey: 'batch-1' }),
     'create_payment_batch',
   );
+
+  // supplier-payments-2: a bill in a live run is that run's, so the area figure no longer counts it as to pay.
+  assert.equal(must(countPayableOpenItems(ctx), 'count').n, 0, 'no bill in a live run is counted as to pay');
+  assert.ok(must(listPayableOpenItems(ctx, {}), 'list_payable').items.every((i) => i.alreadyBatchedInto === batch.batchId), 'the read still names them with their run');
 
   const generated = must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: 'gen-1' }), 'generate_pain001');
   assert.equal(generated.nbOfTxs, 2);
@@ -341,4 +347,12 @@ test('A18 §7 tripwire: set_creditor_bank_profile and mark_batch_paid are NOT au
   // The two accepted automation actions (§6b) must stay OFF the list, or the spec's own claim is false.
   assert.ok(!NOT_AUTOMATABLE.has('create_payment_batch'));
   assert.ok(!NOT_AUTOMATABLE.has('generate_pain001'));
+});
+
+test('supplier-payments-2: list_payable tells a caller, in the text it is shown, that a bill in a run is counted and how to see it', async () => {
+  const tools = JSON.parse(await readFile(new URL('../../schemas/tools.json', import.meta.url), 'utf8')).tools;
+  const { description } = tools.find((t) => t.name === 'list_payable');
+  // The advertised text is cut at its budget (D213): the sentence has to stand before the cut.
+  assert.match(description, /counted in total/);
+  assert.match(description, /alreadyBatchedInto names that run, null means still to pay/);
 });

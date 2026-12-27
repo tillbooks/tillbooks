@@ -1,0 +1,44 @@
+{
+  "components/BookAgain.tsx#AssignedDialog:rows:1": {
+    "what": "the receipts a booking keeps, in a dialog",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a handful of choices in a dialog"
+  },
+  "components/TableList/TableColumnsMenu.tsx#OneList:rows:1": {
+    "what": "the columns of a list with their boxes and pins, in the page's gear",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a choice in a menu, in the order the person drags it to"
+  },
+  "components/charts/ChartFigure.tsx#ChartFigure:table:1": {
+    "what": "the figures of a chart, for a screen reader",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "hidden on screen: the text version of the chart, in the chart's own order"
+  },
+  "components/charts/InsightChart.tsx#KeyFigure:table:1": {
+    "what": "the last three months under a key figure",
+    "role": "report",
+    "todo": "keep",
+    "loads": "all",
+    "why": "three months in the order of time"
+  },
+  "components/charts/InsightChart.tsx#ValueTable:table:1": {
+    "what": "the values of a chart as a table",
+    "role": "report",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a cross table: one row per name and one column per series, in the order of the chart"
+  },
+  "components/charts/InsightRows.tsx#InsightRing:rows:1": {
+    "what": "the parts of a ring chart",
+    "role": "report",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a chart's legend, in the order of its slices"
+  }
+}

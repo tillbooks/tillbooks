@@ -78,8 +78,11 @@ jobs:
           node-version: '22'
       - name: Install (root and Studio)
         shell: bash
+        # --ignore-scripts: better-sqlite3 ships its binaries in the package (prebuilds/). Without the
+        # flag `npm ci` still tries `node-gyp rebuild` for it, which fails on the Windows runner (no
+        # usable Visual Studio is found): the red install step of 1.0.0-beta.11 and 11.1.
         run: |
-          npm ci --no-audit --no-fund
+          npm ci --no-audit --no-fund --ignore-scripts
           (cd app && npm ci --no-audit --no-fund)
       - name: Build the server payload
         shell: bash
@@ -128,7 +131,7 @@ jobs:
           for f in TILL-*; do
             if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi > "$f.sha256"
           done
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: till-desktop-${{ matrix.platform }}
           path: packaging/desktop/out/TILL-*
@@ -151,7 +154,7 @@ jobs:
           case "$TAG" in
             *[!A-Za-z0-9._+-]*|''|-*) echo "refusing tag '$TAG'"; exit 2 ;;
           esac
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: till-desktop-*
           merge-multiple: true

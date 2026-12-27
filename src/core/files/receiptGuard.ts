@@ -54,6 +54,7 @@ import { err } from '../result.js';
 import type { Err } from '../result.js';
 import { getSetting } from '../settings/settings.js';
 import { isGovernedSeat } from '../access/capability.js';
+import { liveAllocation } from '../payments/allocationLive.js';
 
 /** The record kinds a receipt is BOOKED on (or on its way to a booking: a draft bill already counts). */
 export const RECEIPT_BOOKING_KINDS: readonly string[] = ['journal_entry', 'document', 'payment', 'bank_txn', 'vendor_bill', 'expense_claim'];
@@ -88,6 +89,7 @@ export const RECEIPT_DOORS: Readonly<Record<string, string>> = {
 
 /** What is deliberately NOT a door, each with its reason (same keys, same scan). */
 export const RECEIPT_GUARD_EXEMPT: Readonly<Record<string, string>> = {
+  'src/core/files/retainedRunRepair.ts#linkRetainedRuns': 'F01 generation 37: links the file TILL itself drew for a report run to that run (not a booking kind) and gives it its date; it never files a receipt on a booking, and a file linked elsewhere keeps its link',
   'src/core/files/files.ts#repointFileLinks': 'a contact merge re-points the links of the merged-away record to its survivor: no booking kind, no new booking',
   'src/core/deals/dealsW5.ts#mergeDeals': 'a deal merge (deals_merge, C01 W5) re-points the files filed on the merged-away deal to its survivor, entity_kind = \'deal\' fixed in the statement: no booking kind, no new booking',
   'src/core/banking/bankLines.ts#supersedeActiveLink': 'a reopen supersedes the active decision: the line stops being live, nothing is booked',
@@ -290,7 +292,7 @@ export function settledByBankLine(ctx: WorkspaceContext, bankTxnId: string): Set
   for (const paymentId of payments) {
     out.add(key('payment', paymentId));
     const allocations = ctx.store.db
-      .prepare('SELECT target_kind, target_id FROM payment_allocation WHERE workspace_id = ? AND payment_id = ?')
+      .prepare(`SELECT a.target_kind, a.target_id FROM payment_allocation a WHERE a.workspace_id = ? AND a.payment_id = ? AND ${liveAllocation('a')}`)
       .all(ctx.workspaceId, paymentId) as { target_kind: string; target_id: string }[];
     for (const a of allocations) out.add(key(a.target_kind, a.target_id));
     const entry = ctx.store.db.prepare('SELECT journal_entry_id FROM payment WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, paymentId) as
@@ -362,7 +364,8 @@ export function receiptHolders(ctx: WorkspaceContext, sha256: string, q: HolderQ
       `SELECT f.id, f.entity_kind, f.entity_id FROM stored_file f
         WHERE f.workspace_id = ? AND f.sha256 = ? AND f.entity_kind IN (${marks})
           AND CASE f.entity_kind
-                WHEN 'journal_entry' THEN NOT EXISTS (SELECT 1 FROM journal_entry r WHERE r.workspace_id = f.workspace_id AND r.reverses_entry_id = f.entity_id)
+                WHEN 'journal_entry' THEN EXISTS (SELECT 1 FROM journal_entry e WHERE e.workspace_id = f.workspace_id AND e.id = f.entity_id)
+                                      AND NOT EXISTS (SELECT 1 FROM journal_entry r WHERE r.workspace_id = f.workspace_id AND r.reverses_entry_id = f.entity_id)
                 WHEN 'vendor_bill' THEN EXISTS (SELECT 1 FROM vendor_bill b WHERE b.workspace_id = f.workspace_id AND b.id = f.entity_id AND b.status <> 'void')
                 WHEN 'expense_claim' THEN EXISTS (SELECT 1 FROM expense_claim c WHERE c.workspace_id = f.workspace_id AND c.id = f.entity_id AND c.status NOT IN ('rejected', 'cancelled', 'reversed'))
                 WHEN 'document' THEN EXISTS (SELECT 1 FROM document d WHERE d.workspace_id = f.workspace_id AND d.id = f.entity_id AND d.status <> 'cancelled')
@@ -768,6 +771,7 @@ function draftGuardHolders(ctx: WorkspaceContext, verb: string, input: Record<st
       return f === undefined ? [] : receiptHolders(ctx, f.sha256, { target: { kind: 'vendor_bill', id: text(input.vendorBillId) } });
     }
     case 'create_vendor_bill':
+    case 'create_supplier_prepayment_invoice':
     case 'record_expense': {
       const f = fileRowOf(ctx, text(input.receiptRef));
       return f === undefined ? [] : receiptHolders(ctx, f.sha256, { target: { kind: 'vendor_bill', id: null } });

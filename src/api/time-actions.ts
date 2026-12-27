@@ -113,14 +113,14 @@ export function timeActions(h: TimeActionHelpers): readonly ActionDef[] {
     ctxAction(
       'time_stop',
       'write:correctable:internal',
-      'Stoppe den laufenden Timer: stamps ended_at and computes the full elapsed minutes, midnight crossings included (the entry keeps its started_at day). A timer over time.timer_max_minutes (default 600) refuses with timer_too_long and the elapsed minutes: pass endedAt (the real end) or keepElapsed:true. Stopping another person timer needs time.edit_others (not_your_entry). The entry stays open, or approved when time.approval is off.',
+      'Stoppe den laufenden Timer: stamps ended_at and computes the full elapsed minutes, midnight crossings included (the entry keeps its started_at day). A timer over time.timer_max_minutes (default 600) refuses with timer_too_long and the elapsed minutes: pass endedAt (the real end) or keepElapsed:true. Stopping another person timer needs time.edit_others (not_your_entry). The entry stays open, or approved when time.approval is off. Under time.overlap = warn (default) an entry that stands at the same time as another one of the person is saved and warns entries_overlap with that entryId.',
       ctxSchema({ entryId: STR, endedAt: STR, keepElapsed: BOOL, idempotencyKey: STR }, ['entryId']),
       (ctx, input) => timeStop(ctx, as(input)),
     ),
     ctxAction(
       'time_log',
       'write:reversible:internal',
-      'Erfasse Zeit manuell (nachtragen): a finished entry with startedAt and minutes (1 to 1440), or a duration string (1,5 or 1:30 or 90), or an endedAt instant; billable by default; billableMinutes bills less than worked; priced by the rate card valid on the entry work day (OP1 snapshot; no_rate_defined with no card, invalid_minutes outside the bound). Settings may require an activity or note, cap a day or refuse overlaps; a paused or closed project or a locked period needs an audited overrideReason.',
+      'Erfasse Zeit manuell (nachtragen): a finished entry with startedAt and minutes (1 to 1440), or a duration string (1,5 or 1:30 or 90), or an endedAt instant; billable by default; billableMinutes bills less than worked; priced by the rate card valid on the entry work day (OP1 snapshot; no_rate_defined with no card, invalid_minutes outside the bound). Settings may require an activity or note, cap a day or refuse overlaps; a paused or closed project or a locked period needs an audited overrideReason. Under time.overlap = warn (default) an entry that stands at the same time as another one of the person is saved and warns entries_overlap with that entryId.',
       ctxSchema(
         {
           userId: STR,
@@ -143,7 +143,7 @@ export function timeActions(h: TimeActionHelpers): readonly ActionDef[] {
     ctxAction(
       'time_update',
       'write:correctable:internal',
-      'Bearbeite einen Zeiteintrag from a patch (minutes or duration, billableMinutes, billable, notes, startedAt, projectId, phaseId, itemId, externalRef, contactPersonId, travel): allowed while open or submitted (and approved-unbilled when time.approval is off); from approval onward the record is frozen and refuses with entry_locked. Re-pointing to another project or activity, or moving it to another day (time.redate_rate), re-resolves the rate snapshot at the entry work day; a later rate-card edit never reprices captured time. Another person entry needs time.edit_others.',
+      'Bearbeite einen Zeiteintrag from a patch (minutes or duration, billableMinutes, billable, notes, startedAt, projectId, phaseId, itemId, externalRef, contactPersonId, travel): allowed while open or submitted (and approved-unbilled when time.approval is off); from approval onward the record is frozen and refuses with entry_locked. Re-pointing to another project or activity, or moving it to another day (time.redate_rate), re-resolves the rate snapshot at the entry work day; a later rate-card edit never reprices captured time. A changed time that overlaps another entry of the person warns entries_overlap (time.overlap). Another person entry needs time.edit_others.',
       ctxSchema(
         { entryId: STR, patch: { type: 'object', properties: TIME_ENTRY_PATCH_FIELDS }, overrideReason: STR, idempotencyKey: STR },
         ['entryId', 'patch'],

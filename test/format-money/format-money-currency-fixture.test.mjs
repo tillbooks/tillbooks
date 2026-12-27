@@ -46,6 +46,7 @@ import { readFileSync } from 'node:fs';
 
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { makeContext } from '../../dist/core/context.js';
+import { seatOrigin } from '../../dist/core/origin.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
 import { createWorkspace } from '../../dist/core/setup/index.js';
@@ -59,15 +60,17 @@ const fixture = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8'));
 const AT = '2026-07-16T00:00:00.000Z';
 
 /** A EUR-base workspace with a seeded chart and a USD rate recorded. Nothing posted yet. */
-function setup() {
-  const clock = fixedClock(AT);
+function setup(at = AT) {
+  const clock = fixedClock(at);
   const ids = sequenceIdGen();
   const store = new SqliteStore({ clock });
   const { workspaceId } = createWorkspace(
     { store, clock, ids },
     { name: 'Nomadik GmbH', baseCurrency: fixture.baseCurrency },
   );
-  const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids });
+  // G24 K6b: this suite hands the context to the registry as its deps; a bare context is the host, which post_entry
+  // does not admit, so it carries the person's own seat as a REST request would.
+  const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids, origin: seatOrigin('user_1', 'rest') });
   seedChartOfAccounts(ctx, {});
   const accounts = listAccounts(ctx, {});
   assert.ok(accounts.ok, JSON.stringify(accounts));
@@ -154,11 +157,13 @@ test('the entry fixture is the live get_entry: USD lines, EUR base figures, and 
 });
 
 test('the year-close fixture is the live close_year: a BASE-currency result that NAMES its currency', () => {
-  const { ctx, workspaceId, byNumber } = setup();
+  // A day on which the year is over (D328).
+  const { ctx, workspaceId, byNumber } = setup('2027-02-15T00:00:00.000Z');
   postFixtureEntry(ctx, workspaceId, byNumber);
   const res = getAction('close_year').run(ctx, {
     workspaceId,
     year: fixture.entry.date.slice(0, 4),
+    missingRatesSeen: ['USD'], // the fixture's book has no year-end rate, which a year close asks about (G22 §11.6)
     idempotencyKey: 'y1',
   });
   assert.ok(res.ok, JSON.stringify(res));

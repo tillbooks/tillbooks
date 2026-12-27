@@ -15,6 +15,11 @@ import { resolveServedActor } from '../../dist/api/session.js';
 import { SERVED_STRANGER_ACTOR } from '../../dist/core/access/index.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
+// Verwaltung unit 2: the local agent seat is governed and never writes access on a provisioned book (person_only); the
+// local owner here is the studio seat, the file holder in person.
+const localOwnerDeps = () => ({ ...freshDeps(), actor: 'studio' });
+import { fixtureDb } from '../support/access-fixture.mjs';
+
 const call = (deps, name, input) => getAction(name).run(deps, input);
 
 function served(deps, subject) {
@@ -30,13 +35,13 @@ function invite(deps, workspaceId, email, role, key, extra = {}) {
 
 /** Push every un-accepted invite for the address into the past, the way a month does. */
 function expireInvites(deps, workspaceId, email) {
-  deps.store.db
+  fixtureDb(deps.store)
     .prepare("UPDATE invite SET expires_at = '2020-01-01T00:00:00.000Z' WHERE workspace_id = ? AND email = ? AND accepted_at IS NULL")
     .run(workspaceId, email);
 }
 
 test('a pending member with a LIVE invite is still already_member: no second token beside a live one', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const first = invite(deps, workspaceId, BOB, 'viewer', 'i1');
   assert.equal(first.ok, true);
@@ -50,7 +55,7 @@ test('a pending member with a LIVE invite is still already_member: no second tok
 });
 
 test('an EXPIRED pending invite is replaced in place: same member id, fresh token, the new role, and the old token still refuses', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const first = invite(deps, workspaceId, BOB, 'viewer', 'i1');
   assert.equal(first.ok, true);
@@ -88,7 +93,7 @@ test('an EXPIRED pending invite is replaced in place: same member id, fresh toke
 });
 
 test('a served stranger stays a stranger until the fresh token is redeemed: whoami holds nothing, a read is refused', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const first = invite(deps, workspaceId, BOB, 'viewer', 'i1');
   expireInvites(deps, workspaceId, BOB);
@@ -110,7 +115,7 @@ test('a served stranger stays a stranger until the fresh token is redeemed: whoa
 });
 
 test('an ACCEPTED member re-invited is still already_member, expired invites or not', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const first = invite(deps, workspaceId, BOB, 'viewer', 'i1');
   const redeemed = call(served(deps, BOB), 'accept_invite', { token: first.token });
@@ -124,7 +129,7 @@ test('an ACCEPTED member re-invited is still already_member, expired invites or 
 });
 
 test('the re-invite is idempotent on its key: a replay returns the same token and writes no second row', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const first = invite(deps, workspaceId, BOB, 'viewer', 'i1');
   expireInvites(deps, workspaceId, BOB);
@@ -137,7 +142,7 @@ test('the re-invite is idempotent on its key: a replay returns the same token an
 });
 
 test('a revoked member fails on the very next request, and re-inviting them afterwards mints a new pending row', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const first = invite(deps, workspaceId, BOB, 'bookkeeper', 'i1');
   call(served(deps, BOB), 'accept_invite', { token: first.token });
@@ -165,7 +170,7 @@ test('a revoked member fails on the very next request, and re-inviting them afte
 });
 
 test('the kind travels with the identity across the re-invite: an agent address re-invited without a kind stays an agent', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const first = invite(deps, workspaceId, 'bot@seeblick.example', 'agent', 'i1', { kind: 'agent' });
   assert.equal(first.kind, 'agent');
@@ -179,7 +184,7 @@ test('the kind travels with the identity across the re-invite: an agent address 
 });
 
 test('§H-TENANT: the re-invite is scoped to ONE mandate: a LIVE W2 seat, a revoked address and a stranger in W2 are all untouched', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const w1 = mintWorkspace(deps, 'Mandate One', 'ws1').workspaceId;
   const w2 = mintWorkspace(deps, 'Mandate Two', 'ws2').workspaceId;
 

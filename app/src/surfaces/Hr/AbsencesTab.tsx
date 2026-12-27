@@ -11,23 +11,26 @@
  * the page head's `+ Abwesenheit` (`command`) or the empty list's action. In the person layout C (`employeeId`) the
  * list is one person's, without the person column, and the add row records for that person.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useCan } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatDate } from '../../i18n';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useJustAdded, useTableList, type TableColumn } from '../../components/TableList';
 import { Select } from '../../components/Select';
 import { DateField } from '../../components/DateField';
 import { Status } from '../../components/Status';
 import { FilterBar } from '../../components/FilterBar';
 import { IconButton } from '../../components/IconButton';
 import { EmptyState, ErrorBanner, PermissionDenied, refusalText } from '../../components/states';
+import { PhoneHeads } from './listParts';
 import { ABSENCE_KINDS, newKey, parseAbsence, parseEmployee, rowsOf, type Absence, type Employee, type HrCommand } from './model';
 
 const FULL_DAY = 'full';
+const absenceKey = (a: Absence): string => a.id;
 
 export interface AbsencesTabProps {
   /** One person's absences (the person layout C). */
@@ -53,6 +56,8 @@ export function AbsencesTab({ employeeId: fixedEmployee, command = null, onComma
   const [denied, setDenied] = useState(false);
   const [writeError, setWriteError] = useState<Err | null>(null);
   const [search, setSearch] = useState('');
+  // The absence just recorded is seen, whatever the heads filter (`useJustAdded`).
+  const added = useRef<(key: string | null | undefined) => void>(() => {});
   const [adding, setAdding] = useState(false);
   const startAdd = useCallback(() => {
     setAdding(true);
@@ -121,6 +126,8 @@ export function AbsencesTab({ employeeId: fixedEmployee, command = null, onComma
       return;
     }
     setForm({ ...form, from: null, to: null, half: FULL_DAY });
+    setSearch('');
+    added.current(String((res.body as Record<string, unknown>).absenceId ?? ''));
     await load(true);
     onChanged?.();
   };
@@ -137,48 +144,88 @@ export function AbsencesTab({ employeeId: fixedEmployee, command = null, onComma
     onChanged?.();
   };
 
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return absences.filter((a) => (fixedEmployee === undefined || a.employeeId === fixedEmployee) && (q === '' || (names.get(a.employeeId) ?? '').toLowerCase().includes(q)));
-  }, [absences, search, fixedEmployee, names]);
+  // The person's own list (layout C) holds that person's rows only.
+  const rows = useMemo(() => (fixedEmployee === undefined ? absences : absences.filter((a) => a.employeeId === fixedEmployee)), [absences, fixedEmployee]);
+  const columns = useMemo<TableColumn<Absence>[]>(() => {
+    const until = (a: Absence): string => {
+      if (a.halfDay !== null) return t(`hr.absence.half.${a.halfDay}`);
+      if (a.openEnd || a.toDate === null) return t('hr.absence.open');
+      return formatDate(a.toDate);
+    };
+    const period = (a: Absence): string => {
+      if (a.halfDay !== null) return `${formatDate(a.fromDate)}, ${t(`hr.absence.half.${a.halfDay}`)}`;
+      if (a.openEnd || a.toDate === null) return t('hr.absence.openEnd', { from: formatDate(a.fromDate) });
+      return a.toDate === a.fromDate ? formatDate(a.fromDate) : `${formatDate(a.fromDate)} – ${formatDate(a.toDate)}`;
+    };
+    // The one text column is the person (or, in one person's list, the kind). At phone width a row reads as two
+    // lines (Hr.css `hr-ph`): who and the dates, then the kind and the state.
+    return [
+      ...(fixedEmployee === undefined
+        ? [{ key: 'person', header: t('spesen.col.person'), name: true, fill: true, value: (a: Absence) => names.get(a.employeeId) ?? '', render: (a: Absence) => <span data-ph="a" title={names.get(a.employeeId) ?? ''}>{names.get(a.employeeId) ?? ''}</span> }]
+        : []),
+      // A kind of absence is a category, not a state: the word alone, no text glyph.
+      {
+        key: 'kind',
+        header: t('hr.absence.col.kind'),
+        kind: 'category',
+        ...(fixedEmployee !== undefined ? { name: true, fill: true } : {}),
+        value: (a) => t(`hr.absence.kind.${a.kind}`),
+        render: (a) => <span data-ph={fixedEmployee === undefined ? 'c' : 'a'}>{t(`hr.absence.kind.${a.kind}`)}</span>,
+      },
+      {
+        key: 'from',
+        header: t('hr.absence.from'),
+        kind: 'date',
+        value: (a) => a.fromDate,
+        render: (a) => (
+          <span className="t-num" title={period(a)} data-ph="b">
+            {formatDate(a.fromDate)}
+            <span className="hr-ph-only"> – {until(a)}</span>
+          </span>
+        ),
+      },
+      {
+        key: 'to',
+        header: t('hr.absence.to'),
+        kind: 'date',
+        // A half day ends the day it starts; an open end has no day.
+        value: (a) => (a.halfDay !== null ? a.fromDate : a.openEnd ? null : a.toDate),
+        blankLabel: t('hr.absence.open'),
+        render: (a) => <span className="t-num">{until(a)}</span>,
+      },
+      {
+        key: 'status',
+        header: t('hr.claim.status'),
+        kind: 'status',
+        value: (a) => (a.status === 'cancelled' ? t('hr.absence.cancelled') : null),
+        blankLabel: t('hr.absence.recorded'),
+        render: (a) => (a.status === 'cancelled' ? <span data-ph="d"><Status kind="inactive" label={t('hr.absence.cancelled')} /></span> : ''),
+      },
+    ];
+  }, [t, names, fixedEmployee]);
+  const keep = useCallback((a: Absence) => (names.get(a.employeeId) ?? '').toLowerCase().includes(search.trim().toLowerCase()), [names, search]);
+  const list = useTableList<Absence>({
+    id: 'hr-absences',
+    // Filters that name a person are one company's own.
+    headId: `hr-absences.${workspaceId ?? ''}`,
+    name: t('hr.tab.absences'),
+    columns,
+    rows,
+    rowKey: absenceKey,
+    loads: 'all',
+    ...(search.trim() === '' ? {} : { keep }),
+    // One person's list is another one each time: its filter and sort end with it.
+    ...(fixedEmployee === undefined ? {} : { remember: false }),
+    defaultSort: { key: 'from', dir: 'desc' },
+  });
+  added.current = useJustAdded(list);
 
-  const until = (a: Absence): string => {
-    if (a.halfDay !== null) return t(`hr.absence.half.${a.halfDay}`);
-    if (a.openEnd || a.toDate === null) return t('hr.absence.open');
-    return formatDate(a.toDate);
-  };
-
-  const period = (a: Absence): string => {
-    if (a.halfDay !== null) return `${formatDate(a.fromDate)}, ${t(`hr.absence.half.${a.halfDay}`)}`;
-    if (a.openEnd || a.toDate === null) return t('hr.absence.openEnd', { from: formatDate(a.fromDate) });
-    return a.toDate === a.fromDate ? formatDate(a.fromDate) : `${formatDate(a.fromDate)} – ${formatDate(a.toDate)}`;
-  };
-
-  // The one text column is the person (or, in one person's list, the kind). At phone width a row reads as two
-  // lines (Hr.css `hr-ph`): who and the dates, then the kind and the state.
-  const columns: DataTableColumn<Absence>[] = [
-    ...(fixedEmployee === undefined
-      ? [{ key: 'person', header: t('spesen.col.person'), fill: true, render: (a: Absence) => <span data-ph="a" title={names.get(a.employeeId) ?? ''}>{names.get(a.employeeId) ?? ''}</span> }]
-      : []),
-    // A kind of absence is a category, not a state: the word alone, no text glyph.
-    { key: 'kind', header: t('hr.absence.col.kind'), ...(fixedEmployee !== undefined ? { fill: true } : {}), render: (a) => <span data-ph={fixedEmployee === undefined ? 'c' : 'a'}>{t(`hr.absence.kind.${a.kind}`)}</span> },
-    {
-      key: 'from',
-      header: t('hr.absence.from'),
-      render: (a) => (
-        <span className="t-num" title={period(a)} data-ph="b">
-          {formatDate(a.fromDate)}
-          <span className="hr-ph-only"> – {until(a)}</span>
-        </span>
-      ),
-    },
-    { key: 'to', header: t('hr.absence.to'), render: (a) => <span className="t-num">{until(a)}</span> },
-    {
-      key: 'status',
-      header: t('hr.claim.status'),
-      render: (a) => (a.status === 'cancelled' ? <span data-ph="d"><Status kind="inactive" label={t('hr.absence.cancelled')} /></span> : ''),
-    },
-  ];
+  const emptyState =
+    search.trim() !== '' ? (
+      <EmptyState title={t('hr.empty.absences')} filtered={{ onClear: () => setSearch(''), clearLabel: t('spesen.filter.clear') }} />
+    ) : (
+      <EmptyState title={t('hr.empty.absences')} {...(canManage ? { action: { label: t('hr.absence.add'), onClick: startAdd } } : {})} />
+    );
 
   if (denied) return <PermissionDenied title={t('hr.denied.title')} body={t('hr.denied.body')} />;
   if (failed) return <ErrorBanner context="read" message={t('hr.error.load')} onRetry={() => void load()} />;
@@ -194,8 +241,11 @@ export function AbsencesTab({ employeeId: fixedEmployee, command = null, onComma
           onClear={() => setSearch('')}
           clearLabel={t('spesen.filter.clear')}
           active={search.trim() !== ''}
-        />
+        >
+          <PhoneHeads view={list.view} />
+        </FilterBar>
       )}
+      {fixedEmployee !== undefined && <PhoneHeads view={list.view} />}
       {canManage && adding && (
         <form
           className="form-line hr-form"
@@ -244,9 +294,7 @@ export function AbsencesTab({ employeeId: fixedEmployee, command = null, onComma
       )}
       {writeError !== null && <ErrorBanner error={writeError} message={refusalText(t, writeError, { own: 'hr.error' })} />}
       <DataTable
-        columns={columns}
-        rows={visible}
-        rowKey={(a) => a.id}
+        list={list}
         loading={loading}
         caption={t('hr.tab.absences')}
         rowClassName={(a) => (a.status === 'cancelled' ? 'hr-cancelled' : undefined)}
@@ -257,13 +305,8 @@ export function AbsencesTab({ employeeId: fixedEmployee, command = null, onComma
               rowActionsLabel: (a: Absence) => t('hr.absence.actions', { name: names.get(a.employeeId) ?? '', date: formatDate(a.fromDate) }),
             }
           : {})}
-        emptyState={
-          search.trim() !== '' ? (
-            <EmptyState title={t('hr.empty.absences')} filtered={{ onClear: () => setSearch(''), clearLabel: t('spesen.filter.clear') }} />
-          ) : (
-            <EmptyState title={t('hr.empty.absences')} {...(canManage ? { action: { label: t('hr.absence.add'), onClick: startAdd } } : {})} />
-          )
-        }
+        emptyState={emptyState}
+        noMatch={list.view.activeCount === 0 ? emptyState : undefined}
       />
     </div>
   );

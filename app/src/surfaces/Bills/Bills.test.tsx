@@ -27,6 +27,8 @@ import { CapabilitiesContext, CAP, type Capabilities } from '../../lib/capabilit
 import { neverSettles, watchReads } from '../../test-transport';
 import { billErrorMessage } from './BillEditor';
 import { defaultDueDate, todayIso } from './model';
+import { PrefsProvider } from '../../lib/prefs';
+import { seededPrefs } from '../Items/testPrefs';
 import Bills from './index';
 import { findBillRow, getBillRow, openBillRow, queryBillRow } from './testKit';
 
@@ -151,7 +153,9 @@ function renderBills(canned: Canned = HAPPY, options: RenderOptions = {}) {
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
           <TillClientProvider client={client}>
-            <Bills />
+            <PrefsProvider store={seededPrefs({ 'payables.page_layout': 'list', 'payables.row_open': 'panel', 'payables.aging': 'show' })}>
+              <Bills />
+            </PrefsProvider>
           </TillClientProvider>
         </WorkspaceProvider>
       </I18nProvider>
@@ -686,7 +690,7 @@ const TERMS_CONTACTS = ok({
 /** The drawer's controls in DOM order, outside the pinned footer: what a person is asked. */
 function drawerInputs(dialog: HTMLElement): string[] {
   const form = dialog.querySelector('.bill-form') as HTMLElement;
-  return [...form.querySelectorAll('input:not([type="hidden"]), [aria-haspopup="listbox"]')].map((el) => {
+  return [...form.querySelectorAll('input:not([type="hidden"], .date-field__native), [aria-haspopup="listbox"]')].map((el) => {
     const aria = el.getAttribute('aria-label');
     if (aria !== null) return aria;
     const label = (el as HTMLInputElement).labels?.[0];
@@ -942,14 +946,14 @@ describe('D152: the capture drawer infers before it asks', () => {
     await pickVendor(dialog, 'Lieferant GmbH');
     // Across a month end: 31.01.2026 + 30 days is 02.03.2026 (2026 is no leap year).
     fireEvent.change(dialog.querySelector('#bill-date') as HTMLElement, { target: { value: '2026-01-31' } });
-    expect(within(dialog).getByLabelText('Fällig')).toHaveValue('2026-03-02');
+    expect(within(dialog).getByLabelText('Fällig')).toHaveValue('02.03.2026');
     expect(defaultDueDate('2026-01-31', 30)).toBe('2026-03-02');
     // Where it comes from is the (i)'s description, not a sentence on the form.
     const info = within(dialog).getByRole('button', { name: 'Woher das Fälligkeitsdatum kommt' });
     expect(document.getElementById(info.getAttribute('aria-describedby') ?? '')).toHaveTextContent('30 Tage');
     // A vendor whose terms are 0 (due immediately, D163): due on the bill date.
     await pickVendor(dialog, 'Werkstoff AG');
-    expect(within(dialog).getByLabelText('Fällig')).toHaveValue('2026-01-31');
+    expect(within(dialog).getByLabelText('Fällig')).toHaveValue('31.01.2026');
     expect(document.getElementById(
       within(dialog).getByRole('button', { name: 'Woher das Fälligkeitsdatum kommt' }).getAttribute('aria-describedby') ?? '',
     )).toHaveTextContent('Zahlung sofort');
@@ -984,10 +988,10 @@ describe('D152: the capture drawer infers before it asks', () => {
     await pickVendor(dialog, 'Lieferant GmbH');
     await userEvent.type(dialog.querySelector('#bill-amount') as HTMLElement, '200');
     await chooseAccount(dialog, '6500');
-    fireEvent.change(within(dialog).getByLabelText('Fällig'), { target: { value: '2026-12-24' } });
+    fireEvent.change(within(dialog).getByLabelText('Fällig'), { target: { value: '24.12.2026' } });
     // The bill date moves; the date the person typed does not.
     fireEvent.change(dialog.querySelector('#bill-date') as HTMLElement, { target: { value: '2026-11-01' } });
-    expect(within(dialog).getByLabelText('Fällig')).toHaveValue('2026-12-24');
+    expect(within(dialog).getByLabelText('Fällig')).toHaveValue('24.12.2026');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Buchen' }));
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0].dueDate).toBe('2026-12-24');
@@ -1035,7 +1039,7 @@ describe('D152: the capture drawer infers before it asks', () => {
     fireEvent.change(dialog.querySelector('#bill-date') as HTMLElement, { target: { value: '2026-01-31' } });
     // No terms of its own: the Standard-Zahlungsfrist, 20 days, across the month end.
     await pickVendor(dialog, 'Ohne Frist AG');
-    expect(within(dialog).getByLabelText('Fällig')).toHaveValue('2026-02-20');
+    expect(within(dialog).getByLabelText('Fällig')).toHaveValue('20.02.2026');
     expect(defaultDueDate('2026-01-31', null, 20)).toBe('2026-02-20');
     expect(info()).toHaveTextContent('Standard-Zahlungsfrist aus dem Firmenprofil: 20 Tage');
     // Cleared, the hint names the date the ENGINE will store from the default.
@@ -1336,10 +1340,13 @@ describe('D152: the capture drawer infers before it asks', () => {
     expect(within(dialog).getByRole('button', { name: 'Speichern' })).toBeDisabled();
     // The stored code shows as stored (never re-inferred) and the stored Fälligkeit with it.
     expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('Vorsteuer Material');
-    expect(within(dialog).getByLabelText('Fällig')).toHaveValue(draft.dueDate);
+    expect(within(dialog).getByLabelText('Fällig')).toHaveValue(String(draft.dueDate).split('-').reverse().join('.'));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Buchen' }));
     await waitFor(() => expect(writes).toHaveLength(1));
-    expect(Object.keys(writes[0].input).sort()).toEqual(['idempotencyKey', 'vendorBillId', 'workspaceId']);
+    // The post carries the stamp of the bill the person saw (the approval-race fix), so a bill changed
+    // by another writer in between is refused instead of posted.
+    expect(Object.keys(writes[0].input).sort()).toEqual(['expectedFingerprint', 'idempotencyKey', 'vendorBillId', 'workspaceId']);
+    expect(writes[0].input.expectedFingerprint).toBe(draft.approvalFingerprint);
   });
 
   it('critic M1: a draft with its own Leistungsdatum is previewed at it, the date Buchen prices it at', async () => {
@@ -1403,7 +1410,9 @@ function renderSwitchable(transport: Transport, route = '/bills') {
         <WorkspaceProvider initialId="ws_a">
           <TillClientProvider client={new TillClient(transport)}>
             <Switcher />
-            <Bills />
+            <PrefsProvider store={seededPrefs({ 'payables.page_layout': 'list', 'payables.row_open': 'panel', 'payables.aging': 'show' })}>
+              <Bills />
+            </PrefsProvider>
           </TillClientProvider>
         </WorkspaceProvider>
       </I18nProvider>
@@ -1559,5 +1568,212 @@ describe('billErrorMessage', () => {
       invalid_payment_reference: 'bills.error.invalidPaymentReference',
     };
     for (const [code, key] of Object.entries(cases)) expect(billErrorMessage(t, { ok: false, error: code })).toBe(key);
+  });
+});
+
+describe('a capture half typed (D315 point 4)', () => {
+  it('is there again after the page was left, and a second Buchen after a lost answer is the same act', async () => {
+    const keys: unknown[] = [];
+    let lost = true;
+    const canned: Canned = {
+      ...HAPPY,
+      list_accounts: CONFIGURED,
+      record_expense: (input: Record<string, unknown>) => {
+        keys.push(input.idempotencyKey);
+        return lost ? reject({ error: 'transport_error' }) : ok({ vendorBillId: 'vb_new', entryId: 'e_new' });
+      },
+    };
+    const open = async () => {
+      const view = renderBills(canned);
+      await userEvent.click(await screen.findByRole('button', { name: 'Rechnung erfassen' }));
+      const dialog = await screen.findByRole('dialog');
+      await drawerSettled(dialog);
+      return { view, dialog };
+    };
+    const one = await open();
+    await pickVendor(one.dialog, 'Lieferant GmbH');
+    await userEvent.type(within(one.dialog).getByLabelText('Rechnungsnummer'), 'R-77');
+    await userEvent.type(within(one.dialog).getByLabelText('Betrag'), '108.10');
+    await chooseAccount(one.dialog, '6500');
+    await userEvent.click(within(one.dialog).getByRole('button', { name: 'Buchen' }));
+    await waitFor(() => expect(keys).toHaveLength(1));
+    one.view.unmount();
+
+    lost = false;
+    const two = await open();
+    expect(within(two.dialog).getByLabelText('Rechnungsnummer')).toHaveValue('R-77');
+    expect(within(two.dialog).getByLabelText('Betrag')).toHaveValue('108.10');
+    await userEvent.click(within(two.dialog).getByRole('button', { name: 'Buchen' }));
+    await waitFor(() => expect(keys).toHaveLength(2));
+    expect(keys[1]).toBe(keys[0]);
+    two.view.unmount();
+
+    const three = await open();
+    expect(within(three.dialog).getByLabelText('Rechnungsnummer')).toHaveValue('');
+  });
+
+  it('keeps the currency it showed, whatever the vendor has by the time it is found again', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const open = async (defaultCurrency: string) => {
+      const view = renderBills({
+        ...HAPPY,
+        list_accounts: CONFIGURED,
+        list_contacts: ok({ contacts: [{ id: 'v-eur', name: 'Lindenwerk GmbH', partyRole: 'vendor', defaultCurrency }] }),
+        get_exchange_rate: ok({ rate: '0.95', rateAsOf: '2026-01-01' }),
+        record_expense: (input: Record<string, unknown>) => (sent.push(input), ok({ vendorBillId: 'vb_new', entryId: 'e_new' })),
+      });
+      await userEvent.click(await screen.findByRole('button', { name: 'Rechnung erfassen' }));
+      const dialog = await screen.findByRole('dialog');
+      await drawerSettled(dialog);
+      return { view, dialog };
+    };
+    const one = await open('EUR');
+    await pickVendor(one.dialog, 'Lindenwerk GmbH');
+    await userEvent.type(within(one.dialog).getByLabelText('Betrag'), '1081');
+    await chooseAccount(one.dialog, '6500');
+    one.view.unmount();
+
+    const two = await open('CHF');
+    expect(within(two.dialog).getByRole('combobox', { name: 'Währung' })).toHaveTextContent('EUR');
+    await userEvent.click(within(two.dialog).getByRole('button', { name: 'Buchen' }));
+    await waitFor(() => expect(sent[0]).toMatchObject({ amountMinor: 108100, currency: 'EUR' }));
+  });
+
+  it('typed over an entry that may stand in the books, another bill has a way on: a button, and nothing typed is lost', async () => {
+    const spent = new Map<string, string>();
+    const canned: Canned = {
+      ...HAPPY,
+      list_accounts: CONFIGURED,
+      record_expense: ({ idempotencyKey, ...rest }: Record<string, unknown>) => {
+        const key = String(idempotencyKey);
+        const what = JSON.stringify(rest);
+        if (spent.has(key) && spent.get(key) !== what) return reject({ error: 'idempotency_key_conflict', field: 'idempotencyKey' });
+        const first = spent.size === 0;
+        spent.set(key, what);
+        return first ? reject({ error: 'transport_error' }) : ok({ vendorBillId: 'vb_new', entryId: 'e_new' });
+      },
+    };
+    const dialog = await openEditor(canned);
+    await pickVendor(dialog, 'Lieferant GmbH');
+    const number = within(dialog).getByLabelText('Rechnungsnummer');
+    await userEvent.type(number, 'R-77');
+    await userEvent.type(within(dialog).getByLabelText('Betrag'), '108.10');
+    await chooseAccount(dialog, '6500');
+    const post = () => userEvent.click(within(dialog).getByRole('button', { name: 'Buchen' }));
+    await post();
+    await waitFor(() => expect(spent.size).toBe(1));
+    await userEvent.clear(number);
+    await userEvent.type(number, 'R-78');
+    await post();
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Neuer Eintrag' }));
+    expect(number).toHaveValue('R-78');
+    expect(spent.size).toBe(1);
+    await post();
+    await waitFor(() => expect(spent.size).toBe(2));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  const FOREIGN: Canned = {
+    ...HAPPY,
+    list_accounts: CONFIGURED,
+    list_cost_centers: CENTERS,
+    project_list: PROJECTS,
+    list_bank_accounts: ok({ bankAccounts: [{ id: 'b1', currency: 'EUR' }] }),
+    get_exchange_rate: ok({ rate: '0.95', rateAsOf: '2026-06-30' }),
+  };
+  const mounted = async (canned: Canned) => {
+    const view = renderBills(canned);
+    await userEvent.click(await screen.findByRole('button', { name: 'Rechnung erfassen' }));
+    const dialog = await screen.findByRole('dialog');
+    await drawerSettled(dialog);
+    return { view, dialog };
+  };
+  const field = (dialog: HTMLElement, id: string) => dialog.querySelector(`#${id}`) as HTMLInputElement;
+
+  it('every field comes back: Buchen after a lost answer is the same act a day later, even when the retention setting is not read', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-07-14T10:00:00Z') });
+    try {
+      const sent: Record<string, unknown>[] = [];
+      const canned: Canned = {
+        ...FOREIGN,
+        settings_get: (input: Record<string, unknown>) => ok({ setting: { key: String(input.key), value: input.key === 'bills.retention_account' ? '2980' : 'never' } }),
+        record_expense: (input: Record<string, unknown>) => {
+          sent.push(input);
+          return reject({ error: 'transport_error' });
+        },
+      };
+      const book = async (dialog: HTMLElement, times: number) => {
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Buchen' }));
+        await waitFor(() => expect(sent).toHaveLength(times));
+      };
+      const pickIn = async (dialog: HTMLElement, label: string, option: string | RegExp) => {
+        await userEvent.click(within(dialog).getByLabelText(label));
+        await userEvent.click(await screen.findByRole('option', { name: option }));
+      };
+      const one = await mounted(canned);
+      const { dialog } = one;
+      await pickVendor(dialog, 'Lieferant GmbH');
+      await userEvent.type(field(dialog, 'bill-reference'), 'R-77');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Mehr Angaben' }));
+      await userEvent.type(within(dialog).getByLabelText('Leistungsdatum'), '2026-06-30');
+      await userEvent.type(within(dialog).getByLabelText('Titel'), 'Wartung Juni');
+      await userEvent.type(within(dialog).getByLabelText('Notiz'), 'mit Vertrag abgleichen');
+      await userEvent.type(await within(dialog).findByLabelText('Garantierückbehalt'), '50');
+      await userEvent.type(within(dialog).getByLabelText('Betrag'), '1000');
+      await userEvent.click(field(dialog, 'bill-is-net'));
+      await pickIn(dialog, 'Währung', 'EUR');
+      await waitFor(() => expect(field(dialog, 'bill-fx-rate')).toHaveValue('0.95'));
+      await userEvent.clear(field(dialog, 'bill-fx-rate'));
+      await userEvent.type(field(dialog, 'bill-fx-rate'), '0.97');
+      await chooseAccount(dialog, '6500');
+      await pickCode(dialog, 'Keine MWST');
+      const due = within(dialog).getByLabelText('Fällig');
+      await userEvent.clear(due);
+      await userEvent.type(due, '2026-08-20');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Kostenstelle' }));
+      await pickIn(dialog, 'Kostenstelle', /Verwaltung/);
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Projekt' }));
+      await pickIn(dialog, 'Projekt', /Migration/);
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Beleg' }));
+      await userEvent.type(field(dialog, 'bill-receipt'), 'beleg-77.pdf');
+      await book(dialog, 1);
+      expect(sent[0]).toMatchObject({
+        vendorId: 'v1', billDate: '2026-07-14', vendorReference: 'R-77', supplyDate: '2026-06-30', title: 'Wartung Juni', note: 'mit Vertrag abgleichen',
+        retentionMinor: 5000, amountMinor: 100000, amountIsGross: false, currency: 'EUR', fxRate: '0.97', taxCode: 'none', dueDate: '2026-08-20',
+        costCenterId: 'cc2', projectId: 'p2', receiptRef: 'beleg-77.pdf',
+      });
+      one.view.unmount();
+      vi.setSystemTime(new Date('2026-07-15T10:00:00Z'));
+      const two = await mounted({ ...canned, settings_get: () => reject({ error: 'transport_error' }) });
+      expect(within(two.dialog).getByLabelText('Garantierückbehalt')).toHaveValue('50');
+      await book(two.dialog, 2);
+      expect(sent[1]).toEqual(sent[0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the rate on file is nobody\'s typing: it is not kept, and is read again', async () => {
+    const one = await mounted(FOREIGN);
+    await userEvent.type(field(one.dialog, 'bill-reference'), 'R-78');
+    await userEvent.click(within(one.dialog).getByLabelText('Währung'));
+    await userEvent.click(await screen.findByRole('option', { name: 'EUR' }));
+    await waitFor(() => expect(field(one.dialog, 'bill-fx-rate')).toHaveValue('0.95'));
+    one.view.unmount();
+    const two = await mounted({ ...FOREIGN, get_exchange_rate: ok({ rate: '0.94', rateAsOf: '2026-07-01' }) });
+    await waitFor(() => expect(field(two.dialog, 'bill-fx-rate')).toHaveValue('0.94'));
+    expect(field(two.dialog, 'bill-reference')).toHaveValue('R-78');
+  });
+
+  it('letting go takes the word of the failed save with it', async () => {
+    const { dialog } = await mounted({ ...HAPPY, list_accounts: CONFIGURED, record_expense: reject({ error: 'transport_error' }) });
+    await pickVendor(dialog, 'Lieferant GmbH');
+    await userEvent.type(within(dialog).getByLabelText('Betrag'), '108.10');
+    await chooseAccount(dialog, '6500');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Buchen' }));
+    const alerts = () => within(dialog).queryAllByRole('alert').length;
+    await waitFor(() => expect(alerts()).toBe(1));
+    await userEvent.click(dialog.querySelector('.kept-mark [data-icon="reset"]') as HTMLElement);
+    expect(alerts()).toBe(0);
   });
 });

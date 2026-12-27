@@ -34,6 +34,7 @@ import { runItemWriteAct } from './itemUpsert.js';
 import type { ItemRowResult, ItemsUpsertOk, PlannedItemWrite } from './itemUpsert.js';
 import { isItemMoneyColumn } from './itemMoneyColumns.js';
 import { salesCodeProblem, accountArchived } from './itemSalesCode.js';
+import { itemAccountRefusal, itemCodeRefusal } from '../purchase/purchaseAccounts.js';
 
 export const IMPORT_MATCH_SETTING = 'items.import.match';
 export const IMPORT_BLANK_SETTING = 'items.import.blank_cell';
@@ -53,6 +54,8 @@ export const IMPORT_COLUMNS = [
   { header: 'Einheit', field: 'unit', column: 'unit' },
   { header: 'Art', field: 'kind', column: 'kind' },
   { header: 'Beschreibung', field: 'description', column: 'description' },
+  { header: 'Aufwandkonto', field: 'expenseAccountId', column: 'expense_account_id' },
+  { header: 'MWST-Code Einkauf', field: 'purchaseTaxCode', column: 'purchase_tax_code' },
 ] as const;
 
 const NOT_NULL_COLUMNS = new Set(['name', 'default_unit_price_minor', 'currency']);
@@ -185,6 +188,16 @@ function classify(ctx: WorkspaceContext, record: Readonly<Record<string, string>
       if (acc.type !== 'income') return refuse('invalid_revenue_account');
       if (acc.id !== item?.revenue_account_id && accountArchived(ctx, acc.id)) return refuse('account_archived');
       fields[c.field] = acc.id;
+    } else if (c.field === 'expenseAccountId') {
+      const acc = ctx.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ctx.workspaceId, value) as { id: string } | undefined;
+      if (acc === undefined) return refuse('unknown_account');
+      const refusal = acc.id === item?.expense_account_id ? null : itemAccountRefusal(ctx, acc.id, item?.track_stock === 1);
+      if (refusal !== null) return refuse(refusal.error);
+      fields[c.field] = acc.id;
+    } else if (c.field === 'purchaseTaxCode') {
+      const refusal = value === item?.purchase_tax_code ? null : itemCodeRefusal(ctx, value);
+      if (refusal !== null) return refuse(refusal);
+      fields[c.field] = value;
     } else if (c.field === 'categoryId') {
       const cat = ctx.store.db.prepare('SELECT id FROM item_category WHERE workspace_id = ? AND name = ?').get(ctx.workspaceId, value) as { id: string } | undefined;
       if (cat === undefined) {
@@ -317,8 +330,10 @@ export function itemsImportCommit(ctx: WorkspaceContext, input: ItemsImportCommi
         }
         writes.push({ index, sku: r.sku, itemId: r.kind === 'changed' ? r.itemId : null, fields });
       });
+      // US-D00.71: no row without a number takes one the file states in another row, a refused row's included.
+      const spokenFor = new Set(rows.flatMap((r) => (r.sku === null ? [] : [r.sku])));
       const reason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? input.reason.trim() : null;
-      return runItemWriteAct(ctx, 'import', writes, upFront, { atomic: false, reason }, (actId) => {
+      return runItemWriteAct(ctx, 'import', writes, upFront, { atomic: false, reason, spokenFor }, (actId) => {
         ctx.store.db.prepare('UPDATE item_import_preview SET committed_act = ? WHERE workspace_id = ? AND id = ?').run(actId ?? 'none', ctx.workspaceId, previewId);
       });
     });

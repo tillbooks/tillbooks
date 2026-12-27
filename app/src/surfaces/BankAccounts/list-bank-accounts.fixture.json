@@ -13,7 +13,24 @@
       "openingBalanceDate": "2026-07-19",
       "openingEntryId": "entry_1",
       "archived": false,
-      "createdAt": "2026-07-19T00:00:00.000Z"
+      "createdAt": "2026-07-19T00:00:00.000Z",
+      "locked": {
+        "iban": {
+          "reason": "opening_balance_posted",
+          "entryId": "entry_1",
+          "entryDate": "2026-07-19"
+        },
+        "currency": {
+          "reason": "opening_balance_posted",
+          "entryId": "entry_1",
+          "entryDate": "2026-07-19"
+        },
+        "ledgerAccountId": {
+          "reason": "opening_balance_posted",
+          "entryId": "entry_1",
+          "entryDate": "2026-07-19"
+        }
+      }
     },
     {
       "id": "bank_2",

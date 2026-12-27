@@ -1,0 +1,328 @@
+{
+  "backups": {
+    "title": "Backups",
+    "more": "More actions",
+    "addFile": "Add a backup",
+    "export": "Export openly",
+    "gearAll": "All settings of this page",
+    "gearRights": "Agent rights after a restore",
+    "cancel": "Cancel",
+    "notMember": "TILL does not find you among the members of this company, so it does not restore the backup. Nothing in the books has changed.",
+    "goBack": "Go back",
+    "goBackDots": "Go back …",
+    "path": "Path of the backup",
+    "none": "No backup yet",
+    "exportOf": "Export",
+    "checked": "checked {day}",
+    "unchecked": "not checked",
+    "checkAgain": "Check again",
+    "nearest": "Nearest checked: {day}",
+    "unnamed": "no text",
+    "withheld": "This needs the right «{right}».",
+    "unsaved": {
+      "one": "{count} day not backed up",
+      "other": "{count} days not backed up"
+    },
+    "line": {
+      "said": "{entries} entries since {from}, by day",
+      "range": "{from} to {to}",
+      "marks": "Backups and exports",
+      "more": "and {count} more",
+      "today": "today"
+    },
+    "since": {
+      "title": "Since",
+      "name": "Since the backup",
+      "none": "Nothing has changed since."
+    },
+    "col": {
+      "when": "Last",
+      "kind": "Kind",
+      "what": "What",
+      "amount": "Amount",
+      "by": "By"
+    },
+    "change": {
+      "changed": "changed",
+      "gone": "deleted"
+    },
+    "seat": {
+      "studio": "Studio",
+      "agent": "Agent",
+      "system": "TILL",
+      "portal": "Customer portal"
+    },
+    "kind": {
+      "entry": "Entry",
+      "document": "Invoice or quote",
+      "bill": "Supplier bill",
+      "bank_line": "Bank line",
+      "bank_statement": "Bank statement",
+      "payment": "Payment",
+      "contact": "Contact",
+      "item": "Item",
+      "order": "Order",
+      "project": "Project",
+      "other": "Other",
+      "books": "Accounts and closing",
+      "vat": "VAT",
+      "payroll": "People and payroll",
+      "expense": "Expenses",
+      "time": "Time and project work",
+      "stock": "Stock",
+      "purchase": "Purchasing",
+      "sales": "Sales",
+      "cash": "Cash",
+      "bank": "Bank",
+      "asset": "Assets",
+      "file": "Files",
+      "crm": "Tasks, deals, email",
+      "setting": "Settings and rights"
+    },
+    "kinds": {
+      "entry": "Entries",
+      "document": "Invoices and quotes",
+      "bill": "Supplier bills",
+      "bank_line": "Bank lines",
+      "bank_statement": "Bank statements",
+      "payment": "Payments",
+      "contact": "Contacts",
+      "item": "Items",
+      "order": "Orders",
+      "project": "Projects",
+      "other": "Other",
+      "books": "Accounts and closing",
+      "vat": "VAT",
+      "payroll": "People and payroll",
+      "expense": "Expenses",
+      "time": "Time and project work",
+      "stock": "Stock",
+      "purchase": "Purchasing",
+      "sales": "Sales",
+      "cash": "Cash",
+      "bank": "Bank",
+      "asset": "Assets",
+      "file": "Files",
+      "crm": "Tasks, deals, email",
+      "setting": "Settings and rights"
+    },
+    "count": {
+      "entry": {
+        "one": "{count} entry",
+        "other": "{count} entries"
+      },
+      "document": {
+        "one": "{count} invoice or quote",
+        "other": "{count} invoices and quotes"
+      },
+      "bill": {
+        "one": "{count} supplier bill",
+        "other": "{count} supplier bills"
+      },
+      "bank_line": {
+        "one": "{count} bank line",
+        "other": "{count} bank lines"
+      },
+      "bank_statement": {
+        "one": "{count} bank statement",
+        "other": "{count} bank statements"
+      },
+      "payment": {
+        "one": "{count} payment",
+        "other": "{count} payments"
+      },
+      "contact": {
+        "one": "{count} contact",
+        "other": "{count} contacts"
+      },
+      "item": {
+        "one": "{count} item",
+        "other": "{count} items"
+      },
+      "order": {
+        "one": "{count} order",
+        "other": "{count} orders"
+      },
+      "project": {
+        "one": "{count} project",
+        "other": "{count} projects"
+      }
+    },
+    "document": {
+      "invoice": "Invoice",
+      "quote": "Quote",
+      "order": "Order",
+      "credit_note": "Credit note"
+    },
+    "about": {
+      "label": "About this backup",
+      "size": "Size",
+      "by": "By",
+      "status": "Status",
+      "checkedBy": "Checked",
+      "file": "File",
+      "version": "TILL version"
+    },
+    "found": {
+      "unbalanced": "Debit and credit do not match",
+      "dangling": "An entry points to something the file does not hold",
+      "damaged": "File changed or unreadable",
+      "incompatible": "From a TILL version that does not fit here",
+      "export": "An export cannot be brought back",
+      "newer": "From a newer TILL: update TILL first",
+      "failed": "The check did not succeed",
+      "older": "From TILL {version}: restore it with that version, then upgrade",
+      "other": "From TILL {version}, cannot be restored here",
+      "missing": "TILL does not find the file",
+      "incomplete": "Part of the file is missing"
+    },
+    "said": {
+      "saved": "Backed up",
+      "exported": "Exported",
+      "deleted": "Deleted",
+      "intact": "Unchanged, {entries} entries, debit and credit match",
+      "intactExport": "Unchanged"
+    },
+    "delete": {
+      "title": {
+        "backup": "Delete the backup?",
+        "export": "Delete the export?"
+      },
+      "what": "{what} of {at}",
+      "file": "The file is deleted from this computer. This cannot be undone.",
+      "notFound": "TILL does not find the file in its place. Only the entry leaves the list. If the file is still on a drive that is not plugged in, it stays there.",
+      "notFoundWaits": "TILL does not find the file in its place, perhaps it is on a drive that is not plugged in. TILL deletes nothing then. You can remove only the entry under Settings, Backups.",
+      "last": "It is the last backup that can still be restored here.",
+      "lastOther": "It is the last backup that can still be restored.",
+      "incomplete": "Part of the file is already missing. What is left of it is deleted from this computer. This cannot be undone."
+    },
+    "done": {
+      "ready": "«{name}» is ready",
+      "open": "Open",
+      "unarchive": "Take today's books out of the archive"
+    },
+    "back": {
+      "title": "Back to the state of {at}?",
+      "titleFile": "Bring this file back?",
+      "defaultName": "{company}, as of {day}",
+      "returns": "Comes back",
+      "lacks": "Missing in the older state",
+      "staysOut": "Does not come along",
+      "records": "Documents, contacts, items",
+      "asOf": "as of {day}",
+      "asInFile": "as in the file",
+      "settings": "Company settings",
+      "same": "likewise",
+      "out": {
+        "members": {
+          "what": "Members",
+          "how": "invite again"
+        },
+        "portal": {
+          "what": "Portal links",
+          "how": "closed"
+        },
+        "bank": {
+          "what": "Bank access",
+          "how": "set up again"
+        },
+        "agent": {
+          "what": "What the agent may do alone",
+          "how": "grant again"
+        },
+        "mail": {
+          "what": "Mail folder",
+          "how": "choose again"
+        },
+        "computer": {
+          "what": "Settings of this computer",
+          "how": "partly reset"
+        }
+      },
+      "today": "Today's books",
+      "stayOpen": "stay open beside it",
+      "archive": "to the archive, read only",
+      "numbers": "Document numbers",
+      "numbersThen": "go on as then",
+      "numbersAfter": "go on after today's",
+      "saveFirst": "Back up first",
+      "name": "Opens as a company of its own",
+      "notCompared": {
+        "loading": "comparing …",
+        "failed": "not known: the comparison did not work",
+        "file": "not known: the file is not in this list"
+      },
+      "numbersHelp": "What happens to the numbers",
+      "numbersWhy": "This covers invoices, quotes, orders, credit notes, delivery notes and till receipts.\n\nGo on as then: numbers you have given out since come a second time in the older state.\n\nGo on behind today's: the older state counts on from today's last number, and nothing comes twice.",
+      "lacksList": "What is missing, one by one",
+      "rights": {
+        "what": "Agent rights",
+        "off": "{count}, off",
+        "asBackup": "{count} as in the backup",
+        "asks": "asks again"
+      }
+    },
+    "areaCount": "{area}: {count}",
+    "changes": {
+      "one": "{count} change",
+      "other": "{count} changes"
+    },
+    "unseen": {
+      "inhouse_payroll": "Separate payroll file",
+      "how": "not compared"
+    },
+    "differ": {
+      "entryMissing": "missing from today's books",
+      "lineAdded": "{what}: not in the backup",
+      "gone": "{what}: missing today",
+      "value": "{what}: {backup} in the backup, {now} today",
+      "empty": "empty",
+      "more": {
+        "one": "and 1 more difference",
+        "other": "and {count} more differences"
+      },
+      "moreEntries": {
+        "one": "and 1 more entry",
+        "other": "and {count} more entries"
+      },
+      "column": {
+        "date": "Date",
+        "description": "Text",
+        "ref": "Reference",
+        "account_id": "Account",
+        "currency": "Currency",
+        "fx_rate": "Rate",
+        "tax_code": "VAT code",
+        "supply_date": "Supply date",
+        "debit_minor": "Debit",
+        "credit_minor": "Credit",
+        "base_debit_minor": "Debit in book currency",
+        "base_credit_minor": "Credit in book currency",
+        "tax_base_minor": "VAT base",
+        "tax_amount_minor": "VAT amount",
+        "display": "Number",
+        "project_id": "Project",
+        "other": "Other detail ({column})"
+      },
+      "title": {
+        "one": "1 posted entry differs from the backup. That should not be possible.",
+        "other": "{count} posted entries differ from the backup. That should not be possible."
+      },
+      "other": "{what}: not as in the backup"
+    },
+    "noCompare": "No comparison possible",
+    "deleteThis": {
+      "backup": "Delete this backup",
+      "export": "Delete this export"
+    },
+    "gone": "TILL cannot find the file in its place, so this backup cannot be restored. Nothing in the books was changed."
+  },
+  "help": {
+    "Backups": {
+      "title": "Backups",
+      "body": "The bars show how much was entered on which day. Pick a backup below them to see what was added or changed since. «Last» and «By» give the last thing the books recorded about an entry. Not every change leaves a day and a person there.\n\nGoing back opens the older state as a company of its own beside today's. Today's books stay as they are.\n\nA backup is a file on this computer. It can be brought back with the TILL version that made it and with any newer one, as long as the format of the books stays the same. An export is meant for other programs and is no way back.",
+      "concepts": [],
+      "docsPath": "self-hosting/upgrade-and-rollback"
+    }
+  }
+}

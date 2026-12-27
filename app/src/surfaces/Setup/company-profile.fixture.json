@@ -9,6 +9,7 @@
     "vatMethod": "effektiv",
     "vatAccounting": "soll",
     "creditorName": "Muster Grafik GmbH",
+    "invoiceNameFollows": false,
     "creditorAddress": {
       "street": "Bahnhofstrasse",
       "buildingNo": "1",
@@ -16,11 +17,14 @@
       "town": "Zürich",
       "country": "CH"
     },
+    "addressVersion": "5f0c1a7be2d94c6f8a3b1d20",
     "creditorIban": "CH44 3199 9123 0008 8901 2",
-    "uid": "CHE-123.456.789",
-    "mwstNo": "CHE-123.456.789 MWST",
+    "uid": "CHE-123.456.788",
+    "mwstNo": "CHE-123.456.788 MWST",
     "defaultPaymentTermsDays": 30,
     "createdAt": "2026-07-19T10:00:00.000Z",
-    "ledgerLocked": false
+    "ledgerLocked": false,
+    "changeCount": 3,
+    "customFields": []
   }
 }

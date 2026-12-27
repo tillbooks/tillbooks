@@ -15,7 +15,10 @@ export {
   previewRecurringInvoice,
   duplicateRecurringSchedule,
   deleteRecurringSchedule,
-  schedulePeriodEnd,
+  billedPeriodEnd,
+  endedUnbilledPeriods,
+  periodsLeftForVat,
+  seriesReaching,
   billingTimingOf,
 } from './recurring.js';
 export type {

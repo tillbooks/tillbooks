@@ -52,7 +52,8 @@
         }
       ],
       "subtotalMinor": 3346500,
-      "compareSubtotalMinor": 2500000
+      "compareSubtotalMinor": 2500000,
+      "subtotalDeltaMinor": 846500
     },
     {
       "key": "anlagevermoegen",
@@ -79,7 +80,8 @@
         }
       ],
       "subtotalMinor": 1000000,
-      "compareSubtotalMinor": 1200000
+      "compareSubtotalMinor": 1200000,
+      "subtotalDeltaMinor": -200000
     },
     {
       "key": "uebrige_aktiven",
@@ -93,7 +95,8 @@
       "cite": "OR Art. 959a Abs. 3",
       "lines": [],
       "subtotalMinor": 0,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": 0
     },
     {
       "key": "kurzfristiges_fremdkapital",
@@ -132,7 +135,8 @@
         }
       ],
       "subtotalMinor": 806500,
-      "compareSubtotalMinor": 700000
+      "compareSubtotalMinor": 700000,
+      "subtotalDeltaMinor": 106500
     },
     {
       "key": "langfristiges_fremdkapital",
@@ -159,7 +163,8 @@
         }
       ],
       "subtotalMinor": 1000000,
-      "compareSubtotalMinor": 1000000
+      "compareSubtotalMinor": 1000000,
+      "subtotalDeltaMinor": 0
     },
     {
       "key": "eigenkapital",
@@ -214,7 +219,8 @@
         }
       ],
       "subtotalMinor": 2540000,
-      "compareSubtotalMinor": 2000000
+      "compareSubtotalMinor": 2000000,
+      "subtotalDeltaMinor": 540000
     },
     {
       "key": "uebrige_passiven",
@@ -228,13 +234,19 @@
       "cite": "OR Art. 959a Abs. 3",
       "lines": [],
       "subtotalMinor": 0,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": 0
     }
   ],
   "aktivenMinor": 4346500,
   "passivenMinor": 4346500,
+  "fremdkapitalMinor": 1806500,
   "compareAktivenMinor": 3700000,
   "comparePassivenMinor": 3700000,
+  "aktivenDeltaMinor": 646500,
+  "passivenDeltaMinor": 646500,
+  "compareFremdkapitalMinor": 1700000,
+  "fremdkapitalDeltaMinor": 106500,
   "noActivity": false,
   "reconciles": true,
   "reconciliation": {

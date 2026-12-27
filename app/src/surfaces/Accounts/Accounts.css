@@ -5,43 +5,11 @@
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
-  max-width: 960px;
 }
 
-/* The page header (SurfaceHeader) and the filter/search row (FilterBar) are shared primitives now
-   (D118 B2); the show-archived checkbox rides the FilterBar filter slot with the shared `.acc-checkbox`
-   below. Their bespoke CSS has been deleted. What remains here is genuinely Accounts-specific: the
-   grouped account list with its name openers, the cost-centre section, and the drawer form fields.
-   The account-type chip is gone (K-26): the group heading already names the type on every row. */
-
-/* Grouped list. */
-.acc-groups {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-2);
-}
-
-.acc-group {
-  overflow: hidden;
-}
-
-/* A disclosure button: a transparent border on every side (K-10) so the focus cue has a box, with the
-   visible hairline only underneath. */
-.acc-group-head {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  width: 100%;
-  border: 1px solid transparent;
-  border-bottom-color: var(--t-border);
-  background: var(--t-bg-soft);
-  color: var(--t-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
+/* The chart is one shared table (accounts-2). A group row is a row of it, on the soft ground of a group head. */
 .acc-group-title {
+  display: inline-flex;
   font-size: var(--t-font-body);
   line-height: var(--t-lh-body);
   font-weight: 600;
@@ -62,25 +30,156 @@
   transform: rotate(-90deg);
 }
 
-.acc-list,
-.cc-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.acc-row,
-.cc-row {
+/* Number and name on one line: the name takes the room and ends in an ellipsis. */
+.acc-konto {
   display: flex;
   align-items: center;
-  gap: var(--t-space-2);
-  padding: var(--t-space-1) var(--t-space-2);
-  border-bottom: 1px solid var(--t-border);
+  gap: var(--t-space-1);
 }
 
-.acc-row:last-child,
-.cc-row:last-child {
-  border-bottom: 0;
+.acc-konto .acc-num {
+  flex-basis: 48px;
+}
+
+.acc-konto .acc-name {
+  flex: 0 1 auto;
+}
+
+.acc-row--group > :is(td, th) {
+  font-weight: 600;
+}
+
+/* The figures stand closer than the shared inset, so the longest account name keeps the room. */
+@media (min-width: 601px) {
+  .acc-table tr > :is(td, th):not(:first-child) {
+    padding-inline: calc(var(--t-space-0-5) * 3);
+  }
+}
+
+/* Every row but a note, the opening and the way to the Kontoblatt acts on a click anywhere. */
+.acc-row:is(.acc-row--group, .acc-row--fold, .acc-row--account, .acc-row--entry) {
+  cursor: pointer;
+}
+
+/* An open account and its entries stand on the soft ground, as an open row does everywhere. */
+.acc-row:is(.acc-row--open, .acc-row--entry, .acc-row--opening, .acc-row--more, .acc-row--note) > :is(td, th) {
+  background: var(--t-bg-soft);
+}
+
+.acc-table .acc-row:is(.acc-row--entry, .acc-row--opening, .acc-row--more, .acc-row--note) > th,
+.acc-row--entry .acc-name-open {
+  font-weight: 400;
+}
+
+/* The group's own toggle a step quieter: it folds a part of the group. */
+.acc-fold-toggle {
+  font-weight: 500;
+}
+
+/* The panel's round corners hold the head strip too; `clip` keeps the sticky heads working. */
+.acc-table {
+  overflow: clip;
+}
+
+.acc-entry-date {
+  flex: 0 0 88px;
+}
+
+.acc-entry-number {
+  flex: 0 0 56px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acc-entries-loading {
+  display: block;
+  width: 40%;
+  height: 12px;
+}
+
+.acc-entries-note {
+  white-space: normal;
+}
+
+.acc-zero,
+.acc-window {
+  color: var(--t-text-dim);
+}
+
+.acc-window {
+  white-space: nowrap;
+}
+
+.acc-entries-all {
+  margin-inline-start: calc(-1 * var(--t-space-1));
+}
+
+.acc-balance-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* The account's number as the control, where the Saldo is off: it stands as the plain one does. */
+.acc-num.acc-balance-open {
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A phone gives a name two lines instead of cutting it, and an entry its amount under the text. */
+@media (max-width: 600px) {
+  .acc-konto {
+    gap: 0 var(--t-space-1);
+  }
+
+  .acc-konto .acc-num {
+    flex-basis: 36px;
+  }
+
+  .acc-konto .acc-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    hyphens: auto;
+  }
+
+  .acc-table .data-table {
+    --t-cell-pad-x: var(--t-space-1);
+  }
+
+  .acc-row--entry .acc-konto,
+  .acc-row-archived .acc-konto {
+    flex-wrap: wrap;
+  }
+
+  .acc-row-archived .acc-name {
+    flex: 1 1 0;
+  }
+
+  .acc-row-archived .acc-konto > :last-child {
+    flex: 1 0 100%;
+    padding-inline-start: calc(36px + var(--t-space-1));
+  }
+
+  .acc-row--entry .acc-name {
+    order: -1;
+    flex: 1 0 100%;
+  }
+
+  .acc-entry-date {
+    flex-basis: auto;
+  }
+
+  .acc-entry-date,
+  .acc-entry-amount {
+    color: var(--t-text-dim);
+  }
+
+  .acc-entry-amount {
+    white-space: nowrap;
+  }
 }
 
 .acc-num {
@@ -88,8 +187,7 @@
   color: var(--t-text-dim);
 }
 
-.acc-name,
-.cc-name {
+.acc-name {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -97,7 +195,7 @@
   white-space: nowrap;
 }
 
-/* The account name is the row's opener (K-21/K-12): the ink at 500, underlined on hover, with a
+/* The account name is the row's opener (K-21/K-12): the ink at 500, with a
    transparent border so the focus cue has a box (K-10). It keeps the name column's ellipsis. */
 .acc-name-open {
   padding: 0;
@@ -109,24 +207,12 @@
   font-weight: 500;
   text-align: left;
   cursor: pointer;
-  text-underline-offset: 3px;
-}
-
-.acc-name-open:hover {
-  text-decoration: underline;
 }
 
 /* An archived row is a step dimmer, never faint (K-36): the Status word beside the name names it. */
 .acc-row-archived,
-.acc-row-archived .acc-name,
-.acc-row-archived .cc-name {
+.acc-row-archived .acc-name {
   color: var(--t-text-dim);
-}
-
-.acc-actions {
-  display: inline-flex;
-  gap: var(--t-space-1);
-  flex: 0 0 auto;
 }
 
 /* Drawer form: the fields stack with a rhythm inside the shared DetailDrawer body (which owns the
@@ -182,60 +268,105 @@
   display: flex;
   justify-content: flex-end;
   gap: var(--t-space-1);
-}
-
-/* The cost-centre section header. Shared the drawer-head rule before it was deleted; now stated on
-   its own. */
-.cc-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--t-space-2);
-}
-
-/* The cost-centre inline create form's action row. Shared the drawer/confirm foot rule before those
-   were deleted; now stated on its own. */
-.cc-create-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--t-space-1);
-}
-
-/* Cost-centre section. */
-.cc-section {
-  overflow: hidden;
-}
-
-.cc-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  border: 1px solid transparent;
-  border-radius: var(--t-radius-sm);
-  background: transparent;
-  color: var(--t-text);
-  font: inherit;
-  cursor: pointer;
-}
-
-.cc-title {
-  font-size: var(--t-font-body);
-  line-height: var(--t-lh-body);
-  font-weight: 600;
-  margin: 0;
-}
-
-.cc-body {
-  padding: var(--t-space-1) 0;
+  padding: 0 var(--t-space-3) var(--t-space-3);
 }
 
 .cc-create {
   padding: var(--t-space-2);
-  border-bottom: 1px solid var(--t-border);
 }
 
-.cc-empty {
-  color: var(--t-text-dim);
-  margin: 0;
-  padding: var(--t-space-2);
+.acc-state {
+  display: inline-flex;
+  gap: var(--t-space-2);
+}
+
+/* Every row stands as high as a line on Bank, whatever a click on it opens. */
+.acc-table .data-table tbody :is(td, th) {
+  height: calc(var(--t-row-h) + var(--t-space-0-5));
+}
+
+.acc-table td:has(> .acc-tools) {
+  padding-block: 0;
+}
+
+.acc-tools {
+  display: inline-flex;
+  align-items: center;
+}
+
+.acc-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+}
+
+.acc-arrow svg {
+  transition: transform var(--t-motion-hover) var(--t-ease-out);
+}
+
+.acc-arrow[data-open] svg {
+  transform: rotate(90deg);
+}
+
+@media (max-width: 600px) {
+  /* The date and the amount of an entry share one line. */
+  .acc-entry-date,
+  .acc-entry-amount {
+    font-size: var(--t-font-xs);
+  }
+}
+
+/* A42 §18: the mark on an account that still holds a source's rest, left of its Saldo, and the entry it opens below. */
+.acc-balance {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: var(--t-space-2);
+}
+
+.btn.icon-button.acc-rest-mark {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  position: relative;
+  top: 2px;
+  /* Its touch box reaches out of the line, so the Saldo stands where every row's does. */
+  margin-block: -14px;
+  color: var(--t-warn);
+}
+
+.acc-table:has(.acc-rest) {
+  container: acc-table / inline-size;
+}
+
+/* The entry is as wide as the table, not as the column it stands in, and never widens that column. */
+.acc-rest {
+  contain: inline-size;
+}
+
+.acc-table .data-table .acc-row--note:has(.acc-rest) > th[data-fill],
+.acc-table .acc-row--note > th[data-fill] > .acc-entries-note:has(.acc-rest) {
+  overflow: visible;
+}
+
+.acc-rest-line {
+  box-sizing: border-box;
+  width: calc(100cqw - 2 * var(--t-space-2));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 600px) {
+  .acc-table .data-table tbody .btn.icon-button.acc-rest-mark {
+    width: 44px;
+    height: 44px;
+    max-height: none;
+    margin: -22px calc(-1 * var(--t-space-2)) -22px 0;
+  }
 }

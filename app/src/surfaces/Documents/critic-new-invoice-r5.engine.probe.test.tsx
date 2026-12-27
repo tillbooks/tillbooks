@@ -21,6 +21,9 @@ import DocumentsSurface from './index';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
+
 // The root engine, loaded by NODE's own require (Node 22 requires ESM), not by vite, whose module
 // order breaks an engine import cycle. `dist/` must be built first (`npx tsc -p tsconfig.json`).
 const DIST = `${resolve(process.cwd(), '..', 'dist')}/`;
@@ -147,7 +150,7 @@ describe('R5 engine probe (D164)', () => {
     const conv = w.run('convert_document', { documentId: qid, toType: 'invoice', idempotencyKey: 'cv' });
     const id = ((conv.body as Row).document as Row).id as string;
     renderAt(w.transport, w.workspaceId, `/documents/${id}`);
-    await waitFor(() => expect(screen.getByLabelText('Datum')).toHaveValue('2023-12-20'));
+    await waitFor(() => expect(screen.getByLabelText('Datum')).toHaveValue('20.12.2023'));
     await waitFor(() => expect(document.querySelector('.documents-editor-totals')).toHaveTextContent("1'077.00"));
     const said = await issueThroughConfirm();
     await waitFor(() => expect(w.row(id).status).not.toBe('draft'));
@@ -187,8 +190,8 @@ describe('R5 engine probe: the Gutschrift dialog on an invoice dated by its docu
     expect(w.row(invId).total_minor).toBe(107700);
 
     renderAt(w.transport, w.workspaceId, `/documents/${invId}`);
-    // The detail itself states 7.7% (DocumentDetail is on the one rule).
-    await waitFor(() => expect(document.querySelector('[data-vat-state="settled"]')).not.toBeNull());
+    // The page itself states 7.7 %, read from the paper the engine drew (D311: the preview panel is gone).
+    await waitFor(() => expect(document.querySelector('[data-slot="totals"]')).toHaveTextContent('7.7'));
     await userEvent.click(await screen.findByRole('button', { name: 'Gutschrift erstellen' }));
     await userEvent.click(await screen.findByLabelText('Ein Betrag (netto)'));
     await userEvent.type(screen.getByLabelText(/Betrag in CHF \(netto\)/), '500');

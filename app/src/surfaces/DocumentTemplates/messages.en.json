@@ -15,10 +15,7 @@
     "columns": "Optional columns",
     "columnsNote": "Non-statutory extra columns only. Description, quantity, price, VAT and totals are always included.",
     "column": {
-      "discount": "Discount",
-      "sku": "Item number",
-      "project": "Project reference",
-      "unit": "Unit"
+      "sku": "Item number"
     },
     "footer": "Footer",
     "footerFor": "Footer ({locale})",
@@ -39,6 +36,7 @@
     "previewHint": "Select a template to see the preview.",
     "previewLocale": "Rendered in {locale}.",
     "previewFallback": "The PDF preview cannot be shown here.",
+    "sampleWithheld": "Sample with example data. Showing your own documents needs the \"{capability}\" right.",
     "samplePreview": "Sample preview with example data: not a real, payable document.",
     "empty": "No templates yet.",
     "emptyHint": "Until the first template, TILL uses its built-in standard layout.",

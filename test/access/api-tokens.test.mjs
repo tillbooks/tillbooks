@@ -17,6 +17,11 @@ import { capabilityFor, isGovernedSeat, memberFor } from '../../dist/core/access
 import { isSettingsAgentSeat } from '../../dist/core/settings/settings.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
+// Verwaltung unit 2: the local agent seat is governed and never writes access on a provisioned book (person_only); the
+// local owner here is the studio seat, the file holder in person.
+const localOwnerDeps = () => ({ ...freshDeps(), actor: 'studio' });
+import { fixtureDb } from '../support/access-fixture.mjs';
+
 const SERVED = { enabled: true, headerName: 'till-authenticated-subject' };
 const call = (deps, name, input) => getAction(name).run(deps, input);
 // A token's times are the WALL clock (D264, `credentialNow`), whatever date the book's clock says, so
@@ -30,7 +35,7 @@ function served(deps, subject) {
 
 /** A workspace with alice@ (bookkeeper) seated through the served door. */
 function world(role = 'bookkeeper') {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const inv = call(deps, 'invite_member', { workspaceId, email: 'alice@muster.ch', role, idempotencyKey: 'inv-a' });
   assert.equal(inv.ok, true, JSON.stringify(inv));
@@ -239,7 +244,7 @@ test('expiry reaches past the door: a lapsed token holds nothing, even for work 
   const actor = `token:${minted.id}`;
   assert.equal(capabilityFor(deps.store, workspaceId, actor, 'post', 'served_subject'), true);
   // A rule or a scheduled job runs as its author without passing the door: lapse the token in place.
-  deps.store.db.prepare('UPDATE api_token SET expires_at = ? WHERE id = ?').run(at(-1), minted.id);
+  fixtureDb(deps.store).prepare('UPDATE api_token SET expires_at = ? WHERE id = ?').run(at(-1), minted.id);
   assert.equal(memberFor(deps.store, workspaceId, actor), undefined);
   assert.equal(capabilityFor(deps.store, workspaceId, actor, 'post', 'served_subject'), false);
 });

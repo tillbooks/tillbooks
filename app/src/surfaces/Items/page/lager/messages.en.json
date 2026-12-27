@@ -1,0 +1,205 @@
+{
+  "itemLager": {
+    "line": "Stock",
+    "note": "Message",
+    "undo": "Undo",
+    "close": "Close",
+    "figure": {
+      "on_hand": "On hand",
+      "blocked": "Blocked",
+      "reserved": "Reserved",
+      "free": "Free",
+      "inbound": "Incoming goods",
+      "moves": "Movements"
+    },
+    "sub": {
+      "inspection": "in inspection {n}",
+      "ordered": "on order {n}",
+      "expired": "{lot}, expired",
+      "day_unreadable": "{lot}, last day not a date",
+      "lots": "{n} lots",
+      "oneOrder": "1 order",
+      "orders": "{n} orders",
+      "afterInspection": "after inspection {n}",
+      "onDay": "on {day} {n}"
+    },
+    "col": {
+      "site": "Site",
+      "place": "Location",
+      "lot": "Lot",
+      "serial": "Serial number",
+      "qty": "Quantity",
+      "state": "State",
+      "expiry": "Expiry",
+      "onHand": "On hand",
+      "blocked": "Blocked",
+      "usable": "Usable",
+      "inspection": "In inspection",
+      "order": "Order",
+      "customer": "Customer",
+      "promised": "Promised",
+      "dayFrom": "Day from",
+      "day": "Day",
+      "what": "What",
+      "evening": "Usable",
+      "stillReserved": "Still reserved",
+      "doc": "Document",
+      "why": "Reason",
+      "due": "Expected",
+      "supplier": "Supplier",
+      "arrival": "Arrival",
+      "date": "Date",
+      "type": "Type",
+      "after": "On hand after"
+    },
+    "state": {
+      "free": "free",
+      "held": "blocked",
+      "expired": "expired",
+      "scrapped": "scrapped",
+      "archived": "closed",
+      "day_unreadable": "not a date",
+      "inspection": "in inspection"
+    },
+    "dayFrom": {
+      "line": "Order line",
+      "order_expected": "Delivery day of the order",
+      "order_supply": "Supply day of the order",
+      "order_date": "Date of the order"
+    },
+    "event": {
+      "today": "usable today",
+      "reserved": "{number}",
+      "arrival": "{number}",
+      "inspection": "{number} after inspection",
+      "expiry": "{number} expires",
+      "booked": "{number} already booked"
+    },
+    "freeByDay": "Free by day",
+    "notCounted": {
+      "title": "Not counted",
+      "late": "overdue",
+      "no_day": "no date",
+      "lot_blocked": "lot blocked",
+      "expired_by_then": "expired by then"
+    },
+    "inbound": {
+      "inspection": "in inspection",
+      "ordered": "on order",
+      "late": "overdue"
+    },
+    "binsOf": "Locations in {site}",
+    "movesOf": "Movements of {name}",
+    "receiptOf": "{number}, arrived on {day}",
+    "doc": {
+      "goods_receipt": "Goods receipt",
+      "delivery_note": "Delivery note",
+      "stocktake_session": "Stock count",
+      "stocktake": "Stock count",
+      "inventory_adjustment": "Correction",
+      "inventory_adjustment_reversal": "Correction reversed",
+      "supplier_return": "Return to supplier",
+      "pos_sale": "Till sale"
+    },
+    "act": {
+      "move": "Move",
+      "block": "Block",
+      "release": "Release",
+      "count": "Count",
+      "correct": "Correct",
+      "accept": "Check and book in",
+      "bookDifference": "Book difference",
+      "leave": "Leave it",
+      "book": "Set stock"
+    },
+    "block": {
+      "blockHint": "Blocks the whole lot {lot}, in every location",
+      "releaseHint": "Releases the whole lot {lot}, in every location"
+    },
+    "move": {
+      "nowhere": "There is no other location."
+    },
+    "correct": {
+      "noReasons": "There is no active correction reason.",
+      "reasons": "Correction reasons"
+    },
+    "count": {
+      "diff": "booked {book}, counted {counted}, difference {diff}",
+      "notBooked": "not booked",
+      "leftOpen": "not booked. It is still open in “Stocktake”."
+    },
+    "field": {
+      "qty": "Quantity, in {unit}",
+      "to": "To",
+      "newStock": "New stock, in {unit}",
+      "reason": "Reason",
+      "note": "Note",
+      "counted": "Counted, in {unit}",
+      "countedLot": "{lot} counted, in {unit}"
+    },
+    "done": {
+      "moved": "{qty} moved to {to}",
+      "blocked": "Lot {lot} blocked",
+      "released": "Lot {lot} released",
+      "corrected": "{place} corrected: {qty}",
+      "counted": "{place} counted: {qty}",
+      "countedSame": "{place} counted, no difference",
+      "accepted": "{qty} from {receipt} booked in"
+    },
+    "empty": {
+      "on_hand": "No stock of this item.",
+      "blocked": "Nothing is blocked.",
+      "reserved": "No order holds goods.",
+      "inbound": "Nothing is on order.",
+      "moves": "No movement yet.",
+      "notStocked": "This item has no stock."
+    },
+    "errors": {
+      "only_available": "There are {n} here.",
+      "invalid_qty": "Enter a whole number.",
+      "insufficient_stock": "There is not enough here for that.",
+      "note_required": "This reason needs a note.",
+      "reason_inactive": "This reason is archived. Choose another one.",
+      "period_locked": "This period is locked.",
+      "lot_held": "This lot is blocked.",
+      "lot_expired": "This lot has expired.",
+      "lot_day_unreadable": "The last day of this lot is not a date. Correct it on the lot.",
+      "count_book_changed": "The stock has changed since the count. Count again.",
+      "stocktake_counted_elsewhere": "These goods have just been counted in another stocktake. Check the number again.",
+      "location_archived": "This location is archived. Choose another one.",
+      "lot_archived": "This lot is archived.",
+      "count_changed": "The stock at this location has changed. Count again.",
+      "inspection_gone": "These goods are no longer in inspection.",
+      "person_only": "A person approves a difference.",
+      "already_reversed": "This correction has already been reversed.",
+      "stocktake_not_open": "This count is no longer open. Count again.",
+      "stock_changed": "There are {n} here now, the page showed an older figure. Check the number again.",
+      "lot_changed": "Somebody changed the status of this lot meanwhile. Check it again.",
+      "not_read": "The stock could not be read again. Try once more.",
+      "booked_later": "Only {n} are still free here. The rest is already booked out for a later day.",
+      "gone": "Nothing of it is left at {place}.",
+      "not_booked": "No answer. Nothing was booked.",
+      "unsure": "No answer. Whether it was booked is open. The next click checks first.",
+      "read_again": "No answer. The page was read again and shows what is true.",
+      "transport_error": "No answer. Whether it was booked is open.",
+      "count_open": "No answer. “Stocktake” shows whether the count is booked."
+    },
+    "why": {
+      "from": "from {place}",
+      "to": "to {place}",
+      "transfer": "Transfer"
+    },
+    "needsRight": "Needs the right «{right}»",
+    "due": "expected {day}",
+    "notUndone": "Not undone: {what}. {why}",
+    "undoOpen": "Undoing: {what}. {why}"
+  },
+  "help": {
+    "ItemLager": {
+      "title": "Stock of an item",
+      "body": "The line at the top is a sum: on hand, less blocked, less reserved, gives free. Below zero means more is promised than is usable. Incoming goods are on order or in inspection; they do not count as stock yet.\n\nEvery figure opens what it is made of. Under «On hand» you open a site and a lot in it: there you move, block, count and correct.\n\nEvery change is a movement of its own. «Undo» books the opposite movement, and both stay in the movements.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

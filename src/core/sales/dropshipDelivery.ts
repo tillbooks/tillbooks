@@ -19,8 +19,9 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { readOrder, applyDerivedStatus } from './salesOrders.js';
+import { readOrder, applyDerivedStatus, lineIsStockTracked, retakeLine, retakeBacklogs } from './salesOrders.js';
 import type { SoLineRow } from './salesOrders.js';
+import { committedAtLeast } from './orderInvoiceLink.js';
 
 export interface DropshipDeliveryInput {
   soLineId: string;
@@ -45,12 +46,20 @@ export function recordDropshipDelivery(ctx: WorkspaceContext, input: DropshipDel
   if (delivered > line.qty) {
     return err('over_delivery', { soLineId: line.id, qtyMilli: line.qty, deliveredQtyMilli: line.delivered_qty, requestedMilli: input.qtyMilli });
   }
-  if (delivered < Math.max(0, line.invoiced_qty)) {
-    return err('already_invoiced', { soLineId: line.id, invoicedQty: line.invoiced_qty, deliveredQty: line.delivered_qty, reverseQty: -input.qtyMilli });
+  const invoicedQty = committedAtLeast(ctx, line.id);
+  if (delivered < invoicedQty) {
+    return err('already_invoiced', { soLineId: line.id, invoicedQty, deliveredQty: line.delivered_qty, reverseQty: -input.qtyMilli });
   }
   ctx.store.db
     .prepare('UPDATE so_line SET delivered_qty = ?, backorder_qty = MAX(0, MIN(backorder_qty, qty - ?)) WHERE workspace_id = ? AND id = ?')
     .run(delivered, delivered, ctx.workspaceId, line.id);
+  // US-D03.47: a delivery taken back leaves the line open again, so what the shelf does not cover is a backlog again. The
+  // MIN above can only lower it.
+  if (lineIsStockTracked(ctx, line)) {
+    if (input.qtyMilli < 0) retakeLine(ctx, line.id);
+    // Either way the orders behind this one see another shelf (`sales_orders.backorder_after_reserved`).
+    retakeBacklogs(ctx, [line.item_id as string]);
+  }
   if (input.qtyMilli > 0 && /^\d{4}-\d{2}-\d{2}$/.test(input.deliveredOn)) {
     const stated = line.supply_date ?? null;
     if (stated === null) {

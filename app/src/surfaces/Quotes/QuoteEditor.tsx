@@ -16,24 +16,31 @@
  * Built in the Quotes surface over the shared controls (Field, Select, TaxCodePicker, ItemPicker,
  * IconButton) rather than inside `Documents/DocumentEditor.tsx`, which belongs to another owner.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { ErrorBanner } from '../../components/states';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { CurrencyPicker } from '../Documents/CurrencyPicker';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { IconButton } from '../../components/IconButton';
+import { KeptItemGone } from '../../components/KeptMark';
 import { TaxCodePicker } from '../Vat/TaxCodePicker';
 import type { VatCode } from '../Vat/types';
 import { ItemPicker, type PickerItem } from '../Documents/ItemPicker';
+import { lineUnitTriple, stockUnitIn } from '../../lib/lineUnitTriple';
 import { ItemEditor } from '../Items/ItemEditor';
 import type { Account as ItemAccount, Category as ItemCategory, VatCode as ItemVatCode } from '../Items/model';
 import { bookToday } from '../../lib/bookDay';
+import { lineGross } from '../../../../src/core/sales/lineAmount';
+// The CurrencyPicker's field styles live with its surface; without them its label lost its own line here.
+import '../Documents/Documents.css';
 
 const newKey = () => crypto.randomUUID();
 
@@ -51,6 +58,12 @@ export interface EditorLine {
   taxTouched?: boolean;
   /** D00 S1: the stored fill stamp of a line loaded from a draft, sent back unchanged. */
   filledFromItemAt?: string | null;
+  /** G1 code critic r4: the stored line's id, sent back so the engine merges onto that line. */
+  lineId?: string;
+  /** G1 code critic r4: the stored unit stamp (unit and factor), sent back unchanged so a box line stays a box line. */
+  stamp?: { unit: string; unitNum: number; unitDen: number };
+  /** G1 v4.3 (R1): the line's text label as read (`unitLabel`, a unit name with no factor), sent back as read. */
+  label?: string;
 }
 
 export interface EditorDraft {
@@ -89,7 +102,7 @@ const fromMilli = (milli: number) => String(milli / 1000);
 
 /** A line as the payload reads it: the form's line, or the bare shape D00 S1's own tests send. */
 export type PayloadLine = Pick<EditorLine, 'description' | 'price'> &
-  Partial<Pick<EditorLine, 'itemId' | 'quantity' | 'taxCode' | 'optional' | 'pickedText' | 'taxTouched' | 'filledFromItemAt'>>;
+  Partial<Pick<EditorLine, 'itemId' | 'quantity' | 'taxCode' | 'optional' | 'pickedText' | 'taxTouched' | 'filledFromItemAt' | 'lineId' | 'stamp' | 'label'>>;
 
 /**
  * The line the quote verbs take: every field the form STATES, nothing invented. A line picked here (D00 S1)
@@ -97,16 +110,22 @@ export type PayloadLine = Pick<EditorLine, 'description' | 'price'> &
  * goes as written (an item line without a typed price is priced by the engine through D00, a free line needs
  * one).
  */
-export function quoteLinePayload(line: PayloadLine): Record<string, unknown> {
+export function quoteLinePayload(line: PayloadLine, stockUnit?: string): Record<string, unknown> {
   const price = toMinor(line.price);
   const itemId = typeof line.itemId === 'string' && line.itemId !== '' ? line.itemId : null;
   if (itemId !== null && line.pickedText !== undefined) {
     const out: Record<string, unknown> = { itemId, fillFromItem: true };
     if (line.description !== line.pickedText && line.description.trim() !== '') out.description = line.description;
-    if (line.price.trim() !== '' && price !== null) out.unitPriceMinor = price;
-    if (line.quantity !== undefined && line.quantity.trim() !== '' && line.quantity !== '1') out.quantityMilli = toMilli(line.quantity) ?? -1;
+    // Design v4.4 section 6: a typed price always travels with its unit; a pick names none, so the stock unit at 1/1
+    // (shape 2), or `quotes_update` would refuse a new priced pick of an item sold in more than one unit (A1u).
+    if (line.price.trim() !== '' && price !== null) Object.assign(out, { unitPriceMinor: price }, lineUnitTriple(undefined, stockUnit));
+    // A line sent under its id says everything the form shows: what it leaves out, the engine keeps as stored.
+    const kept = typeof line.lineId === 'string';
+    if (line.quantity !== undefined && (kept || (line.quantity.trim() !== '' && line.quantity !== '1'))) out.quantityMilli = toMilli(line.quantity) ?? -1;
     if (line.taxTouched === true) out.taxCode = line.taxCode === '' || line.taxCode === undefined ? null : line.taxCode;
-    if (line.optional === true) out.optional = true;
+    if (line.optional === true || (kept && line.optional !== undefined)) out.optional = line.optional;
+    // The picked line stays the stored one, as on an invoice: the same article keeps its discount, another one drops it.
+    if (kept) out.id = line.lineId;
     return out;
   }
   const out: Record<string, unknown> = { description: line.description };
@@ -117,6 +136,10 @@ export function quoteLinePayload(line: PayloadLine): Record<string, unknown> {
   if (line.taxCode !== undefined) out.taxCode = line.taxCode === '' ? null : line.taxCode;
   if (line.optional !== undefined) out.optional = line.optional;
   if (typeof line.filledFromItemAt === 'string') out.filledFromItemAt = line.filledFromItemAt;
+  if (typeof line.lineId === 'string') out.id = line.lineId;
+  // G1 r6 F2, design v4.4 section 6 (shape 1, 2): the stamp as read, else (v4.3 R1) the label as read, else the stock
+  // unit at 1/1.
+  if (itemId !== null) Object.assign(out, lineUnitTriple(line.stamp, stockUnit, line.label));
   return out;
 }
 
@@ -124,9 +147,7 @@ export function quoteLinePayload(line: PayloadLine): Record<string, unknown> {
 export const linePayload = quoteLinePayload;
 
 function lineAmount(line: EditorLine): number {
-  const price = toMinor(line.price) ?? 0;
-  const milli = toMilli(line.quantity) ?? 0;
-  return Math.round((price * milli) / 1000);
+  return lineGross(toMilli(line.quantity) ?? 0, toMinor(line.price) ?? 0);
 }
 
 /** Read a quote's stored lines and fields back into the form (a draft opened for editing). */
@@ -151,6 +172,10 @@ export function draftFromQuote(body: Record<string, unknown>): EditorDraft {
             taxCode: typeof l.taxCode === 'string' ? l.taxCode : '',
             optional: l.optional === true,
             ...(typeof l.filledFromItemAt === 'string' ? { filledFromItemAt: l.filledFromItemAt } : {}),
+            // G1 code critic r4: the line's id and unit stamp travel with it, so a save keeps the stamp.
+            ...(typeof l.id === 'string' ? { lineId: l.id } : {}),
+            ...(typeof l.unit === 'string' && typeof l.unitNum === 'number' && typeof l.unitDen === 'number' ? { stamp: { unit: l.unit, unitNum: l.unitNum, unitDen: l.unitDen } } : {}),
+            ...(typeof l.unitLabel === 'string' && l.unitLabel !== '' ? { label: l.unitLabel } : {}),
           })),
   };
 }
@@ -159,7 +184,8 @@ export interface QuoteEditorProps {
   /** null: a new quote; otherwise the id of the DRAFT being edited. */
   quoteId: string | null;
   contacts: Map<string, string>;
-  onSaved: () => void;
+  /** The engine's answer goes with it: it names every price that moved with the save. */
+  onSaved: (answer: Record<string, unknown>) => void;
   onClose: () => void;
   errorText: (error: Err) => string;
 }
@@ -175,14 +201,25 @@ export function QuoteEditor({ quoteId, contacts, onSaved, onClose, errorText }: 
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
-  const [draft, setDraft] = useState<EditorDraft>(EMPTY_DRAFT);
+  const kept = useKeptForm(workspaceId, 'quotes.new', { on: quoteId === null, onAct: () => setError(null) });
+  const [fresh, setFresh] = useKept<EditorDraft>(kept, 'draft', EMPTY_DRAFT, {
+    revive: (held) => ({ ...held, lines: held.lines.map((l) => ({ ...l, key: blankLine().key })) }),
+  });
+  // A stored draft has fields of its own: nothing of it is kept, and nothing empties it.
+  const [edited, setEdited] = useState<EditorDraft>(EMPTY_DRAFT);
+  const [draft, setDraft] = quoteId === null ? [fresh, setFresh] : [edited, setEdited];
+  // The draft as it was read; null for a new quote and for one that could not be read.
+  const [stored, setStored] = useState<EditorDraft | null>(null);
   const [codes, setCodes] = useState<VatCode[]>([]);
   // D00 S1: the catalog for the line picker (null: unreadable, a plain field), and "Artikel anlegen".
   const [catalog, setCatalog] = useState<PickerItem[] | null>(null);
   const [createItemFor, setCreateItemFor] = useState<number | null>(null);
   const [itemForm, setItemForm] = useState<ItemForm | null>(null);
   const [error, setError] = useState<Err | null>(null);
-  const [loading, setLoading] = useState(quoteId !== null);
+  const [busy, setBusy] = useState(false);
+  /** A save on its way (the state alone lets a double click through), and the key of the last payload sent for a stored draft. */
+  const saving = useRef(false);
+  const sent = useRef({ payload: '', key: '' });
   // The ledger base currency, read once: the shared CurrencyPicker needs it to judge the rate and the QR part.
   const [baseCurrency, setBaseCurrency] = useState('');
 
@@ -202,8 +239,11 @@ export function QuoteEditor({ quoteId, contacts, onSaved, onClose, errorText }: 
       void client.call('quotes_get', { workspaceId, quoteId }).then(({ body }) => {
         if (!live) return;
         if (isErr(body)) setError(body);
-        else setDraft(draftFromQuote(body as unknown as Record<string, unknown>));
-        setLoading(false);
+        else {
+          const read = draftFromQuote(body as unknown as Record<string, unknown>);
+          setStored(read);
+          setEdited(read);
+        }
       });
     }
     return () => {
@@ -223,10 +263,10 @@ export function QuoteEditor({ quoteId, contacts, onSaved, onClose, errorText }: 
   const pickInto = useCallback((index: number, item: PickerItem) => {
     setDraft((d) => {
       const lines = d.lines.slice();
-      lines[index] = { ...lines[index], itemId: item.id, description: item.name, pickedText: item.name, price: '', taxTouched: false };
+      lines[index] = { ...lines[index], itemId: item.id, description: item.name, pickedText: item.name, price: '', taxTouched: false, stamp: undefined, label: undefined };
       return { ...d, lines };
     });
-  }, []);
+  }, [setDraft]);
 
   /** "Artikel anlegen": the item form takes the drawer's place and returns with the new item picked. */
   const openCreateItem = useCallback(
@@ -274,29 +314,42 @@ export function QuoteEditor({ quoteId, contacts, onSaved, onClose, errorText }: 
   }, [draft.lines]);
 
   const save = useCallback(async () => {
-    if (workspaceId === null) return;
+    if (workspaceId === null || saving.current || (quoteId !== null && stored === null)) return;
     setError(null);
     const lines = draft.lines
       .filter((l) => l.description.trim() !== '' || l.price.trim() !== '' || l.itemId !== '')
-      .map(quoteLinePayload);
+      .map((l) => quoteLinePayload(l, stockUnitIn(catalog, l.itemId)));
+    // A field left out keeps what is stored, so one that was emptied goes as null. Only where the stored quote had it.
+    const field = (key: 'contactId' | 'validUntil') =>
+      draft[key] !== '' ? { [key]: draft[key] } : stored !== null && stored[key] !== '' ? { [key]: null } : {};
     const fields = {
-      ...(draft.contactId === '' ? {} : { contactId: draft.contactId }),
+      ...field('contactId'),
       currency: draft.currency,
-      ...(draft.validUntil === '' ? {} : { validUntil: draft.validUntil }),
+      ...field('validUntil'),
       intro: draft.intro,
       outro: draft.outro,
       lines,
     };
-    const response =
-      quoteId === null
-        ? await client.call('quotes_create', { workspaceId, ...fields, idempotencyKey: newKey() })
-        : await client.call('quotes_update', { workspaceId, quoteId, patch: fields, idempotencyKey: newKey() });
+    // The same save sent again goes under its first key: the engine answers what it did then. Under a new one it would
+    // take the prices of the form, moved by the first save, for typed ones.
+    const payload = JSON.stringify(fields);
+    if (quoteId !== null && sent.current.payload !== payload) sent.current = { payload, key: newKey() };
+    const idempotencyKey = quoteId === null ? kept.key() : sent.current.key;
+    saving.current = true;
+    setBusy(true);
+    const response = await (quoteId === null
+      ? client.call('quotes_create', { workspaceId, ...fields, idempotencyKey })
+      : client.call('quotes_update', { workspaceId, quoteId, patch: fields, idempotencyKey })
+    ).finally(() => {
+      saving.current = false;
+      setBusy(false);
+    });
     if (isErr(response.body)) {
       setError(response.body);
       return;
     }
-    onSaved();
-  }, [client, workspaceId, quoteId, draft, onSaved]);
+    onSaved(response.body as unknown as Record<string, unknown>);
+  }, [client, workspaceId, quoteId, draft, stored, onSaved, catalog, kept]);
 
   if (createItemFor !== null && itemForm !== null && workspaceId !== null) {
     return (
@@ -319,13 +372,14 @@ export function QuoteEditor({ quoteId, contacts, onSaved, onClose, errorText }: 
       open
       onClose={onClose}
       title={title}
+      {...(quoteId === null ? { kept } : {})}
       closeLabel={t('quotes.drawer.close')}
       footer={
         <>
-          <button type="button" className="btn btn--secondary" onClick={onClose}>
+          <button type="button" className="btn btn--secondary" onClick={() => { if (quoteId === null) kept.discard(); onClose(); }}>
             {t('quotes.editor.discard')}
           </button>
-          <button type="submit" form="quotes-editor-form" className="btn btn--primary" disabled={loading}>
+          <button type="submit" form="quotes-editor-form" className="btn btn--primary" disabled={busy || (quoteId !== null && stored === null)}>
             {t('quotes.editor.save')}
           </button>
         </>
@@ -350,19 +404,18 @@ export function QuoteEditor({ quoteId, contacts, onSaved, onClose, errorText }: 
           />
         </Field>
         <div className="quotes-editor-row">
-          <Field label={t('quotes.field.currency')} size="short">
-            <CurrencyPicker
-              value={draft.currency}
-              onChange={(value) => setDraft({ ...draft, currency: value })}
-              baseCurrency={baseCurrency}
-              iban={null}
-              issueDate={bookToday()}
-              posts={false}
-              isInvoice={false}
-            />
-          </Field>
+          {/* The picker carries its own label; a Field around it asked for the currency twice. */}
+          <CurrencyPicker
+            value={draft.currency}
+            onChange={(value) => setDraft({ ...draft, currency: value })}
+            baseCurrency={baseCurrency}
+            iban={null}
+            issueDate={bookToday()}
+            posts={false}
+            isInvoice={false}
+          />
           <Field label={t('quotes.field.valid_until')} size="date">
-            <input type="date" className="field" value={draft.validUntil} onChange={(e) => setDraft({ ...draft, validUntil: e.target.value })} />
+            <DateField draft value={draft.validUntil || null} onChange={(iso) => setDraft({ ...draft, validUntil: iso ?? '' })} />
           </Field>
         </div>
         <Field label={t('quotes.field.intro')}>
@@ -394,6 +447,7 @@ export function QuoteEditor({ quoteId, contacts, onSaved, onClose, errorText }: 
                   onCreate={() => void openCreateItem(index)}
                 />
               )}
+              <KeptItemGone id={line.itemId} items={catalog} />
               <input
                 type="text"
                 inputMode="decimal"
@@ -414,6 +468,7 @@ export function QuoteEditor({ quoteId, contacts, onSaved, onClose, errorText }: 
               <TaxCodePicker
                 ariaLabel={t('quotes.field.lineTax')}
                 codes={codes}
+                direction="sales"
                 value={line.taxCode}
                 onChange={(code) => setLine(index, { taxCode: code, taxTouched: true })}
               />
@@ -438,7 +493,7 @@ export function QuoteEditor({ quoteId, contacts, onSaved, onClose, errorText }: 
         </fieldset>
 
         <dl className="quotes-editor-totals">
-          <dt>{t('quotes.field.total')}</dt>
+          <dt>{t('quotes.field.net')}</dt>
           <dd className="t-money">{formatMoney(totals.required, draft.currency)}</dd>
           {totals.options > 0 && (
             <>

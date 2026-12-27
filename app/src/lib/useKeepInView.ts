@@ -157,7 +157,9 @@ export function keepInView(el: HTMLElement, anchor: Element | null = null): Plac
   } else if (rect.top < box.top + m) dy = box.top + m - rect.top;
   else if (rect.bottom > box.bottom - m) dy = box.bottom - m - rect.bottom;
 
-  if (dx !== 0 || dy !== 0) el.style.translate = `${Math.round(dx)}px ${Math.round(dy)}px`;
+  // The owner may have moved the popup itself (a card that follows its button): the shift comes on top of that.
+  const [ownX, ownY] = orig.translate.split(/\s+/).map((v) => Number.parseFloat(v) || 0);
+  if (dx !== 0 || dy !== 0) el.style.translate = `${Math.round((ownX ?? 0) + dx)}px ${Math.round((ownY ?? 0) + dy)}px`;
   const applied: Applied = { translate: el.style.translate, maxWidth: el.style.maxWidth, maxHeight: el.style.maxHeight, overflowY: el.style.overflowY };
   if (dx !== 0 || dy !== 0 || maxWidth !== null || maxHeight !== null) state.set(el, { orig, applied });
   if (maxHeight !== null || scrollTop > 0) el.scrollTop = scrollTop;

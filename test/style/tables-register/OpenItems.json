@@ -1,0 +1,65 @@
+{
+  "surfaces/OpenItems/Account.tsx#History:datatable:1": {
+    "what": "a customer's reminders, payments and credits",
+    "role": "detail",
+    "todo": "done",
+    "loads": "all",
+    "why": "customer_balance with history, since the oldest open item: sorted, no funnels"
+  },
+  "surfaces/OpenItems/Account.tsx#Account:datatable:1": {
+    "what": "the customers beside the open file",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_open_items with worklist; the longest overdue first"
+  },
+  "surfaces/OpenItems/BucketBoundaries.tsx#BucketBoundaries:rows:1": {
+    "what": "the age bands",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "fields in rising order"
+  },
+  "surfaces/OpenItems/CustomerTable.tsx#CustomerBalancePanel:datatable:1": {
+    "what": "open items of one customer",
+    "role": "detail",
+    "todo": "done",
+    "loads": "all",
+    "why": "can grow long"
+  },
+  "surfaces/OpenItems/CustomerTable.tsx#CustomerTable:datatable:1": {
+    "what": "open items per customer",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "aging_report"
+  },
+  "surfaces/OpenItems/InvoiceTable.tsx#InvoiceTable:datatable:1": {
+    "what": "one row per open invoice: the Zeitachse and the Arbeitsliste by invoice",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_open_items with worklist and expectedPay; on a phone sorted, no funnels"
+  },
+  "surfaces/OpenItems/Ledger.tsx#Ledger:datatable:1": {
+    "what": "open items per invoice",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_open_items; the totals band stays the whole, the count says the filter"
+  },
+  "surfaces/OpenItems/PayBlock.tsx#Invoices:datatable:1": {
+    "what": "the invoices of one opened customer, with a tick each",
+    "role": "detail",
+    "todo": "done",
+    "loads": "all",
+    "why": "the customer's open invoices, a handful in an opened row: one funnel (Mahnung), hidden ticks are said"
+  },
+  "surfaces/OpenItems/WorkList.tsx#CustomerList:datatable:1": {
+    "what": "what to do next, per customer",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_open_items with worklist; the groups and their sums are the engine's"
+  }
+}

@@ -1,14 +1,15 @@
 # Code review routing for TILL (tillbooks).
 #
-# Every path in this repository is reviewed by the TILL maintainers.
-# This file only takes effect once the @tillbooks/maintainers team exists in
-# the tillbooks org; until then GitHub silently ignores the rule below.
+# Every path in this repository is reviewed by a TILL maintainer. The branch
+# ruleset on develop and main requires a code owner's approval, so a pull
+# request merges only after the owner of the paths it touches has approved it.
+# Add a maintainer here (or a @tillbooks team) when one is named in GOVERNANCE.md.
 
-* @tillbooks/maintainers
+* @bondigoo-admin
 
 # The money path is unforgiving: posted entries are append-only, corrections are
 # reversing entries, posting is idempotent. Changes here always want a second set
 # of eyes.
-/src/core/ledger/   @tillbooks/maintainers
-/test/ledger/       @tillbooks/maintainers
-/test/money.test.mjs @tillbooks/maintainers
+/src/core/ledger/   @bondigoo-admin
+/test/ledger/       @bondigoo-admin
+/test/money.test.mjs @bondigoo-admin

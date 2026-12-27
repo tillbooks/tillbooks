@@ -10,7 +10,7 @@
  * Each column carries a `<title>` (the hover read); the table twin carries every value.
  */
 import { formatMoney } from '../../i18n';
-import { ChartFigure } from './ChartFigure';
+import { ChartFigure, usePlotHeight } from './ChartFigure';
 import { linear, niceCeil } from './scale';
 
 export interface ResultPoint {
@@ -33,7 +33,7 @@ export interface ResultBarsProps {
 }
 
 const W = 640;
-const H = 180;
+const BASE = 180;
 const TOP = 8;
 
 function barPath(x: number, y: number, w: number, base: number): string {
@@ -44,6 +44,7 @@ function barPath(x: number, y: number, w: number, base: number): string {
 }
 
 export function ResultBars({ points, currency, summary, labels }: ResultBarsProps) {
+  const { height: H, fit } = usePlotHeight(W, BASE);
   const showPrevious = points.some((p) => p.previousRevenueMinor !== undefined);
   const showEstimate = points.some((p) => (p.estimateMinor ?? 0) > 0);
   const max = niceCeil(
@@ -54,6 +55,7 @@ export function ResultBars({ points, currency, summary, labels }: ResultBarsProp
   const bar = Math.max(4, Math.min(18, slot * 0.3));
   return (
     <ChartFigure
+      fit={fit}
       width={W}
       height={H}
       summary={summary}

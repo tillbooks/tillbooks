@@ -115,7 +115,7 @@ export function parseRate(text: unknown): bigint | null {
  */
 export function formatRate(scaled: bigint): string {
   const whole = scaled / RATE_SCALE;
-  const frac = (scaled % RATE_SCALE).toString().padStart(RATE_DECIMALS, '0').replace(/0+$/, '');
+  const frac = (scaled % RATE_SCALE).toString().padStart(RATE_DECIMALS, '0').replace(/(?<!0)0+$/, '');
   return frac.length === 0 ? whole.toString() : `${whole.toString()}.${frac}`;
 }
 
@@ -134,6 +134,17 @@ function unscaleHalfAway(scaledProduct: bigint): bigint {
  */
 export function convertMinor(amountMinor: number, rateScaled: bigint): number {
   return Number(unscaleHalfAway(BigInt(amountMinor) * rateScaled));
+}
+
+/**
+ * The base amount an approval threshold compares for a foreign amount (A44 step 1, critic M1): exact (integer, no
+ * float), rounded half away from zero on the MAGNITUDE, the sign kept, so a credit never rounds toward zero. The order
+ * change site (`poAmendment.ts`, `purchasing.amendment_approval_rappen`) compares `Math.abs` of exactly this, and the
+ * approval engine's preview converts a typed amount with it: one conversion, both callers.
+ */
+export function approvalBaseMinor(amountMinor: number, rateScaled: bigint): number {
+  const magnitude = convertMinor(Math.abs(amountMinor), rateScaled);
+  return amountMinor < 0 ? -magnitude : magnitude;
 }
 
 /**
@@ -176,6 +187,14 @@ export function allocateBase(amounts: readonly number[], rateScaled: bigint): nu
   }
 
   return floors.map((f) => Number(f));
+}
+
+/** Is a typed rate more than `percent` away from a rate on file? Whole numbers throughout; a text that is no rate is not judged. */
+export function rateFarFrom(typed: string, onFile: string, percent: number): boolean {
+  const a = parseRate(typed);
+  const b = parseRate(onFile);
+  if (a === null || b === null) return false;
+  return (a > b ? a - b : b - a) * 100n > b * BigInt(percent);
 }
 
 /** ISO 4217 shape: three uppercase letters. The engine never invents or normalises a currency code. */

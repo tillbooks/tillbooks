@@ -39,9 +39,11 @@ import { usePref } from '../../lib/prefs';
 import { PendenzFullLine } from './FullLine';
 import { useBelegOpen } from '../Agent/VorschlagBelege';
 import type { RowFacts, VorschlagItem } from '../Agent/vorschlagView';
+import { staleKeys } from '../Agent/model';
 import type { ChartAccount, TaxCode } from '../Bank/model';
 import { isRevenueNumber, type DraftLeg, type LineContext, type RuleInfo, type Source } from './lineContext';
 import type { PayoutOverride } from './payoutOverrides';
+import { Departures, departsId } from './Departures';
 import './PendenzLine.css';
 import { bookDayOf } from '../../lib/bookDay';
 
@@ -323,9 +325,10 @@ export function PendenzCompactLine({
           <IconButton
             icon="approve"
             small
+            {...departsId(action)}
             className={[open ? 'pl-approve pl-commit' : 'pl-approve', changed ? 'pl-approve--disabled' : ''].filter(Boolean).join(' ')}
             name={open && dirty ? t('attention.line.book') : (approveLabel ?? t('attention.line.approve'))}
-            context={changed ? t('agent.vq.staleReason') : ''}
+            context={changed ? t(staleKeys(action).reason) : ''}
             aria-disabled={changed || busy ? true : undefined}
             onClick={() => {
               if (!changed && !busy) approveRow();
@@ -350,7 +353,7 @@ export function PendenzCompactLine({
     status?.tone === 'error' ? (
       <Status kind="warn" label={status.text} className="pl-state" />
     ) : changed && status === null ? (
-      <Status kind="warn" label={staleText ?? t('agent.vq.staleRow')} className="pl-state" />
+      <Status kind="warn" label={action.staleReason === undefined && staleText !== undefined ? staleText : t(staleKeys(action).row)} className="pl-state" />
     ) : null;
 
   return (
@@ -365,6 +368,7 @@ export function PendenzCompactLine({
         <button
           type="button"
           className="pl-main"
+          aria-describedby={departsId(action).describedBy}
           ref={rowRef}
           tabIndex={rowTabIndex}
           aria-current={current ? 'true' : undefined}
@@ -431,6 +435,7 @@ export function PendenzCompactLine({
         </span>
         <span className="pl-acts">{acts}</span>
       </div>
+      <Departures action={action} open={open} />
       {stateLine !== null && <div className="pl-stateline">{stateLine}</div>}
       {open && (openLine !== null || detailSlot !== undefined) && (
         <div id={openId} className="pl-open motion-reveal--under">

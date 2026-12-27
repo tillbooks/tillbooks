@@ -74,6 +74,15 @@ export function tooltipConsumedEscape(event: Event | { nativeEvent: Event }): bo
  */
 export const TooltipPortalContext = createContext(false);
 
+/**
+ * The menu is calm (owner, 21.12.2026: "no tooltips in the menu"): a surface that shows no hover bubble at all provides
+ * `true`. Every Tooltip under it renders its trigger and keeps its words only as the trigger's description (a `hidden`
+ * element `aria-describedby` still reads), so nothing opens on hover, focus or a long press, and no shut bubble takes
+ * layout inside a scrolling band. A nested provider with `false` gives a part its bubbles back (the icon-only Favoriten
+ * strip, whose icons have no visible words).
+ */
+export const TooltipOffContext = createContext(false);
+
 /** The gap between a portalled bubble and the viewport's edge, in px. */
 const EDGE = 8;
 
@@ -81,11 +90,13 @@ const EDGE = 8;
 export const LONG_PRESS_MS = 450;
 /** How far a finger may drift during a long press before it counts as a scroll instead. */
 const LONG_PRESS_SLOP_PX = 8;
+/** How far a pressed pointer travels before something counts as being moved. */
+const MOVE_SLOP_PX = 4;
 /** How long the tooltip stays after the finger lifts, so it can be read. */
 const LONG_PRESS_LINGER_MS = 1400;
 
 export interface TooltipProps {
-  /** The tooltip text. Plain content only: no links or buttons. */
+  /** The tooltip text. Plain content only: no links or buttons. Null: nothing to say now (words that are not cut), no bubble and no description. */
   content: ReactNode;
   /** The single trigger element the tooltip describes. */
   children: ReactElement;
@@ -106,6 +117,8 @@ export interface TooltipProps {
    * name is not read a second time as its description.
    */
   descriptionId?: string;
+  /** One sentence kept on one line where the window has the room, instead of wrapping at 240px. */
+  oneLine?: boolean;
   /** D177: keep the bubble closed (a menu the trigger opened is showing; the bubble would cover it). */
   suppressed?: boolean;
   /**
@@ -113,6 +126,11 @@ export interface TooltipProps {
    * layer), so a tile's figure opens its words under the whole tile and never over the tile's own next line.
    */
   anchor?: string;
+  /**
+   * No bubble at all, on hover, focus or a long press: what the control is is already understood (S18, 24.12.2026).
+   * The words stay the trigger's description for a screen reader, as under `TooltipOffContext`.
+   */
+  quiet?: boolean;
 }
 
 /** Props the tooltip injects onto its trigger child. Kept loose so any element type composes. */
@@ -143,10 +161,11 @@ function primaryCannotHover(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(hover: none)').matches;
 }
 
-export function Tooltip({ content, children, placement = 'top', align = 'center', descriptionId, suppressed = false, anchor }: TooltipProps) {
+export function Tooltip({ content, children, placement = 'top', align = 'center', descriptionId, oneLine = false, suppressed = false, anchor, quiet = false }: TooltipProps) {
   const id = useId();
   const [open, setOpen] = useState<OpenedBy | null>(null);
   const inPortalSurface = useContext(TooltipPortalContext);
+  const off = useContext(TooltipOffContext) || quiet;
   // 12.12.2026 (popups always fully visible): a bubble that would be cut by a scrolling ancestor (the menu rail)
   // or lie under a neighbour (a sticky table head) lifts itself into the overlay layer for as long as it is open.
   const [lifted, setLifted] = useState(false);
@@ -271,6 +290,28 @@ export function Tooltip({ content, children, placement = 'top', align = 'center'
     return () => document.removeEventListener('keydown', onKey);
   }, [open]);
 
+  // Something is being moved (a card, a column edge, a file): an open bubble closes, so it never covers what moves.
+  useEffect(() => {
+    if (open === null) return undefined;
+    let from: { x: number; y: number } | null = null;
+    const onMove = (event: globalThis.PointerEvent) => {
+      // Marking the bubble's own words is reading, not moving.
+      if (event.buttons === 0 || bubbleRef.current?.contains(event.target as Node)) {
+        from = null;
+        return;
+      }
+      from ??= { x: event.clientX, y: event.clientY };
+      if (Math.abs(event.clientX - from.x) > MOVE_SLOP_PX || Math.abs(event.clientY - from.y) > MOVE_SLOP_PX) setOpen(null);
+    };
+    const onDrag = () => setOpen(null);
+    document.addEventListener('pointermove', onMove, true);
+    document.addEventListener('dragstart', onDrag, true);
+    return () => {
+      document.removeEventListener('pointermove', onMove, true);
+      document.removeEventListener('dragstart', onDrag, true);
+    };
+  }, [open]);
+
   const cancelPress = () => {
     clearTimeout(press.current.timer);
     press.current.timer = undefined;
@@ -279,7 +320,7 @@ export function Tooltip({ content, children, placement = 'top', align = 'center'
   const childProps = children.props as TriggerProps;
 
   const trigger = cloneElement(children, {
-    'aria-describedby': descriptionId ?? id,
+    'aria-describedby': content === null ? undefined : (descriptionId ?? id),
     onFocus: (event: FocusEvent) => {
       // Focus that a touch press just caused opens nothing (a tap is not a question; the long press
       // is). Focus never takes over a hover-opened bubble either: after a mouse click it is still
@@ -380,17 +421,30 @@ export function Tooltip({ content, children, placement = 'top', align = 'center'
   // Judge round 4, round 2 (X2): a device whose primary pointer cannot hover (a phone) shows no hover bubble at all,
   // even for the mouse events a tap is emulated with; the long press stays the one way to ask there.
   const hovers = (event: PointerEvent) => (event.pointerType === 'mouse' || event.pointerType === 'pen') && !primaryCannotHover();
+  // A pointer that arrives with its button down is moving something past this trigger: that is no question.
+  const asks = (event: PointerEvent) => hovers(event) && !(event.buttons > 0);
 
   // Only an OPEN bubble moves to the overlay layer; a shut one stays beside its trigger, hidden, so its
   // text stays in the trigger's own subtree for a reader of the DOM (and `aria-describedby` resolves).
+  if (off) {
+    return (
+      <span className="tooltip-wrap" ref={wrapRef}>
+        {cloneElement(children, { 'aria-describedby': descriptionId ?? id } as TriggerProps)}
+        <span id={id} hidden>
+          {content}
+        </span>
+      </span>
+    );
+  }
+
   const floating = portal && shown;
   const side = floating && place !== null ? place.side : (flip ?? placement);
-  const bubble = (
+  const bubble = content === null ? null : (
     <span
       role="tooltip"
       id={id}
       ref={bubbleRef}
-      className={`tooltip tooltip-${side}${floating ? ' tooltip--portal' : ''}${shown && (!floating || place !== null) ? ' is-open' : ''}${open === 'hover' && !suppressed ? ' is-hoverable' : ''}`}
+      className={`tooltip tooltip-${side}${oneLine ? ' tooltip--line' : ''}${floating ? ' tooltip--portal' : ''}${shown && (!floating || place !== null) ? ' is-open' : ''}${open === 'hover' && !suppressed ? ' is-hoverable' : ''}`}
       // Before it is placed it is measured at the viewport's corner, free of `.tooltip-top`'s `bottom` (an
       // inset on both edges would squash it to its padding and place it over its own trigger).
       style={floating ? (place?.style ?? { position: 'fixed', top: 0, left: 0, bottom: 'auto', right: 'auto', transform: 'none' }) : nudge !== 0 ? { translate: `${Math.round(nudge)}px 0` } : undefined}
@@ -398,7 +452,7 @@ export function Tooltip({ content, children, placement = 'top', align = 'center'
       {...(floating
         ? {
             onPointerEnter: (event: PointerEvent) => {
-              if (hovers(event)) setOpen((current) => current ?? 'hover');
+              if (asks(event)) setOpen((current) => current ?? 'hover');
             },
             onPointerLeave: (event: PointerEvent) => {
               if (hovers(event)) setOpen((current) => (current === 'hover' ? null : current));
@@ -415,7 +469,7 @@ export function Tooltip({ content, children, placement = 'top', align = 'center'
       className="tooltip-wrap"
       ref={wrapRef}
       onPointerEnter={(event) => {
-        if (hovers(event)) setOpen((current) => current ?? 'hover');
+        if (asks(event)) setOpen((current) => current ?? 'hover');
       }}
       onPointerLeave={(event) => {
         if (hovers(event)) setOpen((current) => (current === 'hover' ? null : current));

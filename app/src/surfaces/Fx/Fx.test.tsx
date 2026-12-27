@@ -10,7 +10,7 @@
  * prove the padlock, exactly as the surface will behave once A24 seats a read-only role.
  */
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { axe } from 'jest-axe';
@@ -22,11 +22,13 @@ import { watchReads, neverSettles } from '../../test-transport';
 import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesContext, type Capabilities } from '../../lib/capabilities';
 import { Fx } from './Fx';
+import de from './messages.de-CH.json';
 
 type Body = RestResponse['body'];
 const at = (payload: unknown, status = 200): RestResponse => ({ status, body: payload as Body });
 
-const PROFILE = at({ ok: true, baseCurrency: 'CHF' });
+const profileOf = (baseCurrency: string) => at({ ok: true, profile: { baseCurrency } });
+const PROFILE = profileOf('CHF');
 
 const RATES = at({
   ok: true,
@@ -44,70 +46,10 @@ const RATES = at({
   ],
 });
 
-// A EUR bank position of EUR 10'000 booked at 0.9600 (CHF 9'600), revalued at 0.9520 (CHF 9'520):
-// an unrealised LOSS of CHF 80, exactly the spec's worked US-A22.2 example.
-const REVAL = at({
-  ok: true,
-  periodEnd: '2026-06-30',
-  baseCurrency: 'CHF',
-  positions: [
-    {
-      kind: 'bank',
-      accountId: 'acc_1020',
-      accountNumber: '1020',
-      currency: 'EUR',
-      fcAmountMinor: 1000000,
-      bookChfMinor: 960000,
-      rate: '0.9520',
-      rateAsOf: '2026-06-30',
-      revaluedChfMinor: 952000,
-      diffChfMinor: -8000,
-    },
-  ],
-  byCurrency: [
-    { currency: 'EUR', fcAmountMinor: 1000000, bookChfMinor: 960000, revaluedChfMinor: 952000, diffChfMinor: -8000 },
-  ],
-  totalUnrealisedMinor: -8000,
-  needsRate: [],
-});
-
-const REVAL_NEEDS_RATE = at({
-  ok: true,
-  periodEnd: '2026-06-30',
-  baseCurrency: 'CHF',
-  positions: [],
-  byCurrency: [],
-  totalUnrealisedMinor: 0,
-  needsRate: [{ currency: 'USD', latestAsOf: '2026-05-31' }],
-});
-
-const REVAL_EMPTY = at({
-  ok: true,
-  periodEnd: '2026-06-30',
-  baseCurrency: 'CHF',
-  positions: [],
-  byCurrency: [],
-  totalUnrealisedMinor: 0,
-  needsRate: [],
-});
-
-const POSTED = at({
-  ok: true,
-  runId: 'fxreval_1',
-  periodEnd: '2026-06-30',
-  posted: true,
-  entryId: 'entry_1',
-  reversalId: 'entry_2',
-  totalUnrealisedMinor: -8000,
-  reversalDate: '2026-07-01',
-});
-
 function routes(overrides: Record<string, RestResponse> = {}): Record<string, RestResponse> {
   return {
     list_exchange_rates: RATES,
     get_company_profile: PROFILE,
-    fx_revaluation: REVAL,
-    post_fx_revaluation: POSTED,
     record_exchange_rate: at({ ok: true, rateId: 'rate_2', rate: '0.9400', asOf: '2026-07-31', source: 'manual', method: null, created: true }),
     ...overrides,
   };
@@ -125,14 +67,14 @@ const DENY_POST: Capabilities = {
 
 function renderSurface(
   transport: Transport,
-  opts: { workspaceId?: string | null; capabilities?: Capabilities } = {},
+  opts: { workspaceId?: string | null; capabilities?: Capabilities; path?: string } = {},
 ) {
-  const { workspaceId = 'ws_1', capabilities } = opts;
+  const { workspaceId = 'ws_1', capabilities, path = '/wechselkurse' } = opts;
   const tree = (
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
-          <MemoryRouter initialEntries={['/fx']}>
+          <MemoryRouter initialEntries={[path]}>
             <Fx />
           </MemoryRouter>
         </WorkspaceProvider>
@@ -171,6 +113,20 @@ describe('Fx surface: the rate register', () => {
     expect(screen.getByText(/30\.06\.2026/)).toBeInTheDocument();
   });
 
+  it('names the currency the book is kept in, read from the profile', async () => {
+    const eurBook = routes({
+      get_company_profile: profileOf('EUR'),
+      list_exchange_rates: at({
+        ok: true,
+        rates: [{ id: 'rate_9', baseCurrency: 'USD', quoteCurrency: 'EUR', rate: '0.8800', asOf: '2026-06-30', source: 'manual', method: null, provenance: null }],
+      }),
+    });
+    const { container } = renderSurface(transportFor(eurBook));
+    await screen.findByText('0.8800');
+    await waitFor(() => expect(container.querySelector('.fx-addrate-hint')).toHaveTextContent('EUR'));
+    expect(container.querySelector('.fx-addrate-hint')).not.toHaveTextContent('CHF');
+  });
+
   it('names the first action when there is no rate yet', async () => {
     renderSurface(transportFor(routes({ list_exchange_rates: at({ ok: true, rates: [] }) })));
     expect(await screen.findByText('Noch keine Wechselkurse')).toBeInTheDocument();
@@ -186,8 +142,8 @@ describe('Fx surface: the rate register', () => {
     renderSurface(transport);
     await screen.findByText('0.9520');
 
-    await userEvent.type(screen.getByLabelText('Währung'), 'usd');
-    await userEvent.type(screen.getByLabelText('Kurs'), '0.8600');
+    await userEvent.type(screen.getByLabelText('Währung', { selector: 'input' }), 'usd');
+    await userEvent.type(screen.getByLabelText('Kurs', { selector: 'input' }), '0.8600');
     await userEvent.click(screen.getByRole('button', { name: 'Kurs erfassen' }));
 
     await waitFor(() => {
@@ -201,93 +157,34 @@ describe('Fx surface: the rate register', () => {
   });
 });
 
-describe('Fx surface: the period-end revaluation', () => {
-  it('computes and shows the unrealised loss to the Rappen with a total', async () => {
-    renderSurface(transportFor(routes()));
+describe('Fx surface: a rate far from the last one (SA-S5)', () => {
+  const type = async (recorded: Record<string, unknown>) => {
+    renderSurface(transportFor(routes({ record_exchange_rate: at({ ok: true, rateId: 'rate_2', rate: '9.32', ...recorded }) })));
     await screen.findByText('0.9520');
-    await userEvent.click(screen.getByRole('button', { name: 'Berechnen' }));
+    await userEvent.type(screen.getByLabelText('Währung', { selector: 'input' }), 'EUR');
+    await userEvent.type(screen.getByLabelText('Kurs', { selector: 'input' }), '9.32');
+    await userEvent.click(screen.getByRole('button', { name: 'Kurs erfassen' }));
+  };
 
-    // The position row: the account, the closing rate, and the CHF -80.00 loss.
-    expect(await screen.findByText('1020')).toBeInTheDocument();
-    const losses = screen.getAllByText('CHF -80.00');
-    // Once on the position row, once on the total row.
-    expect(losses.length).toBe(2);
-    // The loss is announced by a labelled glyph, never colour alone.
-    expect(screen.getAllByLabelText('Unrealisierter Verlust').length).toBeGreaterThan(0);
-    expect(screen.getByText('Total unrealisiert')).toBeInTheDocument();
+  it('says it with both rates and the day', async () => {
+    await type({ warnings: [{ code: 'rate_far_from_last', baseCurrency: 'EUR', rate: '9.32', lastRate: '0.932', lastAsOf: '2026-12-11', percent: 10 }] });
+    expect(await screen.findByText('Kurs 9.32 für EUR ist gespeichert, liegt aber weit weg vom letzten: 0.932 am 11.12.2026.')).toHaveAttribute('role', 'status');
   });
 
-  it('offers the add-rate CTA when a currency has no closing rate', async () => {
-    renderSurface(transportFor(routes({ fx_revaluation: REVAL_NEEDS_RATE })));
-    await screen.findByText('0.9520');
-    await userEvent.click(screen.getByRole('button', { name: 'Berechnen' }));
-    expect(await screen.findByText('Ein Stichtagskurs fehlt')).toBeInTheDocument();
-    expect(screen.getByText(/USD hat eine offene Position/)).toBeInTheDocument();
-  });
-
-  it('says there is nothing to revalue when no open FC position exists', async () => {
-    renderSurface(transportFor(routes({ fx_revaluation: REVAL_EMPTY })));
-    await screen.findByText('0.9520');
-    await userEvent.click(screen.getByRole('button', { name: 'Berechnen' }));
-    expect(await screen.findByText('Nichts neu zu bewerten')).toBeInTheDocument();
-  });
-
-  it('posts the revaluation and confirms the next-period reversal date', async () => {
-    const calls: { action: string; input: Record<string, unknown> }[] = [];
-    const table = routes();
-    const transport: Transport = async (action, input) => {
-      calls.push({ action, input });
-      return table[action] ?? at({ ok: false, error: 'unknown_action' }, 404);
-    };
-    renderSurface(transport);
-    await screen.findByText('0.9520');
-    await userEvent.click(screen.getByRole('button', { name: 'Berechnen' }));
-    await screen.findByText('1020');
-    await userEvent.click(screen.getByRole('button', { name: 'Neubewertung buchen' }));
-
-    expect(await screen.findByText('Gebucht. Storniert am 01.07.2026.')).toBeInTheDocument();
-    const post = calls.find((c) => c.action === 'post_fx_revaluation');
-    expect(typeof post?.input.periodEnd).toBe('string');
-    expect(String(post?.input.periodEnd)).toHaveLength(10);
-    expect(typeof post?.input.idempotencyKey).toBe('string');
-  });
-
-  it('names an already_posted rejection instead of a stack trace', async () => {
-    renderSurface(
-      transportFor(routes({ post_fx_revaluation: at({ ok: false, error: 'already_posted', periodEnd: '2026-06-30', runId: 'fxreval_1', postedAt: '2026-07-02T09:00:00.000Z' }, 422) })),
-    );
-    await screen.findByText('0.9520');
-    await userEvent.click(screen.getByRole('button', { name: 'Berechnen' }));
-    await screen.findByText('1020');
-    await userEvent.click(screen.getByRole('button', { name: 'Neubewertung buchen' }));
-    expect(await screen.findByText('Bereits neu bewertet')).toBeInTheDocument();
-  });
-
-  it('routes a period_locked rejection to the periods surface', async () => {
-    renderSurface(
-      transportFor(routes({ post_fx_revaluation: at({ ok: false, error: 'period_locked' }, 422) })),
-    );
-    await screen.findByText('0.9520');
-    await userEvent.click(screen.getByRole('button', { name: 'Berechnen' }));
-    await screen.findByText('1020');
-    await userEvent.click(screen.getByRole('button', { name: 'Neubewertung buchen' }));
-    const cta = await screen.findByRole('link', { name: 'Perioden öffnen' });
-    expect(cta).toHaveAttribute('href', '/periods');
+  it('says nothing about any other rate', async () => {
+    await type({});
+    await waitFor(() => expect(screen.getByLabelText('Kurs', { selector: 'input' })).toHaveValue(''));
+    expect(screen.queryByText(/weit weg/)).toBeNull();
   });
 });
 
 describe('Fx surface: the A24 padlock', () => {
-  it('hides the add-rate form and disables Post when the actor lacks post', async () => {
+  it('replaces the add-rate form with the locked note when the actor lacks post', async () => {
     renderSurface(transportFor(routes()), { capabilities: DENY_POST });
     await screen.findByText('0.9520');
     // The add-rate form is replaced by the locked note.
     expect(screen.queryByRole('button', { name: 'Kurs erfassen' })).toBeNull();
     expect(screen.getByText('Zum Erfassen eines Kurses braucht es die Buchhalter-Rolle.')).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Berechnen' }));
-    await screen.findByText('1020');
-    const post = screen.getByRole('button', { name: /Neubewertung buchen/ });
-    expect(post).toBeDisabled();
   });
 });
 
@@ -296,5 +193,67 @@ describe('Fx surface: accessibility', () => {
     const { container } = renderSurface(transportFor(routes()));
     await screen.findByText('0.9520');
     expect(await axe(container)).toHaveNoViolations();
+  });
+});
+
+describe('Fx surface: a half-typed rate (D315)', () => {
+  it('survives a change of page and is gone once saved', async () => {
+    // Let the two reads of a fresh page, and the re-read after a save, answer.
+    const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const currency = () => screen.getByLabelText('Währung', { selector: 'input' });
+    const rate = () => screen.getByLabelText('Kurs', { selector: 'input' });
+    let page = renderSurface(transportFor(routes()));
+    await settle();
+    await userEvent.type(currency(), 'usd');
+    await userEvent.type(rate(), '0.8600');
+    page.unmount();
+    // The hint's link names another currency: the begun rate stays with its own.
+    page = renderSurface(transportFor(routes()), { path: '/wechselkurse?currency=EUR' });
+    await settle();
+    expect(currency()).toHaveValue('USD');
+    expect(rate()).toHaveValue('0.8600');
+    await userEvent.click(screen.getByRole('button', { name: 'Kurs erfassen' }));
+    await waitFor(() => expect(rate()).toHaveValue(''));
+    await settle();
+    page.unmount();
+    renderSurface(transportFor(routes()));
+    await settle();
+    expect(currency()).toHaveValue('');
+    expect(rate()).toHaveValue('');
+  });
+
+  it('the link names the currency of an empty line; after the save the line is empty and keeps its day', async () => {
+    const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const currency = () => screen.getByLabelText('Währung', { selector: 'input' });
+    const rate = () => screen.getByLabelText('Kurs', { selector: 'input' });
+    const page = renderSurface(transportFor(routes()), { path: '/wechselkurse?currency=EUR' });
+    await settle();
+    expect(currency()).toHaveValue('EUR');
+    page.unmount();
+    // The link alone is nobody's entry.
+    const plain = renderSurface(transportFor(routes()));
+    await settle();
+    expect(currency()).toHaveValue('');
+    plain.unmount();
+    renderSurface(transportFor(routes()), { path: '/wechselkurse?currency=EUR' });
+    await settle();
+    await userEvent.type(rate(), '0.9400');
+    await userEvent.click(screen.getByRole('button', { name: 'Kurs erfassen' }));
+    await waitFor(() => expect(rate()).toHaveValue(''));
+    await settle();
+    expect(currency()).toHaveValue('');
+  });
+});
+
+describe('the rate register on the shared list', () => {
+  it('sorts by the rate as a figure', async () => {
+    const user = userEvent.setup();
+    const rate = (id: string, value: string, asOf: string) => ({ id, baseCurrency: 'EUR', quoteCurrency: 'CHF', rate: value, asOf, source: 'manual', method: null, provenance: null });
+    renderSurface(transportFor(routes({ list_exchange_rates: at({ ok: true, rates: [rate('r1', '10.5000', '2026-06-30'), rate('r2', '9.4000', '2026-05-31')] }) })));
+    await screen.findByText('10.5000');
+    const dates = () => screen.getAllByRole('rowheader').map((th) => th.closest('tr')?.textContent ?? '');
+    expect(dates()[0]).toContain('10.5000');
+    await user.click(within(screen.getByRole('table')).getByRole('button', { name: new RegExp(`^${de.fx.rate}`) }));
+    expect(dates()[0]).toContain('9.4000');
   });
 });

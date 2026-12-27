@@ -20,10 +20,10 @@ const AT = '2026-07-16T00:00:00.000Z';
  * shared `ids` matter as much as the shared store, because a fresh `sequenceIdGen()` mints `ws_1`
  * again and the "other tenant" turns out to be the same tenant.
  */
-export function setup({ method = 'effektiv', timing = 'soll', registered = true, seed = true, saldoRates, asOf, store: sharedStore, ids: sharedIds } = {}) {
-  const store = sharedStore ?? new SqliteStore({ clock: fixedClock(AT) });
+export function setup({ method = 'effektiv', timing = 'soll', registered = true, seed = true, saldoRates, asOf, at = AT, store: sharedStore, ids: sharedIds } = {}) {
+  const store = sharedStore ?? new SqliteStore({ clock: fixedClock(at) });
   const ids = sharedIds ?? sequenceIdGen();
-  const clock = fixedClock(AT);
+  const clock = fixedClock(at);
   const minted = createWorkspace({ store, clock, ids }, { name: 'Acme GmbH' });
   if (!minted.ok) throw new Error(`setup: createWorkspace failed: ${JSON.stringify(minted)}`);
   const workspaceId = minted.workspaceId;

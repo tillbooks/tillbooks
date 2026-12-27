@@ -1,4 +1,9 @@
 {
+  "agent": {
+    "verb": {
+      "create_vendor_bill": "Kreditorenrechnung erfassen"
+    }
+  },
   "settingsHub": {
     "title": "Einstellungen",
     "loading": "Einstellungen werden geladen",
@@ -10,6 +15,19 @@
     "humanOnly": "Nur eine Person ändert das, nie der Agent.",
     "areasChosen": "{n} von {total}",
     "noneChosen": "Keine",
+    "pairs": {
+      "one": "1 Paar",
+      "count": "{n} Paare",
+      "spoken": "{a}, zusammen mit {b}",
+      "add": "Paar hinzufügen",
+      "cancel": "Nicht hinzufügen",
+      "first": "Erstes Recht oder erste Aktion",
+      "second": "Zweites Recht oder zweite Aktion",
+      "rights": "Rechte",
+      "actions": "Aktionen",
+      "noMatch": "Kein Recht und keine Aktion passt dazu.",
+      "tip": "Gilt nur, wenn «Unverträgliche Rechte in einer Rolle» nicht auf «Nicht prüfen» steht."
+    },
     "saved": "Gespeichert: {setting}",
     "undo": "Rückgängig",
     "reason": {
@@ -20,6 +38,26 @@
       "next": "Nächste Nummer: {number}",
       "takeHint": "Vorschlag aus der Migration übernehmen: {start}",
       "hintFrom": "Höchste übernommene Nummer: {number}"
+    },
+    "contactTemplates": {
+      "none": "Keine",
+      "gone": "Gelöschte Vorlage"
+    },
+    "itemNumbers": {
+      "all": "Alle Artikel",
+      "rest": "Übrige Artikel",
+      "product": "Produkte",
+      "service": "Dienstleistungen",
+      "category": "Kategorie",
+      "gone": "Gelöschte Kategorie",
+      "prefix": "Präfix",
+      "digits": "Stellen",
+      "next": "Nächste Nummer",
+      "add": "Nummernkreis hinzufügen",
+      "cancel": "Nicht hinzufügen",
+      "remove": "Nummernkreis entfernen",
+      "for": "Gilt für",
+      "kind": "Art"
     },
     "bounds": "Von {min} bis {max}",
     "unit": {
@@ -62,6 +100,8 @@
       "belegnummer_display_clash": "Mit dieser Änderung könnte eine spätere Belegnummer {display} wiederholen, die schon vergeben ist. Wähle ein anderes Präfix, eine andere Startnummer oder eine andere Nummerierung.",
       "belegnummer_prefix_invalid": "Ein Präfix ist leer oder hat bis zu 12 Zeichen aus {characters}, beginnt mit einem Buchstaben oder einer Ziffer und endet nicht mit einer Ziffer.",
       "number_start_below_issued": "Die Startnummer muss über {highestNumber} liegen, der höchsten Nummer dieses Jahres: mindestens {minimum}.",
+      "stock_account_in_use": "Auf {stockAccountNumber} stehen Lagerbewertungen oder Landkosten. Mit einem anderen Konto bekäme das Buch vorerst keine Lagerbewertung mehr. Ist {stockAccountNumber} falsch, nimm sie zuerst zurück.",
+      "stock_account_reason": "Auf {stockAccountNumber} ist schon gebucht. Mit dem neuen Konto bekommt das Buch vorerst keine Lagerbewertung mehr. Willst du es trotzdem, gib einen Grund an. Er bleibt in den Änderungen.",
       "reason_required": "Gib einen Grund an. Er bleibt in den Änderungen.",
       "zone_change_backdates": "In {value} ist heute noch der {today}, vor dem {latestIssueDay}, dem Datum des letzten Belegs. Stell um, sobald dieser Tag da ist."
     },
@@ -102,6 +142,7 @@
       "cancelContext": "Abbrechen",
       "value": "Neues Token",
       "copy": "Token kopieren",
+      "hide": "Schliessen",
       "hideContext": "Token ausblenden, es ist danach nicht mehr sichtbar",
       "onceTip": "Nur jetzt sichtbar. Kopiere es in deinen Agenten.",
       "meta": "Erstellt {created}, gilt bis {expires}, zuletzt benutzt {used}",

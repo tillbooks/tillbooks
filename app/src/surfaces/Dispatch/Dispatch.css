@@ -13,6 +13,13 @@
   gap: var(--t-space-2);
 }
 
+.dispatch-withheld {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  color: var(--t-text-dim);
+}
+
 .dispatch-muted {
   margin: 0;
   font-size: var(--t-font-body);
@@ -143,4 +150,32 @@
 .dispatch-info {
   margin-block: calc(-1 * var(--t-space-0-5));
   color: var(--t-text-dim);
+}
+
+/* A mail's own subject stands in for a document without a page: one line, its whole text on hover. */
+.dispatch-doc {
+  display: inline-block;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+/* The head tools (clear all, the signs) stand over the Beleg column, which has no filter of its own, instead of
+   opening a column no row fills. */
+.dispatch-log .data-table[data-fill] > thead > tr > th.data-table-head-tools {
+  width: 0;
+  padding: 0;
+}
+
+.dispatch-log .hf-tools {
+  position: absolute;
+  inset-block: 0;
+  right: var(--t-space-1);
+}
+
+/* Why a mail did not go, under its result: the column stays as narrow as the result itself. */
+.dispatch-reason {
+  display: block;
 }

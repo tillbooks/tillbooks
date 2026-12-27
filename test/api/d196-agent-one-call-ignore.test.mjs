@@ -17,6 +17,7 @@ import { handleRest } from '../../dist/api/rest.js';
 import { callTool } from '../../dist/api/mcp.js';
 import { getAction } from '../../dist/api/registry.js';
 import { freshDeps, mintWorkspace } from './support.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 const rest = (deps, name, input) => handleRest(name, input, deps).body;
 const mcp = (deps, name, input) => JSON.parse(callTool(deps, name, input).content[0].text);
@@ -63,7 +64,7 @@ const bookDraft = (w, deps, txn, key, amount = 850) =>
 /** A second agent seat (a `user` row of kind agent, the bank-factor suite's shape). */
 const SECOND = 'agent-zwei';
 function addSecondSeat(w) {
-  w.deps.store.db.prepare("INSERT INTO user (actor_id, kind, display_name, created_at) VALUES (?, 'agent', 'Zweiter Agent', '2026-07-01T00:00:00.000Z')").run(SECOND);
+  fixtureDb(w.deps.store).prepare("INSERT INTO user (actor_id, kind, display_name, created_at) VALUES (?, 'agent', 'Zweiter Agent', '2026-07-01T00:00:00.000Z')").run(SECOND);
   return { ...w.deps, actor: SECOND };
 }
 /** Run `fn` while the registry's approve_drafted_action first does `between` (the gap between the two transactions). */
@@ -373,8 +374,8 @@ test('a served agent member whose role lacks manage_agent_dial gets a draft only
   grant(w, 'decide');
   // Provision the book, then seat an agent member as bookkeeper (post, but not manage_agent_dial).
   assert.equal(getAction('invite_member').run(asStudio(w.deps), { workspaceId: w.ws, email: 'p@example.invalid', role: 'viewer', idempotencyKey: 'l7-inv' }).ok, true);
-  w.deps.store.db.prepare("INSERT INTO user (id, actor_id, email, display_name, kind, created_at) VALUES ('usr_bot', 'member:usr_bot', 'bot@example.invalid', 'Bot', 'agent', '2026-01-01')").run();
-  w.deps.store.db.prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES ('mem_bot', ?, 'usr_bot', 'bookkeeper', '2026-01-01', '2026-01-01', 'studio')").run(w.ws);
+  fixtureDb(w.deps.store).prepare("INSERT INTO user (id, actor_id, email, display_name, kind, created_at) VALUES ('usr_bot', 'member:usr_bot', 'bot@example.invalid', 'Bot', 'agent', '2026-01-01')").run();
+  fixtureDb(w.deps.store).prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES ('mem_bot', ?, 'usr_bot', 'bookkeeper', '2026-01-01', '2026-01-01', 'studio')").run(w.ws);
   const bot = { ...w.deps, actor: 'member:usr_bot' };
   const txn = w.lines[0].id;
   const r = rest(bot, 'ignore_bank_line', { workspaceId: w.ws, bankTxnId: txn, idempotencyKey: 'l7-1' });

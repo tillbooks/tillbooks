@@ -1,0 +1,218 @@
+{
+  "nav": {
+    "containers": "Containers"
+  },
+  "help": {
+    "Containers": {
+      "title": "Containers",
+      "body": "This page shows which containers with a deposit are with your customers, for example crates, barrels or pallets.\n\nWhen a customer brings containers back, pick the customer, count the pieces and book the return. TILL credits the deposit at the amount the invoice charged. If something is not coming back, you keep the deposit.\n\nNothing is booked until you confirm the return. The gear sets the view and whether a credit note waits as a draft first.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  },
+  "containers": {
+    "title": "Containers",
+    "search": "Search",
+    "waiting": "Loading containers",
+    "noWorkspace": "Open a workspace to see its containers.",
+    "cur": "CHF",
+    "total": "Total",
+    "open": "Open {name}",
+    "since": "since {date}",
+    "deposit": "Deposit {amount}",
+    "closeCustomer": "Close customer",
+    "noRight": "This needs the right «{right}»",
+    "right": {
+      "cancel": "Cancel bookings",
+      "issue": "Issue documents",
+      "post": "Post",
+      "masterData": "Manage master data",
+      "settings": "Manage settings",
+      "decide": "Approve proposals of the agent"
+    },
+    "proposal1": "1 proposal",
+    "proposalN": "{n} proposals",
+    "rate": {
+      "normal": "Standard rate",
+      "reduced": "Reduced rate",
+      "accommodation": "Accommodation"
+    },
+    "tab": {
+      "customers": "With customers",
+      "containers": "Containers",
+      "sides": "Customer",
+      "slip": "Slip",
+      "history": "History"
+    },
+    "col": {
+      "customer": "Customer",
+      "container": "Container",
+      "containerInvoice": "Container, invoice",
+      "since": "Since",
+      "deposit": "Deposit {cur}",
+      "each": "Each {cur}",
+      "with": "With customer",
+      "back": "Back",
+      "lost": "Lost",
+      "stays": "Stays",
+      "date": "Date",
+      "paper": "Document",
+      "inside": "Holds",
+      "inDraft": "In drafts"
+    },
+    "gear": {
+      "view": "View",
+      "slip": "Slip",
+      "asOf": "As of",
+      "today": "Today",
+      "note": "Credit note",
+      "draft": "As a draft",
+      "issue": "Issue at once",
+      "on": "Containers with a deposit",
+      "off": "Off",
+      "onWord": "On"
+    },
+    "slip": {
+      "field": {
+        "back": "{name}, back",
+        "lost": "{name}, lost"
+      },
+      "less": "{name}, one less",
+      "more": "{name}, one more",
+      "each": "{cur} {price} each",
+      "inDraft": "{n} in drafts",
+      "stayOf": "{n} of {of} stay",
+      "over": "Only {n} are free: take {n}",
+      "over1": "Only {n} is free: take {n}",
+      "overBeside": "Beside the {back} another {n} are free: take {n}",
+      "early": "Invoice {number} is dated {date}, take this date",
+      "notThen": "So many were free only from {date}, take this date",
+      "writtenOff": "The deposit of invoice {number} was never paid in full: at most CHF {amount} goes back",
+      "proposed": "Proposed by the agent",
+      "accept": "Accept",
+      "decline": "Decline",
+      "fixFirst": "First fix what stands in red",
+      "back": {
+        "draft": "Draft credit note",
+        "issue": "Issue credit note",
+        "draftN": "Draft {n} credit notes",
+        "issueN": "Issue {n} credit notes",
+        "wait": "First count what is back"
+      },
+      "lost": {
+        "act": "Keep deposit",
+        "wait": "First count what is lost",
+        "waitTax": "First choose the VAT"
+      },
+      "day": "Lost on",
+      "tax": "VAT",
+      "taxLabel": "VAT on the kept deposit",
+      "taxMixed": "Per container",
+      "taxChoose": "Choose",
+      "taxMissing": "missing",
+      "book": "Will be booked",
+      "note": "Credit note",
+      "notesN": "{n} credit notes",
+      "to": "for {number}",
+      "at": "{pieces} at {price}",
+      "total": "Total {cur}",
+      "taxIn": "of which VAT {cur}",
+      "kept": "Kept deposit",
+      "amount": "Amount {cur}",
+      "nothing": "Nothing counted yet",
+      "tooMany": "More counted than is free",
+      "allBack": "Everything is back",
+      "reason": "Empties returned"
+    },
+    "body": {
+      "at": {
+        "first": "first {n} at {price}",
+        "then": "then {n} at {price}",
+        "only": "{n} at {price}"
+      },
+      "what": "What to do",
+      "with": "{n} with customer",
+      "taxIn": "of which VAT",
+      "all": {
+        "back": "All back",
+        "lost": "All lost"
+      }
+    },
+    "board": {
+      "cell": "{name}, {pieces}"
+    },
+    "past": {
+      "chip": "As of {date}",
+      "line": "As of {date}: booking happens from today",
+      "today": "Show today"
+    },
+    "history": {
+      "out": "{pieces} handed out",
+      "back": "{pieces} back",
+      "kept": "{pieces} kept",
+      "draft": "Draft",
+      "deposit": "Deposit",
+      "still": "Still with customer",
+      "discard": "Discard",
+      "cancel": "Cancel",
+      "takeBack": "Take back",
+      "open": "Open"
+    },
+    "said": {
+      "drafted1": "Credit note over {amount} as a draft",
+      "draftedN": "{n} credit notes over {amount} as drafts",
+      "issued1": "Credit note over {amount} issued",
+      "issuedN": "{n} credit notes over {amount} issued",
+      "kept": "Deposit {amount} kept",
+      "discarded": "Draft discarded",
+      "cancelled": "{number} cancelled",
+      "takenBack": "Kept deposit taken back"
+    },
+    "none": {
+      "title": "Nothing found",
+      "close": "Close search",
+      "customer": "No customer has containers",
+      "define": "Set up containers"
+    },
+    "off": {
+      "title": "Containers with a deposit are off",
+      "action": "Switch on"
+    },
+    "setup": {
+      "add": "Add container",
+      "none": "No container yet",
+      "empty": "Nothing set",
+      "or": "or",
+      "qty": "{name}, count inside",
+      "piece": "pcs",
+      "remove": "Remove {name}",
+      "removeShort": "Remove",
+      "addItem": "Add item",
+      "keptTax": "VAT when a deposit is kept",
+      "more": "More for {name}",
+      "end": "No container any more",
+      "stillOut": "{n} are still with customers: show",
+      "stillOut1": "{n} is still with a customer: show",
+      "price": "Price {amount}",
+      "vat": "VAT {rate}",
+      "taxed": "A deposit has no VAT: set the item to «no VAT»",
+      "said": {
+        "added": "{name} is a container now",
+        "ended": "{name} is no container any more",
+        "removed": "{name} removed"
+      }
+    },
+    "silent": {
+      "line": "No answer from TILL. Nothing is booked twice.",
+      "again": "Ask again"
+    },
+    "errors": {
+      "containers_not_out": "So many are not free any more. The figures above were read again.",
+      "containers_not_out_then": "Fewer were with the customer on that day.",
+      "invoice_not_creditable": "A loss is booked on this invoice, so it takes no credit note. Take back the payment with the loss first.",
+      "needs_account": "The revenue account for kept deposits is missing. Choose it in the settings.",
+      "account_type_mismatch": "The account for kept deposits is no revenue account. Change it in the settings.",
+      "setting_off": "Containers with a deposit are off."
+    }
+  }
+}

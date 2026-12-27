@@ -5,6 +5,7 @@
  * explain the same rejection the same way (one design language, canon check section 8).
  */
 import type { Err } from '../../lib/client';
+import { envName } from './model';
 
 export interface EnvErrorMessage {
   key: string;
@@ -17,7 +18,20 @@ function str(err: Err, field: string): string {
   return typeof value === 'string' ? value : '';
 }
 
+/** The refusal as a sentence, every environment in it under the name a person reads. */
+export function envErrorText(t: (key: string, params?: Record<string, string>) => string, err: Err): string {
+  const { key, params } = envErrorMessage(err);
+  const named = Object.fromEntries(
+    Object.entries(params).map(([k, v]) => [k, ['name', 'source', 'collidesWith'].includes(k) ? envName(t, v) : v]),
+  );
+  return t(key, named);
+}
+
 export function envErrorMessage(err: Err): EnvErrorMessage {
+  // A storage place that cannot be read: nobody knows whose books it is, so no sentence below that says so is true.
+  if (str(err, 'reason') === 'ledger_unreadable' && ['environment_protected', 'data_root_is_main', 'data_root_collision'].includes(err.error)) {
+    return { key: 'env.error.ledger_unreadable', params: {} };
+  }
   switch (err.error) {
     case 'environment_protected':
       return { key: 'env.error.environment_protected', params: { name: str(err, 'name') } };

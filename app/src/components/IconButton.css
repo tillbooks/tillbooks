@@ -9,3 +9,8 @@
 .tooltip-context {
   display: block;
 }
+
+/* A hint alone (the «i» of a settings row): one sentence, so it is not set bold like a name. */
+.tooltip-name--hint {
+  font-weight: inherit;
+}

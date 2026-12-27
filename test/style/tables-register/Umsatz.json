@@ -1,0 +1,23 @@
+{
+  "surfaces/Umsatz/TableIntake.tsx#TableIntake:table:1": {
+    "what": "the first rows of a file with their column choices",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a mapping editor, its heads are the fields"
+  },
+  "surfaces/Umsatz/FactTable.tsx#FactTable:table:1": {
+    "what": "the facts beside a question of the card «Offen»: two sides per day or month, with their sum",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a closed calculation with a total, read as a whole beside its question; sorting or filtering it would hide what the answer rests on"
+  },
+  "surfaces/Umsatz/TemplateRead.tsx#TemplateRead:table:1": {
+    "what": "the lines of a payout template, to read",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the editor's ten fixed lines without the fields, in the booking's order"
+  }
+}

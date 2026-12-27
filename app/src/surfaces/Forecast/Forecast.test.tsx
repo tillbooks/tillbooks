@@ -9,7 +9,7 @@
  * non-loading state, because a forecast confusable with the financial statements is the §3
  * boundary this capability must never cross.
  */
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import { axe } from 'jest-axe';
 import { MemoryRouter } from 'react-router-dom';
@@ -116,7 +116,7 @@ const POPULATED = (): Canned => ({
       { periodKey: '2026-07', weightedOpenMinor: 60000, wonUninvoicedMinor: 50000, openQuotesMinor: 30000, totalMinor: 140000 },
       { periodKey: '2026-08', weightedOpenMinor: 40000, wonUninvoicedMinor: 0, openQuotesMinor: 0, totalMinor: 40000 },
     ],
-    { excluded: [{ quoteId: 'doc_eur', reason: 'needs_fx_rate' }] },
+    { excluded: [{ quoteId: 'doc_eur', reason: 'needs_fx_rate' }, { quoteId: 'doc_usd', reason: 'needs_fx_rate' }, { salesOrderId: 'so_eur', reason: 'needs_fx_rate' }] },
   ),
   forecast_vs_actual: VS_ACTUAL(),
   list_field_defs: ok({
@@ -140,6 +140,8 @@ function tree(canned: Canned, workspaceId: string | null = 'ws_test') {
     </TillClientProvider>
   );
 }
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('Forecast (Prognose)', () => {
   it('LOADING: shows the skeleton while the forecast reads are in flight', async () => {
@@ -165,8 +167,6 @@ describe('Forecast (Prognose)', () => {
     expect(await screen.findByText(de.forecast.empty)).toBeInTheDocument();
     const cta = screen.getByRole('link', { name: de.forecast.emptyCta });
     expect(cta).toHaveAttribute('href', '/deals');
-    // The disclaimer holds in the empty state too (§8 guard).
-    expect(screen.getByText(de.forecast.disclaimer)).toBeInTheDocument();
   });
 
   it('EMPTY exception: a quote-only funnel renders the revenue breakdown, never "Keine offenen Deals"', async () => {
@@ -177,17 +177,17 @@ describe('Forecast (Prognose)', () => {
     render(tree(canned));
     expect(await screen.findByText(de.forecast.revenue.title)).toBeInTheDocument();
     expect(screen.queryByText(de.forecast.empty)).not.toBeInTheDocument();
-    expect(screen.getAllByText("CHF 300.00").length).toBeGreaterThan(0);
+    expect(screen.getAllByText('300.00').length).toBeGreaterThan(0);
   });
 
   it('SUCCESS: renders the weighted table, the KPI strip, the three components, and the ▼ glyph WITH label', async () => {
     render(tree(POPULATED()));
     expect(await screen.findByText('Qualifiziert')).toBeInTheDocument();
     // The weighted total (30000 + 70000) in the accent row.
-    expect(screen.getByText("CHF 1'000.00")).toBeInTheDocument();
+    expect(screen.getByText("1'000.00")).toBeInTheDocument();
     // KPI strip: basis points render as a percentage with one decimal.
     expect(screen.getByText('66.7 %')).toBeInTheDocument();
-    expect(screen.getByText(de.forecast.kpi.conversion)).toBeInTheDocument();
+    expect(screen.getByText(de.forecast.kpi.conversion, { selector: '.forecast-kpi-label' })).toBeInTheDocument();
     // The three labelled revenue components (§6: each component named, never an unlabelled sum).
     // "Gewonnen, noch nicht fakturiert" appears twice by design (revenue column + vs-actual bucket).
     expect(screen.getAllByText(de.forecast.revenue.col.wonUninvoiced).length).toBeGreaterThanOrEqual(1);
@@ -196,37 +196,47 @@ describe('Forecast (Prognose)', () => {
     expect(screen.getByText(de.forecast.vsActual.under)).toBeInTheDocument();
     // The FX-excluded quote renders as a warn Status word, a named exclusion (P9 honesty).
     expect(screen.getByText(new RegExp(de.forecast.excluded.fx))).toBeInTheDocument();
-    // The disclaimer is ALWAYS on screen (§8 guard): a projection, not an accounting figure.
-    expect(screen.getByText(de.forecast.disclaimer)).toBeInTheDocument();
-    // The custom select field extends the Gruppierung switch; the text field does not. Options live
-    // in the portaled listbox, so open the group-by picker before reading them.
-    fireEvent.click(screen.getAllByRole('combobox')[0]);
-    expect(screen.getByRole('option', { name: 'Lead-Quelle' })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: 'Notiz' })).not.toBeInTheDocument();
+    // What is left out is counted in words; no id and no module code reaches the page.
+    expect(screen.getByText('(2 Offerten, 1 Auftrag)')).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/doc_|so_eur|A08/);
+    // The help says that a forecast is no accounting figure; the page carries no sentence (orders-2).
+    expect(de.help.Forecast.body).toMatch(/keine Buchhaltungszahl/);
+    // The custom select field extends the Gruppierung behind the gear; the text field does not.
+    fireEvent.click(screen.getByRole('button', { name: 'Ansicht anpassen' }));
+    const group = screen.getByRole('group', { name: de.forecast.group.label });
+    expect(within(group).getByRole('button', { name: 'Lead-Quelle' })).toBeInTheDocument();
+    expect(within(group).queryByRole('button', { name: 'Notiz' })).not.toBeInTheDocument();
   });
 
-  it('CONTROLS: group-by, horizon and period use the shared controls (D116 target band)', async () => {
+  it('CONTROLS: the horizon stands on the page, grouping, placing and the compared month behind the gear', async () => {
     render(tree(POPULATED()));
     await screen.findByText('Qualifiziert');
-    // Gruppierung is the shared <Select> (it grows with the custom fields), whose trigger reads and
-    // MEASURES like every other Studio filter control (36px), not the ~21px browser default. The
-    // four-step Horizont is the shared Segmented (K-11, round 2).
-    const combos = screen.getAllByRole('combobox');
-    expect(combos.length).toBeGreaterThanOrEqual(1);
-    for (const combo of combos) expect(combo).toHaveClass('select-trigger');
     const horizon = screen.getByRole('radiogroup', { name: de.forecast.horizon.label });
     expect(within(horizon).getByRole('radio', { name: '6 Monate' })).toHaveAttribute('aria-checked', 'true');
-    // The period picker is a month input; it shares the shared field control class.
-    const monthInput = document.querySelector('input[type="month"]');
-    expect(monthInput).not.toBeNull();
-    expect(monthInput).toHaveClass('field');
+    expect(screen.queryByRole('group', { name: de.forecast.group.label })).toBeNull();
+    expect(screen.queryByLabelText(de.forecast.period.label)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Ansicht anpassen' }));
+    const group = screen.getByRole('group', { name: de.forecast.group.label });
+    expect(within(group).getByRole('button', { name: de.forecast.group.stage })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('group', { name: de.forecast.w5.dateField })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: de.forecast.period.label })).toBeInTheDocument();
+  });
+
+  it('PHONE: a table holds two columns, and the opened row says the others', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width: 767px'), media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+    render(tree(POPULATED()));
+    const panel = within(await screen.findByRole('region', { name: de.forecast.revenue.title }));
+    expect(panel.queryByText(de.forecast.revenue.col.openQuotes)).toBeNull();
+    fireEvent.click(panel.getByRole('button', { name: 'Juli 2026: Aufklappen' }));
+    expect(panel.getByText(de.forecast.revenue.col.openQuotes).parentElement?.textContent).toContain('300.00');
+    expect(panel.getByText(de.forecast.revenue.col.wonUninvoiced).parentElement?.textContent).toContain('500.00');
   });
 
   it('DATA HONESTY: sample 0 renders "–" with "Zu wenig Daten", never a fake 0 %', async () => {
     const canned = POPULATED();
     canned.forecast_sales_kpis = NO_SAMPLE;
     render(tree(canned));
-    await screen.findByText(de.forecast.kpi.conversion);
+    await screen.findByText(de.forecast.kpi.conversion, { selector: '.forecast-kpi-label' });
     // All THREE KPIs (conversion, avg deal, cycle) go to a dash AND SAY why with "Zu wenig Daten";
     // before the fix the cycle KPI showed a bare dash under the trailing-window hint instead.
     expect(screen.getAllByText('–').length).toBe(3);
@@ -257,7 +267,7 @@ describe('Forecast (Prognose)', () => {
 
   it('NO WORKSPACE: renders the shared no-workspace state', () => {
     render(tree(POPULATED(), null));
-    expect(screen.queryByText(de.forecast.disclaimer)).not.toBeInTheDocument();
+    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();
   });
 
   it('a11y: the settled populated surface has no axe violations', async () => {

@@ -10,7 +10,7 @@
  *  - LEGACY (no `fillFromItem`, or `false`): today's code, moved in unchanged. `create_document` and
  *    `update_document` fill nothing (an omitted code is null, no VAT). `quotes_create`, `quotes_update` and
  *    `sales_order_create` fill an omitted price and an omitted code, at today, with the contact the call
- *    passes (null on a `quotes_update` that does not change the contact). The one recorded difference: a
+ *    passes (on a `quotes_update` that names none: the quote's own). The one recorded difference: a
  *    resolved price whose currency is not the document's is refused (`currency_mismatch`), where it used to
  *    land as the document's currency (a EUR price booked as CHF).
  *
@@ -36,11 +36,22 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { chargedPrice } from './chargedPrice.js';
 import { resolvePrice } from './priceLists.js';
+import { unitsOn, type LineUnitStamp } from './itemUnits.js';
+import { DECIDED, decisionOf, type LineDecision } from './lineDecision.js';
+import { PRICED_IN, UnitStampMissing, type PricedUnit, type UnitPrice } from './lineWriter.js';
+import type { DiscountInput } from './lineDiscount.js';
+import { explainResolved } from './priceExplain.js';
+import { EXPLAINED } from './priceTrace.js';
 import { getSetting } from '../settings/settings.js';
 import { NATURAL_IN_KINDS } from '../vat/applyVat.js';
+import { isVatRegisteredBook } from '../vat/generatedLineTax.js';
 import { isValidRateDate, toIsoDay } from '../vat/rateEras.js';
 import { isSetItem } from './itemComponents.js';
+// D00 G3 (US-D00.46): the one sale block reading.
+import { saleBlockOf, warnStamp } from './itemSite.js';
+import type { BlockWarningStamp } from './itemSite.js';
 
 /** Which verb family a line belongs to: it selects the legacy behaviour and the verb's own refusal names. */
 export type LineFillVerb = 'document' | 'quote' | 'sales_order';
@@ -66,12 +77,33 @@ export interface LineFillInput {
   supplyDate?: string | null;
   /** The explicit fill act (US-D00.7). Absent or false: legacy mode. */
   fillFromItem?: boolean;
+  /** A10 US-A10.28 (D315): the line has no price yet (`openPrice.ts`); the filler never reads it. */
+  priceOpen?: boolean | null;
+  /** D04.3a: a discount on the line (`lineDiscount.ts`); the filler never reads it, every caller lays it on again. */
+  discount?: DiscountInput;
   /** When the line was filled (US-D00.8); carried by a rewrite, dropped by every copier. */
   filledFromItemAt?: string | null;
   /** A13's attribution; only `createCreditNote` sets it, the filler passes it through untouched. */
   creditedLinePosition?: number | null;
   /** D232 S3a (A10 US-A10.14): the end of the line's service period; the filler passes it through untouched. */
   supplyPeriodEnd?: string | null;
+  /** D00 US-D00.54: the values an earlier fill took, carried by a rewrite (the filler never reads them). */
+  filledPriceMinor?: number | null;
+  filledTaxCode?: string | null;
+  filledAccountId?: string | null;
+  /** D00 US-D00.37 (G1): the unit the line is in (default the item's `unit_sales`, else the stock unit). */
+  unit?: string | null;
+  /** D00 G1 (R1): the stamped factor and price row, carried by a rewrite (the filler never reads them). */
+  unitNum?: number | null;
+  unitDen?: number | null;
+  priceRowId?: string | null;
+  /**
+   * D00 G3 (US-D00.46): an override of a `refuse` sale block. Not granted on a sales line yet: the override must be
+   * audited by the line's writer in its own transaction, and the sales line writers do not stamp `block_warning`
+   * yet (§2c.11, open after G3). An ask is answered with the block's refusal and `override: 'not_on_sales_lines'`.
+   */
+  overrideBlock?: boolean | null;
+  overrideReason?: string | null;
 }
 
 /** The line the filler hands back. `unitPriceMinor` may still be absent in legacy document mode. */
@@ -86,6 +118,26 @@ export interface FilledLine {
   creditedLinePosition?: number | null;
   /** D232 S3a (A10 US-A10.14): passed through from the input, never filled. */
   supplyPeriodEnd?: string | null;
+  /**
+   * D00 US-D00.54 (R1): the values the fill took from the item, per field, so the draft hint compares the item's
+   * new value against what was FILLED and leaves a typed value alone. Absent: the field was not filled.
+   */
+  filledPriceMinor?: number | null;
+  filledTaxCode?: string | null;
+  filledAccountId?: string | null;
+  /**
+   * D00 US-D00.37/.48 (G1, R1): the line's unit, its factor to the stock unit and the price row the fill resolved.
+   * Present only when a fill set them (a non-stock unit; a list row), so a line of today keeps its shape.
+   */
+  unit?: string | null;
+  unitNum?: number | null;
+  unitDen?: number | null;
+  priceRowId?: string | null;
+  /**
+   * D00 G3 (R1, US-D00.46): the warning a `warn` sale block stamps on the line at fill. Present only when a block
+   * spoke; the sales line writers store it once they carry the `block_warning` column (open after G3).
+   */
+  blockWarning?: BlockWarningStamp;
 }
 
 /** The fields a fill took from the item (reported by the preview, asserted by the tests). */
@@ -93,7 +145,7 @@ export type FilledField = 'unitPriceMinor' | 'taxCode' | 'description';
 
 export interface LineFillScope {
   verb: LineFillVerb;
-  /** Legacy mode's contact: exactly the one today's filler was handed (C02 update: the patched one or null). */
+  /** Legacy mode's contact: exactly the one today's filler was handed (C02 update: the patched one, else the stored). */
   legacyContactId: string | null;
   /** Fill mode's contact: the document's own (patched, else stored). */
   contactId: string | null;
@@ -110,6 +162,17 @@ export interface LineFillScope {
   documentDate: string;
   /** `preview`: fill-mode semantics, no stamp (the A12 template preview). */
   mode?: 'write' | 'preview';
+  /**
+   * D00 G1 (row preis-credit): the document's type. A `credit_note` line with no `creditedLinePosition` is an
+   * unlinked return and takes the item's credit price under `items.price.credit` = `own`; a linked credit is a copy
+   * of the invoice line and never reaches the filler.
+   */
+  documentType?: string | null;
+  /**
+   * D04.2: the price that is asked here is written, so its steps go with it (`priceTrace.ts`). The caller says it, never
+   * the mode: the take of a draft hint and the run of a Serie price as a preview and then write.
+   */
+  explain?: boolean;
 }
 
 export interface LineFillOk {
@@ -131,6 +194,30 @@ interface ItemFillRow {
   is_sold?: number | null;
   /** US-D00.10's sales text, read when the column exists. */
   description?: string | null;
+  /** D00 G3 (US-D00.46): the sale block and its text. */
+  sale_block?: string | null;
+  sale_block_reason?: string | null;
+}
+
+/**
+ * D00 G3 (US-D00.41, .46): the sold flag and the sale block of a sales line's item, one check for the fill act and the
+ * order filler. `item_not_sold` (defect D3: the column now exists, so the reader fires), then `item_blocked_for_sale`
+ * when the block is `refuse`; `warn` never blocks. Null when the line may be written.
+ */
+function saleLineProblem(
+  ctx: WorkspaceContext,
+  item: { is_sold?: number | null; sale_block?: string | null; sale_block_reason?: string | null },
+  position: number,
+  itemId: string,
+  line: LineFillInput,
+): { refusal: Result } | { stamp: BlockWarningStamp | null } {
+  if (item.is_sold === 0) return { refusal: err('item_not_sold', { position, itemId }) };
+  const block = saleBlockOf(item);
+  if (block !== null && block.level === 'refuse') {
+    const refusal = err('item_blocked_for_sale', { position, itemId, scope: block.scope, reason: block.reason });
+    return { refusal: line.overrideBlock === true ? ({ ...refusal, override: 'not_on_sales_lines' } as Result) : refusal };
+  }
+  return { stamp: block === null ? null : warnStamp(ctx, block) };
 }
 
 /** `SELECT *` on purpose: the US-D00.10/.14 columns are read when a later slice adds them (U4 additive). */
@@ -138,13 +225,6 @@ function readItem(ctx: WorkspaceContext, itemId: string): ItemFillRow | undefine
   return ctx.store.db.prepare('SELECT * FROM item WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, itemId) as
     | ItemFillRow
     | undefined;
-}
-
-function vatRegistered(ctx: WorkspaceContext): boolean {
-  const row = ctx.store.db.prepare('SELECT vat_registered FROM workspace WHERE id = ?').get(ctx.workspaceId) as
-    | { vat_registered: number }
-    | undefined;
-  return row?.vat_registered === 1;
 }
 
 /** A code's kind and whether it is live, in this workspace only (§H-TENANT: another book's same-named code is never read). */
@@ -230,8 +310,9 @@ function salesOrderQtyProblem(line: LineFillInput, position: number): Result | n
 }
 
 /** D03: a stock-tracked line ships in whole units (`validateShipQty`), so a sub-unit remainder is refused at create. */
-function salesOrderStockProblem(item: { track_stock: number }, line: LineFillInput, position: number): Result | null {
-  const quantityMilli = line.quantityMilli ?? 1000;
+function salesOrderStockProblem(item: { track_stock: number }, line: LineFillInput, position: number, stamp: LineUnitStamp | null = null): Result | null {
+  // G1 (US-D00.37): a line in another unit ships its quantity converted by the stamped factor (exact, checked by THE decider).
+  const quantityMilli = stamp === null ? line.quantityMilli ?? 1000 : ((line.quantityMilli ?? 1000) * stamp.unitNum) / stamp.unitDen;
   if (item.track_stock === 1 && quantityMilli % 1000 !== 0) {
     return err('invalid_qty', { position, qty: quantityMilli, reason: 'a stock-tracked line ships in whole units (a multiple of 1000)' });
   }
@@ -247,6 +328,74 @@ function salesOrderPriceProblem(unitPriceMinor: unknown, position: number): Resu
     });
   }
   return null;
+}
+
+// --- G1: the unit and the priced row of one line ----------------------------------------------
+
+/**
+ * D00 US-D00.37/.48 (G1): the line's unit (with its stamp) and its resolved price, in one place for both modes. With
+ * `items.units` off, no unit named and no G1 price row, this is exactly today's `resolvePrice` call (same day, same
+ * contact) and adds nothing to the line.
+ */
+function unitAndPrice(
+  ctx: WorkspaceContext,
+  line: LineFillInput,
+  itemId: string,
+  position: number,
+  scope: LineFillScope,
+  contactId: string | null,
+  at: string,
+  needPrice: boolean,
+): Result<{ stamp: LineUnitStamp | null; price: { priceMinor: number; currency: string; pricedIn: PricedUnit; priceRowId?: string } | null }> {
+  // D00 G1 re-cut v4.4 (design section 2): the stamp is the line's DECISION (`lineDecision.ts`), never `line.unit`: a
+  // label named like a known unit prices as the stock unit. The filler picks no unit; with units on an item line
+  // reaches it decided, with units off an undecided line is today's line in the stock unit (D278).
+  let stamp: LineUnitStamp | null;
+  const d = decisionOf(line);
+  if (d !== undefined && d.kind === 'decided') {
+    stamp = d.stamp.kind === 'unit' ? { unit: d.stamp.unit, unitNum: d.stamp.num, unitDen: d.stamp.den } : null;
+  } else if (unitsOn(ctx)) {
+    throw new UnitStampMissing({ where: 'lineFill', itemId, position, reason: 'an item line reaches the filler without its decision (lineDecision.ts)' });
+  } else {
+    stamp = null;
+  }
+  if (!needPrice) return ok({ stamp, price: null });
+  const forCredit = scope.documentType === 'credit_note' && (line.creditedLinePosition === undefined || line.creditedLinePosition === null);
+  const question = {
+    itemId,
+    contactId,
+    at,
+    // The whole triple: the resolver prices for the stamped factor, never for the name's live one.
+    ...(stamp !== null ? { unit: stamp.unit, unitNum: stamp.unitNum, unitDen: stamp.unitDen } : {}),
+    ...(typeof line.quantityMilli === 'number' ? { quantityMilli: line.quantityMilli } : {}),
+    ...(forCredit ? { forCredit: true } : {}),
+  };
+  // D04.2: one call gives the price and, when it will be written, the trail its steps are made from.
+  const priced = chargedPrice(ctx, question, scope.explain === true ? { trail: true } : {});
+  // A refusal of the resolver is returned as it is (today's shape: the legacy and fill paths never added a position).
+  if (!priced.ok) return priced as Result<never>;
+  const p = priced as unknown as { priceMinor: number; currency: string; priceRowId?: string; unitPrice: UnitPrice };
+  // The priced unit the resolver answered for (the triple): `PRICED_IN`, checked by the line writer.
+  const { unit, num, den } = p.unitPrice;
+  const explained = scope.explain === true ? explainResolved(ctx, question, priced) : undefined;
+  return ok({ stamp, price: { priceMinor: p.priceMinor, currency: p.currency, pricedIn: { unit, num, den, ...(explained !== undefined ? { [EXPLAINED]: explained } : {}) }, ...(p.priceRowId !== undefined ? { priceRowId: p.priceRowId } : {}) } });
+}
+
+/**
+ * The G1 keys a filled line carries: the unit stamp and the price row, each only when set, and, when the fill
+ * resolved the price, the unit it was resolved in (`PRICED_IN`, a symbol the one line writer checks against the unit
+ * the line is written in, critic round 2: no path may write 2 boxes priced per piece).
+ */
+function g1Stamps(stamp: LineUnitStamp | null, priceRowId: string | undefined, price?: { pricedIn: PricedUnit } | null, decision?: LineDecision): Partial<FilledLine> {
+  // The decided stamp travels whole, a label included, with the decision itself (guard 4 reads it at the writer).
+  const label = decision?.kind === 'decided' && decision.stamp.kind === 'stock' && typeof decision.stamp.label === 'string' ? decision.stamp.label : null;
+  const out: Partial<FilledLine> = {
+    ...(stamp !== null ? { unit: stamp.unit, unitNum: stamp.unitNum, unitDen: stamp.unitDen } : label !== null ? { unit: label } : {}),
+    ...(priceRowId !== undefined ? { priceRowId } : {}),
+  };
+  if (decision !== undefined) (out as { [DECIDED]?: LineDecision })[DECIDED] = decision;
+  if (price !== undefined && price !== null) (out as { [PRICED_IN]?: PricedUnit | null })[PRICED_IN] = price.pricedIn;
+  return out;
 }
 
 // --- Legacy mode: today's three behaviours, moved in unchanged ---------------------------------
@@ -269,15 +418,17 @@ function legacyFill(ctx: WorkspaceContext, line: LineFillInput, position: number
     // C02 `resolveLines` (quotes.ts before S1).
     let unitPriceMinor = line.unitPriceMinor;
     let taxCode: string | null | undefined = line.taxCode;
+    let g1: Partial<FilledLine> = {};
     if (typeof line.itemId === 'string' && line.itemId.length > 0) {
-      if (unitPriceMinor === undefined) {
-        const priced = resolvePrice(ctx, { itemId: line.itemId, contactId: scope.legacyContactId, at });
-        if (!priced.ok) return priced;
-        const p = priced as unknown as { priceMinor: number; currency: string };
-        if (p.currency !== scope.currency) return currencyMismatch(position, line.itemId, p.currency, scope.currency);
-        unitPriceMinor = p.priceMinor;
+      const up = unitAndPrice(ctx, line, line.itemId, position, scope, scope.legacyContactId, at, unitPriceMinor === undefined);
+      if (!up.ok) return up;
+      const { stamp, price } = up as unknown as { stamp: LineUnitStamp | null; price: { priceMinor: number; currency: string; pricedIn: PricedUnit; priceRowId?: string } | null };
+      if (price !== null) {
+        if (price.currency !== scope.currency) return currencyMismatch(position, line.itemId, price.currency, scope.currency);
+        unitPriceMinor = price.priceMinor;
         filled.push('unitPriceMinor');
       }
+      g1 = g1Stamps(stamp, price?.priceRowId, price, decisionOf(line));
       if (taxCode === undefined) {
         const item = ctx.store.db
           .prepare('SELECT default_tax_code FROM item WHERE workspace_id = ? AND id = ?')
@@ -300,6 +451,7 @@ function legacyFill(ctx: WorkspaceContext, line: LineFillInput, position: number
       taxCode: taxCode ?? null,
       supplyDate: line.supplyDate ?? null,
       filledFromItemAt: carried,
+      ...g1,
     };
     if (line.quantityMilli !== undefined) entry.quantityMilli = line.quantityMilli;
     // D232 S3a x C02 S5a: a quote line keeps its service period end, like the fill act below.
@@ -313,21 +465,29 @@ function legacyFill(ctx: WorkspaceContext, line: LineFillInput, position: number
   const quantityMilli = line.quantityMilli ?? 1000;
   let unitPriceMinor = line.unitPriceMinor;
   let taxCode: string | null | undefined = line.taxCode;
+  let g1: Partial<FilledLine> = {};
+  let saleStamp: BlockWarningStamp | null = null;
   if (typeof line.itemId === 'string' && line.itemId.length > 0) {
     const item = ctx.store.db
-      .prepare('SELECT id, default_tax_code, track_stock FROM item WHERE workspace_id = ? AND id = ?')
-      .get(ctx.workspaceId, line.itemId) as { id: string; default_tax_code: string | null; track_stock: number } | undefined;
+      .prepare('SELECT id, default_tax_code, track_stock, is_sold, sale_block, sale_block_reason FROM item WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, line.itemId) as
+      | { id: string; default_tax_code: string | null; track_stock: number; is_sold: number; sale_block: string | null; sale_block_reason: string | null }
+      | undefined;
     if (item === undefined) return err('unknown_item', { position, itemId: line.itemId });
-    const stockErr = salesOrderStockProblem(item, line, position);
+    const sale = saleLineProblem(ctx, item, position, line.itemId, line);
+    if ('refusal' in sale) return sale.refusal;
+    saleStamp = sale.stamp;
+    const up = unitAndPrice(ctx, line, line.itemId, position, scope, scope.legacyContactId, at, unitPriceMinor === undefined);
+    if (!up.ok) return up;
+    const { stamp, price } = up as unknown as { stamp: LineUnitStamp | null; price: { priceMinor: number; currency: string; pricedIn: PricedUnit; priceRowId?: string } | null };
+    const stockErr = salesOrderStockProblem(item, line, position, stamp);
     if (stockErr) return stockErr;
-    if (unitPriceMinor === undefined) {
-      const priced = resolvePrice(ctx, { itemId: line.itemId, contactId: scope.legacyContactId, at });
-      if (!priced.ok) return priced;
-      const p = priced as unknown as { priceMinor: number; currency: string };
-      if (p.currency !== scope.currency) return currencyMismatch(position, line.itemId, p.currency, scope.currency);
-      unitPriceMinor = p.priceMinor;
+    if (price !== null) {
+      if (price.currency !== scope.currency) return currencyMismatch(position, line.itemId, price.currency, scope.currency);
+      unitPriceMinor = price.priceMinor;
       filled.push('unitPriceMinor');
     }
+    g1 = g1Stamps(stamp, price?.priceRowId, price, decisionOf(line));
     if (taxCode === undefined) {
       taxCode = item.default_tax_code;
       filled.push('taxCode');
@@ -346,6 +506,8 @@ function legacyFill(ctx: WorkspaceContext, line: LineFillInput, position: number
       filledFromItemAt: carried,
       // D232 S3a: an order line carried from a quote keeps its service period end.
       ...(line.supplyPeriodEnd !== undefined ? { supplyPeriodEnd: line.supplyPeriodEnd } : {}),
+      ...g1,
+      ...(saleStamp !== null ? { blockWarning: saleStamp } : {}),
     },
     filled,
   } satisfies LineFillOk);
@@ -371,29 +533,31 @@ function flagFill(ctx: WorkspaceContext, line: LineFillInput, position: number, 
   }
   if (item.archived === 1) return err('item_archived', { position, itemId });
   if (item.status === 'draft') return err('item_draft', { position, itemId });
-  if (item.is_sold === 0) return err('item_not_sold', { position, itemId });
-  if (scope.verb === 'sales_order') {
-    const stockErr = salesOrderStockProblem(item, line, position);
-    if (stockErr) return stockErr;
-  }
-
+  const sale = saleLineProblem(ctx, item, position, itemId, line);
+  if ('refusal' in sale) return sale.refusal;
   const at = line.supplyDate ?? scope.supplyDate ?? scope.documentDate;
   if (!isValidRateDate(at)) return err('invalid_date', { field: 'supplyDate', position, supplyDate: String(at) });
   const fill = getSetting<LineFillSetting>(ctx, 'items.line.fill');
-  const registered = vatRegistered(ctx);
+  const registered = isVatRegisteredBook(ctx, at);
   const filled: FilledField[] = [];
 
   // The price: an explicit one wins; otherwise the resolver at the line's date for the document's contact.
   let unitPriceMinor = line.unitPriceMinor;
-  if (unitPriceMinor === undefined || unitPriceMinor === null) {
-    if (fill === 'name_only') {
-      return err('price_required', { position, itemId, reason: 'items.line.fill is name_only: state the unit price' });
-    }
-    const priced = resolvePrice(ctx, { itemId, contactId: scope.contactId, at: toIsoDay(at) });
-    if (!priced.ok) return priced;
-    const p = priced as unknown as { priceMinor: number; currency: string };
-    if (p.currency !== scope.currency) return currencyMismatch(position, itemId, p.currency, scope.currency);
-    unitPriceMinor = p.priceMinor;
+  const needPrice = unitPriceMinor === undefined || unitPriceMinor === null;
+  if (needPrice && fill === 'name_only') {
+    return err('price_required', { position, itemId, reason: 'items.line.fill is name_only: state the unit price' });
+  }
+  // G1: the unit (and its stamp) and, when the line states no price, the price in that unit.
+  const up = unitAndPrice(ctx, line, itemId, position, scope, scope.contactId, toIsoDay(at), needPrice);
+  if (!up.ok) return up;
+  const { stamp, price } = up as unknown as { stamp: LineUnitStamp | null; price: { priceMinor: number; currency: string; pricedIn: PricedUnit; priceRowId?: string } | null };
+  if (scope.verb === 'sales_order') {
+    const stockErr = salesOrderStockProblem(item, line, position, stamp);
+    if (stockErr) return stockErr;
+  }
+  if (price !== null) {
+    if (price.currency !== scope.currency) return currencyMismatch(position, itemId, price.currency, scope.currency);
+    unitPriceMinor = price.priceMinor;
     filled.push('unitPriceMinor');
   }
 
@@ -435,10 +599,12 @@ function flagFill(ctx: WorkspaceContext, line: LineFillInput, position: number, 
   const out: FilledLine = {
     itemId,
     description,
-    unitPriceMinor,
+    unitPriceMinor: unitPriceMinor as number,
     taxCode,
     supplyDate: line.supplyDate ?? null,
     filledFromItemAt: scope.mode === 'preview' ? null : ctx.clock.now(),
+    // G1 (R1): the unit stamp always (a preview shows the unit it would take); the price row only on a write.
+    ...g1Stamps(stamp, scope.mode === 'preview' ? undefined : price?.priceRowId, price, decisionOf(line)),
   };
   if (scope.verb === 'sales_order') {
     const priceErr = salesOrderPriceProblem(unitPriceMinor, position);
@@ -448,8 +614,17 @@ function flagFill(ctx: WorkspaceContext, line: LineFillInput, position: number, 
     out.quantityMilli = line.quantityMilli;
   }
   if (line.creditedLinePosition !== undefined) out.creditedLinePosition = line.creditedLinePosition;
+  // D00 US-D00.54: what this fill took from the item, stored on the line for the draft hint (never on a preview).
+  if (scope.mode !== 'preview') {
+    if (filled.includes('unitPriceMinor')) out.filledPriceMinor = unitPriceMinor as number;
+    if (filled.includes('taxCode')) out.filledTaxCode = taxCode;
+    const account = (item as { revenue_account_id?: string | null }).revenue_account_id;
+    if (typeof account === 'string' && account.length > 0) out.filledAccountId = account;
+  }
   // D232 S3a: a filled line keeps its service period (the fill prices at the start, `at` above).
   if (line.supplyPeriodEnd !== undefined) out.supplyPeriodEnd = line.supplyPeriodEnd;
+  // D00 G3 (R1): a `warn` sale block is stamped on the line at fill.
+  if (sale.stamp !== null) out.blockWarning = sale.stamp;
   return ok({ line: out, filled } satisfies LineFillOk);
 }
 
@@ -479,6 +654,23 @@ export function fillLines(ctx: WorkspaceContext, lines: readonly LineFillInput[]
     out.push((res as unknown as LineFillOk).line);
   }
   return ok({ lines: out });
+}
+
+/**
+ * A10 US-A10.29: the price of one line that stands on a draft, asked again because its quantity, unit, date, currency or
+ * customer changed. The price alone: the text, the VAT code and the item's sale checks belong to the pick, not to a new
+ * quantity. The line carries its decision (`lineDecision.ts`); a refusal of the resolver is returned as it is, with the
+ * position. Reads only.
+ */
+export function priceLine(ctx: WorkspaceContext, line: LineFillInput, position: number, scope: LineFillScope): Result<{ priceMinor: number; pricedIn: PricedUnit; priceRowId?: string }> {
+  const itemId = line.itemId as string;
+  const at = line.supplyDate ?? scope.supplyDate ?? scope.documentDate;
+  if (!isValidRateDate(at)) return err('invalid_date', { field: 'supplyDate', position, supplyDate: String(at) });
+  const up = unitAndPrice(ctx, line, itemId, position, scope, scope.contactId, toIsoDay(at), true);
+  if (!up.ok) return { ...(up as unknown as Record<string, unknown>), position } as unknown as Result<never>;
+  const price = (up as unknown as { price: { priceMinor: number; currency: string; pricedIn: PricedUnit; priceRowId?: string } }).price;
+  if (price.currency !== scope.currency) return currencyMismatch(position, itemId, price.currency, scope.currency) as Result<never>;
+  return ok({ priceMinor: price.priceMinor, pricedIn: price.pricedIn, ...(price.priceRowId !== undefined ? { priceRowId: price.priceRowId } : {}) });
 }
 
 /** The A12 template preview: what a fill of this line would give today, without a stamp and without a write. */

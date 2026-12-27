@@ -46,17 +46,36 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { automationEventDef, eventsEmittedBy, readPath } from './events.js';
-import { conditionHolds, resolveTemplate } from './condition.js';
+import type { AutomationEventDef } from './events.js';
+import { conditionExcludesKind, conditionHolds, emptyPlaces, resolveTemplate } from './condition.js';
 import { isNotAutomatable, notAutomatableInput } from './denylist.js';
+import { isContactErased } from '../sales/erasure.js';
+import { isFromBeforeFileRule, judgeEventForRule, neverRefusedBy, refusedNeedsJson, runUnreadableBy, runWithheldCapability, sinkRefusedBy, SINK_REFUSED, withFileRuleMark, withReads } from './disclosure.js';
+import { SUPPRESSED_SAME, sameRuleKeyOf, workKeyOf } from './sameRule.js';
+import { dueAfter, storedWhen } from './when.js';
+import { capabilityPort } from '../access/capability.js';
+// The one Selbstbindungs-Riegel (M4): an access change made inside a firing or a retry is refused `person_only`.
+import { withinAutomationFire } from '../access/accessWrite.js';
+// G24 K1 (ruling R27): a firing's configuration writes are ledgered with the rule as their origin, as one act.
+import { withConfigChangeSet } from '../customization/package/ledger.js';
+import { ruleOrigin, withOrigin } from '../origin.js';
+import { getSetting } from '../settings/settings.js';
+import type { DispatchOrigin } from '../origin.js';
 
-/** The run statuses (§H-ENUM). `running` is the claim; the other five are terminal. */
+/**
+ * The run statuses (§H-ENUM). `running` is the claim, `waiting` a claim whose day has not come (US-G01.6); the others are
+ * terminal. `cancelled`: the rule was rewritten, switched off or archived before that day.
+ */
 export const RUN_STATUSES: readonly string[] = [
+  'waiting',
+  'cancelled',
   'running',
   'ok',
   'failed',
   'skipped_condition',
   'suppressed_loop',
   'suppressed_depth',
+  'suppressed_same',
 ];
 
 /**
@@ -74,6 +93,11 @@ export type ActionInvoker = (
    * on that instant, so the composite and the verb it delegates to decide their days from one read.
    */
   at?: string,
+  /**
+   * G24 K6b (US-G24.46): the origin the inner verb runs under. A rule's firing names its `rule` origin and a
+   * Vorschlag's replay its `release` origin; absent, the inner verb keeps the origin of whoever called the composite.
+   */
+  origin?: DispatchOrigin,
 ) => Result;
 
 export interface AutomationEvent {
@@ -84,6 +108,15 @@ export interface AutomationEvent {
   readonly payload: Record<string, unknown>;
   /** The OCCURRENCE key. Two deliveries of one occurrence share it; two occurrences never do. */
   readonly eventRef: string;
+  /** The day and hour a cadence serves with it, by name; only `scheduleSource` says it, the rule keeps it (`last_served`). */
+  readonly serves?: string;
+  /**
+   * The verb whose success emitted this occurrence, so the payload (its input and answer) can be judged as that
+   * verb's record (A24 US-A24.15, `disclosure.ts`). Required (critic v2-r2 F1: a status change carried the verb's
+   * payload without it and passed unjudged): every producer names its verb, and only an engine-built payload (a
+   * schedule, a due task, a budget alert, a warranty date) says `''`.
+   */
+  readonly emittedBy: string;
 }
 
 export interface RuleRow {
@@ -94,6 +127,12 @@ export interface RuleRow {
   action_tool: string;
   action_input: string;
   created_by: string;
+  /** Who wrote the inputs as they stand (`sameRule.ts`); null on a rule from before the column. */
+  written_by?: string | null;
+  /** When it runs beside its trigger (`when.ts`). */
+  trigger_at?: string | null;
+  /** The day and hour this firing serves (`AutomationEvent.serves`): every claim of it keeps the name with the run. */
+  serves?: string | undefined;
 }
 
 /**
@@ -119,6 +158,7 @@ export const MAX_CASCADE_DEPTH = 3;
  */
 interface CascadeFrame {
   depth: number;
+  /** Rule ids, and the keys of what they do (`sameRuleKeyOf`). */
   fired: Set<string>;
 }
 
@@ -184,16 +224,23 @@ export function automationRuleIdOfKey(key: string): string | undefined {
   return body.slice(0, cut);
 }
 
-function enabledRulesFor(ctx: WorkspaceContext, event: string): RuleRow[] {
+/** The enabled rules on one event (exported for `document.status_changed`, K6: `customization/process/statusEvents.ts`). */
+export function enabledRulesFor(ctx: WorkspaceContext, event: string): RuleRow[] {
   return ctx.store.db
     .prepare(
-      `SELECT id, name, trigger_event, condition, action_tool, action_input, created_by
+      `SELECT id, name, trigger_event, condition, action_tool, action_input, created_by, written_by, trigger_at
          FROM automation_rule
         WHERE workspace_id = ? AND trigger_event = ? AND enabled = 1 AND archived = 0
         ORDER BY created_at`,
     )
     .all(ctx.workspaceId, event) as RuleRow[];
 }
+
+/** The claim's answer when the same rule already did this work (`sameRule.ts`). */
+const SAME_WORK = Symbol('same work');
+
+/** The stored needs of a run whose input copied nothing from its event (a suppression, a refusal, an empty input). */
+const NO_EVENT_COPY = JSON.stringify({ v: 1, needs: [], reads: [] });
 
 /**
  * Claim the run row, or report that this occurrence is already accounted for.
@@ -207,16 +254,27 @@ function claimRun(
   rule: RuleRow,
   eventRef: string,
   actionInput: Record<string, unknown>,
-): string | undefined {
+  /** A24 US-A24.15: what a reader needs for what `actionInput` copied from the event (`disclosure.ts`). */
+  needsJson: string = NO_EVENT_COPY,
+  /** The work this run does (`sameRule.ts`), which only one run that acts may hold. Null: not compared. */
+  workKey: string | null = null,
+  /** When the run is due, if it waits (US-G01.6). */
+  waits: { readonly dueAt: string; readonly ruleKey: string | null } | null = null,
+  /** The places of the template the event did not carry (`emptyPlaces`): only the paths, never a value. */
+  empty: readonly string[] = [],
+): string | undefined | typeof SAME_WORK {
   const runId = ctx.ids.next('arun');
   try {
     // Each run-log write is its own `store.tx` (M3, critic R1 F6): still one commit per step, so the
     // claim is durable before the invocation, and the generation guard reads the marker around it.
-    ctx.store.tx(() => ctx.store.db
+    ctx.store.tx(() => {
+      // With the claim, not after the act: a program that stops in between must not serve the same week again next day.
+      if (rule.serves !== undefined) ctx.store.db.prepare('UPDATE automation_rule SET last_served = ? WHERE workspace_id = ? AND id = ?').run(rule.serves, ctx.workspaceId, rule.id);
+      ctx.store.db
       .prepare(
         `INSERT INTO automation_run
-           (id, workspace_id, rule_id, trigger_event, event_ref, status, action_tool, action_input, actor, started_at)
-         VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
+           (id, workspace_id, rule_id, trigger_event, event_ref, status, action_tool, action_input, actor, started_at, needs_json, work_key, due_at, cascade_json, empty_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         runId,
@@ -224,11 +282,18 @@ function claimRun(
         rule.id,
         rule.trigger_event,
         eventRef,
+        waits === null ? 'running' : 'waiting',
         rule.action_tool,
         JSON.stringify(actionInput),
         rule.created_by,
         ctx.clock.now(),
-      ));
+        withFileRuleMark(needsJson),
+        workKey,
+        waits?.dueAt ?? null,
+        waits === null ? null : JSON.stringify({ depth: (frame?.depth ?? 0) + 1, fired: [...(frame?.fired ?? []), rule.id, ...(waits.ruleKey === null ? [] : [waits.ruleKey])] }),
+        empty.length === 0 ? null : JSON.stringify(empty),
+      );
+    });
     return runId;
   } catch (e) {
     // ONLY a unique-constraint violation is a no-op. Swallowing every error here would turn a real
@@ -241,8 +306,8 @@ function claimRun(
     // existing row's redelivery counter is bumped, so "delivered again, already accounted for" is a
     // durable fact an operator can read instead of an absence they would have to infer.
     if (isUniqueViolation(e)) {
-      noteRedelivery(ctx, rule, eventRef);
-      return undefined;
+      // No row of its own for this occurrence: then the same rule holds the work (`automation_run_one_work`).
+      return noteRedelivery(ctx, rule, eventRef) || workKey === null ? undefined : SAME_WORK;
     }
     throw e;
   }
@@ -256,14 +321,14 @@ function claimRun(
  * or any other fact: a redelivery changes nothing about what happened, only how many times we were
  * told about it.
  */
-function noteRedelivery(ctx: WorkspaceContext, rule: RuleRow, eventRef: string): void {
-  ctx.store.tx(() => ctx.store.db
+function noteRedelivery(ctx: WorkspaceContext, rule: RuleRow, eventRef: string): boolean {
+  return ctx.store.tx(() => ctx.store.db
     .prepare(
       `UPDATE automation_run
           SET redeliveries = redeliveries + 1
         WHERE workspace_id = ? AND rule_id = ? AND event_ref = ?`,
     )
-    .run(ctx.workspaceId, rule.id, eventRef));
+    .run(ctx.workspaceId, rule.id, eventRef)).changes > 0;
 }
 
 /** `automation_run_once` refused the claim: this occurrence already has a row. */
@@ -278,14 +343,17 @@ function settleRun(
   runId: string,
   status: string,
   errorCode: string | undefined,
-): void {
-  ctx.store.tx(() => ctx.store.db
+  /** The right that was missing, on a run that is refused after it was claimed with its input. */
+  missingRight: string | null = null,
+): boolean {
+  return ctx.store.tx(() => ctx.store.db
     .prepare(
       `UPDATE automation_run
-          SET status = ?, error_code = ?, finished_at = ?
+          SET status = ?, error_code = ?, finished_at = ?,
+              needs_json = CASE WHEN ? IS NULL OR needs_json IS NULL OR NOT json_valid(needs_json) THEN needs_json ELSE json_set(needs_json, '$.sinkNeeds', ?) END
         WHERE id = ? AND status = 'running'`,
     )
-    .run(status, errorCode ?? null, ctx.clock.now(), runId));
+    .run(status, errorCode ?? null, ctx.clock.now(), missingRight, missingRight, runId)).changes === 1;
 }
 
 /**
@@ -295,6 +363,22 @@ function settleRun(
  * land in, and because a suppression that failed to record itself is the exact failure mode point 6
  * exists to prevent.
  */
+/** What a run does when a place of its template is empty: `send` (as before the setting) or `fail`. */
+export const EMPTY_PLACEHOLDER_SETTING = 'automation.empty_placeholder';
+/** The error of a run that sent nothing because a place was empty and the setting says `fail`. */
+export const PLACEHOLDER_EMPTY = 'placeholder_empty';
+
+/** Did a stored run find a place empty when it was made? An unreadable cell counts as none. */
+function foundEmpty(json: string | null | undefined): boolean {
+  if (typeof json !== 'string') return false;
+  try {
+    const list = JSON.parse(json) as unknown;
+    return Array.isArray(list) && list.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function recordWithoutFiring(
   ctx: WorkspaceContext,
   rule: RuleRow,
@@ -302,7 +386,7 @@ function recordWithoutFiring(
   status: string,
 ): void {
   const runId = claimRun(ctx, rule, eventRef, {});
-  if (runId !== undefined) settleRun(ctx, runId, status, undefined);
+  if (typeof runId === 'string') settleRun(ctx, runId, status, undefined);
 }
 
 /**
@@ -312,7 +396,7 @@ function recordWithoutFiring(
  * because this occurrence already has a row. It is a correct outcome and a completely different fact
  * from "the condition was false" or "it fired", and until now all three returned the same nothing.
  */
-export type FireOutcome = 'fired' | 'already_accounted' | 'skipped' | 'suppressed' | 'refused';
+export type FireOutcome = 'fired' | 'waiting' | 'already_accounted' | 'skipped' | 'suppressed' | 'refused';
 
 /**
  * Evaluate ONE rule against ONE occurrence and, if it holds, fire it.
@@ -323,10 +407,13 @@ export type FireOutcome = 'fired' | 'already_accounted' | 'skipped' | 'suppresse
 export function evaluateAndFire(
   ctx: WorkspaceContext,
   invoke: ActionInvoker,
-  rule: RuleRow,
+  asStored: RuleRow,
   ev: AutomationEvent,
 ): FireOutcome {
-  if (frame !== undefined && frame.fired.has(rule.id)) {
+  const rule: RuleRow = { ...asStored, serves: ev.serves };
+  // A cascade meets the same rule under another id as well: it stops there as it does at the rule itself.
+  const ruleKey = sameRuleKeyOf(ctx, rule);
+  if (frame !== undefined && (frame.fired.has(rule.id) || (ruleKey !== null && frame.fired.has(ruleKey)))) {
     recordWithoutFiring(ctx, rule, ev.eventRef, 'suppressed_loop');
     return 'suppressed';
   }
@@ -346,7 +433,7 @@ export function evaluateAndFire(
   // why where the operator looks.
   if (isNotAutomatable(rule.action_tool)) {
     const runId = claimRun(ctx, rule, ev.eventRef, {});
-    if (runId !== undefined) settleRun(ctx, runId, 'failed', 'action_not_automatable');
+    if (typeof runId === 'string') settleRun(ctx, runId, 'failed', 'action_not_automatable');
     return 'refused';
   }
 
@@ -360,15 +447,50 @@ export function evaluateAndFire(
     return 'skipped';
   }
 
+  let template: Record<string, unknown> = {};
+  let templateReadable = true;
+  try {
+    template = JSON.parse(rule.action_input) as Record<string, unknown>;
+  } catch {
+    templateReadable = false;
+  }
+
+  if (conditionExcludesKind(condition, ev.payload)) {
+    recordWithoutFiring(ctx, rule, ev.eventRef, 'skipped_condition');
+    return 'skipped';
+  }
+
+  // THE EVENT IS ANOTHER VERB'S RECORD (A24 US-A24.15, critic v2-r1 F1; `disclosure.ts`). A condition field and a
+  // template placeholder read the emitting verb's input and answer, so the payload is judged by the one personnel
+  // decider as the rule's author, whose rights this run executes under. A rule that READS a path its author may not
+  // read does not run, and says so in the Verlauf. Judged BEFORE the condition is answered: a skip on a withheld
+  // field would tell the author one bit of it. The rest of the event asks the right to read its record (US-G01.8,
+  // `eventReads.ts`), in the same judgement. What the template did read is stored with the run for its readers.
+  const judged = judgeEventForRule(ctx, rule.created_by, ev, condition, templateReadable ? template : {});
+  if (judged.withheldBy !== null) {
+    // The run names the right, so the rule can say which one its author lacks (US-G01.7, US-G01.8).
+    const withheldRun = claimRun(ctx, rule, ev.eventRef, {}, refusedNeedsJson(judged.needsJson, judged.withheldBy));
+    if (typeof withheldRun !== 'string') return 'already_accounted';
+    settleRun(ctx, withheldRun, 'failed', 'template_withheld');
+    return 'refused';
+  }
+
+  // `automation.personnel_flow = never` (D321): a rule that reads such a field at all does not run, whatever its
+  // condition would answer and whatever its action is.
+  const never = neverRefusedBy(ctx, rule.trigger_event, judged);
+  if (never !== undefined) {
+    const refusedRun = claimRun(ctx, rule, ev.eventRef, {}, refusedNeedsJson(judged.needsJson, never));
+    if (typeof refusedRun !== 'string') return 'already_accounted';
+    settleRun(ctx, refusedRun, 'failed', SINK_REFUSED);
+    return 'refused';
+  }
+
   if (!conditionHolds(ctx, condition, ev.payload, { kind: ev.entityKind, id: ev.entityId })) {
     recordWithoutFiring(ctx, rule, ev.eventRef, 'skipped_condition');
     return 'skipped';
   }
 
-  let template: Record<string, unknown> = {};
-  try {
-    template = JSON.parse(rule.action_input) as Record<string, unknown>;
-  } catch {
+  if (!templateReadable) {
     recordWithoutFiring(ctx, rule, ev.eventRef, 'skipped_condition');
     return 'skipped';
   }
@@ -380,29 +502,73 @@ export function evaluateAndFire(
   resolved.workspaceId = ctx.workspaceId;
   resolved.idempotencyKey = derivedIdempotencyKey(rule.id, ev.eventRef);
 
+  // THE SINK RULE (A24 US-A24.15, D321; `disclosure.ts` "THE SINK, NOT THE RECIPIENT"). What the template copied
+  // from the event may flow only into an action that itself requires the rights that data needs, judged on the
+  // resolved input the verb would receive. Not a question about the author (answered above) or about a recipient:
+  // a notification, a task, a mail or a comment carries no personnel text for anyone. Nothing is invoked and the
+  // refused row stores no input (the copy is not kept where the run log's readers are); it names the right.
+  const sinkMissing = sinkRefusedBy(ctx, rule.action_tool, resolved, rule.trigger_event, judged.needsJson);
+  if (sinkMissing !== undefined) {
+    const refusedRun = claimRun(ctx, rule, ev.eventRef, {}, refusedNeedsJson(judged.needsJson, sinkMissing));
+    if (typeof refusedRun !== 'string') return 'already_accounted';
+    settleRun(ctx, refusedRun, 'failed', SINK_REFUSED);
+    return 'refused';
+  }
+
+  // After the sink rule, because this refusal keeps the resolved input on the run.
   // THE INPUT DENYLIST, AT FIRE TIME, ON THE RESOLVED INPUT (critic R3 on cl-periods). The save path
   // checks `notAutomatableInput` on the TEMPLATE, so `templateId: "year_close{{x}}"` passed it and then
   // resolved to the denied value here; a stored row from before an entry, or a restored backup, would
   // pass it too. This is the check that reads what the verb would actually receive. A violating rule
   // fires nothing: the run is recorded FAILED with the save-time code, so the Verlauf says why.
   if (notAutomatableInput(rule.action_tool, resolved) !== undefined) {
-    const deniedRun = claimRun(ctx, rule, ev.eventRef, resolved);
-    if (deniedRun === undefined) return 'already_accounted';
+    const deniedRun = claimRun(ctx, rule, ev.eventRef, resolved, withReads(judged.needsJson, judged.reads));
+    if (typeof deniedRun !== 'string') return 'already_accounted';
     settleRun(ctx, deniedRun, 'failed', 'template_not_automatable');
     return 'refused';
   }
 
-  const runId = claimRun(ctx, rule, ev.eventRef, resolved);
+  // A place the event does not carry is sent as nothing. The run names it; `automation.empty_placeholder` = `fail`
+  // sends nothing instead (the default `send` is what a rule did before the setting).
+  const empty = emptyPlaces(template, ev.payload);
+  if (empty.length > 0 && getSetting<string>(ctx, EMPTY_PLACEHOLDER_SETTING) === 'fail') {
+    const emptyRun = claimRun(ctx, rule, ev.eventRef, resolved, withReads(judged.needsJson, judged.reads), null, null, empty);
+    if (typeof emptyRun !== 'string') return 'already_accounted';
+    settleRun(ctx, emptyRun, 'failed', PLACEHOLDER_EMPTY);
+    return 'refused';
+  }
+
+  const when = storedWhen(rule.trigger_at);
+  if (when === 'unreadable') {
+    const unreadable = claimRun(ctx, rule, ev.eventRef, {});
+    if (typeof unreadable !== 'string') return 'already_accounted';
+    settleRun(ctx, unreadable, 'failed', 'unreadable_rule_time');
+    return 'refused';
+  }
+
+  // The same rule, saved twice, does its work once per occasion (`automation.same_rule`): the claim carries the work's key.
+  // US-G01.6: an event that waits is judged and answered now, and acts on its day (`runWaiting`), judged again then.
+  const dueAt = dueAfter(ctx, when, ctx.clock.now());
+  const runId = claimRun(ctx, rule, ev.eventRef, resolved, withReads(judged.needsJson, judged.reads), workKeyOf(ruleKey, ev, when !== null), dueAt === null ? null : { dueAt, ruleKey }, empty);
+  if (runId === SAME_WORK) {
+    recordWithoutFiring(ctx, rule, ev.eventRef, SUPPRESSED_SAME);
+    return 'suppressed';
+  }
   // Already fired for this occurrence. The index said so, and `claimRun` has recorded the
   // redelivery on the row that refused the claim, so the caller can report it rather than say nothing.
   if (runId === undefined) return 'already_accounted';
+  if (dueAt !== null) return 'waiting';
 
   const outer = frame;
   frame = { depth: (outer?.depth ?? 0) + 1, fired: new Set(outer?.fired ?? []) };
   frame.fired.add(rule.id);
+  if (ruleKey !== null) frame.fired.add(ruleKey);
   let result: Result;
   try {
-    result = invoke(rule.action_tool, resolved, rule.created_by);
+    result = withinAutomationFire('automation_rule', () =>
+      withConfigChangeSet(ctx, { source: 'automation', sourceRef: rule.id, firing: 'event' }, () =>
+        withOrigin(ruleOrigin(rule.id, 'event'), (origin) => invoke(rule.action_tool, resolved, rule.created_by, undefined, origin))).result,
+    );
   } catch (e) {
     result = { ok: false, error: 'unexpected_error', message: e instanceof Error ? e.message : String(e) };
   } finally {
@@ -427,32 +593,52 @@ export function dispatchAutomationEvent(
   input: Record<string, unknown>,
   result: Record<string, unknown>,
 ): void {
+  // K0 fix-rule-cancel (`cancelPostedFire.ts`): a verb that answered with a Vorschlag (`drafted: true`) did not do
+  // the act, so it emits nothing: `vendor_bill.voided` for a void that only waits for a person's release would fire
+  // every rule on a bill that is still posted. The person's release is the act, and emits when it runs.
+  if (result.drafted === true) return;
   const defs = eventsEmittedBy(actionName);
   if (defs.length === 0) return;
 
-  const payload = { input, result };
+  const whole = { input, result };
   for (const def of defs) {
     const rules = enabledRulesFor(ctx, def.event);
     if (rules.length === 0) continue;
-    const rawId = readPath(payload, def.entityIdPath);
-    // An occurrence with no resolvable entity id has no stable key, and a fabricated one would
-    // collapse every occurrence of the event onto a single `event_ref` so the rule fired exactly
-    // once, ever. Skipping is the honest answer and the registry row is what is wrong.
-    if (typeof rawId !== 'string' || rawId.length === 0) continue;
-    const ev: AutomationEvent = {
-      event: def.event,
-      entityKind: def.entityKind,
-      entityId: rawId,
-      payload,
-      // D239: an event may name its occurrence by several paths (events.ts `occurrenceIdPaths`).
-      eventRef: occurrenceKey(
-        def.event,
-        def.occurrenceIdPaths === undefined ? rawId : def.occurrenceIdPaths.map((p) => String(readPath(payload, p) ?? '')).join(':'),
-        input,
-      ),
-    };
-    for (const rule of rules) evaluateAndFire(ctx, invoke, rule, ev);
+    const list = def.eachOf === undefined ? undefined : readPath(whole, def.eachOf);
+    const payloads = def.eachOf === undefined ? [whole] : (Array.isArray(list) ? list : []).map((one: Record<string, unknown>) => ({ input: { ...input, ...one }, result: one }));
+    for (const payload of payloads) dispatchOne(ctx, invoke, def, rules, payload, actionName);
   }
+}
+
+/** One occurrence of one event, offered to every enabled rule on it. */
+function dispatchOne(
+  ctx: WorkspaceContext,
+  invoke: ActionInvoker,
+  def: AutomationEventDef,
+  rules: ReturnType<typeof enabledRulesFor>,
+  payload: { input: Record<string, unknown>; result: Record<string, unknown> },
+  emittedBy: string,
+): void {
+  const { input } = payload;
+  const rawId = readPath(payload, def.entityIdPath);
+  // An occurrence with no resolvable entity id has no stable key, and a fabricated one would
+  // collapse every occurrence of the event onto a single `event_ref` so the rule fired exactly
+  // once, ever. Skipping is the honest answer and the registry row is what is wrong.
+  if (typeof rawId !== 'string' || rawId.length === 0) return;
+  const ev: AutomationEvent = {
+    event: def.event,
+    entityKind: def.entityKind,
+    entityId: rawId,
+    payload,
+    emittedBy,
+    // D239: an event may name its occurrence by several paths (events.ts `occurrenceIdPaths`).
+    eventRef: occurrenceKey(
+      def.event,
+      def.occurrenceIdPaths === undefined ? rawId : def.occurrenceIdPaths.map((p) => String(readPath(payload, p) ?? '')).join(':'),
+      input,
+    ),
+  };
+  for (const rule of rules) evaluateAndFire(ctx, invoke, rule, ev);
 }
 
 /**
@@ -495,12 +681,12 @@ export function retryAutomationRun(
   const run = (): Result => {
     const row = ctx.store.db
       .prepare(
-        `SELECT id, rule_id, status, action_tool, action_input, actor
+        `SELECT id, rule_id, status, action_tool, action_input, actor, trigger_event, needs_json, empty_json
            FROM automation_run
           WHERE workspace_id = ? AND id = ?`,
       )
       .get(ctx.workspaceId, input.runId) as
-      | { id: string; rule_id: string; status: string; action_tool: string; action_input: string; actor: string }
+      | { id: string; rule_id: string; status: string; action_tool: string; action_input: string; actor: string; trigger_event: string; needs_json: string | null; empty_json: string | null }
       | undefined;
     if (row === undefined) return err('not_found', { runId: input.runId });
     // ONLY a stuck claim is retryable. A settled row is history, and re-running a firing that already
@@ -508,48 +694,216 @@ export function retryAutomationRun(
     if (row.status !== 'running') {
       return err('run_not_stuck', { runId: input.runId, status: row.status });
     }
-    // The retry is the fire path's second door and consults the SAME denylist (F5-C1): a stuck row
-    // whose `action_tool` has since been denied must not be re-driven. The row is settled as failed
-    // rather than left `running` forever, because a stuck row nobody can finish is the hex-editor
-    // problem this verb exists to solve, and the code names the reason where the Verlauf shows it.
-    if (isNotAutomatable(row.action_tool)) {
-      settleRun(ctx, row.id, 'failed', 'action_not_automatable');
-      return err('action_not_automatable', { runId: input.runId, tool: row.action_tool });
-    }
-
-    let resolved: Record<string, unknown>;
-    try {
-      resolved = JSON.parse(row.action_input) as Record<string, unknown>;
-    } catch {
-      // Nothing can be re-sent, so nothing is invented. The row is settled as failed with a code that
-      // says which of the two things went wrong, rather than being left stuck for ever.
-      settleRun(ctx, row.id, 'failed', 'unreadable_action_input');
-      return err('unreadable_action_input', { runId: input.runId });
-    }
-    // §H-TENANT, restated on the way out exactly as `evaluateAndFire` restates it: a stored row may
-    // not aim an action at another workspace, whatever it holds.
-    resolved.workspaceId = ctx.workspaceId;
-    // The input denylist on the stored, resolved input, exactly as `evaluateAndFire` checks it.
-    const denied = notAutomatableInput(row.action_tool, resolved);
-    if (denied !== undefined) {
-      settleRun(ctx, row.id, 'failed', 'template_not_automatable');
-      return err('template_not_automatable', { runId: input.runId, tool: row.action_tool, field: denied.field, value: denied.value });
-    }
-
-    let result: Result;
-    try {
-      result = invoke(row.action_tool, resolved, row.actor);
-    } catch (e) {
-      result = { ok: false, error: 'unexpected_error', message: e instanceof Error ? e.message : String(e) };
-    }
-    settleRun(ctx, row.id, result.ok ? 'ok' : 'failed', result.ok ? undefined : result.error);
-    return ok({ runId: row.id, status: result.ok ? 'ok' : 'failed', errorCode: result.ok ? null : result.error });
+    return sendAgain(ctx, invoke, row, 'retry');
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'retry_automation_run', run);
   }
   return run();
+}
+
+/** A run whose stored input is sent now: a stuck one a person retries, or a waiting one whose day has come. */
+interface StoredClaim {
+  id: string;
+  rule_id: string;
+  status: string;
+  action_tool: string;
+  action_input: string;
+  actor: string;
+  trigger_event: string;
+  needs_json: string | null;
+  empty_json?: string | null;
+}
+
+/**
+ * Judge a stored run as things stand NOW and send it: the second half of `retryAutomationRun` and of `runWaiting`, one
+ * implementation so that neither door asks less than the other. The row is `running` and is settled here, always.
+ */
+function sendAgain(ctx: WorkspaceContext, invoke: ActionInvoker, row: StoredClaim, firing: 'event' | 'retry'): Result {
+  // The retry is the fire path's second door and consults the SAME denylist (F5-C1): a stuck row
+  // whose `action_tool` has since been denied must not be re-driven. The row is settled as failed
+  // rather than left `running` forever, because a stuck row nobody can finish is the hex-editor
+  // problem this verb exists to solve, and the code names the reason where the Verlauf shows it.
+  if (isNotAutomatable(row.action_tool)) {
+    settleRun(ctx, row.id, 'failed', 'action_not_automatable');
+    return err('action_not_automatable', { runId: row.id, tool: row.action_tool });
+  }
+  // A run from before the file rule may hold a file nobody can recognise: it is never sent again (G01).
+  if (isFromBeforeFileRule(row)) {
+    settleRun(ctx, row.id, 'failed', 'run_from_before');
+    return err('run_from_before', { runId: row.id, tool: row.action_tool });
+  }
+
+  let resolved: Record<string, unknown>;
+  try {
+    resolved = JSON.parse(row.action_input) as Record<string, unknown>;
+  } catch {
+    // Nothing can be re-sent, so nothing is invented. The row is settled as failed with a code that
+    // says which of the two things went wrong, rather than being left stuck for ever.
+    settleRun(ctx, row.id, 'failed', 'unreadable_action_input');
+    return err('unreadable_action_input', { runId: row.id });
+  }
+  // §H-TENANT, restated on the way out exactly as `evaluateAndFire` restates it: a stored row may
+  // not aim an action at another workspace, whatever it holds.
+  resolved.workspaceId = ctx.workspaceId;
+  // The input denylist on the stored, resolved input, exactly as `evaluateAndFire` checks it.
+  const denied = notAutomatableInput(row.action_tool, resolved);
+  if (denied !== undefined) {
+    settleRun(ctx, row.id, 'failed', 'template_not_automatable');
+    return err('template_not_automatable', { runId: row.id, tool: row.action_tool, field: denied.field, value: denied.value });
+  }
+
+  // THE PERSONNEL JUDGEMENT AGAIN, AS THINGS STAND NOW (D321, critic v2-r3 F4). The firing judged the author and
+  // the sink when it claimed the row; a retry finishes that firing later, and rights, the flow setting and the
+  // verbs' own rules may have moved in between. So before anything is invoked: the stored actor must still be
+  // able to read what the run copied (`template_withheld`), and the action must still require the rights that
+  // copy needs (`personnel_sink_refused`), both against the needs stored with the row. A row without stored
+  // needs of an event that can carry personnel data fails closed. The row is settled, never left stuck.
+  // The right to read the event's record is asked with it (US-G01.8): it can be lost between the event and the day.
+  const asAuthor = { ...ctx, actor: row.actor, capabilities: capabilityPort(ctx.store, ctx.workspaceId, row.actor) };
+  const author = runWithheldCapability(asAuthor, row.trigger_event, row.needs_json) ?? runUnreadableBy(asAuthor, row);
+  if (author !== undefined) {
+    settleRun(ctx, row.id, 'failed', 'template_withheld', author);
+    return err('template_withheld', { runId: row.id, needs: author });
+  }
+  const sinkMissing = sinkRefusedBy(ctx, row.action_tool, resolved, row.trigger_event, row.needs_json);
+  if (sinkMissing !== undefined) {
+    settleRun(ctx, row.id, 'failed', SINK_REFUSED, sinkMissing);
+    return err(SINK_REFUSED, { runId: row.id, tool: row.action_tool, needs: sinkMissing });
+  }
+
+  // The books went on while it waited, or before it was tried again, and the verbs take an erased contact as any other: a
+  // step that would act FOR one (its id in an id field, not in a text) does not run, and says so.
+  // Unless it was done already and only the row was cut off: then the verb answers from its memo, and the log says what is true.
+  const memo = typeof resolved.idempotencyKey === 'string' ? ctx.store.recallIdempotent<Result>(ctx.workspaceId, resolved.idempotencyKey, row.action_tool) : undefined;
+  const done = memo !== undefined;
+  // `automation.empty_placeholder`, as the fire path asks it, on the setting as it stands NOW: a run that waited, or
+  // hung, with a place it found empty sends nothing once the book says `fail`. Not one that was done already.
+  if (!done && foundEmpty(row.empty_json) && getSetting<string>(ctx, EMPTY_PLACEHOLDER_SETTING) === 'fail') {
+    settleRun(ctx, row.id, 'failed', PLACEHOLDER_EMPTY);
+    return err(PLACEHOLDER_EMPTY, { runId: row.id, tool: row.action_tool });
+  }
+  const named = erasedContactIn(ctx, resolved);
+  const erased = done ? null : named;
+  if (erased !== null) {
+    settleRun(ctx, row.id, 'failed', CONTACT_ERASED);
+    return err(CONTACT_ERASED, { runId: row.id, tool: row.action_tool, field: erased });
+  }
+
+  let result: Result;
+  try {
+    // Done, and its contact erased since: the door refuses every call that names one (C00 US-C00.6) before the verb
+    // could answer from its memo, so the memo is read here. Nothing is sent, and the log says what was done.
+    result = memo !== undefined && named !== null ? memo : withinAutomationFire(firing === 'retry' ? 'retry' : 'automation_rule', () =>
+      withConfigChangeSet(ctx, { source: 'automation', sourceRef: row.rule_id, firing }, () =>
+        withOrigin(firing === 'retry' ? ruleOrigin(row.rule_id, 'retry', row.id) : ruleOrigin(row.rule_id, 'event'), (origin) => invoke(row.action_tool, resolved, row.actor, undefined, origin))).result,
+    );
+  } catch (e) {
+    result = { ok: false, error: 'unexpected_error', message: e instanceof Error ? e.message : String(e) };
+  }
+  const settled = settleRun(ctx, row.id, result.ok ? 'ok' : 'failed', result.ok ? undefined : result.error);
+  // K6B-R4-L2: another retry settled this run while ours was under way, and ours was refused for that: the run's
+  // result is the one on its row, so a caller is never told `failed` for a booking that stands. An own `ok` is true
+  // as it is (the write is in the book under the run's key), whatever the row says.
+  if (!settled && !result.ok) {
+    const now = ctx.store.db
+      .prepare('SELECT status, error_code FROM automation_run WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, row.id) as { status: string; error_code: string | null };
+    return ok({ runId: row.id, status: now.status, errorCode: now.error_code, draftedActionId: null });
+  }
+  // K0 fix-rule-cancel: a retry whose verb drafted a Vorschlag (`automation.cancel_posted` = propose) names it.
+  const draftedActionId = result.ok && result.drafted === true && typeof result.actionId === 'string' ? result.actionId : null;
+  return ok({ runId: row.id, status: result.ok ? 'ok' : 'failed', errorCode: result.ok ? null : result.error, draftedActionId });
+}
+
+const CONTACT_ERASED = 'contact_erased';
+
+/** The first id field of an input that holds the id of an erased contact, or of one merged into it. */
+function erasedContactIn(ctx: WorkspaceContext, value: unknown, field = ''): string | null {
+  if (typeof value === 'string') return /id$/i.test(field) && isContactErased(ctx, value) ? field : null;
+  if (typeof value !== 'object' || value === null) return null;
+  for (const [key, inner] of Object.entries(value)) {
+    const found = erasedContactIn(ctx, inner, Array.isArray(value) ? field.replace(/s$/i, '') : key);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/** An erasure ends the waits that began with the contact itself; the events of the books go on (their texts are swept). */
+export function cancelWaitingOnContact(ctx: WorkspaceContext, identity: readonly string[]): number {
+  const cancel = ctx.store.db.prepare(
+    `UPDATE automation_run SET status = 'cancelled', error_code = '${CONTACT_ERASED}', finished_at = @now
+      WHERE workspace_id = @ws AND status = 'waiting' AND (event_ref = trigger_event || ':' || @id OR substr(event_ref, 1, length(trigger_event) + length(@id) + 2) = trigger_event || ':' || @id || ':')`,
+  );
+  return identity.reduce((n, id) => n + cancel.run({ now: ctx.clock.now(), ws: ctx.workspaceId, id }).changes, 0);
+}
+
+/** Before a run is due nobody else holds its work, so two waiting runs of the same rule meet here (`automation_run_one_work`). */
+function startWaiting(ctx: WorkspaceContext, runId: string): 'started' | 'taken' | 'same' {
+  try {
+    const { changes } = ctx.store.tx(() => ctx.store.db
+      .prepare("UPDATE automation_run SET status = 'running', started_at = ? WHERE workspace_id = ? AND id = ? AND status = 'waiting'")
+      .run(ctx.clock.now(), ctx.workspaceId, runId));
+    return changes === 1 ? 'started' : 'taken';
+  } catch (e) {
+    if (isUniqueViolation(e)) return 'same';
+    throw e;
+  }
+}
+
+/** Settle runs that wait and will not run: `cancelled`, with the reason where the Verlauf shows one. Returns how many. */
+export function cancelWaiting(ctx: WorkspaceContext, ruleId: string, reason: 'rule_changed' | 'rule_off'): number {
+  return ctx.store.db
+    .prepare("UPDATE automation_run SET status = 'cancelled', error_code = ?, finished_at = ? WHERE workspace_id = ? AND rule_id = ? AND status = 'waiting'")
+    .run(reason, ctx.clock.now(), ctx.workspaceId, ruleId).changes;
+}
+
+/**
+ * US-G01.6: act on every run whose day has come, oldest first. What the event said was judged and copied when it happened;
+ * whether the rule may still act is asked now: a rule that is off cancels its run, and rights, the sink and the denylist
+ * are judged again (`sendAgain`). However late the clock comes, each run acts once.
+ */
+export function runWaiting(ctx: WorkspaceContext, invoke: ActionInvoker, asOf: string): { fired: number; refused: number; cancelled: number; suppressed: number } {
+  const counts = { fired: 0, refused: 0, cancelled: 0, suppressed: 0 };
+  const due = ctx.store.db
+    .prepare(
+      `SELECT x.id, x.rule_id, x.status, x.action_tool, x.action_input, x.actor, x.trigger_event, x.needs_json, x.cascade_json, x.empty_json,
+              r.enabled AS on_now, r.archived
+         FROM automation_run x JOIN automation_rule r ON r.workspace_id = x.workspace_id AND r.id = x.rule_id
+        WHERE x.workspace_id = ? AND x.status = 'waiting' AND x.due_at <= ?
+        ORDER BY x.due_at, x.id`,
+    )
+    .all(ctx.workspaceId, asOf) as (StoredClaim & { cascade_json: string | null; on_now: number; archived: number })[];
+  for (const row of due) {
+    if (row.on_now !== 1 || row.archived === 1) {
+      const gone = ctx.store.tx(() => ctx.store.db
+        .prepare("UPDATE automation_run SET status = 'cancelled', error_code = 'rule_off', finished_at = ? WHERE workspace_id = ? AND id = ? AND status = 'waiting'")
+        .run(ctx.clock.now(), ctx.workspaceId, row.id));
+      counts.cancelled += gone.changes;
+      continue;
+    }
+    const started = startWaiting(ctx, row.id);
+    if (started === 'taken') continue;
+    if (started === 'same') {
+      ctx.store.tx(() => ctx.store.db
+        .prepare("UPDATE automation_run SET status = ?, finished_at = ? WHERE workspace_id = ? AND id = ? AND status = 'waiting'")
+        .run(SUPPRESSED_SAME, ctx.clock.now(), ctx.workspaceId, row.id));
+      counts.suppressed += 1;
+      continue;
+    }
+    // The cascade it was born in, itself included (`claimRun`): a chain of rules does not start afresh by waiting.
+    const born = JSON.parse(row.cascade_json ?? '{}') as { depth?: number; fired?: string[] };
+    const outer = frame;
+    frame = { depth: born.depth ?? 1, fired: new Set(born.fired ?? [row.rule_id]) };
+    try {
+      if (sendAgain(ctx, invoke, { ...row, status: 'running' }, 'event').ok) counts.fired += 1;
+      else counts.refused += 1;
+    } finally {
+      frame = outer;
+    }
+  }
+  return counts;
 }
 
 /**
@@ -560,5 +914,6 @@ export function retryAutomationRun(
  */
 export function isSelfTriggering(triggerEvent: string, actionTool: string): boolean {
   const def = automationEventDef(triggerEvent);
-  return def !== undefined && def.emittedBy.length > 0 && def.emittedBy === actionTool;
+  if (def === undefined) return false;
+  return (def.emittedBy.length > 0 && def.emittedBy === actionTool) || def.selfTriggers?.includes(actionTool) === true;
 }

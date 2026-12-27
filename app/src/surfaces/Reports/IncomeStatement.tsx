@@ -1,233 +1,184 @@
 /**
- * R-S4, the Erfolgsrechnung, and the sign convention (INV-4, owner decision R1, built as recommended).
+ * The Erfolgsrechnung of the shelf (A08 §11, the owner's pick B): the result on top and at the foot, between them the
+ * enacted positions in their order. A position opens to its accounts, an account to its bookings.
  *
- * THE LAYOUT IS FORCED BY THE LABELS, and this is not a small point. The statutory heading of
- * position 2 is "Bestandesänderungen an unfertigen und fertigen Erzeugnissen sowie an nicht
- * fakturierten Dienstleistungen": 129 characters. Position 6 runs to 79 and position 9 to 71. A
- * two-column table with a fixed label column cannot hold them, and truncating a statutory heading is
- * not an available outcome. So this is a full-width LIST with a wrapping label and one right-aligned
- * figure, not a table. The canon's "design for the longest language" rule usually means leaving 30%
- * slack; here it means choosing a different layout primitive, and the German label is the reason.
+ * FIGURES ARE SIGNED (R1, INV-4): every line is its contribution to the profit, so the visible column sums to the
+ * result, and the exported file prints the same signs. The one colour is a negative result: an ordinary expense is
+ * negative by convention and no alarm.
  *
- * INV-4, THE SIGN CONVENTION: signed contribution to profit, and NO flip. Every figure is the
- * engine's `credit - debit`: revenue positive, expense negative, the visible positions summing to the
- * stated Jahresgewinn. The engine offers `nature` on every section specifically so a GUI could flip
- * the display sign. This does not, for three reasons and the third is decisive:
- *
- *  1. THE COLUMN SUMS ON SCREEN. A reader can add the visible figures and reach the stated Jahresgewinn.
- *     Under a flip they cannot, and a statement whose own total does not follow from its own rows is
- *     one you have to trust rather than check.
- *  2. FIVE OF THE ELEVEN POSITIONS HAVE NO HONEST FLIP. `sections.ts` carries `nature: 'mixed'` on
- *     five (the engine's own docblock says three, counting statutory clauses rather than flags:
- *     finding F12). Each is a position OR Art. 959b writes as an Aufwand AND an Ertrag. A net
- *     Finanzergebnis of -900.00 is a cost this period and could be income next; there is no heading
- *     under which +900.00 is true.
- *  3. THE EXPORTED PDF IS SIGNED. `renderPdf` prints `money(section.subtotalMinor)` RAW, so flipping
- *     the screen would make the screen and the file disagree, and the whole architecture of the export
- *     exists to make that impossible ("the file and the screen cannot disagree"). Changing the screen
- *     alone would break the one guarantee this capability sells.
- *
- * COLOUR ON THE NEGATIVES. DESIGN.md gives negative money `--t-danger` "but only in the sign or a
- * glyph, never a filled red row". Under this convention EVERY expense line is negative, so colouring
- * them all would make red the background of the statement and dull the one figure that genuinely
- * needs attention. Ordinary negative positions render in `--t-text` with a minus sign, and
- * `--t-danger` is spent on exactly one figure: a negative result, which renders as JAHRESVERLUST
- * with its own word, its sign and its colour. One statement, one alarm, and a grayscale printout
- * still reads correctly because the word and the sign carry it.
- *
- * THE CLOSING WORD IS THE ENACTED ONE, RESOLVED BY SIGN, matching `export.ts` exactly: the payload
- * key is still `reingewinnMinor` and the message keys are still `reports.reingewinn`, but every
- * string a reader sees now says Jahresgewinn or Jahresverlust. The keys kept the old scheme on cost
- * grounds (nine consumers); the copy did not, because copy is what the reader checks the statute
- * against.
- *
- * THE POSITIONS COLLAPSE AND THE BILANZ'S SECTIONS DO NOT. The position subtotals ARE the statement;
- * the account lines are the working detail. A Bilanz with collapsed sections has nothing on it.
+ * THE WORD FOLLOWS THE SIGN AND THE PERIOD. A fiscal year ends in the enacted Jahresgewinn or Jahresverlust; a quarter
+ * or a month has a Gewinn or a Verlust. At exactly zero neither happened and both words stand.
  */
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Fragment, useState, type ReactNode } from 'react';
 
-import { useT, formatMoney, formatDate } from '../../i18n';
-import { HelpHint } from '../../components/HelpHint';
-import { IconButton } from '../../components/IconButton';
-import { ChevronGlyph } from './glyphs';
-import type { IncomeStatementView } from './model';
+import { useT, formatDate } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
+import { ChevronDownGlyph } from '../../components/icons';
+import { AlertGlyph } from './glyphs';
+import { Bookings, type AccountNames } from './Bookings';
+import { archiveHead } from './BalanceSheet';
+import { ArchiveOnlyRow, FigureCells, hasGaps, FigureHeads, StatementCols, figureCells, isZero, type FigureColumns, type Figures } from './parts';
+import type { IncomeSection, IncomeStatementView } from './model';
+
+/** The section the engine keeps for an account that no enacted position takes (`uebrige_positionen`). */
+const CATCH_ALL = 'uebrige_positionen';
 
 export interface IncomeStatementProps {
   view: IncomeStatementView;
   locale: 'de' | 'en';
-  /** Open that account's Kontoblatt for the SAME period, which needs no derivation (R39). */
-  onDrill: (accountId: string) => void;
+  phone: boolean;
+  closingTotal: boolean;
+  hideZero: boolean;
+  /** The period in words, the head of the report's own column. */
+  periodHead: string;
+  /** «Vorjahr» or «Vorperiode», the head of the comparison. */
+  compareWord: string;
+  /** Whether the period counts as a fiscal year (then the enacted Jahresgewinn stands). */
+  wholeYear: boolean;
+  info: ReactNode;
+  names: AccountNames;
+  flagged: ReadonlySet<string>;
+  onLedger: (accountId: string) => void;
+  onOpenEntry: (entryId: string) => void;
 }
 
-export function IncomeStatement({ view, locale, onDrill }: IncomeStatementProps) {
+/** Beside the archive a section without a difference has no archive figure of its own: a dash, never the 0 of a missing line. */
+const sectionFigures = (view: IncomeStatementView, section: IncomeSection): Figures => ({
+  main: section.subtotalMinor,
+  compare: view.comparative !== undefined && section.subtotalDeltaMinor === undefined ? undefined : section.compareSubtotalMinor,
+  delta: section.subtotalDeltaMinor,
+});
+
+export function IncomeStatement({ view, locale, phone, closingTotal, hideZero, periodHead, compareWord, wholeYear, info, names, flagged, onLedger, onOpenEntry }: IncomeStatementProps) {
   const t = useT();
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  const currency = view.baseCurrency;
-  const comparing = view.compareTo !== undefined;
-  // G13 (spec §6 safeguard 5): the archive comparative carries its Vorsystem label ON the surface
-  // (the note under the heading names system and covered range), and an absent figure renders a
-  // dash with its reason on hover, never a zero.
-  const compareCell = (value: number | undefined) =>
-    value !== undefined ? (
-      formatMoney(value, currency)
-    ) : view.comparative === undefined ? (
-      ''
-    ) : (
-      <span
-        title={
-          view.comparative.status === 'partial'
-            ? t('reports.comparative.partialPeriod')
-            : t('reports.comparative.noData')
-        }
-      >
-        {'\u2013'}
-      </span>
-    );
-  const label = (labels: { de: string; en: string }): string => (locale === 'de' ? labels.de : labels.en);
+  const cols: FigureColumns = {
+    currency: view.baseCurrency,
+    head: periodHead,
+    compare:
+      view.compareTo === undefined
+        ? null
+        : view.comparative !== undefined
+          ? archiveHead(view.comparative, t)
+          : { head: compareWord, tip: t('reports.period.range', { from: formatDate(view.compareTo.start), to: formatDate(view.compareTo.end) }) },
+    deltaColumn: true,
+    comparative: view.comparative,
+    phone,
+  };
   const loss = view.reingewinnMinor < 0;
-  // The closing word follows the SIGN, the way `erfolgsrechnungResultLabel` in `core/reports/export.ts`
-  // does, because the file and the screen cannot disagree. Three branches and not two: exactly zero
-  // keeps the enacted form whole, since a book that broke even made neither, and picking one would be
-  // the heading claiming something the figure does not support. `loss` stays strictly `< 0` because it
-  // also drives `--t-danger`, and a break-even statement is not an alarm.
-  const brokeEven = view.reingewinnMinor === 0;
-  const resultWord = brokeEven
-    ? t('reports.reingewinnOderReinverlust')
-    : loss
-      ? t('reports.reinverlust')
-      : t('reports.reingewinn');
+  const word = view.reingewinnMinor === 0 ? 'zero' : loss ? 'loss' : 'profit';
+  const resultWord = t(`reports.${wholeYear ? 'computed.year' : 'result'}.${word}`);
+  const result: Figures = { main: view.reingewinnMinor, compare: hasGaps(view.comparative) ? undefined : (view.comparative?.reingewinnMinor ?? view.compareReingewinnMinor), delta: view.reingewinnDeltaMinor };
 
-  const toggle = (key: string) => {
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+  const toggle = (key: string) =>
+    setOpen((was) => {
+      const next = new Set(was);
+      if (!next.delete(key)) next.add(key);
       return next;
     });
-  };
+
+  const resultRow = (className: string) => (
+    <tr className={className}>
+      <th scope="row" className="rp-nm" colSpan={2}>
+        {resultWord}
+      </th>
+      <FigureCells row={result} cols={cols} loss={loss} />
+      <td />
+    </tr>
+  );
 
   return (
-    <section className="rp-statement" aria-labelledby="rp-income-heading">
-      <div className="rp-statement-head">
-        <h2 id="rp-income-heading" className="rp-statement-title">
-          {t('reports.heading.incomeStatement', {
-            from: formatDate(view.period.start),
-            to: formatDate(view.period.end),
-          })}
-        </h2>
-        <IconButton icon="info" small context={t('reports.incomeStatement.signNote')} />
-      </div>
-      {view.comparative !== undefined && (
-        <p className="rp-sign-note" data-testid="rp-archive-compare-note">
-          {t('reports.comparative.prior', {
-            system: view.comparative.system ?? '?',
-            from: view.comparative.coveredFrom ?? '?',
-            to: view.comparative.coveredTo ?? '?',
-          })}
-        </p>
-      )}
-
-      {view.noActivity && (
-        <div className="rp-zero-band" role="status">
-          <span>{t('reports.empty.structure')}</span>
-          <Link className="btn btn--secondary btn--sm" to="/journal">
-            {t('reports.empty.structureAction')}
-          </Link>
-        </div>
-      )}
-
-      <ul className="rp-positions">
-        {view.sections.map((section) => {
-          const expanded = open.has(section.key);
-          const heading = label(section.labels);
-          return (
-            <li key={section.key} className="rp-position">
-              <div className="rp-position-head">
-                <button
-                  type="button"
-                  className="rp-collapse rp-collapse--wide"
-                  aria-expanded={expanded}
-                  onClick={() => toggle(section.key)}
-                >
-                  <ChevronGlyph className={`rp-chev${expanded ? ' rp-chev--open' : ''}`} />
-                  <span className="rp-position-label">{heading}</span>
-                </button>
-                {/*
-                  The statutory citation, in G17's structured mechanism (design §8d, the A08
-                  migration). It sat inside a Tooltip whose trigger was a span with no tabindex,
-                  NESTED inside this collapse button: unreachable by keyboard twice over. The
-                  HelpHint glyph is its own real button, OUTSIDE the collapse control, with the
-                  article in the structured citation field.
-                */}
-                <HelpHint
-                  label={t('reports.cite.citeLabel', { section: heading })}
-                  title={heading}
-                  body={t('reports.cite.citeBody')}
-                  articles={[section.cite]}
-                />
-                <span className="rp-num rp-money t-money rp-position-figure">
-                  {formatMoney(section.subtotalMinor, currency)}
-                </span>
-                {comparing && (
-                  <>
-                    <span className="rp-num rp-money t-money rp-position-figure">{compareCell(section.compareSubtotalMinor)}</span>
-                    {/* Blank by design (INV-9, F4): the engine sends no subtotal delta and this
-                        component will not subtract two figures in the browser to fill a cell. */}
-                    <span className="rp-num rp-position-figure" />
-                  </>
-                )}
-              </div>
-
-              {expanded && (
-                <ul className="rp-position-lines">
-                  {section.lines.map((line) => (
-                    <li key={line.key} className="rp-position-line">
-                      <button
-                        type="button"
-                        className="rp-line-drill"
-                        onClick={() => onDrill(line.account.id)}
-                        aria-label={t('reports.rowActionsFor', {
-                          account: `${line.account.number} ${line.account.name}`,
-                        })}
-                      >
-                        <span className="rp-numeric-cell">{line.account.number}</span>
-                        <span>{line.account.name}</span>
-                        <ChevronGlyph className="rp-line-chev" />
-                      </button>
-                      <span className="rp-num rp-money t-money rp-position-figure">
-                        {formatMoney(line.amountMinor, currency)}
-                      </span>
-                      {comparing && (
-                        <>
-                          <span className="rp-num rp-money t-money rp-position-figure">{compareCell(line.compareAmountMinor)}</span>
-                          <span className="rp-num rp-money t-money rp-position-figure">
-                            {line.deltaMinor === undefined ? '' : formatMoney(line.deltaMinor, currency)}
-                          </span>
-                        </>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-
-      <p className={`rp-result${loss ? ' rp-result--loss' : ''}`}>
-        <span className="rp-result-word">{resultWord}</span>
-        <HelpHint
-          label={t('reports.incomeStatement.closedYearLabel')}
-          title={t('reports.incomeStatement.closedYearTitle')}
-          body={t('reports.incomeStatement.closedYearHint')}
-          placement="top"
-        />
-        <span className="rp-num rp-money t-money rp-result-figure">{formatMoney(view.reingewinnMinor, currency)}</span>
-        {comparing && (
-          <span className="rp-num rp-money t-money rp-result-figure">{compareCell(view.compareReingewinnMinor)}</span>
-        )}
-      </p>
-    </section>
+    <div data-nosort>
+      <table className="rp-st">
+        <caption className="rp-sr">{t('reports.heading.incomeStatement', { from: formatDate(view.period.start), to: formatDate(view.period.end) })}</caption>
+        <StatementCols cols={cols} />
+        <thead>
+          <tr>
+            <th scope="col" colSpan={2}>
+              {t('reports.column.position')}
+              {info}
+            </th>
+            <FigureHeads cols={cols} />
+            <td />
+          </tr>
+        </thead>
+        <tbody>
+          {resultRow('rp-big')}
+          {view.sections
+            // The engine's catch-all is no enacted position: it stands only when an account fell into it.
+            .filter((section) => section.key !== CATCH_ALL || section.lines.length > 0)
+            .filter((section) => !(hideZero && isZero(sectionFigures(view, section)) && section.lines.every((line) => isZero({ main: line.amountMinor, compare: line.compareAmountMinor }))))
+            .map((section) => {
+              const expanded = open.has(section.key);
+              const heading = locale === 'de' ? section.labels.de : section.labels.en;
+              const lines = section.lines.filter((line) => !(hideZero && isZero({ main: line.amountMinor, compare: line.compareAmountMinor })));
+              return (
+                <Fragment key={section.key}>
+                  <tr className={`rp-sec rp-act${expanded ? ' rp-row--open' : ''}`} onClick={() => toggle(section.key)}>
+                    <th scope="row" className="rp-nm" colSpan={2}>
+                      <Tooltip content={section.cite} align="start">
+                        <button type="button" aria-expanded={expanded}>
+                          {heading}
+                        </button>
+                      </Tooltip>
+                    </th>
+                    <FigureCells row={sectionFigures(view, section)} cols={cols} />
+                    <td className="rp-cv">
+                      <ChevronDownGlyph size={16} />
+                    </td>
+                  </tr>
+                  {expanded && lines.length === 0 && (
+                    <tr className="rp-open">
+                      <td />
+                      <td className="rp-nm" colSpan={figureCells(cols) + 2}>
+                        <span>{t('reports.noAccounts')}</span>
+                      </td>
+                    </tr>
+                  )}
+                  {expanded &&
+                    lines.map((line) => {
+                      const key = `${section.key}-${line.key}`;
+                      const lineOpen = open.has(key);
+                      const figures: Figures = { main: line.amountMinor, compare: line.compareAmountMinor, delta: line.deltaMinor };
+                      return (
+                        <Fragment key={key}>
+                          <tr className={`rp-act${lineOpen ? ' rp-row--open' : ''}`} onClick={() => toggle(key)}>
+                            <td className="rp-dim">{line.account.number}</td>
+                            <td className="rp-nm">
+                              <button type="button" aria-expanded={lineOpen}>
+                                {flagged.has(line.account.id) && <AlertGlyph className="rp-flag" size={16} aria-label={t('reports.mismatch.flag')} />}
+                                {line.account.name}
+                              </button>
+                            </td>
+                            <FigureCells row={figures} cols={cols} />
+                            <td className="rp-cv">
+                              <ChevronDownGlyph size={16} />
+                            </td>
+                          </tr>
+                          {lineOpen && (
+                            <Bookings
+                              accountId={line.account.id}
+                              from={view.period.start}
+                              to={view.period.end}
+                              sign={-1}
+                              result
+                              cols={cols}
+                              row={figures}
+                              names={names}
+                              onLedger={onLedger}
+                              onOpenEntry={onOpenEntry}
+                            />
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                </Fragment>
+              );
+            })}
+          <ArchiveOnlyRow only={view.comparative?.unlisted} cols={cols} />
+        </tbody>
+        {closingTotal && <tfoot>{resultRow('rp-foot')}</tfoot>}
+      </table>
+    </div>
   );
 }

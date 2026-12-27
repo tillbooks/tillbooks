@@ -65,11 +65,15 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { computeVatReturn } from './abrechnung.js';
+import { describe280, VAT_BOX_280_NOTE_MAX, type VatBoxEntry } from './boxEntries.js';
+import { vatReturnFor } from './returnReaders.js';
 import type { VatReturnLine } from './abrechnung.js';
 import { generationsGoverning } from './saldoGenerations.js';
 import { earliestMethodChangeFrom } from './config.js';
+import { taxedByFlatRate } from './flatRate.js';
+import { FILE_GATES, stoppedBy } from './gates.js';
 import { TILL_PACKAGE_VERSION } from '../version.js';
+import { uidCheckDigitValid } from '../setup/uid.js';
 
 /** The eCH-0217 v2.0.0 target namespace, and the two namespaces its `generalInformation` imports. */
 const NS_0217 = 'http://www.ech.ch/xmlns/eCH-0217/2';
@@ -81,29 +85,6 @@ export const ESTV_EPORTAL_URL = 'https://www.estv.admin.ch/de/mwst-online-abrech
 
 /** eCH-0108 `uidType`: `CHE[1-9][0-9]{8}`, twelve characters, no separators and no ` MWST` suffix. */
 const ECH_UID_RE = /^CHE[1-9][0-9]{8}$/;
-
-/**
- * The UID's mod-11 check digit. The pattern above is a SHAPE; this is the number.
- *
- * The nine digits are eight payload digits plus a check digit, weighted 5,4,3,2,7,6,5,4. A remainder
- * of 10 means the prefix can never carry a check digit, so no UID with it was ever issued.
- *
- * Without this a transposed digit is schema-valid and fails at the ESTV under MWST-0009 (Kap. 7.7),
- * after the upload and after the deadline. Verified against two UIDs from the public register
- * (CHE-101.654.423, CHE-105.805.187) before being relied on, because a check digit implemented from
- * memory that rejects valid UIDs is worse than no check at all.
- */
-const UID_WEIGHTS = [5, 4, 3, 2, 7, 6, 5, 4] as const;
-
-function uidCheckDigitValid(uid: string): boolean {
-  const digits = uid.slice(3);
-  if (!/^\d{9}$/.test(digits)) return false;
-  let sum = 0;
-  for (let i = 0; i < 8; i += 1) sum += UID_WEIGHTS[i]! * Number(digits[i]);
-  const remainder = 11 - (sum % 11);
-  if (remainder === 10) return false;
-  return (remainder === 11 ? 0 : remainder) === Number(digits[8]);
-}
 
 /**
  * `xs:token` whiteSpace=collapse, applied before the value reaches the file.
@@ -220,8 +201,9 @@ const AMOUNT_BY_ZIFFER: Readonly<Record<string, AmountMapping>> = {
   '400': { block: 'method', element: 'inputTaxMaterialAndServices', column: 'tax', methods: EFFECTIVE },
   '405': { block: 'method', element: 'inputTaxInvestments', column: 'tax', methods: EFFECTIVE },
   '410': { block: 'method', element: 'subsequentInputTaxDeduction', column: 'tax', methods: EFFECTIVE },
-  // 415 is the ONE input-tax element the 2025 Saldo sequence also carries (XSD line 283), which is
-  // Kap. 5.3.6's "Korrekturen bei unbeweglichen Gegenständen (Art. 82 Abs. 2 und Art. 93 MWSTV)".
+  // 415 is the ONE input-tax element the 2025 Saldo sequence also carries (XSD line 283). Kap. 5.3.6 describes it by
+  // Art. 82 Abs. 2 and Art. 93 MWSTV, both repealed since; MWST-Info 12 Ziff. 18.1.4 names what it is for today: the
+  // corrections of Art. 83 (Meldeverfahren) and Art. 81 Abs. 5 Bst. a MWSTV (change of method).
   '415': { block: 'method', element: 'inputTaxCorrections', column: 'tax', methods: EFFECTIVE_AND_SIMPLE },
   '420': { block: 'method', element: 'inputTaxReductions', column: 'tax', methods: EFFECTIVE },
 
@@ -343,7 +325,7 @@ function wholeMonthSpan(periodStart: string, periodEnd: string): number | null {
  * Vorgabe der ESTV", so the caller can assert one instead of being walled in.
  */
 function periodLengthRefusal(method: string, periodStart: string, periodEnd: string): Result | null {
-  const permitted = STATUTORY_PERIOD_MONTHS[method === 'saldo' ? 'saldo' : 'effektiv'];
+  const permitted = STATUTORY_PERIOD_MONTHS[taxedByFlatRate(method) ? 'saldo' : 'effektiv'];
   const months = wholeMonthSpan(periodStart, periodEnd);
   if (months !== null && permitted.includes(months)) return null;
   return err('period_length_not_statutory', {
@@ -361,7 +343,7 @@ export function methodElementForPeriod(
   periodStart: string,
   periodEnd: string,
 ): { ok: true; element: MethodElement } | { ok: false; straddles: true } {
-  if (method !== 'saldo') return { ok: true, element: 'effectiveReportingMethod' };
+  if (!taxedByFlatRate(method)) return { ok: true, element: 'effectiveReportingMethod' };
   if (periodEnd <= SALDO_ACTIVITY_REGIME_LAST_LEGACY_DAY) return { ok: true, element: 'netTaxRateMethod' };
   if (periodStart >= SALDO_ACTIVITY_REGIME_START) return { ok: true, element: 'simpleTaxRateMethod' };
   return { ok: false, straddles: true };
@@ -462,6 +444,8 @@ interface VatReturnPayload {
   payableMinor: number;
   creditMinor: number;
   empty: boolean;
+  /** US-A07.17: the figures a person entered; their notes say what Ziffer 280 is. */
+  entered?: readonly Pick<VatBoxEntry, 'id' | 'period' | 'code' | 'amountMinor' | 'note'>[];
   /**
    * The caller asserts the ESTV sanctioned a period length Kap. 7.3 does not list by default.
    *
@@ -509,6 +493,17 @@ export function mapReturnToEch0217(ret: VatReturnPayload, identity: Ech0217Ident
     });
   }
 
+  // Entered in quarters that are filed as one period now (a change of method), the notes can outgrow the element. Never cut.
+  const said280 = describe280(ret.entered ?? []);
+  if (said280.length > VAT_BOX_280_NOTE_MAX) {
+    return err('box_280_description', {
+      description: said280,
+      maxLength: VAT_BOX_280_NOTE_MAX,
+      entries: (ret.entered ?? []).filter((e) => e.code === '280').map((e) => ({ id: e.id, period: e.period, amountMinor: e.amountMinor, note: e.note })),
+      nextStep: `eCH-0217 has room for ${VAT_BOX_280_NOTE_MAX} characters for what Ziffer 280 holds, and the notes of this period need ${said280.length}. Remove an entered figure with \`vat_box_remove\` and enter it again with a shorter note, then export again. Once the period is filed its figures stay: file this return by hand in the ePortal.`,
+    });
+  }
+
   const periodRefusal = periodLengthRefusal(ret.method, ret.periodStart, ret.periodEnd);
   if (periodRefusal !== null && ret.periodDeviationApproved !== true) return periodRefusal;
 
@@ -529,6 +524,7 @@ export function mapReturnToEch0217(ret: VatReturnPayload, identity: Ech0217Ident
 
   // --- Sort every Ziffer into its block, refusing anything with nowhere to go -------------------
   const amounts = new Map<string, string>(); // element name -> formatted amount
+  const sums = new Map<string, number>(); // the same in Rappen: a second line for one element adds, it never replaces
   const perRate: {
     element: string;
     code: string;
@@ -547,7 +543,7 @@ export function mapReturnToEch0217(ret: VatReturnPayload, identity: Ech0217Ident
   const saldoActivities = ret.saldoActivities ?? [];
   const perActivityRows = methodElement === 'simpleTaxRateMethod' && saldoActivities.length > 0;
   const SALDO_ZIFFERN = new Set(['322', '323', '332', '333']);
-  let variousDeduction: string | null = null;
+  let variousDeductionMinor: number | null = null;
   const unmapped: string[] = [];
   const ambiguous: string[] = [];
   const wrongMethod: { code: string; element: string }[] = [];
@@ -557,7 +553,7 @@ export function mapReturnToEch0217(ret: VatReturnPayload, identity: Ech0217Ident
     if (DERIVED_TOTALS.has(code)) continue;
 
     if (code === '280') {
-      variousDeduction = minorToDecimal(line.baseMinor);
+      variousDeductionMinor = (variousDeductionMinor ?? 0) + line.baseMinor;
       continue;
     }
 
@@ -598,7 +594,12 @@ export function mapReturnToEch0217(ret: VatReturnPayload, identity: Ech0217Ident
       wrongMethod.push({ code, element: amount.element });
       continue;
     }
-    amounts.set(amount.element, minorToDecimal(amount.column === 'base' ? line.baseMinor : line.taxMinor));
+    // 415 and 420 stand on the form with a minus (479 is a sum), and the file wants them the other way round: Kap. 6.2.3
+    // Tabelle 22 ADDS `inputTaxCorrections` and `inputTaxReductions` to the tax due. Under Saldo the line already adds.
+    const formMinus = methodElement === 'effectiveReportingMethod' && (code === '415' || code === '420');
+    const minor = amount.column === 'base' ? line.baseMinor : formMinus ? -line.taxMinor : line.taxMinor;
+    sums.set(amount.element, (sums.get(amount.element) ?? 0) + minor);
+    amounts.set(amount.element, minorToDecimal(sums.get(amount.element)!));
   }
 
   // One row per Tätigkeit, each carrying its own approved Saldosteuersatz and the ESTV's code. Kap.
@@ -660,7 +661,9 @@ export function mapReturnToEch0217(ret: VatReturnPayload, identity: Ech0217Ident
   // Kap. 5.3.6 says a rate may legitimately repeat: "Leistung (Umsatz) und Saldo- und
   // Pauschalsteuersatz pro Tätigkeit (bei unterschiedlichen Tätigkeiten kann der gleiche Steuersatz
   // mehrmals vorkommen)". Refusing a third row from 2025 would block a filing the regime permits.
-  if (methodElement === 'netTaxRateMethod' && rateElements.length > 2) {
+  // Two rows PER RATE ERA: the form has 322 and 332 beside 323 and 333, for Leistungen up to 31.12.2023 and from 01.01.2024.
+  const rowsOfEra = (digit: string): number => rateElements.filter((p) => p.code.endsWith(digit)).length;
+  if (methodElement === 'netTaxRateMethod' && (rowsOfEra('2') > 2 || rowsOfEra('3') > 2)) {
     return err('saldo_rates_exceed_form_lines', {
       codes: rateElements.map((p) => p.code),
       nextStep:
@@ -681,7 +684,10 @@ export function mapReturnToEch0217(ret: VatReturnPayload, identity: Ech0217Ident
   // Everything below this line already emits the 2025 element correctly, so closing the data gap is
   // a deletion of this guard rather than a design.
   if (methodElement === 'simpleTaxRateMethod') {
-    const missing = rateElements.filter((p) => p.activityId === undefined).map((p) => p.code);
+    // A Ziffer whose turnover the split does not carry whole has a part without a Tätigkeit: the file would be short by it.
+    const splitOf = (code: string): number => saldoActivities.filter((a) => (a.formLine ?? '323') === code).reduce((n, a) => n + a.baseMinor, 0);
+    const unsplit = perActivityRows ? ret.lines.filter((l) => SALDO_ZIFFERN.has(l.code) && splitOf(l.code) !== l.baseMinor).map((l) => l.code) : [];
+    const missing = [...new Set([...rateElements.filter((p) => p.activityId === undefined).map((p) => p.code), ...unsplit])];
     if (missing.length > 0) {
       return err('saldo_activity_id_required', {
         codes: missing.sort(),
@@ -741,15 +747,15 @@ export function mapReturnToEch0217(ret: VatReturnPayload, identity: Ech0217Ident
   for (const e of ['suppliesToForeignCountries', 'suppliesAbroad', 'transferNotificationProcedure', 'suppliesExemptFromTax', 'reductionOfConsideration']) {
     pick(turnover, e);
   }
-  if (variousDeduction !== null) {
+  if (variousDeductionMinor !== null) {
     turnover.push({
       prefix: 'eCH-0217',
       name: 'variousDeduction',
       children: [
-        leaf('amountVariousDeduction', variousDeduction),
-        // `descriptionVariousDeduction` is MANDATORY inside the type and capped at 50 characters.
-        // The engine's own Ziffer 280 wording is the honest description, trimmed to the cap.
-        leaf('descriptionVariousDeduction', 'Diverses (Ziff. 280)'),
+        leaf('amountVariousDeduction', minorToDecimal(variousDeductionMinor)),
+        // `descriptionVariousDeduction` is MANDATORY inside the type and capped at 50 characters, which `vat_box_add`
+        // holds the notes to. MWST-Info 15 Ziff. 1.3: «unter «Diverses» anzugeben, um was es sich hierbei handelt».
+        leaf('descriptionVariousDeduction', said280 || 'Diverses (Ziff. 280)'),
       ],
     });
   }
@@ -873,7 +879,7 @@ export function mapReturnToEch0217(ret: VatReturnPayload, identity: Ech0217Ident
 
 /** `CHE-116.281.277` (the stored ESTV format) and `CHE-116.281.277 MWST` both yield `CHE116281277`. */
 function normaliseUid(stored: string): string {
-  return stored.replace(/\s*MWST\s*$/i, '').replace(/[-.\s]/g, '').toUpperCase();
+  return stored.replace(/(?<!\s)\s*MWST\s*$/i, '').replace(/[-.\s]/g, '').toUpperCase();
 }
 
 export interface ExportVatReturnEch0217Input {
@@ -882,8 +888,7 @@ export interface ExportVatReturnEch0217Input {
   typeOfSubmission?: 1 | 2 | 3;
   /**
    * Assert that the ESTV sanctioned a period whose length Kap. 7.3 does not list (a Schlussabrechnung,
-   * or the start or end of Steuerpflicht). NOT yet exposed on the MCP verb: `src/api/registry.ts`
-   * belongs to another chain, so adding it to the tool schema is a separate, reported change.
+   * or the start or end of Steuerpflicht). Said by the caller, repeated in the answer.
    */
   periodDeviationApproved?: boolean;
 }
@@ -901,16 +906,30 @@ export function exportVatReturnEch0217(ctx: WorkspaceContext, input: ExportVatRe
   if (typeOfSubmission !== undefined && ![1, 2, 3].includes(typeOfSubmission)) {
     return err('invalid_input', {
       field: 'typeOfSubmission',
-      expected: '1 (Ersteinreichung), 2 (Korrekturabrechnung) or 3 (Jahresabstimmung)',
-      nextStep: 'Omit `typeOfSubmission` for an ordinary first filing, or pass 1, 2 or 3.',
+      expected: '1 (Ersteinreichung) or 2 (Korrekturabrechnung)',
+      nextStep: 'Omit `typeOfSubmission` for an ordinary first filing, or pass 2 to replace a return filed before.',
+    });
+  }
+
+  // Kind 3 declares ONLY THE DIFFERENCES to the returns already sent (form 0550: «nur die Differenzen zu den bisher
+  // eingereichten Abrechnungen»). This verb writes the whole figures of the period, right for a first filing and for
+  // kind 2, which replaces the return sent before (form 535.02). Whole figures under kind 3 declare the year twice.
+  if (typeOfSubmission === 3) {
+    return err('annual_reconciliation_not_produced', {
+      periodStart,
+      periodEnd,
+      nextStep:
+        'A Jahresabstimmung (Art. 72 MWSTG) declares only the differences to the returns already filed, and TILL does not produce it yet. Enter the differences in the ESTV ePortal by hand. To replace one filed return during the tax period instead, export its period with `typeOfSubmission: 2`; what the year-end comparison finds goes onto the Jahresabstimmung.',
     });
   }
 
   // THE FIGURES COME FROM THE ENGINE, INCLUDING ITS REFUSALS. Every validity question about the
   // period, the method and the timing is already answered there, and answering any of them a second
   // time here would create a second opinion about whether a return may be filed.
-  const computed = computeVatReturn(ctx, { periodStart, periodEnd });
+  const computed = vatReturnFor(ctx, typeOfSubmission === 2 ? 'vat_export_ech0217_correction' : 'vat_export_ech0217', { periodStart, periodEnd });
   if (!computed.ok) return withNextStep(ctx, computed);
+  const stopped = stoppedBy(FILE_GATES, ctx, { periodStart, periodEnd }, input);
+  if (stopped !== undefined) return withNextStep(ctx, stopped);
 
   const ws = ctx.store.db
     .prepare('SELECT name, uid, base_currency FROM workspace WHERE id = ?')
@@ -960,7 +979,7 @@ export function exportVatReturnEch0217(ctx: WorkspaceContext, input: ExportVatRe
   // allows 100 rows and Kap. 5.3.6 says the same rate may repeat across Tätigkeiten, so a third rate
   // is legitimate and refusing it would block a filing the regime permits.
   const periodElement = methodElementForPeriod(computed.method as string, periodStart, periodEnd);
-  if (computed.method === 'saldo' && periodElement.ok && periodElement.element === 'netTaxRateMethod') {
+  if (taxedByFlatRate(computed.method) && periodElement.ok && periodElement.element === 'netTaxRateMethod') {
     const governing = generationsGoverning(ctx, periodStart, periodEnd);
     const approved = governing[0]?.rates.length ?? 0;
     if (approved > 2) {
@@ -1000,6 +1019,7 @@ export function exportVatReturnEch0217(ctx: WorkspaceContext, input: ExportVatRe
     periodStart,
     periodEnd,
     typeOfSubmission: identity.typeOfSubmission ?? 1,
+    ...(input.periodDeviationApproved === true ? { periodDeviationApproved: true } : {}),
     nil: mapped.nil,
     // SAID, not implied. There is no ESTV submission API: this verb produces a file and a person
     // uploads it. A caller that has to infer "nothing was transmitted" from a missing field will

@@ -73,7 +73,7 @@ test('pj-use-draft-cancel: a rewrite keeps an unchanged hours line linked and gi
   const patch = {
     lines: [
       { description: lines[0].description, quantityMilli: lines[0].quantity_milli, unitPriceMinor: lines[0].unit_price_minor, taxCode: lines[0].tax_code, supplyDate: lines[0].supply_date },
-      { description: 'Pauschale Material', quantityMilli: 1000, unitPriceMinor: 5000, taxCode: 'UST81' },
+      { id: null, description: 'Pauschale Material', quantityMilli: 1000, unitPriceMinor: 5000, taxCode: 'UST81' },
     ],
   };
   const u = w.call('update_document', { documentId: b.invoiceId, patch, idempotencyKey: key('upd') });
@@ -134,7 +134,8 @@ test('pj-use-duplicate: copying an hours invoice warns that its hours are billed
 
 test('pj-use-credit: a full credit note gives the hours back once; never refuses; a draft credit refuses', () => {
   const w = book('cr');
-  const e = approvedEntry(w, 60);
+  // 1.5 hours: the credit covers the line only when its own quantity is counted.
+  const e = approvedEntry(w, 90);
   const b = bill(w, [e]);
   issueAndLines(w, b.invoiceId, key('iss'));
   const cn = w.call('create_credit_note', { fromInvoiceId: b.invoiceId, idempotencyKey: key('cn') });
@@ -155,6 +156,21 @@ test('pj-use-credit: a full credit note gives the hours back once; never refuses
   w2.call('settings_set', { key: 'billing.credit_note_time', value: 'never', idempotencyKey: key('s') });
   const r3 = w2.call('billing_release_credited_time', { creditNoteId: 'nope', idempotencyKey: key('rc3') });
   assert.equal(r3.error, 'credit_time_stays_billed');
+});
+
+test('pj-use-credit: a credit of one of one and a half billed hours gives no hours back, or they could be billed twice', () => {
+  const w = book('cp');
+  const e = approvedEntry(w, 90);
+  const b = bill(w, [e]);
+  issueAndLines(w, b.invoiceId, key('iss'));
+  const { position } = linesOf(w, b.invoiceId)[0];
+  const cn = w.call('create_credit_note', { fromInvoiceId: b.invoiceId, mode: 'partial', lines: [{ position, quantityMilli: 1000 }], idempotencyKey: key('cn') });
+  assert.equal(cn.ok, true, JSON.stringify(cn));
+  const creditNoteId = cn.creditNote?.id ?? cn.document?.id;
+  assert.equal(w.call('issue_credit_note', { creditNoteId, idempotencyKey: key('icn') }).ok, true);
+  const r = w.call('billing_release_credited_time', { creditNoteId, idempotencyKey: key('rc') });
+  assert.deepEqual([r.ok, r.releasedCount ?? 0], [r.ok, 0], JSON.stringify(r));
+  assert.equal(entry(w, e).status, 'billed');
 });
 
 test('§H-TENANT: another book cannot release, bill or trace this book\'s hours', () => {
@@ -242,6 +258,14 @@ test('pj-bill-text: a line whose hours do not divide into an exact quantity stay
   assert.equal(line.quantity_milli, 1000);
   assert.equal(line.unit_price_minor, b.totalRappen);
   assert.match(line.description, /Std\. à CHF 133\.33/);
+});
+
+test('pj-bill-text: hours that divide, but whose rounded sum is not quantity times rate, stay one priced line', () => {
+  const w = book('rd', { rateMinor: 10001 });
+  const b = bill(w, [approvedEntry(w, 30, '2026-06-10'), approvedEntry(w, 30, '2026-06-12')]);
+  const [line] = linesOf(w, b.invoiceId);
+  // Each half hour is 5000.5 -> 5001, together 10002; one hour at the rate would bill 10001.
+  assert.deepEqual([line.quantity_milli, line.unit_price_minor, b.totalRappen], [1000, 10002, 10002]);
 });
 
 test('pj-acct-vat-missing: a VAT-registered book never bills hours without a code; a book not registered does', () => {
@@ -405,5 +429,104 @@ test('pj-use-credit: ask lists the credit note in the preview; always gives the 
       assert.deepEqual(releases(w, e), [{ cause: 'credit_note', restored_status: 'approved' }]);
       assert.deepEqual(p.credited, []);
     }
+  }
+});
+
+// --- US-B02.37: an issued document is cancelled -------------------------------------------------------------------------
+
+const issued = (w, documentId) => w.call('transition_document', { documentId, to: 'issued', idempotencyKey: key('iss') });
+const cancelled = (w, documentId) => w.call('transition_document', { documentId, to: 'cancelled', idempotencyKey: key('can') });
+
+test('US-B02.37: a cancelled invoice opens its hours again, in the status they were billed from', () => {
+  const w = book('ci');
+  const e = approvedEntry(w, 60);
+  const b = bill(w, [e]);
+  assert.equal(issued(w, b.invoiceId).ok, true);
+  const c = cancelled(w, b.invoiceId);
+  assert.equal(c.ok, true, JSON.stringify(c));
+  assert.deepEqual(entry(w, e), { status: 'approved', invoice_line_id: null, billed_from_status: null });
+  assert.deepEqual(releases(w, e), [{ cause: 'invoice_cancel', restored_status: 'approved' }]);
+  const again = bill(w, [e]);
+  assert.equal(again.ok, true, JSON.stringify(again));
+});
+
+/** An hour of 60 minutes billed, issued and credited in full; the note gave the hour back. */
+function credited(name, prepare = () => {}) {
+  const w = book(name);
+  w.call('settings_set', { key: 'billing.credit_note_time', value: 'always', idempotencyKey: key('s') });
+  w.call('settings_set', { key: 'time.reopen_approval', value: 'on', idempotencyKey: key('s') });
+  const e = approvedEntry(w, 60);
+  prepare(w);
+  const b = bill(w, [e]);
+  issued(w, b.invoiceId);
+  const note = w.call('create_credit_note', { fromInvoiceId: b.invoiceId, idempotencyKey: key('cn') });
+  const noteId = note.document?.id ?? note.creditNote?.id;
+  assert.equal(issued(w, noteId).ok, true);
+  return { w, e, b, noteId };
+}
+const lockJune = (w) => assert.equal(w.call('time_lock', { period: '2026-06', idempotencyKey: key('lock') }).ok, true);
+/** Reopened, edited and approved again, as a person corrects an approved hour. */
+const edit = (patch) => ({ w, e }) => {
+  assert.equal(w.call('time_reopen', { entryIds: [e], reason: 'Korrektur', idempotencyKey: key('ro') }).ok, true);
+  const u = w.call('time_update', { entryId: e, patch: typeof patch === 'function' ? patch(w) : patch, idempotencyKey: key('tu') });
+  assert.equal(u.ok, true, JSON.stringify(u));
+  w.call('time_submit', { period: '2026-06', idempotencyKey: key('sub') });
+  assert.equal(w.call('time_approve', { entryIds: [e], idempotencyKey: key('app') }).ok, true);
+};
+const otherProject = (w) => w.call('project_create', { name: 'Baumschnitt', contactId: w.contactId, idempotencyKey: key('p2') }).project.id;
+
+test('US-B02.37: a cancelled credit note takes its hours back only while they are what was billed', () => {
+  const since = {
+    nothing: [() => {}, null],
+    'its text was corrected': [edit({ notes: 'Hecke geschnitten' }), null],
+    'billed again': [({ w, e }) => assert.equal(bill(w, [e]).ok, true), 'billed_again'],
+    'reopened and left open': [({ w, e }) => w.call('time_reopen', { entryIds: [e], reason: 'Korrektur', idempotencyKey: key('ro') }), 'changed_since_credit'],
+    'three hours now': [edit({ minutes: 180 }), 'changed_since_credit'],
+    'half of it billable': [edit({ billableMinutes: 30 }), 'changed_since_credit'],
+    'not billable now': [edit({ billable: false }), 'changed_since_credit'],
+    'another project': [edit((w) => ({ projectId: otherProject(w) })), 'changed_since_credit'],
+    'another day': [edit({ startedAt: '2026-06-17T07:00:00.000Z' }), 'changed_since_credit'],
+    'changed and changed back': [(c) => { edit({ minutes: 180 })(c); edit({ minutes: 60 })(c); }, null],
+  };
+  for (const [name, [change, refusal]] of Object.entries(since)) {
+    const c = credited(`cc-${name.replaceAll(' ', '-')}`);
+    const { w, e, b, noteId } = c;
+    assert.equal(entry(w, e).status, 'approved', name);
+    change(c);
+    const was = entry(w, e);
+    const r = cancelled(w, noteId);
+    if (refusal === null) {
+      assert.equal(r.ok, true, `${name}: ${JSON.stringify(r)}`);
+      assert.deepEqual(entry(w, e), { status: 'billed', invoice_line_id: b.lineIds[0], billed_from_status: 'approved' }, name);
+      assert.equal(bill(w, [e]).ok, false, 'an hour is billed once');
+    } else {
+      assert.deepEqual([r.error, r.entryIds], [refusal, [e]], name);
+      assert.deepEqual(entry(w, e), was, name);
+      assert.equal(w.store.db.prepare('SELECT status FROM document WHERE id = ?').pluck().get(noteId), 'issued', name);
+    }
+  }
+});
+
+test('US-B02.37: an hour locked with its month goes back on its line, and is locked again when it is freed', () => {
+  for (const [name, before, after] of [['locked since the credit', () => {}, lockJune], ['locked when it was billed', lockJune, () => {}]]) {
+    const { w, e, b, noteId } = credited(`lk-${name.replaceAll(' ', '-')}`, before);
+    after(w);
+    assert.equal(entry(w, e).status, 'locked', name);
+    const r = cancelled(w, noteId);
+    assert.equal(r.ok, true, `${name}: ${JSON.stringify(r)}`);
+    assert.deepEqual(entry(w, e), { status: 'billed', invoice_line_id: b.lineIds[0], billed_from_status: 'locked' }, name);
+    assert.equal(cancelled(w, b.invoiceId).ok, true);
+    assert.equal(entry(w, e).status, 'locked', `${name}: freed`);
+  }
+});
+
+test('US-B02.37: a give-back from before the entry was kept with it asks the history of the entry', () => {
+  for (const [name, change, refusal] of [['untouched', () => {}, null], ['locked', ({ w }) => lockJune(w), null], ['text', edit({ notes: 'Hecke' }), null], ['minutes', edit({ minutes: 180 }), 'changed_since_credit'], ['back again', (c) => { edit({ minutes: 180 })(c); edit({ minutes: 60 })(c); }, 'changed_since_credit']]) {
+    const c = credited(`old-${name.replaceAll(' ', '-')}`);
+    // As a book of an earlier build holds it: no verb writes this any more.
+    c.w.store.db.exec('DROP TRIGGER time_billing_release_no_update; UPDATE time_billing_release SET billed_as = NULL');
+    change(c);
+    const r = cancelled(c.w, c.noteId);
+    assert.equal(r.ok ? null : r.error, refusal, `${name}: ${JSON.stringify(r)}`);
   }
 });

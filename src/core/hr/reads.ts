@@ -8,6 +8,7 @@
  * returned only when the caller passed `includeSensitive` AND holds `hr.sensitive` (`employees.ts`).
  */
 
+import { withShareOn } from './jobShares.js';
 import type { WorkspaceContext } from '../context.js';
 
 export function holds(ctx: WorkspaceContext, capability: string): boolean {
@@ -85,6 +86,10 @@ export interface ClaimRow {
   settlement_entry_id?: string | null;
   payout_reason?: string | null;
   claimant_actor?: string | null;
+  /** US-E02.14: how the person's debt from this claim comes back. */
+  debt_way?: string | null;
+  /** The payable account the approval left the debt on, whatever the setting says since. */
+  debt_account_id?: string | null;
 }
 
 export interface LineRow {
@@ -121,11 +126,15 @@ export interface LineRow {
   unit_price_reason?: string | null;
 }
 
+/** The class of a line the company card paid and the person owes (US-E02.14): no cost, no VAT, no Lohnausweis. */
+export const PRIVATE_CLASS = 'private';
+export const isPrivatePart = (line: { readonly lohnausweis_class?: string | null }): boolean => line.lohnausweis_class === PRIVATE_CLASS;
+
 export function readEmployeeRow(ctx: WorkspaceContext, id: unknown): EmployeeRow | undefined {
   if (typeof id !== 'string' || id.length === 0) return undefined;
-  return ctx.store.db
-    .prepare('SELECT * FROM employee WHERE workspace_id = ? AND id = ?')
-    .get(ctx.workspaceId, id) as EmployeeRow | undefined;
+  const row = ctx.store.db.prepare('SELECT * FROM employee WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, id) as EmployeeRow | undefined;
+  // The job share is the one of today (`jobShares.ts`).
+  return row === undefined ? undefined : withShareOn(ctx, [row])[0];
 }
 
 export function readClaimRow(ctx: WorkspaceContext, id: unknown): ClaimRow | undefined {
@@ -247,12 +256,13 @@ export function claimEcho(ctx: WorkspaceContext, row: ClaimRow): Record<string, 
       ownNote: l.own_note ?? null,
       billable: l.billable === 1,
       paidBy: l.paid_by ?? 'employee',
+      ...(isPrivatePart(l) ? { private: true } : {}),
       guests: l.guests ?? null,
       venue: l.venue ?? null,
       purpose: l.purpose ?? null,
       lohnausweisClass: l.lohnausweis_class ?? null,
       taxManual: l.tax_manual === 1,
-      warnings: parseWarnings(l.warnings_json ?? null),
+      warnings: lineWarnings(ctx, row, l),
     })),
   };
 }
@@ -261,6 +271,42 @@ export function claimEcho(ctx: WorkspaceContext, row: ClaimRow): Record<string, 
 function baseCurrencyOfRow(ctx: WorkspaceContext): string {
   const row = ctx.store.db.prepare('SELECT base_currency FROM workspace WHERE id = ?').get(ctx.workspaceId) as { base_currency: string } | undefined;
   return row?.base_currency ?? 'CHF';
+}
+
+/** What the person's other lines of this kind come to on this day, in the book's currency, over every claim that still stands. */
+function restOfDay(ctx: WorkspaceContext, employeeId: string, category: string, day: string, exceptLineId: string): number {
+  const row = ctx.store.db
+    .prepare(
+      `SELECT COALESCE(SUM(l.amount_base_minor), 0) AS total FROM expense_line l JOIN expense_claim c ON c.id = l.claim_id AND c.workspace_id = l.workspace_id
+        WHERE l.workspace_id = ? AND c.employee_id = ? AND c.status NOT IN ('cancelled', 'rejected', 'reversed')
+          AND l.category = ? AND l.expense_date = ? AND l.id <> ? AND l.lohnausweis_class IS NOT '${PRIVATE_CLASS}'`,
+    )
+    .get(ctx.workspaceId, employeeId, category, day, exceptLineId) as { total: number };
+  return row.total;
+}
+
+/** Whether a line is over the maximum of its kind: for itself, or with the person's other lines of that day (`cap_per` = `day`). */
+export function overCap(ctx: WorkspaceContext, employeeId: string, l: { id: string; category: string; expenseDate: string; amountBase: number }): boolean {
+  // Only the maximum is read: account, code and class were copied onto the line when it was written.
+  const cap = ctx.store.db.prepare('SELECT cap_minor, cap_per FROM expense_category WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, l.category) as
+    | { cap_minor: number | null; cap_per: string }
+    | undefined;
+  if (cap === undefined || cap.cap_minor === null) return false;
+  const rest = cap.cap_per === 'day' ? restOfDay(ctx, employeeId, l.category, l.expenseDate, l.id) : 0;
+  return Math.abs(l.amountBase + rest) > cap.cap_minor;
+}
+
+/**
+ * The hints of a line. They are stored when the line is written. The maximum of a kind can also move with the person's
+ * other lines of the day, so until the claim is decided that hint is judged at every read; `submitClaim` stores it as it
+ * stands then, and a decided claim keeps what is stored.
+ */
+export function lineWarnings(ctx: WorkspaceContext, claim: ClaimRow, l: LineRow): string[] {
+  const stored = parseWarnings(l.warnings_json ?? null);
+  if ((claim.status !== 'draft' && claim.status !== 'submitted') || isPrivatePart(l)) return stored;
+  const over = overCap(ctx, claim.employee_id, { id: l.id, category: l.category, expenseDate: l.expense_date, amountBase: l.amount_base_minor });
+  if (over === stored.includes('over_category_cap')) return stored;
+  return over ? [...stored, 'over_category_cap'] : stored.filter((w) => w !== 'over_category_cap');
 }
 
 export function parseWarnings(json: string | null): string[] {

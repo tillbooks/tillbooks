@@ -12,6 +12,9 @@
  * "Held" FAILS CLOSED: the file missing (ENOENT, or ENOTDIR on the way to it) means not held; any other
  * answer from `stat` (EACCES, EIO, ...) means held. A disk that cannot say whether the hold is there
  * must not let a write through.
+ *
+ * THE OTHER HOLD, IN MEMORY (O01 §2e, `ParentHold`): the TILL that starts a new version as its child holds it until it says
+ * `release` over the channel between the two (`api/up-guard.ts`). No file: nothing to leave behind and nothing to misread.
  */
 import { statSync } from 'node:fs';
 
@@ -38,6 +41,23 @@ export function holdFileFromEnv(env: NodeJS.ProcessEnv = process.env): string | 
   const value = env[HOLD_FILE_ENV];
   return value === undefined || value.trim() === '' ? null : value;
 }
+
+/**
+ * The hold of a TILL that another TILL started (`TILL_HELD_BY=parent`, read by `api/up-guard.ts` alone). It is held from
+ * birth, released once, and never held again.
+ */
+export class ParentHold {
+  private open = false;
+  get held(): boolean {
+    return !this.open;
+  }
+  release(): void {
+    this.open = true;
+  }
+}
+
+/** What `BookHeldError.holdFile` says for a `ParentHold`. */
+export const HELD_BY_PARENT = 'the TILL that started this one';
 
 /** Is the book held right now? Fails closed (see the module note). */
 export function isHeldAt(holdFile: string | null): boolean {

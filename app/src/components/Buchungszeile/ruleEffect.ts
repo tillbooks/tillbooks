@@ -33,6 +33,9 @@ export interface RuleShape {
   viaAccountId: string | null;
   label: string | null;
   counterpartyLabel?: string | null;
+  /** What the rule matches (second line of its dropdown entry); absent reads as any direction, any text. */
+  direction?: 'in' | 'out' | null;
+  matchText?: string | null;
 }
 
 /** An account by id, as the chart names it. */
@@ -75,9 +78,12 @@ export function ruleEffectName(t: T, rule: RuleShape, account: AccountOf, taxKin
   return t('lines.rule.effectMany', { count: accountCount(rule, taxKind) });
 }
 
-/** The rule's name by the person's setting (`bank.rule_name`): what it books, or its own label. */
+/**
+ * The rule's name by the person's setting (`bank.rule_name`): its own label first (`label_first`, the default since
+ * 20.12.2026, also for a value not known; what it books is the dropdown's second line), what it books (`effect`), or its own label (`label`).
+ */
 export function ruleDisplayName(t: T, mode: string, rule: RuleShape, account: AccountOf, taxKind: TaxKindOf): string {
-  if (mode === 'label') {
+  if (mode !== 'effect') {
     const own = rule.label ?? (rule.counterpartyLabel !== null && rule.counterpartyLabel !== undefined && rule.counterpartyLabel !== '' ? rule.counterpartyLabel : '');
     if (own !== '') return own;
   }
@@ -90,7 +96,8 @@ export function ruleDisplayName(t: T, mode: string, rule: RuleShape, account: Ac
  * proposal does ("6200 Fahrzeugaufwand", the head already says "auf"). Every other rule, and `kept`, shows its name.
  */
 export function ruleColumnWords(t: T, mode: string, rule: RuleShape, account: AccountOf, taxKind: TaxKindOf, room: 'spare' | 'kept'): { code: string | null; words: string } {
-  const name = ruleDisplayName(t, mode, rule, account, taxKind);
+  // The row's column says where the money goes: under `label_first` (the dropdown's order) it still reads as `effect`.
+  const name = ruleDisplayName(t, mode === 'label' ? 'label' : 'effect', rule, account, taxKind);
   if (room !== 'spare' || rule.outcome === 'ignore' || name !== ruleEffectName(t, rule, account, taxKind)) return { code: null, words: name };
   const legs = rule.legs.filter((l) => l.accountId !== '');
   const first = legs[0];
@@ -102,11 +109,19 @@ export function ruleColumnWords(t: T, mode: string, rule: RuleShape, account: Ac
   return { code: number !== '' ? number : null, words: accountName };
 }
 
+/**
+ * The second line of a rule's dropdown entry: under `label_first` what it books ("Aufgeteilt auf 4 Konten"), the
+ * conditions only on hover; otherwise what it matches, as before.
+ */
+export function ruleHintWords(t: T, mode: string, rule: RuleShape, account: AccountOf, taxKind: TaxKindOf): string {
+  return mode === 'effect' || mode === 'label' ? ruleMatchWords(t, rule) : ruleEffectName(t, rule, account, taxKind);
+}
+
 /** What a rule matches, the second line of its dropdown entry: "Hausbank, Geld raus, Text enthält «Übertrag»". */
-export function ruleMatchWords(t: T, rule: { counterpartyLabel?: string | null; direction: 'in' | 'out' | null; matchText: string | null }): string {
+export function ruleMatchWords(t: T, rule: { counterpartyLabel?: string | null; direction?: 'in' | 'out' | null; matchText?: string | null }): string {
   const parts: string[] = [];
   if (rule.counterpartyLabel !== null && rule.counterpartyLabel !== undefined && rule.counterpartyLabel !== '') parts.push(rule.counterpartyLabel);
-  if (rule.direction !== null) parts.push(t(rule.direction === 'in' ? 'lines.rule.matchIn' : 'lines.rule.matchOut'));
-  if (rule.matchText !== null && rule.matchText !== '') parts.push(t('lines.rule.matchText', { text: rule.matchText }));
+  if (rule.direction !== null && rule.direction !== undefined) parts.push(t(rule.direction === 'in' ? 'lines.rule.matchIn' : 'lines.rule.matchOut'));
+  if (rule.matchText !== null && rule.matchText !== undefined && rule.matchText !== '') parts.push(t('lines.rule.matchText', { text: rule.matchText }));
   return parts.join(', ');
 }

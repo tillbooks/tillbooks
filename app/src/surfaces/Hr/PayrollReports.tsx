@@ -16,16 +16,20 @@ import { useWorkspaceId } from '../../app/workspace';
 import { formatMoney, useT } from '../../i18n';
 import { formatCalendar, formatMonth } from '../../lib/format';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
 import { Status } from '../../components/Status';
+import { SignedAmount } from '../../components/SignedAmount';
 import { EmptyState, ErrorBanner, refusalText } from '../../components/states';
 import { bookThisYear } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
 const RUN_KINDS = ['regular', 'bonus', 'thirteenth', 'correction'] as const;
 const chf = (rappen: number): string => formatMoney(rappen, 'CHF');
+const NO_ENTRIES: MonthEntry[] = [];
+const entryKey = (e: MonthEntry): string => e.wageJournalPostId;
 
 export interface MonthEntry {
   wageJournalPostId: string;
@@ -133,7 +137,7 @@ export function PayrollReports({ onImport }: { onImport?: () => void } = {}) {
   const [yearView, setYearView] = useState(false);
   const [data, setData] = useState<Year | null>(null);
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<Err | null>(null);
   const [declared, setDeclared] = useState('');
   const [error, setError] = useState<Err | null>(null);
   const [open, setOpen] = useState<Month | null>(null);
@@ -155,14 +159,14 @@ export function PayrollReports({ onImport }: { onImport?: () => void } = {}) {
   }, [client, workspaceId, canRead]);
 
   const load = useCallback(async () => {
-    if (workspaceId === null || !canRead) return;
+    if (workspaceId === null) return;
     setLoading(true);
-    setFailed(false);
+    setFailed(null);
     const res = await client.call('payroll_year', { workspaceId, year });
-    if (isErr(res.body)) { setFailed(true); setLoading(false); return; }
+    if (isErr(res.body)) { setFailed(res.body); setLoading(false); return; }
     setData(yearOf(res.body));
     setLoading(false);
-  }, [client, workspaceId, year, canRead]);
+  }, [client, workspaceId, year]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -208,13 +212,36 @@ export function PayrollReports({ onImport }: { onImport?: () => void } = {}) {
     { key: 'fte', header: t('payroll.reports.fte'), numeric: true, render: (m) => m.fte.toFixed(2) },
   ];
 
-  const entryColumns: DataTableColumn<MonthEntry>[] = [
-    { key: 'date', header: t('payroll.history.date'), render: (e) => formatCalendar(e.entryDate) },
-    { key: 'kind', header: t('payroll.runKind.label'), render: (e) => t(`payroll.runKind.${e.runKind}`) },
-    { key: 'cost', header: t('payroll.reports.cost'), numeric: true, render: (e) => (e.reversed ? <Status kind="inactive" label={t('payroll.history.reversed')} /> : chf(e.wageCostRappen)) },
-  ];
+  const entryColumns = useMemo<TableColumn<MonthEntry>[]>(
+    () => [
+      { key: 'date', header: t('payroll.history.date'), kind: 'date', name: true, value: (e) => e.entryDate, render: (e) => formatCalendar(e.entryDate) },
+      { key: 'kind', header: t('payroll.runKind.label'), kind: 'category', value: (e) => t(`payroll.runKind.${e.runKind}`) },
+      {
+        key: 'cost',
+        header: t('payroll.reports.cost'),
+        kind: 'amount',
+        always: true,
+        // A reversed posting costs nothing: it says so and is in no figure.
+        value: (e) => (e.reversed ? null : { minor: e.wageCostRappen, currency: 'CHF' }),
+        blankLabel: t('payroll.history.reversed'),
+        render: (e) => (e.reversed ? <Status kind="inactive" label={t('payroll.history.reversed')} /> : <SignedAmount minor={e.wageCostRappen} currency="CHF" plus={false} spaced />),
+      },
+    ],
+    [t],
+  );
+  const entryList = useTableList<MonthEntry>({
+    id: 'hr-wage-month-entries',
+    name: open === null ? '' : formatMonth(open.month),
+    columns: entryColumns,
+    rows: open?.entries ?? NO_ENTRIES,
+    rowKey: entryKey,
+    loads: 'all',
+    // Another month is another list: its filter and sort end with it.
+    remember: false,
+    configurable: open !== null,
+  });
 
-  if (!canRead || workspaceId === null) return null;
+  if (workspaceId === null) return null;
   const recon = data?.recon;
   const amount = parseChf(declared);
 
@@ -225,8 +252,8 @@ export function PayrollReports({ onImport }: { onImport?: () => void } = {}) {
         <Select value={String(year)} onChange={(v) => setYear(Number(v))} options={years} ariaLabel={t('payroll.reports.year')} />
       </div>
       {error !== null && <ErrorBanner error={error} message={refusalText(t, error, { own: 'payroll.reports.err' })} />}
-      {failed ? (
-        <ErrorBanner context="read" message={t('payroll.reports.loadFailed')} onRetry={() => void load()} />
+      {failed !== null ? (
+        <ErrorBanner context="read" error={failed} message={t('payroll.reports.loadFailed')} onRetry={() => void load()} />
       ) : (
         <>
           <dl className="payroll-recon" aria-label={t('payroll.reports.recon')}>
@@ -290,9 +317,7 @@ export function PayrollReports({ onImport }: { onImport?: () => void } = {}) {
       <DetailDrawer open={open !== null} onClose={() => setOpen(null)} title={open === null ? '' : formatMonth(open.month)} closeLabel={t('payroll.reports.close')}>
         {open !== null && (
           <DataTable
-            columns={entryColumns}
-            rows={open.entries}
-            rowKey={(e) => e.wageJournalPostId}
+            list={entryList}
             caption={formatMonth(open.month)}
             emptyState={<EmptyState title={t('payroll.reports.noRun')} action={onImport !== undefined ? { label: t('payroll.import.cta'), onClick: () => { setOpen(null); onImport(); } } : undefined} />}
           />

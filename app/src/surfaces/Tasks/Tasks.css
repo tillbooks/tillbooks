@@ -46,6 +46,11 @@
   background: var(--t-bg-elev);
 }
 
+/* The row a link opened (`?focus=`): the soft fill of a chosen row. */
+.tasks-row--marked {
+  background: var(--t-bg-soft);
+}
+
 .tasks-row-main {
   display: flex;
   align-items: center;

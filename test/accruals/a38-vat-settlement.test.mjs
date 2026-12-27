@@ -15,10 +15,14 @@ import assert from 'node:assert/strict';
 import { getAction } from '../../dist/api/registry.js';
 import { makeContext } from '../../dist/core/context.js';
 import { postEntry, reverseEntry, ledgerPorts } from '../../dist/core/ledger/index.js';
-import { buildVatLines, computeVatReturn, configureVat, markVatPeriodFiled } from '../../dist/core/vat/index.js';
+import { buildVatLines, configureVat, markVatPeriodFiled } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { settlementModelOf, vatSettlementPost, vatSettlementPreview, vatSettlementReverse } from '../../dist/core/accruals/vatSettlement.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 import { setup } from '../vat/support.mjs';
+
+/** The periods these suites file are over by then (D328). */
+const YEAR_OVER = '2027-02-15T09:00:00.000Z';
 
 const call = (deps, workspaceId, name, input) => getAction(name).run(deps, { workspaceId, ...input });
 
@@ -133,7 +137,7 @@ function returnsOf(deps, ws) {
 // --- the preview is the posting ----------------------------------------------------------------
 
 test('the preview reads the booked movement, the return beside it, and the exact lines Dr 2200 / Cr 2201, Dr 2201 / Cr 1170', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws, accId } = nomadikYear(deps);
   const p = call(deps, ws, 'vat_settlement_preview', { period: '2026-Q1' });
   assert.equal(p.ok, true, JSON.stringify(p));
@@ -160,7 +164,7 @@ test('the preview reads the booked movement, the return beside it, and the exact
 });
 
 test('the post writes EXACTLY the lines the preview showed, dated the period end, source vat_settlement, and one row', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws } = nomadikYear(deps);
   const preview = call(deps, ws, 'vat_settlement_preview', { period: '2026-Q2' });
   const posted = call(deps, ws, 'vat_settlement_post', { period: '2026-Q2', idempotencyKey: 'q2-1' });
@@ -193,7 +197,7 @@ test('the post writes EXACTLY the lines the preview showed, dated the period end
 // --- the filed figure does not move ------------------------------------------------------------
 
 test('a posted settlement leaves vat_return and the bridge UNCHANGED: four quarters computed before and after, byte-equal', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws } = nomadikYear(deps);
   const before = returnsOf(deps, ws);
   for (const r of before) {
@@ -213,7 +217,7 @@ test('a posted settlement leaves vat_return and the bridge UNCHANGED: four quart
 });
 
 test('MWST-KONTEN-NULL: after four settlements 1170 = 1171 = 2200 = 0 at 31.12. and 2201 = the Q4 net', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws } = nomadikYear(deps);
   assert.notEqual(balance(deps, ws, '2200', '2026-12-31'), 0, 'before: 2200 carries the year');
   const nets = {};
@@ -247,7 +251,7 @@ test('MWST-KONTEN-NULL: after four settlements 1170 = 1171 = 2200 = 0 at 31.12. 
 // --- the refusals ---------------------------------------------------------------------------------
 
 test('period_not_filed: a settlement waits for the declaration; the preview still answers with filed:false', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { workspaceId: ws, accId } = effektivWorld(deps);
   quarterActivity(deps, ws, accId, QUARTERS[1]);
   const p = call(deps, ws, 'vat_settlement_preview', { period: '2026-Q2' });
@@ -264,7 +268,7 @@ test('period_not_filed: a settlement waits for the declaration; the preview stil
 });
 
 test('nothing_to_settle: a filed period with no movement on the three accounts posts nothing and records no row', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { workspaceId: ws } = effektivWorld(deps);
   assert.equal(call(deps, ws, 'vat_mark_filed', { period: '2026-Q1', idempotencyKey: 'f-q1' }).ok, true);
   const p = call(deps, ws, 'vat_settlement_preview', { period: '2026-Q1' });
@@ -277,7 +281,7 @@ test('nothing_to_settle: a filed period with no movement on the three accounts p
 });
 
 test('§H-IDEMPOTENT on ROWS: the same key replays byte-identically and writes nothing; a different key is already_posted', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws } = nomadikYear(deps);
   const first = call(deps, ws, 'vat_settlement_post', { period: '2026-Q3', idempotencyKey: 'q3-key' });
   assert.equal(first.ok, true);
@@ -296,7 +300,7 @@ test('§H-IDEMPOTENT on ROWS: the same key replays byte-identically and writes n
 });
 
 test('a settlement into a year_close SEAL is refused period_locked {reason: year_close}, nothing written', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws } = nomadikYear(deps);
   const sealed = call(deps, ws, 'close_year', { year: '2026', idempotencyKey: 'seal' });
   assert.equal(sealed.ok, true, JSON.stringify(sealed));
@@ -310,7 +314,7 @@ test('a settlement into a year_close SEAL is refused period_locked {reason: year
 });
 
 test('invalid_period for a malformed label, a label the method does not file, and needs_vat_config with no method', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { workspaceId: ws } = effektivWorld(deps);
   const bad = call(deps, ws, 'vat_settlement_preview', { period: 'Q2/2026' });
   assert.equal(bad.error, 'invalid_period');
@@ -325,7 +329,7 @@ test('invalid_period for a malformed label, a label the method does not file, an
 // --- the reversal ---------------------------------------------------------------------------------
 
 test('reverse: the Storno is dated the period end inside the filed lock, every account nets back, and a fresh post creates a NEW row', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws } = nomadikYear(deps);
   const beforeBalances = ['2200', '1170', '2201'].map((a) => balance(deps, ws, a, '2026-12-31'));
   const posted = call(deps, ws, 'vat_settlement_post', { period: '2026-Q4', idempotencyKey: 'q4-1' });
@@ -366,7 +370,7 @@ test('reverse: the Storno is dated the period end inside the filed lock, every a
 });
 
 test('§H-AUDIT: the settlement row admits no edit of its figures and no delete (accrual_append_only)', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws } = nomadikYear(deps);
   const posted = call(deps, ws, 'vat_settlement_post', { period: '2026-Q1', idempotencyKey: 'q1-audit' });
   assert.equal(posted.ok, true);
@@ -381,7 +385,7 @@ test('§H-AUDIT: the settlement row admits no edit of its figures and no delete 
 // --- §H-TENANT ------------------------------------------------------------------------------------
 
 test('§H-TENANT: a second workspace in the SAME store lists nothing, previews its own book, and gets not_found on a foreign id', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws } = nomadikYear(deps);
   const posted = call(deps, ws, 'vat_settlement_post', { period: '2026-Q1', idempotencyKey: 'q1-t' });
   assert.equal(posted.ok, true);
@@ -400,7 +404,7 @@ test('§H-TENANT: a second workspace in the SAME store lists nothing, previews i
 // --- the Saldo branch (Q3) ------------------------------------------------------------------------
 
 test('Saldo (Q3): the flat-rate tax due lands on 2201 against 3809, 2200 is emptied, no Vorsteuer legs; missing 3809 is missing_account', () => {
-  const world = setup({ method: 'saldo', timing: 'soll', saldoRates: [{ rateBp: 620 }] });
+  const world = setup({ at: YEAR_OVER, method: 'saldo', timing: 'soll', saldoRates: [{ rateBp: 620 }] });
   const ctx = makeContext(world.store, { workspaceId: world.workspaceId, actor: 'user_1', clock: world.clock, ids: world.ids, ...ledgerPorts({ store: world.store, workspaceId: world.workspaceId, ids: world.ids }) });
   const acc = (number) => ctx.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ctx.workspaceId, number).id;
   // A net-booked Saldo sale: the invoiced 8.1% sits on 2200, the return owes 6.2% of the gross.
@@ -448,7 +452,7 @@ test('Saldo (Q3): the flat-rate tax due lands on 2201 against 3809, 2200 is empt
 });
 
 test('a NEGATIVE quarter (more credit notes than sales) flips the sides: Cr 2200 / Dr 2201', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { workspaceId: ws, accId } = effektivWorld(deps);
   // A credit note-shaped manual entry: revenue reversed with its tax, so 2200 is left in DEBIT.
   const r = call(deps, ws, 'post_entry', {
@@ -479,7 +483,7 @@ test('a NEGATIVE quarter (more credit notes than sales) flips the sides: Cr 2200
 });
 
 test('a spent key: post with K, reverse, post with K again is already_reversed_key (never a silent ok), and a NEW key books a NEW settlement', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws } = nomadikYear(deps);
   const first = call(deps, ws, 'vat_settlement_post', { period: '2026-Q4', idempotencyKey: 'spent-K' });
   assert.equal(first.ok, true, JSON.stringify(first));
@@ -512,7 +516,7 @@ test('a spent key: post with K, reverse, post with K again is already_reversed_k
 });
 
 test('Saldo with booked Vorsteuer: refused saldo_input_vat_booked naming the balance (never netted into 2201); once the book is corrected the posting is Dr 2200 / Cr 3809 / Cr 2201 and 1170 is untouched', () => {
-  const world = setup({ method: 'saldo', timing: 'soll', saldoRates: [{ rateBp: 620 }] });
+  const world = setup({ at: YEAR_OVER, method: 'saldo', timing: 'soll', saldoRates: [{ rateBp: 620 }] });
   const ctx = makeContext(world.store, { workspaceId: world.workspaceId, actor: 'user_1', clock: world.clock, ids: world.ids, ...ledgerPorts({ store: world.store, workspaceId: world.workspaceId, ids: world.ids }) });
   const acc = (number) => ctx.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ctx.workspaceId, number).id;
   const bal = (number) => ctx.store.db.prepare(`SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS net FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id JOIN account a ON a.id = l.account_id WHERE e.workspace_id = ? AND e.status = 'posted' AND a.number = ?`).get(ctx.workspaceId, number).net;
@@ -543,6 +547,7 @@ test('Saldo with booked Vorsteuer: refused saldo_input_vat_booked naming the bal
   assert.equal(refused.error, 'saldo_input_vat_booked');
   assert.deepEqual(refused.balance, { 1170: 40_500, 1171: 0 });
   assert.equal(refused.totalMinor, 40_500);
+  assert.deepEqual(refused.bookedOn, { from: '2026-03-20', to: '2026-03-20' }, 'the days of the bookings behind the balance');
   assert.equal(refused.period, '2026-H1');
   const entries = () => ctx.store.db.prepare('SELECT COUNT(*) AS n FROM journal_entry WHERE workspace_id = ?').get(ctx.workspaceId).n;
   const before = entries();
@@ -586,7 +591,7 @@ test('Saldo with booked Vorsteuer: refused saldo_input_vat_booked naming the bal
 
 /** A Saldo book with one net-booked sale in 2026-H2 and both half-years filed, plus a ctx and helpers. */
 function saldoH2World() {
-  const world = setup({ method: 'saldo', timing: 'soll', saldoRates: [{ rateBp: 620 }] });
+  const world = setup({ at: YEAR_OVER, method: 'saldo', timing: 'soll', saldoRates: [{ rateBp: 620 }] });
   const ctx = makeContext(world.store, { workspaceId: world.workspaceId, actor: 'user_1', clock: world.clock, ids: world.ids, ...ledgerPorts({ store: world.store, workspaceId: world.workspaceId, ids: world.ids }) });
   const acc = (number) => ctx.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ctx.workspaceId, number).id;
   const bal = (number) => ctx.store.db.prepare(`SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS net FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id JOIN account a ON a.id = l.account_id WHERE e.workspace_id = ? AND e.status = 'posted' AND a.number = ?`).get(ctx.workspaceId, number).net;

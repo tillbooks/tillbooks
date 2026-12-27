@@ -5,8 +5,7 @@
  * TOKEN-AND. The query is split on white space; every token must match the record, in any order. A token
  * matches when ANY of its readings does:
  *
- *  - TEXT: the folded token (lower case, accents and umlauts folded, `ü` reads `u`) is a substring of the
- *    record's folded text. Always tried, so "129.90" still finds a remittance that spells it.
+ *  - TEXT: the token is part of the record's text, without case, accents and umlauts (`fold.ts`). Always tried, so "129.90" still finds a remittance that spells it.
  *  - AMOUNT: the token read as money in every common Swiss spelling, compared with the record's amounts as
  *    magnitudes in Rappen: `129.90`, `129,90`, `129.9`, `1'290.90`, `1’290.90`, `1 290.90` (one token only when
  *    the caller keeps it together), `1.290,90`, `1,290.90`, `129.-` and `129.–` (whole francs), a sign in front
@@ -15,9 +14,16 @@
  *  - DATE: `15.11.` (that day of every year), `15.11.2026` or `15.11.26`, `2026-11-15`, and `15.11` (also an
  *    amount, 15.11), compared with the record's ISO dates. An impossible date (`32.13.`) is no date.
  *
+ *  - TYPO, only when the caller asks for it (`search.typo_tolerance`, and only after nothing was found as typed): a token of
+ *    five letters or more that is one letter away from a word of the text or from its start. Never a token with a digit: the
+ *    invoice next to the one meant is another invoice.
+ *
  * A token that is only punctuation is dropped (it would match everything). Nothing here guesses beyond these
  * spellings, and no reading is weighted: a record either matches every token or it is not a hit.
  */
+
+import { SEARCH_WORD_MAX, finderOf, foldLetters, joinUmlauts, type Finder } from './fold.js';
+import { TYPO_MIN_LENGTH, nearWord } from './matcher.js';
 
 /** One date reading of a token: day and month, and the year when the token names one. */
 export interface DateReading {
@@ -30,31 +36,26 @@ export interface DateReading {
 export interface QueryToken {
   /** The token as typed (trimmed), for ranking against a title. */
   raw: string;
-  /** The folded text reading (never empty). */
-  text: string;
+  /** The text reading. */
+  text: Finder;
   /** Magnitudes in Rappen the token may mean. */
   amounts: number[];
   /** Calendar days the token may mean. */
   dates: DateReading[];
+  /** Whether a word of a text is one letter away from the token; null when a typo is never forgiven in it. */
+  near: ((word: string) => boolean) | null;
 }
 
-/** What a record offers a query: its folded text, its amount magnitudes in Rappen, its ISO dates. */
+/** What a record offers a query: its text as letters (`fold.ts`), its amount magnitudes in Rappen, its ISO dates. */
 export interface RecordHaystack {
   text: string;
   amounts: readonly number[];
   dates: readonly string[];
 }
 
-/** Lower case, accents and umlauts folded, white space collapsed (the bank proposals' fold, restated so this module imports nothing). */
-export function foldSearchText(s: string | null | undefined): string {
-  if (s === null || s === undefined) return '';
-  return s
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+/** A record's texts as one text to search, white space collapsed. */
+export const searchText = (parts: readonly (string | number | null | undefined)[]): string =>
+  foldLetters(parts.filter((p) => p !== null && p !== undefined && p !== '').join(' ').replace(/\s+/g, ' ').trim());
 
 const MAX_SAFE_FRANCS = 90_000_000_000_000; // 9e13 francs: 9e15 Rappen stays a safe integer.
 
@@ -118,14 +119,25 @@ export function dateReadings(token: string): DateReading[] {
   return reading !== null && validDay(reading.day, reading.month, reading.year) ? [reading] : [];
 }
 
+/** One answer per word, since the same few thousand words stand in every record. */
+function nearly(raw: string): QueryToken['near'] {
+  const typed = joinUmlauts(foldLetters(raw));
+  // A word longer than any search word is not compared for a typing slip either (`SEARCH_WORD_MAX`, D361).
+  if (typed.length < TYPO_MIN_LENGTH || typed.length > SEARCH_WORD_MAX || !/^\p{L}+$/u.test(typed)) return null;
+  const seen = new Map<string, boolean>();
+  return (word) => {
+    let hit = seen.get(word);
+    if (hit === undefined) seen.set(word, (hit = nearWord(typed, joinUmlauts(word))));
+    return hit;
+  };
+}
+
 /** The query's tokens with their readings; a token with no letter or digit is dropped. */
 export function parseRecordQuery(q: string): QueryToken[] {
   const out: QueryToken[] = [];
   for (const raw of q.trim().split(/\s+/)) {
     if (raw === '' || !/[\p{L}\p{N}]/u.test(raw)) continue;
-    const text = foldSearchText(raw);
-    if (text === '') continue;
-    out.push({ raw, text, amounts: amountReadings(raw), dates: dateReadings(raw) });
+    out.push({ raw, text: finderOf(raw), amounts: amountReadings(raw), dates: dateReadings(raw), near: nearly(raw) });
   }
   return out;
 }
@@ -137,14 +149,14 @@ function dateMatches(reading: DateReading, iso: string): boolean {
 }
 
 /** Does one token match the record by any of its readings? */
-export function tokenMatches(token: QueryToken, hay: RecordHaystack): boolean {
-  if (hay.text.includes(token.text)) return true;
+export function tokenMatches(token: QueryToken, hay: RecordHaystack, typos = false): boolean {
+  if (token.text(hay.text)) return true;
   if (token.amounts.length > 0 && hay.amounts.some((a) => token.amounts.includes(Math.abs(a)))) return true;
   if (token.dates.length > 0 && hay.dates.some((d) => token.dates.some((r) => dateMatches(r, d)))) return true;
-  return false;
+  return typos && token.near !== null && hay.text.split(/[^\p{L}\p{N}]+/u).some(token.near);
 }
 
 /** Token-AND: every token matches. An empty token list matches nothing (a query of punctuation finds nothing). */
-export function recordMatches(tokens: readonly QueryToken[], hay: RecordHaystack): boolean {
-  return tokens.length > 0 && tokens.every((t) => tokenMatches(t, hay));
+export function recordMatches(tokens: readonly QueryToken[], hay: RecordHaystack, typos = false): boolean {
+  return tokens.length > 0 && tokens.every((t) => tokenMatches(t, hay, typos));
 }

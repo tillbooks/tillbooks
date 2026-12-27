@@ -149,7 +149,10 @@ test('Q04 settings: the off-by-default groups refuse feature_off until switched 
     must(setPayrollProfile(mgr, { employeeId, profile: { [field]: value }, idempotencyKey: `on-${field}` }), field);
   }
   assert.equal(setPayrollProfile(mgr, { employeeId, profile: { sourceTax: { canton: 'ZH', tariffCode: 'A0' } }, idempotencyKey: 'bad-qst' }).error, 'invalid_input');
-  assert.equal(setPayrollProfile(mgr, { employeeId, profile: { sourceTax: { canton: 'ZH', tariffCode: 'D0N' } }, idempotencyKey: 'bad-qst-d' }).error, 'invalid_input', 'tariff D is abolished');
+  // D282 point 3 (li-qst-letters): F is the repealed tariff (since 2024), D is valid (AHV refunds).
+  const retired = setPayrollProfile(mgr, { employeeId, profile: { sourceTax: { canton: 'ZH', tariffCode: 'F0N' } }, idempotencyKey: 'bad-qst-f' });
+  assert.equal(retired.error, 'invalid_input', 'tariff F is repealed');
+  assert.equal(retired.reason, 'source_tax_tariff_retired');
   const read = must(getPayrollProfile(mgr, { employeeId, includeSensitive: true }));
   assert.equal(read.profile.sourceTax.tariffCode, 'A0N');
   assert.equal(read.profile.children.length, 1);

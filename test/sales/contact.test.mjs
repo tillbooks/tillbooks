@@ -47,6 +47,7 @@ test('getContact returns not_found for an unknown id', () => {
 test('createContact rejects an invalid party role and an empty name', () => {
   const { ctx } = setup();
   assert.equal(createContact(ctx, { partyRole: 'lead', name: 'X' }).error, 'invalid_party_role');
+  assert.deepEqual(createContact(ctx, { partyRole: 'lead', name: 'X' }).allowed, ['customer', 'vendor', 'both']);
   const empty = createContact(ctx, { partyRole: 'customer', name: '  ' });
   assert.equal(empty.error, 'invalid_input');
   assert.equal(empty.field, 'name');
@@ -139,15 +140,15 @@ test('US-A09.4: a free-text description parses into the exact structured fields'
   const { ctx } = setup();
   const made = createContact(ctx, {
     partyRole: 'customer',
-    description: 'Kunde Muster AG, Bahnhofstrasse 1, 8001 Zürich, MWST CHE-123.456.789, zahlbar 30 Tage',
+    description: 'Kunde Muster AG, Musterweg 12, 9998 Musterwil, MWST CHE-123.456.789, zahlbar 30 Tage',
   });
   assert.equal(made.ok, true);
   const c = made.contact;
   assert.equal(c.name, 'Muster AG');
-  assert.equal(c.address.street, 'Bahnhofstrasse');
-  assert.equal(c.address.houseNo, '1');
-  assert.equal(c.address.zip, '8001');
-  assert.equal(c.address.city, 'Zürich');
+  assert.equal(c.address.street, 'Musterweg');
+  assert.equal(c.address.houseNo, '12');
+  assert.equal(c.address.zip, '9998');
+  assert.equal(c.address.city, 'Musterwil');
   assert.equal(c.address.country, 'CH');
   assert.equal(c.vatNumber, 'CHE-123.456.789 MWST');
   assert.equal(c.paymentTermsDays, 30);

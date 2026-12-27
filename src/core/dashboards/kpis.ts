@@ -10,9 +10,9 @@
  *  - **expense / result / margin / revenue_ltm**: A08's Erfolgsrechnung (`computeIncomeStatement`):
  *    the expense accounts' net, the Reingewinn, the Reingewinn over the Nettoerlöse, the Nettoerlöse of the
  *    twelve months up to the range end.
- *  - **free_cash**: the bank figure minus the open creditors (A17) minus the MWST due (A07), the three
- *    tiles' own answers.
- *  - **runway**: the bank figure over the average monthly expense of the last N whole months (N is the
+ *  - **free_cash**: the money at hand (`moneyAtHand`, the books) minus 2000 Kreditoren minus the MWST due
+ *    (`booksFreeCash`).
+ *  - **runway**: the same money at hand over the average monthly expense of the last N whole months (N is the
  *    `runwayMonths` input, the person's `overview.runway_months`, default 6).
  *
  * Comparisons (compare.ts) are answered for both modes on every comparable tile, so the person's choice
@@ -21,10 +21,13 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { computeIncomeStatement } from '../reports/index.js';
-import { STATEMENT_COVERS_SQL, accountBalance, ledgerBalanceInAccountCurrency } from '../banking/bankInbox.js';
-import { IS_HEAD } from '../files/head.js';
-import { payablesBalanceAsOf } from '../purchase/index.js';
-import { vatObligations } from '../liquidity/index.js';
+import { LINE_HAS_RECEIPT_SQL, STATEMENT_COVERS_SQL } from '../files/entryReceipts.js';
+import { bankShares } from './bankShares.js';
+import type { BankShare, BankShareRow } from './bankShares.js';
+import { DEPOSITS_IN_NET_SQL } from '../sales/containerDeposits.js';
+import { listVendorBills, payablesBalanceAsOf } from '../purchase/index.js';
+import { OPENING_ENTRY_KEY_PREFIX, moneyAtHand, vatObligations } from '../liquidity/index.js';
+import type { MoneyAtHand } from '../liquidity/index.js';
 import { vatSettlementList } from '../accruals/index.js';
 import type { BankAccountBalance } from '../banking/bankInbox.js';
 import { revenueEstimate } from '../banking/revenueEstimate.js';
@@ -32,6 +35,12 @@ import type { RevenueEstimateBasis } from '../banking/revenueEstimate.js';
 import { COMPARE_MODES, changeBp, compareWindow, comparedThrough, shiftMonths, addDays } from './compare.js';
 import type { CompareCut, CompareMode, Window } from './compare.js';
 import { bookToday } from '../time/day.js';
+import { paidInvoicesBetween } from '../liquidity/delay.js';
+import { taxedByFlatRate } from '../vat/flatRate.js';
+
+/** What «MWST fällig» names: a person's choice (`overview.vat_figure`). */
+export const VAT_FIGURES = ['next_open', 'running'] as const;
+export type VatFigure = (typeof VAT_FIGURES)[number];
 
 /** What one overview call shares between its tiles: today, the person's choices, and a statement memo. */
 export interface KpiEnv {
@@ -40,10 +49,14 @@ export interface KpiEnv {
   compareCut: CompareCut;
   runwayMonths: number;
   estimateBasis: RevenueEstimateBasis;
+  /** `overview.vat_figure`: which MWST period «MWST fällig» leads with. */
+  vatFigure: VatFigure;
   /** One income statement per window, shared by the revenue, expense, result and margin tiles. */
   statements: Map<string, StatementFigures | { error: string }>;
-  /** The bank figure, computed once for bank_balance, free_cash and runway. */
+  /** The statement's bank figure, computed once. */
   bank?: BankFigures;
+  /** The money at hand today, computed once for free_cash and runway (low_point's forecast opens with the same). */
+  atHand?: MoneyAtHand;
 }
 
 export const RUNWAY_MONTHS = [3, 6, 12] as const;
@@ -54,12 +67,13 @@ export interface StatementFigures {
   resultMinor: number;
 }
 
-export function newKpiEnv(ctx: WorkspaceContext, opts: { runwayMonths?: number; estimateBasis?: RevenueEstimateBasis; compareCut?: CompareCut } = {}): KpiEnv {
+export function newKpiEnv(ctx: WorkspaceContext, opts: { runwayMonths?: number; estimateBasis?: RevenueEstimateBasis; compareCut?: CompareCut; vatFigure?: VatFigure } = {}): KpiEnv {
   return {
     today: bookToday(ctx),
     compareCut: opts.compareCut ?? 'same_day',
     runwayMonths: opts.runwayMonths ?? 6,
     estimateBasis: opts.estimateBasis ?? 'rules',
+    vatFigure: opts.vatFigure ?? 'next_open',
     statements: new Map(),
   };
 }
@@ -135,22 +149,24 @@ export interface BankAccountFigure {
   bankMinor: number | null;
   /** The statement's closing date, or null. */
   statementDate: string | null;
-  /** The linked ledger account: at the statement date when there is one, else today. */
+  /** The linked ledger account: at the statement date when there is one, else today; this account's part when several share it. */
   bookedMinor: number;
   /** The open lines up to the statement date, and their signed sum. */
   openCount: number;
   openMinor: number;
   /** bank - booked - open, zero when bank and books agree; null when not judged. */
   differenceMinor: number | null;
-  reason: BankAccountBalance['reason'];
+  /** The Bankkonto whose row carries this one's books too (one ledger account, not a statement for each), or null. */
+  countedIn: string | null;
+  reason: BankAccountBalance['reason'] | 'partly_no_balance';
 }
 
 export interface BankFigures {
   accounts: BankAccountFigure[];
   /**
    * The base-currency accounts' money: the bank figure where a statement says it, else the books. This is
-   * the figure free_cash and runway start from; `bankShareComplete` says whether every base account had a
-   * statement balance.
+   * the bank tile's figure alone: free_cash, runway and low_point start from `moneyAtHand` (the books).
+   * `bankShareComplete` says whether every base account had a statement balance.
    */
   totalMinor: number;
   bankShareComplete: boolean;
@@ -158,63 +174,54 @@ export interface BankFigures {
   asOf: string | null;
 }
 
-interface AccountRow {
-  id: string;
-  name: string;
-  iban: string;
-  currency: string;
-  ledger_account_id: string;
-  opening_entry_id: string | null;
-  archived: number;
-}
-
 export function bankFigures(ctx: WorkspaceContext, env: KpiEnv, base: string): BankFigures {
   if (env.bank !== undefined) return env.bank;
   const rows = ctx.store.db
     .prepare('SELECT id, name, iban, currency, ledger_account_id, opening_entry_id, archived FROM bank_account WHERE workspace_id = ? AND archived = 0 ORDER BY name, id')
-    .all(ctx.workspaceId) as AccountRow[];
+    .all(ctx.workspaceId) as BankShareRow[];
   const accounts: BankAccountFigure[] = [];
   let totalMinor = 0;
   // Critic D186-6: complete only when at least one base-currency account exists and every one is judged.
   let complete = rows.some((r) => r.currency === base);
   let asOf: string | null = null;
-  // Critic re-cut: two Bankkonten on one ledger account without a statement count the books once.
-  const booksCounted = new Set<string>();
-  for (const row of rows) {
-    const b = accountBalance(ctx, row);
-    const judged = b.judgeable && b.bankBalanceMinor !== null && b.ledgerBalanceMinor !== null;
-    const booked = judged ? (b.ledgerBalanceMinor as number) : ledgerBalanceInAccountCurrency(ctx, row, env.today);
-    const firstBooks = judged || !booksCounted.has(row.ledger_account_id);
-    if (!judged) booksCounted.add(row.ledger_account_id);
-    const compact = row.iban.replace(/\s+/g, '');
+  const shares = bankShares(ctx, rows, env.today);
+  rows.forEach((row, i) => {
+    const { balance: b, judged, bankMinor, bookedMinor, differenceMinor, openCount, openMinor, countedIn, reason } = shares[i] as BankShare;
     accounts.push({
       bankAccountId: row.id,
       name: row.name,
-      ibanLast4: compact.slice(-4),
+      ibanLast4: row.iban.replace(/\s+/g, '').slice(-4),
       currency: row.currency,
-      bankMinor: judged ? b.bankBalanceMinor : null,
+      bankMinor,
       statementDate: b.statementDate,
-      bookedMinor: booked,
-      openCount: judged ? b.openCount : 0,
-      openMinor: judged ? b.openSumMinor : 0,
-      differenceMinor: judged ? b.differenceMinor : null,
-      reason: b.reason,
+      bookedMinor,
+      openCount,
+      openMinor,
+      differenceMinor,
+      countedIn: countedIn === null ? null : (rows[countedIn] as BankShareRow).id,
+      reason,
     });
-    if (row.currency !== base) continue;
-    totalMinor += judged ? (b.bankBalanceMinor as number) : firstBooks ? booked : 0;
+    if (row.currency !== base) return;
+    totalMinor += bankMinor ?? bookedMinor;
     if (!judged) complete = false;
     if (judged && b.statementDate !== null && (asOf === null || b.statementDate > asOf)) asOf = b.statementDate;
-  }
+  });
   env.bank = { accounts, totalMinor, bankShareComplete: complete, asOf };
   return env.bank;
+}
+
+/** The money at hand today (`moneyAtHand`), once per call. */
+export function atHandOf(ctx: WorkspaceContext, env: KpiEnv): MoneyAtHand {
+  env.atHand ??= moneyAtHand(ctx, env.today);
+  return env.atHand;
 }
 
 /**
  * D186 re-cut (three critic FAILs, owner's pick of 09.11.2026): free cash on ONE basis, the BOOKS, every term
  * a ledger balance as of today, so an open bank line moves none of them and nothing is guessed.
  *
- *  - bank: the DISTINCT ledger accounts behind every Bankkonto (archived ones included, any currency), at
- *    their base value (`base_debit - base_credit`): two Bankkonten on one ledger account count it once.
+ *  - bank: the money at hand (`moneyAtHand`, the one function runway and low_point start from too): the
+ *    DISTINCT ledger accounts behind every Bankkonto at their base value.
  *  - payables: 2000 Kreditoren (`payablesBalanceAsOf`, A17's reconciliation target): every bill, migrated
  *    ones included, and every payment booked against 2000, however it was booked.
  *  - MWST: what A40 says is still open (`vatObligations`, the forecast's ONE chokepoint, as of today): per
@@ -228,27 +235,22 @@ export interface BooksFreeCash {
   bankMinor: number;
   bankAccounts: string[];
   payablesMinor: number;
+  /** The open bills A17 lists (the «Kreditoren offen» card's figure). */
+  payablesOpenBillsMinor: number;
+  /**
+   * What 2000 holds beyond those bills: a balance carried in without its bills, a booking straight to 2000.
+   * Negative when the bills are more (a payment on account, a supplier credit, a bill dated ahead).
+   */
+  payablesWithoutBillMinor: number;
   vatDueMinor: number;
   valueMinor: number;
 }
 
-export function booksFreeCash(ctx: WorkspaceContext, today: string): BooksFreeCash {
-  const ledgers = ctx.store.db
-    .prepare(
-      `SELECT DISTINCT a.id AS id, a.number AS number FROM bank_account b
-         JOIN account a ON a.workspace_id = b.workspace_id AND a.id = b.ledger_account_id
-        WHERE b.workspace_id = ? ORDER BY a.number`,
-    )
-    .all(ctx.workspaceId) as { id: string; number: string }[];
-  const balance = ctx.store.db.prepare(
-    `SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS net
-       FROM journal_line l
-       JOIN journal_entry e ON e.workspace_id = ? AND e.id = l.entry_id
-      WHERE l.account_id = ? AND e.status = 'posted' AND e.date <= ?`,
-  );
-  let bankMinor = 0;
-  for (const l of ledgers) bankMinor += (balance.get(ctx.workspaceId, l.id, today) as { net: number }).net;
+export function booksFreeCash(ctx: WorkspaceContext, today: string, atHand: MoneyAtHand = moneyAtHand(ctx, today)): BooksFreeCash {
+  const bankMinor = atHand.totalMinor;
   const payablesMinor = payablesBalanceAsOf(ctx, today);
+  const bills = listVendorBills(ctx, {});
+  const payablesOpenBillsMinor = bills.ok ? (bills.baseTotalOpenMinor as number) : 0;
   const obligations = vatObligations(ctx, today, today);
   // Critic R5-1: A40 leaves a computed Saldo claim uncapped (2200 cannot show its payment) and its forecast
   // never debits a past one; here a Saldo period counts its return only while A38 has not settled it. Once
@@ -270,7 +272,7 @@ export function booksFreeCash(ctx: WorkspaceContext, today: string): BooksFreeCa
   let saldo = false;
   let settledEffektivMinor = 0;
   for (const p of obligations.periods) {
-    const computedSaldo = p.method === 'saldo' && p.refusal === null;
+    const computedSaldo = taxedByFlatRate(p.method) && p.refusal === null;
     if (computedSaldo) saldo = true;
     if (!computedSaldo || (p.started && !settled.has(p.label))) vatOpen += Math.max(0, p.openMinor);
     if (!computedSaldo && settled.has(p.label)) settledEffektivMinor += Math.max(0, p.openMinor);
@@ -290,7 +292,7 @@ export function booksFreeCash(ctx: WorkspaceContext, today: string): BooksFreeCa
     vatOpen += Math.max(0, onSettlement.net - settledEffektivMinor);
   }
   const vatDueMinor = Math.max(0, vatOpen);
-  return { bankMinor, bankAccounts: ledgers.map((l) => l.number), payablesMinor, vatDueMinor, valueMinor: bankMinor - payablesMinor - vatDueMinor };
+  return { bankMinor, bankAccounts: atHand.accounts.map((a) => a.ledgerAccountNumber), payablesMinor, payablesOpenBillsMinor, payablesWithoutBillMinor: payablesMinor - payablesOpenBillsMinor, vatDueMinor, valueMinor: bankMinor - payablesMinor - vatDueMinor };
 }
 
 // --- the revenue estimate --------------------------------------------------------------------------
@@ -313,6 +315,35 @@ export function lastWholeMonths(today: string, n: number): Window {
   return { from: shiftMonths(firstOfThisMonth, -n), to: addDays(firstOfThisMonth, -1) };
 }
 
+/**
+ * The months the runway averages over: the last `n` whole months, but only those the books really have (fig-runway-young,
+ * 23.12.2026: one month of cost divided by six read as 14.0 months where 2.3 is right). The books begin with the opening
+ * entry (a Stichtag is the old system's last day) or the first standing posting, whichever is earlier; the month they
+ * begin in counts when they begin on its first day, or when it is the only one there is. Null: no whole month yet.
+ */
+export function monthsWithBooks(ctx: WorkspaceContext, today: string, n: number): { window: Window; months: number } | null {
+  const asked = lastWholeMonths(today, n);
+  const row = ctx.store.db
+    .prepare(
+      `SELECT MIN(CASE WHEN e.source = 'import' AND e.idempotency_key LIKE ? THEN e.date END) AS opening,
+              MIN(CASE WHEN e.source = 'import' AND e.idempotency_key LIKE ? THEN NULL ELSE e.date END) AS first
+         FROM journal_entry e
+        WHERE e.workspace_id = ? AND e.status = 'posted' AND e.source <> 'reversal'
+          AND NOT EXISTS (SELECT 1 FROM journal_entry r WHERE r.workspace_id = e.workspace_id AND r.reverses_entry_id = e.id AND r.status = 'posted')`,
+    )
+    .get(`${OPENING_ENTRY_KEY_PREFIX}:%`, `${OPENING_ENTRY_KEY_PREFIX}:%`, ctx.workspaceId) as { opening: string | null; first: string | null };
+  const afterOpening = row.opening === null ? null : row.opening.slice(8, 10) === '01' ? row.opening.slice(0, 10) : addDays(row.opening.slice(0, 10), 1);
+  const start = [afterOpening, row.first?.slice(0, 10) ?? null].filter((d): d is string => d !== null).sort()[0];
+  if (start === undefined || start > asked.to) return null;
+  if (start <= asked.from) return { window: asked, months: n };
+  const month = `${start.slice(0, 7)}-01`;
+  const next = shiftMonths(month, 1);
+  const from = start === month || next > asked.to ? month : next;
+  let months = 0;
+  for (let m = from; m <= asked.to; m = shiftMonths(m, 1)) months += 1;
+  return { window: { from, to: asked.to }, months };
+}
+
 // --- customers --------------------------------------------------------------------------------------
 
 /**
@@ -322,19 +353,7 @@ export function lastWholeMonths(today: string, n: number): Window {
  * by a credit note or a write-off alone has no payment and is not a payment duration.
  */
 export function dsoFigure(ctx: WorkspaceContext, w: Window): { days: number | null; invoices: number } {
-  const rows = ctx.store.db
-    .prepare(
-      `SELECT d.issue_date AS issued, MAX(p.date) AS settled
-         FROM document d
-         JOIN payment_allocation a
-           ON a.workspace_id = d.workspace_id AND a.target_kind = 'document' AND a.target_id = d.id
-         JOIN payment p
-           ON p.workspace_id = a.workspace_id AND p.id = a.payment_id AND p.status = 'posted'
-        WHERE d.workspace_id = ? AND d.type = 'invoice' AND d.status = 'settled' AND d.issue_date IS NOT NULL
-        GROUP BY d.id
-       HAVING MAX(p.date) >= ? AND MAX(p.date) <= ?`,
-    )
-    .all(ctx.workspaceId, w.from, w.to) as { issued: string; settled: string }[];
+  const rows = paidInvoicesBetween(ctx, w);
   if (rows.length === 0) return { days: null, invoices: 0 };
   const total = rows.reduce((s, r) => s + Math.max(0, Math.round((Date.parse(`${r.settled}T00:00:00Z`) - Date.parse(`${r.issued}T00:00:00Z`)) / 86_400_000)), 0);
   return { days: Math.round(total / rows.length), invoices: rows.length };
@@ -343,7 +362,7 @@ export function dsoFigure(ctx: WorkspaceContext, w: Window): { days: number | nu
 /**
  * D186 `top_customer`: the largest customer's share of the net invoiced turnover in the window, in basis
  * points. Invoices issued in the window (posted, not cancelled) minus their credit notes, net of MWST
- * (`subtotal_minor`), per contact, a merged contact counted under the one it was merged into. Base-currency
+ * (`subtotal_minor`, without the deposits on it, which are no turnover: J02 US-J02.10), per contact, a merged contact counted under the one it was merged into. Base-currency
  * documents only (a document stores no base amount); `foreignDocuments` says how many were left out.
  */
 export function topCustomerFigure(
@@ -354,7 +373,7 @@ export function topCustomerFigure(
   const rows = ctx.store.db
     .prepare(
       `SELECT COALESCE(c.merged_into_id, d.contact_id) AS contact, d.currency AS currency,
-              SUM(CASE WHEN d.type = 'invoice' THEN d.subtotal_minor ELSE -d.subtotal_minor END) AS net, COUNT(*) AS n
+              SUM((CASE WHEN d.type = 'invoice' THEN 1 ELSE -1 END) * (d.subtotal_minor - ${DEPOSITS_IN_NET_SQL})) AS net, COUNT(*) AS n
          FROM document d
          LEFT JOIN contact c ON c.workspace_id = d.workspace_id AND c.id = d.contact_id
         WHERE d.workspace_id = ? AND d.type IN ('invoice', 'credit_note') AND d.posted_entry_id IS NOT NULL
@@ -409,18 +428,13 @@ export function autoRateFigure(ctx: WorkspaceContext, w: Window): { shareBp: num
 /**
  * D186 `receipt_rate`: of the outgoing bank lines booked to accounts in the window that need a Beleg (the
  * Bankeingang's own `noReceipt` rule: a line whose booking the statement itself does not cover), the share
- * with one: a current file version on the line or on the entry it booked. Basis points; null with none.
+ * with one (`LINE_HAS_RECEIPT_SQL`: on the line, or a receipt of the entry it booked). Basis points; null with none.
  */
 export function receiptRateFigure(ctx: WorkspaceContext, w: Window): { shareBp: number | null; needing: number; missing: number } {
   const r = ctx.store.db
     .prepare(
       `SELECT COUNT(*) AS needing,
-              SUM(CASE WHEN EXISTS (
-                SELECT 1 FROM stored_file f
-                 WHERE f.workspace_id = t.workspace_id AND ${IS_HEAD('f')}
-                   AND ((f.entity_kind = 'bank_txn' AND f.entity_id = t.id)
-                     OR (d.entry_id IS NOT NULL AND f.entity_kind = 'journal_entry' AND f.entity_id = d.entry_id))
-              ) THEN 1 ELSE 0 END) AS covered
+              SUM(CASE WHEN ${LINE_HAS_RECEIPT_SQL('t.id', 'd.entry_id', 't.workspace_id')} THEN 1 ELSE 0 END) AS covered
          FROM bank_txn t
          JOIN bank_line_decision d ON d.workspace_id = t.workspace_id AND d.bank_txn_id = t.id AND d.superseded_at IS NULL
         WHERE t.workspace_id = ? AND d.state = 'booked' AND d.target_kind = 'accounts' AND t.credit_debit = 'DBIT'

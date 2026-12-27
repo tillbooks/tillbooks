@@ -113,7 +113,7 @@ function interpolateRich(template: string, params?: TRichParams): ReactNode[] {
 }
 
 /** Group an integer string with an apostrophe every three digits: `1234` -> `1'234`. */
-function groupThousands(digits: string): string {
+export function groupThousands(digits: string): string {
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, "'");
 }
 

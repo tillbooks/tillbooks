@@ -29,6 +29,8 @@
  * §H-TENANT: every query names the workspace, the system and the processor.
  */
 
+import { isSettlementDay } from './format.js';
+import { readingRefsOf } from './readingKeys.js';
 import type { WorkspaceContext } from '../context.js';
 import { getSetting } from '../settings/index.js';
 
@@ -57,6 +59,9 @@ export interface RawFlagEvent {
   test: boolean;
   /** `refs.payoutId`, read raw (refs over the size cap are stored truncated). */
   payoutId: string | null;
+  day: string | null;
+  /** The refs that name the reading a table event came through (`readingKeys.ts`). */
+  reading: ReturnType<typeof readingRefsOf>;
 }
 
 /** The events of a raw document the flag store can read (an event without a usable id is skipped). */
@@ -80,6 +85,8 @@ export function rawFlagEventsOf(raw: unknown): RawFlagEvent[] {
       keys,
       test: refs?.['test'] === true,
       payoutId: typeof payout === 'string' && payout.trim().length > 0 && payout.trim().length <= KEY_MAX ? payout.trim() : null,
+      day: isSettlementDay(e['day']) ? e['day'] : null,
+      reading: readingRefsOf(refs),
     });
   }
   return out;

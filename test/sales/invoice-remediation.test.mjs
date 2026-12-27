@@ -114,7 +114,9 @@ test('B-1: single-rate: QR Amt == posted 1100 receivable == subtotal + VAT, to t
   const pdf = renderInvoicePdf(ctx, id);
   assert.ok(pdf.ok);
   const bytes = Buffer.from(pdf.pdf.base64, 'base64').toString('latin1');
-  assert.match(bytes, /CHF 1081\.00/, 'the PDF total is the gross');
+  // Invoice build 22.12.2026: the total stands in the totals of the sheet (Swiss grouping) and on both halves of the slip.
+  assert.match(bytes, /\(Total CHF\) Tj[^]*\(1'081\.00\) Tj/, 'the PDF total is the gross');
+  assert.equal(bytes.match(/\(1 081\.00\) Tj/g)?.length, 2, 'the payment part and the receipt print it too');
 });
 
 test('B-1: mixed-rate: QR Amt == posted 1100 receivable == subtotal + VAT, to the Rappen', () => {
@@ -318,7 +320,7 @@ test('m-4: the send subject carries the invoice number (de-CH default, en seam)'
   issueInvoice(ctx, { invoiceId: id, idempotencyKey: 'k-subj' });
   const res = sendInvoice(ctx, { invoiceId: id, idempotencyKey: 'k-subj-send', confirmed: true });
   assert.ok(res.ok, JSON.stringify(res));
-  assert.equal(sentBox[0].subject, 'Rechnung R-2026-0001');
+  assert.equal(sentBox[0].subject, 'Rechnung R-2026-0001 von Nomadik GmbH');
 });
 
 // --- M-5: the journal entry carries the invoice number ------------------------------------------

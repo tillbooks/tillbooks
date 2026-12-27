@@ -1,3 +1,37 @@
+/** The freeze of a posted bill. By itself, because the step to generation 67 takes it off and puts it back. A base figure may be below zero, so an empty one is told by IS NOT. */
+export const VENDOR_BILL_FROZEN_SQL = `CREATE TRIGGER IF NOT EXISTS vendor_bill_accounting_frozen
+BEFORE UPDATE ON vendor_bill
+WHEN OLD.status <> 'draft'
+ AND (OLD.workspace_id           <> NEW.workspace_id
+   OR OLD.contact_id             <> NEW.contact_id
+   OR OLD.bill_date              <> NEW.bill_date
+   OR IFNULL(OLD.supply_date,'') <> IFNULL(NEW.supply_date, '')
+   OR OLD.currency               <> NEW.currency
+   OR OLD.amount_is_gross        <> NEW.amount_is_gross
+   OR OLD.net_minor              <> NEW.net_minor
+   OR IFNULL(OLD.tax_code, '')   <> IFNULL(NEW.tax_code, '')
+   OR OLD.tax_amount_minor       <> NEW.tax_amount_minor
+   OR OLD.gross_minor            <> NEW.gross_minor
+   OR OLD.payable_minor          <> NEW.payable_minor
+   OR OLD.expense_account_id     <> NEW.expense_account_id
+   OR IFNULL(OLD.cost_center_id, '')     <> IFNULL(NEW.cost_center_id, '')
+   OR IFNULL(OLD.project_id, '')         <> IFNULL(NEW.project_id, '')
+   OR OLD.base_net_minor IS NOT NEW.base_net_minor
+   OR OLD.base_tax_minor IS NOT NEW.base_tax_minor
+   OR OLD.base_gross_minor IS NOT NEW.base_gross_minor
+   OR OLD.base_payable_minor IS NOT NEW.base_payable_minor
+   OR IFNULL(OLD.fx_rate, '')            <> IFNULL(NEW.fx_rate, '')
+   OR IFNULL(OLD.entry_id, '')           <> IFNULL(NEW.entry_id, '')
+   OR IFNULL(OLD.idempotency_key, '')    <> IFNULL(NEW.idempotency_key, '')
+   -- G21 (structural no-second-posting, fact c): a posted bill's origin is frozen. A migrated bill
+   -- cannot be flipped to 'native' and then re-posted, because its own status is already 'posted'
+   -- and this trigger refuses the origin edit outright.
+   OR OLD.origin                         <> NEW.origin)
+BEGIN
+  SELECT RAISE(ABORT, 'vendor_bill_immutable');
+END;
+`;
+
 /**
  * A17's one table, kept in A17's own module (the pattern A14/A19/A24/G00/D00 established: a
  * capability's DDL sits beside the code that writes it and is concatenated onto `SCHEMA_SQL` at the
@@ -100,40 +134,9 @@ ON vendor_bill (workspace_id, idempotency_key) WHERE idempotency_key IS NOT NULL
 -- §H-AUDIT at the DB layer. A DRAFT is freely editable, which is what a draft is for. Once the bill
 -- is POSTED every accounting column is frozen by construction rather than by review: the only
 -- permitted updates are the receipt reference (a Buchungsbeleg is filed after the booking at least as
--- often as before it, and OR 958f is about keeping it, not about when it arrives) and the void stamp.
-CREATE TRIGGER IF NOT EXISTS vendor_bill_no_accounting_update
-BEFORE UPDATE ON vendor_bill
-WHEN OLD.status <> 'draft'
- AND (OLD.workspace_id           <> NEW.workspace_id
-   OR OLD.contact_id             <> NEW.contact_id
-   OR OLD.bill_date              <> NEW.bill_date
-   OR IFNULL(OLD.due_date, '')   <> IFNULL(NEW.due_date, '')
-   OR IFNULL(OLD.supply_date,'') <> IFNULL(NEW.supply_date, '')
-   OR OLD.currency               <> NEW.currency
-   OR OLD.amount_is_gross        <> NEW.amount_is_gross
-   OR OLD.net_minor              <> NEW.net_minor
-   OR IFNULL(OLD.tax_code, '')   <> IFNULL(NEW.tax_code, '')
-   OR OLD.tax_amount_minor       <> NEW.tax_amount_minor
-   OR OLD.gross_minor            <> NEW.gross_minor
-   OR OLD.payable_minor          <> NEW.payable_minor
-   OR OLD.expense_account_id     <> NEW.expense_account_id
-   OR IFNULL(OLD.cost_center_id, '')     <> IFNULL(NEW.cost_center_id, '')
-   OR IFNULL(OLD.project_id, '')         <> IFNULL(NEW.project_id, '')
-   OR IFNULL(OLD.base_net_minor, -1)     <> IFNULL(NEW.base_net_minor, -1)
-   OR IFNULL(OLD.base_tax_minor, -1)     <> IFNULL(NEW.base_tax_minor, -1)
-   OR IFNULL(OLD.base_gross_minor, -1)   <> IFNULL(NEW.base_gross_minor, -1)
-   OR IFNULL(OLD.base_payable_minor, -1) <> IFNULL(NEW.base_payable_minor, -1)
-   OR IFNULL(OLD.fx_rate, '')            <> IFNULL(NEW.fx_rate, '')
-   OR IFNULL(OLD.entry_id, '')           <> IFNULL(NEW.entry_id, '')
-   OR IFNULL(OLD.idempotency_key, '')    <> IFNULL(NEW.idempotency_key, '')
-   -- G21 (structural no-second-posting, fact c): a posted bill's origin is frozen. A migrated bill
-   -- cannot be flipped to 'native' and then re-posted, because its own status is already 'posted'
-   -- and this trigger refuses the origin edit outright.
-   OR OLD.origin                         <> NEW.origin)
-BEGIN
-  SELECT RAISE(ABORT, 'vendor_bill_immutable');
-END;
-
+-- often as before it, and OR 958f is about keeping it, not about when it arrives), the void stamp, and
+-- the due date with its logged change (D341, trigger vendor_bill_due_date_logged in kreditorenSchema.ts).
+${VENDOR_BILL_FROZEN_SQL}
 -- The lifecycle is one-way. A posted bill may only become void, a void bill may not come back, and
 -- nothing may return to draft: an un-posting would leave a posted journal entry with no bill behind
 -- it, which is the state the whole reversal discipline exists to avoid.

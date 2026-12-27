@@ -1,0 +1,312 @@
+[
+  {
+    "key": "src/api/agent-gate.ts|admitOriginAtSeam|mint:originOf",
+    "count": 1,
+    "reason": "the seam's first statement reads the call's own origin to judge it; it hands the origin to the judge only, never to a dispatch"
+  },
+  {
+    "key": "src/api/agent-gate.ts|contextFor|carry:originOf(deps)",
+    "count": 1,
+    "reason": "the seam files a governed seat's call under that call's own origin; it carries, never mints"
+  },
+  {
+    "key": "src/api/agent-gate.ts|contextFor|mint:originOf",
+    "count": 1,
+    "reason": "the seam's engine context reads the call's own origin; only an untyped caller without one gets the embedder default counted at originOf"
+  },
+  {
+    "key": "src/api/agent-gate.ts|askSecondPerson|file:<non-literal>",
+    "count": 1,
+    "reason": "The caller's own refused cancellation, a person's or an agent's, filed under the name of the verb they called and in their name: it only waits, the setting asks for another person's yes, and a tried run has shown that the act itself would go through."
+  },
+  {
+    "key": "src/api/agent-gate.ts|draftCall|file:<non-literal>",
+    "count": 1,
+    "reason": "the seam's own filing of a governed call at a drafting dial, any verb by design; the origin gate ran first (runGovernedInner) and enqueueDraftedAction judges and records the call's origin"
+  },
+  {
+    "key": "src/api/bank-sync-offload.ts|createBankSyncOffload|carry:originRecord(isRetiredOrigin(origin) ? hostOrigin() : origin)",
+    "count": 1,
+    "reason": "the bank-sync job carries the queuing request's origin to its worker, serialised; an ended or a forged one travels as the host's"
+  },
+  {
+    "key": "src/api/bank-sync-offload.ts|createBankSyncOffload|mint:host",
+    "count": 1,
+    "reason": "fails closed: a job queued under an origin whose act has ended is the host's, admitted by no gated verb"
+  },
+  {
+    "key": "src/api/bank-sync-offload.ts|createBankSyncOffload|mint:originOf",
+    "count": 1,
+    "reason": "the bank-sync job reads the queuing request's own origin and serialises it; the embedder default is counted at originOf"
+  },
+  {
+    "key": "src/api/bank-sync-worker.ts|runBankSyncJob|carry:parseOriginRecord(job.origin) ?? hostOrigin()",
+    "count": 1,
+    "reason": "the worker re-mints the origin the job carries (round 8 LOW), never a new one; a job without one is the host's, admitted by no gated verb"
+  },
+  {
+    "key": "src/api/bank-sync-worker.ts|runBankSyncJob|mint:host",
+    "count": 1,
+    "reason": "fails closed: a bank job that carries no origin is the host's, admitted by no gated verb"
+  },
+  {
+    "key": "src/api/bank-sync-worker.ts|runBankSyncJob|mint:parseOriginRecord",
+    "count": 1,
+    "reason": "the worker re-mints the origin the job carries (round 8 LOW), shape-checked, and retires it when the job ends; bank_sync is no gated verb"
+  },
+  {
+    "key": "src/api/explain-permission.ts|explainPermission|carry:ctx.origin",
+    "count": 1,
+    "reason": "the read that explains a permission asks the verb's own door under the asking call's origin; it carries, never mints, and runs no verb"
+  },
+  {
+    "key": "src/api/instance-cli.ts|runInstanceCli|carry:hostOrigin()",
+    "count": 1,
+    "reason": "`till instance` runs beside the file with no seat's request, so its deps carry the host's origin (critic K6B-R3-L2)"
+  },
+  {
+    "key": "src/api/instance-cli.ts|runInstanceCli|mint:host",
+    "count": 1,
+    "reason": "fails closed: the host command's origin is admitted by no gated verb; it reaches the instance_* verbs only, none of which posts"
+  },
+  {
+    "key": "src/api/local-http.ts|createLocalHttpRouter|carry:seatOrigin(STUDIO_ACTOR, 'rest')",
+    "count": 1,
+    "reason": "the REST face's local seat branch: the Studio's request, minted per request as the person at this machine"
+  },
+  {
+    "key": "src/api/local-http.ts|createLocalHttpRouter|carry:seatOrigin(identity.actor, 'rest')",
+    "count": 1,
+    "reason": "the REST face's served seat branch: the attested or token seat of this request, minted per request"
+  },
+  {
+    "key": "src/api/local-http.ts|createLocalHttpRouter|mint:seat",
+    "count": 2,
+    "reason": "the REST face's two seat branches (local and served), one seat origin per request for the request's own actor"
+  },
+  {
+    "key": "src/api/mcp.ts|buildMcpServer|carry:seatOrigin(actor, 'mcp')",
+    "count": 1,
+    "reason": "the MCP transport: the session's seat, minted per request of the session for the session actor"
+  },
+  {
+    "key": "src/api/mcp.ts|buildMcpServer|mint:seat",
+    "count": 1,
+    "reason": "the MCP transport: one seat origin per request of a session, for the session actor"
+  },
+  {
+    "key": "src/api/mcp.ts|makeApiDeps|carry:hostOrigin()",
+    "count": 1,
+    "reason": "the host's base deps before any request (MCP stdio, till up, till serve): admitted by no gated verb"
+  },
+  {
+    "key": "src/api/mcp.ts|makeApiDeps|mint:host",
+    "count": 1,
+    "reason": "fails closed: the host's base deps, admitted by no gated verb"
+  },
+  {
+    "key": "src/api/origin.ts|filingBound|mint:parseOriginRecord",
+    "count": 1,
+    "reason": "the release re-validates a Vorschlag's recorded filing origin and judges it against stored rows; the parsed origin is compared, never dispatched under"
+  },
+  {
+    "key": "src/api/origin.ts|gateOrigins|mint:originOf",
+    "count": 1,
+    "reason": "the gate itself reads the call's own origin to judge it; the verb runs under the deps it was given"
+  },
+  {
+    "key": "src/api/origin.ts|originOf|cast:Partial<ApiDeps>",
+    "count": 1,
+    "reason": "the one read of a missing origin: a deps object from outside the type system; the default it then takes is the counted mint beside it"
+  },
+  {
+    "key": "src/api/origin.ts|originOf|mint:seat",
+    "count": 1,
+    "reason": "the embedder default: an untyped in-process caller that passes no origin is a seat acting as its own actor, exactly as before K6b; every typed construction in src/ must name its origin"
+  },
+  {
+    "key": "src/api/registry.ts|ctxOf|carry:originOf(deps)",
+    "count": 1,
+    "reason": "every verb's engine context carries its dispatch's origin; it carries, never mints"
+  },
+  {
+    "key": "src/api/registry.ts|ctxOf|mint:originOf",
+    "count": 1,
+    "reason": "every verb's engine context reads its dispatch's own origin; the embedder default is counted at originOf"
+  },
+  {
+    "key": "src/api/registry.ts|invokerFor|carry:origin",
+    "count": 1,
+    "reason": "an invoker passes on the origin its caller named (a rule firing, a release); absent, the composite's own origin stays"
+  },
+  {
+    "key": "src/api/scheduler.ts|createScheduler|carry:origin",
+    "count": 4,
+    "reason": "the scheduler step passes the origin it minted for this step run to its context and its port"
+  },
+  {
+    "key": "src/api/scheduler.ts|createScheduler|mint:scheduled:autobook",
+    "count": 1,
+    "reason": "the autobook step, once per step run, retired when the run ends"
+  },
+  {
+    "key": "src/api/scheduler.ts|createScheduler|mint:scheduled:dauerbuchungen",
+    "count": 1,
+    "reason": "the Dauerbuchungen step, once per step run, retired when the run ends"
+  },
+  {
+    "key": "src/api/scheduler.ts|createScheduler|mint:scheduled:timed_rules",
+    "count": 1,
+    "reason": "the timed G01 rules, once per book and tick, retired when the call ends; it opens the A24 gate of run_due_automations and no other (clockMayAsk), and no gated verb admits it"
+  },
+  {
+    "key": "src/core/agent/dial.ts|instanceEffectiveDialLevel|cast:WorkspaceContext",
+    "count": 1,
+    "reason": "the caller's own context under another workspace id, to read that workspace's dial; the spread keeps the caller's origin, and the read files and posts nothing"
+  },
+  {
+    "key": "src/core/agent/draftedActions.ts|approveOnce|mint:release",
+    "count": 1,
+    "reason": "the Vorschlag replay inside withApproving, once per replay, retired when it ends; admitted only for what the recorded filing origin may post"
+  },
+  {
+    "key": "src/core/agent/draftedActions.ts|enqueueOnce|agent_action:insert",
+    "count": 1,
+    "reason": "enqueueDraftedAction itself: the one insert of a Vorschlag, after the origin judge, recording ctx.origin"
+  },
+  {
+    "key": "src/core/agent/index.ts|(module)|value:enqueueDraftedAction",
+    "count": 1,
+    "reason": "the barrel's re-export of the one filer; a call through it resolves to the filer and is a row where it is made"
+  },
+  {
+    "key": "src/core/agent/trace.ts|purgeAgentTraceForStrings|agent_action:sweep:payload_json",
+    "count": 1,
+    "reason": "rewrites a contact's personal strings, never an amount or a key"
+  },
+  {
+    "key": "src/core/agent/trace.ts|purgeAgentTraceForStrings|agent_action:sweep:pin_json",
+    "count": 1,
+    "reason": "rewrites a contact's personal strings; a recorded origin lives in filing_origin_json, which no sweep names"
+  },
+  {
+    "key": "src/core/agent/undoBookings.ts|refile|agent_action:insert",
+    "count": 1,
+    "reason": "an undone approval's Vorschlag waits again: actor, dial capability and filing origin are copied unchanged from the stored row of the seat that made it, nothing from ctx, so no origin is minted or widened"
+  },
+  {
+    "key": "src/core/assets/chargeTermsStep.ts|writeChargeTerms|cast:WorkspaceContext",
+    "count": 1,
+    "reason": "the step to book generation 52: a bare database handle and workspace id, with no origin at all, for the readers of an asset's history and settings; it writes only asset_charge_terms, and nothing is filed or posted"
+  },
+  {
+    "key": "src/core/automation/cancelPostedFire.ts|judgePostedCancel|file:<non-literal>",
+    "count": 1,
+    "reason": "files the cancel verb a stored rule fired on a posted document (G01 cancel_posted = propose); the verbs reaching it are cancel verbs, none in ORIGIN_RULES, and the filing is judged and recorded like every other"
+  },
+  {
+    "key": "src/core/automation/fire.ts|evaluateAndFire|mint:rule",
+    "count": 1,
+    "reason": "the G01 firing of a stored rule, once per firing, retired when it ends"
+  },
+  {
+    "key": "src/core/automation/fire.ts|sendAgain|mint:rule",
+    "count": 2,
+    "reason": "the second half of a G01 firing, one of the two per call, retired when it ends: the retry of a stuck run, or the run that waited for its day (US-G01.6), after rights, sink and denylist were judged again"
+  },
+  {
+    "key": "src/core/banking/autobook.ts|draftAutobookOffers|file:grant_rule_autobook",
+    "count": 1,
+    "reason": "autobook offers a grant as a Vorschlag; grant_rule_autobook is not gated and posts nothing; recorded under the step's origin"
+  },
+  {
+    "key": "src/core/banking/ruleMiner.ts|mineRules|file:set_bank_standard",
+    "count": 1,
+    "reason": "the miner proposes a bank rule; set_bank_standard is not gated and posts nothing; recorded under its caller's origin (a seat, or the host from the daily mining)"
+  },
+  {
+    "key": "src/core/context.ts|makeContext|carry:o.origin ?? hostOrigin()",
+    "count": 1,
+    "reason": "a context carries the origin it was given; without one it is the host's (ruling R43)"
+  },
+  {
+    "key": "src/core/context.ts|makeContext|mint:host",
+    "count": 1,
+    "reason": "fails closed: a context built without an origin is the host's, admitted by no gated verb"
+  },
+  {
+    "key": "src/core/files/retainedRunRepair.ts|linkRetainedRuns|cast:WorkspaceContext",
+    "count": 1,
+    "reason": "a bare database handle and workspace id for E00's date arithmetic, with no origin at all; the two functions it is handed to read the record's day, the book's time zone and the financial year, and write nothing; the repair's own UPDATE does not go through this context"
+  },
+  {
+    "key": "src/core/fx/migratedRate.ts|establishMigratedRates|cast:WorkspaceContext",
+    "count": 1,
+    "reason": "a bare database handle and workspace id for the rate reader, in the upgrade step that has no context, with no origin at all; the reader looks up a rate and writes nothing, and the step's own UPDATE does not go through this context"
+  },
+  {
+    "key": "src/core/ledger/entryNumber.ts|numberingConfigOf|cast:WorkspaceContext",
+    "count": 1,
+    "reason": "a bare store and workspace id for the settings reader, with no origin at all; it reads four settings and is handed to nothing that files or posts"
+  },
+  {
+    "key": "src/core/ledger/periods.ts|vatFiledLockOf|cast:WorkspaceContext",
+    "count": 1,
+    "reason": "reads one workspace setting (periods.vat_filed_lock) by store and workspace id; the period port is built before a context exists, nothing is minted or posted"
+  },
+  {
+    "key": "src/core/ledger/vorlageSchedule.ts|proposeRun|file:post_entry",
+    "count": 1,
+    "reason": "the Dauerbuchungen filing (and re-proposal) of a post_entry Vorschlag from a Vorlage a person saved; admitted only under the step's filing binding (ruling R46)"
+  },
+  {
+    "key": "src/core/origin.ts|parseOriginRecord|mint:plugin",
+    "count": 1,
+    "reason": "rebuilds a stored record of its own shape; whoever parses is the counted mint (mint:parseOriginRecord)"
+  },
+  {
+    "key": "src/core/origin.ts|parseOriginRecord|mint:release",
+    "count": 1,
+    "reason": "rebuilds a stored record of its own shape; whoever parses is the counted mint (mint:parseOriginRecord)"
+  },
+  {
+    "key": "src/core/origin.ts|parseOriginRecord|mint:rule",
+    "count": 2,
+    "reason": "rebuilds a stored record of its own shape, a firing's and a retry's (which must name its run); whoever parses is the counted mint (mint:parseOriginRecord)"
+  },
+  {
+    "key": "src/core/origin.ts|parseOriginRecord|mint:scheduled:<non-literal>",
+    "count": 1,
+    "reason": "rebuilds a stored record of its own shape, its step checked against SCHEDULED_STEP_IDS on the same line; whoever parses is the counted mint (mint:parseOriginRecord)"
+  },
+  {
+    "key": "src/core/origin.ts|parseOriginRecord|mint:seat",
+    "count": 1,
+    "reason": "rebuilds a stored record of its own shape; whoever parses is the counted mint (mint:parseOriginRecord)"
+  },
+  {
+    "key": "src/core/plugins/sandbox.ts|runPluginToolCall|mint:plugin",
+    "count": 1,
+    "reason": "the plugin sandbox's call (US-G02.6 bridge): one plugin origin per host_call, retired when the call returns; no gated verb admits a plugin, and the bridge already refuses the money-path and dial-held verbs before it"
+  },
+  {
+    "key": "src/core/procurement/threeWayMatch.ts|readContext|cast:WorkspaceContext",
+    "count": 1,
+    "reason": "a read-only context over a bare database handle, with no origin at all; the seam it serves reads the match and the pay gate and files or posts nothing"
+  },
+  {
+    "key": "src/core/purchase/priceStatement.ts|filingKind|mint:parseOriginRecord",
+    "count": 1,
+    "reason": "reads which kind of seat filed a Vorschlag, to judge whose word on a price it carries; only the kind of the parsed origin is compared, and nothing is ever dispatched under it"
+  },
+  {
+    "key": "src/core/sales/erasedWords.ts|emptyStoredWords|agent_action:update:payload_json",
+    "count": 1,
+    "reason": "the erasure of a contact, and a saved set that is deleted or leaves its customer, empties the typed words of a proposal about one of its records (a corrected word of an issued invoice, a saved set) and keeps the ids alone; never an amount, a key or filing_origin_json"
+  },
+  {
+    "key": "src/core/sales/contactMerge.ts|redactStoredResults|agent_action:update:<dynamic column>",
+    "count": 1,
+    "reason": "rewrites a merged contact's personal strings in result_json, pin_json and committed_pin; never payload_json, an amount, a key or filing_origin_json"
+  }
+]

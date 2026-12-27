@@ -71,6 +71,18 @@ const PILOT = {
  */
 const CONVERTED = [
   PILOT,
+  // Pick u3 (23.12.2026): one read of what the agent booked; its count is `count`, never `total`.
+  { module: './dist/core/agent/agentBooked.js', verb: 'agentBooked', field: 'lookCount', absent: 'total' },
+  // M01 US-M01.10 (D278.7): an instance setting write answers `changed` (false when the value already stood, no log
+  // row); `updated` is the near-miss a consumer reaches for.
+  { module: './dist/core/instance/settings.js', verb: 'instanceSettingsSet', field: 'changed', absent: 'updated' },
+  { module: './dist/core/instance/settings.js', verb: 'instanceSettingsReset', field: 'changeId', absent: 'entryId' },
+  // M01 R1 (US-M01.47 to .49): a role answers `roleId`, an entry `assignmentId`; `id` and `entryId` are the near-misses.
+  { module: './dist/core/instance/roles.js', verb: 'instanceRoleDefine', field: 'roleId', absent: 'id' },
+  { module: './dist/core/instance/roles.js', verb: 'instanceRoleRetire', field: 'retired', absent: 'archived' },
+  { module: './dist/core/instance/roles.js', verb: 'instanceRoleAssign', field: 'assignmentId', absent: 'entryId' },
+  { module: './dist/core/instance/roles.js', verb: 'instanceRoleUnassign', field: 'removed', absent: 'deleted' },
+  { module: './dist/core/instance/rights.js', verb: 'instanceWhoami', field: 'fullAdmin', absent: 'isAdmin' },
   // The year close's internal door (A03, D153): the same `PostEntryOk` as the pilot, so the same
   // field the close reads back (`entryId`) and the same near-miss a consumer would reach for.
   { module: './dist/core/ledger/postEntry.js', verb: 'postEntryInternal', field: 'entryId', absent: 'journalEntryId' },
@@ -115,10 +127,18 @@ const CONVERTED = [
   // The OWNED reversal (A38, critic finding 2026-09-09): the entry point `vat_settlement_reverse`
   // reaches the mirror through, answering the same `reversalId` as `reverseEntry` and never `entryId`.
   { module: './dist/core/ledger/reverseEntry.js', verb: 'reverseOwnedEntry', field: 'reversalId', absent: 'entryId' },
+  // The mirror booked with its entry (27.12.2026), and the new limit of a booking rule: `ceilingMinor` stands on `grant`.
+  { module: './dist/core/ledger/reverseEntry.js', verb: 'bookMirrorWithEntry', field: 'reversalId', absent: 'entryId' },
+  { module: './dist/core/banking/autobook.js', verb: 'setRuleAutobookCeiling', field: 'grant', absent: 'ceilingMinor' },
   // K1 (04.10.2026): the checked posting door and the internal reversal door composites use for their
   // sub-entries (`postEntryInternal` itself is listed above). Same payloads as the public doors they
   // mirror, so a composite reads `entryId` / `reversalId` and never the other door's name.
   { module: './dist/core/ledger/innerPosting.js', verb: 'postEntryInternalChecked', field: 'entryId', absent: 'reversalId' },
+  // G24 K6b: the one door's three twins hand over to the primitives above and answer exactly their payload, so an event
+  // poster reads `entryId` and never the reversal door's name.
+  { module: './dist/core/ledger/postingRules/door.js', verb: 'postEvent', field: 'entryId', absent: 'reversalId' },
+  { module: './dist/core/ledger/postingRules/door.js', verb: 'postEventInternal', field: 'entryId', absent: 'reversalId' },
+  { module: './dist/core/ledger/postingRules/door.js', verb: 'postEventInternalChecked', field: 'entryId', absent: 'reversalId' },
   { module: './dist/core/ledger/reverseEntry.js', verb: 'reverseEntryInternal', field: 'reversalId', absent: 'entryId' },
   { module: './dist/core/ledger/draft.js', verb: 'saveDraft', field: 'entryId', absent: 'draftId' },
   // G22's engine-side prompt renderer answers `text` (and the open item ids), never a `runId` the
@@ -131,11 +151,17 @@ const CONVERTED = [
   { module: './dist/core/checklists/periods.js', verb: 'resolveChecklistPeriod', field: 'periodStart', absent: 'start' },
   { module: './dist/core/ledger/reads.js', verb: 'getEntry', field: 'entry', absent: 'journalEntry' },
   { module: './dist/core/ledger/reads.js', verb: 'listJournal', field: 'entries', absent: 'rows' },
+  // What the engine's own acts read back: the entry and its lines, without what only a reader wants to know.
+  { module: './dist/core/ledger/reads.js', verb: 'readEntry', field: 'lines', absent: 'notes' },
+  // A02 §4c: the Journal page reads folds and single entries from `items`; `folds` is the name one would guess.
+  { module: './dist/core/ledger/reads.js', verb: 'journalSummary', field: 'items', absent: 'folds' },
   // D178 point 2, `journal_numbering_plan`: the Belegnummer inspection. `wouldAssign` is what an owner reads
   // before trusting an upgrade; `assignments` is the planner's internal name a consumer would reach for.
   { module: './dist/core/ledger/entryNumberPlan.js', verb: 'journalNumberingPlan', field: 'wouldAssign', absent: 'assignments' },
   // A10 US-A10.15: the Nummernkreise read answers `ranges`; `series` is the neighbour a consumer would reach for.
   { module: './dist/core/sales/documentNumbering.js', verb: 'listNumberRanges', field: 'ranges', absent: 'series' },
+  // D00 US-D00.71: the item form reads `nextNumber` at the top; `next` is the near name a consumer would reach for.
+  { module: './dist/core/sales/itemNumbers.js', verb: 'listItemNumberRanges', field: 'nextNumber', absent: 'next' },
   // The Einrichten hub (02.12.2026): `setup_status` answers `openCount`, what the Übersicht row and the menu count;
   // `open` is the per-area count's name one level down, the neighbour a consumer would reach for at the top.
   { module: './dist/core/onboarding/setupStatus.js', verb: 'setupStatus', field: 'openCount', absent: 'open' },
@@ -249,6 +275,8 @@ const CONVERTED = [
   { module: './dist/core/banking/bankBooking.js', verb: 'performBooking', field: 'linkId', absent: 'id' },
   { module: './dist/core/banking/bankBooking.js', verb: 'ignoreBankLine', field: 'alreadyIgnored', absent: 'ignored' },
   { module: './dist/core/banking/bankBooking.js', verb: 'reopenBankLine', field: 'supersededLinkId', absent: 'linkId' },
+  // A42 section 19: «Keine Auszahlung». `changed` (never `written`): false where the line already stood so.
+  { module: './dist/core/banking/bankBooking.js', verb: 'answerBankLinePayout', field: 'changed', absent: 'written' },
   // D178 (A20 §11): the statement door for every format and the CSV mapping verbs. `statements` (never
   // `outcomes`, import_camt_files' Studio word), `headers` (never `columns`, which is the mapping's own
   // key), and `mapping` (never `csvMapping`, the table's name).
@@ -381,12 +409,20 @@ const CONVERTED = [
   { module: './dist/core/customization/prefs.js', verb: 'prefsList', field: 'prefs', absent: 'items' },
   { module: './dist/core/customization/prefs.js', verb: 'prefsGet', field: 'pref', absent: 'preference' },
   { module: './dist/core/customization/prefs.js', verb: 'prefsSet', field: 'previousValue', absent: 'oldValue' },
+  // D303 point 5: the board's own write path answers what `prefsSet` answers.
+  { module: './dist/core/customization/prefs.js', verb: 'prefsSetThrough', field: 'previousValue', absent: 'oldValue' },
   // D00 US-D00.9 (Artikel U1): the per-item figures answer `items`, never `figures` (the page block's word).
   { module: './dist/core/sales/itemStats.js', verb: 'itemSalesSummary', field: 'lineCostTracked', absent: 'figures' },
   // D00 S4a: the set writer answers `check` (the Art. 19 test's answer) and `isSet`; `basis` sits inside check.
   { module: './dist/core/sales/itemComponents.js', verb: 'setItemComponents', field: 'check', absent: 'basis' },
+  // D00 US-D00.54: the take answers `applied` and `restamped`, each line named by `lineId`; `changes` is the read's word.
+  { module: './dist/core/sales/draftHint.js', verb: 'applyDocumentItemChanges', field: 'applied', absent: 'changes' },
   // D00 S5a: the bulk act answers `digest` (the commit's check) and `actId` (the way back), never `selectionDigest`.
   { module: './dist/core/sales/itemBulk.js', verb: 'itemsBulkUpdate', field: 'digest', absent: 'selectionDigest' },
+  // D00 US-D00.25: the item history answers `entries` (a settings history answers `changes`); the way back answers the
+  // value that stands now as `value`, never `newValue`.
+  { module: './dist/core/sales/itemHistory.js', verb: 'itemHistory', field: 'withheld', absent: 'changes' },
+  { module: './dist/core/sales/itemHistoryRestore.js', verb: 'itemHistoryRestore', field: 'previousValue', absent: 'newValue' },
   // D00 S4a: the Art. 19 line check answers only the basis.
   { module: './dist/core/sales/itemComponents.js', verb: 'checkSetLine', field: 'basis', absent: 'check' },
   // D00 S6: the import preview answers previewId and the counts; the upsert and the import commit answer the row results.
@@ -399,6 +435,11 @@ const CONVERTED = [
   { module: './dist/core/customization/forms/layouts.js', verb: 'formsGet', field: 'form', absent: 'layout' },
   { module: './dist/core/customization/forms/layouts.js', verb: 'formsSet', field: 'previous', absent: 'previousLayout' },
   { module: './dist/core/customization/forms/layouts.js', verb: 'formsReset', field: 'customized', absent: 'overridden' },
+  // G24 K1: the configuration ledger, the way back and the resolver. `changes` is the settings_history word too
+  // (`history` the near miss); the revert answers `notRestored` (never `failed`); the resolver answers `source`.
+  { module: './dist/core/customization/package/ledger.js', verb: 'configHistory', field: 'changes', absent: 'history' },
+  { module: './dist/core/customization/package/revert.js', verb: 'configRevert', field: 'notRestored', absent: 'failed' },
+  { module: './dist/core/customization/process/resolve.js', verb: 'configResolve', field: 'source', absent: 'layer' },
   { module: './dist/core/customization/forms/layouts.js', verb: 'formsHistory', field: 'changes', absent: 'history' },
   { module: './dist/core/customization/package/package.js', verb: 'configExport', field: 'packageSha256', absent: 'sha256' },
   { module: './dist/core/customization/package/package.js', verb: 'configDiff', field: 'previewSha256', absent: 'digest' },
@@ -447,6 +488,20 @@ const CONVERTED = [
   // (never a `resolution`).
   { module: './dist/core/settlement/review.js', verb: 'settlementReview', field: 'rows', absent: 'events' },
   { module: './dist/core/settlement/inclusion.js', verb: 'setSettlementEventIgnored', field: 'state', absent: 'resolution' },
+  // A43 §2a: each act on a reading answers what it moved, never the import's `events` list.
+  { module: './dist/core/settlement/readingAnswer.js', verb: 'stateSettlementReading', field: 'takenIn', absent: 'imported' },
+  { module: './dist/core/settlement/readingAnswer.js', verb: 'answerSettlementRows', field: 'rows', absent: 'events' },
+  { module: './dist/core/settlement/readingAnswer.js', verb: 'settlementReadings', field: 'sources', absent: 'events' },
+  // A43 §2b and §2c: an answer counts what it booked (`booked`), it never answers the events themselves.
+  { module: './dist/core/settlement/saleAnswer.js', verb: 'answerSettlementSale', field: 'payments', absent: 'events' },
+  { module: './dist/core/settlement/saleAnswer.js', verb: 'stateSettlementNumbers', field: 'waiting', absent: 'events' },
+  { module: './dist/core/settlement/saleAnswer.js', verb: 'settlementSaleQuestions', field: 'sources', absent: 'events' },
+  { module: './dist/core/settlement/pairAnswer.js', verb: 'stateSettlementPair', field: 'bookedOtherwise', absent: 'events' },
+  { module: './dist/core/settlement/saleBooking.js', verb: 'bookSettlementSales', field: 'sales', absent: 'events' },
+  // A42 §18: the list as it would read is `then`; `proposal` is the near name.
+  { module: './dist/core/settlement/clearingQuestion.js', verb: 'settlementClearingQuestion', field: 'then', absent: 'proposal' },
+  { module: './dist/core/settlement/clearingQuestion.js', verb: 'settlementClearingOffers', field: 'where', absent: 'left' },
+  { module: './dist/core/settlement/pairAnswer.js', verb: 'settlementPairQuestions', field: 'pairs', absent: 'sources' },
   // A43 §2, the table door: the read answers the generated `settlement` (never an `events` list of its own), the
   // mapping verbs their `mappingId` / `mappings` (never a `templateId` / `templates`).
   { module: './dist/core/settlement/tableMapping.js', verb: 'settlementFromTable', field: 'settlement', absent: 'events' },
@@ -455,6 +510,8 @@ const CONVERTED = [
   // D203: the figures from the books answer their `totals` (never `rows` of a review), the periods their `periods`
   // (never `rows`).
   { module: './dist/core/settlement/turnover.js', verb: 'turnoverSummary', field: 'totals', absent: 'rows' },
+  { module: './dist/core/settlement/turnover.js', verb: 'turnoverEntries', field: 'rows', absent: 'totals' },
+  { module: './dist/core/settlement/turnoverChart.js', verb: 'chartEntries', field: 'rows', absent: 'totals' },
   { module: './dist/core/settlement/turnover.js', verb: 'settlementPeriods', field: 'periods', absent: 'rows' },
   // D216 W3: the payout plan answers `planSha256` (never `digest`), and its booking answers `entryIds` (plural: one
   // entry per MWST period, never one `entryId`).
@@ -470,11 +527,24 @@ const CONVERTED = [
   // H04 (money finding b, 26.11.2026): the run read answers whether a draft is stale (`stale`); `isStale` is the
   // near name a consumer would reach for.
   { module: './dist/core/assets/depreciationRun.js', verb: 'assetDepreciationRunGet', field: 'stale', absent: 'isStale' },
+  // assets-3: the hash the create repeats is `selectionHash`; `expectedSelectionHash` is the name it is sent back under.
+  { module: './dist/core/assets/depreciationRun.js', verb: 'assetDepreciationRunPreview', field: 'selectionHash', absent: 'expectedSelectionHash' },
+  { module: './dist/core/assets/depreciationRunInput.js', verb: 'assetDepreciationRunInputSave', field: 'input', absent: 'runInput' },
   // D248: the year's differences carry the damage check `overlaps`; `doubleBookings` is the near name.
   { module: './dist/core/cash/count/reports.js', verb: 'cashDifferences', field: 'overlaps', absent: 'doubleBookings' },
   // D248 round 3: the count's reversal answers its row as `reversal`; `reversalId` is what `reverseEntry` answers one
   // call down, the near name a consumer would reach for.
   { module: './dist/core/cash/count/count.js', verb: 'reverseCashCount', field: 'reversal', absent: 'reversalId' },
+  // D285 KR1 (US-A01.K28): the dry run answers `linkCount` (the run's `inserted` is the near name), the run answers
+  // `inserted` (the dry run's `linkCount` is the near name a consumer would reach for).
+  { module: './dist/core/ledger/projectLine.js', verb: 'previewProjectLinks', field: 'linkCount', absent: 'inserted' },
+  { module: './dist/core/ledger/projectLine.js', verb: 'runProjectLinks', field: 'inserted', absent: 'linkCount' },
+  // D285 KR2 (US-A01.K31, K32): the rule set answers `rule` (list_accounts' `costCenterRule` is the near name), the list
+  // answers `count` (KR1's `linkCount` is the near name a consumer would reach for).
+  { module: './dist/core/accounts/axisRules.js', verb: 'accountAxisRuleSet', field: 'rule', absent: 'costCenterRule' },
+  { module: './dist/core/accounts/axisRules.js', verb: 'axisMissingList', field: 'count', absent: 'linkCount' },
+  // US-A11.16: the stored mailbox answers its `state`; a dispatch says `status`, the near name.
+  { module: './dist/core/mail/outgoing/connection.js', verb: 'readMailConnection', field: 'state', absent: 'status' },
 ];
 
 /**
@@ -528,7 +598,25 @@ const UNDECLARED = { module: './dist/core/ledger/draft.js', verb: 'deleteDraft' 
 // 138 since D248 round 3 (26.11.2026): `reverseCashCount`.
 // 139 since A10 US-A10.15 (02.12.2026): `listNumberRanges`.
 // 140 since the Einrichten hub (02.12.2026): `setupStatus`.
-const DECLARED_FLOOR = 140;
+// 142 since D285 KR1 (20.12.2026): `previewProjectLinks`, `runProjectLinks`.
+// 144 since D285 KR2 (20.12.2026): `accountAxisRuleSet`, `axisMissingList`.
+// 147 since G24 K1 (20.12.2026): `configHistory`, `configRevert`, `configResolve`.
+// 149 since M01 US-M01.10 (D278.7, 20.12.2026): `instanceSettingsSet`, `instanceSettingsReset`.
+// 152 since G24 K6b (21.12.2026): `postEvent`, `postEventInternal`, `postEventInternalChecked` (the one door).
+// 153 since turnover-2 (22.12.2026): `turnoverEntries`.
+// 154 since D303 Insights (22.12.2026): `prefsSetThrough`.
+// 155 since turnover-2 (22.12.2026): `chartEntries`.
+// 157 since assets-3 (22.12.2026): `assetDepreciationRunPreview`, `assetDepreciationRunInputSave`.
+// 162 since M01 R1 (22.12.2026): the four instance role writes and `instanceWhoami`.
+// 164 since the new Journal (22.12.2026): `journalSummary`, `readEntry`.
+// 165 with D00 US-D00.54 (22.12.2026): `applyDocumentItemChanges` (a take names its lines by `lineId`).
+// 168 since D00 US-D00.25 (`itemHistory`, `itemHistoryRestore`) and US-D00.71 (`listItemNumberRanges`), 23.12.2026.
+// 172 since A43 §2a (23.12.2026): the three acts on a reading and `settlementReadings`.
+// 178 since A43 §2b to §2d (23.12.2026): the acts and reads on a sale with an invoice number and on two sources.
+// 177 since 24.12.2026: `take_back_settlement_reading` was taken out with its verb.
+// 178 with train 15 (24.12.2026): one verb of the train, at the integration.
+// 182 since 27.12.2026: `bookMirrorWithEntry`, `setRuleAutobookCeiling`; 183 with `settlementClearingOffers`; 184 with the stored mailbox.
+const DECLARED_FLOOR = 184;
 
 /**
  * The resolved compiler options of `tsconfig.test.json`, read through TypeScript's own JSONC parser
@@ -705,13 +793,15 @@ test('the corpus is real: dist carries emitted declarations and the pilot is amo
   // one and the ratchet goes slack by exactly the amount it is meant to measure.
   // The containers are NAMED, not counted: `ActionDef.run` (the dispatcher) and N01's
   // `claimIdempotencyArgs` (D183, the registry-level idempotency claim that wraps every verb's run and
-  // hands its result back unchanged). A third generic container must be added here by name, so it can
+  // hands its result back unchanged), and M01 R1's `instanceWrite`, the one transaction every instance write runs in
+  // (the verbs it wraps declare their own payloads above), and A03 §3b's `withReadyReturnAct` (US-A07.15), which runs a verb and
+  // puts the notice about a ready VAT return beside its answer. A further generic container must be added here by name, so it can
   // never stand in silently for a verb's conversion.
   assert.deepEqual(
     census.containerFiles,
-    ['api/registry.d.ts', 'core/store/idempotencyArgs.d.ts'],
+    ['api/registry.d.ts', 'core/instance/write.d.ts', 'core/ledger/readyReturn.d.ts', 'core/store/idempotencyArgs.d.ts'],
     `generic \`${CONTAINER_SIGNATURE}\` signatures in dist sit in ${census.containerFiles.join(', ')}, expected ` +
-      'exactly `ActionDef.run` and `claimIdempotencyArgs`. A container parameterised over its payload is not ' +
+      'exactly `ActionDef.run`, `instanceWrite`, `withReadyReturnAct` and `claimIdempotencyArgs`. A container parameterised over its payload is not ' +
       'a verb declaring one, and counting it as such is how this ratchet would pass with the pilot reverted.',
   );
 });

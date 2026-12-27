@@ -34,10 +34,17 @@ import { ok, err, type Result } from '../result.js';
 import { upgradeOfThrowawayCopy } from '../store/generation.js';
 import { backupBeforeUpgrade, PreUpgradeBackupError } from '../store/pre-upgrade-backup.js';
 import { SqliteStore, applyDurableSync, fsyncDirectory, fsyncFile, isBusyError } from '../store/sqlite-store.js';
+import { SQLITE_SIDECARS, WAL_SIDECARS, buildingOf, vacuumOf } from '../store/ledgerFiles.js';
 import { ledgerFilePresent } from './ledgerGuard.js';
+import { environmentsOnLedger, ledgerAbsent } from './ledgerIdentity.js';
+import { carryInstanceTables } from '../instance/carry.js';
+import { isAccessTrigger, withBothGates } from '../access/accessGate.js';
 import { SCHEMA_GENERATION } from '../store/schema.js';
 import { tillTables } from '../store/schemaShape.js';
-import { createBackup, restoreBackup, remapCopiedWorkspaceIds } from '../data/portability.js';
+import { createBackup, restoreBackup, remapCopiedWorkspaceIds, judgeCopiedBook, shadowInBackup, type CopyAuthority, type CopyClause } from '../data/portability.js';
+import { shadowDeleteAllExcept, shadowDiscardStaging, shadowExists, shadowOrUnread, shadowSnapshot, type ShadowRestoreHandle, type ShadowSnapshot } from '../payroll/inhouse/shadowStore.js';
+import type { CopyRoot } from '../access/accessWrite.js';
+import { WHOLE_COPY_RIGHTS, wholeCopyList, wholeCopyRefusalDetail } from '../access/wholeCopyList.js';
 import { sweepUnpairedTestmandantLinks, unlinkPlanTestmandant } from '../migration/trialReset.js';
 import { owningPlan } from '../migration/testmandant.js';
 import { writeLandscape, LandscapeIntegrityError } from './controlFile.js';
@@ -53,7 +60,7 @@ import { resetPublishDial, type PublishResetSummary } from '../sync/publishReset
 // `readOrBootstrap` is a VALUE import from operations.ts, and operations.ts value-imports this module`s
 // copy verbs: a cycle that is safe because every use on both sides is inside a function body (lazy),
 // never at module-init time. `LandscapeDeps` is a type-only import (erased at runtime).
-import { readOrBootstrap, confineDataRoot, type LandscapeDeps } from './operations.js';
+import { readOrBootstrap, confineDataRoot, ledgerActRefusal, mayKnowShadow, newDataRootRefusal, type LandscapeDeps } from './operations.js';
 
 // --- inputs ------------------------------------------------------------------------------------
 
@@ -129,14 +136,14 @@ function rawSchemaGeneration(dbPath: string): number {
 function copyDbFiles(src: string, dest: string): void {
   mkdirSync(join(dest, '..'), { recursive: true });
   copyFileSync(src, dest);
-  for (const suffix of ['-wal', '-shm']) {
+  for (const suffix of WAL_SIDECARS) {
     if (existsSync(src + suffix)) copyFileSync(src + suffix, dest + suffix);
   }
 }
 
 /** Remove a db file and its WAL/SHM sidecars, best effort. */
 function removeDbFiles(dbPath: string): void {
-  for (const suffix of ['', '-wal', '-shm']) {
+  for (const suffix of ['', ...WAL_SIDECARS]) {
     try {
       rmSync(dbPath + suffix, { force: true });
     } catch {
@@ -255,7 +262,7 @@ export interface SwapOptions {
  */
 export function swapInto(building: string, target: string, options: SwapOptions = {}): void {
   if (walHasContent(building)) throw new LandscapeSwapError('building_wal_not_folded');
-  for (const suffix of ['-wal', '-shm']) rmSync(building + suffix, { force: true });
+  for (const suffix of WAL_SIDECARS) rmSync(building + suffix, { force: true });
   if (existsSync(target)) {
     let quiesced = false;
     try {
@@ -273,7 +280,7 @@ export function swapInto(building: string, target: string, options: SwapOptions 
       if (quiesced) quiesceTarget(target);
     }
   }
-  for (const suffix of ['-wal', '-shm']) rmSync(target + suffix, { force: true });
+  for (const suffix of WAL_SIDECARS) rmSync(target + suffix, { force: true });
   fsyncFile(building);
   renameSync(building, target);
   fsyncDirectory(dirname(resolve(target)));
@@ -322,7 +329,7 @@ function gateDbFile(dbPath: string): void {
  * moves exactly it. A failure leaves the caller's build-then-swap to drop both files. Every copy runs it, raw too.
  */
 function compactBuild(building: string): void {
-  const vacuumed = `${building}.vacuum`;
+  const vacuumed = vacuumOf(building);
   removeDbFiles(vacuumed);
   const src = new Database(building);
   applyDurableSync(src);
@@ -345,7 +352,7 @@ function compactBuild(building: string): void {
     out.close();
   }
   removeDbFiles(building);
-  for (const suffix of ['-wal', '-shm', '-journal']) rmSync(vacuumed + suffix, { force: true });
+  for (const suffix of SQLITE_SIDECARS) rmSync(vacuumed + suffix, { force: true });
   renameSync(vacuumed, building);
 }
 
@@ -372,7 +379,7 @@ function immutabilityTriggers(db: Database.Database): { name: string; sql: strin
     db
       .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql IS NOT NULL")
       .all() as { name: string; sql: string }[]
-  ).filter((t) => IMMUTABILITY_TRIGGER_SHAPE.test(t.sql));
+  ).filter((t) => IMMUTABILITY_TRIGGER_SHAPE.test(t.sql) && !isAccessTrigger(t.name));
 }
 
 /**
@@ -387,10 +394,12 @@ function immutabilityTriggers(db: Database.Database): { name: string; sql: strin
  * the finally (guards recreated) and leaves the building db discarded by the caller`s build-then-swap.
  */
 function withImmutabilitySuspended<T>(db: Database.Database, fn: () => T): T {
+  // The access gate's own triggers stay in place (Verwaltung rebuild, M3): the clone's writes to the access tables
+  // (the prior copy's delete, the secret floor on `api_token.secret_hash`) pass by the named reason instead.
   const saved = immutabilityTriggers(db);
   for (const t of saved) db.exec(`DROP TRIGGER IF EXISTS "${t.name}"`);
   try {
-    return fn();
+    return withBothGates(db, 'landscape_copy', fn);
   } finally {
     for (const t of saved) db.exec(t.sql);
   }
@@ -424,8 +433,8 @@ function deleteWorkspace(db: Database.Database, wsId: string): void {
   const tables = tillTables(db);
 
   // CAPTURE the victim rowids per table AGAINST THE INTACT DB, before deleting anything. `workspaceScope`
-  // can fence a table TRANSITIVELY through a parent (e.g. journal_line via account_id -> account); if we
-  // deleted table-by-table in name order, `account` would be emptied before `journal_line`, whose scope
+  // can fence a table TRANSITIVELY through a parent (e.g. journal_line via entry_id -> journal_entry); if we
+  // deleted table-by-table in name order, `journal_entry` would be emptied before `journal_line`, whose scope
   // subquery would then match nothing and leave orphan lines that fail the commit-time FK check. Snapshot
   // the rowids first so deletion ORDER is irrelevant. No table is WITHOUT ROWID, so rowid is always present.
   const victims: { table: string; rids: number[] }[] = [];
@@ -452,6 +461,8 @@ function deleteWorkspace(db: Database.Database, wsId: string): void {
 // --- the core copy (no control-file write; the callers own that) --------------------------------
 
 interface CopyPlanOpts {
+  /** Clause 5: the act this copy stands for, so the copier's judge names it in a refusal. */
+  readonly clause: CopyClause;
   readonly scope: CopyScope;
   readonly sanitize: Sanitization;
   readonly retainSecrets: boolean;
@@ -488,6 +499,39 @@ interface CopyRunResult {
    * so no held link can open the copy at all and the count is 0.
    */
   readonly portalLinksAwaitingHandover: number;
+  /**
+   * Lohn L2 (r8 LOW e, R-L28, R-L33): whether the copied workspaces' shadow payroll files reached the target. Present
+   * only when a raw copy by a seat with `hr.payroll` and `hr.sensitive` staged one; absent on every other copy.
+   */
+  readonly shadowCarried?: boolean;
+  /** `shadow_not_carried` naming the workspaces, when the staged files could not be committed after the swap. */
+  /** `shadow_not_removed`: payroll test files of workspaces the target no longer holds that could not be removed. */
+  readonly warnings?: readonly { readonly code: 'shadow_not_carried' | 'shadow_not_removed'; readonly workspaceIds: readonly string[] }[];
+}
+
+/**
+ * Lohn L2 (Q00 "Backups and copies", r7 critic M3): the shadow payroll file of a copied workspace, snapshotted from the
+ * REAL source book, only at the level `raw` and only for a copier who holds `hr.payroll` and `hr.sensitive` in the
+ * book's root ledger (the copy's own rights judge); null otherwise (a masked level, no judge, a missing right, no file).
+ * `payroll.shadow_in_backup = never` of the source workspace holds here too (`withheld`), and a file this build cannot
+ * read never stops the copy of the book (`unread`, named in the answer).
+ */
+function shadowToCarry(deps: LandscapeDeps, srcEnv: Environment, srcStore: SqliteStore, level: Sanitization, workspaceId: string): ShadowSnapshot | 'withheld' | 'unread' | null {
+  if (level !== 'raw' || !mayKnowShadow(deps, srcEnv, workspaceId)) return null;
+  if (shadowInBackup({ store: srcStore, actor: deps.actor, clock: deps.clock!, ids: deps.ids! }, workspaceId) === 'never') {
+    return shadowExists(srcEnv.db_path, workspaceId) ? 'withheld' : null;
+  }
+  return shadowOrUnread(() => shadowSnapshot(srcEnv.db_path, workspaceId));
+}
+
+/** The workspace ids of a ledger file, read-only. */
+function workspaceIdsOf(dbPath: string): string[] {
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    return (db.prepare('SELECT id FROM "workspace"').all() as { id: string }[]).map((r) => r.id);
+  } finally {
+    db.close();
+  }
 }
 
 /**
@@ -543,9 +587,11 @@ function sweepCopyLeftovers(supportDir: string, ledgerPaths: readonly string[]):
     if (stale) rmSync(dir, { recursive: true, force: true });
   }
   for (const ledger of ledgerPaths) {
-    for (const base of [`${ledger}.building`, `${ledger}.vacuum`]) {
+    for (const base of [buildingOf(ledger), vacuumOf(ledger)]) {
       if (existsSync(base) && olderThan(base, STALE_LEFTOVER_MS)) removeDbFiles(base);
     }
+    // Lohn L2: a shadow file a killed copy or restore staged beside the ledger.
+    shadowDiscardStaging(ledger, STALE_LEFTOVER_MS);
   }
 }
 
@@ -566,7 +612,7 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     return err('landscape_copy_unconfigured', { reason: 'copy requires ids and clock deps' });
   }
   // D258: the one caller of `applySanitization` re-asserts the copy-level gate before any file is touched.
-  const levelRefusal = copyLevelRefusal(deps, { level: opts.sanitize, retainSecrets: opts.retainSecrets, sourceDbPath: srcEnv.db_path, scope: opts.scope });
+  const levelRefusal = copyLevelRefusal(deps, { clause: opts.clause, level: opts.sanitize, retainSecrets: opts.retainSecrets, sourceDbPath: srcEnv.db_path, sourceEnv: srcEnv.name, scope: opts.scope });
   if (levelRefusal !== undefined) return levelRefusal;
 
   mkdirSync(deps.supportDir, { recursive: true });
@@ -579,7 +625,7 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
   writeFileSync(join(scratch, 'owner.pid'), String(process.pid));
   const srcCopyPath = join(scratch, 'source.db');
   const bundleDir = join(scratch, 'bundles');
-  const building = tgtEnv.db_path + '.building';
+  const building = buildingOf(tgtEnv.db_path);
 
   let srcStore: SqliteStore | undefined;
   let buildingStore: SqliteStore | undefined;
@@ -588,6 +634,13 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
   let targetGenerationBefore = null as number | null;
   /** Where the copy of the target's book went, when one was saved before the swap. */
   let targetCopyBeforeUpgrade = null as string | null;
+  /** Lohn L2: the shadow files staged beside the TARGET book, committed only after the swap. */
+  const shadowHandles: ShadowRestoreHandle[] = [];
+  /** Workspaces of the target whose payroll test file did not come along although the copier may carry it. */
+  const shadowNotCarried: string[] = [];
+  let shadowWithheld = false;
+  /** Whether the copier may be told about payroll test files: both rights in every book this copy carries. */
+  let shadowTold = true;
 
   try {
     mkdirSync(bundleDir, { recursive: true });
@@ -691,21 +744,34 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
       const snapshotStore = srcStore;
       const cb = snapshotStore.innerWrite('env_copy', () =>
         createBackup(
-          { store: snapshotStore, clock, ids, actor: deps.actor, backupDir: bundleDir },
+          // SR-C: clause 3 judged this copy at the gate above (`copyLevelRefusal`, asserted again at the top of runCopy).
+          { store: snapshotStore, clock, ids, actor: deps.actor, backupDir: bundleDir, wholeCopyListJudged: 'copy_level_gate' },
           { workspaceId: ws.id, idempotencyKey: `env-copy-cb-${idx}` },
         ),
       );
       if (!cb.ok) return err('copy_snapshot_failed', { workspace: ws.id, cause: cb });
+      // Lohn L2: the shadow file comes from the REAL source path and is staged beside the REAL target path.
+      const carry = shadowToCarry(deps, srcEnv, srcStore, opts.sanitize, ws.id);
+      const shadow = typeof carry === 'string' ? null : carry;
       const rb = restoreBackup(
         // The Testmandant links survive this restore (an ordinary restore clears them) so the re-point
         // below can send each one to its Testmandant's copy; the sweep clears the rest.
-        { store: buildingStore, clock, ids, actor: deps.actor, backupDir: bundleDir, keepSiblingTestmandantLinks: true },
+        // Clause 5 (critic V2): the load judges this book on the caller's authority before a row of it is read.
+        {
+          store: buildingStore, clock, ids, actor: deps.actor, backupDir: bundleDir, keepSiblingTestmandantLinks: true, copyAuthority: landscapeAuthority(deps, opts.clause, srcEnv),
+          ...(shadow !== null ? { shadowStaging: 'caller' as const, shadowHandles, shadowCarry: { snapshot: shadow, bookPath: tgtEnv.db_path } } : {}),
+        },
         { source: (cb as unknown as { artifactRef: string }).artifactRef, newWorkspaceName: ws.name, confirmed: true },
       );
+      // A clause 5 refusal is the answer itself (it names the book and the clause), never a failed restore.
+      if (!rb.ok && (rb as { clause?: unknown }).clause === opts.clause) return rb;
       if (!rb.ok) return err('copy_restore_failed', { workspace: ws.id, cause: rb });
       const newWsId = (rb as unknown as { workspaceId: string }).workspaceId;
       portalLinksAwaitingHandover += (rb as unknown as { portalLinksAwaitingHandover?: number }).portalLinksAwaitingHandover ?? 0;
       newWsIds.push(newWsId);
+      if (carry === 'withheld') shadowWithheld = true;
+      if (!mayKnowShadow(deps, srcEnv, ws.id)) shadowTold = false;
+      if (carry === 'unread' || (shadow !== null && !shadowHandles.some((h) => h.workspaceId === newWsId))) shadowNotCarried.push(newWsId);
       provenance[ws.id] = newWsId; // SOURCE workspace id -> the TARGET id minted for it this run.
       idx += 1;
     }
@@ -760,6 +826,12 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     const publishReset = resetPublishDial(db, ids, scopeIds);
     const ebicsConnectionsRetired = retireCopiedEbicsConnections(db, scopeIds);
 
+    // M01 (critic L1): an instance copy rebuilds the target file, but the target's instance table (who administers
+    // this environment, and its append-only log) belongs to the environment, not to the copied books. It is carried
+    // across the rebuild, after the sanitize pass, so the target keeps its own admins and its log as they were. The
+    // source's instance rows never travel (no restore carries them). A mandate copy builds on the target's own file.
+    if (opts.scope.kind === 'instance' && ledgerFilePresent(tgtEnv.db_path)) carryInstanceTables(tgtEnv.db_path, buildingStore);
+
     // PHASE 4 verify: the built payload must be at THIS build`s schema generation (finding #6: a source
     // newer than the target is refused earlier; here we assert the rebuilt target is current), then the
     // invariant gate runs on the checkpointed file, and only a passing build is swapped in.
@@ -797,6 +869,27 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     });
     swapped = true;
 
+    // Lohn L2: the staged files land first, then no shadow file outlives its workspace in the target (r7 critic M3: an
+    // instance copy replaced them all, a mandate refresh deleted its prior copy, a stale target was re-copied without
+    // one). The swapped book cannot be undone, so neither step turns the copy into a failure: what did not land and
+    // what could not be removed is named in the answer (R-L28).
+    for (const h of shadowHandles) {
+      try {
+        h.commit();
+      } catch {
+        if (!h.committed()) shadowNotCarried.push(h.workspaceId);
+      }
+    }
+    const swept = shadowDeleteAllExcept(tgtEnv.db_path, workspaceIdsOf(tgtEnv.db_path));
+    const shadowWarnings = [
+      ...(shadowNotCarried.length > 0 ? [{ code: 'shadow_not_carried' as const, workspaceIds: shadowNotCarried }] : []),
+      ...(shadowTold && swept.left.length > 0 ? [{ code: 'shadow_not_removed' as const, workspaceIds: swept.left }] : []),
+    ];
+    const shadowAnswer: Pick<CopyRunResult, 'shadowCarried' | 'warnings'> = {
+      ...(shadowHandles.length > 0 || shadowNotCarried.length > 0 || shadowWithheld ? { shadowCarried: shadowNotCarried.length === 0 && !shadowWithheld } : {}),
+      ...(shadowWarnings.length > 0 ? { warnings: shadowWarnings } : {}),
+    };
+
     const targetSizeBytes = (() => {
       try {
         return statSync(tgtEnv.db_path).size;
@@ -815,6 +908,7 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
       ebicsConnectionsRetired,
       portalLinksAwaitingHandover: opts.retainSecrets ? portalLinksAwaitingHandover : 0,
       targetCopyBeforeUpgrade,
+      ...shadowAnswer,
     };
     return ok({ run: runResult });
   } catch (e) {
@@ -846,7 +940,15 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     }
     if (!swapped) {
       removeDbFiles(building);
-      removeDbFiles(`${building}.vacuum`);
+      removeDbFiles(vacuumOf(building));
+    }
+    // Lohn L2: a staged shadow file that was not committed is discarded on every way out.
+    for (const h of shadowHandles) {
+      try {
+        h.discard();
+      } catch {
+        // best effort
+      }
     }
     try {
       rmSync(scratch, { recursive: true, force: true });
@@ -892,10 +994,14 @@ export const MASKED_COPIES_SETTING = 'environments.masked_copies';
 
 /** What the copy-level gate judges: the level, the secret override, and the workspaces whose data moves. */
 export interface CopyLevelAsk {
+  /** Clause 5: the act this copy stands for (`env_copy`, `env_create_copy`, `env_reset`). */
+  readonly clause: CopyClause;
   readonly level: Sanitization;
   readonly retainSecrets: boolean;
   /** The SOURCE environment's ledger file: the workspaces in scope and their settings are read from it. */
   readonly sourceDbPath: string;
+  /** The SOURCE environment's name: the clause 5 judge resolves each book's root from it (re-cut 4.1). */
+  readonly sourceEnv: string;
   readonly scope: CopyScope;
 }
 
@@ -953,8 +1059,25 @@ function workspacesWithoutMaskedCopies(sourceDbPath: string, scope: CopyScope): 
  *     does for the env verbs (`INSTANCE_WIDE_DIAL_ACTIONS`). The masking still leaks real data (D253: free
  *     text, stored files, camt.053 payer names and amounts in `content_hash` / `entry_key`, raw file pages
  *     without VACUUM) and returns with the D253 rebuild. Fails closed: an unread switch is `off`.
+ *  3. SR-C (A24 US-A24.85): a carried book on `payroll.gl_detail = summary` needs the copier to hold every right on its
+ *     list (`hr.payroll`, `hr.sensitive`) in that book, at every level (`wholeCopyListRefusal`).
  */
 export function copyLevelRefusal(deps: LandscapeDeps, ask: CopyLevelAsk): Result | undefined {
+  // Clause 5 first (critic V2): every book the copy would carry, enumerated from the SOURCE ledger, is judged by the
+  // copier's judge, so the plan answers what the load will (the load asks it again per book, `portability.ts`).
+  const authority = landscapeAuthority(deps, ask.clause, { name: ask.sourceEnv, db_path: ask.sourceDbPath });
+  // Re-cut 4.1 step 1: an unreadable source enumerates nothing, so it refuses instead of judging nothing.
+  const carried = carriedWorkspaceIds(ask.sourceDbPath, ask.scope);
+  if (carried === null) {
+    return err('copy_source_unreadable', { source: ask.sourceEnv, path: ask.sourceDbPath, clause: ask.clause, reason: 'the source ledger cannot be read, so the books it carries cannot be judged' });
+  }
+  for (const id of carried) {
+    const refusal = judgeCopiedBook(authority, id, 'plan');
+    if (refusal !== null) return refusal;
+  }
+  // Clause 3 (SR-C, A24 US-A24.85): a carried book whose list is not empty needs every listed right, at every level.
+  const listRefusal = wholeCopyListRefusal(deps, ask, carried);
+  if (listRefusal !== undefined) return listRefusal;
   if (deps.governedSeat === true && ask.retainSecrets) {
     return err('retain_secrets_needs_person', {
       reason: 'a copy that keeps live bank and access secrets can reach a real bank, so only a person may make one',
@@ -978,6 +1101,262 @@ export function copyLevelRefusal(deps: LandscapeDeps, ask: CopyLevelAsk): Result
     }
   }
   return undefined;
+}
+
+/**
+ * CLAUSE 3 (SR-C, A24 US-A24.85, D296): a whole-book copy of a listed book needs every listed right. For every book the
+ * copy carries, the list is read from the SOURCE ledger, where the data that moves lives (`wholeCopyList`; an
+ * unreadable ledger counts as filled), and the api layer's judge (`listJudge`) unions it with the LIVE list of the
+ * book's root, where its owner sets `payroll.gl_detail` (SR-C critic F1: the strictest answer wins, as for the restore;
+ * a copy environment taken before the switch to `summary` still carries the book's payroll rows). The judge answers
+ * which rights the copier lacks in that book, by `capabilityFor` in the root ledger; any missing right refuses
+ * `permission_denied` naming the rights and the book, before a file is written. The level does not matter: a masked
+ * copy still carries amounts and payer names (the D253 note above). `runCopy` asserts this gate again, so `env_copy`,
+ * `env_create policy=copy` and `env_reset` of a copy environment all meet it. With both lists empty (today,
+ * `per_person`) the judge answers [] and nothing is refused; without a judge an empty source list is not asked.
+ */
+function wholeCopyListRefusal(deps: LandscapeDeps, ask: CopyLevelAsk, carried: readonly string[]): Result | undefined {
+  const lists = carriedLists(ask.sourceDbPath, carried);
+  for (const id of carried) {
+    const list = lists.get(id) ?? WHOLE_COPY_RIGHTS;
+    if (deps.listJudge === undefined) {
+      if (list.length === 0) continue;
+      return err('copy_unjudged', { clause: ask.clause, workspaceId: id, reason: 'a copy of a listed book needs the rights judge (listJudge)' });
+    }
+    // Asked for EVERY carried book, an empty source list included (SR-C critic F1): the judge unions in the root book's
+    // LIVE list, so a copy environment taken before the book switched to `summary` does not carry it onward.
+    const judged = deps.listJudge({ sourceWorkspaceId: id, sourceDbPath: ask.sourceDbPath, sourceEnv: ask.sourceEnv, list });
+    if (!Array.isArray(judged)) return judged as Result;
+    if (judged.length > 0) return err('permission_denied', wholeCopyRefusalDetail(id, judged, { clause: ask.clause, source: ask.sourceEnv }));
+  }
+  return undefined;
+}
+
+/** The list of every carried book, read in one read-only open of the source ledger; unreadable: every list filled. */
+function carriedLists(sourceDbPath: string, carried: readonly string[]): Map<string, readonly string[]> {
+  const out = new Map<string, readonly string[]>();
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(sourceDbPath, { readonly: true, fileMustExist: true });
+    for (const id of carried) out.set(id, wholeCopyList(db, id));
+  } catch {
+    for (const id of carried) out.set(id, WHOLE_COPY_RIGHTS);
+  } finally {
+    db?.close();
+  }
+  return out;
+}
+
+/**
+ * Clause 5 (critic V2): the authority this copier loads books on. The api layer's judge, required by type on
+ * `LandscapeDeps`; an untyped direct engine call (a test) that leaves it out acts as the person who holds the file.
+ */
+function landscapeAuthority(deps: LandscapeDeps, clause: CopyClause, source: Pick<Environment, 'name' | 'db_path'>): CopyAuthority {
+  const judge = (deps as { copyJudge?: LandscapeDeps['copyJudge'] }).copyJudge ?? (() => null);
+  // Re-cut 4.1 step 2: the judge is told where the book lives, so it resolves the root and never reads the session.
+  return { kind: 'clause5', clause, judge: (ask) => judge({ ...ask, sourceDbPath: source.db_path, sourceEnv: source.name }) };
+}
+
+/**
+ * Re-cut 4.1 step 1: the books a copy of `scope` carries, read from the source ledger, or null when it cannot be read
+ * (a missing file, an unreadable one). The mandate shortcut opens the ledger too, so an unreadable source refuses
+ * whatever the scope; a mandate id the ledger does not hold is still carried and judged (its root refuses).
+ */
+function carriedWorkspaceIds(sourceDbPath: string, scope: CopyScope): string[] | null {
+  if (!ledgerFilePresent(sourceDbPath)) return null;
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(sourceDbPath, { readonly: true, fileMustExist: true });
+    const all = (db.prepare('SELECT id FROM "workspace" ORDER BY id').all() as { id: string }[]).map((r) => r.id);
+    return scope.kind === 'mandate' ? [scope.workspaceId] : all;
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+/** One hop's ledger answer: whether the book is there, or the ledger cannot be read. */
+function bookInLedger(dbPath: string, workspaceId: string): boolean | 'unreadable' {
+  if (!ledgerFilePresent(dbPath)) return 'unreadable';
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    return db.prepare('SELECT 1 FROM "workspace" WHERE id = ?').get(workspaceId) !== undefined;
+  } catch {
+    return 'unreadable';
+  } finally {
+    db?.close();
+  }
+}
+
+/**
+ * A root that could not be resolved. `undecided`: it cannot be told which registered environment the ledger belongs to (one
+ * could not be looked at, or two on this file disagree), as opposed to a recorded chain that is known to be broken. It then
+ * carries the ledgers that could hold the root, so a rights rule can ask whether anything is listed in one of them.
+ */
+export interface BrokenRoot {
+  readonly broken: string;
+  readonly undecided?: readonly string[];
+}
+
+/**
+ * Every ledger here that could hold a book's root: of an environment that is no copy, or that another one was copied from.
+ * One that was never filled holds nothing and is left out; `main`'s always counts, so a missing one is not read as empty.
+ */
+function possibleRoots(file: LandscapeControlFile): string[] {
+  const envs = Object.values(file.environments);
+  const sources = new Set(envs.map((e) => e.source_env));
+  return envs
+    .filter((e) => (e.source_env === null || sources.has(e.name)) && (e.guard_tier === 'protected' || !ledgerAbsent(e.db_path)))
+    .map((e) => e.db_path);
+}
+
+/** The source ids whose recorded copy in `env` is this book. */
+const sourcesOf = (env: Environment, workspaceId: string): string[] =>
+  Object.entries(env.copy_provenance ?? {}).filter(([, target]) => target === workspaceId).map(([source]) => source);
+
+/**
+ * WHICH REGISTERED ENVIRONMENT SPEAKS for a book in the ledger at `dbPath`, asked of ALL environments on that file: two
+ * records can share one file on a disk that folds letter case (`Develop` beside the tier `develop`, before the create check
+ * knew). In this order:
+ *
+ *   1. the one whose `copy_provenance` holds this book: a recorded copy is positive evidence, whatever else is there;
+ *   2. else a copy environment (`source_env`), once EVERY copy environment on the file has a map that describes this ledger,
+ *      so that "not in the map" does mean "made here" (re-cut 10.3);
+ *   3. else any of them: no record says the book is a copy, so it is its own root.
+ *
+ * It refuses only a real ambiguity: two records that name different sources for the same book. Refusing every shared file
+ * would take a restore that main allows from exactly the installs that cannot separate the two themselves.
+ *
+ * A copy environment whose ledger cannot be looked at refuses only where it could change the answer: its map names this
+ * book; or nothing else decides, and either no readable record has this file or it has no map to go by. `named` is the
+ * environment the control file itself led to: when that one is no copy, an unreadable copy elsewhere says nothing about it.
+ *
+ * For the person who HOLDS THE FILE (`holder`, `isFileHolder`) only the first counts: a map that names this book. A folder
+ * that may not be opened is no evidence that the open file, whose real path is known, lies in it, and the tier `test` is a
+ * copy environment without a map on every install (D278: critic r2, F1). Everybody else is refused while it is undecided.
+ */
+function recordFor(file: LandscapeControlFile, dbPath: string, workspaceId: string, named: string | undefined, holder: boolean): { readonly record: Environment | undefined } | BrokenRoot {
+  const { same, unknown } = environmentsOnLedger(file.environments, dbPath);
+  const isCopy = (e: Environment): boolean => e.source_env !== null;
+  const holds = (e: Environment): boolean => isCopy(e) && sourcesOf(e, workspaceId).length > 0;
+  const holders = same.filter(holds);
+  const decided = holders.length > 0 || (named !== undefined && file.environments[named]?.source_env === null);
+  const hidden = unknown.find((e) => isCopy(e) && (holds(e) || (!holder && !decided && (same.length === 0 || (e.copy_provenance ?? null) === null))));
+  if (hidden !== undefined) return { broken: `ledger_unreadable:${hidden.name}`, undecided: possibleRoots(file) };
+  if (holders.length > 0) {
+    const origins = new Set(holders.map((e) => JSON.stringify([e.source_env, sourcesOf(e, workspaceId).sort()])));
+    if (origins.size > 1) return { broken: `ambiguous_environment:${holders.map((e) => e.name).sort().join(',')}`, undecided: possibleRoots(file) };
+    return { record: holders[0] };
+  }
+  const copies = same.filter(isCopy);
+  for (const env of copies) {
+    const map = env.copy_provenance;
+    if (map === undefined || map === null) return { broken: `no_copy_provenance:${env.name}` };
+    // Every recorded target must be in the ledger. A map whose targets are gone (re-keyed or rebuilt since) cannot prove
+    // that a book is not a copy: refuse.
+    for (const target of Object.values(map)) {
+      const there = bookInLedger(dbPath, target);
+      if (there === 'unreadable') return { broken: `ledger_unreadable:${env.name}` };
+      if (!there) return { broken: `provenance_targets_absent:${env.name}` };
+    }
+  }
+  return { record: copies[0] ?? same[0] };
+}
+
+/**
+ * Re-cut 4.1 step 3: the ROOT of a book in the ledger at `dbPath`, by the provenance the host recorded in the control
+ * file (`source_env`, `copy_provenance`), never by session input. Walk: take the record that speaks for the book in this
+ * file (`recordFor`), find the source id whose recorded copy it is, step to `source_env`, prove the source is in that
+ * ledger, repeat until an environment with no source. A book no map lists was made inside that environment and is its own
+ * root (re-cut 10.3), and so is a book in a ledger no environment is registered for. Refuses (`broken`) a missing
+ * environment, a copy environment with no map (made before `copy_provenance`, 07.09.2026: `env_reset` records it), a
+ * stale entry (a mandate re-source keeps old entries, re-cut 10.2), an ambiguous map, a cycle, an unreadable ledger.
+ * `holder`: the caller holds the ledger files; the strict answer is the default (`recordFor`).
+ */
+export function resolveRootInLedger(file: LandscapeControlFile, dbPath: string, workspaceId: string, envName?: string, holder = false): CopyRoot | BrokenRoot {
+  const seen = new Set<string>();
+  let at: { readonly dbPath: string; readonly name?: string | undefined } = { dbPath, name: envName };
+  let id = workspaceId;
+  for (;;) {
+    const found = recordFor(file, at.dbPath, id, at.name, holder);
+    if ('broken' in found) return found;
+    const env = found.record;
+    if (env === undefined || env.source_env === null) return { dbPath: at.dbPath, workspaceId: id, env: at.name ?? env?.name };
+    if (seen.has(env.name)) return { broken: 'provenance_cycle' };
+    seen.add(env.name);
+    const sources = sourcesOf(env, id);
+    if (sources.length === 0) return { dbPath: at.dbPath, workspaceId: id, env: at.name ?? env.name };
+    if (sources.length > 1) return { broken: `ambiguous_provenance:${env.name}` };
+    const parent = file.environments[env.source_env];
+    if (parent === undefined) return { broken: `source_environment_missing:${env.source_env}` };
+    const present = bookInLedger(parent.db_path, sources[0]!);
+    if (present === 'unreadable') return { broken: `ledger_unreadable:${parent.name}` };
+    if (!present) return { broken: `stale_provenance:${env.name}` };
+    at = { dbPath: parent.db_path, name: parent.name };
+    id = sources[0]!;
+  }
+}
+
+/** The root of a book in environment `envName` (`resolveRootInLedger` from that environment's ledger). */
+export function resolveRootBook(file: LandscapeControlFile, envName: string, workspaceId: string, holder = false): CopyRoot | BrokenRoot {
+  const env = file.environments[envName];
+  return env === undefined ? { broken: `environment_missing:${envName}` } : resolveRootInLedger(file, env.db_path, workspaceId, envName, holder);
+}
+
+/** Re-cut 4.1: the root of a carried book, reading the control file read-only (a copy never reaches here without one). */
+export function resolveCopiedBookRoot(deps: LandscapeDeps, envName: string, workspaceId: string, holder = false): CopyRoot | BrokenRoot {
+  let file: LandscapeControlFile;
+  try {
+    file = readOrBootstrap(deps);
+  } catch (e) {
+    return { broken: `control_file_unreadable:${e instanceof Error ? e.message : String(e)}` };
+  }
+  return resolveRootBook(file, envName, workspaceId, holder);
+}
+
+/**
+ * Re-cut 4.2: where a bundle's book has its root on this install, for the restore's step 0, when the ledger the session has
+ * OPEN does not hold it (the caller asked its own store: that is the file actually open, not the path a new session would
+ * open). Asks the other ledgers of this install: `ledgers` first (the book this computer opens next, which may have been
+ * adopted since the session started), then every registered environment's by name; the one that holds the book starts the walk.
+ * `undefined` when no ledger here holds it (an import); `broken` when the walk breaks or a ledger that might hold it
+ * cannot be read (fail closed). A ledger that does not exist holds no book: absent, not unreadable.
+ */
+export function locateBookRoot(file: LandscapeControlFile | null, ledgers: readonly string[], workspaceId: string, holder = false): CopyRoot | BrokenRoot | undefined {
+  const envs = Object.values(file?.environments ?? {}).sort((a, b) => a.name.localeCompare(b.name));
+  const places: { dbPath: string; name?: string }[] = [...ledgers.map((dbPath) => ({ dbPath })), ...envs.map((e) => ({ dbPath: e.db_path, name: e.name }))];
+  let unreadable: string | undefined;
+  for (const { dbPath, name } of places) {
+    if (ledgerAbsent(dbPath)) continue;
+    const present = bookInLedger(dbPath, workspaceId);
+    if (present === 'unreadable') unreadable ??= name ?? 'configured';
+    else if (present) return file === null ? { dbPath, workspaceId } : resolveRootInLedger(file, dbPath, workspaceId, name, holder);
+  }
+  return unreadable !== undefined ? { broken: `ledger_unreadable:${unreadable}` } : undefined;
+}
+
+/**
+ * Clause 5 (Verwaltung rebuild, security review 18.12.2026): EVERY workspace a copy request would carry, enumerated
+ * from the SOURCE environment's own ledger (the control file names it; a `mandate:<id>` scope carries that one book),
+ * never from the caller's session. The api layer judges each one, so a book the judge never saw cannot ride along in
+ * an instance copy. Null when the request names no known source or scope (the copy itself answers that error).
+ */
+export function copySourceWorkspaceIds(deps: LandscapeDeps, input: { source?: unknown; scope?: unknown }): string[] | null {
+  const sourceName = typeof input.source === 'string' ? input.source : '';
+  if (sourceName.length === 0) return null;
+  const scope = parseScope(input.scope);
+  if ('error' in scope) return null;
+  let file: LandscapeControlFile;
+  try {
+    file = readOrBootstrap(deps);
+  } catch {
+    return null;
+  }
+  const srcEnv = file.environments[sourceName];
+  if (srcEnv === undefined) return null;
+  return sourceWorkspaceIds(srcEnv.db_path, scope);
 }
 
 /** The SOURCE workspaces a copy of `scope` moves, read from the source ledger (empty when it cannot be read). */
@@ -1041,11 +1420,14 @@ function secretsAction(retain: boolean): 'neutralized' | 'retained_owner_overrid
   return retain ? 'retained_owner_override' : 'neutralized';
 }
 
-/** Guard the target of a copy: never `main` (by data root AND guard tier), and down-only by tier rank. */
-function guardCopyTarget(srcEnv: Environment, tgtEnv: Environment, mainDbPath: string): Result | undefined {
-  if (tgtEnv.guard_tier === 'protected' || resolvePath(tgtEnv.db_path) === resolvePath(mainDbPath)) {
-    return err('environment_protected', { name: tgtEnv.name, reason: 'main is protected against copy INTO (the landscape law)' });
-  }
+/** Guard the target of a copy: never `main` or a ledger in use (`ledgerActRefusal`), and down-only by tier rank. */
+function guardCopyTarget(deps: LandscapeDeps, file: LandscapeControlFile, srcEnv: Environment, tgtEnv: Environment): Result | undefined {
+  const inUse = ledgerActRefusal(deps, file.environments, tgtEnv, 'main is protected against copy INTO (the landscape law)');
+  return inUse ?? guardCopyDown(srcEnv, tgtEnv);
+}
+
+/** Data flows down only, by tier rank. All a NEW target needs: `newDataRootRefusal` judged its place. */
+function guardCopyDown(srcEnv: Environment, tgtEnv: Environment): Result | undefined {
   if (!canCopyDown(srcEnv.tier_rank, tgtEnv.tier_rank)) {
     return err('copy_not_down', {
       source: srcEnv.name,
@@ -1058,16 +1440,19 @@ function guardCopyTarget(srcEnv: Environment, tgtEnv: Environment, mainDbPath: s
   return undefined;
 }
 
-function resolvePath(p: string): string {
-  return resolve(p);
-}
-
 /** The source must exist on disk and not be newer than this build (finding #6). */
 function guardSource(srcEnv: Environment): Result | undefined {
   if (!ledgerFilePresent(srcEnv.db_path)) {
     return err('source_data_missing', { source: srcEnv.name, dbPath: srcEnv.db_path });
   }
-  const gen = rawSchemaGeneration(srcEnv.db_path);
+  let gen: number;
+  try {
+    gen = rawSchemaGeneration(srcEnv.db_path);
+    // Re-cut 4.1 step 1: a file SQLite opens lazily but cannot read is unreadable, not an unexpected error.
+    if (carriedWorkspaceIds(srcEnv.db_path, { kind: 'instance' }) === null) throw new Error('the workspace table cannot be read');
+  } catch (e) {
+    return err('copy_source_unreadable', { source: srcEnv.name, path: srcEnv.db_path, reason: e instanceof Error ? e.message : String(e) });
+  }
   if (gen > SCHEMA_GENERATION) {
     return err('source_schema_newer', {
       source: srcEnv.name,
@@ -1107,7 +1492,7 @@ export function envCopy(deps: LandscapeDeps, input: CopyInput): Result {
   const tgtEnv = file.environments[targetName];
   if (tgtEnv === undefined) return err('environment_not_found', { name: targetName, role: 'target' });
 
-  const targetGuard = guardCopyTarget(srcEnv, tgtEnv, deps.mainDbPath);
+  const targetGuard = guardCopyTarget(deps, file, srcEnv, tgtEnv);
   if (targetGuard !== undefined) return targetGuard;
   const srcGuard = guardSource(srcEnv);
   if (srcGuard !== undefined) return srcGuard;
@@ -1134,7 +1519,7 @@ export function envCopy(deps: LandscapeDeps, input: CopyInput): Result {
   }
 
   // D258: the copy-level gate, before the plan so an unconfirmed call shows the refusal too.
-  const levelRefusal = copyLevelRefusal(deps, { level: sanitize, retainSecrets, sourceDbPath: srcEnv.db_path, scope });
+  const levelRefusal = copyLevelRefusal(deps, { clause: 'env_copy', level: sanitize, retainSecrets, sourceDbPath: srcEnv.db_path, sourceEnv: srcEnv.name, scope });
   if (levelRefusal !== undefined) return levelRefusal;
   // D253 (D259): how the copy masks, also before the plan.
   const masking = resolveCopyMasking(deps, { level: sanitize, sourceDbPath: srcEnv.db_path, scope, input: input as Record<string, unknown> });
@@ -1160,7 +1545,7 @@ export function envCopy(deps: LandscapeDeps, input: CopyInput): Result {
   }
 
   const priorProvenance = tgtEnv.copy_provenance ?? {};
-  const copied = runCopy(deps, srcEnv, tgtEnv, { scope, sanitize, retainSecrets, scaleFactor, priorProvenance, policy: masking?.policy });
+  const copied = runCopy(deps, srcEnv, tgtEnv, { clause: 'env_copy', scope, sanitize, retainSecrets, scaleFactor, priorProvenance, policy: masking?.policy });
   if (!copied.ok) return copied;
   const run = (copied as unknown as { run: CopyRunResult }).run;
 
@@ -1199,6 +1584,9 @@ export function envCopy(deps: LandscapeDeps, input: CopyInput): Result {
     sanitize,
     secrets: secretsAction(retainSecrets),
     phases: phases('verify'),
+    // Lohn L2 (R-L28, R-L33): only when a raw copy by a seat with both rights staged a shadow payroll file.
+    ...(run.shadowCarried !== undefined ? { shadowCarried: run.shadowCarried } : {}),
+    ...(run.warnings !== undefined ? { warnings: run.warnings } : {}),
     summary: {
       workspacesCopied: run.workspacesCopied,
       piiCellsMasked: run.sanitize.piiCellsMasked,
@@ -1266,20 +1654,13 @@ export function envCreateCopy(deps: LandscapeDeps, input: CreateCopyInput): Resu
       ? input.dbPath.trim()
       : join(deps.environmentsRoot, name, 'till.db');
 
-  // DATA ROOT protection (finding #3): never alias main`s volume, never collide with an existing root.
-  if (resolvePath(dbPath) === resolvePath(deps.mainDbPath)) {
-    return err('data_root_is_main', { dbPath, reason: 'a non-main environment may not point its data root at main`s volume' });
-  }
-  for (const other of Object.values(file.environments)) {
-    if (resolvePath(other.db_path) === resolvePath(dbPath)) {
-      return err('data_root_collision', { dbPath, collidesWith: other.name });
-    }
-  }
+  const taken = newDataRootRefusal(deps, file.environments, name, dbPath);
+  if (taken !== undefined) return taken;
 
   // PATH CONFINEMENT (M01 security review F1, D59 critic): the copy path is confined too. Without this,
   // `env_create policy:'copy' dbPath:<anywhere>` wrote a sanitised copy of `main` onto any host path the
   // process could reach (the critic's F1 bypass). Same fence as the synthetic/live path in `envCreate`.
-  const confined = confineDataRoot(dbPath, deps.environmentsRoot, file.environments);
+  const confined = confineDataRoot(dbPath, deps.environmentsRoot);
   if ('rejected' in confined) return confined.rejected;
   const resolvedDb = confined.resolvedDb;
 
@@ -1305,12 +1686,12 @@ export function envCreateCopy(deps: LandscapeDeps, input: CreateCopyInput): Resu
     seed: null,
   };
 
-  const targetGuard = guardCopyTarget(srcEnv, tgtEnv, deps.mainDbPath);
+  const targetGuard = guardCopyDown(srcEnv, tgtEnv);
   if (targetGuard !== undefined) return targetGuard;
   const srcGuard = guardSource(srcEnv);
   if (srcGuard !== undefined) return srcGuard;
   // D258: the copy-level gate, before the plan and before the new data root is written.
-  const levelRefusal = copyLevelRefusal(deps, { level: sanitize, retainSecrets, sourceDbPath: srcEnv.db_path, scope });
+  const levelRefusal = copyLevelRefusal(deps, { clause: 'env_create_copy', level: sanitize, retainSecrets, sourceDbPath: srcEnv.db_path, sourceEnv: srcEnv.name, scope });
   if (levelRefusal !== undefined) return levelRefusal;
   // D253 (D259): how the copy masks, also before the plan.
   const masking = resolveCopyMasking(deps, { level: sanitize, sourceDbPath: srcEnv.db_path, scope, input: input as Record<string, unknown> });
@@ -1338,7 +1719,7 @@ export function envCreateCopy(deps: LandscapeDeps, input: CreateCopyInput): Resu
     });
   }
 
-  const copied = runCopy(deps, srcEnv, tgtEnv, { scope, sanitize, retainSecrets, scaleFactor, priorProvenance: {}, policy: masking?.policy });
+  const copied = runCopy(deps, srcEnv, tgtEnv, { clause: 'env_create_copy', scope, sanitize, retainSecrets, scaleFactor, priorProvenance: {}, policy: masking?.policy });
   if (!copied.ok) return copied;
   const run = (copied as unknown as { run: CopyRunResult }).run;
 
@@ -1365,6 +1746,9 @@ export function envCreateCopy(deps: LandscapeDeps, input: CreateCopyInput): Resu
     sanitize,
     secrets: secretsAction(retainSecrets),
     phases: phases('verify'),
+    // Lohn L2 (R-L28, R-L33): only when a raw copy by a seat with both rights staged a shadow payroll file.
+    ...(run.shadowCarried !== undefined ? { shadowCarried: run.shadowCarried } : {}),
+    ...(run.warnings !== undefined ? { warnings: run.warnings } : {}),
     summary: {
       workspacesCopied: run.workspacesCopied,
       piiCellsMasked: run.sanitize.piiCellsMasked,
@@ -1395,9 +1779,8 @@ export function envResetCopy(deps: LandscapeDeps, input: ResetCopyInput): Result
   if (env.data_policy !== 'copy') {
     return err('not_a_copy_environment', { name, dataPolicy: env.data_policy });
   }
-  if (env.guard_tier === 'protected' || resolvePath(env.db_path) === resolvePath(deps.mainDbPath)) {
-    return err('environment_protected', { name, reason: 'main is protected against reset' });
-  }
+  const inUse = ledgerActRefusal(deps, file.environments, env, 'main is protected against reset');
+  if (inUse !== undefined) return inUse;
   if (name === file.active && input.force !== true) {
     return err('environment_active', { name, hint: 'switch away first' });
   }
@@ -1410,13 +1793,13 @@ export function envResetCopy(deps: LandscapeDeps, input: ResetCopyInput): Result
   const sanitize: Sanitization = (env.sanitization as Sanitization | null) ?? 'raw';
   const scope: CopyScope = { kind: 'instance' };
 
-  const targetGuard = guardCopyTarget(srcEnv, env, deps.mainDbPath);
+  const targetGuard = guardCopyTarget(deps, file, srcEnv, env);
   if (targetGuard !== undefined) return targetGuard;
   const srcGuard = guardSource(srcEnv);
   if (srcGuard !== undefined) return srcGuard;
   // D258: a reset re-copies at the environment's STORED level (the bootstrap `test` tier stores
   // pseudonymize), so the same copy-level gate decides it, plan included.
-  const levelRefusal = copyLevelRefusal(deps, { level: sanitize, retainSecrets: false, sourceDbPath: srcEnv.db_path, scope });
+  const levelRefusal = copyLevelRefusal(deps, { clause: 'env_reset', level: sanitize, retainSecrets: false, sourceDbPath: srcEnv.db_path, sourceEnv: srcEnv.name, scope });
   if (levelRefusal !== undefined) return levelRefusal;
   // D253 rebuild (D259, security review): a raw reset refreshes the real books into the environment, the owner's act
   // as a raw env_copy is (the A24 boundary cannot see the stored level, so the engine asks the caller's grant).
@@ -1443,7 +1826,7 @@ export function envResetCopy(deps: LandscapeDeps, input: ResetCopyInput): Result
     });
   }
 
-  const copied = runCopy(deps, srcEnv, env, { scope, sanitize, retainSecrets: false, priorProvenance: env.copy_provenance ?? {}, policy: masking?.policy });
+  const copied = runCopy(deps, srcEnv, env, { clause: 'env_reset', scope, sanitize, retainSecrets: false, priorProvenance: env.copy_provenance ?? {}, policy: masking?.policy });
   if (!copied.ok) return copied;
   const run = (copied as unknown as { run: CopyRunResult }).run;
 
@@ -1467,6 +1850,9 @@ export function envResetCopy(deps: LandscapeDeps, input: ResetCopyInput): Result
     source: sourceName,
     sanitize,
     phases: phases('verify'),
+    // Lohn L2 (R-L28, R-L33): only when a raw copy by a seat with both rights staged a shadow payroll file.
+    ...(run.shadowCarried !== undefined ? { shadowCarried: run.shadowCarried } : {}),
+    ...(run.warnings !== undefined ? { warnings: run.warnings } : {}),
     summary: {
       workspacesCopied: run.workspacesCopied,
       secretRowsNeutralized: run.secrets.rowsNeutralized,

@@ -104,6 +104,40 @@ describe('Warehouses, the list + detail', () => {
     expect(screen.getByText(de.warehouses.locations.type.staging)).toBeInTheDocument();
   });
 
+  it('the gear offers the city and the description; the code and the name stay', async () => {
+    renderSurface({ ...baseCanned(), warehouse_list: ok({ warehouses: [WAREHOUSE({ city: 'Musterwil' })] }) });
+    await screen.findByRole('row', { name: /ZH-MAIN/ });
+    expect(screen.queryByText('Musterwil')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /Ansicht/ }));
+    const box = (key: string) => document.querySelector(`[data-list="warehouses"] [data-column="${key}"] [role="checkbox"]`)!;
+    for (const key of ['code', 'name']) expect(box(key)).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(box('city'));
+    expect(await screen.findByText('Musterwil')).toBeInTheDocument();
+    // The stock of a warehouse has its columns there only while one is open.
+    expect(document.querySelector('[data-list="warehouse-balance"]')).toBeNull();
+    await userEvent.keyboard('{Escape}');
+    await openWarehouse();
+    await screen.findByText('RECV');
+    await userEvent.click(screen.getByRole('button', { name: /Ansicht/ }));
+    expect(document.querySelector('[data-list="warehouse-balance"]')).not.toBeNull();
+  });
+
+  it('the location tree keeps its order: no head sorts or filters, and its columns are chosen in the gear', async () => {
+    render(
+      tree(
+        { ...baseCanned(), location_tree: ok({ warehouseId: 'wh_1', tree: [LOCATION({ id: 'z', code: 'ZZ', name: 'Zuerst' }), LOCATION({ id: 'a', code: 'AA', name: 'Danach', depth: 1 })] }) },
+        'ws_test',
+        false,
+        '/warehouses?focus=wh_1',
+      ),
+    );
+    const table = await screen.findByRole('table', { name: de.warehouses.locations.title });
+    await within(table).findByText('ZZ');
+    expect(within(table).queryByRole('button', { name: de.warehouses.locations.col.code })).toBeNull();
+    expect(within(table).queryByRole('button', { name: `Filter ${de.warehouses.locations.col.type}` })).toBeNull();
+    expect(within(table).getAllByRole('row').slice(1).map((r) => r.textContent?.slice(0, 2))).toEqual(['ZZ', 'AA']);
+  });
+
   it('shows the empty state with a create CTA when there are no warehouses', async () => {
     renderSurface({ ...baseCanned(), warehouse_list: ok({ warehouses: [] }) });
     expect(await screen.findByText(de.warehouses.empty.title)).toBeInTheDocument();
@@ -146,6 +180,53 @@ describe('Warehouses, create', () => {
     const call = asked.find((a) => a.action === 'warehouse_create');
     expect(call?.input.code).toBe('BE-01');
     expect(call?.input.idempotencyKey).toBeTypeOf('string');
+  });
+
+  it('an emptied city is cleared, not left at its old value', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    render(
+      <TillClientProvider client={new TillClient(fakeTransport({ ...baseCanned(), warehouse_list: ok({ warehouses: [{ ...WAREHOUSE(), city: 'Musterwil', description: 'Halle' }] }), warehouse_update: ok({ warehouse: WAREHOUSE() }) }, asked))}>
+        <I18nProvider>
+          <WorkspaceProvider initialId="ws_test">
+            <MemoryRouter>
+              <Warehouses />
+            </MemoryRouter>
+          </WorkspaceProvider>
+        </I18nProvider>
+      </TillClientProvider>,
+    );
+    await openWarehouse();
+    await userEvent.click((await screen.findAllByRole('button', { name: new RegExp(`^${de.warehouses.edit}`) }))[0]!);
+    await userEvent.clear(screen.getByDisplayValue('Musterwil'));
+    await userEvent.clear(screen.getByDisplayValue('Halle'));
+    await userEvent.click(screen.getByText(de.warehouses.save));
+    await waitFor(() => expect(asked.some((a) => a.action === 'warehouse_update')).toBe(true));
+    const patch = asked.find((a) => a.action === 'warehouse_update')?.input.patch as Record<string, unknown>;
+    expect(patch.city).toBeNull();
+    expect(patch.description).toBeNull();
+  });
+
+  it('a location shows its stored description; type and description emptied are cleared', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    render(
+      <TillClientProvider client={new TillClient(fakeTransport({ ...baseCanned(), location_tree: ok({ warehouseId: 'wh_1', tree: [LOCATION({ description: 'Tor 3' })] }), location_update: ok({ location: LOCATION() }) }, asked))}>
+        <I18nProvider>
+          <WorkspaceProvider initialId="ws_test">
+            <MemoryRouter>
+              <Warehouses />
+            </MemoryRouter>
+          </WorkspaceProvider>
+        </I18nProvider>
+      </TillClientProvider>,
+    );
+    await openWarehouse();
+    await userEvent.click(await screen.findByText('Receiving'));
+    await userEvent.clear(await screen.findByDisplayValue('Tor 3'));
+    await userEvent.click(screen.getByRole('combobox', { name: de.warehouses.locations.field.type }));
+    await userEvent.click(await screen.findByRole('option', { name: de.warehouses.locations.field.noType }));
+    await userEvent.click(screen.getByText(de.warehouses.save));
+    await waitFor(() => expect(asked.some((x) => x.action === 'location_update')).toBe(true));
+    expect(asked.find((x) => x.action === 'location_update')?.input.patch).toEqual({ name: 'Receiving', locationType: null, description: null });
   });
 
   it('surfaces the engine rejection in the drawer without closing it', async () => {
@@ -311,8 +392,8 @@ describe('Warehouses, a write in flight across a workspace switch (critic round 
     );
     const user = userEvent.setup();
     await user.click(await screen.findByText(de.warehouses.newWarehouse));
-    await user.type(screen.getByLabelText(de.warehouses.field.code), 'BE-01');
-    await user.type(screen.getByLabelText(de.warehouses.field.name), 'Bern');
+    await user.type(screen.getByLabelText(de.warehouses.field.code, { selector: 'input' }), 'BE-01');
+    await user.type(screen.getByLabelText(de.warehouses.field.name, { selector: 'input' }), 'Bern');
     await user.click(screen.getByText(de.warehouses.save));
     await waitFor(() => expect(asked.some((a) => a.action === 'warehouse_create')).toBe(true));
     expect(asked.find((a) => a.action === 'warehouse_create')?.input.workspaceId).toBe('ws_a');
@@ -331,5 +412,25 @@ describe('Warehouses, a write in flight across a workspace switch (critic round 
     await user.click(screen.getByText(de.warehouses.newWarehouse));
     await screen.findByRole('dialog');
     expect(screen.queryByText(de.warehouses.errors.duplicate_code)).not.toBeInTheDocument();
+  });
+});
+
+describe('Warehouses, a half-typed new warehouse (D315)', () => {
+  it('is there again after the page changed, and the form opens empty once saved', async () => {
+    const canned: Canned = { ...baseCanned(), warehouse_list: ok({ warehouses: [] }), warehouse_create: ok({ warehouse: WAREHOUSE() }) };
+    const open = async () => {
+      const page = renderSurface(canned);
+      await userEvent.click(await screen.findByText(de.warehouses.empty.cta));
+      return { page, name: screen.getByLabelText(de.warehouses.field.name) };
+    };
+    let form = await open();
+    await userEvent.type(form.name, 'Bern Lager');
+    form.page.unmount();
+    form = await open();
+    expect(form.name).toHaveValue('Bern Lager');
+    await userEvent.click(screen.getByText(de.warehouses.save));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    form.page.unmount();
+    expect((await open()).name).toHaveValue('');
   });
 });

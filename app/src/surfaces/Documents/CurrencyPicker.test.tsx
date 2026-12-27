@@ -21,6 +21,9 @@ import DocumentsSurface from './index';
 import profileFixture from '../Setup/company-profile.fixture.json';
 import rateFixture from './exchange-rate.fixture.json';
 
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
+
 type Canned = Record<string, RestResponse | ((input: Record<string, unknown>) => RestResponse)>;
 
 function fakeTransport(canned: Canned): Transport {

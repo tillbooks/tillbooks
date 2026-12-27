@@ -24,6 +24,10 @@ import { getAction } from '../../dist/api/registry.js';
 import { SEATED_ACTORS } from '../../dist/core/access/index.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
+// Verwaltung unit 2: the local agent seat is governed and never writes access on a provisioned book (person_only); the
+// local owner here is the studio seat, the file holder in person.
+const localOwnerDeps = () => ({ ...freshDeps(), actor: 'studio' });
+
 /**
  * Seats a provisioned workspace holds before any invitee, derived from the engine's own actor set.
  *
@@ -44,7 +48,7 @@ const call = (deps, name, input) => getAction(name).run(deps, input);
  * `user.actor_id` is the whole of local authentication.
  */
 function twoTenants() {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
 
   deps.actor = 'studio';
   const alpha = mintWorkspace(deps, 'Alpha GmbH', 'ti-alpha-ws');
@@ -56,7 +60,7 @@ function twoTenants() {
   });
   assert.equal(alphaInvite.ok, true, JSON.stringify(alphaInvite));
 
-  deps.actor = 'agent';
+  deps.actor = 'studio';
   const beta = mintWorkspace(deps, 'Beta GmbH', 'ti-beta-ws');
   const betaInvite = call(deps, 'invite_member', {
     workspaceId: beta.workspaceId,
@@ -88,7 +92,7 @@ test('H-TENANT: list_members answers one workspace, never the store', () => {
     "Alpha's list must hold its own owner seats and its own invitee, and nothing of Beta's",
   );
 
-  deps.actor = 'agent';
+  deps.actor = 'studio';
   const inBeta = call(deps, 'list_members', { workspaceId: beta.workspaceId });
   assert.equal(inBeta.ok, true);
   const betaEmails = inBeta.members.map((m) => m.email);
@@ -113,7 +117,7 @@ test('H-TENANT: a role defined in one workspace is invisible and unassignable in
   });
   assert.equal(role.ok, true, JSON.stringify(role));
 
-  deps.actor = 'agent';
+  deps.actor = 'studio';
   const betaRoles = call(deps, 'list_roles', { workspaceId: beta.workspaceId });
   assert.equal(betaRoles.ok, true);
   assert.equal(
@@ -189,7 +193,7 @@ test("H-TENANT: set_role cannot change another workspace's member", () => {
     "a set_role issued in Alpha changed a member of Beta",
   );
   // And Beta's own list still reads the untouched role, through the verb rather than the table.
-  deps.actor = 'agent';
+  deps.actor = 'studio';
   const listed = call(deps, 'list_members', { workspaceId: beta.workspaceId });
   assert.equal(listed.members.find((m) => m.memberId === betaInvite.memberId).role, 'treuhaender');
 });
@@ -197,7 +201,7 @@ test("H-TENANT: set_role cannot change another workspace's member", () => {
 test("H-TENANT: define_role and archive_role cannot reshape another workspace's role", () => {
   const { deps, alpha, beta } = twoTenants();
 
-  deps.actor = 'agent';
+  deps.actor = 'studio';
   const betaRole = call(deps, 'define_role', {
     workspaceId: beta.workspaceId,
     name: 'Nur Beta',
@@ -237,7 +241,7 @@ test('H-TENANT: provisioning one workspace does not gate the other, and a role i
   // Both halves matter and they fail in opposite directions. If `isProvisioned` lost its tenant
   // predicate, claiming Alpha would lock every other book on the machine. If `memberFor` lost its
   // tenant predicate, Alpha's owner would silently own Beta as well.
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   deps.actor = 'studio';
   const alpha = mintWorkspace(deps, 'Alpha GmbH', 'ti-p-alpha');
   const beta = mintWorkspace(deps, 'Beta GmbH', 'ti-p-beta');
@@ -251,7 +255,7 @@ test('H-TENANT: provisioning one workspace does not gate the other, and a role i
   assert.equal(invited.ok, true, JSON.stringify(invited));
 
   // Beta is untouched, so it is still unprovisioned and open to anyone.
-  deps.actor = 'agent';
+  deps.actor = 'studio';
   const betaMe = call(deps, 'whoami', { workspaceId: beta.workspaceId });
   assert.equal(betaMe.provisioned, false, 'claiming Alpha gated Beta as well');
   const betaPost = call(deps, 'post_entry', {
@@ -304,7 +308,7 @@ test('H-TENANT: the Bewilligungsverlauf of one workspace is not the other worksp
   // Under Saldo NO rate is stamped on a journal line, so this history is the ONLY evidence of what a
   // filed period was computed with. A leak here would not be a privacy question, it would put another
   // company's approved rates on the screen where an operator checks their own filings.
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   deps.actor = 'studio';
   const alpha = mintWorkspace(deps, 'Alpha Gastro GmbH', 'ti-s-alpha');
   const beta = mintWorkspace(deps, 'Beta Bau GmbH', 'ti-s-beta');
@@ -357,7 +361,7 @@ test('H-TENANT: the Bewilligungsverlauf of one workspace is not the other worksp
 });
 
 test('H-TENANT: the Art. 88 Abs. 6 election is per workspace as well as per Steuerperiode', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   deps.actor = 'studio';
   const alpha = mintWorkspace(deps, 'Alpha Gastro GmbH', 'ti-e-alpha');
   const beta = mintWorkspace(deps, 'Beta Gastro GmbH', 'ti-e-beta');

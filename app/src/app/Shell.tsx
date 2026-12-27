@@ -28,19 +28,23 @@ import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useT } from '../i18n';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { DensityToggle } from '../components/DensityToggle';
+import { RoleViewBar, useRoleViewOpen } from './RoleViewBar';
 import { WorkspaceSwitcher } from '../components/WorkspaceSwitcher';
 import { useFeedback } from '../components/FeedbackProvider';
-import { Tooltip, TooltipPortalContext } from '../components/Tooltip';
+import { Tooltip, TooltipOffContext, TooltipPortalContext } from '../components/Tooltip';
 import { IconButton } from '../components/IconButton';
 import { VOCABULARY } from '../components/icons';
-import { CapabilitiesProvider } from '../lib/CapabilitiesProvider';
 import { BookZoneGate } from '../lib/BookZoneGate';
+import { PersonGate } from '../lib/PersonGate';
 import { DemoBanner } from '../surfaces/Onboarding';
 import { SearchPalette } from '../surfaces/Search';
 import { NavIcon } from './nav-icons';
+import { ScrollKeeper } from './ScrollKeeper';
 import { MenuCustomiseEntry, MenuEditHeadButton, MenuSection, RouteCount } from './NavTree';
 import { PageViewMenu } from '../components/PageViewMenu';
-import { surfaceByNavId } from './nav';
+import { isNavParent, surfaceByNavId, type NavGroup } from './nav';
+import { LockMark } from './LockMark';
+import { useCapabilities } from '../lib/capabilities';
 import { FavouritesRail } from './FavouritesRail';
 import { IconRail } from './IconRail';
 import { RailResizer } from './RailResizer';
@@ -53,12 +57,18 @@ import { ShortcutSheet } from './ShortcutSheet';
 import { AttentionBadge, NotificationBell, SlotBoundary } from './chrome';
 import { RailStatusMenu } from './RailStatusMenu';
 import { CardFinish } from './finish';
+import { PageRoomProvider, useMenuFold } from '../lib/pageRoom';
 import { usePref, type PrefValue } from '../lib/prefs';
+import { ReadyReturnToast } from '../components/ReadyReturnToast';
 import { ReleaseToast } from '../components/WhatsNew';
 import { UpdateMenuMark, UpdateNotice } from '../components/UpdateNotice';
+import { WarningAgentSheet } from '../components/WarningAgentSheet';
+import { WarningLine } from '../components/WarningLine';
 import { menuFootSlotRef } from '../components/noticeSlot';
 import { IdentityChip, IdentityGate, ServedShellGate } from './identity';
 import { TenantRouteReset, WorkspaceResolver, useWorkspaceId } from './workspace';
+import { AgentDock } from './agent/AgentDock';
+import { AgentProvider } from './agent/store';
 
 /** D187: how long a pointer rests on the collapsed strip before the whole menu slides open. A quick pass
  *  across it on the way to the page opens nothing. */
@@ -205,7 +215,7 @@ function useIsNarrow(): boolean {
 /**
  * F-05: a hash on a client-side navigation scrolls its target into view. A browser only honours
  * `#id` on a full document load; after `pushState` nothing moves, so a door like
- * `/operations#data-title` would land at the top of Betrieb with the panel out of sight. The target
+ * `/operations#sync-title` would land at the top of Betrieb with the panel out of sight. The target
  * usually mounts a beat after the route (the surface reads before it renders), so this polls a few
  * frames for it, then scrolls <main> so the target sits just below the sticky surface header. Renders
  * nothing; inert without a hash.
@@ -246,13 +256,33 @@ function HashAnchor() {
  */
 /** The row pitches the rail steps through to fit (owner, 21.10.2026: "shrink when needed depending on
  *  screen size"): 30px is the D138 rhythm, 24px the floor (the WCAG 2.2 target spacing). */
-const RAIL_PITCHES = [30, 28, 26, 24] as const;
+export const RAIL_PITCHES = [30, 28, 26, 24] as const;
 
 /**
- * Fit the rail to the screen: keep the 30px pitch while the nav band's rows fit its height, and step
- * the pitch down (28, 26, 24) only as far as needed when they would overflow; at 24 it scrolls. The
- * phone drawer keeps its 44px rows and is never stepped. Measured on the DOM (a data attribute, no
- * React state, no preference), again whenever the band resizes or its rows change.
+ * The height the nav band's rows take with every group and parent FOLDED: the band's content less every top-level
+ * child list (`.rail-tree-body`, open or still closing). A folded body costs 0px (its -2px margin cancels its gap),
+ * so taking away the bodies' own heights leaves the collapsed menu, whatever is open right now.
+ */
+export function collapsedRailHeight(el: HTMLElement): number {
+  const style = window.getComputedStyle(el);
+  const gap = parseFloat(style.rowGap) || 0;
+  const kids = [...el.children].filter((child) => child instanceof HTMLElement && window.getComputedStyle(child).display !== 'none');
+  let height = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0) + gap * Math.max(0, kids.length - 1);
+  for (const child of kids) height += child.getBoundingClientRect().height;
+  for (const body of el.querySelectorAll<HTMLElement>('.rail-tree-body')) {
+    if (body.parentElement?.closest('.rail-tree-body') !== null) continue;
+    height -= body.getBoundingClientRect().height;
+  }
+  return height;
+}
+
+/**
+ * Fit the rail to the WINDOW (owner, 21.10.2026), never to what is open (owner, 21.12.2026: "I open something, it opens
+ * below, done"): keep the 30px pitch while the COLLAPSED menu fits the band, and step it down (28, 26, 24) only as far
+ * as that needs. The pitch is decided again when the band itself resizes (the window, the head or the footer) or its
+ * rows change (a pin, the editor), never when a group opens or closes: an opened group is a body that grows below its
+ * header, so nothing above it moves and the band scrolls past its end (with no visible bar). The phone drawer keeps its
+ * 44px rows and is never stepped. Measured on the DOM (a data attribute, no React state, no preference).
  */
 function useRailFit(ref: { current: HTMLDivElement | null }, narrow: boolean): void {
   useEffect(() => {
@@ -262,13 +292,23 @@ function useRailFit(ref: { current: HTMLDivElement | null }, narrow: boolean): v
       for (const pitch of RAIL_PITCHES) {
         if (pitch === 30 || narrow) el.removeAttribute('data-pitch');
         else el.setAttribute('data-pitch', String(pitch));
-        if (narrow || el.scrollHeight <= el.clientHeight) return;
+        if (narrow || collapsedRailHeight(el) <= el.clientHeight + 0.5) return;
       }
     };
     fit();
     if (typeof ResizeObserver === 'undefined' || typeof MutationObserver === 'undefined') return;
-    const resize = new ResizeObserver(fit);
+    // Only the band's own box: its rows growing (a group opening) never resizes it, it is a flex column's free height.
+    let width = el.clientWidth;
+    let height = el.clientHeight;
+    const resize = new ResizeObserver(() => {
+      if (el.clientWidth === width && el.clientHeight === height) return;
+      width = el.clientWidth;
+      height = el.clientHeight;
+      fit();
+    });
     resize.observe(el);
+    // Rows added or removed (a pin, the editor, a hidden page). A group's rows stay mounted, so opening one is no
+    // mutation here; and if one were, the collapsed height it measures is the same, so the pitch holds.
     const rows = new MutationObserver(fit);
     rows.observe(el, { childList: true, subtree: true });
     return () => {
@@ -296,6 +336,11 @@ function StripSearch({ words = false }: { words?: boolean }) {
     );
   }
   return <IconButton icon="search" context={t('palette.trigger')} small className="rail-icon-btn rail-strip-search" aria-keyshortcuts="Meta+K Control+K" onClick={() => openPalette()} />;
+}
+
+/** Where the menu marks «Einstellungen»: its own routes, and the page of the templates for customers, which is reached from there (the page picked on 24.12.2026). */
+function marksSettings(pathname: string): boolean {
+  return isSettingsPath(pathname) || pathname === '/contact-templates' || pathname === '/contact-templates/';
 }
 
 /** The two Einstellungen routes (D216 E3: one shell for both). */
@@ -338,7 +383,7 @@ function SettingsMenuRow({ onNavigate }: { onNavigate: () => void }) {
       <Link
         to="/settings"
         className="rail-link rail-settings-link"
-        aria-current={isSettingsPath(pathname) ? 'page' : undefined}
+        aria-current={marksSettings(pathname) ? 'page' : undefined}
         onClick={onNavigate}
       >
         <SettingsGlyph size={16} className="rail-icon" />
@@ -363,6 +408,7 @@ function RailViewMenu() {
       align="left"
       icon="customize"
       name={t('nav.view.open')}
+      tables={false}
       extra={(close) => (
         <button
           type="button"
@@ -380,6 +426,10 @@ function RailViewMenu() {
   );
 }
 
+/** The menu's pages top to bottom, groups and parents dissolved. */
+const railLeafIds = (rail: readonly NavGroup[]): string[] =>
+  rail.flatMap((g) => g.items.flatMap((n) => (isNavParent(n) ? n.children.map((c) => c.navId) : [n.navId])));
+
 const PHONE_BAR_DEFAULT = ['overview', 'attention', 'bank-inbox'] as const;
 
 /** D222 point 6: the bar at the bottom of the phone (`nav.phone = bar`, the default): three pages with their
@@ -390,7 +440,11 @@ function PhoneBar({ drawerOpen, onMenu, onNavigate }: { drawerOpen: boolean; onM
   const { pathname } = useLocation();
   const { openPalette } = useKeyboard();
   const [pages] = usePref<PrefValue>('nav.phone_bar');
-  const chosen = Array.isArray(pages) && pages.length === 3 && pages.every((id) => typeof id === 'string' && surfaceByNavId(id) !== undefined) ? (pages as string[]) : [...PHONE_BAR_DEFAULT];
+  const { locked, showLocked, rail } = useRail();
+  const picked = Array.isArray(pages) && pages.length === 3 && pages.every((id) => typeof id === 'string' && surfaceByNavId(id) !== undefined) ? (pages as string[]) : [...PHONE_BAR_DEFAULT];
+  // start-1: a page this person cannot open gives its place to the next page of her menu, so the bar keeps its three.
+  const opens = (id: string): boolean => showLocked || !locked.has(id);
+  const chosen = [...new Set([...picked.filter(opens), ...railLeafIds(rail)])].slice(0, picked.length);
   return (
     <nav className="phone-bar" aria-label={t('nav.phoneBar.label')}>
       {chosen.map((navId) => {
@@ -413,6 +467,7 @@ function PhoneBar({ drawerOpen, onMenu, onNavigate }: { drawerOpen: boolean; onM
             <span className="phone-bar-icon">
               <NavIcon name={surface.icon ?? 'overview'} />
               {surface.path === '/attention' ? <AttentionBadge /> : <RouteCount path={surface.path} />}
+              <LockMark navId={navId} className="lock-mark--corner" />
             </span>
             <span className="phone-bar-word">{t(surface.labelKey)}</span>
           </a>
@@ -442,7 +497,7 @@ function SettingsStripEntry() {
   const [entry] = usePref<string>('settings.menu_entry');
   const { pathname } = useLocation();
   if (entry === 'gear') return null;
-  const here = isSettingsPath(pathname);
+  const here = marksSettings(pathname);
   return (
     <>
       <div className="rail-icons-sep" aria-hidden="true" />
@@ -465,7 +520,7 @@ function SettingsEntry() {
   const t = useT();
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const here = isSettingsPath(pathname);
+  const here = marksSettings(pathname);
   return (
     <IconButton
       icon="settings"
@@ -490,12 +545,16 @@ function RailNavBody({ onNavigate }: { onNavigate: () => void }) {
       data-fav-style={look.favouriteStyle}
       data-customising={customising ? '' : undefined}
     >
-      {/* A3: the Favoriten section, ABOVE the menu. Renders nothing until the first pin. */}
-      <FavouritesRail onNavigate={onNavigate} />
-      {/* A1 + D178: the Menü section, the personal tree (or its editor) under a folding header. */}
-      <MenuSection onNavigate={onNavigate} />
-      {/* D220 point 1: Einstellungen, the last row after Stammdaten. */}
-      <SettingsMenuRow onNavigate={onNavigate} />
+      {/* The menu is calm (owner, 21.12.2026: "no tooltips in the menu"): no row, count, Mehr or pin opens a bubble;
+          each keeps its words as its accessible name. Only the icon-only Favoriten strip gives its names back. */}
+      <TooltipOffContext.Provider value={true}>
+        {/* A3: the Favoriten section, ABOVE the menu. Renders nothing until the first pin. */}
+        <FavouritesRail onNavigate={onNavigate} />
+        {/* A1 + D178: the Menü section, the personal tree (or its editor) under a folding header. */}
+        <MenuSection onNavigate={onNavigate} />
+        {/* D220 point 1: Einstellungen, the last row after Stammdaten. */}
+        <SettingsMenuRow onNavigate={onNavigate} />
+      </TooltipOffContext.Provider>
     </div>
   );
 }
@@ -522,6 +581,11 @@ function FrameBody() {
   // hamburger, and dismisses when a destination is chosen. Above that width CSS keeps the rail fixed
   // and the hamburger hidden, so `drawerOpen` is inert. `prefers-reduced-motion` is honoured in CSS.
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const { pathname: openedPath } = useLocation();
+  const { refreshIfStale } = useCapabilities();
+  // start-1: opening a page on an old answer asks for the rights again, so a role given elsewhere reaches the menu.
+  useEffect(() => refreshIfStale?.(), [openedPath, refreshIfStale]);
+  const viewing = useRoleViewOpen();
   const hamburgerRef = useRef<HTMLButtonElement | null>(null);
   const railRef = useRef<HTMLElement | null>(null);
 
@@ -547,13 +611,14 @@ function FrameBody() {
   // narrow viewport (where the rail is the hamburger drawer instead). `resizing` suppresses the width
   // transition during a pointer drag, so the rail tracks the pointer instead of lagging behind it.
   const isNarrow = useIsNarrow();
-  const { width, collapsed, setWidth, setCollapsed, reset } = useRailPrefs();
+  const { width, collapsed, setWidth: storeWidth, setCollapsed, reset } = useRailPrefs();
   const [resizing, setResizing] = useState(false);
   // K-05 (D137): before the first workspace exists (the first-run door with nothing selected), every
   // row of a full rail would lead into books that do not exist yet. The rail is then the INERT icon
   // column: no expand, no splitter, no live rows, until a door creates or restores a workspace.
   const { pathname, search } = useLocation();
-  const preWorkspace = useWorkspaceId() === null && pathname === '/first-run';
+  const workspaceNow = useWorkspaceId();
+  const preWorkspace = workspaceNow === null && pathname === '/first-run';
   // D220 point 2: on a settings page with the settings docked beside the menu (`settings.screen_model = docked`), the
   // menu folds to its icons below 1920px wide; its toggle unfolds it again for this visit.
   const [screenModel] = usePref<string>('settings.screen_model');
@@ -577,7 +642,27 @@ function FrameBody() {
   // column shows the REAL menu, headed by "‹ Einstellungen", so every click in the areas panel visibly changes it.
   const [grouping] = usePref<string>('settings.grouping');
   const menuTopic = settingsRail && !settingsFolded && grouping !== 'mine_and_workspace' && isMenuTopic(pathname, search);
-  const iconMode = settingsRail ? settingsFolded : (collapsed || preWorkspace || settingsFold) && !isNarrow;
+  const foldedByPerson = settingsRail ? settingsFolded : (collapsed || preWorkspace || settingsFold) && !isNarrow;
+  // D222: the folded rail carries each icon's word under it (`nav.icon_words`), 80px instead of 56.
+  const [iconWordsPref] = usePref<string>('nav.icon_words');
+  const iconWords = iconWordsPref !== 'off';
+  const iconWidth = settingsRail ? RAIL_ICON_WIDTH : iconWords ? RAIL_WORDS_WIDTH : RAIL_ICON_WIDTH;
+  // D360 (`nav.narrow_page = fold`, the default): a list that lacks room gets the menu's (`lib/pageRoom.ts`).
+  const [narrowPage] = usePref<string>('nav.narrow_page');
+  const fold = useMenuFold({
+    enabled: narrowPage !== 'stay' && !settingsRail && !foldedByPerson && !isNarrow && !customising,
+    open: isNarrow ? 0 : foldedByPerson ? iconWidth : width,
+    folded: iconWidth,
+    now: () => (isNarrow ? 0 : (railRef.current?.getBoundingClientRect().width ?? 0)),
+    page: pathname,
+  });
+  const listFold = fold.folded;
+  const iconMode = foldedByPerson || listFold;
+  // Whoever sizes the menu has it open, also beside a list that lacks room.
+  const setWidth = (next: number) => {
+    fold.keepOpen();
+    storeWidth(next);
+  };
   // D187, the owner's option B: a pointer that RESTS on the collapsed strip (PEEK_DELAY_MS) slides the
   // whole menu open over the page, labels and groups, and it folds back when the pointer leaves. The
   // page under it never moves: a 56px spacer keeps the strip's place while the rail floats. Only a
@@ -603,10 +688,6 @@ function FrameBody() {
   // D216 M1 (`nav.peek_style = pinned`, the default): opened under a resting pointer, the collapsed menu is the pinned
   // menu floating over the page (title, Suchen, the same rows and footer); `strip` keeps D214's strip opening in place.
   const peekPinned = peekStylePref === 'pinned';
-  // D222: the folded rail carries each icon's word under it (`nav.icon_words`), 80px instead of 56.
-  const [iconWordsPref] = usePref<string>('nav.icon_words');
-  const iconWords = iconWordsPref !== 'off';
-  const iconWidth = settingsRail ? RAIL_ICON_WIDTH : iconWords ? RAIL_WORDS_WIDTH : RAIL_ICON_WIDTH;
   // D222 point 6: the phone bar (`nav.phone = bar`, the default) replaces the hamburger below 768px.
   const [phonePref] = usePref<string>('nav.phone');
   const phoneBar = isNarrow && phonePref !== 'drawer';
@@ -656,9 +737,7 @@ function FrameBody() {
           <RailStatusMenu />
         </SlotBoundary>
         <SlotBoundary slot="identity">
-          <CapabilitiesProvider>
-            <IdentityChip iconOnly />
-          </CapabilitiesProvider>
+          <IdentityChip iconOnly />
         </SlotBoundary>
         <SlotBoundary slot="bell">
           <NotificationBell />
@@ -687,13 +766,10 @@ function FrameBody() {
       <SlotBoundary slot="environment">
         <RailStatusMenu />
       </SlotBoundary>
-      {/* M01: the signed-in-identity chip (spec §6, the G15 slot), icon-only in the one row. Its
-          own CapabilitiesProvider, because it renders OUTSIDE <main>'s provider, and it reads the same `whoami` through the sanctioned single source. Silent
-          in local mode: a laptop user has no login and must not be shown a fake one. */}
+      {/* M01: the signed-in-identity chip (spec §6, the G15 slot), icon-only in the one row, from the frame's one
+          `whoami`. Silent in local mode: a laptop user has no login and must not be shown a fake one. */}
       <SlotBoundary slot="identity">
-        <CapabilitiesProvider>
-          <IdentityChip iconOnly />
-        </CapabilitiesProvider>
+        <IdentityChip iconOnly />
       </SlotBoundary>
       {/* G06 bell: a reserved slot, silent until G06 wires a reader. */}
       <SlotBoundary slot="bell">
@@ -720,12 +796,9 @@ function FrameBody() {
   // The folded strip's footer: the identity, the status dot, feedback, light or dark and the gear, stacked.
   const iconFooterEl = (
     <div className={stackedFooter ? 'rail-footer rail-footer--icon rail-footer--strip' : 'rail-footer rail-footer--icon'}>
-      {/* M01: the signed-in-identity chip, its own CapabilitiesProvider because it renders
-          outside <main>'s provider. Icon-only here; silent in local mode. */}
+      {/* M01: the signed-in-identity chip. Icon-only here; silent in local mode. */}
       <SlotBoundary slot="identity">
-        <CapabilitiesProvider>
-          <IdentityChip iconOnly />
-        </CapabilitiesProvider>
+        <IdentityChip iconOnly />
       </SlotBoundary>
       {/* D216 M1: the strip stacks the same icons as the two-line footer's first row (the density lives in the
           status menu); `nav.footer_layout = row` keeps D204's strip with its density glyph. */}
@@ -744,11 +817,11 @@ function FrameBody() {
   );
 
   return (
-    <>
+    <AgentProvider dock={!preWorkspace}>
     {/* D214 round 2: the person's card edge, card radius and row hover, stamped on the root like the density. */}
     <CardFinish />
     <div
-      className={['frame', drawerOpen ? 'frame--drawer-open' : '', phoneBar ? 'frame--phone-bar' : ''].filter(Boolean).join(' ')}
+      className={['frame', drawerOpen ? 'frame--drawer-open' : '', phoneBar ? 'frame--phone-bar' : '', viewing ? 'frame--role-view' : ''].filter(Boolean).join(' ')}
       // D216 X1: the rail's width for what centres on the content column (the update notice).
       style={{ ['--rail-w' as string]: isNarrow ? '0px' : `${iconMode ? iconWidth : width}px` }}
     >
@@ -756,6 +829,7 @@ function FrameBody() {
       <TenantRouteReset />
       {/* F-05: a `#id` on a client-side navigation scrolls its target into view. Renders nothing. */}
       <HashAnchor />
+      <ScrollKeeper />
       {/* WCAG 2.2 bypass-blocks: the first focusable element jumps past the rail to the content. */}
       <a className="skip-link" href="#main-content">
         {t('shell.skipToContent')}
@@ -811,6 +885,10 @@ function FrameBody() {
           }
         }}
       >
+        {/* The whole rail is calm (owner, 21.12.2026: "all of them, as they are self-explanatory"): no icon in the head,
+            the menu or the footer opens a bubble; each keeps its words as its accessible name. Only the icon-only
+            strips (the collapsed menu, the Favoriten icons) give their names back, since they show no words. */}
+        <TooltipOffContext.Provider value={true}>
         {menuTopic ? (
           <>
             <SettingsMenuHead />
@@ -840,7 +918,7 @@ function FrameBody() {
             <div className="rail-head rail-head--icon">
               {!preWorkspace && (
                 <TooltipPortalContext.Provider value={true}>
-                  <RailToggle collapsed onToggle={() => (settingsFold ? setUnfoldSettings(true) : setCollapsed(false))} />
+                  <RailToggle collapsed onToggle={() => (listFold ? fold.keepOpen() : settingsFold ? setUnfoldSettings(true) : setCollapsed(false))} />
                 </TooltipPortalContext.Provider>
               )}
             </div>
@@ -853,6 +931,7 @@ function FrameBody() {
             {/* K-05: inert before the first workspace; the icons stay as the product's outline. */}
             <div className="rail-nav" inert={preWorkspace} data-pre-workspace={preWorkspace ? '' : undefined}>
               {/* D214 M1: peeking, the same strip with its labels; a group's flyout then opens on hover too. */}
+              <TooltipOffContext.Provider value={false}>
               <IconRail
                 onNavigate={() => setDrawerOpen(false)}
                 hoverFlyouts={!peekClick && (!canPeek || peeking)}
@@ -866,6 +945,7 @@ function FrameBody() {
                   )
                 }
               />
+              </TooltipOffContext.Provider>
             </div>
             {/* D187: the locked strip says why it does not react, on hover, instead of nothing. It sits
                 outside the inert column so the pointer can reach it; a screen reader hears the same
@@ -916,6 +996,7 @@ function FrameBody() {
             {rowFooter}
           </>
         )}
+        </TooltipOffContext.Provider>
       </nav>
       {phoneBar && <PhoneBar drawerOpen={drawerOpen} onMenu={() => setDrawerOpen((v) => !v)} onNavigate={() => setDrawerOpen(false)} />}
       {/* D187: while the collapsed rail floats, this keeps the strip's 56px so the page never moves. */}
@@ -925,7 +1006,7 @@ function FrameBody() {
       {!isNarrow && !preWorkspace && !settingsRail && (
         <RailResizer
           width={width}
-          collapsed={collapsed}
+          collapsed={collapsed || listFold}
           controlsId="studio-rail"
           onWidthChange={setWidth}
           onCollapse={() => setCollapsed(true)}
@@ -934,43 +1015,57 @@ function FrameBody() {
         />
       )}
       {/*
-        A24: `whoami` is read once here and published to the tree, because a capability answer is a
-        property of the session and the workspace rather than of any one screen. It wraps only the
-        outlet: the rail and the chrome gate nothing, and a permission read must never delay them.
+        A24: `whoami` is read once for the whole frame (`ServedShellGate` in identity.tsx mounts the one
+        `CapabilitiesProvider`), so the menu, the palette, the chip and the surface under them follow one
+        answer, and a role change on the Zugriff page reaches the menu at once (start-1).
       */}
+      {/* US-A24.32: this tab looks at the company as a role sees it. Outside the scrolling page, so it stays. */}
+      <RoleViewBar />
       <main id="main-content">
-        <CapabilitiesProvider>
-          {/* G12/G03: the one shared workspace-mode banner, above EVERY surface, rendered only while
-              the workspace is not live and rendering nothing otherwise. */}
-          <DemoBanner />
-          {/* M01: the served-access resolver gate. In served mode it shows the "signed in, not a
-              member here" page or the 401-shape "sign-in required" page in place of the surface, from
-              the same `whoami` this provider read. In local mode and for a resolved member it renders
-              the surface unchanged, so nothing changes on a laptop or for an invited user. */}
-          <IdentityGate>
-            {/* F-02: a cold load with no remembered selection opens the newest existing books, and a
-                ledger with none opens on the /first-run door; the surface renders once that is known. */}
-            <WorkspaceResolver>
-              {/* engine-book-day (EBD-7, critic r2 R2-3): no routed surface renders before the ACTIVE workspace's
-                  `time.zone` is known, and a switch remounts it under the new zone, so every default day a
-                  surface computes at mount is the book's day. */}
-              <BookZoneGate>
-                <Outlet />
-              </BookZoneGate>
-            </WorkspaceResolver>
-          </IdentityGate>
-          {/* G16: the command palette, one mount for the whole app, opened from the trigger or Cmd/Ctrl+K.
-              Inside CapabilitiesProvider (it disables denied verb rows) and KeyboardProvider. */}
-          <SearchPalette />
-          {/* O00/O01 (D199): the one release toast (What's new, an update ready or running), silent otherwise. */}
-          {!preWorkspace && <ReleaseToast />}
-          {!preWorkspace && <UpdateNotice />}
-        </CapabilitiesProvider>
+        {/* G12/G03: the one shared workspace-mode banner, above EVERY surface, rendered only while
+            the workspace is not live and rendering nothing otherwise. */}
+        <DemoBanner />
+        {/* O01 §2d (owner's picks, 25. and 26.12.2026): the warning line over every page, only when an error of this
+            version touches this company, with its panel under it; and the agent sheet, for who chose it as the click. */}
+        {!preWorkspace && <WarningLine />}
+        {!preWorkspace && <WarningAgentSheet />}
+        {/* M01: the served-access resolver gate. In served mode it shows the "signed in, not a
+            member here" page or the 401-shape "sign-in required" page in place of the surface, from
+            the same `whoami` this provider read. In local mode and for a resolved member it renders
+            the surface unchanged, so nothing changes on a laptop or for an invited user. */}
+        <IdentityGate>
+          {/* F-02: a cold load with no remembered selection opens the newest existing books, and a
+              ledger with none opens on the /first-run door; the surface renders once that is known. */}
+          <WorkspaceResolver>
+            {/* engine-book-day (EBD-7, critic r2 R2-3): no routed surface renders before the ACTIVE workspace's
+                `time.zone` is known, and a switch remounts it under the new zone, so every default day a
+                surface computes at mount is the book's day. */}
+            <BookZoneGate>
+              {/* What somebody has half typed is theirs: no form mounts before the person is known. */}
+              <PersonGate>
+                <PageRoomProvider value={fold.room}>
+                  <Outlet />
+                </PageRoomProvider>
+              </PersonGate>
+            </BookZoneGate>
+          </WorkspaceResolver>
+        </IdentityGate>
+        {/* G16: the command palette, one mount for the whole app, opened from the trigger or Cmd/Ctrl+K.
+            Inside CapabilitiesProvider (it disables denied verb rows) and KeyboardProvider. */}
+        <SearchPalette />
+        {/* O00/O01 (D199): the one release toast (What's new, an update ready or running), silent otherwise. */}
+        {!preWorkspace && <ReleaseToast />}
+        {!preWorkspace && <UpdateNotice />}
+        {/* A03 §3b: a booking went into a VAT return that is ready (`vat.ready_period_booking` = warn), whichever page made it. */}
+        {!preWorkspace && <ReadyReturnToast />}
       </main>
+      {/* Round 2412-3 (owner, 24.12.2026): the agent of every page docks at the right edge, the page moves beside it. */}
+      {/* Keyed by the company: what was asked in one never stands in the panel of another. */}
+      {!preWorkspace && <AgentDock key={workspaceNow ?? ''} />}
       {/* The shortcut sheet, opened on `?`. Read surface, Esc closes and returns focus to the trigger. */}
       <ShortcutSheet />
     </div>
-    </>
+    </AgentProvider>
   );
 }
 

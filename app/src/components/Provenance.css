@@ -45,7 +45,6 @@
 }
 
 .provenance-trace:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
   border-color: var(--t-focus-border);
 }

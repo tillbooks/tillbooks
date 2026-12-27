@@ -1,0 +1,263 @@
+/* The company profile by channel. The lists are the shared table; what stands here is the open line and the head's marks. */
+.cprof {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  container-type: inline-size;
+}
+.cprof-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+.cprof-aside,
+.cprof-value,
+.cprof-state,
+.cprof-company-name {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+.cprof-open {
+  display: inline-flex;
+}
+.cprof-state svg {
+  flex: none;
+}
+.cprof-value {
+  flex-wrap: wrap;
+}
+.cprof-company {
+  width: auto;
+  max-width: 18rem;
+}
+.cprof-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  height: var(--t-control-h);
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  white-space: nowrap;
+}
+.cprof-chip--act {
+  cursor: pointer;
+}
+.cprof-chip--act:hover,
+.cprof-chip--act[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1px var(--t-border-strong);
+}
+.cprof-warn {
+  color: var(--t-warn);
+}
+.cprof-bad {
+  color: var(--t-danger);
+}
+.cprof-name {
+  font-weight: 600;
+}
+.cprof-dim,
+.cprof-state.is-quiet {
+  color: var(--t-text-dim);
+}
+.cprof-cut {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cprof-nowrap,
+.cprof-state {
+  white-space: nowrap;
+}
+/* Room for the longest word a line can turn to while somebody types in it: the column stands still. */
+td > .cprof-state {
+  min-inline-size: 9rem;
+}
+.cprof-two {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+}
+.cprof-none {
+  margin: 0;
+  color: var(--t-text-dim);
+}
+
+/* The open line: two columns of label and field. No hairline: one that ends at half the width reads as a mistake. */
+.cprof-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 var(--t-space-4);
+  padding-block: var(--t-space-0-5) var(--t-space-2);
+}
+/* The table gives a cell with an icon in it less room than one without; an open line has one height either way. */
+.data-table tbody .data-table-detail-row > td:has(.cprof-fields) {
+  padding-block: 0;
+}
+.cprof-row {
+  display: grid;
+  grid-template-columns: minmax(7rem, 9.5rem) minmax(0, 1fr);
+  align-items: start;
+  gap: 0 var(--t-space-2);
+  min-height: calc(var(--t-control-h) + var(--t-space-1));
+  padding-block: var(--t-space-0-5);
+}
+/* The name stands beside the first line of what it names. */
+.cprof-key,
+.cprof-row > .cprof-value {
+  display: flex;
+  align-items: center;
+  min-height: var(--t-control-h);
+}
+.cprof-value > .field,
+.cprof-value > .select,
+.cprof-value > .combobox,
+.cprof-value > .tooltip-host > .field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+/* The VAT question is a sentence: whole, with its button under it. */
+.cprof-value.is-ask > .select {
+  flex: 1 1 100%;
+}
+.cprof-value > .cprof-small {
+  flex: 0 0 5rem;
+}
+/* An IBAN is read as a whole. */
+.cprof-value > .cprof-long {
+  min-width: 13.75rem;
+}
+.cprof-fact {
+  overflow-wrap: anywhere;
+}
+.cprof-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  color: var(--t-text-dim);
+  border-radius: var(--t-radius-sm);
+}
+/* The mark and what it says stay together; the way back has its own line under them. */
+.cprof-why {
+  grid-column: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  padding-top: var(--t-space-0-5);
+  scroll-margin-block: 72px 24px;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+.cprof-said {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+}
+.cprof-said > svg {
+  margin-block-start: calc((var(--t-lh-md) - 16px) / 2);
+}
+.cprof-why svg {
+  flex: none;
+}
+/* A whole address on the way back may take two lines; it is never cut. */
+.cprof-why > .btn--ghost {
+  height: auto;
+  min-width: 0;
+  margin-inline-start: calc(-1 * var(--t-space-1));
+  white-space: normal;
+  text-align: start;
+}
+
+@container (max-width: 860px) {
+  .cprof-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (max-width: 520px) {
+  .cprof-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--t-space-0-5);
+    padding-block: var(--t-space-1);
+  }
+  .cprof-key,
+  .cprof-row > .cprof-value {
+    min-height: 0;
+  }
+  .cprof-why {
+    grid-column: 1;
+  }
+}
+/* Before and after: a value that does not fit beside the other one goes to the next line whole. */
+.cprof-both {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--t-space-1);
+}
+/* An address that waits, said on another page: a passing toast lies over it, never under it. */
+.cprof-foot {
+  z-index: calc(var(--t-z-overlay) - 1);
+  inline-size: max-content;
+}
+.cprof-foot > svg {
+  flex: none;
+}
+/* Over a message that says something was stored, and on a phone over its row of buttons, never on either. */
+body:has(.wsp-toast:not(.cprof-foot)) .cprof-foot {
+  inset-block-end: 68px;
+}
+@media (max-width: 767px) {
+  body:has(.frame--phone-bar) .cprof-foot {
+    inset-block-end: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+  /* What this page says was stored stands over the row of buttons too, whole on two lines. */
+  body:has(.frame--phone-bar):has(.cprof) .wsp-toast:not(.cprof-foot) {
+    inline-size: max-content;
+    inset-block-end: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+  body:has(.frame--phone-bar):has(.wsp-toast:not(.cprof-foot)) .cprof-foot {
+    inset-block-end: calc(148px + env(safe-area-inset-bottom, 0px));
+  }
+}
+/* Two addresses to choose from, each whole, over the full width of the row. */
+.cprof-why.cprof-choose {
+  grid-column: 1 / -1;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding-block: var(--t-space-1);
+}
+@media (max-width: 767px) {
+  .cprof-why {
+    scroll-margin-block-end: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+}
+.cprof-pair {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--t-space-0-5) var(--t-space-2);
+  flex: 1 0 100%;
+  margin: 0;
+}
+.cprof-pair > div {
+  display: contents;
+}
+.cprof-pair dt {
+  color: var(--t-text-dim);
+}
+.cprof-pair dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

@@ -1,11 +1,11 @@
 ---
 title: "The tool list and call_tool"
-description: "Why your agent sees 50 tools, and how it reaches almost all of the 1165 verbs."
+description: "Why your agent sees 51 tools, and how it reaches almost all of the 1486 verbs."
 ---
 
-TILL has 1165 verbs. An MCP client that lists all of them loads about 1.2 MB of tool definitions
+TILL has 1486 verbs. An MCP client that lists all of them loads about 1.2 MB of tool definitions
 before the agent has done anything, and many clients slow down or cut the list short. So since
-1.0.0-beta.7, `till mcp` lists 50 everyday tools (about 60 KB), and two of them reach almost all the rest.
+1.0.0-beta.7, `till mcp` lists 51 everyday tools (about 60 KB), and two of them reach almost all the rest.
 
 ## The two doors
 
@@ -33,13 +33,13 @@ words. Two other per-call choices sit beside it: `match` (`ranked`, the default,
 `typos` (`one`, the default, or `off`). A query also returns the settings and preferences whose labels
 match, so an agent can find `documents.number_start.invoice` by asking for "invoice number".
 
-## The 50 tools
+## The 51 tools
 
 The list follows the order an agent meets them in:
 
 | Area | Tools |
 |---|---|
-| Orient | `whoami`, `explain_permission`, `workspace_brief`, `list_workspaces`, `hausbuch_notes`, `hausbuch_note_set`, `search_global`, `get_company_profile`, `setup_status` |
+| Orient | `whoami`, `explain_permission`, `workspace_brief`, `list_workspaces`, `hausbuch_notes`, `hausbuch_note_set`, `search_global`, `get_company_profile`, `setup_status`, `get_update_status` |
 | The two doors | `get_api_catalog`, `call_tool` |
 | Ledger | `list_accounts`, `vat_codes`, `list_journal`, `get_entry`, `compose_entry`, `post_entry`, `post_entries`, `reverse_entry`, `list_period_locks`, `trial_balance`, `balance_sheet`, `income_statement` |
 | Bank inbox | `list_bank_inbox`, `book_bank_line`, `book_bank_lines`, `ignore_bank_line`, `reopen_bank_line`, `list_bank_standards`, `set_bank_standard` |
@@ -74,7 +74,7 @@ or set `TILL_MCP_PROFILE=full` in the client's server entry. An unknown profile 
 with an error rather than falling back to a list you did not ask for.
 
 The HTTP endpoint of `till up` (`http://127.0.0.1:8788/mcp`) ignores `TILL_MCP_PROFILE`. It lists the
-same 50 tools unless a person sets `agent.http_tools` to `full`; an agent can only propose that
+same 51 tools unless a person sets `agent.http_tools` to `full`; an agent can only propose that
 change. See [permissions](/mcp/permissions#settings).
 
 ## Ask before you call

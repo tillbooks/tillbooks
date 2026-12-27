@@ -16,7 +16,7 @@
  * duplicated all of that (the `.recurring__table` rules, the numeric alias, the confirm scrim/panel,
  * the bespoke header type and the redundant input/focus rules) is deleted. What remains here is only
  * what is genuinely Recurring-specific: the panel/actions layout, the inline editor form fields, the
- * schedule badges and reason prose, the name-as-link cell, and the inline run-history detail panel.
+ * schedule badges and reason prose, and the detail that opens below its row.
  */
 
 .recurring {
@@ -66,6 +66,10 @@
 }
 
 .recurring__lines {
+  /* The other fields' width (a text field's 22rem), so the form has one right edge. */
+  max-width: 22rem;
+  /* A fieldset is as wide as its content by default, which pushed the price off the drawer. */
+  min-width: 0;
   border: 0;
   margin: 0;
   padding: 0;
@@ -83,14 +87,20 @@
 
 .recurring__lineRow {
   display: grid;
-  /* D234 W3 (US-A12.12): description, quantity, unit, price, VAT, remove; a refusal line spans the row. */
-  grid-template-columns: minmax(12rem, 2fr) minmax(5rem, 1fr) minmax(5rem, 1fr) minmax(7rem, 1fr) minmax(11rem, 1.5fr) auto;
+  /* D234 W3 (US-A12.12), inside a 480px drawer and a phone: the description over the full width, then quantity,
+     unit and price, then VAT and remove; a refusal line spans the row. */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--t-space-1);
   align-items: end;
 }
 
+.recurring__lineRow > :first-child,
 .recurring__lineRow > .recurring__fieldError {
   grid-column: 1 / -1;
+}
+
+.recurring__lineRow > .recurring__lineVat {
+  grid-column: span 2;
 }
 
 /* The A06 picker slot (C15): aligned with the inputs beside it. */
@@ -127,22 +137,6 @@
   color: var(--t-text-dim);
 }
 
-/* The name opens the history: a real button styled as the row's link, so it is keyboard-reachable. */
-.recurring__nameLink {
-  border: 0;
-  background: none;
-  color: var(--t-text);
-  font: inherit;
-  padding: 0;
-  cursor: pointer;
-  text-decoration: none;
-  text-underline-offset: 0.2em;
-}
-
-.recurring__nameLink:hover {
-  text-decoration: underline;
-}
-
 /* A small NEUTRAL badge, no new colour (spec §6): auto-issue is a fact, not a warning. */
 .recurring__badge {
   margin-left: var(--t-space-0-5);
@@ -157,28 +151,68 @@
   color: var(--t-text-dim);
 }
 
+/* In the list a reason is a sentence beside one-line columns: it wraps in its own room, never cut. */
+.data-table[data-fill] td > .recurring__reason {
+  display: inline-block;
+  width: max-content;
+  max-width: 32ch;
+  white-space: normal;
+  vertical-align: top;
+}
+
 .recurring__detail {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-1);
-  background: var(--t-bg-soft);
-  border-radius: var(--t-radius-md);
-  padding: var(--t-space-2);
 }
 
-.recurring__detail h2 {
+/* The tables inside the open Serie: no head of theirs sticks (the list's own head does), and their first and last
+   cells end where the detail's text ends, never a cell padding further in. */
+.recurring__detail .data-table thead th {
+  position: static;
+}
+
+.recurring__detail .data-table :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+
+.recurring__detail .data-table :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+/* The open Serie's own name, whole, whatever the row above has room for. */
+.recurring__open {
   margin: 0;
-  font-size: 1.05rem;
   font-weight: 600;
 }
 
-.recurring__historyEmpty {
-  margin: 0;
-  color: var(--t-text-dim);
+/* The open Serie's acts: edit at the left edge, the icons at the right one. */
+.recurring__acts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-1);
 }
 
-.recurring__detail .btn {
+.recurring__actIcons {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  margin-inline-start: auto;
+}
+
+.recurring__detail > .btn,
+.recurring__preview > .btn {
   align-self: flex-start;
+}
+
+.recurring__dropped {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.recurring__dropped .status-word {
+  white-space: normal;
 }
 
 .recurring__hint {
@@ -208,11 +242,108 @@
   gap: var(--t-space-1);
 }
 
+/* The reason field gives way to the panel, so opening it on a phone never widens the list. */
+.recurring__skip > :first-child {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 12rem;
+  max-width: 22rem;
+}
+
+.recurring__skip .field {
+  width: 100%;
+  min-width: 0;
+}
+
 /* D234 W3 (US-A12.27): the next invoice in the Serie detail, its lines and their net, then the VAT and the total. */
 .recurring__preview {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-0-5);
+}
+
+.recurring__subhead {
+  margin: 0;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  font-weight: 600;
+}
+
+/* The next invoice: what it holds at the left, its figures on one right edge. */
+.recurring__next {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  margin: 0;
+}
+
+.recurring__next > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+}
+
+.recurring__next dd {
+  margin: 0;
+  flex: none;
+}
+
+.recurring__next dt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.recurring__next > .recurring__nextHead > *,
+.recurring__nextVat > dt {
+  color: var(--t-text-dim);
+}
+
+.recurring__nextHead {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.recurring__nextTotal {
+  font-weight: 600;
+}
+
+.recurring__after {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.recurring__day {
+  white-space: nowrap;
+}
+
+/* The name keeps its own width while the page has room for it and gives way on a narrower one, so the list never
+   grows wider than its frame. */
+.recurring__name {
+  display: inline-block;
+  max-width: clamp(6rem, calc(13.5rem + (100vw - 94.5rem) * 0.48), 24rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+/* The phone's two-line cell. */
+.recurring__two {
+  display: inline-flex;
+  flex-direction: column;
+  max-width: 100%;
+}
+
+.recurring__two > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.data-table[data-fill] td .recurring__stateLine {
+  white-space: normal;
 }
 
 .recurring__previewLines {

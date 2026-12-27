@@ -68,9 +68,34 @@
 }
 
 .setting-row-label[tabindex]:focus-visible {
-  outline: none;
   border-radius: var(--t-radius-sm);
   box-shadow: var(--t-focus-ring);
+}
+
+/* The «i» beside a name: its hint shows on hover and on keyboard focus. 28px, the icon 16px, dim. */
+.setting-row-info {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text-dim);
+  cursor: default;
+}
+
+.setting-row-info:hover {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+}
+
+.setting-row-info:focus-visible {
+  box-shadow: var(--t-focus-ring);
+  color: var(--t-text);
 }
 
 /* Changed: a 6px dim dot after the label, never a word or a badge. An open question: the same dot in the
@@ -137,8 +162,8 @@
   color: var(--t-text);
 }
 
-/* The rare visible line (`note`): read before the click, so it is not hidden behind the label. */
-.setting-row-note {
+/* What the click deletes: read before it, so it is in view (`warning`). */
+.setting-row-warning {
   grid-column: 1 / -1;
   margin: 0 0 var(--t-space-0-5);
   max-width: 64ch;
@@ -184,6 +209,16 @@
   .setting-row-control {
     grid-column: 1 / -1;
     justify-content: flex-start;
+  }
+
+  /* A row that asks for it keeps its control at the right of the name (a switch). */
+  .setting-row[data-inline] {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+
+  .setting-row[data-inline] .setting-row-control {
+    grid-column: auto;
+    justify-content: flex-end;
   }
 
   .setting-row-tools {

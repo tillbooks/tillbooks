@@ -24,9 +24,11 @@ export interface Lookups {
   bankLedgers: LookupAccount[];
   taxCodes: TaxCodeOption[];
   baseCurrency: string;
+  /** The other currencies this company's bank accounts and suppliers use, in order; none in a book that has no other. */
+  otherCurrencies: string[];
 }
 
-const EMPTY: Lookups = { vendors: [], expenseAccounts: [], bankLedgers: [], taxCodes: [], baseCurrency: 'CHF' };
+const EMPTY: Lookups = { vendors: [], expenseAccounts: [], bankLedgers: [], taxCodes: [], baseCurrency: 'CHF', otherCurrencies: [] };
 
 export function useLookups(workspaceId: string | null): { lookups: Lookups; ready: boolean } {
   const client = useClient();
@@ -63,6 +65,12 @@ export function useLookups(workspaceId: string | null): { lookups: Lookups; read
       const bankLedgers = (banksOfChart.length > 0 ? banksOfChart : chart.filter((a) => a.type === 'asset' && a.number.startsWith('10'))).map(
         ({ id, number, name }) => ({ id, number, name }),
       );
+      const baseCurrency = typeof rawProfile?.baseCurrency === 'string' && rawProfile.baseCurrency !== '' ? rawProfile.baseCurrency : 'CHF';
+      const rawBanks = isErr(banks.body) ? [] : (banks.body as { bankAccounts?: unknown }).bankAccounts;
+      const used = [
+        ...(Array.isArray(rawBanks) ? rawBanks : []).map((b) => (b as { currency?: unknown }).currency),
+        ...(Array.isArray(rawContacts) ? rawContacts : []).map((c) => (c as { defaultCurrency?: unknown }).defaultCurrency),
+      ].filter((c): c is string => typeof c === 'string' && c !== '' && c !== baseCurrency);
       setState({
         workspaceId,
         lookups: {
@@ -80,7 +88,8 @@ export function useLookups(workspaceId: string | null): { lookups: Lookups; read
               .map((c) => ({ code: String(c.code ?? ''), kind: String(c.kind ?? ''), label: String(c.label ?? c.code ?? '') }))
               .filter((c) => c.code !== ''),
           ),
-          baseCurrency: typeof rawProfile?.baseCurrency === 'string' && rawProfile.baseCurrency !== '' ? rawProfile.baseCurrency : 'CHF',
+          baseCurrency,
+          otherCurrencies: [...new Set(used)].sort(),
         },
       });
     });

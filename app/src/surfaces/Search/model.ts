@@ -16,6 +16,7 @@
  * rail) reuse exactly those shared glyphs here too.
  */
 import type { NavIconName } from '../../app/nav';
+import { accountEntriesHref, assetHref, bankLineHref, billHref, contactHref, dealHref, documentHref, entryHref, itemHref, projectHref, proposalHref, purchaseOrderHref, salesOrderHref, taskHref, turnoverDayHref } from '../../lib/addresses';
 
 export const SEARCHABLE_KIND_IDS = [
   'contact',
@@ -27,6 +28,7 @@ export const SEARCHABLE_KIND_IDS = [
   'vendor_bill',
   'sales_order',
   'po',
+  'asset',
   // D212 phase C (D216 W2): the records, found by an amount, a date or a word.
   'bank_line',
   'journal_entry',
@@ -34,6 +36,9 @@ export const SEARCHABLE_KIND_IDS = [
   'bank_rule',
   'settlement_event',
   'vorschlag',
+  'employee',
+  'retainer',
+  'recurring_schedule',
 ] as const;
 
 export type SearchableKind = (typeof SEARCHABLE_KIND_IDS)[number];
@@ -54,13 +59,20 @@ export const KIND_DISPLAY: Record<SearchableKind, KindDisplay> = {
   vendor_bill: { labelKey: 'search.kind.vendor_bill', icon: 'bills', readCapability: 'read_books' },
   sales_order: { labelKey: 'search.kind.sales_order', icon: 'documents', readCapability: 'read_sales' },
   po: { labelKey: 'search.kind.po', icon: 'bills', readCapability: 'read_master_data' },
+  asset: { labelKey: 'search.kind.asset', icon: 'items', readCapability: 'read_master_data' },
   bank_line: { labelKey: 'search.kind.bank_line', icon: 'reconciliation', readCapability: 'read_sales' },
   journal_entry: { labelKey: 'search.kind.journal_entry', icon: 'journal', readCapability: 'read_books' },
   account: { labelKey: 'search.kind.account', icon: 'accounts', readCapability: 'read_books' },
   bank_rule: { labelKey: 'search.kind.bank_rule', icon: 'automations', readCapability: 'read_sales' },
   settlement_event: { labelKey: 'search.kind.settlement_event', icon: 'payments', readCapability: 'read_books' },
   vorschlag: { labelKey: 'search.kind.vorschlag', icon: 'agent', readCapability: 'read_books' },
+  employee: { labelKey: 'search.kind.employee', icon: 'personal', readCapability: 'hr.read' },
+  retainer: { labelKey: 'search.kind.retainer', icon: 'recurring', readCapability: 'billing.read' },
+  recurring_schedule: { labelKey: 'search.kind.recurring_schedule', icon: 'recurring', readCapability: 'read_sales' },
 };
+
+/** The kinds called by a number: the engine names their customer or supplier beside it (`snippet`). */
+export const PAPER_KINDS: ReadonlySet<SearchableKind> = new Set(['document', 'vendor_bill', 'sales_order', 'po']);
 
 /** One result row, as `search_global` answers it. Parsed defensively at the read site. */
 export interface SearchHit {
@@ -74,6 +86,31 @@ export interface SearchHit {
   date?: string;
   amountMinor?: number;
   currency?: string;
+}
+
+const OPENS: Partial<Record<SearchableKind, (id: string) => string>> = {
+  contact: contactHref,
+  item: itemHref,
+  document: documentHref,
+  project: projectHref,
+  deal: dealHref,
+  task: taskHref,
+  vendor_bill: billHref,
+  sales_order: salesOrderHref,
+  po: purchaseOrderHref,
+  asset: assetHref,
+  bank_line: bankLineHref,
+  journal_entry: entryHref,
+  vorschlag: proposalHref,
+};
+
+/** Where a hit opens: the record itself. An account opens its bookings, turnover its day; a bank rule has no address of its own yet. */
+export function hitHref(hit: SearchHit): string {
+  const opens = OPENS[hit.entityKind];
+  if (opens !== undefined) return opens(hit.entityId);
+  const number = hit.entityKind === 'account' ? /^\S+/.exec(hit.title)?.[0] : undefined;
+  if (number !== undefined) return accountEntriesHref(number);
+  return hit.entityKind === 'settlement_event' && hit.date !== undefined ? turnoverDayHref(hit.date) : hit.route;
 }
 
 /** Narrow an unknown payload row to a hit this surface can render. */
@@ -103,7 +140,11 @@ export interface SearchModel {
   hasMore: boolean;
   nextCursor: string | null;
   failedKinds: string[];
+  /** Kinds that hold more hits than the answer brings. */
+  truncatedKinds: string[];
 }
+
+const wordsOf = (list: unknown): string[] => (Array.isArray(list) ? (list as unknown[]).filter((k): k is string => typeof k === 'string') : []);
 
 /** Read a `search_global` success defensively: a shape this surface cannot read is a failed READ. */
 export function parseSearch(body: unknown): SearchModel | null {
@@ -114,7 +155,8 @@ export function parseSearch(body: unknown): SearchModel | null {
     total: typeof b.total === 'number' ? b.total : 0,
     hasMore: b.hasMore === true,
     nextCursor: typeof b.nextCursor === 'string' ? b.nextCursor : null,
-    failedKinds: Array.isArray(b.failedKinds) ? (b.failedKinds as unknown[]).filter((k): k is string => typeof k === 'string') : [],
+    failedKinds: wordsOf(b.failedKinds),
+    truncatedKinds: wordsOf(b.truncatedKinds),
   };
 }
 

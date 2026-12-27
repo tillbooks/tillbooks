@@ -20,7 +20,7 @@ import de from './messages.de-CH.json';
 
 const MESSAGES = de.recurring.form;
 
-function renderEditor(initial: EditorValue = EMPTY_EDITOR, onSave: (v: EditorValue) => void = () => {}) {
+function renderEditor(initial: EditorValue = EMPTY_EDITOR, onSave: (v: EditorValue) => void = () => {}, mailConnected = true, sendHeldFor?: 'nobody_allowed') {
   return render(
     <I18nProvider>
       <MemoryRouter>
@@ -30,6 +30,8 @@ function renderEditor(initial: EditorValue = EMPTY_EDITOR, onSave: (v: EditorVal
           initial={initial}
           busy={false}
           errorCode={null}
+          mailConnected={mailConnected}
+          sendHeldFor={sendHeldFor}
           onSave={onSave}
           onCancel={() => {}}
         />
@@ -127,15 +129,67 @@ describe('RecurringEditor: the auto-issue confirm (D78)', () => {
   });
 });
 
+describe('RecurringEditor: sending by itself (US-A12.29)', () => {
+  const line = { lineId: null, itemId: '', description: 'Wartung', quantity: '1', unitPrice: '100', taxCode: '' };
+  const issuing = { ...EMPTY_EDITOR, contactId: 'contact_1', anchorDate: '2026-10-01', lines: [line], autoIssue: true };
+
+  it('is offered only while the Serie issues by itself, by hand first, and leaves with the issuing', async () => {
+    renderEditor();
+    expect(screen.queryByRole('combobox', { name: MESSAGES.autoSend })).toBeNull();
+    let saved: EditorValue | undefined;
+    renderEditor({ ...issuing, autoSend: true }, (v) => (saved = v));
+    await userEvent.click(screen.getAllByRole('checkbox', { name: MESSAGES.autoIssue })[1]!);
+    await userEvent.click(screen.getAllByRole('button', { name: MESSAGES.save })[1]!);
+    expect([saved?.autoIssue, saved?.autoSend]).toEqual([false, false]);
+  });
+
+  it('asks before it is switched on, not before it is switched off', async () => {
+    let saved: EditorValue | undefined;
+    renderEditor(issuing, (v) => (saved = v));
+    const field = () => screen.getByRole('combobox', { name: MESSAGES.autoSend });
+    expect(field()).toHaveTextContent(MESSAGES.autoSendOff);
+    await chooseOption(MESSAGES.autoSend, 'on');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(MESSAGES.autoSendConfirm);
+    await userEvent.click(screen.getByRole('button', { name: MESSAGES.autoSendConfirmCancel }));
+    expect(field()).toHaveTextContent(MESSAGES.autoSendOff);
+    await chooseOption(MESSAGES.autoSend, 'on');
+    await userEvent.click(screen.getByRole('button', { name: MESSAGES.autoSendOn }));
+    await userEvent.click(screen.getByRole('button', { name: MESSAGES.save }));
+    expect(saved?.autoSend).toBe(true);
+    await chooseOption(MESSAGES.autoSend, 'off');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(field()).toHaveTextContent(MESSAGES.autoSendOff);
+  });
+
+  it('says that it needs a mail connection only while there is none', () => {
+    const { unmount } = renderEditor({ ...issuing, autoSend: true }, undefined, false);
+    expect(screen.getByText(MESSAGES.autoSendNoMail)).toBeVisible();
+    unmount();
+    renderEditor({ ...issuing, autoSend: true });
+    expect(screen.queryByText(MESSAGES.autoSendNoMail)).toBeNull();
+  });
+
+  it('shows a sending nobody stands behind as off with the reason, until a person turns it on', async () => {
+    renderEditor(issuing, undefined, true, 'nobody_allowed');
+    expect(screen.getByRole('combobox', { name: MESSAGES.autoSend })).toHaveTextContent(MESSAGES.autoSendOff);
+    expect(screen.getByText(MESSAGES.sendHeld)).toBeVisible();
+    await chooseOption(MESSAGES.autoSend, 'on');
+    await userEvent.click(screen.getByRole('button', { name: MESSAGES.autoSendOn }));
+    expect(screen.queryByText(MESSAGES.sendHeld)).toBeNull();
+  });
+});
+
 describe('RecurringEditor defaults (F-03, J3.8)', () => {
-  it('nextFirstOfMonth is the first of the following month, across a year end, in LOCAL time', () => {
-    // Local-time constructions: the person's clock, not UTC's (critic F10).
-    expect(nextFirstOfMonth(new Date(2026, 8, 5, 10, 0))).toBe('2026-10-01');
-    expect(nextFirstOfMonth(new Date(2026, 11, 31, 23, 0))).toBe('2027-01-01');
-    expect(nextFirstOfMonth(new Date(2026, 0, 1, 0, 0))).toBe('2026-02-01');
-    // 00:30 local on the first: under Europe/Zurich the UTC month is still December, and the UTC
-    // version answered 2026-01-01 (today). Run this file with TZ=Europe/Zurich to see it bite.
-    expect(nextFirstOfMonth(new Date(2026, 0, 1, 0, 30))).toBe('2026-02-01');
+  it('nextFirstOfMonth is the first of the following month, across a year end, on the BOOK’s calendar', () => {
+    // The month is the book's (`time.zone`, EBD-7), which the test setup states as Europe/Zurich (`TEST_BOOK_ZONE`).
+    // Every instant names its Zurich offset, so the test reads the same on a machine in any zone: a device-local
+    // `new Date(y, m, d, h)` meant a different instant under UTC and failed there.
+    expect(nextFirstOfMonth(new Date('2026-09-05T10:00:00+02:00'))).toBe('2026-10-01');
+    expect(nextFirstOfMonth(new Date('2026-12-31T23:00:00+01:00'))).toBe('2027-01-01');
+    expect(nextFirstOfMonth(new Date('2026-01-01T00:00:00+01:00'))).toBe('2026-02-01');
+    // 00:30 in Zurich on the first: the UTC month is still December, and a UTC reading answered 2026-01-01 (today,
+    // critic F10). The book's month is January, so the default is the first of February.
+    expect(nextFirstOfMonth(new Date('2026-01-01T00:30:00+01:00'))).toBe('2026-02-01');
   });
 
   it('a blank position description shows the series name as its placeholder', async () => {

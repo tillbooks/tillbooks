@@ -42,6 +42,14 @@
   flex: 0 0 auto;
 }
 
+/* Two controls beside the words: in a narrow place they stand below them, never squeeze them. */
+.action-feedback--act {
+  flex-wrap: wrap;
+}
+.action-feedback--act .action-feedback__body {
+  flex-basis: 240px;
+}
+
 /* Tone: the coloured hairline and glyph. success / warn / error each sit >=25 dE from the accent and
    from each other (the measured gate in tokens.css); info is the neutral notice, so it takes the
    strong border and the dim glyph, no status colour to claim. */

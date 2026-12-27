@@ -49,10 +49,10 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { methodOn } from '../vat/saldoGenerations.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { postEntry } from '../ledger/postEntry.js';
-import { getEntry } from '../ledger/reads.js';
+import { readEntry } from '../ledger/reads.js';
 import { rawReversedEvent, postingReversedRefusal } from './reversal.js';
 import {
   resolveProceedsLink,
@@ -70,8 +70,11 @@ import type { ProceedsLink, ProceedsWarning, ProceedsBookingMode, CrossYearSaleM
 import { getSetting } from '../settings/settings.js';
 import { assetDepreciationRunCreate, assetDepreciationRunPost } from './depreciationRun.js';
 import { fiscalYearOf } from '../ledger/periods.js';
+import { assertOpenForLines } from '../ledger/vatTouch.js';
 import { firstDayAfter, postDisposalAbgrenzungWithin } from '../accruals/index.js';
 import { bookToday } from '../time/day.js';
+import { postEvent } from '../ledger/postingRules/door.js';
+import { taxedByFlatRate } from '../vat/flatRate.js';
 
 /** An ISO calendar date `YYYY-MM-DD`, the shape A02 dates already use. */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -379,7 +382,7 @@ function planDisposal(ctx: WorkspaceContext, input: AssetDisposalInputBase, toda
   }
   // D170: a disposal clears the register's cost from the GL; if a raw Storno already took a cost event
   // out of the GL (a book from before the undo verb), the disposal would clear cost that is not there.
-  const rawReversed = rawReversedEvent(ctx, asset.id, ['acquisition', 'opening', 'additional_capitalisation']);
+  const rawReversed = rawReversedEvent(ctx, asset.id, ['acquisition', 'opening', 'additional_capitalisation', 'cost_reduction']);
   if (rawReversed !== null) return postingReversedRefusal(asset.id, rawReversed);
   // D192 (code critic r1 R1): a reversed disposal stays booked on its own date and its mirror is dated
   // the day of the reverse (D170, OR 957a), so the asset is back on the books only from that day. A new
@@ -652,22 +655,22 @@ function planDisposal(ctx: WorkspaceContext, input: AssetDisposalInputBase, toda
   // it served only exempt activity (MWSTG 21 Abs. 2 Ziff. 24), so the missing invoice is named.
   if (P > 0 && (link === null || link.invoice === null)) {
     const mode = getSetting<string>(ctx, 'assets.direct_sale_vat');
-    const vat = ctx.store.db.prepare('SELECT vat_method FROM workspace WHERE id = ?').get(ctx.workspaceId) as { vat_method: string | null } | undefined;
-    if (mode !== 'off' && typeof vat?.vat_method === 'string' && vat.vat_method.length > 0) {
+    const { method } = methodOn(ctx, disposalDate);
+    if (mode !== 'off' && method !== 'none') {
       if (mode === 'refuse') {
         return err('sale_without_vat_document', { proceedsRappen: P, hint: 'issue the invoice (create_invoice), then dispose with proceedsInvoiceId' });
       }
-      warnings.push({ code: 'sale_without_vat_document', proceedsRappen: P, vatMethod: vat.vat_method, hint: 'issue the invoice (create_invoice), then dispose with proceedsInvoiceId; a sale of an asset used only for exempt activity is exempt (MWSTG 21 Abs. 2 Ziff. 24)' });
+      warnings.push({ code: 'sale_without_vat_document', proceedsRappen: P, vatMethod: method, hint: 'issue the invoice (create_invoice), then dispose with proceedsInvoiceId; a sale of an asset used only for exempt activity is exempt (MWSTG 21 Abs. 2 Ziff. 24)' });
     }
     // an-ch-saldo: in a Saldo book the sale takes the rate of the activity the asset served (the
     // category's Saldosteuersatz), named so the invoice carries it.
-    if (vat?.vat_method === 'saldo') {
+    if (taxedByFlatRate(method)) {
       const cat = ctx.store.db.prepare('SELECT saldo_rate_bp FROM asset_category WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, asset.category_id) as { saldo_rate_bp: number | null } | undefined;
       if (typeof cat?.saldo_rate_bp === 'number') warnings.push({ code: 'saldo_rate_of_activity', saldoRateBp: cat.saldo_rate_bp });
     }
   } else if (link !== null && link.invoice !== null) {
-    const vat = ctx.store.db.prepare('SELECT vat_method FROM workspace WHERE id = ?').get(ctx.workspaceId) as { vat_method: string | null } | undefined;
-    if (vat?.vat_method === 'saldo') {
+    const { method } = methodOn(ctx, disposalDate);
+    if (taxedByFlatRate(method)) {
       const cat = ctx.store.db.prepare('SELECT saldo_rate_bp FROM asset_category WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, asset.category_id) as { saldo_rate_bp: number | null } | undefined;
       if (typeof cat?.saldo_rate_bp === 'number') warnings.push({ code: 'saldo_rate_of_activity', saldoRateBp: cat.saldo_rate_bp });
     }
@@ -832,9 +835,9 @@ function previewPayload(ctx: WorkspaceContext, plan: DisposalPlan) {
   const warnings = [...plan.warnings];
   if (plan.abgrenzung !== null) {
     for (const date of [plan.abgrenzung.periodEnd, plan.abgrenzung.reversalDate]) {
-      const open = ctx.periods.assertOpen(date);
+      const open = assertOpenForLines(ctx, date, [{ account: plan.abgrenzung.contraAccountId }]);
       if (!open.ok) {
-        warnings.push({ code: 'abgrenzung_period_locked', date, period: (open as { period?: unknown }).period ?? null });
+        warnings.push({ code: open.error === 'vat_return_ready' ? 'abgrenzung_vat_return_ready' : 'abgrenzung_period_locked', date, period: (open as { period?: unknown }).period ?? null });
         break;
       }
     }
@@ -994,7 +997,7 @@ export function assetDispose(ctx: WorkspaceContext, input: AssetDisposeInput): R
       // refusal we THROW so the whole dual write rolls back (returning {ok:false} here would COMMIT the
       // partial write). The entry's key is scoped to THIS transaction id, minted here and unguessable,
       // so it can never collide with a raw post_entry key.
-      const posted = postEntry(ctx, {
+      const posted = postEvent(ctx, 'asset disposed', {
         date: plan.disposalDate,
         source: 'asset_disposal',
         description: plan.description,
@@ -1012,7 +1015,7 @@ export function assetDispose(ctx: WorkspaceContext, input: AssetDisposeInput): R
       // BALANCED entry whose debit total equals the cleared cost plus any gain (spec §4's balance
       // identity). This is the check that turns "the post is balanced" from a happy-path property into
       // one that bites.
-      const check = getEntry(ctx, { entryId });
+      const check = readEntry(ctx, { entryId });
       if (!check.ok) throw new DisposalAbort(check);
       const debitTotal = check.lines.reduce((s, l) => s + l.debit, 0);
       const creditTotal = check.lines.reduce((s, l) => s + l.credit, 0);
@@ -1144,7 +1147,7 @@ export function assetDisposalGet(ctx: WorkspaceContext, input: { transactionId?:
     .get(ctx.workspaceId, input.transactionId) as TransactionRow | undefined;
   if (row === undefined) return err('not_found', { transactionId: input.transactionId });
 
-  const entry = getEntry(ctx, { entryId: row.journal_entry_id });
+  const entry = readEntry(ctx, { entryId: row.journal_entry_id });
   const journalEntry = entry.ok ? { ...entry.entry, lines: entry.lines } : null;
   return ok({ transaction: mapTransaction(row), journalEntry });
 }

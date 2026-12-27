@@ -94,6 +94,7 @@ export { ASSET_TRANSFER_SCHEMA_SQL } from './transferSchema.js';
 // balanced A02 journal + append-only asset_transaction rows, and reverses them without rewriting history.
 export {
   assetDepreciationRunCreate,
+  assetDepreciationRunPreview,
   assetDepreciationRunPost,
   assetDepreciationRunReverse,
   assetDepreciationRunGet,
@@ -106,6 +107,8 @@ export type {
   RunListInput,
 } from './depreciationRun.js';
 export { DEPRECIATION_RUN_SCHEMA_SQL } from './depreciationRunSchema.js';
+export { assetDepreciationRunInputSave } from './depreciationRunInput.js';
+export type { RunInputSaveInput, RunInputState } from './depreciationRunInput.js';
 
 // H06, Asset Disposal: the TERMINAL financial event. The dual-write (a balanced A02 disposal journal
 // clearing cost + accumulated depreciation and recognising the book gain/loss, an append-only
@@ -169,7 +172,12 @@ export type {
 
 // D241 (area 11 Anlagen): capitalise from a bill (an-acq-from-bill, an-acq-auto-draft), the run span.
 export { assetCapitaliseFromBill, assetBillCandidates, assetDraftsFromBills } from './fromBill.js';
-export { parseRunPeriod } from './depreciationSpan.js';
+export { askedRunPeriod, storedRunPeriod } from './depreciationSpan.js';
+export { assetReduceCost, assetReduceCostPreview, prevalidateAssetReduceCost } from './costReduction.js';
+export { assetCostCenterSharesSet, assetCostCenterSharesList } from './costCenterShares.js';
+export { assetCostCenterKey } from './costCenterKey.js';
+// anlagen-5 (US-H01.29): planned purchases, an input of both forecasts.
+export { assetPlanSet, assetPlanList } from './plannedPurchases.js';
 export { assetExtraDepreciation, assetMethodChange, assetMethodChangeList, assetSplit } from './corrections.js';
 // D241 an-cat-seed: the ESTV categories a new book starts with.
 export { seedAssetCategories, ESTV_SEED, CATEGORY_SEED_MODES, linearLifeMonths } from './categorySeed.js';

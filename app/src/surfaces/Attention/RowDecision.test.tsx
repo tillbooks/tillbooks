@@ -379,7 +379,7 @@ describe('the credit row', () => {
     renderHub({ attention_list: ok(summaryOf([creditItem('c1')])), override_qr_match: refuse('period_locked') });
     await screen.findByText('Zahlung ohne Zuordnung');
     fireEvent.click(screen.getByRole('button', { name: 'Keine Kundenzahlung' }));
-    const refusal = await screen.findByText('Die Periode ist gesperrt: dort kann nichts mehr gebucht werden.');
+    const refusal = await screen.findByText('Die Periode ist gesperrt, es wurde nichts gebucht.');
     expect(refusal).toBeInTheDocument();
     // A refusal is not a commit: nothing lands.
     expect(refusal.closest('.action-feedback')?.hasAttribute('data-just-committed')).toBe(false);
@@ -429,6 +429,13 @@ describe('the agent proposal row (D167: the Vorschlag line, decided here)', () =
     expect(sentence.length).toBeGreaterThan(20);
     await waitFor(() => expect(document.querySelector('.pl-open')).not.toBeNull());
     expect(document.querySelector('.pl-open')?.textContent ?? '').not.toContain('Bewirkt');
+  });
+
+  it('an approval whose payment file does not come along says why, not «ausgeführt»', async () => {
+    renderHub({ attention_list: shrinkingSummary([draftItem('a1')]), approve_drafted_action: ok({ status: 'executed', fileRefused: { ok: false, error: 'already_paid' } }) });
+    fireEvent.click(await screen.findByRole('button', { name: 'Freigeben' }));
+    expect(await screen.findByText(/^Abgeschlossen\. Der Zahlungslauf ist schon bezahlt/)).toBeInTheDocument();
+    expect(screen.queryByText('Vorschlag freigegeben und ausgeführt.')).toBeNull();
   });
 
   it('Freigeben sends the declared approve exactly as declared', async () => {
@@ -569,6 +576,10 @@ describe('the review flag row', () => {
     openDetails();
     expect(screen.getByText('Markiert von Reto Muster')).toBeInTheDocument();
     expect(screen.queryByText(/Markiert von Reto Muster:/)).toBeNull();
+    // The events zone and the opened row read on their own; let them settle so no update lands after the test (act()).
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
   });
 
   it('names who flagged the entry and why, opens the entry, and resolves through approve_entry with no invented consequence', async () => {

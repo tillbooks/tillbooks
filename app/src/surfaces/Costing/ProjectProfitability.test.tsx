@@ -186,3 +186,76 @@ describe('ProjectProfitability: honesty and interaction', () => {
     expect(drill.mock.calls.some(([input]) => input.component === 'revenue')).toBe(true);
   });
 });
+
+describe('ProjectProfitability: the drill is the shared list (D311)', () => {
+  const row = (id: string, amountMinor: number, day: string) => ({ id, cursor: `${day}|${id}`, sourceKind: 'time_entry', amountMinor, startedAt: `${day}T08:00:00.000Z`, minutes: 60 });
+
+  it('reads every page before it sorts, sorts amounts by value and names the base currency once', async () => {
+    const asked: unknown[] = [];
+    renderPanel({
+      ...happyCanned(),
+      costing_project_pl: ok({ ...PL, currency: 'EUR' }),
+      costing_drilldown: (input) => {
+        asked.push(input.cursor);
+        return input.cursor === undefined
+          ? ok({ rows: [row('a', 10000, '2026-07-01'), row('b', 900, '2026-07-02')], totalMinor: 30900, nextCursor: '2026-07-02|b' })
+          : ok({ rows: [row('c', 20000, '2026-07-03')], totalMinor: 30900, nextCursor: null });
+      },
+    });
+    await waitFor(() => expect(screen.getByText('03.07.2026')).toBeInTheDocument());
+    expect(asked).toEqual([undefined, '2026-07-02|b']);
+    await userEvent.click(screen.getByRole('button', { name: /^Betrag/ }));
+    const amounts = screen.getAllByRole('cell').map((c) => c.textContent ?? '').filter((c) => /^\d[\d']*\.\d{2}$/.test(c));
+    expect(amounts).toEqual(['9.00', '100.00', '200.00']);
+    expect(screen.getByRole('columnheader', { name: /Betrag.*EUR/ })).toBeInTheDocument();
+  });
+});
+
+describe('ProjectProfitability: the cost rows add up to the total', () => {
+  const rowValue = (label: string) => screen.getByText(label).parentElement?.querySelector('dd')?.textContent ?? '';
+  const minorOf = (text: string) => Math.round(Number(text.replace(/[^0-9.-]/g, '')) * 100);
+
+  it('a project with journal and claim costs lists both rows and the rows sum to the total', async () => {
+    const breakdown = { timeMinor: 0, expensesMinor: 2000, purchasesMinor: 0, accruedPurchasesMinor: 0, expenseClaimsMinor: 3000, journalMinor: 5000 };
+    const { container } = renderPanel({
+      ...happyCanned(),
+      costing_project_pl: ok({ ...PL, costMinor: 10000, costBreakdown: breakdown, revenueMinor: 20000, marginMinor: 10000, marginBp: 5000 }),
+    });
+    await waitFor(() => expect(screen.getByText('Journalbuchungen')).toBeInTheDocument());
+    const dds = Array.from(container.querySelectorAll('.costing-breakdown dd')).map((d) => minorOf(d.textContent ?? ''));
+    expect(dds.reduce((a, b) => a + b, 0)).toBe(10000);
+    expect(rowValue('Spesenabrechnungen')).toContain('30.00');
+    expect(rowValue('Journalbuchungen')).toContain('50.00');
+  });
+
+  it('a project without them looks as before: no journal row, no claims row', async () => {
+    renderPanel(happyCanned());
+    await waitFor(() => expect(screen.getAllByText('Zeitaufwand').length).toBeGreaterThan(0));
+    expect(screen.queryByText('Ware aus dem Lager')).not.toBeInTheDocument();
+    expect(screen.queryByText('Journalbuchungen')).not.toBeInTheDocument();
+    expect(screen.queryByText('Spesenabrechnungen')).not.toBeInTheDocument();
+  });
+
+  it('goods from the store: their cost, what has no known cost by name, and the movements behind it', async () => {
+    const row = { id: 'm1', cursor: 'm1:a', sourceKind: 'stock_movement', amountMinor: 4500, movedOn: '2026-07-03', itemName: 'Lärchenbrett', qty: 3 };
+    renderPanel({
+      ...happyCanned(),
+      costing_project_pl: ok({ ...PL, costMinor: 654500, costBreakdown: { ...PL.costBreakdown, goodsMinor: 4500 }, goodsWithoutCost: [{ movementId: 'm2', itemId: 'i2', itemName: 'Schraube', qty: 20 }] }),
+      costing_drilldown: (input) => (input.component === 'goods' ? ok({ rows: [row, { ...row, cursor: 'm1:b', sourceKind: 'goods_from_purchase', amountMinor: -1500 }, { ...row, id: 'm2', cursor: 'm2', itemName: 'Schraube', amountMinor: 0, qty: 20, qtyWithoutCost: 20 }], totalMinor: 3000, nextCursor: null }) : ok({ rows: TIME_ROWS, totalMinor: 650000, nextCursor: null })),
+    });
+    await waitFor(() => expect(rowValue('Ware aus dem Lager')).toContain('45.00'));
+    expect(screen.getByRole('button', { description: 'Ohne bekannten Einstand, darum nicht gezählt: 20 Schraube.' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('combobox', { name: 'Komponente' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Ware aus dem Lager' }));
+    expect(await screen.findAllByText('Lagerbewegung')).toHaveLength(2);
+    expect(screen.getByText('Schon als Einkauf gezählt')).toBeInTheDocument();
+    expect(screen.getAllByText('Lärchenbrett')).toHaveLength(2);
+    expect(screen.getByRole('row', { name: /Schraube/ })).toHaveTextContent(/Schraube-$/);
+    expect(screen.getByText('03.07.2026', { selector: 'tr:first-child *' })).toBeInTheDocument();
+  });
+
+  it('goods that all lack a cost are still said, at zero', async () => {
+    renderPanel({ ...happyCanned(), costing_project_pl: ok({ ...PL, revenueMinor: 0, costMinor: 0, costBreakdown: { ...PL.costBreakdown, timeMinor: 0, goodsMinor: 0 }, goodsWithoutCost: [{ movementId: 'm2', itemId: 'i2', itemName: 'Schraube', qty: 20 }] }) });
+    await waitFor(() => expect(rowValue('Ware aus dem Lager')).toContain('0.00'));
+  });
+});

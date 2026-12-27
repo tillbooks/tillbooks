@@ -7,13 +7,13 @@
  *
  *  1. a dedicated Bankkonto "Kartenkonto CHF" on its own ledger account 1022 (so the demo's main account
  *     and its statement chain stay exactly as the demo seed left them);
- *  2. a camt.053 for 19.08.2026 with a USD card payment carrying its instructed amount, the bank's rate
+ *  2. a camt.053 for the first day with a USD card payment carrying its instructed amount, the bank's rate
  *     and an included fee (structured `AmtDtls`, `CcyXchg`, `Chrgs`), a EUR card payment whose amount,
  *     rate and fee are only in the booking text (the text fallback), and a domestic transfer;
- *  3. an MT940 for 20.08.2026 (a ZKB-style `?ZI:` block with a foreign amount and a fee, a customer
+ *  3. an MT940 for the day after (a ZKB-style `?ZI:` block with a foreign amount and a fee, a customer
  *     credit) through the same door;
- *  4. a CSV export for 20.08 and 21.08.2026, mapped once (the mapping is saved on the Bankkonto), whose
- *     20.08 row is the MT940's card payment again. Under the owner's decision (D178 point 19, A20 §11.4)
+ *  4. a CSV export for that day and the next, mapped once (the mapping is saved on the Bankkonto), whose
+ *     first row is the MT940's card payment again. Under the owner's decision (D178 point 19, A20 §11.4)
  *     the row is imported FLAGGED with the MT940 line as its candidate (`possibleDuplicates`,
  *     `needsDuplicateDecision`): it is never "sicher" and waits for the person's "Duplikat" or "Kein
  *     Duplikat" (`resolve_possible_duplicate`).

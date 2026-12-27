@@ -35,6 +35,8 @@ export const ASSETS_D241_ADDITIVE_COLUMNS: readonly { table: string; column: str
   { table: 'asset', column: 'supplier_contact_id', ddl: 'supplier_contact_id TEXT' },
   { table: 'asset', column: 'purchase_document_type', ddl: 'purchase_document_type TEXT' },
   { table: 'asset', column: 'purchase_document_id', ddl: 'purchase_document_id TEXT' },
+  // assets-3: what a units-of-production asset is counted in (m², km, hours); shown beside the field, books nothing.
+  { table: 'asset', column: 'unit_name', ddl: 'unit_name TEXT' },
   // an-stamm-insurance: the value the insurance list reports.
   { table: 'asset', column: 'insurance_value_rappen', ddl: 'insurance_value_rappen INTEGER' },
   // an-ch-vat-zeitwert / an-acq-vat: the input tax claimed on the purchase, and the property kind.
@@ -52,6 +54,22 @@ export const ASSETS_D241_ADDITIVE_COLUMNS: readonly { table: string; column: str
   // an-ch-ersatz: the sold asset whose stille Reserven this replacement took over.
   { table: 'asset', column: 'replacement_of_asset_id', ddl: 'replacement_of_asset_id TEXT' },
 
+  // an-meth-change (termsBasis.ts): what is behind an asset whose terms are corrected in use. The units made that no run
+  // line of its own carries, and the purchase date an opening balance re-dated; stored facts, NULL = none.
+  { table: 'asset', column: 'units_made_before', ddl: 'units_made_before INTEGER' },
+  { table: 'asset', column: 'life_started_on', ddl: 'life_started_on TEXT' },
+  // 1 once the total units were corrected in use: the rest then spreads over the units left. NULL = as before.
+  { table: 'asset', column: 'units_corrected', ddl: 'units_corrected INTEGER' },
+  // The month (YYYY-MM) the life counts from, fixed by the first correction in use: the rest of a linear asset then
+  // spreads over the months left of its life. NULL = never corrected, and the charge reads as before.
+  { table: 'asset', column: 'life_from', ddl: 'life_from TEXT' },
+  // The first month the asset is charged again, when a change leaves out earlier months that charged nothing.
+  { table: 'asset', column: 'charge_from', ddl: 'charge_from TEXT' },
+  // US-H02.14: what a later refund took back of the charges of this business year. The opening value a degressive year is
+  // charged on counts those charges back in, so it counts this out. NULL = no such refund.
+  { table: 'asset', column: 'year_shift_year', ddl: 'year_shift_year TEXT' },
+  { table: 'asset', column: 'year_shift_rappen', ddl: 'year_shift_rappen INTEGER' },
+
   // an-run-yearly / an-ch-nachholung: the months a run and each of its lines cover. NULL on a pre-D241
   // row reads as the one month the run names.
   { table: 'asset_depreciation_run', column: 'period_start', ddl: 'period_start TEXT' },
@@ -62,6 +80,16 @@ export const ASSETS_D241_ADDITIVE_COLUMNS: readonly { table: string; column: str
   // year a month belongs to is read from the month and not from the run's last month. NULL on an older
   // line, which `lineMonthAmounts` spreads evenly over its months.
   { table: 'asset_depreciation_line', column: 'month_amounts', ddl: 'month_amounts TEXT' },
+  // The period inputs a line's amount follows beside `units_produced`: the pro-rata rule of its run and the days a
+  // person stated for the period's month. NULL on an older line, whose amount stands as booked.
+  { table: 'asset_depreciation_line', column: 'pro_rata', ddl: 'pro_rata TEXT' },
+  { table: 'asset_depreciation_line', column: 'days_in_service', ddl: 'days_in_service INTEGER' },
+  // The estimated total units before and after a method change; NULL on a change from before they were recorded.
+  { table: 'asset_method_change', column: 'old_total_estimated_units', ddl: 'old_total_estimated_units INTEGER' },
+  { table: 'asset_method_change', column: 'new_total_estimated_units', ddl: 'new_total_estimated_units INTEGER' },
+  // The depreciation start before and after a change that states it for an asset taken over (H03.12).
+  { table: 'asset_method_change', column: 'old_depreciation_start_date', ddl: 'old_depreciation_start_date TEXT' },
+  { table: 'asset_method_change', column: 'new_depreciation_start_date', ddl: 'new_depreciation_start_date TEXT' },
 ];
 
 /**

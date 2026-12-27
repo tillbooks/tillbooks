@@ -44,6 +44,9 @@ export type { IdentitySource, MemberKind } from './actors.js';
 
 export {
   assertCapability,
+  bindingActive,
+  membershipLapsed,
+  membershipToday,
   capabilityFor,
   capabilityPort,
   isProvisioned,
@@ -53,6 +56,7 @@ export {
   isGovernedSeat,
 } from './capability.js';
 export type { MemberBinding } from './capability.js';
+export { withinRoleView } from './roleView.js';
 
 export {
   CAPABILITY_FOR_ACTION,
@@ -67,10 +71,17 @@ export {
 } from './actionCapabilities.js';
 export type { CapabilityRule, ExemptionShape, GatedAction, Ungated } from './actionCapabilities.js';
 
+export { AREA_TABLE, AREA_WORDS, ROLE_AREAS, ROLE_TEMPLATE_IDS, areaState, placeOfRight, readAreas, rightsOfWord, templateRights, withTick, withWord, wordOf } from './areaWords.js';
+export type { AreaReading, AreaState, AreaStep, AreaWord, RoleArea } from './areaWords.js';
+export { planAccessNeed, rightsAfterNeed } from './accessNeed.js';
+export { copyRole, planCopyRole, prevalidateCopyRole, prevalidateRoleArea, roleAreaChange, roleHistory, setRoleArea } from './roleAreas.js';
+export { MAX_MEMBERS_PER_CALL, memberChanges, prevalidateSetMembers, setMembers } from './membersBulk.js';
+
 export {
   archiveRole,
   capabilitiesOfRole,
   defineRole,
+  prevalidateDefineRole,
   isAssignableRole,
   listRoles,
   seedBuiltinRoles,
@@ -83,12 +94,26 @@ export {
   holdsAnyMembership,
   inviteMember,
   listMembers,
+  membersForNaming,
   revokeMember,
   seatFirstOwner,
   setRole,
   whoami,
+  setMemberSuspended,
+  setMemberExpiry,
+  explainMemberAccess,
 } from './members.js';
-export type { MemberView, InviteMemberInput, SetRoleInput, AcceptInviteDeps } from './members.js';
+export {
+  actionBlockRefusal,
+  listActions,
+  setRoleActionRights,
+  sodCheck,
+  parseSodRules,
+  ACTION_RIGHTS_SETTING,
+  PREVIEW_AS_ROLE_SETTING,
+} from './accessRules.js';
+export { SOD_RULES_TEMPLATE } from './sodTemplate.js';
+export type { MemberView, InviteMemberInput, SetRoleInput, AcceptInviteDeps, SetMemberSuspendedInput, SetMemberExpiryInput } from './members.js';
 
 export { ACCESS_SCHEMA_SQL } from './schema.js';
 

@@ -266,9 +266,12 @@
         "1100",
         "1500"
       ],
+      "openingMinor": 3700000,
       "debitMinor": 1621500,
       "creditMinor": 975000,
-      "closingMinor": 4346500
+      "closingMinor": 4346500,
+      "compareClosingMinor": 3700000,
+      "deltaMinor": 646500
     },
     {
       "key": "2",
@@ -284,9 +287,12 @@
         "2400",
         "2800"
       ],
+      "openingMinor": -3700000,
       "debitMinor": 15000,
       "creditMinor": 121500,
-      "closingMinor": -3806500
+      "closingMinor": -3806500,
+      "compareClosingMinor": -3700000,
+      "deltaMinor": -106500
     },
     {
       "key": "3",
@@ -301,9 +307,12 @@
         "3400",
         "3800"
       ],
+      "openingMinor": 0,
       "debitMinor": 30000,
       "creditMinor": 1500000,
-      "closingMinor": -1470000
+      "closingMinor": -1470000,
+      "compareClosingMinor": 0,
+      "deltaMinor": -1470000
     },
     {
       "key": "4",
@@ -316,9 +325,12 @@
       "accounts": [
         "4900"
       ],
+      "openingMinor": 0,
       "debitMinor": 0,
       "creditMinor": 15000,
-      "closingMinor": -15000
+      "closingMinor": -15000,
+      "compareClosingMinor": 0,
+      "deltaMinor": -15000
     },
     {
       "key": "5",
@@ -331,9 +343,12 @@
       "accounts": [
         "5000"
       ],
+      "openingMinor": 0,
       "debitMinor": 600000,
       "creditMinor": 0,
-      "closingMinor": 600000
+      "closingMinor": 600000,
+      "compareClosingMinor": 0,
+      "deltaMinor": 600000
     },
     {
       "key": "6",
@@ -348,23 +363,29 @@
         "6800",
         "6900"
       ],
+      "openingMinor": 0,
       "debitMinor": 345000,
       "creditMinor": 0,
-      "closingMinor": 345000
+      "closingMinor": 345000,
+      "compareClosingMinor": 0,
+      "deltaMinor": 345000
     }
   ],
   "totals": {
     "openingMinor": 0,
     "debitMinor": 2611500,
     "creditMinor": 2611500,
-    "closingMinor": 0
+    "closingMinor": 0,
+    "compareClosingMinor": 0,
+    "deltaMinor": 0
   },
   "noActivity": false,
   "reconciles": true,
   "reconciliation": {
     "debitEqualsCredit": true,
     "closingTiesToLedger": true,
-    "everyAccountRenderedOnce": true
+    "everyAccountRenderedOnce": true,
+    "comparisonTiesToLedger": true
   },
   "ok": true
 }

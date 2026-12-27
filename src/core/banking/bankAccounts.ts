@@ -32,6 +32,7 @@
  * rather than leaving every downstream caller to re-derive it from the IID.
  */
 
+import { typedRateWarnings, type RateWarning } from '../fx/typedRate.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
@@ -41,8 +42,22 @@ import { applyFxToLines, statesConversionBasis } from '../ledger/postEntry.js';
 import { postEntryInternalChecked } from '../ledger/innerPosting.js';
 import type { LineInput } from '../ledger/postEntry.js';
 import { baseCurrencyOf } from '../fx/rates.js';
+import { liveOpeningsOn } from '../ledger/liveOpenings.js';
+import { isLiveNow } from '../ledger/reversalChain.js';
 import { requireString, optionalId, optionalText, requireDate } from '../ledger/inputGuards.js';
 import { applySavedView } from '../customization/views.js';
+import { isLiquidFundsAccount } from '../accounts/liquidFunds.js';
+import { isReservedCashAccount } from '../payments/accounts.js';
+import { moneyAccountsRule } from '../cash/book/moneyAccounts.js';
+import { refuseBlankName, refuseCurrency } from './accountInput.js';
+import { recordKeyFieldChange } from './bankAccountTrace.js';
+import { knowsAnotherIban, tellOwnersOfOwnIban } from './ownIbanNotice.js';
+import { BANK_OPENING_KEY_PREFIX, holdsOf } from './bankAccountUse.js';
+import type { BankAccountHolds, BankAccountKeyField } from './bankAccountUse.js';
+import { isGovernedSeat } from '../access/capability.js';
+import type { AccountSource, ResolvedAccount } from '../sales/accountMapping.js';
+import { choicesOf, defaultInvoiceAccounts } from '../sales/invoiceAccount.js';
+import { getSetting } from '../settings/settings.js';
 
 /**
  * The idempotency-key namespace of A19's bank opening entry (`bank-opening:<bankAccountId>:<key>`).
@@ -50,7 +65,7 @@ import { applySavedView } from '../customization/views.js';
  * (G22's `booksStartOf`, critic phase0-installable r2 R2-3), never on `source = 'import'`, which any
  * `post_entry` caller may choose.
  */
-export const BANK_OPENING_KEY_PREFIX = 'bank-opening';
+export { BANK_OPENING_KEY_PREFIX };
 
 /**
  * The reserved QR-IID range, from SIX §1.3.2 above. RE-EXPORTED from `core/setup/iban.ts`, which is
@@ -84,6 +99,7 @@ export interface BankAccountRow {
   opening_entry_id: string | null;
   archived: number;
   created_at: string;
+  lowest_balance_minor: number | null;
 }
 
 export interface BankAccountView {
@@ -96,11 +112,20 @@ export interface BankAccountView {
   currency: string;
   ledgerAccountId: string;
   ledgerAccountNumber: string | null;
+  /** The first balance that STANDS: a reversed one is not shown (B4), and 0 was entered without an entry. */
   openingBalanceMinor: number | null;
   openingBalanceDate: string | null;
   openingEntryId: string | null;
+  /** Only while no first balance stands and an earlier one was reversed: a new one can be entered. */
+  reversedOpeningEntryId?: string;
   archived: boolean;
   createdAt: string;
+  /** US-A19.8: the lowest balance a person wants to be told about, in the account's currency (negative: a credit limit). */
+  lowestBalanceMinor?: number;
+  /** Only on a live Bankkonto linked to an account that is no money account (registered before the check existed). */
+  ledgerAccountProblem?: NotMoneyAccount;
+  /** B1: what holds IBAN, currency and verknüpftes Konto now, by field; a field that is free is absent, and so is this when all are. */
+  locked?: BankAccountHolds;
 }
 
 /**
@@ -130,14 +155,92 @@ function readRow(ctx: WorkspaceContext, bankAccountId: unknown): BankAccountRow 
     .get(ctx.workspaceId, bankAccountId) as BankAccountRow | undefined;
 }
 
-function ledgerAccountNumber(ctx: WorkspaceContext, accountId: string): string | null {
-  const row = ctx.store.db
-    .prepare('SELECT number FROM account WHERE workspace_id = ? AND id = ?')
-    .get(ctx.workspaceId, accountId) as { number: string } | undefined;
-  return row?.number ?? null;
+/** What a live Bankkonto linked to an account that is no money account is told. */
+export interface NotMoneyAccount {
+  reason: 'not_a_money_account';
+  accountNumber: string;
+  accountName: string;
 }
 
-function toView(ctx: WorkspaceContext, row: BankAccountRow): BankAccountView {
+interface LedgerRow {
+  id: string;
+  number: string;
+  name: string;
+  type: string;
+  archived: number;
+}
+
+/**
+ * Is this a money account, one a Bankkonto may link to? The chart decides (`isLiquidFundsAccount`, group 100 «Flüssige
+ * Mittel»), never a list of numbers. `payments.money_accounts` = `any_asset` (D172) keeps the rule before: any asset
+ * account money may land on at all, for a chart that numbers its banks differently.
+ */
+function moneyAccountTest(ctx: WorkspaceContext): (a: LedgerRow) => boolean {
+  const anyAsset = moneyAccountsRule(ctx) === 'any_asset';
+  return (a) => (anyAsset ? a.type === 'asset' && !isReservedCashAccount(a.number) : isLiquidFundsAccount(a));
+}
+
+const notMoney = (a: LedgerRow): NotMoneyAccount => ({ reason: 'not_a_money_account', accountNumber: a.number, accountName: a.name });
+
+function readLedgerRow(ctx: WorkspaceContext, accountId: string): LedgerRow | undefined {
+  return ctx.store.db
+    .prepare('SELECT id, number, name, type, archived FROM account WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, accountId) as LedgerRow | undefined;
+}
+
+/** The first balance of a Bankkonto as its entry states it, in the account's own currency. */
+interface StandingOpening {
+  entryId: string;
+  date: string;
+  amountMinor: number;
+}
+
+/**
+ * B4 (ERP-ERRORS-2312): the first balance of this Bankkonto that stands, or null.
+ *
+ * Read from the journal, never from the row: `opening_entry_id` names the entry booked LAST, and an entry can be reversed,
+ * and its storno taken back, without this module hearing of it. So every first balance ever booked for the account is asked
+ * (`bank-opening:<bankAccountId>:`), and the one the row names answers first where it stands. §H-TENANT.
+ */
+function standingOpening(ctx: WorkspaceContext, row: BankAccountRow): StandingOpening | null {
+  if (row.opening_entry_id === null) return null;
+  const read = (where: string, ...args: (string | number)[]): StandingOpening | undefined =>
+    (
+      ctx.store.db
+        .prepare(
+          `SELECT e.id AS entryId, e.date AS date, SUM(l.debit_minor - l.credit_minor) AS amountMinor
+             FROM journal_entry e
+             JOIN journal_line l ON l.entry_id = e.id AND l.account_id = ?
+            WHERE e.workspace_id = ? AND e.status = 'posted' AND e.source = 'import' AND ${where}
+            GROUP BY e.id
+            ORDER BY e.rowid DESC`,
+        )
+        .all(row.ledger_account_id, ctx.workspaceId, ...args) as unknown as StandingOpening[]
+    ).find((entry) => isLiveNow(ctx, entry.entryId));
+  // The one the row names is a read by its id, which is every account whose first balance was never reversed.
+  const prefix = `${BANK_OPENING_KEY_PREFIX}:${row.id}`;
+  return read('e.id = ?', row.opening_entry_id) ?? read('e.idempotency_key >= ? AND e.idempotency_key < ?', `${prefix}:`, `${prefix};`) ?? null;
+}
+
+/** What the register shows as the first balance: the one that stands, a 0.00 entered since, or none. */
+function shownOpening(
+  row: BankAccountRow,
+  standing: StandingOpening | null,
+): Pick<BankAccountView, 'openingBalanceMinor' | 'openingBalanceDate' | 'openingEntryId' | 'reversedOpeningEntryId'> {
+  if (standing !== null) return { openingBalanceMinor: standing.amountMinor, openingBalanceDate: standing.date, openingEntryId: standing.entryId };
+  // A posted first balance is never 0, so a 0 on the row was entered after the storno and books nothing.
+  const kept = row.opening_entry_id === null || row.opening_balance_minor === 0;
+  return {
+    openingBalanceMinor: kept ? row.opening_balance_minor : null,
+    openingBalanceDate: kept ? row.opening_balance_date : null,
+    openingEntryId: null,
+    ...(row.opening_entry_id !== null ? { reversedOpeningEntryId: row.opening_entry_id } : {}),
+  };
+}
+
+function toView(ctx: WorkspaceContext, row: BankAccountRow, standing: StandingOpening | null): BankAccountView {
+  const ledger = readLedgerRow(ctx, row.ledger_account_id);
+  const problem = row.archived === 1 || ledger === undefined || moneyAccountTest(ctx)(ledger) ? null : notMoney(ledger);
   return {
     id: row.id,
     name: row.name,
@@ -146,19 +249,19 @@ function toView(ctx: WorkspaceContext, row: BankAccountRow): BankAccountView {
     receiveOnly: row.is_qr_iban === 1,
     currency: row.currency,
     ledgerAccountId: row.ledger_account_id,
-    ledgerAccountNumber: ledgerAccountNumber(ctx, row.ledger_account_id),
-    openingBalanceMinor: row.opening_balance_minor,
-    openingBalanceDate: row.opening_balance_date,
-    openingEntryId: row.opening_entry_id,
+    ledgerAccountNumber: ledger?.number ?? null,
+    ...shownOpening(row, standing),
     archived: row.archived === 1,
     createdAt: row.created_at,
+    ...(row.lowest_balance_minor !== null ? { lowestBalanceMinor: row.lowest_balance_minor } : {}),
+    ...(problem !== null ? { ledgerAccountProblem: problem } : {}),
   };
 }
 
 /**
  * The ledger account a bank account may link to: present, in this workspace, an ASSET, not archived.
  *
- * The rejection is deliberately ONE code for all four cases. An id must not be probeable across
+ * (Is it MONEY? `refuseNonMoney`, asked for a new link only.) The rejection is deliberately ONE code for all four cases. An id must not be probeable across
  * tenants, and the caller's next action ("give me a usable asset account") is identical whichever
  * of the four it was.
  */
@@ -166,9 +269,7 @@ function resolveLedgerAccount(ctx: WorkspaceContext, ledgerAccountId: unknown): 
   if (typeof ledgerAccountId !== 'string' || ledgerAccountId.length === 0) {
     return err('needs_ledger_account', { reason: 'missing' });
   }
-  const row = ctx.store.db
-    .prepare('SELECT id, type, archived FROM account WHERE workspace_id = ? AND id = ?')
-    .get(ctx.workspaceId, ledgerAccountId) as { id: string; type: string; archived: number } | undefined;
+  const row = readLedgerRow(ctx, ledgerAccountId);
   if (row === undefined || row.archived === 1) {
     return err('needs_ledger_account', { reason: 'unusable' });
   }
@@ -178,17 +279,56 @@ function resolveLedgerAccount(ctx: WorkspaceContext, ledgerAccountId: unknown): 
   return ok({ ledgerAccountId: row.id });
 }
 
-/**
- * Is this account referenced by something that has to keep meaning what it meant?
- *
- * Today that is the posted opening entry: once money is on the books against this account, its
- * IBAN, currency and ledger link are the anchor A20/A21/A22 key their own correctness off, and
- * §H-AUDIT will not let the entry be rewritten to match a changed key field. A20 adds `bank_txn`
- * and A21 `reconciliation_match` to exactly this predicate (spec §4); they do not exist yet, and
- * claiming to check tables that are not there would be a test asserting nothing.
- */
-function isReferenced(row: BankAccountRow): boolean {
-  return row.opening_entry_id !== null;
+/** The refusal of a NEW link to an account that is no money account, naming every account it could be; null when it is one. */
+function refuseNonMoney(ctx: WorkspaceContext, ledgerAccountId: string): Err | null {
+  const isMoney = moneyAccountTest(ctx);
+  const live = ctx.store.db
+    .prepare('SELECT id, number, name, type, archived FROM account WHERE workspace_id = ? AND archived = 0 ORDER BY number')
+    .all(ctx.workspaceId) as LedgerRow[];
+  const chosen = live.find((a) => a.id === ledgerAccountId);
+  if (chosen === undefined || isMoney(chosen)) return null;
+  return err('needs_ledger_account', {
+    ...notMoney(chosen),
+    possibleAccounts: live.filter(isMoney).map((a) => ({ ledgerAccountId: a.id, number: a.number, name: a.name })),
+    hint: 'link one of possibleAccounts, or first add an asset account in the chart\'s group 100 Flüssige Mittel (1000 to 1059, for example 1021) with create_account; a chart that numbers its banks differently sets payments.money_accounts to any_asset',
+  });
+}
+
+type Standing = Map<string, StandingOpening | null>;
+const standingOf = (ctx: WorkspaceContext, rows: readonly BankAccountRow[]): Standing => new Map(rows.map((row) => [row.id, standingOpening(ctx, row)]));
+
+/** What holds the key fields of each of `rows` now (`bankAccountUse.ts`). */
+function holdsOfRows(ctx: WorkspaceContext, rows: readonly BankAccountRow[], standing: Standing): Map<string, BankAccountHolds> {
+  const openings = new Map<string, { entryId: string; entryDate: string }>();
+  for (const [id, opening] of standing) if (opening !== null) openings.set(id, { entryId: opening.entryId, entryDate: opening.date });
+  const holds = holdsOf(ctx, rows, openings);
+  // A Bankkonto linked to an account that is no money account is told to move (`ledgerAccountProblem`): its money already
+  // lies on the wrong account, so a booking there does not hold the link. A first balance does, as before.
+  const isMoney = moneyAccountTest(ctx);
+  for (const row of rows) {
+    const hold = holds.get(row.id)?.ledgerAccountId;
+    if (hold === undefined || (hold.reason !== 'booked' && hold.reason !== 'unproven_booking')) continue;
+    const ledger = readLedgerRow(ctx, row.ledger_account_id);
+    if (ledger !== undefined && !isMoney(ledger)) delete (holds.get(row.id) as BankAccountHolds).ledgerAccountId;
+  }
+  return holds;
+}
+
+/** The register's row with what holds it. */
+function toViews(ctx: WorkspaceContext, rows: readonly BankAccountRow[]): BankAccountView[] {
+  const standing = standingOf(ctx, rows);
+  const holds = holdsOfRows(ctx, rows, standing);
+  return rows.map((row) => {
+    const locked = holds.get(row.id) ?? {};
+    return { ...toView(ctx, row, standing.get(row.id) ?? null), ...(Object.keys(locked).length > 0 ? { locked } : {}) };
+  });
+}
+
+/** Thrown inside the update's transaction, so a refusal rolls back and is never memoised under the key. */
+class UpdateRefused extends Error {
+  constructor(readonly refusal: Err) {
+    super('bank_account_update_refused');
+  }
 }
 
 // --- verbs -------------------------------------------------------------------------------------
@@ -210,8 +350,6 @@ export function createBankAccount(ctx: WorkspaceContext, input: CreateBankAccoun
   const iban = validated.iban as string;
 
   const currency = input.currency ?? 'CHF';
-  if (!isCurrencyCode(currency)) return err('invalid_input', { field: 'currency' });
-
   const ledger = resolveLedgerAccount(ctx, input.ledgerAccountId);
   if (!ledger.ok) return ledger;
 
@@ -226,12 +364,17 @@ export function createBankAccount(ctx: WorkspaceContext, input: CreateBankAccoun
     if (replayed !== undefined) return replayed;
   }
 
+  // After the replay: a retry of a create that succeeded before this check existed still answers its own success.
+  const refusal = refuseBlankName(input.name) ?? refuseCurrency(currency) ?? refuseNonMoney(ctx, ledger.ledgerAccountId as string);
+  if (refusal !== null) return refusal;
+
   const existing = ctx.store.db
     .prepare('SELECT id FROM bank_account WHERE workspace_id = ? AND iban = ?')
     .get(ctx.workspaceId, iban) as { id: string } | undefined;
   if (existing !== undefined) return err('duplicate_iban', { iban });
 
   const run = (): Result => {
+    const further = knowsAnotherIban(ctx, iban);
     const id = ctx.ids.next('bank');
     ctx.store.db
       .prepare(
@@ -256,11 +399,12 @@ export function createBankAccount(ctx: WorkspaceContext, input: CreateBankAccoun
       actor: ctx.actor,
       at: ctx.clock.now(),
     });
+    if (further) tellOwnersOfOwnIban(ctx, { kind: 'added', bankAccountId: id, account: input.name, traceId: id });
     return ok({ bankAccountId: id, isQrIban: validated.isQrIban === true });
   };
   return hasKey
     ? ctx.store.rememberIdempotent(ctx.workspaceId, key as string, 'create_bank_account', run)
-    : run();
+    : ctx.store.tx(run);
 }
 
 export interface UpdateBankAccountInput {
@@ -269,6 +413,12 @@ export interface UpdateBankAccountInput {
   iban?: string;
   currency?: string;
   ledgerAccountId?: string;
+  /** US-A19.8: integer hundredths in the account's currency, negative for a credit limit; null takes it away. */
+  lowestBalanceMinor?: number | null;
+  /** A person's reason to change currency or link although a booking stands that may belong to another Bankkonto (`unproven_booking`). */
+  overrideReason?: string;
+  /** The `seen` of the refusal or of `locked`: which bookings the reason speaks of. */
+  overrideSeen?: string;
   idempotencyKey?: string;
 }
 
@@ -281,8 +431,12 @@ export interface UpdateBankAccountInput {
  * a payload the caller has since revised.
  */
 export function updateBankAccount(ctx: WorkspaceContext, input: UpdateBankAccountInput): Result {
-  const guard = optionalText(input.name, 'name') ?? optionalId(input.idempotencyKey, 'idempotencyKey');
+  const guard =
+    optionalText(input.name, 'name') ?? optionalText(input.overrideReason, 'overrideReason') ?? optionalText(input.overrideSeen, 'overrideSeen') ?? optionalId(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
+  if (input.lowestBalanceMinor !== undefined && input.lowestBalanceMinor !== null && !Number.isSafeInteger(input.lowestBalanceMinor)) {
+    return err('invalid_input', { field: 'lowestBalanceMinor' });
+  }
 
   const key = input.idempotencyKey;
   const hasKey = typeof key === 'string' && key.length > 0;
@@ -290,17 +444,27 @@ export function updateBankAccount(ctx: WorkspaceContext, input: UpdateBankAccoun
     const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, key as string, 'update_bank_account');
     if (replayed !== undefined) return replayed;
   }
+  const blank = input.name === undefined ? null : refuseBlankName(input.name);
+  if (blank !== null) return blank;
 
+  // The question «is it in use» and the change are ONE transaction: a booking another connection makes in between is seen.
+  const run = (): Result => {
+    const done = changeRow(ctx, input);
+    if (!done.ok) throw new UpdateRefused(done);
+    return done;
+  };
+  try {
+    return hasKey ? ctx.store.rememberIdempotent(ctx.workspaceId, key as string, 'update_bank_account', run) : ctx.store.tx(run);
+  } catch (e) {
+    if (e instanceof UpdateRefused) return e.refusal;
+    throw e;
+  }
+}
+
+/** The change itself, inside `updateBankAccount`'s transaction. */
+function changeRow(ctx: WorkspaceContext, input: UpdateBankAccountInput): Result {
   const row = readRow(ctx, input.bankAccountId);
   if (row === undefined) return err('bank_account_not_found');
-
-  const wantsKeyChange =
-    input.iban !== undefined || input.currency !== undefined || input.ledgerAccountId !== undefined;
-  if (wantsKeyChange && isReferenced(row)) {
-    // Name the field, so the GUI can flag the one that is frozen rather than the whole form.
-    const field = input.iban !== undefined ? 'iban' : input.currency !== undefined ? 'currency' : 'ledgerAccountId';
-    return err('account_in_use', { field, reason: 'opening_balance_posted' });
-  }
 
   let iban = row.iban;
   let isQr = row.is_qr_iban;
@@ -311,58 +475,94 @@ export function updateBankAccount(ctx: WorkspaceContext, input: UpdateBankAccoun
     // Re-derive the flag from the NEW IBAN. Carrying the old one forward would leave a plain IBAN
     // marked QRR-eligible (or the reverse), which is the one way this row can lie to A21.
     isQr = validated.isQrIban === true ? 1 : 0;
-    if (iban !== row.iban) {
-      // Critic r2 R2-1: a payment batch still in `draft` or `generated` names this account and froze its
-      // IBAN for its pain.001, a file that may still be uploaded. Changing the IBAN under it would make
-      // the register disagree with that file, so the change is refused, as for a posted opening balance.
-      // A `paid` batch does not lock it (critic r3 R3-4): it renders only from its frozen `debtor_iban`
-      // and refuses to regenerate (`already_paid`), and it cannot be discarded, so a paid run must never
-      // lock an account's IBAN for good. The way out the refusal names: discard or mark paid.
-      const batch = ctx.store.db
-        .prepare("SELECT id FROM payment_batch WHERE workspace_id = ? AND bank_account_id = ? AND status IN ('draft', 'generated') LIMIT 1")
-        .get(ctx.workspaceId, row.id) as { id: string } | undefined;
-      if (batch !== undefined) return err('account_in_use', { field: 'iban', reason: 'payment_batch', batchId: batch.id });
-      const clash = ctx.store.db
-        .prepare('SELECT id FROM bank_account WHERE workspace_id = ? AND iban = ? AND id <> ?')
-        .get(ctx.workspaceId, iban, row.id) as { id: string } | undefined;
-      if (clash !== undefined) return err('duplicate_iban', { iban });
-    }
   }
 
   let currency = row.currency;
   if (input.currency !== undefined) {
-    if (!isCurrencyCode(input.currency)) return err('invalid_input', { field: 'currency' });
+    // A value sent unchanged is no change: an account from before the check can still take a new name.
+    const unknown = input.currency === row.currency ? null : refuseCurrency(input.currency);
+    if (unknown !== null) return unknown;
     currency = input.currency;
   }
 
   let ledgerAccountId = row.ledger_account_id;
-  if (input.ledgerAccountId !== undefined) {
+  if (input.ledgerAccountId !== undefined && input.ledgerAccountId !== row.ledger_account_id) {
+    // Only a CHANGED link is checked: the editor sends every field, and a Bankkonto linked before a check existed must
+    // still take a new name.
     const ledger = resolveLedgerAccount(ctx, input.ledgerAccountId);
     if (!ledger.ok) return ledger;
+    const refusal = refuseNonMoney(ctx, ledger.ledgerAccountId as string);
+    if (refusal !== null) return refusal;
     ledgerAccountId = ledger.ledgerAccountId as string;
   }
 
-  const run = (): Result => {
-    ctx.store.db
-      .prepare(
-        `UPDATE bank_account
-            SET name = ?, iban = ?, is_qr_iban = ?, currency = ?, ledger_account_id = ?
-          WHERE workspace_id = ? AND id = ?`,
-      )
-      .run(input.name ?? row.name, iban, isQr, currency, ledgerAccountId, ctx.workspaceId, row.id);
+  const changes = (
+    [
+      ['iban', row.iban, iban],
+      ['currency', row.currency, currency],
+      ['ledgerAccountId', row.ledger_account_id, ledgerAccountId],
+    ] as [BankAccountKeyField, string, string][]
+  ).filter(([, before, after]) => before !== after);
 
-    ctx.audit.record({
-      entityKind: 'bank_account',
-      entityId: row.id,
-      action: 'update',
-      actor: ctx.actor,
-      at: ctx.clock.now(),
-    });
-    return ok({ bankAccountId: row.id });
-  };
-  return hasKey
-    ? ctx.store.rememberIdempotent(ctx.workspaceId, key as string, 'update_bank_account', run)
-    : run();
+  // B1: what stands on the books holds the field it would split. An open payment run holds the IBAN too (critic r2 R2-1):
+  // it froze the IBAN for a file that may still be uploaded. A `paid` run holds no IBAN (critic r3 R3-4): it renders from
+  // its frozen `debtor_iban` and cannot be discarded.
+  const holds = changes.length === 0 ? {} : (holdsOfRows(ctx, [row], standingOf(ctx, [row])).get(row.id) ?? {});
+  let passed: string | undefined;
+  for (const [field, , after] of changes) {
+    const hold = holds[field];
+    if (hold === undefined || hold.mayBecome === after) continue;
+    const reason = input.overrideReason?.trim() ?? '';
+    if (hold.reason !== 'unproven_booking' || reason === '') return err('account_in_use', { field, ...hold });
+    if (reason.length > 500) return err('invalid_input', { field: 'overrideReason', reason: 'overrideReason is at most 500 characters' });
+    if (isGovernedSeat(ctx.store, ctx.actor) || ctx.actor === 'system') {
+      return err('human_only', {
+        verb: 'update_bank_account',
+        field,
+        entryId: hold.entryId,
+        reason: 'only a person can say that a booking on the linked ledger account belongs to another bank account',
+      });
+    }
+    // Critic r2: a reason speaks of the bookings its writer saw. Any other set is refused again, with the new `seen`.
+    if (input.overrideSeen !== hold.seen) return err('account_in_use', { field, ...hold });
+    passed = `${reason} [${hold.seen}, ${hold.entryId}]`;
+  }
+
+  if (iban !== row.iban) {
+    const clash = ctx.store.db
+      .prepare('SELECT id FROM bank_account WHERE workspace_id = ? AND iban = ? AND id <> ?')
+      .get(ctx.workspaceId, iban, row.id) as { id: string } | undefined;
+    if (clash !== undefined) return err('duplicate_iban', { iban });
+  }
+
+  // An amount in francs says nothing in euros: a new currency takes the lowest balance away unless a new one comes with it.
+  const cleared = currency !== row.currency && row.lowest_balance_minor !== null && input.lowestBalanceMinor === undefined;
+  const lowest = cleared ? null : input.lowestBalanceMinor === undefined ? row.lowest_balance_minor : input.lowestBalanceMinor;
+  ctx.store.db
+    .prepare(
+      `UPDATE bank_account
+          SET name = ?, iban = ?, is_qr_iban = ?, currency = ?, ledger_account_id = ?, lowest_balance_minor = ?
+        WHERE workspace_id = ? AND id = ?`,
+    )
+    .run(input.name ?? row.name, iban, isQr, currency, ledgerAccountId, lowest, ctx.workspaceId, row.id);
+  let ibanChange: { bankAccountId: string; traceId: string } | undefined;
+  for (const [field, before, after] of changes) {
+    const traceId = recordKeyFieldChange(ctx, row.id, field, before, after, field === 'iban' ? undefined : passed);
+    if (field === 'iban') ibanChange = { bankAccountId: row.id, traceId };
+  }
+  if (ibanChange !== undefined) tellOwnersOfOwnIban(ctx, { kind: 'changed', account: input.name ?? row.name, ...ibanChange });
+
+  ctx.audit.record({
+    entityKind: 'bank_account',
+    entityId: row.id,
+    // Always `update`, a passed booking too: the year-end check reads it to ask for the balance again. The reason stands
+    // with old and new value in the configuration ledger. The lowest balance alone changes nothing the bank says, so it has
+    // a word of its own: under `update` every statement read before it would count for nothing.
+    action: input.lowestBalanceMinor !== undefined && changes.length === 0 && (input.name ?? row.name) === row.name ? 'set_lowest_balance' : 'update',
+    actor: ctx.actor,
+    at: ctx.clock.now(),
+  });
+  return ok({ bankAccountId: row.id, ...(cleared ? { lowestBalanceCleared: true } : {}), ...(ibanChange !== undefined ? { ibanChange } : {}) });
 }
 
 export interface SetBankOpeningBalanceInput {
@@ -409,14 +609,31 @@ function resolveOpeningTarget(
  * The refusal for an account that already carries an opening balance, or null.
  *
  * Posting a second one would stack it onto the same account and silently double the bank's starting
- * position. A correction to a posted opening balance is a reversing entry (A02), never a second
- * opening, and the preview says so before the click rather than after it.
+ * position. A correction to a posted opening balance is a reversing entry (A02) and then the right figure,
+ * never a second opening beside the first, and the preview says so before the click rather than after it.
+ * A reversed one no longer stands and refuses nothing (B4).
  */
-function openingAlreadySet(row: BankAccountRow): Err | null {
-  if (row.opening_entry_id === null) return null;
-  return err('opening_balance_already_set', {
-    openingEntryId: row.opening_entry_id,
-    openingBalanceMinor: row.opening_balance_minor,
+function openingAlreadySet(ctx: WorkspaceContext, row: BankAccountRow): Err | null {
+  const standing = standingOpening(ctx, row);
+  if (standing === null) return null;
+  return err('opening_balance_already_set', { openingEntryId: standing.entryId, openingBalanceMinor: standing.amountMinor });
+}
+
+/**
+ * V1 (ERP-ERRORS-2312): the refusal for a ledger account that already has an opening, or null.
+ *
+ * An account starts once. A balance sheet, a migration, or the first balance of another Bankkonto on the same ledger
+ * account each opened it, and one more on top counts money twice: an IBAN and its QR-IBAN are one account at the bank and
+ * are both linked to 1020. So any live opening refuses, earlier or later, and the refusal names it and suggests nothing.
+ */
+function openedAlready(ctx: WorkspaceContext, row: BankAccountRow): Err | null {
+  const standing = liveOpeningsOn(ctx, [row.ledger_account_id]);
+  const [first] = standing;
+  if (first === undefined) return null;
+  return err('account_already_opened', {
+    accounts: [{ number: first.number, balanceMinor: standing.reduce((sum, o) => sum + o.balanceMinor, 0) }],
+    openings: standing.map(({ entryId, date, description, balanceMinor, openedBy }) => ({ entryId, date, description, balanceMinor, openedBy })),
+    reason: 'an account starts once, and the ledger account of this Bankkonto already has an opening that stands (openings names each entry, its day and what booked it)',
   });
 }
 
@@ -507,8 +724,10 @@ function setBankOpeningBalanceUnderLock(ctx: WorkspaceContext, input: SetBankOpe
   );
   if (replayed !== undefined) return replayed;
 
-  const already = openingAlreadySet(row);
+  const already = openingAlreadySet(ctx, row);
   if (already !== null) return already;
+  const opened = openedAlready(ctx, row);
+  if (opened !== null) return opened;
 
   // CHF 0.00 is not an economic event. Recording the intent without an entry keeps the trial balance
   // honest and still lets the account read as "opening balance confirmed".
@@ -570,9 +789,17 @@ function setBankOpeningBalanceUnderLock(ctx: WorkspaceContext, input: SetBankOpe
     )
     .run(input.amountMinor, input.date, entryId, ctx.workspaceId, row.id);
 
-  return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'set_bank_opening_balance', () =>
-    ok({ bankAccountId: row.id, entryId, posted: true, amountMinor: input.amountMinor }),
-  );
+  return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'set_bank_opening_balance', () => {
+    // SA-S5: said here too, for a caller who never saw a preview. A replay answers what the first call said.
+    const warnings = posted.currency !== undefined && posted.fxRate !== undefined ? openingRateWarnings(ctx, input, posted.currency, posted.fxRate) : [];
+    return ok({ bankAccountId: row.id, entryId, posted: true, amountMinor: input.amountMinor, ...(warnings.length > 0 ? { warnings } : {}) });
+  });
+}
+
+/** SA-S5: the rate NAMED in the call, held against the last one of its currency on the balance's day. One a book looked up is not typed. */
+function openingRateWarnings(ctx: WorkspaceContext, input: { fxRate?: string; date: string }, currency: string, rate: string): RateWarning[] {
+  if (input.fxRate === undefined) return [];
+  return typedRateWarnings(ctx, { baseCurrency: currency, quoteCurrency: baseCurrencyOf(ctx), rate, asOf: input.date, source: 'manual' });
 }
 
 export interface PreviewBankOpeningBalanceInput {
@@ -610,6 +837,8 @@ export type PreviewBankOpeningBalanceOk = {
   readonly fxRate?: string;
   readonly fxRateAsOf?: string | null;
   readonly fxRateSource?: string;
+  /** SA-S5: the rate given in the call lies far from the last one of its currency (`fx.rate_check_percent`). */
+  readonly warnings?: readonly RateWarning[];
 }
 
 /**
@@ -652,8 +881,10 @@ export function previewBankOpeningBalance(
   if (!target.ok) return target.result;
   const { row, currency } = target;
 
-  const already = openingAlreadySet(row);
+  const already = openingAlreadySet(ctx, row);
   if (already !== null) return already;
+  const opened = openedAlready(ctx, row);
+  if (opened !== null) return opened;
 
   const baseCurrency = baseCurrencyOf(ctx);
 
@@ -700,6 +931,9 @@ export function previewBankOpeningBalance(
   const baseMagnitude = bankLeg.baseDebit > 0 ? bankLeg.baseDebit : bankLeg.baseCredit;
   const baseAmountMinor = input.amountMinor > 0 ? baseMagnitude : -baseMagnitude;
 
+  // SA-S5: a slip in a typed rate is said here, before the entry stands.
+  const warnings = statesConversionBasis(fx.resolved) ? openingRateWarnings(ctx, input, currency, fx.resolved.rate) : [];
+
   return ok<PreviewBankOpeningBalanceOk>({
     bankAccountId: row.id,
     currency,
@@ -709,7 +943,7 @@ export function previewBankOpeningBalance(
     posts: true,
     lines: lines.map((line) => ({
       accountId: line.account,
-      accountNumber: ledgerAccountNumber(ctx, line.account),
+      accountNumber: readLedgerRow(ctx, line.account)?.number ?? null,
       debitMinor: line.debit,
       creditMinor: line.credit,
       baseDebitMinor: line.baseDebit,
@@ -720,6 +954,35 @@ export function previewBankOpeningBalance(
     ...(statesConversionBasis(fx.resolved)
       ? { fxRate: fx.resolved.rate, fxRateAsOf: fx.resolved.rateAsOf, fxRateSource: fx.resolved.rateSource }
       : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  });
+}
+
+/** What an archived account means for the invoices to come, per currency of a payment part. */
+export interface ArchivedAccountInvoices {
+  currency: string;
+  /** Where invoices got the account from: the company profile's IBAN, `invoices.bank_account_by_currency`, or the one account in that currency. */
+  source: AccountSource;
+  /** `still_named`: they go on naming its IBAN. `refused`: none is issued before another account is chosen. `without_payment_part`: they are issued without one (`invoices.issue_without_payment_part` = `allow`). */
+  outcome: 'still_named' | 'refused' | 'without_payment_part';
+}
+
+/**
+ * B5 (ERP-ERRORS-2312): the invoices that name this account, asked of the invoice's own resolution before the archive
+ * and after it, so the two never disagree. Archiving goes through as before; what was missing is the word. The company
+ * profile holds an IBAN and no account, so its QR-bills went on naming an account that was closed.
+ */
+function archivedAccountInvoices(ctx: WorkspaceContext, before: Map<string, ResolvedAccount | Err>, iban: string): ArchivedAccountInvoices[] {
+  const after = defaultInvoiceAccounts(ctx);
+  // A mapped account that fails refuses the issue under both values; a profile IBAN that cannot carry the bill does so
+  // only under `refuse` (`writeIssuedArtifacts`).
+  const bare = getSetting(ctx, 'invoices.issue_without_payment_part') === 'allow' ? 'without_payment_part' : 'refused';
+  return [...before].flatMap(([currency, was]): ArchivedAccountInvoices[] => {
+    if ('error' in was || was.iban === null || normalizeIban(was.iban) !== iban) return [];
+    const is = after.get(currency);
+    // Resolved after the archive too: only the company profile can still name it (a register holds an IBAN once).
+    const named = is !== undefined && !('error' in is);
+    return [{ currency, source: was.source, outcome: named ? 'still_named' : was.source === 'mapping' ? 'refused' : bare }];
   });
 }
 
@@ -741,6 +1004,9 @@ export function archiveBankAccount(
   if (row === undefined) return err('bank_account_not_found');
 
   const run = (): Result => {
+    // Archived once more: asked as if it were still active, so the second answer says what the first one said.
+    if (row.archived === 1) ctx.store.db.prepare('UPDATE bank_account SET archived = 0 WHERE workspace_id = ? AND id = ?').run(ctx.workspaceId, row.id);
+    const before = defaultInvoiceAccounts(ctx);
     // Never a DELETE. A20's `bank_txn` and A21's `reconciliation_match` carry a durable reference to
     // this row, so removing it would orphan historical reconciliation (§H-AUDIT spirit).
     ctx.store.db
@@ -753,11 +1019,15 @@ export function archiveBankAccount(
       actor: ctx.actor,
       at: ctx.clock.now(),
     });
-    return ok({ bankAccountId: row.id, archived: true });
+    const invoices = archivedAccountInvoices(ctx, before, normalizeIban(row.iban));
+    // US-A11.36: an invoice for one of these is refused until another account is chosen for it.
+    const chosen = choicesOf(ctx, row.id);
+    const chosenFor = { customers: chosen.filter((c) => c.scope === 'contact').length, drafts: chosen.filter((c) => c.scope === 'document' && !c.issued).length, issuedWithoutAccount: chosen.filter((c) => c.issued).length };
+    return ok({ bankAccountId: row.id, archived: true, ...(invoices.length > 0 ? { invoices } : {}), ...(chosen.length > 0 ? { chosenFor } : {}) });
   };
   return hasKey
     ? ctx.store.rememberIdempotent(ctx.workspaceId, key as string, 'archive_bank_account', run)
-    : run();
+    : ctx.store.tx(run);
 }
 
 /**
@@ -812,11 +1082,13 @@ export function unarchiveBankAccount(
       actor: ctx.actor,
       at: ctx.clock.now(),
     });
+    // Only when it was away: an account that is active already comes back from nowhere.
+    if (row.archived === 1) tellOwnersOfOwnIban(ctx, { kind: 'returned', bankAccountId: row.id, account: row.name, traceId: ctx.ids.next('back') });
     return ok({ bankAccountId: row.id, archived: false });
   };
   return hasKey
     ? ctx.store.rememberIdempotent(ctx.workspaceId, key as string, 'unarchive_bank_account', run)
-    : run();
+    : ctx.store.tx(run);
 }
 
 export function listBankAccounts(
@@ -835,11 +1107,11 @@ export function listBankAccounts(
         ORDER BY name, id`,
     )
     .all(ctx.workspaceId, input.includeArchived === true ? 1 : 0) as BankAccountRow[];
-  return ok({ bankAccounts: rows.map((r) => toView(ctx, r)) });
+  return ok({ bankAccounts: toViews(ctx, rows) });
 }
 
 export function getBankAccount(ctx: WorkspaceContext, input: { bankAccountId: string }): Result {
   const row = readRow(ctx, input.bankAccountId);
   if (row === undefined) return err('bank_account_not_found');
-  return ok({ bankAccount: toView(ctx, row) });
+  return ok({ bankAccount: toViews(ctx, [row])[0] });
 }

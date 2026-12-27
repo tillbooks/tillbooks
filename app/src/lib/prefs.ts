@@ -17,6 +17,12 @@
  * registry (`src/core/customization/prefDefs/`, imported at runtime: pure data, one implementation, never a
  * mirror). A refused write rolls the optimistic value back and keeps the refusal on `meta.error`.
  *
+ * A CHOICE MADE BEFORE THE FIRST ANSWER (the engine has not said what is stored). Several preferences hold many pages'
+ * entries in one value, so a value built on the default would drop all the others. A change is therefore an ACT
+ * (`change`, or a function handed to the setter), not a value: it shows at once on what is drawn, and is done again on
+ * what is stored once that is here. A refused read is asked for once more; refused again, nothing is written and the
+ * refusal lands on `error`.
+ *
  * OUTSIDE A PROVIDER (a component test that mounts one control) the hook keeps local state, seeded from
  * `options.initial` or the default, and never calls anything.
  *
@@ -31,6 +37,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -137,6 +144,49 @@ export function samePrefValue(a: unknown, b: unknown): boolean {
   return canonical(a) === canonical(b);
 }
 
+/** What an act reads and writes: the values as they stand when it is done. */
+export interface PrefsAt {
+  get: (key: string) => PrefValue;
+  set: (key: string, value: PrefValue) => void;
+  reset: (key: string) => void;
+}
+/** One act on the preferences. Done again on the stored values when it came before them, so it says what to do, not what results. */
+export type PrefsAct = (at: PrefsAt) => void;
+
+interface WaitingAct {
+  act: PrefsAct;
+  /** A read was refused already while it waited. */
+  refused: boolean;
+  resolve: (accepted: boolean) => void;
+}
+
+type Outcome = Map<string, { value: PrefValue; reset: boolean }>;
+
+/**
+ * The preferences that are ONE state, not a map of entries that stand for themselves. Set whole before the first answer,
+ * every other object keeps the stored entries the caller did not change; one of these is the person's last word as it is.
+ */
+export const WHOLE_PREFS: ReadonlySet<string> = new Set([
+  'attention.filters',
+  'insights.refresh_state',
+  'items.page_arrangement',
+  'nav.menu_layout',
+  'nav.rail',
+  'prices.page_arrangement',
+]);
+
+type PrefMap = Record<string, PrefValue>;
+const isMap = (value: unknown): value is PrefMap => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** `stored` with the entries that differ between `was` and `next`. */
+function withEntries(stored: PrefValue, was: PrefValue, next: PrefMap): PrefValue {
+  const before = isMap(was) ? was : {};
+  const out: PrefMap = isMap(stored) ? { ...stored } : {};
+  for (const entry of Object.keys(before)) if (!(entry in next)) delete out[entry];
+  for (const [entry, value] of Object.entries(next)) if (!(entry in before) || !samePrefValue(value, before[entry])) out[entry] = value;
+  return out as unknown as PrefValue;
+}
+
 interface EngineEntry {
   value: PrefValue;
   isDefault: boolean;
@@ -161,9 +211,14 @@ export class PrefsStore {
   private readonly engine = new Map<string, EngineEntry>();
   private readonly optimistic = new Map<string, { value: PrefValue; seq: number; reset: boolean }>();
   private readonly errors = new Map<string, Err>();
+  /** Acts from before the first answer, in turn, and what they make of the values on screen. */
+  private waiting: WaitingAct[] = [];
+  private drawn: Outcome = new Map();
   private readonly cached = new Map<string, PrefValue>();
   private catalogRows: PrefView[] | null = null;
   private seq = 0;
+  /** When the last write of a key was answered, on `seq`: a read that began before says nothing about that key. */
+  private readonly written = new Map<string, number>();
   private loadSeq = 0;
   private statusValue: PrefStatus = 'idle';
   private loadErrorValue: Err | null = null;
@@ -218,6 +273,11 @@ export class PrefsStore {
   }
 
   value(key: string): PrefValue {
+    const drawn = this.drawn.get(key);
+    return drawn !== undefined ? drawn.value : this.undrawn(key);
+  }
+
+  private undrawn(key: string): PrefValue {
     const optimistic = this.optimistic.get(key);
     if (optimistic !== undefined) return optimistic.value;
     const engine = this.engine.get(key);
@@ -235,14 +295,16 @@ export class PrefsStore {
 
   /**
    * Whether the default applies. A set to the default value while nothing is stored stores nothing (the
-   * engine's rule), so it stays the default; a set to the default over a stored value pins it.
+   * engine's rule), so it stays the default; a set to the default over a stored value pins it. Where the
+   * company sets the start (`companySetting`) the engine keeps every choice, so none of them is the default.
    */
   private wouldBeDefault(key: string, next: PrefValue): boolean {
+    if (this.defOf(key).def?.companySetting !== undefined) return false;
     return samePrefValue(next, this.defOf(key).default) && this.settledIsDefault(key);
   }
 
   isDefault(key: string): boolean {
-    const optimistic = this.optimistic.get(key);
+    const optimistic = this.drawn.get(key) ?? this.optimistic.get(key);
     if (optimistic !== undefined) return optimistic.reset || this.wouldBeDefault(key, optimistic.value);
     return this.settledIsDefault(key);
   }
@@ -257,28 +319,122 @@ export class PrefsStore {
     return this.catalogRows.map((row) => ({ ...row, value: this.value(row.key), isDefault: this.isDefault(row.key) }));
   }
 
-  /** Read `prefs_list` and replace every engine value with its answer. */
+  /**
+   * Read `prefs_list` and replace every engine value with its answer, except where a write overtook the read. A read
+   * after the first one is quiet, a retry after a refused first one too: what is on screen stays until an answer comes,
+   * and another refusal changes nothing (`SettingsLive` reads again whenever the preferences may have been changed outside this window).
+   */
   async load(): Promise<void> {
     if (this.client === null || this.workspaceId === null) return;
     const mine = (this.loadSeq += 1);
-    this.statusValue = 'loading';
-    this.notify();
-    const { body } = await this.client.call('prefs_list', { workspaceId: this.workspaceId });
-    if (mine !== this.loadSeq) return;
-    if (isErr(body)) {
-      this.statusValue = 'error';
-      this.loadErrorValue = body;
+    const quiet = this.statusValue === 'ready' || this.statusValue === 'error';
+    const began = this.seq;
+    if (!quiet) {
+      this.statusValue = 'loading';
       this.notify();
+    }
+    const { body } = await this.client.call('prefs_list', { workspaceId: this.workspaceId });
+    // Overtaken by a newer read. A good answer still counts while there is none: a choice may be waiting for it.
+    if (mine !== this.loadSeq && (isErr(body) || this.statusValue === 'ready')) return;
+    if (isErr(body)) {
+      if (this.statusValue === 'ready') return;
+      const again = this.refuse(body);
+      if (!quiet) {
+        this.statusValue = 'error';
+        this.loadErrorValue = body;
+        this.notify();
+      }
+      if (again) await this.load();
       return;
     }
     const { prefs } = body as unknown as PrefsListOk;
     this.catalogRows = prefs;
-    for (const p of prefs) this.engine.set(p.key, { value: p.value, isDefault: p.isDefault });
+    let moved = this.statusValue !== 'ready';
+    for (const p of prefs) {
+      if ((this.written.get(p.key) ?? 0) > began) continue;
+      const held = this.engine.get(p.key);
+      // The same value keeps its object, so a reader of a layout does not take a second read for a change.
+      if (held !== undefined && held.isDefault === p.isDefault && samePrefValue(held.value, p.value)) continue;
+      this.engine.set(p.key, { value: p.value, isDefault: p.isDefault });
+      moved = true;
+    }
     this.statusValue = 'ready';
     this.loadErrorValue = null;
+    const waited = this.waiting;
+    this.waiting = [];
+    this.drawn = new Map();
+    if (waited.length > 0) this.send(waited);
+    if (!moved) return;
     this.saveCache();
     this.notify();
     await this.drainLegacy();
+  }
+
+  /** A read was refused: an act that saw one refused before is given up, the others ask once more (answers whether any does). */
+  private refuse(why: Err): boolean {
+    if (this.waiting.length === 0) return false;
+    const given = this.waiting.filter((w) => w.refused);
+    this.waiting = this.waiting.filter((w) => !w.refused).map((w) => ({ ...w, refused: true }));
+    for (const w of given) {
+      for (const key of this.play([w]).out.keys()) this.errors.set(key, why);
+      w.resolve(false);
+    }
+    this.draw();
+    return this.waiting.length > 0;
+  }
+
+  /** The acts done in turn on `base`: what comes out, and which keys each touched. */
+  private play(acts: readonly { act: PrefsAct }[], base: (key: string) => PrefValue = (key) => this.undrawn(key)): { out: Outcome; touched: Set<string>[] } {
+    const out: Outcome = new Map();
+    const touched = acts.map(({ act }) => {
+      const keys = new Set<string>();
+      const put = (key: string, value: PrefValue, reset: boolean) => {
+        keys.add(key);
+        out.set(key, { value, reset });
+      };
+      act({
+        get: (key) => (out.get(key) ?? { value: base(key) }).value,
+        set: (key, value) => put(key, value, false),
+        reset: (key) => put(key, this.defOf(key).default, true),
+      });
+      return keys;
+    });
+    return { out, touched };
+  }
+
+  private draw(): void {
+    this.drawn = this.play(this.waiting).out;
+    this.notify();
+  }
+
+  /** Do the acts now, one write for each key they touch. */
+  private send(acts: readonly { act: PrefsAct; resolve: (accepted: boolean) => void }[]): void {
+    const { out, touched } = this.play(acts);
+    const written = new Map([...out].map(([key, { value, reset }]) => [key, reset ? this.resetKeys({ key }, [key]) : this.put(key, value)]));
+    acts.forEach((w, i) => void Promise.all([...(touched[i] ?? [])].map((key) => written.get(key))).then((all) => w.resolve(all.every((ok) => ok === true))));
+  }
+
+  /** Do `act`: at once where the stored values are here, else now on what is drawn and again on them (see the head of this file). */
+  change(act: PrefsAct): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (!this.connected || this.statusValue === 'ready') return this.send([{ act, resolve }]);
+      this.waiting.push({ act, refused: this.statusValue === 'error', resolve });
+      this.draw();
+      if (this.statusValue !== 'loading') void this.load();
+    });
+  }
+
+  /**
+   * The person went on to another company before the answer came: what they chose for themselves everywhere goes with
+   * them, or that company's store would write its own older map over it. What they chose for this company stays here.
+   */
+  handOver(next: PrefsStore): void {
+    if (next.client !== this.client || !next.connected || this.waiting.length === 0) return;
+    const { touched } = this.play(this.waiting);
+    const goes = this.waiting.filter((_, i) => [...(touched[i] ?? [])].every((key) => prefDef(key)?.scope === 'person'));
+    this.waiting = this.waiting.filter((w) => !goes.includes(w));
+    this.draw();
+    for (const w of goes) void next.change(w.act).then(w.resolve);
   }
 
   /** Write the engine's non-default values to the boot cache, person and this workspace's. */
@@ -299,11 +455,23 @@ export class PrefsStore {
     writeCache(cache);
   }
 
+  /** Before the first answer a change to structured state waits for it, and so does whatever follows on the same key. */
+  private waits(key: string): boolean {
+    return this.connected && this.statusValue !== 'ready' && (prefDef(key)?.schema.type === 'json' || this.drawn.has(key));
+  }
+
   /**
-   * Set `key`. Optimistic: the value shows at once and rolls back if the engine refuses. Answers whether
-   * the engine (or, detached, the store) accepted it.
+   * Set `key`, to a value or by what to do with the value that stands there. Optimistic: the value shows at once and rolls
+   * back if the engine refuses. Answers whether the engine (or, detached, the store) accepted it.
    */
-  async set(key: string, next: PrefValue): Promise<boolean> {
+  set(key: string, next: PrefValue | ((now: PrefValue) => PrefValue)): Promise<boolean> {
+    if (typeof next === 'function') return this.change((at) => at.set(key, next(at.get(key))));
+    if (!this.waits(key)) return this.put(key, next);
+    const was = this.value(key);
+    return this.change((at) => at.set(key, isMap(next) && !WHOLE_PREFS.has(key) ? withEntries(at.get(key), was, next) : next));
+  }
+
+  private async put(key: string, next: PrefValue): Promise<boolean> {
     this.errors.delete(key);
     if (!this.connected) {
       this.engine.set(key, { value: next, isDefault: this.wouldBeDefault(key, next) });
@@ -329,14 +497,15 @@ export class PrefsStore {
     }
     const answer = body as unknown as PrefsSetOk;
     this.engine.set(key, { value: answer.value, isDefault: answer.isDefault });
+    this.written.set(key, (this.seq += 1));
     this.saveCache();
     this.notify();
     return true;
   }
 
   /** Return `key` to its default. Optimistic like `set`. */
-  async reset(key: string): Promise<boolean> {
-    return this.resetKeys({ key }, [key]);
+  reset(key: string): Promise<boolean> {
+    return this.waits(key) ? this.change((at) => at.reset(key)) : this.resetKeys({ key }, [key]);
   }
 
   /** Return every preference of `area` to its default. */
@@ -365,7 +534,11 @@ export class PrefsStore {
       this.notify();
       return false;
     }
-    for (const k of keys) this.engine.set(k, { value: this.defOf(k).default, isDefault: true });
+    this.seq += 1;
+    for (const k of keys) {
+      this.engine.set(k, { value: this.defOf(k).default, isDefault: true });
+      this.written.set(k, this.seq);
+    }
     this.saveCache();
     this.notify();
     return true;
@@ -418,6 +591,8 @@ export class PrefsStore {
       removeItem(job.legacyKey);
       return 'discarded';
     }
+    // A choice of today is on its way: an older one never goes over it, and leaves with the next start once it is kept.
+    if (!job.force && this.optimistic.has(job.key)) return 'failed';
     const engine = this.engine.get(job.key);
     if (!job.force && engine !== undefined && !engine.isDefault) {
       removeItem(job.legacyKey);
@@ -483,9 +658,15 @@ export function PrefsProvider({ children, store }: { children: ReactNode; store?
     () => store ?? new PrefsStore(client, workspaceId, { pendingSync: true }),
     [store, client, workspaceId],
   );
+  const last = useRef(owned);
   useEffect(() => {
     liveStore = owned;
     void owned.load();
+    // Between two companies there may be none for a moment: what waits is handed to the next one there is.
+    if (owned.connected) {
+      if (last.current !== owned) last.current.handOver(owned);
+      last.current = owned;
+    }
     return () => {
       if (liveStore === owned) liveStore = null;
     };
@@ -511,7 +692,8 @@ export interface PrefMeta {
 /**
  * One preference, as `[value, setValue, { isDefault, reset, status, error }]`.
  *
- * `setValue` is optimistic and answers whether the engine accepted the value; a refusal rolls the value
+ * `setValue` takes a value, or what to do with the one that stands there (`(now) => next`): a value that holds more than
+ * the caller's own entry is changed that way. It is optimistic and answers whether the engine accepted the value; a refusal rolls the value
  * back and lands on `error`. Outside a `PrefsProvider` the hook keeps local state seeded from
  * `options.initial` (or the default) and never calls the engine. An unknown key is a programming error
  * and throws, the `getSetting` rule.
@@ -519,7 +701,7 @@ export interface PrefMeta {
 export function usePref<T extends PrefValue = PrefValue>(
   key: string,
   options?: { initial?: T },
-): [T, (next: T) => Promise<boolean>, PrefMeta] {
+): [T, (next: T | ((now: T) => T)) => Promise<boolean>, PrefMeta] {
   if (prefDef(key) === undefined) {
     throw new Error(`usePref: '${key}' is not in the preference registry (src/core/customization/prefDefs/)`);
   }
@@ -533,7 +715,7 @@ export function usePref<T extends PrefValue = PrefValue>(
   useSyncExternalStore(store.subscribe, store.getVersion, store.getVersion);
   // Stable across renders, so a provider that hands them on (theme, density) does not re-render its
   // whole subtree whenever any other preference moves.
-  const setValue = useCallback((next: T) => store.set(key, next), [store, key]);
+  const setValue = useCallback((next: T | ((now: T) => T)) => store.set(key, next as PrefValue | ((now: PrefValue) => PrefValue)), [store, key]);
   const reset = useCallback(() => store.reset(key), [store, key]);
   const value = store.value(key) as T;
   const meta: PrefMeta = {

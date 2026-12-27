@@ -105,6 +105,9 @@ describe('valueWords and unlockCue', () => {
     expect(valueWords(step('Z1', 'done', { evidence: { count: 2 } }), t)).toBe('einrichten.value.bankMany{"n":2}');
     expect(valueWords(step('B8', 'done', { evidence: { value: 'effektiv' } }), t)).toBe('einrichten.value.vatEffektiv');
     expect(valueWords(step('F2', 'open'), t)).toBe('');
+    // A00 §12: 30 days from the month end are never called 30 days.
+    expect(valueWords(step('V7', 'done', { evidence: { count: 30 } }), t)).toBe('einrichten.value.days{"n":30}');
+    expect(valueWords(step('V7', 'done', { evidence: { count: 30, value: 'month_end_days' } }), t)).toBe('terms.words.month_end_days{"days":30}');
     // Offerten on a blank book: the default names what a quote goes out with, never a bare check.
     expect(valueWords(step('V10', 'default'), t)).toBe('einrichten.value.template');
   });

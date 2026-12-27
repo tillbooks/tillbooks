@@ -15,7 +15,9 @@ import { join, resolve } from 'node:path';
 
 import { listBankInbox, bookBankLine, setBankStandard, clearBankStandard, listBankStandards, reopenBankLine } from '../../dist/core/banking/index.js';
 import { createAccount } from '../../dist/core/accounts/accounts.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { SCHEMA_GENERATION } from '../../dist/core/store/schema.js';
 import { makeContext } from '../../dist/core/context.js';

@@ -75,7 +75,7 @@ function world({ consent = true, buildVoice = true, invoiceMinor = 20000, ask = 
     const doc = call('create_document', {
       type: 'invoice',
       contactId: contact.contact.id,
-      lines: [{ description: 'Beratung', quantity: 1, unitPriceMinor: invoiceMinor }],
+      lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: invoiceMinor }],
       idempotencyKey: 'w-doc',
     });
     const issued = call('issue_invoice', { invoiceId: doc.document.id, idempotencyKey: 'w-iss' });

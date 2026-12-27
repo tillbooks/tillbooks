@@ -31,7 +31,9 @@
     "layer": {
       "settings": "Einstellung",
       "forms": "Formular",
-      "fields": "Eigenes Feld"
+      "fields": "Eigenes Feld",
+      "views": "Ansicht",
+      "automations": "Regel"
     },
     "refusal": {
       "invalid_package": "Diese Datei ist kein Konfigurationspaket.",
@@ -55,7 +57,7 @@
   "help": {
     "Configuration": {
       "title": "Konfiguration",
-      "body": "Die Konfiguration ist die Einrichtung deines Arbeitsbereichs als eine Datei: Einstellungen, Formulare und eigene Felder, nie deine Buchungen oder Daten. Exportiere sie, um sie für ein anderes Mandat zu verwenden, oder beginne mit einer Vorlage. Vor dem Übernehmen zeigt die Vorschau jede Änderung; es wird alles oder nichts übernommen. Was nur diesen Computer oder diese Buchhaltung betrifft, etwa die Belegnummern, reist nie mit. Ein Agent richtet ein Paket Punkt für Punkt ein, jede Änderung nach denselben Regeln wie von Hand.",
+      "body": "Die Konfiguration ist die Einrichtung deines Arbeitsbereichs als eine Datei: Einstellungen, Formulare, eigene Felder, Ansichten und Automationsregeln, nie deine Buchungen oder Daten. Exportiere sie, um sie für ein anderes Mandat zu verwenden, oder beginne mit einer Vorlage. Vor dem Übernehmen zeigt die Vorschau jede Änderung; es wird alles oder nichts übernommen. Regeln kommen ausgeschaltet an. Was nur diesen Computer oder diese Buchhaltung betrifft, etwa die Belegnummern, reist nie mit. Ein Agent richtet ein Paket Punkt für Punkt ein, jede Änderung nach denselben Regeln wie von Hand.",
       "concepts": [],
       "docsPath": "introduction"
     }

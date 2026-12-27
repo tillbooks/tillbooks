@@ -521,16 +521,17 @@ test('G05 A24: without manage_document_templates the writes refuse before any ro
   assert.equal(list.ok, true, JSON.stringify(list));
 });
 
-test('critic phase0-installable r1: the drawn-code line names the Swiss QR Code, not a payment part, in the template locale', () => {
+test('A11 US-A11.7: the invoice carries the whole payment part with its receipt, in the template locale', () => {
   const { deps, workspaceId, contactId } = qrWorkspace('g05-qrline');
   // The built-in default renders de-CH.
   const invDe = issueInvoice(deps, workspaceId, contactId, 'g05-qrline', 1);
   const pdfDe = renderedPdfOf(deps, workspaceId, invDe);
   assert.equal(pdfDe.hasQrBill, true);
-  assert.ok(pdfBytes(pdfDe).includes('Swiss QR Code zum Bezahlen unten links'));
-  assert.ok(!pdfBytes(pdfDe).includes('payment part enclosed'), 'the page never claims the SIX payment part it does not draw');
+  // Invoice build 22.12.2026: the sheet draws the payment part and the receipt, so the line that said they are missing went.
+  for (const w of ['Zahlteil', 'Empfangsschein', 'Vor der Einzahlung abzutrennen']) assert.ok(pdfBytes(pdfDe).includes(`(${w}) Tj`), w);
+  assert.ok(!pdfBytes(pdfDe).includes('ohne Zahlteil'));
 
-  // An `en` template renders the English line.
+  // An `en` template renders the English headings.
   const t = call(deps, 'create_document_template', {
     workspaceId,
     documentKind: 'invoice',
@@ -544,6 +545,5 @@ test('critic phase0-installable r1: the drawn-code line names the Swiss QR Code,
   const invEn = issueInvoice(deps, workspaceId, contactId, 'g05-qrline', 2);
   const pdfEn = renderedPdfOf(deps, workspaceId, invEn);
   assert.equal(pdfEn.templateLocale, 'en');
-  assert.ok(pdfBytes(pdfEn).includes('Swiss QR Code for payment, lower left'));
-  assert.ok(pdfBytes(pdfEn).includes('no payment part or receipt'));
+  for (const w of ['Payment part', 'Receipt', 'Separate before paying in']) assert.ok(pdfBytes(pdfEn).includes(`(${w}) Tj`), w);
 });

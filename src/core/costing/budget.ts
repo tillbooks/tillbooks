@@ -21,6 +21,9 @@
  *    project's and the phases'.
  *  - A phase's money budget is in the PROJECT's currency; it converts with the project's own §H-FX snapshot, the
  *    same rate the headline uses, so a EUR phase is never compared with franc actuals (pj-bud-phase-fx).
+ *  - US-B00.14: the budget is the first budget plus the additions agreed later (`projects/additions.ts`), each from the
+ *    day it was agreed; a monthly budget counts an addition in its own month only.
+ *  - US-B00.16: where somebody said what is still to come, `forecast` answers the cost in the end (`forecast.ts`).
  */
 
 import type { WorkspaceContext } from '../context.js';
@@ -29,12 +32,16 @@ import type { Result } from '../result.js';
 import { convertMinor, parseRate } from '../fx/rateMath.js';
 import { budgetMinutesOf, hoursOfMinutes } from '../projects/shared.js';
 import type { PhaseRow } from '../projects/shared.js';
+import { additionSums } from '../projects/additions.js';
 import type { ProjectRow } from '../projects/projects.js';
 import { workDayOf, nextMonthStart } from '../time/day.js';
+import { goodsWithoutCost } from './goods.js';
 import { computeComponents, costOf, ALL_TIME_STATUSES, APPROVED_STATUSES } from './components.js';
 import type { Components, ValuedTime } from './components.js';
 import { budgetPolicyOf, budgetSplitsOf, mapSplit } from './plan/plan.js';
 import type { BudgetPolicy } from './plan/plan.js';
+import { forecastOf } from './forecast.js';
+import type { Forecast } from './forecast.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -137,11 +144,20 @@ export type BudgetFigures = {
     purchasesMinor: number;
     accruedPurchasesMinor: number;
     claimsMinor: number;
+    /** KR1-C1: the expense lines carrying the project in their own column. */
+    journalMinor: number;
+    /** US-J02.9: goods taken from the store, answered as the project's result answers them. */
+    goodsMinor?: number;
   };
-  phases: (Standing & { phaseId: string; name: string; milestoneOn: string | null; doneAt: string | null; budgetMinorProjectCurrency: number })[];
+  goodsWithoutCost?: ReturnType<typeof goodsWithoutCost>;
+  phases: (Standing & { phaseId: string; name: string; milestoneOn: string | null; doneAt: string | null; budgetMinorProjectCurrency: number; forecast?: Forecast })[];
   splits: (Standing & { dimension: string; ref: string })[];
   /** Time on the project that no split names (only when the project splits its budget). */
   unsplit: { actualMinutes: number; actualCostMinor: number } | null;
+  /** What the project costs in the end; absent while nobody estimated anything. */
+  forecast?: Forecast;
+  /** The rows without an exchange rate that keep the figure in the end from being answered. */
+  forecastMissingRates?: string[];
   basisDegraded: boolean;
 };
 
@@ -173,8 +189,11 @@ export function budgetFigures(ctx: WorkspaceContext, project: ProjectRow, input:
   if (c.missing.length > 0) return err('fx_base_missing', { rowIds: c.missing });
 
   const base = c.baseCurrency;
-  const budgetMinutes = budgetMinutesOf(project);
-  const budgetMinor = baseBudgetOf(project);
+  const added = additionSums(ctx, project.id, window);
+  const addedBase = projectToBase(project, base, added.amountMinor);
+  if (addedBase === null) return err('fx_base_missing', { rowIds: [project.id] });
+  const budgetMinutes = budgetMinutesOf(project) + added.minutes;
+  const budgetMinor = baseBudgetOf(project) + addedBase;
   const standing = standingOf(budgetMinor, budgetMinutes, costOf(c), c.timeMinutes);
 
   const phaseRows = ctx.store.db
@@ -191,18 +210,35 @@ export function budgetFigures(ctx: WorkspaceContext, project: ProjectRow, input:
   const missingPhase: string[] = [];
   const phases = phaseRows.map((phase) => {
     const actual = perPhase.get(phase.id) ?? { cost: 0, minutes: 0 };
-    const phaseBase = projectToBase(project, base, phase.budget_minor);
+    const more = added.perPhase.get(phase.id) ?? { amountMinor: 0, minutes: 0 };
+    const phaseMinor = phase.budget_minor + more.amountMinor;
+    const phaseBase = projectToBase(project, base, phaseMinor);
     if (phaseBase === null) missingPhase.push(phase.id);
     return {
       phaseId: phase.id,
       name: phase.name,
       milestoneOn: phase.milestone_on,
       doneAt: phase.done_at,
-      budgetMinorProjectCurrency: phase.budget_minor,
-      ...standingOf(phaseBase ?? 0, budgetMinutesOf(phase), actual.cost, actual.minutes),
+      budgetMinorProjectCurrency: phaseMinor,
+      ...standingOf(phaseBase ?? 0, budgetMinutesOf(phase) + more.minutes, actual.cost + (c.goodsByPhase.get(phase.id) ?? 0), actual.minutes),
     };
   });
   if (missingPhase.length > 0) return err('fx_base_missing', { rowIds: missingPhase });
+
+  const wholeLife = policy.period !== 'month';
+  const end = forecastOf(ctx, project, {
+    through: input.asOf ?? null,
+    countsOpen,
+    basis: policy.basis,
+    includesCosts: policy.includesCosts,
+    budget: wholeLife ? { minor: budgetMinor, minutes: budgetMinutes } : null,
+    phases: phaseRows.map((row, i) => {
+      const p = phases[i] as Standing;
+      return { row, budget: wholeLife ? { minor: p.budgetMinor, minutes: p.budgetMinutes } : null };
+    }),
+  });
+  // Without a rate for an older row the budget still answers, and the figure in the end says which rows it waits for.
+  const ends = end.ok ? end : { project: null, phases: new Map<string, Forecast>() };
 
   let splits: BudgetFigures['splits'] = [];
   let unsplit: BudgetFigures['unsplit'] = null;
@@ -249,10 +285,18 @@ export function budgetFigures(ctx: WorkspaceContext, project: ProjectRow, input:
       purchasesMinor: c.purchasesMinor,
       accruedPurchasesMinor: c.accruedPurchasesMinor,
       claimsMinor: c.claimsMinor,
+      journalMinor: c.journalCostMinor,
+      ...(c.goodsShown ? { goodsMinor: c.goodsMinor } : {}),
     },
-    phases,
+    ...(c.goodsShown ? { goodsWithoutCost: goodsWithoutCost(c.goods) } : {}),
+    phases: phases.map((p) => {
+      const forecast = ends.phases.get(p.phaseId);
+      return forecast === undefined ? p : { ...p, forecast };
+    }),
     splits,
     unsplit,
+    ...(ends.project === null ? {} : { forecast: ends.project }),
+    ...(end.ok ? {} : { forecastMissingRates: end.rowIds as string[] }),
     basisDegraded: policy.basis === 'cost' && c.costRateMissing,
   });
 }

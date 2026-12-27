@@ -10,13 +10,17 @@
  * own running sum would show a balance the Kasse never had). A G00 saved view supplies the filters by id.
  * §H-TENANT on every query.
  */
+import { containsText } from '../../search/contains.js';
 import type { WorkspaceContext } from '../../context.js';
+import { entryPartners } from '../../ledger/journalFacts.js';
+import { liveAllocation } from '../../payments/allocationLive.js';
+import { entryTextFor } from '../../settlement/entryText.js';
 import { ok, err } from '../../result.js';
 import type { Result } from '../../result.js';
 import { getSetting } from '../../settings/settings.js';
 import { applySavedView } from '../../customization/views.js';
 import { isRegisterRejection, resolveRegister } from '../registers.js';
-import { cashBalanceAt, negativeDays } from './balance.js';
+import { cashBalanceAt, kasseMovements, negativeDays } from './balance.js';
 import { bookToday } from '../../time/day.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -30,6 +34,23 @@ export interface CashBookInput {
   party?: unknown;
   text?: unknown;
   savedViewId?: unknown;
+}
+
+/** One part of a slip booked in parts (kasse-2). */
+export interface CashBookPart {
+  readonly amountMinor: number;
+  readonly reasonCode: string | null;
+  readonly reasonName: string | null;
+  readonly accountNumber: string;
+  readonly vatCode: string | null;
+  readonly text: string | null;
+}
+
+/** An invoice or bill a cash payment settles (kasse-3). */
+export interface CashBookSettles {
+  readonly kind: 'document' | 'vendor_bill';
+  readonly id: string;
+  readonly number: string | null;
 }
 
 export interface CashBookRow {
@@ -50,6 +71,10 @@ export interface CashBookRow {
   readonly source: string;
   readonly reversesEntryId: string | null;
   readonly cashEntryId: string | null;
+  /** The parts of a split slip, else empty. */
+  readonly parts: readonly CashBookPart[];
+  /** The invoices or bills a payment on the Kasse settles, else empty. */
+  readonly settles: readonly CashBookSettles[];
 }
 
 function dayBefore(iso: string): string {
@@ -67,6 +92,30 @@ function today(ctx: WorkspaceContext): string {
 export const CASH_BOOK_VIEW_KIND = 'journal_entry';
 
 export const CASH_BOOK_FILTER_KEYS = ['registerId', 'from', 'to', 'direction', 'reasonId', 'party', 'text'] as const;
+
+/** What the payments on this Kasse settle, by entry: each document only for a reader who may read it. */
+function settledByEntry(ctx: WorkspaceContext, accountId: string, from: string, to: string): Map<string, CashBookSettles[]> {
+  const out = new Map<string, CashBookSettles[]>();
+  const kinds = [
+    { kind: 'document', right: 'read_sales', table: 'document', number: 'number' },
+    { kind: 'vendor_bill', right: 'read_books', table: 'vendor_bill', number: 'vendor_reference' },
+  ] as const;
+  for (const k of kinds) {
+    if (!ctx.capabilities.assert(k.right).ok) continue;
+    const rows = ctx.store.db
+      .prepare(
+        `SELECT DISTINCT p.journal_entry_id AS entryId, d.id, d.${k.number} AS number
+           FROM payment p
+           JOIN payment_allocation a ON a.payment_id = p.id AND a.workspace_id = p.workspace_id AND a.target_kind = ? AND ${liveAllocation('a')}
+           JOIN ${k.table} d ON d.id = a.target_id AND d.workspace_id = a.workspace_id
+          WHERE p.workspace_id = ? AND p.bank_account_id = ? AND p.date >= ? AND p.date <= ? AND p.journal_entry_id IS NOT NULL
+          ORDER BY a.rowid`,
+      )
+      .all(k.kind, ctx.workspaceId, accountId, from, to) as { entryId: string; id: string; number: string | null }[];
+    for (const r of rows) out.set(r.entryId, [...(out.get(r.entryId) ?? []), { kind: k.kind, id: r.id, number: r.number }]);
+  }
+  return out;
+}
 
 export function cashBook(ctx: WorkspaceContext, rawInput: CashBookInput): Result {
   let input: CashBookInput = rawInput;
@@ -95,25 +144,24 @@ export function cashBook(ctx: WorkspaceContext, rawInput: CashBookInput): Result
     if (v !== undefined && v !== null && typeof v !== 'string') return err('invalid_input', { field: f });
   }
 
-  const base = (ctx.store.db.prepare('SELECT base_currency FROM workspace WHERE id = ?').get(ctx.workspaceId) as { base_currency: string } | undefined)?.base_currency ?? 'CHF';
-  const foreign = register.currency !== base;
+  const m = kasseMovements(ctx, register);
   const openingMinor = cashBalanceAt(ctx, register, dayBefore(from));
   const lines = ctx.store.db
     .prepare(
-      `SELECT e.id AS entry_id, e.date, e.description, e.source, e.reverses_entry_id,
-              ${foreign ? 'l.debit_minor' : 'l.base_debit_minor'} AS d, ${foreign ? 'l.credit_minor' : 'l.base_credit_minor'} AS c,
+      `${m.with} SELECT e.id AS entry_id, e.date, e.description, e.source, e.reverses_entry_id,
+              l.d, l.c,
               n.display AS number,
               c.id AS cash_id, c.cash_number, c.party, c.purpose, c.text AS cash_text, c.eigenbeleg, c.beleg_file_ids,
               r.code AS reason_code, r.name AS reason_name
-         FROM journal_line l
+         FROM ${m.rows} l
          JOIN journal_entry e ON e.id = l.entry_id AND e.workspace_id = ?
          LEFT JOIN journal_entry_number n ON n.entry_id = e.id AND n.workspace_id = e.workspace_id
          LEFT JOIN cash_book_entry c ON c.entry_id = e.id AND c.workspace_id = e.workspace_id
          LEFT JOIN cash_reason r ON r.id = c.reason_id AND r.workspace_id = e.workspace_id
-        WHERE e.status = 'posted' AND l.account_id = ? AND e.date >= ? AND e.date <= ? ${foreign ? 'AND l.currency = ?' : ''}
-        ORDER BY e.date, e.created_at, e.id, l.id`,
+        WHERE e.status = 'posted' AND e.date >= ? AND e.date <= ?
+        ORDER BY e.date, e.created_at, e.id, l.seq`,
     )
-    .all(ctx.workspaceId, register.ledgerAccountId, from, to, ...(foreign ? [register.currency] : [])) as {
+    .all(...m.args, ctx.workspaceId, from, to) as {
     entry_id: string;
     date: string;
     description: string | null;
@@ -140,7 +188,17 @@ export function cashBook(ctx: WorkspaceContext, rawInput: CashBookInput): Result
     if (seen === undefined) byEntry.set(l.entry_id, { ...l, net: l.d - l.c });
     else seen.net += l.d - l.c;
   }
+  const partsOf = ctx.store.db.prepare(
+    `SELECT p.amount_minor AS amountMinor, r.code AS reasonCode, r.name AS reasonName, a.number AS accountNumber, p.vat_code AS vatCode, p.text
+       FROM cash_book_entry_part p
+       JOIN account a ON a.id = p.counter_account_id AND a.workspace_id = p.workspace_id
+       LEFT JOIN cash_reason r ON r.id = p.reason_id AND r.workspace_id = p.workspace_id
+      WHERE p.workspace_id = ? AND p.cash_entry_id = ? ORDER BY p.seq`,
+  );
+  const settled = settledByEntry(ctx, register.ledgerAccountId, from, to);
+  const partners = entryPartners(ctx, [...byEntry.values()].filter((e) => e.party === null).map((e) => e.entry_id));
   const series = getSetting<boolean>(ctx, 'ledger.belegnummer_cash_series');
+  const textFor = entryTextFor(ctx);
   let running = openingMinor;
   const all: CashBookRow[] = [];
   let totalIn = 0;
@@ -151,25 +209,31 @@ export function cashBook(ctx: WorkspaceContext, rawInput: CashBookInput): Result
     const outMinor = e.net < 0 ? -e.net : 0;
     totalIn += inMinor;
     totalOut += outMinor;
+    const parts = e.cash_id === null ? [] : (partsOf.all(ctx.workspaceId, e.cash_id) as unknown as CashBookPart[]);
+    const settles = settled.get(e.entry_id) ?? [];
     const cashNumber = e.cash_number === null ? null : `K${e.cash_number}`;
     all.push({
       entryId: e.entry_id,
       date: e.date,
       belegNumber: series && cashNumber !== null ? cashNumber : e.number,
       cashNumber,
-      text: e.cash_text ?? e.description,
+      text: e.cash_text ?? textFor(e.entry_id, e.description),
       inMinor,
       outMinor,
       balanceMinor: running,
       reasonCode: e.reason_code,
-      reasonName: e.reason_name,
-      party: e.party,
-      purpose: e.purpose,
+      // A slip of several Gründe names them all; the code stays empty, because no one Grund is the entry's.
+      reasonName: e.reason_name ?? ([...new Set(parts.map((p) => p.reasonName).filter((n) => n !== null))].join(', ') || null),
+      // MWST-Info 16 Ziff. 1.6.3: from whom and what for. A payment says both through its own record.
+      party: e.party ?? partners.get(e.entry_id) ?? null,
+      purpose: e.purpose ?? (settles.map((s) => s.number).filter((n) => n !== null).join(', ') || null),
       eigenbeleg: e.eigenbeleg === 1,
       belegFileIds: e.beleg_file_ids === null ? [] : (JSON.parse(e.beleg_file_ids) as string[]),
       source: e.source,
       reversesEntryId: e.reverses_entry_id,
       cashEntryId: e.cash_id,
+      parts,
+      settles,
     });
   }
 
@@ -180,9 +244,9 @@ export function cashBook(ctx: WorkspaceContext, rawInput: CashBookInput): Result
   const rows = all.filter((r) => {
     if (dir === 'in' && r.inMinor === 0) return false;
     if (dir === 'out' && r.outMinor === 0) return false;
-    if (reasonRef !== null && r.reasonCode !== reasonRef) return false;
-    if (partyQ !== null && !(r.party ?? '').toLowerCase().includes(partyQ)) return false;
-    if (textQ !== null && ![r.text, r.purpose, r.party, r.reasonName].some((s) => (s ?? '').toLowerCase().includes(textQ))) return false;
+    if (reasonRef !== null && r.reasonCode !== reasonRef && !r.parts.some((p) => p.reasonCode === reasonRef)) return false;
+    if (partyQ !== null && !containsText((r.party ?? '').toLowerCase(), partyQ)) return false;
+    if (textQ !== null && ![r.text, r.purpose, r.party, r.reasonName, ...r.parts.map((p) => p.text)].some((s) => containsText((s ?? '').toLowerCase(), textQ))) return false;
     return true;
   });
   const columns = getSetting<string>(ctx, 'cash.book_columns') === 'compact'

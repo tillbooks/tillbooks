@@ -33,6 +33,20 @@
   gap: var(--t-space-1);
 }
 
+/* Two of the seven heads are two words: they take two lines, so the last columns stay inside the drawer. */
+.twm-panel .data-table :is(th, td) {
+  padding-inline: var(--t-space-0-5);
+}
+
+.twm-panel .data-table thead th {
+  white-space: normal;
+}
+
+/* Counts of pieces: the floor of ten figures is for amounts. */
+.twm-panel .data-table :is(td, th).t-num {
+  min-width: 0;
+}
+
 .twm-panel h3 {
   margin: 0;
   font-size: var(--t-font-body);

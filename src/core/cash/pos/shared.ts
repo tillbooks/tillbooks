@@ -10,6 +10,7 @@ import type { Err } from '../../result.js';
 import { cashSetting } from '../settings.js';
 import type { Tender } from '../tenders.js';
 import { bookToday } from '../../time/day.js';
+import { methodOn } from '../../vat/saldoGenerations.js';
 
 export const POS_SOURCE = 'pos';
 /** The owner token of a sale's entry (`reverseEntry.ts` OWNED_REVERSAL_SOURCES.pos). */
@@ -76,6 +77,22 @@ export function nextReceiptNo(ctx: WorkspaceContext, registerId: string, trainin
     .prepare('UPDATE pos_receipt_counter SET last_no = ? WHERE workspace_id = ? AND register_id = ? AND series = ?')
     .run(next, ctx.workspaceId, registerId, series);
   return next;
+}
+
+/** The highest receipt number each Kasse has given in its real series, by the id of the Kasse. */
+export function usedReceiptNumbers(ctx: WorkspaceContext): Map<string, number> {
+  const rows = ctx.store.db.prepare("SELECT register_id, last_no FROM pos_receipt_counter WHERE workspace_id = ? AND series = 'real'").all(ctx.workspaceId) as { register_id: string; last_no: number }[];
+  return new Map(rows.map((r) => [r.register_id, r.last_no]));
+}
+
+/** Let a Kasse's real series go on with `next` (G04 item 17); forward only, which the trigger holds. */
+export function continueReceiptNumbers(ctx: WorkspaceContext, registerId: string, next: number): void {
+  ctx.store.db
+    .prepare(
+      `INSERT INTO pos_receipt_counter (workspace_id, register_id, series, last_no) VALUES (?, ?, 'real', ?)
+       ON CONFLICT(workspace_id, register_id, series) DO UPDATE SET last_no = excluded.last_no`,
+    )
+    .run(ctx.workspaceId, registerId, next - 1);
 }
 
 export function receiptLabel(no: number, training: boolean): string {
@@ -287,7 +304,7 @@ function dayCh(iso: string): string {
 
 function qtyText(milli: number): string {
   if (milli % 1000 === 0) return String(milli / 1000);
-  return (milli / 1000).toFixed(3).replace(/0+$/, '');
+  return (milli / 1000).toFixed(3).replace(/(?<!0)0+$/, '');
 }
 
 const TENDER_WORD: Record<Tender, string> = { cash: 'Bar', card: 'Karte', twint: 'TWINT', voucher: 'Gutschein' };
@@ -297,6 +314,8 @@ export interface ReceiptInput {
   businessName: string;
   vatNo: string | null;
   registerName: string;
+  /** The book's currency, which the counter sells in. */
+  currency: string;
   row: Pick<SaleRow, 'kind' | 'training' | 'receipt_label' | 'date' | 'total_minor' | 'tendered_cash_minor' | 'change_minor' | 'buyer_name' | 'buyer_address' | 'reason' | 'sale_discount_minor' | 'price_mode' | 'consumption'>;
   lines: readonly Pick<LineRow, 'description' | 'quantity_milli' | 'amount_minor' | 'line_discount_minor' | 'rate_bp'>[];
   vat: readonly VatGroupView[];
@@ -328,7 +347,7 @@ export function renderReceipt(r: ReceiptInput): string {
   }
   if (r.row.sale_discount_minor > 0) out.push(`Rabatt auf den Verkauf -${chf(r.row.sale_discount_minor)}`);
   out.push('----------------------------------------');
-  out.push(`Total CHF ${chf(r.row.total_minor)}`);
+  out.push(`Total ${r.currency} ${chf(r.row.total_minor)}`);
   for (const g of r.vat) {
     if (g.rateBp === null) continue;
     out.push(`MWST ${rateText(g.rateBp)} von ${chf(g.grossMinor)}: ${chf(g.taxMinor)}`);
@@ -348,12 +367,13 @@ export function renderReceipt(r: ReceiptInput): string {
   return out.join('\n');
 }
 
-export function businessOf(ctx: WorkspaceContext): { name: string; vatNo: string | null; registered: boolean } {
-  const row = ctx.store.db.prepare('SELECT name, mwst_no, vat_registered, vat_method FROM workspace WHERE id = ?').get(ctx.workspaceId) as
-    | { name: string; mwst_no: string | null; vat_registered: number; vat_method: string | null }
+export function businessOf(ctx: WorkspaceContext, day: string = bookToday(ctx)): { name: string; vatNo: string | null; registered: boolean } {
+  const row = ctx.store.db.prepare('SELECT name, mwst_no FROM workspace WHERE id = ?').get(ctx.workspaceId) as
+    | { name: string; mwst_no: string | null }
     | undefined;
-  // A book charges VAT when it is registered or has a VAT method other than none (what A10/A11 price by).
-  const registered = row?.vat_registered === 1 || (typeof row?.vat_method === 'string' && row.vat_method !== 'none');
+  // A book charges VAT on a day when it is registered then or has a VAT method other than none (what A10/A11 price by).
+  const era = methodOn(ctx, day);
+  const registered = era.registered === true || era.method !== 'none';
   return { name: row?.name ?? '', vatNo: row?.mwst_no ?? null, registered };
 }
 

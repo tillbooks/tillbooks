@@ -2,12 +2,11 @@
    main. Only --t-* tokens. A tile is a `.panel--interactive` link, so it lifts on hover by the person's
    motion level and wears the shared focus cue.
 
-   TWO GRIDS (D211 layout B). The large tiles, a page with its key figure, fill the row at every width:
-   the surface sets `--area-cols`, the most columns its count allows (two for one or two tiles, then the
-   count up to four, then three or four, whichever fills the last row better), and a track is never
-   narrower than that share of the row, so the row is full and a lone tile never spans the whole page.
-   Under 260px a track gives way, down to one column on a phone. The compact row is its own denser grid
-   of one-line tiles. No grid ever forces a sideways scroll: a track is at most the width of main. */
+   ONE COLUMN GRID (overview-3, 22.12.2026). The large tiles, a page with its key figure, and the compact
+   tiles under them stand on the same columns: four, three or fewer only where a tile would fall under
+   220px, one on a phone. A row that is not full keeps its tiles at the column width;
+   a tile is wider only where its corner, or the one of a neighbour, was pulled (`BoxGrid`).
+   No grid ever forces a sideways scroll: a track is at most the width of main. */
 
 .group-overview {
   display: flex;
@@ -32,38 +31,12 @@
   color: var(--t-text-dim);
 }
 
-.group-overview-feedback {
-  margin: 0;
-}
-
 .group-overview-grid {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  gap: var(--t-space-2);
-}
-
-:where(.group-overview-grid--large) {
-  --area-cols: 4;
-}
-
-.group-overview-grid--large {
-  grid-template-columns: repeat(
-    auto-fill,
-    minmax(max(min(260px, 100%), calc((100% - (var(--area-cols) - 1) * var(--t-space-2)) / var(--area-cols))), 1fr)
-  );
-}
-
-.group-overview-grid--small {
-  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
-  gap: var(--t-space-1);
-}
-
-/* With the figures off (`overview.area_figures = hidden`) every page is a plain tile, roomier than the
-   compact row, in a grid that still fills the width. */
-.group-overview-grid--small.is-plain {
-  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(max(min(220px, 100%), calc((100% - 3 * var(--t-space-2)) / 4)), 1fr));
   gap: var(--t-space-2);
 }
 
@@ -264,4 +237,11 @@
   line-height: var(--t-lh-md);
   font-weight: 500;
   color: var(--t-text);
+}
+
+/* A hidden page among the compact tiles is as high as they are, so its line keeps its height while arranging. */
+.group-overview-grid--small:not(.is-plain) .uebersicht-ghost {
+  min-height: 52px;
+  padding-block: 0;
+  gap: 0;
 }

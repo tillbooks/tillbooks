@@ -17,13 +17,23 @@
  * which this module never writes.
  */
 
+import { normalizeText } from '../text/normalize.js';
+import { containsText } from '../search/contains.js';
+import { roleViewOf } from '../access/roleView.js';
 import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { ok, err } from '../result.js';
 import { requireString } from '../ledger/inputGuards.js';
 import { draftHistoryOf } from './draftHistory.js';
+import { withoutStrayCaseWords } from '../debtors/caseCalls.js';
+import { withoutStrayStandingWords } from '../sales/standingCalls.js';
+import { CARRIERS, keptArgsJson } from './keptArgs.js';
 import { traceSafeArgsJson } from './tracePrivacy.js';
+import { needsJsonAtWrite, recordReader, scopeCallRecord } from './recordScope.js';
+import { withoutPayers } from './payerView.js';
+import { seesPayers } from '../settlement/entryText.js';
 import { SESSION_IDLE_MINUTES, TRACE_RETENTION_MONTHS, TURN_GAP_SECONDS } from './constants.js';
+import { textPattern } from '../text/pattern.js';
 
 interface SessionRow {
   id: string;
@@ -65,9 +75,13 @@ interface CallRow {
   resolved_at: string | null;
   /** Joined from `agent_action` (F-08, J5.6): where the draft went, and the human's reason if refused. */
   draft_status: string | null;
+  /** D309 (R1-3): 1 when the draft carries no pin, so a stale one was voided by a newer check, not by a change. */
+  draft_no_pin: number | null;
   reject_reason: string | null;
   /** D196: the draft's history, read for a decision the agent took under the owner's grant. */
   history_json: string | null;
+  /** A24 US-A24.15: the personnel rights the arguments need, decided when the row was written (null on an older row). */
+  needs_json: string | null;
 }
 
 /**
@@ -214,6 +228,82 @@ export function recordProseTurn(ctx: WorkspaceContext, sessionId: string, role: 
 }
 
 /**
+ * Lohn L2 (Q00 "Shadow payroll", point 2): the verbs whose ActionDef carries `realm: 'shadow'`, registered by the
+ * registry when it builds `ACTIONS` (a set, so this file never imports the registry). Their call rows keep the verb,
+ * the outcome code and the sorted top-level field NAMES of the input only, never a value, and no entity reference; so
+ * does any other row whose arguments name one of them (`namesShadowRealmVerb`).
+ */
+const SHADOW_REALM_VERBS = new Set<string>();
+
+/** Register a verb whose ActionDef carries `realm: 'shadow'` (the registry, once per verb). */
+export function markShadowRealmVerb(name: string): void {
+  SHADOW_REALM_VERBS.add(name);
+}
+
+/** Whether `name` is a shadow-realm verb. */
+export function isShadowRealmVerb(name: unknown): boolean {
+  return typeof name === 'string' && SHADOW_REALM_VERBS.has(name);
+}
+
+/**
+ * The one refusal of a governed seat's shadow-realm write (Q00 "Shadow payroll" point 1), the same on every face: the
+ * transport seam (`planGoverned`) answers it before the dial, the registry door after A24 (a missing right is named first).
+ */
+export function shadowPersonOnlyRefusal(verb: string): Result {
+  return err('person_only', { verb, reason: 'payroll tried out in TILL is entered by a person; an agent reads it' });
+}
+
+/**
+ * Whether any text anywhere in `value` names a shadow-realm verb, however it is wrapped or spelled around: `call_tool`
+ * inside `call_tool`, a name with a space or another case, `explain_permission` asked about one with its arguments.
+ */
+function namesShadowRealmVerb(value: unknown): boolean {
+  if (typeof value === 'string') {
+    const text = value.toLowerCase();
+    for (const v of SHADOW_REALM_VERBS) if (containsText(text, v)) return true;
+    return false;
+  }
+  if (Array.isArray(value)) return value.some(namesShadowRealmVerb);
+  return value !== null && typeof value === 'object' && Object.entries(value).some(([k, v]) => namesShadowRealmVerb(k) || namesShadowRealmVerb(v));
+}
+
+/** Every verb of the registry (`markKnownVerbs`), so a name nobody registered is known as one. */
+const KNOWN_VERBS = new Set<string>();
+
+/** Register the registry's verb names, once, when `ACTIONS` is built. */
+export function markKnownVerbs(names: Iterable<string>): void {
+  for (const n of names) KNOWN_VERBS.add(n);
+}
+
+/**
+ * Whether a carrier call is anything but a well-formed call of a verb TILL knows. Its arguments then belong to nobody
+ * TILL knows and may be a misspelt payroll call in any wrapping, so no value of them is kept: the test is what a good
+ * call looks like, never a list of bad ones. A carrier inside a carrier is judged the same way.
+ */
+function carriesUnknownCall(verb: string, args: unknown): boolean {
+  const c = Object.hasOwn(CARRIERS, verb) ? CARRIERS[verb] : undefined;
+  if (c === undefined || KNOWN_VERBS.size === 0) return false;
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) return true;
+  const { [c.verb]: called, [c.input]: inner = {}, ...others } = args as Record<string, unknown>;
+  if (typeof called !== 'string' || !KNOWN_VERBS.has(called)) return true;
+  if (inner === null || typeof inner !== 'object' || Array.isArray(inner)) return true;
+  return Object.keys(others).some((k) => !c.own.includes(k)) || carriesUnknownCall(called, inner);
+}
+
+/** The field-names-only arguments of a shadow-realm call, or undefined when the call is not one. */
+export function shadowTraceArgs(verb: string, argsJson: string): string | undefined {
+  let args: unknown;
+  try {
+    args = JSON.parse(argsJson);
+  } catch {
+    args = undefined;
+  }
+  const named = args !== null && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>) : undefined;
+  if (!isShadowRealmVerb(verb) && !namesShadowRealmVerb(args) && !carriesUnknownCall(verb, args)) return undefined;
+  return JSON.stringify({ fields: named === undefined ? [] : Object.keys(named).sort() });
+}
+
+/**
  * Record exactly ONE `agent_call` row. Reads and refusals included: a question is not a lesser event
  * (design row 3.4) and a refusal is a turn, never a silent no-op (row 2.3).
  */
@@ -223,6 +313,18 @@ export function recordAgentCall(ctx: WorkspaceContext, input: RecordCallInput): 
   return { sessionId, turnId, callId: insertCall(ctx, turnId, input) };
 }
 
+/** A24 US-A24.32: a read in a role view is recorded with the role, or a refusal reads as if the agent itself were refused. */
+function withViewedRole(ctx: WorkspaceContext, argsJson: string): string {
+  const view = roleViewOf(ctx.workspaceId, ctx.actor);
+  if (view === null || view === 'elsewhere') return argsJson;
+  const args = JSON.parse(argsJson) as unknown;
+  return typeof args === 'object' && args !== null && !Array.isArray(args) ? JSON.stringify({ ...args, asRole: view.roleId }) : argsJson;
+}
+
+/** D343 and D344: no typed word of a call that names no customer, invoice or request TILL knows. */
+const withoutStrayWords = (ctx: WorkspaceContext, verb: string, argsJson: string): string =>
+  withoutStrayCaseWords(ctx, verb, JSON.stringify(withoutStrayStandingWords(ctx, verb, JSON.parse(argsJson))));
+
 /** Insert the call row into a known turn (the composer records into its own agent turn). */
 export function insertCall(ctx: WorkspaceContext, turnId: string, input: RecordCallInput): string {
   const db = ctx.store.db;
@@ -230,11 +332,16 @@ export function insertCall(ctx: WorkspaceContext, turnId: string, input: RecordC
     .prepare('SELECT MAX(seq) AS s FROM agent_call WHERE workspace_id = ? AND turn_id = ?')
     .get(ctx.workspaceId, turnId) as { s: number | null };
   const id = ctx.ids.next('agent_call');
+  const shadowArgs = shadowTraceArgs(input.verb, input.argsJson);
+  // A42 (re-cut after three critic FAILs): the ONE place a call row is written scrubs the payers of a settlement
+  // document from the stored arguments, whatever verb, branch or position they came through (`tracePrivacy.ts`).
+  // C00 §2d: and no text the act did not ask for, nor a typed word of one that names nobody (`keptArgs.ts`, `standingCalls.ts`, `caseCalls.ts`).
+  const argsJson = shadowArgs ?? withViewedRole(ctx, withoutStrayWords(ctx, input.verb, traceSafeArgsJson(keptArgsJson(input.verb, input.argsJson), input.verb)));
   db.prepare(
     `INSERT INTO agent_call
        (id, workspace_id, turn_id, seq, verb, kind, args_json, mode, decision_reason, dial_capability,
-        ok, error_code, entity_ref, duration_ms, at, agent_action_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ok, error_code, entity_ref, duration_ms, at, agent_action_id, needs_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     ctx.workspaceId,
@@ -242,18 +349,18 @@ export function insertCall(ctx: WorkspaceContext, turnId: string, input: RecordC
     (last.s ?? 0) + 1,
     input.verb,
     input.kind,
-    // A42 (re-cut after three critic FAILs): the ONE place a call row is written scrubs the payers of a settlement
-    // document from the stored arguments, whatever verb, branch or position they came through (`tracePrivacy.ts`).
-    traceSafeArgsJson(input.argsJson),
+    argsJson,
     input.mode,
     input.decisionReason,
     input.dialCapability ?? null,
     input.callOk ? 1 : 0,
     input.errorCode ?? null,
-    input.entityRef ?? null,
+    shadowArgs === undefined ? (input.entityRef ?? null) : null,
     input.durationMs,
     ctx.clock.now(),
     input.agentActionId ?? null,
+    // A24 US-A24.15: what a reader needs to see these arguments, decided now and kept with the row (`recordScope.ts`).
+    needsJsonAtWrite(ctx, input.verb, argsJson),
   );
   return id;
 }
@@ -374,7 +481,7 @@ export function getAgentSession(ctx: WorkspaceContext, input: GetAgentSessionInp
   // agent_action row must be THIS workspace's, never matched on id alone.
   const calls = ctx.store.db
     .prepare(
-      `SELECT c.*, a.status AS draft_status, a.reject_reason, a.history_json
+      `SELECT c.*, a.status AS draft_status, a.pin_digest IS NULL AS draft_no_pin, a.reject_reason, a.history_json
          FROM agent_call c JOIN agent_turn t ON t.id = c.turn_id
          LEFT JOIN agent_action a ON a.id = c.agent_action_id AND a.workspace_id = c.workspace_id
         WHERE c.workspace_id = ? AND t.session_id = ? ORDER BY t.seq, c.seq`,
@@ -386,6 +493,9 @@ export function getAgentSession(ctx: WorkspaceContext, input: GetAgentSessionInp
     list.push(c);
     byTurn.set(c.turn_id, list);
   }
+  // A24 US-A24.15: one reader for the whole session; every call goes through the one row-level wrapper.
+  const reader = recordReader(ctx);
+  const payersShown = seesPayers(ctx);
   return ok({
     sessionId: session.id,
     actor: session.actor,
@@ -399,28 +509,38 @@ export function getAgentSession(ctx: WorkspaceContext, input: GetAgentSessionInp
       role: t.role,
       text: t.text,
       at: t.at,
-      calls: (byTurn.get(t.id) ?? []).map((c) => ({
-        callId: c.id,
-        seq: c.seq,
-        verb: c.verb,
-        kind: c.kind,
-        args: JSON.parse(c.args_json) as Record<string, unknown>,
-        mode: c.mode,
-        decisionReason: c.decision_reason,
-        dialCapability: c.dial_capability,
-        ok: c.ok === 1,
-        errorCode: c.error_code,
-        entityRef: c.entity_ref,
-        durationMs: c.duration_ms,
-        at: c.at,
-        agentActionId: c.agent_action_id,
-        resolvedBy: c.resolved_by,
-        resolvedAt: c.resolved_at,
-        draftStatus: c.draft_status,
-        rejectReason: c.reject_reason,
-        decidedUnderGrant: decidedUnderGrantOf(c.history_json),
-        decidedOnOwnerWord: decidedOnOwnerWordOf(c.history_json),
-      })),
+      calls: (byTurn.get(t.id) ?? []).map((c) => {
+        // A personnel argument is shown only to whoever holds its right, and the texts beside a drafting call (the
+        // decision's reason, the owner's word) are withheld with the Vorschlag they belong to (`recordScope.ts`).
+        const shown = scopeCallRecord(reader, { verb: c.verb, argsJson: c.args_json, needsJson: c.needs_json, actionId: c.agent_action_id });
+        const word = decidedOnOwnerWordOf(c.history_json);
+        return {
+          callId: c.id,
+          seq: c.seq,
+          verb: c.verb,
+          kind: c.kind,
+          // A42: the payers of a settlement document, on what the record scope left.
+          args: payersShown ? shown.args : withoutPayers(c.verb, shown.args).args,
+          ...(shown.withheld !== undefined ? { withheld: shown.withheld } : {}),
+          mode: c.mode,
+          decisionReason: c.decision_reason,
+          dialCapability: c.dial_capability,
+          ok: c.ok === 1,
+          errorCode: c.error_code,
+          entityRef: c.entity_ref,
+          durationMs: c.duration_ms,
+          at: c.at,
+          agentActionId: c.agent_action_id,
+          resolvedBy: c.resolved_by,
+          resolvedAt: c.resolved_at,
+          draftStatus: c.draft_status,
+          ...(c.draft_status === 'stale' && c.draft_no_pin === 1 ? { staleReason: 'no_pin' as const } : {}),
+          rejectReason: shown.textsWithheldBy === null ? c.reject_reason : null,
+          ...(shown.textsWithheldBy !== null && (c.reject_reason !== null || word !== null) ? { textsWithheld: shown.textsWithheldBy } : {}),
+          decidedUnderGrant: decidedUnderGrantOf(c.history_json),
+          decidedOnOwnerWord: word === null || shown.textsWithheldBy === null ? word : { ...word, quote: '', withheld: shown.textsWithheldBy },
+        };
+      }),
     })),
   });
 }
@@ -575,10 +695,7 @@ export function redactPersonalTokens(text: string, needles: readonly string[]): 
   const folded = text.trim().toLowerCase();
   if (needles.some((n) => n.toLowerCase() === folded)) return ERASED_TOKEN;
   if (isIdShaped(text)) return text;
-  return needles.reduce((acc, needle) => {
-    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return acc.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'giu'), ERASED_TOKEN);
-  }, text);
+  return needles.reduce((acc, needle) => tokenReplacer(needle)(acc), text);
 }
 
 /**
@@ -605,6 +722,130 @@ export function redactPersonalJson(text: string, needles: readonly string[]): st
   return next === JSON.stringify(parsed) ? text : next;
 }
 
+/** A pattern of this many signs is quick to build; one of some ten thousand breaks. A longer erased string is compared piece by piece. */
+const PIECE = 1000;
+
+/** One erased string, replaced where it stands as a WHOLE TOKEN without case, at any length. */
+function tokenReplacer(needle: string): (text: string) => string {
+  const signs = [...needle];
+  const pieces: string[] = [];
+  for (let i = 0; i < signs.length || i === 0; i += PIECE) pieces.push(signs.slice(i, i + PIECE).join('').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const patterns = pieces.map((piece, i) =>
+    textPattern(`${i === 0 ? '(?<![\\p{L}\\p{N}_])' : ''}${piece}${i === pieces.length - 1 ? '(?![\\p{L}\\p{N}_])' : ''}`, i === 0 ? 'giu' : 'iuy'),
+  );
+  const [first, ...rest] = patterns as [RegExp, ...RegExp[]];
+  if (rest.length === 0) return (text) => text.replace(first, ERASED_TOKEN);
+  return (text) => {
+    let out = '';
+    let from = 0;
+    first.lastIndex = 0;
+    for (let hit = first.exec(text); hit !== null; hit = first.exec(text)) {
+      let end = first.lastIndex;
+      const whole = rest.every((next) => {
+        next.lastIndex = end;
+        const more = next.test(text);
+        end = next.lastIndex;
+        return more;
+      });
+      if (whole) {
+        out += text.slice(from, hit.index) + ERASED_TOKEN;
+        from = end;
+        first.lastIndex = end;
+      } else {
+        first.lastIndex = hit.index + String.fromCodePoint(text.codePointAt(hit.index)!).length;
+      }
+    }
+    return out + text.slice(from);
+  };
+}
+
+/** Undoes the escapes of a JSON string wherever they stand, one level: `\\"` is `"`, `\\u00eb` is `ë`. Prose is read the same way: that only adds a reading. */
+const SHORT_ESCAPES: Readonly<Record<string, string>> = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+const unescapeOnce = (text: string): string =>
+  text.replace(/\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g, (_, hex: string | undefined, sign: string | undefined) =>
+    hex !== undefined ? String.fromCharCode(parseInt(hex, 16)) : (SHORT_ESCAPES[sign as string] ?? (sign as string)),
+  );
+/**
+ * How many levels of escapes are read. A real text has one per JSON text kept inside another, and each one doubles its
+ * backslashes. A text that still has more after eight was made to be slow (`\\u005cu005c...` gives one level per five
+ * signs), and nobody can say whom it names: it goes whole, instead of holding the erasure up for minutes.
+ */
+const ESCAPE_LEVELS_MAX = 8;
+
+/** What the sweep of the trace does with one text, and whether a text names one of the strings in any reading. */
+export interface TraceEraser {
+  text(value: string): string;
+  names(value: string): boolean;
+}
+
+/**
+ * The erasure of one text of the trace (D361, docs/planning/security-erasure-marking-design.md, second version).
+ *
+ * THE RESULT IS ONE OF TWO: what `redactPersonalTokens` makes of the text, or the token for the WHOLE text. The whole
+ * text goes when an erased string stands in it in a reading the plain comparison does not have: composed letters (NFC)
+ * where they are stored apart, or behind the escapes of a JSON text kept as a string, at any depth. The other readings
+ * are taken from the text as stored and never rewrite it, so they cannot spoil what the plain comparison finds.
+ *
+ * Only for the trace: a log of calls may lose a text whole. A document, a note or a booking text may not, so the
+ * other erasures keep `redactPersonalTokens` and `redactPersonalJson` as they are.
+ *
+ * `groups` are compared one after the other (the lines of an address before the names), as the two passes did.
+ */
+export function traceEraser(groups: readonly (readonly string[])[]): TraceEraser {
+  const plainGroups = groups.map((strings) => ({ wholes: new Set(strings.map((n) => n.toLowerCase())), steps: strings.map(tokenReplacer) }));
+  const given = groups.flat();
+  const composed = given.map((n) => normalizeText(n, 'NFC'));
+  const givenApart = composed.some((n, i) => n !== given[i]);
+  const steps = [...new Set([...given, ...composed])].map(tokenReplacer);
+  const hits = (text: string): boolean => !isIdShaped(text) && steps.some((step) => step(text) !== text);
+  const hitsComposed = (text: string): boolean => {
+    const together = normalizeText(text, 'NFC');
+    return together !== text && hits(together);
+  };
+  const namesOtherwise = (value: string): boolean => {
+    if ((givenApart && hits(value)) || hitsComposed(value)) return true;
+    for (let text = value, level = 0; text.includes('\\'); level += 1) {
+      const next = unescapeOnce(text);
+      if (next === text) return false;
+      if (level === ESCAPE_LEVELS_MAX) return true;
+      text = next;
+      if (hits(text) || hitsComposed(text)) return true;
+    }
+    return false;
+  };
+  const plain = (value: string): string =>
+    plainGroups.reduce((text, { wholes, steps: inOrder }) => {
+      if (wholes.has(text.trim().toLowerCase())) return ERASED_TOKEN;
+      return isIdShaped(text) ? text : inOrder.reduce((acc, step) => step(acc), text);
+    }, value);
+  return {
+    text: (value) => (namesOtherwise(value) ? ERASED_TOKEN : plain(value)),
+    names: (value) => plain(value) !== value || namesOtherwise(value),
+  };
+}
+
+/** The same for a JSON row: every string value and key on its own. A row that does not parse, is one text; one nested too deep to walk goes whole. */
+export function eraseTraceJson(row: string, eraser: TraceEraser): string {
+  const walk = (v: unknown): unknown =>
+    typeof v === 'string'
+      ? eraser.text(v)
+      : Array.isArray(v)
+        ? v.map(walk)
+        : v !== null && typeof v === 'object'
+          ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [eraser.text(k), walk(x)]))
+          : v;
+  try {
+    const parsed: unknown = JSON.parse(row);
+    const next = JSON.stringify(walk(parsed));
+    return next === JSON.stringify(parsed) ? row : next;
+  } catch (e) {
+    if (e instanceof SyntaxError) return eraser.text(row);
+    // Too deep to walk, but JSON: it stays JSON.
+    if (e instanceof RangeError) return eraser.names(row) ? JSON.stringify(ERASED_TOKEN) : row;
+    throw e;
+  }
+}
+
 /**
  * C00's erasure seam into the trace (critic F9, owner-answered 18.08.2026): `contacts_anonymise`
  * must reach EVERY copy of the erased strings, and the trace records call arguments verbatim, so
@@ -624,7 +865,7 @@ export function purgeAgentTraceForStrings(
   /**
    * D253 item 8 (code critic r2): strings that name nobody on their own (the lines of an address typed for a buyer),
    * swept only from a row that also carries one of `keys` (the erased contact's ids, the erased sale's id, the buyer's
-   * name). Never workspace-wide: "Schweiz" or "8001 Zürich" in an unrelated call or Vorschlag stays.
+   * name). Never workspace-wide: "Schweiz" or a postcode and town in an unrelated call or Vorschlag stays.
    */
   linked?: { keys: readonly string[]; names?: readonly string[]; values: readonly string[] },
 ): { redacted: number } {
@@ -634,9 +875,11 @@ export function purgeAgentTraceForStrings(
   // A full name links a row only where it stands as a WHOLE token (critic r3: a substring match let a short name link
   // unrelated rows); the erasure passes only distinctive names.
   const linkNames = (linked?.names ?? []).filter((n) => n.trim().length >= 3);
+  const foldedKeys = linkKeys.map((k) => k.toLowerCase());
+  const linkedBy = linkNames.length > 0 ? traceEraser([linkNames]) : undefined;
   const carriesLink = (value: string): boolean => {
     const folded = value.toLowerCase();
-    return linkKeys.some((k) => folded.includes(k.toLowerCase())) || (linkNames.length > 0 && redactPersonalTokens(value, linkNames) !== value);
+    return foldedKeys.some((k) => containsText(folded, k)) || (linkedBy !== undefined && linkedBy.names(value));
   };
   /** Every (table, column) a needle can hide in. Each carries `workspace_id` directly (§H-TENANT). */
   const columns: readonly { table: string; column: string }[] = [
@@ -653,42 +896,30 @@ export function purgeAgentTraceForStrings(
   // K1 r3 (code critic r2 finding 2): the trace is swept workspace-wide (a call's arguments name no
   // contact id before the contact exists), so it follows the whole-token rule: rows are SELECTED by a
   // case-insensitive LIKE (a superset) and REWRITTEN only where an erased string stands as a whole token in
-  // prose or in a JSON string value, never in a key, an id or an enum.
+  // prose or in a JSON string value, never in an id.
+  // D361 (three critics, then paper): the rows are NOT selected with `LIKE`. `LIKE` reads the stored text (in a JSON
+  // column `"` and `\` stand escaped), folds A to Z only and takes `_` and `%` as signs, so what it selected and what
+  // the rewriting found were two different things: a name with a quote mark stayed in the trace and the erasure
+  // answered ok. Every row of the workspace's columns is read and given to the one function that rewrites.
+  // A row is read ONCE, as stored: whether it carries a link is asked of that text, and the lines of an address and
+  // the names are erased from it together.
   let redacted = 0;
-  // The linked pass runs FIRST, while the keys (a buyer's name among them) still stand in the rows.
-  if (linkedNeedles.length > 0 && (linkKeys.length > 0 || linkNames.length > 0)) {
+  const names = traceEraser([needles]);
+  const linkedAndNames = linkedNeedles.length > 0 && (linkKeys.length > 0 || linkNames.length > 0) ? traceEraser([linkedNeedles, needles]) : undefined;
+  if (needles.length > 0 || linkedAndNames !== undefined) {
     for (const { table, column } of columns) {
-      const seen = new Set<string>();
-      for (const needle of linkedNeedles) {
-        const rows = ctx.store.db
-          .prepare(`SELECT id, ${column} AS value FROM ${table} WHERE workspace_id = ? AND ${column} LIKE ?`)
-          .all(ctx.workspaceId, `%${needle}%`) as { id: string; value: string }[];
-        for (const row of rows) {
-          if (seen.has(row.id)) continue;
-          seen.add(row.id);
-          if (!carriesLink(row.value)) continue;
-          const next = column.endsWith('_json') ? redactPersonalJson(row.value, linkedNeedles) : redactPersonalTokens(row.value, linkedNeedles);
-          if (next === row.value) continue;
-          ctx.store.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE workspace_id = ? AND id = ?`).run(next, ctx.workspaceId, row.id);
-          redacted += 1;
-        }
-      }
-    }
-  }
-  for (const { table, column } of columns) {
-    const seen = new Set<string>();
-    for (const needle of needles) {
-      const rows = ctx.store.db
-        .prepare(`SELECT id, ${column} AS value FROM ${table} WHERE workspace_id = ? AND ${column} LIKE ?`)
-        .all(ctx.workspaceId, `%${needle}%`) as { id: string; value: string }[];
+      const isJson = column.endsWith('_json');
+      const changed: { id: string; next: string }[] = [];
+      const rows = ctx.store.db.prepare(`SELECT id, ${column} AS value FROM ${table} WHERE workspace_id = ? AND ${column} IS NOT NULL`).iterate(ctx.workspaceId) as IterableIterator<{ id: string; value: unknown }>;
       for (const row of rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        const next = column.endsWith('_json') ? redactPersonalJson(row.value, needles) : redactPersonalTokens(row.value, needles);
-        if (next === row.value) continue;
-        ctx.store.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE workspace_id = ? AND id = ?`).run(next, ctx.workspaceId, row.id);
-        redacted += 1;
+        if (typeof row.value !== 'string') continue;
+        const eraser = linkedAndNames !== undefined && carriesLink(row.value) ? linkedAndNames : names;
+        const next = isJson ? eraseTraceJson(row.value, eraser) : eraser.text(row.value);
+        if (next !== row.value) changed.push({ id: row.id, next });
       }
+      const update = ctx.store.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE workspace_id = ? AND id = ?`);
+      for (const { id, next } of changed) update.run(next, ctx.workspaceId, id);
+      redacted += changed.length;
     }
   }
   // D209: the owner's words on a Vorschlag's history (`decided_on_owner_word.quote`), and the free text of the

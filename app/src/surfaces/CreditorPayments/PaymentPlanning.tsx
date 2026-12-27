@@ -15,23 +15,32 @@
  * (the padlock; propose and draft disabled without `pay`, the editors without their rights, each with
  * a visible reason).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
+import { useAddressState } from '../../lib/addressState';
+import { billHref, documentHref, paymentHref } from '../../lib/addresses';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney, formatDate } from '../../i18n';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DateField } from '../../components/DateField';
+import { IconButton } from '../../components/IconButton';
 import { Modal } from '../../components/Modal';
 import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
+import { SizedBox, SizedBoxes } from '../../components/SizedBoxes';
 import { Status, type StatusKind } from '../../components/Status';
 import { Tooltip } from '../../components/Tooltip';
 import { BankGlyph, CalendarGlyph, KIND_GLYPHS, type GlyphProps } from '../../components/icons';
 import { EmptyState, ErrorBanner, PermissionDenied, Skeleton } from '../../components/states';
 import { refusalText } from '../../components/states/refusalText';
 import { useCan, CAP } from '../../lib/capabilities';
+import { usePref } from '../../lib/prefs';
+import { OffButton } from '../OpenItems/OffButton';
 import { LiquidityChart } from './LiquidityChart';
+import { payErrorMessage, runFileState } from './runFile';
 import { asArray, debtorEligible, defaultDebitAccountId, xmlDownloadHref, type DebtorAccountOption } from './model';
 import {
   unknownReceiptsOf,
@@ -43,6 +52,7 @@ import {
   bpToPercent,
   excludedReasonKeys,
   minorToInput,
+  notDraftedKey,
   parseAmountToMinor,
   percentToBp,
   type ConservativeLine,
@@ -54,6 +64,11 @@ import {
   type PlannedFlowView,
   type SkontoTermView,
 } from './planning-model';
+
+/** The choice of every account at once, in the picker and in the address (`forecastHref`). */
+/** The chart has the whole line until its corner is pulled; under 400 px its days cannot be read. */
+const CHART_BOX = [{ id: 'liquidity', own: 'row' as const }];
+const ALL_ACCOUNTS = 'all';
 
 function newKey(): string {
   return crypto.randomUUID();
@@ -74,11 +89,58 @@ function reasonKind(reason: PlanLineReason): StatusKind {
   }
 }
 
+/** The bills the draft left out, each with its reason: beside the runs, and alone when no bill could be drafted. */
+function NotDrafted({ items, lines, currency }: { items: DraftResult['notDrafted']; lines: PlanLine[]; currency: string }) {
+  const t = useT();
+  if (items.length === 0) return null;
+  return (
+    <>
+      <p className="pay-plan-note">{t('pay.plan.notDraftedTitle')}</p>
+      <ul className="pay-plan-list">
+        {items.map((n) => {
+          const line = lines.find((l) => l.vendorBillId === n.vendorBillId);
+          return (
+            <li key={n.vendorBillId}>
+              <span>{line?.vendorName ?? n.vendorBillId}</span>
+              <span className="pay-cp-hint">
+                {t(notDraftedKey(n), {
+                  amount: formatMoney(line?.skontoMinor ?? 0, currency),
+                  date: line?.detail.skontoUntil ? formatDate(line.detail.skontoUntil) : '',
+                })}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}
+
 /** The refusal in the tab's own words where it has them, else the shared sentence. */
 function useRefusal() {
   const t = useT();
   return useCallback((e: Err) => refusalText(t, e, { own: 'pay.plan.error' }), [t]);
 }
+
+/**
+ * An answer belongs to the question it was asked for (the company alone, or with the account and the days): with
+ * another question on screen it is not shown, and one that arrives late is dropped.
+ */
+function useAnswer<T>(question: string, now: RefObject<string>, none: T): [T, (value: T) => void] {
+  const [held, setHeld] = useState({ question, value: none });
+  // Asked again later it begins empty: what was left on its way is not still on its way.
+  if (held.question !== question) setHeld({ question, value: none });
+  const set = useCallback(
+    (value: T) => {
+      if (now.current === question) setHeld({ question, value });
+    },
+    [question, now],
+  );
+  return [held.question === question ? held.value : none, set];
+}
+
+const NO_TERMS: SkontoTermView[] = [];
+const NO_FLOWS: PlannedFlowView[] = [];
 
 export function PaymentPlanning() {
   const t = useT();
@@ -90,26 +152,49 @@ export function PaymentPlanning() {
   const canSkonto = useCan(CAP.manageMasterData);
   const canFlows = useCan(CAP.manageSettings);
 
-  const [horizon, setHorizon] = useState<number>(90);
-  const [floorText, setFloorText] = useState('');
-  const [forecast, setForecast] = useState<ForecastView | null>(null);
-  const [accounts, setAccounts] = useState<DebtorAccountOption[]>([]);
-  const [terms, setTerms] = useState<SkontoTermView[]>([]);
-  const [flows, setFlows] = useState<PlannedFlowView[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Err | null>(null);
-  const [denied, setDenied] = useState(false);
-
-  const [plan, setPlan] = useState<PlanView | null>(null);
-  const [proposing, setProposing] = useState(false);
-  const [proposeError, setProposeError] = useState<Err | null>(null);
-
+  // How far it looks ahead stands in the address: «Tiefpunkt 30 Tage» opens on its 30 days, and «Zurück» finds them.
+  const [address, setAddress] = useAddressState();
+  const asked = Number(address.get('days'));
+  const horizon = PLAN_HORIZONS.find((h) => h === asked) ?? 90;
+  // Which account it looks at stands there too: «Tiefpunkt» counts all the money, so it opens on all accounts.
+  const [start, , { status: startStatus }] = usePref<string>('payments.planning_start_account');
+  const wanted = address.get('account') ?? (start === 'all_accounts' ? ALL_ACCOUNTS : '');
+  const waits = address.get('account') === null && startStatus === 'loading';
+  const company = workspaceId ?? '';
+  const companyNow = useRef(company);
+  companyNow.current = company;
+  const [accounts, setAccounts] = useAnswer<DebtorAccountOption[] | null>(company, companyNow, null);
+  const [accountsError, setAccountsError] = useAnswer<Err | null>(company, companyNow, null);
+  const eligible = useMemo(() => (accounts ?? []).filter(debtorEligible), [accounts]);
   // The ONE account the plan is solved on and the runs debit (critic M4): the floor is that account's
-  // floor, never a pooled balance. Held in a ref for the loaders and in state for the picker.
-  const [debitAccount, setDebitAccount] = useState('');
-  const accountRef = useRef('');
-  const [drafting, setDrafting] = useState(false);
-  const [draftError, setDraftError] = useState<Err | null>(null);
+  // floor, never a pooled balance. On all accounts there is a forecast and no plan: a payment run debits one account.
+  // Read off the address each time and held nowhere else, so what is asked is always what the picker shows.
+  const account =
+    wanted === ALL_ACCOUNTS || eligible.some((a) => a.id === wanted) ? wanted : defaultDebitAccountId(eligible, 'CHF') || (eligible[0]?.id ?? '');
+  const all = account === ALL_ACCOUNTS;
+  const accountCurrency = eligible.find((a) => a.id === account)?.currency;
+  // Money typed for one currency is not said of another.
+  const [floor, setFloor] = useState({ text: '', currency: accountCurrency });
+  const floorText = all || floor.currency === undefined || floor.currency === accountCurrency ? floor.text : '';
+  const setFloorText = (text: string) => setFloor({ text, currency: accountCurrency });
+  // All accounts need no list; one account that could not be looked up is not asked about under another's name.
+  const ready = !waits && (accounts !== null || (accountsError !== null && all));
+  const question = ready ? JSON.stringify([workspaceId, account, horizon]) : '';
+  const now = useRef(question);
+  now.current = question;
+
+  const [forecast, setForecast] = useAnswer<ForecastView | null>(question, now, null);
+  const [loading, setLoading] = useAnswer(question, now, true);
+  const [error, setError] = useAnswer<Err | null>(question, now, null);
+  const [denied, setDenied] = useAnswer(question, now, false);
+  const [plan, setPlan] = useAnswer<PlanView | null>(question, now, null);
+  const [proposing, setProposing] = useAnswer(question, now, false);
+  const [proposeError, setProposeError] = useAnswer<Err | null>(question, now, null);
+  const [drafting, setDrafting] = useAnswer(question, now, false);
+  const [draftError, setDraftError] = useAnswer<Err | null>(question, now, null);
+  const [terms, setTerms] = useAnswer(company, companyNow, NO_TERMS);
+  const [flows, setFlows] = useAnswer(company, companyNow, NO_FLOWS);
+  const loadSeq = useRef(0);
   const [downloads, setDownloads] = useState<Record<string, { filename: string; base64: string }>>({});
   const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [generateError, setGenerateError] = useState<Err | null>(null);
@@ -119,6 +204,9 @@ export function PaymentPlanning() {
   const [skontoRate, setSkontoRate] = useState('');
   const [skontoDays, setSkontoDays] = useState('10');
   const [skontoUntil, setSkontoUntil] = useState('');
+  // The second, lower step (D342): its rate empty means none.
+  const [second, setSecond] = useState({ rate: '', days: '', until: '' });
+  const secondBp = percentToBp(second.rate);
   const [savingSkonto, setSavingSkonto] = useState(false);
   const [skontoError, setSkontoError] = useState<Err | null>(null);
 
@@ -140,33 +228,35 @@ export function PaymentPlanning() {
   // "Neu berechnen" after a stale refusal would loop. The engine is idempotent on rows by the inputs
   // hash, so a double press still lands on one proposal.
 
+  const readAccounts = useCallback(async () => {
+    if (workspaceId === null) return;
+    setAccountsError(null);
+    const acc = await client.call('list_bank_accounts', { workspaceId });
+    if (isErr(acc.body)) setAccountsError(acc.body);
+    else setAccounts(asArray<DebtorAccountOption>(acc.body.bankAccounts));
+  }, [client, workspaceId, setAccounts, setAccountsError]);
+  useEffect(() => void readAccounts(), [readAccounts]);
+
   const load = useCallback(
     async (planId?: string) => {
-      if (workspaceId === null) return;
+      if (workspaceId === null || question === '' || now.current !== question) return;
+      const seq = ++loadSeq.current;
       setLoading(true);
       setError(null);
       setDenied(false);
-      const acc = await client.call('list_bank_accounts', { workspaceId });
-      const list = isErr(acc.body) ? [] : asArray<DebtorAccountOption>(acc.body.bankAccounts);
-      setAccounts(list);
-      const eligible = list.filter(debtorEligible);
-      let chosen = accountRef.current;
-      if (!eligible.some((a) => a.id === chosen)) {
-        chosen = defaultDebitAccountId(eligible, 'CHF') || (eligible[0]?.id ?? '');
-        accountRef.current = chosen;
-        setDebitAccount(chosen);
-      }
-      const account = eligible.find((a) => a.id === chosen);
       const [fc, sk, fl] = await Promise.all([
         client.call('liquidity_forecast', {
           workspaceId,
           horizonDays: horizon,
-          ...(account !== undefined ? { bankAccountIds: [account.id], ...(account.currency ? { currency: account.currency } : {}) } : {}),
-          ...(planId !== undefined ? { planId } : {}),
+          // The same question as the figure «Tiefpunkt» asks, so both are one number.
+          ...(all ? { scope: 'money_at_hand' } : {}),
+          ...(!all && account !== '' ? { bankAccountIds: [account], ...(accountCurrency ? { currency: accountCurrency } : {}) } : {}),
+          ...(!all && planId !== undefined ? { planId } : {}),
         }),
         client.call('liquidity_skonto_list', { workspaceId }),
         client.call('liquidity_flow_list', { workspaceId }),
       ]);
+      if (seq !== loadSeq.current) return;
       if (isErr(fc.body)) {
         if (fc.body.error === 'permission_denied' || fc.status === 403) setDenied(true);
         else if (fc.body.error !== 'needs_bank_account') setError(fc.body);
@@ -178,20 +268,26 @@ export function PaymentPlanning() {
       if (!isErr(fl.body)) setFlows(asArray<PlannedFlowView>(fl.body.flows));
       setLoading(false);
     },
-    [client, workspaceId, horizon],
+    [client, workspaceId, horizon, question, account, all, accountCurrency, setLoading, setError, setDenied, setForecast, setTerms, setFlows],
   );
 
-  useEffect(() => {
-    // A new horizon is a new question: the previous proposal no longer answers it.
+  /** The question begins anew: the previous proposal no longer answers it. */
+  const begin = useCallback(() => {
     setPlan(null);
+    setProposeError(null);
+    setDraftError(null);
     void load();
-  }, [load]);
+  }, [load, setPlan, setProposeError, setDraftError]);
+  useEffect(begin, [begin]);
+  // A write (a Skonto term, a planned flow) moves the forecast of whatever is on screen when its answer arrives.
+  const beginNow = useRef(begin);
+  beginNow.current = begin;
 
-  const currency = forecast?.currency ?? 'CHF';
+  const currency = forecast?.currency ?? accountCurrency ?? 'CHF';
 
   const propose = useCallback(async (opts: { floorMinor?: number; acceptLatePayments?: boolean } = {}) => {
     const floor = opts.floorMinor ?? floorMinor;
-    if (workspaceId === null || floor === null) return;
+    if (workspaceId === null || floor === null || all) return;
     setProposing(true);
     setProposeError(null);
     setDraftError(null);
@@ -199,7 +295,7 @@ export function PaymentPlanning() {
       workspaceId,
       floorMinor: floor,
       horizonDays: horizon,
-      ...(accountRef.current !== '' ? { bankAccountIds: [accountRef.current], currency } : {}),
+      ...(account !== '' ? { bankAccountIds: [account], currency } : {}),
       ...(opts.acceptLatePayments === true ? { acceptLatePayments: true } : {}),
       idempotencyKey: newKey(),
     });
@@ -211,16 +307,16 @@ export function PaymentPlanning() {
     const next = res.body.plan as unknown as PlanView;
     setPlan(next);
     void load(next.id);
-  }, [client, workspaceId, floorMinor, horizon, currency, load]);
+  }, [client, workspaceId, floorMinor, horizon, currency, account, all, load, setPlan, setProposing, setProposeError, setDraftError]);
 
   const draft = useCallback(async () => {
-    if (workspaceId === null || plan === null || accountRef.current === '') return;
+    if (workspaceId === null || plan === null || all || account === '') return;
     setDrafting(true);
     setDraftError(null);
     const res = await client.call('liquidity_plan_draft_batches', {
       workspaceId,
       planId: plan.id,
-      bankAccountId: accountRef.current,
+      bankAccountId: account,
       idempotencyKey: newKey(),
     });
     setDrafting(false);
@@ -229,7 +325,7 @@ export function PaymentPlanning() {
       return;
     }
     setPlan(res.body.plan as unknown as PlanView);
-  }, [client, workspaceId, plan]);
+  }, [client, workspaceId, plan, account, all, setPlan, setDrafting, setDraftError]);
 
   const generate = useCallback(
     async (batchId: string) => {
@@ -250,12 +346,32 @@ export function PaymentPlanning() {
     [client, workspaceId],
   );
 
+  /** The file leaves only for a run that still stands: a discarded or paid run asks for its file anew and is refused in words. */
+  const download = useCallback(
+    async (batchId: string) => {
+      const file = downloads[batchId];
+      if (workspaceId === null || file === undefined) return;
+      setGenerateError(null);
+      const state = await runFileState(client, workspaceId, batchId);
+      if (state.kind === 'refused') setGenerateError(state.error);
+      else if (state.kind === 'gone') void generate(batchId);
+      else {
+        const anchor = document.createElement('a');
+        anchor.href = xmlDownloadHref(file.base64);
+        anchor.download = file.filename;
+        anchor.click();
+      }
+    },
+    [client, workspaceId, downloads, generate],
+  );
+
   const openSkonto = useCallback((line: PlanLine) => {
     setSkontoFor(line);
     setSkontoScope('vendor');
     setSkontoRate('');
     setSkontoDays('10');
     setSkontoUntil(line.detail.dueDate ?? '');
+    setSecond({ rate: '', days: '', until: '' });
     setSkontoError(null);
   }, []);
 
@@ -267,8 +383,8 @@ export function PaymentPlanning() {
     setSkontoError(null);
     const input =
       skontoScope === 'vendor'
-        ? { vendorId: skontoFor.vendorId ?? '', rateBp, days: Number(skontoDays) }
-        : { vendorBillId: skontoFor.vendorBillId, rateBp, untilDate: skontoUntil };
+        ? { vendorId: skontoFor.vendorId ?? '', rateBp, days: Number(skontoDays), ...(secondBp === null ? {} : { secondRateBp: secondBp, secondDays: Number(second.days) }) }
+        : { vendorBillId: skontoFor.vendorBillId, rateBp, untilDate: skontoUntil, ...(secondBp === null ? {} : { secondRateBp: secondBp, secondUntilDate: second.until }) };
     const res = await client.call('liquidity_skonto_set', { workspaceId, ...input, idempotencyKey: newKey() });
     setSavingSkonto(false);
     if (isErr(res.body)) {
@@ -277,9 +393,8 @@ export function PaymentPlanning() {
     }
     setSkontoFor(null);
     // The terms changed the question: the proposal must be recomputed on them.
-    setPlan(null);
-    void load();
-  }, [client, workspaceId, skontoFor, skontoScope, skontoRate, skontoDays, skontoUntil, load]);
+    beginNow.current();
+  }, [client, workspaceId, skontoFor, skontoScope, skontoRate, skontoDays, skontoUntil, second, secondBp]);
 
   const saveFlow = useCallback(async () => {
     if (workspaceId === null) return;
@@ -304,9 +419,8 @@ export function PaymentPlanning() {
       return;
     }
     setFlowOpen(false);
-    setPlan(null);
-    void load();
-  }, [client, workspaceId, flowLabel, flowDirection, flowAmount, flowFirst, flowRecurrence, flowAccount, currency, load]);
+    beginNow.current();
+  }, [client, workspaceId, flowLabel, flowDirection, flowAmount, flowFirst, flowRecurrence, flowAccount, currency]);
 
   const retireFlow = useCallback(
     async (f: PlannedFlowView) => {
@@ -329,15 +443,14 @@ export function PaymentPlanning() {
         setFlowError(res.body);
         return;
       }
-      setPlan(null);
-      void load();
+      beginNow.current();
     },
-    [client, workspaceId, load],
+    [client, workspaceId],
   );
 
   const columns: DataTableColumn<PlanLine>[] = useMemo(
     () => [
-      { key: 'vendor', header: t('pay.plan.column.vendor'), render: (l) => l.vendorName ?? l.vendorReference ?? '' },
+      { key: 'vendor', name: true, header: t('pay.plan.column.vendor'), render: (l) => l.vendorName ?? l.vendorReference ?? '' },
       {
         key: 'due',
         header: t('pay.plan.column.due'),
@@ -393,7 +506,10 @@ export function PaymentPlanning() {
   if (workspaceId === null) return null;
   if (denied) return <PermissionDenied body={t('pay.plan.denied')} />;
 
-  if (loading && forecast === null) {
+  if (accountsError !== null && !all) {
+    return <ErrorBanner error={accountsError} context="read" onRetry={() => void readAccounts()} />;
+  }
+  if (!ready) {
     return (
       <div className="pay-plan" aria-busy="true">
         <Skeleton rows={1} height={200} />
@@ -402,21 +518,22 @@ export function PaymentPlanning() {
     );
   }
 
-  if (forecast === null && error === null) {
-    return (
-      <EmptyState
-        title={t('pay.plan.empty.noBank')}
-        hint={t('pay.plan.empty.noBankHint')}
-        action={{ label: t('pay.plan.empty.toBankAccounts'), to: '/bank-accounts' }}
-      />
-    );
-  }
+  const noBank = !loading && forecast === null && error === null && (
+    <EmptyState
+      title={t('pay.plan.empty.noBank')}
+      hint={t('pay.plan.empty.noBankHint')}
+      action={{ label: t('pay.plan.empty.toBankAccounts'), to: '/bank-accounts' }}
+    />
+  );
+  if (noBank !== false && eligible.length === 0) return noBank;
 
   const dayText = (n: number): string => (n === 1 ? t('pay.plan.dayCount.one') : t('pay.plan.dayCount.other', { n }));
-  const eligible = accounts.filter((a) => debtorEligible(a));
-  const accountName = eligible.find((a) => a.id === debitAccount)?.name ?? '';
+  const atHand = forecast?.moneyAtHand;
+  const accountName = all
+    ? (atHand?.accounts ?? []).map((a) => (a.foreign ? t('dashboard.atHand.foreign', { name: a.names.join(', '), currency: a.currency }) : a.names.join(', '))).join(', ')
+    : (eligible.find((a) => a.id === account)?.name ?? '');
   // Any open account in the plan's currency can receive or pay a planned flow (a QR-IBAN one too).
-  const flowAccounts = accounts.filter((a) => !a.archived && (a.currency === undefined || a.currency === currency));
+  const flowAccounts = (accounts ?? []).filter((a) => !a.archived && (a.currency === undefined || a.currency === currency));
   const unknown = forecast?.assumptions?.accountUnknown;
   const unknownKinds = ACCOUNT_UNKNOWN_KINDS.filter((k) => unknown?.kinds.includes(k) === true);
   const draft_: DraftResult | null = plan?.draft ?? null;
@@ -425,55 +542,62 @@ export function PaymentPlanning() {
   return (
     <div className="pay-plan">
       {error !== null && <ErrorBanner error={error} context="read" onRetry={() => void load(plan?.id)} />}
+      {accountsError !== null && <ErrorBanner error={accountsError} context="read" onRetry={() => void readAccounts()} />}
 
       <div className="pay-plan-question panel">
-        <Field label={t('pay.debtorAccount')} className="pay-cp-field">
+        <Field label={t('pay.plan.account')} className="pay-cp-field">
           <Select
-            value={debitAccount}
-            onChange={(v) => {
-              accountRef.current = v;
-              setDebitAccount(v);
-              setPlan(null);
-              void load();
-            }}
-            disabled={eligible.length === 0}
-            options={eligible.map((a) => ({ value: a.id, label: a.name }))}
-            ariaLabel={t('pay.debtorAccount')}
-          />
-        </Field>
-        <Field label={t('pay.plan.floor', { currency })} className="pay-cp-field">
-          <input
-            type="text"
-            className="field"
-            inputMode="decimal"
-            value={floorText}
-            placeholder="20000"
-            onChange={(e) => setFloorText(e.target.value)}
+            value={account}
+            onChange={(v) => setAddress({ account: v })}
+            options={[{ value: ALL_ACCOUNTS, label: t('pay.plan.allAccounts') }, ...eligible.map((a) => ({ value: a.id, label: a.name }))]}
+            ariaLabel={t('pay.plan.account')}
           />
         </Field>
         <Field label={t('pay.plan.horizon')} className="pay-cp-field">
           <Select
             value={String(horizon)}
-            onChange={(v) => setHorizon(Number(v))}
+            onChange={(v) => setAddress({ days: v })}
             options={PLAN_HORIZONS.map((h) => ({ value: String(h), label: t('pay.plan.horizonDays', { days: h }) }))}
             ariaLabel={t('pay.plan.horizon')}
           />
         </Field>
-        <button
-          type="button"
-          className={plan === null ? 'btn btn--primary' : 'btn btn--secondary'}
-          disabled={!canPay || proposing || floorMinor === null}
-          aria-describedby={canPay ? undefined : 'pay-plan-pay-denied'}
-          onClick={() => void propose()}
-        >
-          {proposing ? t('pay.plan.proposing') : t('pay.plan.propose')}
-        </button>
+        {!all && (
+          <Field label={t('pay.plan.floor', { currency })} className="pay-cp-field">
+            <input
+              type="text"
+              className="field"
+              inputMode="decimal"
+              value={floorText}
+              onChange={(e) => setFloorText(e.target.value)}
+            />
+          </Field>
+        )}
+        {all || (canPay && floorMinor === null && !proposing) ? (
+          <OffButton label={t('pay.plan.propose')} reason={t(all ? 'pay.plan.needsOneAccount' : 'pay.plan.needsFloor')} tall />
+        ) : (
+          <button
+            type="button"
+            className={plan === null ? 'btn btn--primary' : 'btn btn--secondary'}
+            disabled={!canPay || proposing || floorMinor === null}
+            aria-describedby={canPay ? undefined : 'pay-plan-pay-denied'}
+            onClick={() => void propose()}
+          >
+            {proposing ? t('pay.plan.proposing') : t('pay.plan.propose')}
+          </button>
+        )}
       </div>
       {!canPay && (
         <p id="pay-plan-pay-denied" className="pay-cp-denied-note" role="note">
           {t('pay.needsCapability')}
         </p>
       )}
+      {loading && forecast === null && (
+        <div aria-busy="true">
+          <Skeleton rows={1} height={200} />
+          <Skeleton rows={4} />
+        </div>
+      )}
+      {noBank}
       {proposeError !== null && proposeError.error === 'floor_breached_by_schedule' ? (
         // THE OWNER DECISION of 30.09.2026 (critic M8): the plan stops and the person chooses. The
         // suggested floor is the low of the ON-TIME schedule (critic R2-H1), so the lower action can
@@ -541,66 +665,66 @@ export function PaymentPlanning() {
       )}
 
       {forecast !== null && forecast.days !== undefined && (
-        <LiquidityChart
-          days={forecast.days}
-          currency={currency}
-          floorMinor={plan?.floorMinor ?? floorMinor}
-          lowest={forecast.lowestWithPlan ?? forecast.lowest}
-        />
+        <SizedBoxes page="payment_planning" boxes={CHART_BOX} min={400} alone={2} className="pay-plan-boxes">
+          <SizedBox id="liquidity" name={t('pay.plan.chart.balance')} most={3} className="pay-plan-box">
+            {(corner) => (
+              <>
+                <LiquidityChart
+                  days={forecast.days ?? []}
+                  currency={currency}
+                  floorMinor={all ? null : (plan?.floorMinor ?? floorMinor)}
+                  lowest={forecast.lowestWithPlan ?? forecast.lowest}
+                />
+                {corner}
+              </>
+            )}
+          </SizedBox>
+        </SizedBoxes>
       )}
-      {forecast !== null && (forecast.conservative ?? []).length > 0 && plan === null && (
-        <ConservativeNotes lines={forecast.conservative ?? []} currency={currency} />
-      )}
-      {forecast !== null && forecast.excluded.length > 0 && (
-        <p className="pay-plan-note">
-          {t('pay.plan.excluded', {
-            n: forecast.excluded.length,
-            reasons: excludedReasonKeys(forecast.excluded)
-              .map((k) => t(`pay.plan.excludedReason.${k}`))
-              .join(', '),
-          })}
-        </p>
-      )}
-
       {forecast !== null && (
-        // M9: the assumptions that can break the floor in reality, briefly and with their sums.
-        <section className="pay-plan-assumptions" aria-labelledby="pay-plan-assumptions-title">
-          <h4 id="pay-plan-assumptions-title" className="pay-plan-subtitle">
-            {t('pay.plan.assumptions.title')}
-          </h4>
-          <ul className="pay-plan-assumption-list">
-            {(forecast.assumptions?.noHistory?.count ?? 0) > 0 && (
-              <li>
-                {t('pay.plan.assumptions.noHistory', {
-                  n: forecast.assumptions?.noHistory?.count ?? 0,
-                  amount: formatMoney(forecast.assumptions?.noHistory?.amountMinor ?? 0, currency),
-                })}
-              </li>
-            )}
-            {(forecast.assumptions?.pooledHistory?.count ?? 0) > 0 && (
-              <li>
-                {t('pay.plan.assumptions.pooled', {
-                  n: forecast.assumptions?.pooledHistory?.count ?? 0,
-                  amount: formatMoney(forecast.assumptions?.pooledHistory?.amountMinor ?? 0, currency),
-                })}
-              </li>
-            )}
-            <li>{t('pay.plan.assumptions.ledger', { account: accountName })}</li>
-            {unknown !== undefined && unknown.count > 0 && (
-              <li>
-                {t('pay.plan.assumptions.accountUnknown', {
-                  n: unknown.count,
-                  account: accountName,
-                  kinds: unknownKinds.map((k) => t(`pay.plan.accountKind.${k}`)).join(', '),
-                  in: formatMoney(unknown.inMinor, currency),
-                  out: formatMoney(unknown.outMinor, currency),
-                })}
-              </li>
-            )}
-            {(forecast.assumptions?.vatPartial?.count ?? 0) > 0 && <li>{t('pay.plan.assumptions.vat')}</li>}
-            <li>{t('pay.plan.assumptions.lastDay')}</li>
-          </ul>
-        </section>
+        <PlanBasis
+          conservative={plan?.conservative ?? forecast.conservative ?? []}
+          flows={forecast.flows}
+          excluded={forecast.excluded}
+          currency={currency}
+          assumptions={
+            // M9: the assumptions that can break the floor in reality, briefly and with their sums.
+            <>
+              {(forecast.assumptions?.noHistory?.count ?? 0) > 0 && (
+                <li>
+                  {t('pay.plan.assumptions.noHistory', {
+                    n: forecast.assumptions?.noHistory?.count ?? 0,
+                    amount: formatMoney(forecast.assumptions?.noHistory?.amountMinor ?? 0, currency),
+                  })}
+                </li>
+              )}
+              {(forecast.assumptions?.pooledHistory?.count ?? 0) > 0 && (
+                <li>
+                  {t('pay.plan.assumptions.pooled', {
+                    n: forecast.assumptions?.pooledHistory?.count ?? 0,
+                    amount: formatMoney(forecast.assumptions?.pooledHistory?.amountMinor ?? 0, currency),
+                  })}
+                </li>
+              )}
+              <li>{t('pay.plan.assumptions.ledger', { account: accountName })}</li>
+              {all && (atHand?.leftOut.length ?? 0) > 0 && <li>{t('dashboard.atHand.leftOut', { accounts: (atHand?.leftOut ?? []).map((a) => a.names.join(', ')).join(', ') })}</li>}
+              {unknown !== undefined && unknown.count > 0 && (
+                <li>
+                  {t('pay.plan.assumptions.accountUnknown', {
+                    n: unknown.count,
+                    account: accountName,
+                    kinds: unknownKinds.map((k) => t(`pay.plan.accountKind.${k}`)).join(', '),
+                    in: formatMoney(unknown.inMinor, currency),
+                    out: formatMoney(unknown.outMinor, currency),
+                  })}
+                </li>
+              )}
+              {(forecast.assumptions?.vatPartial?.count ?? 0) > 0 && <li>{t('pay.plan.assumptions.vat')}</li>}
+              <li>{t('pay.plan.assumptions.lastDay')}</li>
+              {terms.length === 0 && <li>{t('pay.plan.noSkonto')}</li>}
+            </>
+          }
+        />
       )}
 
       {plan !== null && (
@@ -640,7 +764,6 @@ export function PaymentPlanning() {
                 : t('pay.plan.heuristicLateUnproven', { days: dayText(plan.daysLateTotal ?? 0) })}
             </p>
           )}
-          {(plan.conservative ?? []).length > 0 && <ConservativeNotes lines={plan.conservative ?? []} currency={currency} />}
           <UnknownReceiptsNote unknown={unknownReceiptsOf(plan.unknownReceipts)} currency={currency} />
           {plan.floorBreachedByBase !== null && (
             <p className="pay-plan-warn" role="note">
@@ -676,7 +799,7 @@ export function PaymentPlanning() {
               <button
                 type="button"
                 className="btn btn--primary"
-                disabled={!canPay || drafting || debitAccount === ''}
+                disabled={!canPay || drafting || account === ''}
                 aria-describedby={canPay ? undefined : 'pay-plan-pay-denied'}
                 onClick={() => void draft()}
               >
@@ -687,6 +810,9 @@ export function PaymentPlanning() {
           {draftError !== null && (
             <div>
               <ErrorBanner error={draftError} message={refusal(draftError)} />
+              {draftError.error === 'nothing_to_draft' && Array.isArray(draftError.notDrafted) && (
+                <NotDrafted items={draftError.notDrafted as DraftResult['notDrafted']} lines={plan.lines} currency={currency} />
+              )}
               {draftError.error === 'stale_plan' && (
                 <button type="button" className="btn btn--secondary" onClick={() => void propose()}>
                   {t('pay.plan.repropose')}
@@ -697,7 +823,6 @@ export function PaymentPlanning() {
 
           {draft_ !== null && (
             <div className="pay-plan-drafts">
-              <p className="pay-plan-note">{t('pay.plan.draftedNote')}</p>
               {draft_.batches.length > 0 && (
                 <p className="pay-plan-warn" role="note">
                   {t('pay.plan.uploadBy', {
@@ -708,6 +833,11 @@ export function PaymentPlanning() {
               <ul className="pay-plan-list">
                 {draft_.batches.map((b) => (
                   <li key={b.batchId}>
+                    {/* The run's one mark, the same word as in the list of runs: a draft, then a file nobody has paid. */}
+                    <Status
+                      kind={downloads[b.batchId] !== undefined ? 'pending' : 'neutral'}
+                      label={t(downloads[b.batchId] !== undefined ? 'pay.status.generated' : 'pay.status.draft')}
+                    />
                     <span>
                       {t('pay.plan.batchLine', {
                         n: b.itemCount,
@@ -716,13 +846,19 @@ export function PaymentPlanning() {
                       })}
                     </span>
                     {downloads[b.batchId] !== undefined ? (
-                      <a
-                        className="btn btn--secondary btn--sm"
-                        href={xmlDownloadHref(downloads[b.batchId]!.base64)}
-                        download={downloads[b.batchId]!.filename}
-                      >
-                        {t('pay.download')}
-                      </a>
+                      <Tooltip content={t('pay.transmitNote.manual')}>
+                        <a
+                          className="btn btn--secondary btn--sm"
+                          href={xmlDownloadHref(downloads[b.batchId]!.base64)}
+                          download={downloads[b.batchId]!.filename}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            void download(b.batchId);
+                          }}
+                        >
+                          {t('pay.download')}
+                        </a>
+                      </Tooltip>
                     ) : (
                       <button
                         type="button"
@@ -736,104 +872,87 @@ export function PaymentPlanning() {
                   </li>
                 ))}
               </ul>
-              {draft_.notDrafted.length > 0 && (
-                <>
-                  <p className="pay-plan-note">{t('pay.plan.notDraftedTitle')}</p>
-                  <ul className="pay-plan-list">
-                    {draft_.notDrafted.map((n) => {
-                      const line = plan.lines.find((l) => l.vendorBillId === n.vendorBillId);
-                      return (
-                        <li key={n.vendorBillId}>
-                          <span>{line?.vendorName ?? n.vendorBillId}</span>
-                          <span className="pay-cp-hint">
-                            {t(`pay.plan.notDrafted.${n.reason}`, {
-                              amount: formatMoney(line?.skontoMinor ?? 0, currency),
-                              date: line?.detail.skontoUntil ? formatDate(line.detail.skontoUntil) : '',
-                            })}
-                          </span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </>
-              )}
-              {generateError !== null && <ErrorBanner error={generateError} />}
-              <p className="pay-cp-transmit-note">{t('pay.transmitNote.manual')}</p>
+              <NotDrafted items={draft_.notDrafted} lines={plan.lines} currency={currency} />
+              {generateError !== null && <ErrorBanner error={generateError} message={payErrorMessage(t, generateError)} />}
             </div>
           )}
         </section>
       )}
 
       <section className="pay-plan-inputs panel" aria-labelledby="pay-plan-inputs-title">
-        <h3 id="pay-plan-inputs-title" className="pay-plan-title">
-          {t('pay.plan.inputsTitle')}
-        </h3>
-        <h4 className="pay-plan-subtitle">{t('pay.plan.skontoTitle')}</h4>
-        {terms.length === 0 ? (
-          <p className="pay-plan-note">{t('pay.plan.noSkonto')}</p>
-        ) : (
-          <ul className="pay-plan-list">
-            {terms.map((term) => (
-              <li key={term.id}>
-                <span>{term.name ?? ''}</span>
-                <span>
-                  {term.rateBp === 0
-                    ? t('pay.plan.skontoNone')
-                    : term.scope === 'vendor'
-                      ? t('pay.plan.skontoVendor', { rate: bpToPercent(term.rateBp), days: term.days ?? 0 })
-                      : t('pay.plan.skontoUntil', { rate: bpToPercent(term.rateBp), date: formatDate(term.untilDate ?? '') })}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        <h4 className="pay-plan-subtitle">{t('pay.plan.flowsTitle')}</h4>
-        {flows.length === 0 ? (
-          <p className="pay-plan-note">{t('pay.plan.noFlows')}</p>
-        ) : (
-          <ul className="pay-plan-list">
-            {flows.map((f) => (
-              <li key={f.id}>
-                <span>{f.label}</span>
-                <span className="t-money">
-                  {formatMoney(f.direction === 'in' ? f.amountMinor : -f.amountMinor, f.currency)}
-                </span>
-                <span>{t(`pay.plan.recurrence.${f.recurrence}`, { date: formatDate(f.firstDate) })}</span>
-                <button
-                  type="button"
-                  className="btn btn--ghost btn--sm"
-                  disabled={!canFlows}
-                  aria-label={t('pay.plan.retireFlowNamed', { label: f.label })}
-                  onClick={() => void retireFlow(f)}
-                >
-                  {t('pay.plan.retireFlow')}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <button
-          type="button"
-          className="btn btn--ghost"
-          disabled={!canFlows}
-          aria-describedby={canFlows ? undefined : 'pay-plan-flows-denied'}
-          onClick={() => {
-            // A fresh form each time: a second flow never starts from the first one's words and figures.
-            setFlowLabel('');
-            setFlowAmount('');
-            setFlowFirst('');
-            setFlowAccount(debitAccount);
-            setFlowOpen(true);
-            setFlowError(null);
-          }}
-        >
-          {t('pay.plan.addFlow')}
-        </button>
+        <div className="pay-plan-inputs-head">
+          <h3 id="pay-plan-inputs-title" className="pay-plan-title">
+            {t('pay.plan.inputsTitle')}
+          </h3>
+          <button
+            type="button"
+            className="btn btn--secondary"
+            disabled={!canFlows}
+            aria-describedby={canFlows ? undefined : 'pay-plan-flows-denied'}
+            onClick={() => {
+              // A fresh form each time: a second flow never starts from the first one's words and figures.
+              setFlowLabel('');
+              setFlowAmount('');
+              setFlowFirst('');
+              setFlowAccount(all ? '' : account);
+              setFlowOpen(true);
+              setFlowError(null);
+            }}
+          >
+            {t('pay.plan.addFlow')}
+          </button>
+        </div>
         {!canFlows && (
           <p id="pay-plan-flows-denied" className="pay-cp-denied-note" role="note">
             {t('pay.plan.needsSettings')}
           </p>
+        )}
+        {terms.length > 0 && (
+          <>
+            <h4 className="pay-plan-subtitle">{t('pay.plan.skontoTitle')}</h4>
+            <ul className="pay-plan-list">
+              {terms.map((term) => (
+                <li key={term.id}>
+                  <span>{term.name ?? ''}</span>
+                  <span>
+                    {term.rateBp === 0
+                      ? t('pay.plan.skontoNone')
+                      : term.scope === 'vendor'
+                        ? t('pay.plan.skontoVendor', { rate: bpToPercent(term.rateBp), days: term.days ?? 0 })
+                        : t('pay.plan.skontoUntil', { rate: bpToPercent(term.rateBp), date: formatDate(term.untilDate ?? '') })}
+                    {(term.secondRateBp ?? 0) > 0 &&
+                      `, ${term.scope === 'vendor' ? t('pay.plan.skontoVendor', { rate: bpToPercent(term.secondRateBp ?? 0), days: term.secondDays ?? 0 }) : t('pay.plan.skontoUntil', { rate: bpToPercent(term.secondRateBp ?? 0), date: formatDate(term.secondUntilDate ?? '') })}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+
+        {flows.length > 0 && (
+          <>
+            <h4 className="pay-plan-subtitle">{t('pay.plan.flowsTitle')}</h4>
+            <ul className="pay-plan-list">
+              {flows.map((f) => (
+                <li key={f.id}>
+                  <span>{f.label}</span>
+                  <span className="t-money">
+                    {formatMoney(f.direction === 'in' ? f.amountMinor : -f.amountMinor, f.currency)}
+                  </span>
+                  <span>{t(`pay.plan.recurrence.${f.recurrence}`, { date: formatDate(f.firstDate) })}</span>
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    disabled={!canFlows}
+                    aria-label={t('pay.plan.retireFlowNamed', { label: f.label })}
+                    onClick={() => void retireFlow(f)}
+                  >
+                    {t('pay.plan.retireFlow')}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
         {flowError !== null && !flowOpen && <ErrorBanner error={flowError} message={refusal(flowError)} />}
       </section>
@@ -854,7 +973,8 @@ export function PaymentPlanning() {
               disabled={
                 savingSkonto ||
                 percentToBp(skontoRate) === null ||
-                (skontoScope === 'vendor' ? !/^\d{1,3}$/.test(skontoDays) : skontoUntil === '')
+                (skontoScope === 'vendor' ? !/^\d{1,3}$/.test(skontoDays) : skontoUntil === '') ||
+                (second.rate !== '' && (secondBp === null || (skontoScope === 'vendor' ? !/^\d{1,3}$/.test(second.days) : second.until === '')))
               }
               onClick={() => void saveSkonto()}
             >
@@ -887,6 +1007,19 @@ export function PaymentPlanning() {
             <input type="date" className="field" value={skontoUntil} onChange={(e) => setSkontoUntil(e.target.value)} />
           </Field>
         )}
+        <Field label={t('pay.plan.secondRate')} className="pay-cp-field">
+          <input type="text" className="field" inputMode="decimal" value={second.rate} onChange={(e) => setSecond({ ...second, rate: e.target.value })} />
+        </Field>
+        {second.rate !== '' &&
+          (skontoScope === 'vendor' ? (
+            <Field label={t('pay.plan.secondDays')} className="pay-cp-field">
+              <input type="text" className="field" inputMode="numeric" value={second.days} onChange={(e) => setSecond({ ...second, days: e.target.value })} />
+            </Field>
+          ) : (
+            <Field label={t('pay.plan.secondUntil')} className="pay-cp-field">
+              <DateField draft value={second.until || null} onChange={(iso) => setSecond({ ...second, until: iso ?? '' })} />
+            </Field>
+          ))}
         {skontoError !== null && <ErrorBanner error={skontoError} message={refusal(skontoError)} />}
         </div>
       </Modal>
@@ -957,37 +1090,109 @@ export function PaymentPlanning() {
 }
 
 /**
- * The amounts the forecast debits CONSERVATIVELY (owner decision 01.10.2026, critic R4-M1), each as its
- * own line with its amount, its day and its reason, beside the forecast and beside every proposal.
+ * What the curve leans on, on one line under it (supplier-payments-3): the MWST warning, one line for the periods it
+ * names and one for what has no period, each leading to the MWST page; how many items are not in it, which opens them; and the (i) for the assumptions. What opens, opens below.
+ * The amounts debited CONSERVATIVELY (owner decision 01.10.2026, critic R4-M1) are summed in the warning and stand
+ * with their amount, day and reason, each on its own line, first behind the (i).
  */
-function ConservativeNotes({ lines, currency }: { lines: readonly ConservativeLine[]; currency: string }) {
+function PlanBasis({
+  conservative,
+  flows,
+  excluded,
+  currency,
+  assumptions,
+}: {
+  conservative: readonly ConservativeLine[];
+  flows: ForecastView['flows'];
+  excluded: ForecastView['excluded'];
+  currency: string;
+  assumptions: ReactNode;
+}) {
   const t = useT();
+  const [open, setOpen] = useState<'excluded' | 'assumptions' | null>(null);
+  const toggle = (what: 'excluded' | 'assumptions') => setOpen((now) => (now === what ? null : what));
+  // Two amounts, both read from what the curve really debits (critic 23.12.2026: a sentence built from the reason's own
+  // amount said 810.00 where the curve takes 4'189.32): the periods the engine names, with their items in the curve, and
+  // tax no period explains (`vat_unattributed`; its `ref` is only where it was booked, never the period that owes it).
+  const isUndated = (l: ConservativeLine) => l.reason === 'vat_unattributed' || l.ref === null;
+  const sum = (amounts: readonly number[]) => amounts.reduce((n, a) => n + a, 0);
+  const undated = conservative.filter(isUndated);
+  const named = [...new Set(conservative.filter((l) => !isUndated(l)).map((l) => l.ref))].sort();
+  const debits = flows.filter((f) => f.kind === 'vat' && f.ref !== null && named.includes(f.ref));
+  const datedMinor = -sum(debits.map((f) => f.amountMinor)) - sum(undated.filter((l) => l.ref !== null && named.includes(l.ref)).map((l) => l.amountMinor));
+  const warnings = [
+    ...(datedMinor <= 0 ? [] : [t('pay.plan.vatOpenIn', { periods: named.join(', '), amount: formatMoney(datedMinor, currency) })]),
+    ...(undated.length === 0 ? [] : [t('pay.plan.vatNoPeriod', { amount: formatMoney(sum(undated.map((l) => l.amountMinor)), currency) })]),
+  ];
   return (
-    <ul className="pay-plan-assumption-list pay-plan-conservative" role="note" aria-label={t('pay.plan.conservative.title')}>
-      {lines.map((l, i) => (
-        <li key={`${l.reason}-${l.ref ?? 'none'}-${i}`}>
-          <Status
-            kind="warn"
-            label={
-              l.reason === 'vat_return_refused'
-                ? t('pay.plan.conservative.vat_return_refused', {
-                    period: l.ref ?? '',
-                    amount: formatMoney(l.amountMinor, currency),
-                    date: formatDate(l.date),
-                  })
-                : l.reason === 'vat_input_not_settled'
-                  ? t('pay.plan.conservative.vat_input_not_settled', {
-                      period: l.ref ?? '',
-                      amount: formatMoney(l.amountMinor, currency),
-                      date: formatDate(l.date),
-                    })
-                  : t('pay.plan.conservative.vat_unattributed', { amount: formatMoney(l.amountMinor, currency), date: formatDate(l.date) })
-            }
+    <div className="pay-plan-basis">
+      <div className="pay-plan-basis-line">
+        {warnings.length > 0 && (
+          <div className="pay-plan-basis-warns">
+            {warnings.map((words) => (
+              <Link key={words} to="/mwst" className="pay-plan-basis-warn">
+                <Status kind="warn" label={words} />
+              </Link>
+            ))}
+          </div>
+        )}
+        <div className="pay-plan-basis-acts">
+          {excluded.length > 0 && (
+            <button type="button" className="btn btn--ghost btn--sm" aria-expanded={open === 'excluded'} onClick={() => toggle('excluded')}>
+              {t('pay.plan.excluded', { n: excluded.length })}
+            </button>
+          )}
+          <IconButton
+            icon="info"
+            small
+            name={t('pay.plan.assumptions.title')}
+            context=""
+            aria-expanded={open === 'assumptions'}
+            onClick={() => toggle('assumptions')}
           />
-        </li>
-      ))}
-    </ul>
+        </div>
+      </div>
+      {open === 'excluded' && excluded.length > 0 && (
+        <ul className="pay-plan-excluded" aria-label={t('pay.plan.excluded', { n: excluded.length })}>
+          {excluded.map((item, i) => {
+            const words = t(`pay.plan.excludedReason.${excludedReasonKeys([item])[0] ?? 'other'}`);
+            const to = excludedHref(item);
+            return (
+              <li key={`${item.kind}-${item.ref ?? 'none'}-${i}`}>
+                {to === null ? <span>{words}</span> : <Link to={to}>{words}</Link>}
+                <span className="num">{item.amountMinor === null ? '' : formatMoney(item.amountMinor, item.currency ?? currency)}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {open === 'assumptions' && (
+        <section aria-label={t('pay.plan.assumptions.title')}>
+          <ul className="pay-plan-assumption-list">
+            {conservative.map((l, i) => (
+              <li key={`${l.reason}-${l.ref ?? 'none'}-${i}`}>
+                {t(`pay.plan.conservative.${l.reason}`, {
+                  period: l.ref ?? '',
+                  amount: formatMoney(l.amountMinor, currency),
+                  date: formatDate(l.date),
+                })}
+              </li>
+            ))}
+            {assumptions}
+          </ul>
+        </section>
+      )}
+    </div>
   );
+}
+
+/** Where an item that is not in the forecast stands: its bill, its invoice, its payment, or the MWST page. */
+function excludedHref(item: ForecastView['excluded'][number]): string | null {
+  if (item.kind === 'vat') return '/mwst';
+  if (item.ref === null) return null;
+  if (item.kind === 'payable' || item.kind === 'payment_run') return billHref(item.ref);
+  if (item.kind !== 'receivable') return null;
+  return item.reason === 'customer_credit' ? paymentHref(item.ref) : documentHref(item.ref);
 }
 
 /**

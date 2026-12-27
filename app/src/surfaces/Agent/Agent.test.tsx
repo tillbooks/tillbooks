@@ -12,6 +12,7 @@
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -40,7 +41,7 @@ function fakeTransport(canned: Canned): Transport {
 const NO_DIAL_RIGHT: Capabilities = { whoami: null, can: (c) => c !== 'manage_agent_dial', refresh: () => undefined };
 
 function trustRows(over: Record<string, Partial<Record<string, unknown>>> = {}) {
-  const caps = ['post', 'issue', 'send', 'dun', 'pay', 'vat-file', 'customize', 'plugin-install', 'close-period', 'go-live', 'erase', 'share', 'stock', 'catalog'];
+  const caps = ['post', 'issue', 'send', 'dun', 'pay', 'vat-file', 'customize', 'plugin-install', 'close-period', 'go-live', 'erase', 'share', 'stock', 'catalog', 'stock-takeover'];
   return caps.map((capability) => ({
     capability,
     stored: 'ask',
@@ -101,6 +102,18 @@ describe('Gespräche', () => {
     expect(screen.getByText(/läuft/)).toBeInTheDocument();
   });
 
+  it('sorts the month by a figure and filters by the running word', async () => {
+    renderAgent({ list_agent_sessions: SESSIONS });
+    const panel = within(screen.getByRole('tabpanel'));
+    await panel.findByText('Claude Desktop');
+    const clients = () => panel.getAllByRole('rowheader').map((c) => c.textContent);
+    await userEvent.click(panel.getByRole('button', { name: 'Schritte' }));
+    expect(clients()).toEqual(['Claude Code', 'Claude Desktop']);
+    await userEvent.click(panel.getByRole('button', { name: 'Filter Status' }));
+    await userEvent.click(await screen.findByRole('checkbox', { name: /läuft/ }));
+    expect(clients()).toEqual(['Claude Desktop']);
+  });
+
   it('F-08 (J5.4): /agent?session=<id> opens that conversation directly, read by id, not by scrolling the month', async () => {
     const opened: Record<string, unknown>[] = [];
     renderAgent(
@@ -144,7 +157,7 @@ describe('Berechtigungen', () => {
     });
     fireEvent.click(await screen.findByRole('tab', { name: 'Berechtigungen' }));
     expect(await screen.findByText('Buchen')).toBeInTheDocument();
-    expect(screen.getAllByText('Noch nichts vorgeschlagen')).toHaveLength(14); // D00 S6 adds the catalog family
+    expect(screen.getAllByText('Noch nichts vorgeschlagen')).toHaveLength(15); // D00 S6 adds the catalog family, J06 the old stock values
     // D156: the two new families render with their de-CH labels, never their raw ids.
     expect(screen.getAllByText('Löschen').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Freigeben').length).toBeGreaterThanOrEqual(1);
@@ -172,7 +185,7 @@ describe('Berechtigungen', () => {
     expect(screen.getByText(/gespeichert: automatisch, wirksam: fragt immer/)).toBeInTheDocument();
   });
 
-  it('the grant is a ceremony: the control confirms in place and calls set_agent_dial once', async () => {
+  it('one click grants: «Automatisch erlauben» calls set_agent_dial at once, no confirm (owner, 20.12.2026)', async () => {
     const dialCalls: Record<string, unknown>[] = [];
     renderAgent({
       list_agent_sessions: SESSIONS,
@@ -185,11 +198,33 @@ describe('Berechtigungen', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'Berechtigungen' }));
     await screen.findByText('Buchen');
     fireEvent.click(screen.getAllByRole('button', { name: 'Automatisch erlauben' })[0]);
-    expect(await screen.findByText(/ohne Nachfrage ausführen/)).toBeInTheDocument();
-    expect(dialCalls).toHaveLength(0); // nothing written before the confirm.
-    fireEvent.click(screen.getByRole('button', { name: 'Ja, erlauben' }));
     await waitFor(() => expect(dialCalls).toHaveLength(1));
     expect(dialCalls[0]).toMatchObject({ capability: 'post', level: 'auto' });
+    expect(screen.queryByText(/ohne Nachfrage ausführen/)).not.toBeInTheDocument();
+  });
+
+  it('several at once: tick two rows, the bar replaces the head and grants both', async () => {
+    const dialCalls: Record<string, unknown>[] = [];
+    renderAgent({
+      list_agent_sessions: SESSIONS,
+      agent_trust_summary: ok({ window: { from: '2026-05-19T00:00:00.000Z', to: '2026-08-17T00:00:00.000Z' }, rows: trustRows() }),
+      set_agent_dial: (input) => {
+        dialCalls.push(input);
+        return ok({ capability: input.capability, level: input.level });
+      },
+    });
+    fireEvent.click(await screen.findByRole('tab', { name: 'Berechtigungen' }));
+    await screen.findByText('Buchen');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Buchen auswählen' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Zahlen auswählen' }));
+    expect(screen.getByText('2 ausgewählt')).toBeInTheDocument();
+    // The statutory row (strong default) is granted one by one, never in bulk.
+    expect(screen.getByRole('checkbox', { name: 'MWST einreichen auswählen' })).toBeDisabled();
+    const bar = screen.getByText('2 ausgewählt').closest('div') as HTMLElement;
+    fireEvent.click(within(bar).getByRole('button', { name: 'Automatisch erlauben' }));
+    await waitFor(() => expect(dialCalls).toHaveLength(2));
+    expect(dialCalls.map((c) => c.capability).sort()).toEqual(['pay', 'post']);
+    expect(dialCalls.every((c) => c.level === 'auto')).toBe(true);
   });
 
   it('D-3: the suggestion appears past the threshold, and a dismissal never nags again', async () => {

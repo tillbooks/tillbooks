@@ -29,7 +29,7 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { readProject, mapProject } from './projects.js';
 import type { ProjectRow } from './projects.js';
-import { budgetFigures, baseBudgetOf, standingOf } from '../costing/budget.js';
+import { budgetFigures, standingOf } from '../costing/budget.js';
 import { hoursOfMinutes } from './shared.js';
 
 /**
@@ -111,7 +111,7 @@ export function projectBudgetActual(
   const { figures, headline, phases } = own;
 
   // The headline is reported in the workspace BASE currency: the budget is the §H-FX snapshot where one was taken
-  // (`baseBudgetOf`), the actuals are base Rappen by construction, so base is subtracted from base.
+  // (`baseBudgetOf`) plus the additions agreed later, the actuals are base Rappen by construction, so base is subtracted from base.
   const result: Record<string, unknown> = {
     project: mapProject(project),
     ...headline,
@@ -122,6 +122,7 @@ export function projectBudgetActual(
     asOf: input.asOf ?? null,
     usedBp: figures.usedBp,
     breakdown: figures.breakdown,
+    ...(figures.goodsWithoutCost === undefined ? {} : { goodsWithoutCost: figures.goodsWithoutCost }),
     phases: phases.map((p) => ({
       phaseId: p.phaseId,
       name: p.name,
@@ -142,10 +143,13 @@ export function projectBudgetActual(
       hoursConsumedBp: p.hoursConsumedBp,
       overBudget: p.overBudget,
       overHours: p.overHours,
+      ...(p.forecast !== undefined ? { forecast: p.forecast } : {}),
     })),
     splits: figures.splits,
     unsplit: figures.unsplit,
     policy: figures.policy,
+    ...(figures.forecast !== undefined ? { forecast: figures.forecast } : {}),
+    ...(figures.forecastMissingRates !== undefined ? { forecastMissingRates: figures.forecastMissingRates } : {}),
   };
 
   if (input.includeSubprojects === true) {
@@ -161,7 +165,7 @@ export function projectBudgetActual(
       const s = current.id === project.id ? own : standingFor(ctx, current, opts);
       if (!s.ok) return s;
       base.projectCount += 1;
-      base.budgetBaseMinor += baseBudgetOf(current);
+      base.budgetBaseMinor += s.headline.budgetMinor;
       base.budgetMinutes += s.headline.budgetMinutes;
       base.actualCostMinor += s.headline.actualCostMinor;
       base.actualMinutes += s.headline.actualMinutes;

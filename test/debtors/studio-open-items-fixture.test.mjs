@@ -27,7 +27,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { liveOpenItems, liveMixedCurrency, liveMismatch, AS_OF } from './studio-open-items-world.mjs';
+import { liveOpenItems, liveMixedCurrency, liveMismatch, liveWorklist, AS_OF } from './studio-open-items-world.mjs';
 
 const DIR = new URL('../../app/src/surfaces/OpenItems/', import.meta.url);
 const read = (name) => JSON.parse(readFileSync(new URL(name, DIR), 'utf8'));
@@ -37,6 +37,8 @@ const AGING = read('aging-report.fixture.json');
 const BALANCE = read('customer-balance.fixture.json');
 const CONFIG = read('aging-bucket-config.fixture.json');
 const MIXED = read('list-open-items.mixed.fixture.json');
+const WORK = read('list-open-items.worklist.fixture.json');
+const FILE = read('customer-balance.file.fixture.json');
 const MISMATCH = read('list-open-items.mismatch.fixture.json');
 
 test('the four healthy fixtures are the live answers, value for value', () => {
@@ -50,6 +52,13 @@ test('the four healthy fixtures are the live answers, value for value', () => {
 test('the mixed-currency and mismatch fixtures are the live answers too', () => {
   assert.deepEqual(MIXED, JSON.parse(JSON.stringify(liveMixedCurrency())));
   assert.deepEqual(MISMATCH, JSON.parse(JSON.stringify(liveMismatch())));
+});
+
+test('the work-list fixture is the live answer, and its groups add up to the list', () => {
+  const live = liveWorklist();
+  assert.deepEqual(WORK, JSON.parse(JSON.stringify(live.items)));
+  assert.deepEqual(FILE, JSON.parse(JSON.stringify(live.file)));
+  assert.equal(WORK.worklist.reduce((n, g) => n + g.baseOpenMinor, 0), WORK.baseTotalOpenMinor);
 });
 
 test('an open item carries exactly the keys the engine emits, and no invented ones', () => {
@@ -66,13 +75,18 @@ test('an open item carries exactly the keys the engine emits, and no invented on
     'direction',
     'documentId',
     'dueDate',
+    // D344 (US-A16.22): more time given on the invoice.
+    'dueExtended',
     'dunningFeeMinor',
     'dunningLevel',
     'grossMinor',
+    // D344 (US-A16.23): what the customer held back, as noted.
+    'heldBackMinor',
     'issueDate',
     'kind',
     'number',
     'openMinor',
+    'originalDueDate',
     'overdue',
     'paidMinor',
     'paymentId',

@@ -90,6 +90,26 @@
   cursor: pointer;
 }
 
+/* «Ab wann gilt das?»: the two answers under each other, the lock beside the one a filed period closes. */
+.vat-method-day-kinds {
+  display: grid;
+  gap: var(--t-space-1);
+  justify-items: start;
+}
+
+.vat-method-day-kind,
+.vat-method-day-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.vat-radio--locked,
+.vat-method-day-lock {
+  color: var(--t-text-dim);
+  cursor: default;
+}
+
 /* The labelled form field, its actions row, and the control paint all come from the shared
    `.form-stack` / `.form-row` / `.form-actions` primitives and the `.field` class in global.css. */
 
@@ -170,6 +190,68 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--t-space-2);
+}
+
+.vat-register-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* US-A05.7: a table inside a dialog needs the wider sheet. */
+.modal:has(.vat-rate-change) {
+  width: min(880px, 100%);
+}
+
+/* A reason under the day never moves the rates beside it. */
+.vat-rate-change .form-line {
+  align-items: flex-start;
+}
+
+.vat-rate-change input::placeholder {
+  color: var(--t-text-dim);
+}
+
+/* The customer's own line stands inside the row's link: an inline link would leave an empty line under it. */
+.vat-rate-change-result .data-table-open {
+  display: block;
+}
+
+.vat-rate-change-result {
+  margin-top: var(--t-space-3);
+}
+
+.vat-rate-change-who {
+  display: block;
+  font-weight: 400;
+  color: var(--t-text-dim);
+}
+
+.vat-rate-change-cards {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vat-rate-change-cards li {
+  border-top: 1px solid var(--t-border);
+}
+
+.vat-rate-change-cards a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  padding: var(--t-space-2) 0;
+  color: var(--t-text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.vat-rate-change-cards .t-num {
+  font-weight: 400;
+  text-align: right;
+  white-space: nowrap;
 }
 
 /* The register table itself is the shared DataTable. Only the archived-row ink is surface state
@@ -359,6 +441,7 @@
 
 .vat-explainer-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--t-space-1);
   justify-content: flex-end;
   margin-top: var(--t-space-1);
@@ -460,6 +543,19 @@
   color: var(--t-text-dim);
 }
 
+/* US-A07.18: the filing rhythm in force, what comes next, and its pencil. */
+.vat-rhythm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-0-5) var(--t-space-1);
+  margin: 0;
+}
+
+.vat-rhythm-next {
+  color: var(--t-text-dim);
+}
+
 .vat-ist-line--stored {
   color: var(--t-text);
 }
@@ -516,4 +612,30 @@
   display: flex;
   align-items: center;
   gap: var(--t-space-1);
+}
+
+/* The sentence on the paper grows with its words; what the paper prints today is read, not an example (dim, never faint). */
+.vat-paper-text {
+  field-sizing: content;
+  resize: none;
+}
+
+/* The global 44 px touch rule names inputs and selects, not a textarea. */
+@media (max-width: 767px) {
+  .vat-paper-text {
+    min-height: 44px;
+  }
+}
+
+textarea.vat-paper-text::placeholder {
+  color: var(--t-text-dim);
+}
+
+/* The change is recorded already: the act looks off and keeps its reason on hover and focus. */
+.vat-rhythm-save[aria-disabled='true'],
+.vat-rhythm-save[aria-disabled='true']:hover {
+  background: var(--t-bg-soft);
+  color: var(--t-text-faint);
+  box-shadow: none;
+  cursor: not-allowed;
 }

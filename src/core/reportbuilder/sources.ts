@@ -85,6 +85,7 @@ export const REPORT_SOURCES: readonly ReportSourceDef[] = [
       field('kind', 'Art', 'Kind', 'select'),
       field('defaultCurrency', 'Währung', 'Currency', 'text'),
       field('paymentTermsDays', 'Zahlungsfrist (Tage)', 'Payment terms (days)', 'number'),
+      field('paymentTermsRule', 'Zählweise der Zahlungsfrist', 'How the days are counted', 'select'),
     ],
     available: () => true,
     compute: (ctx) => ({ result: listContacts(ctx, {}), rowsKey: 'contacts' }),

@@ -25,6 +25,8 @@ import { randomUUID } from 'node:crypto';
 import { err } from '../core/result.js';
 import type { Result } from '../core/result.js';
 import type { ActionInput, ApiDeps } from './registry.js';
+import { hostOrigin, isRetiredOrigin, originRecord } from '../core/origin.js';
+import { originOf } from './origin.js';
 import type { EbicsRuntimeRecipe } from './host-runtime.js';
 import type { BankSyncJob, BankSyncNote, BankSyncReply, BankWorkerKind } from './bank-sync-worker.js';
 import { absorbConnectionNote } from '../core/egress/connections.js';
@@ -90,12 +92,16 @@ export function createBankSyncOffload(opts: BankSyncOffloadOptions): BankSyncRun
       const leaseHolder = `${processSyncLeaseHolder()}:job:${randomUUID()}`;
       const workspaceId = typeof input.workspaceId === 'string' ? input.workspaceId : '';
       const kind: BankWorkerKind = opts.kind ?? 'bank_sync';
+      // K6B-R4-M1: the worker re-mints what the job carries, so an ended act is not written down for it to revive: a
+      // retired origin travels as the host's, as `originRecord` writes one no constructor minted.
+      const origin = originOf(deps);
       const job: BankSyncJob = {
         kind,
         leaseHolder,
         dbPath: opts.dbPath,
         input,
         actor: deps.actor,
+        origin: originRecord(isRetiredOrigin(origin) ? hostOrigin() : origin),
         ...(deps.subject !== undefined ? { subject: deps.subject } : {}),
         ...(deps.identitySource !== undefined ? { identitySource: deps.identitySource } : {}),
         ...(opts.recipe !== undefined ? { recipe: opts.recipe } : {}),

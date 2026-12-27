@@ -30,7 +30,10 @@ import { appendDraftHistory } from '../agent/draftHistory.js';
 import type { CamtClassification, CamtCreditDebit } from './camt.js';
 import { duplicateDecisionPending } from './statementDedupe.js';
 import { bankLineReceiptRefusal } from '../files/receiptGuard.js';
+import { signedAmountOf } from './bankLineReads.js';
 import { assignmentOnLineDecided, assignmentOnLineReopened } from './belegAssignmentStore.js';
+
+export { HAS_REVERSAL_SQL, signedAmountOf } from './bankLineReads.js';
 
 /**
  * A refusal found INSIDE a memoised write, thrown so nothing commits and nothing is memoised, and unwrapped
@@ -164,11 +167,6 @@ export function readBankTxnDetail(ctx: WorkspaceContext, bankTxnId: string): Ban
     .get(ctx.workspaceId, bankTxnId) as BankTxnDetailRow | undefined;
 }
 
-/** The line's SIGNED amount: money in is positive, money out negative (the ledger's debit sign on a bank asset). */
-export function signedAmountOf(row: Pick<BankTxnRow, 'amount_minor' | 'credit_debit'>): number {
-  return row.credit_debit === 'CRDT' ? row.amount_minor : -row.amount_minor;
-}
-
 /** The date a line is booked on (the booking date, else the value date). */
 export function lineBookingDate(row: Pick<BankTxnRow, 'booking_date' | 'value_date' | 'created_at'>): string {
   return row.booking_date ?? row.value_date ?? row.created_at.slice(0, 10);
@@ -274,14 +272,6 @@ function creditRowStatus(ctx: WorkspaceContext, creditId: string | null): string
   return row?.status ?? null;
 }
 
-/**
- * SQL: the entry `entryExpr` (of workspace `wsExpr`) has a POSTED reversal. One definition for the
- * existing-entry guard, the proposals and the transfer guard: an entry with a Storno backs no line, and
- * neither does the Storno itself (`reverses_entry_id` set).
- */
-export function HAS_REVERSAL_SQL(entryExpr: string, wsExpr: string): string {
-  return `EXISTS (SELECT 1 FROM journal_entry rv WHERE rv.workspace_id = ${wsExpr} AND rv.reverses_entry_id = ${entryExpr} AND rv.status = 'posted')`;
-}
 
 /** The posted reversal of `entryId`, or null when it has none. */
 export function reversalOf(ctx: WorkspaceContext, entryId: string | null): string | null {
@@ -509,20 +499,12 @@ function validateClaims(ctx: WorkspaceContext, row: BankTxnRow, input: WriteLine
     if (held !== undefined) {
       throw new BankAbort(err('entry_already_linked', { entryId: leg.entryId, journalLineId: id, bankTxnId: held.txn }));
     }
-    // A payment posts in the book's base currency. Only its own bank leg, with the
-    // exact signed base amount, can stand for the cash in the statement currency.
     if (leg.currency !== row.currency) {
-      const payment = ctx.store.db.prepare(
-        `SELECT CASE direction WHEN 'incoming' THEN amount_minor ELSE -amount_minor END AS signedMinor
-           FROM payment
-          WHERE workspace_id = ? AND journal_entry_id = ? AND bank_account_id = ? AND currency = ?
-            AND status = 'posted'
-            AND (CASE direction WHEN 'incoming' THEN base_amount_minor ELSE -base_amount_minor END) = ?`,
-      ).get(ctx.workspaceId, leg.entryId, ledger, row.currency, leg.signedMinor) as { signedMinor: number } | undefined;
-      if (payment === undefined) {
+      const cash = paymentCashOfLeg(ctx, ledger, row.currency, leg);
+      if (cash === undefined) {
         throw new BankAbort(err('currency_mismatch', { bankTxnId: row.id, lineCurrency: row.currency, entryCurrency: leg.currency }));
       }
-      legs.push({ lineId: leg.lineId, entryId: leg.entryId, signedMinor: payment.signedMinor, currency: row.currency });
+      legs.push({ lineId: leg.lineId, entryId: leg.entryId, signedMinor: cash, currency: row.currency });
     } else {
       legs.push({ lineId: leg.lineId, entryId: leg.entryId, signedMinor: leg.signedMinor, currency: leg.currency });
     }
@@ -566,6 +548,23 @@ export interface BankLeg {
   /** debit - credit, in the leg's own currency. */
   signedMinor: number;
   currency: string;
+}
+
+/**
+ * The signed cash of the payment `leg` books, in `currency`, or undefined when the leg is no such payment's bank leg.
+ * A payment posts in the book's base currency, so its leg on a foreign Bankkonto carries the base value while the bank
+ * shows the cash. Only the payment's own leg answers: its entry, its account and its exact signed base value. §H-TENANT.
+ */
+export function paymentCashOfLeg(ctx: WorkspaceContext, ledgerAccountId: string, currency: string, leg: Pick<BankLeg, 'entryId' | 'signedMinor'>): number | undefined {
+  const payment = ctx.store.db
+    .prepare(
+      `SELECT CASE direction WHEN 'incoming' THEN amount_minor ELSE -amount_minor END AS cash
+         FROM payment
+        WHERE workspace_id = ? AND journal_entry_id = ? AND bank_account_id = ? AND currency = ? AND status = 'posted'
+          AND (CASE direction WHEN 'incoming' THEN base_amount_minor ELSE -base_amount_minor END) = ?`,
+    )
+    .get(ctx.workspaceId, leg.entryId, ledgerAccountId, currency, leg.signedMinor) as { cash: number } | undefined;
+  return payment?.cash;
 }
 
 /** The legs of `entryIds` on `ledgerAccountId` (posted entries of this workspace), in insertion order. */
@@ -885,6 +884,8 @@ export type BookBankLineTarget =
        * the line amount, and it against each leg (with the leg's VAT), in ONE entry, so it nets to zero.
        */
       viaAccountId?: string;
+      /** A39 §22: a leg on the account for money on its way is another transfer than the one already booked in one entry. */
+      anotherTransfer?: boolean;
       /** D178 E3 (A39 §17.4): the caller's acknowledgement of the `fx_counter_leg` consequence. */
       acknowledgeFx?: boolean;
       /**

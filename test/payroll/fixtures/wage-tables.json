@@ -1,0 +1,185 @@
+[
+  {
+    "name": "semicolon",
+    "text": "Konto;Soll;Haben\n5000;6000,50;\n2260;;6000,50\n",
+    "table": {
+      "headers": [
+        "Konto",
+        "Soll",
+        "Haben"
+      ],
+      "rows": [
+        [
+          "5000",
+          "6000,50",
+          ""
+        ],
+        [
+          "2260",
+          "",
+          "6000,50"
+        ]
+      ]
+    }
+  },
+  {
+    "name": "tab with sep line",
+    "text": "sep=\t\r\nKonto\tSoll CHF\tHaben\r\n5000\t\"6,000.00\"\t\r\n",
+    "table": {
+      "headers": [
+        "Konto",
+        "Soll CHF",
+        "Haben"
+      ],
+      "rows": [
+        [
+          "5000",
+          "6,000.00",
+          ""
+        ]
+      ]
+    }
+  },
+  {
+    "name": "comma in Rappen",
+    "text": "﻿account_number,debit_rappen,credit_rappen\n5000,1, 0\n",
+    "table": {
+      "headers": [
+        "account_number",
+        "debit_rappen",
+        "credit_rappen"
+      ],
+      "rows": [
+        [
+          "5000",
+          "1",
+          "0"
+        ]
+      ]
+    }
+  },
+  {
+    "name": "comma in quotes",
+    "text": "\"Konto\",\"Text; lang\",\"Soll\"\n\"5000\",\"a, \"\"b\"\"\",\"6000.00\"\n",
+    "table": {
+      "headers": [
+        "Konto",
+        "Text; lang",
+        "Soll"
+      ],
+      "rows": [
+        [
+          "5000",
+          "a, \"b\"",
+          "6000.00"
+        ]
+      ]
+    }
+  },
+  {
+    "name": "remarks",
+    "text": "# Export; Mai\n\nKonto;Soll\n# Mai\n5000;1\n#NV;2\n",
+    "table": {
+      "headers": [
+        "Konto",
+        "Soll"
+      ],
+      "rows": [
+        [
+          "5000",
+          "1"
+        ]
+      ]
+    }
+  },
+  {
+    "name": "semicolon and tab",
+    "text": "Konto;Soll\tCHF\n5000;1\n",
+    "table": {
+      "headers": [],
+      "rows": []
+    }
+  },
+  {
+    "name": "nothing",
+    "text": "# nur Text\n",
+    "table": {
+      "headers": [],
+      "rows": []
+    }
+  },
+  {
+    "name": "a running number named #",
+    "text": "# Mai\n#;Konto;Soll;Haben\n1;5000;6000;\n",
+    "table": {
+      "headers": [
+        "#",
+        "Konto",
+        "Soll",
+        "Haben"
+      ],
+      "rows": [
+        [
+          "1",
+          "5000",
+          "6000",
+          ""
+        ]
+      ]
+    }
+  },
+  {
+    "name": "a remark that begins with a lone #, in a comma file",
+    "text": "#,Lohnlauf,Mai,2026\naccount_number,debit_rappen,credit_rappen\n5000,1,0\n",
+    "table": {
+      "headers": [
+        "account_number",
+        "debit_rappen",
+        "credit_rappen"
+      ],
+      "rows": [
+        [
+          "5000",
+          "1",
+          "0"
+        ]
+      ]
+    }
+  },
+  {
+    "name": "# in quotes in a comma file",
+    "text": "\"#\",\"Konto\",\"Soll\",\"Haben\"\n\"1\",\"5000\",\"6000.00\",\n",
+    "table": {
+      "headers": [
+        "#",
+        "Konto",
+        "Soll",
+        "Haben"
+      ],
+      "rows": [
+        [
+          "1",
+          "5000",
+          "6000.00",
+          ""
+        ]
+      ]
+    }
+  },
+  {
+    "name": "lines that end in CR",
+    "text": "Konto;Soll\r5000;1\r",
+    "table": {
+      "headers": [
+        "Konto",
+        "Soll"
+      ],
+      "rows": [
+        [
+          "5000",
+          "1"
+        ]
+      ]
+    }
+  }
+]

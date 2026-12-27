@@ -1,0 +1,8 @@
+/* The searched words in a name: the soft fill and the ink, never the accent. */
+.word-mark {
+  padding: 0 1px;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  font-weight: 600;
+}

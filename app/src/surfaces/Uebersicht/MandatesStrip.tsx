@@ -19,6 +19,10 @@
  * the name alone (the padlock is explained on the hub, not here); a failed read is a muted retry on
  * that row, never a zero. Beyond `EAGER_CAP` mandates the counts are read on demand behind one
  * disclosure, so a Treuhänder with forty mandates does not fire forty reads on every home load.
+ *
+ * ONE FIELD (pick u1, owner, 23.12.2026; `overview.mandates`, default `field`): eleven companies took three lines. One
+ * field says how many wait and opens the list below itself, the busiest first, with a search. It must know every count to
+ * say that, so it reads them all, `AT_ONCE` at a time, and opening it reads them again. `strip` keeps the buttons.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -26,6 +30,10 @@ import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useWorkspace } from '../../app/workspace';
 import { useT } from '../../i18n';
+import { usePref } from '../../lib/prefs';
+import { Combobox } from '../../components/AccountCombobox';
+import { FloatingCard } from '../../components/FloatingCard';
+import { ChevronDownGlyph } from '../../components/icons';
 import './MandatesStrip.css';
 
 /** How many mandates read their count eagerly; the rest wait behind the disclosure. */
@@ -37,6 +45,9 @@ export const EAGER_CAP = 8;
  * the strip is kept for the Treuhänder whose list is longer than a menu comfortably shows.
  */
 export const MIN_MANDATES = 3;
+
+/** How many counts the field reads at the same time. */
+export const AT_ONCE = 4;
 
 interface MandateRow {
   workspaceId: string;
@@ -61,15 +72,11 @@ function parseMandates(body: unknown): MandateRow[] | null {
   return rows;
 }
 
-export function MandatesStrip() {
-  const t = useT();
+/** `onSeveral` hears whether there are enough companies for it to show, so the page gear offers its choice only then. */
+export function MandatesStrip({ onSeveral }: { onSeveral?: (several: boolean) => void }) {
   const client = useClient();
-  const { workspaceId, setWorkspaceId } = useWorkspace();
+  const [shape] = usePref<string>('overview.mandates');
   const [mandates, setMandates] = useState<MandateRow[] | null>(null);
-  const [counts, setCounts] = useState<Record<string, Count>>({});
-  const [showAll, setShowAll] = useState(false);
-  // The ids whose read is in flight or done, so a re-render never fires a second read for a row.
-  const requested = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     let live = true;
@@ -82,30 +89,153 @@ export function MandatesStrip() {
     };
   }, [client]);
 
+  const several = mandates !== null && mandates.length >= MIN_MANDATES;
+  useEffect(() => onSeveral?.(several), [several, onSeveral]);
+
+  if (mandates === null || !several) return null;
+  return shape === 'strip' ? <Strip mandates={mandates} /> : <OneField mandates={mandates} />;
+}
+
+/** The counts by company, and the read of one of them. A count in hand stays while it is read again. */
+function useCounts(): [Record<string, Count>, (id: string) => Promise<Count>] {
+  const client = useClient();
+  const [counts, setCounts] = useState<Record<string, Count>>({});
   const readCount = useCallback(
-    (id: string) => {
-      requested.current.add(id);
-      setCounts((c) => ({ ...c, [id]: { status: 'loading' } }));
-      void client.call('attention_summary', { workspaceId: id, topLimit: 1 }).then((response) => {
-        if (isErr(response.body)) {
-          setCounts((c) => ({ ...c, [id]: { status: 'error' } }));
-          return;
-        }
-        const total = (response.body as { total?: unknown }).total;
-        setCounts((c) => ({ ...c, [id]: { status: 'ok', total: typeof total === 'number' ? total : null } }));
-      });
+    async (id: string): Promise<Count> => {
+      setCounts((c) => (c[id]?.status === 'ok' ? c : { ...c, [id]: { status: 'loading' } }));
+      const response = await client.call('attention_summary', { workspaceId: id, topLimit: 1 });
+      const total = (response.body as { total?: unknown }).total;
+      const count: Count = isErr(response.body) ? { status: 'error' } : { status: 'ok', total: typeof total === 'number' ? total : null };
+      setCounts((c) => ({ ...c, [id]: count }));
+      return count;
     },
     [client],
   );
+  return [counts, readCount];
+}
+
+/** The waiting number of a company, 0 where nothing is known of it. */
+const waitingOf = (count: Count | undefined): number => (count?.status === 'ok' ? (count.total ?? 0) : 0);
+
+function OneField({ mandates }: { mandates: readonly MandateRow[] }) {
+  const t = useT();
+  const { workspaceId, setWorkspaceId } = useWorkspace();
+  const [counts, readCount] = useCounts();
+  const [open, setOpen] = useState(false);
+  // The order of the list and the number on the field move once a reading is complete, never row by row under the pointer.
+  const [read, setRead] = useState<Record<string, Count> | null>(null);
+  const reading = useRef(0);
+  const anchor = useRef<HTMLButtonElement | null>(null);
+  const card = useRef<HTMLDivElement | null>(null);
+
+  const readAll = useCallback(async () => {
+    reading.current += 1;
+    const mine = reading.current;
+    const queue = mandates.map((m) => m.workspaceId);
+    // What this reading itself was answered: a render may still be on its way when the last count is in.
+    const found: Record<string, Count> = {};
+    const take = async (): Promise<void> => {
+      for (let id = queue.shift(); id !== undefined && reading.current === mine; id = queue.shift()) found[id] = await readCount(id);
+    };
+    await Promise.all(Array.from({ length: AT_ONCE }, take));
+    if (reading.current === mine) setRead(found);
+  }, [mandates, readCount]);
+
+  useEffect(() => {
+    void readAll();
+    return () => {
+      reading.current += 1;
+    };
+  }, [readAll]);
+
+  // A press outside closes it; the card is in the overlay layer, so both elements are asked.
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e: PointerEvent): void => {
+      const at = e.target as Node;
+      if (anchor.current?.contains(at) !== true && card.current?.contains(at) !== true) setOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [open]);
+
+  const close = (): void => {
+    setOpen(false);
+    anchor.current?.focus();
+  };
+
+  const some = read === null ? 0 : mandates.filter((m) => waitingOf(read[m.workspaceId]) > 0).length;
+  // «None» only when every count is known: one that failed or may not be read is no zero, so the field names the companies.
+  const known = (count: Count | undefined): boolean => count?.status === 'ok' && count.total !== null;
+  const waiting = read === null || (some === 0 && !mandates.every((m) => known(read[m.workspaceId]))) ? null : some;
+  const words = (count: Count | undefined): string => {
+    if (count === undefined || count.status === 'loading') return t('dashboard.mandates.loading');
+    if (count.status === 'error') return t('dashboard.mandates.error');
+    if (count.total === null) return '';
+    if (count.total === 0) return t('dashboard.mandates.allClear');
+    if (count.total === 1) return t('dashboard.mandates.countOne');
+    return t('dashboard.mandates.count', { count: count.total > 99 ? '99+' : String(count.total) });
+  };
+  const sorted = [...mandates].sort((a, b) => waitingOf(read?.[b.workspaceId]) - waitingOf(read?.[a.workspaceId]) || a.name.localeCompare(b.name));
+
+  return (
+    <nav className="mandates" aria-label={t('dashboard.mandates.label')}>
+      <button
+        type="button"
+        ref={anchor}
+        className="mandates-btn mandates-btn--field"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => {
+          if (!open) void readAll();
+          setOpen(!open);
+        }}
+      >
+        <span className="mandates-name">
+          {waiting === null
+            ? t('dashboard.mandates.all', { count: mandates.length })
+            : t(`dashboard.mandates.field.${waiting === 0 ? 'none' : waiting === 1 ? 'one' : 'other'}`, { count: waiting })}
+        </span>
+        <ChevronDownGlyph size={16} aria-hidden="true" />
+      </button>
+      <FloatingCard open={open} anchorRef={anchor} cardRef={card} align="start" estimate={400} follow dialog onDismiss={() => setOpen(false)} className="picker-pop mandates-pop" aria-label={t('dashboard.mandates.label')}>
+        <Combobox
+          inline
+          autoFocus
+          ariaLabel={t('dashboard.mandates.search')}
+          placeholder={t('dashboard.mandates.search')}
+          inputClassName="picker-pop__search"
+          options={sorted.map((m) => ({ id: m.workspaceId, label: m.name, trailing: words(counts[m.workspaceId]) }))}
+          value={workspaceId ?? ''}
+          noMatchLabel={t('dashboard.mandates.noMatch')}
+          onChange={(id) => {
+            close();
+            if (id !== workspaceId) setWorkspaceId(id);
+          }}
+          onDismiss={close}
+        />
+      </FloatingCard>
+    </nav>
+  );
+}
+
+function Strip({ mandates }: { mandates: readonly MandateRow[] }) {
+  const t = useT();
+  const { workspaceId, setWorkspaceId } = useWorkspace();
+  const [counts, readCount] = useCounts();
+  const [showAll, setShowAll] = useState(false);
+  // The ids whose read is in flight or done, so a re-render never fires a second read for a row.
+  const requested = useRef<Set<string>>(new Set());
 
   // Read the eager rows once the list is known; the lazy tail reads when the disclosure opens.
   useEffect(() => {
-    if (mandates === null || mandates.length < MIN_MANDATES) return;
-    const visible = showAll ? mandates : mandates.slice(0, EAGER_CAP);
-    for (const m of visible) if (!requested.current.has(m.workspaceId)) readCount(m.workspaceId);
+    const wanted = showAll ? mandates : mandates.slice(0, EAGER_CAP);
+    for (const m of wanted) {
+      if (requested.current.has(m.workspaceId)) continue;
+      requested.current.add(m.workspaceId);
+      void readCount(m.workspaceId);
+    }
   }, [mandates, showAll, readCount]);
-
-  if (mandates === null || mandates.length < MIN_MANDATES) return null;
 
   const visible = showAll ? mandates : mandates.slice(0, EAGER_CAP);
   const hidden = mandates.length - visible.length;
@@ -131,7 +261,7 @@ export function MandatesStrip() {
                 <MandateCount count={count} />
               </button>
               {count.status === 'error' && (
-                <button type="button" className="btn btn--ghost btn--sm" onClick={() => readCount(m.workspaceId)}>
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => void readCount(m.workspaceId)}>
                   {t('dashboard.mandates.retry')}
                 </button>
               )}
@@ -156,5 +286,5 @@ function MandateCount({ count }: { count: Count }) {
   if (count.total === null) return null;
   if (count.total === 0) return <span className="mandates-count mandates-count--dim">{t('dashboard.mandates.allClear')}</span>;
   const shown = count.total > 99 ? '99+' : String(count.total);
-  return <span className="mandates-count">{t('dashboard.mandates.count', { count: shown })}</span>;
+  return <span className="mandates-count">{count.total === 1 ? t('dashboard.mandates.countOne') : t('dashboard.mandates.count', { count: shown })}</span>;
 }

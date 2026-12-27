@@ -168,7 +168,7 @@ test('export_vat: a malformed period is invalid_period and names every accepted 
     const r = w.call('export_vat', { period });
     assert.equal(r.ok, false, `${JSON.stringify(period)} must refuse: ${JSON.stringify(r)}`);
     assert.equal(r.error, 'invalid_period', `${JSON.stringify(period)}: ${JSON.stringify(r)}`);
-    assert.equal(r.expected, 'YYYY-MM, YYYY-Qn, YYYY-Hn or YYYY', JSON.stringify(r));
+    assert.equal(r.expected, 'YYYY-MM, YYYY or YYYY-Mnn, YYYY-Qn, YYYY-Hn or YYYY-Y', JSON.stringify(r));
   }
   // A number is not a string at all: the registry's schema refuses it before the engine sees it.
   assert.deepEqual(w.call('export_vat', { period: 2026 }), { ok: false, error: 'invalid_input', field: 'period' });

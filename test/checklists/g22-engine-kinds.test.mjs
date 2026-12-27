@@ -80,8 +80,8 @@ let seq = 0;
 const key = (tag) => `kinds-${tag}-${(seq += 1)}`;
 
 /** A GmbH workspace at the fixture clock (2026-07-16): 2026-06 is the last ended month. */
-function world(seed, { legalForm = 'gmbh', actor = 'studio' } = {}) {
-  const deps = freshDeps();
+function world(seed, { legalForm = 'gmbh', actor = 'studio', at = undefined } = {}) {
+  const deps = freshDeps(at);
   deps.actor = actor;
   const { workspaceId, accId } = mintWorkspace(deps, 'Abschluss GmbH', `${seed}-ws`);
   if (legalForm !== null) deps.store.db.prepare('UPDATE workspace SET legal_form = ? WHERE id = ?').run(legalForm, workspaceId);
@@ -137,7 +137,7 @@ test('the fixture carries every item kind, every probe and validation key is reg
   assert.equal(CHECKLIST_EVIDENCE_KINDS.length, 8);
   assert.equal(CHECKLIST_PROBE_KEYS.length, 9);
   assert.equal(CHECKLIST_VALIDATION_KEYS.length, 13);
-  assert.equal(CHECKLIST_SIGNOFF_KINDS.length, 6);
+  assert.equal(CHECKLIST_SIGNOFF_KINDS.length, 7);
   assert.deepEqual([...CHECKLIST_DERIVED_ITEM_STATUSES], [...CHECKLIST_ITEM_STATUSES, 'excluded']);
   assert.equal(TEST_KINDS_TEMPLATE.anchor, 'statements');
   assert.equal(TEST_KINDS_TEMPLATE.periodKind, 'month');
@@ -554,7 +554,7 @@ test('validations: a block refuses check_not_passed and holds its dependents; a 
 });
 
 test('prior_year_comparison reads through the seal: a sealed prior year compares against its real figures, and sealing the current year moves neither the result nor the hash', () => {
-  const w = world('pyc-seal');
+  const w = world('pyc-seal', { at: '2027-02-15T09:00:00.000Z' });
   const fy2026 = { label: '2026', periodStart: '2026-01-01', periodEnd: '2026-12-31' };
   post(w, { date: '2025-06-10', debit: '1020', credit: '3200', amount: 10000000, tag: 'rev25' });
   post(w, { date: '2026-03-10', debit: '1020', credit: '3200', amount: 12000000, tag: 'rev26' });
@@ -914,7 +914,8 @@ test('template_not_automatable: a rule naming checklist_start with year_close is
   const okRule = must(
     w.call('create_automation_rule', {
       name: 'MWST-Periode automatisch',
-      trigger: { event: 'schedule.daily' },
+      // Weekly: the built-in rule starts the same checklist daily, and the same rule is refused (G01 §2e).
+      trigger: { event: 'schedule.weekly' },
       action: { tool: 'checklist_start', inputTemplate: { templateId: 'vat_period' } },
       idempotencyKey: key('ok'),
     }),

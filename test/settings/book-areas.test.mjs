@@ -22,6 +22,7 @@ import { SCHEMA_GENERATION } from '../../dist/core/store/schema.js';
 import { DATA_MIGRATIONS } from '../../dist/core/store/migrations.js';
 import { fixture } from '../api/conformance-contract.mjs';
 import { mintWorkspace } from '../api/support.mjs';
+import { registerAccessGate } from '../../dist/core/access/accessGate.js';
 
 const as = (fx, actor, name, input, workspaceId = fx.workspaceId) => getAction(name).run({ ...fx.deps, actor }, { workspaceId, ...input });
 const person = (fx, name, input, ws) => as(fx, 'studio', name, input, ws);
@@ -189,6 +190,7 @@ function makeGen30File() {
   const file = join(dir, 'till.db');
   new SqliteStore({ location: file }).close();
   const db = new Database(file);
+  registerAccessGate(db); // a raw connection to a store file: the access triggers call it
   const ws = db.prepare('INSERT INTO workspace (id, name, base_currency, fiscal_year_start, created_at) VALUES (?, ?, ?, ?, ?)');
   ws.run('ws_all', 'Alles Sichtbar AG', 'CHF', '01-01', AT);
   ws.run('ws_compact', 'Kompakt GmbH', 'CHF', '01-01', AT);

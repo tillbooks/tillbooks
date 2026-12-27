@@ -4,10 +4,11 @@
  * and the row flips by derivation. `found === null` is `unavailable` with a reason.
  *
  *   - `fx_revaluation_posted`: the A22 run row for the period end, its entry posted and the run not
- *     reverted through `fx_revaluation_reverse` (the run row's `storno_entry_id`, D129 Q2).
- *   - `depreciation_charged`: every month of the period carries a posted H04 run, or the H03
- *     `asset_depreciation_preview` READ for that month answers no line with an amount (nothing was
- *     eligible). The row names the months without a run. Never the run-create write (reconciled).
+ *     reverted through `fx_revaluation_reverse` (the run row's `reversed_at`, D129 Q2). `detail.notValued` counts the
+ *     positions this run left alone (D330): with one left, the row is not done.
+ *   - `depreciation_charged`: every month of the period carries a posted H04 run, or the asset
+ *     register owes none for that month (`depreciationGaps`, worked out here). The row names the months
+ *     without a run. Never the run-create write (reconciled).
  *   - `accruals_posted`: no A38 draft left for the period end and at least one posted, unreversed
  *     accrual dated it; the entry ids and the auto-reversal date feed the row.
  *   - `provisions_posted`: no draft left for the period end and at least one posting or release dated
@@ -26,7 +27,10 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { leftByRun, revaluationRunOf, revaluesAfterReversal } from '../fx/index.js';
 import { getSetting } from '../settings/settings.js';
+import { openingResumeMonth } from '../assets/depreciationSpan.js';
+import { chargedRanges } from '../assets/splitHistory.js';
 import { listVatPeriods } from '../vat/index.js';
 import { settlementModelOf, DISPOSAL_SOURCE_REF_PREFIX } from '../accruals/index.js';
 import { lockOnMonth, lockOnYear, sealOnYear } from './checks.js';
@@ -84,31 +88,34 @@ function unavailable(key: ChecklistProbeKey, reason: string, detail: Record<stri
 
 function fxRevaluationPosted(ctx: WorkspaceContext, period: ChecklistPeriod): ProbeResult {
   const key = 'fx_revaluation_posted';
-  const run = ctx.store.db
-    .prepare('SELECT id, entry_id, reversal_id, storno_entry_id, storno_reversal_id FROM fx_revaluation WHERE workspace_id = ? AND period_end = ?')
-    .get(ctx.workspaceId, period.periodEnd) as
-    | { id: string; entry_id: string | null; reversal_id: string | null; storno_entry_id: string | null; storno_reversal_id: string | null }
-    | undefined;
-  if (run === undefined || run.entry_id === null) return none(key, { periodEnd: period.periodEnd });
+  const run = revaluationRunOf(ctx, period.periodEnd);
+  // A run books its valuation, the francs left on emptied accounts (D330), or both.
+  const booked = [run?.entry_id, run?.residual_entry_id].filter((id): id is string => typeof id === 'string');
+  if (run === undefined || booked.length === 0) return none(key, { periodEnd: period.periodEnd });
   const entry = ctx.store.db
     .prepare('SELECT status FROM journal_entry WHERE workspace_id = ? AND id = ?')
-    .get(ctx.workspaceId, run.entry_id) as { status: string } | undefined;
+    .get(ctx.workspaceId, booked[0]) as { status: string } | undefined;
   if (entry === undefined || entry.status !== 'posted') return none(key, { runId: run.id, entryStatus: entry?.status ?? null });
   const reversalDate = run.reversal_id === null
     ? null
     : ((ctx.store.db.prepare('SELECT date FROM journal_entry WHERE id = ?').get(run.reversal_id) as { date: string } | undefined)?.date ?? null);
   // Gone means REVERTED THROUGH THE OWNER VERB: `fx_revaluation_reverse` (D129 Q2) books a mirror pair
-  // and links it on the run row (`storno_entry_id` / `storno_reversal_id`). Every FX entry and its
+  // and links it on the run row, with `reversed_at`. Every FX entry and its
   // mirrors are `owned_by` that verb (A38's reversal-ownership guard), so no other entry can ever
   // reverse the revaluation; reading the run row is therefore the whole truth, and the earlier
   // "an entry other than the scheduled one reversing it" query was dead by construction.
-  if (run.storno_entry_id !== null) {
-    const stornoIds = [run.storno_entry_id, ...(run.storno_reversal_id === null ? [] : [run.storno_reversal_id])];
-    const entryIds = [run.entry_id, ...(run.reversal_id === null ? [] : [run.reversal_id]), ...stornoIds];
-    return { key, found: false, entryIds, reversalDate, detail: { runId: run.id, reversedBy: stornoIds } };
+  // `again`: whether this day may be revalued once more after a reversal, the company's setting (§11.6).
+  const detail = { runId: run.id, again: revaluesAfterReversal(ctx) };
+  const own = [run.entry_id, run.reversal_id, run.residual_entry_id].filter((id): id is string => id !== null);
+  if (run.reversed_at !== null) {
+    const stornoIds = [run.storno_entry_id, run.storno_reversal_id, run.residual_storno_entry_id].filter((id): id is string => id !== null);
+    const entryIds = [...own, ...stornoIds];
+    return { key, found: false, entryIds, reversalDate, detail: { ...detail, reversedBy: stornoIds } };
   }
-  const entryIds = run.reversal_id === null ? [run.entry_id] : [run.entry_id, run.reversal_id];
-  return { key, found: true, entryIds, reversalDate, detail: { runId: run.id } };
+  const left = leftByRun(ctx, run, period.periodEnd);
+  // Could be valued by now, but the run is booked: named, because only a reversal and a new booking bring them in.
+  const notInRun = left.filter((l) => l.reason === 'not_in_run').map(({ accountNumber, currency }) => ({ accountNumber, currency }));
+  return { key, found: true, entryIds: own, reversalDate, detail: left.length === 0 ? detail : { ...detail, notValued: left.length, ...(notInRun.length === 0 ? {} : { notInRun }) } };
 }
 
 function depreciationCharged(ctx: WorkspaceContext, period: ChecklistPeriod): ProbeResult {
@@ -163,7 +170,7 @@ function depreciationGaps(ctx: WorkspaceContext, months: string[]): Map<string, 
   const assets = ctx.store.db
     .prepare(
       `SELECT id, number, status, depreciation_method, acquisition_date, depreciation_start_date,
-              last_depreciation_period, disposed_at, accumulated_depr_rappen, acquisition_cost_rappen, residual_value_rappen
+              charge_from, last_depreciation_period, disposed_at, accumulated_depr_rappen, acquisition_cost_rappen, residual_value_rappen
          FROM asset
         WHERE workspace_id = ? AND status IN ('active', 'fully_depreciated', 'disposed')
           AND depreciation_method IN ('straight_line', 'declining_balance', 'immediate')
@@ -171,20 +178,9 @@ function depreciationGaps(ctx: WorkspaceContext, months: string[]): Map<string, 
     )
     .all(ctx.workspaceId) as {
     id: string; number: string; status: string; depreciation_method: string; acquisition_date: string;
-    depreciation_start_date: string | null; last_depreciation_period: string | null; disposed_at: string | null;
+    depreciation_start_date: string | null; charge_from: string | null; last_depreciation_period: string | null; disposed_at: string | null;
     accumulated_depr_rappen: number; acquisition_cost_rappen: number; residual_value_rappen: number;
   }[];
-  const lineStmt = ctx.store.db.prepare(
-    `SELECT COALESCE(l.from_period, r.period) AS f, COALESCE(r.period_end, r.period) AS t
-       FROM asset_depreciation_line l
-       JOIN asset_depreciation_run r ON r.id = l.run_id AND r.workspace_id = l.workspace_id
-      WHERE l.workspace_id = ? AND l.asset_id = ? AND r.status = 'posted'`,
-  );
-  const openingStmt = ctx.store.db.prepare(
-    `SELECT o.date AS d FROM asset_transaction o WHERE o.workspace_id = ? AND o.asset_id = ? AND o.type = 'opening'
-       AND NOT EXISTS (SELECT 1 FROM asset_transaction r WHERE r.workspace_id = o.workspace_id
-                        AND r.source_document_type = 'asset_transaction' AND r.source_document_id = o.id)`,
-  );
   const nextMonthStart = getSetting<string>(ctx, 'assets.pro_rata') === 'next_month';
   const nextMonth = (m: string): string => {
     const y = Number(m.slice(0, 4));
@@ -194,14 +190,12 @@ function depreciationGaps(ctx: WorkspaceContext, months: string[]): Map<string, 
   for (const a of assets) {
     let start = (a.depreciation_start_date ?? a.acquisition_date).slice(0, 7);
     if (nextMonthStart) start = nextMonth(start);
-    const opening = openingStmt.get(ctx.workspaceId, a.id) as { d: string } | undefined;
-    if (opening !== undefined) {
-      const om = opening.d.slice(0, 7);
-      const lastDay = new Date(Date.UTC(Number(om.slice(0, 4)), Number(om.slice(5, 7)), 0)).getUTCDate();
-      const resume = Number(opening.d.slice(8, 10)) >= lastDay ? nextMonth(om) : om;
-      if (resume > start) start = resume;
-    }
-    const lines = lineStmt.all(ctx.workspaceId, a.id) as { f: string; t: string }[];
+    const resume = openingResumeMonth(ctx, a.id);
+    if (resume !== null && resume > start) start = resume;
+    // Months a change left out because they charged nothing have no run to miss (H03.12).
+    if (a.charge_from !== null && a.charge_from > start) start = a.charge_from;
+    // A part of a split carries the months the original had booked before it: they are not asked for again.
+    const lines = chargedRanges(ctx, a.id);
     const disposedMonth = a.disposed_at !== null ? a.disposed_at.slice(0, 7) : null;
     for (const m of months) {
       if (m < start) continue;
@@ -210,7 +204,7 @@ function depreciationGaps(ctx: WorkspaceContext, months: string[]): Map<string, 
       // Finished before this month: fully depreciated (or at residual) with its last charge earlier.
       const done = a.status === 'fully_depreciated' || a.accumulated_depr_rappen >= a.acquisition_cost_rappen - a.residual_value_rappen;
       if (done && (a.last_depreciation_period === null || m > a.last_depreciation_period)) continue;
-      if (lines.some((l) => l.f <= m && m <= l.t)) continue;
+      if (lines.some((l) => l.from <= m && m <= l.to)) continue;
       const list = out.get(m) ?? [];
       list.push(a.number);
       out.set(m, list);

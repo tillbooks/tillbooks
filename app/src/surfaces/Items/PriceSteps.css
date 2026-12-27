@@ -1,0 +1,96 @@
+/* D04.1: the unit price as a control, and the card with its steps. Only --t-* tokens. */
+
+.price-steps-trigger {
+  margin: -1px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.price-steps-trigger:hover,
+.price-steps-trigger[aria-expanded='true'] {
+  background: var(--t-border);
+  box-shadow: 0 0 0 4px var(--t-border);
+}
+
+.price-steps-panel {
+  display: grid;
+  gap: var(--t-space-1);
+  font-size: var(--t-font-sm);
+}
+
+.price-steps-popover {
+  width: max-content;
+  min-width: 280px;
+  max-width: min(460px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  padding: var(--t-space-2);
+  background: var(--t-bg-elev);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  box-shadow: var(--t-shadow-overlay);
+  color: var(--t-text);
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+}
+
+.price-steps-title {
+  margin: 0;
+  font-size: var(--t-font-md);
+  font-weight: 600;
+}
+
+.price-steps-line {
+  margin: 0;
+  max-width: 44ch;
+}
+
+.price-steps-list {
+  display: grid;
+  gap: var(--t-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.price-steps-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(72px, auto);
+  gap: var(--t-space-2);
+  align-items: baseline;
+  margin: 0;
+}
+
+.price-steps-effect {
+  color: var(--t-text-dim);
+  text-align: right;
+}
+
+.price-steps-row .price-steps-amount,
+.price-steps-row .price-steps-effect {
+  font-size: inherit;
+}
+
+.price-steps-amount {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.price-steps-total {
+  padding-top: var(--t-space-0-5);
+  border-top: 1px solid var(--t-border);
+  font-weight: 600;
+}
+
+.price-steps-unused {
+  padding-top: var(--t-space-0-5);
+  color: var(--t-text-dim);
+}

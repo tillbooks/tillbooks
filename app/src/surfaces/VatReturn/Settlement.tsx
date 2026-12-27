@@ -18,21 +18,25 @@
  * in the overflow behind its own confirm: nothing on this panel needs a toast, because the row IS the
  * evidence and it stays.
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
-import { useT, formatDate, formatMoney } from '../../i18n';
+import { CAP, useCan } from '../../lib/capabilities';
+import { accountEntriesHref } from '../../lib/addresses';
+import { useT, formatDate } from '../../i18n';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { Modal } from '../../components/Modal';
+import { createPortal } from 'react-dom';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { Skeleton, refusalText } from '../../components/states';
-import { IconButton } from '../../components/IconButton';
 import { Tooltip } from '../../components/Tooltip';
-import { CheckGlyph, LockGlyph } from './glyphs';
+import { CheckGlyph, LockGlyph, ScaleGlyph } from './glyphs';
 import { periodTitle } from './model';
 import { bookDayOf } from '../../lib/bookDay';
+import { money, type Unit } from './money';
+import { taxedByFlatRate } from '../../../../src/core/vat/flatRate.js';
 
 /** A consequential confirm is an alertdialog; held as a value so the modal-role guard sees no literal. */
 const ALERT_DIALOG = 'alertdialog' as const;
@@ -76,7 +80,7 @@ export function parseSettlement(body: unknown): SettlementModel | null {
   if (typeof body !== 'object' || body === null) return null;
   const b = body as Record<string, unknown>;
   const method = b.method;
-  if (method !== 'effektiv' && method !== 'saldo') return null;
+  if (method !== 'effektiv' && !taxedByFlatRate(method)) return null;
   const declared = b.declared as Record<string, unknown> | undefined;
   const differences = b.differences as Record<string, unknown> | undefined;
   if (typeof declared !== 'object' || declared === null || typeof differences !== 'object' || differences === null) return null;
@@ -130,6 +134,9 @@ export function parseSettlement(body: unknown): SettlementModel | null {
 export interface SettlementState {
   posted: boolean;
   postedAt: string | null;
+  /** The booking of a posted settlement, and the way to take it back. */
+  entryId?: string | null;
+  reverse?: () => void;
 }
 
 export interface SettlementProps {
@@ -138,32 +145,69 @@ export interface SettlementProps {
   period: string;
   /** Step 5 of the journey: the period carries a filing lock. The panel disables its post without it. */
   filed: boolean;
-  currency: string;
+  currency: Unit;
   /** The A24 `post` capability: without it the post and the reverse are absent, and the padlock says why. */
   canPost: boolean;
   /** The entry drill-down the surface already owns (the Journal drawer). */
   onOpenEntry: (entryId: string) => void;
   /** The panel reports its posted state upward so the strip's sixth step and the panel agree. */
   onState?: (state: SettlementState | null) => void;
+  /** The settlement is being read (again). */
+  onReading?: () => void;
+  /** Settled or taken back. */
+  onWritten?: () => void;
   /**
    * `step` (the MWST-Abrechnung screen, round 3 of 12.12.2026, the owner: no Saldierung table on the page):
-   * step 6 only, one click and the same confirm, a one-sentence hover; once done the date and an icon that opens
-   * the booking. `panel` is the A38 panel as it was (booked beside declared). What the act posts is the same.
+   * step 6 only, one click and the same confirm, a one-sentence hover. Its button stands with the next acts of the head card
+   * (`slot`); once done, the step itself shows the date and the booking, and «⋯» the way back (both from `onState`). `panel` is the A38 panel as it was (booked beside declared). What the act posts is the same.
    */
   variant?: 'panel' | 'step';
+  /** Where the button of the step stands. */
+  slot?: HTMLElement | null;
+}
+
+/** The Vorsteuer accounts that carry a balance up to the period end, and that year up to there. */
+interface Held {
+  accounts: readonly string[];
+  period?: { from: string; to: string };
+}
+
+function heldOf(refusal: Err): Held | null {
+  const { balance, bookedOn } = refusal as unknown as { balance?: Record<string, unknown>; bookedOn?: { from?: unknown; to?: unknown } | null };
+  if (balance === undefined || balance === null) return null;
+  const accounts = Object.keys(balance).filter((number) => typeof balance[number] === 'number' && balance[number] !== 0).sort();
+  // The engine names the days: the balance may stand since years, and its reversal may lie after the period.
+  const { from, to } = bookedOn ?? {};
+  return accounts.length === 0 ? null : { accounts, ...(typeof from === 'string' && typeof to === 'string' ? { period: { from, to } } : {}) };
+}
+
+/** One link per account to correct, to exactly its bookings. */
+function HeldAccounts({ held }: { held: Held | null }) {
+  const t = useT();
+  return held === null ? null : (
+    <>
+      {held.accounts.map((number) => (
+        <Fragment key={number}>
+          {' '}
+          <Link className="link-inline" to={accountEntriesHref(number, held.period)}>{t('vat.settlement.openEntries', { account: number })}</Link>
+        </Fragment>
+      ))}
+    </>
+  );
 }
 
 type PanelState =
   | { kind: 'loading' }
   /** `totalMinor` is the Vorsteuer balance a `saldo_input_vat_booked` refusal names; null on every other code. */
-  | { kind: 'refused'; code: string; totalMinor: number | null }
+  | { kind: 'refused'; code: string; totalMinor: number | null; held: Held | null }
   | { kind: 'ok'; model: SettlementModel };
 
 /** The refusal codes the panel names by their own sentence; anything else falls back to one line. */
 const NAMED_CODES = new Set(['period_not_filed', 'nothing_to_settle', 'already_posted', 'period_locked', 'missing_account', 'needs_vat_config', 'permission_denied', 'already_reversed', 'already_reversed_key', 'saldo_input_vat_booked']);
 
-export function Settlement({ workspaceId, period, filed, currency, canPost, onOpenEntry, onState, variant = 'panel' }: SettlementProps) {
+export function Settlement({ workspaceId, period, filed, currency, canPost, onOpenEntry, onState, onReading, onWritten, variant = 'panel', slot = null }: SettlementProps) {
   const t = useT();
+  const canCancel = useCan(CAP.cancelBookings) && canPost;
   const client = useClient();
   const bodyId = useId();
   const [state, setState] = useState<PanelState>({ kind: 'loading' });
@@ -186,28 +230,42 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
     setConfirming(kind);
   }, []);
 
+  // Latest read wins: the preview is read again while an older one may still be under way, and the older
+  // answer must not take the button away again.
+  const readToken = useRef(0);
   const load = useCallback(async () => {
+    const token = (readToken.current += 1);
     setState({ kind: 'loading' });
+    // The way back of the reading before goes at once: it would undo a settlement that may be gone by now.
+    onReading?.();
     const { body } = await client.call('vat_settlement_preview', { workspaceId, period });
+    if (token !== readToken.current) return;
     if (isErr(body)) {
       const extra = body as unknown as { totalMinor?: unknown };
-      setState({ kind: 'refused', code: body.error, totalMinor: typeof extra.totalMinor === 'number' ? extra.totalMinor : null });
+      setState({ kind: 'refused', code: body.error, totalMinor: typeof extra.totalMinor === 'number' ? extra.totalMinor : null, held: heldOf(body) });
       onState?.(null);
       return;
     }
     const model = parseSettlement(body);
     if (model === null) {
-      setState({ kind: 'refused', code: 'unexpected_shape', totalMinor: null });
+      setState({ kind: 'refused', code: 'unexpected_shape', totalMinor: null, held: null });
       onState?.(null);
       return;
     }
     setState({ kind: 'ok', model });
-    onState?.({ posted: model.settlement !== null, postedAt: model.settlement === null ? null : bookDayOf(model.settlement.postedAt) });
-  }, [client, workspaceId, period, onState]);
+    onState?.({
+      posted: model.settlement !== null,
+      postedAt: model.settlement === null ? null : bookDayOf(model.settlement.postedAt),
+      entryId: model.settlement?.entryId ?? null,
+      ...(model.settlement !== null ? { reverse: () => openConfirm('reverse') } : {}),
+    });
+  }, [client, workspaceId, openConfirm, period, onState, onReading]);
 
+  // `filed` is in the list so the preview is read again when the period is marked as filed on this page:
+  // the engine's own `filed` is what opens the button, and the read from before says false.
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, filed]);
 
   const write = useCallback(
     async (kind: 'post' | 'reverse', model: SettlementModel) => {
@@ -230,9 +288,10 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
         return;
       }
       setConfirming(null);
+      onWritten?.();
       await load();
     },
-    [client, workspaceId, period, load],
+    [client, workspaceId, period, load, onWritten],
   );
 
   const label = periodTitle(period);
@@ -262,7 +321,7 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
         <section className="vr-settle vr-settle--step" aria-label={t('vat.settlement.stepLabel')}>
           <p className="vr-settle-note" role="note">
             {state.code === 'saldo_input_vat_booked'
-              ? t('vat.settlement.error.saldo_input_vat_booked', { balance: formatMoney(state.totalMinor ?? 0, currency) })
+              ? t('vat.settlement.error.saldo_input_vat_booked', { balance: money(state.totalMinor ?? 0, currency) })
               : refusalText(t, state.code, { own: 'vat.settlement.error', known: NAMED_CODES, fallback: 'vat.settlement.error.fallback' })}
             {state.code === 'missing_account' && (
               <>
@@ -271,10 +330,7 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
               </>
             )}
             {state.code === 'saldo_input_vat_booked' && (
-              <>
-                {' '}
-                <Link className="link-inline" to="/journal">{t('vat.settlement.openJournal')}</Link>
-              </>
+              <HeldAccounts held={state.held} />
             )}
           </p>
         </section>
@@ -287,7 +343,7 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
         </h2>
         <p className="vr-settle-note" role="note">
           {state.code === 'saldo_input_vat_booked'
-            ? t('vat.settlement.error.saldo_input_vat_booked', { balance: formatMoney(state.totalMinor ?? 0, currency) })
+            ? t('vat.settlement.error.saldo_input_vat_booked', { balance: money(state.totalMinor ?? 0, currency) })
             : refusalText(t, state.code, { own: 'vat.settlement.error', known: NAMED_CODES, fallback: 'vat.settlement.error.fallback' })}
           {state.code === 'missing_account' && (
             <>
@@ -296,10 +352,7 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
             </>
           )}
           {state.code === 'saldo_input_vat_booked' && (
-            <>
-              {' '}
-              <Link className="link-inline" to="/journal">{t('vat.settlement.openJournal')}</Link>
-            </>
+            <HeldAccounts held={state.held} />
           )}
         </p>
       </section>
@@ -308,7 +361,7 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
 
   const { model } = state;
   const posted = model.settlement !== null;
-  const saldo = model.method === 'saldo';
+  const saldo = taxedByFlatRate(model.method);
   // Why the primary action is unavailable, in words. The order is the order a human would ask.
   const blockedReason = !canPost
     ? t('vat.settlement.padlock')
@@ -367,12 +420,12 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
             </div>
             <div>
               <dt>{t('vat.settlement.row.net')}</dt>
-              <dd className="t-money">{formatMoney(model.netMinor, currency)}</dd>
+              <dd className="t-money">{money(model.netMinor, currency)}</dd>
             </div>
             {hasDifference && (
               <div>
                 <dt>{t('vat.settlement.col.difference')}</dt>
-                <dd className="t-money">{formatMoney(model.differences.netMinor, currency)}</dd>
+                <dd className="t-money">{money(model.differences.netMinor, currency)}</dd>
               </div>
             )}
           </dl>
@@ -382,7 +435,7 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
               {writeError.error.error === 'period_locked' && writeError.reason === 'year_close' && (
                 <>
                   {' '}
-                  <Link className="link-inline" to="/periods">{t('vat.settlement.openPeriods')}</Link>
+                  <Link className="link-inline" to="/abschluss">{t('vat.settlement.openPeriods')}</Link>
                 </>
               )}
             </p>
@@ -393,37 +446,23 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
   );
 
   if (step) {
-    if (model.nothingToSettle && !posted) return null;
+    // The button appears when its step comes: nothing to settle, or a period not filed yet, shows nothing.
+    if (!posted && (model.nothingToSettle || !filed || !model.filed)) return null;
     return (
-      <section className="vr-settle vr-settle--step" aria-label={t('vat.settlement.stepLabel')}>
-        {posted && model.settlement !== null ? (
-          <div className="vr-settle-posted" data-status="posted">
-            <CheckGlyph className="vr-settle-glyph" size={16} />
-            <span>{t('vat.settlement.postedOn', { date: formatDate(bookDayOf(model.settlement.postedAt)) })}</span>
-            <IconButton
-              icon="open"
-              small
-              name={t('vat.settlement.openEntry')}
-              context={label}
-              onClick={() => onOpenEntry(model.settlement?.entryId ?? '')}
-            />
-            <OverflowMenu
-              label={t('vat.settlement.actionsFor', { period: label })}
-              items={[{ key: 'reverse', label: t('vat.settlement.reverse'), onSelect: () => openConfirm('reverse'), danger: true, disabled: !canPost }]}
-            />
-          </div>
-        ) : (
-          <span className="vr-settle-actions">
-            {!canPost && <LockGlyph className="vr-settle-glyph" size={16} />}
-            <Tooltip content={blockedReason ?? t(saldo ? 'vat.settlement.stepHintSaldo' : 'vat.settlement.stepHint')}>
-              <button type="button" className="btn btn--secondary btn--sm" disabled={!canAct} onClick={() => openConfirm('post')}>
+      <>
+        {!posted &&
+          slot !== null &&
+          createPortal(
+            <Tooltip content={!canPost ? t('vat.settlement.padlock') : t(saldo ? 'vat.settlement.stepHintSaldo' : 'vat.settlement.stepHint')}>
+              <button type="button" className="btn btn--primary vr-act" disabled={!canAct} onClick={() => openConfirm('post')}>
+                {canPost ? <ScaleGlyph size={16} /> : <LockGlyph size={16} />}
                 {t('vat.settlement.post')}
               </button>
-            </Tooltip>
-          </span>
-        )}
+            </Tooltip>,
+            slot,
+          )}
         {dialog}
-      </section>
+      </>
     );
   }
 
@@ -438,7 +477,7 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
             label={t('vat.settlement.actionsFor', { period: label })}
             items={[
               { key: 'entry', label: t('vat.settlement.openEntry'), onSelect: () => onOpenEntry(model.settlement?.entryId ?? '') },
-              { key: 'reverse', label: t('vat.settlement.reverse'), onSelect: () => openConfirm('reverse'), danger: true, disabled: !canPost },
+              { key: 'reverse', label: t('vat.settlement.reverse'), onSelect: () => openConfirm('reverse'), danger: true, disabled: !canCancel },
             ]}
           />
         )}
@@ -480,9 +519,9 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
                 <th scope="row">
                   {t(`vat.settlement.row.${r.key}`)} <span className="vr-settle-account">{r.account}</span>
                 </th>
-                <td className="num t-money">{formatMoney(r.booked, currency)}</td>
-                <td className="num t-money">{formatMoney(r.declared, currency)}</td>
-                <td className="num t-money">{r.diff === 0 ? t('vat.settlement.noDifference') : formatMoney(r.diff, currency)}</td>
+                <td className="num t-money">{money(r.booked, currency)}</td>
+                <td className="num t-money">{money(r.declared, currency)}</td>
+                <td className="num t-money">{r.diff === 0 ? t('vat.settlement.noDifference') : money(r.diff, currency)}</td>
               </tr>
             ))}
           </tbody>
@@ -497,7 +536,7 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
               <li key={`${l.accountNumber}-${i}`}>
                 <span className="vr-settle-line-account">{l.accountNumber}</span>
                 <span className="vr-settle-line-side">{l.debitMinor > 0 ? t('vat.settlement.debit') : t('vat.settlement.credit')}</span>
-                <span className="num t-money">{formatMoney(l.debitMinor > 0 ? l.debitMinor : l.creditMinor, currency)}</span>
+                <span className="num t-money">{money(l.debitMinor > 0 ? l.debitMinor : l.creditMinor, currency)}</span>
               </li>
             ))}
           </ul>

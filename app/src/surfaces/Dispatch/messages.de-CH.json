@@ -9,7 +9,11 @@
     "kind": {
       "invoice": "Rechnung",
       "quote": "Offerte",
-      "dunningRun": "Mahnung"
+      "dunningRun": "Mahnung",
+      "purchaseOrder": "Bestellung",
+      "deliveryNote": "Lieferschein",
+      "orderConfirmation": "Auftragsbestätigung",
+      "other": "Dokument"
     },
     "texts": {
       "subject": "Betreff",
@@ -44,22 +48,25 @@
       "date": "Datum",
       "kind": "Art",
       "recipient": "Empfänger",
-      "channel": "Kanal",
       "result": "Ergebnis",
       "document": "Beleg",
       "open": "Öffnen",
+      "withheld": "Nicht sichtbar",
+      "withheldRight": "Dafür brauchst du das Recht «{capability}».",
       "openRun": "Mahnlauf öffnen",
+      "run": "Mahnlauf {date}",
       "reason": "Grund",
       "empty": "Noch keine Sendungen.",
-      "emptyHint": "Sobald eine Rechnung, Offerte oder Mahnung versendet wird, erscheint hier eine Zeile.",
+      "emptyHint": "E-Mails aus TILL (ohne Kassenquittungen) und Offerten, die du als versendet markierst, stehen hier.",
       "outcome": {
-        "sent": "gesendet",
-        "degraded": "nicht übermittelt",
-        "failed": "fehlgeschlagen",
-        "artifactCreated": "Artefakt erstellt"
+        "sent": "Gesendet",
+        "degraded": "Nicht übermittelt",
+        "failed": "Fehlgeschlagen",
+        "artifactCreated": "Als versendet markiert"
       },
       "degradeReason": {
         "needs_customer_email": "Kontakt ohne E-Mail-Adresse",
+        "needs_supplier_email": "Lieferant ohne E-Mail-Adresse",
         "no_email": "Keine E-Mail-Adresse hinterlegt",
         "settled_since_issue": "Seit Ausstellung beglichen",
         "needs_email_config": "E-Mail-Versand nicht eingerichtet",
@@ -69,11 +76,17 @@
       },
       "channelName": {
         "smtp": "E-Mail",
-        "cloud_relay": "Cloud-Versand",
-        "artifact_only": "Artefakt (lokal)"
+        "cloud_relay": "Cloud-Versand"
       },
-      "search": "Empfänger suchen",
-      "filterClear": "Filter zurücksetzen"
+      "search": "Empfänger oder Beleg suchen",
+      "filterClear": "Filter zurücksetzen",
+      "outcomeBy": {
+        "sent": "Per {channel} gesendet",
+        "degraded": "{channel} nicht übermittelt",
+        "failed": "{channel} fehlgeschlagen"
+      },
+      "searchClear": "Suche leeren",
+      "noMatchSearchHint": "Kein Eintrag passt zu deiner Suche."
     }
   },
   "nav": {
@@ -82,7 +95,7 @@
   "help": {
     "Dispatch": {
       "title": "Versand",
-      "body": "Versand pflegt die Textbausteine für ausgehende Nachrichten, je Sprache, und zeigt das Protokoll aller Sendungen. Am Versandverhalten selbst ändert diese Oberfläche nichts: Kanäle, Empfänger und Bestätigungen bleiben bei den Belegen, die versenden. Das Protokoll ist nur anfügbar; ein protokollierter Versand lässt sich weder bearbeiten noch löschen.",
+      "body": "Versand pflegt die Textbausteine für ausgehende Nachrichten, je Sprache, und zeigt das Protokoll aller Sendungen. Rechnungen und Mahnungen gehen mit dem Text hinaus, den die Vorschau zeigt; ohne eigenen Text mit dem eingebauten. Kanäle, Empfänger und Bestätigungen bleiben bei den Belegen, die versenden. Das Protokoll ist nur anfügbar; ein protokollierter Versand lässt sich weder bearbeiten noch löschen.",
       "concepts": [],
       "docsPath": "introduction"
     }

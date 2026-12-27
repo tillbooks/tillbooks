@@ -132,6 +132,13 @@ function runCase(seed) {
     const iss = w.run('issue_invoice', { invoiceId, idempotencyKey: w.key('iss') });
     if (!iss.ok) fail('issue refused', { error: iss.error, lines: invoiceLines(w, invoiceId).map((l) => [l.description, l.tax_code, l.quantity_milli, l.line_total_minor]) });
   };
+  // The whole charge at the normal rate and a share per invoice do not go together for goods of several rates (US-D03.54,
+  // critic round 7): refused by name, and billed once the company picked one of the two.
+  if (billing === 'each_invoice' && split === 'normal_rate' && codes.length > 1) {
+    const both = w.run('sales_order_invoice', { salesOrderId: id, idempotencyKey: w.key('i') });
+    if (both.error !== 'shipping_rules_conflict') fail('not refused by name', both);
+    set(w, 'sales_orders.shipping_billed_on', 'first_invoice');
+  }
   const invoices = 1 + pick(4);
   for (let n = 0; n < invoices; n++) {
     const rows = lineRows(w, id).filter((l) => l.ancillary !== 1 && l.qty - l.invoiced_qty > 0);

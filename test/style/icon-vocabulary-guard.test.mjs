@@ -18,8 +18,8 @@
  *     ones that exist are frozen per file in FROZEN_ICON_ONLY_BUTTONS, as an exact count.
  *  3. **A money commit keeps its word** (D154 rule 2). An element carrying `data-money-commit` (the
  *     accent guard's contract) must contain visible text. No baseline: this already holds.
- *  4. **The vocabulary stays closed.** `icons/vocabulary.tsx` holds exactly the thirty-nine names DESIGN.md
- *     lists (D154's twelve, D177's five, D180's five, A41.5's Freigeben, D186's Vergleichen and Verlauf, D187's eight, D197's Ablehnen), and no money commit or destructive act is among them, so
+ *  4. **The vocabulary stays closed.** `icons/vocabulary.tsx` holds exactly the forty-five names DESIGN.md
+ *     lists (D154's twelve, D177's five, D180's five, A41.5's Freigeben, D186's Vergleichen and Verlauf, D187's eight, D197's Ablehnen, the open items pick's Lösen), and no money commit or destructive act is among them, so
  *     `IconButton` cannot draw one. The one exception is Ignorieren, by the owner's ruling (D177 point 5):
  *     a bank line's ignore is undone in one click, so it may be a glyph at the row's right edge.
  *  5. **No frosted glass** (DESIGN.md's forbidden list, D154 lost option): no `backdrop-filter` in a
@@ -48,6 +48,11 @@ const ICON_MODULE = 'app/src/components/icons/';
  * module itself. A chart drawn anywhere else still counts against the baseline.
  */
 const CHART_MODULE = 'app/src/components/charts/';
+/**
+ * The paper (D311, P21): `document_sheet` answers the printed page as drawing operations, and this one file draws
+ * them. Its single `<svg>` is the page a customer gets, not a glyph; a second one in the file reds.
+ */
+const PAPER_FILE = 'app/src/surfaces/Documents/page/SheetView.tsx';
 const VOCABULARY_FILE = 'app/src/components/icons/vocabulary.tsx';
 /** The primitive itself: the one native icon-only `<button>` that is allowed by definition. */
 const ICON_BUTTON_FILE = 'app/src/components/IconButton.tsx';
@@ -80,6 +85,8 @@ const VOCABULARY_NAMES = [
   'Ausblenden',
   'Einblenden',
   'Grösse ändern',
+  // turnover-2 (owner, 22.12.2026, the Umsatz board): the six points that carry a card to another place.
+  'Verschieben',
   // A41.5 (the owner's ruling D184 point 7): the bank row's approve, a check in a ring.
   'Freigeben',
   // D186 (owner, 09.11.2026): the key-figure settings, icons with their words on hover.
@@ -98,10 +105,29 @@ const VOCABULARY_NAMES = [
   // The settings row (owner, 18.11.2026, Einstellungen pick A): back to the default, and the row's history.
   'Auf Standard zurück',
   'Änderungen',
+  // recurring-1 (owner, 22.12.2026): a Serie's timing in its open row.
+  'Pausieren',
+  'Überspringen',
+  'Weiterführen',
   // D272 (owner, 12.12.2026, the MWST screen round 4): the panel walks the bookings, and the due date's extension.
   'Vorherige',
   'Nächste',
   'Frist',
+  // Erste Schritte (owner, 17.12.2026, pick C «Drei Türen»): the first start's two doors beside today's screen.
+  'Eigener Server',
+  'TILL Cloud',
+  // D303 (owner, 20.12.2026, Insights «C, korrigiert»): the agent button on every chart.
+  'Agent',
+  // D324 (owner, 23.12.2026, the item page round 4): a field of «Stammdaten» stands on the first page.
+  'Anheften',
+  // Pick u3 (owner, 23.12.2026): one booking of the agent taken back, in its line.
+  'Rückgängig',
+  // The arrow that sends a question in the agent panel: on the owner's picked page of 24.12.2026 (round 2412-3).
+  'Senden',
+  // The owner's pick «In der Tabelle» (25.12.2026): a payment taken off its invoice, in the list under «Bezahlt».
+  'Lösen',
+  // A42 section 18: the mark on an account that needs a look.
+  'Achtung',
 ];
 
 /** D177 point 5: the one destructive act the owner ruled may be a glyph (it is undone in one click). */
@@ -143,17 +169,14 @@ const FROZEN_SVG = Object.freeze({
   'app/src/surfaces/Correspondence/Correspondence.tsx': 1,
   'app/src/surfaces/Files/SignSection.tsx': 1,
   'app/src/surfaces/Files/glyphs.tsx': 9,
-  'app/src/surfaces/Fx/glyphs.tsx': 2,
   'app/src/surfaces/Journal/ArchiveTab.tsx': 1,
-  'app/src/surfaces/Journal/Journal.tsx': 1,
-  'app/src/surfaces/Journal/glyphs.tsx': 3,
+  'app/src/surfaces/Journal/glyphs.tsx': 4,
   'app/src/surfaces/Migration/TestmandantPanel.tsx': 1,
   'app/src/surfaces/Onboarding/DemoBanner.tsx': 1,
   'app/src/surfaces/Operations/Diagnostics.tsx': 1,
   'app/src/surfaces/Operations/Trust.tsx': 1,
   'app/src/surfaces/Periods/glyphs.tsx': 5,
-  'app/src/surfaces/Reports/glyphs.tsx': 3,
-  'app/src/surfaces/Review/glyphs.tsx': 5,
+  'app/src/surfaces/Reports/glyphs.tsx': 1,
   'app/src/surfaces/Uebersicht/BankBand.tsx': 4,
   'app/src/surfaces/VatReturn/glyphs.tsx': 5,
   'app/src/surfaces/VatSettings/glyphs.tsx': 1,
@@ -183,12 +206,7 @@ const FROZEN_ICON_ONLY_BUTTONS = Object.freeze({
   'app/src/surfaces/OpenItems/ReconciliationBand.tsx': 1,
   'app/src/surfaces/Operations/Trust.tsx': 1,
   'app/src/surfaces/Periods/AccrualEditor.tsx': 1,
-  'app/src/surfaces/Reports/TrialBalance.tsx': 1,
-  'app/src/surfaces/Review/CoverageBar.tsx': 1,
-  'app/src/surfaces/Review/Review.tsx': 3,
-  'app/src/surfaces/Setup/CompanyProfile.tsx': 1,
   'app/src/surfaces/Uebersicht/BankBand.tsx': 1,
-  'app/src/surfaces/VatReturn/Abstimmung.tsx': 1,
   'app/src/surfaces/VatReturn/JourneyLine.tsx': 1,
   'app/src/surfaces/VatSettings/VatSettings.tsx': 1,
 });
@@ -417,8 +435,8 @@ test('rule 1: an <svg> appears only in the shared icon module, or where the froz
   const actual = {};
   for (const { file, sf } of parsedSources()) {
     if (file.startsWith(ICON_MODULE) || file.startsWith(CHART_MODULE)) continue;
-    const n = svgCount(sf);
-    if (n > 0) actual[file] = n;
+    const n = svgCount(sf) - (file === PAPER_FILE ? 1 : 0);
+    if (n !== 0) actual[file] = n;
   }
   const problems = ratchet(actual, FROZEN_SVG, '<svg> element(s)');
   assert.deepEqual(problems, [], problems.join('\n'));

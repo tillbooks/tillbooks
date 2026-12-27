@@ -32,6 +32,7 @@ import { systemIdGen } from '../../dist/core/ids.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { envCopy } from '../../dist/core/landscape/index.js';
 import { AT, DISTINCT_AMOUNTS, NEEDLES, landscape, must, scan } from './d253-book.mjs';
+import { registerAccessGate } from '../../dist/core/access/accessGate.js';
 
 /** Needles compared case-insensitively against raw bytes (lowercased once). */
 const RAW_NEEDLES = [...new Set(NEEDLES.map((n) => n.toLowerCase()))];
@@ -101,12 +102,13 @@ function onCopy(dstPath) {
 /** One agent_call row (an MCP call's arguments, verbatim), with the profile fields the rules must hide. */
 function seedAgentCall(srcPath) {
   const db = new Database(srcPath);
+  registerAccessGate(db); // a raw connection to a store file: the access triggers call it
   try {
     const ws = db.prepare('SELECT id FROM workspace ORDER BY rowid LIMIT 1').get().id;
     const cols = db.pragma('table_info("agent_call")').map((c) => c.name);
     const row = {
       id: 'agent_call_9001', workspace_id: ws, turn_id: 'agent_turn_9001', seq: 1, verb: 'payroll_profile_set', kind: 'write',
-      args_json: JSON.stringify({ employeeId: 'employee_1', profile: { permit: 'N', nationality: 'SY', sex: 'm', civilStatus: 'geschieden', birthDate: '1984-03-17', sourceTax: { canton: 'ZH', tariffCode: 'B2Y' } } }),
+      args_json: JSON.stringify({ employeeId: 'employee_1', profile: { permit: 'N', nationality: 'SY', sex: 'm', civilStatus: 'geschieden', birthDate: '1984-03-17', workDays: 'Qwerztage', sourceTax: { canton: 'ZH', tariffCode: 'B2Y' } } }),
       mode: 'direct', decision_reason: 'auto', ok: 1, duration_ms: 1, at: '2026-06-15T08:00:00.000Z',
     };
     const keys = Object.keys(row).filter((k) => cols.includes(k));
@@ -169,6 +171,11 @@ for (const level of ['pseudonymize', 'structure_synthetic']) {
           assert.equal(kept, 1, 'pseudonymize keeps the amounts');
         }
 
+        // D00 US-D00.25: the item history still says which field changed, and its amounts moved with the item's own price.
+        const hist = t.db.prepare("SELECT new_value AS v, (SELECT default_unit_price_minor FROM item WHERE id = h.item_id) AS now FROM item_history h WHERE field = 'default_unit_price_minor' ORDER BY seq").all();
+        assert.equal(hist.length, 2, 'the masking itself is no item change');
+        assert.equal(hist[1].v, hist[1].now);
+
         // 2. Derived keys join the masked facts they were derived from.
         for (const r of t.db.prepare('SELECT entry_key, entry_ref FROM bank_txn').all()) {
           if (r.entry_key.startsWith('nr:') && r.entry_ref !== null) {
@@ -184,6 +191,8 @@ for (const level of ['pseudonymize', 'structure_synthetic']) {
         //     the same fields (the agent's call log keeps the arguments of every MCP call verbatim).
         const profiles = t.db.prepare('SELECT data FROM payroll_profile').all().map((r) => JSON.parse(r.data));
         assert.ok(profiles.length >= 2, 'control: the copy holds the profiles');
+        assert.ok(profiles.some((pr) => pr.workDays === 'mon,tue,wed-am'), 'the working days stay readable, or the copy would count an even week');
+        assert.equal(t.db.prepare("SELECT value_json AS v FROM workspace_setting WHERE key = 'hr.public_holidays'").get().v, '"08-15, good_friday"', 'the list of public holidays stays readable');
         for (const pr of profiles) {
           assert.notEqual(pr.birthDate, '1984-03-17', 'the birth date is shifted');
           assert.ok(['B', 'C', 'G'].includes(pr.permit), `the permit is bucketed: ${pr.permit}`);
@@ -192,7 +201,7 @@ for (const level of ['pseudonymize', 'structure_synthetic']) {
           if (pr.sourceTax?.tariffCode !== undefined) assert.match(pr.sourceTax.tariffCode, /^[A-Z]\dN$/, 'no church membership');
         }
         const callArgs = t.db.prepare("SELECT args_json AS a FROM agent_call WHERE verb = 'payroll_profile_set'").all().map((r) => r.a).join('\n');
-        assert.doesNotMatch(callArgs, /"permit":"N"|"nationality":"SY"|"sex":"m"|B2Y|1984-03-17/, 'an agent call log keeps a profile field');
+        assert.doesNotMatch(callArgs, /"permit":"N"|"nationality":"SY"|"sex":"m"|B2Y|1984-03-17|Qwerztage/, 'an agent call log keeps a profile field');
 
         // 3. The copy works.
         const runId = t.db.prepare('SELECT id FROM dunning_run WHERE workspace_id = ? LIMIT 1').get(t.ws).id;
@@ -200,6 +209,8 @@ for (const level of ['pseudonymize', 'structure_synthetic']) {
         assert.equal(rev.ok, true, `dunning_fee_reverse works on the copy: ${JSON.stringify(rev).slice(0, 400)}`);
         const tb = t.c('trial_balance', { periodStart: '2026-01-01', periodEnd: '2026-12-31' });
         assert.equal(tb.ok, true, `trial_balance works on the copy: ${JSON.stringify(tb).slice(0, 400)}`);
+        const bs = t.c('balance_sheet', { asOf: '2026-12-31' });
+        assert.equal(bs.ok, true, `balance_sheet works on the copy, so its fiscal year start was kept: ${JSON.stringify(bs).slice(0, 400)}`);
         const audit = t.c('get_audit_log', {});
         assert.equal(audit.ok, true);
         assert.equal(audit.chainVerified, true, 'the audit chain of the copy verifies');

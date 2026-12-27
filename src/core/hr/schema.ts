@@ -40,8 +40,13 @@ export const HR_CLAIM_ADDITIVE_COLUMNS: readonly { table: string; column: string
   { table: 'expense_claim', column: 'payout_reason', ddl: 'payout_reason TEXT' },
   // Critic 25.11 P2 (sp-rep-four-eyes): the claimant's login, stamped at submit, so four-eyes never reads
   // only the roster's live link (hr.manage may move it). Null on a claim submitted before it.
+  // US-E02.14: how a person's debt from this claim comes back, and the account it stands on; null while there is none.
+  { table: 'expense_claim', column: 'debt_way', ddl: 'debt_way TEXT' },
+  { table: 'expense_claim', column: 'debt_account_id', ddl: 'debt_account_id TEXT REFERENCES account(id)' },
   { table: 'expense_claim', column: 'claimant_actor', ddl: 'claimant_actor TEXT' },
   // US-E02.8: the line's merchant, unit (km, meal), own note, invitation, card, class and warnings.
+  // US-E02.8 (M-S4): what the category's maximum counts, one line or one person's day.
+  { table: 'expense_category', column: 'cap_per', ddl: "cap_per TEXT NOT NULL DEFAULT 'line'" },
   { table: 'expense_line', column: 'merchant', ddl: 'merchant TEXT' },
   { table: 'expense_line', column: 'merchant_vat_no', ddl: 'merchant_vat_no TEXT' },
   { table: 'expense_line', column: 'quantity_milli', ddl: 'quantity_milli INTEGER' },
@@ -169,6 +174,7 @@ CREATE TABLE IF NOT EXISTS expense_line (
   updated_at          TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS expense_line_by_claim ON expense_line (workspace_id, claim_id);
+CREATE INDEX IF NOT EXISTS expense_line_by_day ON expense_line (workspace_id, expense_date, category);
 CREATE UNIQUE INDEX IF NOT EXISTS expense_line_idempotency
   ON expense_line (workspace_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
 
@@ -314,6 +320,36 @@ CREATE TABLE IF NOT EXISTS expense_advance_offset (
 );
 CREATE INDEX IF NOT EXISTS expense_advance_offset_by_advance ON expense_advance_offset (workspace_id, advance_id);
 CREATE INDEX IF NOT EXISTS expense_advance_offset_by_claim ON expense_advance_offset (workspace_id, claim_id);
+
+-- US-E02.14: what brought a person's debt back (personDebts.ts), append-only: the claim whose reimbursement kept it
+-- back, or the entry of the money paid in. A row changes once, when a reversed reimbursement releases it.
+CREATE TABLE IF NOT EXISTS expense_debt_settlement (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  debt_claim_id    TEXT NOT NULL REFERENCES expense_claim(id),
+  kind             TEXT NOT NULL CHECK (kind IN ('claim', 'paid_in')),
+  claim_id         TEXT REFERENCES expense_claim(id),
+  entry_id         TEXT REFERENCES journal_entry(id),
+  amount_minor     INTEGER NOT NULL CHECK (amount_minor > 0),
+  created_by       TEXT,
+  created_at       TEXT NOT NULL,
+  released_at      TEXT,
+  CHECK ((kind = 'claim') = (claim_id IS NOT NULL) AND (kind = 'paid_in') = (entry_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS expense_debt_settlement_by_debt ON expense_debt_settlement (workspace_id, debt_claim_id);
+CREATE INDEX IF NOT EXISTS expense_debt_settlement_by_claim ON expense_debt_settlement (workspace_id, claim_id);
+CREATE TRIGGER IF NOT EXISTS expense_debt_settlement_no_delete
+BEFORE DELETE ON expense_debt_settlement
+BEGIN
+  SELECT RAISE(ABORT, 'expense_debt_settlement_immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS expense_debt_settlement_release_once
+BEFORE UPDATE ON expense_debt_settlement
+WHEN OLD.released_at IS NOT NULL OR OLD.kind <> 'claim' OR NEW.kind <> OLD.kind OR NEW.amount_minor <> OLD.amount_minor
+  OR NEW.debt_claim_id <> OLD.debt_claim_id OR NEW.claim_id IS NOT OLD.claim_id OR NEW.workspace_id <> OLD.workspace_id
+BEGIN
+  SELECT RAISE(ABORT, 'expense_debt_settlement_immutable');
+END;
 
 -- An advance and its offsets are evidence: never deleted, an advance never edited. An offset changes once,
 -- when a reversed reimbursement releases it.

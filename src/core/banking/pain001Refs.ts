@@ -36,7 +36,7 @@ export function toReferenceSafe(raw: string): string {
   const filtered = mapped.replace(/[^A-Za-z0-9 '()+,\-./:?]/g, '');
   // May not start with a space or a slash, may not end with a slash, may not contain "//".
   const noLeading = filtered.replace(/^[ /]+/, '');
-  const noTrailing = noLeading.replace(/\/+$/, '');
+  const noTrailing = noLeading.replace(/(?<!\/)\/+$/, '');
   return noTrailing.replace(/\/\//g, '-');
 }
 

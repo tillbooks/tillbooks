@@ -1,0 +1,96 @@
+{
+  "prices": {
+    "title": "Prices",
+    "loading": "Loading prices",
+    "fieldsHint": "Put them on the page",
+    "ask": {
+      "label": "Question",
+      "one": "{who} pays for {quantity} {unit} {item} on {day}",
+      "all": "{who} pays for {quantity} {unit} {item} on {day}",
+      "who": "Customer",
+      "everybody": "Everybody",
+      "quantity": "Quantity",
+      "unit": "Unit",
+      "item": "Item",
+      "day": "Day",
+      "pickWho": "Choose a customer",
+      "pickItem": "Choose an item",
+      "searchWho": "Search customers",
+      "searchItem": "Search items",
+      "none": "Nothing found",
+      "noQuantity": "A quantity above 0, at most three decimals"
+    },
+    "empty": {
+      "title": "No item yet",
+      "hint": "A price belongs to an item.",
+      "act": "Add an item"
+    },
+    "refused": {
+      "not_found": "This item or customer cannot be chosen here. Choose again.",
+      "goneCustomer": "This customer cannot be chosen. Choose another.",
+      "goneItem": "This item cannot be chosen. Choose another.",
+      "unit_factor_invalid": "The item is not sold in this unit. Choose another one.",
+      "unit_conversion_inexact": "The price does not come out to a whole Rappen in this unit. Choose another one.",
+      "price_out_of_range": "The price is too large.",
+      "invalid_input": "This question has no answer. Check quantity and day."
+    },
+    "stairs": {
+      "label": "{steps}. Price {price}",
+      "price": "Base price",
+      "sum": "Sum of the parts",
+      "minus": "Discount",
+      "plus": "Surcharge",
+      "unit": "Unit",
+      "nearest": "the nearest one counts",
+      "onItem": "on the item price",
+      "onSum": "on the sum",
+      "converted": "converted",
+      "itemPrice": "Item price",
+      "listPrice": "Price {name}",
+      "setPrice": "Prices of the parts",
+      "setDiscount": "Discount of the set",
+      "since": "since {day}",
+      "until": "until {day}",
+      "from": "from {quantity}",
+      "factor": "{one} = {many}",
+      "otherGroup": "another group counts",
+      "cheaperGroup": "a cheaper group counts",
+      "lowestGroup": "the lowest group price counts",
+      "waitingFrom": "waits for approval, from {day}"
+    },
+    "box": {
+      "treppe": "How the price is found",
+      "wann": "When does it change?",
+      "andere": "What do others pay?",
+      "mehr": "What does more cost?"
+    },
+    "when": {
+      "from": "from {day}",
+      "ends": "{name} ends",
+      "none": "No change ahead",
+      "noPrice": "no price",
+      "onceApproved": "once approved",
+      "waiting": "{name}, waits for approval"
+    },
+    "others": {
+      "none": "Nobody pays another price here",
+      "more": "{count} more",
+      "less": "Less"
+    },
+    "many": {
+      "from": "from {quantity}",
+      "none": "A larger quantity changes nothing about the price"
+    },
+    "field": {
+      "unused": "Prices that do not count"
+    }
+  },
+  "help": {
+    "Prices": {
+      "title": "Prices",
+      "body": "One question about a price: who, how much, of what and on which day. Every word of the sentence can be changed, and the price follows at once.\n\n“How the price is found” shows every step from the base price to the price. Below it stands which price counts and why another one does not. The cards show when the price changes, what others pay and what a larger quantity costs. A click on a row asks that question.\n\nThe page works out no price and changes none. You change prices on the item and in the price lists.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

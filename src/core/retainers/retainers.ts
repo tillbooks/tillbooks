@@ -25,7 +25,7 @@ import { resolveRate, entryValueMinor } from '../time/index.js';
 import { isCurrencyCode } from '../fx/rateMath.js';
 import { getSetting } from '../settings/settings.js';
 import { wrongVatDirection } from '../sales/lineGuards.js';
-import { contactPrefillTaxCode, hasTaxCode, isVatRegisteredBook, itemDefaultTaxCode } from '../vat/generatedLineTax.js';
+import { contactPrefillTaxCode, hasTaxCode, isVatRegisteredFrom, itemDefaultTaxCode } from '../vat/generatedLineTax.js';
 import {
   isOneOf,
   isRetainerPeriod,
@@ -35,9 +35,10 @@ import {
   RETAINER_PERIODS,
 } from './enums.js';
 import type { RetainerPeriod } from './enums.js';
-import { isPeriodKey, periodEndExclusive, periodHasEnded, periodKeyOf, periodStart } from './periods.js';
+import { isPeriodKey, periodEndExclusive, periodHasEnded, periodKeyOf, periodLastDay, periodStart } from './periods.js';
 import { settledPeriodKeys } from './coverage.js';
 import { bookToday } from '../time/day.js';
+import { customerLeavesRecord } from '../sales/customerRecordWas.js';
 
 export interface RetainerRow {
   id: string;
@@ -260,7 +261,7 @@ export function mandateAccountTaxCode(ctx: WorkspaceContext): string | null {
  */
 function taxCodeReprices(ctx: WorkspaceContext, stored: string | null, next: string | null): boolean {
   if (next === stored) return false;
-  if (stored === null && next !== null) return !(isVatRegisteredBook(ctx) || next === mandateAccountTaxCode(ctx));
+  if (stored === null && next !== null) return !(isVatRegisteredFrom(ctx) || next === mandateAccountTaxCode(ctx));
   return true;
 }
 
@@ -305,7 +306,7 @@ function resolveMandateTaxCode(
     if (judged !== null) return { ok: false, result: judged };
     return { ok: true, taxCode: stated };
   }
-  if (!isVatRegisteredBook(ctx)) return { ok: true, taxCode: null };
+  if (!isVatRegisteredFrom(ctx)) return { ok: true, taxCode: null };
   // D234 W3 (A12 US-A12.11): a customer taxed as a business abroad prefills the not-taxable code first.
   const prefilled =
     contactPrefillTaxCode(ctx, contactId) ?? (feeItemId !== null ? itemDefaultTaxCode(ctx, feeItemId) : null) ?? mandateAccountTaxCode(ctx);
@@ -678,7 +679,7 @@ export function updateRetainer(ctx: WorkspaceContext, input: RetainerUpdateInput
   }
   // US-B04.6: the code after the patch, through the same rule as create (a stated code is judged; a
   // missing one is prefilled from the fee item or the account, and required in a registered book).
-  if ('taxCode' in patch || 'feeItemId' in patch || (next.tax_code === null && isVatRegisteredBook(ctx))) {
+  if ('taxCode' in patch || 'feeItemId' in patch || (next.tax_code === null && isVatRegisteredFrom(ctx))) {
     const resolved = resolveMandateTaxCode(ctx, next.tax_code, next.fee_item_id, retainer.contact_id);
     if (!resolved.ok) return resolved.result;
     next.tax_code = resolved.taxCode;
@@ -734,6 +735,7 @@ export function updateRetainer(ctx: WorkspaceContext, input: RetainerUpdateInput
 
   const run = (): Result => {
     const now = ctx.clock.now();
+    customerLeavesRecord(ctx, 'retainer', retainer.id, next.contact_id);
     ctx.store.db
       .prepare(
         `UPDATE retainer SET fee_rappen = ?, included_hours = ?, cap_rappen = ?, rollover = ?, period = ?,
@@ -879,6 +881,37 @@ export function pendingPeriods(ctx: WorkspaceContext, retainer: RetainerRow, asO
   const feePending = new Set(feePendingPeriods(ctx, retainer, asOf));
   const settled = settledPeriodKeys(ctx, retainer.id);
   return periodsThrough(retainer, asOf).filter((k) => feePending.has(k) || (periodHasEnded(period, k, asOf) && !settled.has(k)));
+}
+
+/** One Mandat's first unbilled fee period whose last day is on or after a given day. */
+export interface MandatePeriodReaching {
+  retainer: RetainerRow;
+  periodKey: string;
+  periodStart: string;
+  /** The Leistungsdatum of the fee line (US-B04.8). */
+  periodLastDay: string;
+  feeMinor: number;
+}
+
+/**
+ * A05 US-A05.7 (`vat-change`): per running Mandat the first fee not billed yet whose period reaches `day`, at the fee of that
+ * period (a pending change included). A Mandat that ends before is left out. A pure read, §H-TENANT.
+ */
+export function mandatesReaching(ctx: WorkspaceContext, day: string): MandatePeriodReaching[] {
+  const rows = ctx.store.db
+    .prepare("SELECT * FROM retainer WHERE workspace_id = ? AND status = 'active' ORDER BY created_at, id")
+    .all(ctx.workspaceId) as RetainerRow[];
+  const out: MandatePeriodReaching[] = [];
+  for (const retainer of rows) {
+    const period = retainer.period as RetainerPeriod;
+    // Far enough that the first unbilled period after `day` is due under either timing: two of the longest periods.
+    const from = retainer.starts_on > day ? retainer.starts_on : day;
+    const asOf = `${Number(from.slice(0, 4)) + 2}${from.slice(4, 8)}28`;
+    const key = feePendingPeriods(ctx, retainer, asOf).find((k) => periodLastDay(period, k) >= day);
+    if (key === undefined) continue;
+    out.push({ retainer, periodKey: key, periodStart: periodStart(period, key), periodLastDay: periodLastDay(period, key), feeMinor: termsFor(retainer, key).fee_rappen });
+  }
+  return out;
 }
 
 /** The ISO day one period after the start of `key` (used only to step `pendingPeriods`). */

@@ -12,9 +12,10 @@
  *
  * NOTHING HERE POSTS OR PAYS. The draft step calls A18's `createPaymentBatch`, which writes a `draft`
  * batch and no journal row; generating the pain.001, transmitting it and marking it paid stay A18's and
- * A33's own verbs (the latter two `pay`-governed by the dial). A line that captures a Skonto is NOT
- * drafted (`skonto_needs_reduced_amount`, D-A40.6): A18 pays a bill's full open amount, so drafting it
- * would pay the Skonto the plan says it saves.
+ * A33's own verbs (the latter two `pay`-governed by the dial). A line that captures a Skonto is drafted WITH it
+ * (US-A40.5, 23.12.2026): the run's item carries the net Skonto and pays the open amount less the net and its
+ * Vorsteuer. A Skonto the settlement would refuse is a `notDrafted` line (`skonto_refused` with its cause), never a
+ * full payment and never an abort of the other bills' runs.
  *
  * RECEIPTS WHOSE ACCOUNT IS UNKNOWN (D254 item 8, `liquidity.plan_unknown_receipts`). On a plan for chosen accounts a
  * receipt the books cannot place (`account_unknown`: a customer payment, a Serie or Mandat occurrence, a planned
@@ -29,12 +30,15 @@
  * §H-TENANT on every statement.
  */
 
+import { dueByDay } from '../purchase/billDueReads.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { requireString } from '../ledger/inputGuards.js';
 import { getSetting } from '../settings/settings.js';
-import { billRunRefusal, createPaymentBatch, type BillRunRefusalCode, type CreatePaymentBatchInput } from '../banking/pain001.js';
+import { PAYMENT_INTENTS, purchaseSkontoVatMinor, settlementRefusal } from '../payments/payment.js';
+import { billRunRefusal, createPaymentBatchHolding, type BillRunRefusalCode, type CreatePaymentBatchInput } from '../banking/pain001.js';
+import { setOffsOfRun } from '../purchase/runSetOffs.js';
 import { getBankAccount } from '../banking/bankAccounts.js';
 import { canonicalInputs, dailyBalances, gatherFlows, payableDefaultFlow, readFlowParams, readOpenPayables } from './flows.js';
 import type { ConservativeLine, ExcludedFlow, FlowEvent, FlowModel, FlowParams, FlowParamsInput, OpenPayable } from './flows.js';
@@ -61,6 +65,8 @@ export type PlanLineReason = PlanReason | 'not_due_in_horizon' | 'skonto_remaind
 
 /** §H-ENUM: why a line was not drafted into an A18 run. */
 export const NOT_DRAFTED_REASONS = [
+  'skonto_refused',
+  // Only on a proposal drafted before 23.12.2026, whose stored answer still names it.
   'skonto_needs_reduced_amount',
   'needs_creditor_iban',
   'needs_qrr_reference',
@@ -79,6 +85,8 @@ export const NOT_DRAFTED_REASONS = [
   'text_too_long',
   'text_outside_charset',
   'invalid_creditor_address',
+  // US-A40.5: the supplier's credit notes cover it, and its day has no transfer left, so there is no run to name it.
+  'covered_by_credit',
 ] as const;
 export type NotDraftedReason = (typeof NOT_DRAFTED_REASONS)[number];
 /** Compile-time: every reason the run refuses one bill for (BILL_RUN_REFUSALS) is a reason a line is not drafted. */
@@ -396,6 +404,8 @@ export function proposePaymentPlan(ctx: WorkspaceContext, input: ProposePaymentP
     dueDate: p.dueDate,
     skontoRateBp: p.skonto.rateBp,
     skontoUntil: p.skonto.untilDate,
+    ...(p.skontoBaseMinor === undefined ? {} : { skontoBaseMinor: p.skontoBaseMinor }),
+    ...(p.skonto.second === null ? {} : { secondSkonto: p.skonto.second }),
   }));
   const solve = (floorMinor: number, allowLate: boolean) =>
     optimisePaymentPlan({
@@ -577,12 +587,13 @@ export function proposePaymentPlan(ctx: WorkspaceContext, input: ProposePaymentP
             dueDate: p?.dueDate ?? null,
             skontoUntil: p !== undefined && p.skonto.rateBp > 0 ? p.skonto.untilDate : null,
             skontoRateBp: p?.skonto.rateBp ?? 0,
+            ...(p === undefined || p.skonto.second === null ? {} : { secondSkonto: p.skonto.second }),
             skontoSource: p?.skonto.source ?? 'none',
             dueAssumed: p?.dueAssumed ?? false,
           }),
         );
       }
-      // The Skonto a supplier conceded, still open because A14 cannot book it yet: a line so the plan
+      // The Skonto a supplier conceded, still open on the bill: a line so the plan
       // accounts for every open bill, and a defer so it is never drafted (critic M3).
       for (const r of model.skontoRemainders) {
         insert.run(
@@ -657,6 +668,65 @@ function a18Refusal(ctx: WorkspaceContext, bill: OpenPayable): NotDraftedReason 
   return billRunRefusal(ctx, bill.id)?.code ?? null;
 }
 
+/** What a run settles of one bill: the transfer before any credit note, and the NET Skonto (0 without one). */
+interface DraftItem {
+  billId: string;
+  openMinor: number;
+  amountMinor: number;
+  skontoMinor: number;
+  /** D342 (bills-parts): only the part due next is paid, so the run is told the amount. */
+  part?: true;
+}
+
+/**
+ * The item of a line that captures a Skonto. The plan names the Skonto GROSS (what the transfer is smaller by); A18
+ * takes it NET and adds its Vorsteuer itself. So: the smallest net whose net plus Vorsteuer reaches the planned
+ * gross, which is the gross itself or, where the rounding skips it, one Rappen more. The settlement is asked
+ * whole, its plan and its posting, so whatever refuses this ONE bill today (its tax code, a code switched off, a cost
+ * centre rule, a credit on it, a closed period, a missing rate) is this line's cause and never stops the other bills.
+ */
+function skontoItem(ctx: WorkspaceContext, bill: OpenPayable, grossMinor: number, payDate: string, ledgerAccountId: string): DraftItem | { cause: string } {
+  const causeOf = (r: Result): { cause: string } => {
+    const e = r as Err;
+    if (e.error === 'period_locked' && e.reason === 'vat_filed') return { cause: 'vat_filed' };
+    const generic = e.error === 'unsupported' || e.error === 'invalid_input';
+    return { cause: generic && typeof e.reason === 'string' ? e.reason : e.error };
+  };
+  const vatOf = (net: number): number | Result => (net === 0 ? 0 : purchaseSkontoVatMinor(ctx, bill.id, net, payDate));
+  const vatOfGross = vatOf(grossMinor);
+  if (typeof vatOfGross !== 'number') return causeOf(vatOfGross);
+  let net = Math.min(grossMinor, Math.round((grossMinor * grossMinor) / (grossMinor + vatOfGross)));
+  let vat = vatOf(net);
+  while (typeof vat === 'number' && net + vat < grossMinor) {
+    net += 1;
+    vat = vatOf(net);
+  }
+  while (typeof vat === 'number' && net > 1) {
+    const lower = vatOf(net - 1);
+    if (typeof lower !== 'number') return causeOf(lower);
+    if (net - 1 + lower < grossMinor) break;
+    net -= 1;
+    vat = lower;
+  }
+  if (typeof vat !== 'number') return causeOf(vat);
+  const amountMinor = bill.openMinor - net - vat;
+  if (amountMinor <= 0) return { cause: 'nothing_left_to_pay' };
+  const refused = settlementRefusal(ctx, {
+    direction: 'outgoing',
+    date: payDate,
+    amountMinor,
+    currency: bill.currency,
+    bankAccountId: ledgerAccountId,
+    counterpartyKind: 'supplier',
+    allocations: [{ vendorBillId: bill.id, amountMinor, skontoMinor: net }],
+    intent: PAYMENT_INTENTS.record,
+    // A plan only (nothing is written), so a constant key, as in `prepareBatchItems`.
+    idempotencyKey: 'skonto-plan-check',
+  });
+  if (refused !== null) return causeOf(refused);
+  return { billId: bill.id, openMinor: bill.openMinor, amountMinor, skontoMinor: net };
+}
+
 /** A refusal raised inside the memoised write, so it rolls the whole draft back and is never memoised. */
 class DraftAbort extends Error {
   constructor(readonly result: Err) {
@@ -695,11 +765,15 @@ function planIsFresh(ctx: WorkspaceContext, row: PlanRow): { fresh: true; model:
   return { fresh: true, model };
 }
 
-/** K1 read-back: the A18 run `batchId` is the one this draft asked for, bill for bill. */
+/**
+ * K1 read-back: the A18 run `batchId` is the one this draft asked for, bill for bill. Where the run set credit notes off, the
+ * transfer and the set-off together are what was asked, beside the Skonto; or the whole open amount, when a credit left the
+ * Skonto no transfer (US-A18.24).
+ */
 function isOwnPlanRun(
   ctx: WorkspaceContext,
   batchId: string,
-  asked: { bankAccountId: string; itemIds: string[]; executionDate: string; idempotencyKey: string },
+  asked: { bankAccountId: string; items: readonly DraftItem[]; executionDate: string; idempotencyKey: string },
 ): boolean {
   const batch = ctx.store.db
     .prepare('SELECT bank_account_id, execution_date, idempotency_key FROM payment_batch WHERE workspace_id = ? AND id = ?')
@@ -708,24 +782,45 @@ function isOwnPlanRun(
   if (batch.bank_account_id !== asked.bankAccountId || batch.execution_date !== asked.executionDate || batch.idempotency_key !== asked.idempotencyKey) {
     return false;
   }
-  const bills = (
-    ctx.store.db
-      .prepare('SELECT vendor_bill_id FROM payment_batch_item WHERE workspace_id = ? AND batch_id = ?')
-      .all(ctx.workspaceId, batchId) as { vendor_bill_id: string }[]
-  )
-    .map((r) => r.vendor_bill_id)
-    .sort();
-  const wanted = [...asked.itemIds].sort();
-  return bills.length === wanted.length && bills.every((b, i) => b === wanted[i]);
+  const settled = new Map<string, { transferMinor: number; skontoMinor: number; setOffMinor: number }>();
+  for (const r of ctx.store.db
+    .prepare('SELECT vendor_bill_id, amount_minor, skonto_minor FROM payment_batch_item WHERE workspace_id = ? AND batch_id = ?')
+    .all(ctx.workspaceId, batchId) as { vendor_bill_id: string; amount_minor: number; skonto_minor: number | null }[]) {
+    settled.set(r.vendor_bill_id, { transferMinor: r.amount_minor, skontoMinor: r.skonto_minor ?? 0, setOffMinor: 0 });
+  }
+  for (const x of setOffsOfRun(ctx, batchId)) {
+    const s = settled.get(x.vendorBillId) ?? { transferMinor: 0, skontoMinor: 0, setOffMinor: 0 };
+    settled.set(x.vendorBillId, { ...s, setOffMinor: s.setOffMinor + x.amountMinor });
+  }
+  return (
+    settled.size === asked.items.length &&
+    asked.items.every((i) => {
+      const s = settled.get(i.billId);
+      if (s === undefined) return false;
+      const paid = s.transferMinor + s.setOffMinor;
+      return s.skontoMinor === i.skontoMinor ? paid === i.amountMinor : s.skontoMinor === 0 && s.setOffMinor > 0 && paid === i.openMinor;
+    })
+  );
 }
 
-/** The same run, each bill named with the run's own date (`items`), for `creditor_payments.date_per_bill = on`. */
-function withItemDates(a: { bankAccountId: string; itemIds: string[]; executionDate: string; idempotencyKey: string }): CreatePaymentBatchInput {
+/**
+ * The run as A18 takes it. A run that carries a Skonto names its bills in `items`, and so does every run under
+ * `creditor_payments.date_per_bill = on`, there each with the run's own date; any other run names the ids, as before.
+ */
+function runInput(
+  a: { bankAccountId: string; items: readonly DraftItem[]; executionDate: string; idempotencyKey: string },
+  perBillDates: boolean,
+): CreatePaymentBatchInput {
+  const run = { bankAccountId: a.bankAccountId, executionDate: a.executionDate, idempotencyKey: a.idempotencyKey };
+  if (!perBillDates && a.items.every((i) => i.skontoMinor === 0 && i.part === undefined)) return { ...run, itemIds: a.items.map((i) => i.billId) };
   return {
-    bankAccountId: a.bankAccountId,
-    items: a.itemIds.map((vendorBillId) => ({ vendorBillId, executionDate: a.executionDate })),
-    executionDate: a.executionDate,
-    idempotencyKey: a.idempotencyKey,
+    ...run,
+    items: a.items.map((i) => ({
+      vendorBillId: i.billId,
+      ...(i.part ? { amountMinor: i.amountMinor } : {}),
+      ...(i.skontoMinor > 0 ? { skontoMinor: i.skontoMinor } : {}),
+      ...(perBillDates ? { executionDate: a.executionDate } : {}),
+    })),
   };
 }
 
@@ -753,7 +848,7 @@ export function draftPlanBatches(ctx: WorkspaceContext, input: DraftPlanBatchesI
 
   const account = getBankAccount(ctx, { bankAccountId: input.bankAccountId });
   if (!account.ok) return err('needs_bank_account', { reason: 'unknown', bankAccountId: input.bankAccountId });
-  const bank = account.bankAccount as { currency: string; archived: boolean; receiveOnly: boolean };
+  const bank = account.bankAccount as { currency: string; archived: boolean; receiveOnly: boolean; ledgerAccountId: string };
   if (bank.archived) return err('needs_bank_account', { reason: 'archived' });
   if (bank.receiveOnly) return err('needs_bank_account', { reason: 'receive_only_qr_iban' });
   if (bank.currency !== row.currency) {
@@ -793,20 +888,27 @@ export function draftPlanBatches(ctx: WorkspaceContext, input: DraftPlanBatchesI
         )
         .all(ctx.workspaceId, row.id) as { id: string; vendor_bill_id: string; pay_date: string; skonto_minor: number; cash_minor: number }[];
 
-      const notDrafted: { vendorBillId: string; payDate: string; reason: NotDraftedReason }[] = [];
-      const byDate = new Map<string, { lineId: string; billId: string }[]>();
+      const notDrafted: { vendorBillId: string; payDate: string; reason: NotDraftedReason; cause?: string }[] = [];
+      const byDate = new Map<string, { lineId: string; item: DraftItem }[]>();
       for (const l of lines) {
         const bill = open.get(l.vendor_bill_id);
-        let reason: NotDraftedReason | null = null;
-        if (l.skonto_minor > 0) reason = 'skonto_needs_reduced_amount';
-        else if (bill === undefined) reason = 'no_longer_open';
-        else reason = a18Refusal(ctx, bill);
-        if (reason !== null) {
-          notDrafted.push({ vendorBillId: l.vendor_bill_id, payDate: l.pay_date, reason });
+        const reason: NotDraftedReason | null = bill === undefined ? 'no_longer_open' : a18Refusal(ctx, bill);
+        if (bill === undefined || reason !== null) {
+          notDrafted.push({ vendorBillId: l.vendor_bill_id, payDate: l.pay_date, reason: reason ?? 'no_longer_open' });
+          continue;
+        }
+        // The plan decided on the parts due by its own day (`gatherFlows`), so the run pays exactly those.
+        const { nowMinor } = dueByDay(bill.parts, bill.openMinor, freshness.model.asOf);
+        const item =
+          l.skonto_minor > 0
+            ? skontoItem(ctx, bill, l.skonto_minor, l.pay_date, bank.ledgerAccountId)
+            : { billId: bill.id, openMinor: bill.openMinor, amountMinor: nowMinor, skontoMinor: 0, ...(nowMinor < bill.openMinor ? { part: true as const } : {}) };
+        if ('cause' in item) {
+          notDrafted.push({ vendorBillId: l.vendor_bill_id, payDate: l.pay_date, reason: 'skonto_refused', cause: item.cause });
           continue;
         }
         const group = byDate.get(l.pay_date) ?? [];
-        group.push({ lineId: l.id, billId: l.vendor_bill_id });
+        group.push({ lineId: l.id, item });
         byDate.set(l.pay_date, group);
       }
       if (byDate.size === 0) throw new DraftAbort(err('nothing_to_draft', { planId: row.id, notDrafted }));
@@ -818,14 +920,18 @@ export function draftPlanBatches(ctx: WorkspaceContext, input: DraftPlanBatchesI
         /** The bills of this run and the key A18 was called with: A18's own event input (critic R2-L1). */
         itemIds: string[];
         batchIdempotencyKey: string;
+        /** The bills of this run that credit notes cover whole: settled by it, in no transfer (US-A18.24). */
+        coveredBillIds?: string[];
       }[] = [];
+      // What a day without a run keeps of each credit note for the bills it covers, so no later day takes it (US-A40.5).
+      const held = new Map<string, number>();
       const setBatch = ctx.store.db.prepare('UPDATE payment_plan_line SET batch_id = ? WHERE workspace_id = ? AND id = ?');
       const perBillDates = getSetting<string>(ctx, 'creditor_payments.date_per_bill') === 'on';
       for (const date of [...byDate.keys()].sort()) {
-        const group = byDate.get(date) as { lineId: string; billId: string }[];
+        const group = byDate.get(date) as { lineId: string; item: DraftItem }[];
         const a18Input = {
           bankAccountId: input.bankAccountId,
-          itemIds: group.map((g) => g.billId),
+          items: group.map((g) => g.item),
           executionDate: date,
           idempotencyKey: `${input.idempotencyKey}:${date}`,
         };
@@ -838,24 +944,33 @@ export function draftPlanBatches(ctx: WorkspaceContext, input: DraftPlanBatchesI
         // idempotency scope: a `create_payment_batch` made first under `K:<date>` used to be replayed
         // here and adopted as the plan's run. (A18's raw key is also unique on `payment_batch`, so such a
         // squat now refuses `idempotency_key_conflict` and the draft rolls back, never adopts.)
-        const created = ctx.store.innerWrite('liquidity_plan_draft_batches', () => createPaymentBatch(ctx, perBillDates ? withItemDates(a18Input) : a18Input));
+        const created = ctx.store.innerWrite('liquidity_plan_draft_batches', () => createPaymentBatchHolding(ctx, runInput(a18Input, perBillDates), held));
+        if (!created.ok && created.error === 'nothing_to_transfer') {
+          for (const g of group) notDrafted.push({ vendorBillId: g.item.billId, payDate: date, reason: 'covered_by_credit' });
+          for (const c of created.setOffs as { vendorCreditId: string; applications: { amountMinor: number }[] }[]) {
+            held.set(c.vendorCreditId, (held.get(c.vendorCreditId) ?? 0) + c.applications.reduce((n, a) => n + a.amountMinor, 0));
+          }
+          continue;
+        }
         if (!created.ok) throw new DraftAbort(created);
         const batchId = created.batchId as string;
         // ...and the run is READ BACK: this key, this debit account, this date, exactly this group's bills.
         if (!isOwnPlanRun(ctx, batchId, a18Input)) {
           throw new DraftAbort(err('inner_write_not_own', { composite: 'liquidity_plan_draft_batches', inner: 'create_payment_batch', batchId, executionDate: date }));
         }
-        const batch = created.batch as { ctrlSumMinor: number | null; items: { amountMinor: number }[] };
+        const batch = created.batch as { ctrlSumMinor: number | null; items: { amountMinor: number }[]; coveredBills: { vendorBillId: string }[] };
         for (const g of group) setBatch.run(batchId, ctx.workspaceId, g.lineId);
         batches.push({
           batchId,
           executionDate: date,
-          itemCount: group.length,
+          itemCount: batch.items.length,
           totalMinor: batch.items.reduce((s, it) => s + it.amountMinor, 0),
-          itemIds: a18Input.itemIds,
+          itemIds: a18Input.items.map((i) => i.billId),
           batchIdempotencyKey: a18Input.idempotencyKey,
+          ...(batch.coveredBills.length > 0 ? { coveredBillIds: batch.coveredBills.map((b) => b.vendorBillId) } : {}),
         });
       }
+      if (batches.length === 0) throw new DraftAbort(err('nothing_to_draft', { planId: row.id, notDrafted }));
       const result = { batches, notDrafted };
       ctx.store.db
         .prepare(

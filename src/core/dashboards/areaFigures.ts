@@ -9,7 +9,7 @@
  *
  * THE AREAS are the nav groups and parents of the Studio's NAV_TREE (`app/src/app/nav.ts`), and a figure's
  * `navId` is the LEAF it stands for. An area holds only its own children: `lager-group` is its own call,
- * and `master-data` answers no figure for its four registers. Pages with no sound single figure
+ * and `master-data` answers one figure, the book value of its Anlagen page. Pages with no sound single figure
  * (`recurring`, `po-versions`, `accounts`, `fx`, `export`, `report-builder`, the registers) carry none.
  *
  * RBAC (A24), per figure, the F00 posture: each figure declares its SOURCE's own read gate (the tile's
@@ -49,6 +49,7 @@ import {
   procurementSpendSummary,
 } from '../procurement/index.js';
 import { reviewStatus } from '../review/index.js';
+import { reviewYearOf } from '../review/shared.js';
 import { assetNbvSummary, assetReconciliationCheck } from '../assets/index.js';
 import { countStocktakeSessions, inventoryAlerts, inventoryValuationStatus } from '../inventory/index.js';
 import { countClaims } from '../hr/index.js';
@@ -78,7 +79,7 @@ export type AreaFigureValue =
   | { kind: 'money'; minor: number; currency: string }
   | { kind: 'count'; n: number }
   | { kind: 'percent'; bp: number }
-  | { kind: 'period'; period: string /* YYYY-MM */ };
+  | { kind: 'period'; period: string /* YYYY-MM, or a MWST period's label */ };
 
 /** The line under the value: a stable machine `code` the Studio words, plus the numbers it needs. */
 export interface AreaFigureSub {
@@ -252,7 +253,7 @@ function pipelineFigure(navId: string): FigureDef {
   };
 }
 
-/** The fixed assets' net book value (H09), shown on both `assets` and `asset-reports`. */
+/** The fixed assets' net book value (H09), on the tile of the Anlagen page. */
 function nbvFigure(navId: string): FigureDef {
   return {
     navId,
@@ -356,15 +357,17 @@ const ACCOUNTING: readonly FigureDef[] = [
   // A25's Markierungen: posted entries whose latest review event is a flag.
   queueFigure('journal', 'review_flag', 'flagged', true),
   {
-    // A07 via F00's MWST tile: the settlement period containing asOf, and whether it is filed.
+    // F00's MWST tile: the period it leads with (today, whatever asOf), and whether it is filed.
     navId: 'mwst',
     requires: tileGate('mwst_due'),
     compute(ctx, env) {
       const t = tileOf(ctx, env, 'mwst_due', env.asOf, env.asOf);
       const detail = (t.detail ?? {}) as Record<string, unknown>;
-      const filed = detail.filed === true;
       const period = typeof detail.period === 'string' ? detail.period : env.month;
-      return { value: money(num(t, 'valueRappen'), env, t.currency), sub: filed ? { code: 'filed', period } : { code: 'unfiled', period, tone: 'warn' } };
+      const sub = detail.filed === true ? { code: 'filed' as const } : { code: 'unfiled' as const, tone: 'warn' as const };
+      // A return A07 refuses has no sum: the period stands in its place.
+      if (t.valueRappen === null) return { value: { kind: 'period', period }, sub };
+      return { value: money(num(t, 'valueRappen'), env, t.currency), sub: { ...sub, period } };
     },
   },
   {
@@ -377,8 +380,6 @@ const ACCOUNTING: readonly FigureDef[] = [
       return last === undefined ? { value: count(0), sub: { code: 'none_locked' } } : { value: { kind: 'period', period: last }, sub: { code: 'locked_through' } };
     },
   },
-  // G22: the checklist items due within 14 days or overdue.
-  queueFigure('checklists', 'checklist_items_due', 'due'),
   {
     // A08 via F00's Reingewinn tile, from 1 January to asOf.
     navId: 'reports',
@@ -397,14 +398,15 @@ const ACCOUNTING: readonly FigureDef[] = [
       return { value: money(num(s.grand_total as Record<string, unknown>, 'billed_rappen'), env), sub: { code: 'since_jan' } };
     },
   },
-  nbvFigure('asset-reports'),
+  // On the Anlagen page's own tile; its reports beside it would say the same figure again (assets-3).
+  nbvFigure('assets'),
   pipelineFigure('forecast'),
   {
-    // A25: the posted entries of asOf's year still open for review, and the flagged ones.
+    // A25: the posted entries of asOf's business year still open for review, and the flagged ones.
     navId: 'review',
     requires: verbGate('review_status'),
     compute(ctx, env) {
-      const s = got(reviewStatus(ctx, { period: env.asOf.slice(0, 4) }));
+      const s = got(reviewStatus(ctx, { period: reviewYearOf(ctx, env.asOf) }));
       return { value: count(num(s, 'open')), sub: { code: 'flagged', n: num(s, 'flagged'), ...(num(s, 'flagged') > 0 ? { tone: 'warn' as const } : {}) } };
     },
   },
@@ -421,14 +423,21 @@ const LAGER: readonly FigureDef[] = [
     },
   },
   {
-    // J07's valuation status: the drift between the live value and the last posted run.
+    // J07's valuation status, which asks the reconciliation. A book with several stock accounts has no figure, never a zero.
     navId: 'inventory-valuation',
     requires: verbGate('inventory_valuation_status'),
     compute(ctx, env) {
       const s = got(inventoryValuationStatus(ctx, { as_of: env.asOf }));
       const status = s.status;
+      if (status === 'several_stock_accounts') throw new SourceRefused(status);
       const sub: AreaFigureSub =
-        status === 'aligned' ? { code: 'reconciled' } : status === 'drift_present' ? { code: 'drift', tone: 'warn' } : { code: 'never_posted' };
+        status === 'aligned'
+          ? { code: 'reconciled' }
+          : status === 'entries_open'
+            ? { code: 'to_review', n: num(s, 'open_entries') + num(s, 'open_write_downs'), tone: 'warn' }
+            : status === 'drift_present'
+              ? { code: 'drift', tone: 'warn' }
+              : { code: 'never_posted' };
       return { value: money(num(s, 'drift_rappen'), env), sub };
     },
   },
@@ -464,6 +473,11 @@ const ANLAGEN: readonly FigureDef[] = [
   },
 ];
 
+/** Where the book keeps Anlagen under Stammdaten (`assets.menu_place` = `master_data`), its tile carries the book value. */
+const MASTER_DATA: readonly FigureDef[] = [
+  nbvFigure('assets'),
+];
+
 const PROJECTS: readonly FigureDef[] = [
   {
     // B03 via F00's Projektmarge tile.
@@ -495,7 +509,7 @@ export const AREA_FIGURE_DEFS: Readonly<Record<AreaId, readonly FigureDef[]>> = 
   sales: SALES,
   purchasing: PURCHASING,
   accounting: ACCOUNTING,
-  'master-data': [],
+  'master-data': MASTER_DATA,
   projects: PROJECTS,
   'lager-group': LAGER,
   'anlagen-group': ANLAGEN,

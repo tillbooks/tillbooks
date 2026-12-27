@@ -115,3 +115,65 @@ test('an ambiguous source id (two tables) refuses when a value names it, and onl
   n.add('contact', A, A2);
   assert.equal(n.remapValue('t', 'ref', A), A2);
 });
+
+/** The rule as it was before D361: every run of parts of every length, longest first. Slow and plain. */
+function everyRun(value, known) {
+  const noted = [];
+  const out = value.replace(/[A-Za-z0-9_-]+/g, (token) => {
+    for (const m of token.matchAll(/[A-Za-z][A-Za-z0-9_]*_(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)/g)) {
+      const end = m.index + m[0].length;
+      if (m.index > 0 && token[m.index - 1] !== '-') continue;
+      if (end < token.length && token[end] !== '-') continue;
+      if (!known.has(m[0]) && !noted.includes(m[0])) noted.push(m[0]);
+    }
+    if (known.has(token)) return known.get(token);
+    const parts = token.split('-');
+    const done = [];
+    for (let i = 0; i < parts.length; ) {
+      let hit = -1;
+      for (let j = parts.length - 1; j >= i && hit < 0; j -= 1) if (known.has(parts.slice(i, j + 1).join('-'))) hit = j;
+      done.push(hit < 0 ? parts[i] : known.get(parts.slice(i, hit + 1).join('-')));
+      i = hit < 0 ? i + 1 : hit + 1;
+    }
+    return done.join('-');
+  });
+  return { out, noted };
+}
+
+test('an id inside a longer token is found as before: 60,000 tokens of ids, pieces of ids and signs beside them', () => {
+  let seed = 9;
+  const next = (n) => (seed = (seed * 48271) % 2147483647) % n;
+  const known = new Map([[A, A2], [B, B2], ['doc_7', 'doc_8'], ['doc_12345678', 'doc_1'], ['line_item_3', 'line_item_4']]);
+  const uuid = '12345678-1234-1234-1234-123456789012';
+  const bits = [A, B, 'doc_7', 'doc_12345678', 'line_item_3', 'item_9', `doc_${uuid}`, `x_${uuid}`, uuid, A.slice(8), A.slice(0, 20), '1', 'a', '_', 'b_', '12', 'pain001', '1234', 'doc_'];
+  const joins = ['-', '-', '-', '-', '', '/', ':', ','];
+  let changed = 0;
+  let noted = 0;
+  for (let i = 0; i < 60_000; i += 1) {
+    const glued = i % 4 === 0;
+    const value = Array.from({ length: 1 + next(7) }, () => bits[next(bits.length)] + (joins[next(joins.length)] || (glued ? '' : '-'))).join('');
+    // A whole value of the id shape is another rule.
+    if (/^[A-Za-z][A-Za-z0-9_]*_(?:\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(value)) continue;
+    const m = new RestoreIdMap();
+    for (const [from, to] of known) m.add('t', from, to);
+    const want = everyRun(value, known);
+    assert.equal(m.remapValue('captures', 'note', value), want.out, value);
+    // Two ids written into each other without a sign between them are none: there it may name one more, never one less.
+    const noticed = m.unmappedReferences().map((u) => u.token);
+    if (glued) assert.deepEqual(want.noted.filter((t) => !noticed.includes(t)), [], value);
+    else assert.deepEqual(noticed, want.noted, value);
+    if (want.out !== value) changed += 1;
+    if (want.noted.length > 0) noted += 1;
+  }
+  assert.ok(changed > 10_000 && noted > 10_000, `${changed} changed, ${noted} noted`);
+});
+
+test('a text of nothing but parts holds no restore up', () => {
+  const m = map();
+  for (const text of ['a-'.repeat(500_000), 'a_1-'.repeat(200_000), 'a_'.repeat(500_000), `a_${'1_'.repeat(400_000)}-x`, `${'a_1b4e28ba-2fa1-'.repeat(60_000)}`]) {
+    const from = performance.now();
+    m.remapValue('captures', 'note', text);
+    assert.ok(performance.now() - from < 3_000, `${text.slice(0, 12)}: ${Math.round(performance.now() - from)} ms`);
+  }
+  assert.equal(m.remapValue('captures', 'note', `${'a-'.repeat(50_000)}${A}`), `${'a-'.repeat(50_000)}${A2}`);
+});

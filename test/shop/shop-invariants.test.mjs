@@ -47,6 +47,10 @@ const ALLOWED_IMPORTS = {
   'src/core/vat/rateEras.js': ['vatRatesOn'],
   'src/api/registry.js': ['ActionDef', 'ActionInput', 'JsonSchema'],
   'src/api/actionKind.js': ['ActionKind'],
+  // Plain schema fragments, a leaf: which fields a collection and an item patch have.
+  'src/api/nested-schemas.js': ['SHOP_COLLECTION', 'SHOP_ITEM_PATCH'],
+  // A leaf without a store: text brought into one written form, whatever it holds.
+  'src/core/text/normalize.js': ['normalizeText'],
   'node:crypto': ['createHash', 'randomBytes'],
 };
 

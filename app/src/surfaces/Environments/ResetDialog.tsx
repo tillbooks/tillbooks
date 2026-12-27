@@ -12,8 +12,8 @@ import { useWorkspaceId } from '../../app/workspace';
 import { isErr } from '../../lib/client';
 import { useT } from '../../i18n';
 import { Modal } from '../../components/Modal';
-import { envErrorMessage } from './errors';
-import type { EnvironmentRow } from './model';
+import { envErrorText } from './errors';
+import { envName, type EnvironmentRow } from './model';
 
 /** The alertdialog role, held as a constant so no bare modal-role attribute literal sits on the JSX
  *  (the modal-role guard scans source text for that token; Modal hosts the role on its own permitted
@@ -49,8 +49,7 @@ export function ResetDialog({
     });
     setBusy(false);
     if (isErr(body)) {
-      const { key, params } = envErrorMessage(body);
-      setError(t(key, params));
+      setError(envErrorText(t, body));
       return;
     }
     onDone(env.name);
@@ -60,7 +59,7 @@ export function ResetDialog({
     <Modal
       open
       role={ALERT_DIALOG}
-      title={t('env.reset_dialog.title', { name: env.name })}
+      title={t('env.reset_dialog.title', { name: envName(t, env.name) })}
       onClose={onClose}
       closeLabel={t('env.reset_dialog.cancel')}
       footer={
@@ -74,7 +73,7 @@ export function ResetDialog({
         </>
       }
     >
-      <p className="env-dialog-lead">{t('env.reset_dialog.lead', { name: env.name })}</p>
+      <p className="env-dialog-lead">{t('env.reset_dialog.lead', { name: envName(t, env.name) })}</p>
 
       {error !== null && (
         <p className="env-dialog-error" role="alert">

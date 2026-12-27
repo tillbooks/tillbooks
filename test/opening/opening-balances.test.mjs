@@ -39,6 +39,9 @@ import {
   denying,
 } from './support.mjs';
 
+/** A day on which the years these tests seal are over (D328). */
+const YEAR_OVER = '2029-02-15T00:00:00.000Z';
+
 /**
  * The worked example from A04 §2 US-A04.1, in Rappen: 1020 Bank 12'500.00 debit, 1100 Debitoren
  * 3'400.00 debit, 2000 Kreditoren 1'900.00 credit, 2800 Eigenkapital 14'000.00 credit. It
@@ -728,7 +731,7 @@ function bookProfit2026(ctx, byNumber) {
 }
 
 test('after the A03 close, year N+1 opens on the carried balance sheet with the P&L gone', () => {
-  const { ctx, byNumber } = setup();
+  const { ctx, byNumber } = setup({ at: YEAR_OVER });
   bookProfit2026(ctx, byNumber);
   const closed = hardCloseYear(ctx, { year: 2026, idempotencyKey: 'close-2026' });
   assert.equal(closed.ok, true, JSON.stringify(closed));
@@ -766,7 +769,7 @@ test('after the A03 close, year N+1 opens on the carried balance sheet with the 
 });
 
 test('a loss carries the other way, so the sign survives the close', () => {
-  const { ctx, byNumber } = setup();
+  const { ctx, byNumber } = setup({ at: YEAR_OVER });
   postEntry(ctx, {
     date: '2026-05-01',
     source: 'manual',
@@ -789,14 +792,13 @@ test('a loss carries the other way, so the sign survives the close', () => {
 
 test('an UNBALANCED carried position is refused, never handed on as ok', () => {
   // The carry restricts to balance-sheet types, and its docblock justified that by "the close already
-  // zeroed the P&L". NOTHING enforces that: `hardCloseYear` does not require year N-1 to be closed
-  // before year N. Close 2026 while 2025 is still open and 3000 keeps 2025's revenue, which the type
-  // filter then drops, so the carried position is short by exactly that residue.
+  // zeroed the P&L". Nothing guarantees that: `hardCloseYear` refuses 2026 while 2025 still holds a result
+  // (D328), but an empty 2025 stays open, so a late
+  // booking there reaches the same state: 3000 keeps 2025's revenue, which the type filter then drops,
+  // and the carried position is short by exactly that residue.
   //
   // A08's Bilanz built on this would not foot either, so A04 refuses rather than handing it onward.
-  // The root cause sits in A03's contract and is deliberately NOT patched here: whether a close should
-  // refuse while a prior year is open is A03's decision to make.
-  const { ctx, byNumber } = setup();
+  const { ctx, byNumber } = setup({ at: YEAR_OVER });
   const book = (date, amount, key) =>
     postEntry(ctx, {
       date,
@@ -804,10 +806,10 @@ test('an UNBALANCED carried position is refused, never handed on as ok', () => {
       idempotencyKey: key,
       lines: [{ account: byNumber['1020'], debit: amount }, { account: byNumber['3000'], credit: amount }],
     });
-  book('2025-05-01', 500000, 'rev-2025'); // never closed
   book('2026-05-01', 100000, 'rev-2026');
   const closed = hardCloseYear(ctx, { year: 2026, idempotencyKey: 'close-2026' });
   assert.equal(closed.ok, true, `the close must take, else this test proves nothing: ${JSON.stringify(closed)}`);
+  assert.equal(book('2025-05-01', 500000, 'rev-2025').ok, true); // never closed
 
   const carried = getOpeningBalances(ctx, { year: 2027 });
   assert.equal(carried.ok, false, `an out-of-balance position is not a position: ${JSON.stringify(carried)}`);
@@ -834,7 +836,7 @@ test('a carried position that DOES balance is unaffected by the balance gate', (
 test('the carry-forward boundary: the day before, the day itself, and the day after', () => {
   // An opening position sits exactly ON a boundary by definition, so a `<=` mutated to `<` (or a
   // `>=` to `>`) has to be visible. Three postings, one per side of 31.12.2026.
-  const { ctx, byNumber } = setup();
+  const { ctx, byNumber } = setup({ at: YEAR_OVER });
   const book = (date, amount, key) =>
     postEntry(ctx, {
       date,
@@ -866,7 +868,7 @@ test('the carry-forward boundary: the day before, the day itself, and the day af
 });
 
 test('setting opening balances into a carried year is refused: A03 owns that position', () => {
-  const { ctx, store, workspaceId, byNumber } = setup();
+  const { ctx, store, workspaceId, byNumber } = setup({ at: YEAR_OVER });
   bookProfit2026(ctx, byNumber);
   hardCloseYear(ctx, { year: 2026, idempotencyKey: 'close-2026' });
   const before = rowCounts(store, workspaceId);
@@ -957,7 +959,7 @@ test('§H-TENANT: a neighbour\'s year-close does not seal THIS workspace\'s year
   // `isYearSealed` reads `period_lock`. Unfenced, the neighbour's close would make this workspace
   // report a carried position it never closed, and refuse a legitimate opening seed as
   // `carried_forward`.
-  const seed = setup();
+  const seed = setup({ at: YEAR_OVER });
   const victim = neighbourWorkspace(seed.deps, { name: 'Erster Mandant' });
   const mine = neighbourWorkspace(seed.deps, { name: 'Zweiter Mandant' });
   postEntry(victim.ctx, {
@@ -986,7 +988,7 @@ test('§H-TENANT: a neighbour\'s year-close does not seal THIS workspace\'s year
 test('§H-TENANT: the carry-forward sums THIS workspace\'s lines only', () => {
   // The load-bearing one, the fence the docblock calls "the only one that can bite", and until now
   // no test could turn it red. The neighbour's balances must not appear in, or inflate, the carry.
-  const seed = setup();
+  const seed = setup({ at: YEAR_OVER });
   const victim = neighbourWorkspace(seed.deps, { name: 'Erster Mandant' });
   const mine = neighbourWorkspace(seed.deps, { name: 'Zweiter Mandant' });
 
@@ -1019,7 +1021,7 @@ test('§H-TENANT: the carry-forward sums THIS workspace\'s lines only', () => {
 test('§H-TENANT: `unclosedYears` counts only THIS workspace\'s open years', () => {
   // The diagnosis walks back from the first posted entry. Unfenced, it would walk back from the
   // NEIGHBOUR's oldest entry and name years this workspace never traded in.
-  const seed = setup();
+  const seed = setup({ at: YEAR_OVER });
   const victim = neighbourWorkspace(seed.deps, { name: 'Erster Mandant' });
   const mine = neighbourWorkspace(seed.deps, { name: 'Zweiter Mandant' });
   postEntry(victim.ctx, {
@@ -1036,9 +1038,9 @@ test('§H-TENANT: `unclosedYears` counts only THIS workspace\'s open years', () 
       idempotencyKey: key,
       lines: [{ account: mine.byNumber['1020'], debit: amount }, { account: mine.byNumber['3000'], credit: amount }],
     });
-  book('2025-05-01', 500000, 'm-2025'); // left open, so the carry cannot tie out
   book('2026-05-01', 100000, 'm-2026');
-  hardCloseYear(mine.ctx, { year: 2026, idempotencyKey: 'm-close' });
+  assert.equal(hardCloseYear(mine.ctx, { year: 2026, idempotencyKey: 'm-close' }).ok, true);
+  book('2025-05-01', 500000, 'm-2025'); // left open, so the carry cannot tie out
 
   const carried = getOpeningBalances(mine.ctx, { year: 2027 });
   assert.equal(carried.ok, false);

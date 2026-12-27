@@ -21,12 +21,13 @@ import { useEffect, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
+import { receiptFilesAt } from '../../lib/receipt-places';
+import { useEntry } from './panelData';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useT } from '../../i18n';
 import { refusalText } from '../../components/states';
 import { BelegPreview, type BelegPreviewFile } from '../../components/BelegPreview';
 import { FigureTrustLine, type FiguresTrust } from '../../components/FigureTrust';
-import { parseFiles } from '../Files/model';
 import { formatDate, formatMoney } from '../../i18n';
 import { CAPTURE_TRUST_FIELD_KEYS, STALE_FIGURE_ERRORS, confirmEntryOf, engineFieldsOfRead, normaliseShown, type ConfirmEntry } from '../../lib/expectedFigures';
 import type { BankInboxLine } from './model';
@@ -129,18 +130,17 @@ export function LineBeleg({ workspaceId, line, canAttach, onAttach, assigner, on
   const lineId = line.bankTxnId;
   const open = line.state === 'open';
   const assignment = line.belegAssignment ?? null;
+  const { places } = useEntry(workspaceId, canRead && count > 0 ? (line.decision?.entryId ?? null) : null);
   useEffect(() => {
-    if (!canRead || count === 0) return undefined;
+    if (!canRead || count === 0 || places === null) return undefined;
     let live = true;
-    void client.call('files_list_linked', { workspaceId, entityKind: 'bank_txn', entityId: lineId }).then(({ body }) => {
-      if (!live) return;
-      const parsed = isErr(body) ? null : parseFiles(body);
-      setLinked({ lineId, files: (parsed ?? []).map((f) => ({ fileId: f.id, filename: f.filename })) });
+    void receiptFilesAt(client, workspaceId, [{ kind: 'bank_txn', id: lineId }, ...places]).then((files) => {
+      if (live) setLinked({ lineId, files });
     });
     return () => {
       live = false;
     };
-  }, [client, workspaceId, lineId, count, canRead]);
+  }, [client, workspaceId, lineId, places, count, canRead]);
 
   const groups = line.belegCandidates ?? [];
   const group = groups.length === 1 ? groups[0] : undefined;
@@ -240,7 +240,7 @@ export function LineBeleg({ workspaceId, line, canAttach, onAttach, assigner, on
         <BelegPreview
           key={`${lineId}:${group.groupKey}`}
           workspaceId={workspaceId}
-          files={group.files.map((f) => ({ fileId: f.fileId, filename: f.filename }))}
+          files={group.files.map((f) => ({ fileId: f.fileId, filename: f.filename ?? '' }))}
           title={t('bankInbox.review.candidateTitle')}
           note={t('bankInbox.review.candidateNote')}
           compact

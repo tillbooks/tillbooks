@@ -1,0 +1,328 @@
+{
+  "backups": {
+    "title": "Sicherungen",
+    "more": "Weitere Aktionen",
+    "addFile": "Sicherung hinzufügen",
+    "export": "Offen exportieren",
+    "gearAll": "Alle Einstellungen dieser Seite",
+    "gearRights": "Rechte des Agenten nach dem Zurückspielen",
+    "cancel": "Abbrechen",
+    "notMember": "TILL findet dich in diesem Unternehmen nicht als Mitglied und spielt die Sicherung darum nicht zurück. An den Büchern ist nichts geändert.",
+    "goBack": "Zurückspielen",
+    "goBackDots": "Zurückspielen …",
+    "path": "Pfad zur Sicherung",
+    "none": "Noch keine Sicherung",
+    "exportOf": "Export",
+    "checked": "geprüft {day}",
+    "unchecked": "nicht geprüft",
+    "checkAgain": "Nochmals prüfen",
+    "nearest": "Nächste geprüfte: {day}",
+    "unnamed": "ohne Text",
+    "withheld": "Dafür brauchst du das Recht «{right}».",
+    "unsaved": {
+      "one": "{count} Tag ungesichert",
+      "other": "{count} Tage ungesichert"
+    },
+    "line": {
+      "said": "{entries} Buchungen seit {from}, nach Tagen",
+      "range": "{from} bis {to}",
+      "marks": "Sicherungen und Exporte",
+      "more": "und {count} weitere",
+      "today": "heute"
+    },
+    "since": {
+      "title": "Seit",
+      "name": "Seit der Sicherung",
+      "none": "Seither ist nichts dazugekommen."
+    },
+    "col": {
+      "when": "Zuletzt",
+      "kind": "Art",
+      "what": "Was",
+      "amount": "Betrag",
+      "by": "Von"
+    },
+    "change": {
+      "changed": "geändert",
+      "gone": "gelöscht"
+    },
+    "seat": {
+      "studio": "Studio",
+      "agent": "Agent",
+      "system": "TILL",
+      "portal": "Kundenportal"
+    },
+    "kind": {
+      "entry": "Buchung",
+      "document": "Rechnung oder Offerte",
+      "bill": "Lieferantenrechnung",
+      "bank_line": "Bankzeile",
+      "bank_statement": "Kontoauszug",
+      "payment": "Zahlung",
+      "contact": "Kontakt",
+      "item": "Artikel",
+      "order": "Auftrag oder Bestellung",
+      "project": "Projekt",
+      "other": "Weiteres",
+      "books": "Konten und Abschluss",
+      "vat": "MWST",
+      "payroll": "Personal und Lohn",
+      "expense": "Spesen",
+      "time": "Zeit und Projektarbeit",
+      "stock": "Lager",
+      "purchase": "Einkauf",
+      "sales": "Verkauf",
+      "cash": "Kasse",
+      "bank": "Bank",
+      "asset": "Anlagen",
+      "file": "Dateien",
+      "crm": "Aufgaben, Chancen, E-Mail",
+      "setting": "Einstellungen und Rechte"
+    },
+    "kinds": {
+      "entry": "Buchungen",
+      "document": "Rechnungen und Offerten",
+      "bill": "Lieferantenrechnungen",
+      "bank_line": "Bankzeilen",
+      "bank_statement": "Kontoauszüge",
+      "payment": "Zahlungen",
+      "contact": "Kontakte",
+      "item": "Artikel",
+      "order": "Aufträge und Bestellungen",
+      "project": "Projekte",
+      "other": "Weiteres",
+      "books": "Konten und Abschluss",
+      "vat": "MWST",
+      "payroll": "Personal und Lohn",
+      "expense": "Spesen",
+      "time": "Zeit und Projektarbeit",
+      "stock": "Lager",
+      "purchase": "Einkauf",
+      "sales": "Verkauf",
+      "cash": "Kasse",
+      "bank": "Bank",
+      "asset": "Anlagen",
+      "file": "Dateien",
+      "crm": "Aufgaben, Chancen, E-Mail",
+      "setting": "Einstellungen und Rechte"
+    },
+    "count": {
+      "entry": {
+        "one": "{count} Buchung",
+        "other": "{count} Buchungen"
+      },
+      "document": {
+        "one": "{count} Rechnung oder Offerte",
+        "other": "{count} Rechnungen und Offerten"
+      },
+      "bill": {
+        "one": "{count} Lieferantenrechnung",
+        "other": "{count} Lieferantenrechnungen"
+      },
+      "bank_line": {
+        "one": "{count} Bankzeile",
+        "other": "{count} Bankzeilen"
+      },
+      "bank_statement": {
+        "one": "{count} Kontoauszug",
+        "other": "{count} Kontoauszüge"
+      },
+      "payment": {
+        "one": "{count} Zahlung",
+        "other": "{count} Zahlungen"
+      },
+      "contact": {
+        "one": "{count} Kontakt",
+        "other": "{count} Kontakte"
+      },
+      "item": {
+        "one": "{count} Artikel",
+        "other": "{count} Artikel"
+      },
+      "order": {
+        "one": "{count} Auftrag oder Bestellung",
+        "other": "{count} Aufträge und Bestellungen"
+      },
+      "project": {
+        "one": "{count} Projekt",
+        "other": "{count} Projekte"
+      }
+    },
+    "document": {
+      "invoice": "Rechnung",
+      "quote": "Offerte",
+      "order": "Auftrag",
+      "credit_note": "Gutschrift"
+    },
+    "about": {
+      "label": "Angaben zur Sicherung",
+      "size": "Grösse",
+      "by": "Von",
+      "status": "Status",
+      "checkedBy": "Geprüft",
+      "file": "Datei",
+      "version": "TILL-Version"
+    },
+    "found": {
+      "unbalanced": "Soll und Haben stimmen nicht überein",
+      "dangling": "Ein Eintrag verweist auf etwas, das in der Datei fehlt",
+      "damaged": "Datei verändert oder nicht lesbar",
+      "incompatible": "Aus einer TILL-Version, die hier nicht passt",
+      "export": "Ein Export lässt sich nicht zurückspielen",
+      "newer": "Aus einem neueren TILL: Aktualisiere zuerst TILL",
+      "failed": "Die Prüfung ist nicht gelungen",
+      "older": "Aus TILL {version}: spiele sie mit dieser Version zurück und aktualisiere danach",
+      "other": "Aus TILL {version}, hier nicht zurückspielbar",
+      "missing": "TILL findet die Datei nicht",
+      "incomplete": "Ein Teil der Datei fehlt"
+    },
+    "said": {
+      "saved": "Gesichert",
+      "exported": "Exportiert",
+      "deleted": "Gelöscht",
+      "intact": "Unverändert, {entries} Buchungen, Soll und Haben stimmen",
+      "intactExport": "Unverändert"
+    },
+    "delete": {
+      "title": {
+        "backup": "Sicherung löschen?",
+        "export": "Export löschen?"
+      },
+      "what": "{what} vom {at}",
+      "file": "Die Datei wird von diesem Computer gelöscht. Das lässt sich nicht rückgängig machen.",
+      "notFound": "TILL findet die Datei nicht an ihrem Platz. Es verschwindet nur der Eintrag aus der Liste. Liegt die Datei noch auf einem Laufwerk, das nicht angeschlossen ist, bleibt sie dort.",
+      "notFoundWaits": "TILL findet die Datei nicht an ihrem Platz, vielleicht liegt sie auf einem Laufwerk, das nicht angeschlossen ist. So löscht TILL nichts. Nur den Eintrag entfernst du unter Einstellungen, Sicherungen.",
+      "last": "Es ist die letzte Sicherung, die sich hier noch zurückspielen lässt.",
+      "lastOther": "Es ist die letzte Sicherung, die sich noch zurückspielen lässt.",
+      "incomplete": "Ein Teil der Datei fehlt schon. Was davon noch da ist, wird von diesem Computer gelöscht. Das lässt sich nicht rückgängig machen."
+    },
+    "done": {
+      "ready": "«{name}» ist bereit",
+      "open": "Öffnen",
+      "unarchive": "Heutige Bücher aus dem Archiv holen"
+    },
+    "back": {
+      "title": "Zurück auf den Stand vom {at}?",
+      "titleFile": "Diese Datei zurückspielen?",
+      "defaultName": "{company}, Stand {day}",
+      "returns": "Kommt zurück",
+      "lacks": "Fehlt im alten Stand",
+      "staysOut": "Kommt nicht mit",
+      "records": "Belege, Kontakte, Artikel",
+      "asOf": "Stand {day}",
+      "asInFile": "wie in der Datei",
+      "settings": "Einstellungen der Firma",
+      "same": "ebenso",
+      "out": {
+        "members": {
+          "what": "Mitglieder",
+          "how": "neu einladen"
+        },
+        "portal": {
+          "what": "Portal-Links",
+          "how": "geschlossen"
+        },
+        "bank": {
+          "what": "Bankzugang",
+          "how": "neu einrichten"
+        },
+        "agent": {
+          "what": "Freigaben des Agenten",
+          "how": "neu erteilen"
+        },
+        "mail": {
+          "what": "E-Mail-Ordner",
+          "how": "neu wählen"
+        },
+        "computer": {
+          "what": "Einstellungen am Computer",
+          "how": "zum Teil neu"
+        }
+      },
+      "today": "Heutige Bücher",
+      "stayOpen": "bleiben daneben offen",
+      "archive": "ins Archiv, nur lesen",
+      "numbers": "Belegnummern",
+      "numbersThen": "weiter wie damals",
+      "numbersAfter": "weiter nach den heutigen",
+      "saveFirst": "Vorher sichern",
+      "name": "Öffnet als eigene Firma",
+      "notCompared": {
+        "loading": "wird verglichen …",
+        "failed": "nicht bekannt: der Vergleich ist nicht gelungen",
+        "file": "nicht bekannt: die Datei steht nicht in dieser Liste"
+      },
+      "numbersHelp": "Was mit den Nummern geschieht",
+      "numbersWhy": "Gilt für Rechnungen, Offerten, Aufträge, Gutschriften, Lieferscheine und Kassenbons.\n\nWeiter wie damals: Nummern, die du seither vergeben hast, kommen im alten Stand ein zweites Mal.\n\nWeiter nach den heutigen: Der alte Stand zählt hinter der letzten heutigen Nummer weiter, und nichts kommt doppelt.",
+      "lacksList": "Was fehlt, einzeln",
+      "rights": {
+        "what": "Rechte des Agenten",
+        "off": "{count}, aus",
+        "asBackup": "{count} wie in der Sicherung",
+        "asks": "fragt wieder"
+      }
+    },
+    "areaCount": "{area}: {count}",
+    "changes": {
+      "one": "{count} Änderung",
+      "other": "{count} Änderungen"
+    },
+    "unseen": {
+      "inhouse_payroll": "Eigene Lohndatei",
+      "how": "nicht verglichen"
+    },
+    "differ": {
+      "entryMissing": "fehlt in den heutigen Büchern",
+      "lineAdded": "{what}: steht nicht in der Sicherung",
+      "gone": "{what}: fehlt heute",
+      "value": "{what}: {backup} in der Sicherung, {now} heute",
+      "empty": "leer",
+      "more": {
+        "one": "und 1 weiterer Unterschied",
+        "other": "und {count} weitere Unterschiede"
+      },
+      "moreEntries": {
+        "one": "und 1 weiterer Eintrag",
+        "other": "und {count} weitere Einträge"
+      },
+      "column": {
+        "date": "Datum",
+        "description": "Text",
+        "ref": "Referenz",
+        "account_id": "Konto",
+        "currency": "Währung",
+        "fx_rate": "Kurs",
+        "tax_code": "MWST-Code",
+        "supply_date": "Leistungsdatum",
+        "debit_minor": "Soll",
+        "credit_minor": "Haben",
+        "base_debit_minor": "Soll in Buchwährung",
+        "base_credit_minor": "Haben in Buchwährung",
+        "tax_base_minor": "MWST-Basis",
+        "tax_amount_minor": "MWST-Betrag",
+        "display": "Nummer",
+        "project_id": "Projekt",
+        "other": "Weitere Angabe ({column})"
+      },
+      "title": {
+        "one": "1 gebuchter Eintrag unterscheidet sich von der Sicherung. Das dürfte nicht sein.",
+        "other": "{count} gebuchte Einträge unterscheiden sich von der Sicherung. Das dürfte nicht sein."
+      },
+      "other": "{what}: anders als in der Sicherung"
+    },
+    "noCompare": "Kein Vergleich möglich",
+    "deleteThis": {
+      "backup": "Diese Sicherung löschen",
+      "export": "Diesen Export löschen"
+    },
+    "gone": "TILL findet die Datei nicht an ihrem Platz, darum lässt sich diese Sicherung nicht zurückspielen. An den Büchern ist nichts geändert."
+  },
+  "help": {
+    "Backups": {
+      "title": "Sicherungen",
+      "body": "Die Balken zeigen, an welchem Tag wie viel gebucht wurde. Wähle darunter eine Sicherung, und du siehst, was seither dazukam oder sich geändert hat. «Zuletzt» und «Von» sagen, was die Bücher als Letztes zu einem Eintrag festhalten. Nicht jede Änderung hinterlässt dort Tag und Person.\n\nZurückspielen öffnet den alten Stand als eigene Firma neben der heutigen. Die heutigen Bücher bleiben, wie sie sind.\n\nEine Sicherung ist eine Datei auf diesem Computer. Sie lässt sich mit der TILL-Version zurückspielen, die sie gemacht hat, und mit jeder neueren, solange das Format der Bücher gleich bleibt. Ein Export ist für andere Programme gedacht und kein Weg zurück.",
+      "concepts": [],
+      "docsPath": "self-hosting/upgrade-and-rollback"
+    }
+  }
+}

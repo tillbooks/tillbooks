@@ -76,6 +76,8 @@ function renderArea(path: string, engine: FakePrefsEngine) {
   );
 }
 
+const cornerOf = (id: string): HTMLElement => slotOf(id).querySelector<HTMLElement>('.wsp-corner__grip')!;
+
 const tileOf = (href: string): HTMLElement => {
   const el = document.querySelector<HTMLElement>(`.group-tile[href="${href}"]`);
   if (el === null) throw new Error(`no tile for ${href}`);
@@ -130,14 +132,63 @@ describe('D211: the key figure of each page, figures first', () => {
     expect(document.querySelector('.group-overview-grid--small')).toBeNull();
   });
 
+  it.each(['2026-Q3', '2026-H1', '2026-M07', '2025-Y'])('the MWST tile opens exactly the period its figure stands for: %s', async (period) => {
+    const engine = figuresEngine();
+    const transport: Transport = async (action, input) =>
+      action === 'area_figures'
+        ? { status: 200, body: { ok: true, area: 'accounting', asOf: '2026-12-23', figures: [{ navId: 'mwst', value: { kind: 'money', minor: 40500, currency: 'CHF' }, sub: { code: 'unfiled', period, tone: 'warn' } }], failed: [] } as RestResponse['body'] }
+        : engine.transport(action, input);
+    renderArea('/area/accounting', { ...engine, transport });
+    await waitFor(() => expect(tileOf(`/mwst?period=${period}`)).toHaveTextContent('405.00'));
+  });
+
+  it('a refused MWST return has no sum: the tile names the period, and opens it', async () => {
+    const engine = figuresEngine();
+    const transport: Transport = async (action, input) =>
+      action === 'area_figures'
+        ? { status: 200, body: { ok: true, area: 'accounting', asOf: '2026-12-23', figures: [{ navId: 'mwst', value: { kind: 'period', period: '2026-Q3' }, sub: { code: 'unfiled', tone: 'warn' } }], failed: [] } as RestResponse['body'] }
+        : engine.transport(action, input);
+    renderArea('/area/accounting', { ...engine, transport });
+    await waitFor(() => expect(tileOf('/mwst?period=2026-Q3').querySelector('.area-tile-figure')).toHaveTextContent('Q3/2026'));
+  });
+
+  it('says when the figures could not be read, and reads them again on the press', async () => {
+    const engine = figuresEngine();
+    let answers = false;
+    const transport: Transport = async (action, input) =>
+      action === 'area_figures' && !answers ? { status: 500, body: { ok: false, error: 'unexpected_error' } as RestResponse['body'] } : engine.transport(action, input);
+    renderArea('/area/purchasing', { ...engine, transport });
+    const alert = await screen.findByRole('alert');
+    answers = true;
+    await userEvent.click(within(alert).getByRole('button', { name: 'Erneut versuchen' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('a role that may not read the figures sees the tiles and no error', async () => {
+    const engine = figuresEngine();
+    let reads = 0;
+    const transport: Transport = async (action, input) => {
+      if (action !== 'area_figures') return engine.transport(action, input);
+      reads += 1;
+      return { status: 403, body: { ok: false, error: 'permission_denied', capability: 'read_reports' } as RestResponse['body'] };
+    };
+    renderArea('/area/purchasing', { ...engine, transport });
+    await waitFor(() => expect(reads).toBeGreaterThan(0));
+    // Settled: no tile holds room for a figure any more, and no banner of either kind took its place.
+    await waitFor(() => expect(document.querySelector('.group-overview [aria-busy="true"]')).toBeNull());
+    await waitFor(() => expect(smallRow().querySelectorAll('.group-tile').length).toBeGreaterThan(0));
+    expect(document.querySelector('[data-context="read"]')).toBeNull();
+    expect(screen.queryByText(/kein Recht|Kein Zugriff|Dafür brauchst du/)).toBeNull();
+  });
+
   it('puts a page with a failed or absent figure in the compact row, without a zero', async () => {
     const engine = figuresEngine();
     renderArea('/area/accounting', engine);
     await waitFor(() => expect(tileOf('/mwst')).toHaveTextContent("1'234.40"));
     const large = [...largeRow().querySelectorAll('.group-tile')].map((a) => a.getAttribute('href'));
     expect(large).toEqual(['/journal', '/mwst', '/reports']);
-    // Perioden failed and Konten has no figure: both are one-line tiles with icon and name only.
-    for (const href of ['/periods', '/accounts']) {
+    // Abschluss failed and Konten has no figure: both are one-line tiles with icon and name only.
+    for (const href of ['/abschluss', '/accounts']) {
       const tile = tileOf(href);
       expect(smallRow()).toContainElement(tile);
       expect(tile).toHaveClass('group-tile--small');
@@ -209,7 +260,7 @@ describe('D211: the key figure of each page, figures first', () => {
       const engine = figuresEngine({ 'nav.menu_scope': 'all' });
       renderArea('/area/master-data', engine);
       await waitFor(() => expect(tileOf('/inventory-alerts')).toHaveClass('group-tile--large'));
-      expect(engine.areaCalls).toEqual(expect.arrayContaining(['master-data', 'lager-group', 'anlagen-group']));
+      expect(engine.areaCalls).toEqual(expect.arrayContaining(['master-data', 'lager-group']));
       // The Stammdaten registers carry no figure: their own section is one compact row under its name.
       expect(screen.getByRole('list', { name: 'Stammdaten' })).toContainElement(tileOf('/contacts'));
       // The large tile can render a tick before its figure line does, so wait for the line itself
@@ -257,10 +308,12 @@ describe('D211: arranged like the Übersicht, per person and per area', () => {
     await waitFor(() => expect(slotOf('creditor-payments')).toHaveClass('is-ghost'));
     expect((engine.get(WS, 'area.layout') as { purchasing: { id: string; on: boolean }[] }).purchasing[2]).toEqual({ id: 'creditor-payments', on: false });
 
-    // Make the Belegeingang small: it joins the compact row.
-    await userEvent.click(within(slotOf('capture-inbox')).getByRole('button', { name: 'Grösse ändern' }));
+    // The corner makes the Belegeingang small: it joins the compact row, and the corner keeps the focus.
+    act(() => cornerOf('capture-inbox').focus());
+    await userEvent.keyboard('{ArrowUp}');
     await waitFor(() => expect(smallRow()).toContainElement(slotOf('capture-inbox')));
     expect((engine.get(WS, 'area.layout') as { purchasing: { id: string; size?: string }[] }).purchasing[0]).toEqual({ id: 'capture-inbox', on: true, size: 'small' });
+    await waitFor(() => expect(document.activeElement).toBe(cornerOf('capture-inbox')));
 
     // Fertig: the hidden page leaves the page, the menu keeps it.
     await userEvent.click(screen.getByRole('button', { name: 'Fertig' }));
@@ -273,8 +326,59 @@ describe('D211: arranged like the Übersicht, per person and per area', () => {
     await userEvent.click(screen.getByRole('menuitem', { name: 'Zurücksetzen' }));
     await waitFor(() => expect(engine.get(WS, 'area.layout')).toEqual({}));
     expect([...largeRow().querySelectorAll('[data-slot]')].map((el) => el.getAttribute('data-slot'))).toEqual(['bills', 'capture-inbox', 'creditor-payments']);
-    await userEvent.click(screen.getByRole('button', { name: 'Rückgängig' }));
+    // Owner, 24.12.2026: no line announces it; the way back stands beside Zurücksetzen.
+    expect(document.querySelector('.action-feedback')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /^Mehr zu Einkauf/ }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rückgängig' }));
     await waitFor(() => expect(engine.get(WS, 'area.layout')).toHaveProperty('purchasing'));
+  });
+
+  it('arranged before the preferences were read: the other areas and the stored order of this one stay', async () => {
+    const engine = figuresEngine({
+      'area.layout': {
+        sales: [{ id: 'quotes', on: false }],
+        purchasing: [{ id: 'capture-inbox', on: true }, { id: 'bills', on: true, size: 'large' }, { id: 'creditor-payments', on: true }],
+      },
+    });
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const { transport } = engine;
+    engine.transport = async (action, input) => {
+      if (action === 'prefs_list') await gate;
+      return transport(action, input);
+    };
+    renderArea('/area/purchasing', engine);
+    await userEvent.click(await screen.findByRole('button', { name: 'Anpassen' }));
+    await userEvent.click(within(slotOf('creditor-payments')).getByRole('button', { name: 'Ausblenden' }));
+    open();
+    await waitFor(() =>
+      expect(engine.get(WS, 'area.layout')).toEqual({
+        sales: [{ id: 'quotes', on: false }],
+        purchasing: [{ id: 'capture-inbox', on: true }, { id: 'bills', on: true, size: 'large' }, { id: 'creditor-payments', on: false }],
+      }),
+    );
+  });
+
+  it('two steps with the arrow before the preferences were read are two steps', async () => {
+    const engine = figuresEngine({ 'area.layout': { sales: [{ id: 'quotes', on: false }] } });
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const { transport } = engine;
+    engine.transport = async (action, input) => {
+      if (action === 'prefs_list') await gate;
+      return transport(action, input);
+    };
+    renderArea('/area/purchasing', engine);
+    await userEvent.click(await screen.findByRole('button', { name: 'Anpassen' }));
+    const ids = () => [...document.querySelectorAll('[data-slot]')].map((el) => el.getAttribute('data-slot'));
+    const first = ids()[0]!;
+    for (const place of [1, 2]) {
+      act(() => slotOf(first).querySelector<HTMLElement>('button')!.focus());
+      await userEvent.keyboard('{Alt>}{ArrowRight}{/Alt}');
+      expect(ids().indexOf(first)).toBe(place);
+    }
+    open();
+    await waitFor(() => expect(engine.get(WS, 'area.layout')).toMatchObject({ sales: [{ id: 'quotes', on: false }], purchasing: [{}, {}, { id: first }] }));
   });
 
   it('moves a tile with Alt and an arrow key while arranging, and leaves another area untouched', async () => {
@@ -310,5 +414,36 @@ describe('D211: arranged like the Übersicht, per person and per area', () => {
     expect(accounts.querySelector('.area-tile-figure')).toBeNull();
     // Its stored place leads; the rest follow in the menu order.
     expect(largeRow().querySelector('[data-slot]')).toHaveAttribute('data-slot', 'accounts');
+  });
+
+  it('owner, 24.12.2026: the corner sizes a tile without a mode, and the pulled width is stored beside the rest', async () => {
+    const engine = figuresEngine({ 'area.layout': { sales: [{ id: 'quotes', on: false }] } });
+    renderArea('/area/purchasing', engine);
+    await waitFor(() => expect(tileOf('/bills')).toHaveTextContent("8'940.00"));
+    expect(screen.queryByRole('button', { name: 'Fertig' })).toBeNull();
+    act(() => cornerOf('bills').focus());
+    await userEvent.keyboard('{ArrowRight}');
+    await waitFor(() =>
+      expect(engine.get(WS, 'area.layout')).toEqual({
+        sales: [{ id: 'quotes', on: false }],
+        purchasing: [{ id: 'bills', on: true, c: 6 }, { id: 'capture-inbox', on: true }, { id: 'creditor-payments', on: true }],
+      }),
+    );
+    expect(slotOf('bills').style.gridColumn).toContain('span 6');
+    // It still follows its figure, so it stays large; the corner puts no notice on the page.
+    expect(largeRow()).toContainElement(slotOf('bills'));
+    expect(document.querySelector('.action-feedback')).toBeNull();
+  });
+
+  it('a page without a figure has nothing more to show, so its corner takes a width only', async () => {
+    const engine = figuresEngine();
+    renderArea('/area/accounting', engine);
+    await waitFor(() => expect(tileOf('/mwst')).toHaveTextContent("1'234.40"));
+    act(() => cornerOf('accounts').focus());
+    await userEvent.keyboard('{ArrowDown}');
+    expect(engine.get(WS, 'area.layout')).toBeUndefined();
+    await userEvent.keyboard('{ArrowRight}');
+    await waitFor(() => expect((engine.get(WS, 'area.layout') as { accounting: { id: string }[] }).accounting.find((s) => s.id === 'accounts')).toEqual({ id: 'accounts', on: true, c: 6 }));
+    expect(smallRow()).toContainElement(slotOf('accounts'));
   });
 });

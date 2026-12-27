@@ -28,10 +28,13 @@ export {
   envCreate,
   envReset,
   envDelete,
+  envRename,
   readOrBootstrap,
   type LandscapeDeps,
+  type WholeCopyListAsk,
+  type WholeCopyListJudge,
 } from './operations.js';
-export { envCopy, envCreateCopy, envResetCopy, swapInto, LandscapeSwapError, copyLevelRefusal, MASKED_COPIES_SETTING } from './copy.js';
+export { envCopy, envCreateCopy, envResetCopy, swapInto, LandscapeSwapError, copyLevelRefusal, copySourceWorkspaceIds, resolveRootBook, resolveRootInLedger, resolveCopiedBookRoot, locateBookRoot, type BrokenRoot, MASKED_COPIES_SETTING } from './copy.js';
 export {
   missingEnvironmentLedger,
   assertEnvironmentLedgerPresent,
@@ -39,3 +42,4 @@ export {
   MissingEnvironmentLedgerError,
   type MissingEnvironmentLedger,
 } from './ledgerGuard.js';
+export { compareLedgerFiles, environmentsOnLedger, ledgerAbsent, openLedgerPath, type LedgerMatch } from './ledgerIdentity.js';

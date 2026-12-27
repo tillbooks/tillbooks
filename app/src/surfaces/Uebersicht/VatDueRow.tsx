@@ -11,6 +11,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useT, formatDate, formatMoney } from '../../i18n';
+import { periodTitle, vatPeriodBounds } from '../../lib/vatPeriodLabel';
 import { Tooltip } from '../../components/Tooltip';
 import { IconButton } from '../../components/IconButton';
 import type { Item as AttentionItem } from '../Attention/model';
@@ -38,10 +39,7 @@ export function oneVatRowPerPeriod<T extends Pick<AttentionItem, 'queueId' | 'su
 }
 
 /** «2026-Q3» as «Q3/2026», the screen's own name for a period. */
-export function vatPeriodName(label: string): string {
-  const m = /^(\d{4})-(Q[1-4]|H[12])$/.exec(label);
-  return m === null ? label : `${m[2]}/${m[1]}`;
-}
+export const vatPeriodName = periodTitle;
 
 function num(v: string | number | undefined): number {
   return typeof v === 'number' ? v : Number(v ?? 0) || 0;
@@ -89,19 +87,6 @@ export function VatDueMarks({ item }: { item: Pick<AttentionItem, 'titleParams'>
       )}
     </span>
   );
-}
-
-/** The first and last day of a period label («2026-Q3», «2026-H1»), or null for a label of another shape. */
-export function vatPeriodBounds(label: string): { start: string; end: string } | null {
-  const m = /^(\d{4})-(Q([1-4])|H([12]))$/.exec(label);
-  if (m === null) return null;
-  const year = Number(m[1]);
-  const firstMonth = m[3] !== undefined ? (Number(m[3]) - 1) * 3 + 1 : m[4] === '1' ? 1 : 7;
-  const months = m[3] !== undefined ? 3 : 6;
-  const lastMonth = firstMonth + months - 1;
-  const lastDay = new Date(Date.UTC(year, lastMonth, 0)).getUTCDate();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return { start: `${year}-${pad(firstMonth)}-01`, end: `${year}-${pad(lastMonth)}-${pad(lastDay)}` };
 }
 
 /**

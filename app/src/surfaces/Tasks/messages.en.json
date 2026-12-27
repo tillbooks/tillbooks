@@ -42,7 +42,7 @@
       "reminder": "Reminder",
       "assignee": "Assignee",
       "title": "Title",
-      "recurrence": "Recurrence rule"
+      "recurrence": "Repeats"
     },
     "recurring": {
       "badge": "Recurring",
@@ -78,6 +78,37 @@
       "permissionDenied": {
         "read": "Seeing the task queue needs the \"Read tasks and reminders\" permission.",
         "write": "Changing tasks needs the \"Create and edit tasks\" permission."
+      },
+      "recurrence_needs_due": "A repeating task counts from its due date. Add that date."
+    },
+    "gone": "This task no longer exists.",
+    "assignee": {
+      "me": "Me",
+      "nobody": "Nobody with access to this book",
+      "needsRight": "The “{right}” right shows the other people."
+    },
+    "recurrence": {
+      "own": "Advanced",
+      "ownRule": "Advanced rule (RRULE)",
+      "none": "Never",
+      "daily": "Every day",
+      "dailyN": "Every {n} days",
+      "weekly": "Every week",
+      "weeklyN": "Every {n} weeks",
+      "monthly": "Every month",
+      "monthlyN": "Every {n} months",
+      "yearly": "Every year",
+      "yearlyN": "Every {n} years",
+      "until": "until {date}",
+      "count": "{n} times",
+      "day": {
+        "MO": "on Monday",
+        "TU": "on Tuesday",
+        "WE": "on Wednesday",
+        "TH": "on Thursday",
+        "FR": "on Friday",
+        "SA": "on Saturday",
+        "SU": "on Sunday"
       }
     }
   },

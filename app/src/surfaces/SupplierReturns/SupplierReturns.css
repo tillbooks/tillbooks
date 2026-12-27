@@ -40,3 +40,24 @@
   margin: 0;
   color: var(--t-text-dim);
 }
+
+/* D353: a reason asked in place, and the lines the supplier agreed to. */
+.srt-reason {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--t-space-2);
+}
+
+.srt-agreed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.srt-agreed > legend {
+  padding: 0 0 var(--t-space-1);
+}

@@ -1,0 +1,235 @@
+/* ChoiceCell: a value changed where it stands (S10). The value keeps the table's type and ink; the dotted line under it
+   is the one sign that it can be changed. The list is an overlay like every other: the elevated ground, one hairline,
+   one shadow. */
+
+.choice-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  vertical-align: middle;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  /* The line stands under the words only: a mark beside them (the clock of more time) carries none. */
+  text-decoration: underline dotted var(--t-text-faint) 1px;
+  text-underline-offset: 4px;
+}
+
+/* A row of a table keeps its height: the taller target reaches into the cell's own air. */
+.data-table td .choice-cell {
+  margin-block: -4px;
+}
+
+/* The dotted line hangs below the words: the wrap of the tooltip may not cut it. */
+.data-table[data-list] > tbody > tr > :is(td, th) > .tooltip-wrap:has(> .choice-cell),
+.data-table td .tooltip-wrap:has(> .choice-cell) {
+  overflow: visible;
+}
+
+.choice-cell:hover,
+.choice-cell[aria-expanded='true'] {
+  text-decoration-style: solid;
+  text-decoration-color: var(--t-text);
+}
+
+.choice-cell > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--t-text-dim);
+}
+
+.choice-cell:focus-visible {
+  outline: 1px solid var(--t-text-dim);
+  outline-offset: 2px;
+}
+
+.choice-cell-text {
+  white-space: nowrap;
+}
+
+.choice-cell-card {
+  min-width: 232px;
+  max-width: min(380px, calc(100vw - 2 * var(--t-space-2)));
+  max-height: min(420px, calc(100vh - 2 * var(--t-space-2)));
+  overflow: auto;
+  padding: var(--t-space-0-5);
+  background: var(--t-bg-elev);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  box-shadow: var(--t-shadow-overlay);
+  font-size: var(--t-font-body);
+}
+
+.choice-cell-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.choice-cell-row {
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 32px;
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.choice-cell-row--rule {
+  margin-top: calc(2 * var(--t-space-0-5) + 1px);
+  position: relative;
+}
+
+.choice-cell-row--rule::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--t-space-0-5) - 1px) 0 auto;
+  height: 1px;
+  background: var(--t-border);
+}
+
+.choice-cell-tick > svg {
+  color: var(--t-text-dim);
+}
+
+.choice-cell-row[aria-checked='true'] .choice-cell-tick > svg {
+  color: var(--t-text);
+}
+
+.choice-cell-row:hover:not(:disabled),
+.choice-cell-row:focus-visible {
+  background: var(--t-bg-soft);
+  outline: none;
+}
+
+.choice-cell-row:disabled {
+  color: var(--t-text-dim);
+  cursor: default;
+}
+
+.choice-cell-tick {
+  display: inline-flex;
+  color: var(--t-text);
+}
+
+.choice-cell-row[aria-checked='true'] .choice-cell-words {
+  font-weight: 500;
+}
+
+.choice-cell-end {
+  padding-inline-start: var(--t-space-3);
+  color: var(--t-text-dim);
+}
+
+.choice-cell-typed {
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding: var(--t-space-0-5) var(--t-space-1);
+}
+
+.choice-cell-typed--after {
+  margin-top: var(--t-space-0-5);
+  padding-top: var(--t-space-1);
+  border-top: 1px solid var(--t-border);
+}
+
+.choice-cell-typed--before {
+  margin-bottom: var(--t-space-0-5);
+  padding-bottom: var(--t-space-1);
+  border-bottom: 1px solid var(--t-border);
+}
+
+.choice-cell-typed > .choice-cell-typed-label {
+  grid-column: 2;
+  color: var(--t-text);
+}
+
+/* What is typed first stands at the edge of the list; under the choices it stands under their words. */
+.choice-cell-typed--before > .choice-cell-typed-label,
+.choice-cell-typed:not(.choice-cell-typed--after) > .choice-cell-typed-label {
+  grid-column: 1 / span 2;
+}
+
+.choice-cell-typed > .choice-cell-typed-label + * {
+  justify-self: end;
+}
+
+.choice-cell-typed .field {
+  width: 9rem;
+}
+
+/* The host's own block in place of a labelled field (a list of payments). */
+.choice-cell-typed > :only-child {
+  grid-column: 1 / -1;
+}
+
+.choice-cell-refusal {
+  margin: var(--t-space-0-5) 0 0;
+  padding: var(--t-space-0-5) var(--t-space-1);
+  color: var(--t-danger);
+  font-size: var(--t-font-md);
+}
+
+/* The currency and the figure in one edged box: only what is typed has an edge. */
+.choice-amount {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 var(--t-space-1);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+}
+
+.choice-amount:focus-within {
+  border-color: var(--t-text);
+}
+
+.choice-amount[data-invalid] {
+  border-color: var(--t-warn);
+}
+
+.choice-amount > input {
+  width: 84px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: end;
+}
+
+.choice-amount > input:focus-visible {
+  outline: 0;
+}
+
+.choice-amount-unit {
+  color: var(--t-text-dim);
+}
+
+/* The day as the amounts: at the right of its field. What cannot be taken gets the same amber edge. */
+.choice-cell-typed .choice-day input.field {
+  text-align: end;
+}
+
+.choice-cell-typed .choice-day[data-invalid='true'] input.field {
+  border-color: var(--t-warn);
+}

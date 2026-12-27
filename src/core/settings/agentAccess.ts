@@ -26,7 +26,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { err, type Err } from '../result.js';
 import { settingInForce, unchangedAnswer, type SettingsSetOk } from './settings.js';
-import { capabilityFor, isGovernedSeat } from '../access/capability.js';
+import { heldCapabilityFor, isGovernedSeat } from '../access/capability.js';
 import { getSetting, isSettingsAgentSeat, liveSettingsAreaGrant, personOnlyQuestionRefusal, screenSettingsChange, SETTINGS_PROPOSALS_OPEN_MAX_KEY } from './settings.js';
 import { SETTINGS, settingDef, type SettingDef } from './registry.js';
 import { presentationOf } from './presentation.js';
@@ -111,7 +111,7 @@ function respectsStrongDefault(ctx: WorkspaceContext): boolean {
   if (inForce.value !== false) return true;
   if (!inForce.overridden || inForce.stale || inForce.updatedBy === null) return true;
   if (isGovernedSeat(ctx.store, inForce.updatedBy)) return true;
-  return !capabilityFor(ctx.store, ctx.workspaceId, inForce.updatedBy, 'manage_agent_dial');
+  return !heldCapabilityFor(ctx.store, ctx.workspaceId, inForce.updatedBy, 'manage_agent_dial');
 }
 
 /** The route a known key takes for the agent seat: person-only, the opened area, or the dial. */

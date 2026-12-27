@@ -1,0 +1,16 @@
+{
+  "surfaces/Hausbuch/Hausbuch.tsx#Archived:rows:1": {
+    "what": "the archived Hausregeln, folded under the list",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few retired notes, newest first, each with one act: the way back (the owner's pick of 24.12.2026)"
+  },
+  "surfaces/Hausbuch/Hausbuch.tsx#HausbuchPage:datatable:1": {
+    "what": "Hausregeln, a table per kind",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "hausbuch_notes: one table with groups"
+  }
+}

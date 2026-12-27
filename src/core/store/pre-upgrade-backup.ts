@@ -73,6 +73,7 @@ import Database from 'better-sqlite3';
 
 import { bookGenerationOf } from './generation.js';
 import { SCHEMA_GENERATION } from './schema.js';
+import { shadowSnapshotAll } from '../payroll/inhouse/shadowStore.js';
 import { fsyncDirectory, fsyncFile, makeDirectoryDurably, writeFileDurably } from './sqlite-store.js';
 
 /** The folder under the backup directory that holds the copies. */
@@ -213,7 +214,7 @@ function removeAbandonedWork(root: string, now: number): void {
 }
 
 /** Write the copy and prove it. Returns the finished folder, or `current` (see `proveCopy`); throws on anything else. */
-function writeCopy(dbPath: string, root: string, generation: number, now: Date): { dir: string; path: string; sha256: string } | 'current' {
+function writeCopy(dbPath: string, root: string, generation: number, now: Date): { dir: string; path: string; sha256: string; unread: readonly string[] } | 'current' {
   makeDirectoryDurably(root);
   removeAbandonedWork(root, Date.now());
   const tmp = join(root, `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
@@ -231,6 +232,9 @@ function writeCopy(dbPath: string, root: string, generation: number, now: Date):
       return 'current';
     }
     fsyncFile(target);
+    // Lohn L2 (Q00 "The seam", r7 LOW n): every shadow payroll file beside the book goes into the same folder, before
+    // the folder takes its name: a copy that fails leaves no half-made folder behind.
+    const { unread } = shadowSnapshotAll(dbPath, tmp);
     const sha256 = sha256OfFile(target);
     writeFileDurably(
       join(tmp, 'note.json'),
@@ -249,7 +253,7 @@ function writeCopy(dbPath: string, root: string, generation: number, now: Date):
         throw e;
       }
       fsyncDirectory(root);
-      return { dir, path: join(dir, 'till.db'), sha256 };
+      return { dir, path: join(dir, 'till.db'), sha256, unread };
     }
   } catch (e) {
     rmSync(tmp, { recursive: true, force: true });
@@ -277,6 +281,7 @@ export function backupBeforeUpgrade(dbPath: string, generation: number, opts: Pr
       log(`Another TILL upgraded the book while this one was copying it, so there is no older book to keep: ${dbPath}`);
       return { taken: false, why: 'current' };
     }
+    for (const path of made.unread) log(`A payroll test file could not be read and is not in the copy; it stays where it is: ${path}`);
     log(`TILL saved a copy of the book before upgrading it (generation ${generation} to ${SCHEMA_GENERATION}): ${made.path}`);
     return { taken: true, path: made.path, dir: made.dir, generation, sha256: made.sha256 };
   } catch (e) {

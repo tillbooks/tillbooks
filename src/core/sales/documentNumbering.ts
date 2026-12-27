@@ -37,6 +37,7 @@
  * §H-TENANT: every statement is scoped by `ctx.workspaceId`; a start of one book never moves another's series.
  */
 
+import { bookToday as readToday } from '../time/day.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
@@ -106,6 +107,12 @@ export const INSTANT_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)
  */
 export { bookToday } from '../time/day.js';
 
+/** One act has one day: today on the book's calendar, read when the act first needs it and never twice. */
+export function dayOfAct(ctx: WorkspaceContext): () => string {
+  let day: string | undefined;
+  return () => (day ??= readToday(ctx));
+}
+
 /**
  * The year of `now` in the document zone: the year the next issue numbers in. Takes the act's instant (critic r2
  * R2-2): a helper that derives a year never reads the clock itself.
@@ -151,6 +158,26 @@ export function highestUsedNumber(ctx: WorkspaceContext, type: NumberedDocumentT
   const stored = highestStoredInSeries(ctx, type, year);
   if (stored.value >= fromCounter) return stored;
   return { value: fromCounter, number: formatDocumentNumber(type, year, fromCounter) };
+}
+
+/**
+ * The numbers from `from` on that this book holds in a type's series for a year, apart by who gave them (G04 item 17):
+ * TILL (a native document, and the last number its counter spent) or another system (a migrated open item, G21).
+ */
+export function numbersInSeries(ctx: WorkspaceContext, type: NumberedDocumentType, year: string, from: number): { given: Set<number>; imported: Set<number> } {
+  const head = `${NUMBER_PREFIX[type]}-${year}-`;
+  const rows = ctx.store.db
+    .prepare('SELECT number, origin FROM document WHERE workspace_id = ? AND type = ? AND number IS NOT NULL AND substr(number, 1, ?) = ?')
+    .all(ctx.workspaceId, type, head.length, head) as { number: string; origin: string }[];
+  const given = new Set<number>();
+  const imported = new Set<number>();
+  for (const { number, origin } of rows) {
+    const value = /^[0-9]+$/.test(number.slice(head.length)) ? Number(number.slice(head.length)) : NaN;
+    if (Number.isSafeInteger(value) && value >= from) (origin === 'migrated' ? imported : given).add(value);
+  }
+  const spent = (counterOf(ctx, type, year) ?? 1) - 1;
+  if (spent >= from && !imported.has(spent)) given.add(spent);
+  return { given, imported };
 }
 
 /** Does a document of this type already carry `number` in this book? (Unique per type, coordinator 02.12.2026.) */
@@ -258,7 +285,7 @@ export function refuseZoneChangeBackdates(ctx: WorkspaceContext, key: string, va
 }
 
 /** The value the next issue of this type would take, WITHOUT consuming it (the read's preview and the writer's step). */
-function nextValue(ctx: WorkspaceContext, type: NumberedDocumentType, year: string): number {
+export function nextDocumentValue(ctx: WorkspaceContext, type: NumberedDocumentType, year: string): number {
   let value = Math.max(counterOf(ctx, type, year) ?? 1, numberStartOf(ctx, type, year));
   while (numberTaken(ctx, type, formatDocumentNumber(type, year, value))) value += 1;
   return value;
@@ -271,7 +298,7 @@ function nextValue(ctx: WorkspaceContext, type: NumberedDocumentType, year: stri
  */
 export function nextDocumentNumber(ctx: WorkspaceContext, type: string, year: string): string {
   if (!isNumberedType(type)) throw new Error(`documentNumbering: '${type}' is not a numbered document type`);
-  const value = nextValue(ctx, type, year);
+  const value = nextDocumentValue(ctx, type, year);
   const existing = counterOf(ctx, type, year);
   if (existing === null) {
     ctx.store.db
@@ -373,7 +400,7 @@ function migratedHint(ctx: WorkspaceContext, type: NumberedDocumentType, year: s
     .all(ctx.workspaceId, type, year) as { number: string }[];
   let best: { highestNumber: string; value: number } | null = null;
   for (const { number } of rows) {
-    const m = /([0-9]+)\s*$/.exec(number);
+    const m = /(?<![0-9])([0-9]+)\s*$/.exec(number);
     if (m === null) continue;
     const value = Number(m[1]);
     if (!Number.isSafeInteger(value)) continue;
@@ -398,7 +425,7 @@ export function listNumberRanges(ctx: WorkspaceContext): Result<NumberRangesOk> 
       start: numberStartOf(ctx, type, year),
       highestIssued: used.value === 0 ? null : used.value,
       highestNumber: used.value === 0 ? null : used.number,
-      nextNumber: formatDocumentNumber(type, year, nextValue(ctx, type, year)),
+      nextNumber: formatDocumentNumber(type, year, nextDocumentValue(ctx, type, year)),
       minimumStart: minimum,
       migrated: migratedHint(ctx, type, year, minimum),
     };

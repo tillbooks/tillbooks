@@ -32,7 +32,6 @@
 }
 .kasse .tabs-list {
   overflow-x: auto;
-  scrollbar-width: thin;
 }
 /* The chosen tab takes the neutral raise (D154), never the accent: brass is for the posting acts. */
 .kasse .tabs-tab--active,

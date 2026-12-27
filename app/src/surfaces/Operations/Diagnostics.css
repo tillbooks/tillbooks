@@ -10,6 +10,10 @@
   display: flex;
   flex-direction: column;
   gap: var(--t-space-3);
+}
+
+/* Text and switches keep the reading width; a panel that holds a table takes the page (S4). */
+.operations-stack > :not(.surface-header, :has(table)) {
   max-width: 720px;
 }
 
@@ -92,41 +96,6 @@
   margin: 0;
 }
 
-/* The journal and the report log are dense tables in a 720px surface, so the wrapper scrolls
-   horizontally rather than the page doing it. The Studio has no breakpoints and no mobile target,
-   and this invents none: it is the one honest answer for a table with more columns than room. */
-.diag-table-wrap {
-  overflow-x: auto;
-}
-
-.diag-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-}
-
-.diag-table th,
-.diag-table td {
-  text-align: left;
-  vertical-align: top;
-  padding: var(--t-space-1);
-  border-bottom: 1px solid var(--t-border);
-  white-space: nowrap;
-}
-
-.diag-table thead th {
-  color: var(--t-text-dim);
-  font-weight: 600;
-  background: var(--t-bg-soft);
-  white-space: nowrap;
-}
-
-.diag-table time {
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: 'tnum' 1;
-}
-
 /* Stack frames read as what they are: install-relative source locations, one per line. */
 .diag-frames {
   list-style: none;
@@ -184,23 +153,11 @@
   color: var(--t-text);
 }
 
-.diag-journal-foot,
-.diag-pager {
+.diag-journal-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--t-space-2);
-}
-
-.diag-journal-foot > .field-hint,
-.diag-pager > .field-hint {
-  margin: 0;
-}
-
-.diag-skeleton-cell {
-  display: block;
-  height: 16px;
-  width: 64px;
 }
 
 /* The Clear now confirmation is now the shared Modal primitive (D118 B2): the bespoke overlay, panel,

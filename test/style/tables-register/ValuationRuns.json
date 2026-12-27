@@ -1,0 +1,23 @@
+{
+  "surfaces/ValuationRuns/ValuationRuns.tsx#ValuationRuns:datatable:1": {
+    "what": "Bewertungsläufe",
+    "role": "main",
+    "todo": "done",
+    "loads": "cut:100 (500), `total` counts the rows sent",
+    "why": "inventory_valuation_list: limit 500 and cutAt"
+  },
+  "surfaces/ValuationRuns/ValuationRuns.tsx#ValuationRuns:datatable:2": {
+    "what": "value per account",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "one to three rows with a total"
+  },
+  "surfaces/ValuationRuns/ValuationRuns.tsx#ValuationRuns:datatable:3": {
+    "what": "value against ledger",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a proof, one to three rows"
+  }
+}

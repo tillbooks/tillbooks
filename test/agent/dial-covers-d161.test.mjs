@@ -131,12 +131,12 @@ test('every write the map tags books, statutory, outbound, access or erase is go
   );
 });
 
-test('the D161 count: 66 newly governed (books 32, statutory 14, outbound 12, access 6, erase 2) and the four product calls', () => {
+test('the D161 count: 71 newly governed (books 37, statutory 14, outbound 12, access 6, erase 2) and the four product calls', () => {
   const newly = Object.keys(D161_FAMILY).filter((v) => GATED_TAGS.has(KINDS[v].tag));
-  assert.equal(newly.length, 66, 'the map\'s 66');
+  assert.equal(newly.length, 71, 'the map\'s 66, and since then stock_request_send, lot_merge, stock_repeat_book, container_return and container_keep');
   const byTag = {};
   for (const v of newly) byTag[KINDS[v].tag] = (byTag[KINDS[v].tag] ?? 0) + 1;
-  assert.deepEqual(byTag, { statutory: 14, books: 32, outbound: 12, access: 6, erase: 2 });
+  assert.deepEqual(byTag, { statutory: 14, books: 37, outbound: 12, access: 6, erase: 2 });
   for (const v of ['bank_channel_disconnect', 'update_company_profile', 'set_write_off_threshold', 'requisition_approve']) {
     assert.equal(GATED_TAGS.has(KINDS[v].tag), false, `${v}: a D161.3 product call, not a tag consequence`);
   }

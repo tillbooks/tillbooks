@@ -1,0 +1,51 @@
+{
+  "surfaces/VatReturn/DifferenceRows.tsx#DifferenceRows:rows:1": {
+    "what": "the bookings behind the difference to the MWST account",
+    "role": "state",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the few causes the engine names, largest first, in the docked panel; each opens its booking"
+  },
+  "surfaces/VatReturn/FormLineTable.tsx#DrillPanel:aria-table:1": {
+    "what": "the bookings behind one line of the form",
+    "role": "detail",
+    "todo": "move",
+    "loads": "paged:50 of n (200), offset",
+    "why": "vat_period_checks: useAllRows"
+  },
+  "surfaces/VatReturn/FormLineTable.tsx#Form:table:1": {
+    "what": "the MWST form",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a legal form whose order is the law"
+  },
+  "surfaces/VatReturn/PeriodPicker.tsx#PeriodPicker:rows:1": {
+    "what": "the four periods of one year in the picker menu",
+    "role": "state",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a menu of one to twelve periods in the order of the year"
+  },
+  "surfaces/VatReturn/Refusal.tsx#RefusalPanel:rows:1": {
+    "what": "the entered figures that stop a return",
+    "role": "state",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the one or two figures the form has no Ziffer for, each with the act that takes it out"
+  },
+  "surfaces/VatReturn/Settlement.tsx#Settlement:table:1": {
+    "what": "the booking of the MWST settlement",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben, whole or not at all"
+  },
+  "surfaces/VatReturn/SettlementFinding.tsx#SettlementFinding:table:1": {
+    "what": "one finding of the settlement",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "one finding of two rows, set against each other"
+  }
+}

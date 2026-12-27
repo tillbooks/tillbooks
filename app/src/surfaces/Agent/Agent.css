@@ -108,6 +108,14 @@
   margin: var(--t-space-3) 0 var(--t-space-1);
 }
 
+/* The bulk bar takes the group head's place and height, so the table below does not move. */
+.agent-trust-bulk {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  font-size: var(--t-font-body);
+}
+
 .agent-trust-window {
   color: var(--t-text-dim);
 }

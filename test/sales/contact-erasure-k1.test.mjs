@@ -185,7 +185,7 @@ test('a vendor erasure deletes the bank profile, revokes the portal grant, blank
   assert.equal(erased.retained.find((r) => r.table === 'payment_batch_item').rows, 1);
 
   // Finding 10: a keyed replay returns the stored result even after the book changed, and writes nothing.
-  w.draftBill(v, 'later');
+  w.draftBill(w.vendor('Erfunden später'), 'later');
   const before = db.prepare('SELECT COUNT(*) AS n FROM idempotency WHERE workspace_id = ?').get(ws).n;
   const replay = must(anonymiseContact(w.ctx, { contactId: v, idempotencyKey: 'e' }), 'replay');
   assert.deepEqual(replay, JSON.parse(JSON.stringify(erased)));

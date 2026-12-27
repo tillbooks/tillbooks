@@ -16,7 +16,7 @@
  * entry and the close replayed it as its sweep, sealing a year whose P&L was never swept. And the
  * close no longer takes the answer on trust: before it seals it reads both entries back (posted,
  * `source='close'`, dated the year end, carrying exactly the lines this close asked for) and checks
- * that every P&L account and 2979 now net to zero over the year. Any miss throws `YearCloseFailure`
+ * that every P&L account nets to zero over the year and 2979 on its last day (D329). Any miss throws `YearCloseFailure`
  * and the whole close rolls back: no entry, no seal, no burned key.
  */
 
@@ -26,6 +26,7 @@ import type { Result } from '../result.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { postEntryInternal, YEAR_CLOSE_POST_SCOPE } from './postEntry.js';
 import type { LineInput } from './postEntry.js';
+import { bookToday } from '../time/day.js';
 
 /** A closing post rejected: carried out of the idempotency transaction so the key never burns. */
 class YearCloseFailure {
@@ -80,12 +81,13 @@ export function closingEntryMismatch(
 /**
  * The accounts the close left standing, read after it posted (critic R6-1): every income and expense
  * account that does not net to zero over the fiscal year (every entry counted, the close's own
- * included), and 2979 when its balance is not zero. 2979 is read over ALL posted entries, exactly
- * as the carry reads it, because the carry zeroes the account's whole balance (a residual from an
- * earlier year included), not only the year's movement. Empty is the only state a year may be
- * sealed in.
+ * included), and 2979 when its balance on the year's last day is not zero. 2979 is read from the
+ * beginning of the books up to that day, exactly as the carry reads it: a residual from an earlier
+ * year counts, a booking of the new year (a dividend on 2979 after the general meeting) does not
+ * (D329). `later` is what a close of a later year already took (`takenByLaterClose`): it stays. Empty is the
+ * only state a year may be sealed in.
  */
-export function unsweptAfterClose(ctx: WorkspaceContext, start: string, end: string, a2979: string): string[] {
+export function unsweptAfterClose(ctx: WorkspaceContext, start: string, end: string, a2979: string, later = 0): string[] {
   const pl = ctx.store.db
     .prepare(
       `SELECT a.number AS number
@@ -98,16 +100,88 @@ export function unsweptAfterClose(ctx: WorkspaceContext, start: string, end: str
        HAVING SUM(l.base_debit_minor - l.base_credit_minor) != 0`,
     )
     .all(ctx.workspaceId, start, end) as { number: string }[];
-  const bal2979 = (
+  return [...pl.map((r) => r.number), ...(balanceThrough(ctx, a2979, end) !== later ? ['2979'] : [])].sort();
+}
+
+/** Debit less credit of an account from the beginning of the books up to and including a day. §H-TENANT. */
+function balanceThrough(ctx: WorkspaceContext, accountId: string, end: string): number {
+  return (
     ctx.store.db
       .prepare(
         `SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS bal
            FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
-          WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ?`,
+          WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ? AND e.date <= ?`,
       )
-      .get(ctx.workspaceId, a2979) as { bal: number }
+      .get(ctx.workspaceId, accountId, end) as { bal: number }
   ).bal;
-  return [...pl.map((r) => r.number), ...(bal2979 !== 0 ? ['2979'] : [])].sort();
+}
+
+/**
+ * What stands on 2979 on the last day of `year` and is not this close's to carry (D329): with a LATER year sealed, all
+ * of it. That close read 2979 up to its own last day, this amount included, and its carry is dated there, where a close
+ * of `year` cannot see it. Carrying it again would leave the sealed year with it twice on 2970 and once below zero on
+ * 2979. So the older year then carries its own result and nothing else. What somebody books on 2979 into the older year
+ * after that waits for the next close. Read before the close posts anything.
+ */
+function takenByLaterClose(ctx: WorkspaceContext, year: string, end: string, a2979: string): number {
+  const later = ctx.store.db
+    .prepare(
+      `SELECT 1 FROM period_lock
+        WHERE workspace_id = ? AND length(period) = 4 AND period > ? AND kind = 'hard' AND reason = 'year_close' LIMIT 1`,
+    )
+    .get(ctx.workspaceId, year);
+  return later === undefined ? 0 : balanceThrough(ctx, a2979, end);
+}
+
+/** The first and the last day of a fiscal year, from the start the company set. */
+function fiscalYearDays(ctx: WorkspaceContext, year: string): { start: string; end: string } {
+  const fyStart =
+    (ctx.store.db.prepare('SELECT fiscal_year_start FROM workspace WHERE id = ?').get(ctx.workspaceId) as
+      | { fiscal_year_start: string }
+      | undefined)?.fiscal_year_start ?? '01-01';
+  return { start: `${year}-${fyStart}`, end: dayBefore(`${Number(year) + 1}-${fyStart}`) };
+}
+
+/**
+ * D328 (A03 US-A03.3): why this fiscal year cannot be sealed yet, or null. A seal has no way back, so it waits for
+ * two things nothing else asks:
+ *   - `period_not_ended`: the year is over, judged by its own last day (the same rule the guided run and
+ *     `closing_get` use), so a running year or a future one is never sealed;
+ *   - `earlier_year_open`: no earlier open fiscal year still holds a result on its income and expense accounts. Sealed
+ *     over it, that result stays there: the next opening position does not balance, and closing the earlier year
+ *     afterwards changes what the sealed one opened with. The earliest is named. A year without entries, one that
+ *     holds only an opening balance, and an imported one whose accounts were closed before are no obstacle.
+ * Fixed, no setting: there is no good case for either.
+ */
+export function yearNotClosable(ctx: WorkspaceContext, year: string): Result | null {
+  const { start, end } = fiscalYearDays(ctx, year);
+  const today = bookToday(ctx);
+  if (end >= today) return err('period_not_ended', { year, period: year, periodEnd: end, today });
+  const open = (
+    ctx.store.db
+      .prepare(
+        `SELECT fy, l.account_id
+           FROM (SELECT id, CAST(substr(date, 1, 4) AS INTEGER) - (substr(date, 6) < ?) AS fy
+                   FROM journal_entry WHERE workspace_id = ? AND status = 'posted' AND date < ?) e
+           JOIN journal_line l ON l.entry_id = e.id
+           JOIN account a ON a.id = l.account_id
+          WHERE a.type IN ('income', 'expense')
+          GROUP BY fy, l.account_id
+         HAVING SUM(l.base_debit_minor - l.base_credit_minor) != 0
+          ORDER BY fy`,
+      )
+      .all(start.slice(5), ctx.workspaceId, start) as { fy: number }[]
+  ).find((r) => !isYearClosed(ctx, String(r.fy).padStart(4, '0')));
+  return open === undefined ? null : err('earlier_year_open', { year, period: year, openYear: String(open.fy).padStart(4, '0') });
+}
+
+/** Only a year-close seal closes a year: a soft year lock or a manual hard one does not. */
+function isYearClosed(ctx: WorkspaceContext, year: string): boolean {
+  return (
+    ctx.store.db
+      .prepare("SELECT 1 AS closed FROM period_lock WHERE workspace_id = ? AND period = ? AND kind = 'hard' AND reason = 'year_close'")
+      .get(ctx.workspaceId, year) !== undefined
+  );
 }
 
 export function hardCloseYear(
@@ -132,21 +206,15 @@ export function hardCloseYear(
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'close_year');
   if (replayed !== undefined) return replayed;
 
-  const fyStart =
-    (ctx.store.db.prepare('SELECT fiscal_year_start FROM workspace WHERE id = ?').get(ctx.workspaceId) as
-      | { fiscal_year_start: string }
-      | undefined)?.fiscal_year_start ?? '01-01';
-  const start = `${year}-${fyStart}`;
-  const nextStart = `${yearNum + 1}-${fyStart}`;
-  const end = dayBefore(nextStart);
+  const { start, end } = fiscalYearDays(ctx, year);
 
   // Already CLOSED by a DIFFERENT key? Only a year-close seal counts (a matching key was replayed
   // above). A soft year-lock, or a manual/filing hard lock, is NOT "already closed": it is upgraded to
   // the year-close seal below, so a legitimate first close is never mislabelled `year_already_closed`.
-  const sealed = ctx.store.db
-    .prepare("SELECT period FROM period_lock WHERE workspace_id = ? AND period = ? AND kind = 'hard' AND reason = 'year_close'")
-    .get(ctx.workspaceId, year) as { period: string } | undefined;
-  if (sealed !== undefined) return err('year_already_closed', { year });
+  if (isYearClosed(ctx, year)) return err('year_already_closed', { year });
+
+  const notYet = yearNotClosable(ctx, year);
+  if (notYet !== null) return notYet;
 
   // Resolve the fixed carry accounts (A01 guarantees them; typed equity).
   const acc = (number: string): string | undefined =>
@@ -239,6 +307,7 @@ export function hardCloseYear(
 
   try {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'close_year', () => {
+      const later = takenByLaterClose(ctx, year, end, a2979);
       let closingEntryId: string | null = null;
       if (plLines.length > 0) {
         const posted = postEntryInternal(
@@ -261,23 +330,17 @@ export function hardCloseYear(
         }
       }
 
-      // Carry 2979's ACTUAL balance (debit − credit) to 2970, read after the P&L sweep, so 2979 always
-      // opens at zero even if it carried a residual before the close (e.g. a stray manual posting). This
-      // makes the carry robust rather than trusting `sumNet` to equal 2979's balance.
-      const bal2979 = (
-        ctx.store.db
-          .prepare(
-            `SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS bal
-               FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
-              WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ?`,
-          )
-          .get(ctx.workspaceId, a2979) as { bal: number }
-      ).bal;
-      const carry = BigInt(bal2979);
+      // Carry 2979's ACTUAL balance (debit − credit) on the year's last day to 2970, read after the P&L
+      // sweep, so the new year opens on 2979 at zero even if it carried a residual before the close (e.g. a
+      // stray manual posting). This makes the carry robust rather than trusting `sumNet` to equal 2979's
+      // balance. The last day is the bound (D329): what the new year already booked on 2979, a dividend
+      // after the general meeting above all, belongs to the new year and is carried when that one closes.
+      // What a later close already took is not carried a second time.
+      const carry = BigInt(balanceThrough(ctx, a2979, end) - later);
 
       let carryEntryId: string | null = null;
       if (carry !== 0n) {
-        // 2979 holds `carry` (debit − credit); post the opposite to zero it, offset to 2970.
+        // `carry` is debit − credit; post the opposite on 2979, offset to 2970.
         const carryLines: LineInput[] =
           carry > 0n
             ? [{ account: a2979, credit: Number(carry) }, { account: a2970, debit: Number(carry) }]
@@ -304,7 +367,7 @@ export function hardCloseYear(
       // Read back the outcome before the seal: every P&L account and 2979 net to zero over the year.
       // A sweep that missed anything (or a carry that did not land) refuses here, rolling the whole
       // close back, rather than sealing a year whose result was never carried.
-      const unswept = unsweptAfterClose(ctx, start, end, a2979);
+      const unswept = unsweptAfterClose(ctx, start, end, a2979, later);
       if (unswept.length > 0) {
         throw new YearCloseFailure(err('year_close_unverified', { year, entry: 'balances', accounts: unswept }));
       }

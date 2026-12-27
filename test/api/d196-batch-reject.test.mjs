@@ -38,6 +38,7 @@ import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
 import { AT, freshDeps, mintWorkspace, manualPost } from './support.mjs';
+import { registerAccessGate } from '../../dist/core/access/accessGate.js';
 
 const rest = (deps, name, input) => handleRest(name, input, deps).body;
 const mcp = (deps, name, input) => JSON.parse(callTool(deps, name, input).content[0].text);
@@ -249,6 +250,7 @@ test('the approve flip: when the act committed no transaction, a revoke meanwhil
     .prepare("UPDATE agent_action SET action_tool = 'ignore_bank_line', dial_capability = 'post', pin_digest = NULL, payload_json = ? WHERE id = ?")
     .run(JSON.stringify({ workspaceId: w.ws, bankTxnId: 'bank_txn_x', idempotencyKey: 'flip-1' }), id);
   const other = new Database(location);
+  registerAccessGate(other); // a raw connection to a store file: the access triggers call it
   const ctx = makeContext(deps.store, { workspaceId: w.ws, actor: 'agent', clock: deps.clock, ids: deps.ids });
   const invoke = () => {
     other.prepare("UPDATE workspace_setting SET value_json = '\"off\"' WHERE workspace_id = ? AND key = 'agent.decide_proposals'").run(w.ws);
@@ -352,6 +354,7 @@ test('code critic LOW-1, approve: the history names the grant read inside the ac
   assert.equal(d.drafted, true, JSON.stringify(d));
   grant(w, 'decide');
   const other = new Database(location);
+  registerAccessGate(other); // a raw connection to a store file: the access triggers call it
   const ctx = makeContext(w.deps.store, { workspaceId: w.ws, actor: 'agent', clock: w.deps.clock, ids: w.deps.ids });
   // The re-sign commits after the approval's checks and before the act opens its transaction.
   const invoke = (tool, payload, actor) => {
@@ -375,6 +378,7 @@ test('code critic LOW-1, approve flip: with no act transaction, the flip names t
     .prepare("UPDATE agent_action SET action_tool = 'ignore_bank_line', dial_capability = 'post', pin_digest = NULL, payload_json = ? WHERE id = ?")
     .run(JSON.stringify({ workspaceId: w.ws, bankTxnId: 'bank_txn_x', idempotencyKey: 'resign-flip-1' }), id);
   const other = new Database(location);
+  registerAccessGate(other); // a raw connection to a store file: the access triggers call it
   const ctx = makeContext(w.deps.store, { workspaceId: w.ws, actor: 'agent', clock: w.deps.clock, ids: w.deps.ids });
   const invoke = () => {
     resign(other, w.ws);

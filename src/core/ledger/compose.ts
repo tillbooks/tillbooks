@@ -36,7 +36,8 @@ import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { requireDate, optionalDate, optionalId } from './inputGuards.js';
 import { previewPostingLines } from './postEntry.js';
-import type { LineInput, PreparedLine } from './postEntry.js';
+import { projectsOfEntry } from './projectLine.js';
+import type { LineInput, ManualDoor, PreparedLine } from './postEntry.js';
 import { buildVatLineParts, computeLineTax, mirrorVatLine, vatIntentRules } from '../vat/applyVat.js';
 import type { VatJournalLine } from '../vat/applyVat.js';
 
@@ -51,6 +52,16 @@ export interface IntentLine {
   /** The Leistungsdatum, when it differs from the entry date. Absent, the entry date prices the line. */
   supplyDate?: string;
   costCenter?: string;
+  /**
+   * A46 K2 (US-A46.85): the partner company of a line on a Konzernkonto, carried onto the expanded line of the
+   * intent's own account (never a VAT leg). The gate judges it there exactly as `post_entry` does.
+   */
+  partner?: string;
+  /**
+   * D285 KR1 (US-A01.K28): the project, carried onto the expanded line of the intent's own account (never a VAT leg),
+   * judged there exactly as `post_entry` judges it (`ledger.project_on_line`, this workspace, an income or expense line).
+   */
+  project?: string;
 }
 
 /** A line `compose_entry` takes: an intent line, or a plain stored line passed through verbatim. */
@@ -62,6 +73,8 @@ export interface ComposeExpandInput {
   /** The draft a post would promote, so the verdict carries the same promotion checks `post_entry` runs. */
   entryId?: string;
   lines: ComposeLine[];
+  /** As in `post_entry` (A06 US-A06.8), so the verdict is the post's. */
+  activityMove?: 'untaxed';
 }
 
 /** A stored line as `get_entry` reports it (the fields decomposition reads). */
@@ -74,6 +87,10 @@ export interface StoredLineInput {
   taxBase?: number | null;
   taxAmount?: number | null;
   supplyDate?: string | null;
+  /** A46 K2 (US-A46.85): the stored line's partner company. */
+  partner?: string | null;
+  /** D285 KR1 (US-A01.K28): the stored line's project (its column). */
+  project?: string | null;
 }
 
 export interface ComposeDecomposeInput {
@@ -166,6 +183,8 @@ function checkIntent(line: Record<string, unknown>, i: number): Err | null {
   if (line.taxCode !== undefined && (typeof line.taxCode !== 'string' || line.taxCode.length === 0)) return bad('taxCode is a non-empty string');
   if (line.costCenter !== undefined && (typeof line.costCenter !== 'string' || line.costCenter.length === 0)) return bad('costCenter is a non-empty string');
   if (optionalDate(line.supplyDate, 'supplyDate') !== null) return bad('supplyDate is a valid YYYY-MM-DD date');
+  if (line.partner !== undefined && (typeof line.partner !== 'string' || line.partner.length === 0)) return bad('partner is a non-empty string');
+  if (line.project !== undefined && (typeof line.project !== 'string' || line.project.length === 0)) return bad('project is a non-empty string');
   if (STORED_ONLY_KEYS.some((k) => k in line)) return bad('an intent line carries side and amount, never debit, credit or a trace');
   return null;
 }
@@ -193,6 +212,8 @@ function preparedToLine(l: PreparedLine): LineInput {
     if (l.taxAmount !== null) out.taxAmount = norm(l.taxAmount);
     if (l.supplyDate !== null) out.supplyDate = l.supplyDate;
   }
+  if (l.partner !== null) out.partner = l.partner;
+  if (l.project !== null) out.project = l.project;
   return out;
 }
 
@@ -204,6 +225,20 @@ type Expanded = { ok: true; own: LineInput[]; caption: ComposeCaptionOk | null }
  * One intent line's own booked lines (never the counter: the entry's other lines are that), with its
  * caption. A line without a code, or with a code of kind 'none', is its amount on its side.
  */
+/**
+ * A46 K2 (US-A46.85): an intent's partner rides the expanded lines of its own account, never a VAT leg. An intent
+ * without one returns the lines untouched, so every answer without a partner is byte-identical to today.
+ */
+function withPartner(own: LineInput[], line: IntentLine): LineInput[] {
+  const partner = line.partner;
+  const project = line.project;
+  if (partner === undefined && project === undefined) return own;
+  // D285 KR1 (US-A01.K28): the project rides the same lines as the partner, never a VAT leg.
+  return own.map((l) =>
+    l.account === line.account ? { ...l, ...(partner !== undefined ? { partner } : {}), ...(project !== undefined ? { project } : {}) } : l,
+  );
+}
+
 function expandIntent(ctx: WorkspaceContext, date: string, line: IntentLine, vatIds: Map<string, string>, i: number): Expanded {
   const plain = (): LineInput => {
     const out: LineInput = { account: line.account };
@@ -260,6 +295,10 @@ function expandIntent(ctx: WorkspaceContext, date: string, line: IntentLine, vat
   // Nothing visible is dropped: a cost centre with no line of its own account to ride is refused.
   if (line.costCenter !== undefined && !keepsOwnAccount) {
     return { ok: false, error: err('cost_center_unplaced', { line: i, account: line.account, costCenter: line.costCenter }) };
+  }
+  // D285 KR1: the same for a project, which rides only a line of the intent's own account.
+  if (line.project !== undefined && !keepsOwnAccount) {
+    return { ok: false, error: err('project_unplaced', { line: i, account: line.account, project: line.project }) };
   }
 
   const priced = computeLineTax(ctx, {
@@ -349,7 +388,8 @@ function inStoredOrder(ctx: WorkspaceContext, entryId: string | undefined, lines
   if (entryId === undefined) return lines;
   const rows = ctx.store.db
     .prepare(
-      `SELECT l.account_id, l.debit_minor, l.credit_minor, l.cost_center_id, l.tax_code, l.tax_base_minor, l.tax_amount_minor, l.supply_date
+      `SELECT l.account_id, l.debit_minor, l.credit_minor, l.cost_center_id, l.tax_code, l.tax_base_minor, l.tax_amount_minor, l.supply_date,
+              l.ic_partner_company, l.project_id
          FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
         WHERE e.workspace_id = ? AND e.id = ? AND e.status = 'draft' ORDER BY l.rowid`,
     )
@@ -362,6 +402,8 @@ function inStoredOrder(ctx: WorkspaceContext, entryId: string | undefined, lines
     tax_base_minor: number | null;
     tax_amount_minor: number | null;
     supply_date: string | null;
+    ic_partner_company: string | null;
+    project_id: string | null;
   }[];
   if (rows.length !== lines.length) return lines;
   const pool = lines.map((l) => ({ l, key: signature(l) }));
@@ -375,6 +417,8 @@ function inStoredOrder(ctx: WorkspaceContext, entryId: string | undefined, lines
     if (r.tax_base_minor !== null) stored.taxBase = r.tax_base_minor;
     if (r.tax_amount_minor !== null) stored.taxAmount = r.tax_amount_minor;
     if (r.supply_date !== null) stored.supplyDate = r.supply_date;
+    if (r.ic_partner_company !== null) stored.partner = r.ic_partner_company;
+    if (r.project_id !== null) stored.project = r.project_id;
     const at = pool.findIndex((p) => p.key === signature(stored));
     if (at < 0) return lines;
     ordered.push((pool.splice(at, 1)[0] as { l: LineInput }).l);
@@ -387,7 +431,12 @@ function inStoredOrder(ctx: WorkspaceContext, entryId: string | undefined, lines
  * is the entry's transaction currency when a caller composes a foreign-currency booking (the bank inbox's
  * preview of a line in its Bankkonto's own foreign currency, D175); absent, the base currency, as always.
  */
-export function expandEntry(ctx: WorkspaceContext, input: Omit<ComposeExpandInput, 'mode'>, opts: { currency?: string } = {}): Result<ComposeExpandOk> {
+export function expandEntry(
+  ctx: WorkspaceContext,
+  input: Omit<ComposeExpandInput, 'mode'>,
+  opts: { currency?: string } = {},
+  door?: ManualDoor,
+): Result<ComposeExpandOk> {
   const guard = requireDate(input.date, 'date') ?? optionalId(input.entryId, 'entryId');
   if (guard) return guard;
   if (!Array.isArray(input.lines)) return err('invalid_input', { field: 'lines', reason: 'lines must be an array' });
@@ -415,7 +464,7 @@ export function expandEntry(ctx: WorkspaceContext, input: Omit<ComposeExpandInpu
       captions.push(expanded.error);
       continue;
     }
-    composed.push(...expanded.own);
+    composed.push(...withPartner(expanded.own, line as IntentLine));
     captions.push(expanded.caption);
   }
 
@@ -429,9 +478,10 @@ export function expandEntry(ctx: WorkspaceContext, input: Omit<ComposeExpandInpu
     // Every business source previews identically (only the engine-only correction and closing sources
     // are treated differently by the gate), so the composer's own source stands for all of them.
     source: 'manual',
+    ...(input.activityMove !== undefined ? { activityMove: input.activityMove } : {}),
     lines: composed.map((l) => ({ ...l })),
     ...(opts.currency !== undefined ? { currency: opts.currency } : {}),
-  });
+  }, undefined, door);
   if (preview.ok) {
     return ok<ComposeExpandOk>({
       mode: 'expand',
@@ -465,6 +515,8 @@ interface Stored {
   taxBase: number | null;
   taxAmount: number | null;
   supplyDate: string | null;
+  partner: string | null;
+  project: string | null;
   verbatim: LineInput;
 }
 
@@ -492,6 +544,10 @@ function normaliseStored(lines: readonly StoredLineInput[]): Stored[] | Err {
     if (taxBase !== null) verbatim.taxBase = norm(taxBase);
     if (taxAmount !== null) verbatim.taxAmount = norm(taxAmount);
     if (supplyDate !== null) verbatim.supplyDate = supplyDate;
+    const partner = str(l.partner);
+    if (partner !== null) verbatim.partner = partner;
+    const project = str(l.project);
+    if (project !== null) verbatim.project = project;
     out.push({
       index: i,
       account: l.account,
@@ -502,6 +558,8 @@ function normaliseStored(lines: readonly StoredLineInput[]): Stored[] | Err {
       taxBase,
       taxAmount,
       supplyDate,
+      partner,
+      project,
       verbatim,
     });
   }
@@ -519,6 +577,8 @@ function signature(l: LineInput): string {
     l.taxBase === undefined ? null : norm(l.taxBase),
     l.taxAmount === undefined ? null : norm(l.taxAmount),
     l.supplyDate ?? null,
+    l.partner ?? null,
+    l.project ?? null,
   ]);
 }
 
@@ -558,12 +618,16 @@ export function decomposeEntry(ctx: WorkspaceContext, input: Omit<ComposeDecompo
     entryId = entry.id;
     status = entry.status;
     date = entry.date;
+    // KR1-C2: a line's project through THE reader (the column, else the link), as `get_entry` answers it, so a line
+    // posted before the column and linked by `project_line_link` keeps its project when rebooked from here.
+    const projects = projectsOfEntry(ctx, entry.id);
     raw = (
       ctx.store.db
         .prepare(
-          'SELECT account_id, debit_minor, credit_minor, cost_center_id, tax_code, tax_base_minor, tax_amount_minor, supply_date FROM journal_line WHERE entry_id = ? ORDER BY rowid',
+          'SELECT id, account_id, debit_minor, credit_minor, cost_center_id, tax_code, tax_base_minor, tax_amount_minor, supply_date, ic_partner_company FROM journal_line WHERE entry_id = ? ORDER BY rowid',
         )
         .all(entry.id) as {
+        id: string;
         account_id: string;
         debit_minor: number;
         credit_minor: number;
@@ -572,6 +636,7 @@ export function decomposeEntry(ctx: WorkspaceContext, input: Omit<ComposeDecompo
         tax_base_minor: number | null;
         tax_amount_minor: number | null;
         supply_date: string | null;
+        ic_partner_company: string | null;
       }[]
     ).map((r) => ({
       account: r.account_id,
@@ -582,6 +647,8 @@ export function decomposeEntry(ctx: WorkspaceContext, input: Omit<ComposeDecompo
       taxBase: r.tax_base_minor,
       taxAmount: r.tax_amount_minor,
       supplyDate: r.supply_date,
+      partner: r.ic_partner_company,
+      project: projects.get(r.id) ?? null,
     }));
   } else {
     const guard = requireDate(input.date, 'date');
@@ -621,6 +688,8 @@ export function decomposeEntry(ctx: WorkspaceContext, input: Omit<ComposeDecompo
         taxCode: t.taxCode as string,
         ...(t.supplyDate !== null ? { supplyDate: t.supplyDate } : {}),
         ...(t.costCenter !== null ? { costCenter: t.costCenter } : {}),
+        ...(t.partner !== null ? { partner: t.partner } : {}),
+        ...(t.project !== null ? { project: t.project } : {}),
       };
       const expanded = expandIntent(ctx, date, intent, vatIds, t.index);
       if (!expanded.ok) return null;
@@ -677,7 +746,15 @@ export function decomposeEntry(ctx: WorkspaceContext, input: Omit<ComposeDecompo
     if (used.has(s.index)) continue;
     if (s.taxCode === null && s.side !== null && s.supplyDate === null) {
       // An untagged line with an amount is that amount on its side.
-      intent.push({ account: s.account, side: s.side, amount: s.amount, gross: true, ...(s.costCenter !== null ? { costCenter: s.costCenter } : {}) });
+      intent.push({
+        account: s.account,
+        side: s.side,
+        amount: s.amount,
+        gross: true,
+        ...(s.costCenter !== null ? { costCenter: s.costCenter } : {}),
+        ...(s.partner !== null ? { partner: s.partner } : {}),
+        ...(s.project !== null ? { project: s.project } : {}),
+      });
       continue;
     }
     // Everything else (an amount-less draft line, an unpaired tagged line) stays exactly as stored.
@@ -693,9 +770,10 @@ export function decomposeEntry(ctx: WorkspaceContext, input: Omit<ComposeDecompo
 }
 
 /** The verb: `mode` selects `expand` or `decompose`. Reads only. */
-export function composeEntry(ctx: WorkspaceContext, input: ComposeEntryInput): Result<ComposeEntryOk> {
+export function composeEntry(ctx: WorkspaceContext, input: ComposeEntryInput, door?: ManualDoor): Result<ComposeEntryOk> {
   if (typeof input !== 'object' || input === null) return err('invalid_input', { field: 'mode' });
-  if (input.mode === 'expand') return expandEntry(ctx, input);
+  // A46 K2 (r8, N1): the caller's door is forwarded, never named here, so the composer's verdict is the post's.
+  if (input.mode === 'expand') return expandEntry(ctx, input, {}, door);
   if (input.mode === 'decompose') return decomposeEntry(ctx, input);
   return err('invalid_input', { field: 'mode', reason: 'mode is expand or decompose' });
 }

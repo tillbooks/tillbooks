@@ -5,7 +5,7 @@
  * renders, and the methods panel toggles enablement (gated behind manage_master_data).
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -150,6 +150,68 @@ describe('AssetDepreciation', () => {
     expect(asked.some((a) => a.action === 'asset_depreciation_schedule' && a.input.assetId === 'as_1')).toBe(true);
   });
 
+  it('shows the stored rate and sends no value of the asset: the run could not take it', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderSurface(baseCanned({ asset_list: ok({ assets: [{ ...ASSET, depreciationMethod: 'declining_balance', decliningRateBp: 2500 }], total: 1 }) }), asked);
+    const user = userEvent.setup();
+    await screen.findByText(de.assets.depreciation.methods.title);
+    await pickOption(user, de.assets.depreciation.assetLabel, 'as_1');
+    const rate = await screen.findByText(de.assets.depreciation.rate);
+    expect(rate.nextElementSibling?.textContent).toBe('25 %');
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+    for (const a of asked.filter((x) => /asset_depreciation_(preview|schedule)/.test(x.action))) {
+      expect(a.input).not.toHaveProperty('paramsByAsset');
+      expect(a.input).not.toHaveProperty('params');
+    }
+    // The plan is the one of the runs to come, as in the register.
+    expect(asked.find((a) => a.action === 'asset_depreciation_schedule')?.input.catchUp).toBe(true);
+  });
+
+  it('takes the units of the period, the one figure the run takes too, and shows the stored total', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderSurface(baseCanned({ asset_list: ok({ assets: [{ ...ASSET, depreciationMethod: 'units_of_production', totalEstimatedUnits: 100_000 }], total: 1 }) }), asked);
+    const user = userEvent.setup();
+    await screen.findByText(de.assets.depreciation.methods.title);
+    await pickOption(user, de.assets.depreciation.assetLabel, 'as_1');
+    expect((await screen.findByText(de.assets.depreciation.totalUnits)).nextElementSibling?.textContent).toBe('100000');
+    const boxes = screen.getAllByRole('spinbutton');
+    expect(boxes).toHaveLength(1);
+    await user.type(boxes[0] as HTMLElement, '2500');
+    await user.click(screen.getByRole('button', { name: new RegExp(de.assets.depreciation.refresh) }));
+    await waitFor(() => expect(asked.filter((a) => a.action === 'asset_depreciation_preview').pop()?.input.unitsByAsset).toEqual({ as_1: 2500 }));
+  });
+
+  it.each([
+    [false, de.assets.depreciation.termsOn, '/settings/buchhaltung?focus=assets.method_change'],
+    [true, de.assets.depreciation.termsGo, '/assets?asset=as_1'],
+  ])('a missing total of the asset has its way on (Methode ändern on: %s)', async (on, name, href) => {
+    const missing = ok({ results: [{ assetId: 'as_1', period: '2026-07', method: 'units_of_production', amountRappen: 0, isFinal: false, projectedNbvAfterRappen: 1_250_000, reason: 'missing_units_estimate', explanation: 'assets.depreciation.reason.missing_units_estimate' }] });
+    renderSurface(
+      baseCanned({
+        asset_list: ok({ assets: [{ ...ASSET, depreciationMethod: 'units_of_production' }], total: 1 }),
+        asset_depreciation_preview: missing,
+        settings_get: (input) => ok({ setting: { key: input.key, value: on } }),
+      }),
+    );
+    const user = userEvent.setup();
+    await screen.findByText(de.assets.depreciation.methods.title);
+    await pickOption(user, de.assets.depreciation.assetLabel, 'as_1');
+    expect(await screen.findByRole('link', { name })).toHaveAttribute('href', href);
+  });
+
+  it('Aktualisieren reads the asset again, so its book value is the one after the last run', async () => {
+    let nbv = 1_250_000;
+    renderSurface(baseCanned({ asset_list: () => ok({ assets: [{ ...ASSET, netBookValueRappen: nbv }], total: 1 }) }));
+    const user = userEvent.setup();
+    await screen.findByText(de.assets.depreciation.methods.title);
+    await pickOption(user, de.assets.depreciation.assetLabel, 'as_1');
+    const value = async () => (await screen.findByText(de.assets.depreciation.nbv, { selector: 'dt' })).nextElementSibling?.textContent;
+    expect(await value()).toMatch(/12.500\.00/);
+    nbv = 1_231_250;
+    await user.click(screen.getByRole('button', { name: new RegExp(de.assets.depreciation.refresh) }));
+    await waitFor(async () => expect(await value()).toMatch(/12.312\.50/));
+  });
+
   it('shows a structured reason when a period yields no depreciation', async () => {
     const canned = baseCanned({
       asset_depreciation_preview: ok({
@@ -188,6 +250,14 @@ describe('AssetDepreciation', () => {
     await waitFor(() =>
       expect(asked.some((a) => a.action === 'asset_depreciation_method_set_enabled' && a.input.methodKey === 'declining_balance' && a.input.enabled === false)).toBe(true),
     );
+  });
+
+  it('a box says it alone: no «Ja» or «Nein» beside it', async () => {
+    renderSurface(baseCanned());
+    const panel = (await screen.findByRole('heading', { name: de.assets.depreciation.methods.title })).closest('section') as HTMLElement;
+    expect(within(panel).getAllByRole('checkbox')).toHaveLength(METHODS.length);
+    expect(within(panel).queryByText(de.assets.depreciation.yes)).toBeNull();
+    expect(within(panel).queryByText(de.assets.depreciation.no)).toBeNull();
   });
 
   it("keeps the 'none' method toggle disabled (it can never be switched off)", async () => {

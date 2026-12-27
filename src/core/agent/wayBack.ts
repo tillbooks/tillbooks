@@ -41,15 +41,56 @@ export const WAY_BACK_SELF = 'self';
  * without one is refused.
  */
 export const SELF_CORRECTABLE: readonly string[] = [
+  // US-B00.16: the newest estimate of what is still to come counts; the earlier ones stay readable.
+  'project_estimate_set',
+  // A46 K1: a member's next dated row corrects the last one; the earlier row stays in `group_history`.
+  'group_member_set',
+  // A46 K2: each call appends a new version of a group row (or a receiver's map row); the earlier one stays.
+  'group_setting_set',
+  'group_grant_set',
+  'group_account_set',
+  'account_mapping_set',
+  'group_rate_set',
+  'ic_partner_set',
+  'ic_vat_map_set',
   // D237: a second correction books a fresh correcting entry that moves the bill back (to the old account, or
   // to the old VAT code), so the verb undoes itself; the void reverses all of them.
   'reclassify_vendor_bill',
   'correct_vendor_bill_vat',
   'vat_configure',
+  'vat_filing_rhythm_set',
   // Q04 (D242): each call appends a new version; the earlier one stays readable (`history`).
   'payroll_profile_set',
   'payroll_absence_detail_set',
-  'comment_entry',
+  'withdraw_note',
+  // US-J02.7: a send with takeBack moves the goods back as a fresh pair; the first pair stays.
+  'stock_request_send',
+  // US-J02.8: a booking with takeBack books movements the other way; the first ones stay.
+  'stock_repeat_book',
+  // US-J02.10: takeBack reverses the entry of a kept deposit; the first entry stays.
+  'container_keep',
+  // US-J02.9: goods that come back from a project are a return of their own; the movement that took them stays.
+  'inventory_move',
+  // US-J01.14: merging back writes a fresh pair of movements; the first pair stays.
+  'lot_merge',
+  // A43 §2a: a newer statement, or `withdraw`, replaces one.
+  'state_settlement_reading',
+  'state_settlement_numbers',
+  'state_settlement_pair',
+  'answer_settlement_sale',
+  // Q04 (D282, L2): a wage type or a statutory override is corrected by a newer version or override; the earlier
+  // stays readable (`history`, `overrides`).
+  'payroll_wagetype_set',
+  'payroll_statutory_set',
+  // Q04 L3: a newer row corrects, ends or withdraws the one it names; a payroll year is confirmed again.
+  'payroll_person_pay_set',
+  'payroll_insurer_set',
+  'payroll_year_open',
+  // Q04 L4: the next calculation is a new version of the draft; a newer import replaces or withdraws the one it names.
+  'payroll_run_calculate',
+  'payroll_ytd_import',
+  // Q04 L5: the choices of a year are changed back by the next row.
+  'payroll_year_choices_set',
   'propose_dunning_run',
   'liquidity_plan_propose',
   'contacts_log_activity',
@@ -60,14 +101,17 @@ export const SELF_CORRECTABLE: readonly string[] = [
   'pipeline_stages_upsert',
   'update_recurring_schedule',
   'delivery_note_create',
+  'delivery_note_set_shipping',
   'sales_order_update',
+  'sales_order_set_dates',
+  'sales_order_reserve_lots',
   'attach_receipt',
   'capture_extract',
   'supplier_price_upsert',
   'inventory_valuation_set_default',
   'inventory_valuation_set_item_method',
-  'inventory_valuation_create',
   'payroll_handoff_export',
+  'receipts_export',
   'wage_file_upload',
   // Q05 (D242): a later declaration of the year's AHV wage supersedes the earlier one, which stays readable.
   'payroll_ahv_declared_set',
@@ -77,6 +121,7 @@ export const SELF_CORRECTABLE: readonly string[] = [
   'time_update',
   'rate_card_upsert',
   'hr_employee_upsert',
+  'hr_employments_set',
   'expense_line_upsert',
   'expense_category_upsert',
   'hr_employee_archive',
@@ -113,7 +158,6 @@ export const LAPSES_BY_ITSELF: readonly string[] = ['files_upload_begin', 'files
 export const MAP_RESOLUTIONS: Readonly<Record<string, { readonly map: readonly string[]; readonly why: string }>> = {
   fx_revaluation_reverse: { map: ['post_entry'], why: 'classed final, and a final write lists no way back' },
   issue_dunning_run: { map: ['dunning_fee_reverse (the fee only)'], why: 'classed final; the map named prose, not a verb' },
-  inventory_valuation_create: { map: [], why: 'a correctable write needs a way back: a fresh draft run; the earlier draft stays listed and a stale one refuses to post' },
   asset_depreciation_run_create: { map: [], why: 'a correctable write needs a way back: a create over corrected asset data is a new run (the selection hash covers every amount); the draft stays listed' },
   migration_check_step: { map: [], why: 'a correctable write needs a way back: every check is an append-only snapshot, so a re-run adds one; or the control is waived' },
   wage_file_upload: { map: [], why: 'a correctable write needs a way back: every upload is its own payroll_wage_file record with an audit row, so a corrected file is a new upload' },
@@ -139,9 +183,12 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   set_fiscal_config: ['self'],
   set_vat_method: ['self'],
   set_creditor_profile: ['self'],
+  set_invoice_account: ['self'],
   update_company_profile: ['self'],
   create_account: ['delete_account', 'archive_account'],
   update_account: ['self', 'account_set_tax_default'],
+  // D285 KR2 (US-A01.K31): the answer names the previous rule; setting it again is the way back.
+  account_axis_rule_set: ['self'],
   archive_account: ['unarchive_account'],
   unarchive_account: ['archive_account'],
   create_cost_center: ['delete_cost_center', 'archive_cost_center'],
@@ -150,48 +197,65 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   post_entry: ['reverse_entry'],
   reverse_entry: ['post_entry'],
   save_draft: ['self', 'delete_draft'],
+  save_opening_draft: ['self', 'delete_opening_draft'],
   close_month: ['reopen_month'],
   reopen_month: ['close_month', 'lock_period'],
   lock_period: ['unlock_period', 'close_month'],
   unlock_period: ['lock_period', 'close_month'],
   vat_seed_defaults: ['vat_code_deactivate'],
   vat_configure: ['self'],
+  vat_filing_rhythm_set: ['self'],
   vat_saldo_declaration_basis: ['self'],
   vat_due_extend: ['self'],
+  vat_box_add: ['vat_box_remove'],
+  vat_box_remove: ['vat_box_add'],
+  state_reversal_method: ['self'],
+  vat_mark_paid: ['self'],
+  vat_no_code_state: ['self'],
   vat_code_upsert: ['vat_code_deactivate'],
   vat_code_deactivate: ['vat_code_reactivate'],
   vat_code_reactivate: ['vat_code_deactivate'],
-  account_set_tax_default: ['self'],
-  record_exchange_rate: ['import_exchange_rates'],
+  // An archived code is no new proposal, so the way back to one starts with bringing it back.
+  account_set_tax_default: ['self', 'vat_code_reactivate'],
+  record_exchange_rate: ['exchange_rate_correct', 'import_exchange_rates'],
+  exchange_rate_correct: ['self', 'record_exchange_rate'],
   set_fx_method: ['self'],
   import_exchange_rates: ['record_exchange_rate'],
+  load_exchange_rates: ['record_exchange_rate'],
   post_fx_revaluation: ['fx_revaluation_reverse'],
   set_opening_balances: ['reverse_entry'],
   import_opening_balances: ['reverse_entry'],
   onboard_client: ['archive_workspace'],
   archive_workspace: ['self'],
-  comment_entry: ['self'],
-  flag_entry: ['approve_entry'],
+  comment_entry: ['withdraw_note'],
+  withdraw_note: ['self'],
+  flag_entry: ['unflag_entry'],
+  unflag_entry: ['flag_entry'],
   approve_entry: ['flag_entry'],
-  prepare_period: ['approve_entry'],
+  approve_entries: ['flag_entry'],
+  prepare_period: ['unflag_entry'],
   set_agent_dial: ['self'],
   reject_drafted_action: ['approve_drafted_action'],
   reject_drafted_actions: ['approve_drafted_action'],
+  undo_bookings: ['post_entry', 'book_bank_line', 'approve_drafted_action'],
   agent_ask: ['agent_prose_delete'],
   reports_save: ['reports_delete'],
-  reports_update: ['self'],
+  reports_update: ['reports_restore', 'self'],
+  reports_restore: ['self'],
   reports_duplicate: ['reports_delete'],
   reports_run: ['reports_delete'],
-  reports_schedule: ['self'],
+  reports_schedule: ['reports_restore', 'self'],
   set_ebill_config: ['self'],
   set_bank_sync_schedule: ['self'],
   confirm_statement_gap: ['revoke_statement_gap_confirmation'],
   revoke_statement_gap_confirmation: ['confirm_statement_gap'],
   accrual_create: ['accrual_discard'],
+  accrual_update: ['self'],
   accrual_post: ['accrual_reverse'],
   accrual_reverse: ['accrual_create', 'accrual_post'],
   accrual_discard: ['accrual_create'],
   provision_create: ['provision_discard'],
+  provision_update: ['self'],
   provision_post: ['provision_reverse', 'provision_release'],
   provision_release: ['provision_release_reverse'],
   provision_reverse: ['provision_create', 'provision_post'],
@@ -200,10 +264,12 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   vat_settlement_post: ['vat_settlement_reverse'],
   vat_settlement_reverse: ['vat_settlement_post'],
   record_payment: ['reverse_payment'],
-  allocate_payment: ['reverse_payment'],
+  allocate_payment: ['release_payment_allocation', 'reverse_payment'],
+  release_payment_allocation: ['allocate_payment'],
   reverse_payment: ['record_payment'],
   set_write_off_threshold: ['self'],
   set_aging_bucket_config: ['self'],
+  open_items_followup: ['self', 'tasks_cancel'],
   create_bank_account: ['archive_bank_account', 'update_bank_account'],
   update_bank_account: ['self'],
   set_bank_opening_balance: ['reverse_entry'],
@@ -211,6 +277,14 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   unarchive_bank_account: ['archive_bank_account'],
   set_dunning_config: ['self'],
   propose_dunning_run: ['self'],
+  // D344: while the run is a proposal, the same act sets it back.
+  dunning_run_edit: ['self'],
+  dunning_run_exclude: ['self'],
+  // D344: the record is changed by the same verb and ended by the other; an ended one is opened again (`reopen`).
+  record_held_back: ['self', 'settle_held_back'],
+  settle_held_back: ['record_held_back'],
+  // D344: the next agreement counts, and `takeBack` returns to the invoice's own day.
+  extend_invoice_due_date: ['self'],
   // D169: a reversed fee is never un-reversed (the mirror is owned); a fee that is due after all is
   // booked again by hand.
   dunning_fee_reverse: ['post_entry'],
@@ -238,9 +312,21 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   resolve_settlement_event: ['self'],
   // A42: an ignore is undone by an include, and back.
   set_settlement_event_ignored: ['self'],
+  // A43 §2a: a statement by the next one; what it or a row taken in by hand booked, by the reversal of the entry.
+  state_settlement_reading: ['self', 'reverse_entry'],
+  answer_settlement_rows: ['reverse_entry'],
+  // A43 §2b: the payment a sale made is reversed as every payment, a sale booked as its own by its entry; the answer is withdrawn.
+  answer_settlement_sale: ['self', 'reverse_payment', 'reverse_entry'],
+  state_settlement_numbers: ['self', 'reverse_payment', 'reverse_entry'],
+  // A43 §2c: a statement by the next one or `withdraw`; what it booked by reversing the entry.
+  state_settlement_pair: ['self', 'reverse_entry'],
+  // A43 §2d: what it booked, by the entry or the invoice payment.
+  book_settlement_sales: ['reverse_entry', 'reverse_payment'],
   confirm_match: ['reopen_bank_line'],
   create_entry_for_txn: ['reopen_bank_line'],
   book_bank_line: ['reopen_bank_line', 'reverse_payment'],
+  // A42 section 19: «Keine Auszahlung» is taken back by the other answer.
+  answer_bank_line_payout: ['self'],
   ignore_bank_line: ['reopen_bank_line'],
   // D178 point 19: a duplicate answer is undone by reopening the ignored line; a distinct one by deciding again.
   resolve_possible_duplicate: ['reopen_bank_line', 'self'],
@@ -270,6 +356,31 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   unarchive_contact: ['archive_contact'],
   create_document: ['transition_document'],
   update_document: ['self'],
+  // D00 US-D00.54 (G0): taking the item changes rewrites a draft's filled price or VAT code; the draft stays a
+  // draft, so the earlier line values are patched back with update_document (the take guards exactly as it does).
+  document_item_changes_apply: ['update_document'],
+  // A10 D315: every stored change of a draft is one entry of its history, and document_undo takes it back.
+  document_edit: ['document_undo'],
+  document_undo: ['self', 'document_restore'],
+  document_restore: ['document_undo'],
+  // A10 US-A10.33: a saved set is changed or removed again; lines added to a draft order are taken out with its update.
+  line_set_save: ['self', 'line_set_delete'],
+  sales_order_add_line_set: ['sales_order_update'],
+  // A10 US-A10.34: the word is set back with another change; both stay on record.
+  issued_document_edit: ['self'],
+  // D00 G3 (US-D00.44): a site row is set back with another item_site_set (null clears a field to the item's value).
+  item_site_set: ['self'],
+  // D03 US-D03.42: the answer carries the list before (`previous`); set it again.
+  item_substitute_set: ['self'],
+  // D03 US-D03.55: the answer carries the days before (`previous`); set them again.
+  customer_days_left_set: ['self'],
+  // D03 US-D03.43: an agreement is saved again as it was, and one that was closed is opened with reopen. A call-off is taken
+  // back by cancelling the order it made.
+  sales_agreement_save: ['self', 'sales_agreement_close'],
+  sales_agreement_close: ['self'],
+  sales_agreement_call_off: ['sales_order_cancel'],
+  // D00 G3 (US-D00.53): a copied row is set back with item_site_set (null clears a field to the item's value).
+  item_copy_to_sites: ['item_site_set'],
   // C02 S5.2: a converted quote stays converted after its target is cancelled; the way out is a new
   // draft with the same lines (duplicate_document), to send and accept again.
   convert_document: ['update_document', 'transition_document', 'create_document', 'duplicate_document'],
@@ -281,6 +392,12 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   // books the reversing entry, the original stays on record) or corrected by a credit note.
   transition_document: ['self', 'issue_credit_note'],
   contacts_tag: ['update_contact'],
+  contact_template_save: ['self', 'contact_template_delete'],
+  contacts_set_head_office: ['self'],
+  // D343: a block, a day and a limit are set again; a decided limit is set again too.
+  contacts_set_standing: ['self'],
+  contacts_set_credit_limit: ['self'],
+  contacts_decide_credit_limit: ['contacts_set_credit_limit'],
   contacts_log_activity: ['self'],
   contacts_import: ['archive_contact'],
   deals_create: ['deals_mark'],
@@ -325,10 +442,15 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   retainer_run_due: ['create_credit_note', 'issue_credit_note'],
   sales_order_create: ['sales_order_cancel'],
   sales_order_from_quote: ['sales_order_cancel', 'duplicate_document'],
+  sales_order_confirm: ['sales_order_unconfirm', 'sales_order_cancel'],
+  sales_order_unconfirm: ['sales_order_confirm'],
   sales_order_cancel: ['sales_order_create', 'sales_order_confirm'],
   sales_order_invoice: ['update_document', 'transition_document'],
   delivery_note_create: ['self'],
   sales_order_update: ['self'],
+  sales_order_set_dates: ['self'],
+  sales_order_reserve_lots: ['self'],
+  delivery_note_set_shipping: ['self'],
   sales_order_close_remainder: ['sales_order_update', 'sales_order_create'],
   sales_order_duplicate: ['sales_order_cancel'],
   sales_order_hold: ['sales_order_release'],
@@ -342,6 +464,11 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   // absolute setters (call again); a migrated write-off is corrected by a manual entry booking it back.
   update_vendor_bill_draft: ['void_vendor_bill'],
   update_vendor_bill_reference: ['self'],
+  change_vendor_bill_due_date: ['self'],
+  correct_vendor_bill: ['void_vendor_bill', 'post_vendor_bill'],
+  drop_vendor_paper: ['set_vendor_paper'],
+  set_vendor_paper: ['drop_vendor_paper'],
+  set_vendor_bill_parts: ['self'],
   set_vendor_bill_hold: ['self'],
   write_off_migrated_vendor_bill: ['post_entry'],
   // D237: a reclass is undone by reclassifying back; a VAT correction by correcting to the old code; a void
@@ -356,21 +483,28 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   reject_vendor_bill: ['self'],
   reclassify_vendor_bill: ['self', 'void_vendor_bill'],
   correct_vendor_bill_vat: ['self', 'void_vendor_bill'],
-  // A49: a draft or a posted credit is voided; a set-off is released by voiding the credit; a refund is
+  // A49: a draft or a posted credit is voided; a set-off is released, and set off again; a refund is
   // reversed as an entry (the credit then reopens); a void is undone by recording the credit again.
   create_vendor_credit: ['void_vendor_credit'],
   post_vendor_credit: ['void_vendor_credit'],
-  apply_vendor_credit: ['void_vendor_credit'],
+  apply_vendor_credit: ['release_vendor_credit_application', 'void_vendor_credit'],
+  release_vendor_credit_application: ['apply_vendor_credit'],
   refund_vendor_credit: ['reverse_entry'],
   void_vendor_credit: ['create_vendor_credit', 'post_vendor_credit'],
   release_payment_batch: ['discard_payment_batch'],
+  mark_payment_advice_sent: ['self'],
   // A status report that took a bill out of a run or reversed its payment: the bill is batched again.
   import_pain002: ['create_payment_batch'],
-  // A47: an Anzahlung is voided; a set-off and a refund are reversed as entries (the record follows the ledger).
+  // A47: an Anzahlung is voided; a set-off is released, and set off again; a refund and a write-off are taken back with every
+  // entry they booked, or, with a single one, reversed as an entry (the record follows the ledger).
   create_supplier_prepayment: ['void_supplier_prepayment'],
-  apply_supplier_prepayment: ['reverse_entry'],
+  create_supplier_prepayment_invoice: ['void_vendor_bill'],
+  apply_supplier_prepayment: ['release_supplier_prepayment_application', 'reverse_entry'],
+  release_supplier_prepayment_application: ['apply_supplier_prepayment'],
   release_bill_retention: ['void_vendor_bill'],
-  refund_supplier_prepayment: ['reverse_entry'],
+  refund_supplier_prepayment: ['release_supplier_prepayment_use', 'reverse_entry'],
+  write_off_supplier_prepayment: ['release_supplier_prepayment_use', 'reverse_entry'],
+  release_supplier_prepayment_use: ['refund_supplier_prepayment', 'write_off_supplier_prepayment'],
   void_supplier_prepayment: ['create_supplier_prepayment'],
   capture_document: ['capture_discard'],
   capture_extract: ['self', 'capture_discard'],
@@ -429,12 +563,24 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   po_bill_draft: ['void_vendor_bill'],
   create_item: ['delete_item', 'archive_item'],
   update_item: ['self'],
+  // D00 US-D00.25: the way back is an entry itself, and is put back by the same verb.
+  item_history_restore: ['self'],
   archive_item: ['unarchive_item'],
   unarchive_item: ['archive_item'],
   item_categories_upsert: ['self', 'item_categories_delete'],
   price_lists_upsert: ['self', 'price_lists_delete'],
   item_components_set: ['self'],
   price_lists_set_price: ['price_lists_unset_price'],
+  // D00 G1: a unit is set again or removed (remove: true, same verb); a group row is unset; a decision is not taken
+  // back, the row is priced again (a new row) or closed (unset, accepted by another person).
+  item_unit_set: ['self'],
+  // D00 G1 (row kopf-uom-site): a company conversion is set again or removed (remove: true, same verb).
+  unit_conversion_set: ['self'],
+  price_lists_set_group_price: ['price_lists_unset_price'],
+  price_change_decide: ['price_lists_set_price', 'price_lists_unset_price'],
+  // D04.4a: a draft is written again or dropped, a dropped one written anew.
+  price_rules_draft: ['self', 'price_rules_drop'],
+  price_rules_drop: ['price_rules_draft'],
   // D00 S5a: a bulk act goes back through revertOf (the verb again, restoring the recorded before values); a bulk
   // archive also through unarchive_item.
   items_bulk_update: ['self', 'unarchive_item'],
@@ -444,7 +590,9 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   items_import_preview: [],
   stock_location_upsert: ['location_archive'],
   stock_move: ['inventory_adjust', 'inventory_move'],
+  stock_stocktake_open: ['stock_stocktake_cancel'],
   stock_stocktake_count: ['self'],
+  stock_stocktake_cancel: ['stock_stocktake_open'],
   warehouse_create: ['warehouse_set_default', 'warehouse_archive'],
   warehouse_update: ['self'],
   warehouse_set_default: ['self'],
@@ -457,20 +605,44 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   item_set_tracking_mode: ['self'],
   lot_create: ['lot_archive'],
   lot_update: ['self'],
+  lot_item_days_set: ['self'],
   lot_set_status: ['self'],
   lot_archive: ['lot_set_status'],
+  // US-J01.14: goods that came out of a lot go back into it with the same verb, as a fresh pair of movements.
+  lot_merge: ['self'],
   serial_create: ['serial_set_status'],
   serial_create_bulk: ['serial_set_status'],
   serial_update: ['self'],
   serial_set_status: ['self'],
   serial_archive: ['serial_set_status'],
-  inventory_move: ['inventory_adjust', 'serial_set_status'],
+  // US-J02.9: goods taken for a project come back with the same verb, naming the same project.
+  inventory_move: ['inventory_adjust', 'serial_set_status', 'self'],
   inventory_transfer: ['inventory_adjust', 'stock_move'],
+  // US-J02.7: a request is saved again as it was, a closed one is opened with reopen, a send is taken back with takeBack.
+  stock_request_save: ['self', 'stock_request_close'],
+  stock_request_send: ['self'],
+  stock_request_close: ['self'],
+  // US-J02.8: a repeat is saved again as it was, a closed one is opened with reopen, a skipped day is offered again with
+  // offerAgain, and a booking is taken back with takeBack.
+  stock_repeat_save: ['self', 'stock_repeat_close'],
+  stock_repeat_book: ['self'],
+  stock_repeat_skip: ['self'],
+  stock_repeat_close: ['self'],
+  // US-J02.10.
+  container_set: ['self'],
+  container_fill: ['document_undo'],
+  container_follow: ['document_undo'],
+  container_return: ['transition_document'],
+  container_keep: ['self'],
   inventory_set_config: ['self'],
   inventory_valuation_method_set_enabled: ['self'],
   inventory_valuation_set_default: ['self'],
   inventory_valuation_set_item_method: ['self'],
-  inventory_valuation_create: ['self'],
+  inventory_writedown_set: ['inventory_writedown_release'],
+  inventory_writedown_release: ['inventory_writedown_set'],
+  inventory_writedown_takeover: ['inventory_writedown_set', 'inventory_writedown_release'],
+  inventory_valuation_create: ['inventory_valuation_discard'],
+  inventory_valuation_discard: ['inventory_valuation_create'],
   inventory_valuation_post: ['inventory_valuation_reverse'],
   inventory_valuation_reverse: ['inventory_valuation_create', 'inventory_valuation_post'],
   inventory_valuation_opening: ['inventory_valuation_reverse'],
@@ -491,6 +663,7 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   tasks_snooze: ['self', 'tasks_update'],
   tasks_cancel: ['tasks_create'],
   payroll_handoff_export: ['self'],
+  receipts_export: ['self'],
   wage_journal_post: ['wage_journal_reverse'],
   // D171: a reversed wage journal is never un-reversed (the mirror is owned); the corrected journal is
   // posted again from the payroll system.
@@ -508,15 +681,42 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   // Q04 (D242): a wrong profile or absence detail is corrected by a new version; the past stays readable.
   payroll_profile_set: ['self'],
   payroll_absence_detail_set: ['self'],
+  // Q04 (D282, L2): a version or an override is corrected by the next one; a retired type is taken back into use by
+  // `payroll_wagetype_set` with `reactivate: true`.
+  payroll_wagetype_set: ['self'],
+  payroll_wagetype_retire: ['payroll_wagetype_set'],
+  payroll_statutory_set: ['self'],
+  // Q04 L3: a row is corrected, ended or withdrawn by a newer row that names it; a year is confirmed again.
+  payroll_person_pay_set: ['self'],
+  payroll_insurer_set: ['self'],
+  payroll_year_open: ['self'],
+  // Q04 L4: a draft is calculated again or discarded; a released run is taken back while nothing is posted or paid
+  // (`payroll_run_create` with `reopenRunId`) and corrected by a new run once it is paid.
+  payroll_run_create: ['payroll_run_discard'],
+  payroll_run_calculate: ['self'],
+  payroll_run_review: ['payroll_run_calculate', 'payroll_run_discard'],
+  payroll_run_release: ['payroll_run_create', 'payroll_run_correct'],
+  payroll_run_correct: ['payroll_run_discard'],
+  payroll_run_post: ['payroll_run_reverse'],
+  payroll_run_reverse: ['payroll_run_post'],
+  payroll_run_pay: ['reverse_entry'],
+  payroll_run_discard: ['payroll_run_create'],
+  payroll_ytd_import: ['self'],
+  payroll_year_choices_set: ['self'],
   // Q02 (D242): a run or an advance is taken back by reversing its entry (the month is then free again); a
   // profile or a slip by recording a new version.
   payroll_net_pay: ['reverse_entry'],
   payroll_advance_post: ['reverse_entry'],
+  // Lohn US-Q02.9 (D282): a settlement is taken back by reversing its entry, which re-opens its amount.
+  payroll_claim_settle: ['reverse_entry'],
   payroll_payout_profile_set: ['self'],
   payroll_slip_file: ['self'],
   project_create: ['project_delete'],
   project_update: ['self'],
   project_set_status: ['self'],
+  project_addition_add: ['project_addition_withdraw'],
+  project_addition_withdraw: ['project_addition_add'],
+  project_estimate_set: ['self'],
   project_phase_add: ['project_phase_update', 'project_delete'],
   project_phase_update: ['self'],
   // D239 (B00): a reopen is closed again by status; a copy, a project from a quote or a deleted phase go by
@@ -549,7 +749,8 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   billing_release_credited_time: ['billing_generate_invoice'],
   billing_generate_fixed_fee: ['transition_document'],
   billing_generate_milestone: ['transition_document'],
-  hr_employee_upsert: ['self'],
+  hr_employee_upsert: ['self', 'hr_employments_set'],
+  hr_employments_set: ['self'],
   hr_absence_record: ['hr_absence_cancel'],
   hr_absence_cancel: ['hr_absence_record'],
   expense_claim_create: ['expense_claim_cancel'],
@@ -570,6 +771,7 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   hr_employee_archive: ['self'],
   hr_absence_end: ['hr_absence_cancel', 'hr_absence_record'],
   expense_advance_pay: ['reverse_payment'],
+  expense_debt_settle: ['reverse_entry'],
   expense_claim_approve_many: ['expense_claim_reverse'],
   asset_category_create: ['asset_category_archive'],
   asset_category_update: ['self'],
@@ -585,6 +787,7 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   asset_location_archive: ['asset_location_create'],
   asset_transfer: ['self'],
   asset_depreciation_run_create: ['self'],
+  asset_depreciation_run_input_save: ['self'],
   asset_depreciation_run_post: ['asset_depreciation_run_reverse'],
   asset_depreciation_run_reverse: ['asset_depreciation_run_create', 'asset_depreciation_run_post'],
   asset_dispose: ['asset_transaction_reverse'],
@@ -602,7 +805,10 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   asset_split: ['asset_transaction_reverse'],
   asset_private_share_post: ['asset_private_share_reverse'],
   asset_private_share_reverse: ['asset_private_share_post'],
+  asset_reduce_cost: ['asset_transaction_reverse'],
   asset_method_change: ['self'],
+  asset_cost_center_shares_set: ['self'],
+  asset_plan_set: ['self'],
   // D241 an-run-auto: a prepared draft posts nothing; one over data corrected since is a new create (its selection
   // hash covers every amount), the run_create reasoning.
   asset_depreciation_run_prepare: ['asset_depreciation_run_create'],
@@ -634,14 +840,25 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   implementation_parallel_check: ['implementation_signoff_record'],
   export_workspace: ['delete_backup'],
   create_backup: ['delete_backup'],
+  check_backup: ['self'],
+  try_backup: ['self'],
   restore_backup: ['archive_workspace'],
   sync_publish_disable: ['sync_publish_enable'],
   advance_move_step: ['self'],
   env_switch: ['self'],
+  env_rename: ['self'],
   env_create: ['env_delete'],
   invite_member: ['revoke_member'],
   accept_invite: ['revoke_member'],
   set_role: ['self'],
+  // D278 V1 / D281 V5 (Verwaltung): each is undone by itself with the earlier value.
+  set_member_suspended: ['self'],
+  set_member_expiry: ['self'],
+  set_role_action_rights: ['self'],
+  // US-A24.29, .28, .88: the swapped rights, the archive of the copy, and each person's earlier value.
+  set_role_area: ['self'],
+  copy_role: ['archive_role'],
+  set_members: ['self'],
   revoke_member: ['invite_member', 'accept_invite'],
   // D264: a minted token is undone by revoking it; a revoked one is replaced by minting a new one
   // (the secret is shown once, so a revoked token is never restored).
@@ -651,7 +868,9 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   archive_role: ['define_role'],
   define_field: ['archive_field'],
   confirm_field: ['archive_field'],
-  archive_field: ['define_field'],
+  archive_field: ['restore_field'],
+  restore_field: ['archive_field'],
+  update_field: ['self'],
   set_field_value: ['self'],
   create_saved_view: ['delete_saved_view', 'update_saved_view'],
   update_saved_view: ['self'],
@@ -682,7 +901,11 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   folders_upsert: ['self', 'folders_delete'],
   folders_delete: ['folders_upsert'],
   checklist_start: ['checklist_abandon'],
+  closing_assign: ['self'],
   checklist_item_complete: ['checklist_item_reopen'],
+  checklist_step_save: ['self', 'checklist_step_remove'],
+  checklist_step_remove: ['checklist_step_save'],
+  checklist_note_save: ['self'],
   checklist_item_skip: ['checklist_item_reopen', 'checklist_item_complete'],
   checklist_item_reopen: ['checklist_item_complete'],
   voice_build: ['self'],
@@ -692,16 +915,46 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   // default; a reset goes back by setting the value it removed.
   settings_set: ['self', 'settings_reset'],
   settings_reset: ['settings_set'],
+  // M01 US-M01.10 (D278.7): an instance setting goes back the same way, one level up (instance_settings_history
+  // names the previous value).
+  instance_settings_set: ['self', 'instance_settings_reset'],
+  instance_settings_reset: ['instance_settings_set'],
+  // M01 US-M01.47, .48: a role goes back by its earlier definition or a retire, a retired one is revived by naming it;
+  // an entry goes back by its earlier until or by taking it away, a taken one by giving it again.
+  instance_role_define: ['self', 'instance_role_retire'],
+  instance_role_retire: ['instance_role_define'],
+  instance_role_assign: ['self', 'instance_role_unassign'],
+  instance_role_unassign: ['instance_role_assign'],
   // G23 (D230): a form layout goes back by setting the previous layout (forms_history names it) or by a reset;
   // a reset by setting the layout it removed. A package goes back item by item through each item's own verb,
   // with the from its preview listed (a field def it added is archived).
   forms_set: ['self', 'forms_reset'],
   forms_reset: ['forms_set'],
   config_apply: ['settings_set', 'settings_reset', 'forms_set', 'forms_reset', 'define_field', 'archive_field'],
+  config_revert: ['self'],
   // D178 point 7: a preference goes back by setting the previous value (the answer names it) or by a reset
   // to the default; a reset goes back by setting the value it removed.
   prefs_set: ['self', 'prefs_reset'],
   prefs_reset: ['prefs_set'],
+  // D303 Insights: the board is a preference. An add goes back by removing the chart, a remove by adding it at its
+  // answered position, a change by sending its answered `previous` fields, an arrangement by the previous order and
+  // sizes, a reset by re-adding the charts (or prefs_set of the board), a cleared mark or a look by setting them again.
+  insights_chart_add: ['insights_chart_remove'],
+  insights_chart_remove: ['insights_chart_add'],
+  insights_chart_update: ['self'],
+  insights_board_arrange: ['self'],
+  insights_board_reset: ['prefs_set'],
+  insights_marks_clear: ['insights_chart_update'],
+  insights_refresh_mark: ['prefs_set'],
+  // turnover-2: the Umsatz board goes back the same ways, and an earlier board can be put back whole.
+  turnover_chart_add: ['turnover_chart_remove'],
+  turnover_chart_remove: ['turnover_chart_add'],
+  turnover_chart_update: ['self'],
+  turnover_board_arrange: ['self'],
+  turnover_board_reset: ['turnover_board_restore'],
+  turnover_board_restore: ['self'],
+  turnover_marks_clear: ['turnover_board_restore'],
+  turnover_start_set: ['self'],
   // N00: a note goes back by setting its previous text (the history names it) or by archiving it; an
   // archive goes back by setting the note again on its id, which brings it back active.
   hausbuch_note_set: ['self', 'hausbuch_note_archive'],
@@ -713,6 +966,12 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   // the rule earns it anew). A schedule goes back by setting the previous one again or by clearing it; a
   // cleared schedule goes back by setting it again.
   grant_rule_autobook: ['revoke_rule_autobook'],
+  set_rule_autobook_ceiling: ['self', 'revoke_rule_autobook'],
+  switch_on_restored_autobook: ['revoke_rule_autobook'],
+  // Each right goes back where it is set: the rule's grant ends, the setting, the family, the contact or the schedule is set again.
+  apply_restored_agent_powers: ['revoke_rule_autobook', 'settings_set', 'set_agent_dial', 'update_contact', 'disable_automation_rule', 'update_recurring_schedule', 'set_vorlage_schedule'],
+  leave_restored_agent_powers_off: ['reopen_restored_agent_powers'],
+  reopen_restored_agent_powers: ['leave_restored_agent_powers_off'],
   revoke_rule_autobook: ['grant_rule_autobook'],
   set_vorlage_schedule: ['self', 'clear_vorlage_schedule'],
   clear_vorlage_schedule: ['set_vorlage_schedule'],
@@ -757,6 +1016,9 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   // D236 Einkauf (supplier slice): a ranking is set again; an imported price is superseded by a newer one;
   // an imported draft order is cancelled.
   supplier_price_rank_set: ['self'],
+  supplier_minimum_set: ['self'],
+  po_hold: ['po_release'],
+  po_release: ['po_hold'],
   supplier_price_import: ['self', 'supplier_price_upsert'],
   po_import: ['po_cancel'],
   // D236 Einkauf (REQ): a reorder draft or an alternative is a D02 draft, taken back by cancelling it; a policy by
@@ -772,12 +1034,30 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   supplier_return_create: ['supplier_return_cancel'],
   supplier_return_update: ['self'],
   supplier_return_send: ['supplier_return_reverse'],
+  supplier_return_ask: ['supplier_return_agree', 'supplier_return_decline', 'supplier_return_cancel'],
+  supplier_return_agree: ['supplier_return_ask'],
+  supplier_return_decline: ['supplier_return_ask'],
   supplier_return_cancel: ['supplier_return_create'],
   supplier_return_reverse: ['supplier_return_create', 'supplier_return_send'],
   supplier_return_link_credit: ['self'],
   supplier_return_close: ['supplier_return_reopen'],
   supplier_return_reopen: ['supplier_return_close'],
   supplier_bonus_agreement_set: ['self'],
+  // A46 K1: a group's set-up is corrected by its members' dated rows (method `excluded`, an end date); a row by
+  // the next row. Nothing in any company's books moves, so there is nothing to reverse there.
+  group_set: ['group_member_set'],
+  group_member_set: ['self'],
+  // A46 K2: a version is corrected by the next version; the chart, once copied, account by account.
+  group_setting_set: ['self'],
+  group_grant_set: ['self'],
+  group_chart_set: ['group_account_set'],
+  group_account_set: ['self'],
+  account_mapping_set: ['self'],
+  group_rate_set: ['self'],
+  ic_partner_set: ['self'],
+  ic_vat_map_set: ['self'],
+  ic_document_send: ['transition_document'],
+  ic_document_take: ['ic_document_reject'],
 };
 
 /** The registry facts `wayBackProblems` needs about one verb (an `ActionDef` satisfies it). */

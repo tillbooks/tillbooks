@@ -25,12 +25,15 @@ import { postEntryInternal, YEAR_CLOSE_POST_SCOPE } from '../../dist/core/ledger
 import { ACTIONS } from '../../dist/api/registry.js';
 import { setup, idOf } from './a03-support.mjs';
 
+/** A day on which the years these tests seal are over (D328). */
+const YEAR_OVER = '2027-02-15T00:00:00.000Z';
+
 let seq = 0;
 const key = (tag) => `r6-${tag}-${(seq += 1)}`;
 
 /** A book with one 2026 expense (6500 CHF 50.00 paid from 1000), ready to close. */
 function book() {
-  const w = setup();
+  const w = setup({ at: YEAR_OVER });
   const acc = (n) => idOf(w.byNumber, n);
   const expense = postEntry(w.ctx, {
     date: '2026-03-01', source: 'manual', description: 'Büromaterial', idempotencyKey: key('exp'),

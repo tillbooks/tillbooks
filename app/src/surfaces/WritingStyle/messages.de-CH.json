@@ -85,7 +85,7 @@
       "updates": "Neue Modelle kommen, wenn du die Entwurfs-Engine aktualisierst. TILL sucht nicht online danach."
     },
     "download": {
-      "once": "Dies wird einmal heruntergeladen. Danach verbindet sich die Engine nie wieder."
+      "once": "Das Modell wird einmal heruntergeladen. Danach verbindet sich die Engine nie wieder."
     }
   },
   "help": {

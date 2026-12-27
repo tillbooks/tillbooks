@@ -74,7 +74,75 @@ export type JournalEntry = {
    * client-composed row that has never been near the engine.
    */
   currency?: string | null;
-} & JournalEntryFx;
+} & JournalEntryFx &
+  Partial<JournalEntryFacts>;
+
+/** One side of an entry in the list (`journalFacts.ts`): its main account, and how many further ones stand there. */
+export interface JournalSideAccount {
+  accountId: string;
+  number: string;
+  name: string;
+  more: number;
+}
+/** The other half of a reversal pair. */
+export interface JournalPairLink {
+  entryId: string;
+  number: string | null;
+  date: string;
+}
+/** The facts `list_journal` and `journal_summary` put on every row; `get_entry` does not carry them, so they are optional. */
+export interface JournalEntryFacts {
+  debitAccount: JournalSideAccount | null;
+  creditAccount: JournalSideAccount | null;
+  kind: string;
+  sourceLink: { kind: string; id: string; label: string | null; route: string } | null;
+  partner: string | null;
+  receipt: { state: 'attached' | 'source' | 'missing' | 'none'; count: number };
+  noteCount: number;
+  reversedBy: JournalPairLink | null;
+  reverses: JournalPairLink | null;
+  /** The text is withheld from this seat: it can name a payer. */
+  descriptionHidden?: true;
+}
+
+/** Equal bookings in one line (`journal_summary`). It names a kind and accounts, never a text. */
+export interface JournalFold {
+  key: string;
+  kind: string;
+  debitAccount: JournalSideAccount | null;
+  creditAccount: JournalSideAccount | null;
+  count: number;
+  sum: number;
+  from: string;
+  to: string;
+  missingReceipts: number;
+}
+export type JournalItem = { fold: JournalFold } | { entry: JournalEntry };
+export interface JournalValueCount {
+  value: string;
+  label?: string;
+  count: number;
+}
+export type JournalHeadValues = Record<'text' | 'debit' | 'credit' | 'amount' | 'receipt', readonly JournalValueCount[]>;
+
+/** A note on a posted entry, and who takes the entry back when `reverse_entry` refuses it (`get_entry`). */
+export interface EntryNote {
+  id: string;
+  /** Null with `textHidden`: withheld from this seat with the entry's own text. */
+  text: string | null;
+  textHidden?: true;
+  kind: string;
+  by: string | null;
+  source: string;
+  at: string;
+}
+export interface ReversalOwner {
+  verb: string;
+  bankTxnId?: string;
+  dataClasses?: readonly string[];
+  /** The payment, supplier invoice, document or dunning run that owns the entry. */
+  recordId?: string;
+}
 
 /**
  * A posted or draft line as returned inside `get_entry`. Amounts are integer minor units.
@@ -90,6 +158,10 @@ export interface EntryLine {
   id?: string;
   entryId?: string;
   account: string;
+  /** A46 K2 (US-A46.85): the partner company of a line on a Konzernkonto (`get_entry`). */
+  partner?: string | null;
+  /** D285 KR1: the project of an income or expense line (`get_entry`). */
+  project?: string | null;
   costCenter?: string | null;
   debit?: number | null;
   credit?: number | null;
@@ -134,6 +206,8 @@ export interface Account {
   vatCodeDefault?: string | null;
   /** Whether a cost centre may ride this account (A01 `cost_center_allowed`). */
   costCenterAllowed?: boolean;
+  /** A46 K2 (US-A46.84): a Konzernkonto, whose lines may name the partner company (`list_accounts`). */
+  icAccount?: boolean;
 }
 
 

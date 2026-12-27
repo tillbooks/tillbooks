@@ -130,7 +130,7 @@ export const STUDIO_KEY_FRAGMENT = 'k';
 
 /** The link a person opens the Studio through: the base URL plus the key in the fragment. */
 export function studioLink(baseUrl: string, studioKey: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}/#${STUDIO_KEY_FRAGMENT}=${studioKey}`;
+  return `${baseUrl.replace(/(?<!\/)\/+$/, '')}/#${STUDIO_KEY_FRAGMENT}=${studioKey}`;
 }
 
 /**
@@ -142,7 +142,7 @@ export const STUDIO_TICKET_FRAGMENT = 't';
 
 /** The link that opens the Studio with a one-time ticket. */
 export function studioTicketLink(baseUrl: string, ticket: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}/#${STUDIO_TICKET_FRAGMENT}=${ticket}`;
+  return `${baseUrl.replace(/(?<!\/)\/+$/, '')}/#${STUDIO_TICKET_FRAGMENT}=${ticket}`;
 }
 
 /** The key's entropy in bytes: 256 bits. */

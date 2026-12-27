@@ -35,36 +35,63 @@ import type { WorkspaceContext } from '../context.js';
 import { bookToday } from './documentNumbering.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { postEntry, statesConversionBasis } from '../ledger/postEntry.js';
+import { carryCostCentre, statesConversionBasis } from '../ledger/postEntry.js';
 import { requireString, optionalText } from '../ledger/inputGuards.js';
 import { reverseOwnedEntry, DOCUMENT_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { parseRate, convertMinor, RATE_ONE } from '../fx/rateMath.js';
 import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
 // D249: a LEAF of payments (SQL only), so no cycle through the payments barrel.
-import { writtenOffNetByPosition, hasLiveWriteOff } from '../payments/writeOffReads.js';
+import { writtenOffNetByPosition, hasLiveWriteOff, liveSkonto } from '../payments/writeOffReads.js';
 import { getSetting } from '../settings/settings.js';
 import { computeLineTax } from '../vat/applyVat.js';
 import { apportionNet } from './apportion.js';
-import { createDocument, transitionDocument, getDocument, lineSupplyDate, passWarnings } from './document.js';
+import { copyLineDecided, createDocument, transitionDocument, getDocument, lineSupplyDate, passWarnings } from './document.js';
 import type { DocumentRow, DocumentPoster, DocumentLineInput } from './document.js';
+import type { DocumentLineStampColumns } from './lineCopy.js';
+import { copyCreditedParts, issuedCreditNotePdf, writeIssuedArtifacts } from './issuedArtifacts.js';
+import type { VatTraceRow } from './vatRows.js';
 // D192: a LEAF of the assets module (it imports nothing from sales or payments), so no cycle.
 import { invoiceClearedByDisposal } from '../assets/invoiceClearing.js';
+import { creditsQuantity } from './creditLine.js';
+import { costCentreOf } from './documentCostCentre.js';
+import { deniedByLoss, depositLossDetail, depositPositions, lossAgainstDeposits, outByDay, outFrom } from './containerDeposits.js';
 import { linkCreditLines, validateCreditOrderLines } from './orderInvoiceLink.js';
 import type { CreditOrderLine } from './orderInvoiceLink.js';
-// G05: the template seam (layout-only footer lines; see the A11 note on `resolveRenderTemplate`).
-import { resolveRenderTemplate } from '../customization/documentTemplates.js';
+import {
+  changedSinceDraft,
+  keepTakenOverAnswer,
+  keptTakenOverAnswer,
+  measuredCredit,
+  settledBeforeStart,
+  takenOverPlanRefusal,
+  takenOverRefusal,
+  takenOverRevenueAccount,
+  vatReportedRefusal,
+  type CreditMeasure,
+} from './takenOverCredit.js';
+import { isTakenOver, takenOverClasses } from './takenOverVat.js';
+import { vatReportedAnswerOf, type VatReportedAnswer } from '../vat/measuredBack.js';
+import { judgeOrderEffect, returnRefusal } from './orderCredit.js';
+import { lineGross, nextPart, type BilledSoFar, type OrderAmount } from './lineAmount.js';
+import { DISCOUNT, discountMinorOf, discountOf, offOf, type SettledDiscount } from './lineDiscount.js';
+import { discountOfPart } from './orderDiscount.js';
+import { whole } from './unitMath.js';
 import {
   accountByNumber,
   verifyPostedEntryIsOurs,
-  pdfEscape,
-  buildMinimalPdf,
 } from './invoice.js';
+import { postEvent } from '../ledger/postingRules/door.js';
 
 /** The statuses of a referencing credit note that do NOT consume creditable amount. */
 const CREDIT_COUNTING_EXCLUDED = ['draft', 'cancelled'] as const;
 
-interface DocumentLineRow {
+/** D00 G1 (R1): the row carries every stamp `copyLine` reads (`SELECT *`), typed so the copy sees them. */
+interface DocumentLineRow extends DocumentLineStampColumns {
+  /** D00 US-D00.56: the cost the invoice line was issued at, carried by the credit copy. */
+  cost_price_minor?: number | null;
+  cost_source?: string | null;
+  supply_period_end?: string | null;
   id: string;
   document_id: string;
   position: number;
@@ -76,8 +103,15 @@ interface DocumentLineRow {
   tax_code: string | null;
   supply_date: string | null;
   credited_line_position: number | null;
+  /** D04.3a. */
+  discount_kind: string | null;
+  discount_value: number | null;
+  discount_qty: number | null;
   /** The revenue account an issued INVOICE line booked (stamped at issue); NULL before the column. */
   revenue_account_id: string | null;
+  /** `source` on a credited quantity, `typed` on a credited amount; NULL before the column (`creditsQuantity`). */
+  price_origin?: string | null;
+  cost_center_id?: string | null;
 }
 
 function readDocRow(ctx: WorkspaceContext, id: string): DocumentRow | undefined {
@@ -95,8 +129,8 @@ function readLines(ctx: WorkspaceContext, documentId: string): DocumentLineRow[]
 }
 
 /**
- * Is this invoice one a credit note may reference? A posted, non-cancelled invoice in THIS
- * workspace. A foreign id and a nonexistent id earn the SAME rejection (§H-TENANT: ids are never
+ * Is this invoice one a credit note may reference? A non-cancelled invoice in THIS workspace that was posted, or taken
+ * over from another program (G21: it posted nothing, its amount stands in the opening entry; `takenOverCredit.ts`). A foreign id and a nonexistent id earn the SAME rejection (§H-TENANT: ids are never
  * probeable across tenants), and the rejection names what is wrong rather than throwing.
  */
 function creditableInvoice(
@@ -108,7 +142,7 @@ function creditableInvoice(
   if (invoice.type !== 'invoice') {
     return { refusal: err('invoice_not_creditable', { fromInvoiceId: invoiceId, reason: 'not_an_invoice' }) };
   }
-  if (invoice.posted_entry_id === null || invoice.status === 'draft') {
+  if ((invoice.posted_entry_id === null && !isTakenOver(invoice)) || invoice.status === 'draft') {
     return {
       refusal: err('invoice_not_creditable', {
         fromInvoiceId: invoiceId,
@@ -126,8 +160,10 @@ function creditableInvoice(
       }),
     };
   }
+  const settledBefore = isTakenOver(invoice) ? settledBeforeStart(ctx, invoice) : null;
+  if (settledBefore !== null) return { refusal: settledBefore };
   // D249 guard 2, `payments.credit_after_write_off = refuse`: a live write-off is undone before a credit.
-  if (getSetting<string>(ctx, 'payments.credit_after_write_off') === 'refuse' && hasLiveWriteOff(ctx, invoiceId)) {
+  if (getSetting<string>(ctx, 'payments.credit_after_write_off') === 'refuse' && (hasLiveWriteOff(ctx, invoiceId) || lossAgainstDeposits(ctx, invoiceId) !== null)) {
     return {
       refusal: err('invoice_not_creditable', {
         fromInvoiceId: invoiceId,
@@ -154,17 +190,69 @@ function pinnedSupplyDate(line: DocumentLineRow, invoice: DocumentRow): string |
   return lineSupplyDate(line, invoice) ?? invoice.issue_date ?? null;
 }
 
-function cloneLine(line: DocumentLineRow, invoice: DocumentRow, quantityMilli?: number): DocumentLineInput {
-  return {
-    itemId: line.item_id,
-    description: line.description,
-    quantityMilli: quantityMilli ?? line.quantity_milli,
-    unitPriceMinor: line.unit_price_minor,
-    taxCode: line.tax_code,
+function cloneLine(ctx: WorkspaceContext, line: DocumentLineRow, invoice: DocumentRow, quantityMilli?: number): { ok: true; line: DocumentLineInput } | { ok: false; result: Result } {
+  // D00 G1 (R1, critic F1): through A10's one line copy, so the credit line mirrors the invoice line's stamps (unit,
+  // factor, price row, the fill stamps and the issued cost, US-D00.48 and A13): 2 boxes credit as 2 boxes, not as 2
+  // pieces at the box price. v4.2 N3: a partial quantity travels as the copy's restated figure, decided (E1).
+  const copied = copyLineDecided(ctx, line, 'credit', {}, quantityMilli !== undefined ? { quantityMilli } : undefined);
+  if (!copied.ok) return copied;
+  return { ok: true, line: {
+    ...copied.line,
     supplyDate: pinnedSupplyDate(line, invoice),
     // §4b.1, the attribution: which invoice position this credit line derives from. The one writer.
     creditedLinePosition: line.position,
-  };
+    // D04.3a: a part of a line takes its part of the discount; the whole line keeps the invoice's own.
+    ...(quantityMilli !== undefined && quantityMilli !== line.quantity_milli ? { [DISCOUNT]: discountOfCredit(ctx, invoice, line, quantityMilli) } : {}),
+  } };
+}
+
+/** The quantity of each invoice position OTHER issued, non-cancelled credit notes gave back, by position (`creditsQuantity`). */
+function creditedQuantityByPosition(ctx: WorkspaceContext, invoiceId: string, excludeId: string): Map<number, number> {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT il.position, il.quantity_milli AS billedMilli, il.unit_price_minor AS billedPriceMinor,
+              dl.quantity_milli AS quantityMilli, dl.unit_price_minor AS unitPriceMinor, dl.price_origin AS priceOrigin
+         FROM document_line dl
+         JOIN document d ON d.id = dl.document_id AND d.workspace_id = dl.workspace_id
+         JOIN document_line il ON il.workspace_id = dl.workspace_id AND il.document_id = d.credited_document_id AND il.position = dl.credited_line_position
+        WHERE dl.workspace_id = ? AND d.credited_document_id = ? AND d.id <> ?
+          AND d.status NOT IN (${CREDIT_COUNTING_EXCLUDED.map(() => '?').join(', ')})`,
+    )
+    .all(ctx.workspaceId, invoiceId, excludeId, ...CREDIT_COUNTING_EXCLUDED) as { position: number; billedMilli: number; billedPriceMinor: number; quantityMilli: number; unitPriceMinor: number; priceOrigin: string | null }[];
+  const back = new Map<number, number>();
+  for (const r of rows) {
+    if (!creditsQuantity(r, { quantityMilli: r.billedMilli, unitPriceMinor: r.billedPriceMinor })) continue;
+    back.set(r.position, (back.get(r.position) ?? 0) + r.quantityMilli);
+  }
+  return back;
+}
+
+/**
+ * What the credits of an invoice line that are not cancelled gave back of it by quantity (D04.3a, §4.10 point 4). Drafts count,
+ * or two made side by side would come to a Rappen too much; when they leave less than `asked`, only the issued ones do.
+ */
+function creditedParts(ctx: WorkspaceContext, invoice: DocumentRow, line: DocumentLineRow, asked: number): BilledSoFar {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT dl.quantity_milli AS quantityMilli, dl.unit_price_minor AS unitPriceMinor, dl.price_origin AS priceOrigin, dl.line_total_minor AS netMinor, d.status
+         FROM document_line dl JOIN document d ON d.workspace_id = dl.workspace_id AND d.id = dl.document_id
+        WHERE dl.workspace_id = ? AND d.credited_document_id = ? AND d.type = 'credit_note' AND d.status <> 'cancelled' AND dl.credited_line_position = ?`,
+    )
+    .all(ctx.workspaceId, invoice.id, line.position) as { quantityMilli: number; unitPriceMinor: number; priceOrigin: string | null; netMinor: number; status: string }[];
+  const parts = rows.filter((r) => creditsQuantity(r, { quantityMilli: line.quantity_milli, unitPriceMinor: line.unit_price_minor }));
+  const sum = (of: typeof parts) => ({ milli: of.reduce((n, r) => n + r.quantityMilli, 0), netMinor: of.reduce((n, r) => n + r.netMinor, 0) });
+  const every = sum(parts);
+  const counted = line.quantity_milli - every.milli >= asked ? every : sum(parts.filter((r) => r.status !== 'draft'));
+  return { qty: whole(counted.milli), netMinor: counted.netMinor };
+}
+
+/** The discount of a credit over a part of an invoice line: the rule of the parts of an order line, the whole being the invoice line. */
+function discountOfCredit(ctx: WorkspaceContext, invoice: DocumentRow, line: DocumentLineRow, quantityMilli: number): SettledDiscount | null {
+  const discount = discountOf(line);
+  if (discount === null) return null;
+  const billed: OrderAmount = { qty: line.quantity_milli, unitPriceMinor: line.unit_price_minor, discount: { kind: 'amount', value: discountMinorOf(line), qty: line.quantity_milli } };
+  const netMinor = nextPart(billed, creditedParts(ctx, invoice, line, quantityMilli), whole(quantityMilli));
+  return discountOfPart(discount, lineGross(quantityMilli, line.unit_price_minor) - netMinor, quantityMilli);
 }
 
 /**
@@ -172,6 +260,84 @@ function cloneLine(line: DocumentLineRow, invoice: DocumentRow, quantityMilli?: 
  * credit notes, keyed by the invoice position their lines attribute to.
  */
 function creditedNetByPosition(ctx: WorkspaceContext, invoiceId: string, excludeId: string): Map<number, number> {
+  const taken = creditedBeforeSkonto(ctx, invoiceId, excludeId);
+  // N37: and what a Skonto took, so that no credit note gives back VAT the Skonto already released.
+  for (const s of skontoShares(ctx, invoiceId, taken)) taken.set(s.position, (taken.get(s.position) ?? 0) + s.netMinor);
+  return taken;
+}
+
+/** A share of a Skonto part on one invoice position. */
+interface SkontoShare {
+  position: number;
+  netMinor: number;
+  baseNetMinor: number;
+}
+
+/**
+ * N37 of the VAT benchmark: what the live Skonto of an invoice took of each position. Each stored part lies on the lines it was
+ * weighed from, by their net as invoiced and never above what is left of one (`taken`: credit notes, write-offs), so a line's
+ * share stays the same while the other lines are credited. A Skonto that names no line (from before the parts) has no share:
+ * only the whole invoice knows it (`skontoOf`).
+ */
+function skontoShares(ctx: WorkspaceContext, invoiceId: string, taken: ReadonlyMap<number, number>): SkontoShare[] {
+  const { parts } = liveSkonto(ctx, invoiceId);
+  if (parts.length === 0) return [];
+  const deposits = depositPositions(ctx, invoiceId);
+  const lines = readLines(ctx, invoiceId).filter((l) => !deposits.has(l.position));
+  const left = new Map(lines.map((l) => [l.position, Math.max(0, l.line_total_minor - (taken.get(l.position) ?? 0))]));
+  const out: SkontoShare[] = [];
+  for (const p of parts) {
+    const own = p.positions.length === 0 ? [...left.keys()] : p.positions.filter((n) => left.has(n));
+    const nets = own.map(() => 0);
+    const invoiced = own.map((n) => Math.max(0, lines.find((l) => l.position === n)?.line_total_minor ?? 0));
+    let open = p.netMinor;
+    while (open > 0) {
+      const room = own.map((n, i) => (left.get(n) as number) - (nets[i] as number));
+      const bounded = room.some((n) => n > 0);
+      const shares = apportionNet(open, bounded ? invoiced.map((n, i) => ((room[i] as number) > 0 ? n : 0)) : invoiced);
+      const given = shares.map((n, i) => (bounded ? Math.min(n, room[i] as number) : n));
+      const sum = given.reduce((n, v) => n + v, 0);
+      if (sum === 0) break;
+      given.forEach((n, i) => (nets[i] = (nets[i] as number) + n));
+      open -= sum;
+    }
+    const bases = apportionNet(p.baseNetMinor, nets);
+    own.forEach((position, i) => {
+      const netMinor = nets[i] as number;
+      if (netMinor === 0) return;
+      left.set(position, Math.max(0, (left.get(position) as number) - netMinor));
+      out.push({ position, netMinor, baseNetMinor: bases[i] as number });
+    });
+  }
+  return out;
+}
+
+/** What the live Skonto of an invoice took of it in all, stored by line or not. */
+function skontoOf(ctx: WorkspaceContext, invoiceId: string): { netMinor: number; taxMinor: number } {
+  const { parts, unstored } = liveSkonto(ctx, invoiceId);
+  return {
+    netMinor: parts.reduce((n, p) => n + p.netMinor, unstored?.netMinor ?? 0),
+    taxMinor: parts.reduce((n, p) => n + p.taxMinor, unstored?.taxMinor ?? 0),
+  };
+}
+
+/** `payments.credit_after_skonto` = `refuse`: an invoice with a live Skonto takes no credit note. A deposit carries none of it. */
+function skontoForbids(ctx: WorkspaceContext, invoiceId: string, positions: readonly (number | null)[]): Result | null {
+  if (getSetting<string>(ctx, 'payments.credit_after_skonto') !== 'refuse') return null;
+  const { paymentIds } = liveSkonto(ctx, invoiceId);
+  if (paymentIds.length === 0) return null;
+  const deposits = depositPositions(ctx, invoiceId);
+  if (positions.every((n) => n !== null && deposits.has(n))) return null;
+  return err('invoice_not_creditable', {
+    fromInvoiceId: invoiceId,
+    reason: 'skonto_taken',
+    paymentIds,
+    setting: 'payments.credit_after_skonto',
+    hint: 'reverse the payment with the Skonto (reverse_payment, or reopen_bank_line for a bank line) and record it without one, then credit the invoice',
+  });
+}
+
+function creditedBeforeSkonto(ctx: WorkspaceContext, invoiceId: string, excludeId: string): Map<number, number> {
   const rows = ctx.store.db
     .prepare(
       `SELECT dl.credited_line_position AS position, SUM(dl.line_total_minor) AS net
@@ -193,6 +359,8 @@ function creditedNetByPosition(ctx: WorkspaceContext, invoiceId: string, exclude
   for (const [position, net] of writtenOffNetByPosition(ctx, invoiceId)) {
     taken.set(position, (taken.get(position) ?? 0) + net);
   }
+  // J02 US-J02.10: a deposit line carries no piece of a write-off, so the loss is counted against it here.
+  for (const [position, minor] of deniedByLoss(ctx, invoiceId)) taken.set(position, (taken.get(position) ?? 0) + minor);
   return taken;
 }
 
@@ -209,14 +377,70 @@ export interface CreateCreditNoteInput {
   lines?: { position: number; quantityMilli?: number; soLineId?: string }[];
   /** Partial by amount: a NET amount in Rappen, apportioned over the REMAINING per-line nets. */
   amountMinor?: number;
+  /** US-D03.54: what became of the goods, on an invoice made from an order: `none`, `bill_again` or `goods_back`. */
+  orderEffect?: string;
   /** Free-text reason (Rückgabe, Kulanz, Korrektur); lands in `document.notes`. */
   reason?: string;
+  /** Of an invoice taken over from another program: how its VAT was reported there (`takenOverCredit.ts`). */
+  vatReported?: string;
+  /** With `vatReported` saldo: the rate it was reported at, in basis points. */
+  vatReportedSaldoRateBp?: number;
+  /** Of an invoice taken over: the revenue account it was booked to there. Without it, the company's default. */
+  revenueAccountId?: string;
   idempotencyKey?: string;
 }
 
 /** Abort the create transaction so a nested rejection is returned, never memoised as the key's result. */
 class CreateAbort {
   constructor(public readonly result: Result) {}
+}
+
+/**
+ * Of an invoice taken over: the answers a native one gives by its posting, or the refusal that says what is missing. Null
+ * for a native invoice, which takes neither of the two fields.
+ */
+function takenOverAnswers(
+  ctx: WorkspaceContext,
+  invoice: DocumentRow,
+  lines: readonly DocumentLineRow[],
+  input: CreateCreditNoteInput,
+): { accountId: string; from: string; answer: VatReportedAnswer | null } | { refusal: Result } | null {
+  if (!isTakenOver(invoice)) {
+    const field = (['vatReported', 'vatReportedSaldoRateBp', 'revenueAccountId'] as const).find((f) => input[f] !== undefined);
+    return field === undefined ? null : { refusal: err('invalid_input', { field, reason: 'only_for_an_invoice_taken_over' }) };
+  }
+  const answer = vatReportedAnswerOf(input);
+  if (answer !== null && 'invalid' in answer) return { refusal: answer.invalid };
+  if (input.revenueAccountId !== undefined && (typeof input.revenueAccountId !== 'string' || input.revenueAccountId === '')) return { refusal: err('invalid_input', { field: 'revenueAccountId' }) };
+  const today = bookToday(ctx);
+  const account = takenOverRevenueAccount(ctx, invoice, input.revenueAccountId, today);
+  if ('refusal' in account) return account;
+  const refused = takenOverRefusal(ctx, invoice, takenOverLines(invoice, lines), today);
+  return refused === null ? { ...account, answer } : { refusal: refused };
+}
+
+const takenOverLines = (invoice: DocumentRow, lines: readonly DocumentLineRow[]) =>
+  lines.map((l) => ({ position: l.position, netMinor: l.line_total_minor, taxCode: l.tax_code, supplyDate: pinnedSupplyDate(l, invoice) }));
+
+/** Ends the trial posting of a draft; its transaction never commits. */
+class TrialDone {
+  constructor(public readonly result: ReturnType<typeof measuredCredit>) {}
+}
+
+/** What the draft would give back if it were issued today: posted for a trial, read, and thrown away. */
+function trialOfTakenOver(ctx: WorkspaceContext, invoice: DocumentRow, creditId: string): { measure: CreditMeasure } | { refusal: Result } {
+  try {
+    ctx.store.discardingChanges(() =>
+      ctx.store.tx(() => {
+        const doc = { ...(readDocRow(ctx, creditId) as DocumentRow), issue_date: bookToday(ctx) };
+        throw new TrialDone(measuredCredit(ctx, invoice, takenOverLines(invoice, readLines(ctx, invoice.id)), creditId, bookToday(ctx), () => postCreditMirror(ctx, doc)));
+      }),
+    );
+  } catch (e) {
+    if (e instanceof TrialDone) return e.result;
+    throw e;
+  }
+  return { refusal: err('internal_error', { reason: 'the trial posting answered nothing' }) };
 }
 
 /**
@@ -241,15 +465,49 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
   const invoice = resolved.invoice;
   const invoiceLines = readLines(ctx, invoice.id);
   if (invoiceLines.length === 0) return err('needs_lines', { fromInvoiceId: invoice.id });
+  const takenOver = takenOverAnswers(ctx, invoice, invoiceLines, input);
+  if (takenOver !== null && 'refusal' in takenOver) return takenOver.refusal;
 
+  const deposits = depositPositions(ctx, invoice.id);
+  // N37 of the VAT benchmark: a line that is credited to its last piece gives back what a Skonto left of it, never the discount again.
+  const credited = creditedNetByPosition(ctx, invoice.id, 'none');
+  const lessSkonto = new Map<number, number>();
+  for (const s of skontoShares(ctx, invoice.id, creditedBeforeSkonto(ctx, invoice.id, 'none'))) lessSkonto.set(s.position, (lessSkonto.get(s.position) ?? 0) + s.netMinor);
+  const { unstored } = liveSkonto(ctx, invoice.id);
+  // What of each line is not given back because the Skonto took it (`skonto_minor`), for whoever asks whether it is given back whole.
+  const notGivenBack = new Map<number, number>();
+  const quantityBack = creditedQuantityByPosition(ctx, invoice.id, 'none');
+  const toItsLast = (line: DocumentLineRow | undefined, copy: DocumentLineInput): boolean => line !== undefined && (copy.quantityMilli as number) + (quantityBack.get(line.position) ?? 0) === line.quantity_milli;
+  const whatIsLeft = (line: DocumentLineRow, copy: DocumentLineInput): DocumentLineInput => {
+    const skonto = lessSkonto.get(line.position) ?? 0;
+    if (skonto === 0 || !toItsLast(line, copy)) return copy;
+    const left = line.line_total_minor - (credited.get(line.position) ?? 0);
+    const quantityMilli = copy.quantityMilli as number;
+    const gross = lineGross(quantityMilli, line.unit_price_minor);
+    const net = quantityMilli === line.quantity_milli ? line.line_total_minor : gross - offOf(quantityMilli, line.unit_price_minor, copy[DISCOUNT]);
+    // More than the Skonto is missing: another credit note took a part of it, and the issue says so (`over_credit`).
+    if (left < 0 || net <= left || net - left > skonto) return copy;
+    const off = gross - left;
+    // The whole Skonto, not `net - left`: pieces of a line round, and the line is given back whole with this one.
+    notGivenBack.set(line.position, skonto);
+    return { ...copy, [DISCOUNT]: { kind: 'amount', value: off, qty: null, offMinor: off } };
+  };
   let derived: DocumentLineInput[];
-  // D235 W0 (choice 5): the order lines whose goods come back; a credit naming none releases nothing.
+  // D235 W0 (choice 5): the order lines whose quantity may be billed again.
   let named: CreditOrderLine[] = [];
   if (mode === 'full') {
     if (input.lines !== undefined || input.amountMinor !== undefined) {
       return err('invalid_input', { field: 'mode', reason: 'full mode derives every line; pass mode partial to select' });
     }
-    derived = invoiceLines.map((l) => cloneLine(l, invoice));
+    derived = [];
+    for (const l of invoiceLines) {
+      // A deposit that was kept is earned: the rest of the line is credited.
+      const kept = (deposits.get(l.position)?.kept ?? 0) * 1000;
+      if (kept > 0 && kept >= l.quantity_milli) continue;
+      const c = kept > 0 ? cloneLine(ctx, l, invoice, l.quantity_milli - kept) : cloneLine(ctx, l, invoice);
+      if (!c.ok) return c.result;
+      derived.push(whatIsLeft(l, c.line));
+    }
   } else if (input.lines !== undefined) {
     if (input.amountMinor !== undefined) {
       return err('invalid_input', { field: 'amountMinor', reason: 'pass lines OR amountMinor, not both' });
@@ -259,6 +517,7 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
     }
     const byPosition = new Map(invoiceLines.map((l) => [l.position, l]));
     const seen = new Set<number>();
+    const givenBack = creditedQuantityByPosition(ctx, invoice.id, 'none');
     derived = [];
     named = [];
     for (const [index, sel] of input.lines.entries()) {
@@ -281,17 +540,35 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
       if (!Number.isInteger(quantity) || quantity <= 0) {
         return err('invalid_input', { field: `lines[${index}].quantityMilli`, position: sel.position });
       }
-      if (quantity > original.quantity_milli) {
+      // A free position has no money that runs out, so its quantity is what is left of it. A priced one is held to its net
+      // at the issue (`over_credit`), and its quantity again below it.
+      const free = original.unit_price_minor === 0 || (original.discount_kind !== null && original.line_total_minor === 0);
+      const deposit = deposits.get(sel.position);
+      // A container goes back whole: half a one would leave the debt account beside the count of what is out.
+      if (deposit !== undefined && quantity % 1000 !== 0) {
+        return err('invalid_input', { field: `lines[${index}].quantityMilli`, position: sel.position, reason: 'a container with a deposit is credited in whole pieces' });
+      }
+      const left =
+        deposit !== undefined
+          ? Math.max(0, original.quantity_milli - (givenBack.get(sel.position) ?? 0) - deposit.kept * 1000)
+          : free
+            ? Math.max(0, original.quantity_milli - (givenBack.get(sel.position) ?? 0))
+            : original.quantity_milli;
+      if (quantity > left) {
         return err('invalid_input', {
           field: `lines[${index}].quantityMilli`,
           position: sel.position,
-          max: original.quantity_milli,
+          max: left,
           reason: 'cannot credit more than the invoiced quantity',
         });
       }
-      derived.push(cloneLine(original, invoice, quantity));
+      const c = cloneLine(ctx, original, invoice, quantity);
+      if (!c.ok) return c.result;
+      derived.push(whatIsLeft(original, c.line));
       if (sel.soLineId !== undefined) named.push({ index, position: sel.position, soLineId: sel.soLineId });
     }
+    // In the order of the invoice, whatever order they were named in: its heads, texts and subtotals come along (`copyCreditedParts`).
+    derived.sort((a, b) => (a.creditedLinePosition ?? 0) - (b.creditedLinePosition ?? 0));
     // D235 W0 (US-D03.9): a named order line must be the one the invoice line bills (one chokepoint check).
     const namedErr = validateCreditOrderLines(ctx, invoice.id, named);
     if (namedErr) return namedErr;
@@ -303,9 +580,9 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
     // nets it would re-credit slices other credits already took, the per-line mix would drift from
     // the invoice's, and the rate classes' NETS would stop closing even when the total does. Over
     // the remainders, the amount that exhausts the invoice consumes exactly every line's remainder.
-    const credited = creditedNetByPosition(ctx, invoice.id, 'none');
-    const nets = invoiceLines.map((l) => Math.max(0, l.line_total_minor - (credited.get(l.position) ?? 0)));
-    const remainingNet = nets.reduce((n, v) => n + v, 0);
+    // An amount brings no container back, so it leaves the deposits alone (J02 US-J02.10).
+    const nets = invoiceLines.map((l) => (deposits.has(l.position) ? 0 : Math.max(0, l.line_total_minor - (credited.get(l.position) ?? 0))));
+    const remainingNet = nets.reduce((n, v) => n + v, 0) - (unstored?.netMinor ?? 0);
     if (input.amountMinor > remainingNet) {
       return err('invalid_input', {
         field: 'amountMinor',
@@ -318,6 +595,8 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
     invoiceLines.forEach((l, i) => {
       const share = shares[i] as number;
       if (share === 0) return;
+      const skonto = lessSkonto.get(l.position) ?? 0;
+      if (skonto > 0 && share === nets[i]) notGivenBack.set(l.position, skonto);
       // One unit at the apportioned net: the share is a money amount, not a quantity, so restating
       // it as quantity x unit price would invent a quantity nobody chose.
       derived.push({
@@ -325,8 +604,11 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
         description: l.description,
         quantityMilli: 1000,
         unitPriceMinor: share,
+        // Stated, not left to be recognised: money, no goods (`creditsQuantity`).
+        priceOrigin: 'typed',
         taxCode: l.tax_code,
         supplyDate: pinnedSupplyDate(l, invoice),
+        ...(l.cost_center_id != null ? { costCenterId: l.cost_center_id } : {}),
         creditedLinePosition: l.position,
       });
     });
@@ -336,6 +618,34 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
   }
 
   const key = input.idempotencyKey as string;
+  // A retry answers its first draft, whatever the order or the setting says by now.
+  const replay = ctx.store.recallIdempotent<Result>(ctx.workspaceId, key, 'create_credit_note');
+  if (replay !== undefined) return replay;
+  // J02 US-J02.10: every deposit of the invoice was kept and nothing else stands on it.
+  if (derived.length === 0) return err('nothing_to_credit', { fromInvoiceId: invoice.id, reason: 'every deposit on this invoice was kept; take a kept deposit back first (container_keep, takeBack: true)' });
+  const forbidden = skontoForbids(ctx, invoice.id, derived.map((l) => l.creditedLinePosition ?? null));
+  if (forbidden !== null) return forbidden;
+  if (unstored !== null && input.amountMinor === undefined && derived.some((l) => !deposits.has(l.creditedLinePosition as number) && toItsLast(invoiceLines.find((x) => x.position === l.creditedLinePosition), l))) {
+    // A Skonto from before TILL kept its lines: nobody can say what is left of each, so the amount is asked for.
+    const remainingNetMinor = invoiceLines.reduce((n, l) => n + (deposits.has(l.position) ? 0 : Math.max(0, l.line_total_minor - (credited.get(l.position) ?? 0))), 0) - unstored.netMinor;
+    return err('invoice_not_creditable', {
+      fromInvoiceId: invoice.id,
+      reason: 'skonto_without_lines',
+      skontoNetMinor: unstored.netMinor,
+      remainingNetMinor,
+      currency: invoice.currency,
+      hint: 'a Skonto on this invoice was booked before TILL kept which lines it belongs to: credit by amount (mode partial, amountMinor), at most remainingNetMinor',
+    });
+  }
+  const quantityOf = new Map(invoiceLines.map((l) => [l.position, l.quantity_milli]));
+  const judged = judgeOrderEffect(
+    ctx,
+    invoice.id,
+    input.orderEffect,
+    named,
+    input.amountMinor !== undefined ? null : derived.map((l) => ({ position: l.creditedLinePosition as number, quantityMilli: l.quantityMilli as number, invoicedMilli: quantityOf.get(l.creditedLinePosition as number) as number })),
+  );
+  if ('refusal' in judged) return judged.refusal;
   const run = (): Result => {
     const created = createDocument(ctx, {
       type: 'credit_note',
@@ -343,23 +653,43 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
       currency: invoice.currency,
       lines: derived,
       notes: input.reason ?? null,
+      costCenterId: invoice.cost_center_id ?? null,
       // K2 integration critic 23.11.2026 (probe P3): a credit note continues an issued invoice, so an
       // archived customer is no refusal; the continuation is recorded as an audited override instead.
       overrideReason: `Fortsetzung: Gutschrift zu Rechnung ${invoice.number ?? invoice.id}`,
-    });
+    }, { copied: derived.map(() => input.amountMinor === undefined) }); // D00 G1 (R1): engine copies of the invoice lines; v4.1: the amount credit is A1, no copy
     if (!created.ok) throw new CreateAbort(created);
     const documentId = (created.document as { id: string }).id;
     // The FK is what makes this a Gutschrift rather than a free-standing negative document: the
     // poster refuses to post without it, the over-credit guards read it, A16 nets by it, and from
     // this moment §4b.1 freezes the lines (updateDocument refuses to rewrite them).
     ctx.store.db
-      .prepare('UPDATE document SET credited_document_id = ? WHERE workspace_id = ? AND id = ?')
-      .run(invoice.id, ctx.workspaceId, documentId);
-    linkCreditLines(ctx, documentId, named);
+      .prepare('UPDATE document SET credited_document_id = ?, order_effect = ? WHERE workspace_id = ? AND id = ?')
+      .run(invoice.id, judged.effect, ctx.workspaceId, documentId);
+    linkCreditLines(ctx, documentId, judged.named);
+    for (const [position, minor] of notGivenBack) {
+      ctx.store.db.prepare('UPDATE document_line SET skonto_minor = ? WHERE workspace_id = ? AND document_id = ? AND credited_line_position = ?').run(minor, ctx.workspaceId, documentId, position);
+    }
+    if (takenOver !== null) {
+      // The account stands on the lines, where the issue reads it; the answers are kept for whoever asks later.
+      ctx.store.db.prepare('UPDATE document_line SET revenue_account_id = ? WHERE workspace_id = ? AND document_id = ?').run(takenOver.accountId, ctx.workspaceId, documentId);
+    }
+    // D311, X9: the heads, texts and subtotals of the blocks it credits, as they stood on the invoice; an amount credit has
+    // lines of its own.
+    if (input.amountMinor === undefined) copyCreditedParts(ctx, invoice.id, documentId, derived.map((l) => l.creditedLinePosition ?? null));
+    if (takenOver !== null) {
+      const trial = trialOfTakenOver(ctx, invoice, documentId);
+      if ('refusal' in trial) throw new CreateAbort(trial.refusal);
+      const refused = vatReportedRefusal(ctx, invoice, takenOverLines(invoice, invoiceLines), takenOver.answer, trial.measure);
+      if (refused !== null) throw new CreateAbort(refused);
+      keepTakenOverAnswer(ctx, documentId, takenOver.answer, takenOver.from, trial.measure.givesBackMinor);
+    }
     const doc = getDocument(ctx, { documentId });
     // D192 point 2: a credit note on an invoice a fixed-asset disposal cleared says so before it is issued.
     const cleared = invoiceClearedByDisposal(ctx, invoice.id);
-    return doc.ok ? { ...doc, ...passWarnings(created, cleared !== null ? [cleared] : []) } : doc;
+    if (!doc.ok) return doc;
+    const answer = takenOver === null ? {} : { takenOver: { revenueAccountId: takenOver.accountId, accountFrom: takenOver.from, ...keptTakenOverAnswer(ctx, documentId), coversMinor: invoice.total_minor, hint: 'a full credit covers the amount that was taken over; what the customer paid in the old program is not in it' } };
+    return { ...doc, ...answer, ...(judged.effect === null ? {} : { orderEffect: judged.effect }), ...passWarnings(created, cleared !== null ? [cleared] : []) };
   };
 
   try {
@@ -377,7 +707,7 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
  */
 export function issueCreditNote(
   ctx: WorkspaceContext,
-  input: { creditNoteId: string; idempotencyKey?: string },
+  input: { creditNoteId: string; idempotencyKey?: string; expectVersion?: number },
 ): Result {
   const guard =
     requireString(input.creditNoteId, 'creditNoteId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
@@ -394,8 +724,24 @@ export function issueCreditNote(
     documentId: input.creditNoteId,
     to: 'issued',
     idempotencyKey: input.idempotencyKey as string,
+    ...(input.expectVersion !== undefined ? { expectVersion: input.expectVersion } : {}),
   });
-  return issued.ok && cleared !== null ? { ...issued, warnings: [cleared] } : issued;
+  if (!issued.ok) return issued;
+  const kept = keptTakenOverAnswer(ctx, input.creditNoteId);
+  return { ...issued, ...(kept === null ? {} : { takenOver: kept }), ...(cleared === null ? {} : passWarnings(issued, [cleared])) };
+}
+
+/** The deposits OTHER issued, non-cancelled credit notes of an invoice paid back (J02 US-J02.10). */
+function depositsCredited(ctx: WorkspaceContext, invoiceId: string, excludeId: string): number {
+  return ctx.store.db
+    .prepare(
+      `SELECT COALESCE(SUM(dl.line_total_minor), 0) FROM container_deposit cd
+         JOIN document d ON d.workspace_id = cd.workspace_id AND d.credited_document_id = cd.document_id
+         JOIN document_line dl ON dl.workspace_id = d.workspace_id AND dl.document_id = d.id AND dl.credited_line_position = cd.position
+        WHERE cd.workspace_id = ? AND cd.document_id = ? AND d.id <> ? AND d.status NOT IN (${CREDIT_COUNTING_EXCLUDED.map(() => '?').join(', ')})`,
+    )
+    .pluck()
+    .get(ctx.workspaceId, invoiceId, excludeId, ...CREDIT_COUNTING_EXCLUDED) as number;
 }
 
 /**
@@ -528,6 +874,8 @@ function accountMovements(
 interface RateClassInfo {
   /** Σ of the stamped `tax_amount_minor` (signed: invoice rows positive, credit rows negative). */
   stampedTaxMinor: number;
+  /** The same per revenue account. */
+  byAccount: Map<string, number>;
   /** A representative (taxCode, supplyDate, revenue account) for synthesizing S5 legs. */
   taxCode: string;
   supplyDate: string;
@@ -575,19 +923,65 @@ function classVatOf(ctx: WorkspaceContext, entryIds: readonly string[]): Map<str
     if (existing === undefined) {
       out.set(key, {
         stampedTaxMinor: row.tax_amount_minor ?? 0,
+        byAccount: new Map([[row.account_id, row.tax_amount_minor ?? 0]]),
         taxCode: row.tax_code,
         supplyDate,
         revenueAccountId: row.account_id,
       });
     } else {
       existing.stampedTaxMinor += row.tax_amount_minor ?? 0;
+      existing.byAccount.set(row.account_id, (existing.byAccount.get(row.account_id) ?? 0) + (row.tax_amount_minor ?? 0));
     }
   }
   return out;
 }
 
+/** The same for an invoice taken over, which stamped nothing: from its lines and the VAT it was taken over with. */
+function classVatOfTakenOver(ctx: WorkspaceContext, invoice: DocumentRow, lines: readonly DocumentLineRow[], derived: readonly DerivedPosting[]): Map<string, RateClassInfo> {
+  const read = takenOverClasses(ctx, invoice, takenOverLines(invoice, lines));
+  // The refusal was given before the plan came here (`takenOverRefusal` reads the same classes).
+  if ('refusal' in read) return new Map();
+  const account = derived[0]?.revenueAccount ?? '';
+  return new Map(read.classes.map((k) => [k.key, { stampedTaxMinor: k.taxMinor, byAccount: new Map([[account, k.taxMinor]]), taxCode: k.taxCode, supplyDate: k.supplyDate, revenueAccountId: account }]));
+}
+
+/**
+ * N37: the VAT the live Skonto of an invoice released, per rate class. Null when a Skonto that names no line (from before the
+ * parts) lies on an invoice of several classes: then no class is closed by a guess. `byAccount`: the same per revenue account
+ * of the lines, for the classes whose every part lies on lines of one account.
+ */
+function skontoClassTax(ctx: WorkspaceContext, invoiceId: string, classes: readonly string[], accountOf: (position: number) => string | undefined): { byClass: Map<string, number>; byAccount: Map<string, Map<string, number>> } | null {
+  const { parts, unstored } = liveSkonto(ctx, invoiceId);
+  const out = new Map<string, number>();
+  const byAccount = new Map<string, Map<string, number>>();
+  const mixed = new Set<string>();
+  for (const p of parts) {
+    if (p.taxCode === null || p.taxMinor === 0) continue;
+    const priced = computeLineTax(ctx, { amountMinor: 0, amountIsGross: false, taxCode: p.taxCode, supplyDate: p.supplyDate });
+    if (!priced.ok) continue;
+    const key = `${String(priced.formLine ?? '')}|${priced.rateBp as number}`;
+    out.set(key, (out.get(key) ?? 0) + p.taxMinor);
+    const accounts = new Set(p.positions.map(accountOf));
+    const [account] = accounts;
+    if (accounts.size !== 1 || account === undefined) mixed.add(key);
+    else {
+      const own = byAccount.get(key) ?? new Map<string, number>();
+      byAccount.set(key, own.set(account, (own.get(account) ?? 0) + p.taxMinor));
+    }
+  }
+  if (unstored !== null && unstored.taxMinor !== 0) {
+    if (classes.length !== 1) return null;
+    const only = classes[0] as string;
+    out.set(only, (out.get(only) ?? 0) + unstored.taxMinor);
+    mixed.add(only);
+  }
+  for (const key of mixed) byAccount.delete(key);
+  return { byClass: out, byAccount };
+}
+
 /** One journal line as A02 takes it, plus the S6 stated base (§4b.3). */
 interface PostingLine {
+  costCenter?: string;
   account: string;
   debit?: number;
   credit?: number;
@@ -611,6 +1005,16 @@ interface DerivedPosting {
   taxCode: string | null;
   taxBaseMinor: number | null;
   supplyDate: string | null;
+  /** US-A11.33: the cost centre the attributed invoice line booked. */
+  costCenterId: string | null;
+}
+
+/**
+ * US-A11.33: a revenue leg under the cost centre the invoice booked on that account: carried, never chosen, so one that was
+ * archived since does not stop the correction (`CARRIED_COST_CENTRE`).
+ */
+function withCostCentre(line: PostingLine, costCenterId: string | null): PostingLine {
+  return costCenterId === null ? line : carryCostCentre({ ...line, costCenter: costCenterId }, line.account);
 }
 
 /** `round(base * part / total)`, half away from zero, exact and SIGN-CORRECT over BigInt. */
@@ -625,34 +1029,51 @@ function shareSigned(base: number, part: number, total: number): number {
   return Number(negative ? -q : q);
 }
 
+/** What a credit note books, before it is written: its positions, the class closure and the figures of the document. */
+interface CreditNotePlan {
+  invoice: DocumentRow;
+  lines: DocumentLineRow[];
+  invoiceByPos: Map<number, DocumentLineRow>;
+  debtor: string;
+  entryDate: string;
+  workspaceBase: string;
+  foreign: boolean;
+  fxRate: string | null;
+  rateScaled: bigint;
+  derived: DerivedPosting[];
+  classAdjustments: { diffMinor: number; taxCode: string; supplyDate: string; revenueAccountId: string; costCenterId: string | null }[];
+  prior: ReturnType<typeof priorCredits>;
+  subtotalMinor: number;
+  taxMinor: number;
+  grossTotal: number;
+}
+
 /**
- * The A10 `onIssue` poster delegate for `credit_note` (Pattern P3): build the balanced mirror entry
- * and post it through A02 `postEntry`. Runs INSIDE the transition A10 opened, so numbering and
- * posting commit or roll back together; a structured rejection aborts the whole transition (no
- * number consumed, §H-PERIOD honoured by postEntry itself, filed-period safety structural: the
- * entry is dated at issue and only at issue).
+ * THE CALCULATION of a credit note: every figure its issue books, read only. `buildCreditNotePosting` posts it, and the
+ * sheet of a draft shows it (`creditNoteVatTraces`), so what a draft says is what its issue will say.
  */
-export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow): Result {
+function planCreditNote(ctx: WorkspaceContext, doc: DocumentRow): { ok: true; plan: CreditNotePlan } | { ok: false; result: Result } {
+  const refuse = (result: Result): { ok: false; result: Result } => ({ ok: false, result });
   const creditedId = doc.credited_document_id ?? null;
-  if (creditedId === null) return err('needs_reference_invoice', { documentId: doc.id });
+  if (creditedId === null) return refuse(err('needs_reference_invoice', { documentId: doc.id }));
   const resolved = creditableInvoice(ctx, creditedId);
   if ('refusal' in resolved) {
     // The FK named an invoice that no longer qualifies: same family of refusal, reported against
     // THIS document so the operator knows which draft is stuck.
-    return { ...resolved.refusal, documentId: doc.id } as Result;
+    return refuse({ ...resolved.refusal, documentId: doc.id } as Result);
   }
   const invoice = resolved.invoice;
   if (doc.currency !== invoice.currency) {
-    return err('currency_mismatch', {
+    return refuse(err('currency_mismatch', {
       documentId: doc.id,
       documentCurrency: doc.currency,
       invoiceCurrency: invoice.currency,
       reason: 'a credit note is denominated in the currency of the invoice it credits',
-    });
+    }));
   }
 
   const lines = readLines(ctx, doc.id);
-  if (lines.length === 0) return err('needs_lines', { documentId: doc.id });
+  if (lines.length === 0) return refuse(err('needs_lines', { documentId: doc.id }));
 
   // §4b.1, the enforced premise: EVERY line of an FK-carrying credit note is attributed to a real
   // invoice position, or the closure refuses honestly. No shipped path produces an unattributed
@@ -662,18 +1083,21 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
   const invoiceByPos = new Map(invoiceLineRows.map((l) => [l.position, l]));
   for (const line of lines) {
     if (line.credited_line_position === null || !invoiceByPos.has(line.credited_line_position)) {
-      return err('unattributed_lines', {
+      return refuse(err('unattributed_lines', {
         documentId: doc.id,
         fromInvoiceId: invoice.id,
         position: line.position,
         reason:
           'every line of a Gutschrift must attribute to an invoice position; cancel this draft and create a new Gutschrift from the invoice',
-      });
+      }));
     }
   }
 
+  const forbidden = skontoForbids(ctx, invoice.id, lines.map((l) => l.credited_line_position));
+  if (forbidden !== null) return refuse({ ...forbidden, documentId: doc.id } as Result);
+
   const debtor = accountByNumber(ctx, ROLE_ACCOUNT_NUMBER.receivable);
-  if (debtor === undefined) return err('missing_account', { account: ROLE_ACCOUNT_NUMBER.receivable });
+  if (debtor === undefined) return refuse(err('missing_account', { account: ROLE_ACCOUNT_NUMBER.receivable }));
 
   // The issue date A10 hands over (its document-zone day, read once with the number): entry and document agree.
   // ... the book's day of the clock only for a direct caller that passes none (sales-book-day: never the UTC day).
@@ -694,11 +1118,11 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
     if (stored === undefined || parsed === null) {
       // A posted foreign invoice always stamps its rate; reaching this means the referenced entry
       // is not one this engine posted. Refuse rather than resolve a fresh rate that breaks the pair.
-      return err('needs_fx_rate', {
+      return refuse(err('needs_fx_rate', {
         documentId: doc.id,
         currency: doc.currency,
         reason: 'the referenced invoice posting carries no stored rate to reuse',
-      });
+      }));
     }
     fxRate = stored.fx_rate;
     rateScaled = parsed;
@@ -712,15 +1136,19 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
       debtor,
       accountByNumber(ctx, ROLE_ACCOUNT_NUMBER.outputVat),
     ]));
+  const takenOver = isTakenOver(invoice);
+  if (takenOver) {
+    // Checked when the draft was made, and again on the day it is issued. The VAT it gives back is measured by the poster.
+    const refused = takenOverPlanRefusal(ctx, invoice, lines[0]?.revenue_account_id ?? '', takenOverLines(invoice, invoiceLineRows), entryDate);
+    if (refused !== null) return refuse({ ...refused, documentId: doc.id } as Result);
+  }
   for (const line of lines) {
     // The account the ATTRIBUTED invoice position booked (§4b.1 guarantees the attribution exists),
-    // never the item's current account: the pair nets on the account the sale was booked to.
-    const booked = bookedRevenueAccount(
-      invoice,
-      invoiceByPos.get(line.credited_line_position as number) as DocumentLineRow,
-      postedRevenueRows,
-    );
-    if (!booked.ok) return { ...booked, documentId: doc.id } as Result;
+    // never the item's current account: the pair nets on the account the sale was booked to. An invoice taken over booked
+    // none here: the draft carries the account it was made with.
+    const invoiceLine = invoiceByPos.get(line.credited_line_position as number) as DocumentLineRow;
+    const booked = takenOver ? ok({ accountId: line.revenue_account_id as string }) : bookedRevenueAccount(invoice, invoiceLine, postedRevenueRows);
+    if (!booked.ok) return refuse({ ...booked, documentId: doc.id } as Result);
     const revenue = booked.accountId as string;
     const netMinor = line.line_total_minor;
     // D164: one rule for the date (a derived line carries its own, pinned).
@@ -732,7 +1160,7 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
       supplyDate,
     });
     if (!computed.ok) {
-      return err('vat_build_failed', { line: line.position, reason: computed.error });
+      return refuse(err('vat_build_failed', { line: line.position, reason: computed.error }));
     }
     const kind = computed.kind as string;
     // ALL FOUR output-side kinds are creditable (the round-2 G1 law): `output` (taxed turnover),
@@ -743,7 +1171,7 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
     // sales-side posting must never book those, and an invoice line can only reach one if its code
     // was redefined since the invoice posted.
     if (kind !== 'none' && kind !== 'output' && kind !== 'zero' && kind !== 'exempt') {
-      return err('vat_build_failed', { line: line.position, reason: `invalid_kind:${kind}` });
+      return refuse(err('vat_build_failed', { line: line.position, reason: `invalid_kind:${kind}` }));
     }
     const trace = computed.trace as { taxCode: string | null; taxBaseMinor: number | null };
     const rateBp = computed.rateBp as number;
@@ -757,6 +1185,8 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
       taxCode: trace.taxCode,
       taxBaseMinor: trace.taxBaseMinor,
       supplyDate,
+      // US-A11.33: the cost centre the invoice line booked, whatever the credit note's own rows say.
+      costCenterId: costCentreOf(invoiceLine, invoice),
     });
   }
 
@@ -772,8 +1202,19 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
   // other. A class residual lands on the class's largest line while that line's VAT stays
   // non-negative; otherwise it posts as the S5 Klassenausgleich pair below.
   const prior = priorCredits(ctx, invoice.id, doc.id);
-  const remainingNet = invoice.subtotal_minor - prior.netMinor;
-  const exhausting = subtotalMinor === remainingNet;
+  const derivedAccount = (position: number): string | undefined => {
+    const line = invoiceByPos.get(position);
+    const booked = line === undefined || takenOver ? null : bookedRevenueAccount(invoice, line, postedRevenueRows);
+    return booked?.ok === true ? (booked.accountId as string) : undefined;
+  };
+  // J02 US-J02.10: a deposit carries no VAT, so the goods alone say when the VAT is exhausted. A deposit that is kept is
+  // never credited and one still out may come back last: neither may leave a Rappen on 2200 or bring one along.
+  const charged = depositPositions(ctx, invoice.id);
+  const goodsLines = lines.filter((l) => !charged.has(l.credited_line_position as number));
+  const goodsNet = goodsLines.reduce((n, l) => n + l.line_total_minor, 0);
+  const billedDeposits = [...charged.values()].reduce((n, d) => n + d.qty * d.unitMinor, 0);
+  const remainingNet = invoice.subtotal_minor - billedDeposits - (prior.netMinor - depositsCredited(ctx, invoice.id, doc.id)) - skontoOf(ctx, invoice.id).netMinor;
+  const exhausting = goodsNet === remainingNet && (charged.size === 0 || goodsLines.length > 0);
 
   /** S5 adjustments that cannot ride an existing line. */
   const classAdjustments: {
@@ -781,11 +1222,13 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
     taxCode: string;
     supplyDate: string;
     revenueAccountId: string;
+    costCenterId: string | null;
   }[] = [];
 
   if (exhausting) {
-    const invClasses = classVatOf(ctx, [invoice.posted_entry_id as string]);
+    const invClasses = takenOver ? classVatOfTakenOver(ctx, invoice, invoiceLineRows, derived) : classVatOf(ctx, [invoice.posted_entry_id as string]);
     const priorClasses = classVatOf(ctx, prior.entryIds);
+    const skontoTax = skontoClassTax(ctx, invoice.id, [...invClasses.keys()], (position) => derivedAccount(position));
     const classKeys = new Set<string>([
       ...invClasses.keys(),
       ...priorClasses.keys(),
@@ -795,14 +1238,22 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
       // remaining = the invoice's stamped class VAT minus what the priors credited. Prior credit
       // stamps are negative, so the subtraction is an addition of the stamped sums.
       const remainingClassTax =
-        (invClasses.get(key)?.stampedTaxMinor ?? 0) + (priorClasses.get(key)?.stampedTaxMinor ?? 0);
-      const classLines = derived.filter((d) => d.classKey === key);
-      const canonSum = classLines.reduce((n, d) => n + d.canonTaxMinor, 0);
-      const diff = remainingClassTax - canonSum;
+        (invClasses.get(key)?.stampedTaxMinor ?? 0) + (priorClasses.get(key)?.stampedTaxMinor ?? 0) - (skontoTax?.byClass.get(key) ?? 0);
+      const classLines = derived.filter((d) => d.classKey === key && d.netMinor !== 0); // a free position books nothing, so it closes nothing
+      if (skontoTax === null) continue;
+      classLines.sort((a, b) => b.canonTaxMinor - a.canonTaxMinor);
+      // N37: each account closes on a line of its own first. Under Saldo by account two activities would else swap a Rappen.
+      for (const [account, skontoOfAccount] of skontoTax.byAccount.get(key) ?? []) {
+        const own = classLines.filter((d) => d.revenueAccount === account);
+        if (own[0] === undefined) continue;
+        const left = (invClasses.get(key)?.byAccount.get(account) ?? 0) + (priorClasses.get(key)?.byAccount.get(account) ?? 0) - skontoOfAccount;
+        own[0].taxMinor = Math.max(0, own[0].taxMinor + left - own.reduce((n, d) => n + d.taxMinor, 0));
+      }
+      const diff = remainingClassTax - classLines.reduce((n, d) => n + d.taxMinor, 0);
       if (diff === 0) continue;
-      const largest = classLines.sort((a, b) => b.canonTaxMinor - a.canonTaxMinor)[0];
-      if (largest !== undefined && largest.canonTaxMinor + diff >= 0) {
-        largest.taxMinor = largest.canonTaxMinor + diff;
+      const largest = classLines[0];
+      if (largest !== undefined && largest.taxMinor + diff >= 0) {
+        largest.taxMinor += diff;
         continue;
       }
       const info =
@@ -819,6 +1270,7 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
         taxCode: info.taxCode,
         supplyDate: info.supplyDate,
         revenueAccountId: info.revenueAccountId,
+        costCenterId: largest?.costCenterId ?? null,
       });
     }
   }
@@ -826,11 +1278,62 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
   const taxMinor =
     derived.reduce((n, d) => n + d.taxMinor, 0) + classAdjustments.reduce((n, s) => n + s.diffMinor, 0);
   const grossTotal = subtotalMinor + taxMinor;
+  return { ok: true, plan: { invoice, lines, invoiceByPos, debtor, entryDate, workspaceBase, foreign, fxRate, rateScaled, derived, classAdjustments, prior, subtotalMinor, taxMinor, grossTotal } };
+}
+
+/**
+ * Why this draft on an invoice taken over could not be issued today, as far as a read can say (measuring its VAT would post),
+ * or null. Such a draft shows no VAT then (`creditNoteVatTraces`):
+ * a figure worked out from its lines alone would be one its issue refuses.
+ */
+export function takenOverIssueRefusal(ctx: WorkspaceContext, doc: DocumentRow): Result | null {
+  const invoice = doc.credited_document_id == null ? undefined : readDocRow(ctx, doc.credited_document_id);
+  if (invoice === undefined || !isTakenOver(invoice) || doc.posted_entry_id !== null) return null;
+  const planned = planCreditNote(ctx, doc);
+  return planned.ok ? null : planned.result;
+}
+
+/** What this draft's issue would stamp on the ledger, positive as on paper; null where the issue would refuse. */
+export function creditNoteVatTraces(ctx: WorkspaceContext, doc: DocumentRow): VatTraceRow[] | null {
+  const planned = planCreditNote(ctx, doc);
+  if (!planned.ok) return takenOverIssueRefusal(ctx, doc) === null ? null : [];
+  const { derived, classAdjustments } = planned.plan;
+  return [
+    ...derived.map((d) => ({ taxCode: d.taxCode, supplyDate: d.supplyDate, baseMinor: d.taxCode === null ? d.netMinor : (d.taxBaseMinor ?? 0), taxMinor: d.taxMinor })),
+    ...classAdjustments.map((a) => ({ taxCode: a.taxCode, supplyDate: a.supplyDate, baseMinor: 0, taxMinor: a.diffMinor })),
+  ];
+}
+
+/**
+ * The A10 `onIssue` poster delegate for `credit_note` (Pattern P3): build the balanced mirror entry
+ * and post it through A02 `postEntry`. Runs INSIDE the transition A10 opened, so numbering and
+ * posting commit or roll back together; a structured rejection aborts the whole transition (no
+ * number consumed, §H-PERIOD honoured by postEntry itself, filed-period safety structural: the
+ * entry is dated at issue and only at issue).
+ */
+export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow): Result {
+  const invoice = doc.credited_document_id == null ? undefined : readDocRow(ctx, doc.credited_document_id);
+  if (invoice === undefined || !isTakenOver(invoice)) return postCreditMirror(ctx, doc);
+  // An invoice taken over: what this gives back is measured while it posts, and a refusal undoes the whole issue.
+  const plan = planCreditNote(ctx, doc);
+  if (!plan.ok) return plan.result;
+  const invoiceLines = takenOverLines(invoice, readLines(ctx, invoice.id));
+  const done = measuredCredit(ctx, invoice, invoiceLines, doc.id, doc.issue_date ?? bookToday(ctx), () => postCreditMirror(ctx, doc));
+  const refused = 'refusal' in done ? done.refusal : changedSinceDraft(ctx, invoice, invoiceLines, doc.id, done.measure);
+  return refused === null ? (done as { posted: Result }).posted : ({ ...refused, documentId: doc.id } as Result);
+}
+
+/** The posting itself, the same for every invoice. */
+function postCreditMirror(ctx: WorkspaceContext, doc: DocumentRow): Result {
+  const planned = planCreditNote(ctx, doc);
+  if (!planned.ok) return planned.result;
+  const { invoice, lines, invoiceByPos, debtor, entryDate, workspaceBase, foreign, fxRate, rateScaled, derived, classAdjustments, prior, subtotalMinor, taxMinor, grossTotal } = planned.plan;
 
   // The over-credit guard (US-A13.2), uniform across modes and across repeated partial credits: the
   // sum of every issued, non-cancelled credit against this invoice never exceeds its gross. The
   // exhausting credit books exactly the remaining gross by construction, so it passes with equality.
-  const remaining = invoice.total_minor - prior.grossMinor;
+  const skonto = skontoOf(ctx, invoice.id);
+  const remaining = invoice.total_minor - prior.grossMinor - skonto.netMinor - skonto.taxMinor;
   if (grossTotal > remaining) {
     return err('over_credit', {
       documentId: doc.id,
@@ -850,6 +1353,7 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
   // never print CHF 0.00 against a refusal that was about one line).
   {
     const creditedByPos = creditedNetByPosition(ctx, invoice.id, doc.id);
+    const deposits = depositPositions(ctx, invoice.id);
     const thisByPos = new Map<number, number>();
     for (const line of lines) {
       const position = line.credited_line_position as number;
@@ -859,6 +1363,18 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
       const remainingLineNet =
         (invoiceByPos.get(position)?.line_total_minor ?? 0) - (creditedByPos.get(position) ?? 0);
       if (thisNet > remainingLineNet) {
+        const loss = deposits.has(position) ? lossAgainstDeposits(ctx, invoice.id) : null;
+        if (loss !== null) {
+          return err('deposit_written_off', {
+            documentId: doc.id,
+            fromInvoiceId: invoice.id,
+            invoiceNumber: invoice.number,
+            position,
+            requestedMinor: thisNet,
+            payableMinor: Math.max(0, remainingLineNet),
+            ...depositLossDetail(loss),
+          });
+        }
         return err('over_credit', {
           documentId: doc.id,
           fromInvoiceId: invoice.id,
@@ -871,7 +1387,43 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
         });
       }
     }
+    // And never more of it than was billed. The money cannot say so for a free position, nor for parts of a price that
+    // round to 0.00 each: its goods would come back twice.
+    const givenBack = creditedQuantityByPosition(ctx, invoice.id, doc.id);
+    // A deposit that was kept since the draft is not paid back as well.
+    for (const [position, d] of deposits) givenBack.set(position, (givenBack.get(position) ?? 0) + d.kept * 1000);
+    for (const line of lines) {
+      const billed = invoiceByPos.get(line.credited_line_position as number);
+      if (billed === undefined) continue;
+      const stated = { quantityMilli: line.quantity_milli, unitPriceMinor: line.unit_price_minor, priceOrigin: line.price_origin };
+      if (!creditsQuantity(stated, { quantityMilli: billed.quantity_milli, unitPriceMinor: billed.unit_price_minor })) continue;
+      const leftMilli = billed.quantity_milli - (givenBack.get(billed.position) ?? 0);
+      if (line.quantity_milli > leftMilli) {
+        return err('over_credit', {
+          documentId: doc.id,
+          fromInvoiceId: invoice.id,
+          position: billed.position,
+          quantityMilli: line.quantity_milli,
+          remainingQuantityMilli: Math.max(0, leftMilli),
+          remainingCreditableMinor: remaining,
+          currency: doc.currency,
+          reason: 'line_quantity_over_credit',
+        });
+      }
+    }
   }
+
+  // J02 US-J02.10: and on the day of this note as well as since then; what was kept or back at the time is not out.
+  for (const [position, deposit] of depositPositions(ctx, invoice.id)) {
+    const back = lines.filter((l) => l.credited_line_position === position).reduce((n, l) => n + l.quantity_milli, 0) / 1000;
+    if (back === 0) continue;
+    const outThen = outFrom(outByDay(ctx, { ...deposit, documentId: invoice.id, position }), entryDate);
+    if (back > outThen) return err('containers_not_out_then', { documentId: doc.id, fromInvoiceId: invoice.id, position, requested: back, onDay: entryDate, outThen });
+  }
+
+  // US-D03.54: goods that are said to come back still have to be delivered now, whatever was issued since the draft.
+  const returned = returnRefusal(ctx, doc.id);
+  if (returned !== null) return returned;
 
   // --- The mirrored legs: debit revenue net (with trace), debit 2200 VAT, credit 1100 gross ------
   const outputVat = accountByNumber(ctx, ROLE_ACCOUNT_NUMBER.outputVat);
@@ -880,7 +1432,9 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
   }
   const journalLines: PostingLine[] = [];
   for (const d of derived) {
-    const revenueLeg: PostingLine = { account: d.revenueAccount, debit: d.netMinor };
+    // A10 US-A10.28: a free position of the invoice (0.00) stands on the Gutschrift and books nothing, as it did on the invoice.
+    if (d.netMinor === 0 && d.taxMinor === 0) continue;
+    const revenueLeg = withCostCentre({ account: d.revenueAccount, debit: d.netMinor }, d.costCenterId);
     if (d.taxCode !== null) {
       revenueLeg.taxCode = d.taxCode;
       if (d.taxBaseMinor !== null) revenueLeg.taxBase = d.taxBaseMinor;
@@ -908,45 +1462,46 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
     const magnitude = Math.abs(s.diffMinor);
     if (magnitude === 0) continue;
     if (s.diffMinor > 0) {
-      journalLines.push({
+      journalLines.push(withCostCentre({
         account: s.revenueAccountId,
         debit: 1,
         taxCode: s.taxCode,
         taxBase: 1,
         taxAmount: magnitude,
         supplyDate: s.supplyDate,
-      });
-      journalLines.push({
+      }, s.costCenterId));
+      journalLines.push(withCostCentre({
         account: s.revenueAccountId,
         credit: 1,
         taxCode: s.taxCode,
         taxBase: 1,
         taxAmount: 0,
         supplyDate: s.supplyDate,
-      });
+      }, s.costCenterId));
       journalLines.push({ account: outputVat as string, debit: magnitude });
       journalLines.push({ account: debtor, credit: magnitude });
     } else {
-      journalLines.push({
+      journalLines.push(withCostCentre({
         account: s.revenueAccountId,
         debit: 1,
         taxCode: s.taxCode,
         taxBase: 1,
         taxAmount: 0,
         supplyDate: s.supplyDate,
-      });
-      journalLines.push({
+      }, s.costCenterId));
+      journalLines.push(withCostCentre({
         account: s.revenueAccountId,
         credit: 1,
         taxCode: s.taxCode,
         taxBase: 1,
         taxAmount: magnitude,
         supplyDate: s.supplyDate,
-      });
+      }, s.costCenterId));
       journalLines.push({ account: outputVat as string, credit: magnitude });
       journalLines.push({ account: debtor, debit: magnitude });
     }
   }
+  if (journalLines.length === 0) return err('invalid_line', { documentId: doc.id, reason: 'every line of this credit note is 0.00, so there is nothing to book' });
 
   // --- S6 (§4b.3): the SIGNED released-base telescoping statement --------------------------------
   //
@@ -963,6 +1518,21 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
   if (foreign) {
     const invMoves = accountMovements(ctx, [invoice.posted_entry_id as string]);
     const prevMoves = accountMovements(ctx, prior.entryIds);
+    // N37: a Skonto released its part of the sale too, on whatever account it was booked, so the last credit closes to the Rappen.
+    const { parts } = liveSkonto(ctx, invoice.id);
+    const release = (account: string | undefined, txn: number, base: number): void => {
+      if (account === undefined || (txn === 0 && base === 0)) return;
+      const was = prevMoves.get(account) ?? { txn: 0, base: 0 };
+      prevMoves.set(account, { txn: was.txn + txn, base: was.base + base });
+    };
+    for (const s of skontoShares(ctx, invoice.id, creditedBeforeSkonto(ctx, invoice.id, doc.id))) {
+      const booked = bookedRevenueAccount(invoice, invoiceByPos.get(s.position) as DocumentLineRow, () => postedRevenueRowsOf(ctx, invoice.posted_entry_id as string, [debtor, outputVat]));
+      if (booked.ok) release(booked.accountId as string, s.netMinor, s.baseNetMinor);
+    }
+    for (const p of parts) {
+      release(outputVat, p.taxMinor, p.baseTaxMinor);
+      release(debtor, -(p.netMinor + p.taxMinor), -(p.baseNetMinor + p.baseTaxMinor));
+    }
 
     // This entry's signed net movement per account.
     const thisNetByAccount = new Map<string, number>();
@@ -1070,7 +1640,7 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
   // Minted, not derived (the A11 posting-key rule): a derivable key is a squattable key.
   const postingKey = `credit-note-post-${doc.id}-${ctx.ids.next('cnpk')}`;
 
-  const posted = postEntry(ctx, {
+  const posted = postEvent(ctx, 'credit note issued', {
     date: entryDate,
     source: 'credit_note',
     ...(doc.number !== null ? { ref: doc.number } : {}),
@@ -1121,6 +1691,8 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
 export const creditNotePoster: DocumentPoster = {
   posts: true,
   onIssue: (ctx, doc) => buildCreditNotePosting(ctx, doc),
+  // The snapshot and the stored PDF, in the issue transaction, whoever issues it (`transition_document`, a return, an agent).
+  onIssued: (ctx, doc) => writeIssuedArtifacts(ctx, doc),
   onCancel: (ctx, doc) => {
     if (doc.posted_entry_id === null) return ok({});
     const reversed = reverseOwnedEntry(ctx, {
@@ -1133,80 +1705,17 @@ export const creditNotePoster: DocumentPoster = {
 };
 
 /**
- * Render the credit note as a minimal single-page PDF: number, credited invoice, amount. No QR-bill
- * and no payment part, deliberately (a Gutschrift collects nothing; the refund payout is A14/A18's).
- * A draft has no artifact: number and totals crystallise at issue, exactly the A11 rule.
+ * The paper of an issued credit note, as frozen at its issue (`issuedCreditNotePdf`): the stored file, or a drawing from its
+ * snapshot. One issued before its snapshot existed keeps the drawing it had. No QR-bill and no payment part: a Gutschrift
+ * collects nothing (the refund payout is A14's and A18's). A draft has no artifact, exactly the A11 rule.
  */
-export function renderCreditNotePdf(
-  ctx: WorkspaceContext,
-  creditNoteId: string,
-  opts?: { templateId?: string },
-): Result {
+export function renderCreditNotePdf(ctx: WorkspaceContext, creditNoteId: string, opts?: { templateId?: string; asIssued?: boolean }): Result {
   const view = getDocument(ctx, { documentId: creditNoteId });
   if (!view.ok) return view;
-  const document = view.document as {
-    type: string;
-    number: string | null;
-    status: string;
-    currency: string;
-    totalMinor: number;
-    creditedDocumentId: string | null;
-    contactId: string | null;
-  };
+  const document = view.document as { type: string; number: string | null; status: string };
   if (document.type !== 'credit_note') return err('not_a_credit_note', { documentId: creditNoteId });
   if (document.status === 'draft' || document.number === null) {
-    return err('not_available', {
-      documentId: creditNoteId,
-      status: document.status,
-      reason: 'draft_has_no_credit_note_pdf',
-    });
+    return err('not_available', { documentId: creditNoteId, status: document.status, reason: 'draft_has_no_credit_note_pdf' });
   }
-
-  const invoiceNumber =
-    document.creditedDocumentId === null
-      ? null
-      : ((
-          ctx.store.db
-            .prepare('SELECT number FROM document WHERE workspace_id = ? AND id = ?')
-            .get(ctx.workspaceId, document.creditedDocumentId) as { number: string | null } | undefined
-        )?.number ?? null);
-
-  const amount = (document.totalMinor / 100).toFixed(2);
-  const bodyLines = [
-    `Gutschrift ${document.number}`,
-    ...(invoiceNumber !== null ? [`Zu Rechnung ${invoiceNumber}`] : []),
-    `Betrag: ${document.currency} ${amount}`,
-  ];
-  // G05: the template seam, the A11 shape exactly. Footer lines only, resolved from the snapshot
-  // frozen at issue (or the preview override); a Gutschrift has no QR payload to protect, but the
-  // money figures above arrive computed and this block renders none of them.
-  const tpl = resolveRenderTemplate(ctx, {
-    documentKind: 'credit_note',
-    table: 'document',
-    rowId: creditNoteId,
-    ...(opts?.templateId !== undefined ? { templateId: opts.templateId } : {}),
-    contactId: document.contactId,
-  });
-  const footerOps = tpl.footerLines
-    .map((line, i) => `BT /F1 9 Tf 60 ${240 - i * 14} Td (${pdfEscape(line)}) Tj ET`)
-    .join('\n');
-
-  const text = bodyLines
-    .map((line, i) => `BT /F1 12 Tf 60 ${760 - i * 20} Td (${pdfEscape(line)}) Tj ET`)
-    .join('\n');
-  const pdf = buildMinimalPdf(footerOps.length === 0 ? text : `${text}\n${footerOps}`, null);
-  const pdfBase64 = Buffer.from(pdf, 'latin1').toString('base64');
-  return ok({
-    pdf: {
-      base64: pdfBase64,
-      byteLength: Buffer.byteLength(pdf, 'latin1'),
-      hasQrBill: false,
-      qrUnavailable: { code: 'credit_note_has_no_payment_part', detail: 'a Gutschrift collects nothing' },
-      qrGraphic: null,
-      pdfaProfile: null,
-      // G05: the template that shaped the layout (frozen at issue, or the preview override).
-      templateApplied: tpl.templateId,
-      templateLocale: tpl.locale,
-    },
-  });
+  return issuedCreditNotePdf(ctx, creditNoteId, opts ?? {});
 }

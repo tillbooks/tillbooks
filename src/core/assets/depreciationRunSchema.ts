@@ -151,3 +151,21 @@ BEGIN
   SELECT RAISE(ABORT, 'asset_depreciation_run_immutable');
 END;
 `;
+
+/** US-H04.19: what was typed for a run that is not booked yet (depreciationRunInput.ts). Working material, no booking, so
+ * it may be edited and deleted. Here beside the run tables because the store reads this file and it imports nothing. */
+export const DEPRECIATION_RUN_INPUT_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS asset_depreciation_run_input (
+  workspace_id        TEXT NOT NULL REFERENCES workspace(id),
+  period              TEXT NOT NULL,
+  exclude_asset_ids   TEXT NOT NULL,
+  units_by_asset      TEXT NOT NULL,
+  description         TEXT,
+  category_id         TEXT,
+  cost_center_id      TEXT,
+  posting_granularity TEXT,
+  updated_at          TEXT NOT NULL,
+  updated_by          TEXT,
+  PRIMARY KEY (workspace_id, period)
+);
+`;

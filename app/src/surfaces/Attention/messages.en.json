@@ -3,6 +3,12 @@
     "attention": "Attention"
   },
   "attention": {
+    "rest": {
+      "to": "{amount} to {account}, {date}",
+      "account": "Account",
+      "now": "Now, {currency}",
+      "after": "Afterwards, {currency}"
+    },
     "title": "Attention",
     "loading": "Loading what is waiting for you",
     "retry": "Try again",
@@ -37,6 +43,10 @@
       "open": "open"
     },
     "queue": {
+      "automationClock": "Automations",
+      "automationStopped": "Automations",
+      "copyRuleRefused": "Backup rules",
+      "backupTrouble": "Backups",
       "assetWarrantyDue": "Assets: warranty ends",
       "assetRunPrepared": "Assets: depreciation run prepared",
       "qrMatch": "Reconciliation",
@@ -44,9 +54,16 @@
       "reviewFlag": "Flags",
       "agentActionBank": "The agent's bank proposals",
       "autopilot": "Autopilot",
-      "salesLineDirection": "Sales: purchase VAT code"
+      "salesLineDirection": "Sales: purchase VAT code",
+      "restoredAgentPowers": "The agent's rights after a restore",
+      "heldBackDue": "Held back amounts",
+      "heldBackAccepted": "Accepted deductions"
     },
     "queueLabel": {
+      "backup_trouble": "Backup",
+      "automation_clock": "Automations",
+      "automation_stopped": "Automations",
+      "copy_rule_refused": "Backup rules",
       "asset_warranty_due": "Warranties",
       "asset_run_prepared": "Depreciation run",
       "qr_match": "Reconciliation",
@@ -58,10 +75,14 @@
       "bank_keys_review": "Bank keys",
       "bank_activation": "Bank activation",
       "bank_fetch_failed": "Bank fetch",
+      "bank_account_watch": "Bank account",
       "bank_statement_gap": "Statement gaps",
       "bank_lines_waiting": "Bank lines",
       "autopilot": "Autopilot",
-      "sales_line_wrong_vat_direction": "Purchase VAT code on a sale"
+      "sales_line_wrong_vat_direction": "Purchase VAT code on a sale",
+      "restored_agent_powers": "The agent's rights",
+      "held_back_due": "Held back",
+      "held_back_accepted": "Accepted deductions"
     },
     "collapsedWith": "also in {queue}",
     "overflow": {
@@ -73,6 +94,24 @@
       "open": "Open"
     },
     "item": {
+      "automationStopped": {
+        "title": "Rule “{rule}” does not run: failed {count} times"
+      },
+      "automationClock": {
+        "title": "Rules on a schedule stand still ({count})"
+      },
+      "backupTrouble": {
+        "neverTried": "Never tried whether a backup comes back",
+        "tryAgain": "Restoring a backup was last tried on {date}",
+        "failed": "The backup of {date} failed",
+        "late": "Last backup {count} days ago",
+        "none": "No backup yet",
+        "stopped": "The scheduled backup does not run",
+        "missing": "The backup of {date} is missing"
+      },
+      "copyRuleRefused": {
+        "title": "Backup and export: rule “{rule}” refused"
+      },
       "assetWarrantyDue": {
         "title": "Warranty of {asset} ends on {date}"
       },
@@ -149,6 +188,22 @@
       "salesLineDirection": {
         "title": "{label}",
         "subtitle": "Line {position}: {taxCode} is a VAT code for purchases"
+      },
+      "restoredAgentPowers": {
+        "title": {
+          "one": "1 right of the agent is off",
+          "other": "{count} rights of the agent are off"
+        },
+        "since": "since the restore"
+      },
+      "heldBackDue": {
+        "title": "Follow up the amount held back on {invoice}",
+        "subtitle": "{customer}",
+        "subtitleFor": "{customer} · {person}"
+      },
+      "heldBackAccepted": {
+        "title": "Create the credit note for {invoice}",
+        "subtitle": "{customer} · deduction accepted, not booked yet"
       }
     },
     "events": {
@@ -194,11 +249,12 @@
       },
       "error": {
         "generic": "That did not work. The row stays: try again or open the page it belongs to.",
-        "period_locked": "The period is locked: nothing can be posted there any more.",
+        "period_locked": "The period is locked, so nothing was posted.",
         "permission_denied": "You do not have the right for this.",
         "cannot_self_approve": "Your own proposal needs a second person to approve it.",
         "already_applied": "This payment has been matched in the meantime.",
         "already_paid": "This invoice is already settled.",
+        "document_cancelled": "This invoice is cancelled.",
         "currency_mismatch": "The currencies differ: record the payment with a conversion under Payments.",
         "already_executed": "This proposal has been executed in the meantime.",
         "not_found": "This row no longer exists. The list reloads.",

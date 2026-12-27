@@ -25,38 +25,13 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
-import { foldSearchText, type RecordHaystack } from './recordQuery.js';
+import { PAYER_FREE_REFS, entryTextFor, seesPayers } from '../settlement/entryText.js';
+import { RECORD_SCAN_LIMIT, amountList, type RecordCandidate, type RecordReader } from './candidate.js';
+import { NAMED_RECORD_READERS } from './papers.js';
+import { searchText } from './recordQuery.js';
+import { recordReader } from '../agent/recordScope.js';
 
-/** The most rows one record kind reads per search, newest first. */
-export const RECORD_SCAN_LIMIT = 20_000;
-
-/** One record a reader offers the matcher. */
-export interface RecordCandidate extends RecordHaystack {
-  id: string;
-  title: string;
-  snippet?: string;
-  createdAt: string;
-  /** The record's own date (ISO day), when it has one. */
-  date?: string;
-  /** The record's own amount, signed as the record states it, when it has one. */
-  amountMinor?: number;
-  currency?: string;
-}
-
-export type RecordReader = (ctx: WorkspaceContext) => RecordCandidate[];
-
-function joinText(parts: readonly (string | number | null | undefined)[]): string {
-  return foldSearchText(parts.filter((p) => p !== null && p !== undefined && p !== '').join(' '));
-}
-
-function nums(csv: string | null): number[] {
-  if (csv === null || csv === '') return [];
-  return csv
-    .split(',')
-    .map((s) => Number(s))
-    .filter((n) => Number.isSafeInteger(n) && n !== 0)
-    .map((n) => Math.abs(n));
-}
+export { RECORD_SCAN_LIMIT } from './candidate.js';
 
 function bankLines(ctx: WorkspaceContext): RecordCandidate[] {
   const rows = ctx.store.db
@@ -97,7 +72,7 @@ function bankLines(ctx: WorkspaceContext): RecordCandidate[] {
       date,
       amountMinor: signed,
       currency: r.currency,
-      text: joinText([name, r.counterparty_iban, r.remittance_text, r.reference_value, r.entry_ref, r.account_name, r.currency]),
+      text: searchText([name, r.counterparty_iban, r.remittance_text, r.reference_value, r.entry_ref, r.account_name, r.currency]),
       amounts: [r.amount_minor],
       dates: [r.booking_date, r.value_date].filter((d): d is string => d !== null),
     };
@@ -133,15 +108,17 @@ function journalEntries(ctx: WorkspaceContext): RecordCandidate[] {
     total: number | null;
     accounts: string | null;
   }[];
-  return rows.map((r) => ({
+  // Neither shown NOR matched: a hit on a withheld text would confirm the name to whoever guessed it.
+  const textFor = entryTextFor(ctx);
+  return rows.map((row) => ({ ...row, description: textFor(row.id, row.description) })).map((r) => ({
     id: r.id,
     title: r.description ?? r.ref ?? r.number ?? r.id,
     ...(r.number !== null ? { snippet: r.number } : {}),
     createdAt: r.created_at,
     date: r.date,
     ...(r.total !== null ? { amountMinor: r.total } : {}),
-    text: joinText([r.description, r.ref, r.number, r.accounts]),
-    amounts: [...nums(r.amounts), ...(r.total !== null && r.total !== 0 ? [r.total] : [])],
+    text: searchText([r.description, r.ref, r.number, r.accounts]),
+    amounts: [...amountList(r.amounts), ...(r.total !== null && r.total !== 0 ? [r.total] : [])],
     dates: [r.date],
   }));
 }
@@ -155,7 +132,7 @@ function accounts(ctx: WorkspaceContext): RecordCandidate[] {
     id: r.id,
     title: `${r.number} ${r.name}`,
     createdAt: '',
-    text: joinText([r.number, r.name, r.type, r.vat_code_default]),
+    text: searchText([r.number, r.name, r.type, r.vat_code_default]),
     amounts: [],
     dates: [],
   }));
@@ -185,7 +162,7 @@ function bankRules(ctx: WorkspaceContext): RecordCandidate[] {
       title: r.label ?? r.counterparty_label,
       ...(r.label !== null ? { snippet: r.counterparty_label } : {}),
       createdAt: r.set_at,
-      text: joinText([r.label, r.counterparty_label, r.match_text]),
+      text: searchText([r.label, r.counterparty_label, r.match_text]),
       amounts: [],
       dates: [],
     }));
@@ -214,18 +191,19 @@ function bankRules(ctx: WorkspaceContext): RecordCandidate[] {
     title: r.label ?? r.counterparty_label,
     ...(r.label !== null ? { snippet: r.counterparty_label } : {}),
     createdAt: r.set_at,
-    text: joinText([r.label, r.counterparty_label, r.match_text, r.number, r.name]),
+    text: searchText([r.label, r.counterparty_label, r.match_text, r.number, r.name]),
     amounts: [],
     dates: [],
   }));
 }
 
-function refsText(refsJson: string | null): string {
+function refsText(refsJson: string | null, showPayer: boolean): string {
   if (refsJson === null) return '';
   try {
     const refs = JSON.parse(refsJson) as unknown;
     if (refs === null || typeof refs !== 'object' || Array.isArray(refs)) return '';
     return Object.entries(refs as Record<string, unknown>)
+      .filter(([k]) => showPayer || (PAYER_FREE_REFS as readonly string[]).includes(k))
       .flatMap(([k, v]) => (typeof v === 'string' || typeof v === 'number' ? [`${k} ${String(v)}`] : [k]))
       .join(' ');
   } catch {
@@ -254,6 +232,7 @@ function settlementEvents(ctx: WorkspaceContext): RecordCandidate[] {
     refs_json: string | null;
     created_at: string;
   }[];
+  const showPayer = seesPayers(ctx);
   return rows.map((r) => ({
     id: r.id,
     title: r.event_id,
@@ -261,7 +240,7 @@ function settlementEvents(ctx: WorkspaceContext): RecordCandidate[] {
     createdAt: r.created_at,
     date: r.day,
     amountMinor: r.amount_minor,
-    text: joinText([r.event_id, r.kind, r.source_system, r.source_processor, r.payout_ref, refsText(r.refs_json)]),
+    text: searchText([r.event_id, r.kind, r.source_system, r.source_processor, r.payout_ref, refsText(r.refs_json, showPayer)]),
     amounts: [r.amount_minor, r.net_minor, r.vat_minor ?? 0].filter((n) => n !== 0),
     dates: [r.day],
   }));
@@ -277,11 +256,12 @@ function str(v: unknown): string | null {
 function vorschlaege(ctx: WorkspaceContext): RecordCandidate[] {
   const rows = ctx.store.db
     .prepare(
-      `SELECT id, action_tool, payload_json, created_at FROM agent_action
+      `SELECT id, action_tool, payload_json, created_at, needs_json FROM agent_action
         WHERE workspace_id = ? AND status = 'pending'
         ORDER BY created_at DESC, id LIMIT ?`,
     )
-    .all(ctx.workspaceId, RECORD_SCAN_LIMIT) as { id: string; action_tool: string; payload_json: string; created_at: string }[];
+    .all(ctx.workspaceId, RECORD_SCAN_LIMIT) as { id: string; action_tool: string; payload_json: string; created_at: string; needs_json: string | null }[];
+  const reader = recordReader(ctx);
   const lineOf = ctx.store.db.prepare(
     `SELECT t.amount_minor, t.credit_debit, t.currency, t.booking_date, t.value_date, t.payer_name, t.entry_ref, d.counterparty_name, d.remittance_text
        FROM bank_txn t LEFT JOIN bank_txn_detail d ON d.bank_txn_id = t.id AND d.workspace_id = t.workspace_id
@@ -295,7 +275,8 @@ function vorschlaege(ctx: WorkspaceContext): RecordCandidate[] {
     try {
       const parsed = JSON.parse(r.payload_json) as unknown;
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-      payload = parsed as Record<string, unknown>;
+      // A24 US-A24.15: a personnel field is never searchable for a caller who could not read it (`recordScope.ts`).
+      payload = reader.scope(r.action_tool, parsed as Record<string, unknown>, r.needs_json).args;
     } catch {
       continue;
     }
@@ -320,7 +301,7 @@ function vorschlaege(ctx: WorkspaceContext): RecordCandidate[] {
       createdAt: r.created_at,
       ...(date !== undefined ? { date } : {}),
       ...(line !== undefined ? { amountMinor: line.credit_debit === 'CRDT' ? line.amount_minor : 0 - line.amount_minor, currency: line.currency } : {}),
-      text: joinText([r.action_tool, text, reason, name, line?.remittance_text, line?.entry_ref]),
+      text: searchText([r.action_tool, text, reason, name, line?.remittance_text, line?.entry_ref]),
       amounts,
       dates: line === undefined ? [] : [line.booking_date, line.value_date].filter((d): d is string => d !== null),
     });
@@ -336,4 +317,5 @@ export const RECORD_READERS: Readonly<Record<string, RecordReader>> = {
   bank_rule: bankRules,
   settlement_event: settlementEvents,
   vorschlag: vorschlaege,
+  ...NAMED_RECORD_READERS,
 };

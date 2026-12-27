@@ -1,0 +1,255 @@
+{
+  "nav": {
+    "stockRepeats": "Repeats"
+  },
+  "help": {
+    "StockRepeats": {
+      "title": "Repeats",
+      "body": "Stock movements that come round again and again are set up here once: what moves, at which location and in which rhythm.\n\nTILL shows the days that are due. On the day you check the quantity and the lot and book it, or you skip the day with a reason. Nothing books itself here.\n\nYou can take a booked day back while the goods are still there. That makes a counter movement, and the old entry stays.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  },
+  "stockRepeats": {
+    "title": "Repeats",
+    "search": "Search",
+    "new": "New repeat",
+    "noWorkspace": "Open a workspace to see repeats.",
+    "caption": {
+      "due_days": "Due days",
+      "per_repeat": "Repeats",
+      "week_plan": "Week plan"
+    },
+    "col": {
+      "day": "Day",
+      "repeat": "Repeat",
+      "kind": "Movement",
+      "due": "Due",
+      "rhythm": "Rhythm",
+      "next": "Next day",
+      "item": "Item",
+      "book": "Book",
+      "week": "Wk {n}",
+      "place": "Location",
+      "lot": "Lot",
+      "there": "In stock there",
+      "planned": "Planned"
+    },
+    "group": {
+      "due": "Due",
+      "next": "Coming",
+      "done": "Done",
+      "of": "{shown} of {total}"
+    },
+    "kind": {
+      "issue": "Issue",
+      "receipt": "Receipt",
+      "transfer": "Transfer"
+    },
+    "place": {
+      "transfer": "{from} to {to}"
+    },
+    "when": {
+      "today": "today",
+      "since1": "for 1 day",
+      "since": "for {n} days",
+      "tomorrow": "tomorrow",
+      "in": "in {n} days",
+      "booked": "booked",
+      "skipped": "skipped",
+      "closed": "ended",
+      "dueCount": "{n} due"
+    },
+    "rhythm": {
+      "day1": "every day",
+      "day": "every {n} days",
+      "week1": "every {weekday}",
+      "week": "every {n} weeks on {weekday}",
+      "month1": "every month on the {day}.",
+      "month": "every {n} months on the {day}."
+    },
+    "weekday": {
+      "0": "Sunday",
+      "1": "Monday",
+      "2": "Tuesday",
+      "3": "Wednesday",
+      "4": "Thursday",
+      "5": "Friday",
+      "6": "Saturday"
+    },
+    "open": {
+      "day": "{name} of {date}",
+      "repeat": "Days of {name}"
+    },
+    "day": {
+      "planned": "planned {qty}",
+      "cost": "at {amount} per {unit}",
+      "costPlain": "at {amount}",
+      "qty": "Quantity {item}",
+      "lot": "Lot {item}",
+      "lotPick": "Choose a lot",
+      "secondLot": "Second lot",
+      "date": "Date",
+      "book": "Book",
+      "skip": "Skip",
+      "takeBack": "Take back",
+      "offerAgain": "Offer again",
+      "edit": "Change the repeat",
+      "bookedOn": "Booked on {date}",
+      "skippedWhy": "Skipped: {reason}",
+      "noRight": "This needs the right «Manage master data»",
+      "qtyWrong": "Whole numbers only",
+      "nothing": "Nothing to book: enter a quantity or skip the day",
+      "shortBack": "Taking back needs {requested} {item} there. {at} there are {available}.",
+      "take": "{available} are there, take them",
+      "locked": "{month} is closed, take {date}",
+      "lotNeeded": "Lot missing",
+      "serialNeeded": "This item has serial numbers. Book it under Movements.",
+      "byHand": "This day was corrected by hand and cannot be taken back here.",
+      "said": {
+        "booked": "{name}, {date}: booked",
+        "skipped": "{name}, {date}: skipped",
+        "back": "{name}, {date}: taken back",
+        "again": "{name}, {date}: offered again",
+        "cancelled": "{name} cancelled, {qty} back {place}"
+      },
+      "afterBack": "Taken back on {date}, take {date}",
+      "undoShort": "Only {available} are left at the location.",
+      "refused": {
+        "booked": "Not booked: {name}, {date}. {why}",
+        "back": "Not taken back: {name}, {date}. {why}",
+        "skipped": "Not left out: {name}, {date}. {why}",
+        "again": "Not offered again: {name}, {date}. {why}",
+        "declined": "Not declined: {name}, {date}. {why}"
+      },
+      "already": "This day is already booked.",
+      "skippedPlain": "Skipped",
+      "thereAndPlanned": "{there} there, {planned} planned",
+      "lotLine": "{number}, {qty}",
+      "lotUntil": "{number}, {qty}, until {date}",
+      "take1": "{available} is there, take it",
+      "takeLot": "{available} are there, take them from this lot",
+      "takeLot1": "{available} is there, take it from this lot",
+      "in": "At {place}",
+      "at": "At {place}",
+      "backIn": "at {place}",
+      "backAt": "at {place}",
+      "goneShow": "Show what left",
+      "goneHide": "Hide what left",
+      "goneMore": "{n} more",
+      "note": "Delivery note {number}",
+      "move": "Stock movement",
+      "cancel": "Cancel it",
+      "cancelTitle": "Cancel delivery note {number}",
+      "noRightCancel": "This needs the right «Cancel bookings»",
+      "noRightSales": "This needs the right «Issue documents»",
+      "noRightDecide": "You lack the right to approve what an agent proposes.",
+      "proposed": "Proposed by the agent: {reason}",
+      "proposedPlain": "Proposed by the agent",
+      "proposedOn": "Proposed by the agent, on {date}: {reason}",
+      "proposedOnPlain": "Proposed by the agent, on {date}",
+      "decline": "Decline",
+      "accept": "Accept and book",
+      "plannedAfter": "{qty} planned"
+    },
+    "moves": "Show movements",
+    "form": {
+      "titleNew": "New repeat",
+      "title": "Repeat",
+      "close": "Close",
+      "name": "Name",
+      "kind": "Movement",
+      "place": "Location",
+      "to": "To",
+      "every": "Every",
+      "unit": "Unit of the rhythm",
+      "unitWord": {
+        "day": "day",
+        "week": "week",
+        "month": "month"
+      },
+      "unitWords": {
+        "day": "days",
+        "week": "weeks",
+        "month": "months"
+      },
+      "from": "From",
+      "until": "Until",
+      "noEnd": "No end",
+      "items": "Items",
+      "addItem": "Add an item",
+      "removeItem": "Remove {item}",
+      "qty": "Quantity {item}",
+      "cost": "Unit cost {item} in CHF",
+      "missing": "Missing: {what}",
+      "missingName": "name",
+      "missingPlace": "location",
+      "missingTo": "destination",
+      "missingItems": "items",
+      "missingQty": "quantity",
+      "stored": "Saved",
+      "more": "More actions",
+      "end": "End the repeat",
+      "reopen": "Open again",
+      "movedStart": "Booked up to {date}. The new rhythm starts after it.",
+      "said": {
+        "new": "Written down: {name}",
+        "ended": "{name}: ended",
+        "reopened": "{name}: open again"
+      },
+      "missingEvery": "Rhythm",
+      "missingStart": "From",
+      "refused": {
+        "save": "Not saved: {name}. {why}",
+        "end": "Not ended: {name}. {why}",
+        "reopen": "Not reopened: {name}. {why}"
+      },
+      "unsendable": "Not saved: {name}. Missing: {what}",
+      "open": "Open",
+      "missingCost": "Cost",
+      "placeFrom": "From",
+      "namePlaceholder": "For example restock",
+      "startBooked": "Booked up to {date}, take {next}"
+    },
+    "empty": {
+      "title": "No repeat yet"
+    },
+    "off": {
+      "title": "Stock movements that repeat are off",
+      "action": "Switch on",
+      "noRight": "You lack the right to change settings."
+    },
+    "plan": {
+      "earlier": "Earlier weeks",
+      "later": "Later weeks",
+      "range": "{from} – {to}",
+      "dayDue": "{date}, due",
+      "dayNext": "{date}, coming",
+      "dayBooked": "{date}, booked",
+      "daySkipped": "{date}, skipped",
+      "today": "Today",
+      "dayTitle": "{weekday}, {date}"
+    },
+    "errors": {
+      "stock_repeat_booked": "Booked up to {on}. Another rhythm can only start after it.",
+      "stock_repeat_not_due": "This day is still to come. Name the date you book on.",
+      "item_not_stockable": "This item is not kept in stock.",
+      "invalid_qty": "The quantity must be a whole number above 0.",
+      "invalid_transition": "That is no longer possible in this state. Reload the page.",
+      "value_changed": "Changed meanwhile. The form now shows what is stored."
+    },
+    "waiting": "Loading the repeats",
+    "gear": {
+      "view": "View",
+      "done": "Done days",
+      "on": "Stock movements that repeat",
+      "off": "Off",
+      "onWord": "On"
+    },
+    "none": {
+      "title": "Nothing found",
+      "filter": "Clear the filter",
+      "search": "Close the search"
+    }
+  }
+}

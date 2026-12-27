@@ -1,0 +1,9 @@
+{
+  "surfaces/Adjustments/Adjustments.tsx#Adjustments:datatable:1": {
+    "what": "Bestandeskorrekturen",
+    "role": "main",
+    "todo": "done",
+    "loads": "paged:200 of n, offset",
+    "why": "inventory_adjust_list answers total: read every page (useAllRows)"
+  }
+}

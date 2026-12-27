@@ -20,7 +20,7 @@ import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 import { ThemeProvider, type Theme } from '../app/theme';
 import { I18nProvider } from '../i18n';
 import { DensityProvider } from '../app/density';
-import { DataTable, type DataTableColumn, type DataTableProps } from './DataTable';
+import { DataTable, type DataTableColumn, type OwnDataTableProps } from './DataTable';
 import { SKELETON_DELAY_MS, SKELETON_MIN_VISIBLE_MS } from './states/useSkeletonTiming';
 
 interface Invoice {
@@ -41,7 +41,7 @@ const COLUMNS: DataTableColumn<Invoice>[] = [
   { key: 'amount', header: 'Betrag', numeric: true, render: (r) => `CHF ${r.amountMinor}` },
 ];
 
-type Props = Partial<DataTableProps<Invoice>>;
+type Props = Partial<OwnDataTableProps<Invoice>>;
 
 function Table(props: Props) {
   return (
@@ -309,8 +309,10 @@ describe('DataTable, the placeholder takes the table shape and keeps time (K-34)
 describe('DataTable, the stylesheet law of round 2', () => {
   it('K-20: every body cell, the row-header th included, is the row token tall', () => {
     expect(css).toMatch(/\.data-table tbody :is\(td, th\)\s*\{[^}]*height:\s*var\(--t-row-h\)/);
-    expect(css).toMatch(/\.data-table tbody :is\(td, th\)\s*\{[^}]*padding:\s*var\(--t-row-pad-y\) var\(--t-cell-pad-x\)/);
+    expect(css).toMatch(/\.data-table tbody :is\(td, th\)\s*\{[^}]*padding:\s*var\(--t-row-pad-y\) var\(--data-table-pad\)/);
+    expect(css).toMatch(/--data-table-pad:\s*calc\([^;]*var\(--t-cell-pad-x\)[^;]*var\(--data-table-air\)\)/);
     expect(css).toMatch(/\.data-table thead th\s*\{[^}]*height:\s*var\(--t-row-head-h\)/);
+    expect(css).toMatch(/\.data-table :is\(td, th\)\.data-table-check\s*\{[^}]*padding-inline:\s*var\(--data-table-pad\) 0/);
   });
 
   it('K-20: a cell holding a control drops its vertical padding and caps the control at the row', () => {
@@ -350,7 +352,7 @@ describe('DataTable, the stylesheet law of round 2', () => {
   });
 
   it('K-10: a focused row draws a brass line round the whole row, never a side bar', () => {
-    expect(css).toMatch(/\.data-table-row--clickable:focus-visible > :first-child:last-child\s*\{[^}]*inset 0 0 0 1px var\(--t-focus-border\)/);
+    expect(css).toMatch(/\.data-table-row--clickable:focus-visible > :first-child:last-child\s*\{[^}]*inset 0 0 0 1px var\(--row-edge\)/);
     expect(css).not.toMatch(/inset\s+\d+px\s+0\s+0\s+var\(--t-accent\)/);
   });
 

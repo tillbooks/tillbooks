@@ -19,7 +19,6 @@
  * READ-ONLY rather than disappearing, so a read-only user still sees what is selected (spec §6).
  */
 import { Field } from '../../components/Field';
-import { IconButton } from '../../components/IconButton';
 import { useCallback, useEffect, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
@@ -33,6 +32,7 @@ import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { Status } from '../../components/Status';
 import { SettingGroup, SettingRow } from '../../components/SettingRow';
 import { Select } from '../../components/Select';
+import { PageExplain } from '../../components/PageExplain';
 import './WritingStyle.css';
 import { bookDayOf } from '../../lib/bookDay';
 
@@ -292,7 +292,7 @@ export function WritingStyle() {
         </span>
       )}
       {!registered && runtime?.reason !== undefined && <span>{t('runtime.status.reason', { reason: runtime.reason })}</span>}
-      <IconButton icon="info" small context={t('voice.corpus.note')} />
+      <PageExplain of="writingStyle" />
     </p>
   );
 
@@ -394,7 +394,7 @@ export function WritingStyle() {
     <SettingGroup
       title={t('runtime.picker.title')}
       dataKey="voice-models"
-      action={<IconButton icon="info" small context={`${t('runtime.download.once')} ${t('runtime.picker.updates')}`} />}
+      action={<PageExplain of="writingModel" />}
     >
       {catalog.selection !== null && (
         <p className="voice-note">{t('runtime.picker.selected', { model: catalog.selection.modelRef })}</p>

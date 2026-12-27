@@ -2,17 +2,19 @@
  * A25 US-A25.2, `reviewStatus`: the coverage read model (P5) behind the review surface's bar.
  *
  * "142/150 approved, 3 flagged, 5 open" for a period, plus the per-entry list with each entry's
- * current review state, its last event and its comment count, so the surface renders the whole
+ * current review state, who set it and when, its last event and its comment count, so the surface renders the whole
  * period from ONE read. Pure query over `journal_entry` joined to the latest `entry_review` event
  * per entry; drafts never appear (review covers the books, and a draft is not the books yet).
  * §H-TENANT on every correlated read.
  */
 
+import { noteWithdrawnSql } from './notes.js';
 import type { WorkspaceContext } from '../context.js';
+import { entryTextFor } from '../settlement/entryText.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { applySavedView } from '../customization/index.js';
-import { parseReviewPeriod } from './shared.js';
+import { reviewPeriodOf } from './shared.js';
 
 interface StatusRow {
   id: string;
@@ -21,7 +23,9 @@ interface StatusRow {
   description: string | null;
   source: string;
   review_status: string | null;
+  /** Who approved, marked or took the mark away last: a note changes no state, so its author is not named here. */
   reviewer: string | null;
+  decided_at: string | null;
   last_event_at: string | null;
   comment_count: number;
   flag_count: number;
@@ -41,7 +45,7 @@ export function reviewStatus(ctx: WorkspaceContext, input: ReviewStatusInput): R
   if (!viewed.ok) return viewed;
   input = viewed.filter;
 
-  const period = parseReviewPeriod(input?.period);
+  const period = reviewPeriodOf(ctx, input?.period);
   if (period === undefined) {
     return err('invalid_period', { period: input?.period, expected: 'YYYY-MM or YYYY' });
   }
@@ -53,14 +57,17 @@ export function reviewStatus(ctx: WorkspaceContext, input: ReviewStatusInput): R
                 WHERE r.workspace_id = e.workspace_id AND r.entry_id = e.id
                 ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS review_status,
               (SELECT r.reviewer FROM entry_review r
-                WHERE r.workspace_id = e.workspace_id AND r.entry_id = e.id
+                WHERE r.workspace_id = e.workspace_id AND r.entry_id = e.id AND r.kind <> 'comment'
                 ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS reviewer,
+              (SELECT r.created_at FROM entry_review r
+                WHERE r.workspace_id = e.workspace_id AND r.entry_id = e.id AND r.kind <> 'comment'
+                ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS decided_at,
               (SELECT r.created_at FROM entry_review r
                 WHERE r.workspace_id = e.workspace_id AND r.entry_id = e.id
                 ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS last_event_at,
               (SELECT COUNT(*) FROM entry_review r
                 WHERE r.workspace_id = e.workspace_id AND r.entry_id = e.id
-                  AND r.kind = 'comment') AS comment_count,
+                  AND r.kind = 'comment' AND NOT (${noteWithdrawnSql('r')})) AS comment_count,
               (SELECT COUNT(*) FROM entry_review r
                 WHERE r.workspace_id = e.workspace_id AND r.entry_id = e.id
                   AND r.kind = 'flag') AS flag_count
@@ -73,6 +80,7 @@ export function reviewStatus(ctx: WorkspaceContext, input: ReviewStatusInput): R
   let approved = 0;
   let flagged = 0;
   let open = 0;
+  const textFor = entryTextFor(ctx);
   const entries = rows.map((row) => {
     const status = row.review_status ?? 'open';
     if (status === 'approved') approved += 1;
@@ -82,10 +90,11 @@ export function reviewStatus(ctx: WorkspaceContext, input: ReviewStatusInput): R
       entryId: row.id,
       date: row.date,
       ref: row.ref,
-      description: row.description,
+      description: textFor(row.id, row.description),
       source: row.source,
       status,
       reviewer: row.reviewer,
+      decidedAt: row.decided_at,
       lastEventAt: row.last_event_at,
       commentCount: row.comment_count,
       flagCount: row.flag_count,

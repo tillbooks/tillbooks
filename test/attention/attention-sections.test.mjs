@@ -247,9 +247,12 @@ test('every registered queue declares a kind; the registration guard refuses one
   assert.deepEqual(kinds, {
     agent_action_bank: ['bank', 'approve'],
     agent_action: ['system', 'approve'],
+    // G04 item 18 (24.12.2026): the agent's rights a restore switched off.
+    restored_agent_powers: ['system', 'do'],
     qr_match: ['bank', 'note'],
     review_flag: ['accounting', 'note'],
     retainer_attention: ['sales', 'do'],
+    project_ceiling: ['sales', 'do'],
     recurring_attention: ['sales', 'do'],
     // D241 (area 11 Anlagen): a warranty that ends soon is a note; a prepared depreciation run waits to be posted.
     asset_warranty_due: ['accounting', 'note'],
@@ -265,6 +268,8 @@ test('every registered queue declares a kind; the registration guard refuses one
     bank_fetch_failed: ['bank', 'do'],
     bank_statement_gap: ['bank', 'do'],
     bank_lines_waiting: ['bank', 'do'],
+    // A19 US-A19.7, US-A19.8: an old last statement, an account under its lowest balance.
+    bank_account_watch: ['bank', 'do'],
     // D216 W3: a payout of 0.00 and the open events no bank line carries, booked with all their parts.
     settlement_payout_open: ['bank', 'do'],
     autopilot: ['bank', 'note'],
@@ -274,6 +279,7 @@ test('every registered queue declares a kind; the registration guard refuses one
     cash_count_due: ['accounting', 'do'],
     // D243 R01 (ka-book-stale): the quiet-Kasse reminder.
     cash_book_stale: ['accounting', 'do'],
+    cash_deposit_waiting: ['accounting', 'do'],
     // D236 Einkauf (REQ): the approvals the actor may decide, and items below their reorder point.
     requisition_approvals: ['purchasing', 'do'],
     reorder_due: ['purchasing', 'do'],
@@ -283,6 +289,26 @@ test('every registered queue declares a kind; the registration guard refuses one
     bezug_threshold: ['accounting', 'do'],
     // Einrichten (02.12.2026): the running year's turnover nears the MWST duty; a hint, never a gate.
     setup_vat_hint: ['accounting', 'note'],
+    // S20 (D319): a backup or export rule of the agent that the book refuses.
+    copy_rule_refused: ['system', 'do'],
+    // A42 section 18 (26.12.2026): money left on a clearing account a source gave up, with the offer that moves it.
+    settlement_clearing_left: ['bank', 'do'],
+    // D344 (US-A16.23): an amount a customer held back, on its follow-up day.
+    held_back_due: ['sales', 'do'],
+    held_back_accepted: ['sales', 'do'],
+    // I1 (23.12.2026): a receipt under review in the Belegeingang.
+    captures_waiting: ['purchasing', 'do'],
+    // D237 (kr-rec-series): a recurring supplier bill that could not be made, and periods that wait for a decision.
+    bill_series: ['purchasing', 'do'],
+    // A47 (US-A47.4): Anzahlungen to suppliers that stand open too long.
+    supplier_prepayments_open: ['purchasing', 'note'],
+    // M01 US-M01.7: rules on a schedule the book refused to start.
+    automation_clock: ['system', 'do'],
+    automation_stopped: ['system', 'do'],
+    // G04 item 18: the backup that is made by itself failed, or the newest is too old.
+    backup_trouble: ['system', 'do'],
+    // D343 (C00 US-C00.38): a higher credit limit waits for the second person.
+    credit_limit_requests: ['sales', 'do'],
   });
   assert.deepEqual(ATTENTION_PROVIDERS.filter((p) => p.lead === true).map((p) => p.queueId), ['bank_lines_waiting']);
 });

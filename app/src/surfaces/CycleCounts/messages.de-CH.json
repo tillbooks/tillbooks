@@ -38,7 +38,8 @@
     },
     "type": {
       "full": "Vollinventur",
-      "cycle": "Zykluszählung"
+      "cycle": "Zykluszählung",
+      "stock": "Bestandsaufnahme"
     },
     "status": {
       "open": "Offen",
@@ -59,7 +60,8 @@
       "counted": "Gezählt",
       "variance": "Abweichung",
       "status": "Status",
-      "actions": "Aktionen"
+      "actions": "Aktionen",
+      "moved": "Seither bewegt"
     },
     "form": {
       "title": "Neue Inventur",
@@ -80,16 +82,25 @@
     "errors": {
       "stocktake_not_open": "Diese Session ist nicht mehr offen für Zählungen.",
       "uncounted_or_unapproved_lines": "Jede Position muss gezählt und freigegeben sein, bevor du buchen kannst.",
+      "count_changed": "Eine Position wurde inzwischen neu gezählt. Schau dir die neue Menge an, dann gib frei.",
       "already_committed": "Diese Session ist bereits gebucht.",
       "period_locked": "Der Stichtag liegt in einer gesperrten Periode, die Bewegungen können nicht gebucht werden.",
-      "insufficient_stock": "Eine negative Abweichung würde den Bestand unter null treiben. Zähle neu oder erlaube Negativbestand."
+      "insufficient_stock": "Eine negative Abweichung würde den Bestand unter null treiben. Zähle neu oder erlaube Negativbestand.",
+      "count_day_needed": "Seit dem Stichtag wurde Ware bewegt. Wähle, an welchem Tag du gezählt hast.",
+      "count_book_changed": "Seit der Zählung wurde Ware bewegt. Zähle diese Position noch einmal.",
+      "stocktake_counted_elsewhere": "Diese Ware wurde gerade in einer anderen Inventur gezählt. Schau die Zahl nochmals an.",
+      "count_book_changed_before": "Auf den Stichtag oder davor wurde nachträglich Ware gebucht. Brich diese Zählung ab und starte eine neue."
     },
-    "lineActions": "Weitere Aktionen für {item}"
+    "lineActions": "Weitere Aktionen für {item}",
+    "countsTaken": "{n} von {of}",
+    "countsTakenOf": "{n} von {of} Personen haben gezählt.",
+    "countsDiffer": "{counts}. Eine weitere Zählung entscheidet.",
+    "countedOn": "Gezählt am"
   },
   "help": {
     "CycleCounts": {
       "title": "Inventur & Zykluszählung",
-      "body": "Inventur und Zykluszählung: Eine Zählsitzung friert den Buchbestand ein, dann zählst du, und die Abweichungen werden geprüft und freigegeben. Beim Abschluss wird jede Abweichung als eigene, unveränderliche Lagerbewegung verbucht; der Bestand wird nie direkt überschrieben. Eine Blindzählung blendet die Buchspalte aus, bis die Sitzung in die Prüfung geht.",
+      "body": "Inventur und Zykluszählung: Eine Zählsitzung friert den Buchbestand ein, dann zählst du, und die Abweichungen werden geprüft und freigegeben. Beim Abschluss wird jede Abweichung als eigene, unveränderliche Lagerbewegung verbucht; der Bestand wird nie direkt überschrieben. Eine Blindzählung blendet die Buchspalte aus, bis die Sitzung in die Prüfung geht. Zählen mehrere Personen jede Zeile, gilt eine Zahl erst, wenn genug davon dasselbe gezählt haben.",
       "concepts": [],
       "docsPath": "introduction"
     }

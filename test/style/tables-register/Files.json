@@ -1,0 +1,30 @@
+{
+  "surfaces/Files/FileDrawer.tsx#FileDrawer:rows:1": {
+    "what": "versions of one file",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history, newest first"
+  },
+  "surfaces/Files/Files.tsx#Files:datatable:1": {
+    "what": "Dateien",
+    "role": "main",
+    "todo": "done",
+    "loads": "cut:1000 of n",
+    "why": "files_search answers truncated and total; Grösse has no funnel: its value is in bytes, the cell in KiB or MiB"
+  },
+  "surfaces/Files/LinkedFiles.tsx#LinkedFiles:rows:1": {
+    "what": "files of one record",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few files in the panel of one record"
+  },
+  "surfaces/Files/SignSection.tsx#SignSection:rows:1": {
+    "what": "signatures of one file",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few requests of one file"
+  }
+}

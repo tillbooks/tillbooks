@@ -10,7 +10,6 @@
     "return": {
       "title": "VAT return",
       "subtitle": "{method} · {timing}",
-      "subtitlePending": "Loading the filing method and period.",
       "method": {
         "effektiv": "Effective",
         "saldo": "Net tax rate"
@@ -22,6 +21,32 @@
       "payable": "Amount payable",
       "credit": "Credit in your favour",
       "markFiled": "Mark as filed",
+      "markPaid": "Mark as paid",
+      "markUnpaid": "Not paid after all",
+      "markPaidFailed": "That was not saved.",
+      "paidAsk": {
+        "group": "{period} paid?",
+        "plain": "Paid?",
+        "yes": "Yes",
+        "older": "Yes, and {count} older periods",
+        "olderOne": "Yes, and {period}",
+        "olderQuarters": "Yes, and {count} older quarters",
+        "range": "{from} to {to}",
+        "saidPaid": "{period} marked as paid",
+        "countQuarters": "{count} quarters",
+        "count": "{count} periods",
+        "saidBack": "{period} no longer marked as paid"
+      },
+      "paidMark": {
+        "word": "marked as paid",
+        "on": "Marked on {date} by {who}. TILL does not check the payment.",
+        "onWith": "Marked on {date} by {who}, {amount} then. TILL does not check the payment.",
+        "partly": "partly marked as paid",
+        "other": "{period}: marked on {date} by {who}.",
+        "otherWith": "{period}: marked on {date} by {who}, {amount} then.",
+        "rest": "{amount} is left.",
+        "unchecked": "TILL does not check the payment."
+      },
       "markFiledPending": "Locking …",
       "markFiledFailed": "The period could not be locked. Nothing was changed.",
       "cancel": "Cancel",
@@ -35,17 +60,22 @@
       "period": {
         "open": "open",
         "ready": "ready",
-        "filed": "filed"
+        "filed": "filed",
+        "hint": {
+          "open": "The period runs until {date}",
+          "ready": "The period has ended and can be filed"
+        }
       },
       "periods": {
+        "none": "No filing periods yet",
         "empty": "No filing periods are defined for this workspace yet.",
         "emptyHint": "You set the filing method and tax period in the VAT settings."
       },
       "col": {
         "ziffer": "No.",
         "label": "Description",
-        "turnover": "Turnover CHF",
-        "tax": "Tax CHF",
+        "turnover": "Turnover {currency}",
+        "tax": "Tax {currency}",
         "bookings": "Bookings"
       },
       "section": {
@@ -65,7 +95,6 @@
       "drillCapped": "{shown} of {count} entries. The rest are in the journal.",
       "empty": "No taxable activity in this period.",
       "emptyHint": "The return is still expected. You file it as a nil return.",
-      "emptyCta": "Open the journal",
       "export": {
         "action": "Export the eCH-0217 file",
         "working": "Building the file …",
@@ -74,7 +103,8 @@
           "rateSplit": "More than one tax rate on one form line",
           "byHand": "This period cannot be expressed as a file",
           "recompute": "The return could no longer be calculated",
-          "failed": "The file could not be built"
+          "failed": "The file could not be built",
+          "box280": "The notes on box 280 are too long"
         },
         "uid": "Every eCH-0217 declaration names the company UID. The company profile carries none, or none in the format CHE-###.###.###, so the file cannot be built.",
         "uidCta": "Open the company profile",
@@ -91,20 +121,12 @@
         "reloadCta": "Reload the return",
         "failed": "Nothing was changed and no file was written.",
         "retryCta": "Export again",
-        "crossCheckTitle": "The FTA will calculate a different tax",
-        "crossCheck": "Per rate the file carries only the rate and the turnover, no tax amount. From those the FTA calculates {recomputed}. Your entries come to {booked}, a difference of {difference}.",
-        "crossCheckCause": "This usually comes from foreign-currency documents, which are rounded once per document. The file is valid, and you know the difference here rather than at the FTA."
+        "box280": "The ESTV file has room for 50 characters for all of them. Remove an amount and enter it again with a shorter text. Once the period is marked as filed, the amounts cannot be changed here: enter the figures in the ePortal by hand.",
+        "again": "Export the eCH-0217 file again"
       },
       "journey": {
         "label": "How filing works",
-        "done": "done",
-        "1": "calculated",
-        "2": "checked",
-        "3": "exported",
-        "4": "filed in the ePortal (you, outside TILL)",
-        "5": "marked as filed",
         "portalUrl": "https://www.estv.admin.ch/de/mwst-online-abrechnen",
-        "exportedAt": "exported on {date}",
         "attestedAt": "attested on {date} by {who}",
         "openRun": "Open the checklist",
         "actor": {
@@ -113,39 +135,35 @@
           "member": "a member",
           "unknown": "someone"
         },
-        "6": "VAT accounts settled",
-        "settledAt": "settled on {date}"
+        "portal": "File in the ePortal"
       },
       "recon": {
-        "match": "VAT account reconciliation: agrees",
-        "open": "VAT account reconciliation: {amount} unexplained",
-        "notApplicableShort": "VAT account reconciliation: not applicable",
-        "noAccountShort": "VAT account reconciliation: not possible",
         "notApplicable": "The net tax rate method cannot be checked against account 2200, because the VAT invoiced and the VAT owed are different figures (Art. 37 MWSTG).",
-        "noAccount": "The VAT account is missing from the chart of accounts, so the return cannot be checked against the books.",
-        "noAccountCta": "Open the chart of accounts",
-        "group": {
-          "output": "Output VAT"
-        },
         "line399": "Line 399 total tax due",
         "booked": "Movement on account {account}",
-        "unexplained": "unexplained",
-        "matchNote": "The tax due equals the movement on the VAT account.",
+        "unexplained": "Difference",
         "noCauses": "TILL does not attribute the difference to a cause yet, so all of it sits under unexplained. It is often a VAT payment to the FTA for an earlier period, or an entry posted straight to the VAT account with no tax code.",
         "investigate": "Check the entries on the VAT accounts",
-        "info": "What the reconciliation means",
-        "disclosure": "Reconciliation in detail"
+        "matchNote": "The tax due equals the movement on the VAT account.",
+        "noAccount": "The VAT account is missing from the chart of accounts, so the return cannot be checked against the books."
       },
-      "filedBanner": "Filed: {period} is locked.",
-      "filedRecomputed": "No further entries can be added. The figures below are recalculated and are not a stored copy.",
+      "filedBanner": "{period} is locked.",
+      "filedRecomputed": "What is locked now is in the help of the Closing page. The figures below are recalculated and are not a stored copy.",
       "filedCorrection": "Corrections go through the annual reconciliation under Art. 72 MWSTG, which TILL does not produce yet.",
       "confirmTitle": "Mark the {period} return as filed?",
-      "confirmBody": "TILL records that you filed this return and locks the period. Nothing is transmitted to the FTA: you upload the file in the ePortal yourself.",
-      "confirmIrreversible": "The lock cannot be undone here. Unlocking is only possible under Periods.",
       "confirmPeriod": "Period",
+      "reductionsLine": "Credit notes, cash discounts and losses",
+      "reductionsKept": "This period was already filed, with «{way}». That stays, your choice was not taken.",
+      "reductionsPick": "Choose",
+      "reductionsWay": {
+        "in_200": "Deducted in Ziffer 200",
+        "own_line": "Own line (Ziffer 235)"
+      },
       "confirmAck": "I have checked the unexplained difference of {amount}.",
       "needsConfig": "VAT is not set up for this workspace yet, so there is no return to calculate.",
+      "needsConfigShort": "No return without the set-up",
       "needsConfigCta": "Set up VAT",
+      "registrationQuestion": "Is your company liable for VAT?",
       "checkVatSettingsCta": "Open the VAT settings",
       "saldoSplitRequired": "This workspace has {count} net tax rates. Each rate belongs to one business activity, and the VAT Ordinance requires you to book the revenue for each rate separately (MWSTV Art. 84 Abs. 3). No entry in TILL says which activity it belongs to, so TILL cannot apportion the turnover and cannot calculate the return.",
       "saldoRateRow": "Rate {position}: {rate} percent",
@@ -158,20 +176,29 @@
           "needsConfig": "VAT is not set up yet",
           "saldoSplit": "Turnover per activity is missing",
           "saldoRateNotValidForPeriod": "The net tax rate does not match the period",
-          "istTiming": "Cash-basis filing is not built yet"
+          "istTiming": "Cash-basis filing is not built yet",
+          "boxNotOnForm": "Entered amounts do not fit the method"
         }
       },
       "istNotImplementedCite": "MWSTG Art. 39 Abs. 2",
       "markFiledMore": "More actions for this return",
-      "filedInfo": "What the lock means",
+      "bookingsTable": "Bookings as a table",
+      "away": {
+        "stored": "{name} is stored but not attached to the entry.",
+        "period": "{name} is stored but not attached to the period.",
+        "lost": "{name} was not saved.",
+        "booked": "This receipt already belongs to an entry.",
+        "assigned": "This receipt is already assigned to a bank line."
+      },
+      "bookingsTableFailed": "The table could not be created. Try again.",
       "steps": {
         "line": "Step {n} of {total}: {step}",
         "allDone": "All {total} steps done",
         "running": "Period still running",
-        "info": "What this step means",
         "disclosure": "All steps of the return",
         "next": {
           "1": "compute",
+          "2": "check",
           "3": "export",
           "4": "file in the ePortal",
           "5": "mark as filed",
@@ -179,13 +206,28 @@
         },
         "why": {
           "1": "TILL computes the return from your posted entries.",
-          "3": "TILL produces the eCH-0217 file (version 2.0.0) and you download it. In step 4 you upload it to the FTA ePortal yourself: there is no interface to the FTA.",
-          "4": "Upload the file to the FTA ePortal yourself: there is no interface to the FTA. Then mark the period as filed here, and TILL locks it.",
-          "5": "The ePortal filing is confirmed. Mark the period as filed now, and TILL locks it.",
-          "6": "The period is filed and locked. Last, you move the balances of the VAT accounts to 2201.",
+          "2": "The tax due is compared with the movement on the VAT account. A difference warns, it blocks nothing.",
+          "3": "TILL produces the eCH-0217 file (version 2.0.0). In step 4 you upload it to the FTA ePortal yourself.",
+          "4": "Upload the file to the FTA ePortal yourself: there is no interface to the FTA. Then mark the period as filed here.",
+          "5": "Mark the period as filed, and TILL locks it.",
+          "6": "After filing, TILL moves the period's VAT accounts to what you owe the FTA (account 2201).",
           "done5": "The period is filed and locked.",
           "done6": "The period is filed and locked, and the VAT accounts are settled."
-        }
+        },
+        "done": {
+          "1": "computed",
+          "2": "checked",
+          "3": "exported",
+          "4": "filed in the ePortal",
+          "5": "marked as filed",
+          "6": "VAT accounts settled"
+        },
+        "on": "on {date}",
+        "attested": "attested on {date}",
+        "ongoing": "ongoing",
+        "unexplained": "{amount} unexplained",
+        "behind": "done",
+        "portal": "Open the FTA ePortal"
       },
       "drillOnlyMissing": "only without receipt",
       "drillCount": "{shown} of {count}",
@@ -241,7 +283,14 @@
         "statutory": "Statutory {date}",
         "extendedHint": "Extended; default interest runs from the statutory due date, {date}.",
         "savedUntil": "Extended until {date}",
-        "removed": "Extension removed, due {date}"
+        "removed": "Extension removed, due {date}",
+        "on": "due on {date}",
+        "shifted": "{date}, extended to {until}",
+        "in": "in {count} days",
+        "inOne": "in 1 day",
+        "today": "due today",
+        "since": "overdue for {count} days",
+        "sinceOne": "overdue for 1 day"
       },
       "drillTable": "Entries of the line",
       "drillNone": "No entry without a receipt on this line",
@@ -260,8 +309,8 @@
       "estv": {
         "caption": "VAT return laid out like the ESTV form",
         "rate": "Rate",
-        "turnover": "Turnover CHF",
-        "tax": "Tax CHF"
+        "turnover": "Turnover {currency}",
+        "tax": "Tax {currency}"
       },
       "short": {
         "200": "Total consideration",
@@ -283,6 +332,7 @@
         "405": "Input tax, investments and overheads",
         "410": "Subsequent input tax deduction",
         "415": "Input tax corrections",
+        "415_saldo": "Tax corrections",
         "420": "Input tax reductions",
         "479": "Total input tax",
         "500": "Amount payable",
@@ -322,14 +372,78 @@
       "side": {
         "diff": "Difference {period}",
         "round": "Rounding {period}",
+        "proof": "ESTV confirmation {period}",
         "roundEstv": "The ESTV recomputes from rate and turnover",
         "roundBooks": "Your bookings give",
         "roundDiff": "Difference",
+        "roundWhy": "Per rate the file carries only the rate and the turnover, no tax amount. The difference usually comes from foreign-currency documents, rounded once per document. The file is valid.",
         "roundOpen": "Open Ziffer 303",
         "diffRows": "Bookings behind the difference",
         "diffNone": "not attributed",
         "diffMore": "{count} more"
-      }
+      },
+      "box": {
+        "act": "Enter an amount",
+        "title": "Enter an amount, {period}",
+        "code": "Box",
+        "choose": "Choose a box",
+        "amount": "Amount in {currency}",
+        "amountBare": "Amount",
+        "note": "What is it?",
+        "save": "Enter",
+        "remove": "Remove",
+        "removed": "Box {ziffer}, {amount} removed: “{note}”",
+        "option280": "Other, e.g. the value of land",
+        "badAmount": "Enter an amount like 1'976.50.",
+        "notOnForm": "These amounts stand in boxes your current method does not have. Remove them, and TILL computes the return again.",
+        "effect": {
+          "effektiv": {
+            "none": "The amount counts in the return of this period. Nothing is booked.",
+            "205": "The part of box 200 you opted to tax. No total changes.",
+            "225": "Raises box 200 and the deductions by the same amount. The tax stays the same.",
+            "280": "Raises box 200 and the deductions by the same amount. The tax stays the same.",
+            "410": "Raises your input tax. Book it on 1170 or 1171 as well.",
+            "415": "The amount lowers your input tax. Book it on 1170 or 1171 as well.",
+            "420": "The amount lowers your input tax. Book it on 1170 or 1171 as well.",
+            "900": "Stands on the return for information only. The tax stays the same.",
+            "910": "Stands on the return for information only. The tax stays the same."
+          },
+          "saldo": {
+            "none": "The amount counts in the return of this period. Nothing is booked.",
+            "225": "Including tax. Raises box 200 and the deductions by the same amount. The tax stays the same.",
+            "280": "Including tax. Raises box 200 and the deductions by the same amount. The tax stays the same.",
+            "415": "Is added to the tax you owe.",
+            "900": "Stands on the return for information only. The tax stays the same.",
+            "910": "Stands on the return for information only. The tax stays the same."
+          }
+        },
+        "error": {
+          "vat_boxes_off": "Entering amounts is switched off in the VAT settings.",
+          "box_not_on_form": "The return of this period does not have this box.",
+          "period_filed": "The period is filed.",
+          "box_280_description": "The ESTV file has room for 50 characters for all of box 280. Make it shorter.",
+          "not_found": "The amount is already removed.",
+          "failed": "That did not work. Try again."
+        }
+      },
+      "head": {
+        "toDate": "{label} to date",
+        "credit": "Credit",
+        "nilLabel": "Return",
+        "nil": "Nil return",
+        "method": "Method and timing from the VAT settings"
+      },
+      "form": {
+        "estv": "FTA form",
+        "list": "Form",
+        "method": {
+          "effektiv": "VAT return, effective method",
+          "saldo": "VAT return, net tax rate method"
+        }
+      },
+      "year": "Year {year}",
+      "openChecklist": "Open the checklist",
+      "openJournal": "Open the journal"
     },
     "settlement": {
       "title": "Settle the VAT accounts",
@@ -365,9 +479,9 @@
       "confirmBody": "TILL posts the transfer dated {date}, inside the filed period. The filed return does not change; the only correction afterwards is a reversing entry.",
       "reverseTitle": "Reverse the settlement of {period}?",
       "reverseBody": "TILL posts a reversing entry dated {date}. The settlement stays on record as reversed; you can settle the period again afterwards.",
-      "openPeriods": "Open periods",
+      "openPeriods": "Open closing",
       "openChart": "Open the chart of accounts",
-      "openJournal": "Open the journal",
+      "openEntries": "Entries on {account}",
       "error": {
         "period_not_filed": "The period is not marked as filed yet. The settlement waits for the filing.",
         "nothing_to_settle": "Nothing to settle: the VAT accounts carry no movement in this period.",
@@ -386,6 +500,32 @@
       "stepHintSaldo": "Moves the balance on 2200 to 2201 at the period end and books the difference to the flat-rate tax on 3809; the filed return does not change."
     },
     "feed": {
+      "reading": {
+        "waiting": "{source}: {count} events of {amount} from {from} to {to} wait. The source is read in two ways, and nobody has said which one counts for these days",
+        "both_booked": "{source}: from {from} to {to} both ways of reading the source have booked ({count} events, {amount}). Check whether something is there twice"
+      },
+      "sale": {
+        "waits": "{source}: {count} sales of {amount} from {from} to {to} carry the number of one of your invoices, and nobody has said whether they pay it",
+        "booked_beside": "{source}: {count} sales of {amount} from {from} to {to} are booked as turnover and carry the number of one of your invoices. Check whether the turnover is there twice",
+        "payment_numbered": "{source}: {count} payments of {amount} from {from} to {to} are booked to another source and carry the number of one of your invoices. Say what they belong to",
+        "unknown_number": "{source}: {count} open sales of {amount} from {from} to {to} were read without a number. Read the file or the feed again to see whether they pay an invoice",
+        "rest": "{source}: {count} sales from {from} to {to} brought {amount} more than was open on their invoice. The rest stands on the clearing account",
+        "left_out": "{source}: {count} sales of {amount} from {from} to {to} were left out because of their number. Their money stands on the clearing account",
+        "own_as_payment": "{source}: {count} sales of {amount} from {from} to {to} paid one of your invoices, and by what you said they are sales of their own. Their turnover is missing",
+        "payment_unplaced": "{source}: {count} sales of {amount} from {from} to {to} paid one of your invoices, and what you said leaves open whether they do. Say what they are",
+        "payment_elsewhere": "{source}: {count} sales of {amount} from {from} to {to} paid one of your invoices, and by what you said they are payments of another source. Reverse the payments"
+      },
+      "pair": {
+        "waits": "{source}: {count} sales of {amount} from {from} to {to} wait. {others} books turnover too, and nobody has said whether they are its payments",
+        "unstated": "{source} and {others} both book turnover from {from} to {to} ({count} sales, {amount} at {source}). Check whether they are the same sales",
+        "booked_beside": "{source}: {count} sales of {amount} from {from} to {to} are booked as turnover although they are payments of {others}. Reverse the entries",
+        "booked_unplaced": "{source}: {count} sales of {amount} from {from} to {to} are booked as turnover, and it is open whether they are payments of {others}. Say it for each, or reverse the entry",
+        "own_as_payment": "{source}: {count} sales of {amount} from {from} to {to} are booked as payments of {others}, and by what you said they are sales of their own. Their turnover is missing",
+        "no_sale": "{source}: from {from} to {to}, {count} payments of {amount} went to {others}, but no sale is posted for them there. That turnover is missing",
+        "no_refund": "{source}: from {from} to {to}, {count} refunds of {amount} went to {others}, but no refund is posted for them there. That turnover is too high",
+        "payment_unplaced": "{source}: {count} sales of {amount} from {from} to {to} are booked as payments of {others}, and what you said leaves open whether they are. Say it, or reverse the entry",
+        "payment_elsewhere": "{source}: {count} payments of {amount} from {from} to {to} are booked to {others}, and by what you said they belong to another source. Reverse the entries"
+      },
       "title": "Settlement feed",
       "gap": "{source}: not pulled {from} to {to}",
       "show": "Show the events",
@@ -417,7 +557,7 @@
   "help": {
     "VatReturn": {
       "title": "VAT return",
-      "body": "TILL computes the return from your posted records and shows every position with its Ziffer of the ESTV form, so you can map the figures in the ePortal directly. Filing happens outside TILL; afterwards you mark the period as filed here and it locks. Corrections run through a correction return, never by rewriting a locked period.",
+      "body": "TILL computes the return from your posted records and shows every position with its Ziffer of the ESTV form, to map the figures in the ePortal. The bookings behind the positions download as a table from the “More actions” menu. Amounts no booking reaches, such as subsidies or an input tax correction, you enter there yourself once switched on under “Settings”, “Accounting and VAT”. Filing happens outside TILL; afterwards you mark the period as filed here. The confirmation of the ESTV hangs on the period with the paper clip. What is locked from then on is in the help of the Closing page. Corrections run through a correction return, never by rewriting a locked period.",
       "concepts": [
         "ziffer",
         "steuerperiode",

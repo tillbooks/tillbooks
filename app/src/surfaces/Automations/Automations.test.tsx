@@ -24,7 +24,7 @@
  * which reverses D49) has just rewritten them again.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { act, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter } from 'react-router-dom';
@@ -207,8 +207,15 @@ describe('Automations, the load states', () => {
   });
 
   it('renders the error banner when the rule list is refused', async () => {
-    renderAutomations({ ...baseCanned(), list_automation_rules: reject('permission_denied') });
+    renderAutomations({ ...baseCanned(), list_automation_rules: reject('store_busy') });
     expect(await screen.findByRole('alert')).toBeInTheDocument();
+  });
+
+  it('shows the padlock, never a red error, to a person without the right, and names the right in words', async () => {
+    renderAutomations({ ...baseCanned(), list_automation_rules: reject('permission_denied'), list_automation_runs: reject('permission_denied') });
+    expect(await screen.findByText('Kein Zugriff')).toBeInTheDocument();
+    expect(screen.getByText('Dafür brauchst du das Recht «Automatisierungen und deren Verlauf lesen».')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('offers the empty state with no workspace open', async () => {
@@ -228,7 +235,7 @@ describe('Automations, the rule list', () => {
     renderAutomations(baseCanned());
     const row = await findMahnungRow();
     // K-38: the trigger and the verb read as words, never the raw engine key.
-    expect(within(row).getByText('Invoice issued')).toBeInTheDocument();
+    expect(within(row).getByText('Rechnung ausgestellt')).toBeInTheDocument();
     expect(within(row).getByText('Buchung erfassen')).toBeInTheDocument();
     expect(within(row).queryByText('post_entry')).toBeNull();
     expect(within(row).getByText(de.automation.status.enabled, { exact: false })).toBeInTheDocument();
@@ -240,6 +247,27 @@ describe('Automations, the rule list', () => {
       list_automation_rules: ok({ rules: [RULE({ lastFiredAt: null })], catalogue: CATALOGUE }),
     });
     expect(await screen.findByText(de.automation.neverFired)).toBeInTheDocument();
+  });
+
+  it('shows the last run of a rule an event started, and marks a failed one', async () => {
+    renderAutomations({
+      ...baseCanned(),
+      list_automation_rules: ok({
+        rules: [RULE({ lastFiredAt: null, lastRun: { at: '2026-05-04T12:00:00.000Z', status: 'failed' } })],
+        catalogue: CATALOGUE,
+      }),
+    });
+    const row = await findMahnungRow();
+    expect(within(row).getByText(/^04\.05\.2026 /)).toBeInTheDocument();
+    // The word is the mark's name, and on focus (or hover) it stands beside it.
+    const mark = within(row).getByLabelText(new RegExp(`, ${de.automation.runStatus.failed}$`));
+    act(() => mark.focus());
+    await waitFor(() => {
+      const bubble = document.getElementById(mark.getAttribute('aria-describedby') ?? '');
+      expect(bubble).toHaveTextContent(de.automation.runStatus.failed);
+      expect(bubble).toBeVisible();
+    });
+    expect(within(row).queryByText(de.automation.neverFired)).toBeNull();
   });
 
   it('keeps an ARCHIVED rule visible, so its run history has a name', async () => {
@@ -283,20 +311,31 @@ describe('Automations, the pickers are fed by the ENGINE', () => {
 
     // Options portal to <body> and carry their value on `data-value`; open each picker to read them.
     // Opening the second picker closes the first (its outside-pointer handler fires on the click).
-    await user.click(screen.getByLabelText(de.automation.form.trigger));
-    expect(screen.getAllByRole('option').map((o) => o.getAttribute('data-value'))).toEqual(
-      CATALOGUE.events.map((e) => e.event),
-    );
+    await user.click(screen.getByLabelText(de.automation.form.trigger, { selector: ':not(th)' }));
+    // The set is the engine's; the order is the names' own.
+    expect(screen.getAllByRole('option').map((o) => o.getAttribute('data-value') ?? '').sort()).toEqual(CATALOGUE.events.map((e) => e.event).sort());
 
-    await user.click(screen.getByLabelText(de.automation.form.action));
-    expect(screen.getAllByRole('option').map((o) => o.getAttribute('data-value'))).toEqual([...CATALOGUE.actions]);
+    await user.click(screen.getByLabelText(de.automation.form.action, { selector: ':not(th)' }));
+    expect(screen.getAllByRole('option').map((o) => o.getAttribute('data-value') ?? '').sort()).toEqual([...CATALOGUE.actions]);
+  });
+
+  it('offers a trigger two verbs raise only once', async () => {
+    const user = userEvent.setup();
+    const twice = { ...CATALOGUE, events: [...CATALOGUE.events, { ...CATALOGUE.events[0], emittedBy: 'sales_order_invoice' }] };
+    withCapabilities({ ...baseCanned(), list_automation_rules: ok({ rules: [RULE()], catalogue: twice }) });
+    await user.click(await screen.findByRole('button', { name: de.automation.rules.create }));
+    await user.click(screen.getByLabelText(de.automation.form.trigger, { selector: ':not(th)' }));
+    expect(screen.getAllByRole('option', { name: 'Rechnung ausgestellt' })).toHaveLength(1);
+    // By name, so a person finds the word: the engine's order is by identifier.
+    const names = screen.getAllByRole('option').map((o) => o.textContent ?? '');
+    expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b, 'de-CH')));
   });
 
   it('renders the engine own rejection code on the form that owns the input', async () => {
     const user = userEvent.setup();
     withCapabilities({ ...baseCanned(), create_automation_rule: reject('self_triggering') });
     await user.click(await screen.findByRole('button', { name: de.automation.rules.create }));
-    await user.type(screen.getByLabelText(de.automation.form.name), 'Schleife');
+    await user.type(screen.getByLabelText(de.automation.form.name, { selector: ':not(th)' }), 'Schleife');
     await user.click(screen.getByRole('button', { name: de.automation.form.save }));
 
     // The MAPPING from an engine code to its sentence, asserted through the catalogue.
@@ -314,7 +353,7 @@ describe('Automations, the pickers are fed by the ENGINE', () => {
       },
     });
     await user.click(await screen.findByRole('button', { name: de.automation.rules.create }));
-    await user.type(screen.getByLabelText(de.automation.form.name), 'Kaputt');
+    await user.type(screen.getByLabelText(de.automation.form.name, { selector: ':not(th)' }), 'Kaputt');
     await user.clear(screen.getByLabelText(de.automation.form.template));
     await user.type(screen.getByLabelText(de.automation.form.template), '{{nicht json');
     await user.click(screen.getByRole('button', { name: de.automation.form.save }));
@@ -391,6 +430,24 @@ describe('Automations, the off switch', () => {
 });
 
 describe('Automations, the Verlauf', () => {
+  it('says of a run from before the update that no single right opens it, and what to do about one that got stuck', async () => {
+    const user = userEvent.setup();
+    renderAutomations({
+      ...baseCanned(),
+      list_automation_runs: ok({
+        runs: [
+          RUN({ status: 'failed', errorCode: 'run_from_before', actionInput: null, withheld: 'pay', fromBefore: true }),
+          RUN({ runId: 'arun_2', actionInput: null, withheld: 'pay', fromBefore: false }),
+        ],
+      }),
+    });
+    await findMahnungRow();
+    await openVerlauf(user);
+    expect((await screen.findAllByText(de.automation.run.withheldOld)).length).toBe(1);
+    expect(screen.getAllByText(/Dafür brauchst du das Recht/)).toHaveLength(1);
+    expect(screen.getByText(de.automation.error.run_from_before)).toBeInTheDocument();
+  });
+
   it('renders a firing with its rule, its outcome and the identity it ran as', async () => {
     const user = userEvent.setup();
     renderAutomations(baseCanned());
@@ -415,6 +472,24 @@ describe('Automations, the Verlauf', () => {
 
     expect(screen.getByText(de.automation.runStatus.failed, { exact: false })).toBeInTheDocument();
     expect(screen.getByText(de.automation.error.permission_denied, { exact: false })).toBeInTheDocument();
+  });
+
+  it('names what the ACTION did not find, never a rule that is gone', async () => {
+    const user = userEvent.setup();
+    renderAutomations({
+      ...baseCanned(),
+      list_automation_runs: ok({ runs: [RUN({ event: 'contact.created', actionTool: 'contacts_tag', status: 'failed', errorCode: 'not_found' })] }),
+    });
+    await findMahnungRow();
+    await openVerlauf(user);
+
+    const row = within(activePanel()).getByText('Mahnung buchen').closest('tr')!;
+    expect(row).toHaveTextContent(de.automation.runError.not_found);
+    expect(row).not.toHaveTextContent(de.automation.error.not_found);
+    // The trigger and the action read as words here too.
+    expect(within(row).getByText('Kontakt angelegt')).toBeInTheDocument();
+    expect(within(row).getByText('Kontakt taggen')).toBeInTheDocument();
+    expect(row).not.toHaveTextContent('contacts_tag');
   });
 
   it('says a SUPPRESSED firing was a loop guard, and never calls it a failure', async () => {
@@ -510,5 +585,95 @@ describe('Automations, accessibility', () => {
     await findMahnungRow();
     await openVerlauf(user);
     expect(await axe(container)).toHaveNoViolations();
+  });
+});
+
+describe('Automations, a half-typed rule (D315)', () => {
+  it('survives a change of page and is gone once saved', async () => {
+    const canned: Canned = { ...baseCanned(), create_automation_rule: ok({ rule: RULE() }) };
+    const open = async () => {
+      const page = renderAutomations(canned);
+      await userEvent.click(await screen.findByRole('button', { name: de.automation.rules.create }));
+      return page;
+    };
+    const name = () => screen.getByRole('textbox', { name: de.automation.form.name });
+    let page = await open();
+    await userEvent.type(name(), 'Mahnlauf');
+    page.unmount();
+    page = await open();
+    expect(name()).toHaveValue('Mahnlauf');
+    await userEvent.click(screen.getByRole('button', { name: de.automation.form.save }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await userEvent.click(screen.getByRole('button', { name: de.automation.rules.create }));
+    expect(name()).toHaveValue('');
+    page.unmount();
+    await open();
+    expect(name()).toHaveValue('');
+  });
+});
+
+describe('Automations, the same rule twice', () => {
+  it('names the inputs a rule leaves out when it could never work', async () => {
+    const user = userEvent.setup();
+    withCapabilities({ ...baseCanned(), create_automation_rule: reject('action_input_missing', { tool: 'contacts_tag', missing: ['contactId', 'segments'] }) });
+    await findMahnungRow();
+    await user.click(screen.getByRole('button', { name: de.automation.rules.create }));
+    await user.type(within(screen.getByRole('dialog')).getByLabelText(de.automation.form.name), 'Neu');
+    await user.click(screen.getByRole('button', { name: de.automation.form.save }));
+    expect(await screen.findByText('Der Aktion fehlen Eingaben: contactId, segments.')).toBeInTheDocument();
+  });
+
+  it('names the rule that is there already when a second one is refused', async () => {
+    const user = userEvent.setup();
+    withCapabilities({ ...baseCanned(), create_automation_rule: reject('same_rule_exists', { name: 'Monatsrechnung' }) });
+    await findMahnungRow();
+    await user.click(screen.getByRole('button', { name: de.automation.rules.create }));
+    await user.type(within(screen.getByRole('dialog')).getByLabelText(de.automation.form.name), 'Nochmals');
+    await user.click(screen.getByRole('button', { name: de.automation.form.save }));
+    expect(await screen.findByText('Diese Regel gibt es schon: «Monatsrechnung».')).toBeInTheDocument();
+  });
+
+  it('says in the Verlauf that the same rule had done it', async () => {
+    const user = userEvent.setup();
+    renderAutomations({ ...baseCanned(), list_automation_runs: ok({ runs: [RUN({ status: 'suppressed_same' })] }) });
+    await findMahnungRow();
+    await openVerlauf(user);
+    expect(screen.getByText(de.automation.runStatus.suppressed_same)).toBeInTheDocument();
+  });
+});
+
+describe('Automations, the clock that may not start the timed rules', () => {
+  const withClock = (timedRules: Record<string, unknown>) =>
+    renderAutomations({ ...baseCanned(), list_automation_rules: ok({ rules: [RULE()], catalogue: CATALOGUE, timedRules }) });
+
+  it('says since when they stand still, and why, in words', async () => {
+    withClock({ state: 'refused', rules: 1, error: 'permission_denied', since: '2026-07-02T05:00:00.000Z' });
+    await findMahnungRow();
+    const line = screen.getByText('Regeln nach Zeitplan stehen still seit 02.07.2026, 07:00.').closest('p');
+    expect(line).toHaveTextContent(de.automation.error.permission_denied);
+  });
+
+  it('names a code it has no words for as it stands, never a key', async () => {
+    withClock({ state: 'refused', rules: 1, error: 'some_new_code', since: '2026-07-02T05:00:00.000Z' });
+    await findMahnungRow();
+    expect(screen.getByText('some_new_code')).toBeInTheDocument();
+  });
+
+  it('leads to the setting that keeps them from running', async () => {
+    withClock({ state: 'off', rules: 2, setting: 'automations.scheduler_role' });
+    await findMahnungRow();
+    expect(screen.getByText(de.automation.timed.off)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: de.automation.timed.setting })).toHaveAttribute('href', '/settings?focus=automations.scheduler_role');
+  });
+
+  it.each([
+    { state: 'on', rules: 3 },
+    { state: 'off', rules: 0, setting: 'automation.scheduler' },
+    { state: 'refused', rules: 0, error: 'permission_denied', since: '2026-07-02T05:00:00.000Z' },
+  ])('says nothing while nothing waits for it: %o', async (timed) => {
+    withClock(timed);
+    await findMahnungRow();
+    expect(screen.queryByText(de.automation.timed.off)).toBeNull();
+    expect(screen.queryByText(/stehen still seit/)).toBeNull();
   });
 });

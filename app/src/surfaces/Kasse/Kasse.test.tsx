@@ -4,13 +4,13 @@
  * the day heads with Anfang and Ende, and the Kassensturz opened in place. Synthetic data only.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type Transport, type RestResponse } from '../../lib/client';
 import { I18nProvider } from '../../i18n';
-import { CapabilitiesContext, ALLOW_ALL } from '../../lib/capabilities';
+import { CapabilitiesContext, ALLOW_ALL, type Capabilities } from '../../lib/capabilities';
 import { recordedOk } from '../../lib/test-support';
 import { WorkspaceProvider } from '../../app/workspace';
 import { PrefsProvider, resetPrefsModuleForTests } from '../../lib/prefs';
@@ -71,7 +71,7 @@ function routes(layout: 'tabs' | 'statement', pos: 'on' | 'off' = 'off'): Record
     list_cash_registers: okBody({
       registers: [
         { id: 'laden', name: 'Kasse Laden Lindengrund', currency: 'CHF', ledgerAccountNumber: '1000', isDefault: true, archived: false },
-        { id: 'markt', name: 'Kasse Wochenmarkt', currency: 'CHF', ledgerAccountNumber: '1001', isDefault: false, archived: false },
+        { id: 'markt', name: 'Kasse Wochenmarkt', currency: 'CHF', ledgerAccountNumber: '1007', isDefault: false, archived: false },
       ],
     }),
     list_cash_reasons: okBody({ reasons: [] }),
@@ -83,14 +83,14 @@ function routes(layout: 'tabs' | 'statement', pos: 'on' | 'off' = 'off'): Record
   };
 }
 
-function renderPage(r: Record<string, RestResponse>, url = '/kasse') {
+function renderPage(r: Record<string, RestResponse>, url = '/kasse', caps: Capabilities = ALLOW_ALL) {
   const transport: Transport = async (action) => r[action] ?? { status: 404, body: { ok: false, error: 'unknown_action' } };
   render(
     <MemoryRouter initialEntries={[url]}>
       <TillClientProvider client={new TillClient(transport)}>
         <I18nProvider>
           <WorkspaceProvider initialId="ws_test">
-            <CapabilitiesContext.Provider value={ALLOW_ALL}>
+            <CapabilitiesContext.Provider value={caps}>
               <PrefsProvider>
                 <Kasse />
               </PrefsProvider>
@@ -163,5 +163,52 @@ describe('Kasse page (D243, the pick of 25.11.2026)', () => {
     await user.click(within(await screen.findByRole('radiogroup', { name: 'Seite zeigen als' })).getByRole('radio', { name: 'Auszug' }));
     expect(await screen.findByRole('group', { name: 'Kassen' })).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: /Kassenbuch/ })).toBeNull();
+  });
+
+  /** cash-2: what the engine answers every read of the page without `cash.read`. */
+  const DENIED: RestResponse = { status: 403, body: { ok: false, error: 'permission_denied', capability: 'cash.read' } };
+  const deniedRoutes = (layout: 'tabs' | 'statement') => ({
+    ...routes(layout),
+    ...Object.fromEntries(['list_cash_registers', 'list_cash_reasons', 'cash_book', 'list_cash_days', 'list_cash_counts'].map((a) => [a, DENIED])),
+  });
+  const expectClosedDoor = async () => {
+    expect(await screen.findByRole('note')).toHaveTextContent('Kein ZugriffDafür brauchst du das Recht «Kasse, Sollbestand und Kassenberichte ansehen».');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(document.body.textContent).not.toContain('permission_denied');
+    expect(screen.queryByRole('form', { name: 'Kassenbuchung erfassen' })).toBeNull();
+    expect(screen.queryByText('Noch keine Einträge')).toBeNull();
+    expect(screen.queryByRole('tab')).toBeNull();
+  };
+
+  it.each(['tabs', 'statement'] as const)('cash-2: without the right to see the cash the page is the padlock (%s), no code, no form, no empty list', async (layout) => {
+    renderPage(deniedRoutes(layout), '/kasse', { ...ALLOW_ALL, can: (c: string) => c !== 'cash.read' });
+    await expectClosedDoor();
+  });
+
+  it("cash-2: the engine's own refusal closes the page too, while the person's rights are not known yet", async () => {
+    renderPage(deniedRoutes('tabs'));
+    await expectClosedDoor();
+  });
+
+  it('cash-2: who may sell but not see the cash keeps the sale, alone and without an empty list', async () => {
+    const seller: Capabilities = { ...ALLOW_ALL, whoami: { actor: 'u_1', provisioned: true, isMember: true, memberId: 'm_1', userId: 'u_1', role: 'verkauf', capabilities: ['cash.enter'] }, can: (c: string) => c !== 'cash.read' };
+    const sells = { ...deniedRoutes('tabs'), settings_get: okBody({ setting: { key: 'pos.enabled', value: 'on' } }), list_items: okBody({ items: [] }) };
+    renderPage(sells, '/kasse', seller);
+    expect(await screen.findByRole('button', { name: 'Verkaufen' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Kein Zugriff' })).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: 'Art' })).toBeNull();
+    cleanup();
+    renderPage({ ...sells, settings_get: okBody({ setting: { key: 'pos.enabled', value: 'off' } }) }, '/kasse', seller);
+    await expectClosedDoor();
+  });
+
+  it('cash-2: a refused cash book opens the sale to nobody while whoami has not answered', async () => {
+    const waiting: Capabilities = { ...ALLOW_ALL, whoami: null, status: 'loading', can: (c: string) => c !== 'cash.read' };
+    renderPage({ ...deniedRoutes('tabs'), settings_get: okBody({ setting: { key: 'pos.enabled', value: 'on' } }), list_items: okBody({ items: [] }) }, '/kasse', waiting);
+    await expectClosedDoor();
+    await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
+    expect(screen.queryByRole('button', { name: 'Verkaufen' })).toBeNull();
+    await expectClosedDoor();
   });
 });

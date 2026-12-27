@@ -7,7 +7,7 @@
    per-surface CSS that duplicated the list buttons, the line table, the page header, the buttons and
    the drawer chrome has been deleted. What remains is genuinely GoodsReceipt-specific: the
    master-detail layout, the status/inspection badges, the selection and over-delivery row cues, the
-   mono movement cell, the over-receipt/issue markers, the audit trail, the hold panel and the
+   movement cell, the over-receipt/issue markers, the audit trail, the hold panel and the
    label-stacked drawer form fields the DetailDrawer hosts.
 
    D187 (the Ruhig sweep): the list is one DataTable with a search and status facets, and a receipt
@@ -48,7 +48,15 @@
 .gr-list-badges {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: var(--t-space-0-5);
+  gap: var(--t-space-0-5) var(--t-space-2);
+}
+
+.gr-list-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  font-weight: 400;
+  white-space: normal;
 }
 
 .gr-detail-head {
@@ -75,12 +83,6 @@
   font-size: var(--t-font-body);
   line-height: var(--t-lh-body);
   color: var(--t-text-dim);
-}
-
-.gr-mono {
-  font-family: var(--t-font-mono);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
 }
 
 .gr-issue {

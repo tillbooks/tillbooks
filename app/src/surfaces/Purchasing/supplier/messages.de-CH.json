@@ -70,6 +70,7 @@
       "empty": "Keine Daten"
     },
     "error": {
+      "agreement_in_use": "Der Bonus dieses Jahres ist schon eingefordert. Die Vereinbarung bleibt.",
       "price_breaks_off": "Staffelpreise sind ausgeschaltet. Schalte sie in den Einstellungen ein.",
       "price_valid_to_off": "Enddaten für Preise sind ausgeschaltet. Schalte sie in den Einstellungen ein.",
       "price_import_off": "Der Import von Preislisten ist ausgeschaltet. Schalte ihn in den Einstellungen ein.",
@@ -78,6 +79,32 @@
       "import_order_refused": "Eine Bestellung der Datei wurde abgelehnt. Es wurde nichts importiert.",
       "invalid_reference": "Lieferant oder Artikel ist unbekannt.",
       "invalid_input": "Eine Angabe ist ungültig."
+    },
+    "bonus": {
+      "requested": "Der Bonus ist angefordert.",
+      "unsettled": "Beim Zusammenführen kamen zwei Bonusvereinbarungen zusammen. Leg fest, was gilt.",
+      "title": "Jahresbonus {year}",
+      "billed": "Verrechnet",
+      "reached": "Bonus ({rate})",
+      "missing": "Bis {rate} fehlen",
+      "withOrders": "Fehlt mit offenen Bestellungen",
+      "edit": "Jahresbonus",
+      "save": "Jahresbonus festhalten",
+      "step": "Stufe {n}",
+      "from": "Ab Volumen (CHF)",
+      "rate": "Bonus %",
+      "info": "Netto, ohne MWST, nach Datum der Rechnung. Leer: ab dem ersten Franken.",
+      "invalidRate": "Kein gültiger Satz",
+      "addStep": "Stufe hinzufügen",
+      "removeStep": "Stufe entfernen",
+      "basis": "Der Satz gilt",
+      "whole": "für das ganze Volumen",
+      "above": "nur für den Teil ab der Stufe"
+    },
+    "minimum": {
+      "label": "Mindestbestellwert",
+      "info": "Netto, ohne MWST. Eine Bestellung darunter sagt, was fehlt.",
+      "invalid": "Kein gültiger Betrag"
     }
   }
 }

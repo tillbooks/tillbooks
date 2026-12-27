@@ -3,11 +3,12 @@
  * `payment_batch_remittance`; each supplier's advice shows its total and the engine's text in the supplier's
  * language, with a copy icon to put it in a mail. Nothing is sent from here and nothing is written.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useT, formatMoney } from '../../i18n';
+import { CopyButton } from '../../components/CopyButton';
 import { IconButton } from '../../components/IconButton';
 import { ErrorBanner, refusalText } from '../../components/states';
 
@@ -32,73 +33,50 @@ export function parseAdvices(body: unknown): Advice[] | null {
   });
 }
 
-export function Remittance({ workspaceId, batchId }: { workspaceId: string; batchId: string }) {
+/** The texts of a run, one per supplier it pays or settles. */
+export function AdviceList({ workspaceId, batchId }: { workspaceId: string; batchId: string }) {
   const t = useT();
   const client = useClient();
   const [advices, setAdvices] = useState<Advice[] | null>(null);
   const [failure, setFailure] = useState<Err | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState<string | null>(null);
 
-  const load = async () => {
-    if (advices !== null) {
-      setAdvices(null);
-      return;
-    }
-    setBusy(true);
-    setFailure(null);
-    const response = await client.call('payment_batch_remittance', { workspaceId, batchId });
-    setBusy(false);
-    if (isErr(response.body)) {
-      setFailure(response.body);
-      return;
-    }
-    setAdvices(parseAdvices(response.body) ?? []);
-  };
+  useEffect(() => {
+    let live = true;
+    void client.call('payment_batch_remittance', { workspaceId, batchId }).then((response) => {
+      if (!live) return;
+      if (isErr(response.body)) setFailure(response.body);
+      else setAdvices(parseAdvices(response.body) ?? []);
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, batchId]);
 
-  const copy = async (advice: Advice) => {
-    try {
-      await navigator.clipboard.writeText(advice.text);
-      setCopied(advice.vendorId);
-    } catch {
-      setCopied(null);
-    }
-  };
+  if (failure !== null) return <ErrorBanner error={failure} message={refusalText(t, failure, { fallbackText: t('pay.error.unmapped', { code: failure.error }) })} />;
+  if (advices === null) return null;
+  return (
+    <ul className="pay-cp-remittance-list" aria-label={t('pay.remittance.open')}>
+      {advices.map((advice) => (
+        <li key={advice.vendorId}>
+          <div className="pay-cp-remittance-head">
+            <span>{advice.creditorName}</span>
+            <span className="t-money">{formatMoney(advice.totalMinor, advice.currency)}</span>
+            <CopyButton icon value={advice.text} label={t('pay.remittance.copy')} context={advice.creditorName} />
+          </div>
+          <pre className="pay-cp-remittance-text">{advice.text}</pre>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
+export function Remittance({ workspaceId, batchId }: { workspaceId: string; batchId: string }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
   return (
     <div className="pay-cp-remittance">
-      <IconButton
-        icon="share"
-        small
-        name={t('pay.remittance.open')}
-        context={t('pay.remittance.context')}
-        aria-pressed={advices !== null}
-        disabled={busy}
-        onClick={() => void load()}
-      />
-      {failure !== null && (
-        <ErrorBanner error={failure} message={refusalText(t, failure, { fallbackText: t('pay.error.unmapped', { code: failure.error }) })} />
-      )}
-      {advices !== null && (
-        <ul className="pay-cp-remittance-list" aria-label={t('pay.remittance.open')}>
-          {advices.map((advice) => (
-            <li key={advice.vendorId}>
-              <div className="pay-cp-remittance-head">
-                <span>{advice.creditorName}</span>
-                <span className="t-money">{formatMoney(advice.totalMinor, advice.currency)}</span>
-                <IconButton
-                  icon="copy"
-                  small
-                  name={copied === advice.vendorId ? t('pay.remittance.copied') : t('pay.remittance.copy')}
-                  context={advice.creditorName}
-                  onClick={() => void copy(advice)}
-                />
-              </div>
-              <pre className="pay-cp-remittance-text">{advice.text}</pre>
-            </li>
-          ))}
-        </ul>
-      )}
+      <IconButton icon="share" small name={t('pay.remittance.open')} context={t('pay.remittance.context')} aria-pressed={open} onClick={() => setOpen((was) => !was)} />
+      {open && <AdviceList workspaceId={workspaceId} batchId={batchId} />}
     </div>
   );
 }

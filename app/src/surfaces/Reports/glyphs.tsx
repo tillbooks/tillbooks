@@ -1,10 +1,8 @@
 /**
- * Decorative inline glyphs for the Auswertungen surface.
+ * The mark of a mismatch in Berichte. Everything else comes from the shared icon module.
  *
- * Every one is `aria-hidden` and `focusable="false"` by default and the adjacent text carries the
- * meaning, so no status here is signalled by icon or colour alone. `CheckGlyph` and `AlertGlyph` take
- * an `aria-label` from their caller, because the reconciliation statement is a glyph plus a sentence
- * and there the glyph is part of what is being said.
+ * `aria-hidden` and `focusable="false"` by default, the text beside it carries the meaning. A caller that shows it
+ * without words gives it an `aria-label`.
  *
  * `currentColor` throughout, so every colour stays on a token-backed class and no hex appears here.
  */
@@ -33,15 +31,6 @@ function labelled({ 'aria-label': label, ...rest }: GlyphProps) {
   return label === undefined ? props : { ...props, 'aria-label': label, 'aria-hidden': undefined, role: 'img' };
 }
 
-/** The reconciliation mark. Quiet and uncoloured: an all-clear state does not get an accent. */
-export function CheckGlyph(props: GlyphProps) {
-  return (
-    <svg {...labelled(props)}>
-      <path d="M4 12.5 9 17.5 20 6.5" />
-    </svg>
-  );
-}
-
 /** The mismatch mark. The band around it carries the colour; this only carries the shape. */
 export function AlertGlyph(props: GlyphProps) {
   return (
@@ -49,15 +38,6 @@ export function AlertGlyph(props: GlyphProps) {
       <path d="M12 4 2.5 20.5h19L12 4Z" />
       <path d="M12 10v4" />
       <path d="M12 17.5v.01" />
-    </svg>
-  );
-}
-
-/** The collapse chevron on a section heading. Rotated by CSS, never by a second glyph. */
-export function ChevronGlyph(props: GlyphProps) {
-  return (
-    <svg {...base(props)}>
-      <path d="M8 5l7 7-7 7" />
     </svg>
   );
 }

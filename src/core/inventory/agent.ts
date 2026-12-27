@@ -25,13 +25,17 @@
  * makes "the number J07 shows equals a direct J03/J06 call" true by construction (spec §7 tripwires).
  */
 
+import { lotDay, lotDayUnreadableSql } from './lotDay.js';
+import { getSetting } from '../settings/settings.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { inventoryMovementList } from './movement.js';
+import { inventoryMovementList, movementTypeSql } from './movement.js';
 import { inventoryValuationPreview, itemBookValueMinor } from './valuationPolicy.js';
-import { inventoryValuationReport } from './reconciliation.js';
+import { valuationStanding } from './reconciliation.js';
+import type { StockAccountInUse } from './stockAccount.js';
 import { inventoryStocktakeList } from './stocktake.js';
+import { lotMerges, notMerged } from './lotMerge.js';
 import { bookToday } from '../time/day.js';
 
 /**
@@ -252,18 +256,18 @@ function positionBase(ctx: WorkspaceContext, filter: NonNullable<StockPositionIn
   if (Array.isArray(filter.lot_codes) && filter.lot_codes.length > 0) {
     clauses.push(
       `m.lot_id IN (SELECT id FROM lot WHERE workspace_id = ? AND lower(number) IN (${filter.lot_codes
-        .map(() => '?')
+        .map(() => 'lower(?)')
         .join(', ')}))`,
     );
-    params.push(ctx.workspaceId, ...filter.lot_codes.map((c) => String(c).toLowerCase()));
+    params.push(ctx.workspaceId, ...filter.lot_codes.map((c) => String(c)));
   }
   if (Array.isArray(filter.serial_numbers) && filter.serial_numbers.length > 0) {
     clauses.push(
       `m.serial_id IN (SELECT id FROM serial WHERE workspace_id = ? AND lower(number) IN (${filter.serial_numbers
-        .map(() => '?')
+        .map(() => 'lower(?)')
         .join(', ')}))`,
     );
-    params.push(ctx.workspaceId, ...filter.serial_numbers.map((s) => String(s).toLowerCase()));
+    params.push(ctx.workspaceId, ...filter.serial_numbers.map((s) => String(s)));
   }
   const having = filter.only_positive === true ? 'HAVING COALESCE(SUM(m.qty), 0) > 0' : 'HAVING COALESCE(SUM(m.qty), 0) != 0';
 
@@ -475,7 +479,7 @@ function lowStockRows(ctx: WorkspaceContext, input: LowStockInput): { ok: true; 
       .prepare(
         `SELECT COALESCE(SUM(-m.qty), 0) AS issued
            FROM stock_movement m
-          WHERE m.workspace_id = ? AND m.item_id = ? AND m.qty < 0 AND m.moved_at >= ?`,
+          WHERE m.workspace_id = ? AND m.item_id = ? AND m.qty < 0 AND ${notMerged('m')} AND m.moved_at >= ?`,
       )
       .get(ctx.workspaceId, r.itemId, usageFrom) as { issued: number };
     const avgDaily = used.issued > 0 ? used.issued / th.usageWindowDays : null;
@@ -559,28 +563,38 @@ interface ValuationStatusOut {
   as_of: string;
   method: string | null;
   current_value_rappen: number;
+  /** The value of the last posted run, for information: the books also move between two runs (landed cost, reversals). */
   last_posted_value_rappen: number | null;
-  drift_rappen: number;
+  /** The value of the goods less what the stock account shows, from the reconciliation. Null where nobody can say it. */
+  drift_rappen: number | null;
+  /** The drift in percent of what the stock account shows. */
   drift_pct: number | null;
+  /** What a run for this day would book now. */
+  next_run_rappen: number | null;
+  /** Entries by hand on the stock account that nobody said a word about (J06 §12). */
+  open_entries: number | null;
+  /** Items whose old write-down waits for a person's answer (J06 §11.12). While there are any, `next_run_rappen` is null: the run asks first. */
+  open_write_downs: number | null;
   last_posted_at: string | null;
   last_run_id: string | null;
-  status: 'aligned' | 'drift_present' | 'never_posted';
+  status: 'aligned' | 'drift_present' | 'entries_open' | 'never_posted' | 'several_stock_accounts';
+  several_stock_accounts?: StockAccountInUse[];
   detail?: { item_id: string; current_rappen: number }[];
 }
 
-/** Compute the valuation status (shared by the verb and the alerts feed). */
+/**
+ * Compute the valuation status (shared by the verb, the alerts feed and the figure of the menu area). Whether the books
+ * agree is the reconciliation's answer (J06 §12), never a second measure beside it: the last run's value says nothing
+ * once freight was booked by a voucher, an entry waits for a word, or the book has several stock accounts.
+ */
 function valuationStatus(ctx: WorkspaceContext, input: ValuationStatusInput): { ok: true; value: ValuationStatusOut } | { ok: false; err: Result } {
   const asOfIn = optDay(input.as_of, 'as_of');
   if (!asOfIn.ok) return { ok: false, err: asOfIn.err };
   const asOf = asOfIn.day ?? today(ctx);
 
-  const reportInput: { asOf: string; method?: string } = { asOf };
-  if (typeof input.method === 'string' && input.method.length > 0) reportInput.method = input.method;
-  const report = inventoryValuationReport(ctx, reportInput);
-  if (!report.ok) return { ok: false, err: report };
-  const rep = report as unknown as { totalValueRappen?: number; method?: string; lines?: { itemId?: string; valueRappen?: number }[] };
-  const current = typeof rep.totalValueRappen === 'number' ? rep.totalValueRappen : 0;
-  const method = rep.method ?? null;
+  const standing = valuationStanding(ctx, asOf, typeof input.method === 'string' && input.method.length > 0 ? input.method : undefined);
+  if (!standing.ok) return { ok: false, err: standing };
+  const { method, valueRappen, lines, recon, several } = standing.value;
 
   const run = ctx.store.db
     .prepare(
@@ -591,29 +605,28 @@ function valuationStatus(ctx: WorkspaceContext, input: ValuationStatusInput): { 
     )
     .get(ctx.workspaceId, asOf) as { id: string; totalValueRappen: number; postedAt: string | null } | undefined;
 
-  const lastPosted = run === undefined ? null : run.totalValueRappen;
-  const drift = lastPosted === null ? 0 : current - lastPosted;
-  const driftPct = lastPosted === null || lastPosted === 0 ? null : Math.round((drift / lastPosted) * 10000) / 100;
-  const status: ValuationStatusOut['status'] = lastPosted === null ? 'never_posted' : drift === 0 ? 'aligned' : 'drift_present';
+  const status: ValuationStatusOut['status'] =
+    recon === null ? 'several_stock_accounts' : run === undefined ? 'never_posted' : recon.openEntries + recon.openWriteDowns > 0 ? 'entries_open' : recon.balanced ? 'aligned' : 'drift_present';
+  // Before the first run there is nothing to drift from: what stands on the account is that run's to take over.
+  const drift = recon === null ? null : run === undefined ? 0 : recon.deltaRappen;
 
   const value: ValuationStatusOut = {
     as_of: asOf,
     method,
-    current_value_rappen: current,
-    last_posted_value_rappen: lastPosted,
+    current_value_rappen: valueRappen,
+    last_posted_value_rappen: run?.totalValueRappen ?? null,
     drift_rappen: drift,
-    drift_pct: driftPct,
+    drift_pct: drift === null || run === undefined || recon === null || recon.booksRappen === 0 ? null : Math.round((drift / Math.abs(recon.booksRappen)) * 10000) / 100,
+    next_run_rappen: recon?.nextRunRappen ?? null,
+    open_entries: recon?.openEntries ?? null,
+    open_write_downs: recon?.openWriteDowns ?? null,
     last_posted_at: run?.postedAt ?? null,
     last_run_id: run?.id ?? null,
     status,
+    ...(several === null ? {} : { several_stock_accounts: several }),
   };
 
-  if (input.include_detail === true) {
-    const lines = rep.lines ?? [];
-    value.detail = lines
-      .filter((l) => typeof l.itemId === 'string')
-      .map((l) => ({ item_id: l.itemId as string, current_rappen: typeof l.valueRappen === 'number' ? l.valueRappen : 0 }));
-  }
+  if (input.include_detail === true) value.detail = lines.map((l) => ({ item_id: l.itemId, current_rappen: l.valueRappen }));
   return { ok: true, value };
 }
 
@@ -641,15 +654,15 @@ export interface MovementHistoryInput {
 /** Resolve a lot code to its lot id for one item (or any item when item_id is absent). */
 function resolveLotId(ctx: WorkspaceContext, code: string, itemId?: string): string | undefined {
   const row = itemId !== undefined
-    ? (ctx.store.db.prepare('SELECT id FROM lot WHERE workspace_id = ? AND item_id = ? AND lower(number) = ?').get(ctx.workspaceId, itemId, code.toLowerCase()) as { id: string } | undefined)
-    : (ctx.store.db.prepare('SELECT id FROM lot WHERE workspace_id = ? AND lower(number) = ? ORDER BY created_at LIMIT 1').get(ctx.workspaceId, code.toLowerCase()) as { id: string } | undefined);
+    ? (ctx.store.db.prepare('SELECT id FROM lot WHERE workspace_id = ? AND item_id = ? AND lower(number) = lower(?)').get(ctx.workspaceId, itemId, code) as { id: string } | undefined)
+    : (ctx.store.db.prepare('SELECT id FROM lot WHERE workspace_id = ? AND lower(number) = lower(?) ORDER BY created_at LIMIT 1').get(ctx.workspaceId, code) as { id: string } | undefined);
   return row?.id;
 }
 
 function resolveSerialId(ctx: WorkspaceContext, number: string, itemId?: string): string | undefined {
   const row = itemId !== undefined
-    ? (ctx.store.db.prepare('SELECT id FROM serial WHERE workspace_id = ? AND item_id = ? AND lower(number) = ?').get(ctx.workspaceId, itemId, number.toLowerCase()) as { id: string } | undefined)
-    : (ctx.store.db.prepare('SELECT id FROM serial WHERE workspace_id = ? AND lower(number) = ? ORDER BY created_at LIMIT 1').get(ctx.workspaceId, number.toLowerCase()) as { id: string } | undefined);
+    ? (ctx.store.db.prepare('SELECT id FROM serial WHERE workspace_id = ? AND item_id = ? AND lower(number) = lower(?)').get(ctx.workspaceId, itemId, number) as { id: string } | undefined)
+    : (ctx.store.db.prepare('SELECT id FROM serial WHERE workspace_id = ? AND lower(number) = lower(?) ORDER BY created_at LIMIT 1').get(ctx.workspaceId, number) as { id: string } | undefined);
   return row?.id;
 }
 
@@ -715,49 +728,67 @@ export function inventoryLotTrace(ctx: WorkspaceContext, input: LotTraceInput = 
     return err('not_found', { itemId: input.item_id });
   }
 
+  const wantedItem = typeof input.item_id === 'string' && input.item_id.length > 0 ? input.item_id : null;
   if (hasSerial) {
-    const serial = (input.item_id !== undefined
-      ? ctx.store.db.prepare('SELECT id, item_id AS itemId, lot_id AS lotId, number, status, current_location_id AS currentLocationId FROM serial WHERE workspace_id = ? AND item_id = ? AND lower(number) = ?').get(ctx.workspaceId, input.item_id, (input.serial_number as string).toLowerCase())
-      : ctx.store.db.prepare('SELECT id, item_id AS itemId, lot_id AS lotId, number, status, current_location_id AS currentLocationId FROM serial WHERE workspace_id = ? AND lower(number) = ? ORDER BY created_at LIMIT 1').get(ctx.workspaceId, (input.serial_number as string).toLowerCase())) as
-      | { id: string; itemId: string; lotId: string | null; number: string; status: string; currentLocationId: string | null }
-      | undefined;
+    const serials = ctx.store.db
+      .prepare(
+        `SELECT s.id, s.item_id AS itemId, i.name AS itemName, s.lot_id AS lotId, s.number, s.status, s.current_location_id AS currentLocationId
+           FROM serial s JOIN item i ON i.id = s.item_id AND i.workspace_id = s.workspace_id
+          WHERE s.workspace_id = ? AND lower(s.number) = lower(?)${wantedItem === null ? '' : ' AND s.item_id = ?'} ORDER BY s.created_at, s.id`,
+      )
+      .all(ctx.workspaceId, (input.serial_number as string), ...(wantedItem === null ? [] : [wantedItem])) as {
+      id: string; itemId: string; itemName: string; lotId: string | null; number: string; status: string; currentLocationId: string | null;
+    }[];
     // §H-TENANT: a foreign / absent serial is invisible; a soft not-found (not a hard error, US-J07.7).
-    if (serial === undefined) return ok({ found: false, kind: 'serial', serialNumber: input.serial_number });
-    const history = inventoryMovementList(ctx, { itemId: serial.itemId, serialId: serial.id, limit: 500 });
-    const movements = history.ok ? (history as unknown as { items: unknown[] }).items : [];
-    return ok({
-      found: true,
-      kind: 'serial',
+    if (serials.length === 0) return ok({ found: false, kind: 'serial', serialNumber: input.serial_number });
+    const traces = serials.map((serial) => ({
       serial: { id: serial.id, itemId: serial.itemId, lotId: serial.lotId, number: serial.number, status: serial.status, currentLocationId: serial.currentLocationId },
       current_positions: serial.currentLocationId === null ? [] : [{ locationId: serial.currentLocationId, qty: serial.status === 'issued' || serial.status === 'scrapped' ? 0 : 1 }],
-      movements,
-    });
+      ...wholeHistory(ctx, { itemId: serial.itemId, serialId: serial.id }),
+    }));
+    if (traces.length === 1) return ok({ found: true, kind: 'serial', ...(traces[0] as (typeof traces)[number]) });
+    return ok({ found: true, kind: 'serial', ambiguous: true, choices: serials.map((x) => ({ itemId: x.itemId, itemName: x.itemName, serialId: x.id })), traces });
   }
 
-  const lot = (input.item_id !== undefined
-    ? ctx.store.db.prepare('SELECT id, item_id AS itemId, number, status, expiry_date AS expiryDate FROM lot WHERE workspace_id = ? AND item_id = ? AND lower(number) = ?').get(ctx.workspaceId, input.item_id, (input.lot_code as string).toLowerCase())
-    : ctx.store.db.prepare('SELECT id, item_id AS itemId, number, status, expiry_date AS expiryDate FROM lot WHERE workspace_id = ? AND lower(number) = ? ORDER BY created_at LIMIT 1').get(ctx.workspaceId, (input.lot_code as string).toLowerCase())) as
-    | { id: string; itemId: string; number: string; status: string; expiryDate: string | null }
-    | undefined;
-  if (lot === undefined) return ok({ found: false, kind: 'lot', lotCode: input.lot_code });
-
-  const positions = ctx.store.db
+  const lots = ctx.store.db
     .prepare(
-      `SELECT m.location_id AS locationId, l.name AS locationName, COALESCE(SUM(m.qty), 0) AS qty
-         FROM stock_movement m JOIN stock_location l ON l.id = m.location_id
-        WHERE m.workspace_id = ? AND m.lot_id = ?
-        GROUP BY m.location_id HAVING COALESCE(SUM(m.qty), 0) != 0 ORDER BY l.name`,
+      `SELECT l.id, l.item_id AS itemId, i.name AS itemName, l.number, l.status, l.expiry_date AS expiryDate
+         FROM lot l JOIN item i ON i.id = l.item_id AND i.workspace_id = l.workspace_id
+        WHERE l.workspace_id = ? AND lower(l.number) = lower(?)${wantedItem === null ? '' : ' AND l.item_id = ?'} ORDER BY l.created_at, l.id`,
     )
-    .all(ctx.workspaceId, lot.id) as { locationId: string; locationName: string; qty: number }[];
-  const history = inventoryMovementList(ctx, { itemId: lot.itemId, lotId: lot.id, limit: 500 });
-  const movements = history.ok ? (history as unknown as { items: unknown[] }).items : [];
-  return ok({
-    found: true,
-    kind: 'lot',
+    .all(ctx.workspaceId, (input.lot_code as string), ...(wantedItem === null ? [] : [wantedItem])) as {
+    id: string; itemId: string; itemName: string; number: string; status: string; expiryDate: string | null;
+  }[];
+  if (lots.length === 0) return ok({ found: false, kind: 'lot', lotCode: input.lot_code });
+
+  const positionsOf = ctx.store.db.prepare(
+    `SELECT m.location_id AS locationId, l.name AS locationName, COALESCE(SUM(m.qty), 0) AS qty
+       FROM stock_movement m JOIN stock_location l ON l.id = m.location_id
+      WHERE m.workspace_id = ? AND m.lot_id = ?
+      GROUP BY m.location_id HAVING COALESCE(SUM(m.qty), 0) != 0 ORDER BY l.name`,
+  );
+  const traces = lots.map((lot) => ({
     lot: { id: lot.id, itemId: lot.itemId, number: lot.number, status: lot.status, expiryDate: lot.expiryDate },
-    current_positions: positions,
-    movements,
-  });
+    current_positions: positionsOf.all(ctx.workspaceId, lot.id) as { locationId: string; locationName: string; qty: number }[],
+    ...wholeHistory(ctx, { itemId: lot.itemId, lotId: lot.id }),
+    // US-J01.14: goods that went into other lots, and goods other lots brought: a recall goes on there.
+    merges: lotMerges(ctx, lot.id),
+  }));
+  if (traces.length === 1) return ok({ found: true, kind: 'lot', ...(traces[0] as (typeof traces)[number]) });
+  // One number on several items (one delivery, one supplier's number): a recall needs all of them, so all are answered and named.
+  return ok({ found: true, kind: 'lot', ambiguous: true, choices: lots.map((x) => ({ itemId: x.itemId, itemName: x.itemName, lotId: x.id })), traces });
+}
+
+/**
+ * Every movement of a lot or a serial, newest first, with how many there are. A trace is read in a recall: one that stops at
+ * the list's page size without a word left out the receipt, the one row that says where the goods came from.
+ */
+function wholeHistory(ctx: WorkspaceContext, of: { itemId: string; lotId?: string; serialId?: string }): { movements: unknown[]; movementsTotal: number } {
+  // One pass: one ordered read and one running balance, however long the history is.
+  const all = inventoryMovementList(ctx, of, { whole: true });
+  if (!all.ok) return { movements: [], movementsTotal: 0 };
+  const { items, total } = all as unknown as { items: unknown[]; total: number };
+  return { movements: items, movementsTotal: total };
 }
 
 // --- US-J07.8: slow movers ---------------------------------------------------------------------
@@ -789,8 +820,8 @@ export function inventorySlowMovers(ctx: WorkspaceContext, input: SlowMoversInpu
     .prepare(
       `SELECT i.id AS itemId, i.name AS itemName, i.item_sku AS itemSku, i.unit AS uom,
               COALESCE((SELECT SUM(m.qty) FROM stock_movement m WHERE m.workspace_id = i.workspace_id AND m.item_id = i.id ${locFilter}), 0) AS onHand,
-              (SELECT MAX(m2.moved_at) FROM stock_movement m2 WHERE m2.workspace_id = i.workspace_id AND m2.item_id = i.id ${locFilter.replace(/m\./g, 'm2.')}) AS lastMovementAt,
-              (SELECT MAX(m3.moved_at) FROM stock_movement m3 WHERE m3.workspace_id = i.workspace_id AND m3.item_id = i.id AND m3.qty < 0 ${locFilter.replace(/m\./g, 'm3.')}
+              (SELECT MAX(m2.moved_at) FROM stock_movement m2 WHERE m2.workspace_id = i.workspace_id AND m2.item_id = i.id AND ${notMerged('m2')} ${locFilter.replace(/m\./g, 'm2.')}) AS lastMovementAt,
+              (SELECT MAX(m3.moved_at) FROM stock_movement m3 WHERE m3.workspace_id = i.workspace_id AND m3.item_id = i.id AND m3.qty < 0 AND ${notMerged('m3')} ${locFilter.replace(/m\./g, 'm3.')}
                   AND m3.qty + ${cancelledQtySql('m3')} < 0) AS lastOutboundAt
          FROM item i
         WHERE i.workspace_id = ? AND i.track_stock = 1
@@ -891,11 +922,11 @@ function anomalyList(ctx: WorkspaceContext, input: AnomaliesInput): { ok: true; 
     .prepare(
       `SELECT m.id AS id, m.item_id AS itemId, i.name AS itemName, m.location_id AS locationId,
               m.qty AS qty, m.unit_cost_minor AS unitCostMinor, m.cost_amount_minor AS costAmountMinor,
-              COALESCE(m.movement_type, m.reason) AS type, m.ref_id AS refId, m.moved_at AS movedAt,
+              ${movementTypeSql('m')} AS type, m.ref_id AS refId, m.moved_at AS movedAt,
               ${cancelledQtySql('m')} AS cancelledQty,
               CASE WHEN m.ref_movement_id IS NOT NULL AND m.reason = 'return' AND m.qty > 0 THEN 1 ELSE 0 END AS cancelling
          FROM stock_movement m JOIN item i ON i.id = m.item_id
-        WHERE m.workspace_id = ? AND m.moved_at >= ?
+        WHERE m.workspace_id = ? AND m.moved_at >= ? AND ${notMerged('m')}
         ORDER BY m.moved_at DESC, m.id DESC`,
     )
     .all(ctx.workspaceId, since) as {
@@ -963,12 +994,14 @@ function anomalyList(ctx: WorkspaceContext, input: AnomaliesInput): { ok: true; 
     }
   }
 
-  // valuation_drift: the OP11 surface, reused so a drift alert cannot disagree with the status verb.
+  // valuation_drift: the OP11 surface, reused so a drift alert cannot disagree with the status verb. It proposes a run, so it
+  // is raised only where a run helps: it would book something, or ask for the word an entry waits for. Never in a book
+  // with several stock accounts (every run is refused), nor for what a person left beside the stock on purpose.
   const vs = valuationStatus(ctx, passThresholds(input.thresholds));
-  if (vs.ok && vs.value.status === 'drift_present') {
+  if (vs.ok && vs.value.last_run_id !== null && vs.value.drift_rappen !== null && ((vs.value.next_run_rappen ?? 0) !== 0 || (vs.value.open_entries ?? 0) + (vs.value.open_write_downs ?? 0) > 0)) {
     const abs = Math.abs(vs.value.drift_rappen);
     const pct = vs.value.drift_pct === null ? 0 : Math.abs(vs.value.drift_pct);
-    if (abs >= th.driftAbsRappen || pct >= th.driftPct) {
+    if (abs !== 0 && (abs >= th.driftAbsRappen || pct >= th.driftPct)) {
       alerts.push({
         alert_key: alertKey('valuation_drift', [vs.value.last_run_id]),
         type: 'valuation_drift',
@@ -1005,18 +1038,36 @@ function anomalyList(ctx: WorkspaceContext, input: AnomaliesInput): { ok: true; 
   }
 
   // lot_near_expiry: an open lot with expiry inside the warning window and positive on-hand.
-  const warnUntil = daysBefore(ctx, -th.lotExpiryWarningDays); // today + window
+  // The company's own number of days (`stock.expiry_warning_days`, US-J01.17) unless the call names one.
+  const warnDays = typeof input.thresholds?.lotExpiryWarningDays === 'number' ? th.lotExpiryWarningDays : getSetting<number>(ctx, 'stock.expiry_warning_days');
+  const warnUntil = daysBefore(ctx, -warnDays); // today + window
   const lots = ctx.store.db
     .prepare(
       `SELECT lo.id AS id, lo.item_id AS itemId, lo.number AS number, lo.expiry_date AS expiryDate,
               COALESCE((SELECT SUM(m.qty) FROM stock_movement m WHERE m.workspace_id = lo.workspace_id AND m.lot_id = lo.id), 0) AS onHand
          FROM lot lo
-        WHERE lo.workspace_id = ? AND lo.status = 'open' AND lo.expiry_date IS NOT NULL AND lo.expiry_date <= ?
-        ORDER BY lo.expiry_date`,
+        WHERE lo.workspace_id = ? AND lo.status = 'open' AND lo.expiry_date IS NOT NULL
+          AND (substr(lo.expiry_date, 1, 10) <= ? OR ${lotDayUnreadableSql('lo.expiry_date')})
+        ORDER BY substr(lo.expiry_date, 1, 10), lo.number, lo.id`,
     )
     .all(ctx.workspaceId, warnUntil) as { id: string; itemId: string; number: string; expiryDate: string; onHand: number }[];
   for (const lo of lots) {
     if (lo.onHand <= 0) continue;
+    // US-J01.15: a last day from before days were checked. Nothing rewrites it; a person is told and corrects it.
+    if (lotDay(lo.expiryDate).unreadable) {
+      alerts.push({
+        alert_key: alertKey('lot_near_expiry', [lo.id, 'day']),
+        type: 'lot_near_expiry',
+        severity: 'critical',
+        title: 'Lot with a last day that is no day',
+        summary: `${lo.number}: ${lo.expiryDate}`,
+        entity: { item_id: lo.itemId, lot_code: lo.number },
+        detected_at: now,
+        suggested_action: 'review_lot',
+        payload: { expiryDate: lo.expiryDate, onHand: lo.onHand, expired: false, dayUnreadable: true },
+      });
+      continue;
+    }
     const expired = lo.expiryDate < today(ctx);
     alerts.push({
       alert_key: alertKey('lot_near_expiry', [lo.id]),

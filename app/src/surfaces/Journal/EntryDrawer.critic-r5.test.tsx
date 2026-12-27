@@ -90,7 +90,7 @@ describe('R5-S1: a saved Vorschlag line that stored NO supply date keeps the rat
     );
     expect(await within(dialog).findByLabelText('Amount')).toHaveValue('107.70');
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Change the booking date' }));
-    expect(within(dialog).getByLabelText('Date')).toHaveValue('2024-01-01');
+    expect(within(dialog).getByLabelText('Date')).toHaveValue('01.01.2024');
     await waitFor(() => expect(postButton(dialog)).toBeEnabled());
     await userEvent.click(postButton(dialog));
     await waitFor(() => expect(calls.some((c) => c.action === 'post_entry')).toBe(true));
@@ -115,7 +115,7 @@ describe('R5-S1: a saved Vorschlag line that stored NO supply date keeps the rat
     );
     await within(dialog).findByLabelText('Account 3');
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Change the booking date' }));
-    expect(within(dialog).getByLabelText('Date')).toHaveValue('2024-01-01');
+    expect(within(dialog).getByLabelText('Date')).toHaveValue('01.01.2024');
     await waitFor(() => expect(postButton(dialog)).toBeEnabled());
     await userEvent.click(postButton(dialog));
     await waitFor(() => expect(calls.some((c) => c.action === 'post_entry')).toBe(true));

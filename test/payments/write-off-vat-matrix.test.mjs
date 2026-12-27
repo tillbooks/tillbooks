@@ -8,7 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { recordPayment, previewPayment, reversePayment, allocatePayment, getPayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
-import { computeVatReturn, configureVat, deactivateTaxCode } from '../../dist/core/vat/index.js';
+import { configureVat, deactivateTaxCode } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { createCreditNote, createMigratedDocument, transitionDocument } from '../../dist/core/sales/index.js';
 import { settingsSet } from '../../dist/core/settings/index.js';
 import { setDunningConfig, proposeDunningRun, issueDunningRun } from '../../dist/core/dunning/index.js';
@@ -145,7 +146,7 @@ test('Ist, migrated: the write-off books no VAT leg (TILL never credited 2200 fo
 test('Soll, migrated: the VAT declared in the old system is corrected now', () => {
   const t = setup();
   const inv = migrated(t, 'm2');
-  const res = must(pay(t, { allocations: [{ documentId: inv.id, amountMinor: 90000, writeOffMinor: 18100 }], amountMinor: 90000, key: 'm2-wo' }), 'write-off');
+  const res = must(pay(t, { allocations: [{ documentId: inv.id, amountMinor: 90000, writeOffMinor: 18100, vatReported: 'as_invoiced' }], amountMinor: 90000, key: 'm2-wo' }), 'write-off');
   const legs = legsOf(t.store, t.workspaceId, res.entryId);
   assert.equal(legs.find((l) => l.number === '2200').debit, 1356);
   assert.equal(legs.find((l) => l.number === '3805').debit, 16744);

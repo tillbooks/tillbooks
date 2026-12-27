@@ -33,7 +33,8 @@
       "lastWorkingDay": "Letzter Arbeitstag",
       "sourceTax": {
         "canton": "Quellensteuer-Kanton",
-        "tariffCode": "Tarifcode"
+        "tariffCode": "Tarifcode",
+        "tariffCodeInfo": "Buchstabe, Anzahl Kinder 0 bis 9, Kirchensteuer Y oder N, etwa A0N oder B2Y. Fest: HEN, HEY, MEN, MEY, NON, NOY, SFN; SFN nur BE, BS, BL, JU, NE, SO, VD, VS. G, Q, V nur als G9N, Q9N, V9N; H, P, U mit 1 bis 9 Kindern; D nur Genf; W bis Z nur Tessin ab 2027."
       },
       "spouseSwissOrC": "Ehepartner Schweizer oder mit C-Bewilligung",
       "crossBorder": {

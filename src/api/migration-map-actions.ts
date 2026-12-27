@@ -33,6 +33,7 @@ import {
   SOURCE_ADAPTERS,
 } from '../core/migration/index.js';
 import type { ActionKind } from './actionKind.js';
+import { MAP_ENTRIES } from './nested-schemas.js';
 
 export interface MigrationMapActionHelpers {
   ctxAction(
@@ -64,7 +65,6 @@ function as<T>(input: ActionInput): T {
 export function migrationMapActions(h: MigrationMapActionHelpers): readonly ActionDef[] {
   const { ctxAction, depsAction, ctxSchema, depsSchema, STR } = h;
   const STR_LIST = { type: 'array', items: STR } as const;
-  const ENTRIES = { type: 'array' } as const;
 
   return [
     depsAction(
@@ -111,7 +111,7 @@ export function migrationMapActions(h: MigrationMapActionHelpers): readonly Acti
       'migration_set_map',
       'write:reversible:internal',
       'Persist a migration map for a plan. Every target is validated against the live chart (A01) and tax codes (A05) before anything is written; one unknown target rejects the whole map, and overlapping tax validity windows are refused naming both.',
-      ctxSchema({ planId: STR, kind: STR, entries: ENTRIES, ruleDefault: STR, idempotencyKey: STR }, ['planId', 'kind', 'entries', 'idempotencyKey']),
+      ctxSchema({ planId: STR, kind: STR, entries: MAP_ENTRIES, ruleDefault: STR, idempotencyKey: STR }, ['planId', 'kind', 'entries', 'idempotencyKey']),
       (ctx, input) => setMap(ctx, as(input)),
     ),
     ctxAction(

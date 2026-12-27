@@ -28,10 +28,12 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import type { LineInput } from '../ledger/postEntry.js';
-import { postEntryInternalChecked } from '../ledger/innerPosting.js';
 import { getSetting } from '../settings/settings.js';
+import { SUMMARY_MARKER, isCalendarPeriod, payrollGlDetail } from './glDetail.js';
+import { maskPayrollOutcome } from './fieldMap.js';
 import { QST_CAPITAL_COMMISSION, qstCommissionRate } from './statutory/qstCommission.js';
 import type { QstChannel } from './statutory/qstCommission.js';
+import { postEventInternalChecked } from '../ledger/postingRules/door.js';
 
 export const PAYROLL_SETTLEMENT_KINDS = ['insurer_bill', 'insurer_final', 'qst_remittance', 'qst_correction', 'eo_refund', 'kae_refund'] as const;
 export type PayrollSettlementKind = (typeof PAYROLL_SETTLEMENT_KINDS)[number];
@@ -263,6 +265,12 @@ export function payrollSettlementPost(ctx: WorkspaceContext, input: PayrollSettl
     return err('invalid_input', { field: 'kind', allowed: [...PAYROLL_SETTLEMENT_KINDS] });
   }
   if (typeof input.entryDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.entryDate)) return err('invalid_input', { field: 'entryDate' });
+  // SR-C (A24 US-A24.87): under `summary` a period is a calendar period and nothing else, refused before anything is
+  // read or written, so a name typed where a period belongs never reaches the settlement row a `read_books` caller
+  // lists. Under `per_person` (today) the free text stays, as it reaches the entry text there anyway (D278).
+  if (input.period !== undefined && !isCalendarPeriod(input.period) && payrollGlDetail(ctx) === 'summary') {
+    return err('invalid_input', { field: 'period', accepted: ['YYYY', 'YYYY-MM', 'YYYY-Qn', 'YYYY-Hn'], setting: 'payroll.gl_detail' });
+  }
   if (input.contactId !== undefined) {
     const c = ctx.store.db.prepare('SELECT id FROM contact WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, input.contactId);
     if (c === undefined) return err('not_found', { field: 'contactId', contactId: input.contactId });
@@ -293,7 +301,15 @@ export function payrollSettlementPost(ctx: WorkspaceContext, input: PayrollSettl
   const head = input.insurer !== undefined && (kind === 'insurer_bill' || kind === 'insurer_final')
     ? `${KIND_LABEL_DE[kind]} ${INSURER_LABEL_DE[input.insurer]}`
     : KIND_LABEL_DE[kind];
-  const description = input.description ?? (input.period !== undefined ? `${head} ${input.period}` : head);
+  // D296: under `payroll.gl_detail = summary` the entry text is the module's own marker, never the caller's
+  // description (a free text may name a person, and read_books reads the entry).
+  const summary = payrollGlDetail(ctx) === 'summary';
+  const description = summary
+    ? SUMMARY_MARKER.settlement(head, input.period)
+    : input.description ?? (input.period !== undefined ? `${head} ${input.period}` : head);
+  // D296 (code critic 19.12.2026 F2): the caller's own description that `summary` keeps out of the entry, MOVED to
+  // `payroll_settlement_detail` on confirm, never dropped.
+  const movedDescription = summary && typeof input.description === 'string' && input.description.trim() !== '' ? input.description.trim() : null;
   const debit = resolved.reduce((a, r) => a + r.leg.debitMinor, 0);
   const credit = resolved.reduce((a, r) => a + r.leg.creditMinor, 0);
   const preview = {
@@ -316,7 +332,7 @@ export function payrollSettlementPost(ctx: WorkspaceContext, input: PayrollSettl
       account: r.id,
       ...(r.leg.debitMinor > 0 ? { debit: r.leg.debitMinor } : { credit: r.leg.creditMinor }),
     }));
-    const posted = postEntryInternalChecked(ctx, {
+    const posted = postEventInternalChecked(ctx, 'payroll settlement posted', {
       date: input.entryDate as string,
       description,
       lines,
@@ -333,6 +349,11 @@ export function payrollSettlementPost(ctx: WorkspaceContext, input: PayrollSettl
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(id, ctx.workspaceId, kind, input.insurer ?? null, input.contactId ?? null, input.period ?? null, entryId, input.entryDate, input.statementFileRef ?? null, ctx.actor, at);
+    if (movedDescription !== null) {
+      ctx.store.db
+        .prepare('INSERT INTO payroll_settlement_detail (payroll_settlement_id, workspace_id, description, actor, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(id, ctx.workspaceId, movedDescription, ctx.actor, at);
+    }
     ctx.audit.record({ entityKind: 'payroll_settlement', entityId: id, action: 'post', actor: ctx.actor, at });
     // lo-qst-correction: the person a correction concerns is named in the audit chain, never in a table.
     if (input.employeeId !== undefined) {
@@ -371,9 +392,16 @@ export function listPayrollSettlements(ctx: WorkspaceContext, input: { from?: st
       .get(ctx.workspaceId, number) as { bal: number; n: number };
     return row.n === 0 ? null : row.bal;
   };
+  // D296 (F2): the description a summary settlement kept out of its entry (§H-TENANT), under the payroll field map.
+  const moved = new Map(
+    (ctx.store.db.prepare('SELECT payroll_settlement_id, description FROM payroll_settlement_detail WHERE workspace_id = ?').all(ctx.workspaceId) as {
+      payroll_settlement_id: string;
+      description: string;
+    }[]).map((d) => [d.payroll_settlement_id, d.description]),
+  );
   const social = String(getSetting<string>(ctx, 'payroll.social_liability_account'));
   const qst = String(getSetting<string>(ctx, 'payroll.qst_liability_account'));
-  return ok({
+  const answer = ok({
     settlements: kept.map((r) => ({
       id: r.id,
       kind: r.kind,
@@ -385,9 +413,15 @@ export function listPayrollSettlements(ctx: WorkspaceContext, input: { from?: st
       statementFileId: r.statement_file_id,
       actor: r.actor,
       createdAt: r.created_at,
+      ...(moved.has(r.id) ? { description: moved.get(r.id) as string } : {}),
     })),
     total: kept.length,
     // The signed balance (debit minus credit) of each liability; a liability that owes is negative.
     balances: { [social]: balanceOf(social), [qst]: balanceOf(qst) },
+  });
+  // SR-C (A24 US-A24.87): under `summary` a stored period that is not a calendar period is withheld from a caller
+  // without hr.payroll (a row written before the switch); under `per_person` the answer is today's.
+  return maskPayrollOutcome('list_payroll_settlements', answer, (capability) => ctx.capabilities.assert(capability).ok, {
+    summary: payrollGlDetail(ctx) === 'summary',
   });
 }

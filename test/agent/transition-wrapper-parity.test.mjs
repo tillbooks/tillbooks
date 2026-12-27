@@ -49,6 +49,8 @@ const WRAPPER_EDGES = {
   issue_invoice: { statuses: ['issued'], file: 'src/core/sales/invoice.ts' },
   run_due_recurring: { statuses: ['issued'], file: 'src/core/sales/invoice.ts' },
   issue_credit_note: { statuses: ['issued'], file: 'src/core/sales/creditNote.ts' },
+  // D346: a read; the issue it runs is always rolled back (discardingChanges), so nothing governs it (test/sales/issue-preview.test.mjs).
+  issue_preview: { statuses: ['issued'], file: 'src/core/sales/issuePreview.ts' },
   send_invoice: { statuses: ['sent'], file: 'src/core/sales/invoice.ts' },
   ebill_transmit: { statuses: ['sent'], file: 'src/core/sales/ebill.ts' },
   quotes_send: { statuses: ['issued', 'sent'], file: 'src/core/sales/quotes.ts' },

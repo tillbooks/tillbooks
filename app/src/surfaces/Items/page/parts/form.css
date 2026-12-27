@@ -1,0 +1,75 @@
+/* A form inside an opened row or a card of the item page: its fields in one line, its buttons behind them. Only --t-* tokens. */
+.ip-form {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.ip-form .form-row {
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.ip-form__label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+.ip-form__buttons {
+  display: flex;
+  align-items: center;
+  min-height: var(--t-control-h);
+  gap: var(--t-space-1);
+}
+.ip-form__delta:empty {
+  display: none;
+}
+.ip-form__delta {
+  line-height: var(--t-control-h);
+  color: var(--t-text-dim);
+}
+.ip-form__error {
+  flex-basis: 100%;
+  margin: 0;
+}
+/* More than a line of fields: columns that every row keeps, a name over two of them, the buttons at the end of the last row. */
+.ip-form--grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: start;
+}
+.ip-form--grid .form-row {
+  width: auto;
+}
+.ip-form--grid :is(.form-row--name, .form-row--short) {
+  grid-column: span 2;
+}
+.ip-form--grid > .ip-form__error {
+  grid-column: 1 / -1;
+}
+.ip-form--grid :is(.date-field, input.field.date-field__input) {
+  width: 100%;
+}
+.ip-form__buttons[data-last] {
+  grid-column: span 2 / -1;
+  justify-content: flex-end;
+}
+/* Beside a field the buttons stand on its box, not on its label. */
+.ip-form__buttons[data-last='beside'] {
+  padding-top: calc(var(--t-lh-md) + 4px);
+}
+.ip-form__buttons [aria-disabled='true'] {
+  border-color: var(--t-border);
+  background: none;
+  color: var(--t-text-dim);
+  cursor: default;
+}
+@container ipage-tab (max-width: 760px) {
+  .ip-form--grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ip-form__buttons[data-last='beside'] {
+    padding-top: 0;
+  }
+}

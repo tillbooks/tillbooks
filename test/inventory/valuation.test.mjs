@@ -547,6 +547,35 @@ test('J03: an uncosted receipt is valued at zero and NAMED, never at the neighbo
   assert.deepEqual(r.missingCostMovementIds, ['m2']);
 });
 
+// The quantity without a cost is a quantity ON HAND. It used to answer everything ever received while no cost was known or the
+// stock was 0 or below: 100 received without a cost and 60 issued said 100. [name, movements, on hand, costed, uncosted, value],
+// and where FIFO differs its own three: a receipt without a cost makes no layer there, so an issue takes the costed goods.
+const NO_COST = [
+  ['part issued', [mv('m1', '2026-01-01', 100), mv('m2', '2026-01-02', -60)], 40, 0, 40, 0],
+  ['all issued', [mv('m1', '2026-01-01', 100), mv('m2', '2026-01-02', -100)], 0, 0, 0, 0],
+  ['mixed, part issued', [mv('m1', '2026-01-01', 50), mv('m2', '2026-01-02', 50, 1000), mv('m3', '2026-01-03', -30)], 70, 50, 20, 50000, [20, 50, 20000]],
+  ['mixed, all issued', [mv('m1', '2026-01-01', 50), mv('m2', '2026-01-02', 50, 1000), mv('m3', '2026-01-03', -100)], 0, 0, 0, 0],
+  ['negative', [mv('m1', '2026-01-01', 100), mv('m2', '2026-01-02', -130)], -30, 0, 0, 0],
+  ['mixed, negative', [mv('m1', '2026-01-01', 50), mv('m2', '2026-01-02', 50, 1000), mv('m3', '2026-01-03', -130)], -30, 0, 0, 0],
+];
+for (const method of ['weighted_average', 'fifo']) {
+  test(`J03: the quantity without a cost is of the stock on hand, never of what was issued (${method})`, () => {
+    for (const [name, movements, onHand, ...rest] of NO_COST) {
+      const [costed, uncosted, value] = method === 'fifo' && rest[3] !== undefined ? rest[3] : rest;
+      const r = calculateItemValue(snap(method, movements), CTX);
+      assert.deepEqual([r.qtyOnHand, r.costedQty, r.uncostedQty, r.totalValueMinor], [onHand, costed, uncosted, value], name);
+      assert.deepEqual([r.warnings.includes('missing_unit_cost'), r.missingCostMovementIds], [true, ['m1']], `${name}: the receipt stays named`);
+    }
+  });
+}
+
+test('J03: per place too, the quantity without a cost is of what lies there', () => {
+  const at = (id, qty, unit, locationId) => ({ ...mv(id, '2026-01-01', qty, unit), locationId });
+  const s = snap('weighted_average', [at('m1', 100, undefined, 'A'), at('m2', -60, undefined, 'A'), at('m3', 10, 500, 'B')]);
+  const rows = calculateItemByLocation(s, CTX, ['A', 'B']).map((r) => [r.locationId, r.qtyOnHand, r.uncostedQty]);
+  assert.deepEqual(rows, [['A', 40, 40], ['B', 10, 0]]);
+});
+
 test('J03: a clean stream names no movements, so the id list cannot be decoration', () => {
   const r = calculateItemValue(snap('weighted_average', [mv('m1', '2026-01-01', 10, 500)]), CTX);
   assert.deepEqual(r.missingCostMovementIds, []);

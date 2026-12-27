@@ -10,6 +10,8 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { employmentsOfAll, employmentsOrRecord, joinedEmployments } from '../hr/employments.js';
+import type { Employment } from '../hr/employments.js';
 import { getSetting } from '../settings/settings.js';
 
 export const PAYROLL_DERIVE_KEYS = ['payroll_new_person', 'payroll_exit', 'payroll_source_tax', 'payroll_elm_manual', 'payroll_check_2270'] as const;
@@ -23,15 +25,23 @@ const SETTING_OF: Readonly<Record<PayrollDeriveKey, string>> = {
   payroll_check_2270: 'payroll.check_2270',
 };
 
+/** Everybody's employments: who left and came back joined twice; two without a free day between them are one. */
+function stretches(ctx: WorkspaceContext): Employment[] {
+  const states = employmentsOfAll(ctx);
+  const rows = ctx.store.db.prepare('SELECT id, starts_on, ends_on FROM employee WHERE workspace_id = ?').all(ctx.workspaceId) as { id: string; starts_on: string; ends_on: string | null }[];
+  return rows.flatMap((r) => joinedEmployments(employmentsOrRecord(states.get(r.id), r)));
+}
+
 /** `yes` or `no` for the run's period; never null (a setting always answers). */
 export function payrollDeriveAnswer(ctx: WorkspaceContext, key: PayrollDeriveKey, period: { periodStart: string; periodEnd: string }): 'yes' | 'no' {
   if (getSetting<string>(ctx, SETTING_OF[key]) !== 'on') return 'no';
   const count = (sql: string, ...params: unknown[]): number => (ctx.store.db.prepare(sql).get(ctx.workspaceId, ...params) as { n: number }).n;
+  const within = (day: string | null): boolean => day !== null && day >= period.periodStart && day <= period.periodEnd;
   switch (key) {
     case 'payroll_new_person':
-      return count('SELECT COUNT(*) AS n FROM employee WHERE workspace_id = ? AND starts_on BETWEEN ? AND ?', period.periodStart, period.periodEnd) > 0 ? 'yes' : 'no';
+      return stretches(ctx).some((j) => within(j.startsOn)) ? 'yes' : 'no';
     case 'payroll_exit':
-      return count('SELECT COUNT(*) AS n FROM employee WHERE workspace_id = ? AND ends_on BETWEEN ? AND ?', period.periodStart, period.periodEnd) > 0 ? 'yes' : 'no';
+      return stretches(ctx).some((j) => within(j.endsOn)) ? 'yes' : 'no';
     case 'payroll_source_tax':
       // Anyone whose profile version valid in the period carries source tax data.
       return count(

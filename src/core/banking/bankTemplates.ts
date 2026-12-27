@@ -22,6 +22,7 @@
  * bank line's money: that stays the bank inbox's job (D139).
  */
 
+import { draftRefusal } from '../ledger/draftVersion.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
@@ -29,7 +30,7 @@ import { requireDate, requireString } from '../ledger/inputGuards.js';
 import { expandEntry, intentLineEffect } from '../ledger/compose.js';
 import type { ComposeExpandOk, IntentLine } from '../ledger/compose.js';
 import { postEntry, previewPostingLines } from '../ledger/postEntry.js';
-import type { PostEntryInput, PostEntryOk } from '../ledger/postEntry.js';
+import type { ManualDoor, PostEntryInput, PostEntryOk } from '../ledger/postEntry.js';
 import { readLiveRule, recipeOfRow, restLegIndex, ruleInvalidReason } from './bankStandards.js';
 import type { RecipeLeg, RecipeSide } from './bankStandards.js';
 
@@ -159,6 +160,7 @@ export interface ComposeTemplateInput {
   date?: string;
   entryId?: string;
   template?: unknown;
+  activityMove?: 'untaxed';
 }
 
 /** `compose_entry`'s answer for a template: the composer's answer and what the Vorlage expanded to. */
@@ -169,7 +171,7 @@ export type ComposeTemplateOk = ComposeExpandOk & { readonly template: ExpandedT
  * A02's composer (`expandEntry`) composes and judges the lines exactly as for typed ones. A template refusal
  * is the read's VERDICT; a malformed template or date is the read's own `invalid_input`. Writes nothing.
  */
-export function composeTemplate(ctx: WorkspaceContext, input: ComposeTemplateInput): Result<ComposeTemplateOk> {
+export function composeTemplate(ctx: WorkspaceContext, input: ComposeTemplateInput, door?: ManualDoor): Result<ComposeTemplateOk> {
   const guard = requireDate(input.date, 'date');
   if (guard) return guard;
   const parsed = parseTemplate(input.template);
@@ -178,7 +180,8 @@ export function composeTemplate(ctx: WorkspaceContext, input: ComposeTemplateInp
   if (!expanded.ok) {
     return ok<ComposeTemplateOk>({ mode: 'expand', composed: false, stamped: false, lines: [], captions: [], verdict: expanded.error, template: null });
   }
-  const composed = expandEntry(ctx, { date: input.date as string, lines: expanded.lines, ...(input.entryId !== undefined ? { entryId: input.entryId } : {}) });
+  // The caller's door is forwarded, so the verdict is the one `post_entry { template }` gives.
+  const composed = expandEntry(ctx, { date: input.date as string, lines: expanded.lines, ...(input.entryId !== undefined ? { entryId: input.entryId } : {}), ...(input.activityMove !== undefined ? { activityMove: input.activityMove } : {}) }, {}, door);
   if (!composed.ok) return composed;
   return ok<ComposeTemplateOk>({ ...composed, template: expanded.expanded });
 }
@@ -232,11 +235,12 @@ function prepareTemplatePost(
  * in the `post_entry` scope, so the posting is the ordinary one in every respect. The entry's text defaults
  * to the Vorlage's name.
  */
-export function postEntryFromTemplate(ctx: WorkspaceContext, input: PostTemplateInput): Result<PostEntryOk> {
+export function postEntryFromTemplate(ctx: WorkspaceContext, input: PostTemplateInput, door?: ManualDoor): Result<PostEntryOk> {
   const prepared = prepareTemplatePost(ctx, input);
   if ('refused' in prepared) return prepared.refused;
   if ('replayed' in prepared) return prepared.replayed;
-  return postEntry(ctx, prepared.post);
+  // A46 K2 (US-A46.86): the caller's door is forwarded, never named here.
+  return postEntry(ctx, prepared.post, door);
 }
 
 /**
@@ -244,10 +248,10 @@ export function postEntryFromTemplate(ctx: WorkspaceContext, input: PostTemplate
  * then the composed post through A02's own pre-write half (`previewPostingLines`). Undefined when the verb
  * would accept it or replay its key.
  */
-export function prevalidatePostEntryFromTemplate(ctx: WorkspaceContext, input: PostTemplateInput): Result | undefined {
+export function prevalidatePostEntryFromTemplate(ctx: WorkspaceContext, input: PostTemplateInput, door?: ManualDoor): Result | undefined {
   const prepared = prepareTemplatePost(ctx, input);
   if ('refused' in prepared) return prepared.refused;
   if ('replayed' in prepared) return undefined;
-  const preview = previewPostingLines(ctx, prepared.post);
-  return preview.ok ? undefined : preview.error;
+  const preview = previewPostingLines(ctx, prepared.post, undefined, door);
+  return preview.ok ? (draftRefusal(ctx, prepared.post) ?? undefined) : preview.error;
 }

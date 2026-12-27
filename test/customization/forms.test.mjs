@@ -19,11 +19,11 @@ const rows = (fx, sql, ...args) => fx.deps.store.db.prepare(sql).all(...args);
 
 test('the item form is the owner\'s standard layout (D228 point 8): Verkauf locked, Notiz off, prefills only on non-money fields', () => {
   const item = formDef('item');
-  assert.deepEqual(item.groups.map((g) => g.key), ['basics', 'category', 'texts', 'sales', 'purchase', 'stock', 'options', 'figures', 'history', 'custom_fields', 'note', 'set_components']);
+  assert.deepEqual(item.groups.map((g) => g.key), ['basics', 'category', 'texts', 'sales', 'purchase', 'stock', 'options', 'figures', 'history', 'custom_fields', 'note', 'set_components', 'type']);
   assert.deepEqual(item.groups.filter(isLockedGroup).map((g) => g.key), ['basics', 'sales'], 'no layout hides the VAT code or the revenue account');
   const sales = item.groups.find((g) => g.key === 'sales').fields.map((f) => f.key);
   assert.ok(sales.includes('tax_code') && sales.includes('revenue_account'));
-  assert.deepEqual(item.groups.filter((g) => g.defaultHidden).map((g) => g.key), ['note']);
+  assert.deepEqual(item.groups.filter((g) => g.defaultHidden).map((g) => g.key), ['note', 'type']);
   assert.deepEqual(item.groups.filter((g) => g.presence).map((g) => [g.key, g.presence]), [['options', 'variants'], ['custom_fields', 'custom_fields'], ['set_components', 'set']]);
   assert.deepEqual(item.retiredGroups, { prices: 'sales', units: 'sales', tax: 'sales', accounting: 'sales' });
   const prefills = item.groups.flatMap((g) => g.fields).filter((f) => f.prefill !== undefined).map((f) => f.key);
@@ -40,7 +40,7 @@ test('empty: no layout reads the standard form', () => {
   assert.equal(got.ok, true);
   assert.equal(got.form.workspace, null);
   assert.deepEqual(groupsOf(got.form), formDef('item').groups.map((g) => g.key));
-  assert.deepEqual(got.form.groups.filter((g) => g.hidden).map((g) => [g.key, g.hiddenBy]), [['note', 'standard']], 'only the off-by-default group');
+  assert.deepEqual(got.form.groups.filter((g) => g.hidden).map((g) => [g.key, g.hiddenBy]), [['note', 'standard'], ['type', 'standard']], 'only the off-by-default groups (D00 G3: Typ joins Notiz)');
   const listed = person(fx, 'forms_list', {});
   // D237 (kr-set-forms): the supplier bill joined the forms.
   assert.deepEqual(listed.forms.map((f) => [f.entityKind, f.customized]), [['item', false], ['time_entry', false], ['project', false], ['asset', false], ['vendor_bill', false]]);
@@ -66,10 +66,10 @@ test('happy: the workspace hides, requires, orders and prefills; one row, one hi
   assert.equal(set.ok, true, JSON.stringify(set));
   assert.equal(set.changed, true);
   assert.deepEqual(set.layout.hidden, ['category', 'stock'], 'sorted');
-  assert.deepEqual(set.layout.order, ['sales', 'basics', 'category', 'texts', 'purchase', 'stock', 'options', 'figures', 'history', 'custom_fields', 'note', 'set_components'], 'the resolved full order is stored');
+  assert.deepEqual(set.layout.order, ['sales', 'basics', 'category', 'texts', 'purchase', 'stock', 'options', 'figures', 'history', 'custom_fields', 'note', 'set_components', 'type'], 'the resolved full order is stored');
   const form = person(fx, 'forms_get', { entityKind: 'item' }).form;
   assert.deepEqual(groupsOf(form).slice(0, 2), ['sales', 'basics']);
-  assert.deepEqual(form.groups.filter((g) => g.hidden).map((g) => [g.key, g.hiddenBy]), [['category', 'workspace'], ['stock', 'workspace'], ['note', 'standard']]);
+  assert.deepEqual(form.groups.filter((g) => g.hidden).map((g) => [g.key, g.hiddenBy]), [['category', 'workspace'], ['stock', 'workspace'], ['note', 'standard'], ['type', 'standard']]);
   const sku = form.groups.find((g) => g.key === 'basics').fields.find((f) => f.key === 'sku');
   assert.deepEqual([sku.required, sku.requiredBy], [true, 'workspace']);
   const name = form.groups.find((g) => g.key === 'basics').fields.find((f) => f.key === 'name');
@@ -135,19 +135,19 @@ test('a person hides more for themself, never a locked group or one holding a re
   const pref = person(fx, 'prefs_set', { key: 'forms.hidden_groups', value: { item: ['texts', 'basics', 'stock', 'ghost'] } });
   assert.equal(pref.ok, true, JSON.stringify(pref));
   const mine = person(fx, 'forms_get', { entityKind: 'item' }).form;
-  assert.deepEqual(mine.groups.filter((g) => g.hidden).map((g) => [g.key, g.hiddenBy]), [['texts', 'person'], ['stock', 'person'], ['note', 'standard']]);
+  assert.deepEqual(mine.groups.filter((g) => g.hidden).map((g) => [g.key, g.hiddenBy]), [['texts', 'person'], ['stock', 'person'], ['note', 'standard'], ['type', 'standard']]);
   assert.deepEqual(mine.person.hidden, ['texts', 'stock']);
   assert.equal(mine.groups.find((g) => g.key === 'basics').personMayHide, false, 'basics holds the required Artikelnummer and is locked');
   // The agent seat sees the workspace's form, not the person's.
   const agents = getAction('forms_get').run(fx.deps, { workspaceId: fx.workspaceId, entityKind: 'item' }).form;
-  assert.deepEqual(agents.groups.filter((g) => g.hidden).map((g) => g.key), ['note']);
+  assert.deepEqual(agents.groups.filter((g) => g.hidden).map((g) => g.key), ['note', 'type']);
 });
 
 test('D228 point 8: an off group is switched on with shown; a layout without it keeps its stored text', () => {
   const fx = fixture();
-  const on = person(fx, 'forms_set', { entityKind: 'item', layout: { shown: ['note'] }, idempotencyKey: 's1' });
+  const on = person(fx, 'forms_set', { entityKind: 'item', layout: { shown: ['note', 'type'] }, idempotencyKey: 's1' });
   assert.equal(on.ok, true, JSON.stringify(on));
-  assert.deepEqual(on.layout.shown, ['note']);
+  assert.deepEqual(on.layout.shown, ['note', 'type']);
   const form = person(fx, 'forms_get', { entityKind: 'item' }).form;
   assert.ok(form.groups.every((g) => !g.hidden));
   person(fx, 'forms_set', { entityKind: 'item', layout: { hidden: ['stock'] }, idempotencyKey: 's2' });
@@ -175,7 +175,7 @@ test('stale: a stored member a later build no longer admits is dropped and named
     .run(fx.workspaceId, JSON.stringify({ hidden: ['basics', 'stock'], order: [], prefill: { unit: 'parsec' }, required: ['gone'] }));
   const form = person(fx, 'forms_get', { entityKind: 'item' }).form;
   assert.deepEqual(form.stale.sort(), ['hidden:basics', 'prefill:unit', 'required:gone'].sort());
-  assert.deepEqual(form.groups.filter((g) => g.hidden).map((g) => g.key), ['stock', 'note'], 'the admissible member stays (Notiz is off in the standard)');
+  assert.deepEqual(form.groups.filter((g) => g.hidden).map((g) => g.key), ['stock', 'note', 'type'], 'the admissible member stays (Notiz is off in the standard)');
 });
 
 test('§H-TENANT and REST: a layout of one workspace never shows in another; the REST twin answers the same', () => {
@@ -186,5 +186,5 @@ test('§H-TENANT and REST: a layout of one workspace never shows in another; the
   assert.equal(there.form.workspace, null);
   const rest = handleRest('forms_get', { workspaceId: fx.workspaceId, entityKind: 'item' }, { ...fx.deps, actor: 'studio' });
   assert.equal(rest.status, 200);
-  assert.deepEqual(rest.body.form.groups.filter((g) => g.hidden).map((g) => g.key), ['stock', 'note']);
+  assert.deepEqual(rest.body.form.groups.filter((g) => g.hidden).map((g) => g.key), ['stock', 'note', 'type']);
 });

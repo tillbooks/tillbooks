@@ -12,6 +12,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 
 import { decodeSwissQrBill, QR_DECODE_ISSUE_CODES } from '../../dist/core/purchase/qrbill/decode.js';
 import { buildQrrReference, buildScorReference } from '../../dist/core/sales/qrbill.js';
@@ -229,6 +230,36 @@ test('payload_too_long: more than 997 characters, separators included', () => {
 test('payload_too_long: absurdly long supplied text is refused unread', () => {
   const r = decodeSwissQrBill('SPC\n'.repeat(5000));
   assert.deepEqual(codes(r), ['payload_too_long']);
+});
+
+// CWE-1333, reported privately on 25.12.2026: the pattern that removed trailing line breaks read each CR+LF
+// in two ways, so a run that did not end the text doubled the time per pair. The decode runs in a process
+// of its own with a time limit: the defect never returns at this length, and would hang the suite.
+test('a long run of line breaks inside the text is answered at once, whatever the breaks are', () => {
+  const url = new URL('../../dist/core/purchase/qrbill/decode.js', import.meta.url).href;
+  const script = `
+    const { decodeSwissQrBill } = await import(${JSON.stringify(url)});
+    const out = ['\\r\\n', '\\n', '\\r', '\\n\\r'].map((br) =>
+      decodeSwissQrBill('SPC' + br.repeat(Math.floor(9900 / br.length)) + 'x').errors.map((e) => e.code));
+    process.stdout.write(JSON.stringify(out));`;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 20_000 });
+  assert.equal(run.signal, null, 'the decode did not answer within the time limit');
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), [['unsupported_version'], ['unsupported_version'], ['separator'], ['separator']]);
+});
+
+test('every kind and number of trailing line breaks is removed, and nothing else is', () => {
+  const clean = decodeSwissQrBill(payload());
+  for (const end of ['\n', '\r', '\r\n', '\n\r', '\r\n\r\n', '\n\n\n', '\r\r\n\n']) {
+    const r = decodeSwissQrBill(payload() + end);
+    assert.equal(r.ok, true, `${JSON.stringify(end)}: ${JSON.stringify(r.errors)}`);
+    assert.deepEqual(r.bill, clean.bill, JSON.stringify(end));
+    assert.deepEqual(codes(r, 'warnings'), ['trailing_separator'], JSON.stringify(end));
+  }
+  // A text of line breaks alone is emptied, not refused for its breaks.
+  assert.deepEqual(codes(decodeSwissQrBill('\r\n\r\n')), ['not_spc']);
+  // Other white space at the end is content, so it stays.
+  assert.ok(!codes(decodeSwissQrBill(`${payload()} `), 'warnings').includes('trailing_separator'));
 });
 
 test('every error is collected, not only the first', () => {

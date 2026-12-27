@@ -8,6 +8,28 @@
  * `_minor` in the order currency, `_rappen` in CHF base.
  */
 
+/** D353 (US-A55.8): what the supplier said before the goods left. NULL everywhere: nobody asked. */
+export const SUPPLIER_RETURN_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  // asked | agreed | declined
+  { table: 'supplier_return', column: 'agreement_state', ddl: 'agreement_state TEXT' },
+  { table: 'supplier_return', column: 'agreement_ref', ddl: 'agreement_ref TEXT' },
+  { table: 'supplier_return', column: 'agreement_note', ddl: 'agreement_note TEXT' },
+  { table: 'supplier_return', column: 'agreement_at', ddl: 'agreement_at TEXT' },
+  { table: 'supplier_return', column: 'agreement_by', ddl: 'agreement_by TEXT' },
+  { table: 'supplier_return', column: 'agreement_override_reason', ddl: 'agreement_override_reason TEXT' },
+  // The lines as they were asked for, [{grLineId, qty, reasonCode}]: asked again, the draft is these once more.
+  { table: 'supplier_return', column: 'agreement_asked_json', ddl: 'agreement_asked_json TEXT' },
+  { table: 'supplier_return_line', column: 'asked_qty', ddl: 'asked_qty INTEGER' },
+  // The net credit per unit of the line, Rappen x 10'000; NULL: the price of the order counts.
+  { table: 'supplier_return_line', column: 'agreed_unit_micro', ddl: 'agreed_unit_micro INTEGER' },
+  // What the order's price gives for a line with an agreed one: the later returns of the order line count with it.
+  { table: 'supplier_return_line', column: 'order_net_minor', ddl: 'order_net_minor INTEGER' },
+  // D354 (US-A55.9): the bonus steps above the first, [{fromRappen, rateBp}] ascending; NULL: the one rate counts.
+  { table: 'supplier_bonus_agreement', column: 'steps_json', ddl: 'steps_json TEXT' },
+  // whole | above; NULL reads as whole
+  { table: 'supplier_bonus_agreement', column: 'step_basis', ddl: 'step_basis TEXT' },
+];
+
 export const SUPPLIER_RETURN_SCHEMA_SQL = `
 -- A55: the return header. A goods return names the posted I02 receipt it sends goods back from; a bonus return
 -- (kind 'bonus', ek-ret-bonus) names the supplier's bonus agreement and carries no goods. reopen_mode and
@@ -114,7 +136,7 @@ CREATE TABLE IF NOT EXISTS supplier_return_event (
   id           TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL REFERENCES workspace(id),
   return_id    TEXT NOT NULL REFERENCES supplier_return(id),
-  -- created | updated | sent | cancelled | reversed | credit_linked | credited | closed | reopened
+  -- created | updated | sent | cancelled | reversed | credit_linked | credited | closed | reopened | asked | agreed | declined | agreement_voided
   event_type   TEXT NOT NULL,
   reason       TEXT,
   actor        TEXT,

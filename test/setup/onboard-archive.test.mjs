@@ -240,7 +240,7 @@ test('list_workspaces stops listing a mandate the actor was revoked from; the bo
   const { workspaceId } = mintWorkspace(deps, 'Mandat Muster AG', 'ws-m');
   // Provision through the real path: the first invite seats every D13 actor as accepted owner.
   must(
-    call(deps, 'invite_member', {
+    call({ ...deps, actor: 'studio' }, 'invite_member', {
       workspaceId,
       email: 'extern@treuhand.example',
       role: 'viewer',

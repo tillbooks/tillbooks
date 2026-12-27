@@ -5,21 +5,30 @@
  */
 
 import { registerDraftLineHook } from '../sales/draftLineHooks.js';
-import { registerCloseGuard } from '../projects/index.js';
+import { registerCloseGuard, registerCloseNotice } from '../projects/index.js';
 import { err } from '../result.js';
 import { getSetting } from '../settings/settings.js';
-import { openRebillItems } from './rebill.js';
-import { captureDraftHours, creditNoteIssuedHours, draftHoursGuard, duplicateHoursWarnings, releaseDraftHours, repointDraftHours } from './timeBilling.js';
+import { openRebillItems, registerRebillSource } from './rebill.js';
+import { goodsCameBack, stockGoodsSource } from './stockGoods.js';
+import { cancelledHours, captureDraftHours, creditNoteIssuedHours, draftHoursGuard, duplicateHoursWarnings, invoiceIssuedPastCeiling, lineCarriesHours, rebilledSinceCredit, releaseDraftHours, repointDraftHours, unbilledOnClose } from './timeBilling.js';
 
 registerDraftLineHook({
   name: 'b02-hours',
   guard: draftHoursGuard,
   capture: captureDraftHours,
   afterRewrite: repointDraftHours,
+  carries: lineCarriesHours,
   beforeDelete: releaseDraftHours,
   onDuplicate: duplicateHoursWarnings,
   onIssued: creditNoteIssuedHours,
+  beforeIssue: goodsCameBack,
+  beforeCancel: rebilledSinceCredit,
+  onCancelled: cancelledHours,
+  onInvoiceIssued: invoiceIssuedPastCeiling,
 });
+
+// US-B02.36: goods taken from the store for a project.
+registerRebillSource(stockGoodsSource);
 
 // D239 pj-exp-close: under `billing.expense_close_guard = on` a project with open billable expenses does not close.
 registerCloseGuard((ctx, project) => {
@@ -27,6 +36,9 @@ registerCloseGuard((ctx, project) => {
   const open = openRebillItems(ctx, { projectId: project.id });
   return open.length > 0 ? err('project_has_unbilled_expenses', { projectId: project.id, openExpenses: open.length }) : undefined;
 });
+
+// Approved hours are no reason to refuse a closing (B01's guard asks for open and submitted ones), but the answer names them.
+registerCloseNotice('stillToBill', (ctx, project) => unbilledOnClose(ctx, project.id));
 
 export {
   unbilledPreview,
@@ -37,6 +49,8 @@ export {
   generateMilestoneFee,
   entryBillingTrail,
   wipReport,
+  ceilingStatus,
+  PROJECT_CEILING_MODES,
   eligibleEntries,
   releaseEntriesOnLines,
   BILLING_GROUP_BY,
@@ -54,3 +68,5 @@ export type {
 export { BILLING_SCHEMA_SQL, BILLING_ADDITIVE_COLUMNS } from './schema.js';
 export { registerRebillSource, unregisterRebillSource, openRebillItems, rebillPriceOf } from './rebill.js';
 export type { RebillItem, RebillSource, RebillFilter } from './rebill.js';
+export { linkCheck, LINK_FINDING_KINDS } from './linkCheck.js';
+export type { LinkCheckInput, LinkFinding, LinkFindingKind } from './linkCheck.js';

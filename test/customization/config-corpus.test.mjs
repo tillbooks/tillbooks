@@ -100,10 +100,14 @@ test('guard: retired.json names every retirement; one package per earlier format
   for (let v = 1; v < CURRENT_FORMAT_VERSION; v += 1) {
     assert.ok(readdirSync(DIR).includes(`format-v${v}.json`), `the corpus keeps a package of format ${v}`);
   }
+  // US-G23.18 (D278 decision 2): the profiles `team`, `gruppe` and `grossbetrieb` may carry human-only keys
+  // (`config_apply` is person only and the preview marks each one); every other standard keeps the full guard.
+  const PROFILES = new Set(['team', 'gruppe', 'grossbetrieb']);
   for (const p of STANDARD_PACKAGES) {
     for (const key of Object.keys(p.layers.settings ?? {})) {
       const def = settingDef(key);
-      assert.ok(def !== undefined && def.humanOnly !== true && def.askFirst !== true && def.portable === undefined, `standard ${p.meta.id}: ${key} is portable and not human-only`);
+      const humanOnlyAllowed = PROFILES.has(p.meta.id);
+      assert.ok(def !== undefined && (humanOnlyAllowed || def.humanOnly !== true) && def.askFirst !== true && def.portable === undefined, `standard ${p.meta.id}: ${key} is portable and not human-only`);
     }
   }
   assert.ok(SETTINGS.length > portableSettingKeys().length, 'some keys are not portable');

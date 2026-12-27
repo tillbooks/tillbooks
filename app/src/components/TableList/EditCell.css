@@ -1,0 +1,24 @@
+/* A cell that is changed where it stands (EditCell). The look is ChoiceCell's; here only what a table column asks for:
+   a long text keeps to its column like every other cell. */
+.table-edit {
+  max-width: 100%;
+  min-width: 0;
+  text-align: inherit;
+}
+
+.table-edit-none {
+  color: var(--t-text-dim);
+}
+
+.choice-cell-typed .table-edit-field {
+  text-align: end;
+}
+
+.choice-cell-typed .table-edit-field--text {
+  width: 14rem;
+  text-align: start;
+}
+
+.choice-cell-typed .table-edit-field[aria-invalid='true'] {
+  border-color: var(--t-warn);
+}

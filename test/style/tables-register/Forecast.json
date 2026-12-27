@@ -1,0 +1,23 @@
+{
+  "surfaces/Forecast/Forecast.tsx#Forecast:datatable:1": {
+    "what": "expected per month",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "month by month with a total"
+  },
+  "surfaces/Forecast/Forecast.tsx#Forecast:datatable:2": {
+    "what": "recurring turnover per month",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "month by month"
+  },
+  "surfaces/Forecast/Forecast.tsx#Forecast:datatable:3": {
+    "what": "step by step conversion",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the order is the pipeline's"
+  }
+}

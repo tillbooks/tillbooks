@@ -30,7 +30,9 @@ const { registerRuntime, resetRuntimeRegistration, selectRuntimeModel, decide, d
 const { updateAccount } = await import('../../dist/core/accounts/index.js');
 const { hardDeleteWorkspace } = await import('../../dist/core/migration/index.js');
 const { makeContext } = await import('../../dist/core/context.js');
-const { createBackup, restoreBackup } = await import('../../dist/core/data/portability.js');
+const { createBackup, restoreBackup: restoreBackupUntyped, RESTORE_OR_IMPORT } = await import('../../dist/core/data/portability.js');
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 const { applySanitization } = await import('../../dist/core/landscape/sanitize.js');
 const { run: runEval } = await import('../../scripts/eval/decide-eval.mjs');
 const { cleanGitEnv, TEMP_REPO_GIT } = await import('../lib/git-env.mjs');

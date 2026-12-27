@@ -103,7 +103,7 @@ function vatInGross(grossMinor: number, rateBp: number): number {
 }
 
 /** The VAT on a net at `rateBp`, rounded half up (Rappen). */
-function vatOnNet(netMinor: number, rateBp: number): number {
+export function vatOnNet(netMinor: number, rateBp: number): number {
   return Math.floor((netMinor * rateBp * 2 + 10_000) / 20_000);
 }
 
@@ -136,7 +136,7 @@ function snapRate(grossMinor: number, vatMinor: number, toleranceMinor: number, 
 function percentBp(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && v < 100 ? Math.round(v * 100) : null;
   if (typeof v !== 'string') return null;
-  const m = /^\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%?\s*$/.exec(v);
+  const m = /^\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:%\s*)?$/.exec(v);
   return m === null ? null : Math.round(Number(m[1]!.replace(',', '.')) * 100);
 }
 
@@ -147,7 +147,7 @@ function decimalMinor(s: string): number | null {
 }
 
 /** The rates a field states (`8.1`, or `8.1:100.00;2.6:50`), each with its net when given; null when unreadable. */
-function statedRates(v: unknown): { rateBp: number; netMinor: number | null }[] | null {
+export function statedRates(v: unknown): { rateBp: number; netMinor: number | null }[] | null {
   const single = percentBp(v);
   if (single !== null) return [{ rateBp: single, netMinor: null }];
   if (typeof v !== 'string' || v.trim() === '') return null;

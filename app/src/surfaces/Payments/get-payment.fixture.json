@@ -24,6 +24,7 @@
     "status": "posted",
     "source": "manual",
     "journalEntryId": "entry_4",
+    "refundReason": null,
     "reversalEntryId": null,
     "reversedAt": null,
     "bankLineId": null,
@@ -49,11 +50,14 @@
         "recoveryMinor": 0,
         "writeOffVat": null,
         "writeOffReason": null,
-        "vatPieces": []
+        "vatPieces": [],
+        "notReleasable": null
       }
     ],
+    "releasedAllocations": [],
     "createdBy": "user_1",
-    "createdAt": "2026-07-19T00:00:00.000Z"
+    "createdAt": "2026-07-19T00:00:00.000Z",
+    "duplicateReason": null
   },
   "ok": true
 }

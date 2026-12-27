@@ -25,12 +25,14 @@ import {
   accrualGet,
   accrualList,
   accrualDiscard,
+  accrualUpdate,
   accrualPost,
   accrualReverse,
   provisionCreate,
   provisionGet,
   provisionList,
   provisionDiscard,
+  provisionUpdate,
   provisionPost,
   provisionRelease,
   provisionReleaseReverse,
@@ -85,10 +87,20 @@ export function accrualActions(h: AccrualActionHelpers): ActionDef[] {
       (ctx, input) => accrualCreate(ctx, input as never),
     ),
     ctxAction(
+      'accrual_update',
+      'write:reversible:internal',
+      "Change a DRAFTED Abgrenzung: only the fields named, checked as accrual_create checks them (kind, periodEnd, amountMinor, contraAccount, description, sourceRef, costCenterId, balanceAccount; null takes sourceRef or costCenterId away). A new kind on the other balance side moves the balance account to that kind's own unless balanceAccount names one. Returns the draft with the exact lines the post will write, and `changedFrom`, the fingerprint of the draft it changed. Nothing is posted. Refuses already_posted (a posted accrual is corrected with accrual_reverse) and draft_discarded.",
+      ctxSchema(
+        { accrualId: STR, kind: STR, periodEnd: STR, amountMinor: INT, contraAccount: STR, description: STR, sourceRef: { type: ['string', 'null'] }, costCenterId: { type: ['string', 'null'] }, balanceAccount: STR, idempotencyKey: STR },
+        ['accrualId', 'idempotencyKey'],
+      ),
+      (ctx, input) => accrualUpdate(ctx, input as never),
+    ),
+    ctxAction(
       'accrual_post',
       'write:correctable:books',
-      "Post a drafted Abgrenzung as an atomic PAIR: the accrual entry dated `periodEnd` (source `accrual`) and its automatic Rückbuchung dated the first day after (a real reversal, linked). A locked reversal date rolls the whole pair back, so the books never carry an accrual without the reversal that backs it out. Idempotent per accrual: the same key replays, a different key on a posted accrual is `already_posted`, a discarded draft is `draft_discarded`.",
-      ctxSchema({ accrualId: STR, idempotencyKey: STR }, ['accrualId', 'idempotencyKey']),
+      "Post a drafted Abgrenzung as an atomic PAIR: the accrual entry dated `periodEnd` (source `accrual`) and its automatic Rückbuchung dated the first day after (a real reversal, linked). A locked reversal date rolls the whole pair back, so the books never carry an accrual without the reversal that backs it out. Idempotent per accrual: the same key replays, a different key on a posted accrual is `already_posted`, a discarded draft is `draft_discarded`. `seen` (optional): the draft's `fingerprint` as accrual_list or accrual_get answered it; a draft changed in any way since is refused `draft_changed`, nothing posted.",
+      ctxSchema({ accrualId: STR, seen: STR, idempotencyKey: STR }, ['accrualId', 'idempotencyKey']),
       (ctx, input) => accrualPost(ctx, input as never),
     ),
     ctxAction(
@@ -101,8 +113,8 @@ export function accrualActions(h: AccrualActionHelpers): ActionDef[] {
     ctxAction(
       'accrual_discard',
       'write:correctable:internal',
-      'Retire a drafted Abgrenzung before it posts. The row stays on record as `discarded` with its reason; a posted accrual cannot be discarded (`already_posted`), reverse it instead.',
-      ctxSchema({ accrualId: STR, reason: STR, idempotencyKey: STR }, ['accrualId', 'idempotencyKey']),
+      'Retire a drafted Abgrenzung before it posts. The row stays on record as `discarded` with its reason; a posted accrual cannot be discarded (`already_posted`), reverse it instead. `seen` (optional): the draft\'s `fingerprint`; one changed since is refused `draft_changed` and stays.',
+      ctxSchema({ accrualId: STR, reason: STR, seen: STR, idempotencyKey: STR }, ['accrualId', 'idempotencyKey']),
       (ctx, input) => accrualDiscard(ctx, input as never),
     ),
     ctxAction(
@@ -115,8 +127,8 @@ export function accrualActions(h: AccrualActionHelpers): ActionDef[] {
     ctxAction(
       'accrual_list',
       'read',
-      'List Abgrenzungen, newest period first, filtered by periodEnd, status (draft | posted | reversed | discarded) or kind. `totalMinor` sums the drafts and the posted ones. savedViewId applies a saved view (G00).',
-      ctxSchema({ periodEnd: STR, status: STR, kind: STR, savedViewId: STR }),
+      'List Abgrenzungen, newest period first, filtered by periodEnd (that exact day; with periodStart every day from it to periodEnd), status (draft | posted | reversed | discarded) or kind. `totalMinor` sums the drafts and the posted ones. savedViewId applies a saved view (G00).',
+      ctxSchema({ periodStart: STR, periodEnd: STR, status: STR, kind: STR, savedViewId: STR }),
       (ctx, input) => accrualList(ctx, input as never),
     ),
 
@@ -141,10 +153,20 @@ export function accrualActions(h: AccrualActionHelpers): ActionDef[] {
       (ctx, input) => provisionCreate(ctx, input as never),
     ),
     ctxAction(
+      'provision_update',
+      'write:reversible:internal',
+      'Change a DRAFTED Rückstellung: only the fields named, checked as provision_create checks them (reason, periodEnd, amountMinor, provisionAccount, expenseAccount, description). Returns the draft with its lines, and `changedFrom`, the fingerprint of the draft it changed. Nothing is posted. Refuses already_posted (release or reverse a posted one) and draft_discarded.',
+      ctxSchema(
+        { provisionId: STR, reason: { type: 'string', enum: [...PROVISION_REASONS] }, periodEnd: STR, amountMinor: INT, provisionAccount: STR, expenseAccount: STR, description: STR, idempotencyKey: STR },
+        ['provisionId', 'idempotencyKey'],
+      ),
+      (ctx, input) => provisionUpdate(ctx, input as never),
+    ),
+    ctxAction(
       'provision_post',
       'write:correctable:books',
-      'Post a drafted Rückstellung as ONE entry (Dr expense / Cr provision, source `provision`) dated `periodEnd`. No automatic reversal: OR 960e Abs. 4 does not release a provision by the calendar. Idempotent per provision; a different key on a posted one is `already_posted`.',
-      ctxSchema({ provisionId: STR, idempotencyKey: STR }, ['provisionId', 'idempotencyKey']),
+      'Post a drafted Rückstellung as ONE entry (Dr expense / Cr provision, source `provision`) dated `periodEnd`. No automatic reversal: OR 960e Abs. 4 does not release a provision by the calendar. Idempotent per provision; a different key on a posted one is `already_posted`. `seen` (optional): the draft\'s `fingerprint` as provision_list or provision_get answered it; a draft changed in any way since is refused `draft_changed`, nothing posted.',
+      ctxSchema({ provisionId: STR, seen: STR, idempotencyKey: STR }, ['provisionId', 'idempotencyKey']),
       (ctx, input) => provisionPost(ctx, input as never),
     ),
     ctxAction(
@@ -174,8 +196,8 @@ export function accrualActions(h: AccrualActionHelpers): ActionDef[] {
     ctxAction(
       'provision_discard',
       'write:correctable:internal',
-      'Retire a drafted Rückstellung before it posts. The row stays on record as `discarded` with its reason; a posted provision cannot be discarded (`already_posted`), reverse or release it instead.',
-      ctxSchema({ provisionId: STR, reason: STR, idempotencyKey: STR }, ['provisionId', 'idempotencyKey']),
+      'Retire a drafted Rückstellung before it posts. The row stays on record as `discarded` with its reason; a posted provision cannot be discarded (`already_posted`), reverse or release it instead. `seen` (optional): the draft\'s `fingerprint`; one changed since is refused `draft_changed` and stays.',
+      ctxSchema({ provisionId: STR, reason: STR, seen: STR, idempotencyKey: STR }, ['provisionId', 'idempotencyKey']),
       (ctx, input) => provisionDiscard(ctx, input as never),
     ),
     ctxAction(
@@ -188,14 +210,14 @@ export function accrualActions(h: AccrualActionHelpers): ActionDef[] {
     ctxAction(
       'provision_list',
       'read',
-      'List Rückstellungen, newest period first, each with its open balance, filtered by periodEnd, status (draft | posted | released | reversed | discarded) or reason. `openTotalMinor` sums the open balances. savedViewId applies a saved view (G00).',
-      ctxSchema({ periodEnd: STR, status: STR, reason: STR, savedViewId: STR }),
+      'List Rückstellungen, newest period first, each with its open balance, filtered by periodEnd (that exact day; with periodStart every day from it to periodEnd), status (draft | posted | released | reversed | discarded) or reason. `openTotalMinor` sums the open balances. savedViewId applies a saved view (G00).',
+      ctxSchema({ periodStart: STR, periodEnd: STR, status: STR, reason: STR, savedViewId: STR }),
       (ctx, input) => provisionList(ctx, input as never),
     ),
     ctxAction(
       'tax_provision_preview',
       'read',
-      "Propose the Steuerrückstellung for the fiscal year to `periodEnd` the way Kanton Zürich ZStB 27/1 computes it: profit before tax times s/(1+s) at `rateBp` (default 2000 = 20 %, the rate is cantonal and yours to set), minus the instalments already charged to 8900, never below zero. Returns the figures and a ready `provision_create` draft (reason steuern, Dr 8900 / Cr 2330). On an Einzelfirma answers applicable:false. A read: nothing is posted.",
+      "Propose the Steuerrückstellung for the fiscal year to `periodEnd` the way Kanton Zürich ZStB 27/1 computes it: profit before tax times s/(1+s) at `rateBp` (default 2000 = 20 %, the rate is cantonal and yours to set), minus the instalments already charged to 8900, never below zero. Returns the figures and a ready `provision_create` draft (reason steuern, Dr 8900 / Cr 2330). On an Einzelfirma, a Verein or a Stiftung answers applicable:false with the form as the reason. A read: nothing is posted.",
       ctxSchema({ periodEnd: STR, rateBp: INT }, ['periodEnd']),
       (ctx, input) => taxProvisionPreview(ctx, input as never),
     ),
@@ -218,7 +240,7 @@ export function vatSettlementActions(h: AccrualActionHelpers): ActionDef[] {
     ctxAction(
       'vat_settlement_preview',
       'read',
-      "Preview the MWST-Saldierung of one filed period (`period` is the A07 label, `2026-Q3` or `2026-H1`): the booked movement on 2200 (Umsatzsteuer), 1170 and 1171 (Vorsteuer) over the period beside the return's Ziffer 399 and 400 + 405 with the differences, and the exact lines the post would book (Dr 2200 / Cr 2201, Dr 2201 / Cr 1170, Dr 2201 / Cr 1171; under the Saldosteuersatz the flat-rate tax due against 3809). Settlement entries and their reversals are excluded from the read, so a settled period previews as settled, never twice. A read: nothing is posted.",
+      "Preview the MWST-Saldierung of one filed period (`period` is the A07 label, `2026-Q3` or `2026-H1`): the booked movement on 2200 (Umsatzsteuer), 1170 and 1171 (Vorsteuer) over the period beside the return's Ziffer 399 and 400 + 405 with the differences, and the exact lines the post would book (Dr 2200 / Cr 2201, Dr 2201 / Cr 1170, Dr 2201 / Cr 1171; under the Saldosteuersatz the flat-rate tax due, with the difference to the period's invoiced tax on 3809; what bookings without a tax code moved on 2200 otherwise than against 3809, an opening debt or a payment to the ESTV, goes to 2201 and shows in `differences.netMinor`). Settlement entries and their reversals are excluded from the read, so a settled period previews as settled, never twice. A read: nothing is posted.",
       ctxSchema({ period: STR }, ['period']),
       (ctx, input) => vatSettlementPreview(ctx, input as never),
     ),
@@ -246,7 +268,7 @@ export function vatSettlementActions(h: AccrualActionHelpers): ActionDef[] {
     ctxAction(
       'vat_annual_reconciliation',
       'read',
-      "The two annual MWST reconciliations of a calendar year as figures (Art. 128 Abs. 2 and 3 MWSTV, the ESTV's Umsatz- and Vorsteuerabstimmung): the class-3 revenue per the books adjusted for the accruals and disposal proceeds the ledger can name against the sum of Ziffer 200 of the year's returns, and the booked Vorsteuer on 1170 + 1171 against the sum of Ziffer 400 + 405, each with its difference and a status (`match`, `warn`, or `unavailable` naming the periods not yet filed). Under the Saldosteuersatz the Vorsteuer half is not applicable; a workspace with no MWST method answers `applicable: false`. A read.",
+      "The two annual MWST reconciliations of a calendar year as figures (Art. 128 Abs. 2 and 3 MWSTV, the ESTV's Umsatz- and Vorsteuerabstimmung): the class-3 revenue per the books adjusted for the accruals, disposal proceeds and Ziffer 235 reductions it can name against the sum of Ziffer 200 of the year's returns, and the booked Vorsteuer on 1170 + 1171 against the sum of Ziffer 400 + 405, each with its difference and a status (`match`, `warn`, or `unavailable` naming the periods not yet filed). Under the Saldosteuersatz the Vorsteuer half is not applicable; a workspace with no MWST method answers `applicable: false`. A read.",
       ctxSchema({ year: STR }, ['year']),
       (ctx, input) => vatAnnualReconciliation(ctx, input as never),
     ),

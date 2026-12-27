@@ -67,6 +67,8 @@ export const PAYOUT_REFUSALS = [
   'payout_nothing_to_book',
   'payout_breakdown_changed',
   'open_events_within_grace',
+  // A42 section 19: several equal payouts of one source, the book asks a person (the chooser on the line).
+  'payout_pick',
 ] as const;
 
 /** The words for a payout refusal (`bankInbox.payoutPlan.refused.<code>`), a code the Studio does not know as "other". */

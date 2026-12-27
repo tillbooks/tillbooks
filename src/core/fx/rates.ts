@@ -35,7 +35,7 @@
  *
  * Reference rates are published on banking days, so an invoice dated on a Saturday has no rate of
  * its own and must legitimately use Friday's. Resolution therefore takes the newest rate whose
- * `as_of` is on or before the posting date, but ONLY within `MAX_RATE_AGE_DAYS`. Without a bound, a
+ * `as_of` is on or before the posting date, but ONLY within `maxRateAgeDays` (seven unless the company set its own). Without a bound, a
  * rate recorded once would silently price postings for years. With it, a stale book is a refusal
  * rather than a wrong number, and the resolved rate always reports the date it is actually from.
  */
@@ -45,8 +45,13 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { requireString, requireDate, optionalDate, optionalId } from '../ledger/inputGuards.js';
 import { parseRate, formatRate, isCurrencyCode, RATE_ONE, RATE_DECIMALS, RATE_MAX_SCALED } from './rateMath.js';
-import { assertFxMethodAdmissible } from './method.js';
+import { MAX_RATE_AGE_DAYS, daysBetween, groupRateInForce } from './rateWindow.js';
+import { assertFxMethodAdmissible, electedFxMethod } from './method.js';
+import { groupFactsOf } from '../intercompany/groupFacts.js';
+import { typedRateWarnings } from './typedRate.js';
 import { bookToday } from '../time/day.js';
+import { getSetting } from '../settings/settings.js';
+import { describeActor } from '../checklists/actor.js';
 
 /**
  * The §H-ENUM source of truth for `exchange_rate.source` (§D0: `manual|rate_api`). `manual` is a
@@ -79,12 +84,19 @@ export const EXCHANGE_RATE_SOURCES: readonly string[] = ['manual', 'rate_api'];
  */
 export const FX_RATE_METHODS: readonly string[] = ['daily', 'monthly_avg', 'bank', 'group'];
 
+export { MAX_RATE_AGE_DAYS };
+
+/** US-A22.8 (row ku-en-window). The registry holds it at 31 at most: `usedBy` (`correctRate.ts`) looks no further back. */
+export const RATE_MAX_AGE_SETTING = 'fx.rate_max_age_days';
+
 /**
- * How many days a rate may reach forward to price a posting. Seven covers a weekend plus a
- * public-holiday cluster (Easter, the year-end bridge) without letting a rate price a whole quarter.
- * A posting further than this from the newest rate on file is refused, never approximated.
+ * The company's own window for a daily rate. `closing`: the rate of a balance sheet day (OR Art. 960a), and of an open item
+ * taken over from another system, is never older than the seven days, however far a company lets a booking reach.
  */
-export const MAX_RATE_AGE_DAYS = 7;
+export function maxRateAgeDays(ctx: WorkspaceContext, closing = false): number {
+  const days = getSetting<number>(ctx, RATE_MAX_AGE_SETTING);
+  return closing ? Math.min(days, MAX_RATE_AGE_DAYS) : days;
+}
 
 export interface ExchangeRateRow {
   id: string;
@@ -134,11 +146,15 @@ export function baseCurrencyOf(ctx: WorkspaceContext): string {
   return row.base_currency;
 }
 
-/** Whole days from `from` to `to`, both `YYYY-MM-DD`. Negative when `to` precedes `from`. */
-function daysBetween(from: string, to: string): number {
-  const a = Date.parse(`${from}T00:00:00.000Z`);
-  const b = Date.parse(`${to}T00:00:00.000Z`);
-  return Math.round((b - a) / 86_400_000);
+/** US-A22.7: a range is a month at most, so one slip never fills a year. */
+export const RATE_RANGE_MAX_DAYS = 31;
+
+/** Every day from `from` to `to`, both included, or null when `to` lies before or too far on. */
+function daysOf(from: string, to: string): string[] | null {
+  const n = daysBetween(from, to);
+  if (n < 0 || n >= RATE_RANGE_MAX_DAYS) return null;
+  const start = Date.parse(`${from}T00:00:00.000Z`);
+  return Array.from({ length: n + 1 }, (_, i) => new Date(start + i * 86_400_000).toISOString().slice(0, 10));
 }
 
 export interface ResolvedRate {
@@ -197,7 +213,7 @@ export type ResolveFxRateOk = {
  */
 export function resolveFxRate(
   ctx: WorkspaceContext,
-  input: { currency: string; date: string; explicitRate?: string | undefined },
+  input: { currency: string; date: string; explicitRate?: string | undefined; closing?: boolean; byImportRule?: boolean },
 ): Result<ResolveFxRateOk> {
   const base = baseCurrencyOf(ctx);
 
@@ -247,12 +263,49 @@ export function resolveFxRate(
     return ok({ resolved });
   }
 
+  // A46 K2 (US-A46.78): the seat's own admissible row wins, exactly as today. Only when it does not answer AND the
+  // seat elected the method `group` (MWSTV Art. 45 Abs. 4) is the group's rate asked, through the seat's own group
+  // facts (`group.fx_shared_rates` on). Every other book reads nothing new and refuses as today.
+  // `byImportRule`: an open item imported before book generation 53 is read by the rule it was imported under (`migratedRate.ts`):
+  // seven days for every rate, an average of last month included, and never today's setting.
+  const maxAge = input.byImportRule === true ? MAX_RATE_AGE_DAYS : maxRateAgeDays(ctx, input.closing === true);
+  const own = resolveOwnRate(ctx, input, base, maxAge);
+  if (own.ok || own.error !== 'needs_fx_rate' || electedFxMethod(ctx, input.date)?.method !== 'group') return own;
+  return groupRateFor(ctx, input.currency, base, input.date, maxAge) ?? own;
+}
+
+/**
+ * The group's rate for the pair on `date` (US-A46.78), or null: the newest `group_rate` version not after the date,
+ * judged by the window rule of the seat's own rates (a `month` rate prices its own calendar month only, a `day` rate up to
+ * `maxAge` days). A newest rate out of its window answers null; no older rate is reached for.
+ */
+function groupRateFor(ctx: WorkspaceContext, currency: string, base: string, date: string, maxAge: number): Result<ResolveFxRateOk> | null {
+  const facts = groupFactsOf(ctx, date, 'view');
+  if (facts === null || !facts.sharedRates) return null;
+  const best = groupRateInForce(facts.rates, currency, base, date, maxAge);
+  if (best === null) return null;
+  const resolved: ResolvedRate = {
+    currency,
+    baseCurrency: base,
+    rateScaled: BigInt(best.rateScaled),
+    rate: best.rate,
+    rateAsOf: best.asOf,
+    // No group id (critic F3, orchestrator ruling 20.12.2026): any reader of the company's master data sees this, and
+    // §4.1d withholds the id from a reader without group.view. The seat has one group on a date, so the row is named.
+    rateSource: `group:${best.baseCurrency}/${best.quoteCurrency}:${best.asOf}:${best.seq}`,
+    rateMethod: 'group',
+  };
+  return ok({ resolved });
+}
+
+/** Today's store lookup, unchanged: the seat's own `exchange_rate` row for the pair on `date`. */
+function resolveOwnRate(ctx: WorkspaceContext, input: { currency: string; date: string; byImportRule?: boolean }, base: string, maxAge: number): Result<ResolveFxRateOk> {
   // §H-TENANT: the lookup is workspace-scoped, like every other query in the engine.
   const row = ctx.store.db
     .prepare(
       `SELECT * FROM exchange_rate
         WHERE workspace_id = ? AND base_currency = ? AND quote_currency = ? AND as_of <= ?
-        ORDER BY as_of DESC, created_at DESC
+        ORDER BY as_of DESC, created_at DESC, rowid DESC
         LIMIT 1`,
     )
     .get(ctx.workspaceId, input.currency, base, input.date) as ExchangeRateRow | undefined;
@@ -270,10 +323,10 @@ export function resolveFxRate(
       baseCurrency: base,
       date: input.date,
       latestAsOf: newest?.as_of ?? null,
-      maxAgeDays: MAX_RATE_AGE_DAYS,
+      maxAgeDays: maxAge,
       reason:
         newest === undefined
-          ? 'no rate has been recorded for this pair: record one with record_exchange_rate, or pass fxRate explicitly'
+          ? 'no rate has been recorded for this pair: record one with record_exchange_rate'
           : 'every recorded rate for this pair is dated after this posting: record the rate that governs this date',
     });
   }
@@ -284,16 +337,18 @@ export function resolveFxRate(
   // monthly basis unusable; stretching the daily bound to a month instead would let a single
   // Tageskurs price four weeks, which is the failure the bound exists to prevent. So the window
   // follows the METHOD the rate declares, and a monthly rate never reaches outside its own month.
-  const monthly = row.method === 'monthly_avg' && row.as_of.slice(0, 7) === input.date.slice(0, 7);
+  // It never reaches outside: a wide daily window (`fx.rate_max_age_days`) says nothing about another month's average.
+  const average = row.method === 'monthly_avg';
+  const monthly = average && row.as_of.slice(0, 7) === input.date.slice(0, 7);
   const age = daysBetween(row.as_of, input.date);
-  if (!monthly && age > MAX_RATE_AGE_DAYS) {
+  if (average && input.byImportRule !== true ? !monthly : !monthly && age > maxAge) {
     return err('needs_fx_rate', {
       currency: input.currency,
       baseCurrency: base,
       date: input.date,
       latestAsOf: row.as_of,
       ageDays: age,
-      maxAgeDays: MAX_RATE_AGE_DAYS,
+      maxAgeDays: maxAge,
       ...(row.method === 'monthly_avg'
         ? { method: row.method, reason: 'the newest Monatsmittelkurs is for an earlier month: record the one for this month' }
         : { reason: 'the newest recorded rate is too old to price this posting: record a current rate' }),
@@ -309,7 +364,7 @@ export function resolveFxRate(
     ctx,
     input.date,
     row.method,
-    'record the rate for this basis with record_exchange_rate or import_exchange_rates, or pass fxRate explicitly',
+    'record the rate for this basis with record_exchange_rate or import_exchange_rates',
   );
   if (inadmissible !== null) return { ...inadmissible, rateId: row.id, asOf: row.as_of };
 
@@ -334,6 +389,8 @@ export interface RecordExchangeRateInput {
   rate: string;
   /** The date the rate is valid FOR (`YYYY-MM-DD`), not the date it was entered. */
   asOf: string;
+  /** US-A22.7: the last day of a range from `asOf` on, both included, 31 days at most: one row per day, all or none. */
+  asOfTo?: string;
   source?: string;
   /** The admissible MWSTV Art. 45 method this rate is (see `FX_RATE_METHODS`). */
   method?: string;
@@ -362,6 +419,7 @@ export function recordExchangeRate(ctx: WorkspaceContext, input: RecordExchangeR
     requireString(input.baseCurrency, 'baseCurrency') ??
     requireString(input.rate, 'rate') ??
     requireDate(input.asOf, 'asOf') ??
+    optionalDate(input.asOfTo, 'asOfTo') ??
     optionalId(input.quoteCurrency, 'quoteCurrency') ??
     optionalId(input.source, 'source') ??
     optionalId(input.method, 'method');
@@ -406,13 +464,20 @@ export function recordExchangeRate(ctx: WorkspaceContext, input: RecordExchangeR
   // for the Steuerperiode its `asOf` falls in would store fine and then refuse every posting it was
   // recorded for, which teaches the operator the rule at the wrong moment and leaves an inadmissible
   // row in the audit trail for nothing. So the bad row never lands.
-  const inadmissible = assertFxMethodAdmissible(
-    ctx,
-    input.asOf,
-    input.method,
-    'record the rate for the elected basis, or change the election for a Steuerperiode that is still open with set_fx_method',
-  );
-  if (inadmissible !== null) return inadmissible;
+  const days = input.asOfTo === undefined ? [input.asOf] : daysOf(input.asOf, input.asOfTo);
+  if (days === null) return err('invalid_input', { field: 'asOfTo', reason: `asOf or a later day, ${RATE_RANGE_MAX_DAYS} days in all at most` });
+  if (days.length > 1 && input.method === 'monthly_avg') {
+    return err('invalid_input', { field: 'asOfTo', reason: 'a Monatsmittelkurs is recorded once, on the first of its month, and counts for all of it' });
+  }
+  for (const day of days) {
+    const inadmissible = assertFxMethodAdmissible(
+      ctx,
+      day,
+      input.method,
+      'record the rate for the elected basis, or change the election for a Steuerperiode that is still open with set_fx_method',
+    );
+    if (inadmissible !== null) return inadmissible;
+  }
 
   const scaled = parseRate(input.rate);
   if (scaled === null) {
@@ -423,43 +488,17 @@ export function recordExchangeRate(ctx: WorkspaceContext, input: RecordExchangeR
   }
   const canonical = formatRate(scaled);
 
-  const readExisting = (): ExchangeRateRow | undefined =>
+  const readExisting = (day: string): ExchangeRateRow | undefined =>
     ctx.store.db
       .prepare(
         `SELECT * FROM exchange_rate
           WHERE workspace_id = ? AND base_currency = ? AND quote_currency = ? AND as_of = ? AND source = ?`,
       )
-      .get(ctx.workspaceId, input.baseCurrency, quote, input.asOf, source) as ExchangeRateRow | undefined;
+      .get(ctx.workspaceId, input.baseCurrency, quote, day, source) as ExchangeRateRow | undefined;
 
-  // The conflict is decided BEFORE the idempotency wrapper, deliberately: `rememberIdempotent`
-  // stores whatever its compute returns, so a rejection computed inside it would be memoised under
-  // the caller's key and replayed forever, even after the operator recorded the right rate.
-  // Compared as BIGINTS, not through `Number(scaled)`. Two rates that differ only beyond the safe
-  // integer range would compare EQUAL through a double, and "equal" here means the submitted rate
-  // silently takes the place of a rate that may already have priced a posted entry. `RATE_MAX_SCALED`
-  // keeps every stored value inside the safe range so the two agree today, but the comparison that
-  // decides whether history is being rewritten does not get to depend on that.
-  const clash = readExisting();
-  if (clash !== undefined && BigInt(clash.rate_scaled) !== scaled) {
-    return err('rate_conflict', {
-      rateId: clash.id,
-      baseCurrency: input.baseCurrency,
-      quoteCurrency: quote,
-      asOf: input.asOf,
-      source,
-      storedRate: clash.rate,
-      submittedRate: canonical,
-      reason:
-        'this rate may already have priced a posted entry: record the correction under a different asOf or source',
-    });
-  }
-
-  return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'record_exchange_rate', () => {
-    const existing = readExisting();
-    if (existing !== undefined) {
-      return ok({ rateId: existing.id, rate: existing.rate, asOf: existing.as_of, source, method: existing.method, created: false });
-    }
-
+  const recordDay = (day: string): { rateId: string; rate: string; asOf: string; method: string | null; created: boolean } => {
+    const existing = readExisting(day);
+    if (existing !== undefined) return { rateId: existing.id, rate: existing.rate, asOf: day, method: existing.method, created: false };
     const id = ctx.ids.next('fxrate');
     const at = ctx.clock.now();
     ctx.store.db
@@ -477,21 +516,72 @@ export function recordExchangeRate(ctx: WorkspaceContext, input: RecordExchangeR
         // Bound as a BIGINT: better-sqlite3 writes it straight into the 64-bit INTEGER column, so the
         // value never passes through a double on its way to disk.
         scaled,
-        input.asOf,
+        day,
         source,
         input.method ?? null,
         input.provenance ?? null,
         at,
         ctx.actor,
       );
-    ctx.audit.record({
-      entityKind: 'exchange_rate',
-      entityId: id,
-      action: 'record',
-      actor: ctx.actor,
-      at,
+    ctx.audit.record({ entityKind: 'exchange_rate', entityId: id, action: 'record', actor: ctx.actor, at });
+    return { rateId: id, rate: canonical, asOf: day, method: input.method ?? null, created: true };
+  };
+
+  // The conflict is decided BEFORE the idempotency wrapper, deliberately: `rememberIdempotent`
+  // stores whatever its compute returns, so a rejection computed inside it would be memoised under
+  // the caller's key and replayed forever, even after the operator recorded the right rate.
+  // Compared as BIGINTS, not through `Number(scaled)`. Two rates that differ only beyond the safe
+  // integer range would compare EQUAL through a double, and "equal" here means the submitted rate
+  // silently takes the place of a rate that may already have priced a posted entry. `RATE_MAX_SCALED`
+  // keeps every stored value inside the safe range so the two agree today, but the comparison that
+  // decides whether history is being rewritten does not get to depend on that.
+  // Both are read under the write lock: the other process on this file may record the day in between.
+  return ctx.store.tx(() => {
+    const clashes = days.map(readExisting).filter((r): r is ExchangeRateRow => r !== undefined && BigInt(r.rate_scaled) !== scaled);
+    const clash = clashes[0];
+    if (clash !== undefined) {
+      return err('rate_conflict', {
+        rateId: clash.id,
+        baseCurrency: input.baseCurrency,
+        quoteCurrency: quote,
+        asOf: clash.as_of,
+        source,
+        storedRate: clash.rate,
+        submittedRate: canonical,
+        ...(input.asOfTo === undefined ? {} : { clashes: clashes.map((c) => ({ rateId: c.id, asOf: c.as_of, storedRate: c.rate })) }),
+        reason:
+          'this rate may already have priced a posted entry: record the correction under a different asOf or source',
+      });
+    }
+
+    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'record_exchange_rate', () => {
+      const warnings = typedRateWarnings(ctx, { baseCurrency: input.baseCurrency, quoteCurrency: quote, rate: canonical, asOf: input.asOf, source });
+      const written = days.map((day) => recordDay(day));
+      const first = written[0] as (typeof written)[number];
+      // The same day may hold a rate from another source. Both stand, the one recorded last prices the day: say so.
+      const beside = days.flatMap((day) =>
+        (
+          ctx.store.db
+            .prepare(
+              `SELECT as_of AS asOf, source, rate FROM exchange_rate
+                WHERE workspace_id = ? AND base_currency = ? AND quote_currency = ? AND as_of = ? AND source <> ? AND rate_scaled <> ?`,
+            )
+            .all(ctx.workspaceId, input.baseCurrency, quote, day, source, scaled) as { asOf: string; source: string; rate: string }[]
+        ),
+      );
+      return ok({
+        // The order an older book remembers its answers in.
+        rateId: first.rateId,
+        rate: first.rate,
+        asOf: first.asOf,
+        source,
+        method: first.method,
+        created: first.created,
+        ...(warnings.length === 0 ? {} : { warnings }),
+        ...(beside.length === 0 ? {} : { otherRates: beside }),
+        ...(input.asOfTo === undefined ? {} : { asOfTo: input.asOfTo, days: written.map((w) => ({ rateId: w.rateId, asOf: w.asOf, created: w.created })) }),
+      });
     });
-    return ok({ rateId: id, rate: canonical, asOf: input.asOf, source, method: input.method ?? null, created: true });
   });
 }
 
@@ -545,6 +635,7 @@ export function listExchangeRates(ctx: WorkspaceContext, input: ListExchangeRate
       method: r.method,
       provenance: r.provenance,
       createdAt: r.created_at,
+      createdBy: describeActor(ctx, r.created_by),
     })),
   });
 }

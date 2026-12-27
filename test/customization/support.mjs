@@ -203,6 +203,13 @@ export const RECORD_FACTORIES = {
     ).vendorBillId;
   },
 
+  // D342 point 7: what a payment run can take is a posted, open bill; its saved view is a rule over those.
+  payable_item: (deps, workspaceId, seed, accId) => {
+    const billId = RECORD_FACTORIES.vendor_bill(deps, workspaceId, seed, accId);
+    must(call(deps, 'post_vendor_bill', { workspaceId, vendorBillId: billId, idempotencyKey: `${seed}-post` }), 'post_vendor_bill');
+    return billId;
+  },
+
   // A15. A PROPOSED run, minted through the real escalation path: an issued invoice due 2026-06-01
   // is 45 days overdue at the fixture clock (2026-07-16), so it proposes at level 1 under the
   // shipped thresholds. VAT is seeded because `issue_invoice` posts the balanced VAT entry.
@@ -1643,6 +1650,17 @@ export const RECORD_FACTORIES = {
     ).task.taskId;
   },
 
+  // G22 §13: a step in a list. The list makes it, so the factory starts one.
+  checklist_run_item: (deps, workspaceId, seed) => {
+    const run = must(call(deps, 'checklist_start', { workspaceId, templateId: 'month_close', restart: true, idempotencyKey: `${seed}-chk-run` }), 'checklist_start');
+    return run.items[0].runItemId;
+  },
+
+  // A07 US-A07.16: a VAT period is a fact of the calendar, so nothing creates one; `vat_periods` hands out its record id.
+  vat_period: (deps, workspaceId, seed) => {
+    must(call(deps, 'vat_configure', { workspaceId, method: 'effektiv', timing: 'soll', registered: true, asOf: '2026-01-01', idempotencyKey: `${seed}-vatp-cfg` }), 'vat_configure');
+    return must(call(deps, 'vat_periods', { workspaceId, year: '2026' }), 'vat_periods').periods[0].recordId;
+  },
   implementation_signoff: (deps, workspaceId, seed) => {
     // A sign-off is a HUMAN act; the support workspace runs as `studio`, so it is admitted.
     const projectId = ensureOpenProject(deps, workspaceId, `${seed}-sig`);

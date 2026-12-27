@@ -11,7 +11,7 @@
  * no stand-in derives a VAT figure anywhere in this suite. Every account, figure and file name is synthetic.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, within, waitFor, fireEvent } from '@testing-library/react';
+import { act, cleanup, render, screen, within, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { axe } from 'jest-axe';
@@ -160,7 +160,7 @@ describe('A1: Ausgabe mit MWST (6500 an 1020, 107.70, Vorsteuer from the account
       { account: id('1170'), debit: 807 },
       { account: id('1020'), credit: 10770 },
     ]);
-    expect(onWritten).toHaveBeenCalledWith('je_new');
+    expect(onWritten).toHaveBeenCalledWith('je_new', expect.objectContaining({ ok: true }));
   });
 });
 
@@ -299,7 +299,7 @@ describe('A1: Kostenstelle', () => {
   });
 
   it('clears a cost centre when its account changes, so a hidden picker never carries one', async () => {
-    const { dialog, calls } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d' }) });
+    const { dialog, calls } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }) });
     await satz(dialog, '6500', '1020', '10.00');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Cost centre' }));
     await userEvent.click(within(dialog).getByRole('combobox', { name: 'Cost centre' }));
@@ -369,7 +369,7 @@ describe('A1: Beleg anhängen', () => {
     await userEvent.click(postButton(dialog));
     expect(await within(dialog).findByText('Posted. The receipt beleg-muster.pdf is filed, but not linked to the entry yet.')).toBeInTheDocument();
     // The list learns of the entry now; nothing is posted twice and Post is gone.
-    expect(onWritten).toHaveBeenCalledWith('je_new');
+    expect(onWritten).toHaveBeenCalledWith('je_new', expect.objectContaining({ ok: true }));
     expect(onClose).not.toHaveBeenCalled();
     expect(within(dialog).queryByRole('button', { name: 'Post' })).toBeNull();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Try again' }));
@@ -395,9 +395,9 @@ describe('A1: Beleg anhängen', () => {
     await userEvent.click(postButton(dialog));
     // The post stands; the person confirms the second booking of the receipt (D204: no reason).
     const ask = await screen.findByRole('alertdialog', { name: 'Receipt already booked' });
-    expect(onWritten).toHaveBeenCalledWith('je_new');
-    expect(within(ask).getByText('je_4')).toBeInTheDocument();
-    fireEvent.click(within(ask).getByRole('button', { name: 'Book anyway' }));
+    expect(onWritten).toHaveBeenCalledWith('je_new', expect.objectContaining({ ok: true }));
+    expect(within(ask).queryByText(/je_4/)).toBeNull();
+    fireEvent.click(within(ask).getByRole('button', { name: 'Attach anyway' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     const links = calls.filter((c) => c.action === 'files_link');
     expect(links).toHaveLength(2);
@@ -426,7 +426,7 @@ describe('A1: Beleg anhängen', () => {
 
   it('links after a draft save too, and a file dropped on the drawer is the Beleg', async () => {
     const { dialog, calls, onClose } = await openDrawer({
-      save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d' }),
+      save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }),
       files_upload: uploadOk,
       files_link: { status: 200, body: { ok: true } },
     });
@@ -548,8 +548,137 @@ describe('A1: Entwurf speichern und wieder öffnen; Vorschlag vom Agenten', () =
     { id: 'l3', account: id('1020'), debit: null, credit: 10770 },
   ];
 
+  it('act-draft-two: every write of a stored draft names the version that was read; a changed draft is shown, and nothing typed is lost', async () => {
+    let read = 0;
+    const versions = ['v1', 'v2'];
+    const { dialog, calls } = await openDrawer(
+      {
+        get_entry: () => ({ status: 200, body: { ok: true, entry: draftEntry({ description: read === 0 ? 'Druckerpapier' : 'Von jemand anderem' }), lines: A1_LINES(), draftVersion: versions[read++] } }),
+        save_draft: (input) => (input.draftVersion === 'v1' ? { status: 409, body: { ok: false, error: 'draft_changed', entryId: 'je_d', reason: 'other_version' } } : { status: 200, body: { ok: true, entryId: 'je_n', draftVersion: 'v3' } }),
+      },
+      { mode: 'edit', entryId: 'je_d' },
+    );
+    const save = await within(dialog).findByRole('button', { name: 'Save draft' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    expect(sent(calls, 'save_draft')).toMatchObject({ entryId: 'je_d', draftVersion: 'v1' });
+    expect(await within(dialog).findByText('The stored draft is different by now.')).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Load the new version' }));
+    expect(await within(dialog).findByDisplayValue('Von jemand anderem')).toBeInTheDocument();
+    expect(within(dialog).queryByText('The stored draft is different by now.')).toBeNull();
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Save draft' })).toBeEnabled());
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => expect(calls.filter((c) => c.action === 'save_draft').at(-1)?.input).toMatchObject({ entryId: 'je_d', draftVersion: 'v2' }));
+  });
+
+  const stored = (over: Handlers = {}): Handlers => ({ get_entry: { status: 200, body: { ok: true, entry: draftEntry(), lines: A1_LINES(), draftVersion: 'v1' } }, ...over });
+
+  it('act-draft-two: after the newer draft is loaded nothing is unsaved, so closing asks nothing', async () => {
+    let read = 0;
+    const { dialog, onClose } = await openDrawer(
+      stored({
+        get_entry: () => ({ status: 200, body: { ok: true, entry: draftEntry({ description: read++ === 0 ? 'Druckerpapier' : 'Von jemand anderem' }), lines: A1_LINES(), draftVersion: `v${read}` } }),
+        save_draft: { status: 409, body: { ok: false, error: 'draft_changed', entryId: 'je_d', reason: 'other_version' } },
+      }),
+      { mode: 'edit', entryId: 'je_d' },
+    );
+    const save = await within(dialog).findByRole('button', { name: 'Save draft' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Load the new version' }));
+    await within(dialog).findByDisplayValue('Von jemand anderem');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(screen.queryByText(/is not saved yet/)).toBeNull();
+  });
+
+  it('act-draft-two: a draft deleted meanwhile leaves the way to keep what was typed, and nothing to load', async () => {
+    const { dialog, calls, onClose } = await openDrawer(
+      stored({ save_draft: (input) => (input.entryId !== undefined ? { status: 404, body: { ok: false, error: 'not_found', entryId: 'je_d' } } : { status: 200, body: { ok: true, entryId: 'je_n', draftVersion: 'v1' } }) }),
+      { mode: 'edit', entryId: 'je_d' },
+    );
+    const save = await within(dialog).findByRole('button', { name: 'Save draft' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    expect(await within(dialog).findByText(/This draft no longer exists/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Load the new version' })).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save my entries as a separate draft' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(calls.filter((c) => c.action === 'save_draft')).toHaveLength(2);
+  });
+
+  it('act-draft-two: booking and deleting from the form name the version that was read', async () => {
+    const { dialog, calls } = await openDrawer(
+      stored({ post_entry: { status: 409, body: { ok: false, error: 'draft_changed', entryId: 'je_d', reason: 'other_version' } }, delete_draft: { status: 200, body: { ok: true } } }),
+      { mode: 'edit', entryId: 'je_d' },
+    );
+    await waitFor(() => expect(postButton(dialog)).toBeEnabled());
+    await userEvent.click(postButton(dialog));
+    await waitFor(() => expect(sent(calls, 'post_entry')).toMatchObject({ entryId: 'je_d', draftVersion: 'v1' }));
+    await within(dialog).findByText('The stored draft is different by now.');
+    await userEvent.click(within(dialog).getByRole('button', { name: /^More/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    await userEvent.click(within(await screen.findByRole('alertdialog', { name: 'Delete this draft?' })).getByRole('button', { name: 'Delete draft' }));
+    await waitFor(() => expect(sent(calls, 'delete_draft')).toMatchObject({ entryId: 'je_d', draftVersion: 'v1' }));
+  });
+
+  it('act-draft-line: an amount that cannot be read is named on both faces, never saved as nothing', async () => {
+    const { dialog, calls } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }) });
+    await satz(dialog, '6500', '1020', '12,50');
+    const save = within(dialog).getByRole('button', { name: 'Save draft' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    expect(await within(dialog).findByText('The amount cannot be read.')).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Split' }));
+    const first = within(dialog).getByLabelText('Debit 1');
+    await userEvent.clear(first);
+    await userEvent.type(first, '12,50');
+    expect(await within(dialog).findByText('The amount in line 1 cannot be read.')).toBeInTheDocument();
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    expect(calls.some((c) => c.action === 'save_draft')).toBe(false);
+  });
+
+  it('act-draft-two: what was typed can be kept as a draft of its own', async () => {
+    const { dialog, calls, onClose } = await openDrawer(
+      {
+        get_entry: { status: 200, body: { ok: true, entry: draftEntry(), lines: A1_LINES(), draftVersion: 'v1' } },
+        save_draft: (input) => (input.entryId !== undefined ? { status: 409, body: { ok: false, error: 'draft_changed', entryId: 'je_d', reason: 'other_version' } } : { status: 200, body: { ok: true, entryId: 'je_n', draftVersion: 'v3' } }),
+      },
+      { mode: 'edit', entryId: 'je_d' },
+    );
+    const save = await within(dialog).findByRole('button', { name: 'Save draft' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Save my entries as a separate draft' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const last = calls.filter((c) => c.action === 'save_draft').at(-1)?.input as Record<string, unknown>;
+    expect(last.entryId).toBeUndefined();
+    expect(last.draftVersion).toBeUndefined();
+    expect((last.lines as unknown[]).length).toBe(3);
+  });
+
+  it('act-draft-line: a line with an amount and no account is named, and nothing is saved until it is complete', async () => {
+    const { dialog, calls, onClose } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }) });
+    await satz(dialog, '6500', '1020', '10.00');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Split' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Line' }));
+    const last = within(dialog).getByLabelText('Debit 3');
+    await userEvent.type(last, '5.00');
+    const save = within(dialog).getByRole('button', { name: 'Save draft' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    expect(await within(dialog).findByText('Line 3 has no account. Choose one or remove the line.')).toBeInTheDocument();
+    expect(calls.some((c) => c.action === 'save_draft')).toBe(false);
+    await userEvent.clear(last);
+    expect(within(dialog).queryByText(/has no account/)).toBeNull();
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
   it('saves the derived lines, and a draft of that exact shape reopens as a Buchungssatz', async () => {
-    const saved = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d' }) });
+    const saved = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }) });
     await satz(saved.dialog, '6500', '1020', '107.70');
     await within(saved.dialog).findByText(/of which VAT/);
     await userEvent.click(within(saved.dialog).getByRole('button', { name: 'Save draft' }));
@@ -615,7 +744,7 @@ describe('A1: Entwurf speichern und wieder öffnen; Vorschlag vom Agenten', () =
           pending.push(() => resolve(base(input)));
         });
       },
-      save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d' }),
+      save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }),
     });
     await satz(dialog, '6500', '1020', '107.70');
     // The request really went out and has not answered: both writes hold on it.
@@ -637,7 +766,7 @@ describe('A1: Entwurf speichern und wieder öffnen; Vorschlag vom Agenten', () =
   });
 
   it('C4: a half-typed satz (no Haben yet) saves its side DERIVED, not as a coded gross amount', async () => {
-    const { dialog, calls, onClose } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d' }) });
+    const { dialog, calls, onClose } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }) });
     await pickAccount(await within(dialog).findByLabelText('Debit'), '6500');
     await userEvent.type(within(dialog).getByLabelText('Amount'), '107.70');
     await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Save draft' })).toBeEnabled());
@@ -802,7 +931,7 @@ describe('critic regressions: writes', () => {
     const { dialog, calls } = await openDrawer({
       post_entry: () => {
         n += 1;
-        return n === 1 ? { status: 422, body: { ok: false, error: 'period_locked', period: '2026-03' } } : cannedOk('post_entry', { ok: true, entryId: 'je_new' });
+        return n === 1 ? { status: 422, body: { ok: false, error: 'period_locked', period: '2026-03', nextOpenDate: '2026-04-01' } } : cannedOk('post_entry', { ok: true, entryId: 'je_new' });
       },
     });
     await satz(dialog, '6900', '1020', '10.00');
@@ -822,7 +951,7 @@ describe('critic regressions: writes', () => {
     const { dialog } = await openDrawer({
       save_draft: (input) => {
         keys.push(String(input.idempotencyKey));
-        return keys.length === 1 ? { status: 0, body: { ok: false, error: 'transport_error' } } : cannedOk('save_draft', { ok: true, entryId: 'je_d' });
+        return keys.length === 1 ? { status: 0, body: { ok: false, error: 'transport_error' } } : cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' });
       },
     });
     await satz(dialog, '6900', '1020', '10.00');
@@ -879,7 +1008,7 @@ describe('critic regressions: writes', () => {
 
 describe('critic regressions: drafts keep what was typed', () => {
   it('C9: a grid line with an account but no amount yet survives Save draft (the engine keeps incomplete drafts)', async () => {
-    const { dialog, calls, onClose } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d' }) });
+    const { dialog, calls, onClose } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }) });
     await satz(dialog, '6900', '1020', '100.00');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Split' }));
     // Line 2 balances itself; type its figure so the third line is not the auto line.
@@ -895,7 +1024,7 @@ describe('critic regressions: drafts keep what was typed', () => {
   });
 
   it('C9: a satz with both accounts and no amount yet saves both accounts, with no amount key', async () => {
-    const { dialog, calls, onClose } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d' }) });
+    const { dialog, calls, onClose } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }) });
     await pickAccount(await within(dialog).findByLabelText('Debit'), '6500');
     await pickAccount(within(dialog).getByLabelText('Credit'), '1020');
     await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Save draft' })).toBeEnabled());
@@ -918,7 +1047,7 @@ describe('critic regressions: stale answers', () => {
         }
         return base(input);
       },
-      save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d' }),
+      save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }),
     });
     await satz(dialog, '6500', '1020', '107.70');
     await within(dialog).findByText(/of which VAT CHF 8.07/);
@@ -1210,8 +1339,9 @@ describe('critic M2: a coded line still waiting for its amount does not lock the
   });
 });
 
-describe('critic K3: every content keeps its key for the life of the drawer', () => {
-  it('K3: post A lost, B lost, back to A: A goes out under A\'s first key, B under its own', async () => {
+// One new booking is one entry with one key (`lib/keptEntry.ts`): the engine replays the content it has and refuses any other.
+describe('critic K3: a new booking keeps one key, whatever is changed in it after a lost answer', () => {
+  it('K3: post A lost, B lost, back to A: all under one key, so at most one of them is booked', async () => {
     const keys: string[] = [];
     const { dialog } = await openDrawer({
       post_entry: (input) => {
@@ -1231,16 +1361,25 @@ describe('critic K3: every content keeps its key for the life of the drawer', ()
     await waitFor(() => expect(postButton(dialog)).toBeEnabled());
     await userEvent.click(postButton(dialog));
     await waitFor(() => expect(keys).toHaveLength(3));
-    expect(keys[1]).not.toBe(keys[0]);
-    expect(keys[2]).toBe(keys[0]);
+    expect(new Set(keys).size).toBe(1);
   });
 
-  it('K3: save_draft A lost, B lost, back to A: A reuses its key, B had its own', async () => {
+  it('while a booking is in doubt no draft of it is offered: it would lie there to be booked again', async () => {
+    const { dialog } = await openDrawer({ post_entry: { status: 0, body: { ok: false, error: 'transport_error' } } });
+    await satz(dialog, '6500', '1020', '107.70');
+    await waitFor(() => expect(postButton(dialog)).toBeEnabled());
+    expect(within(dialog).getByRole('button', { name: 'Save draft' })).toBeEnabled();
+    await userEvent.click(postButton(dialog));
+    await within(dialog).findByText('Already saved?');
+    expect(within(dialog).queryByRole('button', { name: 'Save draft' })).toBeNull();
+  });
+
+  it('K3: save_draft A lost, B lost, back to A: one key as well', async () => {
     const keys: string[] = [];
     const { dialog } = await openDrawer({
       save_draft: (input) => {
         keys.push(String(input.idempotencyKey));
-        return keys.length <= 2 ? { status: 0, body: { ok: false, error: 'transport_error' } } : cannedOk('save_draft', { ok: true, entryId: 'je_d' });
+        return keys.length <= 2 ? { status: 0, body: { ok: false, error: 'transport_error' } } : cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' });
       },
     });
     const saveButton = () => within(dialog).getByRole('button', { name: 'Save draft' });
@@ -1256,8 +1395,7 @@ describe('critic K3: every content keeps its key for the life of the drawer', ()
     await waitFor(() => expect(saveButton()).toBeEnabled());
     await userEvent.click(saveButton());
     await waitFor(() => expect(keys).toHaveLength(3));
-    expect(new Set(keys.slice(0, 2)).size).toBe(2);
-    expect(keys[2]).toBe(keys[0]);
+    expect(new Set(keys).size).toBe(1);
   });
 });
 
@@ -1340,5 +1478,111 @@ describe('D152 amendment: a verbatim reopen whose booking date moves keeps its L
       { account: id('1170'), debit: 750 },
       { account: id('1020'), credit: 10004 },
     ]);
+  });
+});
+
+describe('A booking half typed (D315 point 4)', () => {
+  it('is there again after the page was left, and a second Post after a lost answer is the same act', async () => {
+    const lost = { status: 0, body: { ok: false, error: 'transport_error' } } as RestResponse;
+    const first = await openDrawer({ post_entry: lost });
+    await satz(first.dialog, '6500', '1020', '108.10');
+    const post = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: 'Post' });
+    await waitFor(() => expect(post(first.dialog)).toBeEnabled());
+    await userEvent.click(post(first.dialog));
+    await waitFor(() => expect(first.calls.some((c) => c.action === 'post_entry')).toBe(true));
+    cleanup();
+
+    const second = await openDrawer({ post_entry: { status: 200, body: { ok: true, entryId: 'e_1' } } });
+    expect(await within(second.dialog).findByLabelText('Amount')).toHaveValue('108.10');
+    await waitFor(() => expect(post(second.dialog)).toBeEnabled());
+    await userEvent.click(post(second.dialog));
+    await waitFor(() => expect(second.onWritten).toHaveBeenCalled());
+    const key = (r: Rendered) => r.calls.find((c) => c.action === 'post_entry')?.input.idempotencyKey;
+    expect(key(second)).toBe(key(first));
+    cleanup();
+
+    const third = await openDrawer();
+    expect(await within(third.dialog).findByLabelText('Amount')).toHaveValue('');
+  });
+
+  const receipt = () => new File(['%PDF synthetic'], 'beleg-muster.pdf', { type: 'application/pdf' });
+  it('its receipt comes back with it, and is linked to the entry the second Post finds in the books', async () => {
+    const uploaded: Handler = () => ({ status: 200, body: { ok: true, file: { id: 'file_1' } } });
+    const first = await openDrawer({ post_entry: { status: 0, body: { ok: false, error: 'transport_error' } }, files_upload: uploaded });
+    await userEvent.upload(within(first.dialog).getByTestId('journal-beleg-input'), receipt());
+    await satz(first.dialog, '6900', '1020', '12.00');
+    await waitFor(() => expect(postButton(first.dialog)).toBeEnabled());
+    await userEvent.click(postButton(first.dialog));
+    await within(first.dialog).findByText('Already saved?');
+    cleanup();
+    const second = await openDrawer({ post_entry: { status: 200, body: { ok: true, entryId: 'e_1' } }, files_link: { status: 200, body: { ok: true } } });
+    expect(await within(second.dialog).findByText('beleg-muster.pdf')).toBeInTheDocument();
+    await waitFor(() => expect(postButton(second.dialog)).toBeEnabled());
+    await userEvent.click(postButton(second.dialog));
+    await waitFor(() => expect(second.onClose).toHaveBeenCalled());
+    expect(sent(second.calls, 'files_link')).toMatchObject({ fileId: 'file_1', entityId: 'e_1' });
+  });
+
+  it('stored from another window meanwhile, no draft of it is saved: the head says that it may be stored', async () => {
+    const { dialog, calls } = await openDrawer();
+    await satz(dialog, '6900', '1020', '12.00');
+    const draft = within(dialog).getByRole('button', { name: 'Save draft' });
+    await waitFor(() => expect(draft).toBeEnabled());
+    localStorage.clear();
+    await userEvent.click(draft);
+    expect(await within(dialog).findByText('Already saved?')).toBeInTheDocument();
+    expect(calls.some((c) => c.action === 'save_draft')).toBe(false);
+  });
+
+  it('let go while its Post is out, with something new begun: the receipt still goes to the entry that was booked', async () => {
+    let answer = (_r: RestResponse): void => undefined;
+    const first = await openDrawer({ files_upload: () => ({ status: 200, body: { ok: true, file: { id: 'file_1' } } }) });
+    await userEvent.upload(within(first.dialog).getByTestId('journal-beleg-input'), receipt());
+    await satz(first.dialog, '6900', '1020', '12.00');
+    await waitFor(() => expect(postButton(first.dialog)).toBeEnabled());
+    cleanup();
+    const { dialog, calls } = await openDrawer({
+      post_entry: () => new Promise<RestResponse>((resolve) => { answer = resolve; }),
+      files_link: { status: 200, body: { ok: true } },
+    });
+    await waitFor(() => expect(postButton(dialog)).toBeEnabled());
+    await userEvent.click(postButton(dialog));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Discard what you typed' }));
+    await userEvent.type(within(dialog).getByLabelText('Amount'), '7');
+    await act(async () => answer({ status: 200, body: { ok: true, entryId: 'e_1' } }));
+    await waitFor(() => expect(sent(calls, 'files_link')).toMatchObject({ fileId: 'file_1', entityId: 'e_1' }));
+  });
+
+  it('a receipt not filed yet when the page was left says that it has to be chosen again, and holds Post until then', async () => {
+    const first = await openDrawer({ files_upload: () => new Promise<RestResponse>(() => undefined) });
+    await userEvent.upload(within(first.dialog).getByTestId('journal-beleg-input'), receipt());
+    await satz(first.dialog, '6900', '1020', '12.00');
+    cleanup();
+    const second = await openDrawer();
+    expect(await within(second.dialog).findByText('choose again')).toBeInTheDocument();
+    expect(await within(second.dialog).findByLabelText('Amount')).toHaveValue('12.00');
+    expect(postButton(second.dialog)).toBeDisabled();
+    await userEvent.click(within(second.dialog).getByRole('button', { name: 'Remove receipt beleg-muster.pdf' }));
+    await waitFor(() => expect(postButton(second.dialog)).toBeEnabled());
+  });
+
+  it('refused, sent again and lost, then the page changed: the third Post is the second one again', async () => {
+    const answers = [{ status: 422, body: { ok: false, error: 'store_busy' } }, { status: 0, body: { ok: false, error: 'transport_error' } }] as RestResponse[];
+    const first = await openDrawer({ post_entry: () => answers.shift() as RestResponse });
+    await satz(first.dialog, '6500', '1020', '108.10');
+    const post = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: 'Post' });
+    const posts = (r: Rendered) => r.calls.filter((c) => c.action === 'post_entry').map((c) => c.input);
+    for (const times of [1, 2]) {
+      await waitFor(() => expect(post(first.dialog)).toBeEnabled());
+      await userEvent.click(post(first.dialog));
+      await waitFor(() => expect(posts(first)).toHaveLength(times));
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    cleanup();
+    const second = await openDrawer({ post_entry: { status: 200, body: { ok: true, entryId: 'e_1' } } });
+    await waitFor(() => expect(post(second.dialog)).toBeEnabled());
+    await userEvent.click(post(second.dialog));
+    await waitFor(() => expect(posts(second)).toHaveLength(1));
+    expect(posts(second)[0]).toEqual(posts(first)[1]);
   });
 });

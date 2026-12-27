@@ -1,7 +1,4 @@
 {
-  "nav": {
-    "checklists": "Checklists"
-  },
   "attention": {
     "queue": {
       "checklistItemsDue": "Checklists: items due"
@@ -37,23 +34,35 @@
     }
   },
   "checklists": {
-    "title": "Checklists",
     "loading": "Loading your checklists",
     "backToList": "Back to the list",
     "rangeTo": "to",
     "due": "recommended by {date}",
     "dueStatutory": "Deadline: {date}",
+    "dueSubmit": "Deadline to submit: {date} (OR Art. 958 para. 3)",
+    "dueSubmitIfRegistered": "submit by {date} if the association must be in the commercial register (OR Art. 958 para. 3)",
     "checkKey": "Check: {key}",
-    "needsManage": "Needs the manage_checklists right.",
-    "needsFile": "Needs the vat_file right.",
-    "needsPost": "Needs the post right.",
-    "needsPeriods": "Needs the manage_periods right.",
+    "needsManage": "Needs the “Run checklists” right.",
+    "needsFile": "Needs the “Mark a VAT return as filed” right.",
+    "needsPost": "Needs the “Post entries” right.",
+    "needsPeriods": "Needs the “Close periods” right.",
     "denied": {
-      "read": "You lack the read_books right, so no checklist is shown here."
+      "read": "Needs the “Read the books and reports” right."
     },
     "error": {
       "transport": "The checklists could not be loaded.",
       "refused": "Refused: {code}"
+    },
+    "bankLine": {
+      "differs": "Mismatched",
+      "missing": "Without a bank balance",
+      "unclear": "To confirm"
+    },
+    "bankRefusal": {
+      "invalid_bank_figure": "Expected: {example}.",
+      "currency_mismatch": "This account is not kept in that currency. Expected: {example}.",
+      "bank_line_not_confirmable": "Only an unclear account with a bank balance can be confirmed.",
+      "year_already_closed": "The year is closed."
     },
     "sealRefusal": {
       "prerequisite_open": "The year cannot be closed yet because an earlier step is still open.",
@@ -61,8 +70,35 @@
       "run_year_mismatch": "This checklist belongs to a different fiscal year.",
       "run_not_year_close": "Only a year-end close can close a fiscal year.",
       "not_found": "This checklist was not found, reload the page.",
+      "period_not_ended": "This fiscal year is still running. You can close it after its last day.",
+      "year_has_drafts": "Not everything in fiscal year {year} is booked yet. Book or drop it first: once the year is closed it can no longer be booked.",
+      "earlier_year_open": "Fiscal year {year} is still open and has income or expense. Close that one first.",
       "year_already_closed": "This fiscal year is already closed.",
-      "year_close_unverified": "The close could not be verified, so nothing was posted and the year was not sealed."
+      "year_close_unverified": "The close could not be verified, so nothing was posted and the year was not sealed.",
+      "draft_changed": "The draft has been changed in the meantime. Check it, then post it.",
+      "figures_changed": "The figures have changed. Check them, then book.",
+      "year_sales_wait_for_payout": "Sales or fees of this year still wait for their payout. Nothing was closed. Reload and confirm what it says there.",
+      "year_rates_missing": "An exchange rate is missing at the year end. Nothing was closed.",
+      "own_steps_open": "Do this first: {steps}. Your company set it for the close.",
+      "human_only": "A person decides this."
+    },
+    "yearDraft": {
+      "journal_entry": "Draft entries",
+      "accrual": "Accruals",
+      "provision": "Provisions",
+      "vendor_bill": "Supplier bills",
+      "vendor_credit": "Supplier credit notes",
+      "expense_claim": "Expense claims",
+      "inventory_valuation_run": "Stock valuations",
+      "stocktake_session": "Stock counts",
+      "cycle_count_session": "Stocktakes",
+      "goods_receipt_doc": "Goods receipts",
+      "goods_receipt_doc_line": "Lines in inspection",
+      "supplier_return": "Supplier returns",
+      "landed_cost_voucher": "Landed costs",
+      "reconciliation_match": "QR payments received",
+      "settlement_reading_row": "Sales of a second file",
+      "settlement_feed_event": "Sales and fees not booked"
     },
     "empty": {
       "title": "No checklist yet",
@@ -96,13 +132,11 @@
       "lohn_jahr": "Payroll: year"
     },
     "detail": {
-      "period": "{period}, {from} to {to}:",
-      "counts": "Blockers: {blockers}, notes: {hints}",
       "journey": "Checklist steps",
       "abandoned": "Abandoned: {reason}",
-      "done": "Every step is done, not applicable or dropped.",
       "autostarted": "Started automatically by the rule \"{rule} start automatically\" on {date}.",
-      "automations": "Rule under Automations"
+      "automations": "Rule under Automations",
+      "superseded": "You file no return for {period} any more."
     },
     "owner": {
       "human": "you",
@@ -132,7 +166,8 @@
       "skipped": "not applicable",
       "excluded": "dropped",
       "stale": "sign-off void",
-      "unavailable": "check unavailable"
+      "unavailable": "check unavailable",
+      "waiting": "waiting"
     },
     "note": {
       "blockedBy": "Waits on: {item}",
@@ -149,6 +184,7 @@
     },
     "check": {
       "no_drafts": "No drafts up to the period end",
+      "no_drafts_in_year": "No drafts in the fiscal year",
       "bank_reconciled": "Bank reconciled",
       "no_missing_tax_codes": "Tax codes complete",
       "vat_return_computed": "Return computed",
@@ -177,25 +213,25 @@
       "bank_balance_matches": "Bank statement at the period end matches",
       "bank_balance_typed": "Bank balance at the year end per statement",
       "has_fc_positions": "Foreign-currency positions?",
-      "fx_preview": "FX revaluation: preview",
-      "fx_posted": "FX revaluation posted",
+      "fx_preview": "Look at the currency revaluation",
+      "fx_posted": "Book the currency revaluation",
       "has_assets": "Fixed assets?",
-      "depreciation_preview": "Depreciation: preview",
-      "depreciation_posted": "Depreciation posted",
+      "depreciation_preview": "Look at the depreciation",
+      "depreciation_posted": "Book the depreciation",
       "depreciation_within_limit": "Depreciation within the allowed range",
       "accruals_needed": "Accruals needed?",
-      "accruals_preview": "Accruals: preview",
-      "accruals_posted": "Accruals posted",
+      "accruals_preview": "Look at the accruals",
+      "accruals_posted": "Book the accruals",
       "accruals_reversed_next_year": "Reversal in the new year present",
       "provisions_needed": "Form or release provisions?",
-      "provisions_preview": "Provisions: preview",
-      "provisions_posted": "Provisions posted or released",
+      "provisions_preview": "Look at the provisions",
+      "provisions_posted": "Book or release the provisions",
       "vat_accounts_zero": "VAT accounts at zero at the year end",
       "vat_declared_equals_books": "VAT returns agree with the accounts",
       "umsatzabstimmung": "Turnover reconciliation reviewed",
       "berichtigung_filed": "Correction return filed",
-      "tax_provision_preview": "Tax provision: preview",
-      "tax_provision_posted": "Tax provision posted",
+      "tax_provision_preview": "Look at the tax provision",
+      "tax_provision_posted": "Book the tax provision",
       "tax_provision_plausible": "Tax provision plausible",
       "balance_equation": "Balance sheet balances",
       "prior_year_comparison": "Prior-year comparison",
@@ -204,21 +240,25 @@
       "treuhaender_handover": "Documents handed to the fiduciary",
       "soft_lock_on_year": "Books provisionally locked",
       "gv_approved": "General meeting approved the annual accounts",
+      "accounts_approved": "The organ in charge approved the annual accounts",
       "year_sealed": "Close the fiscal year",
-      "archive_exported": "Closing dossier exported",
-      "journal_exported": "Journal exported",
+      "archive_exported": "Export the closing dossier",
+      "journal_exported": "Export the journal",
       "lock_on_month": "Close the month"
     },
     "choice": {
       "derived": "Answered by the system from the books. You can change the answer.",
       "human": "Answered by you.",
-      "preselected": "Pre-selected, not saved yet.",
+      "suggested": "Suggested: {answer}",
       "yes": "Yes",
       "no": "No",
       "legalForm": {
         "einzelfirma": "Sole proprietorship",
         "gmbh": "GmbH",
-        "ag": "AG"
+        "ag": "AG",
+        "genossenschaft": "Cooperative (Genossenschaft)",
+        "verein": "Association (Verein)",
+        "stiftung": "Foundation (Stiftung)"
       },
       "vatMethod": {
         "effektiv": "Effective",
@@ -239,13 +279,11 @@
       "confirmPayment": "Confirm the payment",
       "typeBalance": "Enter the balance",
       "markFiled": "Mark as filed",
-      "answer": "Save answer",
       "seen": "Preview reviewed",
       "fix": "Fix",
       "recheck": "Check again",
       "acknowledge": "Acknowledge",
-      "details": "Details",
-      "collapse": "Collapse",
+      "openDraft": "Go to the draft",
       "openDepreciation": "Go to depreciation",
       "undoOnSurface": "Reverse under depreciation",
       "postAccruals": "Post accruals ({count})",
@@ -302,6 +340,8 @@
       "deferred_income": "Deferred income"
     },
     "figure": {
+      "bankMinor": "Balance per bank",
+      "booksMinor": "Balance in the books",
       "profitBeforeTaxMinor": "Profit before tax",
       "grossProvisionMinor": "Gross tax provision",
       "instalmentsMinor": "Instalments already paid",
@@ -336,9 +376,11 @@
       "typedAt": "Entered on",
       "statementMinor": "Balance per bank statement",
       "ledgerMinor": "Balance per the books",
+      "ledger1020Minor": "Account 1020 per the books",
       "revenuePerStatementsMinor": "Revenue per income statement",
       "adjustedRevenueMinor": "Adjusted revenue",
       "declaredZiffer200Minor": "Declared turnover (Ziffer 200)",
+      "declaredZiffer235Minor": "Declared credit notes, cash discounts and losses (Ziffer 235)",
       "postedMinor": "Posted provision",
       "expectedMinor": "Expected provision",
       "grossMinor": "Gross",
@@ -384,16 +426,19 @@
       "formula": "Formula"
     },
     "validationReason": {
+      "bank_lines_open": "a bank account still lacks something",
       "first_year": "first fiscal year, no prior year",
       "no_capital": "no capital on the accounts",
+      "no_share_certificates": "Dropped: no cooperative share capital on the accounts (OR Art. 903 para. 2).",
       "no_statement_no_typed_balance": "no bank statement at the period end and no entered balance",
       "unfiled_periods": "not every VAT period is filed yet",
       "needs_vat_config": "no VAT settings",
-      "no_tax_provision": "no tax provision posted yet"
+      "no_tax_provision": "no tax provision posted yet",
+      "no_account_1020": "no account 1020"
     },
     "validationSource": {
-      "statement": "Compared with the bank statement at the period end.",
-      "typed": "Compared with the balance you entered.",
+      "statement": "Compared with the bank statement at the period end. Not checked: bank accounts without a statement at the period end, even if you entered a balance for them, and accounts in a foreign currency.",
+      "typed": "Account 1020 compared with the balance you entered. Not checked: every other bank account.",
       "none": "No bank statement at the period end. Import the statement or enter the balance in the step \"Bank balance at the year end per statement\"."
     },
     "statements": {
@@ -415,7 +460,7 @@
       "settleAll": "Transfers the VAT accounts of periods {periods} to account 2201, one after another.",
       "softLock": "Locks the fiscal year {period} provisionally. The lock can be lifted again.",
       "unlock": "Lifts the provisional lock.",
-      "closeMonth": "Soft-closes the month {period}.",
+      "closeMonth": "Closes the month {period}.",
       "reopenMonth": "Reopens the month.",
       "seal": "Closes the fiscal year {year} for good."
     },
@@ -450,7 +495,9 @@
       "notEnded": "This period has not ended yet.",
       "yearClosed": "This fiscal year is already closed.",
       "yearInProgress": "The last month of the year belongs to the running year close.",
-      "yearInProgressCta": "Open the year close"
+      "yearInProgressCta": "Open the year close",
+      "handedIn": "You confirmed {period} as filed.",
+      "handedInCta": "Open the checklist"
     },
     "attest": {
       "title": "Filed in the ESTV ePortal",
@@ -461,11 +508,11 @@
       "working": "Confirming",
       "consequence": "Marks the step as filed. The period is not locked by this.",
       "needsDate": "Give the filing date.",
+      "inFuture": "The date is in the future. Enter the day you filed.",
       "beforeExport": "The date lies before the export on {exportedAt}.",
       "alreadyAttested": "The filing is already attested on {date}. Reopen the step first."
     },
     "gv": {
-      "title": "General meeting approved the annual accounts",
       "date": "Approved on",
       "reason": "Reason the meeting took place before the release",
       "action": "Confirm",
@@ -505,7 +552,8 @@
       "reference": "Reference",
       "referenceHint": "Bank transaction or journal entry",
       "balanceLabel": "Balance per bank statement in {currency}",
-      "balanceHint": "for example 12345.60",
+      "balanceHint": "for example {example}",
+      "balanceLabelEach": "Balance per bank statement, by account",
       "needsReference": "Name the reference that proves the payment.",
       "consequenceReview": "Confirms the bridge for the return as computed now. If the return changes, the sign-off becomes void.",
       "consequencePayment": "Confirms that the payment or credit is booked. The reference stays on the step.",
@@ -520,39 +568,59 @@
     },
     "templateHint": {
       "vat_period": "From the open books to the filed, locked and paid return.",
-      "month_close": "Checks, foreign currencies, accruals and the soft lock of the month.",
+      "month_close": "Checks, foreign currencies, accruals and closing the month.",
       "year_close": "From the open year to the sealed fiscal year, with a preview before every posting.",
       "lohn_monat": "Master data hand-off, payroll run, wage journal, net pay, declarations.",
       "lohn_jahr": "Wage statements, the AHV fund final statement, account 2270, declarations."
     },
     "formula": {
-      "locks_on_all_months": "Every month of the period except the last carries a lock.",
+      "locks_on_all_months": "Every month of the period except the last carries a lock. Months before these books begin do not count.",
       "open_items_debtors": "Sum of open customer invoices as of the date = balance of account 1100.",
-      "bank_balance_matches": "Balance per bank statement at the period end = balance of the bank account in the books.",
+      "bank_balance_matches": "For every bank account with money or bookings in the year: balance per bank at the period end = balance in the books, in the currency of the account.",
       "open_items_creditors": "Sum of open vendor bills less on-account payments as of the date = balance of account 2000.",
       "accruals_reversed": "Account 1300 and account 2300 are at zero on the first day after the period end.",
       "depreciation_within_limit": "Per asset: posted depreciation at most rate times book value (declining) or cost over useful life (straight line), pro rata to the months.",
       "vat_accounts_zero": "Accounts 1170, 1171 and 2200 are at zero at the period end; account 2201 carries the last settlement.",
       "vat_declared_equals_books": "Sum of Ziffer 399 = credits on account 2200; sum of Ziffer 400 and 405 = debits on accounts 1170 and 1171.",
-      "umsatzabstimmung": "Revenue per income statement minus accruals plus asset disposals = sum of Ziffer 200 of the returns.",
+      "umsatzabstimmung": "Revenue per income statement minus accruals plus asset disposals plus Ziffer 235 = sum of Ziffer 200 of the returns.",
       "tax_provision_plausible": "Posted tax provision within five percent of the provision per formula (profit times rate over one plus rate, less instalments paid).",
       "balance_equation": "Sum of assets = sum of liabilities and equity as of the date; sum of debits = sum of credits over the period.",
       "prior_year_comparison": "Per income account: a note when the change against the prior year exceeds fifty percent AND five thousand francs.",
       "capital_loss": "Equity at least half of capital and statutory reserves."
     },
     "choiceConsequence": {
-      "yes": "The related steps are added.",
-      "no": "The related steps are dropped.",
       "legalForm": {
         "einzelfirma": "No tax provision, no general meeting.",
         "gmbh": "Tax provision, capital-loss check and members' meeting are added.",
-        "ag": "Tax provision, capital-loss check and general meeting are added."
+        "ag": "Tax provision, capital-loss check and general meeting are added.",
+        "genossenschaft": "Tax provision, capital-loss check and approval by the general meeting are added.",
+        "verein": "Approval by the general assembly is added. TILL proposes no tax provision.",
+        "stiftung": "Approval by the foundation board is added. TILL proposes no tax provision."
       },
       "vatMethod": {
         "effektiv": "Settling the VAT accounts, turnover and input tax reconciliation are added.",
         "saldo": "Settling the VAT accounts and the turnover reconciliation are added.",
         "none": "The whole VAT block is dropped."
       }
+    },
+    "seal": {
+      "salesOne": "1 sale of {amount} is not booked yet.",
+      "sales": "{count} sales of {amount} are not booked yet.",
+      "othersOne": "1 fee or transfer of {amount} is not booked yet.",
+      "others": "{count} fees and transfers of {amount} are not booked yet.",
+      "payout": "Only the payout books that, and after the close it no longer can.",
+      "rates": "The rate for {currencies} at {date} is missing. The exchange difference is not booked.",
+      "refused": "The exception is for this year only and is recorded.",
+      "anyway": "Close anyway",
+      "override": "Close as an exception",
+      "reason": "Reason"
+    },
+    "column": {
+      "checklist": "Checklist",
+      "period": "Period",
+      "start": "Start",
+      "status": "Status",
+      "progress": "Progress"
     }
   }
 }

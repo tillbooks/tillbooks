@@ -29,7 +29,7 @@
  *     of the AST. This suite pairs an engine export against JSON CATALOGUE KEYS resolved down a
  *     dotted path, because `diagnostics.read` is stored nested. Same idea, different machinery.
  *   - Two of the three tests here are not engine-to-Studio comparisons at all. Locale-to-locale key
- *     parity and per-GROUP label coverage are properties of the catalogues themselves, and they have
+ *     parity and the labels of areas and templates are properties of the catalogues themselves, and they have
  *     no home in a file about mirrored enumerations.
  *   - The capability enum is A24's, and this suite sits with A24's other guards, which is where
  *     somebody changing `CAPABILITIES` will actually be looking.
@@ -42,7 +42,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { CAPABILITIES, CAPABILITY_IDS } from '../../dist/core/access/index.js';
+import { AREA_TABLE, AREA_WORDS, CAPABILITY_IDS, ROLE_AREAS, ROLE_TEMPLATE_IDS } from '../../dist/core/access/index.js';
 
 /** The Studio's per-surface message catalogues, one per locale. */
 const CATALOGUES = ['en', 'de-CH'];
@@ -81,34 +81,26 @@ test('A24: every capability id has a label in every Studio catalogue', () => {
   assert.deepEqual(missing, [], 'tStrict throws in dev on each of these, taking the whole Roles tab down');
 });
 
-test('A24: every capability GROUP has a label, and the Studio renders all of them', () => {
-  // A group the engine sends and the Studio does not know does not throw: `GROUP_ORDER` simply never
-  // asks for it, so its whole block of checkboxes vanishes silently. That is the worse failure of the
-  // two, because a checkbox nobody can see is a permission nobody can grant, and nothing says so.
-  const groups = [...new Set(CAPABILITIES.map((c) => c.group))];
-  assert.ok(groups.length >= 3, `only ${groups.length} groups were derived; the filter is wrong`);
-
-  const missing = [];
-  for (const locale of CATALOGUES) {
+test('US-A24.29: every area, word, step and template of the engine has a label in both languages', () => {
+  // The page draws whatever `list_roles` sends: an area without a label takes the open role down (tStrict), and a
+  // template without one is a line in the menu that names nothing.
+  const needed = [
+    ...ROLE_AREAS.map((a) => `members.areaName.${a}`),
+    ...[...AREA_WORDS, 'teilweise'].map((w) => `members.word.${w}`),
+    ...[...new Set(AREA_TABLE.flatMap((e) => [...e.ticks, ...e.rights.map((r) => r.step)]))].map((x) => `members.step.${x}`),
+    ...ROLE_TEMPLATE_IDS.map((x) => `members.roles.template.${x}`),
+  ];
+  assert.ok(needed.length > 35, `only ${needed.length} labels were derived; the engine's table was not read`);
+  const missing = CATALOGUES.flatMap((locale) => {
     const catalog = catalogue(locale);
-    for (const group of groups) {
-      const label = lookup(catalog, `members.roles.group.${group}`);
-      if (typeof label !== 'string' || label.length === 0) missing.push(`${locale}: members.roles.group.${group}`);
-    }
-  }
-  assert.deepEqual(missing, [], 'these groups have no label');
+    return needed.filter((key) => !lookup(catalog, key)).map((key) => `${locale}: ${key}`);
+  });
+  assert.deepEqual(missing, []);
 
-  // And the surface's own render order covers every group. Read out of the source rather than
-  // imported, because `Members.tsx` is TSX and this is a node:test suite over `dist/`.
-  const source = readFileSync(new URL('../../app/src/surfaces/Members/Members.tsx', import.meta.url), 'utf8');
-  const declared = /const GROUP_ORDER: readonly RegistryEntry\['group'\]\[\] = \[([^\]]*)\]/.exec(source);
-  assert.ok(declared !== null, 'GROUP_ORDER could not be read out of Members.tsx; this guard is measuring nothing');
-  const rendered = [...declared[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
-  assert.deepEqual(
-    [...rendered].sort(),
-    [...groups].sort(),
-    'GROUP_ORDER and the engine registry disagree, so a block of checkboxes renders nowhere',
-  );
+  // And no area the engine does not know keeps a label nobody will ever see.
+  for (const locale of CATALOGUES) {
+    assert.deepEqual(Object.keys(lookup(catalogue(locale), 'members.areaName')).sort(), [...ROLE_AREAS].sort(), locale);
+  }
 });
 
 test('A24: the two catalogues carry the same capability keys as each other', () => {

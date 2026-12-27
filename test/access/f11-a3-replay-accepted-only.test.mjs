@@ -11,6 +11,10 @@ import { getAction } from '../../dist/api/registry.js';
 import { resolveServedActor } from '../../dist/api/session.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
+// Verwaltung unit 2: the local agent seat is governed and never writes access on a provisioned book (person_only); the
+// local owner here is the studio seat, the file holder in person.
+const localOwnerDeps = () => ({ ...freshDeps(), actor: 'studio' });
+
 const call = (deps, name, input) => getAction(name).run(deps, input);
 
 function served(deps, subject) {
@@ -25,7 +29,7 @@ function invite(deps, workspaceId, role, key) {
 }
 
 test('A3: a redeemed token replayed after revoke is refused, not a silent ok that seats nobody', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const first = invite(deps, workspaceId, 'bookkeeper', 'i1');
   const redeemed = call(served(deps, BOB), 'accept_invite', { token: first.token });
@@ -42,7 +46,7 @@ test('A3: a redeemed token replayed after revoke is refused, not a silent ok tha
 });
 
 test('A3: a redeemed token replayed after revoke-then-re-invite is refused while the new invite stays PENDING', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const first = invite(deps, workspaceId, 'bookkeeper', 'i1');
   call(served(deps, BOB), 'accept_invite', { token: first.token });
@@ -64,7 +68,7 @@ test('A3: a redeemed token replayed after revoke-then-re-invite is refused while
 });
 
 test('A3: a legitimate replay of an ACCEPTED token still settles to ok (idempotency preserved)', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const first = invite(deps, workspaceId, 'viewer', 'i1');
   const redeemed = call(served(deps, BOB), 'accept_invite', { token: first.token });

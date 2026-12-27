@@ -46,6 +46,11 @@ const srcRoot = join(repoRoot, 'src');
  */
 const ALLOWLIST = [
   {
+    file: 'src/core/access/accessGate.ts',
+    query: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE ? AND name <> ?",
+    reason: 'The access gate drops its own stale hashed UPDATE trigger (a column was added since); it reads triggers, never a table.',
+  },
+  {
     file: 'src/core/landscape/copy.ts',
     query: "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'sqlite_stat%'",
     reason: 'D259: the ANALYZE statistics tables of a copy (SQLite internal, never a TILL or tool table) are emptied before VACUUM INTO and gated after.',
@@ -72,6 +77,11 @@ const ALLOWLIST = [
     reason: 'an emptiness probe (a brand-new file has no schema at all); it lists nothing.',
   },
   {
+    file: 'src/core/store/sqlite-store.ts',
+    query: "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite~_%' ESCAPE '~' ORDER BY rowid",
+    reason: '`freshSchemaSql` reads a scratch database it just filled with SCHEMA_SQL, never a book: every object in it is TILL\'s.',
+  },
+  {
     file: 'src/core/store/migrations.ts',
     query:
       "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'journal_line' AND sql IS NOT NULL AND type IN ('index', 'trigger') ORDER BY type, name",
@@ -81,6 +91,11 @@ const ALLOWLIST = [
     file: 'src/core/store/migrations.ts',
     query: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'journal_line'",
     reason: 'the journal_line rebuild re-reads the triggers of that ONE named TILL table.',
+  },
+  {
+    file: 'src/core/store/migrations.ts',
+    query: "SELECT sql FROM sqlite_master WHERE tbl_name = 'fx_revaluation' AND type IN ('index', 'trigger') AND sql IS NOT NULL",
+    reason: 'the generation-36 rebuild of fx_revaluation recreates the indexes and triggers of that ONE named TILL table.',
   },
   {
     file: 'src/core/store/migrations.ts',
@@ -109,6 +124,20 @@ const ALLOWLIST = [
     file: 'src/api/healthz.ts',
     query: 'SELECT COUNT(*) AS n FROM sqlite_master',
     reason: 'the /healthz readability probe (D263): one read proves the open book answers; it lists nothing and its count is never used.',
+  },
+  {
+    file: 'src/core/store/migrations.ts',
+    query: "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = ? AND sql IS NOT NULL AND type IN ('index', 'trigger') ORDER BY type, name",
+    reason: 'The rebuild of Lohn L4 (R-L66) keeps the indexes and triggers of the one named table it rebuilds, to create them again: never a table.',
+  },
+  {
+    file: 'src/core/store/migrations.ts',
+    query: "SELECT name FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger')",
+    reason: 'The same rebuild checks that every index and trigger of that one table is back: never a table.',
+  },  {
+    file: 'src/core/sales/erasedName.ts',
+    query: "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql LIKE '%BEFORE UPDATE ON%' AND sql NOT LIKE '%BEFORE UPDATE OF%' AND sql NOT LIKE '%WHEN%' LIMIT 1",
+    reason: 'C00 US-C00.9: asks of ONE named table whether a trigger refuses every change, to say why an erased name still stands there (append_only_history). It lists no table; the tables it is asked about come from tillTables.',
   },
 ];
 

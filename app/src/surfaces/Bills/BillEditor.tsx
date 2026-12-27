@@ -85,16 +85,22 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
+import { useKept, useKeptDay, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatDate, formatMoney } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { ErrorBanner, Skeleton, refusalText } from '../../components/states';
+import { Note } from './BillPanel';
 import { IconButton } from '../../components/IconButton';
 import { Field } from '../../components/Field';
+import { focusFirstInvalid } from '../../components/useFocusTrap';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Select } from '../../components/Select';
 import { useIdempotencyKey } from '../../lib/idempotency';
+import { useSetting } from '../../lib/useSetting';
 import { useCan, useCapabilities, CAP } from '../../lib/capabilities';
+import { termsWords } from '../../lib/paymentTerms';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 // kr-head-preview-ccy: the base equivalent of a foreign bill is the ENGINE's own conversion (the
 // function `postEntry` books a foreign side total with), imported, never a second multiplication here.
@@ -108,11 +114,13 @@ import { PlusGlyph } from '../Journal/glyphs';
 // A17's detail is not refactored, only given this one mount (spec §6, cross-ref D02 §6).
 import { BillMatchPanel } from '../Purchasing/BillMatchPanel';
 import { LandedCostFromBill } from '../LandedCosts/LandedCostFromBill';
+import { useNewOwnFields } from '../Customization/NewOwnFields';
 import { LinkedFiles } from '../Files/LinkedFiles';
 import { EvvSlot } from '../GoodsReceipt/EvvSlot'; // D236 ek-ch-evv (area 06's seam): the eVV of a posted bill.
 import { BillHistory, parseHistory } from './BillHistory';
 import { BillCorrections } from './BillCorrections';
 import { CodingChip } from './CodingChip';
+import { TypoMark, useBillTypos } from './billTypo';
 import {
   defaultDueDate,
   dueDateBasis,
@@ -130,6 +138,7 @@ import {
   type VendorBill,
   type VendorOption,
 } from './model';
+import { holdMoved } from './holdCheck';
 
 export interface BillEditorProps {
   /** The bill being viewed, or null to capture a new one. An existing bill is read-only. */
@@ -153,6 +162,8 @@ export interface BillEditorProps {
   onChanged?: (billId: string) => void;
   /** A49: "Gutschrift erfassen" from this bill, its credit form with the bill prefilled. */
   onCreateCredit?: (billId: string) => void;
+  /** D340: what stayed with the bill this draft replaces, by the engine's names. */
+  leftBehind?: readonly string[];
 }
 
 /**
@@ -182,10 +193,16 @@ interface Options {
    * when none is set. A vendor with no terms of its own falls due after it, in the engine and here.
    */
   workspaceTermsDays: number | null;
+  workspaceTermsRule: string | undefined;
   accounts: AccountOption[];
   taxCodes: TaxCodeOption[];
   costCenters: CostCenterOption[];
   projects: ProjectOption[];
+}
+
+/** How stored terms are counted, as the engine names it: absent for plain days. */
+function ruleOf(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
 }
 
 /** A whole, non-negative day count, or null: the only shape a Zahlungsfrist can take. */
@@ -198,7 +215,7 @@ function InfoTip({ label, children }: { label: string; children: ReactNode }) {
   return <IconButton icon="info" small name={label} context={children} />;
 }
 
-export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCreateCredit }: BillEditorProps) {
+export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCreateCredit, leftBehind = [] }: BillEditorProps) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -211,6 +228,9 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
    * decides, and it does not consult this line.
    */
   const canPost = useCan(CAP.post);
+  const holdsCancel = useCan(CAP.cancelBookings);
+  // Discarding a draft cancels no booking.
+  const canVoid = canPost && (bill?.status === 'draft' || holdsCancel);
   /**
    * kr-list-void: Stornieren (and Entwurf verwerfen, the same verb on a draft) asks first, in place in
    * the drawer, and offers an optional reason exactly when the workspace setting `audit.ask_reason` is
@@ -239,36 +259,49 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
   // A draft is edited in place (`update_vendor_bill_draft`); a posted or void bill is read-only. See the header.
   const readOnly = bill !== null && bill.status !== 'draft';
   const isDraft = bill !== null && bill.status === 'draft';
+  // US-D00.14a: a draft with lines keeps its account, amount and VAT code on them; the head shows them, and sends none.
+  const hasLines = (bill?.lineCount ?? 0) > 0;
+  const lineOwned = readOnly || hasLines;
 
-  const [vendorId, setVendorId] = useState(bill?.vendorId ?? '');
-  const [billDate, setBillDate] = useState(bill?.billDate ?? todayIso());
+  const kept = useKeptForm(workspaceId, 'bills.new', {
+    on: bill === null,
+    // The person calls it another bill, lets it go or takes it back: what was said about the earlier save goes with it.
+    onAct: () => {
+      setFailure(null);
+      setCaptured(null);
+    },
+  });
+  const [vendorId, setVendorId] = useKept(kept, 'vendorId', bill?.vendorId ?? '');
+  const [billDate, setBillDate] = useKeptDay(kept, 'billDate', bill?.billDate ?? todayIso());
   /**
    * The Fälligkeit the person (or the stored bill) set, or null while it follows the vendor's
    * Zahlungsfrist. An empty string is a cleared field and sends no `dueDate`, as a blank field always did.
    */
-  const [dueOverride, setDueOverride] = useState<string | null>(bill === null ? null : (bill.dueDate ?? ''));
-  const [vendorReference, setVendorReference] = useState(bill?.vendorReference ?? '');
-  const [amount, setAmount] = useState(
+  const [dueOverride, setDueOverride] = useKept<string | null>(kept, 'dueOverride', bill === null ? null : (bill.dueDate ?? ''));
+  const [vendorReference, setVendorReference] = useKept(kept, 'vendorReference', bill?.vendorReference ?? '');
+  const [amount, setAmount] = useKept(
+    kept,
+    'amount',
     bill === null ? '' : minorToInput(bill.amountIsGross ? bill.grossMinor : bill.netMinor),
   );
-  const [amountIsGross, setAmountIsGross] = useState(bill?.amountIsGross ?? true);
+  const [amountIsGross, setAmountIsGross] = useKept(kept, 'amountIsGross', bill?.amountIsGross ?? true);
   /**
    * US-A17.7 (kr-use-null-code): the MWST code the person chose, `none` being "keine MWST" chosen on
    * purpose, and '' nothing chosen yet (the engine refuses that with `needs_tax_code`). A stored bill
    * without a code reads as `none`, which is what it booked.
    */
-  const [taxCode, setTaxCode] = useState(bill === null ? '' : (bill.taxCode ?? 'none'));
-  const [expenseAccountId, setExpenseAccountId] = useState(bill?.expenseAccountId ?? '');
-  const [costCenterId, setCostCenterId] = useState(bill?.costCenterId ?? '');
-  const [projectId, setProjectId] = useState(bill?.projectId ?? '');
-  const [receiptRef, setReceiptRef] = useState(bill?.receiptRef ?? '');
+  const [taxCode, setTaxCode] = useKept(kept, 'taxCode', bill === null ? '' : (bill.taxCode ?? 'none'));
+  const [expenseAccountId, setExpenseAccountId] = useKept(kept, 'expenseAccountId', bill?.expenseAccountId ?? '');
+  const [costCenterId, setCostCenterId] = useKept(kept, 'costCenterId', bill?.costCenterId ?? '');
+  const [projectId, setProjectId] = useKept(kept, 'projectId', bill?.projectId ?? '');
+  const [receiptRef, setReceiptRef] = useKept(kept, 'receiptRef', bill?.receiptRef ?? '');
   /**
    * D237 (kr-head-supply-date, kr-head-note): the rarer head fields behind one "Mehr Angaben" toggle, open when the
    * bill already carries one. An empty field sends nothing (the supply date then follows the bill date).
    */
-  const [supplyOverride, setSupplyOverride] = useState(bill?.supplyDate !== null && bill?.supplyDate !== undefined && bill.supplyDate !== bill.billDate ? bill.supplyDate : '');
-  const [billTitle, setBillTitle] = useState(bill?.title ?? '');
-  const [note, setNote] = useState(bill?.note ?? '');
+  const [supplyOverride, setSupplyOverride] = useKept(kept, 'supplyOverride', bill?.supplyDate !== null && bill?.supplyDate !== undefined && bill.supplyDate !== bill.billDate ? bill.supplyDate : '');
+  const [billTitle, setBillTitle] = useKept(kept, 'billTitle', bill?.title ?? '');
+  const [note, setNote] = useKept(kept, 'note', bill?.note ?? '');
   const [moreOpen, setMoreOpen] = useState(supplyOverride !== '' || billTitle !== '' || note !== '');
   /**
    * kr-head-currency: the currency the person picked, or null while it follows the vendor's own
@@ -276,10 +309,15 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
    * only a typed rate is sent: an untouched field shows the rate the engine itself resolves for the
    * bill date, so what is shown is what the engine books either way.
    */
-  const [currencyChoice, setCurrencyChoice] = useState<string | null>(bill === null ? null : bill.currency);
-  const [fxRate, setFxRate] = useState(bill?.fxRate ?? '');
+  const [currencyChoice, setCurrencyChoice] = useKept<string | null>(kept, 'currencyChoice', bill === null ? null : bill.currency);
+  /** The currency an untouched field showed for this vendor: found again the bill keeps it, whatever the vendor has by then. */
+  const [shownCurrency, setShownCurrency] = useKept<{ vendorId: string; currency: string } | null>(kept, 'shownCurrency', null);
+  const [typedRate, setTypedRate] = useKept(kept, 'fxRate', bill?.fxRate ?? '');
   // A draft's stored rate is the person's own and is kept (and re-sent) as typed.
-  const [rateTyped, setRateTyped] = useState(bill !== null && bill.status === 'draft' && bill.fxRate !== null);
+  const [rateTyped, setRateTyped] = useKept(kept, 'rateTyped', bill !== null && bill.status === 'draft' && bill.fxRate !== null);
+  // The rate on file is read again for the entry on screen and never kept with it: it is nobody's typing.
+  const [fileRate, setFileRate] = useState(bill?.fxRate ?? '');
+  const fxRate = rateTyped ? typedRate : fileRate;
   const [rateAsOf, setRateAsOf] = useState<string | null>(null);
   // "+ Kostenstelle", "+ Projekt" and "+ Beleg" were pressed: the control shows, empty.
   const [costCenterOpen, setCostCenterOpen] = useState(false);
@@ -292,6 +330,15 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
     document.getElementById(focusId)?.focus();
     setFocusId(null);
   }, [focusId]);
+  // A stored bill shows and changes its own fields where it stands open, each with a click.
+  const own = useNewOwnFields(workspaceId, 'vendor_bill', kept, 'name', bill === null);
+  const ownNow = useRef(own);
+  ownNow.current = own;
+  const formRef = useRef<HTMLDivElement>(null);
+  const [invalidTick, setInvalidTick] = useState(0);
+  useEffect(() => {
+    if (invalidTick > 0 && formRef.current !== null) focusFirstInvalid(formRef.current);
+  }, [invalidTick]);
 
   const [options, setOptions] = useState<Options | null>(null);
   const [optionsError, setOptionsError] = useState<Err | null>(null);
@@ -305,8 +352,8 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
    * "Diese Rechnung ist schon erfasst." and offers to open THAT bill instead of closing or capturing again.
    */
   const [captured, setCaptured] = useState<string | null>(null);
-  /** The field sets of capture attempts whose outcome is unknown (the answer was lost): they may have landed. */
-  const uncertainCaptures = useRef<Set<string>>(new Set());
+  /** The field sets of capture attempts whose answer was lost, with the key each was sent under: they may have landed. */
+  const uncertainCaptures = useRef(new Map<string, unknown>());
 
   /**
    * False once the drawer is gone. The list remounts the drawer on a workspace switch (it is keyed by
@@ -347,7 +394,9 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
    * account (`bills.retention_account`, empty is off). Empty sends nothing; the engine prices and freezes it.
    */
   const [retentionOn, setRetentionOn] = useState(false);
-  const [retention, setRetention] = useState(bill !== null && bill.retentionMinor > 0 ? (bill.retentionMinor / 100).toFixed(2) : '');
+  const [retention, setRetention] = useKept(kept, 'retention', bill !== null && bill.retentionMinor > 0 ? (bill.retentionMinor / 100).toFixed(2) : '');
+  // One typed into a new bill always shows and always travels, also when the setting could not be read: it never leaves the bill unsaid.
+  const retentionShown = retentionOn || (bill === null && kept.stands('retention', retention.trim() !== ''));
   const retentionMinor = retention.trim() === '' ? null : parseAmountToMinor(retention);
   useEffect(() => {
     if (workspaceId === null) return undefined;
@@ -356,6 +405,24 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
       if (!live || isErr(response.body)) return;
       const setting = (response.body as { setting?: { key?: unknown; value?: unknown } }).setting;
       setRetentionOn(setting?.key === 'bills.retention_account' && typeof setting.value === 'string' && setting.value.trim() !== '');
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId]);
+  /**
+   * D340 (bills-vat): the VAT as the paper prints it, in one string tied to the figures it was typed beside. When the
+   * amount, its reading, the code or the day of supply moves, the tie breaks and the computed VAT stands again, as the engine rules.
+   */
+  const [vatMax, setVatMax] = useState(0);
+  const [vatOpen, setVatOpen] = useState(false);
+  useEffect(() => {
+    if (workspaceId === null) return undefined;
+    let live = true;
+    void client.call('settings_get', { workspaceId, key: 'bills.vat_change_max_rappen' }).then((response) => {
+      if (!live || isErr(response.body)) return;
+      const setting = (response.body as { setting?: { key?: unknown; value?: unknown } }).setting;
+      setVatMax(setting?.key === 'bills.vat_change_max_rappen' && typeof setting.value === 'number' ? setting.value : 0);
     });
     return () => {
       live = false;
@@ -420,7 +487,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
       const rawCodes = (codes.body as { taxCodes?: unknown }).taxCodes;
       const rawCenters = (centers.body as { costCenters?: unknown }).costCenters;
       const rawProjects = (projects.body as { projects?: unknown }).projects;
-      const rawProfile = (profile.body as { profile?: { defaultPaymentTermsDays?: unknown; baseCurrency?: unknown } }).profile;
+      const rawProfile = (profile.body as { profile?: { defaultPaymentTermsDays?: unknown; defaultPaymentTermsRule?: unknown; baseCurrency?: unknown } }).profile;
       const book = typeof rawProfile?.baseCurrency === 'string' && rawProfile.baseCurrency !== '' ? rawProfile.baseCurrency : 'CHF';
       const rawBanks = isErr(banks.body) ? [] : (banks.body as { bankAccounts?: unknown }).bankAccounts;
       const otherCurrency = (value: unknown) => typeof value === 'string' && value !== '' && value !== book;
@@ -436,15 +503,17 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
           .map((a) => ({ id: String(a.id ?? ''), number: String(a.number ?? ''), name: String(a.name ?? '') }))
           .filter((a) => a.id !== ''),
         workspaceTermsDays: termsOf(rawProfile?.defaultPaymentTermsDays),
+        workspaceTermsRule: ruleOf(rawProfile?.defaultPaymentTermsRule),
         // The VENDOR role, and `both` with it: a party can be a customer and a supplier, and A17
         // accepts either. A customer-only contact is filtered out here rather than refused later.
         vendors: (Array.isArray(rawContacts) ? rawContacts : [])
-          .map((c) => c as { id?: unknown; name?: unknown; partyRole?: unknown; paymentTermsDays?: unknown; defaultCurrency?: unknown })
+          .map((c) => c as { id?: unknown; name?: unknown; partyRole?: unknown; paymentTermsDays?: unknown; paymentTermsRule?: unknown; defaultCurrency?: unknown })
           .filter((c) => c.partyRole === 'vendor' || c.partyRole === 'both')
           .map((c) => ({
             id: String(c.id ?? ''),
             name: String(c.name ?? ''),
             paymentTermsDays: termsOf(c.paymentTermsDays),
+            paymentTermsRule: ruleOf(c.paymentTermsRule),
             defaultCurrency: typeof c.defaultCurrency === 'string' && c.defaultCurrency !== '' ? c.defaultCurrency : null,
           }))
           .filter((c) => c.id !== ''),
@@ -515,6 +584,11 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
    * carry one across a rate change); a new capture sends none, so the engine prices it at the bill date.
    */
   const supplyDate = supplyOverride !== '' ? supplyOverride : (bill?.supplyDate ?? billDate);
+  const vatBeside = JSON.stringify([amountMinor, amountIsGross, taxCode, supplyDate]);
+  const [vatTyped, setVatTyped] = useState<{ text: string; beside: string } | null>(() =>
+    bill?.taxStated === true ? { text: (bill.taxAmountMinor / 100).toFixed(2), beside: vatBeside } : null,
+  );
+  const statedVat = vatTyped !== null && vatTyped.beside === vatBeside && vatTyped.text.trim() !== '' ? parseAmountToMinor(vatTyped.text) : null;
   const previewSeq = useRef(0);
   const loadPreview = useCallback(async () => {
     const seq = ++previewSeq.current;
@@ -531,11 +605,14 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
       // "keine MWST" previews as no code at all; the bill itself sends `none`.
       ...(taxCode === '' || taxCode === 'none' ? {} : { taxCode }),
       supplyDate,
+      ...(statedVat === null ? {} : { statedTaxMinor: statedVat }),
     });
     if (!alive.current || seq !== previewSeq.current) return;
-    setPreview(isErr(response.body) ? null : parseVatPreview(response.body));
+    // A typed VAT the engine refuses keeps the line (and the field) on screen; saving says why it is refused.
+    if (!isErr(response.body)) setPreview(parseVatPreview(response.body));
+    else if (statedVat === null) setPreview(null);
     setPreviewing(false);
-  }, [client, workspaceId, amountMinor, amountIsGross, taxCode, supplyDate]);
+  }, [client, workspaceId, amountMinor, amountIsGross, taxCode, supplyDate, statedVat]);
 
   useEffect(() => {
     void loadPreview();
@@ -549,7 +626,16 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
   const currencyChoices = [baseCurrency, ...BILL_CURRENCIES.filter((c) => c !== baseCurrency)];
   const vendorCurrency = vendor?.defaultCurrency ?? null;
   const currency =
-    currencyChoice ?? (vendorCurrency !== null && currencyChoices.includes(vendorCurrency) ? vendorCurrency : baseCurrency);
+    currencyChoice ??
+    (shownCurrency !== null && shownCurrency.vendorId === vendorId
+      ? shownCurrency.currency
+      : vendorCurrency !== null && currencyChoices.includes(vendorCurrency)
+        ? vendorCurrency
+        : baseCurrency);
+  const vendorRead = vendor !== undefined;
+  useEffect(() => {
+    if (bill === null && kept.held && vendorRead && shownCurrency?.vendorId !== vendorId) setShownCurrency({ vendorId, currency });
+  }, [bill, kept.held, vendorRead, shownCurrency, vendorId, currency, setShownCurrency]);
   const foreign = currency !== baseCurrency;
   const rateScaled = foreign ? parseRate(fxRate) : null;
 
@@ -562,13 +648,13 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
   useEffect(() => {
     const seq = ++rateSeq.current;
     if (readOnly || workspaceId === null || !foreign || rateTyped) return;
-    setFxRate('');
+    setFileRate('');
     setRateAsOf(null);
     void client.call('get_exchange_rate', { workspaceId, currency, date: billDate }).then((response) => {
       if (!alive.current || seq !== rateSeq.current) return;
       if (isErr(response.body)) return;
       const answer = response.body as { rate?: unknown; rateAsOf?: unknown };
-      if (typeof answer.rate === 'string') setFxRate(answer.rate);
+      if (typeof answer.rate === 'string') setFileRate(answer.rate);
       if (typeof answer.rateAsOf === 'string') setRateAsOf(answer.rateAsOf);
     });
   }, [client, workspaceId, readOnly, foreign, currency, billDate, rateTyped]);
@@ -576,8 +662,9 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
   // derivation either way (`defaultDueDate`).
   const vendorTerms = vendor?.paymentTermsDays ?? null;
   const workspaceTerms = options?.workspaceTermsDays ?? null;
-  const dueBasis = dueDateBasis(vendorTerms, workspaceTerms);
-  const derivedDue = vendorId === '' ? '' : defaultDueDate(billDate, vendorTerms, workspaceTerms);
+  const termsRules = { contact: vendor?.paymentTermsRule, workspace: options?.workspaceTermsRule };
+  const dueBasis = dueDateBasis(vendorTerms, workspaceTerms, termsRules);
+  const derivedDue = vendorId === '' ? '' : defaultDueDate(billDate, vendorTerms, workspaceTerms, termsRules);
   const dueDate = dueOverride ?? derivedDue;
   // A cleared Fällig sends no `dueDate`, and the engine then stores its own default (critic L1): that date
   // is said under the empty field, so what is shown is what is stored. `defaultDueDate` is the one mirror.
@@ -589,9 +676,20 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
           ? t('bills.due.blankFromDefault', { date: formatDate(derivedDue) })
           : t('bills.due.blankFromTerms', { date: formatDate(derivedDue) })
       : null;
+  // D340 (bills-typo): what looks mistyped in the form as it stands, by field; empty while the check is off.
+  const typos = useBillTypos(workspaceId, !readOnly, {
+    billDate,
+    dueDate,
+    supplyDate: supplyOverride,
+    typedRate: foreign && rateTyped && rateScaled !== null ? fxRate.trim() : '',
+    currency,
+    today: todayIso(),
+  });
   // The (i) beside Fällig: which rule the date comes from, in one sentence.
   const dueSourceText =
-    dueBasis.source === 'contact'
+    dueBasis.rule !== 'days'
+      ? t(dueBasis.source === 'contact' ? 'bills.due.fromTermsRule' : 'bills.due.fromDefaultRule', { terms: termsWords(t, dueBasis.days, dueBasis.rule) })
+      : dueBasis.source === 'contact'
       ? dueBasis.days > 0
         ? t('bills.due.fromTerms', { days: dueBasis.days })
         : t('bills.due.immediate')
@@ -610,6 +708,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
       amountMinor: amountMinor ?? 0,
       amountIsGross,
       ...(taxCode === '' ? {} : { taxCode }),
+      ...(statedVat !== null ? { taxAmountMinor: statedVat } : bill?.taxStated === true ? { taxAmountMinor: null } : {}),
       expenseAccountId,
       ...(costCenterId === '' ? {} : { costCenterId }),
       ...(projectId === '' ? {} : { projectId }),
@@ -622,9 +721,9 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
       ...(foreign ? { currency } : {}),
       ...(foreign && rateTyped && fxRate.trim() !== '' ? { fxRate: fxRate.trim() } : {}),
       // kr-line-retention: a typed retention, or a cleared one on a draft that had one.
-      ...(retentionOn && retentionMinor !== null ? { retentionMinor } : retentionOn && retention.trim() === '' && (bill?.retentionMinor ?? 0) > 0 ? { retentionMinor: 0 } : {}),
+      ...(retentionShown && retentionMinor !== null ? { retentionMinor } : retentionOn && retention.trim() === '' && (bill?.retentionMinor ?? 0) > 0 ? { retentionMinor: 0 } : {}),
     }),
-    [vendorId, billDate, dueDate, vendorReference, amountMinor, amountIsGross, taxCode, expenseAccountId, costCenterId, projectId, receiptRef, supplyOverride, billTitle, note, foreign, currency, rateTyped, fxRate, retentionOn, retentionMinor, retention, bill],
+    [vendorId, billDate, dueDate, vendorReference, amountMinor, amountIsGross, taxCode, expenseAccountId, costCenterId, projectId, receiptRef, supplyOverride, billTitle, note, foreign, currency, rateTyped, fxRate, retentionOn, retentionShown, retentionMinor, retention, bill, statedVat],
   );
 
   /**
@@ -642,9 +741,9 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
    *  - A definite refusal stores nothing (`createVendorBill` and `recordExpense` refuse before their memo, or
    *    roll the memo back with the transaction), so the same key stays valid for the corrected retry.
    *
-   * The drawer remounts per workspace and per opening (it is keyed by both), so no key outlives its act.
+   * The key belongs to the entry (`lib/keptEntry.ts`): it is kept with a capture left half-typed, so a save whose answer was lost
+   * and that is sent again from the refilled drawer is still the same act. The three keys below are acts on a stored bill.
    */
-  const [captureKey] = useState(() => crypto.randomUUID());
   const postKey = useIdempotencyKey(['post', bill?.id ?? null]);
   const voidKey = useIdempotencyKey(['void', bill?.id ?? null]);
   const receiptKey = useIdempotencyKey(['receipt', bill?.id ?? null, receiptRef]);
@@ -675,8 +774,9 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
    */
   const draftFields = useMemo(() => {
     const { receiptRef: _receipt, ...rest } = fields as Record<string, unknown>;
+    if (hasLines) for (const owned of ['amountMinor', 'taxCode', 'taxAmountMinor', 'expenseAccountId']) delete rest[owned];
     return { ...rest, currency };
-  }, [fields, currency]);
+  }, [fields, currency, hasLines]);
   const draftQuestion = JSON.stringify(draftFields);
   const [savedDraft, setSavedDraft] = useState<string | null>(null);
   useEffect(() => {
@@ -687,15 +787,34 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
   const approveKey = useIdempotencyKey(['approve', bill?.id ?? null]);
   const rejectKey = useIdempotencyKey(['reject', bill?.id ?? null, rejectReason.trim()]);
 
+  /**
+   * The approval fingerprint of the figures this drawer SHOWS (critic 18.12.2026, F2). Stamped once, when the
+   * form fields are filled from the bill (the drawer mounts per bill id, and its fields are `useState`
+   * initialisers that never resync), and replaced only by the echo of a CHECKED save. A refreshed `bill` prop
+   * (the list re-read after another writer's edit) is NEVER adopted: its fingerprint belongs to figures this
+   * drawer does not show, so the engine refuses approval_version_mismatch and the approver reopens the bill.
+   *
+   * Critic round 2, R2-F1: `update_vendor_bill_draft` is a patch, so a field the drawer does not send (the
+   * Eingangsdatum, the QR reference, the lines, the payee IBAN in its own table) keeps whatever a second writer
+   * stored, and an unchecked echo would carry that change in under a fresh-looking stamp. So every save sends
+   * this stamp as `expectedFingerprint` (a compare-and-set in the engine's write transaction): the echo of a
+   * save the engine took is the shown bill plus this drawer's own edit, and only then is it adopted. A refused
+   * save (`approval_version_mismatch`) keeps the old stamp and shows the mismatch sentence: reopen and check.
+   * A ref, because Freigeben reads it right after `await saveDraft()` in the same click, before any re-render.
+   */
+  const shownFingerprint = useRef<string | null>(bill?.approvalFingerprint ?? null);
+
   /** Save the draft's edit. True when the engine took it (the drawer stays open on the saved draft). */
   const saveDraft = useCallback(async (): Promise<boolean> => {
     if (workspaceId === null || bill === null) return false;
     setSaving(true);
     setFailure(null);
+    const stamp = shownFingerprint.current;
     const response = await client.call('update_vendor_bill_draft', {
       workspaceId,
       vendorBillId: bill.id,
       ...draftFields,
+      ...(stamp !== null ? { expectedFingerprint: stamp } : {}),
       idempotencyKey: draftKey,
     });
     if (!alive.current) return false;
@@ -707,12 +826,16 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
       setFailure(response.body);
       return false;
     }
+    // The engine checked this write against `stamp`, so the echo is what the drawer showed plus its own edit.
+    const echoed = (response.body as { vendorBill?: { approvalFingerprint?: unknown } | null }).vendorBill?.approvalFingerprint;
+    shownFingerprint.current = typeof echoed === 'string' ? echoed : null;
     setSavedDraft(draftQuestion);
     onChanged?.(bill.id);
     return true;
   }, [client, workspaceId, bill, draftFields, draftKey, draftQuestion, onChanged]);
 
-  const holdKey = useIdempotencyKey(['hold', bill?.id ?? null, holdOpen ? holdReason : 'release']);
+  const asksHoldReason = useSetting(workspaceId, 'bills.hold_reason') === 'typed';
+  const holdKey = useIdempotencyKey(['hold', bill?.id ?? null, holdOpen ? holdReason : bill?.holdReason ?? null]);
   const writeOffKey = useIdempotencyKey(['writeoff', bill?.id ?? null, offsetAccountId]);
 
   const write = useCallback(
@@ -734,7 +857,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
       setFailure(null);
       setCaptured(null);
       const capture = action === 'create_vendor_bill' || action === 'record_expense';
-      const { idempotencyKey: _key, ...sentFields } = input;
+      const { idempotencyKey: sentKey, ...sentFields } = input;
       const sent = JSON.stringify(sentFields);
       const response = await client.call(action, { workspaceId, ...input });
       // The drawer is gone (closed, or remounted for another workspace): the answer speaks nowhere.
@@ -747,12 +870,16 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
           return;
         }
         // An answer that never came (or one this drawer does not know) may hide a write that landed.
-        if (capture && !DEFINITE_REFUSALS.has(refusal.error)) uncertainCaptures.current.add(sent);
+        if (capture && !DEFINITE_REFUSALS.has(refusal.error)) uncertainCaptures.current.set(sent, sentKey);
         // A carried-forward bill refuses the plain storno: the confirm turns into the Ausbuchung.
         if (action === 'void_vendor_bill' && refusal.error === 'migrated_needs_writeoff') setWriteOffNeeded(true);
         // US-A17.9: a missing rate names the rate field, and the keyboard lands in it.
         if (refusal.error === 'needs_fx_rate' || (refusal.error === 'invalid_input' && refusal.field === 'fxRate')) {
           setFocusId('bill-fx-rate');
+        }
+        if (capture && ownNow.current.refused(refusal)) {
+          setInvalidTick((n) => n + 1);
+          return;
         }
         // EVERY TYPED VALUE SURVIVES A REJECTION, deliberately: the write may have landed and lost its
         // response, so the operator has to be able to read what they sent, correct it and click again.
@@ -770,7 +897,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
               : undefined;
       // A success under a key whose earlier attempt carried OTHER fields and lost its answer may be the
       // engine replaying that earlier write: say the bill exists and open it, never close on it.
-      if (capture && ackId !== undefined && [...uncertainCaptures.current].some((other) => other !== sent)) {
+      if (capture && ackId !== undefined && [...uncertainCaptures.current].some(([other, key]) => key === sentKey && other !== sent)) {
         onSaved(ackId);
         setCaptured(ackId);
         return;
@@ -781,13 +908,28 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
     [client, workspaceId, onSaved, onClose],
   );
 
+  const lift = async (of: VendorBill) => {
+    if (workspaceId === null) return;
+    setSaving(true);
+    const moved = await holdMoved(client, workspaceId, of);
+    if (!alive.current) return;
+    if (moved !== null) {
+      setSaving(false);
+      setFailure(moved);
+      return;
+    }
+    await write('set_vendor_bill_hold', { vendorBillId: of.id, hold: false, idempotencyKey: holdKey });
+  };
+
+  // Without the supplier's number (a bill made from an order) the title says whose bill it is and of when, never its id.
+  const ref = bill?.vendorReference ?? [vendor?.name, bill === null ? undefined : formatDate(bill.billDate)].filter(Boolean).join(', ');
   // D237 (kr-head-own-number): a posted bill carries its own voucher number in the title.
   const title =
     bill === null
       ? t('bills.editor.newTitle')
       : bill.entryNumber !== null
-        ? t('bills.editor.titleNumbered', { ref: bill.vendorReference ?? bill.id, number: bill.entryNumber })
-        : t('bills.editor.title', { ref: bill.vendorReference ?? bill.id });
+        ? t('bills.editor.titleNumbered', { ref, number: bill.entryNumber })
+        : t('bills.editor.title', { ref });
 
   if (optionsError !== null) {
     return (
@@ -820,7 +962,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
   const showDue = vendorId !== '' || dueDate !== '';
   // The Beleg is the one live field of a POSTED bill (`attach_receipt`); elsewhere it waits behind "+ Beleg".
   const receiptLive = bill === null || bill.status === 'posted';
-  const showReceipt = receiptRef !== '' || receiptOpen || (bill !== null && bill.status === 'posted');
+  const showReceipt = kept.stands('receipt', receiptRef !== '') || receiptOpen || (bill !== null && bill.status === 'posted');
   const offerReceipt = bill === null && !showReceipt;
   // kr-head-currency (form group `currency`, `auto`): shown for a foreign bill, and on every capture in a
   // book with a bank account or a vendor in another currency; a CHF-only book asks nothing new.
@@ -865,6 +1007,10 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
       idempotencyKey: writeOffKey,
     });
   };
+  const sendCapture = (action: 'create_vendor_bill' | 'record_expense') => {
+    if (!own.ready()) return setInvalidTick((n) => n + 1);
+    void write(action, { ...fields, ...own.send(), idempotencyKey: kept.key() });
+  };
   const footer: ReactNode =
     bill !== null && confirmVoid && migrated ? (
       <>
@@ -905,8 +1051,8 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
         <button
           type="button"
           className="btn btn--danger"
-          disabled={saving || !canPost}
-          title={!canPost ? t('bills.requiresBookkeeper') : undefined}
+          disabled={saving || !canVoid}
+          title={!canVoid ? t('bills.requiresBookkeeper') : undefined}
           onClick={() => sendVoid(bill.id)}
         >
           {bill.status === 'draft' ? t('bills.voidConfirm.discardAction') : t('bills.voidConfirm.voidAction')}
@@ -919,7 +1065,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
           className="btn btn--ghost"
           disabled={!complete || saving || !canPost}
           title={!canPost ? t('bills.requiresBookkeeper') : undefined}
-          onClick={() => void write('create_vendor_bill', { ...fields, idempotencyKey: captureKey })}
+          onClick={() => sendCapture('create_vendor_bill')}
         >
           {t('bills.saveDraft')}
         </button>
@@ -928,7 +1074,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
           className="btn btn--primary"
           disabled={!complete || saving || !canPost}
           title={!canPost ? t('bills.requiresBookkeeper') : undefined}
-          onClick={() => void write('record_expense', { ...fields, idempotencyKey: captureKey })}
+          onClick={() => sendCapture('record_expense')}
         >
           {t('bills.post')}
         </button>
@@ -996,8 +1142,13 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
             void (async () => {
               // An edited draft is saved first, so what posts is what is on screen.
               if (draftDirty && !(await saveDraft())) return;
-              if (secondPerson) void write('approve_vendor_bill', { vendorBillId: bill.id, idempotencyKey: approveKey });
-              else void write('post_vendor_bill', { vendorBillId: bill.id, idempotencyKey: postKey });
+              // The fingerprint of what this drawer showed (the open, or the last CHECKED save echo): the engine
+              // posts that bill or refuses approval_version_mismatch, never a bill another writer changed in
+              // between. Freigeben and the plain Buchen below the threshold send it alike (round 4).
+              const fingerprint = shownFingerprint.current;
+              const stamp = fingerprint !== null ? { expectedFingerprint: fingerprint } : {};
+              if (secondPerson) void write('approve_vendor_bill', { vendorBillId: bill.id, idempotencyKey: approveKey, ...stamp });
+              else void write('post_vendor_bill', { vendorBillId: bill.id, idempotencyKey: postKey, ...stamp });
             })()
           }
         >
@@ -1024,6 +1175,11 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
             disabled={saving || !canPay}
             title={!canPay ? t('bills.needsPayRight') : undefined}
             onClick={() => {
+              // `bills.hold_reason = none`: the press holds, with who and when; under `typed` the reason comes first.
+              if (!asksHoldReason) {
+                void write('set_vendor_bill_hold', { vendorBillId: bill.id, hold: true, idempotencyKey: holdKey });
+                return;
+              }
               setConfirmVoid(false);
               setHoldOpen(true);
               setFocusId('bill-hold-reason');
@@ -1035,8 +1191,8 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
         <button
           type="button"
           className="btn btn--ghost"
-          disabled={saving || !canPost}
-          title={!canPost ? t('bills.requiresBookkeeper') : undefined}
+          disabled={saving || !canVoid}
+          title={!canVoid ? t('bills.requiresBookkeeper') : undefined}
           onClick={() => {
             setHoldOpen(false);
             setConfirmVoid(true);
@@ -1047,12 +1203,13 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
       </>
     ) : undefined;
 
-  // A stored value the pickers no longer offer (an archived centre, a retired code) still shows, by id.
-  const withStored = (list: { value: string; label: string }[], stored: string) =>
-    stored !== '' && !list.some((o) => o.value === stored) ? [...list, { value: stored, label: stored }] : list;
+  // A stored value the pickers no longer offer (an archived centre) still shows, and says that it left the list; a code or a
+  // currency is its own word. Of a new bill the picker says it by itself, and does not offer it again.
+  const withStored = (list: { value: string; label: string }[], stored: string, label = bill === null ? null : t('shell.kept.gone')) =>
+    label !== null && stored !== '' && !list.some((o) => o.value === stored) ? [...list, { value: stored, label }] : list;
 
   return (
-    <DetailDrawer open onClose={onClose} title={title} closeLabel={t('bills.close')} footer={footer}>
+    <DetailDrawer open onClose={onClose} title={title} closeLabel={t('bills.close')} footer={footer} {...(bill === null ? { kept } : {})}>
       {captured !== null && (
         // The capture already landed: say so in one sentence and open THAT bill, worded neutrally because
         // it may be a draft or a posted bill (critic L-a). Never auto-post it by id: its stored fields may
@@ -1067,6 +1224,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
         </div>
       )}
       {failure !== null && <ErrorBanner error={failure} message={billErrorMessage(t, failure)} />}
+      {leftBehind.length > 0 && <Note text={t('bills.panel.leftBehind', { items: leftBehind.map((k) => t(`bills.leftBehind.${k}`)).join(', ') })} />}
 
       {confirmVoid && bill !== null && migrated && (
         // US-A17.8: the carried-forward bill's storno is the Ausbuchung: one entry Dr 2000 against the
@@ -1114,15 +1272,16 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
         </div>
       )}
 
-      {held && bill !== null && (
+      {/* D342: papers hold a bill by themselves; its row lets it through with a reason. */}
+      {held && bill !== null && bill.heldByPapers !== true && (
         <p className="bill-frozen" role="status">
-          <span>{t('bills.hold.held', { reason: bill.holdReason ?? '' })}</span>
+          <span>{bill.holdReasonGiven === false ? t('bills.hold.heldPlain') : t('bills.hold.held', { reason: bill.holdReason ?? '' })}</span>
           <button
             type="button"
             className="btn btn--ghost btn--sm"
             disabled={saving || !canPay}
             title={!canPay ? t('bills.needsPayRight') : undefined}
-            onClick={() => void write('set_vendor_bill_hold', { vendorBillId: bill.id, hold: false, idempotencyKey: holdKey })}
+            onClick={() => void lift(bill)}
           >
             {t('bills.hold.release')}
           </button>
@@ -1193,7 +1352,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
         </p>
       )}
 
-      <div className="bill-form form-stack">
+      <div className="bill-form form-stack" ref={formRef}>
         <Field label={t('bills.vendor')}>
           <Select
             value={vendorId}
@@ -1223,14 +1382,8 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
         )}
 
         <div className="bill-pair">
-          <Field label={t('bills.billDate')} id="bill-date">
-            <input
-              className="field"
-              type="date"
-              value={billDate}
-              disabled={readOnly}
-              onChange={(event) => setBillDate(event.target.value)}
-            />
+          <Field label={t('bills.billDate')} id="bill-date" {...(typos.billDate === undefined ? {} : { hint: <TypoMark unusual={typos.billDate} /> })}>
+            <DateField draft value={billDate || null} disabled={readOnly} onChange={(iso) => setBillDate(iso ?? '')} />
           </Field>
 
           <Field label={t('bills.vendorReference')} id="bill-reference">
@@ -1242,6 +1395,8 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
             />
           </Field>
         </div>
+
+        {own.belowName}
 
         <div className="bill-more-head">
           <IconButton
@@ -1255,8 +1410,8 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
         </div>
         {moreOpen && (
           <div className="bill-more">
-            <Field label={t('bills.more.supplyDate')} id="bill-supply-date">
-              <input type="date" className="field" value={supplyOverride} disabled={readOnly} onChange={(event) => setSupplyOverride(event.target.value)} />
+            <Field label={t('bills.more.supplyDate')} id="bill-supply-date" {...(typos.supplyDate === undefined ? {} : { hint: <TypoMark unusual={typos.supplyDate} /> })}>
+              <DateField draft value={supplyOverride || null} disabled={readOnly} onChange={(iso) => setSupplyOverride(iso ?? '')} />
             </Field>
             <Field label={t('bills.more.title')} id="bill-title">
               <input className="field" value={billTitle} maxLength={200} disabled={readOnly} onChange={(event) => setBillTitle(event.target.value)} />
@@ -1267,7 +1422,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
           </div>
         )}
 
-        {(retentionOn || (bill !== null && bill.retentionMinor > 0)) && (
+        {(retentionShown || (bill !== null && bill.retentionMinor > 0)) && (
           <Field label={t('bills.retention')} id="bill-retention">
             <input
               className="field t-num"
@@ -1282,12 +1437,12 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
         )}
 
         <div className="bill-pair">
-          <Field label={t('bills.amount')} id="bill-amount">
+          <Field label={t('bills.amount')} id="bill-amount" {...(hasLines && !readOnly ? { info: t('bills.onLines') } : {})}>
             <input
               className="field t-num"
               inputMode="decimal"
               value={amount}
-              disabled={readOnly}
+              disabled={lineOwned}
               onChange={(event) => setAmount(event.target.value)}
             />
           </Field>
@@ -1307,7 +1462,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
                 checked={amountIsGross}
                 onChange={() => setAmountIsGross(true)}
               />
-              {t('bills.gross')}
+              {t(hasLines ? 'bills.linesGross' : 'bills.gross')}
             </label>
             <label htmlFor="bill-is-net">
               <input
@@ -1317,7 +1472,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
                 checked={!amountIsGross}
                 onChange={() => setAmountIsGross(false)}
               />
-              {t('bills.net')}
+              {t(hasLines ? 'bills.linesNet' : 'bills.net')}
             </label>
           </fieldset>
         </div>
@@ -1341,6 +1496,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
                 options={withStored(
                   currencyChoices.map((c) => ({ value: c, label: c })),
                   currency,
+                  currency,
                 )}
                 ariaLabel={t('bills.currency')}
               />
@@ -1360,11 +1516,13 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
                   value={fxRate}
                   disabled={readOnly}
                   aria-invalid={rateRefused || (fxRate.trim() !== '' && rateScaled === null) ? true : undefined}
+                  aria-describedby={typos.fxRate === undefined ? undefined : 'bill-fx-rate-typo'}
                   onChange={(event) => {
-                    setFxRate(event.target.value);
+                    setTypedRate(event.target.value);
                     setRateTyped(true);
                   }}
                 />
+                <TypoMark unusual={typos.fxRate} id="bill-fx-rate-typo" />
               </div>
             )}
           </div>
@@ -1373,7 +1531,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
         <Field label={t('bills.expenseAccount')}>
           <Select
             value={expenseAccountId}
-            disabled={readOnly || noAccounts}
+            disabled={lineOwned || noAccounts}
             onChange={chooseAccount}
             options={withStored(
               [
@@ -1396,7 +1554,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
                   id="bill-tax-code"
                   invalid={failure !== null && failure.error === 'needs_tax_code' && taxCode === ''}
                   value={taxCode}
-                  disabled={readOnly}
+                  disabled={lineOwned}
                   onChange={setTaxCode}
                   options={withStored(
                     [
@@ -1404,6 +1562,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
                       { value: 'none', label: t('bills.noVat') },
                       ...options.taxCodes.map((c) => ({ value: c.code, label: c.label })),
                     ],
+                    taxCode,
                     taxCode,
                   )}
                   ariaLabel={t('bills.vatCode')}
@@ -1421,15 +1580,15 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
                     </InfoTip>
                   )}
                 </span>
-                <input
+                <DateField
+                  draft
                   id="bill-due"
-                  className="field"
-                  type="date"
-                  value={dueDate}
+                  value={dueDate || null}
                   disabled={readOnly}
-                  aria-describedby={blankDueHint !== null ? 'bill-due-blank' : undefined}
-                  onChange={(event) => setDueOverride(event.target.value)}
+                  aria-describedby={blankDueHint !== null ? 'bill-due-blank' : typos.dueDate !== undefined ? 'bill-due-typo' : undefined}
+                  onChange={(iso) => setDueOverride(iso ?? '')}
                 />
+                <TypoMark unusual={typos.dueDate} id="bill-due-typo" />
                 {blankDueHint !== null && (
                   <span id="bill-due-blank" className="bill-hint">
                     {blankDueHint}
@@ -1520,6 +1679,8 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
             )}
           </div>
         )}
+
+        {own.group}
       </div>
 
       {/*
@@ -1534,8 +1695,33 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
               {t('bills.net')} <span className="t-money">{formatMoney(preview.netMinor, currency)}</span>
             </span>
             <span aria-hidden="true"> · </span>
-            <span>
-              {t('bills.vat')} <span className="t-money">{formatMoney(preview.taxMinor, currency)}</span>
+            <span className="bill-split-group">
+              {t('bills.vat')}{' '}
+              {vatOpen && `${currency} `}
+              {vatOpen ? (
+                <input
+                  className="field t-num bill-split-vat"
+                  inputMode="decimal"
+                  aria-label={t('bills.vatPaper')}
+                  value={vatTyped !== null && vatTyped.beside === vatBeside ? vatTyped.text : (preview.taxMinor / 100).toFixed(2)}
+                  autoFocus
+                  onChange={(event) => setVatTyped({ text: event.target.value, beside: vatBeside })}
+                  onBlur={() => setVatOpen(false)}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter') return;
+                    event.preventDefault();
+                    setVatOpen(false);
+                  }}
+                />
+              ) : (
+                <>
+                  <span className="t-money">{formatMoney(preview.taxMinor, currency)}</span>
+                  {statedVat !== null && <span className="bill-split-base"> {t('bills.vatStated')}</span>}
+                </>
+              )}
+              {vatMax > 0 && !vatOpen && !readOnly && !hasLines && preview.kind === 'input' && preview.deductible && preview.taxMinor !== 0 && (
+                <IconButton icon="edit" small name={t('bills.vatPaper')} context={t('bills.vatPaperMax', { max: vatMax })} onClick={() => setVatOpen(true)} />
+              )}
             </span>
             {preview.taxMinor !== 0 && !preview.deductible && (
               <InfoTip label={t('bills.preview.saldoInfo')}>{t('bills.preview.saldo')}</InfoTip>
@@ -1604,6 +1790,7 @@ const DEFINITE_REFUSALS: ReadonlySet<string> = new Set([
   'needs_fx_rate',
   'invalid_fx_rate',
   'archived_tax_code',
+  'tax_code_not_valid_yet',
   'vat_build_failed',
   'receipt_already_booked',
   'permission_denied',
@@ -1611,6 +1798,9 @@ const DEFINITE_REFUSALS: ReadonlySet<string> = new Set([
   'invalid_reference',
   'not_found',
   'idempotency_key_conflict',
+  'own_fields_missing',
+  'invalid_value',
+  'value_too_large',
 ]);
 
 /**
@@ -1627,6 +1817,8 @@ function billRefusalKey(error: Err): string | undefined {
     // The capture key already holds a bill (a draft or a posted one): said neutrally.
     case 'idempotency_key_conflict':
       return 'bills.error.alreadyCaptured';
+    case 'unsupported':
+      return reason === 'bill_with_lines' || reason === 'between_400_and_405' ? 'bills.kerr.severalCodes' : undefined;
     case 'needs_vendor':
       if (reason === 'party_role') return 'bills.error.vendorRole';
       if (reason === 'merged') return 'bills.error.vendorMerged';
@@ -1663,6 +1855,12 @@ function billRefusalKey(error: Err): string | undefined {
       return 'bills.error.invalidPaymentReference';
     case 'archived_tax_code':
       return 'bills.error.archivedTaxCode';
+    case 'vat_change_too_large':
+      return 'bills.error.vatChangeTooLarge';
+    case 'vat_change_not_possible':
+      return 'bills.error.vatChangeNotPossible';
+    case 'tax_code_not_valid_yet':
+      return 'bills.error.taxCodeNotValidYet';
     case 'vat_build_failed':
       return 'bills.error.vatBuildFailed';
     case 'posting_verification_failed':
@@ -1702,10 +1900,15 @@ function billRefusalKey(error: Err): string | undefined {
       return 'bills.error.needsApproval';
     case 'approval_by_drafter':
       return 'bills.error.approvalByDrafter';
+    // The bill changed between the read and the approval (another writer on the same book).
+    case 'approval_version_mismatch':
+      return 'bills.error.approvalVersionMismatch';
     case 'person_only':
       return 'bills.error.personOnly';
     case 'changes_payable':
       return 'bills.error.changesPayable';
+    case 'old_code_in_use':
+      return 'bills.kerr.oldCodeInUse';
     case 'nothing_to_move':
       return 'bills.error.nothingToMove';
     default:
@@ -1735,6 +1938,7 @@ export function billErrorMessage(t: (key: string, vars?: Record<string, string |
       currency: typeof error.currency === 'string' ? error.currency : '',
       date: typeof error.date === 'string' ? formatDate(error.date) : '',
       number: typeof error.number === 'string' ? error.number : '',
+      max: typeof error.maxMinor === 'number' ? error.maxMinor : '',
       batch: typeof error.batchId === 'string' ? error.batchId : '',
     },
     fallbackText: t('bills.error.unmapped', { code: error.error }),

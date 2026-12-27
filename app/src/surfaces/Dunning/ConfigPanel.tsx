@@ -19,8 +19,8 @@ import { useCan, CAP } from '../../lib/capabilities';
 import { useIdempotencyKey } from '../../lib/idempotency';
 import { useT } from '../../i18n';
 import { Field } from '../../components/Field';
-import { IconButton } from '../../components/IconButton';
 import { Select } from '../../components/Select';
+import { PageExplain } from '../../components/PageExplain';
 import type { DunningConfigView, DunningLevelConfig } from './model';
 
 export interface FeeAccountOption {
@@ -144,7 +144,7 @@ export function ConfigPanel({
           <fieldset key={i} className="dunning-config-level form-stack">
             <legend>
               {t(`dunning.level${i + 1}`)}
-              {i === 0 && <IconButton icon="info" small context={t('dunning.config.hint')} />}
+              {i === 0 && <PageExplain of="dunningLevels" />}
             </legend>
             <Field label={t('dunning.daysOverdue')}>
               <input
@@ -159,7 +159,7 @@ export function ConfigPanel({
             {/* K-60: the minimum spacing since the PREVIOUS letter. Level 1 has no previous level,
                 so it is gated by its days-overdue threshold alone and shows no spacing control. */}
             {i > 0 && (
-              <Field label={t('dunning.minInterval')} info={t('dunning.config.intervalHint')}>
+              <Field label={t('dunning.minInterval')} explain="dunningInterval">
                 <input
                   className="field"
                   type="number"
@@ -171,7 +171,7 @@ export function ConfigPanel({
               </Field>
             )}
             {/* D233 (US-A15.8): the new payment deadline this level's letter names. */}
-            <Field label={t('dunning.deadline')} info={t('dunning.config.deadlineHint')}>
+            <Field label={t('dunning.deadline')} explain="dunningDeadline">
               <input
                 className="field"
                 type="number"

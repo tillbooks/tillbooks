@@ -47,18 +47,6 @@
   font-feature-settings: 'tnum';
 }
 
-.env-policy {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--t-space-1);
-}
-
-.env-sanitize {
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  color: var(--t-text-dim);
-}
-
 .env-guard {
   display: inline-flex;
   align-items: center;
@@ -67,8 +55,7 @@
 }
 
 .env-guard--protected {
-  color: var(--t-warn);
-  font-weight: 600;
+  color: var(--t-text);
 }
 
 /* --- dialogs / drawers ------------------------------------------------------------------------ */

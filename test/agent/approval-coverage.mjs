@@ -55,10 +55,15 @@ export const TAGGED_EXCLUSIONS = Object.freeze({
   approve_drafted_actions: /^human-only: approveDraftedActions refuses every governed seat/,
   book_bank_lines: /^dispatch: every item is one book_bank_line run through the transport seam/,
   post_entries: /^dispatch: every item is one post_entry run through the transport seam/,
+  undo_bookings: /^dispatch: every item is one reverse_entry or reopen_bank_line run through the transport seam/,
   call_tool: /^dispatch: the named verb runs through the transport seam/,
   // D264: a personal API token is minted and revoked by a person only; the engine answers person_only
   // to every governed seat (an agent, a plugin call, a token), so no agent runs or drafts either.
   mint_api_token: /^human-only: mintApiToken refuses every governed seat/,
+  // Lohn L7: booking a wage run computed in TILL, and taking the booking back, answer person_only to every governed seat.
+  payroll_run_post: /^human-only \(Lohn L7/,
+  payroll_run_reverse: /^human-only \(Lohn L7/,
+  payroll_run_pay: /^human-only \(Lohn L7/,
   revoke_api_token: /^human-only: revokeApiToken refuses every governed seat/,
 });
 

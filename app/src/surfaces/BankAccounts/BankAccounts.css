@@ -24,6 +24,15 @@
   gap: var(--t-space-3);
 }
 
+/* The page rhythm (owner, 20.12.2026: big gaps between the table, the Bankkanal, the Kassen and the
+   feeds made the page scroll). Each section below the register sits ONE section step under what is
+   above it: the column's 24px gap plus 8px is the 32px "a section and the heading below it" of the
+   form and heading rhythm (DESIGN.md). It was 24px above the Bankkanal and 72px (24 + 48) above the
+   Kassen and the feeds: three rhythms in one column. */
+.bank > :is(.bank-channel, .bank-settlement) {
+  margin-top: var(--t-space-1);
+}
+
 .bank-toggle,
 .bank-check {
   display: flex;
@@ -74,6 +83,14 @@
    be the only target. The Status word for an archived account sits beside it. */
 .bank-row-name {
   margin-right: var(--t-space-1);
+}
+
+/* The masked IBAN, its copy icon (words on hover) and the QR chip on one centred line, never taller
+   than the row: the icon cell gives up its block padding (DataTable.css). */
+.bank-iban-cell {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
 }
 
 .bank-iban {
@@ -443,6 +460,12 @@ ul.bank-channel-accounts {
   max-width: 80ch;
 }
 
+/* No channel yet: the empty list takes no slot in the section's column, so it adds no second 16px gap
+   between the empty sentence and the connect buttons. */
+.bank-channel-list:empty {
+  display: none;
+}
+
 .bank-channel-list {
   list-style: none;
   margin: 0;
@@ -692,7 +715,6 @@ ul.bank-channel-accounts {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
-  margin-top: var(--t-space-6);
 }
 .bank-settlement-head {
   display: flex;

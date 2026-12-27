@@ -132,3 +132,25 @@
   flex: 0 0 auto;
   font-size: var(--t-font-sm);
 }
+
+/* In an opened row: the top of the page, cut to the height the row has anyway. */
+.beleg-preview--bare { display: flex; flex-direction: column; }
+.beleg-preview--bare .beleg-preview__page {
+  position: relative;
+  flex: 1 0 var(--beleg-crop, 160px);
+  max-height: 320px;
+  padding: 0;
+  overflow: hidden;
+  background: var(--t-bg-elev);
+  border-radius: var(--t-radius-sm);
+  box-shadow: var(--t-shadow-card);
+}
+.beleg-preview--bare .beleg-preview__page > * { position: absolute; inset: 0 0 auto; }
+/* The viewer leaves a thin dark edge around the page: it falls outside the cut. */
+.beleg-preview--bare .beleg-preview__frame { inset: -4px -4px auto; width: calc(100% + 8px); height: auto; aspect-ratio: 1 / 1.6; pointer-events: none; }
+.beleg-preview--bare .beleg-preview__skeleton { height: 100%; }
+.beleg-preview--bare .beleg-preview__image { width: 100%; max-height: none; }
+.beleg-preview--bare .beleg-preview__page:has(.beleg-preview__state) { flex-basis: auto; box-shadow: none; }
+.beleg-preview--bare .beleg-preview__state { position: static; }
+.beleg-preview--bare .beleg-preview__foot { gap: 2px; font-size: var(--t-font-xs); }
+.beleg-preview--bare .beleg-preview__step { flex: 0 0 auto; padding: 0 6px; }

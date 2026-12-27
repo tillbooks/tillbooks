@@ -17,16 +17,19 @@
  * CONSEQUENCE, never a blocker (A11-G9). A block half-filled is refused inline, before anything is
  * saved or issued, because half an address is a mistake, not a deferral (A00's own rule).
  */
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 
 import { useT } from '../../i18n';
 import { isValidIban } from '../../../../src/core/setup/iban.js';
+import type { AddressValues } from '../Setup/profile/addressDraft';
 import type { ContactAddress, CreditorView } from './invoice';
 
 /** What the dialog must ask for. `customer` is null when the customer's address is complete. */
 export interface QrFixNeeds {
   iban: boolean;
   creditorAddress: boolean;
+  /** The address is settled, only the name typed beside it still waits (`IssueDialog`, somebody else's address was left). */
+  creditorName?: boolean;
   customer: { contactId: string; name: string } | null;
 }
 
@@ -45,23 +48,28 @@ export interface QrFixValues {
   customerCountry: string;
 }
 
-export type QrFixBlock = 'creditor' | 'iban' | 'customer';
+export type QrFixBlock = 'creditor' | 'creditorName' | 'iban' | 'customer';
+
+/** The fields that are asked for and saved now. */
+export const askedFields = (needs: QrFixNeeds): (keyof QrFixValues)[] => [...(needs.creditorAddress ? BLOCK_FIELDS.creditor : needs.creditorName === true ? BLOCK_FIELDS.creditorName : []), ...(needs.iban ? BLOCK_FIELDS.iban : []), ...(needs.customer !== null ? BLOCK_FIELDS.customer : [])];
 
 const BLOCK_FIELDS: Record<QrFixBlock, readonly (keyof QrFixValues)[]> = {
   creditor: ['creditorName', 'creditorStreet', 'creditorBuildingNo', 'creditorZip', 'creditorTown', 'creditorCountry'],
+  creditorName: ['creditorName'],
   iban: ['iban'],
   customer: ['customerStreet', 'customerHouseNo', 'customerZip', 'customerCity', 'customerCountry'],
 };
 
 /** The fields a block must carry to be saved. The house number is optional on a contact (IG v2.3). */
 const BLOCK_REQUIRED: Record<QrFixBlock, readonly (keyof QrFixValues)[]> = {
-  creditor: BLOCK_FIELDS.creditor,
+  creditor: BLOCK_FIELDS.creditor.filter((f) => f !== 'creditorBuildingNo'),
+  creditorName: ['creditorName'],
   iban: ['iban'],
   customer: ['customerStreet', 'customerZip', 'customerCity', 'customerCountry'],
 };
 
 export function hasQrFixNeeds(needs: QrFixNeeds | null | undefined): needs is QrFixNeeds {
-  return needs !== null && needs !== undefined && (needs.iban || needs.creditorAddress || needs.customer !== null);
+  return needs !== null && needs !== undefined && (needs.iban || needs.creditorAddress || needs.creditorName === true || needs.customer !== null);
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -93,6 +101,11 @@ export function initialQrFixValues(input: {
   };
 }
 
+/** The company's address as it stands in the form. */
+export const creditorAddressOf = (v: QrFixValues): AddressValues => ({ street: v.creditorStreet, buildingNo: v.creditorBuildingNo, zip: v.creditorZip, town: v.creditorTown, country: v.creditorCountry });
+/** The form with this address of the company in its fields; the rest stays as typed. */
+export const withCreditorAddress = (v: QrFixValues, a: AddressValues): QrFixValues => ({ ...v, creditorStreet: a.street, creditorBuildingNo: a.buildingNo, creditorZip: a.zip, creditorTown: a.town, creditorCountry: a.country || 'CH' });
+
 /** One call the editor makes before issuing, to the verb that owns the data. */
 export type QrFixCall =
   | { action: 'set_creditor_profile'; input: Record<string, unknown> }
@@ -112,11 +125,12 @@ export type QrFixPlan =
  */
 export function planQrFix(needs: QrFixNeeds, initial: QrFixValues, values: QrFixValues): QrFixPlan {
   const asked: QrFixBlock[] = [
-    ...(needs.creditorAddress ? (['creditor'] as const) : []),
+    ...(needs.creditorAddress ? (['creditor'] as const) : needs.creditorName === true ? (['creditorName'] as const) : []),
     ...(needs.iban ? (['iban'] as const) : []),
     ...(needs.customer !== null ? (['customer'] as const) : []),
   ];
-  const touched = asked.filter((b) => BLOCK_FIELDS[b].some((f) => values[f].trim() !== initial[f].trim()));
+  // The name alone waits only while it says something: emptied, it is given up and the stored one stays.
+  const touched = asked.filter((b) => (b !== 'creditorName' || values.creditorName.trim() !== '') && BLOCK_FIELDS[b].some((f) => values[f].trim() !== initial[f].trim()));
   if (touched.length === 0) return { kind: 'none' };
 
   const incomplete = touched.filter((b) => BLOCK_REQUIRED[b].some((f) => values[f].trim() === ''));
@@ -125,8 +139,8 @@ export function planQrFix(needs: QrFixNeeds, initial: QrFixValues, values: QrFix
 
   const calls: QrFixCall[] = [];
   const creditorInput: Record<string, unknown> = {};
+  if (touched.includes('creditor') || touched.includes('creditorName')) creditorInput.creditorName = values.creditorName.trim();
   if (touched.includes('creditor')) {
-    creditorInput.creditorName = values.creditorName.trim();
     creditorInput.address = {
       street: values.creditorStreet.trim(),
       buildingNo: values.creditorBuildingNo.trim(),
@@ -178,39 +192,49 @@ const CUSTOMER_INPUTS: readonly { field: keyof QrFixValues; key: string }[] = [
 export interface QrCompletionProps {
   needs: QrFixNeeds;
   values: QrFixValues;
-  onChange: (next: QrFixValues) => void;
+  onChange?: (next: QrFixValues) => void;
   disabled: boolean;
+  /** The host's own input for a field, instead of `values` and `onChange` (the document page: an entry of its draft). */
+  field?: (field: keyof QrFixValues, name: string, input: { id: string; autoComplete: string }) => ReactNode;
   /** The blocks the last confirm found incomplete, and whether the IBAN was not an IBAN. */
   incomplete: { blocks: QrFixBlock[]; invalidIban: boolean } | null;
+  /** Left empty, the invoice goes out without a payment part: said only where the company allows it. */
+  mayLeave?: boolean;
 }
 
 /** The inline completion form inside the issue dialog: only the blocks that are missing. */
-export function QrCompletion({ needs, values, onChange, disabled, incomplete }: QrCompletionProps) {
+export function QrCompletion({ needs, values, onChange, disabled, field: own, incomplete, mayLeave = false }: QrCompletionProps) {
   const t = useT();
   const base = useId();
-  const set = (field: keyof QrFixValues, value: string) => onChange({ ...values, [field]: value });
+  const set = (field: keyof QrFixValues, value: string) => onChange?.({ ...values, [field]: value });
   const input = (field: keyof QrFixValues, key: string, autoComplete = 'off') => {
     const id = `${base}-${field}`;
     return (
       <label key={field} className="documents-field" htmlFor={id}>
         <span>{t(key)}</span>
-        <input
-          id={id}
-          className="field"
-          type="text"
-          value={values[field]}
-          disabled={disabled}
-          autoComplete={autoComplete}
-          onChange={(e) => set(field, e.target.value)}
-        />
+        {own !== undefined ? (
+          own(field, t(key), { id, autoComplete })
+        ) : (
+          <input id={id} className="field" type="text" value={values[field]} disabled={disabled} autoComplete={autoComplete} onChange={(e) => set(field, e.target.value)} />
+        )}
       </label>
     );
   };
 
   return (
     <div className="documents-confirm-qrfix">
-      <p className="documents-confirm-qrfix-title">{t('invoice.qrFix.title')}</p>
-      <p>{t('invoice.qrFix.lead')}</p>
+      {/* A name typed beside an address that was given up waits to be stored: nothing is missing. */}
+      {(needs.creditorAddress || needs.iban || needs.customer !== null) && (
+        <>
+          <p className="documents-confirm-qrfix-title">{t('invoice.qrFix.title')}</p>
+          <p>
+            {t('invoice.qrFix.lead')}
+            {mayLeave && ` ${t('invoice.qrFix.leave')}`}
+          </p>
+        </>
+      )}
+      {/* The address is settled: the name alone is a field, not a box of its own. */}
+      {!needs.creditorAddress && needs.creditorName === true && input('creditorName', 'company.field.creditorName', 'organization')}
       {needs.creditorAddress && (
         <fieldset className="documents-confirm-qrfix-block" disabled={disabled}>
           <legend>{t('invoice.qrFix.creditorHeading')}</legend>

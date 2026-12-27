@@ -8,6 +8,7 @@
     "noWorkspaceHint": "Öffne zuerst eine Buchhaltung, dann siehst du deren Serien hier.",
     "needsPermission": "Dafür brauchst du das Recht «Ausstellen».",
     "search": "Serien suchen",
+    "more": "Weitere Aktionen",
     "rowActions": "Aktionen für {name}",
     "new": "Neue Serie",
     "saved": "Die Serie ist gespeichert.",
@@ -34,7 +35,7 @@
       "name": "Name",
       "customer": "Kunde",
       "interval": "Rhythmus",
-      "amount": "Betrag (netto)",
+      "amount": "Netto",
       "nextRun": "Nächste Rechnung",
       "status": "Status",
       "period": "Periode",
@@ -71,7 +72,6 @@
     },
     "history": {
       "title": "Erstellte Rechnungen",
-      "empty": "Diese Serie hat noch keine Rechnung erstellt. Die nächste Ausführung erstellt die erste.",
       "draft": "Entwurf öffnen",
       "skippedHint": "Ein wartender Entwurf gehört dir: stelle ihn von Hand aus oder verwirf ihn. Die Serie läuft in beiden Fällen von selbst weiter, und eine verworfene Periode wird nie erneut verrechnet.",
       "close": "Schliessen"
@@ -93,6 +93,7 @@
       "customDays": "Alle wie viele Tage?",
       "anchorDate": "Erste Rechnung am",
       "endDate": "Endet am (optional)",
+      "droppedDue": "Der neue Rhythmus lässt die offenen Perioden ab {date} weg. Erstelle ihre Rechnungen zuerst.",
       "maxOccurrences": "Höchstens so viele Rechnungen (optional)",
       "dueDays": "Zahlbar innert Tagen (optional)",
       "autoIssue": "Automatisch ausstellen",
@@ -101,6 +102,14 @@
       "autoIssueConfirm": "Automatisch ausstellen? Ab dem nächsten Lauf stellt TILL jede fällige Rechnung dieser Serie ohne Rückfrage aus und verbucht sie: fortlaufende Nummer, MWST und Buchung, ohne dass jemand sie vorher prüft.",
       "autoIssueConfirmAction": "Automatisch ausstellen",
       "autoIssueConfirmCancel": "Bei Entwürfen bleiben",
+      "autoSend": "Versand",
+      "autoSendOff": "Von Hand",
+      "autoSendOn": "Automatisch versenden",
+      "autoSendNoMail": "Dafür braucht TILL eine Mailverbindung. Bis eine da ist, bleibt jede Rechnung ausgestellt und wartet unter «Zu erledigen».",
+      "sendHeld": "Es wird nichts versendet, weil niemand Berechtigtes dahintersteht. Schalte es hier in deinem Namen wieder ein.",
+      "autoSendConfirmTitle": "Automatisches Versenden einschalten",
+      "autoSendConfirm": "Automatisch versenden? TILL schickt eine Rechnung dieser Serie nur dann selbst per E-Mail, wenn sie der letzten von Hand versendeten entspricht. Die erste, und jede, die abweicht, wartet auf dich.",
+      "autoSendConfirmCancel": "Von Hand versenden",
       "notes": "Bemerkungen",
       "save": "Speichern",
       "cancel": "Abbrechen",
@@ -117,13 +126,32 @@
     "error": {
       "needs_customer": "Wähle zuerst einen Kunden.",
       "needs_positions": "Die Serie braucht mindestens eine Position mit einem gültigen Preis.",
+      "needs_quantity": "Diese Menge ist keine Zahl. Schreibe zum Beispiel 1.5.",
+      "needs_number": "Das ist keine ganze Zahl. Schreibe zum Beispiel 12.",
+      "currency_mismatch": "Dieser Artikel hat keinen Preis in der Währung der Serie. Gib ihm beim Artikel einen Preis in dieser Währung oder nimm ihn als Text.",
+      "unit_factor_required": "Diese Einheit passt nicht zum Artikel. Wähle eine Einheit des Artikels oder leere das Feld.",
       "end_before_anchor": "Das Enddatum liegt vor der ersten Rechnung. Wähle ein Enddatum nach dem Startdatum.",
       "schedule_ended": "Diese Serie ist beendet und kann nicht mehr geändert werden. Lege bei Bedarf eine neue an.",
+      "period_spans_rate_change": "In dieser Periode ändert sich der MWST-Satz einer Position. Überspringe die Periode und schreibe eine Rechnung mit zwei Positionen: die Tage vor der Änderung und die Tage danach.",
+      "vat_change_in_period": "In diese Periode fällt der Eintritt in die MWST oder der Austritt. Überspringe die Periode und schreibe eine Rechnung mit zwei Positionen: die Tage ohne MWST und die Tage mit MWST.",
+      "vat_outside_duty": "Der Entwurf zeigt MWST für einen Tag, an dem die Firma nicht MWST-pflichtig ist. Öffne ihn, wähle dort «Keine MWST» und stelle ihn aus.",
+      "vat_change_in_period_ahead": "Diese Rechnung verrechnet mehrere Perioden im Voraus, und in eine spätere davon fällt der Eintritt in die MWST oder der Austritt. Setze «Perioden im Voraus» auf 1, dann gehen die Perioden davor einzeln raus. Ist die Periode mit dem Wechsel an der Reihe, überspringe sie und schreibe eine Rechnung mit zwei Positionen: die Tage ohne MWST und die Tage mit MWST.",
+      "line_ids_needed": "Eine Position dieser Serie hat inzwischen einen Rabatt oder eine Kostenstelle. Es wurde nichts gespeichert: Öffne die Serie neu.",
+      "unit_factor_invalid": "Eine Einheit passt nicht zum Artikel. Entferne diese Position und füge sie neu hinzu.",
+      "unit_factor_changed": "Der Inhalt einer Einheit hat sich geändert. Entferne diese Position und füge sie neu hinzu.",
+      "setting_off": "Weitere Einheiten sind ausgeschaltet. Entferne diese Position und füge sie neu hinzu.",
+      "discount_above_line": "Der Rabatt einer Position ist höher als ihr neuer Betrag. Es wurde nichts gespeichert: Prüfe Menge und Preis.",
+      "line_id_unknown": "Eine Position dieser Serie wurde inzwischen entfernt. Es wurde nichts gespeichert: Öffne die Serie neu.",
+      "serie_changed": "Die Serie wurde geändert, während ihr Entwurf entstand. Es wurde nichts erstellt, der nächste Lauf versucht es neu.",
+      "draft_diverged": "Der Entwurf dieser Periode wurde ausserhalb der Serie geändert, oder die Firma kommt aus einer Sicherung. Er geht darum nicht von selbst raus: Öffne ihn und stelle ihn aus oder verwirf ihn.",
+      "one_off_in_draft": "Eine einmalige Position ging inzwischen mit einem Entwurf. Es wurde nichts gespeichert: Ändere sie dort oder verwirf den Entwurf.",
+      "one_off_billed": "Eine einmalige Position ist inzwischen verrechnet. Es wurde nichts gespeichert: Öffne die Serie neu.",
+      "one_off_open": "Bei einer einmaligen Position ist noch etwas zu klären. Es wurde nichts gespeichert: Öffne die Serie neu.",
       "not_found": "Diese Serie gibt es nicht mehr.",
       "invalid_input": "Eine Eingabe ist ungültig. Prüfe Rhythmus und Daten.",
       "lineTaxCode": "Diese Position braucht einen MWST-Code, auch eine Leistung ohne Steuer (zum Beispiel ein Export).",
       "as_of_in_future": "Ein Datum in der Zukunft kann nicht ausgeführt werden.",
-      "period_locked": "Die Zielperiode ist gesperrt. Der Entwurf bleibt erhalten und wird nach dem Entsperren ausgestellt.",
+      "period_locked": "Die Periode ist gesperrt, es wurde nichts gebucht. Der Entwurf bleibt und wird ausgestellt, sobald das Rechnungsdatum in einer offenen Periode liegt.",
       "illegal_transition": "Der Beleg dieser Periode ist in einem anderen Zustand, als die Serie erwartet. Öffne ihn über die Historie.",
       "effectiveFrom": "Das Datum liegt vor der nächsten Rechnung.",
       "pendingChange": "Es wartet schon eine geplante Änderung. Warte sie ab oder ziehe sie zurück.",
@@ -136,6 +164,7 @@
       "advance": "Im Voraus",
       "arrears": "Im Nachhinein"
     },
+    "notReadAgain": "Die offene Serie liess sich nicht neu lesen: Öffne sie nochmals.",
     "skip": {
       "open": "Periode vom {date} überspringen",
       "reason": "Grund",
@@ -160,19 +189,23 @@
     },
     "preview": {
       "title": "Vorschau nächste Rechnung",
+      "next": "Nächste Rechnung {date}",
+      "nextPaused": "Nächste Rechnung {date}, erst nach dem Weiterführen",
+      "amount": "Betrag",
+      "totalDue": "Total, zahlbar bis {date}",
       "vat": "MWST",
-      "total": "Total",
-      "due": "fällig am {date}"
+      "total": "Total"
     },
     "upcoming": {
-      "title": "Nächste Läufe",
-      "due": "Lauf am",
+      "after": "Danach",
+      "each": "{amount} netto je Rechnung",
       "change": "Änderung",
       "skipped": "Ausgelassen",
       "refused": "Abgelehnt",
       "paused_unpaid": "Pausiert, unbezahlt"
     },
     "duplicated": "Kopie angelegt, ohne automatisches Ausstellen.",
+    "deleteAsk": "Serie «{name}» löschen?",
     "deleted": "Serie gelöscht.",
     "change": {
       "group": "Änderung",
@@ -202,7 +235,7 @@
     },
     "bulk": {
       "bar": "Auswahl",
-      "count": "{n} gewählt",
+      "count": "{n} ausgewählt",
       "run": "Fällige erstellen",
       "all": "Auswahl",
       "results": "Ergebnis der Auswahl",
@@ -262,8 +295,62 @@
       "recurringUnpaid": {
         "title": "{serie}: überfällige Rechnungen ({count})"
       },
+      "recurringRunErased": {
+        "title": "{serie}: keine Rechnung ab {period}, der Kontakt ist anonymisiert. Beende die Serie."
+      },
       "recurringRunFailed": {
         "title": "{serie}: Rechnung ab {period} nicht erstellt"
+      },
+      "recurringDraftBehind": {
+        "title": "{serie}: Der Entwurf ab {period} geht nicht von selbst raus"
+      },
+      "recurringUnsent": {
+        "title": "{serie}: Rechnung {number} nicht versendet"
+      },
+      "recurringSendUnknown": {
+        "title": "{serie}: Unklar, ob Rechnung {number} beim Kunden ankam"
+      },
+      "recurringSendFirst": {
+        "title": "{serie}: Rechnung {number} einmal selbst versenden, danach übernimmt TILL"
+      },
+      "recurringSendPrevious": {
+        "title": "{serie}: Rechnung {number} wartet, die davor ist nicht versendet"
+      },
+      "recurringSendCustomer": {
+        "title": "{serie}: Rechnung {number} wartet, Kunde oder Adresse geändert"
+      },
+      "recurringSendPositions": {
+        "title": "{serie}: Rechnung {number} wartet, Positionen oder Texte geändert"
+      },
+      "recurringSendMail": {
+        "title": "{serie}: Rechnung {number} wartet, Mailtext geändert"
+      },
+      "recurringSendCompany": {
+        "title": "{serie}: Rechnung {number} wartet, Angaben deiner Firma geändert"
+      },
+      "recurringSendTerms": {
+        "title": "{serie}: Rechnung {number} wartet, Zahlungsfrist geändert"
+      },
+      "recurringSendRhythm": {
+        "title": "{serie}: Rechnung {number} wartet, Rhythmus geändert"
+      },
+      "recurringSendOneOff": {
+        "title": "{serie}: Rechnung {number} wartet, sie enthält einmalige Positionen"
+      },
+      "recurringSendCatchUp": {
+        "title": "{serie}: Rechnung {number} wartet, sie wurde nachgeholt"
+      },
+      "recurringSendByHand": {
+        "title": "{serie}: Rechnung {number} wartet, der Lauf wurde von Hand gestartet"
+      },
+      "recurringSendBrokeOff": {
+        "title": "{serie}: Rechnung {number} wartet, TILL wurde beim Ausstellen unterbrochen"
+      },
+      "recurringSendNobody": {
+        "title": "{serie}: Automatisches Versenden ruht, niemand Berechtigtes steht dahinter"
+      },
+      "recurringOneOffOpen": {
+        "title": "{serie}: einmalige Positionen zu klären ({count})"
       },
       "recurringRunLocked": {
         "title": "{serie}: Rechnung ab {period} wartet, Periode gesperrt"
@@ -273,6 +360,9 @@
       },
       "recurringNoticeDue": {
         "title": "Letzter Kündigungstag für {serie}: {date}"
+      },
+      "recurringRenewalSoon": {
+        "title": "{serie} verrechnet am {date} ein ganzes Jahr"
       }
     }
   },
@@ -281,15 +371,12 @@
     "tabs": "Serien und Mandate",
     "tab": {
       "serien": "Serien",
-      "mandate": "Mandate"
+      "mandate": "Mandate",
+      "lager": "Lager"
     },
     "open": "{n} offen",
     "openDetail": "{serien} Serien, {mandate} Mandate",
     "monthly": "Pro Monat netto",
-    "monthlyHint": "Was die laufenden Serien und Mandate pro Monat netto verrechnen",
-    "gear": {
-      "serienColumns": "Spalten Serien",
-      "mandateColumns": "Spalten Mandate"
-    }
+    "monthlyHint": "Was die laufenden Serien und Mandate pro Monat netto verrechnen"
   }
 }

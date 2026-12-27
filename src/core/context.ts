@@ -16,6 +16,8 @@ import { systemIdGen } from './ids.js';
 import type { CapabilityPort, PeriodPort, AuditPort } from './ports.js';
 import { allowAllCapabilities, allPeriodsOpen, noAudit } from './ports.js';
 import type { IdentitySource } from './access/actors.js';
+import { hostOrigin } from './origin.js';
+import type { DispatchOrigin } from './origin.js';
 
 /**
  * The outbound email transport (OP4), an injected seam exactly like the clock and the ids.
@@ -34,6 +36,8 @@ export interface EmailRelayPort {
   send(msg: {
     to: string;
     subject: string;
+    /** The plain text of the mail, as the preview showed it, in the language of the paper (US-A11.24). */
+    body: string;
     pdfBase64: string;
   }): { ok: true } | { ok: false; reason: string };
 }
@@ -515,6 +519,13 @@ export interface WorkspaceContext {
   readonly workspaceId: string;
   readonly actor: string;
   /**
+   * G24 K6b (US-G24.46, ruling R40): where this dispatch began (a seat's request, a scheduler step, a rule's firing,
+   * a Vorschlag's release, a plugin, or the host). Carried unchanged by `{ ...ctx, actor }`; recorded by
+   * `enqueueDraftedAction` with every Vorschlag; judged by the origin gate of every verb `ORIGIN_RULES` names.
+   * `makeContext` defaults it to `host`, which no gated verb admits, so a context built without one fails closed.
+   */
+  readonly origin: DispatchOrigin;
+  /**
    * M01: the proxy-attested subject in served mode, absent on a local install. Carried so `whoami` can
    * name it (US-M01.4); NEVER consulted for authorization (the `actor` and A24 own that). A verb that
    * is not `whoami` has no business reading it.
@@ -525,6 +536,14 @@ export interface WorkspaceContext {
    * served mode). Additive; every existing caller reads `local_client`.
    */
   readonly identitySource?: IdentitySource | undefined;
+  /**
+   * Clause 5 (Verwaltung re-cut, section 2.1): the host handed this face the local-file grant (`localFileGrantFor`:
+   * a local, loopback bind, not served). Host-set from `ApiDeps.localFiles`, never from request input. Alone it
+   * proves nothing: `isFileHolder` also needs an explicit `local_client` identity and a seat that is not governed.
+   */
+  readonly fileHolder?: boolean | undefined;
+  /** Clause 5 (re-cut 10.2): the host declared itself an in-process embedder (`ApiDeps.embedder`). Never a face. */
+  readonly embedder?: boolean | undefined;
   readonly store: SqliteStore;
   readonly clock: Clock;
   readonly ids: IdGen;
@@ -556,8 +575,12 @@ export interface WorkspaceContext {
 export interface ContextOverrides {
   workspaceId: string;
   actor?: string;
+  /** G24 K6b: the dispatch origin; absent means `host`, admitted by no gated verb. */
+  origin?: DispatchOrigin;
   subject?: string;
   identitySource?: IdentitySource;
+  fileHolder?: boolean;
+  embedder?: boolean;
   clock?: Clock;
   ids?: IdGen;
   capabilities?: CapabilityPort;
@@ -577,10 +600,14 @@ export function makeContext(store: SqliteStore, o: ContextOverrides): WorkspaceC
   return {
     workspaceId: o.workspaceId,
     actor: o.actor ?? 'system',
+    // G24 K6b (ruling R43): fails closed. One mint row of its own in the origin census.
+    origin: o.origin ?? hostOrigin(),
     // M01: carried through only when the host set them (served mode). Under exactOptionalPropertyTypes
     // an explicit `undefined` differs from absent, and "absent" is what a local session reads.
     subject: o.subject,
     identitySource: o.identitySource,
+    ...(o.fileHolder === true ? { fileHolder: true } : {}),
+    ...(o.embedder === true ? { embedder: true } : {}),
     store,
     clock: o.clock ?? systemClock,
     ids: o.ids ?? systemIdGen,

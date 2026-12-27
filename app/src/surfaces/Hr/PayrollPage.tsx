@@ -17,8 +17,10 @@
  * page only pre-hides it and says a refusal in words. Per-person pay (the net-pay transfers) needs
  * `hr.payroll`, the master data's sensitive fields `hr.sensitive`, exactly as the engine gates them.
  */
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useState, type ReactNode } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 
+import { entryHref } from '../../lib/addresses';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useCan } from '../../lib/capabilities';
@@ -26,12 +28,16 @@ import { usePref } from '../../lib/prefs';
 import { useWorkspaceId } from '../../app/workspace';
 import { useI18n, formatMoney } from '../../i18n';
 import { formatCalendar, formatMonth } from '../../lib/format';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DateField } from '../../components/DateField';
+import { DataTable } from '../../components/DataTable';
+import { useJustAdded, useTableList, type TableColumn } from '../../components/TableList';
+import { SignedAmount } from '../../components/SignedAmount';
 import { Select } from '../../components/Select';
 import { IconButton } from '../../components/IconButton';
 import { Field } from '../../components/Field';
 import { EmptyState, ErrorBanner, refusalText } from '../../components/states';
 import { FileDrop } from '../../components/FileDrop';
+import { SizedBox, SizedBoxes } from '../../components/SizedBoxes';
 import { Status, type StatusKind } from '../../components/Status';
 import { Modal } from '../../components/Modal';
 import { Tabs } from '../../components/Tabs';
@@ -39,18 +45,23 @@ import { PageViewMenu } from '../../components/PageViewMenu';
 import { VOCABULARY } from '../../components/icons';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
-import { PayrollColumnMap, csvHeaders, type ColumnMapChoice } from './PayrollColumnMap';
+import { PayrollColumnMap, WageFileHelp, csvTable, decodeWageFile, fileRefusal, type ColumnMapChoice, type WageTable } from './PayrollColumnMap';
 import { PayrollReports, yearOf, type Year } from './PayrollReports';
 import { PayrollSettlements } from './PayrollSettlements';
 import { PayrollProfile } from './PayrollProfile';
 import { PayrollNetPay, asRun, useCanPayroll, type Run } from './PayrollNetPay';
-import { bookThisMonth, bookThisMonthNumber, bookThisYear, bookToday } from '../../lib/bookDay';
+import { PayrollClaims, asClaim, isListed, type NetClaim, type ReadClaims } from './PayrollClaims';
+import { bookThisMonth, bookThisMonthNumber, bookThisYear } from '../../lib/bookDay';
+import { useHeldOpen } from './listParts';
 
 const newKey = () => crypto.randomUUID();
 // The confirm's role, passed as a value the way LandedCosts does (the modal-role guard reads literals).
 const ALERT_DIALOG = 'alertdialog' as const;
 const AddGlyph = VOCABULARY.add.glyph;
 const chf = (rappen: number): string => formatMoney(rappen, 'CHF');
+const monthKey = (r: MonthRow): string => r.id;
+const lineKey = (l: PreviewLine & { rowIndex: number }): string => String(l.rowIndex);
+const NO_LINES: (PreviewLine & { rowIndex: number })[] = [];
 
 /** D173 (owner Q12): the run kinds of a wage journal, the engine's `WAGE_RUN_KINDS`. */
 const RUN_KINDS = ['regular', 'bonus', 'thirteenth', 'correction'] as const;
@@ -58,7 +69,7 @@ type RunKind = (typeof RUN_KINDS)[number];
 
 /** The page's four views: the tabs of layout A, the same four in C under the year's figures. */
 export type PayrollView = 'month' | 'settle' | 'people' | 'year';
-const VIEWS: readonly PayrollView[] = ['month', 'settle', 'people', 'year'];
+export const PAYROLL_VIEWS: readonly PayrollView[] = ['month', 'settle', 'people', 'year'];
 
 /** The two layouts of `payroll.page_layout` (owner pick 25.11.2026: A `rows` is the default). */
 export type PayrollLayout = 'rows' | 'split';
@@ -91,6 +102,10 @@ interface MonthRow {
   lineCount: number | null;
   wageCostRappen: number | null;
   run: Run | null;
+  /** The payment runs could not be read: whether the month is paid is not known. */
+  runUnread: boolean;
+  /** What people owe back for this month (`list_payroll_net_claims`), or null when it could not be read. */
+  claims: NetClaim[] | null;
   exportBefore: HandoffRow | null;
 }
 
@@ -143,13 +158,30 @@ function handoffRows(body: unknown): HandoffRow[] {
   }));
 }
 
-/** Q05: read a file as text (its header line feeds the column mapping step). */
-function fileToText(file: File): Promise<string> {
+/**
+ * The wage month the next file is most likely for: the one after the last standing regular journal, this month when
+ * nothing is booked yet, and null once this month is booked (a bonus or a correction: only the person knows its date).
+ */
+export function nextWageMonth(history: readonly HandoffRow[], thisMonth: string): string | null {
+  const booked = history
+    .filter((h) => h.type === 'posting' && (h.reversalEntryId ?? null) === null && (h.runKind ?? 'regular') === 'regular')
+    .map((h) => h.wageMonth ?? (h.entryDate ?? '').slice(0, 7))
+    .filter((m) => m !== '')
+    .sort();
+  const last = booked[booked.length - 1];
+  if (last === undefined) return thisMonth;
+  const [y, m] = last.split('-').map(Number) as [number, number];
+  const next = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+  return next <= thisMonth ? next : null;
+}
+
+/** Q05: read a wage file as text (it feeds the column mapping step). */
+function wageFileText(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error ?? new Error('read_failed'));
-    reader.onload = () => resolve(String(reader.result));
-    reader.readAsText(file);
+    reader.onload = () => resolve(decodeWageFile(reader.result as ArrayBuffer));
+    reader.readAsArrayBuffer(file);
   });
 }
 
@@ -167,11 +199,51 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
-/** A month's state, glyph AND words (never colour alone): reversed, paid, or booked with the payment open. */
-function stateOf(r: MonthRow): { kind: StatusKind; key: 'reversed' | 'paid' | 'booked' } {
-  if (r.reversed) return { kind: 'inactive', key: 'reversed' };
-  if (r.run !== null && r.run.status !== 'reversed') return { kind: 'success', key: 'paid' };
-  return { kind: 'pending', key: 'booked' };
+/** One part of a month's state: a word of `payroll.page.state`, with its amount. */
+interface StatePart { key: string; amountMinor: number }
+
+/**
+ * What the month's claims say, never left out beside another state: open, owed by the company, written off beyond the
+ * claim, or not read. Empty when no claim says anything that needs a person.
+ */
+function claimPartsOf(claims: NetClaim[] | null): StatePart[] {
+  if (claims === null) return [{ key: 'claimUnread', amountMinor: 0 }];
+  const sum = (of: (c: NetClaim) => number) => claims.reduce((n, c) => n + of(c), 0);
+  return [
+    { key: 'claimOpen', amountMinor: sum((c) => c.openMinor) },
+    { key: 'claimOwed', amountMinor: sum((c) => c.owedMinor) },
+    { key: 'claimExcess', amountMinor: sum((c) => c.excessMinor) },
+    { key: 'claimApart', amountMinor: sum((c) => c.apart?.amountMinor ?? 0) },
+  ].filter((p) => p.amountMinor > 0);
+}
+
+/**
+ * A month's state, glyph AND words (never colour alone): reversed, paid, a claim, or booked with the payment open. What
+ * its claims say stands beside each of them, also without a standing run: money came in or was written off before.
+ * A claim-only run paid nobody, so its month is never «Bezahlt»; a month that paid others and still holds an open claim
+ * is never «Bezahlt» alone.
+ */
+function stateOf(r: MonthRow): { kind: StatusKind; parts: StatePart[]; done: boolean } {
+  const word = (key: string): StatePart => ({ key, amountMinor: 0 });
+  const open = claimPartsOf(r.claims);
+  if (r.reversed) {
+    return { kind: open.length > 0 ? 'warn' : 'inactive', parts: [word('reversed'), ...open], done: false };
+  }
+  if (r.runUnread) return { kind: 'warn', parts: [word('runUnread'), ...open], done: false };
+  if (r.run === null || r.run.status === 'reversed') return { kind: open.length > 0 ? 'warn' : 'pending', parts: [word('booked'), ...open], done: false };
+  if (!r.run.claimOnly) return { kind: open.length > 0 ? 'warn' : 'success', parts: [word('paid'), ...open], done: open.length === 0 };
+  if (open.length > 0) return { kind: 'warn', parts: open, done: false };
+  if (!(r.claims ?? []).some(isListed)) return { kind: 'warn', parts: [word('claim')], done: false };
+  return { kind: 'success', parts: [word('claimSettled')], done: true };
+}
+
+/** What a run wired; a run whose every wage was kept for an advance or a claim wired nothing and says so. */
+function wiredOf(t: ReturnType<typeof useI18n>['t'], run: Run): string {
+  return run.nbOfTxs === 0 && !run.claimOnly ? t('netpay.nothingWired') : chf(run.fileTotalMinor);
+}
+
+function stateWordsOf(t: ReturnType<typeof useI18n>['t'], r: MonthRow): string {
+  return stateOf(r).parts.map((p) => t(`payroll.page.state.${p.key}`, { amount: chf(p.amountMinor) })).join(', ');
 }
 
 /** Newest wage month first; inside a month the regular run first, then the others by date. */
@@ -226,6 +298,7 @@ export const PayrollPage = forwardRef<PayrollPageHandle, { view: PayrollView; on
     const client = useClient();
     const workspaceId = useWorkspaceId();
     const canPost = useCan('post');
+    const canCancel = useCan('cancel_bookings');
     const canRead = useCan('hr.read');
     const canPayroll = useCanPayroll();
     const [layoutPref] = usePref<string>('payroll.page_layout');
@@ -233,10 +306,15 @@ export const PayrollPage = forwardRef<PayrollPageHandle, { view: PayrollView; on
 
     const [history, setHistory] = useState<HandoffRow[]>([]);
     const [runs, setRuns] = useState<Run[]>([]);
+    const [runsFailed, setRunsFailed] = useState(false);
+    const [claims, setClaims] = useState<NetClaim[] | null>(null);
+    const [claimsFailed, setClaimsFailed] = useState(false);
+    const claimsAsked = useRef(0);
     const [years, setYears] = useState<Record<number, Year>>({});
+    const [yearsFailed, setYearsFailed] = useState(false);
     const [accounts, setAccounts] = useState<Record<string, Account>>({});
     const [loading, setLoading] = useState(true);
-    const [failed, setFailed] = useState(false);
+    const [failed, setFailed] = useState<Err | null>(null);
     const [open, setOpen] = useState<string | null>(null);
     const [exportNote, setExportNote] = useState<{ ahvIncluded: boolean } | null>(null);
     const [exportError, setExportError] = useState<Err | null>(null);
@@ -251,38 +329,66 @@ export const PayrollPage = forwardRef<PayrollPageHandle, { view: PayrollView; on
     const thisYear = bookThisYear();
     const [yearC, setYearC] = useState(thisYear);
 
+    // The claims are read on their own after every try to settle one. A failed read leaves none standing: old figures
+    // are never shown as if they were current. Only the newest question's answer counts.
+    const askClaims = useCallback(async () => {
+      const asked = ++claimsAsked.current;
+      const { body } = await client.call('list_payroll_net_claims', { workspaceId });
+      const c = isErr(body) ? null : (body as Record<string, unknown>).claims;
+      const list = isErr(body) ? null : (Array.isArray(c) ? c : []).map(asClaim);
+      const show = () => {
+        if (asked !== claimsAsked.current) return;
+        setClaims(list);
+        setClaimsFailed(list === null);
+      };
+      return { list, show };
+    }, [client, workspaceId]);
+    const readClaims: ReadClaims = useCallback(async () => {
+      const { list, show } = await askClaims();
+      show();
+      return list;
+    }, [askClaims]);
+
+    // The year's wage cost: after a write-off it is read again on its own, so the open month stays as it is.
+    const loadYears = useCallback(async (list: HandoffRow[]) => {
+      if (!canRead) return;
+      const wanted = new Set<number>([thisYear]);
+      for (const h of list) if (h.type === 'posting' && h.entryDate !== undefined) wanted.add(Number((h.wageMonth ?? h.entryDate).slice(0, 4)));
+      const answers = await Promise.all(
+        [...wanted].filter((y) => Number.isFinite(y)).map((year) =>
+          client.call('payroll_year', { workspaceId, year }).then(({ body }) => (isErr(body) ? null : ([year, yearOf(body)] as const))),
+        ),
+      );
+      const next: Record<number, Year> = {};
+      for (const a of answers) if (a !== null) next[a[0]] = a[1];
+      setYears(next);
+      setYearsFailed(answers.some((a) => a === null));
+    }, [client, workspaceId, canRead, thisYear]);
+
     const load = useCallback(async () => {
       if (workspaceId === null) { setLoading(false); return; }
       setLoading(true);
-      setFailed(false);
+      setFailed(null);
       const res = await client.call('list_payroll_handoffs', { workspaceId });
-      if (isErr(res.body)) { setFailed(true); setLoading(false); return; }
+      if (isErr(res.body)) { setFailed(res.body); setLoading(false); return; }
       const list = handoffRows(res.body);
       setHistory(list);
       setLoading(false);
       // The year figures and the paid runs ride beside the list, never in front of it: a refused or failed
       // read costs its column and nothing else.
       if (canPayroll) {
-        void client.call('list_payroll_net_pay_runs', { workspaceId }).then(({ body }) => {
+        // Together: a month never reads «Bezahlt» while its claims are still on the way.
+        void Promise.all([client.call('list_payroll_net_pay_runs', { workspaceId }), askClaims()]).then(([{ body }, asked]) => {
+          asked.show();
+          // Runs that were read before and cannot be read now are old: the page says so instead of «Zahlung offen».
+          setRunsFailed(isErr(body));
           if (isErr(body)) return;
           const r = (body as Record<string, unknown>).runs;
           setRuns((Array.isArray(r) ? r : []).map(asRun));
         });
       }
-      if (canRead) {
-        const wanted = new Set<number>([thisYear]);
-        for (const h of list) if (h.type === 'posting' && h.entryDate !== undefined) wanted.add(Number((h.wageMonth ?? h.entryDate).slice(0, 4)));
-        void Promise.all(
-          [...wanted].filter((y) => Number.isFinite(y)).map((year) =>
-            client.call('payroll_year', { workspaceId, year }).then(({ body }) => (isErr(body) ? null : ([year, yearOf(body)] as const))),
-          ),
-        ).then((answers) => {
-          const next: Record<number, Year> = {};
-          for (const a of answers) if (a !== null) next[a[0]] = a[1];
-          setYears(next);
-        });
-      }
-    }, [client, workspaceId, canPayroll, canRead, thisYear]);
+      void loadYears(list);
+    }, [client, workspaceId, canPayroll, askClaims, loadYears]);
 
     useEffect(() => { void load(); }, [load]);
 
@@ -326,12 +432,24 @@ export const PayrollPage = forwardRef<PayrollPageHandle, { view: PayrollView; on
 
     const rows: MonthRow[] = useMemo(() => {
       const exports = history.filter((h) => h.type === 'export');
+      // A month's claims stand with ONE of its postings: the regular one, or, while none stands, the last reversed one.
+      const claimRow = new Map<string, HandoffRow>();
+      for (const h of history) {
+        if (h.type !== 'posting' || (h.runKind ?? 'regular') !== 'regular') continue;
+        const month = h.wageMonth ?? (h.entryDate ?? '').slice(0, 7);
+        const seen = claimRow.get(month);
+        const stands = (x: HandoffRow) => (x.reversalEntryId ?? null) === null;
+        if (seen === undefined || (stands(h) && !stands(seen)) || (stands(h) === stands(seen) && h.createdAt > seen.createdAt)) claimRow.set(month, h);
+      }
       return history
         .filter((h) => h.type === 'posting')
         .map((h) => {
           const wageMonth = h.wageMonth ?? (h.entryDate ?? '').slice(0, 7);
           const reversed = (h.reversalEntryId ?? null) !== null;
           const runKind = h.runKind ?? 'regular';
+          // A run pays the month's regular journal; a reversed journal shows no payment of its own. A run that paid
+          // somebody speaks for the month before a claim-only one does.
+          const standing = runKind === 'regular' && !reversed ? runs.filter((r) => r.runMonth === wageMonth && r.status !== 'reversed') : [];
           return {
             id: h.id,
             wageMonth,
@@ -342,13 +460,68 @@ export const PayrollPage = forwardRef<PayrollPageHandle, { view: PayrollView; on
             createdAt: h.createdAt,
             lineCount: h.lineCount ?? null,
             wageCostRappen: wageCost.get(h.id) ?? null,
-            // A run pays the month's regular journal; a reversed journal shows no payment of its own.
-            run: runKind === 'regular' && !reversed ? (runs.find((r) => r.runMonth === wageMonth && r.status !== 'reversed') ?? null) : null,
+            run: runsFailed ? null : (standing.find((r) => !r.claimOnly) ?? standing[0] ?? null),
+            runUnread: runsFailed && runKind === 'regular',
+            claims: claimRow.get(wageMonth)?.id !== h.id ? [] : claims?.filter((c) => c.claimMonth === wageMonth) ?? (claimsFailed ? null : []),
             exportBefore: exports.find((e) => e.createdAt <= h.createdAt) ?? null,
           };
         })
         .sort(byMonth);
-    }, [history, runs, wageCost]);
+    }, [history, runs, runsFailed, claims, claimsFailed, wageCost]);
+
+    // Claims are settled and runs paid inside the opened month: the heads keep it where it was (`useHeldOpen`).
+    const as = useHeldOpen(rows, open, monthKey);
+    const columns = useMemo<TableColumn<MonthRow>[]>(
+      () => [
+        { key: 'month', header: t('payroll.page.col.month'), name: true, value: (r) => formatMonth(r.wageMonth, locale), order: (r) => Number(r.wageMonth.replace('-', '')) },
+        { key: 'kind', header: t('payroll.page.col.kind'), kind: 'category', value: (r) => t(`payroll.runKind.${r.runKind}`), render: (r) => <span className="payroll-dim">{t(`payroll.runKind.${r.runKind}`)}</span> },
+        { key: 'state', header: t('payroll.page.col.state'), kind: 'status', value: (r) => stateWordsOf(t, as(r)), render: (r) => <Status kind={stateOf(r).kind} label={stateWordsOf(t, r)} /> },
+        // The booked cost and what was paid out: never hidden.
+        { key: 'cost', header: t('payroll.page.col.cost'), kind: 'amount', always: true, ...(yearsFailed ? { readAgain: () => void loadYears(history) } : {}), value: (r) => {
+          const cost = as(r).wageCostRappen;
+          return cost === null ? null : { minor: cost, currency: 'CHF' };
+        }, render: (r) => (r.wageCostRappen === null ? null : <SignedAmount minor={r.wageCostRappen} currency="CHF" plus={false} spaced />) },
+        ...(canPayroll
+          ? [
+              {
+                key: 'paid',
+                header: t('payroll.page.col.paid'),
+                kind: 'amount' as const,
+                always: true,
+                ...(runsFailed ? { readAgain: () => void load() } : {}),
+                value: (r: MonthRow) => {
+                  const { run } = as(r);
+                  return run === null || (run.nbOfTxs === 0 && !run.claimOnly) ? null : { minor: run.fileTotalMinor, currency: 'CHF' };
+                },
+                render: (r: MonthRow) =>
+                  r.run === null ? (
+                    <span className="payroll-dim">–</span>
+                  ) : r.run.nbOfTxs === 0 && !r.run.claimOnly ? (
+                    t('netpay.nothingWired')
+                  ) : (
+                    <SignedAmount minor={r.run.fileTotalMinor} currency="CHF" plus={false} spaced />
+                  ),
+              },
+            ]
+          : []),
+      ],
+      [t, locale, canPayroll, as, yearsFailed, runsFailed, loadYears, load, history],
+    );
+    const list = useTableList<MonthRow>({
+      id: 'hr-wage-months',
+      // Filters on wage amounts are one company's own.
+      headId: `hr-wage-months.${workspaceId ?? ''}`,
+      name: t('payroll.page.tab.month'),
+      columns,
+      rows,
+      rowKey: monthKey,
+      loads: 'all',
+      defaultSort: { key: 'month', dir: 'desc' },
+      // Layout C shows the months as a strip, not as this list.
+      configurable: layout === 'rows' && view === 'month',
+    });
+    // The month just booked is seen, whatever the heads filter: else it is booked a second time.
+    const added = useJustAdded(list);
 
     const confirmReverse = useCallback(async () => {
       if (workspaceId === null || reversing === null) return;
@@ -365,7 +538,6 @@ export const PayrollPage = forwardRef<PayrollPageHandle, { view: PayrollView; on
     }, [client, workspaceId, reversing, reverseReason, load]);
 
     const words = {
-      kind: (k: string) => t(`payroll.runKind.${k}`),
       month: (m: string) => formatMonth(m, locale),
     };
 
@@ -373,23 +545,15 @@ export const PayrollPage = forwardRef<PayrollPageHandle, { view: PayrollView; on
       <MonthDetail
         row={r}
         accounts={accounts}
-        canPost={canPost}
+        canCancel={canPost && canCancel}
         onReverse={() => { setReverseReason(''); setReversing(r); }}
         onPaid={() => void load()}
+        onReadClaims={readClaims}
+        onClaimSettled={() => void loadYears(history)}
       />
     );
 
     const openImport = (month?: string) => { setImportMonth(month ?? null); setImportOpen(true); };
-
-    const columns: DataTableColumn<MonthRow>[] = [
-      { key: 'month', header: t('payroll.page.col.month'), rowHeader: true, render: (r) => words.month(r.wageMonth) },
-      { key: 'kind', header: t('payroll.page.col.kind'), render: (r) => <span className="payroll-dim">{words.kind(r.runKind)}</span> },
-      { key: 'state', header: t('payroll.page.col.state'), render: (r) => { const s = stateOf(r); return <Status kind={s.kind} label={t(`payroll.page.state.${s.key}`)} />; } },
-      { key: 'cost', header: t('payroll.page.col.cost'), numeric: true, render: (r) => (r.wageCostRappen === null ? '' : chf(r.wageCostRappen)) },
-      ...(canPayroll
-        ? [{ key: 'paid', header: t('payroll.page.col.paid'), numeric: true, render: (r: MonthRow) => (r.run === null ? <span className="payroll-dim">–</span> : chf(r.run.fileTotalMinor)) }]
-        : []),
-    ];
 
     const monthsEmpty = (
       <EmptyState
@@ -399,18 +563,16 @@ export const PayrollPage = forwardRef<PayrollPageHandle, { view: PayrollView; on
       />
     );
 
-    const monthList = failed ? (
-      <ErrorBanner context="read" message={t('payroll.err.load')} onRetry={() => void load()} />
+    const monthList = failed !== null ? (
+      <ErrorBanner context="read" error={failed} message={t('payroll.err.load')} onRetry={() => void load()} />
     ) : (
       <DataTable
-        columns={columns}
-        rows={rows}
-        rowKey={(r) => r.id}
+        list={list}
         loading={loading}
         caption={t('payroll.page.tab.month')}
         skeletonRows={3}
         emptyState={monthsEmpty}
-        expand={{ render: detail, label: (r) => t('payroll.page.rowLabel', { month: words.month(r.wageMonth) }), openKey: open, onOpenChange: setOpen }}
+        expand={{ render: detail, label: (r) => t('payroll.page.rowLabel', { month: words.month(r.wageMonth) }), name: (r) => words.month(r.wageMonth), openKey: open, onOpenChange: setOpen }}
       />
     );
 
@@ -445,22 +607,24 @@ export const PayrollPage = forwardRef<PayrollPageHandle, { view: PayrollView; on
             data={years[yearC] ?? null}
             rows={rows}
             canPayroll={canPayroll}
+            onReadAgain={() => void load()}
           />
         )}
 
         {importOpen && (
           <WageImport
             month={importMonth}
+            proposed={loading || failed ? null : nextWageMonth(history, bookThisMonth())}
             onClose={() => setImportOpen(false)}
-            onPosted={() => { void load(); }}
+            onPosted={(id) => { added(id); void load(); }}
           />
         )}
 
         <Tabs
           label={t('hr.tab.lohn')}
           activeId={view}
-          onChange={(id) => onView(VIEWS.includes(id as PayrollView) ? (id as PayrollView) : 'month')}
-          tabs={VIEWS.map((id) => ({ id, label: id === 'month' && !loading ? `${t('payroll.page.tab.month')} ${rows.length}` : t(`payroll.page.tab.${id}`) }))}
+          onChange={(id) => onView(PAYROLL_VIEWS.includes(id as PayrollView) ? (id as PayrollView) : 'month')}
+          tabs={PAYROLL_VIEWS.map((id) => ({ id, label: id === 'month' && !loading && failed === null ? `${t('payroll.page.tab.month')} ${rows.length}` : t(`payroll.page.tab.${id}`) }))}
         >
           <div className="payroll-tabpanel">{content[view]()}</div>
         </Tabs>
@@ -498,14 +662,14 @@ export const PayrollPage = forwardRef<PayrollPageHandle, { view: PayrollView; on
   },
 );
 
-/** One section of an open month: its number and title, a check once the step is done. */
-function Step({ title, done, children }: { title: string; done: boolean; children: ReactNode }) {
+/** One section of an open month: its number and title, a check once the step is done, else what is open (`open`). */
+function Step({ title, done, open, children }: { title: string; done: boolean; open?: string; children: ReactNode }) {
   const { t } = useI18n();
   return (
     <section className="payroll-step" data-done={done ? '' : undefined}>
       <h3 className="payroll-step-head">
         <Status kind={done ? 'success' : 'pending'} label={title} />
-        <span className="visually-hidden">{done ? t('payroll.page.step.done') : t('payroll.page.step.open')}</span>
+        <span className="visually-hidden">{done ? t('payroll.page.step.done') : (open ?? t('payroll.page.step.open'))}</span>
       </h3>
       {children}
     </section>
@@ -515,15 +679,18 @@ function Step({ title, done, children }: { title: string; done: boolean; childre
 interface EntryLine { account: string; debit: number; credit: number }
 
 /** An open wage month: Übergabe, Lohndatei, Buchung, Nettolöhne, one below the other. */
-function MonthDetail({ row, accounts, canPost, onReverse, onPaid }: {
+function MonthDetail({ row, accounts, canCancel, onReverse, onPaid, onReadClaims, onClaimSettled }: {
   row: MonthRow;
   accounts: Record<string, Account>;
-  canPost: boolean;
+  canCancel: boolean;
   onReverse: () => void;
   onPaid: () => void;
+  onReadClaims: ReadClaims;
+  onClaimSettled: () => void;
 }) {
   const { t } = useI18n();
   const client = useClient();
+  const canReadBooks = useCan('read_books');
   const workspaceId = useWorkspaceId();
   const [lines, setLines] = useState<EntryLine[] | null>(null);
   const [linesFailed, setLinesFailed] = useState(false);
@@ -550,6 +717,7 @@ function MonthDetail({ row, accounts, canPost, onReverse, onPaid }: {
     const a = accounts[id];
     return a === undefined ? id : `${a.number} ${a.name}`.trim();
   };
+  const reversedClaims = row.claims?.filter(isListed) ?? null;
   const ex = row.exportBefore;
   const totalDebit = (lines ?? []).reduce((s, l) => s + l.debit, 0);
   const totalCredit = (lines ?? []).reduce((s, l) => s + l.credit, 0);
@@ -601,9 +769,10 @@ function MonthDetail({ row, accounts, canPost, onReverse, onPaid }: {
           </div>
         )}
         <div className="payroll-step-row">
+          {canReadBooks && row.postedEntryId !== '' && <Link className="link-inline" to={entryHref(row.postedEntryId)}>{t('payroll.page.book.open')}</Link>}
           {row.reversed ? (
             <Status kind="inactive" label={t('payroll.history.reversed')} />
-          ) : canPost ? (
+          ) : canCancel ? (
             <button type="button" className="btn btn--ghost btn--sm payroll-reverse" onClick={onReverse}>
               {t('payroll.reverse.action')}
             </button>
@@ -611,27 +780,56 @@ function MonthDetail({ row, accounts, canPost, onReverse, onPaid }: {
         </div>
       </Step>
       {row.runKind === 'regular' && !row.reversed && (
-        <Step title={t('payroll.page.step.net')} done={row.run !== null}>
-          <PayrollNetPay runMonth={row.wageMonth} run={row.run} onPaid={onPaid} />
+        <Step title={t('payroll.page.step.net')} done={stateOf(row).done} open={stateOf(row).kind === 'pending' ? undefined : stateWordsOf(t, row)}>
+          {row.runUnread ? (
+            // Whether the month is paid is not known: it is read again before anything is paid.
+            <ErrorBanner context="read" message={t('payroll.page.state.runUnread')} onRetry={onPaid} />
+          ) : (
+          <PayrollNetPay runMonth={row.wageMonth} run={row.run} claims={row.claims} claimsFailed={row.claims === null} onReadClaims={onReadClaims} onClaimSettled={onClaimSettled} onPaid={onPaid} />
+          )}
+        </Step>
+      )}
+      {/* A reversed journal pays nobody, but what its month's run left open is still owed and settled here. */}
+      {row.reversed && (reversedClaims === null || reversedClaims.length > 0) && (
+        <Step title={t('payroll.page.step.net')} done={false} open={stateWordsOf(t, row)}>
+          <PayrollClaims claims={reversedClaims} failed={reversedClaims === null} onRead={onReadClaims} onSettled={onClaimSettled} />
         </Step>
       )}
     </div>
   );
 }
 
+/** One figure of the year, in a box of its own that its corner sizes. */
+function YearFigure({ id, name, num = false, children }: { id: string; name: string; num?: boolean; children: ReactNode }) {
+  return (
+    <SizedBox id={id} name={name} className="payroll-kpi">
+      {(corner) => (
+        <>
+          <span className="payroll-kpi-k">{name}</span>
+          <span className={num ? 'payroll-kpi-v t-num' : 'payroll-kpi-v'}>{children}</span>
+          {corner}
+        </>
+      )}
+    </SizedBox>
+  );
+}
+
 /** Layout C: the year's four figures above the months. */
-function YearFigures({ year, years, onYear, data, rows, canPayroll }: {
+function YearFigures({ year, years, onYear, data, rows, canPayroll, onReadAgain }: {
   year: number;
   years: number[];
   onYear: (year: number) => void;
   data: Year | null;
   rows: MonthRow[];
   canPayroll: boolean;
+  onReadAgain: () => void;
 }) {
   const { t } = useI18n();
   const inYear = rows.filter((r) => r.wageMonth.startsWith(`${year}-`));
   const cost = data === null ? null : data.months.reduce((s, m) => s + m.wageCostRappen, 0);
   const paid = inYear.reduce((s, r) => s + (r.run === null ? 0 : r.run.fileTotalMinor), 0);
+  // A sum over runs that could not be read would be a false 0.00.
+  const paidUnread = inYear.some((r) => r.runUnread);
   const thisYear = bookThisYear();
   const last = year < thisYear ? 12 : year === thisYear ? bookThisMonthNumber() : 0;
   let notBooked = 0;
@@ -640,25 +838,23 @@ function YearFigures({ year, years, onYear, data, rows, canPayroll }: {
     if (!inYear.some((r) => r.wageMonth === key && r.runKind === 'regular' && !r.reversed)) notBooked += 1;
   }
   const recon = data?.recon;
+  const boxes = ['cost', ...(canPayroll ? ['paid'] : []), 'recon', 'open'].map((id) => ({ id, own: 1 as const }));
   return (
     <div className="payroll-kpis-wrap">
-      <div className="payroll-kpis" role="group" aria-label={t('payroll.page.kpi.label', { year: String(year) })}>
-        <div className="payroll-kpi"><span className="payroll-kpi-k">{t('payroll.page.kpi.cost', { year: String(year) })}</span><span className="payroll-kpi-v t-num">{cost === null ? '' : chf(cost)}</span></div>
-        {canPayroll && <div className="payroll-kpi"><span className="payroll-kpi-k">{t('payroll.page.kpi.paid')}</span><span className="payroll-kpi-v t-num">{chf(paid)}</span></div>}
-        <div className="payroll-kpi">
-          <span className="payroll-kpi-k">{t('payroll.reports.recon')}</span>
-          <span className="payroll-kpi-v">
-            {recon === undefined ? '' : recon.differenceRappen === null ? (
-              <Status kind="pending" label={t('payroll.reports.notDeclared')} />
-            ) : recon.differenceRappen === 0 ? (
-              <Status kind="success" label={t('payroll.reports.match')} />
-            ) : (
-              <Status kind="warn" label={t('payroll.reports.diff', { amount: chf(recon.differenceRappen) })} />
-            )}
-          </span>
-        </div>
-        <div className="payroll-kpi"><span className="payroll-kpi-k">{t('payroll.page.kpi.open')}</span><span className="payroll-kpi-v t-num">{notBooked}</span></div>
-      </div>
+      <SizedBoxes page="payroll" boxes={boxes} min={160} quarter={200} cap={boxes.length} className="payroll-kpis" role="group" aria-label={t('payroll.page.kpi.label', { year: String(year) })}>
+        <YearFigure id="cost" name={t('payroll.page.kpi.cost', { year: String(year) })} num>{cost === null ? '' : chf(cost)}</YearFigure>
+        {canPayroll && <YearFigure id="paid" name={t('payroll.page.kpi.paid')} num={!paidUnread}>{paidUnread ? <button type="button" className="btn btn--ghost btn--sm" onClick={onReadAgain}>{t('dataTable.readAgain')}</button> : chf(paid)}</YearFigure>}
+        <YearFigure id="recon" name={t('payroll.reports.recon')}>
+          {recon === undefined ? '' : recon.differenceRappen === null ? (
+            <Status kind="pending" label={t('payroll.reports.notDeclared')} />
+          ) : recon.differenceRappen === 0 ? (
+            <Status kind="success" label={t('payroll.reports.match')} />
+          ) : (
+            <Status kind="warn" label={t('payroll.reports.diff', { amount: chf(recon.differenceRappen) })} />
+          )}
+        </YearFigure>
+        <YearFigure id="open" name={t('payroll.page.kpi.open')} num>{notBooked}</YearFigure>
+      </SizedBoxes>
       {years.length > 1 && <Select value={String(year)} onChange={(v) => onYear(Number(v))} options={years.map((y) => ({ value: String(y), label: String(y) }))} ariaLabel={t('payroll.reports.year')} />}
     </div>
   );
@@ -669,7 +865,7 @@ function MonthSplit({ rows, year, loading, failed, onRetry, detail, canPost, onI
   rows: MonthRow[];
   year: number;
   loading: boolean;
-  failed: boolean;
+  failed: Err | null;
   onRetry: () => void;
   detail: (r: MonthRow) => ReactNode;
   canPost: boolean;
@@ -690,13 +886,13 @@ function MonthSplit({ rows, year, loading, failed, onRetry, detail, canPost, onI
   const [chosen, setChosen] = useState<string | null>(null);
   const current = slots.find((s) => s.key === chosen) ?? firstBooked ?? slots.find((s) => s.month === bookThisMonth()) ?? slots[slots.length - 1]!;
 
-  if (failed) return <ErrorBanner context="read" message={t('payroll.err.load')} onRetry={onRetry} />;
+  if (failed !== null) return <ErrorBanner context="read" error={failed} message={t('payroll.err.load')} onRetry={onRetry} />;
 
   const label = (s: (typeof slots)[number]) => {
     const name = formatMonth(s.month, locale);
     return s.row !== null && s.row.runKind !== 'regular' ? `${name}, ${t(`payroll.runKind.${s.row.runKind}`)}` : name;
   };
-  const stateWords = (s: (typeof slots)[number]) => (s.row === null ? t('payroll.page.state.none') : t(`payroll.page.state.${stateOf(s.row).key}`));
+  const stateWords = (s: (typeof slots)[number]) => (s.row === null ? t('payroll.page.state.none') : stateWordsOf(t, s.row));
 
   return (
     <div className="payroll-split">
@@ -712,7 +908,7 @@ function MonthSplit({ rows, year, loading, failed, onRetry, detail, canPost, onI
               onClick={() => setChosen(s.key)}
             >
               <Status kind={s.row === null ? 'neutral' : stateOf(s.row).kind} label={label(s)} />
-              <span className="payroll-strip-n t-num">{s.row === null ? '' : s.row.run !== null ? chf(s.row.run.fileTotalMinor) : s.row.wageCostRappen === null ? '' : chf(s.row.wageCostRappen)}</span>
+              <span className="payroll-strip-n t-num">{s.row === null ? '' : s.row.run !== null ? (s.row.run.claimOnly ? stateWordsOf(t, s.row) : wiredOf(t, s.row.run)) : s.row.wageCostRappen === null ? '' : chf(s.row.wageCostRappen)}</span>
             </button>
           </div>
         ))}
@@ -720,7 +916,7 @@ function MonthSplit({ rows, year, loading, failed, onRetry, detail, canPost, onI
       <div className="payroll-split-month">
         <div className="payroll-split-head">
           <h2>{label(current)}</h2>
-          {current.row !== null && <Status kind={stateOf(current.row).kind} label={t(`payroll.page.state.${stateOf(current.row).key}`)} />}
+          {current.row !== null && <Status kind={stateOf(current.row).kind} label={stateWordsOf(t, current.row)} />}
         </div>
         {loading ? null : current.row === null ? (
           <EmptyState
@@ -741,7 +937,7 @@ function MonthSplit({ rows, year, loading, failed, onRetry, detail, canPost, onI
  * preview of the one balanced entry and Buchen (brass, the posting act). It opens above the months and closes
  * once the journal is booked.
  */
-function WageImport({ month, onClose, onPosted }: { month: string | null; onClose: () => void; onPosted: () => void }) {
+function WageImport({ month, proposed, onClose, onPosted }: { month: string | null; proposed: string | null; onClose: () => void; onPosted: (wageJournalPostId: string) => void }) {
   const { t } = useI18n();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -750,8 +946,11 @@ function WageImport({ month, onClose, onPosted }: { month: string | null; onClos
 
   const [error, setError] = useState<Err | null>(null);
   const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [read, setPreview] = useState<Preview | null>(null);
   const [entryDate, setEntryDate] = useState(month === null ? '' : `${month}-25`);
+  // A preview counts only for the date in the field, whoever changed that date and whenever the answer arrived: never
+  // book another one than the field shows.
+  const preview = read !== null && read.entryDate === entryDate ? read : null;
   // D173 (owner Q8): a supplementary posting skips the month guard for this one call (audited; D204: no reason).
   const [supplementary, setSupplementary] = useState(false);
   // D173 (owner Q12): the run kind, default regular; only a regular run meets the month guard.
@@ -759,41 +958,65 @@ function WageImport({ month, onClose, onPosted }: { month: string | null; onClos
   const [runKindReason, setRunKindReason] = useState('');
   const [supplementaryReason, setSupplementaryReason] = useState('');
   const [postedWarnMonth, setPostedWarnMonth] = useState<string | null>(null);
-  // Q05: the uploaded file waits here while the column mapping step decides (PayrollColumnMap).
-  const [pending, setPending] = useState<{ file: File; headers: string[] } | null>(null);
+  const [dateMissing, setDateMissing] = useState(false);
+  // The person's own date stands: a proposal arriving later never replaces it.
+  const dateTouched = useRef(false);
+  // Q05: the uploaded file, and whether its columns are being asked for (PayrollColumnMap). It stays until it is booked
+  // or replaced, so a missing date or a refusal never costs the upload or the column choice.
+  const [source, setSource] = useState<{ file: File; table: WageTable } | null>(null);
+  const [asking, setAsking] = useState(false);
+  const stored = useRef<{ file: File; fileRef: string } | null>(null);
 
-  useEffect(() => { if (month !== null) setEntryDate(`${month}-25`); }, [month]);
+  useEffect(() => { if (month !== null) { setEntryDate(`${month}-25`); setDateMissing(false); setPreview(null); } }, [month]);
+  useEffect(() => { if (month === null && proposed !== null && source === null && !dateTouched.current) setEntryDate(`${proposed}-25`); }, [month, proposed, source]);
+
+  const changeDate = useCallback((value: string) => {
+    if (value === entryDate) return;
+    dateTouched.current = true;
+    setEntryDate(value);
+    setDateMissing(false);
+    setPreview(null);
+  }, [entryDate]);
+
+  /** Ask for the columns, or first for the date the entry is to carry: an empty one is never read as today. */
+  const start = useCallback(() => {
+    setError(null);
+    setPreview(null);
+    if (entryDate === '') { setDateMissing(true); return; }
+    setAsking(true);
+  }, [entryDate]);
 
   const onFile = useCallback(async (file: File | undefined) => {
     if (workspaceId === null || file === undefined) return;
-    setError(null);
-    setPreview(null);
     setPostedWarnMonth(null);
-    setPending({ file, headers: csvHeaders(await fileToText(file)) });
-  }, [workspaceId]);
+    setSource({ file, table: csvTable(await wageFileText(file)) });
+    start();
+  }, [workspaceId, start]);
 
-  const runPreview = useCallback(async (file: File, choice: ColumnMapChoice) => {
-    if (workspaceId === null) return;
+  const runPreview = useCallback(async (file: File, choice: ColumnMapChoice): Promise<Err | null> => {
+    if (workspaceId === null) return null;
     setBusy(true);
-    // Q01 lo-use-file-gate: the wage file is stored under its gated record (hr.manage), never as a plain file.
-    const up = await client.call('wage_file_upload', { workspaceId, contentBase64: await fileToBase64(file), filename: file.name, idempotencyKey: newKey() });
-    if (isErr(up.body)) { setBusy(false); setError(up.body); return; }
-    const fileRef = String((up.body as Record<string, unknown>).fileRef);
-    const date = entryDate === '' ? bookToday() : entryDate;
+    if (stored.current?.file !== file) {
+      // Q01 lo-use-file-gate: the wage file is stored under its gated record (hr.manage), never as a plain file.
+      const up = await client.call('wage_file_upload', { workspaceId, contentBase64: await fileToBase64(file), filename: file.name, idempotencyKey: newKey() });
+      if (isErr(up.body)) { setBusy(false); return up.body; }
+      stored.current = { file, fileRef: String((up.body as Record<string, unknown>).fileRef) };
+    }
+    const { fileRef } = stored.current;
     const pv = await client.call('wage_journal_post', {
-      workspaceId, fileRef, entryDate: date, runKind,
+      workspaceId, fileRef, entryDate, runKind,
       ...(runKind !== 'regular' && runKindReason.trim() !== '' ? { runKindReason } : {}),
       ...choice,
       idempotencyKey: newKey(),
     });
     setBusy(false);
-    if (isErr(pv.body)) { setError(pv.body); return; }
+    if (isErr(pv.body)) return pv.body;
     const body = pv.body as Record<string, unknown>;
     const p = body.preview as Record<string, unknown> | undefined;
-    if (p === undefined) return;
+    if (p === undefined) return null;
     setPreview({
       fileRef,
-      entryDate: date,
+      entryDate,
       totalDebitMinor: Number(p.totalDebitMinor ?? 0),
       balanced: p.balanced === true,
       standingMonth: warnedMonth(body),
@@ -804,14 +1027,20 @@ function WageImport({ month, onClose, onPosted }: { month: string | null; onClos
         return { accountNumber: String(line.accountNumber ?? ''), debitMinor: Number(line.debitMinor ?? 0), creditMinor: Number(line.creditMinor ?? 0) };
       }),
     });
+    return null;
   }, [client, workspaceId, entryDate, runKind, runKindReason]);
 
-  const applyMap = useCallback((choice: ColumnMapChoice) => {
-    const waiting = pending;
-    setPending(null);
-    if (waiting !== null) void runPreview(waiting.file, choice);
-  }, [pending, runPreview]);
-  const cancelMap = useCallback(() => setPending(null), []);
+  const applyMap = useCallback(async (choice: ColumnMapChoice): Promise<Err | null> => {
+    if (source === null) return null;
+    const refused = await runPreview(source.file, choice);
+    // A choice made in the step is refused in the step; a file that went straight on is refused on the card.
+    if (refused !== null && choice.columnMap !== undefined) return refused;
+    setError(refused);
+    setAsking(false);
+    return null;
+  }, [source, runPreview]);
+  // The refusal the step was closed with stands on the card, beside the file it is about.
+  const cancelMap = useCallback((refused: Err | null) => { setAsking(false); setError(refused); }, []);
 
   const post = useCallback(async () => {
     if (workspaceId === null || preview === null) return;
@@ -833,35 +1062,54 @@ function WageImport({ month, onClose, onPosted }: { month: string | null; onClos
     const warned = warnedMonth(res.body as Record<string, unknown>);
     setPostedWarnMonth(warned);
     setPreview(null);
+    setSource(null);
+    dateTouched.current = false;
     setSupplementary(false);
     setSupplementaryReason('');
     setRunKind('regular');
     setRunKindReason('');
-    onPosted();
+    onPosted(String((res.body as Record<string, unknown>).wageJournalPostId ?? ''));
     if (warned === null) onClose();
   }, [client, workspaceId, preview, supplementary, supplementaryReason, runKind, runKindReason, onPosted, onClose]);
 
-  const previewColumns: DataTableColumn<PreviewLine & { rowIndex: number }>[] = [
-    { key: 'account', header: t('payroll.preview.account'), render: (l) => l.accountNumber },
-    { key: 'debit', header: t('payroll.preview.debit'), numeric: true, render: (l) => (l.debitMinor > 0 ? chf(l.debitMinor) : '') },
-    { key: 'credit', header: t('payroll.preview.credit'), numeric: true, render: (l) => (l.creditMinor > 0 ? chf(l.creditMinor) : '') },
-  ];
+  // The one balanced entry the file makes: booked whole, so no line is ever filtered away and no column hidden.
+  const previewColumns = useMemo<TableColumn<PreviewLine & { rowIndex: number }>[]>(
+    () => [
+      { key: 'account', header: t('payroll.preview.account'), name: true, value: (l) => l.accountNumber },
+      { key: 'debit', header: t('payroll.preview.debit'), kind: 'amount', always: true, value: (l) => (l.debitMinor > 0 ? { minor: l.debitMinor, currency: 'CHF' } : null) },
+      { key: 'credit', header: t('payroll.preview.credit'), kind: 'amount', always: true, value: (l) => (l.creditMinor > 0 ? { minor: l.creditMinor, currency: 'CHF' } : null) },
+    ],
+    [t],
+  );
+  const previewRows = useMemo(() => preview?.lines.map((l, i) => ({ ...l, rowIndex: i })) ?? NO_LINES, [preview]);
+  const previewList = useTableList<PreviewLine & { rowIndex: number }>({
+    id: 'hr-wage-preview',
+    columns: previewColumns,
+    rows: previewRows,
+    rowKey: lineKey,
+    loads: 'all',
+    filterable: false,
+    remember: false,
+    configurable: false,
+  });
 
   return (
     <section className="payroll-card payroll-import" aria-labelledby="payroll-import-h">
       <div className="payroll-card-head">
         <h2 id="payroll-import-h">{t('payroll.page.import')}</h2>
+        <WageFileHelp />
         <span className="payroll-spacer" />
         <IconButton icon="close" small context={t('payroll.page.import')} onClick={onClose} />
       </div>
-      {error !== null && <ErrorBanner error={error} message={refusalText(t, error, { own: 'payroll.err' })} />}
-      <div className="payroll-step-row">
-        <Field label={t('payroll.import.date')}>
-          <input className="field" type="date" value={entryDate} onChange={(e) => setEntryDate(e.target.value)} aria-label={t('payroll.import.date')} />
+      {error !== null && <ErrorBanner error={error} message={fileRefusal(t, error)} />}
+      <div className="payroll-step-row payroll-step-row--top">
+        <Field label={t('payroll.import.date')} error={dateMissing ? <Status kind="danger" label={t('payroll.import.dateMissing')} /> : undefined}>
+          <DateField draft value={entryDate || null} disabled={busy} onChange={(iso) => changeDate(iso ?? '')} ariaLabel={t('payroll.import.date')} />
         </Field>
         <Field label={t('payroll.runKind.label')}>
           <Select
             value={runKind}
+            disabled={busy}
             onChange={(value) => { setRunKind(value as RunKind); setPreview(null); }}
             options={RUN_KINDS.map((k) => ({ value: k, label: t(`payroll.runKind.${k}`) }))}
             ariaLabel={t('payroll.runKind.label')}
@@ -875,6 +1123,12 @@ function WageImport({ month, onClose, onPosted }: { month: string | null; onClos
       </div>
       {/* The shared FileDrop (K-13): the real file input behind a labelled button, a CSV dropped on the zone. */}
       <FileDrop accept=".csv,text/csv" label={t('payroll.import.cta')} disabled={busy || !canPost} onFiles={(files) => void onFile(files[0])} />
+      {source !== null && !asking && (
+        <div className="payroll-step-row payroll-step-row--file">
+          <span>{source.file.name}</span>
+          <button type="button" className="btn btn--secondary" disabled={busy || !canPost} onClick={start}>{t('payroll.map.apply')}</button>
+        </div>
+      )}
       {!canPost && <p className="hr-hint">{t('payroll.requiresPost')}</p>}
       {postedWarnMonth !== null && (
         <p className="hr-hint" role="status">
@@ -898,9 +1152,7 @@ function WageImport({ month, onClose, onPosted }: { month: string | null; onClos
             </Field>
           )}
           <DataTable
-            columns={previewColumns}
-            rows={preview.lines.map((l, i) => ({ ...l, rowIndex: i }))}
-            rowKey={(l) => String(l.rowIndex)}
+            list={previewList}
             caption={t('payroll.import.title')}
             footer={[
               { key: 'account', content: t('netpay.col.total') },
@@ -922,7 +1174,7 @@ function WageImport({ month, onClose, onPosted }: { month: string | null; onClos
           </button>
         </div>
       )}
-      <PayrollColumnMap headers={pending?.headers ?? null} onApply={applyMap} onCancel={cancelMap} />
+      <PayrollColumnMap table={asking && source !== null ? source.table : null} onApply={applyMap} onCancel={cancelMap} />
     </section>
   );
 }

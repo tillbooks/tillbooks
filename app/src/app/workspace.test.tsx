@@ -125,6 +125,7 @@ describe('WorkspaceRoute', () => {
 describe('tenantResetTarget (US-G16.10, the route-layer H-TENANT guard)', () => {
   it('resets a record-highlighted route to its list root', () => {
     expect(tenantResetTarget('/contacts', '?focus=contact_1')).toBe('/contacts');
+    expect(tenantResetTarget('/contacts', '?contact=contact_1')).toBe('/contacts');
     // The hub's link to a Mahnlauf names a record too, so it is stripped the same way.
     expect(tenantResetTarget('/dunning', '?runId=dun_2')).toBe('/dunning');
     expect(tenantResetTarget('/dunning', '?view=v_1&runId=dun_2')).toBe('/dunning');
@@ -152,9 +153,9 @@ describe('TenantRouteReset', () => {
     );
   }
 
-  function mounted(initialPath: string) {
+  function mounted(initialPath: string, initialId: string | null = 'ws_1') {
     return render(
-      <WorkspaceProvider initialId="ws_1">
+      <WorkspaceProvider initialId={initialId}>
         <MemoryRouter initialEntries={[initialPath]}>
           <TenantRouteReset />
           <Switcher />
@@ -171,6 +172,14 @@ describe('TenantRouteReset', () => {
     });
     expect(screen.getByTestId('path')).toHaveTextContent('/contacts');
     expect(screen.getByTestId('path').textContent).not.toContain('focus');
+  });
+
+  it('keeps the record a link names when the first company becomes known, as in a fresh browser', async () => {
+    mounted('/contacts?contact=k2', null);
+    await act(async () => {
+      screen.getByRole('button', { name: 'switch' }).click();
+    });
+    expect(screen.getByTestId('path').textContent).toBe('/contacts?contact=k2');
   });
 
   it('strips the dunning hub link (?runId=) on a workspace switch, so A`s run never resolves under B', async () => {

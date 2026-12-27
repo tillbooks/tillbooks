@@ -60,6 +60,11 @@
  * no prose (an external MCP client sends calls, not sentences); prose exists only on the composer
  * path (D90 D-5) and is deletable per session and pruned with the trace at 24 months. The trace is
  * OPERATIONAL and prunable; the statutory record stays A03's permanent audit chain.
+ *
+ * `agent_action.needs_json` and `agent_call.needs_json` (A24 US-A24.15, security audit 12.2026) hold the personnel
+ * rights a reader needs for the row's arguments, decided ONCE when the row is written (`recordScope.ts`): paths and
+ * right names, never a value. Additive and nullable: a row from before them reads as "needs unknown" and is judged
+ * at read time by the strictest the settings have ever been (it fails closed).
  */
 
 export const AGENT_SCHEMA_SQL = `
@@ -93,7 +98,9 @@ CREATE TABLE IF NOT EXISTS agent_action (
   committed_pin    TEXT,
   closed_by_link_id TEXT,
   closure_kind     TEXT,
-  history_json     TEXT
+  history_json     TEXT,
+  filing_origin_json TEXT,
+  needs_json       TEXT
 );
 
 CREATE INDEX IF NOT EXISTS agent_action_queue
@@ -147,7 +154,8 @@ CREATE TABLE IF NOT EXISTS agent_call (
   at              TEXT NOT NULL,
   agent_action_id TEXT,
   resolved_by     TEXT,
-  resolved_at     TEXT
+  resolved_at     TEXT,
+  needs_json      TEXT
 );
 
 CREATE INDEX IF NOT EXISTS agent_call_turn

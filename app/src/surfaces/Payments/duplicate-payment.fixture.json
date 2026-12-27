@@ -1,0 +1,210 @@
+{
+  "one": {
+    "error": {
+      "code": "duplicate_reason_required",
+      "field": "duplicateReason",
+      "setting": "payments.duplicate_check",
+      "count": 1,
+      "paymentIds": [
+        "pay_1"
+      ],
+      "payments": [
+        {
+          "id": "pay_1",
+          "date": "2026-12-01",
+          "amountMinor": 50000,
+          "currency": "CHF",
+          "reference": null
+        }
+      ],
+      "hint": "The same amount from this customer is already booked. If both are right, say why in duplicateReason, with paymentIds as duplicateReasonFor; otherwise do not record this one.",
+      "ok": false,
+      "error": "duplicate_reason_required"
+    },
+    "warnings": [
+      {
+        "code": "payment_maybe_duplicate",
+        "days": 7,
+        "reasonRequired": true,
+        "count": 1,
+        "paymentIds": [
+          "pay_1"
+        ],
+        "payments": [
+          {
+            "id": "pay_1",
+            "date": "2026-12-01",
+            "amountMinor": 50000,
+            "currency": "CHF",
+            "reference": null
+          }
+        ]
+      }
+    ]
+  },
+  "two": {
+    "error": {
+      "code": "duplicate_reason_required",
+      "field": "duplicateReason",
+      "setting": "payments.duplicate_check",
+      "count": 2,
+      "paymentIds": [
+        "pay_2",
+        "pay_1"
+      ],
+      "payments": [
+        {
+          "id": "pay_2",
+          "date": "2026-12-02",
+          "amountMinor": 50000,
+          "currency": "CHF",
+          "reference": "Schalter"
+        },
+        {
+          "id": "pay_1",
+          "date": "2026-12-01",
+          "amountMinor": 50000,
+          "currency": "CHF",
+          "reference": null
+        }
+      ],
+      "hint": "The same amount from this customer is already booked. If both are right, say why in duplicateReason, with paymentIds as duplicateReasonFor; otherwise do not record this one.",
+      "ok": false,
+      "error": "duplicate_reason_required"
+    },
+    "warnings": [
+      {
+        "code": "payment_maybe_duplicate",
+        "days": 7,
+        "reasonRequired": true,
+        "count": 2,
+        "paymentIds": [
+          "pay_2",
+          "pay_1"
+        ],
+        "payments": [
+          {
+            "id": "pay_2",
+            "date": "2026-12-02",
+            "amountMinor": 50000,
+            "currency": "CHF",
+            "reference": "Schalter"
+          },
+          {
+            "id": "pay_1",
+            "date": "2026-12-01",
+            "amountMinor": 50000,
+            "currency": "CHF",
+            "reference": null
+          }
+        ]
+      }
+    ]
+  },
+  "cut": {
+    "warnings": [
+      {
+        "code": "payment_maybe_duplicate",
+        "days": 7,
+        "reasonRequired": true,
+        "count": 2,
+        "paymentIds": [
+          "pay_2",
+          "pay_1"
+        ],
+        "payments": [],
+        "withheld": "read_sales"
+      }
+    ]
+  },
+  "changed": {
+    "field": "duplicateReason",
+    "setting": "payments.duplicate_check",
+    "count": 2,
+    "paymentIds": [
+      "pay_2",
+      "pay_1"
+    ],
+    "payments": [
+      {
+        "id": "pay_2",
+        "date": "2026-12-02",
+        "amountMinor": 50000,
+        "currency": "CHF",
+        "reference": "Schalter"
+      },
+      {
+        "id": "pay_1",
+        "date": "2026-12-01",
+        "amountMinor": 50000,
+        "currency": "CHF",
+        "reference": null
+      }
+    ],
+    "newPaymentIds": [
+      "pay_2"
+    ],
+    "hint": "The reason was not given for newPaymentIds. If this payment is right beside them too, say why again, with paymentIds as duplicateReasonFor; a waiting proposal is rejected and proposed again under another key.",
+    "ok": false,
+    "error": "duplicate_payments_changed"
+  },
+  "waiting": [
+    {
+      "code": "payment_maybe_duplicate",
+      "days": 7,
+      "reasonRequired": true,
+      "count": 2,
+      "paymentIds": [
+        "pay_2",
+        "pay_1"
+      ],
+      "payments": [
+        {
+          "id": "pay_2",
+          "date": "2026-12-02",
+          "amountMinor": 50000,
+          "currency": "CHF",
+          "reference": "Schalter"
+        },
+        {
+          "id": "pay_1",
+          "date": "2026-12-01",
+          "amountMinor": 50000,
+          "currency": "CHF",
+          "reference": null
+        }
+      ]
+    }
+  ],
+  "approval": {
+    "field": "duplicateReason",
+    "setting": "payments.duplicate_check",
+    "count": 2,
+    "paymentIds": [
+      "pay_2",
+      "pay_1"
+    ],
+    "payments": [
+      {
+        "id": "pay_2",
+        "date": "2026-12-02",
+        "amountMinor": 50000,
+        "currency": "CHF",
+        "reference": "Schalter"
+      },
+      {
+        "id": "pay_1",
+        "date": "2026-12-01",
+        "amountMinor": 50000,
+        "currency": "CHF",
+        "reference": null
+      }
+    ],
+    "newPaymentIds": [
+      "pay_2"
+    ],
+    "hint": "The reason was not given for newPaymentIds. If this payment is right beside them too, say why again, with paymentIds as duplicateReasonFor; a waiting proposal is rejected and proposed again under another key.",
+    "ok": false,
+    "error": "duplicate_payments_changed"
+  }
+}

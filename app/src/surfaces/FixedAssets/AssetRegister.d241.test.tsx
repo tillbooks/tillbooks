@@ -18,7 +18,7 @@ import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import { PrefsProvider, PrefsStore } from '../../lib/prefs';
 import { AssetRegister, acquisitionYears, assetListColumns, peopleOf } from './AssetRegister';
-import { createInputOf, decliningRateMissing, EMPTY_FORM, formFromAsset, patchOf } from './AssetForm';
+import { createInputOf, decliningRateMissing, totalUnitsMissing, EMPTY_FORM, formFromAsset, patchOf } from './AssetForm';
 import de from './messages.de-CH.json';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
 
@@ -142,7 +142,7 @@ describe('D241 the master form', () => {
       base({
         asset_list: ok({ assets: [], total: 0 }),
         asset_category_resolve_defaults: ok({ defaults: { depreciationMethod: 'declining_balance', usefulLifeMonths: 60, decliningRateBp: 4000 } }),
-        asset_create: ok({ asset: ASSET() }),
+        asset_create: ok({ asset: ASSET(), warnings: [{ code: 'same_serial_number', assetId: 'as_9', assetNumber: 'AN-0009', assetName: 'Bohrmaschine' }] }),
       }),
       asked,
     );
@@ -172,6 +172,8 @@ describe('D241 the master form', () => {
     expect(call.costCenterId).toBe('cc_1');
     expect(call.responsibleUserId).toBe('u_anna');
     expect(call.supplierContactId).toBe('c_1');
+    // M-A2: the saved asset shares its serial number with another one, and the register names that one.
+    expect(await screen.findByText('Gleiche Seriennummer wie AN-0009 Bohrmaschine')).toBeInTheDocument();
   });
 
   it('when the defaults read names no rate, the rate is prefilled from the category list', async () => {
@@ -231,7 +233,90 @@ describe('D241 the master form', () => {
     await user.click(screen.getByRole('button', { name: de.assets.register.save }));
     await waitFor(() => expect(asked.some((a) => a.action === 'asset_update')).toBe(true));
     const patch = asked.find((a) => a.action === 'asset_update')?.input.patch as Record<string, unknown>;
-    expect(patch).toEqual({ barcode: 'B-2', name: 'Lieferwagen' });
+    expect(patch).toEqual({ barcode: 'B-2' });
+  });
+});
+
+/** The methods as the engine names them; the Sofortabschreibung is off until a company switches it on. */
+const METHODS = (immediate: boolean) =>
+  ok({ methods: ['straight_line', 'declining_balance', 'units_of_production', 'none', 'immediate'].map((key) => ({ key, enabled: key !== 'immediate' || immediate })) });
+
+describe('what is stored on an asset is shown and stays', () => {
+  const STORED = ASSET({ depreciationMethod: 'immediate', decliningRateBp: 2500, usefulLifeMonths: 36, costCenterId: 'cc_alt', supplierContactId: 'c_alt', purchaseDocumentId: 'vb_weg', purchaseDocumentType: 'expense' });
+  const canned = (immediate: boolean): Canned =>
+    base({
+      asset_list: ok({ assets: [STORED], total: 1 }),
+      asset_depreciation_methods: METHODS(immediate),
+      list_cost_centers: ok({ costCenters: [{ id: 'cc_1', code: 'VERK', name: 'Verkauf', archived: false }, { id: 'cc_alt', code: 'ALT', name: 'Rösterei alt', archived: true }] }),
+      list_contacts: ok({ contacts: [{ id: 'c_1', name: 'Garage Beispiel AG', partyRole: 'vendor' }, { id: 'c_alt', name: 'Erfundene Maschinen AG', partyRole: 'customer' }] }),
+      asset_update: ok({ asset: STORED }),
+    });
+  const openEdit = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole('button', { name: /^Aktionen für Anlage/ }));
+    await user.click(screen.getByRole('menuitem', { name: de.assets.register.edit }));
+  };
+
+  it('a new name sends the name alone; the method, its rate, the archived cost centre, the supplier and the bill stay', async () => {
+    const asked: Asked = [];
+    mount(canned(false), asked);
+    const user = userEvent.setup();
+    await openEdit(user);
+    const shown = (name: string) => screen.getByRole('combobox', { name }).textContent;
+    expect(shown(de.assets.register.field.method)).toBe(de.assets.method.immediate);
+    expect(screen.getByLabelText(de.assets.form.field.decliningRate)).toHaveValue(25);
+    expect(shown(de.assets.form.field.costCenter)).toBe('ALT Rösterei alt');
+    expect(shown(de.assets.form.field.supplier)).toBe('Erfundene Maschinen AG');
+    expect(shown(de.assets.form.field.purchaseDocument)).toBe(de.assets.form.stored.unlisted);
+    const name = screen.getByRole('textbox', { name: de.assets.register.field.name });
+    await user.clear(name);
+    await user.type(name, 'Röstmaschine');
+    await user.click(screen.getByRole('button', { name: de.assets.register.save }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'asset_update')).toBe(true));
+    expect(asked.find((a) => a.action === 'asset_update')?.input.patch).toEqual({ name: 'Röstmaschine' });
+  });
+
+  it('saving with nothing changed writes nothing', async () => {
+    const asked: Asked = [];
+    mount(canned(false), asked);
+    const user = userEvent.setup();
+    await openEdit(user);
+    await user.click(screen.getByRole('button', { name: de.assets.register.save }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(asked.some((a) => a.action === 'asset_update')).toBe(false);
+  });
+
+  it('a method switched off is held as stored, with the reason on the (i), and is no choice on another asset', async () => {
+    mount(canned(false), []);
+    const user = userEvent.setup();
+    await openEdit(user);
+    expect(await screen.findByRole('button', { description: de.assets.form.stored.methodOff })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: de.assets.register.cancel }));
+    await user.click(screen.getByRole('button', { name: de.assets.register.new }));
+    await user.click(screen.getByRole('combobox', { name: de.assets.register.field.method }));
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).not.toContain(de.assets.method.immediate);
+  });
+
+  it('once switched on it can be chosen, and a category with it hands it to the new asset with its rate', async () => {
+    const asked: Asked = [];
+    mount(
+      { ...canned(true), asset_create: ok({ asset: STORED }), asset_category_resolve_defaults: ok({ defaults: { depreciationMethod: 'immediate', usefulLifeMonths: 36, decliningRateBp: 2500 } }) },
+      asked,
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: de.assets.register.new }));
+    await user.click(screen.getByRole('combobox', { name: de.assets.register.field.method }));
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toContain(de.assets.method.immediate);
+    await user.keyboard('{Escape}');
+    await pickOption(user, de.assets.register.field.category, 'ac_1');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: de.assets.register.field.method })).toHaveTextContent(de.assets.method.immediate));
+    await user.click(screen.getByRole('button', { name: de.assets.register.save }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'asset_create')).toBe(true));
+    expect(asked.find((a) => a.action === 'asset_create')?.input).toMatchObject({ depreciationMethod: 'immediate', usefulLifeMonths: 36, decliningRateBp: 2500 });
+  });
+
+  it('a residual of 0 typed on a new asset is sent, an empty one is left to the category', () => {
+    expect(createInputOf({ ...EMPTY_FORM, residualMajor: '0' }).residualValueRappen).toBe(0);
+    expect('residualValueRappen' in createInputOf(EMPTY_FORM)).toBe(false);
   });
 });
 
@@ -241,6 +326,16 @@ describe('D241 the form mapping (pure)', () => {
     expect(decliningRateMissing({ ...EMPTY_FORM, depreciationMethod: 'declining_balance', decliningRatePct: '0' })).toBe(true);
     expect(decliningRateMissing({ ...EMPTY_FORM, depreciationMethod: 'declining_balance', decliningRatePct: '40' })).toBe(false);
     expect(decliningRateMissing({ ...EMPTY_FORM })).toBe(false);
+  });
+
+  it('an asset charged by output needs a whole total of units, and sends it only for that method', () => {
+    const units = { ...EMPTY_FORM, depreciationMethod: 'units_of_production' };
+    expect(totalUnitsMissing(units)).toBe(true);
+    for (const bad of ['0', '-5', '2.5', 'x']) expect(totalUnitsMissing({ ...units, totalUnits: bad })).toBe(true);
+    expect(totalUnitsMissing({ ...units, totalUnits: '100000' })).toBe(false);
+    expect(totalUnitsMissing(EMPTY_FORM)).toBe(false);
+    expect(createInputOf({ ...units, totalUnits: '100000' }).totalEstimatedUnits).toBe(100_000);
+    expect(createInputOf({ ...EMPTY_FORM, totalUnits: '100000' }).totalEstimatedUnits ?? null).toBeNull();
   });
 
   it('the create carries the lease, the Anhang flags, the private share in bp and the purchase invoice as a vendor bill', () => {
@@ -276,12 +371,12 @@ describe('D241 the form mapping (pure)', () => {
   it('a cleared text goes as the empty string; a locked financial change is never sent', () => {
     const before = formFromAsset({ ...ASSET({ serialNumber: 'S-1' }), decliningRateBp: null } as unknown as Parameters<typeof formFromAsset>[0]);
     const now = { ...before, serialNumber: '', costMajor: '1.00' };
-    expect(patchOf(now, before, true)).toEqual({ serialNumber: '', name: 'Lieferwagen' });
-    expect(patchOf(now, before, false)).toEqual({ serialNumber: '', acquisitionCostRappen: 100, name: 'Lieferwagen' });
+    expect(patchOf(now, before, true)).toEqual({ serialNumber: '' });
+    expect(patchOf(now, before, false)).toEqual({ serialNumber: '', acquisitionCostRappen: 100 });
   });
 
   it('columns, years and people read their payloads, unknowns dropped', () => {
-    expect(assetListColumns(undefined)).toEqual(['category', 'location', 'acquired', 'cost', 'nbv', 'status']);
+    expect(assetListColumns(undefined)).toEqual(['category', 'location', 'acquired', 'cost', 'nbv']);
     expect(assetListColumns(['nbv', 'location', 'ghost'])).toEqual(['location', 'nbv']);
     expect(acquisitionYears([{ acquisitionDate: '2024-01-02' }, { acquisitionDate: '2025-03-04' }, { acquisitionDate: '2024-09-09' }])).toEqual(['2025', '2024']);
     expect(peopleOf({ members: [{ userId: 'u1', displayName: '', email: 'x@example.ch', kind: 'human' }] })).toEqual([{ value: 'u1', label: 'x@example.ch' }]);
@@ -402,6 +497,7 @@ describe('D241 filters, columns and the settings icon', () => {
     mount(base({ asset_list: three() }), []);
     const user = userEvent.setup();
     await screen.findByText('FA-0003');
+    await user.click(screen.getByRole('button', { name: 'Suchen' }));
     await user.click(screen.getByRole('button', { name: 'Filter hinzufügen' }));
     await user.click(screen.getByRole('menuitem', { name: `${de.assets.register.filter.year}: 2024` }));
     await waitFor(() => expect(screen.queryByText('FA-0001')).toBeNull());
@@ -413,21 +509,42 @@ describe('D241 filters, columns and the settings icon', () => {
     mount(base({ asset_list: three() }), []);
     const user = userEvent.setup();
     await screen.findByText('FA-0003');
+    await user.click(screen.getByRole('button', { name: 'Suchen' }));
     await user.click(screen.getByRole('button', { name: 'Filter hinzufügen' }));
     await user.click(screen.getByRole('menuitem', { name: 'Anna Muster' }));
     await waitFor(() => expect(screen.queryByText('FA-0002')).toBeNull());
     expect(screen.getByText('FA-0001')).toBeInTheDocument();
   });
 
-  it('a column chip in the view gear adds the serial number column', async () => {
+  it('the view gear adds the serial number column', async () => {
     mount(base({ asset_list: three() }), []);
     const user = userEvent.setup();
     await screen.findByText('FA-0003');
     expect(screen.queryByRole('columnheader', { name: de.assets.register.col.serial })).toBeNull();
     await user.click(screen.getByRole('button', { name: new RegExp(`^${de.assets.register.view}`) }));
-    await user.click(screen.getByRole('button', { name: de.assets.register.col.serial }));
-    expect(await screen.findByRole('columnheader', { name: de.assets.register.col.serial })).toBeInTheDocument();
+    await user.click(await screen.findByRole('checkbox', { name: de.assets.register.col.serial }));
+    expect(await screen.findByRole('columnheader', { name: new RegExp(`^${de.assets.register.col.serial}`) })).toBeInTheDocument();
     expect(screen.getByText('SN-9')).toBeInTheDocument();
+  });
+
+  it('sorts by the acquisition day, and an act on the ticks leaves out a ticked row a head filter hides', async () => {
+    const asked: Asked = [];
+    mount(base({ asset_list: three(), settings_get: ok({ setting: { key: 'assets.bulk_actions', value: true } }), asset_archive: ok({}) }), asked);
+    const user = userEvent.setup();
+    await screen.findByText('FA-0003');
+    const numbers = () => screen.getAllByRole('rowheader').map((th) => th.textContent);
+    await user.click(screen.getByRole('button', { name: de.assets.register.col.acquired }));
+    expect(numbers()).toEqual(['FA-0002', 'FA-0003', 'FA-0001']);
+    await user.click(screen.getByRole('checkbox', { name: de.assets.bulk.selectAll }));
+    await user.click(screen.getByRole('button', { name: `Filter ${de.assets.register.col.name}` }));
+    await user.type(await screen.findByRole('textbox', { name: new RegExp(de.assets.register.col.name) }), 'Stapler');
+    await waitFor(() => expect(screen.queryByText('FA-0001')).toBeNull());
+    const bar = screen.getByRole('toolbar', { name: de.assets.bulk.label });
+    expect(within(bar).getByText(de.assets.bulk.count.replace('{n}', '1'))).toBeInTheDocument();
+    await user.click(within(bar).getByRole('button', { name: de.assets.register.archive }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: de.assets.register.archive }));
+    await waitFor(() => expect(asked.filter((a) => a.action === 'asset_archive')).toHaveLength(1));
+    expect(asked.find((a) => a.action === 'asset_archive')?.input.assetId).toBe('as_2');
   });
 
   it('the header carries one cog, the page gear, and it opens the settings screen on the Anlagen rows', async () => {

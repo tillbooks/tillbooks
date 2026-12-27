@@ -13,7 +13,7 @@ import { freshDeps, mintWorkspace } from '../api/support.mjs';
 const EXPECTED = [
   ['vat.return_layout', ['periods_left', 'status_first'], 'periods_left'],
   ['vat.return_form_rows', ['with_value', 'all'], 'with_value'],
-  ['vat.return_form_look', ['list', 'estv'], 'estv'],
+  ['vat.return_form_look', ['estv', 'list'], 'estv'],
   ['vat.return_form_labels', ['short', 'official'], 'short'],
   ['vat.return_steps', ['open', 'folded'], 'open'],
   ['vat.return_receipt_open', ['panel', 'overlay', 'inline'], 'panel'],
@@ -43,7 +43,7 @@ test('his picks are the defaults; every other value is a value, a stranger is no
     assert.equal(d.default, def, key);
   }
   assert.equal(prefValueFits(prefDef('vat.return_layout').schema, 'statement'), false, 'dropped in round 2');
-  assert.equal(prefDef('vat.return_receipt_open').valueLabels.panel['de-CH'], 'Panel rechts');
+  assert.equal(prefDef('vat.return_receipt_open').valueLabels.panel['de-CH'], 'Panel');
   assert.deepEqual(
     EXPECTED.map(([k]) => prefDef(k).label['de-CH']),
     ['Perioden', 'Ziffern', 'Formular', 'Bezeichnung', 'Schritte', 'Beleg'],

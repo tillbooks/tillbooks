@@ -23,10 +23,13 @@ import { useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
+import { documentHref } from '../../lib/addresses';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney } from '../../i18n';
+import { DialogAct } from '../../components/DialogAct';
 import { Field } from '../../components/Field';
 import { Modal } from '../../components/Modal';
+import { Select } from '../../components/Select';
 import { ErrorBanner } from '../../components/states';
 // The ENGINE's own apportionment (pure leaf module, the RecurringEditor enum-import precedent):
 // the shares previewed here and the shares the engine will derive at create are ONE function.
@@ -34,6 +37,9 @@ import { apportionNet } from '../../../../src/core/sales/apportion';
 import { effectiveSupplyDate, idemKey, lineTotalMinor, parseMinor, type DocumentDto, type DocumentLine } from './model';
 
 type Arm = 'full' | 'positions' | 'amount';
+
+/** D03 US-D03.54: what became of the goods, on an invoice made from an order. */
+const ORDER_EFFECTS = ['none', 'bill_again', 'goods_back'] as const;
 
 export interface CreditNoteDialogProps {
   invoice: DocumentDto;
@@ -47,6 +53,8 @@ export interface CreditNoteDialogProps {
    * rather than weighting over figures the engine will not use.
    */
   priorCreditNoteIds?: readonly string[];
+  /** The order this invoice bills, if any: the credit note then says what it means for the order (US-D03.54). */
+  order?: { number: string | null } | null;
   onClose: () => void;
 }
 
@@ -93,6 +101,7 @@ export function CreditNoteDialog({
   lines,
   alreadyCreditedNetMinor,
   priorCreditNoteIds = [],
+  order = null,
   onClose,
 }: CreditNoteDialogProps) {
   const t = useT();
@@ -119,6 +128,23 @@ export function CreditNoteDialog({
   const [error, setError] = useState<Err | null>(null);
 
   const amountMinor = parseMinor(amount);
+
+  // The company's preset; under `ask`, or when it cannot be read, nothing is chosen and the draft waits for a choice.
+  const [orderEffect, setOrderEffect] = useState('');
+  const billsOrder = order !== null;
+  useEffect(() => {
+    if (!billsOrder || workspaceId === null) return;
+    let live = true;
+    void client.call('settings_get', { workspaceId, key: 'sales_orders.credit_effect' }).then(({ body }) => {
+      const preset = isErr(body) ? undefined : (body.setting as { value?: unknown } | undefined)?.value;
+      if (live && ORDER_EFFECTS.some((e) => e === preset)) setOrderEffect((chosen) => (chosen === '' ? String(preset) : chosen));
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, billsOrder]);
+  /** An amount takes back no goods, so it asks nothing. */
+  const asksEffect = billsOrder && arm !== 'amount';
 
   /**
    * What each invoice position has already had credited against it, keyed by position: the client
@@ -224,6 +250,14 @@ export function CreditNoteDialog({
   const overCap = arm === 'amount' ? amountMinor > remainingNet : selectedNet > remainingNet;
   const nothingSelected =
     (arm === 'positions' && !selection.some((s) => s.checked)) || (arm === 'amount' && amountMinor <= 0);
+  /** Why there is no draft yet, on the button itself. */
+  const notYet = nothingSelected
+    ? t(arm === 'amount' ? 'creditNote.why.amount' : 'creditNote.why.positions')
+    : overCap
+      ? t('creditNote.overCap', { amount: formatMoney(remainingNet, invoice.currency) })
+      : asksEffect && orderEffect === ''
+        ? t('creditNote.why.order')
+        : null;
 
   async function onCreate() {
     if (workspaceId === null || busy) return;
@@ -235,6 +269,7 @@ export function CreditNoteDialog({
       idempotencyKey: idemKey('credit-note-create'),
     };
     if (reason.trim() !== '') input.reason = reason.trim();
+    if (asksEffect) input.orderEffect = orderEffect;
     if (arm === 'full') {
       input.mode = 'full';
     } else if (arm === 'amount') {
@@ -264,7 +299,7 @@ export function CreditNoteDialog({
     // before it is issued (the engine's `invoice_cleared_by_disposal`, never a Studio guess).
     const cleared = clearedByDisposalOf(body);
     onClose();
-    navigate(`/documents/${draftId}`, cleared === null ? undefined : { state: { clearedByDisposal: cleared } });
+    navigate(documentHref(draftId), cleared === null ? undefined : { state: { clearedByDisposal: cleared } });
   }
 
   return (
@@ -280,14 +315,9 @@ export function CreditNoteDialog({
           </button>
           {/* The dialog's one primary, never the money tint (K-08): `create_credit_note` is always a
               draft. The posting step is the later "Ausstellen" on the draft (the C2 money critic, F5). */}
-          <button
-            type="button"
-            className="btn btn--primary"
-            disabled={busy || overCap || nothingSelected}
-            onClick={() => void onCreate()}
-          >
+          <DialogAct why={notYet} busy={busy} onPress={() => void onCreate()}>
             {t('creditNote.createAction')}
-          </button>
+          </DialogAct>
         </>
       }
     >
@@ -378,6 +408,19 @@ export function CreditNoteDialog({
             </label>
           )}
 
+          {asksEffect && (
+            <Field className="documents-field" label={t('creditNote.order', { number: order?.number ?? '' })}>
+              <Select
+                value={orderEffect}
+                onChange={setOrderEffect}
+                options={ORDER_EFFECTS.map((e) => ({ value: e, label: t(`creditNote.effect.${e}`) }))}
+                placeholder={t('creditNote.effect.pick')}
+                ariaLabel={t('creditNote.order', { number: order?.number ?? '' })}
+                required
+              />
+            </Field>
+          )}
+
           <Field className="documents-field" label={t('creditNote.reason')}>
             <input className="field" value={reason} onChange={(e) => setReason(e.target.value)} />
           </Field>
@@ -394,7 +437,7 @@ export function CreditNoteDialog({
           )}
         </div>
 
-        {error !== null && <ErrorBanner error={error} message={t('document.genericError')} />}
+        {error !== null && <ErrorBanner error={error} message={error.error === 'exceeds_delivered' ? t('creditNote.exceedsDelivered', { quantity: String(Number(error.maxQuantityMilli ?? 0) / 1000) }) : t('document.genericError')} />}
       </Modal>
   );
 }

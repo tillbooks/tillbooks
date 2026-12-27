@@ -110,7 +110,7 @@ test('an order line billed on two invoice lines is judged on their sum at issue'
   deliver(w, a.id, a.s.locationId, [{ soLineId: a.line.id, qty: 1000 }], { shippedOn: '2026-07-01' });
   deliver(w, a.id, a.s.locationId, undefined, { shippedOn: '2026-07-10' });
   const inv = w.must('sales_order_invoice', { salesOrderId: a.id, idempotencyKey: w.key('soi') });
-  const lines = invoiceLines(w, inv.invoiceId).map((l) => ({ itemId: l.item_id, quantityMilli: 2000, unitPriceMinor: l.unit_price_minor, taxCode: l.tax_code, supplyDate: l.supply_date }));
+  const lines = invoiceLines(w, inv.invoiceId).map((l) => ({ id: l.id, itemId: l.item_id, quantityMilli: 2000, unitPriceMinor: l.unit_price_minor, taxCode: l.tax_code, supplyDate: l.supply_date }));
   w.must('update_document', { documentId: inv.invoiceId, patch: { lines }, idempotencyKey: w.key('up') });
   const r = w.run('issue_invoice', { invoiceId: inv.invoiceId, idempotencyKey: w.key('iss') });
   assert.equal(r.error, 'exceeds_order');

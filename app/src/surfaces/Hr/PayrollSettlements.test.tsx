@@ -4,7 +4,7 @@
  * is on. SYNTHETIC: invented amounts.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -111,5 +111,48 @@ describe('PayrollSettlements', () => {
     );
     expect(await screen.findByText('Noch keine Abrechnung gebucht.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Hinzufügen' })).toBeNull();
+  });
+});
+
+/** Type into the funnel of a head, and close it again. */
+async function filterHead(column: string, text: string) {
+  await userEvent.click(screen.getByRole('button', { name: `Filter ${column}` }));
+  fireEvent.change(within(screen.getByRole('group', { name: `Filter ${column}` })).getByRole('textbox'), { target: { value: text } });
+  await userEvent.keyboard('{Escape}');
+}
+
+describe('PayrollSettlements on the shared table', () => {
+  const OLD = { ...ROW, id: 'pst_0', kind: 'insurer_bill', insurer: 'bvg', entryDate: '2027-01-05' };
+
+  it('sorts by the date, filters by the kind, and shows the settlement just booked although the filter hides it', async () => {
+    let booked = false;
+    render(
+      tree(
+        {
+          whoami: whoami(['read_books', 'post']),
+          list_payroll_settlements: () => ok({ settlements: booked ? [ROW, OLD, { ...ROW, id: 'pst_2', kind: 'insurer_bill', insurer: 'uvg', entryDate: '2027-03-01' }] : [ROW, OLD] }),
+          settings_get: ok({ setting: { value: 'off' } }),
+          payroll_settlement_post: (input) => {
+            if (input.confirm !== true) return ok({ preview: { lines: LINES } });
+            booked = true;
+            return ok({ payrollSettlementId: 'pst_2', postedEntryId: 'je_10' });
+          },
+        },
+        [],
+      ),
+    );
+    await screen.findByText('Schlussabrechnung');
+    const days = () => within(screen.getByRole('table', { name: 'Abrechnungen' })).getAllByRole('rowheader').map((x) => x.textContent);
+    await userEvent.click(screen.getByRole('button', { name: 'Datum' }));
+    expect(days()).toEqual(['05.01.2027', '10.02.2027']);
+    await filterHead('Art', 'Schluss');
+    await waitFor(() => expect(days()).toEqual(['10.02.2027']));
+    await userEvent.click(screen.getByRole('button', { name: 'Hinzufügen' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Abrechnung buchen' });
+    await userEvent.type(within(dialog).getByLabelText('Beiträge (CHF)'), '1200');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Vorschau' }));
+    await within(dialog).findByText('2270');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Buchen' }));
+    expect(await screen.findByText('01.03.2027')).toBeInTheDocument();
   });
 });

@@ -8,7 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter } from 'react-router-dom';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -164,15 +164,16 @@ const happyCanned = (): Canned => ({
   costing_drilldown: ok({ rows: [], totalMinor: 0, nextCursor: null }),
 });
 
-function renderProjects(canned: Canned | Transport, workspaceId: string | null = 'ws_test') {
+function renderProjects(canned: Canned | Transport, workspaceId: string | null = 'ws_test', path = '/projects') {
   const transport = typeof canned === 'function' ? canned : fakeTransport(canned);
   const client = new TillClient(transport);
   return render(
     <TillClientProvider client={client}>
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
-          <MemoryRouter>
+          <MemoryRouter initialEntries={[path]}>
             <Projects />
+            <Link to={`/projects?project=${DRAFT.id as string}`}>Treffer</Link>
           </MemoryRouter>
         </WorkspaceProvider>
       </I18nProvider>
@@ -237,6 +238,24 @@ describe('Projects: the list', () => {
     // The child renders nested under its parent, marked as such by class.
     const childRow = within(list).getByRole('row', { name: /Etappe Erdgeschoss/ });
     expect(childRow.className).toContain('projects-row--child');
+  });
+
+  it('sorts by margin with a sub-project staying under its parent, and filters by status', async () => {
+    const user = userEvent.setup();
+    renderProjects(happyCanned());
+    await showAll();
+    const list = await screen.findByRole('table', { name: 'Projektliste' });
+    const codes = () => within(list).getAllByRole('row').filter((r) => r.classList.contains('data-table-row')).map((r) => r.querySelector('.projects-code')?.textContent);
+    const before = codes();
+    await user.click(screen.getByRole('button', { name: /^Marge/ }));
+    const after = codes();
+    expect(after).toHaveLength(3);
+    expect(after).not.toEqual(before);
+    const parent = [DRAFT, ACTIVE].find((p) => p.id === CHILD.parentId);
+    expect(after[after.indexOf(parent?.code) + 1]).toBe(CHILD.code);
+    await user.click(screen.getByRole('button', { name: 'Filter Status' }));
+    await user.click(screen.getByRole('checkbox', { name: /Entwurf/ }));
+    expect(codes()).toEqual(['P-0001']);
   });
 
   it('has no basic accessibility violations', async () => {
@@ -310,6 +329,21 @@ describe('Projects: the detail panel', () => {
     expect(setStatus.mock.calls[0][0]).toMatchObject({ projectId: 'p2', status: 'closed' });
     // The close-guard refusal renders as the mapped sentence, never the raw code.
     expect(await screen.findByText('Projekt hat offene Zeiteinträge.')).toBeInTheDocument();
+  });
+
+  it('says what a closing leaves to bill', async () => {
+    const user = userEvent.setup();
+    renderProjects({
+      ...happyCanned(),
+      project_set_status: (input) =>
+        ok({ project: { ...ACTIVE, status: input.status }, stillToBill: { entryCount: 2, minutes: 120, openExpenses: 1, totals: [{ currency: 'CHF', totalRappen: 30000 }] } }),
+    });
+    await showAll();
+    const list = await screen.findByRole('table', { name: 'Projektliste' });
+    await user.click(within(list).getByRole('row', { name: /^P-0002/ }));
+    await user.click(await screen.findByRole('button', { name: 'Abschliessen' }));
+    const said = await screen.findByText(/Noch nicht verrechnet: 2:00 h, CHF 300\.00, 1 Spesen/);
+    expect(said.closest('a')).toHaveAttribute('href', '/time?tab=bill');
   });
 
   it('adds a phase and surfaces the envelope warning without blocking', async () => {
@@ -440,6 +474,53 @@ describe('Projects: the editor', () => {
     expect(alert).toHaveTextContent('Wiederhole die Aktion nicht, sonst entsteht sie doppelt.');
     expect(alert).not.toHaveTextContent(/nicht verändert|schema_newer_than_runtime/);
   });
+
+  it('a half-typed project is there again after the page was left, with the customer it showed, and is gone once saved (D315)', async () => {
+    const create = vi.fn<CannedHandler>(() => ok({ project: { ...DRAFT, id: 'p9' } }));
+    const user = userEvent.setup();
+    const open = async (contacts?: RestResponse) => {
+      const page = renderProjects({ ...happyCanned(), project_create: create, ...(contacts === undefined ? {} : { list_contacts: contacts }) });
+      await showAll();
+      await screen.findByRole('table', { name: 'Projektliste' });
+      await user.click(screen.getByRole('button', { name: 'Neues Projekt' }));
+      return { page, dialog: await screen.findByRole('dialog') };
+    };
+    let form = await open();
+    const customer = () => within(form.dialog).getByLabelText('Kunde').textContent;
+    const shown = customer();
+    await user.type(within(form.dialog).getByLabelText('Name'), 'Messe');
+    form.page.unmount();
+    form = await open();
+    expect(within(form.dialog).getByLabelText('Name')).toHaveValue('Messe');
+    expect(customer()).toBe(shown);
+    await user.click(within(form.dialog).getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    form.page.unmount();
+    form = await open();
+    expect(within(form.dialog).getByLabelText('Name')).toHaveValue('');
+  });
+
+  it('the billing method of a half-typed project shows and goes out, also when its group is hidden by now (D315)', async () => {
+    const create = vi.fn<CannedHandler>(() => ok({ project: { ...DRAFT, id: 'p9' } }));
+    const user = userEvent.setup();
+    const open = async (hiddenBy: string | null) => {
+      const groups = ['basics', 'billing', 'budget', 'dates'].map((key) => ({ key, hiddenBy: key === 'billing' ? hiddenBy : null }));
+      const page = renderProjects({ ...happyCanned(), project_create: create, forms_get: ok({ form: { groups } }) });
+      await showAll();
+      await screen.findByRole('table', { name: 'Projektliste' });
+      await user.click(screen.getByRole('button', { name: 'Neues Projekt' }));
+      return { page, dialog: await screen.findByRole('dialog') };
+    };
+    let form = await open(null);
+    await user.type(within(form.dialog).getByLabelText('Name'), 'Messe');
+    await user.click(within(form.dialog).getByRole('combobox', { name: 'Verrechnung' }));
+    await user.click(await screen.findByRole('option', { name: 'Pauschal' }));
+    form.page.unmount();
+    form = await open('workspace');
+    expect(within(form.dialog).getByRole('combobox', { name: 'Verrechnung' })).toHaveTextContent('Pauschal');
+    await user.click(within(form.dialog).getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(create.mock.calls[0]?.[0]).toMatchObject({ billingMethod: 'fixed' }));
+  });
 });
 
 /**
@@ -495,5 +576,53 @@ describe('D247: one hour and one cost figure per project, by projects.budget_cou
       await waitFor(() => expect(screen.getAllByText(want.hours).length).toBeGreaterThanOrEqual(2));
       expect(screen.queryByText(other)).toBeNull();
     });
+  }
+});
+
+it('a link to one project opens it, under the tab that holds it', async () => {
+  renderProjects(happyCanned(), 'ws_test', `/projects?project=${DRAFT.id as string}`);
+  expect(await screen.findByRole('tab', { name: /^Entwurf/, selected: true })).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: new RegExp(DRAFT.name as string), expanded: true })).toBeInTheDocument();
+});
+
+it('a link to a project that is gone says so', async () => {
+  renderProjects(happyCanned(), 'ws_test', '/projects?project=project_gone');
+  expect(await screen.findByText('Dieses Projekt gibt es nicht mehr.')).toBeInTheDocument();
+});
+
+it('a link is kept while the list cannot be read, and followed once it can', async () => {
+  let broken = true;
+  const books = fakeTransport(happyCanned());
+  renderProjects(async (action, input) => (action === 'project_list' && broken ? { status: 500, body: { ok: false, error: 'transport_error' } } : books(action, input)), 'ws_test', `/projects?project=${DRAFT.id as string}`);
+  const again = await screen.findByRole('button', { name: 'Erneut versuchen' });
+  expect(screen.queryByText('Dieses Projekt gibt es nicht mehr.')).toBeNull();
+  broken = false;
+  await userEvent.setup().click(again);
+  expect(await screen.findByRole('button', { name: new RegExp(DRAFT.name as string), expanded: true })).toBeInTheDocument();
+  expect(screen.queryByText('Dieses Projekt gibt es nicht mehr.')).toBeNull();
+});
+
+it('a project newer than the list is read before it is called gone, and the filters give way to it', async () => {
+  let reads = 0;
+  const books = fakeTransport(happyCanned());
+  renderProjects(async (action, input) => {
+    const answer = await books(action, input);
+    if (action !== 'project_list' || (reads += 1) > 1) return answer;
+    const body = answer.body as unknown as { projects: { id: string }[] };
+    return { ...answer, body: { ...body, projects: body.projects.filter((p) => p.id !== DRAFT.id) } } as unknown as typeof answer;
+  }, 'ws_test', `/projects?project=${DRAFT.id as string}`);
+  expect(await screen.findByRole('button', { name: new RegExp(DRAFT.name as string), expanded: true })).toBeInTheDocument();
+  expect(reads).toBe(2);
+});
+
+it('a link followed on the open page takes the search away, and the same one works again', async () => {
+  renderProjects(happyCanned());
+  const row = () => screen.queryByRole('button', { name: new RegExp(DRAFT.name as string), expanded: true });
+  for (const words of ['zzzz', 'yyyy']) {
+    await userEvent.type(await screen.findByRole('searchbox'), words);
+    await waitFor(() => expect(row()).toBeNull());
+    await userEvent.click(screen.getByRole('link', { name: 'Treffer' }));
+    await waitFor(() => expect(row()).not.toBeNull());
+    expect(screen.getByRole('searchbox')).toHaveValue('');
   }
 });

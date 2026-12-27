@@ -1,0 +1,96 @@
+{
+  "prices": {
+    "title": "Preise",
+    "loading": "Preise laden",
+    "fieldsHint": "Auf die Seite nehmen",
+    "ask": {
+      "label": "Frage",
+      "one": "{who} zahlt für {quantity} {unit} {item} am {day}",
+      "all": "{who} zahlen für {quantity} {unit} {item} am {day}",
+      "who": "Kunde",
+      "everybody": "Alle",
+      "quantity": "Menge",
+      "unit": "Einheit",
+      "item": "Artikel",
+      "day": "Tag",
+      "pickWho": "Kunde wählen",
+      "pickItem": "Artikel wählen",
+      "searchWho": "Kunde suchen",
+      "searchItem": "Artikel suchen",
+      "none": "Nichts gefunden",
+      "noQuantity": "Menge über 0, höchstens drei Stellen nach dem Punkt"
+    },
+    "empty": {
+      "title": "Noch kein Artikel",
+      "hint": "Ein Preis gehört zu einem Artikel.",
+      "act": "Artikel erfassen"
+    },
+    "refused": {
+      "not_found": "Diesen Artikel oder Kunden kann man hier nicht wählen. Wähle neu.",
+      "goneCustomer": "Dieser Kunde steht nicht zur Wahl. Wähle einen anderen.",
+      "goneItem": "Dieser Artikel steht nicht zur Wahl. Wähle einen anderen.",
+      "unit_factor_invalid": "In dieser Einheit wird der Artikel nicht verkauft. Wähle eine andere.",
+      "unit_conversion_inexact": "Der Preis geht in dieser Einheit nicht auf den Rappen auf. Wähle eine andere.",
+      "price_out_of_range": "Der Preis ist zu gross.",
+      "invalid_input": "Die Frage geht so nicht auf. Prüfe Menge und Tag."
+    },
+    "stairs": {
+      "label": "{steps}. Preis {price}",
+      "price": "Grundpreis",
+      "sum": "Summe der Teile",
+      "minus": "Rabatt",
+      "plus": "Zuschlag",
+      "unit": "Einheit",
+      "nearest": "der genaueste gilt",
+      "onItem": "auf den Artikelpreis",
+      "onSum": "auf die Summe",
+      "converted": "umgerechnet",
+      "itemPrice": "Artikelpreis",
+      "listPrice": "Preis {name}",
+      "setPrice": "Preise der Teile",
+      "setDiscount": "Rabatt des Sets",
+      "since": "seit {day}",
+      "until": "bis {day}",
+      "from": "ab {quantity}",
+      "factor": "{one} = {many}",
+      "otherGroup": "andere Gruppe gilt",
+      "cheaperGroup": "günstigere Gruppe gilt",
+      "lowestGroup": "tiefster Gruppenpreis gilt",
+      "waitingFrom": "wartet auf Freigabe, ab {day}"
+    },
+    "box": {
+      "treppe": "Reihenfolge der Preisfindung",
+      "wann": "Wann ändert sich das?",
+      "andere": "Was zahlen andere?",
+      "mehr": "Was kostet mehr davon?"
+    },
+    "when": {
+      "from": "ab {day}",
+      "ends": "{name} endet",
+      "none": "Keine Änderung in Sicht",
+      "noPrice": "kein Preis",
+      "onceApproved": "nach der Freigabe",
+      "waiting": "{name}, wartet auf Freigabe"
+    },
+    "others": {
+      "none": "Niemand zahlt hier einen anderen Preis",
+      "more": "{count} weitere",
+      "less": "Weniger"
+    },
+    "many": {
+      "from": "ab {quantity}",
+      "none": "Eine grössere Menge ändert nichts am Preis"
+    },
+    "field": {
+      "unused": "Preise, die nicht gelten"
+    }
+  },
+  "help": {
+    "Prices": {
+      "title": "Preise",
+      "body": "Eine Frage nach einem Preis: wer, wie viel, wovon und an welchem Tag. Jedes Wort im Satz lässt sich ändern, der Preis folgt sofort.\n\n«Reihenfolge der Preisfindung» zeigt jeden Schritt vom Grundpreis bis zum Preis. Darunter steht, welcher Preis zählt und warum ein anderer nicht zählt. Die Karten zeigen, wann sich der Preis ändert, was andere zahlen und was eine grössere Menge kostet. Ein Klick auf eine Zeile stellt diese Frage.\n\nDie Seite rechnet keine Preise und ändert keine. Preise änderst du beim Artikel und in den Preislisten.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

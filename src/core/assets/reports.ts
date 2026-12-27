@@ -21,8 +21,7 @@
  * if an id is guessed. Money is integer Rappen throughout (P2); formatting to CHF happens only at the
  * Studio/artefact render edge, never here.
  *
- * The forecast re-uses `projectDepreciationSchedule` (the same pure H03 engine the preview/schedule
- * verbs use), so a forecast line can never disagree with a live `asset_depreciation_schedule` call:
+ * The forecast re-uses `projectRuns` (the projection of the schedule verb, with the run settings), so a forecast line can never disagree with a live `asset_depreciation_schedule` call:
  * OP12's calculators are the single source of the numbers (§7 tripwire).
  *
  * Cost-centre is NOT an asset-master dimension in Phase 1 (the master carries no cost_center_id; the
@@ -34,8 +33,15 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { projectDepreciationSchedule, isPeriod, nextPeriod } from './depreciation/index.js';
-import type { AssetSnapshot, ScheduleLine } from './depreciation/index.js';
+import { isPeriod, nextPeriod } from './depreciation/index.js';
+import type { ScheduleLine, ScheduleProjection } from './depreciation/index.js';
+import { projectRuns } from './runCharge.js';
+import { spanOptions } from './depreciationSpan.js';
+import type { AssetTerms, SpanAssetRow, SpanOptions } from './depreciationSpan.js';
+import { bookedCharges } from './bookedCharges.js';
+import { countedPlans, planAsAsset, plannedPurchasesOn } from './plannedPurchases.js';
+import { inBooksFrom, shareOf, splitOrigin, splitsOf } from './splitHistory.js';
+import type { Split } from './splitHistory.js';
 import { getSetting } from '../settings/settings.js';
 import { bookThisMonth, bookToday } from '../time/day.js';
 
@@ -49,8 +55,9 @@ const MAX_FORECAST_MONTHS = 60;
 
 /** The asset row shape the reports read. A superset of what any single report needs; every column is a
  * real `asset` column (`masterSchema.ts`). */
-interface AssetRow {
+interface AssetRow extends AssetTerms {
   id: string;
+  workspace_id: string;
   number: string;
   name: string;
   category_id: string;
@@ -80,13 +87,15 @@ interface AssetRow {
 
 /** The register/forecast/nbv column projection, joined to the category for its code and name. */
 const ASSET_SELECT = `
-  SELECT a.id, a.number, a.name, a.category_id, c.code AS category_code, c.name AS category_name,
-         a.status, a.acquisition_date, a.acquisition_cost_rappen, a.residual_value_rappen,
+  SELECT a.id, a.workspace_id, a.number, a.name, a.category_id, c.code AS category_code, c.name AS category_name,
+         a.status, a.acquisition_date, a.depreciation_start_date, a.acquisition_cost_rappen, a.residual_value_rappen,
          a.useful_life_months, a.depreciation_method, a.declining_rate_bp, a.total_estimated_units,
          a.gl_asset_account_id, a.gl_accum_depr_account_id, a.gl_depr_expense_account_id,
          a.location_id, a.responsible_user_id, a.serial_number, a.barcode,
          a.accumulated_depr_rappen, a.net_book_value_rappen, a.last_depreciation_period,
-         a.disposed_at, a.disposal_proceeds_rappen
+         a.disposed_at, a.disposal_proceeds_rappen,
+         a.units_made_before, a.life_started_on, a.units_corrected, a.life_from, a.charge_from,
+         a.year_shift_year, a.year_shift_rappen
     FROM asset a
     LEFT JOIN asset_category c ON c.workspace_id = a.workspace_id AND c.id = a.category_id`;
 
@@ -99,6 +108,24 @@ const NOT_REVERSED =
 /** A workspace `YYYY-MM` from the injected clock (never the wall clock directly, §context). */
 function currentPeriod(ctx: WorkspaceContext): string {
   return bookThisMonth(ctx);
+}
+
+/**
+ * The months of a window, with every month between the last charge and the window charged first. A window that began
+ * later used to forget them: next year's forecast of a purchase of this autumn charged a full cost that is partly gone.
+ * A units asset keeps the window as given: the units of the months before it are not known.
+ */
+function projectWindow(
+  ctx: WorkspaceContext,
+  row: SpanAssetRow,
+  opts: SpanOptions,
+  fromPeriod: string,
+  toPeriod: string,
+  unitsForecast: Record<string, number> | undefined,
+): ScheduleProjection {
+  if (row.depreciation_method === 'units_of_production') return projectRuns(ctx, row, opts, fromPeriod, toPeriod, unitsForecast);
+  const projection = projectRuns(ctx, row, opts, '0001-01', toPeriod, undefined);
+  return { ...projection, lines: projection.lines.filter((l) => l.period >= fromPeriod && l.period <= toPeriod) };
 }
 
 /** Read a plain string-keyed record from an untrusted input, or undefined. */
@@ -114,26 +141,6 @@ function optStringArray(v: unknown, field: string): string[] | null | Result {
     return err('invalid_input', { field });
   }
   return v as string[];
-}
-
-/** Build the AssetSnapshot the pure H03 engine reads from a report row (the `service.ts` toSnapshot
- * shape, kept local so this module never imports the engine's private marshaller). */
-function toSnapshot(row: AssetRow): AssetSnapshot {
-  return {
-    id: row.id,
-    workspaceId: '', // unused by the pure calculators; the row is already tenant-scoped.
-    status: row.status,
-    acquisitionDate: row.acquisition_date,
-    acquisitionCostRappen: row.acquisition_cost_rappen,
-    residualValueRappen: row.residual_value_rappen,
-    usefulLifeMonths: row.useful_life_months,
-    depreciationMethod: row.depreciation_method,
-    decliningRateBp: row.declining_rate_bp,
-    totalEstimatedUnits: row.total_estimated_units,
-    accumulatedDeprRappen: row.accumulated_depr_rappen,
-    netBookValueRappen: row.net_book_value_rappen,
-    lastDepreciationPeriod: row.last_depreciation_period,
-  };
 }
 
 /** The published register row (camelCase, the Studio/MCP boundary). */
@@ -410,6 +417,8 @@ export interface AssetDepreciationForecastInput {
   groupBy?: string;
   filter?: { categoryIds?: string[]; locationIds?: string[]; assetIds?: string[] };
   includeDetail?: boolean;
+  /** anlagen-5: also what the books already charged in each month of the window (`bookedCharges`). */
+  includeBooked?: boolean;
   unitsForecast?: Record<string, number[]>;
 }
 
@@ -450,7 +459,7 @@ export function assetDepreciationForecast(ctx: WorkspaceContext, input: AssetDep
   // Qualifying assets: depreciable (method not 'none'), still on the books (active / fully_depreciated),
   // never draft / disposed / archived. A fully_depreciated asset is already at residual and contributes
   // zero, which the engine reports as an empty projection.
-  const clauses = ["a.workspace_id = ?", "a.status IN ('active', 'fully_depreciated')", "a.depreciation_method != 'none'"];
+  const clauses = ['a.workspace_id = ?'];
   const params: unknown[] = [ctx.workspaceId];
   if (Array.isArray(categoryIds) && categoryIds.length > 0) {
     clauses.push(`a.category_id IN (${categoryIds.map(() => '?').join(', ')})`);
@@ -474,7 +483,7 @@ export function assetDepreciationForecast(ctx: WorkspaceContext, input: AssetDep
   }
 
   const rows = ctx.store.db
-    .prepare(`${ASSET_SELECT} WHERE ${clauses.join(' AND ')} ORDER BY a.number`)
+    .prepare(`${ASSET_SELECT} WHERE ${[...clauses, "a.status IN ('active', 'fully_depreciated')", "a.depreciation_method != 'none'"].join(' AND ')} ORDER BY a.number`)
     .all(...params) as AssetRow[];
 
   const periods = periodRange(fromPeriod, toPeriod);
@@ -482,7 +491,9 @@ export function assetDepreciationForecast(ctx: WorkspaceContext, input: AssetDep
   const periodGroups = new Map<string, Map<string, number>>(periods.map((p) => [p, new Map()]));
   const detail: Array<{ assetId: string; number: string; name: string; lines: ScheduleLine[] }> = [];
   const warnings = new Set<string>();
+  const withoutUnits: Array<{ assetId: string; number: string; name: string }> = [];
   let assetsReachingResidual = 0;
+  const runOptions = spanOptions(ctx);
 
   for (const row of rows) {
     const groupKey =
@@ -504,15 +515,17 @@ export function assetDepreciationForecast(ctx: WorkspaceContext, input: AssetDep
         options.unitsForecast = map;
       } else {
         warnings.add('production_data_required');
+        if (row.status !== 'fully_depreciated') withoutUnits.push({ assetId: row.id, number: row.number, name: row.name });
         continue; // contributes zero; no invented usage.
       }
     }
 
-    const projection = projectDepreciationSchedule(toSnapshot(row), fromPeriod, toPeriod, options);
+    const projection = projectWindow(ctx, row, runOptions, fromPeriod, toPeriod, options.unitsForecast);
     if (projection.warning === 'units_forecast_required') {
       warnings.add('production_data_required');
       continue;
     }
+    if (projection.warning !== undefined) warnings.add(projection.warning);
     let reachedResidual = false;
     for (const line of projection.lines) {
       if (line.period < fromPeriod || line.period > toPeriod) continue;
@@ -527,11 +540,33 @@ export function assetDepreciationForecast(ctx: WorkspaceContext, input: AssetDep
     }
   }
 
+  // anlagen-5 (US-H09.16): what is planned to be bought, beside the assets of the register and never inside their total.
+  const counted = plannedPurchasesOn(ctx) ? countedPlans(ctx) : null;
+  const plannedOf = new Map<string, number>();
+  const plannedDetail: Array<{ planId: string; name: string; plannedOn: string; totalRappen: number; lines: ScheduleLine[] }> = [];
+  // An asset or a place asked for by name leaves the plans out: a plan has neither.
+  const plansAsked = !(Array.isArray(locationIds) && locationIds.length > 0) && !(Array.isArray(assetIds) && assetIds.length > 0);
+  for (const plan of plansAsked ? (counted?.plans ?? []) : []) {
+    if (Array.isArray(categoryIds) && categoryIds.length > 0 && !categoryIds.includes(plan.row.category_id)) continue;
+    if (plan.row.depreciation_method === 'none') continue;
+    const projection = projectWindow(ctx, planAsAsset(ctx, plan), runOptions, fromPeriod, toPeriod, undefined);
+    if (projection.warning === 'units_forecast_required') {
+      warnings.add('production_data_required');
+      continue;
+    }
+    if (projection.warning !== undefined) warnings.add(projection.warning);
+    const { lines } = projection;
+    for (const line of lines) plannedOf.set(line.period, (plannedOf.get(line.period) ?? 0) + line.amountRappen);
+    plannedDetail.push({ planId: plan.row.id, name: plan.row.name, plannedOn: plan.row.planned_on, totalRappen: lines.reduce((n, l) => n + l.amountRappen, 0), lines });
+  }
+  if (plansAsked && (counted?.late.length ?? 0) > 0) warnings.add('planned_purchase_late');
+
   const periodsOut = periods.map((p) => {
-    const entry: { period: string; totalAmountRappen: number; byGroup?: Record<string, number> } = {
+    const entry: { period: string; totalAmountRappen: number; plannedAmountRappen?: number; bookedAmountRappen?: number; byGroup?: Record<string, number> } = {
       period: p,
       totalAmountRappen: periodTotals.get(p) ?? 0,
     };
+    if (counted !== null) entry.plannedAmountRappen = plannedOf.get(p) ?? 0;
     if (groupBy !== 'none') entry.byGroup = Object.fromEntries(periodGroups.get(p) ?? new Map());
     return entry;
   });
@@ -545,7 +580,21 @@ export function assetDepreciationForecast(ctx: WorkspaceContext, input: AssetDep
     assetsReachingResidual,
     warnings: [...warnings],
   };
+  if (counted !== null) {
+    result.totalPlannedRappen = periodsOut.reduce((s, p) => s + (p.plannedAmountRappen ?? 0), 0);
+    result.planned = plannedDetail.map(({ lines, ...head }) => (input.includeDetail === true ? { ...head, lines } : head));
+  }
   if (input.includeDetail === true) result.detail = detail;
+  if (input.includeBooked === true) {
+    // Beside the projection and never inside its totals: a month can hold both, when an asset is behind on its runs.
+    const booked = bookedCharges(ctx, fromPeriod, toPeriod, { where: clauses.join(' AND '), params });
+    const bookedOf = new Map<string, number>();
+    for (const a of booked) for (const l of a.lines) bookedOf.set(l.period, (bookedOf.get(l.period) ?? 0) + l.amountRappen);
+    for (const p of periodsOut) p.bookedAmountRappen = bookedOf.get(p.period) ?? 0;
+    result.totalBookedRappen = periodsOut.reduce((s, p) => s + (p.bookedAmountRappen ?? 0), 0);
+    if (input.includeDetail === true) result.booked = booked;
+    result.assetsWithoutUnits = withoutUnits;
+  }
   return ok(result);
 }
 
@@ -691,7 +740,7 @@ export function assetAcquisitionSummary(ctx: WorkspaceContext, input: AssetAcqui
 
   const clauses = [
     't.workspace_id = ?',
-    "t.type IN ('acquisition', 'additional_capitalisation')",
+    "t.type IN ('acquisition', 'additional_capitalisation', 'cost_reduction')",
     't.date >= ?',
     't.date <= ?',
     // D170: an acquisition or capitalisation taken back by asset_transaction_reverse is not reported.
@@ -911,12 +960,13 @@ export function assetEndOfLifeList(ctx: WorkspaceContext, input: AssetEndOfLifeI
     remainingMonths: number;
     nextDepreciationRappen: number;
   }> = [];
+  const runOptions = spanOptions(ctx);
 
   for (const r of rows) {
     // Units-of-production has no calendar life, so "months to end" is not projectable without a units
     // forecast; it is out of the approaching-by-months window by construction.
     if (r.depreciation_method === 'units_of_production') continue;
-    const projection = projectDepreciationSchedule(toSnapshot(r), from);
+    const projection = projectRuns(ctx, r, runOptions, from, undefined, undefined);
     if (projection.lines.length === 0) continue; // already at residual: not "approaching".
     const firstLine = projection.lines[0];
     if (firstLine === undefined) continue;
@@ -962,14 +1012,15 @@ function baseType(type: string): string {
 
 function costBucket(type: string): CostBucket {
   const b = baseType(type);
-  if (b === 'acquisition' || b === 'additional_capitalisation' || b === 'opening') return 'additions';
+  if (b === 'acquisition' || b === 'additional_capitalisation' || b === 'opening' || b === 'cost_reduction') return 'additions';
   if (b === 'disposal') return 'disposals';
   return 'other';
 }
 
 function accumBucket(type: string): AccumBucket {
   const b = baseType(type);
-  if (b === 'depreciation') return 'planned';
+  // A refund's correction went to the same expense account, so the column still equals the books.
+  if (b === 'depreciation' || b === 'cost_reduction_depreciation') return 'planned';
   if (b === 'extra_depreciation') return 'extra';
   if (b === 'impairment') return 'impairment';
   // An opening row seats the accumulated depreciation an imported asset brought with it: a transfer in,
@@ -1026,6 +1077,89 @@ function movementsByAsset(ctx: WorkspaceContext, from: string, to: string): Map<
     m.accum[accumBucket(r.type)] += da;
   }
   return out;
+}
+
+/**
+ * A YEAR per asset, its splits carried through. A split in view (it stands, and is dated by the end of the window) passes on
+ * what the asset had when it was split, by share of the cost: both halves answer for the year as one asset would, and the
+ * sums stay. Any other split leaves ONE asset: what was booked on such a part is the original's. For what the tax allows
+ * and what was written off; the Anlagespiegel shows a split as the movement it is (`movementsByAsset`).
+ */
+function yearByAsset(ctx: WorkspaceContext, from: string, to: string, leaveOut?: string): Map<string, Movements> {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT rowid AS at, asset_id, type, date, delta_cost_rappen AS dc, delta_accum_depr_rappen AS da
+         FROM asset_transaction WHERE workspace_id = ? ORDER BY rowid`,
+    )
+    .all(ctx.workspaceId) as Array<{ at: number; asset_id: string; type: string; date: string; dc: number; da: number }>;
+  const inView = new Map<number, Split>();
+  for (const r of rows) {
+    if (r.type !== 'split_out' || r.date > to) continue;
+    const split = splitsOf(ctx, r.asset_id).find((s) => s.at === r.at);
+    if (split !== undefined) inView.set(r.at, split);
+  }
+  /** The asset a row counts for: its own, or the one its asset was split from when that split is not in view. */
+  const homes = new Map<string, string>();
+  const parts = new Set(rows.filter((r) => r.type === 'split_in').map((r) => r.asset_id));
+  const homeOf = (id: string): string => {
+    const known = homes.get(id);
+    if (known !== undefined) return known;
+    const origin = parts.has(id) ? splitOrigin(ctx, id) : null;
+    const home = origin === null || inView.has(origin.at) ? id : homeOf(origin.assetId);
+    homes.set(id, home);
+    return home;
+  };
+  const out = new Map<string, Movements>();
+  const of = (id: string): Movements => {
+    const m = out.get(id) ?? emptyMovements();
+    out.set(id, m);
+    return m;
+  };
+  /** The cost an asset holds in this view, whatever day it bears: what a split shares out. */
+  const held = new Map<string, number>();
+  const hold = (id: string, cost: number): number => {
+    const sum = (held.get(id) ?? 0) + cost;
+    held.set(id, sum);
+    return sum;
+  };
+  for (const r of rows) {
+    const base = baseType(r.type);
+    const id = homeOf(r.asset_id);
+    if (base === 'split_in') continue;
+    if (base === 'split_out') {
+      const split = inView.get(r.at);
+      if (split === undefined) continue;
+      giveShare(of(id), of(split.partId), split.part, hold(id, 0));
+      hold(id, -split.part);
+      hold(split.partId, split.part);
+      continue;
+    }
+    hold(id, num(r.dc));
+    if (r.date > to || base === leaveOut) continue;
+    const m = of(id);
+    if (r.date < from) {
+      m.openingCost += num(r.dc);
+      m.openingAccum += num(r.da);
+    } else {
+      m.cost[costBucket(r.type)] += num(r.dc);
+      m.accum[accumBucket(r.type)] += num(r.da);
+    }
+  }
+  return out;
+}
+
+/** Moves `part` of `whole` of every figure from one asset to the other. */
+function giveShare(from: Movements, to: Movements, part: number, whole: number): void {
+  const give = <K extends string>(a: Record<K, number>, b: Record<K, number>, keys: readonly K[]): void => {
+    for (const key of keys) {
+      const share = shareOf(a[key], part, whole);
+      a[key] -= share;
+      b[key] += share;
+    }
+  };
+  give(from, to, ['openingCost', 'openingAccum']);
+  give(from.cost, to.cost, Object.keys(from.cost) as CostBucket[]);
+  give(from.accum, to.accum, Object.keys(from.accum) as AccumBucket[]);
 }
 
 /** Resolve a report window from `{ year }` or `{ fromDate, toDate }`. Returns the ISO pair or a Result. */
@@ -1268,26 +1402,16 @@ export function assetTaxScheduleReport(ctx: WorkspaceContext, input: AssetTaxSch
   const window = resolveWindow({ year: input.year ?? '' });
   if ('ok' in window) return window as Result;
 
-  const rows = ctx.store.db
-    .prepare(
-      `SELECT asset_id, type, delta_cost_rappen AS dc, delta_accum_depr_rappen AS da
-         FROM asset_transaction WHERE workspace_id = ? AND date >= ? AND date <= ?`,
-    )
-    .all(ctx.workspaceId, window.from, window.to) as Array<{ asset_id: string; type: string; dc: number; da: number }>;
-  const acquired = new Map<string, number>();
-  const charged = new Map<string, number>();
-  for (const r of rows) {
-    const b = baseType(r.type);
-    if (b === 'acquisition' || b === 'additional_capitalisation') acquired.set(r.asset_id, (acquired.get(r.asset_id) ?? 0) + num(r.dc));
-    if (b === 'depreciation' || b === 'extra_depreciation') charged.set(r.asset_id, (charged.get(r.asset_id) ?? 0) + num(r.da));
-  }
+  // An opening balance is no purchase of this year.
+  const moves = yearByAsset(ctx, window.from, window.to, 'opening');
 
   const out: Array<Record<string, unknown>> = [];
   const totals = { count: 0, costRappen: 0, writtenOffRappen: 0, remainingRappen: 0 };
   for (const a of swissAssets(ctx)) {
-    const cost = acquired.get(a.id) ?? 0;
-    if (cost <= 0) continue; // not acquired in this year (or the acquisition was reversed).
-    const written = charged.get(a.id) ?? 0;
+    const m = moves.get(a.id);
+    const cost = m?.cost.additions ?? 0;
+    if (m === undefined || cost <= 0) continue; // not acquired in this year (or the acquisition was reversed).
+    const written = m.accum.planned + m.accum.extra;
     const immediate = a.depreciation_method === 'immediate' || written >= cost - IMMEDIATE_TOLERANCE_RAPPEN;
     if (!immediate) continue;
     const remaining = cost - written;
@@ -1356,14 +1480,14 @@ export function assetTaxAllowableReport(ctx: WorkspaceContext, input: AssetTaxAl
   if ('ok' in window) return window as Result;
   const year = window.from.slice(0, 4);
 
-  const moves = movementsByAsset(ctx, window.from, window.to);
+  const moves = yearByAsset(ctx, window.from, window.to);
   const out: Array<Record<string, unknown>> = [];
   const totals = { count: 0, maxAllowedRappen: 0, bookedRappen: 0, impairmentRappen: 0, excessRappen: 0 };
 
   for (const a of swissAssets(ctx)) {
     const m = moves.get(a.id);
     if (m === undefined) continue;
-    const months = monthsHeldInYear(year, a.depreciation_start_date ?? a.acquisition_date, a.disposed_at);
+    const months = monthsHeldInYear(year, inBooksFrom(ctx, a.id, a.depreciation_start_date ?? a.acquisition_date), a.disposed_at);
     const booked = m.accum.planned + m.accum.extra;
     const costBasis = m.openingCost + m.cost.additions;
     const bookBasis = m.openingCost - m.openingAccum + m.cost.additions - m.accum.transferredIn;

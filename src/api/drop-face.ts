@@ -23,6 +23,7 @@ import { isBusyError } from '../core/store/sqlite-store.js';
 import { SchemaNewerThanRuntimeError, SCHEMA_NEWER_THAN_RUNTIME, refusalFields } from '../core/store/generation.js';
 import { dropLinkByToken, redeemDropLinkGuarded, resolveDropLink } from '../core/files/index.js';
 import { wiredContext, type ApiDeps } from './registry.js';
+import { overlongText, textMaxLength, textTooLongRefusal } from './input-boundary.js';
 
 /** The mount prefix of the drop face. Not under `/studio/` (the door's 4 KiB body cap) nor `/api/` (the verbs). */
 export const DROP_FACE_PREFIX = '/studio-drop/';
@@ -50,6 +51,9 @@ function statusOf(result: Result): number {
   }
 }
 
+/** What a drop call carries, as far as the text limit needs to know: the file itself is file content. */
+const DROP_INPUT_SCHEMA = { type: 'object', properties: { contentBase64: { type: 'string' } } } as const;
+
 /**
  * Serve one drop call for an already seated caller. `op` is `resolve` or `redeem`; anything else is not
  * this face's (404). Never throws for a caller's input.
@@ -61,6 +65,14 @@ export function handleDropCall(deps: ApiDeps, op: string, input: Record<string, 
   try {
     deps.store.assertGenerationKnown();
     const ctx = wiredContext(deps, row.workspace_id);
+    // D361: this door stands beside the registry, so it measures its own text. The dropped file is exempt; its name
+    // and the reason are typed and are held to the workspace's limit.
+    const maxLength = textMaxLength(ctx);
+    const tooLong = overlongText(DROP_INPUT_SCHEMA, input, maxLength);
+    if (tooLong !== null) {
+      const refused = textTooLongRefusal(tooLong, maxLength);
+      return { status: statusOf(refused), body: refused };
+    }
     const body = op === 'resolve' ? resolveDropLink(ctx, input.token) : redeemDropLinkGuarded(ctx, input);
     return { status: statusOf(body), body };
   } catch (e) {

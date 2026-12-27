@@ -154,6 +154,7 @@ test('ka-rcpt-email: off by default; without a relay needs_email_transport; with
   assert.equal(r.transmitted, true);
   assert.equal(relay.sent.length, 1);
   assert.match(relay.sent[0].subject, /Quittung 0001/);
+  assert.match(relay.sent[0].body, /^Guten Tag\n\nIm Anhang finden Sie: Quittung 0001\./);
   assert.equal(t.count('pos_receipt_email'), 2);
 });
 
@@ -192,6 +193,62 @@ test('training refunds and voids are never posted', () => {
   assert.equal(r.sale.receiptLabel, 'ÜBUNG 0002');
   assert.equal(t.count('journal_entry'), entries);
   assert.equal(t.c('pos_day_voids', {}).voids.length, 0);
+});
+
+test('ka-rcpt-email: one key never mails a receipt twice, whatever breaks after the mail left', () => {
+  const t = posWorld();
+  const s = sale(t, 'rb-1');
+  t.set('pos.receipt_email', 'on');
+  const mails = [];
+  let clock = t.h.clock;
+  const send = (relay, idempotencyKey) => getAction('pos_receipt_email').run({ ...t.h, clock, emailRelay: { send: relay } }, { workspaceId: t.workspaceId, saleId: s.sale.saleId, email: 'kundin@beispiel.example', idempotencyKey });
+  const good = (m) => { mails.push(m); return { ok: true }; };
+
+  // Nobody knows whether it left: the key is closed, a new key is a new decision of a person.
+  assert.equal(send((m) => { mails.push(m); throw new Error('Verbindung weg'); }, 'rb-unknown').ok, false);
+  const again = send(good, 'rb-unknown');
+  assert.equal(again.error, 'send_outcome_unknown');
+  assert.equal(again.transmitted, null);
+  assert.equal(send(good, 'rb-other').error, 'send_running', 'another key does not go round it');
+  assert.equal(mails.length, 1);
+  const later = new Date(Date.parse(clock.now()) + 11 * 60_000).toISOString();
+  clock = { now: () => later };
+
+  // It left, and the record of it failed: the same key writes the record and mails nothing.
+  t.deps.store.db.exec("CREATE TRIGGER rb_break BEFORE INSERT ON pos_receipt_email BEGIN SELECT RAISE(ABORT, 'kein Platz'); END");
+  assert.equal(send(good, 'rb-left').ok, false);
+  t.deps.store.db.exec('DROP TRIGGER rb_break');
+  assert.equal(mails.length, 2);
+  const landed = send(good, 'rb-left');
+  assert.equal(landed.transmitted, true);
+  assert.equal(landed.email, 'kundin@beispiel.example');
+  assert.deepEqual(send(good, 'rb-left'), landed, 'and from then on it answers the same');
+  assert.equal(mails.length, 2);
+  assert.equal(t.count('pos_receipt_email'), 1);
+  assert.equal(send(good, 'rb-unknown').error, 'send_outcome_unknown', 'the lost one still mails nothing');
+  assert.equal(mails.length, 2);
+
+  // Nothing left: recorded as failed, and the same key may try again.
+  assert.deepEqual([send(() => ({ ok: false, reason: 'unreachable' }), 'rb-refused')].map((r) => [r.ok, r.transmitted, r.reason]), [[true, false, 'unreachable']]);
+  assert.equal(send(good, 'rb-refused').transmitted, true);
+  assert.equal(mails.length, 3);
+  assert.equal(t.count('pos_receipt_email'), 3);
+
+  // A recorded send left such a row standing until 27.12.2026: it is no unrecorded mail, so a new press mails.
+  const before = mails.length;
+  t.h.store.db.prepare("INSERT INTO idempotency (workspace_id, key, verb, result_json, created_at) VALUES (?, ?, 'pos_receipt_email_attempt', ?, ?)").run(t.workspaceId, JSON.stringify([s.sale.saleId, 'rb-left']), JSON.stringify({ phase: 'transmitted', to: 'kundin@beispiel.example' }), later);
+  assert.equal(send(good, 'rb-again').transmitted, true);
+  assert.equal(mails.length, before + 1);
+});
+
+test('ka-rcpt-email: the mail goes outside every transaction', () => {
+  const t = posWorld();
+  const s = sale(t, 'rt-1');
+  t.set('pos.receipt_email', 'on');
+  let open = null;
+  const r = getAction('pos_receipt_email').run({ ...t.h, emailRelay: { send: () => { try { t.deps.store.db.exec('BEGIN'); t.deps.store.db.exec('ROLLBACK'); open = false; } catch { open = true; } return { ok: true }; } } }, { workspaceId: t.workspaceId, saleId: s.sale.saleId, email: 'kundin@beispiel.example', idempotencyKey: 'rt-2' });
+  assert.equal(r.transmitted, true);
+  assert.equal(open, false);
 });
 
 test('ka-rcpt-email after a contact merge: the receipt of a sale named on the duplicate goes to the survivor (pos_sale.contact_id resolves on read)', () => {

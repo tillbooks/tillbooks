@@ -6,7 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
@@ -35,8 +35,12 @@ const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200,
 
 const DRILL = (route: string) => ({ studioRoute: route, mcpTool: 'aging_report', params: { workspaceId: 'ws_test' } });
 
+// Pin the clock (Date only, so timers and waitFor still run): the surface reads the LOCAL day and a UTC-derived
+// expectation disagreed with it in the first hour after local midnight.
+vi.useFakeTimers({ toFake: ['Date'] });
+vi.setSystemTime(new Date(2026, 11, 17, 12, 0, 0));
 /** The local today, as the surface computes it. */
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = '2026-12-17';
 
 const BANK_BALANCE = {
   tile: 'bank_balance',
@@ -70,7 +74,7 @@ const TILES = [
   { tile: 'revenue', ok: true, valueRappen: 3_000_000, currency: 'CHF', range: { from: '2026-11-01', to: '2026-11-30' }, glyph: '◆', drill: DRILL('/reports'), detail: {} },
   { tile: 'ar_aging', ok: true, valueRappen: 850_000, currency: 'CHF', asOf: '2026-10-31', glyph: '◧', drill: DRILL('/open-items'), detail: {} },
   { tile: 'ap_aging', ok: true, valueRappen: 120_000, currency: 'CHF', asOf: TODAY, glyph: '◨', drill: DRILL('/bills'), detail: {} },
-  { tile: 'mwst_due', ok: true, valueRappen: 420_000, currency: 'CHF', asOf: '2026-12-31', glyph: '§', drill: DRILL('/vat'), detail: {} },
+  { tile: 'mwst_due', ok: true, valueRappen: 420_000, currency: 'CHF', asOf: '2026-09-30', glyph: '§', drill: DRILL('/mwst'), detail: { figure: 'next_open', period: '2026-Q3', dueDate: '2026-11-29', filed: false, withoutTaxCodeMinor: 0, unmarked: [{ period: '2026-Q3', dueDate: '2026-11-29' }] } },
 ];
 
 /** One open Vorschlag: a bank line the agent proposes to book. */
@@ -312,12 +316,12 @@ describe('D214 point 4: overview.tile_date, the date under a key figure with its
   const todayShort = `${TODAY.slice(8, 10)}.${TODAY.slice(5, 7)}.`;
   const faceOf = (id: string) => document.querySelector(`[data-slot="${id}"] .uebersicht-asof`)?.textContent ?? null;
 
-  it('by default (shown) each date says what it is: Stand today, Stichtag the period end, Periode bis the VAT period', async () => {
+  it('by default (shown) each date says what it is: Stand today, Stichtag the period end, the VAT period with its due date', async () => {
     renderSurface(canned());
     await ready();
     expect(faceOf('ap_aging')).toBe(`Stand ${todayShort}`);
     expect(faceOf('ar_aging')).toBe('Stichtag 31.10.');
-    expect(faceOf('mwst_due')).toBe('Periode bis 31.12.');
+    expect(faceOf('mwst_due')).toBe('Q3/2026, fällig 29.11.');
     // A figure of a period (it carries a range) has no date at all.
     expect(faceOf('revenue')).toBeNull();
   });
@@ -327,7 +331,7 @@ describe('D214 point 4: overview.tile_date, the date under a key figure with its
     await ready();
     expect(document.querySelectorAll('.uebersicht-grid .uebersicht-asof')).toHaveLength(0);
     expect(screen.getByText('Stichtag 31.10.2026, Ende der gewählten Periode')).toBeInTheDocument();
-    expect(screen.getByText('MWST-Periode bis 31.12.2026')).toBeInTheDocument();
+    expect(screen.getByText(/^Q3\/2026, fällig 29\.11\.2026: CHF\s4['’]200\.00 laut MWST-Abrechnung\. Nicht als bezahlt markiert: Q3\/2026\.$/)).toBeInTheDocument();
     expect(screen.getByText(`Stand heute, ${todayShort}${TODAY.slice(0, 4)}`)).toBeInTheDocument();
   });
 

@@ -113,7 +113,8 @@
     },
     "allocateCredit": {
       "label": "Guthaben zuweisen",
-      "warning": "Diese Zuweisung lässt sich nur rückgängig machen, indem du die ganze Zahlung stornierst. Damit wird auch die erste Zuweisung wieder offen."
+      "warning": "Diese Zuweisung lässt sich nur rückgängig machen, indem du die ganze Zahlung stornierst. Damit wird auch die erste Zuweisung wieder offen.",
+      "warningBooked": "Eine Zuweisung mit Skonto, Bankspesen oder Ausbuchung lässt sich nur rückgängig machen, indem du die ganze Zahlung stornierst."
     },
     "match": {
       "exact_reference": "Referenz stimmt",
@@ -148,10 +149,14 @@
       "needs_counterparty": "Ein Guthaben braucht einen Kunden. Wähl zuerst, von wem das Geld kommt.",
       "needs_bank_account": "Zuerst ein Bank- oder Kassenkonto hinterlegen.",
       "needs_account": "Für diese Buchung fehlt ein Konto im Kontenplan.",
-      "period_locked": "Periode {period} ist gesperrt. In einer gesperrten Periode wird nichts gebucht.",
+      "period_locked": "Periode {period} ist gesperrt, es wurde nichts gebucht.",
       "document_already_settled": "{number} wurde inzwischen beglichen.",
+      "document_cancelled": "{number} ist storniert und nimmt keine Zahlung an.",
       "already_reversed": "Diese Zahlung ist bereits storniert.",
       "advance_offset_in_claim": "Dieser Vorschuss ist mit einer Spesenabrechnung verrechnet. Storniere zuerst die Abrechnung, dann diese Zahlung.",
+      "bill_on_hold": "Diese Rechnung ist gesperrt: {reason}. Heb die Sperre auf, dann lässt sie sich zahlen.",
+      "vendor_on_hold": "Der Lieferant ist gesperrt: {reason}. Heb die Sperre beim Lieferanten auf, dann lässt sich die Rechnung zahlen.",
+      "in_payment_run": "Eine Rechnung dieser Zahlung liegt in einem Zahlungslauf. Nimm sie zuerst heraus oder verwirf den Lauf, dann storniere diese Zahlung.",
       "payment_refunded": "Diese Zahlung wurde dem Kontakt teilweise zurückbezahlt. Nimm zuerst die Rückzahlung zurück (die Rückzahlungszeile unter Bank), dann diese Zahlung.",
       "needs_fx_rate": "Für {pair} fehlt der Kurs vom {date}.",
       "permission_denied": "Dir fehlt die Berechtigung, Zahlungen zu buchen.",
@@ -159,22 +164,32 @@
       "qrr_all_zeros": "Eine QR-Referenz nur aus Nullen ist nicht zulässig.",
       "reference_unknown": "Diese Referenz gehört zu keinem offenen Posten in diesem Arbeitsbereich.",
       "currency_mismatch": "Eine Zahlung in {payCur} kann einen Beleg in {docCur} nicht begleichen.",
+      "open_amount_changed": "Nichts gebucht: der offene Betrag ist inzwischen ein anderer{which}.",
       "intent_required": "Die Zahlung wurde ohne ausdrückliche Absicht gesendet und darum nicht gebucht.",
       "unexpected": "Die Zahlung konnte nicht gebucht werden.",
+      "vatBeforeTill": "Die Rechnung {number} ist übernommen, und TILL weiss nicht, wie ihre MWST vorher abgerechnet wurde. Leg es in den Einstellungen unter Bank, Zahlungen fest, oder buch unten ohne MWST-Korrektur, mit Grund.",
+      "vatBeforeTillDiffers": "Für die Rechnung {number} ist die MWST aus der Zeit vor TILL nicht klar, darum bucht TILL keine zurück. Buch unten ohne MWST-Korrektur, mit Grund, und korrigier die MWST bei der ESTV.",
+      "vatBeforeTillSkonto": "Die Rechnung {number} ist übernommen, und TILL weiss nicht, wie ihre MWST vorher abgerechnet wurde. War es immer wie auf der Rechnung oder nach der Methode in TILL, leg das in den Einstellungen unter Bank, Zahlungen fest, für alle übernommenen Rechnungen. Sonst lass deinen Agenten die Zahlung ohne Skonto buchen und den Rest in derselben Buchung ohne MWST ausbuchen, und korrigier die MWST bei der ESTV.",
+      "vatBeforeTillSkontoDiffers": "TILL kann die MWST der Rechnung {number} aus der Zeit vor TILL nicht so zurückgeben, wie sie abgerechnet wurde. Lass deinen Agenten die Zahlung ohne Skonto buchen und den Rest in derselben Buchung ohne MWST ausbuchen, und korrigier die MWST bei der ESTV. Wurde sie nach der Methode in TILL abgerechnet, leg das in den Einstellungen unter Bank, Zahlungen fest.",
       "ownedByBankLine": "Diese Zahlung gehört zu einer Bankzeile. Hol die Zeile unter Bank zurück: eine dort gebuchte Zahlung wird dabei storniert, eine dort nur abgeglichene stornierst du danach hier.",
       "nothing_to_allocate": "Diese Zahlung hat kein Guthaben mehr, das sich zuweisen liesse.",
       "write_off_vat_needs_decision": "TILL kann die MWST dieser Ausbuchung auf {number} nicht selbst korrigieren. Wähl unten ein Konto oder buch ohne MWST-Korrektur, mit Grund.",
       "write_off_exceeds_principal": "Auf {number} sind nach den Gutschriften nur noch {principal} offen. Mehr kannst du nicht ausbuchen.",
       "recovery_exceeds_write_off": "Auf {number} ist weniger ausgebucht, als du als Eingang erfasst.",
       "write_off_has_recovery": "Ein Teil dieser Ausbuchung wurde später doch bezahlt. Storniere zuerst jene Zahlung, dann diese.",
-      "recovery_under_credit_note": "Nach dieser Zahlung wurde eine Gutschrift erstellt. Storniere zuerst die Gutschrift, dann diese Zahlung."
+      "recovery_under_credit_note": "Nach dieser Zahlung wurde eine Gutschrift erstellt. Storniere zuerst die Gutschrift, dann diese Zahlung.",
+      "duplicate_reason_required": "Derselbe Betrag ist für diesen Kunden schon gebucht. Gib an, warum beide stimmen, oder erfasse diese Zahlung nicht.",
+      "duplicate_payments_changed": "Seit deiner Begründung ist derselbe Betrag nochmals gebucht worden. Diese Zahlung ist nicht gebucht. Gib an, warum alle stimmen, oder erfasse sie nicht.",
+      "refund_credit_moved": "Das Guthaben ist kleiner geworden, seit du die Zahlung geprüft hast. Nichts wurde gebucht: prüf den Betrag und buch dann erneut.",
+      "needs_reason": "Diese Zahlung ist höher als das Guthaben des Kunden. Buch sie mit einem Grund."
     },
     "errorCta": {
       "needs_bank_account": "Zur Einrichtung",
-      "period_locked": "Perioden öffnen",
+      "period_locked": "Abschluss öffnen",
       "needs_fx_rate": "Kurs hinterlegen",
       "document_already_settled": "Vorschläge neu laden",
       "currency_mismatch": "Buchung im Journal erfassen",
+      "in_payment_run": "Zum Zahlungslauf",
       "ownedByBankLine": "Bankzeile zeigen"
     },
     "errorExplain": {
@@ -185,6 +200,7 @@
       "postDetail": "Die Buchung wird erstellt und lässt sich nur mit einem Storno rückgängig machen.",
       "postSuppress": "Nicht mehr anzeigen",
       "reverse": "Zahlung vom {date} über {amount} stornieren? Es wird eine Stornobuchung erstellt. Die Zahlung und ihre Buchung bleiben erhalten, und {number} ist danach wieder offen.",
+      "reverseBill": "die Kreditorenrechnung",
       "reverseWhole": "Eine Zahlung wird immer ganz storniert. Für eine andere Zuweisung stornierst du und erfasst sie neu.",
       "reverseDate": "Storno-Datum",
       "discard": "Deine Eingaben verwerfen?",
@@ -192,7 +208,6 @@
       "discardKeep": "Weiter bearbeiten",
       "changed": "Die Zuteilung hat sich geändert, während du bestätigt hast. Nichts wurde gebucht: prüf sie und buch dann erneut."
     },
-    "openRow": "Zahlung vom {date} über {amount} öffnen",
     "rowActionsFor": "Aktionen für die Zahlung vom {date} über {amount}",
     "detail": {
       "title": "Zahlung vom {date} über {amount}",
@@ -203,7 +218,8 @@
         "manual": "Manuell"
       },
       "journalEntry": "Buchung ansehen",
-      "documentMissing": "Beleg nicht gefunden"
+      "documentMissing": "Beleg nicht gefunden",
+      "released": "Beleg storniert"
     },
     "showBankLine": "Bankzeile zeigen",
     "prompt": {
@@ -222,11 +238,50 @@
     "showAll": "Alle offenen Posten zeigen ({n})",
     "showSuggestions": "Nur Vorschläge zeigen",
     "pick": "{number} zuweisen",
+    "skontoHigh": "Skonto von {amount} ohne Kondition auf dieser Rechnung: mehr als {percent} %.",
     "clearedByDisposal": "Diese Rechnung hat der Abgang der Anlage {asset} vom {date} ausgeglichen: Skonto oder Ausbuchung bleiben auf ihrem Konto, der Gewinn des Abgangs ist vor ihnen ausgewiesen.",
     "fee": {
       "field": "Bankspesen"
     },
-    "distribute": "Rest verteilen"
+    "distribute": "Rest verteilen",
+    "release": {
+      "off": "gelöst am {date}"
+    },
+    "duplicate": {
+      "warning": "Vielleicht doppelt: Für diesen Kunden sind schon {amount} gebucht, am {when}.",
+      "more": "und {count} weitere",
+      "withheld": "Vielleicht doppelt: Dieser Betrag ist für diesen Kunden schon {count}-mal gebucht. Deine Rolle zeigt dir diese Zahlungen nicht.",
+      "reason": "Warum beide stimmen"
+    },
+    "skontoCheck": "Hohes Skonto auf {number}: {skonto} von {total}, das sind {share} %.",
+    "refundOver": {
+      "over": "{amount} zu viel",
+      "missing": "{amount} nicht erhalten",
+      "bar": "Guthaben {credit}, diese Zahlung {refund}",
+      "credit": "Guthaben",
+      "tooMuch": "Zu viel",
+      "billed": "Verrechnet",
+      "credited": "Gutgeschrieben",
+      "received": "Erhalten",
+      "deducted": "Skonto und Abzüge",
+      "refunded": "Schon zurückbezahlt",
+      "stillOpen": "Noch offen",
+      "due": "Andere fällige Rechnungen",
+      "refund": "Diese Zahlung",
+      "bankLine": "Eingang nicht zugeordnet",
+      "otherCustomer": "Gleicher Betrag bei anderem Kunden",
+      "dueInvoice": "Rechnung {number} fällig",
+      "laterInvoice": "Rechnung {number}",
+      "dueOn": "fällig am {date}",
+      "nothingFound": "Keine passende Zahlung gefunden",
+      "take": "{amount} auszahlen",
+      "payOut": "Auszahlen",
+      "reason": "Grund",
+      "anyway": "Trotzdem auszahlen",
+      "close": "Schliessen",
+      "approveTitle": "Auszahlung freigeben?",
+      "approveAnyway": "Trotzdem freigeben"
+    }
   },
   "help": {
     "Payments": {

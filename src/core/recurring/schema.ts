@@ -101,6 +101,35 @@ ON recurring_run_log (workspace_id, schedule_id, ran_at);
 CREATE UNIQUE INDEX IF NOT EXISTS recurring_run_log_settled_once
 ON recurring_run_log (schedule_id, period_key)
 WHERE outcome IN ('drafted', 'issued', 'discarded', 'skipped');
+
+-- US-A12.38 (vat-day-design.md part 3): which periods stand on a document a run made, written once with the document
+-- (draftPeriods.ts). One document per period of a Serie. head_key is the period the document was made for. A discarded draft
+-- leaves its rows, with no document.
+CREATE TABLE IF NOT EXISTS recurring_draft_period (
+  workspace_id  TEXT NOT NULL REFERENCES workspace(id),
+  schedule_id   TEXT NOT NULL REFERENCES recurring_schedule(id),
+  period_key    TEXT NOT NULL,
+  head_key      TEXT NOT NULL,
+  document_id   TEXT REFERENCES document(id) ON DELETE SET NULL,
+  made_at       TEXT NOT NULL,
+  PRIMARY KEY (schedule_id, period_key)
+);
+
+-- US-A12.29: the mails of the Serien that send by themselves, append-only; the latest row of an invoice counts (autoSend.ts).
+-- outcome: due (written with the settle, before the mail) | sent | failed, with the code of the refusal in error.
+CREATE TABLE IF NOT EXISTS recurring_send (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL REFERENCES workspace(id),
+  schedule_id   TEXT NOT NULL REFERENCES recurring_schedule(id),
+  period_key    TEXT NOT NULL,
+  document_id   TEXT REFERENCES document(id) ON DELETE SET NULL,
+  outcome       TEXT NOT NULL,
+  error         TEXT,
+  at            TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS recurring_send_by_document
+ON recurring_send (workspace_id, document_id);
 `;
 
 /**
@@ -109,11 +138,14 @@ WHERE outcome IN ('drafted', 'issued', 'discarded', 'skipped');
  *
  *  - \`billing_timing\` (US-A12.7): \`advance\` | \`arrears\`; NULL is advance.
  *  - \`interval_count\`, \`monthly_rule\` (US-A12.17): NULL is 1 and \`day\`.
- *  - \`pending_change\` (US-A12.21): ONE change from a date, JSON {effectiveFrom, lines?, dueDays?, notes?, name?, autoIssue?}.
+ *  - \`pending_change\` (US-A12.21): ONE change from a date, JSON {effectiveFrom, lines?, dueDays?, dueDaysRule?, notes?, name?, autoIssue?}.
  *  - \`resume_on\` (US-A12.18): the day a paused Serie resumes by itself.
  *  - \`skip_through\` (US-A12.18): JSON {through, reason}: a resume chose to skip every period due on or before \`through\`.
  *  - \`skip_requests\` (US-A12.19): JSON [{period, reason, by, at}]: single periods a person chose not to bill.
- *  - \`next_only\` (US-A12.10): JSON lines the next billed period carries once.
+ *  - \`next_only\` (US-A12.10): JSON lines the next billed period carries once. The engine alone writes \`id\`, \`draft\` (the
+ *    document a line went with) and \`open\` (a person has to say whether it was billed) on one (\`oneOff.ts\`).
+ *  - \`one_off_draft\` (US-A12.10): JSON {documentId, period, ahead} of the last draft a run made, {} when none was made yet.
+ *    NULL means one thing only: the documents from before the column have not been looked at.
  *  - \`indexation\`, \`index_proposal\` (US-A12.22): the yearly price clause, and the adjustment waiting to be confirmed.
  *  - \`recurring_run_log.note\`: JSON facts about one run (a skip's reason, the one-off lines consumed, the item prices
  *    used, an unpaid invoice that flagged it, a resume that billed because nobody was there to ask).
@@ -140,4 +172,13 @@ export const RECURRING_ADDITIVE_COLUMNS: readonly { table: string; column: strin
   { table: 'recurring_schedule', column: 'end_reason', ddl: 'end_reason TEXT' },
   // D234 W5 (US-A12.38, row cyc-prebill): how many periods one invoice bills ahead; NULL is 1 (today's behaviour).
   { table: 'recurring_schedule', column: 'prebill_periods', ddl: 'prebill_periods INTEGER' },
+  // US-A12.15: the customer's own reference (the Bestellnummer), put on every invoice of the Serie.
+  { table: 'recurring_schedule', column: 'customer_reference', ddl: 'customer_reference TEXT' },
+  // US-A12.40: how `due_days` are counted; NULL is plain days.
+  { table: 'recurring_schedule', column: 'due_days_rule', ddl: 'due_days_rule TEXT' },
+  // US-A12.10: the last draft a run made, and whether the documents from before this column were looked at.
+  { table: 'recurring_schedule', column: 'one_off_draft', ddl: 'one_off_draft TEXT' },
+  // US-A12.29: the Serie mails the invoices it issues; NULL and 0 are off. And who switched it on.
+  { table: 'recurring_schedule', column: 'auto_send', ddl: 'auto_send INTEGER' },
+  { table: 'recurring_schedule', column: 'auto_send_by', ddl: 'auto_send_by TEXT' },
 ];

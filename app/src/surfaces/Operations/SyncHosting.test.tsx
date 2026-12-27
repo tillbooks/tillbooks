@@ -7,7 +7,7 @@
  *   - the consumer readout is the honest ◌ "no consumer readout" line (the core owns no cursor), never
  *     a green "in sync" it cannot prove;
  *   - the publishing-OFF state carries NO enable-nudge (no dark pattern toward turning egress on);
- *   - the exit box anchors to Data & Backup's existing heading (#data-title), fronting G04 in place;
+ *   - the exit box anchors to Data & Backup's existing heading (its own page), fronting G04 in place;
  *   - loading, error and permission-denied render their own states.
  *
  * Default locale is de-CH (the I18nProvider default), so the copy asserted is the German half.
@@ -187,10 +187,10 @@ describe('SyncHosting (M02 Sync & hosting panel)', () => {
     expect(screen.queryByRole('button', { name: S.dial.on })).not.toBeInTheDocument();
   });
 
-  it('EXIT BOX: fronts G04 with a plain anchor to Data & Backup (#data-title)', async () => {
+  it('EXIT BOX: fronts G04 with a plain anchor to Data & Backup (its own page)', async () => {
     render(tree({ get_sync_contract: contractOff() }));
     const link = await screen.findByRole('link', { name: S.exit.link });
-    expect(link).toHaveAttribute('href', '#data-title');
+    expect(link).toHaveAttribute('href', '/operations/backups');
     expect(screen.getByText(S.exit.title)).toBeInTheDocument();
   });
 

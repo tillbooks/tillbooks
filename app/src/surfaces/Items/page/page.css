@@ -1,0 +1,664 @@
+/* The page of one item (D324, slice P2), by the approved page of round 4. Tokens only. */
+
+.ipage-tab__room {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-2);
+}
+
+.ipage-panel:focus {
+  outline: none;
+}
+
+.ipage-tab {
+  /* The page answers to its own width: beside the open drawer it is narrow in a wide window. */
+  container: ipage-tab / inline-size;
+}
+
+/* ---- the card with the master data */
+.ipage-head,
+.ipage-card,
+.ipage-empty {
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.ipage-head {
+  margin-bottom: var(--t-space-2);
+  padding: var(--t-space-3) 28px;
+}
+
+.ipage-head__name {
+  margin: 0;
+  font-size: var(--t-font-3xl);
+  line-height: var(--t-lh-3xl);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ipage-head__sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  margin: var(--t-space-0-5) 0 18px;
+  color: var(--t-text-dim);
+}
+
+.ipage-head__pair {
+  display: inline-flex;
+  gap: var(--t-space-0-5);
+}
+
+.ipage-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-2) var(--t-space-3);
+  min-height: 60px;
+  padding: 14px 20px;
+  color: var(--t-text-dim);
+}
+.ipage-empty p {
+  margin: 0;
+}
+
+/* ---- a value: text, until it is changed. Its room is there from the start, so nothing moves when it opens. */
+.ip {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ip__text {
+  display: block;
+  box-sizing: border-box;
+  max-width: calc(100% + 16px);
+  margin: 0 -8px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-align: start;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.ipage-head__name .ip__text {
+  font-weight: 600;
+}
+
+.ip__text.is-empty {
+  color: var(--t-text-faint);
+}
+
+.ipage-head__name .ip__text.is-empty {
+  font-weight: 400;
+}
+
+.ip__open {
+  cursor: text;
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+}
+
+.ip__open[data-door] {
+  cursor: pointer;
+}
+
+.ip__open:hover,
+.ip__open:focus-visible {
+  outline: 1px solid var(--t-border-strong);
+  outline-offset: -1px;
+  background: var(--t-bg);
+}
+
+.ip__open:focus-visible {
+  outline-color: var(--t-text-dim);
+}
+
+.ip__field {
+  width: calc(100% + 16px);
+  /* A field reads as a field («Kräftig»): its edge is a border, because the Studio's focus cue replaces any shadow. */
+  padding: 1px 7px;
+  border: 1px solid var(--t-border-strong);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+}
+
+.ip__field--long {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.ip .ip__field[aria-invalid='true']:not([type='checkbox'], [type='radio']) {
+  border-color: var(--t-danger);
+}
+
+.ip__field::placeholder {
+  color: var(--t-text-faint);
+}
+
+.ip__open.is-wrong {
+  box-shadow: inset 0 0 0 1px var(--t-danger);
+}
+
+/* Under its words, in a field of the card as in the planning. */
+.ip__replace {
+  display: flex;
+  inline-size: fit-content;
+  margin-top: var(--t-space-0-5);
+}
+
+.ipage-tab .item-sites__plan .field-error {
+  display: block;
+}
+
+.ip__why {
+  display: block;
+  margin-top: 2px;
+  /* Beside free room it does not wrap in a narrow column. */
+  inline-size: max-content;
+  max-inline-size: max(100%, 240px);
+  color: var(--t-danger);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 400;
+}
+
+.ip--choice .select {
+  display: block;
+  max-width: 260px;
+  margin: -2px -8px;
+}
+
+.ip--choice .select-trigger {
+  height: 28px;
+}
+
+.ip--locked {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  padding: 2px 0;
+  color: var(--t-text-dim);
+}
+
+.ipage-head__sub .ip {
+  flex: 0 1 auto;
+}
+
+/* ---- «Nummer oder Name» */
+.ipage-goto {
+  position: relative;
+  flex: 0 1 190px;
+  min-width: 124px;
+}
+
+.ipage-goto .wsp-search {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.ipage-goto input {
+  text-overflow: ellipsis;
+}
+
+.ipage-goto__list {
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  margin: 0;
+  padding: var(--t-space-0-5);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay), 0 0 0 1px var(--t-border);
+  list-style: none;
+}
+
+.ipage-goto__list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ipage-goto__list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  min-height: 32px;
+  padding-inline: var(--t-space-1);
+  border-radius: var(--t-radius-sm);
+  cursor: pointer;
+}
+
+.ipage-goto__list li[aria-selected='true'] {
+  background: var(--t-bg-soft);
+}
+
+.ipage-goto__no,
+.ipage-goto__none {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+}
+
+.ipage-goto__none {
+  display: block;
+  padding: var(--t-space-1) 12px;
+}
+
+/* ---- the content of a box */
+.ibx-table {
+  width: calc(100% + 24px);
+  margin: 0 -12px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.ibx-table :is(th, td) {
+  height: 32px;
+  padding: 6px 12px 6px 0;
+  border-bottom: 1px solid var(--t-border);
+  text-align: start;
+  vertical-align: baseline;
+}
+
+.ibx-table :is(th, td):first-child {
+  padding-inline-start: 12px;
+}
+
+.ibx-table [data-num] + :not([data-num]) {
+  padding-inline-start: 12px;
+}
+
+.ibx-table [data-num] {
+  text-align: end;
+  white-space: nowrap;
+}
+
+.ibx-table th {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+}
+
+.ibx-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ibx-off,
+.ibx-sub {
+  color: var(--t-text-dim);
+}
+
+.ibx-warn {
+  color: var(--t-warn);
+}
+
+.ibx-none {
+  margin: var(--t-space-1) 0 0;
+  color: var(--t-text-dim);
+}
+
+.ibx-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2) var(--t-space-4);
+  margin: 0 0 var(--t-space-1);
+}
+
+.ibx-figures :is(dt, .ibx-sub),
+.ibx-facts dt {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.ibx-figures dd,
+.ibx-facts dd {
+  margin: 0;
+}
+
+.ibx-figures strong {
+  font-size: var(--t-font-2xl);
+  line-height: var(--t-lh-2xl);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ibx-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2) var(--t-space-6);
+  margin: 0;
+}
+
+.ibx-facts dd {
+  font-weight: 500;
+}
+
+/* ---- a tab: cards, and in them names left, values right */
+.ipage-card {
+  padding: 14px var(--t-space-2) 18px;
+}
+
+.ipage-card__title {
+  margin: 0 0 var(--t-space-1);
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+  font-weight: 600;
+}
+
+.ipage-sheet {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  column-gap: 40px;
+}
+
+.ipage-sheet__row {
+  display: grid;
+  grid-template-columns: minmax(120px, 210px) minmax(0, 1fr) 32px;
+  align-items: start;
+  min-height: 36px;
+  border-top: 1px solid var(--t-border);
+}
+
+/* One line of text stands in the middle of its row, several keep the same room above and below. */
+.ipage-sheet__label {
+  margin-block: 8px;
+  padding-inline-end: var(--t-space-1);
+}
+
+.ipage-sheet__row > .ip {
+  margin-block: 6px;
+}
+
+.ipage-sheet__row > .tooltip-wrap {
+  grid-column: 3;
+  margin-block: 2px;
+}
+
+/* The clock stands at the end of the name, where there is room, and takes none from the value. */
+.ipage-sheet__row > :is(.ipage-sheet__label, .ip, .tooltip-wrap) {
+  grid-row: 1;
+}
+
+.ipage-sheet__row > .ipage-sheet__label {
+  grid-column: 1;
+}
+
+.ipage-sheet__row > .ip {
+  grid-column: 2;
+}
+
+.ipage-sheet__row > .tooltip-wrap:has(.ipage-changes) {
+  grid-column: 1;
+  justify-self: end;
+  margin-inline-end: var(--t-space-0-5);
+}
+
+/* The field whose changes stand open. */
+.ipage-sheet__row.is-open {
+  --marked: color-mix(in srgb, var(--t-text) 6%, var(--t-bg-soft));
+  background: var(--marked);
+  /* The tint reaches a little past the words, on both sides. */
+  box-shadow: -8px 0 0 var(--marked), 8px 0 0 var(--marked);
+  scroll-margin-block: 160px 40px;
+}
+
+.wsp-panel .item-timeline {
+  gap: var(--t-space-1);
+}
+
+/* As high with the arrow back as without it. */
+.wsp-panel .item-timeline__row {
+  min-height: 40px;
+}
+
+/* A card without a title starts with its first row, not with a line. */
+.ipage-card > .ipage-sheet:first-child {
+  /* Two pixels, so nothing of the line is left where the card starts on half a pixel. */
+  clip-path: inset(2px -20px -20px);
+}
+
+.ipage-lock {
+  display: grid;
+  place-items: center;
+  width: var(--t-control-h, 36px);
+  height: var(--t-control-h, 36px);
+  color: var(--t-text-dim);
+}
+
+.ipage-pin[aria-pressed='true'] {
+  color: var(--t-text);
+}
+
+.ipage-pin[aria-pressed='true']:not(.ipage-changes) svg {
+  fill: currentColor;
+}
+
+/* The rows per warehouse keep their own component until P3's tab; here they stand in a card like the rest. */
+.ipage-tab .item-sites {
+  /* The hidden labels in its table stay inside its own box. One set of columns for the head, the rows and what a row opens. */
+  position: relative;
+  --item-sites-cols: repeat(4, minmax(0, 1fr)) 68px;
+  padding: 14px 0 var(--t-space-1);
+  overflow: clip;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.ipage-tab .item-sites > :is(h3, p) {
+  margin: 0;
+  padding: 0 20px var(--t-space-1);
+}
+
+.ipage-tab .item-sites h3 {
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+  font-weight: 600;
+}
+
+.ipage-tab .item-sites :is(table, thead, tbody) {
+  display: block;
+}
+
+.ipage-tab .item-sites tr {
+  display: grid;
+  grid-template-columns: var(--item-sites-cols);
+  align-items: center;
+  gap: 0 var(--t-space-2);
+  padding: var(--t-space-0-5) 20px;
+}
+
+.ipage-tab .item-sites :is(th, td) {
+  padding: 0;
+  text-align: start;
+}
+
+.ipage-tab .item-sites thead th {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+}
+
+.ipage-tab .item-sites .item-sites__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* What a row opens stands on its tint, like the opened row of the tables above. */
+.ipage-tab .item-sites .item-sites__open {
+  margin-block: var(--t-space-0-5);
+  padding-block: 12px var(--t-space-2);
+  background: var(--t-bg-soft);
+}
+
+.ipage-tab .item-sites .item-sites__open > td {
+  grid-column: 1 / -1;
+}
+
+.ipage-tab .item-sites__plan {
+  display: grid;
+  grid-template-columns: var(--item-sites-cols);
+  align-items: start;
+  gap: 12px var(--t-space-2);
+}
+
+/* A figure's box is as narrow as a figure; the words under it take the column. */
+.ipage-tab .item-sites__plan .form-row {
+  inline-size: 100%;
+  max-inline-size: none;
+}
+
+/* Two names, then the four figures in one row; in a narrow card two and two. */
+.ipage-tab .item-sites__plan .form-row--name {
+  grid-column: span 2;
+}
+
+.ipage-tab .item-sites__plan .form-row--name + .form-row--code {
+  grid-column: 1;
+}
+
+@container ipage-tab (max-width: 860px) {
+  .ipage-tab .item-sites__plan .form-row {
+    grid-column: span 2;
+  }
+
+  .ipage-tab .item-sites__plan .form-row--name + .form-row--code {
+    grid-column: 1 / span 2;
+  }
+}
+
+.ipage-tab .item-sites__plan .form-row--code input {
+  max-inline-size: 128px;
+  appearance: textfield;
+}
+
+.ipage-tab .item-sites__plan input::-webkit-inner-spin-button {
+  display: none;
+}
+
+/* On a phone each warehouse stands in rows: its name with its acts, then a name and a choice per line. */
+@container ipage-tab (max-width: 560px) {
+  .ipage-tab .item-sites {
+    --item-sites-cols: minmax(0, 1fr);
+  }
+
+  .ipage-tab .item-sites thead {
+    display: none;
+  }
+
+  .ipage-tab .item-sites__plan .form-row,
+  .ipage-tab .item-sites__plan .form-row--name + .form-row--code {
+    grid-column: 1;
+  }
+
+  .ipage-tab .item-sites tr:not(.item-sites__open) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--t-space-1) 0;
+    padding-block: var(--t-space-1);
+  }
+
+  .ipage-tab .item-sites td[data-label] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-column: 1 / -1;
+    align-items: center;
+  }
+
+  .ipage-tab .item-sites td[data-label]::before {
+    content: attr(data-label);
+    color: var(--t-text-dim);
+    font-size: var(--t-font-sm);
+  }
+
+  .ipage-tab .item-sites td[data-label] > .field-error {
+    grid-column: 2;
+  }
+
+  .ipage-tab .item-sites .item-sites__actions {
+    grid-row: 1;
+    grid-column: 2;
+  }
+}
+
+@media (hover: hover) {
+  .ipage-sheet__row:not(:hover, :focus-within) .ipage-pin:not([aria-pressed='true']) {
+    opacity: 0;
+  }
+}
+
+@container ipage-tab (max-width: 560px) {
+  .ipage-sheet__row {
+    grid-template-columns: minmax(90px, 42%) minmax(0, 1fr) 32px;
+  }
+
+  /* No room beside the names on a phone: the changes of the whole item stand in the menu. */
+  .ipage-sheet__row:not(.is-open) > .tooltip-wrap:has(.ipage-changes) {
+    display: none;
+  }
+}
+
+@container surface-header (max-width: 820px) {
+  /* Room for one of the two: once the name stands in the head, the search leaves. */
+  .surface-header-titles:has(.surface-header-title:not([data-shown='false'])) .ipage-goto {
+    display: none;
+  }
+}
+
+@container surface-header (max-width: 660px) {
+  .ipage-goto {
+    display: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .ipage-head {
+    padding: 18px;
+  }
+
+  .ipage-sheet__row {
+    grid-template-columns: minmax(110px, 40%) minmax(0, 1fr) 44px;
+    min-height: 44px;
+  }
+
+  .ipage-sheet__label {
+    margin-block: 12px;
+  }
+
+  .ipage-sheet__row > .ip {
+    margin-block: 10px;
+  }
+
+  .ipage-sheet__row > .tooltip-wrap {
+    margin-block: 0;
+  }
+
+  /* A finger's room around a value, without moving the line. */
+  .ip__open {
+    position: relative;
+  }
+
+  .ip__open::after {
+    content: '';
+    position: absolute;
+    inset: -10px 0;
+  }
+}
+
+/* Eight tabs stand whole beside the menu in a window of 1000 px. */
+@media (min-width: 768px) and (max-width: 1099px) {
+  .ipage .tabs--line .tabs-tab {
+    padding-inline: 8px;
+  }
+
+  .ipage .tabs--line .tabs-tab--active::after {
+    inset-inline: 8px;
+  }
+}

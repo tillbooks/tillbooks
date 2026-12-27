@@ -32,6 +32,9 @@ type Call = { action: string; input: Record<string, unknown> };
 
 const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200, body: { ok: true, ...data } });
 
+/** The look before 20.12.2026: the first step with fields opens, "Alle" is the last tab (both now settings). */
+const BEFORE_20_12 = { 'lines.multi_start': 'first_with_fields', 'lines.multi_all_place': 'last' };
+
 function renderHub(canned: Canned, seed: Record<string, string> = {}) {
   const calls: Call[] = [];
   const transport: Transport = async (action, input) => {
@@ -343,7 +346,7 @@ const WORDED: Canned = {
 
 describe('UI pilot: a payout booked with all its parts reads as steps', () => {
   it('step tabs (Auszahlung, Verkäufe, Gebühren, Weitergeleitet) and "Alle"; opens on the first step after the payout', async () => {
-    renderHub(payoutWorld());
+    renderHub(payoutWorld(), BEFORE_20_12);
     await openIt('Zahlhaus Payments');
     const tabs = await waitFor(() => {
       const t = within(line()).getAllByRole('tab');
@@ -361,8 +364,20 @@ describe('UI pilot: a payout booked with all its parts reads as steps', () => {
     expect(within(table).queryAllByRole('combobox').filter((c) => /MWST/.test(c.getAttribute('aria-label') ?? ''))).toHaveLength(0);
   });
 
+  it('20.12.2026: "Alle" is the first tab and the one that opens (`lines.multi_all_place`, `lines.multi_start`)', async () => {
+    renderHub(payoutWorld());
+    await openIt('Zahlhaus Payments');
+    const tabs = await waitFor(() => {
+      const t = within(line()).getAllByRole('tab');
+      if (t.length < 5) throw new Error('no steps yet');
+      return t;
+    });
+    expect(tabs.map((t) => t.textContent?.replace(/[\d.’']+/g, '').replace(/\s+/g, ' ').trim())).toEqual(['Alle', 'Buchung Auszahlung', 'Buchung Verkäufe', 'Buchung Gebühren', 'Buchung Weitergeleitet']);
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+  });
+
   it('payout member text: a part is named by its invoice and the processor\'s text (`lines.part_names = text`)', async () => {
-    renderHub(payoutWorld(WORDED));
+    renderHub(payoutWorld(WORDED), BEFORE_20_12);
     await openIt('Zahlhaus Payments');
     const table = await waitFor(() => within(line()).getByRole('table', { name: 'Buchung 2' }));
     await waitFor(() => expect(table).toHaveTextContent('V-2291 Kurs Aquarell'));
@@ -370,7 +385,7 @@ describe('UI pilot: a payout booked with all its parts reads as steps', () => {
   });
 
   it('`lines.part_names = kind` names a part by its invoice only', async () => {
-    renderHub(payoutWorld(WORDED), { 'lines.part_names': 'kind' });
+    renderHub(payoutWorld(WORDED), { ...BEFORE_20_12, 'lines.part_names': 'kind' });
     await openIt('Zahlhaus Payments');
     const table = await waitFor(() => within(line()).getByRole('table', { name: 'Buchung 2' }));
     await waitFor(() => expect(table).toHaveTextContent('V-2291'));
@@ -509,7 +524,7 @@ describe('UI pilot unit 2: a payout\'s parts on another account; their VAT is fi
   });
 
   it('`lines.part_fields = read`: the parts are read, the step row still sets them', async () => {
-    renderHub(payoutWorld(), { 'lines.part_fields': 'read' });
+    renderHub(payoutWorld(), { ...BEFORE_20_12, 'lines.part_fields': 'read' });
     await openIt('Zahlhaus Payments');
     const table = await within(line()).findByRole('table', { name: 'Buchung 2' });
     await settle();
@@ -576,10 +591,14 @@ describe('UI pilot: "Ansicht anpassen", the gear on the Pendenzen header', () =>
 
 describe('D261: the opened line\'s layout is a look, never a booking', () => {
   type Layout = 'two_rows' | 'one_row';
-  /** Every write the line sends, its idempotency key aside (a fresh key per click is the commit path's own). */
+  /**
+   * Every write the line sends, its idempotency key aside (a fresh key per click is the commit path's own). The engine's
+   * preview (`compose_entry`) is a read behind a debounce: whether it goes out before the click is a matter of
+   * milliseconds, not of the layout.
+   */
   const writes = (calls: Call[]) =>
     calls
-      .filter((c) => !/^(list_|attention_|settings_get|vat_codes|settlement_|preview_|prefs_)/.test(c.action))
+      .filter((c) => !/^(list_|attention_|compose_entry$|settings_get|vat_codes|settlement_|preview_|prefs_)/.test(c.action))
       .map((c) => {
         const { idempotencyKey: _key, ...rest } = c.input;
         return { action: c.action, input: rest };
@@ -598,6 +617,9 @@ describe('D261: the opened line\'s layout is a look, never a booking', () => {
     await pick('Konto', /^6500 /);
     fireEvent.click(within(acts()).getByRole('button', { name: 'Buchen' }));
     await waitFor(() => expect(calls.filter((c) => c.action === 'book_bank_line')).toHaveLength(1));
+    // A second booking would go out once the first is answered.
+    await settle();
+    expect(calls.filter((c) => c.action === 'book_bank_line')).toHaveLength(1);
     const sent = writes(calls);
     cleanup();
     return sent;
@@ -611,6 +633,9 @@ describe('D261: the opened line\'s layout is a look, never a booking', () => {
     await pick('Konto von Teil 3', '6570 Informatik, Software und Lizenzen');
     fireEvent.click(within(acts()).getByRole('button', { name: 'Buchen' }));
     await waitFor(() => expect(calls.filter((c) => c.action === 'book_bank_line')).toHaveLength(1));
+    // A second booking would go out once the first is answered.
+    await settle();
+    expect(calls.filter((c) => c.action === 'book_bank_line')).toHaveLength(1);
     const sent = writes(calls);
     cleanup();
     return sent;

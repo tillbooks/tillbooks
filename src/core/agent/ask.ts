@@ -104,8 +104,8 @@ export function agentAsk(ctx: WorkspaceContext, input: AgentAskInput): Result {
       verb = 'ledger_qa';
       answer = ledgerQa(ctx, {
         question: text,
-        ...(typeof input.periodStart === 'string' ? { periodStart: input.periodStart } : {}),
-        ...(typeof input.periodEnd === 'string' ? { periodEnd: input.periodEnd } : {}),
+        ...(input.periodStart === undefined ? {} : { periodStart: input.periodStart }),
+        ...(input.periodEnd === undefined ? {} : { periodEnd: input.periodEnd }),
       });
     }
 

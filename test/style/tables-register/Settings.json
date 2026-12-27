@@ -1,0 +1,9 @@
+{
+  "surfaces/Settings/SettingsParts.tsx#History:rows:1": {
+    "what": "changes of one setting",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "cut:10",
+    "why": "a history, newest first"
+  }
+}

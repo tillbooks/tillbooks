@@ -128,9 +128,11 @@ test('set_role, revoke_member and define_role draft at ask; after an explicit cu
   const revoke = mcp(deps, 'revoke_member', { workspaceId, memberId });
   assert.equal(revoke.drafted, true, JSON.stringify(revoke));
   assert.equal(roleOf(), 'viewer', 'the member is still there');
-  const define = mcp(deps, 'define_role', { workspaceId, roleId: 'auditor', name: 'Prüfer', capabilities: ['read_members'], idempotencyKey: 'role-auditor' });
+  // A role id nobody has could never be approved: it is refused at once, and nothing waits in the Pendenzen.
+  assert.equal(mcp(deps, 'define_role', { workspaceId, roleId: 'auditor', name: 'Prüfer', capabilities: ['read_members'], idempotencyKey: 'role-auditor' }).error, 'role_not_found');
+  const define = mcp(deps, 'define_role', { workspaceId, name: 'Prüfer', capabilities: ['read_members'], idempotencyKey: 'role-reviewer' });
   assert.equal(define.drafted, true, JSON.stringify(define));
-  assert.equal(human(deps, 'list_roles', { workspaceId }).roles.some((r) => r.roleId === 'auditor' || r.id === 'auditor'), false, 'no role was defined');
+  assert.equal(human(deps, 'list_roles', { workspaceId }).roles.some((r) => r.name === 'Prüfer'), false, 'no role was defined');
   assert.equal(human(deps, 'list_drafted_actions', { workspaceId }).actions.length, 3);
 
   // The human approves the role change: it lands once, as the human.

@@ -249,7 +249,10 @@ test('Q02: the pay date is payroll.pay_day clamped to the month end on the next 
   assert.equal(nextWeekday('2026-10-25'), '2026-10-26'); // a Sunday
   assert.equal(payDateFor(t.ctx, '2026-11'), '2026-11-25');
   setSetting(t.ctx, 'payroll.pay_day', 31);
-  // Clamped to 28.02.2026, a Saturday, then on to the next weekday (TILL holds no bank-holiday calendar).
+  // Clamped to 28.02.2026, a Saturday: the bank day before by default (D282 point 3, payroll.pay_day_roll).
+  assert.equal(payDateFor(t.ctx, '2026-02'), '2026-02-27');
+  setSetting(t.ctx, 'payroll.pay_day_roll', 'next');
+  // `next`, the roll before 17.12.2026: on to the next weekday.
   assert.equal(payDateFor(t.ctx, '2026-02'), '2026-03-02');
   const { a } = twoPeople(t);
   const lines = [{ employeeId: a, netMinor: 1000 }];

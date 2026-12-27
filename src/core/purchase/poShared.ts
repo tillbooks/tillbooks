@@ -90,6 +90,8 @@ export interface PoLineRow {
   billed_qty: number;
   project_id: string | null;
   sort: number;
+  /** US-D00.14a: the expense account the line keeps for its bill. */
+  expense_account_id?: string | null;
 }
 
 /** One PO, §H-TENANT on the lookup. The ONE row reader every D02 verb shares. */
@@ -112,6 +114,9 @@ export interface ItemRow {
   name: string;
   default_tax_code: string | null;
   cost_price_minor: number | null;
+  /** The exact cost behind `cost_price_minor` (`itemCost.ts`), null when none is known. */
+  cost_exact_minor: number | null;
+  cost_exact_milli: number | null;
   track_stock: number;
 }
 
@@ -119,8 +124,20 @@ export interface ItemRow {
 export function readItemRow(ctx: WorkspaceContext, itemId: unknown): ItemRow | undefined {
   if (typeof itemId !== 'string' || itemId.length === 0) return undefined;
   return ctx.store.db
-    .prepare('SELECT id, name, default_tax_code, cost_price_minor, track_stock FROM item WHERE workspace_id = ? AND id = ?')
+    .prepare('SELECT id, name, default_tax_code, cost_price_minor, cost_exact_minor, cost_exact_milli, track_stock FROM item WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, itemId) as ItemRow | undefined;
+}
+
+/** The name of a line's item, so a line without a text of its own is never named by an id. */
+export function itemNameOf(ctx: WorkspaceContext, itemId: unknown): string | null {
+  return readItemRow(ctx, itemId)?.name ?? null;
+}
+
+/** The name of a storage place, archived ones and those of no warehouse too: a page shows it, never the id. */
+export function locationNameOf(ctx: WorkspaceContext, locationId: unknown): string | null {
+  if (typeof locationId !== 'string') return null;
+  const row = ctx.store.db.prepare('SELECT name FROM stock_location WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, locationId) as { name: string } | undefined;
+  return row?.name ?? null;
 }
 
 /** Does a contact exist in THIS workspace (§H-TENANT)? The supplier-reference check for a PO. */

@@ -10,18 +10,28 @@
  *    `bill_series_period` row is UNIQUE per (series, period), so no period is billed twice by any path.
  *  - A pause stops the drafting; on resume the periods missed during the pause follow `bills.recurring_catch_up`:
  *    `ask` (default) leaves them waiting for `resolve_bill_series_missed`, `all` drafts them, `skip` records them skipped.
+ *    A second pause keeps what still waits from the first (`waiting_periods`).
+ *  - More due periods at once than `bills.recurring_backlog_limit` (24, 0 is no limit): the newest is made, the older ones
+ *    wait for the same decision, whatever `bills.recurring_catch_up` says. A start years back never floods the drafts.
+ *  - What a run could not make stays on the series (`refused_periods`) and in Pendenzen until a run makes it.
+ *  - `bills.recurring_auto` (off): the scheduler runs it by itself, as `bills.recurring_mode` says.
  *  - `bills.recurring_reference` (empty by default, off): a pattern for the supplier's invoice number, `{series}`,
  *    `{YYYY}`, `{MM}`, `{Q}`. A generated bill passes every guard a typed one does, the duplicate check included.
  *
  * Money path: append-only (`bill_series_period` is trigger-frozen), idempotent (the period row is the floor), §H-TENANT.
  */
+import { erasedContactRefusal } from '../sales/erasedContacts.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { isGovernedSeat } from '../access/capability.js';
+import { isPerson } from '../access/contentAuthor.js';
+import { effectiveDialLevel } from '../agent/dial.js';
 import { requireString, requireDate, optionalDate, optionalText } from '../ledger/inputGuards.js';
 import { getSetting } from '../settings/settings.js';
 import { resolveContactRef } from '../sales/contact.js';
 import { vatRegisteredOn } from '../vat/needsTaxCode.js';
+import { vatCodeOfTheDay } from '../vat/generatedLineTax.js';
 import { createVendorBill, recordExpense, validatePaymentReference } from './vendorBill.js';
 import { bookToday } from '../time/day.js';
 
@@ -48,6 +58,8 @@ interface SeriesRow {
   status: 'active' | 'paused' | 'ended';
   paused_from: string | null;
   resumed_on: string | null;
+  waiting_periods: string | null;
+  refused_periods: string | null;
   created_by: string;
   created_at: string;
 }
@@ -61,8 +73,10 @@ function pad(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+type Cycle = Pick<SeriesRow, 'cadence' | 'start_date' | 'end_date' | 'day_of_month'>;
+
 /** The bill date of each period from the start, up to and including `until`. */
-function periodDates(s: SeriesRow, until: string): { period: string; date: string }[] {
+function periodDates(s: Cycle, until: string): { period: string; date: string }[] {
   const step = s.cadence === 'monthly' ? 1 : s.cadence === 'quarterly' ? 3 : 12;
   const [y0, m0] = s.start_date.split('-').map(Number) as [number, number];
   const out: { period: string; date: string }[] = [];
@@ -107,18 +121,101 @@ function view(ctx: WorkspaceContext, s: SeriesRow): Record<string, unknown> {
     status: s.status,
     periods: periods.map((p) => ({ period: p.period, outcome: p.outcome, vendorBillId: p.vendor_bill_id })),
     missedWaiting: missedWaiting(ctx, s),
+    refused: refusedOf(ctx, s),
   };
 }
 
-/** The periods that fell into a pause and wait for a decision (`bills.recurring_catch_up = ask`). */
-function missedWaiting(ctx: WorkspaceContext, s: SeriesRow): string[] {
-  if (s.paused_from === null || s.resumed_on === null) return [];
-  const done = new Set(
+interface Waiting {
+  /** Fell into a pause: `bills.recurring_catch_up` decides them. */
+  pause: string[];
+  /** Too many at once (`bills.recurring_backlog_limit`): only a person decides them. */
+  backlog: string[];
+}
+
+function storedWaiting(raw: string | null | undefined): Waiting {
+  const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((p): p is string => typeof p === 'string') : []);
+  try {
+    const w = JSON.parse(raw ?? '{}') as { pause?: unknown; backlog?: unknown };
+    return { pause: list(w.pause), backlog: list(w.backlog) };
+  } catch {
+    return { pause: [], backlog: [] };
+  }
+}
+
+const waitingJson = (w: Waiting): string | null => (w.pause.length + w.backlog.length === 0 ? null : JSON.stringify(w));
+
+/** Every period kept waiting, those of the last pause included; also periods decided since (`waitingOf` leaves them out). */
+function keptWaiting(s: Cycle & Pick<SeriesRow, 'paused_from' | 'resumed_on' | 'waiting_periods'>): Waiting {
+  const kept = storedWaiting(s.waiting_periods);
+  const { paused_from: from, resumed_on: to } = s;
+  if (from === null || to === null) return kept;
+  const last = periodDates(s, to).filter((p) => p.date >= from && p.date < to && !kept.backlog.includes(p.period)).map((p) => p.period);
+  return { pause: [...new Set([...kept.pause, ...last])].sort(), backlog: kept.backlog };
+}
+
+/** The value `waiting_periods` takes when a new pause replaces the last one's days: nothing that waited is lost. */
+export function waitingAfterPause(row: Record<string, unknown>): string | null {
+  return waitingJson(keptWaiting(row as unknown as SeriesRow));
+}
+
+function donePeriods(ctx: WorkspaceContext, s: SeriesRow): Set<string> {
+  return new Set(
     (ctx.store.db.prepare('SELECT period FROM bill_series_period WHERE workspace_id = ? AND series_id = ?').all(ctx.workspaceId, s.id) as { period: string }[]).map((r) => r.period),
   );
-  return periodDates(s, s.resumed_on)
-    .filter((p) => p.date >= (s.paused_from as string) && p.date < (s.resumed_on as string) && !done.has(p.period))
-    .map((p) => p.period);
+}
+
+/** The periods that wait for a decision. */
+function waitingOf(ctx: WorkspaceContext, s: SeriesRow, done = donePeriods(ctx, s)): Waiting {
+  const kept = keptWaiting(s);
+  const open = (list: string[]): string[] => list.filter((p) => !done.has(p));
+  return { pause: open(kept.pause), backlog: open(kept.backlog) };
+}
+
+function missedWaiting(ctx: WorkspaceContext, s: SeriesRow): string[] {
+  const w = waitingOf(ctx, s);
+  return [...w.pause, ...w.backlog].sort();
+}
+
+interface Refused {
+  period: string;
+  error: string;
+  /** The day of the run that could not make it. */
+  day: string;
+}
+
+/** What the last run could not make and nothing has settled since. */
+function refusedOf(ctx: WorkspaceContext, s: SeriesRow): Refused[] {
+  if (s.refused_periods === null) return [];
+  const settled = new Set([...donePeriods(ctx, s), ...missedWaiting(ctx, s)]);
+  try {
+    return (JSON.parse(s.refused_periods) as Refused[]).filter((r) => !settled.has(r.period));
+  } catch {
+    return [];
+  }
+}
+
+function activeSeries(ctx: WorkspaceContext): SeriesRow[] {
+  return ctx.store.db.prepare("SELECT * FROM bill_series WHERE workspace_id = ? AND status = 'active' ORDER BY created_at, rowid").all(ctx.workspaceId) as SeriesRow[];
+}
+
+/** What a person should see of the running series: what could not be made, and what waits for a decision. A pure read. */
+export function billSeriesToSettle(ctx: WorkspaceContext): { id: string; title: string; refused: Refused[]; waiting: string[]; since: string }[] {
+  return activeSeries(ctx)
+    .map((s) => ({ id: s.id, title: s.title, refused: refusedOf(ctx, s), waiting: missedWaiting(ctx, s), since: s.resumed_on ?? s.start_date }))
+    .filter((x) => x.refused.length + x.waiting.length > 0);
+}
+
+/** Whether a run would have something to do now. What a run could not make today is tried again tomorrow, not each tick. */
+export function billSeriesDue(ctx: WorkspaceContext): boolean {
+  const today = bookToday(ctx);
+  const until = addDays(today, getSetting<number>(ctx, 'bills.recurring_lead_days') ?? 0);
+  const asks = (getSetting<string>(ctx, 'bills.recurring_catch_up') ?? 'ask') === 'ask';
+  return activeSeries(ctx).some((s) => {
+    const done = donePeriods(ctx, s);
+    const w = waitingOf(ctx, s, done);
+    const held = new Set([...w.backlog, ...(asks ? w.pause : []), ...refusedOf(ctx, s).filter((r) => r.day === today).map((r) => r.period)]);
+    return periodDates(s, until).some((p) => !done.has(p.period) && !held.has(p.period));
+  });
 }
 
 // --- create ------------------------------------------------------------------------------------------------
@@ -172,7 +269,10 @@ export function createBillSeries(ctx: WorkspaceContext, input: CreateBillSeriesI
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'create_bill_series');
   if (replayed !== undefined) return replayed;
   const vendor = resolveContactRef(ctx, input.vendorId);
-  if (vendor === undefined || vendor === null) return err('not_found', { field: 'vendorId', vendorId: input.vendorId });
+  // `resolveContactRef` hands an id it does not know back as it came (`name: null`): that is no supplier of this book.
+  if (vendor === undefined || vendor === null || vendor.name === null) return err('not_found', { field: 'vendorId', vendorId: input.vendorId });
+  const erased = erasedContactRefusal(ctx, input.vendorId, 'vendorId');
+  if (erased !== null) return erased;
   const account = ctx.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND id = ? AND archived = 0').get(ctx.workspaceId, input.expenseAccountId);
   if (account === undefined) return err('needs_account', { field: 'expenseAccountId', reason: 'unknown' });
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'create_bill_series', () => {
@@ -189,6 +289,7 @@ export function createBillSeries(ctx: WorkspaceContext, input: CreateBillSeriesI
         input.paymentReferenceKind ?? null, input.paymentReference ?? null, ctx.actor, ctx.clock.now(),
       );
     ctx.audit.record({ entityKind: 'bill_series', entityId: id, action: 'create', actor: ctx.actor, at: ctx.clock.now() });
+    noteApproval(ctx, id);
     return ok({ billSeriesId: id, billSeries: view(ctx, readSeries(ctx, id) as SeriesRow) });
   });
 }
@@ -212,11 +313,12 @@ export function pauseBillSeries(ctx: WorkspaceContext, input: { billSeriesId: st
   const today = bookToday(ctx);
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'pause_bill_series', () => {
     if (input.pause) {
-      ctx.store.db.prepare("UPDATE bill_series SET status = 'paused', paused_from = ?, resumed_on = NULL WHERE workspace_id = ? AND id = ?").run(today, ctx.workspaceId, s.id);
+      ctx.store.db.prepare("UPDATE bill_series SET status = 'paused', waiting_periods = ?, paused_from = ?, resumed_on = NULL WHERE workspace_id = ? AND id = ?").run(waitingJson(waitingOf(ctx, s)), today, ctx.workspaceId, s.id);
     } else {
       ctx.store.db.prepare("UPDATE bill_series SET status = 'active', resumed_on = ? WHERE workspace_id = ? AND id = ?").run(today, ctx.workspaceId, s.id);
     }
     ctx.audit.record({ entityKind: 'bill_series', entityId: s.id, action: input.pause ? 'pause' : 'resume', actor: ctx.actor, at: ctx.clock.now() });
+    if (!input.pause) noteApproval(ctx, s.id);
     return ok({ billSeriesId: s.id, billSeries: view(ctx, readSeries(ctx, s.id) as SeriesRow) });
   });
 }
@@ -230,8 +332,34 @@ function referenceFor(pattern: string, s: SeriesRow, period: string): string | n
   return pattern.replace('{series}', s.title).replace('{YYYY}', y).replace('{MM}', m).replace('{Q}', q).slice(0, 200);
 }
 
+/** An agent's create or resume that is the replay of an approved Vorschlag: whoever decided it said yes to this series. */
+function noteApproval(ctx: WorkspaceContext, seriesId: string): void {
+  if (ctx.origin.kind !== 'release' || !isGovernedSeat(ctx.store, ctx.actor)) return;
+  ctx.audit.record({ entityKind: 'bill_series', entityId: seriesId, action: APPROVED, actor: ctx.actor, at: ctx.clock.now() });
+}
+const APPROVED = 'approve';
+
+/** A person made the series, let it run on again, or said yes to the agent's proposal of either (a click, their word, their grant). */
+function personStandsBehind(ctx: WorkspaceContext, s: SeriesRow): boolean {
+  if (isPerson(ctx, s.created_by)) return true;
+  const said = ctx.store.db
+    .prepare("SELECT action, actor FROM audit_log WHERE workspace_id = ? AND entity_kind = 'bill_series' AND entity_id = ? AND action IN ('resume', ?)")
+    .all(ctx.workspaceId, s.id, APPROVED) as { action: string; actor: string | null }[];
+  return said.some((e) => e.action === APPROVED || isPerson(ctx, e.actor));
+}
+
+/**
+ * How the bills of this series are made now. `post` books only what a person stands behind: a series an agent wrote with
+ * nobody asked (before the dial governed `create_bill_series`, or under an `auto` taken back since) makes drafts, a person
+ * posts them, or lets it run on under their own name by pausing and resuming it. A live `auto` for `post` is a standing yes.
+ */
+function modeOf(ctx: WorkspaceContext, s: SeriesRow): 'draft' | 'post' {
+  if (getSetting<string>(ctx, 'bills.recurring_mode') !== 'post') return 'draft';
+  return personStandsBehind(ctx, s) || effectiveDialLevel(ctx, 'post').effective === 'auto' ? 'post' : 'draft';
+}
+
 function draftPeriod(ctx: WorkspaceContext, s: SeriesRow, p: { period: string; date: string }): Result {
-  const mode = getSetting<string>(ctx, 'bills.recurring_mode') ?? 'draft';
+  const mode = modeOf(ctx, s);
   const ref = referenceFor(String(getSetting<string>(ctx, 'bills.recurring_reference') ?? ''), s, p.period);
   const input = {
     vendorId: resolveContactRef(ctx, s.contact_id)?.id ?? s.contact_id,
@@ -240,7 +368,8 @@ function draftPeriod(ctx: WorkspaceContext, s: SeriesRow, p: { period: string; d
     amountMinor: s.amount_minor,
     amountIsGross: true,
     currency: s.currency,
-    taxCode: s.tax_code,
+    // A period on a day without a VAT method: the same gross amount, and nothing to deduct.
+    taxCode: vatCodeOfTheDay(ctx, s.tax_code, p.date),
     expenseAccountId: s.expense_account_id,
     title: s.title,
     ...(s.cost_center_id !== null ? { costCenterId: s.cost_center_id } : {}),
@@ -271,19 +400,31 @@ export function runDueBillSeries(ctx: WorkspaceContext, input: { idempotencyKey:
   const lead = getSetting<number>(ctx, 'bills.recurring_lead_days') ?? 0;
   const until = addDays(today, lead);
   const catchUp = getSetting<string>(ctx, 'bills.recurring_catch_up') ?? 'ask';
-  const mode = getSetting<string>(ctx, 'bills.recurring_mode') ?? 'draft';
-  const series = ctx.store.db.prepare("SELECT * FROM bill_series WHERE workspace_id = ? AND status = 'active' ORDER BY created_at, rowid").all(ctx.workspaceId) as SeriesRow[];
+  const limit = getSetting<number>(ctx, 'bills.recurring_backlog_limit') ?? 24;
+  const series = activeSeries(ctx);
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'run_due_bill_series', () => {
     const made: { billSeriesId: string; period: string; vendorBillId: string }[] = [];
     const refused: { billSeriesId: string; period: string; error: string }[] = [];
     const waiting: { billSeriesId: string; periods: string[] }[] = [];
     for (const s of series) {
-      const done = new Set(
-        (ctx.store.db.prepare('SELECT period FROM bill_series_period WHERE workspace_id = ? AND series_id = ?').all(ctx.workspaceId, s.id) as { period: string }[]).map((r) => r.period),
-      );
-      const missed = new Set(missedWaiting(ctx, s));
-      for (const p of periodDates(s, until)) {
-        if (done.has(p.period)) continue;
+      const done = donePeriods(ctx, s);
+      const held = waitingOf(ctx, s, done);
+      const missed = new Set(held.pause);
+      const backlog = new Set(held.backlog);
+      const failed: Refused[] = [];
+      const due = periodDates(s, until).filter((p) => !done.has(p.period) && !backlog.has(p.period));
+      // What this run would make: under `all` the periods of a pause too. The newest dated up to today is made, and what the
+      // lead days bring after it; everything older waits.
+      const toMake = due.filter((p) => catchUp === 'all' || !missed.has(p.period));
+      if (limit > 0 && toMake.length > limit) {
+        const newest = toMake.filter((p) => p.date <= today).at(-1) ?? (toMake.at(-1) as { date: string });
+        for (const p of toMake) if (p.date < newest.date) backlog.add(p.period);
+        const kept = keptWaiting(s);
+        s.waiting_periods = waitingJson({ pause: kept.pause.filter((p) => !backlog.has(p)), backlog: [...backlog].sort() });
+        ctx.store.db.prepare('UPDATE bill_series SET waiting_periods = ? WHERE workspace_id = ? AND id = ?').run(s.waiting_periods, ctx.workspaceId, s.id);
+      }
+      for (const p of due) {
+        if (backlog.has(p.period)) continue;
         if (missed.has(p.period)) {
           if (catchUp === 'skip') {
             recordPeriod(ctx, s, p.period, 'skipped', null);
@@ -293,13 +434,17 @@ export function runDueBillSeries(ctx: WorkspaceContext, input: { idempotencyKey:
         }
         const res = draftPeriod(ctx, s, p);
         if (!res.ok) {
-          refused.push({ billSeriesId: s.id, period: p.period, error: String((res as { error: string }).error) });
+          const error = String((res as { error: string }).error);
+          refused.push({ billSeriesId: s.id, period: p.period, error });
+          failed.push({ period: p.period, error, day: today });
           continue;
         }
         const billId = (res as unknown as { vendorBillId: string }).vendorBillId;
-        recordPeriod(ctx, s, p.period, mode === 'post' ? 'posted' : 'drafted', billId);
+        recordPeriod(ctx, s, p.period, modeOf(ctx, s) === 'post' ? 'posted' : 'drafted', billId);
         made.push({ billSeriesId: s.id, period: p.period, vendorBillId: billId });
       }
+      const refusedNow = failed.length === 0 ? null : JSON.stringify(failed);
+      if (refusedNow !== s.refused_periods) ctx.store.db.prepare('UPDATE bill_series SET refused_periods = ? WHERE workspace_id = ? AND id = ?').run(refusedNow, ctx.workspaceId, s.id);
       const stillWaiting = missedWaiting(ctx, s);
       if (stillWaiting.length > 0) waiting.push({ billSeriesId: s.id, periods: stillWaiting });
     }
@@ -307,7 +452,7 @@ export function runDueBillSeries(ctx: WorkspaceContext, input: { idempotencyKey:
   });
 }
 
-/** `bills.recurring_catch_up = ask`: a person decides the periods a pause skipped, all of them at once. */
+/** A person decides the periods that wait (a pause skipped them, or too many were due at once), all of them at once. */
 export function resolveBillSeriesMissed(ctx: WorkspaceContext, input: { billSeriesId: string; decision: string; idempotencyKey: string }): Result {
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
@@ -321,7 +466,7 @@ export function resolveBillSeriesMissed(ctx: WorkspaceContext, input: { billSeri
   if (s === undefined) return err('not_found', { billSeriesId: input.billSeriesId });
   const missed = missedWaiting(ctx, s);
   if (missed.length === 0) return err('nothing_missed', { billSeriesId: s.id });
-  const dates = new Map(periodDates(s, s.resumed_on as string).map((p) => [p.period, p.date]));
+  const dates = new Map(periodDates(s, addDays(bookToday(ctx), 366)).map((p) => [p.period, p.date]));
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'resolve_bill_series_missed', () => {
     const made: { period: string; vendorBillId: string | null }[] = [];
     for (const period of missed) {
@@ -333,7 +478,7 @@ export function resolveBillSeriesMissed(ctx: WorkspaceContext, input: { billSeri
       const res = draftPeriod(ctx, s, { period, date: dates.get(period) as string });
       if (!res.ok) throw new SeriesAbort(res);
       const billId = (res as unknown as { vendorBillId: string }).vendorBillId;
-      recordPeriod(ctx, s, period, (getSetting<string>(ctx, 'bills.recurring_mode') ?? 'draft') === 'post' ? 'posted' : 'drafted', billId);
+      recordPeriod(ctx, s, period, modeOf(ctx, s) === 'post' ? 'posted' : 'drafted', billId);
       made.push({ period, vendorBillId: billId });
     }
     ctx.audit.record({ entityKind: 'bill_series', entityId: s.id, action: `missed_${input.decision}`, actor: ctx.actor, at: ctx.clock.now() });

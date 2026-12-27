@@ -128,7 +128,7 @@ export function Drop() {
               return null;
             }
             return again.kind === 'refused' ? (again.body as unknown as Err) : { ok: false, error: 'transport' };
-          });
+          }, 'attach');
           if (asked) return setView({ kind: 'ready', link, problem: null });
           const kind = parseReceiptHolders(refusal.holders)[0]?.entityKind;
           return setView({ kind: 'ready', link, problem: 'duplicate', detail: kind !== undefined && HOLDER_KINDS.includes(kind) ? t(`drop.holder.${kind}`) : undefined });

@@ -15,7 +15,13 @@
 import { advertisedRequired, keyIsOptional, refuseKeylessAgentCall } from './idempotency-contract.js';
 import { installPreviewDigests } from './preview-digest.js';
 import { ok, err, type OkFields, type Result } from '../core/result.js';
-import { inBookAct } from '../core/time/day.js';
+import { bookToday, inBookAct } from '../core/time/day.js';
+import { icItems } from '../core/intercompany/outbox.js';
+import { icDocumentGet, icDocumentSend } from '../core/sales/icMirror.js';
+import { icDocumentReject, icDocumentTake } from '../core/purchase/icTake.js';
+import { icVatMapList, icVatMapSet, seatGroupAnswer, seatGroupOffAnswer } from '../core/intercompany/vatMap.js';
+import { bindPort as bindGroupPort } from '../core/group/port.js';
+import { grantHonoured } from '../core/group/settings.js';
 import type { SqliteStore } from '../core/store/sqlite-store.js';
 import type { AdoptedBookUnavailable } from './db-path.js';
 import { isBusyError } from '../core/store/sqlite-store.js';
@@ -23,7 +29,8 @@ import { SchemaNewerThanRuntimeError, SCHEMA_NEWER_THAN_RUNTIME, refusalFields }
 import { BOOK_HELD, BookHeldError } from '../core/store/hold.js';
 import { claimIdempotencyArgs, declareVerbFreeText, type ClaimSite, type FreeTextPolicy } from '../core/store/idempotencyArgs.js';
 import { verbArgsIdentity, freeTextPolicy } from '../core/agent/argsIdentity.js';
-import { ACCOUNT_REF, normalizeAccountRefs, schemaHasAccountRefs } from './input-boundary.js';
+import { ACCOUNT_REF, EXPECT_VERSION, lineFieldRefusal, withNestedFieldSetting, normalizeAccountRefs, schemaHasAccountRefs, translateCommonNames } from './input-boundary.js';
+import { takesRate, withRateField } from './rate-field.js';
 import { batchActions } from './batch-actions.js';
 import type { Clock } from '../core/clock.js';
 import type { IdGen } from '../core/ids.js';
@@ -40,13 +47,18 @@ import type {
 } from '../core/context.js';
 import type { DiagnosticsPort } from '../core/ports.js';
 import { makeContext } from '../core/context.js';
+import type { DispatchOrigin } from '../core/origin.js';
+import { bindOriginContext, gateOrigins, originOf } from './origin.js';
 import { inWorkspaceScope } from '../core/egress/connections.js';
 import { postEntryFromTemplate, prevalidatePostEntryFromTemplate } from '../core/banking/bankTemplates.js';
 import { withAttach, type LocalFileGrant, type DraftAttachPrep } from '../core/files/index.js';
 import { ReceiptGuardAbort, withReceiptOverride } from '../core/files/receiptGuard.js';
+import { CALLER_SOURCES, MANUAL_DOOR, PostingRuleAbort } from '../core/ledger/postEntry.js';
+import { StatusMoveRefused } from '../core/customization/process/statusDoor.js';
 import { approvingActionIds } from '../core/agent/approving.js';
+import { afterCommit } from '../core/agent/afterCommit.js';
 import { chatBelegeActions, attachable } from './chat-belege-actions.js';
-import { closeYearGuarded } from '../core/checklists/index.js';
+import { closeMonthGuarded, closeYearGuarded, lockPeriodGuarded, prevalidateCloseMonth, prevalidateCloseYear } from '../core/checklists/index.js';
 
 import {
   ledgerPorts,
@@ -56,19 +68,24 @@ import {
   saveDraft,
   deleteDraft,
   getEntry,
+  journalSummary,
   listJournal,
-  softCloseMonth,
   reopenMonth,
-  lockPeriod,
   unlockPeriod,
   getAuditLog,
   listPeriodLocks,
+  previewProjectLinks,
+  runProjectLinks,
 } from '../core/ledger/index.js';
+import { prevalidateDeleteDraft } from '../core/ledger/draft.js';
+import { prevalidateReverseEntry } from '../core/ledger/reverseEntry.js';
 import {
   createWorkspace,
   bootstrapWorkspace,
   setFiscalConfig,
   setVatMethod,
+  prevalidateCreditorProfile,
+  prevalidateCompanyProfile,
   setCreditorProfile,
   getCompanyProfile,
   updateCompanyProfile,
@@ -85,31 +102,43 @@ import {
   unarchiveCostCenter,
   deleteCostCenter,
   listCostCenters,
+  accountAxisRuleSet,
+  axisMissingList,
 } from '../core/accounts/index.js';
 import {
   seedTaxCodes,
   configureVat,
+  prevalidateConfigureVat,
   getVatConfig,
   listSaldoGenerations,
   setSaldoDeclarationBasis,
-  listTaxCodes,
   upsertTaxCode,
   deactivateTaxCode,
   reactivateTaxCode,
   setAccountTaxDefault,
   computeLineTax,
-  computeVatReturn,
   exportVatReturnEch0217,
-  listVatPeriods,
   markVatPeriodFiled,
+  prevalidateMarkVatPeriodFiled,
+  settleReductionsLine,
   saldoEligibility,
   extendVatDueDate,
   vatPeriodChecks,
+  VAT_PERIOD_LABEL_PATTERN,
+  stateReversalMethod,
+  statementAnswers,
+  withAcrossInputs,
+  VAT_REDUCTIONS_LINES,
+  vatReturnFor,
 } from '../core/vat/index.js';
+import { markVatPaid, vatPeriodsWithPaid } from '../core/vat/markPaid.js';
+import { listVatNoCode, stateVatNoCode } from '../core/vat/noCode.js';
+import { prevalidateVatNoCode, NO_CODE_SCOPES } from '../core/vat/noCodeJudge.js';
 import { fxActions } from './fx-actions.js';
 import { accrualActions, vatSettlementActions } from './accrual-actions.js';
 import { paymentActions } from './payment-actions.js';
 import { debtorActions } from './debtor-actions.js';
+import { receivableCaseActions } from './receivable-case-actions.js';
 import { bankActions } from './bank-actions.js';
 import { reportActions } from './report-actions.js';
 import { openingActions } from './opening-actions.js';
@@ -130,6 +159,9 @@ import { migrationExtractionActions } from './migration-extraction-actions.js';
 import { migrationProjectActions } from './migration-project-actions.js';
 // G22 checklists (D127): the MWST-Periode checklist and its siblings.
 import { checklistActions } from './checklist-actions.js';
+import { closingActions } from './closing-actions.js';
+import { withReadyReturnAct } from '../core/ledger/readyReturn.js';
+import { vatReturnActions } from './vat-actions.js';
 import { permissionActions } from './permission-actions.js';
 import { customizationActions } from './customization-actions.js';
 import { documentTemplateActions } from './document-template-actions.js';
@@ -146,6 +178,10 @@ import {
 } from '../core/plugins/index.js';
 import { dealActions } from './deal-actions.js';
 import { quoteActions } from './quote-actions.js';
+import { documentEditActions } from './document-edit-actions.js';
+import { lineSetActions } from './line-set-actions.js';
+import { issuedDocumentActions } from './issued-document-actions.js';
+import { currentPaperPdf } from '../core/sales/issuedDocumentEdit.js';
 import { forecastActions } from './forecast-actions.js';
 import { searchActions } from './search-actions.js';
 import { fileActions } from './file-actions.js';
@@ -169,6 +205,7 @@ import { requisitionActions } from './requisition-actions.js';
 import { inventoryActions } from './inventory-actions.js';
 import { trackingActions } from './tracking-actions.js';
 import { movementActions } from './movement-actions.js';
+import { containerActions } from './container-actions.js';
 import { stocktakeActions } from './stocktake-actions.js';
 import { inventoryAdjustActions } from './inventory-adjust-actions.js';
 // I02 goods receipt
@@ -182,6 +219,7 @@ import { supplierPerformanceActions } from './supplier-performance-actions.js';
 import { procurementAnalyticsActions } from './procurement-analytics-actions.js';
 // D236 Einkauf (supplier slice): supplier ranking, price list and PO import and export.
 import { supplierPriceActions } from './supplier-price-actions.js';
+import { orderAdviceActions } from './order-advice-actions.js';
 // --- D236 Einkauf (A55 supplier returns)
 import { supplierReturnActions } from './supplier-return-actions.js';
 import { inventoryAgentActions } from './inventory-agent-actions.js';
@@ -194,6 +232,9 @@ import { dashboardActions } from './dashboard-actions.js';
 import { attentionActions } from './attention-actions.js';
 import { guidanceActions } from './guidance-actions.js';
 import { deliveryActions } from './delivery-actions.js';
+import { companiesActions } from './companies-actions.js';
+import { groupActions } from './group-actions.js';
+import { instanceActions } from './instance-actions.js';
 import { syncActions } from './sync-actions.js';
 import { moveActions } from './move-actions.js';
 import { envActions } from './env-actions.js';
@@ -207,6 +248,9 @@ import { captureActions } from './capture-actions.js';
 import { payrollActions } from './payroll-actions.js';
 import { payrollReportActions } from './payroll-report-actions.js';
 import { payrollProfileActions } from './payroll-profile-actions.js';
+import { payrollInhouseActions } from './payroll-inhouse-actions.js';
+import { declareInputSchema } from '../core/agent/keptArgs.js';
+import { markKnownVerbs, shadowPersonOnlyRefusal } from '../core/agent/trace.js';
 import { payrollPayoutActions } from './payroll-payout-actions.js';
 import { ebillActions } from './ebill-actions.js';
 import { ebicsActions } from './ebics-actions.js';
@@ -216,7 +260,10 @@ import { voiceActions } from './voice-actions.js';
 import { draftActions } from './draft-actions.js';
 import { composeActions } from './compose-actions.js';
 import { journalNumberingActions } from './journal-numbering-actions.js';
+import { postingDoorActions } from './posting-door-actions.js';
+import { documentSheetActions } from './document-sheet-actions.js';
 import { numberRangesActions } from './number-ranges-actions.js';
+import { approvalActions } from './approval-actions.js';
 import { egressActions } from './egress-actions.js';
 import { dunningActions } from './dunning-actions.js';
 import { recurringActions } from './recurring-actions.js';
@@ -234,6 +281,8 @@ import { liquidityActions } from './liquidity-actions.js';
 import { settingsActions } from './settings-actions.js';
 import { releasesActions } from './releases-actions.js';
 import { prefsActions } from './prefs-actions.js';
+import { insightsActions } from './insights-actions.js';
+import { turnoverActions } from './turnover-actions.js';
 import { configActions } from './config-actions.js';
 import { hausbuchActions } from './hausbuch-actions.js';
 import { workspaceActions } from './workspace-actions.js';
@@ -250,18 +299,31 @@ import { wayBackProblems } from '../core/agent/wayBack.js';
 import type { ActionKind, ConsequenceTag, Reversibility } from './actionKind.js';
 import { dataActions } from './data-actions.js';
 import type { CatalogAction } from '../core/data/index.js';
-import { assertCapability, assertEveryActionIsGated, capabilityPort, isGovernedSeat, requiredCapabilitiesFor } from '../core/access/index.js';
+import { actionBlockRefusal, assertCapability, assertEveryActionIsGated, capabilityPort, isGovernedSeat, requiredCapabilitiesFor } from '../core/access/index.js';
+import { CapabilityOutOfRangeError } from '../core/access/actionCapabilities.js';
+export { CapabilityOutOfRangeError } from '../core/access/actionCapabilities.js';
+import type { Capability } from '../core/access/capabilities.js';
+import { maskPayrollOutcome } from '../core/payroll/fieldMap.js';
 import { withOwnerWords } from '../core/agent/draftedActions.js';
 import { DECISION_VERBS, OWNER_WORD_VERBS, carriesOwnerWord, decisionLiftFor, isGrantableAgentSeat, ownerCanGrantHint, ownerWordHint } from '../core/agent/decisionGrant.js';
 import {
   dispatchAutomationEvent,
   eventsEmittedBy,
+  registerVerbInputs,
   registerWriteActions,
 } from '../core/automation/index.js';
+import { clockMayAsk } from '../core/automation/index.js';
 import type { ActionInvoker } from '../core/automation/index.js';
+import { registerViewFilters } from '../core/customization/viewFilters.js';
+import { collectStatusChanges, committedChanges, type StatusChange } from '../core/customization/process/statusFrame.js';
+import { dispatchStatusChanges } from '../core/customization/process/statusEvents.js';
+import { collectStockWrites, type LowStockCrossing } from '../core/stock/crossingFrame.js';
+import { dispatchLowStock } from '../core/stock/lowStockEvents.js';
+import { currentStatus } from '../core/customization/process/statusDoor.js';
+import { FAMILY_DEFS, type StatusFamily } from '../core/customization/process/statusFamilies.js';
 import { postedBankLedgerLegs } from '../core/banking/automationGuard.js';
 import {
-  createContact,
+  createContactVerb,
   updateContact,
   archiveContact,
   unarchiveContact,
@@ -279,25 +341,52 @@ import {
   convertDocument,
   duplicateDocument,
   DUPLICATE_PRICES_KEY,
-  getDocument,
+  getDocumentNow,
   listDocuments,
   issueInvoice,
   sendInvoice,
   buildQrBill,
   renderInvoicePdf,
   issuedSnapshotView,
+  quoteWasSent,
   createCreditNote,
   issueCreditNote,
   renderCreditNotePdf,
 } from '../core/sales/index.js';
+import { erasedContactInInput } from '../core/sales/erasedContacts.js';
+import { issuePreview } from '../core/sales/issuePreview.js';
+import { withItemAct } from '../core/sales/itemHistoryLedger.js';
+import { keySpent } from '../core/sales/itemExpected.js';
+import { documentWaitsForFields } from '../core/customization/ownValues.js';
+import { ISSUE_DAY } from '../core/sales/document.js';
+import { fieldAnswerForReader } from '../core/customization/fields.js';
+import { CUSTOM_FIELDS, creatingWithOwnFields, ownFieldsRefusal } from './own-fields.js';
+import { updateItemExpectedProblem } from '../core/sales/item.js';
+import { updateContactProblem } from '../core/sales/contact.js';
+import { listTaxCodesWithWords } from '../core/sales/vatRows.js';
 import { getSetting } from '../core/settings/index.js';
+import { ATTACH, CONTACT_EXPECTED, CONTACT_PATCH_EXTRA, CREDITOR_ADDRESS_NAMES, ENTRY_TEMPLATE, ITEM_EXPECTED, LINE_BLOCK_OVERRIDE, LINE_DISCOUNT, LINE_STAMPS, PAYMENT_TERMS_RULE } from './nested-schemas.js';
+import { CUSTOMER_REASON, OVERRIDE_CUSTOMER } from './customer-standing-inputs.js';
+
+/** V7 (US-A11.38): what one issue says about a draft line whose item moved to another revenue account. */
+const DRAFT_ACCOUNT = { type: 'string', enum: ['keep', 'follow'], description: "Only after the refusal draft_account_changed, or to decide ahead: 'keep' books each such line on the account the draft was written with, 'follow' on the account of today. Audited. A person's answer: an agent leaves it out and asks (invoices.draft_account_agent_answer)." } as const;
 
 /** What a single request is handed: the store and seams, plus the actor to stamp. Per-request. */
 export interface ApiDeps {
+  /** Set by the scheduler alone, for the one `create_backup` it makes: the day that backup is for (G04 item 18). No input reaches it. */
+  backupDueOn?: string | undefined;
   store: SqliteStore;
   clock: Clock;
   ids: IdGen;
   actor: string;
+  /**
+   * G24 K6b (US-G24.46, rulings R33, R36, R40): where this dispatch began. Minted only at a counted place (the
+   * transports per request or session, the scheduler per step, the G01 firing, the Vorschlag replay, the host's base
+   * deps) and carried unchanged by `{ ...deps, actor }`. Required, so every typed construction in `src/` names it;
+   * an untyped in-process caller (an embedder of the library, a test harness) that passes none is the embedder's
+   * seat acting as `actor` (`originOf`), which is what it was before K6b.
+   */
+  origin: DispatchOrigin;
   /**
    * D166 point 8 (critic N1): set by `till up` while the ADOPTED book could not be opened and the
    * process runs on an in-memory stand-in. The transport dispatch (`runGoverned`, `agent-gate.ts`, the
@@ -364,6 +453,32 @@ export interface ApiDeps {
    * `on`. Absent means Node's fetch (`fetchReleaseFeed`); a suite injects a recorder so it never reaches the network.
    */
   releaseFeed?: import('../core/releases/updateCheck.js').ReleaseFeedPort | undefined;
+  /**
+   * US-A22.9: who `load_exchange_rates` and the daily load ask for the published rates, while `fx.rates_load` is on.
+   * Absent means the BAZG over HTTPS (`publishedRateFeed`); a suite injects its own so it never reaches the network.
+   */
+  rateFeed?: import('../core/fx/rateFeedHost.js').RateFeedPort | undefined;
+  /**
+   * O01 §2d: where a face with no support folder of its own (an agent's stdio server) READS what the Studio's TILL last
+   * heard from npm, so the agent sees a warning too. Read only: such a face asks nothing and writes nothing there.
+   */
+  updateCacheDir?: string | undefined;
+  /**
+   * O01 §2d (the pick of 26.12.2026): the installer of a repair, when the host wired one. Absent means a repair cannot
+   * install by itself here: `get_update_status` says `install.state: unavailable` and the two repair verbs answer the same.
+   */
+  repairInstall?: import('../core/releases/repairInstall.js').RepairInstallPort | undefined;
+  /**
+   * O01 §2e: told about every verb a door dispatches (`runGoverned`), with its kind and whether the seat is governed
+   * (an agent, a token, a plugin). `till up` wires it so the installer of a repair can tell a quiet moment. It only
+   * listens: what it does can neither change nor refuse the call.
+   */
+  verbSeen?: ((seen: { name: string; kind: 'read' | 'write'; governed: boolean }) => void) | undefined;
+  /**
+   * What kind of install the host is (`npx`, `global` or `other`), when the host knows better than the place this
+   * module was loaded from. Absent means that place (`runningInstallKind`). A suite sets it to stand for an npm install.
+   */
+  installKind?: import('../core/releases/updateCheck.js').InstallKind | undefined;
   /** G04: the backup-bundle directory, injected so tests never write into the developer's home. */
   backupDir?: string | undefined;
   /**
@@ -382,6 +497,18 @@ export interface ApiDeps {
    * `source_path_local_only`: fail closed, so a served TILL never reads the server's disk for a caller.
    */
   localFiles?: LocalFileGrant | undefined;
+  /**
+   * Clause 5 (re-cut 10.2): an explicit, named opt-in for an in-process embedder (a harness, a script that holds the
+   * ledger itself). No face sets it: not `till up`, `till serve`, served mode, REST or MCP. It keeps today's answer
+   * only where clause 5 has nothing to judge by (a book nobody has seated, an import with no root on this install).
+   */
+  embedder?: true | undefined;
+  /**
+   * M01 (critic M1 on the instance table): this call is an INTERNAL REPLAY, an automation firing (`invokerFor`) or a
+   * scheduler write (`registryWrite`), running as a stored actor rather than as the caller in front of a face. Set
+   * only by those two paths, never by a transport or request input. Such a call is never the file holder.
+   */
+  replay?: true | undefined;
 }
 
 /** A tool input, decoded from JSON. camelCase keys map straight through to the engine verb. */
@@ -476,10 +603,32 @@ export interface ActionDef<N extends string = string, T extends OkFields = OkFie
    */
   prevalidate?(deps: ApiDeps, input: ActionInput): Result | undefined;
   /**
+   * A07 §15: what a drafted call must say although its caller left it out, so the Vorschlag shows and keeps a choice that
+   * would otherwise be made at the approval. The transport seam calls `settle` before `prevalidate`: the input to draft, or
+   * a refusal that drafts nothing. A call under a key a live Vorschlag already holds takes that Vorschlag's `fields`
+   * instead, so a resend stays the same call. Reads only.
+   */
+  completeDraft?: { readonly fields: readonly string[]; settle(ctx: WorkspaceContext, input: ActionInput): { input: ActionInput } | Result };
+  /**
+   * A46 K1: the door of a verb judged by its own rule instead of A24 (the group verbs, against `group_grant`,
+   * `src/api/group-actions.ts`): the refusal the call gives before it acts, or undefined when the call passes.
+   * The verb's run asks this same function, and `explain_permission` asks it for its prediction, so the two can
+   * never disagree about who may call. Reads only.
+   */
+  door?(deps: ApiDeps, input: ActionInput): Result | undefined;
+  /**
    * N01 critic: this verb DISPATCHES other verbs by name (the batches, `call_tool`). A caller that checks
    * only the outer name (the plugin bridge) must refuse it (`registerDispatcherTools`).
    */
   dispatches?: true;
+  /**
+   * Lohn L2 (D282 point 10, Q00 "Shadow payroll"): this verb works in the payroll realm of the book's mode, the
+   * workspace's shadow file under `handoff` (`src/core/payroll/inhouse/realm.ts`). Its dispatch holds no argument
+   * claim and fires no G01 or delegated event in the book (the shadow keeps its own replays and audit); a governed
+   * seat's write is refused `person_only` before the dial (`agent-gate.ts`); its call rows keep field names only
+   * (`markShadowRealmVerb`); `call_tool` refuses it. Set only by `shadowRealm` in `./payroll-inhouse-actions.ts`.
+   */
+  realm?: 'shadow';
   /**
    * N02 (D183): what a drafted call stores BEFORE its Vorschlag is queued, and the payload the Vorschlag
    * then carries. The transport seam calls it after `prevalidate`, with the governed seat's context: it
@@ -603,6 +752,23 @@ function claimSite(verb: string, input: ActionInput, schema: JsonSchema): ClaimS
   return { verb, workspaceId, input };
 }
 
+/**
+ * A46 K1: where a GROUP verb's argument identity is recorded (`ClaimSite`). A group is no workspace and a group
+ * verb names no authenticated one, so its claim is keyed on the calling SEAT, `deps.actor`, which the transport
+ * sets and no argument names: the caller-scoped key the group's own memo holds (critic K1 LOW-4). No caller can
+ * pre-claim another seat's key, and the check may run before the group door, because it compares only this
+ * seat's own earlier arguments and says nothing about any group or company. The prefix keeps the scope apart
+ * from every workspace id.
+ */
+export function seatClaimScope(actor: string): string {
+  return `seat:${actor}`;
+}
+
+/** Run a group write under its argument claim, the one N01 path (`claimIdempotencyArgs`), keyed on the seat. */
+function seatClaim(deps: ApiDeps, verb: string, input: ActionInput, run: () => Result): Result {
+  return claimIdempotencyArgs(deps.store, { verb, workspaceId: seatClaimScope(deps.actor), input }, () => verbArgsIdentity(verb, input), () => 'exclude', run);
+}
+
 /** N01: the workspace's free-text policy (`idempotency.hash_free_text`); the default without a workspace. */
 function policyFor(deps: ApiDeps, input: ActionInput): FreeTextPolicy {
   return typeof input.workspaceId === 'string' && input.workspaceId.length > 0 ? freeTextPolicy(ctxOf(deps, input)) : 'exclude';
@@ -632,6 +798,8 @@ function ctxOf(deps: ApiDeps, input: ActionInput): WorkspaceContext {
   return makeContext(deps.store, {
     workspaceId,
     actor: deps.actor,
+    // G24 K6b: the dispatch's origin rides onto every engine context the verb builds.
+    origin: originOf(deps),
     clock: deps.clock,
     ids: deps.ids,
     capabilities: capabilityPort(deps.store, workspaceId, deps.actor, deps.identitySource),
@@ -639,6 +807,9 @@ function ctxOf(deps: ApiDeps, input: ActionInput): WorkspaceContext {
     // undefined) under exactOptionalPropertyTypes.
     ...(deps.subject !== undefined ? { subject: deps.subject } : {}),
     ...(deps.identitySource !== undefined ? { identitySource: deps.identitySource } : {}),
+    // Clause 5 (re-cut 2.1): the local-file grant, host-set by `till up` only for a local loopback bind.
+    ...(deps.localFiles !== undefined ? { fileHolder: true } : {}),
+    ...(deps.embedder === true ? { embedder: true } : {}),
     ...ledgerPorts({ store: deps.store, workspaceId, ids: deps.ids }),
     // Spread only when the host wired one: under `exactOptionalPropertyTypes` an explicit
     // `undefined` is not the same as absent, and "absent" is what the honest degradation reads.
@@ -684,6 +855,17 @@ function as<T>(input: ActionInput): T {
  * schema caused) into `schema_newer_than_runtime`, with `partial` measured as above: a read reports
  * `partial: false`, and a write that had already committed says so.
  */
+/**
+ * K6-M1: the answer to a move the status door refused because the row moved (`status_changed`; K6R2-L1: never `edge_not_allowed`),
+ * with `partial: false`: `moveStatus` throws only inside the writer's own write transaction, which the throw rolled
+ * back, so nothing of the act was saved (the connection's change count still rises for the rolled-back statements,
+ * which is why it is not consulted here).
+ */
+function statusRefusal(e: StatusMoveRefused): Result {
+  const r = e.result;
+  return r.ok ? r : ({ ...r, partial: false } as Result);
+}
+
 function guarded<T extends OkFields>(name: string, run: () => Result<T>, deps?: ApiDeps, checkAfter = false): Result<T> {
   const changesBefore = changeCountOf(deps);
   const refusalsBefore = refusalCountOf(deps);
@@ -695,6 +877,14 @@ function guarded<T extends OkFields>(name: string, run: () => Result<T>, deps?: 
   try {
     outcome = run();
   } catch (e) {
+    // A24 US-A24.84 (SR-B): a posting rule's refusal that reached a dispatcher or a read (the write dispatch's own
+    // catch in `ctxAction` answers it for a write). It is the rule's Result, not a fault.
+    if (e instanceof PostingRuleAbort) return e.result as Result<T>;
+    // K6-M1 (R28, R35): the status door refused a move (another writer moved the row since it was judged). The
+    // writer's transaction rolled back, so this is the `status_changed` refusal, never a fault. `statusRefusal`.
+    // K6R2-L1: only the race (`status_changed`); a writer that walked an edge its table does not admit is a defect
+    // and falls through to `unexpected_error`, so G08's diagnostics hear it.
+    if (e instanceof StatusMoveRefused && e.outcome.why === 'status_changed') return statusRefusal(e) as Result<T>;
     const partial = partialSince();
     // The book moved on under this process: a newer TILL migrated it after this store opened it, and
     // the store refused the write before it ran (critic finding M3). That is a condition the caller
@@ -825,13 +1015,16 @@ export function actionInputTypeMismatch(schema: JsonSchema, input: ActionInput):
  * the verb on purpose: treating it as missing here would answer `invalid_input` before A24 for every
  * governed list verb (`post_entry` with `lines: []` from a viewer must stay `permission_denied`,
  * test/access/permission-boundary.test.mjs), and the verbs refuse an empty selection themselves.
+ *
+ * A field that says `minLength: 0` has a use for the empty string (a list setting with nothing in it): there it is a value.
  */
 export function actionInputRequiredGap(schema: JsonSchema, input: ActionInput): string | undefined {
   for (const field of schema.required) {
     const value = input[field];
     if (value === undefined || value === null) return field;
-    if (value === '') return field;
-    const declared = (schema.properties[field] as { type?: unknown } | undefined)?.type;
+    const spec = schema.properties[field] as { type?: unknown; minLength?: unknown } | undefined;
+    if (value === '' && spec?.minLength !== 0) return field;
+    const declared = spec?.type;
     if (declared === 'string' && typeof value !== 'string') return field;
   }
   return undefined;
@@ -849,6 +1042,36 @@ function typeMismatch(schema: JsonSchema, input: ActionInput): string | undefine
       (declared === 'array' && !Array.isArray(value)) ||
       (declared === 'object' && (typeof value !== 'object' || Array.isArray(value)));
     if (bad) return field;
+    const group = groupMismatch(spec, value, field);
+    if (group !== undefined) return group;
+  }
+  return undefined;
+}
+
+/**
+ * Below the top level: the path of the first GROUP of declared fields (`patch.address`, `rows[1].address`) that came as
+ * something else, one line of text say. A verb reading `address.street` off a text finds nothing, and one that sets a
+ * group as a whole then stored nothing over what was there and answered ok. Absent and null stay the verb's, like above,
+ * and so do lists, their items and objects the schema leaves open.
+ */
+function groupMismatch(spec: unknown, value: unknown, path: string): string | undefined {
+  if (typeof value !== 'object' || value === null || typeof spec !== 'object' || spec === null) return undefined;
+  const { items, properties } = spec as { items?: unknown; properties?: Record<string, unknown> };
+  if (Array.isArray(value)) {
+    for (let i = 0; items !== undefined && i < value.length; i += 1) {
+      const found = groupMismatch(items, value[i], `${path}[${i}]`);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  for (const [name, child] of Object.entries(properties ?? {})) {
+    const held = Object.hasOwn(value, name) ? (value as Record<string, unknown>)[name] : undefined;
+    if (held === undefined || held === null) continue;
+    const at = `${path}.${name}`;
+    const declared = child as { type?: unknown; properties?: unknown };
+    if (declared.type === 'object' && declared.properties !== undefined && (typeof held !== 'object' || Array.isArray(held))) return at;
+    const found = groupMismatch(child, held, at);
+    if (found !== undefined) return found;
   }
   return undefined;
 }
@@ -870,6 +1093,17 @@ function typeMismatch(schema: JsonSchema, input: ActionInput): string | undefine
  * verb, read and write, declares a capability or an explicit `ungated(reason)`, and where a verb
  * that declares neither makes this module fail to load at all (see the check under `ACTIONS`).
  */
+
+/**
+ * The answer to a dynamic rule that asked outside its declared range (`MAY_NEED_FOR_DYNAMIC`): refused
+ * `capability_out_of_range` before any gate or write, and reported as a defect through the G08 seam (the engine
+ * notices; the host decides whether to write it down). Every door that resolves a rule's capabilities answers it.
+ */
+export function capabilityOutOfRangeAnswer(deps: ApiDeps, name: string, e: CapabilityOutOfRangeError): Result {
+  deps.diagnostics?.record({ kind: 'verb_error', at: new Date().toISOString(), code: e.code, action: name, detail: { capability: e.capability } });
+  return err('capability_out_of_range', { action: name, capability: e.capability });
+}
+
 function assertActionCapability(
   name: string,
   deps: ApiDeps,
@@ -885,9 +1119,20 @@ function assertActionCapability(
   // ALL OF, in declaration order, so the rejection names the FIRST capability the actor lacks and
   // two roles missing two different halves of the same rule are told two different things.
   const port = capabilityPort(deps.store, workspaceId, deps.actor, deps.identitySource);
-  for (const capability of requiredCapabilitiesFor(name, input)) {
+  let required: readonly Capability[];
+  try {
+    required = requiredCapabilitiesFor(name, input);
+  } catch (e) {
+    // A dynamic rule asked outside its declared range (`MAY_NEED_FOR_DYNAMIC`): refused before the gate runs, and
+    // reported as a defect through the G08 seam (the engine notices; the host decides whether to write it down).
+    if (!(e instanceof CapabilityOutOfRangeError)) throw e;
+    return capabilityOutOfRangeAnswer(deps, name, e);
+  }
+  for (const capability of required) {
     const allowed = port.assert(capability);
     if (allowed.ok) continue;
+    // M01 US-M01.7: the scheduler's own step may ask for the due rules, and for nothing else (`timedRules.ts`).
+    if (clockMayAsk(ctxOf(deps, input), name, capability)) continue;
     const delegated = delegatedDecision(name, deps, input, capability);
     if (delegated === 'granted') continue;
     if (delegated !== 'not_granted') return allowed;
@@ -896,7 +1141,9 @@ function assertActionCapability(
     const ownerWord = OWNER_WORD_VERBS.has(name) && carriesOwnerWord(input as { ownerWord?: unknown }) && isGrantableAgentSeat(ctxOf(deps, input), deps.actor);
     return { ...allowed, ownerCanGrant: ownerWord ? ownerWordHint() : ownerCanGrantHint(name) };
   }
-  return undefined;
+  // D281 decision 2, layer 2 (Verwaltung V5): the gate said yes; with `access.action_rights` on, the caller's role
+  // may still block this one action. A further NO, never a yes: off (today) it reads one setting and returns.
+  return actionBlockRefusal(ctxOf(deps, input), deps.actor, name) ?? undefined;
 }
 
 /**
@@ -977,10 +1224,16 @@ function ctxAction<N extends string, T extends OkFields = OkFields>(
   // E07: the verb runs as the work of its workspace, so a request it starts on a connection a person
   // set up (settlement source, Shopify store, bank) is noted for that workspace and no other
   // (`core/egress/connections.ts`). Here, at the one door, it covers every verb and every nesting.
-  const call = (ctx: WorkspaceContext, input: ActionInput, deps: ApiDeps): Result<T> =>
-    inWorkspaceScope(ctx.workspaceId, () => verb(ctx, input, deps));
   const fields = kindFields(name, declaredKind);
   const kind = fields.kind;
+  // D00 US-D00.25: a write is one act of the item history (who, through what, one change set), whichever writer it reaches.
+  const namesRate = takesRate(inputSchema); // US-A11.25: whether a missing rate may be answered with `fxRate`
+  const call = (ctx: WorkspaceContext, input: ActionInput, deps: ApiDeps): Result<T> => {
+    const inScope = (): Result<T> => inWorkspaceScope(ctx.workspaceId, () => verb(ctx, input, deps));
+    // A03 §3b: a write that booked into a VAT return that is ready says so on its answer, whichever verb posted.
+    const answer = kind === 'write' ? withReadyReturnAct(ctx, () => withItemAct(ctx, name, inScope, { reason: input.reason })) : inScope();
+    return namesRate ? withRateField(answer) : answer;
+  };
   // N01 US-N01.1: whether this verb's schema marks an account reference at all, decided once.
   const takesAccounts = schemaHasAccountRefs(inputSchema);
   const def: ActionDef<N, T> = {
@@ -993,6 +1246,11 @@ function ctxAction<N extends string, T extends OkFields = OkFields>(
         let input = rawInput;
         const mismatch = typeMismatch(inputSchema, input);
         if (mismatch !== undefined) return err('invalid_input', { field: mismatch });
+        // One name per thing (`src/api/input-boundary.ts`): the transport door translated this input already; an
+        // internal invoke (a rule's template, an embedder) meets the same translation here, before the claim.
+        const common = translateCommonNames(inputSchema, input);
+        if (!common.ok) return common.error;
+        input = common.input;
         const workspaceId = input.workspaceId;
         if (typeof workspaceId !== 'string' || workspaceId.length === 0) {
           return err('invalid_input', { field: 'workspaceId' });
@@ -1011,7 +1269,8 @@ function ctxAction<N extends string, T extends OkFields = OkFields>(
         // every face and for every actor, before A24, exactly where the transport seam refuses it for a
         // governed seat. Its schema says the field is required; the verb behind it no longer gets to
         // treat it as optional (an unkeyed `contacts_anonymise` erased with no Vorschlag).
-        if (kind === 'write' && dialCapabilitiesForVerb(name).length > 0) {
+        const shadowWriteOfSeat = kind === 'write' && def.realm === 'shadow' && isGovernedSeat(deps.store, deps.actor);
+        if (shadowWriteOfSeat || (kind === 'write' && dialCapabilitiesForVerb(name).length > 0)) {
           const gap = actionInputRequiredGap(inputSchema, input);
           if (gap !== undefined) return err('invalid_input', { field: gap }) as Result<T>;
         }
@@ -1019,6 +1278,10 @@ function ctxAction<N extends string, T extends OkFields = OkFields>(
         // `Result<T>` for every T, and this branch only ever returns one.
         const denied = assertActionCapability(name, deps, input, workspaceId);
         if (denied !== undefined) return denied as Result<T>;
+        // Lohn L2 (Q00 "Shadow payroll" point 1): a governed seat never writes into the shadow payroll, on any face.
+        // The right is asked first, as for every gated write, so a seat without it hears which one it lacks; the
+        // transport seam (`planGoverned`) and `explain_permission` answer in the same order.
+        if (shadowWriteOfSeat) return shadowPersonOnlyRefusal(name) as Result<T>;
         // A23: an ARCHIVED workspace is read-only (a retired mandate's books stay intact and
         // exportable, OR 958f, but nothing may move in them). Enforced HERE, at the one boundary
         // every write funnels through (humans, agents, and G01 firings alike), so a verb registered
@@ -1051,6 +1314,16 @@ function ctxAction<N extends string, T extends OkFields = OkFields>(
         // the payload's. A refusal thrown from a write with no Result channel answers as itself, after the
         // act's transaction (and its argument claim) rolled back.
         if (def.dispatches === true) return call(ctxOf(deps, input), input, deps);
+        // C00 US-C00.6: no write names an erased contact, except the few its register allows. A batch is asked per item.
+        const erased = erasedContactInInput(ctxOf(deps, input), name, input);
+        if (erased !== null) return erased as Result<T>;
+        // Lohn L2 (D282 point 10): a shadow-realm write keeps its idempotency, its replays and its audit in the
+        // workspace's shadow file (`realm.ts`), so the book gets no argument claim and no G01 or delegated event of
+        // it; the payroll field map still applies to the answer.
+        if (def.realm === 'shadow') {
+          const outcome = call(ctxOf(deps, input), input, deps);
+          return maskPayrollOutcome(name, outcome, (capability) => capabilityPort(deps.store, workspaceId, deps.actor, deps.identitySource).assert(capability as Capability).ok);
+        }
         try {
           const claimed = input;
           return claimIdempotencyArgs(deps.store, claimSite(name, input, inputSchema), () => verbArgsIdentity(name, input), () => policyFor(deps, input), () => {
@@ -1061,15 +1334,44 @@ function ctxAction<N extends string, T extends OkFields = OkFields>(
                     call(ctxOf(deps, claimed), claimed, deps),
                   );
             // D213 (R13): a write paired with a preview checks `expectPreviewSha256` around its own call.
-            const outcome = def.aroundCommit === undefined ? proceed() : (def.aroundCommit(deps, claimed, proceed) as Result<T>);
+            // K6 (G24 US-G24.27): the status door notes every legal-status move the verb wrote in this frame; they
+            // are handed to G01 as `document.status_changed` beside the verb's own events, after it returned ok.
+            // D01 §12: the one stock writer notes what the act moved, in a frame of its own.
+            const stock = collectStockWrites(() =>
+              collectStatusChanges(() =>
+                def.aroundCommit === undefined ? proceed() : (def.aroundCommit(deps, claimed, proceed) as Result<T>),
+              ),
+            );
+            const collected = stock.value;
+            const outcome = collected.value;
+            // D309: inside an approval that runs in one transaction this waits for that transaction's COMMIT.
             if (outcome.ok) {
-              emitAutomationEvents(deps, name, input, outcome);
-              emitDelegatedEvents(deps, name, input, outcome);
+              const done = outcome;
+              const act = input;
+              // Read here, not after the commit: the total this act left, before a rule or a later act moves it again.
+              const crossings = stock.crossings(ctxOf(deps, act));
+              afterCommit(() => {
+                emitAutomationEvents(deps, name, act, done);
+                emitDelegatedEvents(deps, name, act, done);
+                emitStatusChanges(deps, name, act, done, collected.changes);
+                emitLowStock(deps, name, act, done, crossings);
+              });
             }
-            return outcome;
+            // D296 (A24 US-A24.9, F6): the memo is keyed by book, verb and key, not by caller, so the payroll field
+            // map is re-applied here for the CALLING caller, on fresh answers and replays alike (the stored answer
+            // stays whole): a replay never returns a field this caller's own call would withhold.
+            return maskPayrollOutcome(name, outcome, (capability) => capabilityPort(deps.store, workspaceId, deps.actor, deps.identitySource).assert(capability as Capability).ok);
           });
         } catch (e) {
           if (e instanceof ReceiptGuardAbort) return e.result as Result<T>;
+          // A24 US-A24.84 (SR-B): a posting rule's refusal, thrown so that every memo and savepoint it crossed
+          // (the composite's, the inner posting's, this act's argument claim) rolled back. Turned into the
+          // Result here, and nowhere in the engine.
+          if (e instanceof PostingRuleAbort) return e.result as Result<T>;
+          // K6-M1 (R28, R35): the status door's refusal, thrown so the writer's transaction (and this act's argument
+          // claim) rolled back. Answered here, at the one write door, for every writer that reaches `moveStatus`.
+          // K6R2-L1: `edge_not_allowed` is a broken writer, not a race: rethrown, so it stays `unexpected_error`.
+          if (e instanceof StatusMoveRefused && e.outcome.why === 'status_changed') return statusRefusal(e) as Result<T>;
           throw e;
         }
       }, deps, true); }),
@@ -1110,7 +1412,8 @@ function ctxAction<N extends string, T extends OkFields = OkFields>(
  * difference: under `creditor_payments.date_per_bill = on` the draft calls A18 with `items` (each named with
  * the run's own date, so no bill moves to its due date), and the event still carries the equivalent `itemIds`,
  * so a rule on `input.itemIds` keeps firing for a drafted run; every item date equals `input.executionDate`,
- * and `result.batch.items[]` carries the dates as stored.
+ * and `result.batch.items[]` carries the dates as stored. A run that takes a Skonto calls A18 with `items` too: the
+ * event carries its `itemIds`, and `result.batch.items[]` the reduced amounts and the Skonto.
  */
 const DELEGATED_EMISSIONS: Readonly<
   Record<
@@ -1191,6 +1494,41 @@ function emitAutomationEvents(
 }
 
 /**
+ * K6 (G24 US-G24.27): hand the legal-status moves one successful write verb made to every rule on
+ * `document.status_changed`. Only the moves that still hold after the verb are handed on (a move a rolled-back
+ * savepoint undid is dropped). Like every emit here, a failure is recorded and never changes the verb's result.
+ */
+function emitStatusChanges(deps: ApiDeps, name: string, input: ActionInput, outcome: OkFields, changes: readonly StatusChange[]): void {
+  if (changes.length === 0) return;
+  try {
+    const ctx = ctxOf(deps, input);
+    const held = committedChanges(changes, (family, id) => currentStatus(ctx, family as StatusFamily, id));
+    dispatchStatusChanges(ctx, automationInvokerFor(deps), input, outcome, held, (family) => FAMILY_DEFS[family as StatusFamily].entityKind ?? undefined, name);
+  } catch (e) {
+    deps.diagnostics?.record({
+      kind: 'verb_error',
+      at: new Date().toISOString(),
+      code: 'automation_dispatch_failed',
+      action: name,
+      error: e,
+    });
+  }
+}
+
+/**
+ * D01 §12: hand the items one successful write verb took to or below their reorder point to every rule on
+ * `stock.low_stock_reached`. Like every emit here, a failure is recorded and never changes the verb's result.
+ */
+function emitLowStock(deps: ApiDeps, name: string, input: ActionInput, outcome: OkFields, crossings: readonly LowStockCrossing[]): void {
+  if (crossings.length === 0) return;
+  try {
+    dispatchLowStock(ctxOf(deps, input), automationInvokerFor(deps), name, input, outcome, crossings);
+  } catch (e) {
+    deps.diagnostics?.record({ kind: 'verb_error', at: new Date().toISOString(), code: 'automation_dispatch_failed', action: name, error: e });
+  }
+}
+
+/**
  * How G01 reaches the shared dispatch, and the reason its P3 guarantee is structural.
  *
  * A fired action goes through the SAME `action.run` the MCP stdio server and the REST twins call, so
@@ -1205,7 +1543,7 @@ function emitAutomationEvents(
  * through the permission system that 74 specs depend on.
  */
 function invokerFor(deps: ApiDeps): ActionInvoker {
-  return (tool, actionInput, asActor, at) => {
+  return (tool, actionInput, asActor, at, origin) => {
     const action = getAction(tool);
     if (action === undefined) return err('unknown_action_tool', { tool });
     // Belt and braces: `createAutomationRule` already refused a read verb at save time, but a rule
@@ -1213,7 +1551,8 @@ function invokerFor(deps: ApiDeps): ActionInvoker {
     if (action.kind !== 'write') return err('action_not_writable', { tool });
     // A composite that names its instant runs the inner verb on it (critic r2 R2-2: one clock read per act).
     const clock = at === undefined ? deps.clock : { now: () => at };
-    return action.run({ ...deps, actor: asActor, clock }, actionInput);
+    // G24 K6b: a firing or a replay names its own origin (rule, release); a composite keeps its caller's.
+    return action.run({ ...deps, actor: asActor, clock, replay: true, ...(origin !== undefined ? { origin } : {}) }, actionInput);
   };
 }
 
@@ -1233,9 +1572,9 @@ class FiringRolledBack {
  */
 function automationInvokerFor(deps: ApiDeps): ActionInvoker {
   const plain = invokerFor(deps);
-  return (tool, actionInput, asActor) => {
+  return (tool, actionInput, asActor, at, origin) => {
     const workspaceId = typeof actionInput['workspaceId'] === 'string' ? (actionInput['workspaceId'] as string) : undefined;
-    if (workspaceId === undefined) return plain(tool, actionInput, asActor);
+    if (workspaceId === undefined) return plain(tool, actionInput, asActor, at, origin);
     // The generation marker is read BEFORE the savepoint opens, exactly where every verb path reads it
     // (the registry's pre-verb check): inside the transaction a newer TILL could not move the book, so
     // the check has to see the book as the firing meets it, and a refusal counts on the store.
@@ -1243,7 +1582,7 @@ function automationInvokerFor(deps: ApiDeps): ActionInvoker {
     try {
       return deps.store.tx(() => {
         const before = postedBankLedgerLegs(deps.store.db, workspaceId);
-        const result = plain(tool, actionInput, asActor);
+        const result = plain(tool, actionInput, asActor, at, origin);
         if (result.ok && firingPostedBankLeg(before, postedBankLedgerLegs(deps.store.db, workspaceId))) {
           throw new FiringRolledBack(
             err('action_not_automatable', {
@@ -1273,6 +1612,7 @@ function depsAction<N extends string, T extends OkFields = OkFields>(
   summary: string,
   inputSchema: JsonSchema,
   call: (deps: ApiDeps, input: ActionInput) => Result<T>,
+  options: { ownClaim?: boolean } = {},
 ): ActionDef<N, T> {
   const fields = kindFields(name, declaredKind);
   const kind = fields.kind;
@@ -1295,6 +1635,10 @@ function depsAction<N extends string, T extends OkFields = OkFields>(
         // generation can change.
         if (kind === 'write') deps.store.assertGenerationKnown();
         // N01 US-N01.5, as in `ctxAction`: a keyed pre-workspace write holds its key to one meaning.
+        // A46 K1: a group verb holds its OWN argument claim, keyed on the calling seat (`seatClaim`), as the
+        // top-level claim of the call. A dispatch mark here would make that claim a nested one under the
+        // caller's key (`test/api/idempotency-reserved-keys.test.mjs`).
+        if (kind === 'write' && options.ownClaim === true) return call(deps, input);
         return kind === 'write'
           ? // A pre-workspace verb has no authenticated workspace to key a claim on (security review): it is
             // marked as a dispatch and left to its engine's own memo.
@@ -1343,6 +1687,10 @@ const LINES = {
       // schema lists it so an agent can discover the field (a straddle leg is priced at its supply
       // date's rate, A06 §3/F2).
       supplyDate: STR,
+      // A46 K2 (US-A46.85): the partner company of a line on a Konzernkonto.
+      partner: STR,
+      // D285 KR1 (US-A01.K28): the project of an income or expense line, under ledger.project_on_line.
+      project: STR,
     },
     required: ['account'],
   },
@@ -1357,16 +1705,23 @@ const DOC_LINES = {
   items: {
     type: 'object',
     properties: {
+      ...LINE_STAMPS,
       itemId: STR,
+      id: { type: ['string', 'null'], description: 'The line id the last read answered. D315: a line sent with it is rewritten under it, so the id stays and everything that hangs on the line (its order link, billed hours, rebilled expenses, texts, the fill stamps) follows it whatever else changes. G1 (items.units on): the id must name a line of this document, else line_id_unknown; on that line an omitted unit keeps its unit stamp and a left-out price keeps its price; a named unit other than the stock unit carries unitNum and unitDen (else unit_factor_required), which must be the live factor or the stored triple of the line with this id (else unit_factor_changed: re-stamp with document_item_changes_apply restamp). Without an id the line is priced as a new line: it keeps no unit stamp and no left-out price. Send the id of every line that stays, and id null for a new line. A line without an id is the stored line only when it says exactly the same (article, words, quantity, unit, price, day of service, VAT code) or names its soLineId; when a stored line that bills hours or an order, or carries a text of its own, is left over beside a line without an id, the save is refused line_ids_needed, names both and changes nothing. An order line the draft no longer bills answers the warning order_released, one it bills with less than before order_reduced (both in the unit of the order line), hours time_released. A line that bills an order line and stays keeps it: naming that order line on another line is refused. A price without a unit on an item sold in several units is refused unit_factor_required.' },
       description: STR,
       quantityMilli: INT,
       unitPriceMinor: INT,
+      discount: LINE_DISCOUNT,
+      priceOpen: { type: 'boolean', description: 'US-A10.28: the line has no price yet: leave unitPriceMinor out. It counts as 0 and the document is not issued while it stands (line_without_price). A later price settles it.' },
       taxCode: STR,
       supplyDate: STR,
       // C02 US-C02.11 (S5a): an optional QUOTE position; refused on every other type (invalid_input).
       optional: BOOL,
       // A10 US-A10.14 (D232 S3a): the last day of the line's service period ("bis"); the start is supplyDate.
       supplyPeriodEnd: STR,
+      costCenterId: { type: ['string', 'null'], description: 'A11 US-A11.33: the cost centre this line is booked under (revenue leg only); it wins over the document\'s. Left out on a line sent with its id it stays, null clears it. Unknown or archived: invalid_reference.' },
+      // D00 G1 (US-D00.37): the line's unit, under items.units = on.
+      unit: { type: 'string', description: 'D00 G1 (US-D00.37): the unit this line is in (a unit of the item, items.units on); default the item sales unit, else its stock unit. A fill stamps unit, unitNum and unitDen and prices in that unit: a price row in the unit, else the stock-unit price converted exactly. Refused: setting_off (items.units off), unit_factor_invalid (a unit the item does not know), unit_conversion_inexact (a quantity or price that does not convert exactly).' },
       fillFromItem: {
         type: 'boolean',
         description:
@@ -1376,6 +1731,7 @@ const DOC_LINES = {
         type: 'string',
         description: 'D00 S1: when the line was filled from its item (answered on every read). Send it back unchanged on a rewrite of the lines; a currency change of a draft holding a filled line is refused (currency_mismatch).',
       },
+      ...LINE_BLOCK_OVERRIDE,
     },
     // `unitPriceMinor` is required on every line WITHOUT fillFromItem; the engine refuses its absence
     // (invalid_input, field unitPriceMinor) exactly as before, so the schema no longer lists it as required.
@@ -1394,7 +1750,7 @@ const CREDIT_NOTE_LINES = {
     properties: {
       position: INT,
       quantityMilli: INT,
-      // D235 W0 (US-D03.9): the sales-order line whose goods this credit returns; only a named line is released.
+      // D235 W0 (US-D03.9), US-D03.54: the one order line this credit frees to be billed again; `orderEffect` says it for all of them.
       soLineId: STR,
     },
     required: ['position'],
@@ -1410,16 +1766,32 @@ const DOC_SUPPLY_DATE = {
   description: "Document-level Leistungsdatum (ISO YYYY-MM-DD). A line's own supplyDate wins; absent (or null on update) means the issue date.",
 } as const;
 
+const DOC_COST_CENTRE = {
+  type: ['string', 'null'],
+  description: "A11 US-A11.33: the cost centre of the sale, booked on the revenue leg of every line without one of its own. Unknown or archived: invalid_reference.",
+} as const;
+
 /** The draft-only patch update_document accepts (a posted document is immutable, §H-AUDIT). */
 const DOC_PATCH = {
   type: 'object',
-  properties: { contactId: STR, lines: DOC_LINES, currency: STR, supplyDate: DOC_SUPPLY_DATE, dueDate: STR, notes: STR },
+  properties: { contactId: STR, lines: DOC_LINES, currency: STR, supplyDate: DOC_SUPPLY_DATE, dueDate: STR, notes: STR, intro: STR, outro: STR, title: STR, reference: STR, costCenterId: DOC_COST_CENTRE },
 } as const;
+
+const CREATE_DOCUMENT_INPUT = ctxSchema(
+      { type: STR, contactId: STR, lines: DOC_LINES, currency: STR, supplyDate: DOC_SUPPLY_DATE, dueDate: STR, notes: STR, intro: STR, outro: STR, title: STR, reference: STR, costCenterId: DOC_COST_CENTRE, customFields: CUSTOM_FIELDS, idempotencyKey: STR, overrideReason: CUSTOMER_REASON },
+      ['type'],
+    );
+const UPDATE_DOCUMENT_INPUT = ctxSchema({ documentId: STR, patch: DOC_PATCH, overrideReason: CUSTOMER_REASON, idempotencyKey: STR }, ['documentId', 'patch']);
+
+const CREATE_CREDIT_NOTE_INPUT = ctxSchema(
+  { fromInvoiceId: STR, mode: STR, lines: CREDIT_NOTE_LINES, amountMinor: INT, orderEffect: { type: 'string', enum: ['none', 'bill_again', 'goods_back'], description: 'US-D03.54: what became of the goods, on an invoice made from an order. See the setting sales_orders.credit_effect.' }, reason: STR, vatReported: STR, vatReportedSaldoRateBp: INT, revenueAccountId: STR, idempotencyKey: STR },
+  ['fromInvoiceId', 'idempotencyKey'],
+);
 
 const CREDITOR_ADDRESS = {
   type: 'object',
-  properties: { street: STR, buildingNo: STR, zip: STR, town: STR, country: STR },
-  required: ['street', 'buildingNo', 'zip', 'town', 'country'],
+  properties: { street: STR, ...CREDITOR_ADDRESS_NAMES, zip: STR, country: STR },
+  required: ['street', 'zip', 'country'],
 } as const;
 
 const CONTACT_ADDRESS = {
@@ -1435,6 +1807,7 @@ const CONTACT_FIELDS = {
   email: STR,
   defaultCurrency: STR,
   paymentTermsDays: INT,
+  paymentTermsRule: PAYMENT_TERMS_RULE,
 } as const;
 
 const ITEM_FIELDS = {
@@ -1456,6 +1829,31 @@ const ITEM_FIELDS = {
   description: STR,
   note: STR,
   status: STR,
+  // D00 slice G3 (US-D00.41, .46): sold, purchased, the stock type and the sale block.
+  isSold: BOOL,
+  isPurchased: BOOL,
+  stockType: STR,
+  saleBlock: STR,
+  saleBlockReason: { type: ['string', 'null'] },
+  // D00 US-D00.14a (A13): what a purchase line of the item starts with; null clears.
+  expenseAccountId: { type: ['string', 'null'] },
+  purchaseTaxCode: { type: ['string', 'null'] },
+} as const;
+
+/**
+ * D00 G1 (US-D00.37, .48): the patch-only fields of `update_item` (create takes none of them). The four unit
+ * pointers need `items.units` = `on` (setting_off otherwise); the price group and the two tags are short codes.
+ */
+const ITEM_G1_PATCH_FIELDS = {
+  unitPurchase: STR,
+  unitSales: STR,
+  unitPrice: STR,
+  unitShip: STR,
+  priceGroup: STR,
+  creditPriceMinor: INT,
+  discountGroup: STR,
+  commissionGroup: STR,
+  kitDiscountBp: INT,
 } as const;
 
 /**
@@ -1470,7 +1868,7 @@ const ITEM_FIELDS = {
  * `source='fx'` through `post_entry` could forge a revaluation entry with no run behind it and no
  * auto-reversal, so the source stays engine-only.
  */
-export const POST_ENTRY_SOURCES: readonly string[] = ['manual', 'invoice', 'payment', 'import', 'agent'];
+export const POST_ENTRY_SOURCES: readonly string[] = CALLER_SOURCES;
 const POST_ENTRY_SOURCE_SET = new Set(POST_ENTRY_SOURCES);
 
 /**
@@ -1481,7 +1879,7 @@ const POST_ENTRY_SOURCE_SET = new Set(POST_ENTRY_SOURCES);
  * the form the orientation/contract source parsers understand. Handed to the plugin engine at load
  * (see `registerMoneyPathTools` under the list).
  */
-const a14PaymentActions = paymentActions({ ctxAction, ctxSchema, STR, INT });
+const a14PaymentActions = paymentActions({ ctxAction, ctxSchema, withPrevalidate, STR, INT });
 
 // --- The declared actions ----------------------------------------------------------------------
 
@@ -1525,12 +1923,12 @@ function postEntryGuardrail(input: ActionInput): Result | undefined {
 const postEntryAction = withPrevalidate(ctxAction(
   'post_entry',
   'write:correctable:books',
-  'Post a balanced double-entry journal entry (business sources only; reversal/close are separate tools). A line names its account by id or by number (6500). currency (ISO 4217, default the base currency) and fxRate (a decimal string, the price of one unit in base currency; absent, the rate is read from the rate store for the date, else needs_fx_rate) post a foreign-currency entry. An agent seat whose entry is drafted is refused at draft time with exactly the refusals a direct call gets. Instead of lines, template { standardId, asks } books a Vorlage (a Buchungsregel of scope manual, list_bank_standards): asks { legIndex: amountMinor } fills its asked legs (gross on a taxed leg), a same leg copies the asked leg it names, the rest leg balances the entry on its own side, and the lines are composed and judged exactly as compose_entry with that template answers them (the entry text defaults to the Vorlage name). Template refusals: rule_not_found, rule_invalid (an account or code the Vorlage names is no longer valid: archived, now a Bankkonto ledger, a code gone; invalidReason says which), wrong_scope (a bank rule), ask_missing, rest_is_zero, rest_changes_side; lines and template together are invalid_input.',
+  'Post a balanced double-entry journal entry (business sources only; reversal/close are separate tools). With entryId it books a stored draft: send the draftVersion get_entry named, else draft_changed refuses where somebody else wrote it last. A line names its account by id or by number (6500). currency (ISO 4217, default the base currency) and fxRate (a decimal string, the price of one unit in base currency; absent, the rate is read from the rate store for the date, else needs_fx_rate) post a foreign-currency entry. An agent seat whose entry is drafted is refused at draft time with exactly the refusals a direct call gets. Instead of lines, template { standardId, asks } books a Vorlage (a Buchungsregel of scope manual, list_bank_standards): asks { legIndex: amountMinor } fills its asked legs (gross on a taxed leg), a same leg copies the asked leg it names, the rest leg balances the entry on its own side, and the lines are composed and judged exactly as compose_entry with that template answers them (the entry text defaults to the Vorlage name). Template refusals: rule_not_found, rule_invalid (an account or code the Vorlage names is no longer valid: archived, now a Bankkonto ledger, a code gone; invalidReason says which), wrong_scope (a bank rule), ask_missing, rest_is_zero, rest_changes_side; lines and template together are invalid_input.',
   ctxSchema(
     // D176 (A39 §15.2): `lines` OR `template`; the engine refuses a call with neither (or both).
     // N01 US-N01.4 (the schema survey): `currency` and `fxRate` are read by the engine (§H-FX) and were
     // missing here, so an agent could not discover them and the unknown-field check would warn on them.
-    { entryId: STR, date: STR, ref: STR, description: STR, lines: LINES, template: { type: 'object' }, source: STR, currency: STR, fxRate: STR, idempotencyKey: STR, attach: { type: 'array' }, bookAgain: BOOL, overrideReason: STR },
+    { entryId: STR, draftVersion: STR, date: STR, ref: STR, description: STR, lines: LINES, template: ENTRY_TEMPLATE, source: STR, currency: STR, fxRate: STR, idempotencyKey: STR, attach: ATTACH, bookAgain: BOOL, activityMove: { type: 'string', enum: ['untaxed'], description: 'Flat-rate VAT with several activities: turnover moved from the revenue account of one activity to another without a VAT code is refused (activity_move_needs_code, with the coded entry in the answer; setting vat.activity_move_without_code). untaxed books it anyway, on the record; overrideReason says why, if you want.' }, overrideReason: STR, correctionSide: { type: 'string', enum: ['intended'], description: "A person's word for this posting that a correction code (Ziffer 410, 415, 420) on the opposite side is meant; lifts the refusal correction_on_opposite_side under vat.correction_code_side = refuse, kept in the audit log. Never from an agent or an automation." } },
     ['date', 'source', 'idempotencyKey'],
   ),
   // Money-path guardrail: the agent post boundary carries only the business sources, and never a
@@ -1546,15 +1944,16 @@ const postEntryAction = withPrevalidate(ctxAction(
       'post_entry',
       input,
       // Critic D176-R2-2: a null template is absent, as the engine reads a null `lines`.
-      () => (input.template !== undefined && input.template !== null ? postEntryFromTemplate(ctx, as(input)) : postEntry(ctx, as(input))),
+      // A46 K2 (US-A46.86): this handler is the manual door; it alone passes MANUAL_DOOR (with its pre-draft screen).
+      () => (input.template !== undefined && input.template !== null ? postEntryFromTemplate(ctx, as(input), MANUAL_DOOR) : postEntry(ctx, as(input), MANUAL_DOOR)),
       (r) => (r.ok && typeof r.entryId === 'string' ? r.entryId : null),
     ) as ReturnType<typeof postEntry>;
   },
 ), (ctx, input) => {
   const refused = postEntryGuardrail(input);
   if (refused !== undefined) return refused;
-  if (input.template !== undefined && input.template !== null) return prevalidatePostEntryFromTemplate(ctx, as(input));
-  return prevalidatePostEntry(ctx, as(input));
+  if (input.template !== undefined && input.template !== null) return prevalidatePostEntryFromTemplate(ctx, as(input), MANUAL_DOOR);
+  return prevalidatePostEntry(ctx, as(input), MANUAL_DOOR);
 });
 // N02 (D183): a drafted post_entry stores its `sourcePath` receipts pending, before the Vorschlag queues.
 attachable(postEntryAction, 'post_entry');
@@ -1572,17 +1971,19 @@ attachable(postEntryAction, 'post_entry');
 const reverseEntryAction = ctxAction(
   'reverse_entry',
   'write:correctable:books',
-  'Reverse a posted entry by posting its faithful mirror (OR 957a). Refuses `owned_by` on an entry a capability minted with a row of its own (an MWST-Saldierung, an Abgrenzung, a Rückstellung, a payment, a bank-line booking, a vendor bill, an issued invoice or credit note, a depreciation run, an inventory valuation run, and their mirrors): reverse those through the owning verb the refusal names (`vat_settlement_reverse`, `accrual_reverse`, `provision_reverse`, `provision_release_reverse`, `reverse_payment`, `reopen_bank_line`, `void_vendor_bill`, `transition_document` to cancelled, `asset_depreciation_run_reverse`, `inventory_valuation_reverse`) so the row moves with the entry. An entry a bank line holds (booked or matched on it) always refuses `owned_by reopen_bank_line` with that line\'s `bankTxnId`. An entry a data migration step tied its stock or asset register out against refuses `owned_by migration_rollback_step` with its `stepIds`: roll the step back, or, as a person only, pass `overrideReason` (audited; it releases the hold, and the reconciliation then shows the difference). An agent seat or the system passing it is refused `human_only`, and a stored automation rule may not carry it (`template_not_automatable`).',
+  'Reverse a posted entry by posting its faithful mirror (OR 957a). date: without one, the later of today and the entry\'s own day; a date before the entry is refused reversal_before_entry with its entryDate (settings key ledger.reverse_before_entry). Refuses `owned_by` on an entry a capability minted with a row of its own (an MWST-Saldierung, an Abgrenzung, a Rückstellung, a payment, a bank-line booking, a vendor bill, an issued invoice or credit note, a depreciation run, an inventory valuation run, and their mirrors): reverse those through the owning verb the refusal names (`vat_settlement_reverse`, `accrual_reverse`, `provision_reverse`, `provision_release_reverse`, `reverse_payment`, `reopen_bank_line`, `void_vendor_bill`, `transition_document` to cancelled, `asset_depreciation_run_reverse`, `inventory_valuation_reverse`) so the row moves with the entry. A set-off or refund of a supplier prepayment and a refund of a supplier credit are reversed here, but the reversal itself is not: that refuses `owned_by` with the verb that does the act again (`apply_supplier_prepayment`, `refund_supplier_prepayment`, `refund_vendor_credit`). While the bill of such a set-off is in a live payment run, reversing the set-off is refused `in_payment_run` with its `batchId`: take the bill out of the run or discard the run first. An entry a bank line holds (booked or matched on it) always refuses `owned_by reopen_bank_line` with that line\'s `bankTxnId`. An entry of a year close refuses `closing_entry_final` for every caller: correct a sealed year with a booking of its own in the new year. An entry a data migration step tied its stock or asset register out against refuses `owned_by migration_rollback_step` with its `stepIds`: roll the step back, or, as a person only, pass `overrideReason` (audited; it releases the hold, and the reconciliation then shows the difference). An agent seat or the system passing it is refused `human_only`, and a stored automation rule may not carry it (`template_not_automatable`).',
   ctxSchema({ entryId: STR, date: STR, description: STR, idempotencyKey: STR, overrideReason: STR }, ['entryId', 'idempotencyKey']),
   (ctx, input) => reverseEntry(ctx, as(input)),
 );
+// fix-reverse-early: a day that could never be approved is refused when an agent files the reversal.
+withPrevalidate(reverseEntryAction, (ctx, input) => prevalidateReverseEntry(ctx, as(input)));
 
 const saveDraftAction = ctxAction(
   'save_draft',
   'write:reversible:internal',
-  'Create or update a draft journal entry (no money effect until posted).',
+  'Create or update a draft journal entry (no money effect until posted). An update replaces the draft whole: send the draftVersion get_entry or the last save_draft named. Refuses draft_changed when the draft holds something else by now, and without a draftVersion when somebody else wrote it last (settings key ledger.draft_check): read it again, then save.',
   ctxSchema(
-    { entryId: STR, date: STR, ref: STR, description: STR, lines: LINES, idempotencyKey: STR },
+    { entryId: STR, draftVersion: STR, date: STR, ref: STR, description: STR, lines: LINES, idempotencyKey: STR },
     ['date', 'lines', 'idempotencyKey'],
   ),
   (ctx, input) => saveDraft(ctx, as(input)),
@@ -1593,10 +1994,33 @@ const getEntryAction = ctxAction(
   'read',
   // Both money pairs are named, because both are sent. A caller handed `baseDebit` as a bare
   // integer has to guess its unit, and guessing is how a EUR-base entry got read as francs.
-  'Read a journal entry and its lines. The entry reports its Belegnummer (number, null on a draft). Each line reports the transaction amounts (debit, credit) under its currency, and the amounts the books hold (baseDebit, baseCredit) under baseCurrency, which is the workspace base currency.',
+  'Read a journal entry and its lines. The entry reports its Belegnummer (number, null on a draft). draftVersion names what a draft holds now: send it with save_draft, post_entry or delete_draft (null once posted). notes lists the comments people and agents left on it (comment_entry, or a flag with its reason), oldest first: text, kind, by, source and at; withdrawnNotes those their author took back (withdraw_note). reversalOwner names the verb that takes the entry back when reverse_entry refuses it as owned (with bankTxnId for a bank line, or recordId for the payment, supplier invoice, document or dunning run that owns it), null when reverse_entry may. receiptRecords are where its files hang (files_list_linked). Each line reports the transaction amounts (debit, credit) under its currency, and the amounts the books hold (baseDebit, baseCredit) under baseCurrency, which is the workspace base currency. An agent gets no description for a settlement booking or its storno, because the text can name the payer: the entry then says descriptionHidden: true (settings key settlement.agent_sees_email = shown lifts it).',
   ctxSchema({ entryId: STR }, ['entryId']),
   (ctx, input) => getEntry(ctx, as(input)),
 );
+
+/** What A02 §4c added to the journal reads: search, the heads' filters, an order, and the page. */
+const JOURNAL_QUERY = {
+  q: STR,
+  columns: {
+    type: 'object',
+    properties: { number: STR, date: STR, text: STR, debit: STR, credit: STR, amount: STR, receipt: STR },
+    additionalProperties: false,
+  },
+  sort: {
+    type: 'object',
+    properties: {
+      by: { type: 'string', enum: ['number', 'date', 'text', 'debit', 'credit', 'amount', 'receipt'] },
+      dir: { type: 'string', enum: ['asc', 'desc'] },
+    },
+    required: ['by'],
+    additionalProperties: false,
+  },
+  hideReversed: BOOL,
+  fold: STR,
+  limit: INT,
+  cursor: STR,
+};
 
 const listJournalAction = ctxAction(
   'list_journal',
@@ -1604,9 +2028,17 @@ const listJournalAction = ctxAction(
   // The currency is named because `total` is the TRANSACTION amount: a caller handed a bare
   // integer for a EUR entry has no way to know it is not Rappen, and guessing is how money gets
   // reported wrong. `baseTotal` is stated as derived so no caller tries to recompute it.
-  'List journal entries, filtered by date range, account, source, status, or Belegnummer (number: an exact match on the number as shown, or for a plain integer every series\' entry with that number). Each entry reports its Belegnummer (number, null on a draft), the currency its total is in (null when the entry has no lines), plus the base-currency total, rate and base currency for a foreign-currency entry, all derived from its posted rows. savedViewId applies a saved view (G00): its stored filters are merged underneath any filter named explicitly here.',
-  ctxSchema({ from: STR, to: STR, account: STR, source: STR, status: STR, number: STR, savedViewId: STR }),
+  'List journal entries, filtered by date range, account (its id or its number, 1020), source, status, or Belegnummer (number: an exact match on the number as shown, or for a plain integer every series\' entry with that number). Each entry reports its Belegnummer (number, null on a draft), the currency its total is in (null when the entry has no lines), plus the base-currency total, rate and base currency for a foreign-currency entry, and its main account per side (debitAccount, creditAccount: accountId, number, name, and more = further accounts there, MWST legs not counted; null without a line there), all derived from its rows. savedViewId applies a saved view (G00): its stored filters are merged underneath any filter named explicitly here. An agent gets no description for a settlement booking or its storno, because the text can name the payer: the entry then says descriptionHidden: true (settings key settlement.agent_sees_email = shown lifts it). With facts: true, a limit, or a search, column filter, sort, hideReversed: true or fold in force, each entry also reports its kind, partner, sourceLink (the record it was booked from, with its Studio route), receipt (state attached, source, missing or none, and the file count), noteCount, reversedBy and reverses. Optional: q searches number, text, partner, accounts, amounts and dates (every word must match); columns filters per column with the signs of the Studio heads (x, !x, >x, a..b, a, b; text also takes kind:invoice); sort; hideReversed; fold (a key of journal_summary); limit (1 to 1000) with cursor, and then count is every match and nextCursor the next page. Without them the answer is every matching entry, newest first, without those facts.',
+  ctxSchema({ from: STR, to: STR, account: STR, source: STR, status: STR, number: STR, savedViewId: STR, ...JOURNAL_QUERY, facts: BOOL }),
   (ctx, input) => listJournal(ctx, as(input)),
+);
+
+const journalSummaryAction = ctxAction(
+  'journal_summary',
+  'read',
+  'Count, sum and fold the journal for the same filters as list_journal, always over every matching entry and never only a page. Reports count (matches) and total (before q, columns, hideReversed and fold), the count per day, each head\'s values with their counts (kind, debit and credit account, receipt state, amount band), and items: equal bookings (same kind, main debit and main credit account) folded into one line with count, sum in the base currency, first and last day and missing receipts, from foldFrom of them (default 3, 0 never folds), the rest as single entries. items are paged (limit, default 200, and cursor). Open a fold with list_journal { fold: key } and the same filters. A fold names a kind and accounts, never a text, so it names no payer.',
+  ctxSchema({ from: STR, to: STR, account: STR, source: STR, status: STR, number: STR, savedViewId: STR, ...JOURNAL_QUERY, foldFrom: INT }),
+  (ctx, input) => journalSummary(ctx, as(input)),
 );
 
 /**
@@ -1621,7 +2053,7 @@ const listJournalAction = ctxAction(
 const listPeriodLocksAction = ctxAction(
   'list_period_locks',
   'read',
-  'List all period locks for the workspace.',
+  'List all period locks for the workspace. ownLock on a month with a filed VAT return: the lock a person holds on it as well; null means the month takes bookings that touch no VAT (periods.vat_filed_lock = closing_entries).',
   ctxSchema(),
   (ctx) => listPeriodLocks(ctx),
 );
@@ -1645,6 +2077,7 @@ export const DECLARED_ACTIONS = [
   saveDraftAction,
   getEntryAction,
   listJournalAction,
+  journalSummaryAction,
   listPeriodLocksAction,
 ] as const;
 
@@ -1700,9 +2133,9 @@ export const ACTIONS: readonly ActionDef[] = [
   depsAction(
     'create_workspace',
     'write:correctable:pre-workspace',
-    'Mint a new workspace (tenant) with its KMU chart of accounts. A new workspace starts with a 30-day default Zahlungsfrist (defaultPaymentTermsDays, 0 to 365; null for none).',
+    'Mint a new workspace (tenant) with its KMU chart of accounts. A new workspace starts with a 30-day default Zahlungsfrist (defaultPaymentTermsDays, 0 to 365; null for none; defaultPaymentTermsRule counts it from the month end).',
     depsSchema(
-      { name: STR, baseCurrency: STR, fiscalYearStart: STR, legalForm: STR, defaultPaymentTermsDays: INT, idempotencyKey: STR },
+      { name: STR, baseCurrency: STR, fiscalYearStart: STR, legalForm: STR, defaultPaymentTermsDays: INT, defaultPaymentTermsRule: PAYMENT_TERMS_RULE, idempotencyKey: STR },
       ['name'],
     ),
     (deps, input) => createWorkspace(deps, as(input)),
@@ -1724,31 +2157,31 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'set_vat_method',
     'write:reversible:statutory',
-    'Set the VAT method (effektiv/saldo) and accounting timing (soll/ist).',
+    'Set the VAT method (effektiv/saldo) and accounting timing (soll/ist), freely until VAT is booked. After that a change needs its day or a reason (vat_method_change_needs_day), which vat_configure takes. It does not say whether the company is registered: registrationOpen: true in the answer means nobody has, so ask the person and pass it to vat_configure.',
     ctxSchema({ vatMethod: STR, vatAccounting: STR }, ['vatMethod', 'vatAccounting']),
     (ctx, input) => setVatMethod(ctx, as(input)),
   ),
-  ctxAction(
+  withPrevalidate(ctxAction(
     'set_creditor_profile',
     'write:reversible:books',
-    'Set the QR-bill creditor: IBAN (a QR-IBAN gives a QRR reference, a plain IBAN gives SCOR), optional name (defaults to the company name) and optional structured address. The IBAN saves without the address; the address is needed before the first QR-bill renders (buildQrBill answers needs_creditor_address until then). A partial address is refused (needs_structured_address).',
-    ctxSchema({ creditorName: STR, address: CREDITOR_ADDRESS, qrIban: STR, iban: STR }, []),
+    'Set the QR-bill creditor: IBAN (a QR-IBAN gives a QRR reference, a plain IBAN gives SCOR), optional name (defaults to the company name) and optional structured address. The IBAN saves without the address; the address is needed before the first QR-bill renders (buildQrBill answers needs_creditor_address until then). A partial address is refused (needs_structured_address); only the house number may be missing. The zip has four digits when the country is CH or LI (invalid_postcode). Send seen, the addressVersion get_company_profile named, with every address: when somebody entered another one since, nothing is stored and address_changed_since carries the current address and version. The address that is stored already answers unchanged.',
+    ctxSchema({ creditorName: STR, address: CREDITOR_ADDRESS, seen: STR, qrIban: STR, iban: STR, removeIban: BOOL }, []),
     (ctx, input) => setCreditorProfile(ctx, as(input)),
-  ),
+  ), (ctx, input) => prevalidateCreditorProfile(ctx, as(input))),
   ctxAction(
     'get_company_profile',
     'read',
-    'Read the workspace company & fiscal profile.',
-    ctxSchema(),
-    (ctx) => getCompanyProfile(ctx),
+    'Read the workspace company & fiscal profile, the workspace\'s own custom fields included (customFields). changes (1 to 200) adds the newest changes, field by field: before, after, who, when; the fields of one write share act.',
+    ctxSchema({ changes: INT }),
+    (ctx, input) => getCompanyProfile(ctx, as(input)),
   ),
-  ctxAction(
+  withPrevalidate(ctxAction(
     'update_company_profile',
     'write:reversible:internal',
-    'Update company identity fields (name, legal form, UID, MWST number) and the workspace default Zahlungsfrist (defaultPaymentTermsDays, 0 to 365 days; null clears it). A document whose customer or supplier has no terms of its own falls due that many days after its date.',
-    ctxSchema({ name: STR, legalForm: STR, uid: STR, mwstNo: STR, defaultPaymentTermsDays: INT }),
+    'Update company identity fields (name, legal form, UID, MWST number) and the workspace default Zahlungsfrist (defaultPaymentTermsDays, 0 to 365 days; null clears it; defaultPaymentTermsRule says how the days are counted, e.g. from the end of the month). null clears uid and mwstNo too. mwstNo is the UID with MWST, TVA or IVA and is stored with MWST; its check digit is held to the setting company.uid_check like the UID. invoiceName says for this call what the name on invoices does: go along with a new name while the two are the same (follow), stay (keep), or become the company name whatever it was (same, needs no new name); without it the setting company.invoice_name_follows decides. vatNumber does the same for the VAT number and the UID: follow (goes along with a new UID while it is that UID, or while a registered company has none) or same (becomes the UID with its suffix); never together with mwstNo. The answer names the write (act), the same one its rows carry in get_company_profile changes. A document whose customer or supplier has no terms of its own falls due that many days after its date.',
+    ctxSchema({ name: STR, legalForm: STR, uid: { type: ['string', 'null'] }, mwstNo: { type: ['string', 'null'] }, defaultPaymentTermsDays: { type: ['integer', 'null'] }, invoiceName: { type: 'string', enum: ['follow', 'keep', 'same'] }, vatNumber: { type: 'string', enum: ['follow', 'same'] }, defaultPaymentTermsRule: PAYMENT_TERMS_RULE }),
     (ctx, input) => updateCompanyProfile(ctx, as(input)),
-  ),
+  ), (ctx, input) => prevalidateCompanyProfile(ctx, as(input))),
 
   // A01, chart of accounts & cost centres.
   ctxAction(
@@ -1764,8 +2197,11 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'update_account',
     'write:reversible:internal',
-    'Rename an account or change its VAT default, its cost-centre flag, or statementIsVoucher ("Beleg = Kontoauszug": the bank statement is the voucher, so a bank line booked to such accounts alone is not counted as missing a Beleg; on by default for 6900 Finanzaufwand). Number and type are frozen.',
-    ctxSchema({ accountId: STR, name: STR, vatCodeDefault: STR, costCenterAllowed: BOOL, statementIsVoucher: BOOL }, ['accountId']),
+    'Rename an account or change its VAT default, its cost-centre flag, or statementIsVoucher ("Beleg = Kontoauszug": the bank statement is the voucher, so a bank line booked to such accounts alone is not counted as missing a Beleg; on by default for 6900 Finanzaufwand). relatedParty marks a balance-sheet account that holds receivables or payables toward shareholders and organs (\'owners\') or toward companies the business holds a participation in (\'participations\'), null clears it; the Bilanz then shows each group separately (OR Art. 959a Abs. 4, setting reports.related_party_positions). Number and type are frozen. icAccount marks a Konzernkonto (A46: a booking on it names its partner company, group.ic_partner_on_line; needs the company\'s group at group.depth intercompany or deeper, else invalid_input reason group_depth); icPartnerCompany names the one partner of an account under group.ic_account_style per_partner (a member of the group, else unknown_partner; null clears it). On a flagged asset or liability account with no relatedParty yet, the answer proposes the OR 959a kind from the group\'s holder chain (relatedPartyProposal owners or participations), or says why not (relatedPartyHint sister_partner, or mixed_partners with partnerKinds counts and no names); the proposal writes nothing. fxRevaluation says whether fx_revaluation values the account at the closing rate: auto (default: customers, suppliers, foreign bank and cash accounts, loans), always (also an account the rules leave out or cannot be sure of) or never; asset and liability accounts only, never the VAT accounts; an agent\'s change of it is a proposal a person decides (dial post).',
+    ctxSchema(
+      { accountId: STR, name: STR, vatCodeDefault: STR, costCenterAllowed: BOOL, statementIsVoucher: BOOL, relatedParty: { type: ['string', 'null'] }, fxRevaluation: STR, icAccount: BOOL, icPartnerCompany: { type: ['string', 'null'] } },
+      ['accountId'],
+    ),
     (ctx, input) => updateAccount(ctx, as(input)),
   ),
   ctxAction(
@@ -1785,7 +2221,7 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'delete_account',
     'write:final:erase',
-    'Hard-delete an account that never carried a posting.',
+    'Hard-delete an account that never carried a posting. Deletable is only an account a person added that nothing in the book has ever named. Otherwise account_in_use with usedBy: journal (a posting), till (an account of TILL\'s own chart), or record (the table that names it by its id or its number, a setting and its history included; when in doubt it is refused). Archive it instead: archive_account always works. not_found for an unknown id. list_accounts says inUse for journal and till; what else names an account is searched only when it is deleted.',
     ctxSchema({ accountId: STR, idempotencyKey: STR }, ['accountId']),
     (ctx, input) => deleteAccount(ctx, as(input)),
   ),
@@ -1806,8 +2242,8 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'archive_cost_center',
     'write:reversible:internal',
-    'Archive a cost centre (soft).',
-    ctxSchema({ costCenterId: STR }, ['costCenterId']),
+    'Archive a cost centre (soft). The answer lists stillNamedBy: the master data that still names it (customer and bill series, saved lines, people, assets, asset categories, Kassen, projects) with a cost_center_still_named warning. replaceWithCostCenterId (a live cost centre) moves those references to it in the same step; booked documents keep theirs. The way back is unarchive_cost_center (moved references stay moved).',
+    ctxSchema({ costCenterId: STR, replaceWithCostCenterId: STR }, ['costCenterId']),
     (ctx, input) => archiveCostCenter(ctx, as(input)),
   ),
   ctxAction(
@@ -1820,7 +2256,7 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'delete_cost_center',
     'write:final:erase',
-    'Hard-delete a cost centre that no posted line references.',
+    'Hard-delete a cost centre that nothing in this company names: no journal line, document, bill line or split, series, person, asset, Kasse, project or correction. Otherwise refused cost_center_in_use with the uses per table; archive it instead. Another company\'s cost centre is not_found.',
     ctxSchema({ costCenterId: STR }, ['costCenterId']),
     (ctx, input) => deleteCostCenter(ctx, as(input)),
   ),
@@ -1831,6 +2267,37 @@ export const ACTIONS: readonly ActionDef[] = [
     ctxSchema({ includeArchived: BOOL, savedViewId: STR }),
     (ctx, input) => listCostCenters(ctx, as(input)),
   ),
+  // D285 KR2 (US-A01.K31, K32): the cost-centre rule per account, and the booked lines «ohne Kostenstelle».
+  ctxAction(
+    'account_axis_rule_set',
+    'write:reversible:internal',
+    'Set an account\'s cost-centre rule (Kostenrechnung, Kostenstelle je Konto): free (a line may name a cost centre), required (a line on it should name one: under costing.missing_axis warn it books and lists under «ohne Kostenstelle», under refuse the posting is refused missing_cost_centre), never (the account takes none, as costCenterAllowed false) or fixed with costCenterId (a live cost centre of this company; the account always books on it). The rule derives costCenterAllowed (never false, the others true). required and fixed need costing.account_rules on (else feature_off) and, under costing.rule_on_balance_accounts refuse (the default), an income or expense account (else rule_not_on_balance_account); free and never are always settable on any account. No booked line changes: lines already posted without a cost centre list under «ohne Kostenstelle». Answers the rule and the previous rule, so setting the previous one back undoes it. An account or cost centre of another company is not_found.',
+    ctxSchema({ accountId: STR, rule: STR, costCenterId: STR }, ['accountId', 'rule']),
+    (ctx, input) => accountAxisRuleSet(ctx, as(input)),
+  ),
+  ctxAction(
+    'axis_missing_list',
+    'read',
+    'List the booked lines «ohne Kostenstelle» (Kostenrechnung): posted lines without a cost centre on an account whose rule is required or fixed (account_axis_rule_set), oldest first. Never listed: the year close, FX revaluation, the VAT settlement, reversals, depreciation and disposal, a difference line TILL composed itself (a payment write-off under costing.writeoff_axis exempt, the default, or an FX difference, the Kasse count difference) and an entry whose reversal chain nets to zero for the range: its reversal, the reversal of that reversal and so on, counted only where dated from from to to and in the line\'s fiscal year (a later reversal leaves the line listed for the earlier range; a Storno of a Storno lists it again). Optional from and to (dates), accountId, limit (1 to 1000, default 200). Answers count (all matching lines), lines (entryId, lineId, date, description, source, account, rule, amounts) and missingAxis (the current costing.missing_axis). Writes nothing; another company\'s account is not_found.',
+    ctxSchema({ from: STR, to: STR, accountId: STR, limit: INT }),
+    (ctx, input) => axisMissingList(ctx, as(input)),
+  ),
+  // D285 KR1 (US-A01.K28, pt-line): the project of a line booked before journal_line.project_id existed, linked
+  // from the five side tables into the insert-only journal_line_project. The dry run first, then the run.
+  ctxAction(
+    'project_line_link_preview',
+    'read',
+    'Dry run of project_line_link (Kostenrechnung, Projekt auf der Buchungszeile): which booked income and expense lines the five side tables that name a project would link to it. Sources: vendor_bill (the bill, its lines and splits: the split\'s project, else the line\'s, else the head\'s, on the line\'s account and cost centre), expense_line (a posted Spesen claim), wage_line (the project the wage journal keeps per line: the wage line at its position when account and amounts agree), time_entry (through its invoice line, the invoice\'s revenue line), po_line (books no journal line: 0, with a note) and reversal (a posted reversal of a linked line follows it). Answers linkCount, per source lines, listed and unmatched (side rows naming a project that matched no booked line), listed (lines whose side tables name two projects, or a project and none: never linked, for a person to settle) and alreadyCarried (lines that already carry a project). Writes nothing; a line of another company is never read.',
+    ctxSchema({}),
+    (ctx) => previewProjectLinks(ctx),
+  ),
+  ctxAction(
+    'project_line_link',
+    'write:final:books',
+    'Link booked lines to their project (Kostenrechnung, Projekt auf der Buchungszeile): inserts exactly the rows project_line_link_preview names into the insert-only table journal_line_project, in one transaction, and answers inserted with the same per-source counts and listed lines. A booked journal line is never changed: its project is read through the link (the column, else the link, else none). A link row is never updated or deleted, so there is no undo; a line already carrying a project is skipped, so a second run over the same books inserts 0, and a later run links only what was booked since. Idempotent on idempotencyKey (a replay answers the first result). Needs post. Works whatever ledger.project_on_line says: it only reads side tables that already name a project.',
+    ctxSchema({ idempotencyKey: STR }, ['idempotencyKey']),
+    (ctx, input) => runProjectLinks(ctx, as(input)),
+  ),
 
   // A02, the double-entry journal. Every action here whose verb DECLARES a success payload is
   // defined above rather than inline, so that the declaration survives the array's element
@@ -1840,15 +2307,16 @@ export const ACTIONS: readonly ActionDef[] = [
   postEntryAction,
   reverseEntryAction,
   saveDraftAction,
-  ctxAction(
+  withPrevalidate(ctxAction(
     'delete_draft',
     'write:final:erase',
-    'Delete a draft journal entry (never a posted one).',
-    ctxSchema({ entryId: STR, idempotencyKey: STR }, ['entryId', 'idempotencyKey']),
+    'Delete a draft journal entry (never a posted one). draftVersion (from get_entry) as on save_draft: refuses draft_changed when the draft holds something else by now, and without a draftVersion when somebody else wrote it last.',
+    ctxSchema({ entryId: STR, draftVersion: STR, idempotencyKey: STR }, ['entryId', 'idempotencyKey']),
     (ctx, input) => deleteDraft(ctx, as(input)),
-  ),
+  ), (ctx, input) => prevalidateDeleteDraft(ctx, as(input))),
   getEntryAction,
   listJournalAction,
+  journalSummaryAction,
   // D152 amendment: `compose_entry`, the composer's one read. It expands intent into the exact post_entry
   // lines through the same pre-write steps postEntry runs, and decomposes stored lines back into intent,
   // so no surface does VAT math of its own. Defined in `./compose-actions.ts`, spread in as one line.
@@ -1856,48 +2324,51 @@ export const ACTIONS: readonly ActionDef[] = [
   // D178 point 2: `journal_numbering_plan`, the Belegnummer inspection read (A02 §4b.6). It writes nothing;
   // a number is assigned only inside postEntry's own transaction. Defined in `./journal-numbering-actions.ts`.
   ...journalNumberingActions({ ctxAction, ctxSchema }),
+  // G24, K6b: `posting_events_list`, the one door's declared events (generated from POSTING_EVENTS). It writes
+  // nothing. Defined in `./posting-door-actions.ts`, spread in as one line.
+  ...postingDoorActions({ ctxAction, ctxSchema }),
 
   // A03, period locks, close, and the audit trail.
-  ctxAction(
+  withPrevalidate(ctxAction(
     'close_month',
     'write:reversible:statutory',
-    'Soft-close a month (reversible guardrail).',
+    "Soft-close a month (reversible guardrail). Refuses own_steps_open, naming each, while a step the company added to its month close waits and is set to hold the close (checklist_step_save holdsClose): do it, mark it not applicable, or let a person take the hold off.",
     ctxSchema({ period: STR, idempotencyKey: STR }, ['period', 'idempotencyKey']),
-    (ctx, input) => softCloseMonth(ctx, as(input)),
-  ),
+    (ctx, input) => closeMonthGuarded(ctx, as(input)),
+  ), (ctx, input) => prevalidateCloseMonth(ctx, as(input))),
   ctxAction(
     'reopen_month',
     'write:reversible:statutory',
-    'Reopen a soft-closed month (a hard-sealed month refuses).',
+    'Reopen a month a person closed (a soft lock). A hard lock set with lock_period refuses hard_lock_sealed: unlock_period lifts it. On a month with a filed return only the close comes off and the filing stays (stillLocked names it); a filed month nobody had closed refuses hard_lock_sealed.',
     ctxSchema({ period: STR, idempotencyKey: STR }, ['period', 'idempotencyKey']),
     (ctx, input) => reopenMonth(ctx, as(input)),
   ),
-  ctxAction(
+  withPrevalidate(ctxAction(
     'close_year',
     'write:final:statutory',
-    'Hard-close a fiscal year: sweep the P&L into equity and seal the year. Refuses year_already_closed on a sealed year. While an open year_close checklist run exists for the year, a call WITHOUT runId refuses year_close_in_progress (naming yearRunId): the run seals the year from its seal row, which calls close_year WITH its runId. A call with runId runs only for an open year_close run of this workspace for exactly this year whose year_sealed row is unblocked (not_found, run_abandoned, run_not_year_close, run_year_mismatch, prerequisite_open otherwise).',
-    ctxSchema({ year: STR, idempotencyKey: STR, runId: STR }, ['year', 'idempotencyKey']),
+    'Hard-close a fiscal year: sweep the P&L into equity and seal the year. Refuses year_already_closed on a sealed year, period_not_ended (with periodEnd) while the year is still running or has not begun, and earlier_year_open (naming openYear) while an earlier open year still holds a result on its income and expense accounts, and year_has_drafts while something still waits to be booked on a day of the year, because it could never be booked afterwards: kinds names each kind (journal_entry, accrual, provision, vendor_bill, vendor_credit, expense_claim, inventory_valuation_run, stocktake_session, cycle_count_session, goods_receipt_doc, goods_receipt_doc_line, supplier_return, landed_cost_voucher, reconciliation_match, settlement_reading_row, settlement_feed_event) with its count, its oldest day of the year and the day that record is dated; book each or drop it (delete_draft, accrual_discard, provision_discard, void_vendor_bill, void_vendor_credit, expense_claim_cancel or expense_claim_reject, inventory_valuation_discard, stock_stocktake_cancel, inventory_stocktake_cancel, goods_receipt_cancel, goods_receipt_reject_lines, supplier_return_cancel, landed_cost_voucher_cancel, override_qr_match with action dismiss, state_settlement_reading or answer_settlement_rows for a row of a second reading, answer_settlement_sale or set_settlement_event_ignored for a sale or fee a source showed) (settings key closing.year_open_drafts = allow closes over them). Refuses year_sales_wait_for_payout while something of the year waits only for its payout, with events and amountMinor (sales and refunds) and others and othersAmountMinor (fees, transfers, payments of another source): the payout books them in their own year, so one that comes after the seal is refused. Book the payout first, or show the person the figures and send all four as payoutSalesSeen; other figures since are asked again. closing_get names them before (payoutSales); allow asks nothing. While an open year_close checklist run exists for the year, a call WITHOUT runId refuses year_close_in_progress (naming yearRunId): the run seals the year from its seal row, which calls close_year WITH its runId. A call with runId runs only for an open year_close run of this workspace for exactly this year whose year_sealed row is unblocked (not_found, run_abandoned, run_not_year_close, run_year_mismatch, prerequisite_open otherwise). Refuses year_rates_missing while a foreign-currency balance at the year end has no closing rate, naming the currencies (setting closing.year_missing_rates): under warn send missingRatesSeen with the currencies the person was shown, under refuse only a person can close the year with overrideMissingRates naming them and an optional overrideReason. A currency that went missing since is asked again. Both are recorded with the seal.',
+    ctxSchema({ year: STR, idempotencyKey: STR, runId: STR, payoutSalesSeen: { type: 'object', properties: { events: { type: 'integer' }, amountMinor: { type: 'integer' }, others: { type: 'integer' }, othersAmountMinor: { type: 'integer' } }, required: ['events', 'amountMinor', 'others', 'othersAmountMinor'] }, missingRatesSeen: { type: 'array', items: STR }, overrideMissingRates: { type: 'array', items: STR }, overrideReason: STR }, ['year', 'idempotencyKey']),
     // The G22 §10.12 guard, then exactly the A03 close (`closeYearGuarded` in the checklist engine).
     (ctx, input) => closeYearGuarded(ctx, as(input)),
-  ),
-  ctxAction(
+  ), (ctx, input) => prevalidateCloseYear(ctx, as(input))),
+  withPrevalidate(ctxAction(
     'lock_period',
     'write:reversible:statutory',
-    'Lock a month or year, soft or hard, with an optional reason. The seal reasons (vat_filed, year_close) are reserved and refused with reserved_lock_reason: a filed MWST period is sealed by vat_mark_filed and a fiscal year by close_year, never by a lock.',
+    'Lock a month or year, soft or hard, with an optional reason. The seal reasons (vat_filed, year_close) are reserved and refused with reserved_lock_reason: a filed MWST period is sealed by vat_mark_filed and a fiscal year by close_year, never by a lock. On a month with a filed return the lock is kept beside the filing (ownLock) and closes the month to bookings without VAT as well. Refuses own_steps_open like close_month while a step of the company that holds a month it locks is open; the steps of the year itself hold only its seal (close_year).',
     ctxSchema({ period: STR, kind: STR, reason: STR, idempotencyKey: STR }, ['period', 'kind', 'idempotencyKey']),
-    (ctx, input) => lockPeriod(ctx, as(input)),
-  ),
+    (ctx, input) => lockPeriodGuarded(ctx, as(input)),
+  ), (ctx, input) => prevalidateCloseMonth(ctx, as(input))),
   ctxAction(
     'unlock_period',
     'write:reversible:statutory',
-    'Unlock a period (a filing/year seal refuses).',
+    'Unlock a period (a filing/year seal refuses). On a month with a filed return only the lock a person set on it comes off (stillLocked names the filing).',
     ctxSchema({ period: STR, idempotencyKey: STR }, ['period', 'idempotencyKey']),
     (ctx, input) => unlockPeriod(ctx, as(input)),
   ),
   ctxAction(
     'get_audit_log',
     'read',
-    'Read the tamper-evident audit trail and its chain-verification status.',
+    'Read the tamper-evident audit trail and its chain-verification status. An owner-word row about a Vorschlag with personnel data (A24 US-A24.15) the caller may not read carries ownerWordWithheld: <right> in place of the quoted sentence.',
     ctxSchema({ entityKind: STR, from: STR, to: STR }),
     // D209: an approval on the owner's word carries the owner's words beside its chain row.
     (ctx, input) => withOwnerWords(ctx, getAuditLog(ctx, as(input))),
@@ -1912,10 +2383,10 @@ export const ACTIONS: readonly ActionDef[] = [
     ctxSchema(),
     (ctx) => seedTaxCodes(ctx),
   ),
-  ctxAction(
+  withPrevalidate(ctxAction(
     'vat_configure',
     'write:correctable:statutory',
-    'Configure VAT: method, timing, registration, VAT number, and the ESTV Bewilligung (asOf picks the statutory rate era). A filer holding several Saldosteuersätze maps each Tätigkeit to its Ertragskonten with saldoActivities, which is how MWSTV Art. 84 Abs. 3 books the Erträge separately per rate. Changing an approval that already governs posted turnover must say which it is: saldoGrant for a new ESTV Bewilligung from a given day, saldoCorrection to rewrite the open one. A change of method or timing is dated with methodChange: { validFrom }, a 01.01, the start of a Steuerperiode (MWSTG Art. 37 Abs. 4, Art. 39 Abs. 3). The one mid-year exception is MWSTV Art. 81 Abs. 2: Saldo to effektiv (timing may change too, Abs. 5) on the day the ESTV adjusted a Saldosteuersatz of this book, stated with basis: mwstv_81_2 on a day a saldoGrant took effect. Any other mid-year day refuses vat_method_change_not_period_start, naming what is unmet.',
+    'Configure VAT: method, timing, registration, VAT number, and the ESTV Bewilligung (asOf picks the statutory rate era). Once VAT is booked, a change of method or timing, or method none, answers vat_method_change_needs_day until it says its day (methodChange) or that the entry on record was wrong (methodCorrection: { reason, validFrom }, validFrom one of correctionStarts, kept with what it replaced): ask the person which. A filer holding several Saldosteuersätze maps each Tätigkeit to its Ertragskonten with saldoActivities, which is how MWSTV Art. 84 Abs. 3 books the Erträge separately per rate. Changing an approval that already governs posted turnover must say which it is: saldoGrant for a new ESTV Bewilligung from a given day, saldoCorrection to rewrite the open one. A change of method or timing is dated with methodChange: { validFrom }, a 01.01, the start of a Steuerperiode (MWSTG Art. 37 Abs. 4, Art. 39 Abs. 3). The one mid-year exception is MWSTV Art. 81 Abs. 2: Saldo to effektiv (timing may change too, Abs. 5) on the day the ESTV adjusted a Saldosteuersatz of this book, stated with basis: mwstv_81_2 on a day a saldoGrant took effect. Any other mid-year day refuses vat_method_change_not_period_start, naming what is unmet. A company that is not registered has method none: a method with registered: false refuses vat_method_without_registration (setting vat.method_without_registration).',
     ctxSchema(
       {
         method: STR,
@@ -1934,7 +2405,7 @@ export const ACTIONS: readonly ActionDef[] = [
               activityId: STR,
               name: STR,
               rateBp: INT,
-              activityCode: STR,
+              activityCode: { type: ['string', 'null'], description: 'The five-character Tätigkeitscode of the ESTV, which the eCH-0217 file needs. Left out, the code on record stays; null removes it.' },
               accounts: { type: 'array', items: STR },
             },
             required: ['activityId', 'name', 'rateBp'],
@@ -1943,17 +2414,18 @@ export const ACTIONS: readonly ActionDef[] = [
         saldoGrant: { type: 'object', properties: { validFrom: STR }, required: ['validFrom'] },
         saldoCorrection: BOOL,
         methodChange: { type: 'object', properties: { validFrom: STR, basis: STR }, required: ['validFrom'] },
+        methodCorrection: { type: 'object', properties: { reason: STR, validFrom: STR }, required: ['reason'] },
         asOf: STR,
         idempotencyKey: STR,
       },
       ['method', 'timing', 'registered', 'idempotencyKey'],
     ),
     (ctx, input) => configureVat(ctx, as(input)),
-  ),
+  ), (ctx, input) => prevalidateConfigureVat(ctx, as(input))),
   ctxAction(
     'vat_config',
     'read',
-    'Read the current VAT configuration, including the Saldosteuersätze in force today, each Tätigkeit with the Ertragskonten mapped to it, and the elected MWSTV Art. 88 Abs. 6 declaration basis.',
+    'Read the current VAT configuration, including the Saldosteuersätze in force today, each Tätigkeit with the Ertragskonten mapped to it, the elected MWSTV Art. 88 Abs. 6 declaration basis, and how often the book files: filingRhythm { rhythm, validFrom } today, comingFilingRhythms [{ validFrom, rhythm }] for the changes recorded for later, and filingRhythmStarts, per rhythm the days it can start on from last year to next year (with replaces naming the next change). methodValidFrom: the day the method counts from when its change was dated, which can lie ahead. saldoLastApproved: the last Saldo approval, given while none is in force, to start a return to Saldo from. methodCorrections: every method that replaced another on its days, with its reason (null: it was taken back freely, before VAT was booked on them) and what it replaced. registrationOpen: true: the book has a method but nobody said that the company is registered; ask the person, then vat_configure.',
     ctxSchema(),
     (ctx) => getVatConfig(ctx),
   ),
@@ -1981,24 +2453,89 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'vat_codes',
     'read',
-    'List tax codes (active only by default).',
+    'List tax codes (active only by default). A code without tax carries paperWords { de, fr, it, en }, what TILL prints for it, and your own sentences as paperText when there are any.',
     ctxSchema({ includeArchived: BOOL }),
-    (ctx, input) => listTaxCodes(ctx, as(input)),
+    (ctx, input) => listTaxCodesWithWords(ctx, as(input)),
   ),
   ctxAction(
     'vat_code_upsert',
     'write:correctable:internal',
-    'Add or edit a tax code at the single tax enumeration point.',
+    'Add or edit a tax code at the single tax enumeration point. A code of that name that stands with another kind, rate or box (a seeded one too) is only changed with ifExists: replace; without it the answer is tax_code_exists with what stands (setting vat.code_overwrite: refuse by default, replace changes without a question). The same code sent again goes through. label: absent keeps the name that stands, null or empty clears it. A box or a rate the official VAT form does not have for the kind answers tax_code_not_on_form with the ones it has (setting vat.code_check). validFrom (YYYY-MM-DD) is the first day the code counts: an earlier supply is not booked with it (vat.code_start_day); absent keeps what stands, null clears it. paperText { de, fr, it, en } is your own sentence on the paper for a code without tax (kind zero or exempt), one per language, at most 160 characters; it stands where TILL\'s own words stand, on every draft, offer and order document as it is drawn and on an invoice or Gutschrift issued from now on; an issued invoice or Gutschrift keeps what it said. A language without a sentence keeps TILL\'s words. Absent keeps what stands, an empty sentence clears that language, null clears all.',
     ctxSchema(
-      { code: STR, kind: STR, rateBp: INT, formLine: STR, label: STR, validFrom: STR, idempotencyKey: STR },
+      { code: STR, kind: STR, rateBp: INT, formLine: STR, label: { type: ['string', 'null'] }, ifExists: { type: 'string', enum: ['refuse', 'replace'] }, validFrom: { type: ['string', 'null'] }, paperText: { type: ['object', 'null'], properties: { de: STR, fr: STR, it: STR, en: STR }, additionalProperties: false }, idempotencyKey: STR },
       ['code', 'kind', 'rateBp', 'formLine'],
     ),
     (ctx, input) => upsertTaxCode(ctx, as(input)),
   ),
+  // A46 K2 (US-A46.91): the receiver's own map from a partner's VAT code to its input-tax code, in its own seat.
+  ctxAction(
+    'ic_vat_map_set',
+    'write:correctable:internal',
+    'Konzern-MWST-Zuordnung setzen (A46): in your own company, which of your input-tax codes applies to a VAT code of a partner company of your group: partnerCompanyId (another member), senderCode and senderRateBp (the partner\'s code and its rate in basis points, as its documents carry them; the map is keyed by both, never by the rate alone) and receiverCode (your tax code of kind input at the same rate; null goes back to the proposal by equal rate). A code you do not have refuses not_found, a code that is not input tax invalid_input (reason not_input_tax), another rate invalid_input (reason rate_differs, naming both rates), a company outside the group unknown_partner. Needs your group at group.depth intercompany or deeper. Every change is a new version; the same content writes nothing and answers unchanged: true. Idempotent on idempotencyKey.',
+    ctxSchema(
+      { partnerCompanyId: STR, senderCode: STR, senderRateBp: INT, receiverCode: { type: ['string', 'null'] }, idempotencyKey: STR },
+      ['partnerCompanyId', 'senderCode', 'senderRateBp', 'idempotencyKey'],
+    ),
+    (ctx, input) => icVatMapSet(ctx, as(input), bookToday(ctx)),
+  ),
+  // A46 K3 (US-A46.3, .4, .98): the hand-over to a partner company, the sender's side and what either side reads of it.
+  ctxAction(
+    'ic_document_send',
+    'write:correctable:internal',
+    'Beleg der Partnerfirma übergeben (A46): put an issued invoice or credit note of your company into the inbox of the partner company it is addressed to. Issuing does this by itself while group.ic_mirror is draft; this verb is for a document issued before that, or before its contact was linked with ic_partner_set. The partner finds the item with its lines, VAT, payment reference and PDF; nothing is written or booked in its book. A document is there once: a second call answers the first item with alreadySent: true. Refuses unknown_partner when the contact is no linked member of your group on the issue day, invalid_state for a draft, a cancelled document, a credit note whose invoice was not handed over, a document issued before TILL froze its papers, or one whose VAT does not agree with its booking (reason vat_not_as_booked), contact_erased for the invoice of an erased customer, and permission_denied for the credit note of one unless a person who may export sends it. A rule cannot send. Way back: cancel the document (transition_document), which withdraws the item while the partner has not taken it.',
+    ctxSchema({ documentId: STR, idempotencyKey: STR }, ['documentId', 'idempotencyKey']),
+    (ctx, input) => icDocumentSend(ctx, as(input)),
+  ),
+  ctxAction(
+    'ic_document_take',
+    'write:correctable:internal',
+    'Rechnung einer Partnerfirma übernehmen (A46): take an invoice that lies in your own inbox (ic_mirror_status direction received, state sent) into your Belegeingang. It becomes a draft with its PDF, amount, dates, payment reference, your contact for the partner and your default account and input VAT code where they are set; nothing is booked. Review it with get_capture and make the bill with capture_commit: amount, currency, dates and VAT are the sender\'s and refuse fixed_by_sender (does your book take the bill no more on the invoice day, a later billDate stands), account, cost centre and VAT code are yours. When the same PDF is already in your Belegeingang that draft is linked (linkedExisting: true). Did you enter the invoice by hand already, name that bill as vendorBillId (also needs the right to book): it stands for the item, nothing new is made, and the partner reads booked; its figures must be the sender\'s, and a bill with the number of another invoice of the partner asks first (possible_duplicate, confirmDuplicate: true). possibleDuplicateOf names bills that look like it (same number and sum): TILL never decides that by itself. billDiffers says which figure of a bill made earlier from the same PDF is not the sender\'s: correct the draft (it does not post until then), or void it, enter the right bill with create_vendor_bill and name it here as vendorBillId. A second call answers the first draft (alreadyTaken: true); after you discarded that draft a new one is made. From now on the sender can no longer cancel it by itself. Refuses already_booked, already_closed (sent back or cancelled) and invalid_state for a credit note (enter it with create_vendor_credit), or an item without its PDF. A PDF already filed on another record (filedOn: a bank line, an entry, an expense claim, a bill) leaves no draft: name its bill, or send it back; both ask possible_duplicate first when the paper lies elsewhere. Way back: ic_document_reject.',
+    ctxSchema({ itemId: STR, vendorBillId: STR, confirmDuplicate: BOOL, idempotencyKey: STR }, ['itemId', 'idempotencyKey']),
+    (ctx, input) => icDocumentTake(ctx, as(input)),
+  ),
+  ctxAction(
+    'ic_document_reject',
+    'write:final:internal',
+    'Beleg einer Partnerfirma zurückweisen (A46): send an invoice or credit note of a partner company back, before or after you took it. Your own draft of it is discarded (never deleted) and the sender reads that it was sent back, with your reason: write nothing there that the partner company should not read. Refuses already_booked once the partner reads it as booked (ask it for a credit note) or while a wrong bill made from it lives (void that first), possible_duplicate when a bill with its number and sum is there that nobody named for it, or when its paper lies on another record of the book (filedOn) (confirmDuplicate: true sends it back all the same), already_closed when the sender cancelled it. It cannot be taken back: the sender issues a new document, which arrives as a new item.',
+    ctxSchema({ itemId: STR, reason: STR, confirmDuplicate: BOOL, idempotencyKey: STR }, ['itemId', 'idempotencyKey']),
+    (ctx, input) => icDocumentReject(ctx, as(input)),
+  ),
+  ctxAction(
+    'ic_mirror_status',
+    'read',
+    'Belege zwischen Partnerfirmen (A46): the invoices and credit notes your company handed to partner companies of its group (direction sent) or that lie in its own inbox (direction received), newest first, each with its number, amount, partner company id and state: sent (waiting), taken, booked, rejected or cancelled. The state says how far the other side is, never its accounts or amounts; an item you took names your own draft (captureId). Filter by state; limit up to 200 (default 50); nextBefore goes into before for the next page.',
+    ctxSchema({ direction: { type: 'string', enum: ['sent', 'received'] }, state: { type: 'string', enum: ['sent', 'taken', 'booked', 'rejected', 'cancelled'] }, limit: INT, before: STR }, ['direction']),
+    (ctx, input) => icItems(ctx, as(input)),
+  ),
+  ctxAction(
+    'ic_document_get',
+    'read',
+    'Beleg einer Partnerfirma lesen (A46): one item of ic_mirror_status by itemId and direction, with the document as it was sent (lines, VAT per code, sender, payment reference unchanged; a credit note names the item of its invoice) and its history (sent, receipt_taken, receipt_booked, reject with the reason, cancel). includePdf: true adds the PDF as pdfBase64. An item of other companies answers not_found.',
+    ctxSchema({ itemId: STR, direction: { type: 'string', enum: ['sent', 'received'] }, includePdf: BOOL }, ['itemId', 'direction']),
+    (ctx, input) => icDocumentGet(ctx, as(input)),
+  ),
+  ctxAction(
+    'ic_vat_map_list',
+    'read',
+    'Konzern-MWST-Zuordnung lesen (A46): the rows in force of your own company\'s map from partner VAT codes to your input-tax codes, one per partner, sender code and rate. Reads only your own company. While your company is a member of a group at group.depth view or deeper, the answer also carries seat: the other members with their relation to you (holds, held, neither) and your own partner rows (ids only, never a name or a figure of another company), partnerOnLine (true when a booking may name a partner company on a Konzernkonto line, i.e. the group is at intercompany or deeper), plus the group id and its depth when you hold group.view in it; outside a group there is no seat key. While the group is switched off (group.depth off) there is no seat key either; a holder of group.view then reads groupOff: the group id and canSwitchOn (true for a person who holds group.managers and may set group.depth with group_setting_set).',
+    ctxSchema({}, []),
+    (ctx) => {
+      // §4.1d: member ids, relations and the seat's own partner rows for any reader; the group id and depth only for
+      // a holder of group.view (the right group_get needs), never beyond.
+      const port = bindGroupPort(ctx.store);
+      const today = bookToday(ctx);
+      const seesGroup = (groupId: string) => grantHonoured(port, groupId, ctx.actor, 'group.view', false);
+      const seat = seatGroupAnswer(ctx, today, seesGroup);
+      // `group.depth` is a human-only key: a governed seat never may switch, whatever it holds.
+      const mayManage = (groupId: string) => !isGovernedSeat(ctx.store, ctx.actor) && grantHonoured(port, groupId, ctx.actor, 'group.managers', false);
+      const groupOff = seat === null ? seatGroupOffAnswer(ctx, today, seesGroup, mayManage) : null;
+      return ok({ rows: icVatMapList(ctx), ...(seat === null ? {} : { seat }), ...(groupOff === null ? {} : { groupOff }) });
+    },
+  ),
   ctxAction(
     'vat_code_deactivate',
     'write:reversible:internal',
-    'Archive a tax code (never deletes; a posted line always resolves its code).',
+    'Archive a tax code (never deletes; a posted line always resolves its code). stillProposedBy names the accounts that still propose it: give each another code, a booking with the archived one is refused.',
     ctxSchema({ code: STR }, ['code']),
     (ctx, input) => deactivateTaxCode(ctx, as(input)),
   ),
@@ -2032,6 +2569,8 @@ export const ACTIONS: readonly ActionDef[] = [
         amountMinor: INT,
         amountIsGross: BOOL,
         taxCode: STR,
+        // D340 point 3 (bills-vat): the VAT a supplier's paper states, to see the figures a bill with it would book.
+        statedTaxMinor: INT,
         // The Leistungsdatum, an ISO day (a full ISO timestamp names its day). The format is ALSO
         // enforced by the engine: a malformed date is a structured `invalid_date`, never silently
         // treated as absent (which would book the CURRENT rate for a mistyped historical date).
@@ -2056,7 +2595,7 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'vat_return',
     'read',
-    'Compute the MWST-Abrechnung for a period: ESTV form lines with base/tax, the payable or credit, and the drill-down entry ids.',
+    'Compute the MWST-Abrechnung for a period: ESTV form lines with base/tax, the payable or credit, and the drill-down entry ids. Under effektiv, reconciled is true only when both comparisons with the books agree: Ziffer 399 with the movement on 2200 (reconciliation, bridge) and the input tax of the tax codes with the movement on 1170 and 1171 (inputTaxCheck: returnMinor, bookedMinor, driftMinor, kind match or open; roundingMinor is conversion rounding of coded bookings in another currency and no difference). Input tax booked without a tax code is in no Ziffer and opens inputTaxCheck; bridge speaks for 2200 alone. For exactly the days of a period that was marked as filed the form figures are the ones kept at filing (basis kept; kept names the row, its origin and day), whatever TILL would compute today: computed is the return of today, keptDifference the places where the two differ, and reconciled, reconciliation, bridge, settlement and inputTaxCheck hold the kept form against the books of today. Every other span is computed (basis computed), overSealed names the filed periods its days touch, and keptState says why a sealed span has no kept figures.',
     ctxSchema(
       {
         periodStart: {
@@ -2074,7 +2613,7 @@ export const ACTIONS: readonly ActionDef[] = [
       },
       ['periodStart', 'periodEnd'],
     ),
-    (ctx, input) => computeVatReturn(ctx, { periodStart: (input as { periodStart: string }).periodStart, periodEnd: (input as { periodEnd: string }).periodEnd }),
+    (ctx, input) => vatReturnFor(ctx, 'vat_return', { periodStart: (input as { periodStart: string }).periodStart, periodEnd: (input as { periodEnd: string }).periodEnd }),
   ),
   // The export, and the reason A07 has a primary action at all. It PRODUCES A FILE and transmits
   // nothing: `computeVatReturn`'s figures serialised as eCH-0217 v2.0.0 for a person to upload to
@@ -2101,7 +2640,11 @@ export const ACTIONS: readonly ActionDef[] = [
         typeOfSubmission: {
           type: 'integer',
           enum: [1, 2, 3],
-          description: 'eCH-0217 typeOfSubmission: 1 Ersteinreichung (default), 2 Korrekturabrechnung, 3 Jahresabstimmung.',
+          description: 'eCH-0217 typeOfSubmission: 1 Ersteinreichung (default), 2 Korrekturabrechnung (the whole figures again, replacing the return sent before). 3 Jahresabstimmung is refused with annual_reconciliation_not_produced: it declares only the differences, which TILL does not produce yet.',
+        },
+        periodDeviationApproved: {
+          type: 'boolean',
+          description: 'true states that the ESTV sanctioned a period that is no whole quarter, half-year, month or year: the first or last period of the Steuerpflicht, a Schlussabrechnung, or the part of a switch year. Without it such a period answers period_length_not_statutory. Ask the person, never assume it.',
         },
       },
       ['periodStart', 'periodEnd'],
@@ -2111,27 +2654,37 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'vat_periods',
     'read',
-    'List the statutory reporting periods of a year (quarterly under effektiv, semi-annual under Saldo) and whether each is filed. In a year the method switched under MWSTV Art. 81 Abs. 2 each method lists its periods inside its own era, and the part of a period the switch cut is listed under stubs (computed by dates, not sealed). Each period carries statutoryDueDate (the filing AND payment date by the workspace setting vat.due_rule), filingDueDate (the filing date in force: a later recorded ESTV extension, else the statutory date; the payment is never extended), interestFrom (default interest runs from the statutory date, Art. 87 MWSTG), extension and dueState; all derived when read, so a change of vat.due_rule applies to every open period at once.',
-    ctxSchema({ year: { type: 'string', pattern: '^\\d{4}$', description: 'Calendar year, YYYY, from 1995 (the MWST era).' } }),
-    (ctx, input) => listVatPeriods(ctx, as(input)),
+    'List the statutory reporting periods of a year (quarterly under effektiv, semi-annual under Saldo, monthly YYYY-Mnn or annual YYYY-Y where vat_filing_rhythm_set recorded the grant of the ESTV) and whether each is filed. In a year the method switched under MWSTV Art. 81 Abs. 2 each method lists its periods inside its own era, and the part of a period the switch cut is listed under stubs (computed by dates, not sealed). Each period carries statutoryDueDate (the filing AND payment date by the workspace setting vat.due_rule), filingDueDate (the filing date in force: a later recorded ESTV extension, else the statutory date; the payment is never extended), interestFrom (default interest runs from the statutory date, Art. 87 MWSTG), extension and dueState; all derived when read, so a change of vat.due_rule applies to every open period at once. filedOn is the day a filed period was marked as filed (null while it is not; TILL never learns when the ESTV received it). recordId names the period as a record: attach the receipt of the ESTV with files_link { entityKind: vat_period, entityId: recordId }, read it back with files_list_linked; fileCount says how many files hang there. boxes, only while vat.entered_boxes is on and the period is not filed, lists the Ziffern vat_box_add takes for it. withPaid: true adds payment to every period: marked (somebody said it is paid, see vat_mark_paid; TILL never finds that out by itself), statement (its own mark: statementId, entryId, the sum the return had then, who and when), saidFor (the same with their period) instead of it when marks of other periods speak for its months (after another rhythm or method), restMinor when they speak for some of them only (the net sum less what was marked as paid; null when nobody can say it), asks (filed, ended and nobody said it), canMark (the period has ended) and olderUnmarked (the older filed periods nobody marked). registrationOpen: true: nobody said that this company is registered for VAT, so these due dates may not apply; ask the person, then vat_configure. Optional filters: filed, and a savedViewId.',
+    ctxSchema({ year: { type: 'string', pattern: '^\\d{4}$', description: 'Calendar year, YYYY, from 1995 (the MWST era).' }, filed: BOOL, savedViewId: STR, withPaid: { type: 'boolean', description: 'true adds payment to every period: whether somebody marked it as paid, who and when.' } }),
+    (ctx, input) => vatPeriodsWithPaid(ctx, as(input)),
   ),
-  ctxAction(
+  Object.assign(withPrevalidate(ctxAction(
     'vat_mark_filed',
     'write:final:statutory',
-    'Record that a VAT period was filed with the ESTV, applying the A03 hard lock (reason vat_filed) to its months in one transaction: a month under a soft or an ordinary hard lock is upgraded to the seal, every month is read back, and the filing refuses filing_seal_not_held (and rolls back) unless each month holds the seal. Only a filing period as vat_periods lists it for that year can be marked: any other label refuses not_a_filing_period, and a label touching a switch-year stub refuses switch_year_stub_not_modelled, sealing nothing. Transmits nothing.',
+    'Record that a VAT period was filed with the ESTV, applying the A03 hard lock (reason vat_filed) to its months in one transaction: a month under a soft or an ordinary hard lock is upgraded to the seal, every month is read back, and the filing refuses filing_seal_not_held (and rolls back) unless each month holds the seal. Refuses period_not_ended (with periodEnd) until the last day of the period has passed. From then on the months refuse (period_locked, touchesVat names the line) every booking that touches VAT: a tax code, a VAT account, a turnover account and, for a company that settles on payments received (ist), a line on open customer or supplier items. The VAT settlement (vat_settlement_post) and close_year still book there. A booking without them, such as depreciation or an accrual, still passes, and so does the allowance for doubtful receivables (1109 against 3805, no other account, no tax code), until the year is closed; periods.vat_filed_lock = all locks those too. The period keeps the way its return showed reductions (reductionsLine, answered as kept; reductionsBaseMinor is their amount, 0 without any) whatever the setting says later; a period already filed keeps its own. Refuses reductions_line_needed, writing nothing, when reductionsLine is left out, the period holds a reduction, and its last recorded export and the setting vat.reductions_line name different ways: recorded and setting name each way with its ziffer200Minor and ziffer235Minor, compare them with the file that was sent. Only a filing period as vat_periods lists it for that year can be marked: any other label refuses not_a_filing_period, and a label touching a switch-year stub refuses switch_year_stub_not_modelled, sealing nothing. Transmits nothing.',
     ctxSchema(
       {
         period: {
           type: 'string',
-          pattern: '^\\d{4}-(Q[1-4]|H[12])$',
-          description: 'Period label as vat_periods lists it, from 1995: YYYY-Qn (effektiv) or YYYY-Hn (Saldo).',
+          pattern: VAT_PERIOD_LABEL_PATTERN,
+          description: 'Period label as vat_periods lists it, from 1995: YYYY-Qn (effektiv) or YYYY-Hn (Saldo); YYYY-Mnn or YYYY-Y where the ESTV granted it.',
+        },
+        reductionsLine: {
+          type: 'string',
+          enum: [...VAT_REDUCTIONS_LINES],
+          description: 'How the return that was sent showed credit notes, cash discounts and losses: in_200 (deducted in Ziffer 200) or own_line (on Ziffer 235). Left out: the setting vat.reductions_line, unless the last recorded export of this period went out the other way; then the call is refused until you state it.',
         },
         idempotencyKey: STR,
       },
       ['period', 'idempotencyKey'],
     ),
-    (ctx, input) => markVatPeriodFiled(ctx, as(input)),
-  ),
+    (ctx, input) => markVatPeriodFiled(ctx, as(input), 'filed'),
+  ), (ctx, input) => prevalidateMarkVatPeriodFiled(ctx, as(input))), {
+    completeDraft: {
+      fields: ['reductionsLine'],
+      settle: (ctx: WorkspaceContext, input: ActionInput) => settleReductionsLine(ctx, as(input)) as { input: ActionInput } | Result,
+    },
+  }),
   // r-due-extend (owner's pick, 12.12.2026): the ESTV grants an extension of the filing date; this RECORDS it
   // per period with an optional reason (D204), append-only and audited. It moves no filed
   // figure and no statutory date: `vat_periods` keeps the statutory date beside it, and default interest
@@ -2144,8 +2697,8 @@ export const ACTIONS: readonly ActionDef[] = [
       {
         period: {
           type: 'string',
-          pattern: '^\\d{4}-(Q[1-4]|H[12])$',
-          description: 'Period label as vat_periods lists it: YYYY-Qn (effektiv) or YYYY-Hn (Saldo).',
+          pattern: VAT_PERIOD_LABEL_PATTERN,
+          description: 'Period label as vat_periods lists it: YYYY-Qn (effektiv) or YYYY-Hn (Saldo); YYYY-Mnn or YYYY-Y where the ESTV granted it.',
         },
         extendedUntil: {
           type: 'string',
@@ -2161,12 +2714,78 @@ export const ACTIONS: readonly ActionDef[] = [
     ),
     (ctx, input) => extendVatDueDate(ctx, as(input)),
   ),
+  // A07 §3.1b: a reversal whose Leistung lies under another MWST method. Named by vat_period_checks, stated by a person.
+  ctxAction(
+    'state_reversal_method',
+    'write:reversible:statutory',
+    'State on which day a reversal reports when the Leistung it takes back lies under another MWST method than the reversal (named by vat_period_checks under reversalMethods, and by the refusal saldo_turnover_spans_rate_eras). answer supply_day: the rate and the Ziffer of that rate of the day of the Leistung, always on the form of the period the reversal is booked in, never taxed as under the method of then; reversal_day: those of the day of the reversal. A Saldo return taxes its turnover as one sum and cannot compute supply_day for it (supply_day_not_computable). No published rule of the ESTV was found for this case, so nothing is preselected and without a statement no figure changes: settle it with the Treuhänder and give the reason. withdraw true takes the statement back. Append-only; refused once the period is filed (period_filed). Answers the entry and the statement, never the text of the booking.',
+    ctxSchema(
+      // With what a story of `core/vat/across/` asks beside these (A05 §2b.4); nothing today.
+      withAcrossInputs({
+        entryId: { type: 'string', description: 'The reversal, as reversalMethods names it.' },
+        answer: { type: 'string', enum: statementAnswers(), description: 'The day it reports on. Omit with withdraw.' },
+        withdraw: { type: 'boolean', description: 'true takes the current statement back.' },
+        reason: { type: 'string', description: 'Optional: why, e.g. what the Treuhänder or the ESTV said. At most 200 characters.' },
+        idempotencyKey: STR,
+      }),
+      ['entryId', 'idempotencyKey'],
+    ),
+    (ctx, input) => stateReversalMethod(ctx, as(input)),
+  ),
+  // Owner, 23.12.2026: «Yes, one click». A person or an agent says it; TILL finds nothing out by itself.
+  ctxAction(
+    'vat_mark_paid',
+    'write:reversible:statutory',
+    'Mark a MWST period as paid because somebody says it is. Any period that has ended, filed in TILL or not, also one with nothing to pay or a credit. It books nothing and changes no filed figure; the period leaves the mwst_due tile. entryId may name the booking that paid it: the mark then ends when that booking is reversed. A mark speaks for its months: after another rhythm or method the periods of today that lie in it, or that its marks fill, are marked too. Without one it stands until it is taken back; TILL never matches a payment and does not notice when money comes back, so take the mark back then. older says the same for older periods in one statement, with the same booking. paid: false takes back every mark that speaks for this period, a longer one around it too (older names them); takeBack withdraws a whole statement by its statementId. Append-only: every statement and every withdrawal is an audited row. Refuses already_marked, not_marked, period_not_ended, not_a_filing_period, entry_not_found, entry_not_standing, statement_not_found, already_taken_back. An agent drafts it, a person approves; say it only after you looked at the bank or the books.',
+    ctxSchema(
+      {
+        period: {
+          type: 'string',
+          pattern: VAT_PERIOD_LABEL_PATTERN,
+          description: 'Period label as vat_periods lists it: YYYY-Qn, YYYY-Hn, YYYY-Mnn or YYYY-Y.',
+        },
+        paid: { type: 'boolean', description: 'Default true. false takes the mark of this period back.' },
+        entryId: { type: 'string', description: 'Optional: the journal entry that paid it (or refunded a credit). Only with paid.' },
+        older: { type: 'array', items: { type: 'string', pattern: VAT_PERIOD_LABEL_PATTERN }, description: 'Older periods that are paid too, for example olderUnmarked of this period. One that is marked already keeps its mark. Only with paid.' },
+        takeBack: { type: 'string', description: 'The statementId to withdraw, with period, idempotencyKey and an optional reason only.' },
+        reason: { type: 'string', description: 'Optional, never required. At most 200 characters.' },
+        idempotencyKey: STR,
+      },
+      ['period', 'idempotencyKey'],
+    ),
+    (ctx, input) => markVatPaid(ctx, as(input)),
+  ),
+  // Gap chk-no-code: a person or an agent says it. TILL never concludes it from earlier bookings.
+  withPrevalidate(ctxAction(
+    'vat_no_code_state',
+    'write:reversible:statutory',
+    "Say that a cost booked without a MWST code has no MWST, so that the closing step, detect_anomalies and the review reason no_code stop asking. It books nothing, changes no entry and moves no figure of the return. scope entry (the default) answers for the costs of this one booking; scope supplier for one cost account of every booking, earlier and later, that the bank paid to the same printed name as this one (accountId when the booking has several costs without a code). Only say it when you know it: a cost that has MWST loses its input tax, a service from abroad owes Bezugsteuer; then correct the booking. Income is refused (income_needs_a_code): give it a code, one without tax if it has none. Refuses nothing_to_answer when the booking does not ask, already_stated with the statementIds, no_supplier when the bank printed no single name, not_a_cost when money came back. takeBack withdraws a statement and TILL asks again. The answer never names the supplier; vat_no_code_list does, for whoever may read the bank.",
+    ctxSchema(
+      {
+        entryId: { type: 'string', description: 'The booking it is said on.' },
+        scope: { type: 'string', enum: [...NO_CODE_SCOPES], description: 'entry (default): this booking. supplier: whom the bank paid, on one cost account.' },
+        accountId: { type: 'string', description: 'Only with scope supplier: the cost account. Needed when the booking has several without a code.' },
+        takeBack: { type: 'string', description: 'The statementId to withdraw, with idempotencyKey and an optional reason only.' },
+        reason: { type: 'string', description: 'Optional, never required. At most 200 characters.' },
+        idempotencyKey: STR,
+      },
+      ['idempotencyKey'],
+    ),
+    (ctx, input) => stateVatNoCode(ctx, as(input)),
+  ), (ctx, input) => prevalidateVatNoCode(ctx, as(input))),
+  ctxAction(
+    'vat_no_code_list',
+    'read',
+    'Who said that a cost has no MWST (vat_no_code_state), the newest first: scope (entry, or supplier with its account and the name the bank printed; without read_sales, or where its text is withheld, supplier is null and supplierHidden true), the booking it was said on and whether it was reversed since, reason, by, who, at. Only what stands; takenBack: true also lists what was taken back, by whom and when. The bookings that still ask are in review_checks with the reason no_code.',
+    ctxSchema({ takenBack: { type: 'boolean', description: 'Default false.' } }, []),
+    (ctx, input) => listVatNoCode(ctx, as(input)),
+  ),
   // r-check-belege, r-check-bank, r-all-rows (12.12.2026): the period's open work before filing, and one page of
   // a Ziffer's bookings with each booking's receipt count. A pure read over the return's own drill-down ids.
   ctxAction(
     'vat_period_checks',
     'read',
-    'The open work of an MWST period before filing: the bookings the return draws on that carry no receipt file (count and entry ids), and the bank lines dated inside the period with no decision yet. With code (a Ziffer of vat_return) it also returns one page of that Ziffer\'s bookings (date, reference, text, receipt count), offset and limit (default 50, at most 200), optionally only those without a receipt. When the period\'s Abstimmung is open (effektiv, Ziffer 399 differs from the 2200 movement) difference lists the bookings behind it (date, reference, text, amountMinor, their sum is differenceMinor less unattributedMinor), at most 200 of total; null otherwise.',
+    'The open work of an MWST period before filing: the bookings the return draws on that have no receipt (count and entry ids; a file counts on the entry or on the record it was booked from: bill, invoice, bank line, payment, claim, asset; no file is needed where the bank statement is the voucher, nor, by the setting ledger.receipt_without_file, for an invoice or credit note issued in TILL, nor for a booking and its reversal inside the period; a reversal of a booking from another period needs what that booking needs, so one file on the first booking settles both), and the bank lines dated inside the period with no decision yet. With code (a Ziffer of vat_return) it also returns one page of that Ziffer\'s bookings (date, reference, text, receipt count), offset and limit (default 50, at most 200), optionally only those without a receipt. When the period\'s Abstimmung is open (effektiv, Ziffer 399 differs from the 2200 movement) difference lists the bookings behind it (date, reference, text, amountMinor, their sum is differenceMinor less unattributedMinor), at most 200 of total; null otherwise. inputDifference is the same list for the input tax: the bookings whose movement on 1170 or 1171 no Ziffer carries (input tax booked without a tax code); null when the tax codes and the two accounts agree. turnoverWithoutCode names turnover that is in no Ziffer: the bookings of the period on income accounts without a tax code that ask for one (the income part of what the checklist and detect_anomalies name as missing code; not before the liability, not when taken back up to the end of the period), each with amountMinor (its lines on income accounts without a code, credit positive, in the currency of the books); sumMinor and total count all of them, rows holds at most 200; null when there is none. Ziffer 200 is short by that sum until each is taken back and booked again with a code (reverse_entry dated inside the period, then the booking with its code; turnover without tax takes a code without tax, a statement that no code is needed does not answer income); it is a warning and blocks nothing. correctionsOnOppositeSide is one row for the period: the lines with a code on Ziffer 415 or 420 booked on the debit side, or with a code on Ziffer 410 on the credit side where the sum of the code in the booking is on that side too (count, sumMinor of the tagged lines in the currency of the books, at most 200 rows with taxCode, formLine and side); not a reversal, not a booking taken back up to the end of the period, not the Skonto, credit note or VAT correction of a bill that takes back the code of the bill, only where the input tax is deducted; null when there is none. The return keeps the sign of the ledger, so no figure is wrong: the row asks whether the side is meant (vat.correction_code_side). acrossChange lists bookings whose Leistung lies before a change of the MWST method or rate and that need a statement, checks further findings, each with an id; both are empty in this version. reductions says what Ziffer 235 would show (baseMinor) and the way vat_mark_filed keeps when you state none (reductionsLine), null with recorded and setting beside it when the last recorded export and the setting differ and you have to state it; reductions is null when the period holds no reduction or a month of it is filed. Of a period kept as filed the bookings are the ones of today, while difference and inputDifference hold the kept form against the books; keptDifference names where the kept form differs from the return of today, keptDifferenceMinor the tax of it. keptNotices names filed periods whose figures were first kept after a repair of the computation: compare them with the return that was filed.',
     ctxSchema(
       {
         periodStart: {
@@ -2190,22 +2809,23 @@ export const ACTIONS: readonly ActionDef[] = [
     ),
     (ctx, input) => vatPeriodChecks(ctx, as(input)),
   ),
+  ...vatReturnActions({ ctxAction, ctxSchema, STR }),
 
   // A09, contacts & items (invoicing-lite master data).
-  ctxAction(
+  withPrevalidate(ctxAction(
     'create_contact',
     'write:correctable:internal',
-    'Create a customer/vendor contact. paymentTermsDays is its own Zahlungsfrist in days: omit it and its documents fall due after the workspace default (update_company_profile), 0 means due immediately.',
-    ctxSchema({ ...CONTACT_FIELDS, description: STR, idempotencyKey: STR }, ['partyRole']),
-    (ctx, input) => createContact(ctx, as(input)),
-  ),
-  ctxAction(
+    'Create a customer/vendor contact. paymentTermsDays is its own Zahlungsfrist in days: omit it and its documents fall due after the workspace default (update_company_profile), 0 means due immediately. paymentTermsRule counts those days from the end of the month (Zahlbar per Monatsende). requiresReference true asks for the customer\'s reference on their invoices, false never does, left out the company decides (invoices.reference_required, refused setting_off while that is off). templateId copies the values of a template (contact_templates): what you state wins, null included, and days you state take no rule from it; the answer names the template and the fields it filled (template.applied), and template.skipped any value that can no longer be used. Without templateId a new customer takes the template contacts.default_template names, if any; templateId null says none this time.',
+    ctxSchema({ ...CONTACT_FIELDS, paymentTermsDays: { type: ['integer', 'null'] }, kind: STR, companyContactId: STR, roles: { type: 'array', items: STR }, segments: { type: 'array', items: STR }, lang: STR, ledgerGroundingEnabled: BOOL, requiresReference: BOOL, description: STR, templateId: { type: ['string', 'null'] }, customFields: CUSTOM_FIELDS, idempotencyKey: STR }, ['partyRole']),
+    (ctx, input) => creatingWithOwnFields(ctx, 'contact', 'create_contact', input, () => createContactVerb(ctx, as(input))),
+  ), (ctx, input) => ownFieldsRefusal(ctx, 'contact', 'create_contact', input)),
+  withPrevalidate(ctxAction(
     'update_contact',
     'write:reversible:internal',
-    'Update a contact from a patch. patch.paymentTermsDays null clears its own Zahlungsfrist back to the workspace default; 0 means due immediately.',
-    ctxSchema({ contactId: STR, patch: { type: 'object', properties: CONTACT_FIELDS } }, ['contactId', 'patch']),
+    'Update a contact from a patch. patch.paymentTermsDays null clears its own Zahlungsfrist back to the workspace default; 0 means due immediately; patch.paymentTermsRule says how the days are counted. patch.requiresReference: true asks for the customer\'s reference on their invoices, false never does, null follows the company (invoices.reference_required). The address is one value: what you send replaces all of it, {} clears it. expected (optional) holds the values you saw, by the field names get_contact answers (null for none): when one of them holds another value now, and not the one this patch writes, the call is refused value_changed with changed [{ field, expected, now }] and writes nothing. Read the contact again, then decide. An erased contact is refused contact_erased. attempt (optional) numbers the sends under one idempotencyKey: once one of them is written, another number is refused idempotency_key_conflict, so a copy that arrives late writes nothing.',
+    ctxSchema({ contactId: STR, patch: { type: 'object', properties: { ...CONTACT_FIELDS, ...CONTACT_PATCH_EXTRA } }, expected: CONTACT_EXPECTED, attempt: INT }, ['contactId', 'patch']),
     (ctx, input) => updateContact(ctx, as(input)),
-  ),
+  ), (ctx, input) => (keySpent(ctx, 'update_contact', input.idempotencyKey) ? undefined : updateContactProblem(ctx, as(input)) ?? undefined)),
   ctxAction(
     'archive_contact',
     'write:reversible:internal',
@@ -2223,7 +2843,7 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'get_contact',
     'read',
-    'Read a contact.',
+    'Read a contact. mergedFrom names the id you asked for when it was merged into this one; erased is true for an anonymised contact.',
     ctxSchema({ contactId: STR }, ['contactId']),
     (ctx, input) => getContact(ctx, as(input)),
   ),
@@ -2239,18 +2859,18 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'create_item',
     'write:reversible:internal',
-    'Create an invoicing item (a reusable line default).',
+    'Create an invoicing item (a reusable line default). currency is what defaultUnitPriceMinor is in (default: the company\'s); costPriceMinor is always in the company\'s own currency. expenseAccountId (an account id) and purchaseTaxCode are what a PURCHASE line of the item starts with, on an order and on a bill (setting items.purchase_line.fill): the account must be an unarchived expense or asset account a bill may book to (invalid_purchase_account, account_archived; the stock valuation\'s own account on a stock item is purchase_account_is_inventory), the code an active input or reverse-charge code, never an import code, which belongs on the customs document (unknown_tax_code, tax_code_wrong_direction, tax_code_inactive). Empty: purchase lines are filled without them. Without a sku it takes the next number of its range while items.number.auto is on (item_number_ranges shows it); autoNumber: false leaves it without one.',
     // N01 (the schema survey): `variantOfId` is a create-only field (`ItemPatch` has none).
-    ctxSchema({ ...ITEM_FIELDS, variantOfId: STR, idempotencyKey: STR }, ['name', 'defaultUnitPriceMinor']),
+    ctxSchema({ ...ITEM_FIELDS, variantOfId: STR, autoNumber: BOOL, idempotencyKey: STR }, ['name', 'defaultUnitPriceMinor']),
     (ctx, input) => createItem(ctx, as(input)),
   ),
-  ctxAction(
+  withPrevalidate(ctxAction(
     'update_item',
     'write:reversible:internal',
-    'Update an item from a patch.',
-    ctxSchema({ itemId: STR, patch: { type: 'object', properties: ITEM_FIELDS } }, ['itemId', 'patch']),
+    'Update an item from a patch. patch.costPriceMinor is always in the company\'s own currency, whatever the item is sold in. patch.expenseAccountId and patch.purchaseTaxCode set what a new purchase line of the item starts with (null clears), held to the same checks as on create_item; lines, orders and bills that exist keep what they say. The main unit (unit) of an item that has one cannot change while stock, stock movements, open documents, its own further units, a supplier price per purchase unit or a set count in it: main_unit_in_use, with heldBy naming each kind and its count. expected (optional) holds the values you saw, by the field names get_item answers (null for none), also of fields the patch leaves alone, such as the currency beside a price: when one of them holds another value now, and not the one this patch writes, the call is refused value_changed with changed [{ field, expected, now }] and writes nothing. Read the item again, then decide.',
+    ctxSchema({ itemId: STR, patch: { type: 'object', properties: { ...ITEM_FIELDS, ...ITEM_G1_PATCH_FIELDS } }, expected: ITEM_EXPECTED }, ['itemId', 'patch']),
     (ctx, input) => updateItem(ctx, as(input)),
-  ),
+  ), (ctx, input) => (keySpent(ctx, 'update_item', input.idempotencyKey) ? undefined : updateItemExpectedProblem(ctx, as(input)) ?? undefined)),
   ctxAction(
     'archive_item',
     'write:reversible:internal',
@@ -2303,41 +2923,44 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'create_document',
     'write:reversible:internal',
-    "Create a document draft (quote, order, invoice, or credit note) with positions. Without currency the draft takes the contact's own currency (setting contacts.document_currency: contact, the default) or the base currency (base); a named currency always wins. A merged contact refuses contact_merged naming survivorId; an archived contact refuses contact_archived (warning: true) unless overrideReason is given, which is recorded on the contact's timeline and the audit trail and answered as warnings [contact_archived].",
-    ctxSchema(
-      { type: STR, contactId: STR, lines: DOC_LINES, currency: STR, supplyDate: DOC_SUPPLY_DATE, dueDate: STR, notes: STR, idempotencyKey: STR, overrideReason: STR },
-      ['type'],
-    ),
-    (ctx, input) => createDocument(ctx, as(input)),
+    "Create a document draft (quote, order, invoice, or credit note) with positions. Without currency the draft takes the contact's own currency (setting contacts.document_currency: contact, the default) or the base currency (base); a named currency always wins. A merged contact refuses contact_merged naming survivorId; an archived contact refuses contact_archived (warning: true) unless overrideReason is given, which is recorded on the contact's timeline and the audit trail and answered as warnings [contact_archived]. A quote, order or invoice for a customer who is blocked, paused or no longer active is refused the same way (customer_blocked, customer_inactive, customer_paused), and one who is late or over the credit limit when contacts.late_notice or contacts.limit_notice is reason (on warn it is told in warnings): reasons names every one that holds, contacts_standing answers it beforehand.",
+    CREATE_DOCUMENT_INPUT,
+    (ctx, input) => withNestedFieldSetting(ctx, 'create_document', CREATE_DOCUMENT_INPUT, input, () => creatingWithOwnFields(ctx, 'document', 'create_document', input, () => createDocument(ctx, as(input), { follows: true }))),
   ),
   ctxAction(
     'update_document',
     'write:reversible:internal',
-    'Patch a draft document (draft-only; an issued document is immutable and corrected by reversal). A Mandat (B04) draft refuses a patch of lines, currency, contactId or supplyDate with mandate_invoice (its retainer draws and time entries point at its lines); notes and dueDate stay patchable.',
-    ctxSchema({ documentId: STR, patch: DOC_PATCH, idempotencyKey: STR }, ['documentId', 'patch']),
-    (ctx, input) => updateDocument(ctx, as(input)),
+    'Patch a draft document (draft-only; an issued document is immutable and corrected by reversal). A Mandat (B04) draft refuses a patch of lines, currency, contactId or supplyDate with mandate_invoice (its retainer draws and time entries point at its lines); notes and dueDate stay patchable. A calculated price is asked again when its quantity, unit, date, currency or customer changes (setting documents.reprice_lines; repriced names each line, priceKept one whose price could not be asked again): send the old price back with the line id and it follows, send another and it is yours. With another unit a price from a source is converted (priceConverted, warning price_rounded); a typed one stays (warning price_kept). Lines are sent whole: send the id of every line that stays and id null for a new one. A save that leaves open which line bills the hours, the order or the price agreed in a quote refuses line_ids_needed and names them (for the quote alone, setting documents.quote_line_without_id = allow stores new lines and answers warnings quote_line_left). To change one thing, document_edit is shorter and keeps what others changed.',
+    UPDATE_DOCUMENT_INPUT,
+    (ctx, input) =>
+      // The top level stays fixed (US-A10.31); a field inside a line follows `mcp.unknown_nested_fields` (US-A11.39).
+      lineFieldRefusal('update_document', UPDATE_DOCUMENT_INPUT, input) ??
+      withNestedFieldSetting(ctx, 'update_document', UPDATE_DOCUMENT_INPUT, input, () => updateDocument(ctx, as(input))),
   ),
   ctxAction(
     'transition_document',
     'write:correctable:books',
-    'Advance a document (issue, send, accept, decline, confirm, cancel); issuing an invoice posts via the delegate. Accepting a quote is quotes_accept: an expired quote refuses quote_expired, the acceptance is stamped, and the customer link is spent. A Mandat (B04) invoice, draft or issued, is neither deleted nor cancelled: it refuses mandate_invoice_locked with the correction path (issue it, then a credit note, plus a manual invoice when more is owed), before any write.',
-    ctxSchema({ documentId: STR, to: STR, idempotencyKey: STR, overrideReason: STR }, ['documentId', 'to']),
+    'Advance a document (issue, send, accept, decline, confirm, cancel); issuing an invoice posts via the delegate. Issuing an invoice asks what issue_invoice asks (overrideReason answers); issue_preview shows the booking first. Accepting a quote is quotes_accept: an expired quote refuses quote_expired, the acceptance is stamped, and the customer link is spent. A Mandat (B04) invoice, draft or issued, is neither deleted nor cancelled: it refuses mandate_invoice_locked with the correction path (issue it, then a credit note, plus a manual invoice when more is owed), before any write. A document another session moved since this call read it is refused status_changed (expected, current, to) and nothing is written: read it again and decide on its current status. Inside an automation rule firing, cancelling an issued invoice or credit note follows the person-only setting automation.cancel_posted: refuse (default) answers posted_cancel_not_automatable; propose cancels nothing and answers drafted:true with the actionId of a Vorschlag a person releases (approve_drafted_action), and only the release posts the reversal; allow cancels. A release replays the cancel with expectStatus and expectSettledMinor, the status and the amount settled that the rule saw: an invoice that moved since (a payment, a cancel) refuses status_changed, reverses nothing and stays in the inbox; any caller may state them.',
+    ctxSchema({ documentId: STR, to: STR, idempotencyKey: STR, overrideReason: STR, overrideCustomer: OVERRIDE_CUSTOMER, expectStatus: STR, expectSettledMinor: INT, expectVersion: EXPECT_VERSION, draftAccount: DRAFT_ACCOUNT }, ['documentId', 'to']),
     // A quote's `accepted` edge is `acceptQuote` (expiry, accepted_by, token spend): critic B1.
-    (ctx, input) => transitionDocumentVerb(ctx, as(input)),
+    (ctx, input) => (input.to === 'issued' ? documentWaitsForFields(ctx, input.documentId) : undefined) ?? transitionDocumentVerb(ctx, as(input)),
   ),
   ctxAction(
     'convert_document',
     'write:correctable:internal',
     'Convert an accepted quote to an order or invoice (or a confirmed order to an invoice), linking the source. A quote converts its required lines plus the picked options, or only the listed positions (unknown_position, option_not_picked, no_lines). The same conversion again returns its target; any other conversion of a converted source, or of a quote that became a sales order, is refused (already_converted, naming the target and its status; the way out is duplicate_document).',
-    ctxSchema({ documentId: STR, toType: STR, positions: { type: 'array', items: INT }, idempotencyKey: STR }, ['documentId', 'toType']),
-    (ctx, input) => convertDocument(ctx, as(input)),
+    ctxSchema({ documentId: STR, toType: STR, positions: { type: 'array', items: INT }, overrideReason: CUSTOMER_REASON, idempotencyKey: STR }, ['documentId', 'toType']),
+    (ctx, input) => fieldAnswerForReader(ctx, 'convert_document', convertDocument(ctx, as(input))),
   ),
   ctxAction(
     'get_document',
     'read',
-    "Read a document with its positions and status trail. An issued invoice also carries `snapshot`, what it was issued with (debtor, creditor, the account it is paid into, the language); null with legacyLive for one issued before the freeze. Include 'qr' and/or 'pdf' to attach the Swiss QR-bill payload and the PDF as issued (A11, D14).",
+    "Read a document with its positions and status trail. An issued invoice also carries `snapshot`, what it was issued with (debtor, creditor, the account it is paid into, the language); null with legacyLive for one issued before the freeze. So does a quote from the day it is sent. A draft reads what document_edit edits: rows (every row of the table in order, lines and parts), parts, title, reference, intro, outro, and per line priceOpen, priceOrigin (calculated, typed, source) and source (what it bills: kind, id, number, openMilli). Include 'qr' and/or 'pdf' to attach the Swiss QR-bill payload and the PDF as issued (A11, D14). A cancelled invoice has no QR-bill any more (document_cancelled) and its PDF says Storniert, with the payment part struck through; 'pdf_as_issued' attaches the unmarked paper as it went out (pdfAsIssued).",
     ctxSchema(
-      { documentId: STR, include: { type: 'array', items: STR } },
+      {
+        documentId: STR,
+        include: { type: 'array', items: STR, description: 'qr, pdf, pdf_current (an issued invoice or credit note drawn with the title and reference as changed after its issue, marked with that day; answers pdfCurrent)' },
+      },
       ['documentId'],
     ),
     (ctx, input) => getDocumentWithIncludes(ctx, input),
@@ -2345,7 +2968,7 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'list_documents',
     'read',
-    'List documents, filtered by type, status, contact, credited invoice (A13: the credit notes of invoice X), or date range. savedViewId applies a saved view (G00): its stored filters are merged underneath any filter named explicitly here, so an explicit one always wins.',
+    'List documents, filtered by type, status, contact, credited invoice (A13: the credit notes of invoice X), or date range. An offer carries validUntil and expired: a sent one whose last day has passed is over even while its stored status, which the status filter compares, still says sent. savedViewId applies a saved view (G00): its stored filters are merged underneath any filter named explicitly here, so an explicit one always wins.',
     ctxSchema({ type: STR, status: STR, contactId: STR, creditedDocumentId: STR, from: STR, to: STR, savedViewId: STR }),
     (ctx, input) => listDocuments(ctx, as(input)),
   ),
@@ -2357,9 +2980,17 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'issue_invoice',
     'write:correctable:books',
-    'Issue a draft invoice: assign the gap-free number, post the balanced VAT entry (A10 onIssue delegate), and attach the QR-bill summary. An invoice made from a sales order refuses exceeds_order when a line bills more than its order line still allows, and order_line_differs when a line has another price or VAT code than its order line, or bills another item (its item_id differs from the order line item), unless overrideReason says why (audited). A shipping or packing part priced only by the Rappen rounding of its exact split is exempt from the price check and audited; its VAT code is still checked.',
-    ctxSchema({ invoiceId: STR, idempotencyKey: STR, overrideReason: STR }, ['invoiceId']),
-    (ctx, input) => issueInvoice(ctx, as(input)),
+    'Issue a draft invoice: assign the gap-free number, post the balanced VAT entry (A10 onIssue delegate), and attach the QR-bill summary. An invoice made from a sales order refuses exceeds_order when a line bills more than its order line still allows, and order_line_differs when a line has another price or VAT code than its order line, or bills another item (its item_id differs from the order line item), unless overrideReason says why (audited). The price is compared in the unit of the invoice line: the order price rounded into it passes and is named in warnings (price_rounded), one that rounds to 0.00 asks. An invoice made from a quote asks the same for another price or currency than the quote (deviations with lineId and agreedOn; documents.agreed_price_differs: reason or warn). A shipping or packing part priced only by the Rappen rounding of its exact split is exempt from the price check and audited; its VAT code is still checked. An invoice that shows VAT without your own VAT number is issued with the warning vat_number_missing, or refused needs_vat_number when invoices.issue_without_vat_number is refuse; update_company_profile { mwstNo } fills it in. What the company asks before an invoice goes out is asked here too, each by its own setting: due_before_issue and supply_date_far (invoices.date_check), possible_duplicate (invoices.duplicate_check), reference_missing (invoices.reference_required), cost_centre_missing (invoices.cost_centre_required), price_change_unexplained (documents.price_change_reason). off asks nothing; warn issues and names it in warnings; reason, where the setting has it, refuses with every open question in questions until overrideReason answers them (one reason for all, audited and kept in document_history); refuse takes no reason. issue_preview shows them and the booking beforehand.',
+    ctxSchema({ invoiceId: STR, idempotencyKey: STR, overrideReason: STR, overrideCustomer: OVERRIDE_CUSTOMER, expectVersion: EXPECT_VERSION, draftAccount: DRAFT_ACCOUNT }, ['invoiceId']),
+    // The recurring tick issues under its own day (`ISSUE_DAY`, no outside input carries it): what TILL makes never waits.
+    (ctx, input) => (ISSUE_DAY in input ? undefined : documentWaitsForFields(ctx, input.invoiceId)) ?? issueInvoice(ctx, as(input)),
+  ),
+  ctxAction(
+    'issue_preview',
+    'read',
+    'Zeig die Buchung, bevor die Rechnung ausgestellt wird (A11 US-A11.35): what issuing this draft invoice or credit note would book, answered by the real issue in a transaction that is always rolled back. entry has date, description and per line account with accountNumber and accountName, debit, credit, cost centre, taxCode with its base and amount, currency, and baseDebit and baseCredit in the currency of the books; beside it the number it would get (the next one now), issueDate, dueDate, warnings as the issue would answer them, and refusals. issuable is false when a refusal stands: the questions a reason passes (due_before_issue, supply_date_far, possible_duplicate, reference_missing, cost_centre_missing, price_change_unexplained, order_line_differs, and customer_blocked or customer_over_limit with overrideCustomer) a compulsory own field that is empty (own_fields_missing) and containers left behind (containers_missing, container_fill adds them) still show the entry, any other refusal (period_locked, needs_fx_rate, needs_customer) leaves entry null. Send overrideReason to see it as it would go out with that reason. Takes no number, books and stores nothing. Refused: not_a_draft (get_entry reads the booked one), nothing_to_book for a quote or an order.',
+    ctxSchema({ documentId: STR, overrideReason: STR, overrideCustomer: OVERRIDE_CUSTOMER, draftAccount: DRAFT_ACCOUNT }, ['documentId']),
+    (ctx, input) => issuePreview(ctx, as(input)),
   ),
   ctxAction(
     'send_invoice',
@@ -2377,18 +3008,17 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'create_credit_note',
     'write:reversible:internal',
-    'Draft a Gutschrift against an issued invoice: full, selected positions (reduced quantities), or a net amount apportioned over the remaining line nets. Always a draft; issuing is a separate, confirmed step (P8). On an invoice made from a sales order, lines[n].soLineId names the order line whose goods come back: once the Gutschrift is issued that quantity is billable on the order again; a credit that names no order line (a price reduction) releases nothing.',
-    ctxSchema(
-      { fromInvoiceId: STR, mode: STR, lines: CREDIT_NOTE_LINES, amountMinor: INT, reason: STR, idempotencyKey: STR },
-      ['fromInvoiceId', 'idempotencyKey'],
-    ),
-    (ctx, input) => createCreditNote(ctx, as(input)),
+    'Draft a Gutschrift against an issued invoice: full, selected positions (reduced quantities), or a net amount apportioned over the remaining line nets. Always a draft; issuing is a separate, confirmed step (P8). On an invoice made from a sales order, orderEffect says what became of the goods: none (a price reduction, the order stays billed), bill_again (the invoice was wrong: once the Gutschrift is issued, what it credits is billable on the order again) or goods_back (the customer sent them back: nothing is billed or accrued again, the order line answers returnedQty; the stock is booked in on its own). Not named: the setting sales_orders.credit_effect decides (none by default; ask refuses order_effect_required). lines[n].soLineId frees that one order line, as bill_again does. More than was delivered cannot come back (exceeds_delivered). An invoice taken over from another program (origin migrated) can be credited in the base currency under agreed consideration. It asks vatReported: how its VAT was reported to the ESTV before TILL: as_invoiced (the VAT that stands on it), none (not reported), or saldo with vatReportedSaldoRateBp (620 is 6.2 %). Ask the person or read the old VAT return; never assume it, and never try answers until one fits. TILL posts a trial, compares the answer with what its own VAT return would give back, and drafts only when they agree (the trial needs the right to post). revenueAccountId names the account it was booked to there, else invoices.default_revenue_account; the answer takenOver says which was taken, how the VAT was reported, who said so and how much is given back. What it cannot do is refused invoice_not_creditable with reason and hint (the way on). A field it does not have is refused unknown_field, on a line too, and nothing is drafted.',
+    CREATE_CREDIT_NOTE_INPUT,
+    // A dropped field credits more than the caller meant: every unit of a line, or the whole invoice.
+    (ctx, input) =>
+      lineFieldRefusal('create_credit_note', CREATE_CREDIT_NOTE_INPUT, input, { sent: input.lines, schema: CREDIT_NOTE_LINES, readFields: [] }) ?? createCreditNote(ctx, as(input)),
   ),
   ctxAction(
     'issue_credit_note',
     'write:correctable:books',
     'Issue a drafted Gutschrift: assign the gap-free G-number and post the mirror entry (debit revenue and output VAT, credit 1100 Debitoren) dated today, closing against the invoice per rate class (D67/D71).',
-    ctxSchema({ creditNoteId: STR, idempotencyKey: STR }, ['creditNoteId', 'idempotencyKey']),
+    ctxSchema({ creditNoteId: STR, idempotencyKey: STR, expectVersion: EXPECT_VERSION }, ['creditNoteId', 'idempotencyKey']),
     (ctx, input) => issueCreditNote(ctx, as(input)),
   ),
 
@@ -2409,7 +3039,7 @@ export const ACTIONS: readonly ActionDef[] = [
   // A22 / §H-FX, the exchange-rate verbs. Defined in `./fx-actions.ts` and spread in as one line, so
   // several agents appending to this append-only list at once collide over a line rather than a
   // block. The helpers are passed in rather than imported there, which keeps the module graph acyclic.
-  ...fxActions({ ctxAction, ctxSchema, STR }),
+  ...fxActions({ ctxAction, ctxSchema, withPrevalidate, STR }),
 
   // A38, Abgrenzungen und Rückstellungen. Defined in `./accrual-actions.ts` (N2's block on top, N3's
   // settlement block below its seam) and spread in as one line, the A22 shape. `accrual` and
@@ -2428,11 +3058,14 @@ export const ACTIONS: readonly ActionDef[] = [
   // identical `a14PaymentActions` const above exists ONLY to derive the reserved money-path NAMES
   // for G02; it is a throwaway sibling, never the live objects, so this stays the inline call form
   // the orientation/contract generators parse.)
-  ...paymentActions({ ctxAction, ctxSchema, STR, INT }),
+  ...paymentActions({ ctxAction, ctxSchema, withPrevalidate, STR, INT }),
 
   // A16, Debitoren: the OP-Liste, its aging buckets, and the reconciliation to 1100. Defined in
   // `./debtor-actions.ts` and spread in as one line, the same shape §H-FX and A14 established.
   ...debtorActions({ ctxAction, ctxSchema, STR }),
+  // D344 part 2: more time on an invoice (US-A16.22), one reminder changed before it goes out (US-A15.33),
+  // an amount the customer held back (US-A16.23).
+  ...receivableCaseActions({ ctxAction, ctxSchema, withPrevalidate, STR, INT, BOOL }),
   // A19, the bank-account register: the anchor A18/A20/A21/A22 hang their own tables off. Defined
   // in `./bank-actions.ts` and spread in as one line, the same shape §H-FX and A14 established.
   ...bankActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
@@ -2440,7 +3073,7 @@ export const ACTIONS: readonly ActionDef[] = [
   // A08, the financial statements: Saldenbilanz, Bilanz, Erfolgsrechnung, Kontoblatt and the local
   // export. Five READS and no write, so nothing here owes a conformance scenario. Defined in
   // `./report-actions.ts` and spread in as one line, the same shape §H-FX, A14, A16 and A19 use.
-  ...reportActions({ ctxAction, ctxSchema, STR }),
+  ...reportActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
   // A04, opening balances: the position every statement above it is measured from. Defined in
   // `./opening-actions.ts` and spread in as one line, the same shape §H-FX and A14 established.
   ...openingActions({ ctxAction, ctxSchema, STR, INT, BOOL, withPrevalidate }),
@@ -2451,7 +3084,7 @@ export const ACTIONS: readonly ActionDef[] = [
 
   // A24, access control. Same one-line spread, and `depsSchema`/`depsAction` ride along because
   // `accept_invite` is pre-workspace: the accepter is not a member yet.
-  ...permissionActions({ ctxAction, depsAction, ctxSchema, depsSchema, STR, INT }),
+  ...permissionActions({ ctxAction, depsAction, ctxSchema, depsSchema, withPrevalidate, STR, INT }),
 
   // G00, the customization framework. The four tools A09, A10, A11 and A14 have been naming in their
   // own §5 tables while `PENDING_TOOLS` held the place become real on this line.
@@ -2473,12 +3106,12 @@ export const ACTIONS: readonly ActionDef[] = [
   // D00, the products/items master's NEW verbs (delete_item, the category tree, the price lists and
   // the resolver). Defined in `./item-actions.ts` and spread in as one line; the item CRUD itself
   // stays on A09's create_item/update_item, extended through the additionalProperties boundary.
-  ...itemActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
+  ...itemActions({ ctxAction, ctxSchema, withPrevalidate, STR, INT, BOOL }),
 
   // C00, the contacts / CRM verbs (tag, activity log + timeline, merge, import, anonymise). A09's
   // contact CRUD is extended in place, so only C00's genuinely new surface is spread in here, the
   // same one-line shape §H-FX and G00 use.
-  ...contactActions({ ctxAction, ctxSchema, STR }),
+  ...contactActions({ ctxAction, ctxSchema, withPrevalidate, STR }),
 
   // E03, tasks & reminders. The cross-entity to-do spine: five lifecycle writes, the queue read,
   // and tasks_reminders_due, the ONE reminder-trigger surface C01/A16/G06 poll. Defined in
@@ -2532,14 +3165,17 @@ export const ACTIONS: readonly ActionDef[] = [
   ...payrollReportActions({ ctxAction, ctxSchema, STR, INT, BOOL, withPrevalidate }),
   // Q04 Lohnstammdaten (D242): the payroll profile, the absence detail and the holiday balance; posts nothing.
   ...payrollProfileActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
+  // Q04, Lohn im eigenen Programm (D282, slice L2): the wage-type catalogue and the statutory table, in the payroll
+  // realm of the book's mode (the workspace's shadow file under handoff); posts nothing, spread in as one line.
+  ...payrollInhouseActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
   // Q02, Nettolöhne auszahlen: the payout profiles, the net-pay run (ONE pain.001 per run through A18's
   // renderer, ONE A02 entry), the salary advance and the slip store, all behind `hr.payroll`, spread in as one line.
-  ...payrollPayoutActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
+  ...payrollPayoutActions({ ctxAction, ctxSchema, STR, INT, BOOL, withPrevalidate }),
 
   // E00, file management: the filing tree, the content-addressed store, the version chain, the OP3
   // entity link and the OR 958f retention lock. The prefix is `files_` and not `documents_` because
   // A10 owns that noun four verbs up this same array (see `./file-actions.ts`).
-  ...fileActions({ ctxAction, ctxSchema, STR, BOOL }),
+  ...fileActions({ ctxAction, ctxSchema, withPrevalidate, STR, BOOL }),
 
   // E01, e-signature: the sign-request lifecycle over E00 files (request, send via the OP4 seam,
   // track, complete back into E00 as a new version). Six writes and two reads, spread in as one
@@ -2625,6 +3261,10 @@ export const ACTIONS: readonly ActionDef[] = [
   // G00, per-person preferences (D178 point 7). The person's own looks and arrangements, keyed by the
   // calling seat: four verbs (two reads, two writes), spread in as one line.
   ...prefsActions({ ctxAction, ctxSchema, STR }),
+  // D303 Insights: the person's board of charts, the figures and bookings behind a chart, the agent's cadence.
+  ...insightsActions({ ctxAction, ctxSchema, STR, INT }),
+  // turnover-2: the person's board on the Umsatz page, three reads and seven writes.
+  ...turnoverActions({ ctxAction, ctxSchema, STR, INT }),
 
   // G23, form layouts and the configuration package (D227, D230). The workspace's form per record kind, and
   // its whole setup as one file: eleven verbs (three writes, eight reads), spread in as one line. config_apply
@@ -2648,7 +3288,7 @@ export const ACTIONS: readonly ActionDef[] = [
   // flag, approve, the coverage read, the agent's prepare) and the three filing exports, which only
   // ever repackage what A02/A08/A07 already computed. Locking stays A03's lock_period. Defined in
   // `./review-actions.ts` and spread in as one line, the same shape §H-FX and A14 established.
-  ...reviewActions({ ctxAction, ctxSchema, STR }),
+  ...reviewActions({ ctxAction, ctxSchema, STR, BOOL }),
 
   // A26, agent bookkeeping. Three convenience reads, the dial pair, and the two inbox verbs. A26 adds
   // NO agent-only financial or customization write tool beyond the dial itself (§6b): the money and
@@ -2665,6 +3305,8 @@ export const ACTIONS: readonly ActionDef[] = [
   // governed transport seam (`governedRun`, bound late by `agent-gate.ts`), never all or nothing. Defined
   // in `./batch-actions.ts` and spread in as one line, the same shape every sibling uses.
   ...batchActions({ ctxAction, depsAction, ctxSchema, depsSchema, governedRun, getAction, STR }),
+  // firmen-u-1: the figures of every company the caller may open, each asked in that company.
+  ...companiesActions({ depsAction, depsSchema, getAction, STR }),
 
   // A35, agent conversation & oversight. The three READS over the trace the transport seam records
   // (`src/api/agent-gate.ts`): the Gespräche archive pair and the Vertrauen trust evidence. A35
@@ -2756,6 +3398,8 @@ export const ACTIONS: readonly ActionDef[] = [
   // `manage_checklists`; no money moves and no table carries a Rappen. Defined in
   // `./checklist-actions.ts` and spread in as one line, the sibling shape.
   ...checklistActions({ ctxAction, ctxSchema, STR }),
+  // G22 §11, the page «Abschluss»: two reads over the locks, the checklists, the MWST periods and the review.
+  ...closingActions({ ctxAction, ctxSchema, STR }),
 
   // B00, the projects master (phases, milestones, budget vs actual, status): the cluster-B spine
   // every later B-capability keys against. Seven writes and three reads, all on the master-data
@@ -2833,7 +3477,7 @@ export const ACTIONS: readonly ActionDef[] = [
   // `read_master_data`. Receipts mint stock only through D01 stock.move (OP2); matching links the A17
   // bill and posts nothing. Defined in `./purchase-order-actions.ts` and spread in as one line, DISJOINT
   // from A17's own `purchase-actions.ts`.
-  ...purchaseOrderActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
+  ...purchaseOrderActions({ ctxAction, ctxSchema, withPrevalidate, STR, INT, BOOL }),
 
   // I01, Advanced Purchase Order (OP14): ten versioning + amendment verbs (six writes, four reads) that
   // LAYER controlled versioning over the live D02 PO without touching D02's public surface. Writes gate
@@ -2847,7 +3491,7 @@ export const ACTIONS: readonly ActionDef[] = [
   // `expense_claim_reimburse` (pays via A14), both P8 draft-gated; the reads self-scope to the
   // caller's own personnel/Spesen rows unless they hold `hr.manage`/`spesen.approve`. Defined in
   // `./hr-actions.ts` and spread in as one line, the same shape every sibling uses.
-  ...hrActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
+  ...hrActions({ ctxAction, ctxSchema, withPrevalidate, STR, INT, BOOL }),
 
   // E04, local mail store. Seven verbs (three writes, four reads) over the mail store a client on
   // this machine already writes: connect (no credential exists to ask for), reindex (locators and
@@ -2898,7 +3542,10 @@ export const ACTIONS: readonly ActionDef[] = [
     depsSchema,
     STR,
     BOOL,
+    INT,
     catalogActions: buildCatalogActions,
+    governedRun,
+    ctxOf,
   }),
 
   // G07, global search. One READ over the declarative searchable-kind roster plus the G00
@@ -2911,7 +3558,7 @@ export const ACTIONS: readonly ActionDef[] = [
   // asset_category_* verbs (create/update/archive/list/get/resolve_defaults) carrying the
   // depreciation and GL-account defaults H01 assets inherit. Defined in `./asset-actions.ts` and
   // spread in as one line, the same shape every sibling uses.
-  ...assetActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
+  ...assetActions({ ctxAction, ctxSchema, withPrevalidate, STR, INT, BOOL }),
   // H08, Simple Maintenance Log (Wave 12, NON-POSTING): the five asset_maintenance_log_* verbs
   // (create/update/cancel/get/list), an append-oriented per-asset log with descriptive cost capture and
   // no GL side-effect. Defined in `./maintenance-actions.ts` and spread in as one line, the same shape
@@ -2955,6 +3602,7 @@ export const ACTIONS: readonly ActionDef[] = [
   // a movement row is immutable (BEFORE UPDATE/DELETE triggers). Defined in `./movement-actions.ts`
   // and spread in as one line, the same shape every sibling uses.
   ...movementActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
+  ...containerActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
   // I02, the goods receipt (Wave 14, cluster I, MONEY-PATH by way of J02): the thirteen
   // goods_receipt_* verbs (create/upsert_lines/post/accept_lines/reject_lines/reverse/cancel/
   // set_config + preview/get/list/lines_for_match/get_config). The reversible, inspection-aware
@@ -3032,6 +3680,8 @@ export const ACTIONS: readonly ActionDef[] = [
   ...procurementAnalyticsActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
   // D236 Einkauf (supplier slice): supplier_price_rank_set, supplier_price_import / _export, po_export, po_import.
   ...supplierPriceActions({ ctxAction, ctxSchema, STR, INT }),
+  // D02 §7f (D352), before you order: po_advice, po_last_prices, supplier_minimum_list (reads), supplier_minimum_set (write).
+  ...orderAdviceActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
   // A55, supplier returns. D236 Einkauf (A55 supplier returns): supplier_return_create / _update / _send / _cancel /
   // _reverse / _link_credit / _close and supplier_bonus_agreement_set (writes), supplier_return_get / _list / _returnable
   // and supplier_bonus_agreement_list (reads). Stock leaves through J02 at the receipt cost, the order quantity through
@@ -3107,15 +3757,46 @@ export const ACTIONS: readonly ActionDef[] = [
     'duplicate_document',
     'write:reversible:internal',
     'Dupliziere einen Beleg: a new DRAFT of the same type (invoice, quote or order) with no number, built through create_document (a Mandat (B04) invoice refuses mandate_invoice_locked until an issued credit note relieves it, so its fee is never billed twice): the contact, currency, notes and every line (item, description, quantity, price, VAT code; on a quote also its optional flags, texts and a validity still ahead). Never copied: the number, the Leistungsdatum, payment state, PDF, accept token, picks or any link to the source. Prices as copied, or re-priced per item when documents.duplicate.prices is current. A credit note is refused (invalid_type, reason credit_note_is_derived: use create_credit_note); a merged contact is refused (contact_merged, naming the survivor). correctsDocumentId is refused (not_available) until the correction lands. Idempotent per source and key: a replay returns the first duplicate.',
-    ctxSchema({ documentId: STR, correctsDocumentId: STR, idempotencyKey: STR }, ['documentId']),
+    ctxSchema({ documentId: STR, correctsDocumentId: STR, overrideReason: CUSTOMER_REASON, idempotencyKey: STR }, ['documentId']),
     (ctx, input) =>
-      duplicateDocument(ctx, as(input), {
+      fieldAnswerForReader(ctx, 'duplicate_document', duplicateDocument(ctx, as(input), {
         prices: getSetting<'as_copied' | 'current'>(ctx, DUPLICATE_PRICES_KEY),
-      }),
+      })),
   ),
   // A10, continuing number ranges (US-A10.15, owner 02.12.2026). `list_number_ranges` reads every series, its
   // start (the setting documents.number_start.<type>) and its next number; it writes nothing.
   ...numberRangesActions({ ctxAction, ctxSchema }),
+  // Invoice build 22.12.2026: the pages of a document's sheet as drawing ops (A11 US-A11.7).
+  ...documentSheetActions({ ctxAction, ctxSchema }),
+  // A44, the approval engine (D284, D290), step 1: the three reads over the rules, the route and the check.
+  // Defined in `./approval-actions.ts` and spread in as one line.
+  ...approvalActions({ ctxAction, ctxSchema }),
+  // A46 K1, the Konzern trunk (D292): the group registry and the group report, judged against
+  // `group_grant` by `groupAction` (never `assertActionCapability`), reading companies only through
+  // `groupReadGate`. Defined in `./group-actions.ts` and spread in as one line.
+  ...groupActions({
+    depsAction: (name, kind, summary, schema, call) => depsAction(name, kind, summary, schema, call, { ownClaim: true }),
+    depsSchema,
+    claim: seatClaim,
+    personSeat: (deps) => !isGovernedSeat(deps.store, deps.actor),
+    companyExists: (deps, id) => deps.store.db.prepare('SELECT 1 AS p FROM workspace WHERE id = ?').get(id) !== undefined,
+    bookTodayOf: (deps, companyId) => bookToday(ctxOf(deps, { workspaceId: companyId })),
+    governedSeat: (deps, seat) => isGovernedSeat(deps.store, seat),
+  }),
+  // M01, the instance table (D278.7): the instance settings, judged by the instance admin check
+  // (`src/core/instance/admin.ts`), never by A24; no workspace. Defined in `./instance-actions.ts`.
+  ...instanceActions({
+    depsAction: (name, kind, summary, schema, call) => depsAction(name, kind, summary, schema, call, { ownClaim: true }),
+    depsSchema,
+    claim: seatClaim,
+    governedSeat: (deps, actor) => isGovernedSeat(deps.store, actor),
+  }),
+  // A10 D315 (US-A10.26 to US-A10.30): a draft stored entry by entry, its history, and the units of a line.
+  ...documentEditActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
+  // A10 US-A10.33: saved sets of lines.
+  ...lineSetActions({ ctxAction, ctxSchema, STR, INT, BOOL }),
+  // A10 US-A10.34: the reference, the title and the note of an issued document.
+  ...issuedDocumentActions({ ctxAction, ctxSchema, STR }),
 ];
 
 /**
@@ -3246,6 +3927,10 @@ assertEveryActionIsGated(
  * `automation_unavailable` rather than pretending no verb is a write.
  */
 registerWriteActions(ACTIONS.filter((a) => a.kind === 'write').map((a) => a.name));
+/** What each verb requires and knows, so a rule that can never work is refused when it is saved (`neverWorks.ts`). */
+registerVerbInputs(new Map(ACTIONS.map((a) => [a.name, { required: dialCapabilitiesForVerb(a.name).length > 0 ? (a.inputSchema.required ?? []) : [], properties: Object.keys(a.inputSchema.properties ?? {}) }])));
+/** And what each list reads, so a view that would narrow nothing is refused when it is saved (`viewFilters.ts`). */
+registerViewFilters(new Map(ACTIONS.map((a) => [a.name, Object.keys(a.inputSchema.properties ?? {})])));
 
 /**
  * G02's load-time handshake, the same shape as the two lines above it, and the backbone of P3's
@@ -3288,7 +3973,7 @@ registerDispatcherTools(ACTIONS.filter((a) => a.dispatches === true).map((a) => 
  * fails the whole document read.
  */
 function getDocumentWithIncludes(ctx: WorkspaceContext, input: ActionInput): Result {
-  const base = getDocument(ctx, as(input));
+  const base = getDocumentNow(ctx, as(input));
   if (!base.ok) return base;
   const include = Array.isArray(input.include) ? (input.include as string[]) : [];
   const extra: Record<string, unknown> = {};
@@ -3296,13 +3981,18 @@ function getDocumentWithIncludes(ctx: WorkspaceContext, input: ActionInput): Res
   // Verkauf S1a (D232, A10 US-A10.6): what an issued invoice was issued with, beside today's data. Never in
   // `documentView` (and so never in a memoised issue result): only this read carries it.
   const doc = (base as unknown as { document: { type?: string; status?: string } }).document;
-  if (doc.type === 'invoice' && doc.status !== 'draft') {
+  if ((doc.type === 'invoice' && doc.status !== 'draft') || quoteWasSent(ctx, { id: documentId, type: doc.type ?? '', status: doc.status ?? '' })) {
     Object.assign(extra, issuedSnapshotView(ctx, documentId));
   }
   if (include.length === 0) return { ...base, ...extra };
   if (include.includes('qr')) {
     const qr = buildQrBill(ctx, documentId);
     extra.qr = qr.ok ? qr.qr : qr;
+  }
+  if (include.includes('pdf_current')) {
+    // US-A10.34: drawn with the title and the reference as they stand now. `pdf` is the paper that went out.
+    const current = currentPaperPdf(ctx, documentId);
+    extra.pdfCurrent = current.ok ? current.pdf : current;
   }
   if (include.includes('pdf')) {
     // A13: a Gutschrift renders its own artifact (no QR-bill payment part); everything else keeps
@@ -3311,6 +4001,12 @@ function getDocumentWithIncludes(ctx: WorkspaceContext, input: ActionInput): Res
     const pdf = type === 'credit_note' ? renderCreditNotePdf(ctx, documentId) : renderInvoicePdf(ctx, documentId);
     extra.pdf = pdf.ok ? pdf.pdf : pdf;
   }
+  if (include.includes('pdf_as_issued')) {
+    // US-A11.23: `pdf` of a cancelled document is marked; this is the paper as it went out.
+    const type = (base.document as { type?: string }).type;
+    const pdf = type === 'credit_note' ? renderCreditNotePdf(ctx, documentId, { asIssued: true }) : renderInvoicePdf(ctx, documentId, { asIssued: true });
+    extra.pdfAsIssued = pdf.ok ? pdf.pdf : pdf;
+  }
   return { ...base, ...extra };
 }
 
@@ -3318,6 +4014,15 @@ function getDocumentWithIncludes(ctx: WorkspaceContext, input: ActionInput): Res
 // N01 US-N01.5: every verb declares its free-text fields from its own schema (a plain-string `reason`;
 // one with an `enum` is a closed code), once, at load.
 for (const action of ACTIONS) declareVerbFreeText(action.name, action.inputSchema.properties);
+// G24 K6b (US-G24.46, ruling R33): every verb `ORIGIN_RULES` names is gated at its own `run`/`runAsync`, whatever
+// route reaches it (`getAction`, an `ACTIONS` lookup, `runGoverned`, `registryWrite`, an invoker, `handleRest`,
+// `callTool`, `call_tool`, a Vorschlag replay). `gateOrigins` is the only reader of a gated def's unwrapped run.
+bindOriginContext(wiredContext);
+for (const action of ACTIONS) gateOrigins(action);
+// Lohn L2: the trace keeps no value of a call to a verb nobody registered (`carriesUnknownCall`).
+markKnownVerbs(ACTIONS.map((a) => a.name));
+// C00 §2d: an agent's call keeps no text of a field its act does not declare (`keptArgs`).
+for (const action of ACTIONS) declareInputSchema(action.name, action.inputSchema);
 
 export function getAction(name: string): ActionDef | undefined {
   return ACTIONS.find((a) => a.name === name);

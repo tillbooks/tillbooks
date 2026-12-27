@@ -1,5 +1,5 @@
 /**
- * G01's two tables, kept in G01's own module.
+ * G01's tables, kept in G01's own module.
  *
  * The pattern A14 established and A24 and G00 followed: the DDL a capability writes sits beside the
  * code that writes it, and concurrent capability branches do not all edit one long string in
@@ -51,8 +51,16 @@ CREATE TABLE IF NOT EXISTS automation_rule (
   archived       INTEGER NOT NULL DEFAULT 0,
   -- THE ACTOR EVERY FIRING RUNS AS. Never a system identity: see fire.ts.
   created_by     TEXT NOT NULL,
+  -- Who wrote trigger, condition, tool and inputs as they stand. NULL before the column: the author.
+  written_by     TEXT,
   -- The cadence bookmark for a schedule trigger. NULL until the rule has fired once.
   last_fired_at  TEXT,
+  -- The days, the hour or the days of waiting beside the trigger, as JSON (when.ts). NULL: as the event alone says.
+  trigger_at     TEXT,
+  -- Since when trigger_at counts: a Monday before it was chosen, or while the rule was off, is not made up for.
+  trigger_since  TEXT,
+  -- The day and hour a cadence served last, by its name on the wall (2026-03-16T07:00). NULL: read from last_fired_at.
+  last_served    TEXT,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
 );
@@ -67,7 +75,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
   trigger_event  TEXT NOT NULL,
   -- The OCCURRENCE key. Two deliveries of one occurrence share it; two occurrences never do.
   event_ref      TEXT NOT NULL,
-  -- running | ok | failed | skipped_condition | suppressed_loop | suppressed_depth (fire.ts owns the enum).
+  -- waiting | cancelled | running | ok | failed | skipped_condition | suppressed_loop | suppressed_depth | suppressed_same (fire.ts owns the enum).
   status         TEXT NOT NULL,
   action_tool    TEXT NOT NULL,
   -- The template AFTER resolution: what was really sent, not what was configured.
@@ -85,7 +93,20 @@ CREATE TABLE IF NOT EXISTS automation_run (
   -- and every other fact on the row are still written exactly once and never revised.
   redeliveries   INTEGER NOT NULL DEFAULT 0,
   started_at     TEXT NOT NULL,
-  finished_at    TEXT
+  finished_at    TEXT,
+  -- A24 US-A24.15: the personnel needs of what action_input copied from the event, decided when the row
+  -- is claimed (disclosure.ts). NULL on a row from before the column: judged by its event, fail closed.
+  needs_json     TEXT,
+  -- The work of this run: what the rule did, and on which occasion (sameRule.ts). NULL when it is not compared
+  -- and on a row from before the column. One run that acts per key: automation_run_one_work (store/schema.ts).
+  work_key       TEXT,
+  -- US-G01.6: when a waiting run is due. Kept after it ran; NULL on a run that never waited.
+  due_at         TEXT,
+  -- The cascade a waiting run was born in ({depth, fired}), so a chain of rules does not start afresh by waiting.
+  cascade_json   TEXT,
+  -- The places of the template that the event did not carry when this run was made (condition.ts, emptyPlaces), as a
+  -- JSON list of paths. NULL: none, or a run from before the column.
+  empty_json     TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS automation_run_once
@@ -93,4 +114,17 @@ ON automation_run (workspace_id, rule_id, event_ref);
 
 CREATE INDEX IF NOT EXISTS automation_run_by_rule
 ON automation_run (workspace_id, rule_id, started_at);
+
+-- A tick of the scheduler the book refused (timedRules.ts): one row from the first refusal until the clock gets through
+-- again. No rule_id: the refusal comes before any rule is looked at. Closed once (ended_at), never deleted.
+CREATE TABLE IF NOT EXISTS automation_tick_refusal (
+  id             TEXT PRIMARY KEY,
+  workspace_id   TEXT NOT NULL REFERENCES workspace(id),
+  error_code     TEXT NOT NULL,
+  started_at     TEXT NOT NULL,
+  ended_at       TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS automation_tick_refusal_open
+ON automation_tick_refusal (workspace_id) WHERE ended_at IS NULL;
 `;

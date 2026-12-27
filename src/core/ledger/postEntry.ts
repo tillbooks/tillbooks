@@ -7,12 +7,25 @@
  * happens before the transaction opens: a rejection never leaves a partial write behind.
  */
 
+import { draftRefusal } from './draftVersion.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { requireString, requireDate, optionalId, optionalText } from './inputGuards.js';
 import { validateLineFields } from './lineValidation.js';
-import { computeLineTax } from '../vat/applyVat.js';
+import { getSetting } from '../settings/settings.js';
+import { refuseBeforeStartDay } from '../vat/startDay.js';
+import { icLineCheck } from '../intercompany/lineCheck.js';
+import type { IcWarning } from '../intercompany/lineCheck.js';
+import { computeLineTax, STATED_TAX, STATED_TAX_GATE_MINOR } from '../vat/applyVat.js';
+import { vatOutsideDuty } from '../vat/outsideDuty.js';
+import { reversedDayFor } from '../vat/reversalDay.js';
+import { outsideVatDuty } from '../vat/saldoGenerations.js';
+import { judgeActivityMove, recordActivityMove } from '../vat/activityMove.js';
+import type { ActivityMove } from '../vat/activityMove.js';
+import { CORRECTION_SIDE_KEY, oppositeSideLines, type OppositeSideLine } from '../vat/correctionSide.js';
+import { automationFireOrigin } from '../access/accessWrite.js';
+import { isGovernedSeat } from '../access/capability.js';
 import { allocateBase, isCurrencyCode, parseRate, RATE_ONE } from '../fx/rateMath.js';
 import { resolveFxRate, baseCurrencyOf } from '../fx/rates.js';
 import type { ResolvedRate } from '../fx/rates.js';
@@ -22,6 +35,10 @@ import { deriveStatutoryOnPost } from '../files/postedFloor.js';
 import { assignEntryNumber } from './entryNumber.js';
 import { checkPostingGuards } from './postingGuards.js';
 import { tieoutHoldRefusal } from '../migration/tieoutEntries.js';
+import { resendHoldRefusal } from '../payroll/resendChain.js';
+import { projectLineRule, projectsOfEntry } from './projectLine.js';
+import { noteReadyReturn, readyPeriodMode, readyReturnOn, readyReturnRefusal, type ReadyReturn } from './readyReturn.js';
+import { vatTouchOf } from './vatTouch.js';
 
 /**
  * §H-FX disclosure, the ONE predicate: does this posting state a conversion basis?
@@ -74,13 +91,39 @@ export interface LineInput {
    * side; on a base-currency entry it must EQUAL the transaction amount verbatim; and §H-LEDGER
    * balances over the stated figures. Every registry-reachable source refuses the field outright,
    * and the two sources that accept it are themselves refused by the registry before the engine
-   * runs, so no caller can state a base through MCP or REST.
+   * runs, so no caller can state a base through MCP or REST. The one other way is `stateBookedBase`.
    */
   baseAmountMinor?: number;
+  /**
+   * A46 K2 (US-A46.85): the partner company of a line on a Konzernkonto (its workspace id). Accepted only on a
+   * flagged account and only for a member of the posting company's group on the entry date (`icLineCheck`).
+   */
+  partner?: string;
+  /**
+   * D285 KR1 (US-A01.K28): the project of this line, a project id of this workspace, on an income or expense line
+   * only, while `ledger.project_on_line` is `on` (`projectLineRule`). Stored in `journal_line.project_id`.
+   */
+  project?: string;
+  /** D285 B2: set only by `carryCostCentre` (a Symbol key no payload can carry). */
+  [CARRIED_COST_CENTRE]?: true | string;
+  /** D285 KR2 (KR-7): set only by `markDifferenceLine` (a Symbol key no payload can carry). */
+  [AXIS_EXEMPT_DIFFERENCE]?: true;
+  /** Set only by `stateBookedBase` (a Symbol key no payload can carry). */
+  [BOOKED_BASE]?: true;
+  /** D340 point 3 (bills-vat): the tax on this base line is the one the supplier's paper states (a Symbol key). */
+  [STATED_TAX]?: true;
+  /** erf-V10: set only by `carryTaxCode` (a Symbol key no payload can carry). */
+  [CARRIED_TAX_CODE]?: true;
+  /** A47 M9: set only by `releaseTaxCode` (a Symbol key no payload can carry). */
+  [RELEASED_TAX_CODE]?: true;
+  /** V11: set only by `markDocumentCode` (a Symbol key no payload can carry). */
+  [DOCUMENT_TAX_CODE]?: true;
 }
 
 export interface PostEntryInput {
   entryId?: string;
+  /** With `entryId`: the draft's version as `get_entry` named it; another one now refuses (`draft_changed`). */
+  draftVersion?: string;
   date: string;
   ref?: string;
   description?: string;
@@ -88,6 +131,12 @@ export interface PostEntryInput {
   source: string;
   idempotencyKey: string;
   reversesEntryId?: string;
+  /**
+   * V11 (US-A07.30, D172): `intended` is a person's word for THIS posting that a correction code on the opposite side
+   * is meant. Under `vat.correction_code_side` = `refuse` it lets the posting through and the audit log keeps who and
+   * when; under `warn` it changes nothing.
+   */
+  correctionSide?: string;
   /**
    * The TRANSACTION currency of this entry (§H-FX). Absent means the workspace base currency, which
    * is what every pre-FX caller means and what keeps a CHF posting bit-identical to before.
@@ -105,6 +154,10 @@ export interface PostEntryInput {
    * (`needs_fx_rate`) rather than converted at a guess.
    */
   fxRate?: string;
+  /** A06 US-A06.8: `untaxed` books a move of turnover between two flat-rate activities without a code, on the record. */
+  activityMove?: 'untaxed';
+  /** With `activityMove`: why, if the caller says so (kept with the entry, never required). */
+  overrideReason?: string;
 }
 
 /**
@@ -133,7 +186,28 @@ export type PostEntryOk = {
   readonly fxRate?: string;
   /** The validity date of that rate, or null when the caller named the rate itself. */
   readonly fxRateAsOf?: string | null;
+  /** A46 K2 (US-A46.84, .86): the Konzernkonto warnings of a manual post; absent when there is none. */
+  readonly icWarnings?: readonly IcWarning[];
+  /**
+   * D285 KR2 (US-A01.K32): under `costing.missing_axis` `warn`, the lines that posted without the cost centre their
+   * account's rule asks for (they list under «ohne Kostenstelle», `axis_missing_list`); absent when there is none.
+   */
+  readonly missingCostCentre?: readonly MissingAxisLine[];
+  /**
+   * V11 (US-A07.30): the lines that book a correction code (Ziffer 410, 415, 420) on the opposite side, with both
+   * readings; the entry posted as sent. Absent when there is none.
+   */
+  readonly correctionOnOppositeSide?: readonly OppositeSideLine[];
 };
+
+/**
+ * A46 K2 (US-A46.86, r7): THE manual door. A frozen object compared by identity (`door === MANUAL_DOOR`), so no
+ * object literal and no input field can forge it, and a caller-set `source` cannot set or clear it. Passed as the
+ * trailing argument by the `post_entry` handler and its pre-draft screen, and by the `compose_entry` handler,
+ * and by a schedule's read of its Vorlage (`composeTemplate`, which posts nothing), nowhere else: `group.ic_partner_on_line` and `group.ic_manual_posting` judge only the lines that arrive through it.
+ */
+export const MANUAL_DOOR: Readonly<{ door: 'manual' }> = Object.freeze({ door: 'manual' as const });
+export type ManualDoor = typeof MANUAL_DOOR;
 
 /** A line with its sides normalised to integers and its base-currency amounts resolved. */
 export interface PreparedLine {
@@ -149,6 +223,20 @@ export interface PreparedLine {
   taxBase: number | null;
   taxAmount: number | null;
   supplyDate: string | null;
+  /** A46 K2 (US-A46.85): the partner company on a Konzernkonto line, else null. */
+  partner: string | null;
+  /** D285 KR1 (US-A01.K28): the project on this line, else null. */
+  project: string | null;
+  /** D285 KR2 (US-A01.K32, KR-7): 'difference' on a line the engine composed as a difference, else null. */
+  axisExempt: 'difference' | null;
+  /** D340 point 3: the line's tax is stated by the supplier's paper, within the engine's cap. */
+  statedTax: boolean;
+  /** erf-V10: the tax code is carried from a booked entry (`carryTaxCode`). */
+  taxCodeCarried?: true;
+  /** A47: the line takes back what a booked entry put on its tax code (`releaseTaxCode`). */
+  taxCodeReleased?: true;
+  /** V11: the code is a booked document's, taken back (`markDocumentCode`): only the side judge reads it. */
+  documentTaxCode?: true;
 }
 
 // `error` is an `Err`, not a `Result`. It was declared `Result` while every value ever put in it
@@ -159,6 +247,186 @@ export interface PreparedLine {
 type LineValidation =
   | { valid: true; lines: PreparedLine[] }
   | { valid: false; error: Err };
+
+/**
+ * D285 (17.12.2026), non-author check B2: the mark on a line whose cost centre is CARRIED from a document already
+ * booked (the bill a credit note or a Skonto corrects, the leg a reclassification moves away, an accrual's Storno).
+ * A Symbol key, so no JSON input (a verb's payload, an agent's draft) can set it: only engine code that copies a cost
+ * centre forward marks its own line with `carryCostCentre`.
+ */
+export const CARRIED_COST_CENTRE: unique symbol = Symbol('till.carriedCostCentre');
+
+/**
+ * Mark a line whose cost centre is carried from a booked document (see `CARRIED_COST_CENTRE`). Returns the line.
+ * `bookedOn` is the account the document booked that cost centre on: only on that same account does the line also pass
+ * `costing.account_switch` (re-check NB1); on any other account (one a payload chose) the account rule still holds.
+ * Without it the line passes only `costing.archived_posting`.
+ */
+export function carryCostCentre<T extends LineInput>(line: T, bookedOn?: string): T {
+  (line as LineInput)[CARRIED_COST_CENTRE] = bookedOn ?? true;
+  return line;
+}
+
+/**
+ * D285 (17.12.2026) ks-archived-post and rg-engine: the two cost-centre rules the engine holds when the company asks
+ * for them. Both default to today (`allow`, `studio`), so this reads two settings and returns. They bind a cost
+ * centre this posting CHOOSES, never one it carries forward (non-author check B2): a reversal mirrors what it reverses,
+ * the year close carries none, a depreciation or disposal books its asset's, and a line marked `CARRIED_COST_CENTRE`
+ * (a credit note, a Skonto or a correction of a booked bill, an accrual's Storno) keeps what the document booked. A
+ * NEW accrual or provision chooses its cost centre like any entry and is held to both rules.
+ */
+// D285 KR2 (US-A01.K31, KR-7): `fx` (the period-end revaluation and its reversal) and `vat_settlement` (the MWST
+// transfer) joined the set: both compose their own lines, and neither is in POST_ENTRY_SOURCES, so the agent door
+// cannot claim one (invalid_source). Literals, not FX_SOURCE / VAT_SETTLEMENT_SOURCE: those are declared further down
+// this module and a module-level Set built from them would read them before they exist.
+export const CC_RULE_EXEMPT_SOURCES: ReadonlySet<string> = new Set([
+  'reversal',
+  'close',
+  'fx',
+  'vat_settlement',
+  'asset_depreciation',
+  'asset_disposal',
+]);
+
+/**
+ * D285 KR2 (US-A01.K32, KR-7): the mark on a line the ENGINE composed itself as a difference: a payment's write-off
+ * or FX difference leg, the Kasse count difference. A Symbol key like `CARRIED_COST_CENTRE`, so no JSON input (a
+ * verb's payload, an agent's draft, a saved draft posted later) can set it: a payload property named like it is a
+ * plain string key and is judged like any line. Such a line never counts as missing its cost centre, and the posted
+ * row carries `journal_line.axis_exempt = 'difference'` so `axis_missing_list` leaves it out too.
+ */
+export const AXIS_EXEMPT_DIFFERENCE: unique symbol = Symbol('till.axisExemptDifference');
+
+/** Mark a line the engine composed as a difference (see `AXIS_EXEMPT_DIFFERENCE`). Returns the line. */
+export function markDifferenceLine<T extends LineInput>(line: T): T {
+  (line as LineInput)[AXIS_EXEMPT_DIFFERENCE] = true;
+  return line;
+}
+
+/**
+ * erf-V10: the mark on a line whose tax code the ENGINE carries from a booked entry in that entry's own direction (a
+ * written-off amount that is paid after all, an Anzahlung share booked again). The code was chosen when that entry was
+ * booked, so its start day is not judged again. A Symbol key like `CARRIED_COST_CENTRE`: no JSON input can set it.
+ */
+export const CARRIED_TAX_CODE: unique symbol = Symbol('till.carriedTaxCode');
+
+/**
+ * V11: the line takes back what a booked document put on its tax code (a Skonto, a credit note on a bill, the old code of
+ * a corrected bill), so nobody chose its side. Not `CARRIED_TAX_CODE`: a Skonto is still judged by the start day and the
+ * VAT duty, and a bill that replaces another carries its code but does choose its side.
+ */
+export const DOCUMENT_TAX_CODE: unique symbol = Symbol('till.documentTaxCode');
+
+/**
+ * The base amount of this line is the one a booked entry of the same document carries: the correction of a supplier bill in
+ * another currency takes back in francs what was booked in francs. Converted again, the parts of the correction round another
+ * way than the bill did and leave 0.01 on an account and on a Ziffer. A Symbol key no payload can carry; `applyStatedBases`
+ * holds the entry to everything else it asks of a stated base.
+ */
+export const BOOKED_BASE: unique symbol = Symbol('till.bookedBase');
+
+/** State the base amount of a line from a booked entry (see `BOOKED_BASE`). Returns the line. */
+export function stateBookedBase<T extends LineInput>(line: T, baseMinor: number): T {
+  (line as LineInput).baseAmountMinor = baseMinor;
+  (line as LineInput)[BOOKED_BASE] = true;
+  return line;
+}
+
+/** Mark a line that takes back a booked document's tax code (see `DOCUMENT_TAX_CODE`). Returns the line. */
+export function markDocumentCode<T extends LineInput>(line: T): T {
+  (line as LineInput)[DOCUMENT_TAX_CODE] = true;
+  return line;
+}
+
+/** Mark a line whose tax code comes from a booked entry (see `CARRIED_TAX_CODE`). Returns the line. */
+export function carryTaxCode<T extends LineInput>(line: T): T {
+  (line as LineInput)[CARRIED_TAX_CODE] = true;
+  return line;
+}
+
+/**
+ * A47 (M9): the mark on a line that takes a booked input VAT back in the OTHER direction: an Anzahlung released on its final
+ * bill. Like a reversal it keeps the code it was booked with, one archived since included, or the tax could never go back.
+ */
+export const RELEASED_TAX_CODE: unique symbol = Symbol('till.releasedTaxCode');
+
+/** Mark a line that takes a booked tax back (see `RELEASED_TAX_CODE`). Returns the line. */
+export function releaseTaxCode<T extends LineInput>(line: T): T {
+  (line as LineInput)[RELEASED_TAX_CODE] = true;
+  return carryTaxCode(line);
+}
+
+/** D285 KR2: one line that posts, or would post, without the cost centre its account's rule asks for. */
+export type MissingAxisLine = {
+  /** The line's index in the posting. */
+  readonly line: number;
+  readonly account: string;
+  readonly accountNumber: string;
+  /** The account's rule: `required` or `fixed`. */
+  readonly rule: string;
+};
+
+/**
+ * D285 KR2 (US-A01.K31, K32): the lines of this posting that name no cost centre on an account whose rule is
+ * `required` or `fixed`. Exempt, and only these two ways (KR-7): the whole posting by its engine-only source
+ * (`CC_RULE_EXEMPT_SOURCES`), a single line by the engine's difference mark. A split counts as tagged when its priced
+ * line and every transfer line carry a cost centre, which this per-line reading gives. §H-TENANT: the accounts are
+ * read only under the caller's workspace id. No untagged line, no query: a book without rules pays nothing.
+ */
+function missingAxisLines(ctx: WorkspaceContext, source: string | undefined, lines: LineInput[]): MissingAxisLine[] {
+  if (source !== undefined && CC_RULE_EXEMPT_SOURCES.has(source)) return [];
+  const untagged: number[] = [];
+  lines.forEach((l, i) => {
+    if (l[AXIS_EXEMPT_DIFFERENCE] === true) return;
+    if (typeof l.costCenter === 'string' && l.costCenter !== '') return;
+    untagged.push(i);
+  });
+  if (untagged.length === 0) return [];
+  const accounts = [...new Set(untagged.map((i) => (lines[i] as LineInput).account))];
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT id, number, cost_center_rule AS rule FROM account
+        WHERE workspace_id = ? AND cost_center_rule IN ('required', 'fixed') AND id IN (${accounts.map(() => '?').join(', ')})`,
+    )
+    .all(ctx.workspaceId, ...accounts) as { id: string; number: string; rule: string }[];
+  if (rows.length === 0) return [];
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const out: MissingAxisLine[] = [];
+  for (const i of untagged) {
+    const acc = byId.get((lines[i] as LineInput).account);
+    if (acc !== undefined) out.push({ line: i, account: acc.id, accountNumber: acc.number, rule: acc.rule });
+  }
+  return out;
+}
+
+function costCenterPostingRules(ctx: WorkspaceContext, source: string | undefined, lines: LineInput[]): Err | null {
+  if (source !== undefined && CC_RULE_EXEMPT_SOURCES.has(source)) return null;
+  const tagged = lines.filter((l) => typeof l.costCenter === 'string' && l.costCenter !== '');
+  if (tagged.length === 0) return null;
+  const refuseArchived = getSetting<string>(ctx, 'costing.archived_posting') === 'refuse';
+  const everywhere = getSetting<string>(ctx, 'costing.account_switch') === 'everywhere';
+  if (!refuseArchived && !everywhere) return null;
+  for (const line of tagged) {
+    const carried = line[CARRIED_COST_CENTRE];
+    if (refuseArchived && carried === undefined) {
+      const cc = ctx.store.db
+        .prepare('SELECT archived FROM cost_center WHERE workspace_id = ? AND id = ?')
+        .get(ctx.workspaceId, line.costCenter) as { archived: number } | undefined;
+      if (cc !== undefined && cc.archived === 1) {
+        return err('cost_center_archived', { costCenter: line.costCenter, setting: 'costing.archived_posting' });
+      }
+    }
+    if (everywhere && carried !== line.account) {
+      const acc = ctx.store.db
+        .prepare('SELECT number, cost_center_allowed FROM account WHERE workspace_id = ? AND id = ?')
+        .get(ctx.workspaceId, line.account) as { number: string; cost_center_allowed: number } | undefined;
+      if (acc !== undefined && acc.cost_center_allowed !== 1) {
+        return err('cost_center_not_allowed', { account: line.account, accountNumber: acc.number, costCenter: line.costCenter, setting: 'costing.account_switch' });
+      }
+    }
+  }
+  return null;
+}
 
 /**
  * Validate the lines of a posting: at least two, each exactly one side in positive integer Rappen,
@@ -210,6 +478,15 @@ function validatePostingLines(ctx: WorkspaceContext, lines: LineInput[]): LineVa
       taxBase: line.taxBase ?? null,
       taxAmount: line.taxAmount ?? null,
       supplyDate: line.supplyDate ?? null,
+      partner: line.partner ?? null,
+      project: line.project ?? null,
+      // Read from the Symbol key ONLY: a payload property of any name (axisExempt, axis_exempt, the Symbol's
+      // description) is a plain string key and never reaches here (KR-7, the KR2 bite test).
+      axisExempt: line[AXIS_EXEMPT_DIFFERENCE] === true ? 'difference' : null,
+      statedTax: line[STATED_TAX] === true,
+      ...(line[CARRIED_TAX_CODE] === true ? { taxCodeCarried: true as const } : {}),
+      ...(line[RELEASED_TAX_CODE] === true ? { taxCodeReleased: true as const } : {}),
+      ...(line[DOCUMENT_TAX_CODE] === true ? { documentTaxCode: true as const } : {}),
     });
   }
 
@@ -355,7 +632,7 @@ function applyStatedBases(
   const stated = input.lines.map((l) => l.baseAmountMinor);
   if (!stated.some((s) => s !== undefined)) return null;
 
-  if (!BASE_STATING_SOURCES.has(input.source)) {
+  if (!BASE_STATING_SOURCES.has(input.source) && !input.lines.every((l) => l[BOOKED_BASE] === true)) {
     return {
       ok: false,
       error: err('invalid_line', {
@@ -496,13 +773,17 @@ function reconcileAndStampVat(
     // F1: an archived code still RESOLVES (historical reads, faithful reversals) but is not for NEW
     // postings: this gate only runs for the business sources, so a reversal mirroring a historical
     // archived-code entry is untouched. The A06 GUI states name this error (`vat.error.archivedCode`).
+    let early: Err | null = null;
     if (line.taxCode !== 'none') {
       const codeRow = ctx.store.db
         .prepare('SELECT active FROM tax_code WHERE workspace_id = ? AND code = ?')
         .get(ctx.workspaceId, line.taxCode) as { active: number } | undefined;
-      if (codeRow !== undefined && codeRow.active !== 1) {
+      if (codeRow !== undefined && codeRow.active !== 1 && line.taxCodeReleased !== true) {
         return err('archived_tax_code', { taxCode: line.taxCode });
       }
+      // erf-V10: only a NEW use is judged. A credit note and a carried line follow the entry they correct, and a line that
+      // takes tax back is let through below, where its side is known.
+      if (input.source !== 'credit_note' && line.taxCodeCarried !== true) early = refuseBeforeStartDay(ctx, line.taxCode, line.supplyDate ?? input.date);
     }
     const amount = line.debit > 0 ? line.debit : line.credit;
     // F2: the Leistungsdatum that priced the leg governs the rate; the entry date is the fallback.
@@ -527,6 +808,7 @@ function reconcileAndStampVat(
     const deductible = canon.deductible as boolean;
     const naturalCredit = NATURAL_CREDIT_KINDS.has(kind);
     const sign = (line.credit > 0) === naturalCredit ? 1 : -1;
+    if (early !== null && sign === 1) return early;
 
     let baseMinor: number;
     let taxMinor: number;
@@ -575,6 +857,16 @@ function reconcileAndStampVat(
         });
         if (probe.ok && probe.taxMinor === hint && probe.netMinor === baseMinor) taxMinor = hint;
       }
+      // D340 point 3 (bills-vat): a supplier's bill may state its own tax. The mark is a Symbol the engine sets, the
+      // difference is capped, and the booked 1170/1171 movement must still equal the stated figure (below).
+      if (line.statedTax && kind === 'input' && hint !== null && Math.abs(hint - (canon.taxMinor as number)) <= STATED_TAX_GATE_MINOR) taxMinor = hint;
+    }
+
+    // A company outside its VAT duty shows no VAT and deducts none (MWSTG Art. 27 Abs. 1, Art. 28 Abs. 1). What follows a booking that
+    // did (a credit, a line that carries its code from a booked entry, a refund on the other side) moves the tax as it was booked.
+    const newTax = sign === 1 && taxMinor !== 0 && (kind === 'output' || deductible);
+    if (newTax && input.source !== 'credit_note' && !line.taxCodeCarried && outsideVatDuty(ctx, supplyDate)) {
+      return vatOutsideDuty(line.taxCode, supplyDate);
     }
 
     if (kind === 'output' || kind === 'reverse_charge') expectedOutputMinor += sign * taxMinor;
@@ -736,6 +1028,12 @@ const VALID_SOURCES = new Set([
 ]);
 
 /**
+ * The sources a caller may name in `post_entry` (`POST_ENTRY_SOURCES` in `src/api/registry.ts`). Every other one is
+ * written by the engine alone, for an item or a run of its own.
+ */
+export const CALLER_SOURCES: readonly string[] = ['manual', 'invoice', 'payment', 'import', 'agent'];
+
+/**
  * D190 critic nit 1: whether a string is a `journal_entry.source` the engine can write, and the values,
  * for a reader (the journal export) that must refuse a typo instead of answering an empty extract.
  */
@@ -852,6 +1150,16 @@ function rejectSettlementViolations(ctx: WorkspaceContext, input: PostingPreview
   return null;
 }
 
+/** A currency revaluation or the reversal of one (`fx`, which only `core/fx/` writes; `post_entry` refuses it). */
+function isRevaluation(ctx: WorkspaceContext, input: Pick<PostingPreviewInput, 'source' | 'reversesEntryId'>): boolean {
+  if (input.source === FX_SOURCE) return true;
+  if (input.source !== 'reversal' || input.reversesEntryId === undefined) return false;
+  const original = ctx.store.db
+    .prepare('SELECT source FROM journal_entry WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, input.reversesEntryId) as { source: string } | undefined;
+  return original?.source === FX_SOURCE;
+}
+
 /**
  * Whether a `source='reversal'` entry mirrors a settlement entry, which admits it through the same
  * carve-out (A38 §4.6): its faithful mirror carries no trace and touches the same accounts by
@@ -881,9 +1189,10 @@ function reversesSettlement(ctx: WorkspaceContext, input: PostingPreviewInput): 
 function reversalMirrorsTarget(ctx: WorkspaceContext, targetId: string, lines: PreparedLine[]): boolean {
   const targetRows = ctx.store.db
     .prepare(
-      'SELECT account_id, cost_center_id, debit_minor, credit_minor, base_debit_minor, base_credit_minor, tax_code, tax_base_minor, tax_amount_minor, supply_date FROM journal_line WHERE entry_id = ?',
+      'SELECT id, account_id, cost_center_id, debit_minor, credit_minor, base_debit_minor, base_credit_minor, tax_code, tax_base_minor, tax_amount_minor, supply_date FROM journal_line WHERE entry_id = ?',
     )
     .all(targetId) as {
+    id: string;
     account_id: string;
     cost_center_id: string | null;
     debit_minor: number;
@@ -912,7 +1221,12 @@ function reversalMirrorsTarget(ctx: WorkspaceContext, targetId: string, lines: P
     taxBase: number | null,
     taxAmount: number | null,
     supplyDate: string | null,
-  ): string => JSON.stringify([account, costCenter, taxCode, net, baseNet, taxBase, taxAmount, supplyDate]);
+    project: string | null,
+  ): string => JSON.stringify([account, costCenter, taxCode, net, baseNet, taxBase, taxAmount, supplyDate, project]);
+
+  // D285 KR1 (US-A01.K28): the project is part of the signature, read through THE reader (the column, else the
+  // link), so a reversal moves a line's project back with its amount and the two net to zero on the project.
+  const targetProjects = projectsOfEntry(ctx, targetId);
 
   const expected = new Map<string, number>();
   for (const r of targetRows) {
@@ -927,6 +1241,7 @@ function reversalMirrorsTarget(ctx: WorkspaceContext, targetId: string, lines: P
       // NOT negated: a date has no sign. The mirror reports on the SAME supply date, which is the
       // whole point of carrying it.
       r.supply_date,
+      targetProjects.get(r.id) ?? null,
     );
     expected.set(key, (expected.get(key) ?? 0) + 1);
   }
@@ -942,6 +1257,7 @@ function reversalMirrorsTarget(ctx: WorkspaceContext, targetId: string, lines: P
       l.taxBase,
       l.taxAmount,
       l.taxCode === null ? null : l.supplyDate,
+      l.project,
     );
     const remaining = expected.get(key);
     if (remaining === undefined || remaining === 0) return false;
@@ -976,18 +1292,21 @@ function writePostedEntry(
   const at = ctx.clock.now();
   const entryId = input.entryId ?? ctx.ids.next('entry');
   const promoting = input.entryId !== undefined;
+  // Read off the target here, never taken from the caller (A07 §3.1b).
+  const reversedDay = reversedDayFor(ctx, input.reversesEntryId, input.date);
 
   if (promoting) {
     db.prepare('DELETE FROM journal_line WHERE entry_id = ?').run(entryId);
     db.prepare(
       `UPDATE journal_entry
-         SET date = ?, ref = ?, description = ?, reverses_entry_id = ?, idempotency_key = ?, source = ?, created_by = ?, created_at = ?
+         SET date = ?, ref = ?, description = ?, reverses_entry_id = ?, reversed_day = ?, idempotency_key = ?, source = ?, created_by = ?, created_at = ?
        WHERE id = ?`,
     ).run(
       input.date,
       input.ref ?? null,
       input.description ?? null,
       input.reversesEntryId ?? null,
+      reversedDay,
       input.idempotencyKey,
       input.source,
       ctx.actor,
@@ -997,8 +1316,8 @@ function writePostedEntry(
   } else {
     db.prepare(
       `INSERT INTO journal_entry
-         (id, workspace_id, date, ref, description, status, reverses_entry_id, idempotency_key, source, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`,
+         (id, workspace_id, date, ref, description, status, reverses_entry_id, reversed_day, idempotency_key, source, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)`,
     ).run(
       entryId,
       ctx.workspaceId,
@@ -1006,6 +1325,7 @@ function writePostedEntry(
       input.ref ?? null,
       input.description ?? null,
       input.reversesEntryId ?? null,
+      reversedDay,
       input.idempotencyKey,
       input.source,
       ctx.actor,
@@ -1017,8 +1337,8 @@ function writePostedEntry(
     `INSERT INTO journal_line
        (id, entry_id, account_id, cost_center_id, debit_minor, credit_minor, currency,
         base_debit_minor, base_credit_minor, fx_rate, tax_code, tax_base_minor, tax_amount_minor,
-        supply_date)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        supply_date, ic_partner_company, project_id, axis_exempt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   // §H-FX, the whole trace on every row: what the transaction was (`currency` + debit/credit), what
   // the books hold (the base amounts), and what turned one into the other (`fx_rate`).
@@ -1058,6 +1378,9 @@ function writePostedEntry(
       // Only carried when the line actually bears VAT: a supply date on an untagged line describes
       // nothing, and storing it would invite a reader to treat it as a second entry date.
       line.taxCode === null ? null : line.supplyDate,
+      line.partner,
+      line.project,
+      line.axisExempt,
     );
   }
 
@@ -1090,7 +1413,7 @@ function writePostedEntry(
  * stamped by the VAT gate, and the resolved rate, or the refusal `postEntry` would return.
  */
 export type PostingPreview =
-  | { ok: true; lines: PreparedLine[]; fx: ResolvedRate }
+  | { ok: true; lines: PreparedLine[]; fx: ResolvedRate; icWarnings?: IcWarning[]; missingCostCentre?: MissingAxisLine[]; readyReturn?: ReadyReturn; activityMove?: { move: ActivityMove; reason: string | null }; correctionOnOppositeSide?: OppositeSideLine[]; correctionSideLifted?: true }
   /**
    * A refusal. `stamped` carries the prepared, gate-stamped lines when the refusal came from the LAST step
    * (the period check), so a reader can still say what the lines would store once the period opens; it is
@@ -1121,16 +1444,18 @@ export type PostingPreviewInput = Omit<PostEntryInput, 'idempotencyKey'>;
  * capability and the idempotency-key guard stay in `postEntry`: a preview asserts neither, because it
  * commits nothing (the read verb that serves it is gated on its own read capability).
  */
-export function previewPostingLines(ctx: WorkspaceContext, input: PostingPreviewInput): PostingPreview;
+export function previewPostingLines(ctx: WorkspaceContext, input: PostingPreviewInput, replay?: undefined, door?: ManualDoor): PostingPreview;
 export function previewPostingLines(
   ctx: WorkspaceContext,
   input: PostingPreviewInput,
   replay: () => Result<PostEntryOk> | undefined,
+  door?: ManualDoor,
 ): PostingPreview | PostingReplay;
 export function previewPostingLines(
   ctx: WorkspaceContext,
   input: PostingPreviewInput,
   replay?: () => Result<PostEntryOk> | undefined,
+  door?: ManualDoor,
 ): PostingPreview | PostingReplay {
   const refuse = (error: Err): PostingPreview => ({ ok: false, error });
 
@@ -1193,6 +1518,9 @@ export function previewPostingLines(
       .prepare('SELECT id FROM journal_entry WHERE workspace_id = ? AND reverses_entry_id = ?')
       .get(ctx.workspaceId, input.reversesEntryId) as { id: string } | undefined;
     if (already !== undefined) return refuse(err('already_reversed', { reversalId: already.id }));
+    // US-Q02.21: a returned wage that was paid again rests on this entry; it is undone from its newest payment backwards.
+    const rested = resendHoldRefusal(ctx, input.reversesEntryId);
+    if (rested !== undefined) return refuse(rested);
   } else if (input.source === 'reversal') {
     return refuse(err('invalid_source', { reason: 'reversal requires reversesEntryId' }));
   }
@@ -1209,6 +1537,32 @@ export function previewPostingLines(
 
   const validated = validatePostingLines(ctx, input.lines);
   if (!validated.valid) return refuse(validated.error);
+  const ccRule = costCenterPostingRules(ctx, input.source, input.lines);
+  if (ccRule !== null) return refuse(ccRule);
+  // D285 KR2 (US-A01.K31, K32): a line without the cost centre its account's rule asks for. `warn` (default) posts and
+  // names it in the answer; `refuse` stops here, before any row is written.
+  const missingAxis = missingAxisLines(ctx, input.source, input.lines);
+  if (missingAxis.length > 0 && getSetting<string>(ctx, 'costing.missing_axis') === 'refuse') {
+    const first = missingAxis[0] as MissingAxisLine;
+    return refuse(
+      err('missing_cost_centre', {
+        line: first.line,
+        account: first.account,
+        accountNumber: first.accountNumber,
+        rule: first.rule,
+        lines: missingAxis,
+        setting: 'costing.missing_axis',
+      }),
+    );
+  }
+  // D285 KR1 (US-A01.K28): a project on a line needs `ledger.project_on_line` on, a project of this workspace and an
+  // income or expense line. A reversal mirrors the project its line carries whatever the setting says now.
+  const projectRule = projectLineRule(ctx, input.lines, { carried: input.source === 'reversal' });
+  if (projectRule !== null) return refuse(projectRule);
+  // A46 K2 (US-A46.84 to .87): the Konzernkonto line check, HERE so the post, the preview and the pre-draft screen
+  // judge alike. The manual door is decided by identity, never by the source or the scope.
+  const ic = icLineCheck(ctx, input.date, validated.lines, { manual: door === MANUAL_DOOR, reversal: input.source === 'reversal' });
+  if (!ic.ok) return refuse(ic.error);
 
   // §H-FX. Runs BEFORE the mirror check (which now compares base amounts too) and before the write,
   // so an unresolvable rate rejects with nothing half-done. An entry that STATES its base amounts
@@ -1257,11 +1611,20 @@ export function previewPostingLines(
     if (vatErr) return refuse(vatErr);
   }
 
+  // A06 US-A06.8: turnover moved between two flat-rate activities without a code. Only an entry somebody wrote is asked.
+  const moved = door === MANUAL_DOOR
+    ? judgeActivityMove(ctx, input, validated.lines, (taxCode, tag) => reconcileAndStampVat(ctx, input, validated.lines.map((l) => (tag(l) ? { ...l, taxCode } : { ...l }))) === null)
+    : null;
+  if (moved !== null && 'refused' in moved) return refuse(moved.refused);
+
   // D243 R02: the registered posting guards (`postingGuards.ts`), e.g. a closed Kassentag on its Kasse's account.
   const guarded = checkPostingGuards(ctx, { date: input.date, source: input.source, reversesEntryId: input.reversesEntryId, lines: validated.lines });
   if (guarded) return refuse(guarded);
 
-  const periodOpen = ctx.periods.assertOpen(input.date);
+  // D327 (A03 §3a), THE chokepoint of a filed VAT return: every booking passes here with its lines, whoever wrote it.
+  const day = ctx.periods.assertOpen(input.date, { touchesVat: true });
+  const touch = day.ok || day.reason !== 'vat_filed' ? null : vatTouchOf(ctx, input.date, validated.lines, isRevaluation(ctx, input));
+  const periodOpen = day.ok || touch !== null ? day : ctx.periods.assertOpen(input.date, { touchesVat: false });
   if (!periodOpen.ok) {
     // The year-close sealing entry may post over a soft/filing lock, but never into a year-close seal;
     // every other source honours all locks. A38 (D129 leg 2): the MWST settlement and its own reversal
@@ -1269,12 +1632,54 @@ export function previewPostingLines(
     // the mirror check; this is condition 3, the seal), because the transfer of a filed period's VAT
     // balances is dated the period end and lands inside the `vat_filed` lock by construction.
     const isYearSeal = periodOpen.kind === 'hard' && periodOpen.reason === 'year_close';
-    const relaxed =
-      input.source === 'close' || input.source === VAT_SETTLEMENT_SOURCE || reversesSettlement(ctx, input);
-    if (!relaxed || isYearSeal) return { ok: false, error: periodOpen, stamped: validated.lines };
+    if (!passesVatLocks(ctx, input) || isYearSeal) return { ok: false, error: touch === null ? periodOpen : { ...periodOpen, touchesVat: touch }, stamped: validated.lines };
   }
 
-  return { ok: true, lines: validated.lines, fx: fx.resolved };
+  // A03 §3b (vat-warn): the return of this day is ready but not marked as filed. `off` asks nothing.
+  let readyReturn: ReadyReturn | null = null;
+  const readyMode = readyPeriodMode(ctx);
+  if (readyMode !== 'off' && !passesVatLocks(ctx, input)) {
+    readyReturn = readyReturnOn(ctx, input.date);
+    if (readyReturn !== null && vatTouchOf(ctx, input.date, validated.lines, isRevaluation(ctx, input)) === null) readyReturn = null;
+    if (readyReturn !== null && readyMode === 'refuse') return { ok: false, error: readyReturnRefusal(readyReturn) as Err, stamped: validated.lines };
+  }
+
+  // V11 (US-A07.30): a correction code on the opposite side. `warn` (default) posts as sent and names the lines in the
+  // answer; `refuse` stops here unless a person says `correctionSide: 'intended'` for this posting. A reversal mirrors.
+  if (input.correctionSide !== undefined && input.correctionSide !== null && input.correctionSide !== 'intended') {
+    return refuse(err('invalid_input', { field: 'correctionSide', reason: "correctionSide is 'intended' or absent" }));
+  }
+  const opposite = input.source === 'reversal' ? [] : oppositeSideLines(ctx, input.date, validated.lines.map((l) => ({ ...l, debit: l.baseDebit, credit: l.baseCredit })));
+  let correctionSideLifted = false;
+  if (opposite.length > 0 && getSetting<string>(ctx, CORRECTION_SIDE_KEY) === 'refuse') {
+    const refusal = err('correction_on_opposite_side', {
+      lines: opposite,
+      setting: CORRECTION_SIDE_KEY,
+      hint: "Book the mirrored line (the other side) if the correction is the usual one. A person who means it as sent books it with post_entry and correctionSide: 'intended'; other postings (a supplier bill, a bank line) have no such word.",
+    });
+    if (input.correctionSide !== 'intended') return { ok: false, error: refusal as Err, stamped: validated.lines };
+    if (automationFireOrigin() !== null || isGovernedSeat(ctx.store, ctx.actor) || ctx.actor === 'system') {
+      return { ok: false, error: { ...refusal, override: 'person_only' } as Err, stamped: validated.lines };
+    }
+    correctionSideLifted = true;
+  }
+
+  return {
+    ok: true,
+    lines: validated.lines,
+    fx: fx.resolved,
+    ...(opposite.length > 0 ? { correctionOnOppositeSide: opposite } : {}),
+    ...(correctionSideLifted ? { correctionSideLifted: true as const } : {}),
+    ...(ic.warnings.length > 0 ? { icWarnings: ic.warnings } : {}),
+    ...(missingAxis.length > 0 ? { missingCostCentre: missingAxis } : {}),
+    ...(readyReturn !== null ? { readyReturn } : {}),
+    ...(moved !== null ? { activityMove: moved } : {}),
+  };
+}
+
+/** The entries a VAT lock lets through: the year close, the MWST settlement and the settlement's own reversal. */
+function passesVatLocks(ctx: WorkspaceContext, input: PostingPreviewInput): boolean {
+  return input.source === 'close' || input.source === VAT_SETTLEMENT_SOURCE || reversesSettlement(ctx, input);
 }
 
 /**
@@ -1284,21 +1689,47 @@ export function previewPostingLines(
  * verb would replay passes: undefined). An agent's entry on an unknown or archived account, unbalanced, or
  * into a locked period is refused with the verb's own Result and never queued as a Vorschlag.
  */
-export function prevalidatePostEntry(ctx: WorkspaceContext, input: PostEntryInput): Result | undefined {
+export function prevalidatePostEntry(ctx: WorkspaceContext, input: PostEntryInput, door?: ManualDoor): Result | undefined {
   const keyGuard = requireString(input.idempotencyKey, 'idempotencyKey');
   if (keyGuard) return keyGuard;
   const scope = input.source === 'reversal' ? 'reverse_entry' : 'post_entry';
-  const prepared = previewPostingLines(ctx, input, () =>
-    ctx.store.recallIdempotent<Result<PostEntryOk>>(ctx.workspaceId, input.idempotencyKey, scope),
+  const prepared = previewPostingLines(
+    ctx,
+    input,
+    () => ctx.store.recallIdempotent<Result<PostEntryOk>>(ctx.workspaceId, input.idempotencyKey, scope),
+    door,
   );
   if (prepared.ok === 'replayed') return undefined;
-  return prepared.ok ? undefined : prepared.error;
+  return prepared.ok ? (draftRefusal(ctx, input) ?? undefined) : prepared.error;
 }
 
-export function postEntry(ctx: WorkspaceContext, input: PostEntryInput): Result<PostEntryOk> {
+/**
+ * A24 US-A24.84 (SR-B): the refusal of a POSTING RULE, THROWN, never returned.
+ *
+ * A refusal that is returned is memoised with the key (`rememberIdempotent` stores whatever its compute
+ * answers, the D165 note in `sqlite-store.ts`), and a composite that receives it inside its own memo stores
+ * it there too, with the writes it made before the post. The same key then answers the stale refusal after
+ * the reason is gone. A rule refusal is therefore thrown: it passes through every savepoint and every memo
+ * it crosses, rolls them all back and stores nothing.
+ *
+ * NOTHING IN THE ENGINE CATCHES IT: not `postEntryUnder`, `postEntry`, `postEntryInternal`,
+ * `postEntryInternalChecked`, nor any composite (each composite catches only its own abort class and
+ * rethrows a foreign throw). A composite with a per-item catch (the cash book import, the settlement
+ * import) stops whole on it: a missing right belongs to the caller, not to the row. Exactly two places turn
+ * it into the Result: the write dispatch's catch in the registry's `ctxAction`, after the act's transaction
+ * and its argument claim rolled back, and the throw guard `guarded`, for a dispatcher and a read.
+ */
+export class PostingRuleAbort extends Error {
+  constructor(readonly result: Err) {
+    super('posting_rule_refused');
+    this.name = 'PostingRuleAbort';
+  }
+}
+
+export function postEntry(ctx: WorkspaceContext, input: PostEntryInput, door?: ManualDoor): Result<PostEntryOk> {
   // A reversal's post lives in its own namespace, so reusing the original post key as the reversal key
   // is not a collision.
-  return postEntryUnder(ctx, input, input.source === 'reversal' ? 'reverse_entry' : 'post_entry');
+  return postEntryUnder(ctx, input, input.source === 'reversal' ? 'reverse_entry' : 'post_entry', door);
 }
 
 /**
@@ -1348,9 +1779,13 @@ export const K1_INTERNAL_POST_SCOPES = [
   // Q02 (D242): the net-pay run (Debit the clearing account / Credit the bank) and the salary advance.
   'payroll_net_pay_internal',
   'payroll_advance_post_internal',
+  // Lohn US-Q02.9 (slice L1): a claim written off posts under the settle verb's own scope.
+  'payroll_claim_settle_internal',
   // D243 R03 / R05: the Tagesumsatz and a voucher sale, each one entry under the verb's own memo and key.
   'post_cash_takings_internal',
   'sell_voucher_internal',
+  // J02 US-J02.10: a deposit that is kept, out of the deposit account.
+  'container_keep_internal',
 ] as const;
 
 /**
@@ -1362,7 +1797,7 @@ export function postEntryInternal(ctx: WorkspaceContext, input: PostEntryInput, 
   return postEntryUnder(ctx, input, scope);
 }
 
-function postEntryUnder(ctx: WorkspaceContext, input: PostEntryInput, scope: string): Result<PostEntryOk> {
+function postEntryUnder(ctx: WorkspaceContext, input: PostEntryInput, scope: string, door?: ManualDoor): Result<PostEntryOk> {
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
 
@@ -1371,15 +1806,32 @@ function postEntryUnder(ctx: WorkspaceContext, input: PostEntryInput, scope: str
   if (keyGuard) return keyGuard;
 
   // Every other pre-write step, in its own order, through the ONE function a preview also calls.
-  const prepared = previewPostingLines(ctx, input, () =>
-    ctx.store.recallIdempotent<Result<PostEntryOk>>(ctx.workspaceId, input.idempotencyKey, scope),
+  const prepared = previewPostingLines(
+    ctx,
+    input,
+    () => ctx.store.recallIdempotent<Result<PostEntryOk>>(ctx.workspaceId, input.idempotencyKey, scope),
+    door,
   );
   if (prepared.ok === 'replayed') return prepared.result;
   if (!prepared.ok) return prepared.error;
-  const { lines, fx } = prepared;
+  // The draft this promotes is replaced whole: never from an older view of it than the book holds.
+  const older = draftRefusal(ctx, input);
+  if (older !== null) return older;
+  const { lines, fx, icWarnings, missingCostCentre, readyReturn, activityMove, correctionOnOppositeSide, correctionSideLifted } = prepared;
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, scope, () => {
+    // Again under the write lock: another process may have saved the draft since.
+    const meanwhile = draftRefusal(ctx, input);
+    if (meanwhile !== null) throw new PostingRuleAbort(meanwhile);
+    // And another process may have paid a returned wage again on the entry this one reverses (US-Q02.21, critic 2).
+    const rested = input.reversesEntryId === undefined ? undefined : resendHoldRefusal(ctx, input.reversesEntryId);
+    if (rested !== undefined) throw new PostingRuleAbort(rested);
     const entryId = writePostedEntry(ctx, input, lines, fx);
+    if (readyReturn !== undefined) noteReadyReturn(ctx, entryId, readyReturn);
+    if (activityMove !== undefined) recordActivityMove(ctx, entryId, activityMove);
+    if (correctionSideLifted === true) {
+      ctx.audit.record({ entityKind: 'journal_entry', entityId: entryId, action: 'override_correction_code_side', actor: ctx.actor, at: ctx.clock.now() });
+    }
     // The type argument is the pin: with it, this literal is judged against `PostEntryOk`, so a typo
     // or a dropped field is an error HERE rather than an `undefined` in the Studio.
     return ok<PostEntryOk>({
@@ -1389,6 +1841,9 @@ function postEntryUnder(ctx: WorkspaceContext, input: PostEntryInput, scope: str
       // predicate as the row write, so what the caller is told and what the books hold agree even at
       // parity, where the rate is 1 and the conversion still happened.
       ...(statesConversionBasis(fx) ? { currency: fx.currency, fxRate: fx.rate, fxRateAsOf: fx.rateAsOf } : {}),
+      ...(icWarnings !== undefined ? { icWarnings } : {}),
+      ...(missingCostCentre !== undefined ? { missingCostCentre } : {}),
+      ...(correctionOnOppositeSide !== undefined ? { correctionOnOppositeSide } : {}),
     });
   });
 }

@@ -7,7 +7,7 @@
       "title": "Prognose"
     },
     "loading": "Prognose wird geladen",
-    "disclaimer": "Prognose, keine Buchhaltungszahl.",
+    "weighted": "Gewichtet",
     "empty": "Keine offenen Deals.",
     "emptyHint": "Lege Deals in der Pipeline an, dann erscheint hier die gewichtete Prognose.",
     "emptyCta": "Zur Pipeline",
@@ -16,8 +16,7 @@
       "label": "Gruppierung",
       "stage": "Phase",
       "month": "Monat",
-      "quarter": "Quartal",
-      "custom": "Nach Feld gruppieren"
+      "quarter": "Quartal"
     },
     "horizon": {
       "label": "Horizont",
@@ -53,18 +52,20 @@
       "col": {
         "period": "Periode",
         "weighted": "Gewichtet offen",
-        "wonUninvoiced": "Gewonnen, noch nicht fakturiert",
-        "openQuotes": "Offene Offerten (ohne Deal)",
+        "wonUninvoiced": "Gewonnen, offen",
+        "openQuotes": "Offerten ohne Deal",
         "total": "Total",
-        "orders": "Bestätigte Aufträge"
+        "orders": "Aufträge"
       }
     },
     "excluded": {
-      "fx": "Ausgeschlossen: fehlender Wechselkurs"
+      "fx": "Ausgeschlossen: fehlender Wechselkurs",
+      "quotes": { "one": "1 Offerte", "other": "{n} Offerten" },
+      "orders": { "one": "1 Auftrag", "other": "{n} Aufträge" }
     },
     "vsActual": {
       "title": "Prognose vs. Ist",
-      "actual": "Ist (A08, netto)",
+      "actual": "Ist (netto)",
       "pipeline": "Pipeline (gewonnen)",
       "delta": "Abweichung",
       "over": "über Pipeline",

@@ -102,6 +102,26 @@ describe('B04 Mandate tab', () => {
     expect(screen.getByText(/7:30 von 10:00/)).toBeInTheDocument();
   });
 
+  it('sorts by the fee and filters by period', async () => {
+    renderTab({
+      ...baseCanned(),
+      retainer_list: ok({
+        retainers: [
+          { ...RETAINER, id: 'ret_a', name: 'Teuer', feeRappen: 500000, period: 'monthly' },
+          { ...RETAINER, id: 'ret_b', name: 'Günstig', feeRappen: 1000, period: 'yearly' },
+        ],
+      }),
+    });
+    await screen.findByRole('table');
+    const names = () => screen.getAllByRole('row').slice(1).map((row) => row.querySelector('th, td')?.textContent?.split(' ·')[0]);
+    expect(names()).toEqual(['Teuer', 'Günstig']);
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`^${de.retainer.col.fee}`) }));
+    expect(names()).toEqual(['Günstig', 'Teuer']);
+    await userEvent.click(screen.getByRole('button', { name: `Filter ${de.retainer.col.period}` }));
+    await userEvent.click(screen.getByRole('checkbox', { name: new RegExp(de.retainer.field.period.yearly) }));
+    expect(names()).toEqual(['Günstig']);
+  });
+
   it('says there are no retainers when the list is empty', async () => {
     renderTab({ ...baseCanned(), retainer_list: ok({ retainers: [] }) });
     expect(await screen.findByText(de.retainer.emptyTitle)).toBeInTheDocument();

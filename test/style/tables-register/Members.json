@@ -1,0 +1,30 @@
+{
+  "surfaces/Members/Members.tsx#MembersPanel:datatable:1": {
+    "what": "Zugriff, Personen",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "the D262 heads since D278; columns to show and move come with the shared list"
+  },
+  "surfaces/Members/RoleDetail.tsx#RoleDetail:rows:1": {
+    "what": "Zugriff, die Aktionspaare einer offenen Rolle, die sich beissen",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "one to five sentences with their act inside an open role, no columns"
+  },
+  "surfaces/Members/AskNeed.tsx#AskNeed:datatable:1": {
+    "what": "Zugriff, die Änderungen, die eine Frage nennt",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "two or three ways to one goal, the engine's own order, each with its act"
+  },
+  "surfaces/Members/RolesCompare.tsx#RolesCompare:table:1": {
+    "what": "Zugriff, der Vergleich der Rollen",
+    "role": "main",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a matrix: the areas stay in the order of the page, the columns are the chosen roles, «nur Unterschiede» is its filter"
+  }
+}

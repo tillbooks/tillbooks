@@ -394,6 +394,10 @@ test('ZStB 27/1 example 2 to the Rappen: profit 900, 20 % gives 150, minus 100 p
   // The hand-off: the draft the helper proposes is a valid provision_create input as it stands.
   const draft = call(deps, ws, 'provision_create', { ...preview.proposedDraft, idempotencyKey: 'tax-1' });
   assert.equal(draft.ok, true, JSON.stringify(draft));
+  // The checklist books that draft only while it says what was proposed, and reads it by these names (`draftedAsShown`).
+  const { provisionAccount, expenseAccount, ...words } = preview.proposedDraft;
+  for (const [k, v] of Object.entries({ ...words, provisionAccountNumber: provisionAccount, expenseAccountNumber: expenseAccount })) assert.equal(draft.provision[k], v, k);
+  assert.match(draft.provision.fingerprint, /^[0-9a-f]{32}$/);
   assert.deepEqual(
     draft.lines.map((l) => [l.accountNumber, l.debitMinor, l.creditMinor]),
     [

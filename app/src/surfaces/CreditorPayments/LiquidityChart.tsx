@@ -7,10 +7,15 @@
  * the balance WITH the proposal is the one solid ink line, the balance without it a dashed dim line,
  * the floor a dashed warn line with its label in words. The lowest point is marked with a glyph and
  * named in text beside the chart, never by colour alone. `role="img"` carries a one-sentence summary,
+ * and the three lines behind the curve each say their amount at their left end (supplier-payments-3),
  * and the table twin under it carries every value the chart draws, so nothing is chart-only.
  */
-import { useT, formatDate, formatMoney } from '../../i18n';
+import { useContext, type CSSProperties } from 'react';
+
+import { BoxRows, askOf } from '../../components/workspace/boxRows';
+import { useI18n, useT, formatDate, formatMoney } from '../../i18n';
 import { ChartFigure } from '../../components/charts/ChartFigure';
+import { scaleText } from '../../components/charts/insightScale';
 import { chartGeometry, type ForecastDay } from './planning-model';
 
 export interface LiquidityChartProps {
@@ -22,8 +27,12 @@ export interface LiquidityChartProps {
 
 export function LiquidityChart({ days, currency, floorMinor, lowest }: LiquidityChartProps) {
   const t = useT();
-  const g = chartGeometry(days, floorMinor);
+  const { locale } = useI18n();
+  // A box pulled higher draws the same days on more height: the drawing is stretched to its width, so a y is a px.
+  const { own } = useContext(BoxRows);
+  const g = chartGeometry(days, floorMinor, 720, 200 + askOf(own));
   if (g === null) return null;
+  const say = scaleText('money', Math.max(...g.ticks.map((tick) => Math.abs(tick.valueMinor))), locale);
   const hasPlan = g.withPlan !== null;
   const summary = t('pay.plan.chart.summary', {
     from: formatDate(days[0]?.date ?? lowest.date),
@@ -40,9 +49,19 @@ export function LiquidityChart({ days, currency, floorMinor, lowest }: Liquidity
       preserveAspectRatio="none"
       summary={summary}
       className="pay-plan-chart"
+      style={{ '--pay-plan-chart-height': `${g.height}px` } as CSSProperties}
       svgClassName="pay-plan-chart-svg"
       legendClassName="pay-plan-chart-legend"
       tableClassName="pay-plan-chart-table"
+      after={
+        // The figures of the lines, as text over the drawing (it is stretched to the width, text in it would be too).
+        // The table twin and the summary carry the values for assistive tech.
+        <div className="pay-plan-chart-scale" aria-hidden="true">
+          {g.ticks.map((tick) => (
+            <span key={tick.y} style={{ top: `${tick.y}px` }}>{`${currency} ${say(tick.valueMinor)}`}</span>
+          ))}
+        </div>
+      }
       legend={
         <>
           <span className="pay-plan-legend pay-plan-legend--line">

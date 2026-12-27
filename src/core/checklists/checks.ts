@@ -1,7 +1,7 @@
 /**
  * G22's named live checks, composing EXISTING reads only (Pattern P5): the A02 draft count the A26
  * month-end checklist already runs, A39's per-account balance truth and open-line count,
- * the A26 `detectAnomalies` missing-tax-code kind (the same query A25's `preparePeriod` flags), A07's
+ * the missing MWST codes (`vat/missingCode.ts`, one rule with the review and `detect_anomalies`), A07's
  * own `computeVatReturn` and its promoted bridge, A03's `vat_filed` lock the way `vat_periods` reads
  * it, and (leg 2) A03's `period_lock` rows the way `list_period_locks` reads them. Nothing here
  * recomputes a figure.
@@ -17,13 +17,14 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { listVatPeriods } from '../vat/index.js';
-import { detectAnomalies } from '../agent/index.js';
+import { entriesMissingCode } from '../vat/missingCode.js';
 import { fiscalYearOf } from '../ledger/index.js';
 import { bankReconciledForPeriod } from '../banking/bankInbox.js';
 import type { ReadMemo } from './anchor.js';
-import { fiscalYearStartOf, monthsBetween, type ChecklistPeriod } from './periods.js';
+import { fiscalYearStartOf, type ChecklistPeriod } from './periods.js';
 import type { ChecklistCheckKey } from './types.js';
 // D243 R02: the Kasse's checks (no cycle: the count slice imports nothing from the checklists).
+import { yearDraftKinds } from './yearDrafts.js';
 import { evaluateCashCheck } from '../cash/count/checks.js';
 
 export { liveReturnOf } from './anchor.js';
@@ -49,18 +50,6 @@ function countDrafts(ctx: WorkspaceContext, period: CheckPeriod): number {
     .prepare(`SELECT COUNT(*) AS n FROM journal_entry WHERE workspace_id = ? AND status = 'draft' AND date <= ?`)
     .get(ctx.workspaceId, period.periodEnd) as { n: number };
   return row.n;
-}
-
-/** The A26 anomaly read per month of the period (from its bounds), the `missing_tax_code` kind unioned. */
-function countMissingTaxCodes(ctx: WorkspaceContext, period: CheckPeriod): number {
-  const ids = new Set<string>();
-  for (const month of monthsBetween(period.periodStart, period.periodEnd)) {
-    const res = detectAnomalies(ctx, { period: month });
-    if (!res.ok) throw new Error(`detect_anomalies: ${res.error}`);
-    const anomalies = Array.isArray(res.anomalies) ? (res.anomalies as { kind: string; entryIds: string[] }[]) : [];
-    for (const a of anomalies) if (a.kind === 'missing_tax_code') for (const id of a.entryIds) ids.add(id);
-  }
-  return ids.size;
 }
 
 /** Every month of the period carries A03's hard `vat_filed` lock, the `vat_periods.filed` reading. */
@@ -110,6 +99,12 @@ export function evaluateCheck(ctx: WorkspaceContext, key: ChecklistCheckKey, per
         const count = countDrafts(ctx, period);
         return { key, passed: count === 0, count };
       }
+      case 'no_drafts_in_year': {
+        // The kinds the seal of the year asks about, by the same reader (D334): the point and the seal never disagree.
+        const kinds = yearDraftKinds(ctx, period);
+        const count = kinds.reduce((n, k) => n + k.count, 0);
+        return { key, passed: count === 0, count, detail: { kinds } };
+      }
       case 'bank_reconciled': {
         // A39 §4.5 (D139, critic L11 lean): the BALANCE is the arbiter. Every Bankkonto whose first camt.053
         // falls before the period's end needs a statement reaching the period's end whose balance, less the
@@ -125,7 +120,7 @@ export function evaluateCheck(ctx: WorkspaceContext, key: ChecklistCheckKey, per
         };
       }
       case 'no_missing_tax_codes': {
-        const count = countMissingTaxCodes(ctx, period);
+        const count = entriesMissingCode(ctx, period.periodStart, period.periodEnd).length;
         return { key, passed: count === 0, count };
       }
       case 'vat_return_computed': {
@@ -144,7 +139,9 @@ export function evaluateCheck(ctx: WorkspaceContext, key: ChecklistCheckKey, per
             ? { key, passed: false, reason: live.error ?? 'refused' }
             : { key, passed: null, reason: live.error ?? 'needs_vat_config' };
         }
-        const kind = live.bridge.kind;
+        // Open when either side is: the tax owed against 2200 (the bridge), or the input tax against 1170 and 1171 (V9).
+        const inputOpen = (live.payload?.inputTaxCheck as { kind?: string } | undefined)?.kind === 'open';
+        const kind = inputOpen ? 'open' : live.bridge.kind;
         return { key, passed: kind === 'match' || kind === 'notApplicable', count: kind === 'open' ? 1 : 0 };
       }
       case 'period_locked_vat_filed':

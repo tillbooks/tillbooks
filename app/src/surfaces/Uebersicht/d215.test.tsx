@@ -17,6 +17,7 @@ import { WorkspaceProvider } from '../../app/workspace';
 import { PrefsProvider, PrefsStore, type PrefValue } from '../../lib/prefs';
 import { watchReads } from '../../test-transport';
 import { Uebersicht } from './index';
+import { BANK_FILL_LINES } from './BankTile';
 import { fitUnits } from './Fill';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
 
@@ -241,7 +242,7 @@ describe('D215 point 9: overview.item_height = row_filled, equal heights filled 
     expect(within(fill).queryByText('Doppelt Zwei')).toBeNull();
     expect(within(fill).getAllByRole('link').map((a) => a.textContent)).toEqual([expect.stringContaining('Nächste AG'), expect.stringContaining('Übernächste GmbH')]);
     // It asks for as many more as it skips.
-    expect(asked.at(-1)).toBe(14);
+    expect(asked.at(-1)).toBe(BANK_FILL_LINES + 2);
   });
 
   it('the bank card fills its room with its balance line from the series read', async () => {

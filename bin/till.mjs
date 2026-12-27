@@ -24,12 +24,23 @@ const USAGE = `till ${VERSION} - Swiss accounting your agent can actually use
     mcp        Start the MCP server on stdio (the agent interface); --profile full lists every verb
     serve      Start the MCP server over HTTP at /mcp (the Studio transport, D23)
     settlement Check a till-settlement/v1 file, or print its JSON Schema
+    instance   Read or change the instance settings and roles as the file holder (list, set, role, whoami)
     version    Print the version
     help       Print this
 
   settlement validate <file> [--currency CHF] reads the file with the reader the import uses and prints
   what it found (exit 0 valid, 1 not). It opens no book and writes nothing. settlement schema prints
   the JSON Schema of till-settlement/v1.
+
+  instance runs the instance settings verbs on the book at TILL_DB_PATH as the
+  file holder, for example: till instance set instance.admins anna@firma.example
+  names the first instance admin of a served install. list, get <key>,
+  set <key> <value> [--reason <text>], reset <key> [--reason <text>],
+  history [<key>]. Every change lands in the instance log.
+  instance role gives and takes instance roles, for example:
+  till instance role define Betrieb --rights operations_read
+  till instance role assign irole_1 email:ivo@firma.example --until 2027-03-31
+  Also role list, get, retire, unassign and history, and instance whoami.
 
   up is the one command a human runs: it binds 127.0.0.1:8788 (TILL_PORT and
   TILL_HOST honoured), serves the built Studio at /, mounts the REST twins at
@@ -150,107 +161,12 @@ switch (command) {
   }
 
   case 'up': {
-    // The one-command human entry point (M00). Assembles the built Studio + REST + /mcp + the
-    // scheduler tick on one loopback process. Loaded lazily from the build output so `version`/`help`
+    // The one-command human entry point (M00): the built Studio + REST + /mcp + the scheduler tick on one
+    // loopback process. The guard owns that process: it starts TILL, keeps the signal handlers, and
+    // switches to a repair (O01 section 2e). Loaded lazily from the build output so `version`/`help`
     // never pay for the server or its native SQLite dependency.
-    const { startUp } = await import(new URL('../dist/api/up.js', import.meta.url));
-    const { resolvePortEnv } = await import(new URL('../dist/api/serve.js', import.meta.url));
-    const { ensureDbChoice } = await import(new URL('../dist/api/db-path.js', import.meta.url));
-    const host = process.env.TILL_HOST ?? '127.0.0.1';
-    const noOpen = process.argv.includes('--no-open') || process.env.TILL_NO_OPEN === '1';
-    let result;
-    let closingUp = false;
-    // A restart asked for before `startUp` has returned is queued and run as soon as it has (critic L3).
-    let restartQueued = false;
-    // D166 point 8: the Studio adopted an existing book (`POST /studio/adopt-book`, after the answer is
-    // out) and this process must come back on it, without a terminal. The book path is re-resolved on
-    // the next start (`resolveDbPath` reads the adopted book), so a restart is all it takes:
-    //   - under TILL.app (`TILL_SUPERVISED=app`, set by the app for its child), close and exit 75: the
-    //     app sees its server go and starts it again, then reloads its window signed in;
-    //   - otherwise (a terminal, a launcher), close (which frees the lock and the port), then start a
-    //     DETACHED successor with the same node, flags, arguments and environment plus TILL_NO_OPEN=1
-    //     (the tab that asked reloads itself), and exit 0. Being detached, the successor outlives the
-    //     terminal's job: stop it with the TILL icon's Quit or a plain kill, as any background server.
-    const restartUp = () => {
-      if (result === undefined) {
-        restartQueued = true;
-        return;
-      }
-      if (closingUp || !result.started) return;
-      closingUp = true;
-      const supervised = process.env.TILL_SUPERVISED === 'app';
-      result
-        .close()
-        .catch(() => {})
-        .then(async () => {
-          if (supervised) process.exit(75);
-          const { spawn } = await import('node:child_process');
-          try {
-            const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
-              detached: true,
-              stdio: 'inherit',
-              env: { ...process.env, TILL_NO_OPEN: '1' },
-            });
-            child.unref();
-          } catch (e) {
-            console.error(`till up: could not restart by itself (${e instanceof Error ? e.message : String(e)}). Start TILL again to open the adopted book.`);
-            process.exit(1);
-          }
-          console.error('till up: restarting to open the adopted book.');
-          process.exit(0);
-        });
-    };
-    try {
-      const port = resolvePortEnv(process.env.TILL_PORT);
-      // D166: the Studio link (a one-time ticket) goes to a terminal only, never into a log file.
-      // D166 point 8 (critic F1/F2): an adopted book that is missing, or that fails to open, starts the
-      // Studio on its "not reachable" page (an in-memory book that writes nowhere), never on another book.
-      const choice = ensureDbChoice();
-      result = await startUp({
-        dbPath: choice.path,
-        port,
-        host,
-        open: !noOpen,
-        announceStudioLink: process.stderr.isTTY === true,
-        onRestartRequested: restartUp,
-        ...(choice.source === 'adopted'
-          ? {
-              adoptedBook:
-                choice.adoptedUnavailable !== undefined
-                  ? { path: choice.adoptedUnavailable.path, unavailable: choice.adoptedUnavailable.reason }
-                  : { path: choice.path },
-            }
-          : {}),
-      });
-    } catch (e) {
-      console.error(e instanceof Error ? e.message : String(e));
-      process.exit(1);
-    }
-    if (restartQueued) restartUp();
-    if (!result.started) {
-      // A live instance already owns the machine: point at it, open the browser there, and exit 0.
-      // Starting a second scheduler on one database is the exact double-fire the lock prevents.
-      // The holder URL carries a one-time ticket derived from the key file (D166): print it to a
-      // terminal only, and open it through `openStudioLink`, which keeps it off every command line (D162).
-      const { redactStudioLink } = await import(new URL('../dist/api/up.js', import.meta.url));
-      const shown = process.stderr.isTTY === true ? result.holder.url : redactStudioLink(result.holder.url);
-      console.error(`till up: already running at ${shown} (pid ${result.holder.pid}). Opening it.`);
-      if (!noOpen) {
-        const { openStudioLink } = await import(new URL('../dist/api/up.js', import.meta.url));
-        openStudioLink(result.holder.url);
-      }
-      process.exit(0);
-    }
-    // The Studio opens through the #k= link (D162), which TILL.app and a terminal banner hand over (D166).
-    console.error(`till up: engine at ${result.url}${result.studioServed ? '' : ' (Studio not built)'}`);
-    console.error(`till up: MCP over HTTP at ${result.url}/mcp, REST at ${result.url}/api`);
-    const shutdownUp = () => {
-      if (closingUp) return;
-      closingUp = true;
-      result.close().finally(() => process.exit(0));
-    };
-    process.once('SIGINT', shutdownUp);
-    process.once('SIGTERM', shutdownUp);
+    const { guardUp } = await import(new URL('../dist/api/up-guard.js', import.meta.url));
+    await guardUp();
     break;
   }
 
@@ -334,6 +250,31 @@ switch (command) {
     }
     console.error('till settlement: validate <file> [--currency CHF], or schema');
     process.exit(2);
+    break;
+  }
+
+  case 'instance': {
+    // M01 US-M01.9 (D278.7): the host's way into the instance table, as the file holder. Opens the same book
+    // `till mcp` would, runs the verb in-process and closes it.
+    const { ensureDbChoice } = await import(new URL('../dist/api/db-path.js', import.meta.url));
+    const { SqliteStore } = await import(new URL('../dist/core/store/sqlite-store.js', import.meta.url));
+    const { runInstanceCli } = await import(new URL('../dist/api/instance-cli.js', import.meta.url));
+    const { systemClock } = await import(new URL('../dist/core/clock.js', import.meta.url));
+    const { systemIdGen } = await import(new URL('../dist/core/ids.js', import.meta.url));
+    const { refuseUpgrade } = await import(new URL('../dist/core/store/generation.js', import.meta.url));
+    let store;
+    try {
+      // A settings command never migrates a book: an older book is refused here and `till up` upgrades it, with
+      // its pre-upgrade copy (critic H1).
+      store = new SqliteStore({ location: ensureDbChoice().path, beforeUpgrade: refuseUpgrade('till instance') });
+    } catch (e) {
+      console.error(e instanceof Error ? e.message : String(e));
+      process.exit(1);
+    }
+    const answer = runInstanceCli(process.argv.slice(3), { store, clock: systemClock, ids: systemIdGen });
+    store.close();
+    (answer.code === 0 ? console.log : console.error)(answer.out);
+    process.exit(answer.code);
     break;
   }
 

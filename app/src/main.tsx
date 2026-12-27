@@ -5,6 +5,7 @@ import { RouterProvider } from 'react-router-dom';
 import './styles/global.css';
 import { TillClientProvider } from './lib/client-context';
 import { PrefsProvider } from './lib/prefs';
+import { SettingsLive } from './lib/SettingsLive';
 import { I18nProvider } from './i18n';
 import { ThemeProvider } from './app/theme';
 import { DensityProvider } from './app/density';
@@ -16,6 +17,7 @@ import { FeedbackProvider } from './components/FeedbackProvider';
 import { ErrorBoundary } from './app/ErrorBoundary';
 import { captureInviteDeepLink } from './app/identity';
 import { router } from './app/router';
+import { AddressWaits } from './surfaces/Setup/profile/AddressWaits';
 
 // M03 invite (N4b): capture `?invite=<token>` BEFORE the router renders. The index route redirects
 // `/` to the first rail surface with a string `to` and `replace`, which drops the query string, so
@@ -37,6 +39,8 @@ createRoot(root).render(
               Nothing above this line paints, so the order costs no flash; the store's boot cache
               answers the stored theme before the engine does. */}
           <PrefsProvider>
+            {/* D311 point 4: a setting changed in another tab or by the agent shows here without a reload. */}
+            <SettingsLive />
             <ThemeProvider>
               <DensityProvider>
                 {/* D178 point 14: the person's motion level, stamped on the root like the density. */}
@@ -53,6 +57,8 @@ createRoot(root).render(
                   <ErrorBoundary>
                     <RouterProvider router={router} />
                   </ErrorBoundary>
+                  {/* An address that is not stored yet outlives its page. */}
+                  <AddressWaits onOpen={(path) => void router.navigate(path)} />
                 </FeedbackProvider>
               </DensityProvider>
             </ThemeProvider>

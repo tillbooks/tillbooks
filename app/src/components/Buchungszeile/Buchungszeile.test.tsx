@@ -21,7 +21,7 @@ const WithPrefs = ({ store, children }: { store: ReturnType<typeof prefsStore>; 
   </TillClientProvider>
 );
 import { prefsStore } from '../../surfaces/Bank/test-prefs';
-import { accountCount, ruleColumnWords, ruleDisplayName, ruleEffectName, ruleMatchWords, type RuleShape } from './ruleEffect';
+import { accountCount, ruleColumnWords, ruleDisplayName, ruleEffectName, ruleHintWords, ruleMatchWords, type RuleShape } from './ruleEffect';
 
 const wrap = (node: ReactNode) => render(<I18nProvider>{node}</I18nProvider>);
 
@@ -65,7 +65,21 @@ describe('D215 point 3: a rule is named by what it books', () => {
     expect(ruleEffectName(t, rule, account, taxKind)).toBe('lines.rule.effectOne{"account":"6500 Büromaterial"}');
   });
 
-  it('bank.rule_name = label keeps the person\'s own label, else the counterparty; effect is the default', () => {
+  it('20.12.2026: `bank.rule_name = label_first` (the default) leads with the rule\'s own name, what it books is the second line', () => {
+    const rule: RuleShape = { outcome: 'legs', legs: [{ accountId: 'a6940', taxCode: null }], viaAccountId: null, label: 'Stripe Payments', counterpartyLabel: 'Stripe' };
+    for (const mode of ['label_first', undefined as unknown as string]) {
+      expect(ruleDisplayName(t, mode, rule, account, taxKind)).toBe('Stripe Payments');
+      expect(ruleHintWords(t, mode, rule, account, taxKind)).toBe('lines.rule.effectOne{"account":"6940 Bankspesen"}');
+    }
+    // No label: the counterparty, as the Buchungsregeln panel names it; no name at all: what it books.
+    expect(ruleDisplayName(t, 'label_first', { ...rule, label: null }, account, taxKind)).toBe('Stripe');
+    expect(ruleDisplayName(t, 'label_first', { ...rule, label: null, counterpartyLabel: null }, account, taxKind)).toBe('lines.rule.effectOne{"account":"6940 Bankspesen"}');
+    // `effect` and `label` keep their conditions as the second line; the closed row's column still says where the money goes.
+    expect(ruleHintWords(t, 'effect', rule, account, taxKind)).toBe(ruleMatchWords(t, rule));
+    expect(ruleColumnWords(t, 'label_first', rule, account, taxKind, 'spare')).toEqual({ code: '6940', words: 'Bankspesen' });
+  });
+
+  it('bank.rule_name = label keeps the person\'s own label, else the counterparty', () => {
     const rule: RuleShape = { outcome: 'legs', legs: [{ accountId: 'a6940', taxCode: null }], viaAccountId: null, label: null, counterpartyLabel: 'Hausbank' };
     expect(ruleDisplayName(t, 'label', rule, account, taxKind)).toBe('Hausbank');
     expect(ruleDisplayName(t, 'label', { ...rule, label: 'Kontoführung' }, account, taxKind)).toBe('Kontoführung');
@@ -200,6 +214,15 @@ describe('D215 point 2: the rule dropdown', () => {
     wrap(<BzRuleSelect party="" rules={[]} value={RULE_NONE} newRule={null} onPick={() => {}} />);
     fireEvent.click(screen.getByRole('combobox', { name: 'Regel' }));
     expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Keine Regel']);
+  });
+
+  it('20.12.2026: an applied rule that is not among the line\'s rules is listed and named, never "Keine Regel"', () => {
+    wrap(<BzRuleSelect party="Stripe" rules={[]} applied={{ id: 'p1', name: 'Stripe Payments', match: 'Aufgeteilt auf 4 Konten' }} value="rule:p1" newRule={null} onPick={() => {}} />);
+    const trigger = screen.getByRole('combobox', { name: 'Regel' });
+    expect(trigger).toHaveTextContent('Stripe Payments');
+    expect(trigger).not.toHaveTextContent('Keine Regel');
+    fireEvent.click(trigger);
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Stripe PaymentsAufgeteilt auf 4 Konten', 'Keine Regel']);
   });
 
   it('a line marked to be saved as a rule shows "Neue Regel" on its trigger', () => {

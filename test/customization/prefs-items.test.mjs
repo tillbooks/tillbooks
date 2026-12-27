@@ -16,8 +16,11 @@ import { fixture } from '../api/conformance-contract.mjs';
 const person = (fx, name, input) => getAction(name)?.run({ ...fx.deps, actor: 'studio' }, { workspaceId: fx.workspaceId, ...input });
 
 const ENUMS = {
+  'items.page_layout': [['workspace', 'classic'], 'workspace'],
   'items.record_open': [['page', 'sheet', 'row'], 'page'],
   'items.list_sort': [['name', 'sku', 'price', 'price_desc'], 'name'],
+  'items.categories_place': [['menu', 'side'], 'menu'],
+  'items.page_walk': [['list', 'all'], 'list'],
   'items.margin_view': [['margin', 'markup', 'both'], 'margin'],
   'items.variants_view': [['folded', 'open'], 'folded'],
   'items.stats_period': [['business_year', 'last_12_months', 'all'], 'business_year'],
@@ -47,7 +50,7 @@ test('the engine and the settings agree: the list sorts and the figure periods a
 test('the columns: a list with the options page default, every member a known column; the view: an id per company', () => {
   const cols = prefDef('items.list_columns');
   assert.deepEqual(cols?.schema, { type: 'json', root: 'array', maxBytes: 256 });
-  assert.deepEqual(cols?.default, ['sku', 'category', 'unit', 'price', 'tax_code']);
+  assert.deepEqual(cols?.default, ['sku', 'category', 'stock', 'unit', 'price']);
   assert.deepEqual(cols?.default, [...ITEM_LIST_COLUMNS_DEFAULT]);
   for (const c of ITEM_LIST_COLUMNS_DEFAULT) assert.ok(ITEM_LIST_COLUMNS.includes(c));
   const view = prefDef('items.list_view');
@@ -74,4 +77,35 @@ test('every value sets and reads back; an unknown value is refused; reset return
   assert.equal(person(fx, 'prefs_set', { key: 'items.list_columns', value: { sku: true } })?.ok, false, 'a list, not an object');
   assert.equal(person(fx, 'prefs_set', { key: 'items.list_view', value: 'sv_1' })?.ok, true);
   assert.equal(person(fx, 'prefs_set', { key: 'items.list_view', value: 'x'.repeat(65) })?.ok, false);
+});
+
+test('D324: the item page follows the company until a person chooses, and what they chose stays over it', () => {
+  const fx = fixture();
+  const pref = () => {
+    const p = person(fx, 'prefs_get', { key: 'items.page_layout' })?.pref;
+    return [p.value, p.default, p.isDefault];
+  };
+  const company = (/** @type {string} */ value) => person(fx, 'settings_set', { key: 'items.page_layout_default', value, reason: 'erfunden', idempotencyKey: `layout-${value}` });
+  assert.deepEqual(pref(), ['workspace', 'workspace', true]);
+  assert.equal(company('classic')?.ok, true);
+  assert.deepEqual(pref(), ['classic', 'classic', true], 'followed, not stored');
+  person(fx, 'prefs_set', { key: 'items.page_layout', value: 'workspace' });
+  assert.deepEqual(pref(), ['workspace', 'classic', false], "a person's own choice stands over the company's");
+  person(fx, 'prefs_reset', { key: 'items.page_layout' });
+  assert.deepEqual(pref(), ['classic', 'classic', true]);
+  assert.equal(company('nope')?.ok, false);
+});
+
+test('D324: the arrangement of the item page is one object, bounded at the most a preference may hold', () => {
+  const fx = fixture();
+  const d = prefDef('items.page_arrangement');
+  assert.deepEqual(d?.schema, { type: 'json', root: 'object', maxBytes: 16384 });
+  assert.deepEqual(d?.default, {});
+  assert.equal(d?.scope, 'person');
+  const kept = { cur: 'v1', views: [{ id: 'v1', name: 'Einkauf', b: [['lager', 0, 0, 12, 11, 2, 0]], f: ['base.category'] }] };
+  assert.equal(person(fx, 'prefs_set', { key: 'items.page_arrangement', value: kept })?.ok, true);
+  assert.deepEqual(person(fx, 'prefs_get', { key: 'items.page_arrangement' })?.pref.value, kept);
+  assert.equal(person(fx, 'prefs_set', { key: 'items.page_arrangement', value: [] })?.ok, false, 'an object, not a list');
+  assert.equal(person(fx, 'prefs_set', { key: 'items.page_arrangement', value: { a: 'x'.repeat(16384) } })?.ok, false, 'too big');
+  assert.deepEqual(person(fx, 'prefs_get', { key: 'items.page_arrangement' })?.pref.value, kept, 'a refusal changes nothing');
 });

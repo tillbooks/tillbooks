@@ -23,6 +23,7 @@ import { sequenceIdGen } from '../../dist/core/ids.js';
 import { createWorkspace } from '../../dist/core/setup/index.js';
 import { ledgerPorts } from '../../dist/core/ledger/index.js';
 import { lockPeriodSealed } from '../../dist/core/ledger/periods.js';
+import { settingsSet } from '../../dist/core/settings/settings.js';
 import { reverseEntry, reverseOwnedEntry } from '../../dist/core/ledger/reverseEntry.js';
 import {
   createAssetCategory,
@@ -37,6 +38,7 @@ import {
   assetDisposalPreview,
   assetLedgerGet,
   assetReconciliationReport,
+  assetReduceCost,
   assetTransactionReverse,
   assetDisposalSummary,
   assetAcquisitionSummary,
@@ -337,7 +339,7 @@ test('a BOOK FROM BEFORE D170: an even chain posts the mirror against the last l
 test('§H-PERIOD: a sealed today refuses and writes nothing', () => {
   const f = setup();
   const a = f.activeAsset();
-  assert.equal(lockPeriodSealed(f.ctx, { period: '2026-08', reason: 'vat_filed', idempotencyKey: 'lk' }).ok, true);
+  assert.equal(lockPeriodSealed(f.ctx, { period: '2026', reason: 'year_close', idempotencyKey: 'lk' }).ok, true);
   const j = f.journals();
   const t = f.txns();
   const r = f.reverse(a.id, a.txnId);
@@ -348,12 +350,24 @@ test('§H-PERIOD: a sealed today refuses and writes nothing', () => {
   assert.equal(f.asset(a.id).status, 'active');
 });
 
+test('§H-PERIOD: a filed VAT month takes the reversal of an acquisition that touches no VAT, and refuses it under the strict setting (D327)', () => {
+  const f = setup();
+  const a = f.activeAsset();
+  assert.equal(lockPeriodSealed(f.ctx, { period: '2026-08', reason: 'vat_filed', idempotencyKey: 'lk' }).ok, true);
+  assert.equal(settingsSet(f.ctx, { key: 'periods.vat_filed_lock', value: 'all', reason: 'Test', idempotencyKey: 's1' }).ok, true);
+  assert.equal(f.reverse(a.id, a.txnId).error, 'period_locked');
+  assert.equal(settingsSet(f.ctx, { key: 'periods.vat_filed_lock', value: 'closing_entries', reason: 'Test', idempotencyKey: 's2' }).ok, true);
+  const r = f.reverse(a.id, a.txnId);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  f.balanced();
+});
+
 test('§H-PERIOD on the adoption path: a sealed today refuses even when nothing would be posted', () => {
   // The A02 guard cannot catch this one (adoption posts nothing), so the pre-check is what bites.
   const f = setup();
   const a = f.activeAsset();
   assert.equal(reverseOwnedEntry(f.ctx, { entryId: a.entryId, date: '2026-05-31', idempotencyKey: 'legacy' }, OWNER).ok, true);
-  assert.equal(lockPeriodSealed(f.ctx, { period: '2026-08', reason: 'vat_filed', idempotencyKey: 'lk' }).ok, true);
+  assert.equal(lockPeriodSealed(f.ctx, { period: '2026', reason: 'year_close', idempotencyKey: 'lk' }).ok, true);
   const t = f.txns();
   const r = f.reverse(a.id, a.txnId);
   assert.equal(r.error, 'period_locked');
@@ -397,4 +411,22 @@ test('D204 assets: a transaction reverses with no reason; the compensating row a
   const after = n();
   assert.equal(assetTransactionReverse(A.ctx, { assetId: a.id, transactionId: a.txnId, idempotencyKey: 'd204' }).reversalEntryId, res.reversalEntryId);
   assert.equal(n(), after, 'a replay writes nothing');
+});
+
+test('M-A1: a price cut after the purchase is refused as an addition, and the way the refusal names works', () => {
+  const f = setup();
+  const a = f.activeAsset(1_200_000);
+  f.depreciate(a.id, '2026-02');
+  const j0 = f.journals();
+  const cut = assetAddCapitalisation(f.ctx, { assetId: a.id, date: '2026-03-05', amountRappen: -90_000, creditAccountId: f.acc('2000'), idempotencyKey: 'cut' });
+  assert.deepEqual([cut.error, cut.reason, cut.amountRappen], ['invalid_cost', 'negative_amount', -90_000]);
+  assert.ok(cut.hint.includes('asset_reduce_cost'));
+  assert.equal(f.journals(), j0);
+  const zero = assetAddCapitalisation(f.ctx, { assetId: a.id, date: '2026-03-05', amountRappen: 0, creditAccountId: f.acc('2000'), idempotencyKey: 'zero' });
+  assert.deepEqual([zero.error, zero.reason], ['invalid_cost', undefined], 'nothing is no price cut');
+  // The named way (US-H02.13): the run stays.
+  const refund = assetReduceCost(f.ctx, { assetId: a.id, date: '2026-03-05', amountRappen: 90_000, debitAccountId: f.acc('2000'), treatment: 'spread', idempotencyKey: 'refund' });
+  assert.equal(refund.ok, true, JSON.stringify(refund));
+  assert.equal(f.asset(a.id).acquisition_cost_rappen, 1_110_000);
+  f.balanced();
 });

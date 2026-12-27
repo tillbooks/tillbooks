@@ -14,6 +14,7 @@
 import localEn from './messages.en.json';
 import globalEn from '../../i18n/en.json';
 import { bookToday } from '../../lib/bookDay';
+import { periodTitle as vatPeriodTitle } from '../../lib/vatPeriodLabel';
 
 /** Mirrors the engine's `CHECKLIST_DERIVED_ITEM_STATUSES` (runs.ts): the stored triple plus `excluded`, derived, never stored. */
 export type ItemStatus = 'open' | 'done' | 'skipped' | 'excluded';
@@ -23,6 +24,8 @@ export interface CheckResultView {
   key: string;
   passed: boolean | null;
   count: number | null;
+  /** What waits in the year, per kind (`no_drafts_in_year`); empty for every other check. */
+  kinds?: YearDraftView[];
 }
 
 export interface SignoffView {
@@ -93,6 +96,8 @@ export interface ItemView {
   requiresEvidenceRef: boolean;
   prerequisiteItemIds: string[];
   dueAt: string | null;
+  /** The last day to submit the accounts to the organ that approves them; no due date of the item itself. */
+  submitBy: { date: string; onlyIfRegistered: boolean } | null;
   undeletable: boolean;
   status: ItemStatus;
   stale: boolean;
@@ -136,6 +141,9 @@ export interface RunView {
   createdBy: string | null;
   createdAt: string | null;
   abandonReason: string | null;
+  /** The book files no return for this period any more. `stands`: the run itself was not closed, so an answer on it can be taken back. */
+  superseded?: boolean;
+  stands?: boolean;
   nextItemId: string | null;
   openCount: number;
   doneCount: number;
@@ -176,12 +184,52 @@ const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is st
 const isStatus = (v: unknown): v is ItemStatus => v === 'open' || v === 'done' || v === 'skipped' || v === 'excluded';
 const isRunStatus = (v: unknown): v is RunStatus => v === 'open' || v === 'done' || v === 'abandoned';
 
+/** §H-ENUM: the kinds of record that can hold a year (`YEAR_DRAFT_KINDS`, `src/core/checklists/yearDrafts.ts`). Each has a word and a list. */
+export const YEAR_DRAFT_KINDS = [
+  'journal_entry',
+  'accrual',
+  'provision',
+  'vendor_bill',
+  'vendor_credit',
+  'expense_claim',
+  'inventory_valuation_run',
+  'stocktake_session',
+  'cycle_count_session',
+  'goods_receipt_doc',
+  'goods_receipt_doc_line',
+  'supplier_return',
+  'landed_cost_voucher',
+  'reconciliation_match',
+  'settlement_reading_row',
+  'settlement_feed_event',
+] as const;
+export type YearDraftKind = (typeof YEAR_DRAFT_KINDS)[number];
+
+/** What still waits in the year, per kind: how many, the first day of the year one of them waits on, and the day that one is dated. */
+export interface YearDraftView {
+  kind: YearDraftKind;
+  count: number;
+  oldest: string;
+  dated: string;
+}
+
+export function parseYearDrafts(raw: unknown): YearDraftView[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((r): YearDraftView[] => {
+    const k = rec(r);
+    const kind = YEAR_DRAFT_KINDS.find((known) => known === k?.kind);
+    const count = num(k?.count);
+    const oldest = str(k?.oldest);
+    return kind === undefined || count === null || oldest === null ? [] : [{ kind, count, oldest, dated: str(k?.dated) ?? oldest }];
+  });
+}
+
 function parseCheck(raw: unknown): CheckResultView | null {
   const c = rec(raw);
   if (c === null) return null;
   const key = str(c.key);
   if (key === null) return null;
-  return { key, passed: typeof c.passed === 'boolean' ? c.passed : null, count: num(c.count) };
+  return { key, passed: typeof c.passed === 'boolean' ? c.passed : null, count: num(c.count), kinds: parseYearDrafts(rec(c.detail)?.kinds) };
 }
 
 function parseSignoff(raw: unknown): SignoffView | null {
@@ -259,6 +307,7 @@ export function parseItem(raw: unknown): ItemView | null {
   if (!isStatus(i.status)) return null;
   const evidence = rec(i.evidence);
   const excludedBy = rec(i.excludedBy);
+  const submitBy = rec(i.submitBy);
   const severity = i.severity === 'block' || i.severity === 'warn' ? i.severity : null;
   return {
     runItemId,
@@ -275,6 +324,7 @@ export function parseItem(raw: unknown): ItemView | null {
     requiresEvidenceRef: i.requiresEvidenceRef === true,
     prerequisiteItemIds: strs(i.prerequisiteItemIds),
     dueAt: str(i.dueAt),
+    submitBy: submitBy === null || str(submitBy.date) === null ? null : { date: submitBy.date as string, onlyIfRegistered: submitBy.onlyIfRegistered === true },
     undeletable: i.undeletable === true,
     status: i.status,
     stale: i.stale === true,
@@ -334,6 +384,7 @@ export function parseRun(body: unknown): RunView | null {
     createdBy: str(b.createdBy),
     createdAt: str(b.createdAt),
     abandonReason: str(b.abandonReason),
+    ...(b.superseded === true ? { superseded: true, stands: b.abandonedAt === null } : {}),
     nextItemId: str(b.nextItemId),
     openCount: num(b.openCount) ?? items.filter((i) => i.status === 'open').length,
     doneCount: num(b.doneCount) ?? items.filter((i) => i.status === 'done').length,
@@ -398,11 +449,9 @@ export function parsePeriods(body: unknown): PeriodOption[] | null {
  * as `06/2026` (a month), and a bare year stays `2026`.
  */
 export function periodTitle(label: string): string {
-  const vat = /^(\d{4})-(Q[1-4]|H[12])$/.exec(label);
-  if (vat !== null) return `${vat[2]}/${vat[1]}`;
   const month = /^(\d{4})-(\d{2})$/.exec(label);
   if (month !== null) return `${month[2]}/${month[1]}`;
-  return label;
+  return vatPeriodTitle(label);
 }
 
 /** Today as an ISO day, on the book's calendar (`time.zone`), never UTC (engine-book-day EBD-7). */
@@ -469,6 +518,77 @@ export const SEAL_ITEM_ID = 'year_sealed';
 /** The typed bank balance the Q7 fallback reads (spec §10.5 item 6a). */
 export const BANK_TYPED_ITEM_ID = 'bank_balance_typed';
 
+/** One line of the bank point (spec G22 §12.1): an account of the chart in one currency against the bank. */
+export interface BankLineView {
+  /** How the engine's text names the line (§12.3): `1025 EUR`. */
+  key: string;
+  account: string;
+  currency: string;
+  booksMinor: number | null;
+  bankMinor: number | null;
+  from: string | null;
+  status: string;
+  name: string;
+  banks: { bankAccountId: string; name: string; iban: string | null }[];
+  /** A figure somebody typed that a later statement contradicts. */
+  typedMinor: number | null;
+  by: { kind: string; name: string | null } | null;
+  at: string | null;
+  note: string | null;
+  openBankLines: number;
+  /** Empty and never moved: shown on request, asked for nothing. */
+  quiet: boolean;
+  /** What to know before typing, a key of `closing.balances.hint`; null when the line needs none. */
+  hint: string | null;
+  /** Typed for other bank accounts than stand here now, or (`day`) from a statement read before the bank account was changed: it counts once somebody says it again. */
+  proposal: { minor: number; at: string | null; day: string | null } | null;
+}
+
+/**
+ * The lines a person is asked about, null when the answer has none: another validation, or a year sealed before §12.
+ * `all`: the empty accounts without a movement too, where the company shows them.
+ */
+export function bankLinesOf(figures: Record<string, unknown> | undefined, all = false): BankLineView[] | null {
+  if (!Array.isArray(figures?.lines)) return null;
+  const minor = (v: unknown): number | null => (typeof v === 'number' ? v : null);
+  return (figures.lines as Record<string, unknown>[])
+    .filter((l) => all || l.quiet !== true)
+    .map((l) => ({
+      key: str(l.key) ?? `${String(l.account).replace(/\s+/g, '')} ${String(l.currency)}`,
+      account: String(l.account),
+      currency: String(l.currency),
+      booksMinor: minor(l.booksMinor),
+      bankMinor: minor(l.bankMinor),
+      from: str(l.from),
+      status: String(l.status),
+      name: str(l.name) ?? '',
+      banks: (Array.isArray(l.banks) ? (l.banks as Record<string, unknown>[]) : []).map((b) => ({ bankAccountId: String(b.bankAccountId), name: str(b.bank) ?? str(b.name) ?? '', iban: str(b.iban) })),
+      typedMinor: minor(l.typedMinor),
+      by: l.by === undefined || l.by === null ? null : { kind: str(l.byKind) ?? 'unknown', name: str(l.byName) },
+      at: str(l.at),
+      note: str(l.note),
+      openBankLines: minor(l.openBankLines) ?? 0,
+      quiet: l.quiet === true,
+      hint: str(l.reason) ?? str(l.hint),
+      proposal: proposalOf(l.proposal),
+    }));
+}
+
+function proposalOf(raw: unknown): BankLineView['proposal'] {
+  const { minor, at, day } = (raw ?? {}) as Record<string, unknown>;
+  return typeof minor === 'number' ? { minor, at: str(at), day: str(day) } : null;
+}
+
+/** How the engine takes a figure (§12.3), for the lines still open, two at most: `1020 CHF 1234.50; 1025 EUR 1234.50`. */
+export function bankFigureExample(lines: readonly BankLineView[]): string {
+  const open = lines.filter((l) => l.status !== 'equal' && l.status !== 'confirmed');
+  const digits = (currency: string): number => new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  return (open.length > 0 ? open : lines)
+    .slice(0, 2)
+    .map((l) => `${l.key} ${(1234.5).toFixed(digits(l.currency))}`)
+    .join('; ');
+}
+
 /**
  * The rows whose due date is a statutory rule, rendered "Frist" (the article in the tooltip); every
  * other date is product pacing and reads "empfohlen bis". Mirrors the `deadlineRule` fields of the
@@ -493,6 +613,17 @@ export function autostartTemplateOf(createdBy: string | null): string | null {
  * lookup asks first and falls back silently. The en catalogues are the key sets (every locale mirrors
  * them, `test/guidance` and the i18n parity guard hold that).
  */
+/** What a refusal's sentence names: the open year in the way, else the period it is about. */
+export function refusalDetailOf(body: Record<string, unknown>): string | null {
+  return typeof body.openYear === 'string' ? body.openYear : typeof body.period === 'string' ? body.period : null;
+}
+
+/** The company's own steps a close still waits for (`own_steps_open`), by the names it gave them. */
+export function openStepsOf(body: Record<string, unknown>): string {
+  const steps = Array.isArray(body.steps) ? body.steps : [];
+  return steps.map((step) => (step as { title?: unknown }).title).filter((title) => typeof title === 'string').join(', ');
+}
+
 export function knownKey(key: string): boolean {
   const walk = (root: unknown): boolean => {
     let cursor: unknown = root;

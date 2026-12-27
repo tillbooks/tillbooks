@@ -86,7 +86,7 @@ function liveWorld({ transport = true } = {}) {
     .run(
       'CH4431999123000889012',
       'Muster Grafik GmbH',
-      JSON.stringify({ street: 'Bahnhofstrasse', buildingNo: '1', zip: '8001', town: 'Zürich', country: 'CH' }),
+      JSON.stringify({ street: 'Beispielweg', buildingNo: '7', zip: '9999', town: 'Müsterwil', country: 'CH' }),
       'CHE-123.456.789 MWST',
       workspaceId,
     );
@@ -96,7 +96,7 @@ function liveWorld({ transport = true } = {}) {
       `INSERT INTO contact (id, workspace_id, party_role, name, default_currency, payment_terms_days, created_at,
         email, address_street, address_house_no, address_zip, address_city, address_country)
        VALUES ('ct_1', ?, 'customer','Muster AG','CHF',0,'2026-07-16T00:00:00.000Z',
-        'kunde@example.ch','Musterweg','7','3000','Bern','CH')`,
+        'kunde@example.ch','Musterallee','23','9998','Beispielhausen','CH')`,
     )
     .run(workspaceId);
   // Terms 0 ("due immediately"), where this world had 30 when the golden QR payload was captured.
@@ -229,7 +229,7 @@ test('the invoice-artifacts fixture matches live get_document(include:[qr,pdf]),
  *
  * `ü` is U+00FC, inside Latin1 Supplement, so it is permitted outright: there is no QR-bill exception
  * to carve out here and the ASCII spelling was never required by the standard. IG v2.3 §4.3.3 caps
- * the creditor town at "Maximum 35 characters permitted", and "Zürich" is 6.
+ * the creditor town at "Maximum 35 characters permitted", and "Müsterwil" (an invented place) is 9.
  */
 test('the golden QR payload spells its creditor town with a real umlaut, within the IG charset', async () => {
   const { firstDisallowedQrChar } = await import('../../dist/core/sales/qrbill.js');
@@ -238,9 +238,9 @@ test('the golden QR payload spells its creditor town with a real umlaut, within 
 
   // Element 9 of the SPC block is the creditor's town (IBAN, address type, name, street, building
   // number, postal code, town...). Asserted by position so a shifted element cannot pass silently.
-  assert.equal(elements[9], 'Zürich', 'the creditor town must carry the umlaut, not "Zuerich"');
+  assert.equal(elements[9], 'Müsterwil', 'the creditor town must carry the umlaut, not "Muesterwil"');
   assert.ok(elements[9].length <= 35, 'IG v2.3: the creditor town is capped at 35 characters');
-  assert.ok(!fixture.qr.swissQrPayload.includes('Zuerich'), 'no ASCII transliteration survives in the payload');
+  assert.ok(!fixture.qr.swissQrPayload.includes('Muesterwil'), 'no ASCII transliteration survives in the payload');
 
   // Every element is inside §4.1.1. CR and LF are the element SEPARATOR, so this is checked per
   // element and not over the assembled payload, which necessarily contains them.

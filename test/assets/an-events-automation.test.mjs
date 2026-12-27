@@ -15,7 +15,8 @@ import assert from 'node:assert/strict';
 import { AUTOMATION_EVENT_IDS, automationEventDef } from '../../dist/core/automation/events.js';
 import { ATTENTION_PROVIDERS } from '../../dist/core/attention/index.js';
 import { createScheduler } from '../../dist/api/scheduler.js';
-import { lastEndedPeriod } from '../../dist/core/assets/autoRun.js';
+import { makeContext } from '../../dist/core/context.js';
+import { endedPeriods } from '../../dist/core/assets/autoRun.js';
 import { call, count, defineRule, runRows, workspace, workspaceWhereActorHolds, OWN_RULES } from '../automation/support.mjs';
 
 /** A category plus an ACTIVE asset bought on 10.02.2026 for CHF 12'000.00 over 12 months. */
@@ -300,11 +301,13 @@ test('an-perm-setup: off, a master-data role changes categories and methods as t
 // --- an-run-auto ----------------------------------------------------------------------------------
 
 test('an-run-auto: the last ended period follows the run frequency', () => {
-  assert.equal(lastEndedPeriod('monthly', '2026-07-16'), '2026-06');
-  assert.equal(lastEndedPeriod('monthly', '2026-01-05'), '2025-12');
-  assert.equal(lastEndedPeriod('quarterly', '2026-07-16'), '2026-Q2');
-  assert.equal(lastEndedPeriod('quarterly', '2026-02-01'), '2025-Q4');
-  assert.equal(lastEndedPeriod('yearly', '2026-07-16'), '2025');
+  const { deps, workspaceId } = workspace('an-p');
+  const ctx = makeContext(deps.store, { workspaceId, actor: 'studio', clock: deps.clock, ids: deps.ids });
+  const cases = [['monthly', '2026-07-16', '2026-06'], ['monthly', '2026-01-05', '2025-12'], ['quarterly', '2026-07-16', '2026-Q2'], ['quarterly', '2026-02-01', '2025-Q4'], ['yearly', '2026-07-16', '2025']];
+  for (const [frequency, day, period] of cases) {
+    setSetting(deps, workspaceId, 'assets.run_frequency', frequency);
+    assert.deepEqual(endedPeriods(ctx, day), [period]);
+  }
 });
 
 test('an-run-auto: off refuses and writes nothing; on prepares ONE draft, posts nothing, and Pendenzen points to it', () => {
@@ -363,4 +366,19 @@ test('an-run-auto: the tick prepares the draft as the owner seat under the setti
 test('an-run-auto and an-mnt-warranty: both queues are registered in Pendenzen', () => {
   const ids = ATTENTION_PROVIDERS.map((p) => p.queueId);
   assert.ok(ids.includes('asset_warranty_due') && ids.includes('asset_run_prepared'));
+});
+
+test('an-mnt-warranty: the clock itself reaches every open warranty in a book with several people, once each', () => {
+  const { deps, workspaceId, accId } = workspace('an-w9');
+  taskRule(deps, workspaceId, 'asset.warranty_due', 'Garantie {{asset.number}}');
+  for (const n of [1, 2, 3]) {
+    const id = activeAsset(deps, workspaceId, accId, `w9${n}`, { warrantyUntil: `2026-08-0${n}` });
+    assert.equal(acquire(deps, workspaceId, accId, id, `w9-${n}`).ok, true);
+  }
+  setSetting(deps, workspaceId, 'assets.warranty_reminder_days', 30);
+  assert.equal(call(deps, 'invite_member', { workspaceId, email: 'an-w9@muster.example', role: 'viewer', idempotencyKey: 'w9-i' }).ok, true);
+  const scheduler = createScheduler(deps);
+  scheduler.tickOnce();
+  scheduler.tickOnce();
+  assert.equal(tasksTitled(deps, workspaceId).length, 3);
 });

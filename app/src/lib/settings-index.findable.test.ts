@@ -184,3 +184,17 @@ describe('D216 W1, Tier 1: every setting and preference is found by its own word
     expect(oneEditApart('details', 'dxtxils')).toBe(false);
   });
 });
+
+describe('the owner’s ask of 21.12.2026: resizable columns are found by their own words', () => {
+  it('«Spaltenbreiten anpassen» and «Resize columns» find tables.column_resize first; «Spaltenbreiten» finds the widths row', () => {
+    for (const [locale, typed] of [['de-CH', 'Spaltenbreiten anpassen'], ['en', 'Resize columns']] as const) {
+      const idx = index(locale);
+      const target = idx.find((x) => x.id === 'tables.column_resize' && x.scope === 'person') as SettingsIndexEntry;
+      expect(target).toBeDefined();
+      expect(searchSettings(idx, typed)[0]?.entry.id).toBe('tables.column_resize');
+      expectFirst(idx, typed, target, 'label');
+    }
+    const de = index('de-CH');
+    expect(searchSettings(de, 'Spaltenbreiten').map((h) => h.entry.id)).toContain('tables.column_widths');
+  });
+});

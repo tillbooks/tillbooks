@@ -12,10 +12,11 @@
  * when that pass comes, and the way to owe that honestly is to consume it here first, which the
  * Anpassung surface's own preview does.
  */
-import { useId } from 'react';
+import { useId, useState } from 'react';
 
-import { formatMoney } from '../../i18n';
-import { Select } from '../../components/Select';
+import { formatMoney, useT } from '../../i18n';
+import { DateField } from '../../components/DateField';
+import { MultiSelect, Select } from '../../components/Select';
 
 /** One field definition, exactly as `list_field_defs` returns it. */
 export interface FieldDefDto {
@@ -25,6 +26,11 @@ export interface FieldDefDto {
   labelI18n: Record<string, string>;
   type: string;
   options: string[] | null;
+  /**
+   * K0 fix-field-options: options a define dropped while records still held them (present only when there are any).
+   * A record that holds one keeps it; it is never offered to a record that does not.
+   */
+  retiredOptions?: string[];
   required: boolean;
   defaultValue: unknown;
   sort: number;
@@ -59,6 +65,30 @@ export function labelFor(def: FieldDefDto, locale: string): string {
   return def.labelI18n[locale] ?? def.labelI18n['en'] ?? def.key;
 }
 
+/**
+ * A number while it is typed: the text stays as the person writes it for as long as it means the value the host holds.
+ * Written back at every key it would change under the caret: 77 became 7.00 after the first 7 and 7.01 after the second,
+ * and 1.05 lost its zero. The stored form shows when the field is left.
+ */
+function NumberInput({ value, show, read, onChange, ...input }: { id: string; disabled: boolean; required: boolean; step?: string; value: unknown; show: (n: number) => string; read: (n: number) => number; onChange: (value: number | null) => void }) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const meant = (text: string): number | null => (text === '' ? null : read(Number(text)));
+  const held = typeof value === 'number' ? value : null;
+  return (
+    <input
+      className="field"
+      {...input}
+      type="number"
+      value={typed !== null && meant(typed) === held ? typed : held === null ? '' : show(held)}
+      onChange={(e) => {
+        setTyped(e.currentTarget.value);
+        onChange(meant(e.currentTarget.value));
+      }}
+      onBlur={() => setTyped(null)}
+    />
+  );
+}
+
 export function CustomFieldRow({
   def,
   value,
@@ -68,7 +98,13 @@ export function CustomFieldRow({
   onChange,
 }: CustomFieldRowProps) {
   const inputId = useId();
+  const t = useT();
   const label = labelFor(def, locale);
+  // K0 critic M3: the retired options THIS record still holds stay in its control, marked retired, so the record shows
+  // its value and an edit of another choice sends it back instead of silently dropping it. Never offered to others.
+  const retiredWord = t('customization.fields.retiredOption');
+  const heldValues = typeof value === 'string' ? [value] : Array.isArray(value) ? (value as unknown[]).filter((v): v is string => typeof v === 'string') : [];
+  const heldRetired = (def.retiredOptions ?? []).filter((o) => heldValues.includes(o) && !(def.options ?? []).includes(o));
   const common = { id: inputId, disabled, required: def.required };
 
   function control() {
@@ -85,51 +121,32 @@ export function CustomFieldRow({
         );
       case 'number':
         return (
-          <input
-            className="field"
-            {...common}
-            type="number"
-            value={typeof value === 'number' ? String(value) : ''}
-            onChange={(e) => onChange(e.currentTarget.value === '' ? null : Number(e.currentTarget.value))}
-          />
+          <NumberInput {...common} value={value} show={String} read={Number} onChange={onChange} />
         );
       case 'money':
         // A money field is an integer RAPPEN count on the wire and a franc amount on screen. The
         // conversion happens once, here at the edge (P11/P2), and never in storage: entering 12.35
         // stores 1235, and a value that cannot be expressed in whole Rappen is not representable.
         return (
-          <input
-            className="field"
-            {...common}
-            type="number"
-            step="0.01"
-            value={typeof value === 'number' ? (value / 100).toFixed(2) : ''}
-            onChange={(e) =>
-              onChange(e.currentTarget.value === '' ? null : Math.round(Number(e.currentTarget.value) * 100))
-            }
-          />
+          <NumberInput {...common} step="0.01" value={value} show={(n) => (n / 100).toFixed(2)} read={(x) => Math.round(x * 100)} onChange={onChange} />
         );
       case 'date':
         return (
-          <input
-            className="field"
-            {...common}
-            type="date"
-            value={typeof value === 'string' ? value : ''}
-            onChange={(e) => onChange(e.currentTarget.value === '' ? null : e.currentTarget.value)}
-          />
+          <DateField {...common} value={typeof value === 'string' && value !== '' ? value : null} onChange={(iso) => onChange(iso)} />
         );
       case 'select':
         // Single-choice: the shared <Select> (a styled combobox), so the open list is the Brass
-        // popover and not the OS-painted native menu.
+        // popover and not the OS-painted native menu. An optional value is taken out by a worded line at the end,
+        // never by an empty one at the top; a required field offers no way out.
         return (
           <Select
             id={inputId}
             value={typeof value === 'string' ? value : ''}
             onChange={(v) => onChange(v === '' ? null : v)}
             options={[
-              { value: '', label: '' },
               ...(def.options ?? []).map((option) => ({ value: option, label: option })),
+              ...heldRetired.map((option) => ({ value: option, label: option, hint: retiredWord })),
+              ...(def.required ? [] : [{ value: '', label: t('customization.fields.noOption') }]),
             ]}
             disabled={disabled}
             required={def.required}
@@ -137,23 +154,20 @@ export function CustomFieldRow({
           />
         );
       case 'multiselect':
-        // Left native on purpose: the shared <Select> is single-choice, and a <select multiple> is a
-        // different control (multiple concurrent values). Migrating it would change its behaviour.
         return (
-          <select className="field custom-field-multi"
-            {...common}
-            multiple
-            value={Array.isArray(value) ? (value as string[]) : []}
-            onChange={(e) =>
-              onChange([...e.currentTarget.selectedOptions].map((option) => option.value))
-            }
-          >
-            {(def.options ?? []).map((option) => (
-              <option key={option} value={option}>
-                {option}
-              </option>
-            ))}
-          </select>
+          <MultiSelect
+            id={inputId}
+            values={heldValues}
+            onChange={onChange}
+            options={[
+              ...(def.options ?? []).map((option) => ({ value: option, label: option })),
+              ...heldRetired.map((option) => ({ value: option, label: option, hint: retiredWord })),
+            ]}
+            placeholder={t('customization.fields.noOption')}
+            disabled={disabled}
+            required={def.required}
+            ariaLabel={label}
+          />
         );
       default:
         // text, contact_ref, entity_ref: all carry a string id or free text on the wire.

@@ -5,8 +5,8 @@
    ONE ROW, no taller than a list's head without the filter (the owner, 04.12.2026: "tons of dead space for nothing").
    Every control in the head keeps its 32px target but overhangs the line by 8px above and below (negative block
    margins), so the row is as high as its text, or as the tick box where a list has one, exactly as before D262.
-   Nothing changes a column's width either: the arrow keeps its room while unsorted, and the filter takes only the room
-   its cell already has (`contain: inline-size`). The head costs a column as little width as it can: the sort button's
+   The arrow keeps its room while unsorted, and the filter takes only the room its cell already has (`contain:
+   inline-size`); a list whose row has spare room gives the column of an active filter what its words lack. The head costs a column as little width as it can: the sort button's
    and the funnel's 32px targets overhang sideways too, so a narrow date column grows by the arrow and the funnel's
    glyph only and the bank's text keeps its room (the owner, 04.12.2026: "where's the booking text?"). Tokens only. */
 
@@ -75,6 +75,13 @@
 .hf-label {
   flex: none;
   font-weight: 500;
+  white-space: nowrap;
+}
+
+/* The currency every figure of the column is in. */
+.hf-unit {
+  flex: none;
+  margin-left: var(--t-space-0-5);
   white-space: nowrap;
 }
 
@@ -151,6 +158,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* While a list with spare room asks how much its words want (`useListWidths`). */
+.hf-active[data-asks] {
+  container: none;
+  flex: none;
 }
 
 /* Too little room for the value and its cross: the filled funnel alone says the column is filtered, its words on hover
@@ -462,7 +475,8 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  max-width: 240px;
+  /* Never wider than the strip up to its fade: its words end in «…», not under what stands beside it. */
+  max-width: min(240px, 100%);
   min-height: 36px;
   padding-left: var(--t-space-1);
   border-radius: var(--t-radius-full);
@@ -536,6 +550,12 @@
    is set. */
 .hf-phone-only {
   display: inline-flex;
+}
+
+/* A sort or a filter is set: the same mark as on a set chip. */
+.hf-phone-only .icon-button.hf-funnel--on {
+  background: var(--t-bg-soft);
+  box-shadow: inset 0 0 0 1px var(--t-border-strong);
 }
 
 @media (min-width: 720px) {

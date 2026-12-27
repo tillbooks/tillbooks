@@ -5,13 +5,12 @@
   "help": {
     "Environments": {
       "title": "Environments",
-      "body": "An environment is a self-contained copy of TILL with its own data and its own code channel. It lets you work against realistic data without ever touching the real books.\n\nData flows down only (from main into test, from test into develop), code flows up only. main is the live environment and is protected against reset, overwrite and deletion.\n\nA copy out of main is a raw, unmasked copy with real personal data, so only a person can make one. Bank and access secrets are neutralised unless the owner keeps them, so a copy cannot trigger real payments by default. Pseudonymised copies return once the masking is rebuilt.",
+      "body": "An environment is a TILL of its own with its own data. It lets you practise on realistic data without ever touching the real books.\n\nData flows one way only: from the real books into the test, from the test into practice. The real books are protected against reset, overwriting and deletion.\n\nA copy of the real books carries the real names, so only a person can make one. Bank and access keys are disabled unless the owner keeps them, so a copy normally triggers no real payments. Copies with replaced names come back later.",
       "docsPath": "self-hosting/served-access"
     }
   },
   "env": {
     "title": "Environments",
-    "subtitle": "Your main, test and develop environments and every named environment in one place.",
     "create": "Create environment",
     "tiers": {
       "heading": "Standard environments",
@@ -30,21 +29,10 @@
     },
     "col": {
       "name": "Name",
-      "codeChannel": "Code channel",
       "dataPolicy": "Data",
       "guard": "Protection",
       "lastRefresh": "Last refreshed",
       "size": "Size"
-    },
-    "policy": {
-      "synthetic": "Synthetic",
-      "copy": "Copy",
-      "live": "Live"
-    },
-    "policyLong": {
-      "synthetic": "Synthetic (built from a seed)",
-      "copy": "Copy from a source",
-      "live": "Live (real books)"
     },
     "guard": {
       "protected": "Protected",
@@ -58,12 +46,8 @@
     "badge": {
       "current": "Active",
       "readOnly": "Read only",
-      "missing": "Data root missing"
-    },
-    "sanitizeBadge": {
-      "raw": "raw (1:1)",
-      "pseudonymize": "pseudonymised",
-      "structure_synthetic": "masked, amounts scaled"
+      "empty": "Still empty",
+      "gone": "Data missing"
     },
     "row": {
       "open": "Open",
@@ -75,11 +59,11 @@
     },
     "never": "Never",
     "loadError": "The environment list could not be read.",
-    "integrityError": "The landscape file failed its integrity check. It may have been edited by hand. Nothing was changed.",
+    "integrityError": "The list of environments was changed outside TILL and can no longer be read. Nothing was changed.",
     "noWorkspaceHint": "Select a workspace first, then you can manage the environments.",
     "reload": "Reload",
     "emptyTitle": "Create your first test environment",
-    "emptyHint": "So far there is only main, your live environment. Copy it into a test environment to practise safely on real data.",
+    "emptyHint": "So far there are only your real books. Copy them into an environment and practise there.",
     "feedback": {
       "created": "Environment “{name}” created.",
       "reset": "Environment “{name}” reset.",
@@ -89,51 +73,52 @@
       "dismiss": "Dismiss"
     },
     "error": {
-      "environment_protected": "main is protected. This action is not possible against main.",
+      "environment_protected": "The real books are protected. This is not possible here.",
       "standard_tier": "“{name}” is a fixed tier. Reset it instead of deleting it.",
       "environment_active": "“{name}” is currently active. Switch to another environment first.",
       "environment_exists": "An environment “{name}” already exists. Refresh it or choose another name.",
       "environment_not_found": "This environment was not found.",
-      "data_root_is_main": "This data root points at main. Another environment may not do that.",
-      "data_root_collision": "This data root already belongs to “{collidesWith}”.",
+      "data_root_is_main": "The real books are stored there. Another environment may not use them.",
+      "data_root_collision": "This storage place already belongs to “{collidesWith}”.",
+      "ledger_unreadable": "TILL cannot read one of the storage places, so it does not know which books are stored there. Nothing was changed. Check that you may open the folders of your environments, then try again.",
       "source_unreachable": "The source “{source}” is not reachable. Try again once it is up.",
       "mandate_not_found": "The mandate “{mandate}” was not found in the source.",
-      "target_is_main": "main is protected and cannot be a target.",
-      "unknown_seed": "That seed does not exist.",
-      "seed_failed": "The seed failed in the “{phase}” phase. The prior environment is unchanged.",
-      "phase_b_not_implemented": "The copy and sanitize path lands with Phase B. Synthetic and live environments can already be created and reset.",
+      "target_is_main": "The real books are protected and cannot be a target.",
+      "unknown_seed": "That sample data does not exist.",
+      "seed_failed": "The sample data could not be loaded. The prior environment is unchanged.",
+      "phase_b_not_implemented": "A copy cannot be created this way. Create the environment with sample data, then copy into it with Refresh.",
       "invalid_input": "An input was invalid. Please check the fields.",
       "swap_refused": "The new version could not be put in place safely. The environment is unchanged.",
       "target_in_use": "“{name}” is open right now. If it is the active environment, switch to another environment first; otherwise quit the program using it and try again. Nothing was changed.",
       "target_data_missing": "The ledger of “{name}” is missing. Rebuild the environment with Reset or a full copy, then copy the mandate.",
       "target_backup_failed": "An older TILL wrote the ledger of “{name}”, and TILL could not save a backup copy of it to {folder} first: {cause}. Nothing was changed. Free up disk space or make that folder writable, then copy again.",
       "copy_gate_failed": "The copy failed its final check and was discarded. The target is unchanged.",
-      "masked_copy_unavailable": "Masked copies are switched off, because they can still carry real data. They return once the masking is rebuilt. Copy raw, or switch them on in the settings. Nothing was changed.",
-      "raw_copy_needs_person": "A raw copy carries the real books verbatim. Only a person can make one, not the agent. Nothing was changed.",
+      "masked_copy_unavailable": "Copies with replaced names are switched off, because they can still carry real data. Copy with real names, or switch them on in the settings. Nothing was changed.",
+      "raw_copy_needs_person": "This copy carries the real books with real names. Only a person can make one, not the agent. Nothing was changed.",
       "generic": "The action could not be completed. Nothing was changed."
     },
     "create_dialog": {
       "title": "Create environment",
-      "lead": "Create a new environment with its own data and its own code channel. main stays untouched.",
+      "lead": "A new environment with its own data. The real books stay untouched.",
       "name": {
         "label": "Name",
         "placeholder": "e.g. test-migration",
-        "hint": "A short name with no slashes. It is also the folder name of the data root."
+        "hint": "A short name with no slashes. The folder with the data has the same name."
       },
       "policy": {
         "label": "Data",
-        "synthetic": "Synthetic (from a seed)",
-        "copy": "Copy from a source (Phase B)",
-        "live": "Live (empty books)",
-        "copyNote": "The copy path with sanitization lands with Phase B. Until then, use the Refresh action on an existing environment."
+        "synthetic": "Sample data",
+        "copy": "Copy",
+        "live": "Empty books",
+        "copyNote": "Create the environment with sample data, then copy into it with Refresh."
       },
       "seed": {
-        "label": "Seed",
-        "hint": "Which synthetic data is loaded. The default is the Seeblick sample ledger."
+        "label": "Sample data",
+        "hint": "Which sample data is loaded. Without an entry it is the Seeblick sample books."
       },
       "codeChannel": {
-        "label": "Code channel",
-        "hint": "The git branch this environment pins. The default is its own name."
+        "label": "Program version",
+        "hint": "Which version of TILL runs here. Without an entry it has the name of the environment."
       },
       "runtime": {
         "label": "Runtime",
@@ -146,9 +131,9 @@
       "plan": {
         "name": "Name",
         "policy": "Data",
-        "seed": "Seed",
-        "codeChannel": "Code channel",
-        "dbPath": "Data root"
+        "seed": "Sample data",
+        "codeChannel": "Program version",
+        "dbPath": "Stored in"
       },
       "confirm": "Create"
     },
@@ -156,9 +141,9 @@
       "title": "Copy and replace",
       "lead": "The data from “{source}” replaces “{target}”. {sanitizeSentence}",
       "sanitizeSentence": {
-        "raw": "Names, addresses and IBANs are copied as-is. Bank and access secrets are still neutralised.",
-        "pseudonymize": "Every text is masked and stored files are left out. Bank and access secrets are neutralised.",
-        "structure_synthetic": "Every text is masked and every amount is multiplied by 7, so proportions stay visible. Bank and access secrets are neutralised."
+        "raw": "Names, addresses and IBANs are copied as they are. Bank and access keys are still disabled.",
+        "pseudonymize": "Every text is replaced and stored files are left out. Bank and access keys are disabled.",
+        "structure_synthetic": "Every text is replaced and every amount is multiplied by 7, so proportions stay visible. Bank and access keys are disabled."
       },
       "oneWay": "This is one-way: the data in “{target}” is replaced. On failure, “{target}” stays unchanged.",
       "source": {
@@ -167,7 +152,7 @@
       },
       "target": {
         "label": "Target",
-        "hint": "Which environment is replaced. main cannot be a target."
+        "hint": "Which environment is replaced. The real books cannot be a target."
       },
       "scope": {
         "label": "Scope",
@@ -177,16 +162,16 @@
         "mandatePlaceholder": "Choose a mandate"
       },
       "sanitize": {
-        "label": "Masking",
-        "raw": "Raw (1:1 copy)",
-        "pseudonymize": "Pseudonymised (recommended)",
-        "structure_synthetic": "Masked, amounts scaled"
+        "label": "Names",
+        "raw": "Real names",
+        "pseudonymize": "Names replaced (recommended)",
+        "structure_synthetic": "Names and amounts replaced"
       },
       "phases": {
         "label": "Sequence",
-        "snapshot": "Snapshot the source",
-        "restore": "Restore into the target",
-        "sanitize": "Mask",
+        "snapshot": "Read the source",
+        "restore": "Write to the target",
+        "sanitize": "Replace names and keys",
         "verify": "Verify",
         "pending": "pending",
         "running": "running",
@@ -194,24 +179,24 @@
       },
       "override": {
         "summary": "Advanced options",
-        "rawWarning": "A raw 1:1 copy contains real personal data. Type the target name to confirm.",
+        "rawWarning": "This copy contains real personal data. Type the target name to confirm.",
         "retainSecrets": "Keep bank and access secrets (owner only)",
-        "retainSecretsWarning": "Kept secrets can reach real banks and move real money. Only for a genuine full-fidelity debug.",
+        "retainSecretsWarning": "Kept keys can reach real banks and move real money. Only for a fault that cannot be found otherwise.",
         "confirmName": "Target name to confirm",
         "confirmNamePlaceholder": "Type {name}"
       },
       "submit": "Copy and replace",
       "cancel": "Cancel",
       "running": "Copying",
-      "summary": "{workspaces} workspaces copied, {masked} fields masked.",
+      "summary": "{workspaces} sets of books copied, {masked} fields replaced.",
       "toTarget": "To “{target}”"
     },
     "reset_dialog": {
       "title": "Reset “{name}”",
-      "lead": "“{name}” is wiped and rebuilt from its data policy. The rebuild happens alongside and is swapped in only on success, so “{name}” stays unchanged on failure.",
+      "lead": "“{name}” is emptied and rebuilt. On failure “{name}” stays unchanged.",
       "seed": {
-        "label": "Seed",
-        "hint": "Which synthetic data is reloaded."
+        "label": "Sample data",
+        "hint": "Which sample data is loaded again."
       },
       "planTitle": "This will be reset",
       "confirm": "Reset",
@@ -219,35 +204,34 @@
     },
     "delete_dialog": {
       "title": "Delete “{name}”",
-      "lead": "The data root of “{name}” and its landscape entry are removed. This cannot be undone.",
+      "lead": "“{name}” is deleted with all its data. This cannot be undone.",
       "planTitle": "This will be removed",
-      "dataRoot": "Data root",
+      "dataRoot": "Stored in",
       "confirm": "Delete",
       "cancel": "Cancel"
     },
     "detail": {
       "title": "Environment “{name}”",
-      "codeChannel": "Code channel",
+      "codeChannel": "Program version",
       "dataPolicy": "Data",
       "guard": "Protection",
       "runtime": "Runtime",
       "tierRank": "Rank",
       "source": "Source",
-      "sanitization": "Masking",
-      "seed": "Seed",
+      "seed": "Sample data",
       "created": "Created",
       "lastRefresh": "Last refreshed",
-      "dbPath": "Data root",
+      "dbPath": "Stored in",
       "size": "Size",
       "drift": {
-        "label": "Code-channel check",
+        "label": "Program version checked",
         "none": "No difference",
-        "drifted": "Drifted: built from “{built}”",
+        "drifted": "Differs: runs “{built}”",
         "unknown": "Unknown"
       },
-      "verifyTitle": "Check the masking",
-      "verifyHint": "Copy again masked if this environment might hold real personal data from main.",
-      "verifyAction": "Refresh and mask",
+      "verifyTitle": "Check the names",
+      "verifyHint": "Copy again with replaced names if this environment might hold real personal data.",
+      "verifyAction": "Refresh and replace names",
       "switch": "Set active",
       "readOnlyNote": "This environment is read-only.",
       "close": "Close",
@@ -262,8 +246,20 @@
       "test": "Test",
       "served": "Hosted",
       "readOnlyServed": "read only (served)",
-      "missing": "Environment not found, back to develop."
+      "missing": "Environment not found, back to “Practice”."
     },
-    "manageDenied": "You need the “landscape.manage” right for that."
+    "tier": {
+      "main": "Real books",
+      "test": "Test",
+      "develop": "Practice"
+    },
+    "data": {
+      "live": "Real",
+      "synthetic": "Sample data",
+      "raw": "Copy, real names",
+      "pseudonymize": "Copy, names replaced",
+      "structure_synthetic": "Copy, names and amounts replaced"
+    },
+    "needsRight": "You need the right “{right}” for this."
   }
 }

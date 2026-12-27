@@ -50,11 +50,16 @@ function digest(db) {
  * a draft-only schedule, a rename). These turn it into the shape its rule governs.
  */
 const GOVERNED_SHAPE = {
-  checklist_item_complete: (input) => ({ ...input, evidence: { kind: 'filed_attestation', filedOn: '2026-07-10' } }),
+  checklist_item_complete: (input) => ({ ...input, evidence: { kind: 'filed_attestation' } }),
   create_recurring_schedule: (input) => ({ ...input, autoIssue: true }),
   update_recurring_schedule: (input) => ({ ...input, patch: { ...(input.patch ?? {}), autoIssue: true } }),
   // D234 W2: a pause is governed only with a resume day.
   pause_recurring_schedule: (input) => ({ ...input, resumeOn: '2026-10-01' }),
+  // Stopping a recurring supplier bill is free; resuming one is governed.
+  pause_bill_series: (input, fx) => (asPerson(fx, 'pause_bill_series', { ...input, idempotencyKey: 'gs-pbs' }), { ...input, pause: false }),
+  // A VAT code changes freely until recurring bookings are set up: here a daily pull of sales.
+  vat_code_upsert: (input, fx) => (asPerson(fx, 'vat_code_upsert', { ...input, idempotencyKey: 'gs-vcu' }), standingOrder(fx), { ...input, validFrom: '2026-12-01' }),
+  vat_code_reactivate: (input, fx) => (asPerson(fx, 'vat_code_deactivate', { code: input.code }), standingOrder(fx), input),
   update_bank_account: (input) => ({ ...input, iban: 'CH5604835012345678009' }),
   set_creditor_profile: (input) => ({ ...input, iban: 'CH5604835012345678009' }),
   // D161.3: the MWST number is the governed input of update_company_profile.
@@ -62,7 +67,63 @@ const GOVERNED_SHAPE = {
   // N04 (D183): mode post is human-only (refused before any draft, under every dial); an agent proposes a
   // schedule that proposes, which is the governed input it drafts.
   set_vorlage_schedule: (input) => ({ ...input, mode: 'propose' }),
+  // D01 §13 (A07b): only an act that frees blocked goods is governed, so the goods are blocked first.
+  lot_set_status: (input, fx) => (asPerson(fx, 'lot_set_status', { lotId: input.lotId, status: 'held' }), { ...input, status: 'open' }),
+  lot_update: (input, fx) => (asPerson(fx, 'lot_update', { lotId: input.lotId, patch: { expiryDate: '2026-01-31' } }), { ...input, patch: { expiryDate: '2027-01-31' } }),
+  serial_set_status: (input, fx) => (asPerson(fx, 'serial_set_status', { serialId: input.serialId, status: 'scrapped' }), { ...input, status: 'available' }),
+  po_reopen: (input, fx) => (fx.deps.store.db.prepare('UPDATE purchase_order SET dropship = 1 WHERE id = ?').run(input.poId), input),
+  // D01 §13: an order is governed only when the call lifts the company's rule on what is free.
+  sales_order_confirm: (input, fx) => ({ ...input, ...oversellRefused(fx), allowMoreThanFree: true, overrideReason: 'Nachschub ist zugesagt' }),
+  sales_order_update: (input, fx) => ({ ...input, ...oversellRefused(fx), allowMoreThanFree: true, overrideReason: 'Nachschub ist zugesagt' }),
+  // J01 US-J01.20: only what a person named is governed: they name the lots, the agent takes them away.
+  sales_order_reserve_lots: (input, fx) => (asPerson(fx, 'sales_order_reserve_lots', { soLineId: input.soLineId, lots: input.lots }), { ...input, lots: [] }),
+  // D03 US-D03.43: a call-off past its agreement lifts the company's rule, which refuses by default.
+  sales_agreement_call_off: (input) => ({ ...input, lines: input.lines.map((l) => ({ ...l, quantityMilli: 999000 })), allowMoreThanAgreed: true, overrideReason: 'Der Kunde braucht mehr' }),
+  // D03 US-D03.43: only a change that gives more is governed, and only opening one again.
+  sales_agreement_save: (input, fx) => {
+    const { agreement, lines } = fx.call('sales_agreement_save', { ...input, idempotencyKey: 'scene-agreement' });
+    return { workspaceId: input.workspaceId, agreementId: agreement.id, lines: lines.map((l) => ({ agreementLineId: l.id, unitPriceMinor: 1 })), idempotencyKey: input.idempotencyKey };
+  },
+  sales_agreement_close: (input, fx) => (asPerson(fx, 'sales_agreement_close', { agreementId: input.agreementId }), { ...input, reopen: true }),
+  // D00 US-D00.4: a segment change is governed when a price list names the segment.
+  contacts_tag: (input, fx) => ({ ...input, segments: [pricedSegment(fx)] }),
+  update_contact: (input, fx) => ({ ...input, patch: { ...input.patch, segments: [pricedSegment(fx)] } }),
+  // C00 US-C00.40: a template is governed when every new customer takes it.
+  contact_template_save: (input, fx) => ({ ...input, templateId: defaultTemplate(fx) }),
 };
+
+function defaultTemplate(fx) {
+  const made = getAction('contact_template_save').run({ ...fx.deps, actor: 'studio' }, { workspaceId: fx.workspaceId, name: 'Laden', idempotencyKey: 'scene-template' });
+  asPerson(fx, 'settings_set', { key: 'contacts.default_template', value: made.template.id, reason: 'Neue Kunden' });
+  return made.template.id;
+}
+
+/** A call a person makes to set the scene. */
+function asPerson(fx, verb, input) {
+  const r = getAction(verb).run({ ...fx.deps, actor: 'studio' }, { workspaceId: fx.workspaceId, ...input, idempotencyKey: `scene-${verb}` });
+  assert.equal(r.ok, true, JSON.stringify(r));
+}
+
+/** A source the scheduler books from every day. */
+function standingOrder(fx) {
+  fx.deps.store.db
+    .prepare("INSERT INTO settlement_source (id, workspace_id, source_system, source_processor, base_url, from_date, updated_by, updated_at) VALUES ('src_beispiel', ?, 'shop', 'karte', 'https://shop.example', '2026-01-01', 'studio', '2026-01-01T00:00:00.000Z')")
+    .run(fx.workspaceId);
+}
+
+/** The company refuses to promise more than is free: only then is the exception a governed act. */
+function oversellRefused(fx) {
+  asPerson(fx, 'settings_set', { key: 'stock.oversell', value: 'refuse' });
+  return {};
+}
+
+/** A segment with a price list that prices an item (synthetic). */
+function pricedSegment(fx) {
+  const item = fx.call('create_item', { name: 'Musterartikel', defaultUnitPriceMinor: 1000, idempotencyKey: 'seg-item' });
+  const list = fx.call('price_lists_upsert', { name: 'Grosskunden', segment: 'Grosskunde', idempotencyKey: 'seg-list' });
+  fx.call('price_lists_set_price', { priceListId: list.priceList.id, itemId: item.item.id, priceMinor: 900, validFrom: '2026-01-01', idempotencyKey: 'seg-price' });
+  return 'Grosskunde';
+}
 
 /**
  * D161: a governed verb whose A24 capability the governed seat can never hold (A24 step 0 denies it
@@ -78,11 +139,14 @@ const NEVER_HELD_BY_THE_SEAT = { agent_prose_delete: 'manage_agent_dial' };
  */
 const TOKEN_FIELD = { portal_quote_accept: 'token' };
 
+/** The one field with a use for the empty text (a list setting with nothing in it, `minLength: 0`): blank is a value, and the setting's own rule judges it. */
+const BLANK_IS_A_VALUE = { settings_set: 'value' };
+
 const GOVERNED_VERBS = [...new Set([...Object.keys(DIAL_CAPABILITY_FOR_ACTION), ...INPUT_KEYED_DIAL_RULES.map((r) => r.action)])].sort();
 
 function governedInput(name, fx) {
   const base = SCENARIOS[name](fx);
-  return GOVERNED_SHAPE[name] !== undefined ? GOVERNED_SHAPE[name](base) : { ...base };
+  return GOVERNED_SHAPE[name] !== undefined ? GOVERNED_SHAPE[name](base, fx) : { ...base };
 }
 
 test('the sweep reaches every governed verb, each with a conformance fixture and a governed input', () => {
@@ -119,6 +183,14 @@ test('SWEEP: omitting or blanking any schema-required field of a governed verb i
           if (res.ok !== false || res.error !== 'grant_denied') failures.push(`${label}: answered ${JSON.stringify(res).slice(0, 160)}`);
           if (rows.length !== 0) failures.push(`${label}: traced without a tenant`);
           if (fx.deps.store.db.prepare('SELECT COUNT(*) AS n FROM agent_action').get().n !== 0) failures.push(`${label}: queued`);
+          fx.deps.store.close();
+          continue;
+        }
+        if (variant === 'blank' && BLANK_IS_A_VALUE[name] === field) {
+          if (res.error !== 'invalid_setting_value') failures.push(`${label}: answered ${JSON.stringify(res).slice(0, 160)}`);
+          if (rows.some((r) => r.mode === 'execute' && r.dial_capability === null)) failures.push(`${label}: ran ungoverned`);
+          if (!rows.some((r) => r.mode === 'deny' && r.dial_capability !== null && r.decision_reason === 'not_draftable')) failures.push(`${label}: no deny row with a capability`);
+          if (digest(fx.deps.store.db) !== before) failures.push(`${label}: data changed`);
           fx.deps.store.close();
           continue;
         }

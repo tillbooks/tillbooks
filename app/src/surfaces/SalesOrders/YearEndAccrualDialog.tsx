@@ -92,7 +92,7 @@ export function YearEndAccrualDialog({ workspaceId, currency, canDraft, onClose,
     <Modal open onClose={onClose} title={t('so.accrual.title')} closeLabel={t('so.drawer.close')}>
       {error !== null && <ErrorBanner message={errorText(error)} />}
       <Field label={t('so.accrual.closingDate')}>
-        <DateField value={closingDate} onChange={setClosingDate} ariaLabel={t('so.accrual.closingDate')} />
+        <DateField draft value={closingDate} onChange={setClosingDate} ariaLabel={t('so.accrual.closingDate')} />
       </Field>
       {proposals !== null && proposals.length === 0 && error === null && <p className="so-dim">{t('so.accrual.none')}</p>}
       {proposals !== null && proposals.length > 0 && (

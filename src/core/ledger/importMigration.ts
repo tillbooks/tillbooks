@@ -57,8 +57,8 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { setOpeningBalances, prevalidateOpeningBalances } from './openingBalances.js';
-import type { OpeningLineInput, SetOpeningBalancesInput } from './openingBalances.js';
+import { setOpeningBalances, prevalidateOpeningBalances, previewOpeningBalances } from './openingBalances.js';
+import type { OpeningLineInput, PreviewOpeningBalancesInput, SetOpeningBalancesInput } from './openingBalances.js';
 
 /** The column roles an import needs. `balance` is the single-signed-column alternative to debit/credit. */
 export interface ImportMapping {
@@ -295,6 +295,9 @@ class ImportPlan {
   ) {}
 }
 
+/** What the books themselves answer to an opening, whatever the file says: the preview gives these as the import does. */
+const REFUSED_BY_THE_BOOKS: ReadonlySet<string> = new Set(['carried_forward', 'opening_balance_already_set', 'account_already_has_balance', 'account_already_opened', 'opening_carries_result']);
+
 /** Every import check, in order, reading and never writing: a refusal, the preview, or the plan. */
 function planImport(ctx: WorkspaceContext, input: ImportMigrationInput): Result | ImportPlan {
   const format = input.format ?? 'csv';
@@ -359,6 +362,12 @@ function planImport(ctx: WorkspaceContext, input: ImportMigrationInput): Result 
   const differenceMinor = totalDebitMinor - totalCreditMinor;
 
   if (dryRun) {
+    // A file that would post as it stands is asked the opening's own questions too (an opening that already stands, a
+    // closed prior year), so a clean preview is not followed by a refusal. An open file still shows its lines first.
+    if (unmapped.length === 0 && (differenceMinor === 0 || input.differenceAccount !== undefined)) {
+      const asked = previewOpeningBalances(ctx, openingOf(input, mapped));
+      if (!asked.ok && REFUSED_BY_THE_BOOKS.has(asked.error)) return asked;
+    }
     return ok({
       dryRun: true,
       format,
@@ -388,17 +397,20 @@ function planImport(ctx: WorkspaceContext, input: ImportMigrationInput): Result 
     });
   }
 
+  return new ImportPlan(format, mapping, { ...openingOf(input, mapped), idempotencyKey: input.idempotencyKey as string });
+}
+
+/** The opening position a file's mapped rows make: what the import books and what its preview asks about. */
+function openingOf(input: ImportMigrationInput, mapped: readonly NormalisedRow[]): PreviewOpeningBalancesInput {
   const lines: OpeningLineInput[] = mapped.map((r) => ({
     account: r.account,
     debitMinor: r.debitMinor,
     creditMinor: r.creditMinor,
   }));
-
-  return new ImportPlan(format, mapping, {
+  return {
     lines,
-    idempotencyKey: input.idempotencyKey as string,
     ...(input.asOf !== undefined ? { asOf: input.asOf } : {}),
     ...(input.differenceAccount !== undefined ? { differenceAccount: input.differenceAccount } : {}),
     ...(input.reference !== undefined ? { reference: input.reference } : {}),
-  });
+  };
 }

@@ -49,7 +49,7 @@ function screen(verb: 'settings_set' | 'settings_reset') {
 }
 
 /** A setting's value: the key's own schema (integer, number, boolean, string or enum) decides. */
-const VALUE = { type: ['integer', 'number', 'boolean', 'string'] } as const;
+const VALUE = { type: ['integer', 'number', 'boolean', 'string'], minLength: 0 } as const;
 
 /** What the agent seat meets on a settings write (D202), said once for both writes. */
 const AGENT_ROUTE =

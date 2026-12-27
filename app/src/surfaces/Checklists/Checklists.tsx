@@ -1,6 +1,7 @@
 /**
- * G22 Checklisten at `/checklisten` (spec §6, §10.12): the run list (grouped by template, open first,
- * done and abandoned runs as compact groups) and, with `?run=<id>`, the run detail. Five states on
+ * «Andere Checklisten» at `/abschluss?view=checklists` (G22 §11.6): the runs that are no month and no year (MWST, Lohn)
+ * plus the abandoned ones, and with `/abschluss?run=<id>` one run. A month's or a year's own run IS the page
+ * «Abschluss», so its address leads there, on its period. Five states on
  * both: loading skeleton rows, empty (naming the period kinds, never the literal Quartal), error with
  * retry, success, and the padlock naming the missing right. Writes run through the shared client:
  * the checklist verbs (`checklist_start`, `checklist_item_complete`, `checklist_item_skip`,
@@ -12,23 +13,27 @@
  * that flipped, a probe that found its artefact, a stale sign-off) is what the screen shows.
  *
  * `?start=<template>[&year=YYYY]` (D152, 04.10.2026) opens the Start dialog on that template, and for
- * the year close on that year when the dialog offers it: the Periods year-close door lands here with
- * the year to close instead of on a dialog that defaults to the MWST-Periode. The params are consumed
- * once and dropped from the URL, so a reload does not reopen the dialog.
+ * the year close on that year when the dialog offers it. The params are consumed once and dropped from the URL, so a
+ * reload does not reopen the dialog.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useCan, CAP } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatDate } from '../../i18n';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton } from '../../components/states';
+import { OverflowMenu } from '../../components/OverflowMenu';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { StartDialog } from './Dialogs';
 import { RunDetail, type ActCall, type Evidence } from './RunDetail';
+import { bookedState, useWriteKeys } from '../Closing/writeKeys';
 import {
   autostartTemplateOf,
   lastEndedMonths,
@@ -48,12 +53,11 @@ import {
   type RunSummary,
   type RunView,
   type TemplateId,
+  parseYearDrafts,
+  refusalDetailOf,
+  type YearDraftView,
 } from './model';
 import './Checklists.css';
-
-function newKey(): string {
-  return crypto.randomUUID();
-}
 
 type ListState =
   | { status: 'loading' }
@@ -68,7 +72,15 @@ type DetailState =
   | { status: 'missing' }
   | { status: 'loaded'; run: RunView };
 
+const LIST = '/abschluss?view=checklists';
+const runAddress = (runId: string): string => `/abschluss?run=${encodeURIComponent(runId)}`;
+/** A month's and a year's own run: the page «Abschluss» shows it, unless it was given up. */
+const onClosingPage = (r: { templateId: string; status: string }): boolean => (r.templateId === MONTH_CLOSE_TEMPLATE_ID || r.templateId === YEAR_CLOSE_TEMPLATE_ID) && r.status !== 'abandoned';
+
 const DENIED = new Set(['permission_denied', 'forbidden']);
+
+const NO_RUNS: readonly RunSummary[] = [];
+const runKey = (r: RunSummary): string => r.runId;
 
 /** The base currency the run's figures are in: read off the first read that names it, `CHF` until one does. */
 function currencyOf(run: RunView): string {
@@ -84,7 +96,7 @@ export function Checklists() {
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = usePageParams();
   const runId = searchParams.get('run');
   const startParam = searchParams.get('start');
   const yearParam = searchParams.get('year');
@@ -95,6 +107,10 @@ export function Checklists() {
 
   const [list, setList] = useState<ListState>({ status: 'loading' });
   const [detail, setDetail] = useState<DetailState>({ status: 'loading' });
+  // While a read is under way the state read last stands.
+  const booked = useRef('');
+  if (detail.status === 'loaded') booked.current = bookedState(detail.run.items);
+  const keys = useWriteKeys(booked.current);
   const [starting, setStarting] = useState(false);
   const [vatPeriods, setVatPeriods] = useState<PeriodOption[]>([]);
   const [startRefusal, setStartRefusal] = useState<{ code: string; periods: string[]; runId: string | null } | null>(null);
@@ -107,8 +123,9 @@ export function Checklists() {
    * shows the seal without it rather than a figure recomputed from somewhere else.
    */
   const [sealResults, setSealResults] = useState<Record<string, { minor: number; currency: string }>>({});
+  const [abandoning, setAbandoning] = useState(false);
   const [working, setWorking] = useState(false);
-  const [refusal, setRefusal] = useState<{ itemId: string | null; code: string; detail: string | null } | null>(null);
+  const [refusal, setRefusal] = useState<{ itemId: string | null; code: string; detail: string | null; kinds?: YearDraftView[] } | null>(null);
 
   const loadList = useCallback(async () => {
     if (workspaceId === null) return;
@@ -119,7 +136,7 @@ export function Checklists() {
       return;
     }
     const runs = parseRunList(body);
-    setList(runs === null ? { status: 'error' } : { status: 'loaded', runs });
+    setList(runs === null ? { status: 'error' } : { status: 'loaded', runs: runs.filter((r) => !onClosingPage(r)) });
   }, [client, workspaceId]);
 
   const loadDetail = useCallback(async () => {
@@ -183,7 +200,7 @@ export function Checklists() {
     if (consumedStart.current || startParam === null || runId !== null || list.status !== 'loaded') return;
     consumedStart.current = true;
     const templateId = (TEMPLATE_IDS as readonly string[]).includes(startParam) ? (startParam as TemplateId) : null;
-    setSearchParams({}, { replace: true });
+    setSearchParams({ view: 'checklists' }, { replace: true });
     if (templateId === null || !canManage) return;
     const period = templateId === YEAR_CLOSE_TEMPLATE_ID && yearParam !== null && /^\d{4}$/.test(yearParam) ? yearParam : null;
     void openStart({ templateId, period });
@@ -193,16 +210,19 @@ export function Checklists() {
   const start = async (templateId: TemplateId, period: string) => {
     if (workspaceId === null) return;
     setWorking(true);
-    const { body } = await client.call('checklist_start', { workspaceId, templateId, period, idempotencyKey: newKey() });
+    const what = ['checklist_start', templateId, period];
+    const { body } = await client.call('checklist_start', { workspaceId, templateId, period, idempotencyKey: keys.keyFor(what) });
+    keys.settle(what, body);
     setWorking(false);
     if (isErr(body)) {
       const listed = Array.isArray(body.periods) ? (body.periods as unknown[]).filter((p): p is string => typeof p === 'string') : [];
-      setStartRefusal({ code: body.error, periods: listed, runId: typeof body.yearRunId === 'string' ? body.yearRunId : null });
+      const blocking = body.yearRunId ?? body.runId;
+      setStartRefusal({ code: body.error, periods: typeof body.period === 'string' && body.error === 'period_filed' ? [body.period] : listed, runId: typeof blocking === 'string' ? blocking : null });
       return;
     }
     setStarting(false);
     const started = parseRun(body);
-    if (started !== null) navigate(`/checklisten?run=${encodeURIComponent(started.runId)}`);
+    if (started !== null) navigate(runAddress(started.runId));
     else void loadList();
   };
 
@@ -211,7 +231,9 @@ export function Checklists() {
     if (workspaceId === null || runId === null) return;
     setWorking(true);
     setRefusal(null);
-    const { body } = await client.call(verb, { workspaceId, runId, ...input, idempotencyKey: newKey() });
+    const what = [verb, runId, input];
+    const { body } = await client.call(verb, { workspaceId, runId, ...input, idempotencyKey: keys.keyFor(what) });
+    keys.settle(what, body);
     setWorking(false);
     if (isErr(body)) {
       const detailValue = typeof body.exportedAt === 'string' ? body.exportedAt : typeof body.attestedOn === 'string' ? body.attestedOn : null;
@@ -233,10 +255,12 @@ export function Checklists() {
     let previous: Record<string, unknown> | null = null;
     for (const call of calls) {
       const input = typeof call.input === 'function' ? call.input(previous) : call.input;
-      const { body } = await client.call(call.verb, { workspaceId, ...input, idempotencyKey: newKey() });
+      const what = [itemId, call.verb, input];
+      const { body } = await client.call(call.verb, { workspaceId, ...input, idempotencyKey: keys.keyFor(what) });
+      keys.settle(what, body, 'part');
       if (isErr(body)) {
         setWorking(false);
-        setRefusal({ itemId, code: body.error, detail: typeof body.period === 'string' ? body.period : null });
+        setRefusal({ itemId, code: body.error, detail: refusalDetailOf(body), kinds: parseYearDrafts(body.kinds) });
         await loadDetail();
         return;
       }
@@ -248,29 +272,82 @@ export function Checklists() {
         setSealResults((r) => ({ ...r, [runId]: sealed }));
       }
     }
+    keys.through();
     setWorking(false);
     await loadDetail();
   };
 
   const currency = useMemo(() => (detail.status === 'loaded' ? currencyOf(detail.run) : 'CHF'), [detail]);
 
+  // --- the list ---------------------------------------------------------------------------------
+  const columns = useMemo<TableColumn<RunSummary>[]>(
+    () => [
+      {
+        key: 'title',
+        header: t('checklists.column.checklist'),
+        name: true,
+        fill: true,
+        value: (r) => t('checklists.run.title', { template: r.templateLabel, period: periodTitle(r.periodLabel) }),
+        render: (r) => (
+          <span className="chk-run" data-status={r.status} data-template={r.templateId}>
+            {t('checklists.run.title', { template: r.templateLabel, period: periodTitle(r.periodLabel) })}
+          </span>
+        ),
+      },
+      {
+        key: 'range',
+        header: t('checklists.column.period'),
+        kind: 'date',
+        value: (r) => r.periodStart,
+        render: (r) => `${formatDate(r.periodStart)} ${t('checklists.rangeTo')} ${formatDate(r.periodEnd)}`,
+      },
+      { key: 'auto', header: t('checklists.column.start'), kind: 'category', value: (r) => (autostartTemplateOf(r.createdBy) !== null ? t('checklists.run.auto') : null) },
+      { key: 'status', header: t('checklists.column.status'), kind: 'status', value: (r) => t(`checklists.runStatus.${r.status}`) },
+      {
+        key: 'progress',
+        header: t('checklists.column.progress'),
+        value: (r) => (r.status === 'open' ? t('checklists.run.progress', { done: r.doneCount + r.skippedCount, total: r.itemCount }) : null),
+        sortable: false,
+        filterable: false,
+      },
+    ],
+    [t],
+  );
+  const groupRuns = useCallback(
+    (runs: readonly RunSummary[]) =>
+      (['open', 'done', 'abandoned'] as const)
+        .map((status) => ({ status, rows: runs.filter((r) => r.status === status) }))
+        .filter((g) => g.rows.length > 0)
+        .map((g) => ({ key: g.status, header: t(`checklists.group.${g.status}`, { count: g.rows.length }), rows: g.rows })),
+    [t],
+  );
+  const runList = useTableList<RunSummary>({ id: 'checklist-runs', columns, rows: list.status === 'loaded' ? list.runs : NO_RUNS, rowKey: runKey, loads: 'all', group: groupRuns });
+
   if (workspaceId === null) return <NoWorkspaceState />;
+
+  const loaded = runId !== null && detail.status === 'loaded' ? detail.run : null;
+  if (loaded !== null && onClosingPage(loaded)) return <Navigate to={`/abschluss?period=${encodeURIComponent(loaded.periodLabel)}`} replace />;
 
   const header = (
     <SurfaceHeader
-      title={t('checklists.title')}
+      title={loaded === null ? t('closing.more.checklists') : t('checklists.run.title', { template: loaded.templateLabel, period: periodTitle(loaded.periodLabel) })}
       titleId="checklists-title"
+      back={runId === null ? { path: '/abschluss', label: t('closing.title') } : { path: LIST, label: t('closing.more.checklists') }}
       help={<SurfaceHelp surface="Checklists" />}
-      count={runId === null && list.status === 'loaded' ? list.runs.length : undefined}
+      {...(runId === null && list.status === 'loaded' ? runList.count : {})}
+      titleAside={loaded === null ? undefined : <span className="chk-run-progress">{t('checklists.run.progress', { done: loaded.doneCount + loaded.skippedCount, total: loaded.itemCount })}</span>}
       actions={
-        runId === null && canManage && list.status === 'loaded' ? (
-          <button type="button" className="btn btn--primary" onClick={() => void openStart(null)}>
-            {t('checklists.start.action')}
-          </button>
-        ) : runId !== null ? (
-          <Link className="btn btn--secondary" to="/checklisten">
-            {t('checklists.backToList')}
-          </Link>
+        runId === null && list.status === 'loaded' ? (
+          <>
+            {canManage && (
+              <button type="button" className="btn btn--primary" onClick={() => void openStart(null)}>
+                {t('checklists.start.action')}
+              </button>
+            )}
+            <TableGear />
+          </>
+        ) : loaded !== null && loaded.status === 'open' ? (
+          <OverflowMenu label={t('closing.more.label')} items={[{ key: 'abandon', label: t('checklists.act.abandon'), danger: true, disabled: !canManage, onSelect: () => setAbandoning(true) }]} />
         ) : undefined
       }
     />
@@ -287,7 +364,7 @@ export function Checklists() {
         {detail.status === 'denied' && <PermissionDenied body={t('checklists.denied.read')} />}
         {detail.status === 'error' && <ErrorBanner message={t('checklists.error.transport')} context="read" onRetry={() => void loadDetail()} />}
         {detail.status === 'missing' && (
-          <EmptyState title={t('checklists.missing.title')} hint={t('checklists.missing.hint')} action={{ label: t('checklists.backToList'), to: '/checklisten' }} />
+          <EmptyState title={t('checklists.missing.title')} hint={t('checklists.missing.hint')} action={{ label: t('checklists.backToList'), to: LIST }} />
         )}
         {detail.status === 'loaded' && (
           <RunDetail
@@ -307,6 +384,8 @@ export function Checklists() {
             onAbandon={(reason) => void write('checklist_abandon', null, reason === undefined ? {} : { reason })}
             onAct={(itemId, calls) => void act(itemId, calls)}
             onReload={() => void loadDetail()}
+            abandoning={abandoning}
+            onAbandoning={setAbandoning}
           />
         )}
       </section>
@@ -314,23 +393,7 @@ export function Checklists() {
   }
 
   // --- list -------------------------------------------------------------------------------------
-  const open = list.status === 'loaded' ? list.runs.filter((r) => r.status === 'open') : [];
-  const done = list.status === 'loaded' ? list.runs.filter((r) => r.status === 'done') : [];
-  const abandoned = list.status === 'loaded' ? list.runs.filter((r) => r.status === 'abandoned') : [];
-
-  const row = (r: RunSummary) => (
-    <li key={r.runId} className="chk-run" data-status={r.status} data-template={r.templateId}>
-      <Link className="chk-run-link" to={`/checklisten?run=${encodeURIComponent(r.runId)}`}>
-        <span className="chk-run-title">{t('checklists.run.title', { template: r.templateLabel, period: periodTitle(r.periodLabel) })}</span>
-        <span className="chk-run-range">{formatDate(r.periodStart)} {t('checklists.rangeTo')} {formatDate(r.periodEnd)}</span>
-        {autostartTemplateOf(r.createdBy) !== null && <span className="chk-run-auto">{t('checklists.run.auto')}</span>}
-        <span className="chk-run-status">{t(`checklists.runStatus.${r.status}`)}</span>
-        {r.status === 'open' && (
-          <span className="chk-run-progress">{t('checklists.run.progress', { done: r.doneCount + r.skippedCount, total: r.itemCount })}</span>
-        )}
-      </Link>
-    </li>
-  );
+  const noneOpen = list.status === 'loaded' && !list.runs.some((r) => r.status === 'open');
 
   return (
     <section className="checklists" aria-labelledby="checklists-title">
@@ -349,20 +412,19 @@ export function Checklists() {
       )}
       {list.status === 'loaded' && list.runs.length > 0 && (
         <div className="chk-groups">
-          <h2 className="chk-group-title">{t('checklists.group.open', { count: open.length })}</h2>
-          {open.length === 0 ? <p className="chk-group-empty">{t('checklists.group.openEmpty')}</p> : <ul className="chk-runs">{open.map(row)}</ul>}
-          {done.length > 0 && (
-            <details className="chk-group">
-              <summary className="chk-group-title">{t('checklists.group.done', { count: done.length })}</summary>
-              <ul className="chk-runs">{done.map(row)}</ul>
-            </details>
+          {noneOpen && (
+            <>
+              <h2 className="chk-group-title">{t('checklists.group.open', { count: 0 })}</h2>
+              <p className="chk-group-empty">{t('checklists.group.openEmpty')}</p>
+            </>
           )}
-          {abandoned.length > 0 && (
-            <details className="chk-group">
-              <summary className="chk-group-title">{t('checklists.group.abandoned', { count: abandoned.length })}</summary>
-              <ul className="chk-runs">{abandoned.map(row)}</ul>
-            </details>
-          )}
+          <DataTable
+            list={runList}
+            caption={t('closing.more.checklists')}
+            rowHref={(r) => runAddress(r.runId)}
+            collapsibleGroups
+            defaultCollapsedGroups={['done', 'abandoned']}
+          />
         </div>
       )}
       {starting && (

@@ -137,7 +137,7 @@ test('G04 invariant: export -> backup -> restore reproduces the trial balance, t
   assert.equal(verify.balanceOk, true, 'backup must balance');
   assert.equal(verify.entryCount, 5, 'backup entry count');
 
-  const restore = getAction('restore_backup').run(w.deps, {
+  const restore = getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, {
     source: bkp.artifactRef,
     newWorkspaceName: 'Restored GmbH',
     confirmed: true,
@@ -280,7 +280,7 @@ test('G04 invariant: a scoped backup holds ONE workspace, and restoring it never
   snap.close();
 
   const bEntriesBefore = countPostedEntries(deps.store, b.workspaceId);
-  const restore = getAction('restore_backup').run(deps, {
+  const restore = getAction('restore_backup').run({ ...deps, actor: 'studio' }, {
     source: bkp.artifactRef,
     newWorkspaceName: 'Restored A',
     confirmed: true,
@@ -308,14 +308,14 @@ test('G04 invariant: create_backup and restore_backup are idempotent on their ke
     'a replayed key must not write a second backups row',
   );
 
-  const r1 = getAction('restore_backup').run(w.deps, {
+  const r1 = getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, {
     source: b1.artifactRef,
     newWorkspaceName: 'R',
     confirmed: true,
     idempotencyKey: 'r-once',
   });
   const wsAfterFirst = countWorkspaces(w.deps.store);
-  const r2 = getAction('restore_backup').run(w.deps, {
+  const r2 = getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, {
     source: b1.artifactRef,
     newWorkspaceName: 'R',
     confirmed: true,
@@ -344,7 +344,7 @@ test('G04 invariant: a backup whose schema_version differs (older OR newer) is r
     assert.equal(verify.ok, false, `verify must reject schema_version ${version}`);
     assert.equal(verify.error, 'incompatible_schema_version', `expected incompatible_schema_version for ${version}`);
     const before = countWorkspaces(w.deps.store);
-    const restore = getAction('restore_backup').run(w.deps, {
+    const restore = getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, {
       source: bkp.artifactRef,
       newWorkspaceName: 'X',
       confirmed: true,
@@ -382,7 +382,7 @@ test('G04 invariant: an unconfirmed restore stages a plan and writes nothing (P8
   seedLedger(w, 1);
   const bkp = w.call('create_backup', { idempotencyKey: 'bkp' });
   const before = countWorkspaces(w.deps.store);
-  const staged = getAction('restore_backup').run(w.deps, {
+  const staged = getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, {
     source: bkp.artifactRef,
     newWorkspaceName: 'Pending',
     // no confirmed
@@ -399,7 +399,7 @@ test('G04 invariant: a restored posted entry is still immutable (the append-only
   const w = world();
   seedLedger(w, 1);
   const bkp = w.call('create_backup', { idempotencyKey: 'bkp' });
-  const restore = getAction('restore_backup').run(w.deps, {
+  const restore = getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, {
     source: bkp.artifactRef,
     newWorkspaceName: 'Immutable',
     confirmed: true,
@@ -435,7 +435,7 @@ test('G04 invariant: a restored workspace inherits NO backup history, so deleteB
   const b2 = w.call('create_backup', { idempotencyKey: 'b2' });
   assert.equal(b1.ok && b2.ok, true);
 
-  const restore = getAction('restore_backup').run(w.deps, {
+  const restore = getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, {
     source: b2.artifactRef,
     newWorkspaceName: 'Restored',
     confirmed: true,
@@ -457,7 +457,7 @@ test('G04 invariant: a restored workspace inherits NO backup history, so deleteB
   // restored ws deletes cleanly, and BOTH source artifacts remain on disk, untouched.
   const b3 = getAction('create_backup').run(w.deps, { workspaceId: newWs, idempotencyKey: 'b3' });
   assert.equal(b3.ok, true);
-  const del = getAction('delete_backup').run(w.deps, { workspaceId: newWs, backupId: b3.backupId, idempotencyKey: 'del3' });
+  const del = getAction('delete_backup').run(w.deps, { workspaceId: newWs, backupId: b3.backupId, idempotencyKey: 'del3', lastWayBackSeen: true });
   assert.equal(del.ok, true);
   assert.equal(existsSync(b3.artifactRef), false, 'a delete in the restored ws erases its OWN artifact');
   assert.equal(existsSync(b1.artifactRef), true, 'the SOURCE artifact must survive a restored-workspace delete');
@@ -502,7 +502,7 @@ test('G04 invariant: a non-null additive column (G05 document.rendered_template_
   // Backup, then restore into a brand-new workspace.
   const bkp = w.call('create_backup', { idempotencyKey: 'covgap-bkp' });
   assert.equal(bkp.ok, true, `backup failed: ${JSON.stringify(bkp)}`);
-  const restore = getAction('restore_backup').run(w.deps, {
+  const restore = getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, {
     source: bkp.artifactRef,
     newWorkspaceName: 'Restored Additive',
     confirmed: true,

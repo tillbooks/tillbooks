@@ -104,4 +104,22 @@ export const SETUP_PREFS: readonly PrefDef[] = [
       off: { en: 'None', 'de-CH': 'Keine' },
     },
   },
+  // Owner pick of 23.12.2026: a value of the company profile is stored when its field is left; one «Speichern» for all, as
+  // the page worked before, stays a choice.
+  {
+    key: 'setup.profile_saving',
+    schema: { type: 'enum', values: ['at_once', 'button'] },
+    default: 'at_once',
+    scope: 'person',
+    area: SETUP,
+    label: { en: 'Saving in the company profile', 'de-CH': 'Speichern im Firmenprofil' },
+    description: {
+      en: 'At once: a value is stored when you leave its field, the address as one when you go on from it. With a button: everything you changed waits for Save.',
+      'de-CH': 'Sofort: Ein Wert wird gespeichert, wenn du das Feld verlässt, die Adresse als Ganzes, sobald du von ihr weitergehst. Mit Knopf: Alles Geänderte wartet auf Speichern.',
+    },
+    valueLabels: {
+      at_once: { en: 'At once', 'de-CH': 'Sofort' },
+      button: { en: 'With a button', 'de-CH': 'Mit Knopf' },
+    },
+  },
 ];

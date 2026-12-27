@@ -299,6 +299,84 @@ function exemptionReason(block: Block): string | null {
  */
 const EXEMPTIONS: { file: string; title: string; reason: string }[] = [
   {
+    file: 'components/TableList/readAgain.test.tsx',
+    title: 'empty: loading at first, then its empty state, which stays while it is read again and when that read fails',
+    reason:
+      'the test holds the read itself: `answer` hands over the reply of the request that `start` sent, and throws without one.',
+  },
+  {
+    file: 'components/TableList/sizeDecides.test.tsx',
+    title: 'an open picker whose list has the focus elsewhere keeps its column, and a refused text too',
+    reason:
+      'no loading state is asserted: the words are of a cell with a picker and a field, and nothing is read.',
+  },
+  {
+    file: 'components/TableList/sizeDecides.test.tsx',
+    title: 'a field that waits for its answer keeps its place until it has it',
+    reason:
+      "`aria-busy` is the typed cell's own, set by the test; nothing is read.",
+  },
+  {
+    file: 'surfaces/BankAccounts/BankAccounts.test.tsx',
+    title: 'without the box, Buchen before the preview answered: the posting itself says it',
+    reason:
+      "no loading state is asserted: the preview is asked and never answers on purpose, and the sentence awaited is the posting's own.",
+  },
+  {
+    file: 'components/FileDrop.test.tsx',
+    title: 'takes one file from a multi-file drop unless multiple is set, and says which',
+    reason:
+      'the role="status" here names the file that did not fit, after a drop; nothing is read.',
+  },
+  {
+    file: 'components/FileDrop.test.tsx',
+    title: 'takes the first file that fits, and names one of the wrong type unless the caller does',
+    reason:
+      'the role="status" here names the file that did not fit, after a drop; nothing is read.',
+  },
+  {
+    file: 'surfaces/Items/page/einkauf/EinkaufTab.test.tsx',
+    title: 'records the price once, from today on, and shows it as its row; a customer cannot be picked',
+    reason:
+      'the role="status" asserted absent here is the line after a save, which the row itself replaces; the save and the read after it are asserted by their calls.',
+  },
+  {
+    file: 'surfaces/ContactTemplates/ContactTemplates.engine.test.tsx',
+    title:
+      'a change and the standard are stored with no note, the page offers no deletion, and what the form does not show stays',
+    reason:
+      'the role="status" asserted absent here is the note after a change, which the picked page does not have; the changes are asserted by what the book holds.',
+  },
+  {
+    file: 'surfaces/Purchasing/PurchasingPicks.engine.test.tsx',
+    title: 'orders the lines that have a quantity, each from its own agreement line, and shows what they cost',
+    reason:
+      'the role="status" here is the sum of what was typed, 724.90, exact to the Rappen; a skeleton does not carry it.',
+  },
+  {
+    file: 'surfaces/Setup/profile/addressDraft.test.ts',
+    title: 'in every order of slow, lost, busy and refused answers nobody is overwritten unseen and nothing typed is lost',
+    reason:
+      'the word busy in the title is an answer of the engine in a pure walk over the draft; nothing is rendered or read.',
+  },
+  {
+    file: 'components/TableList/TableList.test.tsx',
+    title: 'says it above the rows, filtered or not',
+    reason:
+      'the role="status" here says how much of the list is here («Die ersten 4 ...»); the rows are handed in, nothing is read.',
+  },
+  {
+    file: 'components/TableList/TableList.test.tsx',
+    title: 'names only what it shows when the engine does not tell the total',
+    reason:
+      'the role="status" here says how much of the list is here («Die ersten 4 ...»); the rows are handed in, nothing is read.',
+  },
+  {
+    file: 'surfaces/Payments/confirm-focus.test.tsx',
+    title: 'holds focus while its write is in flight, and hands it back to the button',
+    reason: 'there is no request here: the test hands the dialog `busy` itself and asserts where the focus stands',
+  },
+  {
     file: 'surfaces/Uebersicht/BankBand.test.tsx',
     title: 'RUNNING: a fetch under way keeps the page usable and the button says it is running',
     reason:
@@ -315,6 +393,12 @@ const EXEMPTIONS: { file: string; title: string; reason: string }[] = [
     title: 'renders the shared no-workspace state, not a permanent skeleton, when no workspace is selected',
     reason:
       'workspaceId is null, so load() returns before any transport call; the assertion is that the surface renders the no-workspace state INSTEAD of reading, and there is nothing in flight to prove.',
+  },
+  {
+    file: 'lib/critic-ui87-padlock-2.test.tsx',
+    title: 'without a company a page with tabs is no endless skeleton',
+    reason:
+      'workspaceId is null, so no read starts; the assertion is that the page says so and shows NO skeleton, and there is nothing in flight to prove.',
   },
   {
     file: 'app/identity.test.tsx',
@@ -403,6 +487,132 @@ const EXEMPTIONS: { file: string; title: string; reason: string }[] = [
       'the role="status" awaited here is the "Bericht kopiert" confirmation, not a skeleton. This ' +
       'is the localOnly crash path, and the block asserts the transport was never called at all, ' +
       'so by construction there is no request that could be in flight.',
+  },
+  {
+    file: 'surfaces/Closing/BankBalances.test.tsx',
+    title: 'Enter stores the figure and goes to what waits next; the line agrees and can be taken back',
+    reason:
+      'the role="status" here is the line that says what was saved, not a skeleton; the figure was sent first.',
+  },
+  {
+    file: 'surfaces/Closing/BankBalances.test.tsx',
+    title: 'a refusal is said in words and leaves the figure to be corrected',
+    reason:
+      'the role="status" here is the line that says what was saved, not a skeleton; the figure was sent first.',
+  },
+  {
+    file: 'surfaces/Items/page/einkauf/EinkaufTab.test.tsx',
+    title: 'makes another supplier the main one, once, and the way back writes the order before',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/einkauf/EinkaufTab.test.tsx',
+    title: 'a write that ends after the item changed shows nothing of the old item',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/einkauf/EinkaufTab.test.tsx',
+    title: 'the focus stays on the card after the act and after its way back',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/einkauf/EinkaufTab.test.tsx',
+    title: 'the same supplier made the main one again after the way back is a new act',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'a write that ends after the item changed leaves nothing of the old item on the new page',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'the same act asked again after it was undone is a new one, and the focus never falls off the page',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'another row opened while a form writes: its acts rest too, and the refusal is said by name on the line below',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'gone from the form when its answer gets lost too: the page reads itself again and says so',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'while a way back is written every act rests; refused, it says so and stays',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'a refusal whose session does not close says that it still stands open, and one that was booked after all says that',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'a first session that cannot be closed when other numbers are counted is said, beside what was counted',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'a difference left waiting is cancelled and said; «Lassen» says nothing',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'left while a way back is written, the count is cancelled behind it, and both are said',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'left while the page reads after the first look at the difference: cancelled once, and said',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'a cancel that comes too late says that the count is booked; one that is refused says that it stands open',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'looks for the booking past the first page of the ledger, so a busy day hides none',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Items/page/lager/LagerTab.test.tsx',
+    title: 'moves by its number, and is neither counted nor corrected as a quantity',
+    reason:
+      'the role="status" here is the line that says how an act ended, not a skeleton; the act it follows was asked first.',
+  },
+  {
+    file: 'surfaces/Containers/Containers.test.tsx',
+    title: 'a busy ledger is no answer to what was lost: booked once',
+    reason:
+      '"busy" is the answer the ledger gave to the second try, not a skeleton; the test reads the rows that were booked.',
+  },
+  {
+    file: 'surfaces/Items/page/einheiten/EinheitenTab.engine.test.tsx',
+    title: 'Ctrl+Z pressed while the desk is busy is not lost: the next press takes the act back',
+    reason:
+      '"busy" is a person\'s other act that the test holds open itself, not a skeleton; the test reads the unit in the book.',
   },
 ];
 

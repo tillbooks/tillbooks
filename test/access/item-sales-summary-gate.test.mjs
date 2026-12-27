@@ -18,7 +18,7 @@ function seatedAs(capabilities, tag) {
   const item = getAction('create_item')?.run(deps, { workspaceId, name: 'Leuchte Aare', defaultUnitPriceMinor: 148000, costPriceMinor: 91200, idempotencyKey: `iss-item-${tag}` });
   assert.equal(item?.ok, true, JSON.stringify(item));
   // One issued invoice line with a cost snapshot, written directly: the read model is under test, not A10/A11.
-  deps.store.db.exec('ALTER TABLE document_line ADD COLUMN cost_price_minor INTEGER');
+  // document_line.cost_price_minor is part of the schema since D00 US-D00.56 (the issue-day cost stamp).
   deps.store.db
     .prepare("INSERT INTO document (id, workspace_id, type, status, currency, issue_date, created_at) VALUES ('d1', ?, 'invoice', 'issued', 'CHF', '2026-03-02', '2026-03-02T00:00:00.000Z')")
     .run(workspaceId);

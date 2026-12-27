@@ -21,6 +21,7 @@
  * colour alone), and the only accent the block ever shows is the focus ring.
  */
 import { Link } from 'react-router-dom';
+import { useBackHere } from '../../components/SurfaceHeader';
 
 import { useT } from '../../i18n';
 import { ChevronRightGlyph } from '../../components/icons';
@@ -32,13 +33,16 @@ import './AttentionStrip.css';
 
 const URGENCY_KIND: Record<AttentionUrgency, StatusKind> = { overdue: 'warn', due: 'pending', open: 'neutral' };
 
+/** Where the thing stands; one that stands on no page of its own is decided on Pendenzen. */
 function hrefOf(item: AttentionTopItem): string {
+  if (item.deepLink.route === '') return '/attention';
   const qs = new URLSearchParams(item.deepLink.params).toString();
   return qs === '' ? item.deepLink.route : `${item.deepLink.route}?${qs}`;
 }
 
 export function AttentionStrip() {
   const t = useT();
+  const back = useBackHere(t('dashboard.route.title'));
   const state = useAttentionSummary();
 
   if (state.status === 'idle') return null;
@@ -77,7 +81,7 @@ export function AttentionStrip() {
         <h2 id="att-strip-title" className="att-strip-count">
           {total === 1 ? t('dashboard.attentionStrip.countOne') : t('dashboard.attentionStrip.count', { count })}
         </h2>
-        <Link to="/attention" className="att-strip-all">
+        <Link to="/attention" state={back} className="att-strip-all">
           {t('dashboard.attentionStrip.all')}
           <ChevronRightGlyph className="att-strip-go" size={16} />
         </Link>
@@ -89,7 +93,7 @@ export function AttentionStrip() {
             const title = itemTitle(t, item);
             return (
               <li key={`${item.queueId}:${item.entityId}`} className="att-strip-row">
-                <Link to={hrefOf(item)} className="att-strip-item">
+                <Link to={hrefOf(item)} state={back} className="att-strip-item">
                   <Status kind={URGENCY_KIND[item.urgency]} label={t(`attention.urgency.${item.urgency}`)} className="att-strip-urgency" />
                   <span className="att-strip-title">{title}</span>
                 </Link>

@@ -1,0 +1,241 @@
+/* What the item's tabs share: one card per open question, the quiet line of an empty one, a table inside an opened row.
+   Only --t-* tokens. */
+.ip-card {
+  /* Columns as close as on the approved page: a name gets the room between them before it breaks. */
+  --t-cell-pad-x: calc(var(--t-space-1) + 2px);
+  min-width: 0;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+/* The page's card holds the table: one card, not two (the shared table does the same inside a `.panel`). No `overflow` here:
+   it would take the table head its place at the top while a long list scrolls. */
+.ip-card .data-table-wrap[data-list] {
+  background: none;
+  box-shadow: none;
+}
+.ip-card .data-table-frame {
+  border: 0;
+}
+.ip-card [data-negative] {
+  color: var(--t-danger);
+}
+.ip-empty {
+  margin: 0;
+  padding: var(--t-space-2);
+  color: var(--t-text-dim);
+}
+/* One line on the bare tab, in place of a card. */
+.ip-none {
+  margin: 0;
+  padding: var(--t-space-1) 0;
+  color: var(--t-text-dim);
+}
+.ip-card h2 {
+  margin: 0;
+  padding: var(--t-space-2) var(--t-space-2) var(--t-space-1);
+  font-size: var(--t-font-lg);
+  font-weight: 600;
+  line-height: 24px;
+}
+.ip-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  min-height: 60px;
+  padding: 12px var(--t-space-2);
+}
+.ip-card__head > h2 {
+  padding: 0;
+}
+.ip-card > .ip-form {
+  padding: 4px var(--t-space-2) var(--t-space-2);
+}
+/* The card's own edge stays where its title begins. */
+.ip-card .data-table > * > tr:not(.data-table-detail-row) > :is(th, td):first-child {
+  padding-inline-start: var(--t-space-2);
+}
+/* Under the card's own title the head is no top edge any more. */
+.ip-card :is(h2, .ip-card__head) ~ * .data-table[data-list] > thead > tr > :is(:first-child, :last-child) {
+  border-radius: 0;
+}
+/* The head, an opened row and the total stand on the card itself: only what the row opens has a ground of its own. */
+.ip-card > .data-table-wrap .data-table > thead > tr > th,
+.ip-card > .data-table-wrap .data-table > tbody > .data-table-row[data-open] > :is(td, th),
+.ip-card > .data-table-wrap .data-table > tfoot > tr > td {
+  background: var(--t-bg-elev);
+}
+/* A table inside an opened row belongs to that row: no card of its own, and it never widens the table around it. */
+.ip-inner {
+  min-width: 0;
+  contain: inline-size;
+}
+.ip-card .ip-inner .data-table > :is(thead, tbody, tfoot) > tr > :is(th, td) {
+  background: transparent;
+}
+.ip-inner .data-table thead th {
+  position: static;
+}
+/* A button in a row keeps clear of the lines above and below it. */
+.ip-card .data-table > tbody > tr:not(.data-table-detail-row):has(.btn--secondary, .btn--primary) > td {
+  height: 48px;
+}
+/* An opened row inside an opened row stands on the card's own surface again, with room before the next one. */
+.ip-card .ip-inner .data-table > tbody > .data-table-detail-row > td {
+  padding-bottom: var(--t-space-2);
+  background: var(--t-bg-elev);
+}
+/* The filter of a figure stands before its name: it must not push the name off its figures. */
+.ip-card .data-table .hf-cell--end {
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+}
+/* The tools of a small table wait until somebody is at it; one that filters stays. A finger has no hover: they stay there. */
+@media (hover: hover) {
+  .ip-inner .data-table > thead .icon-button:not(.hf-funnel--on) {
+    opacity: 0;
+  }
+  .ip-inner .data-table:is(:hover, :focus-within) > thead .icon-button {
+    opacity: 1;
+  }
+}
+.ip-second {
+  border-top: 1px solid var(--t-border);
+}
+.ip-stack {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ip-stack > li {
+  padding: 12px 0;
+  border-top: 1px solid var(--t-border);
+}
+.ip-stack > li:first-child {
+  border-top: 0;
+}
+.ip-stack__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-1);
+  min-height: 24px;
+  padding: 0 var(--t-space-2);
+}
+.ip-stack__head > button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -10px -14px -10px 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text-dim);
+}
+.ip-stack__head > button:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: -2px;
+}
+.ip-stack__head > button svg {
+  transition: transform var(--t-motion-hover) var(--t-ease-out);
+}
+.ip-stack__head [aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.ip-stack dl {
+  margin: 0;
+  padding: 0 var(--t-space-2);
+}
+.ip-stack dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  min-height: 24px;
+}
+/* A part that draws nothing (no document behind a movement) is no line. */
+.ip-stack dl > div:has(> dd:empty) {
+  display: none;
+}
+.ip-stack dt {
+  flex: none;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+.ip-stack dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+/* On a phone the list inside an opened row stands on that row's own ground, moved in: where the ground ends, the row above ends.
+   Its lines are as long as its words, on both sides. */
+.ip-stack__detail > .ip-inner > .ip-stack {
+  margin: 0 var(--t-space-2) 12px var(--t-space-4);
+}
+.ip-stack .ip-stack .ip-stack__detail > .ip-inner > .ip-stack {
+  margin: 0 0 12px var(--t-space-2);
+}
+.ip-stack .ip-stack :is(.ip-stack__head, dl) {
+  padding-inline: 0;
+}
+.ip-stack__total dd {
+  font-weight: 600;
+}
+.ip-stack__detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 12px;
+  background: var(--t-bg-soft);
+}
+/* What a row opens stands a little further in than the row. */
+.ip-stack__detail > :not(.ip-inner) {
+  padding-inline: var(--t-space-4) var(--t-space-2);
+}
+.ip-stack__detail > :first-child:not(.ip-inner) {
+  padding-top: 12px;
+}
+.ip-stack > li[data-open] {
+  padding-bottom: 0;
+}
+.ip-stack .ip-stack .ip-stack__detail > :not(.ip-inner) {
+  padding-inline: var(--t-space-2) 0;
+}
+/* What the last row opens ends with the card. */
+.ip-card > .ip-stack > li:last-child > .ip-stack__detail {
+  border-radius: 0 0 var(--t-radius-card) var(--t-radius-card);
+}
+/* An act that waits for its entry keeps its shape on the tinted ground. */
+.ip-stack__detail .btn--primary:disabled {
+  background: var(--t-bg-elev);
+}
+.ip-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ip-locked,
+.ip-locked:hover {
+  border-color: var(--t-border);
+  color: var(--t-text-dim);
+  cursor: not-allowed;
+}
+.ip-whole {
+  white-space: nowrap;
+}
+.ip-two {
+  display: inline-grid;
+}
+.ip-two > :last-child {
+  color: var(--t-text-dim);
+  font-weight: 400;
+}
+@container ipage-tab (max-width: 780px) {
+  .ip-card .data-table {
+    --t-cell-pad-x: var(--t-space-1);
+  }
+}

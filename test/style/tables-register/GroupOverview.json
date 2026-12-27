@@ -1,0 +1,9 @@
+{
+  "surfaces/GroupOverview/GroupOverview.tsx#GroupOverview:rows:1": {
+    "what": "the areas of an overview page with their tiles",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a heading with tiles per area, in the order the person arranged, not a row with columns"
+  }
+}

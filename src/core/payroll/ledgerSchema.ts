@@ -70,6 +70,29 @@ CREATE TABLE IF NOT EXISTS payroll_settlements (
 );
 CREATE INDEX IF NOT EXISTS payroll_settlements_by_workspace ON payroll_settlements (workspace_id, entry_date);
 
+-- D296 (A24 US-A24.9, code critic 19.12.2026 F1, F2): under \`payroll.gl_detail = summary\` a caller's text that must
+-- stay audited leaves the entry text (read_books reads the entry) and is MOVED here, never dropped: a wage journal
+-- reversal's reason, and a settlement's own description. Read back through the payroll read verbs under the payroll
+-- field map (\`fieldMap.ts\`): a caller without \`hr.payroll\` reads it withheld. Written only under \`summary\`; under
+-- \`per_person\` the text rides the entry as before.
+CREATE TABLE IF NOT EXISTS wage_journal_reversal_detail (
+  reversal_entry_id    TEXT PRIMARY KEY REFERENCES journal_entry(id),
+  workspace_id         TEXT NOT NULL REFERENCES workspace(id),
+  wage_journal_post_id TEXT NOT NULL REFERENCES wage_journal_posts(id),
+  reason               TEXT NOT NULL,
+  actor                TEXT NOT NULL,
+  created_at           TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS wage_journal_reversal_detail_by_post ON wage_journal_reversal_detail (workspace_id, wage_journal_post_id);
+
+CREATE TABLE IF NOT EXISTS payroll_settlement_detail (
+  payroll_settlement_id TEXT PRIMARY KEY REFERENCES payroll_settlements(id),
+  workspace_id          TEXT NOT NULL REFERENCES workspace(id),
+  description           TEXT NOT NULL,
+  actor                 TEXT NOT NULL,
+  created_at            TEXT NOT NULL
+);
+
 CREATE TRIGGER IF NOT EXISTS payroll_wage_files_no_update BEFORE UPDATE ON payroll_wage_files
 BEGIN SELECT RAISE(ABORT, 'payroll_wage_file_immutable'); END;
 CREATE TRIGGER IF NOT EXISTS payroll_wage_files_no_delete BEFORE DELETE ON payroll_wage_files
@@ -85,6 +108,14 @@ BEGIN SELECT RAISE(ABORT, 'wage_journal_post_immutable'); END;
 CREATE TRIGGER IF NOT EXISTS payroll_settlements_no_update BEFORE UPDATE ON payroll_settlements
 BEGIN SELECT RAISE(ABORT, 'payroll_settlement_immutable'); END;
 CREATE TRIGGER IF NOT EXISTS payroll_settlements_no_delete BEFORE DELETE ON payroll_settlements
+BEGIN SELECT RAISE(ABORT, 'payroll_settlement_immutable'); END;
+CREATE TRIGGER IF NOT EXISTS wage_journal_reversal_detail_no_update BEFORE UPDATE ON wage_journal_reversal_detail
+BEGIN SELECT RAISE(ABORT, 'wage_journal_post_immutable'); END;
+CREATE TRIGGER IF NOT EXISTS wage_journal_reversal_detail_no_delete BEFORE DELETE ON wage_journal_reversal_detail
+BEGIN SELECT RAISE(ABORT, 'wage_journal_post_immutable'); END;
+CREATE TRIGGER IF NOT EXISTS payroll_settlement_detail_no_update BEFORE UPDATE ON payroll_settlement_detail
+BEGIN SELECT RAISE(ABORT, 'payroll_settlement_immutable'); END;
+CREATE TRIGGER IF NOT EXISTS payroll_settlement_detail_no_delete BEFORE DELETE ON payroll_settlement_detail
 BEGIN SELECT RAISE(ABORT, 'payroll_settlement_immutable'); END;
 
 -- Q03 (D242): the payroll accruals (13th salary, holidays), each an A38 accrual pair; the declared bases.

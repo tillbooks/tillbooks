@@ -4,7 +4,7 @@
  */
 import type { SVGProps } from 'react';
 
-import { BankGlyph as SharedBankGlyph, TextLinesGlyph, VOCABULARY } from '../../components/icons';
+import { BankGlyph as SharedBankGlyph, PercentGlyph, TextLinesGlyph, VOCABULARY } from '../../components/icons';
 
 type Props = SVGProps<SVGSVGElement> & { size?: number };
 
@@ -94,6 +94,11 @@ export function BankGlyph(props: Props) {
 export function ScaleGlyph(props: Props) {
   const Compare = VOCABULARY.compare.glyph;
   return <Compare size={16} {...props} />;
+}
+
+/** The rounding against the ESTV's own computation (a chip in the head card). */
+export function RoundGlyph(props: Props) {
+  return <PercentGlyph size={16} {...props} />;
 }
 
 /** The feed deviations (a chip in the head card). */

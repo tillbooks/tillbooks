@@ -119,7 +119,12 @@ describe('AssetCategories, the list', () => {
     expect(await screen.findByText('MACH')).toBeInTheDocument();
     expect(screen.getByText(de.assets.method.straight_line)).toBeInTheDocument();
     expect(screen.getByText('60')).toBeInTheDocument();
-    expect(screen.getByText(de.assets.categories.active)).toBeInTheDocument();
+    expect(screen.queryByText(de.assets.categories.archived)).toBeNull();
+  });
+
+  it('says beside its name only that a category is archived', async () => {
+    renderSurface({ ...baseCanned(), asset_category_list: ok({ categories: [CATEGORY({ active: false })] }) });
+    expect(await screen.findByText(de.assets.categories.archived)).toBeInTheDocument();
   });
 
   it('renders a fixed residual value through formatMoney, grouped de-CH', async () => {
@@ -268,7 +273,8 @@ describe('AssetCategories, D241 rate, property kind, Saldo rate and ESTV class',
     await user.click(screen.getByText(de.assets.categories.save));
     await waitFor(() => expect(asked.some((a) => a.action === 'asset_category_update')).toBe(true));
     const patch = asked.find((a) => a.action === 'asset_category_update')?.input.patch as Record<string, unknown>;
-    expect(patch).toMatchObject({ decliningRateBp: 3000, vatPropertyKind: 'immovable', saldoRateBp: 210, estvClass: 'Fahrzeuge', taxMaxRateBp: 4000 });
+    // Only what was changed; the Saldo rate, the ESTV class and its maximum stay as stored.
+    expect(patch).toEqual({ decliningRateBp: 3000, vatPropertyKind: 'immovable' });
   });
 
   it('a create names only the facts that are set', async () => {
@@ -288,10 +294,142 @@ describe('AssetCategories, D241 rate, property kind, Saldo rate and ESTV class',
   });
 });
 
+describe('AssetCategories, what is stored is shown and stays', () => {
+  // A row of the recorded chart, archived here: its number and name stay the engine's own.
+  const OLD_ACCOUNT_ID = idFor('1540');
+  const OLD_ACCOUNT_SHOWN = '1540 Werkzeuge und Geräte';
+  const WITH_OLD_ACCOUNT = ACCOUNTS.map((account) => (account.id === OLD_ACCOUNT_ID ? { ...account, archived: true } : account));
+  const STORED = CATEGORY({
+    depreciationMethod: 'immediate', decliningRateBp: 2500, residualValuePct: 0, residualValueRappen: 50000,
+    description: 'Text', glAssetAccountId: OLD_ACCOUNT_ID, glAccumDeprAccountId: EXPENSE_ACCOUNT_ID, defaultCostCenterId: 'cc_alt',
+  });
+  const methods = (immediate: boolean) =>
+    ok({ methods: ['straight_line', 'declining_balance', 'units_of_production', 'none', 'immediate'].map((key) => ({ key, enabled: key !== 'immediate' || immediate })) });
+  function mountStored(asked: Array<{ action: string; input: Record<string, unknown> }>, category: Record<string, unknown> = STORED, immediate = false) {
+    render(
+      <TillClientProvider
+        client={
+          new TillClient(
+            fakeTransport(
+              {
+                ...baseCanned(),
+                asset_category_list: ok({ categories: [category] }),
+                asset_depreciation_methods: methods(immediate),
+                list_accounts: ok({ accounts: WITH_OLD_ACCOUNT }),
+                list_cost_centers: ok({ costCenters: [{ id: 'cc_alt', code: 'ALT', name: 'Rösterei alt', archived: true }] }),
+                asset_category_update: ok({ category }),
+              },
+              asked,
+            ),
+          )
+        }
+      >
+        <I18nProvider>
+          <WorkspaceProvider initialId="ws_test">
+            <MemoryRouter>
+              <AssetCategories />
+            </MemoryRouter>
+          </WorkspaceProvider>
+        </I18nProvider>
+      </TillClientProvider>,
+    );
+  }
+  const F = de.assets.categories.field;
+  const shown = (name: string) => screen.getByRole('combobox', { name }).textContent;
+  const patchOf = (asked: Array<{ action: string; input: Record<string, unknown> }>) => asked.find((a) => a.action === 'asset_category_update')?.input.patch;
+
+  it('a new name sends the name alone, and every stored value stands in its field', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    mountStored(asked);
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('MACH'));
+    expect(shown(F.method)).toBe(de.assets.method.immediate);
+    expect(screen.getByLabelText(de.assets.form.field.decliningRate)).toHaveValue(25);
+    expect(screen.getByLabelText(de.assets.form.field.residual)).toHaveValue(500);
+    expect(shown(F.assetAccount)).toBe(OLD_ACCOUNT_SHOWN);
+    expect(shown(F.accumAccount)).toMatch(/^6800 /);
+    expect(shown(F.costCenter)).toBe('ALT Rösterei alt');
+    const name = screen.getByRole('textbox', { name: F.name });
+    await user.clear(name);
+    await user.type(name, 'Röster');
+    await user.click(screen.getByText(de.assets.categories.save));
+    await waitFor(() => expect(patchOf(asked)).toBeDefined());
+    expect(patchOf(asked)).toEqual({ name: 'Röster' });
+  });
+
+  it('says on the (i) why a stored value is no choice any more, and does not offer it for a new category', async () => {
+    mountStored([]);
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('MACH'));
+    expect(await screen.findByRole('button', { description: de.assets.form.stored.methodOff })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { description: de.assets.status.archived })).toHaveLength(2);
+    expect(screen.getByRole('button', { description: de.errors.invalid_account_type })).toBeInTheDocument();
+    await user.click(screen.getByText(de.assets.categories.cancel));
+    await user.click(screen.getByRole('button', { name: de.assets.categories.new }));
+    for (const [field, gone] of [[F.method, de.assets.method.immediate], [F.assetAccount, OLD_ACCOUNT_SHOWN], [F.costCenter, 'ALT Rösterei alt']] as const) {
+      await user.click(screen.getByRole('combobox', { name: field }));
+      expect(screen.getAllByRole('option').map((o) => o.textContent)).not.toContain(gone);
+      await user.keyboard('{Escape}');
+    }
+  });
+
+  it('a rate stored on a linear category survives an edit of another field', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    mountStored(asked, CATEGORY({ decliningRateBp: 2500 }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('MACH'));
+    await user.type(screen.getByLabelText(F.estvClass), 'Maschinen');
+    await user.click(screen.getByText(de.assets.categories.save));
+    await waitFor(() => expect(patchOf(asked)).toBeDefined());
+    expect(patchOf(asked)).toEqual({ estvClass: 'Maschinen' });
+  });
+
+  it('a cleared field is sent as cleared, and the Sofortabschreibung can be chosen once it is switched on', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    mountStored(asked, CATEGORY({ defaultCostCenterId: 'cc_alt' }), true);
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('MACH'));
+    await user.clear(screen.getByLabelText(F.residualPct));
+    await pickOption(user, F.costCenter, '');
+    await waitFor(async () => {
+      await user.click(screen.getByRole('combobox', { name: F.method }));
+      expect(screen.getAllByRole('option').map((o) => o.textContent)).toContain(de.assets.method.immediate);
+    });
+    await user.click(screen.getByRole('option', { name: de.assets.method.immediate }));
+    await user.click(screen.getByText(de.assets.categories.save));
+    await waitFor(() => expect(patchOf(asked)).toBeDefined());
+    expect(patchOf(asked)).toEqual({ depreciationMethod: 'immediate', residualValuePct: null, defaultCostCenterId: null });
+  });
+});
+
 describe('AssetCategories, the permission gate', () => {
   it('disables the New button for a role without manage_master_data', async () => {
     withCapabilities({ ...baseCanned(), whoami: whoamiWith(['read_master_data']) });
     const newBtn = await screen.findByText(de.assets.categories.new);
     await waitFor(() => expect(newBtn).toBeDisabled());
+  });
+});
+
+describe('AssetCategories, a half-typed category (D315)', () => {
+  it('survives a change of page and is gone once saved', async () => {
+    const canned: Canned = { ...baseCanned(), asset_category_list: ok({ categories: [] }), asset_category_create: ok({ category: CATEGORY() }) };
+    const open = async () => {
+      const page = renderSurface(canned);
+      await userEvent.click(await screen.findByText(de.assets.categories.empty.cta));
+      return page;
+    };
+    const name = () => screen.getByLabelText(de.assets.categories.field.name);
+    let page = await open();
+    await userEvent.type(name(), 'Informatik');
+    page.unmount();
+    page = await open();
+    expect(name()).toHaveValue('Informatik');
+    await userEvent.click(screen.getByText(de.assets.categories.save));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await userEvent.click(screen.getByText(de.assets.categories.empty.cta));
+    expect(name()).toHaveValue('');
+    page.unmount();
+    await open();
+    expect(name()).toHaveValue('');
   });
 });

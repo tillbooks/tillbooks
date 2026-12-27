@@ -39,13 +39,8 @@ import assert from 'node:assert/strict';
 import { postEntry, ledgerPorts } from '../../dist/core/ledger/index.js';
 import { makeContext } from '../../dist/core/context.js';
 import { buildVatLines } from '../../dist/core/vat/index.js';
-import {
-  computeVatReturn,
-  configureVat,
-  getVatConfig,
-  listSaldoGenerations,
-  setSaldoDeclarationBasis,
-} from '../../dist/core/vat/index.js';
+import { configureVat, getVatConfig, listSaldoGenerations, setSaldoDeclarationBasis } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { setup } from './support.mjs';
 
 function enforcingCtx({ store, workspaceId, clock, ids }) {

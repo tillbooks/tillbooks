@@ -20,6 +20,8 @@ export interface ToastState {
   tone: 'success' | 'info' | 'warn';
   message: string;
   undo?: { label: string; run: () => void };
+  /** News is not an undo (COMPONENTS §17): it stays until the person closes it. */
+  stays?: boolean;
 }
 
 const GLYPH = { success: CheckGlyph, info: InfoGlyph, warn: AlertGlyph } as const;
@@ -30,7 +32,7 @@ export function DecisionToast({ toast, onDone }: { toast: ToastState | null; onD
   const [held, setHeld] = useState(false);
 
   useEffect(() => {
-    if (toast === null || held) return undefined;
+    if (toast === null || held || toast.stays === true) return undefined;
     const timer = window.setTimeout(onDone, TOAST_MS);
     const onPointer = (e: PointerEvent) => {
       if (!(e.target instanceof Node) || ref.current?.contains(e.target) !== true) onDone();

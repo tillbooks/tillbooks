@@ -271,6 +271,14 @@
         "other": "{count} Spesenabrechnungen"
       }
     },
+    "beside": {
+      "entry": "Eine Buchung vom {date} über denselben Betrag hat noch keine Bankzeile.",
+      "openBoth": "Die Rechnung {number} von {contact} ist noch offen.",
+      "openNumber": "Die Rechnung {number} ist noch offen.",
+      "openContact": "Eine Rechnung von {contact} ist noch offen.",
+      "openRun": "Der Zahlungslauf mit dieser Referenz ist noch offen.",
+      "choose": "Wähl selbst, was zu dieser Zeile gehört."
+    },
     "reason": {
       "payout_breakdown": "Auszahlung mit allen Teilen",
       "existing_entry_reference": "In der Buchhaltung steht schon eine Buchung vom {date} mit derselben Referenz: {description}. Abgleichen verbindet beide, es entsteht keine neue Buchung.",
@@ -300,6 +308,7 @@
       "payment_batch_item_amount_differs": "Die Referenz nennt eine Zahlung eines Zahlungslaufs, aber der Betrag weicht ab: Zahlung {item}, Bank {line}. So lässt sich die Zeile nicht mit dem Lauf abgleichen. Verwirf den Lauf unter Kreditorenzahlungen, erfass die ausgeführten Zahlungen unter Zahlungen von Hand und ignoriere diese Zeile als «Wird anderswo gebucht».",
       "payment_batch_total_differs_paid": "Die Bank meldet die Referenz eines Zahlungslaufs, aber der Betrag weicht ab: Zahlungslauf {batch}, Bank {line}. Der Lauf ist schon als bezahlt markiert und lässt sich nicht mehr verwerfen: ignoriere diese Zeile als «Wird anderswo gebucht» und storniere unter Zahlungen jede Zahlung des Laufs, die die Bank nicht ausgeführt hat.",
       "payment_batch_item_amount_differs_paid": "Die Referenz nennt eine Zahlung eines Zahlungslaufs, aber der Betrag weicht ab: Zahlung {item}, Bank {line}. Der Lauf ist schon als bezahlt markiert und lässt sich nicht mehr verwerfen: ignoriere diese Zeile als «Wird anderswo gebucht» und storniere unter Zahlungen jede Zahlung des Laufs, die die Bank nicht ausgeführt hat.",
+      "own_account_transfer_other_currency": "Ein Übertrag mit «{name}» vom {date} in {currency} steht hier schon in der Buchhaltung, noch ohne Bankzeile. Gehört er zu dieser Zeile, hol die andere Seite zurück, storniere die Buchung, falls sie dann noch steht, und buche beide Seiten auf ein Durchgangskonto, das du im Kontenplan erfasst. Gehört er nicht dazu, buche nur diese Zeile dorthin.",
       "own_account_transfer_booked_other_month": "Der Übertrag von «{name}» ist dort am {date} gebucht, in einem anderen Monat als diese Zeile. So lässt er sich nicht abgleichen: hol die andere Seite zurück und buche beide Seiten je an ihrem Tag über ein Durchgangskonto, das du im Kontenplan erfasst.",
       "model_suggested": "Ein KI-Modell auf diesem Gerät schlägt {account} vor, zu {percent} % wahrscheinlich ({count} Konten standen zur Wahl). Das hat noch niemand geprüft: schau es an, bevor du buchst.",
       "standard": "Deine Buchungsregel für diese Gegenpartei: {account}, {vat}.",
@@ -538,11 +547,13 @@
       "accepted_difference": "Die Differenz ist mit deinem Grund festgehalten und steht im Abgleich.",
       "reversal_line": "Die Zeile ist eine Rückbuchung der Bank.",
       "batch_payments_kept": "Die Zahlungen des Zahlungslaufs bleiben gebucht. Eine davon stornierst du unter Zahlungen.",
+      "refund_over_credit": "Das ist mehr, als der Kunde bei dir gut hatte.",
       "not_day_end_statement": "Das ist kein Tagesendauszug: ihm fehlt die Auszugsnummer oder der Schlusssaldo. Importiere für diesen Tag auch den Tagesendauszug camt.053.",
       "statement_number_jump": "Die Auszugsnummer springt: zwischen dem letzten Auszug im Buch und diesem fehlen Nummern. Importiere diese Auszüge von Hand, falls es sie gibt.",
       "possible_cross_format_duplicate": "Eine neue Zeile gleicht einer Zeile aus einem anderen Dateiformat. TILL hat sie importiert und markiert: Prüfe sie in den Bankzeilen und ignoriere sie als Duplikat, falls sie eines ist.",
       "overlap_same_movement": "Neue Zeilen gleichen Bewegungen, die schon in den Büchern stehen. TILL hat sie importiert und markiert: Entscheide pro Zeile, oder alle exakten Treffer auf einmal.",
-      "covered_period_new_line": "Neue Zeilen liegen an Tagen, für die schon ein Auszug importiert ist. TILL hat sie markiert: Prüfe, ob sie neu sind."
+      "covered_period_new_line": "Neue Zeilen liegen an Tagen, für die schon ein Auszug importiert ist. TILL hat sie markiert: Prüfe, ob sie neu sind.",
+      "batch_kept_as_one_line": "Mindestens eine Sammelbuchung ist nur als eine Zeile importiert, ohne ihre einzelnen Zahlungen: Die Texte der Bank dazu sind viel länger, als der Bankstandard erlaubt."
     },
     "vorschlag": {
       "kicker": "Vorschlag des Agenten",
@@ -715,6 +726,7 @@
           "overlap_same_movement": "Einige Zeilen sind schon aus einer anderen Lieferung derselben Tage im Buch. Sie warten in den Bankzeilen: Entscheide Duplikat oder Kein Duplikat.",
           "covered_period_new_line": "Einige Zeilen fallen auf Tage, für die schon ein Auszug im Buch ist, und passen dort zu keiner Zeile. Prüfe sie in den Bankzeilen.",
           "not_day_end_statement": "Die Datei ist kein Tagesauszug: Importiere auch den Tagesauszug dieses Tages.",
+          "batch_kept_as_one_line": "Mindestens eine Sammelbuchung ist nur als eine Zeile importiert, ohne ihre einzelnen Zahlungen: Die Texte der Bank dazu sind viel länger, als der Bankstandard erlaubt.",
           "csv_fill_untied": "Ein Zeitraum schliesst nicht an die Auszüge an. Er ist trotzdem importiert (Einstellung), die Lücke bleibt offen.",
           "csv_fill_chain_broken": "Bei einem Zeitraum geht der Saldo nicht auf. Er ist trotzdem importiert (Einstellung).",
           "csv_fill_open_end": "Ein Zeitraum endet mitten im Export. Er ist trotzdem importiert (Einstellung).",
@@ -834,6 +846,10 @@
         "one": "Eine Zeile liess sich nicht buchen, der Grund steht bei der Zeile.",
         "other": "{count} Zeilen liessen sich nicht buchen, der Grund steht bei der Zeile."
       },
+      "bulkSettled": {
+        "one": "Eine Zeile war schon erledigt.",
+        "other": "{count} Zeilen waren schon erledigt."
+      },
       "ignored": "{party} ignoriert. Die Zeile bleibt im Saldo der Bank.",
       "unignored": "{party} ist wieder zu buchen.",
       "reopened": "Storniert: {party} ist wieder zu buchen. Die ursprüngliche Buchung bleibt im Journal.",
@@ -934,11 +950,23 @@
       },
       "periodLocked": {
         "title": "Die Periode {period} ist gesperrt.",
-        "body": "Dort wird nichts gebucht, auch nicht an einem anderen Datum. Öffne den Monat unter Perioden, dann versuchst du es nochmals."
+        "body": "Dort wird nichts gebucht, auch nicht an einem anderen Datum. Hebe die Sperre unter Perioden auf, dann versuchst du es nochmals."
       },
       "periodSealed": {
-        "title": "Die Periode {period} ist abgeschlossen (MWST eingereicht oder Jahresabschluss).",
+        "title": "Die Periode {period} gehört zu einem abgeschlossenen Jahr.",
         "body": "Dort wird nichts mehr gebucht. Ignoriere die Zeile als «Wird anderswo gebucht»; steht das Geld noch nicht in den Büchern, buchst du die Bewegung von Hand in der offenen Periode. Eine falsche Buchung korrigierst du mit einer Umbuchung in der offenen Periode."
+      },
+      "periodFiledBooking": {
+        "title": "Die MWST-Abrechnung für {period} ist eingereicht.",
+        "body": "Diese Buchung geht dort nicht mehr. Ignoriere die Zeile als «Wird anderswo gebucht»; steht das Geld noch nicht in den Büchern, buchst du die Bewegung von Hand in der offenen Periode. Eine falsche Buchung korrigierst du mit einer Umbuchung in der offenen Periode."
+      },
+      "periodFiled": {
+        "title": "Die MWST-Abrechnung für {period} ist eingereicht. Die Buchung auf Konto {number} betrifft die MWST.",
+        "body": "Gehört keine MWST dazu, versuch es ohne Steuercode, zum Beispiel auf ein Aufwandkonto. Sonst ignorierst du die Zeile als «Wird anderswo gebucht» und buchst die Bewegung von Hand in der offenen Periode."
+      },
+      "periodFiledDecided": {
+        "title": "Die MWST-Abrechnung für {period} ist eingereicht. Die Buchung auf Konto {number} betrifft die MWST.",
+        "body": "Eine falsche Buchung korrigierst du mit einer Umbuchung in der offenen Periode."
       },
       "lineNotOpen": {
         "title": "Diese Zeile ist schon entschieden.",
@@ -1016,6 +1044,10 @@
         "title": "Die Rechnung ist schon bezahlt.",
         "body": "Wähle eine andere Rechnung oder buche die Zeile auf ein Konto. Lade die Liste neu, um die offenen Rechnungen zu sehen."
       },
+      "documentCancelled": {
+        "title": "Die Rechnung ist storniert.",
+        "body": "Eine stornierte Rechnung nimmt keine Zahlung an. Wähle eine andere Rechnung oder buche die Zeile auf ein Konto."
+      },
       "notSettleable": {
         "title": "Diese Lieferantenrechnung ist noch nicht gebucht.",
         "body": "Sie ist {status}. Buche sie zuerst unter Lieferantenrechnungen."
@@ -1043,6 +1075,10 @@
       "taxCodeInactive": {
         "title": "Den MWST-Code {code} gibt es nicht mehr.",
         "body": "Wähle einen aktiven Code, oder aktiviere ihn in den MWST-Einstellungen."
+      },
+      "taxCodeNotValidYet": {
+        "title": "Den MWST-Code {code} gibt es erst ab {date}.",
+        "body": "Wähle den Code, der am Tag der Leistung galt."
       },
       "rateEraUnknown": {
         "title": "Für dieses Datum kennt TILL keinen MWST-Satz.",
@@ -1114,6 +1150,10 @@
           "body": "Lade den Kontoauszug in deinem E-Banking nochmals als camt.053 herunter."
         }
       },
+      "camtTooLarge": {
+        "title": "Die Datei ist grösser als 25 MB.",
+        "body": "TILL liest sie nicht ein. Umfasst sie mehrere Tage, lade im E-Banking einen kürzeren Zeitraum herunter."
+      },
       "statementAmended": {
         "title": "Die Bank hat diesen Kontoauszug geändert geliefert.",
         "body": "Geändert: {changes}. TILL hat den bestehenden Kontoauszug nicht überschrieben. Prüfe die Zeilen und frage im Zweifel deine Bank."
@@ -1147,6 +1187,10 @@
         "title": "Der Zahlungslauf ist in einer anderen Währung.",
         "body": "Die Zeile ist in {line}, der Lauf in {batch}. Markiere den Lauf unter Kreditorenzahlungen als bezahlt, ignoriere diese Zeile als «Wird anderswo gebucht» und buche die Kursdifferenz von Hand."
       },
+      "inPaymentRun": {
+        "title": "Eine Rechnung dieser Zeile liegt in einem Zahlungslauf.",
+        "body": "Nimm sie zuerst aus dem Lauf oder verwirf den Lauf, dann hol die Zeile zurück."
+      },
       "alreadyBatched": {
         "title": "Die Lieferantenrechnung steckt in einem Zahlungslauf.",
         "body": "Sie wird mit dem Lauf bezahlt. Gleiche die Zeile mit dem Zahlungslauf ab, oder verwirf den Lauf zuerst unter Kreditorenzahlungen."
@@ -1154,6 +1198,10 @@
       "transferAlreadyBooked": {
         "title": "Die andere Seite dieser Übertragung ist schon gebucht.",
         "body": "Das andere Bankkonto hat die Übertragung bereits gebucht. Gleiche diese Zeile mit jener Buchung ab, statt sie ein zweites Mal zu buchen."
+      },
+      "transferOnItsWay": {
+        "title": "Die andere Seite dieser Übertragung ist schon gebucht.",
+        "body": "Das Geld steht auf Konto {account}. Buche diese Zeile auf dieses Konto, nicht auf das andere Bankkonto."
       },
       "ownedByLine": {
         "title": "Diese Buchung gehört zu einer anderen Bankzeile.",
@@ -1170,6 +1218,10 @@
       "camt054": {
         "title": "Das ist eine Gutschriftsanzeige (camt.054), kein Kontoauszug.",
         "body": "TILL liest nur den Tagesendauszug camt.053. Lade ihn in deinem E-Banking herunter und importiere ihn."
+      },
+      "transferInOtherCurrency": {
+        "title": "Ein Übertrag in {currency} steht hier schon in der Buchhaltung.",
+        "body": "Er ist vom {date} und hat auf diesem Konto noch keine Bankzeile. Gehört er zu dieser Zeile, hol die andere Seite zurück, storniere die Buchung, falls sie dann noch steht, und buche beide Seiten auf ein Durchgangskonto, das du im Kontenplan erfasst. Gehört er nicht dazu, buche nur diese Zeile dorthin."
       },
       "transferCrossesPeriod": {
         "title": "Die andere Seite dieser Übertragung ist in einem anderen Monat gebucht.",
@@ -1210,6 +1262,10 @@
       },
       "feedRule": {
         "body": "Dieses Konto läuft über EBICS: TILL importiert einen Auszug nur, wenn er lückenlos an die Auszüge im Buch anschliesst. Welcher Auszug im Buch der neueste ist, siehst du unter Bankkonten."
+      },
+      "vorschlagSingle": {
+        "title": "Diesen Vorschlag kannst du nur einzeln freigeben.",
+        "body": "Öffne die Zeile und gib ihn dort frei."
       },
       "vorschlagStale": {
         "title": "Nicht ausgeführt: Der Vorschlag ist veraltet.",
@@ -1995,7 +2051,8 @@
         "payout_nothing_to_book": "Von dieser Auszahlung ist nichts mehr zu buchen.",
         "payout_breakdown_changed": "Die Auszahlung hat sich geändert, lies sie neu.",
         "open_events_within_grace": "Offene Ereignisse warten noch auf ihre Bankzeile.",
-        "other": "Die Auszahlung lässt sich so nicht buchen."
+        "other": "Die Auszahlung lässt sich so nicht buchen.",
+        "payout_pick": "Wähle zuerst die Auszahlung."
       },
       "earlierPeriod": "Frühere MWST-Periode",
       "entry": "Buchung vom {date}",
@@ -2009,6 +2066,67 @@
       "unfold": "Aufklappen",
       "emptyNeeds": "Keine Zeile braucht dich",
       "emptyReady": "Nichts bereit"
+    },
+    "payoutChooser": {
+      "label": "Auszahlung",
+      "choose": "Auszahlung wählen",
+      "none": "Keine Auszahlung",
+      "why": {
+        "payouts": {
+          "one": "{count} Auszahlung über {amount}",
+          "other": "{count} Auszahlungen über {amount}"
+        },
+        "lines": {
+          "one": "{count} Bankzeile",
+          "other": "{count} Bankzeilen"
+        }
+      },
+      "col": {
+        "day": "Tag",
+        "number": "Nummer",
+        "sales": "Verkäufe",
+        "fees": "Gebühren",
+        "refunds": "Rückerstattungen",
+        "apart": "Abstand"
+      },
+      "sort": "Nach {column} sortieren",
+      "apart": {
+        "same": "am selben Tag",
+        "before": {
+          "one": "{count} Tag davor",
+          "other": "{count} Tage davor"
+        },
+        "after": {
+          "one": "{count} Tag danach",
+          "other": "{count} Tage danach"
+        }
+      },
+      "option": "{day} · {number} · {sales}",
+      "taken": "{number} ist inzwischen mit einer anderen Zeile gebucht",
+      "readOnly": "Nur lesen: dir fehlt das Recht «Bank buchen»",
+      "chosenTip": "Von dir gewählt",
+      "saidNone": "Zeile vom {date}: keine Auszahlung",
+      "tookPayout": "Zeile vom {date}: Auszahlung {number}",
+      "chosen": "Auszahlung {number}",
+      "pairs": {
+        "line": "Bankzeile",
+        "payout": "Auszahlung",
+        "payoutOf": "Auszahlung der Zeile vom {day}",
+        "left": "Bleibt offen",
+        "nothing": "Nichts",
+        "book": {
+          "one": "{count} Zeile buchen",
+          "other": "{count} Zeilen buchen"
+        },
+        "booked": {
+          "one": "Gebucht: {count} Auszahlung, {amount}",
+          "other": "Gebucht: {count} Auszahlungen, {amount}"
+        }
+      },
+      "sales": {
+        "one": "{count} Verkauf",
+        "other": "{count} Verkäufe"
+      }
     }
   },
   "qrmatch": {
@@ -2023,6 +2141,7 @@
       "currency_differs": "Währung weicht von der Rechnung ab",
       "no_invoice": "Keine offene Rechnung zu dieser Referenz",
       "already_paid": "Die Rechnung ist bereits beglichen",
+      "document_cancelled": "Die Rechnung ist storniert",
       "ambiguous_reference": "Mehrere offene Rechnungen zu dieser Referenz",
       "reference_invalid": "Die Referenz hat eine ungültige Prüfziffer",
       "no_reference": "Ohne strukturierte Referenz"
@@ -2144,7 +2263,8 @@
       "table_too_many_rows": "Die Datei hat zu viele Zeilen. Exportiere einen kürzeren Zeitraum.",
       "csv_mapping_invalid": "Ordne die Spalten für das Datum und den Betrag zu.",
       "csv_fill_needs_balance": "Ordne die Spalte für den Saldo zu: daran prüft TILL, dass keine Zeile fehlt.",
-      "csv_mapping_separator_mismatch": "Die Datei schreibt ihre Beträge mit dem anderen Dezimalzeichen. Korrigiere das Dezimalzeichen."
+      "csv_mapping_separator_mismatch": "Die Datei schreibt ihre Beträge mit dem anderen Dezimalzeichen. Korrigiere das Dezimalzeichen.",
+      "camt_too_large": "Eine der Dateien ist grösser als 25 MB. TILL liest sie nicht ein."
     },
     "titleAll": "Auszüge {ranges} fehlen",
     "whyAllChain": "Es fehlt kein Geld: die Salden schliessen genau an.",
@@ -2172,6 +2292,12 @@
       "payment_reversed": "eine Zahlung wurde storniert",
       "changed_booking": "eine Buchung wurde geändert",
       "granter_lost_capability": "wer sie eingeschaltet hat, darf nicht mehr buchen"
+    },
+    "limit": {
+      "change": "Limite ändern",
+      "name": "Limite pro Zeile",
+      "invalid": "Bitte einen Betrag über 0 eingeben",
+      "aboveEarned": "Diese Regel hat sich bis {earned} verdient. Mehr lässt die Einstellung nicht zu."
     },
     "switch": {
       "label": "Künftig automatisch",

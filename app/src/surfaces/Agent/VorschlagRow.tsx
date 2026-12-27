@@ -188,6 +188,8 @@ export interface VorschlagSelectionBarProps {
   primary?: boolean;
   /** D261: words on hover for the money when it is not what every ticked row adds up to (only Freigeben's rows). */
   sumTip?: string;
+  /** How many of the ticked rows the money is of, when it is not all of them. */
+  sent?: number;
 }
 
 /**
@@ -195,14 +197,14 @@ export interface VorschlagSelectionBarProps {
  * and clear. Nothing in it is ever pre-ticked; the caller mounts it while rows are ticked (the list) or
  * holds it at 0 and disabled (Pendenzen's head line).
  */
-export function VorschlagSelectionBar({ count, totals, approveLabel, onApprove, commit, reject, onClear, running = false, showCount = true, primary = false, sumTip }: VorschlagSelectionBarProps) {
+export function VorschlagSelectionBar({ count, totals, approveLabel, onApprove, commit, reject, onClear, running = false, showCount = true, primary = false, sumTip, sent }: VorschlagSelectionBarProps) {
   const t = useT();
   const sums = totals.perCurrency.map((c) => ({ currency: c.currency, net: c.inMinor - c.outMinor }));
   return (
     <span className="vsel">
       {showCount && (
         <span className="vsel-count" aria-live="polite">
-          {t('agent.vq.selected', { count })}
+          {sent === undefined ? t('agent.vq.selected', { count }) : t('agent.vq.selectedOf', { count, sent })}
         </span>
       )}
       {count > 0 &&

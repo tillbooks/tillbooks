@@ -158,12 +158,49 @@ describe('the hub row of a pinned Vorschlag', () => {
     expect(screen.getByRole('button', { name: 'Ablehnen' })).toBeEnabled();
   });
 
+  it('D309: one older than a check TILL makes now: its own word on the row, its own sentence on Freigeben and the refusal', async () => {
+    const words = 'Dieser Vorschlag ist älter als eine Prüfung, die TILL jetzt macht. Lass ihn neu vorschlagen.';
+    const first = renderHub(canned(summaryOf([issueRow({ figures: null, changedSinceProposal: true, staleReason: 'no_pin' })])));
+    expect(await screen.findByText('Veraltet')).toBeInTheDocument();
+    expect(screen.queryByText('Geändert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Freigeben' })).toHaveAccessibleDescription(words);
+    first.unmount();
+    const refusal: RestResponse = { status: 409, body: { ok: false, error: 'vorschlag_stale', reason: 'no_pin', actionId: 'act_1', actionTool: 'issue_invoice' } };
+    renderHub(canned(summaryOf([issueRow()]), refusal));
+    fireEvent.click(await screen.findByRole('button', { name: 'Freigeben' }));
+    expect(await screen.findByText(words)).toBeInTheDocument();
+  });
+
   it('a vorschlag_stale refusal renders its own sentence, not the generic one', async () => {
     const stale: RestResponse = { status: 409, body: { ok: false, error: 'vorschlag_stale', actionId: 'act_1', actionTool: 'issue_invoice' } };
     renderHub(canned(summaryOf([issueRow()]), stale));
     fireEvent.click(await screen.findByRole('button', { name: 'Freigeben' }));
     const said = await screen.findByText('Seit dem Vorschlag geändert, nicht mehr freizugeben');
     expect(said.closest('.action-feedback')).not.toBeNull();
+    expect(screen.queryByText(/Das hat nicht geklappt/)).toBeNull();
+  });
+
+  it('an older proposal to move the stock account names the settings as the place, not «try again»', async () => {
+    const refusal: RestResponse = { status: 409, body: { ok: false, error: 'stock_account_person_only', stockAccountNumber: '1200' } };
+    renderHub(canned(summaryOf([issueRow()]), refusal));
+    fireEvent.click(await screen.findByRole('button', { name: 'Freigeben' }));
+    expect(await screen.findByText('Das Lagerkonto änderst du von Hand unter Einstellungen, «Konto für den Lagerbestand».')).toBeInTheDocument();
+    expect(screen.queryByText(/Das hat nicht geklappt/)).toBeNull();
+  });
+
+  it('a draft that was out of date when it was proposed says so where it is approved', async () => {
+    const refusal: RestResponse = { status: 409, body: { ok: false, error: 'stale_draft', runId: 'run_1' } };
+    renderHub(canned(summaryOf([issueRow()]), refusal));
+    fireEvent.click(await screen.findByRole('button', { name: 'Freigeben' }));
+    expect(await screen.findByText('Der Entwurf ist nicht mehr aktuell. Berechne ihn neu.')).toBeInTheDocument();
+    expect(screen.queryByText(/Das hat nicht geklappt/)).toBeNull();
+  });
+
+  it('an act refused because its bill is in a payment run names the run and the way on (US-A49.6)', async () => {
+    const refusal: RestResponse = { status: 409, body: { ok: false, error: 'in_payment_run', vendorBillId: 'vb_1', batchId: 'pb_1' } };
+    renderHub(canned(summaryOf([issueRow()]), refusal));
+    fireEvent.click(await screen.findByRole('button', { name: 'Freigeben' }));
+    expect(await screen.findByText('Eine betroffene Rechnung liegt in einem Zahlungslauf. Nimm sie zuerst heraus oder verwirf den Lauf.')).toBeInTheDocument();
     expect(screen.queryByText(/Das hat nicht geklappt/)).toBeNull();
   });
 });

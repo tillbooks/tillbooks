@@ -1,0 +1,380 @@
+/* The page «Preise» (D324). Tokens only; the boxes, the corner and the panel are the kit's, the staircase is a part of its own. */
+.prices {
+  container: prices / inline-size;
+}
+
+/* ---- the question and its answer */
+.prices-ask {
+  margin-block: var(--t-space-2) var(--t-space-3);
+}
+
+.prices-sentence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--t-space-1);
+  font-size: var(--t-font-xl);
+  line-height: var(--t-lh-2xl);
+}
+
+.prices-part {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+/* The last word and the price share the last line: the lines above it have the whole width for a long name. */
+.prices-end {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--t-space-1) var(--t-space-3);
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* A name gives way inside its line; everything around it may shrink with it. */
+.prices-name,
+.prices-name .tooltip-wrap {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* A word that can be another one stands on a soft ground, whole; the control itself is the shared one. */
+.prices-sentence :is(.prices-word, .prices-word .select-trigger, .prices-word--day .field) {
+  max-width: 100%;
+  height: var(--t-control-h);
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  font: inherit;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.prices-sentence .prices-word:hover,
+.prices-sentence .prices-word .select-trigger:hover,
+.prices-sentence .prices-word--day .field:hover,
+.prices-sentence input.prices-word:focus {
+  border-color: var(--t-hover-edge);
+}
+
+.prices-sentence input.prices-word:focus {
+  outline: 0;
+  background: var(--t-focus-lift);
+}
+
+/* A long name gives way with its dots, never by a clean cut. */
+.prices-sentence .picker-trigger__value {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prices-sentence .select.prices-word--unit {
+  height: auto;
+  border: 0;
+  padding: 0;
+  background: none;
+}
+
+.prices-sentence :is(.prices-word.is-open:not(.prices-word--unit), .prices-word.is-open .select-trigger) {
+  border-color: var(--t-border-strong);
+  background: var(--t-bg-elev);
+}
+
+.prices-word--qty {
+  padding-inline: var(--t-space-1);
+  text-align: end;
+}
+
+.prices-sentence input.prices-word--qty[aria-invalid='true'] {
+  border-color: var(--t-danger);
+}
+
+.prices-sentence .prices-word--day input.field.date-field__input {
+  width: calc(9.4ch + 40px);
+}
+
+.prices-plain {
+  font-weight: 600;
+}
+
+.prices-plain[data-unknown] {
+  visibility: hidden;
+}
+
+/* The word to change is the one to read, also where the item does not have it. */
+.prices-sentence .select-value--placeholder {
+  color: inherit;
+}
+
+.prices-qty {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--t-space-1);
+}
+
+.prices-bad {
+  color: var(--t-danger);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.prices-price {
+  display: flex;
+  align-items: baseline;
+  gap: var(--t-space-1);
+  flex-wrap: wrap;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.prices-price strong {
+  font-size: var(--t-font-display);
+  line-height: var(--t-lh-display);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.prices-price--first {
+  width: 200px;
+  height: var(--t-lh-display);
+}
+
+.prices-price span {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.prices-answer {
+  position: relative;
+}
+
+/* The answer before keeps its place while the next one comes; a slow one is not taken for the new one: its words go, the boxes
+   with their names stay, and a bar stands where the words will. */
+.prices :is(.prices-price[data-old] > *, [data-old] .wsp-box__content > *) {
+  animation: prices-old var(--t-motion-reveal) step-end forwards;
+}
+
+.prices :is(.prices-price[data-old='wait'], [data-old='wait'] .wsp-box__content) {
+  position: relative;
+}
+
+.prices :is(.prices-price[data-old='wait'], [data-old='wait'] .wsp-box__content)::after {
+  content: '';
+  position: absolute;
+  inset: 4px 0 auto;
+  height: 24px;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+  animation: prices-new var(--t-motion-reveal) step-end backwards;
+}
+
+.prices [data-old='wait'] [data-card='treppe'] .wsp-box__content::after {
+  inset: 4px 0;
+  height: auto;
+}
+
+@keyframes prices-new {
+  from {
+    visibility: hidden;
+  }
+}
+
+/* The distances of the board. */
+.prices-shape,
+.prices-shape .skeleton-region--grid {
+  display: grid;
+  gap: var(--t-space-2);
+}
+
+/* A skeleton line keeps room under itself; here the grid does. */
+.prices-shape > :first-child {
+  margin-bottom: calc(-1 * var(--t-space-1));
+}
+
+/* Two by two where the board has two sides, one under the other on a phone. */
+@container prices (max-width: 899px) {
+  .prices-shape .skeleton-region--grid {
+    /* The count of columns is written on the element. */
+    grid-template-columns: repeat(2, 1fr) !important;
+  }
+}
+
+@container prices (max-width: 559px) {
+  .prices-shape .skeleton-region--grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+@keyframes prices-old {
+  to {
+    visibility: hidden;
+  }
+}
+
+.prices-refused {
+  margin: 0;
+  font-weight: 500;
+}
+
+/* ---- the boxes */
+.prices-none {
+  margin: var(--t-space-1) 0 0;
+  color: var(--t-text-dim);
+}
+
+.prices-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.prices-lines__head {
+  margin: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  text-align: end;
+}
+
+.prices-lines li + li {
+  border-top: 1px solid var(--t-border);
+}
+
+.prices-line {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: calc(100% + 16px);
+  min-height: 32px;
+  margin-inline: -8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.prices-line {
+  cursor: pointer;
+}
+
+button.prices-line:hover {
+  background: var(--t-bg-soft);
+}
+
+button.prices-line:focus-visible {
+  outline: var(--t-focus-line);
+  outline-offset: -1px;
+}
+
+.prices-lines__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.prices-lines__sub {
+  display: block;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.prices-lines__value {
+  flex: 0 0 auto;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.prices-bar {
+  flex: 0 0 56px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-soft);
+}
+
+.prices-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--t-text-dim);
+}
+
+.prices-more {
+  margin-inline-start: calc(-1 * var(--t-space-1));
+}
+
+.prices-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* ---- phone: the sentence on lines, the price below it */
+@container prices (max-width: 560px) {
+  .prices-ask {
+    margin-block: var(--t-space-1) var(--t-space-2);
+  }
+
+  .prices-sentence {
+    font-size: var(--t-font-lg);
+  }
+
+  .prices-end {
+    display: contents;
+  }
+
+  .prices-price {
+    flex: 1 1 100%;
+    padding-block-start: var(--t-space-1);
+  }
+
+  /* A finger's height, the same for every word. */
+  .prices-sentence :is(.prices-word, .prices-word .select-trigger, .prices-word--day .field) {
+    height: 44px;
+  }
+
+  /* The head: its name, then its four acts on one line, on a phone and beside a panel. */
+  .prices .surface-header {
+    flex-wrap: wrap;
+  }
+
+  .prices .surface-header-actions {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0;
+  }
+
+  .prices-price strong {
+    font-size: var(--t-font-3xl);
+    line-height: var(--t-lh-3xl);
+  }
+}
+
+/* The narrowest: a small phone, or the page beside «Felder» at 1000 px. The five acts still stand on one line. */
+@container prices (max-width: 330px) {
+  .prices .wsp-views__word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}

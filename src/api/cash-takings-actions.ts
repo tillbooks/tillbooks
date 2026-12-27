@@ -16,6 +16,7 @@ import {
   sellVoucher,
 } from '../core/cash/index.js';
 import type { SellVoucherInput, TakingsInput, ZReportInput } from '../core/cash/index.js';
+import { TAKINGS_LINES, TAKINGS_TENDERS, Z_REPORT_RATES } from './nested-schemas.js';
 
 const as = <T>(input: ActionInput): T => input as unknown as T;
 
@@ -26,8 +27,8 @@ export function cashTakingsActions(h: CashActionHelpers): ActionDef[] {
     registerId: STR,
     day: STR,
     dayTo: STR,
-    lines: ARR,
-    tenders: ARR,
+    lines: TAKINGS_LINES,
+    tenders: TAKINGS_TENDERS,
     fxRate: STR,
     text: STR,
     fileIds: ARR,
@@ -38,14 +39,14 @@ export function cashTakingsActions(h: CashActionHelpers): ActionDef[] {
     ctxAction(
       'post_cash_takings',
       'write:correctable:books',
-      "Book the Tagesumsatz (the day's takings) of a Kasse as ONE entry. lines: one per VAT rate, each { taxCode or rate (8.1, 2.6, 3.8, 0), grossMinor, revenueAccountId? (default cash.takings_revenue_account, 3200) }; TILL computes net and tax with the VAT engine (one gross split at the supply day's rate) and credits revenue and 2200. tenders: what paid it, each { tender: cash | card | twint | voucher, amountMinor, voucherNumber? }: cash debits the Kasse, card 1045, TWINT 1046, a value voucher 2030 (accounts created on first use); their sum must equal the gross (tenders_do_not_match). A euro cash tender { currency: EUR, foreignMinor } converts at fxRate, the shop's day rate (cash.foreign_tender=eur). dayTo books several days as one figure: warned, a month (28 days or more) refused takings_span_month unless spanReason (cash.takings_span). fileIds link Belege to the entry; zReportFileId marks a Z report the agent read (an agent never posts that itself: agent_never_posts_takings). A wrong day is corrected with reverse_entry on its entryId.",
-      ctxSchema({ ...takingsProps, idempotencyKey: STR }, ['day', 'lines', 'tenders', 'idempotencyKey']),
+      "Book the Tagesumsatz (the day's takings) of a Kasse as ONE entry. lines: one per VAT rate, each { taxCode or rate (8.1, 2.6, 3.8, 0), grossMinor, revenueAccountId? (default cash.takings_revenue_account, 3200) }; TILL computes net and tax with the VAT engine (one gross split at the supply day's rate) and credits revenue and 2200. tenders: what paid it, each { tender: cash | card | twint | voucher, amountMinor, voucherNumber? }: cash debits the Kasse, card 1045, TWINT 1046, a value voucher 2030 (accounts created on first use); their sum must equal the gross (tenders_do_not_match). A euro cash tender { currency: EUR, foreignMinor } converts at fxRate, the shop's day rate (cash.foreign_tender=eur). dayTo books several days as one figure: warned, a month (28 days or more) refused takings_span_month unless spanReason (cash.takings_span). fileIds link Belege to the entry; zReportFileId marks a Z report the agent read (an agent never posts that itself: agent_never_posts_takings). A wrong day is corrected with reverse_entry on its entryId. sameDaySeen: the ids preview_cash_takings answered as sameDayTakings; stated, the write is refused takings_same_day_new, booking nothing, when other takings of the day were booked meanwhile.",
+      ctxSchema({ ...takingsProps, sameDaySeen: ARR, idempotencyKey: STR }, ['day', 'lines', 'tenders', 'idempotencyKey']),
       (ctx, input) => postCashTakings(ctx, as<TakingsInput>(input)),
     ),
     ctxAction(
       'preview_cash_takings',
       'read',
-      'Preview a Tagesumsatz exactly as post_cash_takings would book it, writing nothing: the net and tax per line, the account of every tender (willCreate when it does not exist yet), the journal lines, the warnings, or the refusal post_cash_takings would answer.',
+      'Preview a Tagesumsatz exactly as post_cash_takings would book it, writing nothing: the net and tax per line, the account of every tender (willCreate when it does not exist yet), the journal lines, the takings already standing on this Kasse for the day (sameDayTakings, ids), the warnings, or the refusal post_cash_takings would answer.',
       ctxSchema(takingsProps, ['day', 'lines', 'tenders']),
       (ctx, input) => previewCashTakings(ctx, as<TakingsInput>(input)),
     ),
@@ -81,7 +82,7 @@ export function cashTakingsActions(h: CashActionHelpers): ActionDef[] {
       'cash_takings_from_z_report',
       'read',
       "Turn the figures an agent read off a photographed Z report (fileId: the stored photo; day; rates [{ rate, grossMinor }]; tenders) into a post_cash_takings payload and its preview, writing nothing. The agent then proposes post_cash_takings for a person to approve; it never posts the takings itself. Refused agent_drafts_takings_off unless cash.agent_drafts_takings is on.",
-      ctxSchema({ fileId: STR, day: STR, registerId: STR, rates: ARR, tenders: ARR, text: STR }, ['fileId', 'day', 'rates', 'tenders']),
+      ctxSchema({ fileId: STR, day: STR, registerId: STR, rates: Z_REPORT_RATES, tenders: TAKINGS_TENDERS, text: STR }, ['fileId', 'day', 'rates', 'tenders']),
       (ctx, input) => cashTakingsFromZReport(ctx, as<ZReportInput>(input)),
     ),
     // R05, the vouchers.

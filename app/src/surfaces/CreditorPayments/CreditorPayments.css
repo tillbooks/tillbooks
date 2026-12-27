@@ -42,6 +42,30 @@
   color: var(--t-text-dim);
 }
 
+/* D342 point 7: the saved selection beside the filter. */
+.pay-cp-saved {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.pay-cp-saved .field {
+  width: 14rem;
+  max-width: 100%;
+}
+
+/* On a phone the name gives way, so save and cancel stay on its line. */
+@media (max-width: 480px) {
+  form.pay-cp-saved {
+    flex-wrap: nowrap;
+  }
+
+  form.pay-cp-saved .field {
+    width: min(14rem, 100vw - 13rem);
+  }
+}
+
 /* D152 rule 5: the due bills are a suggestion the person takes, never pre-ticked boxes. One quiet
    line above the list: the sentence in dim ink, the one act beside it. */
 .pay-cp-suggest {
@@ -53,6 +77,24 @@
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
   color: var(--t-text-dim);
+}
+
+/* US-A18.22: what is due and not in the proposal, the same quiet line, one entry per cause. */
+.pay-cp-suggest + .pay-cp-left {
+  margin-top: calc(var(--t-space-1) - var(--t-space-3));
+}
+
+.pay-cp-left .t-money {
+  font-size: inherit;
+}
+
+.pay-cp-left ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 /* f2: the visible denied-reason note beside a disabled money-path control (a disabled button's title
@@ -84,6 +126,39 @@
   flex: 1 1 180px;
 }
 
+/* In a stacked form the 180px above would be a height: every field takes what it needs. */
+.form-stack > .pay-cp-field {
+  flex: 0 0 auto;
+}
+
+/* In the bar the account keeps to a name's width: the room is the figures'. */
+.pay-cp-batchbar > .pay-cp-field:not(.pay-cp-field--date) {
+  flex: 0 1 240px;
+}
+
+/* On a phone the account and the button take a line each. */
+@media (max-width: 767px) {
+  .pay-cp-batchbar > .pay-cp-field:not(.pay-cp-field--date),
+  .pay-cp-bar-end > .btn {
+    flex: 1 0 100%;
+  }
+
+  .pay-cp-bar-end {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .pay-cp-bar-end:has(.pay-cp-credits) {
+    flex: 1 0 100%;
+  }
+}
+
+/* A day is as wide as a day: the account beside it takes the rest. */
+.pay-cp-field--date {
+  flex: 0 0 auto;
+  width: auto;
+}
+
 .pay-cp-total {
   display: flex;
   flex-direction: column;
@@ -94,8 +169,24 @@
   flex: 0 0 auto;
 }
 
+/* The figures and the button close the line together, each figure under its own word and as high as the fields beside it. */
+.pay-cp-bar-end {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--t-space-2);
+  margin-left: auto;
+}
+
+.pay-cp-bar-end > .pay-cp-total {
+  align-items: flex-end;
+  text-align: right;
+}
+
 /* The running total: tabular figures and nowrap come from `.t-money`; this sets only its step. */
 .pay-cp-total strong {
+  display: flex;
+  align-items: center;
+  min-height: var(--t-control-h);
   font-size: var(--t-font-lg);
   line-height: var(--t-lh-lg);
   color: var(--t-text);
@@ -138,13 +229,28 @@
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
+  padding-bottom: var(--t-space-2);
+}
+
+.pay-cp-run-detail > .provenance {
+  margin: 0;
+}
+
+/* On a phone the list scrolls sideways under the finger; the opened run stays as wide as the screen. */
+@media (max-width: 767px) {
+  .pay-cp-run-detail {
+    position: sticky;
+    left: var(--t-space-4);
+    box-sizing: border-box;
+    width: calc(var(--data-table-frame-w) - var(--t-space-4) - var(--t-space-2));
+  }
 }
 
 .pay-cp-run-items {
   display: grid;
-  /* vendor, IBAN and marks, amount, and the remove glyph (US-A18.12) on a run that can still change */
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
-  gap: var(--t-space-0-5) var(--t-space-3);
+  /* bank or credit, supplier with its marks, amount, and the remove glyph (US-A18.12) on a run that can still change */
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  gap: 0 var(--t-space-1);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -157,6 +263,7 @@
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
   align-items: center;
+  min-height: 32px;
 }
 
 /* US-A18.12: the part a ticked bill pays now, sized to an amount. */
@@ -196,36 +303,220 @@
   line-height: var(--t-lh-md);
 }
 
+.pay-cp-dim {
+  color: var(--t-text-dim);
+}
+
+/* US-A18.25: what the credits take off, a figure among the figures and the door to its lines. */
+.btn.pay-cp-credits {
+  gap: var(--t-space-1);
+  padding-inline: var(--t-space-1);
+  margin-inline: calc(-1 * var(--t-space-1));
+  font-size: var(--t-font-lg);
+  font-weight: 600;
+  color: var(--t-text);
+}
+
+.btn.pay-cp-credits[aria-expanded='true'] {
+  background: var(--t-bg-soft);
+}
+
+.pay-cp-credits-card {
+  box-sizing: border-box;
+  width: 440px;
+  max-width: calc(100vw - 2 * var(--t-space-2));
+  padding: var(--t-space-1) var(--t-space-2);
+  overflow-y: auto;
+  background: var(--t-bg-elev);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  box-shadow: var(--t-shadow-overlay);
+}
+
+.pay-cp-credits-list {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) max-content;
+  column-gap: var(--t-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.pay-cp-credits-list li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: 32px;
+}
+
+.pay-cp-credits-list .t-money,
+.pay-cp-run-items .t-money,
+.pay-cp-advice .t-money {
+  text-align: right;
+}
+
+/* A run in the list: its word, what was set off, and the letter that still has to go out. */
+.pay-cp-run-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  white-space: nowrap;
+}
+
+.pay-cp-wait {
+  display: inline-flex;
+  color: var(--t-warn);
+  border-radius: var(--t-radius-sm);
+}
+
+/* US-A18.26: the steps of a run side by side, the advice with the most room; under each other where the page is narrow. */
+.pay-cp-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2) var(--t-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pay-cp-step {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+
+.pay-cp-step:has(.pay-cp-advice) {
+  flex: 2 1 24rem;
+}
+
+.pay-cp-step-head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: var(--t-control-h);
+  border-bottom: 1px solid var(--t-border-strong);
+  white-space: nowrap;
+}
+
+.pay-cp-step-head .pay-cp-step-day {
+  font-size: var(--t-font-md);
+}
+
+.pay-cp-step-name {
+  font-weight: 500;
+}
+
+.pay-cp-step-glyph {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+}
+
+.pay-cp-step[data-state='done'] .pay-cp-step-glyph,
+.pay-cp-told {
+  color: var(--t-success);
+}
+
+.pay-cp-step[data-state='wait'] .pay-cp-step-glyph {
+  color: var(--t-warn);
+}
+
+.pay-cp-step-tools {
+  margin-left: auto;
+}
+
+.pay-cp-step-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+  padding-top: var(--t-space-1);
+}
+
+.pay-cp-advice {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) max-content auto;
+  column-gap: var(--t-space-1);
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pay-cp-advice li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: var(--t-control-h);
+}
+
+.pay-cp-advice-name {
+  min-height: var(--t-control-h);
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pay-cp-advice-name:disabled {
+  cursor: default;
+}
+
+.pay-cp-advice-name:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+.pay-cp-advice-text {
+  grid-column: 2 / -1;
+  margin: 0 0 var(--t-space-1);
+  padding: var(--t-space-1) var(--t-space-2);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* --- the result panel ----------------------------------------------------------------------------- */
 
 .pay-cp-result {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: var(--t-space-1);
+  padding: var(--t-space-2);
+}
+
+/* The file is ready: its words on the left, its acts at the right end, one line on a desktop. */
+.pay-cp-result-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-self: stretch;
   gap: var(--t-space-2);
 }
 
-.pay-cp-result-head {
+.pay-cp-result-acts {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   gap: var(--t-space-2);
+  margin-left: auto;
 }
 
 .pay-cp-summary {
   margin: 0;
   font-size: var(--t-font-body);
   line-height: var(--t-lh-body);
-}
-
-.pay-cp-paid {
-  margin: 0;
-  font-size: var(--t-font-body);
-  line-height: var(--t-lh-body);
-  color: var(--t-text);
-}
-
-.pay-cp-newbatch {
-  align-self: flex-start;
 }
 
 /* --- the mark-paid confirm's own controls (Modal owns the container) ----------------------------- */
@@ -265,16 +556,42 @@
   padding: var(--t-space-3);
 }
 
+/* The box of the chart: the whole line until its corner is pulled (`SizedBoxes`). */
+.pay-plan-boxes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--t-space-2);
+}
+
+.pay-plan-box {
+  container: pay-plan-box / inline-size;
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
 .pay-plan-chart {
+  /* A box pulled higher sets more (`LiquidityChart`). */
+  --pay-plan-chart-height: 200px;
   margin: 0;
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
+  position: relative;
+}
+
+/* The amount of each line at its left end, under the line; the drawing is as high in px as in its own units, so a line's y is its px. */
+.pay-plan-chart-scale span {
+  position: absolute;
+  left: var(--t-space-0-5);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--t-text-dim);
 }
 
 .pay-plan-chart-svg {
   display: block;
-  height: 200px;
+  height: var(--pay-plan-chart-height);
 }
 
 .pay-plan-chart-grid {
@@ -347,6 +664,23 @@
 
 .pay-plan-legend--low.is-below {
   color: var(--t-text);
+}
+
+/* In a box too narrow for its columns the table scrolls sideways, and its head pins to the top of that block, not under the page's
+   header (`DataTable.css`). A wider box is no scroll block, so there the head stays in view while the page scrolls. */
+@container pay-plan-box (max-width: 50rem) {
+  .pay-plan-chart-table {
+    overflow-x: auto;
+  }
+
+  .pay-plan-chart-table .data-table thead th {
+    top: 0;
+  }
+}
+
+/* Under the opened table there is room for the corner. */
+.pay-plan-chart-table[open] {
+  padding-block-end: var(--t-space-3);
 }
 
 .pay-plan-chart-table summary {
@@ -426,8 +760,13 @@
 }
 
 .pay-plan-unknown-glyph:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
+}
+
+.pay-plan-drafts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
 }
 
 .pay-plan-list {
@@ -470,26 +809,80 @@
   gap: var(--t-space-2);
 }
 
-/* M9: the assumptions under the chart, one short line each, dim ink. */
-.pay-plan-assumptions {
+/* What the curve leans on: the warning, the count and the (i) on one line, what they open below it. */
+.pay-plan-basis {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-1);
 }
 
+.pay-plan-basis-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-3);
+}
+
+.pay-plan-basis-warns {
+  display: grid;
+  gap: var(--t-space-0-5);
+}
+
+.pay-plan-basis-warn {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* On a phone the warning takes a second line rather than leaving the screen. */
+.pay-plan-basis-warn .status-word {
+  white-space: normal;
+}
+
+.pay-plan-basis-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-left: auto;
+}
+
+.pay-plan-excluded {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content;
+  gap: var(--t-space-0-5) var(--t-space-3);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.pay-plan-excluded li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+.pay-plan-excluded a {
+  color: var(--t-text);
+  text-decoration: none;
+}
+
+.pay-plan-excluded .num {
+  text-align: right;
+}
+
+.pay-plan-inputs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+}
+
+/* M9: the assumptions behind the (i), one short line each, dim ink. */
 .pay-plan-assumption-list {
   margin: 0;
   padding-left: var(--t-space-4);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-text-dim);
-}
-
-/* A36 / D-A36.11, restored by the D187 money critic: TILL transmits nothing, so what to do with the
-   file stays on the page as plain dim text (no box: one surface layer). */
-.pay-cp-transmit-note {
-  margin: 0;
-  max-width: 60ch;
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
   color: var(--t-text-dim);
@@ -542,4 +935,11 @@
   white-space: pre-wrap;
   font: inherit;
   color: var(--t-text-dim);
+}
+
+/* Two short fields side by side in the drawer of a payment without a bill, one column on a phone. */
+.pay-cp-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: var(--t-space-2);
 }

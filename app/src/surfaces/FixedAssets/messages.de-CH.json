@@ -1,7 +1,7 @@
 {
   "nav": {
-    "assetCategories": "Anlagevermögen",
-    "assets": "Anlagenregister",
+    "assetCategories": "Anlagenkategorien",
+    "assets": "Anlagen",
     "depreciation": "Abschreibung",
     "assetLocations": "Anlagestandorte",
     "depreciationRuns": "Abschreibungsläufe",
@@ -17,7 +17,8 @@
       "straight_line": "Lineare Abschreibung",
       "declining_balance": "Degressive Abschreibung",
       "units_of_production": "Leistungsabschreibung",
-      "none": "Keine Abschreibung"
+      "none": "Keine Abschreibung",
+      "immediate": "Sofortabschreibung"
     },
     "status": {
       "draft": "Entwurf",
@@ -33,7 +34,6 @@
       "archive": "Archivieren",
       "cancel": "Abbrechen",
       "save": "Speichern",
-      "active": "Aktiv",
       "archived": "Archiviert",
       "showArchived": "Archivierte anzeigen",
       "noWorkspace": "um Anlagenkategorien zu verwalten",
@@ -49,7 +49,6 @@
         "method": "Methode",
         "life": "Nutzungsdauer (Monate)",
         "residual": "Restwert",
-        "status": "Status",
         "rate": "Satz",
         "account": "Konto",
         "accumAccount": "WB-Konto"
@@ -87,6 +86,7 @@
       }
     },
     "register": {
+      "sameSerial": "Gleiche Seriennummer wie {number} {name}",
       "title": "Anlagenregister",
       "new": "Neue Anlage",
       "edit": "Bearbeiten",
@@ -145,14 +145,21 @@
         "createTitle": "Neue Anlage",
         "editTitle": "Anlage bearbeiten",
         "numberLabel": "Nummer",
-        "locked": "Diese Anlage hat eine gebuchte Anschaffung, daher sind ihre Finanzfelder gesperrt. Beschreibende Felder lassen sich weiterhin bearbeiten; eine finanzielle Korrektur läuft über einen Transfer, einen Abgang oder eine Neubewertung."
+        "locked": "Diese Anlage ist gebucht. Methode, Nutzungsdauer, Satz und Gesamteinheiten änderst du mit «Methode ändern», den Wert mit einer Zusatzabschreibung."
       },
       "error": {
         "transport": "Das Register konnte nicht geladen werden. Bitte erneut versuchen."
       },
       "view": "Ansicht anpassen",
       "columns": "Spalten",
-      "importHint": "Anlagen übernehmen"
+      "importHint": "Anlagen übernehmen",
+      "totalInUse": "Total in Gebrauch",
+      "group": {
+        "use": "In Gebrauch",
+        "draft": "Entwürfe",
+        "disposed": "Abgegangen",
+        "archived": "Archiviert"
+      }
     },
     "depreciation": {
       "title": "Abschreibung",
@@ -174,33 +181,47 @@
       "cost": "Anschaffungswert",
       "residual": "Restwert",
       "unitsThisPeriod": "Produzierte Einheiten dieser Periode",
-      "rateBp": "Degressiver Satz (Basispunkte)",
       "totalUnits": "Geschätzte Gesamteinheiten",
-      "paramHint": "Noch nicht auf der Anlage gespeichert; gib den Wert an, um diese Methode vorzuschauen.",
       "method": {
         "straight_line": "Lineare Abschreibung",
         "declining_balance": "Degressive Abschreibung",
         "units_of_production": "Leistungsabschreibung",
-        "none": "Keine Abschreibung"
+        "none": "Keine Abschreibung",
+        "immediate": "Sofortabschreibung"
       },
       "methodDesc": {
         "straight_line": "Gleichmässige Verteilung über die Nutzungsdauer.",
         "declining_balance": "Ein fester Prozentsatz des Buchwerts pro Periode.",
         "units_of_production": "Aufwand nach tatsächlich produzierten Einheiten.",
-        "none": "Nicht abschreibend (Land, Kunst, geringwertige Güter zum Anschaffungswert)."
+        "none": "Nicht abschreibend (Land, Kunst, geringwertige Güter zum Anschaffungswert).",
+        "immediate": "Der Buchwert auf einmal, oder ein fester Anteil davon."
       },
       "explain": {
         "straight_line": "Linear: Die abschreibbare Basis wird gleichmässig über die Nutzungsdauer verteilt.",
         "declining_balance": "Degressiv: Ein fester Satz wird pro Periode auf den Buchwert angewendet.",
         "units_of_production": "Leistung: Die Abschreibung folgt der tatsächlichen Nutzung der Periode.",
-        "none": "Für diese Anlage wird keine Abschreibung berechnet."
+        "none": "Für diese Anlage wird keine Abschreibung berechnet.",
+        "immediate": "Sofortabschreibung: Der Buchwert oder ein fester Anteil davon wird auf einmal abgeschrieben."
       },
+      "termsOn": "«Methode ändern» einschalten",
+      "termsGo": "Auf der Anlage nachtragen",
       "reason": {
         "already_at_residual": "Diese Anlage ist bereits auf dem Restwert; es bleibt keine Abschreibung.",
         "period_already_processed": "Diese Periode wurde bereits abgeschrieben.",
         "non_depreciable": "Diese Anlage nutzt die Methode „keine“; es wird keine Abschreibung berechnet.",
-        "missing_production_data": "Gib die produzierten Einheiten (und die geschätzten Gesamteinheiten) an, um diese Anlage abzuschreiben.",
-        "unknown_method": "Die Methode dieser Anlage ist nicht bekannt."
+        "missing_production_data": "Produzierte Einheiten fehlen.",
+        "unknown_method": "Die Methode dieser Anlage ist nicht bekannt.",
+        "already_charged_this_year": "Für dieses Jahr ist die Sofortabschreibung schon gebucht.",
+        "immediate_rest_without_rate": "Der Anteil ist gebucht; ohne degressiven Satz bleibt der Rest stehen.",
+        "missing_units_estimate": "Gesamteinheiten fehlen auf der Anlage.",
+        "missing_declining_rate": "Degressiver Satz fehlt auf der Anlage.",
+        "not_yet_in_service": "Noch nicht in Betrieb.",
+        "starts_later": "Beginnt später.",
+        "asset_draft": "Kauf noch nicht gebucht.",
+        "asset_terminal": "Abgegangen oder archiviert.",
+        "asset_posting_reversed": "Anschaffung storniert.",
+        "zero_amount": "In dieser Periode nichts zu buchen.",
+        "period_gap": "Frühere Monate sind noch nicht gebucht. Buche zuerst diese."
       },
       "schedule": {
         "title": "Projizierter Plan",
@@ -230,7 +251,8 @@
       },
       "error": {
         "transport": "Die Abschreibung konnte nicht geladen werden. Bitte erneut versuchen."
-      }
+      },
+      "rate": "Degressiver Satz"
     },
     "acquisition": {
       "record": "Anschaffung buchen",
@@ -275,6 +297,10 @@
         "impairment": "Wertberichtigung",
         "extra_depreciation_reversal": "Zusatzabschreibung storniert",
         "impairment_reversal": "Wertberichtigung storniert",
+        "cost_reduction": "Rückzahlung des Lieferanten",
+        "cost_reduction_depreciation": "Abschreibung nach Rückzahlung korrigiert",
+        "cost_reduction_reversal": "Rückzahlung des Lieferanten storniert",
+        "cost_reduction_depreciation_reversal": "Korrektur nach Rückzahlung storniert",
         "split_out": "Aufteilung",
         "split_in": "Aus Aufteilung",
         "split_out_reversal": "Aufteilung storniert",
@@ -292,6 +318,7 @@
         "vatAccountId": "Das Vorsteuerkonto gibt es in dieser Buchhaltung nicht. Wähle ein anderes.",
         "asset_leased_not_capitalised": "Eine geleaste Anlage wird nicht aktiviert: sie steht mit Kosten 0 und ihrer Leasingschuld im Verzeichnis. Für ein Finanzierungsleasing schaltest du das Aktivieren in den Einstellungen der Anlagen ein.",
         "below_capitalisation_threshold": "Unter der Aktivierungsgrenze von {min}. Buche den Kauf als Aufwand.",
+        "negative_amount": "Ein Zugang kann den Wert nicht senken. Bei einem Preisnachlass machst du zuerst die Abschreibungen und dann den Kauf rückgängig und erfasst die Anlage neu zum tieferen Preis. Danach buchst du die Abschreibungen nochmals, auch für die anderen Anlagen im selben Lauf.",
         "capitaliseBelowThresholdReason": "Sag, warum du diesen Kauf unter der Grenze aktivierst.",
         "method_disabled": "Diese Abschreibungsmethode ist in den Einstellungen ausgeschaltet. Wähle eine andere."
       },
@@ -617,7 +644,6 @@
       "archive": "Archivieren",
       "cancel": "Abbrechen",
       "save": "Speichern",
-      "active": "Aktiv",
       "archived": "Archiviert",
       "showArchived": "Archivierte zeigen",
       "noWorkspace": "um Anlagestandorte zu verwalten",
@@ -630,8 +656,7 @@
       "col": {
         "code": "Code",
         "name": "Name",
-        "parent": "Übergeordnet",
-        "status": "Status"
+        "parent": "Übergeordnet"
       },
       "rowOpen": "Standort {code} {name} bearbeiten",
       "rowActionsFor": "Aktionen für Standort {code}",
@@ -713,7 +738,8 @@
         "sale_reduced": "Auf der Rechnung liegen eine Gutschrift, ein Skonto oder eine Ausbuchung. Der Gewinn ist vor diesen Minderungen ausgewiesen.",
         "sale_in_other_month": "Abgang und Rechnung liegen in verschiedenen Monaten.",
         "sale_in_other_financial_year": "Abgang und Rechnung liegen in verschiedenen Geschäftsjahren.",
-        "abgrenzung_period_locked": "Die Abgrenzung fällt in eine gesperrte Periode: der Abgang wird abgelehnt, bis sie wieder offen ist.",
+        "abgrenzung_period_locked": "Die Abgrenzung fällt in eine gesperrte Periode: TILL lehnt den Abgang ab.",
+        "abgrenzung_vat_return_ready": "Die Abgrenzung fällt in eine Periode, deren MWST-Abrechnung schon exportiert oder eingereicht ist: TILL lehnt den Abgang ab.",
         "trade_in": "Eintausch: Die Anlage geht zum Marktwert von {amount} an den Lieferanten. Die MWST auf diesem Verkauf ist geschuldet, über die Rechnung oder die Gutschrift des Lieferanten.",
         "related_party_below_value": "Der Erlös von {amount} liegt unter dem Wert unter Dritten von {value}. Ein Verkauf an Gesellschafter oder Verwandte unter dem Wert kann als verdeckte Gewinnausschüttung gelten.",
         "sale_without_vat_document": "Dieser Verkauf hat keine Rechnung. Die MWST auf dem Erlös von {amount} fehlt: stelle die Rechnung aus und verknüpfe sie.",
@@ -763,7 +789,7 @@
       "post": "Verbuchen",
       "stale": {
         "mark": "Veraltet",
-        "reason": "Seit der Berechnung abgegangen: {assets}. Berechne den Lauf neu."
+        "reason": "Seit der Berechnung geändert: {assets}. Berechne den Lauf neu."
       },
       "postConfirmTitle": "Abschreibungslauf verbuchen?",
       "postConfirmBody": "Das verbucht die Abschreibung der Periode als eine ausgeglichene Buchung für {count} Anlage(n), CHF {total}. Korrigiert wird nur durch Stornieren des Laufs, nie durch Ändern der Historie.",
@@ -809,17 +835,18 @@
       },
       "error": {
         "transport": "Die Abschreibungsläufe konnten nicht geladen werden.",
-        "period_locked": "Diese Periode ist gesperrt, es kann nichts hineingebucht werden.",
+        "period_locked": "Diese Periode ist gesperrt, es wurde nichts gebucht.",
         "empty_run": "Dieser Lauf hat keine berechtigten Anlagen, es gibt nichts zu verbuchen.",
-        "stale_draft": "Eine Anlage hat sich seit der Berechnung geändert: ihre Abschreibung oder ihr Wert. Erstelle den Lauf neu.",
+        "stale_draft": "Eine Anlage hat sich seit der Berechnung geändert: ihre Abschreibung, ihr Wert oder wie sie abgeschrieben wird. Erstelle den Lauf neu.",
         "run_already_posted": "Für diese Periode und Auswahl ist bereits ein Lauf verbucht.",
         "run_already_exists": "Für diese Periode und Auswahl besteht bereits ein Entwurf.",
         "run_reversed": "Dieser Lauf wurde storniert und kann nicht verbucht werden.",
         "run_not_posted": "Nur ein verbuchter Lauf kann storniert werden.",
         "already_reversed": "Dieser Lauf ist bereits storniert.",
         "later_run_exists": "Für eine dieser Anlagen ist bereits ein späterer Lauf verbucht. Storniere zuerst diesen.",
+        "later_split_exists": "Nach diesem Lauf wurde ein Teil abgespalten. Mach zuerst die Aufteilung rückgängig.",
         "missing_production_data": "Diese Anlage wird leistungsabhängig abgeschrieben und hat für diese Periode keine Leistungsdaten. Erfasse die produzierten Einheiten und berechne neu.",
-        "missing_units_estimate": "Dieser Anlage fehlen die geschätzten Gesamteinheiten, ihre Leistung lässt sich nicht verteilen. Erfasse zuerst totalEstimatedUnits auf der Anlage."
+        "missing_units_estimate": "Dieser Anlage fehlen die geschätzten Gesamteinheiten, ihre Leistung lässt sich nicht verteilen. Trage sie auf der Anlage mit «Methode ändern» nach."
       },
       "skipped": {
         "title": "In dieser Periode nicht abgeschrieben",
@@ -828,12 +855,20 @@
           "missing_production_data": "Keine Leistungsdaten für diese Periode",
           "already_at_residual": "Bereits auf dem Restwert",
           "period_already_processed": "Diese Periode ist bereits abgeschrieben",
-          "non_depreciable": "Methode \"keine\", wird nie abgeschrieben",
+          "non_depreciable": "Wird nie abgeschrieben",
           "unknown_method": "Unbekannte Abschreibungsmethode",
           "zero_amount": "In dieser Periode nichts zu buchen",
           "asset_terminal": "Abgegangen oder archiviert, wird nicht mehr abgeschrieben",
           "filtered_out": "Nicht in diesem Lauf: andere Kategorie oder Kostenstelle",
-          "missing_units_estimate": "Keine geschätzten Gesamteinheiten auf der Anlage, es gibt nichts zu verteilen"
+          "missing_units_estimate": "Keine geschätzten Gesamteinheiten auf der Anlage, es gibt nichts zu verteilen",
+          "not_yet_in_service": "Noch nicht in Betrieb",
+          "starts_later": "Beginnt später",
+          "asset_posting_reversed": "Anschaffung storniert",
+          "already_charged_this_year": "Für dieses Jahr schon gebucht",
+          "immediate_rest_without_rate": "Anteil gebucht, kein Satz für den Rest",
+          "missing_declining_rate": "Kein degressiver Satz auf der Anlage",
+          "asset_draft": "Kauf noch nicht gebucht",
+          "left_out": "Von dir weggelassen"
         }
       },
       "frequency": "Zeitraum",
@@ -861,6 +896,7 @@
       }
     },
     "maintenance": {
+      "invalidCost": "Gib einen Betrag ein, zum Beispiel 120.50.",
       "title": "Wartungsprotokoll",
       "new": "Eintrag hinzufügen",
       "edit": "Bearbeiten",
@@ -868,7 +904,6 @@
       "back": "Zurück",
       "save": "Speichern",
       "asset": "Anlage",
-      "totalCost": "Total erfasste Kosten",
       "archivedNote": "Diese Anlage ist archiviert. Die Historie bleibt lesbar, neue Einträge sind gesperrt.",
       "noWorkspace": "um Wartungseinträge zu verwalten",
       "confirmCancel": "Eintrag «{title}» stornieren? Er bleibt für die Prüfung sichtbar, wird aber nicht gelöscht.",
@@ -1003,10 +1038,18 @@
         "pledged": "Verpfändet",
         "retentionOfTitle": "Unter Eigentumsvorbehalt",
         "privateUse": "Privat genutzt",
-        "privateShareInfo": "Pro Monat dieser Anteil am Nettokaufpreis, mindestens der Mindestbetrag aus den Einstellungen, inklusive MWST. Gebucht wird er unter Privatanteil bei den Abschreibungsläufen."
+        "privateShareInfo": "Pro Monat dieser Anteil am Nettokaufpreis, mindestens der Mindestbetrag aus den Einstellungen, inklusive MWST. Gebucht wird er unter Privatanteil bei den Abschreibungsläufen.",
+        "totalUnits": "Geschätzte Gesamteinheiten",
+        "unitName": "Einheit",
+        "unitNameInfo": "Worin gezählt wird, zum Beispiel m², km oder Stunden"
+      },
+      "stored": {
+        "methodOff": "In den Einstellungen ausgeschaltet",
+        "unlisted": "Nicht in der Liste"
       },
       "error": {
-        "rateMissing": "Eine degressive Anlage braucht einen Satz."
+        "rateMissing": "Eine degressive Anlage braucht einen Satz.",
+        "totalUnitsMissing": "Eine Anlage nach Leistung braucht die Gesamteinheiten."
       }
     },
     "propertyKind": {
@@ -1067,14 +1110,23 @@
         "invalid_useful_life": "Die Nutzungsdauer muss eine positive Anzahl Monate sein.",
         "missing_declining_rate": "Eine degressive Anlage braucht einen Satz.",
         "invalid_account_type": "Das Aufwandkonto muss ein Aufwandkonto sein.",
-        "nothing_changes": "Methode, Nutzungsdauer und Satz sind schon so. Es gibt nichts zu ändern.",
+        "earlier_months_open": "Ab {from} sind noch Monate offen. Buche zuerst ihre Abschreibung oder wähle {from}.",
+        "nothing_changes": "Methode, Nutzungsdauer, Satz und Gesamteinheiten sind schon so. Es gibt nichts zu ändern.",
         "before_acquisition": "Das Datum liegt vor dem Kauf der Anlage.",
         "exceeds_replacement_reserve": "Höchstens {left}: so viel stille Reserven aus dem Verkauf von {asset} sind noch übrig.",
-        "invalid_reference": "Diese Anlage ist keine veräusserte Anlage dieser Buchhaltung. Wähle eine andere."
+        "invalid_reference": "Diese Anlage ist keine veräusserte Anlage dieser Buchhaltung. Wähle eine andere.",
+        "missing_units_estimate": "Eine Anlage nach Leistung braucht die Gesamteinheiten.",
+        "invalid_total_units": "Die Gesamteinheiten müssen eine ganze Zahl über 0 sein, höher als die schon produzierten Einheiten.",
+        "invalid_declining_rate": "Der Satz muss 0 oder höher sein.",
+        "life_start_required": "Seit wann ist die Anlage in Betrieb? Trage den Abschreibungsbeginn ein.",
+        "after_takeover": "Der Abschreibungsbeginn liegt nach der Übernahme der Anlage. Wähle ein früheres Datum.",
+        "invalid_start": "Der Abschreibungsbeginn ist kein gültiges Datum."
       },
       "kindReplacement": "Ersatzbeschaffung",
       "replacementOf": "Ersetzte Anlage",
-      "chooseDisposed": "Veräusserte Anlage wählen"
+      "chooseDisposed": "Veräusserte Anlage wählen",
+      "totalUnits": "Geschätzte Gesamteinheiten",
+      "units": "{n} Einheiten"
     },
     "billDrafts": {
       "open": "Aus Rechnungen übernehmen",
@@ -1118,7 +1170,8 @@
       },
       "reverseRefusal": {
         "depreciation_posted": "Seit der Teilung hat ein gebuchter Abschreibungslauf einen der Teile belastet. Storniere zuerst diese Läufe, den neusten zuerst, dann die Teilung.",
-        "split_asset_has_events": "Auf dem neuen Teil ist seither etwas gebucht. Storniere zuerst diese Buchungen, dann die Teilung."
+        "split_asset_has_events": "Auf dem neuen Teil ist seither etwas gebucht. Storniere zuerst diese Buchungen, dann die Teilung.",
+        "private_share_posted": "Seit der Teilung ist der Privatanteil gebucht. Storniere zuerst diese Buchung, dann die Teilung."
       }
     },
     "privateShare": {
@@ -1166,6 +1219,65 @@
         "reverseReason": "Sag, warum du stornierst."
       }
     },
+    "cc": {
+      "refusal": {
+        "cost_center_archived": "Diese Kostenstelle ist archiviert. Wähle eine andere.",
+        "setting_off": "Mehrere Kostenstellen pro Anlage sind in den Einstellungen der Anlagen ausgeschaltet.",
+        "asset_terminal": "Die Anlage ist abgegangen oder archiviert.",
+        "period_already_charged": "Dieser Monat ist gebucht. Wähle einen späteren Tag.",
+        "invalid_input": "Die Anteile ergeben zusammen nicht 100 %."
+      },
+      "title": "Kostenstellen",
+      "from": "Gilt ab",
+      "center": "Kostenstelle",
+      "share": "Anteil",
+      "more": "{first} · {count} weitere",
+      "perMonth": "CHF im Monat",
+      "shareOf": "Anteil {center} in Prozent",
+      "none": "Keine Kostenstelle",
+      "add": "Kostenstelle hinzufügen",
+      "addShort": "Kostenstelle",
+      "remove": "Kostenstelle entfernen",
+      "rest": "Rest {percent}",
+      "over": "{percent} zu viel",
+      "readOnly": "Nur lesen. Dir fehlt das Recht «Buchen».",
+      "terminal": "Nur lesen. Die Anlage ist abgegangen.",
+      "booked": "{month} ist gebucht. Frühestens ab {day}.",
+      "bookedMonth": "{month} ist gebucht. Ändern geht ab {day}.",
+      "takeDay": "{day} nehmen",
+      "until": "Bis {day}. Danach {shares}.",
+      "stored": "Anlage {number}: {shares} ab {day}",
+      "unsaved": "Anlage {number}: Die Anteile sind nicht gespeichert.",
+      "undoFailed": "Anlage {number}: Nichts zurückgenommen. Versuch es nochmals.",
+      "changed": "Anlage {number}: Die Anteile wurden inzwischen geändert. Nichts zurückgenommen.",
+      "history": "Kostenstellen im Lauf der Zeit",
+      "replaced": "ersetzt",
+      "withAsset": "Mit der Anlage",
+      "band": "Monate",
+      "notYet": "noch nicht in Gebrauch",
+      "charged": "gebucht",
+      "col": {
+        "from": "Von",
+        "until": "Bis",
+        "shares": "Kostenstellen",
+        "set": "Gesetzt"
+      },
+      "key": {
+        "cell": "{center}, Anlage {number}, Prozent",
+        "change": "Im Verteilschlüssel ändern",
+        "title": "Verteilschlüssel",
+        "sum": "Summe",
+        "asset": "Anlage",
+        "number": "Nr.",
+        "until": "Gilt bis",
+        "view": "Verteilschlüssel",
+        "empty": "Keine Anlage in Gebrauch",
+        "noCenters": "Noch keine Kostenstelle erfasst",
+        "fullMonth": "Voller Monat",
+        "none": "Ohne Kostenstelle",
+        "perMonth": "Im Monat"
+      }
+    },
     "row": {
       "parts": "Teile von {number}",
       "more": "Mehr zu {number}",
@@ -1173,6 +1285,7 @@
       "transfer": "Umbuchen",
       "part": {
         "plan": "Plan",
+        "cc": "Kostenstellen",
         "mov": "Bewegungen",
         "trf": "Umbuchungen",
         "mnt": "Wartung",
@@ -1190,7 +1303,10 @@
         "state": "Stand",
         "curve": "Buchwert-Verlauf",
         "forecast": "Vorschau",
-        "last": "Letztes Jahr"
+        "last": "Letztes Jahr",
+        "skipped": "Ausgelassen",
+        "lastMonth": "Zuletzt {amount}",
+        "skippedSome": "{n} ausgelassen"
       },
       "mov": {
         "empty": "Noch keine Bewegung"
@@ -1206,6 +1322,210 @@
       "disp": {
         "prepare": "Abgang vorbereiten"
       }
+    },
+    "page": {
+      "title": "Anlagen",
+      "views": "Ansicht",
+      "view": {
+        "register": "Register",
+        "runs": "Läufe",
+        "key": "Verteilschlüssel",
+        "outlook": "Ausblick",
+        "year": "Jahresplan"
+      },
+      "more": "Weitere Seiten",
+      "search": "Anlagen suchen und filtern",
+      "setup": "Einstellungen Anlagen",
+      "through": "Abgeschrieben bis {month}",
+      "behind": "Noch nicht bis {month} abgeschrieben: {assets}",
+      "menu": {
+        "reconcile": "Abstimmung",
+        "maintenance": "Wartung",
+        "reports": "Berichte",
+        "import": "Importieren"
+      }
+    },
+    "setup": {
+      "title": "Einstellungen Anlagen",
+      "page": {
+        "categories": "Kategorien",
+        "locations": "Standorte",
+        "methods": "Methoden"
+      }
+    },
+    "run": {
+      "grouping": "Gliederung",
+      "groupingOf": {
+        "asset": "Je Anlage",
+        "cost_center": "Je Kostenstelle"
+      },
+      "assets": "Anlagen",
+      "wholeMonth": "Ganzer Monat nach den Anteilen am {day}",
+      "stretch": "{from} bis {to}: {shares}",
+      "costCenters": "Kostenstellen",
+      "sum": "Summe",
+      "amount": "Betrag",
+      "assetSum": "Anlage {number}",
+      "open": "Abschreiben",
+      "title": "Abschreiben bis",
+      "until": "Abschreiben bis",
+      "options": "Optionen",
+      "close": "Zurück",
+      "book": "{amount} buchen",
+      "bookPer": "Buchung",
+      "text": "Buchungstext",
+      "col": {
+        "nbvToday": "Buchwert heute",
+        "amount": "− Abschreibung",
+        "nbvAfter": "= Nachher"
+      },
+      "monthsFrom": "{n} ab {from}",
+      "catchUp": "Holt nach: {months}",
+      "span": "{from} bis {to}",
+      "earlierYear": "Der Lauf {period} liegt in diesem Geschäftsjahr und enthält {amount} für {months}, also für die Zeit davor.",
+      "earlierYearUnits": "Im Lauf {period} können auch Einheiten aus der Zeit vor diesem Geschäftsjahr stehen: {assets}.",
+      "oldName": "Für Januar bis Dezember {period} war gespeichert: {said}. Dieser Lauf hat andere Monate.",
+      "unitsOpen": "Nur die Einheiten für {months}, der Rest ist gebucht",
+      "perMonth": "Abschreibung pro Monat",
+      "accounts": "Konten",
+      "openAsset": "Anlage öffnen",
+      "final": "Danach ist die Anlage bis auf den Restwert abgeschrieben.",
+      "leaveOut": "Weglassen",
+      "leftOut": "{asset} ist nicht dabei.",
+      "undo": "Rückgängig",
+      "takeBack": "Dazunehmen",
+      "takeBackFor": "{asset} dazunehmen",
+      "notIncluded": "Nicht dabei",
+      "units": "Einheiten",
+      "unitsNeeded": "Einheiten fehlen",
+      "monthsMany": "{n} Monate",
+      "unitsMissing": "Einheiten fehlen, die Anlage ist noch nicht dabei",
+      "unitsWhole": "Nur ganze Zahlen",
+      "nothing": "Bis {period} ist nichts mehr abzuschreiben.",
+      "changed": "Das Register hat sich geändert. Prüf die neuen Zahlen und buch dann.",
+      "noRight": "Dir fehlt das Recht zu buchen",
+      "blocked": {
+        "locked": "{period} ist abgeschlossen",
+        "gap": "Davor fehlt ein Monat, buch ihn zuerst"
+      },
+      "toClosing": "Zum Abschluss",
+      "booked": "{period} abgeschrieben: {amount} gebucht",
+      "undoBooking": "Rückgängig",
+      "show": "Lauf ansehen",
+      "totalWhole": "Total des ganzen Laufs"
+    },
+    "plan": {
+      "title": "Geplant",
+      "name": "Anschaffung",
+      "category": "Kategorie",
+      "usedFrom": "In Gebrauch ab",
+      "cost": "Preis ohne MWST, CHF",
+      "price": "Preis",
+      "vat": "MWST",
+      "payOn": "Zahlung am",
+      "pay": "Zahlung",
+      "perMonth": "Im Monat",
+      "life": "Nutzungsdauer, Monate",
+      "residual": "Restwert CHF",
+      "note": "Notiz",
+      "choose": "Wählen",
+      "sameDay": "Am selben Tag",
+      "months": "{n} Monate",
+      "date": "Datum",
+      "wrong": {
+        "name": "Ein Name fehlt",
+        "long": "Höchstens {max} Zeichen",
+        "cost": "Ein Betrag über 0",
+        "amount": "Ein Betrag",
+        "life": "Ganze Monate",
+        "belowResidual": "Kleiner als der Restwert",
+        "abovePrice": "Höchstens der Preis"
+      },
+      "fact": {
+        "pay": "Zahlung",
+        "payOn": "Zahlung am {day}",
+        "month": "Abschreibung im Monat",
+        "year": "Abschreibung {year}, {n} Monate",
+        "yearOne": "Abschreibung {year}, {n} Monat",
+        "next": "Abschreibung {year}",
+        "ends": "Abgeschrieben"
+      },
+      "late": "{day} ist vorbei. Solange zählt die Anschaffung nirgends mit.",
+      "moveTo": "Auf {day} verschieben",
+      "unsaved": "Nicht gespeichert: Das Buch antwortet nicht. Deine Eingabe steht noch da.",
+      "refused": "Nicht gespeichert:",
+      "retry": "Nochmals",
+      "copyError": "Meldung kopieren",
+      "readOnly": "Nur lesen. Dir fehlt das Recht «Firmen- und Mandanteneinstellungen».",
+      "noRight": "Dir fehlt das Recht «Firmen- und Mandanteneinstellungen»",
+      "missing": "Es fehlt: {fields}",
+      "discard": "Verwerfen",
+      "bought": "Ist gekauft",
+      "boughtNoAsset": "Anlage noch nicht erfasst",
+      "searchAsset": "Anlage suchen",
+      "drop": "Streichen",
+      "saidBought": "{name}: Gekauft",
+      "saidBoughtAs": "{name}: Gekauft als {number}",
+      "saidDropped": "{name}: Gestrichen",
+      "saidAgain": "{name} wieder geplant",
+      "changed": "{name} geändert",
+      "planned": "{name} geplant",
+      "undoFailed": "Nicht zurückgenommen: Das Buch hat es abgelehnt.",
+      "add": "Anschaffung planen",
+      "count": "{n} Anschaffungen",
+      "countOne": "{n} Anschaffung",
+      "sum": "Summe",
+      "sumOf": "Summe, {n} von {of}",
+      "sumWithout": "Ohne {names}: der Tag ist vorbei",
+      "chfOn": "CHF am {day}",
+      "none": "Noch nichts geplant",
+      "ended": "Beendet",
+      "how": "Wie",
+      "again": "Wieder planen",
+      "dropped": "Gestrichen",
+      "boughtShort": "Gekauft",
+      "boughtAs": "Gekauft als {number}",
+      "showEnded": "Beendete zeigen",
+      "on": "Ein",
+      "off": "Aus",
+      "yearBack": "Ein Jahr zurück",
+      "yearOn": "Ein Jahr weiter",
+      "what": "Was",
+      "dep": "Abschreibung",
+      "pays": "Zahlungen",
+      "own": "Im Bestand",
+      "inYear": "Im Jahr",
+      "chfMonth": "CHF je Monat",
+      "withoutUnits": "Ohne Vorschau, weil sie nach Leistung abgeschrieben werden: {assets}",
+      "month": "Der Monat",
+      "asset": "Anlage",
+      "stand": "Stand",
+      "amount": "Betrag",
+      "ofPlanned": "Davon geplant CHF {amount}",
+      "noDep": "Keine Abschreibung in diesem Monat",
+      "noPay": "Keine Zahlung in diesem Monat",
+      "past": "Der {day} ist vorbei",
+      "saidMoved": "{name}: {day}",
+      "saidMovedPay": "{name}: {day}, Zahlung {pay}",
+      "payShort": "Zahlung",
+      "since": "Seit {day}",
+      "from": "Ab {day}",
+      "block": "{name}, {month}. Mit den Pfeiltasten verschieben",
+      "filterCategory": "Kategorie filtern",
+      "foot": {
+        "pay": "Zahlungen CHF",
+        "planned": "geplant CHF",
+        "own": "im Bestand CHF",
+        "all": "zusammen CHF",
+        "dep": "Abschreibung",
+        "depShort": "Abschr."
+      },
+      "notStored": "{name}: nicht gespeichert. Deine Eingabe steht noch bei der Anschaffung.",
+      "unsavedMark": "Nicht gespeichert",
+      "readOnlyBy": "Nur lesen. Das Recht «Firmen- und Mandanteneinstellungen» vergibt {name}.",
+      "noRightBy": "Das Recht «Firmen- und Mandanteneinstellungen» vergibt {name}",
+      "undoLost": "Nicht zurückgenommen: Das Buch antwortet nicht.",
+      "undoGone": "Nicht zurückgenommen: Inzwischen geändert."
     }
   },
   "errors": {
@@ -1226,8 +1546,9 @@
     "not_acquired": "Buche zuerst die Anschaffung, bevor du weitere Kosten aktivierst.",
     "asset_not_acquirable": "Eine abgegangene oder archivierte Anlage kann nicht aktiviert werden.",
     "source_document_not_found": "Der verknüpfte Beleg wurde in diesem Mandanten nicht gefunden.",
-    "period_locked": "Das gewählte Datum liegt in einer gesperrten Periode. Öffne die Periode wieder oder wähle ein anderes Datum.",
+    "period_locked": "Das gewählte Datum liegt in einer gesperrten Periode, es wurde nichts gebucht. Wähle ein anderes Datum.",
     "depreciation_posted": "Ein gebuchter Abschreibungslauf umfasst diese Anlage noch. Storniere zuerst diesen Lauf (den neusten zuerst), dann diese Buchung.",
+    "later_split_exists": "Danach wurde ein Teil abgespalten. Mach zuerst die Aufteilung rückgängig.",
     "capitalisation_stands": "Auf dieser Anlage stehen noch Zusatzaktivierungen. Storniere sie zuerst, dann die Anschaffung.",
     "asset_disposed": "Diese Anlage ist abgegangen, was auch diese Kosten ausgebucht hat. Storniere zuerst den Abgang.",
     "asset_posting_reversed": "Eine Buchung dieser Anlage wurde im Journal storniert, das Verzeichnis führt sie aber noch. Storniere diese Buchung zuerst im Journal der Anlage.",

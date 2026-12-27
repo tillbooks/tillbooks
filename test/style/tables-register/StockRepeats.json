@@ -1,0 +1,23 @@
+{
+  "surfaces/StockRepeats/WeekPlan.tsx#WeekPlan:datatable:1": {
+    "what": "Wiederholungen, Wochenplan",
+    "role": "main",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a calendar: weeks across, each cell the marks of its days; no column holds one value to sort or filter by"
+  },
+  "surfaces/StockRepeats/DayPanel.tsx#DayPanel:rows:1": {
+    "what": "the lines of one day of a repeat",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the quantity fields of one opened day, in the order of the repeat"
+  },
+  "surfaces/StockRepeats/RepeatForm.tsx#Fields:rows:1": {
+    "what": "the items of one repeat",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the lines of a form, in the order they were added"
+  }
+}

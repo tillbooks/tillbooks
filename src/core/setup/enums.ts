@@ -4,7 +4,9 @@
  * legitimately extends one adds the value here.
  */
 
-export const LEGAL_FORMS = new Set(['einzelfirma', 'gmbh', 'ag']);
+export const LEGAL_FORMS = new Set(['einzelfirma', 'gmbh', 'ag', 'genossenschaft', 'verein', 'stiftung']);
+/** The forms nobody owns: no private account, no private withdrawal. The cash book asks this list. */
+export const FORMS_WITHOUT_OWNER: ReadonlySet<string> = new Set(['genossenschaft', 'verein', 'stiftung']);
 export const VAT_METHODS = new Set(['effektiv', 'saldo', 'none']);
 export const VAT_TIMINGS = new Set(['ist', 'soll']);
 export const CURRENCIES = new Set(['CHF', 'EUR', 'USD']);

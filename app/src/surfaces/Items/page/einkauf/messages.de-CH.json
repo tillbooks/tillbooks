@@ -1,0 +1,82 @@
+{
+  "itemEinkauf": {
+    "suppliers": "Lieferanten",
+    "main": "Hauptlieferant",
+    "makeMain": "Zum Hauptlieferanten machen",
+    "done": "{name} ist jetzt der Hauptlieferant",
+    "empty": "Noch kein Lieferant hat einen Preis für diesen Artikel.",
+    "prices": "Preise in der Zeit",
+    "orders": "Bestellungen und Eingänge",
+    "day": "{n} Tag",
+    "days": "{n} Tage",
+    "col": {
+      "supplier": "Lieferant",
+      "price": "Preis",
+      "lead": "Lieferzeit",
+      "sku": "Artikelnummer dort",
+      "state": "Stand",
+      "from": "Von",
+      "to": "Bis",
+      "minQty": "ab Menge",
+      "order": "Bestellung",
+      "ordered": "Bestellt",
+      "arrived": "Eingang",
+      "qty": "Menge",
+      "days": "Tage",
+      "priceFor": "Preis je {unit}",
+      "packs": "Bestellt als"
+    },
+    "fact": {
+      "validTo": "Preis gültig bis"
+    },
+    "state": {
+      "valid": "gültig",
+      "expired": "Preis abgelaufen",
+      "later": "Preis gilt noch nicht",
+      "none": "kein Preis",
+      "from": "ab {n}"
+    },
+    "open": {
+      "due": "erwartet {day}",
+      "noDay": "ohne Termin",
+      "rest": " noch {n}",
+      "waits": "{n} in Prüfung"
+    },
+    "errors": {
+      "holds": "Der Inhalt ist mindestens 2.",
+      "invalid_reference": "Diesen Lieferanten gibt es nicht mehr. Lade die Seite neu.",
+      "price": "Gib einen Betrag ein.",
+      "whole": "Gib eine ganze Zahl ein.",
+      "pack": "Zur Packung gehören Name und Inhalt.",
+      "late": "Das liegt vor «Gültig ab».",
+      "unsure": "Keine Antwort. Versuche es noch einmal: doppelt erfasst wird nichts.",
+      "setting_off": "Diese Einstellung ist inzwischen ausgeschaltet. Lade die Seite neu.",
+      "price_breaks_off": "Preise ab einer Menge sind ausgeschaltet.",
+      "price_valid_to_off": "Preise mit einem Ende sind ausgeschaltet.",
+      "read_again": "Keine Antwort. Was gilt, zeigt die Liste."
+    },
+    "agreed": "vereinbart",
+    "per": "je {unit}",
+    "kept": "Der Preis ist erfasst. Die Liste konnte danach nicht neu gelesen werden.",
+    "add": "Preis erfassen",
+    "pack": "Packung",
+    "forPack": "für {n}",
+    "record": "Erfassen",
+    "pick": "Lieferant wählen",
+    "currency": "Währung",
+    "validFrom": "Gültig ab",
+    "leadDays": "Lieferzeit (Tage)",
+    "holds": "Inhalt ({unit})",
+    "missing": "Es fehlt: {what}",
+    "until": "Gültig bis",
+    "least": "Ab Menge"
+  },
+  "help": {
+    "ItemEinkauf": {
+      "title": "Einkauf eines Artikels",
+      "body": "Hier stehen alle Lieferanten, die für diesen Artikel einen Preis haben oder bei denen du ihn schon bestellt hast. Zuoberst steht der Hauptlieferant, die anderen folgen in der Reihenfolge, die du gesetzt hast.\n\nÖffnest du einen Lieferanten, siehst du seine Preise in der Zeit und jede Bestellung mit dem Tag, an dem die Ware kam. Die Tage zählen vom Bestellen bis zum ersten Eingang.\n\n«Preis erfassen» nimmt auf, was ein Lieferant von einem Tag an verlangt. Ein Preis wird nie geändert: der nächste gilt ab seinem Tag, und ein falscher Betrag wird mit dem richtigen berichtigt, für denselben Tag, dieselbe Menge und dasselbe Ende.\n\nEinkaufspreise sind Kosten. Wer Kosten nicht sehen darf, sieht diese Seite nicht.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

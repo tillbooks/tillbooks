@@ -12,10 +12,10 @@
  * Studio must not invent a stricter policy than the product has.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter, parsePath, useLocation } from 'react-router-dom';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -25,6 +25,7 @@ import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
 import { neverSettles, watchReads } from '../../test-transport';
 import Tasks from './index';
 import de from './messages.de-CH.json';
+import membersDe from '../Members/messages.de-CH.json';
 
 type CannedHandler = (input: Record<string, unknown>) => RestResponse;
 type Canned = Record<string, RestResponse | CannedHandler>;
@@ -254,7 +255,6 @@ describe('Tasks, the writes', () => {
     await userEvent.click(screen.getAllByRole('button', { name: de.tasks.action.create })[0] as HTMLElement);
     const drawer = await screen.findByRole('dialog', { name: de.tasks.editor.createTitle });
     expect(drawer).toBeInTheDocument();
-    // The recurrence field is create-only.
     expect(screen.getByText(de.tasks.field.recurrence)).toBeInTheDocument();
 
     await userEvent.type(screen.getByLabelText(de.tasks.field.title), 'Rechnung stellen');
@@ -268,7 +268,7 @@ describe('Tasks, the writes', () => {
     });
   });
 
-  it('opens the edit drawer seeded from the row, with no recurrence field', async () => {
+  it('opens the edit drawer seeded from the row, the repeat in words', async () => {
     renderTasks(baseCanned());
     await screen.findByText('Offerte nachfassen');
     // K-12: the title is the row's opener.
@@ -279,8 +279,7 @@ describe('Tasks, the writes', () => {
     expect(drawer).toBeInTheDocument();
     // Seeded from the row.
     expect(screen.getByLabelText(de.tasks.field.title)).toHaveValue('Offerte nachfassen');
-    // Recurrence is create-only, so the edit drawer does not carry it.
-    expect(screen.queryByText(de.tasks.field.recurrence)).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: de.tasks.field.recurrence })).toHaveTextContent(de.tasks.recurrence.none);
   });
 
   it('renders the engine refusal for a bad snooze where it was attempted', async () => {
@@ -298,5 +297,303 @@ describe('Tasks, the writes', () => {
     await userEvent.type(untilInput, '2026-01-01T08:00');
     await userEvent.click(screen.getByRole('button', { name: de.tasks.action.snooze }));
     expect(await screen.findByText(de.tasks.error.snooze_in_past)).toBeInTheDocument();
+  });
+});
+
+/** Every person and task below is invented. */
+const MEMBERS = ok({
+  members: [
+    { memberId: 'm1', userId: 'user_1', actorId: 'studio', displayName: 'Rahel Zumthor', email: null, kind: 'human', status: 'active' },
+    { memberId: 'm2', userId: 'user_2', actorId: null, displayName: 'Luca Bernasconi', email: 'luca@muster.example', kind: 'human', status: 'pending' },
+    { memberId: 'm3', userId: 'user_3', actorId: 'agent', displayName: null, email: null, kind: 'agent', status: 'active' },
+    { memberId: 'm4', userId: 'user_4', actorId: 'member:user_4', displayName: 'Ruth Ammann', email: null, kind: 'human', status: 'suspended' },
+  ],
+});
+
+function Where() {
+  return <output data-testid="where">{`${useLocation().pathname}${useLocation().search}`}</output>;
+}
+
+/** The surface with its writes recorded, at `path`. */
+function renderAsked(canned: Canned, path = '/tasks', state?: unknown) {
+  const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+  render(
+    <TillClientProvider client={new TillClient(fakeTransport({ list_members: MEMBERS, tasks_update: ok({ taskId: 'task_1' }), tasks_create: ok({ taskId: 'task_9' }), ...canned }, asked))}>
+      <I18nProvider>
+        <WorkspaceProvider initialId="ws_test">
+          <CapabilitiesProvider>
+            <MemoryRouter initialEntries={[{ ...parsePath(path), state }]}>
+              <Tasks />
+              <Where />
+              <Link to="/tasks?focus=task_2">zur Inventur</Link>
+            </MemoryRouter>
+          </CapabilitiesProvider>
+        </WorkspaceProvider>
+      </I18nProvider>
+    </TillClientProvider>,
+  );
+  return (action: string) => asked.filter((a) => a.action === action).map((a) => a.input);
+}
+
+const listOf = (...tasks: unknown[]) => ok({ tasks, total: tasks.length });
+const openEditor = async (title = 'Offerte nachfassen') => {
+  await screen.findByText(title);
+  await userEvent.click(screen.getByRole('button', { name: `${de.tasks.action.edit}: ${title}` }));
+  return screen.findByRole('dialog');
+};
+const pick = async (field: string, option: string) => {
+  await userEvent.click(screen.getByRole('combobox', { name: field }));
+  await userEvent.click(await screen.findByRole('option', { name: option }));
+};
+const save = () => userEvent.click(screen.getByRole('button', { name: de.tasks.editor.save }));
+
+describe('Tasks, who it is for (the UI audit, 22.12.2026)', () => {
+  it('a new task is mine until I pick a person of this book, and stores the id the engine knows', async () => {
+    const calls = renderAsked({ ...baseCanned(), tasks_list: listOf() });
+    await screen.findByText(de.tasks.empty);
+    await userEvent.click(screen.getAllByRole('button', { name: de.tasks.action.create })[0] as HTMLElement);
+    const field = await screen.findByRole('combobox', { name: de.tasks.field.assignee });
+    await waitFor(() => expect(field).toHaveTextContent('Rahel Zumthor'));
+    await userEvent.click(field);
+    // Me first, then the people, the machine last; a paused member is not offered.
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['Rahel Zumthor', 'Luca Bernasconi', 'MCP-Agent']);
+    await userEvent.click(screen.getByRole('option', { name: 'Luca Bernasconi' }));
+    await userEvent.type(screen.getByLabelText(de.tasks.field.title), 'Rechnung stellen');
+    await save();
+    await waitFor(() => expect(calls('tasks_create')[0]).toMatchObject({ title: 'Rechnung stellen', assigneeUserId: 'user_2' }));
+  });
+
+  it('shows the name for the user id and for the actor id, and never the key', async () => {
+    renderAsked({ ...baseCanned(), tasks_list: listOf(TASK({ assigneeUserId: 'user_1' }), TASK({ id: 'task_2', title: 'Inventur', assigneeUserId: 'studio' })) });
+    await waitFor(() => expect(screen.getAllByText(`${de.tasks.field.assignee}: Rahel Zumthor`)).toHaveLength(2));
+    await openEditor();
+    expect(screen.getByRole('combobox', { name: de.tasks.field.assignee })).toHaveTextContent('Rahel Zumthor');
+    expect(document.body.textContent).not.toContain('user_1');
+  });
+
+  it('text that names nobody stays readable, and an edit of the title leaves it as it is', async () => {
+    const calls = renderAsked({ ...baseCanned(), tasks_list: listOf(TASK({ assigneeUserId: 'Büro Winterthur' })) });
+    expect(await screen.findByText(`${de.tasks.field.assignee}: Büro Winterthur`)).toBeInTheDocument();
+    await openEditor();
+    const field = screen.getByRole('combobox', { name: de.tasks.field.assignee });
+    expect(field).toHaveTextContent('Büro Winterthur');
+    await userEvent.click(field);
+    expect(await screen.findByText(de.tasks.assignee.nobody)).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    await userEvent.type(screen.getByLabelText(de.tasks.field.title), ' heute');
+    await save();
+    await waitFor(() => expect(calls('tasks_update')).toHaveLength(1));
+    expect(calls('tasks_update')[0]?.patch).toEqual({ title: 'Offerte nachfassen heute' });
+  });
+
+  it('without the right to read who has access, the field offers me and the stored person and names the right', async () => {
+    renderAsked({ ...baseCanned(), list_members: reject('permission_denied', { capability: 'read_members' }, 403), tasks_list: listOf(TASK({ assigneeUserId: 'user_7' })) });
+    await openEditor();
+    await userEvent.click(screen.getByRole('combobox', { name: de.tasks.field.assignee }));
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual([de.tasks.assignee.me, 'Person 7']);
+    expect(screen.getByRole('button', { description: de.tasks.assignee.needsRight.replace('{right}', membersDe.capability.read_members) })).toBeInTheDocument();
+  });
+});
+
+describe('Tasks, who is who without the roster', () => {
+  const deniedRoster = { list_members: reject('permission_denied', { capability: 'read_members' }, 403) };
+  // Both built-in roles write tasks and neither holds `read_members`.
+  it.each(['bookkeeper', 'treuhaender'])('%s reads «Ich» for themselves and a number for somebody else', async (role) => {
+    renderAsked({
+      ...baseCanned(),
+      ...deniedRoster,
+      whoami: ok({ actor: 'member:user_7', role, isMember: true, provisioned: true, memberId: 'm7', userId: 'user_7', capabilities: ['tasks.read', 'tasks.write'] }),
+      tasks_list: listOf(TASK({ assigneeUserId: 'member:user_7' }), TASK({ id: 'task_2', title: 'Inventur', assigneeUserId: 'member:user_5' }), TASK({ id: 'task_3', title: 'Mahnlauf', assigneeUserId: 'user_7' })),
+    });
+    await waitFor(() => expect(screen.getAllByText(`${de.tasks.field.assignee}: ${de.tasks.assignee.me}`)).toHaveLength(2));
+    expect(screen.getByText(`${de.tasks.field.assignee}: Person 5`)).toBeInTheDocument();
+    await openEditor('Inventur');
+    await userEvent.click(screen.getByRole('combobox', { name: de.tasks.field.assignee }));
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual([de.tasks.assignee.me, 'Person 5']);
+  });
+
+  it('a task given to me while my invite was open can be ticked off by me, and stays as it is stored', async () => {
+    renderAsked({ ...baseCanned(), ...deniedRoster, whoami: whoamiWith('member:user_7', ['tasks.read']), tasks_list: listOf(TASK({ assigneeUserId: 'user_7' }), TASK({ id: 'task_2', title: 'Inventur', assigneeUserId: 'user_8' })) });
+    await waitFor(() => expect(screen.getByRole('button', { name: `${de.tasks.action.complete}: Inventur` })).toBeDisabled());
+    expect(screen.getByRole('button', { name: `${de.tasks.action.complete}: Offerte nachfassen` })).toBeEnabled();
+  });
+
+  it('two people of one name are told apart by their address, and nobody else gets one', async () => {
+    const person = (n: number, displayName: string, email: string | null) => ({ memberId: `m${n}`, userId: `user_${n}`, actorId: `member:user_${n}`, displayName, email, kind: 'human', status: 'active' });
+    renderAsked({ ...baseCanned(), list_members: ok({ members: [person(1, 'Anna Meier', 'anna.meier@muster.example'), person(2, 'Anna Meier', 'a.meier@muster.example'), person(3, 'Beat Lüthi', 'beat@muster.example')] }) });
+    await openEditor();
+    await userEvent.click(screen.getByRole('combobox', { name: de.tasks.field.assignee }));
+    expect(await screen.findByText('anna.meier@muster.example')).toBeInTheDocument();
+    expect(screen.getByText('a.meier@muster.example')).toBeInTheDocument();
+    expect(screen.queryByText('beat@muster.example')).not.toBeInTheDocument();
+  });
+});
+
+describe('Tasks, what an edit writes', () => {
+  it('a new due day keeps the time of day, and a day without one stays a day', async () => {
+    const calls = renderAsked({ ...baseCanned(), tasks_list: listOf(TASK({ dueAt: '2026-07-15T12:30:00.000Z' }), TASK({ id: 'task_2', title: 'Inventur', dueAt: '2026-07-15T14:30' }), TASK({ id: 'task_3', title: 'Mahnlauf', dueAt: '2026-07-15' })) });
+    const move = async (title: string, day: string) => {
+      await openEditor(title);
+      fireEvent.change(screen.getByLabelText(de.tasks.field.due), { target: { value: day } });
+      await save();
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      return (calls('tasks_update').at(-1)?.patch as { dueAt: string }).dueAt;
+    };
+    // The clock on the wall, also over the change to winter time.
+    const moved = new Date(await move('Offerte nachfassen', '2026-12-15'));
+    const before = new Date('2026-07-15T12:30:00.000Z');
+    expect([moved.getMonth(), moved.getDate(), moved.getHours(), moved.getMinutes()]).toEqual([11, 15, before.getHours(), before.getMinutes()]);
+    expect(await move('Inventur', '2026-07-20')).toBe('2026-07-20T14:30');
+    expect(await move('Mahnlauf', '2026-07-20')).toBe('2026-07-20');
+  });
+
+  it('half past midnight stays half past midnight on the picked day, also over the change to winter time', async () => {
+    const start = new Date(2026, 9, 20, 0, 30);
+    const offset = -start.getTimezoneOffset();
+    const zone = `${offset < 0 ? '-' : '+'}${String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0')}:${String(Math.abs(offset) % 60).padStart(2, '0')}`;
+    const calls = renderAsked({ ...baseCanned(), tasks_list: listOf(TASK({ dueAt: `2026-10-20T00:30:00${zone}` })) });
+    await openEditor();
+    fireEvent.change(screen.getByLabelText(de.tasks.field.due), { target: { value: '2026-11-02' } });
+    await save();
+    await waitFor(() => expect(calls('tasks_update')).toHaveLength(1));
+    const moved = new Date((calls('tasks_update')[0]!.patch as { dueAt: string }).dueAt);
+    expect([moved.getMonth(), moved.getDate(), moved.getHours(), moved.getMinutes()]).toEqual([10, 2, 0, 30]);
+  });
+
+  it('sends only what changed: the reminder, the time of day and an unusual rule survive a new title', async () => {
+    const stored = TASK({ dueAt: '2026-07-15T14:30:00.000Z', reminderAt: '2026-07-14T08:00:00.000Z', snoozedUntil: '2026-07-15T06:00:00.000Z', recurrenceRule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;COUNT=12' });
+    const calls = renderAsked({ ...baseCanned(), tasks_list: listOf(stored) });
+    await openEditor();
+    expect(screen.getByRole('combobox', { name: de.tasks.field.recurrence })).toHaveTextContent('Alle 2 Wochen, am Montag, 12 Mal');
+    expect(document.body.textContent).not.toContain('FREQ');
+    expect(screen.getByLabelText(de.tasks.field.reminder)).not.toHaveValue('');
+    await userEvent.type(screen.getByLabelText(de.tasks.field.title), '!');
+    await save();
+    await waitFor(() => expect(calls('tasks_update')[0]?.patch).toEqual({ title: 'Offerte nachfassen!' }));
+  });
+
+  it('picks the repeat in words and stores the rule of before; without a change it writes nothing', async () => {
+    const calls = renderAsked(baseCanned());
+    await openEditor();
+    await save();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(calls('tasks_update')).toEqual([]);
+    await openEditor();
+    await pick(de.tasks.field.recurrence, 'Jeden Monat');
+    await save();
+    await waitFor(() => expect(calls('tasks_update')[0]?.patch).toEqual({ recurrenceRule: 'FREQ=MONTHLY' }));
+  });
+
+  it('takes a rule the words do not hold behind the last choice, and that choice alone changes nothing', async () => {
+    const calls = renderAsked({ ...baseCanned(), tasks_list: listOf(TASK({ recurrenceRule: 'FREQ=WEEKLY' })) });
+    await openEditor();
+    expect(screen.queryByLabelText(de.tasks.recurrence.ownRule)).not.toBeInTheDocument();
+    await pick(de.tasks.field.recurrence, de.tasks.recurrence.own);
+    const rule = screen.getByLabelText(de.tasks.recurrence.ownRule);
+    expect(rule).toHaveValue('FREQ=WEEKLY');
+    await save();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(calls('tasks_update')).toEqual([]);
+    await openEditor();
+    await pick(de.tasks.field.recurrence, de.tasks.recurrence.own);
+    await userEvent.type(screen.getByLabelText(de.tasks.recurrence.ownRule), ';BYDAY=MO,FR');
+    await save();
+    await waitFor(() => expect(calls('tasks_update')[0]?.patch).toEqual({ recurrenceRule: 'FREQ=WEEKLY;BYDAY=MO,FR' }));
+  });
+
+  it('a repeat without a due date says which field is missing', async () => {
+    renderAsked({ ...baseCanned(), tasks_update: reject('recurrence_invalid', { rule: 'FREQ=MONTHLY', reason: 'due_at_required' }) });
+    await openEditor();
+    await pick(de.tasks.field.recurrence, 'Jeden Monat');
+    await save();
+    expect(await screen.findByText(de.tasks.error.recurrence_needs_due)).toBeInTheDocument();
+  });
+
+  it('spends no brass: nothing on this page books', async () => {
+    renderAsked({ ...baseCanned(), tasks_list: listOf(TASK({ reminderAt: '2026-07-14T08:00:00.000Z' })) });
+    const dialog = await openEditor();
+    expect(dialog.querySelector('.btn--primary, .btn--accent')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: de.tasks.editor.discard }));
+    await userEvent.click(screen.getByRole('button', { name: de.tasks.rowActions.replace('{title}', 'Offerte nachfassen') }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: de.tasks.action.snooze }));
+    expect(screen.getByRole('button', { name: de.tasks.action.snooze })).toHaveClass('btn--secondary');
+  });
+});
+
+describe('Tasks, a link to one task (`?focus=`)', () => {
+  const two = listOf(TASK(), TASK({ id: 'task_2', title: 'Inventur Lager' }));
+
+  it('opens that task, marks its row and uses the link up', async () => {
+    renderAsked({ ...baseCanned(), tasks_list: two }, '/tasks?focus=task_2');
+    expect(await screen.findByRole('dialog', { name: de.tasks.editor.label.replace('{title}', 'Inventur Lager') })).toBeInTheDocument();
+    expect(document.querySelector('.tasks-row--marked')).toHaveTextContent('Inventur Lager');
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/tasks$/));
+  });
+
+  it('keeps the way back to the page that named the task', async () => {
+    renderAsked({ ...baseCanned(), tasks_list: two }, '/tasks?focus=task_2', { from: { path: '/overview', label: 'Übersicht' } });
+    await screen.findByRole('dialog', { name: de.tasks.editor.label.replace('{title}', 'Inventur Lager') });
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/tasks$/));
+    expect(document.querySelector('.surface-header-back')).toHaveAttribute('href', '/overview');
+  });
+
+  it('without the write right the row is marked and no editor opens', async () => {
+    renderAsked({ ...baseCanned(), whoami: whoamiWith('viewer-actor', ['tasks.read']), tasks_list: two }, '/tasks?focus=task_2');
+    await waitFor(() => expect(document.querySelector('.tasks-row--marked')).toHaveTextContent('Inventur Lager'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('a task that is gone says so and leaves the queue as it is', async () => {
+    const calls = renderAsked({ ...baseCanned(), tasks_list: two }, '/tasks?focus=task_gone');
+    expect(await screen.findByText(de.tasks.gone)).toBeInTheDocument();
+    expect(screen.getByText('Inventur Lager')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/tasks$/));
+    expect(calls('tasks_list')).toHaveLength(2);
+    expect(document.querySelector('.tasks-row--marked')).toBeNull();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('a task the chosen view leaves out is read once without the view and opened', async () => {
+    renderAsked({
+      ...baseCanned(),
+      list_saved_views: ok({ savedViews: [{ viewId: 'v1', name: 'Meine Woche' }] }),
+      tasks_list: (input) => (input['savedViewId'] === 'v1' ? listOf(TASK()) : two),
+    });
+    await screen.findByText('Inventur Lager');
+    await pick(de.tasks.view.label, 'Meine Woche');
+    await waitFor(() => expect(screen.queryByText('Inventur Lager')).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole('link', { name: 'zur Inventur' }));
+    expect(await screen.findByRole('dialog', { name: de.tasks.editor.label.replace('{title}', 'Inventur Lager') })).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('.tasks-row--marked')).toHaveTextContent('Inventur Lager'));
+  });
+
+  it('a list that cannot be read again does not call the task gone', async () => {
+    let reads = 0;
+    renderAsked({ ...baseCanned(), tasks_list: () => ((reads += 1) === 1 ? two : reject('internal', {}, 500)) }, '/tasks?focus=task_new');
+    await waitFor(() => expect(reads).toBe(2));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText(de.tasks.gone)).not.toBeInTheDocument();
+    expect(screen.getByText('Inventur Lager')).toBeInTheDocument();
+  });
+});
+
+describe('Tasks, a half-typed new task (D315)', () => {
+  it('is there again after the page changed, and the form opens empty once saved', async () => {
+    const canned: Canned = { ...baseCanned(), tasks_create: ok({ taskId: 'task_new' }) };
+    const open = async () => {
+      const page = renderTasks(canned);
+      await screen.findByText('Offerte nachfassen');
+      await userEvent.click(screen.getByRole('button', { name: de.tasks.action.create }));
+      return { page, title: await screen.findByLabelText(de.tasks.field.title) };
+    };
+    let form = await open();
+    await userEvent.type(form.title, 'Rechnung stellen');
+    form.page.unmount();
+    form = await open();
+    expect(form.title).toHaveValue('Rechnung stellen');
+    await userEvent.click(screen.getByRole('button', { name: de.tasks.editor.save }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    form.page.unmount();
+    expect((await open()).title).toHaveValue('');
   });
 });

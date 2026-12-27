@@ -93,20 +93,22 @@ function renderCard(canned: Canned, opts: { rows?: unknown[]; mode?: string; see
   };
   const answer = parseVorschlaege({ actions: opts.rows ?? ALL, ...(opts.mode !== undefined ? { approvalBatchMode: opts.mode } : {}) });
   const pendenzen = (opts.pendenzen ?? []).map(parseItem).filter((p): p is AttentionItem => p !== null);
-  render(
-    <TillClientProvider client={new TillClient(transport)}>
+  const client = new TillClient(transport);
+  const tree = (workspaceId: string) => (
+    <TillClientProvider client={client}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
           <PrefsProvider store={prefsStore(opts.seed ?? {})}>
             <MemoryRouter initialEntries={['/overview']}>
-              <SuggestionsCard load={{ state: 'ready', items: answer.items, batchMode: answer.batchMode, pendenzen }} reload={() => {}} workspaceId="ws_test" />
+              <SuggestionsCard load={{ state: 'ready', items: answer.items, batchMode: answer.batchMode, pendenzen }} reload={() => {}} workspaceId={workspaceId} />
             </MemoryRouter>
           </PrefsProvider>
         </WorkspaceProvider>
       </I18nProvider>
-    </TillClientProvider>,
+    </TillClientProvider>
   );
-  return { calls, batch: (verb: string) => calls.filter((c) => c.action === verb) };
+  const view = render(tree('ws_test'));
+  return { calls, batch: (verb: string) => calls.filter((c) => c.action === verb), openCompany: (workspaceId: string) => act(() => view.rerender(tree(workspaceId))) };
 }
 
 const settle = () =>
@@ -118,6 +120,7 @@ const groupKinds = () => [...document.querySelectorAll('[data-group]')].map((el)
 const rowsOf = (kind: string) => group(kind).querySelectorAll('li');
 const tickGroup = (kind: string) => fireEvent.click(document.querySelector(`[data-batch-group="${kind}"]`) as HTMLInputElement);
 const tickRow = (name: string) => fireEvent.click(screen.getByRole('checkbox', { name: `${name} auswählen` }));
+const line = () => document.querySelector('.uebersicht-sugg .action-feedback') as HTMLElement;
 const approveButton = () => document.querySelector('[data-batch-approve]') as HTMLButtonElement | null;
 
 describe('D261 the grouping model', () => {
@@ -273,7 +276,11 @@ describe('D261 the head as the selection (money path)', () => {
     expect(batch('approve_drafted_actions')).toHaveLength(1);
     expect(batch('approve_drafted_actions')[0]?.input.ids).toEqual(OUT.map((r) => r.actionId));
     expect(calls.some((c) => c.action === 'approve_drafted_action')).toBe(false);
-    expect(screen.getByText('12 freigegeben.')).toBeInTheDocument();
+    // Pick u4: the line names what was approved, its sum, and what stayed ticked but could not go along.
+    expect(line()).toHaveTextContent('12 freigegeben: Lieferant Holz 1, Lieferant Holz 10, Lieferant Holz 11 und 9 weitere');
+    expect(line()).toHaveTextContent("1'266.00");
+    expect(line()).toHaveTextContent('2 bleiben:');
+    expect(line()).toHaveTextContent('Café Rosengarten');
     // The approved rows left; the Mahnung and the Beleg stay. A successful run's selection becomes its refused ids
     // (none here), so the head is the title again (Pendenzen's rule).
     expect(document.querySelector('[data-group="out"]')).toBeNull();
@@ -332,7 +339,85 @@ describe('D261 the head as the selection (money path)', () => {
     await settle();
     expect(rowsOf('in')).toHaveLength(1);
     expect(screen.getByRole('checkbox', { name: 'Holzbau Schwarzwald GmbH auswählen' })).toBeChecked();
-    expect(screen.getByText('1 freigegeben, 1 nicht freigegeben.')).toBeInTheDocument();
+    expect(line()).toHaveTextContent('1 freigegeben: Schreinerei Huber GmbH');
+    expect(line()).toHaveTextContent('1 nicht freigegeben: Holzbau Schwarzwald GmbH.');
+  });
+
+  /** Pick u4 (owner, 23.12.2026): «Rückgängig» on the confirming line. */
+  it('Rückgängig takes back exactly the approvals of this run and says what waits again', async () => {
+    const { batch } = renderCard(
+      world({ undo_bookings: (input) => ok({ items: (input.actionIds as string[]).map((actionId, index) => ({ index, actionId, ok: true, result: { ok: true, refiledActionId: `${actionId}-new` } })) }) }),
+    );
+    await settle();
+    tickGroup('in');
+    fireEvent.click(approveButton() as HTMLButtonElement);
+    await settle();
+    fireEvent.click(within(line()).getByRole('button', { name: 'Rückgängig' }));
+    await settle();
+    expect(batch('undo_bookings').map((c) => c.input)).toEqual([{ workspaceId: 'ws_test', actionIds: ['i1', 'i2'] }]);
+    expect(line()).toHaveTextContent('Zurückgenommen: 2 Vorschläge warten wieder.');
+    expect(within(line()).queryByRole('button', { name: 'Rückgängig' })).toBeNull();
+  });
+
+  it('what could not be taken back is named with its cause and can be tried again; a refused call claims nothing', async () => {
+    let first = true;
+    const { batch } = renderCard(
+      world({
+        undo_bookings: () => {
+          if (first) {
+            first = false;
+            return ok({ items: [{ index: 0, actionId: 'i1', ok: true, result: { ok: true, refiledActionId: null } }, { index: 1, actionId: 'i2', ok: false, refusal: { ok: false, error: 'period_locked' } }] });
+          }
+          return { status: 200, body: { ok: false, error: 'permission_denied' } };
+        },
+      }),
+    );
+    await settle();
+    tickGroup('in');
+    fireEvent.click(approveButton() as HTMLButtonElement);
+    await settle();
+    fireEvent.click(within(line()).getByRole('button', { name: 'Rückgängig' }));
+    await settle();
+    expect(line()).toHaveTextContent('Zurückgenommen: 1. Davon warten 0 wieder als Vorschlag.');
+    expect(line()).toHaveTextContent('Holzbau Schwarzwald GmbH:');
+    fireEvent.click(within(line()).getByRole('button', { name: 'Rückgängig' }));
+    await settle();
+    expect(batch('undo_bookings')[1]?.input.actionIds).toEqual(['i2']);
+    expect(line().className).toContain('action-feedback--error');
+  });
+
+  it('the way back belongs to the line that names it: a later approval or another company never offers the group again', async () => {
+    const { batch, openCompany } = renderCard(world({ approve_drafted_action: ok({ status: 'executed', result: { ok: true } }) }));
+    await settle();
+    tickGroup('in');
+    fireEvent.click(approveButton() as HTMLButtonElement);
+    await settle();
+    expect(document.querySelector('[data-batch-undo]')).not.toBeNull();
+    const approveFirst = () => fireEvent.click(within(rowsOf('out')[0] as HTMLElement).getAllByRole('button').find((b) => /^Freigeben/.test(b.getAttribute('aria-label') ?? '')) as HTMLElement);
+    approveFirst();
+    await settle();
+    expect(within(line()).getAllByRole('button', { name: 'Rückgängig' })).toHaveLength(1);
+    expect(document.querySelector('[data-batch-undo]')).toBeNull();
+    tickGroup('out');
+    fireEvent.click(approveButton() as HTMLButtonElement);
+    await settle();
+    expect(document.querySelector('[data-batch-undo]')).not.toBeNull();
+    openCompany('ws_other');
+    await settle();
+    approveFirst();
+    await settle();
+    expect(document.querySelector('[data-batch-undo]')).toBeNull();
+    expect(batch('undo_bookings')).toHaveLength(0);
+  });
+
+  it('attention.batch_undo off: the short line, no way back', async () => {
+    renderCard(world({ settings_get: (input) => ok({ setting: { key: input.key, value: input.key === 'attention.batch_undo' ? 'off' : undefined } }) }));
+    await settle();
+    tickGroup('in');
+    fireEvent.click(approveButton() as HTMLButtonElement);
+    await settle();
+    expect(screen.getByText('2 freigegeben.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Rückgängig' })).toBeNull();
   });
 
   it('Ablehnen (n) sends every ticked row, the Mahnung too, in one reject_drafted_actions', async () => {
@@ -443,8 +528,8 @@ const checklistStep = (id: string, kind: string, title: string) => ({
   since: '2026-12-01T07:00:00.000Z',
   dueAt: '2026-12-04',
   urgency: 'overdue',
-  deepLink: { route: '/checklisten', params: { run: `run_${id}` } },
-  decisionOptions: [{ id: 'open', verb: null, labelKey: 'attention.act.openChecklist', role: 'link', input: {}, deepLink: { route: '/checklisten', params: { run: `run_${id}` } } }],
+  deepLink: { route: '/abschluss', params: { run: `run_${id}` } },
+  decisionOptions: [{ id: 'open', verb: null, labelKey: 'attention.act.openChecklist', role: 'link', input: {}, deepLink: { route: '/abschluss', params: { run: `run_${id}` } } }],
   count: 1,
 });
 

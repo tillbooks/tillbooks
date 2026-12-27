@@ -127,22 +127,26 @@ test('m5: a zero-price line is still legal (a free position is not a discount)',
 
 // --- m6: spec §7 P3, no second posting path -----------------------------------------------------
 
-test('m6: the sales module calls postEntry EXACTLY once, and it is inside buildInvoicePosting', () => {
+test('m6: the sales module calls the door EXACTLY once, and it is inside buildInvoicePosting', () => {
+  // G24 K6b (US-G24.46): the invoice posts through the one door, `postEvent` (the twin of `postEntry`), and calls
+  // no primitive. One call, as before.
+  const DOOR_OR_PRIMITIVE = /\b(?:postEvent(?:Internal|InternalChecked)?|postEntry(?:Internal|InternalChecked)?)\s*\(/g;
   const src = readFileSync(new URL('../../src/core/sales/invoice.ts', import.meta.url), 'utf8');
-  const calls = [...src.matchAll(/\bpostEntry\s*\(/g)];
-  assert.equal(calls.length, 1, `A11 must have exactly ONE postEntry call site, found ${calls.length}`);
+  const calls = [...src.matchAll(DOOR_OR_PRIMITIVE)];
+  assert.equal(calls.length, 1, `A11 must have exactly ONE posting call site, found ${calls.length}`);
+  assert.match(calls[0]?.[0] ?? '', /^postEvent\s*\(/, 'the one call is the door, never a primitive');
 
   // ...and that one call site sits inside buildInvoicePosting, not in some later verb.
   const start = src.indexOf('export function buildInvoicePosting');
   const end = src.indexOf('export const invoicePoster');
   assert.ok(start >= 0 && end > start, 'buildInvoicePosting and invoicePoster must both still exist');
   const body = src.slice(start, end);
-  assert.match(body, /\bpostEntry\s*\(/, 'the single call site belongs to buildInvoicePosting');
+  assert.match(body, /\bpostEvent\s*\(/, 'the single call site belongs to buildInvoicePosting');
 
   // No other file in the sales module may open a posting path at all.
   for (const file of ['document.ts', 'contact.ts', 'item.ts', 'qrbill.ts', 'index.ts']) {
     const other = readFileSync(new URL(`../../src/core/sales/${file}`, import.meta.url), 'utf8');
-    assert.equal(/\bpostEntry\s*\(/.test(other), false, `${file} must not call postEntry`);
+    assert.equal(new RegExp(DOOR_OR_PRIMITIVE.source).test(other), false, `${file} must not call postEntry or the door`);
   }
 });
 

@@ -30,24 +30,27 @@
  * that slips through still surfaces the engine's own `permission_denied`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, useSkeletonHold, refusalText } from '../../components/states';
-import { OverflowMenu } from '../../components/OverflowMenu';
+import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, useSkeletonHold, refusalText } from '../../components/states';
+import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
 import { Status } from '../../components/Status';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Modal } from '../../components/Modal';
+import { orEmptied } from '../../lib/emptied';
 import './Warehouses.css';
 
 const LOCATION_TYPES = ['zone', 'aisle', 'shelf', 'bin', 'staging', 'other'] as const;
@@ -78,6 +81,8 @@ const J00_ERROR_CODES = new Set([
 ]);
 
 const newKey = () => crypto.randomUUID();
+const warehouseKey = (w: Warehouse): string => w.id;
+const balanceKey = (r: BalanceRow): string => `${r.itemId}-${r.locationId}`;
 
 export interface Warehouse {
   id: string;
@@ -94,6 +99,7 @@ export interface LocationNode {
   code: string | null;
   name: string;
   locationType: string | null;
+  description?: string | null;
   depth: number;
   isDefaultForWarehouse: boolean;
   active: boolean;
@@ -180,6 +186,83 @@ interface LocationDraft {
 }
 const EMPTY_LOC: LocationDraft = { code: '', name: '', locationType: '', parentId: '', description: '' };
 
+/** What lies in the open warehouse. A part of its own, so the gear names its columns only while it stands there. */
+function BalanceTable({ rows }: { rows: readonly BalanceRow[] }) {
+  const t = useT();
+  const columns = useMemo<TableColumn<BalanceRow>[]>(
+    () => [
+      { key: 'item', name: true, header: t('warehouses.balance.col.item'), value: (r) => r.itemName },
+      { key: 'location', header: t('warehouses.balance.col.location'), kind: 'category', value: (r) => r.locationCode ?? r.locationName },
+      { key: 'place', header: t('warehouses.balance.col.place'), kind: 'category', value: (r) => r.locationName, hidden: true },
+      { key: 'qty', header: t('warehouses.balance.col.qty'), kind: 'number', value: (r) => r.qty },
+    ],
+    [t],
+  );
+  const list = useTableList<BalanceRow>({ id: 'warehouse-balance', name: t('warehouses.balance.title'), columns: columns, rows, rowKey: balanceKey, loads: 'all' });
+  return <DataTable list={list} caption={t('warehouses.balance.title')} emptyState={<p className="wh-muted">{t('warehouses.balance.empty')}</p>} />;
+}
+
+const locationKey = (n: LocationNode): string => n.id;
+
+/**
+ * The open warehouse's location tree. D311: the shared list for its columns; no sort and no filter, the order and the
+ * indentation say which place lies in which. A part of its own, so the gear names its columns only while it stands there.
+ */
+function LocationTable({
+  rows,
+  loading,
+  onOpen,
+  actions,
+}: {
+  rows: readonly LocationNode[];
+  loading: boolean;
+  onOpen: ((n: LocationNode) => void) | undefined;
+  actions: ((n: LocationNode) => OverflowMenuItem[]) | undefined;
+}) {
+  const t = useT();
+  const columns = useMemo<TableColumn<LocationNode>[]>(
+    () => [
+      {
+        key: 'code',
+        name: true,
+        header: t('warehouses.locations.col.code'),
+        value: (n) => n.code,
+        // Depth is the tree's indentation, added on top of the cell's own left padding.
+        render: (n) => (
+          <span className="wh-name-cell" style={{ paddingLeft: `${n.depth * 16}px` }}>
+            <span className="wh-code">{n.code}</span>
+            {n.isDefaultForWarehouse && <span className="wh-tag">{t('warehouses.default')}</span>}
+          </span>
+        ),
+      },
+      { key: 'name', name: true, fill: true, header: t('warehouses.locations.col.name'), value: (n) => n.name },
+      {
+        key: 'type',
+        header: t('warehouses.locations.col.type'),
+        kind: 'category',
+        value: (n) => (n.locationType === null ? null : t(`warehouses.locations.type.${n.locationType}`)),
+        render: (n) => (n.locationType === null ? '-' : t(`warehouses.locations.type.${n.locationType}`)),
+      },
+    ],
+    [t],
+  );
+  const list = useTableList<LocationNode>({ id: 'warehouse-locations', name: t('warehouses.locations.title'), columns, rows, rowKey: locationKey, loads: 'all', sortable: false, filterable: false });
+  return (
+    <DataTable
+      list={list}
+      caption={t('warehouses.locations.title')}
+      loading={loading}
+      skeletonRows={3}
+      emptyState={<p className="wh-muted">{t('warehouses.locations.empty')}</p>}
+      rowClassName={(n) => (n.active ? undefined : 'wh-archived')}
+      onRowClick={onOpen}
+      rowLabel={(n) => n.code ?? n.name}
+      rowActions={actions}
+      rowActionsLabel={(n) => t('warehouses.locations.actionsFor', { code: n.code ?? n.name })}
+    />
+  );
+}
+
 /** `embedded`: mounted as the Lager page's Lagerorte tab (area 8); the page head is the Lager head. */
 export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
   const t = useT();
@@ -188,7 +271,7 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
   const { can } = useCapabilities();
 
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const focusParam = params.get('focus');
   // D152 rule 5: nothing is selected on load. Only a deep link selects before the person acts, and a
   // link that arrives while the surface is mounted (a search hit, the /w/:ws/ handover) opens too.
@@ -224,9 +307,15 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
   const [writeError, setWriteError] = useState<Err | null>(null);
 
   const [whDrawer, setWhDrawer] = useState<'closed' | 'create' | string>('closed');
-  const [whDraft, setWhDraft] = useState<WarehouseDraft>(EMPTY_WH);
+  // Only the new warehouse is kept; the edit of a stored one starts from its row.
+  const kept = useKeptForm(workspaceId, 'warehouses.new', { onAct: () => setWriteError(null) });
+  const [newWh, setNewWh] = useKept<WarehouseDraft>(kept, 'draft', EMPTY_WH);
+  const [editWh, setEditWh] = useState<WarehouseDraft>(EMPTY_WH);
+  const whDraft = whDrawer === 'create' ? newWh : editWh;
+  const setWhDraft = whDrawer === 'create' ? setNewWh : setEditWh;
   const [locDrawer, setLocDrawer] = useState<'closed' | 'create' | string>('closed');
   const [locDraft, setLocDraft] = useState<LocationDraft>(EMPTY_LOC);
+  const [locWas, setLocWas] = useState<LocationNode | null>(null);
   const [confirm, setConfirm] = useState<{ kind: 'warehouse' | 'location'; id: string; label: string } | null>(null);
 
   // §H-TENANT (critic round 2): a workspace switch does not remount the surface, so nothing chosen,
@@ -248,7 +337,7 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
       setBalance([]);
       setWriteError(null);
       setWhDrawer('closed');
-      setWhDraft(EMPTY_WH);
+      setEditWh(EMPTY_WH);
       setLocDrawer('closed');
       setLocDraft(EMPTY_LOC);
       setConfirm(null);
@@ -363,30 +452,26 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
   // --- warehouse drawer ---
   const openWhCreate = () => {
     setWriteError(null);
-    setWhDraft(EMPTY_WH);
     setWhDrawer('create');
   };
   const openWhEdit = (w: Warehouse) => {
     setWriteError(null);
-    setWhDraft({ code: w.code, name: w.name, city: w.city ?? '', description: w.description ?? '' });
+    setEditWh({ code: w.code, name: w.name, city: w.city ?? '', description: w.description ?? '' });
     setWhDrawer(w.id);
   };
   const submitWh = useCallback(async () => {
-    const shared = {
-      name: whDraft.name.trim(),
-      city: whDraft.city.trim() === '' ? undefined : whDraft.city.trim(),
-      description: whDraft.description.trim() === '' ? undefined : whDraft.description.trim(),
-    };
+    const was = warehouses.find((w) => w.id === whDrawer);
+    const shared = { name: whDraft.name.trim(), city: orEmptied(whDraft.city.trim(), was?.city), description: orEmptied(whDraft.description.trim(), was?.description) };
     let ok = false;
     if (whDrawer === 'create') {
-      ok = await write('warehouse_create', { code: whDraft.code.trim(), ...shared, idempotencyKey: newKey() });
+      ok = await write('warehouse_create', { idempotencyKey: kept.key(), code: whDraft.code.trim(), ...shared });
       if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     } else {
       ok = await write('warehouse_update', { warehouseId: whDrawer, patch: shared, idempotencyKey: newKey() });
       if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     }
     if (ok) setWhDrawer('closed');
-  }, [write, whDraft, whDrawer]);
+  }, [write, whDraft, whDrawer, warehouses, kept]);
 
   // --- location drawer ---
   const openLocCreate = () => {
@@ -401,8 +486,9 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
       name: n.name,
       locationType: (LOCATION_TYPES.includes(n.locationType as LocationType) ? n.locationType : '') as LocationType | '',
       parentId: '',
-      description: '',
+      description: n.description ?? '',
     });
+    setLocWas(n);
     setLocDrawer(n.id);
   };
   const submitLoc = useCallback(async () => {
@@ -425,15 +511,15 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
         locationId: locDrawer,
         patch: {
           name: locDraft.name.trim(),
-          locationType,
-          description: locDraft.description.trim() === '' ? undefined : locDraft.description.trim(),
+          locationType: orEmptied(locDraft.locationType, locWas?.locationType),
+          description: orEmptied(locDraft.description.trim(), locWas?.description),
         },
         idempotencyKey: newKey(),
       });
       if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     }
     if (ok) setLocDrawer('closed');
-  }, [write, locDraft, locDrawer, selected]);
+  }, [write, locDraft, locDrawer, locWas, selected]);
 
   const doConfirm = useCallback(async () => {
     if (confirm === null) return;
@@ -445,49 +531,36 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
     if (ok) setConfirm(null);
   }, [write, confirm]);
 
+  const warehouseColumns = useMemo<TableColumn<Warehouse>[]>(
+    () => [
+      { key: 'code', name: true, header: t('warehouses.field.code'), value: (w) => w.code, render: (w) => <span className="wh-code">{w.code}</span> },
+      {
+        key: 'name',
+        name: true,
+        fill: true,
+        header: t('warehouses.field.name'),
+        value: (w) => w.name,
+        render: (w) => (
+          <span className="wh-name-cell">
+            <span className="wh-name">{w.name}</span>
+            {/* "Standard" is a property, so a quiet tag and never the accent; archived is a state, so
+                the Status word (K-22). */}
+            {w.isDefault && <span className="wh-tag">{t('warehouses.default')}</span>}
+            {!w.active && <Status kind="inactive" label={t('warehouses.archived')} />}
+          </span>
+        ),
+      },
+      { key: 'city', header: t('warehouses.field.city'), kind: 'category', value: (w) => w.city, hidden: true },
+      { key: 'description', header: t('warehouses.field.description'), value: (w) => w.description, hidden: true },
+    ],
+    [t],
+  );
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback((w: Warehouse) => needle === '' || `${w.code} ${w.name}`.toLowerCase().includes(needle), [needle]);
+  const list = useTableList<Warehouse>({ id: 'warehouses', name: t('warehouses.listLabel'), columns: warehouseColumns, rows: warehouses, rowKey: warehouseKey, loads: 'all', keep });
+
   if (workspaceId === null) return <NoWorkspaceState body={t('warehouses.noWorkspace')} />;
   if (denied) return <PermissionDenied title={t('warehouses.title')} />;
-
-  const warehouseColumns: DataTableColumn<Warehouse>[] = [
-    {
-      key: 'code',
-      header: t('warehouses.field.code'),
-      render: (w) => <span className="wh-code">{w.code}</span>,
-    },
-    {
-      key: 'name',
-      header: t('warehouses.field.name'),
-      render: (w) => (
-        <span className="wh-name-cell">
-          <span className="wh-name">{w.name}</span>
-          {/* "Standard" is a property, so a quiet tag and never the accent; archived is a state, so
-              the Status word (K-22). */}
-          {w.isDefault && <span className="wh-tag">{t('warehouses.default')}</span>}
-          {!w.active && <Status kind="inactive" label={t('warehouses.archived')} />}
-        </span>
-      ),
-    },
-  ];
-
-  const locationColumns: DataTableColumn<LocationNode>[] = [
-    {
-      key: 'code',
-      header: t('warehouses.locations.col.code'),
-      // Depth is the tree's indentation, added on top of the cell's own left padding.
-      render: (n) => (
-        <span className="wh-name-cell" style={{ paddingLeft: `${n.depth * 16}px` }}>
-          <span className="wh-code">{n.code}</span>
-          {n.isDefaultForWarehouse && <span className="wh-tag">{t('warehouses.default')}</span>}
-        </span>
-      ),
-    },
-    { key: 'name', header: t('warehouses.locations.col.name'), render: (n) => n.name },
-    {
-      key: 'type',
-      header: t('warehouses.locations.col.type'),
-      render: (n) => (n.locationType === null ? '-' : t(`warehouses.locations.type.${n.locationType}`)),
-    },
-  ];
 
   // K-21: a location row opens its editor; "Als Standard" and "Archivieren" sit behind one overflow.
   const locationActions = (n: LocationNode) => [
@@ -514,21 +587,12 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
       : []),
   ];
 
-  const balanceColumns: DataTableColumn<BalanceRow>[] = [
-    { key: 'item', header: t('warehouses.balance.col.item'), render: (r) => r.itemName },
-    { key: 'location', header: t('warehouses.balance.col.location'), render: (r) => r.locationCode ?? r.locationName },
-    { key: 'qty', header: t('warehouses.balance.col.qty'), numeric: true, render: (r) => r.qty },
-  ];
-
-  const needle = search.trim().toLowerCase();
-  const shownWarehouses =
-    needle === '' ? warehouses : warehouses.filter((w) => `${w.code} ${w.name}`.toLowerCase().includes(needle));
-
   const headerActions = (
     <>
       <button type="button" className="btn btn--primary" onClick={openWhCreate} disabled={!canWrite}>
         {t('warehouses.newWarehouse')}
       </button>
+      {!embedded && <TableGear />}
     </>
   );
 
@@ -541,7 +605,7 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
           title={t('warehouses.title')}
           help={<SurfaceHelp surface="Warehouses" />}
           actions={headerActions}
-          count={shownWarehouses.length}
+          {...(showSkeleton ? {} : list.count)}
         />
       )}
 
@@ -566,7 +630,7 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
       )}
 
       {showSkeleton ? (
-        <DataTable columns={warehouseColumns} rows={[]} rowKey={(w) => w.id} loading skeletonRows={4} />
+        <Skeleton rows={4} height={36} />
       ) : warehouses.length === 0 ? (
         <div className="wh-empty">
           <EmptyState
@@ -584,9 +648,7 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
         <div className={selected === null ? 'wh-split wh-split--solo' : 'wh-split'}>
           <section className="wh-pane" aria-label={t('warehouses.listLabel')}>
             <DataTable
-              columns={warehouseColumns}
-              rows={shownWarehouses}
-              rowKey={(w) => w.id}
+              list={list}
               caption={t('warehouses.listLabel')}
               onRowClick={(w) => choose(selectedId === w.id ? null : w.id)}
               rowLabel={(w) => `${w.code} ${w.name}`}
@@ -649,29 +711,15 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
                 </button>
               </div>
 
-              <DataTable
-                columns={locationColumns}
+              <LocationTable
                 rows={flatLocations}
-                rowKey={(n) => n.id}
-                caption={t('warehouses.locations.title')}
                 loading={detailLoading}
-                skeletonRows={3}
-                emptyState={<p className="wh-muted">{t('warehouses.locations.empty')}</p>}
-                rowClassName={(n) => (n.active ? undefined : 'wh-archived')}
-                onRowClick={canWrite ? (n) => openLocEdit(n) : undefined}
-                rowLabel={(n) => n.code ?? n.name}
-                rowActions={canWrite ? locationActions : undefined}
-                rowActionsLabel={(n) => t('warehouses.locations.actionsFor', { code: n.code ?? n.name })}
+                onOpen={canWrite ? openLocEdit : undefined}
+                actions={canWrite ? locationActions : undefined}
               />
 
               <h3 className="wh-h3 wh-onhand-head">{t('warehouses.balance.title')}</h3>
-              <DataTable
-                columns={balanceColumns}
-                rows={balance}
-                rowKey={(r) => `${r.itemId}-${r.locationId}`}
-                caption={t('warehouses.balance.title')}
-                emptyState={<p className="wh-muted">{t('warehouses.balance.empty')}</p>}
-              />
+              <BalanceTable rows={balance} />
             </section>
           )}
         </div>
@@ -683,6 +731,7 @@ export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
           onClose={() => setWhDrawer('closed')}
           title={whDrawer === 'create' ? t('warehouses.form.createTitle') : t('warehouses.form.editTitle')}
           closeLabel={t('warehouses.cancel')}
+          {...(whDrawer === 'create' ? { kept } : {})}
           footer={
             <>
               <button type="button" className="btn btn--secondary" onClick={() => setWhDrawer('closed')}>

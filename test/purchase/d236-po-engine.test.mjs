@@ -281,7 +281,7 @@ test('ek-po-approval: an order at the threshold waits for approval before it can
   assert.equal(refused.error, 'approval_required');
   assert.equal(call(s.deps, 'po_get', { workspaceId: s.workspaceId, poId: p.poId }).po.status, 'draft');
   must(call(s.deps, 'po_submit', { workspaceId: s.workspaceId, poId: p.poId, idempotencyKey: 'ap-sub' }), 'submit');
-  must(call(s.deps, 'po_approve', { workspaceId: s.workspaceId, poId: p.poId, idempotencyKey: 'ap-ok' }), 'approve');
+  must(call(s.deps, 'po_approve', { workspaceId: s.workspaceId, poId: p.poId, decision: 'approve', idempotencyKey: 'ap-ok' }), 'approve');
   must(call(s.deps, 'po_send', { workspaceId: s.workspaceId, poId: p.poId, idempotencyKey: 'ap-s1' }), 'send after approval');
 });
 

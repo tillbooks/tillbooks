@@ -23,17 +23,23 @@
  * ROWS by the tests, not assumed.
  */
 
+import { normalizeText } from '../text/normalize.js';
 import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { err } from '../result.js';
 import { createItem, updateItem, updateContact } from '../sales/index.js';
 import { createAccount, updateAccount, ACCOUNT_TYPES } from '../accounts/index.js';
+import { accountLookingLike, cutEnds, readAccountNumber } from '../accounts/number.js';
+import { getSetting } from '../settings/settings.js';
 import { upsertTaxCode } from '../vat/index.js';
+import { refuseCodeOffTheForm } from '../vat/codeOnForm.js';
+import { isCalendarDay } from '../time/day.js';
 import { createBankAccount, updateBankAccount } from '../banking/index.js';
 import { normalizeToken } from './locale/registry.js';
 import type { ParsedRow } from './adapters/parse.js';
 import type { DataClass } from './dataClasses.js';
 import { isPaymentTermsDays } from '../setup/paymentTerms.js';
+import { isPaymentTermsRule, paymentTermsRuleOf } from '../setup/paymentTermsRule.js';
 
 /** The five CRUD classes this module commits. `contacts` keeps its bespoke `contacts_import` path. */
 export const CRUD_COMMIT_CLASSES: readonly DataClass[] = [
@@ -79,6 +85,7 @@ const FIELD_ALIASES: Readonly<Record<string, Readonly<Record<string, readonly st
   payment_terms: {
     contact: ['contact', 'kontakt', 'kunde', 'lieferant', 'name', 'client', 'fournisseur'],
     days: ['days', 'tage', 'zahlungsfrist', 'zahlungsziel', 'frist', 'nettotage', 'délai', 'giorni'],
+    rule: ['rule', 'regel', 'zählweise', 'fristregel'],
   },
   bank_accounts: {
     name: ['name', 'bezeichnung', 'kontoname', 'bank'],
@@ -101,6 +108,37 @@ const FIELD_ALIASES: Readonly<Record<string, Readonly<Record<string, readonly st
     lot: ['lot', 'lotnumber', 'lotnummer', 'charge', 'chargennummer', 'chargennr', 'chargenr', 'batch', 'batchnumber', 'los', 'losnummer', 'numérodelot', 'lotto'],
     serial: ['serial', 'serialnumber', 'seriennummer', 'seriennr', 'serienr', 'sn', 'snr', 'numérodesérie', 'numerodiserie'],
     expiry: ['expiry', 'expirydate', 'expires', 'verfall', 'verfalldatum', 'verfallsdatum', 'ablaufdatum', 'mhd', 'mindesthaltbarkeit', 'haltbarbis', 'bestbefore', 'datedexpiration', 'scadenza'],
+  },
+  // D286 (op-list): an open-item list per Stichtag (`openItemsFile.ts`), one row per open invoice or bill.
+  // Not a CRUD class; it shares this table so its headers map through the same two layers. `amount` is
+  // the OPEN amount only: an original-amount column (`Betrag`) is never read in its place (critic r1); a list
+  // whose open column has another name maps it in the column map, or the row is refused invalid_row:amount.
+  open_items_ar: {
+    number: ['number', 'belegnummer', 'belegnr', 'rechnungsnummer', 'rechnungsnr', 'renr', 'documentnumber', 'invoicenumber', 'beleg', 'facture', 'fattura'],
+    contact: ['contact', 'contactid', 'kunde', 'kundenname', 'debitor', 'debitorname', 'name', 'customer', 'client', 'cliente'],
+    date: ['date', 'belegdatum', 'rechnungsdatum', 'datum', 'issuedate', 'invoicedate', 'datefacture', 'datafattura'],
+    dueDate: ['duedate', 'fällig', 'fälligkeit', 'fälligam', 'verfall', 'verfalldatum', 'zahlbarbis', 'échéance', 'scadenza'],
+    currency: ['currency', 'währung', 'whg', 'monnaie', 'valuta'],
+    amountMinor: ['amountminor', 'openminor', 'offenrappen'],
+    amount: ['open', 'offen', 'offenchf', 'offenerbetrag', 'offenerbetragchf', 'restbetrag', 'saldo', 'openamount', 'soldeouvert', 'saldoaperto'],
+    taxMinor: ['taxminor', 'mwstrappen'],
+    tax: ['tax', 'mwst', 'mwstbetrag', 'steuer', 'steuerbetrag', 'tva', 'iva'],
+    taxCode: ['taxcode', 'mwstcode', 'steuercode', 'codetva'],
+    text: ['text', 'beschreibung', 'bezeichnung', 'description', 'libellé', 'descrizione'],
+  },
+  open_items_ap: {
+    number: ['number', 'rechnungsnummer', 'rechnungsnr', 'belegnummer', 'belegnr', 'referenz', 'lieferantenreferenz', 'vendorreference', 'billnumber', 'beleg', 'facture', 'fattura'],
+    contact: ['contact', 'contactid', 'lieferant', 'lieferantenname', 'kreditor', 'kreditorname', 'name', 'vendor', 'supplier', 'fournisseur', 'fornitore'],
+    date: ['date', 'belegdatum', 'rechnungsdatum', 'datum', 'billdate', 'invoicedate', 'datefacture', 'datafattura'],
+    dueDate: ['duedate', 'fällig', 'fälligkeit', 'fälligam', 'verfall', 'verfalldatum', 'zahlbarbis', 'échéance', 'scadenza'],
+    currency: ['currency', 'währung', 'whg', 'monnaie', 'valuta'],
+    amountMinor: ['amountminor', 'openminor', 'offenrappen'],
+    amount: ['open', 'offen', 'offenchf', 'offenerbetrag', 'offenerbetragchf', 'restbetrag', 'saldo', 'openamount', 'soldeouvert', 'saldoaperto'],
+    taxMinor: ['taxminor', 'mwstrappen'],
+    tax: ['tax', 'mwst', 'mwstbetrag', 'vorsteuer', 'steuer', 'steuerbetrag', 'tva', 'iva'],
+    taxCode: ['taxcode', 'mwstcode', 'steuercode', 'codetva'],
+    // A bare `Konto` is left out on purpose: in a supplier list it is usually the Kreditoren account itself.
+    expenseAccount: ['expenseaccount', 'aufwandkonto', 'aufwandskonto', 'gegenkonto', 'kostenkonto', 'comptedecharge', 'contodicosto'],
   },
   // Owner 02.12.2026: Lohnstammdaten (`payrollMaster.ts`). The field ids are E02's and Q04's own.
   payroll_master: {
@@ -230,6 +268,15 @@ export function parseMinor(minorText: string | undefined, majorText: string | un
   return Number(whole) * 100 + Number((frac + '00').slice(0, 2));
 }
 
+/** A day as a source writes it (2024-01-01, 1.1.2024 or 01.01.2024) as an ISO day; null for an empty cell. */
+function isoDayOf(raw: string | undefined): string | null | 'invalid' {
+  const text = (raw ?? '').trim();
+  if (text === '') return null;
+  const swiss = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(text);
+  const day = swiss === null ? text : `${swiss[3]}-${(swiss[2] as string).padStart(2, '0')}-${(swiss[1] as string).padStart(2, '0')}`;
+  return isCalendarDay(day) ? day : 'invalid';
+}
+
 /** Parse a percent (at most 2 dp, e.g. `8.1`) or an integer bp field into basis points. */
 function parseRateBp(bpText: string | undefined, percentText: string | undefined): number | null | 'invalid' {
   if (bpText !== undefined) {
@@ -243,14 +290,44 @@ function parseRateBp(bpText: string | undefined, percentText: string | undefined
   return Number(whole) * 100 + Number((frac + '00').slice(0, 2));
 }
 
+/**
+ * The words that say something about the right side of a Bilanz, each the WHOLE text of the type column. A word inside a
+ * longer text decides nothing («Zinsaufwand Fremdkapital», «Eigen- und Fremdkapital»): there the number does. «Passiven»
+ * names debt and equity together.
+ */
+const RIGHT_SIDE: ReadonlyMap<string, 'liability' | 'equity' | 'passiven'> = new Map([
+  ...['fremdkapital', 'kurzfristigesfremdkapital', 'langfristigesfremdkapital', 'capitauxétrangers', 'capitalediterzi'].map((w) => [w, 'liability'] as const),
+  ...['eigenkapital', 'capitauxpropres', 'fondspropres', 'capitaleproprio'].map((w) => [w, 'equity'] as const),
+  ...['passiv', 'passiva', 'passiven', 'passivkonto', 'passivkonten', 'passif', 'passifs', 'comptedepassif', 'passivo', 'passivi', 'passività'].map((w) => [w, 'passiven'] as const),
+]);
+
+/**
+ * The type of a source account. An explicit word wins; «Passiven» leaves debt or equity to the number (28 and 29 are
+ * equity), and where the number is not of class 2 nothing decides it. A NEW account of that kind is refused with
+ * `refusal`: a type is frozen once the account exists (A01), so a guess could never be corrected. `differs` holds the
+ * row against an account that exists, whatever the setting: «Passiven» rules out every type but debt and equity.
+ */
+function sourceAccountType(ctx: WorkspaceContext, word: string | undefined, number: string): { type: string | null; refusal: string | null; differs: (existing: string) => boolean } {
+  const side = RIGHT_SIDE.get(normalizeToken(normalizeText(word ?? '', 'NFC'))) ?? null;
+  if (side === 'passiven') {
+    const type = number.startsWith('2') ? deriveAccountType(number) : null;
+    const refused = type === null || getSetting<string>(ctx, 'migration.passiven_accounts') === 'refuse';
+    return {
+      type,
+      refusal: refused ? 'account_debt_or_equity_unclear' : null,
+      differs: (existing) => (type === null ? existing !== 'liability' && existing !== 'equity' : existing !== type),
+    };
+  }
+  const type = side ?? mapAccountType(word) ?? deriveAccountType(number);
+  return { type, refusal: type === null ? 'unmappable_account_type' : null, differs: (existing) => type !== null && type !== existing };
+}
+
 /** Map a source account-type word onto A01's enum; `null` when the word is not recognisable. */
 function mapAccountType(raw: string | undefined): string | null {
   if (raw === undefined) return null;
   const t = normalizeToken(raw);
   if (ACCOUNT_TYPES.has(t as never)) return t;
   if (['aktiv', 'aktiven', 'actif', 'actifs', 'attivo'].includes(t)) return 'asset';
-  if (['passiv', 'passiven', 'fremdkapital', 'passif', 'passivo'].includes(t)) return 'liability';
-  if (['eigenkapital', 'fondspropres', 'capitaleproprio'].includes(t)) return 'equity';
   if (['ertrag', 'erträge', 'revenue', 'produits', 'ricavi'].includes(t)) return 'income';
   if (['aufwand', 'aufwände', 'charges', 'costi', 'cost'].includes(t)) return 'expense';
   return null;
@@ -341,18 +418,22 @@ function classifyOne(ctx: WorkspaceContext, dataClass: string, ref: string, n: R
     }
     case 'chart_of_accounts': {
       if ((n.number ?? '') === '') return classified(ref, 'error', n, 'missing_account_number');
-      const type = mapAccountType(n.type) ?? deriveAccountType(n.number ?? '');
-      const hit = db
-        .prepare('SELECT id, name, type FROM account WHERE workspace_id = ? AND number = ?')
-        .get(ctx.workspaceId, n.number) as { id: string; name: string; type: string } | undefined;
+      // The number and name A01 would store: «1020 » meets 1020 here, not first at the commit.
+      const read = readAccountNumber(n.number as string);
+      if ('ok' in read) return classified(ref, 'error', n, 'bad_account_number');
+      n = { ...n, number: read.number, ...(n.name === undefined ? {} : { name: cutEnds(n.name) }) };
+      const source = sourceAccountType(ctx, n.type, n.number ?? '');
+      const type = source.type;
+      const known = accountLookingLike(ctx, read.number);
+      const hit = known === undefined ? undefined : (db.prepare('SELECT id, name, type FROM account WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, known.id) as { id: string; name: string; type: string });
       if (hit === undefined) {
         if ((n.name ?? '') === '') return classified(ref, 'error', n, 'missing_account_name');
-        if (type === null) return classified(ref, 'error', n, 'unmappable_account_type');
+        if (source.refusal !== null || type === null) return classified(ref, 'error', n, source.refusal ?? 'unmappable_account_type');
         return classified(ref, 'create', { ...n, type });
       }
       // Match key: account number. Type is FROZEN on an existing account (A01), so a differing type
       // is a conflict the operator resolves, never a silent re-type.
-      if (differs(n.name, hit.name) || (type !== null && type !== hit.type)) {
+      if (differs(n.name, hit.name) || source.differs(hit.type)) {
         return classified(ref, 'conflict', { ...n, ...(type !== null ? { type } : {}) }, 'account_exists_differs', hit.id);
       }
       return classified(ref, 'skip', n, undefined, hit.id);
@@ -362,6 +443,10 @@ function classifyOne(ctx: WorkspaceContext, dataClass: string, ref: string, n: R
       const kind = mapTaxKind(n.kind);
       const rateBp = parseRateBp(n.rateBp, n.rate);
       if (rateBp === 'invalid') return classified(ref, 'error', n, 'invalid_rate');
+      // The start day of the source is Swiss or ISO; what is no day is named here, not first at the commit (US-A05.11).
+      const validFrom = isoDayOf(n.validFrom);
+      const startDay: Record<string, string> = validFrom === null ? {} : { validFrom };
+      if (validFrom === null) delete n.validFrom; // a cell of blanks says nothing, like an empty one
       const hit = db
         .prepare('SELECT kind, rate_bp, esa_form_line FROM tax_code WHERE workspace_id = ? AND code = ?')
         .get(ctx.workspaceId, n.code) as { kind: string; rate_bp: number; esa_form_line: string | null } | undefined;
@@ -369,13 +454,17 @@ function classifyOne(ctx: WorkspaceContext, dataClass: string, ref: string, n: R
         if (kind === null) return classified(ref, 'error', n, 'unmappable_tax_kind');
         if (rateBp === null) return classified(ref, 'error', n, 'missing_rate');
         if ((n.formLine ?? '') === '') return classified(ref, 'error', n, 'missing_form_line');
-        return classified(ref, 'create', { ...n, kind, rateBp: String(rateBp) });
+        // The verb's own judgement, so the preview does not promise what the commit refuses (US-A05.10).
+        if (refuseCodeOffTheForm(ctx, { kind, rateBp, formLine: n.formLine as string }) !== null) return classified(ref, 'error', n, 'tax_code_not_on_form');
+        if (validFrom === 'invalid') return classified(ref, 'error', n, 'invalid_valid_from');
+        return classified(ref, 'create', { ...n, kind, rateBp: String(rateBp), ...startDay });
       }
       const kindDiffers = kind !== null && kind !== hit.kind;
       const rateDiffers = rateBp !== null && rateBp !== hit.rate_bp;
       const lineDiffers = differs(n.formLine, hit.esa_form_line);
       if (kindDiffers || rateDiffers || lineDiffers) {
-        return classified(ref, 'conflict', { ...n, ...(kind !== null ? { kind } : {}), ...(rateBp !== null ? { rateBp: String(rateBp) } : {}) }, 'tax_code_exists_differs', n.code);
+        if (validFrom === 'invalid') return classified(ref, 'error', n, 'invalid_valid_from');
+        return classified(ref, 'conflict', { ...n, ...(kind !== null ? { kind } : {}), ...(rateBp !== null ? { rateBp: String(rateBp) } : {}), ...startDay }, 'tax_code_exists_differs', n.code);
       }
       return classified(ref, 'skip', n, undefined, n.code);
     }
@@ -385,9 +474,11 @@ function classifyOne(ctx: WorkspaceContext, dataClass: string, ref: string, n: R
       // The contact verb's own bound (0 to 365, critic M1): a row it would refuse is classified invalid
       // here, never offered for commit.
       if (!isPaymentTermsDays(days)) return classified(ref, 'error', n, 'invalid_days');
+      // A00 §12: a file may say how the days are counted (`rule`); a file that does not means plain days.
+      if ((n.rule ?? '') !== '' && !isPaymentTermsRule(n.rule)) return classified(ref, 'error', n, 'invalid_rule');
       const hit = db
-        .prepare('SELECT id, payment_terms_days FROM contact WHERE workspace_id = ? AND name = ? AND merged_into_id IS NULL')
-        .get(ctx.workspaceId, n.contact) as { id: string; payment_terms_days: number | null } | undefined;
+        .prepare('SELECT id, payment_terms_days, payment_terms_rule FROM contact WHERE workspace_id = ? AND name = ? AND merged_into_id IS NULL')
+        .get(ctx.workspaceId, n.contact) as { id: string; payment_terms_days: number | null; payment_terms_rule: string | null } | undefined;
       // The target of a payment-terms row IS the contact: a missing one is an error the operator
       // fixes by importing contacts first, never a silent create of a half-known party.
       if (hit === undefined) return classified(ref, 'error', n, 'contact_not_found');
@@ -395,7 +486,7 @@ function classifyOne(ctx: WorkspaceContext, dataClass: string, ref: string, n: R
       // the contact is a conflict (the operator chose it); no terms of its own (NULL, D163) is
       // overwritable. Since generation 10 a stored 0 is an explicit "due immediately", so it
       // conflicts like any other chosen value; before it, 0 was also the create default.
-      if (hit.payment_terms_days === days) return classified(ref, 'skip', n, undefined, hit.id);
+      if (hit.payment_terms_days === days && paymentTermsRuleOf(hit.payment_terms_rule) === paymentTermsRuleOf(n.rule)) return classified(ref, 'skip', n, undefined, hit.id);
       if (hit.payment_terms_days !== null) return classified(ref, 'conflict', n, 'payment_terms_differ', hit.id);
       return classified(ref, 'create', n, undefined, hit.id);
     }
@@ -469,6 +560,8 @@ function dispatchCreate(ctx: WorkspaceContext, dataClass: string, n: Record<stri
         name: (n.name ?? n.sku) as string,
         defaultUnitPriceMinor: typeof priceMinor === 'number' ? priceMinor : 0,
         ...(n.sku !== undefined ? { sku: n.sku } : {}),
+        // US-D00.71: a migrated item is taken over as it stood, without a number too (a later row may carry the next one).
+        autoNumber: false,
         ...(n.unit !== undefined ? { unit: n.unit } : {}),
         ...(n.taxCode !== undefined ? { defaultTaxCode: n.taxCode } : {}),
         ...(n.kind === 'product' || n.kind === 'service' ? { kind: n.kind } : {}),
@@ -494,7 +587,7 @@ function dispatchCreate(ctx: WorkspaceContext, dataClass: string, n: Record<stri
       });
     case 'payment_terms':
       // The owning verb IS an update: payment terms live on the contact (registry: `update_contact`).
-      return updateContact(ctx, { contactId: existingId as string, patch: { paymentTermsDays: Number(n.days) } });
+      return updateContact(ctx, { contactId: existingId as string, patch: importedTerms(n) });
     case 'bank_accounts': {
       const ledger = (n.ledgerAccount ?? '') === ''
         ? undefined
@@ -519,6 +612,11 @@ function dispatchCreate(ctx: WorkspaceContext, dataClass: string, n: Record<stri
   }
 }
 
+/** What a payment-terms row writes on its contact: days and rule as one pair, a row without a rule plain days. */
+function importedTerms(n: Record<string, string>): { paymentTermsDays: number; paymentTermsRule: string } {
+  return { paymentTermsDays: Number(n.days), paymentTermsRule: paymentTermsRuleOf(n.rule) };
+}
+
 /** Dispatch a resolved `take_imported` conflict through the owning UPDATE verb. */
 function dispatchTakeImported(ctx: WorkspaceContext, dataClass: string, n: Record<string, string>, rowKey: string, existingId: string): Result {
   switch (dataClass) {
@@ -538,9 +636,12 @@ function dispatchTakeImported(ctx: WorkspaceContext, dataClass: string, n: Recor
     case 'tax_codes':
       // The owning verb is already an upsert; it refuses a resolution-affecting change on a
       // referenced code (§H-VAT-TRACE), which is exactly the guard the import must inherit.
+      // Since V14 the verb also answers `tax_code_exists` for a code that stands with another kind,
+      // rate or box. No verb writes a conflict resolution yet, so this road is closed today; whoever
+      // opens it passes `ifExists: 'replace'` here, because the person's choice is the word.
       return dispatchCreate(ctx, dataClass, n, rowKey);
     case 'payment_terms':
-      return updateContact(ctx, { contactId: existingId, patch: { paymentTermsDays: Number(n.days) } });
+      return updateContact(ctx, { contactId: existingId, patch: importedTerms(n) });
     case 'bank_accounts':
       return updateBankAccount(ctx, {
         bankAccountId: existingId,

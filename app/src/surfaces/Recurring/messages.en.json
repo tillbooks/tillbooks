@@ -8,6 +8,7 @@
     "noWorkspaceHint": "Open a set of books first, then you will see its recurring invoices here.",
     "needsPermission": "This needs the “Issue” permission.",
     "search": "Search schedules",
+    "more": "More actions",
     "rowActions": "Actions for {name}",
     "new": "New schedule",
     "saved": "The schedule is saved.",
@@ -34,7 +35,7 @@
       "name": "Name",
       "customer": "Customer",
       "interval": "Cadence",
-      "amount": "Amount (net)",
+      "amount": "Net",
       "nextRun": "Next invoice",
       "status": "Status",
       "period": "Period",
@@ -71,7 +72,6 @@
     },
     "history": {
       "title": "Generated invoices",
-      "empty": "This schedule has not generated an invoice yet. The next run creates the first one.",
       "draft": "Open draft",
       "skippedHint": "A waiting draft is yours: issue it by hand or discard it. Either way the schedule carries on by itself, and a discarded period is never billed again.",
       "close": "Close"
@@ -93,6 +93,7 @@
       "customDays": "Every how many days?",
       "anchorDate": "First invoice on",
       "endDate": "Ends on (optional)",
+      "droppedDue": "The new rhythm leaves out the open periods from {date} on. Create their invoices first.",
       "maxOccurrences": "At most this many invoices (optional)",
       "dueDays": "Payable within days (optional)",
       "autoIssue": "Issue automatically",
@@ -101,6 +102,14 @@
       "autoIssueConfirm": "Issue automatically? From the next run on, TILL issues and posts every due invoice of this schedule without asking: sequential number, VAT and ledger entry, with nobody reviewing it first.",
       "autoIssueConfirmAction": "Issue automatically",
       "autoIssueConfirmCancel": "Keep creating drafts",
+      "autoSend": "Sending",
+      "autoSendOff": "By hand",
+      "autoSendOn": "Send automatically",
+      "autoSendNoMail": "TILL needs a mail connection for this. Until there is one, each invoice stays issued and waits in your to-dos.",
+      "sendHeld": "Nothing is sent because nobody allowed stands behind it. Turn it on again here in your name.",
+      "autoSendConfirmTitle": "Turn on automatic sending",
+      "autoSendConfirm": "Send automatically? TILL emails an invoice of this series by itself only when it equals the last one sent by hand. The first one, and each one that differs, waits for you.",
+      "autoSendConfirmCancel": "Send by hand",
       "notes": "Notes",
       "save": "Save",
       "cancel": "Cancel",
@@ -117,13 +126,32 @@
     "error": {
       "needs_customer": "Choose a customer first.",
       "needs_positions": "The schedule needs at least one position with a valid price.",
+      "needs_quantity": "This quantity is not a number. Write 1.5, for example.",
+      "needs_number": "This is not a whole number. Write 12, for example.",
+      "currency_mismatch": "This item has no price in the currency of the schedule. Give the item a price in that currency, or take it as text.",
+      "unit_factor_required": "This unit does not fit the item. Choose a unit of the item or empty the field.",
       "end_before_anchor": "The end date is before the first invoice. Choose an end date after the start.",
       "schedule_ended": "This schedule has ended and cannot be changed. Create a new one if needed.",
+      "period_spans_rate_change": "The VAT rate of a line changes inside this period. Skip the period and write one invoice with two lines: the days before the change and the days after it.",
+      "vat_change_in_period": "The company joins or leaves VAT inside this period. Skip the period and write one invoice with two lines: the days without VAT and the days with it.",
+      "vat_outside_duty": "The draft shows VAT for a day on which the company is not registered for VAT. Open it, choose “No VAT” there and issue it.",
+      "vat_change_in_period_ahead": "This invoice bills several periods ahead, and the company joins or leaves VAT inside a later one. Set «Periods ahead» to 1, and the periods before it go out one by one. Once the period with the change is next, skip it and write one invoice with two lines: the days without VAT and the days with it.",
+      "line_ids_needed": "A line of this series has a discount or a cost centre by now. Nothing was saved: open the series again.",
+      "unit_factor_invalid": "A unit does not fit its item. Remove this line and add it again.",
+      "unit_factor_changed": "What a unit holds has changed. Remove this line and add it again.",
+      "setting_off": "Further units are switched off. Remove this line and add it again.",
+      "discount_above_line": "The discount of a line is higher than its new amount. Nothing was saved: check quantity and price.",
+      "line_id_unknown": "A line of this series has been removed in the meantime. Nothing was saved: open the series again.",
+      "serie_changed": "The series was changed while its draft was being made. Nothing was made, the next run tries again.",
+      "draft_diverged": "The draft of this period was changed outside the series, or the company comes from a backup. So it does not go out by itself: open it, then issue or discard it.",
+      "one_off_in_draft": "A one-off line has gone with a draft in the meantime. Nothing was saved: change it there or discard the draft.",
+      "one_off_billed": "A one-off line has been billed in the meantime. Nothing was saved: open the series again.",
+      "one_off_open": "A one-off line still has something to settle. Nothing was saved: open the series again.",
       "not_found": "This schedule no longer exists.",
       "invalid_input": "One of the inputs is invalid. Check the cadence and the dates.",
       "lineTaxCode": "This line needs a VAT code, also for a supply without tax (an export, for example).",
       "as_of_in_future": "A date in the future cannot be run.",
-      "period_locked": "The target period is locked. The draft is kept and will be issued once the period is unlocked.",
+      "period_locked": "The period is locked, so nothing was posted. The draft stays and is issued as soon as the invoice date falls in an open period.",
       "illegal_transition": "This period's document is in a different state than the schedule expects. Open it from the history.",
       "effectiveFrom": "The date is before the next invoice.",
       "pendingChange": "A planned change is already waiting. Let it apply or withdraw it.",
@@ -136,6 +164,7 @@
       "advance": "In advance",
       "arrears": "In arrears"
     },
+    "notReadAgain": "The open series could not be read again: open it once more.",
     "skip": {
       "open": "Skip the period of {date}",
       "reason": "Reason",
@@ -143,7 +172,7 @@
       "done": "The period of {date} will not be billed."
     },
     "resume": {
-      "title": "Resume the Serie",
+      "title": "Resume the schedule",
       "body": "What happens to the periods that fell due during the pause?",
       "bill": "Bill them",
       "skip": "Skip them",
@@ -160,20 +189,24 @@
     },
     "preview": {
       "title": "Preview of the next invoice",
+      "next": "Next invoice {date}",
+      "nextPaused": "Next invoice {date}, only once resumed",
+      "amount": "Amount",
+      "totalDue": "Total, payable by {date}",
       "vat": "VAT",
-      "total": "Total",
-      "due": "due on {date}"
+      "total": "Total"
     },
     "upcoming": {
-      "title": "Next runs",
-      "due": "Runs on",
+      "after": "Then",
+      "each": "{amount} net per invoice",
       "change": "Change",
       "skipped": "Skipped",
       "refused": "Refused",
       "paused_unpaid": "Paused, unpaid"
     },
     "duplicated": "Copy created, without automatic issue.",
-    "deleted": "Serie deleted.",
+    "deleteAsk": "Delete schedule \"{name}\"?",
+    "deleted": "Schedule deleted.",
     "change": {
       "group": "Change",
       "oneOff": "Next invoice only",
@@ -222,7 +255,7 @@
       "renewalMonths": "Renews by months",
       "lastNoticeDay": "Last day to give notice: {date} (term until {end}).",
       "endReason": "Ended, reason: {reason}",
-      "endTitle": "End the Serie",
+      "endTitle": "End the schedule",
       "endReasonLabel": "Reason",
       "endBeforeTerm": "The term runs until {date}. You can still end it.",
       "endAnyway": "End anyway",
@@ -238,7 +271,7 @@
     "fields": {
       "title": "Own fields"
     },
-    "export": "Export the Serien as CSV"
+    "export": "Export the schedules as CSV"
   },
   "help": {
     "Recurring": {
@@ -262,8 +295,62 @@
       "recurringUnpaid": {
         "title": "{serie}: overdue invoices ({count})"
       },
+      "recurringRunErased": {
+        "title": "{serie}: no invoice from {period}, the contact is anonymised. End the series."
+      },
       "recurringRunFailed": {
         "title": "{serie}: invoice from {period} not made"
+      },
+      "recurringDraftBehind": {
+        "title": "{serie}: the draft from {period} will not go out by itself"
+      },
+      "recurringUnsent": {
+        "title": "{serie}: invoice {number} not sent"
+      },
+      "recurringSendUnknown": {
+        "title": "{serie}: unclear whether invoice {number} reached the customer"
+      },
+      "recurringSendFirst": {
+        "title": "{serie}: send invoice {number} yourself once, then TILL takes over"
+      },
+      "recurringSendPrevious": {
+        "title": "{serie}: invoice {number} waits, the one before it was not sent"
+      },
+      "recurringSendCustomer": {
+        "title": "{serie}: invoice {number} waits, customer or address changed"
+      },
+      "recurringSendPositions": {
+        "title": "{serie}: invoice {number} waits, lines or texts changed"
+      },
+      "recurringSendMail": {
+        "title": "{serie}: invoice {number} waits, mail text changed"
+      },
+      "recurringSendCompany": {
+        "title": "{serie}: invoice {number} waits, your company details changed"
+      },
+      "recurringSendTerms": {
+        "title": "{serie}: invoice {number} waits, payment terms changed"
+      },
+      "recurringSendRhythm": {
+        "title": "{serie}: invoice {number} waits, rhythm changed"
+      },
+      "recurringSendOneOff": {
+        "title": "{serie}: invoice {number} waits, it has one-off lines"
+      },
+      "recurringSendCatchUp": {
+        "title": "{serie}: invoice {number} waits, it was made late"
+      },
+      "recurringSendByHand": {
+        "title": "{serie}: invoice {number} waits, the run was started by hand"
+      },
+      "recurringSendBrokeOff": {
+        "title": "{serie}: invoice {number} waits, TILL was interrupted while issuing it"
+      },
+      "recurringSendNobody": {
+        "title": "{serie}: automatic sending is on hold, nobody allowed stands behind it"
+      },
+      "recurringOneOffOpen": {
+        "title": "{serie}: one-off lines to settle ({count})"
       },
       "recurringRunLocked": {
         "title": "{serie}: invoice from {period} waits, period locked"
@@ -273,23 +360,23 @@
       },
       "recurringNoticeDue": {
         "title": "Last day to give notice for {serie}: {date}"
+      },
+      "recurringRenewalSoon": {
+        "title": "{serie} bills a whole year on {date}"
       }
     }
   },
   "wiederkehrend": {
     "title": "Recurring",
-    "tabs": "Serien and retainers",
+    "tabs": "Schedules and retainers",
     "tab": {
-      "serien": "Serien",
-      "mandate": "Retainers"
+      "serien": "Schedules",
+      "mandate": "Retainers",
+      "lager": "Stock"
     },
     "open": "{n} open",
-    "openDetail": "{serien} Serien, {mandate} retainers",
+    "openDetail": "{serien} schedules, {mandate} retainers",
     "monthly": "Per month, net",
-    "monthlyHint": "What the running Serien and retainers bill per month, net",
-    "gear": {
-      "serienColumns": "Serien columns",
-      "mandateColumns": "Retainer columns"
-    }
+    "monthlyHint": "What the running schedules and retainers bill per month, net"
   }
 }

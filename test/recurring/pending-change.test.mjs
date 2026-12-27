@@ -101,10 +101,10 @@ test('a LIK clause needs both index values; a falling index lowers only when the
   call(w.deps, 'update_recurring_schedule', { workspaceId: w.workspaceId, scheduleId: s.id, patch: { indexation: 'lik', indexDate: '2026-07-10' } });
   tick(w, '2026-07-16');
   assert.equal(JSON.parse(scheduleRow(w, s.id).index_proposal).needsIndexValues, true);
-  const missing = call(w.deps, 'update_recurring_schedule', { workspaceId: w.workspaceId, scheduleId: s.id, patch: {}, confirmIndex: { likFrom: 107.1 } });
+  const missing = call(w.deps, 'update_recurring_schedule', { workspaceId: w.workspaceId, scheduleId: s.id, patch: {}, confirmIndex: { likFrom: 107 } });
   assert.equal(missing.field, 'confirmIndex.likTo');
   // A falling index, clause up only: nothing changes, the clause moves on.
-  const down = call(w.deps, 'update_recurring_schedule', { workspaceId: w.workspaceId, scheduleId: s.id, patch: {}, confirmIndex: { likFrom: 107.1, likTo: 106.0 } });
+  const down = call(w.deps, 'update_recurring_schedule', { workspaceId: w.workspaceId, scheduleId: s.id, patch: {}, confirmIndex: { likFrom: 107, likTo: 106 } });
   assert.equal(down.ok, true, JSON.stringify(down));
   assert.equal(down.schedule.pendingChange, null);
   assert.equal(down.schedule.indexation.indexDate, '2027-07-10');

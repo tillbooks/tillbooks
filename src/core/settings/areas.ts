@@ -108,6 +108,7 @@ export const SETTINGS_AREA_DEFS: readonly SettingsAreaDef[] = [
     keywords: { 'de-CH': ['Rechnung', 'Mahnung', 'Mahnwesen', 'Serienrechnung', 'Vorlage', 'Versand', 'Mail', 'E-Mail'], en: ['invoice', 'dunning', 'recurring', 'template', 'dispatch', 'email'] },
     pages: [
       page('document-templates', '/document-templates', 'Vorlagen', 'Templates', ['Rechnungsvorlage', 'Layout'], ['invoice template', 'layout']),
+      page('contact-templates', '/contact-templates', 'Vorlagen für Kunden', 'Templates for customers', ['Neuer Kunde', 'Kundenvorlage', 'Zahlungsfrist', 'Segment'], ['new customer', 'customer template', 'payment terms', 'segment']),
       page('dispatch', '/dispatch', 'Versand', 'Dispatch', ['Mailtext', 'E-Mail'], ['mail text', 'email']),
       page('writing-style', '/writing-style', 'Schreibstil', 'Writing style', ['Ton', 'Anrede', 'Korrespondenz'], ['tone', 'correspondence']),
     ],
@@ -147,7 +148,8 @@ export const SETTINGS_AREA_DEFS: readonly SettingsAreaDef[] = [
     icon: 'migration',
     keywords: { 'de-CH': ['Sicherung', 'Backup', 'Sync', 'Datenübernahme', 'Import', 'Umgebung', 'Diagnose', 'Idempotenz'], en: ['backup', 'sync', 'migration', 'import', 'environment', 'diagnostics'] },
     pages: [
-      page('operations', '/operations', 'Betrieb', 'Operations', ['Sicherung', 'Backup', 'Sync', 'Diagnose'], ['backup', 'sync', 'diagnostics']),
+      page('backups', '/operations/backups', 'Sicherungen', 'Backups', ['Sicherung', 'Backup', 'Wiederherstellen', 'Zurückspielen', 'Export'], ['backup', 'restore', 'go back', 'export']),
+      page('operations', '/operations', 'Betrieb', 'Operations', ['Sync', 'Diagnose', 'Hosting'], ['sync', 'diagnostics', 'hosting']),
       page('migration', '/migration', 'Datenübernahme', 'Migration', ['bexio', 'Import'], ['import']),
       page('environments', '/environments', 'Umgebungen', 'Environments', ['Test', 'Entwicklung'], ['test', 'develop']),
       page('configuration', '/configuration', 'Konfiguration', 'Configuration', ['Export', 'Import', 'Vorlage', 'Paket', 'Update prüfen'], ['export', 'import', 'template', 'package', 'upgrade check']),

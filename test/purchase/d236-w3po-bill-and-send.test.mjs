@@ -155,7 +155,7 @@ test('ek-use-price-learn and ek-use-item-cost on_send: po_send writes under the 
 
   setting(s, 'purchasing.learn_supplier_price', 'on_send');
   setting(s, 'purchasing.update_item_cost', 'on_send');
-  const sent = sentPo(s, 'on', { lines: [{ itemId: s.item, qty: 1, unitPriceRappen: 1200, taxCode: 'VST-M' }] });
+  const sent = sentPo(s, 'on', { lines: [{ itemId: s.item, qty: 1, unitPriceRappen: 1200, priceStatement: { by: 'person' }, taxCode: 'VST-M' }] });
   assert.ok(sent.poId);
   assert.equal(count(s.deps, 'supplier_item_price', s.workspaceId), pricesBefore + 1, 'on_send: one learned price row');
   assert.equal(s.deps.store.db.prepare('SELECT cost_price_minor FROM item WHERE workspace_id = ? AND id = ?').get(s.workspaceId, s.item).cost_price_minor, 1200, 'on_send: the item cost follows the order');

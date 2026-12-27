@@ -120,7 +120,7 @@ export function AccountPicker({
               >
                 <span className="rp-numeric-cell">{account.number}</span>
                 <span>{account.name}</span>
-                {account.archived && <span className="rp-chip">{t('reports.picker.archived')}</span>}
+                {account.archived && <span className="rp-picker-archived">{t('reports.picker.archived')}</span>}
               </button>
             </li>
           ))}

@@ -35,6 +35,8 @@ import {
   PAYMENT_INTENTS,
 } from '../../dist/core/payments/index.js';
 import { listAccounts } from '../../dist/core/accounts/index.js';
+import { createContact } from '../../dist/core/sales/index.js';
+import { createVendorBill, postVendorBill } from '../../dist/core/purchase/index.js';
 import { setup, issueInvoice, addCustomer, GROSS_MINOR } from './support.mjs';
 
 const DIR = new URL('../../app/src/surfaces/Payments/', import.meta.url);
@@ -155,6 +157,57 @@ test('get-payment.fixture.json matches the live get_payment response', () => {
 
   // S3 links the journal entry by id, which closes A10-G17's generic-/journal-link defect class.
   assert.equal(typeof live.payment.journalEntryId, 'string');
+});
+
+/**
+ * payments-1 (UI audit, 22.12.2026): the ORDINARY payment, which every fixture above left out. `world()` posts its
+ * one payment with a QR reference, so the Studio's suite never saw that a payment nobody gave a reference answers
+ * `reference: null`, and opening one crashed the page. Same for a supplier bill without an invoice number: its
+ * allocation answers `targetNumber: null`. Both are recorded here from the live engine.
+ */
+test('get-payment-plain.fixture.json is a live payment without a reference, on a bill without a number', () => {
+  const t = setup();
+  const vendor = createContact(t.ctx, { partyRole: 'vendor', name: 'Papier Muster AG', idempotencyKey: 'c-papier' });
+  assert.equal(vendor.ok, true, JSON.stringify(vendor));
+  const bill = createVendorBill(t.ctx, {
+    vendorId: vendor.contact.id,
+    billDate: '2026-07-10',
+    dueDate: '2026-08-10',
+    amountMinor: 5000,
+    taxCode: 'none',
+    expenseAccountId: t.ctx.store.db.prepare("SELECT id FROM account WHERE workspace_id = ? AND number = '6500'").get(t.ctx.workspaceId).id,
+    idempotencyKey: 'bill-plain',
+  });
+  assert.equal(bill.ok, true, JSON.stringify(bill));
+  const posted = postVendorBill(t.ctx, { vendorBillId: bill.vendorBill.id, idempotencyKey: 'bill-plain-post' });
+  assert.equal(posted.ok, true, JSON.stringify(posted));
+  const recorded = recordPayment(t.ctx, {
+    direction: 'outgoing',
+    date: '2026-07-19',
+    amountMinor: 5000,
+    bankAccountId: t.bankId,
+    counterpartyId: vendor.contact.id,
+    allocations: [{ vendorBillId: bill.vendorBill.id, amountMinor: 5000 }],
+    intent: PAYMENT_INTENTS.record,
+    idempotencyKey: 'pay-plain',
+  });
+  assert.equal(recorded.ok, true, JSON.stringify(recorded));
+
+  const live = getPayment(t.ctx, { paymentId: recorded.paymentId });
+  const fixture = read('get-payment-plain.fixture.json');
+  assertShape(fixture, live, 'get_payment(plain)');
+  assertShape(fixture.payment, live.payment, 'get_payment(plain).payment');
+  assertShape(fixture.payment.allocations[0], live.payment.allocations[0], 'get_payment(plain).allocations[0]');
+  // The two nulls the Studio must be able to draw, as values.
+  assert.equal(live.payment.reference, null);
+  assert.equal(live.payment.allocations[0].targetNumber, null);
+
+  // `list_payments` answers the same row through the same mapper: the list draws it too. Only the detail says
+  // whether an assignment can be taken off its invoice (US-A14.28), so nothing else may differ.
+  assert.equal(live.payment.allocations[0].notReleasable.why, 'supplier');
+  live.payment.allocations.forEach((a) => delete a.notReleasable);
+  const listed = listPayments(t.ctx, {}).payments.find((p) => p.id === recorded.paymentId);
+  assert.deepEqual(listed, live.payment);
 });
 
 test('suggest-matches.fixture.json matches the live suggest_payment_matches response', () => {

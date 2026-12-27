@@ -30,13 +30,15 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { methodOn } from '../vat/saldoGenerations.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { postEntry } from '../ledger/postEntry.js';
-import { getEntry } from '../ledger/reads.js';
+import { readEntry } from '../ledger/reads.js';
 import { rawReversedEvent, postingReversedRefusal } from './reversal.js';
-import { billAssetDebit, isVendorBill } from './billSeam.js';
+import { billAssetDebit, billInputTaxShare, isVendorBill } from './billSeam.js';
 import { getSetting } from '../settings/settings.js';
+import { keepBasis } from './termsBasis.js';
+import { postEvent } from '../ledger/postingRules/door.js';
 
 /** An ISO calendar date `YYYY-MM-DD`, the shape A02 dates already use. */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -195,6 +197,9 @@ interface CapitalisationPlan {
   /** D241 an-use-bill-double: the bill's own entry already debited the cost account. The event links
    * that entry and posts NOTHING, so the cost is booked once. */
   adoptEntryId?: string;
+  /** an-acq-vat: the input tax the adopted bill claimed for this cost. Recorded only where the asset names none, so a
+   * figure a person stated stays. */
+  adoptedInputTaxRappen?: number;
   /** D241 an-acq-vat: the input tax the purchase claims, a second debit on the Vorsteuer account with the
    * tax code on the cost line, so the VAT gate stamps the trace and A07 reports it. */
   inputTax?: { taxCode: string; amountRappen: number; accountId: string };
@@ -221,7 +226,7 @@ function verb(
       // the whole dual write rolls back (returning {ok:false} here would COMMIT the partial write).
       // The entry's key is scoped to THIS transaction id, minted here and unguessable, so it can never
       // collide with a raw post_entry key.
-      const posted = postEntry(ctx, {
+      const posted = postEvent(ctx, 'asset acquired', {
         date,
         source: 'asset_acquisition',
         description: plan.description ?? `Aktivierung ${plan.type === 'acquisition' ? 'Anschaffung' : 'Zusatz'}`,
@@ -247,7 +252,7 @@ function verb(
       // Trust nothing, including our own posting path: read the entry back and assert it is a posted,
       // balanced `asset_acquisition` entry on the amount and accounts we asked for. This is the check
       // that turns "the post is balanced" from a happy-path property into one that bites.
-      const check = getEntry(ctx, { entryId });
+      const check = readEntry(ctx, { entryId });
       if (!check.ok) throw new AcquisitionAbort(check);
       const lines = check.lines;
       const debit = lines.reduce((s, l) => s + l.debit, 0);
@@ -320,6 +325,8 @@ function writeEvent(
           )
           .run(date, plan.amountRappen, residual, plan.amountRappen - asset.accumulated_depr_rappen, now, ctx.workspaceId, assetId);
       } else {
+        // The base moves: what is behind the asset is stored against the old one first (termsBasis.ts).
+        keepBasis(ctx, assetId);
         ctx.store.db
           .prepare(
             `UPDATE asset SET acquisition_cost_rappen = ?, net_book_value_rappen = ?, updated_at = ?
@@ -344,6 +351,11 @@ function writeEvent(
         ctx.store.db
           .prepare('UPDATE asset SET input_tax_rappen = COALESCE(input_tax_rappen, 0) + ? WHERE workspace_id = ? AND id = ?')
           .run(plan.inputTax.amountRappen, ctx.workspaceId, assetId);
+      }
+      if (plan.adoptedInputTaxRappen !== undefined) {
+        ctx.store.db
+          .prepare('UPDATE asset SET input_tax_rappen = COALESCE(input_tax_rappen, ?) WHERE workspace_id = ? AND id = ?')
+          .run(plan.adoptedInputTaxRappen, ctx.workspaceId, assetId);
       }
 
       const txnRow = ctx.store.db
@@ -429,16 +441,16 @@ function leasedRefusal(ctx: WorkspaceContext, asset: AssetRow): Result | undefin
   return err('asset_leased_not_capitalised', { assetId: asset.id, hint: 'a leased asset stays at cost 0 with its lease debt; set assets.leased_capitalise to allow for a finance lease' });
 }
 
-/** an-acq-vat: the input-tax leg, or a refusal. A Saldo or unregistered book claims no Vorsteuer. */
-function inputTaxPlan(ctx: WorkspaceContext, input: AssetAcquireInput): { taxCode: string; amountRappen: number; accountId: string } | Result | undefined {
+/** an-acq-vat: the input-tax leg, or a refusal. Under Saldo or without registration on the day of the booking no Vorsteuer is claimed. */
+export function inputTaxPlan(ctx: WorkspaceContext, input: Pick<AssetAcquireInput, 'taxCode' | 'inputTaxRappen' | 'vatAccountId'>, day: string): { taxCode: string; amountRappen: number; accountId: string } | Result | undefined {
   const code = typeof input.taxCode === 'string' && input.taxCode.trim().length > 0 ? input.taxCode.trim() : null;
   const amt = input.inputTaxRappen;
   if (code === null && (amt === undefined || amt === null)) return undefined;
   if (code === null) return err('invalid_input', { field: 'taxCode' });
   if (typeof amt !== 'number' || !Number.isSafeInteger(amt) || amt <= 0) return err('invalid_input', { field: 'inputTaxRappen' });
-  const ws = ctx.store.db.prepare('SELECT vat_method FROM workspace WHERE id = ?').get(ctx.workspaceId) as { vat_method: string | null } | undefined;
-  if (ws?.vat_method !== 'effektiv') {
-    return err('input_tax_not_claimable', { vatMethod: ws?.vat_method ?? null, hint: 'saldo_or_unregistered_books_gross' });
+  const { method } = methodOn(ctx, day);
+  if (method !== 'effektiv') {
+    return err('input_tax_not_claimable', { vatMethod: method, hint: 'saldo_or_unregistered_books_gross' });
   }
   let accountId = typeof input.vatAccountId === 'string' && input.vatAccountId.length > 0 ? input.vatAccountId : null;
   if (accountId === null) {
@@ -515,6 +527,7 @@ export function assetAcquire(ctx: WorkspaceContext, input: AssetAcquireInput): R
   // carries the cost in its own entry. Acquiring from it links that entry and posts nothing; a second
   // entry would debit the cost account twice.
   let adoptEntryId: string | undefined;
+  let adoptedInputTax = 0;
   const docId = typeof input.sourceDocumentId === 'string' ? input.sourceDocumentId : '';
   if (docId.length > 0 && isVendorBill(ctx, docId)) {
     const debit = billAssetDebit(ctx, docId, asset.gl_asset_account_id);
@@ -523,6 +536,7 @@ export function assetAcquire(ctx: WorkspaceContext, input: AssetAcquireInput): R
       if (open <= 0) return err('bill_already_capitalised', { billId: docId, entryId: debit.entryId });
       if (cost > open) return err('amount_exceeds_bill_line', { billId: docId, openRappen: open, acquisitionCostRappen: cost });
       adoptEntryId = debit.entryId;
+      adoptedInputTax = billInputTaxShare(debit, cost);
     }
   }
 
@@ -535,7 +549,7 @@ export function assetAcquire(ctx: WorkspaceContext, input: AssetAcquireInput): R
   const expenseIt = below !== undefined && below !== 'override' && !below.ok && below.error === 'below_capitalisation_threshold'
     && adoptEntryId === undefined && getSetting<string>(ctx, 'assets.below_threshold_booking') !== 'refuse';
   if (below !== undefined && below !== 'override' && !expenseIt) return below;
-  const tax = adoptEntryId === undefined ? inputTaxPlan(ctx, input) : undefined;
+  const tax = adoptEntryId === undefined ? inputTaxPlan(ctx, input, date) : undefined;
   if (tax !== undefined && 'ok' in tax) return tax;
 
   // §H-PERIOD, checked BEFORE the write opens so a locked date rejects with nothing half-done.
@@ -547,6 +561,7 @@ export function assetAcquire(ctx: WorkspaceContext, input: AssetAcquireInput): R
 
   const result = verb(ctx, asset.id, date, input.idempotencyKey, asset, {
     ...(adoptEntryId !== undefined ? { adoptEntryId } : {}),
+    ...(adoptedInputTax > 0 ? { adoptedInputTaxRappen: adoptedInputTax } : {}),
     ...(below === 'override' ? { overrideCapitaliseMin: true } : {}),
     ...(tax !== undefined ? { inputTax: tax } : {}),
     scope: 'asset_acquire',
@@ -582,7 +597,7 @@ function expenseBelowThreshold(
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, idempotencyKey, 'asset_acquire', () => {
       const txnId = ctx.ids.next('atxn');
-      const posted = postEntry(ctx, {
+      const posted = postEvent(ctx, 'asset expensed below threshold', {
         date,
         source: 'asset_acquisition',
         description: `Aufwand unter der Aktivierungsgrenze ${own.n}`,
@@ -622,6 +637,8 @@ function expenseBelowThreshold(
   );
 }
 
+const REDUCED_COST_HINT = 'the supplier gave money back later: book it with asset_reduce_cost (asset_reduce_cost_preview shows it first)';
+
 export interface AssetAddCapitalisationInput {
   assetId?: string;
   date?: string;
@@ -652,7 +669,10 @@ export function assetAddCapitalisation(ctx: WorkspaceContext, input: AssetAddCap
 
   const amount = input.amountRappen;
   if (typeof amount !== 'number' || !Number.isInteger(amount) || amount <= 0) {
-    return err('invalid_cost', { amountRappen: amount });
+    // A price cut or a credit note of the supplier is no capitalisation: it has its own movement.
+    return typeof amount === 'number' && amount < 0
+      ? err('invalid_cost', { amountRappen: amount, reason: 'negative_amount', hint: REDUCED_COST_HINT })
+      : err('invalid_cost', { amountRappen: amount });
   }
 
   // Additional capitalisation requires a live, already-acquired asset: not disposed / archived, and a
@@ -665,7 +685,7 @@ export function assetAddCapitalisation(ctx: WorkspaceContext, input: AssetAddCap
   }
   // D170: a baseline whose entry a raw Storno took out (a book from before the undo verb) carries no
   // cost in the GL any more; capitalising onto it would build on a hole.
-  const rawReversed = rawReversedEvent(ctx, asset.id, ['acquisition', 'opening']);
+  const rawReversed = rawReversedEvent(ctx, asset.id, ['acquisition', 'opening', 'cost_reduction']);
   if (rawReversed !== null) return postingReversedRefusal(asset.id, rawReversed);
 
   const source = typeof input.source === 'string' && input.source.length > 0 ? input.source : 'manual';

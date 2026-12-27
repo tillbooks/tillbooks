@@ -218,7 +218,7 @@ export function separatorMismatch(table: Pick<CsvTable, 'records' | 'lines' | 'h
       if (table.kinds?.[i]?.[h] === 'number') continue;
       const raw = (record[h] ?? '').trim();
       if (raw === '' || raw.length > CELL_MAX_CHARS) continue;
-      const v = raw.replace(/^[A-Z]{3}\s*/, '').replace(/\s*[A-Z]{3}$/, '');
+      const v = raw.replace(/^[A-Z]{3}\s*/, '').replace(/(?<!\s)\s*[A-Z]{3}$/, '');
       const pointDecimal = /^\(?[-+\u2212]?[\d'\u2019 ]*\d\.\d{1,2}\)?-?$/.test(v) && !v.includes(',');
       const commaDecimal = /^\(?[-+\u2212]?[\d'\u2019 ]*\d,\d{1,2}\)?-?$/.test(v) && !v.includes('.');
       if ((dec === ',' && pointDecimal) || (dec === '.' && commaDecimal)) return { row: table.lines[i] ?? table.headerRow + i + 1, column: h };

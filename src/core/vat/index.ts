@@ -14,6 +14,7 @@ export {
 export type { UpsertTaxCodeInput } from './taxCodes.js';
 export {
   configureVat,
+  prevalidateConfigureVat,
   getVatConfig,
   listSaldoGenerations,
   newLastDayOfPredecessor,
@@ -33,6 +34,9 @@ export {
   SALDO_PER_POSITION_LAST_DAY,
 } from './saldoGenerations.js';
 export type { MethodEra, SaldoActivityRow, SaldoDeclarationBasis, SaldoGeneration } from './saldoGenerations.js';
+export { filingRhythmOn, VAT_FILING_RHYTHMS, VAT_PERIOD_LABEL_PATTERN } from './filingCalendar.js';
+export type { VatFilingRhythm } from './filingCalendar.js';
+export type { VatFilingRhythmInput } from './filingRhythm.js';
 export { resolveTax } from './resolveTax.js';
 export type { ResolveTaxInput, TaxSign } from './resolveTax.js';
 export { computeLineTax, buildVatLines } from './applyVat.js';
@@ -45,9 +49,10 @@ export type {
   BuildVatLinesInput,
 } from './applyVat.js';
 export {
-  computeVatReturn,
   listVatPeriods,
   markVatPeriodFiled,
+  prevalidateMarkVatPeriodFiled,
+  settleReductionsLine,
   monthsOfVatPeriod,
   MWST_FIRST_YEAR,
   isMwstYear,
@@ -59,11 +64,13 @@ export {
   ESTV_FORM_LINE_LABELS_SALDO,
   OUTPUT_VAT_ACCOUNT,
   INPUT_VAT_ACCOUNTS,
+  listedPeriodOf,
 } from './abrechnung.js';
-export type { ComputeVatReturnInput, MarkVatPeriodFiledInput, VatReturnLine, VatPeriod, VatPeriodDue, FilingPeriod, SwitchYearStub } from './abrechnung.js';
+export type { ComputeVatReturnInput, VatBookingLine, MarkVatPeriodFiledInput, VatReturnLine, VatPeriod, VatPeriodDue, FilingPeriod, SwitchYearStub } from './abrechnung.js';
 // r-due-calendar / r-due-extend / the period checks (12.12.2026): the one VAT due date, the extension, the open work.
 export { vatStatutoryDueDate, vatDueState, vatFilingDueDate, daysBetween } from './dueDate.js';
 export type { VatDueState } from './dueDate.js';
+export { VAT_DUE_FROM_SETTING, vatDueFrom, endsBeforeVatDueFrom } from './dueFrom.js';
 export {
   extendVatDueDate,
   vatPeriodChecks,
@@ -78,6 +85,17 @@ export {
   VAT_DRILL_PAGE_MAX,
 } from './dueExtension.js';
 export type { VatDueExtension, VatDueExtensionEvent, VatDueExtendInput, VatPeriodChecksInput } from './dueExtension.js';
+export { enterVatBox, takeBackVatBox, setVatFilingRhythm } from './abrechnung.js';
+export { enterableBoxes, VAT_ENTERED_BOXES_KEY } from './boxEntries.js';
+export type { VatBoxAddInput, VatBoxEntry } from './boxEntries.js';
+export { exportVatBookings } from './bookingsTable.js';
+export type { VatBookingsExportInput } from './bookingsTable.js';
+export { stateReversalMethod, reversalMethodFindings, statementAnswers, REVERSAL_STATEMENT_REASON_MAX } from './reversalDay.js';
+export type { ReversalMethodFinding, StateReversalMethodInput } from './reversalDay.js';
+export { withAcrossInputs } from './across/frame.js';
+export { taxedByFlatRate } from './flatRate.js';
+export { boundReturnOf, keptPeriodsThatDiffer, vatReturnFor } from './returnReaders.js';
+export type { KeptDifference, OverSealed, ReturnPlace, ReturnReader } from './returnReaders.js';
 export { vatBridgeOf } from './bridge.js';
 export type { VatBridge, VatBridgeKind, VatBridgeInput } from './bridge.js';
 export { exportVatReturnEch0217, mapReturnToEch0217, ESTV_EPORTAL_URL } from './ech0217.js';
@@ -108,3 +126,5 @@ export {
 export type { VatRateEra, SaldoEligibilityEra } from './rateEras.js';
 export { saldoEligibility } from './saldoEligibility.js';
 export type { SaldoEligibilityInput } from './saldoEligibility.js';
+export { VAT_REDUCTIONS_LINES } from './reductionsLine.js';
+export type { VatReductionsLine } from './reductionsLine.js';

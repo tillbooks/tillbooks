@@ -4,6 +4,9 @@
  */
 
 import { formatMoney } from '../../i18n';
+import { VORSCHLAG_NO_PIN } from '../../components/states/refusalSuffix';
+import { changePartsOf, type ChangePart } from '../../lib/changeParts';
+import type { EarlierPayments } from '../../lib/duplicatePayments';
 import { parseReceiptHolders, type ReceiptHolder } from '../../lib/receiptHolders';
 import en from './messages.en.json';
 import sharedEn from '../../i18n/en.json';
@@ -65,16 +68,54 @@ export interface VorschlagFigures {
   amountMinor: number | null;
   /** `net` labels the amount Netto (VAT is added at issue); `amount` labels it Betrag. */
   amountBasis: 'net' | 'amount' | null;
+  /** What the amount is made of beside its main reason, each with why (a stock valuation that puts a fault right). */
+  amountParts?: ChangePart[];
   currency: string | null;
   /** The VAT the act computes at the pinned rate, and the gross beside the net (critic round 2). */
   taxMinor: number | null;
   grossMinor: number | null;
   lineCount: number | null;
+  /** The lines an issue would book at another price than the offer or the order, read live by the engine. */
+  departures?: Record<string, unknown>[];
+}
+
+/** Mirrors `FilledBillLine` in `src/core/purchase/billLineFill.ts`: one line of a proposed bill, completed by its item. */
+export interface FilledBillLine {
+  position: number;
+  accountId: string | null;
+  taxCode: string | null;
+  amountMinor: number | null;
+}
+
+/** Mirrors `TaughtPriceView` in `src/core/purchase/taughtPrices.ts`: a price the act states or teaches, and whose word it is. */
+export interface TaughtPrice {
+  kind: 'claimed' | 'taught';
+  supplier: string | null;
+  item: string | null;
+  currency: string;
+  unitPriceMicro: number;
+  priceUnit: number;
+  unit: string | null;
+  factor: number;
+  by: string;
+  who: string | null;
+  ref: string | null;
+  on: string | null;
+}
+
+/** Mirrors `OtherPlaceView` in `src/core/purchase/agreedPlacesCard.ts`: a line that does not go where the agreement says. */
+export interface OtherPlace {
+  position: number;
+  item: string | null;
+  agreed: string | null;
+  goesTo: string | null;
 }
 
 export interface DraftedAction {
   actionId: string;
   actor: string;
+  /** Who asks, where a person does: with a second person for cancelling, somebody else says yes. */
+  askedBy?: { kind: string; name: string | null };
   dialCapability: string | null;
   actionTool: string;
   /** N01 US-N01.8: the agent's own sentence on why it proposes this, shown quoted; null when it gave none. */
@@ -90,6 +131,12 @@ export interface DraftedAction {
    * by payload key. Empty when there are none; the card then shows the raw id, never a guess.
    */
   payloadLabels?: Record<string, string>;
+  /** US-D00.14a: the bill lines whose account or VAT code the item gives, as they would be booked now. */
+  filledLines?: FilledBillLine[];
+  /** D02 7e: the supplier prices the act states or teaches, as they stand now. */
+  taughtPrices?: TaughtPrice[];
+  /** D02 7h: the lines of a call-off that would not go where the agreement says. */
+  otherPlaces?: OtherPlace[];
   status: string;
   createdAt: string;
   /** The human's sentence on a rejected proposal (F-08, J5.6), or null. */
@@ -98,6 +145,10 @@ export interface DraftedAction {
   figures?: VorschlagFigures | null;
   /** The pinned record changed after the proposal: approving would refuse `vorschlag_stale`. */
   changedSinceProposal?: boolean;
+  /** D309 (R1-3): it can no longer be approved because TILL checks more now; nothing is known to have changed. */
+  staleReason?: 'no_pin';
+  /** US-A14.29: on a proposed payment, the earlier ones it looks like, as they stand now. */
+  earlierPayments?: EarlierPayments;
   /** N02 (critic round 2): the Belege the approval will link (proposed, dropped, or named). */
   belege?: VorschlagBeleg[];
   /** N02 R1: the records that already hold this Vorschlag's receipt; the approval is judged against them. */
@@ -107,7 +158,8 @@ export interface DraftedAction {
 /** Mirrors `VorschlagBeleg` in `src/core/files/belegeView.ts`. */
 export interface VorschlagBeleg {
   fileId: string;
-  filename: string;
+  /** Null when the engine withholds the name from this seat (`nameHidden`). */
+  filename: string | null;
   mime: string;
   bytes: number;
   sha256: string;
@@ -122,10 +174,10 @@ export function parseBelege(raw: unknown): VorschlagBeleg[] {
   for (const entry of raw) {
     const b = record(entry);
     const source = b.source === 'draft' || b.source === 'drop' || b.source === 'filed' ? b.source : null;
-    if (typeof b.fileId !== 'string' || typeof b.filename !== 'string' || typeof b.mime !== 'string' || source === null) continue;
+    if (typeof b.fileId !== 'string' || (typeof b.filename !== 'string' && b.nameHidden !== true) || typeof b.mime !== 'string' || source === null) continue;
     out.push({
       fileId: b.fileId,
-      filename: b.filename,
+      filename: typeof b.filename === 'string' ? b.filename : null,
       mime: b.mime,
       bytes: typeof b.bytes === 'number' ? b.bytes : 0,
       sha256: typeof b.sha256 === 'string' ? b.sha256 : '',
@@ -153,6 +205,8 @@ export interface AgentCall {
   agentActionId: string | null;
   /** Where a drafting call's proposal went (`pending` | `executed` | `rejected` | `stale`), null on a non-draft. */
   draftStatus: string | null;
+  /** D309 (R1-3): the stale draft was older than a check TILL makes now; its record is not known to have changed. */
+  staleReason?: 'no_pin';
   /** The human's reason when the proposal was rejected (F-08, J5.6). */
   rejectReason: string | null;
   /** D196: the agent decided this proposal itself, under the owner's grant; null when a person did. */
@@ -195,7 +249,8 @@ export interface AgentSessionRow {
 // D161: `stock` joins the Geld group: stock is the balance sheet's inventory, valued and moved beside the
 // money families, though no journal entry is minted by it.
 // D00 S6: `catalog` joins too: the item master's prices, VAT codes and accounts every new line is filled from.
-export const GELD_CAPABILITIES = ['post', 'issue', 'send', 'dun', 'pay', 'vat-file', 'stock', 'catalog'] as const;
+// J06 §11.12: `stock-takeover` too: it settles what an old book's stock is worth.
+export const GELD_CAPABILITIES = ['post', 'issue', 'send', 'dun', 'pay', 'vat-file', 'stock', 'catalog', 'stock-takeover', 'cancel'] as const;
 // D156: `erase` and `share` join the System group: neither moves money, and both are about what
 // leaves or what goes for good, which the Vertrauen table must show beside the other governing acts.
 export const SYSTEM_CAPABILITIES = ['customize', 'plugin-install', 'close-period', 'go-live', 'erase', 'share'] as const;
@@ -265,6 +320,7 @@ export function parseSessionDetail(body: unknown): AgentSessionDetail | null {
             at: String(c.at ?? ''),
             agentActionId: typeof c.agentActionId === 'string' ? c.agentActionId : null,
             draftStatus: typeof c.draftStatus === 'string' ? c.draftStatus : null,
+            ...(c.staleReason === 'no_pin' ? { staleReason: 'no_pin' as const } : {}),
             rejectReason: typeof c.rejectReason === 'string' ? c.rejectReason : null,
             decidedUnderGrant: parseDecidedUnderGrant(c.decidedUnderGrant),
             decidedOnOwnerWord: parseDecidedOnOwnerWord(c.decidedOnOwnerWord),
@@ -289,11 +345,20 @@ export function parseDecidedOnOwnerWord(raw: unknown): AgentCall['decidedOnOwner
   return { quote: g.quote, saidAt: g.saidAt };
 }
 
+function parseOtherPlaces(raw: readonly unknown[]): OtherPlace[] {
+  const text = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+  return raw.map((one) => {
+    const p = record(one);
+    return { position: Number(p.position ?? 0), item: text(p.item), agreed: text(p.agreed), goesTo: text(p.goesTo) };
+  });
+}
+
 export function parseDrafted(body: unknown): DraftedAction[] {
   const list = record(body).actions;
   if (!Array.isArray(list)) return [];
   return list.map((raw) => {
     const a = record(raw);
+    const twice = Array.isArray(a.warnings) ? a.warnings.map(record).find((w) => w.code === 'payment_maybe_duplicate') : undefined;
     return {
       actionId: String(a.actionId ?? ''),
       actor: String(a.actor ?? ''),
@@ -304,15 +369,49 @@ export function parseDrafted(body: unknown): DraftedAction[] {
       payloadLabels: Object.fromEntries(
         Object.entries(record(a.payloadLabels)).filter((pair): pair is [string, string] => typeof pair[1] === 'string'),
       ),
+      ...(Array.isArray(a.filledLines) && a.filledLines.length > 0 ? { filledLines: parseFilledLines(a.filledLines) } : {}),
+      ...(Array.isArray(a.taughtPrices) && a.taughtPrices.length > 0 ? { taughtPrices: parseTaughtPrices(a.taughtPrices) } : {}),
+      ...(Array.isArray(a.otherPlaces) && a.otherPlaces.length > 0 ? { otherPlaces: parseOtherPlaces(a.otherPlaces) } : {}),
       status: String(a.status ?? 'pending'),
       createdAt: String(a.createdAt ?? ''),
       rejectReason: typeof a.rejectReason === 'string' ? a.rejectReason : null,
       figures: parseFigures(a.figures),
       changedSinceProposal: a.changedSinceProposal === true,
+      ...(a.staleReason === 'no_pin' ? { staleReason: 'no_pin' as const } : {}),
+      ...(twice === undefined ? {} : { earlierPayments: twice as EarlierPayments }),
       ...(Array.isArray(a.belege) && a.belege.length > 0 ? { belege: parseBelege(a.belege) } : {}),
       ...(Array.isArray(a.receiptHolders) && a.receiptHolders.length > 0 ? { receiptHolders: parseReceiptHolders(a.receiptHolders) } : {}),
     };
   });
+}
+
+/** The stated and taught prices, defensively: a row without a price is left out. */
+function parseTaughtPrices(raw: unknown[]): TaughtPrice[] {
+  const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+  return raw.map(record).flatMap((p) =>
+    typeof p.unitPriceMicro === 'number' && typeof p.currency === 'string'
+      ? [{
+          kind: p.kind === 'taught' ? ('taught' as const) : ('claimed' as const),
+          supplier: text(p.supplier), item: text(p.item), currency: p.currency, unitPriceMicro: p.unitPriceMicro,
+          priceUnit: typeof p.priceUnit === 'number' ? p.priceUnit : 1, unit: text(p.unit), factor: typeof p.factor === 'number' ? p.factor : 1,
+          by: String(p.by ?? ''), who: text(p.who), ref: text(p.ref), on: text(p.on),
+        }]
+      : [],
+  );
+}
+
+/** The completed bill lines, defensively: a row without a position is left out. */
+function parseFilledLines(raw: unknown[]): FilledBillLine[] {
+  return raw.map(record).flatMap((l) =>
+    typeof l.position === 'number'
+      ? [{
+          position: l.position,
+          accountId: typeof l.accountId === 'string' ? l.accountId : null,
+          taxCode: typeof l.taxCode === 'string' ? l.taxCode : null,
+          amountMinor: typeof l.amountMinor === 'number' ? l.amountMinor : null,
+        }]
+      : [],
+  );
 }
 
 /** The frozen figures, defensively: a shape the card cannot read is absent, never a guessed figure. */
@@ -328,10 +427,12 @@ export function parseFigures(raw: unknown): VorschlagFigures | null {
     recipient: text(f.recipient),
     amountMinor: int(f.amountMinor),
     amountBasis: f.amountBasis === 'net' || f.amountBasis === 'amount' ? f.amountBasis : null,
+    ...(changePartsOf({ changeParts: f.amountParts }).length > 0 ? { amountParts: changePartsOf({ changeParts: f.amountParts }) } : {}),
     currency: text(f.currency),
     taxMinor: int(f.taxMinor),
     grossMinor: int(f.grossMinor),
     lineCount: int(f.lineCount),
+    ...(Array.isArray(f.departures) && f.departures.length > 0 ? { departures: f.departures.map(record) } : {}),
   };
 }
 
@@ -356,6 +457,11 @@ export function figuresLine(t: (key: string, params?: Record<string, string | nu
 
 /** The approval refusal for a Vorschlag whose record changed after the proposal (critic N1). */
 export const VORSCHLAG_STALE = 'vorschlag_stale';
+
+/** Why a Vorschlag can no longer be approved, as the whole sentence and as the row's one word. */
+export function staleKeys(v: Pick<DraftedAction, 'staleReason'>): { reason: string; row: string } {
+  return v.staleReason === 'no_pin' ? { reason: VORSCHLAG_NO_PIN, row: 'agent.vq.status.stale' } : { reason: 'agent.vq.staleReason', row: 'agent.vq.staleRow' };
+}
 
 /** The acknowledgement a decision lands on, per outcome: one map for every decision surface. */
 export const DECIDED_MESSAGE = {

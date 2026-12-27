@@ -41,6 +41,10 @@
 }
 
 /* The surface's own filters trail the search: selects, segmented toggles, checkboxes. */
+.filter-bar-slot:empty {
+  display: none;
+}
+
 .filter-bar-slot {
   display: flex;
   align-items: center;
@@ -55,8 +59,8 @@
 }
 
 /* D187, the owner's pick "Listen A": a set facet is a chip after the search (its value, a menu to
-   change it, an x to remove it); "+ Filter" offers the facets that are off. One quiet pill shape, the
-   tinted ground only while a facet holds (it narrows the list, so it is selected state). */
+   change it, an x to remove it); "+ Filter" offers the facets that are off. One quiet pill shape on
+   the soft ground, in ink: brass is for the act that posts and for the selected row (S17, COMPONENTS 11). */
 .facet-chip {
   display: inline-flex;
   align-items: center;
@@ -64,8 +68,8 @@
   height: 28px;
   padding: 0 2px 0 var(--t-space-1);
   border-radius: var(--t-radius-full);
-  background: var(--t-accent-soft);
-  color: var(--t-accent);
+  background: var(--t-bg-soft);
+  color: var(--t-text);
   font-size: var(--t-font-sm);
 }
 

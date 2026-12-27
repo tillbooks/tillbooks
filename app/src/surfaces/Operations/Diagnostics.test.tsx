@@ -122,7 +122,7 @@ afterEach(() => {
 });
 
 describe('Diagnostics panel: the five states', () => {
-  it('renders a skeleton in the journal table shape, never a spinner', async () => {
+  it('renders the shared table loading shape, never a spinner', async () => {
     const { client, transport } = makeClient({ get_diagnostics: () => new Promise<RestResponse>(() => {}) });
     renderPanel(client);
     // The skeleton is the DEFAULT state, so it proves nothing on its own: `loading` starts true and
@@ -131,9 +131,8 @@ describe('Diagnostics panel: the five states', () => {
     await transport.started('get_diagnostics');
     const busy = await screen.findAllByRole('status');
     expect(busy.some((node) => node.getAttribute('aria-busy') === 'true')).toBe(true);
-    // The shape is the table's own: the real column headers are present while the data is not.
-    expect(screen.getByRole('columnheader', { name: 'Code' })).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'Wo' })).toBeInTheDocument();
+    // The shape is the shared table's own loading shape, with no rows yet.
+    expect(document.querySelector('.data-table-skeleton')).not.toBeNull();
   });
 
   it('renders an error banner with a way out when the journal cannot be read', async () => {
@@ -340,18 +339,29 @@ describe('Feedback log: what was written, and what TILL cannot claim', () => {
     expect(await screen.findByText('Du hast noch keinen Bericht verfasst.')).toBeInTheDocument();
   });
 
-  it('paginates at 20 rows', async () => {
+  it('shows every report in one list, without pages, and sorts them by day', async () => {
     const { client } = makeClient({
       get_diagnostics: diagnostics(),
-      list_feedback: { status: 200, body: { ok: true, reports: reports(25), folder: '/tmp/till/feedback' } },
+      list_feedback: { status: 200, body: { ok: true, reports: reports(3), folder: '/tmp/till/feedback' } },
     });
     renderPanel(client);
-    expect(await screen.findByText('Berichte 1 bis 20 von 25')).toBeInTheDocument();
-    expect(screen.getAllByText('Vorbereitet')).toHaveLength(20);
+    expect(await screen.findAllByText('Vorbereitet')).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: 'Weiter' })).toBeNull();
+    const subjects = () => screen.getAllByRole('rowheader').map((cell) => cell.querySelector('.diag-log-subject')?.textContent);
+    await userEvent.click(screen.getByRole('button', { name: /^Erfasst|^Datum|^Wann/ }));
+    expect(subjects()).toEqual(['Bericht 2', 'Bericht 1', 'Bericht 0']);
+  });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Weiter' }));
-    expect(await screen.findByText('Berichte 21 bis 25 von 25')).toBeInTheDocument();
-    expect(screen.getAllByText('Vorbereitet')).toHaveLength(5);
+  it('filters the recorded errors by kind', async () => {
+    const { client } = makeClient({
+      get_diagnostics: diagnostics({ capture: true, entries: [ENTRY, { ...ENTRY, kind: 'transport_error', code: 'offline', at: '2026-07-23T09:15:00.000Z' }] }),
+    });
+    renderPanel(client);
+    await screen.findByRole('row', { name: /unexpected_error/ });
+    await userEvent.click(screen.getByRole('button', { name: 'Filter Code' }));
+    await userEvent.click(await screen.findByRole('checkbox', { name: /offline/ }));
+    expect(screen.queryByRole('row', { name: /unexpected_error/ })).toBeNull();
+    expect(screen.getByRole('row', { name: /offline/ })).toBeInTheDocument();
   });
 
   it('copies a file path and never offers to reveal it in Finder', async () => {
@@ -414,7 +424,7 @@ describe('Diagnostics panel: accessibility', () => {
       // Waiting only for the journal row leaves the feedback log free to still be a skeleton, and a
       // green axe run over a skeleton is a green run over the state this test is not about.
       await screen.findByRole('row', { name: /unexpected_error/ });
-      await screen.findByText('Berichte 1 bis 20 von 25');
+      expect(await screen.findAllByText('Vorbereitet')).toHaveLength(25);
       expect(await axe(container)).toHaveNoViolations();
 
       await openClear();

@@ -50,7 +50,6 @@
 
 .sync-dial:focus-visible {
   /* The one place the accent is allowed: a focus ring is not a standing badge. */
-  outline: none;
   box-shadow: var(--t-focus-ring);
   border-color: var(--t-focus-border);
   border-radius: var(--t-radius-sm);

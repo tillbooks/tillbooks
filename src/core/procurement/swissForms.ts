@@ -26,14 +26,18 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { prepaymentUsedMinor } from '../purchase/prepaymentFacts.js';
+import { notPrepaymentInvoice, setOffCosts } from '../purchase/setOffCosts.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { bringsGoodsSql } from '../purchase/openOrders.js';
 import { runTx } from '../purchase/poShared.js';
 import { getSetting } from '../settings/settings.js';
 import { isVatRegisteredBook } from '../vat/generatedLineTax.js';
 import { supplierVatProfile } from '../purchase/poTaxCode.js';
 import { resolveContactRef } from '../sales/contact.js';
 import { bookThisYear, bookToday } from '../time/day.js';
+import { joinItemAct } from '../sales/itemHistoryLedger.js';
 
 /** The records a Veranlagungsverfügung is filed on here (the voucher keeps its own columns). §H-ENUM. */
 export const EVV_ENTITY_KINDS = ['goods_receipt', 'vendor_bill'] as const;
@@ -70,7 +74,7 @@ export function itemSetMarginScheme(ctx: WorkspaceContext, input: ItemSetMarginS
     return err('setting_off', { setting: 'purchasing.margin_scheme' });
   }
   const want = input.marginScheme ? 1 : 0;
-  return runTx(ctx, 'item_set_margin_scheme', input.idempotencyKey, () => {
+  return joinItemAct(ctx, 'item_set_margin_scheme', () => runTx(ctx, 'item_set_margin_scheme', input.idempotencyKey, () => {
     const row = ctx.store.db
       .prepare('SELECT id, margin_scheme FROM item WHERE workspace_id = ? AND id = ?')
       .get(ctx.workspaceId, input.itemId) as { id: string; margin_scheme: number } | undefined;
@@ -79,7 +83,7 @@ export function itemSetMarginScheme(ctx: WorkspaceContext, input: ItemSetMarginS
       ctx.store.db.prepare('UPDATE item SET margin_scheme = ? WHERE workspace_id = ? AND id = ?').run(want, ctx.workspaceId, row.id);
     }
     return ok({ itemId: row.id, marginScheme: want === 1, changed: row.margin_scheme !== want });
-  });
+  }));
 }
 
 // --- ek-ch-evv: the Veranlagungsverfügung on a receipt or a bill ------------------------------------------------
@@ -187,6 +191,9 @@ export interface BezugThresholdStatus {
   /** More than the threshold (Art. 45 Abs. 2 lit. b says "mehr als"). */
   exceeded: boolean;
   bills: BezugThresholdBill[];
+  /** Invoiced in advance in that year and still open, in no sum above: the service has not come, but its tax arises with the payment (Art. 48). */
+  openAdvancesRappen: number;
+  openAdvances: (BezugThresholdBill & { purchaseOrderId: string | null })[];
 }
 
 /**
@@ -200,7 +207,7 @@ export function bezugThresholdStatus(ctx: WorkspaceContext, year: number): Bezug
       `SELECT b.id AS id, b.contact_id AS contact_id, COALESCE(b.supply_date, b.bill_date) AS day,
               COALESCE(b.base_gross_minor, b.gross_minor) AS amount
          FROM vendor_bill b
-        WHERE b.workspace_id = ? AND b.status = 'posted'
+        WHERE b.workspace_id = ? AND b.status = 'posted' AND b.without_bill = 0 AND ${notPrepaymentInvoice('b')}
           AND substr(COALESCE(b.supply_date, b.bill_date), 1, 4) = ?
           AND NOT EXISTS (SELECT 1 FROM tax_code t WHERE t.workspace_id = b.workspace_id AND t.code = b.tax_code AND t.kind = 'import')
           AND NOT EXISTS (SELECT 1 FROM po_bill_link pl JOIN goods_receipt_doc g ON g.workspace_id = pl.workspace_id AND g.po_id = pl.po_id
@@ -210,27 +217,47 @@ export function bezugThresholdStatus(ctx: WorkspaceContext, year: number): Bezug
         ORDER BY day, b.id`,
     )
     .all(ctx.workspaceId, String(year)) as { id: string; contact_id: string; day: string; amount: number }[];
+  // A47: the final bill counts, with what was paid in advance where it shows only the rest.
+  const notShown = new Map<string, number>();
+  for (const c of setOffCosts(ctx)) if (c.notShown.length > 0) notShown.set(c.billId, (notShown.get(c.billId) ?? 0) + c.grossBaseMinor);
   const foreign = new Map<string, boolean>();
+  const fromAbroad = (supplier: string): boolean => {
+    const known = foreign.get(supplier) ?? supplierVatProfile(ctx, supplier).origin === 'foreign';
+    foreign.set(supplier, known);
+    return known;
+  };
   const bills: BezugThresholdBill[] = [];
   for (const r of rows) {
     // US-C00.8: a posted bill's supplier is frozen while a merge moves the party; the MWST number and the
     // country that decide "from abroad" are the SURVIVOR's, never a merged-away tombstone's.
     const supplier = resolveContactRef(ctx, r.contact_id)?.id ?? r.contact_id;
-    let f = foreign.get(supplier);
-    if (f === undefined) {
-      f = supplierVatProfile(ctx, supplier).origin === 'foreign';
-      foreign.set(supplier, f);
-    }
-    if (f) bills.push({ billId: r.id, contactId: supplier, date: r.day, amountRappen: r.amount });
+    if (fromAbroad(supplier)) bills.push({ billId: r.id, contactId: supplier, date: r.day, amountRappen: r.amount + (notShown.get(r.id) ?? 0) });
   }
+  // Invoiced in advance and not taken over by a final bill: named, never counted, for no service has come yet.
+  const invoicedAhead = ctx.store.db
+    .prepare(
+      `SELECT sp.id AS id, b.id AS billId, b.contact_id AS contactId, b.bill_date AS date, sp.purchase_order_id AS purchaseOrderId, COALESCE(sp.base_amount_minor, sp.amount_minor) AS amount
+         FROM supplier_prepayment sp JOIN vendor_bill b ON b.id = sp.source_bill_id AND b.workspace_id = sp.workspace_id
+        WHERE sp.workspace_id = ? AND sp.status = 'posted' AND substr(b.bill_date, 1, 4) = ?
+        ORDER BY b.bill_date, b.id`,
+    )
+    .all(ctx.workspaceId, String(year)) as { id: string; billId: string; contactId: string; date: string; purchaseOrderId: string | null; amount: number }[];
+  const openAdvances = invoicedAhead.flatMap(({ id, amount, ...a }) => {
+    const supplier = resolveContactRef(ctx, a.contactId)?.id ?? a.contactId;
+    const amountRappen = amount - prepaymentUsedMinor(ctx, id, undefined, 'base');
+    return amountRappen > 0 && fromAbroad(supplier) ? [{ ...a, contactId: supplier, amountRappen }] : [];
+  });
   const totalRappen = bills.reduce((s, b) => s + b.amountRappen, 0);
   return {
     year,
-    applies: !isVatRegisteredBook(ctx),
+    // By the end of the year asked: a book that is registered since January still owes the question for the year before.
+    applies: !isVatRegisteredBook(ctx, `${year}-12-31`),
     totalRappen,
     thresholdRappen: BEZUG_THRESHOLD_RAPPEN,
     exceeded: totalRappen > BEZUG_THRESHOLD_RAPPEN,
     bills,
+    openAdvancesRappen: openAdvances.reduce((s, a) => s + a.amountRappen, 0),
+    openAdvances,
   };
 }
 
@@ -247,9 +274,8 @@ export function bezugThresholdRead(ctx: WorkspaceContext, input: { year?: number
 /** The Pendenz reader: under `warn` in a book not registered, the current and the previous year over the threshold. */
 export function bezugThresholdHits(ctx: WorkspaceContext): BezugThresholdStatus[] {
   if (getSetting<string>(ctx, 'purchasing.bezug_threshold_check') !== 'warn') return [];
-  if (isVatRegisteredBook(ctx)) return [];
   const current = Number(bookThisYear(ctx));
-  return [current, current - 1].map((y) => bezugThresholdStatus(ctx, y)).filter((s) => s.exceeded);
+  return [current, current - 1].map((y) => bezugThresholdStatus(ctx, y)).filter((s) => s.applies && s.exceeded);
 }
 
 // --- ek-ch-import-goods: the expected Einfuhrsteuer -------------------------------------------------------------
@@ -321,7 +347,7 @@ export function poOverdueReported(ctx: WorkspaceContext): PoOverdue[] {
   const rows = ctx.store.db
     .prepare(
       `SELECT id, number, expected_on FROM purchase_order
-        WHERE workspace_id = ? AND status = 'sent' AND expected_on IS NOT NULL AND expected_on < ? AND overdue_notified_on = expected_on
+        WHERE workspace_id = ? AND status = 'sent' AND expected_on IS NOT NULL AND expected_on < ? AND overdue_notified_on = expected_on AND ${bringsGoodsSql('purchase_order')}
         ORDER BY expected_on, number`,
     )
     .all(ctx.workspaceId, today) as { id: string; number: string; expected_on: string }[];

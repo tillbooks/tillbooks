@@ -1,0 +1,37 @@
+{
+  "surfaces/Contacts/ContactDrawer.tsx#ContactTasksSection:rows:1": {
+    "what": "tasks of one contact",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few tasks in the panel of one contact, due first"
+  },
+  "surfaces/Contacts/ContactDrawer.tsx#PortalTab:rows:1": {
+    "what": "links of one contact",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few links with their acts"
+  },
+  "surfaces/Contacts/Contacts.tsx#Contacts:datatable:1": {
+    "what": "Kontakte",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_contacts; ticks for the merge (`pick`); custom fields of `contact`"
+  },
+  "surfaces/Contacts/MergeModal.tsx#MergeModal:table:1": {
+    "what": "two contacts side by side",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a choice per field, two columns"
+  },
+  "surfaces/Contacts/VendorPortalPanel.tsx#VendorPortalPanel:rows:1": {
+    "what": "portal access of one supplier",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few grants with their acts"
+  }
+}

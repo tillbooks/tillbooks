@@ -1,0 +1,16 @@
+{
+  "surfaces/Inbox/Inbox.tsx#Inbox:rows:1": {
+    "what": "which notices reach a person",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "settings, one line each"
+  },
+  "surfaces/Inbox/Inbox.tsx#inbox-rows:seen": {
+    "what": "Benachrichtigungen",
+    "role": "main",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a feed of notices to read, newest first; the page filters by kind"
+  }
+}

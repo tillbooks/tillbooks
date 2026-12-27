@@ -10,6 +10,7 @@
 import { useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { isErr } from '../../lib/client';
 import { useT } from '../../i18n';
 import { ErrorBanner } from '../../components/states';
@@ -21,11 +22,13 @@ import { useCan, CAP } from '../../lib/capabilities';
 import type { Err } from '../../lib/client';
 import {
   ACCOUNT_TYPES,
+  FX_REVALUATION_MODES,
   GROUP_EXPECTED_TYPE,
+  canRevalue,
   groupOf,
-  idemKey,
   type Account,
   type AccountType,
+  type FxRevaluationMode,
   type VatCode,
 } from './model';
 
@@ -36,8 +39,8 @@ export interface AccountDrawerProps {
   /** The account being edited. Ignored in create mode. */
   account?: Account;
   onClose: () => void;
-  /** Called after a successful write so the list can reload. */
-  onSaved: () => void;
+  /** Called after a successful write so the list can reload; `createdId` names a new account. */
+  onSaved: (createdId?: string) => void;
 }
 
 export function AccountDrawer({
@@ -60,14 +63,18 @@ export function AccountDrawer({
    */
   const canSetVatDefault = useCan(CAP.manageVatConfig);
 
-  const [number, setNumber] = useState(account?.number ?? '');
-  const [name, setName] = useState(account?.name ?? '');
-  const [type, setType] = useState<AccountType>(account?.type ?? 'expense');
-  const [vatDefault, setVatDefault] = useState(account?.vatCodeDefault ?? '');
-  const [costCenterAllowed, setCostCenterAllowed] = useState(account?.costCenterAllowed ?? false);
+  const kept = useKeptForm(workspaceId, 'accounts.new', { on: mode === 'create', onAct: () => setFormError(null) });
+  const [number, setNumber] = useKept(kept, 'number', account?.number ?? '');
+  const [name, setName] = useKept(kept, 'name', account?.name ?? '');
+  const [type, setType] = useKept<AccountType>(kept, 'type', account?.type ?? 'expense');
+  const [vatDefault, setVatDefault] = useKept(kept, 'vatDefault', account?.vatCodeDefault ?? '');
+  const [costCenterAllowed, setCostCenterAllowed] = useKept(kept, 'costCenterAllowed', account?.costCenterAllowed ?? false);
   // D142 amendment: "Beleg = Kontoauszug". Set on an existing account through `update_account` (its own
   // edit right); a new account starts off and is flagged afterwards.
   const [statementIsVoucher, setStatementIsVoucher] = useState(account?.statementIsVoucher ?? false);
+
+  // D330 (A22 §4a.2): the rules decide until a person does. On an existing account only, like the flag above.
+  const [fxRevaluation, setFxRevaluation] = useState<FxRevaluationMode>(account?.fxRevaluation ?? 'auto');
 
   const [numberError, setNumberError] = useState<string | null>(null);
   const [formError, setFormError] = useState<Err | null>(null);
@@ -81,21 +88,23 @@ export function AccountDrawer({
     setSaving(true);
     setNumberError(null);
     setFormError(null);
+    let createdId: string | undefined;
 
     if (mode === 'create') {
       const resp = await client.call('create_account', {
+        idempotencyKey: kept.key(),
         workspaceId,
         number: number.trim(),
         name: name.trim(),
         type,
         vatCodeDefault: vatDefault === '' ? undefined : vatDefault,
         costCenterAllowed,
-        idempotencyKey: idemKey('acc'),
       });
       if (isErr(resp.body)) {
         finishError(resp.body);
         return;
       }
+      if (typeof resp.body.accountId === 'string') createdId = resp.body.accountId;
     } else {
       const accountId = account?.id;
       if (accountId === undefined) {
@@ -110,6 +119,7 @@ export function AccountDrawer({
         // Critic R2-3a: only a real change is sent, so a rename never pins the seed default as an
         // explicit value (the engine keeps NULL = "follow the seed" until someone decides).
         ...(statementIsVoucher !== (account?.statementIsVoucher ?? false) ? { statementIsVoucher } : {}),
+        ...(fxRevaluation !== (account?.fxRevaluation ?? 'auto') ? { fxRevaluation } : {}),
       });
       if (isErr(updateResp.body)) {
         finishError(updateResp.body);
@@ -132,7 +142,7 @@ export function AccountDrawer({
     }
 
     setSaving(false);
-    onSaved();
+    onSaved(createdId);
     onClose();
   }
 
@@ -151,6 +161,7 @@ export function AccountDrawer({
       onClose={onClose}
       title={mode === 'create' ? t('account.new') : t('account.editTitle')}
       closeLabel={t('account.close')}
+      kept={kept}
       footer={
         <>
           <button type="button" className="btn btn--secondary" onClick={onClose}>
@@ -207,6 +218,17 @@ export function AccountDrawer({
                 ...vatCodes.map((code) => ({ value: code.code, label: code.label })),
               ]}
               ariaLabel={t('account.vatDefault')}
+            />
+          </Field>
+        )}
+
+        {frozen && account !== undefined && canRevalue(account) && (
+          <Field label={t('account.fxRevaluation.label')} size="short">
+            <Select
+              value={fxRevaluation}
+              onChange={(value) => setFxRevaluation(value as FxRevaluationMode)}
+              options={FX_REVALUATION_MODES.map((value) => ({ value, label: t(`account.fxRevaluation.${value}`) }))}
+              ariaLabel={t('account.fxRevaluation.label')}
             />
           </Field>
         )}

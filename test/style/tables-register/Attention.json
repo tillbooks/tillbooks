@@ -1,0 +1,44 @@
+{
+  "surfaces/Attention/Attention.tsx#Attention:lines:1": {
+    "what": "Pendenzen, the bank lines and the to-dos",
+    "role": "main",
+    "todo": "keep",
+    "loads": "paged",
+    "why": "the shared line list with the D262 heads (D262 round 2)"
+  },
+  "surfaces/Attention/AutobookDigestLines.tsx#AutobookDigestLines:rows:1": {
+    "what": "what the agent booked, inside one Pendenz",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a digest inside one Pendenz, newest first"
+  },
+  "surfaces/Attention/AutobookDigestLines.tsx#AutobookDigestLines:rows:2": {
+    "what": "what waits, inside one Pendenz",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a digest inside one Pendenz, newest first"
+  },
+  "surfaces/Attention/ClearingLeftRow.tsx#Balances:table:1": {
+    "what": "both accounts of one booking, now and afterwards",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "always two accounts, the one the money leaves first, inside one Pendenz"
+  },
+  "surfaces/Attention/EventsZone.tsx#EventsZone:rows:1": {
+    "what": "Ereignisse below the Pendenzen",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a feed of notices, newest first"
+  },
+  "surfaces/Attention/payoutPlan.tsx#PayoutPlanLines:table:1": {
+    "what": "the booking a payout plan makes",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one booking, whole or not at all"
+  }
+}

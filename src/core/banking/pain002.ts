@@ -13,15 +13,21 @@
  *  - Every report read leaves one append-only `payment_status_report` row (the run, the statuses, the reasons), and a
  *    second import of the same report changes nothing (idempotent on the report's own `MsgId`).
  *
+ *  - Credit notes a run set off (US-A18.24) go with it: a discarded run and a transfer taken out release them. Of a PAID run
+ *    they stand, because the supplier has been told; the answer names them (`setOffsStanding`).
+ *
  * The status report arrives over EBICS in `ebics-wire` (A33); this is the file door for a report downloaded from
  * e-banking. Accepted statuses (ACCP, ACSC, ACWC, PART for the accepted part) change nothing.
  */
+import { blocksBetween } from '../text/between.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { requireString } from '../ledger/inputGuards.js';
 import { reversePayment, PAYMENT_INTENTS } from '../payments/index.js';
 import { removePaymentBatchItem, discardPaymentBatch } from './pain001.js';
+import { setOffStands, setOffsOfRun } from '../purchase/runSetOffs.js';
+import { fixedPattern } from '../text/pattern.js';
 
 interface TxStatus {
   endToEndId: string;
@@ -31,19 +37,17 @@ interface TxStatus {
 }
 
 function tag(xml: string, name: string): string | null {
-  const m = new RegExp(`<(?:[A-Za-z0-9]+:)?${name}>([^<]*)</(?:[A-Za-z0-9]+:)?${name}>`).exec(xml);
+  const m = fixedPattern(`<(?:[A-Za-z0-9]+:)?${name}>([^<]*)</(?:[A-Za-z0-9]+:)?${name}>`).exec(xml);
   return m === null ? null : (m[1] as string).trim();
 }
 
 /** The parts of a pain.002 TILL acts on. Namespace prefixes tolerated; anything else is ignored. */
 export function parsePain002(xml: string): { msgId: string | null; originalMsgId: string | null; groupStatus: string | null; groupReason: string | null; transactions: TxStatus[] } | null {
   if (!/CstmrPmtStsRpt/.test(xml)) return null;
-  const grp = /<(?:[A-Za-z0-9]+:)?OrgnlGrpInfAndSts>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?OrgnlGrpInfAndSts>/.exec(xml);
-  const grpXml = grp === null ? '' : (grp[1] as string);
+  const [grp] = blocksBetween(xml, /<(?:[A-Za-z0-9]+:)?OrgnlGrpInfAndSts>/g, /<\/(?:[A-Za-z0-9]+:)?OrgnlGrpInfAndSts>/g);
+  const grpXml = grp?.inner ?? '';
   const transactions: TxStatus[] = [];
-  const re = /<(?:[A-Za-z0-9]+:)?TxInfAndSts>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?TxInfAndSts>/g;
-  for (let m = re.exec(xml); m !== null; m = re.exec(xml)) {
-    const block = m[1] as string;
+  for (const { inner: block } of blocksBetween(xml, /<(?:[A-Za-z0-9]+:)?TxInfAndSts>/g, /<\/(?:[A-Za-z0-9]+:)?TxInfAndSts>/g)) {
     const endToEndId = tag(block, 'OrgnlEndToEndId');
     const status = tag(block, 'TxSts');
     if (endToEndId === null || status === null) continue;
@@ -105,6 +109,7 @@ export function importPain002(ctx: WorkspaceContext, input: ImportPain002Input):
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'import_pain002', () =>
     ctx.store.innerWrite('import_pain002', () => {
       const actions: Record<string, unknown>[] = [];
+      let standing: Record<string, unknown>[] = [];
       if (rejected.length > 0 && batch.status !== 'discarded') {
         if (batch.status === 'paid') {
           for (const r of rejected) {
@@ -113,17 +118,21 @@ export function importPain002(ctx: WorkspaceContext, input: ImportPain002Input):
             if (!rev.ok) throw new Pain002Abort(rev);
             actions.push({ vendorBillId: r.item.vendor_bill_id, action: 'payment_reversed', paymentId: r.item.posted_payment_id, reason: r.reason });
           }
+          standing = setOffsOfRun(ctx, batch.id)
+            .filter(setOffStands)
+            .map((s) => ({ applicationId: s.applicationId, vendorCreditId: s.vendorCreditId, creditReference: s.vendorReference, vendorBillId: s.vendorBillId, amountMinor: s.amountMinor }));
         } else if (fileRejected) {
           const d = discardPaymentBatch(ctx, { batchId: batch.id, confirmation: true, idempotencyKey: `pain002-${ctx.ids.next('p2r')}` });
           if (!d.ok) throw new Pain002Abort(d);
           for (const r of rejected) actions.push({ vendorBillId: r.item.vendor_bill_id, action: 'run_discarded', reason: r.reason });
+          if (d.releasedSetOffs !== undefined) actions.push({ action: 'credits_released', releasedSetOffs: d.releasedSetOffs });
         } else {
           let current = batch.id;
           for (const r of rejected) {
             const removed = removePaymentBatchItem(ctx, { batchId: current, vendorBillId: r.item.vendor_bill_id, confirmation: true, idempotencyKey: `pain002-${ctx.ids.next('p2r')}` });
             if (!removed.ok) throw new Pain002Abort(removed);
             const next = (removed as unknown as { batchId?: string | null }).batchId ?? null;
-            actions.push({ vendorBillId: r.item.vendor_bill_id, action: 'taken_out_of_run', reason: r.reason, info: r.info, newBatchId: next });
+            actions.push({ vendorBillId: r.item.vendor_bill_id, action: 'taken_out_of_run', reason: r.reason, info: r.info, newBatchId: next, ...(removed.releasedSetOffs !== undefined ? { releasedSetOffs: removed.releasedSetOffs } : {}) });
             if (next === null) break;
             current = next;
           }
@@ -137,7 +146,7 @@ export function importPain002(ctx: WorkspaceContext, input: ImportPain002Input):
         )
         .run(id, ctx.workspaceId, batch.id, fingerprint, report.originalMsgId, report.groupStatus, JSON.stringify(report.transactions), JSON.stringify(actions), ctx.actor, ctx.clock.now());
       ctx.audit.record({ entityKind: 'payment_batch', entityId: batch.id, action: 'status_report', actor: ctx.actor, at: ctx.clock.now() });
-      return ok({ reportId: id, batchId: batch.id, groupStatus: report.groupStatus, rejected: rejected.length, actions });
+      return ok({ reportId: id, batchId: batch.id, groupStatus: report.groupStatus, rejected: rejected.length, actions, ...(standing.length > 0 ? { setOffsStanding: standing } : {}) });
     }),
   );
 }

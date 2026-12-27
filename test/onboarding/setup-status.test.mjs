@@ -39,6 +39,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { handleRest } from '../../dist/api/rest.js';
 import { makeContext } from '../../dist/core/context.js';
@@ -111,6 +114,43 @@ test('S2: a contact from any door ticks V1, the IBAN ticks V4, the KMU chart cou
   assert.equal(after.openCount, before.openCount - 2);
   // The Bankkonto form opens with 1020 Bankkonto of the chart.
   assert.equal(typeof step(after, 'Z1').values.ledgerAccountId, 'string');
+});
+
+test('S2b: Bankkonto proposes 1020, then the next free account of 1020 to 1029, and names the field when none is free', () => {
+  const w = world('s2b');
+  const z1 = () => step(status(w), 'Z1');
+  const accounts = run(w, 'list_accounts', {}).accounts;
+  const id = (number) => accounts.find((a) => a.number === number)?.id;
+  assert.equal(z1().values.ledgerAccountId, id('1020'));
+  assert.deepEqual(z1().missing.map((m) => m.field), ['name', 'iban']);
+
+  // What the step proposes is what the engine accepts.
+  const save = (name, iban, ledgerAccountId) => run(w, 'create_bank_account', { name, iban, ledgerAccountId, idempotencyKey: ikey('b') });
+  const first = save('Geschäftskonto', 'CH93 0076 2011 6238 5295 7', z1().values.ledgerAccountId);
+  assert.equal(first.ok, true, JSON.stringify(first));
+
+  // 1020 is taken and the chart has no other: nothing is proposed, and a second Bankkonto is not put on it unasked.
+  assert.equal(z1().values.ledgerAccountId, undefined);
+  const extra = run(w, 'create_account', { number: '1021', name: 'Sparkonto', type: 'asset', idempotencyKey: ikey('a') });
+  assert.equal(extra.ok, true, JSON.stringify(extra));
+  const second = z1().values.ledgerAccountId;
+  assert.equal(run(w, 'list_accounts', {}).accounts.find((a) => a.id === second)?.number, '1021');
+  const other = save('Sparkonto', 'CH56 0483 5012 3456 7800 9', second);
+  assert.equal(other.ok, true, JSON.stringify(other));
+});
+
+test('S2c: a chart whose 1020 is archived proposes the next one, and without any the open step asks for the account', () => {
+  const w = world('s2c');
+  const z1 = () => step(status(w), 'Z1');
+  const id = run(w, 'list_accounts', {}).accounts.find((a) => a.number === '1020').id;
+  const gone = run(w, 'archive_account', { accountId: id, idempotencyKey: ikey('x') });
+  assert.equal(gone.ok, true, JSON.stringify(gone));
+  assert.equal(z1().state, 'open');
+  assert.equal(z1().values.ledgerAccountId, undefined);
+  assert.deepEqual(z1().missing.map((m) => m.field), ['name', 'iban', 'ledgerAccountId']);
+  const extra = run(w, 'create_account', { number: '1022', name: 'Kontokorrent', type: 'asset', idempotencyKey: ikey('a') });
+  assert.equal(extra.ok, true, JSON.stringify(extra));
+  assert.equal(z1().values.ledgerAccountId, extra.accountId);
 });
 
 test('S3: another workspace never ticks a step of this one (H-TENANT)', () => {
@@ -329,9 +369,8 @@ test('S14: a viewer reads no task titles and gets the guarded steps locked, with
   w.deps.store.db
     .prepare("INSERT INTO employee (id, workspace_id, first_name, last_name, employment_pct, starts_on, created_at, updated_at) VALUES ('emp_s14', ?, 'Mara', 'Muster (erfunden)', 80, '2026-01-01', '2026-07-01T08:00:00.000Z', '2026-07-01T08:00:00.000Z')")
     .run(w.ws);
-  w.deps.store.db
-    .prepare("INSERT INTO backups (id, workspace_id, kind, format, storage_ref, sha256, byte_size, schema_version, till_version, table_manifest, status, created_at) VALUES ('bk_s14', ?, 'backup', 'sqlite_snapshot', '/invalid/s14.tillbackup', 'x', 1, 1, '0.0.0', '[]', 'complete', '2026-07-15T08:00:00.000Z')")
-    .run(w.ws);
+  w.deps.backupDir = mkdtempSync(join(tmpdir(), 'till-s14-'));
+  const { backupId } = run(w, 'create_backup', { idempotencyKey: ikey('b') }); // a real one: a row without its file ticks nothing
   const task = restAs(w, 'agent', 'tasks_create', { title: 'Lohn von M. Muster (erfunden) ist zu hoch', assigneeUserId: 'person-x', entityKind: 'setup_step', entityId: 'E5', idempotencyKey: ikey('t') });
   assert.equal(typeof (task.taskId ?? task.id ?? task.actionId), 'string', JSON.stringify(task));
   // The owner sees them.
@@ -339,6 +378,13 @@ test('S14: a viewer reads no task titles and gets the guarded steps locked, with
   const ownerStep = (id) => owner.steps.find((x) => x.id === id);
   assert.equal(ownerStep('E5').state, 'done');
   assert.equal(ownerStep('S1').state, 'done');
+  const checked = () => restAs(w, 'studio', 'setup_status', { show: 'all' }).steps.find((x) => x.id === 'S2');
+  assert.equal(ownerStep('S2').state, 'open', 'a backup nobody checked');
+  const found = (result) => w.deps.store.db.prepare("UPDATE backups SET checked_at = '2026-07-15T09:00:00.000Z', checked_by = 'studio', check_result = ? WHERE id = ?").run(result, backupId);
+  found('backup_corrupt');
+  assert.equal(checked().state, 'open', 'a damaged one is no proof');
+  found('intact');
+  assert.deepEqual([checked().state, checked().evidence?.at], ['done', '2026-07-15T09:00:00.000Z']);
   // A viewer seat, invited and accepted.
   const inv = restAs(w, 'studio', 'invite_member', { email: 'view@example.invalid', role: 'viewer', idempotencyKey: ikey('i') });
   assert.equal(inv.ok, true, JSON.stringify(inv));
@@ -348,7 +394,7 @@ test('S14: a viewer reads no task titles and gets the guarded steps locked, with
   const viewer = restAs(w, inv.userId, 'setup_status', { show: 'all' });
   assert.equal(viewer.ok, true, JSON.stringify(viewer).slice(0, 300));
   assert.deepEqual(viewer.asked, [], 'no task title, assignee or author reaches a viewer');
-  for (const id of ['E5', 'T1', 'T2', 'S1']) {
+  for (const id of ['E5', 'T1', 'T2', 'S1', 'S2']) {
     const st = viewer.steps.find((x) => x.id === id);
     if (id === 'T2') {
       assert.equal(st.state, 'not_relevant', 'T2 is not asked of a team book');

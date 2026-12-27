@@ -24,12 +24,17 @@ import type { Capability } from './capabilities.js';
 // G00's OP3 registry, for `set_field_value`'s inherited capability. This is a leaf import and creates
 // no cycle: `entities.ts` imports only the `Capability` TYPE back, which erases at compile time, so
 // nothing runs in the other direction.
+import { ITEM_COSTS_CAPABILITY } from './itemCosts.js';
+import { ITEM_QUESTION_IDS, isItemQuestion, itemAnswerReads, itemQuestion } from '../agent/itemQuestions.js';
 import { ENTITY_KINDS, editCapabilityForKind, entityKindDef } from '../customization/entities.js';
 import type { EntityKindDef } from '../customization/entities.js';
 // D172: the settings registry is a leaf (it imports only `capabilities.ts`), so this creates no cycle.
-import { owningCapabilityFor } from '../settings/registry.js';
+import { SETTINGS, owningCapabilityFor } from '../settings/registry.js';
 // D253 (D259): the copy's mask policy is a leaf too (it imports only the settings registry back, no cycle).
 import { asksLessProtectiveMasking } from '../landscape/maskPolicy.js';
+// A44 H2: the kinds the approval preview reads by id and each one's own reader verb. `kinds.ts` is a leaf (it imports
+// nothing), so this creates no cycle.
+import { DOCUMENT_KINDS, DOCUMENT_READ_VERB, isDocumentKind } from '../approvals/kinds.js';
 
 /**
  * The READ capability a G00 verb inherits for an entity kind: the read twin of `editCapabilityForKind`.
@@ -85,6 +90,8 @@ const READ_FOR_EDIT_CAPABILITY: ReadonlyMap<Capability, Capability> = new Map([
   // A25: a review event annotates a journal entry, so reading the custom fields hung on one is
   // reading the books, the same answer `review_status` itself gives.
   ['review', 'read_books'],
+  // G22 §13: a step in a list is read with the list (`checklist_get`).
+  ['manage_checklists', 'read_books'],
   // G10: a Zuordnungsvorlage's own list read gates on `manage_import` (the migration-map block
   // below states why the data reads take the write capability), so the custom fields hung on one
   // read exactly as hard as the template list they annotate. The read twin IS the edit capability
@@ -165,6 +172,8 @@ const READ_FOR_EDIT_CAPABILITY: ReadonlyMap<Capability, Capability> = new Map([
   // as the filing itself does. `read_master_data` is the `files_search` read domain, the same twin
   // E01/F02 use for a filing-adjacent kind.
   ['manage_files', 'read_master_data'],
+  // A07 US-A07.16: a VAT period's files and fields read on the domain its own list reads on (`vat_periods`).
+  ['vat_file', 'read_vat'],
 ]);
 
 export function readCapabilityForKind(kind: unknown): Capability {
@@ -330,6 +339,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   set_fiscal_config: 'manage_settings',
   set_vat_method: 'manage_settings',
   set_creditor_profile: 'manage_settings',
+  // US-A11.36: it writes `invoices.bank_account_by_currency` or a choice beside it, so it asks what that setting asks.
+  set_invoice_account: 'manage_settings',
   update_company_profile: 'manage_settings',
 
   // --- A01, chart of accounts & cost centres ---------------------------------------------------
@@ -342,6 +353,11 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   archive_cost_center: 'manage_chart',
   unarchive_cost_center: 'manage_chart',
   delete_cost_center: 'manage_chart',
+  // D285 KR1 (US-A01.K28): linking booked lines to their project is a books act, the posting right (the engine
+  // asserts it too).
+  project_line_link: 'post',
+  // D285 KR2 (US-A01.K31): the cost-centre rule is chart master data, the chart right like update_account.
+  account_axis_rule_set: 'manage_chart',
 
   // --- A02, the double-entry journal -----------------------------------------------------------
   // These four are the only entries whose engine code ALSO asserts `post`. The boundary check and
@@ -352,7 +368,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // asks that right too. `post` first: it is the right the operator reasons about for a posting.
   // Critic D176-R2-2: a null template is absent, exactly as the dispatch reads it.
   post_entry: (input) => (hasTemplate(input) ? ['post', 'read_sales'] : 'post'),
-  reverse_entry: 'post',
+  reverse_entry: ['post', 'cancel_bookings'],
   save_draft: 'post',
   delete_draft: 'post',
 
@@ -373,6 +389,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // --- A05/A06/A07, MWST -----------------------------------------------------------------------
   vat_seed_defaults: 'manage_vat_config',
   vat_configure: 'manage_vat_config',
+  vat_filing_rhythm_set: 'manage_vat_config',
   vat_code_upsert: 'manage_vat_config',
   vat_code_deactivate: 'manage_vat_config',
   vat_code_reactivate: 'manage_vat_config',
@@ -400,6 +417,12 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // r-due-extend (12.12.2026): recording an ESTV extension decides when the screen and the Übersicht stop
   // calling a period overdue, so it sits with the filing claim, `vat_file`, held by owner and Treuhänder.
   vat_due_extend: 'vat_file',
+  vat_box_add: 'vat_file',
+  vat_box_remove: 'vat_file',
+  state_reversal_method: 'vat_file',
+  vat_mark_paid: 'vat_file',
+  // The same judgment as choosing the code of a booking, so the right to book.
+  vat_no_code_state: 'post',
 
   // --- A09, contacts & items -------------------------------------------------------------------
   create_contact: 'manage_master_data',
@@ -429,6 +452,11 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   contacts_tag: 'manage_master_data',
   contacts_log_activity: 'manage_master_data',
   contacts_import: 'manage_master_data',
+  // The look before an import writes nothing and names only what `list_contacts` already shows: a contact read.
+  contacts_import_check: 'read_master_data',
+  // US-C00.40: the templates for new customers.
+  contact_template_save: 'manage_master_data',
+  contact_template_delete: 'manage_master_data',
   // THE TWO ELEVATED ONES, ON THE SPEC'S OWN `contacts.merge` SINCE THE F5 RETROFIT (30.07.2026).
   // This block used to gate both on `manage_master_data` alone and carried the deferral in its own
   // comment ("a finer split is a future A24 retrofit"). The ALL-OF is `record_payment`'s shape and is
@@ -439,9 +467,20 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // ordinary master-data edits and NOT the two destructive-adjacent verbs. Both also remain on
   // `NOT_AUTOMATABLE` and both keep their typed GUI confirm step: the capability asks whether the
   // actor MAY, the confirm asks whether a human said so on this occasion.
+  // US-C00.H1: it decides whose invoices a payment may settle, so master data alone is not enough.
+  contacts_set_head_office: ['manage_master_data', 'pay'],
   contacts_merge: ['manage_master_data', 'contacts.merge'],
   contacts_anonymise: ['manage_master_data', 'contacts.merge'],
   contacts_timeline: 'read_master_data',
+  contact_templates: 'read_master_data',
+  // D343 (C00 §2d): whether a customer may still order and their credit limit are facts about the contact, so their
+  // writes hold its edit right; who may agree to a higher limit is held by the engine (another person). The reads carry
+  // what the customer owes, so they need the sales read right.
+  contacts_set_standing: 'manage_master_data',
+  contacts_set_credit_limit: 'manage_master_data',
+  contacts_decide_credit_limit: 'manage_master_data',
+  contacts_standing: 'read_sales',
+  contacts_exposure: 'read_sales',
 
   // --- B00, projects master --------------------------------------------------------------------
   // A project is master data (the spec's `project.manage` has no A24 name; spec §0 records the
@@ -455,6 +494,9 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   project_update: 'projects.manage',
   project_set_status: 'projects.manage',
   project_delete: 'projects.manage',
+  project_addition_add: 'projects.manage',
+  project_addition_withdraw: 'projects.manage',
+  project_estimate_set: 'projects.manage',
   project_phase_add: 'projects.manage',
   project_phase_update: 'projects.manage',
   project_phase_done: 'projects.manage',
@@ -482,6 +524,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   stock_stocktake_open: 'manage_master_data',
   stock_stocktake_count: 'manage_master_data',
   stock_stocktake_commit: 'manage_master_data',
+  stock_stocktake_cancel: 'manage_master_data',
   // REPORT-ONLY since K68: it computes and returns the period-end inventory valuation and writes its
   // own `stock_valuation_run` row, but mints NO journal entry. J06 `inventory_valuation_post` is now
   // the sole path inventory value reaches the GL, so this no longer touches A02 `postEntry` and must
@@ -515,8 +558,10 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   item_set_tracking_mode: 'manage_master_data',
   lot_create: 'manage_master_data',
   lot_update: 'manage_master_data',
+  lot_item_days_set: 'manage_master_data',
   lot_set_status: 'manage_master_data',
   lot_archive: 'manage_master_data',
+  lot_merge: 'manage_master_data',
   serial_create: 'manage_master_data',
   serial_create_bulk: 'manage_master_data',
   serial_update: 'manage_master_data',
@@ -533,6 +578,26 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // read_master_data below.
   inventory_move: 'manage_master_data',
   inventory_transfer: 'manage_master_data',
+  // US-J02.7: asking for goods is the same register right as moving them; sending is a transfer.
+  stock_request_save: 'manage_master_data',
+  stock_request_send: 'manage_master_data',
+  stock_request_close: 'manage_master_data',
+  stock_request_list: 'read_master_data',
+  // US-J02.8: a movement that repeats is written down, booked and skipped by whoever may move goods.
+  stock_repeat_save: 'manage_master_data',
+  stock_repeat_book: 'manage_master_data',
+  stock_repeat_skip: 'manage_master_data',
+  stock_repeat_close: 'manage_master_data',
+  stock_repeat_list: 'read_master_data',
+  // J02 US-J02.10: what a container is, the draft it stands on, the credit note, the entry, and who has some.
+  container_set: 'manage_master_data',
+  container_list: 'read_master_data',
+  container_fill: 'issue',
+  container_follow: 'issue',
+  container_missing: 'read_sales',
+  container_return: 'issue',
+  container_keep: 'post',
+  container_balance: 'read_sales',
   inventory_set_config: 'manage_master_data',
 
   // --- J03, advanced valuation methods (Wave 13, inventory, MONEY-PATH valuation basis) ----------
@@ -558,8 +623,15 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // are `post`: the engine's `postEntry` asserts `post`, and the boundary matches it. Since K68 this
   // is the SOLE path inventory value reaches the GL (D01's `stock_run_valuation` is report-only).
   inventory_valuation_create: 'inventory.setup',
+  // D334: dropping a draft is the right that made it.
+  inventory_valuation_discard: 'inventory.setup',
+  // The write-down of stock (OR 960c): choosing the value a later run books is the same compliance right; the booking
+  // itself stays `post`.
+  inventory_writedown_set: 'inventory.setup',
+  inventory_writedown_release: 'inventory.setup',
+  inventory_writedown_takeover: 'inventory.setup',
   inventory_valuation_post: 'post',
-  inventory_valuation_reverse: 'post',
+  inventory_valuation_reverse: ['post', 'cancel_bookings'],
   inventory_valuation_opening: 'post',
 
   // --- J04, cycle count / stocktake (Wave 13, inventory, MONEY-PATH quantity truth) ----------------
@@ -587,7 +659,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   inventory_reason_archive: 'manage_master_data',
   inventory_adjust: 'manage_master_data',
   inventory_adjust_batch: 'manage_master_data',
-  inventory_adjust_reverse: 'manage_master_data',
+  inventory_adjust_reverse: ['manage_master_data', 'cancel_bookings'],
 
   // --- E00, file management --------------------------------------------------------------------
   // THE FILING WRITES, ON THEIR OWN CAPABILITY SINCE 30.07.2026 (F8, owner-decided). This block said
@@ -751,6 +823,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // --- A22 / H-FX, exchange rates --------------------------------------------------------------
   record_exchange_rate: 'post',
   import_exchange_rates: 'post',
+  load_exchange_rates: 'post',
+  exchange_rate_correct: 'post',
   // The MWSTV Art. 45 conversion basis is a tax election, not a rate, so it belongs with the VAT
   // config: that reasoning stands. What did not stand is declaring ONLY that, because `setFxMethod`
   // (`src/core/fx/method.ts`) opens with `assert('post')` and a role holding exactly
@@ -765,7 +839,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   post_fx_revaluation: 'post',
   fx_revaluation: 'read_books',
   // D129 Q2: the revert books through `postEntry` too, so it gates on the same `post`.
-  fx_revaluation_reverse: 'post',
+  fx_revaluation_reverse: ['post', 'cancel_bookings'],
 
   // --- A38, Abgrenzungen und Rückstellungen ----------------------------------------------------
   // Every write reaches `postEntry` / `reverseEntry` (the draft create and discard are the two that
@@ -773,16 +847,18 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // the H04 `asset_depreciation_run_create` precedent). Every read is a ledger read, `read_books`.
   accrual_create: 'post',
   accrual_post: 'post',
-  accrual_reverse: 'post',
+  accrual_reverse: ['post', 'cancel_bookings'],
   accrual_discard: 'post',
+  accrual_update: 'post',
   accrual_get: 'read_books',
   accrual_list: 'read_books',
   provision_create: 'post',
   provision_post: 'post',
   provision_release: 'post',
-  provision_reverse: 'post',
-  provision_release_reverse: 'post',
+  provision_reverse: ['post', 'cancel_bookings'],
+  provision_release_reverse: ['post', 'cancel_bookings'],
   provision_discard: 'post',
+  provision_update: 'post',
   provision_get: 'read_books',
   provision_list: 'read_books',
   tax_provision_preview: 'read_books',
@@ -795,7 +871,9 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // Treuhänder deliberately given `post` without `pay` could settle invoices.
   record_payment: ['pay', 'post'],
   allocate_payment: ['pay', 'post'],
-  reverse_payment: ['pay', 'post'],
+  // US-A14.28: posts nothing, but takes back what `allocate_payment` did, so it needs what that needs.
+  release_payment_allocation: ['pay', 'post', 'cancel_bookings'],
+  reverse_payment: ['pay', 'post', 'cancel_bookings'],
   // Not in that list on purpose, and measured rather than assumed: this one writes a threshold and
   // reaches no poster, so `pay` alone really is sufficient.
   set_write_off_threshold: 'pay',
@@ -826,6 +904,14 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // asserts the same); the migrated write-off posts, so it asks `post`.
   update_vendor_bill_draft: 'post',
   update_vendor_bill_reference: 'post',
+  change_vendor_bill_due_date: 'post',
+  correct_vendor_bill: ['post', 'cancel_bookings'],
+  list_vendor_papers: 'read_books',
+  drop_vendor_paper: 'pay',
+  set_vendor_paper: 'pay',
+  payable_selection: 'read_books',
+  list_vendor_bill_parts: 'read_books',
+  set_vendor_bill_parts: 'post',
   set_vendor_bill_hold: 'pay',
   write_off_migrated_vendor_bill: 'post',
   // D237 (US-A17.14): both corrections post one entry, so both ask `post`; the chronicle is a read of the bill.
@@ -841,18 +927,26 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   resolve_bill_series_missed: 'post',
   list_bill_series: 'read_books',
   get_vendor_bill_history: 'read_books',
+  vendor_bill_reclass_vat: 'read_books',
   // A49 (D237): a credit is the mirror of a bill, so it asks what a bill asks; a set-off decides what is paid.
   release_payment_batch: 'pay',
+  mark_payment_advice_sent: 'pay',
   import_pain002: 'pay',
   // A47 (D237): booking an Anzahlung or its refund posts; the set-off decides what is paid.
   create_supplier_prepayment: 'post',
+  // The invoice alone is a draft bill, as `create_vendor_bill` writes one.
+  create_supplier_prepayment_invoice: 'post',
   apply_supplier_prepayment: 'pay',
+  release_supplier_prepayment_application: ['pay', 'cancel_bookings'],
   release_bill_retention: 'post',
   refund_supplier_prepayment: 'post',
-  void_supplier_prepayment: 'post',
+  write_off_supplier_prepayment: 'post',
+  release_supplier_prepayment_use: ['post', 'cancel_bookings'],
+  void_supplier_prepayment: ['post', 'cancel_bookings'],
   create_vendor_credit: 'post',
   post_vendor_credit: 'post',
   apply_vendor_credit: 'pay',
+  release_vendor_credit_application: ['pay', 'cancel_bookings'],
   refund_vendor_credit: 'post',
   void_vendor_credit: 'post',
 
@@ -935,6 +1029,14 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   propose_dunning_run: 'dun',
   // D161.3: discarding a proposal removes the draft `propose` made, nothing booked or sent: `dun`.
   discard_dunning_run: 'dun',
+  // D344: a proposal books and sends nothing, so changing one reminder on it is what proposing is.
+  dunning_run_edit: 'dun',
+  dunning_run_exclude: 'dun',
+  // D344: more time on an invoice decides when the customer is reminded, so it is the dunning operator's act.
+  record_held_back: 'dun',
+  settle_held_back: 'dun',
+  list_held_back: 'read_sales',
+  extend_invoice_due_date: 'dun',
   // THE UNCONDITIONAL MINIMUM (the `unlock_period` shape). Issuing books a Mahngebühr ONLY when
   // the config says so, and the boundary sees the input and never the config row, so `post` cannot
   // be declared here without denying a fee-less workspace's `dun` role the issue it has always
@@ -949,7 +1051,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   mark_dunning_letter_posted: ['dun', 'send'],
   // D169: the fee's undo mirrors the fee posting through A02 (which asserts `post`) under the right
   // that operates dunning, so it declares the ALL-OF pair; unlike issue, it ALWAYS posts.
-  dunning_fee_reverse: ['dun', 'post'],
+  dunning_fee_reverse: ['dun', 'post', 'cancel_bookings'],
 
   // --- A21, QR incoming matching ---------------------------------------------------------------
   // The queue row is settlement bookkeeping, not master data, so recording a credit sits on `pay`
@@ -1013,6 +1115,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
     return kind === 'open_item' || kind === 'payment_batch' || kind === 'contact' ? 'pay' : 'post';
   },
   // Deciding that a line counts elsewhere is bookkeeping on the line: `post`.
+  answer_bank_line_payout: 'post',
   ignore_bank_line: 'post',
   // D178 point 19: a duplicate answer ignores the line (post), a distinct answer clears its flag (post).
   resolve_possible_duplicate: 'post',
@@ -1040,6 +1143,13 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   resolve_settlement_event: 'post',
   // A42: the Umsatz review's answer per event; the review runs the import rolled back, so it asks post too.
   set_settlement_event_ignored: 'post',
+  // A43 §2a: what a second reading of a source is; it books, reverses, or lets the payout book.
+  state_settlement_reading: 'post',
+  answer_settlement_rows: 'post',
+  answer_settlement_sale: 'post',
+  state_settlement_numbers: 'post',
+  state_settlement_pair: 'post',
+  book_settlement_sales: 'post',
   settlement_review: 'post',
   // N03 (D183): the miner drafts set_bank_standard Vorschläge (as `system`, approved under `post` like any
   // rule); running it needs the right a rule needs, so a seat that cannot set rules cannot queue them.
@@ -1054,6 +1164,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   set_bank_opening_balance: 'post',
 
   // --- A04, opening balances -------------------------------------------------------------------
+  save_opening_draft: 'post',
+  delete_opening_draft: 'post',
   set_opening_balances: 'post',
   import_opening_balances: 'post',
 
@@ -1078,6 +1190,15 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   invite_member: 'manage_members',
   set_role: 'manage_members',
   revoke_member: 'manage_members',
+  // D278 V1 / D281 V5 (Verwaltung): pausing, dating a membership and blocking actions are member management.
+  set_member_suspended: 'manage_members',
+  set_member_expiry: 'manage_members',
+  set_role_action_rights: 'manage_members',
+  // US-A24.28, .29, .88: a role in words, a role by copy, several people at once. The history reads like the role list.
+  set_role_area: 'manage_members',
+  copy_role: 'manage_members',
+  set_members: 'manage_members',
+  role_history: 'read_members',
   define_role: 'manage_members',
   archive_role: 'manage_members',
   accept_invite: ungated('pre_workspace', 'Pre-workspace: the accepter is not a member yet, and the token IS the authorisation.'),
@@ -1138,6 +1259,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   define_field: 'manage_custom_fields',
   confirm_field: 'manage_custom_fields',
   archive_field: 'manage_custom_fields',
+  restore_field: 'manage_custom_fields',
+  update_field: 'manage_custom_fields',
   // WRITING A CUSTOM VALUE INHERITS THE OWNING ENTITY'S CAPABILITY, and this is the whole reason the
   // function form exists for a second verb. A custom field must never be a side door: putting a note
   // on a journal entry has to be exactly as hard as writing the journal entry, or `viewer` gains a
@@ -1175,6 +1298,10 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // twin of `editCapabilityForKind`, defined at the top of this file because who may read what is
   // A24 policy rather than G00's registry.
   list_field_defs: (input) => readCapabilityForKind(input.entityKind),
+  list_field_kinds: ungated(
+    'asserted_in_engine',
+    'Per kind: only the kinds whose own read right the caller holds are named, each with the number of its fields; the rest is left out.',
+  ),
   list_field_values: (input) => readCapabilityForKind(input.entityKind),
   // A saved view is a filter OVER an entity kind, and its rows name that kind's records, so it
   // travels with the kind as well. A role that cannot read documents has no use for, and no claim
@@ -1253,8 +1380,12 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // `bookkeeper` and `agent` do not (sign-off on the books one keeps is self-review, and P8 keeps
   // the agent out of sign-off entirely; `approve_entry` is additionally on G01's denylist).
   comment_entry: 'review',
+  withdraw_note: 'review',
   flag_entry: 'review',
   approve_entry: 'review',
+  // §11: several at once and taking a mark away are the same judgment, so the same right.
+  approve_entries: 'review',
+  unflag_entry: 'review',
   // `prepare_period` is DELIBERATELY `post` and not `review`, and the asymmetry is US-A25.5's whole
   // design: the agent readies the period (packet + machine flags) so the human just reviews. The
   // flags it writes are data ABOUT journal entries, so it takes what writing a journal entry takes,
@@ -1265,6 +1396,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // The coverage read annotates the books, so it reads as the books do: `read_books` is what lets
   // the bookkeeper see what the Treuhänder queried and the viewer see the state of the period.
   review_status: 'read_books',
+  review_checks: 'read_books',
+  vat_no_code_list: 'read_books',
   // THE EXPORTS ARE READS WITH A WRITE-GRADE CONSEQUENCE: each hands over a file someone outside
   // the workspace will rely on, so each takes `export` (the fiduciary filing right) AND the domain
   // read it reproduces, the `files_get_content` ALL-OF shape: a role that may export figures it
@@ -1301,6 +1434,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // D196 item 9: the batch reject is the single one many times, on the same right; every id is then
   // re-checked as one `reject_drafted_action` through the transport seam.
   reject_drafted_actions: 'manage_agent_dial',
+  // Picks u3 and u4: every item is dispatched as its own `reverse_entry` or `reopen_bank_line`, which ask again.
+  undo_bookings: ['post', 'cancel_bookings'],
   // `agent_prose_delete` erases the conversation record's prose (D90 D-5): governance over the agent
   // surface, so it sits with the dial verbs rather than with the reads it erases beside.
   agent_prose_delete: 'manage_agent_dial',
@@ -1319,6 +1454,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   list_agent_sessions: 'read_books',
   get_agent_session: 'read_books',
   agent_trust_summary: 'read_books',
+  agent_booked: 'read_books',
 
   // --- G08, feedback & diagnostics -------------------------------------------------------------
   // All three exemptions are G08's own §3 reasoning, restated here because this is the file where an
@@ -1480,10 +1616,17 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   checklist_start: 'manage_checklists',
   checklist_get: 'read_books',
   checklist_list: 'read_books',
+  checklist_steps: 'read_books',
+  closing_overview: 'read_books',
+  closing_get: 'read_books',
+  closing_assign: 'manage_checklists',
   checklist_item_complete: 'manage_checklists',
   checklist_item_skip: 'manage_checklists',
   checklist_item_reopen: 'manage_checklists',
   checklist_abandon: 'manage_checklists',
+  checklist_step_save: 'manage_checklists',
+  checklist_step_remove: 'manage_checklists',
+  checklist_note_save: 'manage_checklists',
 
   // --- A38, Abgrenzungen und Rückstellungen (D129 leg 2) -----------------------------------------
   // The MWST-Saldierung block. Both writes book through `postEntry` (which asserts `post` for every
@@ -1491,7 +1634,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // the three reads are readings of the books (`read_books`, the `vat_return` domain).
   vat_settlement_preview: 'read_books',
   vat_settlement_post: 'post',
-  vat_settlement_reverse: 'post',
+  vat_settlement_reverse: ['post', 'cancel_bookings'],
   vat_settlement_list: 'read_books',
   vat_annual_reconciliation: 'read_books',
 
@@ -1521,9 +1664,24 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // over that same registry, so it rides the same gate rather than a stronger one (a backup file
   // carries no legal retention lock of its own, spec §6b).
   export_workspace: 'manage_data_export',
+  // dateien-5: it takes bookings and files out in one go, so it asks for all that reading them one by one asks for.
+  receipts_export: ['manage_data_export', 'read_books', 'read_master_data', 'read_file_content'],
   create_backup: 'manage_data_export',
   list_backups: 'manage_data_export',
+  // What a restored copy would lack. The rows name a record only under the read right of its kind (`core/data/backupChanges.ts`).
+  backup_changes: 'manage_data_export',
+  check_backup: 'manage_data_export',
+  try_backup: 'manage_data_export',
   delete_backup: 'manage_data_export',
+  // G04 item 18: the list reads what the settings page shows (and withholds the kinds the caller may not read elsewhere); a rule
+  // books again under the right of its grant; clearing the list is the settings right. The engine refuses a governed seat.
+  list_restored_agent_powers: 'read_master_data',
+  switch_on_restored_autobook: 'post',
+  // Every choice runs the kind's own verb through the dispatch, under that verb's right; this one only lets a member say them together.
+  apply_restored_agent_powers: 'read_master_data',
+  leave_restored_agent_powers_off: 'manage_settings',
+  // Besides, for each row the right its switch asks (`../data/restoredPowerReopen.ts`).
+  reopen_restored_agent_powers: 'manage_settings',
   // The three PRE-WORKSPACE verbs. `verify_backup` inspects an arbitrary file (a deliberate exception
   // to read-scoping, stated once in the spec: there is no tenant on the input). `get_api_catalog`
   // describes the software's data-access contract, not any workspace's data (US-G04.4: no RBAC gate
@@ -1573,6 +1731,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // which refuses any actor holding neither leg with the port's own `permission_denied`.
   tasks_create: 'tasks.write',
   tasks_update: 'tasks.write',
+  // A16 US-A16.15: the note on a customer who owes money IS a task, so it takes the task's own right.
+  open_items_followup: 'tasks.write',
   tasks_complete: ungated(
     'asserted_in_engine',
     'Conditional on the row: tasks.write OR being the assignee, asserted in core/tasks/tasks.ts (completeTask), the update_saved_view shape.',
@@ -1752,8 +1912,11 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   billing_generate_fixed_fee: 'billing.generate',
   billing_generate_milestone: 'billing.generate',
   billing_entry_trail: 'billing.read',
+  // The check names order lines and invoice lines beside the hours, so it asks for both read domains.
+  billing_link_check: ['billing.read', 'read_sales'],
   billing_unbilled_preview: 'billing.read',
   billing_wip_report: 'billing.read',
+  billing_ceiling_status: 'billing.read',
 
   // --- B04, retainers & mandates ---------------------------------------------------------------
   // Every WRITE gates on `retainer.manage`, B04's own name (spec §5): create/update/close the mandate,
@@ -1850,6 +2013,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   reports_save: 'reports.write',
   reports_update: 'reports.write',
   reports_duplicate: 'reports.write',
+  reports_history: 'reports.read',
+  reports_restore: 'reports.write',
   reports_delete: 'reports.write',
   reports_schedule: 'reports.write',
   reports_run: 'reports.run',
@@ -1923,6 +2088,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   sales_order_create: 'issue',
   sales_order_from_quote: 'issue',
   sales_order_confirm: 'issue',
+  sales_order_unconfirm: 'issue',
   sales_order_cancel: 'issue',
   sales_order_invoice: 'issue',
   delivery_note_create: 'issue',
@@ -1931,12 +2097,28 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   sales_order_list: 'read_sales',
   sales_order_get: 'read_sales',
   sales_order_backorders: 'read_sales',
+  delivery_note_lots: 'read_sales',
+  delivery_note_set_shipping: 'issue',
   sales_order_year_end_accruals: 'read_books',
   // D235 W1: correcting an order, closing its remainder and reversing a Lieferschein are sales writes on `issue`;
   // the reversal also trips D01's `manage_master_data` inside stock.move, as the issue does.
   sales_order_update: 'issue',
+  sales_order_set_dates: 'issue',
+  sales_order_reserve_lots: 'issue',
+  sales_order_propose_dates: 'read_sales',
+  sales_order_picking_list: 'read_sales',
+  // D03 US-D03.42: what may stand in for an item is item master data, like its units.
+  customer_days_left_set: 'manage_master_data',
+  customer_days_left_list: 'read_master_data',
+  item_substitute_set: 'manage_master_data',
+  item_substitute_list: 'read_master_data',
+  // D03 US-D03.43: an agreement and its call-offs are sales writes on `issue`, like the order they lead to.
+  sales_agreement_save: 'issue',
+  sales_agreement_call_off: 'issue',
+  sales_agreement_close: 'issue',
+  sales_agreement_list: 'read_sales',
   sales_order_close_remainder: 'issue',
-  delivery_note_reverse: 'issue',
+  delivery_note_reverse: ['issue', 'cancel_bookings'],
   // D235 W4 (US-D03.35): putting an order on hold and releasing it are sales writes on `issue`.
   sales_order_hold: 'issue',
   sales_order_release: 'issue',
@@ -2021,6 +2203,9 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // and the list/get reads self-scope in-engine to the caller's own rows unless they also hold
   // `hr.manage` (absences, all claims) or `spesen.approve` (the approval queue).
   hr_employee_upsert: 'hr.manage',
+  // Q04 L5: when a person was employed, with who entered what. Both halves serve the one who keeps the roster.
+  hr_employments_get: 'hr.manage',
+  hr_employments_set: 'hr.manage',
   hr_absence_record: 'hr.manage',
   hr_absence_cancel: 'hr.manage',
   expense_claim_create: 'spesen.submit',
@@ -2038,7 +2223,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   expense_claim_reimburse: ['spesen.approve', 'pay', 'post'],
   // D168: the reverse mirrors the approve posting through A02 (which asserts `post`) under the same
   // review right that approved it, so it declares approve's own ALL-OF pair.
-  expense_claim_reverse: ['spesen.approve', 'post'],
+  expense_claim_reverse: ['spesen.approve', 'post', 'cancel_bookings'],
   hr_employee_get: 'hr.read',
   hr_employee_list: 'hr.read',
   hr_absence_list: 'hr.read',
@@ -2051,6 +2236,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   hr_employee_balance: 'hr.read',
   expense_claim_export: 'hr.read',
   expense_advance_pay: ['spesen.approve', 'pay', 'post'],
+  expense_debt_settle: ['spesen.approve', 'post'],
   expense_claim_approve_many: ['spesen.approve', 'post'],
 
   // --- A34 payroll hand-off ---------------------------------------------------------------------
@@ -2064,7 +2250,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   wage_journal_post: 'post',
   // D171: the wage journal's undo mirrors the posting through A02 (which asserts `post` again), the
   // same boundary right as the posting it takes back.
-  wage_journal_reverse: 'post',
+  wage_journal_reverse: ['post', 'cancel_bookings'],
   list_payroll_handoffs: 'hr.read',
   // Q01 (D242): the wage file is personnel data (hr.manage, asserted in the engine too); a settlement posts
   // through A02 (post); the settlement list shows aggregate liabilities only (read_books).
@@ -2091,6 +2277,40 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   payroll_profile_get: 'hr.read',
   payroll_absence_detail_set: 'hr.manage',
   holiday_balance: 'hr.read',
+  // Q04 (D282, slice L2): the wage-type catalogue and the statutory table of the payroll computed in TILL. Every
+  // wage type shapes per-person pay, so it reads and writes under `hr.payroll` (the spec's `hr.payroll.catalogue` is
+  // not built; D306 default: the existing payroll right). A statutory override is set-up of the company, `hr.manage`
+  // (Q04 US-Q04.44); reading the table is payroll data, `hr.payroll`.
+  payroll_wagetype_set: 'hr.payroll',
+  payroll_wagetype_retire: 'hr.payroll',
+  list_payroll_wagetypes: 'hr.payroll',
+  payroll_statutory_set: 'hr.manage',
+  list_payroll_statutory: 'hr.payroll',
+  // Q04 L3: person pay and insurers. The salary kinds need `hr.sensitive` on top, asserted by the engine
+  // (`inhouse/personPay.ts`), which also hides the amounts of a read without it.
+  payroll_person_pay_set: 'hr.payroll',
+  payroll_person_pay_get: 'hr.payroll',
+  payroll_insurer_set: 'hr.payroll',
+  list_payroll_insurers: 'hr.payroll',
+  payroll_year_open: 'hr.payroll',
+  // Q04 L4: the run and the imported year values. Whoever reads or decides on a wage also needs `hr.sensitive`, and a
+  // correction `post`, asserted by the engine (`inhouse/runs.ts`, `inhouse/ytd.ts`).
+  payroll_run_create: 'hr.payroll',
+  payroll_run_calculate: 'hr.payroll',
+  payroll_run_review: 'hr.payroll',
+  payroll_run_release: 'hr.payroll',
+  payroll_run_correct: 'hr.payroll',
+  payroll_run_post: 'hr.payroll',
+  payroll_run_reverse: ['hr.payroll', 'cancel_bookings'],
+  payroll_run_pay: ['hr.payroll', 'pay', 'post'],
+  payroll_run_discard: 'hr.payroll',
+  payroll_ytd_import: 'hr.payroll',
+  list_payroll_runs: 'hr.payroll',
+  payroll_run_get: 'hr.payroll',
+  list_payroll_ytd: 'hr.payroll',
+  // Q04 L5: what a year's contributions are computed with. It names no person and no wage.
+  payroll_year_choices_get: 'hr.payroll',
+  payroll_year_choices_set: 'hr.payroll',
 
   // --- Q02 Nettolöhne auszahlen (D242) ------------------------------------------------------------
   // Every per-person amount reads and writes under `hr.payroll` (decision l18). The two money writes post
@@ -2101,6 +2321,9 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   payroll_net_pay: ['hr.payroll', 'pay', 'post'],
   list_payroll_net_pay_runs: 'hr.payroll',
   payroll_advance_post: ['hr.payroll', 'pay', 'post'],
+  // Lohn US-Q02.9 (D282, slice L1): settling a net-pay claim may post a write-off; listing reads payroll detail.
+  payroll_claim_settle: ['hr.payroll', 'post'],
+  list_payroll_net_claims: 'hr.payroll',
   payroll_slip_file: 'hr.payroll',
   list_payroll_slips: 'hr.payroll',
 
@@ -2184,11 +2407,22 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // their writes behind `manage_chart` rather than `manage_master_data`.
   list_accounts: 'read_books',
   list_cost_centers: 'read_books',
+  // D285 KR1 (US-A01.K28): the link run's dry run reads booked lines and the side tables, never writes.
+  project_line_link_preview: 'read_books',
+  // D285 KR2 (US-A01.K32): «ohne Kostenstelle» reads booked lines only.
+  axis_missing_list: 'read_books',
   get_entry: 'read_books',
+  // A11 US-A11.35: the entry a draft would book, with its number, dates and questions: what both reads ask.
+  issue_preview: ['read_books', 'read_sales'],
   list_journal: 'read_books',
+  // A02 §4c: the counts and folds of the same rows, so the same read right.
+  journal_summary: 'read_books',
   // D178 point 2 (A02 §4b.6): the Belegnummer run is a property of the journal itself, so its inspection
   // reads under the journal's own read right. It writes nothing.
   journal_numbering_plan: 'read_books',
+  // G24 K6b: the declared posting events are a property of how the books are posted, read under the journal's
+  // own read right. Code, not rows: it writes nothing and reads no record.
+  posting_events_list: 'read_books',
   // D152 amendment: composing an entry reads the books (a stored entry to decompose, the chart, the period
   // locks) AND the VAT configuration (its captions name the rate, the deductibility the method decides and
   // the ESTV form line, which `vat_preview` gates on `read_vat`), and writes nothing. ALL OF both, so a
@@ -2216,10 +2450,13 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   trial_balance: 'read_books',
   balance_sheet: 'read_books',
   income_statement: 'read_books',
+  // D285 wo-report-pl: the same books, grouped by cost centre.
+  income_statement_by_cost_center: 'read_books',
   general_ledger: 'read_books',
   // The one the critic exported the whole ledger through.
   export_statement: 'read_books',
   get_opening_balances: 'read_books',
+  get_opening_draft: 'read_books',
   preview_opening_balances: 'read_books',
   read_opening_import_file: 'read_books',
   // Two PREVIEWS of a posting, so they take the posting's domain and not the domain of the thing
@@ -2263,6 +2500,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   get_payment_batch: 'read_books',
   // D237 (kr-pay-remittance): the Zahlungsavis reads the run's frozen items.
   payment_batch_remittance: 'read_books',
+  // US-A18.25: what the open credit notes would settle of a selection, the list_payable domain.
+  preview_payment_batch: 'read_books',
   list_payment_batches: 'read_books',
   // A40's five reads: a cash forecast over the bank balance, the Kreditoren and the Debitoren, and
   // the proposals over the payables. The books domain, the list_payable reasoning.
@@ -2307,12 +2546,17 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   vat_export_ech0217: 'read_vat',
   vat_periods: 'read_vat',
   vat_period_checks: 'read_vat',
+  // A07 US-A07.14: a file that leaves the workspace, so `export` beside the domain read (the `export_vat` shape).
+  vat_bookings_export: ['export', 'read_vat'],
+  // A05 US-A05.7: it shows offers, invoices, orders and Mandate with their amounts, so it asks for their rights.
+  vat_rate_change: ['read_sales', 'billing.read'],
 
   // --- read_sales: documents, settlement, and what is still owed --------------------------------
   get_document: 'read_sales',
   list_documents: 'read_sales',
   // A10 US-A10.15: the Nummernkreise read (the start, the highest used and the next number per series).
   list_number_ranges: 'read_sales',
+  document_sheet: 'read_sales',
   preview_payment: 'read_sales',
   suggest_payment_matches: 'read_sales',
   get_payment: 'read_sales',
@@ -2327,6 +2571,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // figure it configures, the `get_aging_bucket_config` precedent; the letter PDF is the run's
   // frozen rows rendered, no wider than the run itself.
   get_dunning_config: 'read_sales',
+  list_invoice_due_extensions: 'read_sales',
   list_dunning_runs: 'read_sales',
   get_dunning_run: 'read_sales',
   get_dunning_pdf: 'read_sales',
@@ -2352,6 +2597,10 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   get_settlement_template: 'read_books',
   // A43 §2: a table read into a settlement document, and the saved table mapping: reads of the books' configuration.
   settlement_from_table: 'read_books',
+  settlement_readings: 'read_books',
+  settlement_sale_questions: 'read_books',
+  settlement_pair_questions: 'read_books',
+  settlement_clearing_question: 'read_books',
   get_settlement_table_mapping: 'read_books',
   // D198: the source (never its token) and the payout a bank line is, reads of the books' configuration and facts.
   get_settlement_source: 'read_books',
@@ -2359,7 +2608,9 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   validate_settlement: 'read_books',
   // D203: the Umsatz figures from the books and the periods' booking state, pure reads of the ledger and the settlement record.
   turnover_summary: 'read_books',
+  turnover_entries: 'read_books',
   settlement_periods: 'read_books',
+  settlement_payout_choice: 'read_books',
   settlement_payout_for_bank_line: 'read_books',
   // D216 W3: the 0.00 payouts' Pendenzen (a read) and their booking (it posts, like the import).
   settlement_open_payouts: 'read_books',
@@ -2377,12 +2628,23 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   list_contacts: 'read_master_data',
   get_item: 'read_master_data',
   list_items: 'read_master_data',
+  // D00 US-D00.71: the item number ranges and the number each gives next.
+  item_number_ranges: 'read_master_data',
   // D00 reads: the category tree, the price lists, and the agent-primary resolver. All are master-data
   // reads, gated like get_item/list_items.
   item_categories_list: 'read_master_data',
   price_lists_list: 'read_master_data',
   price_lists_get: 'read_master_data',
   price_resolve: 'read_master_data',
+  // D04.1: a question is master data; `lineId` asks for read_sales as well, in the engine (priceExplain.ts).
+  price_explain: 'read_master_data',
+  // D04.6: today's prices as rules, and many prices in one call. No cost and no margin in either.
+  price_rules_list: 'read_master_data',
+  price_sheet: 'read_master_data',
+  // D04.4a: rules as drafts. A draft prices nothing.
+  price_rules_get: 'read_master_data',
+  price_rules_draft: 'manage_master_data',
+  price_rules_drop: 'manage_master_data',
   // D00 US-D00.9: the per-item figures are SALES figures (turnover and quantity of issued invoices) over the
   // master's items, so they need BOTH domains: a purchasing role that reads master data does not see what each
   // item sold. The cost and margin inside it are cut further in the engine (`read_books`, until US-D00.27's
@@ -2396,6 +2658,44 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   items_upsert: 'manage_master_data',
   items_import_preview: 'manage_master_data',
   items_import_commit: 'manage_master_data',
+  // D00 US-D00.54: the draft hint reads like the draft it is about; taking it edits the draft (update_document's right).
+  document_item_changes: 'read_sales',
+  document_item_changes_apply: 'issue',
+  // A10 D315: an edit, an undo and a restore change a draft (update_document's right); its history and a line's units
+  // read like the document.
+  document_edit: 'issue',
+  document_undo: 'issue',
+  document_restore: 'issue',
+  document_history: 'read_sales',
+  line_units: 'read_sales',
+  // A10 US-A10.33: a saved set of lines is written by whoever may write a draft, and read like the drafts it goes to.
+  line_set_save: 'issue',
+  line_set_delete: 'issue',
+  line_sets_list: 'read_sales',
+  line_set_get: 'read_sales',
+  sales_order_add_line_set: 'issue',
+  issued_document_edit: 'issue', // A10 US-A10.34
+  // D00 G1 (US-D00.37, .48): units and group prices are item master data (update_item's right); a price decision too,
+  // with the second-person check in the engine (approve_price is owed to A24, D00 §2c.14).
+  item_unit_set: 'manage_master_data',
+  item_unit_list: 'read_master_data',
+  item_unit_moves: 'read_master_data',
+  // D00 G1 (row kopf-uom-site): the company's own unit conversions.
+  unit_conversion_set: 'manage_master_data',
+  unit_conversion_list: 'read_master_data',
+  price_lists_set_group_price: 'manage_master_data',
+  // D00 G1 (row preis-approve): the decision needs the master-data right AND approve_price (owner-only by default).
+  price_change_decide: ['manage_master_data', 'approve_price'],
+  // D00 slice G3 (US-D00.44): the item per warehouse is item master data (update_item's right); its reads too.
+  item_site_set: 'manage_master_data',
+  // D00 G3 (US-D00.53): copying a warehouse's values into others is the same right, per target through item_site_set.
+  item_copy_to_sites: 'manage_master_data',
+  item_site_list: 'read_sales',
+  item_resolve: 'read_sales',
+  // D00 US-D00.25: the history reads like the item (cost rows judged inside, like item_sales_summary); putting a field
+  // back is update_item's right, and the field's own writer asserts what it needs besides.
+  item_history: 'read_master_data',
+  item_history_restore: 'manage_master_data',
   // B00: the projects register and its two reads-with-figures. `project_budget_actual` stays in
   // this domain by the D50 rule: the data it returns is produced by the master-data writes above
   // (budgets) and by the registered read-only cost sources, and a preview/report inherits the
@@ -2413,6 +2713,12 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // already-posted ledger total, it does not open the journal.
   stock_on_hand: 'read_master_data',
   stock_low_stock: 'read_master_data',
+  item_stock: 'read_master_data',
+  item_can_promise: 'read_master_data',
+  // D00 US-D00.80, .81: the questions TILL answers about an item. The list is master data; an answer asks what every verb it
+  // reads asks, and the right to costs where it says what goods cost.
+  item_questions: 'read_master_data',
+  item_answer: (input) => rightsForItemQuestion(input['question']),
   stock_valuation_report: 'read_master_data',
   stock_stocktake_report: 'read_master_data',
   // J00's six reads, by the same D50 domain rule: warehouses, locations, the tree and the
@@ -2429,6 +2735,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // the OP2 movement ledger, so they read as hard as the registers they summarise.
   lot_get: 'read_master_data',
   lot_list: 'read_master_data',
+  lot_item_days_get: 'read_master_data',
   lot_search: 'read_master_data',
   serial_get: 'read_master_data',
   serial_list: 'read_master_data',
@@ -2463,6 +2770,9 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   inventory_valuation_get: 'read_master_data',
   inventory_valuation_list: 'read_master_data',
   inventory_valuation_report: 'read_master_data',
+  inventory_writedown_list: 'read_master_data',
+  inventory_writedown_takeover_preview: 'read_master_data',
+  inventory_valuation_booked_check: 'read_master_data',
   inventory_reconciliation_report: 'read_master_data',
   inventory_reconciliation_check: 'read_master_data',
   // J04's three cycle-count / stocktake reads: the variance report, one session, the session list.
@@ -2487,6 +2797,10 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   inventory_reorder_candidates: 'read_master_data',
   list_bank_accounts: 'read_master_data',
   get_bank_account: 'read_master_data',
+  // The figures of the books on each account, so the books' own right, not the register's.
+  bank_account_balances: 'read_books',
+  bank_account_uses: ['read_books', 'read_sales'],
+  list_invoice_accounts: ['read_books', 'read_sales'], // both name customers
   // A12: a schedule is sales configuration and its run log names invoices, so both reads travel
   // with the documents they generate.
   list_recurring_schedules: 'read_sales',
@@ -2518,6 +2832,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // The rate register and the election that reads off it. `set_fx_method`'s WRITE sits with the VAT
   // config because it is a tax election; reading the current basis is reading the rate register.
   list_exchange_rates: 'read_master_data',
+  exchange_rate_history: 'read_master_data',
   get_exchange_rate: 'read_master_data',
   get_fx_method: 'read_master_data',
   describe_rate_feed: 'read_master_data',
@@ -2548,6 +2863,12 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // The capability D50 was decided FOR. It is what makes "a Treuhänder who sees the books and not
   // the member list" expressible, and no built-in but `owner` holds it.
   list_members: 'read_members',
+  // D278 V2: who may do what and from where is the roster's own question (US-A24.43); the catalogue of action ids
+  // is what a role editor reads (D281).
+  explain_member_access: 'read_members',
+  // US-A24.89: it plans a change of a role, so it is the question of who may make one.
+  plan_access_need: 'manage_members',
+  list_actions: 'read_members',
   list_roles: 'read_members',
 
   // --- G08 reads, on the gate they already had --------------------------------------------------
@@ -2634,8 +2955,11 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // shape). The two run READS expose ledger-linked events (a journal_entry_id and booked amounts), so
   // they ride the read-books domain, the `post` -> `read_books` twin, not the master-data read.
   asset_depreciation_run_create: 'post',
+  // assets-3: what was typed for the next run belongs to whoever may calculate it.
+  asset_depreciation_run_input_save: 'post',
   asset_depreciation_run_post: 'post',
-  asset_depreciation_run_reverse: 'post',
+  asset_depreciation_run_reverse: ['post', 'cancel_bookings'],
+  asset_depreciation_run_preview: 'read_books',
   asset_depreciation_run_get: 'read_books',
   asset_depreciation_run_list: 'read_books',
   // --- H06, Asset Disposal (the MONEY PATH: it posts the terminal disposal journal) -------------
@@ -2665,7 +2989,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   asset_opening_balance: 'post',
   // D170: the register's undo mirrors an acquisition, capitalisation, opening or disposal entry through
   // A02 (which asserts `post` again), the H04 `asset_depreciation_run_reverse` gate one verb over.
-  asset_transaction_reverse: 'post',
+  asset_transaction_reverse: ['post', 'cancel_bookings'],
   // --- H08, Simple Maintenance Log (NON-POSTING: an append-oriented per-asset service log) -------
   // The log posts NOTHING to the GL (the captured cost is descriptive TCO metadata), so it is
   // master-data-grade exactly like the H05 location/transfer verbs, not a `post` money-path verb. Its
@@ -2722,8 +3046,18 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   asset_private_share_preview: 'read_books',
   asset_private_share_list: 'read_books',
   asset_private_share_post: 'post',
-  asset_private_share_reverse: 'post',
+  asset_private_share_reverse: ['post', 'cancel_bookings'],
+  // US-H02.13: the preview reads the books; the refund books entries.
+  asset_reduce_cost_preview: 'read_books',
+  asset_reduce_cost: 'post',
   asset_method_change: 'post',
+  // anlagen-4: the shares decide where a run books its charge; the list reads the asset.
+  asset_cost_center_shares_set: 'post',
+  asset_cost_center_shares_list: 'read_master_data',
+  // anlagen-5: a plan is a forecast input beside `liquidity_flow_set`: no posting, no payment, no asset.
+  asset_plan_set: 'manage_settings',
+  asset_plan_list: 'read_master_data',
+  asset_cost_center_key: 'read_master_data',
   asset_method_change_list: 'read_master_data',
   // D241 an-run-auto: preparing the run drafts it through asset_depreciation_run_create, so it takes that
   // verb's `post` (never cheaper than the write it wraps); it posts nothing. an-mnt-warranty's list reads
@@ -2782,7 +3116,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   goods_receipt_post: 'manage_master_data',
   goods_receipt_accept_lines: 'manage_master_data',
   goods_receipt_reject_lines: 'manage_master_data',
-  goods_receipt_reverse: 'manage_master_data',
+  goods_receipt_reverse: ['manage_master_data', 'cancel_bookings'],
   goods_receipt_cancel: 'manage_master_data',
   goods_receipt_set_config: 'manage_master_data',
   goods_receipt_preview: 'read_master_data',
@@ -2797,8 +3131,11 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   supplier_return_create: 'manage_master_data',
   supplier_return_update: 'manage_master_data',
   supplier_return_send: 'manage_master_data',
+  supplier_return_ask: 'manage_master_data',
+  supplier_return_agree: 'manage_master_data',
+  supplier_return_decline: 'manage_master_data',
   supplier_return_cancel: 'manage_master_data',
-  supplier_return_reverse: 'manage_master_data',
+  supplier_return_reverse: ['manage_master_data', 'cancel_bookings'],
   supplier_return_link_credit: 'manage_master_data',
   supplier_return_close: 'manage_master_data',
   supplier_return_reopen: 'manage_master_data',
@@ -2809,6 +3146,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   supplier_return_render: 'read_master_data',
   supplier_return_returnable: 'read_master_data',
   supplier_bonus_agreement_list: 'read_master_data',
+  supplier_bonus_progress: 'read_master_data',
 
   // --- I03, landed cost allocation (money path: J02 cost movements + one A02 entry) --------------
   // The three writes capitalise freight/duty onto inventory and post the GL reclassification. They
@@ -2819,7 +3157,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // calculations over the voucher and the ledger, so they gate on the master-data read twin.
   landed_cost_voucher_create: 'procurement.landed_cost',
   landed_cost_allocate_confirm: 'procurement.landed_cost',
-  landed_cost_reverse: 'procurement.landed_cost',
+  landed_cost_reverse: ['procurement.landed_cost', 'cancel_bookings'],
   landed_cost_allocate_preview: 'read_master_data',
   landed_cost_list: 'read_master_data',
   landed_cost_get: 'read_master_data',
@@ -2907,6 +3245,10 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
     'pre_workspace',
     'Pre-workspace: there is no tenant on the input to resolve a capability against, which is the same reason it is a depsAction.',
   ),
+  companies_overview: ungated(
+    'pre_workspace',
+    'No single tenant on the input. Every line is `dashboard_tile` and `attention_summary` dispatched in that company under the calling seat, so the rights are asked there, per company and per figure.',
+  ),
   preview_feedback: ungated(
     'machine_scope',
     'Its write twin `prepare_feedback` is ungated because reporting a bug is not a privilege. Gating the preview would silence exactly the restricted-role user most likely to hit one. Reading recorded DIAGNOSTICS is a separate question and is still gated on `diagnostics.read` inside the verb, on the input flag rather than on the verb.',
@@ -2922,6 +3264,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   env_status: 'landscape.read',
   env_current: 'landscape.read',
   env_switch: 'landscape.manage',
+  env_rename: 'landscape.manage',
   // D253 rebuild (D259): `env_create policy=copy` makes a copy too, so its level joins the override gate as env_copy's
   // does (a raw copy, or a less protective masking override, is the owner's); every other policy is landscape.manage.
   env_create: (input) =>
@@ -2977,6 +3320,23 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   config_manifest: 'read_master_data',
   config_upgrade_check: 'read_master_data',
   config_apply: 'manage_settings',
+  // G24 K1 (US-G24.1 to .4): resolving a value is reading the configuration (the settings_get right); the ledger
+  // and the way back need manage_settings, which holds `configure_processes` until that right lands (K5). The
+  // revert also asserts each row's own right in the engine (a setting's owningCapability, manage_custom_fields).
+  config_resolve: 'read_master_data',
+  config_history: 'manage_settings',
+  config_revert: 'manage_settings',
+
+  // --- A44, the approval engine (D284, D290), step 1 ----------------------------------------------------
+  // The rules and the check are the workspace's configuration read (the settings_list domain): everybody with
+  // read access reads them (US-A44.41, .58). The route of a DOCUMENT (critic H2, US-A44.57 «read right on the
+  // document») also asks the capability of the verb that reads that document on its own (`DOCUMENT_READ_VERB`:
+  // get_vendor_bill, get_payment_batch, po_get, requisition_get), read from that verb's rule here so the two
+  // cannot drift; typed values ask the configuration read only. The approvers' names follow `list_members`
+  // inside the verb. The writes of step 2 (approval_rules_set, approval_decide) bring their own rights.
+  approval_rules_list: 'read_master_data',
+  approval_route_preview: (input) => approvalPreviewCapabilities(input),
+  approval_rules_check: 'read_master_data',
 
   // --- P00, the shop module (D229) -------------------------------------------------------------------------
   // Connecting and disconnecting a channel is workspace configuration (manage_settings; not `post`, nothing
@@ -2999,6 +3359,36 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // belongs to the workspace, and no capability expresses that: a custom role with an empty bundle must
   // still pick its own theme. The engine asserts membership (the `notifications_set_preference` shape) and
   // keys every row by the session actor, so no input can reach another person's preferences.
+  // D303 Insights. The board is the person's own preference (`insights.board`), so membership is the gate,
+  // asserted in core/customization/prefs.ts as for prefs_set; the data verbs assert each chart's measure gates
+  // (`chartRequires`: the source verbs' own read capabilities) in core/insights/data.ts, the dashboard_overview posture.
+  insights_board_get: ungated('asserted_in_engine', 'The person’s own board, a preference: membership asserted in core/customization/prefs.ts (notOwnSeat).'),
+  insights_suggestions: ungated('asserted_in_engine', 'Proposals only: membership asserted in core/customization/prefs.ts; a proposed chart the role may not read is left out in core/insights/starter.ts (mayRead).'),
+  insights_ask: ungated('asserted_in_engine', 'Reads words into a chart spec and saves nothing; membership asserted in core/customization/prefs.ts.'),
+  insights_refresh_status: ungated('asserted_in_engine', 'The person’s own cadence preferences: membership asserted in core/customization/prefs.ts.'),
+  insights_chart_data: ungated('asserted_in_engine', 'Per-measure RBAC: core/insights/data.ts asserts the chart’s measure gates (read_books, read_sales, read_master_data, read_vat) and answers permission_denied when one is missing.'),
+  insights_drill: ungated('asserted_in_engine', 'Per-measure RBAC: core/insights/data.ts asserts the chart’s measure gates before any row is read.'),
+  insights_chart_add: ungated('asserted_in_engine', 'Writes only the person’s own board preference through prefsSetThrough (the agent only this way, every change of it marked): membership and the forPerson rule asserted in core/customization/prefs.ts.'),
+  insights_chart_update: ungated('asserted_in_engine', 'Writes only the person’s own board preference through prefsSetThrough (the agent only this way, every change of it marked): membership and the forPerson rule asserted in core/customization/prefs.ts.'),
+  insights_chart_remove: ungated('asserted_in_engine', 'Writes only the person’s own board preference through prefsSetThrough (the agent only this way, every change of it marked): membership and the forPerson rule asserted in core/customization/prefs.ts.'),
+  insights_board_arrange: ungated('asserted_in_engine', 'Writes only the person’s own board preference through prefsSetThrough (the agent only this way, every change of it marked): membership and the forPerson rule asserted in core/customization/prefs.ts.'),
+  insights_board_reset: ungated('asserted_in_engine', 'Resets only the person’s own board preference through prefsReset: membership and the forPerson rule asserted in core/customization/prefs.ts.'),
+  insights_marks_clear: ungated('asserted_in_engine', 'Writes only the person’s own board preference through prefsSetThrough (the agent only this way, every change of it marked): membership and the forPerson rule asserted in core/customization/prefs.ts.'),
+  insights_refresh_mark: ungated('asserted_in_engine', 'Writes only the person’s own refresh-state preference through prefsSet: membership and the forPerson rule asserted in core/customization/prefs.ts.'),
+  // turnover-2: every verb of the Umsatz board reads the books' figures; whose board it is, the engine asserts
+  // (turnoverSeatRefusal, core/customization/prefs.ts).
+  turnover_board_get: 'read_books',
+  turnover_chart_data: 'read_books',
+  turnover_ask: 'read_books',
+  turnover_chart_add: 'read_books',
+  turnover_chart_update: 'read_books',
+  turnover_chart_remove: 'read_books',
+  turnover_board_arrange: 'read_books',
+  turnover_board_reset: 'read_books',
+  turnover_board_restore: 'read_books',
+  turnover_marks_clear: 'read_books',
+  // A setting of the company: what everyone sees first. Its answer carries no figure.
+  turnover_start_set: 'manage_settings',
   prefs_list: ungated('asserted_in_engine', 'Own preferences need only membership: asserted in core/customization/prefs.ts (notOwnSeat); every row is keyed by the session actor.'),
   prefs_get: ungated('asserted_in_engine', 'Own preferences need only membership: asserted in core/customization/prefs.ts (notOwnSeat); every row is keyed by the session actor.'),
   prefs_set: ungated('asserted_in_engine', 'Own preferences need only membership: asserted in core/customization/prefs.ts (notOwnSeat); a plugin call may not write them.'),
@@ -3039,7 +3429,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   cash_count_expected: 'cash.read',
   record_cash_count: 'cash.count',
   confirm_cash_count: 'cash.count',
-  reverse_cash_count: 'cash.count',
+  reverse_cash_count: ['cash.count', 'cancel_bookings'],
   list_cash_counts: 'cash.read',
   close_cash_day: 'cash.close',
   reopen_cash_day: 'cash.close',
@@ -3066,10 +3456,11 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // engine refuses every verb but pos_payment_receipt while pos.enabled is off.
   pos_sale_post: 'cash.enter',
   pos_refund_post: 'cash.enter',
-  pos_sale_void: 'cash.enter',
+  pos_sale_void: ['cash.enter', 'cancel_bookings'],
   pos_fiscal_sign: 'cash.enter',
   pos_receipt_reprint: 'cash.read',
-  pos_receipt_email: 'cash.read',
+  // A mail leaves the house: whoever only reads the Kasse sends nothing, as with every other document.
+  pos_receipt_email: ['cash.read', 'send'],
   pos_payment_receipt: 'cash.read',
   pos_sales_list: 'cash.read',
   pos_sale_get: 'cash.read',
@@ -3108,6 +3499,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // `list_bank_standards` twin).
   autobook_candidates: 'read_sales',
   grant_rule_autobook: 'post',
+  set_rule_autobook_ceiling: 'post',
   revoke_rule_autobook: 'post',
   autobook_digest: 'read_sales',
   autopilot_mark_seen: 'read_sales',
@@ -3116,6 +3508,13 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   whats_new_mark_seen: 'read_master_data',
   // O01 small notice (owner, 15.12.2026): whether a newer version is out, from the install's cache (a read).
   get_update_status: 'read_master_data',
+  // O01 §2d (the pick of 26.12.2026): a person's «Jetzt installieren» and «Abbrechen» for the repair of a warning. It
+  // replaces the program of this install, so it asks the right that sets how a repair installs; an agent seat is
+  // refused inside the verb (`person_only`).
+  repair_install_start: 'manage_settings',
+  repair_install_cancel: 'manage_settings',
+  // Every part asks the right of the verb it is a summary of, inside the call (`api/system-status.ts`).
+  system_status: 'read_master_data',
   set_vorlage_schedule: ['post', 'read_sales'],
   clear_vorlage_schedule: 'post',
   vorlage_schedules: 'read_sales',
@@ -3131,6 +3530,15 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   costing_capacity_set: 'manage_master_data',
   // --- D236 Einkauf: supplier slice. Writes ride the D02 purchasing right, reads its read right. ---
   supplier_price_rank_set: 'manage_master_data',
+  // D352: before you order. The minimum is master data like the price it stands beside.
+  po_advice: 'read_master_data',
+  // The bill lines in it are read only for who holds `read_books` (in the verb).
+  po_last_prices: 'read_master_data',
+  supplier_minimum_set: 'manage_master_data',
+  supplier_minimum_list: 'read_master_data',
+  // D353: hold and release; `purchasing.order_hold_release` may ask for more, in the verb.
+  po_hold: 'manage_master_data',
+  po_release: 'manage_master_data',
   supplier_price_import: 'manage_master_data',
   supplier_price_export: 'read_master_data',
   po_export: 'read_master_data',
@@ -3138,6 +3546,51 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   procurement_item_price_trend: 'read_master_data',
   // --- The Einrichten hub (02.12.2026): the read is any member's, the `get_onboarding_progress` twin. ---
   setup_status: 'read_master_data',
+  // --- A46 K1, the Konzern trunk: group verbs are judged by `groupAction` against `group_grant` (§3.4), never
+  // by a company capability; the group is no workspace, so there is no tenant to resolve one against. ---
+  group_set: ungated('pre_workspace', 'A46 §4.1 step 0: the bootstrap is admitted by manage_members in every company it names (admitCompanies), then judged by group_grant; no tenant to resolve against.'),
+  group_member_set: ungated('pre_workspace', 'A46 §3.4: a group verb, judged by groupAction against group_grant (group.managers); the group is no workspace.'),
+  group_get: ungated('pre_workspace', 'A46 §3.4: a group read, judged by groupAction against group_grant (group.view); the group is no workspace.'),
+  group_history: ungated('pre_workspace', 'A46 §3.4: a group read, judged by groupAction against group_grant (group.view); the group is no workspace.'),
+  group_search: ungated('pre_workspace', 'A46 US-A46.18: judged by group_grant (group.view); each company is then admitted by its own capabilityFor inside groupReadGate, and its search fences each kind.'),
+  group_open_items: ungated('pre_workspace', 'A46 US-A46.16, .123: judged by group_grant (group.view); each company is then admitted by its own capabilityFor inside groupReadGate.'),
+  ic_diff_report: ungated('pre_workspace', 'A46 US-A46.124: judged by group_grant (group.view); each company is then admitted by its own capabilityFor inside groupReadGate.'),
+  group_report: ungated('pre_workspace', 'A46 §3.4 and §4.1a: judged by group_grant (group.view); each company is then admitted by its own capabilityFor inside groupReadGate.'),
+  // --- A46 K2: the Konzern chart, the mapping, the group rates, the partners and the group keys. Judged by groupAction
+  // against group_grant (group.managers); a company the verb names is admitted by its own capability in the resolver. ---
+  group_setting_set: ungated('pre_workspace', 'A46 K2 §4.1: a group key, judged by groupAction against group_grant (group.managers) and the key\'s humanOnly; the group is no workspace.'),
+  group_grant_set: ungated('pre_workspace', 'A46 K2 §3.4: person only, judged by groupAction against group_grant (group.managers); the group is no workspace.'),
+  group_chart_set: ungated('pre_workspace', 'A46 K2 US-A46.62: judged by group_grant (group.managers); the source company by read_books in the resolver.'),
+  group_account_set: ungated('pre_workspace', 'A46 K2 US-A46.63: a group row, judged by group_grant (group.managers); the group is no workspace.'),
+  account_mapping_set: ungated('pre_workspace', 'A46 K2 US-A46.68: judged by group_grant (group.managers); the company by manage_chart in the resolver.'),
+  group_check: ungated('pre_workspace', 'A46 K2 US-A46.80: judged by group_grant (group.managers); each company is then admitted by its own capabilityFor inside groupReadGate.'),
+  group_rate_set: ungated('pre_workspace', 'A46 K2 US-A46.78: a group row, judged by group_grant (group.managers); the group is no workspace.'),
+  ic_partner_set: ungated('pre_workspace', 'A46 K2 US-A46.90: judged by group_grant (group.managers); the company by manage_master_data in the resolver.'),
+  // A46 K2 US-A46.91: the receiver's own map, a company table, under today's right of vat_code_upsert.
+  ic_vat_map_set: 'manage_vat_config',
+  ic_vat_map_list: 'read_books',
+  // A46 K3: a document handed to a partner company is part of issuing it; what was sent is read like the sales document
+  // it is, what lies in the inbox like the captured bills it lies beside.
+  ic_document_send: 'issue',
+  // Taking a partner's document and sending it back are acts on the Belegeingang, as `capture_document` and `capture_discard`.
+  ic_document_take: 'manage_files',
+  ic_document_reject: 'manage_files',
+  ic_mirror_status: (input) => (input.direction === 'sent' ? 'read_sales' : 'read_master_data'),
+  ic_document_get: (input) => (input.direction === 'sent' ? 'read_sales' : 'read_master_data'),
+  // --- M01 US-M01.10 (D278.7): the instance table, one level above the workspaces. ---
+  instance_settings_list: ungated('pre_workspace', 'M01 US-M01.10: judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_settings_get: ungated('pre_workspace', 'M01 US-M01.10: judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_settings_history: ungated('pre_workspace', 'M01 US-M01.10: judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_settings_set: ungated('pre_workspace', 'M01 US-M01.10: person only, judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_settings_reset: ungated('pre_workspace', 'M01 US-M01.10: person only, judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_role_list: ungated('pre_workspace', 'M01 US-M01.47: judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_role_get: ungated('pre_workspace', 'M01 US-M01.47: judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_role_history: ungated('pre_workspace', 'M01 US-M01.47: judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_role_define: ungated('pre_workspace', 'M01 US-M01.47: person only, judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_role_retire: ungated('pre_workspace', 'M01 US-M01.47: person only, judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_role_assign: ungated('pre_workspace', 'M01 US-M01.48: person only, judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_role_unassign: ungated('pre_workspace', 'M01 US-M01.48: person only, judged by the instance rights (src/core/instance/rights.ts), never by a workspace role; the instance is no workspace.'),
+  instance_whoami: ungated('pre_workspace', 'M01 US-M01.49: a self read above the workspaces; it answers every caller about itself only.'),
 };
 
 /**
@@ -3164,6 +3617,32 @@ function unionOverItems(verb: string, items: unknown, fallback: Capability): Cap
   return union.length === 0 ? fallback : union;
 }
 
+/**
+ * A44 H2: `approval_route_preview` by document id asks the configuration read AND the capability of the verb that
+ * reads that document (`DOCUMENT_READ_VERB`); by typed values, or for a kind it does not read by id (the verb refuses
+ * that input), the configuration read only.
+ */
+function approvalPreviewCapabilities(input: Record<string, unknown>): readonly Capability[] {
+  if (input['documentId'] === undefined || !isDocumentKind(input['kind'])) return ['read_master_data'];
+  const asked: Capability[] = ['read_master_data'];
+  for (const c of requiredCapabilitiesFor(DOCUMENT_READ_VERB[input['kind']], {})) if (!asked.includes(c)) asked.push(c);
+  return asked;
+}
+
+/**
+ * D00 US-D00.80: a question about an item needs what every verb it reads needs (`ITEM_QUESTIONS`), derived from the rows above, so a
+ * verb whose right changes takes its questions along. A question TILL does not know asks the item's right, and the engine refuses it.
+ */
+function rightsForItemQuestion(question: unknown): readonly Capability[] {
+  const asked = new Set<Capability>(['read_master_data']);
+  if (!isItemQuestion(question)) return [...asked];
+  const def = itemQuestion(question);
+  for (const verb of itemAnswerReads(question)) for (const c of requiredCapabilitiesFor(verb, {})) asked.add(c);
+  if (def.costs === true) asked.add(ITEM_COSTS_CAPABILITY);
+  if (def.customers === true) asked.add('read_sales');
+  return [...asked];
+}
+
 export function requiredCapabilitiesFor(
   actionName: string,
   input: Record<string, unknown>,
@@ -3176,9 +3655,28 @@ export function requiredCapabilitiesFor(
   if (Array.isArray(rule)) return rule;
   if (typeof rule === 'function') {
     const decided = rule(input);
-    return Array.isArray(decided) ? decided : [decided as Capability];
+    const asked: readonly Capability[] = Array.isArray(decided) ? decided : [decided as Capability];
+    // The run-time half of the declared range (Verwaltung rebuild, point 3): an input-keyed rule never asks a
+    // capability outside `MAY_NEED_FOR_DYNAMIC`, because the grant ceiling judged "could this role run it" against
+    // that range. A rule that drifted past it fails the call CLOSED, before the capability gate runs.
+    const range = MAY_NEED_FOR_DYNAMIC[actionName];
+    const stray = range === undefined ? asked[0] : asked.find((c) => !range.includes(c));
+    if (stray !== undefined) throw new CapabilityOutOfRangeError(actionName, stray);
+    return asked;
   }
   return [rule as Capability];
+}
+
+/** A dynamic rule asked a capability outside its declared range (`MAY_NEED_FOR_DYNAMIC`): the call is refused. */
+export class CapabilityOutOfRangeError extends Error {
+  readonly code = 'capability_out_of_range';
+  constructor(
+    readonly action: string,
+    readonly capability: string,
+  ) {
+    super(`A24: "${action}" asked "${capability}", outside its declared range (MAY_NEED_FOR_DYNAMIC).`);
+    this.name = 'CapabilityOutOfRangeError';
+  }
 }
 
 /**
@@ -3194,6 +3692,8 @@ export function requiredCapabilitiesFor(
 export const MINIMUM_CAPABILITIES_FOR_DYNAMIC: Readonly<Record<string, readonly Capability[]>> = {
   post_entry: ['post'],
   compose_entry: ['read_books', 'read_vat'],
+  approval_route_preview: ['read_master_data'],
+  item_answer: ['read_master_data'],
 };
 
 /** The inputs each minimum is checked against: the plain form and every keyed form. */
@@ -3207,7 +3707,105 @@ const DYNAMIC_MINIMUM_PROBES: Readonly<Record<string, readonly Record<string, un
     { template: { standardId: 'probe', asks: {} } },
     { template: null },
   ],
+  approval_route_preview: [{}, { kind: 'purchase_order', amountMinor: 1 }, ...DOCUMENT_KINDS.map((kind) => ({ kind, documentId: 'probe' }))],
 };
+
+/**
+ * EVERY capability an INPUT-KEYED rule can ask, for any input: its declared RANGE (Verwaltung rebuild, point 3,
+ * "G could run action a"). The grant ceiling and the owner's bounds ask whether a role could run an action, and for
+ * a dynamic rule that is "does the role hold any capability of the range". Three checks hold it:
+ *   - at load, every dynamic rule has a range (a rule without one is a crash on import);
+ *   - at load, every probe below answers inside the range;
+ *   - at run time, `requiredCapabilitiesFor` refuses a call whose rule answers outside it
+ *     (`CapabilityOutOfRangeError`, `capability_out_of_range` at the registry door), so the ceiling's assumption can
+ *     never be widened by an input the probes did not cover.
+ * The ranges of the kind- and key-driven rules are read from the same registries the rules read.
+ */
+const EDIT_KIND_RANGE: readonly Capability[] = [...new Set<Capability>([...ENTITY_KINDS.map((e) => e.editCapability), 'manage_custom_fields'])];
+const READ_KIND_RANGE: readonly Capability[] = [...new Set<Capability>([...ENTITY_KINDS.map((e) => readCapabilityForKind(e.kind)), 'manage_custom_fields'])];
+const SETTING_KEY_RANGE: readonly Capability[] = [...new Set<Capability>([...SETTINGS.map((d) => d.owningCapability), 'manage_settings'])];
+const BOOK_BANK_LINE_RANGE: readonly Capability[] = ['spesen.approve', 'pay', 'post', 'manage_vat_config'];
+const POST_ENTRY_RANGE: readonly Capability[] = ['post', 'read_sales'];
+const LANDSCAPE_COPY_RANGE: readonly Capability[] = ['landscape.retain_secrets', 'landscape.manage'];
+
+const APPROVAL_PREVIEW_RANGE: readonly Capability[] = [
+  ...new Set<Capability>(['read_master_data', ...DOCUMENT_KINDS.flatMap((kind) => requiredCapabilitiesFor(DOCUMENT_READ_VERB[kind], {}))]),
+];
+
+export const MAY_NEED_FOR_DYNAMIC: Readonly<Record<string, readonly Capability[]>> = {
+  approval_route_preview: APPROVAL_PREVIEW_RANGE,
+  item_answer: ['read_master_data', ...new Set<Capability>(ITEM_QUESTION_IDS.flatMap((id) => rightsForItemQuestion(id)).filter((c) => c !== 'read_master_data'))],
+  post_entry: POST_ENTRY_RANGE,
+  post_entries: POST_ENTRY_RANGE,
+  files_link: EDIT_KIND_RANGE,
+  set_field_value: EDIT_KIND_RANGE,
+  assign_beleg: [editCapabilityForKind('bank_txn')],
+  release_beleg: [editCapabilityForKind('bank_txn')],
+  assign_beleg_file: [editCapabilityForKind('bank_txn')],
+  create_saved_view: READ_KIND_RANGE,
+  list_field_defs: READ_KIND_RANGE,
+  list_field_values: READ_KIND_RANGE,
+  list_saved_views: READ_KIND_RANGE,
+  transition_document: ['send', 'issue'],
+  ic_mirror_status: ['read_sales', 'read_master_data'],
+  ic_document_get: ['read_sales', 'read_master_data'],
+  capture_commit: ['spesen.submit', 'post'],
+  book_bank_line: BOOK_BANK_LINE_RANGE,
+  book_bank_lines: BOOK_BANK_LINE_RANGE,
+  compose_entry: ['read_sales', 'read_books', 'read_vat', 'hr.read', 'read_master_data'],
+  env_create: LANDSCAPE_COPY_RANGE,
+  env_copy: LANDSCAPE_COPY_RANGE,
+  settings_set: SETTING_KEY_RANGE,
+  settings_reset: SETTING_KEY_RANGE,
+};
+
+/** The inputs each declared range is checked against at load (the minimum probes, plus one per kind, key and target). */
+function rangeProbes(name: string): readonly Record<string, unknown>[] {
+  const base: Record<string, unknown>[] = [{}, ...(DYNAMIC_MINIMUM_PROBES[name] ?? [])];
+  const kinds = [...ENTITY_KINDS.map((e) => e.kind), 'probe_unknown_kind'];
+  const targets = ['open_item', 'payment_batch', 'contact', 'expense_claims', 'expense_line', 'probe'].map((kind) => ({ kind }));
+  switch (name) {
+    case 'files_link':
+    case 'set_field_value':
+    case 'create_saved_view':
+    case 'list_field_defs':
+    case 'list_field_values':
+    case 'list_saved_views':
+      return [...base, ...kinds.map((entityKind) => ({ entityKind }))];
+    case 'settings_set':
+    case 'settings_reset':
+      return [...base, { key: 'probe.unknown' }, ...SETTINGS.map((d) => ({ key: d.key }))];
+    case 'book_bank_line':
+    case 'capture_commit':
+      return [...base, ...targets.map((target) => ({ target })), { target: { kind: 'contact', refundVat: true } }];
+    case 'book_bank_lines':
+      return [...base, { items: targets.map((target) => ({ target })) }, { items: [{ target: { kind: 'contact', refundVat: true } }] }];
+    case 'post_entries':
+      return [...base, { items: [{}, { template: { standardId: 'probe', asks: {} } }] }];
+    case 'transition_document':
+      return [...base, { to: 'sent' }, { to: 'issued' }];
+    case 'approval_route_preview':
+      return [...base, { documentId: 'probe', kind: 'probe_unknown_kind' }];
+    case 'item_answer':
+      return [...base, ...ITEM_QUESTION_IDS.map((question) => ({ question }))];
+    case 'env_create':
+      return [...base, { policy: 'copy' }, { policy: 'copy', sanitize: 'pseudonymize' }, { policy: 'synthetic' }];
+    case 'env_copy':
+      return [...base, { sanitize: 'raw' }, { sanitize: 'pseudonymize' }, { sanitize: 'pseudonymize', retainSecrets: true }];
+    default:
+      return base;
+  }
+}
+
+for (const [name, rule] of Object.entries(CAPABILITY_FOR_ACTION)) {
+  if (typeof rule !== 'function') continue;
+  if (MAY_NEED_FOR_DYNAMIC[name] === undefined) throw new Error(`A24: the input-keyed rule of "${name}" declares no range in MAY_NEED_FOR_DYNAMIC.`);
+  // `requiredCapabilitiesFor` throws `CapabilityOutOfRangeError` on a probe outside the range: a crash on import.
+  for (const input of rangeProbes(name)) requiredCapabilitiesFor(name, input);
+}
+for (const name of Object.keys(MAY_NEED_FOR_DYNAMIC)) {
+  if (typeof CAPABILITY_FOR_ACTION[name] !== 'function') throw new Error(`A24: MAY_NEED_FOR_DYNAMIC names "${name}", whose rule is not input-keyed.`);
+}
 
 for (const [name, minimum] of Object.entries(MINIMUM_CAPABILITIES_FOR_DYNAMIC)) {
   const rule = CAPABILITY_FOR_ACTION[name];
@@ -3349,4 +3947,9 @@ export function assertEveryActionIsGated(actions: readonly GatedAction[]): void 
       `A24: these exemptions claim a shape the registry contradicts: ${mislabelled.join('; ')}.`,
     );
   }
+}
+
+/** The right that reads what a write right produces, by the same map; a right without a softer read stands for itself (G01 US-G01.8). */
+export function readTwinOf(right: Capability): Capability {
+  return READ_FOR_EDIT_CAPABILITY.get(right) ?? right;
 }

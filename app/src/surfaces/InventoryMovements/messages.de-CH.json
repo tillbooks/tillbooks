@@ -6,7 +6,6 @@
     "title": "Lagerbewegungen",
     "noWorkspace": "Wähle einen Mandanten, um das Bewegungsjournal zu sehen.",
     "listLabel": "Lagerartikel",
-    "loadMore": "Weitere laden",
     "detailLabel": "Bewegungsverlauf",
     "onHand": "Bestand",
     "record": "Bewegung erfassen",
@@ -23,6 +22,7 @@
       "hint": "Lege zuerst einen Lagerartikel an, dann erfasse hier seine Bewegungen."
     },
     "col": {
+      "sku": "Artikelnummer",
       "date": "Datum",
       "type": "Art",
       "qty": "Menge",
@@ -40,7 +40,8 @@
       "transfer_in": "Umlagerung rein",
       "adjustment": "Korrektur",
       "return": "Retoure",
-      "scrap": "Ausschuss"
+      "scrap": "Ausschuss",
+      "landed_cost": "Bezugskosten"
     },
     "form": {
       "recordTitle": "Bewegung erfassen",

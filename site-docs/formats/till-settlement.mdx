@@ -66,7 +66,8 @@ TILL matches `source.system` and `source.processor` without regard to case or su
 | `net` | yes | The amount without VAT, with the same sign. |
 | `vat` | no | `{ amount }` with the VAT, signed like `net`, or `null`. `code` and `rate` are the producer's labels and are not read. |
 | `document` | no | `{ type, number }` of the invoice, credit note or self-bill behind the event. |
-| `counterparty`, `description` | no | Texts for the entry. |
+| `description` | no | The entry text. |
+| `counterparty` | no | The name of who paid or was paid. TILL keeps it with the event. |
 | `refs` | no | Any external references (up to 4 KB as JSON). TILL keeps them with the event. |
 
 ### Who paid
@@ -79,9 +80,9 @@ review. It never books by them.
 | `refs.counterpartyEmail` | The payer's email address, or `null`. |
 | `refs.counterpartyName` | The payer's name or user name, or `null`. |
 
-Put an email address only in `refs.counterpartyEmail`, never in `counterparty`: `counterparty` becomes
-part of the entry text in your books. A ref of another shape (a number, an object) is ignored, and no
-ref ever refuses an event or a file.
+Put an email address only in `refs.counterpartyEmail`, never in `counterparty`: `counterparty` is a name,
+and it joins the entry text of an event the import books itself when `settlement.entry_text_payer` is `name`. A ref of another shape (a number,
+an object) is ignored, and no ref ever refuses an event or a file.
 
 `amount` must equal `net + vat.amount` exactly. For a sale of 10.81 that is 10.00 plus 0.81; for a fee of
 -1.08 it is -1.00 plus -0.08.
@@ -205,8 +206,10 @@ mix both, so a `third_party_payout` with VAT and one without book under the same
 an output (Umsatzsteuer) code gets no such allowance: `"vat": null` there is checked like any stated VAT
 and refused as `vat_not_exact` when the code owes tax on it.
 
-The entry text is the description and the counterparty, and the document number is the entry's
-reference. PDFs you send along (`attachments`, each with its `documentNumber`) are filed as Belege on
+The entry text is the description, and the document number is the entry's reference. The counterparty
+stays with the event; set `settlement.entry_text_payer` to `name` (default `omit`) to write it into the
+entry text too. This applies where the import books each event (`settlement.book_with_bank_line` is
+`transfer_only`): a payout booked with its parts names the event ids, never who paid. PDFs you send along (`attachments`, each with its `documentNumber`) are filed as Belege on
 the entries with that document number. A PDF that cannot be filed on an event booked earlier leaves that
 entry as it is: the event answers `already_imported` with the code `attachment_failed` and the reason.
 Every PDF filed on no entry is listed in `unmatchedAttachments`.
@@ -282,7 +285,9 @@ A person can mark one payment as not a test after all with `resolve_settlement_e
 with a reason), and take that back (`reopen_test`). If you handled an event outside the import (you
 booked it by hand, or it needs no booking), mark it with `resolve_settlement_event` `handled_outside`,
 with a reason: the import then skips it and the check stops listing it as missing. `withdraw_handled`
-takes the mark back. TILL never links your own entries to an event, whatever their reference.
+takes the mark back. With `entryId` you can name the entry you booked the event with; `withdraw_handled`
+with the same `entryId` takes that link back. TILL never links your own entries to an event, whatever
+their reference.
 
 Every time an event arrives, TILL compares it with the figures the producer last stated for it. When
 they differ, the import logs the change, whatever the template does with the event. An event booked

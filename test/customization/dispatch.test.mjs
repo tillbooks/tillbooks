@@ -13,9 +13,7 @@
  * ("no path to A02/A14, no engine write mutates a `dispatches` row") is about what the code cannot
  * do, and the cheapest honest probe is that the code does not say it.
  *
- * SEND SEMANTICS ARE ASSERTED UNCHANGED where it is cheapest to see: the outbound subject a logged
- * `sent` row records is the verb's own (`invoiceEmailSubject`), never a saved dispatch text (spec
- * §0 item 8a: this pass wires the LOG, not the resolution).
+ * That the mail which leaves is the previewed one is `mail-body.test.mjs` (US-A11.24).
  */
 
 import test from 'node:test';
@@ -271,8 +269,7 @@ test('G05 §10: a dunning-run preview yields one message per debtor, narrowable 
 test('G05 §10: send_invoice logs ONE sent row in the same write, and a same-key retry never double-logs', () => {
   const { deps, workspaceId } = world('si');
   const { contactId, invoiceId } = issuedInvoice(deps, workspaceId, 'si');
-  // A saved text exists, and the SENT row still records the verb's own subject: this pass wires
-  // the log, not the resolution (spec §0 item 8a), and the log must say what actually left.
+  // The saved text drives the send (US-A11.24), and the log says what actually left.
   must(
     call(deps, 'dispatch_text_upsert', {
       workspaceId,
@@ -295,9 +292,10 @@ test('G05 §10: send_invoice logs ONE sent row in the same write, and a same-key
   assert.equal(logged[0].recipient_email, 'kunde@example.ch');
   assert.equal(logged[0].channel, 'smtp');
   assert.equal(logged[0].outcome, 'sent');
-  assert.equal(logged[0].dispatch_text_defaulted, 1);
-  assert.equal(logged[0].subject_resolved, deps.emailRelay.sent[0].subject, 'the row records what left');
-  assert.ok(!logged[0].subject_resolved.startsWith('Eigener Betreff'), 'the saved text did not drive the send');
+  assert.equal(logged[0].dispatch_text_defaulted, 0);
+  assert.equal(logged[0].subject_resolved, 'Eigener Betreff R-2026-0001');
+  assert.equal(logged[0].body_resolved, 'Eigener Text');
+  assert.deepEqual([deps.emailRelay.sent[0].subject, deps.emailRelay.sent[0].body], [logged[0].subject_resolved, logged[0].body_resolved], 'the row records what left');
 
   const replay = must(call(deps, 'send_invoice', input), 'replay');
   assert.deepEqual(replay, first, 'the replay returns the original result');
@@ -425,6 +423,12 @@ test('G05 §10: list_dispatches filters by outcome and kind, returns the saved t
   const all = must(call(deps, 'list_dispatches', { workspaceId }), 'list');
   assert.equal(all.dispatches.length, 1);
   assert.equal(all.dispatches[0].outcome, 'artifact_created');
+  // The row says who and what in words: the contact's name and the number the send assigned.
+  const number = deps.store.db.prepare('SELECT number FROM document WHERE workspace_id = ? AND id = ?').get(workspaceId, quoteId).number;
+  assert.match(number, /\S/);
+  assert.equal(all.dispatches[0].contactName, 'Liste AG');
+  assert.equal(all.dispatches[0].documentNumber, number);
+  assert.equal(all.dispatches[0].dunningRunDate, null);
   assert.equal(all.texts.length, 1, 'the saved slots ride the same read (the §10.5 list shape)');
 
   const none = must(call(deps, 'list_dispatches', { workspaceId, outcome: 'failed' }), 'filtered');
@@ -477,6 +481,18 @@ test('H-TENANT: dispatch texts and log rows are invisible across the workspace b
 
   const foreign = must(call(deps, 'list_dispatches', { workspaceId: other }), 'foreign list');
   assert.equal(foreign.dispatches.length, 0);
+  // The resolved words are tenant-bound too: a row of the other company that points at this company's contact and
+  // document (forced by hand, no verb writes one) lists without a name and without a number.
+  deps.store.db
+    .prepare(
+      `INSERT INTO dispatches (id, workspace_id, document_kind, document_id, contact_id, channel, locale, subject_resolved, body_resolved, outcome, actor, sent_at)
+       VALUES ('dsp_forced', ?, 'quote', ?, ?, 'artifact_only', 'de-CH', '', '', 'artifact_created', 'studio', '2026-07-16T00:00:00.000Z')`,
+    )
+    .run(other, quoteId, contactId);
+  const forced = must(call(deps, 'list_dispatches', { workspaceId: other }), 'forced list').dispatches[0];
+  assert.equal(forced.dispatchId, 'dsp_forced');
+  assert.equal(forced.contactName, null);
+  assert.equal(forced.documentNumber, null);
   assert.equal(foreign.texts.length, 0);
 });
 
@@ -576,10 +592,10 @@ test('G05 §10 A24: without manage_dispatch_texts the reset refuses before any d
     'upsert',
   );
   // Provision the workspace (the first invite flips it) and narrow the calling actor to viewer.
-  must(call(deps, 'invite_member', { workspaceId, email: 'leser@muster.ch', role: 'viewer', idempotencyKey: 'rsp-inv' }), 'invite');
+  must(call({ ...deps, actor: 'studio' }, 'invite_member', { workspaceId, email: 'leser@muster.ch', role: 'viewer', idempotencyKey: 'rsp-inv' }), 'invite');
   const seat = must(call(deps, 'list_members', { workspaceId }), 'members').members.find((m) => m.actorId === 'agent');
   assert.ok(seat !== undefined, 'the provisioning flip did not seat the agent');
-  must(call(deps, 'set_role', { workspaceId, memberId: seat.memberId, role: 'viewer' }), 'set_role');
+  must(call({ ...deps, actor: 'studio' }, 'set_role', { workspaceId, memberId: seat.memberId, role: 'viewer' }), 'set_role');
   const me = must(call(deps, 'whoami', { workspaceId }), 'whoami');
   assert.equal(me.capabilities.includes('manage_dispatch_texts'), false, 'viewer must not hold the gate');
 

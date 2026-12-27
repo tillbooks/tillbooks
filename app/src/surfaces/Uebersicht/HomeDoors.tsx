@@ -14,8 +14,7 @@
  * chrome, and the demo door disappears on its own once a real figure exists.
  *
  *   - Buchen opens the journal composer directly (`/journal?new=1`), one act from the home.
- *   - Sichern opens Betrieb at the Daten & Sicherung panel (`/operations#data-title`; the shell
- *     scrolls a hash target into view after the route change).
+ *   - Sichern opens the page Sicherungen (`/operations/backups`).
  *   - Demo ausprobieren mints the demo workspace with the same verb the Erste Schritte door uses
  *     (`create_demo_workspace`) and adopts it in place; the shared demo banner then says so above
  *     every surface. It shows only while the workspace has no data, so a demo never offers a demo.
@@ -68,7 +67,7 @@ export function HomeDoors({ fresh, doors = true }: { fresh: boolean; doors?: boo
       )}
       {doors && (
         <>
-          <Link to="/operations#data-title" className="btn btn--secondary">
+          <Link to="/operations/backups" className="btn btn--secondary">
             {t('dashboard.doors.backup')}
           </Link>
           <Link to="/journal?new=1" className="btn btn--primary">

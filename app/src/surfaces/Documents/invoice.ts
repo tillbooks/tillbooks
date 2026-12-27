@@ -24,8 +24,10 @@ import {
   SWISS_QR_MIN_MODULE_SIZE_MM,
 } from '../../../../src/core/sales/swiss-qr-graphic.js';
 
+import { contactHref } from '../../lib/addresses';
 import { qrConsequence, type MappedAccountProblem, type QrConsequence } from './currency';
 import type { DocumentDto } from './model';
+import { paymentTermsRuleOf, type PaymentTermsRule } from '../../lib/paymentTerms';
 import { qrAddressValueIssues } from '../../../../src/core/sales/qrRules.js';
 
 /** The Swiss QR-bill payload as the engine emits it (`buildQrBillPayload`, IG v2.3). */
@@ -208,8 +210,13 @@ export interface DueDateDerivation {
   name: string;
   /** The days the issue date is counted forward by (0: due on the issue date). */
   days: number;
-  /** The customer's own terms, the workspace default, or neither (due on the issue date). */
-  source: 'contact' | 'workspace' | 'document_date';
+  /** The terms frozen from the order, the customer's own terms, the workspace default, or neither (due on the issue date). */
+  source: 'order' | 'contact' | 'workspace' | 'document_date';
+  /**
+   * How the days are counted (A00 §12), absent for plain days. Under `workspace` only a caller that read the company's
+   * rule hands it over; `InvoiceTerms` reads it itself.
+   */
+  rule?: PaymentTermsRule;
 }
 
 /**
@@ -221,16 +228,30 @@ export interface DueDateDerivation {
  * The editor's hint and (i) read the rule here and nowhere else.
  */
 export function dueDateDerivation(
-  contact: { name: string; paymentTermsDays?: number | null } | undefined,
+  contact: { name: string; paymentTermsDays?: number | null; paymentTermsRule?: string } | undefined,
   workspaceDefaultDays: number | null | undefined,
+  workspaceDefaultRule?: string,
+  document?: { paymentTermsDays?: number; paymentTermsRule?: string } | null,
 ): DueDateDerivation | null {
+  // As `documentDueDate` in the engine: terms the document froze from its order win over the customer's.
+  const frozen = usableTermsDays(document?.paymentTermsDays);
+  if (frozen !== null) {
+    const rule = paymentTermsRuleOf(document?.paymentTermsRule);
+    return { name: contact?.name ?? '', days: frozen, source: 'order', ...(rule === 'days' ? {} : { rule }) };
+  }
   if (contact === undefined) return null;
   const own = usableTermsDays(contact.paymentTermsDays);
-  if (own !== null) return { name: contact.name, days: own, source: 'contact' };
+  if (own !== null) {
+    const rule = paymentTermsRuleOf(contact.paymentTermsRule);
+    return { name: contact.name, days: own, source: 'contact', ...(rule === 'days' ? {} : { rule }) };
+  }
   // The Firmenprofil default is unknown (unread, or its read failed): say nothing rather than a guess.
   if (workspaceDefaultDays === undefined) return null;
   const fallback = usableTermsDays(workspaceDefaultDays);
-  if (fallback !== null) return { name: contact.name, days: fallback, source: 'workspace' };
+  if (fallback !== null) {
+    const rule = paymentTermsRuleOf(workspaceDefaultRule);
+    return { name: contact.name, days: fallback, source: 'workspace', ...(rule === 'days' ? {} : { rule }) };
+  }
   return { name: contact.name, days: 0, source: 'document_date' };
 }
 
@@ -249,6 +270,8 @@ export interface InvoiceContact {
   email?: string | null;
   address?: ContactAddress | null;
   paymentTermsDays?: number | null;
+  /** How those days are counted (A00 §12); absent for plain days. */
+  paymentTermsRule?: string;
 }
 
 /** The contact address key for each IG element `qrAddressValueIssues` names. */
@@ -310,6 +333,8 @@ export function missingAddressFields(contact: InvoiceContact | undefined): strin
  * one-line checklist entry, because saying it twice at length is noise, not emphasis.
  */
 export interface QrReadiness {
+  /** The chosen customer, so the way out opens this contact; null while none is chosen. */
+  customerId: string | null;
   /** Structured-address fields the customer is missing (M10). */
   missingCustomerAddress: string[];
   /**
@@ -326,13 +351,15 @@ export interface QrReadiness {
 export interface CreditorView {
   name: string | null;
   address: unknown;
+  /** Goes back with an address as `seen`: it is stored only against the one this view shows. */
+  version?: string;
 }
 
-/** The five structured-address fields `set_creditor_profile` requires, all non-blank (A00's rule). */
-export const CREDITOR_ADDRESS_FIELDS = ['street', 'buildingNo', 'zip', 'town', 'country'] as const;
+/** The address fields `set_creditor_profile` requires, all non-blank (A00's rule); a house number may be missing. */
+export const CREDITOR_ADDRESS_FIELDS = ['street', 'zip', 'town', 'country'] as const;
 
 /**
- * Would `buildQrBill` accept this creditor? A name, and the five structured-address fields each a
+ * Would `buildQrBill` accept this creditor? A name, and the required address fields each a
  * non-blank string: the same test A00's `isStructuredAddress` applies when the address is stored.
  * The VALUE rules (alpha-2 country, IG lengths) are not repeated here: since critic phase0-installable
  * r1 (P0.4e-6) `set_creditor_profile` refuses a value `validateQrBill` would refuse, so a stored
@@ -361,6 +388,7 @@ export function qrReadiness(input: {
   mappedProblem?: MappedAccountProblem | null;
 }): QrReadiness {
   return {
+    customerId: input.contact?.id ?? null,
     missingCustomerAddress: missingAddressFields(input.contact),
     missingCreditorAddress:
       input.creditor !== undefined && input.creditor !== null && !creditorAddressComplete(input.creditor),
@@ -397,6 +425,9 @@ export interface QrGapLine {
  *
  * `currency` is not interpolated here. The copy takes it as a parameter and the caller has it.
  */
+/** The customer whose address is missing; the list only while no customer is chosen. */
+export const customerHref = (customerId: string | null): string => (customerId === null ? '/contacts' : contactHref(customerId));
+
 export function qrGapLines(readiness: QrReadiness): QrGapLine[] {
   const lines: QrGapLine[] = [];
   if (readiness.consequence.kind === 'no_iban') {
@@ -409,7 +440,7 @@ export function qrGapLines(readiness: QrReadiness): QrGapLine[] {
     lines.push({
       key: 'invoice.qr.missingAddress',
       fields: readiness.missingCustomerAddress,
-      wayOut: { to: '/contacts', labelKey: 'invoice.qr.fixAddress' },
+      wayOut: { to: customerHref(readiness.customerId), labelKey: 'invoice.qr.fixAddress' },
     });
   }
   if (readiness.consequence.kind === 'unsupported_currency') {
@@ -431,6 +462,8 @@ export function qrGapLines(readiness: QrReadiness): QrGapLine[] {
  */
 export const INVOICE_ERROR_KEYS: Record<string, string> = {
   needs_qr_iban: 'invoice.error.needsQrIban',
+  // A11 US-A11.7: the company holds an invoice back until its own VAT number is on file.
+  needs_vat_number: 'invoice.error.needsVatNumber',
   needs_creditor_address: 'invoice.error.needsCreditorAddress',
   needs_customer_address: 'invoice.error.needsCustomerAddress',
   needs_customer: 'invoice.error.needsCustomer',
@@ -439,6 +472,8 @@ export const INVOICE_ERROR_KEYS: Record<string, string> = {
   order_line_differs: 'invoice.error.orderLineDiffers',
   // D235 critic M3: a credit note whose released order quantity was billed again refuses its cancel.
   already_rebilled: 'invoice.error.alreadyRebilled',
+  credited_delivery_gone: 'invoice.error.creditedDeliveryGone',
+  exceeds_delivered: 'invoice.error.returnedMoreThanDelivered',
   needs_customer_email: 'invoice.error.needsCustomerEmail',
   needs_email_config: 'invoice.error.needsEmailConfig',
   // US-A11.5 requires these two to be told apart: `needs_email_config` is "nothing is set up",
@@ -468,6 +503,8 @@ export const INVOICE_ERROR_KEYS: Record<string, string> = {
   invalid_qr_bill: 'invoice.error.invalidQrBill',
   not_available: 'invoice.error.notAvailable',
   email_send_failed: 'invoice.error.sendFailed',
+  // US-A12.29: another send of this very invoice is on its way right now, by a second window or a Serie.
+  send_running: 'invoice.error.sendRunning',
   not_an_invoice: 'invoice.error.notAnInvoice',
 };
 
@@ -483,7 +520,7 @@ export function invoiceErrorKey(code: string): string | null {
  * symbol cannot carry) is fixed on the document itself or not at all, so it gets NO link rather than
  * a link to somewhere that cannot help.
  */
-export function qrGapWayOut(reason: unknown): { to: string; labelKey: string } | null {
+export function qrGapWayOut(reason: unknown, customerId: string | null): { to: string; labelKey: string } | null {
   switch (reason) {
     case 'needs_qr_iban':
       return { to: '/setup', labelKey: 'invoice.qr.toSetup' };
@@ -494,7 +531,7 @@ export function qrGapWayOut(reason: unknown): { to: string; labelKey: string } |
       return { to: '/setup', labelKey: 'invoice.qr.fixCreditorAddress' };
     case 'needs_customer_address':
     case 'needs_customer':
-      return { to: '/contacts', labelKey: 'invoice.qr.fixAddress' };
+      return { to: customerHref(customerId), labelKey: 'invoice.qr.fixAddress' };
     default:
       return null;
   }

@@ -9,8 +9,12 @@
  * Übernehmen is a primary button, never the money accent: it posts nothing (D137). It is offered only when the
  * preview has no refusal and at least one change. Without `manage_settings` every action but Exportieren is
  * hidden.
+ *
+ * `?vorlage=<id>` opens the Vorschau of that standard package at once (Erste Schritte, pick C: the first start's
+ * offer of the profile «Mehrere Firmen» lands here). Only the Vorschau opens; Übernehmen stays the person's click.
  */
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 import { useI18n } from '../../i18n';
 import { useWorkspaceId } from '../../app/workspace';
@@ -28,7 +32,7 @@ import { bookToday } from '../../lib/bookDay';
 type Text = { en: string; 'de-CH': string };
 
 export interface DiffItemDto {
-  layer: 'settings' | 'forms' | 'fields';
+  layer: 'settings' | 'forms' | 'fields' | 'views' | 'automations';
   path: string;
   change: 'add' | 'change' | 'pin';
   words: Text;
@@ -161,6 +165,27 @@ export function ConfigurationPage({ workspaceId }: { workspaceId: string }) {
     setStandards((body as unknown as { standards: StandardDto[] }).standards);
   }
 
+  const [searchParams] = useSearchParams();
+  const vorlage = searchParams.get('vorlage');
+  const openedVorlage = useRef<string | null>(null);
+  useEffect(() => {
+    if (vorlage === null || !canWrite || openedVorlage.current === vorlage) return;
+    openedVorlage.current = vorlage;
+    void (async () => {
+      const { body } = await client.call('config_standards', { workspaceId });
+      if (isErr(body)) {
+        setError(body);
+        return;
+      }
+      const list = (body as unknown as { standards: StandardDto[] }).standards;
+      setStandards(list);
+      const match = list.find((s) => s.meta.id === vorlage);
+      if (match !== undefined) await preview(match, words(match.meta.label));
+    })();
+    // preview and words are recreated every render; the Vorlage opens once per id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vorlage, canWrite, client, workspaceId]);
+
   async function apply() {
     if (diff === null) return;
     setBusy(true);
@@ -239,7 +264,7 @@ export function ConfigurationPage({ workspaceId }: { workspaceId: string }) {
               {diff.refusals.map((r) => (
                 <li key={`${r.path}:${r.code}`} className="configuration__row status-error">
                   <span className="configuration__path">{r.path}</span>
-                  <span>{t(`configuration.refusal.${r.code}`) === `configuration.refusal.${r.code}` ? r.code : t(`configuration.refusal.${r.code}`)}</span>
+                  <span>{refusalText(t, r.code, { own: 'configuration.refusal', fallbackText: r.code })}</span>
                 </li>
               ))}
             </ul>

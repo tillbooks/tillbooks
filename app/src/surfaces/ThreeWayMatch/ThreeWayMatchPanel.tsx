@@ -64,6 +64,7 @@ interface EvalLine {
   poLineId: string;
   poNumber?: string;
   itemId: string | null;
+  itemName?: string | null;
   description: string | null;
   orderedQty: number;
   receivedQty: number;
@@ -440,7 +441,7 @@ export function ThreeWayMatchPanel({ billId, vendorId, onMatched, onDialogOpenCh
   // recomputed here: every quantity, price and status renders verbatim from `match_three_way_evaluate`.
   const lineColumns: DataTableColumn<EvalLine>[] = [
     ...(multiPo ? [{ key: 'po', header: t('procurement.match.po'), render: (l: EvalLine) => l.poNumber ?? '' }] : []),
-    { key: 'item', header: t('procurement.match.col.item'), render: (l) => l.description ?? l.itemId ?? l.poLineId },
+    { key: 'item', name: true, header: t('procurement.match.col.item'), render: (l) => l.description ?? l.itemName ?? t('states.nameMissing') },
     { key: 'ordered', header: t('procurement.match.col.ordered'), numeric: true, render: (l) => l.orderedQty },
     { key: 'received', header: t('procurement.match.col.received'), numeric: true, render: (l) => l.receivedQty },
     { key: 'alreadyBilled', header: t('procurement.match.col.alreadyBilled'), numeric: true, render: (l) => l.alreadyBilledQty },

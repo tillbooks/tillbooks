@@ -48,12 +48,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
+import { sameEntry } from '../../lib/keptStore';
+import { useKept, useKeptDay, useKeptForm } from '../../lib/useKeptForm';
+import { KeptMark, KeptScope, keptHead } from '../../components/KeptMark';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney, formatDate } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { EmptyState, Skeleton } from '../../components/states';
 import { Select } from '../../components/Select';
-import { useFocusTrap } from '../../components/useFocusTrap';
+import { firstInvalidOrField, useFocusTrap } from '../../components/useFocusTrap';
 import { Field } from '../../components/Field';
 import { IconButton } from '../../components/IconButton';
 import { CheckGlyph } from '../../components/states/glyphs';
@@ -70,31 +74,37 @@ import {
   type PreviewRow,
   type SuggestMatches,
 } from './model';
+import { earlierIds } from '../../lib/duplicatePayments';
 import { previewPaymentRequest, recordPaymentRequest, allocatePaymentRequest, type AllocationRequest } from './intent';
 import { parseAmountToMinor, minorToInput } from './amount';
 import { useIdempotencyKey } from '../../lib/idempotency';
 import { useConfirmPost } from './confirm-preference';
 import { PaymentError, paymentErrorMessage, blockerAsErr } from './PaymentError';
+import { PaymentWarnings } from './PaymentWarnings';
 import { PostConfirmDialog } from './PostConfirmDialog';
+import { RefundOver, refundOversOf } from '../../components/RefundOver';
+import { PageExplain } from '../../components/PageExplain';
 import { ConfirmDialog } from './ConfirmDialog';
 import './Payments.css';
 import { bookToday } from '../../lib/bookDay';
+import { billHref, documentHref } from '../../lib/addresses';
 
 /**
- * US-A14.11: whether `bank.anzahlung_vat` is on, so the Werkbank asks "Guthaben oder Anzahlung?". Read once per
- * workspace through `settings_get`; an error or an older engine reads as off (the question is not shown).
+ * Whether a setting holds the value that shows a question of the Werkbank: `bank.anzahlung_vat` (US-A14.11, "Guthaben
+ * oder Anzahlung?"), `payments.supplier_bank_charge` (D342, our bank's charge). Read once per workspace through
+ * `settings_get`; an error or an older engine reads as off (the question is not shown).
  */
-function useAnzahlungVatOn(): boolean {
+function useSettingIs(key: string, wanted: unknown): boolean {
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const [on, setOn] = useState(false);
   useEffect(() => {
     if (workspaceId === null) return undefined;
     let live = true;
-    void client.call('settings_get', { workspaceId, key: 'bank.anzahlung_vat' }).then(
+    void client.call('settings_get', { workspaceId, key }).then(
       ({ body }) => {
         const setting = !isErr(body) && body !== null && typeof body === 'object' ? (body as { setting?: { value?: unknown } }).setting : undefined;
-        if (live) setOn(setting?.value === true);
+        if (live) setOn(setting?.value === wanted);
       },
       () => {
         if (live) setOn(false);
@@ -103,7 +113,7 @@ function useAnzahlungVatOn(): boolean {
     return () => {
       live = false;
     };
-  }, [client, workspaceId]);
+  }, [client, workspaceId, key, wanted]);
   return on;
 }
 
@@ -117,6 +127,8 @@ interface RowInput {
   /** D249: the write-off's VAT override ('' none chosen, 'none', or a class-3 account id) and its reason. */
   vatChoice?: string;
   vatReason?: string;
+  /** What the target is, for a row sent earlier whose target has left the list. */
+  kind?: string;
 }
 
 const EMPTY_ROW: RowInput = { amount: '', skonto: '', writeOff: '', fee: '' };
@@ -127,6 +139,8 @@ interface PostSnapshot {
   verb: 'record_payment' | 'allocate_payment';
   body: Record<string, unknown>;
   preAssignedId: string | null;
+  /** The rows as they go out, the pre-assigned one too, each with what its target is. */
+  rows: Record<string, RowInput>;
 }
 
 export interface PaymentAllocatorProps {
@@ -159,17 +173,19 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
   const confirmPost = useConfirmPost(workspaceId);
 
   // The money side. Typed, not fetched, so it renders immediately with no loading state of its own.
-  const [direction, setDirection] = useState(prefill?.direction ?? 'incoming');
-  const [amount, setAmount] = useState(prefill?.amount ?? '');
-  const [date, setDate] = useState(prefill?.date ?? bookToday());
-  const [reference, setReference] = useState(prefill?.reference ?? '');
+  // Kept while half typed (D315 point 4), never over what an entry point filled in.
+  const kept = useKeptForm(workspaceId, 'payments.new', { on: mode === 'record', prefill, onAct: () => setPostError(null) });
+  const [direction, setDirection] = useKept(kept, 'direction', prefill?.direction ?? 'incoming');
+  const [amount, setAmount] = useKept(kept, 'amount', prefill?.amount ?? '');
+  const [date, setDate] = useKeptDay(kept, 'date', prefill?.date ?? bookToday());
+  const [reference, setReference] = useKept(kept, 'reference', prefill?.reference ?? '');
   /**
    * The Konto a PERSON chose (or the entry point named). Empty means "nobody chose": the Konto then
    * falls back to the inferred default below, which is derived on every render rather than written
    * into this state, so a direction change re-derives it and nothing stale is ever posted.
    */
-  const [chosenAccountId, setChosenAccountId] = useState(prefill?.bankAccountId ?? '');
-  const [counterpartyId, setCounterpartyId] = useState(prefill?.counterpartyId ?? '');
+  const [chosenAccountId, setChosenAccountId] = useKept(kept, 'chosenAccountId', prefill?.bankAccountId ?? '');
+  const [counterpartyId, setCounterpartyId] = useKept(kept, 'counterpartyId', prefill?.counterpartyId ?? '');
 
   const [accounts, setAccounts] = useState<BankAccountOption[]>([]);
   // D249: the class-3 accounts a write-off's net may book to by override (the engine checks the rest).
@@ -207,7 +223,8 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
   const [preview, setPreview] = useState<PaymentPreview | null>(null);
   const [previewError, setPreviewError] = useState<Err | null>(null);
 
-  const [rows, setRows] = useState<Record<string, RowInput>>({});
+  // Which items are open may have changed since, so the rows are proposed anew. Those of a save in doubt come back as they went out.
+  const [rows, setRows] = useKept<Record<string, RowInput>>(kept, 'rows', {}, { sentOnly: true });
   /**
    * The Guthaben field, and whether the chip has revealed it.
    *
@@ -218,11 +235,14 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
    * which is why nothing on screen moved. A control that does nothing visible teaches the operator
    * that it is broken. This is that field.
    */
-  const [onAccount, setOnAccount] = useState('');
-  const [showOnAccount, setShowOnAccount] = useState(false);
+  const [onAccount, setOnAccount] = useKept(kept, 'onAccount', '');
+  const [showOnAccount, setShowOnAccount] = useKept(kept, 'showOnAccount', false);
   /** US-A14.11: the answer to "Guthaben oder Anzahlung?", and whether the setting asks it at all. */
-  const [anzahlungKind, setAnzahlungKind] = useState<'guthaben' | 'anzahlung'>('guthaben');
-  const anzahlungAsked = useAnzahlungVatOn();
+  const [anzahlungKind, setAnzahlungKind] = useKept<'guthaben' | 'anzahlung'>(kept, 'anzahlungKind', 'guthaben');
+  const vatOnPrepayment = useSettingIs('bank.anzahlung_vat', true);
+  // An Anzahlung somebody chose stays asked, shown and sent, also when the setting is off by now or could not be read.
+  const anzahlungAsked = vatOnPrepayment || kept.stands('anzahlungKind', anzahlungKind !== 'guthaben');
+  const supplierCharge = useSettingIs('payments.supplier_bank_charge', 'book');
   const [showLegs, setShowLegs] = useState(false);
   /** The disclosure holding every open item that is not a suggestion. Closed until the person opens it. */
   const [showAll, setShowAll] = useState(false);
@@ -435,10 +455,11 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
    */
   const engineAnswer = useMemo(
     () =>
-      mode === 'record' && asking && listIsCurrent
+      // A save in doubt: its invoice has perhaps left the list, and nothing takes its place by itself.
+      mode === 'record' && asking && listIsCurrent && kept.doubt === null
         ? enginePreAssignment(candidates, amountMinor, counterpartyId)
         : { target: null, tied: [] as Candidate[] },
-    [mode, asking, listIsCurrent, candidates, amountMinor, counterpartyId],
+    [mode, asking, listIsCurrent, kept.doubt, candidates, amountMinor, counterpartyId],
   );
   const handAssigned = Object.values(rows).some((input) => (parseAmountToMinor(input.amount) ?? 0) > 0);
   const exactKey = (targetId: string) => `${targetId}|${amountMinor}|${counterpartyId}`;
@@ -471,7 +492,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
       const skonto = parseAmountToMinor(input.skonto);
       const writeOff = parseAmountToMinor(input.writeOff);
       const fee = parseAmountToMinor(input.fee ?? '');
-      const kind = kindByTarget.get(documentId);
+      const kind = kindByTarget.get(documentId) ?? input.kind;
       out.push({
         documentId,
         // A vendor bill or a booked Mahngebühr (K-29) is NOT a document: the engine keys the
@@ -482,7 +503,8 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
         amountMinor: minor,
         ...(skonto === null || skonto === 0 ? {} : { skontoMinor: skonto }),
         ...(writeOff === null || writeOff === 0 ? {} : { writeOffMinor: writeOff }),
-        ...(fee === null || fee === 0 ? {} : { feeMinor: fee }),
+        // On a supplier bill it is our own bank's charge (D342): it left with the payment and settles nothing.
+        ...(fee === null || fee === 0 ? {} : kind === 'vendor_bill' ? { bankChargeMinor: fee } : { feeMinor: fee }),
         // D249: an override travels only beside a write-off and only with its reason (the engine refuses either alone).
         ...(writeOff !== null && writeOff > 0 && (input.vatChoice ?? '') !== '' && (input.vatReason ?? '').trim() !== ''
           ? input.vatChoice === 'none'
@@ -497,19 +519,28 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
   /**
    * The Konto. A person's choice (or the entry point's) wins; otherwise the default inferred from the
    * Bankkonten, shown in the picker before anything posts; otherwise nothing, and the picker asks.
-   * A chosen id the picker does not offer (a stale URL) is not used.
+   * A chosen id the picker does not offer (a stale URL) is not used; one a kept entry holds stays, and the picker says that it left the list.
    */
   const inferredAccountId = useMemo(
     () => inferBankLedgerAccount(accounts, bankLinks, direction, baseCurrency),
     [accounts, bankLinks, direction, baseCurrency],
   );
+  // The account the page proposes stands beside the entry it was shown with: found again, that entry still books there, also
+  // when another account would be proposed by now. One per direction, as each proposes its own.
+  const proposals = useMemo<Record<string, string>>(() => {
+    const ways = ['incoming', 'outgoing'].map((way) => [way, inferBankLedgerAccount(accounts, bankLinks, way, baseCurrency)] as const);
+    return Object.fromEntries(ways.flatMap(([way, id]) => (id === null ? [] : [[way, id]])));
+  }, [accounts, bankLinks, baseCurrency]);
+  const [stood, , propose] = useKept(kept, 'proposedAccounts', () => proposals, { beside: 'anew' });
+  useEffect(() => propose(proposals), [proposals, propose]);
+  const shownAccountId = chosenAccountId !== '' ? chosenAccountId : kept.held ? (stood[direction] ?? '') : '';
   const bankAccountId =
     mode === 'allocate'
       ? // The account the parked money already landed on. Allocation books nothing, so this is the
         // payment's own Konto, carried only so the preview plans the same payment the engine replans.
         (guthaben?.bankAccount.id ?? '')
-      : chosenAccountId !== '' && accounts.some((account) => account.id === chosenAccountId)
-        ? chosenAccountId
+      : shownAccountId !== '' && (kept.held ? accounts.length > 0 : accounts.some((account) => account.id === shownAccountId))
+        ? shownAccountId
         : (inferredAccountId ?? '');
 
   const onAccountMinor = parseAmountToMinor(onAccount);
@@ -520,28 +551,24 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
       ? anzahlungKind
       : null;
 
-  /**
-   * ONE key per QUESTION, not one per drawer session (§4 rule 6). The question is stated as EXACTLY
-   * the fields the matching post sends, per mode, so an edited plan is a new question and a re-clicked
-   * unchanged one is still a single payment. See `app/src/lib/idempotency.ts` for the full reasoning.
-   */
-  const idempotencyKey = useIdempotencyKey(
-    mode === 'allocate' && paymentId !== undefined
-      ? ['allocate_payment', workspaceId, paymentId, allocations]
-      : [
-          'record_payment',
-          workspaceId,
-          direction,
-          date,
-          amountMinor,
-          bankAccountId,
-          counterpartyId,
-          reference,
-          allocations,
-          onAccountMinor,
-          onAccountKind,
-        ],
+  // US-A14.29: the reason is sent only when the engine asked for it, and it is part of the question the post is about.
+  const [duplicateReason, setDuplicateReason] = useKept(kept, 'duplicateReason', '');
+  // A reason stands for the earlier payments that were on screen when it was typed. With another one the field is empty and
+  // the question new; only what may have been sent already stays as it was.
+  const [reasonFor, setReasonFor] = useKept<string[]>(kept, 'duplicateReasonFor', []);
+  const earlier = useMemo(() => earlierIds(preview?.warnings?.find((w) => w.code === 'payment_maybe_duplicate')), [preview]);
+  const reason = kept.doubt !== null || earlier.every((id) => reasonFor.includes(id)) ? duplicateReason : '';
+  const duplicateAsked = mode === 'record' && preview?.error?.code === 'duplicate_reason_required';
+  const sentReason = useMemo(
+    () => (duplicateAsked && reason.trim() !== '' ? { duplicateReason: reason.trim(), duplicateReasonFor: reasonFor } : null),
+    [duplicateAsked, reason, reasonFor],
   );
+
+  /**
+   * The keys (§4 rule 6): a re-clicked unchanged act is one act.
+   */
+  // Allocating a credit is a key per question; a new payment is one entry with one key (`lib/keptEntry.ts`).
+  const allocateKey = useIdempotencyKey(['allocate_payment', workspaceId, paymentId, allocations]);
 
   /**
      * In allocation mode the preview plans the PARKED CREDIT as the payment: the Betrag is
@@ -564,6 +591,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
         allocations,
         ...(allocating
           ? {
+              paymentId,
               currency: guthaben.currency,
               ...(guthaben.counterparty === null ? {} : { counterpartyKind: guthaben.counterparty.kind }),
             }
@@ -576,6 +604,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
   }, [
     workspaceId,
     mode,
+    paymentId,
     guthaben,
     direction,
     date,
@@ -642,9 +671,10 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
               allocations,
               onAccountMinor,
               onAccountKind,
+              ...(sentReason === null ? [] : [sentReason]),
             ],
       ),
-    [mode, workspaceId, paymentId, direction, date, amountMinor, bankAccountId, counterpartyId, reference, allocations, onAccountMinor, onAccountKind],
+    [mode, workspaceId, paymentId, direction, date, amountMinor, bankAccountId, counterpartyId, reference, allocations, onAccountMinor, onAccountKind, sentReason],
   );
 
   /** Build the request a snapshot names. The intent is the builder's, never a parameter (P9). */
@@ -655,10 +685,11 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
         : {
             question: postQuestion,
             preAssignedId,
+            rows: Object.fromEntries(Object.entries(effectiveRows).map(([id, input]) => [id, { ...input, kind: kindByTarget.get(id) ?? input.kind }])),
             verb: mode === 'allocate' ? 'allocate_payment' : 'record_payment',
             body:
               mode === 'allocate' && paymentId !== undefined
-                ? allocatePaymentRequest({ workspaceId, paymentId, allocations, idempotencyKey })
+                ? allocatePaymentRequest({ workspaceId, paymentId, allocations, idempotencyKey: allocateKey })
                 : recordPaymentRequest({
                     workspaceId,
                     direction,
@@ -670,17 +701,21 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
                     allocations,
                     ...(onAccountMinor === null ? {} : { onAccountMinor }),
                     ...(onAccountKind === null ? {} : { onAccountKind }),
-                    idempotencyKey,
+                    ...sentReason,
+                    idempotencyKey: kept.key(),
                   }),
           },
     [
       workspaceId,
       postQuestion,
       preAssignedId,
+      effectiveRows,
+      kindByTarget,
       mode,
       paymentId,
       allocations,
-      idempotencyKey,
+      allocateKey,
+      kept,
       direction,
       date,
       amountMinor,
@@ -689,33 +724,9 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
       reference,
       onAccountMinor,
       onAccountKind,
+      sentReason,
     ],
   );
-
-  const post = useCallback(async (snapshot: PostSnapshot) => {
-    setPosting(true);
-    setPostError(null);
-    setConfirmNotice(null);
-
-    const response = await client.call(snapshot.verb, snapshot.body);
-    // The Werkbank closed or was remounted for another workspace while the write was out. Whatever the
-    // answer, it belongs to a screen that no longer exists, so nothing here acts on it.
-    if (!mounted.current) return;
-    setPosting(false);
-    setConfirming(false);
-    setConfirmSnapshot(null);
-
-    if (isErr(response.body)) {
-      // Every typed value is preserved and focus returns into the workbench, so Escape still closes it
-      // (the A06-G4 defect: a rejected post dropped focus to <body>).
-      setPostError(response.body);
-      drawerRef.current?.focus();
-      return;
-    }
-    const answered = (response.body as { paymentId?: unknown }).paymentId;
-    onPosted(typeof answered === 'string' ? answered : paymentId);
-  }, [client, paymentId, onPosted]);
-
 
   // In allocation mode the Betrag is READ from the payment, so only an allocation is the person's work.
   const dirty = mode === 'allocate' ? allocations.length > 0 : amount !== '' || allocations.length > 0 || reference !== '';
@@ -732,14 +743,20 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
   useFocusTrap(drawerRef, {
     onEscape: requestClose,
     active: !confirming && !discarding,
+    // Never the head: an entry found again has «Eingaben verwerfen» there, and Enter would throw it away.
+    initialFocus: firstInvalidOrField,
   });
 
-  const blocker = preview?.error ?? null;
+  // US-A14.29: the one question of the engine that is answered here and not in the plan.
+  const blocker = preview?.error?.code === 'duplicate_reason_required' ? null : (preview?.error ?? null);
+  const reasonMissing = duplicateAsked && sentReason === null;
   useEffect(() => {
     const accepted = (blocker as { acceptedAccountIds?: unknown } | null)?.acceptedAccountIds;
     if (Array.isArray(accepted)) setAcceptedAccountIds(accepted.filter((x): x is string => typeof x === 'string'));
   }, [blocker]);
   const remainderMinor = preview?.remainderMinor ?? null;
+  // Two legs read as the whole booking, so nothing is folded away beside a charge of our bank: it is a leg of its own.
+  const shortLegs = preview === null || preview.legs.length <= 2 || preview.rows.some((row) => (row.bankChargeMinor ?? 0) > 0);
 
   /**
    * The confirm is enabled only when the engine has confirmed the figures on screen. Four separate
@@ -774,8 +791,82 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
             ? t('payment.preview.matching')
             : preview === null
               ? t('payment.empty.preview')
-              : null;
+              : reasonMissing
+                ? t('payment.error.duplicate_reason_required')
+                : null;
   const canPost = everythingAnswered && blockedReason === null && !posting;
+
+  /**
+   * US-A14.25: what this refund pays beyond the customer's credit, from the preview on screen. Allocating a payment that
+   * already left moves no money, so that mode never warns.
+   */
+  const overs = useMemo(() => (mode === 'record' ? refundOversOf(preview?.warnings) : []), [mode, preview]);
+  /** Pays only what is there: offered where one figure decides it (one credit note, or money without one). */
+  const takeCredit = (() => {
+    const over = overs[0];
+    if (over === undefined || overs.length > 1 || over.currency !== currency || over.creditMinor <= 0) return undefined;
+    const only = allocations.length === 1 ? allocations[0] : undefined;
+    if (allocations.length > 1 || (only !== undefined && onAccountMinor !== null && onAccountMinor > 0)) return undefined;
+    const value = minorToInput(over.creditMinor);
+    return {
+      label: t('payment.refundOver.take', { amount: formatMoney(over.creditMinor, over.currency) }),
+      onTake: () => {
+        setConfirming(false);
+        setConfirmSnapshot(null);
+        setAmount(value);
+        if (only !== undefined) setRows({ [only.documentId]: { ...EMPTY_ROW, amount: value } });
+        else setOnAccount(value);
+      },
+    };
+  })();
+
+  /**
+   * THE ONE SENDER. What the person read goes along with every payment out, also when nothing was too much, and it is
+   * added HERE, so no way to this call can leave it out: when more would be too much by now, the engine books nothing and
+   * says so.
+   */
+  const post = useCallback(async (snapshot: PostSnapshot) => {
+    const seen = mode === 'record' && direction === 'outgoing' ? { expectedRefundOver: overs.map((o) => ({ currency: o.currency, overMinor: o.overMinor })) } : {};
+    setPosting(true);
+    setPostError(null);
+    setConfirmNotice(null);
+
+    // What TILL assigned is part of the payment from here: with no clear answer the form stays what was sent.
+    const sentAccount = snapshot.body.bankAccountId;
+    if (snapshot.verb === 'record_payment') {
+      setRows(snapshot.rows);
+      if (typeof sentAccount === 'string') setChosenAccountId(sentAccount);
+    }
+    const response = await client.call(snapshot.verb, { ...snapshot.body, ...seen });
+    // Refused as a whole: it is TILL's proposal again, and follows the amount, unless the person corrected it meanwhile.
+    const { preAssignedId: proposed } = snapshot;
+    if (kept.entry.state === 'typing' && snapshot.verb === 'record_payment') setChosenAccountId((held) => (held === sentAccount ? chosenAccountId : held));
+    if (kept.entry.state === 'typing' && proposed !== null) {
+      setRows((held) => {
+        const { [proposed]: one, ...rest } = held;
+        return sameEntry(one, snapshot.rows[proposed]) ? rest : held;
+      });
+    }
+    // The Werkbank closed or was remounted for another workspace while the write was out. Whatever the
+    // answer, it belongs to a screen that no longer exists, so nothing here acts on it.
+    if (!mounted.current) return;
+    setPosting(false);
+    setConfirming(false);
+    setConfirmSnapshot(null);
+
+    if (isErr(response.body)) {
+      // Every typed value is preserved and focus returns into the workbench, so Escape still closes it
+      // (the A06-G4 defect: a rejected post dropped focus to <body>).
+      setPostError(response.body);
+      // The credit moved under the person: the figures on screen are read again, and with them whether a reason is wanted.
+      // Somebody booked the same receipt in the meantime: the new preview brings the question and its field.
+      if (['refund_credit_moved', 'needs_reason', 'duplicate_reason_required', 'duplicate_payments_changed'].includes(response.body.error)) void runPreview();
+      drawerRef.current?.focus();
+      return;
+    }
+    const answered = (response.body as { paymentId?: unknown }).paymentId;
+    onPosted(typeof answered === 'string' ? answered : paymentId);
+  }, [client, mode, direction, overs, paymentId, onPosted, runPreview, kept, setRows, chosenAccountId, setChosenAccountId]);
 
   /**
    * The one control that writes. It asks first, unless this operator has said not to (P9). What it
@@ -788,13 +879,14 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
     const snapshot = snapshotNow();
     if (snapshot === null) return;
     setConfirmNotice(null);
-    if (confirmPost.confirm) {
+    // A refund beyond the credit always asks, also where the person switched the question off.
+    if (confirmPost.confirm || overs.length > 0) {
       setConfirmSnapshot(snapshot);
       setConfirming(true);
       return;
     }
     void post(snapshot);
-  }, [canPost, confirmPost.confirm, snapshotNow, post]);
+  }, [canPost, confirmPost.confirm, overs, snapshotNow, post]);
 
   /**
    * Zahlung buchen is ABSENT, not disabled, while what unlocks it sits beside it (D152 rule 3): a
@@ -844,7 +936,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
    */
   const isSuggestion = useCallback(
     (c: Candidate) =>
-      c.kind !== null || c.settled || (counterpartyId !== '' && c.contactId === counterpartyId),
+      c.kind !== null || c.settled || (counterpartyId !== '' && c.contactId === counterpartyId) || c.paidByHeadOffice === true,
     [counterpartyId],
   );
   const isEditable = useCallback(
@@ -891,7 +983,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
   );
 
   return (
-    <>
+    <KeptScope form={kept}>
       <div className="pay-scrim" role="presentation" onClick={requestClose} />
       <div
         className="pay-wb"
@@ -901,12 +993,13 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
         ref={drawerRef}
         tabIndex={-1}
       >
-        <header className="pay-wb-head">
+        <header className={`pay-wb-head${keptHead(kept)}`}>
           <span className="pay-wb-titlerow">
             <h2 className="pay-wb-title">
               {mode === 'allocate' ? t('payment.allocateCredit.label') : t('payment.record')}
             </h2>
           </span>
+          <KeptMark form={kept} />
           <IconButton
             icon="close"
             name={t('payment.close')}
@@ -916,12 +1009,15 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
           />
         </header>
 
-        {/* The money critic (D187 sweep): an allocation is undone only by reversing the whole payment, and
-            the confirm can be switched off, so this consequence stays on the page, never hover-only. */}
-        {mode === 'allocate' && <p className="pay-warning">{t('payment.allocateCredit.warning')}</p>}
+        {/* The money critic (D187 sweep): what of an allocation is undone only by reversing the whole payment. The confirm
+            can be switched off, so this consequence stays on the page, never hover-only. A customer's plain assignment comes
+            off again by itself (US-A14.28); one that booked something, and every supplier bill, does not. */}
+        {mode === 'allocate' && (
+          <p className="pay-warning">{t(direction === 'outgoing' ? 'payment.allocateCredit.warning' : 'payment.allocateCredit.warningBooked')}</p>
+        )}
 
         {/* --- 1. THE MONEY, across the top (P8) --------------------------------------------------- */}
-        <div className="pay-money">
+        <div className="pay-money" {...kept.mark}>
           <Field label={t('payment.column.direction')} className="pay-field">
             {/* Incoming and outgoing are ONE surface, not two. A14 already carries both directions
                 and A17's vendor bills open this same workbench with direction=outgoing. */}
@@ -945,14 +1041,8 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
               aria-busy={mode === 'allocate' && guthabenLoading ? true : undefined}
             />
           </Field>
-          <Field label={t('payment.date')} className="pay-field">
-            <input
-              className="field"
-              type="date"
-              value={date}
-              onChange={(event) => setDate(event.target.value)}
-              disabled={mode === 'allocate'}
-            />
+          <Field label={t('payment.date')} className="pay-field pay-field--date">
+            <DateField draft value={date || null} onChange={(iso) => setDate(iso ?? '')} disabled={mode === 'allocate'} />
           </Field>
           <Field label={t('payment.bankAccount')} className="pay-field">
             {/* S9. Its empty state is a banner-CTA and NOT an empty select, because an empty
@@ -1015,7 +1105,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
               wondering whether it was understood. */}
           <Field
             label={t('payment.reference.label')}
-            info={t('payment.reference.hint')}
+            explain="paymentReference"
             className="pay-field pay-field--wide"
             hint={
               current?.reference?.kind === 'qrr'
@@ -1034,13 +1124,23 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
           </Field>
         </div>
 
+        {overs.map((over) => (
+          <RefundOver key={over.currency} over={over} wide live>
+            {takeCredit !== undefined && (
+              <button type="button" className="btn btn--secondary" onClick={takeCredit.onTake}>
+                {takeCredit.label}
+              </button>
+            )}
+          </RefundOver>
+        ))}
+
         {/* --- THE PANEL: one surface, two panes, a single hairline between (D113) ---------------- */}
         <div className="pay-wb-panel">
           {/* LEFT: the candidates (S4), scrolls independently. */}
           <section className="pay-wb-left" aria-label={t('payment.candidates')}>
             <h3 className="pay-section-title">
               {t('payment.candidates')}
-              {!asking && <IconButton icon="info" small context={t('payment.prompt.start')} />}
+              {!asking && <PageExplain of="paymentMatch" />}
               {asking && current !== null && (
                 // Two numbers, deliberately separate: a ranked list must never read as a filtered one.
                 <span className="pay-count">
@@ -1116,7 +1216,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
                           candidate={candidate}
                           editable={isEditable(candidate)}
                           settlementTerms={mode === 'record'}
-                          feeAllowed={direction === 'incoming'}
+                          feeAllowed={direction === 'incoming' ? candidate.targetKind === 'document' : supplierCharge && candidate.targetKind === 'vendor_bill'}
                           preAssigned={candidate.targetId === preAssignedId}
                           onUndoPreAssign={() =>
                             setDeclined((now) => new Set(now).add(exactKey(candidate.targetId)))
@@ -1247,7 +1347,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
                     <h3 className="pay-section-title">{t('payment.preview.label')}</h3>
                     <table className="pay-legs">
                       <tbody>
-                        {(showLegs ? preview.legs : preview.legs.slice(0, 2)).map((leg, index) => (
+                        {(showLegs || shortLegs ? preview.legs : preview.legs.slice(0, 2)).map((leg, index) => (
                           <tr key={`${leg.accountId}-${index}`}>
                             <td>{`${leg.accountNumber} ${leg.accountLabel}`}</td>
                             <td className="pay-num t-money">
@@ -1261,7 +1361,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
                       </tbody>
                     </table>
 
-                    {preview.legs.length > 2 && (
+                    {!shortLegs && (
                       <button
                         type="button"
                         className="btn btn--ghost"
@@ -1306,11 +1406,8 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
               <PaymentError
                 error={postError}
                 currency={currency}
-                onRetry={() => {
-                  // A retry is the same question again, under the same key: only while it still holds.
-                  const snapshot = snapshotNow();
-                  if (snapshot !== null && canPost) void post(snapshot);
-                }}
+                // A retry is the button pressed again: the same key, the same predicate and the same questions.
+                onRetry={submit}
               />
             )}
 
@@ -1351,7 +1448,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
                   </button>
                 )}
 
-              {showOnAccount ? (
+              {showOnAccount || kept.stands('onAccount', onAccount !== '') ? (
                 // The field stays on screen once revealed, even when the remainder later reaches zero.
                 // Unmounting it while it still held a value would put a figure on the wire that nothing
                 // on screen accounts for.
@@ -1422,12 +1519,29 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
                 {confirmNotice}
               </p>
             )}
+            {mode === 'record' && (
+              <PaymentWarnings
+                warnings={preview?.warnings ?? []}
+                duplicateReason={reason}
+                onDuplicateReason={(value) => {
+                  setDuplicateReason(value);
+                  setReasonFor(earlier);
+                }}
+              />
+            )}
             {/* D192 point 2: before the click, the engine names the disposal that cleared the invoice. */}
             {(preview?.warnings ?? [])
               .filter((w) => w.code === 'invoice_cleared_by_disposal')
               .map((w) => (
                 <p className="pay-hint" role="status" key={`cleared-${w.assetNumber ?? ''}`}>
                   {t('payment.clearedByDisposal', { asset: w.assetNumber ?? '', date: w.disposalDate === undefined ? '' : formatDate(w.disposalDate) })}
+                </p>
+              ))}
+            {(preview?.warnings ?? [])
+              .filter((w) => w.code === 'skonto_high_without_terms')
+              .map((w) => (
+                <p className="pay-hint" role="status" key={`skonto-${w.vendorBillId ?? ''}`}>
+                  {t('payment.skontoHigh', { amount: formatMoney(w.skontoGrossMinor ?? 0, currency), percent: w.percent ?? 0 })}
                 </p>
               ))}
           </aside>
@@ -1440,7 +1554,10 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
           amount={formatMoney(mode === 'allocate' ? (preview?.allocatedMinor ?? 0) : amountMinor, currency)}
           verb={mode === 'allocate' ? 'allocate_payment' : 'record_payment'}
           busy={posting}
-          onConfirm={(suppress) => {
+          overs={overs}
+          reasonNeeded={preview?.refundReasonNeeded === true}
+          take={takeCredit}
+          onConfirm={(suppress, refundReason) => {
             // The preference is recorded, and it changes ONLY whether this dialog appears again.
             if (suppress) confirmPost.suppress();
             // Critic F3: post the snapshot only while it is STILL the question on screen and its plan
@@ -1453,7 +1570,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
               setConfirmNotice(t('payment.confirm.changed'));
               return;
             }
-            void post(snapshot);
+            void post(refundReason === undefined ? snapshot : { ...snapshot, body: { ...snapshot.body, refundReason } });
           }}
           onCancel={() => {
             setConfirming(false);
@@ -1467,11 +1584,14 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
           message={t('payment.confirm.discard')}
           confirmLabel={t('payment.confirm.discardConfirm')}
           cancelLabel={t('payment.confirm.discardKeep')}
-          onConfirm={onClose}
+          onConfirm={() => {
+            kept.discard();
+            onClose();
+          }}
           onCancel={() => setDiscarding(false)}
         />
       )}
-    </>
+    </KeptScope>
   );
 }
 
@@ -1485,8 +1605,8 @@ function StatementLines({ row, currency }: { row: PreviewRow; currency: string }
   return (
     <>
       <tr>
-        <td>{row.number}</td>
-        <td className="pay-num t-money">{formatMoney(row.paymentAmountMinor, currency)}</td>
+        <td>{row.number ?? t('payment.candidate.vendorBill')}</td>
+        <td className="pay-num t-money">{formatMoney(row.paymentAmountMinor - (row.bankChargeMinor ?? 0), currency)}</td>
       </tr>
       {row.skontoMinor > 0 && (
         <tr className="pay-statement-term">
@@ -1494,10 +1614,10 @@ function StatementLines({ row, currency }: { row: PreviewRow; currency: string }
           <td className="pay-num t-money">{formatMoney(row.skontoMinor + row.skontoVatMinor, currency)}</td>
         </tr>
       )}
-      {(row.feeMinor ?? 0) > 0 && (
+      {(row.feeMinor ?? 0) + (row.bankChargeMinor ?? 0) > 0 && (
         <tr className="pay-statement-term">
           <td>{t('payment.fee.field')}</td>
-          <td className="pay-num t-money">{formatMoney(row.feeMinor ?? 0, currency)}</td>
+          <td className="pay-num t-money">{formatMoney((row.feeMinor ?? 0) + (row.bankChargeMinor ?? 0), currency)}</td>
         </tr>
       )}
       {row.writeOffMinor > 0 && (
@@ -1547,7 +1667,7 @@ function CandidateRow({
    * ledger effect and `allocate_payment` posts nothing, so the engine refuses them there.
    */
   settlementTerms: boolean;
-  /** US-A14.13: an incoming payment, so a deducted fee may be stated. */
+  /** US-A14.13: a fee deducted from an incoming invoice payment; D342: our bank's charge beside a supplier bill. */
   feeAllowed: boolean;
   preAssigned: boolean;
   onUndoPreAssign: () => void;
@@ -1563,8 +1683,9 @@ function CandidateRow({
   onAmountKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => void;
 }) {
   const t = useT();
-  const [showSkonto, setShowSkonto] = useState(false);
-  const [showFee, setShowFee] = useState(false);
+  // One found again with an amount in it stays while that is emptied to be typed again.
+  const [showSkonto, setShowSkonto] = useState(input.skonto !== '');
+  const [showFee, setShowFee] = useState((input.fee ?? '') !== '');
 
   // P4: the one-click offer appears only within the threshold, INCLUSIVE at the boundary. Beyond it
   // the chip is ABSENT rather than disabled, and a larger Ausbuchung stays typeable. Nothing here
@@ -1577,7 +1698,7 @@ function CandidateRow({
   const allocated = (parseAmountToMinor(input.amount) ?? 0) > 0;
   const offerSkonto = settlementTerms && (allocated || input.skonto !== '');
   // US-A14.13: Bankspesen ride an incoming INVOICE allocation only (the engine refuses them elsewhere).
-  const offerFee = settlementTerms && feeAllowed && candidate.targetKind === 'document' && (allocated || (input.fee ?? '') !== '');
+  const offerFee = settlementTerms && feeAllowed && (allocated || (input.fee ?? '') !== '');
 
   const label = candidate.number ?? (candidate.targetKind === 'vendor_bill' ? t('payment.candidate.vendorBill') : '');
 
@@ -1594,7 +1715,7 @@ function CandidateRow({
               be a dead route. Its label is the SUPPLIER's own invoice number, and A17 assigns none of
               its own, so a bill with no reference shows what it is instead of an empty link. */}
           {candidate.targetKind === 'vendor_bill' ? (
-            <Link to={`/bills?bill=${candidate.targetId}`} className="pay-link">
+            <Link to={billHref(candidate.targetId)} className="pay-link">
               {label}
             </Link>
           ) : candidate.targetKind === 'dunning_fee' ? (
@@ -1604,7 +1725,7 @@ function CandidateRow({
             // text, exactly as A16's own fee rows carry a word-only chip rather than a link.
             <span className="pay-cand-fee">{label}</span>
           ) : (
-            <Link to={`/documents/${candidate.targetId}`} className="pay-link">
+            <Link to={documentHref(candidate.targetId)} className="pay-link">
               {label}
             </Link>
           )}
@@ -1650,7 +1771,7 @@ function CandidateRow({
             {candidate.kind !== null && (
               <span className="pay-cand-reason">
                 {t(`payment.match.${candidate.kind}`, {
-                  amount: formatMoney(Math.abs(candidate.deltaMinor), candidate.currency),
+                  amount: formatMoney(Math.abs(candidate.deltaMinor ?? 0), candidate.currency),
                 })}
               </span>
             )}

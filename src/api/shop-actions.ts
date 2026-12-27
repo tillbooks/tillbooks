@@ -27,6 +27,7 @@ import {
   shopPush,
 } from '../core/shop/verbs.js';
 import type { ActionKind } from './actionKind.js';
+import { SHOP_COLLECTION, SHOP_ITEM_PATCH } from './nested-schemas.js';
 
 export interface ShopActionHelpers {
   ctxAction(
@@ -43,7 +44,6 @@ export interface ShopActionHelpers {
 /** The eleven P00 verbs, in append order. */
 export function shopActions(h: ShopActionHelpers): readonly ActionDef[] {
   const { ctxAction, ctxSchema, STR } = h;
-  const OBJ = { type: 'object' } as const;
   const STR_ARRAY = { type: 'array', items: STR } as const;
 
   return [
@@ -79,7 +79,7 @@ export function shopActions(h: ShopActionHelpers): readonly ActionDef[] {
       'shop_item_set',
       'write:reversible:internal',
       "Write an item's shop data. patch may hold handle, listedOn (publication ids), category (a Shopify taxonomy category id, see shop_taxonomy_search), intendedGrossMinor (the shop price you mean, shown beside the computed gross), texts per language ({seoTitle, seoText, body} or null) and media (the full list: storedFileId of a file linked to the item, role gallery|video|model_3d, position, alt per language). Never writes a core item column. Refusals: not_found, category_unknown, file_not_on_item, not_an_image, media_too_large, language_not_in_shop, handle_taken.",
-      ctxSchema({ itemId: STR, patch: OBJ, idempotencyKey: STR }, ['itemId', 'patch', 'idempotencyKey']),
+      ctxSchema({ itemId: STR, patch: SHOP_ITEM_PATCH, idempotencyKey: STR }, ['itemId', 'patch', 'idempotencyKey']),
       (ctx, input) => shopItemSet(ctx, input),
     ),
     ctxAction(
@@ -100,7 +100,7 @@ export function shopActions(h: ShopActionHelpers): readonly ActionDef[] {
       'shop_collection_upsert',
       'write:reversible:internal',
       'Create or edit a rule collection: collection {id?, title per language, handle, savedViewId of a saved view on item}. At each push the view decides the members of a manual collection in the shop. Refusals: saved_view_not_found, handle_taken, collection_is_module_owned.',
-      ctxSchema({ collection: OBJ, idempotencyKey: STR }, ['collection', 'idempotencyKey']),
+      ctxSchema({ collection: SHOP_COLLECTION, idempotencyKey: STR }, ['collection', 'idempotencyKey']),
       (ctx, input) => shopCollectionUpsert(ctx, input),
     ),
     ctxAction(

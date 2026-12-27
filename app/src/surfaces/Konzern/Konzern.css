@@ -1,0 +1,58 @@
+/* A46 K2: the Konzern pages. Tokens only; the bar, the tabs and the lists are the shared primitives. */
+.konzern-bar {
+  display: flex;
+  margin-block: var(--t-space-3) var(--t-space-2);
+}
+.konzern-open {
+  display: flex;
+  gap: var(--t-space-2);
+  flex-wrap: wrap;
+  align-items: center;
+  padding-block: var(--t-space-2);
+  /* On a phone the table scrolls sideways; the open form stays inside the screen. */
+  position: sticky;
+  inset-inline-start: 0;
+  max-inline-size: min(44rem, calc(100vw - var(--t-space-6)));
+}
+.konzern-open > .select,
+.konzern-open > .select-wrap {
+  min-inline-size: 18rem;
+}
+.konzern-lock,
+.konzern-locked {
+  color: var(--t-text-dim);
+}
+.konzern .konzern-num {
+  inline-size: 8rem;
+}
+.konzern .konzern-ccy {
+  inline-size: 5rem;
+}
+.konzern .konzern-code {
+  inline-size: 8rem;
+}
+.konzern-settings {
+  max-inline-size: 28rem;
+}
+.konzern-under {
+  display: block;
+}
+/* Wide enough for «From the start», two characters more than a date. */
+.konzern-open input.field.date-field__input {
+  width: calc(12ch + 16px + 3 * var(--t-space-1));
+}
+/* The findings on a phone: every column inside the screen, long names wrap. */
+@media (max-width: 600px) {
+  .konzern-check th,
+  .konzern-check td {
+    white-space: normal;
+    overflow-wrap: break-word;
+    padding-inline: var(--t-space-1);
+  }
+  .konzern-check .t-num {
+    white-space: nowrap;
+  }
+}
+.konzern-under + .konzern-under {
+  font-weight: 400;
+}

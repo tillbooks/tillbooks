@@ -1,0 +1,16 @@
+{
+  "surfaces/Containers/History.tsx#History:rows:1": {
+    "what": "Gebinde, Verlauf of one customer",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the short history of one customer in the order it happened, each line with its way back, ending in what is still out"
+  },
+  "surfaces/Containers/Slip.tsx#PhoneRows:rows:1": {
+    "what": "Gebinde, the slip of one customer on a phone",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the count fields of one slip, one block per container a customer has"
+  }
+}

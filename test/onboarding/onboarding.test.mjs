@@ -64,7 +64,7 @@ test('advance_onboarding_step round-trips absolutely and get resumes it', () => 
 
   must(call('advance_onboarding_step', { path: 'fresh', step: 'company' }), 'first advance');
   const one = must(call('get_onboarding_progress', {}), 'read one');
-  assert.deepEqual(one.progress, { path: 'fresh', step: 'company', completedAt: null });
+  assert.deepEqual(one.progress, { path: 'fresh', step: 'company', completedAt: null, updatedAt: '2026-07-16T00:00:00.000Z' });
 
   // Absolute set: a replay re-asserts, a later step overwrites, and there is only ever ONE row.
   must(call('advance_onboarding_step', { path: 'fresh', step: 'company' }), 'replay');

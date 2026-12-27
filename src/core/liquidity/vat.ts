@@ -60,7 +60,8 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { vatDueDateFor } from '../vat/dueRule.js';
-import { computeVatReturn, INPUT_VAT_ACCOUNTS, listVatPeriods, OUTPUT_VAT_ACCOUNT } from '../vat/abrechnung.js';
+import { INPUT_VAT_ACCOUNTS, listVatPeriods, OUTPUT_VAT_ACCOUNT } from '../vat/abrechnung.js';
+import { vatReturnFor } from '../vat/returnReaders.js';
 
 /**
  * MWSTG Art. 86 Abs. 1 names 60 days. Kept as the statute's number for readers that quote it; the date
@@ -222,7 +223,7 @@ export function vatObligations(ctx: WorkspaceContext, asOf: string, horizonEnd: 
       let returnMinor: number | null = 0;
       let refusal: string | null = null;
       if (started) {
-        const vat = computeVatReturn(ctx, { periodStart: p.periodStart, periodEnd: p.periodEnd < asOf ? p.periodEnd : asOf });
+        const vat = vatReturnFor(ctx, 'liquidity', { periodStart: p.periodStart, periodEnd: p.periodEnd < asOf ? p.periodEnd : asOf });
         if (vat.ok) returnMinor = (vat.payableMinor as number) - (vat.creditMinor as number);
         else {
           returnMinor = null;

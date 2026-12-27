@@ -106,6 +106,8 @@ export interface RunbookTemplate {
  */
 export const CHECKLIST_CHECK_KEYS = [
   'no_drafts',
+  // D334: on the year, everything that still waits to be booked on one of its days (`yearDrafts.ts`), not journal drafts alone.
+  'no_drafts_in_year',
   'bank_reconciled',
   'no_missing_tax_codes',
   'vat_return_computed',
@@ -156,6 +158,8 @@ export const CHECKLIST_SIGNOFF_KINDS = [
   'statements_signoff',
   'validation_acknowledged',
   'gv_attestation',
+  // §13: a step the company added, done by the person or the agent it is for.
+  'own_step_done',
 ] as const;
 export type ChecklistSignoffKind = (typeof CHECKLIST_SIGNOFF_KINDS)[number];
 

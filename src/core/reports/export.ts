@@ -54,6 +54,7 @@ import {
   computeGeneralLedger,
   STATEMENT_KINDS,
 } from './statements.js';
+import type { PriorYearsLine } from './statements.js';
 
 /** The two artifact formats (§H-ENUM), single-sourced so a third cannot appear by typo. */
 export const EXPORT_FORMATS: readonly string[] = ['csv', 'pdf'];
@@ -125,6 +126,23 @@ function modelFor(ctx: WorkspaceContext, input: ExportStatementInput): Result {
     default:
       return computeGeneralLedger(ctx, input as never);
   }
+}
+
+/**
+ * How many lines a statement renders: its accounts, or a Kontoblatt's bookings. F01's run log states it beside the
+ * file. The model is computed the way the file's is, so a refused statement is refused here too.
+ */
+export function statementLineCount(ctx: WorkspaceContext, input: ExportStatementInput): Result {
+  const model = modelFor(ctx, input);
+  if (!model.ok) return model;
+  const lines =
+    input.kind === 'trial'
+      ? (model.rows as unknown[]).length
+      : input.kind === 'ledger'
+        ? (model.lines as unknown[]).length
+        : (model.sections as { lines: unknown[] }[]).reduce((sum, section) => sum + section.lines.length, 0);
+  // The bookings of a Kontoblatt, so a caller that keeps the file knows whose text is in it.
+  return ok({ lines, ...(input.kind === 'ledger' ? { entryIds: (model.lines as { entryId: string }[]).map((l) => l.entryId) } : {}) });
 }
 
 export function exportStatement(ctx: WorkspaceContext, input: ExportStatementInput): Result {
@@ -245,9 +263,24 @@ interface TrialRow {
   deltaMinor?: number;
 }
 
+interface TrialTotals {
+  openingMinor: number;
+  debitMinor: number;
+  creditMinor: number;
+  closingMinor: number;
+  compareClosingMinor?: number;
+  deltaMinor?: number;
+}
+
+/** The two comparison cells of a row, in the columns the screen shows them; none when nothing was compared. */
+function compareCells(model: Result, compare: unknown, delta: unknown): number[] {
+  return model.compareTo === undefined ? [] : [(compare as number | undefined) ?? 0, (delta as number | undefined) ?? 0];
+}
+
 function trialCsv(model: Result): string[] {
   const rows = model.rows as TrialRow[];
-  const compared = rows.some((row) => row.compareClosingMinor !== undefined);
+  const prior = model.priorYears as PriorYearsLine | undefined;
+  const compared = model.compareTo !== undefined;
   const head = [
     'record_type',
     'account_number',
@@ -260,7 +293,7 @@ function trialCsv(model: Result): string[] {
     'closing_minor',
     ...(compared ? ['compare_closing_minor', 'delta_minor'] : []),
   ];
-  const totals = model.totals as { openingMinor: number; debitMinor: number; creditMinor: number; closingMinor: number };
+  const totals = model.totals as TrialTotals;
   return [
     csvLine(head),
     ...rows.map((row) =>
@@ -277,6 +310,9 @@ function trialCsv(model: Result): string[] {
         ...(compared ? [row.compareClosingMinor ?? 0, row.deltaMinor ?? 0] : []),
       ]),
     ),
+    ...(prior === undefined
+      ? []
+      : [csvLine(['prior_years', '', prior.labels.de, '', prior.kmuClass, prior.openingMinor, 0, 0, prior.closingMinor, ...(compared ? [prior.compareClosingMinor ?? 0, prior.deltaMinor ?? 0] : [])])]),
     csvLine([
       'total',
       '',
@@ -287,7 +323,7 @@ function trialCsv(model: Result): string[] {
       totals.debitMinor,
       totals.creditMinor,
       totals.closingMinor,
-      ...(compared ? ['', ''] : []),
+      ...(compared ? [totals.compareClosingMinor ?? 0, totals.deltaMinor ?? 0] : []),
     ]),
   ];
 }
@@ -296,18 +332,22 @@ interface BalanceLine {
   key: string;
   account: { number: string; name: string } | null;
   balanceMinor: number;
+  compareBalanceMinor?: number;
+  deltaMinor?: number;
 }
 interface BalanceSection {
   key: string;
   side: string;
   lines: BalanceLine[];
   subtotalMinor: number;
+  compareSubtotalMinor?: number;
+  subtotalDeltaMinor?: number;
 }
 
 function balanceCsv(model: Result): string[] {
   const sections = model.sections as BalanceSection[];
   const out = [
-    csvLine(['record_type', 'section_key', 'side', 'line_key', 'account_number', 'account_name', 'amount_minor']),
+    csvLine(['record_type', 'section_key', 'side', 'line_key', 'account_number', 'account_name', 'amount_minor', ...(model.compareTo === undefined ? [] : ['compare_amount_minor', 'delta_minor'])]),
   ];
   for (const section of sections) {
     for (const line of section.lines) {
@@ -320,13 +360,18 @@ function balanceCsv(model: Result): string[] {
           line.account?.number ?? '',
           line.account?.name ?? '',
           line.balanceMinor,
+          ...compareCells(model, line.compareBalanceMinor, line.deltaMinor),
         ]),
       );
     }
-    out.push(csvLine(['subtotal', section.key, section.side, '', '', '', section.subtotalMinor]));
+    out.push(csvLine(['subtotal', section.key, section.side, '', '', '', section.subtotalMinor, ...compareCells(model, section.compareSubtotalMinor, section.subtotalDeltaMinor)]));
+    // D283 point 5, OR Art. 959a Abs. 4: one `related_party` record per group, a breakdown of the subtotal above.
+    for (const rp of (section as { relatedParty?: { key: string; labels: { de: string }; balanceMinor: number; compareBalanceMinor?: number; deltaMinor?: number }[] }).relatedParty ?? []) {
+      out.push(csvLine(['related_party', section.key, section.side, rp.key, '', rp.labels.de, rp.balanceMinor, ...compareCells(model, rp.compareBalanceMinor, rp.deltaMinor)]));
+    }
   }
-  out.push(csvLine(['total', 'aktiven', 'aktiven', '', '', '', model.aktivenMinor]));
-  out.push(csvLine(['total', 'passiven', 'passiven', '', '', '', model.passivenMinor]));
+  out.push(csvLine(['total', 'aktiven', 'aktiven', '', '', '', model.aktivenMinor, ...compareCells(model, model.compareAktivenMinor, model.aktivenDeltaMinor)]));
+  out.push(csvLine(['total', 'passiven', 'passiven', '', '', '', model.passivenMinor, ...compareCells(model, model.comparePassivenMinor, model.passivenDeltaMinor)]));
   return out;
 }
 
@@ -334,18 +379,22 @@ interface IncomeLine {
   key: string;
   account: { number: string; name: string } | null;
   amountMinor: number;
+  compareAmountMinor?: number;
+  deltaMinor?: number;
 }
 interface IncomeSection {
   key: string;
   nature: string;
   lines: IncomeLine[];
   subtotalMinor: number;
+  compareSubtotalMinor?: number;
+  subtotalDeltaMinor?: number;
 }
 
 function incomeCsv(model: Result): string[] {
   const sections = model.sections as IncomeSection[];
   const out = [
-    csvLine(['record_type', 'section_key', 'nature', 'line_key', 'account_number', 'account_name', 'amount_minor']),
+    csvLine(['record_type', 'section_key', 'nature', 'line_key', 'account_number', 'account_name', 'amount_minor', ...(model.compareTo === undefined ? [] : ['compare_amount_minor', 'delta_minor'])]),
   ];
   for (const section of sections) {
     for (const line of section.lines) {
@@ -358,12 +407,13 @@ function incomeCsv(model: Result): string[] {
           line.account?.number ?? '',
           line.account?.name ?? '',
           line.amountMinor,
+          ...compareCells(model, line.compareAmountMinor, line.deltaMinor),
         ]),
       );
     }
-    out.push(csvLine(['subtotal', section.key, section.nature, '', '', '', section.subtotalMinor]));
+    out.push(csvLine(['subtotal', section.key, section.nature, '', '', '', section.subtotalMinor, ...compareCells(model, section.compareSubtotalMinor, section.subtotalDeltaMinor)]));
   }
-  out.push(csvLine(['result', 'reingewinn', '', '', '', '', model.reingewinnMinor]));
+  out.push(csvLine(['result', 'reingewinn', '', '', '', '', model.reingewinnMinor, ...compareCells(model, model.compareReingewinnMinor, model.reingewinnDeltaMinor)]));
   return out;
 }
 
@@ -411,6 +461,10 @@ function ledgerCsv(model: Result): string[] {
     );
   }
   out.push(csvLine(['closing', '', '', '', '', '', '', '', model.closingMinor]));
+  // D331: what this account reads without, so the file says it like the screen.
+  if (model.priorYearsMinor !== undefined) out.push(csvLine(['prior_years_left_out', '', '', '', '', '', '', '', model.priorYearsMinor as number]));
+  const close = model.closingEntryLeftOut as { date: string; entryIds: string[] } | undefined;
+  for (const id of close?.entryIds ?? []) out.push(csvLine(['closing_entry_left_out', close?.date ?? '', id, '', '', 'close', '', '', '']));
   // The account this Kontoblatt belongs to, so a file on its own is not anonymous.
   out.push(csvLine(['account', account.number, '', '', '', '', '', '', '']));
   return out;
@@ -485,7 +539,11 @@ function renderPdf(kind: string, title: string, model: Result): string {
   const head: string[] = [title];
   const period = model.period as { start: string; end: string } | undefined;
   head.push(period !== undefined ? `Periode ${period.start} bis ${period.end}` : `Stichtag ${String(model.asOf ?? '')}`);
+  const against = model.compareTo as string | { start: string; end: string } | undefined;
+  if (against !== undefined) head.push(`Vergleich ${typeof against === 'string' ? against : `${against.start} bis ${against.end}`}`);
   head.push(`Währung ${String(model.baseCurrency ?? '')}`);
+  const compared = (compare: unknown, delta: unknown): string => compareCells(model, compare, delta).map((minor) => cell(money(minor), 16, 'right')).join('');
+  const comparedHead = against === undefined ? '' : `${cell('Vergleich', 16, 'right')}${cell('Veränderung', 16, 'right')}`;
   // The Bilanz's coverage limit travels WITH the document, on every page, because the masthead
   // repeats. See `BILANZ_COVERAGE_NOTE` for why the file gets a caveat that the screen's operator
   // could have asked about, and why the other three statements do not.
@@ -495,18 +553,24 @@ function renderPdf(kind: string, title: string, model: Result): string {
   const rows: string[] = [];
 
   if (kind === 'trial') {
-    head.push(`${cell('Konto', 8)}${cell('Bezeichnung', 34)}${cell('Eröffnung', 14, 'right')}${cell('Soll', 14, 'right')}${cell('Haben', 14, 'right')}${cell('Saldo', 14, 'right')}`);
+    head.push(`${cell('Konto', 8)}${cell('Bezeichnung', 34)}${cell('Eröffnung', 14, 'right')}${cell('Soll', 14, 'right')}${cell('Haben', 14, 'right')}${cell('Saldo', 14, 'right')}${comparedHead}`);
     for (const row of model.rows as TrialRow[]) {
       rows.push(
-        `${cell(row.account.number, 8)}${cell(row.account.name, 34)}${cell(money(row.openingMinor), 14, 'right')}${cell(money(row.debitMinor), 14, 'right')}${cell(money(row.creditMinor), 14, 'right')}${cell(money(row.closingMinor), 14, 'right')}`,
+        `${cell(row.account.number, 8)}${cell(row.account.name, 34)}${cell(money(row.openingMinor), 14, 'right')}${cell(money(row.debitMinor), 14, 'right')}${cell(money(row.creditMinor), 14, 'right')}${cell(money(row.closingMinor), 14, 'right')}${compared(row.compareClosingMinor, row.deltaMinor)}`,
       );
     }
-    const t = model.totals as { openingMinor: number; debitMinor: number; creditMinor: number; closingMinor: number };
+    // D331: the result of earlier years nobody closed is one line, no account.
+    const prior = model.priorYears as PriorYearsLine | undefined;
+    if (prior !== undefined) {
+      rows.push(`${cell('', 8)}${cell(prior.labels.de, 34)}${cell(money(prior.openingMinor), 14, 'right')}${cell(money(0), 14, 'right')}${cell(money(0), 14, 'right')}${cell(money(prior.closingMinor), 14, 'right')}${compared(prior.compareClosingMinor, prior.deltaMinor)}`);
+    }
+    const t = model.totals as TrialTotals;
     rows.push('');
     rows.push(
-      `${cell('', 8)}${cell('Total', 34)}${cell(money(t.openingMinor), 14, 'right')}${cell(money(t.debitMinor), 14, 'right')}${cell(money(t.creditMinor), 14, 'right')}${cell(money(t.closingMinor), 14, 'right')}`,
+      `${cell('', 8)}${cell('Total', 34)}${cell(money(t.openingMinor), 14, 'right')}${cell(money(t.debitMinor), 14, 'right')}${cell(money(t.creditMinor), 14, 'right')}${cell(money(t.closingMinor), 14, 'right')}${compared(t.compareClosingMinor, t.deltaMinor)}`,
     );
   } else if (kind === 'balance') {
+    if (against !== undefined) head.push(`${cell('', 62)}${cell('Betrag', 16, 'right')}${comparedHead}`);
     for (const section of model.sections as (BalanceSection & { labels: { de: string } })[]) {
       rows.push(section.labels.de);
       for (const line of section.lines) {
@@ -519,22 +583,27 @@ function renderPdf(kind: string, title: string, model: Result): string {
           line.account === null
             ? ((line as { labels?: { de?: string } }).labels?.de ?? line.key)
             : `${line.account.number} ${line.account.name}`;
-        rows.push(`  ${cell(label, 60)}${cell(money(line.balanceMinor), 16, 'right')}`);
+        rows.push(`  ${cell(label, 60)}${cell(money(line.balanceMinor), 16, 'right')}${compared(line.compareBalanceMinor, line.deltaMinor)}`);
       }
-      rows.push(`  ${cell('Zwischentotal', 60)}${cell(money(section.subtotalMinor), 16, 'right')}`);
+      rows.push(`  ${cell('Zwischentotal', 60)}${cell(money(section.subtotalMinor), 16, 'right')}${compared(section.compareSubtotalMinor, section.subtotalDeltaMinor)}`);
+      // D283 point 5, OR Art. 959a Abs. 4: the related-party breakdown of the position, each group on its own line.
+      for (const rp of (section as { relatedParty?: { labels: { de: string }; balanceMinor: number; compareBalanceMinor?: number; deltaMinor?: number }[] }).relatedParty ?? []) {
+        rows.push(`  ${cell(rp.labels.de, 60)}${cell(money(rp.balanceMinor), 16, 'right')}${compared(rp.compareBalanceMinor, rp.deltaMinor)}`);
+      }
       rows.push('');
     }
-    rows.push(`${cell('Total Aktiven', 62)}${cell(money(model.aktivenMinor as number), 16, 'right')}`);
-    rows.push(`${cell('Total Passiven', 62)}${cell(money(model.passivenMinor as number), 16, 'right')}`);
+    rows.push(`${cell('Total Aktiven', 62)}${cell(money(model.aktivenMinor as number), 16, 'right')}${compared(model.compareAktivenMinor, model.aktivenDeltaMinor)}`);
+    rows.push(`${cell('Total Passiven', 62)}${cell(money(model.passivenMinor as number), 16, 'right')}${compared(model.comparePassivenMinor, model.passivenDeltaMinor)}`);
   } else if (kind === 'income') {
+    if (against !== undefined) head.push(`${cell('', 62)}${cell('Betrag', 16, 'right')}${comparedHead}`);
     for (const section of model.sections as (IncomeSection & { labels: { de: string } })[]) {
-      rows.push(`${cell(section.labels.de, 62)}${cell(money(section.subtotalMinor), 16, 'right')}`);
+      rows.push(`${cell(section.labels.de, 62)}${cell(money(section.subtotalMinor), 16, 'right')}${compared(section.compareSubtotalMinor, section.subtotalDeltaMinor)}`);
       for (const line of section.lines) {
-        rows.push(`  ${cell(`${line.account?.number ?? line.key} ${line.account?.name ?? ''}`, 60)}${cell(money(line.amountMinor), 16, 'right')}`);
+        rows.push(`  ${cell(`${line.account?.number ?? line.key} ${line.account?.name ?? ''}`, 60)}${cell(money(line.amountMinor), 16, 'right')}${compared(line.compareAmountMinor, line.deltaMinor)}`);
       }
     }
     rows.push('');
-    rows.push(`${cell(erfolgsrechnungResultLabel(model.reingewinnMinor as number), 62)}${cell(money(model.reingewinnMinor as number), 16, 'right')}`);
+    rows.push(`${cell(erfolgsrechnungResultLabel(model.reingewinnMinor as number), 62)}${cell(money(model.reingewinnMinor as number), 16, 'right')}${compared(model.compareReingewinnMinor, model.reingewinnDeltaMinor)}`);
   } else {
     const account = model.account as { number: string; name: string };
     head.push(`Konto ${account.number} ${account.name}`);
@@ -557,6 +626,10 @@ function renderPdf(kind: string, title: string, model: Result): string {
         ? 'Abstimmung: NICHT erfüllt'
         : 'Abstimmung: nicht ausgewiesen',
   );
+  // D331: the two working papers say what they leave out. The Bilanz does not: it is the one that was signed.
+  const close = model.closingEntryLeftOut as { date: string } | undefined;
+  if (close !== undefined && kind !== 'balance') rows.push(`Ohne die Abschlussbuchung vom ${close.date}`);
+  if (model.priorYearsMinor !== undefined) rows.push(`Aus früheren, noch offenen Jahren, nicht mitgezählt: ${money(model.priorYearsMinor as number)}`);
   return buildMinimalPdf(head, rows);
 }
 

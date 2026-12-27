@@ -8,6 +8,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
 import { I18nProvider } from '../i18n';
+import { announceChange } from '../lib/live-settings';
 import { TillClientProvider } from '../lib/client-context';
 import { TillClient, type Transport } from '../lib/client';
 import { watchReads } from '../test-transport';
@@ -103,6 +104,20 @@ describe('the first-start question', () => {
     expect(calls.filter((c) => c.action === 'get_update_status')).toHaveLength(2);
     expect(screen.queryByText('Nach neuen Versionen suchen?')).toBeNull();
     expect(await screen.findByTestId('update-chip')).toBeInTheDocument();
+  });
+
+  it('reads its status again when its setting changed anywhere else, and not for any other setting (D311 point 4)', async () => {
+    let answer = status({ setting: 'ask', latest: null, newer: false, releaseNotesUrl: null });
+    const { client, calls, transport } = setup({ get_update_status: () => answer });
+    await renderWith(client);
+    await transport.started('get_update_status');
+    const change = (key: string) => act(async () => announceChange({ kind: 'settings', workspaceId: 'ws_1', origin: 'elsewhere', setting: { key, value: 'on', overridden: true } }));
+    await change('bank.fx_mode');
+    expect(calls.filter((c) => c.action === 'get_update_status')).toHaveLength(1);
+    answer = status();
+    await change('releases.update_check');
+    expect(await screen.findByTestId('update-chip')).toBeInTheDocument();
+    expect(calls.filter((c) => c.action === 'get_update_status')).toHaveLength(2);
   });
 
   it('Nein writes off and asks nothing more', async () => {

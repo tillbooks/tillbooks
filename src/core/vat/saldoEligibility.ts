@@ -25,7 +25,7 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { ok, err, type Result } from '../result.js';
-import { computeVatReturn } from './abrechnung.js';
+import { vatReturnFor } from './returnReaders.js';
 import { saldoEligibilityOn } from './rateEras.js';
 import { bookToday } from '../time/day.js';
 
@@ -52,7 +52,7 @@ export function saldoEligibility(ctx: WorkspaceContext, input?: SaldoEligibility
     return err('no_published_limits', { asOf: today });
   }
 
-  const computed = computeVatReturn(ctx, { periodStart: `${year}-01-01`, periodEnd: `${year}-12-31` });
+  const computed = vatReturnFor(ctx, 'saldo_eligibility', { periodStart: `${year}-01-01`, periodEnd: `${year}-12-31` });
   if (!computed.ok) {
     return ok({
       year,

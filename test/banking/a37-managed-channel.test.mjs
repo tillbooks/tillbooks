@@ -27,6 +27,7 @@ import {
 } from '../../dist/core/banking/ebics/index.js';
 import { makeContext } from '../../dist/core/context.js';
 import { fixedClock } from '../../dist/core/clock.js';
+import { settingsSet } from '../../dist/core/settings/settings.js';
 
 const BANK_REF = 'blink:UBS-CH';
 const B64 = (s) => Buffer.from(s, 'utf8').toString('base64');
@@ -459,4 +460,39 @@ test('§H-TENANT: a managed channel in workspace A is invisible to workspace B',
   const status = must(getBankChannelStatus(otherCtx, {}), 'status B');
   assert.ok(!status.channels.some((c) => c.connectionId === connectionId), 'workspace B never sees A managed channel');
   refused(syncBankChannel(otherCtx, { connectionId, idempotencyKey: 'ten-x' }), 'needs_bank_channel', 'B cannot sync A connection');
+});
+
+// --- D284 `agent.money_release` on the managed rail (critic round 2 on the governance fix) ------------------------
+
+test('agent.money_release = person_only: a failed attempt does not open the rail to the agent; it is refused, nothing submitted', () => {
+  const t = setup();
+  const relay = mockRelay({ scopes: ['ais', 'pss'], submitRefuses: 'insufficient_cover' });
+  const { bankAccountId } = activeConnection(t, relay, t.acc, 'mrf', ['ais', 'pss']);
+  const ctx = ctxWith(t, relay);
+  const batchId = generatedBatch(ctx, t.acc, bankAccountId, 'mrf-b');
+  must(settingsSet(ctx, { key: 'agent.money_release', value: 'person_only', idempotencyKey: 'mrf-mr' }), 'setting');
+  const first = mockRelay({ scopes: ['ais', 'pss'] });
+  refused(transmitPaymentBatch(ctxWith(t, first, undefined, { actor: 'agent' }), { batchId, confirm: true, idempotencyKey: 'mrf-a0' }), 'person_only', 'agent before any attempt');
+  assert.equal(first.calls.submitPayment.length, 0);
+  refused(transmitPaymentBatch(ctx, { batchId, confirm: true, idempotencyKey: 'mrf-p' }), undefined, 'the person\'s attempt the relay refuses');
+  const statuses = t.store.db.prepare('SELECT status FROM managed_order_log WHERE workspace_id = ? AND related_id = ? ORDER BY rowid').all(t.workspaceId, batchId).map((r) => r.status);
+  assert.equal(statuses.at(-1), 'failed', JSON.stringify(statuses));
+  const again = mockRelay({ scopes: ['ais', 'pss'] });
+  refused(transmitPaymentBatch(ctxWith(t, again, undefined, { actor: 'agent' }), { batchId, confirm: true, idempotencyKey: 'mrf-a1' }), 'person_only', 'agent after a failed attempt');
+  assert.equal(again.calls.submitPayment.length, 0, 'nothing reached the bank');
+});
+
+test('agent.money_release: an order the agent submitted under allowed answers from its record after the switch, submitting nothing new', () => {
+  const t = setup();
+  const relay = mockRelay({ scopes: ['ais', 'pss'] });
+  const { bankAccountId } = activeConnection(t, relay, t.acc, 'mrl', ['ais', 'pss']);
+  const ctx = ctxWith(t, relay);
+  const batchId = generatedBatch(ctx, t.acc, bankAccountId, 'mrl-b');
+  const agent = ctxWith(t, relay, undefined, { actor: 'agent' });
+  must(transmitPaymentBatch(agent, { batchId, confirm: true, idempotencyKey: 'mrl-a' }), 'agent submits under allowed');
+  const sent = relay.calls.submitPayment.length;
+  must(settingsSet(ctx, { key: 'agent.money_release', value: 'person_only', idempotencyKey: 'mrl-mr' }), 'setting');
+  const retry = must(transmitPaymentBatch(agent, { batchId, confirm: true, idempotencyKey: 'mrl-a2' }), 'the retry answers from the live order');
+  assert.equal(retry.transmitted, true);
+  assert.equal(relay.calls.submitPayment.length, sent, 'no second submit');
 });

@@ -11,7 +11,7 @@
  *    index `asset_transaction_one_acquisition` (and `_one_opening`) forbids a second primary event on the
  *    same record, so the corrected purchase is a fresh asset (the D168 rule: the correction of the
  *    business fact is a new record). Refused while the asset is disposed (`asset_disposed`: reverse the
- *    disposal first), while a capitalisation on it stands (`capitalisation_stands`) and while a posted
+ *    disposal first), while a capitalisation on it stands (`capitalisation_stands`), while a part split off later stands (`later_split_exists`) and while a posted
  *    depreciation run covers it (`depreciation_posted`: `asset_depreciation_run_reverse`, newest first).
  *  - additional capitalisation: cost and NBV fall by the amount; the status stays. Refused while the asset
  *    is disposed and while a posted run of the capitalisation's period or later covers it (that run
@@ -53,10 +53,13 @@ import type { ProceedsCheckMode } from './proceedsLink.js';
 import { getSetting } from '../settings/settings.js';
 import { reverseDisposalAbgrenzungWithin } from '../accruals/index.js';
 import { bookToday } from '../time/day.js';
+import { sharePostsSince } from './privateShare.js';
+import { costReductionOf, floorOf, methodChangeCount, standingReductions } from './costReductionRows.js';
+import type { CostReductionRow } from './costReductionRows.js';
 
 /** The four event types this verb takes back. Depreciation has its own run reverse (H04). */
 // D241 an-ch-extra: an extra depreciation or an impairment is taken back the same way.
-export const REVERSIBLE_ASSET_TRANSACTION_TYPES = ['acquisition', 'additional_capitalisation', 'opening', 'disposal', 'extra_depreciation', 'impairment', 'split_out', 'expensed'] as const;
+export const REVERSIBLE_ASSET_TRANSACTION_TYPES = ['acquisition', 'additional_capitalisation', 'opening', 'disposal', 'extra_depreciation', 'impairment', 'split_out', 'expensed', 'cost_reduction'] as const;
 type ReversibleType = (typeof REVERSIBLE_ASSET_TRANSACTION_TYPES)[number];
 
 /** The compensating row's `source_document_type`: the row it corrects is its source. */
@@ -75,6 +78,7 @@ interface TxnRow {
 }
 
 interface AssetRow {
+  depreciation_method: string;
   id: string;
   number: string;
   name: string;
@@ -83,6 +87,9 @@ interface AssetRow {
   residual_value_rappen: number;
   accumulated_depr_rappen: number;
   net_book_value_rappen: number;
+  input_tax_rappen: number | null;
+  year_shift_year: string | null;
+  year_shift_rappen: number | null;
 }
 
 function isReversible(type: string): type is ReversibleType {
@@ -102,8 +109,8 @@ function readTxn(ctx: WorkspaceContext, id: string): TxnRow | undefined {
 function readAsset(ctx: WorkspaceContext, id: string): AssetRow | undefined {
   return ctx.store.db
     .prepare(
-      `SELECT id, number, name, status, acquisition_cost_rappen, residual_value_rappen,
-              accumulated_depr_rappen, net_book_value_rappen
+      `SELECT id, number, name, status, depreciation_method, acquisition_cost_rappen, residual_value_rappen,
+              accumulated_depr_rappen, net_book_value_rappen, input_tax_rappen, year_shift_year, year_shift_rappen
          FROM asset WHERE workspace_id = ? AND id = ?`,
     )
     .get(ctx.workspaceId, id) as AssetRow | undefined;
@@ -225,6 +232,7 @@ const LABEL: Readonly<Record<ReversibleType, string>> = {
   impairment: 'Wertberichtigung',
   split_out: 'Aufteilung',
   expensed: 'Aufwand unter der Aktivierungsgrenze',
+  cost_reduction: 'Kaufpreisminderung',
 };
 
 /** D241 an-stamm-split: the asset a split created, and whether anything was built on it since. */
@@ -232,12 +240,43 @@ function splitTarget(ctx: WorkspaceContext, txn: TxnRow): AssetRow | undefined {
   if (txn.source_document_type !== 'asset' || typeof txn.source_document_id !== 'string') return undefined;
   return readAsset(ctx, txn.source_document_id);
 }
+/** The posted runs that charged the asset after this event was written. By order, not by month: a run of the month the
+ * split is dated in may stand before it, and then the part only takes its share back. */
+function postedRunsSince(ctx: WorkspaceContext, assetId: string, txnId: string): string[] {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT DISTINCT r.id FROM asset_transaction d
+         JOIN asset_depreciation_run r ON r.workspace_id = d.workspace_id AND r.journal_entry_id = d.journal_entry_id
+        WHERE d.workspace_id = ? AND d.asset_id = ? AND r.status = 'posted'
+          AND d.rowid > (SELECT s.rowid FROM asset_transaction s WHERE s.workspace_id = d.workspace_id AND s.id = ?)`,
+    )
+    .all(ctx.workspaceId, assetId, txnId) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+/** The part a standing split took from the asset after this row was written, or undefined. The split shared out cost and
+ * depreciation as they stood, so what they were built on is not taken back under it: the split is undone first. */
+export function splitSince(ctx: WorkspaceContext, assetId: string, rowid: number): string | undefined {
+  const split = ctx.store.db
+    .prepare(
+      `SELECT s.source_document_id AS part FROM asset_transaction s
+        WHERE s.workspace_id = ? AND s.asset_id = ? AND s.type = 'split_out' AND s.rowid > ?
+          AND NOT EXISTS (SELECT 1 FROM asset_transaction r WHERE r.workspace_id = s.workspace_id
+                           AND r.source_document_type = ? AND r.source_document_id = s.id)
+        ORDER BY s.rowid DESC LIMIT 1`,
+    )
+    .get(ctx.workspaceId, assetId, rowid, REVERSAL_SOURCE_DOCUMENT_TYPE) as { part: string } | undefined;
+  return split?.part;
+}
+/** What still stands on a part since its split. A run taken back left nothing: neither its row nor the row that reversed it
+ * counts (a run's reversal names no source, so the run's own state says it). */
 function otherLiveEvents(ctx: WorkspaceContext, assetId: string): string[] {
   const rows = ctx.store.db
     .prepare(
       `SELECT t.id FROM asset_transaction t
-        WHERE t.workspace_id = ? AND t.asset_id = ? AND t.type NOT IN ('split_in')
+        WHERE t.workspace_id = ? AND t.asset_id = ? AND t.type NOT IN ('split_in', 'depreciation_reversal')
           AND t.source_document_type IS NOT ?
+          AND NOT (t.type = 'depreciation' AND EXISTS (SELECT 1 FROM asset_depreciation_run d WHERE d.workspace_id = t.workspace_id
+                                                         AND d.journal_entry_id = t.journal_entry_id AND d.status = 'reversed'))
           AND NOT EXISTS (SELECT 1 FROM asset_transaction r WHERE r.workspace_id = t.workspace_id
                             AND r.source_document_type = ? AND r.source_document_id = t.id)`,
     )
@@ -314,21 +353,43 @@ function refusalFor(ctx: WorkspaceContext, asset: AssetRow, txn: TxnRow & { type
   if (asset.status !== 'active' && asset.status !== 'fully_depreciated') {
     return err('invalid_transition', { assetId: asset.id, transactionId: txn.id, status: asset.status });
   }
-  if (txn.type === 'extra_depreciation' || txn.type === 'impairment') return null;
+  if (txn.type !== 'split_out') {
+    const row = ctx.store.db.prepare('SELECT rowid AS n FROM asset_transaction WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, txn.id) as { n: number };
+    const part = splitSince(ctx, asset.id, row.n);
+    if (part !== undefined) {
+      return err('later_split_exists', { assetId: asset.id, transactionId: txn.id, splitAssetId: part, hint: 'a part was split off after this event and took its share of it: reverse the split first (asset_transaction_reverse on its split_out row), then this event' });
+    }
+  }
+  const place = (ctx.store.db.prepare('SELECT rowid AS n FROM asset_transaction WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, txn.id) as { n: number }).n;
+  const refunds = standingReductions(ctx, asset.id);
+  const later = refunds.filter((r) => r.at > place);
+  const standsOn = (r: CostReductionRow): Result =>
+    err('later_cost_reduction_exists', { assetId: asset.id, transactionId: txn.id, reductionTransactionId: r.transaction_id, hint: 'a refund of the supplier was booked after this event: reverse the refund first (asset_transaction_reverse), then this event' });
+  if (txn.type === 'extra_depreciation' || txn.type === 'impairment') {
+    // The refund may have taken back part of this very charge, when the book value had no room for it.
+    const took = later.find((r) => r.corrected_rappen > 0);
+    return took !== undefined && asset.accumulated_depr_rappen < txn.delta_accum_depr_rappen ? standsOn(took) : null;
+  }
+  if (txn.type === 'cost_reduction') return refundRefusal(ctx, asset, txn, later, standsOn);
+  if (txn.type !== 'split_out' && later[0] !== undefined) return standsOn(later[0]);
   if (txn.type === 'split_out') {
     // The merge back: the part returns only while nothing was built on either side since the split.
     const target = splitTarget(ctx, txn);
     if (target === undefined || (target.status !== 'active' && target.status !== 'fully_depreciated')) {
       return err('invalid_transition', { assetId: asset.id, transactionId: txn.id, reason: 'split_asset_not_active', splitAssetId: txn.source_document_id });
     }
-    const month = txn.date.slice(0, 7);
-    const runs = [...postedRunsCovering(ctx, asset.id, month), ...postedRunsCovering(ctx, target.id, month)];
+    const runs = [...postedRunsSince(ctx, asset.id, txn.id), ...postedRunsSince(ctx, target.id, txn.id)];
     if (runs.length > 0) {
       return err('depreciation_posted', { assetId: asset.id, transactionId: txn.id, runIds: [...new Set(runs)], hint: 'a posted run charged either part since the split: reverse those runs first (newest first), then the split' });
     }
     const events = otherLiveEvents(ctx, target.id);
     if (events.length > 0) {
       return err('split_asset_has_events', { assetId: asset.id, transactionId: txn.id, splitAssetId: target.id, transactionIds: events, hint: 'reverse what was booked on the split part first' });
+    }
+    const row = ctx.store.db.prepare('SELECT rowid AS n FROM asset_transaction WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, txn.id) as { n: number };
+    const shares = sharePostsSince(ctx, [asset.id, target.id], row.n);
+    if (shares.length > 0) {
+      return err('private_share_posted', { assetId: asset.id, transactionId: txn.id, postIds: shares, hint: 'the private share was booked on either part since the split: take those postings back first (asset_private_share_reverse), then the split' });
     }
     return null;
   }
@@ -365,6 +426,62 @@ function refusalFor(ctx: WorkspaceContext, asset: AssetRow, txn: TxnRow & { type
       runIds: runs,
       hint: 'posted depreciation runs charged this asset: reverse them first (asset_depreciation_run_reverse, newest first), then the baseline',
     });
+  }
+  return null;
+}
+
+/** Gives the asset its cost, its depreciation and its earlier terms back, and reverses the correction's own entry. */
+function takeBackRefund(ctx: WorkspaceContext, a: AssetRow, row: CostReductionRow, at: { date: string; now: string; reasonNote: string }): { changes: number | bigint } {
+  if (row.correction_transaction_id !== null) {
+    const correction = readTxn(ctx, row.correction_transaction_id) as TxnRow;
+    const reversed = reverseOwnedEntry(
+      ctx,
+      {
+        entryId: correction.journal_entry_id,
+        date: at.date,
+        description: `Storno Abschreibungskorrektur Anlage ${a.number}${at.reasonNote}`,
+        idempotencyKey: JSON.stringify(['asset_transaction_reversal', correction.id, correction.journal_entry_id]),
+      },
+      ASSET_TRANSACTION_REVERSAL_OWNER,
+    );
+    if (!reversed.ok) throw new ReverseAbort(reversed);
+    ctx.store.db
+      .prepare(
+        `INSERT INTO asset_transaction (id, workspace_id, asset_id, type, date, delta_cost_rappen, delta_accum_depr_rappen, proceeds_rappen,
+           gain_loss_rappen, journal_entry_id, source_document_type, source_document_id, description, created_at, created_by, idempotency_key)
+         VALUES (?, ?, ?, 'cost_reduction_depreciation_reversal', ?, 0, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(ctx.ids.next('atxn'), ctx.workspaceId, a.id, at.date, row.corrected_rappen, reversed.reversalId, REVERSAL_SOURCE_DOCUMENT_TYPE, correction.id, `Storno Abschreibungskorrektur${at.reasonNote}`, at.now, ctx.actor, `${correction.id}:reverse`);
+  }
+  const cost = a.acquisition_cost_rappen + row.refund_rappen;
+  const accum = a.accumulated_depr_rappen + row.corrected_rappen;
+  // What the refund took off the input tax comes back; a figure somebody changed in between stays changed.
+  const taxOff = row.input_tax_before === null ? 0 : row.input_tax_before - Math.max(0, row.input_tax_before - row.input_tax_rappen);
+  const inputTax = a.input_tax_rappen === null ? null : a.input_tax_rappen + taxOff;
+  const status = accum > 0 && cost - accum <= floorOf(a.depreciation_method, a.residual_value_rappen) ? 'fully_depreciated' : 'active';
+  return ctx.store.db
+    .prepare(
+      `UPDATE asset SET acquisition_cost_rappen = ?, accumulated_depr_rappen = ?, net_book_value_rappen = ?, status = ?, life_from = ?, units_corrected = ?,
+              depreciation_start_date = ?, year_shift_year = ?, year_shift_rappen = ?, input_tax_rappen = ?, updated_at = ?
+        WHERE workspace_id = ? AND id = ? AND status IN ('active', 'fully_depreciated') AND acquisition_cost_rappen = ? AND accumulated_depr_rappen = ?`,
+    )
+    .run(cost, accum, cost - accum, status, row.life_from_before, row.units_corrected_before, row.start_date_before, row.year_shift_year_before,
+      row.year_shift_rappen_before, inputTax, at.now, ctx.workspaceId, a.id, a.acquisition_cost_rappen, a.accumulated_depr_rappen);
+}
+
+/** US-H02.15: a refund is taken back while its asset is as the refund left it. */
+function refundRefusal(ctx: WorkspaceContext, asset: AssetRow, txn: TxnRow, later: readonly CostReductionRow[], standsOn: (r: CostReductionRow) => Result): Result | null {
+  if (later[0] !== undefined) return standsOn(later[0]);
+  const row = costReductionOf(ctx, txn.id) as CostReductionRow;
+  if (row.vendor_credit_id !== null && postingChain(ctx, txn.journal_entry_id).links % 2 === 0) {
+    return err('adopted_from_credit', { assetId: asset.id, transactionId: txn.id, vendorCreditId: row.vendor_credit_id, hint: 'the supplier credit note booked this refund: void it first (void_vendor_credit), then take the refund back here' });
+  }
+  const runs = postedRunsSince(ctx, asset.id, txn.id);
+  if (runs.length > 0) {
+    return err('depreciation_posted', { assetId: asset.id, transactionId: txn.id, runIds: runs, hint: 'a posted run charged the asset at the lower cost since: reverse those runs first (asset_depreciation_run_reverse, newest first), then the refund' });
+  }
+  if (methodChangeCount(ctx, asset.id) !== row.method_changes) {
+    return err('later_change_exists', { assetId: asset.id, transactionId: txn.id, hint: 'the method or the useful life was changed after the refund, and spreads the lower cost' });
   }
   return null;
 }
@@ -443,6 +560,8 @@ export function assetTransactionReverse(ctx: WorkspaceContext, input: AssetTrans
       if (reversalRowOf(ctx, transactionId) !== undefined) {
         throw new ReverseAbort(err('already_reversed', { assetId, transactionId }));
       }
+      const movedOn = refusalFor(ctx, readAsset(ctx, assetId) as AssetRow, typed);
+      if (movedOn !== null) throw new ReverseAbort(movedOn);
       // D191: the proceeds document (and the setting) may have moved since the friendly check (D12):
       // re-read both here, after the idempotent replay, so a replay never reads the setting at all.
       const proceedsMode = getSetting<ProceedsCheckMode>(ctx, 'assets.proceeds_check');
@@ -531,6 +650,15 @@ export function assetTransactionReverse(ctx: WorkspaceContext, input: AssetTrans
               WHERE workspace_id = ? AND id = ? AND status IN ('active', 'fully_depreciated')`,
           )
           .run(now, ctx.workspaceId, target.id);
+        // The part's share of what refunds took back of this year's charges comes back with it.
+        if (target.year_shift_rappen !== null) {
+          ctx.store.db
+            .prepare(
+              `UPDATE asset SET year_shift_rappen = CASE WHEN year_shift_year = ? THEN year_shift_rappen + ? ELSE ? END, year_shift_year = ?
+                WHERE workspace_id = ? AND id = ? AND (year_shift_year IS NULL OR year_shift_year <= ?)`,
+            )
+            .run(target.year_shift_year, target.year_shift_rappen, target.year_shift_rappen, target.year_shift_year, ctx.workspaceId, assetId, target.year_shift_year);
+        }
         if (Number(closed.changes) !== 1) throw new ReverseAbort(err('invalid_transition', { assetId: target.id, transactionId, reason: 'asset_moved' }));
         const inRow = ctx.store.db
           .prepare("SELECT id, delta_cost_rappen, delta_accum_depr_rappen FROM asset_transaction WHERE workspace_id = ? AND asset_id = ? AND type = 'split_in' AND journal_entry_id = ? LIMIT 1")
@@ -546,6 +674,8 @@ export function assetTransactionReverse(ctx: WorkspaceContext, input: AssetTrans
             )
             .run(ctx.ids.next('atxn'), ctx.workspaceId, target.id, rowDate, -inRow.delta_cost_rappen, -inRow.delta_accum_depr_rappen, reversalEntryId, REVERSAL_SOURCE_DOCUMENT_TYPE, inRow.id, `Storno Aufteilung${reasonNote}`, now, ctx.actor, `${inRow.id}:reverse`);
         }
+      } else if (typed.type === 'cost_reduction') {
+        moved = takeBackRefund(ctx, fresh, costReductionOf(ctx, typed.id) as CostReductionRow, { date, now, reasonNote });
       } else if (typed.type === 'additional_capitalisation') {
         moved = ctx.store.db
           .prepare(

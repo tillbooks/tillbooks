@@ -17,7 +17,9 @@ import { PLAIN_IBAN } from '../banking/support.mjs';
 import { createVendorBill, postVendorBill } from '../../dist/core/purchase/index.js';
 import { createContact } from '../../dist/core/sales/index.js';
 import { createBankAccount, setCreditorBankProfile, createPaymentBatch, generatePain001 } from '../../dist/core/banking/index.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { makeContext } from '../../dist/core/context.js';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { fixedClock } from '../../dist/core/clock.js';
@@ -210,10 +212,11 @@ test('R1-L1 probe: the re-seal is itself on record in the copy (a restored chain
     post(t, 'p2', 2000);
     const deps = { store: t.store, clock: t.clock, ids: t.ids, actor: 'user_1', backupDir: join(dir, 'b') };
     const bkp = must(createBackup(deps, { workspaceId: t.workspaceId, idempotencyKey: 'bk' }), 'create_backup');
+    const rows = (ws) => t.store.db.prepare('SELECT entity_kind, entity_id, action FROM audit_log WHERE workspace_id = ? ORDER BY rowid').all(ws);
+    // Before the restore: it writes a line in the source as well (the backup came back, G04 item 22).
+    const src = rows(t.workspaceId);
     const restored = must(restoreBackup(deps, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true }), 'restore_backup');
     assert.equal(restored.auditChain.verified, true);
-    const rows = (ws) => t.store.db.prepare('SELECT entity_kind, entity_id, action FROM audit_log WHERE workspace_id = ? ORDER BY rowid').all(ws);
-    const src = rows(t.workspaceId);
     const copy = rows(restored.workspaceId);
     // Every hash in the copy is new, and nothing in the copy's chain says so: an auditor holding the
     // source's externally anchored head (A03, OP4) cannot link the copy back to it, and the

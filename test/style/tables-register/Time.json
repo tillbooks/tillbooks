@@ -1,0 +1,86 @@
+{
+  "surfaces/Time/EntryDetail.tsx#EntryDetail:rows:1": {
+    "what": "history of one time entry",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history: its order is its meaning"
+  },
+  "surfaces/Time/RateCards.tsx#RateCards:datatable:1": {
+    "what": "Tarife",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "rate_card_list"
+  },
+  "surfaces/Time/Retainers.tsx#Retainers:datatable:1": {
+    "what": "Mandate",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "retainer_list; `retainers.columns` stays"
+  },
+  "surfaces/Time/Retainers.tsx#Retainers:datatable:2": {
+    "what": "changes of one mandate",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history, newest first"
+  },
+  "surfaces/Time/Time.tsx#Time:datatable:1": {
+    "what": "the loading and error state of Zeit",
+    "role": "state",
+    "todo": "done",
+    "loads": "all",
+    "why": "goes: the one table shows its own states"
+  },
+  "surfaces/Time/Time.tsx#Time:datatable:2": {
+    "what": "Zeiteinträge",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "time_list for the chosen span; the board and the week read the same filter"
+  },
+  "surfaces/Time/Unbilled.tsx#HeldList:rows:1": {
+    "what": "drafts kept back",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few drafts with their acts"
+  },
+  "surfaces/Time/Unbilled.tsx#Unbilled:table:1": {
+    "what": "hours to bill, by customer",
+    "role": "editor",
+    "todo": "move",
+    "loads": "all",
+    "why": "groups with ticks that make the invoice: `pick`"
+  },
+  "surfaces/Time/WeekGrid.tsx#WeekGrid:table:1": {
+    "what": "the week being typed",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "fields, one column per day"
+  },
+  "surfaces/Time/Time.tsx#pz-rows:seen": {
+    "what": "hours on a phone",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "the phone form of the table: draws `list.rows`"
+  },
+  "surfaces/Time/Retainers.tsx#pz-rows:seen": {
+    "what": "mandates on a phone",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "the phone form of the table: draws `list.rows`"
+  },
+  "surfaces/Time/Unbilled.tsx#pz-rows:seen": {
+    "what": "hours to bill on a phone",
+    "role": "main",
+    "todo": "move",
+    "loads": "all",
+    "why": "the phone form of the table: draws `list.rows`"
+  }
+}

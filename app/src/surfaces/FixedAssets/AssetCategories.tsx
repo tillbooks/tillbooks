@@ -22,28 +22,30 @@ import { VOCABULARY } from '../../components/icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
-import { isErr, type Err } from '../../lib/client';
+import { isErr, UNREADABLE_ANSWER, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
 import { useWorkspaceId } from '../../app/workspace';
 import { formatMoney, useT } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied } from '../../components/states';
+import { EmptyState, ErrorBanner, NoWorkspaceState, isRightRefusal } from '../../components/states';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
 import { Status } from '../../components/Status';
+import { usePhone } from './usePhone';
 import { DetailDrawer } from '../../components/DetailDrawer';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { Modal } from '../../components/Modal';
 import './FixedAssets.css';
 import { ASSET_SETTINGS_HREF } from './assetSettings';
+import { takesRate, useMethodChoices, withStored } from './storedValue';
+import { AssetSetupSwitch, AssetsRefused, useBackToAnlagen } from './AnlagenPage';
 
 const AddGlyph = VOCABULARY.add.glyph;
-
-const DEPRECIATION_METHODS = ['straight_line', 'declining_balance', 'units_of_production', 'none'] as const;
-type Method = (typeof DEPRECIATION_METHODS)[number];
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
 const newKey = () => crypto.randomUUID();
@@ -79,11 +81,13 @@ interface Account {
   number: string;
   name: string;
   type: string;
+  archived: boolean;
 }
 interface CostCenter {
   id: string;
   code: string;
   name: string;
+  archived: boolean;
 }
 
 function parseCategories(body: unknown): Category[] | null {
@@ -128,6 +132,7 @@ function parseAccounts(body: unknown): Account[] {
       number: String(r.number ?? ''),
       name: String(r.name ?? ''),
       type: String(r.type ?? ''),
+      archived: r.archived === true,
     }))
     .filter((a) => a.id !== '');
 }
@@ -137,17 +142,18 @@ function parseCostCenters(body: unknown): CostCenter[] {
   if (!Array.isArray(rows)) return [];
   return rows
     .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
-    .map((r) => ({ id: String(r.id ?? ''), code: String(r.code ?? ''), name: String(r.name ?? '') }))
+    .map((r) => ({ id: String(r.id ?? ''), code: String(r.code ?? ''), name: String(r.name ?? ''), archived: r.archived === true }))
     .filter((c) => c.id !== '');
 }
 
 interface Draft {
   code: string;
   name: string;
-  description: string;
-  depreciationMethod: Method;
+  depreciationMethod: string;
   usefulLifeMonths: string;
   residualValuePct: string;
+  /** A fixed residual in CHF; the form shows it on a category that has one, where it wins over the percentage. */
+  residualMajor: string;
   glAssetAccountId: string;
   glAccumDeprAccountId: string;
   glDeprExpenseAccountId: string;
@@ -171,10 +177,10 @@ export function categoryRateMissing(d: { depreciationMethod: string; decliningRa
 const EMPTY_DRAFT: Draft = {
   code: '',
   name: '',
-  description: '',
   depreciationMethod: 'straight_line',
   usefulLifeMonths: '',
   residualValuePct: '',
+  residualMajor: '',
   glAssetAccountId: '',
   glAccumDeprAccountId: '',
   glDeprExpenseAccountId: '',
@@ -190,12 +196,10 @@ function draftFrom(c: Category): Draft {
   return {
     code: c.code,
     name: c.name,
-    description: c.description ?? '',
-    depreciationMethod: (DEPRECIATION_METHODS.includes(c.depreciationMethod as Method)
-      ? c.depreciationMethod
-      : 'straight_line') as Method,
+    depreciationMethod: c.depreciationMethod,
     usefulLifeMonths: c.usefulLifeMonths === null ? '' : String(c.usefulLifeMonths),
     residualValuePct: c.residualValuePct === 0 ? '' : String(c.residualValuePct),
+    residualMajor: c.residualValueRappen === null ? '' : (c.residualValueRappen / 100).toFixed(2),
     glAssetAccountId: c.glAssetAccountId,
     glAccumDeprAccountId: c.glAccumDeprAccountId,
     glDeprExpenseAccountId: c.glDeprExpenseAccountId,
@@ -208,37 +212,95 @@ function draftFrom(c: Category): Draft {
   };
 }
 
+/** Every engine field of the draft, null where empty. One mapping for create and edit. */
+function engineFields(d: Draft): Record<string, unknown> {
+  const life = d.usefulLifeMonths.trim();
+  const pct = d.residualValuePct.trim();
+  return {
+    name: d.name.trim(),
+    depreciationMethod: d.depreciationMethod,
+    usefulLifeMonths: d.depreciationMethod === 'none' || life === '' ? null : Number(life),
+    residualValuePct: pct === '' ? null : Number(pct),
+    residualValueRappen: bpOf(d.residualMajor),
+    glAssetAccountId: d.glAssetAccountId,
+    glAccumDeprAccountId: d.glAccumDeprAccountId,
+    glDeprExpenseAccountId: d.glDeprExpenseAccountId,
+    defaultCostCenterId: d.defaultCostCenterId === '' ? null : d.defaultCostCenterId,
+    decliningRateBp: takesRate(d.depreciationMethod) ? bpOf(d.decliningRatePct) : null,
+    vatPropertyKind: d.vatPropertyKind === '' ? null : d.vatPropertyKind,
+    saldoRateBp: bpOf(d.saldoRatePct),
+    estvClass: d.estvClass.trim() === '' ? null : d.estvClass.trim(),
+    taxMaxRateBp: bpOf(d.taxMaxRatePct),
+  };
+}
+
+/** The `asset_category_update` patch: only what the person changed, null where they cleared it. */
+export function categoryPatch(d: Draft, before: Draft): Record<string, unknown> {
+  const was = engineFields(before);
+  return Object.fromEntries(Object.entries(engineFields(d)).filter(([key, value]) => value !== was[key]));
+}
+
 export function AssetCategories() {
   const t = useT();
+  const back = useBackToAnlagen();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
 
   const [categories, setCategories] = useState<Category[]>([]);
   const [search, setSearch] = useState('');
-  const shown = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return needle === '' ? categories : categories.filter((r) => `${r.code + ' ' + r.name}`.toLowerCase().includes(needle));
-  }, [categories, search]);
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback((r: Category) => needle === '' || `${r.code} ${r.name}`.toLowerCase().includes(needle), [needle]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
   const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const [denied, setDenied] = useState(false);
+  const [failed, setFailed] = useState<Err | null>(null);
   const [writeError, setWriteError] = useState<Err | null>(null);
   const [drawer, setDrawer] = useState<'closed' | 'create' | string>('closed');
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const kept = useKeptForm(workspaceId, 'assets.category.new', { onAct: () => setWriteError(null) });
+  const [newDraft, setNewDraft] = useKept<Draft>(kept, 'draft', EMPTY_DRAFT);
+  const [editDraft, setEditDraft] = useState<Draft>(EMPTY_DRAFT);
+  const creating = drawer === 'create';
+  const draft = creating ? newDraft : editDraft;
+  const setDraft = creating ? setNewDraft : setEditDraft;
+  /** The category as it was read when its drawer opened. */
+  const [editBefore, setBefore] = useState<Draft>(EMPTY_DRAFT);
+  const before = creating ? EMPTY_DRAFT : editBefore;
+  const methods = useMethodChoices(workspaceId);
   const [archiving, setArchiving] = useState<Category | null>(null);
 
   const canWrite = can(CAP.manageMasterData);
 
-  const assetAccounts = useMemo(() => accounts.filter((a) => a.type === 'asset'), [accounts]);
-  const contraAccounts = useMemo(
-    () => accounts.filter((a) => a.type === 'asset' || a.type === 'liability'),
-    [accounts],
-  );
-  const expenseAccounts = useMemo(() => accounts.filter((a) => a.type === 'expense'), [accounts]);
+  /** A picker over accounts or cost centres: the live choices, plus the stored one under its own name. */
+  const recordField = (key: 'glAssetAccountId' | 'glAccumDeprAccountId' | 'glDeprExpenseAccountId' | 'defaultCostCenterId', id: string, label: string, none: string, types: readonly string[] | null) => {
+    const rows = types === null ? costCenters.map((c) => ({ ...c, number: c.code, type: '' })) : accounts;
+    const nameOf = (value: string) => {
+      const row = rows.find((r) => r.id === value);
+      return row === undefined ? t('assets.form.stored.unlisted') : `${row.number} ${row.name}`;
+    };
+    const chosen = rows.find((r) => r.id === draft[key]);
+    const info = chosen?.archived === true ? t('assets.status.archived') : chosen !== undefined && types !== null && !types.includes(chosen.type) ? t('errors.invalid_account_type') : undefined;
+    return (
+      <Field label={label} id={id} {...(info === undefined ? {} : { info })}>
+        <Select
+          id={id}
+          value={draft[key]}
+          onChange={(value) => setDraft({ ...draft, [key]: value })}
+          options={withStored(
+            [
+              { value: '', label: none },
+              ...rows.filter((r) => !r.archived && (types === null || types.includes(r.type))).map((r) => ({ value: r.id, label: `${r.number} ${r.name}` })),
+            ],
+            [before[key], draft[key]],
+            nameOf,
+          )}
+          ariaLabel={label}
+        />
+      </Field>
+    );
+  };
+  const methodOff = methods.reason(draft.depreciationMethod);
 
   const load = useCallback(async () => {
     if (workspaceId === null) {
@@ -246,22 +308,20 @@ export function AssetCategories() {
       return;
     }
     setLoading(true);
-    setFailed(false);
-    setDenied(false);
+    setFailed(null);
     const [listed, accts, ccs] = await Promise.all([
       client.call('asset_category_list', { workspaceId, ...(showArchived ? {} : { active: true }) }),
-      client.call('list_accounts', { workspaceId }),
-      client.call('list_cost_centers', { workspaceId }),
+      client.call('list_accounts', { workspaceId, includeArchived: true }),
+      client.call('list_cost_centers', { workspaceId, includeArchived: true }),
     ]);
     if (isErr(listed.body)) {
-      if (listed.body.error === 'permission_denied' || listed.status === 403) setDenied(true);
-      else setFailed(true);
+      setFailed(listed.body);
       setLoading(false);
       return;
     }
     const parsed = parseCategories(listed.body);
     if (parsed === null) {
-      setFailed(true);
+      setFailed(UNREADABLE_ANSWER);
       setLoading(false);
       return;
     }
@@ -292,47 +352,28 @@ export function AssetCategories() {
 
   const openCreate = () => {
     setWriteError(null);
-    setDraft(EMPTY_DRAFT);
     setDrawer('create');
   };
   const openEdit = (c: Category) => {
     setWriteError(null);
-    setDraft(draftFrom(c));
+    setEditDraft(draftFrom(c));
+    setBefore(draftFrom(c));
     setDrawer(c.id);
   };
   const closeDrawer = () => setDrawer('closed');
 
   const submit = useCallback(async () => {
-    const life = draft.usefulLifeMonths.trim();
-    const pct = draft.residualValuePct.trim();
-    const shared = {
-      name: draft.name.trim(),
-      description: draft.description.trim() === '' ? undefined : draft.description.trim(),
-      depreciationMethod: draft.depreciationMethod,
-      usefulLifeMonths: draft.depreciationMethod === 'none' || life === '' ? undefined : Number(life),
-      residualValuePct: pct === '' ? undefined : Number(pct),
-      glAssetAccountId: draft.glAssetAccountId,
-      glAccumDeprAccountId: draft.glAccumDeprAccountId,
-      glDeprExpenseAccountId: draft.glDeprExpenseAccountId,
-      defaultCostCenterId: draft.defaultCostCenterId === '' ? undefined : draft.defaultCostCenterId,
-    };
-    // D241: the rates and the VAT and tax facts. A create names only what is set; an edit sends each, null to clear.
-    const extra: Record<string, unknown> = {
-      decliningRateBp: draft.depreciationMethod === 'declining_balance' ? bpOf(draft.decliningRatePct) : null,
-      vatPropertyKind: draft.vatPropertyKind === '' ? null : draft.vatPropertyKind,
-      saldoRateBp: bpOf(draft.saldoRatePct),
-      estvClass: draft.estvClass.trim() === '' ? null : draft.estvClass.trim(),
-      taxMaxRateBp: bpOf(draft.taxMaxRatePct),
-    };
     let ok = false;
     if (drawer === 'create') {
-      const set = Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== null));
-      ok = await write('asset_category_create', { code: draft.code.trim(), ...shared, ...set, idempotencyKey: newKey() });
+      // A create names only what is set.
+      const set = Object.fromEntries(Object.entries(engineFields(draft)).filter(([, v]) => v !== null));
+      ok = await write('asset_category_create', { idempotencyKey: kept.key(), code: draft.code.trim(), ...set });
     } else {
-      ok = await write('asset_category_update', { categoryId: drawer, patch: { ...shared, ...extra }, idempotencyKey: newKey() });
+      const patch = categoryPatch(draft, before);
+      ok = Object.keys(patch).length === 0 || (await write('asset_category_update', { categoryId: drawer, patch, idempotencyKey: newKey() }));
     }
     if (ok) closeDrawer();
-  }, [write, draft, drawer]);
+  }, [write, draft, before, drawer, kept]);
 
   const confirmArchive = useCallback(async () => {
     if (archiving === null) return;
@@ -346,52 +387,55 @@ export function AssetCategories() {
     return `${(c.residualValuePct / 100).toFixed(c.residualValuePct % 100 === 0 ? 0 : 2)} %`;
   };
 
+  const phone = usePhone();
   const accountNumber = (id: string): string => accounts.find((a) => a.id === id)?.number ?? '';
   // STOP 3 (35): a column no row fills is reserved room (D214), so Satz and Restwert show only while a row uses them.
   const anyRate = categories.some((c) => c.decliningRateBp !== null);
   const anyResidual = categories.some((c) => residualLabel(c) !== '-' && residualLabel(c) !== '');
-  const columns: DataTableColumn<Category>[] = ([
-    { key: 'code', header: t('assets.categories.col.code'), render: (c) => <span className="fa-code">{c.code}</span> },
+  const everyColumn = useMemo<TableColumn<Category>[]>(() => ([
+    { key: 'code', header: t('assets.categories.col.code'), name: true, render: (c) => <span className="fa-code">{c.code}</span> },
     {
       key: 'name',
       header: t('assets.categories.col.name'),
+      name: true,
       fill: true,
       render: (c) => (
-        <span title={c.name}>
-          {c.name}
-        </span>
+        <>
+          <span className="fa-lead" title={c.name}>
+            {c.name}
+          </span>
+          {/* In use is the rule, so only what is not says so. */}
+          {!c.active && <span className="fa-state"> <Status kind="inactive" label={t('assets.categories.archived')} /></span>}
+        </>
       ),
     },
     // STOP 3 (33): the account pair is what a category is for in the books.
-    { key: 'account', header: t('assets.categories.col.account'), render: (c) => <span className="fa-code">{accountNumber(c.glAssetAccountId)}</span> },
-    { key: 'accumAccount', header: t('assets.categories.col.accumAccount'), render: (c) => <span className="fa-code">{accountNumber(c.glAccumDeprAccountId)}</span> },
-    { key: 'method', header: t('assets.categories.col.method'), render: (c) => t(`assets.method.${c.depreciationMethod}`) },
+    { key: 'account', header: t('assets.categories.col.account'), kind: 'category', value: (c) => accountNumber(c.glAssetAccountId), render: (c) => <span className="fa-code">{accountNumber(c.glAssetAccountId)}</span> },
+    { key: 'accumAccount', header: t('assets.categories.col.accumAccount'), kind: 'category', value: (c) => accountNumber(c.glAccumDeprAccountId), render: (c) => <span className="fa-code">{accountNumber(c.glAccumDeprAccountId)}</span> },
+    { key: 'method', header: t('assets.categories.col.method'), kind: 'category', value: (c) => t(`assets.method.${c.depreciationMethod}`), render: (c) => t(`assets.method.${c.depreciationMethod}`) },
     {
       key: 'life',
       header: t('assets.categories.col.life'),
-      numeric: true,
+      kind: 'number',
+      value: (c) => c.usefulLifeMonths,
       render: (c) => (c.usefulLifeMonths === null ? '-' : c.usefulLifeMonths),
     },
     {
       key: 'rate',
       header: t('assets.categories.col.rate'),
-      numeric: true,
+      kind: 'number',
+      value: (c) => (c.decliningRateBp === null ? null : c.decliningRateBp / 100),
       render: (c) => (c.decliningRateBp === null ? '-' : `${c.decliningRateBp / 100} %`),
     },
-    { key: 'residual', header: t('assets.categories.col.residual'), numeric: true, render: (c) => residualLabel(c) },
-  ] as DataTableColumn<Category>[]).filter((col) => (col.key !== 'rate' || anyRate) && (col.key !== 'residual' || anyResidual));
-  columns.push(
-    {
-      key: 'status',
-      header: t('assets.categories.col.status'),
-      render: (c) => (
-        <Status
-          kind={c.active ? 'success' : 'inactive'}
-          label={c.active ? t('assets.categories.active') : t('assets.categories.archived')}
-        />
-      ),
-    },
+    // Franc amounts and percents stand in one column, so it has a funnel and no sort.
+    { key: 'residual', header: t('assets.categories.col.residual'), kind: 'category', align: 'end', sortable: false, value: (c) => (residualLabel(c) === '-' ? null : residualLabel(c)), render: (c) => residualLabel(c) },
+  ] as TableColumn<Category>[]).filter((col) => (col.key !== 'rate' || anyRate) && (col.key !== 'residual' || anyResidual)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [t, accounts, anyRate, anyResidual],
   );
+  // A phone row is the name, its rate and its code; the rest stands with its words in the opened category.
+  const columns = useMemo(() => (phone ? everyColumn.filter((col) => ['name', 'code', 'rate'].includes(col.key)) : everyColumn), [phone, everyColumn]);
+  const list = useTableList<Category>({ id: 'asset-categories', columns, rows: categories, rowKey: (c) => c.id, loads: 'all', keep });
 
   // K-21: the row opens the category's edit drawer; archiving sits behind the one quiet overflow.
   const categoryActions = (c: Category): OverflowMenuItem[] =>
@@ -410,24 +454,25 @@ export function AssetCategories() {
       : [];
 
   if (workspaceId === null) return <NoWorkspaceState body={t('assets.categories.noWorkspace')} />;
-  if (denied) return <PermissionDenied title={t('assets.categories.title')} />;
+  if (failed !== null && isRightRefusal(failed)) return <AssetsRefused title={t('assets.setup.title')} aside={<AssetSetupSwitch page="categories" />} back={back} error={failed} />;
 
   return (
     <div className="fa">
       <SurfaceHeader
-        title={t('assets.categories.title')}
-        settingsHref={ASSET_SETTINGS_HREF}
-        settingsContext={t('assets.settings.context')}
+        title={t('assets.setup.title')}
+        titleAside={<AssetSetupSwitch page="categories" />}
+        back={back}
         help={<SurfaceHelp surface="FixedAssets" />}
+        {...(loading || failed !== null ? {} : list.count)}
         actions={
           <>
+            <TableGear allHref={ASSET_SETTINGS_HREF} />
             <button type="button" className="btn btn--secondary" onClick={openCreate} disabled={!canWrite}>
               <AddGlyph size={16} aria-hidden="true" />
               {t('assets.categories.new')}
             </button>
           </>
         }
-        count={shown.length}
       />
 
       <FilterBar
@@ -446,13 +491,11 @@ export function AssetCategories() {
         ]}
       />
 
-      {failed ? (
-        <ErrorBanner message={t('assets.categories.error.transport')} onRetry={() => void load()} />
+      {failed !== null ? (
+        <ErrorBanner error={failed} context="read" message={t('assets.categories.error.transport')} onRetry={() => void load()} />
       ) : (
         <DataTable
-          columns={columns}
-          rows={shown}
-          rowKey={(c) => c.id}
+          list={list}
           caption={t('assets.categories.title')}
           loading={loading}
           rowClassName={(c) => (c.active ? undefined : 'fa-row-archived')}
@@ -461,7 +504,26 @@ export function AssetCategories() {
                 onRowClick: openEdit,
                 rowLabel: (c: Category) => t('assets.categories.rowOpen', { code: c.code, name: c.name }),
               }
-            : {})}
+            : phone
+              ? {
+                  // Without the right to edit there is no form to open, so the row opens its facts.
+                  expand: {
+                    label: (c: Category) => t('assets.categories.rowOpen', { code: c.code, name: c.name }),
+                    render: (c: Category) => (
+                      <dl className="fa-run-facts">
+                        {everyColumn
+                          .filter((col) => !columns.includes(col))
+                          .map((col) => (
+                            <div key={col.key} className="fa-run-fact">
+                              <dt>{col.header}</dt>
+                              <dd>{col.render?.(c)}</dd>
+                            </div>
+                          ))}
+                      </dl>
+                    ),
+                  },
+                }
+              : {})}
           rowActions={categoryActions}
           rowActionsLabel={(c) => t('assets.categories.rowActionsFor', { code: c.code })}
           emptyState={
@@ -479,6 +541,7 @@ export function AssetCategories() {
         onClose={closeDrawer}
         title={drawer === 'create' ? t('assets.categories.form.createTitle') : t('assets.categories.form.editTitle')}
         closeLabel={t('assets.common.close')}
+        {...(creating ? { kept } : {})}
         footer={
           <>
             <button type="button" className="btn btn--ghost" onClick={closeDrawer}>
@@ -503,12 +566,12 @@ export function AssetCategories() {
           <Field label={t('assets.categories.field.name')} id="fa-name">
             <input className="field" id="fa-name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
           </Field>
-          <Field label={t('assets.categories.field.method')} id="fa-method">
+          <Field label={t('assets.categories.field.method')} id="fa-method" {...(methodOff === undefined ? {} : { info: methodOff })}>
             <Select
               id="fa-method"
               value={draft.depreciationMethod}
-              onChange={(value) => setDraft({ ...draft, depreciationMethod: value as Method })}
-              options={DEPRECIATION_METHODS.map((m) => ({ value: m, label: t(`assets.method.${m}`) }))}
+              onChange={(value) => setDraft({ ...draft, depreciationMethod: value })}
+              options={methods.options([before.depreciationMethod, draft.depreciationMethod])}
               ariaLabel={t('assets.categories.field.method')}
             />
           </Field>
@@ -523,7 +586,7 @@ export function AssetCategories() {
               />
             </Field>
           )}
-          {draft.depreciationMethod === 'declining_balance' && (
+          {takesRate(draft.depreciationMethod) && (
             <Field
               label={t('assets.form.field.decliningRate')}
               id="fa-cat-rate"
@@ -541,68 +604,39 @@ export function AssetCategories() {
               />
             </Field>
           )}
-          <Field
-            label={t('assets.categories.field.residualPct')}
-            id="fa-residual"
-            info={t('assets.categories.field.residualHint')}
-          >
-            <input className="field"
+          {(before.residualMajor !== '' || (creating && kept.stands('residual', draft.residualMajor !== ''))) && (
+            <Field label={t('assets.form.field.residual')} id="fa-residual-chf" size="amount">
+              <input
+                className="field"
+                id="fa-residual-chf"
+                type="number"
+                min={0}
+                step="0.01"
+                value={draft.residualMajor}
+                onChange={(e) => setDraft({ ...draft, residualMajor: e.target.value })}
+              />
+            </Field>
+          )}
+          {(draft.residualMajor === '' || (creating ? kept.stands('residualPct', draft.residualValuePct !== '') : draft.residualValuePct !== before.residualValuePct)) && (
+            <Field
+              label={t('assets.categories.field.residualPct')}
               id="fa-residual"
-              type="number"
-              min={0}
-              max={10000}
-              value={draft.residualValuePct}
-              onChange={(e) => setDraft({ ...draft, residualValuePct: e.target.value })}
-            />
-          </Field>
-          <Field label={t('assets.categories.field.assetAccount')} id="fa-asset">
-            <Select
-              id="fa-asset"
-              value={draft.glAssetAccountId}
-              onChange={(value) => setDraft({ ...draft, glAssetAccountId: value })}
-              options={[
-                { value: '', label: t('assets.categories.field.choose') },
-                ...assetAccounts.map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
-              ]}
-              ariaLabel={t('assets.categories.field.assetAccount')}
-            />
-          </Field>
-          <Field label={t('assets.categories.field.accumAccount')} id="fa-accum">
-            <Select
-              id="fa-accum"
-              value={draft.glAccumDeprAccountId}
-              onChange={(value) => setDraft({ ...draft, glAccumDeprAccountId: value })}
-              options={[
-                { value: '', label: t('assets.categories.field.choose') },
-                ...contraAccounts.map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
-              ]}
-              ariaLabel={t('assets.categories.field.accumAccount')}
-            />
-          </Field>
-          <Field label={t('assets.categories.field.expenseAccount')} id="fa-expense">
-            <Select
-              id="fa-expense"
-              value={draft.glDeprExpenseAccountId}
-              onChange={(value) => setDraft({ ...draft, glDeprExpenseAccountId: value })}
-              options={[
-                { value: '', label: t('assets.categories.field.choose') },
-                ...expenseAccounts.map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
-              ]}
-              ariaLabel={t('assets.categories.field.expenseAccount')}
-            />
-          </Field>
-          <Field label={t('assets.categories.field.costCenter')} id="fa-cc">
-            <Select
-              id="fa-cc"
-              value={draft.defaultCostCenterId}
-              onChange={(value) => setDraft({ ...draft, defaultCostCenterId: value })}
-              options={[
-                { value: '', label: t('assets.categories.field.none') },
-                ...costCenters.map((c) => ({ value: c.id, label: `${c.code} ${c.name}` })),
-              ]}
-              ariaLabel={t('assets.categories.field.costCenter')}
-            />
-          </Field>
+              info={t('assets.categories.field.residualHint')}
+            >
+              <input className="field"
+                id="fa-residual"
+                type="number"
+                min={0}
+                max={10000}
+                value={draft.residualValuePct}
+                onChange={(e) => setDraft({ ...draft, residualValuePct: e.target.value })}
+              />
+            </Field>
+          )}
+          {recordField('glAssetAccountId', 'fa-asset', t('assets.categories.field.assetAccount'), t('assets.categories.field.choose'), ['asset'])}
+          {recordField('glAccumDeprAccountId', 'fa-accum', t('assets.categories.field.accumAccount'), t('assets.categories.field.choose'), ['asset', 'liability'])}
+          {recordField('glDeprExpenseAccountId', 'fa-expense', t('assets.categories.field.expenseAccount'), t('assets.categories.field.choose'), ['expense'])}
+          {recordField('defaultCostCenterId', 'fa-cc', t('assets.categories.field.costCenter'), t('assets.categories.field.none'), null)}
           <h3 className="fa-drawer-subtitle">{t('assets.categories.group.tax')}</h3>
           <Field label={t('assets.form.field.propertyKind')} id="fa-cat-kind">
             <Select

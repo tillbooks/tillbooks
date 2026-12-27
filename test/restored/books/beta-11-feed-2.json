@@ -1,0 +1,9 @@
+{
+  "release": "1.0.0-beta.11",
+  "what": "An invented book that the published release wrote: a settlement feed of 84 invented events in February 2031, one payout booked with its events in one entry, reversed and booked again, then a backup and a restore of the company by the same release. Every name and amount is invented; every amount is in whole francs.",
+  "schemaGeneration": 33,
+  "original": "ws_e5853567-b6ca-4664-af89-eeb8a0090541",
+  "restored": "ws_d8ea5826-c941-4c30-9806-bd3b971557fd",
+  "sqlSha256": "defc4efe1b506bb7e359e0b142caa6b23947ea094c01caf557ef31cc7317e176",
+  "bookDigest": "1080c13029885f8dcb1c3583c0ddd0ed1c04c65e7291a651015bafc3288ff34f"
+}

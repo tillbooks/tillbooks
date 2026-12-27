@@ -1,4 +1,16 @@
 import { bookToday } from '../../lib/bookDay';
+import {
+  COMPARE_PRESETS,
+  fiscalYearStartFor,
+  monthRange,
+  quarterRange,
+  untilToday,
+  yearRange,
+  type ComparePreset,
+  type DateRange,
+  type PeriodSpan,
+  type StatementVerb,
+} from '../../../../src/core/reports/statementPeriod.js';
 /**
  * The A08 read-model types and the pure helpers the Auswertungen surface renders through.
  *
@@ -17,9 +29,8 @@ import { bookToday } from '../../lib/bookDay';
  *  - A KMU class header has `debitMinor`, `creditMinor` and `closingMinor` and NO `openingMinor`
  *    (finding F6), so the header's Eröffnung cell renders a dash. A computed fourth figure would be
  *    the browser doing arithmetic on money.
- *  - A section subtotal has `compareSubtotalMinor` and NO `deltaMinor` (finding F4), so the Δ cell is
- *    blank there. Two exact integers subtract exactly and this is still stricter than it needs to be,
- *    deliberately: no displayed money figure on this surface is computed in the GUI.
+ *  - Every difference (line, section, side, group, result) comes from the engine since A08 §11, so no
+ *    displayed money figure on this surface is computed in the GUI.
  *
  * THE PARSERS ARE STRICT ON PURPOSE. A missing figure becomes `null` and the surface renders its
  * error state rather than a plausible zero. On a financial statement a plausible number is the most
@@ -34,18 +45,22 @@ export type ReportTab = 'trial' | 'balance' | 'income' | 'ledger';
 
 export const REPORT_TABS: readonly ReportTab[] = ['trial', 'balance', 'income', 'ledger'];
 
+/** The words of each comparison. */
+export const COMPARE_LABEL: Readonly<Record<ComparePreset, string>> = {
+  none: 'reports.compare.none',
+  period: 'reports.compare.priorPeriod',
+  year: 'reports.compare.priorYear',
+  // G13: drawn from the prior system's archive and named as such in the column's head.
+  archive: 'reports.compare.archive',
+};
+
 /** The MCP verb behind each tab, so a loading test can name the read it is waiting for. */
-export const VERB_FOR_TAB: Readonly<Record<ReportTab, string>> = {
+export const VERB_FOR_TAB: Readonly<Record<ReportTab, StatementVerb>> = {
   trial: 'trial_balance',
   balance: 'balance_sheet',
   income: 'income_statement',
   ledger: 'general_ledger',
 };
-
-/** The comparison presets (R-S7, G13 adds `archive`). Never two date fields: see the F3 note. */
-export type ComparePreset = 'none' | 'period' | 'year' | 'archive';
-
-export const COMPARE_PRESETS: readonly ComparePreset[] = ['none', 'period', 'year', 'archive'];
 
 /**
  * G13: the Vorsystem comparative's label object, present whenever `compareTo.source:'archive'` was
@@ -60,6 +75,23 @@ export interface Comparative {
   coveredFrom: string | null;
   coveredTo: string | null;
   unlistedNetMinor?: number;
+  /** Accounts that stand only in the archive, and what they add to the totals (never placed in a row of the report). */
+  unlisted?: ArchiveOnly;
+  unlistedAktiven?: ArchiveOnly;
+  unlistedPassiven?: ArchiveOnly;
+  /** The archive's own totals where some of its accounts have no line here. */
+  reingewinnMinor?: number;
+  aktivenMinor?: number;
+  passivenMinor?: number;
+  /** Archive lines whose account was never mapped: they belong to no side. */
+  unassignedNetMinor?: number;
+  /** How many there are: with any, the result and both sides of the Bilanz have no comparison (their net can be zero). */
+  unassignedLines?: number;
+}
+
+export interface ArchiveOnly {
+  accounts: string[];
+  amountMinor: number;
 }
 
 /** The statutory headings the engine ships in four languages. Never re-typed in a message file. */
@@ -95,9 +127,33 @@ export interface KmuGroup {
   key: string;
   labels: SectionLabels;
   accounts: string[];
+  openingMinor: number;
   debitMinor: number;
   creditMinor: number;
   closingMinor: number;
+  /** A08 §11: with a comparison, the group's own figure and difference, from the engine. */
+  compareClosingMinor?: number;
+  deltaMinor?: number;
+}
+
+/** One account whose figure differs from the independent query over the journal (A08 §11). */
+export interface MismatchedAccount {
+  account: AccountRef;
+  reportMinor: number;
+  journalMinor: number;
+  differenceMinor: number;
+}
+
+/** D331: the result of earlier fiscal years nobody closed yet. One line, no account; it counts in its class and the total. */
+export interface PriorYears {
+  labels: SectionLabels;
+  kmuClass: string;
+  openingMinor: number;
+  debitMinor: number;
+  creditMinor: number;
+  closingMinor: number;
+  compareClosingMinor?: number;
+  deltaMinor?: number;
 }
 
 export interface TrialBalanceView {
@@ -107,11 +163,15 @@ export interface TrialBalanceView {
   compareTo?: { start: string; end: string };
   baseCurrency: string;
   rows: TrialBalanceRow[];
+  priorYears?: PriorYears;
+  /** The day of the closing entry this read leaves out (D331). */
+  closingEntryDate?: string;
   groups: KmuGroup[];
-  totals: { openingMinor: number; debitMinor: number; creditMinor: number; closingMinor: number };
+  totals: { openingMinor: number; debitMinor: number; creditMinor: number; closingMinor: number; compareClosingMinor?: number; deltaMinor?: number };
   noActivity: boolean;
   reconciles: boolean;
   reconciliation: Record<string, boolean>;
+  mismatchedAccounts?: MismatchedAccount[];
 }
 
 export interface BalanceSheetLine {
@@ -134,9 +194,12 @@ export interface BalanceSheetSection {
   lines: BalanceSheetLine[];
   subtotalMinor: number;
   compareSubtotalMinor?: number;
+  subtotalDeltaMinor?: number;
 }
 
 export interface BalanceSheetView {
+  /** The day of the closing entry this read leaves out (D331). */
+  closingEntryDate?: string;
   /** G13: present when the comparison was drawn from the prior-system archive. */
   comparative?: Comparative;
   asOf: string;
@@ -147,9 +210,12 @@ export interface BalanceSheetView {
   passivenMinor: number;
   compareAktivenMinor?: number;
   comparePassivenMinor?: number;
+  aktivenDeltaMinor?: number;
+  passivenDeltaMinor?: number;
   noActivity: boolean;
   reconciles: boolean;
   reconciliation: Record<string, boolean>;
+  mismatchedAccounts?: MismatchedAccount[];
 }
 
 export interface IncomeLine {
@@ -168,6 +234,7 @@ export interface IncomeSection {
   lines: IncomeLine[];
   subtotalMinor: number;
   compareSubtotalMinor?: number;
+  subtotalDeltaMinor?: number;
 }
 
 export interface IncomeStatementView {
@@ -179,15 +246,19 @@ export interface IncomeStatementView {
   sections: IncomeSection[];
   reingewinnMinor: number;
   compareReingewinnMinor?: number;
+  reingewinnDeltaMinor?: number;
   noActivity: boolean;
   reconciles: boolean;
   reconciliation: Record<string, boolean>;
+  mismatchedAccounts?: MismatchedAccount[];
 }
 
 /** The ONE object in A08 that reaches a single journal entry. */
 export interface LedgerLine {
   date: string;
   entryId: string;
+  /** The Belegnummer; absent on an entry that has none. */
+  number?: string;
   ref: string | null;
   description: string | null;
   source: string;
@@ -197,6 +268,10 @@ export interface LedgerLine {
 }
 
 export interface GeneralLedgerView {
+  /** What the account still holds from earlier fiscal years nobody closed: left out of the opening (D331). */
+  priorYearsMinor?: number;
+  /** The day of the closing entry this read leaves out (D331). */
+  closingEntryDate?: string;
   account: AccountRef;
   /** Which way this account is expected to lean. Used for the explainer, never rendered raw. */
   naturalSide: 'debit' | 'credit';
@@ -205,10 +280,13 @@ export interface GeneralLedgerView {
   kmuClass: string;
   openingMinor: number;
   lines: LedgerLine[];
+  /** What `latest` left out: how many bookings and what they moved together. */
+  earlier?: { count: number; netMinor: number };
   closingMinor: number;
   noActivity: boolean;
   reconciles: boolean;
   reconciliation: Record<string, boolean>;
+  mismatchedAccounts?: MismatchedAccount[];
 }
 
 /** One chart row as `list_accounts` returns it, for R-S6. */
@@ -312,7 +390,18 @@ function comparative(raw: unknown): Comparative | null | undefined {
   if (coveredFrom === null && raw.coveredFrom !== null && raw.coveredFrom !== undefined) return null;
   if (coveredTo === null && raw.coveredTo !== null && raw.coveredTo !== undefined) return null;
   if (unlistedNetMinor === null) return null;
+  const totals = optionalFigures(raw, ['reingewinnMinor', 'aktivenMinor', 'passivenMinor', 'unassignedNetMinor', 'unassignedLines']);
+  if (totals === null) return null;
+  const only: Partial<Record<'unlisted' | 'unlistedAktiven' | 'unlistedPassiven', ArchiveOnly>> = {};
+  for (const key of ['unlisted', 'unlistedAktiven', 'unlistedPassiven'] as const) {
+    const value = raw[key];
+    if (value === undefined) continue;
+    if (!isRecord(value) || typeof value.amountMinor !== 'number' || !Array.isArray(value.accounts)) return null;
+    only[key] = { amountMinor: value.amountMinor, accounts: value.accounts.filter((a): a is string => typeof a === 'string') };
+  }
   return {
+    ...totals,
+    ...only,
     source: 'archive',
     status,
     system,
@@ -320,6 +409,55 @@ function comparative(raw: unknown): Comparative | null | undefined {
     coveredTo,
     ...(unlistedNetMinor === undefined ? {} : { unlistedNetMinor }),
   };
+}
+
+/** The named accounts of a failed check. Absent stays absent; a malformed list fails the parse. */
+function mismatched(value: unknown): MismatchedAccount[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return null;
+  const out: MismatchedAccount[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw)) return null;
+    const account = accountRef(raw.account);
+    const reportMinor = num(raw.reportMinor);
+    const journalMinor = num(raw.journalMinor);
+    const differenceMinor = num(raw.differenceMinor);
+    if (account === null || reportMinor === null || journalMinor === null || differenceMinor === null) return null;
+    out.push({ account, reportMinor, journalMinor, differenceMinor });
+  }
+  return out;
+}
+
+/** Optional figures by name: null when one is there and is not a number, else only the ones that are there. */
+function optionalFigures<K extends string>(raw: Record<string, unknown>, keys: readonly K[]): Partial<Record<K, number>> | null {
+  const out: Partial<Record<K, number>> = {};
+  for (const key of keys) {
+    const value = optionalNum(raw[key]);
+    if (value === null) return null;
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+function priorYearsOf(raw: unknown): PriorYears | null | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) return null;
+  const name = labels(raw.labels);
+  const kmuClass = str(raw.kmuClass);
+  const openingMinor = num(raw.openingMinor);
+  const debitMinor = num(raw.debitMinor);
+  const creditMinor = num(raw.creditMinor);
+  const closingMinor = num(raw.closingMinor);
+  const compared = optionalFigures(raw, ['compareClosingMinor', 'deltaMinor']);
+  if (name === null || kmuClass === null || compared === null) return null;
+  if (openingMinor === null || debitMinor === null || creditMinor === null || closingMinor === null) return null;
+  return { labels: name, kmuClass, openingMinor, debitMinor, creditMinor, closingMinor, ...compared };
+}
+
+/** The day of the closing entry a report leaves out (D331), null when it cannot be read. */
+function leftOutDate(body: Record<string, unknown>): string | null | undefined {
+  const raw = body.closingEntryLeftOut;
+  return raw === undefined ? undefined : isRecord(raw) ? str(raw.date) : null;
 }
 
 export function parseTrialBalance(body: Record<string, unknown>): TrialBalanceView | null {
@@ -337,6 +475,9 @@ export function parseTrialBalance(body: Record<string, unknown>): TrialBalanceVi
   if (openingMinor === null || debitMinor === null || creditMinor === null || closingMinor === null) {
     return null;
   }
+  const totalsCompare = optionalFigures(totalsRaw, ['compareClosingMinor', 'deltaMinor']);
+  const named = mismatched(body.mismatchedAccounts);
+  if (totalsCompare === null || named === null) return null;
 
   if (!Array.isArray(body.rows) || !Array.isArray(body.groups)) return null;
   const rows: TrialBalanceRow[] = [];
@@ -370,11 +511,12 @@ export function parseTrialBalance(body: Record<string, unknown>): TrialBalanceVi
     if (!isRecord(raw)) return null;
     const key = str(raw.key);
     const groupLabels = labels(raw.labels);
+    const opening = num(raw.openingMinor);
     const debit = num(raw.debitMinor);
     const credit = num(raw.creditMinor);
     const closing = num(raw.closingMinor);
     if (key === null || groupLabels === null) return null;
-    if (debit === null || credit === null || closing === null) return null;
+    if (opening === null || debit === null || credit === null || closing === null) return null;
     if (!Array.isArray(raw.accounts)) return null;
     const accounts: string[] = [];
     for (const account of raw.accounts) {
@@ -382,9 +524,15 @@ export function parseTrialBalance(body: Record<string, unknown>): TrialBalanceVi
       if (number === null) return null;
       accounts.push(number);
     }
-    groups.push({ key, labels: groupLabels, accounts, debitMinor: debit, creditMinor: credit, closingMinor: closing });
+    const compared = optionalFigures(raw, ['compareClosingMinor', 'deltaMinor']);
+    if (compared === null) return null;
+    groups.push({ key, labels: groupLabels, accounts, openingMinor: opening, debitMinor: debit, creditMinor: credit, closingMinor: closing, ...compared });
   }
 
+  const priorYears = priorYearsOf(body.priorYears);
+  if (priorYears === null) return null;
+  const closingEntryDate = leftOutDate(body);
+  if (closingEntryDate === null) return null;
   const compareTo = body.compareTo === undefined ? undefined : window(body.compareTo);
   if (compareTo === null) return null;
   const cmp = comparative(body.comparative);
@@ -396,11 +544,14 @@ export function parseTrialBalance(body: Record<string, unknown>): TrialBalanceVi
     ...(cmp === undefined ? {} : { comparative: cmp }),
     baseCurrency,
     rows,
+    ...(priorYears === undefined ? {} : { priorYears }),
+    ...(closingEntryDate === undefined ? {} : { closingEntryDate }),
     groups,
-    totals: { openingMinor, debitMinor, creditMinor, closingMinor },
+    totals: { openingMinor, debitMinor, creditMinor, closingMinor, ...totalsCompare },
     noActivity: body.noActivity,
     reconciles: body.reconciles,
     reconciliation,
+    ...(named === undefined ? {} : { mismatchedAccounts: named }),
   };
 }
 
@@ -414,10 +565,15 @@ export function parseBalanceSheet(body: Record<string, unknown>): BalanceSheetVi
   const compareAktivenMinor = optionalNum(body.compareAktivenMinor);
   const comparePassivenMinor = optionalNum(body.comparePassivenMinor);
   if (asOf === null || baseCurrency === null || reconciliation === null) return null;
+  const closingEntryDate = leftOutDate(body);
+  if (closingEntryDate === null) return null;
   if (aktivenMinor === null || passivenMinor === null || compareTo === null) return null;
   if (compareAktivenMinor === null || comparePassivenMinor === null) return null;
   if (typeof body.noActivity !== 'boolean' || typeof body.reconciles !== 'boolean') return null;
   if (!Array.isArray(body.sections)) return null;
+  const deltas = optionalFigures(body, ['aktivenDeltaMinor', 'passivenDeltaMinor']);
+  const named = mismatched(body.mismatchedAccounts);
+  if (deltas === null || named === null) return null;
 
   const sections: BalanceSheetSection[] = [];
   for (const raw of body.sections) {
@@ -430,7 +586,8 @@ export function parseBalanceSheet(body: Record<string, unknown>): BalanceSheetVi
     const compareSubtotalMinor = optionalNum(raw.compareSubtotalMinor);
     if (key === null || sectionLabels === null || cite === null || subtotalMinor === null) return null;
     if (side !== 'aktiven' && side !== 'passiven') return null;
-    if (compareSubtotalMinor === null) return null;
+    const subtotalDeltaMinor = optionalNum(raw.subtotalDeltaMinor);
+    if (compareSubtotalMinor === null || subtotalDeltaMinor === null) return null;
     if (!Array.isArray(raw.lines)) return null;
 
     const lines: BalanceSheetLine[] = [];
@@ -468,6 +625,7 @@ export function parseBalanceSheet(body: Record<string, unknown>): BalanceSheetVi
       lines,
       subtotalMinor,
       ...(compareSubtotalMinor === undefined ? {} : { compareSubtotalMinor }),
+      ...(subtotalDeltaMinor === undefined ? {} : { subtotalDeltaMinor }),
     });
   }
 
@@ -479,13 +637,16 @@ export function parseBalanceSheet(body: Record<string, unknown>): BalanceSheetVi
     ...(cmpB === undefined ? {} : { comparative: cmpB }),
     baseCurrency,
     sections,
+    ...(closingEntryDate === undefined ? {} : { closingEntryDate }),
     aktivenMinor,
     passivenMinor,
     ...(compareAktivenMinor === undefined ? {} : { compareAktivenMinor }),
     ...(comparePassivenMinor === undefined ? {} : { comparePassivenMinor }),
+    ...deltas,
     noActivity: body.noActivity,
     reconciles: body.reconciles,
     reconciliation,
+    ...(named === undefined ? {} : { mismatchedAccounts: named }),
   };
 }
 
@@ -500,6 +661,9 @@ export function parseIncomeStatement(body: Record<string, unknown>): IncomeState
   if (reconciliation === null || compareTo === null || compareReingewinnMinor === null) return null;
   if (typeof body.noActivity !== 'boolean' || typeof body.reconciles !== 'boolean') return null;
   if (!Array.isArray(body.sections)) return null;
+  const deltas = optionalFigures(body, ['reingewinnDeltaMinor']);
+  const named = mismatched(body.mismatchedAccounts);
+  if (deltas === null || named === null) return null;
 
   const sections: IncomeSection[] = [];
   for (const raw of body.sections) {
@@ -512,7 +676,8 @@ export function parseIncomeStatement(body: Record<string, unknown>): IncomeState
     const compareSubtotalMinor = optionalNum(raw.compareSubtotalMinor);
     if (key === null || sectionLabels === null || cite === null || subtotalMinor === null) return null;
     if (nature !== 'revenue' && nature !== 'expense' && nature !== 'mixed') return null;
-    if (compareSubtotalMinor === null) return null;
+    const subtotalDeltaMinor = optionalNum(raw.subtotalDeltaMinor);
+    if (compareSubtotalMinor === null || subtotalDeltaMinor === null) return null;
     if (!Array.isArray(raw.lines)) return null;
 
     const lines: IncomeLine[] = [];
@@ -542,6 +707,7 @@ export function parseIncomeStatement(body: Record<string, unknown>): IncomeState
       lines,
       subtotalMinor,
       ...(compareSubtotalMinor === undefined ? {} : { compareSubtotalMinor }),
+      ...(subtotalDeltaMinor === undefined ? {} : { subtotalDeltaMinor }),
     });
   }
 
@@ -555,9 +721,11 @@ export function parseIncomeStatement(body: Record<string, unknown>): IncomeState
     sections,
     reingewinnMinor,
     ...(compareReingewinnMinor === undefined ? {} : { compareReingewinnMinor }),
+    ...deltas,
     noActivity: body.noActivity,
     reconciles: body.reconciles,
     reconciliation,
+    ...(named === undefined ? {} : { mismatchedAccounts: named }),
   };
 }
 
@@ -590,10 +758,27 @@ export function parseGeneralLedger(body: Record<string, unknown>): GeneralLedger
     if (date === null || entryId === null || source === null) return null;
     if (ref === undefined || description === undefined) return null;
     if (debitMinor === null || creditMinor === null || runningMinor === null) return null;
-    lines.push({ date, entryId, ref, description, source, debitMinor, creditMinor, runningMinor });
+    const number = raw.number === undefined || raw.number === null ? undefined : str(raw.number);
+    if (number === null) return null;
+    lines.push({ date, entryId, ...(number === undefined ? {} : { number }), ref, description, source, debitMinor, creditMinor, runningMinor });
   }
 
+  let earlier: { count: number; netMinor: number } | undefined;
+  if (body.earlier !== undefined) {
+    if (!isRecord(body.earlier)) return null;
+    const count = num(body.earlier.count);
+    const netMinor = num(body.earlier.netMinor);
+    if (count === null || netMinor === null) return null;
+    earlier = { count, netMinor };
+  }
+
+  const priorYearsMinor = optionalNum(body.priorYearsMinor);
+  const closingEntryDate = leftOutDate(body);
+  if (priorYearsMinor === null || closingEntryDate === null) return null;
+
   return {
+    ...(priorYearsMinor === undefined ? {} : { priorYearsMinor }),
+    ...(closingEntryDate === undefined ? {} : { closingEntryDate }),
     account,
     naturalSide,
     period,
@@ -601,6 +786,7 @@ export function parseGeneralLedger(body: Record<string, unknown>): GeneralLedger
     kmuClass,
     openingMinor,
     lines,
+    ...(earlier === undefined ? {} : { earlier }),
     closingMinor,
     noActivity: body.noActivity,
     reconciles: body.reconciles,
@@ -648,32 +834,6 @@ export function parseArtifact(body: Record<string, unknown>): ExportArtifact | n
 
 // --- calendar arithmetic, and nothing else ----------------------------------------------------------
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-
-/** Whether a string is a real calendar day, so a hand-edited URL never reaches the engine (R16). */
-export function isIsoDate(value: string): boolean {
-  if (!ISO_DATE.test(value)) return false;
-  const parsed = new Date(`${value}T00:00:00.000Z`);
-  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
-}
-
-function shiftDays(isoDate: string, days: number): string {
-  const d = new Date(`${isoDate}T00:00:00.000Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
-/** The same calendar day one year earlier. 29 February lands on 28 February, as the engine's would. */
-function yearBefore(isoDate: string): string {
-  const [year, month, day] = isoDate.split('-');
-  const earlier = `${String(Number(year) - 1)}-${month}-${day}`;
-  return isIsoDate(earlier) ? earlier : shiftDays(isoDate, -365);
-}
-
-export function dayBefore(isoDate: string): string {
-  return shiftDays(isoDate, -1);
-}
-
 /** Today as an ISO date. Used for the default period end, never for a figure. */
 export function todayIso(now: Date = new Date()): string {
   return bookToday(now); // the book's day (engine-book-day EBD-7)
@@ -686,57 +846,65 @@ export function todayIso(now: Date = new Date()): string {
  * 01-01. A workspace whose year starts in July would otherwise open every report on a window that
  * means nothing to it, and the figure on screen would be right about a period nobody asked for.
  */
-export function defaultPeriod(fiscalYearStart: string, today: string = todayIso()): { from: string; to: string } {
-  const monthDay = /^\d{2}-\d{2}$/.test(fiscalYearStart) ? fiscalYearStart : '01-01';
-  const year = Number(today.slice(0, 4));
-  const startThisYear = `${String(year)}-${monthDay}`;
-  const from = today >= startThisYear ? startThisYear : `${String(year - 1)}-${monthDay}`;
-  return { from, to: today };
+export function defaultPeriod(fiscalYearStart: string, today: string = todayIso()): DateRange {
+  return { from: fiscalYearStartFor(today, fiscalYearStart), to: today };
 }
 
-/**
- * The comparison window a preset produces for the two PERIOD statements.
- *
- * "Vorperiode" is the window of equal length immediately before; "Vorjahr" is the same window one
- * year earlier. On the Saldenbilanz the engine reads only `periodEnd` and computes a cumulative
- * closing balance at it (finding F3), which is exactly why this is a preset and not two fields: an
- * operator typing a start date here would be typing a value the engine discards.
- */
-export function comparePeriodFor(
-  preset: ComparePreset,
-  from: string,
-  to: string,
-): { periodStart: string; periodEnd: string } | null {
-  if (preset === 'none') return null;
-  // G13's `archive` preset compares the SAME window one year earlier, drawn from the prior-system
-  // archive rather than the live ledger; the source flag rides separately (`compareSourceFor`).
-  if (preset === 'year' || preset === 'archive') return { periodStart: yearBefore(from), periodEnd: yearBefore(to) };
-  const periodEnd = dayBefore(from);
-  const lengthDays = Math.round(
-    (Date.parse(`${to}T00:00:00.000Z`) - Date.parse(`${from}T00:00:00.000Z`)) / 86400000,
-  );
-  return { periodStart: shiftDays(periodEnd, -lengthDays), periodEnd };
+/** The preset a URL parameter names, or null when it names none. */
+export function comparePresetFrom(value: string | null): ComparePreset | null {
+  return COMPARE_PRESETS.includes(value as ComparePreset) ? (value as ComparePreset) : null;
 }
 
-/** The comparison DATE a preset produces for the Bilanz, whose `compareTo` is one `asOf`. */
-export function compareAsOfFor(preset: ComparePreset, from: string, asOf: string): string | null {
-  if (preset === 'none') return null;
-  return preset === 'year' || preset === 'archive' ? yearBefore(asOf) : dayBefore(from);
+/** The statement a URL parameter names, or null: then the saved report or `reports.start` decides. */
+export function tabFrom(value: string | null): ReportTab | null {
+  return REPORT_TABS.includes(value as ReportTab) ? (value as ReportTab) : null;
 }
 
-/** G13: the `compareTo.source` value a preset asks for, or undefined for the live default. */
-export function compareSourceFor(preset: ComparePreset): 'archive' | undefined {
-  return preset === 'archive' ? 'archive' : undefined;
+/** What a period IS, so its button says «3. Quartal 2026» and not two dates. */
+export type NamedPeriod =
+  | { kind: 'year'; year: number }
+  | { kind: 'quarter'; year: number; quarter: number }
+  | { kind: 'month'; year: number; month: number }
+  | { kind: 'custom' };
+
+/** The year, quarter or month a range is, a running one read up to today; `meant` wins where several fit (January). */
+export function namePeriod(range: DateRange, fiscalYearStart: string, today: string, meant?: PeriodSpan): NamedPeriod {
+  const same = (full: DateRange): boolean => {
+    const cut = untilToday(full, today);
+    return range.from === full.from && (range.to === cut.to || range.to === full.to);
+  };
+  const year = Number(fiscalYearStartFor(range.from, fiscalYearStart).slice(0, 4));
+  const found: NamedPeriod[] = [];
+  if (same(yearRange(year, fiscalYearStart))) found.push({ kind: 'year', year });
+  for (let quarter = 1; quarter <= 4; quarter += 1) {
+    if (same(quarterRange(year, quarter, fiscalYearStart))) found.push({ kind: 'quarter', year, quarter });
+  }
+  const month = { year: Number(range.from.slice(0, 4)), month: Number(range.from.slice(5, 7)) };
+  if (same(monthRange(month.year, month.month))) found.push({ kind: 'month', ...month });
+  return found.find((period) => period.kind === meant) ?? found[0] ?? { kind: 'custom' };
 }
 
-/** The preset a URL parameter names, defaulting to no comparison rather than to a guess. */
-export function comparePresetFrom(value: string | null): ComparePreset {
-  return value === 'period' || value === 'year' || value === 'archive' ? value : 'none';
+/** A fiscal year's name: «2026», or «2026/27» when it does not begin in January. */
+export function yearName(year: number, fiscalYearStart: string): string {
+  return fiscalYearStart === '01-01' ? String(year) : `${String(year)}/${String(year + 1).slice(2)}`;
 }
 
-/** The tab a URL parameter names. Absent means the Saldenbilanz, never a second value. */
-export function tabFrom(value: string | null): ReportTab {
-  return REPORT_TABS.includes(value as ReportTab) ? (value as ReportTab) : 'trial';
+/** Whether every month of a range is locked (`2026-03`), by the locks `list_period_locks` answers. */
+export function isLocked(range: DateRange, locked: ReadonlySet<string>): boolean {
+  let year = Number(range.from.slice(0, 4));
+  let month = Number(range.from.slice(5, 7));
+  const last = range.to.slice(0, 7);
+  for (let n = 0; n < 240; n += 1) {
+    const key = `${String(year)}-${String(month).padStart(2, '0')}`;
+    if (!locked.has(key) && !locked.has(String(year))) return false;
+    if (key >= last) return true;
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+  }
+  return false;
 }
 
 // --- vocabulary, so no raw key ever reaches the screen ------------------------------------------------

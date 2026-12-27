@@ -1,6 +1,7 @@
 /** A34, payroll hand-off boundary: the barrel every face resolves A34's verbs through. */
 
 export { PAYROLL_HANDOFF_SCHEMA_SQL } from './handoffSchema.js';
+export { parseFrancs, wageTable } from './wageFileReader.js';
 export {
   payrollHandoffExport,
   wageJournalPost,
@@ -41,5 +42,8 @@ export { REFERENCE_AGE_TABLE, referenceAgeFor } from './statutory/referenceAge.j
 export { HOLIDAY_WEEKS } from './statutory/holidayWeeks.js';
 // Q02 (D242), Nettolöhne auszahlen: the payout profiles, the net-pay run, the advances and the slip store.
 export { PAYROLL_PAYOUT_SCHEMA_SQL } from './payoutSchema.js';
-export { payrollPayoutProfileSet, payrollPayoutProfileGet, payrollNetPay, listPayrollNetPayRuns, payrollAdvancePost } from './payout.js';
+export { payrollPayoutProfileSet, payrollPayoutProfileGet, payrollNetPay, prevalidateResend, listPayrollNetPayRuns, payrollAdvancePost, personsPayoutField } from './payout.js';
 export { payrollSlipFile, listPayrollSlips } from './slips.js';
+// Lohn US-Q02.9 (D282 point 10, slice L1): the claim of a negative net and its settlement.
+export { payrollClaimSettle, listPayrollNetClaims, claimReference } from './netClaims.js';
+export type { PayrollClaimSettleInput } from './netClaims.js';

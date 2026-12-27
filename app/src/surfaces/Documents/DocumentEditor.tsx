@@ -22,7 +22,8 @@ import { useClient } from '../../lib/client-context';
 import { useCan, CAP } from '../../lib/capabilities';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT, formatDate, formatMoney } from '../../i18n';
+import { useI18n, formatDate, formatMoney } from '../../i18n';
+import { missingOwnFieldNames } from '../Customization/ownFieldParts';
 import { ErrorBanner, Skeleton } from '../../components/states';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { Field } from '../../components/Field';
@@ -30,6 +31,7 @@ import { DateField } from '../../components/DateField';
 import { Select } from '../../components/Select';
 import { CloseGlyph } from '../../components/icons';
 import { ActionFeedback } from '../../components/ActionFeedback';
+import { PageViewMenu } from '../../components/PageViewMenu';
 import { ConfirmDialog } from '../Accounts/ConfirmDialog';
 import { TaxCodePicker } from '../Vat/TaxCodePicker';
 import { LineVatReadout } from '../Vat/LineVatReadout';
@@ -38,11 +40,16 @@ import type { LineVat, VatCode } from '../Vat/types';
 import { summariseVat, contributionOf } from '../Vat/summary';
 import '../Vat/Vat.css';
 import { IssueDialog } from './IssueDialog';
+import { bookOf, type Book } from '../Setup/profile/addressDraft';
 import { uncodedLinesOf, type UncodedLines } from './CreditNoteDialog';
+import type { EngineWarning } from './page/draftTypes';
 import { InvoiceTerms, QrReadinessPanel } from './InvoiceEditor';
 import { CurrencyPicker } from './CurrencyPicker';
+import { LAYOUT_PREF } from './editorLayout';
 // D00 S1: the shared item picker on the description field, and the item form for "Artikel anlegen".
 import { ItemPicker, type PickerItem } from './ItemPicker';
+import { lineUnitTriple, stockUnitIn } from '../../lib/lineUnitTriple';
+import { ItemChangesHint } from './ItemChangesHint';
 import { ItemEditor } from '../Items/ItemEditor';
 import type { Account as ItemAccount, Category as ItemCategory, VatCode as ItemVatCode } from '../Items/model';
 import { Tooltip } from '../../components/Tooltip';
@@ -63,6 +70,8 @@ import {
   type SendOutcome,
 } from './model';
 import { bookToday } from '../../lib/bookDay';
+import { PageAgent } from '../../app/agent/AgentButton';
+import { documentHref } from '../../lib/addresses';
 
 interface DraftLine {
   key: string;
@@ -99,18 +108,86 @@ interface DraftLine {
   filledFromItemAt: string | null;
   /** D00 S1: picked and not yet filled: the next save sends `fillFromItem: true` for this line only. */
   fillPending?: boolean;
+  /** D00 US-D00.54: the values the fill took from the item, sent back on every save (the draft hint reads them). */
+  filled?: FilledValues;
+  /** G1 code critic r4: the stored line's id, sent back on every save so the engine merges onto that line. */
+  lineId?: string;
+  /** G1 code critic r4: the line's unit stamp as stored (unit and factor), sent back unchanged on every save. */
+  stamp?: LineStamp;
+  /** G1 v4.3 (R1): the line's text label as read (`unitLabel`: a unit name with no factor), sent back as read. */
+  label?: string;
+  /** The number of the edit (`edited`) that last changed each field by hand: an engine answer never writes over a later one. */
+  editedAt?: Partial<Record<keyof DraftLine, number>>;
 }
 
-/**
- * The price field's text. A typed line at 0 shows an empty field (nothing stated yet); a line the engine filled
- * from its item shows its figure, 0.00 included (S1 follow-up, critic advisory 8: a free item is a price).
- */
-function priceText(unitPriceMinor: number, filledFromItemAt: string | null): string {
-  if (unitPriceMinor > 0 || (filledFromItemAt !== null && unitPriceMinor === 0)) return (unitPriceMinor / 100).toFixed(2);
-  return '';
+/** Whether the person changed this field of the line after edit number `since`. */
+const editedAfter = (l: DraftLine, field: keyof DraftLine, since: number) => (l.editedAt?.[field] ?? 0) > since;
+
+/** D00 G1: a line's unit stamp, as the engine answers it (only on a line in another unit than the stock unit). */
+interface LineStamp {
+  unit: string;
+  unitNum: number;
+  unitDen: number;
+}
+
+function stampOf(l: { unit?: string | null; unitNum?: number | null; unitDen?: number | null }): LineStamp | undefined {
+  return typeof l.unit === 'string' && typeof l.unitNum === 'number' && typeof l.unitDen === 'number' ? { unit: l.unit, unitNum: l.unitNum, unitDen: l.unitDen } : undefined;
+}
+
+/** G1 v4.3 (R1): the label a read answers (`unitLabel`, units on only), as the line's keys, or none. */
+function labelOf(l: { unitLabel?: string | null }): { label: string } | Record<string, never> {
+  return typeof l.unitLabel === 'string' && l.unitLabel !== '' ? { label: l.unitLabel } : {};
+}
+
+/** D00 US-D00.54: the fill's own values of a line, as the engine answers them. */
+interface FilledValues {
+  filledPriceMinor?: number;
+  filledTaxCode?: string;
+  filledAccountId?: string;
+}
+
+function filledOf(l: FilledValues): FilledValues | undefined {
+  const out: FilledValues = {};
+  if (typeof l.filledPriceMinor === 'number') out.filledPriceMinor = l.filledPriceMinor;
+  if (typeof l.filledTaxCode === 'string') out.filledTaxCode = l.filledTaxCode;
+  if (typeof l.filledAccountId === 'string') out.filledAccountId = l.filledAccountId;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** The price field's text: empty while the price is open, else the figure, a stated 0.00 (a free item) included. */
+function priceText(line: { unitPriceMinor: number; priceOpen?: boolean | null }): string {
+  return line.priceOpen === true ? '' : (line.unitPriceMinor / 100).toFixed(2);
 }
 
 let lineSeq = 0;
+
+/** A stored line as the editor holds it. */
+function lineOfAnswer(l: AnswerLine): DraftLine {
+  lineSeq += 1;
+  return {
+    key: `dl${lineSeq}`,
+    description: l.description ?? '',
+    quantity: String((l.quantityMilli ?? 1000) / 1000),
+    unitPrice: priceText(l),
+    taxCode: l.taxCode ?? '',
+    // A saved draft is a decided draft: its code-less line stays "Keine MWST".
+    taxDefaulted: false,
+    // Every stored line date is a statement by where it is stored (D164).
+    supplyDate: typeof l.supplyDate === 'string' && l.supplyDate !== '' ? l.supplyDate.slice(0, 10) : null,
+    ...(l.optional === true ? { optional: true } : {}),
+    supplyPeriodEnd:
+      typeof l.supplyPeriodEnd === 'string' && l.supplyPeriodEnd !== '' ? l.supplyPeriodEnd.slice(0, 10) : null,
+    // D00 S1: the item link and the fill stamp travel with the line, so a save keeps them.
+    itemId: l.itemId ?? null,
+    filledFromItemAt: l.filledFromItemAt ?? null,
+    ...(filledOf(l) !== undefined ? { filled: filledOf(l) } : {}),
+    // G1 code critic r4: the line's id and unit stamp travel with it, so a save keeps the stamp.
+    ...(typeof l.id === 'string' ? { lineId: l.id } : {}),
+    ...(stampOf(l) !== undefined ? { stamp: stampOf(l) } : {}),
+    ...labelOf(l),
+  };
+}
+
 function blankLine(taxCode = ''): DraftLine {
   lineSeq += 1;
   return { key: `dl${lineSeq}`, description: '', quantity: '1', unitPrice: '', taxCode, taxDefaulted: true, supplyDate: null, supplyPeriodEnd: null, itemId: null, filledFromItemAt: null };
@@ -118,10 +195,16 @@ function blankLine(taxCode = ''): DraftLine {
 
 /** The engine's line as the editor holds it (the fill's answer). */
 interface AnswerLine {
+  id?: string;
   itemId?: string | null;
+  unit?: string | null;
+  unitNum?: number | null;
+  unitDen?: number | null;
+  unitLabel?: string | null;
   description: string | null;
   quantityMilli: number;
   unitPriceMinor: number;
+  priceOpen?: boolean;
   taxCode: string | null;
   supplyDate?: string | null;
   /** D232 S3a (A10 US-A10.14): the end of the line's service period. */
@@ -129,6 +212,9 @@ interface AnswerLine {
   filledFromItemAt?: string | null;
   /** C02 US-C02.11 (S5a): an optional quote position, carried through unchanged. */
   optional?: boolean;
+  filledPriceMinor?: number;
+  filledTaxCode?: string;
+  filledAccountId?: string;
 }
 
 /**
@@ -155,12 +241,18 @@ export interface DocumentEditorProps {
    * and swaps the editor for the immutable detail. Without it, issuing a draft reached at its own url
    * leaves a stale form on screen for an already-posted document (A10-D1/G2).
    */
-  onStatusChanged?: (sendOutcome: SendOutcome | null, uncodedLines?: UncodedLines | null) => void;
+  onStatusChanged?: (sendOutcome: SendOutcome | null, uncodedLines?: UncodedLines | null, warnings?: EngineWarning[]) => void;
   /**
    * Pin the document type, ignoring `?type=` and hiding the type control. `InvoiceEditor` uses it, so
    * an invoice-scoped entry point cannot silently become a quote through a stale url.
    */
   forcedType?: DocumentType;
+  /**
+   * The person chose the other editor (`documents.editor_layout`): save what is unsaved, then say which document this is.
+   * A refused save keeps this editor open with its error, and a later successful save lets go.
+   */
+  leaving?: boolean;
+  onReadyToLeave?: (documentId: string | null) => void;
 }
 
 /**
@@ -175,8 +267,8 @@ export function DocumentEditor(props: DocumentEditorProps = {}) {
   return <DocumentEditorBody key={workspaceId ?? ''} {...props} />;
 }
 
-function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps) {
-  const t = useT();
+function DocumentEditorBody({ onStatusChanged, forcedType, leaving = false, onReadyToLeave }: DocumentEditorProps) {
+  const { t, locale } = useI18n();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   // False once this body unmounts (a workspace switch, a route change). An answer that arrives after
@@ -225,7 +317,6 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   const [createFor, setCreateFor] = useState<string | null>(null);
   const [itemForm, setItemForm] = useState<{ accounts: ItemAccount[]; categories: ItemCategory[] } | null>(null);
   const lastAnswer = useRef<AnswerLine[] | null>(null);
-  const filling = useRef(false);
   // A13 §4b.1: the invoice this credit-note draft credits. When set, the lines are DERIVED and this
   // editor runs in its constrained mode: positions read-only, only notes/dueDate patchable, and the
   // engine refuses a line patch anyway (`credit_note_lines_derived`), so the mode mirrors the law
@@ -235,7 +326,21 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   // A10-G9: the build shipped explicit save with neither autosave nor a guard, so editing a saved
   // draft and navigating away dropped the edit silently. Every field change marks the draft dirty; a
   // successful write clears it; leaving while dirty asks first. Nothing is discarded behind your back.
-  const [dirty, setDirty] = useState(false);
+  // Edits are COUNTED: a write saves the edits up to the one it was sent with, so an edit made while it is out stays unsaved.
+  const editCount = useRef(0);
+  const [edits, setEdits] = useState(0);
+  const [savedEdits, setSavedEdits] = useState(0);
+  const dirty = edits !== savedEdits;
+  /** What stands on screen when an answer comes back, not when the question left. */
+  const onScreen = useRef({ lines, dirty });
+  onScreen.current = { lines, dirty };
+  const edited = (): number => {
+    editCount.current += 1;
+    setEdits(editCount.current);
+    return editCount.current;
+  };
+  /** D00 US-D00.54: bumped after every save, so the draft hint reads the draft as stored. */
+  const [savedRevision, setSavedRevision] = useState(0);
   const [confirmLeave, setConfirmLeave] = useState(false);
 
   const [contacts, setContacts] = useState<InvoiceContact[]>([]);
@@ -258,9 +363,13 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   // dialog knows whether the QR-bill would be refused `needs_creditor_address` and can ask for it.
   // Null until the read answers: an unknown creditor is never reported as a gap.
   const [creditor, setCreditor] = useState<CreditorView | null>(null);
+  /** The other address the issue dialog is asking about. */
+  const movedTo = useRef<Book | null>(null);
   const [companyName, setCompanyName] = useState<string | null>(null);
   // The workspace default Zahlungsfrist from the Firmenprofil: a number, null when none is set, and
   // undefined while unread or after a failed read, so the hint never states a default it does not know.
+  /** The terms the draft froze from its order, which the issue counts with before the customer's. */
+  const [orderTerms, setOrderTerms] = useState<Pick<DocumentDto, 'paymentTermsDays' | 'paymentTermsRule'> | null>(null);
   const [workspaceTermsDays, setWorkspaceTermsDays] = useState<number | null | undefined>(undefined);
   // The currency the books are kept in, from the same profile read. The engine owns this; the client
   // never assumes CHF, because a workspace's base currency is a setting and not a constant.
@@ -273,7 +382,21 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState<Err | null>(null);
   const [writeErr, setWriteErr] = useState<Err | null>(null);
-  const [busy, setBusy] = useState(false);
+  // One write at a time on this draft: a save, a pick's fill, an issue or a take of item changes. The ref decides (two
+  // starts in one tick), the state shows it. What cannot start waits, disabled.
+  const writeOut = useRef(false);
+  const [writing, setWriting] = useState<'save' | 'take' | null>(null);
+  const busy = writing !== null;
+  const beginWrite = (kind: 'save' | 'take'): boolean => {
+    if (writeOut.current) return false;
+    writeOut.current = true;
+    setWriting(kind);
+    return true;
+  };
+  const endWrite = () => {
+    writeOut.current = false;
+    setWriting(null);
+  };
   const [denied, setDenied] = useState(false);
   const [showIssue, setShowIssue] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -322,19 +445,20 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
     });
     setCreatingCustomer(false);
     if (isErr(body)) {
-      setCustomerNote(t('document.editor.customerCreateFailed'));
+      const needs = missingOwnFieldNames(body, locale);
+      setCustomerNote(needs === null ? t('document.editor.customerCreateFailed') : t('document.editor.customerNeedsFields', { fields: needs }));
       return;
     }
     customerAct.current = null;
-    const created = (body as { contact?: { id?: string; name?: string; email?: string | null } }).contact;
+    const created = (body as { contact?: Partial<InvoiceContact> }).contact;
     if (created === undefined || typeof created.id !== 'string') {
       setCustomerNote(t('document.editor.customerCreateFailed'));
       return;
     }
     const id = created.id;
-    setContacts((prev) => [...prev, { id, name: created.name ?? name, email: created.email ?? null }]);
+    setContacts((prev) => [...prev, { ...created, id, name: created.name ?? name, email: created.email ?? null }]);
     setContactId(id);
-    setDirty(true);
+    edited();
     setNewCustomerOpen(false);
     setNewCustomerName('');
     setCustomerNote(t('document.editor.customerCreated', { name: created.name ?? name }));
@@ -376,13 +500,14 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
                 baseCurrency?: string | null;
                 creditorName?: string | null;
                 creditorAddress?: unknown;
+                addressVersion?: string;
                 name?: string | null;
                 defaultPaymentTermsDays?: number | null;
               }
             | undefined;
           const stored = profile?.creditorIban ?? null;
           setIban(stored !== null && stored.trim() !== '' ? stored : null);
-          setCreditor({ name: profile?.creditorName ?? null, address: profile?.creditorAddress ?? null });
+          setCreditor({ name: profile?.creditorName ?? null, address: profile?.creditorAddress ?? null, version: profile?.addressVersion });
           setCompanyName(profile?.name ?? null);
           // The workspace default Zahlungsfrist, the rule's second step (`dueDateDerivation`).
           setWorkspaceTermsDays(typeof profile?.defaultPaymentTermsDays === 'number' ? profile.defaultPaymentTermsDays : null);
@@ -460,30 +585,10 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
             setDueDate(doc.dueDate ?? '');
             // A stored due date is a decided one; a draft saved without one leaves it to the issue.
             setDueDateTouched(doc.dueDate !== null && doc.dueDate !== undefined && doc.dueDate !== '');
+            setOrderTerms(doc.paymentTermsDays === undefined ? null : doc);
             setNotes(doc.notes ?? '');
             if (docLines.length > 0) {
-              setLines(
-                docLines.map((l) => {
-                  lineSeq += 1;
-                  return {
-                    key: `dl${lineSeq}`,
-                    description: l.description ?? '',
-                    quantity: String((l.quantityMilli ?? 1000) / 1000),
-                    unitPrice: priceText(l.unitPriceMinor, l.filledFromItemAt ?? null),
-                    taxCode: l.taxCode ?? '',
-                    // A saved draft is a decided draft: its code-less line stays "Keine MWST".
-                    taxDefaulted: false,
-                    // Every stored line date is a statement by where it is stored (D164).
-                    supplyDate: typeof l.supplyDate === 'string' && l.supplyDate !== '' ? l.supplyDate.slice(0, 10) : null,
-                    ...(l.optional === true ? { optional: true } : {}),
-                    supplyPeriodEnd:
-                      typeof l.supplyPeriodEnd === 'string' && l.supplyPeriodEnd !== '' ? l.supplyPeriodEnd.slice(0, 10) : null,
-                    // D00 S1: the item link and the fill stamp travel with the line, so a save keeps them.
-                    itemId: l.itemId ?? null,
-                    filledFromItemAt: l.filledFromItemAt ?? null,
-                  };
-                }),
-              );
+              setLines(docLines.map(lineOfAnswer));
             }
           })(),
         );
@@ -708,14 +813,20 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
     if (workspaceId === null) return null;
     for (const call of calls) {
       if (call.action === 'set_creditor_profile') {
-        const { body } = await client.call('set_creditor_profile', { workspaceId, ...call.input });
-        if (isErr(body)) return body;
+        const seen = call.input.address === undefined || creditor?.version === undefined ? {} : { seen: creditor.version };
+        const { body } = await client.call('set_creditor_profile', { workspaceId, ...call.input, ...seen });
+        if (isErr(body)) {
+          if (body.error === 'address_changed_since') movedTo.current = bookOf(body.current);
+          return body;
+        }
+        if (call.input.address !== undefined) movedTo.current = null;
         const input = call.input as { iban?: unknown; creditorName?: unknown; address?: unknown };
         if (typeof input.iban === 'string') setIban(input.iban);
-        if (input.address !== undefined) {
+        if (input.address !== undefined || input.creditorName !== undefined) {
           setCreditor((prev) => ({
             name: typeof input.creditorName === 'string' ? input.creditorName : (prev?.name ?? null),
-            address: input.address,
+            address: input.address ?? prev?.address,
+            version: typeof body.addressVersion === 'string' ? body.addressVersion : prev?.version,
           }));
         }
       } else {
@@ -729,8 +840,9 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   }
 
   function updateLine(key: string, patch: Partial<DraftLine>) {
-    setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
-    setDirty(true);
+    const at = edited();
+    const editedAt = Object.fromEntries(Object.keys(patch).map((field) => [field, at]));
+    setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch, editedAt: { ...l.editedAt, ...editedAt } } : l)));
   }
 
   function buildLinePayload() {
@@ -740,6 +852,8 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
       if (l.fillPending === true && l.itemId !== null) {
         const fill: Record<string, unknown> = { itemId: l.itemId, quantityMilli: parseMilli(l.quantity), fillFromItem: true };
         if (l.supplyDate !== null) fill.supplyDate = l.supplyDate;
+        // An article picked on a stored line changes that line: what it bills (hours, an order) stays on it.
+        if (l.lineId !== undefined) fill.id = l.lineId;
         return fill;
       }
       const out: Record<string, unknown> = {
@@ -747,9 +861,19 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
         quantityMilli: parseMilli(l.quantity),
         unitPriceMinor: parseMinor(l.unitPrice),
       };
+      // An empty field is a price still open; a 0 somebody typed is a price (a free item). The engine is told which.
+      if (out.unitPriceMinor === 0) out.priceOpen = l.unitPrice.trim() === '';
+      // G1 code critic r4: the stored line's id and its stamp triple go back, so the engine merges onto that line and
+      // a box line stays a box line (a save without them stored 2 boxes as 2 pieces).
+      if (l.lineId !== undefined) out.id = l.lineId;
+      // G1 r6 F2, design v4.4 section 6 (shape 1, 2): the stamp as read, else (v4.3 R1) the label as read, else the stock
+      // unit at 1/1.
+      if (l.itemId !== null) Object.assign(out, lineUnitTriple(l.stamp, stockUnitIn(catalog, l.itemId), l.label));
       if (l.itemId !== null) out.itemId = l.itemId;
       // US-D00.8: the stamp goes back on every save, or the currency-patch refusal would never fire.
       if (l.filledFromItemAt !== null) out.filledFromItemAt = l.filledFromItemAt;
+      // D00 US-D00.54: the fill's own values go back with the line, so a save keeps the draft hint honest.
+      if (l.filled !== undefined && l.itemId !== null) Object.assign(out, l.filled);
       if (l.taxCode !== '') out.taxCode = l.taxCode;
       // D164: a line carries ONLY its own stated date. The Datum travels as the document's
       // `supplyDate`, never copied into a line.
@@ -759,6 +883,27 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
       if (l.supplyPeriodEnd !== null) out.supplyPeriodEnd = l.supplyPeriodEnd;
       return out;
     });
+  }
+
+  /**
+   * G1 code critic r4: a save rewrites the lines and mints new ids, so the editor adopts each saved line's id and stamp
+   * from the answer (in the order they were sent), and the next save names the line the engine now holds. A line that
+   * was given another item since is no longer the stored line, so it takes no id.
+   */
+  function adoptSaved(answer: AnswerLine[] | null, sentKeys: readonly string[]) {
+    if (answer === null) return;
+    const byKey = new Map(sentKeys.map((k, i) => [k, answer[i]] as const));
+    setLines((prev) =>
+      prev.map((l) => {
+        const a = byKey.get(l.key);
+        if (a === undefined || editedAfter(l, 'itemId', edits)) return l;
+        const { lineId: _id, stamp: _stamp, label: _label, ...rest } = l;
+        void _id;
+        void _stamp;
+        void _label;
+        return { ...rest, ...(typeof a.id === 'string' ? { lineId: a.id } : {}), ...(stampOf(a) !== undefined ? { stamp: stampOf(a) } : {}), ...labelOf(a) };
+      }),
+    );
   }
 
   /**
@@ -786,6 +931,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   const persist = useCallback(async (): Promise<string | null> => {
     if (workspaceId === null) return null;
     setWriteErr(null);
+    const sentKeys = filledLines.map((l) => l.key);
     if (docId === null) {
       const content = {
         type,
@@ -814,6 +960,8 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
       createAct.current = null;
       setCreatePending(false);
       lastAnswer.current = (body.lines as AnswerLine[] | undefined) ?? null;
+      // A replay answers the lines the FIRST attempt sent: only this content's own answer names this screen's lines.
+      if (act.sig === sig) adoptSaved(lastAnswer.current, sentKeys);
       const stored = body.document as DocumentDto;
       const newId = stored.id;
       setDocId(newId);
@@ -848,8 +996,10 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           return null;
         }
         lastAnswer.current = (patched.lines as AnswerLine[] | undefined) ?? null;
+        adoptSaved(lastAnswer.current, sentKeys);
       }
-      setDirty(false);
+      setSavedEdits(edits);
+      setSavedRevision((r) => r + 1);
       if (adopted !== null) return null;
       // Deliberately does NOT navigate: the issue flow persists then opens S4 in place, so a
       // route change here would unmount the editor and lose the dialog. The draft becomes
@@ -871,7 +1021,9 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
             supplyDate: dateStated && date !== '' ? date : null,
             dueDate: dueOnWire,
             notes,
-            lines: buildLinePayload(),
+            // A line without a stored id is a new one, and the save says so (`id: null`): the engine never has to guess
+            // which line its hours or its order belong to (`line_ids_needed`).
+            lines: buildLinePayload().map((l) => ({ id: null, ...l })),
           },
       idempotencyKey: idemKey('doc-update'),
     });
@@ -881,28 +1033,34 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
       return null;
     }
     lastAnswer.current = (body.lines as AnswerLine[] | undefined) ?? null;
-    setDirty(false);
+    adoptSaved(lastAnswer.current, sentKeys);
+    setSavedEdits(edits);
+    setSavedRevision((r) => r + 1);
     return docId;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, workspaceId, docId, type, contactId, currency, dueOnWire, notes, lines, date, dateStated]);
+  }, [client, workspaceId, docId, type, contactId, currency, dueOnWire, notes, lines, edits, date, dateStated]);
 
-  /** D00 S1 (US-D00.7): a pick fills the line once, through the engine: save at once with the line flagged. */
+  /**
+   * D00 S1 (US-D00.7): a pick fills the line once, through the engine: save at once with the line flagged. The line keeps
+   * its stored id, so what it bills (hours, an order) stays on it; until that save an answer about the stored item does
+   * not land on it (`onApplied`).
+   */
   function pickItem(key: string, item: PickerItem) {
-    updateLine(key, { itemId: item.id, description: item.name, fillPending: true, filledFromItemAt: null, taxDefaulted: false });
+    updateLine(key, { itemId: item.id, description: item.name, fillPending: true, filledFromItemAt: null, taxDefaulted: false, stamp: undefined, label: undefined });
   }
 
   useEffect(() => {
-    if (filling.current || !lines.some((l) => l.fillPending === true)) return;
-    filling.current = true;
+    // While another write is out the pick waits; `writing` brings it back here.
+    if (!lines.some((l) => l.fillPending === true) || !beginWrite('save')) return;
     const sent = filledLines.map((l) => ({ key: l.key, pending: l.fillPending === true }));
     lastAnswer.current = null;
     void persist().then((saved) => {
-      filling.current = false;
       const answer = lastAnswer.current;
       const pendingKeys = new Set(sent.filter((x) => x.pending).map((x) => x.key));
       setLines((prev) =>
         prev.map((l) => {
-          if (!pendingKeys.has(l.key)) return l;
+          // Picked again since: that pick is still to be filled.
+          if (!pendingKeys.has(l.key) || editedAfter(l, 'itemId', edits)) return l;
           const index = sent.findIndex((x) => x.key === l.key);
           const a = saved !== null && answer !== null ? answer[index] : undefined;
           // A refusal (named by the error banner) leaves the line as typed, without the item.
@@ -912,17 +1070,20 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
             fillPending: false,
             itemId: a.itemId ?? l.itemId,
             description: a.description ?? '',
-            unitPrice: priceText(a.unitPriceMinor, a.filledFromItemAt ?? null),
-            taxCode: a.taxCode ?? '',
+            // A price or VAT code typed while the fill was out stays the person's.
+            unitPrice: editedAfter(l, 'unitPrice', edits) ? l.unitPrice : priceText(a),
+            taxCode: editedAfter(l, 'taxCode', edits) ? l.taxCode : (a.taxCode ?? ''),
             taxDefaulted: false,
             filledFromItemAt: a.filledFromItemAt ?? null,
+            filled: filledOf(a),
           };
         }),
       );
+      endWrite();
     });
     // The pick is the trigger; `persist` is the newest one because `lines` just changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines]);
+  }, [lines, writing]);
 
   /** "Artikel anlegen": the item form in place; on save the new item is picked into the line. */
   async function openCreateItem(key: string) {
@@ -959,10 +1120,26 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   }
 
   async function onSaveDraft() {
-    setBusy(true);
+    if (!beginWrite('save')) return;
     await persist();
-    setBusy(false);
+    endWrite();
   }
+
+  // The other editor was chosen: nothing typed is lost on the way. One save per choice, then the person's own.
+  const leaveSaved = useRef(false);
+  useEffect(() => {
+    if (!leaving) {
+      leaveSaved.current = false;
+      return;
+    }
+    if (loading || writing !== null) return;
+    if (!dirty) onReadyToLeave?.(docId);
+    else if (!leaveSaved.current) {
+      leaveSaved.current = true;
+      void onSaveDraft();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leaving, dirty, writing, loading, docId]);
 
   async function onIssueClick() {
     // F2 (critic round 4): an untouched Datum is "today", the date the engine stamps at issue. If the
@@ -987,9 +1164,9 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
     }
     setIssueAttempted(false);
     setTypeNote(null);
-    setBusy(true);
+    if (!beginWrite('save')) return;
     const persistedId = await persist();
-    setBusy(false);
+    endWrite();
     if (persistedId !== null) {
       setIssueErr(null);
       setShowIssue(true);
@@ -1002,15 +1179,15 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
    * invoice-named write verbs are issue and send). Every other type rides A10's generic transition,
    * which posts nothing. The GUI never posts, numbers, or computes VAT itself.
    */
-  async function confirmIssue() {
-    if (workspaceId === null || docId === null) return;
-    setBusy(true);
+  async function confirmIssue(overrideReason?: string) {
+    if (workspaceId === null || docId === null || !beginWrite('save')) return;
     setIssueErr(null);
     const { body } =
       type === 'invoice'
         ? await client.call('issue_invoice', {
             workspaceId,
             invoiceId: docId,
+            ...(overrideReason === undefined ? {} : { overrideReason }),
             idempotencyKey: idemKey('invoice-issue'),
           })
         : type === 'credit_note'
@@ -1026,13 +1203,14 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
             idempotencyKey: idemKey('doc-issue'),
           });
     if (isErr(body)) {
-      setBusy(false);
+      endWrite();
       setIssueErr(body);
       return;
     }
     // D270 critic F1: an invoice issued under `invoices.issue_without_tax_code = allow` with uncoded lines; the detail
     // this lands on says their turnover is missing from the MWST return. Only `issue_invoice` can answer it.
     const uncodedLines = type === 'invoice' ? uncodedLinesOf(body) : null;
+    const warnings = Array.isArray(body.warnings) ? (body.warnings as EngineWarning[]) : [];
     // F-03 (J3.5): the second half of the one act. The engine resolves the contact's address (no
     // typed email), `confirmed` is the person's press on "Ausstellen und senden", and a refusal
     // (no relay, no transport) leaves the invoice ISSUED and is reported on the detail with its
@@ -1050,34 +1228,33 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
     // Issued in the workspace it was pressed in. If the person switched meanwhile, this editor is
     // gone: navigating now would open that document's id inside the other workspace's books.
     if (!alive.current) return;
-    setBusy(false);
+    endWrite();
     setShowIssue(false);
-    setDirty(false);
+    setSavedEdits(edits);
     // A10-D1/G2: from `/documents/new` the pathname changes and the route remounts on its own. From
     // `/documents/:id` it does NOT, so the parent is told the status moved and re-probes; the stale
     // editor is replaced by the immutable detail instead of lingering over a posted document.
     // The Commit moment (D122 D-I): the detail this lands on acknowledges the issue (a banner that
     // lands with its drawn check). From `/documents/new` the flag rides router state; from
     // `/documents/:id` the route wrapper carries it across the re-probe.
-    if (onStatusChanged !== undefined) onStatusChanged(sendOutcome, uncodedLines);
-    else navigate(`/documents/${docId}`, { state: { justIssued: true, sendOutcome, uncodedLines } });
+    if (onStatusChanged !== undefined) onStatusChanged(sendOutcome, uncodedLines, warnings);
+    else navigate(documentHref(docId), { state: { justIssued: true, sendOutcome, uncodedLines, warnings } });
   }
 
   async function onDelete() {
-    if (workspaceId === null || docId === null) return;
+    if (workspaceId === null || docId === null || !beginWrite('save')) return;
     setConfirmDelete(false);
-    setBusy(true);
     const { body } = await client.call('transition_document', {
       workspaceId,
       documentId: docId,
       to: 'cancelled',
       idempotencyKey: idemKey('doc-delete'),
     });
-    setBusy(false);
+    endWrite();
     if (!alive.current) return;
     if (isErr(body)) setWriteErr(body);
     else {
-      setDirty(false);
+      setSavedEdits(edits);
       navigate('/documents');
     }
   }
@@ -1114,11 +1291,11 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   }
 
   // The preconditions that refuse issuing once a customer is chosen, in the order an operator meets
-  // them. A position without an amount refuses an INVOICE (the engine answers `invalid_line`: a
-  // zero line cannot post), so it is named here by its number instead of after the save. The FX
+  // them. A position whose price is still open refuses an INVOICE (the engine answers `line_without_price`; a stated
+  // 0.00 is a free item and passes), so it is named here by its number instead of after the save. The FX
   // ones are last because they only exist once a foreign currency is chosen, and they only gate a
   // POSTING type: a quote in EUR needs no rate, since issuing one moves no money (M12).
-  const zeroLine = isInvoice ? lines.findIndex((l) => filledLines.includes(l) && lineNet(l) <= 0) : -1;
+  const zeroLine = isInvoice ? lines.findIndex((l) => filledLines.includes(l) && (l.unitPrice.trim() === '' || lineNet(l) < 0)) : -1;
   // F3 (critic round 4): a line with no date of its own, on a document whose Datum nobody stated, is
   // priced at the issue date; for a workspace code whose stored rate belongs to another era (a UST77
   // kept for old supplies) the engine refuses that (`needs_supply_date`), because only a person can
@@ -1158,6 +1335,8 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   // next press, not the moment it appears. (State adjusted during render, React's derived-state way.)
   if (issueAttempted && issueReason === null) setIssueAttempted(false);
   const shownIssueReason = issueAttempted ? issueReason : null;
+  // The confirm states what the engine will issue, the draft as saved: an edit made while that save was out closes it.
+  if (showIssue && dirty) setShowIssue(false);
 
   return (
     <div className="documents-editor">
@@ -1191,6 +1370,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
               items={[{ key: 'delete', label: t('document.action.delete'), onSelect: () => setConfirmDelete(true), danger: true }]}
             />
           )}
+          <PageViewMenu keys={[LAYOUT_PREF]} allHref="/my-settings?area=documents" />
           <button type="button" className="btn btn--secondary" disabled={busy || denied} onClick={() => void onSaveDraft()}>
             {t('document.editor.saveDraft')}
           </button>
@@ -1218,6 +1398,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
               )}
             </span>
           )}
+          <PageAgent page={t('document.title')} record={`${t(typeKey(type))} ${t('document.status.draft')}`} />
         </div>
       </div>
 
@@ -1246,7 +1427,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
               value={type}
               onChange={(value) => {
                 setType(value as DocumentType);
-                setDirty(true);
+                edited();
               }}
               options={DOCUMENT_TYPES.map((tp) => ({ value: tp, label: t(typeKey(tp)) }))}
               ariaLabel={t('document.column.type')}
@@ -1267,7 +1448,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
                   value={contactId}
                   onChange={(value) => {
                     setContactId(value);
-                    setDirty(true);
+                    edited();
                   }}
                   options={[
                     { value: '', label: t('document.editor.pickCustomer') },
@@ -1324,16 +1505,16 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
             </>
           )}
         </div>
-        <Field className="documents-field" label={t('document.editor.date')}>
-          <input className="field"
-            type="date"
-            value={date}
-            onChange={(e) => {
-              setDate(e.target.value);
+        <Field className="documents-field" size="date" label={t('document.editor.date')}>
+          <DateField
+            draft
+            value={date || null}
+            onChange={(iso) => {
+              setDate(iso ?? '');
               setDateStated(true);
-              setDirty(true);
+              edited();
             }}
-            aria-label={t('document.editor.date')}
+            ariaLabel={t('document.editor.date')}
           />
         </Field>
         {/* M11-M13: the currency, and what it costs. The picker owns the QR consequence and the
@@ -1342,7 +1523,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           value={currency}
           onChange={(next) => {
             setCurrency(next);
-            setDirty(true);
+            edited();
           }}
           baseCurrency={baseCurrency}
           iban={issueIban}
@@ -1399,6 +1580,61 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           </tbody>
         </table>
       ) : (
+      <>
+      {workspaceId !== null && docId !== null && (
+        <ItemChangesHint
+          workspaceId={workspaceId}
+          documentId={docId}
+          currency={currency}
+          revision={savedRevision}
+          waiting={dirty || writing === 'save' || showIssue || confirmDelete}
+          beginTake={() => beginWrite('take')}
+          endTake={endWrite}
+          onApplied={(applied, restamped) => {
+            // The engine wrote the change into the stored draft: mirror it onto the line with that id, and no other. A
+            // line without an id (new) or given another item since is not one the engine answered about. A value typed
+            // while the answer was out stays the person's; only what was filled moves.
+            // Somebody else replaced the stored lines meanwhile (an agent): what is on screen is no longer the draft.
+            const { lines: now, dirty: touched } = onScreen.current;
+            if (!touched && docId !== null && [...applied, ...restamped].some((a) => !now.some((l) => l.lineId === a.lineId))) {
+              void client.call('get_document', { workspaceId, documentId: docId }).then(({ body }) => {
+                if (isErr(body) || onScreen.current.dirty) return;
+                setLines(((body.lines as AnswerLine[] | undefined) ?? []).map(lineOfAnswer));
+                setSavedRevision((r) => r + 1);
+              });
+              return;
+            }
+            setLines((prev) =>
+              prev.map((l) => {
+                if (l.lineId === undefined || editedAfter(l, 'itemId', savedEdits)) return l;
+                const own = applied.filter((a) => a.lineId === l.lineId);
+                // G1 re-cut: a re-stamped line takes the live factor and its price, so the next save sends that stamp.
+                const re = restamped.find((r) => r.lineId === l.lineId);
+                if (own.length === 0 && re === undefined) return l;
+                const next = { ...l, filled: { ...l.filled } };
+                const takePrice = (minor: number) => {
+                  next.filled.filledPriceMinor = minor;
+                  if (!editedAfter(l, 'unitPrice', savedEdits)) next.unitPrice = (minor / 100).toFixed(2);
+                };
+                if (re !== undefined) {
+                  next.stamp = { unit: re.unit, unitNum: re.unitNum, unitDen: re.unitDen };
+                  takePrice(re.to);
+                }
+                for (const a of own) {
+                  if (a.field === 'unitPriceMinor' && typeof a.to === 'number') takePrice(a.to);
+                  if (a.field === 'taxCode' && typeof a.to === 'string') {
+                    next.filled.filledTaxCode = a.to;
+                    if (!editedAfter(l, 'taxCode', savedEdits)) next.taxCode = a.to;
+                  }
+                  if (a.field === 'accountId' && typeof a.to === 'string') next.filled.filledAccountId = a.to;
+                }
+                return next;
+              }),
+            );
+            setSavedRevision((r) => r + 1);
+          }}
+        />
+      )}
       <table className="documents-editor-lines">
         <caption className="visually-hidden">{t('document.detail.positions')}</caption>
         <thead>
@@ -1524,7 +1760,10 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
                     type="button"
                     className="btn btn--ghost btn--icon"
                     aria-label={t('document.editor.removeLine', { number: i + 1 })}
-                    onClick={() => setLines((prev) => prev.filter((x) => x.key !== l.key))}
+                    onClick={() => {
+                      setLines((prev) => prev.filter((x) => x.key !== l.key));
+                      edited();
+                    }}
                   >
                     <CloseGlyph size={14} />
                   </button>
@@ -1534,6 +1773,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           ))}
         </tbody>
       </table>
+      </>
       )}
 
       {!derived && (
@@ -1574,9 +1814,9 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
             onDueDateChange={(iso) => {
               setDueDate(iso);
               setDueDateTouched(true);
-              setDirty(true);
+              edited();
             }}
-            derivedFrom={dueDateTouched ? null : dueDateDerivation(selectedContact, workspaceTermsDays)}
+            derivedFrom={dueDateTouched ? null : dueDateDerivation(selectedContact, workspaceTermsDays, undefined, orderTerms)}
             disabled={denied}
           />
           {/* Readiness only, never a QR: the reference is seeded from the invoice number, which a
@@ -1594,7 +1834,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           placeholder={t('document.editor.notesPlaceholder')}
           onChange={(e) => {
             setNotes(e.target.value);
-            setDirty(true);
+            edited();
           }}
           aria-label={t('document.editor.notes')}
         />
@@ -1620,6 +1860,8 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           /* A11-G11: what this invoice loses, said where the decision is made rather than only in a
              panel below the fold. Derived from the same `qrReadiness` the panel renders. */
           qrGaps={isInvoice ? qrGapLines(readiness) : []}
+          customerId={contactId === '' ? null : contactId}
+          previewId={docId}
           /* P0.4e: ask for the missing creditor address, IBAN and customer address right here. The
              starting values are what is already stored, so only the gaps need typing. */
           qrFix={
@@ -1628,6 +1870,10 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
                   needs: qrFixNeeds,
                   initial: initialQrFixValues({ creditor, companyName, customerAddress: selectedContact?.address }),
                   onSave: saveQrFix,
+                  onMoved: (book, take) => {
+                    if (take) movedTo.current = null;
+                    setCreditor((prev) => ({ name: prev?.name ?? null, address: take && book.values.street !== '' ? book.values : (prev?.address ?? null), version: book.version }));
+                  },
                 }
               : undefined
           }
@@ -1636,8 +1882,15 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           onSendChange={setSendAfterIssue}
           busy={busy}
           error={issueErr}
-          onConfirm={() => void confirmIssue()}
-          onCancel={() => setShowIssue(false)}
+          onConfirm={(reason) => void confirmIssue(reason)}
+          onCancel={() => {
+            setShowIssue(false);
+            // Given up with the question open or one's own address chosen and not stored: opened again, the dialog
+            // goes by the address the book holds.
+            const book = movedTo.current;
+            movedTo.current = null;
+            if (book !== null && book.values.street !== '') setCreditor((prev) => ({ name: prev?.name ?? null, address: book.values, version: book.version }));
+          }}
         />
       )}
 
@@ -1670,7 +1923,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           cancelLabel={t('document.dirty.keep')}
           onConfirm={() => {
             setConfirmLeave(false);
-            setDirty(false);
+            setSavedEdits(edits);
             navigate('/documents');
           }}
           onCancel={() => setConfirmLeave(false)}

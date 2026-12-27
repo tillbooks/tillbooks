@@ -13,7 +13,8 @@
       "settlement": "Abrechnungsquelle",
       "shop": "Shopify-Shop",
       "bank": "Bank",
-      "updates": "Neue Versionen (npm)"
+      "updates": "Neue Versionen (npm)",
+      "rates": "Wechselkurse (BAZG)"
     },
     "action": {
       "run": "Jetzt prüfen"
@@ -67,9 +68,8 @@
       "hint": "Standardmässig aus. Beim Ausschalten wird das bereits Aufgezeichnete gelöscht."
     },
     "captured": {
-      "title": "Was aufgezeichnet wird",
-      "list": "Der Fehlercode, welche Aktion fehlgeschlagen ist, auf welcher Art von Bildschirm du warst, die Zeit, der Name unserer Quelldatei, die Funktion und die Zeile sowie die Namen (nicht der Inhalt) der beteiligten Felder.",
-      "never": "Nie: Beträge, Namen, Kontonummern, deine Eingaben, Fehlertexte oder welchen Datensatz du offen hattest."
+      "list": "Was aufgezeichnet wird: Der Fehlercode, welche Aktion fehlgeschlagen ist, auf welcher Art von Bildschirm du warst, die Zeit, der Name unserer Quelldatei, die Funktion und die Zeile sowie die Namen (nicht der Inhalt) der beteiligten Felder.",
+      "never": "Nie: Beträge, Namen, Kontonummern, deine Eingaben, Fehlertexte oder was du offen hattest."
     },
     "at_rest": "TILL verschlüsselt diese Dateien nicht. Auf einem Mac schützt FileVault sie.",
     "empty": {
@@ -142,12 +142,7 @@
         "actions": "Aktionen"
       },
       "copyPathFor": "Dateipfad kopieren von {subject}",
-      "copied": "Dateipfad kopiert.",
-      "page": {
-        "status": "Berichte {from} bis {to} von {total}",
-        "prev": "Zurück",
-        "next": "Weiter"
-      }
+      "copied": "Dateipfad kopiert."
     }
   },
   "journey": {
@@ -243,28 +238,14 @@
         "3": "Saldenliste vergleichen (manueller Abgleich)",
         "4": "Konto beim Anbieter schliessen (extern)"
       }
-    },
-    "backup": {
-      "col": "Wiederherstellung",
-      "hintLabel": "Wiederherstellungspfad anzeigen",
-      "restorePath": "Wiederherstellbar auf jeder TILL-Installation über den Wiederherstellen-Dialog beim ersten Start. Schema-Generation {generation}."
     }
   },
   "help": {
     "Operations": {
       "title": "Betrieb",
-      "body": "Hier liegen die Bereiche, die du nicht beim Einrichten, sondern im laufenden Betrieb aufsuchst: der Offline-Nachweis (Vertrauen), die Laufzeitanzeige, Synchronisation und Hosting, Datensicherung, die Übersicht deiner Mandate sowie Diagnose und Rückmeldung.\n\nJeder Bereich zeigt sich erst, sobald ein Arbeitsbereich gewählt ist, und die meisten davon verlangen eine eigene Berechtigung. Das Firmenprofil selbst bleibt unter Einrichtung.",
+      "body": "Hier liegen die Bereiche, die du nicht beim Einrichten, sondern im laufenden Betrieb aufsuchst: der Offline-Nachweis (Vertrauen), die Laufzeitanzeige, Synchronisation und Hosting, die Übersicht deiner Mandate sowie Diagnose und Rückmeldung.\n\nJeder Bereich zeigt sich erst, sobald ein Arbeitsbereich gewählt ist, und die meisten davon verlangen eine eigene Berechtigung. Das Firmenprofil selbst bleibt unter Einrichtung.",
       "concepts": [],
       "docsPath": "self-hosting/served-access"
     }
-  },
-  "dataBackup": {
-    "verify": {
-      "rowLabel": "{kind} vom {date} prüfen",
-      "ok": "Gültig: {entries} Buchungen, ausgeglichen. Schema-Generation {generation}.",
-      "unbalanced": "Geprüft, aber nicht ausgeglichen: {entries} Buchungen. Diese Sicherung solltest du nicht wiederherstellen.",
-      "failed": "Die Prüfung ist fehlgeschlagen. Versuch es nochmals."
-    },
-    "rowActions": "Aktionen für Sicherung {kind}, {date}"
   }
 }

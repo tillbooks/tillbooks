@@ -91,7 +91,7 @@ export function assetReportsActions(h: AssetReportsActionHelpers): readonly Acti
     ctxAction(
       'asset_depreciation_forecast',
       'read',
-      'A multi-period depreciation forecast (H09, US-H09.2) re-using the SAME pure H03 calculators the preview/schedule verbs use, so a forecast line never disagrees with a live asset_depreciation_schedule. fromPeriod/toPeriod are YYYY-MM inclusive; the window is at most 60 months and a reversed or over-long window is invalid_period_range. groupBy is none (default) | category | location (cost_center is not an asset-master dimension in Phase 1: invalid_input). filter narrows by categoryIds/locationIds/assetIds (a foreign assetId is not_found before any projection). Returns an ordered periods list, each with totalAmountRappen and an optional byGroup breakdown, a totalProjectedRappen, assetsReachingResidual, and (with includeDetail:true) per-asset ScheduleLine detail. A units_of_production asset with no unitsForecast contributes zero and raises a production_data_required warning rather than inventing usage. Writes nothing; deterministic for a given snapshot.',
+      'A multi-period depreciation forecast (H09, US-H09.2) charged with the workspace run settings exactly as asset_depreciation_schedule projects, so a forecast line never disagrees with a live asset_depreciation_schedule. fromPeriod/toPeriod are YYYY-MM inclusive; the window is at most 60 months and a reversed or over-long window is invalid_period_range. groupBy is none (default) | category | location (cost_center is not an asset-master dimension in Phase 1: invalid_input). filter narrows by categoryIds/locationIds/assetIds (a foreign assetId is not_found before any projection). Returns an ordered periods list, each with totalAmountRappen and an optional byGroup breakdown, a totalProjectedRappen, assetsReachingResidual, and (with includeDetail:true) per-asset ScheduleLine detail. A units_of_production asset with no unitsForecast contributes zero and raises a production_data_required warning rather than inventing usage. includeBooked:true adds what the books already charged: bookedAmountRappen per month and totalBookedRappen, beside the projection and never inside its totals (booked and projected together are the whole month), with includeDetail the booked list per asset, and assetsWithoutUnits, the assets left out for want of units. A run counts in the months it charged. Writes nothing; deterministic for a given snapshot.',
       ctxSchema(
         {
           fromPeriod: STR,
@@ -99,6 +99,7 @@ export function assetReportsActions(h: AssetReportsActionHelpers): readonly Acti
           groupBy: STR,
           filter: { type: 'object', properties: { categoryIds: STR_LIST, locationIds: STR_LIST, assetIds: STR_LIST } },
           includeDetail: BOOL,
+          includeBooked: BOOL,
           unitsForecast: { type: 'object' },
         },
         ['fromPeriod', 'toPeriod'],

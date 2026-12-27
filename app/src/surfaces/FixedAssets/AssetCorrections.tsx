@@ -15,11 +15,12 @@
  * Every figure comes from the engine; the preview names the accounts the asset already carries. A refusal is
  * said as a sentence on its field or in the banner, never as the raw code.
  */
-import { MonthField } from './MonthField';
+import { MonthField } from '../../components/MonthField';
 import { DateField } from '../../components/DateField';
 import { useEffect, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
+import { takesRate, takesUnits, withStored } from './storedValue';
 import { isErr, type Err } from '../../lib/client';
 import { formatMoney, useT } from '../../i18n';
 import { Field } from '../../components/Field';
@@ -47,6 +48,9 @@ const REFUSALS = [
   'method_disabled',
   'invalid_useful_life',
   'missing_declining_rate',
+  'invalid_declining_rate',
+  'missing_units_estimate',
+  'invalid_total_units',
   'invalid_account_type',
 ] as const;
 
@@ -57,6 +61,14 @@ export function correctionRefusalKey(error: Err | null): string | undefined {
   if (code === 'invalid_input' && (error as { reason?: unknown }).reason === 'nothing_changes') return 'assets.correction.refusal.nothing_changes';
   if (code === 'invalid_input' && (error as { reason?: unknown }).reason === 'before_acquisition') return 'assets.correction.refusal.before_acquisition';
   return (REFUSALS as readonly string[]).includes(code) ? `assets.correction.refusal.${code}` : undefined;
+}
+
+/** The sentence for a refusal about the depreciation start, said on its field. */
+function startRefusalKey(error: Err | null): string | undefined {
+  if (error === null) return undefined;
+  if (error.error === 'life_start_required') return 'assets.correction.refusal.life_start_required';
+  if ((error as { field?: unknown }).field !== 'depreciationStartDate') return undefined;
+  return (error as { reason?: unknown }).reason === 'after_takeover' ? 'assets.correction.refusal.after_takeover' : 'assets.correction.refusal.invalid_start';
 }
 
 /** The month after `YYYY-MM`. */
@@ -87,6 +99,8 @@ export interface MethodChangeRow {
   newUsefulLifeMonths: number | null;
   oldDecliningRateBp: number | null;
   newDecliningRateBp: number | null;
+  oldTotalEstimatedUnits: number | null;
+  newTotalEstimatedUnits: number | null;
   reason: string;
 }
 
@@ -106,6 +120,8 @@ export function parseMethodChanges(body: unknown): MethodChangeRow[] {
       newUsefulLifeMonths: numOrNull(r.newUsefulLifeMonths),
       oldDecliningRateBp: numOrNull(r.oldDecliningRateBp),
       newDecliningRateBp: numOrNull(r.newDecliningRateBp),
+      oldTotalEstimatedUnits: numOrNull(r.oldTotalEstimatedUnits),
+      newTotalEstimatedUnits: numOrNull(r.newTotalEstimatedUnits),
       reason: String(r.reason ?? ''),
     }));
 }
@@ -113,10 +129,11 @@ export function parseMethodChanges(body: unknown): MethodChangeRow[] {
 type T = ReturnType<typeof useT>;
 
 /** "Degressive Abschreibung · 60 Monate · 40 %": the values a change moves between, only those it has. */
-export function methodSummary(t: T, method: string, life: number | null, rateBp: number | null): string {
+export function methodSummary(t: T, method: string, life: number | null, rateBp: number | null, units: number | null = null): string {
   const parts = [t(`assets.method.${method}`)];
   if (life !== null && method !== 'none') parts.push(t('assets.correction.months', { n: String(life) }));
-  if (rateBp !== null && method === 'declining_balance') parts.push(t('assets.correction.rate', { pct: String(rateBp / 100) }));
+  if (rateBp !== null && takesRate(method)) parts.push(t('assets.correction.rate', { pct: String(rateBp / 100) }));
+  if (units !== null && takesUnits(method)) parts.push(t('assets.correction.units', { n: String(units) }));
   return parts.join(' · ');
 }
 
@@ -134,7 +151,7 @@ export function MethodChangeHistory({ workspaceId, asset }: { workspaceId: strin
       live = false;
     };
     // The asset's current values are in the deps so a change just made shows at once.
-  }, [client, workspaceId, asset.id, asset.depreciationMethod, asset.usefulLifeMonths, asset.decliningRateBp]);
+  }, [client, workspaceId, asset.id, asset.depreciationMethod, asset.usefulLifeMonths, asset.decliningRateBp, asset.totalEstimatedUnits]);
   if (rows.length === 0) return null;
   return (
     <section className="fa-method-history" aria-label={t('assets.correction.history')}>
@@ -143,8 +160,8 @@ export function MethodChangeHistory({ workspaceId, asset }: { workspaceId: strin
         {rows.map((r) => (
           <li key={r.id}>
             <span className="fa-code">{t('assets.correction.from', { period: r.effectivePeriod })}</span>{' '}
-            {methodSummary(t, r.oldMethod, r.oldUsefulLifeMonths, r.oldDecliningRateBp)} {'→'}{' '}
-            {methodSummary(t, r.newMethod, r.newUsefulLifeMonths, r.newDecliningRateBp)}
+            {methodSummary(t, r.oldMethod, r.oldUsefulLifeMonths, r.oldDecliningRateBp, r.oldTotalEstimatedUnits)} {'→'}{' '}
+            {methodSummary(t, r.newMethod, r.newUsefulLifeMonths, r.newDecliningRateBp, r.newTotalEstimatedUnits)}
             <span className="fa-dim"> · {r.reason}</span>
           </li>
         ))}
@@ -170,18 +187,24 @@ export function MethodChangeDrawer({ asset, workspaceId, canPost, onClose, onDon
   const [method, setMethod] = useState<string>(asset.depreciationMethod);
   const [life, setLife] = useState(asset.usefulLifeMonths === null ? '' : String(asset.usefulLifeMonths));
   const [ratePct, setRatePct] = useState(asset.decliningRateBp === null ? '' : String(asset.decliningRateBp / 100));
+  const [units, setUnits] = useState(typeof asset.totalEstimatedUnits === 'number' ? String(asset.totalEstimatedUnits) : '');
   const [reason, setReason] = useState('');
+  // Asked only once the engine needs it: an asset taken over whose start nobody stated.
+  const [start, setStart] = useState<string | null>(null);
   const [error, setError] = useState<Err | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const asksStart = start !== null && method === 'straight_line';
   const lifeMonths = life.trim() === '' ? null : Number(life.trim());
   const rateBp = ratePct.trim() === '' ? null : Math.round(Number(ratePct.trim()) * 100);
-  const declining = method === 'declining_balance';
+  const totalUnits = units.trim() === '' ? null : Number(units.trim());
   const valid =
     /^\d{4}-\d{2}$/.test(period) &&
     reason.trim() !== '' &&
+    (!asksStart || start !== '') &&
     (method === 'none' || (lifeMonths !== null && Number.isInteger(lifeMonths) && lifeMonths > 0)) &&
-    (!declining || (rateBp !== null && Number.isFinite(rateBp) && rateBp > 0));
+    (method !== 'declining_balance' || (rateBp !== null && Number.isFinite(rateBp) && rateBp > 0)) &&
+    (!takesUnits(method) || (totalUnits !== null && Number.isSafeInteger(totalUnits) && totalUnits > 0));
 
   const submit = async () => {
     setBusy(true);
@@ -192,19 +215,24 @@ export function MethodChangeDrawer({ asset, workspaceId, canPost, onClose, onDon
       effectivePeriod: period,
       depreciationMethod: method,
       ...(method === 'none' ? {} : { usefulLifeMonths: lifeMonths }),
-      ...(declining ? { decliningRateBp: rateBp } : {}),
+      ...(takesRate(method) ? { decliningRateBp: rateBp } : {}),
+      ...(takesUnits(method) ? { totalEstimatedUnits: totalUnits } : {}),
+      ...(asksStart ? { depreciationStartDate: start } : {}),
       reason: reason.trim(),
       idempotencyKey: newKey(),
     });
     setBusy(false);
     if (isErr(res.body)) {
       setError(res.body);
+      if (res.body.error === 'life_start_required') setStart((s) => s ?? '');
       return;
     }
     await onDone();
   };
 
+  const startRefusal = startRefusalKey(error);
   const tooEarly = error?.error === 'period_already_processed' ? (error as { lastDepreciationPeriod?: unknown; earliest?: unknown }) : null;
+  const openMonths = error?.error === 'earlier_months_open' ? String((error as { from?: unknown }).from ?? '') : null;
   const refusal = tooEarly === null ? correctionRefusalKey(error) : undefined;
 
   return (
@@ -227,13 +255,15 @@ export function MethodChangeDrawer({ asset, workspaceId, canPost, onClose, onDon
       <p className="fa-hint">
         {t('assets.register.form.numberLabel')}: <strong>{asset.number}</strong> · {asset.name}
       </p>
-      {error !== null && tooEarly === null && <ErrorBanner error={error} {...(refusal === undefined ? {} : { message: t(refusal) })} />}
+      {error !== null && tooEarly === null && openMonths === null && startRefusal === undefined && <ErrorBanner error={error} {...(refusal === undefined ? {} : { message: t(refusal) })} />}
       <Field
         label={t('assets.correction.period')}
         id="fa-mc-period"
         size="date"
         error={
-          tooEarly === null
+          openMonths !== null
+            ? t('assets.correction.refusal.earlier_months_open', { from: openMonths })
+            : tooEarly === null
             ? undefined
             : t('assets.correction.periodTooEarly', { last: String(tooEarly.lastDepreciationPeriod ?? ''), earliest: String(tooEarly.earliest ?? '') })
         }
@@ -245,7 +275,7 @@ export function MethodChangeDrawer({ asset, workspaceId, canPost, onClose, onDon
           id="fa-mc-method"
           value={method}
           onChange={setMethod}
-          options={METHODS.map((m) => ({ value: m, label: t(`assets.method.${m}`) }))}
+          options={withStored(METHODS.map((m) => ({ value: m, label: t(`assets.method.${m}`) })), [asset.depreciationMethod], (m) => t(`assets.method.${m}`))}
           ariaLabel={t('assets.correction.method')}
         />
       </Field>
@@ -254,9 +284,19 @@ export function MethodChangeDrawer({ asset, workspaceId, canPost, onClose, onDon
           <input className="field" id="fa-mc-life" type="number" min={1} step={1} value={life} onChange={(e) => setLife(e.target.value)} />
         </Field>
       )}
-      {declining && (
+      {takesRate(method) && (
         <Field label={t('assets.correction.decliningRate')} id="fa-mc-rate" size="short">
           <input className="field" id="fa-mc-rate" type="number" min={0} step="0.01" value={ratePct} onChange={(e) => setRatePct(e.target.value)} />
+        </Field>
+      )}
+      {takesUnits(method) && (
+        <Field label={t('assets.correction.totalUnits')} id="fa-mc-units" size="amount">
+          <input className="field" id="fa-mc-units" type="number" min={1} step={1} value={units} onChange={(e) => setUnits(e.target.value)} />
+        </Field>
+      )}
+      {asksStart && (
+        <Field label={t('assets.form.field.depreciationStart')} id="fa-mc-start" size="date" error={startRefusal === undefined ? undefined : t(startRefusal)}>
+          <DateField draft id="fa-mc-start" value={start || null} onChange={(v) => setStart(v ?? '')} />
         </Field>
       )}
       <Field label={t('assets.correction.reason')} id="fa-mc-reason" size="full" info={t('assets.correction.methodReasonInfo')}>
@@ -411,7 +451,7 @@ export function SplitDrawer({ asset, workspaceId, canPost, onClose, onDone }: Dr
         <>
           {error !== null && fieldRefusal === undefined && <ErrorBanner error={error} {...(refusal === undefined ? {} : { message: t(refusal) })} />}
           <Field label={t('assets.split.date')} id="fa-split-date" size="date" error={fieldRefusal === 'assets.split.refusal.date' ? t(fieldRefusal) : undefined}>
-            <DateField id="fa-split-date" value={date || null} onChange={(v) => setDate(v ?? '')} />
+            <DateField draft id="fa-split-date" value={date || null} onChange={(v) => setDate(v ?? '')} />
           </Field>
           <Field
             label={t('assets.split.cost')}
@@ -595,7 +635,7 @@ export function ExtraDepreciationDrawer({ asset, workspaceId, canPost, onClose, 
         </Field>
       )}
       <Field label={t('assets.correction.date')} id="fa-xd-date" size="date">
-        <DateField id="fa-xd-date" value={date || null} onChange={(v) => setDate(v ?? '')} />
+        <DateField draft id="fa-xd-date" value={date || null} onChange={(v) => setDate(v ?? '')} />
       </Field>
       <Field
         label={t('assets.correction.amount')}

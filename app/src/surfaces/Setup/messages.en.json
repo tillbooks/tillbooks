@@ -19,19 +19,9 @@
   },
   "company": {
     "title": "Company profile",
-    "sections": {
-      "profile": "Company details",
-      "fiscal": "Fiscal year and currency",
-      "creditor": "Invoice issuer (QR-bill)",
-      "more": "More details"
-    },
     "firstHour": {
-      "lead": "Legal form, VAT and the IBAN for your invoices: enter them once, save once. Base currency CHF and a fiscal year from 01.01. are preset.",
-      "vatHint": "Effective method, accounting on agreement (Soll), quarterly returns is the usual case. TILL creates the tax codes when you save.",
       "vatSetUp": "Set up under VAT",
-      "vatChange": "Change under VAT",
-      "addressLater": "You only need the address once the first QR-bill goes out. The IBAN saves now.",
-      "addressLead": "Name and structured address appear on the QR-bill. Without a name, the company name is used."
+      "vatChange": "Change under VAT"
     },
     "vatChoice": {
       "effektiv": "VAT registered, effective method",
@@ -42,10 +32,11 @@
       "label": "Legal form",
       "einzelfirma": "Sole proprietorship (Einzelfirma)",
       "gmbh": "Limited liability company (GmbH)",
-      "ag": "Public limited company (AG)"
+      "ag": "Public limited company (AG)",
+      "genossenschaft": "Cooperative (Genossenschaft)",
+      "verein": "Association (Verein)",
+      "stiftung": "Foundation (Stiftung)"
     },
-    "baseCurrency": "Base currency",
-    "fiscalYearStart": "Fiscal year start",
     "fiscalYearStartMonth": "Fiscal year start, month",
     "fiscalYearStartDay": "Fiscal year start, day",
     "vatMethod": {
@@ -59,44 +50,10 @@
       "ist": "On collection (Ist)",
       "soll": "On agreement (Soll)"
     },
-    "creditorName": "Issuer name",
-    "creditorSummary": {
-      "line": "Invoice issuer: {name} · {address}",
-      "sameName": "same as company name",
-      "noAddress": "no address yet",
-      "incompleteAddress": "address incomplete"
-    },
-    "address": {
-      "label": "Address",
-      "street": "Street",
-      "buildingNo": "Building no.",
-      "zip": "Postal code",
-      "town": "Town",
-      "country": "Country"
-    },
-    "iban": "IBAN for your invoices",
     "ibanHelp": "Which IBAN do I need?",
     "ibanHint": "Either kind works. A QR-IBAN (QR-IID 30000 to 31999) gives your invoices a QRR reference, an ordinary IBAN gives them a SCOR reference.",
-    "uid": "UID",
-    "mwstNo": "VAT number",
     "save": "Save",
-    "saved": "Saved",
-    "saving": "Saving",
-    "notSaved": "Not saved: {parts}",
-    "parts": {
-      "identity": "Company details",
-      "uid": "UID",
-      "mwstNo": "VAT number",
-      "fiscal": "Fiscal year and currency",
-      "vat": "VAT",
-      "creditor": "Invoice issuer",
-      "ebill": "eBill",
-      "terms": "Standard payment terms"
-    },
     "infoLabel": "More about {topic}",
-    "locked": {
-      "note": "Locked: this workspace already has posted entries. Base currency and fiscal-year start are fixed from here on, because the existing entries build on them."
-    },
     "err": {
       "invalidName": "Please enter a company name.",
       "invalidIban": "That is not a valid IBAN. Please check the number: a QR-IBAN and an ordinary IBAN are both fine here.",
@@ -105,42 +62,200 @@
       "invalidCountry": "The country is the two-letter code a QR-bill needs, for example CH, LI or DE.",
       "fieldTooLong": "A field is longer than a QR-bill allows: name and street at most 70 characters, building no. and postcode 16, town 35.",
       "ibanNotChLi": "A QR-bill needs a Swiss or Liechtenstein account (an IBAN starting with CH or LI). This IBAN is valid, but no QR-bill can be paid into it.",
+      "addressChangedSince": "Somebody else entered the address meanwhile. Nothing was stored here.",
+      "saveFailed": "This could not be stored.",
       "needsEmptyLedger": "Fiscal year and currency cannot change once entries have been posted.",
-      "invalidUid": "The UID has the form CHE-123.456.789.",
-      "invalidMwstNo": "The VAT number has the form CHE-123.456.789 MWST.",
+      "invalidUid": "A UID reads CHE-000.000.000",
+      "invalidMwstNo": "The number reads CHE-000.000.000 MWST",
+      "invalidPostcode": "A postcode in Switzerland and Liechtenstein has four digits.",
       "invalidLegalForm": "TILL does not know this legal form.",
-      "vatFailed": "VAT could not be set up. The other details are saved; set up VAT under VAT.",
-      "cannotClear": {
-        "creditorName": "You cannot empty the invoice issuer name here. Enter the company name, or keep the current name.",
-        "iban": "You cannot remove the IBAN here. Enter a different IBAN, or keep the current one.",
-        "uid": "You cannot remove the UID here. Enter the correct UID, or keep the current one.",
-        "mwstNo": "You cannot remove the VAT number here. Enter the correct number, or keep the current one."
-      },
-      "invalidPaymentTermsDays": "The standard payment terms are a whole number of days, from 0 to 365."
-    },
-    "customFields": {
-      "title": "Custom fields"
+      "vatFailed": "VAT could not be set up. Try again.",
+      "invalidPaymentTermsDays": "The standard payment terms are a whole number of days, from 0 to 365.",
+      "uidDigit": "The last digit does not fit: a digit is wrong or swapped",
+      "invalidCurrency": "TILL does not know this currency."
     },
     "terms": {
-      "label": "Standard payment terms (days)",
       "placeholder": "none",
-      "info": "Applies to customers and suppliers without payment terms of their own: their invoices fall due this many days after the invoice date. 0 means immediately. Leave empty: due on the invoice date."
+      "info": "Applies to customers and suppliers without payment terms of their own: their invoices fall due by these terms. Leave empty: due on the invoice date."
+    },
+    "tab": {
+      "profile": "Profile",
+      "companies": "Companies",
+      "companiesCount": "Companies {count}",
+      "changes": "Changes",
+      "changesCount": "Changes {count}"
+    },
+    "col": {
+      "who": "Who sees it",
+      "shows": "Shows",
+      "state": "State",
+      "company": "Company",
+      "town": "Town",
+      "vat": "VAT",
+      "missing": "Missing",
+      "created": "Created",
+      "when": "When",
+      "field": "Field",
+      "before": "Before",
+      "after": "New",
+      "by": "By"
+    },
+    "channel": {
+      "documents": "Invoice, quote, reminder",
+      "qr": "QR payment part",
+      "ebill": "eBill",
+      "vat": "VAT return",
+      "mail": "Email",
+      "orders": "Purchase order, till receipt",
+      "books": "Only in the books"
+    },
+    "row": {
+      "name": "Company name",
+      "invoiceName": "Name on invoices",
+      "street": "Street and number",
+      "zip": "Postcode and town",
+      "country": "Country",
+      "uid": "UID",
+      "mwstNo": "VAT number",
+      "terms": "Payment term",
+      "iban": "IBAN",
+      "billerPid": "Biller ID",
+      "transfer": "Transmission",
+      "vatMethod": "VAT method",
+      "legalForm": "Legal form",
+      "baseCurrency": "Currency",
+      "fiscalYearStart": "Fiscal year from",
+      "custom": "Own fields"
+    },
+    "field": {
+      "name": "Company name",
+      "creditorName": "Name on invoices",
+      "address": "Address",
+      "street": "Street",
+      "buildingNo": "Number",
+      "zip": "Postcode",
+      "town": "Town",
+      "country": "Country",
+      "uid": "UID",
+      "mwstNo": "VAT number",
+      "defaultPaymentTermsDays": "Payment term",
+      "iban": "IBAN",
+      "billerPid": "Biller ID",
+      "legalForm": "Legal form",
+      "baseCurrency": "Currency",
+      "fiscalYearStart": "Fiscal year"
+    },
+    "state": {
+      "ready": "ready",
+      "off": "not set up",
+      "internal": "internal",
+      "unsent": "no transmission",
+      "unsaved": "not saved"
+    },
+    "missing": {
+      "address": "Address missing",
+      "iban": "IBAN missing",
+      "uid": "UID missing",
+      "mwstNo": "VAT number missing",
+      "vatMethod": "VAT open"
+    },
+    "lacks": {
+      "address": "Address",
+      "iban": "IBAN",
+      "uid": "UID",
+      "mwstNo": "VAT number",
+      "vatMethod": "VAT"
+    },
+    "why": {
+      "zip": "Four digits, e.g. 8004",
+      "name": "The company needs a name",
+      "max70": "At most 70 characters",
+      "max35": "At most 35 characters",
+      "max16": "At most 16 characters",
+      "uid": "A UID reads CHE-000.000.000",
+      "mwstNo": "The number reads CHE-000.000.000 MWST",
+      "ibanCountry": "A QR-bill needs an account that starts with CH or LI",
+      "ibanLength": "A Swiss IBAN has 21 characters",
+      "ibanDigits": "The check digits do not fit: one character is wrong",
+      "terms": "Days as a number, 0 to 365",
+      "billerPid": "17 digits, starting with 41",
+      "currency": "Three letters, for example CHF",
+      "addressIncomplete": "Not saved yet, still missing: {parts}"
+    },
+    "pick": "Choose a company",
+    "readOnly": "Read only",
+    "readOnlyWhy": "Changing needs the right to manage settings",
+    "newCompany": "New company",
+    "discard": "Discard",
+    "saveCount": "Save ({count})",
+    "gearAll": "Company settings",
+    "savedOne": "{field} saved, applies from the next document",
+    "savedPlain": "{field} saved",
+    "savedAddress": "Address saved: {address}, used from the next document on",
+    "addressLeftOut": "The address is not saved yet",
+    "address": {
+      "meanwhile": "Company address changed meanwhile",
+      "meanwhileBy": "Company address changed meanwhile, {who} on {at}",
+      "book": "Saved",
+      "mine": "Yours",
+      "takeMine": "Take yours",
+      "leaveTheirs": "Keep the saved one",
+      "unanswered": "No answer: perhaps saved, perhaps not",
+      "again": "Try again",
+      "by": {
+        "studio": "by you",
+        "agent": "by the agent",
+        "member": "by {who}"
+      }
+    },
+    "foot": {
+      "waits": "{what} of {company} not saved",
+      "open": "Open"
+    },
+    "savedMany": "{count} values saved",
+    "savedPart": "{saved} saved, {open} still open",
+    "vatSet": "VAT set",
+    "vatSetNow": "Set",
+    "backTo": "Back to {value}",
+    "empty": "empty",
+    "followsName": "Follows the company name",
+    "likeName": "as the company name",
+    "followsUid": "Follows the UID",
+    "likeUid": "as the UID",
+    "lockedShort": "Fixed since the first entry",
+    "notLiable": "not liable for VAT",
+    "noRight": "You may not read the eBill details",
+    "choose": "choose",
+    "openNow": "open",
+    "archived": "archived",
+    "search": "Company, town or UID",
+    "incomplete": "{count} companies incomplete",
+    "incompleteOne": "1 company incomplete",
+    "noneFound": "No company fits",
+    "noChanges": "No change yet",
+    "proposedBy": "{who}, proposed by {by}",
+    "seat": {
+      "studio": "You",
+      "agent": "Agent"
+    },
+    "vatOff": "VAT not set up",
+    "vatShort": {
+      "effektiv": "VAT effective",
+      "saldo": "VAT flat tax rate",
+      "none": "Not VAT registered"
     }
   },
   "ebillConfig": {
-    "title": "eBill",
     "enrollmentExplainer": "Enrolling as a biller happens with a certified network partner, not in TILL. Once enrolled, enter the eBill-Biller-ID the partner issued you.",
     "partnerListLink": "Certified network partners (ebill.ch)",
-    "billerPid": "eBill-Biller-ID",
-    "invalidBillerPid": "The eBill-Biller-ID is 41 followed by 15 digits.",
     "connectorTopic": "eBill connector",
-    "connectorAbsent": "No eBill connector configured",
+    "connectorAbsent": "Not connected yet",
     "connectorAbsentDetail": "Preparing payloads works offline; transmitting them needs the cloud connector, which is enabled separately."
   },
   "help": {
     "Setup": {
-      "title": "Setup",
-      "body": "The basics of this workspace: the company profile with name, address, UID, currency and fiscal year, and the management of your workspaces.\n\nOn first run the page walks you through creating the workspace; afterwards you edit the profile here. Once postings exist, currency and the fiscal year start are fixed, because the existing entries build on them.\n\nThe operational panels such as data backup, trust and diagnostics live under Operations.",
+      "title": "Company profile",
+      "body": "Each line is a place where your company appears: on the invoice, in the QR payment part, in the VAT return. Open it to see what stands there and to change it.\n\nCurrency and fiscal year are fixed once something is posted.",
       "concepts": [],
       "docsPath": "quickstart"
     }

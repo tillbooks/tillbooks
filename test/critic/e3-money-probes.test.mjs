@@ -280,14 +280,15 @@ test('P-C1: an Anzahlung received in EUR is fixed in CHF at the receipt rate (ow
   seedRate(t.ctx, { currency: 'EUR', rate: '0.95', asOf: '2026-07-20' });
   seedRate(t.ctx, { currency: 'EUR', rate: '0.90', asOf: '2026-07-31' });
   must(createAccount(t.ctx, { number: '2030', name: 'Erhaltene Anzahlungen', type: 'liability', idempotencyKey: 'pc1-2030' }), '2030');
-  const eur = must(createBankAccount(t.ctx, { name: 'EUR-Konto', iban: SAVINGS_IBAN, currency: 'EUR', ledgerAccountId: t.acc('1060'), idempotencyKey: 'pc1-eur' }), 'eur');
+  must(createAccount(t.ctx, { number: '1025', name: 'Zweites Bankkonto', type: 'asset', idempotencyKey: 'acc-1025' }), '1025');
+  const eur = must(createBankAccount(t.ctx, { name: 'EUR-Konto', iban: SAVINGS_IBAN, currency: 'EUR', ledgerAccountId: t.acc('1025'), idempotencyKey: 'pc1-eur' }), 'eur');
   const { lines } = importLines(t, { statementId: 'pc1', currency: 'EUR', iban: SAVINGS_IBAN, entries: [{ ref: 'E', amountMinor: 20000, cd: 'CRDT', name: 'Muster AG' }] }, { bankAccountId: eur.bankAccountId });
   must(bookBankLine(t.ctx, { bankTxnId: lines['E'], target: { kind: 'contact', contactId: t.customerId, mode: 'anzahlung', overrideReason: 'Vorschuss' }, idempotencyKey: 'pc1' }), 'book');
   const reval = must(computeFxRevaluation(t.ctx, { periodEnd: '2026-07-31' }), 'reval');
   const numbers = reval.positions.map((p) => p.number ?? p.accountNumber);
   // Decided by the owner (Q1 of the critique): the default fixes the Anzahlung in CHF; only the EUR bank is revalued.
   assert.ok(!numbers.includes('2030'), `positions: ${JSON.stringify(reval.positions)}`);
-  assert.ok(numbers.includes('1060'));
+  assert.ok(numbers.includes('1025'));
   assert.equal(balanceOf(t.store, t.workspaceId, '2030'), -19000);
 });
 

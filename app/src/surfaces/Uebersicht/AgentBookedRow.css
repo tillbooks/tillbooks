@@ -1,0 +1,358 @@
+/* «Vom Agenten gebucht» (pick u3, 23.12.2026): the Einrichten row's shape, and the list it opens below itself. */
+
+.agent-booked {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  margin-top: var(--t-space-1);
+  container: agent-booked / inline-size;
+}
+
+.agent-booked__open {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--t-space-1);
+  min-width: 0;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-booked__row {
+  position: relative;
+}
+
+.agent-booked__mark,
+.agent-booked__chev {
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+.agent-booked__row .ein-row-name {
+  white-space: nowrap;
+}
+
+.agent-booked__chev {
+  display: inline-flex;
+  pointer-events: none;
+}
+
+/* The sign is plain here: every booking of the list went the same way far more often than not (the pick). */
+.agent-booked .agent-booked__sum,
+.agent-booked .agent-booked__sum *,
+.agent-booked .agent-booked__amount * {
+  color: inherit;
+  font-size: inherit;
+}
+
+.agent-booked__look,
+.agent-booked__why {
+  color: var(--t-warn);
+}
+
+.agent-booked__why svg {
+  margin-right: var(--t-space-0-5);
+  vertical-align: -3px;
+}
+
+.agent-booked__look {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+}
+
+.agent-booked__since {
+  white-space: nowrap;
+}
+
+.agent-booked__look svg {
+  flex: none;
+}
+
+.agent-booked__all {
+  flex: none;
+  margin-left: auto;
+}
+
+/* One grid for the head and every line, so a column is as wide as what stands in it. Name and text come first; the account,
+   whose number says it already, takes what is left and gives way first. */
+.agent-booked__panel {
+  display: grid;
+  grid-template-columns: max-content fit-content(32%) fit-content(32%) minmax(0, 1fr) max-content 68px;
+  column-gap: var(--t-space-2);
+  padding: var(--t-space-1) var(--t-space-2);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+}
+
+.agent-booked__list,
+.agent-booked__item {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+}
+
+.agent-booked__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-booked__item {
+  border-bottom: 1px solid var(--t-border);
+}
+
+.agent-booked__item:last-child {
+  border-bottom: 0;
+}
+
+.agent-booked__line {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+  min-height: 36px;
+  cursor: pointer;
+}
+
+.agent-booked__item > .agent-booked__line {
+  margin-inline: calc(-1 * var(--t-space-1));
+  padding-inline: var(--t-space-1);
+  border-radius: var(--t-radius-sm);
+}
+
+.agent-booked__item > .agent-booked__line:hover,
+.agent-booked__item > .agent-booked__line--open {
+  background: var(--t-bg-soft);
+}
+
+.agent-booked__line > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-booked__line > .agent-booked__acts {
+  display: flex;
+  justify-content: flex-end;
+  overflow: visible;
+}
+
+.agent-booked__line > .agent-booked__sub {
+  display: none;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.agent-booked__head {
+  min-height: 32px;
+  border-bottom: 1px solid var(--t-border);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  cursor: default;
+}
+
+.agent-booked__date,
+.agent-booked__account {
+  color: var(--t-text-dim);
+}
+
+.agent-booked__date,
+.agent-booked__amount {
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-booked__amount {
+  text-align: right;
+}
+
+.agent-booked__sort,
+.agent-booked__name,
+.agent-booked__file {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-booked__sort[aria-pressed='true'] {
+  color: var(--t-text);
+}
+
+.agent-booked__sort--amount {
+  text-align: right;
+}
+
+.agent-booked__line--off .agent-booked__name,
+.agent-booked__line--off .agent-booked__amount {
+  color: var(--t-text-dim);
+  text-decoration: line-through;
+}
+
+.agent-booked__detail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+  grid-column: 2 / -1;
+  padding: var(--t-space-1) 0 var(--t-space-2);
+}
+
+.agent-booked__detail dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--t-space-0-5) var(--t-space-2);
+  margin: 0;
+}
+
+.agent-booked__detail dt {
+  color: var(--t-text-dim);
+}
+
+.agent-booked__detail dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-booked__more {
+  grid-column: 1 / -1;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--t-border);
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-booked__more:hover {
+  color: var(--t-text);
+}
+
+/* A way to another page in plain ink: brass is for the act that posts. */
+.agent-booked__entry,
+.agent-booked__file {
+  color: var(--t-text);
+  text-decoration: underline;
+  text-decoration-color: var(--t-border-strong);
+  text-underline-offset: 3px;
+}
+
+.agent-booked__entry:hover,
+.agent-booked__file:hover {
+  text-decoration-color: currentColor;
+}
+
+@container agent-booked (max-width: 700px) {
+  .agent-booked__panel {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+
+  .agent-booked__line {
+    row-gap: 0;
+    padding-block: var(--t-space-1);
+  }
+
+  .agent-booked__line > .agent-booked__text,
+  .agent-booked__line > .agent-booked__account,
+  .agent-booked__line > .agent-booked__date,
+  .agent-booked__head > :first-child,
+  .agent-booked__head > span {
+    display: none;
+  }
+
+  .agent-booked__line > .agent-booked__sub {
+    display: block;
+    order: 1;
+    white-space: normal;
+  }
+
+  .agent-booked__line > .agent-booked__acts {
+    order: 2;
+  }
+
+  .agent-booked__detail {
+    grid-column: 1 / -1;
+  }
+
+  /* The word stays at every width: the bare arrow is one line's, this one is all of them. The period gives way first. */
+  .agent-booked__all {
+    padding-inline: var(--t-space-1);
+  }
+}
+
+/* Between the phone and the desk what needs a look stands below, under the name. */
+@container agent-booked (min-width: 520.02px) and (max-width: 700px) {
+  .agent-booked__row:has(.agent-booked__look) {
+    padding-block: var(--t-space-1);
+  }
+
+  .agent-booked__look {
+    flex: 1 0 100%;
+    margin-left: calc(16px + var(--t-space-1));
+  }
+}
+
+@container agent-booked (max-width: 520px) {
+  /* The phone's row: the name and the two controls, then the figures over the whole width. */
+  .agent-booked__row {
+    min-height: 44px;
+    padding-block: var(--t-space-0-5);
+  }
+
+  .agent-booked__open .ein-row-name {
+    flex: 1 1 100%;
+    padding: var(--t-space-1) 138px var(--t-space-1) 0;
+  }
+
+  /* The name and «Rückgängig» take the line; the mark is said by the name. */
+  .agent-booked__open .agent-booked__mark {
+    display: none;
+  }
+
+  .agent-booked__open .ein-row-count {
+    flex: 1 1 60%;
+    padding-bottom: var(--t-space-1);
+    white-space: normal;
+  }
+
+  /* Taken back: the words and the sum above, the way back below them, all inside the card. */
+  .agent-booked__row:not(:has(.agent-booked__open)) {
+    flex-wrap: wrap;
+    padding-block: var(--t-space-1);
+  }
+
+  .agent-booked__row:not(:has(.agent-booked__open)) .ein-row-name {
+    flex: 0 1 auto;
+    white-space: normal;
+  }
+
+  .agent-booked__open + .agent-booked__all,
+  .agent-booked__open + .tooltip-wrap {
+    position: absolute;
+    top: var(--t-space-0-5);
+    right: 44px;
+  }
+
+  .agent-booked__chev {
+    position: absolute;
+    top: 18px;
+    right: var(--t-space-2);
+  }
+}

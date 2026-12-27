@@ -34,15 +34,18 @@ import { useWorkspaceId } from '../../app/workspace';
 import { useCapabilities, CAP } from '../../lib/capabilities';
 import { CATALOG, useI18n, useT, type Locale } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
-import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton, refusalText } from '../../components/states';
+import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { Select } from '../../components/Select';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { Tabs, type TabItem } from '../../components/Tabs';
 import { DetailDrawer } from '../../components/DetailDrawer';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { Status, type StatusKind } from '../../components/Status';
+import { Tooltip } from '../../components/Tooltip';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
 import { useSeatNames } from '../../app/useSeatNames';
+import { TimedRulesLine, type TimedRulesDto } from './TimedRulesLine';
 import './Automations.css';
 
 /** §H-IDEMPOTENT: a retry with the same key never double-acts. */
@@ -86,7 +89,10 @@ export interface RuleDto {
   enabled: boolean;
   archived: boolean;
   createdBy: string;
+  /** The schedule's own bookmark: only a rule on a schedule has one. */
   lastFiredAt: string | null;
+  /** The latest time the rule acted, whatever started it, from the run history. */
+  lastRun?: { at: string; status: string } | null;
 }
 
 export interface RunDto {
@@ -100,6 +106,8 @@ export interface RunDto {
   actionInput: Record<string, unknown> | null;
   /** The capability that would unlock `actionInput`, or null when nothing was held back. */
   withheld: string | null;
+  /** A run from before the file rule: no single right opens its input. */
+  fromBefore?: boolean;
   errorCode: string | null;
   actor: string;
   /** How many times this occurrence was delivered again after it was already accounted for. */
@@ -112,7 +120,7 @@ type Tab = 'rules' | 'runs';
 type LoadState =
   | { kind: 'loading' }
   | { kind: 'error'; error: Err }
-  | { kind: 'ok'; rules: readonly RuleDto[]; runs: readonly RunDto[]; catalogue: Catalogue };
+  | { kind: 'ok'; rules: readonly RuleDto[]; runs: readonly RunDto[]; catalogue: Catalogue; timedRules?: TimedRulesDto };
 
 interface Feedback {
   tone: 'success' | 'error';
@@ -139,13 +147,15 @@ const RUN_STATUS_KIND: Record<string, StatusKind> = {
   skipped_condition: 'inactive',
   suppressed_loop: 'warn',
   suppressed_depth: 'warn',
+  suppressed_same: 'inactive',
   running: 'pending',
 };
 
 /**
  * K-38 (D137): a machine id on screen reads as words. A verb takes the product's own label where one
- * exists (the agent trace's and the palette's), and any other id at least loses its snake_case and
- * dots ("contact.created" reads "Contact created"), so no raw engine key reaches a table cell.
+ * exists (the agent trace's and the palette's), then this surface's; a trigger has its name here
+ * (`automation.trigger`). `test/automation/names.test.mjs` holds every trigger and every action the engine
+ * offers to a name in both languages, so the words made from the id are only ever an extension's.
  */
 function humanizeId(id: string): string {
   const words = id.replace(/[._]+/g, ' ').trim();
@@ -164,11 +174,20 @@ function catalogueEntry(locale: Locale, key: string): string | undefined {
 }
 
 function verbLabel(locale: Locale, tool: string): string {
-  for (const key of [`agent.verb.${tool}`, `command.${tool}.label`]) {
+  for (const key of [`agent.verb.${tool}`, `command.${tool}.label`, `automation.verb.${tool}`]) {
     const label = catalogueEntry(locale, key);
     if (label !== undefined) return label;
   }
   return humanizeId(tool);
+}
+
+/** The offered names in the order of the alphabet: the engine lists by identifier, which reads as no order at all. */
+function byLabel(options: { value: string; label: string }[], locale: Locale) {
+  return options.sort((a, b) => a.label.localeCompare(b.label, locale));
+}
+
+function triggerLabel(locale: Locale, event: string): string {
+  return catalogueEntry(locale, `automation.trigger.${event}`) ?? humanizeId(event);
 }
 
 /**
@@ -195,16 +214,6 @@ function formatWhen(iso: string): string {
 }
 
 /**
- * A run's failure reason, in words, without ever leaking a dot-path onto the screen.
- *
- * `errorCode` is the TARGET VERB's own rejection code, not one of G01's, so the automation catalogue
- * is the wrong place to look it up alone: `t` falls back to the RAW KEY, and an unmapped code renders
- * `automation.error.opening_balance_already_set` at a Treuhänder. The chain is automation's own
- * vocabulary first, then the SHARED `errors.*` catalogue that carries the cross-cutting codes
- * (`permission_denied`, `store_busy`, `transport_error`), and only then the bare code, which is
- * machine-ish but is at least the string the operator can search for and quote in a report.
- */
-/**
  * A capability id in the operator's language, for the withheld notice.
  *
  * The `capability.*` catalogue is A24's and already covers every id the disclosure gate can name, so
@@ -222,12 +231,44 @@ function capabilityLabel(t: (key: string) => string, capability: string): string
  * such as a tick that had already claimed a run). Those never render a raw `automation.error.*` key.
  */
 function actionRefusal(t: (key: string) => string, error: Err): string {
-  return refusalText(t, error, { own: 'automation.error' });
+  // `same_rule_exists` names the rule that is there already, `action_input_missing` the inputs as they are typed below.
+  const missing = Array.isArray(error.missing) ? error.missing.join(', ') : '';
+  return refusalText(t, error, { own: 'automation.error', params: { name: String(error.name ?? ''), missing } });
 }
 
+/** The codes this surface words that say the same thing about a RUN as about a rule. */
+const RUN_CODES = [
+  'permission_denied',
+  'period_locked',
+  'store_busy',
+  'unexpected_error',
+  'invalid_input',
+  'action_not_automatable',
+  'template_not_automatable',
+  'unreadable_action_input',
+  'run_from_before',
+  'words_erased',
+] as const;
+
+/**
+ * A run's failure reason, in words, without ever leaking a dot-path onto the screen.
+ *
+ * `errorCode` is the TARGET VERB's own rejection code, not one of G01's: its `not_found` is the contact the
+ * action wanted, never the rule, so this surface's sentences about a rule are used only for the codes that
+ * read the same for both (`RUN_CODES`). Then the SHARED `errors.*` catalogue, and only then the bare code,
+ * which is machine-ish but is at least the string the operator can search for and quote in a report.
+ */
 function runReason(t: (key: string) => string, code: string): string {
-  return refusalText(t, code, { own: 'automation.error', fallbackText: code });
+  return refusalText(t, code, {
+    keys: { not_found: 'automation.runError.not_found' },
+    own: 'automation.error',
+    known: RUN_CODES,
+    fallbackText: code,
+  });
 }
+
+/** A rule nobody has typed yet; an empty trigger or action means the first one offered. */
+const NEW_RULE: DraftRule = { name: '', event: '', tool: '', inputTemplate: '{}' };
 
 export function Automations() {
   const t = useT();
@@ -244,7 +285,9 @@ export function Automations() {
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState<DraftRule | null>(null);
+  const kept = useKeptForm(workspaceId, 'automations.rule.new', { onAct: () => setFeedback(null) });
+  const [typed, setTyped] = useKept<DraftRule>(kept, 'rule', NEW_RULE);
+  const [creating, setCreating] = useState(false);
 
   const canManage = caps.can(CAP.manageAutomations);
   const seatName = useSeatNames();
@@ -261,9 +304,9 @@ export function Automations() {
     ]);
     if (isErr(rulesResponse.body)) return setState({ kind: 'error', error: rulesResponse.body });
     if (isErr(runsResponse.body)) return setState({ kind: 'error', error: runsResponse.body });
-    const rulesBody = rulesResponse.body as unknown as { rules: readonly RuleDto[]; catalogue: Catalogue };
+    const rulesBody = rulesResponse.body as unknown as { rules: readonly RuleDto[]; catalogue: Catalogue; timedRules?: TimedRulesDto };
     const runsBody = runsResponse.body as unknown as { runs: readonly RunDto[] };
-    setState({ kind: 'ok', rules: rulesBody.rules, runs: runsBody.runs, catalogue: rulesBody.catalogue });
+    setState({ kind: 'ok', rules: rulesBody.rules, runs: runsBody.runs, catalogue: rulesBody.catalogue, timedRules: rulesBody.timedRules });
   }, [client, workspaceId]);
 
   useEffect(() => {
@@ -294,11 +337,11 @@ export function Automations() {
       return;
     }
     const response = await client.call('create_automation_rule', {
+      idempotencyKey: kept.key(),
       workspaceId,
       name: draft.name,
       trigger: { event: draft.event },
       action: { tool: draft.tool, inputTemplate: template },
-      idempotencyKey: newIdempotencyKey(),
     });
     setBusy(false);
     if (isErr(response.body)) {
@@ -307,7 +350,7 @@ export function Automations() {
       setFeedback({ tone: 'error', text: actionRefusal(t, response.body) });
       return;
     }
-    setDraft(null);
+    setCreating(false);
     setFeedback({ tone: 'success', text: t('automation.rules.saved') });
     await load();
   }
@@ -372,13 +415,21 @@ export function Automations() {
 
   const catalogue: Catalogue = state.kind === 'ok' ? state.catalogue : { events: [], actions: [], ops: [] };
 
-  const openDraft = () =>
-    setDraft({
-      name: '',
-      event: catalogue.events[0]?.event ?? '',
-      tool: catalogue.actions[0] ?? '',
-      inputTemplate: '{}',
-    });
+  // Two verbs may raise the same event (an order confirmed and an order invoiced): one trigger, one line.
+  const triggerIds = [...new Set(catalogue.events.map((ev) => ev.event))];
+
+  // The first of each list as it is shown (by name), not the engine's first identifier.
+  const draft: DraftRule | null = !creating
+    ? null
+    : {
+        ...typed,
+        event: typed.event || (byLabel(triggerIds.map((event) => ({ value: event, label: triggerLabel(locale, event) })), locale)[0]?.value ?? ''),
+        tool: typed.tool || (byLabel(catalogue.actions.map((tool) => ({ value: tool, label: verbLabel(locale, tool) })), locale)[0]?.value ?? ''),
+      };
+  const change = (patch: Partial<DraftRule>) => setTyped((d) => ({ ...d, ...patch }));
+  const openDraft = () => setCreating(true);
+  const closeDraft = () => setCreating(false);
+  const denied = state.kind === 'error' && state.error.error === 'permission_denied';
   const rules = state.kind === 'ok' ? [...liveRules, ...archivedRules] : [];
   const runs: RunDto[] = state.kind === 'ok' ? [...state.runs] : [];
 
@@ -387,8 +438,8 @@ export function Automations() {
   // every other write control is pre-disabled for an actor without `manage_automations`, and an
   // archived rule offers none, because it cannot be enabled, stopped or archived again.
   const ruleColumns: DataTableColumn<RuleDto>[] = [
-    { key: 'name', header: t('automation.col.name'), render: (rule) => rule.name },
-    { key: 'trigger', header: t('automation.col.trigger'), render: (rule) => humanizeId(rule.trigger.event) },
+    { key: 'name', name: true, header: t('automation.col.name'), render: (rule) => rule.name },
+    { key: 'trigger', header: t('automation.col.trigger'), render: (rule) => triggerLabel(locale, rule.trigger.event) },
     { key: 'action', header: t('automation.col.action'), render: (rule) => verbLabel(locale, rule.action.tool) },
     {
       key: 'status',
@@ -406,8 +457,21 @@ export function Automations() {
     {
       key: 'lastFired',
       header: t('automation.col.lastFired'),
-      render: (rule) =>
-        rule.lastFiredAt === null ? t('automation.neverFired') : formatWhen(rule.lastFiredAt),
+      render: (rule) => {
+        const at = rule.lastRun?.at ?? rule.lastFiredAt;
+        if (at === null) return t('automation.neverFired');
+        // A failed or still running last run says so in words on hover and focus (the glyph alone names nothing).
+        const marked = rule.lastRun?.status === 'failed' ? 'failed' : rule.lastRun?.status === 'running' ? 'running' : null;
+        if (marked === null) return formatWhen(at);
+        const word = t(`automation.runStatus.${marked}`);
+        return (
+          <Tooltip content={word}>
+            <span role="group" tabIndex={0} aria-label={`${formatWhen(at)}, ${word}`}>
+              <Status kind={marked === 'failed' ? 'danger' : 'pending'} label={formatWhen(at)} />
+            </span>
+          </Tooltip>
+        );
+      },
     },
   ];
 
@@ -447,8 +511,8 @@ export function Automations() {
   };
 
   const runColumns: DataTableColumn<RunDto>[] = [
-    { key: 'rule', header: t('automation.col.rule'), render: (run) => run.ruleName ?? humanizeId(run.ruleId) },
-    { key: 'trigger', header: t('automation.col.trigger'), render: (run) => humanizeId(run.event) },
+    { key: 'rule', name: true, header: t('automation.col.rule'), render: (run) => run.ruleName ?? humanizeId(run.ruleId) },
+    { key: 'trigger', header: t('automation.col.trigger'), render: (run) => triggerLabel(locale, run.event) },
     {
       // WHAT IT DID, which the log used to drop. `actionTool` was already on the DTO and was never
       // rendered, so the Verlauf answered "what fired, when, and how it went" and stayed silent on
@@ -457,7 +521,7 @@ export function Automations() {
       header: t('automation.col.action'),
       render: (run) => (
         <>
-          <code className="automations__tool">{run.actionTool}</code>
+          {verbLabel(locale, run.actionTool)}
           {/*
             WHAT IT ACTUALLY SENT, behind a closed `<details>`. `actionInput` is the RESOLVED payload
             after template substitution, so this is what left the building and not what the rule
@@ -486,7 +550,7 @@ export function Automations() {
               screen that looks broken.
             */
             <p className="automations__withheld">
-              {t('automation.run.withheld', { capability: capabilityLabel(t, run.withheld) })}
+              {run.fromBefore === true ? t('automation.run.withheldOld') : t('automation.run.withheld', { capability: capabilityLabel(t, run.withheld) })}
             </p>
           ) : null}
         </>
@@ -597,10 +661,9 @@ export function Automations() {
       <SurfaceHeader
         title={t('automation.title')}
         titleId="automations-title"
-        subtitle={t('automation.lede')}
         help={<SurfaceHelp surface="Automations" />}
         count={state.kind === 'ok' && tab === 'rules' ? liveRules.length : undefined}
-        hints={!canManage ? [{ key: 'permission', title: t('automation.hintTitle.permission'), body: t('automation.needsPermission') }] : []}
+        hints={!canManage && !denied ? [{ key: 'permission', title: t('automation.hintTitle.permission'), body: t('automation.needsPermission') }] : []}
         // D187: the one primary create action in words, the tick as an icon beside it.
         actions={
           state.kind === 'ok' ? (
@@ -634,10 +697,14 @@ export function Automations() {
         </p>
       ) : null}
 
+      {state.kind === 'ok' ? <TimedRulesLine timed={state.timedRules} /> : null}
+
       {state.kind === 'loading' ? (
         // Row skeletons in the final list shape, never a bare spinner: the page does not jump when
         // the answer arrives.
         <Skeleton rows={4} height={36} />
+      ) : denied ? (
+        <PermissionDenied body={t('automation.needsRead', { right: capabilityLabel(t, 'read_automations') })} />
       ) : state.kind === 'error' ? (
         <ErrorBanner error={state.error} context="read" onRetry={() => void load()} />
       ) : (
@@ -647,12 +714,13 @@ export function Automations() {
       {draft !== null && (
         <DetailDrawer
           open
-          onClose={() => setDraft(null)}
+          onClose={closeDraft}
           title={t('automation.rules.create')}
           closeLabel={t('automation.form.cancel')}
+          kept={kept}
           footer={
             <>
-              <button type="button" className="btn btn--secondary" onClick={() => setDraft(null)} disabled={busy}>
+              <button type="button" className="btn btn--secondary" onClick={closeDraft} disabled={busy}>
                 {t('automation.form.cancel')}
               </button>
               <button type="submit" form={formId} className="btn btn--primary" disabled={busy}>
@@ -674,7 +742,7 @@ export function Automations() {
               className="field"
               id={nameInputId}
               value={draft.name}
-              onChange={(e) => setDraft({ ...draft, name: e.currentTarget.value })}
+              onChange={(e) => change({ name: e.currentTarget.value })}
               required
             />
           </Field>
@@ -682,8 +750,8 @@ export function Automations() {
             <Select
               id={eventSelectId}
               value={draft.event}
-              onChange={(val) => setDraft({ ...draft, event: val })}
-              options={catalogue.events.map((ev) => ({ value: ev.event, label: humanizeId(ev.event) }))}
+              onChange={(val) => change({ event: val })}
+              options={byLabel(triggerIds.map((event) => ({ value: event, label: triggerLabel(locale, event) })), locale)}
               ariaLabel={t('automation.form.trigger')}
             />
           </Field>
@@ -691,18 +759,18 @@ export function Automations() {
             <Select
               id={toolSelectId}
               value={draft.tool}
-              onChange={(val) => setDraft({ ...draft, tool: val })}
-              options={catalogue.actions.map((tool) => ({ value: tool, label: verbLabel(locale, tool) }))}
+              onChange={(val) => change({ tool: val })}
+              options={byLabel(catalogue.actions.map((tool) => ({ value: tool, label: verbLabel(locale, tool) })), locale)}
               ariaLabel={t('automation.form.action')}
             />
           </Field>
-          <Field label={t('automation.form.template')} size="full" info={t('automation.form.templateHint')}>
+          <Field label={t('automation.form.template')} size="full" explain="triggerValue">
             <textarea
               className="field automations__template"
               id={templateInputId}
               rows={4}
               value={draft.inputTemplate}
-              onChange={(e) => setDraft({ ...draft, inputTemplate: e.currentTarget.value })}
+              onChange={(e) => change({ inputTemplate: e.currentTarget.value })}
             />
           </Field>
           </form>

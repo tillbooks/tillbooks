@@ -11,7 +11,7 @@
 
 import { writeFileSync } from 'node:fs';
 
-import { liveOpenItems, liveMixedCurrency, liveMismatch } from './studio-open-items-world.mjs';
+import { liveOpenItems, liveMixedCurrency, liveMismatch, liveWorklist } from './studio-open-items-world.mjs';
 
 const target = (name) => new URL(`../../app/src/surfaces/OpenItems/${name}`, import.meta.url);
 
@@ -27,3 +27,6 @@ write('customer-balance.fixture.json', healthy.balance);
 write('aging-bucket-config.fixture.json', healthy.config);
 write('list-open-items.mixed.fixture.json', liveMixedCurrency());
 write('list-open-items.mismatch.fixture.json', liveMismatch());
+const work = liveWorklist();
+write('list-open-items.worklist.fixture.json', work.items);
+write('customer-balance.file.fixture.json', work.file);

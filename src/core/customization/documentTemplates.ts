@@ -29,6 +29,8 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { linkFile, listLinkedFiles } from '../files/files.js';
 import { applySavedView } from './views.js';
+// G24 K1 (US-G24.3): the one configuration ledger every configuration writer calls.
+import { configWriteTx, inOneChangeSet, recordConfigChange, stateJson } from './package/ledger.js';
 
 /**
  * §H-ENUM: the templatable document kinds. Single source; the schema carries no CHECK. D235 W2 (D03 US-D03.30,
@@ -51,7 +53,12 @@ export const TEMPLATE_LOCALES: readonly string[] = ['de-CH', 'en', 'fr-CH', 'it-
  * into hiding a statutory column. Stored config today: A11's minimal artifact renders no line-item
  * table yet (spec §0 item 1), so the visible effect lands with the full-geometry artifact.
  */
-export const OPTIONAL_LINE_ITEM_COLUMNS: readonly string[] = ['discount', 'sku', 'project', 'unit'];
+export const OPTIONAL_LINE_ITEM_COLUMNS: readonly string[] = ['sku', 'project', 'unit'];
+/**
+ * D04.3a: how a discount stands on the paper is ONE setting (`documents.show_discount`), no box per kind of document. The key
+ * `discount` a template may still hold stays readable, is taken back as sent, and does nothing: it never did.
+ */
+const RETIRED_COLUMNS: readonly string[] = ['discount'];
 
 export const MAX_TEMPLATE_NAME_LENGTH = 120;
 export const MAX_FOOTER_LENGTH = 1000;
@@ -63,7 +70,7 @@ export const MAX_LOGO_BYTES = 2 * 1024 * 1024;
 const KIND_SET: ReadonlySet<string> = new Set(DOCUMENT_TEMPLATE_KINDS);
 const MODE_SET: ReadonlySet<string> = new Set(TEMPLATE_LANGUAGE_MODES);
 const LOCALE_SET: ReadonlySet<string> = new Set(TEMPLATE_LOCALES);
-const COLUMN_SET: ReadonlySet<string> = new Set(OPTIONAL_LINE_ITEM_COLUMNS);
+const COLUMN_SET: ReadonlySet<string> = new Set([...OPTIONAL_LINE_ITEM_COLUMNS, ...RETIRED_COLUMNS]);
 
 interface TemplateRow {
   id: string;
@@ -108,6 +115,39 @@ function readTemplate(ctx: WorkspaceContext, templateId: string): TemplateRow | 
  * G05 stores no FK of its own (spec §4), so this cannot drift from what E00 holds. E00 orders the
  * linked list newest-first, so the first image IS the current logo.
  */
+/**
+ * G24 K1: a template's state as the configuration ledger records it (what a person set, the default and archive
+ * flags, and the linked logo). The default flag cleared on the template that loses it follows from the act and is
+ * not recorded separately.
+ */
+function templateStateJson(ctx: WorkspaceContext, row: TemplateRow | undefined): string | null {
+  if (row === undefined) return null;
+  const parse = (json: string): unknown => {
+    try {
+      return JSON.parse(json) as unknown;
+    } catch {
+      return json;
+    }
+  };
+  return stateJson({
+    documentKind: row.document_kind,
+    name: row.name,
+    lineItemColumns: parse(row.line_item_columns),
+    footerI18n: parse(row.footer_i18n),
+    languageMode: row.language_mode,
+    fixedLocale: row.fixed_locale,
+    logoFileId: readLogoFileId(ctx, row.id),
+    isDefault: row.is_default === 1,
+    archived: row.archived === 1,
+  });
+}
+
+function recordTemplate(ctx: WorkspaceContext, op: 'create' | 'update' | 'default' | 'archive', templateId: string, before: string | null): void {
+  const after = templateStateJson(ctx, readTemplate(ctx, templateId));
+  if (before === after) return;
+  recordConfigChange(ctx, { area: 'templates', object: `templates.${templateId}`, op, before, after });
+}
+
 function readLogoFileId(ctx: WorkspaceContext, templateId: string): string | null {
   // Field order (entityId first) is deliberate at every OP3 call in this module: the audit-vocab
   // scraper reads `entityKind: '<literal>' ... entityId:` as an audit emission, and these are E00
@@ -190,6 +230,14 @@ function logoProblem(ctx: WorkspaceContext, logoDocumentId: unknown): Result | u
   if (file.bytes > MAX_LOGO_BYTES) {
     return err('needs_valid_logo_file', { reason: 'too_large', bytes: file.bytes, max: MAX_LOGO_BYTES });
   }
+  // G24 K1C-6: E00 links only the head of a version chain (`linkFile` refuses `not_head_version`). Refused here,
+  // before the template is written, so the refusal never follows a write (`configWriteTx` rolls one back anyway).
+  const successor = ctx.store.db
+    .prepare('SELECT id FROM stored_file WHERE workspace_id = ? AND supersedes_id = ?')
+    .get(ctx.workspaceId, file.id) as { id: string } | undefined;
+  if (successor !== undefined) {
+    return err('needs_valid_logo_file', { reason: 'not_head_version', logoDocumentId: file.id, newerVersion: successor.id });
+  }
   return undefined;
 }
 
@@ -258,15 +306,16 @@ export function createDocumentTemplate(ctx: WorkspaceContext, input: CreateDocum
       });
       if (!linked.ok) return linked;
     }
+    recordTemplate(ctx, 'create', id, null);
     return ok({ template: mapTemplate(ctx, readTemplate(ctx, id) as TemplateRow) });
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'create_document_template', () =>
-      ctx.store.tx(run),
+      configWriteTx(ctx, run),
     );
   }
-  return ctx.store.tx(run);
+  return configWriteTx(ctx, run);
 }
 
 export interface DocumentTemplatePatch {
@@ -309,6 +358,7 @@ export function updateDocumentTemplate(
       if (bad !== undefined) return bad;
     }
 
+    const before = templateStateJson(ctx, row);
     const columns =
       row.document_kind === 'dunning_run'
         ? []
@@ -340,15 +390,16 @@ export function updateDocumentTemplate(
       });
       if (!linked.ok) return linked;
     }
+    recordTemplate(ctx, 'update', row.id, before);
     return ok({ template: mapTemplate(ctx, readTemplate(ctx, row.id) as TemplateRow) });
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'update_document_template', () =>
-      ctx.store.tx(run),
+      configWriteTx(ctx, run),
     );
   }
-  return ctx.store.tx(run);
+  return configWriteTx(ctx, run);
 }
 
 /**
@@ -370,23 +421,35 @@ export function setDefaultDocumentTemplate(
     }
     if (row.archived === 1) return err('template_archived', { templateId: row.id });
 
+    const before = templateStateJson(ctx, row);
+    // K1C-10: the prior default this flip clears is recorded too, in the same change set, so its ledger state stays
+    // its live state (a later revert of it compares against what really happened).
+    const cleared = (
+      ctx.store.db
+        .prepare('SELECT * FROM document_template WHERE workspace_id = ? AND document_kind = ? AND id != ? AND is_default = 1 ORDER BY id')
+        .all(ctx.workspaceId, input.documentKind, row.id) as TemplateRow[]
+    ).map((t) => ({ id: t.id, before: templateStateJson(ctx, t) }));
     const now = ctx.clock.now();
-    // Clear first, set second, one transaction: the partial unique index would abort the reverse order.
-    ctx.store.db
-      .prepare('UPDATE document_template SET is_default = 0 WHERE workspace_id = ? AND document_kind = ? AND id != ?')
-      .run(ctx.workspaceId, input.documentKind, row.id);
-    ctx.store.db
-      .prepare('UPDATE document_template SET is_default = 1, updated_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(now, ctx.workspaceId, row.id);
-    return ok({ template: mapTemplate(ctx, readTemplate(ctx, row.id) as TemplateRow) });
+    return inOneChangeSet(ctx, () => {
+      // Clear first, set second, one transaction: the partial unique index would abort the reverse order.
+      ctx.store.db
+        .prepare('UPDATE document_template SET is_default = 0 WHERE workspace_id = ? AND document_kind = ? AND id != ?')
+        .run(ctx.workspaceId, input.documentKind, row.id);
+      ctx.store.db
+        .prepare('UPDATE document_template SET is_default = 1, updated_at = ? WHERE workspace_id = ? AND id = ?')
+        .run(now, ctx.workspaceId, row.id);
+      recordTemplate(ctx, 'default', row.id, before);
+      for (const prior of cleared) recordTemplate(ctx, 'default', prior.id, prior.before);
+      return ok({ template: mapTemplate(ctx, readTemplate(ctx, row.id) as TemplateRow) });
+    });
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'set_default_document_template', () =>
-      ctx.store.tx(run),
+      configWriteTx(ctx, run),
     );
   }
-  return ctx.store.tx(run);
+  return configWriteTx(ctx, run);
 }
 
 /**
@@ -401,21 +464,23 @@ export function archiveDocumentTemplate(
   const run = (): Result => {
     const row = readTemplate(ctx, input.templateId);
     if (row === undefined) return err('not_found', { templateId: input.templateId });
+    const before = templateStateJson(ctx, row);
     const now = ctx.clock.now();
     ctx.store.db
       .prepare(
         'UPDATE document_template SET archived = 1, is_default = 0, updated_at = ? WHERE workspace_id = ? AND id = ?',
       )
       .run(now, ctx.workspaceId, row.id);
+    recordTemplate(ctx, 'archive', row.id, before);
     return ok({ template: mapTemplate(ctx, readTemplate(ctx, row.id) as TemplateRow) });
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'archive_document_template', () =>
-      ctx.store.tx(run),
+      configWriteTx(ctx, run),
     );
   }
-  return ctx.store.tx(run);
+  return configWriteTx(ctx, run);
 }
 
 /** The list read model (P5), with G00's saved-view seam like every sibling list verb. */
@@ -465,7 +530,12 @@ export interface ResolvedRenderTemplate {
   locale: string;
   footerLines: readonly string[];
   lineItemColumns: readonly string[];
+  /** The logo's file, for the kinds that draw one (`LOGO_KINDS`); absent without one. */
+  logoFileId?: string;
 }
+
+/** The kinds whose paper draws the logo of its template: those of the sheet (`../sales/sheet/`, US-A11.10). */
+const LOGO_KINDS: ReadonlySet<string> = new Set(['invoice', 'credit_note', 'quote']);
 
 /** The built-in fixed default: no template, de-CH, no footer. What every pre-G05 artifact renders. */
 const BUILT_IN: ResolvedRenderTemplate = Object.freeze({
@@ -481,15 +551,23 @@ interface TemplateSnapshot {
   languageMode: string;
   fixedLocale: string;
   lineItemColumns: string[];
+  logoFileId?: string;
 }
 
-function snapshotOf(row: TemplateRow): TemplateSnapshot {
+function snapshotOf(ctx: WorkspaceContext, row: TemplateRow): TemplateSnapshot {
+  const logoFileId = templateLogoFileId(ctx, row.document_kind, row.id);
   return {
     footerI18n: JSON.parse(row.footer_i18n) as Record<string, string>,
     languageMode: row.language_mode,
     fixedLocale: row.fixed_locale,
     lineItemColumns: JSON.parse(row.line_item_columns) as string[],
+    ...(logoFileId !== null ? { logoFileId } : {}),
   };
+}
+
+/** The file a template's paper would draw as its logo today, or null (also for a kind that draws none). */
+export function templateLogoFileId(ctx: WorkspaceContext, documentKind: string, templateId: string): string | null {
+  return LOGO_KINDS.has(documentKind) ? readLogoFileId(ctx, templateId) : null;
 }
 
 /**
@@ -532,6 +610,7 @@ function resolvedFrom(
     locale,
     footerLines: footerLinesFor(snap, locale),
     lineItemColumns: snap.lineItemColumns,
+    ...(snap.logoFileId !== undefined ? { logoFileId: snap.logoFileId } : {}),
   };
 }
 
@@ -558,7 +637,7 @@ export function resolveRenderTemplate(
   if (input.templateId !== undefined && input.templateId !== null) {
     const row = readTemplate(ctx, input.templateId);
     if (row === undefined || row.document_kind !== input.documentKind) return BUILT_IN;
-    return resolvedFrom(ctx, row.id, snapshotOf(row), input.contactId ?? null, input.locale ?? null);
+    return resolvedFrom(ctx, row.id, snapshotOf(ctx, row), input.contactId ?? null, input.locale ?? null);
   }
   if (input.table === undefined || input.rowId === undefined) return BUILT_IN;
   // Verkauf S1a (D232, A10 US-A10.6): an issued invoice speaks the language it was issued in. Its frozen
@@ -569,8 +648,8 @@ export function resolveRenderTemplate(
       .prepare('SELECT payload_json FROM document_snapshot WHERE workspace_id = ? AND document_id = ?')
       .get(ctx.workspaceId, input.rowId) as { payload_json: string } | undefined;
     if (frozenSnap !== undefined) {
-      const t = (JSON.parse(frozenSnap.payload_json) as { template: { templateId: string | null; locale: string; footerLines: string[]; lineItemColumns?: string[] } }).template;
-      return { templateId: t.templateId, locale: t.locale, footerLines: t.footerLines, lineItemColumns: t.lineItemColumns ?? BUILT_IN.lineItemColumns };
+      const t = (JSON.parse(frozenSnap.payload_json) as { template: { templateId: string | null; locale: string; footerLines: string[]; lineItemColumns?: string[]; logoFileId?: string } }).template;
+      return { templateId: t.templateId, locale: t.locale, footerLines: t.footerLines, lineItemColumns: t.lineItemColumns ?? BUILT_IN.lineItemColumns, ...(t.logoFileId !== undefined ? { logoFileId: t.logoFileId } : {}) };
     }
   }
   const frozen = ctx.store.db
@@ -607,7 +686,7 @@ export function freezeRenderedTemplate(
     )
     .get(ctx.workspaceId, input.documentKind) as TemplateRow | undefined;
   if (def === undefined) return;
-  const snapshot = JSON.stringify(snapshotOf(def));
+  const snapshot = JSON.stringify(snapshotOf(ctx, def));
   if (input.documentId !== undefined) {
     ctx.store.db
       .prepare(

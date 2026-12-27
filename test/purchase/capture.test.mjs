@@ -32,6 +32,7 @@ import {
   amountToRappen,
   splitSwico,
   swicoDateToIso,
+  parseSwicoS1,
 } from '../../dist/core/purchase/captureParse.js';
 import {
   isValidQrrReference,
@@ -261,6 +262,7 @@ test('extract refuses an unknown field key and degrades local_model honestly', (
   const bad = captureExtract(t.ctx, { captureId: cap, source: 'agent', fields: [{ key: 'not_a_key', value: 'x', confidence: 'high' }], idempotencyKey: 'e1' });
   assert.equal(bad.ok, false);
   assert.equal(bad.error, 'unknown_field_key');
+  assert.ok(bad.allowed.includes('amount') && bad.allowed.includes('invoice_date'), 'the refusal names the keys there are');
   const lm = captureExtract(t.ctx, { captureId: cap, source: 'local_model', idempotencyKey: 'e2' });
   assert.equal(lm.ok, false);
   assert.equal(lm.error, 'needs_local_runtime');
@@ -417,6 +419,127 @@ test('D237 kr-use-capture-multirate: two VAT rates are refused needs_split with 
   assert.equal(off.field, 'vat_breakdown');
 });
 
+// --- hostile input (security handover of 25.12.2026, tasks 3 and 4) -------------------------------
+
+test('multirate: the nets of a rate listed several times are added per rate, in the order the paper names the rates; a missing net leaves that rate open', () => {
+  const t = setup();
+  const vendor = createContact(t.ctx, { partyRole: 'vendor', name: 'Lieferant GmbH', idempotencyKey: 'hi-v' });
+  const target = { taxCode: 'VST-M', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') };
+  const dropWith = (swico, amount, key) => drop(t.ctx, spcPayload({ swico }).replace('1081.00', amount), key).captureId;
+  // 8.1 %: 1000.00 + 200.00 = 1200.00 net, 97.20 tax. 2.6 %: 50.00 + 10.00 = 60.00 net, 1.56 tax. Together 1358.76.
+  const mixed = captureCommit(t.ctx, {
+    captureId: dropWith('//S1/10/4712/11/260301/32/8.1:1000.00;2.6:50.00;8.1:200.00;2.6:10.00', '1358.76', 'hi-1'),
+    target,
+    idempotencyKey: 'hi-c1',
+  });
+  assert.equal(mixed.error, 'needs_split', JSON.stringify(mixed));
+  assert.deepEqual(
+    mixed.proposedSplit.map((p) => [p.rate, p.netMinor, p.taxMinor, p.grossMinor]),
+    [[8.1, 120000, 9720, 129720], [2.6, 6000, 156, 6156]],
+  );
+  // The same breakdown against another amount is still caught: the sums are the ones above.
+  const off = captureCommit(t.ctx, {
+    captureId: dropWith('//S1/10/4713/11/260301/32/8.1:1000.00;2.6:50.00;8.1:200.00;2.6:10.00', '1400.00', 'hi-2'),
+    target,
+    idempotencyKey: 'hi-c2',
+  });
+  assert.equal(off.error, 'invalid_input');
+  assert.equal(off.breakdownGrossMinor, 135876);
+  // One entry of a rate without a net leaves the whole rate without figures, wherever it stands in the list.
+  for (const [n, list] of [['3', '8.1:1000.00;2.6;8.1:200.00;2.6:10.00'], ['4', '8.1:1000.00;2.6:10.00;8.1:200.00;2.6']]) {
+    const open = captureCommit(t.ctx, { captureId: dropWith(`//S1/10/471${n}0/11/260301/32/${list}`, '1358.76', `hi-${n}`), target, idempotencyKey: `hi-c${n}` });
+    assert.equal(open.error, 'needs_split', JSON.stringify(open));
+    assert.deepEqual(
+      open.proposedSplit.map((p) => [p.rate, p.netMinor, p.taxMinor, p.grossMinor]),
+      [[8.1, 120000, 9720, 129720], [2.6, null, null, null]],
+    );
+  }
+  // The same rate twice is one rate: no split, the bill is taken in.
+  const one = captureCommit(t.ctx, { captureId: dropWith('//S1/10/4716/11/260301/32/8.1:500.00;8.1:500.00', '1081.00', 'hi-5'), target, idempotencyKey: 'hi-c5' });
+  assert.equal(one.ok, true, JSON.stringify(one));
+  // Nothing was booked or drafted by the refused ones.
+  assert.equal(t.store.db.prepare('SELECT COUNT(*) AS n FROM journal_entry').get().n, 0);
+});
+
+test('multirate: a paper that lists 64,000 invented rates is answered at once, with the same sums as a slow count', () => {
+  const t = setup();
+  const vendor = createContact(t.ctx, { partyRole: 'vendor', name: 'Lieferant GmbH', idempotencyKey: 'many-v' });
+  const target = { taxCode: 'VST-M', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') };
+  // 64,000 different rates (0.001 to 64.000), each listed once with a net of 1.00, then the first 1,000 again with 2.00.
+  const parts = [];
+  for (let i = 1; i <= 64000; i += 1) parts.push(`${(i / 1000).toFixed(3)}:1.00`);
+  for (let i = 1; i <= 1000; i += 1) parts.push(`${(i / 1000).toFixed(3)}:2.00`);
+  const captureId = drop(t.ctx, spcPayload({ swico: `//S1/10/4720/11/260301/32/${parts.join(';')}` }), 'many-1').captureId;
+  const started = process.hrtime.bigint();
+  const out = captureCommit(t.ctx, { captureId, target, idempotencyKey: 'many-c1' });
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(out.error === 'needs_split' || out.error === 'invalid_input', JSON.stringify(out).slice(0, 300));
+  // The count by the square took 10 s for this list on a free machine; one pass takes well under one.
+  assert.ok(ms < 4000, `captureCommit took ${Math.round(ms)} ms for 64,000 rates`);
+  if (out.error === 'needs_split') {
+    assert.equal(out.proposedSplit.length, 64000);
+    assert.deepEqual([out.proposedSplit[0].rate, out.proposedSplit[0].netMinor], [0.001, 300]);
+    assert.deepEqual([out.proposedSplit[999].rate, out.proposedSplit[999].netMinor], [1, 300]);
+    assert.deepEqual([out.proposedSplit[1000].rate, out.proposedSplit[1000].netMinor], [1.001, 100]);
+  } else {
+    // The gross of the split, far from 1081.00, counted here once more the slow and plain way.
+    assert.equal(out.field, 'vat_breakdown');
+    let slow = 0;
+    for (let i = 1; i <= 64000; i += 1) {
+      const net = i <= 1000 ? 300 : 100;
+      slow += net + Math.round((net * Number((i / 1000).toFixed(3))) / 100);
+    }
+    assert.equal(out.breakdownGrossMinor, slow);
+  }
+});
+
+test('Swico /40/ under bills.capture_skonto: a discount window far out of range is no term, and the bill is still taken in', async () => {
+  const { settingsSet } = await import('../../dist/core/settings/settings.js');
+  const t = setup();
+  const vendor = createContact(t.ctx, { partyRole: 'vendor', name: 'Lieferant GmbH', idempotencyKey: 'skw-v' });
+  const target = { taxCode: 'VST-M', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') };
+  assert.equal(settingsSet(t.ctx, { key: 'bills.capture_skonto', value: 'steps', idempotencyKey: 'skw-on' }).ok, true);
+  const commit = (n, conditions) => captureCommit(t.ctx, { captureId: drop(t.ctx, spcPayload({ swico: `//S1/10/600${n}/11/260301/32/8.1/40/${conditions}` }), `skw-${n}`).captureId, target, idempotencyKey: `skw-c${n}` });
+  const terms = (id) => t.store.db.prepare("SELECT rate_bp, until_date, rate2_bp, until2_date FROM skonto_term WHERE scope_kind = 'bill' AND scope_id = ?").all(id).map((r) => [r.rate_bp, r.until_date, r.rate2_bp, r.until2_date]);
+  const none = commit(1, '2:99999999999;0:30');
+  assert.equal(none.ok, true, JSON.stringify(none));
+  assert.deepEqual(terms(none.targetId), []);
+  // The impossible window is passed over; the next real one is the term.
+  const next = commit(2, '3:8640000000000;2:10;0:30');
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.deepEqual(terms(next.targetId), [[200, '2026-03-11', null, null]]);
+  // An impossible second step is left out, the first stays.
+  const first = commit(3, '3:10;2:99999999999;0:30');
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.deepEqual(terms(first.targetId), [[300, '2026-03-11', null, null]]);
+});
+
+test('Swico /40/: a net term far out of range states no due date and never throws; the bill is still read', () => {
+  const read = (conditions) => Object.fromEntries(parseSwicoS1(`//S1/10/4730/11/250101/40/${conditions}`).fields.map((f) => [f.key, f.value]));
+  assert.equal(read('0:30').due_date, '2025-01-31');
+  for (const conditions of ['0:99999999999', '0:9999999', `0:${'9'.repeat(400)}`, '2:10;0:99999999999']) {
+    const fields = read(conditions);
+    assert.equal(fields.due_date, undefined, conditions);
+    assert.equal(fields.invoice_date, '2025-01-01', conditions);
+    assert.equal(fields.payment_conditions, conditions);
+  }
+  // The last day an ISO date can write in four digits is still a due date; the day after is none.
+  const daysTo = (iso) => Math.round((Date.parse(`${iso}T00:00:00.000Z`) - Date.parse('2025-01-01T00:00:00.000Z')) / 86400000);
+  assert.equal(read(`0:${daysTo('9999-12-31')}`).due_date, '9999-12-31');
+  assert.equal(read(`0:${daysTo('9999-12-31') + 1}`).due_date, undefined);
+  // And through the door a person uses: the capture is taken in and can be committed.
+  const t = setup();
+  const vendor = createContact(t.ctx, { partyRole: 'vendor', name: 'Lieferant GmbH', idempotencyKey: 'due-v' });
+  const intake = drop(t.ctx, spcPayload({ swico: '//S1/10/4731/11/250101/32/8.1/40/0:99999999999' }), 'due-1');
+  assert.equal(intake.ok, true, JSON.stringify(intake));
+  const done = captureCommit(t.ctx, {
+    captureId: intake.captureId,
+    target: { taxCode: 'VST-M', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2025-01-01', expenseAccountId: t.acc('6500') },
+    idempotencyKey: 'due-c1',
+  });
+  assert.equal(done.ok, true, JSON.stringify(done));
+});
+
 test('D237 kr-ch-s1-skonto: under bills.capture_skonto = on the S1 /40/ conditions become the bill\'s Skonto term; off, none', async () => {
   const { settingsSet } = await import('../../dist/core/settings/settings.js');
   const t = setup();
@@ -430,4 +553,30 @@ test('D237 kr-ch-s1-skonto: under bills.capture_skonto = on the S1 /40/ conditio
   assert.equal(on.ok, true, JSON.stringify(on));
   const term = t.store.db.prepare("SELECT * FROM skonto_term WHERE scope_kind = 'bill' AND scope_id = ?").get(on.targetId);
   assert.deepEqual([term.rate_bp, term.until_date], [200, '2026-03-11']);
+  // D342 (bills-skonto): `on` takes the first step alone, `steps` the second one too.
+  const commit = (n) => captureCommit(t.ctx, { captureId: drop(t.ctx, spcPayload({ swico: `//S1/10/500${n}/11/260301/32/8.1/40/3:10;2:30;0:60` }), `s1-${n}`).captureId, target, idempotencyKey: `s1-c${n}` });
+  const stored = (id) => {
+    const r = t.store.db.prepare("SELECT * FROM skonto_term WHERE scope_kind = 'bill' AND scope_id = ?").get(id);
+    return [r.rate_bp, r.until_date, r.rate2_bp, r.until2_date];
+  };
+  assert.deepEqual(stored(commit(3).targetId), [300, '2026-03-11', null, null]);
+  assert.equal(settingsSet(t.ctx, { key: 'bills.capture_skonto', value: 'steps', idempotencyKey: 's1-steps' }).ok, true);
+  assert.deepEqual(stored(commit(4).targetId), [300, '2026-03-11', 200, '2026-03-31']);
+});
+
+test('an amount given as text is refused at once, with the shape, and nothing is written', () => {
+  const t = setup();
+  const cap = drop(t.ctx, 'kein QR', 'txt').captureId;
+  const before = fieldRowCount(t.store, t.workspaceId, cap);
+  for (const key of ['amount', 'vat_amount', 'net_amount', 'rounding_amount']) {
+    for (const [i, value] of ['54.05', 54.05, 5405, { minor: '5405', currency: 'CHF' }, { minor: 54.05, currency: 'CHF' }, [5405]].entries()) {
+      const r = captureExtract(t.ctx, { captureId: cap, source: 'agent', fields: [{ key: 'vendor_name', value: 'Muster AG', confidence: 'high' }, { key, value, confidence: 'high' }], idempotencyKey: `txt-${key}-${i}` });
+      assert.equal(r.error, 'invalid_amount', JSON.stringify(value));
+      assert.equal(r.key, key);
+      assert.deepEqual(r.example, { minor: 5405, currency: 'CHF' });
+    }
+  }
+  assert.equal(fieldRowCount(t.store, t.workspaceId, cap), before);
+  const good = captureExtract(t.ctx, { captureId: cap, source: 'agent', fields: [{ key: 'amount', value: { minor: 5405, currency: 'CHF' }, confidence: 'high' }], idempotencyKey: 'txt-good' });
+  assert.equal(good.ok, true, JSON.stringify(good));
 });

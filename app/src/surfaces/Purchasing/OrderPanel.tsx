@@ -17,15 +17,24 @@ import { Status, type StatusKind } from '../../components/Status';
 import { WarnTriangleGlyph } from '../../components/icons';
 import { NavIcon } from '../../app/nav-icons';
 import { bookDayOf } from '../../lib/bookDay';
+import { unitPriceText } from '../../lib/decimalInput';
+import { vatWord } from '../../lib/vatWord';
+import { billHref } from '../../lib/addresses';
+import { NextStep, stepAt, type Advice } from './OrderAdvice';
+import { SendActs, type StopState, type SendAnyway } from './SendActs';
 
 /** The order row fields the panel and the marks read (a subset of `po_list`'s row). */
 export interface PanelOrder {
   id: string;
   number: string;
+  /** `blanket` is an agreement: it is called off, never received (`blanket_not_receivable`). */
+  kind?: string;
   status: string;
   revision: number;
   currency: string;
   netRappen?: number;
+  /** Lines without a price: the total is not known then. */
+  unpricedLines?: number;
   vatRappen?: number;
   totalRappen: number;
   orderDate?: string | null;
@@ -34,18 +43,28 @@ export interface PanelOrder {
   confirmedOn?: string | null;
   billingStatus?: string;
   overdue?: boolean;
+  /** D353: on hold; what it stops is not offered here. */
+  hold?: { stopsReceipts: boolean } | null;
 }
 
 export interface PanelLine {
   id: string;
   itemId: string | null;
+  itemName?: string | null;
   description: string | null;
   qty: number;
-  unitPriceRappen: number;
-  lineTotalRappen?: number;
+  /** Null while nobody has a price for the line. */
+  unitPriceRappen: number | null;
+  /** The exact price, per `priceUnit`: what times the quantity is the amount beside it. */
+  unitPriceMicro?: number | null;
+  priceUnit?: number;
+  lineTotalRappen?: number | null;
   taxCode?: string | null;
   projectId?: string | null;
+  /** D354 buy-places: where this line goes; absent: with the order. */
+  locationName?: string | null;
   purchaseUnit?: string | null;
+  purchaseFactor?: number | null;
   receivedQty: number;
   openQty: number;
 }
@@ -61,6 +80,7 @@ export interface PanelBill {
   billId: string;
   billNumber: string | null;
   billNetMinor: number | null;
+  billStatus?: string | null;
   billCurrency: string | null;
 }
 
@@ -111,23 +131,36 @@ export interface OrderPanelProps {
   detail: PanelDetail | null;
   supplierName: string;
   itemName: (id: string) => string;
+  /** The item's main unit, for a line without a purchase unit. */
+  itemUnit: (id: string) => string;
   projectName: (id: string) => string;
   bills: PanelBill[];
   canWrite: boolean;
   /** The order's status as the one `Status` word (the surface's own). */
   statusTag?: ReactNode;
-  onSend: () => void;
+  /** What the order says at its head. */
+  notice?: ReactNode;
+  /** D352: the cheaper next step of a line stands under its item. */
+  advice?: Advice | null;
+  /** The draft is below the supplier's minimum and the company stops it: the act says so. */
+  stop?: StopState;
+  /** More facts of the head, already worded. */
+  facts?: readonly [string, ReactNode][];
+  onSend: (anyway?: SendAnyway) => void;
+  onEdit: () => void;
   onReceipt: () => void;
+  /** An agreement something is left of: call it off. */
+  onCallOff?: () => void;
   onOpenAll: () => void;
 }
 
-export function OrderPanel({ detail, supplierName, itemName, projectName, bills, canWrite, statusTag, onSend, onReceipt, onOpenAll }: OrderPanelProps) {
+export function OrderPanel({ detail, supplierName, itemName, itemUnit, projectName, bills, canWrite, statusTag, notice, advice, stop = null, facts = [], onSend, onEdit, onReceipt, onCallOff, onOpenAll }: OrderPanelProps) {
   const t = useT();
   if (detail === null) return <div className="po-panel po-panel--loading" aria-busy="true" />;
   const { po, lines, receipts, matches } = detail;
   const cur = po.currency;
   const net = po.netRappen ?? po.totalRappen;
-  const toReceive = (po.status === 'sent' || po.status === 'received') && lines.some((l) => l.openQty > 0);
+  const toReceive = po.kind !== 'blanket' && (po.status === 'sent' || po.status === 'received') && po.hold?.stopsReceipts !== true && lines.some((l) => l.openQty > 0);
   const missingCode = lines.some((l) => (l.taxCode ?? null) === null);
 
   return (
@@ -144,8 +177,13 @@ export function OrderPanel({ detail, supplierName, itemName, projectName, bills,
           </Fig>
         ) : null}
         {po.revision > 1 ? <Fig k={t('po.panel.version')}>{t('po.field.revision', { n: String(po.revision) })}</Fig> : null}
+        {facts.map(([k, v]) => (
+          <Fig key={k} k={k}>{v}</Fig>
+        ))}
         {statusTag !== undefined ? <Fig k={t('po.field.status')}>{statusTag}</Fig> : null}
       </div>
+
+      {notice}
 
       {lines.length === 0 ? (
         <p className="po-panel__warn">
@@ -166,38 +204,43 @@ export function OrderPanel({ detail, supplierName, itemName, projectName, bills,
               </tr>
             </thead>
             <tbody>
-              {lines.map((l) => (
+              {lines.map((l, index) => (
                 <tr key={l.id}>
                   <td className="po-lines__item">
-                    {l.itemId !== null ? itemName(l.itemId) : (l.description ?? '')}
+                    {l.itemId !== null ? (l.itemName ?? itemName(l.itemId)) : (l.description ?? '')}
                     {l.projectId ? <span className="po-lines__sub">{projectName(l.projectId)}</span> : null}
+                    {l.locationName ? <span className="po-lines__sub">{l.locationName}</span> : null}
+                    <NextStep step={stepAt(advice, index)} currency={cur} unit={l.itemId !== null ? itemUnit(l.itemId) : ''} />
                   </td>
-                  <td className="num">{`${l.qty}${l.purchaseUnit ? ` ${l.purchaseUnit}` : ''}`}</td>
-                  <td className="num">{l.receivedQty}</td>
-                  <td className="num">{l.openQty > 0 ? <b>{l.openQty}</b> : l.openQty}</td>
-                  <td className="num">{formatMoney(l.unitPriceRappen, cur)}</td>
-                  <td className="num">{formatMoney(l.lineTotalRappen ?? Math.round(l.qty * l.unitPriceRappen), cur)}</td>
-                  <td>
+                  <td className="num">{l.purchaseUnit ? `${l.qty} ${l.purchaseUnit} (${l.purchaseFactor ?? 1})` : `${l.qty} ${l.itemId !== null ? itemUnit(l.itemId) : ''}`.trim()}</td>
+                  <td className="num" data-label={t('po.panel.delivered')}>{l.receivedQty}</td>
+                  <td className="num" data-label={t('po.field.open')}>{l.openQty > 0 ? <b>{l.openQty}</b> : l.openQty}</td>
+                  <td className="num">{l.unitPriceRappen === null ? t('states.priceMissing') : `${cur} ${unitPriceText({ ...l, unitPriceRappen: l.unitPriceRappen })}`}</td>
+                  <td className="num">{l.unitPriceRappen === null ? t('states.priceMissing') : formatMoney(l.lineTotalRappen ?? Math.round(l.qty * l.unitPriceRappen), cur)}</td>
+                  <td data-label={t('po.panel.vat')}>
                     {(l.taxCode ?? null) === null ? (
                       <span className="po-panel__warnText" title={t('po.panel.noCode')}>
                         <WarnTriangleGlyph size={13} aria-label={t('po.panel.noCode')} />
                       </span>
                     ) : (
-                      l.taxCode
+                      vatWord(t, l.taxCode)
                     )}
                   </td>
                 </tr>
               ))}
             </tbody>
             <tfoot>
-              <tr>
-                <th scope="row">{t('po.d236.field.total')}</th>
-                <td colSpan={4} />
-                <td className="num">
-                  <b>{formatMoney(net, cur)}</b>
-                </td>
-                <td className="num po-lines__vat">{po.vatRappen !== undefined ? formatMoney(po.vatRappen, cur) : ''}</td>
-              </tr>
+              {[
+                { key: 'net', label: t('po.d236.field.net'), amount: net },
+                ...(po.vatRappen === undefined ? [] : [{ key: 'vat', label: t('po.panel.vat'), amount: po.vatRappen }, { key: 'gross', label: t('po.d236.field.gross'), amount: net + po.vatRappen }]),
+              ].map((r, i, all) => (
+                <tr key={r.key}>
+                  <th scope="row">{r.label}</th>
+                  <td colSpan={4} />
+                  <td className="num">{(po.unpricedLines ?? 0) > 0 ? (i === 0 ? t('states.priceMissing') : '') : i === all.length - 1 ? <b>{formatMoney(r.amount, cur)}</b> : formatMoney(r.amount, cur)}</td>
+                  <td />
+                </tr>
+              ))}
             </tfoot>
           </table>
         </div>
@@ -231,9 +274,9 @@ export function OrderPanel({ detail, supplierName, itemName, projectName, bills,
             return (
               <li key={b.billId} className="po-figs">
                 <Fig k={t('po.panel.bill')}>
-                  <Link to={`/bills?bill=${encodeURIComponent(b.billId)}`}>{b.billNumber ?? t('po.panel.billDraft')}</Link>
+                  <Link to={billHref(b.billId)}>{b.billNumber ?? t('po.panel.billDraft')}</Link>
                 </Fig>
-                {b.billNetMinor !== null ? <Fig k={t('po.panel.billedNet')}>{formatMoney(b.billNetMinor, b.billCurrency ?? cur)}</Fig> : null}
+                {b.billNetMinor !== null ? <Fig k={t(b.billStatus === 'draft' ? 'po.panel.draftNet' : b.billStatus === 'void' ? 'po.panel.voidNet' : 'po.panel.billedNet')}>{formatMoney(b.billNetMinor, b.billCurrency ?? cur)}</Fig> : null}
                 {m !== undefined ? (
                   <Fig k={t('po.panel.match')}>
                     <Status kind={MATCH_KIND[m.status] ?? 'neutral'} label={t(`po.matchStatus.${m.status}`)} />
@@ -251,9 +294,12 @@ export function OrderPanel({ detail, supplierName, itemName, projectName, bills,
       )}
 
       <div className="po-panel__acts">
-        {canWrite && po.status === 'draft' ? (
-          <button type="button" className="btn btn--secondary btn--sm" onClick={onSend}>
-            {t('po.action.send')}
+        {canWrite && !po.hold && po.status === 'draft' ? (
+          <SendActs stop={stop} onSend={onSend} onEdit={onEdit} inPanel />
+        ) : null}
+        {onCallOff !== undefined ? (
+          <button type="button" className="btn btn--secondary btn--sm" onClick={onCallOff}>
+            {t('po.callOff.start')}
           </button>
         ) : null}
         {canWrite && toReceive ? (

@@ -80,7 +80,9 @@
       "prepared": "{identity}: prepared, productive from {date}",
       "selectorLabel": "Plan",
       "abandon": "Abandon the migration",
-      "abandonConfirm": "Abandon the migration? The Testmandant these books created is deleted for good while it is still a trial (only that one); one that went productive is your books and stays. Belege for steps already committed are retained."
+      "abandonConfirm": "Abandon the migration? The Testmandant these books created is deleted for good while it is still a trial (only that one); one that went productive is your books and stays. Belege for steps already committed are retained.",
+      "stopped": "{identity}: stopped",
+      "startNew": "New migration"
     },
     "source": {
       "adapter": "Format",
@@ -119,6 +121,9 @@
     "diverged": {
       "title": "The check after the migration disagrees with the trial run",
       "reverse": "Reverse this step",
+      "reverseLocked": "The month of the opening is locked. Open it under Closing and try again.",
+      "reverseSealed": "The day of the opening is filed or closed and stays as it is. Correct it with a booking of its own on an open day.",
+      "reverseOtherYear": "The opening was reversed by hand in another business year. Reverse that reversal first.",
       "reverseError": "The reversal did not go through. The step is still marked diverged.",
       "restoreHint": "The second way back: restore a backup, under",
       "restoreLink": "Data & Backup"
@@ -151,6 +156,7 @@
       "unlinkedOnly": "This copy no longer points at the original's Testmandant; the original keeps it.",
       "alreadyGone": "The Testmandant was already gone; this plan no longer points at it.",
       "more": "More",
+      "leftOpen": "Not marked as filed: {periods}. Do it under VAT.",
       "wentLive": "This workspace is now your real books.",
       "err": {
         "checkNotClean": "The opening check is not clean yet. Resolve every control before going productive.",
@@ -385,6 +391,13 @@
       "rowRefused": "{number}: {reason}",
       "panelHint": "Each row was mapped upstream; import posts nothing of its own.",
       "cancelConfirm": "Cancel this carried-over item? The opening balance is corrected by a reversing entry."
+    },
+    "stopped": {
+      "title": "Stopped migrations",
+      "source": "Source system",
+      "date": "Transfer date",
+      "unknown": "None given",
+      "open": "View the stopped migration"
     }
   },
   "implProject": {
@@ -473,6 +486,10 @@
       "empty": "No implementation planned yet",
       "hidden": "No access to this mandate",
       "daysToCutover": "{n} days to cutover"
+    },
+    "vatMethod": {
+      "effektiv": "Effective",
+      "saldo": "Flat tax rate (Saldo)"
     }
   },
   "check": {

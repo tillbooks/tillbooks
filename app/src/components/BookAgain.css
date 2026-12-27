@@ -21,6 +21,48 @@
   gap: var(--t-space-1);
 }
 
+/* The records that hold the receipt: one door each, name and amount on the first line, its text below. */
+.book-again-records {
+  padding-left: 0;
+  list-style: none;
+}
+
+.book-again-door {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  column-gap: var(--t-space-2);
+  padding: var(--t-space-1) 0;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+}
+
+/* Navigation, so text ink: brass is for the act. */
+.book-again-door,
+.book-again-door:hover {
+  color: var(--t-text);
+}
+
+.book-again-door:hover {
+  background: var(--t-bg-soft);
+}
+
+.book-again-name,
+.book-again-amount {
+  font-weight: 500;
+}
+
+.book-again-amount {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.book-again-text {
+  color: var(--t-text-dim);
+  grid-column: 1 / -2;
+  overflow-wrap: anywhere;
+}
+
 .book-again-id {
   margin-left: var(--t-space-2);
   font-family: var(--t-font-mono);

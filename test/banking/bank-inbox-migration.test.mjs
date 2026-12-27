@@ -33,7 +33,9 @@ import {
 import { claimedLegs } from '../../dist/core/banking/bankLines.js';
 import { postEntry, reverseEntry } from '../../dist/core/ledger/index.js';
 import { recordPayment, reversePayment, PAYMENT_INTENTS } from '../../dist/core/payments/payment.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { createAutomationRule } from '../../dist/core/automation/index.js';
 import { SCHEMA_GENERATION } from '../../dist/core/store/schema.js';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';

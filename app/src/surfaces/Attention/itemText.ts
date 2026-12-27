@@ -16,29 +16,15 @@
  *    primary keys complete; this is the second line.
  */
 import { CATALOG, DEFAULT_LOCALE, formatDate, formatMoney, type Locale } from '../../i18n';
+import { formatInstant } from '../../lib/instant';
 import { verbLabel } from './RowDecision';
 
 type T = (key: string, params?: Record<string, string | number>) => string;
 
+export { formatInstant };
+
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
-
-/** `2026-10-02T05:02:00.000Z` -> `02.10.2026, 07:02` (Europe/Zurich, 24h). */
-export function formatInstant(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const parts = new Intl.DateTimeFormat('de-CH', {
-    timeZone: 'Europe/Zurich',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(d);
-  const get = (type: Intl.DateTimeFormatPartTypes): string => parts.find((p) => p.type === type)?.value ?? '';
-  return `${get('day')}.${get('month')}.${get('year')}, ${get('hour')}:${get('minute')}`;
-}
 
 /** The names a payment processor writes itself with, where plain capitals would read wrong. */
 const SOURCE_NAMES: Readonly<Record<string, string>> = {

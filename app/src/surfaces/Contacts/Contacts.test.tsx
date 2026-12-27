@@ -1,13 +1,17 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { useEffect } from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
 import { I18nProvider } from '../../i18n';
-import { WorkspaceProvider } from '../../app/workspace';
+import { WorkspaceProvider, useWorkspace } from '../../app/workspace';
 import { neverSettles, watchReads } from '../../test-transport';
 import Contacts from './index';
 
@@ -72,14 +76,17 @@ const SAMPLE_CONTACTS = [
   },
 ];
 
-function renderContacts(canned: Canned, workspaceId: string | null = 'ws_test') {
+const Where = () => <span data-testid="where">{useLocation().pathname + useLocation().search}</span>;
+
+function renderContacts(canned: Canned, workspaceId: string | null = 'ws_test', at = '/contacts') {
   const client = new TillClient(fakeTransport(canned));
   return render(
     <TillClientProvider client={client}>
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
-          <MemoryRouter>
+          <MemoryRouter initialEntries={[at]}>
             <Contacts />
+            <Where />
           </MemoryRouter>
         </WorkspaceProvider>
       </I18nProvider>
@@ -110,6 +117,71 @@ async function settled(container: HTMLElement, anchor: string): Promise<void> {
     expect(container.querySelectorAll('[aria-busy="true"]')).toHaveLength(0);
   });
 }
+
+describe('one contact has an address', () => {
+  const where = () => screen.getByTestId('where').textContent;
+
+  it('a link opens exactly that contact, and closing it leaves the list', async () => {
+    renderContacts(happyCanned(), 'ws_test', '/contacts?contact=k2');
+    expect(await screen.findByRole('dialog', { name: /Lieferant GmbH/ })).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(where()).toBe('/contacts'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('opening a row puts the contact into the address, beside what stands there already', async () => {
+    renderContacts(happyCanned(), 'ws_test', '/contacts?x=1');
+    await userEvent.click(await screen.findByText('Muster AG'));
+    await waitFor(() => expect(where()).toBe('/contacts?x=1&contact=k1'));
+    expect(screen.getByRole('dialog', { name: /Muster AG/ })).toBeInTheDocument();
+  });
+
+  it('a contact outside the list is read by itself', async () => {
+    const get = vi.fn<CannedHandler>(() => ok({ contact: { ...SAMPLE_CONTACTS[0], id: 'k9', name: 'Archiv Beispiel AG', archived: true } }));
+    renderContacts({ ...happyCanned(), get_contact: get }, 'ws_test', '/contacts?contact=k9');
+    expect(await screen.findByRole('dialog', { name: /Archiv Beispiel AG/ })).toBeInTheDocument();
+    expect(get.mock.calls.map((c) => c[0].contactId)).toEqual(['k9']);
+  });
+
+  it('a link still opens its contact when the company is known only a moment later, as in a fresh browser', async () => {
+    function Known() {
+      const { setWorkspaceId } = useWorkspace();
+      useEffect(() => setWorkspaceId('ws_test'), [setWorkspaceId]);
+      return null;
+    }
+    render(
+      <TillClientProvider client={new TillClient(fakeTransport(happyCanned()))}>
+        <I18nProvider>
+          <WorkspaceProvider initialId={null}>
+            <Known />
+            <MemoryRouter initialEntries={['/contacts?contact=k2']}>
+              <Contacts />
+            </MemoryRouter>
+          </WorkspaceProvider>
+        </I18nProvider>
+      </TillClientProvider>,
+    );
+    expect(await screen.findByRole('dialog', { name: /Lieferant GmbH/ })).toBeInTheDocument();
+  });
+
+  it('a contact merged into another one opens that one', async () => {
+    renderContacts({ ...happyCanned(), get_contact: () => ok({ contact: SAMPLE_CONTACTS[1] }) }, 'ws_test', '/contacts?contact=alt');
+    expect(await screen.findByRole('dialog', { name: /Lieferant GmbH/ })).toBeInTheDocument();
+    expect(where()).toBe('/contacts?contact=k2');
+  });
+
+  it('an unknown contact is said once, and the list stays usable', async () => {
+    const get = vi.fn<CannedHandler>(() => reject('not_found', 404));
+    renderContacts({ ...happyCanned(), get_contact: get }, 'ws_test', '/contacts?contact=weg');
+    await waitFor(() => expect(where()).toBe('/contacts'));
+    expect(screen.getByRole('alert')).toHaveTextContent('Dieser Kontakt wurde nicht gefunden.');
+    expect(screen.getByText('Muster AG')).toBeInTheDocument();
+    expect(get).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByText('Muster AG'));
+    const drawer = await screen.findByRole('dialog', { name: /Muster AG/ });
+    expect(screen.queryAllByRole('alert').filter((el) => !drawer.contains(el))).toEqual([]);
+  });
+});
 
 describe('Contacts, five states', () => {
   it('shows a loading skeleton while the list resolves', async () => {
@@ -198,6 +270,25 @@ describe('Contacts, archive', () => {
     await waitFor(() => expect(archiveSpy).toHaveBeenCalledOnce());
     expect(archiveSpy.mock.calls[0][0]).toMatchObject({ workspaceId: 'ws_test', contactId: 'k1' });
   });
+
+  it('an archived contact is restored where the others are archived (US-C00.10, defect 4)', async () => {
+    let archived = true;
+    const restoreSpy = vi.fn<CannedHandler>(() => {
+      archived = false;
+      return ok();
+    });
+    renderContacts({
+      ...happyCanned(),
+      list_contacts: () => ok({ contacts: [{ id: 'k9', name: 'Alte Muster AG', partyRole: 'customer', archived }] }),
+      unarchive_contact: restoreSpy,
+    });
+    const row = (await screen.findByText('Alte Muster AG')).closest('tr') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button', { name: 'Weitere Aktionen für Kontakt Alte Muster AG' }));
+    expect(screen.queryByRole('menuitem', { name: 'Archivieren' })).toBeNull();
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Wiederherstellen' }));
+    await waitFor(() => expect(screen.queryByText('Archiviert')).toBeNull());
+    expect(restoreSpy.mock.calls.map((c) => c[0])).toEqual([{ workspaceId: 'ws_test', contactId: 'k9' }]);
+  });
 });
 
 describe('ContactEditor', () => {
@@ -255,6 +346,20 @@ describe('ContactEditor', () => {
     await waitFor(() => expect(createSpy).toHaveBeenCalledOnce());
   });
 
+  it('contacts-2: an address field takes its cell of the sheet, never a width of its own that pushes the postcode out', async () => {
+    renderContacts(happyCanned());
+    await screen.findByText('Muster AG');
+    await userEvent.click(screen.getByRole('button', { name: 'Neuer Kontakt' }));
+    const dialog = await screen.findByRole('dialog');
+    const grid = dialog.querySelector('.ct-address-grid') as HTMLElement;
+    // In the order an address is written: street and number, then postcode, town and country.
+    expect([...grid.querySelectorAll('label')].map((l) => l.textContent)).toEqual(['Strasse', 'Haus-Nr.', 'PLZ', 'Ort', 'Land']);
+    for (const row of grid.children) expect(row).toHaveClass('form-row--full');
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'Contacts.css'), 'utf8');
+    expect(css).toMatch(/\.ct-address-grid \{[^}]*grid-template-columns: 6rem minmax\(0, 1fr\) 6rem;/);
+    expect(css).toMatch(/\.ct-address-grid \.ct-street \{\s*grid-column: 1 \/ 3;/);
+  });
+
   it('surfaces invalid_vat_number inline on the VAT field', async () => {
     renderContacts({ ...happyCanned(), create_contact: reject('invalid_vat_number') });
     await screen.findByText('Muster AG');
@@ -262,6 +367,7 @@ describe('ContactEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Neuer Kontakt' }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.type(within(dialog).getByLabelText('Name'), 'Falsch AG');
+    expect(within(dialog).getByLabelText('MWST-Nummer')).toHaveAttribute('placeholder', 'CHE-123.456.789 MWST');
     await userEvent.type(within(dialog).getByLabelText('MWST-Nummer'), 'CHE-000');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Speichern' }));
 
@@ -272,7 +378,7 @@ describe('ContactEditor', () => {
 
   it('edits a contact and calls update_contact with a patch', async () => {
     const updateSpy = vi.fn<CannedHandler>(() => ok());
-    renderContacts({ ...happyCanned(), update_contact: updateSpy });
+    renderContacts({ ...happyCanned(), get_contact: ok({ contact: SAMPLE_CONTACTS[0] }), update_contact: updateSpy });
     const row = (await screen.findByText('Muster AG')).closest('tr') as HTMLElement;
     // K-21: Bearbeiten sits in the row's one overflow, beside no other button.
     await userEvent.click(within(row).getByRole('button', { name: 'Weitere Aktionen für Kontakt Muster AG' }));
@@ -309,5 +415,26 @@ describe('ContactEditor', () => {
       rules: { region: { enabled: false }, 'page-has-heading-one': { enabled: false } },
     });
     expect(results).toHaveNoViolations();
+  });
+});
+
+describe('Contacts, a half-typed new contact (D315)', () => {
+  it('is there again after the page changed, and the form opens empty once saved', async () => {
+    const createSpy = vi.fn<CannedHandler>(() => ok({ contactId: 'new1' }));
+    const open = async () => {
+      const page = renderContacts({ ...happyCanned(), create_contact: createSpy });
+      await screen.findByText('Muster AG');
+      await userEvent.click(screen.getByRole('button', { name: 'Neuer Kontakt' }));
+      return { page, name: within(await screen.findByRole('dialog')).getByLabelText('Name') };
+    };
+    let form = await open();
+    await userEvent.type(form.name, 'Halbe AG');
+    form.page.unmount();
+    form = await open();
+    expect(form.name).toHaveValue('Halbe AG');
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledOnce());
+    form.page.unmount();
+    expect((await open()).name).toHaveValue('');
   });
 });

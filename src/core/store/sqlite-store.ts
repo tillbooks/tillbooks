@@ -12,6 +12,7 @@
  * deleted (§H-AUDIT) is enforced there, in the ledger writer.
  */
 
+import { installAccessTriggers, registerAccessGate, withBothGates } from '../access/accessGate.js';
 import { randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -33,6 +34,8 @@ import type { Clock } from '../clock.js';
 import { systemClock } from '../clock.js';
 import { SCHEMA_SQL, ADDITIVE_COLUMNS, ADDITIVE_INDEXES, SCHEMA_GENERATION } from './schema.js';
 import { DATA_MIGRATIONS } from './migrations.js';
+import { installItemHistory } from '../sales/itemHistoryLedger.js';
+import { registerSearchFold } from '../search/sqlFold.js';
 import { IdempotencyKeyConflictError, differingArgs, type ArgsIdentity, type IdempotencyArgsClaim } from './idempotencyArgs.js';
 import {
   SchemaNewerThanRuntimeError,
@@ -40,9 +43,10 @@ import {
   bookGenerationOf,
   newerGenerationRefusal,
 } from './generation.js';
-import { BookHeldError, holdFileFromEnv, isHeldAt } from './hold.js';
+import { BookHeldError, HELD_BY_PARENT, holdFileFromEnv, isHeldAt, type ParentHold } from './hold.js';
 // Aliased on its own line so it never collides with a `node:fs` import list the top of this file grows.
 import { existsSync as pathExists } from 'node:fs';
+import { textPattern } from '../text/pattern.js';
 
 /**
  * How long a write waits for another connection's lock before giving up.
@@ -74,6 +78,8 @@ const INNER_SCOPE_NAME = /^[a-z][a-z0-9_]*$/;
 export const INNER_WRITE_COMPOSITES = [
   'payroll_handoff_export',
   'import_exchange_rates',
+  // A22 US-A22.9: the loaded document goes through the import under its own scope.
+  'load_exchange_rates',
   'liquidity_plan_draft_batches',
   'capture_commit',
   'bootstrap_workspace',
@@ -92,6 +98,8 @@ export const INNER_WRITE_COMPOSITES = [
   'migration_discover_source',
   'portal_quote_accept',
   'transition_document',
+  // G04 item 18: each right of the agent is switched on again by its own verb, under this scope.
+  'apply_restored_agent_powers',
   // D237 (kr-pay-item-remove): taking a bill out of a run discards it and re-batches the rest.
   'remove_payment_batch_item',
   // D237 (kr-pay-status-report): a bank status report takes rejected bills out of a run or reverses their payment.
@@ -105,6 +113,10 @@ export const INNER_WRITE_COMPOSITES = [
   // Q01 (D242): the wage-file upload and the wage journal link the provider file to its gated record.
   'wage_file_upload',
   'wage_journal_post',
+  // Lohn L7: a run computed in TILL is posted and taken back through the wage journal's own verbs.
+  'payroll_run_post',
+  'payroll_run_reverse',
+  'payroll_run_pay',
   // Q03 (D242): the payroll accrual creates and posts its A38 pair under its own scope.
   'payroll_accrual_post',
   // Q05 (D242): the bexio employee import creates each person through E02's upsert under its own scope.
@@ -123,6 +135,15 @@ export const INNER_WRITE_COMPOSITES = [
   'goods_receipt_post',
   'goods_receipt_set_config',
   'receipt_record',
+  // D00 US-D00.25: a tracking mode put back from the item history runs `itemSetTrackingMode` under its own scope.
+  'item_history_restore',
+  'stock_request_send',
+  'stock_repeat_book',
+  // US-J02.10: the lines on a draft, and the credit notes that pay a deposit back.
+  'container_fill',
+  'container_return',
+  // D344 (US-A16.22): the send that takes letters back reverses the fee of the run under its own scope.
+  'send_dunning_run',
 ] as const;
 export type InnerWriteComposite = (typeof INNER_WRITE_COMPOSITES)[number];
 
@@ -258,7 +279,7 @@ const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4));
  * On a re-opened WAL file the switch is a no-op that takes no lock, so this loop only ever turns on
  * a brand-new file.
  */
-function switchToWal(db: Database.Database, timeoutMs: number): void {
+export function switchToWal(db: Database.Database, timeoutMs: number): void {
   const deadline = Date.now() + timeoutMs;
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -447,7 +468,7 @@ function escapeRegExp(text: string): string {
  * that cannot be listed or removed now is tried again by the next replace.
  */
 export function removeStaleTempSiblings(dir: string, name: string): void {
-  const shape = new RegExp(`^\\.${escapeRegExp(name)}\\.(\\d+)\\.[0-9a-f]{12}\\.tmp$`);
+  const shape = textPattern(`^\\.${escapeRegExp(name)}\\.(\\d+)\\.[0-9a-f]{12}\\.tmp$`);
   let entries: string[];
   try {
     entries = readdirSync(dir);
@@ -486,9 +507,26 @@ export function appendFileDurably(path: string, data: string | Uint8Array): void
 
 /**
  * D165: a commit mark (`SqliteStore.withCommitMark`). `ran` says whether the transaction it runs in
- * wrote anything beyond a refusal's own bookkeeping (`withoutCommitMark`).
+ * wrote anything beyond a refusal's own bookkeeping (`withoutCommitMark`). `outermost` is false in a transaction nested
+ * in another one of the same act: the enclosing one marks again, so what is costly to read can wait for it.
  */
-export type CommitMark = (ran: boolean) => void;
+export type CommitMark = (ran: boolean, outermost: boolean) => void;
+
+/** The machine code of a held open that would have had to change the book. */
+export const HELD_OPEN_REFUSED = 'held_open_refused';
+
+/**
+ * Thrown out of an open under a `ParentHold`: this book is not one this build can serve without changing it first
+ * (another book format, not in WAL mode). Nothing was written; the caller never holds a store.
+ */
+export class HeldOpenRefusedError extends Error {
+  readonly code = HELD_OPEN_REFUSED;
+
+  constructor(why: string, location: string) {
+    super(`The held book was not opened, and nothing was written: ${why} (${location}).`);
+    this.name = 'HeldOpenRefusedError';
+  }
+}
 
 export interface SqliteStoreOptions {
   /** File path, or `:memory:` (the default) for an ephemeral test database. */
@@ -501,6 +539,11 @@ export interface SqliteStoreOptions {
    * hold, whatever the environment says.
    */
   holdFile?: string | null;
+  /**
+   * O01 §2e: this TILL was started by another one that still holds it (`ParentHold`, `./hold.ts`). Until the release the
+   * open and everything after it write NOTHING (`openHeldAsIs`); a hold already released means an ordinary open.
+   */
+  parentHold?: ParentHold | undefined;
   /**
    * Called ONCE, before this open changes anything, when the file is a book of an OLDER generation
    * that this open is about to upgrade (`generation < SCHEMA_GENERATION`, and the file holds a schema).
@@ -538,7 +581,14 @@ export interface SqliteStoreOptions {
  * that already sit at the current generation) needs the schema SHAPE, never a value re-interpretation.
  */
 export function applyAdditiveSchema(db: Database.Database): void {
-  for (const { table, column, ddl } of ADDITIVE_COLUMNS) {
+  addColumns(db, ADDITIVE_COLUMNS);
+  for (const { ddl } of ADDITIVE_INDEXES) {
+    db.exec(ddl);
+  }
+}
+
+function addColumns(db: Database.Database, columns: typeof ADDITIVE_COLUMNS): void {
+  for (const { table, column, ddl } of columns) {
     const existing = db.pragma(`table_info(${table})`) as { name: string }[];
     if (existing.some((c) => c.name === column)) continue;
     try {
@@ -549,9 +599,6 @@ export function applyAdditiveSchema(db: Database.Database): void {
       const message = e instanceof Error ? e.message : String(e);
       if (!message.includes('duplicate column name')) throw e;
     }
-  }
-  for (const { ddl } of ADDITIVE_INDEXES) {
-    db.exec(ddl);
   }
 }
 
@@ -595,6 +642,47 @@ function applyDataMigrations(db: Database.Database): void {
 }
 
 /**
+ * The base CREATEs with every additive column already in them, worked out once per process, for a book that is EMPTY.
+ *
+ * SQLite reads the whole schema again for every `ALTER TABLE ... ADD COLUMN`. With 523 of them over some 2'200 objects
+ * (measured 26.12.2026) a new book took 5.5 seconds to set up, and that grew with every table and every column. Here each
+ * table gets its columns in a scratch database that holds nothing but that table, through the same `ALTER`s, so the
+ * text and the order of the columns are SQLite's own and equal to what the slow way leaves in the file
+ * (`test/core/fresh-schema.test.mjs` compares them object by object). A book that already holds anything never takes
+ * this way: it is widened column by column as before.
+ */
+let freshSchema: string | undefined;
+function freshSchemaSql(): string {
+  if (freshSchema !== undefined) return freshSchema;
+  const added = new Map<string, typeof ADDITIVE_COLUMNS[number][]>();
+  for (const column of ADDITIVE_COLUMNS) added.set(column.table, [...(added.get(column.table) ?? []), column]);
+  const whole = new Database(':memory:');
+  try {
+    registerAccessGate(whole);
+    whole.exec(SCHEMA_SQL);
+    const objects = whole.prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite~_%' ESCAPE '~' ORDER BY rowid").all() as { type: string; name: string; sql: string }[];
+    freshSchema = objects.map(({ type, name, sql }) => {
+      const columns = type === 'table' ? added.get(name) : undefined;
+      if (columns === undefined) return sql;
+      const alone = new Database(':memory:');
+      try {
+        alone.exec(sql);
+        addColumns(alone, columns);
+        return (alone.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) as { sql: string }).sql;
+      } finally {
+        alone.close();
+      }
+    }).join(';\n');
+    return freshSchema;
+  } finally {
+    whole.close();
+  }
+}
+
+/** Nothing was ever made in this file: no table, no index, no generation. */
+const isEmptyBook = (db: Database.Database): boolean => hasEmptySchema(db) && bookGenerationOf(db) === 0;
+
+/**
  * Build the FULL current schema into a freshly-opened database: the base CREATE (`SCHEMA_SQL`), the
  * additive widening, then the data migrations. Idempotent, because `SCHEMA_SQL` creates
  * `IF NOT EXISTS`, `applyAdditiveSchema` skips columns that already exist, and `applyDataMigrations`
@@ -603,9 +691,16 @@ function applyDataMigrations(db: Database.Database): void {
  * IDENTICAL schema rather than two copies that can drift.
  */
 function buildCurrentSchema(db: Database.Database): void {
-  db.exec(SCHEMA_SQL);
-  applyAdditiveSchema(db);
-  applyDataMigrations(db);
+  // The access gate (`../access/accessGate.ts`): registered before any statement, so the data migrations (which may
+  // write `role_def`, an `access.*` setting or the owner bounds) run with both gates open under reason `migration`,
+  // and the access triggers are created `IF NOT EXISTS` on every open, after the additive columns.
+  registerAccessGate(db);
+  withBothGates(db, 'migration', () => {
+    db.exec(isEmptyBook(db) ? freshSchemaSql() : SCHEMA_SQL);
+    applyAdditiveSchema(db);
+    installAccessTriggers(db);
+    applyDataMigrations(db);
+  });
 }
 
 /**
@@ -927,6 +1022,7 @@ export class SqliteStore {
     const location = options.location ?? ':memory:';
     this.location = location;
     this.holdFile = options.holdFile === undefined ? holdFileFromEnv() : options.holdFile;
+    this.parentHold = options.parentHold ?? null;
     this.clock = options.clock ?? systemClock;
     // The timeout is passed EXPLICITLY rather than inherited from the driver's default: with two
     // writers on one file, how long a write waits for a lock is a decision, not an implementation
@@ -941,17 +1037,26 @@ export class SqliteStore {
       // ran, so this database is byte-for-byte what that path produces. Only the per-connection
       // pragmas remain to set, because they are not part of the serialized image.
       this.db = new GuardedDatabase(freshMemoryTemplate(), { timeout });
+      // The access gate functions are per-connection and not part of the serialized image (the triggers are).
+      registerAccessGate(this.db);
       this.db.pragma('foreign_keys = ON');
       // Without this, SQLite's REPLACE conflict resolution deletes the conflicting row WITHOUT firing
       // the BEFORE DELETE trigger, so `INSERT OR REPLACE` would route around posted-row immutability.
       // With it on, REPLACE's implicit delete fires journal_entry_no_delete_posted and aborts.
       this.db.pragma('recursive_triggers = ON');
+      installItemHistory(this.db);
+      registerSearchFold(this.db);
       this.switchOnWriteGuard();
       return;
     }
 
     // The read-only first look (critic R1 F4), before any writable connection to the book exists.
     refuseNewerBookBeforeOpening(location);
+    if (this.parentHold?.held === true) {
+      this.db = this.openHeldAsIs(location, timeout);
+      this.switchOnWriteGuard();
+      return;
+    }
     this.db = new GuardedDatabase(location, { timeout });
     // Durable commits FIRST, before any statement on this connection can commit: the WAL switch below
     // is itself a commit on a new file, and a re-opened file may run data migrations over real rows.
@@ -1025,7 +1130,57 @@ export class SqliteStore {
     // changed nothing this build wrote (it wrote nothing it could not), but the open must not hand
     // back a store over a book that is now newer. Refused here, the caller never holds it.
     closingOnFailure(this.db, () => this.assertGenerationKnown());
+    // D00 US-D00.25: the item history's triggers belong to the connection, never to the file.
+    closingOnFailure(this.db, () => installItemHistory(this.db));
+    registerSearchFold(this.db);
     this.switchOnWriteGuard();
+  }
+
+  /**
+   * THE HELD OPEN OF A REPAIR (O01 §2e, critic round 1 finding 1): THE BOOK AS IT IS, NOTHING WRITTEN.
+   *
+   * The ordinary open builds the schema before the write guard and the hold exist, so a new version that is held
+   * "until it is confirmed" had already written at its open (an index back, `schema_version` moved), and going back
+   * to the old version then met a book the old version had not left. A repair has the same book format: its open has
+   * nothing to build, and the old TILL proved that on a copy before this open (`core/releases/repairProof.ts`). So here:
+   *
+   *   - the file must exist (a held open never creates a book);
+   *   - no WAL switch: a book that is not in WAL mode is refused;
+   *   - no schema build, no additive pass, no data migration: a book of another generation is refused;
+   *   - the connection is `query_only` from here until the hold is released (`liftQueryOnly`), so a statement that
+   *     slipped past the chokepoint could still not write.
+   *
+   * What it does set up belongs to the CONNECTION and never reaches the file: the pragmas, the SQL functions, the
+   * item history's TEMP triggers.
+   */
+  private openHeldAsIs(location: string, timeout: number): GuardedDatabase {
+    const db = new GuardedDatabase(location, { timeout, fileMustExist: true });
+    closingOnFailure(db, () => {
+      const generation = bookGenerationOf(db);
+      if (generation !== SCHEMA_GENERATION) throw new HeldOpenRefusedError(`its book format is ${generation}, this TILL writes ${SCHEMA_GENERATION}`, location);
+      const mode = db.pragma('journal_mode', { simple: true });
+      if (mode !== 'wal') throw new HeldOpenRefusedError(`its journal mode is ${String(mode)}, not wal`, location);
+      applyDurableSync(db);
+      db.pragma('foreign_keys = ON');
+      db.pragma('recursive_triggers = ON');
+      registerAccessGate(db);
+      // TEMP triggers: they live in this connection's temporary schema, never in the book file.
+      installItemHistory(db);
+      registerSearchFold(db);
+      db.pragma('query_only = ON');
+    });
+    this.queryOnlyWhileHeld = true;
+    return db;
+  }
+
+  /** True from an open under a `ParentHold` until the hold is seen released. */
+  private queryOnlyWhileHeld = false;
+
+  /** The hold is gone: the connection of such an open may write from now on. Called where the hold is asked. */
+  private liftQueryOnly(): void {
+    if (!this.queryOnlyWhileHeld) return;
+    this.queryOnlyWhileHeld = false;
+    Database.prototype.pragma.call(this.db, 'query_only = OFF');
   }
 
   /**
@@ -1041,6 +1196,46 @@ export class SqliteStore {
       refuseIfHeld: () => this.refuseIfHeld(),
     };
   }
+
+  /**
+   * Run `work` with every SQL text compiled ONCE: until it ends, `db.prepare` hands back the statement it already
+   * compiled for the same text. A statement's memory is native, outside the JS heap, and is only freed by a garbage
+   * collection that a long synchronous loop does not trigger: an import of 10'000 bank lines, each compiling the same
+   * twenty texts through its helpers, held 3 GB (camt critic r4 F-R4-4). For such a loop only.
+   *
+   * It keeps statements, never rows, and forgets them when `work` ends, so nothing outlives the database, a schema
+   * change or a restore. A statement still running (an open `iterate`) is not handed out twice, and a caller that
+   * changes a statement (`pluck`, `raw`, `expand`, `safeIntegers`, `bind`) gets a private one: nobody else's changes.
+   */
+  reusingStatements<T>(work: () => T): T {
+    if (this.reusing) return work();
+    const db = this.db;
+    const own = Object.hasOwn(db, 'prepare');
+    const compile = db.prepare as (source: string) => Database.Statement;
+    const kept = new Map<string, Database.Statement>();
+    const prepare = (source: string): Database.Statement => {
+      const held = kept.get(source);
+      if (held !== undefined) return held.busy ? compile.call(db, source) : held;
+      const statement = compile.call(db, source);
+      for (const change of ['pluck', 'raw', 'expand', 'safeIntegers', 'bind'] as const) {
+        (statement as unknown as Record<string, unknown>)[change] = (...args: unknown[]) =>
+          (compile.call(db, source) as unknown as Record<string, (...a: unknown[]) => unknown>)[change]!(...args);
+      }
+      kept.set(source, statement);
+      return statement;
+    };
+    this.reusing = true;
+    db.prepare = prepare as typeof db.prepare;
+    try {
+      return work();
+    } finally {
+      this.reusing = false;
+      if (own) db.prepare = compile as typeof db.prepare;
+      else delete (db as unknown as Record<string, unknown>)['prepare'];
+    }
+  }
+
+  private reusing = false;
 
   /**
    * How many of the store's OWN transactions (`tx`, `snapshotTx`) are running on the stack. Each read
@@ -1063,7 +1258,7 @@ export class SqliteStore {
       this.assertGenerationKnown();
       const marking = this.commitMarks.length > 0;
       const claiming = this.argsClaims.length > 0;
-      const holding = this.holdFile !== null;
+      const holding = this.holdFile !== null || this.parentHold?.held === true;
       const changesBefore = marking || claiming || holding ? this.changeCount() : 0;
       const unmarkedBefore = this.unmarkedChanges;
       this.ownTransactions += 1;
@@ -1080,20 +1275,20 @@ export class SqliteStore {
           const wrote = this.changeCount() - changesBefore;
           const ran = this.forceMark || (this.noMarkDepth === 0 && wrote - (this.unmarkedChanges - unmarkedBefore) > 0);
           if (ran) {
-            for (const mark of this.commitMarks) mark(true);
+            for (const m of this.commitMarks) m.mark(true, this.ownTransactions === m.depth + 1);
           } else if (wrote > 0) {
             // Bookkeeping only: the mark's own write is bookkeeping too, so an enclosing transaction
             // does not count it as the act having run.
             this.withoutCommitMark(() => {
-              for (const mark of this.commitMarks) mark(false);
+              for (const m of this.commitMarks) m.mark(false, this.ownTransactions === m.depth + 1);
             });
           }
         }
         // The upgrade hold, fence 1: the LAST step before COMMIT, after the claim and the marks, so a
         // transaction that wrote only a mark (`commitMarkNow`) is caught as well. Throwing here rolls
         // the whole transaction back.
-        if (holding && this.changeCount() - changesBefore > 0 && isHeldAt(this.holdFile)) {
-          throw new BookHeldError(this.holdFile as string);
+        if (holding && this.changeCount() - changesBefore > 0 && this.holder() !== null) {
+          throw new BookHeldError(this.holder() ?? HELD_BY_PARENT);
         }
         return result;
       } finally {
@@ -1103,8 +1298,8 @@ export class SqliteStore {
     return this.transactionRunner;
   }
 
-  /** The commit marks armed right now (`withCommitMark`), innermost last. */
-  private readonly commitMarks: CommitMark[] = [];
+  /** The commit marks armed right now (`withCommitMark`), innermost last, each with how many transactions were open then. */
+  private readonly commitMarks: { mark: CommitMark; depth: number }[] = [];
 
   /** How deep `withoutCommitMark` scopes are nested right now. */
   private noMarkDepth = 0;
@@ -1115,9 +1310,20 @@ export class SqliteStore {
   /** The upgrade hold file this store honours, or null (`./hold.ts`). */
   private readonly holdFile: string | null;
 
-  /** Is the book held by an upgrade right now? Always false when no hold file is set. */
+  /** The hold of the TILL that started this one, or null (`ParentHold`). */
+  private readonly parentHold: ParentHold | null;
+
+  /** Who holds the book right now, or null: the upgrade's file, or the TILL that started this one. */
+  private holder(): string | null {
+    if (this.parentHold?.held === true) return HELD_BY_PARENT;
+    return isHeldAt(this.holdFile) ? this.holdFile : null;
+  }
+
+  /** Is the book held right now, by an upgrade or by the TILL that started this one? */
   isHeld(): boolean {
-    return isHeldAt(this.holdFile);
+    const held = this.holder() !== null;
+    if (!held) this.liftQueryOnly();
+    return held;
   }
 
   /** Is a hold file configured at all (`TILL_HOLD_FILE`)? */
@@ -1131,9 +1337,10 @@ export class SqliteStore {
    * catches the error has nothing left to commit; in the store's own, the throw rolls it back.
    */
   private refuseIfHeld(): void {
-    if (this.holdFile === null || !isHeldAt(this.holdFile)) return;
+    const holder = this.holder();
+    if (holder === null) return this.liftQueryOnly();
     if (this.ownTransactions === 0 && this.db.inTransaction) Database.prototype.exec.call(this.db, 'ROLLBACK');
-    throw new BookHeldError(this.holdFile);
+    throw new BookHeldError(holder);
   }
 
   /** Set only while `commitMarkNow` runs its own transaction. */
@@ -1149,8 +1356,8 @@ export class SqliteStore {
    * It needs no cooperation from the code `fn` runs, because every write on this connection passes
    * through `tx` (THE WRITE CHOKEPOINT on `GuardedDatabase`: a bare write is wrapped in one). A nested
    * transaction marks too; a savepoint that rolls back takes its mark with it, and the enclosing
-   * transaction marks again when it wrote. `mark` must be one small idempotent write on this
-   * connection, and it must not throw: a throw there rolls back the transaction it marks.
+   * transaction marks again when it wrote (`outermost` tells the two apart: only the outermost one's mark
+   * is ever committed as it stands). `mark` must be one small idempotent write on this connection, and it must not throw: a throw there rolls back the transaction it marks.
    *
    * `mark(ran)`: `ran` is true when the transaction wrote anything outside `withoutCommitMark` (the act
    * ran, at least in part), false when everything it wrote was a refusal's own bookkeeping. A mark
@@ -1160,7 +1367,7 @@ export class SqliteStore {
    * SYNCHRONOUS ONLY, like `innerWrite`: the mark is dynamic state on this store.
    */
   withCommitMark<T>(mark: CommitMark, fn: () => T): T {
-    this.commitMarks.push(mark);
+    this.commitMarks.push({ mark, depth: this.ownTransactions });
     try {
       const result = fn();
       if (result !== null && typeof result === 'object' && typeof (result as { then?: unknown }).then === 'function') {
@@ -1288,12 +1495,51 @@ export class SqliteStore {
    * no longer depends on any call site, and no census of bare writes is needed to keep it true.
    */
   tx<T>(fn: () => T): T {
-    return this.runner().immediate(fn) as T;
+    return this.settling(() => this.runner().immediate(fn) as T);
+  }
+
+  /** What waits for the outermost transaction to commit (`afterCommit`). */
+  private readonly committedWork: (() => void)[] = [];
+
+  /**
+   * Run `work` once the transaction that is open now has COMMITTED, or at once when none is open. For an effect outside
+   * the database that must not happen when the transaction rolls back (a payroll test file is deleted only when its
+   * workspace is really gone). A rolled-back transaction or savepoint drops what it queued. `work` runs after the
+   * commit, so it cannot undo it: a throw is written to stderr and never turns a committed act into a failure.
+   */
+  afterCommit(work: () => void): void {
+    this.committedWork.push(work);
+    if (!this.db.inTransaction) this.runCommittedWork();
+  }
+
+  private runCommittedWork(): void {
+    for (const work of this.committedWork.splice(0)) {
+      try {
+        work();
+      } catch (e) {
+        process.stderr.write(`TILL: a step after a committed write failed: ${e instanceof Error ? e.message : String(e)}\n`);
+      }
+    }
+  }
+
+  private settling<T>(run: () => T): T {
+    const queued = this.committedWork.length;
+    let result: T;
+    try {
+      result = run();
+    } catch (e) {
+      this.committedWork.length = Math.min(this.committedWork.length, queued);
+      // A book opened as it is (`openHeldAsIs`) is `query_only`: SQLite itself refuses the transaction, and that is the hold too.
+      if (this.parentHold?.held === true && (e as { code?: unknown } | null)?.code === 'SQLITE_READONLY') throw new BookHeldError(HELD_BY_PARENT);
+      throw e;
+    }
+    if (this.committedWork.length > 0 && !this.db.inTransaction) this.runCommittedWork();
+    return result;
   }
 
   /**
-   * `tx` for a LONG READ that ends in a small write: `create_backup` and `export_workspace`, and
-   * nothing else. It begins DEFERRED, so the read (2 to 12 s on a loaded box, critic R2 q4) holds no
+   * `tx` for a LONG READ that ends in a small write: `create_backup`, `export_workspace`
+   * and `receipts_export`, and nothing else. It begins DEFERRED, so the read (2 to 12 s on a loaded box, critic R2 q4) holds no
    * write lock and the D12 second writer keeps posting meanwhile. Its first statement reads the
    * marker exactly as `tx` does, which pins the snapshot the whole read runs on to a generation this
    * build knows.
@@ -1308,7 +1554,7 @@ export class SqliteStore {
    * fail once it ran past the busy timeout.
    */
   snapshotTx<T>(fn: () => T): T {
-    return this.runner().deferred(fn) as T;
+    return this.settling(() => this.runner().deferred(fn) as T);
   }
 
   /** The marker read, prepared once per connection. */
@@ -1333,20 +1579,32 @@ export class SqliteStore {
   /** D177 (critic D177-R2-2): rows changed inside `discardingChanges` scopes, all of them rolled back. */
   private discardedChanges = 0;
 
+  /** How deep `discardingChanges` scopes are nested right now. */
+  private discardDepth = 0;
+
   /**
    * D177 (critic D177-R2-2): run `fn`, a dry run whose every write is ALWAYS rolled back (the bank inbox's
    * settlement screen runs the real booking inside a transaction it aborts), and leave `changeCount` as if
    * it never wrote: whatever `total_changes()` counted inside the scope, on a normal return or a throw, is
    * subtracted. Without it a throw from inside the dry run was answered `partial: true` although nothing it
    * changed survived. Only for code that cannot commit anything (the caller's contract).
+   *
+   * Nested in itself, only the outermost scope subtracts (each inner one lies inside it), and what `withoutCommitMark`
+   * counted meanwhile is given back: those rows are gone too, so they cannot hide a later write of the act.
    */
   discardingChanges<T>(fn: () => T): T {
     this.changesRead ??= this.db.prepare('SELECT total_changes()').pluck();
     const before = this.changesRead.get() as number;
+    const unmarkedBefore = this.unmarkedChanges;
+    this.discardDepth += 1;
     try {
       return fn();
     } finally {
-      this.discardedChanges += (this.changesRead.get() as number) - before;
+      this.discardDepth -= 1;
+      if (this.discardDepth === 0) {
+        this.discardedChanges += (this.changesRead.get() as number) - before;
+        this.unmarkedChanges = unmarkedBefore;
+      }
     }
   }
 

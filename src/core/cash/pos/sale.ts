@@ -19,13 +19,14 @@ import type { WorkspaceContext } from '../../context.js';
 import { withCashRight } from '../admin/cashRight.js';
 import { err, ok } from '../../result.js';
 import type { Err, Result } from '../../result.js';
-import { postEntry } from '../../ledger/postEntry.js';
 import type { LineInput } from '../../ledger/postEntry.js';
 import { reverseOwnedEntry } from '../../ledger/reverseEntry.js';
 import { recordStockMove } from '../../stock/movements.js';
 import { createDocument } from '../../sales/document.js';
+import { isContainer } from '../../sales/containerDeposits.js';
 import { issueInvoice } from '../../sales/invoice.js';
 import { computeLineTax } from '../../vat/applyVat.js';
+import { refuseBeforeStartDay } from '../../vat/startDay.js';
 import { ensureRegister, isRegisterRejection, resolveRegister } from '../registers.js';
 import type { CashRegister } from '../registers.js';
 import { cashSetting } from '../settings.js';
@@ -59,6 +60,7 @@ import {
   voidOf,
 } from './shared.js';
 import type { SaleKind, SaleRow, SaleView, VatGroupView } from './shared.js';
+import { postEvent } from '../../ledger/postingRules/door.js';
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
@@ -204,6 +206,8 @@ function storeSale(ctx: WorkspaceContext, s: StoreSaleInput): SaleRow {
     businessName: biz.name,
     vatNo: biz.vatNo,
     registerName: s.register.name,
+    // The counter refuses a Kasse of another currency than the book (`currency_not_supported`).
+    currency: s.register.currency,
     row,
     lines: s.lines.map((l) => ({ description: l.description, quantity_milli: l.quantityMilli, amount_minor: l.amountMinor, line_discount_minor: l.lineDiscountMinor, rate_bp: l.rateBp })),
     vat: s.vat,
@@ -289,9 +293,13 @@ export function posSalePost(outer: WorkspaceContext, input: Record<string, unkno
   } else if (settingOn(ctx, 'pos.takeaway_toggle')) {
     return err('invalid_input', { field: 'consumption', reason: 'onsite or takeaway' });
   }
-  const vatRegistered = isVatRegistered(ctx);
-  const priced = priceSaleLines(ctx, input['lines'], input, { date, priceMode, consumption, vatRegistered });
+  const vatRegistered = isVatRegistered(ctx, date);
+  const priced = priceSaleLines(ctx, input['lines'], input, { date, priceMode, consumption, vatRegistered, contactId: typeof input['contactId'] === 'string' ? input['contactId'] : null });
   if (!Array.isArray(priced)) return priced;
+  // J02 US-J02.10: the till books turnover and keeps no deposit, so a container is refused here rather than booked wrong.
+  // On account it is an invoice, which does know deposits, and carries no VAT.
+  const crate = priced.find((l) => isContainer(ctx, l.itemId) && (input['onAccount'] !== true || (l.taxCode ?? 'none') !== 'none'));
+  if (crate !== undefined) return err('container_not_at_till', { field: `lines[${crate.position - 1}].itemId`, itemId: crate.itemId, reason: 'the till cannot hold a deposit; charge it on an invoice (onAccount: true, taxCode: none on that line)' });
   const vat = buildSaleVat(ctx, priced, priceMode, { refund: false, supplyDate: date });
   if ('ok' in vat) return vat;
   if (vat.totalMinor <= 0) return err('empty_sale', { totalMinor: vat.totalMinor });
@@ -391,7 +399,7 @@ export function posSalePost(outer: WorkspaceContext, input: Record<string, unkno
       if (!training && !onAccount) {
         const t = tenderLines(ctx, reg, tenders, change, 'debit');
         resolved = t.resolved;
-        const posted = postEntry(ctx, {
+        const posted = postEvent(ctx, 'pos sale posted', {
           date,
           source: POS_SOURCE,
           description: `Verkauf am Tresen, Kasse ${reg.name}`,
@@ -416,13 +424,20 @@ export function posSalePost(outer: WorkspaceContext, input: Record<string, unkno
             taxCode: l.taxCode,
           })),
           notes: 'Verkauf am Tresen, auf Rechnung',
+          ...(typeof input['overrideReason'] === 'string' ? { overrideReason: input['overrideReason'] } : {}),
           idempotencyKey: ctx.ids.next('posdoc'),
         });
         if (!doc.ok) throw new PosAbort(doc as Err);
         documentId = (doc['document'] as { id: string }).id;
+        // D343: a late customer or a passed limit is said at the counter too. The issue below asks nothing twice.
+        for (const w of (doc['warnings'] as { code?: unknown; overrideReason?: unknown }[] | undefined) ?? []) {
+          if (String(w.code).startsWith('customer_') && w.overrideReason === undefined) warnings.push(String(w.code));
+        }
         if (String(cashSetting<string>(ctx, 'pos.on_account_issue')) === 'issue') {
           const issued = issueInvoice(ctx, { invoiceId: documentId, idempotencyKey: ctx.ids.next('posissue') });
           if (!issued.ok) throw new PosAbort(issued as Err);
+          // Goods that left without their containers: the sale says so, for nobody sees the draft any more.
+          if (((issued as { warnings?: { code?: unknown }[] }).warnings ?? []).some((w) => w.code === 'containers_missing')) warnings.push('containers_missing');
         }
         const numberRow = ctx.store.db.prepare('SELECT number FROM document WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, documentId) as { number: string | null } | undefined;
         documentRef = numberRow?.number ?? 'Entwurf';
@@ -475,6 +490,8 @@ export function posRefundPost(outer: WorkspaceContext, input: Record<string, unk
   let priceMode: 'gross' | 'net';
   let supplyDate: string;
   let training: boolean;
+  /** D00 US-D00.57: refund line position to the sale line's stock movement key (only lines whose sale moved stock). */
+  const saleMovementKeys = new Map<number, string>();
 
   if (input['saleId'] !== undefined && input['saleId'] !== null) {
     sale = loadSale(ctx, input['saleId']);
@@ -521,11 +538,13 @@ export function posRefundPost(outer: WorkspaceContext, input: Record<string, unk
       seen.set(l.id, (seen.get(l.id) ?? 0) + w.qtyMilli);
       // The amount follows the quantity cumulatively, so the parts of a line refunded in pieces sum to the line.
       const amount = roundDiv(l.amount_minor * after, l.quantity_milli) - roundDiv(l.amount_minor * already, l.quantity_milli);
-      const item = l.item_id !== null ? (ctx.store.db.prepare('SELECT track_stock FROM item WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, l.item_id) as { track_stock: number } | undefined) : undefined;
+      // D00 US-D00.57 (repairs D4): what goes back is what the SALE took out, read off the sale line's own stock
+      // movement, never the item's `track_stock` of today (a service sold then, stocked now, returns nothing).
+      if (l.stock_movement_key !== null) saleMovementKeys.set(i + 1, l.stock_movement_key);
       lines.push({
         position: i + 1, itemId: l.item_id, description: l.description, quantityMilli: w.qtyMilli, unitPriceMinor: l.unit_price_minor,
         lineDiscountMinor: 0, saleDiscountMinor: 0, amountMinor: amount, taxCode: l.tax_code, rateBp: l.rate_bp,
-        revenueAccountId: l.revenue_account_id, trackStock: item?.track_stock === 1, refundOfLineId: l.id,
+        revenueAccountId: l.revenue_account_id, trackStock: l.stock_movement_key !== null, refundOfLineId: l.id,
       });
     }
   } else {
@@ -541,7 +560,7 @@ export function posRefundPost(outer: WorkspaceContext, input: Record<string, unk
     supplyDate = date;
     training = settingOn(ctx, 'pos.training_mode');
     if (!Array.isArray(input['lines']) || input['lines'].length === 0) return err('invalid_input', { field: 'lines' });
-    const registered = isVatRegistered(ctx);
+    const registered = isVatRegistered(ctx, date);
     const fallbackCode = String(cashSetting<string>(ctx, 'pos.default_tax_code'));
     const revenue = defaultRevenueAccount(ctx);
     if (typeof revenue !== 'string') return revenue;
@@ -553,6 +572,9 @@ export function posRefundPost(outer: WorkspaceContext, input: Record<string, unk
       const code = registered ? (isStr(r['taxCode']) ? r['taxCode'] : fallbackCode) : null;
       const checked = checkSaleCode(ctx, code, date, `lines[${i}].taxCode`);
       if ('ok' in checked) return checked;
+      // erf-V10: a refund without its sale corrects nothing that stands, so its code is a new choice.
+      const early = refuseBeforeStartDay(ctx, code, date);
+      if (early !== null) return { ...early, field: `lines[${i}].taxCode` } as Err;
       lines.push({
         position: i + 1, itemId: null, description: r['description'].trim().slice(0, 200), quantityMilli: 1000, unitPriceMinor: r['amountMinor'],
         lineDiscountMinor: 0, saleDiscountMinor: 0, amountMinor: r['amountMinor'], taxCode: code, rateBp: checked.rateBp,
@@ -585,7 +607,7 @@ export function posRefundPost(outer: WorkspaceContext, input: Record<string, unk
       if (!training) {
         const t = tenderLines(ctx, reg, tenders, 0, 'credit');
         resolved = t.resolved;
-        const posted = postEntry(ctx, {
+        const posted = postEvent(ctx, 'pos refund posted', {
           date,
           source: POS_SOURCE,
           description: sale !== undefined ? `Rückgabe am Tresen zu Verkauf Nr. ${sale.receipt_label}` : `Rückzahlung am Tresen: ${reason}`,
@@ -595,7 +617,12 @@ export function posRefundPost(outer: WorkspaceContext, input: Record<string, unk
         if (!posted.ok) throw new PosAbort(posted as Err);
         entryId = posted.entryId;
       }
-      const stored = training ? lines : lines.map((l) => ({ ...l, stockKey: moveStock(ctx, l, 'return', refundId, date) }));
+      const stored = training
+        ? lines
+        : lines.map((l) => ({
+            ...l,
+            stockKey: sale !== undefined ? returnSaleStock(ctx, l, saleMovementKeys.get(l.position) ?? null, refundId, date) : moveStock(ctx, l, 'return', refundId, date),
+          }));
       const row = storeSale(ctx, {
         id: refundId, register: reg, kind: 'refund', training, date, priceMode, consumption: sale?.consumption ?? null,
         contactId: sale?.contact_id ?? null, buyerName: null, buyerAddress: null, totalMinor: vat.totalMinor,
@@ -665,6 +692,30 @@ export function posSaleVoid(outer: WorkspaceContext, input: Record<string, unkno
       return resultOf(ctx, row, false, []);
     }),
   );
+}
+
+/**
+ * D00 US-D00.57 (repairs D4, R1 "unit cost of a refund"): a linked refund puts back only what its sale took out, at
+ * the sale's own cost. The return names the sale's issue movement (`cancelsMovementId`), so J03 reads the two rows
+ * as a cancelling pair and values the return at the issue's cost, never at the item's cost of today (sold at 8.00,
+ * cost now 10.00, 5 back: stock value +40.00). The issue guard refuses more back than the issue moved. A sale line
+ * that moved nothing returns nothing; one whose movement is not found (a sale before the link) returns at the
+ * item's cost as before and is marked `cost_estimated`. One movement per refund line, under the refund's key.
+ */
+function returnSaleStock(ctx: WorkspaceContext, line: PricedLine, saleMovementKey: string | null, refId: string, date: string): string | null {
+  if (saleMovementKey === null || line.itemId === null) return null;
+  if (line.quantityMilli % 1000 !== 0) throw new PosAbort(err('stock_quantity_not_whole', { itemId: line.itemId, quantityMilli: line.quantityMilli }));
+  const issue = ctx.store.db
+    .prepare('SELECT id, location_id FROM stock_movement WHERE workspace_id = ? AND idempotency_key = ? AND qty < 0')
+    .get(ctx.workspaceId, saleMovementKey) as { id: string; location_id: string } | undefined;
+  const key = ctx.ids.next('posstock');
+  const base = { itemId: line.itemId, qty: line.quantityMilli / 1000, reason: 'return' as const, movedAt: date, refKind: 'pos_sale', refId, idempotencyKey: key };
+  const moved =
+    issue !== undefined
+      ? recordStockMove(ctx, { ...base, locationId: issue.location_id }, { cancelsMovementId: issue.id })
+      : recordStockMove(ctx, base, { description: 'cost_estimated' });
+  if (!moved.ok) throw new PosAbort(moved as Err);
+  return key;
 }
 
 function moveStockBack(ctx: WorkspaceContext, line: PricedLine, refId: string, date: string): string {

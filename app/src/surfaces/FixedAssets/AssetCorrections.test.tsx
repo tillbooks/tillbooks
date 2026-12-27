@@ -95,7 +95,7 @@ function mount(canned: Canned, asked: Asked, path = '/assets?asset=as_1') {
 
 /** Pick A: the corrections sit behind the opened row's Mehr. */
 async function openMore(user: ReturnType<typeof userEvent.setup>, item: string): Promise<void> {
-  await user.click(await screen.findByRole('button', { name: /^Mehr zu / }));
+  await user.click(await screen.findByRole('button', { name: /^Mehr zu F/ }));
   await user.click(await screen.findByRole('menuitem', { name: item }));
 }
 
@@ -113,7 +113,7 @@ async function pickOption(user: ReturnType<typeof userEvent.setup>, comboName: s
 
 /** Round 3: the head's Mehr always carries the row's verbs; the corrections are what must be absent from it. */
 async function expectNoCorrections(): Promise<void> {
-  const more = screen.queryByRole('button', { name: /^Mehr zu / });
+  const more = screen.queryByRole('button', { name: /^Mehr zu F/ });
   if (more === null) return;
   await userEvent.setup().click(more);
   expect(screen.queryByRole('menuitem', { name: de.assets.correction.methodChange })).toBeNull();
@@ -173,6 +173,82 @@ describe('D241 an-meth-change: Methode ändern', () => {
     const history = await screen.findByRole('region', { name: de.assets.correction.history });
     expect(within(history).getByText(/Zweischichtbetrieb/)).toBeInTheDocument();
     expect(history.textContent).toContain('Degressive Abschreibung · 60 Monate · 40 %');
+  });
+
+  it('a change of the life alone keeps the rate of a Sofortabschreibung and shows it', async () => {
+    const asked: Asked = [];
+    mount(
+      base({
+        settings_get: settings(['assets.method_change']),
+        asset_list: ok({ assets: [ASSET({ depreciationMethod: 'immediate', decliningRateBp: 2500 })], total: 1 }),
+        asset_method_change: ok({ change: { id: 'amchg_1' }, anhangNote: true }),
+      }),
+      asked,
+    );
+    const user = userEvent.setup();
+    await openMore(user, de.assets.correction.methodChange);
+    const drawer = await screen.findByRole('dialog');
+    expect(within(drawer).getByLabelText(de.assets.correction.decliningRate)).toHaveValue(25);
+    await user.type(within(drawer).getByLabelText(de.assets.correction.reason), 'Länger genutzt');
+    await user.click(within(drawer).getByRole('button', { name: de.assets.correction.methodSave }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'asset_method_change')).toBe(true));
+    expect(asked.find((a) => a.action === 'asset_method_change')?.input).toMatchObject({ depreciationMethod: 'immediate', decliningRateBp: 2500 });
+  });
+
+  it('a change to the method by output asks for the total units and sends them', async () => {
+    const asked: Asked = [];
+    mount(base({ settings_get: settings(['assets.method_change']), asset_method_change: ok({ change: { id: 'amchg_1' }, anhangNote: true }) }), asked);
+    const user = userEvent.setup();
+    await openMore(user, de.assets.correction.methodChange);
+    const drawer = await screen.findByRole('dialog');
+    await pickOption(user, de.assets.correction.method, 'units_of_production');
+    await user.type(within(drawer).getByLabelText(de.assets.correction.reason), 'Nach Leistung');
+    const save = within(drawer).getByRole('button', { name: de.assets.correction.methodSave });
+    expect(save).toBeDisabled();
+    await user.type(within(drawer).getByLabelText(de.assets.correction.totalUnits), '100000');
+    await user.click(save);
+    await waitFor(() => expect(asked.some((a) => a.action === 'asset_method_change')).toBe(true));
+    expect(asked.find((a) => a.action === 'asset_method_change')?.input).toMatchObject({ depreciationMethod: 'units_of_production', totalEstimatedUnits: 100_000 });
+  });
+
+  it('asks for the depreciation start only when the engine needs it, on its own field, and sends it', async () => {
+    const asked: Asked = [];
+    const answers = [
+      { status: 422, body: { ok: false, error: 'life_start_required', field: 'depreciationStartDate', takenOverOn: '2025-12-31' } },
+      { status: 422, body: { ok: false, error: 'invalid_input', field: 'depreciationStartDate', reason: 'after_takeover', takenOverOn: '2025-12-31' } },
+      ok({ change: { id: 'amchg_1' }, anhangNote: true }),
+    ];
+    mount(base({ settings_get: settings(['assets.method_change']), asset_method_change: () => answers.shift() ?? ok({}) }), asked);
+    const user = userEvent.setup();
+    await openMore(user, de.assets.correction.methodChange);
+    const drawer = await screen.findByRole('dialog');
+    const label = de.assets.form.field.depreciationStart;
+    const save = within(drawer).getByRole('button', { name: de.assets.correction.methodSave });
+    await user.type(within(drawer).getByLabelText(de.assets.correction.reason), 'Längere Nutzung');
+    expect(within(drawer).queryByLabelText(label)).toBeNull();
+    await user.click(save);
+    expect(await within(drawer).findByText(de.assets.correction.refusal.life_start_required)).toBeInTheDocument();
+    expect(within(drawer).queryByText(/life_start_required/)).toBeNull();
+    expect(save).toBeDisabled();
+    await user.type(within(drawer).getByLabelText(label), '01.02.2026{Enter}');
+    await user.click(save);
+    expect(await within(drawer).findByText(de.assets.correction.refusal.after_takeover)).toBeInTheDocument();
+    await user.clear(within(drawer).getByLabelText(label));
+    await user.type(within(drawer).getByLabelText(label), '15.06.2024{Enter}');
+    await user.click(save);
+    const calls = () => asked.filter((a) => a.action === 'asset_method_change').map((a) => a.input.depreciationStartDate);
+    await waitFor(() => expect(calls()).toEqual([undefined, '2026-02-01', '2024-06-15']));
+  });
+
+  it('open months before the change are said on the period field, with the month to choose', async () => {
+    mount(base({ settings_get: settings(['assets.method_change']), asset_method_change: { status: 422, body: { ok: false, error: 'earlier_months_open', from: '2026-07', earliest: '2026-07' } } }), []);
+    const user = userEvent.setup();
+    await openMore(user, de.assets.correction.methodChange);
+    const drawer = await screen.findByRole('dialog');
+    await user.type(within(drawer).getByLabelText(de.assets.correction.reason), 'Neuer Satz');
+    await user.click(within(drawer).getByRole('button', { name: de.assets.correction.methodSave }));
+    expect(await within(drawer).findByText(de.assets.correction.refusal.earlier_months_open.replaceAll('{from}', '2026-07'))).toBeInTheDocument();
+    expect(within(drawer).queryByText(/earlier_months_open/)).toBeNull();
   });
 
   it('a period already charged is said on the period field, never as a code', async () => {

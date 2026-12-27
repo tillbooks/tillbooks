@@ -31,6 +31,7 @@
  * running side by side, each ask once. That is bounded by the processes a person starts, not by an agent's calls.
  */
 
+import { normalizeText } from '../text/normalize.js';
 import type { WorkspaceContext } from '../context.js';
 
 export const SCOPE_CHECK_INTERVALS = { daily: 86_400_000, '6h': 21_600_000, weekly: 604_800_000 } as const;
@@ -136,7 +137,7 @@ export function scopeEntryTtl(entry: ScopeEntry, intervalMs: number, retryMs: nu
 
 /** The query as the cache keys it: Unicode NFC, trimmed, lower case, inner whitespace collapsed. */
 export function normalizeTaxonomyQuery(query: string): string {
-  return query.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+  return normalizeText(query, 'NFC').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
 const taxKey = (channelId: string, normalized: string): string => `${channelId}\u0000${normalized}`;

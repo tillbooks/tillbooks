@@ -4,7 +4,7 @@
  * without hr.sensitive. The engine is the real gate; this only pre-hides.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -112,6 +112,11 @@ describe('Q04 Lohnstammdaten', () => {
     expect(screen.queryByLabelText('Austrittsgrund')).toBeNull();
     await userEvent.click(await screen.findByRole('combobox', { name: 'Quellensteuer-Kanton' }));
     await userEvent.click(await screen.findByRole('option', { name: 'ZH' }));
+    // US-Q04.55 (slice L1, hover only): the tariff code's format sits behind the (i) beside its label, not on the page.
+    const info = screen.getAllByRole('button', { name: 'Info' }).find((b) => b.closest('.form-row')?.querySelector('label')?.textContent === 'Tarifcode');
+    expect(info).toBeDefined();
+    expect(info).toHaveAccessibleDescription(/^Buchstabe, Anzahl Kinder 0 bis 9, Kirchensteuer Y oder N/);
+    expect(screen.queryByText(/Anzahl Kinder 0 bis 9/, { selector: 'p' })).toBeNull();
     await userEvent.type(screen.getByLabelText('Tarifcode'), 'A0N');
     await userEvent.click(screen.getByRole('button', { name: /Speichern/ }));
     await waitFor(() => {
@@ -166,5 +171,30 @@ describe('Q04 Lohnstammdaten', () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
     render(tree(base(['hr.read'], { hr_employee_list: ok({ employees: [] }) }), asked));
     expect(await screen.findByText('Noch keine Personen')).toBeInTheDocument();
+  });
+});
+
+/** Type into the funnel of a head, and close it again. */
+async function filterHead(column: string, text: string) {
+  await userEvent.click(screen.getByRole('button', { name: `Filter ${column}` }));
+  fireEvent.change(within(screen.getByRole('group', { name: `Filter ${column}` })).getByRole('textbox'), { target: { value: text } });
+  await userEvent.keyboard('{Escape}');
+}
+
+describe('Q04 Lohnstammdaten on the shared table', () => {
+  it('sorts by the Pensum, filters by the name, and saves the person opened under the filter', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    render(tree(base(['hr.read', 'hr.manage', 'hr.sensitive'], { hr_employee_list: ok({ employees: [PERSON, { id: 'emp_2', firstName: 'Noa', lastName: 'Erfunden', employmentPct: 40 }] }) }), asked));
+    await screen.findByText('Lia Fiktiv');
+    const names = () => within(screen.getByRole('table')).getAllByRole('rowheader').map((x) => x.textContent);
+    await userEvent.click(screen.getByRole('button', { name: 'Pensum' }));
+    expect(names()).toEqual(['Noa Erfunden', 'Lia Fiktiv']);
+    await filterHead('Person', 'Lia');
+    await waitFor(() => expect(names()).toEqual(['Lia Fiktiv']));
+    await userEvent.click(screen.getByText('Lia Fiktiv'));
+    await screen.findByText('AHV-Nummer ungültig');
+    await userEvent.type(screen.getByLabelText('Betriebsstätte'), 'Atelier');
+    await userEvent.click(screen.getByRole('button', { name: /Speichern/ }));
+    await waitFor(() => expect(asked.find((a) => a.action === 'payroll_profile_set')?.input.employeeId).toBe('emp_1'));
   });
 });

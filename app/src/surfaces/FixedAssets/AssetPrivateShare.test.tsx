@@ -101,6 +101,17 @@ describe('D241 an-ch-private-use: the Privatanteil drawer on the runs screen', (
     expect(screen.queryByRole('button', { name: de.assets.privateShare.open })).toBeNull();
   });
 
+  it('names a business year that does not begin in January as the company does (W18)', async () => {
+    const asked: Asked = [];
+    wrap(runs({ get_company_profile: ok({ profile: { fiscalYearStart: '07-01' } }) }), asked, <AssetDepreciationRuns />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: de.assets.privateShare.open }));
+    const drawer = await screen.findByRole('dialog');
+    await user.click(within(drawer).getByText(de.assets.depreciationRun.frequencyOf.year));
+    await waitFor(() => expect(asked.filter((a) => a.action === 'asset_private_share_preview').at(-1)?.input?.period).toMatch(/^\d{4}\/\d{2}$/));
+    expect(within(drawer).getByRole('combobox', { name: de.assets.depreciationRun.year }).textContent).toMatch(/^\d{4}\/\d{2}/);
+  });
+
   it('lists the lines with their VAT and the preview total, posts the period, and reverses with a reason', async () => {
     const asked: Asked = [];
     wrap(

@@ -31,8 +31,8 @@ function approvalItems(ctx: WorkspaceContext): AttentionItem[] {
     entityId: t.requisitionId,
     titleKey: 'attention.item.requisitionApproval.title',
     titleParams: { number: t.number },
-    amountMinor: t.totalEstimatedRappen,
-    currency: t.currency,
+    // A request nobody has a price for states no amount, never 0.00.
+    ...(t.totalEstimatedRappen === null ? {} : { amountMinor: t.totalEstimatedRappen, currency: t.currency }),
     since: t.createdAt,
     dueAt: t.neededBy,
     urgency: t.neededBy < today ? 'overdue' : t.urgency === 'normal' ? 'open' : 'due',
@@ -86,9 +86,9 @@ function reorderItems(ctx: WorkspaceContext): AttentionItem[] {
     .map((l): AttentionItem => ({
       queueId: REORDER_QUEUE,
       entityKind: ITEM_ENTITY_KIND,
-      entityId: l.locationId === null ? l.itemId : `${l.itemId}:${l.locationId}`,
+      entityId: [l.itemId, l.locationId ?? l.warehouseId].filter((x) => x !== null).join(':'),
       titleKey: 'attention.item.reorderDue.title',
-      titleParams: { item: l.itemName, onHand: l.onHandQty, point: l.reorderPointQty, qty: l.suggestedQty },
+      titleParams: { item: l.warehouseName === null ? l.itemName : `${l.itemName}, ${l.warehouseName}`, onHand: l.onHandQty, point: l.levelQty, qty: l.suggestedQty },
       since: now,
       urgency: l.onHandQty <= 0 ? 'due' : 'open',
       deepLink: { route: '/requisitions', params: { tab: 'reorder' } },

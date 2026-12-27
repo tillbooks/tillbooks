@@ -41,6 +41,40 @@ export const PURCHASING_PREFS: readonly PrefDef[] = [
     },
   },
   {
+    // The owner's pick (24.12.2026): «The row is the button».
+    key: 'purchasing.last_price_take',
+    schema: { type: 'enum', values: ['row', 'read'] },
+    default: 'row',
+    scope: 'person',
+    area: PURCHASING,
+    label: { en: 'Take an earlier price into the line', 'de-CH': 'Früheren Preis übernehmen' },
+    description: {
+      en: 'Press the row (default): in the list of last prices a row puts its price into the line, and an arrow beside the field takes it back. Only read: the list shows the prices and changes nothing.',
+      'de-CH': 'Zeile drücken (Standard): In der Liste der letzten Preise setzt eine Zeile ihren Preis in die Position, und ein Pfeil neben dem Feld nimmt ihn zurück. Nur lesen: Die Liste zeigt die Preise und ändert nichts.',
+    },
+    valueLabels: {
+      row: { en: 'Press the row', 'de-CH': 'Zeile drücken' },
+      read: { en: 'Only read', 'de-CH': 'Nur lesen' },
+    },
+  },
+  {
+    // The owner's pick (24.12.2026): «Quantities in the agreement». `form` is the way before it.
+    key: 'purchasing.call_off_in',
+    schema: { type: 'enum', values: ['agreement', 'form'] },
+    default: 'agreement',
+    scope: 'person',
+    area: PURCHASING,
+    label: { en: 'Call off from an agreement', 'de-CH': 'Aus einer Rahmenbestellung abrufen' },
+    description: {
+      en: 'In the agreement (default): each line gets a quantity field, and a line left empty is not ordered. In the order form: the form opens with every open line and all that is left of it.',
+      'de-CH': 'In der Rahmenbestellung (Standard): Jede Position erhält ein Mengenfeld, und eine leere Position wird nicht bestellt. Im Bestellformular: Das Formular öffnet sich mit allen offenen Positionen und ihrer ganzen Restmenge.',
+    },
+    valueLabels: {
+      agreement: { en: 'In the agreement', 'de-CH': 'In der Rahmenbestellung' },
+      form: { en: 'In the order form', 'de-CH': 'Im Bestellformular' },
+    },
+  },
+  {
     key: 'purchasing.columns',
     schema: { type: 'json', root: 'array', maxBytes: 256 },
     default: [...PO_LIST_COLUMNS_DEFAULT],

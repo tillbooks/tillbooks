@@ -369,7 +369,7 @@ describe('D215 critic F3: a new rule from a rule-sourced line names the rule it 
       if (o === null) throw new Error('no new-rule option');
       return o;
     });
-    expect(option.querySelector('.select-option-hint')).toHaveTextContent(/^ersetzt «Auf 6570/);
+    expect(option.querySelector('.select-option-hint')).toHaveTextContent(/^ersetzt «Papeterie Sonnhalde GmbH»/);
   });
 });
 

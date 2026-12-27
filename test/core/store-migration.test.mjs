@@ -139,10 +139,11 @@ test('M-3: reopening a pre-A11 database gains the new columns (idempotently) and
 // The pre-FX schema is DERIVED from the shipped one by removing the exchange_rate DDL, rather than
 // hand-copied. A hand-copied fixture drifts silently; a derived one cannot claim to be the old
 // schema and be wrong about the rest of it.
-const PRE_FX_SCHEMA = SCHEMA_SQL.replace(/CREATE TABLE IF NOT EXISTS exchange_rate \([\s\S]*?\);/, '').replace(
-  /CREATE INDEX IF NOT EXISTS exchange_rate_resolution[\s\S]*?;/,
-  '',
-);
+// The list of a rate's corrections (`exchange_rate_change`, G22 §11.5) is younger still, so it goes with its triggers;
+// so is the list of requests for published rates (`exchange_rate_load`, US-A22.9).
+const PRE_FX_SCHEMA = SCHEMA_SQL.replace(/CREATE TABLE IF NOT EXISTS exchange_rate(?:_change|_load)? \([\s\S]*?\);/g, '')
+  .replace(/CREATE TRIGGER IF NOT EXISTS exchange_rate_(?:change|load)_[\s\S]*?END;/g, '')
+  .replace(/CREATE INDEX IF NOT EXISTS exchange_rate_(?:resolution|change|load)[\s\S]*?;/g, '');
 
 test('M-3 (§H-FX): a pre-FX database gains exchange_rate on open, idempotently, and posts in EUR', () => {
   assert.equal(

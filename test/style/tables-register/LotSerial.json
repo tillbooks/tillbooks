@@ -1,0 +1,9 @@
+{
+  "surfaces/LotSerial/LotSerial.tsx#LotSerial:datatable:1": {
+    "what": "items with lots or serials",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_items"
+  }
+}

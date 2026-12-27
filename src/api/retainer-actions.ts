@@ -27,6 +27,8 @@ import {
   burnDown,
 } from '../core/retainers/index.js';
 import type { ActionKind } from './actionKind.js';
+import { RETAINER_PATCH } from './nested-schemas.js';
+import { CUSTOMER_REASON } from './customer-standing-inputs.js';
 
 export interface RetainerActionHelpers {
   ctxAction(
@@ -88,7 +90,7 @@ export function retainerActions(h: RetainerActionHelpers): readonly ActionDef[] 
       'retainer_update',
       'write:reversible:internal',
       'Mandat bearbeiten (B04): patch a retainer (feeRappen, includedHours or includedMinutes, capRappen, rollover, taxCode, feeItemId, period, contactId, projectId, and the D234 W1 members feeTiming, overuse, rolloverMaxMinutes, capMode, noticeDays, name, feeText, dueDays as on retainer_create; the currency is fixed at creation, a patch naming it refuses invalid_input (field currency); feeTiming, overuse, rolloverMaxMinutes and capMode count as coverage changes). effectiveFrom (a period key, D234 US-B04.18) stores ONE pending change of feeRappen and the included time instead: every period from that key on bills at it, every earlier one keeps its terms; a key before the running period or at a billed one refuses invalid_period_key, a second pending change invalid_state, another patch member invalid_input (field patch). A billed period keeps its own draws. A coverage change (fee, hours, cap, rollover, VAT code, fee item) while a CLOSED period still waits to be billed refuses period_pending naming the periods (D234 US-B04.11), because generation reads the row live; applyToPending:true with a required reason lets the change reach those periods too, recorded on the audit trail and the contact timeline (no reason: invalid_input, field reason). In a VAT-registered book the Mandat keeps a VAT code (invalid_input, field taxCode). The identity fields (period, contactId, projectId) freeze once any draw exists (retainer_has_draws); an ended Mandat refuses retainer_ended. Gated on A24 retainer.manage.',
-      ctxSchema({ retainerId: STR, patch: { type: 'object' }, applyToPending: BOOL, reason: STR, effectiveFrom: STR, idempotencyKey: STR }, ['retainerId', 'idempotencyKey']),
+      ctxSchema({ retainerId: STR, patch: RETAINER_PATCH, applyToPending: BOOL, reason: STR, effectiveFrom: STR, idempotencyKey: STR }, ['retainerId', 'idempotencyKey']),
       (ctx, input) => updateRetainer(ctx, as(input)),
     ),
     ctxAction(
@@ -102,7 +104,7 @@ export function retainerActions(h: RetainerActionHelpers): readonly ActionDef[] 
       'retainer_generate_invoice',
       'write:correctable:internal',
       'Rechnung erzeugen (B04): turn one ENDED retainer period into an A11 invoice DRAFT (one Pauschale line plus one Zusatzaufwand line per over-cap entry), record the drawdown ledger, flip consumed B01 time to billed, and mint the rollover carryover rows, all in one transaction. Delegates to A10 createDocument (P3: no journal entry, no VAT amount, no total minted here). Idempotent per period by the (retainer, period, fee) uniqueness guard: a period already invoiced returns the existing draft with existing:true. Each line carries its Leistungsdatum (the fee the period\'s last day, an over-cap line its entry\'s day, D234 US-B04.8) and customer words in the contact\'s language ("Pauschale Juni 2026", US-B04.9); time approved after its period was billed draws in as a Nachtrag under retainers.late_time = next_period (US-B04.12). D234 W1: under feeTiming advance the fee is due from the period\'s first day and the invoice also settles the time of the periods that ended before it (settledPeriods); a period whose fee is drawn but whose time is open settles that time alone (no invoice when nothing is over the cap); overuse carry and capMode ceiling decide what over-cap time does (carried, or writtenOffMinutes beyond a Kostendach). Time at a rate in another currency than the Mandat currency is not the Mandat time: it is left out, named in warnings (code foreign_currency_time, entryIds) and billed by the hour through billing_generate_invoice; the period still bills. Refuses period_not_closed, earlier_period_open (an earlier period of the Mandat has no fee draw or open ended time: periods bill in order, openPeriodKeys names them), retainer_not_active, invalid_period_key, already_billed (another draft took the hours since they were read; nothing is written), and in a VAT-registered book a Mandat without a VAT code (invalid_input, field taxCode, US-B04.6), all before any write. Always stops at a draft (P8); gated on A24 retainer.manage.',
-      ctxSchema({ retainerId: STR, periodKey: STR, actor: STR, idempotencyKey: STR }, ['retainerId', 'periodKey', 'idempotencyKey']),
+      ctxSchema({ retainerId: STR, periodKey: STR, actor: STR, overrideReason: CUSTOMER_REASON, idempotencyKey: STR }, ['retainerId', 'periodKey', 'idempotencyKey']),
       (ctx, input) => generateInvoice(ctx, as(input)),
     ),
     ctxAction(

@@ -8,6 +8,7 @@
  */
 
 import type { SettingsIndexEntry } from './matcher.js';
+import { fixedPattern } from '../text/pattern.js';
 
 export type Localised = { en: string; 'de-CH': string };
 export type Locale = 'en' | 'de-CH';
@@ -89,6 +90,13 @@ export function valueWords(
     if (ids.length === 0) return locale === 'en' ? 'None' : 'Keine';
     return ids.map((id) => textOf(areas.find((a) => a.id === id)?.label, locale) || id).join(', ');
   }
+  // Pairs of rights and action ids: how many hold, never the ids (the Einstellungen name each pair in words).
+  if (s.key === 'access.sod_rules' && typeof value === 'string') {
+    const n = value.split(',').filter((x) => x.trim() !== '').length;
+    if (n === 0) return locale === 'en' ? 'None' : 'Keine';
+    if (n === 1) return locale === 'en' ? '1 pair' : '1 Paar';
+    return locale === 'en' ? `${n} pairs` : `${n} Paare`;
+  }
   if (s.schema.type === 'enum' && typeof value === 'string') return textOf(s.presentation.valueLabels?.[value], locale) || value;
   // A list whose values have words (`agent.owner_word_excluded`): each name in words.
   if (s.schema.type === 'string' && typeof value === 'string' && s.presentation.valueLabels !== undefined) {
@@ -126,7 +134,7 @@ export function plainDescription(s: Pick<SettingEntryView, 'schema' | 'presentat
     const edge = '(?<![\\p{L}\\p{N}_])';
     const end = '(?![\\p{L}\\p{N}_])';
     const where = id.includes('_') ? `${edge}${esc}${end}` : `${edge}${esc}(?=\\s*(?::|\\((?:Standard|default)\\)))|(?<=\\()${esc}(?=\\))`;
-    text = text.replace(new RegExp(where, 'gu'), words);
+    text = text.replace(fixedPattern(where, 'gu'), words);
   }
   return text;
 }

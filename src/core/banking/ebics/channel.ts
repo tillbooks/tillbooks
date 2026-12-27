@@ -56,8 +56,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { threadId } from 'node:worker_threads';
 import { ok, err } from '../../result.js';
 import type { Err, Result } from '../../result.js';
-import { importCamt } from '../camtReconcile.js';
-import { parseCamt } from '../camt.js';
+import { BATCH_KEPT_AS_ONE_LINE, importCamt } from '../camtReconcile.js';
+import { CAMT_INPUT_MAX_BYTES, parseCamt } from '../camt.js';
 import type { ParsedCamtStatement } from '../camt.js';
 import { getBankAccount } from '../bankAccounts.js';
 import { uploadFile, linkFile, setFileRetention, getFileContent } from '../../files/index.js';
@@ -104,6 +104,7 @@ import {
   readManagedConnectionForAccount,
 } from '../managed/index.js';
 import { bookToday } from '../../time/day.js';
+import { moneyReleaseRefusal } from '../../agent/moneyRelease.js';
 
 /** Rolls a transaction back by THROW (the tx-commit-on-err trap): a returned `{ok:false}` would commit. */
 class EbicsAbort extends Error {
@@ -1405,6 +1406,12 @@ interface PendingMember {
   xml: string | null;
   parsed: ParsedCamtStatement | null;
   position: FeedPosition | null;
+  /**
+   * Over CAMT_INPUT_MAX_BYTES: not parsed, outcome `camt_too_large`, kept pending (security audit 12.2026, F-R2-3). The
+   * cap is the size the file store takes, so a larger member is not stored at all (the download answers `commit_failed`);
+   * this holds should the two numbers ever part.
+   */
+  tooLarge: boolean;
 }
 
 /** The members still without a final outcome, parsed, in position order (unpositioned last). */
@@ -1413,10 +1420,15 @@ function pendingMembers(ctx: WorkspaceContext, connectionId: string): PendingMem
   for (const member of readMembers(ctx, connectionId)) {
     if (member.latestOutcome !== null && member.latestOutcome.final) continue;
     const bytes = memberBytes(ctx, member);
+    // The size before the parse: an oversize member is never parsed, on this sync or any later one.
+    if (bytes !== null && bytes.length > CAMT_INPUT_MAX_BYTES) {
+      out.push({ member, xml: null, parsed: null, position: null, tooLarge: true });
+      continue;
+    }
     const xml = bytes === null ? null : bytes.toString('utf8');
     const parsed = xml === null ? null : parseCamt(xml);
     const stmt = parsed !== null && parsed.ok ? parsed.statement : null;
-    out.push({ member, xml, parsed: stmt, position: stmt === null ? null : dayEndPosition(stmt) });
+    out.push({ member, xml, parsed: stmt, position: stmt === null ? null : dayEndPosition(stmt), tooLarge: false });
   }
   return out.sort((a, b) => {
     if (a.position !== null && b.position !== null) return comparePositions(a.position, b.position) || a.member.persistedAt.localeCompare(b.member.persistedAt);
@@ -1445,8 +1457,11 @@ function processPending(ctx: WorkspaceContext, conn: ConnectionRow): Record<stri
     let bankAccountId: string | null = null;
     // Critic A36C-1: a jump the rule imported (§4.4 rule 2) travels with the statement's result.
     let jump: FeedNumberJump | null = null;
+    let batchKeptWhole = false;
     const iban = p.parsed?.iban ?? null;
-    if (p.xml === null) {
+    if (p.tooLarge) {
+      code = 'camt_too_large';
+    } else if (p.xml === null) {
       code = 'member_unreadable';
     } else if (p.parsed === null) {
       code = 'schema_invalid';
@@ -1459,6 +1474,7 @@ function processPending(ctx: WorkspaceContext, conn: ConnectionRow): Record<stri
         if (imported.ok) {
           code = imported.duplicate ? 'already_imported' : 'imported';
           statementRowId = imported.statementId;
+          batchKeptWhole = imported.warnings.includes(BATCH_KEPT_AS_ONE_LINE);
           const j = imported.feed?.jump;
           if (j !== undefined && p.position !== null) {
             jump = { after: { number: j.after.number, year: j.after.year }, statement: { number: p.position.number, year: p.position.year }, skipped: j.skipped };
@@ -1494,6 +1510,7 @@ function processPending(ctx: WorkspaceContext, conn: ConnectionRow): Record<stri
       final,
       ...(statementRowId !== null ? { statementId: statementRowId } : {}),
       ...(jump !== null ? { notice: 'statement_number_jump', jump } : {}),
+      ...(batchKeptWhole ? { warnings: [BATCH_KEPT_AS_ONE_LINE] } : {}),
     });
   }
   return results;
@@ -1824,6 +1841,16 @@ export function transmitPaymentBatch(
     return err('needs_batch_generated', { batchId, status: batch.status });
   }
 
+  // D284 `agent.money_release`: under `person_only` a governed seat never transmits money. On the managed rail the
+  // refusal sits in `transmitManagedBatch` after that rail's own replay (critic round 2: an order whose LATEST row is
+  // live answers from it; a failed attempt never opens the door). Without a managed rail nothing can be in flight,
+  // so the refusal comes first.
+  const managedConn = readManagedConnectionForAccount(ctx, batch.bank_account_id);
+  if (managedConn === undefined) {
+    const released = moneyReleaseRefusal(ctx, 'payment_batch_transmit');
+    if (released !== null) return released;
+  }
+
   const connection = readConnectionForAccount(ctx, batch.bank_account_id);
   if (connection !== undefined) {
     return err('upload_disabled', {
@@ -1832,7 +1859,6 @@ export function transmitPaymentBatch(
       reason: 'the EBICS channel downloads statements only: upload the pain.001 in eBanking and release it there',
     });
   }
-  const managedConn = readManagedConnectionForAccount(ctx, batch.bank_account_id);
   if (managedConn !== undefined) return transmitManagedBatch(ctx, input, managedConn);
   return ok({ transmitted: false, reason: 'needs_bank_channel', batchId });
 }

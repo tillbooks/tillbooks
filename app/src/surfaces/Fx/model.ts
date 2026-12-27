@@ -1,4 +1,5 @@
 import { bookToday } from '../../lib/bookDay';
+import { FX_REVALUATION_MODES, type FxRevaluationMode } from '../Accounts/model';
 /**
  * A22's read models for the Studio: the rate history, the period-end revaluation, and the refusals.
  *
@@ -31,7 +32,7 @@ export interface RateRow {
 
 /** One revalued monetary position: an (account x foreign currency) slice at the closing rate. */
 export interface FxPositionView {
-  kind: 'bank' | 'debtor' | 'creditor';
+  kind: 'bank' | 'money' | 'debtor' | 'creditor';
   accountId: string;
   accountNumber: string;
   /** The FOREIGN currency of the position; `fcAmountMinor` is in this currency's minor units. */
@@ -39,7 +40,8 @@ export interface FxPositionView {
   fcAmountMinor: number;
   /** The CHF (base currency) the books currently carry, minor units. */
   bookChfMinor: number;
-  rate: string;
+  /** Null for a foreign amount of zero, which is worth zero at every rate. */
+  rate: string | null;
   rateAsOf: string | null;
   revaluedChfMinor: number;
   /** `revaluedChfMinor - bookChfMinor`: positive an unrealised gain, negative a loss. */
@@ -61,6 +63,29 @@ export interface NeedsRateEntry {
   latestAsOf: string | null;
 }
 
+type FxHolding = Pick<FxPositionView, 'kind' | 'accountId' | 'accountNumber' | 'currency' | 'fcAmountMinor' | 'bookChfMinor'>;
+
+/** An open position without a closing rate: what the books carry for it, waiting to be valued. */
+export type FxUnvaluedPosition = FxHolding;
+
+/** An account the books cannot prove the foreign money of (D330): a person decides whether it is valued. */
+export interface FxUndecided extends FxHolding {
+  reason: (typeof UNDECIDED)[number] | (typeof CAUSES)[number];
+  /** The francs the reason is about, on the first row of the account: open items less account, or without a foreign amount. */
+  aboutMinor: number | null;
+  /** What is set on the account now. */
+  mode: FxRevaluationMode;
+}
+const modeOf = (raw: unknown): FxRevaluationMode => FX_REVALUATION_MODES.find((m) => m === raw) ?? 'auto';
+/** Francs of an account that is valued all the same, which its value leaves out: they belong to no currency. */
+export type FxBeside = Omit<FxUndecided, 'currency' | 'fcAmountMinor' | 'bookChfMinor'>;
+/** `foreign_balance_unknown` where the book says more, or proves no reason. */
+const CAUSES = ['other_currency', 'not_told'] as const;
+const UNDECIDED = ['items_do_not_match', 'hand_lines_unclear', 'foreign_balance_unknown', 'advance_rate_fixed', 'kind_unknown'] as const;
+
+/** An account whose currency is gone and whose francs are booked to zero. */
+export type FxResidual = Omit<FxHolding, 'fcAmountMinor'>;
+
 export interface FxRevaluationView {
   periodEnd: string;
   /** The ledger base currency, the unit every CHF figure below is expressed in. */
@@ -69,6 +94,16 @@ export interface FxRevaluationView {
   byCurrency: FxCurrencySummary[];
   totalUnrealisedMinor: number;
   needsRate: NeedsRateEntry[];
+  /** Waiting for a rate. */
+  unvalued: FxUnvaluedPosition[];
+  /** Waiting for a person's word. */
+  undecided: FxUndecided[];
+  besides: FxBeside[];
+  residuals: FxResidual[];
+  /** The company books losses only (`closing.fx_unrealised_gains`): a gain is in no total. */
+  leavesGainsOut: boolean;
+  /** All these figures in one word: the booking sends it back as what was seen. */
+  fingerprint: string;
 }
 
 // --- the post result -------------------------------------------------------------------------
@@ -135,6 +170,16 @@ export function parseRevaluation(body: unknown): FxRevaluationView | null {
   if (periodEnd === null || baseCurrency === null || totalUnrealisedMinor === null) return null;
   if (!Array.isArray(b.positions) || !Array.isArray(b.byCurrency) || !Array.isArray(b.needsRate)) return null;
 
+  const causeOf = (p: Record<string, unknown>): FxUndecided['reason'] => CAUSES.find((c) => c === p.unknownCause) ?? 'foreign_balance_unknown';
+  const besides: FxBeside[] = [];
+  /** An account valued by a person's word names what its value leaves out, once, whatever currencies it holds. */
+  const addBeside = (p: Record<string, unknown>, account: Pick<FxBeside, 'kind' | 'accountId' | 'accountNumber'>): void => {
+    const gap = num(p.gapChfMinor);
+    const aboutMinor = gap ?? num(p.unknownChfMinor);
+    if (aboutMinor === null || besides.some((x) => x.accountId === account.accountId)) return;
+    besides.push({ ...account, reason: gap === null ? causeOf(p) : 'items_do_not_match', aboutMinor, mode: modeOf(p.fxRevaluation) });
+  };
+
   const positions: FxPositionView[] = [];
   for (const raw of b.positions) {
     const p = record(raw);
@@ -149,13 +194,13 @@ export function parseRevaluation(body: unknown): FxRevaluationView | null {
     const revaluedChfMinor = num(p.revaluedChfMinor);
     const diffChfMinor = num(p.diffChfMinor);
     if (
-      (kind !== 'bank' && kind !== 'debtor' && kind !== 'creditor') ||
+      (kind !== 'bank' && kind !== 'money' && kind !== 'debtor' && kind !== 'creditor') ||
       accountId === null ||
       accountNumber === null ||
       currency === null ||
       fcAmountMinor === null ||
       bookChfMinor === null ||
-      rate === null ||
+      (rate === null && fcAmountMinor !== 0) ||
       revaluedChfMinor === null ||
       diffChfMinor === null
     ) {
@@ -173,6 +218,7 @@ export function parseRevaluation(body: unknown): FxRevaluationView | null {
       revaluedChfMinor,
       diffChfMinor,
     });
+    addBeside(p, { kind, accountId, accountNumber });
   }
 
   const byCurrency: FxCurrencySummary[] = [];
@@ -199,7 +245,46 @@ export function parseRevaluation(body: unknown): FxRevaluationView | null {
     needsRate.push({ currency, latestAsOf: nullableStr(n.latestAsOf) });
   }
 
-  return { periodEnd, baseCurrency, positions, byCurrency, totalUnrealisedMinor, needsRate };
+  // Absent on an older engine: then the step names the currency without its positions.
+  const unvalued: FxUnvaluedPosition[] = [];
+  const undecided: FxUndecided[] = [];
+  for (const raw of Array.isArray(b.unvaluedPositions) ? b.unvaluedPositions : []) {
+    const p = record(raw);
+    if (p === null) return null;
+    const kind = str(p.kind);
+    const accountId = str(p.accountId);
+    const accountNumber = str(p.accountNumber);
+    const currency = str(p.currency);
+    const fcAmountMinor = num(p.fcAmountMinor);
+    const bookChfMinor = num(p.bookChfMinor);
+    if ((kind !== 'bank' && kind !== 'money' && kind !== 'debtor' && kind !== 'creditor') || accountId === null || accountNumber === null || currency === null || fcAmountMinor === null || bookChfMinor === null) return null;
+    const held = { kind, accountId, accountNumber, currency, fcAmountMinor, bookChfMinor } as const;
+    const reason = UNDECIDED.find((r) => r === p.reason);
+    if ((str(p.reason) ?? 'needs_rate') === 'needs_rate') {
+      unvalued.push(held);
+      addBeside(p, { kind, accountId, accountNumber });
+    } else if (reason === undefined) return null;
+    else {
+      const about = num(p.gapChfMinor) ?? num(p.unknownChfMinor);
+      // The francs are the account's, not a currency's: a second currency of the account does not say them again.
+      const said = undecided.some((u) => u.accountId === accountId && u.aboutMinor !== null);
+      undecided.push({ ...held, reason: reason === 'foreign_balance_unknown' ? causeOf(p) : reason, aboutMinor: said ? null : about, mode: modeOf(p.fxRevaluation) });
+    }
+  }
+
+  const residuals: FxResidual[] = [];
+  for (const raw of Array.isArray(b.residuals) ? b.residuals : []) {
+    const p = record(raw);
+    const kind = str(p?.kind);
+    const accountId = str(p?.accountId);
+    const accountNumber = str(p?.accountNumber);
+    const currency = str(p?.currency);
+    const bookChfMinor = num(p?.bookChfMinor);
+    if ((kind !== 'bank' && kind !== 'money' && kind !== 'debtor' && kind !== 'creditor') || accountId === null || accountNumber === null || currency === null || bookChfMinor === null) return null;
+    residuals.push({ kind, accountId, accountNumber, currency, bookChfMinor });
+  }
+
+  return { periodEnd, baseCurrency, positions, byCurrency, fingerprint: str(b.fingerprint) ?? '', totalUnrealisedMinor, needsRate, unvalued, undecided, besides, residuals, leavesGainsOut: num(b.gainsLeftOutMinor) !== null };
 }
 
 export function parsePostResult(body: unknown): PostResultView | null {
@@ -270,4 +355,17 @@ export function refusalOf(body: unknown): FxRefusal | null {
 /** Today as an ISO date (`YYYY-MM-DD`), the default the period-end picker opens on. */
 export function todayIso(now: Date = new Date()): string {
   return bookToday(now); // the book's day (engine-book-day EBD-7)
+}
+
+/** SA-S5: the engine's word that a typed rate lies far from the last one of its currency, or null. */
+export interface FarRate {
+  baseCurrency: string;
+  rate: string;
+  lastRate: string;
+  lastAsOf: string;
+}
+export function farRateOf(body: unknown): FarRate | null {
+  const list = (body as { warnings?: unknown } | null)?.warnings;
+  const found = Array.isArray(list) ? list.find((w) => (w as { code?: unknown }).code === 'rate_far_from_last') : undefined;
+  return (found as FarRate | undefined) ?? null;
 }

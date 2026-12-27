@@ -132,6 +132,12 @@ export const SECRET_COLUMNS: readonly SecretColumn[] = [
     why: "D213 R2 (security review, second round): the Keychain locator a paste stored the owner's token under. A redeemed session is the binding that lets a non-owner name that token once; a copy that kept it could name the source book's token. Randomized (NOT NULL): no copied session points at a real Keychain item.",
   },
   {
+    table: 'mail_connection',
+    column: 'locator',
+    strategy: 'randomize',
+    why: 'US-A11.16: the Keychain locator of the mailbox password. No backup, restore or environment copy carries the row; should one ever hold it, it points at no real entry. The entry itself also names its book, so a copy cannot use it.',
+  },
+  {
     table: 'shop_channel',
     column: 'locator',
     strategy: 'randomize',
@@ -154,6 +160,12 @@ export const SECRET_COLUMNS: readonly SecretColumn[] = [
     column: 'secret',
     strategy: 'randomize',
     why: 'D144 (critic C3): the HMAC key of every model_decision fingerprint. With it, a list of names recomputes a fingerprint and re-identifies the counterparty a pseudonymised copy masked. Randomized (NOT NULL): the copy mints fingerprints under a key the source never used, so neither side can link the other.',
+  },
+  {
+    table: 'config_ledger_key',
+    column: 'secret',
+    strategy: 'randomize',
+    why: 'G24 K1C-9 (ruling R27): the HMAC key of the configuration ledger digests (an automation rule input template). With it, a reader of a copy confirms a guessed template against the ledger rows a masked copy keeps. Randomized (NOT NULL): the copy digests under a key the source never used.',
   },
 ];
 

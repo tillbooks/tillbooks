@@ -65,9 +65,9 @@ function account(number: string) {
   return row;
 }
 
-/** 1000 carries the recording's one posted entry; 1020 carries none. */
+/** 1000 carries the recording's one posted entry. 1020 stands in for an account a person added, the only kind that is free. */
 const IN_USE = account('1000');
-const FREE = account('1020');
+const FREE = { ...account('1020'), inUse: false };
 const EQUITY = account('2979');
 
 const SAMPLE_COST_CENTERS = [
@@ -93,7 +93,7 @@ function renderAccounts(canned: Canned, workspaceId: string | null = 'ws_test') 
 }
 
 const happyCanned = (): Canned => ({
-  list_accounts: ok({ accounts: SAMPLE_ACCOUNTS }),
+  list_accounts: ok({ accounts: SAMPLE_ACCOUNTS.map((row) => (row.id === FREE.id ? FREE : row)) }),
   list_cost_centers: ok({ costCenters: SAMPLE_COST_CENTERS }),
   vat_codes: ok({ taxCodes: SAMPLE_VAT }),
 });
@@ -156,7 +156,8 @@ describe('Accounts, five states', () => {
   it('separates a no-match search from an empty chart, and offers clear-search', async () => {
     renderAccounts(happyCanned());
     await screen.findByText(IN_USE.name);
-    await userEvent.type(screen.getByPlaceholderText('Konten suchen'), 'zzznomatch');
+    await userEvent.keyboard('/');
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Konten und Kostenstellen suchen' }), 'zzznomatch');
 
     // It must NOT claim the workspace has no accounts: it has the whole KMU chart, the search is
     // what is hiding them. And the way out is to drop the search, not to create another account.
@@ -217,7 +218,7 @@ describe('Accounts, five states', () => {
 describe('Accounts, Archive-XOR-Delete exclusivity', () => {
   it('offers Archive (not Delete) for an in-use account', async () => {
     renderAccounts(happyCanned());
-    const row = (await screen.findByText(IN_USE.name)).closest('li') as HTMLElement;
+    const row = (await screen.findByText(IN_USE.name)).closest('tr') as HTMLElement;
     // K-21: the account name itself opens the edit drawer.
     // D15/C2: both verbs live behind the per-row overflow, so exclusivity is asserted INSIDE it.
     await userEvent.click(
@@ -230,7 +231,7 @@ describe('Accounts, Archive-XOR-Delete exclusivity', () => {
   it('offers Delete (not Archive) for a never-posted account, gated by a confirm', async () => {
     const deleteSpy = vi.fn<CannedHandler>(() => ok());
     renderAccounts({ ...happyCanned(), delete_account: deleteSpy });
-    const row = (await screen.findByText(FREE.name)).closest('li') as HTMLElement;
+    const row = (await screen.findByText(FREE.name)).closest('tr') as HTMLElement;
     await userEvent.click(
       within(row).getByRole('button', { name: /Weitere Aktionen für Konto 1020/ }),
     );
@@ -243,6 +244,20 @@ describe('Accounts, Archive-XOR-Delete exclusivity', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Löschen' }));
     await waitFor(() => expect(deleteSpy).toHaveBeenCalledOnce());
     expect(deleteSpy.mock.calls[0][0]).toMatchObject({ workspaceId: 'ws_test', accountId: FREE.id });
+  });
+
+  it('US-D00.14a: a delete the engine refuses because a record holds the account says so in words', async () => {
+    renderAccounts({ ...happyCanned(), delete_account: () => ({ status: 409, body: { ok: false, error: 'account_in_use', usedBy: 'record', table: 'item' } }) });
+    const row = (await screen.findByText(FREE.name)).closest('tr') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button', { name: /Weitere Aktionen für Konto 1020/ }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Löschen' }));
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Löschen' }));
+    expect(await screen.findByText('Dieses Konto gehört zum Kontenplan von TILL, oder ein Eintrag nennt es. Archiviere es stattdessen.')).toBeInTheDocument();
+    // The refusal has a way out: the same row offers Archive from now on.
+    const again = (await screen.findByText(FREE.name)).closest('tr') as HTMLElement;
+    await userEvent.click(within(again).getByRole('button', { name: /Weitere Aktionen für Konto 1020/ }));
+    expect(screen.getByRole('menuitem', { name: 'Archivieren' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Löschen' })).not.toBeInTheDocument();
   });
 });
 
@@ -289,7 +304,7 @@ describe('AccountDrawer', () => {
       update_account: updateSpy,
       account_set_tax_default: ok(),
     });
-    const row = (await screen.findByText(IN_USE.name)).closest('li') as HTMLElement;
+    const row = (await screen.findByText(IN_USE.name)).closest('tr') as HTMLElement;
     // K-21: the account name itself opens the edit drawer.
     await userEvent.click(within(row).getByRole('button', { name: /bearbeiten$/ }));
 
@@ -313,7 +328,7 @@ describe('AccountDrawer', () => {
       update_account: updateSpy,
       account_set_tax_default: ok(),
     });
-    const row = (await screen.findByText(IN_USE.name)).closest('li') as HTMLElement;
+    const row = (await screen.findByText(IN_USE.name)).closest('tr') as HTMLElement;
     await userEvent.click(within(row).getByRole('button', { name: /bearbeiten$/ }));
     const dialog = await screen.findByRole('dialog');
     const flag = within(dialog).getByRole('checkbox', { name: 'Beleg = Kontoauszug' });
@@ -332,7 +347,7 @@ describe('AccountDrawer', () => {
       update_account: updateSpy,
       account_set_tax_default: ok(),
     });
-    const row = (await screen.findByText(IN_USE.name)).closest('li') as HTMLElement;
+    const row = (await screen.findByText(IN_USE.name)).closest('tr') as HTMLElement;
     await userEvent.click(within(row).getByRole('button', { name: /bearbeiten$/ }));
     const dialog = await screen.findByRole('dialog');
     const name = within(dialog).getByLabelText('Bezeichnung');
@@ -346,6 +361,23 @@ describe('AccountDrawer', () => {
     await waitFor(() => expect(updateSpy).toHaveBeenCalledOnce());
     expect(updateSpy.mock.calls[0][0]).toMatchObject({ accountId: IN_USE.id, name: 'Kasse CHF' });
     expect('statementIsVoucher' in (updateSpy.mock.calls[0][0] as Record<string, unknown>)).toBe(false);
+    expect('fxRevaluation' in (updateSpy.mock.calls[0][0] as Record<string, unknown>)).toBe(false);
+  });
+
+  it('D330: whether the account is valued at the closing is a choice of three in the edit drawer, sent only when changed', async () => {
+    const updateSpy = vi.fn<CannedHandler>(() => ok());
+    renderAccounts({ ...happyCanned(), update_account: updateSpy, account_set_tax_default: ok() });
+    const row = (await screen.findByText(IN_USE.name)).closest('tr') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button', { name: /bearbeiten$/ }));
+    const dialog = await screen.findByRole('dialog');
+    const choice = within(dialog).getByRole('combobox', { name: 'Kursdifferenz am Abschluss' });
+    expect(choice).toHaveTextContent('Automatisch');
+    await userEvent.click(choice);
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Automatisch', 'Immer buchen', 'Nie buchen']);
+    await userEvent.click(screen.getByRole('option', { name: 'Nie buchen' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledOnce());
+    expect(updateSpy.mock.calls[0][0]).toMatchObject({ accountId: IN_USE.id, fxRevaluation: 'never' });
   });
 
   it('D142 amendment: a new account offers no "Beleg = Kontoauszug" box (it is set on the account afterwards)', async () => {
@@ -376,33 +408,56 @@ describe('AccountDrawer', () => {
   });
 });
 
-describe('CostCenterSection', () => {
+describe('CostCenterTable', () => {
   it('renders cost centres with exclusive Archive-XOR-Delete and creates one', async () => {
     const createSpy = vi.fn<CannedHandler>(() => ok({ costCenterId: 'c3' }));
     renderAccounts({ ...happyCanned(), create_cost_center: createSpy });
     await screen.findByText(IN_USE.name);
 
-    const section = screen.getByRole('region', { name: 'Kostenstellen' });
+    await userEvent.click(screen.getByRole('radio', { name: /Kostenstellen/ }));
+    // The other side of the switch: its rows, and the one primary act is now a cost centre.
+    expect(screen.queryByText(IN_USE.name)).toBeNull();
     // In-use cost centre offers Archive; unused one offers Delete.
-    const inUseRow = within(section).getByText('Projekt Alpha').closest('li') as HTMLElement;
+    const inUseRow = screen.getByText('Projekt Alpha').closest('tr') as HTMLElement;
     await userEvent.click(
       within(inUseRow).getByRole('button', { name: /Weitere Aktionen für Kostenstelle/ }),
     );
     expect(screen.getByRole('menuitem', { name: 'Archivieren' })).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
-    const freeRow = within(section).getByText('Projekt Beta').closest('li') as HTMLElement;
+    const freeRow = screen.getByText('Projekt Beta').closest('tr') as HTMLElement;
     await userEvent.click(
       within(freeRow).getByRole('button', { name: /Weitere Aktionen für Kostenstelle/ }),
     );
     expect(screen.getByRole('menuitem', { name: 'Löschen' })).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
 
-    await userEvent.click(within(section).getByRole('button', { name: 'Neue Kostenstelle' }));
-    await userEvent.type(within(section).getByLabelText('Code'), 'KST-300');
-    await userEvent.type(within(section).getByLabelText('Bezeichnung'), 'Projekt Gamma');
-    await userEvent.click(within(section).getByRole('button', { name: 'Speichern' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Neue Kostenstelle' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Code' }), 'KST-300');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Bezeichnung' }), 'Projekt Gamma');
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
 
     await waitFor(() => expect(createSpy).toHaveBeenCalledOnce());
     expect(createSpy.mock.calls[0][0]).toMatchObject({ code: 'KST-300', name: 'Projekt Gamma' });
+  });
+});
+
+describe('Accounts, a half-typed new account (D315)', () => {
+  it('is there again after the page changed, and the form opens empty once saved', async () => {
+    const createSpy = vi.fn<CannedHandler>(() => ok({ accountId: 'new1' }));
+    const open = async () => {
+      const page = renderAccounts({ ...happyCanned(), create_account: createSpy });
+      await screen.findByText(IN_USE.name);
+      await userEvent.click(screen.getByRole('button', { name: 'Neues Konto' }));
+      return { page, name: within(await screen.findByRole('dialog')).getByLabelText('Bezeichnung') };
+    };
+    let form = await open();
+    await userEvent.type(form.name, 'Beratungsertrag');
+    form.page.unmount();
+    form = await open();
+    expect(form.name).toHaveValue('Beratungsertrag');
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledOnce());
+    form.page.unmount();
+    expect((await open()).name).toHaveValue('');
   });
 });

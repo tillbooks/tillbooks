@@ -25,6 +25,19 @@
   min-width: 0;
 }
 
+/* The size a box would take lies over its neighbours while its corner is pulled. */
+.uebersicht-item:has(.wsp-outline) {
+  position: relative;
+  z-index: 5;
+}
+
+/* The corner comes with the pointer or the focus, as on every box. */
+@media (hover: hover) {
+  .uebersicht-item:not(:hover, :focus-within) .wsp-corner {
+    opacity: 0;
+  }
+}
+
 /* D180, the edit mode (round 4: the controls live ON the item). Nothing is added above or between
    the items, so entering or leaving the mode moves nothing on the page. Each item shows a grip handle
    inside its top-left corner and a small floating pill of icons on its top-right edge. */

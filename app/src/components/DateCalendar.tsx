@@ -78,7 +78,7 @@ export function monthGrid(iso: string): string[] {
   return Array.from({ length: 42 }, (_, i) => addDays(start, i));
 }
 
-function todayIso(): string {
+export function todayIso(): string {
   return bookToday();
 }
 
@@ -168,6 +168,8 @@ export function DateCalendar({ value, min = null, max = null, anchor, onPick, on
       className="date-calendar"
       role="dialog"
       aria-modal="false"
+      // A click on the month's name or a day that cannot be chosen keeps the focus in here.
+      tabIndex={-1}
       aria-label={t('date.calendar.label')}
       style={place === null ? { visibility: 'hidden', top: 0, left: 0 } : { top: place.top, left: place.left }}
       onKeyDown={onKeyDown}

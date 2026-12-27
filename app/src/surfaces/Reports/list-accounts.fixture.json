@@ -10,6 +10,7 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -22,6 +23,7 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -34,7 +36,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_4",
@@ -46,6 +49,7 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -58,7 +62,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_6",
@@ -70,7 +75,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_7",
@@ -82,7 +88,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_8",
@@ -94,7 +101,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_9",
@@ -106,7 +114,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_10",
@@ -118,7 +127,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_11",
@@ -130,6 +140,7 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -142,7 +153,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_12",
@@ -154,7 +166,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_65",
@@ -166,7 +179,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_13",
@@ -178,7 +192,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_66",
@@ -190,7 +205,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_14",
@@ -202,7 +218,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_67",
@@ -214,7 +231,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_68",
@@ -226,7 +244,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_69",
@@ -238,7 +257,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_70",
@@ -250,7 +270,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_71",
@@ -262,7 +283,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_72",
@@ -274,7 +296,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_73",
@@ -286,7 +309,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_15",
@@ -298,6 +322,7 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -310,7 +335,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_17",
@@ -322,6 +348,7 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -334,7 +361,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_19",
@@ -346,7 +374,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_20",
@@ -358,7 +387,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_21",
@@ -370,7 +400,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_22",
@@ -382,7 +413,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_23",
@@ -394,7 +426,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_24",
@@ -406,6 +439,7 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -418,7 +452,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_26",
@@ -430,7 +465,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_27",
@@ -442,6 +478,7 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -454,7 +491,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_29",
@@ -466,7 +504,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_30",
@@ -478,7 +517,8 @@
       "costCenterAllowed": false,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_31",
@@ -490,7 +530,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_32",
@@ -502,6 +543,7 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -514,6 +556,7 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -526,7 +569,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_35",
@@ -538,6 +582,7 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -550,7 +595,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_37",
@@ -562,7 +608,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_38",
@@ -574,7 +621,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_39",
@@ -586,7 +634,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_40",
@@ -598,7 +647,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_41",
@@ -610,7 +660,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_42",
@@ -622,6 +673,7 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -634,7 +686,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_44",
@@ -646,6 +699,7 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -658,7 +712,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_46",
@@ -670,7 +725,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_47",
@@ -682,7 +738,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_48",
@@ -694,7 +751,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_49",
@@ -706,7 +764,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_50",
@@ -718,7 +777,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_51",
@@ -730,7 +790,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_52",
@@ -742,7 +803,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_53",
@@ -754,7 +816,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_54",
@@ -766,7 +829,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_55",
@@ -778,7 +842,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_56",
@@ -790,6 +855,7 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -802,7 +868,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_58",
@@ -814,7 +881,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_59",
@@ -826,7 +894,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_60",
@@ -838,6 +907,7 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -850,6 +920,7 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": true,
+      "relatedParty": null,
       "inUse": true
     },
     {
@@ -862,7 +933,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_74",
@@ -874,7 +946,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     },
     {
       "id": "acc_63",
@@ -886,7 +959,8 @@
       "costCenterAllowed": true,
       "archived": false,
       "statementIsVoucher": false,
-      "inUse": false
+      "relatedParty": null,
+      "inUse": true
     }
   ],
   "ok": true

@@ -34,6 +34,7 @@ import { getAction } from '../../dist/api/registry.js';
 import { freshDeps, mintWorkspace, manualPost } from './support.mjs';
 import { SCENARIOS, fixture } from './conformance-contract.mjs';
 import { runPluginToolCall } from '../../dist/core/plugins/sandbox.js';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 const rest = (deps, name, input) => handleRest(name, input, deps).body;
 const mcp = (deps, name, input) => JSON.parse(callTool(deps, name, input).content[0].text);
@@ -391,8 +392,8 @@ test('critic HIGH-1: the owner\'s word is decided when the call starts; a revoke
 test('critic MEDIUM-4: a plugin call never approves on the owner\'s word, and is not pointed at the setting', () => {
   const w = world('plug');
   assert.equal(getAction('invite_member').run(asStudio(w.deps), { workspaceId: w.ws, email: 'x@example.invalid', role: 'viewer', idempotencyKey: 'plug-inv' }).ok, true);
-  w.deps.store.db.prepare("INSERT INTO user (id, actor_id, email, display_name, created_at, kind) VALUES ('usr_bob','member:usr_bob','bob@example.invalid','Bob','2026-01-01','human')").run();
-  w.deps.store.db.prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES ('mem_bob', ?, 'usr_bob', 'owner', '2026-01-01', '2026-01-01', 'studio')").run(w.ws);
+  fixtureDb(w.deps.store).prepare("INSERT INTO user (id, actor_id, email, display_name, created_at, kind) VALUES ('usr_bob','member:usr_bob','bob@example.invalid','Bob','2026-01-01','human')").run();
+  fixtureDb(w.deps.store).prepare("INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by) VALUES ('mem_bob', ?, 'usr_bob', 'owner', '2026-01-01', '2026-01-01', 'studio')").run(w.ws);
   const id = draft(w, 'plug-1');
   setWord(w, 'on');
   const before = posted(w);

@@ -104,7 +104,11 @@ test('set_vat_method restating the current method under a filed period is still 
 
 test('before anything is filed, set_vat_method still sets the method (onboarding is unchanged)', () => {
   const { deps, workspaceId } = cafe('svm-open');
-  const r = call(deps, 'set_vat_method', { workspaceId, vatMethod: 'effektiv', vatAccounting: 'ist' });
+  const move = { workspaceId, vatMethod: 'effektiv', vatAccounting: 'ist' };
+  // The café has VAT booked, so the move asks for its day (US-A05.9); a book without VAT is free, as during the set-up.
+  assert.equal(call(deps, 'set_vat_method', move).error, 'vat_method_change_needs_day');
+  assert.equal(call(deps, 'settings_set', { workspaceId, key: 'vat.undated_method_change', value: 'accept', idempotencyKey: 'svm-open-set' }).ok, true);
+  const r = call(deps, 'set_vat_method', move);
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.deepEqual(methodRow(deps, workspaceId), { vat_method: 'effektiv', vat_accounting: 'ist' });
 });

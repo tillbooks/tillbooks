@@ -12,6 +12,7 @@
  * (§H-TENANT). `occurred_at` may be BACKDATED (a call logged after the fact) but never future-dated.
  */
 
+import { erasedContactRefusal } from './erasedContacts.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -68,6 +69,9 @@ export function logActivity(
 ): Result {
   const contact = readContact(ctx, input.contactId);
   if (contact === undefined) return err('not_found', { contactId: input.contactId });
+  // US-C00.6: also from a deal, whose call names no contact.
+  const erased = erasedContactRefusal(ctx, input.contactId);
+  if (erased !== null) return erased;
   if (!ACTIVITY_KIND_SET.has(input.kind)) {
     return err('invalid_activity_kind', { kind: input.kind, allowed: [...ACTIVITY_KINDS] });
   }
@@ -88,6 +92,10 @@ export function logActivity(
 
   const run = (): Result => {
     const id = ctx.ids.next('activity');
+    // A deal of another company is not this company's to point at: the same answer as for one that does not exist.
+    if (typeof input.dealId === 'string' && ctx.store.db.prepare('SELECT 1 AS p FROM deal WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, input.dealId) === undefined) {
+      return err('not_found', { field: 'dealId', dealId: input.dealId });
+    }
     ctx.store.db
       .prepare(
         `INSERT INTO contact_activity (

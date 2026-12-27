@@ -22,6 +22,7 @@
 import { createHash } from 'node:crypto';
 
 import type { WorkspaceContext } from '../context.js';
+import { entryTextFor } from '../settlement/entryText.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { getSetting } from '../settings/settings.js';
@@ -221,7 +222,7 @@ function describeTarget(ctx: WorkspaceContext, kind: DropTargetKind, id: string)
       )
       .get(ctx.workspaceId, id) as { date: string; description: string | null; ref: string | null; display: string | null; total: number | null } | undefined;
     if (e === undefined) return base;
-    return { ...base, number: e.display ?? e.ref, text: e.description, date: e.date, amountMinor: e.total, currency: null, route: `/journal?entry=${encodeURIComponent(id)}` };
+    return { ...base, number: e.display ?? e.ref, text: entryTextFor(ctx)(id, e.description), date: e.date, amountMinor: e.total, currency: null, route: `/journal?entry=${encodeURIComponent(id)}` };
   }
   if (kind === 'vendor_bill') {
     const b = ctx.store.db

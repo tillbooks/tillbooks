@@ -1,0 +1,23 @@
+{
+  "surfaces/FirstRun/GuidedSteps.tsx#DataStep:rows:1": {
+    "what": "the files a former program needs, one line each",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a checklist of a few files: found or missing"
+  },
+  "surfaces/FirstRun/GuidedSteps.tsx#DataStep:rows:2": {
+    "what": "the other files brought for a former program",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the few files the person has just dropped"
+  },
+  "surfaces/FirstRun/GuidedSteps.tsx#DataStep:rows:3": {
+    "what": "the files brought without a program",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the few files the person has just dropped"
+  }
+}

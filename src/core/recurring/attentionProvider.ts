@@ -10,7 +10,10 @@
  * `ATTENTION_PROVIDERS` as one line. D234 W3 (US-A12.28, run-failed) adds the third kind: a Serie whose LATEST run row
  * is `failed` or `skipped_locked`, with its code, until a later run settles the period (then it leaves by itself). The
  * Mandat twin is the Mandat queue's failed period (`retainers/attentionProvider.ts`, B04 US-B04.14). The entity kind is a
- * hoisted const (the audit-vocabulary scraper must not read a provider as an audit emitter).
+ * hoisted const (the audit-vocabulary scraper must not read a provider as an audit emitter). US-A12.10 adds the Serie with a
+ * one-off line only a person can answer for (`nextOnlyOpen`); it leaves with the answer, `update_recurring_schedule.oneOffOpen`.
+ * US-A12.29 adds the invoice a Serie was to mail and did not.
+ * US-A12.38 adds the draft no run will issue any more: its own first period is past, and its periods count as drafted.
  */
 
 import type { WorkspaceContext } from '../context.js';
@@ -18,7 +21,10 @@ import type { AttentionItem, QueueProvider } from '../attention/types.js';
 import { getSetting } from '../settings/settings.js';
 import { contractView } from './contract.js';
 import { addDays } from './dates.js';
+import { renewalsSoon } from './renewal.js';
 import { workDayOf } from '../time/day.js';
+import { openOneOffs } from './recurring.js';
+import { heldSerien, unsentInvoices, type SendHeld } from './autoSend.js';
 
 const SCHEDULE_ENTITY_KIND = 'recurring_schedule';
 const QUEUE_ID = 'recurring_attention';
@@ -67,7 +73,12 @@ function failedItems(ctx: WorkspaceContext): AttentionItem[] {
       queueId: QUEUE_ID,
       entityKind: SCHEDULE_ENTITY_KIND,
       entityId: `${r.id}:${r.period_key}:${r.outcome}`,
-      titleKey: r.outcome === 'failed' ? 'attention.item.recurringRunFailed.title' : 'attention.item.recurringRunLocked.title',
+      titleKey:
+        r.outcome !== 'failed'
+          ? 'attention.item.recurringRunLocked.title'
+          : r.error === 'contact_erased' // US-C00.6: this one is not fixed by trying again, the series has to end.
+            ? 'attention.item.recurringRunErased.title'
+            : 'attention.item.recurringRunFailed.title',
       titleParams: { serie: r.name ?? r.contact_name ?? r.id, period: r.period_key, code: r.error ?? '' },
       since: r.ran_at,
       urgency: 'due',
@@ -75,6 +86,107 @@ function failedItems(ctx: WorkspaceContext): AttentionItem[] {
       reasonCode: r.outcome === 'failed' ? (r.error ?? 'failed') : 'period_locked',
     }),
   );
+}
+
+/** US-A12.10: the Serien whose one-off lines the book cannot place, paused ones too: they are on no coming invoice until a person says. */
+function openOneOffItems(ctx: WorkspaceContext): AttentionItem[] {
+  return openOneOffs(ctx).map(
+    (r): AttentionItem => ({
+      queueId: QUEUE_ID,
+      entityKind: SCHEDULE_ENTITY_KIND,
+      entityId: `${r.id}:one_off_open`,
+      titleKey: 'attention.item.recurringOneOffOpen.title',
+      titleParams: { serie: r.label, count: r.count },
+      since: r.since,
+      urgency: 'due',
+      deepLink: { route: '/recurring', params: { schedule: r.id } },
+      reasonCode: 'one_off_open',
+    }),
+  );
+}
+
+/**
+ * US-A12.38: a Serie that issues by itself, and a draft of its runs it has gone past (a resume that skipped, a new start day,
+ * an end). A draft a run made for a person to look at (`recurring.auto_generate`) is none of these. Its periods are not billed
+ * again, so the money waits until a person issues or discards the draft; then the item leaves.
+ */
+function draftBehindItems(ctx: WorkspaceContext): AttentionItem[] {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT s.id AS id, s.name AS name, c.name AS contact_name, d.id AS document_id, p.head_key AS head, MIN(p.made_at) AS made_at
+         FROM recurring_draft_period p
+         JOIN recurring_schedule s ON s.workspace_id = p.workspace_id AND s.id = p.schedule_id
+         JOIN document d ON d.workspace_id = p.workspace_id AND d.id = p.document_id AND d.status = 'draft'
+         LEFT JOIN contact c ON c.id = s.contact_id AND c.workspace_id = s.workspace_id
+        WHERE p.workspace_id = ? AND s.auto_issue = 1 AND (p.head_key < s.next_run_date OR s.status = 'ended')
+          AND NOT EXISTS (SELECT 1 FROM recurring_run_log r WHERE r.workspace_id = p.workspace_id AND r.schedule_id = p.schedule_id
+                           AND r.period_key = p.head_key AND r.document_id = p.document_id AND r.outcome = 'drafted')
+        GROUP BY s.id, d.id, p.head_key
+        ORDER BY made_at, d.id`,
+    )
+    .all(ctx.workspaceId) as { id: string; name: string | null; contact_name: string | null; document_id: string; head: string; made_at: string }[];
+  return rows.map(
+    (r): AttentionItem => ({
+      queueId: QUEUE_ID,
+      entityKind: SCHEDULE_ENTITY_KIND,
+      entityId: `${r.id}:${r.document_id}:draft_behind`,
+      titleKey: 'attention.item.recurringDraftBehind.title',
+      titleParams: { serie: r.name ?? r.contact_name ?? r.id, period: r.head },
+      since: r.made_at,
+      urgency: 'due',
+      deepLink: { route: '/recurring', params: { schedule: r.id } },
+      reasonCode: 'draft_behind',
+    }),
+  );
+}
+
+/** Why an invoice waits, by its title. The rest is a mail that did not leave: `recurringUnsent`. */
+const WAITS_TITLE: Readonly<Record<Exclude<SendHeld, 'nobody_allowed'> | 'send_outcome_unknown' | 'send_running', string>> = {
+  no_sent_invoice: 'attention.item.recurringSendFirst.title',
+  previous_not_sent: 'attention.item.recurringSendPrevious.title',
+  customer_differs: 'attention.item.recurringSendCustomer.title',
+  positions_differ: 'attention.item.recurringSendPositions.title',
+  mail_differs: 'attention.item.recurringSendMail.title',
+  company_differs: 'attention.item.recurringSendCompany.title',
+  terms_differ: 'attention.item.recurringSendTerms.title',
+  rhythm_differs: 'attention.item.recurringSendRhythm.title',
+  one_off: 'attention.item.recurringSendOneOff.title',
+  catch_up: 'attention.item.recurringSendCatchUp.title',
+  run_by_hand: 'attention.item.recurringSendByHand.title',
+  broke_off: 'attention.item.recurringSendBrokeOff.title',
+  send_outcome_unknown: 'attention.item.recurringSendUnknown.title',
+  send_running: 'attention.item.recurringSendUnknown.title',
+};
+
+/** US-A12.29: the invoices a Serie issued and did not mail, until a person sends or cancels them, and each Serie whose mails nobody answers for. */
+function unsentItems(ctx: WorkspaceContext): AttentionItem[] {
+  const invoices = unsentInvoices(ctx).map(
+    (r): AttentionItem => ({
+      queueId: QUEUE_ID,
+      entityKind: SCHEDULE_ENTITY_KIND,
+      entityId: `${r.scheduleId}:${r.documentId}:unsent`,
+      titleKey: (WAITS_TITLE as Readonly<Record<string, string>>)[r.error] ?? 'attention.item.recurringUnsent.title',
+      titleParams: { serie: r.serie, number: r.number ?? '', code: r.error },
+      since: r.at,
+      urgency: 'due',
+      deepLink: { route: `/documents/${r.documentId}`, params: {} },
+      reasonCode: r.error,
+    }),
+  );
+  const serien = heldSerien(ctx).map(
+    (s): AttentionItem => ({
+      queueId: QUEUE_ID,
+      entityKind: SCHEDULE_ENTITY_KIND,
+      entityId: `${s.id}:nobody_allowed`,
+      titleKey: 'attention.item.recurringSendNobody.title',
+      titleParams: { serie: s.serie },
+      since: s.since,
+      urgency: 'due',
+      deepLink: { route: '/recurring', params: { schedule: s.id } },
+      reasonCode: 'send_nobody_allowed',
+    }),
+  );
+  return [...invoices, ...serien];
 }
 
 /**
@@ -161,6 +273,27 @@ function noticeItems(ctx: WorkspaceContext): AttentionItem[] {
   return items;
 }
 
+/** US-A12.31: a Serie about to bill a year or longer, within `recurring.renewal_notice_days`. A reminder only: it leaves with the run. */
+function renewalItems(ctx: WorkspaceContext): AttentionItem[] {
+  return renewalsSoon(ctx, workDayOf(ctx, ctx.clock.now())).map((r): AttentionItem => ({
+    queueId: QUEUE_ID,
+    entityKind: SCHEDULE_ENTITY_KIND,
+    entityId: `${r.scheduleId}:${r.dueOn}:renewal`,
+    titleKey: 'attention.item.recurringRenewalSoon.title',
+    titleParams: { serie: r.name ?? r.scheduleId, date: r.dueOn },
+    since: r.noticeFrom,
+    urgency: 'open',
+    deepLink: { route: '/recurring', params: { schedule: r.scheduleId } },
+    reasonCode: 'renewal_soon',
+  }));
+}
+
+/** The reminders of one kind by the day they name, the nearest first (the hub keeps this order). */
+function byDay(items: readonly AttentionItem[]): AttentionItem[] {
+  const day = (i: AttentionItem): string => String(i.titleParams.date);
+  return [...items].sort((a, b) => (day(a) < day(b) ? -1 : day(a) > day(b) ? 1 : 0));
+}
+
 /** US-A12.22: the clauses waiting to be confirmed. */
 function indexItems(serien: readonly SerieRow[]): AttentionItem[] {
   return serien
@@ -231,15 +364,15 @@ export const recurringAttentionProvider: QueueProvider = {
   dismissal: 'act_only',
   deepLinkRoute: '/recurring',
   count(ctx: WorkspaceContext): number {
-    const failed = failedItems(ctx).length;
+    const failed = failedItems(ctx).length + openOneOffItems(ctx).length + draftBehindItems(ctx).length + unsentItems(ctx).length;
     const serien = activeSerien(ctx);
     if (serien.length === 0) return failed;
-    return failed + indexItems(serien).length + unpaidItems(ctx, serien).length + endingSoonItems(ctx).length + noticeItems(ctx).length;
+    return failed + indexItems(serien).length + unpaidItems(ctx, serien).length + endingSoonItems(ctx).length + noticeItems(ctx).length + renewalItems(ctx).length;
   },
   list(ctx: WorkspaceContext, opts: { limit: number }): AttentionItem[] {
-    const failed = failedItems(ctx);
+    const failed = [...failedItems(ctx), ...openOneOffItems(ctx), ...draftBehindItems(ctx), ...unsentItems(ctx)];
     const serien = activeSerien(ctx);
     if (serien.length === 0) return failed.slice(0, opts.limit);
-    return [...failed, ...indexItems(serien), ...unpaidItems(ctx, serien), ...endingSoonItems(ctx), ...noticeItems(ctx)].slice(0, opts.limit);
+    return [...failed, ...indexItems(serien), ...unpaidItems(ctx, serien), ...byDay(endingSoonItems(ctx)), ...byDay(noticeItems(ctx)), ...renewalItems(ctx)].slice(0, opts.limit);
   },
 };

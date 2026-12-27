@@ -20,7 +20,8 @@
  *    recently connected clients.
  */
 import { IconButton } from '../../components/IconButton';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { usePref } from '../../lib/prefs';
 import { useSearchParams } from 'react-router-dom';
 
 import { useT, useI18n, formatDate } from '../../i18n';
@@ -30,12 +31,15 @@ import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useCan } from '../../lib/capabilities';
+import { useLandingTab } from '../../lib/page-access';
 import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton } from '../../components/states';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Tabs, type TabItem } from '../../components/Tabs';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { CopyButton } from '../../components/CopyButton';
+import { PageExplain } from '../../components/PageExplain';
 import { MCP_ENDPOINT } from '../../lib/mcp-transport';
 import { connectSnippet, studioVersion } from './connectSnippet';
 import { TurnList } from './TurnList';
@@ -57,7 +61,8 @@ import {
 import './Agent.css';
 import { bookDayOf, bookThisMonth } from '../../lib/bookDay';
 
-type Tab = 'gespraeche' | 'vorschlaege' | 'berechtigungen' | 'verbindung';
+const TAB_ORDER = ['gespraeche', 'vorschlaege', 'berechtigungen', 'verbindung'] as const;
+type Tab = (typeof TAB_ORDER)[number];
 
 function dateOf(iso: string): string {
   return iso.length >= 10 ? formatDate(bookDayOf(iso)) : iso;
@@ -81,6 +86,8 @@ function shiftMonth(month: string, delta: number): string {
   const d = new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1 + delta, 1));
   return d.toISOString().slice(0, 7);
 }
+
+const sessionKey = (row: AgentSessionRow): string => row.sessionId;
 
 function Gespraeche({
   initialSessionId,
@@ -121,6 +128,35 @@ function Gespraeche({
     setAnyEver(!isErr(probe.body) && parseSessions(probe.body).length > 0);
     setState('ready');
   }, [client, month, workspaceId]);
+
+  // D311: the shared list. Every figure renders verbatim from the read, the dash-versus-zero rule included.
+  const columns = useMemo<TableColumn<AgentSessionRow>[]>(
+    () => [
+      { key: 'datum', header: t('agent.archive.col.datum'), kind: 'date', value: (row) => bookDayOf(row.lastAt), render: (row) => dateOf(row.lastAt) },
+      { key: 'client', header: t('agent.archive.col.client'), name: true, fill: true, value: (row) => row.clientLabel ?? t('agent.archive.unknownClient') },
+      // Schritte counts every call and is never a dash: a session with no calls does not exist.
+      { key: 'schritte', header: t('agent.archive.col.schritte'), kind: 'number', value: (row) => row.calls, render: (row) => String(row.calls) },
+      { key: 'buchungen', header: t('agent.archive.col.buchungen'), kind: 'number', value: (row) => row.writes, render: (row) => countCell(row.writes, row.writes > 0) },
+      { key: 'vorschlaege', header: t('agent.archive.col.vorschlaege'), kind: 'number', value: (row) => row.drafts, render: (row) => countCell(row.drafts, row.drafts > 0) },
+      {
+        key: 'status',
+        header: t('agent.archive.col.status'),
+        kind: 'status',
+        value: (row) => (row.open ? t('agent.archive.running') : null),
+        // K-22: the shared Status (a clock glyph plus the word), never the ◔ dingbat.
+        render: (row) => (row.open ? <Status kind="pending" label={t('agent.archive.running')} className="agent-running" /> : null),
+      },
+    ],
+    [t],
+  );
+  const list = useTableList<AgentSessionRow>({
+    id: 'agent-sessions',
+    columns,
+    rows,
+    rowKey: sessionKey,
+    loads: 'all',
+    defaultSort: { key: 'datum', dir: 'desc' },
+  });
 
   const openOne = useCallback(
     async (sessionId: string) => {
@@ -182,35 +218,15 @@ function Gespraeche({
       </div>
     );
   }
-  // The sessions list is the one genuinely tabular view on this surface, so it adopts the shared
-  // DataTable (D118 B2): the frame owns the horizontal overflow, the header sticks, density is a
-  // token, and a row is the keyboard-activatable open affordance (opening its turns). Every figure
-  // renders VERBATIM from the read (`calls`, and `countCell` over `writes`/`drafts`): the surface
-  // never sums a column itself. The month-empty case is DataTable's own empty slot, so "none in
-  // this month" and "no session ever" (the early return above) stay two distinct sentences.
-  const columns: DataTableColumn<AgentSessionRow>[] = [
-    { key: 'datum', header: t('agent.archive.col.datum'), render: (row) => dateOf(row.lastAt) },
-    { key: 'client', header: t('agent.archive.col.client'), render: (row) => row.clientLabel ?? t('agent.archive.unknownClient') },
-    // Schritte counts every call and is never a dash: a session with no calls does not exist.
-    { key: 'schritte', header: t('agent.archive.col.schritte'), numeric: true, render: (row) => String(row.calls) },
-    { key: 'buchungen', header: t('agent.archive.col.buchungen'), numeric: true, render: (row) => countCell(row.writes, row.writes > 0) },
-    { key: 'vorschlaege', header: t('agent.archive.col.vorschlaege'), numeric: true, render: (row) => countCell(row.drafts, row.drafts > 0) },
-    {
-      key: 'status',
-      header: t('agent.archive.col.status'),
-      headerHidden: true,
-      // K-22: the shared Status (a clock glyph plus the word), never the ◔ dingbat.
-      render: (row) => (row.open ? <Status kind="pending" label={t('agent.archive.running')} className="agent-running" /> : null),
-    },
-  ];
-
+  // The sessions list is the one genuinely tabular view on this surface, so it is the shared list
+  // (D118 B2, D311): a row is the keyboard-activatable open affordance (opening its turns). The surface
+  // never sums a column itself. The month-empty case is DataTable's own empty slot, so "none in this
+  // month" and "no session ever" (the early return above) stay two distinct sentences.
   return (
     <div>
       {monthControl}
       <DataTable
-        columns={columns}
-        rows={rows}
-        rowKey={(row) => row.sessionId}
+        list={list}
         caption={t('agent.archive.caption')}
         onRowClick={(row) => void openOne(row.sessionId)}
         rowLabel={(row) => `${dateOf(row.lastAt)}, ${row.clientLabel ?? t('agent.archive.unknownClient')}`}
@@ -282,6 +298,10 @@ interface TrustGroupProps {
   confirming: string | null;
   setConfirming: (capability: string | null) => void;
   onSetLevel: (capability: string, level: 'ask' | 'auto') => void;
+  /** Several capabilities to one level in one act (the bulk bar). */
+  onSetMany: (capabilities: string[], level: 'ask' | 'auto') => void;
+  /** `admin.agent_dial_confirm`: show the D103 confirm before a grant. Off by default (owner, 20.12.2026). */
+  askFirst: boolean;
   workspaceId: string;
   /** Bumped after a suggestion dismissal so the group re-renders. Read only for that dependency. */
   dismissed: number;
@@ -304,11 +324,29 @@ function TrustGroup({
   confirming,
   setConfirming,
   onSetLevel,
+  onSetMany,
+  askFirst,
   workspaceId,
   dismissed,
   onDismiss,
 }: TrustGroupProps) {
   const t = useT();
+  // Owner, 20.12.2026: one click per permission, and several at once. A grant goes straight through unless the
+  // person switched the confirm back on (`admin.agent_dial_confirm`). A permission that always asks (strong
+  // default, MWST einreichen) is granted one by one, never in bulk (DESIGN.md: careful one by one where statutory).
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [bulkConfirm, setBulkConfirm] = useState(false);
+  const grant = (capability: string) => (askFirst ? setConfirming(capability) : onSetLevel(capability, 'auto'));
+  const selectable = rows.filter((row) => !row.strongDefault);
+  const picked = rows.filter((row) => selected.has(row.capability));
+  const clear = () => {
+    setSelected(new Set());
+    setBulkConfirm(false);
+  };
+  const applyMany = (level: 'ask' | 'auto') => {
+    onSetMany(picked.map((row) => row.capability), level);
+    clear();
+  };
   const columns: DataTableColumn<TrustRow>[] = [
     { key: 'was', header: t('agent.trust.col.was'), rowHeader: true, render: (row) => t(`agent.capability.${row.capability}`) },
     { key: 'stufe', header: t('agent.trust.col.stufe'), render: (row) => <StufeCell row={row} /> },
@@ -326,17 +364,71 @@ function TrustGroup({
             {t('agent.trust.revokeAction')}
           </button>
         ) : (
-          <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => setConfirming(row.capability)}>
+          <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => grant(row.capability)}>
             {t('agent.trust.grantAction')}
           </button>
         ),
     },
   ];
+  const selection = canDecide
+    ? {
+        isSelected: (row: TrustRow) => selected.has(row.capability),
+        onToggle: (row: TrustRow) =>
+          setSelected((prev) => {
+            const next = new Set(prev);
+            if (next.has(row.capability)) next.delete(row.capability);
+            else next.add(row.capability);
+            return next;
+          }),
+        label: (row: TrustRow) => t('agent.trust.selectRow', { capability: t(`agent.capability.${row.capability}`) }),
+        isDisabled: (row: TrustRow) => row.strongDefault || busy,
+        allLabel: t('agent.trust.selectAll'),
+        onToggleAll: (next: boolean) => setSelected(next ? new Set(selectable.map((row) => row.capability)) : new Set()),
+      }
+    : undefined;
 
   return (
     <>
-      <h2 className="agent-group-head">{heading}</h2>
-      <DataTable columns={columns} rows={rows} rowKey={(row) => row.capability} caption={t('agent.trust.caption', { group: heading })} />
+      {picked.length === 0 ? (
+        <h2 className="agent-group-head">{heading}</h2>
+      ) : (
+        // The bulk bar replaces the group head in place (DESIGN.md, «Safe in bulk»); the ticks mark the rows.
+        <div className="agent-group-head agent-trust-bulk" role="group" aria-label={heading}>
+          <span>{t('agent.trust.bulkCount', { count: picked.length })}</span>
+          <button
+            type="button"
+            className="btn btn--secondary btn--sm"
+            disabled={busy}
+            onClick={() => (askFirst ? setBulkConfirm(true) : applyMany('auto'))}
+          >
+            {t('agent.trust.bulkGrant')}
+          </button>
+          <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => applyMany('ask')}>
+            {t('agent.trust.bulkRevoke')}
+          </button>
+          <IconButton icon="close" small name={t('agent.trust.bulkClear')} context={heading} onClick={clear} />
+        </div>
+      )}
+      {bulkConfirm && picked.length > 0 && (
+        <div className="agent-trust-ceremony">
+          <p>{t('agent.trust.bulkConfirm', { count: picked.length })}</p>
+          <div className="vorschlag-confirm-actions">
+            <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => applyMany('auto')}>
+              {t('agent.trust.grantYes')}
+            </button>
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setBulkConfirm(false)}>
+              {t('agent.trust.grantNo')}
+            </button>
+          </div>
+        </div>
+      )}
+      <DataTable
+        columns={columns}
+        rows={rows}
+        rowKey={(row) => row.capability}
+        caption={t('agent.trust.caption', { group: heading })}
+        {...(selection !== undefined ? { selection } : {})}
+      />
       {rows.map((row) => {
         const isConfirming = confirming === row.capability;
         // D-3: the suggestion offers the grant once and never nags again after a decline, per
@@ -372,7 +464,7 @@ function TrustGroup({
                 <p className="agent-trust-ceremony-label">{label}</p>
                 <p>{t('agent.trust.suggest', { approved: row.approved, proposed: row.proposed })}</p>
                 <div className="vorschlag-confirm-actions">
-                  <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => setConfirming(row.capability)}>
+                  <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => grant(row.capability)}>
                     {t('agent.trust.grantAction')}
                   </button>
                   <button type="button" className="btn btn--ghost btn--sm" onClick={() => onDismiss(row.capability)}>
@@ -401,6 +493,7 @@ function Berechtigungen() {
   // owner: `confirming` is at most one capability at a time, `dismissed` bumps after a dismissal.
   const [confirming, setConfirming] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(0);
+  const [askFirst] = usePref<boolean>('admin.agent_dial_confirm');
 
   const load = useCallback(async () => {
     if (workspaceId === null) return;
@@ -435,6 +528,25 @@ function Berechtigungen() {
     [busy, client, load, workspaceId],
   );
 
+  const setMany = useCallback(
+    async (capabilities: string[], level: 'ask' | 'auto') => {
+      if (workspaceId === null || busy || capabilities.length === 0) return;
+      setBusy(true);
+      // One call per capability: set_agent_dial governs one dial, each write attributed on its own.
+      for (const capability of capabilities) {
+        await client.call('set_agent_dial', {
+          workspaceId,
+          capability,
+          level,
+          idempotencyKey: `studio-dial-${capability}-${level}-${Date.now()}`,
+        });
+      }
+      setBusy(false);
+      void load();
+    },
+    [busy, client, load, workspaceId],
+  );
+
   const dismiss = useCallback(
     (capability: string) => {
       dismissSuggestion(workspaceId ?? '', capability);
@@ -455,6 +567,8 @@ function Berechtigungen() {
     confirming,
     setConfirming,
     onSetLevel: (c: string, l: 'ask' | 'auto') => void setLevel(c, l),
+    onSetMany: (cs: string[], l: 'ask' | 'auto') => void setMany(cs, l),
+    askFirst: askFirst === true,
     workspaceId: workspaceId ?? '',
     dismissed,
     onDismiss: dismiss,
@@ -466,7 +580,7 @@ function Berechtigungen() {
       <p className="agent-trust-window">
         {t('agent.trust.window', { from: dateOf(trust.window.from), to: dateOf(trust.window.to) })}
         {/* Row 10.1 (the statutory-export note) sits behind the (i) beside the window (D187). */}
-        <IconButton icon="info" small context={t('agent.trust.statutoryNote')} />
+        <PageExplain of="agentRecord" />
       </p>
       <TrustGroup heading={t('agent.queue.group.geld')} rows={geld} {...groupProps} />
       <TrustGroup heading={t('agent.queue.group.system')} rows={system} {...groupProps} />
@@ -589,7 +703,7 @@ function Verbindung() {
       {modeLabel !== null && (
         <p className="agent-connect-mode">
           {t('runtime.mode.label', { mode: modeLabel })}
-          <IconButton icon="info" small context={t('agent.connect.intro')} />
+          <PageExplain of="agentConnect" />
         </p>
       )}
 
@@ -610,11 +724,8 @@ function Verbindung() {
       <section className="agent-connect-section">
         <div className="agent-head-row">
           <h2 className="agent-group-head">{t('agent.connect.config.heading')}</h2>
-          <IconButton
-            icon="info"
-            small
-            context={snippet.kind === 'memory' ? t('agent.connect.config.memory') : `${t('agent.connect.config.hint')} ${t('agent.connect.config.approve')}`}
-          />
+          {/* A book in memory cannot be opened by a second process: a fact of this moment, so it stays at the spot. */}
+          {snippet.kind === 'memory' ? <IconButton icon="info" small context={t('agent.connect.config.memory')} /> : <PageExplain of="agentConfig" />}
         </div>
         {snippet.kind === 'memory' ? null : (
           <>
@@ -659,7 +770,8 @@ export function Agent() {
   const initialSessionId = sessionParam !== null && sessionParam.length > 0 ? sessionParam : null;
   // D167 polish 11: `?tab=berechtigungen` (the Freigabe row's "einstellbar") opens that tab.
   const tabParam = params.get('tab');
-  const [tab, setTab] = useState<Tab>(() => (tabParam === 'vorschlaege' || tabParam === 'berechtigungen' || tabParam === 'verbindung' ? tabParam : 'gespraeche'));
+  const [chosen, setTab] = useState<Tab | null>(() => TAB_ORDER.find((id) => id === tabParam) ?? null);
+  const tab = useLandingTab('agent', TAB_ORDER, chosen);
   // D167: the palette's ask lane opens the answer at `/agent?session=<id>`. Arriving there (or a new
   // id arriving while another tab is open) shows the conversation, never a tab that hides it.
   useEffect(() => {
@@ -686,7 +798,12 @@ export function Agent() {
 
   return (
     <section className="agent-surface" aria-labelledby="agent-title">
-      <SurfaceHeader title={t('agent.title')} titleId="agent-title" help={<SurfaceHelp surface="Agent" />} />
+      <SurfaceHeader
+        title={t('agent.title')}
+        titleId="agent-title"
+        help={<SurfaceHelp surface="Agent" />}
+        actions={tab === 'gespraeche' ? <TableGear /> : undefined}
+      />
       <Tabs tabs={tabs} activeId={tab} onChange={(id) => setTab(id as Tab)} label={t('agent.title')} />
     </section>
   );

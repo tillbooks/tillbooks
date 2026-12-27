@@ -1,0 +1,9 @@
+{
+  "surfaces/Setup/Workspaces.tsx#setup-ws-list:seen": {
+    "what": "the books a person can open",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a choice of a few books"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "itemVerkauf": {
+    "figures": "Sales figures",
+    "sold": "Sold",
+    "turnover": "Turnover",
+    "net": "without VAT",
+    "of": "of {amount}",
+    "margin": "Margin",
+    "left": "{n} lines without a cost",
+    "leftOne": "1 line without a cost",
+    "orders": "Open orders",
+    "period": {
+      "all": "altogether",
+      "months": "last 12 months",
+      "since": "since {day}"
+    }
+  },
+  "help": {
+    "ItemVerkauf": {
+      "title": "Sales",
+      "body": "What was sold of this item, and which orders still wait for goods.\n\nQuantity and turnover count issued invoices less credit notes. The margin uses the cost kept on each line; lines without a cost are left out of it, and the page says how many there are. You choose the period in your item settings.\n\nA click on “Open orders” shows who is waiting for goods.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

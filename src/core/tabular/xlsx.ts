@@ -19,8 +19,10 @@
  * OLE compound file), an OpenDocument sheet or a zip that is no workbook is not read: `xls_unsupported`.
  */
 
+import { cutBlocks } from '../text/between.js';
 import { unzip, type ZipMember } from '../migration/adapters/zip.js';
 import { decodeXmlEntities } from './decode.js';
+import { fixedPattern } from '../text/pattern.js';
 
 /**
  * The inflated-size ceiling of one workbook read as a table: four times the largest file a statement import
@@ -189,7 +191,7 @@ function parseSharedStrings(xml: string | undefined): string[] {
 }
 
 function attr(attrs: string, name: string): string | undefined {
-  const m = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(attrs);
+  const m = fixedPattern(`(?:^|\\s)${name}="([^"]*)"`).exec(attrs);
   return m?.[1];
 }
 
@@ -207,10 +209,8 @@ export function formatKindOf(code: string): XlsxStyleKind {
   // An elapsed-time section (`[h]:mm`, `[mm]:ss`) is a duration, never a date.
   if (/\[(h+|m+|s+)\]/i.test(code)) return 'time';
   // Quoted literals, escaped characters, `[Red]` or `[$-407]` sections and a fill character say nothing about it.
-  const bare = code
-    .replace(/"[^"]*"/g, '')
-    .replace(/\\./g, '')
-    .replace(/\[[^\]]*\]/g, '')
+  const bare = cutBlocks(code.replace(/"[^"]*"/g, '').replace(/\\./g, ''), /\[/g, /\]/g)
+    .rest
     .replace(/[_*]./g, '')
     .toLowerCase()
     .replace(/[a-z]+/g, (run) => (/^[dmyhs]+$/.test(run) ? run : ' '));
@@ -405,7 +405,7 @@ export function serialToIsoDate(serial: number, date1904: boolean): string | nul
 
 /** A number's shortest decimal text (`1234.5`, `0.30000000000000004`), or the raw text when it is not a number. */
 export function shortestDecimal(raw: string): string {
-  if (!/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(raw)) return raw;
+  if (!/^[-+]?(\d+(?:\.\d*)?|\.\d+)([eE][-+]?\d+)?$/.test(raw)) return raw;
   const n = Number(raw);
   if (!Number.isFinite(n)) return raw;
   return Object.is(n, -0) ? '0' : String(n);

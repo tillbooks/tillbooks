@@ -82,6 +82,7 @@ export const REQUIRED_FIELDS = {
   save_draft: ['entryId'],
   get_entry: ['entry', 'lines'],
   list_journal: ['entries'],
+  journal_summary: ['count', 'items'],
   // `locks`, and only `locks`. The two names that are NOT here are the point: `canManage` and
   // `canUnlock` were read off this response by `Periods.tsx` and have never been sent by anything.
   // Writing either one below is now a compile error, which is the shortest demonstration that a

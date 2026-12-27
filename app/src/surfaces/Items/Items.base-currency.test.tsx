@@ -19,7 +19,7 @@
  * this is the GUI agreeing with it instead of overriding it with a literal.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { PrefsProvider } from '../../lib/prefs';
@@ -82,8 +82,9 @@ const base = (items: unknown[], extra: Canned = {}): Canned => ({
 describe('Items, the base currency is a setting and not a synonym for CHF', () => {
   it('renders the price in the currency the ENGINE gave the item, never a defaulted CHF', async () => {
     renderItems(base([{ id: 'i1', name: 'Export', defaultUnitPriceMinor: 9900, currency: 'USD' }]));
-    expect(await screen.findByText('USD 99.00')).toBeInTheDocument();
-    expect(screen.queryByText('CHF 99.00')).toBeNull();
+    // One currency in every row stands once, in the head of the column.
+    expect(await screen.findByText('99.00')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /Price USD/ })).toBeInTheDocument();
   });
 
   it('falls back to the WORKSPACE base currency for a row with no currency, not to CHF', async () => {
@@ -91,8 +92,8 @@ describe('Items, the base currency is a setting and not a synonym for CHF', () =
     // it is the whole reason the expression had a fallback at all. EUR is what such an item would be
     // priced in; CHF is a unit these books have never held.
     renderItems(base([{ id: 'i1', name: 'Beratung', defaultUnitPriceMinor: 15000 }]));
-    expect(await screen.findByText('EUR 150.00')).toBeInTheDocument();
-    expect(screen.queryByText('CHF 150.00')).toBeNull();
+    expect(await screen.findByText('150.00')).toBeInTheDocument();
+    expect(await screen.findByRole('columnheader', { name: /Price EUR/ })).toBeInTheDocument();
   });
 
   it('preselects the workspace base currency when CREATING an item, not CHF', async () => {
@@ -105,6 +106,21 @@ describe('Items, the base currency is a setting and not a synonym for CHF', () =
     expect(within(dialog).getByRole('combobox', { name: 'Currency' })).toHaveTextContent('EUR');
   });
 
+  it.each([
+    ['sends it with a new item', EUR_PROFILE, 'EUR'],
+    ['sends none when it could not be read: the engine knows it', { status: 500, body: { ok: false, error: 'unexpected_error' } } as RestResponse, undefined],
+  ])('%s', async (_, profile, sent) => {
+    let made: Record<string, unknown> | null = null;
+    renderItems(base([{ id: 'i1', name: 'Beratung', defaultUnitPriceMinor: 15000, currency: 'EUR' }], { get_company_profile: profile, create_item: (input) => ((made = input), ok({ item: { id: 'i2' } })) }));
+    await userEvent.click(await screen.findByRole('button', { name: 'New item' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Kabel');
+    await userEvent.type(within(dialog).getByLabelText(/^Sales price/), '10');
+    await userEvent.click(within(dialog).getByRole('button', { name: /^(Save|Create)/ }));
+    await waitFor(() => expect(made).not.toBeNull());
+    expect(made!.currency).toBe(sent);
+  });
+
   it('keeps an EDITED item on its own currency, which is not the workspace default', async () => {
     // Editing must never quietly re-denominate an existing price: the row's own currency wins over
     // the workspace default, and only the two differing makes that visible.
@@ -115,14 +131,16 @@ describe('Items, the base currency is a setting and not a synonym for CHF', () =
     expect(within(dialog).getByRole('combobox', { name: 'Currency' })).toHaveTextContent('USD');
   });
 
-  it('falls back to CHF only when the profile read FAILS, never over an answer the engine gave', async () => {
-    // The fallback is a fallback. A surface that cannot name its currency is worse than one naming
-    // the common one, and the engine still owns what gets written either way.
+  it('names no currency when the profile read FAILS, never a guessed CHF', async () => {
+    // It fell back to CHF once. The cost of an item stands in this currency, so a guess says francs over a cost in
+    // euros; an amount without its currency says what is known.
     renderItems(
       base([{ id: 'i1', name: 'Beratung', defaultUnitPriceMinor: 15000 }], {
         get_company_profile: { status: 500, body: { ok: false, error: 'internal' } },
       }),
     );
-    expect(await screen.findByText('CHF 150.00')).toBeInTheDocument();
+    expect(await screen.findByText('150.00')).toBeInTheDocument();
+    expect(screen.queryByText('CHF 150.00')).toBeNull();
+    expect(screen.getByRole('columnheader', { name: /^Price/ })).not.toHaveTextContent('CHF');
   });
 });

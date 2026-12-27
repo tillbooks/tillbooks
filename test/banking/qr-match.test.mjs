@@ -33,7 +33,7 @@ import { buildQrrReference } from '../../dist/core/payments/reference.js';
 import { getPayment } from '../../dist/core/payments/index.js';
 import { listOpenItems } from '../../dist/core/debtors/index.js';
 import { setDunningConfig, proposeDunningRun, issueDunningRun } from '../../dist/core/dunning/index.js';
-import { createCreditNote, issueCreditNote } from '../../dist/core/sales/index.js';
+import { createCreditNote, issueCreditNote, transitionDocument } from '../../dist/core/sales/index.js';
 import { makeContext } from '../../dist/core/context.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { createWorkspace, setCreditorProfile } from '../../dist/core/setup/index.js';
@@ -121,6 +121,19 @@ test('an unknown reference is none/no_invoice, a typo is none/reference_invalid,
   assert.deepEqual(counts(t.store, t.workspaceId), before, 'a pure read wrote a row');
 });
 
+test('a cancelled invoice answers none/document_cancelled, is never applied', () => {
+  const t = world();
+  const { doc, reference } = invoiceWithRef(t, 'sc-cancelled');
+  ok(transitionDocument(t.ctx, { documentId: doc.id, to: 'cancelled', idempotencyKey: 'sc-cancel' }));
+  const { credit } = record(t, reference, GROSS_MINOR, 'sc-cancelled-credit');
+  const { match } = ok(matchIncomingByQrr(t.ctx, { reference, amountMinor: GROSS_MINOR }));
+  assert.deepEqual([match.confidence, match.reason, match.invoiceId, match.invoiceNumber], ['none', 'document_cancelled', doc.id, doc.number]);
+  const before = counts(t.store, t.workspaceId);
+  const refused = applyQrMatch(t.ctx, { creditId: credit.creditId, invoiceId: doc.id, mode: 'full', confirmed: true, idempotencyKey: 'sc-cancelled-apply' });
+  assert.deepEqual([refused.ok, refused.error, refused.status], [false, 'document_cancelled', 'cancelled']);
+  assert.deepEqual(counts(t.store, t.workspaceId), before);
+});
+
 test('a settled invoice answers none/already_paid and names the invoice', () => {
   const t = world();
   const { doc, reference } = invoiceWithRef(t, 'sc3');
@@ -172,6 +185,36 @@ test('F7: a decided row keeps its words but carries LIVE figures, so a partial s
 });
 
 // --- the Mahngebühr figure (spec §0 note 4, D73) -------------------------------------------------
+
+test('a cancelled invoice whose reminder fee is still open is never ranked by that fee', () => {
+  const t = world();
+  const feeAccount = t.store.db
+    .prepare(`SELECT id FROM account WHERE workspace_id = ? AND type = 'income' ORDER BY number LIMIT 1`)
+    .get(t.workspaceId);
+  // The Mahnlauf's issue path refuses without the creditor block (the letter's mandatory content).
+  ok(setCreditorProfile(t.ctx, {
+    creditorName: 'Muster Grafik GmbH',
+    address: { street: 'Bahnhofstrasse', buildingNo: '1', zip: '8000', town: 'Zürich', country: 'CH' },
+    iban: PLAIN_IBAN,
+  }), 'setCreditorProfile');
+  const base = { bookFee: true, feeIncomeAccountId: feeAccount.id };
+  ok(setDunningConfig(t.ctx, {
+    levels: [
+      { level: 1, daysOverdue: 10, feeMinor: 2000, ...base },
+      { level: 2, daysOverdue: 20, feeMinor: 0 },
+      { level: 3, daysOverdue: 30, feeMinor: 0 },
+    ],
+    idempotencyKey: 'fee-config',
+  }), 'setDunningConfig');
+  const { doc, reference } = invoiceWithRef(t, 'fee-cancelled', { dueDate: '2026-06-01' });
+  const proposed = ok(proposeDunningRun(t.ctx, { idempotencyKey: 'fee-propose' }), 'propose');
+  ok(issueDunningRun(t.ctx, { runId: proposed.runId, confirmed: true, idempotencyKey: 'fee-issue' }), 'issue');
+  ok(transitionDocument(t.ctx, { documentId: doc.id, to: 'cancelled', idempotencyKey: 'fee-cancel' }));
+  for (const amountMinor of [2000, GROSS_MINOR, GROSS_MINOR + 2000]) {
+    const { match } = ok(matchIncomingByQrr(t.ctx, { reference, amountMinor }));
+    assert.deepEqual([match.confidence, match.reason, match.invoiceId], ['none', 'document_cancelled', doc.id]);
+  }
+});
 
 test('open + unpaid Mahngebühr is the SECOND exact figure, and applying it SETTLES the fee (A39, walk B5.2)', () => {
   const t = world();
@@ -694,4 +737,12 @@ test('nothing crosses a workspace boundary: the neighbour sees no rows and canno
   });
   assert.equal(overrideRefused.ok, false);
   assert.equal(overrideRefused.error, 'not_found');
+
+  const named = () => {
+    const { match } = ok(matchIncomingByQrr(neighbour, { reference, amountMinor: GROSS_MINOR }));
+    return [match.confidence, match.reason, match.invoiceId, match.invoiceNumber];
+  };
+  assert.deepEqual(named(), ['none', 'no_invoice', null, null], 'a foreign invoice answered a reference');
+  ok(transitionDocument(t.ctx, { documentId: doc.id, to: 'cancelled', idempotencyKey: 'tn1-cancel' }));
+  assert.deepEqual(named(), ['none', 'no_invoice', null, null], 'a foreign cancelled invoice answered a reference');
 });

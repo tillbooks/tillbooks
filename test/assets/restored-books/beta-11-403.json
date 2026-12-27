@@ -1,0 +1,17 @@
+{
+  "release": "1.0.0-beta.11",
+  "what": "An invented book that the published release wrote: assets with depreciation runs, extra depreciation, splits and changes of method, then a backup and a restore of the company by the same release. Every name and amount is invented.",
+  "schemaGeneration": 33,
+  "original": "ws_a403_1",
+  "restored": [
+    "ws_a403_647"
+  ],
+  "nextPeriods": [
+    "2032-12",
+    "2033-01",
+    "2033-02"
+  ],
+  "registerRows": 161,
+  "sqlSha256": "30586207a3307e77c8bb30dcc866a813b2d5c63b51e83881238815a6706792e1",
+  "bookDigest": "4ba83aefa4cbc474b4229e50468246870e3395a377ae85f77c142a0b4220661e"
+}

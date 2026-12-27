@@ -5,7 +5,7 @@
  * the UI must not break is that a post goes through `inventory_adjust` and a reverse through
  * `inventory_adjust_reverse`, each carrying a reason and an idempotency key.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -96,6 +96,32 @@ describe('Adjustments, the reason-coded adjustment ledger', () => {
     expect(screen.getByText('SCHWUND')).toBeInTheDocument();
   });
 
+  it('reads every page, so the search finds a correction beyond the first one', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const canned = baseCanned();
+    canned.inventory_adjust_list = (input) =>
+      Number(input.offset ?? 0) === 0
+        ? ok({ items: [ADJ()], total: 2, limit: 500, offset: 0 })
+        : ok({ items: [ADJ({ id: 'adj_old', itemName: 'Altes Teil', reasonCode: 'BRUCH', reasonName: 'Bruch' })], total: 2, limit: 500, offset: 1 });
+    renderSurface(canned, asked);
+    expect(await screen.findByText('Altes Teil')).toBeInTheDocument();
+    expect(asked.filter((a) => a.action === 'inventory_adjust_list').map((a) => a.input)).toEqual([
+      { workspaceId: 'ws_test', limit: 500, offset: 0 },
+      { workspaceId: 'ws_test', limit: 500, offset: 1 },
+    ]);
+    await userEvent.type(screen.getByRole('searchbox', { name: de.adjustments.search }), 'bruch');
+    expect(screen.queryByText('Widget')).toBeNull();
+    expect(screen.getByText('Altes Teil')).toBeInTheDocument();
+  });
+
+  it('a ledger that cannot be read is not called an empty one', async () => {
+    const canned = baseCanned();
+    canned.inventory_adjust_list = reject('transport_error', {}, 500);
+    renderSurface(canned);
+    expect(await screen.findByText(de.adjustments.error.transport)).toBeInTheDocument();
+    expect(screen.queryByText(de.adjustments.empty.title)).toBeNull();
+  });
+
   it('says at rest why Neue Korrektur is disabled when no reason code exists', async () => {
     const canned = baseCanned();
     canned.inventory_reason_list = ok({ reasons: [] });
@@ -141,6 +167,8 @@ describe('Adjustments, the reason-coded adjustment ledger', () => {
     expect(call?.input.qtyDelta).toBe(-7);
     expect(call?.input.reasonCodeId).toBe('rsn_1');
     expect(typeof call?.input.idempotencyKey).toBe('string');
+    // The ledger is read again: the new correction is in it.
+    await waitFor(() => expect(asked.filter((a) => a.action === 'inventory_adjust_list').length).toBe(2));
   });
 
   it('lg-mv-double: a double click on Buchen posts one adjustment', async () => {
@@ -231,6 +259,7 @@ describe('Adjustments, the reason-coded adjustment ledger', () => {
     expect(call?.input.adjustmentId).toBe('adj_1');
     expect(call?.input.reasonCodeId).toBe('rsn_1');
     expect(typeof call?.input.idempotencyKey).toBe('string');
+    await waitFor(() => expect(asked.filter((x) => x.action === 'inventory_adjust_list').length).toBe(2));
   });
 
   it('surfaces insufficient_stock with the surface-scoped message', async () => {
@@ -250,5 +279,73 @@ describe('Adjustments, the reason-coded adjustment ledger', () => {
     await userEvent.click(screen.getByRole('button', { name: de.adjustments.post }));
 
     expect(await screen.findByText(de.adjustments.errors.insufficient_stock)).toBeInTheDocument();
+  });
+});
+
+describe('Adjustments, a half-typed new correction (D315)', () => {
+  it('is there again after the page changed, and the form opens empty once saved', async () => {
+    const canned = baseCanned();
+    canned.inventory_adjust = ok({ adjustment: ADJ({ id: 'adj_2' }) });
+    const open = async () => {
+      const page = renderSurface(canned);
+      await screen.findByText('Widget');
+      await userEvent.click(screen.getByRole('button', { name: de.adjustments.new }));
+      return { page, note: screen.getByRole('textbox', { name: de.adjustments.form.note }) };
+    };
+    let form = await open();
+    await userEvent.type(form.note, 'Regal nachgezählt');
+    form.page.unmount();
+    form = await open();
+    expect(form.note).toHaveValue('Regal nachgezählt');
+    await userEvent.type(screen.getByLabelText(de.adjustments.form.qty), '-2');
+    await userEvent.click(screen.getByRole('button', { name: de.adjustments.post }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    form.page.unmount();
+    expect((await open()).note).toHaveValue('');
+  });
+
+  it('sent again the next day on a page left open, it is still the correction of the day it was typed on', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-31T10:00:00Z') });
+    try {
+      const asked: Record<string, unknown>[] = [];
+      const canned = baseCanned();
+      canned.inventory_adjust = (input: Record<string, unknown>) => {
+        asked.push(input);
+        return { status: 0, body: { ok: false, error: 'transport_error' } };
+      };
+      renderSurface(canned);
+      await screen.findByText('Widget');
+      for (const times of [1, 2]) {
+        await userEvent.click(screen.getByRole('button', { name: de.adjustments.new }));
+        if (times === 1) await userEvent.type(screen.getByLabelText(de.adjustments.form.qty), '-7');
+        await userEvent.click(screen.getByRole('button', { name: de.adjustments.post }));
+        await waitFor(() => expect(asked).toHaveLength(times));
+        await userEvent.keyboard('{Escape}');
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        vi.setSystemTime(new Date('2027-01-01T10:00:00Z'));
+      }
+      expect(asked[1]).toEqual(asked[0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sent again after a lost answer, it is the same correction', async () => {
+    const canned = baseCanned();
+    const asked: Record<string, unknown>[] = [];
+    canned.inventory_adjust = (input: Record<string, unknown>) => {
+      asked.push(input);
+      return { status: 0, body: { ok: false, error: 'transport_error' } };
+    };
+    for (const typed of ['-2', '']) {
+      const page = renderSurface(canned);
+      await screen.findByText('Widget');
+      await userEvent.click(screen.getByRole('button', { name: de.adjustments.new }));
+      if (typed !== '') await userEvent.type(screen.getByLabelText(de.adjustments.form.qty), typed);
+      await userEvent.click(screen.getByRole('button', { name: de.adjustments.post }));
+      await waitFor(() => expect(asked).toHaveLength(typed === '' ? 2 : 1));
+      page.unmount();
+    }
+    expect(asked[1]).toEqual(asked[0]);
   });
 });

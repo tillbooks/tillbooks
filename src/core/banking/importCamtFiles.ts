@@ -25,7 +25,7 @@ import { createHash } from 'node:crypto';
 import type { WorkspaceContext } from '../context.js';
 import { err, ok } from '../result.js';
 import type { Result } from '../result.js';
-import { parseCamt, splitCamt053 } from './camt.js';
+import { CAMT_INPUT_MAX_BYTES, CAMT_SPLIT_MAX_CHARS, camtSplitCost, parseCamt, splitCamt053 } from './camt.js';
 import { importCamt } from './camtReconcile.js';
 import { comparePositions, dayEndPosition } from './ebics/feed.js';
 import type { FeedPosition } from './ebics/feed.js';
@@ -85,6 +85,10 @@ function readFiles(raw: unknown): { name: string; xml: string }[] | Result {
     if (f === null || typeof f !== 'object' || typeof f.xml !== 'string' || f.xml.trim().length === 0) {
       return err('invalid_input', { field: `files[${i}].xml` });
     }
+    // Critic r1 F-A2: each file within the statement import's own cap, over HTTP and stdio alike.
+    if (Buffer.byteLength(f.xml, 'utf8') > CAMT_INPUT_MAX_BYTES) {
+      return err('camt_too_large', { field: `files[${i}].xml`, maxBytes: CAMT_INPUT_MAX_BYTES });
+    }
     out.push({ name: typeof f.name === 'string' && f.name.length > 0 ? f.name : `file ${i + 1}`, xml: f.xml });
   }
   return out;
@@ -115,6 +119,14 @@ export function importCamtFiles(ctx: WorkspaceContext, input: ImportCamtFilesInp
     .prepare('SELECT id FROM bank_account WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, bankAccountId) as { id: string } | undefined;
   if (account === undefined) return err('needs_bank_account', { bankAccountId });
+
+  // Critic r1 F-A1 (D178): the parts of every file are held until the ordered pass, so the split budget is one per CALL.
+  // A call whose files together would repeat more envelope than CAMT_SPLIT_MAX_CHARS is refused whole, before any part
+  // is built.
+  const cost = files.reduce((sum, f) => sum + camtSplitCost(f.xml), 0);
+  if (cost > CAMT_SPLIT_MAX_CHARS) {
+    return err('camt_split_refused', { reason: 'too_large', files: files.length, envelopeChars: cost, maxChars: CAMT_SPLIT_MAX_CHARS });
+  }
 
   const outcomes: CamtFileOutcome[] = [];
   const pending: Pending[] = [];

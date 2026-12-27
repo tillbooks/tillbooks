@@ -23,7 +23,8 @@ import {
   resolvePrice,
 } from '../../dist/core/sales/index.js';
 import { createRetainer } from '../../dist/core/retainers/index.js';
-import { supplierPriceUpsert, resolveSupplierPrice } from '../../dist/core/purchase/supplierPrices.js';
+import { supplierPriceUpsert } from '../../dist/core/purchase/supplierPriceIo.js';
+import { resolveSupplierPrice } from '../../dist/core/purchase/supplierPrices.js';
 import { createVendorBill, postVendorBill, listVendorBills } from '../../dist/core/purchase/index.js';
 import {
   createBankAccount,

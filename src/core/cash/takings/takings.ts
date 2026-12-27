@@ -26,7 +26,6 @@ import { ok, err } from '../../result.js';
 import type { Err, Result } from '../../result.js';
 import { computeLineTax } from '../../vat/applyVat.js';
 import { generationOn, methodOn } from '../../vat/saldoGenerations.js';
-import { postEntryInternalChecked } from '../../ledger/innerPosting.js';
 import type { LineInput } from '../../ledger/postEntry.js';
 import { isGovernedSeat } from '../../access/index.js';
 import { approvingActionIds, approvingIdsUnder } from '../../agent/approving.js';
@@ -38,6 +37,8 @@ import { TENDER_ACCOUNT_SETTING, isTender, resolveTenderAccount } from '../tende
 import type { Tender } from '../tenders.js';
 import { findAccountByNumber, isAccountRejection } from '../accounts.js';
 import { cashSetting } from '../settings.js';
+import { postEventInternalChecked } from '../../ledger/postingRules/door.js';
+import { taxedByFlatRate } from '../../vat/flatRate.js';
 
 export const TAKINGS_LINES_MAX = 20;
 export const TAKINGS_TENDERS_MAX = 12;
@@ -77,6 +78,12 @@ export interface TakingsInput {
   /** The audited reason a span of several days (or a month) is booked as one figure anyway. */
   spanReason?: string;
   zReportFileId?: string;
+  /**
+   * The takings of the same day the caller has already been told of (`preview_cash_takings` answers them as
+   * `sameDayTakings`). Stated, the write refuses `takings_same_day_new` when others stand by now: what somebody else
+   * booked between the look and the act is said before it counts twice. Left out, the write warns as ever.
+   */
+  sameDaySeen?: string[];
   idempotencyKey?: string;
 }
 
@@ -115,6 +122,8 @@ export interface TakingsPlan {
   netMinor: number;
   taxMinor: number;
   vatMethod: string;
+  /** The standing takings of an overlapping day on this Kasse, by id. */
+  sameDayTakings: string[];
   warnings: string[];
 }
 
@@ -194,16 +203,16 @@ function eurRegister(ctx: WorkspaceContext): CashRegister | null {
   return listRegisters(ctx).find((r) => r.currency === 'EUR' && !r.archived) ?? null;
 }
 
-/** The earliest standing (not reversed) takings of `registerId` whose day range overlaps `day`..`dayTo`. */
-function overlappingTakings(ctx: WorkspaceContext, registerId: string, day: string, dayTo: string): { id: string; entry_id: string; day: string; day_to: string } | undefined {
+/** Every standing (not reversed) takings of `registerId`, the earliest first, whose day range overlaps `day`..`dayTo`. */
+function overlappingTakings(ctx: WorkspaceContext, registerId: string, day: string, dayTo: string): { id: string; entry_id: string; day: string; day_to: string }[] {
   return ctx.store.db
     .prepare(
       `SELECT t.id, t.entry_id, t.day, t.day_to FROM cash_takings t
         WHERE t.workspace_id = ? AND t.register_id = ? AND t.day <= ? AND t.day_to >= ?
           AND NOT EXISTS (SELECT 1 FROM journal_entry r WHERE r.workspace_id = t.workspace_id AND r.reverses_entry_id = t.entry_id AND r.status = 'posted')
-        ORDER BY t.day, t.created_at, t.id LIMIT 1`,
+        ORDER BY t.day, t.created_at, t.id`,
     )
-    .get(ctx.workspaceId, registerId, dayTo, day) as { id: string; entry_id: string; day: string; day_to: string } | undefined;
+    .all(ctx.workspaceId, registerId, dayTo, day) as { id: string; entry_id: string; day: string; day_to: string }[];
 }
 
 /**
@@ -223,6 +232,9 @@ export function planTakings(ctx: WorkspaceContext, input: TakingsInput): Takings
     return err('invalid_input', { field: 'tenders', reason: `1 to ${TAKINGS_TENDERS_MAX} tenders` }) as Err;
   }
   if (input.text !== undefined && (typeof input.text !== 'string' || input.text.length > TEXT_MAX)) return err('invalid_input', { field: 'text', reason: `at most ${TEXT_MAX} characters` }) as Err;
+  if (input.sameDaySeen !== undefined && (!Array.isArray(input.sameDaySeen) || input.sameDaySeen.some((x) => typeof x !== 'string'))) {
+    return err('invalid_input', { field: 'sameDaySeen', reason: 'a list of takings ids' }) as Err;
+  }
   const register = resolveRegister(ctx, input.registerId);
   if (isRegisterRejection(register)) return register as Err;
   if (register.archived) return err('register_archived', { registerId: register.id }) as Err;
@@ -247,12 +259,21 @@ export function planTakings(ctx: WorkspaceContext, input: TakingsInput): Takings
   // ka-use-takings (cash.takings_same_day): takings already standing (not reversed) on this Kasse for an overlapping
   // day range would count the same turnover twice. warn (default) books with a warning naming the earlier takings
   // (two shifts on one Kasse are legitimate); refuse turns it away. A replay of the same key never reaches here.
-  const sameDay = overlappingTakings(ctx, register.id, input.day, dayTo);
+  const standing = overlappingTakings(ctx, register.id, input.day, dayTo);
+  const [sameDay] = standing;
   if (sameDay !== undefined) {
     if (cashSetting<string>(ctx, 'cash.takings_same_day') === 'refuse') {
       return err('takings_same_day', {
         registerId: register.id, day: input.day, dayTo, takingsId: sameDay.id, entryId: sameDay.entry_id, setting: 'cash.takings_same_day',
         reason: 'takings for this day already stand on this Kasse: correct them with reverse_entry on their entryId, then book the day again',
+      }) as Err;
+    }
+    const seen = input.sameDaySeen;
+    const unseen = seen === undefined ? [] : standing.filter((x) => !seen.includes(x.id));
+    if (unseen.length > 0) {
+      return err('takings_same_day_new', {
+        registerId: register.id, day: input.day, dayTo, takings: unseen.map((x) => ({ takingsId: x.id, entryId: x.entry_id, day: x.day, dayTo: x.day_to })),
+        reason: 'other takings of this day were booked on this Kasse meanwhile, nothing is booked: look at them, then send again with their ids in sameDaySeen if both stand',
       }) as Err;
     }
     warnings.push(
@@ -263,7 +284,7 @@ export function planTakings(ctx: WorkspaceContext, input: TakingsInput): Takings
   // The lines: a gross per VAT code, split once by the engine.
   const method = methodOn(ctx, dayTo).method;
   const saldoAccounts = (() => {
-    if (method !== 'saldo') return null;
+    if (!taxedByFlatRate(method)) return null;
     const g = generationOn(ctx, dayTo);
     if (g === null || g.activities.length === 0) return null;
     return new Set(g.activities.flatMap((a) => a.accounts.map((acc) => acc.accountId)));
@@ -367,6 +388,7 @@ export function planTakings(ctx: WorkspaceContext, input: TakingsInput): Takings
     netMinor: lines.reduce((s, l) => s + l.netMinor, 0),
     taxMinor: lines.reduce((s, l) => s + l.taxMinor, 0),
     vatMethod: method,
+    sameDayTakings: standing.map((x) => x.id),
     warnings,
   };
 }
@@ -403,6 +425,7 @@ export function previewCashTakings(ctx: WorkspaceContext, input: TakingsInput): 
     lines: plan.lines,
     tenders: plan.tenders,
     journalLines: journal,
+    sameDayTakings: plan.sameDayTakings,
     warnings: plan.warnings,
   });
 }
@@ -441,10 +464,11 @@ export function postCashTakings(outer: WorkspaceContext, input: TakingsInput): R
   if (!Array.isArray(files) || files.length > TAKINGS_FILES_MAX || files.some((f) => typeof f !== 'string' || f === '')) {
     return err('invalid_input', { field: 'fileIds', reason: `at most ${TAKINGS_FILES_MAX} file ids` });
   }
-  const plan = planTakings(ctx, input);
-  if (isErrValue(plan)) return plan;
   try {
     return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'post_cash_takings', () => {
+      // Planned under the write lock: takings another process books cannot come between the check of the day and the entry.
+      const plan = planTakings(ctx, input);
+      if (isErrValue(plan)) throw new TakingsAbort(plan);
       const register = ensureRegister(ctx, plan.register.id === 'default' ? undefined : plan.register.id);
       if (isRegisterRejection(register)) throw new TakingsAbort(register as Err);
       const eur = plan.tenders.some((t) => t.foreignMinor !== null) ? eurRegister(ctx) : null;
@@ -459,7 +483,7 @@ export function postCashTakings(outer: WorkspaceContext, input: TakingsInput): R
       if (vatAccount === undefined && plan.taxMinor !== 0) throw new TakingsAbort(err('vat_account_missing', { account: '2200' }) as Err);
       const lines = journalLinesOf(plan, (t) => accounts.get(t.position) as string, vatAccount ?? '');
       const description = (input.text?.trim() || (plan.spanDays > 1 ? `Tagesumsatz ${plan.day} bis ${plan.dayTo}` : `Tagesumsatz ${plan.day}`)).slice(0, TEXT_MAX);
-      const posted = postEntryInternalChecked(ctx, { date: plan.dayTo, description, lines, source: 'manual', idempotencyKey: key }, 'post_cash_takings_internal');
+      const posted = postEventInternalChecked(ctx, 'cash takings posted', { date: plan.dayTo, description, lines, source: 'manual', idempotencyKey: key }, 'post_cash_takings_internal');
       if (!posted.ok) throw new TakingsAbort(posted as Err);
       const id = ctx.ids.next('takings');
       const at = ctx.clock.now();

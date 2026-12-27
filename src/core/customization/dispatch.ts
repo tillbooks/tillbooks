@@ -3,10 +3,10 @@
  *
  * WHAT THIS MODULE IS, AND WHAT IT REFUSES TO BE. It owns the saved per-kind/per-locale outbound
  * message text, a pure preview that resolves one, and the append-only `dispatches` log the three
- * existing send verbs write through `recordDispatch`. It changes NO send semantics: `send_invoice`,
- * `send_dunning_run` and `quotes_send` keep their exact signatures, channels, P8 gates and P9
- * degradations, and in this pass they also keep their exact outbound bytes (spec §0 item 8a). The
- * log records what ACTUALLY left the workspace, never what a saved text would have said.
+ * existing send verbs write through `recordDispatch`. It changes no signature, channel, P8 gate or P9
+ * degradation of `send_invoice`, `send_dunning_run` and `quotes_send`. Since US-A11.24 the two that mail
+ * hand their transport the very message the preview resolves (`mailTextOf`): one resolution, so the
+ * preview, the digest a caller committed to, the mail and the log cannot differ.
  *
  * MONEY: none computed. `amount_total` / `overdue_total` arrive as already-resolved integer-Rappen
  * read-model values and are formatted once here for the resolved locale (the §4 never-re-derive
@@ -18,16 +18,23 @@
  * (prevention at the control, never a broken mail at send time).
  */
 
+import { createHash } from 'node:crypto';
+
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { getDocument } from '../sales/document.js';
 import { applySavedView } from './views.js';
 import { TEMPLATE_LOCALES } from './documentTemplates.js';
-import { dispatchDefaultText } from './dispatchDefaults.js';
+import { dispatchDefaultText, dunningDefaultSubject } from './dispatchDefaults.js';
+import { DISPATCH_READ_VERB } from './dispatchKinds.js';
+import type { DispatchLogKind } from './dispatchKinds.js';
+import { withheldCapability } from '../automation/disclosure.js';
+import { personsOwnAct } from '../access/contentAuthor.js';
 import { letterDateOf, addDaysIso } from '../dunning/reads.js';
 // Verkauf S1a (D232): the one erasure rule (a leaf module, no cycle with the sales core).
 import { documentContactOf, isContactErased } from '../sales/erasure.js';
+import { customerLocale } from '../sales/orderTexts.js';
 
 /** §H-ENUM: the three dispatchable kinds. `credit_note` is excluded by design (spec §10.3). */
 export const DISPATCH_TEXT_KINDS: readonly string[] = ['invoice', 'quote', 'dunning_run'];
@@ -256,7 +263,7 @@ function formatDateCh(iso: string | null): string {
 }
 
 /** The workspace's outbound sender name: the creditor profile's, else the workspace's own. */
-function companyNameOf(ctx: WorkspaceContext): string {
+export function companyNameOf(ctx: WorkspaceContext): string {
   const row = ctx.store.db
     .prepare('SELECT name, creditor_name FROM workspace WHERE id = ?')
     .get(ctx.workspaceId) as { name: string; creditor_name: string | null } | undefined;
@@ -277,7 +284,7 @@ function localeForContact(lang: string | null): string {
 }
 
 /** One resolved preview message (spec §10.2 US-G05.7). */
-interface PreviewMessage {
+export interface PreviewMessage {
   recipient: string | null;
   contactId: string | null;
   locale: string;
@@ -299,11 +306,12 @@ function messageFor(
   flags: readonly string[],
 ): PreviewMessage {
   const text = resolveDispatchText(ctx, documentKind, locale);
+  const subject = documentKind === 'dunning_run' && text.defaulted ? dunningDefaultSubject(text.locale, Number(values['dunning_level'])) : text.subject;
   return {
     recipient,
     contactId,
     locale: text.locale,
-    subject: renderDispatchTemplate(text.subject, values),
+    subject: renderDispatchTemplate(subject, values),
     body: renderDispatchTemplate(text.body, values),
     attachments,
     flags,
@@ -353,8 +361,60 @@ export interface DispatchPreviewInput {
  * the template resolves against MUSTER sample values (the editor's preview; `locale` picks the
  * slot, default de-CH). `flags` reuse the owning send verbs' OWN P9 names (`needs_customer_email`
  * per A11, `needs_email_transport` per A15), never a freshly minted synonym.
+ *
+ * A NAMED document is resolved only for a caller who may read it (`withheldByKind`, the send log's own rule).
+ * Everybody else gets `messages: []` and `withheld`, decided BEFORE any lookup, so an id that exists, one of
+ * another company and one that never was answer alike. An open answer carries no `withheld` at all: the field
+ * would enter `previewSha256` and turn every Vorschlag drafted before it stale.
  */
 export function dispatchPreview(ctx: WorkspaceContext, input: DispatchPreviewInput): Result {
+  return resolvePreview(ctx, input, withheldByKind(ctx));
+}
+
+/**
+ * The same resolution with nothing held back, for the send's OWN check of `expectPreviewSha256` (D213): it is
+ * compared inside the send and never answered, so a person who may approve or send but not read is not refused
+ * `preview_stale` over a book that did not move. Never wire this to a verb.
+ */
+export function dispatchPreviewForCommit(ctx: WorkspaceContext, input: DispatchPreviewInput): Result {
+  return resolvePreview(ctx, input, () => null);
+}
+
+/** The words of one mail and the language they are in. */
+export type MailText = Pick<PreviewMessage, 'subject' | 'body' | 'locale' | 'defaulted'> & {
+  /** The digest of the text before its variables were filled in; absent on an attempt from before US-A12.29. */
+  textDigest?: string;
+};
+
+/**
+ * What a send mails: the message its preview resolves for this document, or for this debtor of a run (US-A11.24). Null
+ * where the preview has none (a cancelled document, a debtor the run does not hold), and such a send leaves nothing.
+ */
+export function mailTextOf(ctx: WorkspaceContext, input: DispatchPreviewInput): MailText | null {
+  const preview = dispatchPreviewForCommit(ctx, input);
+  if (!preview.ok) return null;
+  const [m] = (preview as unknown as { messages: PreviewMessage[] }).messages;
+  if (m === undefined) return null;
+  const text = resolveDispatchText(ctx, input.documentKind, m.locale);
+  const textDigest = createHash('sha256').update(JSON.stringify([text.subject, text.body, text.locale])).digest('hex');
+  return { subject: m.subject, body: m.body, locale: m.locale, defaulted: m.defaulted, textDigest };
+}
+
+/**
+ * The saved texts a waiting send would mail, as saved (the pin of a Vorschlag to send, `vorschlagPin.ts`): the slot of
+ * each recipient's language that holds one. A slot on the built-in text has no row.
+ */
+export function savedMailTextsOf(ctx: WorkspaceContext, input: DispatchPreviewInput): Record<string, unknown>[] {
+  const preview = dispatchPreviewForCommit(ctx, input);
+  if (!preview.ok) return [];
+  const locales = new Set((preview as unknown as { messages: PreviewMessage[] }).messages.map((m) => m.locale));
+  return [...locales].sort().flatMap((locale) => {
+    const row = readText(ctx, input.documentKind, locale);
+    return row === undefined ? [] : [{ document_kind: row.document_kind, locale: row.locale, subject: row.subject, body: row.body }];
+  });
+}
+
+function resolvePreview(ctx: WorkspaceContext, input: DispatchPreviewInput, withheldFor: (kind: string) => string | null): Result {
   if (!KIND_SET.has(input.documentKind)) {
     return err('unknown_document_kind', { documentKind: input.documentKind, known: [...DISPATCH_TEXT_KINDS] });
   }
@@ -374,30 +434,34 @@ export function dispatchPreview(ctx: WorkspaceContext, input: DispatchPreviewInp
     });
   }
 
+  const withheld = withheldFor(input.documentKind);
   if (input.documentKind === 'dunning_run') {
     if (input.runId === undefined) return err('invalid_input', { field: 'runId', reason: 'a dunning_run preview needs a runId' });
+    if (withheld !== null) return ok({ messages: [], sample: false, withheld });
     return previewDunningRun(ctx, input.runId, input.contactId ?? null);
   }
   if (input.documentId === undefined) {
     return err('invalid_input', { field: 'documentId', reason: 'an invoice or quote preview needs a documentId' });
   }
+  if (withheld !== null) return ok({ messages: [], sample: false, withheld });
   return previewDocument(ctx, input.documentKind, input.documentId);
 }
 
-/** The locale and party names frozen at issue, or undefined for a draft or a `legacy_live` document. */
-function frozenPartiesOf(ctx: WorkspaceContext, documentId: string): { debtorLang: string | null; debtorName: string | null; creditorName: string | null } | undefined {
+/** The language of the frozen paper and the party names on it, or undefined for a draft or a `legacy_live` document. */
+function frozenPartiesOf(ctx: WorkspaceContext, documentId: string): { locale: string | null; debtorName: string | null; creditorName: string | null } | undefined {
   const row = ctx.store.db
     .prepare('SELECT payload_json FROM document_snapshot WHERE workspace_id = ? AND document_id = ?')
     .get(ctx.workspaceId, documentId) as { payload_json: string } | undefined;
   if (row === undefined) return undefined;
-  const snap = JSON.parse(row.payload_json) as { debtor: { name: string; lang?: string | null } | null; creditor: { name: string | null } };
+  const snap = JSON.parse(row.payload_json) as { debtor: { name: string; lang?: string | null } | null; creditor: { name: string | null }; sheet?: { locale: string } };
   // The one erasure rule (security review, 23.11.2026; critic minor 13): the document's CURRENT contact, followed
   // along its merge chain. An erased debtor's frozen name and language never reach a mail or a preview: the
   // debtor part falls back to the live (anonymised) contact. The creditor name is the creditor's own data.
   if (isContactErased(ctx, documentContactOf(ctx, documentId))) {
-    return { debtorLang: null, debtorName: null, creditorName: snap.creditor.name };
+    return { locale: null, debtorName: null, creditorName: snap.creditor.name };
   }
-  return { debtorLang: snap.debtor?.lang ?? null, debtorName: snap.debtor?.name ?? null, creditorName: snap.creditor.name };
+  // A version 1 snapshot has no sheet: the debtor's language, as before.
+  return { locale: snap.sheet?.locale ?? snap.debtor?.lang ?? null, debtorName: snap.debtor?.name ?? null, creditorName: snap.creditor.name };
 }
 
 function previewDocument(ctx: WorkspaceContext, documentKind: string, documentId: string): Result {
@@ -406,6 +470,7 @@ function previewDocument(ctx: WorkspaceContext, documentKind: string, documentId
   const document = (view as unknown as {
     document: {
       type: string;
+      status: string;
       number: string | null;
       contactId: string | null;
       currency: string;
@@ -416,11 +481,14 @@ function previewDocument(ctx: WorkspaceContext, documentKind: string, documentId
   if (document.type !== documentKind) {
     return err('kind_mismatch', { documentId, expected: documentKind, actual: document.type });
   }
+  // US-A11.23: a cancelled document is never sent, so there is no mail to show (its text would still ask for money).
+  if (document.status === 'cancelled') return ok({ messages: [], sample: false, refused: 'document_cancelled' });
   const contact = contactOf(ctx, document.contactId);
   // Verkauf S1a (D232, A10 US-A10.6): an issued invoice's mail speaks the language, and names the parties, it
   // was issued with: read from its `document_snapshot` (raw, so this module takes no import of the sales core).
   const frozen = frozenPartiesOf(ctx, documentId);
-  const locale = localeForContact(frozen !== undefined && frozen.debtorName !== null ? frozen.debtorLang : contact.lang);
+  // A paper that is not frozen speaks the language its sheet is drawn in (`customerLocale`), so the mail does too.
+  const locale = frozen !== undefined && frozen.debtorName !== null ? localeForContact(frozen.locale) : customerLocale(ctx, document.contactId, 'invoice');
   const values: Record<string, string> = {
     contact_name: frozen?.debtorName ?? contact.name,
     company_name: frozen?.creditorName ?? companyNameOf(ctx),
@@ -463,23 +531,25 @@ function payByDateOf(
 
 function previewDunningRun(ctx: WorkspaceContext, runId: string, onlyContactId: string | null): Result {
   const run = ctx.store.db
-    .prepare('SELECT id, run_date FROM dunning_run WHERE workspace_id = ? AND id = ?')
-    .get(ctx.workspaceId, runId) as { id: string; run_date: string } | undefined;
+    .prepare('SELECT id, run_date, status FROM dunning_run WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, runId) as { id: string; run_date: string; status: string } | undefined;
   if (run === undefined) return err('not_found', { runId });
   const items = ctx.store.db
     .prepare(
-      `SELECT debtor_id, level, overdue_minor, number, document_id, deadline_days
-         FROM dunning_item WHERE workspace_id = ? AND run_id = ? ORDER BY debtor_id`,
+      `SELECT debtor_id, level, currency, overdue_minor, fee_minor, demanded_fee_minor, number, document_id, deadline_days
+         FROM dunning_item WHERE workspace_id = ? AND run_id = ? ORDER BY debtor_id, due_date, number`,
     )
     .all(ctx.workspaceId, runId) as {
     debtor_id: string;
     level: number;
+    currency: string;
     overdue_minor: number;
+    fee_minor: number;
+    demanded_fee_minor: number;
     number: string | null;
     document_id: string;
     deadline_days: number | null;
   }[];
-  const currency = baseCurrencyOf(ctx);
   const byDebtor = new Map<string, typeof items>();
   for (const item of items) {
     if (onlyContactId !== null && item.debtor_id !== onlyContactId) continue;
@@ -491,15 +561,19 @@ function previewDunningRun(ctx: WorkspaceContext, runId: string, onlyContactId: 
   for (const [debtorId, group] of byDebtor) {
     const contact = contactOf(ctx, debtorId);
     const locale = localeForContact(contact.lang);
+    // US-A15.35: the total the letter asks for (`renderDunningPdf`), this letter's own fee included, one figure per currency
+    // in the letter's order. A proposal has frozen no fee yet, so the planned one stands in, as in the run's own view.
+    const totals = new Map<string, number>();
+    for (const i of group) {
+      const fee = run.status === 'proposed' ? i.fee_minor : i.demanded_fee_minor;
+      totals.set(i.currency, (totals.get(i.currency) ?? 0) + i.overdue_minor + fee);
+    }
     const values: Record<string, string> = {
       contact_name: contact.name,
       company_name: companyNameOf(ctx),
-      currency,
+      currency: [...totals.keys()].join(', '),
       dunning_level: String(Math.max(...group.map((i) => i.level))),
-      overdue_total: formatMoneyMinor(
-        group.reduce((sum, i) => sum + i.overdue_minor, 0),
-        currency,
-      ),
+      overdue_total: [...totals].map(([currency, minor]) => formatMoneyMinor(minor, currency)).join(', '),
       invoice_numbers: group.map((i) => i.number ?? i.document_id).join(', '),
       run_date: formatDateCh(run.run_date),
       pay_by_date: payByDateOf(ctx, run, debtorId, group),
@@ -511,15 +585,13 @@ function previewDunningRun(ctx: WorkspaceContext, runId: string, onlyContactId: 
   return ok({ messages, sample: false });
 }
 
-function baseCurrencyOf(ctx: WorkspaceContext): string {
-  const row = ctx.store.db
-    .prepare('SELECT base_currency FROM workspace WHERE id = ?')
-    .get(ctx.workspaceId) as { base_currency: string | null } | undefined;
-  return row?.base_currency ?? 'CHF';
+/** The words of a mail as its log row records them. */
+export function loggedMail(mail: MailText): Pick<RecordDispatchInput, 'locale' | 'subjectResolved' | 'bodyResolved' | 'defaulted' | 'textDigest'> {
+  return { locale: mail.locale, subjectResolved: mail.subject, bodyResolved: mail.body, defaulted: mail.defaulted, textDigest: mail.textDigest };
 }
 
 export interface RecordDispatchInput {
-  documentKind: string;
+  documentKind: DispatchLogKind;
   documentId?: string;
   dunningRunId?: string;
   contactId?: string | null;
@@ -531,6 +603,9 @@ export interface RecordDispatchInput {
   defaulted: boolean;
   outcome: string;
   degradeReason?: string | null;
+  textDigest?: string | undefined;
+  /** US-A12.29: a Serie sent it by itself, in the name of the person who switched that on. */
+  byRun?: boolean;
 }
 
 /**
@@ -560,8 +635,8 @@ function insertDispatch(ctx: WorkspaceContext, input: RecordDispatchInput): void
       `INSERT INTO dispatches
          (id, workspace_id, document_kind, document_id, dunning_run_id, contact_id, recipient_email,
           channel, locale, subject_resolved, body_resolved, dispatch_text_defaulted, outcome,
-          degrade_reason, actor, sent_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          degrade_reason, actor, by_person, text_digest, sent_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       ctx.ids.next('dsp'),
@@ -579,8 +654,30 @@ function insertDispatch(ctx: WorkspaceContext, input: RecordDispatchInput): void
       input.outcome,
       input.degradeReason ?? null,
       ctx.actor,
+      input.outcome === 'sent' && input.byRun !== true && personsOwnAct(ctx) ? 1 : null,
+      input.outcome === 'sent' ? (input.textDigest ?? null) : null,
       ctx.clock.now(),
     );
+}
+
+export interface SentMail {
+  to: string | null;
+  subject: string;
+  body: string;
+  textDigest: string | null;
+}
+
+/** The mail a sent invoice left with, where a person sent it themselves or approved that very mail; null otherwise. `anyone` leaves the person aside. */
+export function sentByAPerson(ctx: WorkspaceContext, documentId: string, anyone = false): SentMail | null {
+  return (
+    (ctx.store.db
+      .prepare(
+        `SELECT recipient_email AS "to", subject_resolved AS subject, body_resolved AS body, text_digest AS textDigest FROM dispatches
+          WHERE workspace_id = ? AND document_kind = 'invoice' AND document_id = ? AND outcome = 'sent' AND (by_person = 1 OR ?)
+          ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(ctx.workspaceId, documentId, anyone ? 1 : 0) as SentMail | undefined) ?? null
+  );
 }
 
 interface DispatchRow {
@@ -602,21 +699,58 @@ interface DispatchRow {
   sent_at: string;
 }
 
-function mapDispatch(row: DispatchRow): Record<string, unknown> {
+/** A log row with the words a person reads it by, resolved live from this workspace's own tables. */
+interface DispatchListRow extends DispatchRow {
+  contact_name: string | null;
+  document_number: string | null;
+  dunning_run_date: string | null;
+}
+
+/**
+ * The right a caller lacks to read what a row names, per kind: the right of the document's own read verb
+ * (`DISPATCH_READ_VERB`), asked of A24. The log itself opens with `read_master_data`, so without this a seat that
+ * is refused every invoice would read each one's number here. A kind this build does not know stays closed for
+ * everybody (`unknown_kind`): no right is named, because none is known to open it. The two previews
+ * (`dispatchPreview`, `previewDocumentTemplate`) ask here too, so log and preview cannot disagree.
+ */
+export function withheldByKind(ctx: WorkspaceContext): (kind: string) => string | null {
+  const known = new Map<string, string | null>();
+  return (kind) => {
+    let missing = known.get(kind);
+    if (missing === undefined) {
+      missing = Object.hasOwn(DISPATCH_READ_VERB, kind)
+        ? (withheldCapability(ctx, DISPATCH_READ_VERB[kind as DispatchLogKind], {}) ?? null)
+        : 'unknown_kind';
+      known.set(kind, missing);
+    }
+    return missing;
+  };
+}
+
+function mapDispatch(row: DispatchListRow, withheld: string | null): Record<string, unknown> {
   return {
     dispatchId: row.id,
     documentKind: row.document_kind,
     documentId: row.document_id,
     dunningRunId: row.dunning_run_id,
     contactId: row.contact_id,
+    // Who and what, in words: the contact's name as it stands today (an erased contact stays erased), the
+    // document's number, the run's day. Null where the row names none.
+    contactName: row.contact_name,
+    documentNumber: withheld === null ? row.document_number : null,
+    dunningRunDate: withheld === null ? row.dunning_run_date : null,
     recipientEmail: row.recipient_email,
     channel: row.channel,
     locale: row.locale,
-    subjectResolved: row.subject_resolved,
-    bodyResolved: row.body_resolved,
+    // The mail's own words carry the number too («Rechnung R-2026-0001»), so they follow the same right.
+    subjectResolved: withheld === null ? row.subject_resolved : null,
+    bodyResolved: withheld === null ? row.body_resolved : null,
+    // The right this caller lacks to read the document (or `unknown_kind`); null when nothing is held back.
+    withheld,
     dispatchTextDefaulted: row.dispatch_text_defaulted === 1,
     outcome: row.outcome,
-    degradeReason: row.degrade_reason,
+    // Why it did not go can tell what the document says (`settled_since_issue`: it was paid), so it follows too.
+    degradeReason: withheld === null ? row.degrade_reason : null,
     actor: row.actor,
     // ISO timestamp, machine-neutral per P11: the GUI formats, the wire does not.
     sentAt: row.sent_at,
@@ -656,14 +790,18 @@ export function listDispatches(ctx: WorkspaceContext, input: ListDispatchesInput
   }
   const rows = ctx.store.db
     .prepare(
-      `SELECT * FROM dispatches
-        WHERE workspace_id = ?
-          AND (? IS NULL OR document_kind = ?)
-          AND (? IS NULL OR contact_id = ?)
-          AND (? IS NULL OR outcome = ?)
-          AND (? IS NULL OR sent_at >= ?)
-          AND (? IS NULL OR sent_at <= ?)
-        ORDER BY sent_at DESC, id DESC`,
+      `SELECT d.*, c.name AS contact_name, doc.number AS document_number, run.run_date AS dunning_run_date
+         FROM dispatches d
+         LEFT JOIN contact c ON c.workspace_id = d.workspace_id AND c.id = d.contact_id
+         LEFT JOIN document doc ON doc.workspace_id = d.workspace_id AND doc.id = d.document_id
+         LEFT JOIN dunning_run run ON run.workspace_id = d.workspace_id AND run.id = d.dunning_run_id
+        WHERE d.workspace_id = ?
+          AND (? IS NULL OR d.document_kind = ?)
+          AND (? IS NULL OR d.contact_id = ?)
+          AND (? IS NULL OR d.outcome = ?)
+          AND (? IS NULL OR d.sent_at >= ?)
+          AND (? IS NULL OR d.sent_at <= ?)
+        ORDER BY d.sent_at DESC, d.id DESC`,
     )
     .all(
       ctx.workspaceId,
@@ -678,9 +816,10 @@ export function listDispatches(ctx: WorkspaceContext, input: ListDispatchesInput
       filter.to ?? null,
       // An inclusive day upper bound: a bare date must cover that whole day's timestamps.
       filter.to !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(filter.to) ? `${filter.to}T23:59:59.999Z` : (filter.to ?? null),
-    ) as DispatchRow[];
+    ) as DispatchListRow[];
   const texts = ctx.store.db
     .prepare('SELECT * FROM dispatch_texts WHERE workspace_id = ? ORDER BY document_kind, locale')
     .all(ctx.workspaceId) as DispatchTextRow[];
-  return ok({ dispatches: rows.map(mapDispatch), texts: texts.map(mapText) });
+  const withheldFor = withheldByKind(ctx);
+  return ok({ dispatches: rows.map((row) => mapDispatch(row, withheldFor(row.document_kind))), texts: texts.map(mapText) });
 }

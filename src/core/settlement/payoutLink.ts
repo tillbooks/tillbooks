@@ -28,12 +28,18 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { baseCurrencyOf } from '../fx/rates.js';
-import { readStoredTemplate } from './template.js';
+import { clearingOn } from './clearingDays.js';
+import { PAYOUT_MATCH_DAYS } from './revenueAccounts.js';
 import { refsOf } from './source.js';
 import { isTestEvent } from './flags.js';
+import { producerTextFor } from './entryText.js';
+import { readingRefsOf } from './readingKeys.js';
+import { ReadingBook } from './readings.js';
+import { getSetting } from '../settings/settings.js';
+import { payoutAnswerOf } from './payoutPairs.js';
+import type { PayoutFound } from './payoutPairs.js';
 
-/** How many days a payout's arrival day may lie from the bank line's booking date. */
-export const PAYOUT_MATCH_DAYS = 3;
+export { PAYOUT_MATCH_DAYS };
 
 const PAYOUT_KINDS = ['bank_payout', 'bank_payout_summary'];
 
@@ -73,6 +79,8 @@ export interface CompositionEvent {
    * payout's part in the Studio and is never booked and never part of a plan's digest.
    */
   description: string | null;
+  /** Present (true) only when the event HAS words this reader may not see: they can name the payer (`entryText.ts`). */
+  descriptionHidden?: true;
   /** True when the event states another payoutId too (it appears in both compositions). */
   conflict: boolean;
 }
@@ -113,7 +121,7 @@ function strRef(refs: Record<string, unknown> | null, key: string): string | nul
   return typeof v === 'string' && v.length > 0 ? v.slice(0, 200) : null;
 }
 
-function compositionEvent(r: FeedEventRow, test: boolean, conflict: boolean): CompositionEvent {
+function compositionEvent(r: FeedEventRow, test: boolean, conflict: boolean, words: ReturnType<typeof producerTextFor>): CompositionEvent {
   const refs = refsOf(r.refs_json);
   return {
     eventId: r.event_id,
@@ -126,7 +134,7 @@ function compositionEvent(r: FeedEventRow, test: boolean, conflict: boolean): Co
     test,
     coachVatRegistered: boolRef(refs, 'coachVatRegistered'),
     invoiceNumber: strRef(refs, 'invoiceNumber'),
-    description: typeof r.description === 'string' && r.description.length > 0 ? r.description : null,
+    ...words(r.description),
     conflict,
   };
 }
@@ -169,9 +177,10 @@ export function compositionOf(ctx: WorkspaceContext, payout: FeedEventRow): Payo
           )
           .all(ctx.workspaceId, payout.source_system, payout.source_processor, ...refs) as FeedEventRow[]);
   const mine = new Set(refs);
+  const words = producerTextFor(ctx);
   const events = rows.map((r) => {
     const stated = statedPayoutRefsOf(ctx, r.source_system, r.source_processor, r.event_id);
-    return compositionEvent(r, isTestEvent(ctx, r.source_system, r.source_processor, r.event_id), stated.some((x) => !mine.has(x)));
+    return compositionEvent(r, isTestEvent(ctx, r.source_system, r.source_processor, r.event_id), stated.some((x) => !mine.has(x)), words);
   });
   const sumMinor = events.reduce((s, e) => s + e.amountMinor, 0);
   const byKind: Record<string, { events: number; amountMinor: number }> = {};
@@ -187,7 +196,7 @@ export function compositionOf(ctx: WorkspaceContext, payout: FeedEventRow): Payo
 
 /**
  * The observed payouts a bank line can be: same amount (sign turned), arrival within `PAYOUT_MATCH_DAYS`
- * days, of a source whose template books on `clearingAccountId` (every source with a template when it is
+ * days, of a source whose clearing account on the line's day is `clearingAccountId` (every source with a template when it is
  * null). Nearest first.
  */
 export function payoutsMatching(
@@ -209,13 +218,32 @@ export function payoutsMatching(
     const distance = daysApart(row.day, line.day);
     if (distance > PAYOUT_MATCH_DAYS) continue;
     const key = JSON.stringify([row.source_system, row.source_processor]);
-    if (!clearingOf.has(key)) clearingOf.set(key, readStoredTemplate(ctx, row.source_system, row.source_processor)?.template.clearingAccountId ?? null);
+    if (!clearingOf.has(key)) clearingOf.set(key, clearingOn(ctx, row.source_system, row.source_processor, line.day));
     const clearing = clearingOf.get(key) ?? null;
     if (clearing === null) continue;
     if (clearingAccountId !== null && clearing !== clearingAccountId) continue;
     out.push({ row, clearingAccountId: clearing, dayDistance: distance });
   }
-  return out.sort((a, b) => a.dayDistance - b.dayDistance || a.row.rowid - b.row.rowid);
+  return countingFirst(ctx, out).sort((a, b) => a.dayDistance - b.dayDistance || a.row.rowid - b.row.rowid);
+}
+
+/**
+ * A43 §2a: one source read in two ways shows one payout twice, and two matches would take the proposal away. A payout
+ * whose reading does not count on its day, or nobody has said so, is offered only where no counting one matches.
+ */
+function countingFirst<T extends { row: FeedEventRow }>(ctx: WorkspaceContext, found: T[]): T[] {
+  if (found.length < 2) return found;
+  const books = new Map<string, ReadingBook>();
+  const counts = new Map(
+    found.map((m) => {
+      const key = JSON.stringify([m.row.source_system, m.row.source_processor]);
+      const book = books.get(key) ?? new ReadingBook(ctx, m.row.source_system, m.row.source_processor);
+      books.set(key, book);
+      return [m, { key, yes: !book.hold || book.counts(book.keys.of(readingRefsOf(m.row.refs_json)), m.row.day) === true }];
+    }),
+  );
+  const sure = new Set([...counts.values()].filter((c) => c.yes).map((c) => c.key));
+  return found.filter((m) => counts.get(m)?.yes === true || !sure.has(counts.get(m)?.key as string));
 }
 
 interface BankLineRow {
@@ -235,6 +263,20 @@ export type SettlementPayoutForBankLineOk = {
   day: string;
   match: 'none' | 'one' | 'several';
   matches: PayoutMatch[];
+  /**
+   * A42 section 19, how `match` was reached: `fixed` (the line was booked with this payout), `one` (the pairing answers
+   * it), `pick` (a person picks among `matches`, which can hold a single payout), `no_payout` (a person said so), `none`.
+   * Under `settlement.book_with_bank_line` = `transfer_only` no pairing is asked: `days` (amount and days alone).
+   */
+  answer: 'none' | 'no_payout' | 'fixed' | 'one' | 'pick' | 'days';
+  /** Why a person picks (`payoutPairs.ts`, `PICK_REASONS`), else null. */
+  pickReason: string | null;
+  /** With `one`: how many other free payouts the line itself matches. Above 0 the proposal waits for a look. */
+  alike: number;  /**
+   * With `no_payout`: the payouts the line would be offered if the person took the answer back (nearest first), so a
+   * chooser can show them beside the answer. Empty for every other answer.
+   */
+  offered: PayoutMatch[];
 };
 
 /** The bank line's day: its booking date, else its value date, else the day it was imported. */
@@ -260,11 +302,27 @@ export function settlementPayoutForBankLine(ctx: WorkspaceContext, input: { bank
   if (row === undefined) return err('not_found', { entity: 'bank_txn', id: input.bankTxnId });
   const day = lineDay(row);
   const direction = row.credit_debit === 'CRDT' ? 'in' : 'out';
-  const found =
-    direction === 'in' && row.currency === baseCurrencyOf(ctx)
-      ? payoutsMatching(ctx, { amountMinor: row.amount_minor, day }, typeof input.clearingAccountId === 'string' ? input.clearingAccountId : null)
-      : [];
-  const matches: PayoutMatch[] = found.map((f) => ({
+  const clearing = typeof input.clearingAccountId === 'string' ? input.clearingAccountId : null;
+  let found: PayoutFound[] = [];
+  let answer: SettlementPayoutForBankLineOk['answer'] = 'none';
+  let pickReason: string | null = null;
+  let alike = 0;
+  if (direction === 'in' && row.currency === baseCurrencyOf(ctx)) {
+    if (getSetting<string>(ctx, 'settlement.book_with_bank_line') === 'transfer_only') {
+      found = payoutsMatching(ctx, { amountMinor: row.amount_minor, day }, clearing);
+      answer = found.length === 0 ? 'none' : 'days';
+    } else {
+      const a = payoutAnswerOf(ctx, row.id, { clearingAccountId: clearing });
+      answer = a.kind;
+      if (a.kind === 'fixed' || a.kind === 'one') found = [a.match];
+      if (a.kind === 'one') alike = a.alike;
+      if (a.kind === 'pick') {
+        found = a.candidates;
+        pickReason = a.why;
+      }
+    }
+  }
+  const view = (f: PayoutFound): PayoutMatch => ({
     system: f.row.source_system,
     processor: f.row.source_processor,
     clearingAccountId: f.clearingAccountId,
@@ -274,14 +332,25 @@ export function settlementPayoutForBankLine(ctx: WorkspaceContext, input: { bank
     amountMinor: f.row.amount_minor,
     dayDistance: f.dayDistance,
     composition: compositionOf(ctx, f.row),
-  }));
+  });
+  const matches: PayoutMatch[] = found.map(view);
+  let offered: PayoutMatch[] = [];
+  if (answer === 'no_payout') {
+    const asked = payoutAnswerOf(ctx, row.id, { clearingAccountId: clearing, asIfAsked: true });
+    offered = asked.kind === 'one' || asked.kind === 'pick' ? asked.candidates.map(view) : [];
+  }
   return ok<SettlementPayoutForBankLineOk>({
     bankTxnId: row.id,
     direction,
     amountMinor: row.amount_minor,
     day,
-    match: matches.length === 0 ? 'none' : matches.length === 1 ? 'one' : 'several',
+    // A pick is never `one`, also where it offers a single payout: a caller proposes a booking only on `one`.
+    match: matches.length === 0 ? 'none' : answer === 'pick' || matches.length > 1 ? 'several' : 'one',
     matches,
+    answer,
+    pickReason,
+    alike,
+    offered,
   });
 }
 

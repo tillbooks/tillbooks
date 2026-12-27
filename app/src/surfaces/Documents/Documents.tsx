@@ -16,17 +16,23 @@
  * engine's own base-currency total where a posting stamped one. The client sums and rounds nothing.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT, formatMoney, formatDate } from '../../i18n';
+import { useT, formatDate, formatMoney } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { PageViewMenu } from '../../components/PageViewMenu';
+import { cut, moreOf, NarrowHeads, NarrowList, SetFacets, useNoHeads, useTableList, type TableColumn } from '../../components/TableList';
+import { DocumentNumber } from './DocumentNumber';
+import { LAYOUT_PREF } from './editorLayout';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied } from '../../components/states';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
+import { SignedAmount } from '../../components/SignedAmount';
 import { Status } from '../../components/Status';
 import { useCan, CAP } from '../../lib/capabilities';
 import { ConfirmDialog } from '../Accounts/ConfirmDialog';
@@ -36,18 +42,30 @@ import {
   documentStatusKind,
   idemKey,
   postedBaseFigures,
+  totalIsNet,
   statusKey,
   typeKey,
   type DocumentAction,
   type DocumentDto,
   type DocumentType,
 } from './model';
+import { OFFER_KIND } from './page/offer';
 import { bookToday } from '../../lib/bookDay';
+import { documentHref } from '../../lib/addresses';
 
 interface Contact {
   id: string;
   name: string;
 }
+
+const documentKey = (doc: { id: string }): string => doc.id;
+/** An offer has the words and the sign of its own list and page here too. */
+/** An offer whose last day is over reads so before the night's run has written it. */
+const offerState = (doc: Pick<DocumentDto, 'status' | 'expired'>): string => (doc.expired === true ? 'expired' : doc.status);
+const stateKey = (doc: Pick<DocumentDto, 'type' | 'status' | 'expired'>): string => (doc.type === 'quote' ? `quotes.status.${offerState(doc)}` : statusKey(doc.status));
+/** The gear of the list, as the offers have it: where a document is written, and the list's columns. */
+const LIST_PREFS = [LAYOUT_PREF];
+const NO_FACETS: FilterFacet[] = [];
 
 type TypeFilter = DocumentType | 'all';
 
@@ -57,9 +75,10 @@ function asArray<T>(value: unknown): T[] {
 
 /** INV-4: overdue is derived at read time (due date passed, not settled/cancelled), never stored. */
 function isOverdue(doc: DocumentDto): boolean {
-  if (doc.dueDate === null) return false;
+  const due = doc.effectiveDueDate ?? doc.dueDate;
+  if (due === null) return false;
   if (doc.status === 'settled' || doc.status === 'cancelled' || doc.status === 'draft') return false;
-  return doc.dueDate < bookToday();
+  return due < bookToday();
 }
 
 /** The terminal states that carry no money forward; the row reads a step quieter (a lightness cue,
@@ -71,7 +90,7 @@ export function Documents() {
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   /**
    * THE PADLOCK (A24, F5 retrofit). Creating, editing and every list-reachable transition of a
    * document gates on `issue` (the engine's rule for `transition_document` reads the target and
@@ -164,41 +183,42 @@ export function Documents() {
     else void load();
   }
 
-  const columns = useMemo<DataTableColumn<DocumentDto>[]>(
+  const columns = useMemo<TableColumn<DocumentDto>[]>(
     () => [
       {
         key: 'number',
         header: t('document.column.number'),
+        blankLabel: t('document.draftNumber'),
+        name: true,
         // The row header, and the row's opener through DataTable's `rowHref` (K-21): a real link in
         // the text ink at 500 (K-12), never the accent on every row, and the whole row follows it.
-        rowHeader: true,
-        render: (doc) => <span className="t-num">{doc.number ?? t('document.draftNumber')}</span>,
+        render: (doc) => <DocumentNumber number={doc.number} type={doc.type} />,
       },
-      { key: 'type', header: t('document.column.type'), render: (doc) => t(typeKey(doc.type)) },
-      {
-        key: 'customer',
-        header: t('document.column.customer'),
-        render: (doc) => contactName(doc.contactId),
-      },
-      {
-        key: 'date',
-        header: t('document.column.date'),
-        render: (doc) => (doc.issueDate !== null ? formatDate(doc.issueDate) : ''),
-      },
+      // The number's prefix names the kind already (R, O, AB): it goes before the names are crowded.
+      { key: 'type', header: t('document.column.type'), kind: 'category', value: (doc) => t(typeKey(doc.type)) },
+      { key: 'customer', header: t('document.column.customer'), name: true, fill: true, value: (doc) => contactName(doc.contactId) },
+      { key: 'issueDate', header: t('document.column.date'), kind: 'date', render: (doc) => (doc.issueDate === null ? null : <DayCell day={doc.issueDate} />) },
       {
         key: 'total',
         header: t('document.column.total'),
-        numeric: true,
+        kind: 'amount',
+        value: (doc) => ({ minor: doc.totalMinor, currency: doc.currency }),
         render: (doc) => <TotalCell doc={doc} />,
       },
-      {
-        key: 'status',
-        header: t('document.column.status'),
-        render: (doc) => <StatusCell doc={doc} />,
-      },
+      { key: 'status', header: t('document.column.status'), kind: 'status', value: (doc) => t(stateKey(doc)), render: (doc) => <StatusCell doc={doc} /> },
     ],
     [t, contactName],
   );
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback((doc: DocumentDto) => needle === '' || `${doc.number ?? ''} ${contactName(doc.contactId)}`.toLowerCase().includes(needle), [needle, contactName]);
+  const loads = useMemo(() => cut({ truncated: truncation !== null, total: truncation?.total ?? null }), [truncation]);
+  const list = useTableList<DocumentDto>({ id: 'documents', columns, rows: documents, rowKey: documentKey, loads, keep });
+
+  // A link that names a kind shows that kind, whatever the head's own funnel still holds from last time.
+  const { setFilter } = list.view;
+  useEffect(() => {
+    if (typeFilter !== 'all') setFilter('type', '');
+  }, [typeFilter, setFilter]);
 
   if (workspaceId === null) {
     return (
@@ -219,14 +239,9 @@ export function Documents() {
   }
 
   const hasType = typeFilter !== 'all';
-  const needle = search.trim().toLowerCase();
-  const shown =
-    needle === ''
-      ? documents
-      : documents.filter((doc) =>
-          `${doc.number ?? ''} ${contactName(doc.contactId)}`.toLowerCase().includes(needle),
-        );
-  const facets: FilterFacet[] = [
+  // The column's own funnel narrows the rows that are here. The facet asks the engine: it is there for a link that names a
+  // kind, where not every document came, and where the heads have no funnels.
+  const typeFacet: FilterFacet[] = [
     {
       key: 'type',
       label: t('document.column.type'),
@@ -235,11 +250,13 @@ export function Documents() {
       onChange: (value) => setType(value === null ? 'all' : (DOCUMENT_TYPES.find((type) => type === value) ?? 'all')),
     },
   ];
+  const offered = hasType || truncation !== null || !list.view.enabled ? typeFacet : NO_FACETS;
+  const more = list.view.enabled ? moreOf(offered) : [];
   const clearFilters = () => {
     setSearch('');
     setType('all');
   };
-  const emptyState = hasType || needle !== '' ? (
+  const emptyState = hasType ? (
     <EmptyState
       title={t('document.noMatch')}
       hint={t('document.noMatchHint')}
@@ -248,7 +265,7 @@ export function Documents() {
   ) : (
     <EmptyState
       title={t('document.empty')}
-      hint={t('document.emptyHint')}
+      hint=""
       {...(canIssue
         ? { action: { label: t('document.new'), onClick: () => navigate('/documents/new') } }
         : {})}
@@ -259,14 +276,17 @@ export function Documents() {
     <div className="documents">
       <SurfaceHeader
         title={t('document.title')}
-        count={loading || error !== null ? undefined : shown.length}
+        {...(loading || error !== null ? {} : list.count)}
         help={<SurfaceHelp surface="Documents" />}
         actions={
-          canIssue ? (
-            <button type="button" className="btn btn--primary" onClick={() => navigate('/documents/new')}>
-              {t('document.new')}
-            </button>
-          ) : undefined
+          <>
+            <PageViewMenu keys={LIST_PREFS} allHref="/my-settings?area=documents" />
+            {canIssue && (
+              <button type="button" className="btn btn--primary" onClick={() => navigate('/documents/new')}>
+                {t('document.new')}
+              </button>
+            )}
+          </>
         }
       />
 
@@ -277,46 +297,44 @@ export function Documents() {
         searchPlaceholder={t('document.search')}
         onClear={clearFilters}
         clearLabel={t('document.clearFilters')}
-        facets={facets}
-      />
+        active={search.trim() !== '' || (hasType && !list.view.enabled)}
+        facets={list.view.enabled ? NO_FACETS : offered}
+      >
+        <NarrowHeads view={list.view} more={more} />
+        {list.view.enabled && <SetFacets facets={offered} />}
+      </FilterBar>
 
       <div className="documents-panel">
         {rowError !== null && <ErrorBanner error={rowError} />}
 
-        {truncation !== null && (
-          <p className="documents-truncated" role="status">
-            {t('document.truncatedNotice', { ceiling: truncation.ceiling, total: truncation.total })}{' '}
-            {t('document.truncatedHint')}
-          </p>
-        )}
-
-        <DataTable
-          columns={columns}
-          rows={shown}
-          rowKey={(doc) => doc.id}
-          caption={t('document.title')}
-          loading={loading}
-          {...(error !== null ? { error } : {})}
-          onRetry={() => void load()}
-          emptyState={emptyState}
-          rowHref={(doc) => `/documents/${doc.id}`}
-          // Only the destructive row action (delete a draft / storno a posted document) belongs in the
-          // overflow (M25); the forward steps live on the document's own detail surface.
-          rowActions={(doc) => {
-            const danger = documentActions(doc).overflow.find((a) => a.danger === true);
-            return !canIssue || danger === undefined
-              ? []
-              : [{ key: 'danger', label: t(danger.labelKey), onSelect: () => setConfirm({ doc, action: danger }), danger: true }];
-          }}
-          rowActionsLabel={(doc) => t('document.rowActions', { name: doc.number ?? t('document.draftNumber') })}
-          rowClassName={(doc) =>
-            doc.status === 'draft'
-              ? 'documents-row--draft'
-              : VOID_STATES.has(doc.status)
-                ? 'documents-row--void'
-                : undefined
-          }
-        />
+        <NarrowList room={1020} least={924} view={list.view} more={more}>
+          <DataTable
+            list={list}
+            moreFilters={more}
+            caption={t('document.title')}
+            loading={loading}
+            {...(error !== null ? { error } : {})}
+            onRetry={() => void load()}
+            emptyState={emptyState}
+            rowHref={(doc) => documentHref(doc.id)}
+            // Only the destructive row action (delete a draft / storno a posted document) belongs in the
+            // overflow (M25); the forward steps live on the document's own detail surface.
+            rowActions={(doc) => {
+              const danger = documentActions(doc).overflow.find((a) => a.danger === true);
+              return !canIssue || danger === undefined
+                ? []
+                : [{ key: 'danger', label: t(danger.labelKey), onSelect: () => setConfirm({ doc, action: danger }), danger: true }];
+            }}
+            rowActionsLabel={(doc) => t('document.rowActions', { name: doc.number ?? t('document.draftNumber') })}
+            rowClassName={(doc) =>
+              doc.status === 'draft'
+                ? 'documents-row--draft'
+                : doc.expired === true || VOID_STATES.has(doc.status)
+                  ? 'documents-row--void'
+                  : undefined
+            }
+          />
+        </NarrowList>
       </div>
 
       {confirm !== null && (
@@ -336,9 +354,22 @@ export function Documents() {
 }
 
 
+/** The day; on a phone, where no head stands, a reader hears which day it is. */
+function DayCell({ day }: { day: string | null }) {
+  const t = useT();
+  const alone = useNoHeads();
+  if (day === null) return null;
+  return (
+    <>
+      {alone && <span className="visually-hidden">{t('document.column.date')} </span>}
+      {formatDate(day)}
+    </>
+  );
+}
+
 /**
  * The total cell: the document's own transaction total, and beside it the engine's own base-currency
- * total where a posting stamped one. Both figures come straight off `list_documents`; the client sums
+ * total where a posting stamped one. The column heads the sum with VAT; a sum without says «netto». Both figures come straight off `list_documents`; the client sums
  * and rounds nothing (see the long note that stood on this cell before the DataTable move).
  */
 function TotalCell({ doc }: { doc: DocumentDto }) {
@@ -346,7 +377,8 @@ function TotalCell({ doc }: { doc: DocumentDto }) {
   const baseTotal = postedBaseFigures(doc);
   return (
     <>
-      {formatMoney(doc.totalMinor, doc.currency)}
+      {totalIsNet(doc) && <span className="documents-net">{t('document.net')} </span>}
+      <SignedAmount minor={doc.totalMinor} currency={doc.currency} plus={false} spaced />
       {baseTotal !== null && (
         <span className="documents-base-total">
           <span className="visually-hidden">{t('invoice.fx.booked')} </span>
@@ -362,7 +394,7 @@ function StatusCell({ doc }: { doc: DocumentDto }) {
   const overdue = isOverdue(doc);
   return (
     <>
-      <Status kind={documentStatusKind(doc.status, overdue)} label={t(statusKey(doc.status))} />
+      <Status kind={doc.type === 'quote' ? (OFFER_KIND[offerState(doc)] ?? 'neutral') : documentStatusKind(doc.status, overdue)} label={t(stateKey(doc))} />
       {overdue && <span className="documents-overdue">{t('document.overdue')}</span>}
     </>
   );

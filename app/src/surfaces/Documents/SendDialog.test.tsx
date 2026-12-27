@@ -140,6 +140,21 @@ describe('SendDialog (S7), the five states', () => {
     expect(await screen.findByText('Versendet an kunde@example.ch')).toBeInTheDocument();
   });
 
+  it('RECORDED EARLIER: a mail that had already left says so, with its own address', async () => {
+    const doc = documentBecomingSent();
+    const dialog = await openSend({
+      get_document: doc.read,
+      get_contact: withEmail,
+      vat_preview: VAT_PREVIEW,
+      send_invoice: () => {
+        doc.markSent();
+        return ok({ ...sendFixture, sentToEmail: 'falsch@example.ch', recordedEarlier: true });
+      },
+    });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Senden' }));
+    expect(await screen.findByText(/ging schon früher an falsch@example\.ch/)).toBeInTheDocument();
+  });
+
   it('EMPTY: no email on file leaves the field blank, prompts, and holds Senden (M17)', async () => {
     const sendSpy = vi.fn<CannedHandler>(() => ok({ ...sendFixture }));
     const dialog = await openSend({
@@ -217,7 +232,7 @@ describe('SendDialog (S7), the five states', () => {
     expect(alert).toHaveTextContent(/fehlt der QR-Zahlteil/);
     // The engine's reason, in the operator's language, and the route that fixes it.
     expect(alert).toHaveTextContent(/Die Kundenadresse ist unvollständig/);
-    expect(within(alert).getByRole('link', { name: 'Adresse vervollständigen' })).toHaveAttribute('href', '/contacts');
+    expect(within(alert).getByRole('link', { name: 'Adresse vervollständigen' })).toHaveAttribute('href', '/contacts?contact=ct_1');
     // The old catch-all guess is gone: the IBAN is not the problem here and must not be named.
     expect(alert).not.toHaveTextContent(/Prüfe die IBAN/);
   });
@@ -320,21 +335,4 @@ describe('SendDialog (S7), the five states', () => {
   });
 });
 
-describe('SendDialog routing: only an invoice transmits', () => {
-  it('marks a quote sent through A10 transition_document, with no dialog and no PDF', async () => {
-    const transitionSpy = vi.fn<CannedHandler>(() => ok({ document: { ...artifacts.document, type: 'quote', status: 'sent' } }));
-    const sendSpy = vi.fn<CannedHandler>(() => ok({ ...sendFixture }));
-    renderDetail({
-      get_document: getDocument({ ...artifacts.document, type: 'quote', number: 'O-2026-0001', status: 'issued' }),
-      get_contact: withEmail,
-      vat_preview: VAT_PREVIEW,
-      transition_document: transitionSpy,
-      send_invoice: sendSpy,
-    });
-
-    await userEvent.click(await screen.findByRole('button', { name: 'Senden' }));
-    await waitFor(() => expect(transitionSpy).toHaveBeenCalledOnce());
-    expect(sendSpy).not.toHaveBeenCalled();
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
-  });
-});
+// Only an invoice transmits: an offer is marked as sent on its own page (`Quotes/Quotes.after.engine.test.tsx`).

@@ -1,0 +1,9 @@
+{
+  "surfaces/InventoryMovements/InventoryMovements.tsx#InventoryMovements:datatable:1": {
+    "what": "the loading and error state of the item list",
+    "role": "state",
+    "todo": "done",
+    "loads": "all",
+    "why": "goes: the one table shows its own states"
+  }
+}

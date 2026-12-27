@@ -27,7 +27,7 @@ import { deriveRun, openRunRows, type ChecklistItemView, type ChecklistRunView }
 import { getSetting, settingDef } from '../settings/index.js';
 import { bookToday } from '../time/day.js';
 import { baseCurrencyOf } from '../fx/rates.js';
-import { computeVatReturn } from '../vat/abrechnung.js';
+import { vatReturnFor } from '../vat/returnReaders.js';
 import { vatDueState, vatFilingDueDate } from '../vat/dueDate.js';
 import { vatDueDateFor } from '../vat/dueRule.js';
 import { currentExtensions, entriesNeedingReceipt, openBankLinesIn } from '../vat/dueExtension.js';
@@ -63,7 +63,7 @@ interface DueItem {
   readonly item: ChecklistItemView;
   /**
    * The item's date as `deriveRun` answers it: for the MWST filing and payment rules derived at read time
-   * (`liveVatDueDates` in `runs.ts`, the one reader), otherwise the stored date.
+   * (`liveDueDates` in `runs.ts`, the one reader), otherwise the stored date.
    */
   readonly dueAt: string;
   readonly overdue: boolean;
@@ -98,7 +98,7 @@ interface VatRowFacts {
 
 function vatRowFacts(ctx: WorkspaceContext, run: ChecklistRunView, extensions: ReadonlyMap<string, VatDueExtension>): VatRowFacts {
   const statutoryDueDate = vatDueDateFor(ctx, run.periodEnd);
-  // The same read-time derivation as the run's items (`liveVatDueDates`) and `vat_periods`: an extension counts
+  // The same read-time derivation as the run's items (`liveDueDates`) and `vat_periods`: an extension counts
   // only while it lies after the statutory date under the CURRENT rule.
   const filing = vatFilingDueDate(statutoryDueDate, extensions.get(run.periodLabel)?.extendedUntil ?? null);
   const extendedUntil = filing === statutoryDueDate ? null : filing;
@@ -109,14 +109,14 @@ function vatRowFacts(ctx: WorkspaceContext, run: ChecklistRunView, extensions: R
     asOf: bookToday(ctx),
     windowDays: getSetting<number>(ctx, CHECKLIST_DUE_WINDOW_SETTING),
   });
-  const ret = computeVatReturn(ctx, { periodStart: run.periodStart, periodEnd: run.periodEnd });
+  const ret = vatReturnFor(ctx, 'attention', { periodStart: run.periodStart, periodEnd: run.periodEnd });
   let amountMinor: number | null = null;
   let withoutReceipt = 0;
   if (ret.ok) {
     const body = ret as unknown as { payableMinor: number; creditMinor: number; lines: { entryIds: string[] }[] };
     amountMinor = body.payableMinor - body.creditMinor;
     const ids = [...new Set(body.lines.flatMap((l) => l.entryIds))];
-    withoutReceipt = entriesNeedingReceipt(ctx, ids).length;
+    withoutReceipt = entriesNeedingReceipt(ctx, ids, { period: { start: run.periodStart, end: run.periodEnd } }).length;
   }
   return {
     params: {
@@ -140,7 +140,7 @@ export const checklistItemsDueProvider: QueueProvider = {
   rank: 50,
   freshness: 'live',
   dismissal: 'act_only',
-  deepLinkRoute: '/checklisten',
+  deepLinkRoute: '/abschluss',
   count(ctx: WorkspaceContext): number {
     return dueItems(ctx).length;
   },
@@ -159,7 +159,7 @@ export const checklistItemsDueProvider: QueueProvider = {
     return dueItems(ctx)
       .slice(0, opts.limit)
       .map(({ run, item, dueAt, overdue }) => {
-        const deepLink = { route: '/checklisten', params: { run: run.runId } };
+        const deepLink = { route: '/abschluss', params: { run: run.runId } };
         const vat = factsOf(run);
         return {
           queueId: 'checklist_items_due',

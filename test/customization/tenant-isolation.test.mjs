@@ -117,6 +117,49 @@ test('H-TENANT: list_field_values answers one workspace, even for a record id th
   assert.deepEqual(across.values, [], "Alpha read Beta's custom field values by naming Beta's record id");
 });
 
+test('H-TENANT: list_field_values for many records answers one workspace, however many foreign ids are named', () => {
+  const { deps, alpha, beta } = twoTenants();
+  const many = call(deps, 'list_field_values', {
+    workspaceId: alpha.workspaceId,
+    entityKind: 'contact',
+    entityIds: [alpha.entityId, beta.entityId, 'nobody'],
+  });
+  assert.equal(many.ok, true);
+  assert.deepEqual(many.records, { [alpha.entityId]: { segment: 'Alpha Grosskunde' } }, "Alpha's list carried Beta's value");
+  assert.deepEqual(call(deps, 'list_field_values', { workspaceId: alpha.workspaceId, entityKind: 'contact', entityIds: [] }).records, {});
+
+  // One or many, never neither, and no more than one call may read.
+  assert.equal(call(deps, 'list_field_values', { workspaceId: alpha.workspaceId, entityKind: 'contact' }).error, 'invalid_input');
+  const tooMany = call(deps, 'list_field_values', { workspaceId: alpha.workspaceId, entityKind: 'contact', entityIds: Array.from({ length: 501 }, (_, i) => `c${i}`) });
+  assert.equal(tooMany.error, 'invalid_input');
+  assert.equal(tooMany.limit, 500);
+});
+
+test('list_field_values for many records answers the live fields of the kind asked for, no archived one, no draft, no other kind', () => {
+  const { deps, alpha } = twoTenants();
+  const { workspaceId, entityId } = alpha;
+  const read = (entityKind = 'contact') => call(deps, 'list_field_values', { workspaceId, entityKind, entityIds: [entityId] }).records;
+  const put = (key) => {
+    const defined = call(deps, 'define_field', { workspaceId, entityKind: 'contact', key, labelI18n: label(key), type: 'text', idempotencyKey: `many-def-${key}` });
+    assert.equal(defined.ok, true, JSON.stringify(defined));
+    assert.equal(call(deps, 'set_field_value', { workspaceId, entityKind: 'contact', entityId, fieldKey: key, value: key, idempotencyKey: `many-set-${key}` }).ok, true);
+    return defined.fieldDef.fieldDefId;
+  };
+  const old = put('alt');
+  const proposed = put('entwurf');
+  assert.deepEqual(read(), { [entityId]: { alt: 'alt', entwurf: 'entwurf', segment: 'Alpha Grosskunde' } });
+
+  assert.equal(call(deps, 'archive_field', { workspaceId, fieldDefId: old, idempotencyKey: 'many-archive' }).ok, true);
+  assert.deepEqual(read(), { [entityId]: { entwurf: 'entwurf', segment: 'Alpha Grosskunde' } }, 'an archived field is no column');
+  // A field with a value goes back to a draft when a configuration change is taken back.
+  deps.store.db.prepare('UPDATE custom_field_def SET draft = 1 WHERE id = ?').run(proposed);
+  assert.deepEqual(read(), { [entityId]: { segment: 'Alpha Grosskunde' } }, 'a draft is no column');
+
+  // The same record id asked for as another kind answers nothing: an id is no proof of a kind.
+  const other = ENTITY_KIND_IDS.find((kind) => kind !== 'contact');
+  assert.deepEqual(read(other), {}, `the contact's values were answered as those of a ${other}`);
+});
+
 test("H-TENANT: set_field_value cannot hang a value on ANOTHER workspace's record", () => {
   // The sharp one. `custom_field_value` denormalises `entity_id` and never joins back on read, so a
   // value written here would be reachable from Beta's own reads for ever.

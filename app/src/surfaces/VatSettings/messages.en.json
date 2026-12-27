@@ -28,7 +28,8 @@
       "methodBinding": "When a change of method applies",
       "timingBinding": "When a change of accounting basis applies",
       "option": "What {option} means",
-      "ist": "Why TILL does not calculate cash yet"
+      "ist": "Why TILL does not calculate cash yet",
+      "rhythm": "Who files how often"
     },
     "leaveIst": {
       "title": "Switch to accrual?",
@@ -39,7 +40,7 @@
     "registered": "VAT-registered",
     "registeredHint": "This workspace accounts for VAT.",
     "vatNumber": "VAT number",
-    "vatNumberPlaceholder": "CHE-123.456.789 MWST",
+    "vatNumberPlaceholder": "CHE-123.456.788 MWST",
     "saldo": {
       "title": "Net tax rates",
       "hint": "One rate per business activity above 10% of turnover (no fixed cap since 1.1.2025).",
@@ -102,14 +103,14 @@
       "title": "Tax codes",
       "seed": "Seed default codes",
       "empty": "No tax codes yet.",
-      "add": "Add code"
+      "add": "Add code",
+      "more": "More"
     },
     "code": {
       "code": "Code",
       "kindLabel": "Kind",
       "rate": "Rate",
-      "rateBpLabel": "Rate (basis points)",
-      "rateBpHint": "810 = 8.1%",
+      "ratePctLabel": "Rate in %",
       "formLine": "Line",
       "label": "Label",
       "statusLabel": "Status",
@@ -120,6 +121,10 @@
       "archive": "Archive",
       "rowActionsFor": "Actions for code {code}",
       "reactivate": "Reactivate",
+      "takenTitle": "{code} already exists",
+      "taken": "Today: {kind}, {rate}, box {formLine}. New: {newKind}, {newRate}, box {newFormLine}.",
+      "overwrite": "Overwrite",
+      "stillProposed": "Code {code} is still proposed by {accounts}. Give these accounts another code.",
       "confirmArchiveTitle": "Archive this tax code?",
       "confirmArchive": "Code {code} stops appearing on new documents. Posted lines that already reference it keep resolving, so nothing filed changes. You can reactivate it later.",
       "confirmArchiveClose": "Keep the code",
@@ -131,6 +136,18 @@
         "exempt": "Exempt",
         "zero": "Zero-rated (0%)",
         "none": "None"
+      },
+      "paper": {
+        "act": "Text on the document",
+        "title": "Text on the document for {code}",
+        "language": {
+          "de": "German",
+          "fr": "French",
+          "it": "Italian",
+          "en": "English"
+        },
+        "stored": "Saved: {language}",
+        "undo": "Undo"
       }
     },
     "account": {
@@ -138,11 +155,13 @@
     },
     "error": {
       "invalidSaldoRate": "Rate not on the current ESTV list.",
-      "rateUnit": "Enter basis points as a whole number 0..10000 (810 = 8.1%).",
+      "rateUnit": "Enter a rate from 0 to 100, for example 8.1.",
+      "rateDecimals": "At most two decimals, for example 8.25.",
       "invalidVatNumber": "Format must be CHE-###.###.### MWST.",
       "invalidActivity": "An activity is incomplete or names a rate this approval does not carry.",
       "unknownAccount": "An assigned revenue account does not exist in this chart.",
       "generationFiled": "A period this approval governs is already filed. Record the new rates as a new approval and file a correction return for the periods already sent.",
+      "ratesApart": "New rates or activities and a change with a date cannot be saved in one go. Save the change with the current rates and activities first, then the new ones.",
       "grantOutOfOrder": "A new approval starts after the one it supersedes. Pick a later day, or correct the open approval instead."
     },
     "needsRegistration": "Enable VAT for this workspace first.",
@@ -151,6 +170,10 @@
       "default": "Enable VAT sets method and accounting basis to effective and accrual, the statutory default. You can change both later; a change only takes effect at the start of a tax period, and you must apply to the ESTV for the net tax rate and for the cash basis."
     },
     "notLiable": "Not VAT-liable",
+    "registration": {
+      "question": "Is your company liable for VAT?",
+      "yes": "VAT-liable"
+    },
     "notLiableState": {
       "title": "This workspace does not account for VAT.",
       "hint": "That is stored as an answer, not as a gap. If your business becomes VAT-liable, enable VAT here; the answer is reversible at any time."
@@ -165,7 +188,9 @@
       "method": "A change only takes effect at the start of a {steuerperiode}. You must keep the net tax rate for at least one tax period; after switching to effective you can return at the earliest after three years.",
       "methodCite": "MWSTG Art. 37 Abs. 1 und 4",
       "timing": "You must keep the chosen accounting basis for at least one tax period.",
-      "timingCite": "MWSTG Art. 39 Abs. 3"
+      "timingCite": "MWSTG Art. 39 Abs. 3",
+      "rhythm": "Without an application you file quarterly, under the net tax rate half-yearly. Monthly and yearly only if the ESTV has granted it. Yearly starts on 1 January; the ESTV sets the instalments for it, TILL does not calculate them. When a change between quarterly and monthly starts we found in no official source: in TILL it starts with a quarter, the grant of the ESTV decides.",
+      "rhythmCite": "MWSTG Art. 35, 35a und 86a"
     },
     "eligibility": {
       "limits": "Allowed up to {turnoverLimit} taxable turnover and up to {taxLimit} tax per year. Both must hold. TILL cannot compute the tax per rate before the approval.",
@@ -179,12 +204,64 @@
       "ist": "cash (Ist)",
       "vorsteuer": "input tax",
       "steuerperiode": "tax period"
+    },
+    "rateChange": {
+      "title": "Check a rate change",
+      "close": "Close",
+      "day": "Valid from",
+      "normalBp": "Normal, %",
+      "reducedBp": "Reduced, %",
+      "accommodationBp": "Accommodation, %",
+      "record": "Record",
+      "when": "Supply",
+      "noDate": "no date",
+      "period": "{from} to {to}",
+      "rates": "{before} to {after}",
+      "net": "Net",
+      "difference": "Difference",
+      "spans": "to be split",
+      "caption": "Touched from {date}",
+      "none": "Nothing open is touched",
+      "kind": {
+        "quote": "Quote",
+        "invoice": "Invoice",
+        "order": "Order",
+        "sales_order": "Order",
+        "series": "Recurring invoice",
+        "mandate": "Retainer"
+      },
+      "notInTheFuture": "Choose a day after today."
+    },
+    "methodDay": {
+      "title": "From when does this count?",
+      "close": "Close",
+      "fromDay": "From a day on",
+      "wrong": "The old entry was wrong",
+      "filed": "Already filed",
+      "filedThrough": "Filed through {date}",
+      "day": "Valid from",
+      "start": "From the beginning",
+      "reason": "Reason",
+      "from": "from {date}"
+    },
+    "rhythm": {
+      "label": "Filing period",
+      "statutory": "Quarterly",
+      "halfYearly": "Half-yearly",
+      "monthly": "Monthly",
+      "annual": "Yearly",
+      "granted": "Rhythm",
+      "from": "{rhythm} from {date}",
+      "filed": "{period} is filed. Choose a day after it.",
+      "day": "Valid from",
+      "stands": "This is recorded already.",
+      "stays": "{period} is filed. The change stays."
     }
   },
   "help": {
     "VatSettings": {
       "title": "VAT settings",
-      "body": "Here you decide how this workspace accounts for VAT: method, accounting basis, VAT number and tax codes. Under the net tax rate you also maintain the approved rates and their activities.\n\nMethod and accounting basis are binding elections: a change only takes effect at the start of a tax period and partly needs an ESTV approval. What you set here shapes every later return.",
+      "body": "Here you set how this workspace accounts for VAT: method, accounting basis, VAT number and tax codes. Why a code carries no tax you write from the menu of its row, per language; quotes, drafts and new invoices show it. «Check a rate change» under «More» lists the open documents and recurring invoices a new rate touches, and changes none. «Filing period» records a monthly or yearly return the ESTV granted you, and from when. Under the net tax rate you also maintain the approved rates and their activities.\n\nMethod and accounting basis are binding elections: a change only takes effect at the start of a tax period and partly needs an ESTV approval.",
       "concepts": [
         "saldosteuersatz",
         "vereinbarte-entgelte",

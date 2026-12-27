@@ -33,6 +33,9 @@
  *  - an allocation counts when the PAYMENT carrying it is dated on or before `asOf` and has not been
  *    reversed by an entry dated on or before `asOf`.
  *
+ * Money on an invoice that was cancelled is unallocated money of its payment from the day of the cancel on
+ * (US-A14.26, `../payments/releasedAllocation.ts`), so the cancel moves it from the document to an on-account row.
+ *
  * A parked credit allocated later by `allocate_payment` is attributed to its payment's date, because
  * that is the day the money arrived and A14 posts nothing further when the credit is applied. The
  * grand total is unaffected either way (the allocation moves an amount from the on-account row to a
@@ -72,20 +75,22 @@
  *    nets a fee's settlement out of `dunningFeeMinor` the same as-of way `allocationsAsOf` nets a
  *    document's, so a paid-off fee drops off this read the moment its payment posts, and the
  *    reconciliation invariant covers it exactly as it always covered the booking.
- *  - **The D68/A15 composition order is load-bearing** (A15 critic N3, honoured in this merge):
- *    the credit netting lands inside `collectOpenItems` BEFORE the Mahngebühr addition, because
- *    A15's overdue detection and its QR payment parts read `openMinor` from exactly this
- *    derivation, and the chaseable amount is `openMinor - dunningFeeMinor`, which therefore nets
- *    linked credits by construction.
+ *  - **`openMinor` of an invoice is NOT net of its credit notes** (A13 §4b.4): `creditedOpenMinor` stands beside it.
+ *    What is owed is `openMinor - creditedOpenMinor`, and the invoice's own part of it that less `dunningFeeMinor`;
+ *    A15 reads both through `askOf` and `principalOf`.
  */
 
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { optionalDate, optionalId, requireString } from '../ledger/inputGuards.js';
-import { baseCurrencyOf, resolveFxRate } from '../fx/rates.js';
-import { parseRate, convertMinor } from '../fx/rateMath.js';
+import { baseCurrencyOf } from '../fx/rates.js';
 import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
+import { migratedBaseMinor, releasedByAllocation } from '../payments/payment.js';
+import { NEVER, addCancelledOpening, addOpening, differencesLeft, paymentDifferencesOverTime, paymentsOnControl, revaluationOnAccount } from '../payments/controlMoney.js';
+import type { ControlOpening, ControlPayment, ControlPosition, DatedDifference, ExplainedDifference, ForeignItems, SettledItem } from '../payments/controlMoney.js';
+import { liveAllocation } from '../payments/allocationLive.js';
+import { releasedDaySql } from '../payments/releasedAllocation.js';
 // C00's ONE read-side contact resolver. A16 reads two contact ids (a document's `contact_id`, which a
 // merge re-points, and a payment's `counterparty_id`, which A14's immutability trigger freezes) and it
 // has to answer for a merged customer as ONE party in both cases: a balance and an aging bucket split
@@ -98,7 +103,14 @@ import type { ResolvedContactRef } from '../sales/contact.js';
 // going through it would close a cycle. `reads.ts` itself imports nothing from debtors or payments,
 // so this edge is one-way.
 import { liveDunningFeeItemsAsOf, dunningFeeLabel } from '../dunning/reads.js';
+import { claimTotalsOf, partyOf, worklistOf } from './worklist.js';
+import { delayQuantileOf, expectedPayBasis, withExpectedPay } from './expectedPay.js';
+import { followUpOf } from './followup.js';
+import { historyOf } from './history.js';
+import { capabilityFor } from '../access/capability.js';
 import { workDayOf } from '../time/day.js';
+import { daysPastDue, dueExtensions, effectiveDueDay } from './dueDay.js';
+import { heldBackByInvoice, standingMinor } from './heldBackRead.js';
 
 /** The reconciliation target (§3, fixed): Kontenrahmen KMU 1100 Debitoren, from the one enum point. */
 const RECEIVABLE_ACCOUNT = ROLE_ACCOUNT_NUMBER.receivable;
@@ -287,7 +299,14 @@ export interface OpenItem {
   customerId: string | null;
   customerName: string | null;
   issueDate: string | null;
+  /** The day the item counts from: the day agreed with the customer when they were given more time, else the printed one. */
   dueDate: string | null;
+  /** The day the invoice prints. Differs from `dueDate` only while `dueExtended` (D344, US-A16.22). */
+  originalDueDate: string | null;
+  /** True when the customer was given more time and that was known on the list's day. */
+  dueExtended: boolean;
+  /** What the customer held back of the invoice itself, as noted and never more than is open (US-A16.23). Part of `openMinor`, not taken off it. */
+  heldBackMinor: number;
   currency: string;
   grossMinor: number;
   paidMinor: number;
@@ -309,9 +328,11 @@ export interface OpenItem {
   /** D68: on an INVOICE row, the sum of its linked credits' open offsets (a positive figure); 0
    *  elsewhere. The read A15's chaseable-amount arithmetic composes on. */
   creditedOpenMinor: number;
+  /** Only with `worklist: true`, on a document: what a payment can still settle on it now (`payableByDocument`). */
+  payableMinor?: number;
 }
 
-interface DocRow {
+export interface DocRow {
   id: string;
   type: 'invoice' | 'credit_note';
   number: string | null;
@@ -330,7 +351,8 @@ interface DocRow {
   origin: string;
 }
 
-interface AllocRow {
+export interface AllocRow {
+  payment_id: string;
   target_id: string;
   amount_minor: number;
   base_amount_minor: number;
@@ -339,18 +361,6 @@ interface AllocRow {
   writeoff_minor: number;
   /** US-A14.13: a fee the payer's bank deducted, settled like a write-off. */
   fee_minor: number;
-}
-
-interface OnAccountRow {
-  id: string;
-  direction: string;
-  currency: string;
-  fx_rate: string | null;
-  amount_minor: number;
-  allocated_minor: number;
-  counterparty_id: string | null;
-  counterparty_name: string | null;
-  date: string;
 }
 
 /**
@@ -362,7 +372,7 @@ interface OnAccountRow {
  * retroactively erase a receivable that was genuinely outstanding at a past cut-off, and the
  * reconciliation would fail on exactly the historical review a Treuhänder asked for.
  */
-function receivableDocuments(ctx: WorkspaceContext, asOf: string): DocRow[] {
+export function receivableDocuments(ctx: WorkspaceContext, asOf: string): DocRow[] {
   return ctx.store.db
     .prepare(
       `SELECT d.id, d.type, d.number, d.status, d.contact_id, c.name AS contact_name, d.currency,
@@ -388,59 +398,109 @@ function receivableDocuments(ctx: WorkspaceContext, asOf: string): DocRow[] {
             -- A migrated item is a receivable as of asOf when it issued on or before asOf and is
             -- still in a live-OPEN status. It is corrected by reversal in A04's opening journal plus
             -- a status='cancelled' mark (never a destructive edit), so a cancelled/converted/draft
-            -- migrated row drops out here the same day. 'settled' is EXCLUDED too: a live-imported,
-            -- already-settled prior-year item (D112 Q2 'live' path) posts nothing AND nets to zero
-            -- open by never being counted here, so it never double-recognises revenue. There is NO
-            -- origin BRANCH in the arithmetic below: a migrated receivable is counted from total_minor
-            -- like any other.
+            -- migrated row drops out here the same day. A live-imported, already-settled prior-year
+            -- item (D112 Q2 'live' path) is EXCLUDED too: it posts nothing AND nets to zero open by
+            -- never being counted here, so it never double-recognises revenue. It is the one BORN
+            -- 'settled' (its first trail row has no from_status). One that reads 'settled' because it
+            -- was PAID stays in, and its payment takes it off on the payment's own date (D330, H3):
+            -- today's status said nothing about a past day. There is NO origin BRANCH in the arithmetic
+            -- below: a migrated receivable is counted from total_minor like any other.
             (d.origin = 'migrated'
-              AND d.status NOT IN ('draft', 'cancelled', 'converted', 'settled')
+              AND d.status NOT IN ('draft', 'cancelled', 'converted')
+              AND NOT EXISTS (SELECT 1 FROM document_status_history h
+                               WHERE h.workspace_id = d.workspace_id AND h.document_id = d.id
+                                 AND h.from_status IS NULL AND h.to_status = 'settled')
               AND d.issue_date IS NOT NULL AND d.issue_date <= ?)
           )`,
     )
     .all(ctx.workspaceId, ctx.workspaceId, asOf, asOf, asOf) as DocRow[];
 }
 
+interface StoredAllocation extends AllocRow {
+  id: string;
+  payment_id: string;
+  target_kind: string;
+  payment_amount_minor: number;
+  payment_total_minor: number;
+  released_on: string | null;
+}
+
+/** The allocations of a day, told apart (US-A14.26). */
+interface AllocationsOfDay {
+  /** Settling their target on that day. */
+  inForce: StoredAllocation[];
+  /** Their document was cancelled by then: the cash is the customer's again. */
+  released: StoredAllocation[];
+  /** Written after a cancel that is later than the day, out of money that still settled the cancelled document then. */
+  notYet: Set<string>;
+}
+
 /**
- * Every allocation in force as of `asOf`, §H-TENANT on BOTH sides of the join.
+ * Every allocation of the payments booked by `asOf`, §H-TENANT on BOTH sides of the join.
  *
  * The payment and the allocation are each scoped to this workspace, exactly as A14's `settledMinor`
  * does it, so a foreign payment can never reduce a local invoice's open amount. A reversed payment
  * drops out from the date its reversing ENTRY is dated, which is how a reversal re-opens the
  * documents it touched without a single allocation row being rewritten.
+ *
+ * US-A14.26: from the day its document was cancelled an allocation settles nothing. Before that day the cash was used
+ * up, so a later allocation of the same cash does not count yet: `notYet`, read off the order the rows were written in.
+ * An allocation taken off again (US-A14.28) is left out with its mirror row: with one of the two in `notYet` the other
+ * would stand alone.
  */
-function allocationsAsOf(ctx: WorkspaceContext, asOf: string): AllocRow[] {
-  return ctx.store.db
+function allocationsOfDay(ctx: WorkspaceContext, asOf: string): AllocationsOfDay {
+  const rows = ctx.store.db
     .prepare(
-      `SELECT a.target_id, a.amount_minor, a.base_amount_minor, a.skonto_minor,
-              a.skonto_vat_minor, a.writeoff_minor, a.fee_minor
+      `SELECT a.id, a.payment_id, a.target_kind, a.target_id, a.amount_minor, a.base_amount_minor, a.skonto_minor,
+              a.skonto_vat_minor, a.writeoff_minor, a.fee_minor, a.payment_amount_minor, p.amount_minor AS payment_total_minor,
+              ${releasedDaySql('a')} AS released_on
          FROM payment_allocation a
          JOIN payment p ON p.id = a.payment_id AND p.workspace_id = ?
-        WHERE a.workspace_id = ? AND a.target_kind = 'document'
+        WHERE a.workspace_id = ?
           AND p.date <= ?
+          AND ${liveAllocation('a')}
           AND (p.reversal_entry_id IS NULL
-               OR (SELECT e.date FROM journal_entry e WHERE e.id = p.reversal_entry_id) > ?)`,
+               OR (SELECT e.date FROM journal_entry e WHERE e.id = p.reversal_entry_id) > ?)
+        ORDER BY a.rowid`,
     )
-    .all(ctx.workspaceId, ctx.workspaceId, asOf, asOf) as AllocRow[];
+    .all(ctx.workspaceId, ctx.workspaceId, asOf, asOf) as StoredAllocation[];
+  const out: AllocationsOfDay = { inForce: [], released: [], notYet: new Set([...byPaymentOf(rows).values()].flatMap((mine) => notYetOn(mine, asOf))) };
+  for (const a of rows) {
+    if (a.released_on !== null && a.released_on <= asOf) out.released.push(a);
+    else if (!out.notYet.has(a.id)) out.inForce.push(a);
+  }
+  return out;
 }
 
-/** Payments in force as of `asOf` with their allocated cash, so the parked remainder is derivable. */
-function paymentsAsOf(ctx: WorkspaceContext, asOf: string): OnAccountRow[] {
-  return ctx.store.db
-    .prepare(
-      `SELECT p.id, p.direction, p.currency, p.fx_rate, p.amount_minor, p.date,
-              p.counterparty_id, c.name AS counterparty_name,
-              COALESCE((SELECT SUM(a.payment_amount_minor) FROM payment_allocation a
-                         WHERE a.workspace_id = p.workspace_id AND a.payment_id = p.id), 0) AS allocated_minor
-         FROM payment p
-         LEFT JOIN contact c ON c.id = p.counterparty_id AND c.workspace_id = p.workspace_id
-        WHERE p.workspace_id = ?
-          AND (p.counterparty_kind IS NULL OR p.counterparty_kind = 'customer')
-          AND p.date <= ?
-          AND (p.reversal_entry_id IS NULL
-               OR (SELECT e.date FROM journal_entry e WHERE e.id = p.reversal_entry_id) > ?)`,
-    )
-    .all(ctx.workspaceId, asOf, asOf) as OnAccountRow[];
+type SharedCash = Pick<StoredAllocation, 'id' | 'payment_id' | 'payment_amount_minor' | 'payment_total_minor' | 'released_on'>;
+
+function byPaymentOf<A extends SharedCash>(rows: readonly A[]): Map<string, A[]> {
+  const out = new Map<string, A[]>();
+  for (const a of rows) {
+    const mine = out.get(a.payment_id);
+    if (mine === undefined) out.set(a.payment_id, [a]);
+    else mine.push(a);
+  }
+  return out;
+}
+
+/** Of one payment's allocations, in the order they were written: those whose cash still settled a document cancelled after the day. */
+function notYetOn(mine: readonly SharedCash[], day: string): string[] {
+  // Only a payment with a cancel still ahead of the day can have spent the same cash twice.
+  if (!mine.some((a) => a.released_on !== null && a.released_on > day)) return [];
+  const out: string[] = [];
+  let used = 0;
+  for (const a of mine) {
+    if (a.released_on !== null && a.released_on <= day) continue;
+    if (used + a.payment_amount_minor > a.payment_total_minor) out.push(a.id);
+    else used += a.payment_amount_minor;
+  }
+  return out;
+}
+
+/** The allocations settling a document as of `asOf`. */
+export function allocationsAsOf(ctx: WorkspaceContext, asOf: string): AllocRow[] {
+  return allocationsOfDay(ctx, asOf).inForce.filter((a) => a.target_kind === 'document');
 }
 
 interface DunningFeeRow {
@@ -483,7 +543,7 @@ interface DunningFeeItemSettlementRow {
  * has to know the full settled amount to tell a fully-paid fee apart from one over-settled by a
  * later reversal.
  */
-function dunningFeeSettledByItemAsOf(ctx: WorkspaceContext, asOf: string): Map<string, DunningFeeItemSettlementRow> {
+function dunningFeeSettledByItemAsOf(ctx: WorkspaceContext, asOf: string, notYet: ReadonlySet<string>): Map<string, DunningFeeItemSettlementRow> {
   const rows = ctx.store.db
     .prepare(
       `SELECT a.target_id AS item_id, i.document_id AS document_id, i.debtor_id AS debtor_id,
@@ -493,12 +553,13 @@ function dunningFeeSettledByItemAsOf(ctx: WorkspaceContext, asOf: string): Map<s
          JOIN payment p ON p.id = a.payment_id AND p.workspace_id = ?
          JOIN dunning_item i ON i.id = a.target_id AND i.workspace_id = a.workspace_id
         WHERE a.workspace_id = ? AND a.target_kind = 'dunning_fee'
+          AND a.id NOT IN (SELECT value FROM json_each(?))
           AND p.date <= ?
           AND (p.reversal_entry_id IS NULL
                OR (SELECT e.date FROM journal_entry e WHERE e.id = p.reversal_entry_id) > ?)
         GROUP BY a.target_id`,
     )
-    .all(ctx.workspaceId, ctx.workspaceId, asOf, asOf) as {
+    .all(ctx.workspaceId, ctx.workspaceId, JSON.stringify([...notYet]), asOf, asOf) as {
     item_id: string;
     document_id: string;
     debtor_id: string;
@@ -556,9 +617,9 @@ interface DunningFeeState {
  *     carry a settlement) contributes its FULL settled amount as an orphaned credit: the claim is
  *     gone, the cash on 1100 is not.
  */
-function dunningFeeStateAsOf(ctx: WorkspaceContext, asOf: string): DunningFeeState {
+function dunningFeeStateAsOf(ctx: WorkspaceContext, asOf: string, notYet: ReadonlySet<string>): DunningFeeState {
   const liveItems = liveDunningFeeItemsAsOf(ctx, asOf);
-  const settledByItem = dunningFeeSettledByItemAsOf(ctx, asOf);
+  const settledByItem = dunningFeeSettledByItemAsOf(ctx, asOf, notYet);
 
   const feesByDoc = new Map<string, DunningFeeRow>();
   for (const item of liveItems) {
@@ -603,23 +664,12 @@ function dunningLevelsAsOf(ctx: WorkspaceContext, asOf: string): Map<string, num
          FROM dunning_item i
          JOIN dunning_run r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
         WHERE i.workspace_id = ? AND r.status IN ('issued', 'sent') AND r.run_date <= ?
+          -- D344 (US-A16.22): a letter taken back before it left reached nobody, from the day it was taken back.
+          AND (i.taken_back_on IS NULL OR i.taken_back_on > ?)
         GROUP BY i.document_id`,
     )
-    .all(ctx.workspaceId, asOf) as { documentId: string; level: number }[];
+    .all(ctx.workspaceId, asOf, asOf) as { documentId: string; level: number }[];
   return new Map(rows.map((r) => [r.documentId, r.level]));
-}
-
-/**
- * A proportional share of a document's booked base value, rounded half away from zero (P2).
- *
- * The same arithmetic A14 applies when it books a settlement, so the base an item still carries is
- * the base the ledger released it at. Integer throughout: no float touches this path.
- */
-function baseShare(bookedBaseMinor: number, partMinor: number, totalMinor: number): number {
-  if (totalMinor === 0 || bookedBaseMinor === totalMinor) return partMinor;
-  const sign = partMinor < 0 ? -1 : 1;
-  const a = Math.abs(bookedBaseMinor * partMinor);
-  return sign * Math.floor((a + Math.trunc(totalMinor / 2)) / totalMinor);
 }
 
 /**
@@ -631,18 +681,10 @@ function baseShare(bookedBaseMinor: number, partMinor: number, totalMinor: numbe
  */
 function documentBookedBase(ctx: WorkspaceContext, doc: DocRow, baseCurrency: string): number {
   if (doc.currency === baseCurrency) return doc.total_minor;
-  // G21: a migrated open item has no posted entry to read a base figure off. It is valued in base by
-  // resolving the admissible rate at its own issue date (import refused the row if no rate existed at
-  // the Stichtag, §H-FX, so a rate is present). This is best-effort: TILL stores no base column on a
-  // document, so a foreign migrated item that does not tie out surfaces honestly as a red ar_control
-  // rather than a silently wrong total. A base-currency migration (the common Swiss case) is exact.
-  if (doc.posted_entry_id === null) {
-    if (doc.origin === 'migrated' && doc.issue_date !== null) {
-      const resolution = resolveFxRate(ctx, { currency: doc.currency, date: doc.issue_date });
-      if (resolution.ok) return convertMinor(doc.total_minor, resolution.resolved.rateScaled);
-    }
-    return doc.total_minor;
-  }
+  // G21: a migrated open item has no posted entry to read a base figure off. It stands at the rate it was taken over at,
+  // which the import keeps on the document (an import without a rate is refused, §H-FX).
+  // One function with A14, so a payment releases exactly what this list carries (D330, L1).
+  if (doc.posted_entry_id === null) return migratedBaseMinor(ctx, doc);
   const row = ctx.store.db
     .prepare(
       `SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS net
@@ -691,7 +733,15 @@ function contactResolver(ctx: WorkspaceContext): (id: string | null) => Resolved
 }
 
 /** Every open item in the workspace as of `asOf`, unfiltered: the one derivation all three verbs read. */
-function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: number[]): OpenItem[] {
+interface CollectedItems {
+  items: OpenItem[];
+  /** Francs 1100 holds that no item carries, with their reason known, per foreign currency (A22 §4a.1). */
+  differences: Map<string, number>;
+  /** The migrated items as they were taken over, per currency (A22 §4a.1). */
+  openings: Map<string, ControlOpening>;
+}
+
+function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: number[]): CollectedItems {
   const keys = bucketKeys(boundaries);
   const baseCurrency = baseCurrencyOf(ctx);
   const resolve = contactResolver(ctx);
@@ -701,18 +751,21 @@ function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: numbe
   const byId = new Map(docs.map((d) => [d.id, d]));
   const bookedBase = new Map<string, number>();
   for (const doc of docs) bookedBase.set(doc.id, documentBookedBase(ctx, doc, baseCurrency));
+  const targetOf = (doc: DocRow) => ({ kind: 'document' as const, id: doc.id, currency: doc.currency, bookedBaseMinor: bookedBase.get(doc.id) ?? documentBookedBase(ctx, doc, baseCurrency), totalMinor: doc.total_minor });
+  const explained: ExplainedDifference[] = [];
+  const addDifference = (currency: string, minor: number): void => void explained.push({ currency, minor });
+  const openings = cancelledOpenings(ctx);
+  for (const doc of docs) if (doc.origin === 'migrated') addOpening(openings, doc.currency, doc.type === 'credit_note' ? -doc.total_minor : doc.total_minor);
 
-  for (const a of allocationsAsOf(ctx, asOf)) {
+  const allocations = allocationsOfDay(ctx, asOf);
+  for (const a of allocations.inForce) {
+    if (a.target_kind !== 'document') continue;
     const doc = byId.get(a.target_id);
     if (doc === undefined) continue;
     const face = a.amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor;
-    // The base a settlement RELEASED from 1100. The cash share is read off the allocation row, which
-    // is the figure A14 booked; the non-cash reductions (Skonto, its VAT, a write-off) carry no base
-    // column of their own, so their share is recomputed with A14's own proportional rule. For a
-    // base-currency document, the overwhelming case, every share is the identity and this is exact.
-    const nonCash = a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor;
-    const base =
-      a.base_amount_minor + (nonCash === 0 ? 0 : baseShare(bookedBase.get(doc.id)!, nonCash, doc.total_minor));
+    // The base a settlement RELEASED from 1100, share by share as A14 booked it (D330, H2): one share
+    // of the non-cash total was a Rappen off its own entry.
+    const base = releasedByAllocation(ctx, targetOf(doc), a);
     const prior = settled.get(a.target_id) ?? { faceMinor: 0, baseMinor: 0 };
     settled.set(a.target_id, { faceMinor: prior.faceMinor + face, baseMinor: prior.baseMinor + base });
   }
@@ -720,8 +773,9 @@ function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: numbe
   // A15's fee state (critic C1/C2/N5): the booked, LIVE fee total each document still carries,
   // netted PER ITEM so two fees on one invoice can never net against each other, plus any cash
   // settled against a fee that stopped being live. See `dunningFeeStateAsOf`'s own docblock.
-  const { feesByDoc, orphanedSettlements } = dunningFeeStateAsOf(ctx, asOf);
+  const { feesByDoc, orphanedSettlements } = dunningFeeStateAsOf(ctx, asOf, allocations.notYet);
   const dunningLevels = dunningLevelsAsOf(ctx, asOf);
+  const extensions = dueExtensions(ctx, asOf);
 
   const items: OpenItem[] = [];
   for (const doc of docs) {
@@ -741,9 +795,14 @@ function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: numbe
     const feeMinor = isCredit ? 0 : (feesByDoc.get(doc.id)?.fee_minor ?? 0);
     if (!isCredit) feesByDoc.delete(doc.id);
     const openMinor = doc.total_minor - paid.faceMinor + feeMinor;
-    if (openMinor === 0) continue;
-    const daysOverdue =
-      isCredit || doc.due_date === null ? 0 : Math.max(0, daysBetween(doc.due_date, asOf));
+    if (openMinor === 0) {
+      // Settled in its own currency with francs left over: no item any more, and 1100 still holds them (A22 §4a.1).
+      if (doc.currency !== baseCurrency) addDifference(doc.currency, sign * (bookedBase.get(doc.id)! - paid.baseMinor));
+      continue;
+    }
+    // D344 (US-A16.22): late from the day agreed with the customer, as it was known on `asOf`.
+    const dueDay = isCredit ? null : effectiveDueDay(extensions, doc.id, doc.due_date);
+    const daysOverdue = daysPastDue(dueDay, asOf);
     // A document's `contact_id` IS re-pointed by a merge, so this is normally the identity. It goes
     // through the resolver anyway: the FK re-point list is a list somebody has to remember to extend,
     // and a read model that resolves is correct whether or not that list is complete.
@@ -757,7 +816,10 @@ function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: numbe
       customerId: docParty?.id ?? doc.contact_id,
       customerName: docParty?.name ?? doc.contact_name,
       issueDate: doc.issue_date,
-      dueDate: isCredit ? null : doc.due_date,
+      dueDate: dueDay,
+      originalDueDate: isCredit ? null : doc.due_date,
+      dueExtended: dueDay !== null && dueDay !== doc.due_date,
+      heldBackMinor: 0,
       currency: doc.currency,
       grossMinor: sign * doc.total_minor,
       paidMinor: sign * paid.faceMinor,
@@ -791,6 +853,9 @@ function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: numbe
       customerName: party?.name ?? null,
       issueDate: null,
       dueDate: fee.due_date,
+      originalDueDate: fee.due_date,
+      dueExtended: false,
+      heldBackMinor: 0,
       currency: baseCurrency,
       grossMinor: fee.fee_minor,
       paidMinor: 0,
@@ -832,6 +897,9 @@ function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: numbe
       customerName: party?.name ?? null,
       issueDate: null,
       dueDate: orphan.dueDate,
+      originalDueDate: orphan.dueDate,
+      dueExtended: false,
+      heldBackMinor: 0,
       currency: baseCurrency,
       grossMinor: -orphan.amountMinor,
       paidMinor: 0,
@@ -853,8 +921,6 @@ function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: numbe
   // per-bucket totals answer "how much overdue money is really out there". A credit whose invoice
   // has no open row left keeps the first bucket. The invoice row's `creditedOpenMinor` is the sum
   // of its linked credits' open offsets, the figure A15's chaseable-amount arithmetic reads.
-  //
-  // A15 SEAM: the Mahngebühr addition composes AFTER this point, on rows that are already net.
   {
     const invoiceRows = new Map(items.filter((i) => i.kind === 'document' && i.direction === 'incoming').map((i) => [i.documentId as string, i]));
     for (const item of items) {
@@ -863,6 +929,11 @@ function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: numbe
       if (invoiceRow === undefined) continue;
       item.bucket = invoiceRow.bucket;
       invoiceRow.creditedOpenMinor += -item.openMinor;
+    }
+    // D344 (US-A16.23): after the credits, so the held back part is judged against what is open on the invoice itself.
+    for (const [documentId, notedMinor] of heldBackByInvoice(ctx, asOf)) {
+      const row = invoiceRows.get(documentId);
+      if (row !== undefined) row.heldBackMinor = standingMinor(notedMinor, row.openMinor - row.dunningFeeMinor - row.creditedOpenMinor);
     }
   }
 
@@ -873,35 +944,83 @@ function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: numbe
   // NOT ALL OF THEM ARE GUTHABEN, which is finding F13 and the reason `direction` is on the row.
   // The query takes every unallocated payment attached to a customer in BOTH directions, and the
   // two carry opposite signs, so "parked" and "credit" are not the same statement.
-  for (const p of paymentsAsOf(ctx, asOf)) {
-    const remainder = p.amount_minor - p.allocated_minor;
-    if (remainder === 0) continue;
-    const rate = p.fx_rate === null ? null : parseRate(p.fx_rate);
-    const baseRemainder = rate === null ? remainder : convertMinor(remainder, rate);
+  //
+  // WHICH PAYMENTS AND HOW MUCH (D330): every payment whose entry moved 1100, whatever kind of party it
+  // names (A17-C5 on this side), and its cash less what it settled ON THIS DAY: an allocation to an
+  // invoice dated later leaves the money parked on the day asked about.
+  const names = new Map<string, string>();
+  const nameOf = (id: string): string | null => {
+    if (!names.has(id)) {
+      const row = ctx.store.db.prepare('SELECT name FROM contact WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, id) as { name: string } | undefined;
+      names.set(id, row?.name ?? '');
+    }
+    return names.get(id) || null;
+  };
+  const cancelled = releasedDocuments(ctx, allocations.released);
+  for (const p of receivablePayments(ctx, asOf, byId, cancelled, targetOf, baseCurrency, allocations.notYet)) {
+    for (const minor of p.differenceParts) addDifference(p.differenceCurrency, minor);
+    if (p.parkedMinor === 0) continue;
     // Incoming money parked on account REDUCES the receivable; outgoing money parked against a
     // customer increases it. The sign follows the direction the cash moved, never a convention.
     const direction: OpenItemDirection = p.direction === 'incoming' ? 'incoming' : 'outgoing';
-    const sign = direction === 'incoming' ? -1 : 1;
     // A14 FREEZES `payment.counterparty_id`, so a merge cannot re-point it and this is the reader that
     // has to move instead. Without it a merged customer's parked Guthaben stayed filed under the
     // retired duplicate: `aging_report` returned two rows for one party, one of them under a name
     // `list_contacts` hides, and the operator dunned the survivor for money already received.
-    const party = resolve(p.counterparty_id);
+    const party = resolve(p.counterpartyId);
     items.push({
       kind: 'on_account',
       direction,
       documentId: null,
-      paymentId: p.id,
+      paymentId: p.paymentId,
       number: null,
-      customerId: party?.id ?? p.counterparty_id,
-      customerName: party?.name ?? p.counterparty_name,
+      customerId: party?.id ?? p.counterpartyId,
+      customerName: party?.name ?? (p.counterpartyId === null ? null : nameOf(p.counterpartyId)),
       issueDate: p.date,
       dueDate: null,
+      originalDueDate: null,
+      dueExtended: false,
+      heldBackMinor: 0,
       currency: p.currency,
-      grossMinor: sign * remainder,
+      grossMinor: p.parkedMinor,
       paidMinor: 0,
-      openMinor: sign * remainder,
-      baseOpenMinor: sign * baseRemainder,
+      openMinor: p.parkedMinor,
+      baseOpenMinor: p.parkedBaseMinor,
+      daysOverdue: 0,
+      overdue: false,
+      bucket: keys[0]!,
+      dunningLevel: 0,
+      dunningFeeMinor: 0,
+      creditedDocumentId: null,
+      creditedOpenMinor: 0,
+    });
+  }
+
+  // US-A14.26: the bank fee an invoice accepted as paid (US-A14.13) is on 1100 beside the cash. Once the invoice is
+  // cancelled the customer has it with us too, but it is no cash of the payment and cannot be allocated: a row of its
+  // own. A Skonto or a write-off is not listed: neither was ever paid, and a cancel refuses while one is live (D249).
+  for (const a of allocations.released) {
+    if (a.fee_minor === 0) continue;
+    const doc = cancelled.get(a.target_id)!;
+    const party = resolve(doc.contact_id);
+    items.push({
+      kind: 'on_account',
+      direction: 'incoming',
+      documentId: doc.id,
+      paymentId: null,
+      number: doc.number,
+      customerId: party?.id ?? doc.contact_id,
+      customerName: party?.name ?? doc.contact_name,
+      issueDate: null,
+      dueDate: null,
+      originalDueDate: null,
+      dueExtended: false,
+      heldBackMinor: 0,
+      currency: doc.currency,
+      grossMinor: -a.fee_minor,
+      paidMinor: 0,
+      openMinor: -a.fee_minor,
+      baseOpenMinor: -feeBaseMinor(ctx, targetOf(doc), a),
       daysOverdue: 0,
       overdue: false,
       bucket: keys[0]!,
@@ -922,7 +1041,252 @@ function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: numbe
     if (da !== db) return da < db ? -1 : 1;
     return (a.number ?? '').localeCompare(b.number ?? '');
   });
-  return items;
+  return { items, differences: differencesLeft(ctx, RECEIVABLE_ACCOUNT, asOf, explained, () => receivableDifferencesOverTime(ctx)), openings };
+}
+
+/** The cancelled documents behind the allocations a day no longer counts (US-A14.26). */
+function releasedDocuments(ctx: WorkspaceContext, released: readonly { target_id: string }[]): Map<string, DocRow> {
+  if (released.length === 0) return new Map();
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT d.id, d.type, d.number, d.status, d.contact_id, c.name AS contact_name, d.currency, d.total_minor, d.issue_date,
+              d.due_date, d.posted_entry_id, d.credited_document_id, d.origin
+         FROM document d LEFT JOIN contact c ON c.id = d.contact_id AND c.workspace_id = d.workspace_id
+        WHERE d.workspace_id = ? AND d.id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(ctx.workspaceId, JSON.stringify(released.map((a) => a.target_id))) as DocRow[];
+  return new Map(rows.map((d) => [d.id, d]));
+}
+
+/** The francs of the bank fee an allocation released beside its cash (a Skonto or a write-off refuses the cancel). */
+const feeBaseMinor = (ctx: WorkspaceContext, target: Parameters<typeof releasedByAllocation>[1], a: Parameters<typeof releasedByAllocation>[2]): number =>
+  releasedByAllocation(ctx, target, a) - a.base_amount_minor;
+
+/** The payments that moved 1100 and still stand on the day, with what they settled judged against the day's own items. */
+function receivablePayments(
+  ctx: WorkspaceContext,
+  asOf: string,
+  items: ReadonlyMap<string, DocRow>,
+  cancelled: ReadonlyMap<string, DocRow>,
+  targetOf: (doc: DocRow) => Parameters<typeof releasedByAllocation>[1],
+  baseCurrency: string,
+  notYet: ReadonlySet<string>,
+): ControlPayment[] {
+  return paymentsOnControl(ctx, RECEIVABLE_ACCOUNT, asOf, (a) => {
+    // US-A14.26: on this day the same cash still settled a document cancelled later.
+    if (notYet.has(a.id)) return 'later';
+    if (a.target_kind === 'dunning_fee') {
+      // A Mahngebühr is base currency only; one whose fee is gone stays counted as an orphaned settlement above.
+      return { sign: 1, currency: baseCurrency, releasedBaseMinor: a.base_amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor };
+    }
+    const doc = a.target_kind === 'document' ? items.get(a.target_id) : undefined;
+    if (doc === undefined) {
+      const gone = a.target_kind === 'document' ? cancelled.get(a.target_id) : undefined;
+      if (gone === undefined) return null;
+      return { sign: gone.type === 'credit_note' ? -1 : 1, currency: gone.currency, releasedBaseMinor: releasedByAllocation(ctx, targetOf(gone), a), cancelledKeepingMinor: feeBaseMinor(ctx, targetOf(gone), a) };
+    }
+    return { sign: doc.type === 'credit_note' ? -1 : 1, currency: doc.currency, releasedBaseMinor: releasedByAllocation(ctx, targetOf(doc), a) };
+  }).filter((p) => p.weight === 1);
+}
+
+const sumOf = (values: Iterable<number>): number => [...values].reduce((n, v) => n + v, 0);
+
+/** What 1100 is compared with: the ledger's balance, the revaluation standing in it, and the explained rest of the items. */
+interface ReceivableTie {
+  receivablesBalanceMinor: number;
+  /** The unrealised revaluation inside that balance (A22): the items never carry it. */
+  revaluationMinor: number;
+  /** Francs a foreign payment left on 1100 that no item carries, their reason known (A22 §4a.1). */
+  settlementDifferenceMinor: number;
+  reconciled: boolean;
+  reconciliationDifferenceMinor: number;
+}
+
+function receivableTie(ctx: WorkspaceContext, asOf: string, collected: CollectedItems): ReceivableTie {
+  const receivablesBalanceMinor = receivablesBalanceAsOf(ctx, asOf);
+  const revaluationMinor = revaluationOnAccount(ctx, RECEIVABLE_ACCOUNT, asOf);
+  const settlementDifferenceMinor = sumOf(collected.differences.values());
+  const difference = sumOf(collected.items.map((i) => i.baseOpenMinor)) + settlementDifferenceMinor - (receivablesBalanceMinor - revaluationMinor);
+  return { receivablesBalanceMinor, revaluationMinor, settlementDifferenceMinor, reconciled: difference === 0, reconciliationDifferenceMinor: difference };
+}
+
+/** What cancelled migrated items leave in doubt, per currency: an opening is off the account only if somebody booked it off. */
+function cancelledOpenings(ctx: WorkspaceContext): Map<string, ControlOpening> {
+  const rows = ctx.store.db
+    .prepare("SELECT currency, SUM(CASE WHEN type = 'credit_note' THEN -total_minor ELSE total_minor END) AS minor FROM document WHERE workspace_id = ? AND origin = 'migrated' AND type IN ('invoice', 'credit_note') AND status = 'cancelled' GROUP BY currency")
+    .all(ctx.workspaceId) as { currency: string; minor: number }[];
+  const openings = new Map<string, ControlOpening>();
+  for (const r of rows) addCancelledOpening(openings, r.currency, r.minor);
+  return openings;
+}
+
+/**
+ * The `explained` of `collectOpenItems` on every day at once (A22 §4a.1), for the hand bookings that are judged on their
+ * own day: what set-offs left, and foreign items settled in their own currency with francs left over.
+ */
+function receivableDifferencesOverTime(ctx: WorkspaceContext): DatedDifference[] {
+  const baseCurrency = baseCurrencyOf(ctx);
+  // Every set-off that stands (US-A14.28), with the day its document was cancelled (US-A14.26); `free` answers whether its cash was its own on a day.
+  const shares = ctx.store.db
+    .prepare(
+      `SELECT a.id, a.payment_id, a.target_id, a.payment_amount_minor, p.amount_minor AS payment_total_minor, ${releasedDaySql('a')} AS released_on
+         FROM payment_allocation a JOIN payment p ON p.id = a.payment_id AND p.workspace_id = a.workspace_id
+        WHERE a.workspace_id = ? AND ${liveAllocation('a')} ORDER BY a.rowid`,
+    )
+    .all(ctx.workspaceId) as (SharedCash & { target_id: string })[];
+  const cancels = shares.filter((a) => a.released_on !== null);
+  const releasedOn = new Map(cancels.map((a) => [a.id, a.released_on!]));
+  const touched = new Set(cancels.map((a) => a.payment_id));
+  const byPayment = byPaymentOf(shares.filter((a) => touched.has(a.payment_id)));
+  const cancelDays = (paymentId: string): string[] => (byPayment.get(paymentId) ?? []).flatMap((a) => a.released_on ?? []);
+  const free = (a: { id: string; payment_id: string }, day: string): boolean => !notYetOn(byPayment.get(a.payment_id) ?? [], day).includes(a.id);
+  const docs = new Map([...receivableDocuments(ctx, EVERY_DAY), ...releasedDocuments(ctx, cancels).values()].map((d) => [d.id, d]));
+  const booked = new Map<string, number>();
+  const bookedOf = (doc: DocRow): number => {
+    if (!booked.has(doc.id)) booked.set(doc.id, documentBookedBase(ctx, doc, baseCurrency));
+    return booked.get(doc.id)!;
+  };
+  const targetOf = (doc: DocRow) => ({ kind: 'document' as const, id: doc.id, currency: doc.currency, bookedBaseMinor: bookedOf(doc), totalMinor: doc.total_minor });
+  const released = (doc: DocRow, a: Parameters<typeof releasedByAllocation>[2]): number => releasedByAllocation(ctx, targetOf(doc), a);
+  const entryDays = ctx.store.db.prepare(
+    `SELECT e.date AS posted, (SELECT MIN(r.date) FROM journal_entry r WHERE r.workspace_id = e.workspace_id AND r.reverses_entry_id = e.id AND r.status = 'posted') AS reversed
+       FROM journal_entry e WHERE e.workspace_id = ? AND e.id = ?`,
+  );
+  const lifeOf = (doc: DocRow): { from: string; until: string } => {
+    if (doc.posted_entry_id === null) return { from: doc.issue_date ?? NEVER, until: doc.status === 'cancelled' ? '' : NEVER };
+    const days = entryDays.get(ctx.workspaceId, doc.posted_entry_id) as { posted: string; reversed: string | null };
+    return { from: days.posted, until: days.reversed ?? NEVER };
+  };
+
+  // The same answers as in `receivablePayments`, for any day.
+  const out = paymentDifferencesOverTime(ctx, RECEIVABLE_ACCOUNT, (a) => {
+    const days = cancelDays(a.payment_id);
+    if (a.target_kind === 'dunning_fee') {
+      const fee = { sign: 1 as const, currency: baseCurrency, releasedBaseMinor: a.base_amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor };
+      return { currency: baseCurrency, days, on: (day) => (free(a, day) ? fee : 'later') };
+    }
+    const doc = a.target_kind === 'document' ? docs.get(a.target_id) : undefined;
+    if (doc === undefined) return null;
+    const { from, until } = lifeOf(doc);
+    let settled: SettledItem | undefined;
+    return {
+      currency: doc.currency,
+      days: [from, ...days],
+      on: (day) => {
+        const gone = releasedOn.has(a.id) && releasedOn.get(a.id)! <= day;
+        if (!gone && !free(a, day)) return 'later';
+        if (!gone && (day < from || day >= until)) return null;
+        settled ??= { sign: doc.type === 'credit_note' ? -1 : 1, currency: doc.currency, releasedBaseMinor: released(doc, a) };
+        return gone ? { ...settled, cancelledKeepingMinor: feeBaseMinor(ctx, targetOf(doc), a) } : settled;
+      },
+    };
+  }).filter((d) => d.from < d.until);
+
+  const settlements = ctx.store.db
+    .prepare(
+      `SELECT a.id, a.payment_id, a.target_id, a.amount_minor, a.base_amount_minor, a.skonto_minor, a.skonto_vat_minor, a.writeoff_minor, a.fee_minor,
+              p.date AS paid, (SELECT e.date FROM journal_entry e WHERE e.id = p.reversal_entry_id AND e.workspace_id = p.workspace_id) AS undone
+         FROM payment_allocation a
+         JOIN payment p ON p.id = a.payment_id AND p.workspace_id = a.workspace_id
+         JOIN document d ON d.id = a.target_id AND d.workspace_id = a.workspace_id AND d.currency <> @base
+        WHERE a.workspace_id = @ws AND a.target_kind = 'document' AND ${liveAllocation('a')}`,
+    )
+    .all({ ws: ctx.workspaceId, base: baseCurrency }) as (AllocRow & { id: string; payment_id: string; paid: string; undone: string | null })[];
+  const byDoc = new Map<string, typeof settlements>();
+  for (const s of settlements) byDoc.set(s.target_id, [...(byDoc.get(s.target_id) ?? []), s]);
+  for (const [id, mine] of byDoc) {
+    const doc = docs.get(id);
+    if (doc === undefined) continue;
+    const { from, until } = lifeOf(doc);
+    const days = [...new Set([from, ...mine.flatMap((s) => [s.paid, s.undone ?? NEVER, ...cancelDays(s.payment_id)])])].filter((day) => day >= from && day < until).sort();
+    for (const [i, day] of days.entries()) {
+      const standing = mine.filter((s) => s.paid <= day && (s.undone === null || s.undone > day) && free(s, day));
+      const open = standing.reduce((n, a) => n - (a.amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor), doc.total_minor);
+      const minor = open === 0 ? (doc.type === 'credit_note' ? -1 : 1) * (bookedOf(doc) - standing.reduce((n, a) => n + released(doc, a), 0)) : 0;
+      if (minor !== 0) out.push({ source: id, currency: doc.currency, minor, from: day, until: days[i + 1] ?? until });
+    }
+  }
+  return out;
+}
+
+/** A22 §4a.1: the open receivables per foreign currency as of a day, and the francs 1100 differs from all of its items. */
+export function foreignReceivablesAsOf(ctx: WorkspaceContext, asOf: string): ForeignItems {
+  const collected = collectOpenItems(ctx, asOf, agingBoundariesOf(ctx));
+  const base = baseCurrencyOf(ctx);
+  const positions = new Map<string, ControlPosition>();
+  const at = (currency: string): ControlPosition => {
+    const row = positions.get(currency) ?? { fcMinor: 0, baseMinor: 0 };
+    positions.set(currency, row);
+    return row;
+  };
+  for (const item of collected.items) {
+    if (item.currency === base) continue;
+    const row = at(item.currency);
+    row.fcMinor += item.openMinor;
+    row.baseMinor += item.baseOpenMinor;
+  }
+  for (const [currency, minor] of collected.differences) at(currency).baseMinor += minor;
+  return { positions, gapMinor: 0 - receivableTie(ctx, asOf, collected).reconciliationDifferenceMinor, openings: collected.openings };
+}
+
+/** Later than any booking: the open items with everything booked, whatever its day. */
+const EVERY_DAY = '9999-12-31';
+
+/** Is anything booked with a day after `day`? Without it, the two readings below are one. */
+function bookedAfter(ctx: WorkspaceContext, day: string): boolean {
+  const ahead = (sql: string) => ctx.store.db.prepare(sql).get(ctx.workspaceId, day) !== undefined;
+  return (
+    ahead(`SELECT 1 FROM journal_entry WHERE workspace_id = ? AND date > ? LIMIT 1`) ||
+    ahead(`SELECT 1 FROM payment WHERE workspace_id = ? AND date > ? LIMIT 1`) ||
+    ahead(`SELECT 1 FROM document WHERE workspace_id = ? AND origin = 'migrated' AND issue_date > ? LIMIT 1`)
+  );
+}
+
+/**
+ * What a payment on a document can still settle, by document: an invoice's open amount with its booked Mahngebühr, less
+ * its open credit notes; a credit note's part not paid out yet. EVERYTHING BOOKED COUNTS, also with a day ahead, because
+ * the posting plan counts it too. It is the figure `record_payment { seenOpen }` is judged against.
+ */
+function payableByDocument(items: readonly OpenItem[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const i of items) {
+    if (i.kind !== 'document' || i.documentId === null) continue;
+    out.set(i.documentId, (out.get(i.documentId) ?? 0) + Math.max(0, i.direction === 'incoming' ? i.openMinor - i.creditedOpenMinor : -i.openMinor));
+  }
+  return out;
+}
+
+/** The payment side's reading of the open items (`src/core/payments/seenOpen.ts`): one read, three answers. */
+export interface PayablePosition {
+  payableMinor: (documentId: string) => number;
+  /** What the party of this document still has to pay on their invoices in that currency. */
+  owedMinor: (party: string, currency: string) => number;
+  /** Money of theirs received and not assigned to an invoice yet, in that currency. */
+  unassignedMinor: (party: string, currency: string) => number;
+  partyOfDocument: (doc: { id: string; contact_id: string | null; credited_document_id: string | null }) => string;
+}
+
+/** Received and not assigned: what is left of the payments that name no invoice, per party and currency. */
+function unassignedByParty(items: readonly OpenItem[]): Map<string, Map<string, number>> {
+  const out = new Map<string, Map<string, number>>();
+  for (const i of items) {
+    if (i.kind !== 'on_account' || i.paymentId === null || i.direction !== 'incoming') continue;
+    const held = out.get(partyOf(i)) ?? new Map<string, number>();
+    out.set(partyOf(i), held.set(i.currency, (held.get(i.currency) ?? 0) - i.openMinor));
+  }
+  return out;
+}
+
+export function payablePosition(ctx: WorkspaceContext): PayablePosition {
+  const everything = collectOpenItems(ctx, EVERY_DAY, agingBoundariesOf(ctx)).items;
+  const unassigned = unassignedByParty(everything);
+  const payable = payableByDocument(everything);
+  return {
+    payableMinor: (id) => payable.get(id) ?? 0,
+    owedMinor: (party, currency) => everything.filter((i) => i.kind === 'document' && i.direction === 'incoming' && i.currency === currency && partyOf(i) === party).reduce((n, i) => n + Math.max(0, i.openMinor - i.creditedOpenMinor), 0),
+    unassignedMinor: (party, currency) => unassigned.get(party)?.get(currency) ?? 0,
+    partyOfDocument: (d) => partyOf({ customerId: resolveContactRef(ctx, d.contact_id)?.id ?? d.contact_id, creditedDocumentId: d.credited_document_id, documentId: d.id, paymentId: null }),
+  };
 }
 
 function emptyBuckets(keys: readonly string[]): Record<string, number> {
@@ -965,6 +1329,12 @@ export interface ListOpenItemsInput {
   asOf?: string;
   customerId?: string;
   currency?: string;
+  /** Answer `worklist` too: the same items as what to do next per customer (`./worklist.ts`). */
+  worklist?: boolean;
+  /** Answer when each open invoice will probably be paid, calculated from past payments (`./expectedPay.ts`). */
+  expectedPay?: boolean;
+  /** Only with `expectedPay`: the share of past payments, in percent (50 to 95, default 80), that had arrived by then. */
+  delayQuantile?: number;
 }
 
 /**
@@ -990,13 +1360,21 @@ export function listOpenItems(ctx: WorkspaceContext, input: ListOpenItemsInput =
     optionalId(input.customerId, 'customerId') ??
     (input.currency !== undefined && typeof input.currency !== 'string'
       ? err('invalid_input', { field: 'currency' })
-      : null);
+      : input.worklist !== undefined && typeof input.worklist !== 'boolean'
+        ? err('invalid_input', { field: 'worklist' })
+        : input.expectedPay !== undefined && typeof input.expectedPay !== 'boolean'
+          ? err('invalid_input', { field: 'expectedPay' })
+          : null);
   if (guard) return guard;
+  // A quantile without the read it is for is a caller's mistake, not a silent no-op.
+  const delayQuantile = delayQuantileOf(input.delayQuantile);
+  if (delayQuantile === null || (input.delayQuantile !== undefined && input.expectedPay !== true)) return err('invalid_input', { field: 'delayQuantile' });
 
   const asOf = input.asOf ?? defaultAsOf(ctx);
   const boundaries = agingBoundariesOf(ctx);
   const keys = bucketKeys(boundaries);
-  const all = collectOpenItems(ctx, asOf, boundaries);
+  const collected = collectOpenItems(ctx, asOf, boundaries);
+  const all = collected.items;
 
   // The FILTER resolves too, so a caller holding a retired duplicate's id is answered with the
   // survivor's consolidated items rather than an empty list. The same redirect `get_contact` performs.
@@ -1007,12 +1385,18 @@ export function listOpenItems(ctx: WorkspaceContext, input: ListOpenItemsInput =
       (input.currency === undefined || i.currency === input.currency),
   );
 
+  // The work list is where payments are made from: each document says what one can still settle, and each customer what
+  // is received and not assigned, everything booked: `record_payment { seenOpen }` compares both.
+  const everything = input.worklist !== true ? null : bookedAfter(ctx, asOf) ? collectOpenItems(ctx, EVERY_DAY, boundaries).items : all;
+  const payable = everything === null ? null : payableByDocument(everything);
+  const items = payable === null ? filtered : filtered.map((i) => (i.kind === 'document' && i.documentId !== null ? { ...i, payableMinor: payable.get(i.documentId) ?? 0 } : i));
+
   const workspaceBase = all.reduce((n, i) => n + i.baseOpenMinor, 0);
-  const ledger = receivablesBalanceAsOf(ctx, asOf);
 
   return ok({
     asOf,
-    items: filtered,
+    items: input.expectedPay === true ? withExpectedPay(ctx, asOf, items, delayQuantile) : items,
+    ...(input.expectedPay === true ? { expectedPayBasis: expectedPayBasis(delayQuantile) } : {}),
     boundariesDays: boundaries,
     bucketTotals: bucketTotalsOf(filtered, keys),
     /** The tiles' figure: the ONE bucket breakdown that is an amount in a currency (F11). */
@@ -1024,15 +1408,22 @@ export function listOpenItems(ctx: WorkspaceContext, input: ListOpenItemsInput =
     filtered: input.customerId !== undefined || input.currency !== undefined,
     /** The workspace-wide figure the reconciliation is about, whatever the caller filtered to. */
     workspaceBaseTotalOpenMinor: workspaceBase,
-    receivablesBalanceMinor: ledger,
-    reconciled: workspaceBase === ledger,
-    reconciliationDifferenceMinor: workspaceBase - ledger,
+    ...receivableTie(ctx, asOf, collected),
+    ...(input.worklist === true ? { worklist: worklistOf(ctx, asOf, filtered, unassignedByParty(everything ?? all)) } : {}),
   });
+}
+
+/** Every open item of the book as it stands today, for a caller that asks about many customers: collected once, not per customer. */
+export function openItemsToday(ctx: WorkspaceContext): { asOf: string; items: OpenItem[] } {
+  const asOf = defaultAsOf(ctx);
+  return { asOf, items: collectOpenItems(ctx, asOf, agingBoundariesOf(ctx)).items };
 }
 
 export interface CustomerBalanceInput {
   customerId?: string;
   asOf?: string;
+  /** Answer `history` too: reminders, payments and waiting credits since the oldest open item (`./history.ts`). */
+  history?: boolean;
 }
 
 /**
@@ -1043,7 +1434,10 @@ export interface CustomerBalanceInput {
  * "not your customer" would make a neighbour's contact ids probeable one call at a time.
  */
 export function customerBalance(ctx: WorkspaceContext, input: CustomerBalanceInput): Result {
-  const guard = requireString(input.customerId, 'customerId') ?? optionalDate(input.asOf, 'asOf');
+  const guard =
+    requireString(input.customerId, 'customerId') ??
+    optionalDate(input.asOf, 'asOf') ??
+    (input.history !== undefined && typeof input.history !== 'boolean' ? err('invalid_input', { field: 'history' }) : null);
   if (guard) return guard;
 
   const asOf = input.asOf ?? defaultAsOf(ctx);
@@ -1055,7 +1449,7 @@ export function customerBalance(ctx: WorkspaceContext, input: CustomerBalanceInp
   // the caller asked about the survivor all along.
   const asked = resolveContactRef(ctx, input.customerId ?? null);
   const customerId = asked?.id ?? (input.customerId as string);
-  const mine = collectOpenItems(ctx, asOf, boundaries).filter((i) => i.customerId === customerId);
+  const mine = collectOpenItems(ctx, asOf, boundaries).items.filter((i) => i.customerId === customerId);
 
   const overdue = mine.filter((i) => i.overdue).map((i) => i.daysOverdue);
   return ok({
@@ -1077,6 +1471,11 @@ export function customerBalance(ctx: WorkspaceContext, input: CustomerBalanceInp
     onAccountMinor: mine
       .filter((i) => i.kind === 'on_account')
       .reduce((n, i) => n - i.openMinor, 0),
+    // US-A16.15: the note is a task, so a seat that may not read tasks is not told of it. `hidden` is not `none`.
+    ...(capabilityFor(ctx.store, ctx.workspaceId, ctx.actor, 'tasks.read', ctx.identitySource)
+      ? { followUp: followUpOf(ctx, customerId), followUpHidden: false }
+      : { followUp: null, followUpHidden: true }),
+    ...(input.history === true ? { history: historyOf(ctx, asOf, mine, (id) => id !== null && (resolveContactRef(ctx, id)?.id ?? id) === customerId) } : {}),
   });
 }
 
@@ -1098,7 +1497,8 @@ export function agingReport(ctx: WorkspaceContext, input: AgingReportInput = {})
   const asOf = input.asOf ?? defaultAsOf(ctx);
   const boundaries = agingBoundariesOf(ctx);
   const keys = bucketKeys(boundaries);
-  const items = collectOpenItems(ctx, asOf, boundaries);
+  const collected = collectOpenItems(ctx, asOf, boundaries);
+  const { items } = collected;
 
   const perCustomer = new Map<string, { customerId: string | null; customerName: string | null; items: OpenItem[] }>();
   for (const item of items) {
@@ -1130,7 +1530,6 @@ export function agingReport(ctx: WorkspaceContext, input: AgingReportInput = {})
     .sort((a, b) => b.baseTotalOpenMinor - a.baseTotalOpenMinor);
 
   const total = items.reduce((n, i) => n + i.baseOpenMinor, 0);
-  const ledger = receivablesBalanceAsOf(ctx, asOf);
   return ok({
     asOf,
     boundariesDays: boundaries,
@@ -1152,9 +1551,9 @@ export function agingReport(ctx: WorkspaceContext, input: AgingReportInput = {})
      * shares the first bucket with one a few days late, so that difference would undercount.
      */
     baseOverdueMinor: items.filter((i) => i.overdue).reduce((n, i) => n + i.baseOpenMinor, 0),
+    /** What customers still owe after their own credit notes: six sums that add up to `baseTotalOpenMinor` (`claimTotalsOf`). */
+    claims: claimTotalsOf(items, asOf),
     baseCurrency: baseCurrencyOf(ctx),
-    receivablesBalanceMinor: ledger,
-    reconciled: total === ledger,
-    reconciliationDifferenceMinor: total - ledger,
+    ...receivableTie(ctx, asOf, collected),
   });
 }

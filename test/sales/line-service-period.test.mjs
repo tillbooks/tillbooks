@@ -17,6 +17,7 @@ import { seedTaxCodes } from '../../dist/core/vat/index.js';
 import { getAction } from '../../dist/api/registry.js';
 import { settingsSet } from '../../dist/core/settings/settings.js';
 import { createMigratedDocument } from '../../dist/core/sales/document.js';
+import { judgeLinePeriod } from '../../dist/core/sales/lineGuards.js';
 import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const AT = '2026-07-16T00:00:00.000Z';
@@ -136,11 +137,21 @@ test('a document date patched after the write is re-judged at issue', () => {
   assert.equal(w.journalRows(), 0);
 });
 
-test('a period across the PROPOSED 2028 change warns on the write and is not refused; a reduced line that would not change does not warn', () => {
+test('nothing is proposed since the vote of 29.11.2026: a period across 01.01.2028 is written without a word', () => {
   const w = setup();
   const res = create(w, [wartung('UST81', { supplyDate: '2027-10-01', supplyPeriodEnd: '2028-03-31' }), wartung('UST26', { supplyDate: '2027-10-01', supplyPeriodEnd: '2028-03-31' })]);
   assert.equal(res.ok, true, JSON.stringify(res));
-  assert.deepEqual(res.warnings, [{ code: 'period_spans_proposed_rate_change', position: 1, proposedFrom: '2028-01-01', rateBp: 810, proposedRateBp: 850 }]);
+  assert.deepEqual(res.warnings ?? [], []);
+});
+
+test('a proposal warns and never refuses; a reduced line it would not change does not warn (an invented proposal)', () => {
+  const w = setup();
+  const invented = [{ effectiveFrom: '2031-07-01', normalBp: 830, reducedBp: 260, accommodationBp: 380, saldoLadderBp: [], source: 'invented for this test' }];
+  const warnings = [];
+  const judge = (taxCode, position) => judgeLinePeriod(w.ctx, { taxCode, supplyPeriodEnd: '2031-12-31' }, '2031-01-01', position, warnings, invented);
+  assert.equal(judge('UST81', 1), null);
+  assert.equal(judge('UST26', 2), null);
+  assert.deepEqual(warnings, [{ code: 'period_spans_proposed_rate_change', position: 1, proposedFrom: '2031-07-01', rateBp: 810, proposedRateBp: 830 }]);
 });
 
 test('new_rate is refused by settings_set until S3b, and a stored new_rate row still reads as refuse', () => {

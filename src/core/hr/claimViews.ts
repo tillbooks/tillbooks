@@ -203,6 +203,18 @@ export function billableExpenseLines(ctx: WorkspaceContext, input: { projectId?:
     .all(...params) as BillableLine[];
 }
 
+/** Claims nobody approved yet that hold a cost of that day or before: a month closed now goes without it. Pay is no cost here. */
+export function claimsWaitingUpTo(ctx: WorkspaceContext, day: string): string[] {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT c.id AS id FROM expense_claim c JOIN expense_line l ON l.workspace_id = c.workspace_id AND l.claim_id = c.id
+        WHERE c.workspace_id = ? AND c.status IN ('draft', 'submitted') AND l.expense_date <= ? AND (l.lohnausweis_class IS NULL OR l.lohnausweis_class NOT IN ('salary', 'private'))
+        GROUP BY c.id ORDER BY MIN(l.expense_date), c.id`,
+    )
+    .all(ctx.workspaceId, day) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
 /** The cost of a project's expenses (sp-use-project-cost): approved and paid lines, billable or not, net. */
 export function projectExpenseCost(ctx: WorkspaceContext, projectId: string): number {
   const row = ctx.store.db

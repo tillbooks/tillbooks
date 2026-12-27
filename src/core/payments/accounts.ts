@@ -20,6 +20,7 @@ import type { WorkspaceContext } from '../context.js';
 import { err } from '../result.js';
 import type { Result } from '../result.js';
 import { isMoneyAccount, moneyAccountsRule } from '../cash/book/moneyAccounts.js';
+import { clearingScope } from './clearingScope.js';
 
 /** The posting roles A14 needs. Each maps to exactly one KMU account number. */
 export type AccountRole =
@@ -144,6 +145,9 @@ const RESERVED_CASH_ACCOUNTS: ReadonlySet<string> = new Set([
   '1176',
 ]);
 
+/** Is this number one of the accounts money never lands on, under every `payments.money_accounts` rule? */
+export const isReservedCashAccount = (number: string): boolean => RESERVED_CASH_ACCOUNTS.has(number);
+
 /**
  * Resolve the account the money moved on. `needs_bank_account` is a P9 scope-degradation, and it is
  * deliberately the SAME code whether no account was named, the named one does not exist in this
@@ -168,13 +172,14 @@ export function resolveBankAccount(
   if (row.type !== 'asset') {
     return err('needs_bank_account', { reason: 'not_an_asset_account', accountNumber: row.number });
   }
-  if (RESERVED_CASH_ACCOUNTS.has(row.number)) {
+  if (isReservedCashAccount(row.number)) {
     return err('needs_bank_account', { reason: 'reserved_account', accountNumber: row.number });
   }
   // D243 R01 ka-use-pay-account: the money lands on a MONEY account, the ledger account of a Bankkonto or a
   // Kasse (`listMoneyAccounts`, the same rule the Studio's Konto picker reads), never on 1200 Vorräte or 1500
   // Maschinen. `payments.money_accounts=any_asset` keeps the rule before D243 (D172).
-  if (moneyAccountsRule(ctx) === 'registered' && !isMoneyAccount(ctx, row.id)) {
+  // A43 §2b: a settlement sale that pays an invoice stands on its source's clearing account until the payout.
+  if (moneyAccountsRule(ctx) === 'registered' && clearingScope()?.accountId !== row.id && !isMoneyAccount(ctx, row.id)) {
     return err('needs_bank_account', { reason: 'not_a_money_account', accountNumber: row.number });
   }
   return { id: row.id, number: row.number, label: row.name };

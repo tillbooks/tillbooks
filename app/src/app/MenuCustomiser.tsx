@@ -16,7 +16,9 @@
  *   - "Seite hinzufügen" at the end of each group and "Favorit hinzufügen" under Favoriten: a search below the row
  *     over every page, the hidden ones, those of a switched-off area (switching it on), and the pages with no menu
  *     row (`OFF_RAIL`), which become favourites (`menuAddCandidates`, nav.ts).
- *   - Every change says what it did in a toast with Rückgängig (`showMenuToast`, nav-prefs.ts), Zurücksetzen too.
+ *   - A change of the person's own menu is stored without a word (owner, 24.12.2026): what shows is the menu itself, and
+ *     after Zurücksetzen its icon is the way back. A switch of an area acts for the whole book, so it keeps its toast
+ *     with Rückgängig (`showMenuToast`, nav-prefs.ts), and so does everything refused.
  *   - Switching an area OFF while something waits there asks once: the first click names the count, the second
  *     switches it off.
  *   - The settings entry and the pencil are not rows of the layout, so no change here can hide them.
@@ -66,7 +68,6 @@ import { Tooltip, TooltipPortalContext } from '../components/Tooltip';
 import { VOCABULARY } from '../components/icons';
 import { LockGlyph } from '../components/states/glyphs';
 import { useCapabilities } from '../lib/capabilities';
-import { CapabilitiesProvider } from '../lib/CapabilitiesProvider';
 import { useClient } from '../lib/client-context';
 import { isErr } from '../lib/client';
 import { reloadSettingsCatalog } from '../lib/settings-index';
@@ -75,6 +76,7 @@ import { useAttentionSummary } from '../surfaces/Attention/attentionSummary';
 import { BOOK_AREA_DEFS, bookAreaKey, type BookArea } from '../../../src/core/settings/bookAreas.js';
 import {
   ADDABLE_OFF_RAIL,
+  OPENED_FROM,
   GROUP_ICON,
   TOP_CONTAINER,
   addPageToGroup,
@@ -199,7 +201,7 @@ export function useAreaWaiting(): (area: BookArea) => number {
       const billPath = surfaceByNavId('bills')?.path;
       const paths = new Set(areaPages(area).flatMap((id) => surfaceByNavId(id)?.path ?? []));
       if (area === 'kreditoren' && billPath !== undefined) paths.delete(billPath);
-      const queued = state.status === 'ok' ? state.data.routes.reduce((sum, r) => (paths.has(r.route) ? sum + r.count : sum), 0) : 0;
+      const queued = state.status === 'ok' ? state.data.routes.reduce((sum, r) => (paths.has(OPENED_FROM[r.route] ?? r.route) ? sum + r.count : sum), 0) : 0;
       return queued + (area === 'kreditoren' ? openBills : 0);
     },
     [state, openBills],
@@ -212,9 +214,22 @@ export function useAreaName(): (area: BookArea) => string {
   return useCallback((area: BookArea) => BOOK_AREA_DEFS.find((d) => d.id === area)?.label[locale] ?? area, [locale]);
 }
 
+/** A change and its way back: `undo` gives what stood there where the change was laid on last. */
+function wayBack<T>(next: (now: T) => T): { act: (now: T) => T; undo: (now: T) => T } {
+  let before: { was: T } | null = null;
+  return {
+    act: (now) => {
+      before = { was: now };
+      return next(now);
+    },
+    undo: (now) => (before === null ? now : before.was),
+  };
+}
+
 /**
- * The menu editor's writes, each with its toast and Rückgängig. `layout` and `favourites` are snapshotted before
- * the write, so Rückgängig puts the exact earlier value back; an area goes back with the opposite switch.
+ * The menu editor's writes. The person's own menu and favourites are stored without a word; an area is switched for the
+ * whole book, with its toast and Rückgängig. `layout` is snapshotted where a change is laid on, so Rückgängig puts the exact
+ * earlier value back, also one that was not read yet at the click; an area goes back with the opposite switch.
  */
 export function useMenuEdits() {
   const t = useT();
@@ -226,23 +241,21 @@ export function useMenuEdits() {
   const areaName = useAreaName();
   const canManage = useCanManageSettings();
   const [offAsk, setOffAsk] = useState<BookArea | null>(null);
+  /** Takes the last Zurücksetzen back, while the menu still stands as shipped. */
+  const [unreset, setUnreset] = useState<(() => void) | null>(null);
 
   const nameOf = useCallback((key: string): string => t(rowFacts(key).labelKey), [t]);
 
   const changeLayout = useCallback(
-    (next: (current: MenuLayout) => MenuLayout, text: string): void => {
-      const before = menu.layout;
+    (next: (current: MenuLayout) => MenuLayout): void => {
       menu.setLayout(next);
-      showMenuToast(text, () => menu.setLayout(before));
     },
     [menu],
   );
 
   const changeFavourites = useCallback(
-    (next: (current: NavFavourite[]) => NavFavourite[], text: string): void => {
-      const before = favourites.favourites;
-      favourites.replace(next(before));
-      showMenuToast(text, () => favourites.replace(before));
+    (next: (current: NavFavourite[]) => NavFavourite[]): void => {
+      favourites.replace(next);
     },
     [favourites],
   );
@@ -251,11 +264,10 @@ export function useMenuEdits() {
     (navId: string): void => {
       const pinned = favourites.isFavourite(navId);
       changeFavourites(
-        (list) => (pinned ? list.filter((f) => f.navId !== navId) : [...list, { navId }]),
-        t(pinned ? 'nav.customise.toast.unpinned' : 'nav.customise.toast.pinned', { name: nameOf(navId) }),
+        (list) => (pinned ? list.filter((f) => f.navId !== navId) : list.some((f) => f.navId === navId) ? list : [...list, { navId }]),
       );
     },
-    [favourites, changeFavourites, t, nameOf],
+    [favourites, changeFavourites],
   );
 
   const writeArea = useCallback(
@@ -297,10 +309,13 @@ export function useMenuEdits() {
   );
 
   const reset = useCallback((): void => {
-    const before = menu.layout;
-    menu.resetLayout();
-    showMenuToast(t('nav.customise.announce.reset'), () => menu.setLayout(before));
-  }, [menu, t]);
+    const back = wayBack((now: MenuLayout) => now);
+    menu.resetLayout(back.act);
+    setUnreset(() => () => {
+      setUnreset(null);
+      menu.setLayout(back.undo);
+    });
+  }, [menu]);
 
   /** "Seite hinzufügen" / "Favorit hinzufügen": the page lands where it was asked for. */
   const addPage = useCallback(
@@ -309,31 +324,29 @@ export function useMenuEdits() {
       if (target === 'favourites' || candidate.kind === 'favourite') {
         changeFavourites(
           (list) => (list.some((f) => f.navId === candidate.navId) ? list : [...list, { navId: candidate.navId }]),
-          t('nav.customise.toast.pinned', { name }),
         );
         return;
       }
-      const beforeLayout = menu.layout;
+      const back = wayBack((current: MenuLayout) => addPageToGroup(current, candidate.navId, target));
       if (candidate.kind === 'area' && candidate.area !== undefined) {
         const area = candidate.area;
         if (!canManage || !(await writeArea(area, true))) {
           showMenuToast(t('nav.customise.toast.areaFailed', { area: areaName(area) }), null);
           return;
         }
-        menu.setLayout((current) => addPageToGroup(current, candidate.navId, target));
+        menu.setLayout(back.act);
         showMenuToast(t('nav.customise.toast.addedWithArea', { name, area: areaName(area) }), () => {
-          menu.setLayout(beforeLayout);
+          menu.setLayout(back.undo);
           void writeArea(area, false);
         });
         return;
       }
-      menu.setLayout((current) => addPageToGroup(current, candidate.navId, target));
-      showMenuToast(t('nav.customise.toast.added', { name }), () => menu.setLayout(beforeLayout));
+      menu.setLayout(back.act);
     },
     [nameOf, changeFavourites, menu, canManage, writeArea, t, areaName],
   );
 
-  return { nameOf, changeLayout, toggleFavourite, changeFavourites, switchArea, reset, addPage, areasOn, canManage, areaName };
+  return { nameOf, changeLayout, toggleFavourite, changeFavourites, switchArea, reset, unreset, addPage, areasOn, canManage, areaName };
 }
 
 // --- One row ---------------------------------------------------------------------------------------------
@@ -564,7 +577,7 @@ function AddRow({
   edits: ReturnType<typeof useMenuEdits>;
 }) {
   const t = useT();
-  const { menu, favourites, look, bookHidden } = useRail();
+  const { menu, favourites, look, bookHidden, locked } = useRail();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const forFavourites = target === 'favourites';
@@ -578,9 +591,10 @@ function AddRow({
             favourites: favourites.favourites.map((f) => f.navId),
             scope: look.menuScope,
             bookHidden,
+            locked,
           })
         : [],
-    [open, menu.layout, target, edits.areasOn, favourites.favourites, look.menuScope, bookHidden],
+    [open, menu.layout, target, edits.areasOn, favourites.favourites, look.menuScope, bookHidden, locked],
   );
 
   const groupName = (group: string | null): string => {
@@ -745,7 +759,7 @@ function FavouriteRow({
  */
 export function MenuEditList({ place }: { place: 'rail' | 'panel' }) {
   const t = useT();
-  const { menu, favourites, look, bookHidden } = useRail();
+  const { menu, favourites, look, bookHidden, locked } = useRail();
   const { layout } = menu;
   const edits = useMenuEdits();
   const { nameOf, changeLayout } = edits;
@@ -757,7 +771,14 @@ export function MenuEditList({ place }: { place: 'rail' | 'panel' }) {
 
   /** A row the book leaves out because its area is off (not the Einrichten row, which is not an area). */
   const offAreaOf = (id: string): BookArea | null => (bookHidden.has(id) ? areaOfRow(id) : null);
-  const listed = (id: string): boolean => !bookHidden.has(id) || (dimOff && offAreaOf(id) !== null);
+  // start-1: the editor never offers a page this person cannot open, nor a parent or a group that holds nothing else.
+  // They stay stored where they are; every move steps over them.
+  const holdsOnlyLocked = (container: string): boolean => {
+    const rows = layout.containers[container] ?? [];
+    return rows.length > 0 && rows.every(cannotOpen);
+  };
+  const cannotOpen = (id: string): boolean => (isMenuParent(id) ? holdsOnlyLocked(id) : locked.has(id));
+  const listed = (id: string): boolean => !cannotOpen(id) && (!bookHidden.has(id) || (dimOff && offAreaOf(id) !== null));
 
   /** A container's name: the top block, a headed group or a parent (containers are never pages). */
   const containerName = (id: string): string => {
@@ -767,7 +788,7 @@ export function MenuEditList({ place }: { place: 'rail' | 'panel' }) {
   };
 
   const apply = (next: (current: MenuLayout) => MenuLayout, message: string): void => {
-    changeLayout(next, message);
+    changeLayout(next);
     setAnnouncement(message);
   };
 
@@ -816,7 +837,7 @@ export function MenuEditList({ place }: { place: 'rail' | 'panel' }) {
         onToggleExpanded={expandable ? () => toggleOpen(id) : undefined}
         onMove={(direction) =>
           apply(
-            (current) => moveMenuRow(current, id, direction),
+            (current) => moveMenuRow(current, id, direction, kind === 'group' ? holdsOnlyLocked : (row) => !listed(row)),
             t(direction === 'up' ? 'nav.customise.announce.movedUp' : 'nav.customise.announce.movedDown', { name: nameOf(id) }),
           )
         }
@@ -826,7 +847,7 @@ export function MenuEditList({ place }: { place: 'rail' | 'panel' }) {
             t(hide ? 'nav.customise.announce.hidden' : 'nav.customise.announce.shown', { name: nameOf(id) }),
           )
         }
-        moveTargets={kind === 'group' ? [] : menuMoveTargets(layout, id)}
+        moveTargets={kind === 'group' ? [] : menuMoveTargets(layout, id).filter((target) => !holdsOnlyLocked(target))}
         moving={moving === id}
         onStartMove={() => setMoving(id)}
         onCancelMove={() => setMoving(null)}
@@ -866,10 +887,10 @@ export function MenuEditList({ place }: { place: 'rail' | 'panel' }) {
     );
   };
 
-  const topIds = (layout.containers[TOP_CONTAINER] ?? []).filter((c) => !bookHidden.has(c));
+  const topIds = (layout.containers[TOP_CONTAINER] ?? []).filter((c) => !bookHidden.has(c) && !cannotOpen(c));
   // A headed group's row key (THE ROW KEY, nav.ts): three groups share their navId with a page.
-  const groupKeys = layout.groups.map(groupKey);
-  const pins = favourites.favourites;
+  const groupKeys = layout.groups.filter((g) => !holdsOnlyLocked(g)).map(groupKey);
+  const pins = favourites.favourites.filter((f) => !locked.has(f.navId));
 
   return (
     <div className="rail-edit-lists" data-place={place}>
@@ -878,18 +899,18 @@ export function MenuEditList({ place }: { place: 'rail' | 'panel' }) {
         ids={pins.map((f) => f.navId)}
         className="rail-edit-list rail-edit-list--favourites"
         onReorder={(dragged, over) => {
-          const from = pins.findIndex((f) => f.navId === dragged);
-          const to = pins.findIndex((f) => f.navId === over);
-          if (from < 0 || to < 0) return;
           edits.changeFavourites(
             (list) => {
+              const from = list.findIndex((f) => f.navId === dragged);
+              const to = list.findIndex((f) => f.navId === over);
+              if (from < 0 || to < 0) return list;
               const next = [...list];
               const [moved] = next.splice(from, 1);
               next.splice(to, 0, moved);
               return next;
             },
-            t('nav.customise.announce.moved', { name: nameOf(dragged) }),
           );
+          setAnnouncement(t('nav.customise.announce.moved', { name: nameOf(dragged) }));
         }}
       >
         {pins.map((f, i) => (
@@ -899,18 +920,19 @@ export function MenuEditList({ place }: { place: 'rail' | 'panel' }) {
               first={i === 0}
               last={i === pins.length - 1}
               onUnpin={() => edits.toggleFavourite(f.navId)}
-              onMove={(direction) =>
+              onMove={(direction) => {
                 edits.changeFavourites(
                   (list) => {
-                    const to = direction === 'up' ? i - 1 : i + 1;
-                    if (to < 0 || to >= list.length) return list;
+                    const from = list.findIndex((p) => p.navId === f.navId);
+                    const to = list.findIndex((p) => p.navId === pins[direction === 'up' ? i - 1 : i + 1]?.navId);
+                    if (from < 0 || to < 0) return list;
                     const next = [...list];
-                    [next[i], next[to]] = [next[to], next[i]];
+                    [next[from], next[to]] = [next[to], next[from]];
                     return next;
                   },
-                  t(direction === 'up' ? 'nav.customise.announce.movedUp' : 'nav.customise.announce.movedDown', { name: nameOf(f.navId) }),
-                )
-              }
+                );
+                setAnnouncement(t(direction === 'up' ? 'nav.customise.announce.movedUp' : 'nav.customise.announce.movedDown', { name: nameOf(f.navId) }));
+              }}
             />
           ))}
         <AddRow target="favourites" edits={edits} />
@@ -945,17 +967,16 @@ export function MenuEditList({ place }: { place: 'rail' | 'panel' }) {
   );
 }
 
-/** The editor itself, mounted in the Menü section while "Menü anpassen" is open. */
-export function MenuCustomiser() {
-  // The rail renders outside <main>'s capabilities, so the editor reads its own (the area switches' padlock).
-  return (
-    <CapabilitiesProvider>
-      <RailMenuCustomiser />
-    </CapabilitiesProvider>
-  );
+/** Zurücksetzen as a quiet icon. The menu then stands as shipped, with nothing left to reset: the same icon takes the reset back. */
+export function MenuReset({ edits, isCustom, className }: { edits: ReturnType<typeof useMenuEdits>; isCustom: boolean; className: string }) {
+  const t = useT();
+  const { unreset } = edits;
+  if (!isCustom && unreset !== null) return <IconButton icon="undo" name={t('nav.customise.undo')} context="" small className={className} onClick={unreset} />;
+  return <IconButton icon="reset" name={t('nav.customise.reset')} context="" small className={className} disabled={!isCustom} onClick={edits.reset} />;
 }
 
-function RailMenuCustomiser() {
+/** The editor itself, mounted in the Menü section while "Menü anpassen" is open. */
+export function MenuCustomiser() {
   const t = useT();
   const { menu, setCustomising } = useRail();
   const { isCustom, error } = menu;
@@ -992,15 +1013,7 @@ function RailMenuCustomiser() {
           {t('nav.customise.edit')}
         </h2>
         <TooltipPortalContext.Provider value={true}>
-          <IconButton
-            icon="reset"
-            name={t('nav.customise.reset')}
-            context=""
-            small
-            className="rail-icon-btn rail-edit-reset"
-            disabled={!isCustom}
-            onClick={edits.reset}
-          />
+          <MenuReset edits={edits} isCustom={isCustom} className="rail-icon-btn rail-edit-reset" />
         </TooltipPortalContext.Provider>
         <button type="button" className="btn btn--secondary btn--sm rail-edit-done" onClick={close}>
           {t('nav.customise.done')}

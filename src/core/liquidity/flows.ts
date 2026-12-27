@@ -21,21 +21,33 @@
  * NO FX. The forecast is per currency and never converts: a CHF forecast holds CHF accounts and CHF
  * flows, an EUR forecast EUR ones. Converting at a guessed rate would put a number under the floor
  * that no bank statement will ever show.
+ *
+ * THE ONE WIDER SCOPE (walk 10, Geld 10), `money_at_hand`: the whole company's money in the base currency. It
+ * opens with `moneyAtHand` (every bank account at the value the LEDGER holds) and counts a foreign invoice or
+ * bill at its own BOOKED base value, so still nothing is converted here; a foreign planned flow or a foreign
+ * recurring invoice not issued yet has no booked value and stays in `excluded`. A payment plan is per account
+ * and never uses it.
  */
 
 import { createHash } from 'node:crypto';
 
+import { dueByDay, openParts, partsOfBill } from '../purchase/billDueReads.js';
+import type { OpenBillPart } from '../purchase/billDueReads.js';
 import type { WorkspaceContext } from '../context.js';
+import { entryTextFor } from '../settlement/entryText.js';
 import { err } from '../result.js';
 import type { Result } from '../result.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { listOpenItems } from '../debtors/index.js';
 import { settledOnVendorBill } from '../purchase/reads.js';
+import { creditAppliedToBill, openCreditsOfVendors } from '../purchase/vendorCredit.js';
+import { namingCreditsMinor } from '../purchase/runSetOffs.js';
+import { plannedSkontoVatMinor } from '../payments/payment.js';
 // D236 Einkauf ek-ana-liquidity: open purchase orders as an outflow (setting purchasing.in_liquidity, off by default).
 import { purchaseCommitmentFlows } from '../purchase/purchaseCommitmentFlows.js';
 import { resolveContactRef } from '../sales/contact.js';
 import { resolveCreditorAccount } from '../sales/accountMapping.js';
-import type { ResolvedAccount } from '../sales/accountMapping.js';
+import type { InvoiceOf, ResolvedAccount } from '../sales/accountMapping.js';
 import { ibanCarryProblem } from '../sales/currencyAccount.js';
 import type { SnapshotBank } from '../sales/issuedArtifacts.js';
 import { parseReminderAccount, REMINDER_ACCOUNT_ATTEMPTED_ACTION } from '../dunning/pdf.js';
@@ -43,10 +55,14 @@ import { DUNNING_DELIVERED_AFTER_POSTING_ACTION } from '../dunning/posted.js';
 import { letterDateOf } from '../dunning/reads.js';
 import { getSetting } from '../settings/settings.js';
 import { normalizeIban } from '../setup/iban.js';
+import { ruledDueDate } from '../setup/paymentTerms.js';
+import { dueDateByRule, paymentTermsRuleOf } from '../setup/paymentTermsRule.js';
 import { dayInZone, workZone } from '../time/day.js';
+import { ledgerBalanceInAccountCurrency, paymentCashBetween } from '../banking/bankInbox.js';
 import { liveBatchOfBill } from '../banking/pain001.js';
 import { computeLineTax } from '../vat/applyVat.js';
-import { MAX_OCCURRENCE_STEPS, occurrenceAt } from '../recurring/dates.js';
+import { MAX_OCCURRENCE_STEPS } from '../recurring/dates.js';
+import { comingInvoices } from '../recurring/recurring.js';
 import { nextPeriodKey, periodEndExclusive, periodKeyOf, periodStart } from '../retainers/periods.js';
 import type { RetainerPeriod } from '../retainers/enums.js';
 import {
@@ -56,26 +72,32 @@ import {
   daysBetween,
   lastExecutionFor,
 } from './calendar.js';
-import { expectedDelay, readDelayHistory } from './delay.js';
+import { DELAY_QUANTILE_DEFAULT, DELAY_QUANTILE_MAX, DELAY_QUANTILE_MIN, expectedDelay, readDelayHistory } from './delay.js';
 import { skontoMinor } from './optimise.js';
 import type { DelayHistory } from './delay.js';
 import { resolveSkonto } from './terms.js';
 import type { ResolvedSkonto } from './terms.js';
 import { occurrencesWithin } from './plannedFlows.js';
+import { countedPlans } from '../assets/plannedPurchases.js';
 import { vatObligations } from './vat.js';
+import { moneyAtHand } from './moneyAtHand.js';
+import type { MoneyAtHand } from './moneyAtHand.js';
 import type { PlannedFlowRow } from './plannedFlows.js';
+import { netOfSaid } from '../sales/lineDiscount.js';
 
 /** §H-ENUM: where a flow comes from. */
 export const FLOW_KINDS = ['booked', 'receivable', 'recurring', 'vat', 'planned', 'payable', 'payment_run'] as const;
 export type FlowKind = (typeof FLOW_KINDS)[number];
 
+/** §H-ENUM: what a forecast covers: one currency's accounts, or the money at hand (`moneyAtHand`). */
+export const FORECAST_SCOPES = ['currency', 'money_at_hand'] as const;
+export type ForecastScope = (typeof FORECAST_SCOPES)[number];
+
 /** The horizon bounds (spec §4.5). */
 export const HORIZON_MIN_DAYS = 7;
 export const HORIZON_MAX_DAYS = 366;
 export const HORIZON_DEFAULT_DAYS = 90;
-export const DELAY_QUANTILE_MIN = 50;
-export const DELAY_QUANTILE_MAX = 95;
-export const DELAY_QUANTILE_DEFAULT = 80;
+export { DELAY_QUANTILE_MIN, DELAY_QUANTILE_MAX, DELAY_QUANTILE_DEFAULT };
 export const LAG_MAX_DAYS = 5;
 export const LAG_DEFAULT_DAYS = 1;
 /** Assumed payment terms when a document carries no due date (the common Swiss "30 Tage netto"). */
@@ -133,7 +155,14 @@ export interface PayableCandidate {
   dueDate: string;
   dueAssumed: boolean;
   openMinor: number;
+  /** A foreign bill under `money_at_hand`: `openMinor` is its booked base value. */
+  atBookValue?: true;
   skonto: ResolvedSkonto;
+  /**
+   * What its Skonto is reckoned on where a run counts credit notes and that is not the open amount (US-A18.24): the open
+   * amount with the set-offs that stand on the bill, less the credit notes that name it.
+   */
+  skontoBaseMinor?: number;
 }
 
 export interface FlowParams {
@@ -152,16 +181,23 @@ export interface FlowModel {
   baseCurrency: string;
   openingBalanceMinor: number;
   accounts: { bankAccountId: string; name: string; balanceMinor: number }[];
+  /** Under `money_at_hand`: the figure the forecast opens with, account by account. */
+  moneyAtHand: MoneyAtHand | null;
   /** Every dated flow except the undecided payables. */
   fixedFlows: FlowEvent[];
   /** The undecided payables (their default date is `payableDefaultFlow`). */
   payables: PayableCandidate[];
   /**
    * Bills whose only open amount is a Skonto the supplier conceded (paid inside the window, less the
-   * Skonto): A14 cannot yet book a purchase-side Skonto, so the remainder stays open in A17. It is owed
+   * Skonto) without booking the deduction, so the remainder stays open in A17. It is owed
    * to nobody, so it is never a flow and never drafted (critic M3).
    */
   skontoRemainders: { billId: string; vendorId: string; openMinor: number; skontoUntil: string }[];
+  /**
+   * Where a run counts credit notes: the open ones of these suppliers, a part of what makes a proposal stale (US-A40.5).
+   * They move no flow: the runs can only cost less than the plan says.
+   */
+  openCredits?: { vendorCreditId: string; openMinor: number; creditDate: string; correctsBillId: string | null }[];
   excluded: ExcludedFlow[];
   /** What is debited conservatively, each with its reason (critic R4-M1). */
   conservative: ConservativeLine[];
@@ -214,14 +250,8 @@ export function todayOf(ctx: WorkspaceContext): string {
   return dayInZone(workZone(ctx), ctx.clock.now());
 }
 
-/** `quantity_milli * unit_price_minor / 1000`, half away from zero: A10's own line arithmetic. */
-function lineNet(quantityMilli: number, unitPriceMinor: number): number {
-  const scaled = quantityMilli * unitPriceMinor;
-  return scaled < 0 ? -Math.round(-scaled / 1000) : Math.round(scaled / 1000);
-}
-
 /** Gather every scheduled flow (spec §4.2). */
-export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowModel | Result {
+export function gatherFlows(ctx: WorkspaceContext, params: FlowParams, scope: ForecastScope = 'currency'): FlowModel | Result {
   const asOf = todayOf(ctx);
   const horizonEnd = addDays(asOf, params.horizonDays - 1);
   const dates: string[] = [];
@@ -252,7 +282,14 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
       reason: 'every id must name a non-archived bank account of this workspace in the forecast currency',
     });
   }
-  if (chosen.length === 0) return err('needs_bank_account', { currency: params.currency });
+  const atHand = scope === 'money_at_hand' ? moneyAtHand(ctx, asOf) : null;
+  /** Foreign items count, at their booked base value, exactly when the foreign accounts do. */
+  const foreignCounts = atHand !== null && atHand.accountsRule === 'all_accounts';
+  /** `partMinor` of an item of `wholeMinor` booked at `wholeBaseMinor`: its share of that booked value. */
+  const bookShare = (wholeBaseMinor: number, partMinor: number, wholeMinor: number): number =>
+    partMinor === wholeMinor ? wholeBaseMinor : Math.round((wholeBaseMinor * partMinor) / wholeMinor);
+  if (atHand === null ? chosen.length === 0 : atHand.accounts.length === 0) return err('needs_bank_account', { currency: params.currency });
+  const base = baseCurrencyOf(ctx);
   const balanceOf = ctx.store.db.prepare(
     `SELECT COALESCE(SUM(l.debit_minor - l.credit_minor), 0) AS bal
        FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
@@ -261,11 +298,20 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
   const seenLedger = new Set<string>();
   const accounts: FlowModel['accounts'] = [];
   let opening = 0;
-  for (const a of chosen) {
+  if (atHand !== null) {
+    opening = atHand.totalMinor;
+    for (const a of atHand.accounts) {
+      seenLedger.add(a.ledgerAccountId);
+      accounts.push({ bankAccountId: a.bankAccountIds[0] as string, name: a.names.join(', '), balanceMinor: a.bookMinor });
+    }
+  }
+  for (const a of atHand === null ? chosen : []) {
     // Two bank accounts may book to one ledger account: its balance is counted once.
     const bal = seenLedger.has(a.ledger_account_id)
       ? 0
-      : ((balanceOf.get(ctx.workspaceId, asOf, a.ledger_account_id, params.currency) as { bal: number }).bal);
+      : params.currency === base
+        ? (balanceOf.get(ctx.workspaceId, asOf, a.ledger_account_id, params.currency) as { bal: number }).bal
+        : ledgerBalanceInAccountCurrency(ctx, a, asOf);
     seenLedger.add(a.ledger_account_id);
     accounts.push({ bankAccountId: a.id, name: a.name, balanceMinor: bal });
     opening += bal;
@@ -297,8 +343,8 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
   const receiptOfDocument = (documentId: string, currency: string): 'here' | 'unknown' | 'elsewhere' =>
     receiptLedger === null ? 'here' : place(receiptLedger.ofDocument(documentId, currency));
   /** Where the receipt of an invoice not yet issued (issued in `currency` on `issueDate`) lands. */
-  const receiptToBeIssued = (currency: string, issueDate: string): 'here' | 'unknown' | 'elsewhere' =>
-    receiptLedger === null ? 'here' : place(receiptLedger.toBeIssued(currency, issueDate));
+  const receiptToBeIssued = (currency: string, issueDate: string, contactId: string | null): 'here' | 'unknown' | 'elsewhere' =>
+    receiptLedger === null ? 'here' : place(receiptLedger.toBeIssued(currency, issueDate, contactId));
 
   // Postings on those same bank ledger accounts dated AFTER today (critic M2): salaries booked ahead,
   // a run marked paid with a future value date. The ledger already knows these move the bank on their
@@ -308,22 +354,28 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
     const later = ctx.store.db
       .prepare(
         `SELECT e.id AS entryId, e.date AS date, e.description AS description,
-                SUM(l.debit_minor - l.credit_minor) AS amount
+                SUM(${atHand === null ? 'l.debit_minor - l.credit_minor' : 'l.base_debit_minor - l.base_credit_minor'}) AS amount
            FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
-          WHERE e.workspace_id = ? AND e.status = 'posted' AND e.date > ? AND e.date <= ? AND l.currency = ?
+          WHERE e.workspace_id = ? AND e.status = 'posted' AND e.date > ? AND e.date <= ? ${atHand === null ? 'AND l.currency = ?' : ''}
             AND l.account_id IN (${ledgerIds.map(() => '?').join(', ')})
           GROUP BY e.id, e.date, e.description
           ORDER BY e.date, e.id`,
       )
-      .all(ctx.workspaceId, asOf, horizonEnd, params.currency, ...ledgerIds) as {
+      .all(ctx.workspaceId, asOf, horizonEnd, ...(atHand === null ? [params.currency] : []), ...ledgerIds) as {
       entryId: string;
       date: string;
       description: string | null;
       amount: number;
     }[];
+    // In a foreign currency a payment's bank leg carries its base value, so its cash is read beside the lines above.
+    if (atHand === null && params.currency !== base) {
+      later.push(...paymentCashBetween(ctx, ledgerIds, params.currency, asOf, horizonEnd));
+      later.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.entryId < b.entryId ? -1 : 1));
+    }
+    const textFor = entryTextFor(ctx);
     for (const b of later) {
       if (b.amount === 0) continue;
-      fixedFlows.push({ date: b.date, amountMinor: b.amount, kind: 'booked', ref: b.entryId, label: b.description, provenance: 'posted_future' });
+      fixedFlows.push({ date: b.date, amountMinor: b.amount, kind: 'booked', ref: b.entryId, label: textFor(b.entryId, b.description), provenance: 'posted_future' });
     }
   }
 
@@ -371,7 +423,8 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
         excluded.push({ kind: 'receivable', reason: 'credit_balance', ref, currency: item.currency as string, amountMinor: openMinor });
         continue;
       }
-      if (item.currency !== params.currency) {
+      const foreign = item.currency !== params.currency;
+      if (foreign && !foreignCounts) {
         excluded.push({ kind: 'receivable', reason: 'other_currency', ref, currency: item.currency as string, amountMinor: openMinor });
         continue;
       }
@@ -399,107 +452,77 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
       }
       fixedFlows.push({
         date: arrival.date,
-        amountMinor: openMinor,
+        amountMinor: foreign ? bookShare(item.baseOpenMinor as number, openMinor, openToday) : openMinor,
         kind: 'receivable',
         ref,
         label: [item.number, item.customerName].filter((x) => typeof x === 'string' && x.length > 0).join(' · ') || null,
-        provenance: provenance + arrival.provenance + tag(receipts),
+        provenance: provenance + arrival.provenance + tag(receipts) + (foreign ? '+book_value' : ''),
       });
     }
   }
 
-  // --- Recurring invoices (A12), the occurrences not yet generated. ------------------------------
-  // Their output tax, by supply date, feeds the MWST block below (critic M1).
+  // --- Recurring invoices (A12), the invoices not yet made. ----------------------------------------
+  // `comingInvoices` decides them with the run's own rules (cadence, planned change, skips, billing timing, prices).
+  // Their output tax, by the day of the invoice (A07 reads the entry's day), feeds the MWST block below (critic M1).
   const recurringTax: { date: string; taxMinor: number }[] = [];
-  const schedules = ctx.store.db
-    .prepare(
-      `SELECT s.id, s.name, s.contact_id, s.lines_json, s.currency, s.due_days, s.interval, s.custom_days,
-              s.anchor_date, s.next_run_date, s.end_date, s.max_occurrences, s.occurrences_done, c.name AS contact_name
-         FROM recurring_schedule s LEFT JOIN contact c ON c.workspace_id = s.workspace_id AND c.id = s.contact_id
-        WHERE s.workspace_id = ? AND s.status = 'active' ORDER BY s.id`,
-    )
-    .all(ctx.workspaceId) as {
-    id: string;
-    name: string | null;
-    contact_id: string;
-    lines_json: string;
-    currency: string | null;
-    due_days: number | null;
-    interval: 'monthly' | 'quarterly' | 'yearly' | 'custom';
-    custom_days: number | null;
-    anchor_date: string;
-    next_run_date: string;
-    end_date: string | null;
-    max_occurrences: number | null;
-    occurrences_done: number;
-    contact_name: string | null;
-  }[];
-  for (const s of schedules) {
-    const currency = s.currency ?? baseCurrency;
-    let lines: { quantityMilli?: number; unitPriceMinor: number; taxCode?: string | null }[];
-    try {
-      const parsed = JSON.parse(s.lines_json) as unknown;
-      lines = Array.isArray(parsed) ? (parsed as typeof lines) : [];
-    } catch {
-      lines = [];
-    }
+  for (const run of comingInvoices(ctx, horizonEnd)) {
+    const currency = run.currency ?? baseCurrency;
+    const ref = `${run.scheduleId}@${run.periodKey}`;
     if (currency !== params.currency) {
-      excluded.push({ kind: 'recurring', reason: 'other_currency', ref: s.id, currency, amountMinor: null });
+      if (!excluded.some((x) => x.kind === 'recurring' && x.ref === run.scheduleId)) {
+        excluded.push({ kind: 'recurring', reason: 'other_currency', ref: run.scheduleId, currency, amountMinor: null });
+      }
       continue;
     }
-    let done = s.occurrences_done;
-    // A12's own bound: a bounded walk from the anchor, never a closed-form solve.
-    for (let n = 0; n <= MAX_OCCURRENCE_STEPS; n += 1) {
-      const occ = occurrenceAt(s.anchor_date, s.interval, s.custom_days, n);
-      if (occ < s.next_run_date) continue;
-      if (occ > horizonEnd) break;
-      if (s.end_date !== null && occ > s.end_date) break;
-      if (s.max_occurrences !== null && done >= s.max_occurrences) break;
-      done += 1;
-      let gross = 0;
-      let outputTax = 0;
-      let taxKnown = true;
-      for (const line of lines) {
-        const net = lineNet(typeof line.quantityMilli === 'number' ? line.quantityMilli : 1000, line.unitPriceMinor);
-        if (line.taxCode === undefined || line.taxCode === null || line.taxCode === 'none') {
-          gross += net;
-          continue;
-        }
-        const tax = computeLineTax(ctx, { amountMinor: net, amountIsGross: false, taxCode: line.taxCode, supplyDate: occ });
-        if (tax.ok) {
-          gross += tax.grossMinor as number;
-          if (tax.kind === 'output') outputTax += tax.taxMinor as number;
-        } else {
-          gross += net;
-          taxKnown = false;
-        }
-      }
-      if (gross <= 0) continue;
-      // The output tax of this occurrence is owed with its MWST period whether or not the customer pays
-      // inside the horizon (critic M1), so it is recorded BEFORE the arrival is looked at.
-      if (outputTax !== 0 && currency === baseCurrency) recurringTax.push({ date: occ, taxMinor: outputTax });
-      const due = addDays(occ, s.due_days ?? DEFAULT_TERMS_DAYS);
-      const arrival = arrivalFor(s.contact_id, due);
-      if ('reason' in arrival) {
-        excluded.push({ kind: 'recurring', reason: arrival.reason, ref: `${s.id}@${occ}`, currency, amountMinor: gross });
-        continue;
-      }
-      if (arrival.date > horizonEnd) continue;
-      // The occurrence is issued on its run day: its receipt lands where an invoice issued then is paid.
-      const receipts = receiptToBeIssued(currency, occ < asOf ? asOf : occ);
-      if (receipts === 'elsewhere') {
-        excluded.push({ kind: 'recurring', reason: 'other_account', ref: `${s.id}@${occ}`, currency, amountMinor: gross });
-        continue;
-      }
-      fixedFlows.push({
-        date: arrival.date,
-        amountMinor: gross,
-        kind: 'recurring',
-        ref: `${s.id}@${occ}`,
-        label: s.name ?? s.contact_name,
-        provenance: `${taxKnown ? 'gross' : 'net_tax_unknown'}+${arrival.provenance}${tag(receipts)}`,
-      });
+    // The run would make no invoice: said beside the plan, never counted as money.
+    if (run.outcome !== 'due') {
+      excluded.push({ kind: 'recurring', reason: run.outcome === 'refused' ? 'serie_refused' : 'serie_paused_unpaid', ref, currency, amountMinor: null });
+      continue;
     }
+    let gross = 0;
+    let outputTax = 0;
+    let taxKnown = true;
+    for (const line of run.lines) {
+      const net = netOfSaid(line);
+      if (line.taxCode === undefined || line.taxCode === null || line.taxCode === 'none') {
+        gross += net;
+        continue;
+      }
+      const tax = computeLineTax(ctx, { amountMinor: net, amountIsGross: false, taxCode: line.taxCode, supplyDate: line.supplyDate ?? run.periodKey });
+      if (tax.ok) {
+        gross += tax.grossMinor as number;
+        if (tax.kind === 'output') outputTax += tax.taxMinor as number;
+      } else {
+        gross += net;
+        taxKnown = false;
+      }
+    }
+    if (gross <= 0) continue;
+    // A run whose day has passed is made today at the earliest, and its due days count from then.
+    const billDay = run.dueOn < asOf ? asOf : run.dueOn;
+    // The output tax of this invoice is owed with its MWST period whether or not the customer pays inside the
+    // horizon (critic M1), so it is recorded BEFORE the arrival is looked at.
+    if (outputTax !== 0 && currency === baseCurrency) recurringTax.push({ date: billDay, taxMinor: outputTax });
+    const arrival = arrivalFor(run.contactId, run.dueDate ?? (run.dueDays === null ? ruledDueDate(ctx, run.contactId, billDay) : dueDateByRule(billDay, run.dueDays, paymentTermsRuleOf(run.dueDaysRule))) ?? addDays(billDay, DEFAULT_TERMS_DAYS));
+    if ('reason' in arrival) {
+      excluded.push({ kind: 'recurring', reason: arrival.reason, ref, currency, amountMinor: gross });
+      continue;
+    }
+    if (arrival.date > horizonEnd) continue;
+    // The invoice is issued on its run day: its receipt lands where an invoice issued then is paid.
+    const receipts = receiptToBeIssued(currency, billDay, run.contactId);
+    if (receipts === 'elsewhere') {
+      excluded.push({ kind: 'recurring', reason: 'other_account', ref, currency, amountMinor: gross });
+      continue;
+    }
+    fixedFlows.push({
+      date: arrival.date,
+      amountMinor: gross,
+      kind: 'recurring',
+      ref,
+      label: run.name,
+      provenance: `${taxKnown ? 'gross' : 'net_tax_unknown'}+${arrival.provenance}${tag(receipts)}`,
+    });
   }
 
   // --- Mandate (B04), D234 W4 (US-B04.27): each active Mandat's fee per period not yet billed. --------------------
@@ -570,14 +593,14 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
         }
         if (outputTax !== 0 && r.currency === baseCurrency) recurringTax.push({ date: billDay, taxMinor: outputTax });
         const ref = `retainer:${r.id}@${key}`;
-        const due = addDays(billDay, r.due_days ?? DEFAULT_TERMS_DAYS);
+        const due = (r.due_days === null ? ruledDueDate(ctx, r.contact_id, billDay) : null) ?? addDays(billDay, r.due_days ?? DEFAULT_TERMS_DAYS);
         const arrival = arrivalFor(r.contact_id, due);
         if ('reason' in arrival) {
           excluded.push({ kind: 'recurring', reason: arrival.reason, ref, currency: r.currency, amountMinor: gross });
           continue;
         }
         if (arrival.date > horizonEnd) continue;
-        const receipts = receiptToBeIssued(r.currency, billDay);
+        const receipts = receiptToBeIssued(r.currency, billDay, r.contact_id);
         if (receipts === 'elsewhere') {
           excluded.push({ kind: 'recurring', reason: 'other_account', ref, currency: r.currency, amountMinor: gross });
           continue;
@@ -734,11 +757,28 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
     }
   }
 
+  // --- Planned purchases (anlagen-5, US-A40.6; off by default). They name no account, like a planned flow without one. ---
+  const purchases = countedPlans(ctx);
+  for (const p of purchases.plans) {
+    if (params.currency !== baseCurrency || p.payRappen === null) {
+      excluded.push({ kind: 'planned', reason: p.payRappen === null ? 'tax_code_unreadable' : 'other_currency', ref: p.row.id, currency: baseCurrency, amountMinor: p.payRappen ?? p.row.cost_rappen });
+      continue;
+    }
+    if (p.payOn < asOf) continue; // paid already: the books hold it
+    const date = outDate(p.payOn);
+    if (date > horizonEnd) continue;
+    fixedFlows.push({ date, amountMinor: -p.payRappen, kind: 'planned', ref: p.row.id, label: p.row.name, provenance: `planned_purchase${tag(place(null))}` });
+  }
+  for (const p of purchases.late) {
+    excluded.push({ kind: 'planned', reason: 'planned_purchase_late', ref: p.row.id, currency: baseCurrency, amountMinor: p.payRappen ?? p.row.cost_rappen });
+  }
+
   // --- Payables (A17) and the live payment runs (A18). ---------------------------------------------
   // EVERY open bill, never a page of them (critic H2): A17's list verb stops at its newest 1'000 rows,
   // and the bills that fall off it are the OLDEST, which are exactly the overdue ones.
   const payables: PayableCandidate[] = [];
   const skontoRemainders: FlowModel['skontoRemainders'] = [];
+  const countsCredits = getSetting<string>(ctx, 'creditor_payments.open_credits') === 'apply';
   {
     const openBills = readOpenPayables(ctx);
     const skonto = resolveSkonto(
@@ -746,21 +786,37 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
       openBills.map((b) => ({ id: b.id, vendorId: b.vendorId, billDate: b.billDate })),
     );
     const batchItem = ctx.store.db.prepare(
-      `SELECT pbi.amount_minor AS amount, COALESCE(pbi.execution_date, pb.execution_date) AS exec, ba.ledger_account_id AS ledger
+      `SELECT pbi.amount_minor AS amount, pbi.skonto_minor AS skonto, COALESCE(pbi.execution_date, pb.execution_date) AS exec, ba.ledger_account_id AS ledger
          FROM payment_batch_item pbi JOIN payment_batch pb ON pb.id = pbi.batch_id AND pb.workspace_id = pbi.workspace_id
          LEFT JOIN bank_account ba ON ba.id = pb.bank_account_id AND ba.workspace_id = pb.workspace_id
         WHERE pbi.workspace_id = ? AND pb.id = ? AND pbi.vendor_bill_id = ?`,
     );
+    // D342 (bills-parts): the part due next is the bill to decide on; every later part is dated by its own agreement.
+    const laterParts = (b: OpenPayable, later: readonly OpenBillPart[], foreign: boolean): void => {
+      for (const p of later) {
+        const date = outDate(lastExecutionFor(p.dueDate, params.settlementLagDays));
+        if (date > horizonEnd) continue;
+        fixedFlows.push({
+          date,
+          amountMinor: foreign ? -bookShare(b.basePayableMinor as number, p.openMinor, b.payableMinor) : -p.openMinor,
+          kind: 'payable',
+          ref: b.id,
+          label: b.vendorName,
+          provenance: `due_in_parts${foreign ? '+book_value' : ''}`,
+        });
+      }
+    };
     for (const b of openBills) {
       const id = b.id;
       const openMinor = b.openMinor;
-      if (b.currency !== params.currency) {
+      const foreign = b.currency !== params.currency;
+      if (foreign && (!foreignCounts || b.basePayableMinor === null)) {
         excluded.push({ kind: 'payable', reason: 'other_currency', ref: id, currency: b.currency, amountMinor: openMinor });
         continue;
       }
       const batchId = liveBatchOfBill(ctx, id);
       if (batchId !== null) {
-        const item = batchItem.get(ctx.workspaceId, batchId, id) as { amount: number; exec: string; ledger: string | null } | undefined;
+        const item = batchItem.get(ctx.workspaceId, batchId, id) as { amount: number; skonto: number | null; exec: string; ledger: string | null } | undefined;
         if (item === undefined) {
           excluded.push({ kind: 'payment_run', reason: 'run_item_missing', ref: id, currency: b.currency, amountMinor: openMinor });
           continue;
@@ -776,22 +832,31 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
         }
         fixedFlows.push({
           date,
-          amountMinor: -item.amount,
+          amountMinor: foreign ? -bookShare(b.basePayableMinor as number, item.amount, b.payableMinor) : -item.amount,
           kind: 'payment_run',
           ref: id,
           label: b.vendorName,
-          provenance: `batch_${batchId}${tag(debits)}`,
+          provenance: `batch_${batchId}${tag(debits)}${foreign ? '+book_value' : ''}`,
         });
+        // What the run leaves open of a bill in parts: its Skonto and the Vorsteuer in it settle too, a full one leaves nothing.
+        if (b.parts.length > 0) {
+          const taken = item.skonto === null || item.skonto <= 0 ? 0 : item.skonto + plannedSkontoVatMinor(ctx, id, item.skonto);
+          laterParts(b, openParts(b.parts, b.payableMinor - openMinor + item.amount + taken).filter((p) => p.openMinor > 0), foreign);
+        }
         continue;
       }
-      const terms = skonto.get(id) as ResolvedSkonto;
+      // Parts are the agreed payment: no Skonto is planned beside them.
+      const terms: ResolvedSkonto = b.parts.length > 0 ? { rateBp: 0, untilDate: null, second: null, source: 'none' } : (skonto.get(id) as ResolvedSkonto);
       if (isSkontoRemainder(ctx, b, terms)) {
         excluded.push({ kind: 'payable', reason: 'skonto_remainder', ref: id, currency: b.currency, amountMinor: openMinor });
         skontoRemainders.push({ billId: id, vendorId: b.vendorId, openMinor, skontoUntil: terms.untilDate as string });
         continue;
       }
-      const dueRaw = b.dueDate;
+      const { nowMinor, later } = dueByDay(b.parts, openMinor, asOf);
+      laterParts(b, later, foreign);
+      const dueRaw = b.parts.find((p) => p.openMinor > 0)?.dueDate ?? b.dueDate;
       const billDate = b.billDate;
+      const skontoBase = !countsCredits || foreign || terms.rateBp <= 0 ? openMinor : Math.max(0, openMinor + creditAppliedToBill(ctx, id) - namingCreditsMinor(ctx, id, asOf));
       payables.push({
         billId: id,
         vendorId: b.vendorId,
@@ -799,12 +864,16 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
         billDate,
         dueDate: dueRaw ?? addDays(billDate, DEFAULT_TERMS_DAYS),
         dueAssumed: dueRaw === null,
-        openMinor,
-        skonto: skonto.get(id) as ResolvedSkonto,
+        openMinor: foreign ? bookShare(b.basePayableMinor as number, nowMinor, b.payableMinor) : nowMinor,
+        ...(foreign ? { atBookValue: true as const } : {}),
+        skonto: terms,
+        ...(skontoBase !== openMinor ? { skontoBaseMinor: skontoBase } : {}),
       });
     }
   }
   payables.sort((x, y) => (x.billId < y.billId ? -1 : x.billId > y.billId ? 1 : 0));
+
+  const openCredits = countsCredits ? openCreditsOfVendors(ctx, payables.map((p) => p.vendorId)) : [];
 
   fixedFlows.push(...purchaseCommitmentFlows(ctx, params.currency, asOf, horizonEnd)); // D236 ek-ana-liquidity
   fixedFlows.sort(compareFlows);
@@ -817,9 +886,13 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
     baseCurrency,
     openingBalanceMinor: opening,
     accounts,
+    moneyAtHand: atHand,
     fixedFlows,
     payables,
     skontoRemainders,
+    ...(openCredits.length > 0
+      ? { openCredits: openCredits.map((c) => ({ vendorCreditId: c.vendorCreditId, openMinor: c.openMinor, creditDate: c.creditDate, correctsBillId: c.correctsBillId })) }
+      : {}),
     excluded,
     conservative,
   };
@@ -839,7 +912,7 @@ interface ReceiptLedgers {
   /** The ledger account the receipt of this issued document lands on, or null when the books cannot say. */
   ofDocument(documentId: string, currency: string): string | null;
   /** The ledger account the receipt of an invoice issued in `currency` on `issueDate` lands on, or null. */
-  toBeIssued(currency: string, issueDate: string): string | null;
+  toBeIssued(currency: string, issueDate: string, contactId: string | null): string | null;
 }
 
 export const UNPINNED_RECEIPT_ACCOUNT_KEY = 'liquidity.unpinned_receipt_account';
@@ -1010,10 +1083,10 @@ function receiptLedgers(ctx: WorkspaceContext, asOf: string): ReceiptLedgers {
   const fallback = getSetting(ctx, 'invoices.currency_account_fallback');
   const memo = new Map<string, string | null>();
   /** The ledger `resolveCreditorAccount` names for a bill in `currency` issued on `onDate`; null on a refusal. */
-  const resolved = (currency: string, onDate: string): string | null => {
-    const key = `${currency}|${onDate}`;
+  const resolved = (currency: string, onDate: string, of: InvoiceOf): string | null => {
+    const key = `${currency}|${onDate}|${of.documentId ?? ''}|${of.contactId ?? ''}`;
     if (memo.has(key)) return memo.get(key) ?? null;
-    const r = resolveCreditorAccount(ctx, currency, onDate, mapping, fallback);
+    const r = resolveCreditorAccount(ctx, currency, onDate, mapping, fallback, of);
     const out = 'ok' in r && r.ok === false ? null : ledgerOfResolved(r as ResolvedAccount, currency, onDate);
     memo.set(key, out);
     return out;
@@ -1064,7 +1137,7 @@ function receiptLedgers(ctx: WorkspaceContext, asOf: string): ReceiptLedgers {
            FROM dunning_item i
            JOIN dunning_run r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
            LEFT JOIN dunning_posting p ON p.item_id = i.id AND p.workspace_id = i.workspace_id
-          WHERE i.workspace_id = ? AND r.status IN ('issued', 'sent')
+          WHERE i.workspace_id = ? AND r.status IN ('issued', 'sent') AND i.taken_back_on IS NULL
           ORDER BY i.id`,
       )
       .all(ctx.workspaceId) as ReminderRow[];
@@ -1188,10 +1261,10 @@ function receiptLedgers(ctx: WorkspaceContext, asOf: string): ReceiptLedgers {
    * today's resolved account (D251 item 4, D254 item 1), `account_unknown` again when that resolve refuses or cannot
    * carry the bill.
    */
-  const ledgerOfFrozen = (named: NamedAccount, currency: string): string | null => {
+  const ledgerOfFrozen = (named: NamedAccount, currency: string, documentId: string): string | null => {
     const byFrozenId = named.bankAccountId !== null ? byId.get(named.bankAccountId) : undefined;
     const row = byFrozenId !== undefined && norm(byFrozenId.iban) === norm(named.iban) ? byFrozenId : byIban.get(norm(named.iban));
-    if (row === undefined || row.archived !== 0) return unpinned === 'current' ? resolved(currency, asOf) : null;
+    if (row === undefined || row.archived !== 0) return unpinned === 'current' ? resolved(currency, asOf, { documentId }) : null;
     return row.ledger_account_id;
   };
 
@@ -1200,12 +1273,12 @@ function receiptLedgers(ctx: WorkspaceContext, asOf: string): ReceiptLedgers {
     const bank = frozen.get(documentId);
     // No snapshot at all (a legacy or migrated invoice), or issued without a payment part (its paper names no
     // account, D254 item 2): the setting decides.
-    if (bank === undefined || bank === null) return unpinned === 'current' ? resolved(currency, asOf) : null;
-    return ledgerOfFrozen({ iban: bank.iban, bankAccountId: bank.bankAccountId }, currency);
+    if (bank === undefined || bank === null) return unpinned === 'current' ? resolved(currency, asOf, { documentId }) : null;
+    return ledgerOfFrozen({ iban: bank.iban, bankAccountId: bank.bankAccountId }, currency, documentId);
   };
   /** Where one reminder letter sends the receipt: the account it froze, else the invoice's own (D254 item 3). */
   const ofLetter = (letter: ReminderLetter, documentId: string, currency: string): string | null =>
-    letter.named !== null ? ledgerOfFrozen(letter.named, currency) : ofInvoice(documentId, currency);
+    letter.named !== null ? ledgerOfFrozen(letter.named, currency, documentId) : ofInvoice(documentId, currency);
 
   return {
     ofDocument(documentId, currency) {
@@ -1221,8 +1294,8 @@ function receiptLedgers(ctx: WorkspaceContext, asOf: string): ReceiptLedgers {
       }
       return known;
     },
-    toBeIssued(currency, issueDate) {
-      return resolved(currency, issueDate);
+    toBeIssued(currency, issueDate, contactId) {
+      return resolved(currency, issueDate, { contactId });
     },
   };
 }
@@ -1266,11 +1339,12 @@ function compareOrder(a: readonly string[], b: readonly string[]): number {
 /**
  * Is this bill's open amount only the Skonto the supplier conceded? True when a Skonto applies, a
  * POSTED payment reached the bill on or before the Skonto date, and what is still open is no more than
- * the Skonto on the full amount. A14 refuses a purchase-side Skonto today, so such a remainder cannot
- * be booked off yet; paying it would hand the supplier the deduction they granted (critic M3).
+ * the Skonto on the full amount: the payment was booked without its deduction. Paying it would hand the supplier the deduction they granted (critic M3).
  */
 function isSkontoRemainder(ctx: WorkspaceContext, b: OpenPayable, terms: ResolvedSkonto): boolean {
   if (terms.rateBp <= 0 || terms.untilDate === null) return false;
+  // Either step: what is left is within the step whose day the payment met.
+  if (terms.second !== null && isSkontoRemainder(ctx, b, { ...terms.second, second: null, source: terms.source })) return true;
   if (b.openMinor > skontoMinor(b.payableMinor, terms.rateBp)) return false;
   const paidInWindow = ctx.store.db
     .prepare(
@@ -1292,7 +1366,11 @@ export interface OpenPayable {
   dueDate: string | null;
   currency: string;
   payableMinor: number;
+  /** What the bill booked on 2000 in the base currency. */
+  basePayableMinor: number | null;
   openMinor: number;
+  /** D342 (bills-parts): the parts it is due in, with what is open on each; empty when it is due in one sum. */
+  parts: OpenBillPart[];
   vendorReference: string | null;
   /** D237: the payment reference stated on the bill (capture or person), which a payment run sends first. */
   paymentReferenceKind: string | null;
@@ -1307,7 +1385,7 @@ export interface OpenPayable {
 export function readOpenPayables(ctx: WorkspaceContext): OpenPayable[] {
   const rows = ctx.store.db
     .prepare(
-      `SELECT id, contact_id, bill_date, due_date, currency, payable_minor, vendor_reference,
+      `SELECT id, contact_id, bill_date, due_date, currency, payable_minor, base_payable_minor, vendor_reference,
               payment_reference_kind, payment_reference
          FROM vendor_bill WHERE workspace_id = ? AND status = 'posted' ORDER BY bill_date, id`,
     )
@@ -1318,6 +1396,7 @@ export function readOpenPayables(ctx: WorkspaceContext): OpenPayable[] {
     due_date: string | null;
     currency: string;
     payable_minor: number;
+    base_payable_minor: number | null;
     vendor_reference: string | null;
     payment_reference_kind: string | null;
     payment_reference: string | null;
@@ -1335,7 +1414,9 @@ export function readOpenPayables(ctx: WorkspaceContext): OpenPayable[] {
       dueDate: r.due_date,
       currency: r.currency,
       payableMinor: r.payable_minor,
+      basePayableMinor: r.base_payable_minor,
       openMinor,
+      parts: openParts(partsOfBill(ctx, r.id), r.payable_minor - openMinor),
       vendorReference: r.vendor_reference,
       paymentReferenceKind: r.payment_reference_kind,
       paymentReference: r.payment_reference,
@@ -1365,7 +1446,7 @@ export function payableDefaultFlow(model: FlowModel, p: PayableCandidate): FlowE
     kind: 'payable',
     ref: p.billId,
     label: p.vendorName,
-    provenance: last < firstClearing ? 'overdue_pay_now' : p.dueAssumed ? 'assumed_terms+due' : 'due',
+    provenance: (last < firstClearing ? 'overdue_pay_now' : p.dueAssumed ? 'assumed_terms+due' : 'due') + (p.atBookValue === true ? '+book_value' : ''),
   };
 }
 
@@ -1403,7 +1484,16 @@ export function canonicalInputs(model: FlowModel, extra: Record<string, unknown>
     opening: model.openingBalanceMinor,
     accounts: model.accounts.map((a) => [a.bankAccountId, a.balanceMinor]),
     flows: model.fixedFlows.map((f) => [f.date, f.amountMinor, f.kind, f.ref, f.provenance]),
-    payables: model.payables.map((p) => [p.billId, p.openMinor, p.dueDate, p.skonto.rateBp, p.skonto.untilDate]),
+    payables: model.payables.map((p) => [
+      p.billId,
+      p.openMinor,
+      p.dueDate,
+      p.skonto.rateBp,
+      p.skonto.untilDate,
+      ...(p.skonto.second === null ? [] : [p.skonto.second.rateBp, p.skonto.second.untilDate]),
+      ...(p.skontoBaseMinor === undefined ? [] : [p.skontoBaseMinor]),
+    ]),
+    ...(model.openCredits === undefined ? {} : { openCredits: model.openCredits }),
     remainders: model.skontoRemainders.map((r) => [r.billId, r.openMinor]),
     // Carried so a stored proposal shows what its floor proof leaned on (critic R4-M1).
     excluded: model.excluded,

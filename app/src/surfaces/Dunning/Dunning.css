@@ -54,6 +54,18 @@
   margin-bottom: var(--t-space-2);
 }
 
+.dunning-current-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--t-space-1) var(--t-space-3);
+}
+
+.dunning-fees {
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
 .dunning-current-head h2,
 .dunning-history-head h2 {
   font-size: var(--t-font-lg);
@@ -112,6 +124,18 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--t-space-1);
+}
+
+/* A sentence about a letter is as long as it is: it wraps inside the panel, its mark beside the first line. */
+.dunning-letters .status-word {
+  align-items: flex-start;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.dunning-letters .status-word-glyph {
+  margin-top: calc((var(--t-lh-body) - 14px) / 2);
 }
 
 /* The run the review panel is showing wears DataTable's selection pill and `aria-current`
@@ -185,4 +209,37 @@
   align-items: center;
   gap: var(--t-space-0-5);
   margin: 0;
+}
+
+/* US-A15.33: a reminder changed where it stands. */
+/* A line left out: its name and its word are dim, its figures stay readable (the picked page). */
+.dunning-out-name,
+.dunning-out {
+  color: var(--t-text-dim);
+}
+
+.dunning-out-name {
+  font-weight: 400;
+}
+
+.dunning-current .data-table > tbody > tr > td[data-col='open'] {
+  font-weight: 600;
+}
+
+.data-table td .dunning-change-menu {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  margin-block: calc(-1 * var(--t-row-pad-y));
+}
+
+.dunning-change-refusal {
+  color: var(--t-danger);
+}
+
+.choice-cell-typed > textarea.dunning-change-text {
+  grid-column: 1 / -1;
+  width: min(320px, 70vw);
+  height: 96px;
+  resize: vertical;
 }

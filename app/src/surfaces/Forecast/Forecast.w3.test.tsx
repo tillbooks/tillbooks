@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event';
 /**
  * D235 W3 (C03 US-C03.8, US-C03.10): the Prognose shows confirmed orders not yet invoiced as their own column, the
  * stage conversion with a dash on an empty sample, and lost deals by reason. Copy through the catalogue; synthetic data.
@@ -32,7 +33,7 @@ const canned: Record<string, RestResponse> = {
     lostCount: 1,
     sample: 2,
     baseCurrency: 'CHF',
-    lostReasons: [{ reason: 'Mitbewerber', count: 1, valueBaseMinor: 45000 }],
+    lostReasons: [{ reason: 'Mitbewerber', count: 3, valueBaseMinor: 45000 }, { reason: 'Preis', count: 1, valueBaseMinor: 12000 }],
   }),
   forecast_revenue: ok({
     horizonMonths: 1,
@@ -94,5 +95,14 @@ describe('Forecast W3', () => {
     const panel = await screen.findByRole('region', { name: de.forecast.lost.title });
     expect(within(panel).getByText('Mitbewerber')).toBeInTheDocument();
     expect(within(panel).getByText(/450\.00/)).toBeInTheDocument();
+  });
+
+  it('the lost reasons sort by count', async () => {
+    mount();
+    const panel = await screen.findByRole('region', { name: de.forecast.lost.title });
+    const names = () => within(panel).getAllByRole('row').slice(1).map((row) => row.firstElementChild?.textContent);
+    expect(names()).toEqual(['Mitbewerber', 'Preis']);
+    await userEvent.click(within(panel).getByRole('button', { name: de.forecast.lost.col.count }));
+    expect(names()).toEqual(['Preis', 'Mitbewerber']);
   });
 });

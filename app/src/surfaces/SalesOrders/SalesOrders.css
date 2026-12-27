@@ -60,6 +60,14 @@
   flex-wrap: wrap;
 }
 
+.so-line-qty[aria-invalid='true'] {
+  border-color: var(--t-danger);
+}
+
+.so-line-row > .field-error {
+  flex-basis: 100%;
+}
+
 .so-line-desc {
   flex: 1 1 12rem;
   min-width: 0;
@@ -208,6 +216,43 @@
   font-weight: 600;
 }
 
+/* The tabs, and beside them the two switches of the Prognose; on a narrow screen they stand below. */
+.so-tabrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-0-5) var(--t-space-1);
+  padding-bottom: var(--t-space-0-5);
+  border-bottom: 1px solid var(--t-border);
+}
+
+/* The hairline closes the whole row, not the tabs alone. */
+.so-tabrow .tabs-list {
+  margin-bottom: 0;
+  padding-bottom: 2px;
+  border-bottom: 0;
+}
+
+.so-tabrow > .tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.so-tabrow > .tabs:only-child {
+  flex: 1 1 100%;
+}
+
+/* All four tabs fit a phone, so the open one is never cut. */
+@media (max-width: 767px) {
+  .so-tabrow .tabs-list {
+    gap: 0;
+  }
+
+  .so-tabrow .tabs-tab {
+    padding-inline: var(--t-space-1);
+  }
+}
+
 .so-embedded {
   min-width: 0;
 }
@@ -236,13 +281,71 @@
   line-height: var(--t-lh-md);
 }
 
-.so-deliver-head.t-num {
+.so-deliver-head.t-num,
+.so-deliver-line > .t-num {
   text-align: right;
 }
 
 .so-deliver-name {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* No room kept for the browser's little arrows: the figures end at one edge. */
+.so-deliver-lines input[type='number'] {
+  appearance: textfield;
+}
+
+.so-deliver-lines input[type='number']::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+/* The sum stands over the figures of its lots, which stand inside their fields. */
+.so-deliver-sum {
+  padding-right: calc(var(--t-space-1) + 1px);
+}
+
+/* What is open is the line's, never the lot's: the lot says what it holds in that room. */
+.so-lot-name {
+  grid-column: span 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--t-space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding-left: var(--t-space-2);
+}
+
+/* A second fact of a line under its first: the day it is promised for, what came back. */
+.so-line-more {
+  display: block;
+  flex-basis: 100%;
+}
+
+.so-lot-short,
+.so-lot-reason {
+  grid-column: 1 / -1;
+  padding-left: var(--t-space-2);
+}
+
+.so-lot-reason {
+  margin-bottom: var(--t-space-1);
+}
+
+/* What the dialog asks next stands a field's distance below the table above it. */
+.so-dialog-next {
+  margin-top: var(--t-space-2);
+}
+
+.so-lot-none {
+  grid-column: 1 / -1;
+  padding-left: var(--t-space-3);
+  color: var(--t-text-dim);
+}
+
+.so-lot-check {
+  justify-self: end;
 }
 
 /* US-D03.17: the own fields (G00) of the order and the Lieferschein, beside each other as wide as they need. */
@@ -308,21 +411,11 @@
   line-height: var(--t-lh-body);
 }
 
-/* D235 W2 (US-D03.32): the date filters beside the search, and the column chips in the page gear. */
+/* D235 W2 (US-D03.32): the date filters beside the search. */
 .so-dates {
   display: inline-flex;
   flex-wrap: wrap;
   gap: var(--t-space-0-5);
-}
-
-.so-colchips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--t-space-0-5);
-}
-
-.so-colchip[aria-pressed='true'] {
-  background: var(--t-accent-soft);
 }
 
 /* D235 W4 (US-D03.33, list-bulk): the bulk bar over a selection and the outcome per order. */
@@ -348,10 +441,10 @@
   gap: var(--t-space-2);
 }
 
-/* D235 W4 (US-D03.29): the parcel fields of the deliver dialog, two to a row where the width allows. */
+/* D235 W4 (US-D03.29): the parcel fields, each as wide as what it holds; the number of parcels and the weight side by side. */
 .so-deliver-parcel {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  display: flex;
+  flex-direction: column;
   gap: var(--t-space-2);
 }
 
@@ -361,4 +454,143 @@
   vertical-align: middle;
   margin-inline-end: 4px;
   color: var(--t-warn);
+}
+
+/* US-D03.37: the days of an order, then one row per line with its own day. */
+.so-dates-order {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+}
+
+.so-dates-lines {
+  margin-top: var(--t-space-3);
+  display: grid;
+  gap: var(--t-space-1);
+}
+
+.so-dates-order > .btn {
+  align-self: flex-end;
+}
+
+.so-dates-said {
+  display: block;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+/* The days stand in a column as wide as a date field, under their head. */
+.so-dates-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) calc(10ch + 16px + 3 * var(--t-space-1));
+  align-items: center;
+  gap: var(--t-space-3);
+}
+
+.so-reason-choices {
+  display: grid;
+  gap: var(--t-space-1);
+  margin-bottom: var(--t-space-3);
+}
+
+.so-reason-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  min-height: 32px;
+}
+
+/* Story O6: what stands about the customer, beside the name. */
+/* The customer in one line, the words before their value, and what stops the order beside it (the picked page, 25.12.2026). */
+.so-customer-lines {
+  display: grid;
+  gap: 6px;
+}
+
+.so-customer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-0-5) 28px;
+  min-height: 32px;
+  margin: 0;
+}
+
+.so-customer > div {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.so-customer dt {
+  color: var(--t-text-dim);
+}
+
+.so-customer dd {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+}
+
+.so-customer-name,
+.so-stop-sum {
+  font-weight: 600;
+}
+
+.so-customer-name + dd {
+  margin-left: 20px;
+}
+
+.so-stop-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--t-warn);
+}
+
+.so-stop-why .select-trigger {
+  height: 32px;
+}
+
+.so-stop-why .select-value--placeholder {
+  color: var(--t-text);
+}
+
+/* The confirmation that is not possible yet (a blocked customer without a reason): a dashed edge, still in
+   reach, so its cause is too (the rule of `DialogAct` in a modal's foot). */
+.so-order-bar .btn--primary[aria-disabled='true'],
+.so-order-bar .btn--primary[aria-disabled='true']:hover:not(:disabled),
+.so-order-bar .btn--primary[aria-disabled='true']:active:not(:disabled) {
+  background: none;
+  color: var(--t-text-dim);
+  border: 1px dashed var(--t-border-strong);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* On the phone the order's list is wider than the window; its opened row is as wide as what is seen and stays put while the
+   list scrolls, so its lines and its totals are always in sight. */
+.so-phone-block {
+  margin: 0;
+  font-size: var(--t-font-table);
+  font-weight: 600;
+}
+
+.so-phone-amount {
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  .so .data-table-frame > .data-table > tbody > .data-table-detail-row > td > .data-table-detail:has(> .so-order) {
+    position: sticky;
+    left: var(--t-space-2);
+    width: calc(var(--data-table-frame-w) - 2 * var(--t-space-2));
+  }
+
+  .so-customer-name + dd {
+    margin-left: 0;
+  }
 }

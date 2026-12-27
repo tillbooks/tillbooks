@@ -20,26 +20,31 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
-import { isErr, type Err } from '../../lib/client';
+import { isErr, UNREADABLE_ANSWER, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
 import { useWorkspaceId } from '../../app/workspace';
-import { formatMoney, useT } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton } from '../../components/states';
+import { useT } from '../../i18n';
+import { EmptyState, ErrorBanner, NoWorkspaceState, isRightRefusal, Skeleton } from '../../components/states';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
 import { Status } from '../../components/Status';
 import { useCalendarFormat } from '../../lib/format';
 import { Modal } from '../../components/Modal';
 import { MaintenanceLogDrawer, type MaintenanceDraft, EMPTY_MAINTENANCE_DRAFT } from './MaintenanceLogDrawer';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
+import { Chf } from './Chf';
 import './FixedAssets.css';
 import { ASSET_SETTINGS_HREF } from './assetSettings';
+import { AssetsRefused, useBackToAnlagen } from './AnlagenPage';
 import { bookToday } from '../../lib/bookDay';
+import { parseAmountMinor } from '../../lib/decimalInput';
+import { orEmptied } from '../../lib/emptied';
 
 const AddGlyph = VOCABULARY.add.glyph;
 
@@ -128,14 +133,6 @@ export function parseLogs(body: unknown): { items: MaintenanceLog[]; totalCostRa
   return { items: out, totalCostRappen: num(b.totalCostRappen) ?? 0 };
 }
 
-// K-71: format through the shared `formatMoney` so the CHF prefix and de-CH thousands grouping are
-// applied once, in one place (the sibling asset surfaces all do the same). A null cost (an entry
-// logged without a figure) stays a neutral dash.
-function rappenToChf(rappen: number | null): string {
-  if (rappen === null) return '-';
-  return formatMoney(rappen, 'CHF');
-}
-
 function draftFrom(l: MaintenanceLog): MaintenanceDraft {
   return {
     logDate: l.logDate,
@@ -153,6 +150,7 @@ function draftFrom(l: MaintenanceLog): MaintenanceDraft {
 
 export function AssetMaintenance() {
   const t = useT();
+  const back = useBackToAnlagen();
   const navigate = useNavigate();
   const cal = useCalendarFormat();
   const client = useClient();
@@ -164,11 +162,8 @@ export function AssetMaintenance() {
   const [assetId, setAssetId] = useState<string>(() => (typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('asset') ?? ''));
   const [logs, setLogs] = useState<MaintenanceLog[]>([]);
   const [search, setSearch] = useState('');
-  const shownLogs = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return needle === '' ? logs : logs.filter((l) => `${l.title} ${l.externalParty ?? ''}`.toLowerCase().includes(needle));
-  }, [logs, search]);
-  const [totalCostRappen, setTotalCostRappen] = useState(0);
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback((l: MaintenanceLog) => needle === '' || `${l.title} ${l.externalParty ?? ''}`.toLowerCase().includes(needle), [needle]);
 
   const [typeFilter, setTypeFilter] = useState<string>('');
   const [includeCancelled, setIncludeCancelled] = useState(false);
@@ -176,8 +171,7 @@ export function AssetMaintenance() {
 
   const [assetsLoading, setAssetsLoading] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [denied, setDenied] = useState(false);
+  const [failed, setFailed] = useState<Err | null>(null);
   const [writeError, setWriteError] = useState<Err | null>(null);
   const [drawer, setDrawer] = useState<'closed' | 'create' | string>('closed');
   const [draft, setDraft] = useState<MaintenanceDraft>(EMPTY_MAINTENANCE_DRAFT);
@@ -195,18 +189,16 @@ export function AssetMaintenance() {
       return;
     }
     setAssetsLoading(true);
-    setFailed(false);
-    setDenied(false);
+    setFailed(null);
     const listed = await client.call('asset_list', { workspaceId, includeArchived: true });
     if (isErr(listed.body)) {
-      if (listed.body.error === 'permission_denied' || listed.status === 403) setDenied(true);
-      else setFailed(true);
+      setFailed(listed.body);
       setAssetsLoading(false);
       return;
     }
     const parsed = parseAssets(listed.body);
     if (parsed === null) {
-      setFailed(true);
+      setFailed(UNREADABLE_ANSWER);
       setAssetsLoading(false);
       return;
     }
@@ -219,11 +211,10 @@ export function AssetMaintenance() {
   const loadLogs = useCallback(async () => {
     if (workspaceId === null || assetId === '') {
       setLogs([]);
-      setTotalCostRappen(0);
       return;
     }
     setLoading(true);
-    setFailed(false);
+    setFailed(null);
     const input: Record<string, unknown> = {
       workspaceId,
       assetId,
@@ -233,18 +224,17 @@ export function AssetMaintenance() {
     if (hasCostOnly) input.hasCost = true;
     const listed = await client.call('asset_maintenance_log_list', input);
     if (isErr(listed.body)) {
-      setFailed(true);
+      setFailed(listed.body);
       setLoading(false);
       return;
     }
     const parsed = parseLogs(listed.body);
     if (parsed === null) {
-      setFailed(true);
+      setFailed(UNREADABLE_ANSWER);
       setLoading(false);
       return;
     }
     setLogs(parsed.items);
-    setTotalCostRappen(parsed.totalCostRappen);
     setLoading(false);
   }, [client, workspaceId, assetId, includeCancelled, typeFilter, hasCostOnly]);
 
@@ -282,19 +272,10 @@ export function AssetMaintenance() {
   };
   const closeDrawer = () => setDrawer('closed');
 
-  /** Convert a CHF major-unit string to integer Rappen, or undefined when the field is blank. */
-  const chfToRappen = (raw: string): number | undefined => {
-    const trimmed = raw.trim();
-    if (trimmed === '') return undefined;
-    const n = Number(trimmed);
-    if (!Number.isFinite(n)) return undefined;
-    return Math.round(n * 100);
-  };
-
   const submit = useCallback(async () => {
-    const costRappen = chfToRappen(draft.costChf);
-    const partsCostRappen = chfToRappen(draft.partsChf);
-    const labourCostRappen = chfToRappen(draft.labourChf);
+    const costRappen = parseAmountMinor(draft.costChf) ?? undefined;
+    const partsCostRappen = parseAmountMinor(draft.partsChf) ?? undefined;
+    const labourCostRappen = parseAmountMinor(draft.labourChf) ?? undefined;
     const shared: Record<string, unknown> = {
       title: draft.title.trim(),
       description: draft.description.trim() === '' ? undefined : draft.description.trim(),
@@ -315,6 +296,7 @@ export function AssetMaintenance() {
         idempotencyKey: newKey(),
       });
     } else {
+      const was = logs.find((l) => l.id === drawer);
       ok = await write('asset_maintenance_log_update', {
         id: drawer,
         patch: {
@@ -322,15 +304,15 @@ export function AssetMaintenance() {
           description: draft.description.trim(),
           externalReference: draft.externalReference.trim(),
           notes: draft.notes.trim(),
-          ...(costRappen !== undefined ? { costRappen } : {}),
-          ...(partsCostRappen !== undefined ? { partsCostRappen } : {}),
-          ...(labourCostRappen !== undefined ? { labourCostRappen } : {}),
+          costRappen: orEmptied(costRappen, was?.costRappen),
+          partsCostRappen: orEmptied(partsCostRappen, was?.partsCostRappen),
+          labourCostRappen: orEmptied(labourCostRappen, was?.labourCostRappen),
         },
         idempotencyKey: newKey(),
       });
     }
     if (ok) closeDrawer();
-  }, [write, draft, drawer, assetId]);
+  }, [write, draft, drawer, assetId, logs]);
 
   const confirmCancel = useCallback(async () => {
     if (cancelling === null) return;
@@ -346,20 +328,33 @@ export function AssetMaintenance() {
     }
   }, [write, cancelling, cancelReason]);
 
-  const logColumns: DataTableColumn<MaintenanceLog>[] = [
-    { key: 'date', header: t('assets.maintenance.col.date'), render: (l) => cal.date(l.logDate) },
+  // The total under the log is the sum of the rows shown. Like the engine's `totalCostRappen`, it never counts a cancelled
+  // entry: its cost stands in the cell and is no value of the column.
+  const logColumns = useMemo<TableColumn<MaintenanceLog>[]>(
+    () => [
+    { key: 'date', header: t('assets.maintenance.col.date'), kind: 'date', value: (l) => l.logDate, render: (l) => cal.date(l.logDate) },
     // The maintenance TYPE is a word, not a state: plain text, no pill (K-22 keeps Status for states).
-    { key: 'type', header: t('assets.maintenance.col.type'), render: (l) => t(`assets.maintenance.type.${l.maintenanceType}`) },
-    { key: 'title', header: t('assets.maintenance.col.title'), render: (l) => l.title },
+    { key: 'type', header: t('assets.maintenance.col.type'), kind: 'category', value: (l) => t(`assets.maintenance.type.${l.maintenanceType}`), render: (l) => t(`assets.maintenance.type.${l.maintenanceType}`) },
+    { key: 'title', name: true, header: t('assets.maintenance.col.title'), render: (l) => l.title },
     {
       key: 'performedBy',
       header: t('assets.maintenance.col.performedBy'),
+      value: (l) => l.externalParty ?? l.performedByUserId,
       render: (l) => l.externalParty ?? l.performedByUserId ?? '-',
     },
-    { key: 'cost', header: t('assets.maintenance.col.cost'), numeric: true, render: (l) => rappenToChf(l.costRappen) },
+    {
+      key: 'cost',
+      header: t('assets.maintenance.col.cost'),
+      kind: 'amount',
+      total: true,
+      value: (l) => (l.costRappen === null || l.status !== 'completed' ? null : { minor: l.costRappen, currency: 'CHF' }),
+      render: (l) => (l.costRappen === null ? '-' : <Chf minor={l.costRappen} />),
+    },
     {
       key: 'status',
       header: t('assets.maintenance.col.status'),
+      kind: 'status',
+      value: (l) => (l.status === 'completed' ? t('assets.maintenance.status.completed') : t('assets.maintenance.status.cancelled')),
       render: (l) => (
         <Status
           kind={l.status === 'completed' ? 'success' : 'inactive'}
@@ -371,7 +366,10 @@ export function AssetMaintenance() {
         />
       ),
     },
-  ];
+  ],
+    [t, cal]
+  );
+  const list = useTableList<MaintenanceLog>({ id: 'asset-maintenance', columns: logColumns, rows: logs, rowKey: (l) => l.id, loads: 'all', keep });
 
   // K-21: a completed entry opens its edit drawer from the row; cancelling it sits behind the one
   // quiet overflow (danger, behind its confirm; D204: no reason). A cancelled entry is read-only.
@@ -392,30 +390,32 @@ export function AssetMaintenance() {
       : [];
 
   if (workspaceId === null) return <NoWorkspaceState body={t('assets.maintenance.noWorkspace')} />;
-  if (denied) return <PermissionDenied title={t('assets.maintenance.title')} />;
+  if (failed !== null && isRightRefusal(failed)) return <AssetsRefused title={t('assets.maintenance.title')} back={back} error={failed} />;
 
   return (
     <div className="fa">
       <SurfaceHeader
         title={t('assets.maintenance.title')}
-        settingsHref={ASSET_SETTINGS_HREF}
-        settingsContext={t('assets.settings.context')}
+        back={back}
         help={<SurfaceHelp surface="FixedAssets" />}
-        count={assetId === '' ? undefined : shownLogs.length}
+        {...(assetId === '' || loading ? {} : list.count)}
         actions={
-          <button
-            type="button"
-            className="btn btn--secondary"
-            onClick={openCreate}
-            disabled={!canWrite || assetId === ''}
-          >
-            <AddGlyph size={16} aria-hidden="true" />
+          <>
+            <TableGear allHref={ASSET_SETTINGS_HREF} />
+            <button
+              type="button"
+              className="btn btn--secondary"
+              onClick={openCreate}
+              disabled={!canWrite || assetId === ''}
+            >
+              <AddGlyph size={16} aria-hidden="true" />
               {t('assets.maintenance.new')}
-          </button>
+            </button>
+          </>
         }
       />
 
-      {failed && <ErrorBanner message={t('assets.maintenance.error.transport')} onRetry={() => void loadLogs()} />}
+      {failed !== null && <ErrorBanner error={failed} context="read" message={t('assets.maintenance.error.transport')} onRetry={() => void loadLogs()} />}
 
       {assetsLoading ? (
         <Skeleton rows={4} />
@@ -465,9 +465,7 @@ export function AssetMaintenance() {
           )}
 
           <DataTable
-            columns={logColumns}
-            rows={shownLogs}
-            rowKey={(l) => l.id}
+            list={list}
             caption={t('assets.maintenance.title')}
             loading={loading}
             rowClassName={(l) => (l.status === 'cancelled' ? 'fa-row-archived' : undefined)}
@@ -481,14 +479,6 @@ export function AssetMaintenance() {
               : {})}
             rowActions={logActions}
             rowActionsLabel={(l) => t('assets.maintenance.rowActionsFor', { title: l.title })}
-            footer={
-              logs.length > 0 && search.trim() === ''
-                ? [
-                    { key: 'date', content: t('assets.maintenance.totalCost') },
-                    { key: 'cost', content: <span className="fa-total">{rappenToChf(totalCostRappen)}</span> },
-                  ]
-                : undefined
-            }
             emptyState={
               <EmptyState
                 title={t('assets.maintenance.empty.title')}

@@ -100,5 +100,9 @@ describe('N01: the agent reason on a Vorschlag', () => {
     } as unknown as Parameters<typeof vorschlagOf>[0];
     expect(vorschlagOf(item, post).agentReason).toBe(post.agentReason);
     expect(vorschlagOf(item, undefined).agentReason).toBeNull();
+    // US-A14.29: so does what a proposed payment looks like.
+    const [twice] = parseDrafted({ actions: [{ ...post, warnings: [{ code: 'other' }, { code: 'payment_maybe_duplicate', count: 2, payments: [] }] }] });
+    expect(vorschlagOf(item, twice).earlierPayments).toMatchObject({ count: 2 });
+    expect(vorschlagOf(item, post).earlierPayments).toBeUndefined();
   });
 });

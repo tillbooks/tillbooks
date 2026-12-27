@@ -1,0 +1,66 @@
+name: pull request
+
+# The tests every pull request on the public repository must pass before it can merge. The branch
+# ruleset on develop and main requires three job names, `tests` here and the two in
+# pull-request-rules.yml (which also reruns when a label changes), so keep them stable:
+#
+# - tests:          house style, typecheck and the full node and Studio suites, on GitHub's runners.
+# - tests included: a change to src/ or app/src/ brings a test with it. A maintainer can waive this
+#                   for one pull request with the label `no tests needed` (only triage rights and up
+#                   can set labels, so a contributor cannot waive it alone).
+# - sign-off:       every commit carries a `Signed-off-by:` line (the Developer Certificate of Origin,
+#                   https://developercertificate.org). `git commit -s` adds it.
+#
+# Security: `pull_request`, never `pull_request_target`. A fork's code runs with a read-only token and
+# no secrets, and a first-time contributor's run waits for a maintainer's approval (repo setting).
+#
+# Written in the private workshop (tillbooks/site), shipped by ops/publish-oss.mjs. Actions is disabled
+# on the workshop, and every job is guarded to the public repository, so it stays inert anywhere else.
+
+on:
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests
+    if: github.repository == 'tillbooks/tillbooks'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: House style
+        run: npm run check:style
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Install (Studio)
+        if: ${{ !cancelled() }}
+        run: npm ci --prefix app
+      - name: Build the engine for the Studio
+        if: ${{ !cancelled() }}
+        run: npm run build
+      - name: Typecheck (Studio)
+        if: ${{ !cancelled() }}
+        run: npx tsc --noEmit
+        working-directory: app
+      - name: Test (Studio)
+        if: ${{ !cancelled() }}
+        run: npx vitest run
+        working-directory: app

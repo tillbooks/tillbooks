@@ -21,13 +21,13 @@ import { ok, err } from '../../result.js';
 import type { Err, Result } from '../../result.js';
 import { computeLineTax } from '../../vat/applyVat.js';
 import { methodOn } from '../../vat/saldoGenerations.js';
-import { postEntryInternalChecked } from '../../ledger/innerPosting.js';
 import type { LineInput } from '../../ledger/postEntry.js';
 import { ensureRegister, isRegisterRejection } from '../registers.js';
 import { isAccountRejection, findAccountByNumber } from '../accounts.js';
 import { resolveTenderAccount } from '../tenders.js';
 import { cashSetting } from '../settings.js';
 import { isTakingsDay } from './takings.js';
+import { postEventInternalChecked } from '../../ledger/postingRules/door.js';
 
 export interface SellVoucherInput {
   registerId?: string;
@@ -109,7 +109,7 @@ export function sellVoucher(outer: WorkspaceContext, input: SellVoucherInput): R
         }
       }
       const description = (input.text?.trim() || `${kind === 'value' ? 'Wertgutschein' : 'Leistungsgutschein'} ${number}`).slice(0, 500);
-      const posted = postEntryInternalChecked(ctx, { date: input.day, description, lines, source: 'manual', idempotencyKey: key }, 'sell_voucher_internal');
+      const posted = postEventInternalChecked(ctx, 'voucher sold', { date: input.day, description, lines, source: 'manual', idempotencyKey: key }, 'sell_voucher_internal');
       if (!posted.ok) throw new VoucherAbort(posted as Err);
       const id = ctx.ids.next('voucher');
       const at = ctx.clock.now();

@@ -8,19 +8,22 @@
  * DESIGN.md: one list per supplier, numbers right-aligned tabular, the hide control an icon with its words on
  * hover, no helper sentence. The engine is the gate (`manage_master_data`); the disabled state is a courtesy.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { formatMoney, useT } from '../../i18n';
 import { EmptyState, ErrorBanner } from '../../components/states';
 import { refusalText } from '../../components/states/refusalText';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
+import { SignedAmount } from '../../components/SignedAmount';
 import { IconButton } from '../../components/IconButton';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Field } from '../../components/Field';
 import { Segmented } from '../../components/Segmented';
 import { addDays, bookToday } from '../../lib/bookDay';
+import { ITEM_UNITS } from '../Items/model';
 
 interface ReorderLine {
   itemId: string;
@@ -28,11 +31,22 @@ interface ReorderLine {
   sku: string | null;
   unit: string | null;
   locationId: string | null;
+  /** The warehouse the line is for, when it has its own reorder values; null for the item as a whole. */
+  warehouseId: string | null;
+  warehouseName: string | null;
   onHandQty: number;
   incomingQty: number;
   reorderPointQty: number;
+  /** What the stock is filled up to: the point, with the warehouse's safety stock by its setting. */
+  levelQty: number;
+  safetyStockQty: number | null;
+  /** The need in main units, and what is ordered for it: whole purchase units when the supplier sells per carton. */
   suggestedQty: number;
-  unitPriceRappen: number | null;
+  orderPurchaseQty: number | null;
+  purchaseUnit: string | null;
+  purchaseFactor: number | null;
+  /** The engine's value of what is ordered, never a price times a quantity here. */
+  lineValueRappen: number | null;
   currency: string | null;
 }
 
@@ -40,7 +54,10 @@ interface SupplierGroup {
   supplierContactId: string;
   supplierName: string | null;
   lines: ReorderLine[];
-  estimatedTotalRappen: number;
+  /** One total per currency: CHF and EUR are never added. */
+  totals: { currency: string; totalRappen: number }[];
+  /** Lines without a price: the totals leave them out. */
+  unpricedLines: number;
 }
 
 const newKey = () => crypto.randomUUID();
@@ -53,15 +70,22 @@ function parseLine(raw: unknown): ReorderLine | null {
   if (typeof r.itemId !== 'string') return null;
   return {
     itemId: r.itemId,
-    itemName: str(r.itemName) ?? r.itemId,
+    itemName: str(r.itemName) ?? '',
     sku: str(r.sku),
     unit: str(r.unit),
     locationId: str(r.locationId),
+    warehouseId: str(r.warehouseId),
+    warehouseName: str(r.warehouseName),
     onHandQty: num(r.onHandQty),
     incomingQty: num(r.incomingQty),
     reorderPointQty: num(r.reorderPointQty),
+    levelQty: typeof r.levelQty === 'number' ? r.levelQty : num(r.reorderPointQty),
+    safetyStockQty: typeof r.safetyStockQty === 'number' ? r.safetyStockQty : null,
     suggestedQty: num(r.suggestedQty),
-    unitPriceRappen: typeof r.unitPriceRappen === 'number' ? r.unitPriceRappen : null,
+    orderPurchaseQty: typeof r.orderPurchaseQty === 'number' ? r.orderPurchaseQty : null,
+    purchaseUnit: str(r.purchaseUnit),
+    purchaseFactor: typeof r.purchaseFactor === 'number' ? r.purchaseFactor : null,
+    lineValueRappen: typeof r.lineValueRappen === 'number' ? r.lineValueRappen : null,
     currency: str(r.currency),
   };
 }
@@ -75,15 +99,93 @@ function parseList(body: unknown): { groups: SupplierGroup[]; unassigned: Reorde
       supplierContactId: g.supplierContactId as string,
       supplierName: str(g.supplierName),
       lines: Array.isArray(g.lines) ? g.lines.map(parseLine).filter((l): l is ReorderLine => l !== null) : [],
-      estimatedTotalRappen: num(g.estimatedTotalRappen),
+      unpricedLines: num(g.unpricedLines),
+      totals: (Array.isArray(g.totals) ? (g.totals as Record<string, unknown>[]) : [])
+        .filter((x) => typeof x.currency === 'string' && typeof x.totalRappen === 'number')
+        .map((x) => ({ currency: x.currency as string, totalRappen: x.totalRappen as number })),
     }));
   const unassigned = Array.isArray(b.unassigned) ? b.unassigned.map(parseLine).filter((l): l is ReorderLine => l !== null) : [];
   return { groups, unassigned };
 }
 
+/** The need, and the cartons it is ordered in: `10 Stück → 1 Karton (12)`. An older free-text unit reads as it is stored. */
+function qtyText(l: ReorderLine, t: (key: string) => string): string {
+  const unit = (ITEM_UNITS as readonly string[]).includes(l.unit ?? '') ? t(`item.unit.${l.unit}`) : l.unit;
+  const need = `${l.suggestedQty}${unit ? ` ${unit}` : ''}`;
+  return l.purchaseUnit === null || l.orderPurchaseQty === null ? need : `${need} → ${l.orderPurchaseQty} ${l.purchaseUnit} (${l.purchaseFactor ?? 1})`;
+}
+
 /** Tomorrow plus 30 days, the hide horizon: the item comes back by itself if it is still short then. */
 function hideUntil(): string {
   return addDays(bookToday(), 30);
+}
+
+const lineKey = (l: ReorderLine): string => `${l.itemId}:${l.locationId ?? l.warehouseId ?? ''}`;
+
+/** The lines of one block: below the reorder point, for one supplier or for none. */
+function ReorderTable({
+  id,
+  name,
+  lines,
+  caption,
+  filterable = true,
+  canWrite,
+  onPolicy,
+  onHide,
+}: {
+  id: string;
+  name?: string;
+  lines: readonly ReorderLine[];
+  caption: string;
+  filterable?: boolean;
+  canWrite: boolean;
+  onPolicy: (line: ReorderLine) => Promise<void>;
+  onHide: (line: ReorderLine) => Promise<void>;
+}) {
+  const t = useT();
+  const columns = useMemo<TableColumn<ReorderLine>[]>(
+    () => [
+      { key: 'item', name: true, header: t('requisitions.reorder.col.item'), value: (l) => (l.warehouseName === null ? l.itemName : `${l.itemName} · ${l.warehouseName}`) },
+      { key: 'onHand', header: t('requisitions.reorder.col.onHand'), kind: 'number', value: (l) => l.onHandQty },
+      { key: 'incoming', header: t('requisitions.reorder.col.incoming'), kind: 'number', value: (l) => l.incomingQty },
+      {
+        key: 'point',
+        header: t('requisitions.reorder.col.point'),
+        kind: 'number',
+        value: (l) => l.levelQty,
+        render: (l) =>
+          l.safetyStockQty === null ? (
+            String(l.levelQty)
+          ) : (
+            <span title={t('requisitions.reorder.levelParts', { point: String(l.reorderPointQty), safety: String(l.safetyStockQty) })}>{l.levelQty}</span>
+          ),
+      },
+      { key: 'qty', header: t('requisitions.reorder.col.qty'), kind: 'number', value: (l) => l.suggestedQty, render: (l) => qtyText(l, t) },
+      {
+        key: 'price',
+        header: t('requisitions.reorder.col.price'),
+        kind: 'amount',
+        value: (l) => (l.lineValueRappen === null ? null : { minor: l.lineValueRappen, currency: l.currency ?? 'CHF' }),
+        // Without a supplier there is nothing to price; with one, a missing price says so.
+        render: (l) => (l.lineValueRappen !== null ? <SignedAmount minor={l.lineValueRappen} currency={l.currency ?? 'CHF'} plus={false} spaced /> : l.currency === null ? '' : t('states.priceMissing')),
+      },
+      {
+        key: 'hide',
+        header: '',
+        name: true,
+        control: true,
+        render: (l) => (
+          <>
+            <IconButton icon="edit" context={t('requisitions.reorder.policy', { item: l.itemName })} disabled={!canWrite} onClick={() => void onPolicy(l)} />
+            <IconButton icon="hide" context={t('requisitions.reorder.hide', { item: l.itemName })} disabled={!canWrite} onClick={() => void onHide(l)} />
+          </>
+        ),
+      },
+    ],
+    [t, canWrite, onPolicy, onHide],
+  );
+  const list = useTableList<ReorderLine>({ id, ...(name === undefined ? {} : { name }), columns, rows: lines, rowKey: lineKey, loads: 'all', filterable });
+  return <DataTable list={list} caption={caption} loading={false} />;
 }
 
 export function Reorder({
@@ -136,7 +238,7 @@ export function Reorder({
         return;
       }
       const made = (res.body as { purchaseOrders?: { poId: string }[] }).purchaseOrders ?? [];
-      setDone(group.supplierName ?? group.supplierContactId);
+      setDone(group.supplierName ?? t('states.nameMissing'));
       onOrdered?.(made.map((p) => p.poId));
       await load();
     },
@@ -194,34 +296,6 @@ export function Reorder({
     await load();
   }, [client, workspaceId, policyFor, policy, load]);
 
-  const columns = (withHide: boolean): DataTableColumn<ReorderLine>[] => [
-    { key: 'item', header: t('requisitions.reorder.col.item'), render: (l) => l.itemName },
-    { key: 'onHand', header: t('requisitions.reorder.col.onHand'), numeric: true, render: (l) => String(l.onHandQty) },
-    { key: 'incoming', header: t('requisitions.reorder.col.incoming'), numeric: true, render: (l) => String(l.incomingQty) },
-    { key: 'point', header: t('requisitions.reorder.col.point'), numeric: true, render: (l) => String(l.reorderPointQty) },
-    { key: 'qty', header: t('requisitions.reorder.col.qty'), numeric: true, render: (l) => `${l.suggestedQty}${l.unit ? ` ${l.unit}` : ''}` },
-    {
-      key: 'price',
-      header: t('requisitions.reorder.col.price'),
-      numeric: true,
-      render: (l) => (l.unitPriceRappen === null ? '' : formatMoney(l.unitPriceRappen * l.suggestedQty, l.currency ?? 'CHF')),
-    },
-    ...(withHide
-      ? [
-          {
-            key: 'hide',
-            header: '',
-            render: (l: ReorderLine) => (
-              <>
-                <IconButton icon="edit" context={t('requisitions.reorder.policy', { item: l.itemName })} disabled={!canWrite} onClick={() => void openPolicy(l)} />
-                <IconButton icon="hide" context={t('requisitions.reorder.hide', { item: l.itemName })} disabled={!canWrite} onClick={() => void hide(l)} />
-              </>
-            ),
-          },
-        ]
-      : []),
-  ];
-
   const empty = data !== null && data.groups.length === 0 && data.unassigned.length === 0;
 
   return (
@@ -237,20 +311,25 @@ export function Reorder({
         <EmptyState title={t('requisitions.reorder.empty')} action={onOpenItems ? { label: t('requisitions.reorder.emptyCta'), onClick: onOpenItems } : undefined} />
       )}
       {(data?.groups ?? []).map((g) => (
-        <section key={g.supplierContactId} className="req-reorder-group" aria-label={g.supplierName ?? g.supplierContactId}>
+        <section key={g.supplierContactId} className="req-reorder-group" aria-label={g.supplierName ?? t('states.nameMissing')}>
           <header className="req-reorder-head">
-            <h3 className="req-lines-title">{g.supplierName ?? g.supplierContactId}</h3>
-            <span className="t-num req-muted">{formatMoney(g.estimatedTotalRappen, g.lines[0]?.currency ?? 'CHF')}</span>
+            <h3 className="req-lines-title">{g.supplierName ?? t('states.nameMissing')}</h3>
+            <span className="t-num req-muted">{g.unpricedLines > 0 ? t('states.priceMissing') : g.totals.map((x) => formatMoney(x.totalRappen, x.currency)).join(' · ')}</span>
             <button type="button" className="btn btn--primary" disabled={!canWrite} onClick={() => void order(g)}>
               {t('requisitions.reorder.order')}
             </button>
           </header>
-          <DataTable
-            columns={columns(true)}
-            rows={g.lines}
-            rowKey={(l) => `${l.itemId}:${l.locationId ?? ''}`}
+          <ReorderTable
+            // Mounted anew when a supplier's block goes: the blocks share one list of columns, offered once in the gear.
+            key={data?.groups.length}
+            id="requisition-reorder"
+            lines={g.lines}
             caption={t('requisitions.reorder.caption', { supplier: g.supplierName ?? '' })}
-            loading={false}
+            // «Bestellung anlegen» orders every line of the supplier: none may be out of sight.
+            filterable={false}
+            canWrite={canWrite}
+            onPolicy={openPolicy}
+            onHide={hide}
           />
         </section>
       ))}
@@ -259,12 +338,14 @@ export function Reorder({
           <header className="req-reorder-head">
             <h3 className="req-lines-title">{t('requisitions.reorder.noSupplier')}</h3>
           </header>
-          <DataTable
-            columns={columns(true)}
-            rows={data?.unassigned ?? []}
-            rowKey={(l) => `${l.itemId}:${l.locationId ?? ''}`}
+          <ReorderTable
+            id="requisition-reorder-unassigned"
+            name={t('requisitions.reorder.noSupplier')}
+            lines={data?.unassigned ?? []}
             caption={t('requisitions.reorder.noSupplier')}
-            loading={false}
+            canWrite={canWrite}
+            onPolicy={openPolicy}
+            onHide={hide}
           />
         </section>
       )}

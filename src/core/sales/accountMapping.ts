@@ -77,10 +77,10 @@ export function chosenAccountProblem(
   bankAccountId: string,
   currency: string,
   onDate: string,
-  source: { setting?: string },
+  source: { setting?: string; chosenFor?: 'document' | 'contact' },
 ): Err | null {
   const row = readBankAccount(ctx, bankAccountId);
-  const at = source.setting !== undefined ? { setting: source.setting } : {};
+  const at = source;
   if (row === undefined) return err('bank_account_not_found', { bankAccountId, ...at });
   if (row.archived === 1) return err('bank_account_not_found', { bankAccountId, reason: 'archived', ...at });
   if (row.currency !== currency) {
@@ -110,7 +110,51 @@ export function accountMappingProblem(ctx: WorkspaceContext, value: unknown, now
 }
 
 /** Where the account of an invoice came from (`currency_account`: D250, `./currencyAccount.ts`). */
-export type AccountSource = 'mapping' | 'currency_account' | 'workspace';
+export type AccountSource = 'document' | 'contact' | 'mapping' | 'currency_account' | 'workspace';
+
+/** Whom a bill is for: the draft or issued document (its customer is read from it), or the customer of one not made yet. */
+export interface InvoiceOf {
+  documentId?: string;
+  contactId?: string | null;
+}
+
+/**
+ * US-A11.36: the account somebody chose, the narrowest choice first: for this one invoice, for this customer in this
+ * currency, for the currency (the mapping). A choice that fails is a refusal, never a fall through to the next one.
+ * null: nobody chose. A customer's choice is kept per currency, so it says nothing about a bill in another one.
+ */
+function chosenAccount(ctx: WorkspaceContext, currency: string, onDate: string, mappingValue: unknown, of: InvoiceOf): ResolvedAccount | Err | null {
+  const db = ctx.store.db;
+  const own =
+    of.documentId === undefined
+      ? undefined
+      : (db
+          .prepare("SELECT bank_account_id AS id FROM invoice_account_choice WHERE workspace_id = ? AND scope_kind = 'document' AND scope_id = ?")
+          .get(ctx.workspaceId, of.documentId) as { id: string } | undefined);
+  const contactId =
+    of.contactId ??
+    (of.documentId === undefined
+      ? undefined
+      : (db.prepare('SELECT contact_id AS id FROM document WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, of.documentId) as { id: string | null } | undefined)?.id);
+  const customers =
+    own !== undefined || contactId === undefined || contactId === null
+      ? undefined
+      : (db
+          .prepare("SELECT bank_account_id AS id FROM invoice_account_choice WHERE workspace_id = ? AND scope_kind = 'contact' AND scope_id = ? AND currency = ?")
+          .get(ctx.workspaceId, contactId, currency) as { id: string } | undefined);
+  let chosen = own?.id ?? customers?.id;
+  const source: AccountSource = own !== undefined ? 'document' : customers !== undefined ? 'contact' : 'mapping';
+  if (chosen === undefined) {
+    const parsed = parseAccountMapping(mappingValue);
+    if (!(parsed instanceof Map)) return err('invalid_setting_value', { key: ACCOUNT_MAPPING_KEY, reason: parsed.problem });
+    chosen = parsed.get(currency);
+    if (chosen === undefined) return null;
+  }
+  const problem = chosenAccountProblem(ctx, chosen, currency, onDate, source === 'mapping' ? { setting: ACCOUNT_MAPPING_KEY } : { chosenFor: source as 'document' | 'contact' });
+  if (problem !== null) return problem;
+  const row = readBankAccount(ctx, chosen) as BankAccountRow;
+  return { iban: normalizeIban(row.iban), bankAccountId: row.id, source };
+}
 
 export interface ResolvedAccount {
   /** The IBAN the payment part will name, or null when the workspace has none (the preflight decides). */
@@ -120,8 +164,8 @@ export interface ResolvedAccount {
 }
 
 /**
- * Resolve the account of an invoice in `currency` issued on `issueDate`: the mapping for its currency (an
- * explicit choice: a failure refuses), else `workspace.creditor_iban` when it can carry the bill, else (D250,
+ * Resolve the account of an invoice in `currency` issued on `issueDate`: the chosen account (`chosenAccount`: this
+ * invoice, its customer, the currency; a failure refuses), else `workspace.creditor_iban` when it can carry the bill, else (D250,
  * `invoices.currency_account_fallback` = `use`) the one active account of this workspace held in the currency
  * that can, else `workspace.creditor_iban` again (the fallback: judged by the preflight, whose remedy names the
  * way out).
@@ -132,16 +176,10 @@ export function resolveCreditorAccount(
   issueDate: string,
   mappingValue: unknown,
   fallbackValue: unknown,
+  of: InvoiceOf = {},
 ): ResolvedAccount | Err {
-  const parsed = parseAccountMapping(mappingValue);
-  if (!(parsed instanceof Map)) return err('invalid_setting_value', { key: ACCOUNT_MAPPING_KEY, reason: parsed.problem });
-  const chosen = parsed.get(currency);
-  if (chosen !== undefined) {
-    const problem = chosenAccountProblem(ctx, chosen, currency, issueDate, { setting: ACCOUNT_MAPPING_KEY });
-    if (problem !== null) return problem;
-    const row = readBankAccount(ctx, chosen) as BankAccountRow;
-    return { iban: normalizeIban(row.iban), bankAccountId: row.id, source: 'mapping' };
-  }
+  const chosen = chosenAccount(ctx, currency, issueDate, mappingValue, of);
+  if (chosen !== null) return chosen;
   const ws = ctx.store.db.prepare('SELECT creditor_iban FROM workspace WHERE id = ?').get(ctx.workspaceId) as
     | { creditor_iban: string | null }
     | undefined;
@@ -152,8 +190,7 @@ export function resolveCreditorAccount(
  * D251 decision 1: the account a bill names when `profileIban` (the company profile's IBAN, the copy a reminder's
  * party snapshot froze, or a frozen invoice's own account) is a QR-IBAN that cannot carry it: a non-CHF bill dated
  * `onDate` from the SIX IG v2.4 cutover (`ibanCarryProblem` gives `qr_iban_chf_only`). Then, under
- * `invoices.currency_account_fallback` = `use`: the account `invoices.bank_account_by_currency` maps for the
- * currency first (an explicit choice, so one that fails `chosenAccountProblem` answers that refusal, never a fall
+ * `invoices.currency_account_fallback` = `use`: the chosen account first (`chosenAccount`, so one that fails `chosenAccountProblem` answers that refusal, never a fall
  * through), else D250's one carrier account (`profileOrCurrencyAccount`), else `profileIban` again (the caller's own
  * checks name the refusal).
  *
@@ -169,20 +206,14 @@ export function cutoverAccount(
   onDate: string,
   mappingValue: unknown,
   fallbackValue: unknown,
+  of: InvoiceOf = {},
 ): ResolvedAccount | Err {
   const profile = profileIban === null || profileIban.length === 0 ? null : profileIban;
   const unchanged: ResolvedAccount = { iban: profile, bankAccountId: null, source: 'workspace' };
   if (currencyAccountFallbackOf(fallbackValue) === 'off') return unchanged;
   if (ibanCarryProblem(profile, currency, onDate) !== 'qr_iban_chf_only') return unchanged;
-  const parsed = parseAccountMapping(mappingValue);
-  if (!(parsed instanceof Map)) return err('invalid_setting_value', { key: ACCOUNT_MAPPING_KEY, reason: parsed.problem });
-  const chosen = parsed.get(currency);
-  if (chosen !== undefined) {
-    const problem = chosenAccountProblem(ctx, chosen, currency, onDate, { setting: ACCOUNT_MAPPING_KEY });
-    if (problem !== null) return problem;
-    const row = readBankAccount(ctx, chosen) as BankAccountRow;
-    return { iban: normalizeIban(row.iban), bankAccountId: row.id, source: 'mapping' };
-  }
+  const chosen = chosenAccount(ctx, currency, onDate, mappingValue, of);
+  if (chosen !== null) return chosen;
   return profileOrCurrencyAccount(ctx, profile, currency, onDate, fallbackValue);
 }
 
@@ -198,6 +229,8 @@ export function profileOrCurrencyAccount(
   currency: string,
   onDate: string,
   fallbackValue: unknown,
+  /** Judge as if this account were not there (the change of bank: the new one, opened beside the old). */
+  without?: string,
 ): ResolvedAccount {
   const profile = profileIban === null || profileIban.length === 0 ? null : profileIban;
   // D250: §H-TENANT, this workspace's own accounts only.
@@ -205,7 +238,7 @@ export function profileOrCurrencyAccount(
     ctx.store.db
       .prepare('SELECT id, iban, is_qr_iban, currency, archived FROM bank_account WHERE workspace_id = ?')
       .all(ctx.workspaceId) as BankAccountRow[]
-  ).map((r) => ({ id: r.id, iban: r.iban, currency: r.currency, archived: r.archived === 1, isQrIban: r.is_qr_iban === 1 }));
+  ).filter((r) => r.id !== without).map((r) => ({ id: r.id, iban: r.iban, currency: r.currency, archived: r.archived === 1, isQrIban: r.is_qr_iban === 1 }));
   const instead = currencyAccountFor({ profileIban: profile, currency, issueDate: onDate, accounts, fallback: fallbackValue });
   if (instead !== null) return { iban: instead.iban, bankAccountId: instead.bankAccountId, source: 'currency_account' };
   return { iban: profile, bankAccountId: null, source: 'workspace' };

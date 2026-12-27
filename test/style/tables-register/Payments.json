@@ -1,0 +1,37 @@
+{
+  "surfaces/Payments/PaymentAllocator.tsx#PaymentAllocator:table:1": {
+    "what": "the open items a payment may settle",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "ranked by the engine, each with an amount field"
+  },
+  "surfaces/Payments/PaymentAllocator.tsx#PaymentAllocator:table:2": {
+    "what": "the booking a payment makes",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one payment"
+  },
+  "surfaces/Payments/PaymentAllocator.tsx#PaymentAllocator:table:3": {
+    "what": "the booking a payment makes",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one payment"
+  },
+  "surfaces/Payments/PaymentDetail.tsx#PaymentDetail:rows:1": {
+    "what": "what one payment settles",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few items of one payment"
+  },
+  "surfaces/Payments/Payments.tsx#Payments:datatable:1": {
+    "what": "Zahlungen",
+    "role": "main",
+    "todo": "done",
+    "loads": "cut:1000, `truncated`, `total` counts the rows sent",
+    "why": "list_payments: the total is unknown when cut"
+  }
+}

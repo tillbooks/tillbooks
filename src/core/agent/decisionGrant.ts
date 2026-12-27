@@ -25,12 +25,14 @@
  * (`draftedActions.ts`). The agent's own call lands in the trace like every governed call.
  */
 
+import { isDeepStrictEqual } from 'node:util';
+
 import type { WorkspaceContext } from '../context.js';
-import { capabilityFor, isGovernedSeat } from '../access/capability.js';
+import { heldCapabilityFor, isGovernedSeat } from '../access/capability.js';
 import { AGENT_ACTOR } from '../access/actors.js';
 import { isPluginCallActor } from '../plugins/callScope.js';
 import { settingInForce } from '../settings/settings.js';
-import { DIAL_SEVERITY, dialCapabilitiesForCall } from './dialMap.js';
+import { DIAL_SEVERITY, dialCapabilitiesForCall, stateKeyedDialCapabilities } from './dialMap.js';
 import { RULE_FIRING_WRITES, ruleWriteReach } from './ruleTier.js';
 import { OWNER_WORD_EXCLUDED_DEFAULT_FAMILIES, OWNER_WORD_EXCLUDED_SETTING, parseOwnerWordExcluded } from './ownerWordExcluded.js';
 import { approvingIdsUnder } from './approving.js';
@@ -85,7 +87,7 @@ export function activeAgentDecisionGrant(ctx: WorkspaceContext): AgentDecisionGr
   const grantedAt = inForce.updatedAt;
   if (grantedBy === null || grantedBy.length === 0 || grantedAt === null) return null;
   if (isGovernedSeat(ctx.store, grantedBy)) return null;
-  if (!capabilityFor(ctx.store, ctx.workspaceId, grantedBy, 'manage_agent_dial')) return null;
+  if (!heldCapabilityFor(ctx.store, ctx.workspaceId, grantedBy, 'manage_agent_dial')) return null;
   return { scope, grantedBy, grantedAt };
 }
 
@@ -139,7 +141,7 @@ export function grantFamiliesInForce(ctx: WorkspaceContext | null): ReadonlySet<
  * either is ever loosened.
  */
 function liveGovernor(ctx: WorkspaceContext, setter: string | null): boolean {
-  return setter !== null && setter.length > 0 && !isGovernedSeat(ctx.store, setter) && capabilityFor(ctx.store, ctx.workspaceId, setter, 'manage_agent_dial');
+  return setter !== null && setter.length > 0 && !isGovernedSeat(ctx.store, setter) && heldCapabilityFor(ctx.store, ctx.workspaceId, setter, 'manage_agent_dial');
 }
 
 /**
@@ -327,13 +329,21 @@ export function grantExclusionFor(
  * D213 P4a: the fields that name the ONE record a replay-only verb acts on. `decisionReplayCovers` matches them
  * between the governed call and the Vorschlag being decided, so a replay never lifts the refusal for another event.
  */
-export const REPLAY_MATCH_FIELDS: Readonly<Record<string, readonly ('system' | 'processor' | 'eventId')[]>> = {
+export const REPLAY_MATCH_FIELDS: Readonly<Record<string, readonly string[]>> = {
   set_settlement_event_ignored: ['system', 'processor', 'eventId'],
-  resolve_settlement_event: ['system', 'processor', 'eventId'],
+  resolve_settlement_event: ['system', 'processor', 'eventId', 'resolution', 'entryId'],
+  // A43 §2a: the whole answer, so a replay never says anything else than what was decided.
+  state_settlement_reading: ['system', 'processor', 'reading', 'answer', 'from', 'to', 'instead', 'book', 'reason'],
+  answer_settlement_rows: ['system', 'processor', 'reading', 'answer', 'ids', 'book', 'reason'],
+  answer_settlement_sale: ['system', 'processor', 'eventIds', 'answer', 'documentId', 'of', 'book', 'reason'],
+  state_settlement_numbers: ['system', 'processor', 'answer', 'reason'],
+  state_settlement_pair: ['system', 'processor', 'others', 'answer', 'from', 'book', 'reason'],
+  book_settlement_sales: ['system', 'processor', 'what', 'eventIds', 'expect', 'reason'],
 };
 
-function sameField(field: 'system' | 'processor' | 'eventId', a: unknown, b: unknown): boolean {
+function sameField(field: string, a: unknown, b: unknown): boolean {
   if (field === 'eventId') return typeof a === 'string' && typeof b === 'string' && a.trim().length > 0 && a.trim() === b.trim();
+  if (field !== 'system' && field !== 'processor') return isDeepStrictEqual(a ?? null, b ?? null);
   const x = sourceName(a);
   return x !== null && x === sourceName(b);
 }
@@ -520,7 +530,7 @@ export function activeOwnerWordGrant(ctx: WorkspaceContext): OwnerWordGrant | nu
   const grantedAt = inForce.updatedAt;
   if (grantedBy === null || grantedBy.length === 0 || grantedAt === null) return null;
   if (isGovernedSeat(ctx.store, grantedBy)) return null;
-  if (!capabilityFor(ctx.store, ctx.workspaceId, grantedBy, 'manage_agent_dial')) return null;
+  if (!heldCapabilityFor(ctx.store, ctx.workspaceId, grantedBy, 'manage_agent_dial')) return null;
   return { grantedBy, grantedAt };
 }
 
@@ -549,7 +559,7 @@ export function ownerWordExcludedFamilies(ctx: WorkspaceContext): ReadonlySet<st
     setter !== null &&
     setter.length > 0 &&
     !isGovernedSeat(ctx.store, setter) &&
-    capabilityFor(ctx.store, ctx.workspaceId, setter, 'manage_agent_dial');
+    heldCapabilityFor(ctx.store, ctx.workspaceId, setter, 'manage_agent_dial');
   if (live) return stored;
   return new Set([...floor, ...stored]);
 }
@@ -589,6 +599,8 @@ export function ownerWordExclusionFor(
   if (DECISION_PERSON_ONLY_TOOLS.has(row.action_tool)) return { kind: 'template_person_only' };
   const families = new Set(dialCapabilitiesForCall(row.action_tool, payload));
   if (row.dial_capability !== null) families.add(row.dial_capability);
+  // A family only the book can name (reversing a set-off is `pay`) counts too, whichever family the row was stored under.
+  if (ctx !== null) for (const f of stateKeyedDialCapabilities(ctx, row.action_tool, payload)) families.add(f);
   const reach = ctx !== null ? ruleWriteReach(ctx, row.action_tool, payload) : RULE_FIRING_WRITES[row.action_tool] !== undefined ? 'unreadable' : null;
   if (reach === 'unreadable') return { kind: 'unreadable' };
   if (reach !== null) for (const f of reach.families) families.add(f);

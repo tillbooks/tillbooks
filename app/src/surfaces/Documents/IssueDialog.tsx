@@ -5,31 +5,45 @@
  * the number line, since issuing one posts nothing. The engine's structured error (period_locked, ...)
  * renders inline and the dialog does NOT close on failure, so input and intent survive.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Link } from 'react-router-dom';
 
 import { useT, formatMoney } from '../../i18n';
 import type { Err } from '../../lib/client';
 import { Modal } from '../../components/Modal';
 import { refusalText } from '../../components/states';
+import { ActionFeedback } from '../../components/ActionFeedback';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
-import { invoiceErrorKey, type QrGapLine } from './invoice';
+import { bookOf, type Book } from '../Setup/profile/addressDraft';
+import { AddressPair } from '../Setup/profile/AddressPair';
+import { useSettledPress } from '../Setup/profile/useSettledPress';
+import { customerHref, invoiceErrorKey, type QrGapLine } from './invoice';
 import { QrGapText } from './InvoiceEditor';
+import { EntryPreview } from './EntryPreview';
+import { questionWords, questionsOf, takesReason } from './issueQuestions';
+import { quantityText } from './page/figures';
+import { refusalWords } from './page/refusal';
+import { deviationWords } from './page/tell';
 import {
   QrCompletion,
   hasQrFixNeeds,
   planQrFix,
+  creditorAddressOf,
+  withCreditorAddress,
   type QrFixBlock,
   type QrFixCall,
   type QrFixNeeds,
   type QrFixValues,
 } from './QrCompletion';
 
+/** Whether the company issues an invoice that can carry no payment part. */
+export const PAYMENT_PART_SETTING = 'invoices.issue_without_payment_part';
+
 /** The gap lines the inline completion form answers itself; the rest stay listed as consequences. */
-const FIXABLE_GAP_KEYS = new Set(['invoice.qr.needsIban', 'invoice.qr.needsCreditorAddress', 'invoice.qr.missingAddress']);
+export const FIXABLE_GAP_KEYS = new Set(['invoice.qr.needsIban', 'invoice.qr.needsCreditorAddress', 'invoice.qr.missingAddress']);
 
 /** The save refusals the completion form names; anything else gets the honest generic line. */
-const QR_FIX_ERROR_KEYS: Record<string, string> = {
+export const QR_FIX_ERROR_KEYS: Record<string, string> = {
   invalid_iban: 'invoice.qrFix.invalidIban',
   illegal_character: 'invoice.qrFix.illegalCharacter',
   needs_structured_address: 'invoice.qrFix.incomplete',
@@ -37,6 +51,7 @@ const QR_FIX_ERROR_KEYS: Record<string, string> = {
   // P0.4e-6/7): a country that is not alpha-2, an element over its IG length, a non-CH/LI IBAN.
   invalid_country: 'invoice.qrFix.invalidCountry',
   field_too_long: 'invoice.qrFix.fieldTooLong',
+  invalid_postcode: 'company.err.invalidPostcode',
   iban_not_ch_li: 'invoice.qrFix.ibanNotChLi',
 };
 
@@ -44,14 +59,85 @@ const QR_FIX_ERROR_KEYS: Record<string, string> = {
 // modal-role source scan does not misread this prop as a role attribute on a host element.
 const ALERT_DIALOG = 'alertdialog' as const;
 
+/** The reason a deviation from the order or the quote is issued with (`overrideReason`, audited by the engine). */
+export interface IssueReason {
+  value: string;
+  onChange: (text: string) => void;
+  /** Pressed without one: the field says so and takes the cursor. */
+  asked: number;
+  disabled: boolean;
+  /** The host's own input instead of this one (the document page: an entry of its draft). */
+  control?: (input: { ref: RefObject<HTMLInputElement | null>; invalid: boolean; maxLength: number }) => ReactNode;
+}
+/** The engine's own bound for `overrideReason`. */
+export const REASON_MAX = 500;
+
+/** The reason a person gives and what a press without one does; shared by the popup of the page and this dialog. */
+export function useIssueReason(error: Err | null, busy: boolean, kept?: Required<Pick<IssueReason, 'value' | 'control'>>): { field: IssueReason; reason: () => string | null | undefined } {
+  const [own, setValue] = useState('');
+  const value = kept?.value ?? own;
+  const [asked, setAsked] = useState(0);
+  return {
+    field: { value, onChange: setValue, asked, disabled: busy, control: kept?.control },
+    /** Undefined: none is needed. Null: it is, and it is missing. */
+    reason: () => {
+      if (!takesReason(error)) return undefined;
+      if (value.trim() !== '') return value.trim();
+      setAsked((n) => n + 1);
+      return null;
+    },
+  };
+}
+
+/** S11: a question, not a failure: what is asked, line by line, and the one reason that answers all of it. */
+function Asked({ message, lines, reason }: { message: string; lines: readonly string[]; reason?: IssueReason }) {
+  const t = useT();
+  const field = useRef<HTMLInputElement | null>(null);
+  const asked = reason?.asked ?? 0;
+  useEffect(() => {
+    if (asked > 0) field.current?.focus();
+  }, [asked]);
+  return (
+    <ActionFeedback tone="warn" role="alert" message={message}>
+      {lines.map((line, i) => (
+        <p key={i} className="error-body t-num">
+          {line}
+        </p>
+      ))}
+      {reason !== undefined && (
+        <label className="issue-reason">
+          <span>{t('beleg.differs.reason')}</span>
+          {reason.control?.({ ref: field, invalid: asked > 0 && reason.value.trim() === '', maxLength: REASON_MAX }) ?? (
+            <input ref={field} type="text" className="field" maxLength={REASON_MAX} disabled={reason.disabled} value={reason.value} aria-invalid={(asked > 0 && reason.value.trim() === '') || undefined} onChange={(e) => reason.onChange(e.target.value)} />
+          )}
+        </label>
+      )}
+    </ActionFeedback>
+  );
+}
+
+function OrderDiffers({ error, reason }: { error: Err; reason?: IssueReason }) {
+  const t = useT();
+  const lines = Array.isArray(error.deviations) ? (error.deviations as Record<string, unknown>[]) : [];
+  const from = new Set(lines.map((d) => (typeof d.soLineId === 'string' || d.agreedOn === 'order' ? 'order' : d.agreedOn === 'quote' ? 'quote' : 'agreed')));
+  const source = from.size === 1 ? ([...from][0] as string) : from.size === 0 ? 'order' : 'agreed';
+  // What is asked beside it (`alsoAsked`) is answered by the same reason; where the company refuses one, no reason is.
+  const passes = takesReason(error);
+  return <Asked message={t(passes ? `invoice.error.differsFrom.${source}` : 'invoice.issue.ask.change')} lines={[...lines.map((d) => deviationWords(t, d)), ...questionWords(t, questionsOf(error))]} reason={passes ? reason : undefined} />;
+}
+
 /**
  * The engine's structured rejection, rendered so it names what blocked the issue and the way out
  * (A10-G13: it used to collapse every code except `period_locked` into one generic sentence, so a
  * `needs_qr_iban` or a `needs_fx_rate` told the operator nothing). An unmapped code still falls back
  * to the generic line, which is honest about not knowing, rather than inventing an explanation.
  */
-function IssueError({ error }: { error: Err }) {
+export function IssueError({ error, reason, customerId = null }: { error: Err; reason?: IssueReason; customerId?: string | null }) {
   const t = useT();
+  if (error.error === 'order_line_differs') return <OrderDiffers error={error} reason={reason} />;
+  // D346: what the company asks before an invoice goes out.
+  const asked = questionWords(t, questionsOf(error));
+  if (asked.length > 0) return <Asked message={t(`invoice.issue.ask.${takesReason(error) ? 'reason' : 'change'}`)} lines={asked} reason={takesReason(error) ? reason : undefined} />;
   // A13 (the round-3 H3 repair): an `over_credit` refusal has TWO shapes and the dialog renders the
   // one the engine sent. `line_over_credit` is about ONE position and carries the line's own
   // remainder beside the invoice-level one; rendering only `remainingCreditableMinor` here is how a
@@ -60,7 +146,9 @@ function IssueError({ error }: { error: Err }) {
     const currency = String(error.currency ?? 'CHF');
     return (
       <p className="documents-confirm-error" role="alert">
-        {error.reason === 'line_over_credit'
+        {error.reason === 'line_quantity_over_credit'
+          ? t('creditNote.lineQuantityOverCredit', { position: String(error.position ?? ''), quantity: quantityText(Number(error.remainingQuantityMilli ?? 0)) })
+          : error.reason === 'line_over_credit'
           ? t('creditNote.lineOverCredit', {
               position: String(error.position ?? ''),
               lineAmount: formatMoney(Number(error.remainingLineNetMinor ?? 0), currency),
@@ -78,16 +166,24 @@ function IssueError({ error }: { error: Err }) {
         <span aria-hidden="true">! </span>
         <div>
           <p className="error-body">{t('document.periodLocked', { period: String(error.period ?? '') })}</p>
-          <Link className="link-inline" to="/periods">{t('document.periodLockedLink')}</Link>
+          <Link className="link-inline" to="/abschluss">{t('document.periodLockedLink')}</Link>
         </div>
       </div>
     );
   }
-  const key = invoiceErrorKey(error.error);
+  if (error.error === 'needs_tax_code') {
+    return (
+      <p className="documents-confirm-error" role="alert">
+        {t('invoice.error.needsTaxCode', { position: String(error.position ?? '') })}
+      </p>
+    );
+  }
+  // Refused at the issue, nothing is valid yet: the sentence of an issued invoice would be untrue here.
+  const key = error.error === 'needs_qr_iban' && error.setting === PAYMENT_PART_SETTING && error.value === 'refuse' ? 'invoice.error.needsQrIbanHeld' : invoiceErrorKey(error.error);
   if (key === null) {
     return (
       <p className="documents-confirm-error" role="alert">
-        {t('document.genericError')}
+        {refusalWords(t, error)}
       </p>
     );
   }
@@ -105,7 +201,7 @@ function IssueError({ error }: { error: Err }) {
     error.error === 'needs_email_config'
       ? '/setup'
       : error.error === 'needs_customer_address' || error.error === 'needs_customer_email'
-        ? '/contacts'
+        ? customerHref(customerId)
         : null;
   const linkKey = needsRate
     ? 'invoice.fx.recordRate'
@@ -164,6 +260,8 @@ export interface IssueDialogProps {
    * a CONSEQUENCE, never a blocker, so this is stated here and nothing is prevented by it.
    */
   qrGaps?: QrGapLine[];
+  /** The chosen customer: a refusal about their address opens this contact. */
+  customerId?: string | null;
   /** One-line facts the person should read before the irreversible act (a due date already past). */
   notices?: string[];
   /**
@@ -185,10 +283,15 @@ export interface IssueDialogProps {
     initial: QrFixValues;
     /** Runs the calls in order; answers the first refusal, or null when every call succeeded. */
     onSave: (calls: QrFixCall[]) => Promise<Err | null>;
+    /** Somebody else stored another address: the editor goes on from that version, with the address in it or without. */
+    onMoved: (book: Book, take: boolean) => void;
   };
+  /** The stored draft whose booking stands here (US-A11.35); left out while it has unsaved input. */
+  previewId?: string | null;
   busy: boolean;
   error: Err | null;
-  onConfirm: () => void;
+  /** `reason`: why it is issued although it differs from the order or the quote. */
+  onConfirm: (reason?: string) => void;
   onCancel: () => void;
 }
 
@@ -201,11 +304,13 @@ export function IssueDialog({
   taxMinor = 0,
   currency,
   qrGaps = [],
+  customerId = null,
   notices = [],
   sendTo = null,
   sendChecked = false,
   onSendChange,
   qrFix,
+  previewId = null,
   busy,
   error,
   onConfirm,
@@ -213,23 +318,33 @@ export function IssueDialog({
 }: IssueDialogProps) {
   const t = useT();
   const bodyId = 'issue-dialog-body';
+  const why = useIssueReason(error, busy);
   const offersSend = isInvoice && sendTo !== null && sendTo !== '';
   const willSend = offersSend && sendChecked;
 
   // P0.4e: the inline completion form, only for an invoice that has something the person can fix here.
-  const fix = isInvoice && qrFix !== undefined && hasQrFixNeeds(qrFix.needs) ? qrFix : null;
+  /** The name typed beside an address that was given up for somebody else's: it still waits to be stored. */
+  const [nameWaits, setNameWaits] = useState(false);
+  const needs = qrFix === undefined ? null : { ...qrFix.needs, creditorName: nameWaits };
+  const fix = isInvoice && qrFix !== undefined && hasQrFixNeeds(needs) ? { ...qrFix, needs } : null;
   const asksQr = fix !== null;
   const [fixValues, setFixValues] = useState<QrFixValues | null>(qrFix?.initial ?? null);
   const [incomplete, setIncomplete] = useState<{ blocks: QrFixBlock[]; invalidIban: boolean } | null>(null);
   const [saveErr, setSaveErr] = useState<Err | null>(null);
+  /** Somebody stored another address meanwhile. Nothing is stored or issued until one of the two is chosen. */
+  const [moved, setMoved] = useState<Book | null>(null);
+  const [turn, setTurn] = useState(0);
   const [saving, setSaving] = useState(false);
   const plan = fix !== null && fixValues !== null ? planQrFix(fix.needs, fix.initial, fixValues) : { kind: 'none' as const };
   const answering = plan.kind !== 'none';
   const listedGaps = asksQr ? qrGaps.filter((g) => !FIXABLE_GAP_KEYS.has(g.key)) : qrGaps;
 
   async function confirm(): Promise<void> {
+    if (moved !== null) return;
+    const reason = why.reason();
+    if (reason === null) return;
     if (fix === null || plan.kind === 'none') {
-      onConfirm();
+      onConfirm(reason);
       return;
     }
     if (plan.kind === 'incomplete') {
@@ -243,11 +358,26 @@ export function IssueDialog({
     setSaving(false);
     if (refused !== null) {
       // Nothing is issued after a refused save: the person fixes the field and confirms again.
-      setSaveErr(refused);
+      if (refused.error === 'address_changed_since') {
+        setMoved(bookOf(refused.current));
+        setTurn((n) => n + 1);
+      } else setSaveErr(refused);
       return;
     }
-    onConfirm();
+    onConfirm(reason);
   }
+  /** Chosen; the invoice is issued by a press of its own afterwards. */
+  function settle(book: Book, take: boolean): void {
+    if (take && fixValues !== null) {
+      setFixValues(withCreditorAddress(fixValues, book.values));
+      setNameWaits(fixValues.creditorName.trim() !== '' && fixValues.creditorName.trim() !== fix?.initial.creditorName.trim());
+    }
+    qrFix?.onMoved(book, take);
+    setMoved(null);
+    setTurn((n) => n + 1);
+  }
+  // Whoever is pressing while the dialog changes under the hand has not said «issue».
+  const press = useSettledPress(turn, () => void confirm(), true);
 
   const confirmLabel = answering
     ? t(willSend ? 'invoice.qrFix.saveIssueAndSend' : 'invoice.qrFix.saveAndIssue')
@@ -275,8 +405,8 @@ export function IssueDialog({
             type="button"
             className={posts ? 'btn btn--accent' : 'btn btn--primary'}
             data-money-commit={posts ? 'issue_invoice issue_credit_note' : undefined}
-            disabled={busy || saving}
-            onClick={() => void confirm()}
+            disabled={busy || saving || moved !== null}
+            {...press}
           >
             {confirmLabel}
           </button>
@@ -298,6 +428,7 @@ export function IssueDialog({
             )}
             {figuresKnown && taxMinor > 0 && <p>{t('invoice.issue.vatLine', { tax: formatMoney(taxMinor, currency) })}</p>}
             <p>{t('document.issue.immutabilityLine')}</p>
+            {previewId !== null && <EntryPreview documentId={previewId} />}
           </>
         ) : (
           <p>{t('document.issue.quoteLine')}</p>
@@ -323,7 +454,7 @@ export function IssueDialog({
           </div>
         )}
         {/* P0.4e: ask for what the payment part still lacks, here, before the irreversible act. */}
-        {fix !== null && fixValues !== null && (
+        {fix !== null && fixValues !== null && moved === null && (
           <QrCompletion
             needs={fix.needs}
             values={fixValues}
@@ -335,6 +466,9 @@ export function IssueDialog({
             disabled={busy || saving}
             incomplete={incomplete}
           />
+        )}
+        {moved !== null && fixValues !== null && (
+          <AddressPair book={moved} mine={creditorAddressOf(fixValues)} since={turn} onMine={() => settle(moved, false)} onTheirs={() => settle(moved, true)} />
         )}
         {saveErr !== null && (
           <p className="documents-confirm-error" role="alert">
@@ -358,7 +492,7 @@ export function IssueDialog({
             {willSend && <ConsequenceLine verb="send_invoice" />}
           </div>
         )}
-        {error !== null && <IssueError error={error} />}
+        {error !== null && <IssueError error={error} reason={why.field} customerId={customerId} />}
       </div>
     </Modal>
   );

@@ -208,7 +208,7 @@ export function vendorPortalListPOs(
     .all(ctx.workspaceId, contactId) as Record<string, unknown>[];
 
   const byPo = ctx.store.db.prepare(
-    `SELECT item_id, description, qty, unit_price_rappen, unit_price_base_rappen, received_qty
+    `SELECT item_id, description, qty, unit_price_rappen, unit_price_base_rappen, received_qty, purchase_unit, purchase_factor
        FROM po_line WHERE workspace_id = ? AND po_id = ? ORDER BY sort, id`,
   );
   const out = pos.map((po) => {
@@ -230,6 +230,9 @@ export function vendorPortalListPOs(
         unitPriceRappen: l.unit_price_rappen,
         unitPriceBaseRappen: l.unit_price_base_rappen,
         receivedQty: l.received_qty,
+        // ek-line-unit: what the quantities and the price are counted in (null: the item's main unit).
+        purchaseUnit: l.purchase_unit,
+        purchaseFactor: l.purchase_factor,
       })),
     };
   });
@@ -386,7 +389,7 @@ export function createRemittanceAdvice(ctx: WorkspaceContext, input: CreateRemit
   const allocs = ctx.store.db
     .prepare(
       `SELECT a.target_id AS target_id, a.amount_minor AS amount_minor,
-              a.payment_amount_minor AS payment_amount_minor, a.base_amount_minor AS base_amount_minor,
+              a.payment_amount_minor - a.bank_charge_minor AS payment_amount_minor, a.base_amount_minor AS base_amount_minor,
               b.currency AS bill_currency, b.contact_id AS supplier_contact_id
          FROM payment_allocation a
          JOIN vendor_bill b ON b.id = a.target_id AND b.workspace_id = a.workspace_id

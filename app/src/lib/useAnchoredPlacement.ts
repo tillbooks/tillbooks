@@ -9,8 +9,8 @@
  *
  * This hook is the placement half. From the anchor's rect it returns a `position: fixed` style:
  *   - below the anchor, or ABOVE it when there is no room below and more room above;
- *   - aligned to the anchor's trailing edge (`end`, the default), its leading edge (`start`), or as
- *     wide as the anchor (`stretch`, the rail's menus);
+ *   - aligned to the anchor's trailing edge (`end`, the default), its leading edge (`start`, the
+ *     trailing one when the window ends before the surface does), or as wide as the anchor (`stretch`);
  *   - `null` until it is measured, so the caller renders the list hidden for that first frame.
  * A scroll outside the list or a resize calls `onDismiss`, so the list never hangs where its trigger was.
  * `useKeepInView` stays the safety net on the second axis (a list wider or taller than the viewport).
@@ -24,6 +24,8 @@ export interface AnchoredPlacementOptions {
   floatingRef: RefObject<HTMLElement | null>;
   /** A first guess at the surface's height, to decide below or above before it is measured. */
   estimate: number;
+  /** The surface never stands above its trigger, where it would cover what was chosen: with little room it scrolls. */
+  below?: boolean;
   align?: 'end' | 'start' | 'stretch';
   /** Called on a resize, or a scroll that did not start inside the surface (unless `follow`). */
   onDismiss: () => void;
@@ -42,7 +44,7 @@ export interface AnchoredPlacementOptions {
  */
 export const UNPLACED: CSSProperties = { position: 'fixed', top: 0, left: 0, opacity: 0, pointerEvents: 'none' };
 
-export function useAnchoredPlacement(open: boolean, { anchorRef, floatingRef, estimate, align = 'end', onDismiss, follow = false, matchWidth = false }: AnchoredPlacementOptions): CSSProperties | null {
+export function useAnchoredPlacement(open: boolean, { anchorRef, floatingRef, estimate, align = 'end', onDismiss, follow = false, matchWidth = false, below: onlyBelow = false }: AnchoredPlacementOptions): CSSProperties | null {
   const [place, setPlace] = useState<CSSProperties | null>(null);
   // The latest dismiss callback, read at call time: a caller that hosts the hook in the same component that
   // renders the list passes a fresh arrow every render, and as an effect dependency that re-measured on every
@@ -58,14 +60,19 @@ export function useAnchoredPlacement(open: boolean, { anchorRef, floatingRef, es
       const rect = anchorRef.current?.getBoundingClientRect();
       if (rect === undefined) return;
       const below = window.innerHeight - rect.bottom;
+      // A surface that starts at its trigger and would leave the window ends at the trigger instead, so it still
+      // stands on an edge of what opened it (a page's primary button is the last thing in its row).
+      const starts = align === 'start' && (onlyBelow || rect.left + (floatingRef.current?.offsetWidth ?? 0) <= window.innerWidth - 8 || rect.left < window.innerWidth - rect.right);
       const x: CSSProperties =
-        align === 'start'
+        starts
           ? { left: Math.max(8, rect.left), right: 'auto' }
           : align === 'stretch'
             ? { left: Math.max(8, rect.left), right: 'auto', width: rect.width }
             : { right: Math.max(8, window.innerWidth - rect.right), left: 'auto' };
       if (matchWidth) x.minWidth = rect.width;
-      const flip = below < estimate && below < rect.top;
+      const flip = !onlyBelow && below < estimate && below < rect.top;
+      // A list that may only stand below scrolls inside the room it has there.
+      if (onlyBelow) x.maxHeight = Math.max(96, below - 12);
       const next: CSSProperties = flip ? { position: 'fixed', bottom: window.innerHeight - rect.top + 4, top: 'auto', ...x } : { position: 'fixed', top: rect.bottom + 4, ...x };
       // The same placement keeps the same object, so a re-measure that changed nothing renders nothing.
       setPlace((prev) => (prev !== null && sameStyle(prev, next) ? prev : next));
@@ -83,7 +90,7 @@ export function useAnchoredPlacement(open: boolean, { anchorRef, floatingRef, es
       window.removeEventListener('resize', onResize);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [open, anchorRef, floatingRef, estimate, align, follow, matchWidth]);
+  }, [open, anchorRef, floatingRef, estimate, align, follow, matchWidth, onlyBelow]);
   return place;
 }
 

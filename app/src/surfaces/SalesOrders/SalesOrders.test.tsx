@@ -6,8 +6,8 @@
  * permissive default), a loading assertion waits for the read to have STARTED, and every copy
  * assertion goes through the catalogue rather than a literal typed here.
  */
-import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, it, expect } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -18,9 +18,12 @@ import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
 import { neverSettles, watchReads } from '../../test-transport';
 import { PrefsProvider, PrefsStore } from '../../lib/prefs';
+import { personIs } from '../../lib/person';
 import { SalesOrders as Page, type AuftraegeTab, isTodo, orderTotals } from './SalesOrders';
+import { salesOrderHref } from '../../lib/addresses';
 import SalesOrders from './index';
 import de from './messages.de-CH.json';
+import { storedIn } from '../../lib/test-support';
 
 type CannedHandler = (input: Record<string, unknown>) => RestResponse;
 type Canned = Record<string, RestResponse | CannedHandler>;
@@ -72,11 +75,11 @@ const baseCanned = (orders: Record<string, unknown>[] = [ORDER()]): Canned => ({
   stock_on_hand: ok({ locations: [{ id: 'loc_1', name: 'Hauptlager', archived: false }] }),
 });
 
-function tree(canned: Canned, workspaceId: string | null, withProvider: boolean, opts: { prefs?: Record<string, string>; tab?: AuftraegeTab } = {}) {
+function tree(canned: Canned, workspaceId: string | null, withProvider: boolean, opts: { prefs?: Record<string, string>; tab?: AuftraegeTab; at?: string } = {}) {
   const store = new PrefsStore(null, null, { useCache: false });
   for (const [k, v] of Object.entries(opts.prefs ?? {})) store.seed(k, v);
   const inner = (
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[opts.at ?? '/']}>
       <PrefsProvider store={store}>{opts.tab === undefined ? <SalesOrders /> : <Page tab={opts.tab} />}</PrefsProvider>
     </MemoryRouter>
   );
@@ -92,7 +95,7 @@ function tree(canned: Canned, workspaceId: string | null, withProvider: boolean,
 }
 
 const renderSurface = (canned: Canned, workspaceId: string | null = 'ws_test') => render(tree(canned, workspaceId, false));
-const withCapabilities = (canned: Canned, workspaceId: string | null = 'ws_test', opts: { prefs?: Record<string, string>; tab?: AuftraegeTab } = {}) =>
+const withCapabilities = (canned: Canned, workspaceId: string | null = 'ws_test', opts: { prefs?: Record<string, string>; tab?: AuftraegeTab; at?: string } = {}) =>
   render(tree(canned, workspaceId, true, opts));
 /** The chevron that opens an order below its row (the shared DataTable expand). */
 const openRow = (number = 'AU-2026-0001') => screen.findByRole('button', { name: `Auftrag ${number} öffnen: Aufklappen` });
@@ -150,6 +153,38 @@ describe('SalesOrders, the list and detail', () => {
     expect(document.querySelector('.data-table-detail-row .so-order')).not.toBeNull();
   });
 
+  // D01 §13 (item plan A07): `stock.oversell` = warn confirms and names the items; refuse says why it stayed a draft.
+  it('a link to one order opens that order and no other, and it can be closed', async () => {
+    const orders = [ORDER(), ORDER({ id: 'so_2', number: 'AU-2026-0002' })];
+    withCapabilities(baseCanned(orders), 'ws_test', { at: salesOrderHref('so_2') });
+    const close = await screen.findByRole('button', { name: `Auftrag AU-2026-0002 öffnen: Zuklappen` });
+    expect(screen.queryByRole('button', { name: `Auftrag AU-2026-0001 öffnen: Zuklappen` })).toBeNull();
+    await userEvent.click(close);
+    expect(await openRow('AU-2026-0002')).toBeInTheDocument();
+  });
+
+  it('a link to an order that is not there says so, above the list', async () => {
+    withCapabilities(baseCanned(), 'ws_test', { at: salesOrderHref('so_weg') });
+    expect(await screen.findByText(de.so.askedGone)).toBeInTheDocument();
+    expect(await openRow()).toBeInTheDocument();
+  });
+
+  it('names the items of which more is promised than is free, and says why a confirmation is refused', async () => {
+    const user = userEvent.setup();
+    withCapabilities({
+      ...baseCanned(),
+      sales_order_confirm: { status: 200, body: { ok: true, warnings: [{ code: 'more_than_free', items: [{ itemId: 'i1', itemName: 'Kabel', free: -19, wanted: 5 }] }] } },
+    });
+    await user.click(await openRow());
+    await user.click(await screen.findByRole('button', { name: de.so.action.confirm }));
+    expect((await screen.findByText(de.so.overFree.replace('{items}', 'Kabel'))).closest('[role="status"]')?.querySelector('[data-kind="warn"]')).not.toBeNull();
+    cleanup();
+    withCapabilities({ ...baseCanned(), sales_order_confirm: { status: 422, body: { ok: false, error: 'more_than_free' } } });
+    await user.click(await openRow());
+    await user.click(await screen.findByRole('button', { name: de.so.action.confirm }));
+    expect(await screen.findByText(de.so.error.more_than_free)).toBeInTheDocument();
+  });
+
   // D235 W0 (US-D03.10): a service order delivered at confirm can still be cancelled while nothing is invoiced.
   it('offers Cancel on a delivered service order with nothing invoiced, and not once a quantity is billed', async () => {
     const user = userEvent.setup();
@@ -166,7 +201,9 @@ describe('SalesOrders, the list and detail', () => {
     withCapabilities(billed);
     await user.click(await openRow());
     await waitFor(() => expect(document.querySelector('.so-order')).not.toBeNull());
-    expect(screen.queryByRole('button', { name: de.so.action.more })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: de.so.action.more }));
+    expect(await screen.findByRole('menuitem', { name: de.so.action.duplicate })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: de.so.action.cancel })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: de.so.action.invoice })).not.toBeInTheDocument();
   });
 
@@ -336,10 +373,47 @@ describe('SalesOrders, layout A (D235): the Zu-tun line, the open order, the tab
   });
 
   it('the Pipeline tab is the Aufträge page with the deals surface inside, four tabs', async () => {
-    withCapabilities({ ...baseCanned(), deals_list: ok({ stages: [], deals: [] }) }, 'ws_test', { tab: 'pipeline' });
+    withCapabilities({ ...baseCanned(), whoami: whoamiWith(['read_sales', 'issue', 'read_books']), deals_list: ok({ stages: [], deals: [] }) }, 'ws_test', { tab: 'pipeline' });
     expect(await screen.findByRole('tab', { name: de.so.tabs.pipeline })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getAllByRole('tab').map((n) => n.textContent)).toEqual([de.so.tabs.orders, de.so.tabs.notes, de.so.tabs.pipeline, de.so.tabs.forecast]);
     expect(screen.getByRole('heading', { level: 1, name: de.so.tab.title })).toBeInTheDocument();
+  });
+
+  it('the Prognose tab has one title: its switches stand beside the tabs, its choices behind the one gear', async () => {
+    const month = { periodKey: '2026-12', weightedOpenMinor: 176750, wonUninvoicedMinor: 0, openQuotesMinor: 0, totalMinor: 176750 };
+    withCapabilities(
+      {
+        ...baseCanned(),
+        whoami: whoamiWith(['read_sales', 'issue', 'read_books', 'deals.read']),
+        forecast_weighted_pipeline: ok({ groupBy: 'stage', rows: [{ key: 's', label: 'Lead', dealCount: 1, valueBaseMinor: 353500, weightedMinor: 176750 }], totalDealCount: 1, totalValueBaseMinor: 353500, totalWeightedMinor: 176750, baseCurrency: 'CHF' }),
+        forecast_revenue: ok({ rows: [month], totalMinor: 176750, excluded: [], baseCurrency: 'CHF', openDeals: [] }),
+      },
+      'ws_test',
+      { tab: 'forecast' },
+    );
+    expect(await screen.findByRole('radiogroup', { name: 'Horizont' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('tab', { name: de.so.tabs.forecast })).toHaveAttribute('aria-selected', 'true'));
+    expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual([de.so.tabs.forecast]);
+    expect(document.querySelectorAll('.surface-header')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Ansicht anpassen' })).toHaveLength(1);
+    expect(screen.getByRole('radiogroup', { name: 'Horizont' }).closest('.so-tabrow')).not.toBeNull();
+  });
+
+  it('who may not read the books gets no Prognose tab, and a direct address brings it back neither: the padlock says why', async () => {
+    const view = withCapabilities(baseCanned());
+    expect(await screen.findByText('AU-2026-0001')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('tab', { name: de.so.tabs.forecast })).toBeNull());
+    expect(screen.getAllByRole('tab').map((n) => n.textContent)).toEqual([de.so.tabs.orders, de.so.tabs.notes, de.so.tabs.pipeline]);
+    view.unmount();
+
+    const denied = reject('permission_denied', {}, 403);
+    withCapabilities(
+      { ...baseCanned(), forecast_weighted_pipeline: denied, forecast_sales_kpis: denied, forecast_revenue: denied, forecast_vs_actual: denied },
+      'ws_test',
+      { tab: 'forecast' },
+    );
+    expect(await screen.findByText(/Kein Zugriff/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole('tab').map((n) => n.textContent)).toEqual([de.so.tabs.orders, de.so.tabs.notes, de.so.tabs.pipeline]));
   });
 });
 
@@ -396,7 +470,31 @@ describe('SalesOrders, Ausliefern line by line (US-D03.15, ful-partial)', () => 
     expect(asked[0]?.input.locationId).toBe('loc_1');
     expect(asked[1]?.input.deliveryNoteId).toBe('dn_9');
     expect(asked[1]?.input).not.toHaveProperty('shippedOn');
+    expect(asked[1]?.input).not.toHaveProperty('invoice');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('US-D03.39: delivers and invoices in one act only where the company set it, and says what stopped it', async () => {
+    const issued: Record<string, unknown>[] = [];
+    let answer: RestResponse = { status: 422, body: { ok: false, error: 'needs_tax_code' } };
+    const canned: Canned = {
+      ...baseCanned([order]),
+      sales_order_get: detail,
+      settings_get: (input) => ok({ setting: { key: input.key, value: input.key === 'sales_orders.deliver_and_invoice' ? 'on' : 'off' } }),
+      delivery_note_create: ok({ deliveryNote: { id: 'dn_9' } }),
+      delivery_note_issue: (input) => {
+        issued.push(input);
+        return answer;
+      },
+    };
+    const { user } = await openDialog(canned);
+    const both = await screen.findByRole('button', { name: de.so.action.deliverAndInvoice });
+    await user.click(both);
+    expect(await screen.findByText(de.so.error.needs_tax_code)).toBeInTheDocument();
+    answer = ok({ deliveryNote: { id: 'dn_9', status: 'issued' }, invoiceId: 'doc_7' });
+    await user.click(both);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(issued.map((i) => i.invoice)).toEqual([true, true]);
   });
 
   it('all lines at zero is refused before anything is written (never an empty lines list)', async () => {
@@ -544,5 +642,45 @@ describe('SalesOrders, saved views and own fields (US-D03.17, list-views and ord
     await user.click(go());
     await waitFor(() => expect(asked).toEqual(['create', 'field', 'issue']));
     expect(fieldInput).toMatchObject({ entityKind: 'delivery_note', entityId: 'dn_7', fieldKey: 'spediteur', value: 'Planzer' });
+  });
+});
+
+describe('SalesOrders, a new one half typed (D315 point 4)', () => {
+  // The page frame opens a page only when the person is known (`PersonGate`).
+  beforeEach(() => personIs('studio'));
+
+  it('is there again after the page was left; «Eingaben verwerfen» empties the open form', async () => {
+    const user = userEvent.setup();
+    const open = async () => user.click((await screen.findAllByRole('button', { name: de.so.action.new }))[0]);
+    const field = async () => (await screen.findByRole('dialog')).querySelector<HTMLInputElement>('form input.field:not([type=date])')!;
+    const first = withCapabilities(baseCanned());
+    await open();
+    const before = (await field()).value;
+    await user.type(await field(), '7');
+    first.unmount();
+    withCapabilities(baseCanned());
+    await open();
+    expect(await field()).toHaveValue(`${before}7`);
+    await user.click(screen.getByRole('button', { name: 'Eingaben verwerfen' }));
+    expect(await field()).toHaveValue(before);
+  });
+
+  it('never fills a stored order with it, and never keeps that order as the new one', async () => {
+    const user = userEvent.setup();
+    withCapabilities(baseCanned([ORDER({ status: 'draft' })]));
+    const field = () => screen.getByRole('dialog').querySelector<HTMLInputElement>('form input.field:not([type=date])')!;
+    const kept = () => Object.entries(storedIn(localStorage)).filter(([name]) => name.startsWith('till-kept:'));
+    await user.click((await screen.findAllByRole('button', { name: de.so.action.new }))[0]);
+    await user.type(field(), '7');
+    const before = kept();
+    expect(before).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: de.so.drawer.close }));
+    await user.click(await openRow());
+    await user.click(await screen.findByRole('button', { name: /Bearbeiten/ }));
+    await screen.findByRole('form', { name: de.so.action.edit });
+    expect(field()).not.toHaveValue('7');
+    await user.type(field(), '9');
+    expect(screen.queryByRole('button', { name: 'Eingaben verwerfen' })).toBeNull();
+    expect(kept()).toEqual(before);
   });
 });

@@ -25,6 +25,7 @@ import { useState } from 'react';
 import type { SVGProps } from 'react';
 
 import { useT, formatDate } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { ErrorBanner, refusalText } from '../../components/states';
 import { FileDrop } from '../../components/FileDrop';
 import { Field } from '../../components/Field';
@@ -331,13 +332,7 @@ export function SignSection({
           </Field>
 
           <Field label={t('sign.form.expires')}>
-            <input
-              id="sign-expires"
-              type="date"
-              className="field"
-              value={expiresAt}
-              onChange={(event) => setExpiresAt(event.target.value)}
-            />
+            <DateField draft id="sign-expires" value={expiresAt || null} onChange={(iso) => setExpiresAt(iso ?? '')} />
           </Field>
 
           <div className="sign-form-actions">

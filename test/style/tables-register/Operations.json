@@ -1,0 +1,30 @@
+{
+  "surfaces/Operations/Diagnostics.tsx#FeedbackLogPanel:datatable:1": {
+    "what": "reports a person wrote",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_feedback answers every report; its own pager of 20 went"
+  },
+  "surfaces/Operations/Diagnostics.tsx#DiagnosticsPanel:datatable:1": {
+    "what": "recorded errors",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "get_diagnostics, 20 at most by design"
+  },
+  "surfaces/Operations/HostingJourney.tsx#HostingJourney:rows:1": {
+    "what": "ways to host",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "steps in their order"
+  },
+  "surfaces/Operations/Trust.tsx#Trust:rows:1": {
+    "what": "where data may go",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few fixed rows"
+  }
+}

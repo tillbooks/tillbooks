@@ -15,10 +15,7 @@
     "columns": "Optionale Spalten",
     "columnsNote": "Nur nicht-gesetzliche Zusatzspalten. Beschrieb, Menge, Preis, MWST und Totale sind immer enthalten.",
     "column": {
-      "discount": "Rabatt",
-      "sku": "Artikelnummer",
-      "project": "Projektreferenz",
-      "unit": "Einheit"
+      "sku": "Artikelnummer"
     },
     "footer": "Fusszeile",
     "footerFor": "Fusszeile ({locale})",
@@ -39,6 +36,7 @@
     "previewHint": "Wähle eine Vorlage, um die Vorschau zu sehen.",
     "previewLocale": "Gerendert in {locale}.",
     "previewFallback": "Die PDF-Vorschau kann hier nicht angezeigt werden.",
+    "sampleWithheld": "Muster mit Beispieldaten. Für deine Belege brauchst du das Recht «{capability}».",
     "samplePreview": "Muster-Vorschau mit Beispieldaten: kein echtes, zahlbares Dokument.",
     "empty": "Noch keine Vorlagen.",
     "emptyHint": "Bis zur ersten Vorlage verwendet TILL das eingebaute Standardlayout.",

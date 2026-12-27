@@ -11,7 +11,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { world, addEmployee, capCtx, secondWorkspace, must, setSetting, counts, debitBalance, xmlOf, IBAN_A, IBAN_B } from './payout-support.mjs';
-import { payrollPayoutProfileSet, payrollNetPay, listPayrollNetPayRuns } from '../../dist/core/payroll/payout.js';
+import { payrollPayoutProfileSet, payrollAdvancePost, payrollNetPay, listPayrollNetPayRuns } from '../../dist/core/payroll/payout.js';
+import { createAccount } from '../../dist/core/accounts/accounts.js';
 import { validatePain001 } from '../../dist/core/banking/pain001.js';
 import { approveClaim, reimburseClaim, payAdvance } from '../../dist/core/hr/index.js';
 import { reversePayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
@@ -276,4 +277,15 @@ test('Q03 spesen-salary (critic 25.11 RC2): advances on but none open pays the f
   const res = must(payrollNetPay(t.ctx, input({ confirm: true, idempotencyKey: 'none-run' })), 'run');
   assert.equal(res.run.totalSpesenMinor, 4000);
   assert.deepEqual(linkAmounts(t), [[ids[0], 4000]]);
+});
+
+test('Lohn L4 (R-L94): the Spesen of a person whose whole wage goes to an advance are wired; the run entry has no bank line', () => {
+  const { t, a, claimId } = seeded();
+  setSetting(t.ctx, 'payroll.advances', 'on');
+  must(createAccount(t.ctx, { number: '1140', name: 'Vorschüsse', type: 'asset', idempotencyKey: 'acc-1140' }), 'account');
+  must(payrollAdvancePost(t.ctx, { employeeId: a, amountMinor: 9000, date: '2026-11-02', bankAccountId: t.bankAccountId, confirm: true, idempotencyKey: 'adv' }), 'advance');
+  const res = must(payrollNetPay(t.ctx, { runMonth: NOV, bankAccountId: t.bankAccountId, lines: [{ employeeId: a, netMinor: 5000 }], confirm: true, idempotencyKey: 'only-spesen' }), 'run');
+  assert.deepEqual([res.run.nbOfTxs, res.run.fileTotalMinor, res.run.totalOffsetMinor, res.run.posting.length], [1, 4000, 5000, 2]);
+  assert.equal(claimRow(t, claimId).status, 'reimbursed');
+  assert.equal(debitBalance(t.store, t.workspaceId, '1020'), -13000);
 });

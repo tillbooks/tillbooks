@@ -1,0 +1,56 @@
+/* The rows of a list on the phone whose values are changed where they stand (the picked page's own measures). */
+.stacked-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-font-table);
+}
+
+.stacked-rows__row {
+  min-height: 44px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.stacked-rows__row:last-child {
+  border-bottom-color: transparent;
+}
+
+.stacked-rows__first {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 28px;
+}
+
+.stacked-rows__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.stacked-rows__second {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  color: var(--t-text-dim);
+}
+
+.stacked-rows__second > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 24px;
+}
+
+/* A finger needs more than the words: the target reaches into the line's own air. */
+.stacked-rows__second .choice-cell {
+  min-height: 28px;
+}
+
+.stacked-rows__strong {
+  font-weight: 600;
+}

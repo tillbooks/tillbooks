@@ -9,16 +9,13 @@
     "loading": "Dateien werden geladen",
     "empty": "Noch keine Dateien.",
     "emptyHint": "Lade einen Vertrag, einen Beleg oder eine Korrespondenz hoch. Alles bleibt auf diesem Gerät.",
-    "list": {
-      "truncated": "{shown} von {total} Dateien werden angezeigt. Schränke die Suche ein oder wähle einen Ordner, um die übrigen zu sehen."
-    },
     "table": {
       "caption": "Gespeicherte Dateien mit Schlagwörtern, Version, Grösse und Aufbewahrungsfrist"
     },
     "action": {
       "upload": "Datei hochladen",
       "newVersion": "Neue Version",
-      "link": "Mit Datensatz verknüpfen",
+      "link": "Datei anhängen",
       "delete": "Löschen",
       "download": "Herunterladen",
       "downloadDenied": "Download gesperrt",
@@ -86,6 +83,7 @@
       "actions": "Aktionen für Ordner {name}"
     },
     "delete": {
+      "ask": "«{title}» löschen? Der Inhalt lässt sich danach nicht zurückholen.",
       "staged": "Löschung vorgemerkt. Bitte bestätigen.",
       "pending": {
         "badge": "Löschung ausstehend",
@@ -94,8 +92,8 @@
     },
     "linked": {
       "title": "Dateien",
-      "empty": "Noch keine Dateien zu diesem Datensatz.",
-      "emptyHint": "Hänge den Beleg an, der diesen Datensatz belegt."
+      "empty": "Noch keine Dateien.",
+      "emptyHint": "Was du anhängst, erscheint hier."
     },
     "entityKind": {
       "contact": "Kontakt",
@@ -107,7 +105,44 @@
       "payment": "Zahlung",
       "journal_entry": "Buchung",
       "automation_rule": "Automatisierung",
-      "vendor_bill": "Kreditorenrechnung"
+      "vendor_bill": "Kreditorenrechnung",
+      "payable_item": "Zu zahlende Rechnung",
+      "bank_txn": "Bankzeile",
+      "expense_claim": "Spesenabrechnung",
+      "asset": "Anlage",
+      "report_run": "Bericht",
+      "vat_period": "MWST-Periode",
+      "migration_map_template": "Vorlage für die Zuordnung",
+      "migration_step": "Übernahmeschritt",
+      "migration_check": "Übernahmeprüfung",
+      "migration_extraction_manifest": "Übernahmeliste",
+      "gl_archive_entry": "Archivierte Buchung",
+      "project_phase": "Projektphase",
+      "time_entry": "Zeiteintrag",
+      "deal": "Deal",
+      "stock_location": "Lagerplatz",
+      "quote": "Offerte",
+      "quote_line": "Offertenzeile",
+      "mail_thread": "E-Mail-Verlauf",
+      "backup": "Sicherung",
+      "checklist_run_item": "Schritt einer Checkliste",
+      "document_template": "Dokumentvorlage",
+      "inbox_item": "Eingang",
+      "global_search": "Suche",
+      "dispatch": "Versand",
+      "ebill_delivery": "eBill-Zustellung",
+      "ebics_connection": "EBICS-Verbindung",
+      "ebics_order": "EBICS-Auftrag",
+      "managed_connection": "Bankverbindung",
+      "managed_order": "Bankauftrag",
+      "asset_category": "Anlagekategorie",
+      "requisition": "Bedarfsanforderung",
+      "warehouse": "Lager",
+      "lot": "Charge",
+      "serial": "Seriennummer",
+      "asset_location": "Standort",
+      "implementation_project": "Einführungsprojekt",
+      "implementation_signoff": "Abnahme"
     },
     "error": {
       "transport": "Die Dateien konnten nicht geladen werden.",
@@ -117,8 +152,9 @@
       "folder_name_taken": "In diesem Ordner gibt es bereits einen Ordner mit diesem Namen.",
       "folder_cycle": "Ein Ordner kann nicht in seinen eigenen Unterordner verschoben werden.",
       "not_head_version": "Es gibt bereits eine neuere Version dieser Datei.",
-      "unknown_entity_kind": "Unbekannter Datensatztyp.",
-      "entity_not_found": "Der Datensatz wurde nicht gefunden. Die Datei ist gespeichert und unter Dateien erreichbar.",
+      "unknown_entity_kind": "Daran lässt sich keine Datei anhängen.",
+      "entity_not_found": "Das Ziel wurde nicht gefunden. Die Datei ist gespeichert und unter Dateien erreichbar.",
+      "not_attached": "Nicht angehängt. Die Datei ist gespeichert und unter Dateien erreichbar.",
       "file_too_large": "Die Datei überschreitet die Grössenbeschränkung.",
       "file_unreadable": "Die Datei konnte nicht gelesen werden.",
       "content_not_found": "Datei nicht gefunden.",
@@ -127,13 +163,11 @@
         "read": "Dir fehlt das Recht, die Dateien zu sehen.",
         "write": "Dir fehlt das nötige Recht. Es wurde nichts geändert.",
         "download": "Du siehst die Ablage, darfst den Inhalt aber nicht herunterladen.",
-        "link": "Dir fehlt ein Recht, um Dateien an diesen Datensatz anzuhängen."
+        "link": "Dir fehlt ein Recht, um hier Dateien anzuhängen."
       }
     },
     "bookAgain": {
       "title": "Beleg schon gebucht",
-      "lead": "Dieser Beleg ist bereits gebucht bei:",
-      "question": "Wenn du ihn ein zweites Mal buchst, hält das Änderungsprotokoll fest, wer es wann bestätigt hat.",
       "reasonLabel": "Notiz (freiwillig)",
       "confirm": "Trotzdem buchen",
       "working": "Wird gebucht …",
@@ -148,7 +182,7 @@
         "payment": "Zahlung",
         "document": "Rechnung",
         "drafted_action": "anderer Vorschlag, wartet",
-        "other": "anderer Datensatz",
+        "other": "an anderer Stelle",
         "beleg_assignment": "Bankzeile, Beleg zugeordnet",
         "receipt_held": "Beleg ist einer Bankzeile zugeordnet"
       },
@@ -159,11 +193,16 @@
         "receipt_replace_needs_reason": "Diese Datei ist der Beleg einer Buchung: Bestätige das Ersetzen.",
         "receipt_assigned": "Der Beleg ist einer Bankzeile zugeordnet. Lös ihn dort zuerst."
       },
+      "attach": {
+        "confirm": "Trotzdem anhängen",
+        "working": "Wird angehängt …"
+      },
       "replace": {
         "title": "Gebuchten Beleg ersetzen",
         "lead": "Diese Datei belegt bereits:",
         "question": "Die neue Version wird der Beleg dieser Buchung, die alte bleibt als Beleg erhalten und kann nicht anderswo gebucht werden. Das Änderungsprotokoll hält fest, wer es wann bestätigt hat.",
-        "confirm": "Trotzdem ersetzen"
+        "confirm": "Trotzdem ersetzen",
+        "working": "Wird ersetzt …"
       },
       "assigned": {
         "title": "Beleg einer Bankzeile zugeordnet",
@@ -175,6 +214,7 @@
         "open": "Bankzeile öffnen",
         "question": "Lös ihn dort, dann kannst du ihn hier verwenden.",
         "release": "Lösen",
+        "releasing": "Wird gelöst …",
         "released": "Gelöst. Die Bankzeile wartet wieder auf einen Beleg.",
         "again": "Nochmals",
         "hiddenHint": "Wer die Belege sehen darf, kann ihn auf der Bankzeile lösen."
@@ -243,7 +283,7 @@
   "help": {
     "Files": {
       "title": "Dateien",
-      "body": "Dateien ist die Ablage dieses Arbeitsbereichs: ein Ordnerbaum, eine durchsuchbare Liste und eine Detailansicht. Eine Datei kann an jeden Datensatz angehängt werden, an einen Kontakt, eine Zahlung oder eine Buchung, und führt ihre Versionen mit, sodass ältere Stände einsehbar bleiben. Ordner, Suche und Auswahl stehen im Link; eine gefilterte Ansicht lässt sich darum direkt teilen.",
+      "body": "Dateien ist die Ablage dieses Arbeitsbereichs: ein Ordnerbaum, eine durchsuchbare Liste und eine Detailansicht. Eine Datei kann fast überall angehängt werden, an einen Kontakt, eine Zahlung oder eine Buchung, und führt ihre Versionen mit, sodass ältere Stände einsehbar bleiben. Ordner, Suche und Auswahl stehen im Link; eine gefilterte Ansicht lässt sich darum direkt teilen.",
       "concepts": [],
       "docsPath": "introduction"
     }

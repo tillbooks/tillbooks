@@ -18,9 +18,13 @@ import { Link } from 'react-router-dom';
 
 import { useI18n } from '../i18n';
 import { useKeepInView } from '../lib/useKeepInView';
+import { useMountedLists } from '../lib/columnLayout';
 import { usePref, usePrefsStore } from '../lib/prefs';
+import { ColumnWidthsReset } from './ColumnWidthsReset';
 import { IconButton } from './IconButton';
 import { Segmented } from './Segmented';
+import { TableColumnsMenu } from './TableList/TableColumnsMenu';
+import { TableViewName, TableViewsMenu } from './TableList/TableViewsMenu';
 import { VOCABULARY } from './icons';
 import { prefDef } from '../../../src/core/customization/prefDefs/index.js';
 import './OverflowMenu.css';
@@ -30,7 +34,7 @@ type Localised = { en: string; 'de-CH': string };
 const ResetGlyph = VOCABULARY.reset.glyph;
 const SettingsGlyph = VOCABULARY.settings.glyph;
 
-function ViewChoice({ prefKey, locale }: { prefKey: string; locale: string }) {
+function ViewChoice({ prefKey, locale, label }: { prefKey: string; locale: string; label?: string | undefined }) {
   const [value, setValue] = usePref<string>(prefKey);
   const labelId = useId();
   const def = prefDef(prefKey);
@@ -40,7 +44,7 @@ function ViewChoice({ prefKey, locale }: { prefKey: string; locale: string }) {
   return (
     <div className="page-view__choice" data-pref={prefKey}>
       <span className="page-view__label" id={labelId}>
-        {words(def.label)}
+        {label ?? words(def.label)}
       </span>
       <Segmented
         labelledBy={labelId}
@@ -75,8 +79,15 @@ export function PageViewMenu({
   small = true,
   fit = false,
   hook,
+  tables = true,
+  labels = {},
+  roomy = false,
 }: {
   keys: readonly string[];
+  /** A shorter name for a choice where the page around it says the rest («Ansicht»), by its key. */
+  labels?: Readonly<Record<string, string>>;
+  /** Controls as high as a field (36px) and quiet names, as the owner picked them for «Wiederholungen» and «Gebinde» (26.12.2026). */
+  roomy?: boolean;
   /** Where «Alle Einstellungen» leads; omitted (on the settings page itself), the foot has no such link. */
   allHref?: string;
   /** «Zurück auf Standard» for these choices; off where `extra` already resets more (the settings page's one reset). */
@@ -101,19 +112,27 @@ export function PageViewMenu({
   glyphs?: { reset?: boolean; all?: boolean };
   /** The small icon button (every gear but the Übersicht's). */
   small?: boolean;
-  /** Right-aligned, never wider than the room left of the gear's right edge (Pendenzen side-by-side round 1, item 2). */
+  /** The room is the window's, not the page's: a gear that stands outside of `main`, or a page without the main menu beside it. */
   fit?: boolean;
   /** An older class prefix the trigger also carries (`<hook>__trigger`), so the page's tests and flows still find it. */
   hook?: string;
+  /**
+   * «Spalten» for every list on the page (D311), and «Spaltenbreiten zurücksetzen» while one of its tables holds a width
+   * the person set (on by default; off where the gear is not a page's, the menu's own in the rail).
+   */
+  tables?: boolean;
 }) {
   const { t, locale } = useI18n();
   const store = usePrefsStore();
+  const lists = useMountedLists();
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState<CSSProperties | null>(null);
   const wrapRef = useRef<HTMLSpanElement | null>(null);
-  const trigger = () => wrapRef.current?.querySelector<HTMLButtonElement>('button') ?? null;
+  const trigger = () => wrapRef.current?.querySelector<HTMLButtonElement>('.page-view__trigger') ?? null;
   const panelRef = useRef<HTMLDivElement | null>(null);
   useKeepInView(panelRef, open && place !== null, wrapRef);
+  /** The panel's own width, before the page's room holds it. */
+  const wanted = useRef(0);
   const panelId = useId();
   const titleId = useId();
 
@@ -127,10 +146,12 @@ export function PageViewMenu({
     const onDown = (event: MouseEvent) => {
       const target = event.target as Node;
       if (panelRef.current?.contains(target) === true || wrapRef.current?.contains(target) === true) return;
+      // A column's own menu opens in the overlay layer, over this one: a press on it is not outside.
+      if (target instanceof Element && target.closest('.overflow-menu-list--portal') !== null) return;
       close(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault();
         close(true);
       }
@@ -147,6 +168,7 @@ export function PageViewMenu({
   useLayoutEffect(() => {
     if (!open) {
       setPlace(null);
+      wanted.current = 0;
       return undefined;
     }
     const at = () => {
@@ -156,16 +178,26 @@ export function PageViewMenu({
         setPlace({ position: 'fixed', top: rect.bottom + 4, left: Math.max(8, rect.left), right: 'auto' });
         return;
       }
-      const right = Math.max(8, window.innerWidth - rect.right);
-      setPlace(
-        fit
-          ? { position: 'fixed', top: rect.bottom + 4, right, left: 'auto', maxWidth: Math.max(200, window.innerWidth - right - 8) }
-          : { position: 'fixed', top: rect.bottom + 4, right, left: 'auto' },
-      );
+      // Whole at every width: its right edge on the gear's, moved right where the page has too little room on the left. It
+      // never lies over the main menu, and its choices wrap in what the page has.
+      const main = wrapRef.current?.closest('main')?.getBoundingClientRect();
+      const start = (fit || main === undefined || main.width === 0 ? 0 : main.left) + 8;
+      // Rounded up: a part of a pixel less, and the widest choice breaks onto a second line.
+      wanted.current = Math.max(wanted.current, Math.ceil(panelRef.current?.getBoundingClientRect().width ?? 0));
+      const beside = Math.max(8, window.innerWidth - rect.right);
+      const right = Math.max(8, Math.min(beside, window.innerWidth - start - wanted.current));
+      setPlace({ position: 'fixed', top: rect.bottom + 4, right, left: 'auto', maxWidth: Math.max(200, window.innerWidth - right - start) });
     };
     at();
     window.addEventListener('resize', at);
-    return () => window.removeEventListener('resize', at);
+    // The head grows a line when its count or the open view's name arrives: the menu goes with the gear, never over it.
+    const headOf = wrapRef.current?.closest('.surface-header') ?? null;
+    const observer = headOf === null || typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(at);
+    if (headOf !== null) observer?.observe(headOf);
+    return () => {
+      window.removeEventListener('resize', at);
+      observer?.disconnect();
+    };
   }, [open, align, fit]);
 
   // The first control takes the focus: the head's switch when there is one, else the first choice's chosen segment.
@@ -176,14 +208,23 @@ export function PageViewMenu({
     panelRef.current?.querySelector<HTMLElement>(first)?.focus();
   }, [open, place, hasHead]);
 
+  // A list with views goes back in the views' own part («Änderung zurücknehmen»), and there «Standard» is the name of a view.
+  const loose = lists.filter((list) => list.api.changed && (list.views ?? null) === null);
+  const hasViews = tables && lists.some((list) => (list.views ?? null) !== null);
+  // While a change waits over a shared view, «Änderung zurücknehmen» puts its widths back too: one way, not two.
+  const waits = lists.some((list) => list.views?.waits === true);
   const resetAll = () => {
     if (store === null) return;
     for (const key of resetAlso) void store.reset(key);
     for (const key of keys) void store.reset(key);
+    if (tables) for (const list of loose) list.api.reset();
   };
+  // A gear that only carries the lists of its page has nothing to put back until a column was changed.
+  const canReset = keys.length > 0 || resetAlso.length > 0 || loose.length > 0;
 
   const panelClass = [
     'overflow-menu-list overflow-menu-list--portal page-view__panel',
+    roomy ? 'page-view__panel--roomy' : '',
     layout === 'above' ? 'page-view__panel--above' : '',
     layout === 'above' && fill ? 'page-view__panel--fill' : '',
   ]
@@ -192,6 +233,7 @@ export function PageViewMenu({
 
   return (
     <span className="page-view" ref={wrapRef}>
+      {tables && <TableViewName onOpen={() => (open ? close(false) : setOpen(true))} controls={{ 'aria-expanded': open, ...(open ? { 'aria-controls': panelId } : {}) }} />}
       <IconButton
         icon={icon}
         small={small}
@@ -216,26 +258,40 @@ export function PageViewMenu({
             <span id={titleId} className="visually-hidden">
               {words?.title ?? t('pageView.open')}
             </span>
+            {/* What the table shows comes first: that is what the gear beside a list is opened for. */}
+            {tables && <TableViewsMenu />}
+            {tables && <TableColumnsMenu />}
+            {tables && lists.length > 0 && (keys.length > 0 || lead !== undefined) && <hr className="page-view__rule" />}
             {head}
             {keys.map((k) => (
-              <ViewChoice key={k} prefKey={k} locale={locale} />
+              <ViewChoice key={k} prefKey={k} locale={locale} label={labels[k]} />
             ))}
             {lead}
-            <div className="page-view__foot">
-              {extra?.(() => close(false))}
-              {reset && (
-                <button type="button" className="btn btn--ghost btn--sm" onClick={resetAll}>
-                  {glyphs.reset === true && <ResetGlyph size={16} />}
-                  {words?.reset ?? t('pageView.reset')}
-                </button>
-              )}
-              {allHref !== undefined && (
-                <Link className="btn btn--ghost btn--sm page-view__all" to={allHref} onClick={() => close(false)}>
-                  {glyphs.all === true && <SettingsGlyph size={16} />}
-                  {words?.all ?? t('pageView.all')}
-                </Link>
-              )}
-            </div>
+            {(extra !== undefined || tables || (reset && canReset) || allHref !== undefined) && (
+              <div className="page-view__foot">
+                {extra?.(() => close(false))}
+                {tables && !waits && <ColumnWidthsReset glyph={glyphs.reset === true} />}
+                {/* A gear that puts nothing back itself still gives its lists their own columns back. */}
+                {tables && !reset && loose.length > 0 && (
+                  <button type="button" className="btn btn--ghost btn--sm" onClick={() => loose.forEach((list) => list.api.reset())}>
+                    {glyphs.reset === true && <ResetGlyph size={16} />}
+                    {t('dataTable.resetColumns')}
+                  </button>
+                )}
+                {reset && canReset && (
+                  <button type="button" className="btn btn--ghost btn--sm" onClick={resetAll}>
+                    {glyphs.reset === true && <ResetGlyph size={16} />}
+                    {words?.reset ?? t(hasViews ? 'pageView.resetSettings' : 'pageView.reset')}
+                  </button>
+                )}
+                {allHref !== undefined && (
+                  <Link className="btn btn--ghost btn--sm page-view__all" to={allHref} onClick={() => close(false)}>
+                    {glyphs.all === true && <SettingsGlyph size={16} />}
+                    {words?.all ?? t('pageView.all')}
+                  </Link>
+                )}
+              </div>
+            )}
           </div>,
           document.body,
         )}

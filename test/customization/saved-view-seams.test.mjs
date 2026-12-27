@@ -44,6 +44,8 @@ const LIST_VERB_FOR_KIND = {
   reconciliation_match: 'list_unmatched_incoming',
   bank_txn: 'list_reconciliation',
   payment_batch: 'list_payment_batches',
+  // D342: a payment run's saved selection.
+  payable_item: 'payable_selection',
   // A23. The roster read is pre-workspace, so its seam takes `savedViewWorkspaceId` (the book the
   // view is STORED in) alongside savedViewId: the roster it cuts is cross-book by design, so the
   // field is deliberately not called workspaceId (the conformance tenant-declaration rule).
@@ -228,6 +230,10 @@ const LIST_VERB_FOR_KIND = {
   // refuses) or a free-text search, applied through the shared applySavedView seam;
   // `goods_receipt_list` declares savedViewId.
   goods_receipt: 'goods_receipt_list',
+  // A07 US-A07.16: a saved view over VAT periods stores the year and the `filed` filter.
+  vat_period: 'vat_periods',
+  // G22 §13: a saved view over the steps of a list stores the status to keep ("nur offene").
+  checklist_run_item: 'checklist_get',
 };
 
 test('G00: every registered kind has a list verb, and that verb accepts savedViewId', () => {

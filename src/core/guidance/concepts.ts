@@ -12,6 +12,7 @@
  * improvising a definition (design rows 7.2/7.3).
  */
 
+import { containsText } from '../search/contains.js';
 import { ok, err, type Result } from '../result.js';
 import {
   CONCEPTS,
@@ -49,7 +50,7 @@ export function conceptMatchScore(query: string, entry: ConceptEntry): number {
   for (const w of wanted) {
     if (haystack.some((h) => h === w)) score += 3;
     else if (haystack.some((h) => h.startsWith(w))) score += 2;
-    else if (haystack.some((h) => h.includes(w))) score += 1;
+    else if (haystack.some((h) => containsText(h, w))) score += 1;
   }
   return score;
 }
@@ -68,7 +69,7 @@ function nearestKeys(key: string, limit: number): string[] {
     for (const w of wanted) {
       if (hay.some((h) => h === w)) score += 3;
       else if (hay.some((h) => h.startsWith(w) || w.startsWith(h))) score += 2;
-      else if (hay.some((h) => h.includes(w) || w.includes(h))) score += 1;
+      else if (hay.some((h) => containsText(h, w) || containsText(w, h))) score += 1;
     }
     return { key: c.key, score };
   });

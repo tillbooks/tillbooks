@@ -1,0 +1,23 @@
+{
+  "surfaces/Capture/Capture.tsx#Capture:datatable:1": {
+    "what": "Belegeingang",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_captures pages by 500; the page reads every page"
+  },
+  "surfaces/Capture/Capture.tsx#Capture:rows:1": {
+    "what": "the open points of one receipt",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "notes on one receipt"
+  },
+  "surfaces/Capture/Capture.tsx#Capture:table:1": {
+    "what": "the fields read from one receipt",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "name and value of one receipt"
+  }
+}

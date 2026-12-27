@@ -35,6 +35,8 @@ test('the history lists the creation, an edit, a planned change, a pause, a resu
     [
       'recurring_schedule_created',
       'recurring_schedule_updated',
+      // The seat of these tests is the agent's: a new price with nobody asked leaves its mark.
+      'recurring_agent_alone',
       'recurring_change_planned',
       'recurring_schedule_paused',
       'recurring_schedule_resumed',

@@ -1,15 +1,20 @@
 /**
  * C02, Offerten (`/quotes`): the quote lifecycle over A10's shared document machine.
  *
+ * AN OFFER OPENS ON ITS PAGE (`/quotes/<id>`, the page of the invoice), before and after sending. Only with the old form
+ * chosen (`documents.editor_layout` = classic) does a row open the drawer described below.
+ *
  * ONE READ SERVES THE LIST. `quotes_list` answers the quotes (newest version only by default, each
  * with its frozen total, validity and derived `expired` flag); the surface groups nothing, it lists.
  * The lifecycle is a drawer of actions whose availability follows the quote's status, each a thin
- * call to a `quotes_*` verb: send (issues the O-number and mints the accept link, POSTS NOTHING),
- * accept / decline, revise (a new version), and convert (delegates to A10, still no posting).
+ * call to a `quotes_*` verb: send (issues the O-number, POSTS NOTHING), accept / decline,
+ * revise (a new version), and convert (delegates to A10, still no posting).
  *
- * SEND IS HONEST ABOUT THE CLOUD TIER. The OSS core produces the local artifact and the accept link
- * and stops; `transmitted:false` surfaces as a copyable link and the "Versand ist Cloud-Funktion"
- * note, never a fake "sent".
+ * THE ACT SAYS WHAT IT DOES. `quotes_send` numbers and freezes the quote and moves it to `sent`, but no
+ * mail path for a quote exists in the engine (it always answers `transmitted: false`), so the act is
+ * "Als versendet markieren" and the stored status `sent` reads "Als versendet markiert": the word on the page
+ * changes, the status does not. The short message after the act follows the answer, so a future `transmitted:
+ * true` reads as sent. The answer's `acceptUrl` is not shown: no page answers it.
  *
  * THE PERMISSION GATES HERE ARE A CONVENIENCE, NOT THE ENFORCEMENT (the standing Studio rule): the
  * engine is the real gate. Without the read right the list is a padlock panel, never an empty list
@@ -17,36 +22,48 @@
  *
  * ## BUILT ON THE SHARED UI PRIMITIVES (D118 B2, 2026-08-24)
  *
- * The quote list is the shared `DataTable` (frame overflow, sticky header, density and the five
- * states in one place), row-click driving the detail drawer; the total column is a numeric,
- * right-aligned `.t-num` cell, and the row itself is the opener (K-21, named "Offerte … öffnen").
+ * The quote list is the shared table list (D311: sort, funnel, widths and columns per person), as the documents have it;
+ * the row itself is the opener (K-21, named "Offerte … öffnen").
  * The status is the shared `Status` word (K-22). The page header, the saved-view picker, the show-superseded toggle
  * and the create action are the shared `SurfaceHeader`. Both overlays (create, detail) are the
  * shared `DetailDrawer`, which adds the focus trap, Escape and the scrim the bespoke panel lacked;
- * the lifecycle actions ride its pinned footer. The per-surface CSS that duplicated the list table,
+ * the lifecycle actions ride its pinned footer: at most two buttons, the rare acts (Ablehnen, Revidieren,
+ * Duplizieren) behind ⋯. The per-surface CSS that duplicated the list table,
  * the header and the drawer chrome is gone; what remains is genuinely Quotes-specific: the form
- * fields and line grid, the drawer fact grid and the honest cloud-tier note.
+ * fields and line grid, and the drawer fact grid.
  *
  * No `Provenance` (C3): the list read carries no actor or timestamp to source a provenance line. No
- * `ConsequenceLine` (C4): no quote verb carries an engine consequence sentence; the cloud-tier note
- * is the surface's own honest copy, not a dial capability.
+ * `ConsequenceLine` (C4): no quote verb carries an engine consequence sentence here.
  */
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney, formatDate } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, refusalText } from '../../components/states';
+import { PageViewMenu } from '../../components/PageViewMenu';
+import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton } from '../../components/states';
 import { Field } from '../../components/Field';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { cut, moreOf, NarrowHeads, NarrowList, SetFacets, useNoHeads, useOnLines, useTableList, type TableColumn } from '../../components/TableList';
+import { DocumentNumber } from '../Documents/DocumentNumber';
+import { usePref } from '../../lib/prefs';
+import { SignedAmount } from '../../components/SignedAmount';
+import { quoteHref } from '../../lib/addresses';
+import { usePageParams } from '../../lib/addressState';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { DetailDrawer } from '../../components/DetailDrawer';
+import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
-import { Status, type StatusKind } from '../../components/Status';
+import { Status } from '../../components/Status';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
 import { useAskReason } from '../../lib/useAskReason';
+import { LAYOUT_PREF, useEditorLayout } from '../Documents/editorLayout';
+import { toldOf } from '../Documents/page/draftTypes';
+import { OFFER_KIND, offerRefusal } from '../Documents/page/offer';
+import { tellWords } from '../Documents/page/tell';
 import { QuoteEditor } from './QuoteEditor';
 import './Quotes.css';
 
@@ -55,6 +72,7 @@ export { quoteLinePayload } from './QuoteEditor';
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
 const newKey = () => crypto.randomUUID();
+const quoteKey = (q: { id: string }): string => q.id;
 
 export interface QuoteView {
   id: string;
@@ -67,22 +85,6 @@ export interface QuoteView {
   version: number;
   expired: boolean;
 }
-
-/**
- * The Status kind per quote state (K-22): the shared glyph plus the word, never a dingbat and never
- * colour alone (spec §6, WCAG 2.2). An expired quote needs attention; a declined or superseded one is
- * out of play; an accepted or converted one is done.
- */
-const STATUS_KIND: Record<string, StatusKind> = {
-  draft: 'neutral',
-  issued: 'pending',
-  sent: 'pending',
-  accepted: 'success',
-  converted: 'success',
-  declined: 'inactive',
-  superseded: 'inactive',
-  expired: 'warn',
-};
 
 /** D235 (US-D03.16): the value of `sales_orders.quote_converts_to` in a `settings_get` answer, else the default. */
 export function convertsToOf(body: unknown): 'sales_order' | 'document_order' {
@@ -141,9 +143,17 @@ function parseContacts(body: unknown): Map<string, string> {
 interface DetailLine {
   position: number;
   description: string;
+  /** In thousandths, as stored (`quantityMilli`). */
+  quantityMilli: number;
   lineTotalMinor: number;
   optional: boolean;
 }
+
+/** How long the short message after an act stays, the menu toast's own time. */
+const NOTE_MS = 6000;
+
+/** An amount in the lines and the sums: the currency stands once, at the total. */
+const amountOnly = (minor: number) => formatMoney(minor, '').trim();
 
 /** What the drawer reads beside the list row: the positions and the figures (S5.5, S5.10). */
 interface QuoteDetail {
@@ -157,14 +167,15 @@ interface QuoteDetail {
 function parseDetail(quoteId: string, body: unknown): QuoteDetail | null {
   if (body === null || typeof body !== 'object') return null;
   const raw = body as { lines?: unknown; figures?: Record<string, unknown> };
-  const lines = Array.isArray(raw.lines)
-    ? (raw.lines as Record<string, unknown>[]).map((l) => ({
-        position: typeof l.position === 'number' ? l.position : 0,
-        description: typeof l.description === 'string' ? l.description : '',
-        lineTotalMinor: typeof l.lineTotalMinor === 'number' ? l.lineTotalMinor : 0,
-        optional: l.optional === true,
-      }))
-    : [];
+  // An answer without positions is no quote without positions: it was not read.
+  if (!Array.isArray(raw.lines)) return null;
+  const lines = (raw.lines as Record<string, unknown>[]).map((l) => ({
+    position: typeof l.position === 'number' ? l.position : 0,
+    description: typeof l.description === 'string' ? l.description : '',
+    quantityMilli: typeof l.quantityMilli === 'number' ? l.quantityMilli : 1000,
+    lineTotalMinor: typeof l.lineTotalMinor === 'number' ? l.lineTotalMinor : 0,
+    optional: l.optional === true,
+  }));
   const f = raw.figures ?? {};
   const acc = f.accepted as { pickedOptions?: unknown; totalMinor?: unknown; grossMinor?: unknown } | undefined;
   return {
@@ -183,6 +194,30 @@ function parseDetail(quoteId: string, body: unknown): QuoteDetail | null {
   };
 }
 
+/** The gear of the list: where an offer is written, on the page or in the form over the list. */
+/** The last day an offer holds. On two lines no column's head says what day it is. */
+function ValidUntil({ day }: { day: string | null }) {
+  const t = useT();
+  const lines = useOnLines();
+  if (day === null) return null;
+  return <>{lines ? t('quotes.field.until', { day: formatDate(day) }) : formatDate(day)}</>;
+}
+
+/** The head says «Netto»; on a phone, where none stands, the row does, as in Belege. */
+function NetTotal({ offer }: { offer: QuoteView }) {
+  const t = useT();
+  return (
+    <>
+      {useNoHeads() && <span className="documents-net">{t('document.net')} </span>}
+      <SignedAmount minor={offer.totalMinor} currency={offer.currency} plus={false} spaced />
+    </>
+  );
+}
+
+/** A draft, and what is over: read a step quieter, as in Belege. The word still names the state. */
+const DIM_STATES = new Set(['draft', 'cancelled', 'declined', 'expired', 'superseded']);
+const LIST_PREFS = [LAYOUT_PREF];
+
 export function Quotes() {
   const t = useT();
   const client = useClient();
@@ -193,9 +228,11 @@ export function Quotes() {
   const [contacts, setContacts] = useState<Map<string, string>>(new Map());
   const [views, setViews] = useState<SavedView[]>([]);
   const [viewId, setViewId] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string | null>(null);
   const [showSuperseded, setShowSuperseded] = useState(false);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  /** The verb stopped at its ceiling: the list says that there are more. */
+  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [denied, setDenied] = useState(false);
@@ -204,19 +241,67 @@ export function Quotes() {
   const [editing, setEditing] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [detail, setDetail] = useState<QuoteDetail | null>(null);
+  /** The open quote's positions could not be read; `error` is the engine's refusal, absent for an unusable answer. */
+  const [detailFailed, setDetailFailed] = useState<{ error?: Err } | null>(null);
+  /** The latest read of the open quote: a new object per read, so a late answer for another one is dropped. */
+  const detailRead = useRef<object | null>(null);
   /** US-C02.11: the options picked in the accept step, and the positions ticked for a convert. */
   const [accepting, setAccepting] = useState<number[] | null>(null);
   const [convertPositions, setConvertPositions] = useState<number[] | null>(null);
   const [decliningId, setDecliningId] = useState<string | null>(null);
   const [declineReason, setDeclineReason] = useState('');
   const askReason = useAskReason();
-  /** The accept link is scoped to the quote that produced it, so opening another quote's drawer
-      never shows a stale link that belongs to a different quote. */
-  const [acceptLink, setAcceptLink] = useState<{ quoteId: string; url: string } | null>(null);
+  /** The short message after the send act, or a save that moved a price, at the edge of the screen; it goes by itself. */
+  const [sentNote, setSentNote] = useState<string | null>(null);
+  useEffect(() => {
+    if (sentNote === null) return;
+    const timer = window.setTimeout(() => setSentNote(null), NOTE_MS);
+    return () => window.clearTimeout(timer);
+  }, [sentNote]);
 
   const [orderPath, setOrderPath] = useState<'sales_order' | 'document_order'>('sales_order');
   const canWrite = can(CAP.issue);
   const canSend = can(CAP.send);
+
+  // `documents.editor_layout`: the page an invoice is written on, or the form that lies over this list.
+  const layout = useEditorLayout(workspaceId);
+  const onPage = layout !== 'classic';
+  const navigate = useNavigate();
+  const location = useLocation();
+  // The page leads back here: to the quote it sent, or to the form the person chose instead of it.
+  const [params, setParams] = usePageParams();
+  const asked = { open: params.get('open'), edit: params.get('edit') };
+  const [came, setCame] = useState<{ id: string; edit: boolean; wide: boolean } | null>(null);
+  const [unknown, setUnknown] = useState(false);
+  useEffect(() => {
+    if (asked.open === null && asked.edit === null) return;
+    setUnknown(false);
+    if (asked.edit === 'new') setEditing('new');
+    else setCame({ id: asked.edit ?? asked.open ?? '', edit: asked.edit !== null, wide: showSuperseded });
+    const sent = (location.state as { sent?: { number: string; transmitted: boolean } } | null)?.sent;
+    if (asked.open !== null && sent !== undefined) setSentNote(t(sent.transmitted ? 'quotes.send.transmitted' : 'quotes.send.marked', { number: sent.number }).trim());
+    setParams({}, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked.open, asked.edit]);
+  // Where an address names an offer, it is opened as soon as the list is there: a draft in its form for who may write,
+  // every other in the panel. A replaced version is not in the list as it opens, so that is looked for, too.
+  useEffect(() => {
+    if (came === null || loading || failed || denied || layout === null) return;
+    const found = quotes.find((q) => q.id === came.id);
+    if (found === undefined && !showSuperseded) return setShowSuperseded(true);
+    setCame(null);
+    if (found === undefined) {
+      setShowSuperseded(came.wide);
+      setUnknown(true);
+    } else if (came.edit && canWrite && found.status === 'draft') setEditing(found.id);
+    else if (onPage) navigate(quoteHref(found.id), { replace: true, state: location.state });
+    else setOpenId(found.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [came, loading, failed, denied, quotes, layout]);
+
+  useEffect(() => {
+    if (openId !== null || editing !== null) setUnknown(false);
+  }, [openId, editing]);
 
   const load = useCallback(async () => {
     if (workspaceId === null) {
@@ -251,6 +336,7 @@ export function Quotes() {
       return;
     }
     setQuotes(parsed);
+    setTruncated((listed.body as { truncated?: unknown }).truncated === true);
     if (!isErr(savedViews.body)) setViews(parseViews(savedViews.body));
     if (!isErr(contactList.body)) setContacts(parseContacts(contactList.body));
     setLoading(false);
@@ -265,6 +351,7 @@ export function Quotes() {
     async (action: string, input: Record<string, unknown>): Promise<Record<string, unknown> | null> => {
       if (workspaceId === null) return null;
       setWriteError(null);
+      setSentNote(null);
       const response = await client.call(action, { workspaceId, ...input });
       if (isErr(response.body)) {
         setWriteError(response.body);
@@ -280,13 +367,21 @@ export function Quotes() {
   const loadDetail = useCallback(
     async (quoteId: string) => {
       if (workspaceId === null) return;
+      const read = {};
+      detailRead.current = read;
+      setDetailFailed(null);
       const { body } = await client.call('quotes_get', { workspaceId, quoteId });
-      if (!isErr(body)) setDetail(parseDetail(quoteId, body));
+      if (detailRead.current !== read) return;
+      const parsed = isErr(body) ? null : parseDetail(quoteId, body);
+      setDetail(parsed);
+      if (parsed === null) setDetailFailed(isErr(body) ? { error: body } : {});
     },
     [client, workspaceId],
   );
   useEffect(() => {
+    detailRead.current = null;
     setDetail(null);
+    setDetailFailed(null);
     setAccepting(null);
     setConvertPositions(null);
     if (openId !== null) void loadDetail(openId);
@@ -306,9 +401,12 @@ export function Quotes() {
   const send = useCallback(
     async (quoteId: string) => {
       const body = await write('quotes_send', { quoteId, idempotencyKey: newKey() });
-      if (body !== null && typeof body.acceptUrl === 'string') setAcceptLink({ quoteId, url: body.acceptUrl });
+      if (body === null) return;
+      const number = (body.document as { number?: unknown } | undefined)?.number;
+      const key = body.transmitted === true ? 'quotes.send.transmitted' : 'quotes.send.marked';
+      setSentNote(t(key, { number: typeof number === 'string' ? number : '' }).trim());
     },
-    [write],
+    [write, t],
   );
 
   const doDecline = useCallback(
@@ -326,90 +424,84 @@ export function Quotes() {
     [write, declineReason],
   );
 
-  /** Open a quote's drawer. Switching quotes drops the previous quote's accept link and write error
-      so a stale link or refusal never bleeds into a different quote's context. */
+  /** Open a quote's drawer. Switching quotes drops the previous quote's confirmation and write error
+      so a stale note or refusal never bleeds into a different quote's context. */
   const openQuote = useCallback((quoteId: string) => {
+    // An offer has its page, the draft and what comes after it; the panel is what «Bisherig» keeps.
+    if (onPage) return navigate(quoteHref(quoteId));
     setOpenId((current) => {
       if (current === quoteId) return current;
-      setAcceptLink(null);
+      setSentNote(null);
       setWriteError(null);
       setDecliningId(null);
       setDeclineReason('');
       return quoteId;
     });
-  }, []);
+  }, [navigate, onPage]);
 
   /** Close the drawer. DetailDrawer's focus trap returns focus to the row that opened it. */
   const closeDrawer = useCallback(() => {
     setOpenId(null);
     setDecliningId(null);
     setDeclineReason('');
-    setAcceptLink(null);
   }, []);
 
   const openCreate = useCallback(() => {
+    if (onPage) return navigate('/quotes/new');
     setWriteError(null);
     setEditing('new');
-  }, []);
+  }, [navigate, onPage]);
 
-  const errorMessage = (error: Err): string => {
-    const known = [
-      'validity_in_past',
-      'no_lines',
-      'quote_expired',
-      'edit_draft_instead',
-      'invalid_token',
-      'illegal_transition',
-      'invalid_reference',
-      'already_converted',
-      'unknown_position',
-      'option_not_picked',
-      'invalid_input',
-    ];
-    return refusalText(t, error, { own: 'quotes.error', known, keys: { permission_denied: 'quotes.error.permissionDenied.write' } });
-  };
+  const errorMessage = (error: Err): string => offerRefusal(t, error);
+
+  const statusLabel = useCallback((q: QuoteView) => (q.expired ? t('quotes.status.expired') : t(`quotes.status.${q.status}`)), [t]);
+  const statusChip = useCallback((q: QuoteView) => <Status kind={q.expired ? 'warn' : (OFFER_KIND[q.status] ?? 'neutral')} label={statusLabel(q)} />, [statusLabel]);
+  // A contact the list did not return reads as such, never as its raw id (K-38).
+  const contactName = useCallback((id: string | null) => (id === null ? '' : (contacts.get(id) ?? t('quotes.unknownContact'))), [contacts, t]);
+  const columns = useMemo<TableColumn<QuoteView>[]>(
+    () => [
+      {
+        key: 'number',
+        header: t('quotes.field.number'),
+        blankLabel: t('document.draftNumber'),
+        name: true,
+        render: (q) => (
+          <>
+            <DocumentNumber number={q.number} type="quote" />
+            {q.version > 1 && <span className="quotes-version"> v{q.version}</span>}
+          </>
+        ),
+      },
+      { key: 'customer', header: t('document.column.customer'), name: true, fill: true, value: (q) => contactName(q.contactId) },
+      { key: 'validUntil', header: t('quotes.field.valid_until'), kind: 'date', render: (q) => (q.validUntil === null ? null : <ValidUntil day={q.validUntil} />) },
+      { key: 'total', header: t('quotes.field.net'), kind: 'amount', value: (q) => ({ minor: q.totalMinor, currency: q.currency }), render: (q) => <NetTotal offer={q} /> },
+      { key: 'status', header: t('quotes.field.status'), kind: 'status', value: statusLabel, render: statusChip },
+    ],
+    [t, contactName, statusLabel, statusChip],
+  );
+  const needle = search.trim().toLowerCase();
+  const [heads] = usePref<string>('tables.header_filter');
+  const state = heads === 'off' ? statusFilter : null;
+  const keep = useCallback((q: QuoteView) => (state === null || (q.expired ? 'expired' : q.status) === state) && (needle === '' || `${q.number ?? ''} ${contactName(q.contactId)}`.toLowerCase().includes(needle)), [needle, contactName, state]);
+  const loads = useMemo(() => cut({ truncated }), [truncated]);
+  const list = useTableList<QuoteView>({ id: 'quotes', columns, rows: quotes, rowKey: quoteKey, loads, keep });
 
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('quotes.error.permissionDenied.read')} />;
 
   const selected = openId === null ? undefined : quotes.find((q) => q.id === openId);
-  const statusLabel = (q: QuoteView) => (q.expired ? t('quotes.status.expired') : t(`quotes.status.${q.status}`));
-  const statusKind = (q: QuoteView): StatusKind => (q.expired ? 'warn' : STATUS_KIND[q.status] ?? 'neutral');
-  const statusChip = (q: QuoteView) => <Status kind={statusKind(q)} label={statusLabel(q)} />;
-  // A contact the list did not return reads as such, never as its raw id (K-38).
-  const contactName = (id: string | null) => (id === null ? '-' : contacts.get(id) ?? t('quotes.unknownContact'));
-
-  // The list columns: text left, the total a numeric right-aligned `.t-num` cell (shared DataTable).
-  const columns: DataTableColumn<QuoteView>[] = [
-    {
-      key: 'number',
-      header: t('quotes.field.number'),
-      render: (q) => (
-        <>
-          {q.number ?? '-'}
-          {q.version > 1 && <span className="quotes-version"> v{q.version}</span>}
-        </>
-      ),
-    },
-    { key: 'contact', header: t('quotes.field.contact'), render: (q) => contactName(q.contactId) },
-    { key: 'valid', header: t('quotes.field.valid_until'), render: (q) => (q.validUntil === null ? '-' : formatDate(q.validUntil)) },
-    { key: 'total', header: t('quotes.field.total'), numeric: true, render: (q) => formatMoney(q.totalMinor, q.currency) },
-    { key: 'status', header: t('quotes.field.status'), render: (q) => statusChip(q) },
-  ];
-
   // The saved-view picker, the show-superseded toggle and the create action ride the SurfaceHeader.
-  const headerActions = canWrite ? (
-    <button type="button" className="btn btn--primary" onClick={openCreate}>
-      {t('quotes.action.create')}
-    </button>
-  ) : undefined;
+  const headerActions = (
+    <>
+      <PageViewMenu keys={LIST_PREFS} allHref="/my-settings?area=documents" />
+      {canWrite && (
+        <button type="button" className="btn btn--primary" onClick={openCreate}>
+          {t('quotes.action.create')}
+        </button>
+      )}
+    </>
+  );
 
-  const shownQuotes = quotes.filter((q) => {
-    if (statusFilter !== null && (q.expired ? 'expired' : q.status) !== statusFilter) return false;
-    const needle = search.trim().toLowerCase();
-    if (needle === '') return true;
-    return (q.number ?? '').toLowerCase().includes(needle) || contactName(q.contactId).toLowerCase().includes(needle);
-  });
   const facets: FilterFacet[] = [
     ...(views.length > 0
       ? [
@@ -422,13 +514,18 @@ export function Quotes() {
           } satisfies FilterFacet,
         ]
       : []),
-    {
-      key: 'status',
-      label: t('quotes.field.status'),
-      options: Object.keys(STATUS_KIND).map((status) => ({ value: status, label: t(`quotes.status.${status}`) })),
-      value: statusFilter,
-      onChange: setStatusFilter,
-    },
+    // The state has its funnel in the head; without funnels it is chosen here.
+    ...(list.view.enabled
+      ? []
+      : [
+          {
+            key: 'status',
+            label: t('quotes.field.status'),
+            options: Object.keys(OFFER_KIND).map((status) => ({ value: status, label: t(`quotes.status.${status}`) })),
+            value: state,
+            onChange: setStatusFilter,
+          } satisfies FilterFacet,
+        ]),
     {
       key: 'superseded',
       label: t('quotes.filter.showSuperseded'),
@@ -437,6 +534,10 @@ export function Quotes() {
       onChange: (value) => setShowSuperseded(value !== null),
     },
   ];
+  const more = list.view.enabled ? moreOf(facets) : [];
+  // A saved view filters in the engine, so it counts too: only an unfiltered empty list has no quotes.
+  const facetSet = viewId !== '' || state !== null;
+  const clearLabel = t(facetSet || showSuperseded ? 'quotes.filter.clear' : 'quotes.filter.clearSearch');
   const clearFilters = () => {
     setSearch('');
     setStatusFilter(null);
@@ -444,11 +545,18 @@ export function Quotes() {
     setShowSuperseded(false);
   };
 
-  const detailActions: ReactNode[] = [];
   const shownDetail = selected !== undefined && detail?.quoteId === selected.id ? detail : null;
+  // Until the positions are read nobody knows whether the quote has options or what it comes to: no sum stands, and no
+  // act that takes the positions along (accept, convert) runs.
+  const unread = shownDetail === null;
   const options = shownDetail?.lines.filter((l) => l.optional) ?? [];
   const convertible = shownDetail === null ? [] : convertibleOf(shownDetail);
   const ticked = convertPositions ?? convertible.map((l) => l.position);
+
+  // The footer: the state's own acts as buttons, the main one last (DetailDrawer: primary at the right edge), and the
+  // rare ones behind ⋯. A state with rare acts only shows the first of them as its button, never a lone ⋯.
+  const detailActions: ReactNode[] = [];
+  const rareActs: OverflowMenuItem[] = [];
   if (selected !== undefined && canWrite) {
     if (selected.status === 'draft') {
       detailActions.push(
@@ -464,12 +572,39 @@ export function Quotes() {
         </button>,
       );
     }
+    if (selected.status === 'accepted') {
+      detailActions.push(
+        // D235 (US-D03.16, use-two-orders): ONE "In Auftrag umwandeln". `sales_orders.quote_converts_to` names the
+        // path: the D03 order that ships and bills (default), or the A10 order document. Over MCP both verbs stay.
+        <button
+          key="convert-order"
+          type="button"
+          className="btn btn--secondary"
+          disabled={unread}
+          onClick={() =>
+            void (orderPath === 'document_order' ? convert(selected.id, 'quotes_convert', 'order') : convert(selected.id, 'sales_order_from_quote'))
+          }
+        >
+          {t('quotes.action.convert_order')}
+        </button>,
+        <button
+          key="convert-invoice"
+          type="button"
+          className="btn btn--primary"
+          disabled={unread}
+          onClick={() => void convert(selected.id, 'quotes_convert', 'invoice')}
+        >
+          {t('quotes.action.convert_invoice')}
+        </button>,
+      );
+    }
     if (selected.status === 'sent' && !selected.expired) {
       detailActions.push(
         <button
           key="accept"
           type="button"
           className="btn btn--primary"
+          disabled={unread}
           onClick={() =>
             // US-C02.11: a quote with options asks which ones the customer takes before accepting.
             options.length > 0 && accepting === null
@@ -486,75 +621,111 @@ export function Quotes() {
         </button>,
       );
     }
-    if (selected.status === 'sent') {
-      detailActions.push(
-        <button key="decline" type="button" className="btn btn--secondary" onClick={() => setDecliningId(selected.id)}>
-          {t('quotes.action.decline')}
-        </button>,
-      );
-    }
     if (['sent', 'declined', 'expired'].includes(selected.status)) {
-      detailActions.push(
-        <button
-          key="revise"
-          type="button"
-          className="btn btn--secondary"
-          onClick={() => void write('quotes_revise', { quoteId: selected.id, idempotencyKey: newKey() })}
-        >
-          {t('quotes.action.revise')}
-        </button>,
-      );
-    }
-    if (selected.status === 'accepted') {
-      detailActions.push(
-        // D235 (US-D03.16, use-two-orders): ONE "In Auftrag umwandeln". `sales_orders.quote_converts_to` names the
-        // path: the D03 order that ships and bills (default), or the A10 order document. Over MCP both verbs stay.
-        <button
-          key="convert-order"
-          type="button"
-          className="btn btn--secondary"
-          onClick={() =>
-            void (orderPath === 'document_order' ? convert(selected.id, 'quotes_convert', 'order') : convert(selected.id, 'sales_order_from_quote'))
-          }
-        >
-          {t('quotes.action.convert_order')}
-        </button>,
-        <button
-          key="convert-invoice"
-          type="button"
-          className="btn btn--primary"
-          onClick={() => void convert(selected.id, 'quotes_convert', 'invoice')}
-        >
-          {t('quotes.action.convert_invoice')}
-        </button>,
-      );
+      rareActs.push({
+        key: 'revise',
+        label: t('quotes.action.revise'),
+        onSelect: () => void write('quotes_revise', { quoteId: selected.id, idempotencyKey: newKey() }),
+      });
     }
     // US-A10.18: a new draft with the same lines; the way out of a converted quote (S5.2).
     if (selected.status !== 'draft') {
-      detailActions.push(
-        <button
-          key="duplicate"
-          type="button"
-          className="btn btn--secondary"
-          onClick={() => void write('duplicate_document', { documentId: selected.id, idempotencyKey: newKey() })}
-        >
-          {t('quotes.action.duplicate')}
-        </button>,
-      );
+      rareActs.push({
+        key: 'duplicate',
+        label: t('quotes.action.duplicate'),
+        onSelect: () => void write('duplicate_document', { documentId: selected.id, idempotencyKey: newKey() }),
+      });
+    }
+    if (selected.status === 'sent') {
+      rareActs.push({ key: 'decline', label: t('quotes.action.decline'), onSelect: () => setDecliningId(selected.id) });
     }
   }
+  if (detailActions.length === 0 && rareActs.length > 0) {
+    const act = rareActs.shift() as OverflowMenuItem;
+    detailActions.push(
+      <button key={act.key} type="button" className="btn btn--secondary" onClick={act.onSelect}>
+        {act.label}
+      </button>,
+    );
+  }
+
+  // The open quote's positions. A step that asks for a choice (US-C02.11) puts its ticks on these same lines, so no
+  // line stands on the page twice.
+  const picking: 'options' | 'positions' | null =
+    selected === undefined
+      ? null
+      : accepting !== null && options.length > 0
+        ? 'options'
+        : canWrite && selected.status === 'accepted' && convertible.length > 1
+          ? 'positions'
+          : null;
+  const pickable = new Set((picking === 'options' ? options : picking === 'positions' ? convertible : []).map((l) => l.position));
+  const picked = new Set(picking === 'options' ? accepting : ticked);
+  const togglePick = (position: number, on: boolean) => {
+    const next = on ? [...picked, position].sort((a, b) => a - b) : [...picked].filter((p) => p !== position);
+    if (picking === 'options') setAccepting(next);
+    else setConvertPositions(next);
+  };
+  const lineColumns: DataTableColumn<DetailLine>[] = [
+    {
+      key: 'description',
+      name: true,
+      header: t('quotes.field.lineDesc'),
+      render: (line) => {
+        const text = (
+          <span>
+            {line.description}
+            {line.optional && <span className="quotes-version"> {t('quotes.field.optional')}</span>}
+          </span>
+        );
+        if (!pickable.has(line.position)) return text;
+        return (
+          <label className="quotes-pick-row">
+            <input type="checkbox" checked={picked.has(line.position)} onChange={(e) => togglePick(line.position, e.target.checked)} />
+            {text}
+          </label>
+        );
+      },
+    },
+    { key: 'quantity', header: t('quotes.field.lineQty'), numeric: true, render: (line) => String(line.quantityMilli / 1000) },
+    { key: 'amount', header: t('quotes.field.lineAmount'), numeric: true, render: (line) => amountOnly(line.lineTotalMinor) },
+  ];
+  // The sums under the lines: net and VAT only where the quote carries VAT, the figure to pay last and strongest.
+  const grossMinor = shownDetail?.grossMinor ?? null;
+  const vatMinor = selected === undefined || grossMinor === null ? 0 : grossMinor - selected.totalMinor;
+  const acceptedMinor = shownDetail?.accepted == null ? null : (shownDetail.accepted.grossMinor ?? shownDetail.accepted.totalMinor);
+  const sums: { key: string; label: string; minor: number }[] =
+    selected === undefined || shownDetail === null
+      ? []
+      : [
+          ...(shownDetail.optionsTotalMinor > 0
+            ? [{ key: 'options', label: t('quotes.field.optionsTotal'), minor: shownDetail.optionsTotalMinor }]
+            : []),
+          ...(vatMinor !== 0
+            ? [
+                { key: 'net', label: t('quotes.field.net'), minor: selected.totalMinor },
+                { key: 'vat', label: t('quotes.field.vat'), minor: vatMinor },
+              ]
+            : []),
+          { key: 'total', label: t(vatMinor !== 0 ? 'quotes.field.gross' : 'quotes.field.total'), minor: grossMinor ?? selected.totalMinor },
+          // Only where the customer took options, so the accepted figure is another one than the offered.
+          ...(acceptedMinor !== null && acceptedMinor !== (grossMinor ?? selected.totalMinor)
+            ? [{ key: 'accepted', label: t('quotes.field.acceptedTotal'), minor: acceptedMinor }]
+            : []),
+        ];
 
   return (
     <section className="quotes" aria-labelledby="quotes-title">
       <SurfaceHeader
         title={t('quotes.route.title')}
         titleId="quotes-title"
-        count={loading || failed ? undefined : shownQuotes.length}
+        {...(loading || failed ? {} : list.count)}
         help={<SurfaceHelp surface="Quotes" />}
         actions={headerActions}
       />
 
       {failed && <ErrorBanner message={t('quotes.error.transport')} onRetry={() => void load()} />}
+      {unknown && <ErrorBanner message={t('quotes.error.notFound')} />}
 
       {!failed && (
         <FilterBar
@@ -562,148 +733,108 @@ export function Quotes() {
           onSearchChange={setSearch}
           searchLabel={t('quotes.search')}
           searchPlaceholder={t('quotes.search')}
-          onClear={clearFilters}
-          clearLabel={t('quotes.filter.clear')}
-          facets={facets}
-        />
+          // A view of the engine without an offer: the empty state holds the one way back.
+          {...(facetSet && !loading && quotes.length === 0 ? {} : { onClear: clearFilters, clearLabel })}
+          active={search.trim() !== '' || (!list.view.enabled && facets.some((f) => f.value !== null))}
+          facets={list.view.enabled ? [] : facets}
+        >
+          <NarrowHeads view={list.view} more={more} />
+          {list.view.enabled && <SetFacets facets={facets} />}
+        </FilterBar>
       )}
 
       {!failed && (
-        <DataTable
-          columns={columns}
-          rows={shownQuotes}
-          rowKey={(q) => q.id}
-          caption={t('quotes.route.title')}
-          loading={loading}
-          skeletonRows={4}
-          onRowClick={(q) => openQuote(q.id)}
-          rowLabel={(q) => (q.number === null ? t('quotes.rowOpenDraft') : t('quotes.rowOpen', { row: q.number }))}
-          emptyState={
-            <EmptyState
-              title={t('quotes.empty')}
-              hint={t('quotes.empty_hint')}
-              action={canWrite ? { label: t('quotes.action.create'), onClick: openCreate } : undefined}
-            />
-          }
-        />
-      )}
-
-      {editing !== null && canWrite && (
-        <QuoteEditor
-          quoteId={editing === 'new' ? null : editing}
-          contacts={contacts}
-          errorText={errorMessage}
-          onClose={() => setEditing(null)}
-          onSaved={() => {
-            setEditing(null);
-            void load();
-          }}
-        />
+        <NarrowList view={list.view} more={more}>
+          <DataTable
+            list={list}
+            moreFilters={more}
+            caption={t('quotes.route.title')}
+            loading={loading}
+            skeletonRows={4}
+            onRowClick={(q) => openQuote(q.id)}
+            rowClassName={(q) => (q.expired || DIM_STATES.has(q.status) ? 'quotes-row--dim' : undefined)}
+            rowLabel={(q) => (q.number === null ? t('quotes.rowOpenDraft') : t('quotes.rowOpen', { row: q.number }))}
+            emptyState={
+              facetSet ? (
+                <EmptyState
+                  title={t('quotes.noMatch')}
+                  hint={t('quotes.noMatchHint')}
+                  filtered={{ onClear: clearFilters, clearLabel }}
+                />
+              ) : (
+                <EmptyState
+                  title={t('quotes.empty')}
+                  hint=""
+                  action={canWrite ? { label: t('quotes.action.create'), onClick: openCreate } : undefined}
+                />
+              )
+            }
+          />
+        </NarrowList>
       )}
 
       {selected !== undefined && (
         <DetailDrawer
           open
           onClose={closeDrawer}
-          title={selected.number ?? t('quotes.status.draft')}
+          trapActive={editing === null}
+          title={selected.number ?? t('quotes.drawer.draftTitle')}
           closeLabel={t('quotes.drawer.close')}
           headerExtra={statusChip(selected)}
-          footer={detailActions.length > 0 ? <>{detailActions}</> : undefined}
+          footer={
+            detailActions.length > 0 ? (
+              <>
+                {rareActs.length > 0 && (
+                  <span className="quotes-more">
+                    <OverflowMenu label={t('quotes.action.more', { row: selected.number ?? t('quotes.drawer.draftTitle') })} items={rareActs} />
+                  </span>
+                )}
+                {detailActions}
+              </>
+            ) : undefined
+          }
         >
           {writeError !== null && <ErrorBanner message={errorMessage(writeError)} />}
-
           <dl className="quotes-drawer-facts">
-            <dt>{t('quotes.field.contact')}</dt>
-            <dd>{contactName(selected.contactId)}</dd>
-            <dt>{t('quotes.field.total')}</dt>
-            <dd>
-              <span className="t-money">{formatMoney(selected.totalMinor, selected.currency)}</span>
-            </dd>
-            {shownDetail !== null && shownDetail.grossMinor !== null && (
-              <>
-                <dt>{t('quotes.field.gross')}</dt>
-                <dd>
-                  <span className="t-money">{formatMoney(shownDetail.grossMinor, selected.currency)}</span>
-                </dd>
-              </>
-            )}
-            {shownDetail !== null && shownDetail.optionsTotalMinor > 0 && (
-              <>
-                <dt>{t('quotes.field.optionsTotal')}</dt>
-                <dd>
-                  <span className="t-money">{formatMoney(shownDetail.optionsTotalMinor, selected.currency)}</span>
-                </dd>
-              </>
-            )}
-            {shownDetail?.accepted != null && (
-              <>
-                <dt>{t('quotes.field.acceptedTotal')}</dt>
-                <dd>
-                  <span className="t-money">{formatMoney(shownDetail.accepted.totalMinor, selected.currency)}</span>
-                </dd>
-              </>
-            )}
-            <dt>{t('quotes.field.status')}</dt>
-            <dd>{statusChip(selected)}</dd>
+            <div>
+              <dt>{t('quotes.field.contact')}</dt>
+              <dd>{contactName(selected.contactId)}</dd>
+            </div>
             {selected.validUntil !== null && (
-              <>
+              <div>
                 <dt>{t('quotes.field.valid_until')}</dt>
                 <dd>{formatDate(selected.validUntil)}</dd>
-              </>
+              </div>
             )}
           </dl>
 
-          {accepting !== null && options.length > 0 && (
-            <fieldset className="quotes-pick" aria-label={t('quotes.accept.pick')}>
-              <legend>{t('quotes.accept.pick')}</legend>
-              {options.map((line) => (
-                <label key={line.position} className="quotes-pick-row">
-                  <input
-                    type="checkbox"
-                    checked={accepting.includes(line.position)}
-                    onChange={(e) =>
-                      setAccepting(e.target.checked ? [...accepting, line.position] : accepting.filter((p) => p !== line.position))
-                    }
-                  />
-                  <span>{line.description}</span>
-                  <span className="t-money">{formatMoney(line.lineTotalMinor, selected.currency)}</span>
-                </label>
-              ))}
-            </fieldset>
-          )}
-
-          {selected.status === 'accepted' && convertible.length > 1 && (
-            <fieldset className="quotes-pick" aria-label={t('quotes.convert.positions')}>
-              <legend>{t('quotes.convert.positions')}</legend>
-              {convertible.map((line) => (
-                <label key={line.position} className="quotes-pick-row">
-                  <input
-                    type="checkbox"
-                    checked={ticked.includes(line.position)}
-                    onChange={(e) =>
-                      setConvertPositions(e.target.checked ? [...ticked, line.position].sort((a, b) => a - b) : ticked.filter((p) => p !== line.position))
-                    }
-                  />
-                  <span>{line.description}</span>
-                  <span className="t-money">{formatMoney(line.lineTotalMinor, selected.currency)}</span>
-                </label>
-              ))}
-            </fieldset>
-          )}
-
-          {acceptLink !== null && acceptLink.quoteId === selected.id && (
-            <div className="quotes-cloud-note" role="note">
-              <p>{t('quotes.send.cloud_note')}</p>
-              <input
-                type="text"
-                className="field quotes-cloud-link"
-                readOnly
-                value={acceptLink.url}
-                aria-label={t('quotes.send.copyLink')}
-                onFocus={(e) => e.target.select()}
-              />
-            </div>
-          )}
+          <div
+            className="quotes-lines-table"
+            {...(picking === null
+              ? {}
+              : { role: 'group', 'aria-label': t(picking === 'options' ? 'quotes.accept.pick' : 'quotes.convert.positions') })}
+          >
+            {picking !== null && (
+              <h3 className="quotes-pick-title">{t(picking === 'options' ? 'quotes.accept.pick' : 'quotes.convert.positions')}</h3>
+            )}
+            {detailFailed !== null ? (
+              <ErrorBanner context="read" error={detailFailed.error} onRetry={() => void loadDetail(selected.id)} />
+            ) : shownDetail === null ? (
+              <Skeleton />
+            ) : (
+              <>
+                <DataTable columns={lineColumns} rows={shownDetail.lines} rowKey={(l) => String(l.position)} caption={t('quotes.field.lines')} />
+                <dl className="quotes-sums">
+                  {sums.map((sum) => (
+                    <div key={sum.key} data-sum={sum.key}>
+                      <dt>{sum.label}</dt>
+                      <dd className="t-money">{sum.key === 'total' ? formatMoney(sum.minor, selected.currency) : amountOnly(sum.minor)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
+            )}
+          </div>
 
           {decliningId === selected.id && (
             <form
@@ -737,6 +868,29 @@ export function Quotes() {
             </form>
           )}
         </DetailDrawer>
+      )}
+
+      {/* After the quote's own panel, so the form lies over it: same place, same height. */}
+      {editing !== null && canWrite && (
+        <QuoteEditor
+          quoteId={editing === 'new' ? null : editing}
+          contacts={contacts}
+          errorText={errorMessage}
+          onClose={() => setEditing(null)}
+          onSaved={(answer) => {
+            setEditing(null);
+            // Another customer, or none, can move a price from a list: the form showed the old one, so the save says it.
+            const words = tellWords(t, toldOf(answer), editing === 'new', (unit) => (typeof unit === 'string' ? unit : ''));
+            setSentNote(words.length > 0 ? words.join(' ') : null);
+            void load();
+          }}
+        />
+      )}
+
+      {sentNote !== null && (
+        <div className="rail-undo-toast quotes-note" role="status" data-beside-panel={selected !== undefined || undefined}>
+          <span>{sentNote}</span>
+        </div>
       )}
     </section>
   );

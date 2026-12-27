@@ -24,8 +24,10 @@ import type { SaldoGeneration } from '../vat/saldoGenerations.js';
 import { vatRatesOn } from '../vat/rateEras.js';
 import { getSetting } from '../settings/settings.js';
 import { lineSupplyDate } from '../sales/supplyDate.js';
+import { depositPositions } from '../sales/containerDeposits.js';
 import { resolveRole, isRejection, vatRoleFor, ROLE_ACCOUNT_NUMBER } from './accounts.js';
 import type { ResolvedAccount, AccountRole } from './accounts.js';
+import { taxedByFlatRate } from '../vat/flatRate.js';
 
 /** `allocations[].writeOffVat`: the default, or one of the two per-call overrides (D172). */
 export const WRITE_OFF_VAT_MODES = ['auto', 'none', 'declare'] as const;
@@ -142,7 +144,7 @@ function grossOfNet(ctx: WorkspaceContext, netMinor: number, taxCode: string | n
 
 // --- Accounts -----------------------------------------------------------------------------------------
 
-function accountById(ctx: WorkspaceContext, id: string): (ResolvedAccount & { archived: number }) | undefined {
+export function accountById(ctx: WorkspaceContext, id: string): (ResolvedAccount & { archived: number }) | undefined {
   const row = ctx.store.db
     .prepare('SELECT id, number, name, archived FROM account WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, id) as { id: string; number: string; name: string; archived: number } | undefined;
@@ -150,8 +152,8 @@ function accountById(ctx: WorkspaceContext, id: string): (ResolvedAccount & { ar
 }
 
 /** The Saldo generation whose Tätigkeiten A07 attributes by account at `day`, or null (A07 needs no mapping). */
-function perActivityGeneration(ctx: WorkspaceContext, day: string): SaldoGeneration | null {
-  if (methodOn(ctx, day).method !== 'saldo') return null;
+export function perActivityGeneration(ctx: WorkspaceContext, day: string): SaldoGeneration | null {
+  if (!taxedByFlatRate(methodOn(ctx, day).method)) return null;
   const gen = generationsGoverning(ctx, day, day)[0];
   if (gen === undefined) return null;
   // A07's branch order: one approved rate and no Tätigkeit recorded needs no attribution (abrechnung.ts).
@@ -197,7 +199,7 @@ export function overrideAccountIds(ctx: WorkspaceContext, date: string): string[
  * `bookedRevenueAccount` rule): the entry's one revenue account, else the one account whose revenue legs carry
  * exactly this line's net. Null when TILL cannot name it.
  */
-function bookedRevenueOf(ctx: WorkspaceContext, entryId: string | null, lineNet: number): string | null {
+export function bookedRevenueOf(ctx: WorkspaceContext, entryId: string | null, lineNet: number): string | null {
   if (entryId === null) return null;
   const rows = ctx.store.db
     .prepare(
@@ -254,7 +256,7 @@ function archivedCode(ctx: WorkspaceContext, code: string): boolean {
 }
 
 /** The reasons a TAGGED piece cannot be booked automatically at `date`. */
-function regimeReasons(
+export function regimeReasons(
   ctx: WorkspaceContext,
   piece: { taxCode: string; supplyDate: string | null; accountId: string },
   date: string,
@@ -265,7 +267,7 @@ function regimeReasons(
   const atSupply = methodOn(ctx, supply);
   const atDate = methodOn(ctx, date);
   if (atSupply.method !== atDate.method || atSupply.timing !== atDate.timing) why.push('regime_changed');
-  if (atDate.method === 'saldo') {
+  if (taxedByFlatRate(atDate.method)) {
     const eraS = vatRatesOn(supply);
     const eraD = vatRatesOn(date);
     if ((eraS?.effectiveFrom ?? null) !== (eraD?.effectiveFrom ?? null)) why.push('saldo_rate_era_differs');
@@ -375,7 +377,9 @@ function writeOffWeights(
   input: WriteOffInput,
 ): { weights: { position: number | null; taxCode: string | null; supplyDate: string | null; revenueId: string | null; gross: number }[]; capped: boolean; why: string[] } {
   const why: string[] = [];
-  const lines = invoiceLines(ctx, input.doc.id);
+  // J02 US-J02.10: a deposit is no Entgelt, so nothing lowers it (what is lost beyond the goods is the excess, a loss).
+  const deposits = depositPositions(ctx, input.doc.id);
+  const lines = invoiceLines(ctx, input.doc.id).filter((l) => !deposits.has(l.position));
   if (input.targetKind === 'dunning_fee') {
     // D69: the fee's VAT split over the chased invoice's line totals grouped by code, gross-entered, dated the
     // fee entry's date. The same weights the fee was booked with (`dunning/run.ts` feeVatWeights).
@@ -404,8 +408,47 @@ function writeOffWeights(
       why,
     };
   }
-  // An invoice: each line's remaining gross (the invoice's own net-forward gross, less what live credit notes
-  // and live unrecovered write-off pieces already took on that position).
+  const left = remainingInvoiceWeights(ctx, input.targetKind, input.targetId, input.doc);
+  return { weights: left.weights.map(({ position, taxCode, supplyDate, revenueId, gross }) => ({ position, taxCode, supplyDate, revenueId, gross })), capped: true, why: left.why };
+}
+
+/** What is left of one invoice line (`remainingInvoiceWeights`). */
+export interface RemainingLineWeight {
+  position: number;
+  taxCode: string | null;
+  supplyDate: string | null;
+  /** The account the line was booked on. */
+  revenueId: string | null;
+  /** The gross still standing on the line. */
+  gross: number;
+  /** The line's gross as invoiced. */
+  fullGross: number;
+  /** The line's net as invoiced (negative for a rebate line). */
+  netMinor: number;
+}
+
+/** The net still standing on a line, its share of the gross that is left. A rebate line keeps its (negative) net. */
+export function remainingNet(l: RemainingLineWeight): number {
+  return l.netMinor <= 0 || l.gross === l.fullGross ? l.netMinor : Math.round((l.netMinor * l.gross) / l.fullGross);
+}
+
+/**
+ * What is left of each line of an invoice: its own net-forward gross, less what live credit notes and live unrecovered
+ * write-off pieces already took on that position. ONE definition for the write-off and for a customer's Skonto
+ * (US-A14.30): a line a credit note took back weighs nothing for either. `credit_unattributed` in `why` says a live
+ * credit note names no line, so the weights cannot say what it took.
+ */
+export function remainingInvoiceWeights(
+  ctx: WorkspaceContext,
+  targetKind: string,
+  targetId: string,
+  doc: CorrectionDoc,
+): { weights: RemainingLineWeight[]; why: string[] } {
+  const why: string[] = [];
+  // J02 US-J02.10: a deposit is no Entgelt, so neither a write-off nor a Skonto lowers it.
+  const deposits = depositPositions(ctx, doc.id);
+  const lines = invoiceLines(ctx, doc.id).filter((l) => !deposits.has(l.position));
+  const input = { targetKind, targetId, doc };
   const credits = ctx.store.db
     .prepare(
       `SELECT dl.credited_line_position AS position, dl.line_total_minor AS net, dl.tax_code AS taxCode,
@@ -440,9 +483,10 @@ function writeOffWeights(
         supplyDate,
         revenueId: l.revenue_account_id ?? bookedRevenueOf(ctx, input.doc.posted_entry_id, l.line_total_minor),
         gross: Math.max(0, gross - (creditedGross.get(l.position) ?? 0) - (writtenOff.get(l.position) ?? 0)),
+        fullGross: gross,
+        netMinor: l.line_total_minor,
       };
     }),
-    capped: true,
     why,
   };
 }

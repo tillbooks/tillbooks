@@ -45,3 +45,43 @@
 .valrun-confirm-body {
   margin: 0 0 var(--t-space-1);
 }
+
+/* J06 §12: the parts of a change under its amount, and the one question of a book from before the rule. */
+.valrun-reasons {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.valrun-ask,
+.valrun-ask__row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+}
+
+/* J06 §11.10: the field of a lower value, as wide as the amount it holds. */
+.valrun-lower {
+  width: 11ch;
+  text-align: end;
+}
+
+/* A long list scrolls in its own box and never widens the card around it. */
+.valrun-lowers {
+  min-width: 0;
+}
+
+/* The item of a run: its name, and under it what there is and what it cost. */
+.valrun-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.valrun-item__cost {
+  color: var(--t-text-dim);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}

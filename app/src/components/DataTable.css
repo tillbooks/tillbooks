@@ -20,16 +20,29 @@
    is the table's own top) and was pushed down by the whole page-header height onto the first data
    row, on every list surface, at scrollTop 0. With the frame transparent to scrolling, <main> is
    the one scrollport for the page header and the column labels alike, and the offset is exact. */
+/* Positioned, so the hidden words of a cell (`.visually-hidden`) stand against the frame that scrolls and never widen the
+   page behind it (measured 23.12.2026: on the phone the whole page could be pushed sideways). */
 .data-table-frame {
+  /* The part of the frame on screen (DataTable measures it). */
+  --data-table-frame-w: 100%;
+  position: relative;
   width: 100%;
 }
 
 /* K-19: an overflowing frame always draws its bar (`scroll`, not `auto`: the macOS overlay bar is
    invisible at rest, which is how "Bearb" read as a column name), and the edges below mark the
-   sides that still hide content. */
+   sides that still hide content.
+
+   The frame scrolls SIDEWAYS only (owner, 20.12.2026: a one-row Bankkonten table scrolled a few px
+   both ways). It is exactly as tall as its table, so `overflow-y` is `hidden`: a decoration that
+   pokes a few px past the last row (a touch halo, a focus ring) is clipped instead of turning the
+   frame into a vertical scroller, which `overflow-x: scroll` alone does (it computes `overflow-y` to
+   `auto`). No `scrollbar-gutter`: `stable` reserves the BLOCK-axis (vertical) gutter, the wrong axis
+   for a sideways scroller, and the 15px it took from the frame's width fed the very overflow it
+   was drawn for. */
 .data-table-frame[data-overflow] {
   overflow-x: scroll;
-  scrollbar-gutter: stable;
+  overflow-y: hidden;
 }
 
 /* The edges: one control-boundary line on each side that has more to show (the owner's K-19 pick).
@@ -72,6 +85,11 @@
   /* Tree-indent channel: 0 by default (flat model), overridden inline per nested row by its depth.
      Defined here so it is a real custom property, not an undefined var resolving to initial. */
   --t-row-depth: 0;
+  /* The air of a list (`TableList/useListWidths.ts`): 1, or less where the row has too little room, down to 0. It is the sides
+     of the cells above the 8px of the compact density, and the room a head keeps free for its sort arrow. */
+  --data-table-air: 1;
+  --data-table-side: min(var(--t-space-1), var(--t-cell-pad-x));
+  --data-table-pad: calc(var(--data-table-side) + (var(--t-cell-pad-x) - var(--data-table-side)) * var(--data-table-air));
 }
 
 /* The header sticks to the top of the scrolling main, so column labels stay while a long ledger
@@ -100,7 +118,7 @@
   top: var(--surface-header-height, 0px);
   z-index: var(--t-z-raised);
   height: var(--t-row-head-h);
-  padding: 0 var(--t-cell-pad-x);
+  padding: 0 var(--data-table-pad);
   background: var(--t-bg-soft);
   border-bottom: 1px solid var(--t-border);
   font-size: var(--t-font-sm);
@@ -109,6 +127,23 @@
   color: var(--t-text-dim);
   white-space: nowrap;
   vertical-align: middle;
+}
+
+/* A list without a gear: its head goes on to the end of the row. */
+.data-table thead td.data-table-end {
+  position: sticky;
+  top: var(--surface-header-height, 0px);
+  z-index: var(--t-z-raised);
+  background: var(--t-bg-soft);
+  border-bottom: 1px solid var(--t-border);
+}
+.data-table-frame[data-overflow] thead td.data-table-end {
+  top: 0;
+}
+
+/* A plain table inside an opened row is no list: its head stays where it stands. */
+.data-table-detail table:not(.data-table) thead th {
+  position: static;
 }
 
 .data-table-frame[data-overflow] thead th {
@@ -146,7 +181,6 @@
 }
 
 .data-table-sort:focus-visible {
-  outline: none;
   border-color: var(--t-focus-border);
   box-shadow: var(--t-focus-ring);
 }
@@ -177,7 +211,7 @@
    are `--t-cell-pad-x`. A table rule is one of the few places a hairline is earned. */
 .data-table tbody :is(td, th) {
   height: var(--t-row-h);
-  padding: var(--t-row-pad-y) var(--t-cell-pad-x);
+  padding: var(--t-row-pad-y) var(--data-table-pad);
   border-bottom: 1px solid var(--t-border);
   vertical-align: middle;
 }
@@ -190,7 +224,9 @@
 
 /* A cell that holds a control gives up its vertical padding, and the control is capped at the row,
    so a button, a field or a select never grows the row (the 36px button that made a 53px row). */
-.data-table tbody :is(td, th):has(> :is(.btn, .field, .select, .select-trigger, .overflow-menu, .check-cell, button, input, select)) {
+/* An IconButton counts wherever it sits in the cell (it comes wrapped in its tooltip), so an icon beside a
+   value (the IBAN's copy icon) never grows the row past `--t-row-h` either (owner, 20.12.2026). */
+.data-table tbody :is(td, th):has(> :is(.btn, .field, .select, .select-trigger, .overflow-menu, .check-cell, button, input, select), .icon-button) {
   padding-block: 0;
 }
 
@@ -211,7 +247,7 @@
    padding follow the same row tokens as the body, so a total lines up with the figures above it. */
 .data-table tfoot td {
   height: var(--t-row-h);
-  padding: var(--t-row-pad-y) var(--t-cell-pad-x);
+  padding: var(--t-row-pad-y) var(--data-table-pad);
   border-top: 2px solid var(--t-border);
   background: var(--t-bg-soft);
   font-weight: 600;
@@ -224,7 +260,7 @@
    (a label is never bold and dim, K-23). Height and padding follow the row tokens. */
 .data-table tbody td.data-table-group-cell {
   height: var(--t-row-h);
-  padding: var(--t-row-pad-y) var(--t-cell-pad-x);
+  padding: var(--t-row-pad-y) var(--data-table-pad);
   border-bottom: 1px solid var(--t-border);
   background: var(--t-bg-soft);
   font-weight: 500;
@@ -232,10 +268,14 @@
   text-align: left;
 }
 
+.data-table tbody td.data-table-group-cell[data-align='end'] {
+  text-align: right;
+}
+
 /* Indent a nested group header and the leading cell of a nested row by the tree depth. One step per
    level, keyed off the inline --t-row-depth the component sets; depth 0 gets the base padding. */
 .data-table tbody :is(td, th)[data-indented] {
-  padding-inline-start: calc(var(--t-cell-pad-x) + var(--t-row-depth, 0) * var(--t-space-3));
+  padding-inline-start: calc(var(--data-table-pad) + var(--t-row-depth, 0) * var(--t-space-3));
 }
 
 /* The disclosure control fills the header cell so the whole label toggles the group. A quiet button,
@@ -254,7 +294,6 @@
 }
 
 .data-table-group-toggle:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
   border-color: var(--t-focus-border);
 }
@@ -286,35 +325,46 @@
 }
 
 /* K-10: a row that is itself the control (`onRowClick`) draws its focus on its cells, because a
-   table row paints no box-shadow of its own: one brass line round the whole row, the border cue of
-   "Sehr subtil" stretched to the row. Not a side bar (K-24): all four sides. */
+   table row paints no box-shadow of its own: a lighter ground and a fine neutral line (D297, owner
+   19.12.2026; the brass box stays as `appearance.row_focus = box`). Not a side bar (K-24). */
 .data-table-row--clickable:focus-visible {
+  --row-edge: var(--t-text-faint);
   outline: none;
   box-shadow: none;
 }
 
+/* D297 (`appearance.row_focus = box`): the brass line round the row, the previous cue. */
+:root[data-row-focus='box'] .data-table-row--clickable:focus-visible {
+  --row-edge: var(--t-accent);
+}
+
 .data-table-row--clickable:focus-visible > :is(td, th) {
+  background: var(--t-bg-soft);
   box-shadow:
-    inset 0 1px 0 var(--t-focus-border),
-    inset 0 -1px 0 var(--t-focus-border);
+    inset 0 1px 0 var(--row-edge),
+    inset 0 -1px 0 var(--row-edge);
+}
+
+:root[data-row-focus='box'] .data-table-row--clickable:focus-visible > :is(td, th) {
+  background: none;
 }
 
 .data-table-row--clickable:focus-visible > :first-child {
   box-shadow:
-    inset 1px 0 0 var(--t-focus-border),
-    inset 0 1px 0 var(--t-focus-border),
-    inset 0 -1px 0 var(--t-focus-border);
+    inset 1px 0 0 var(--row-edge),
+    inset 0 1px 0 var(--row-edge),
+    inset 0 -1px 0 var(--row-edge);
 }
 
 .data-table-row--clickable:focus-visible > :last-child {
   box-shadow:
-    inset -1px 0 0 var(--t-focus-border),
-    inset 0 1px 0 var(--t-focus-border),
-    inset 0 -1px 0 var(--t-focus-border);
+    inset -1px 0 0 var(--row-edge),
+    inset 0 1px 0 var(--row-edge),
+    inset 0 -1px 0 var(--row-edge);
 }
 
 .data-table-row--clickable:focus-visible > :first-child:last-child {
-  box-shadow: inset 0 0 0 1px var(--t-focus-border);
+  box-shadow: inset 0 0 0 1px var(--row-edge);
 }
 
 /* K-21: the route opener. A real link in the leading cell, in the text ink at 500 (never the accent:
@@ -335,22 +385,16 @@
 }
 
 .data-table-open:focus-visible {
-  outline: none;
   border-color: var(--t-focus-border);
   box-shadow: var(--t-focus-ring);
 }
 
 /* K-24: selection is the pill, on EVERY cell of the row (the row-header `<th>` included, which is
-   where the old treatment left a hole), with the accent ink on the leading cell. No side bar, no
-   inset shadow, no ring. It outranks the hover fill, so a selected row keeps its tint under the
+   where the old treatment left a hole), and its words stay ink (S17: the row is marked, not a word recoloured). No side
+   bar, no inset shadow, no ring. It outranks the hover fill, so a selected row keeps its tint under the
    pointer. */
 .data-table .data-table-row[data-selected] > :is(td, th) {
   background: var(--t-accent-soft);
-}
-
-.data-table .data-table-row[data-selected] > [data-lead],
-.data-table .data-table-row[data-selected] > [data-lead] .data-table-open {
-  color: var(--t-accent);
 }
 
 /* K-14: the checkbox column. The `.check-cell` label is the target (the dense band); the cell only
@@ -358,7 +402,7 @@
 .data-table :is(td, th).data-table-check {
   width: 1%;
   padding-block: 0;
-  padding-inline-end: 0;
+  padding-inline: var(--data-table-pad) 0;
 }
 
 /* K-21: the one trailing overflow. The cell shrinks to the trigger and sits flush right. */
@@ -367,6 +411,19 @@
   padding-block: 0;
   padding-inline: 0 var(--t-space-0-5);
   white-space: nowrap;
+}
+
+/* The trigger's 44px touch halo (OverflowMenu.css) stays inside its cell. Centred on a 36px trigger in
+   a 36px row it reached 4px past the row, and in Kompakt (32px trigger) 6px each way: past the last
+   row and past the frame's right edge, so the frame measured an overflow of 2px across and 5px down
+   and drew two useless bars (owner, 20.12.2026, Bankkonten). In a row the whole line is already the
+   target, so the halo shrinks to the trigger's own box here. */
+.data-table .data-table-actions .overflow-menu-trigger::after {
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  transform: none;
 }
 
 /* K-34: the table's own loading shape. The head strip and each row are exactly the heights the real
@@ -406,6 +463,43 @@
   white-space: nowrap;
 }
 
+/* D262: the head tools (clear-all, the signs) in the trailing head cell, flush right. */
+.data-table th.data-table-head-tools {
+  width: 1%;
+  white-space: nowrap;
+  text-align: end;
+  padding-block: 0;
+}
+
+/* «+» stands after the last head, whatever room the row has left. */
+.data-table th > .table-add {
+  float: inline-start;
+}
+
+/* The head's tools beside it are smaller buttons: they stand on its line. */
+.data-table th > .table-add ~ .hf-tools {
+  min-height: var(--t-control-h);
+  vertical-align: top;
+}
+
+/* A row without room for both keeps the way back in sight; the gear has the columns too. */
+.data-table[data-one-tool] th > .table-add:has(~ .hf-tools button) {
+  display: none;
+}
+
+/* The chevron, the row's menu and the head's tools stand in one place on every page, at the row's end: what is left before
+   them belongs to the name. */
+@media (min-width: 768px) {
+  .data-table :is(td, th).data-table-expand {
+    padding-inline: 0 var(--t-space-0-5);
+  }
+}
+
+/* One tool at a time over the row's end: the way back while a filter is set, else the signs. */
+.data-table-head-tools .hf-slot {
+  display: none;
+}
+
 .data-table-expand-toggle svg {
   transition: transform var(--t-motion-hover) var(--t-ease-out);
 }
@@ -424,9 +518,104 @@
   padding: 0 var(--t-space-2) var(--t-space-2) var(--t-space-4);
 }
 
+/* The record being added stands over the rows, its words on the line of theirs. */
+.data-table tbody > .data-table-new-row > td {
+  padding: var(--t-space-1) var(--t-space-2);
+}
+
 .data-table-detail {
+  --data-table-pad: var(--t-cell-pad-x);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--t-space-1);
+}
+
+/* The columns that have no room in the row («The size decides»): name above value, side by side, first in the opened part. */
+.data-table-rest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-4);
+  margin: 0;
+}
+
+.data-table-rest > div {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.data-table-rest dt {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.data-table-rest dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A cell that draws nothing leaves no name standing alone. */
+.data-table-rest > div:has(> dd:empty, > dd > span:only-child:empty) {
+  display: none;
+}
+
+/* While the widths are read the name is measured without what stands below it. It stays drawn: a field in it keeps its text and the focus. */
+.data-table[data-measure] .data-table-below {
+  position: absolute;
+}
+
+/* A card too narrow for the columns that never leave: one of them below the name. */
+.data-table-below {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--t-space-1);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+/* The opened row is as wide as what is seen of the table, never as the scrolled one, and what it holds never widens the
+   table (`--data-table-frame-w`, DataTable.tsx). */
+.data-table-frame > .data-table > tbody > .data-table-detail-row > td > .data-table-detail {
+  position: sticky;
+  left: var(--t-space-4);
+  box-sizing: border-box;
+  width: calc(var(--data-table-frame-w) - var(--t-space-4) - var(--t-space-2));
+}
+
+/* `sticky` holds everything inside it below the page header and the table heads, a dialog of the row and its scrim too: while
+   one is open, the row stands where dialogs stand. */
+.data-table-frame > .data-table > tbody > .data-table-detail-row > td > .data-table-detail:has(.modal-scrim, .drawer-scrim) {
+  z-index: var(--t-z-overlay);
+}
+
+@media (max-width: 767px) {
+  .data-table-frame > .data-table > tbody > .data-table-detail-row > td > .data-table-detail {
+    position: static;
+    width: auto;
+  }
+}
+
+/* The visible width of the frame, set by the table once it has measured itself. */
+.data-table-frame {
+  --data-table-frame-w: 100%;
+}
+
+/* A sentence in an opened row (a warning, a refusal) keeps to the part of the frame that is seen: it
+   wraps there and stays put while the table scrolls under it. Never tied to `data-overflow`: the cap
+   can end the overflow it would depend on, and the table would then flicker without end. */
+.data-table-frame .data-table-detail :is(.data-table-note, .error-banner) {
+  overflow-wrap: anywhere;
+  position: sticky;
+  left: var(--t-space-2);
+  box-sizing: border-box;
+  max-width: calc(var(--data-table-frame-w) - var(--t-space-4) - var(--t-space-2));
+}
+
+.data-table-detail .data-table-note .status-word {
+  white-space: normal;
 }
 
 /* D187 (the owner's pick "Listen A"): row actions appear on hover or focus. At rest a list shows its
@@ -473,9 +662,560 @@
   text-overflow: ellipsis;
 }
 
-.data-table[data-fill] :is(td, th)[data-fill] > * {
+.data-table[data-fill] :is(td, th)[data-fill] > :not(.visually-hidden) {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The person's column widths (the owner's ask of 21.12.2026, `tables.column_resize`). A column the person sized holds
+   exactly that width (`--data-table-col-w`, set inline per cell): its cells end in an ellipsis rather than widen the
+   column, and its head never clips (the handle keeps the width above the head's own content-min). The selector
+   matches the fill rule's weight and comes after it, so a sized column leaves the class j rule; the fill column takes
+   the spare room until the person sizes it too. */
+.data-table {
+  --data-table-col-w: auto;
+}
+
+/* The person sized the column that takes the spare: every other column stays as wide as its content (it did before the
+   drag, so none of them moves) and the table ends with its last column. */
+.data-table[data-spare-sized] {
+  width: auto;
+}
+
+.data-table[data-spare-sized] > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th) {
+  white-space: nowrap;
+}
+
+/* The head of a filtering column in a table: the name (with its currency), a small gap, the funnel, together at the column's
+   edge. The sort arrow comes between them; the room it takes stands free on the outer side while the column is unsorted, so
+   a sort never widens a column. The funnel's 32px target overhangs its glyph, and at the right edge the glyph ends with the
+   figures. */
+.data-table .hf-cell {
+  gap: var(--t-space-0-5);
+}
+
+.data-table .hf-sort__arrow:empty {
+  display: none;
+}
+
+.data-table .hf-cell:not(:has(.hf-sort__arrow > svg)):not(:has(.hf-active)) {
+  padding-inline-end: calc(18px * var(--data-table-air));
+}
+
+.data-table .hf-cell--end:not(:has(.hf-sort__arrow > svg)):not(:has(.hf-active)) {
+  padding-inline: calc(18px * var(--data-table-air)) 0;
+}
+
+/* Without that room the arrow moves close and the head reaches 10px over the side of its cell: a sort moves no column. */
+.data-table .hf-sort__arrow:has(> svg) {
+  width: calc(14px + 2px * var(--data-table-air));
+}
+
+.data-table .hf-cell:has(.hf-sort__arrow > svg) > .hf-funnel {
+  margin-inline-start: calc(-4px * (1 - var(--data-table-air)));
+}
+
+.data-table .hf-cell:has(.hf-sort__arrow > svg) {
+  margin-inline-end: calc(-10px * (1 - var(--data-table-air)));
+}
+
+.data-table .hf-cell--end:has(.hf-sort__arrow > svg) {
+  margin-inline: calc(-10px * (1 - var(--data-table-air))) 0;
+}
+
+.data-table .hf-funnel {
+  justify-content: center;
+  width: 16px;
+}
+
+/* Without its air the arrow stands at the funnel: 3px between them where the head has room to spare. The glyph stays at the
+   end of its slot. */
+.data-table .hf-cell:has(.hf-sort__arrow > svg) > .hf-funnel {
+  flex-grow: 1;
+  justify-content: flex-end;
+  max-width: calc(16px + 3px * (1 - var(--data-table-air)));
+}
+
+.data-table .hf-cell:has(.hf-sort__arrow > svg) > .hf-funnel .icon-button {
+  margin-inline-end: -8px;
+}
+
+@media (max-width: 767px) {
+  .data-table .hf-cell:has(.hf-sort__arrow > svg) > .hf-funnel .icon-button {
+    margin-inline-end: -14px;
+  }
+}
+
+/* The gap between the words of a head and its funnel is air too: the glyph is narrower than its slot. */
+.data-table .hf-cell:not(:has(.hf-active)) {
+  column-gap: calc(2px * var(--data-table-air));
+}
+
+/* The words of a filter stand clear of the funnel and of its focus ring, which goes round the glyph, not round the target. */
+.data-table .hf-cell:not(.hf-cell--end) > .hf-active {
+  margin-inline-start: var(--t-space-0-5);
+}
+
+.data-table .hf-funnel .icon-button:focus-visible {
+  position: relative;
+  border-color: transparent;
+  outline: none;
+  box-shadow: none;
+}
+
+.data-table .hf-funnel .icon-button:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border: 1px solid var(--t-focus-border);
+  border-radius: var(--t-radius-sm);
+  box-shadow: var(--t-focus-ring);
+  pointer-events: none;
+}
+
+/* The button is wider than its slot, so a finger finds it: its plate would lie over the end of the name. The glyph turns
+   dark instead (HeaderFilter.css). */
+.data-table .hf-funnel .icon-button:is(:hover, [aria-expanded='true']) {
+  background: transparent;
+}
+
+.data-table .hf-sort {
+  gap: 0;
+}
+
+.data-table .hf-sort .hf-unit {
+  margin-left: 0.3em;
+}
+
+.data-table .hf-sort__arrow {
+  margin-left: calc(2px * var(--data-table-air));
+}
+
+/* D311, a `list` (`TableList/useListWidths.ts`): every column as wide as its content, measured once (`data-measure`), then
+   held (`data-held`); the spare room is in the last cell (`tables.spare_width`). */
+.data-table[data-list] > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th) {
+  white-space: nowrap;
+}
+
+/* A state with an explanation behind it is as high as a line of words, so its row is as high as the others (S20). */
+.data-table[data-list] > tbody > tr > :is(td, th) > .tooltip-wrap:has(.status-word) {
+  vertical-align: top;
+}
+
+.data-table[data-measure] {
+  width: auto;
+}
+
+.data-table[data-measure] > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th) {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+}
+
+/* What spans the table asks for no width of its own while the columns are measured. */
+.data-table[data-measure] > tbody > :is(.data-table-detail-row, .data-table-group-row, .data-table-space) {
+  display: none;
+}
+
+.data-table[data-held] {
+  table-layout: fixed;
+  width: 100%;
+}
+
+/* Text ends in an ellipsis where the row has no room; a figure is never cut, and a control keeps its focus ring. */
+.data-table[data-held] > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):not(.t-num, .data-table-check, .data-table-actions, .data-table-expand, .data-table-end, [data-control]),
+.data-table[data-held] > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):not(.t-num, .data-table-check, .data-table-actions, .data-table-expand, .data-table-end, [data-control]) > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.data-table[data-held] > thead > tr > th[data-col-key] {
+  overflow: visible;
+}
+
+/* A name takes a second line before it is cut (`tables.name_lines`), whether the row has too little room or the person made
+   the column narrow. The padding keeps the focus line of a link inside what is clipped. */
+.data-table .data-table-lines {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: -2px -3px;
+  padding: 2px 3px;
+  max-width: calc(100% + 6px);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow-wrap: anywhere;
+}
+
+/* A name goes on to a third line and further where the room asks for it, on the phone too: it is whole, and the end after six
+   keeps a pasted page out of the row. A column the person made narrow keeps two. */
+.data-table > tbody > tr > :is(td, th)[data-sized] > .data-table-lines {
+  -webkit-line-clamp: 2;
+}
+
+/* Said as strongly as the rule above that holds every other child to the cell: held to 100% the box loses the 6 px of its
+   padding, and a name breaks beside the empty end of the row. */
+.data-table[data-held] > tbody > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):not(.t-num, .data-table-check, .data-table-actions, .data-table-expand, .data-table-end, [data-control]) > .data-table-lines.data-table-lines,
+.data-table > tbody > tr > :is(td, th)[data-sized]:not(.t-num) > .data-table-lines {
+  max-width: calc(100% + 6px);
+  white-space: normal;
+}
+
+/* While a width is read, a name stands on one line. */
+.data-table.data-table.data-table.data-table:is([data-measure=''], [data-fitting]) > tbody > tr > :is(td, th) > :is(.data-table-lines, .data-table-under) {
+  display: block;
+  white-space: nowrap;
+}
+
+/* The words of the total run over the empty cells after them and wrap; they ask for no width of their own. */
+.data-table[data-list] > tfoot > tr > td[data-words] {
+  white-space: normal;
+  overflow: visible;
+}
+
+.data-table[data-measure] > tfoot > tr > td[data-words] {
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* The lines of a statement that are no rows: the words run to the first figure, each figure stands under its column. */
+.data-table > tbody > tr.data-table-fixed-row > :is(td, th) {
+  background: var(--t-bg-soft);
+  font-weight: 500;
+  color: var(--t-text);
+}
+
+.data-table > :is(tbody, tfoot) > tr > th[data-words] {
+  text-align: left;
+  white-space: normal;
+  overflow: visible;
+}
+
+.data-table > tfoot > tr > th[data-words] {
+  height: var(--t-row-h);
+  padding: var(--t-row-pad-y) var(--data-table-pad);
+  border-top: 2px solid var(--t-border);
+  background: var(--t-bg-soft);
+  font-weight: 600;
+  color: var(--t-text);
+}
+
+.data-table[data-measure] > :is(tbody, tfoot) > tr > th[data-words] {
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.data-table-front-figure {
+  margin-inline-start: var(--t-space-2);
+}
+
+/* The ticks of a closed group, beside its name. */
+.data-table-group-picked {
+  margin-inline-start: var(--t-space-1);
+  color: var(--t-text-dim);
+  font-weight: 400;
+}
+
+/* A last cell that holds the head's one tool and nothing in the rows is as wide as that tool. */
+.data-table[data-list] > thead > tr > th.data-table-head-tools:not(.data-table-expand) {
+  padding-inline: 0 var(--t-space-0-5);
+}
+
+.data-table[data-list] > :is(tbody, tfoot) > tr > td.data-table-end {
+  padding-inline: 0;
+}
+
+/* Every column sized: the table is exactly as wide as its columns, never stretched over the panel. */
+.data-table[data-sized-all] {
+  width: auto;
+}
+
+.data-table > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th)[data-sized] {
+  /* The width is the one the person dragged: the rendered cell, its padding included. */
+  box-sizing: border-box;
+  width: var(--data-table-col-w);
+  min-width: var(--data-table-col-w);
+  max-width: var(--data-table-col-w);
+  white-space: nowrap;
+}
+
+.data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th)[data-sized] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* K-18 holds whatever was dragged, and for a figure that comes in later: a money column grows rather than cut one. */
+.data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th).t-num[data-sized] {
+  max-width: none;
+  overflow: visible;
+}
+
+.data-table > :is(tbody, tfoot) > tr > :is(td, th)[data-sized]:not(.t-num) > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The handle: a quiet strip in the head cell's own end padding (the sticky head is its containing block), a hairline
+   on hover, the focus colour on focus and while a drag runs. It takes no room and moves nothing. */
+.data-table-resize {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  z-index: var(--t-z-raised);
+  width: var(--t-space-1);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.data-table-resize::after {
+  content: '';
+  position: absolute;
+  inset-block: 25%;
+  right: 0;
+  width: 2px;
+  border-radius: var(--t-radius-full);
+  background: transparent;
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+}
+
+/* Right of the column that takes the spare width: the handle lies over the column's left edge. */
+.data-table-resize[data-side='start'] {
+  right: auto;
+  left: calc(-1 * var(--t-space-1));
+  width: calc(2 * var(--t-space-1));
+}
+
+.data-table-resize[data-side='start']::after {
+  right: calc(var(--t-space-1) - 1px);
+}
+
+.data-table-resize:hover::after {
+  background: var(--t-border-strong);
+}
+
+.data-table-resize:focus-visible {
+  outline: none;
+}
+
+.data-table-resize:focus-visible::after,
+.data-table-resize[data-dragging]::after {
+  background: var(--t-focus-border);
+}
+
+/* The bar for the ticked rows (Zugriff, 23.12.2026): it lies over the head strip, beside the select-all box, so no row
+   moves when it comes. The strip it sticks in has no height of its own. */
+.data-table-head-bar {
+  position: sticky;
+  top: var(--surface-header-height, 0px);
+  z-index: calc(var(--t-z-raised) + 1);
+  height: 0;
+}
+
+.data-table-head-bar__in {
+  position: absolute;
+  inset-inline: calc(var(--t-cell-pad-x) + 32px) 0;
+  display: flex;
+  align-items: center;
+  height: var(--data-table-head-bar-h, var(--t-row-head-h));
+  padding-inline: var(--t-space-1);
+  background: var(--t-bg-soft);
+  border-bottom: 1px solid var(--t-border);
+  border-start-end-radius: inherit;
+}
+
+/* The heads keep their names and widths under the bar; their controls rest (never focusable where nobody sees them). */
+.data-table-wrap[data-head-bar] thead th {
+  height: var(--data-table-head-bar-h, var(--t-row-head-h));
+}
+
+.data-table-wrap[data-head-bar] thead th:not(.data-table-check) > * {
+  visibility: hidden;
+}
+
+@media (pointer: coarse) {
+  .data-table-wrap[data-head-bar] {
+    --data-table-head-bar-h: 48px;
+  }
+}
+
+/* D311: what a list that could not load every row says above its rows. */
+.data-table-note {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  margin: 0;
+  padding: var(--t-space-0-5) var(--t-cell-pad-x);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+/* A filter that leaves no row keeps the heads: the words and the way back stand where the rows were. */
+.data-table .data-table-none > td {
+  padding: var(--t-space-2) var(--t-cell-pad-x);
+  background: none;
+}
+
+/* The room of the rows a long list does not draw (`rowWindow.ts`): a height and nothing else. */
+.data-table .data-table-space > td {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/* The owner's rule of 18.12.2026: a list lies on a raised card, never on the page's own colour. The tokens of `.panel`. The
+   corners are rounded cell by cell: a clipping box would take the head's stickiness. */
+.data-table-wrap[data-list] {
+  background: var(--t-bg-elev);
+  border-radius: var(--t-radius-card);
+  box-shadow: var(--t-shadow-card);
+}
+
+.data-table-wrap[data-list] .data-table > thead > tr > :first-child {
+  border-top-left-radius: var(--t-radius-card);
+}
+
+.data-table-wrap[data-list] .data-table > thead > tr > :last-child {
+  border-top-right-radius: var(--t-radius-card);
+}
+
+/* Pinned under the page's head there is no corner: the card goes on behind it and stood out as a pale wedge on each side. */
+.surface-header[data-stuck] ~ * .data-table-wrap[data-list] .data-table > thead > tr > * {
+  border-radius: initial;
+}
+
+.data-table-wrap[data-list] .data-table > :last-child > tr:last-child > * {
+  border-bottom: 0;
+}
+
+.data-table-wrap[data-list] .data-table > :last-child > tr:last-child > :first-child {
+  border-bottom-left-radius: var(--t-radius-card);
+}
+
+.data-table-wrap[data-list] .data-table > :last-child > tr:last-child > :last-child {
+  border-bottom-right-radius: var(--t-radius-card);
+}
+
+/* A page that already put the list on a card: one card, not two. */
+.panel .data-table-wrap[data-list] {
+  background: none;
+  box-shadow: none;
+}
+
+/* ---- the quiet list (`plain`): the owner's pick «Fällige Tage», 25.12.2026. One card, one line per row, the columns 12px
+   apart and 16px from the card's edge. */
+.data-table-wrap[data-plain] {
+  background: var(--t-bg-elev);
+  border-radius: var(--t-radius-card);
+  box-shadow: var(--t-shadow-card);
+}
+
+.data-table-wrap[data-plain] .data-table > :is(thead, tbody) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th) {
+  height: 36px;
+  padding: 8px 6px;
+}
+
+.data-table-wrap[data-plain] .data-table > thead > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th) {
+  height: 32px;
+  padding-block: 0;
+  background: var(--t-bg-soft);
+}
+
+.data-table-wrap[data-plain] .data-table > :is(thead, tbody) > tr:not(.data-table-detail-row, .data-table-group-row) > :first-child {
+  padding-inline-start: 16px;
+}
+
+.data-table-wrap[data-plain] .data-table > :is(thead, tbody) > tr:not(.data-table-detail-row, .data-table-group-row) > :last-child {
+  padding-inline-end: 16px;
+}
+
+.data-table-wrap[data-plain] .data-table > tbody > tr > th[scope='row'] {
+  font-weight: 400;
+}
+
+.data-table-wrap[data-plain] .data-table > thead > tr > :first-child {
+  border-top-left-radius: var(--t-radius-card);
+}
+
+.data-table-wrap[data-plain] .data-table > thead > tr > :last-child {
+  border-top-right-radius: var(--t-radius-card);
+}
+
+.data-table-wrap[data-plain] .data-table > :last-child > tr:last-child > * {
+  border-bottom: 0;
+}
+
+.data-table-wrap[data-plain] .data-table > :last-child > tr:last-child > :first-child {
+  border-bottom-left-radius: var(--t-radius-card);
+}
+
+.data-table-wrap[data-plain] .data-table > :last-child > tr:last-child > :last-child {
+  border-bottom-right-radius: var(--t-radius-card);
+}
+
+/* The ground of the lines is the card's; the chevron of a group is as dark as its name. */
+.data-table-wrap[data-plain] .data-table-group-chevron {
+  color: var(--t-text);
+}
+
+.data-table-wrap[data-plain] .data-table-group-toggle {
+  margin-inline-start: -1px;
+}
+
+.data-table-wrap[data-plain] .hf-sort {
+  margin-inline: 0;
+  padding-inline: 0;
+}
+
+/* The funnel comes with the pointer or the focus, and stays while its filter is set or open. */
+.data-table-wrap[data-plain] .hf-cell .hf-funnel {
+  opacity: 0;
+}
+
+.data-table-wrap[data-plain] :is(.hf-cell:hover, .hf-cell:focus-within, .hf-cell:has(.hf-active)) .hf-funnel,
+.data-table-wrap[data-plain] .hf-cell .hf-funnel:has([aria-expanded='true']) {
+  opacity: 1;
+}
+
+/* A head at the right ends with its figures; the funnel comes in before its words. */
+.data-table-wrap[data-plain] .hf-cell--end:not(:has(.hf-active)) {
+  padding-inline: 0;
+}
+
+/* A group's head is a line of the list, not a band. */
+.data-table-wrap[data-plain] .data-table > tbody > tr > td.data-table-group-cell {
+  height: 36px;
+  padding: 8px 16px;
+  background: var(--t-bg-elev);
+  font-weight: 600;
+}
+
+.data-table-head-sub {
+  display: block;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 400;
+}
+
+/* What opens brings its own columns, from edge to edge. */
+.data-table-wrap[data-plain] .data-table > tbody > .data-table-detail-row > td {
+  padding: 0;
+}
+
+.data-table-wrap[data-plain] .data-table-frame > .data-table > tbody > .data-table-detail-row > td > .data-table-detail {
+  left: 0;
+  width: var(--data-table-frame-w);
+}
+
+/* The row is the button; its focus stands on the whole row. */
+.data-table-wrap[data-plain] .data-table-row:has(.data-table-row-toggle:focus-visible) {
+  outline: 2px solid var(--t-focus-border);
+  outline-offset: -2px;
 }

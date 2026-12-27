@@ -3,10 +3,12 @@
  * form does not carry, with its share of the difference, from `vat_period_checks.difference`. A row opens its
  * booking in the panel beside the form; a rest no booking carries is its own row «nicht zugeordnet».
  */
-import { useT, formatDate, formatMoney } from '../../i18n';
+import { useT, formatDate } from '../../i18n';
+import { ChevronGlyph } from './glyphs';
 import type { VatDifferenceRow, VatDifferenceView } from './model';
+import { figure } from './money';
 
-export function DifferenceRows({ difference, currency, onOpen }: { difference: VatDifferenceView; currency: string; onOpen: (row: VatDifferenceRow) => void }) {
+export function DifferenceRows({ difference, onOpen }: { difference: VatDifferenceView; onOpen: (row: VatDifferenceRow) => void }) {
   const t = useT();
   const more = difference.total - difference.rows.length;
   return (
@@ -17,7 +19,8 @@ export function DifferenceRows({ difference, currency, onOpen }: { difference: V
             <button type="button" className="vr-diff-row" onClick={() => onOpen(r)}>
               <span className="vr-diff-date t-money">{formatDate(r.date)}</span>
               <span className="vr-diff-text">{r.description ?? r.ref ?? r.id}</span>
-              <span className="vr-diff-amount t-money">{formatMoney(r.amountMinor, currency)}</span>
+              <span className="vr-diff-amount t-money">{figure(r.amountMinor)}</span>
+              <ChevronGlyph className="vr-chevron" size={16} />
             </button>
           </li>
         ))}
@@ -26,7 +29,7 @@ export function DifferenceRows({ difference, currency, onOpen }: { difference: V
             <span className="vr-diff-row vr-diff-row--rest">
               <span className="vr-diff-date" />
               <span className="vr-diff-text">{t('vat.return.side.diffNone')}</span>
-              <span className="vr-diff-amount t-money">{formatMoney(difference.unattributedMinor, currency)}</span>
+              <span className="vr-diff-amount t-money">{figure(difference.unattributedMinor)}</span>
             </span>
           </li>
         )}

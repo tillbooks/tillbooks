@@ -1,0 +1,37 @@
+{
+  "surfaces/Projects/Projects.tsx#ProjectDetail:datatable:1": {
+    "what": "last hours of one project",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the last five"
+  },
+  "surfaces/Projects/Projects.tsx#ProjectDetail:table:1": {
+    "what": "phases of one project",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the order is what the person sets here"
+  },
+  "surfaces/Projects/Projects.tsx#Projects:datatable:1": {
+    "what": "the loading and error state of Projekte",
+    "role": "state",
+    "todo": "done",
+    "loads": "all",
+    "why": "goes: the one table shows its own states"
+  },
+  "surfaces/Projects/Projects.tsx#Projects:datatable:2": {
+    "what": "Projekte",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "project_list; `projects.columns` stays; a child row keeps to its parent"
+  },
+  "surfaces/Projects/Projects.tsx#pz-rows:seen": {
+    "what": "projects on a phone",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "the phone form of the table: draws `list.rows`, so it follows the same filter"
+  }
+}

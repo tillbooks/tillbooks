@@ -13,12 +13,14 @@ export {
   computeGeneralLedger,
   STATEMENT_KINDS,
   SUPPORTED_GROUP_BY,
+  LEDGER_LATEST_MAX,
 } from './statements.js';
 export type {
   TrialBalanceInput,
   BalanceSheetInput,
   IncomeStatementInput,
   GeneralLedgerInput,
+  MismatchedAccount,
 } from './statements.js';
 export {
   BILANZ_SECTIONS,
@@ -27,6 +29,7 @@ export {
   KMU_CLASS_LABELS,
   STATUTORY_ERFOLG_POSITIONS,
   OR_ARTICLE_COVERAGE,
+  bilanzPlace,
   bilanzSectionFor,
   erfolgSectionFor,
   kmuClassOf,
@@ -40,5 +43,6 @@ export type {
   BilanzSide,
   OrArticleCoverage,
 } from './sections.js';
-export { exportStatement, EXPORT_FORMATS, BILANZ_COVERAGE_NOTE } from './export.js';
+export * from './statementPeriod.js';
+export { statementLineCount, exportStatement, EXPORT_FORMATS, BILANZ_COVERAGE_NOTE } from './export.js';
 export type { ExportStatementInput } from './export.js';

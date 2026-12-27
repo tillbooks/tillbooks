@@ -91,7 +91,7 @@ test('the OR 960a worked example: a EUR asset at a lower closing rate is an exac
   assert.equal(view.ok, true);
   assert.equal(view.positions.length, 1);
   const p = view.positions[0];
-  assert.equal(p.kind, 'debtor');
+  assert.equal(p.kind, 'money');
   assert.equal(p.currency, 'EUR');
   assert.equal(p.fcAmountMinor, 1000000);
   assert.equal(p.bookChfMinor, 960000);
@@ -239,6 +239,9 @@ test('a missing closing rate is needs_rate on both compute and post, and post wr
   assert.equal(view.positions.length, 0, 'a position with no rate is not valued');
   assert.equal(view.needsRate.length, 1);
   assert.equal(view.needsRate[0].currency, 'EUR');
+  // The position is named all the same, with its book value, and counts in no total.
+  assert.deepEqual(view.unvaluedPositions.map((p) => [p.kind, p.accountNumber, p.currency, p.fcAmountMinor, p.bookChfMinor, 'revaluedChfMinor' in p]), [['money', '1000', 'EUR', 1000000, 960000, false]]);
+  assert.equal(view.totalUnrealisedMinor, 0);
 
   const res = call(deps, ws, 'post_fx_revaluation', { periodEnd: '2026-06-30', idempotencyKey: 'n1' });
   assert.equal(res.ok, false);

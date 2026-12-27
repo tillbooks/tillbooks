@@ -152,3 +152,42 @@ test('the QR-bill gate still bites: buildQrBill needs the address, the invoice c
   assert.equal(read.ok, true, JSON.stringify(read));
   assert.equal(read.qr?.error, 'needs_creditor_address', `the QR-bill, not the invoice, is what waits for the address: ${JSON.stringify(read.qr)}`);
 });
+
+test('S3 (23.12.2026): a company without a house number stores its address, and its QR-bill renders with the number empty', () => {
+  // The QR-bill's building number is optional (SIX IG v2.3); street, postcode, town and country stay required.
+  const { street, zip, town, country } = ADDRESS;
+  const without = { street: 'Dorfplatz', zip, town, country };
+  for (const given of [without, { ...without, buildingNo: '' }, { ...without, buildingNo: '   ' }, { ...without, buildingNo: null }]) {
+    const { ctx } = fresh();
+    assert.equal(setCreditorProfile(ctx, { address: given, iban: PLAIN_IBAN }).ok, true, JSON.stringify(given));
+    assert.deepEqual(getCompanyProfile(ctx).profile.creditorAddress, without, 'no blank is kept as a house number');
+  }
+  // What is still refused, storing nothing.
+  const { ctx: strict } = fresh();
+  for (const field of ['street', 'zip', 'town', 'country']) {
+    for (const bad of [{ ...ADDRESS, [field]: '' }, { ...without, street, [field]: undefined }]) {
+      assert.equal(setCreditorProfile(strict, { address: bad }).error, 'needs_structured_address', field);
+    }
+  }
+  assert.equal(setCreditorProfile(strict, { address: { ...without, buildingNo: 12 } }).error, 'needs_structured_address', 'a number is not a text');
+  assert.equal(setCreditorProfile(strict, { address: { buildingNo: '12' } }).error, 'needs_structured_address', 'a house number alone is a partial address');
+  assert.equal(getCompanyProfile(strict).profile.creditorAddress, null);
+
+  const { deps, workspaceId, ctx } = fresh();
+  const call = (name, input) => {
+    const r = getAction(name).run(deps, { workspaceId, ...input });
+    assert.equal(r.ok, true, `${name}: ${JSON.stringify(r).slice(0, 400)}`);
+    return r;
+  };
+  // A house number stored earlier goes when the new address has none.
+  call('set_creditor_profile', { iban: PLAIN_IBAN, address: ADDRESS });
+  call('set_creditor_profile', { address: { street: 'Dorfplatz', zip, city: town, country } });
+  assert.equal(getCompanyProfile(ctx).profile.creditorAddress.buildingNo, undefined);
+  const { contact } = call('create_contact', { name: 'Bergblick AG', partyRole: 'customer', address: { street: 'Bergweg', houseNo: '3', zip: '3000', city: 'Bern', country: 'CH' }, idempotencyKey: 'c-s3' });
+  const { document } = call('create_document', { type: 'invoice', contactId: contact.id, currency: 'CHF', lines: [{ description: 'Beratung', unitPriceMinor: 120000 }], idempotencyKey: 'd-s3' });
+  call('issue_invoice', { invoiceId: document.id, idempotencyKey: 'i-s3' });
+  const { qr } = call('get_document', { documentId: document.id, include: ['qr'] });
+  assert.equal(qr.error, undefined, JSON.stringify(qr));
+  const lines = qr.swissQrPayload.split(/\r?\n/);
+  assert.deepEqual(lines.slice(4, 11), ['S', 'Mara Design GmbH', 'Dorfplatz', '', '8002', 'Zürich', 'CH']);
+});

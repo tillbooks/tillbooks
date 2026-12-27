@@ -570,10 +570,15 @@ test('eCH-0217 F4: the two-rate Saldo ceiling is the PRE-2025 form, and does not
   const third = (code, activityId) => ({ code, label: code, baseMinor: 100_000, taxMinor: 6200, rateBp: 620, kind: 'saldo', entryIds: [], activityId });
 
   const pre = saldoPayload({ periodStart: '2024-07-01', periodEnd: '2024-12-31' });
-  const preThree = rebalanceTotalConsideration({ ...pre.payload, lines: [...pre.payload.lines, third('333'), third('332')] });
-  const rPre = mapReturnToEch0217(preThree, pre.identity);
-  assert.equal(rPre.ok, false);
-  assert.equal(rPre.error, 'saldo_rates_exceed_form_lines');
+  // Two rows per rate era: 323 and 333 (from 2024) beside 322 and 332 (up to 2023).
+  for (const more of [['333', '333'], ['322', '332', '332']]) {
+    const tooMany = rebalanceTotalConsideration({ ...pre.payload, lines: [...pre.payload.lines, ...more.map((code) => third(code))] });
+    const rPre = mapReturnToEch0217(tooMany, pre.identity);
+    assert.equal(rPre.ok, false);
+    assert.equal(rPre.error, 'saldo_rates_exceed_form_lines');
+  }
+  const four = rebalanceTotalConsideration({ ...pre.payload, lines: [...pre.payload.lines, third('333'), third('322'), third('332')] });
+  assert.equal(mapReturnToEch0217(four, pre.identity).ok, true, 'two rates in each of two eras have a row each');
 
   const post = saldoPayload({ periodStart: '2026-01-01', periodEnd: '2026-06-30', activityId: '00123' });
   const postThree = rebalanceTotalConsideration({ ...post.payload, lines: [...post.payload.lines, third('333', '00456'), third('332', '00789')] });
@@ -1197,4 +1202,39 @@ test('eCH-0217: xmllint agrees, when xmllint is on the machine', (t) => {
     const r = check(`${what}.xml`, xml);
     assert.equal(r.status, 0, `xmllint rejected TILL's ${what} export:\n${r.output}`);
   }
+});
+
+test('mwst-1: every door takes periodDeviationApproved, so a first period from the start of the duty exports', async () => {
+  const { getAction } = await import('../../dist/api/registry.js');
+  const { handleRest } = await import('../../dist/api/rest.js');
+  const { freshDeps, mintWorkspace } = await import('../api/support.mjs');
+  const deps = { ...freshDeps(), actor: 'studio' };
+  const { workspaceId } = mintWorkspace(deps, 'Beispiel Atelier GmbH', 'first-period');
+  const call = (verb, input) => handleRest(verb, { workspaceId, ...input }, deps).body;
+  assert.equal(call('vat_seed_defaults', {}).ok, true);
+  assert.equal(call('set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'soll' }).ok, true);
+  const uid = call('update_company_profile', { uid: 'CHE-116.281.271', idempotencyKey: 'uid' });
+  assert.equal(uid.ok, true, JSON.stringify(uid));
+  const first = { periodStart: '2026-02-15', periodEnd: '2026-03-31' };
+  const refused = call('vat_export_ech0217', first);
+  assert.equal(refused.error, 'period_length_not_statutory', JSON.stringify(refused).slice(0, 300));
+  const field = /`(\w+): true`/.exec(refused.nextStep)[1];
+  assert.ok(field in getAction('vat_export_ech0217').inputSchema.properties, `the field the refusal names is in the schema: ${field}`);
+  const file = call('vat_export_ech0217', { ...first, [field]: true });
+  assert.equal(file.ok, true, JSON.stringify(file).slice(0, 400));
+  assert.equal(file.periodDeviationApproved, true);
+  assert.match(file.xml, /<eCH-0217:reportingPeriodFrom>2026-02-15</);
+  assert.deepEqual(validateXml(file.xml, SCHEMA).errors, []);
+  assert.equal('periodDeviationApproved' in call('vat_export_ech0217', { periodStart: '2026-01-01', periodEnd: '2026-03-31' }), false);
+});
+
+test('mwst-2, engine half: a correction carries the whole figures again, a Jahresabstimmung is refused with its way', () => {
+  const ctx = effektivWorld();
+  const plain = exportVatReturnEch0217(ctx, Q2);
+  const correction = exportVatReturnEch0217(ctx, { ...Q2, typeOfSubmission: 2 });
+  assert.equal(correction.xml, plain.xml.replace('<eCH-0217:typeOfSubmission>1<', '<eCH-0217:typeOfSubmission>2<'));
+  const annual = exportVatReturnEch0217(ctx, { ...Q2, typeOfSubmission: 3 });
+  assert.equal(annual.error, 'annual_reconciliation_not_produced');
+  assert.match(annual.nextStep, /only the differences/);
+  assert.equal(annual.xml, undefined);
 });

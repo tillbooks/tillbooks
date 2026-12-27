@@ -208,6 +208,34 @@ describe('F11 render proof', () => {
     expect(configure.mock.calls[1]?.[0]?.idempotencyKey).not.toBe(configure.mock.calls[0]?.[0]?.idempotencyKey);
   });
 
+  // V6 (24.12.2026): eCH-0217 needs the official code of the trade, and no field here shows it, so a save must carry it back.
+  it('an ordinary save keeps the official code of every trade, and invents none', async () => {
+    const configure = vi.fn((_i: Record<string, unknown>) => ok({}));
+    const [first, ...rest] = SALDO_CONFIG.saldoActivities;
+    const config = { ...SALDO_CONFIG, saldoActivities: [{ ...first, activityCode: '00123' }, ...rest.map((a) => ({ ...a, activityCode: null }))] };
+    renderVat({ ...base, vat_config: ok({ config }), vat_configure: configure });
+    await screen.findByText('Tätigkeiten');
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(configure).toHaveBeenCalled());
+    const sent = configure.mock.calls[0]![0].saldoActivities as Record<string, unknown>[];
+    expect(sent[0]).toMatchObject({ activityId: first!.activityId, activityCode: '00123' });
+    expect(sent.slice(1).every((a) => !('activityCode' in a))).toBe(true);
+  });
+
+  it('after Saldo was left, the way back starts from the last approval with its codes (critic M2)', async () => {
+    const configure = vi.fn((_i: Record<string, unknown>) => ok({}));
+    const [first] = SALDO_CONFIG.saldoActivities;
+    const { saldoRates, saldoActivities: _gone, ...left } = SALDO_CONFIG;
+    const config = { ...left, method: 'effektiv', saldoRates: [], saldoActivities: [], saldoValidFrom: null, saldoLastApproved: { validTo: '2026-12-31', rates: saldoRates, activities: [{ ...first, activityCode: '00123' }] } };
+    renderVat({ ...base, vat_config: ok({ config }), vat_configure: configure });
+    await userEvent.click(await screen.findByRole('radio', { name: /Saldo/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(configure).toHaveBeenCalled());
+    const sent = configure.mock.calls[0]![0];
+    expect(sent.saldoRates).toEqual(saldoRates.map((r) => ({ rateBp: r.rateBp })));
+    expect(sent.saldoActivities).toEqual([expect.objectContaining({ activityId: first!.activityId, activityCode: '00123', accounts: first!.accounts.map((a) => a.number) })]);
+  });
+
   it('sends saldoActivities on an ordinary save, including an empty list', async () => {
     const configure = vi.fn((_i: Record<string, unknown>) => ok({}));
     renderVat({ ...base, vat_configure: configure });

@@ -135,7 +135,6 @@
 /* `all: unset` above strips the outline the global :focus-visible rule would set, so the ring is
    restored here with the canonical accent token (never a hardcoded hex). */
 .deals-card-main:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
   border-color: var(--t-focus-border);
   border-radius: var(--t-radius-sm);
@@ -296,6 +295,8 @@
 @media (max-width: 60rem) {
   .deals-workspace {
     flex-direction: column;
+    /* As wide as the page, so the board scrolls in itself. */
+    align-items: stretch;
   }
 
   .deals-drawer {
@@ -354,18 +355,6 @@
 .deals-column--droppable {
   outline: 1px dashed var(--t-border);
   outline-offset: -2px;
-}
-
-.deals-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.deals-table th,
-.deals-table td {
-  text-align: left;
-  padding: var(--t-space-1) var(--t-space-2);
-  border-bottom: 1px solid var(--t-border);
 }
 
 .deals-history-list {

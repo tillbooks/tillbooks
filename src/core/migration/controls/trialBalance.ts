@@ -36,7 +36,7 @@ function parsedNets(ctx: WorkspaceContext, rows: ControlEnv['rows']): Map<string
 
 /** A08's closing per account for the one-day window at the Stichtag, or undefined when unreadable. */
 function ledgerNets(ctx: WorkspaceContext, cutover: string): Map<string, number> | undefined {
-  const tb = computeTrialBalance(ctx, { periodStart: cutover, periodEnd: cutover });
+  const tb = computeTrialBalance(ctx, { periodStart: cutover, periodEnd: cutover }, { ledger: true });
   if (!tb.ok) return undefined;
   const rows = tb.rows as Array<{ account: { number: string }; closingMinor: number }>;
   const net = new Map<string, number>();

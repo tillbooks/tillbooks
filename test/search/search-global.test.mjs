@@ -79,6 +79,16 @@ const SEEDS = {
     must(call('sales_order_create', { contactId: ids.contactId, notes: `${MARK} Auftrag`, idempotencyKey: 'sg-so' }), 'sales_order_create').salesOrder.id,
   po: (call, ids) =>
     must(call('po_upsert', { supplierContactId: ids.vendorId, note: `${MARK} Bestellung`, idempotencyKey: 'sg-po' }), 'po_upsert').poId,
+  asset: (call, ids) => {
+    const categoryId = must(
+      call('asset_category_create', {
+        code: 'SG', name: 'Maschinen', depreciationMethod: 'straight_line', usefulLifeMonths: 60,
+        glAssetAccountId: ids.accId('1500'), glAccumDeprAccountId: ids.accId('1510'), glDeprExpenseAccountId: ids.accId('6800'), idempotencyKey: 'sg-cat',
+      }),
+      'asset_category_create',
+    ).category.id;
+    return must(call('asset_create', { categoryId, name: `${MARK} Fräse`, acquisitionDate: '2026-02-10', acquisitionCostRappen: 1_200_000, idempotencyKey: 'sg-asset' }), 'asset_create').asset.id;
+  },
 };
 
 /** A workspace with one marked record of EVERY searchable kind, owned by `studio`. */
@@ -194,8 +204,8 @@ test('G07: a kind the actor cannot read is silently absent, with no count and no
   const res = must(call('search_global', { q: MARK, limit: 50 }), 'search_global as restricted agent');
   const kinds = new Set(res.results.map((r) => r.entityKind));
 
-  // read_master_data covers contact, item, project and po; every other kind must be ABSENT.
-  for (const readable of ['contact', 'item', 'project', 'po']) {
+  // read_master_data covers contact, item, project, po and asset; every other kind must be ABSENT.
+  for (const readable of ['contact', 'item', 'project', 'po', 'asset']) {
     assert.ok(kinds.has(readable), `${readable} should be readable with read_master_data`);
   }
   for (const hidden of ['document', 'deal', 'task', 'vendor_bill', 'sales_order']) {

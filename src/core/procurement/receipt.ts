@@ -57,11 +57,13 @@
 
 import { randomUUID } from 'node:crypto';
 import type { WorkspaceContext } from '../context.js';
+import { cancelRefused } from '../access/secondPerson.js';
+import { placeOf } from '../purchase/linePlaces.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { runTx, readPo, readPoLines, poNotFound } from '../purchase/poShared.js';
+import { isCalendarDate } from '../instance/dates.js';
+import { itemNameOf, locationNameOf, runTx, readPo, readPoLines, poNotFound } from '../purchase/poShared.js';
 import type { PoLineRow } from '../purchase/poShared.js';
-import { isPoTransitionAllowed } from '../purchase/poEnums.js';
 import { inventoryMove } from '../inventory/movement.js';
 import { ensureDefaultLocation } from '../inventory/defaults.js';
 import { applySavedView } from '../customization/views.js';
@@ -80,6 +82,7 @@ import type { Database } from 'better-sqlite3';
 import { getSetting, settingsSet } from '../settings/settings.js';
 import { resolveFxRate } from '../fx/rates.js';
 import { convertMinor, parseRate } from '../fx/rateMath.js';
+import { poHoldRefusal } from '../purchase/orderHold.js';
 import { poLineValue, receiptLineValue, receiptLineValueFor } from '../purchase/poLineMath.js';
 
 export { receiptLineValue, receiptLineValueFor };
@@ -90,7 +93,14 @@ import type { PoRow } from '../purchase/poShared.js';
 import { reverseLandedCostsOfReceipt } from './landed_cost.js'; // D236 LC hook
 // D236 W3PO hook: a blanket is never received; a drop-ship line moves no stock; a purchase unit books stock units.
 import { poKindOf, dropshipLineOf, deliverDropship, stockQtyOf } from '../purchase/poW3.js';
+import { directDeliveryChanged } from '../stock/lotAsks.js';
 import { bookYearOf } from '../time/day.js';
+// D00 G3 (use-site): the item's standard bin in the receiving warehouse.
+import { siteBinFor, decideSiteMovement } from '../sales/itemSite.js';
+import { nextInSeries } from './yearSeries.js';
+import { tryMovePoStatus } from '../purchase/poStatusWrite.js';
+import { configWriteTx, inOneChangeSet } from '../customization/package/ledger.js';
+import { moveStatus } from '../customization/process/statusDoor.js';
 
 const WRITE_CAP = 'manage_master_data';
 const READ_CAP = 'read_master_data';
@@ -189,7 +199,7 @@ function mapDoc(r: DocRow): Record<string, unknown> {
   };
 }
 
-function mapLine(r: LineRow): Record<string, unknown> {
+function mapLine(ctx: WorkspaceContext, r: LineRow): Record<string, unknown> {
   return {
     id: r.id,
     grId: r.gr_id,
@@ -197,10 +207,14 @@ function mapLine(r: LineRow): Record<string, unknown> {
     poLineId: r.po_line_id,
     itemId: r.item_id,
     description: r.description,
+    itemName: itemNameOf(ctx, r.item_id),
     lineNo: r.line_no,
     qty: r.qty,
     unitCostRappen: r.unit_cost_rappen,
+    // What the line is worth: the order's amount for this quantity, so not always quantity times the rounded unit cost.
+    valueRappen: receiptLineValue(r),
     locationId: r.location_id,
+    locationName: locationNameOf(ctx, r.location_id),
     lotId: r.lot_id,
     serialId: r.serial_id,
     inspectionStatus: r.inspection_status,
@@ -487,14 +501,38 @@ export function poLineBaseUnitCostRappen(line: PoLineRow): number {
  * The CHF value of `qty` units received on a line, rounded once (ek-ch-unit-precision): an overriding cost is
  * `qty x` that cost; the receipt-day rate converts the order-currency value of the quantity; else the CHF base of
  * the line total at the order's rate, pro rata. Stored as `goods_receipt_doc_line.value_rappen`.
+ *
+ * `before` is what the order line had received already: a part delivery is worth the line's value up to it less the value
+ * before it, so ten deliveries of 10 of 100 pieces for 142.86 add up to 142.86 and never to ten times 14.29.
  */
-export function receiptValueOf(line: PoLineRow, qty: number, cost: { cost: number; overridden: boolean; fxRate: string | null; basis: string | null }, explicit = false): number {
+export function receiptValueOf(line: PoLineRow, qty: number, cost: ReceiptLineCost, explicit = false, before = 0): number {
   if (cost.overridden || explicit) return qty * cost.cost;
-  if (cost.basis === 'receipt_day' && cost.fxRate !== null) {
-    const rate = parseRate(cost.fxRate);
-    if (rate !== null) return convertMinor(poLineValue(line, qty, 'doc'), rate);
-  }
-  return poLineValue(line, qty, 'base');
+  const rate = cost.basis === 'receipt_day' && cost.fxRate !== null ? parseRate(cost.fxRate) : null;
+  const upTo = (n: number): number => (rate !== null ? convertMinor(poLineValue(line, n, 'doc'), rate) : poLineValue(line, n, 'base'));
+  return upTo(before + qty) - upTo(before);
+}
+
+interface ReceiptLineCost {
+  cost: number;
+  overridden: boolean;
+  fxRate: string | null;
+  basis: string | null;
+}
+
+/** Is the cost on a stored receipt line one somebody set (an override, or another cost under `free`), not the order's? */
+function costSetByHand(line: LineRow, poLine: PoLineRow): boolean {
+  if (line.cost_overridden === 1) return true;
+  const rate = line.fx_rate_basis === 'receipt_day' && line.fx_rate !== null ? parseRate(line.fx_rate) : null;
+  return line.unit_cost_rappen !== (rate !== null ? convertMinor(poLineUnitPriceRappen(poLine), rate) : poLineBaseUnitCostRappen(poLine));
+}
+
+/**
+ * What a drafted receipt line is worth once `received` of its order line arrived before it. The draft wrote its own guess
+ * down; the preview and the post ask again, because another delivery of the same line may have been posted since.
+ */
+function valueOnReceipt(line: LineRow, poLine: PoLineRow, received: number): number {
+  if (line.value_rappen === null || costSetByHand(line, poLine)) return receiptLineValue(line);
+  return receiptValueOf(poLine, line.qty, { cost: line.unit_cost_rappen, overridden: false, fxRate: line.fx_rate, basis: line.fx_rate_basis }, false, received);
 }
 
 interface ReceiptCost {
@@ -587,11 +625,8 @@ function overQuantityRefusal(qty: number, ceiling: number | null, cfg: ReceiptCo
 function nextNumber(ctx: WorkspaceContext, now: string): string {
   const year = bookYearOf(ctx, now);
   const prefix = `GR-${year}-`;
-  const row = ctx.store.db
-    .prepare('SELECT number FROM goods_receipt_doc WHERE workspace_id = ? AND number LIKE ? ORDER BY number DESC LIMIT 1')
-    .get(ctx.workspaceId, `${prefix}%`) as { number: string } | undefined;
-  const last = row === undefined ? 0 : Number.parseInt(row.number.slice(prefix.length), 10);
-  return `${prefix}${String(last + 1).padStart(4, '0')}`;
+  // K0 fix-number-max: the numeric maximum of the sequence part, never the text order (GR-2026-9999 < GR-2026-10000).
+  return nextInSeries(ctx, 'goods_receipt_doc', prefix);
 }
 
 /**
@@ -712,7 +747,6 @@ function requireKey(idempotencyKey: unknown): Result | undefined {
   return undefined;
 }
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 // --- goods_receipt_create ----------------------------------------------------------------------
 
@@ -783,12 +817,14 @@ export function goodsReceiptCreateAt(ctx: WorkspaceContext, input: GoodsReceiptC
     }
     // D236 W3PO hook (ek-blanket): an agreement is only called off, never received.
     if (poKindOf(po) === 'blanket') return err('blanket_not_receivable', { poId: po.id });
+    const held = poHoldRefusal(ctx, po, 'receive');
+    if (held !== null) return held;
 
     const receivedAt = typeof input.receivedAt === 'string' ? input.receivedAt.slice(0, 10) : '';
-    if (!DATE_RE.test(receivedAt)) return err('invalid_input', { field: 'receivedAt' });
+    if (!isCalendarDate(receivedAt)) return err('invalid_input', { field: 'receivedAt' });
     const expectedAt =
       typeof input.expectedAt === 'string' && input.expectedAt.length > 0 ? input.expectedAt.slice(0, 10) : null;
-    if (expectedAt !== null && !DATE_RE.test(expectedAt)) return err('invalid_input', { field: 'expectedAt' });
+    if (expectedAt !== null && !isCalendarDate(expectedAt)) return err('invalid_input', { field: 'expectedAt' });
 
     // §H-PERIOD (d): the period the receipt BELONGS to, checked from the document's own date.
     const periodOpen = ctx.periods.assertOpen(receivedAt);
@@ -805,6 +841,8 @@ export function goodsReceiptCreateAt(ctx: WorkspaceContext, input: GoodsReceiptC
       if (other === undefined) return poNotFound(id);
       if (other.status !== 'sent' && other.status !== 'received') return err('invalid_transition', { poId: other.id, status: other.status });
       if (poKindOf(other) === 'blanket') return err('blanket_not_receivable', { poId: other.id });
+      const otherHeld = poHoldRefusal(ctx, other, 'receive');
+      if (otherHeld !== null) return otherHeld;
       if (other.supplier_contact_id !== po.supplier_contact_id) {
         return err('supplier_mismatch', { poId: other.id, supplierContactId: other.supplier_contact_id, expected: po.supplier_contact_id });
       }
@@ -884,7 +922,7 @@ function detailOf(ctx: WorkspaceContext, grId: string): Record<string, unknown> 
       ...mapDoc(doc),
       // D236 (ek-gr-multi-po): every order the receipt carries, the header order first.
       poIds: docPoIds(ctx, doc),
-      lines: readDocLines(ctx, grId).map(mapLine),
+      lines: readDocLines(ctx, grId).map((l) => mapLine(ctx, l)),
       events: readEvents(ctx, grId),
     },
   };
@@ -1022,7 +1060,21 @@ export function goodsReceiptUpsertLines(ctx: WorkspaceContext, input: GoodsRecei
         if (!locationExists(ctx, op.locationId)) return err('invalid_reference', { locationId: op.locationId });
         locationId = op.locationId;
       } else {
-        locationId = doc.default_location_id;
+        // D00 G3 (use-site, US-D00.45): the receipt's warehouse row of the item names its standard bin while
+        // `items.site_records` is on; off, or no bin: the receipt's default location, exactly as before.
+        const lineItem = typeof op.poLineId === 'string' ? poLines.get(op.poLineId)?.item_id : undefined;
+        // D354 buy-places: a line of the order with a place of its own arrives there, not at the receipt's.
+        const ordered = poLines.get((op.op === 'change' && typeof op.lineId === 'string' ? existing.get(op.lineId)?.po_line_id : op.poLineId) ?? '');
+        const own = ordered === undefined ? null : placeOf(ordered);
+        const standing = op.op === 'change' && own !== null && typeof op.lineId === 'string' ? (existing.get(op.lineId)?.location_id ?? null) : null;
+        // Its place is archived since: where the goods are is said, never guessed.
+        if (standing === null && own !== null && !locationExists(ctx, own)) return err('line_place_differs', { poLineId: ordered?.id, orderedLocationId: own, locationId: null, reason: 'archived' });
+        // Another quantity on a line already received somewhere: it stays there.
+        locationId = standing !== null
+          ? standing
+          : own !== null
+            ? (siteBinFor(ctx, ordered?.item_id, { locationId: own }) ?? own)
+            : (siteBinFor(ctx, lineItem, { locationId: doc.default_location_id }) ?? doc.default_location_id);
       }
 
       // The J01 references get the same treatment as the location, and for the same two reasons: an
@@ -1045,11 +1097,7 @@ export function goodsReceiptUpsertLines(ctx: WorkspaceContext, input: GoodsRecei
           fxRate: line.fx_rate,
           basis: line.fx_rate_basis,
           // A cost set by hand (an override, or a different cost under `free`): the stored value is qty x that cost.
-          explicit:
-            line.cost_overridden === 1 ||
-            (line.value_rappen !== null &&
-              line.value_rappen === line.qty * line.unit_cost_rappen &&
-              line.value_rappen !== receiptValueOf(linePo, line.qty, { cost: line.unit_cost_rappen, overridden: false, fxRate: line.fx_rate, basis: line.fx_rate_basis })),
+          explicit: costSetByHand(line, linePo),
         });
         if ('ok' in cost) return cost;
         ctx.store.db
@@ -1070,7 +1118,7 @@ export function goodsReceiptUpsertLines(ctx: WorkspaceContext, input: GoodsRecei
             cost.fxRate,
             cost.basis,
             cost.overridden ? 1 : 0,
-            receiptValueOf(linePo, op.qty, cost, cost.explicit === true),
+            receiptValueOf(linePo, op.qty, cost, cost.explicit === true, linePo.received_qty),
             ctx.workspaceId,
             line.id,
           );
@@ -1117,7 +1165,7 @@ export function goodsReceiptUpsertLines(ctx: WorkspaceContext, input: GoodsRecei
           cost.fxRate,
           cost.basis,
           cost.overridden ? 1 : 0,
-          receiptValueOf(poLine, op.qty, cost, cost.explicit === true),
+          receiptValueOf(poLine, op.qty, cost, cost.explicit === true, poLine.received_qty),
         );
       nextLineNo += 1;
       recordEvent(ctx, doc.id, id, 'line_changed', 'add');
@@ -1164,7 +1212,7 @@ export function goodsReceiptPreview(ctx: WorkspaceContext, input: { grId?: strin
   // that stayed `postable:true` through it was lying about exactly the guard invariant (d) exists
   // to hold.
   const periodOpen = ctx.periods.assertOpen(doc.received_at);
-  const documentIssues: string[] = periodOpen.ok ? [] : ['period_locked'];
+  const documentIssues: string[] = periodOpen.ok || doc.status !== 'draft' ? [] : ['period_locked'];
   // Same order as `readDocLines` gives `recogniseLines` (line_no, id), which is what makes the
   // cumulative tally below mirror the transaction rather than merely approximate it.
   const lines = readDocLines(ctx, doc.id);
@@ -1174,6 +1222,18 @@ export function goodsReceiptPreview(ctx: WorkspaceContext, input: { grId?: strin
   const rows = lines.map((line) => {
     const poLine = poLines.get(line.po_line_id);
     const ordered = poLine?.qty ?? 0;
+    // A line that is booked stands in the order's received quantity already, and one of a receipt nobody will post never
+    // gets there: neither is judged against the open quantity again (4 of 4 that arrived are not 4 too many).
+    if (line.recognised_at !== null || doc.status === 'cancelled' || doc.status === 'reversed') {
+      const received = poLine?.received_qty ?? 0;
+      if (RECOGNISED_INSPECTION_STATUSES.includes(line.inspection_status)) valueRappen += receiptLineValue(line);
+      return {
+        lineId: line.id, poLineId: line.po_line_id, itemId: line.item_id, description: line.description,
+        ordered, alreadyReceived: received, open: Math.max(ordered - received, 0), ceiling: null, proposed: line.qty, resultingReceived: received,
+        unitCostRappen: line.unit_cost_rappen, inspectionStatus: line.inspection_status, movesStock: false,
+        overReceipt: line.over_receipt_qty > 0, overReceiptQty: line.over_receipt_qty, issues: [],
+      };
+    }
     // What the order will have received by the time the post reaches THIS line: what is stored, plus
     // what the earlier lines of this same receipt have already taken off the same order line.
     const alreadyReceived = (poLine?.received_qty ?? 0) + (consumed.get(line.po_line_id) ?? 0);
@@ -1190,10 +1250,25 @@ export function goodsReceiptPreview(ctx: WorkspaceContext, input: { grId?: strin
     // identifier, or one naming a lot/serial that belongs to a different item. Predicted here so
     // Studio can say WHY Post is unavailable; decided for real by J02 at post.
     if (recognises && stocked && item !== undefined) {
-      const trackingIssue = previewTrackingIssue(ctx, item, line.lot_id, line.serial_id, line.qty);
+      const trackingIssue = previewTrackingIssue(ctx, item, line.lot_id, line.serial_id, poLine === undefined ? line.qty : stockQtyOf(ctx, poLine.id, line.qty, 0).qty);
       if (trackingIssue !== undefined) issues.push(trackingIssue);
     }
-    if (recognises) valueRappen += receiptLineValue(line);
+    // D299: the site rule the post's movement meets (a `not_kept` warehouse, a `refuse` purchase block), asked of the
+    // same chokepoint with no override ask, so it reads and writes nothing (no audit row). A drop-ship line moves no
+    // stock. The post may still pass with the audited override (`overrideBlock`) where `items.blocks.override` is on.
+    let siteBlock: { code: string; itemId: string; warehouseId: string | null; locationId: string; overrideAskable: boolean } | null = null;
+    if (recognises && stocked && poLine !== undefined && line.location_id !== null && !dropshipLineOf(ctx, poLine.id).dropship) {
+      const site = decideSiteMovement(ctx, { itemId: line.item_id as string, locationId: line.location_id, qty: line.qty, reversesMovementId: null });
+      if ('refusal' in site) {
+        const r = site.refusal as { error?: string; warehouseId?: string };
+        const code = r.error ?? 'item_not_kept_here';
+        issues.push(code);
+        // The offer follows the caller's own right (critic INFO): `assert` only reads, it writes no audit row.
+        const mode = getSetting<string>(ctx, 'items.blocks.override');
+        siteBlock = { code, itemId: line.item_id as string, warehouseId: r.warehouseId ?? null, locationId: line.location_id, overrideAskable: (mode === 'by_right' || mode === 'by_right_reason') && ctx.capabilities.assert('override_item_block').ok };
+      }
+    }
+    if (recognises) valueRappen += poLine === undefined ? receiptLineValue(line) : valueOnReceipt(line, poLine, alreadyReceived);
     // An over-delivery WITHIN the policy is not an issue: it posts, and it is recorded. `issues` is
     // reserved for what the post would actually refuse, so a Studio that greys out Post on a
     // non-empty `issues` stays correct without knowing the policy.
@@ -1222,6 +1297,8 @@ export function goodsReceiptPreview(ctx: WorkspaceContext, input: { grId?: strin
       overReceipt: overQty > 0,
       overReceiptQty: overQty,
       issues,
+      // D299: the refusing site of this line; absent when none refuses (keys off, no rule: the answer of today, D278).
+      ...(siteBlock !== null ? { siteBlock } : {}),
     };
   });
 
@@ -1264,6 +1341,8 @@ function recogniseLines(
   doc: DocRow,
   lines: LineRow[],
   label: string,
+  // D299 rule 1b: the person's override ask for a receipt into a refusing site (not kept, purchase block refuse).
+  ask: { overrideBlock?: boolean | null | undefined; overrideReason?: string | null | undefined } = {},
 ): { failure: Result } | { overQty: number } {
   if (lines.length === 0) return { overQty: 0 };
   const cfg = readReceiptConfig(ctx);
@@ -1310,6 +1389,7 @@ function recogniseLines(
     }
     const overQty = Math.max(line.qty - open, 0);
     overTotal += overQty;
+    const value = valueOnReceipt(line, poLine, poLine.received_qty);
 
     const item = readItemStock(ctx, line.item_id);
     let movementId: string | null = null;
@@ -1330,7 +1410,7 @@ function recogniseLines(
         unitCostMinor: stock.unitCostRappen,
         // ek-ch-unit-precision: the line's exact CHF value, so J03 values the stock at it and not at qty x a
         // whole-Rappen unit cost (10'000 at CHF 0.1235 is 123'500, not 120'000; a purchase factor rounds the same way).
-        totalCostMinor: receiptLineValue(line),
+        totalCostMinor: value,
         // (d): the document's own date, never "now" and never a caller-supplied one.
         effectiveDate: doc.received_at,
         lotId: line.lot_id,
@@ -1339,7 +1419,11 @@ function recogniseLines(
         sourceDocumentId: doc.id,
         description: `${doc.number} ${line.description ?? ''}`.trim(),
         idempotencyKey: `gr:${line.id}:receipt`,
-      });
+        overrideBlock: ask.overrideBlock ?? null,
+        overrideReason: ask.overrideReason ?? null,
+      },
+      // The post refuses a day that does not exist itself; a line released later joins its receipt on the day it carries.
+      { storedDay: true });
       if (!moved.ok) return fail(moved);
       movementId = ((moved as unknown as { movement: { id: string } }).movement.id ?? null) as string | null;
     }
@@ -1348,15 +1432,17 @@ function recogniseLines(
     ctx.store.db
       .prepare('UPDATE po_line SET received_qty = received_qty + ? WHERE workspace_id = ? AND id = ?')
       .run(line.qty, ctx.workspaceId, poLine.id);
+    // US-J01.22: now the order line and the sales line both say what came, so the lots named for the customer can follow.
+    if (drop.dropship && drop.soLineId !== null) directDeliveryChanged(ctx, poLine.po_id, [drop.soLineId]);
     ctx.store.db
       .prepare(
         `UPDATE goods_receipt_doc_line
             SET movement_id = ?, trail_line_id = ?, recognised_at = ?, over_receipt_qty = ?,
-                tax_code = ?, po_version_no = ?,
+                tax_code = ?, po_version_no = ?, value_rappen = CASE WHEN value_rappen IS NULL THEN NULL ELSE ? END,
                 inspection_status = CASE WHEN inspection_status = 'pending' THEN 'accepted' ELSE inspection_status END
           WHERE workspace_id = ? AND id = ?`,
       )
-      .run(movementId, trailLineId, now, overQty, poLine.tax_code, versionOf(poLine.po_id), ctx.workspaceId, line.id);
+      .run(movementId, trailLineId, now, overQty, poLine.tax_code, versionOf(poLine.po_id), value, ctx.workspaceId, line.id);
 
     // The exception is a STORED, QUERYABLE fact, not a warning that scrolls past: the quantity on
     // the line, the flag on the header (which `goods_receipt_list` filters on and the Studio badges),
@@ -1438,10 +1524,8 @@ function syncPoStatus(ctx: WorkspaceContext, poId: string): void {
   const fullyReceived = lines.every((l) => l.received_qty >= l.qty);
   const target = po.status === 'sent' && fullyReceived ? 'received' : po.status === 'received' && !fullyReceived ? 'sent' : undefined;
   if (target === undefined) return;
-  if (!isPoTransitionAllowed(po.status, target)) return;
-  ctx.store.db
-    .prepare('UPDATE purchase_order SET status = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-    .run(target, ctx.clock.now(), ctx.workspaceId, poId);
+  // K0 fix-po-edges: the table check and the guarded write live in one helper.
+  tryMovePoStatus(ctx, { poId, from: po.status, to: target });
 }
 
 // --- goods_receipt_post ------------------------------------------------------------------------
@@ -1459,6 +1543,9 @@ export interface GoodsReceiptPostInput extends GoodsReceiptSimpleInput {
    */
   rest?: string;
   reason?: string;
+  /** D299 rule 1b: override a refusing site (not kept, purchase block refuse) for this receipt once, with a reason. */
+  overrideBlock?: boolean | null;
+  overrideReason?: string | null;
 }
 
 /**
@@ -1483,6 +1570,8 @@ export function goodsReceiptPost(ctx: WorkspaceContext, input: GoodsReceiptPostI
     if (doc === undefined) return err('not_found', { grId: input.grId });
     // Row-level double-post guard, independent of the idempotency key (invariant a).
     if (doc.status !== 'draft') return err('invalid_transition', { grId: doc.id, status: doc.status });
+    // A draft from before the check: nothing is booked on a day that does not exist. The draft is cancelled and opened anew.
+    if (!isCalendarDate(doc.received_at)) return err('invalid_input', { field: 'receivedAt', grId: doc.id, reason: 'not_a_day' });
 
     const periodOpen = ctx.periods.assertOpen(doc.received_at);
     if (!periodOpen.ok) return periodOpen;
@@ -1490,18 +1579,21 @@ export function goodsReceiptPost(ctx: WorkspaceContext, input: GoodsReceiptPostI
     const lines = readDocLines(ctx, doc.id);
     if (lines.length === 0) return err('invalid_input', { field: 'lines', grId: doc.id });
 
+    // D353: an order held after this receipt was opened. A delivery already posted keeps its inspection steps.
+    for (const poId of docPoIds(ctx, doc)) {
+      const held = poHoldRefusal(ctx, readPo(ctx, poId), 'receive');
+      if (held !== null) return held;
+    }
+
     const statusBefore = poStatuses(ctx, doc);
     const recognise = lines.filter((l) => RECOGNISED_INSPECTION_STATUSES.includes(l.inspection_status));
-    const recognised = recogniseLines(ctx, doc, recognise, 'Wareneingang');
+    const recognised = recogniseLines(ctx, doc, recognise, 'Wareneingang', { overrideBlock: input.overrideBlock, overrideReason: input.overrideReason });
     if ('failure' in recognised) return recognised.failure;
     followReceiptItemCost(ctx, recognise);
 
     const now = ctx.clock.now();
-    ctx.store.db
-      .prepare(
-        "UPDATE goods_receipt_doc SET status = 'posted', posted_at = ?, posted_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?",
-      )
-      .run(now, ctx.actor, now, ctx.workspaceId, doc.id);
+    // K6: the post through the one status door (`draft -> posted`).
+    moveStatus(ctx, { family: 'goods_receipt', id: doc.id, from: doc.status, to: 'posted', set: { posted_at: now, posted_by: ctx.actor, updated_at: now } });
     recordEvent(ctx, doc.id, null, 'posted', null);
 
     // D236 (ek-gr-short): close the rest in the SAME transaction, so "posted and the rest waived" is one act. A
@@ -1538,6 +1630,9 @@ export interface GoodsReceiptLineDecisionInput {
   lineIds?: string[];
   reason?: string;
   idempotencyKey?: string;
+  /** D299 rule 1b (accept only): override a refusing site for the accepted lines once, with a reason. */
+  overrideBlock?: boolean | null;
+  overrideReason?: string | null;
 }
 
 type Selection = { ok: true; lines: LineRow[] } | { ok: false; rejection: Result };
@@ -1585,7 +1680,7 @@ export function goodsReceiptAcceptLines(ctx: WorkspaceContext, input: GoodsRecei
     if (!selected.ok) return selected.rejection;
 
     const statusBefore = poStatuses(ctx, doc);
-    const recognised = recogniseLines(ctx, doc, selected.lines, 'Wareneingang Freigabe');
+    const recognised = recogniseLines(ctx, doc, selected.lines, 'Wareneingang Freigabe', { overrideBlock: input.overrideBlock, overrideReason: input.overrideReason });
     if ('failure' in recognised) return recognised.failure;
     followReceiptItemCost(ctx, selected.lines);
     for (const line of selected.lines) recordEvent(ctx, doc.id, line.id, 'accepted', input.reason ?? null);
@@ -1662,6 +1757,8 @@ export interface GoodsReceiptReverseInput {
 export function goodsReceiptReverse(ctx: WorkspaceContext, input: GoodsReceiptReverseInput): Result {
   const capable = ctx.capabilities.assert(WRITE_CAP);
   if (!capable.ok) return capable;
+  const mayNotCancel = cancelRefused(ctx);
+  if (mayNotCancel !== null) return mayNotCancel;
   const keyErr = requireKey(input.idempotencyKey);
   if (keyErr !== undefined) return keyErr;
   // D204: no reason is required; the append-only event keeps who and when, and a given reason.
@@ -1718,7 +1815,7 @@ export function goodsReceiptReverse(ctx: WorkspaceContext, input: GoodsReceiptRe
           sourceDocumentId: doc.id,
           description: `Storno ${doc.number}`,
           idempotencyKey: `gr:${line.id}:reversal`,
-        });
+        }, { storedDay: true });
         if (!moved.ok) return moved;
         reversalMovementId = ((moved as unknown as { movement: { id: string } }).movement.id ?? null) as string | null;
       }
@@ -1730,6 +1827,8 @@ export function goodsReceiptReverse(ctx: WorkspaceContext, input: GoodsReceiptRe
           'UPDATE po_line SET received_qty = MAX(received_qty - ?, 0) WHERE workspace_id = ? AND id = ?',
         )
         .run(line.qty, ctx.workspaceId, line.po_line_id);
+      const drop = dropshipLineOf(ctx, line.po_line_id);
+      if (drop.dropship && drop.soLineId !== null) directDeliveryChanged(ctx, line.po_id, [drop.soLineId]);
       ctx.store.db
         .prepare(
           'UPDATE goods_receipt_doc_line SET reversal_movement_id = ?, reversal_trail_line_id = ? WHERE workspace_id = ? AND id = ?',
@@ -1742,11 +1841,8 @@ export function goodsReceiptReverse(ctx: WorkspaceContext, input: GoodsReceiptRe
     // the product may be left claiming a quantity the lines no longer carry.
     for (const poId of docPoIds(ctx, doc)) syncPoStatus(ctx, poId);
 
-    ctx.store.db
-      .prepare(
-        "UPDATE goods_receipt_doc SET status = 'reversed', reversed_at = ?, reversed_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?",
-      )
-      .run(now, ctx.actor, now, ctx.workspaceId, doc.id);
+    // K6: the reversal through the one status door (`posted -> reversed`).
+    moveStatus(ctx, { family: 'goods_receipt', id: doc.id, from: doc.status, to: 'reversed', set: { reversed_at: now, reversed_by: ctx.actor, updated_at: now } });
     recordEvent(ctx, doc.id, null, 'reversed', reason);
     // D236 (ek-agent-events): `goods_receipt.reversed` keys on `reversedGrId`.
     return ok({ ...detailOf(ctx, doc.id), reversedGrId: doc.id });
@@ -1775,11 +1871,8 @@ export function goodsReceiptCancel(ctx: WorkspaceContext, input: GoodsReceiptCan
     if (doc === undefined) return err('not_found', { grId: input.grId });
     if (doc.status !== 'draft') return err('invalid_transition', { grId: doc.id, status: doc.status });
     const now = ctx.clock.now();
-    ctx.store.db
-      .prepare(
-        "UPDATE goods_receipt_doc SET status = 'cancelled', cancelled_at = ?, cancel_reason = ?, updated_at = ? WHERE workspace_id = ? AND id = ?",
-      )
-      .run(now, input.reason ?? null, now, ctx.workspaceId, doc.id);
+    // K6: the cancel through the one status door (`draft -> cancelled`).
+    moveStatus(ctx, { family: 'goods_receipt', id: doc.id, from: doc.status, to: 'cancelled', set: { cancelled_at: now, cancel_reason: input.reason ?? null, updated_at: now } });
     recordEvent(ctx, doc.id, null, 'cancelled', input.reason ?? null);
     return ok(detailOf(ctx, doc.id));
   };
@@ -1978,7 +2071,7 @@ export function goodsReceiptLinesForMatch(ctx: WorkspaceContext, input: { poLine
 
   return ok({
     lines: rows.map((r) => ({
-      ...mapLine(r),
+      ...mapLine(ctx, r),
       grNumber: r.gr_number,
       receivedAt: r.received_at,
       openQty: r.qty - r.billed_qty,
@@ -2023,23 +2116,29 @@ export function goodsReceiptSetConfig(ctx: WorkspaceContext, input: GoodsReceipt
   // screen. It no longer writes `goods_receipt_config`.
   const mode: OverReceiptMode = input.allowOverReceipt !== true ? 'refuse' : pct === null ? 'accept_flag' : 'cap';
   const key = input.idempotencyKey as string;
-  return runTx(ctx, 'goods_receipt_set_config', key, () => {
-    // The legacy row of this workspace is superseded by the choice made now (it would shadow a choice of the
-    // default, which `settings_set` stores no row for).
-    ctx.store.db.prepare('DELETE FROM goods_receipt_config WHERE workspace_id = ?').run(ctx.workspaceId);
-    const setMode = ctx.store.innerWrite('goods_receipt_set_config', () =>
-      settingsSet(ctx, { key: OVER_RECEIPT_KEY, value: mode, idempotencyKey: `${key}#mode` }),
+  // G24 K1 (K1C-5): ONE verb call is ONE change set of the configuration ledger, so a revert takes the whole act
+  // back; and a refusal of the second write rolls the first back with it (configWriteTx).
+  return runTx(ctx, 'goods_receipt_set_config', key, () =>
+    configWriteTx(ctx, () => inOneChangeSet(ctx, () => setReceiptConfigInTx(ctx, key, mode, pct))),
+  );
+}
+
+function setReceiptConfigInTx(ctx: WorkspaceContext, key: string, mode: OverReceiptMode, pct: number | null): Result {
+  // The legacy row of this workspace is superseded by the choice made now (it would shadow a choice of the
+  // default, which `settings_set` stores no row for).
+  ctx.store.db.prepare('DELETE FROM goods_receipt_config WHERE workspace_id = ?').run(ctx.workspaceId);
+  const setMode = ctx.store.innerWrite('goods_receipt_set_config', () =>
+    settingsSet(ctx, { key: OVER_RECEIPT_KEY, value: mode, idempotencyKey: `${key}#mode` }),
+  );
+  if (!setMode.ok) return setMode;
+  if (pct !== null) {
+    const setPct = ctx.store.innerWrite('goods_receipt_set_config', () =>
+      settingsSet(ctx, { key: OVER_RECEIPT_PCT_KEY, value: pct, idempotencyKey: `${key}#pct` }),
     );
-    if (!setMode.ok) return setMode;
-    if (pct !== null) {
-      const setPct = ctx.store.innerWrite('goods_receipt_set_config', () =>
-        settingsSet(ctx, { key: OVER_RECEIPT_PCT_KEY, value: pct, idempotencyKey: `${key}#pct` }),
-      );
-      if (!setPct.ok) return setPct;
-    }
-    const cfg = readReceiptConfig(ctx);
-    return ok({ allowOverReceipt: cfg.allowOverReceipt, overReceiptPct: cfg.overReceiptPct, overReceiptMode: cfg.mode });
-  });
+    if (!setPct.ok) return setPct;
+  }
+  const cfg = readReceiptConfig(ctx);
+  return ok({ allowOverReceipt: cfg.allowOverReceipt, overReceiptPct: cfg.overReceiptPct, overReceiptMode: cfg.mode });
 }
 
 // --- A55 seam (supplier returns, D236 ek-ret-doc / ek-ret-replace) ------------------------------------------------
@@ -2090,6 +2189,9 @@ export function supplierReturnAdjustReceived(ctx: WorkspaceContext, input: Suppl
   ctx.store.db
     .prepare('UPDATE po_line SET received_qty = received_qty + ? WHERE workspace_id = ? AND id = ?')
     .run(input.qty, ctx.workspaceId, line.po_line_id);
+  // US-J01.22: the supplier owes the customer more, or less again, also while the order keeps its status.
+  const drop = dropshipLineOf(ctx, line.po_line_id);
+  if (drop.dropship && drop.soLineId !== null) directDeliveryChanged(ctx, line.po_id, [drop.soLineId]);
   syncPoStatus(ctx, line.po_id);
   return ok({ trailLineId });
 }

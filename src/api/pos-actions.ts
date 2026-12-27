@@ -18,17 +18,18 @@ import {
   posSalesList,
   posSaleVoid,
 } from '../core/cash/pos/index.js';
+import { POS_GWG, UNIT_QUANTITY } from './nested-schemas.js';
+import { CUSTOMER_REASON } from './customer-standing-inputs.js';
 
 export function posActions(h: CashActionHelpers): ActionDef[] {
   const { ctxAction, ctxSchema, STR, BOOL, INT } = h;
   const NUM = { type: 'number' } as const;
-  const OBJ = { type: 'object' } as const;
   const SALE_LINE = {
     type: 'object',
     properties: {
       itemId: STR,
       description: STR,
-      quantity: NUM,
+      ...UNIT_QUANTITY,
       unitPriceMinor: INT,
       taxCode: STR,
       discountMinor: INT,
@@ -37,12 +38,12 @@ export function posActions(h: CashActionHelpers): ActionDef[] {
     },
   } as const;
   const TENDER = { type: 'object', properties: { tender: STR, amountMinor: INT, voucherNo: STR } } as const;
-  const REFUND_LINE = { type: 'object', properties: { saleLineId: STR, quantity: NUM, description: STR, amountMinor: INT, taxCode: STR } } as const;
+  const REFUND_LINE = { type: 'object', properties: { saleLineId: STR, ...UNIT_QUANTITY, description: STR, amountMinor: INT, taxCode: STR } } as const;
   return [
     ctxAction(
       'pos_sale_post',
       'write:correctable:books',
-      "Ring up a counter sale (Verkauf am Tresen) on a Kasse and book it as ONE balanced entry: revenue per VAT rate (the rate resolved from each line's code and the sale date), the tenders on their accounts (cash on the Kasse, card on the card account, TWINT on its clearing account, a voucher on the voucher liability with its voucherNo), and a frozen till receipt numbered without gaps per Kasse. lines: [{ itemId or description, quantity, unitPriceMinor (gross or net per pos.price_mode; omitted, the item's price), taxCode?, discountMinor or discountPercent? }]; tenders: [{ tender cash|card|twint|voucher, amountMinor, voucherNo? }]; their sum must equal the total, cash may exceed it and the change is returned. Optional: discountMinor or discountPercent on the whole sale (pos.discount), consumption onsite|takeaway (pos.takeaway_toggle), contactId, buyerName and buyerAddress (offered or required above CHF 400), onAccount (the sale becomes an A10 invoice instead of a cash entry), gwg { dealRef, idCopyFileId, beneficialOwnerFileId } above the GwG cash limit. Also the seam a till app or card terminal posts through. In training mode (pos.training_mode) the sale is stored as ÜBUNG and never booked. Off until pos.enabled is on (module_disabled).",
+      "Ring up a counter sale (Verkauf am Tresen) on a Kasse and book it as ONE balanced entry: revenue per VAT rate (the rate resolved from each line's code and the sale date), the tenders on their accounts (cash on the Kasse, card on the card account, TWINT on its clearing account, a voucher on the voucher liability with its voucherNo), and a frozen till receipt numbered without gaps per Kasse. lines: [{ itemId or description, quantity, unitPriceMinor (gross or net per pos.price_mode; omitted, the item's price), taxCode?, discountMinor or discountPercent? }]; tenders: [{ tender cash|card|twint|voucher, amountMinor, voucherNo? }]; their sum must equal the total, cash may exceed it and the change is returned. Optional: discountMinor or discountPercent on the whole sale (pos.discount), consumption onsite|takeaway (pos.takeaway_toggle), contactId, buyerName and buyerAddress (offered or required above CHF 400), onAccount (the sale becomes an A10 invoice instead of a cash entry; the only way to sell a container with a deposit, with taxCode none on its line, else container_not_at_till), gwg { dealRef, idCopyFileId, beneficialOwnerFileId } above the GwG cash limit. Also the seam a till app or card terminal posts through. In training mode (pos.training_mode) the sale is stored as ÜBUNG and never booked. Off until pos.enabled is on (module_disabled).",
       ctxSchema(
         {
           registerId: STR,
@@ -56,7 +57,8 @@ export function posActions(h: CashActionHelpers): ActionDef[] {
           buyerName: STR,
           buyerAddress: STR,
           onAccount: BOOL,
-          gwg: OBJ,
+          gwg: POS_GWG,
+          overrideReason: CUSTOMER_REASON,
           idempotencyKey: STR,
         },
         ['lines', 'idempotencyKey'],

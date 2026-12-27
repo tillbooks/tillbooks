@@ -5,32 +5,24 @@
   "reports": {
     "title": "Reports",
     "loading": "Loading the report",
-    "tablist": "Choose a report",
-    "headerActions": "More exports",
-    "delta": "Δ",
+    "headerActions": "More",
     "account": "Account",
     "total": "Total",
-    "subtotal": "Subtotal",
     "aktiven": "Assets",
     "passiven": "Liabilities and equity",
     "totalAktiven": "Total assets",
     "totalPassiven": "Total liabilities and equity",
-    "reingewinn": "Annual profit",
-    "reinverlust": "Annual loss",
-    "reingewinnOderReinverlust": "Annual profit or annual loss",
     "openingBalance": "Opening balance",
     "closingBalance": "Closing balance",
-    "lineCount": "{n} lines",
     "rowActionsFor": "Open the general ledger for {account}",
     "openEntry": "Open the entry",
-    "noOpening": "No opening",
-    "asOf": "As of",
     "currencyNote": "All amounts in {currency}",
     "tab": {
       "trialBalance": "Trial balance",
       "balanceSheet": "Balance sheet",
       "incomeStatement": "Income statement",
-      "generalLedger": "General ledger"
+      "generalLedger": "General ledger",
+      "own": "My reports"
     },
     "heading": {
       "trialBalance": "Trial balance {from} to {to}",
@@ -40,15 +32,24 @@
     },
     "period": {
       "from": "From",
-      "to": "To"
+      "to": "To",
+      "label": "Period",
+      "quarter": "Quarter {n}, {year}",
+      "quarterShort": "Q{n} {year}",
+      "quarterButton": "Q{n}",
+      "range": "{from} to {to}",
+      "until": "{period} to {date}",
+      "yearBack": "Year back",
+      "yearNext": "Year forward",
+      "locked": "Period locked"
     },
     "compare": {
       "label": "Compare",
-      "none": "none",
+      "none": "No comparison",
       "priorPeriod": "Prior period",
       "priorYear": "Prior year",
-      "columnBalance": "Balance as of {date}",
-      "archive": "Prior system (archive)"
+      "archive": "Prior system (archive)",
+      "archiveShort": "Prior system"
     },
     "picker": {
       "pick": "Choose an account",
@@ -69,8 +70,9 @@
       "ref": "Reference",
       "description": "Description",
       "source": "Source",
-      "name": "Name",
-      "number": "Account"
+      "account": "Account",
+      "position": "Position",
+      "amount": "Amount"
     },
     "source": {
       "close": "Year-end close",
@@ -100,27 +102,23 @@
     "export": {
       "pdf": "Export as PDF",
       "csv": "Export as CSV",
-      "working": "Preparing",
       "needsAccount": "Choose an account first, then you can export the general ledger.",
-      "notArchival": "The PDF is a print file, not a PDF/A.",
-      "archiveCompare": "The prior-system comparative is a screen column; export it without the comparison."
+      "notArchival": "Print file, not a PDF/A",
+      "archiveCompare": "The prior-system comparison is on the screen only. Export without it.",
+      "listPdf": "The list with its columns as a print file",
+      "denied": "You do not have permission to run lists."
     },
     "empty": {
-      "trialBalance": "No entries in this period. Once you post, every account and its balance appears here.",
-      "trialBalanceAction": "Record an entry",
-      "structure": "No entries in this period. The structure still stands, with 0.00 on every position.",
       "structureAction": "Record an entry",
       "ledgerNoMovement": "Nothing moved on this account in this period. The opening and closing balances are above and below.",
       "noAccountPicked": "Choose an account to see every entry on it with a running balance.",
-      "noWorkspaceHint": "Set up a workspace first, then you can run reports."
+      "noWorkspaceHint": "Set up a workspace first, then you can run reports.",
+      "period": "No entries in this period."
     },
     "reconciled": {
       "trial": "Matches the journal",
       "balance": "Assets and liabilities and equity agree, and the journal nets out.",
-      "ledger": "The closing balance matches the journal",
-      "hintLabel": "What the reconciliation checks",
-      "hintTitle": "What was compared",
-      "hintBody": "Two derivations over the same entries were compared: this report's totals and an independent query against the journal. That checks the period boundaries and the coverage. It does not check whether an account sits in the right section."
+      "ledger": "The closing balance matches the journal"
     },
     "mismatch": {
       "title": "This report does not match the journal.",
@@ -131,38 +129,36 @@
       "aktivenEqualPassiven": "Assets and liabilities and equity differ. That is an error in how accounts map to sections, not in your entries.",
       "ledgerNetsToZero": "The journal does not net to zero. That is about the database itself, not about this report.",
       "everyAccountClassifiedOnce": "Not every account landed in exactly one section.",
-      "resultTiesToLedger": "The positions do not sum to the same value as the query by account type."
+      "resultTiesToLedger": "The positions do not sum to the same value as the query by account type.",
+      "chip": "Does not match the journal",
+      "chipOne": "1 account differs",
+      "chipMany": "{n} accounts differ",
+      "flag": "Differs from the journal",
+      "report": "Report",
+      "journal": "Journal",
+      "ledger": "Open the general ledger"
     },
     "balanceSheet": {
-      "coverage": "The sections are groupings over your chart of accounts, not the position names of OR Art. 959a.",
-      "coverageLabel": "What the structure covers",
-      "coverageTitle": "OR Art. 959a and this balance sheet",
-      "coverageHint": "OR Art. 959a requires 24 individually named positions in a fixed order. TILL models the seven top-level groupings and lists your accounts under them by number. With the shipped Kontenrahmen KMU that gives the right order. If you renumber your accounts the order no longer holds, and no reconciliation check detects it."
-    },
-    "computedEquity": {
-      "label": "Why these positions have no account",
-      "title": "Computed positions",
-      "hint": "These two positions are computed from the result, they are not posted to an account. That is why there is nothing to open here."
+      "structure": "Seven top-level groups with your accounts under them by number. The individual positions of the law are not named."
     },
     "incomeStatement": {
-      "signNote": "Every position is shown as its contribution to profit: income positive, expense negative.",
-      "closedYearLabel": "The closing entry and this statement",
-      "closedYearTitle": "A closed year",
-      "closedYearHint": "The year-end closing entry is excluded here and included on the balance sheet. So a closed year shows its real result here and the same result inside equity there."
+      "structure": "Every line is a contribution to the profit: income positive, expense negative. Closing entries are left out."
     },
     "generalLedger": {
-      "naturalSideLabel": "The sign on this account",
       "naturalSideTitle": "Debit or credit",
       "naturalSide": {
         "debit": "This account normally sits on the debit side.",
         "credit": "This account normally sits on the credit side, so the balance is negative here and positive on the balance sheet."
       },
       "signFromStatement": "The general ledger shows the balance the way the journal holds it. The income statement inverts the sign, because every position there is shown as its contribution to profit.",
-      "closedYearNote": "This period contains a year-end closing entry. It appears here and not in the income statement, so the closing balance can be zero even though the account moved during the year."
+      "closedYearNote": "This period contains a year-end closing entry. It appears here and not in the income statement, so the closing balance can be zero even though the account moved during the year.",
+      "closeLeftOut": "The closing entry of {date} is left out here.",
+      "priorYears": "Earlier years still open hold {amount} on this account. They do not count here."
     },
     "trialBalance": {
-      "totalsLabel": "Why this reads zero",
       "totalsTitle": "Opening and balance in the total row",
+      "wholeTotal": "Total of the whole trial balance ({shown} of {total} accounts shown)",
+      "classPart": "{shown} of {total} shown",
       "totalsNetToZero": "A book that adds up nets to zero in the opening and balance columns. Anything other than 0.00 there means something is wrong."
     },
     "kmuClass": {
@@ -180,23 +176,174 @@
       "accountNotFound": "This account is no longer in your chart. Choose another one.",
       "export": "The file could not be created. Nothing was downloaded.",
       "exportRetry": "Try again",
-      "permissionDenied": "You do not have permission to view reports.",
-      "accountList": "The accounts could not be loaded."
+      "accountList": "The accounts could not be loaded.",
+      "bookings": "The entries could not be loaded.",
+      "shelf": "Your reports could not be loaded.",
+      "act": "That did not work. Nothing was changed.",
+      "saveDenied": "You do not have permission to save reports.",
+      "retention": "This report has kept runs (OR 958f). It can only be deleted once the period has passed.",
+      "savedMissing": "This saved report no longer exists.",
+      "sourceUnavailable": "This data source is not available in your workspace.",
+      "changedMeanwhile": "The report has been changed again since. The history takes you back to any state."
     },
     "comparative": {
       "prior": "Prior system {system}, {from} to {to}",
       "noData": "No data in the archive for this window",
-      "partialPeriod": "Window only partially covered by the archive"
+      "partialPeriod": "Window only partially covered by the archive",
+      "only": "Prior system only",
+      "onlyTip": "Accounts without a line in this report: {accounts}",
+      "unassigned": "Without a mapped account",
+      "unassignedTip": "The archive holds bookings on accounts that are mapped to none here"
     },
-    "cite": {
-      "citeLabel": "Legal basis for {section}",
-      "citeBody": "This position follows the statutory structure."
+    "difference": "Difference",
+    "differenceTo": "Difference to {what}:",
+    "booking": "Entry",
+    "earlier": "{n} earlier entries",
+    "earlierOne": "1 earlier entry",
+    "balanceOn": "Balance on {date}",
+    "noBookings": "No entries",
+    "noAccounts": "No accounts",
+    "bookingCount": "{n} entries",
+    "bookingCountOne": "1 entry",
+    "shelf": {
+      "label": "Choose a report",
+      "fixed": "Statements",
+      "own": "My reports",
+      "newList": "New list"
+    },
+    "computed": {
+      "year": {
+        "profit": "Annual profit",
+        "loss": "Annual loss",
+        "zero": "Annual profit or annual loss"
+      },
+      "carried": {
+        "profit": "Profit carried forward, computed",
+        "loss": "Loss carried forward, computed",
+        "zero": "Profit or loss carried forward, computed"
+      },
+      "yearTip": "Computed, not an account. Opens the income statement.",
+      "carriedTip": "Computed, not an account."
+    },
+    "result": {
+      "profit": "Profit",
+      "loss": "Loss",
+      "zero": "Profit or loss"
+    },
+    "save": {
+      "title": "Keep this report",
+      "period": "Period",
+      "moving": "Always current",
+      "fixed": "Fixed period",
+      "rule": {
+        "current": {
+          "year": "current year",
+          "quarter": "current quarter",
+          "month": "current month"
+        },
+        "last": {
+          "year": "last year",
+          "quarter": "last quarter",
+          "month": "last month"
+        }
+      }
+    },
+    "action": {
+      "schedule": "Schedule",
+      "rename": "Rename",
+      "duplicate": "Duplicate",
+      "delete": "Delete",
+      "history": "History"
+    },
+    "remove": {
+      "title": "Delete “{name}”?",
+      "body": "The report, its schedule and its runs are removed. Your entries stay as they are.",
+      "keep": "Cancel",
+      "act": "Delete report"
+    },
+    "schedule": {
+      "frequency": "Frequency",
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "monthly": "Monthly",
+      "weekdayLabel": "Weekday",
+      "dayOfMonth": "Day of the month",
+      "time": "Time",
+      "recipients": "Recipients",
+      "format": "Format",
+      "cloud": "Noted, sending runs only in the cloud",
+      "remove": "Remove schedule",
+      "invalid": "A schedule is daily, weekly or monthly, on day 1 to 28.",
+      "invalidInput": "Check the recipients: email addresses, separated by commas.",
+      "words": {
+        "daily": "Daily, {at}",
+        "weekly": "Weekly, {weekday}, {at}",
+        "monthly": "Monthly, on day {day}, {at}"
+      },
+      "weekday": {
+        "0": "Sunday",
+        "1": "Monday",
+        "2": "Tuesday",
+        "3": "Wednesday",
+        "4": "Thursday",
+        "5": "Friday",
+        "6": "Saturday"
+      }
+    },
+    "list": {
+      "newName": "{source} (new)",
+      "columns": "Columns",
+      "count": "{n} rows",
+      "countOne": "1 row",
+      "cut": "{n} of {total} rows",
+      "empty": "No data for this list.",
+      "yes": "Yes",
+      "no": "No",
+      "reload": "Reload"
+    },
+    "toast": {
+      "saved": "«{name}» is in your reports",
+      "copied": "Copy created",
+      "deleted": "“{name}” deleted",
+      "file": "{file} downloaded",
+      "undo": "Undo",
+      "changed": "«{name}» changed",
+      "restored": "«{name}» is back at the earlier state"
+    },
+    "own": {
+      "name": "Name",
+      "source": "Source",
+      "empty": "No reports of your own yet.",
+      "hint": "Your statements and lists stand here.",
+      "start": "Open balance sheet"
+    },
+    "name": {
+      "label": "Name of the report",
+      "empty": "A report needs a name."
+    },
+    "history": {
+      "made": "Created",
+      "name": "Name: {name}",
+      "none": "none",
+      "back": "Back to this state",
+      "failed": "The history could not be loaded.",
+      "filters": "Filters"
+    },
+    "kept": {
+      "label": "Stored in the report",
+      "view": "Just looking now",
+      "rule": "Moving period of the report",
+      "from": "Report from",
+      "to": "Report to",
+      "compare": "Comparison in the report",
+      "account": "Account in the report",
+      "back": "Back to the report"
     }
   },
   "help": {
     "Reports": {
-      "title": "Financial statements",
-      "body": "Balance sheet, income statement, trial balance and account sheet, computed from the journal in its statutory structure. Every position carries its legal basis as a citation. The figures stay traceable: clicking a position opens the account sheet showing every entry behind it. The export renders the same computation, so screen and file can never disagree.",
+      "title": "Reports",
+      "body": "The four statements stand on the left, your own reports below them. «Keep this report» puts a statement there with its period and its comparison, always current or for a fixed period. Only the settings are kept, never the figures. Period and comparison on the page are only a view. What a report of your own keeps stands at the top of the period menu and applies at once, and the history takes you back. A line opens the newest entries behind it, and from there its general ledger. The file computes the same as the screen. A schedule is only noted, nothing is sent from here. Kept runs of accounting lists stay ten years.",
       "concepts": [
         "verrechnungssteuer"
       ]

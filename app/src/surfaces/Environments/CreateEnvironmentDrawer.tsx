@@ -12,9 +12,11 @@ import { useClient } from '../../lib/client-context';
 import { useWorkspaceId } from '../../app/workspace';
 import { isErr } from '../../lib/client';
 import { useT } from '../../i18n';
+import { HelpHint } from '../../components/HelpHint';
 import { DetailDrawer } from '../../components/DetailDrawer';
-import { envErrorMessage } from './errors';
-import type { DataPolicy } from './model';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
+import { envErrorText } from './errors';
+import { envName, type DataPolicy } from './model';
 
 interface CreatePlan {
   name: string;
@@ -38,11 +40,14 @@ export function CreateEnvironmentDrawer({
   const workspaceId = useWorkspaceId();
   const nameId = useId();
 
-  const [name, setName] = useState('');
-  const [policy, setPolicy] = useState<DataPolicy>('synthetic');
-  const [seed, setSeed] = useState('');
-  const [codeChannel, setCodeChannel] = useState('');
-  const [runtime, setRuntime] = useState<'local' | 'served'>('local');
+  const kept = useKeptForm(workspaceId, 'environments.environment.new', { onAct: () => setError(null) });
+  const [name, setName] = useKept(kept, 'name', '');
+  const [keptPolicy, setPolicy] = useKept<DataPolicy>(kept, 'policy', 'synthetic');
+  // A draft kept from the time «Kopie» could be chosen here opens on the default, not on a form nobody can send.
+  const policy: DataPolicy = keptPolicy === 'copy' ? 'synthetic' : keptPolicy;
+  const [seed, setSeed] = useKept(kept, 'seed', '');
+  const [codeChannel, setCodeChannel] = useKept(kept, 'codeChannel', '');
+  const [runtime, setRuntime] = useKept<'local' | 'served'>(kept, 'runtime', 'local');
   const [plan, setPlan] = useState<CreatePlan | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,7 +55,7 @@ export function CreateEnvironmentDrawer({
   const trimmed = name.trim();
   const collision = existingNames.includes(trimmed);
   const nameValid = trimmed.length > 0 && !/[\\/]/.test(trimmed) && trimmed !== '.' && trimmed !== '..';
-  const canSubmit = nameValid && !collision && policy !== 'copy' && !busy && workspaceId !== null;
+  const canSubmit = nameValid && !collision && !busy && workspaceId !== null;
 
   function baseInput() {
     return {
@@ -70,8 +75,7 @@ export function CreateEnvironmentDrawer({
     const { body } = await client.call('env_create', baseInput());
     setBusy(false);
     if (isErr(body)) {
-      const { key, params } = envErrorMessage(body);
-      setError(t(key, params));
+      setError(envErrorText(t, body));
       return;
     }
     const p = (body as unknown as { plan?: CreatePlan }).plan;
@@ -81,15 +85,10 @@ export function CreateEnvironmentDrawer({
   async function confirm() {
     setBusy(true);
     setError(null);
-    const { body } = await client.call('env_create', {
-      ...baseInput(),
-      confirmed: true,
-      idempotencyKey: crypto.randomUUID(),
-    });
+    const { body } = await client.call('env_create', { idempotencyKey: kept.key(), ...baseInput(), confirmed: true });
     setBusy(false);
     if (isErr(body)) {
-      const { key, params } = envErrorMessage(body);
-      setError(t(key, params));
+      setError(envErrorText(t, body));
       setPlan(null);
       return;
     }
@@ -102,6 +101,7 @@ export function CreateEnvironmentDrawer({
       title={t('env.create_dialog.title')}
       closeLabel={t('env.create_dialog.cancel')}
       onClose={onClose}
+      {...(plan === null ? { kept } : {})}
       footer={
         <>
           <button type="button" className="btn btn--secondary" onClick={onClose}>
@@ -130,7 +130,7 @@ export function CreateEnvironmentDrawer({
           <Field
             label={t('env.create_dialog.name.label')}
             info={`${t('env.create_dialog.lead')} ${t('env.create_dialog.name.hint')}`}
-            error={collision ? t('env.error.environment_exists', { name: trimmed }) : undefined}
+            error={collision ? t('env.error.environment_exists', { name: envName(t, trimmed) }) : undefined}
           >
             <input
               id={nameId}
@@ -152,11 +152,11 @@ export function CreateEnvironmentDrawer({
               <input type="radio" name="policy" checked={policy === 'live'} onChange={() => setPolicy('live')} />
               {t('env.create_dialog.policy.live')}
             </label>
-            <label className="env-radio env-radio--disabled">
-              <input type="radio" name="policy" checked={policy === 'copy'} onChange={() => setPolicy('copy')} />
-              {t('env.create_dialog.policy.copy')}
-            </label>
-            {policy === 'copy' && <p className="env-field-hint env-field-hint--warn">{t('env.create_dialog.policy.copyNote')}</p>}
+            <div className="env-radio env-radio--disabled">
+              <input type="radio" name="policy" disabled aria-label={t('env.create_dialog.policy.copy')} />
+              <span>{t('env.create_dialog.policy.copy')}</span>
+              <HelpHint label={t('env.create_dialog.policy.copy')} title={t('env.create_dialog.policy.copy')} body={t('env.create_dialog.policy.copyNote')} />
+            </div>
           </fieldset>
 
           {policy === 'synthetic' && (
@@ -190,7 +190,7 @@ export function CreateEnvironmentDrawer({
           </div>
           <div className="env-plan-row">
             <dt>{t('env.create_dialog.plan.policy')}</dt>
-            <dd>{t(`env.policy.${plan.policy}`)}</dd>
+            <dd>{t(`env.create_dialog.policy.${plan.policy}`)}</dd>
           </div>
           {plan.seed !== null && (
             <div className="env-plan-row">

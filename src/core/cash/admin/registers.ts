@@ -26,10 +26,12 @@ import type { WorkspaceContext } from '../../context.js';
 import { ok, err } from '../../result.js';
 import type { Result } from '../../result.js';
 import { isCurrencyCode } from '../../fx/rateMath.js';
+import { cashBalanceAt } from '../book/balance.js';
 import { cashSetting } from '../settings.js';
 import { ensureRegister, isRegisterRejection, listRegisters, resolveRegister } from '../registers.js';
 import type { CashRegister, CashRegisterKind } from '../registers.js';
-import { ensureCashAccount, findAccountByNumber, isAccountRejection } from '../accounts.js';
+import { accountLookingLike } from '../../accounts/number.js';
+import { ensureCashAccount, isAccountRejection } from '../accounts.js';
 
 const NAME_MAX = 80;
 const KINDS: readonly CashRegisterKind[] = ['till', 'safe'];
@@ -81,16 +83,12 @@ export interface RegisterBalance {
 export function registerBalance(ctx: WorkspaceContext, register: CashRegister, asOf?: string): RegisterBalance {
   const row = ctx.store.db
     .prepare(
-      `SELECT COALESCE(SUM(CASE WHEN l.currency = ? THEN l.debit_minor - l.credit_minor ELSE 0 END), 0) AS bal,
-              COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS base
+      `SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS base
          FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
         WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ? ${asOf === undefined ? '' : 'AND e.date <= ?'}`,
     )
-    .get(...[register.currency, ctx.workspaceId, register.ledgerAccountId, ...(asOf === undefined ? [] : [asOf])]) as {
-    bal: number;
-    base: number;
-  };
-  return { balanceMinor: row.bal, baseBalanceMinor: row.base };
+    .get(...[ctx.workspaceId, register.ledgerAccountId, ...(asOf === undefined ? [] : [asOf])]) as { base: number };
+  return { balanceMinor: cashBalanceAt(ctx, register, asOf ?? '9999-12-31'), baseBalanceMinor: row.base };
 }
 
 function needKey(key: unknown): Result | null {
@@ -223,7 +221,7 @@ export function createCashRegister(ctx: WorkspaceContext, input: CreateCashRegis
     } else {
       let free: string | undefined;
       for (let n = FIRST_FURTHER_NUMBER; n <= LAST_FURTHER_NUMBER; n++) {
-        if (findAccountByNumber(ctx, String(n)) === undefined) {
+        if (accountLookingLike(ctx, String(n)) === undefined) {
           free = String(n);
           break;
         }

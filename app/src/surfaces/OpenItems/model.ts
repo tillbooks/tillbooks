@@ -23,6 +23,7 @@ import { bookToday } from '../../lib/bookDay';
  * error state rather than a plausible zero. `CHF 0.00` under a passing reconciliation mark is the
  * one thing this surface must never print.
  */
+import { refundOversOf, type RefundOverCredit } from '../../components/RefundOver';
 
 /** Which way the cash on a row moved. The engine's own field, never re-derived from a sign. */
 export type OpenItemDirection = 'incoming' | 'outgoing';
@@ -54,9 +55,99 @@ export interface OpenItem {
    * and always base-currency (A15 books fees in base only).
    */
   dunningFeeMinor: number;
+  /** A credit note's invoice: the two are one claim while that invoice is open. */
+  creditedDocumentId: string | null;
+  /** An invoice's open credit notes: what is still to be paid is `openMinor` less this. */
+  creditedOpenMinor: number;
+  /** The due day the invoice prints. `dueDate` is the day it counts from, and differs once the customer got more time (US-A16.22). */
+  originalDueDate?: string | null;
+  /** What the customer held back and somebody still follows up (US-A16.23), part of `openMinor`. */
+  heldBackMinor?: number;
+  /** What a payment can still settle on the document, by the engine (`worklist: true`): what a press sends back as `seenOpen`. */
+  payableMinor?: number;
+  /** When it will probably be paid, calculated by the engine; undefined unless asked for (`expectedPay: true`). */
+  expectedPay?: ExpectedPay | null;
+  /** Paid already with a day that has not come yet (`closed.ts`); the ledger holds the invoice until then. */
+  paidAhead?: PaidAhead;
+}
+
+export interface PaidAhead {
+  minor: number;
+  /** The last of its days. */
+  date: string;
+  paymentId: string;
+}
+
+/** The engine's calculated payment day (`src/core/debtors/expectedPay.ts`). */
+export interface ExpectedPay {
+  /** Null when it cannot be said. */
+  date: string | null;
+  /** Days after the due date, negative for a customer who pays early. */
+  delayDays: number | null;
+  source: string | null;
+  samples: number;
+}
+
+/** Where an invoice stands with its reminder letters (`src/core/debtors/worklist.ts`). */
+export interface ReminderState {
+  level: number;
+  on: string | null;
+  drafted: number | null;
+  next: { level: number; from: string } | null;
+}
+
+/** The steps of the work list, most urgent first. Mirrors `WORKLIST_STEPS` in `src/core/debtors/worklist.ts`. */
+export type WorklistStep = 'run' | 'reminded' | 'overdue' | 'credit' | 'upcoming';
+
+export interface WorklistClaim {
+  documentId: string | null;
+  paymentId: string | null;
+  number: string | null;
+  dueDate: string | null;
+  daysOverdue: number;
+  currency: string;
+  dueMinor: number;
+  baseDueMinor: number;
+  runId: string | null;
+  reminder: ReminderState | null;
+}
+
+export interface WorklistCustomer {
+  customerId: string | null;
+  customerName: string | null;
+  claims: WorklistClaim[];
+  dueByCurrency: { currency: string; amountMinor: number }[];
+  /** What stands against the invoices, per currency, never taken off them. Negative: paid out and not matched yet. */
+  credits: { currency: string; amountMinor: number }[];
+  /** Of the credits: received and not assigned. */
+  unassigned: { currency: string; amountMinor: number }[];
+  baseOpenMinor: number;
+  daysOverdue: number;
+  dueDate: string | null;
+  dunningLevel: number;
+  reminder: ReminderState | null;
+  letterRunId: string | null;
+}
+
+export interface WorklistGroup {
+  step: WorklistStep;
+  runId: string | null;
+  runDate: string | null;
+  customers: WorklistCustomer[];
+  baseOpenMinor: number;
 }
 
 /** What `list_open_items` answers with. */
+/** What stands about one customer of the list, beside it (`standing: true`). */
+export interface StandingMark {
+  customerId: string;
+  state: 'active' | 'blocked' | 'inactive' | 'paused';
+  pausedTo: string | null;
+  overLimit: boolean;
+  /** The head office that pays their invoices. */
+  paidBy: string | null;
+}
+
 export interface OpenItemsView {
   asOf: string;
   items: OpenItem[];
@@ -74,6 +165,12 @@ export interface OpenItemsView {
   receivablesBalanceMinor: number;
   reconciled: boolean;
   reconciliationDifferenceMinor: number;
+  /** Only when asked for (`worklist: true`). */
+  worklist: WorklistGroup[] | null;
+  /** The customers something stands about; empty when it was not asked for. */
+  standing: StandingMark[];
+  /** The share of past payments, in percent, every `expectedPay` speaks of; null when it was not asked for. */
+  delayQuantile: number | null;
 }
 
 /** One customer row from `aging_report.byCustomer`, largest debtor first. */
@@ -125,6 +222,26 @@ export interface CustomerBalanceView {
    * credit.
    */
   onAccountMinor: number;
+  /** The one open note on the customer, null while there is none. */
+  followUp: { note: string | null; followUpOn: string | null } | null;
+  /** The reader may not read tasks, so there may be a note this page does not know. */
+  followUpHidden: boolean;
+  /** Only when asked for (`history: true`), newest first. */
+  history: HistoryEntry[] | null;
+  /** US-A14.25: the open credit notes that could not be paid back in full without paying out too much. */
+  creditRefunds: (RefundOverCredit & { documentId: string })[];
+}
+
+/** One line of the «Verlauf» (`src/core/debtors/history.ts`). */
+export interface HistoryEntry {
+  kind: 'reminder' | 'payment' | 'credit';
+  date: string;
+  number: string | null;
+  level: number | null;
+  runId: string | null;
+  paymentId: string | null;
+  amountMinor: number | null;
+  currency: string | null;
 }
 
 /** What `get_aging_bucket_config` answers with. */
@@ -188,6 +305,31 @@ function stringList(value: unknown): string[] | null {
   return out;
 }
 
+/** Undefined for an answer that does not read. */
+function parseExpected(value: unknown): ExpectedPay | null | undefined {
+  if (value === null) return null;
+  if (!isRecord(value)) return undefined;
+  const date = nullableStr(value.date);
+  const source = nullableStr(value.source);
+  const samples = num(value.samples);
+  const delayDays = value.delayDays === null ? null : num(value.delayDays);
+  if (date === undefined || source === undefined || samples === null || (value.delayDays !== null && delayDays === null)) return undefined;
+  return { date, source, samples, delayDays };
+}
+
+function parseReminder(value: unknown): ReminderState | null | undefined {
+  if (value === null) return null;
+  if (!isRecord(value)) return undefined;
+  const level = num(value.level);
+  const on = nullableStr(value.on);
+  const drafted = value.drafted === null ? null : num(value.drafted);
+  if (level === null || on === undefined || (value.drafted !== null && drafted === null)) return undefined;
+  if (value.next === null) return { level, on, drafted, next: null };
+  if (!isRecord(value.next)) return undefined;
+  const [nextLevel, from] = [num(value.next.level), str(value.next.from)];
+  return nextLevel === null || from === null ? undefined : { level, on, drafted, next: { level: nextLevel, from } };
+}
+
 function parseItem(value: unknown): OpenItem | null {
   if (!isRecord(value)) return null;
   const kind = str(value.kind);
@@ -201,6 +343,8 @@ function parseItem(value: unknown): OpenItem | null {
   const daysOverdue = num(value.daysOverdue);
   const dunningLevel = num(value.dunningLevel);
   const dunningFeeMinor = num(value.dunningFeeMinor);
+  const creditedOpenMinor = num(value.creditedOpenMinor);
+  const creditedDocumentId = nullableStr(value.creditedDocumentId);
   const documentId = nullableStr(value.documentId);
   const paymentId = nullableStr(value.paymentId);
   const number = nullableStr(value.number);
@@ -214,13 +358,24 @@ function parseItem(value: unknown): OpenItem | null {
   if (currency === null || bucket === null) return null;
   if (grossMinor === null || paidMinor === null || openMinor === null) return null;
   if (baseOpenMinor === null || daysOverdue === null || dunningLevel === null) return null;
-  if (dunningFeeMinor === null) return null;
+  if (dunningFeeMinor === null || creditedOpenMinor === null || creditedDocumentId === undefined) return null;
   if (typeof value.overdue !== 'boolean') return null;
   if (documentId === undefined || paymentId === undefined || number === undefined) return null;
   if (customerId === undefined || customerName === undefined) return null;
   if (issueDate === undefined || dueDate === undefined) return null;
+  const expectedPay = value.expectedPay === undefined ? undefined : parseExpected(value.expectedPay);
+  if (value.expectedPay !== undefined && expectedPay === undefined) return null;
+  const payableMinor = value.payableMinor === undefined ? undefined : num(value.payableMinor);
+  if (payableMinor === null) return null;
+  const originalDueDate = value.originalDueDate === undefined ? undefined : nullableStr(value.originalDueDate);
+  const heldBackMinor = value.heldBackMinor === undefined ? undefined : num(value.heldBackMinor);
+  if (heldBackMinor === null) return null;
 
   return {
+    ...(originalDueDate === undefined ? {} : { originalDueDate }),
+    ...(heldBackMinor === undefined ? {} : { heldBackMinor }),
+    ...(expectedPay === undefined ? {} : { expectedPay }),
+    ...(payableMinor === undefined ? {} : { payableMinor }),
     kind,
     direction,
     documentId,
@@ -240,6 +395,8 @@ function parseItem(value: unknown): OpenItem | null {
     bucket,
     dunningLevel,
     dunningFeeMinor,
+    creditedDocumentId,
+    creditedOpenMinor,
   };
 }
 
@@ -254,7 +411,77 @@ function parseItems(value: unknown): OpenItem[] | null {
   return out;
 }
 
+const STEPS: ReadonlySet<string> = new Set<WorklistStep>(['run', 'reminded', 'overdue', 'credit', 'upcoming']);
+
+/** Every member through `parse`, or null when one is not the shape the engine promises. */
+function listOf<T>(value: unknown, parse: (raw: Record<string, unknown>) => T | null): T[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: T[] = [];
+  for (const raw of value) {
+    const parsed = isRecord(raw) ? parse(raw) : null;
+    if (parsed === null) return null;
+    out.push(parsed);
+  }
+  return out;
+}
+
+function parseClaim(raw: Record<string, unknown>): WorklistClaim | null {
+  const [documentId, paymentId, number, dueDate] = [raw.documentId, raw.paymentId, raw.number, raw.dueDate].map(nullableStr);
+  const currency = str(raw.currency);
+  const dueMinor = num(raw.dueMinor);
+  const daysOverdue = num(raw.daysOverdue);
+  if (documentId === undefined || paymentId === undefined || number === undefined || dueDate === undefined) return null;
+  const baseDueMinor = num(raw.baseDueMinor);
+  const runId = nullableStr(raw.runId);
+  const reminder = parseReminder(raw.reminder);
+  if (currency === null || dueMinor === null || daysOverdue === null) return null;
+  if (baseDueMinor === null || runId === undefined || reminder === undefined) return null;
+  return { documentId, paymentId, number, dueDate, daysOverdue, currency, dueMinor, baseDueMinor, runId, reminder };
+}
+
+function parseCustomer(raw: Record<string, unknown>): WorklistCustomer | null {
+  const [customerId, customerName, dueDate, letterRunId] = [raw.customerId, raw.customerName, raw.dueDate, raw.letterRunId].map(nullableStr);
+  const claims = listOf(raw.claims, parseClaim);
+  const sums = (of: unknown) =>
+    listOf(of, (sum) => {
+      const currency = str(sum.currency);
+      const amountMinor = num(sum.amountMinor);
+      return currency === null || amountMinor === null ? null : { currency, amountMinor };
+    });
+  const dueByCurrency = sums(raw.dueByCurrency);
+  const credits = sums(raw.credits);
+  const unassigned = sums(raw.unassigned);
+  const baseOpenMinor = num(raw.baseOpenMinor);
+  const daysOverdue = num(raw.daysOverdue);
+  const dunningLevel = num(raw.dunningLevel);
+  if (customerId === undefined || customerName === undefined || dueDate === undefined || letterRunId === undefined) return null;
+  const reminder = parseReminder(raw.reminder);
+  if (reminder === undefined) return null;
+  if (claims === null || dueByCurrency === null || credits === null || unassigned === null || baseOpenMinor === null || daysOverdue === null || dunningLevel === null) return null;
+  return { customerId, customerName, claims, dueByCurrency, credits, unassigned, baseOpenMinor, daysOverdue, dueDate, dunningLevel, reminder, letterRunId };
+}
+
+function parseGroup(raw: Record<string, unknown>): WorklistGroup | null {
+  const step = str(raw.step);
+  const runId = nullableStr(raw.runId);
+  const runDate = nullableStr(raw.runDate);
+  const customers = listOf(raw.customers, parseCustomer);
+  const baseOpenMinor = num(raw.baseOpenMinor);
+  if (step === null || !STEPS.has(step) || runId === undefined || runDate === undefined || customers === null || baseOpenMinor === null) return null;
+  return { step: step as WorklistStep, runId, runDate, customers, baseOpenMinor };
+}
+
 /** `list_open_items`, or null when the payload is not the shape the engine promises. */
+const STATES = new Set(['active', 'blocked', 'inactive', 'paused']);
+function parseMark(value: unknown): StandingMark | null {
+  if (!isRecord(value)) return null;
+  const customerId = str(value.customerId);
+  const pausedTo = nullableStr(value.pausedTo);
+  if (customerId === null || pausedTo === undefined || typeof value.state !== 'string' || !STATES.has(value.state)) return null;
+  // A limit that could not be judged (`overLimit: null`) is no mark: the list says only what is known.
+  return { customerId, state: value.state as StandingMark['state'], pausedTo, overLimit: value.overLimit === true, paidBy: isRecord(value.paidBy) ? str(value.paidBy.name) : null };
+}
+
 export function parseOpenItems(body: Record<string, unknown>): OpenItemsView | null {
   const items = parseItems(body.items);
   const asOf = str(body.asOf);
@@ -276,8 +503,16 @@ export function parseOpenItems(body: Record<string, unknown>): OpenItemsView | n
   if (workspaceBaseTotalOpenMinor === null || receivablesBalanceMinor === null) return null;
   if (reconciliationDifferenceMinor === null) return null;
   if (typeof body.filtered !== 'boolean' || typeof body.reconciled !== 'boolean') return null;
+  const worklist = body.worklist === undefined ? null : listOf(body.worklist, parseGroup);
+  if (body.worklist !== undefined && worklist === null) return null;
+  const standing = body.standing === undefined ? [] : listOf(body.standing, parseMark);
+  if (standing === null) return null;
+  const delayQuantile = isRecord(body.expectedPayBasis) ? num(body.expectedPayBasis.delayQuantile) : null;
 
   return {
+    worklist,
+    standing,
+    delayQuantile,
     asOf,
     items,
     boundariesDays,
@@ -361,6 +596,16 @@ export function parseAging(body: Record<string, unknown>): AgingView | null {
 }
 
 /** `customer_balance`, or null when the payload is not the shape the engine promises. */
+function parseHistory(raw: Record<string, unknown>): HistoryEntry | null {
+  const kind = str(raw.kind);
+  const date = str(raw.date);
+  const [number, runId, paymentId, currency] = [raw.number, raw.runId, raw.paymentId, raw.currency].map(nullableStr);
+  const [level, amountMinor] = [raw.level, raw.amountMinor].map((v) => (v === null ? null : (num(v) ?? undefined)));
+  if ((kind !== 'reminder' && kind !== 'payment' && kind !== 'credit') || date === null) return null;
+  if (number === undefined || runId === undefined || paymentId === undefined || currency === undefined || level === undefined || amountMinor === undefined) return null;
+  return { kind, date, number, level, runId, paymentId, amountMinor, currency };
+}
+
 export function parseCustomerBalance(body: Record<string, unknown>): CustomerBalanceView | null {
   const items = parseItems(body.items);
   const customerId = str(body.customerId);
@@ -380,7 +625,14 @@ export function parseCustomerBalance(body: Record<string, unknown>): CustomerBal
   if (totalOpenMinor === null || baseTotalOpenMinor === null || baseCurrency === null) return null;
   if (currencies === null || oldestOverdueDays === null || onAccountMinor === null) return null;
 
+  const history = body.history === undefined ? null : listOf(body.history, parseHistory);
+  if (body.history !== undefined && history === null) return null;
+  const noted = isRecord(body.followUp) ? body.followUp : null;
+
   return {
+    history,
+    followUp: noted === null ? null : { note: str(noted.note), followUpOn: str(noted.followUpOn) },
+    followUpHidden: body.followUpHidden === true,
     customerId,
     customerName,
     asOf,
@@ -393,6 +645,7 @@ export function parseCustomerBalance(body: Record<string, unknown>): CustomerBal
     currencies,
     oldestOverdueDays,
     onAccountMinor,
+    creditRefunds: refundOversOf(body.creditRefunds) as (RefundOverCredit & { documentId: string })[],
   };
 }
 

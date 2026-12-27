@@ -31,11 +31,15 @@
  * D12: the DEFAULT transport is now MCP over StreamableHTTP (`./mcp-transport`), not the HTTP
  * bridge. Nothing else in this file changed, because that was the point of the seam.
  */
+import { kept, saveEnd } from './keptEntry';
 import type { Err, Ok, OkFields, Result } from '../../../src/core/result';
 
 import { mcpTransport } from './mcp-transport';
 import { guardStudioKey, studioKeyHeaders } from './studio-key';
 import { noticeAdoptedBookRefusal } from './adopted-book';
+import { noteReadyReturn } from './readyReturn';
+import { noteCall } from './live-settings';
+import { noteRoleViewAnswer, withRoleView } from './role-view';
 import { bookZoneOf, noteBookZone, type BookTimeZone } from './bookDay';
 import type { ActionPayloads } from './payloads';
 
@@ -58,6 +62,11 @@ export interface RestResponse<T extends OkFields = OkFields> {
    * `noteBookZone`; nothing else reads it.
    */
   bookZone?: BookTimeZone;
+  /**
+   * The engine said nobody is signed in (its 401). Named here and not left to `status`, because a session refused at its
+   * opening is reported as a lost connection (status 0), which says nothing about the Studio key (`guardStudioKey`).
+   */
+  signedOut?: true;
 }
 
 /** The REST twin's header that carries `RestResponse.bookZone` (`BOOK_ZONE_HEADER` in `src/api/rest.ts`). */
@@ -80,6 +89,9 @@ export type Transport = ((action: string, input: Record<string, unknown>) => Pro
 export function isErr<T extends OkFields>(body: Result<T>): body is Err {
   return body.ok === false;
 }
+
+/** An answer that said ok and cannot be read as what the page asked for: a failure, never a missing right. */
+export const UNREADABLE_ANSWER: Err = { ok: false, error: 'unexpected_error' };
 
 /**
  * The default transport: `POST /api/${action}` with a JSON body, reading the verb `Result` back.
@@ -108,7 +120,8 @@ export function fetchTransport(baseUrl = ''): Transport {
       const body = (await response.json()) as Result;
       // A test double may hand back a bare object with no `headers`: no header, no stamp.
       const bookZone = bookZoneOf(response.headers?.get?.(BOOK_ZONE_HEADER));
-      return bookZone === undefined ? { status: response.status, body } : { status: response.status, body, bookZone };
+      const signedOut = response.status === 401 ? { signedOut: true as const } : {};
+      return bookZone === undefined ? { status: response.status, body, ...signedOut } : { status: response.status, body, bookZone, ...signedOut };
     } catch {
       return {
         status: response.status,
@@ -118,6 +131,15 @@ export function fetchTransport(baseUrl = ''): Transport {
   };
   // A refused key (none, or one from an earlier start) puts the notice up once and stops the requests.
   return guardStudioKey(post);
+}
+
+/**
+ * A 403 that is not the engine's own refusal (a proxy in between, an origin the host does not take) is a FAILURE: the
+ * pages read a 403 as "you lack the right", so its status goes and what stays is the error it carries (ui87, A5).
+ */
+function notARight(response: RestResponse): RestResponse {
+  const body = response?.body;
+  return response?.status === 403 && isErr(body) && body.error !== 'permission_denied' && body.error !== 'forbidden' ? { ...response, status: 0 } : response;
 }
 
 /** A thin, testable client over a `Transport`. */
@@ -157,10 +179,30 @@ export class TillClient {
    */
   call(action: string, input?: Record<string, unknown>): Promise<RestResponse>;
   call(action: string, input: Record<string, unknown> = {}): Promise<RestResponse> {
+    // US-A24.32: while this tab looks at the company as a role, every call that names it says so, on every page alike.
+    return this.send(action, withRoleView(input)).then((response) => {
+      noteRoleViewAnswer(response.body);
+      return response;
+    });
+  }
+
+  /** A call beside an open role view, in the person's own name: the view's bar, which must list the roles whatever is viewed. */
+  callAsMyself(action: string, input: Record<string, unknown> = {}): Promise<RestResponse> {
+    return this.send(action, input);
+  }
+
+  private send(action: string, input: Record<string, unknown>): Promise<RestResponse> {
     // D166 point 8 (critic N1): the one place every Studio call returns through. A refusal because the
     // adopted book is not reachable is announced, and the shell routes to the page that says so.
-    return this.transport(action, input).then((response) => {
+    // A half-typed entry hears here what became of its save, also when its page was left (`./keptEntry`). A 403
+    // that is not the engine's own refusal says nothing about the books: the entry hears it as no answer and keeps its key.
+    const answered = kept.sent(input['idempotencyKey']);
+    const sent = this.transport(action, input);
+    if (answered !== null) sent.catch(() => answered('lost'));
+    return sent.then((answer) => {
+      const response = notARight(answer);
       noticeAdoptedBookRefusal(response.body);
+      answered?.(saveEnd(response));
       // The book's zone seam (engine-book-day re-cut): the one return path stores the zone the engine stated for the
       // book THIS call named, on an ok answer and a refusal alike (the engine stamps both for a seated caller), so every
       // day cutter reads the zone the engine posts in, at most one answer old. Nothing here supplies a zone of its own.
@@ -168,6 +210,9 @@ export class TillClient {
       if (response.bookZone !== undefined && typeof workspaceId === 'string' && workspaceId !== '') {
         noteBookZone(workspaceId, response.bookZone);
       }
+      // D311 point 4: a setting written by ANY call of this window is heard by every reader of it.
+      noteCall(action, input, response.body);
+      noteReadyReturn(response.body);
       return response;
     });
   }

@@ -18,7 +18,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
-import { isErr, type Err } from '../../lib/client';
+import { isErr, UNREADABLE_ANSWER, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatDate, formatMoney } from '../../i18n';
 import { bookDayOf } from '../../lib/bookDay';
@@ -30,6 +30,7 @@ import { VOCABULARY, WarnTriangleGlyph } from '../../components/icons';
 import { useMemberNames } from '../../lib/useMemberNames';
 import { displayName } from '../../lib/displayName';
 import { parseFrancsToMinor } from '../../lib/stockInput';
+import { entryHref } from '../../lib/addresses';
 import { LinkedFiles } from '../Files/LinkedFiles';
 import { LineEditor, TAX_NONE } from './LineEditor';
 import { newKey, parseClaim, parseHistory, type Category, type Claim, type ClaimLine, type HistoryRow, type Option } from './model';
@@ -77,7 +78,7 @@ export function ClaimDetail({
   const names = useMemberNames();
   const [claim, setClaim] = useState<Claim | null>(null);
   const [history, setHistory] = useState<HistoryRow[]>([]);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<Err | null>(null);
   const [error, setError] = useState<Err | null>(null);
   const [missing, setMissing] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
@@ -89,15 +90,15 @@ export function ClaimDetail({
     if (workspaceId === null) return;
     const res = await client.call('expense_claim_get', { workspaceId, claimId });
     if (isErr(res.body)) {
-      setFailed(true);
+      setFailed(res.body);
       return;
     }
     const raw = (res.body as { claim?: unknown }).claim;
     if (raw === null || typeof raw !== 'object') {
-      setFailed(true);
+      setFailed(UNREADABLE_ANSWER);
       return;
     }
-    setFailed(false);
+    setFailed(null);
     setClaim(parseClaim(raw as Record<string, unknown>));
     setHistory(parseHistory(res.body).length > 0 ? parseHistory(res.body) : parseHistory(raw));
   }, [client, workspaceId, claimId]);
@@ -134,10 +135,10 @@ export function ClaimDetail({
   );
 
   // The decisions are the list's: a claim whose lines would not load can still be decided.
-  if (failed) {
+  if (failed !== null) {
     return (
       <div className="hr-claim-detail">
-        <ErrorBanner context="read" message={t('hr.error.load')} onRetry={() => void load()} />
+        <ErrorBanner context="read" error={failed} message={t('hr.error.load')} onRetry={() => void load()} />
         {decisions !== undefined && <div className="hr-acts">{decisions}</div>}
       </div>
     );
@@ -199,7 +200,7 @@ export function ClaimDetail({
             </span>
           )}
           {l.ownNote !== null && <span className="hr-mute">{t('spesen.line.ownNoteOf', { note: l.ownNote })}</span>}
-          {!extraColumns && l.projectId !== null && projectLabel.has(l.projectId) && <span className="hr-mute">{t('spesen.line.billable', { project: projectLabel.get(l.projectId) ?? '' })}</span>}
+          {!extraColumns && l.projectId !== null && projectLabel.has(l.projectId) && <span className="hr-mute">{l.billable ? t('spesen.line.billable', { project: projectLabel.get(l.projectId) ?? '' }) : projectLabel.get(l.projectId)}</span>}
         </span>
       ),
     },
@@ -344,7 +345,7 @@ export function ClaimDetail({
       {splitLine !== undefined && (
         <SplitForm
           line={splitLine}
-          currency={claim.currency}
+          currency={splitLine.currency}
           categories={categories}
           taxCodes={taxCodes}
           onCancel={() => setSplitting(null)}
@@ -357,14 +358,14 @@ export function ClaimDetail({
           <summary>{t('spesen.col.entry')}</summary>
           <p className="hr-line">
             {claim.postedEntryId !== null && (
-              <Link className="link-inline" to={`/journal?entry=${encodeURIComponent(claim.postedEntryId)}`}>
+              <Link className="link-inline" to={entryHref(claim.postedEntryId)}>
                 {t('spesen.booking.posted')}
               </Link>
             )}
             {claim.reversalEntryId !== null && (
               <>
                 {' · '}
-                <Link className="link-inline" to={`/journal?entry=${encodeURIComponent(claim.reversalEntryId)}`}>
+                <Link className="link-inline" to={entryHref(claim.reversalEntryId)}>
                   {t('spesen.booking.reversal')}
                 </Link>
               </>
@@ -430,7 +431,7 @@ function SplitForm({ line, currency, categories, taxCodes, onCancel, onSplit }: 
       aria-label={t('spesen.line.split')}
       onSubmit={(e) => {
         e.preventDefault();
-        if (ok && minor !== null) onSplit({ splitAmountMinor: minor, category, ...(tax !== TAX_NONE ? { taxCode: tax } : {}) });
+        if (ok && minor !== null) onSplit({ splitAmountMinor: minor, category, taxCode: tax });
       }}
     >
       <div className="form-line">

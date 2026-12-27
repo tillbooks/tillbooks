@@ -8,7 +8,7 @@
  *
  * Two properties, and the second one is the one that keeps the tests honest: with the capability the
  * whole surface is exactly what it was, and without it every write affordance is absent rather than
- * merely disabled. The `ALLOW_ALL` default is why no other Contacts test needed touching, and it is
+ * merely disabled (one named exception: the import icon, see its test). The `ALLOW_ALL` default is why no other Contacts test needed touching, and it is
  * also why a test that never provides a denying context proves nothing: these provide one.
  */
 import { describe, it, expect } from 'vitest';
@@ -117,11 +117,21 @@ describe('Kontakte, the A24 padlock', () => {
     expect(screen.getByLabelText('Segment hinzufügen')).toBeTruthy();
   });
 
-  it('HIDES Importieren, Kontakt anlegen, Bearbeiten and the merge selection without it', async () => {
+  // NAMED EXCEPTION to the rule below (the owner's pick of 25.12.2026, the «No rights» state of
+  // `import-doppelte-options.html`): the import icon stays for everybody. The window reads the file and its main button
+  // is locked with the padlock and the words who can give the right; the engine refuses `contacts_import` itself.
+  it('KEEPS the import icon without the right (owner 25.12.2026): the window opens, its answers locked', async () => {
     renderWith(['read_master_data']);
     await screen.findByRole('row', { name: 'Muster AG' });
 
-    expect(screen.queryByRole('button', { name: 'Importieren' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Importieren' }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+  });
+
+  it('HIDES Kontakt anlegen, Bearbeiten and the merge selection without it', async () => {
+    renderWith(['read_master_data']);
+    await screen.findByRole('row', { name: 'Muster AG' });
+
     expect(screen.queryByRole('button', { name: 'Neuer Kontakt' })).toBeNull();
     expect(screen.queryAllByRole('button', { name: 'Bearbeiten' })).toHaveLength(0);
     // K-21: Bearbeiten lives in the row overflow, and without the right there is no overflow at all.

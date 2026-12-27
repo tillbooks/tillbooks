@@ -6,17 +6,28 @@
     "documents": "Belege"
   },
   "document": {
+    "net": "netto",
+    "itemChanges": {
+      "blocked": "lässt sich so nicht übernehmen",
+      "badge": "Stammdaten geändert",
+      "take": "Übernehmen",
+      "restamp": "Neuen Faktor übernehmen",
+      "restampContext": "Position {position}: 1 {unit} = {factor}, {price}",
+      "line": "Position {position}:",
+      "field": {
+        "unitPriceMinor": "Preis",
+        "taxCode": "MWST-Code",
+        "accountId": "Erlöskonto"
+      }
+    },
     "title": "Belege",
     "new": "Neuer Beleg",
     "search": "Belege suchen",
     "empty": "Noch keine Belege",
-    "emptyHint": "Offerten, Aufträge, Rechnungen und Gutschriften erscheinen hier.",
     "noMatch": "Keine Belege gefunden",
     "noMatchHint": "Kein Beleg passt zu diesem Filter.",
     "clearFilters": "Filter zurücksetzen",
     "loadError": "Belege konnten nicht geladen werden.",
-    "truncatedNotice": "Zeigt die ersten {ceiling} von {total} Belegen.",
-    "truncatedHint": "Nutze die Filter, um die Liste einzugrenzen.",
     "noWorkspaceHint": "Richte zuerst einen Arbeitsbereich ein, dann kannst du Belege erstellen.",
     "savedView": "Ansicht",
     "overdue": "überfällig",
@@ -30,7 +41,7 @@
       "type": "Typ",
       "customer": "Kunde",
       "date": "Datum",
-      "total": "Total",
+      "total": "Total inkl. MWST",
       "status": "Status"
     },
     "type": {
@@ -78,7 +89,7 @@
     "needsLines": "Füge zuerst eine Position hinzu.",
     "needsCustomer": "Wähle zuerst einen Kunden.",
     "periodLocked": "Die Periode {period} ist gesperrt.",
-    "periodLockedLink": "Perioden öffnen",
+    "periodLockedLink": "Abschluss öffnen",
     "genericError": "Der Beleg konnte nicht aktualisiert werden.",
     "denied": "Dir fehlt die Berechtigung, Belege zu erstellen oder zu bearbeiten.",
     "editor": {
@@ -126,6 +137,7 @@
       "createCustomer": "Kunde anlegen",
       "newCustomerCancel": "Abbrechen",
       "customerCreated": "{name} ist als Kunde angelegt und ausgewählt.",
+      "customerNeedsFields": "Ein Kunde braucht hier zuerst: {fields}. Lege ihn unter Kontakte an.",
       "customerCreateFailed": "Der Kunde konnte nicht angelegt werden. Versuch es noch einmal oder lege ihn unter Kontakte an.",
       "linePeriodEnd": "bis",
       "linePeriodEndAria": "Position {number}: Leistung bis",
@@ -143,6 +155,7 @@
       "waitingPayment": "wartet auf Zahlung",
       "convertedToast": "Aus {number} erstellt",
       "issuedAck": "{number} ist ausgestellt.",
+      "issuedLacking": "{number} ausgestellt, {lacking}",
       "actor": {
         "you": "du",
         "agent": "Agent",
@@ -155,9 +168,9 @@
       "uncodedLineNotInVatReturn": "Position {positions} ohne MWST-Code: Der Umsatz fehlt in deiner MWST-Abrechnung (Ziffer 200). Stelle eine Gutschrift aus und die Rechnung mit Code neu.",
       "uncodedLineSetting": "Position ohne MWST-Code beim Ausstellen",
       "frozenIssued": "Stand bei Ausstellung",
-      "frozenIssuedHint": "Name, Adresse, Sprache und Konto, wie die Rechnung ausgestellt wurde. Spätere Änderungen am Kontakt oder an der Bank ändern sie nicht.",
+      "frozenIssuedHint": "Name, Adresse, Sprache und Konto, wie der Beleg hinausging. Spätere Änderungen am Kontakt oder an der Bank ändern sie nicht.",
       "frozenToday": "Stand heute",
-      "frozenTodayHint": "Vor der Festschreibung ausgestellt: PDF und QR-Rechnung zeigen die heutigen Angaben."
+      "frozenTodayHint": "Vor der Festschreibung hinausgegangen: Das Papier zeigt die heutigen Angaben."
     },
     "issue": {
       "title": "Beleg ausstellen",
@@ -182,6 +195,10 @@
       "dueDate": "Zahlbar bis",
       "infoLabel": "Mehr zu den Konditionen",
       "fromTerms": "Bleibt das Feld leer, setzt TILL die Fälligkeit beim Ausstellen: Ausstellungsdatum plus die Zahlungsfrist von {name} ({days} Tage).",
+      "fromTermsRule": "Bleibt das Feld leer, setzt TILL die Fälligkeit beim Ausstellen nach der Zahlungsfrist von {name}: {terms}.",
+      "fromDefaultRule": "Bleibt das Feld leer, setzt TILL die Fälligkeit beim Ausstellen: {name} hat keine eigene Zahlungsfrist, also gilt die Standardfrist: {terms}.",
+      "derivedRule": "Ergibt sich beim Ausstellen: {terms}.",
+      "fromOrder": "Bleibt das Feld leer, setzt TILL die Fälligkeit beim Ausstellen nach der Zahlungsfrist des Auftrags: {terms}.",
       "fromTermsImmediate": "{name} zahlt sofort: Bleibt das Feld leer, ist die Rechnung an ihrem Ausstellungsdatum fällig.",
       "fromDefault": "Bleibt das Feld leer, setzt TILL die Fälligkeit beim Ausstellen: {name} hat keine eigene Zahlungsfrist, also gilt die Standardfrist von {days} Tagen.",
       "fromNone": "Weder {name} noch der Arbeitsbereich hat eine Zahlungsfrist: Bleibt das Feld leer, ist die Rechnung an ihrem Ausstellungsdatum fällig.",
@@ -321,6 +338,7 @@
       "confirm": "Senden",
       "cancel": "Abbrechen",
       "sentTo": "Versendet an {email}",
+      "recordedEarlier": "Diese Rechnung ging schon früher an {email}. Es ging kein zweites E-Mail weg.",
       "downloadInstead": "PDF herunterladen",
       "toSetup": "E-Mail-Versand einrichten"
     },
@@ -330,11 +348,32 @@
       "noQrLine": "Diese Rechnung bekommt keinen QR-Zahlteil:",
       "sendLine": "Anschliessend per E-Mail an {email} senden",
       "confirmAndSend": "Ausstellen und senden",
-      "dueBeforeIssue": "Zahlbar bis {due} liegt vor dem heutigen Ausstellungsdatum, die Rechnung ist also sofort überfällig."
+      "dueBeforeIssue": "Zahlbar bis {due} liegt vor dem heutigen Ausstellungsdatum, die Rechnung ist also sofort überfällig.",
+      "preview": {
+        "show": "Buchung ansehen",
+        "context": "Konten und Beträge, bevor du ausstellst",
+        "account": "Konto",
+        "debit": "Soll",
+        "credit": "Haben",
+        "total": "Total",
+        "number": "{number} am {date}"
+      },
+      "ask": {
+        "reason": "Vor dem Ausstellen offen. Gib einen Grund an oder ändere den Entwurf.",
+        "change": "Vor dem Ausstellen offen. Ändere den Entwurf.",
+        "due_before_issue": "Zahlbar bis {due}, das ist vor dem Rechnungsdatum {issue}.",
+        "supply_date_far": "Leistungsdatum {date} liegt mehr als ein Jahr neben dem Rechnungsdatum.",
+        "supply_date_far_line": "Position {n}: Leistungsdatum {date} liegt mehr als ein Jahr neben dem Rechnungsdatum.",
+        "possible_duplicate": "Schon ausgestellt mit Referenz {reference} und gleichem Betrag: {numbers}.",
+        "reference_missing": "Die Referenz des Kunden fehlt.",
+        "cost_centre_missing": "Kostenstelle fehlt auf Position {n}.",
+        "price_change_unexplained": "Position {n}: Preis {after} statt {before}."
+      }
     },
     "qrFix": {
       "title": "Für den QR-Zahlteil fehlt noch etwas",
-      "lead": "Trag es hier ein, dann bekommt die Rechnung ihren QR-Zahlteil und lässt sich mit jeder Banking-App bezahlen. Lässt du die Felder leer, wird sie ohne Zahlteil ausgestellt.",
+      "lead": "Trag es hier ein, dann bekommt die Rechnung ihren QR-Zahlteil und lässt sich mit jeder Banking-App bezahlen.",
+      "leave": "Lässt du die Felder leer, wird sie ohne Zahlteil ausgestellt.",
       "creditorHeading": "Deine Adresse (Zahlungsempfänger)",
       "ibanHeading": "Dein Konto",
       "customerHeading": "Adresse von {name}",
@@ -358,13 +397,18 @@
       "saveIssueAndSend": "Speichern, ausstellen und senden"
     },
     "error": {
+      "needsVatNumber": "Deine MWST-Nummer fehlt. Trag sie ein, dann lässt sich die Rechnung ausstellen.",
       "needsQrIban": "Ohne hinterlegte IBAN gibt es keinen QR-Zahlteil. Die Rechnung selbst bleibt gültig.",
+      "needsTaxCode": "Position {position} hat keinen MWST-Code. Wähle ihn auf der Position.",
+      "needsQrIbanHeld": "Ohne hinterlegte IBAN gibt es keinen QR-Zahlteil, und deine Firma stellt keine Rechnung ohne ihn aus.",
       "needsCreditorAddress": "Deine eigene Adresse ist unvollständig, darum lässt sich der QR-Zahlteil nicht erstellen.",
       "needsCustomerAddress": "Die Kundenadresse ist unvollständig, darum lässt sich der QR-Zahlteil nicht erstellen.",
       "needsCustomer": "Wähle zuerst einen Kunden.",
       "exceedsOrder": "Eine Position verrechnet mehr, als der Auftrag noch erlaubt. Passe die Menge an.",
       "orderLineDiffers": "Preis oder MWST-Code weichen vom Auftrag ab. Gib einen Grund an oder übernimm die Werte des Auftrags.",
+      "returnedMoreThanDelivered": "Es wurde weniger geliefert, als diese Gutschrift zurücknimmt.",
       "alreadyRebilled": "Diese Menge wurde nach der Gutschrift erneut verrechnet. Storniere zuerst die spätere Rechnung oder schreibe sie gut.",
+      "creditedDeliveryGone": "Der Lieferschein der gutgeschriebenen Rechnung wurde zurückgenommen oder steht auf einer anderen Rechnung. Lass die Gutschrift stehen und verrechne die neue Lieferung.",
       "needsCustomerEmail": "Für diesen Kunden ist keine E-Mail hinterlegt. Trage eine ein oder lade das PDF herunter.",
       "needsEmailConfig": "Es ist kein E-Mail-Versand eingerichtet. Lade das PDF herunter und sende es von Hand, oder richte den Versand ein.",
       "needsEmailTransport": "Der E-Mail-Versand ist zwar eingerichtet, aber diese Installation kann nicht senden. Lade das PDF herunter und sende es von Hand.",
@@ -380,9 +424,15 @@
       "zeroTotal": "Eine Rechnung über null bekommt keinen QR-Zahlteil.",
       "invalidQrBill": "Der QR-Zahlteil erfüllt die SIX-Vorgaben noch nicht.",
       "notAvailable": "Ein Entwurf hat noch keine Nummer und darum weder Referenz noch PDF.",
+      "sendRunning": "Diese Rechnung wird gerade versendet. Warte einen Moment und lade die Seite neu, bevor du sie noch einmal schickst.",
       "sendFailed": "Der Versand hat nicht geklappt. Die Rechnung bleibt ausgestellt, du kannst es also erneut versuchen.",
       "notAnInvoice": "Dieser Beleg ist keine Rechnung.",
-      "needsSupplyDate": "Position {number} mit {code} braucht ein Leistungsdatum. Setz das Datum auf den Tag der Leistung oder gib der Position ihr eigenes Leistungsdatum."
+      "needsSupplyDate": "Position {number} mit {code} braucht ein Leistungsdatum. Setz das Datum auf den Tag der Leistung oder gib der Position ihr eigenes Leistungsdatum.",
+      "differsFrom": {
+        "order": "Weicht vom Auftrag ab. Gib einen Grund an oder übernimm die Werte des Auftrags.",
+        "quote": "Weicht von der Offerte ab. Gib einen Grund an oder übernimm die Werte der Offerte.",
+        "agreed": "Weicht vom Vereinbarten ab. Gib einen Grund an oder übernimm die vereinbarten Werte."
+      }
     }
   },
   "creditNote": {
@@ -400,6 +450,20 @@
     "reason": "Grund (optional)",
     "total": "Gutschrift total (netto): {amount}",
     "overCap": "Auf dieser Rechnung sind höchstens {amount} noch gutschreibbar.",
+    "order": "Was gilt für den Auftrag {number}?",
+    "why": {
+      "order": "Zuerst wählen, was für den Auftrag gilt",
+      "positions": "Keine Position gewählt",
+      "amount": "Zuerst den Betrag eingeben"
+    },
+    "effect": {
+      "none": "Bleibt verrechnet",
+      "bill_again": "Nochmals verrechnen",
+      "goods_back": "Ware ist zurück",
+      "pick": "Bitte wählen"
+    },
+    "effectLine": "Im Auftrag: {effect}",
+    "exceedsDelivered": "So viel wurde nicht geliefert. Zurück sein kann höchstens die Menge {quantity}.",
     "reference": "Zur gutgeschriebenen Rechnung",
     "listForInvoice": "Gutschriften zu dieser Rechnung",
     "issue": {
@@ -410,7 +474,8 @@
     "linesDerived": "Die Positionen einer Gutschrift sind aus der Rechnung abgeleitet und lassen sich hier nicht bearbeiten.",
     "changeSelectionHint": "Um die Auswahl zu ändern, lösche diesen Entwurf und erstelle eine neue Gutschrift aus der Rechnung.",
     "overCredit": "Auf dieser Rechnung sind höchstens {amount} noch offen für Gutschriften.",
-    "lineOverCredit": "Auf Position {position} sind nur noch {lineAmount} (netto) gutschreibbar; auf der ganzen Rechnung noch {amount}."
+    "lineOverCredit": "Auf Position {position} sind nur noch {lineAmount} (netto) gutschreibbar; auf der ganzen Rechnung noch {amount}.",
+    "lineQuantityOverCredit": "Von Position {position} ist nur noch die Menge {quantity} gutschreibbar."
   },
   "ebill": {
     "title": "eBill-Zustellung",
@@ -464,5 +529,545 @@
     "create": "Artikel anlegen",
     "codeMissing": "Der Artikel hat den MWST-Code {code}, diese Position keinen.",
     "codeMissingName": "MWST-Code fehlt"
+  },
+  "beleg": {
+    "undo": "Rückgängig",
+    "redo": "Wiederholen",
+    "undone": "Rückgängig gemacht",
+    "redone": "Wiederholt",
+    "copied": "Als neuer Entwurf kopiert",
+    "more": "mehr",
+    "less": "weniger",
+    "and": "und",
+    "side": "Spalte daneben",
+    "chain": "Woher der Beleg kommt",
+    "columnWidth": "Breite der Spalte {column}",
+    "offline": "Keine Verbindung. Deine Eingaben gehen los, sobald sie wieder da ist.",
+    "validUntil": "Gültig bis",
+    "dueDate": "Fällig",
+    "net": "Netto",
+    "total": "Total {currency}",
+    "options": "Optionen",
+    "optionsNet": "Optionen netto",
+    "menu": {
+      "label": "Mehr",
+      "copy": "Kopieren",
+      "pdf": "PDF herunterladen",
+      "pdfName": "Entwurf",
+      "history": "Verlauf",
+      "delete": "Entwurf löschen"
+    },
+    "tab": {
+      "doc": "Beleg",
+      "sheet": "Blatt",
+      "history": "Verlauf"
+    },
+    "containers": {
+      "title": "Fehlende Gebinde",
+      "missing": "{n} Gebinde fehlen",
+      "missingOne": "1 Gebinde fehlt",
+      "total": "Total {currency}",
+      "add": "Ergänzen",
+      "added": "{n} Gebinde ergänzt",
+      "addOne": "{name} ergänzen",
+      "follows": "Folgt der Ware",
+      "byHand": "Von Hand: wieder der Ware folgen",
+      "byHandTip": "Von Hand. Drücken: wieder der Ware folgen",
+      "followsNow": "Diese Zahl folgt der Ware",
+      "handNow": "Diese Zahl ist von Hand",
+      "followsAgain": "{name} folgt wieder der Ware",
+      "addedOne": "{n} {name} ergänzt",
+      "denied": "Dafür fehlt dir das Recht, Belege zu bearbeiten",
+      "first": "Zuerst die Gebinde ergänzen"
+    },
+    "chip": {
+      "customer": "Kunde fehlt",
+      "price": "{n} ohne Preis",
+      "over": "{n} über Auftrag",
+      "changed": "{n} Artikel geändert",
+      "payment": "kein Zahlteil",
+      "open": "{n} nicht gespeichert"
+    },
+    "why": {
+      "permission": "Dir fehlt das Recht zum Ausstellen",
+      "permissionSend": "Dir fehlt das Recht zum Senden"
+    },
+    "customer": {
+      "search": "Kunde suchen",
+      "searchOrNew": "Kunde suchen oder neu",
+      "create": "«{name}» neu anlegen",
+      "none": "Kunde wählen",
+      "noHit": "Kein Kunde gefunden"
+    },
+    "due": {
+      "days": "{n} Tage",
+      "none": "keine",
+      "open": "Ohne Frist",
+      "own": "Eigenes Datum",
+      "contact": "Frist des Kunden: {terms}",
+      "company": "Frist der Firma: {terms}",
+      "order": "Frist des Auftrags: {terms}",
+      "atOnce": "Sofort"
+    },
+    "words": {
+      "texts": "Kopftext",
+      "address": "Adressen",
+      "note": "Notiz"
+    },
+    "field": {
+      "title": "Titel",
+      "reference": "Kundenreferenz",
+      "intro": "Einleitung",
+      "outro": "Schlusstext",
+      "billTo": "Rechnung an",
+      "note": "Notiz"
+    },
+    "col": {
+      "description": "Beschreibung",
+      "quantity": "Menge",
+      "unit": "Einheit",
+      "price": "Preis",
+      "amount": "Betrag {currency}"
+    },
+    "unit": {
+      "piece": "Stk",
+      "hour": "Std",
+      "day": "Tag",
+      "kg": "kg",
+      "g": "g",
+      "l": "l",
+      "m": "m",
+      "m2": "m²",
+      "m3": "m³",
+      "flat": "pauschal"
+    },
+    "units": {
+      "calculated": "gerechnet",
+      "none": "kein Preis"
+    },
+    "line": {
+      "name": "Position {n}: {name}",
+      "nameless": "Position {n}",
+      "description": "Beschreibung, Position {n}",
+      "quantity": "Menge, Position {n}",
+      "unit": "Einheit, Position {n}",
+      "price": "Preis, Position {n}",
+      "priceTyped": "Preis, Position {n}, von Hand",
+      "noPrice": "Preis",
+      "vat": "MWST-Satz, Position {n}",
+      "vatReason": "MWST-Code, Position {n}",
+      "vatDiffers": "Anderer MWST-Satz",
+      "supplyLabel": "Leistung",
+      "supply": "Leistungsdatum, Position {n}",
+      "option": "Option",
+      "open": "offen {n}",
+      "overTip": "Mehr als offen ist, Auftrag {number}",
+      "openTip": "So viel ist noch offen, {number}",
+      "newPrice": "Neuer Preis im Artikel: {price}. Klick übernimmt",
+      "newValue": "{field} im Artikel neu: {value}. Klick übernimmt",
+      "more": "Position {n} öffnen",
+      "close": "Position {n} schliessen",
+      "moreTip": "MWST, Leistung",
+      "moreTipQuote": "MWST, Leistung, Option",
+      "remove": "Position {n} entfernen",
+      "removeTip": "Entfernen",
+      "itemText": "Text aus Artikel, Position {n}",
+      "itemTextTip": "Text aus Artikel",
+      "itemTextTaken": "Text aus Artikel übernommen"
+    },
+    "part": {
+      "text": "Text",
+      "subtotal": "Zwischensumme",
+      "group": "Gruppe",
+      "page_break": "Seitenumbruch",
+      "textHint": "Text",
+      "groupHint": "Titel der Gruppe"
+    },
+    "remove": {
+      "text": "Text entfernen",
+      "subtotal": "Zwischensumme entfernen",
+      "group": "Gruppe auflösen",
+      "page_break": "Seitenumbruch entfernen"
+    },
+    "removed": {
+      "line": "1 Position entfernt",
+      "text": "Text entfernt",
+      "subtotal": "Zwischensumme entfernt",
+      "group": "Gruppe aufgelöst",
+      "page_break": "Seitenumbruch entfernt"
+    },
+    "group": {
+      "fold": "{name} zuklappen",
+      "unfold": "{name} aufklappen"
+    },
+    "text": {
+      "prints": "Druckt",
+      "hidden": "Druckt nicht"
+    },
+    "last": {
+      "label": "Artikel, Vorlage oder freier Text",
+      "hits": "{n} Treffer · Enter übernimmt · Esc nur Text",
+      "free": "Tab: weiter zur Menge",
+      "asText": "Als freier Text: {text}",
+      "more": "Text, Zwischensumme, Gruppe, Seitenumbruch"
+    },
+    "at": {
+      "self": "bleibt hier",
+      "before_positions": "vor den Positionen",
+      "after_positions": "nach den Positionen",
+      "below_position": "unter Position {n}",
+      "below_group": "unter {name}",
+      "below_row": "unter der Zeile",
+      "top": "zuoberst",
+      "bottom": "zuunterst",
+      "after_position": "nach Position {n}",
+      "top_of_group": "zuoberst in {name}",
+      "after_row": "nach der Zeile"
+    },
+    "move": {
+      "grip": "Ziehen, oder Pfeiltasten",
+      "name": "{name} verschieben",
+      "end": "Weiter geht es nicht",
+      "done": "{name} verschoben, {place}",
+      "where": "{name}: wohin?",
+      "here": "Hierhin, {place}",
+      "cancel": "Nicht verschieben",
+      "act": "Verschieben"
+    },
+    "sheet": {
+      "page": "Seite {n} von {of}",
+      "previous": "Vorige Seite",
+      "next": "Nächste Seite",
+      "enlarge": "{page} gross zeigen",
+      "shrink": "Wieder klein",
+      "out": "Die Beträge sind gerade nicht lesbar, TILL fragt weiter."
+    },
+    "backToQuotes": "Zurück zu den Offerten",
+    "send": {
+      "act": "Senden",
+      "title": "Offerte senden",
+      "mark": "Als versendet markieren",
+      "byHand": "Du verschickst die Offerte selbst",
+      "options": "Dazu Optionen {currency} {total}",
+      "optionsNet": "Dazu Optionen {currency} {total}, ohne MWST",
+      "after": "Danach nur mit einer neuen Version änderbar",
+      "total": "Offeriert {currency} {total}, davon MWST {tax}",
+      "totalUnread": "Das Total siehst du nicht: dir fehlt das Recht dazu",
+      "valid": "Gültig bis {date}",
+      "over": "Gültig bis {date}, das ist schon vorbei"
+    },
+    "issue": {
+      "books": "Bucht {currency} {total}, MWST {tax}",
+      "credits": "Schreibt {currency} {total} gut, MWST {tax}",
+      "booksUnread": "Bucht die Beträge, die TILL beim Ausstellen rechnet",
+      "sendTo": "Senden geht an {email}",
+      "after": "Danach nur Gutschrift oder Storno",
+      "afterCredit": "Danach nicht mehr änderbar",
+      "afterQuote": "Danach nicht mehr änderbar",
+      "overdue": "Fällig am {date}, das ist schon vorbei",
+      "noPayment": "Ohne Zahlteil:",
+      "changed": "Der Entwurf wurde eben geändert. Schau ihn an und drücke nochmals.",
+      "vatNumber": "Deine MWST-Nummer",
+      "vatNumberBad": "Das ist keine MWST-Nummer. Sie sieht so aus: CHE-123.456.788 MWST. Es wurde nichts gespeichert und nichts ausgestellt.",
+      "ibanThere": "Deine Firma hat inzwischen das Konto {iban}. Es wurde nicht ersetzt, und es wurde nichts ausgestellt.",
+      "addressThere": "Die Adresse wurde inzwischen geändert und nicht ersetzt. Schau sie an und drücke nochmals.",
+      "already": "Eben ausgestellt als {number}.",
+      "vatNumberThere": "Deine Firma hat inzwischen die MWST-Nummer {number}. Sie wurde nicht ersetzt, und es wurde nichts ausgestellt.",
+      "lost": "Die Antwort ist nicht angekommen. Drücke nochmals: Ist der Beleg schon ausgestellt, wird er es nicht ein zweites Mal.",
+      "number": "Nummer",
+      "total": "Total",
+      "sendInfo": "Was Senden bewirkt"
+    },
+    "changes": {
+      "taken": "Position {n} hat den neuen Stand des Artikels"
+    },
+    "refused": {
+      "row_not_found": "Diese Zeile gibt es nicht mehr.",
+      "newer_changes": "Das geht nicht mehr zurück: es wurde seither weitergearbeitet.",
+      "draft_changed": "Der Entwurf wurde eben geändert. Jetzt steht hier der neue Stand.",
+      "document_immutable": "Der Beleg ist ausgestellt und lässt sich nicht mehr ändern.",
+      "permission_denied": "Dir fehlt das Recht, diesen Beleg zu ändern.",
+      "already_billed": "Das ist schon verrechnet.",
+      "invalid_date": "Dieses Datum gibt es nicht.",
+      "invalid_period": "Das Ende liegt vor dem Beginn.",
+      "period_spans_rate_change": "In dieser Zeit ändert der MWST-Satz. Teile die Position am Tag des Wechsels.",
+      "validity_in_past": "«Gültig bis» ist schon vorbei.",
+      "wrong_vat_direction": "Dieser MWST-Code gilt für Einkäufe.",
+      "nothing_to_undo": "Das lässt sich nicht zurücknehmen.",
+      "source_not_restorable": "Dieser Stand kommt nicht zurück: Was er verrechnet, gehört inzwischen woanders hin.",
+      "currency_change": "Hier stehen Artikelpreise in {from}. Entferne diese Positionen, stell um auf {to} und wähle die Artikel neu.",
+      "currency_mismatch": "Dieser Artikel hat keinen Preis in {currency}. Nimm ihn als Text oder gib ihm beim Artikel einen Preis in {currency}.",
+      "price_required": "Hier fehlt der Preis.",
+      "invalid_qty": "Diese Menge geht nicht. Einen Lagerartikel gibt es nur in ganzen Stücken.",
+      "invalid_line": "Diese Position geht so nicht. Prüfe Menge und Preis.",
+      "unknown_item": "Diesen Artikel gibt es nicht mehr.",
+      "tax_code_required": "Hier fehlt der MWST-Code.",
+      "source_head": "Dieser Titel gehört zu dem, was hier verrechnet wird. Er lässt sich ausblenden.",
+      "not_found": "Diesen Beleg gibt es nicht mehr.",
+      "negative_price": "Ein Preis unter null geht nicht.",
+      "negative_quantity": "Eine Menge unter null geht nicht.",
+      "reason": "Das ging nicht: {reason}",
+      "set": "«{name}» passt hier nicht. {why}",
+      "set_gone": "Diese Vorlage gibt es nicht mehr.",
+      "set_name": "Eine Vorlage «{name}» gibt es schon.",
+      "contact_erased": "Dieser Kunde wurde gelöscht. Hier wird nichts mehr geschrieben.",
+      "after_off": "Berichtigen nach dem Ausstellen ist ausgeschaltet."
+    },
+    "told": {
+      "repriced": "Position {n}: Preis {before} → {after}",
+      "repricedMany": "{n} Preise neu gerechnet",
+      "order_released": "Der Auftrag ist wieder offen",
+      "ceiling_note_differs": "Der Satz zum Kostendach passt nicht mehr zum Betrag",
+      "past_ceiling": "Das Kostendach ist überschritten",
+      "time_released": "Die Stunden sind wieder offen",
+      "sources_open_again": "Was verrechnet war, ist wieder offen",
+      "sources_stay_billed": "Es bleibt als verrechnet stehen",
+      "sources_stay_closed": "Es bleibt abgeschlossen",
+      "sources_can_be_given_back": "Es lässt sich wieder öffnen",
+      "sources_billed_again": "Es ist wieder verrechnet",
+      "quote_rest_closed": "Der Rest der Offerte ist abgeschlossen",
+      "supply_date_set": "Leistungsdatum übernommen",
+      "source_gone_on_draft": "Das steht schon auf einem anderen Entwurf",
+      "source_gone_on_invoice": "Das ist schon verrechnet",
+      "converted": "Position {n}: {before} → {after}",
+      "order_reduced": "Im Auftrag ist wieder ein Teil offen",
+      "exceeds_order": "Das ist mehr, als der Auftrag noch erlaubt",
+      "discount_kept": "Der Rabatt behält seinen Betrag in der neuen Währung",
+      "discount_rounded_away": "Der Rabatt ist auf 0.00 gerundet und entfernt",
+      "time_already_billed": "Die Stunden bleiben auf der ersten Rechnung",
+      "expense_already_billed": "Ware und Spesen bleiben auf der ersten Rechnung"
+    },
+    "history": {
+      "more": "und {n} weitere",
+      "person": "von Hand",
+      "yes": "ja",
+      "no": "nein",
+      "back": "Zurück auf diesen Stand",
+      "restored": "Zurück auf dem früheren Stand",
+      "position": "Position {n}",
+      "line_added": "Position {n} dazu: {name}",
+      "line_removed": "Position {n} entfernt: {name}",
+      "line_moved": "Position {n} verschoben",
+      "part_added": "Text dazu: {name}",
+      "part_removed": "Text entfernt: {name}",
+      "part_moved": "{name} verschoben",
+      "act": {
+        "create": "Angelegt",
+        "edit": "Geändert",
+        "update": "Geändert",
+        "pull": "Übernommen",
+        "unpull": "Zurückgegeben",
+        "item_changes": "aus dem Artikel",
+        "undo": "rückgängig gemacht",
+        "restore": "zurückgestellt",
+        "outside": "von aussen"
+      },
+      "field": {
+        "contactId": "Kunde",
+        "currency": "Währung",
+        "supplyDate": "Leistung",
+        "supplyPeriodEnd": "Leistung bis",
+        "dueDate": "Fällig",
+        "notes": "Notiz",
+        "intro": "Einleitung",
+        "outro": "Schlusstext",
+        "title": "Titel",
+        "reference": "Referenz",
+        "validUntil": "Gültig bis",
+        "description": "Beschreibung",
+        "quantityMilli": "Menge",
+        "unitPriceMinor": "Preis",
+        "taxCode": "MWST",
+        "optional": "Option",
+        "unit": "Einheit",
+        "itemId": "Artikel",
+        "body": "Text",
+        "label": "Titel",
+        "hidden": "Ausgeblendet",
+        "priceOrigin": "Herkunft des Preises",
+        "priceOpen": "Preis offen",
+        "other": "Angabe"
+      }
+    },
+    "note": {
+      "price_kept": {
+        "text": "Preis bleibt",
+        "tip": "Dein Preis {price} galt pro {from} und gilt jetzt pro {to}"
+      },
+      "price_rounded": {
+        "text": "Preis gerundet",
+        "tip": "{before} → {after}, auf der Position {difference}"
+      },
+      "unit_factor_moved": {
+        "text": "neue Grösse",
+        "tip": "An diesem Datum zählt 1 {unit} {now}, vorher {before}"
+      },
+      "calculated_kept": {
+        "text": "alter Preis",
+        "tip": "Der Artikel gibt hier keinen Preis, {price} bleibt stehen"
+      },
+      "contact_merged": {
+        "text": "Kunde zusammengeführt",
+        "tip": "Der frühere Kunde ging in diesen auf"
+      },
+      "stays": {
+        "text": "bleibt so",
+        "tip": "Der Kunde wurde zusammengeführt, das lässt sich hier nicht zurücknehmen"
+      },
+      "period_spans_proposed_rate_change": {
+        "text": "neuer MWST-Satz geplant",
+        "tip": "Ab {date} soll ein anderer Satz gelten, die Leistung geht darüber hinaus"
+      },
+      "contact_archived": {
+        "text": "archiviert",
+        "tip": "Dieser Kunde ist archiviert"
+      },
+      "customer_blocked": {
+        "text": "gesperrt",
+        "tip": "Dieser Kunde ist gesperrt"
+      },
+      "customer_inactive": {
+        "text": "nicht mehr aktiv",
+        "tip": "Dieser Kunde ist nicht mehr aktiv"
+      },
+      "customer_paused": {
+        "text": "pausiert",
+        "tip": "Dieser Kunde ist pausiert"
+      },
+      "customer_late": {
+        "text": "überfällig",
+        "tip": "Dieser Kunde hat überfällige Rechnungen"
+      },
+      "customer_over_limit": {
+        "text": "über der Limite",
+        "tip": "Der Kunde ist über seiner Kreditlimite"
+      },
+      "customer_limit_incomplete": {
+        "text": "Limite unvollständig",
+        "tip": "Ein Betrag ist nicht umgerechnet und zählt bei der Kreditlimite nicht mit"
+      }
+    },
+    "price": {
+      "label": "Preis",
+      "mark": "Preis, Position {n}: {origin}",
+      "calculated": "Aus der Preisliste",
+      "typed": "Von Hand",
+      "source": "Aus dem Auftrag",
+      "sourceOf": "Aus {number}",
+      "back": "Zurück auf den berechneten Preis"
+    },
+    "added": "Position {n} dazu",
+    "open": {
+      "quantity": "Menge fehlt",
+      "missing": "Angabe fehlt",
+      "unread": "«{text}» ist keine lesbare Zahl",
+      "left": "Nicht gespeichert",
+      "take": "In eine neue Position nehmen",
+      "drop": "Verwerfen",
+      "noDate": "«{text}» ist kein Datum ({format})",
+      "noCurrency": "«{text}» ist keine Währung (drei Buchstaben)",
+      "go": "Dorthin",
+      "goTo": "Dorthin: {name}",
+      "dropIt": "Verwerfen: {name}",
+      "press": "Wird beim Ausstellen gespeichert",
+      "goneOf": "Gehört zu {name}, nicht zu diesem Beleg",
+      "gone": "Das Ausstellen fragt nicht mehr danach",
+      "line": "Neue Position",
+      "at": "{name}, Position {n}",
+      "seen": "Hinweis schliessen"
+    },
+    "paper": {
+      "vat_number_missing": "Auf dem Blatt fehlt deine MWST-Nummer",
+      "supplier_address_missing": "Auf dem Blatt fehlt deine Adresse",
+      "recipient_address_missing": "Auf dem Blatt fehlt die Adresse des Kunden",
+      "billing_info_left_out": "Der QR-Code trägt die MWST-Angaben nicht, sie haben keinen Platz",
+      "issue_refused": "So lässt sich diese Gutschrift nicht ausstellen, darum steht hier keine MWST",
+      "characters_not_printable": "Diese Zeichen druckt TILL nicht: {characters}",
+      "logo_not_drawable": "TILL kann das Logo der Vorlage nicht drucken: nimm ein PNG oder JPEG",
+      "payment_part_shortened": "Im Zahlteil sind Texte gekürzt, der QR-Code trägt sie ganz"
+    },
+    "issued": {
+      "quote": "Anders als in der Offerte",
+      "agreed": "Anders als vereinbart",
+      "ceiling_note_differs": "Position {n}: Der Satz zum Kostendach passt nicht mehr zum Betrag",
+      "containers_missing": "{n} Gebinde fehlen",
+      "past_ceiling": "Kostendach von «{project}» um {amount} überschritten",
+      "price_rounded": "Position {n}: Preis gerundet, {before} → {after}",
+      "period_spans_proposed_rate_change": "Position {n}: Ab {date} soll ein anderer MWST-Satz gelten"
+    },
+    "differs": {
+      "line": "Position {n}: {field} {invoice} statt {order}",
+      "itemId": "Position {n}: anderer Artikel",
+      "deliveryNote": "Position {n}: Lieferschein {note} wurde zurückgenommen. Lösche den Entwurf und verrechne den Auftrag neu.",
+      "field": {
+        "unitPriceMinor": "Preis",
+        "discount": "Rabatt",
+        "currency": "Währung",
+        "taxCode": "MWST-Code",
+        "quantityMilli": "Menge",
+        "amountMinor": "Betrag",
+        "chargeAllocation": "Anteil Nebenkosten"
+      },
+      "reason": "Grund"
+    },
+    "slow": "Das Speichern dauert länger als sonst.",
+    "leave": {
+      "slow": "Deine letzte Eingabe ist noch nicht gespeichert: Die Antwort lässt auf sich warten. Wenn du jetzt gehst, kann sie verloren sein.",
+      "go": "Trotzdem gehen"
+    },
+    "agent": {
+      "ask": "Agent fragen",
+      "draft": "Entwurf {type}",
+      "line": "Position {n} «{name}»"
+    },
+    "offer": {
+      "version": "Version {n}",
+      "opens": "{what} öffnen",
+      "taken": "Option, angenommen",
+      "acceptedNet": "Angenommen, ohne MWST",
+      "pick": "Position {n} umwandeln",
+      "pickTip": "Wird umgewandelt",
+      "pickNone": "Wähle mindestens eine Position",
+      "optionsTaken": "Gewählte Optionen",
+      "optionsVat": "MWST darauf",
+      "lost": "Die Antwort ist nicht angekommen. Drücke nochmals: Was schon geschehen ist, geschieht kein zweites Mal.",
+      "some": "Nur einige Positionen",
+      "whole": "Ganze Offerte",
+      "unit": "{currency}, ohne MWST",
+      "cancelConfirm": "Diese Offerte stornieren? Das lässt sich nicht zurücknehmen."
+    },
+    "sets": {
+      "none": "Nichts gefunden",
+      "title": "Vorlagen",
+      "articles": "Artikel",
+      "list": "Vorlagen und Artikel",
+      "one": "{n} Position",
+      "many": "{n} Positionen",
+      "added": "{n} Positionen eingefügt",
+      "addedOne": "1 Position eingefügt",
+      "keep": "{n} Positionen als Vorlage sichern",
+      "keepOne": "1 Position als Vorlage sichern",
+      "name": "Name der Vorlage",
+      "save": "Sichern",
+      "cancel": "Abbrechen",
+      "tick": "Position {n} auswählen",
+      "tickRow": "{name} auswählen"
+    },
+    "after": {
+      "title": "Nachträge",
+      "one": "Nachtrag",
+      "issued": "Ausgestellt",
+      "today": "Heute",
+      "on": "Am",
+      "which": "Wort",
+      "store": "Nachtragen",
+      "done": "{word} berichtigt",
+      "moved": "{word} wurde inzwischen wieder geändert. Nichts zurückgenommen.",
+      "word": {
+        "reference": "Bestellnummer Kunde",
+        "title": "Titel",
+        "notes": "Interne Notiz"
+      }
+    }
   }
 }

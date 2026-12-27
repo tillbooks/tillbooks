@@ -10,6 +10,11 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { TAX_CODE_KINDS, DEFAULT_TAX_CODES } from './enums.js';
+import { nextPaperText, readPaperText } from './paperText.js';
+import { refuseCodeOffTheForm } from './codeOnForm.js';
+import { judgedWrite } from './judgedWrite.js';
+import { isCalendarDay } from '../time/day.js';
+import { getSetting } from '../settings/settings.js';
 
 interface CodeRow {
   code: string;
@@ -19,6 +24,7 @@ interface CodeRow {
   label: string | null;
   active: number;
   valid_from: string | null;
+  paper_text: string | null;
 }
 
 /**
@@ -44,6 +50,7 @@ function mapCode(r: CodeRow) {
     label: r.label,
     active: r.active === 1,
     validFrom: r.valid_from,
+    ...(r.paper_text === null ? {} : { paperText: readPaperText(r.paper_text) }),
   };
 }
 
@@ -68,19 +75,31 @@ export function seedTaxCodes(ctx: WorkspaceContext): Result {
   return ok({ seeded });
 }
 
+export const TAX_CODE_OVERWRITE_KEY = 'vat.code_overwrite';
+const TAX_CODE_IF_EXISTS: readonly string[] = ['refuse', 'replace'];
+
 export interface UpsertTaxCodeInput {
   code: string;
   kind: string;
   rateBp: number;
   formLine: string;
-  label?: string;
-  validFrom?: string;
+  /** Absent keeps the name that stands; null or empty clears it. */
+  label?: string | null;
+  /** The first day the code counts (US-A05.11), a real ISO day. Absent keeps what stands, null or empty clears. */
+  validFrom?: string | null;
+  /** US-A05.6: the own sentence per language, `./paperText.ts`. Absent keeps, null clears. */
+  paperText?: unknown;
+  /**
+   * V14 (26.12.2026): what happens when a code of this name stands with another kind, rate or box. `replace` changes
+   * it, `refuse` answers `tax_code_exists`. Absent follows the setting `vat.code_overwrite` (default `refuse`).
+   */
+  ifExists?: string;
   idempotencyKey?: string;
 }
 
 /** Add or edit a code at the §H-ENUM source. Rates are integer basis points. */
 /** Whether a posted journal line references this code by value (§H-VAT-TRACE: its resolution is frozen). */
-function isReferencedByPostedLine(ctx: WorkspaceContext, code: string): boolean {
+export function isReferencedByPostedLine(ctx: WorkspaceContext, code: string): boolean {
   const row = ctx.store.db
     .prepare(
       `SELECT 1 FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
@@ -102,18 +121,37 @@ export function upsertTaxCode(ctx: WorkspaceContext, input: UpsertTaxCodeInput):
     return err('invalid_rate', { rateBp: input.rateBp });
   }
   if (typeof input.formLine !== 'string' || input.formLine.length === 0) return err('invalid_input', { field: 'formLine' });
+  if (input.ifExists !== undefined && !TAX_CODE_IF_EXISTS.includes(input.ifExists)) {
+    return err('invalid_input', { field: 'ifExists', allowed: TAX_CODE_IF_EXISTS });
+  }
+  if (input.label !== undefined && input.label !== null && typeof input.label !== 'string') return err('invalid_input', { field: 'label' });
 
   const run = (): Result => {
     const existing = ctx.store.db
-      .prepare('SELECT kind, rate_bp, esa_form_line FROM tax_code WHERE workspace_id = ? AND code = ?')
-      .get(ctx.workspaceId, input.code) as { kind: string; rate_bp: number; esa_form_line: string | null } | undefined;
+      .prepare('SELECT kind, rate_bp, esa_form_line, label, active, paper_text, valid_from FROM tax_code WHERE workspace_id = ? AND code = ?')
+      .get(ctx.workspaceId, input.code) as
+      | { kind: string; rate_bp: number; esa_form_line: string | null; label: string | null; active: number; paper_text: string | null; valid_from: string | null }
+      | undefined;
+    // V14: a call that does not name the label keeps it (it used to wipe it); null or an empty one clears it.
+    const label = input.label === undefined ? (existing?.label ?? null) : input.label === null || input.label === '' ? null : input.label;
+    const validFrom = input.validFrom === undefined ? (existing?.valid_from ?? null) : input.validFrom === '' ? null : input.validFrom;
+    // It decides what can be booked, so a new one must be a day; one that stands may be sent back as it is.
+    if (validFrom !== null && validFrom !== (existing?.valid_from ?? null) && !(typeof validFrom === 'string' && isCalendarDay(validFrom))) {
+      return err('invalid_input', { field: 'validFrom', expected: 'YYYY-MM-DD', value: validFrom });
+    }
+    // Only what is said now is judged: a code that stands keeps its box and its rate, and its label and sentence can change.
+    const same = existing !== undefined && existing.kind === input.kind && existing.rate_bp === input.rateBp && (existing.esa_form_line ?? '') === input.formLine;
+    const offTheForm = same ? null : refuseCodeOffTheForm(ctx, input);
+    const paper = nextPaperText(existing?.paper_text ?? null, input.paperText, input.kind);
+    if (!paper.ok) return paper;
     if (existing === undefined) {
+      if (offTheForm !== null) return offTheForm;
       ctx.store.db
         .prepare(
-          `INSERT INTO tax_code (id, workspace_id, code, kind, rate_bp, esa_form_line, label, active, valid_from)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+          `INSERT INTO tax_code (id, workspace_id, code, kind, rate_bp, esa_form_line, label, active, valid_from, paper_text)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
         )
-        .run(ctx.ids.next('tax'), ctx.workspaceId, input.code, input.kind, input.rateBp, input.formLine, input.label ?? null, input.validFrom ?? null);
+        .run(ctx.ids.next('tax'), ctx.workspaceId, input.code, input.kind, input.rateBp, input.formLine, label, validFrom, paper.value);
     } else {
       // §H-VAT-TRACE: once a posted line references a code, its resolution-affecting fields (kind, rate,
       // form line) are FROZEN, because posted lines re-resolve those live, never stamp them. A rate change
@@ -123,17 +161,32 @@ export function upsertTaxCode(ctx: WorkspaceContext, input: UpsertTaxCodeInput):
       if (resolutionChanged && isReferencedByPostedLine(ctx, input.code)) {
         return err('referenced_code_immutable', { code: input.code });
       }
+      if (offTheForm !== null) return offTheForm;
+      // V14: a code that stands, a seeded one too, is not turned into another tax in passing. Before its first posting
+      // nothing else protects it, and an item, an account or a draft may already name it. The same code sent again, or
+      // only another name, day or sentence, changes no tax and goes through.
+      if (resolutionChanged && (input.ifExists ?? getSetting<string>(ctx, TAX_CODE_OVERWRITE_KEY)) !== 'replace') {
+        return err('tax_code_exists', {
+          code: input.code,
+          field: 'ifExists',
+          stands: { kind: existing.kind, rateBp: existing.rate_bp, formLine: existing.esa_form_line ?? '', label: existing.label, active: existing.active === 1 },
+          asked: { kind: input.kind, rateBp: input.rateBp, formLine: input.formLine },
+          setting: TAX_CODE_OVERWRITE_KEY,
+          hint: 'A code of this name stands with another kind, rate or box. Send ifExists: replace to change it, or choose another code name.',
+        });
+      }
       ctx.store.db
         .prepare(
-          `UPDATE tax_code SET kind = ?, rate_bp = ?, esa_form_line = ?, label = ?, valid_from = ?
+          `UPDATE tax_code SET kind = ?, rate_bp = ?, esa_form_line = ?, label = ?, valid_from = ?, paper_text = ?
            WHERE workspace_id = ? AND code = ?`,
         )
-        .run(input.kind, input.rateBp, input.formLine, input.label ?? null, input.validFrom ?? null, ctx.workspaceId, input.code);
+        .run(input.kind, input.rateBp, input.formLine, label, validFrom, paper.value, ctx.workspaceId, input.code);
     }
     return ok({ code: input.code });
   };
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'upsert_tax_code', run);
+    // A refusal is there to be corrected and sent again, so it does not keep the key.
+    return judgedWrite(ctx, input.idempotencyKey, 'upsert_tax_code', run);
   }
   return run();
 }
@@ -147,7 +200,11 @@ export function deactivateTaxCode(ctx: WorkspaceContext, input: { code: string }
     .prepare('UPDATE tax_code SET active = 0 WHERE workspace_id = ? AND code = ?')
     .run(ctx.workspaceId, input.code);
   if (res.changes === 0) return err('not_found', { code: input.code });
-  return ok({ code: input.code });
+  // The accounts keep their proposal, because a booking without the tax is worse than one that is refused: they are named.
+  const stillProposedBy = ctx.store.db
+    .prepare('SELECT id AS accountId, number, name FROM account WHERE workspace_id = ? AND vat_code_default = ? AND archived = 0 ORDER BY number')
+    .all(ctx.workspaceId, input.code) as { accountId: string; number: string; name: string }[];
+  return ok({ code: input.code, stillProposedBy });
 }
 
 /**
@@ -169,6 +226,15 @@ export function reactivateTaxCode(ctx: WorkspaceContext, input: { code: string }
   return ok({ code: input.code });
 }
 
+/** The refusal of an archived code as a NEW proposal of an account, or null. `current` is what the account proposes today. */
+export function refuseArchivedProposal(ctx: WorkspaceContext, taxCode: string, current: string | null): Result | null {
+  if (taxCode === current) return null;
+  const row = ctx.store.db.prepare('SELECT active FROM tax_code WHERE workspace_id = ? AND code = ?').get(ctx.workspaceId, taxCode) as { active: number } | undefined;
+  return row !== undefined && row.active !== 1
+    ? err('archived_tax_code', { taxCode, field: 'taxCode', hint: 'choose an active code, or bring this one back with vat_code_reactivate' })
+    : null;
+}
+
 /** Set (or clear, with null) an account's default tax code (A01 `account.vat_code_default`). */
 export function setAccountTaxDefault(
   ctx: WorkspaceContext,
@@ -178,8 +244,8 @@ export function setAccountTaxDefault(
   if (gate) return gate;
   if (typeof input.accountId !== 'string' || input.accountId.length === 0) return err('invalid_input', { field: 'accountId' });
   const account = ctx.store.db
-    .prepare('SELECT id FROM account WHERE workspace_id = ? AND id = ?')
-    .get(ctx.workspaceId, input.accountId) as { id: string } | undefined;
+    .prepare('SELECT vat_code_default AS current FROM account WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, input.accountId) as { current: string | null } | undefined;
   if (account === undefined) return err('not_found', { accountId: input.accountId });
 
   if (input.taxCode !== null) {
@@ -187,6 +253,8 @@ export function setAccountTaxDefault(
       .prepare('SELECT code FROM tax_code WHERE workspace_id = ? AND code = ?')
       .get(ctx.workspaceId, input.taxCode) as { code: string } | undefined;
     if (code === undefined) return err('unknown_tax_code', { taxCode: input.taxCode });
+    const archived = refuseArchivedProposal(ctx, input.taxCode, account.current);
+    if (archived !== null) return archived;
   }
   ctx.store.db
     .prepare('UPDATE account SET vat_code_default = ? WHERE workspace_id = ? AND id = ?')
@@ -198,7 +266,7 @@ export function setAccountTaxDefault(
 export function listTaxCodes(ctx: WorkspaceContext, filter: { includeArchived?: boolean } = {}): Result {
   const clause = filter.includeArchived ? '' : ' AND active = 1';
   const rows = ctx.store.db
-    .prepare(`SELECT code, kind, rate_bp, esa_form_line, label, active, valid_from FROM tax_code WHERE workspace_id = ?${clause} ORDER BY code`)
+    .prepare(`SELECT code, kind, rate_bp, esa_form_line, label, active, valid_from, paper_text FROM tax_code WHERE workspace_id = ?${clause} ORDER BY code`)
     .all(ctx.workspaceId) as CodeRow[];
   return ok({ taxCodes: rows.map(mapCode) });
 }

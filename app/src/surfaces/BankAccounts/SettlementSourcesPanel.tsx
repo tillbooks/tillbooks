@@ -24,10 +24,13 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useT, formatDate } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { IconButton } from '../../components/IconButton';
 import { Tooltip } from '../../components/Tooltip';
 import { NoteGlyph, StatusSuccessGlyph, StatusWarnGlyph, TextLinesGlyph, VOCABULARY } from '../../components/icons';
+import { RefundOvers, refundOversIn, type RefundOverCredit } from '../../components/RefundOver';
 import { ErrorBanner, refusalText } from '../../components/states';
+import { PageExplain } from '../../components/PageExplain';
 import { SettlementTemplateEditor } from './SettlementTemplateEditor';
 
 export interface SettlementSourceDto {
@@ -125,6 +128,7 @@ export function SettlementSourcesPanel({ workspaceId, canPost }: { workspaceId: 
   const [templateOf, setTemplateOf] = useState<SourceRow | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Err | null>(null);
+  const [overs, setOvers] = useState<RefundOverCredit[]>([]);
   const [done, setDone] = useState<string | null>(null);
   const importFor = useRef<SourceRow | null>(null);
   const profileInput = useRef<HTMLInputElement>(null);
@@ -151,7 +155,19 @@ export function SettlementSourcesPanel({ workspaceId, canPost }: { workspaceId: 
     void load();
   }, [load]);
 
-  if (sources === null) return error === null ? null : <ErrorBanner message={refusalText(t, error, { own: 'settlementFeed.refusal', known: KNOWN })} />;
+  // Refused or failed, the panel keeps its name: its state stands beside other panels' and must say whose it is.
+  if (sources === null) {
+    return error === null ? null : (
+      <section className="bank-settlement" aria-labelledby={`${id}-title`}>
+        <div className="bank-settlement-head">
+          <h2 id={`${id}-title`} className="bank-settlement-title">
+            {t('settlementFeed.title')}
+          </h2>
+        </div>
+        <ErrorBanner context="read" error={error} message={refusalText(t, error, { own: 'settlementFeed.refusal', known: KNOWN })} />
+      </section>
+    );
+  }
 
   const word = (e: Err): string => refusalText(t, e, { own: 'settlementFeed.refusal', known: KNOWN });
 
@@ -185,6 +201,7 @@ export function SettlementSourcesPanel({ workspaceId, canPost }: { workspaceId: 
     setBusy(true);
     setError(null);
     setDone(null);
+    setOvers([]);
     const { body } = await client.call('pull_settlement', {
       workspaceId,
       system: s.system,
@@ -196,6 +213,7 @@ export function SettlementSourcesPanel({ workspaceId, canPost }: { workspaceId: 
       setError(body);
       return;
     }
+    setOvers(refundOversIn(body));
     const r = body as unknown as { complete?: boolean; import: { booked: number; alreadyImported: number; skipped: number; refused: number } | null };
     // D198 re-cut R3: an incomplete document books nothing (import is null).
     if (r.import === null || r.complete === false) setDone(t('settlementFeed.incomplete'));
@@ -254,11 +272,12 @@ export function SettlementSourcesPanel({ workspaceId, canPost }: { workspaceId: 
         <h2 id={`${id}-title`} className="bank-settlement-title">
           {t('settlementFeed.title')}
         </h2>
-        <IconButton icon="info" small context={t('settlementFeed.hint')} />
+        <PageExplain of="settlementFeed" />
         {canPost && editing === null && <IconButton icon="add" context={t('settlementFeed.add')} onClick={() => setEditing({ ...EMPTY })} />}
       </div>
 
       {error !== null && <ErrorBanner message={word(error)} />}
+      <RefundOvers overs={overs} wide />
       {done !== null && (
         <p className="bank-settlement-done" role="status">
           {done}
@@ -390,7 +409,7 @@ export function SettlementSourcesPanel({ workspaceId, canPost }: { workspaceId: 
           <input id={`${id}-url`} className="field" type="url" value={editing.baseUrl} disabled={busy} onChange={(e) => setEditing({ ...editing, baseUrl: e.target.value })} />
           <span className="bank-settlement-label">
             <label htmlFor={`${id}-path`}>{t('settlementFeed.field.feedPath')}</label>
-            <IconButton icon="info" small context={t('settlementFeed.field.feedPathHint', { path: DEFAULT_FEED_PATH })} />
+            <PageExplain of="feedPath" values={{ path: DEFAULT_FEED_PATH }} />
           </span>
           <input
             id={`${id}-path`}
@@ -403,7 +422,7 @@ export function SettlementSourcesPanel({ workspaceId, canPost }: { workspaceId: 
             onChange={(e) => setEditing({ ...editing, feedPath: e.target.value })}
           />
           <label htmlFor={`${id}-from`}>{t('settlementFeed.field.fromDate')}</label>
-          <input id={`${id}-from`} className="field" type="date" value={editing.fromDate} disabled={busy} onChange={(e) => setEditing({ ...editing, fromDate: e.target.value })} />
+          <DateField draft id={`${id}-from`} value={editing.fromDate || null} disabled={busy} onChange={(iso) => setEditing({ ...editing, fromDate: iso ?? '' })} />
           <label htmlFor={`${id}-token`}>{t('settlementFeed.field.token')}</label>
           <input
             id={`${id}-token`}

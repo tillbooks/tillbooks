@@ -24,9 +24,11 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { applySavedView } from '../customization/views.js';
 import { readProject } from '../projects/projects.js';
+import type { ProjectRow } from '../projects/projects.js';
 import { activityJudgement, timeScopeRefusal } from '../projects/team.js';
 import { memberFor } from '../access/capability.js';
 import { budgetCapJudgement } from '../costing/budget.js';
+import { ceilingStanding } from '../projects/ceiling.js';
 import { getSetting } from '../settings/settings.js';
 import { EDITABLE_TIME_STATUSES, isTimeStatus, TIME_STATUSES } from './enums.js';
 import { findRate } from './rates.js';
@@ -42,6 +44,7 @@ import {
   guardItem,
   guardLocked,
   guardPolicy,
+  overlapWarning,
   guardProjectOpen,
   guardRequired,
   isSelf,
@@ -52,6 +55,7 @@ import {
   startedInDays,
   startMs,
 } from './policy.js';
+import { moveStatus } from '../customization/process/statusDoor.js';
 
 export interface TimeEntryRow {
   id: string;
@@ -328,6 +332,23 @@ function guardBudgetCap(ctx: WorkspaceContext, projectId: string, minutes: numbe
   });
 }
 
+/**
+ * US-B00.15 (`projects.ceiling_entry`, off by default): billable time on a project whose Kostendach the recorded work
+ * has used up. `block` refuses `ceiling_used_up` unless the call names an `overrideReason`. Without `billing.read` the
+ * refusal names no amounts.
+ */
+function guardCeiling(ctx: WorkspaceContext, project: ProjectRow, billable: boolean, overrideReason: unknown): Result | null {
+  if (!billable || nonEmpty(overrideReason) || getSetting<string>(ctx, 'projects.ceiling_entry') !== 'block') return null;
+  const standing = ceilingStanding(ctx, project);
+  if (standing === null || standing.billedMinor + standing.openMinor < standing.ceilingMinor) return null;
+  return err('ceiling_used_up', {
+    projectId: project.id,
+    ...(ctx.capabilities.assert('billing.read').ok ? { currency: standing.currency, ceilingMinor: standing.ceilingMinor, billedMinor: standing.billedMinor, openMinor: standing.openMinor } : {}),
+    setting: 'projects.ceiling_entry',
+    message: 'Das Kostendach dieses Projekts ist erreicht. Gib einen Grund an, um die Zeit trotzdem zu erfassen.',
+  });
+}
+
 /** D239 pj-task-assign: an activity the project lists as not billable makes its time not billable. */
 function billableOnProject(ctx: WorkspaceContext, projectId: string, itemId: string | null, asked: boolean): boolean {
   const judged = activityJudgement(ctx, projectId, itemId);
@@ -377,7 +398,9 @@ export function timeStart(ctx: WorkspaceContext, input: TimeStartInput): Result 
 
     const now = ctx.clock.now();
     const day = workDayOf(ctx, now);
-    const guarded = captureGuards(ctx, project, day, input, input.overrideReason, userId);
+    const guarded =
+      captureGuards(ctx, project, day, input, input.overrideReason, userId) ??
+      guardCeiling(ctx, project, billableOnProject(ctx, project.id, input.itemId ?? null, input.billable !== false), input.overrideReason);
     if (guarded !== null) return guarded;
     const itemId = input.itemId ?? null;
     if (getSetting<string>(ctx, 'time.entry_requires') !== 'none') {
@@ -459,12 +482,20 @@ export function timeStop(ctx: WorkspaceContext, input: TimeStopInput): Result {
     }
 
     const approve = approvalOff(ctx);
-    ctx.store.db
-      .prepare(
-        `UPDATE time_entry SET ended_at = ?, minutes = ?, updated_at = ?${approve ? ", status = 'approved', approved_at = ?, approved_by = ?" : ''}
-         WHERE workspace_id = ? AND id = ?`,
-      )
-      .run(...(approve ? [endedAt, minutes, now, now, ctx.actor] : [endedAt, minutes, now]), ctx.workspaceId, entry.id);
+    if (approve) {
+      // K6: with approval off the stopped timer is approved in the same statement, through the one status door.
+      moveStatus(ctx, {
+        family: 'time_entry',
+        id: entry.id,
+        from: entry.status,
+        to: 'approved',
+        set: { ended_at: endedAt, minutes, updated_at: now, approved_at: now, approved_by: ctx.actor },
+      });
+    } else {
+      ctx.store.db
+        .prepare('UPDATE time_entry SET ended_at = ?, minutes = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
+        .run(endedAt, minutes, now, ctx.workspaceId, entry.id);
+    }
     recordTimeEvent(
       ctx,
       entry.id,
@@ -472,7 +503,7 @@ export function timeStop(ctx: WorkspaceContext, input: TimeStopInput): Result {
       { ended_at: [null, endedAt], minutes: [null, minutes], ...(approve ? { status: [entry.status, 'approved'] } : {}) },
       reason,
     );
-    return ok({ entry: mapTimeEntry(readTimeEntry(ctx, entry.id) as TimeEntryRow) });
+    return ok({ entry: mapTimeEntry(readTimeEntry(ctx, entry.id) as TimeEntryRow), ...overlapWarning(ctx, { userId: entry.user_id, startedAt: entry.started_at, minutes, excludeId: entry.id }) });
   };
   return memo(ctx, input.idempotencyKey, 'time_stop', run);
 }
@@ -547,12 +578,14 @@ export function logEntryCore(ctx: WorkspaceContext, input: TimeLogInput, action 
     captureGuards(ctx, project, day, input, input.overrideReason, input.userId) ??
     guardRequired(ctx, { itemId, notes }) ??
     guardPolicy(ctx, { userId: input.userId, startedAt, minutes }) ??
-    guardBudgetCap(ctx, project.id, minutes, input.overrideReason);
+    guardBudgetCap(ctx, project.id, minutes, input.overrideReason) ??
+    guardCeiling(ctx, project, billableOnProject(ctx, project.id, itemId, input.billable !== false), input.overrideReason);
   if (guarded !== null) return guarded;
   const rate = snapshotRate(ctx, project, input.userId, day, itemId);
   if (rate === null) return err('no_rate_defined', { at: day });
 
   const endedAt = new Date(startMs(ctx, startedAt) + minutes * 60000).toISOString();
+  const overlap = overlapWarning(ctx, { userId: input.userId, startedAt, minutes });
   const row = insertEntry(
     ctx,
     {
@@ -571,7 +604,7 @@ export function logEntryCore(ctx: WorkspaceContext, input: TimeLogInput, action 
     },
     action,
   );
-  return ok({ entry: mapTimeEntry(row) });
+  return ok({ entry: mapTimeEntry(row), ...overlap });
 }
 
 export function timeLog(ctx: WorkspaceContext, input: TimeLogInput): Result {
@@ -658,6 +691,13 @@ export function timeUpdate(
     if (projectChanged) {
       const closed = guardProjectOpen(ctx, project, input.overrideReason);
       if (closed !== null) return closed;
+    }
+    // US-B00.15: time that becomes billable here, or more of it, is new billable time on this project.
+    const billableNow = patch.billable !== undefined ? patch.billable : entry.billable === 1;
+    const more = billedMinutesOf(ctx, { ...entry, minutes, billable_minutes: billableMinutes }) > billedMinutesOf(ctx, entry);
+    if (projectChanged || entry.billable !== 1 || more) {
+      const used = guardCeiling(ctx, project, billableNow, input.overrideReason);
+      if (used !== null) return used;
     }
     if (projectChanged || newDay !== oldDay) {
       const locked = guardLocked(ctx, newDay, projectId, input.overrideReason);
@@ -750,7 +790,8 @@ export function timeUpdate(
       diffFields(entry as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>, HISTORY_FIELDS),
       nonEmpty(input.overrideReason) ? input.overrideReason : null,
     );
-    return ok({ entry: mapTimeEntry(after) });
+    const timeMoved = patchMinutes !== undefined || patch.startedAt !== undefined;
+    return ok({ entry: mapTimeEntry(after), ...(timeMoved ? overlapWarning(ctx, { userId: entry.user_id, startedAt, minutes, excludeId: entry.id }) : {}) });
   };
   return memo(ctx, input.idempotencyKey, 'time_update', run);
 }
@@ -862,9 +903,8 @@ export function timeSubmit(ctx: WorkspaceContext, input: TimePeriodInput): Resul
     const now = ctx.clock.now();
     return ctx.store.tx(() => {
       for (const row of rows) {
-        ctx.store.db
-          .prepare("UPDATE time_entry SET status = 'submitted', submitted_at = ?, return_reason = NULL, updated_at = ? WHERE workspace_id = ? AND id = ?")
-          .run(now, now, ctx.workspaceId, row.id);
+        // K6: through the one status door (`open -> submitted`).
+        moveStatus(ctx, { family: 'time_entry', id: row.id, from: row.status, to: 'submitted', set: { submitted_at: now, return_reason: null, updated_at: now } });
         recordTimeEvent(ctx, row.id, 'time_submit', { status: ['open', 'submitted'] });
       }
       const entryIds = rows.map((r) => r.id);
@@ -929,9 +969,8 @@ export function timeApprove(ctx: WorkspaceContext, input: TimeApproveInput): Res
     const now = ctx.clock.now();
     return ctx.store.tx(() => {
       for (const row of rows) {
-        ctx.store.db
-          .prepare("UPDATE time_entry SET status = 'approved', approved_at = ?, approved_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
-          .run(now, ctx.actor, now, ctx.workspaceId, row.id);
+        // K6: through the one status door (`submitted -> approved`).
+        moveStatus(ctx, { family: 'time_entry', id: row.id, from: row.status, to: 'approved', set: { approved_at: now, approved_by: ctx.actor, updated_at: now } });
         recordTimeEvent(ctx, row.id, 'time_approve', { status: ['submitted', 'approved'] });
       }
       // `approvalRef` is the automation occurrence key (G01 resolves ONE string id per firing):
@@ -961,9 +1000,8 @@ export function timeLock(ctx: WorkspaceContext, input: TimePeriodInput): Result 
     const now = ctx.clock.now();
     return ctx.store.tx(() => {
       for (const row of rows) {
-        ctx.store.db
-          .prepare("UPDATE time_entry SET status = 'locked', locked_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
-          .run(now, now, ctx.workspaceId, row.id);
+        // K6: through the one status door (`approved -> locked`).
+        moveStatus(ctx, { family: 'time_entry', id: row.id, from: row.status, to: 'locked', set: { locked_at: now, updated_at: now } });
         recordTimeEvent(ctx, row.id, 'time_lock', { status: ['approved', 'locked'] });
       }
       // D239 pj-appr-lock-new: the period is closed to new time from here on (unless a call gives a reason).
@@ -1011,12 +1049,14 @@ function returnToOpen(ctx: WorkspaceContext, input: TimeReturnInput, verb: 'time
     const now = ctx.clock.now();
     return ctx.store.tx(() => {
       for (const row of rows) {
-        ctx.store.db
-          .prepare(
-            `UPDATE time_entry SET status = 'open', submitted_at = NULL, approved_at = NULL, approved_by = NULL, locked_at = NULL,
-               return_reason = ?, updated_at = ? WHERE workspace_id = ? AND id = ?`,
-          )
-          .run(reason, now, ctx.workspaceId, row.id);
+        // K6: the reject or reopen through the one status door (to `open`, the D239 walked edges).
+        moveStatus(ctx, {
+          family: 'time_entry',
+          id: row.id,
+          from: row.status,
+          to: 'open',
+          set: { submitted_at: null, approved_at: null, approved_by: null, locked_at: null, return_reason: reason, updated_at: now },
+        });
         recordTimeEvent(ctx, row.id, verb, { status: [row.status, 'open'] }, reason);
       }
       return ok({ entryIds: rows.map((r) => r.id), count: rows.length, reason });

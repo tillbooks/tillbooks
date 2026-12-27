@@ -1,0 +1,905 @@
+{
+ "registered": {
+  "order": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 10005,
+     "base": 10005
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 12000,
+     "base": 12000
+    },
+    {
+     "code": "VST-M26",
+     "account": null,
+     "total": 1998,
+     "base": 1998
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 1500,
+     "base": 1500
+    }
+   ]
+  },
+  "orderEdited": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 13340,
+     "base": 13340
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 12000,
+     "base": 12000
+    },
+    {
+     "code": "VST-M26",
+     "account": null,
+     "total": 1998,
+     "base": 1998
+    }
+   ]
+  },
+  "orderHeader": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 13340,
+     "base": 13340
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 12000,
+     "base": 12000
+    },
+    {
+     "code": "VST-M26",
+     "account": null,
+     "total": 1998,
+     "base": 1998
+    }
+   ]
+  },
+  "orderBill": {
+   "warnings": null,
+   "bills": [
+    {
+     "head": [
+      "posted",
+      "CHF",
+      "VST-M",
+      "4000",
+      25340,
+      2053,
+      27393,
+      27393
+     ],
+     "lines": [],
+     "legs": [
+      [
+       "4000",
+       25340,
+       0,
+       "VST-M",
+       25340,
+       2053
+      ],
+      [
+       "1170",
+       2053,
+       0,
+       null,
+       null,
+       null
+      ],
+      [
+       "2000",
+       0,
+       27393,
+       null,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "head": [
+      "posted",
+      "CHF",
+      "VST-M26",
+      "4000",
+      1998,
+      52,
+      2050,
+      2050
+     ],
+     "lines": [],
+     "legs": [
+      [
+       "4000",
+       1998,
+       0,
+       "VST-M26",
+       1998,
+       52
+      ],
+      [
+       "1170",
+       52,
+       0,
+       null,
+       null,
+       null
+      ],
+      [
+       "2000",
+       0,
+       2050,
+       null,
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "orderBillTyped": "nothing_received",
+  "amendment": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 5000,
+     "base": 5000
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 1400,
+     "base": 1400
+    }
+   ]
+  },
+  "duplicate": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 10000,
+     "base": 10000
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 2500,
+     "base": 2500
+    },
+    {
+     "code": "VST-M26",
+     "account": null,
+     "total": 5000,
+     "base": 5000
+    }
+   ]
+  },
+  "duplicateOther": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 2500,
+     "base": 2500
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 5000,
+     "base": 5000
+    }
+   ]
+  },
+  "requisition": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 5200,
+     "base": 5200
+    }
+   ]
+  },
+  "alternative": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 12500,
+     "base": 12500
+    }
+   ]
+  },
+  "import": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 5000,
+     "base": 5000
+    }
+   ]
+  },
+  "callOff": {
+   "warnings": [],
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 14400,
+     "base": 14400
+    }
+   ]
+  },
+  "dropship": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 7500,
+     "base": 7500
+    }
+   ]
+  },
+  "foreign": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "none",
+     "account": null,
+     "total": 10005,
+     "base": 10005
+    },
+    {
+     "code": "BEZUG",
+     "account": null,
+     "total": 10000,
+     "base": 10000
+    }
+   ]
+  },
+  "foreignBill": {
+   "warnings": null,
+   "bills": [
+    {
+     "head": [
+      "posted",
+      "CHF",
+      "none",
+      "4000",
+      10005,
+      0,
+      10005,
+      10005
+     ],
+     "lines": [],
+     "legs": [
+      [
+       "4000",
+       10005,
+       0,
+       null,
+       null,
+       null
+      ],
+      [
+       "2000",
+       0,
+       10005,
+       null,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "head": [
+      "posted",
+      "CHF",
+      "BEZUG",
+      "4000",
+      10000,
+      810,
+      10810,
+      10000
+     ],
+     "lines": [],
+     "legs": [
+      [
+       "4000",
+       10000,
+       0,
+       "BEZUG",
+       10000,
+       810
+      ],
+      [
+       "2000",
+       0,
+       10000,
+       null,
+       null,
+       null
+      ],
+      [
+       "2200",
+       0,
+       810,
+       null,
+       null,
+       null
+      ],
+      [
+       "1170",
+       810,
+       0,
+       null,
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "euro": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 10005,
+     "base": 9505
+    }
+   ]
+  },
+  "euroBill": {
+   "warnings": null,
+   "bills": [
+    {
+     "head": [
+      "posted",
+      "EUR",
+      "VST-M",
+      "4000",
+      10005,
+      810,
+      10815,
+      10815
+     ],
+     "lines": [],
+     "legs": [
+      [
+       "4000",
+       10005,
+       0,
+       "VST-M",
+       10005,
+       810
+      ],
+      [
+       "1170",
+       810,
+       0,
+       null,
+       null,
+       null
+      ],
+      [
+       "2000",
+       0,
+       10815,
+       null,
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "billTyped": {
+   "warnings": null,
+   "head": [
+    "posted",
+    "CHF",
+    "VST-M",
+    "4400",
+    20000,
+    1620,
+    21620,
+    21620
+   ],
+   "lines": [
+    [
+     "VST-M",
+     "4400",
+     20000,
+     1620,
+     21620
+    ]
+   ],
+   "legs": [
+    [
+     "4400",
+     20000,
+     0,
+     "VST-M",
+     20000,
+     1620
+    ],
+    [
+     "1170",
+     1620,
+     0,
+     null,
+     null,
+     null
+    ],
+    [
+     "2000",
+     0,
+     21620,
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  "billNoAccount": "invalid_input",
+  "billNoCode": "needs_tax_code",
+  "billNeither": "invalid_input",
+  "suggest": {
+   "code": "VST-M",
+   "warnings": null
+  }
+ },
+ "unregistered": {
+  "order": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 10005,
+     "base": 10005
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 12000,
+     "base": 12000
+    },
+    {
+     "code": "VST-M26",
+     "account": null,
+     "total": 1998,
+     "base": 1998
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 1500,
+     "base": 1500
+    }
+   ]
+  },
+  "orderEdited": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 13340,
+     "base": 13340
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 12000,
+     "base": 12000
+    },
+    {
+     "code": "VST-M26",
+     "account": null,
+     "total": 1998,
+     "base": 1998
+    }
+   ]
+  },
+  "orderHeader": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 13340,
+     "base": 13340
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 12000,
+     "base": 12000
+    },
+    {
+     "code": "VST-M26",
+     "account": null,
+     "total": 1998,
+     "base": 1998
+    }
+   ]
+  },
+  "orderBill": {
+   "warnings": null,
+   "bills": [
+    {
+     "head": [
+      "posted",
+      "CHF",
+      null,
+      "4000",
+      25340,
+      0,
+      25340,
+      25340
+     ],
+     "lines": [],
+     "legs": [
+      [
+       "4000",
+       25340,
+       0,
+       null,
+       null,
+       null
+      ],
+      [
+       "2000",
+       0,
+       25340,
+       null,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "head": [
+      "posted",
+      "CHF",
+      "VST-M26",
+      "4000",
+      1998,
+      52,
+      2050,
+      2050
+     ],
+     "lines": [],
+     "legs": [
+      [
+       "4000",
+       1998,
+       0,
+       "VST-M26",
+       1998,
+       52
+      ],
+      [
+       "1170",
+       52,
+       0,
+       null,
+       null,
+       null
+      ],
+      [
+       "2000",
+       0,
+       2050,
+       null,
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "orderBillTyped": "nothing_received",
+  "amendment": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 5000,
+     "base": 5000
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 1400,
+     "base": 1400
+    }
+   ]
+  },
+  "duplicate": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 10000,
+     "base": 10000
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 2500,
+     "base": 2500
+    },
+    {
+     "code": "VST-M26",
+     "account": null,
+     "total": 5000,
+     "base": 5000
+    }
+   ]
+  },
+  "duplicateOther": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 2500,
+     "base": 2500
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 5000,
+     "base": 5000
+    }
+   ]
+  },
+  "requisition": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 5200,
+     "base": 5200
+    }
+   ]
+  },
+  "alternative": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 12500,
+     "base": 12500
+    }
+   ]
+  },
+  "import": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 5000,
+     "base": 5000
+    }
+   ]
+  },
+  "callOff": {
+   "warnings": [],
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 14400,
+     "base": 14400
+    }
+   ]
+  },
+  "dropship": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 7500,
+     "base": 7500
+    }
+   ]
+  },
+  "foreign": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 10005,
+     "base": 10005
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 10000,
+     "base": 10000
+    }
+   ]
+  },
+  "foreignBill": {
+   "warnings": null,
+   "bills": [
+    {
+     "head": [
+      "posted",
+      "CHF",
+      null,
+      "4000",
+      20005,
+      0,
+      20005,
+      20005
+     ],
+     "lines": [],
+     "legs": [
+      [
+       "4000",
+       20005,
+       0,
+       null,
+       null,
+       null
+      ],
+      [
+       "2000",
+       0,
+       20005,
+       null,
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "euro": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 10005,
+     "base": 9505
+    }
+   ]
+  },
+  "euroBill": {
+   "warnings": null,
+   "bills": [
+    {
+     "head": [
+      "posted",
+      "EUR",
+      null,
+      "4000",
+      10005,
+      0,
+      10005,
+      10005
+     ],
+     "lines": [],
+     "legs": [
+      [
+       "4000",
+       10005,
+       0,
+       null,
+       null,
+       null
+      ],
+      [
+       "2000",
+       0,
+       10005,
+       null,
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "billTyped": {
+   "warnings": null,
+   "head": [
+    "posted",
+    "CHF",
+    "VST-M",
+    "4400",
+    20000,
+    1620,
+    21620,
+    21620
+   ],
+   "lines": [
+    [
+     "VST-M",
+     "4400",
+     20000,
+     1620,
+     21620
+    ]
+   ],
+   "legs": [
+    [
+     "4400",
+     20000,
+     0,
+     "VST-M",
+     20000,
+     1620
+    ],
+    [
+     "1170",
+     1620,
+     0,
+     null,
+     null,
+     null
+    ],
+    [
+     "2000",
+     0,
+     21620,
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  "billNoAccount": "invalid_input",
+  "billNoCode": "needs_tax_code",
+  "billNeither": "invalid_input",
+  "suggest": {
+   "code": null,
+   "warnings": null
+  }
+ }
+}

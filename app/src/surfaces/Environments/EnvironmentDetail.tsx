@@ -13,8 +13,8 @@ import { useT, formatDate } from '../../i18n';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Skeleton } from '../../components/states';
 import { LockGlyph } from '../../components/states/glyphs';
-import { envErrorMessage } from './errors';
-import { type EnvStatusOk, type EnvironmentRow, isProtected, isReadOnlyFace, formatSize } from './model';
+import { envErrorText } from './errors';
+import { type EnvStatusOk, type EnvironmentRow, dataWordKey, envName, isProtected, isReadOnlyFace, formatSize } from './model';
 
 type State =
   | { kind: 'loading' }
@@ -49,8 +49,7 @@ export function EnvironmentDetail({
     setState({ kind: 'loading' });
     const { body } = await client.call('env_status', { workspaceId, name });
     if (isErr(body)) {
-      const { key, params } = envErrorMessage(body);
-      setState({ kind: 'error', text: t(key, params) });
+      setState({ kind: 'error', text: envErrorText(t, body) });
       return;
     }
     setState({ kind: 'ok', status: body as unknown as EnvStatusOk });
@@ -87,7 +86,7 @@ export function EnvironmentDetail({
   return (
     <DetailDrawer
       open
-      title={t('env.detail.title', { name })}
+      title={t('env.detail.title', { name: envName(t, name) })}
       closeLabel={t('env.detail.close')}
       onClose={onClose}
       headerExtra={env !== null && isProtected(env) ? <LockGlyph size={14} /> : undefined}
@@ -129,9 +128,8 @@ export function EnvironmentDetail({
                 ? t('env.detail.drift.drifted', { built: state.status.builtCodeChannel ?? '' })
                 : t(`env.detail.drift.${state.status.codeChannelDrift}`),
             )}
-            {row(t('env.detail.dataPolicy'), t(`env.policyLong.${env.dataPolicy}`))}
-            {env.sanitization !== null && row(t('env.detail.sanitization'), t(`env.sanitizeBadge.${env.sanitization}`))}
-            {env.sourceEnv !== null && row(t('env.detail.source'), env.sourceEnv)}
+            {row(t('env.detail.dataPolicy'), t(dataWordKey(env, maskedCopies)))}
+            {env.sourceEnv !== null && row(t('env.detail.source'), envName(t, env.sourceEnv))}
             {env.seed !== null && row(t('env.detail.seed'), env.seed)}
             {row(t('env.detail.guard'), t(`env.guard.${env.guardTier}`))}
             {row(t('env.detail.runtime'), t(`env.runtime.${env.runtimeTarget}`))}

@@ -288,3 +288,16 @@ test('the sale tables are append-only: an UPDATE or DELETE is refused by the sto
   assert.throws(() => t.deps.store.db.prepare('UPDATE pos_receipt SET text = ? WHERE sale_id = ?').run('x', r.sale.saleId), /append-only/);
   assert.throws(() => t.deps.store.db.prepare('UPDATE pos_receipt_counter SET last_no = 0').run(), /forward/);
 });
+
+test('the receipt says the currency of the book, which the counter sells in', () => {
+  const sold = (base) => {
+    const t = posWorld();
+    if (base !== 'CHF') t.deps.store.db.prepare('UPDATE workspace SET base_currency = ? WHERE id = ?').run(base, t.workspaceId);
+    const r = t.c('pos_sale_post', { lines: [{ description: 'Holzlöffel', quantity: 1, unitPriceMinor: 4500, taxCode: 'UST81' }], tenders: [{ tender: 'cash', amountMinor: 4500 }], idempotencyKey: 's' });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    return r.receipt.text;
+  };
+  assert.match(sold('CHF'), /^Total CHF 45\.00$/m);
+  assert.match(sold('EUR'), /^Total EUR 45\.00$/m);
+  assert.doesNotMatch(sold('EUR'), /CHF/);
+});

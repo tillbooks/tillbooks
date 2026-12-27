@@ -112,8 +112,10 @@ const NEWLY_GOVERNED = {
   delete_account: 'erase',
   delete_cost_center: 'erase',
   delete_draft: 'erase',
+  delete_opening_draft: 'erase',
   delete_item: 'erase',
   item_categories_delete: 'erase',
+  contact_template_delete: 'erase',
   price_lists_delete: 'erase',
   price_lists_unset_price: 'erase',
   sign_requests_delete_draft: 'erase',
@@ -269,8 +271,11 @@ test('erase and share are dial families with an ORDINARY ask default (D156.4), n
 test('CONFORMANCE: every name-keyed erase, share and close verb called by the agent seat returns a Vorschlag, never an execution', () => {
   const deps = freshDeps();
   const { workspaceId } = mintWorkspace(deps);
+  // A proposal to delete a draft that is not there is refused at once, so there is one, under its own version.
+  const { draftVersion } = human(deps, 'save_opening_draft', { workspaceId, lines: [{ account: '1020', debitMinor: 1000 }], idempotencyKey: 'opening' });
   for (const verb of Object.keys(NEWLY_GOVERNED)) {
     const input = draftableInput(getAction(verb), workspaceId);
+    if (verb === 'delete_opening_draft') input.draftVersion = draftVersion;
     const res = rest(deps, verb, input);
     assert.equal(res.ok, true, `${verb}: ${JSON.stringify(res)}`);
     assert.equal(res.drafted, true, `${verb}: the agent seat proposes, it does not act`);
@@ -559,7 +564,7 @@ test('a HUMAN grant of erase to auto lets the agent erase; revoking it to ask dr
 
 test('update_bank_account: a rename executes, an IBAN, currency or ledger-account change drafts under pay', () => {
   assert.equal(dialCapabilityForCall('update_bank_account', { bankAccountId: 'b', name: 'Neu' }), undefined);
-  for (const field of ['iban', 'currency', 'ledgerAccountId']) {
+  for (const field of ['iban', 'currency', 'ledgerAccountId', 'lowestBalanceMinor']) {
     assert.equal(dialCapabilityForCall('update_bank_account', { bankAccountId: 'b', [field]: 'x' }), 'pay', field);
   }
 

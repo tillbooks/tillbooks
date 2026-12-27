@@ -190,7 +190,7 @@ describe('switched-off areas (nav.editor_off_areas)', () => {
 
   it('without manage_settings the switch is disabled and a padlock names the cause', async () => {
     const engine = fakePrefsEngine();
-    engine.setCapabilities(['read_books']);
+    engine.setCapabilities(['read_books', 'deals.read']);
     await renderRail(engine);
     const region = await openEditor();
     const sw = within(region).getAllByRole('switch', { name: 'Bereich «Pipeline» einschalten' })[0]!;
@@ -201,15 +201,16 @@ describe('switched-off areas (nav.editor_off_areas)', () => {
   });
 });
 
-describe('the undo toast', () => {
-  it('hiding a page shows the toast; Rückgängig shows it again', async () => {
+describe('the way back in the editor (owner, 24.12.2026: a stored view says nothing)', () => {
+  it('hiding a page says nothing on the page; the same checkbox shows it again', async () => {
     const { engine } = await renderRail();
     const region = await openEditor();
     await userEvent.click(within(region).getByRole('checkbox', { name: `${label('journal')} im Menü zeigen` }));
     await settle();
     expect(storedLayout(engine)?.hidden).toEqual(['journal']);
-    expect(document.querySelector('.rail-undo-toast')).toHaveTextContent(`${label('journal')} ausgeblendet`);
-    await undo();
+    expect(document.querySelector('.rail-undo-toast')).toBeNull();
+    await userEvent.click(within(region).getByRole('checkbox', { name: `${label('journal')} im Menü zeigen` }));
+    await settle();
     expect(storedLayout(engine)?.hidden ?? []).toEqual([]);
     expect(document.querySelector('.rail-undo-toast')).toBeNull();
   });
@@ -222,9 +223,10 @@ describe('the undo toast', () => {
     await userEvent.click(within(region).getByRole('button', { name: 'Zurücksetzen' }));
     await settle();
     expect(engine.calls.at(-1)).toEqual({ action: 'prefs_reset', input: { workspaceId: WS, key: 'nav.menu_layout' } });
-    expect(document.querySelector('.rail-undo-toast')).toHaveTextContent('Menü auf den Standard zurückgesetzt');
+    expect(document.querySelector('.rail-undo-toast')).toBeNull();
     await undo();
     expect(storedLayout(engine)?.hidden).toEqual(['group:sales']);
+    expect(within(editor()).getByRole('button', { name: 'Zurücksetzen' })).toBeEnabled();
   });
 });
 
@@ -244,7 +246,7 @@ describe('Seite hinzufügen and Favorit hinzufügen', () => {
     await userEvent.click(option);
     await settle();
     expect(storedLayout(engine)?.hidden ?? []).not.toContain('journal');
-    expect(document.querySelector('.rail-undo-toast')).toHaveTextContent(`${label('journal')} im Menü`);
+    expect(document.querySelector('.rail-undo-toast')).toBeNull();
   });
 
   it('picking a page of an off area switches the area on and adds the page', async () => {
@@ -272,9 +274,7 @@ describe('Seite hinzufügen and Favorit hinzufügen', () => {
     await userEvent.click(option);
     await settle();
     expect(engine.get(WS, 'nav.favourites')).toEqual([{ navId: 'vat' }]);
-    expect(document.querySelector('.rail-undo-toast')).toHaveTextContent(`${label('vat')} bei den Favoriten`);
-    await undo();
-    expect(engine.get(WS, 'nav.favourites')).toEqual([]);
+    expect(document.querySelector('.rail-undo-toast')).toBeNull();
   });
 
   it("a page's Mehr pins and unpins it", async () => {

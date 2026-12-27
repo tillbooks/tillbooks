@@ -66,7 +66,7 @@ beforeEach(() => {
   installMemoryStorage();
 });
 
-function mount(onPreview: Handler, amount = '1500.00') {
+function mount(onPreview: Handler, amount = '1500.00', extra: Canned = {}, query = '') {
   const canned: Canned = {
     list_payments: ok(listPayments),
     get_payment: ok(getPayment),
@@ -77,6 +77,7 @@ function mount(onPreview: Handler, amount = '1500.00') {
     list_bank_accounts: ok(listBankAccounts),
     get_company_profile: ok(companyProfile),
     settings_get: ok({ setting: { key: 'bank.anzahlung_vat', value: false } }),
+    ...extra,
   };
   const transport: Transport = async (action, input) => {
     const entry = canned[action];
@@ -84,7 +85,7 @@ function mount(onPreview: Handler, amount = '1500.00') {
     return typeof entry === 'function' ? entry(input) : entry;
   };
   return render(
-    <MemoryRouter initialEntries={[`/payments/new?amount=${amount}`]}>
+    <MemoryRouter initialEntries={[`/payments/new?amount=${amount}${query}`]}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
           <TillClientProvider client={new TillClient(transport)}>
@@ -129,6 +130,48 @@ describe('P1 in the Werkbank', () => {
     await userEvent.type(await screen.findByRole('textbox', { name: 'Bankspesen' }), '6.00');
     await waitFor(() => {
       expect(seen.some((b) => allocationsOf(b).some((a) => a.documentId === 'doc_old' && a.amountMinor === 107500 && a.feeMinor === 600))).toBe(true);
+    });
+  });
+
+  describe('D342: our own bank\'s charge beside a supplier bill', () => {
+    const bill = { ...candidate('bill_1', 'RE-77', 108100, '2026-07-01'), targetKind: 'vendor_bill' };
+    const open = (value: string, seen: Array<Record<string, unknown>>) =>
+      mount(
+        (input) => {
+          seen.push(input);
+          const charge = allocationsOf(input)[0]?.bankChargeMinor;
+          if (charge === undefined) return ok({ ...previewPayment, direction: 'outgoing' });
+          const row = previewPayment.rows[0]!;
+          const leg = previewPayment.legs[0]!;
+          return ok({ ...previewPayment, direction: 'outgoing', rows: [{ ...row, bankChargeMinor: charge }], legs: [leg, leg, leg] });
+        },
+        '1086.00',
+        {
+          suggest_payment_matches: ok({ ...MATCHES, openItemCount: 1, candidates: [bill], distribution: [] }),
+          settings_get: (input) => ok({ setting: { key: input.key, value: input.key === 'payments.supplier_bank_charge' ? value : false } }),
+        },
+        `&direction=outgoing&bankAccount=${listAccounts.accounts.find((a) => a.number === '1020')!.id}`,
+      );
+
+    it('books with the payment when the setting says so', async () => {
+      const seen: Array<Record<string, unknown>> = [];
+      open('book', seen);
+      const [field] = await screen.findAllByLabelText('Zuweisen');
+      await userEvent.type(field!, '1081.00');
+      await userEvent.click(await screen.findByRole('button', { name: '+ Bankspesen' }));
+      await userEvent.type(await screen.findByRole('textbox', { name: 'Bankspesen' }), '5.00');
+      await waitFor(() => expect(allocationsOf(seen.at(-1)!)).toEqual([{ documentId: 'bill_1', targetKind: 'vendor_bill', amountMinor: 108100, bankChargeMinor: 500 }]));
+      // The charge is a leg of its own: the preview shows the whole booking, not its first two legs.
+      await waitFor(() => expect(document.querySelectorAll('.pay-legs tr')).toHaveLength(3));
+      expect(screen.queryByRole('button', { name: /Buchung anzeigen/ })).toBeNull();
+    });
+
+    it('is not offered while the setting is off', async () => {
+      open('off', []);
+      const [field] = await screen.findAllByLabelText('Zuweisen');
+      await userEvent.type(field!, '1081.00');
+      expect(await screen.findByRole('button', { name: '+ Skonto' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: '+ Bankspesen' })).toBeNull();
     });
   });
 });

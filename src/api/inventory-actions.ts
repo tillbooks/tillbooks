@@ -203,7 +203,7 @@ export function inventoryActions(h: InventoryActionHelpers): readonly ActionDef[
     ctxAction(
       'inventory_balance_by_location',
       'read',
-      'On-hand quantity broken down by location, plus a warehouse roll-up. A pure read model over the OP2 stock_movement ledger (SUM of signed qty per item x location), never a cached column. Filter by itemId, warehouseId or locationId; includeZero returns pairs that net to zero. Quantities are integer units.',
+      'On-hand quantity broken down by location, plus a warehouse roll-up. A pure read model over the OP2 stock_movement ledger (SUM of signed qty per item x location), never a cached column. Filter by itemId, warehouseId or locationId; includeZero returns pairs that net to zero. Quantities are integer units and count every recorded movement, also one dated ahead; lastMovementDate is the day of the last one, so take a value beside them as of that day when it lies after today.',
       ctxSchema({ itemId: STR, warehouseId: STR, locationId: STR, includeZero: BOOL }),
       (ctx, input) => inventoryBalanceByLocation(ctx, as(input)),
     ),

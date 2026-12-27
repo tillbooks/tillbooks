@@ -38,11 +38,14 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
-import { readActiveLink, readBankTxn, readBankTxnDetail, HAS_REVERSAL_SQL } from '../banking/bankLines.js';
+import { readActiveLink, readBankTxn, readBankTxnDetail } from '../banking/bankLines.js';
+import { standsIn } from './bookings.js';
+import { NOT_TAKEN_BACK } from './clearingMoney.js';
 import { lineCounterpartyOf, counterpartyKeyOf } from '../banking/bankProposals.js';
 import { VAT_ACCOUNT_NUMBERS } from '../banking/bankStandards.js';
 import type { BankStandard } from '../banking/bankStandards.js';
 import { latestStatedOf } from './restated.js';
+import { clearingListOf } from './clearingDays.js';
 import { readStoredTemplate } from './template.js';
 import { getSetting } from '../settings/settings.js';
 import type { PayoutPlan } from './payoutBreakdown.js';
@@ -178,7 +181,7 @@ function accountOf(ctx: WorkspaceContext, id: string): AccountRow | undefined {
  * run where a plan exists: the proposal and the booking, `applyLegOverrides`). Both accounts this workspace's; the
  * target live, never a Bankkonto's ledger, the source's clearing account or a VAT account.
  */
-function checkOverrideAccounts(ctx: WorkspaceContext, overrides: readonly PayoutRuleOverride[], clearingAccountId: string | null): Err | null {
+function checkOverrideAccounts(ctx: WorkspaceContext, overrides: readonly PayoutRuleOverride[], clearing: readonly string[]): Err | null {
   const bank = ctx.store.db.prepare('SELECT 1 AS b FROM bank_account WHERE workspace_id = ? AND ledger_account_id = ?');
   for (let i = 0; i < overrides.length; i += 1) {
     const o = overrides[i] as PayoutRuleOverride;
@@ -188,7 +191,7 @@ function checkOverrideAccounts(ctx: WorkspaceContext, overrides: readonly Payout
     if (a === undefined) return err('invalid_account', { field: `${at}.accountId`, accountId: o.accountId, reason: 'no_such_account' });
     if (a.archived === 1) return err('account_archived', { field: `${at}.accountId`, accountId: a.id, accountNumber: a.number });
     if (bank.get(ctx.workspaceId, a.id) !== undefined) return err('invalid_account', { field: `${at}.accountId`, accountId: a.id, accountNumber: a.number, reason: 'bank_ledger' });
-    if (clearingAccountId !== null && a.id === clearingAccountId) return err('invalid_account', { field: `${at}.accountId`, accountId: a.id, accountNumber: a.number, reason: 'clearing_account' });
+    if (clearing.includes(a.id)) return err('invalid_account', { field: `${at}.accountId`, accountId: a.id, accountNumber: a.number, reason: 'clearing_account' });
     if (VAT_ACCOUNT_NUMBERS.includes(a.number)) return err('invalid_account', { field: `${at}.accountId`, accountId: a.id, accountNumber: a.number, reason: 'vat_account' });
   }
   return null;
@@ -203,16 +206,17 @@ function payoutSourceOfBooking(ctx: WorkspaceContext, bankTxnId: string, entryId
   const prefix = `payout-side-${bankTxnId}-`.replace(/([\\%_])/g, '\\$1');
   const rows = ctx.store.db
     .prepare(
-      `SELECT DISTINCT o.source_system AS system, o.source_processor AS processor
+      `SELECT DISTINCT o.source_system AS system, o.source_processor AS processor, o.entry_id AS entryId
          FROM settlement_event_override o
-        WHERE o.workspace_id = ? AND o.resolution = 'handled_outside'
-          AND (o.entry_id = ? OR o.entry_id IN (
+        WHERE o.workspace_id = @ws AND o.resolution = 'handled_outside' AND ${NOT_TAKEN_BACK}
+          AND (o.entry_id = @entryId OR o.entry_id IN (
                 SELECT e.id FROM journal_entry e
-                 WHERE e.workspace_id = ? AND e.source = 'camt' AND e.status = 'posted' AND e.idempotency_key LIKE ? ESCAPE '\\'
-                   AND NOT ${HAS_REVERSAL_SQL('e.id', 'e.workspace_id')}))`,
+                 WHERE e.workspace_id = @ws AND e.source = 'camt' AND e.status = 'posted' AND e.idempotency_key LIKE @side ESCAPE '\\'))`,
     )
-    .all(ctx.workspaceId, entryId, ctx.workspaceId, `${prefix}%`) as { system: string; processor: string }[];
-  return rows.length === 1 ? (rows[0] as { system: string; processor: string }) : null;
+    .all({ ws: ctx.workspaceId, entryId, side: `${prefix}%` }) as { system: string; processor: string; entryId: string }[];
+  // The whole chain of reversals: an entry whose reversal was reversed stands (`bookings.ts`).
+  const live = new Map(rows.filter((r) => r.entryId === entryId || standsIn(ctx, r.entryId)).map((r) => [JSON.stringify([r.system, r.processor]), { system: r.system, processor: r.processor }]));
+  return live.size === 1 ? ([...live.values()][0] as { system: string; processor: string }) : null;
 }
 
 /** The account changes the live booking of a line made (its `settlement_payout_leg_override` rows), as kept changes. */
@@ -313,8 +317,9 @@ export function setPayoutRule(ctx: WorkspaceContext, input: SetPayoutRuleInput, 
   }
   const src = payoutSourceOfBooking(ctx, row.id, link.entryId);
   if (src === null) return refuse('not_a_payout_booking', { bankTxnId: row.id });
-  const template = readStoredTemplate(ctx, src.system, src.processor);
-  const clearing = template?.template.clearingAccountId ?? null;
+  const list = clearingListOf(ctx, src.system, src.processor);
+  // The rule books payouts of any day, so none of the source's clearing accounts can be a target.
+  const clearing = (list?.rows ?? []).map((r) => r.accountId);
 
   let overrides: PayoutRuleOverride[];
   if (named) {

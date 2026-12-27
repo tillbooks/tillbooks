@@ -19,6 +19,7 @@ import { resetNavPrefsForTests } from './nav-prefs';
 import { Shell } from './Shell';
 import { Placeholder } from './Placeholder';
 import { ROUTE_REGISTRY } from './nav';
+import { pageCountOf } from './chrome';
 import { fakePrefsEngine } from './rail-test-kit';
 import workspacesFixture from '../surfaces/Setup/workspaces.fixture.json';
 
@@ -132,11 +133,15 @@ describe('D276: a folded group adds exactly the figures its open rows show, and 
     expect(bank?.querySelector('.rail-count')?.getAttribute('aria-label')).toBe('19 warten in Bank: 17 Bankzeilen offen, 2 Lücken in Bankkonten');
   });
 
-  it('the folded figure\'s hover words (its tooltip) name the group, then one part a line', async () => {
+  it('the folded figure\'s words name the group, then one part a line, as its description and never a tooltip', async () => {
     const view = await renderShell('/overview');
     const count = group(view.container, 'bank')?.querySelector('.rail-count') as HTMLElement;
-    expect(count.querySelector('[role="tooltip"]')).not.toBeNull();
-    const lines = [...count.querySelectorAll('.rail-count__line')].map((l) => l.textContent);
+    // The calm menu (owner, 21.12.2026: "no tooltips in the menu"): no bubble in the rail, the words stay a hidden description.
+    expect(count.querySelector('[role="tooltip"]')).toBeNull();
+    const figure = count.querySelector('.rail-count__figure') as HTMLElement;
+    const described = view.container.ownerDocument.getElementById(figure.getAttribute('aria-describedby') ?? '');
+    expect(described?.hidden).toBe(true);
+    const lines = [...(described?.querySelectorAll('.rail-count__line') ?? [])].map((l) => l.textContent);
     expect(lines).toEqual(['6 warten in Bank:', '4 Bankzeilen brauchen dich', '2 Lücken in Bankkonten']);
   });
 
@@ -205,4 +210,14 @@ describe('D276 critic S3: under every setting the folded figure is the sum of ex
     expect(bank?.querySelector('.rail-count')?.getAttribute('aria-label')).toBe('2 warten in Bank: 2 Lücken in Bankkonten');
     expect(figureOf(view.container.querySelector('.rail-fav-list [data-fav-navid="bank-inbox"]'))).toBe('4');
   });
+});
+
+it('assets-3: what waits on a page without a menu row counts on the row it opens from', () => {
+  const data = {
+    routes: [{ route: '/depreciation-runs', count: 1 }],
+    queues: [{ queueId: 'asset_run_prepared', labelKey: 'x', area: 'accounting', route: '/depreciation-runs', count: 1 }],
+  } as unknown as Parameters<typeof pageCountOf>[2];
+  const t = ((key: string) => key) as Parameters<typeof pageCountOf>[0];
+  expect(pageCountOf(t, '/assets', data, null)?.count).toBe(1);
+  expect(pageCountOf(t, '/journal', data, null)).toBeNull();
 });

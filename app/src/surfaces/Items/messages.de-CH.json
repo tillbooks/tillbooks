@@ -1,4 +1,24 @@
 {
+  "priceSteps": {
+    "open": "{price}, Preis erklären",
+    "title": "Erfasste Preise",
+    "titleStored": "Berechnung",
+    "price": "Preis",
+    "notUsed": "Nicht gezählt",
+    "reason": {
+      "more_specific": "genauerer Preis gilt",
+      "other_segment": "anderes Segment gilt",
+      "return_price": "Rücknahmepreis gilt",
+      "item_before_group": "eigener Preis geht vor",
+      "quantity": "für mehr Menge",
+      "other_unit": "für andere Einheit",
+      "unit_not_read": "Einheit nicht gelesen",
+      "not_yet": "ab {day}",
+      "ended": "bis {day}",
+      "waiting": "wartet auf Freigabe",
+      "no_price": "kein Preis"
+    }
+  },
   "item": {
     "title": "Artikel",
     "new": "Neuer Artikel",
@@ -9,6 +29,8 @@
     "taxCode": "MWST-Code",
     "taxNone": "Keiner",
     "revenueAccount": "Ertragskonto",
+    "expenseAccount": "Aufwandkonto",
+    "purchaseTaxCode": "MWST-Code Einkauf",
     "revenueNone": "Keines",
     "categoryNone": "Keine Kategorie",
     "itemNone": "Kein Artikel",
@@ -48,22 +70,55 @@
       "price_list_item": "Preislisten",
       "variant": "Varianten",
       "stock_movement": "Lagerbewegungen",
-      "custom_field_value": "eigene Felder"
+      "custom_field_value": "eigene Felder",
+      "item_component": "Pakete",
+      "deal_line": "Verkaufschancen",
+      "so_line": "Aufträge",
+      "po_line": "Bestellungen",
+      "po_amendment_line": "Bestelländerungen",
+      "item_unit": "Einheiten",
+      "vendor_bill_line": "Lieferantenrechnungen",
+      "goods_receipt_doc_line": "Wareneingänge",
+      "three_way_match_line": "Rechnungsprüfung",
+      "requisition_line": "Bedarfsmeldungen",
+      "supplier_item_price": "Lieferantenpreise",
+      "supplier_item_preference": "Bezugsquellen",
+      "supplier_return_line": "Rücksendungen an Lieferanten",
+      "reorder_policy": "Nachbestellregeln",
+      "lot": "Chargen",
+      "serial": "Seriennummern",
+      "stocktake_line": "Inventuren",
+      "cycle_count_line": "Zählungen",
+      "inventory_adjustment": "Lagerkorrekturen",
+      "inventory_valuation_method": "Bewertungsmethoden",
+      "inventory_valuation_line": "Lagerbewertungen",
+      "inventory_writedown": "Abwertungen",
+      "landed_cost_target": "Bezugskosten",
+      "pos_sale_line": "Kassenverkäufe",
+      "time_entry": "Zeiteinträge",
+      "project_activity": "Projektleistungen",
+      "retainer": "Mandate",
+      "shop_item": "Shop",
+      "recurring_schedule": "Serienrechnungen"
     },
     "empty": "Noch keine Artikel.",
-    "emptyArchived": "Keine archivierten Artikel.",
-    "emptySearch": "Kein Artikel passt zur Suche.",
+    "emptyFilter": "Kein Artikel passt zu diesem Filter.",
+    "clearFilter": "Filter aufheben",
+    "notHere": "«{q}» ist nicht in dieser Ansicht.",
+    "inAll": "{n} in allen Artikeln",
+    "more": "Mehr zu den Artikeln",
+    "signs": "Zeichen im Filter",
+    "pick": "Auswählen",
     "noWorkspaceHint": "Artikel gehören zu einem Arbeitsbereich. Lege zuerst einen an.",
     "nameRequired": "Bitte gib eine Bezeichnung ein.",
     "priceRequired": "Bitte gib einen gültigen Preis ein (z. B. 150.50).",
     "costPriceRequired": "Bitte gib einen gültigen Einstandspreis ein (z. B. 90.00).",
+    "invalidPurchaseTaxCode": "Dieser Code passt nicht. Wähle einen aktiven Code für Vorsteuer oder Bezugsteuer.",
     "invalidRevenueAccount": "Das Ertragskonto muss ein Ertragskonto (3xxx) sein.",
     "unknownTaxCode": "Dieser MWST-Code ist unbekannt.",
     "emptyHint": "Artikel sind deine Produkte und Leistungen mit Preis und MWST-Satz, bereit für die Rechnung.",
-    "emptySearchHint": "Passe den Suchbegriff an oder blende archivierte Artikel ein.",
-    "clearSearch": "Suche zurücksetzen",
+    "clearSearch": "Suche leeren",
     "tableCaption": "Artikelkatalog",
-    "tabsLabel": "Ansicht",
     "col": {
       "name": "Bezeichnung",
       "price": "Preis",
@@ -72,9 +127,6 @@
       "unit": "Einheit",
       "actions": "Aktionen",
       "stock": "Bestand"
-    },
-    "tab": {
-      "catalog": "Katalog"
     },
     "field": {
       "sku": "Artikelnummer",
@@ -87,7 +139,12 @@
       "reorder_point_qty": "Meldebestand",
       "description": "Beschreibung auf Offerte und Rechnung",
       "note": "Interne Notiz",
-      "status": "Status"
+      "status": "Status",
+      "stock_type": "Lagerart",
+      "is_sold": "Wird verkauft",
+      "is_purchased": "Wird eingekauft",
+      "sale_block": "Verkaufssperre",
+      "sale_block_reason": "Grund der Sperre"
     },
     "kind": {
       "product": "Produkt",
@@ -110,15 +167,32 @@
       "activate": "Aktivieren",
       "to_draft": "Als Entwurf"
     },
+    "unitHeldBy": {
+      "stock": "An Lager: {n}",
+      "stock_movement": "Lagerbewegungen: {n}",
+      "sales_document": "Offene Belegpositionen: {n}",
+      "sales_order": "Auftragspositionen: {n}",
+      "recurring_template": "Wiederkehrende Rechnungen: {n}",
+      "deal": "Offene Deals: {n}",
+      "purchase_order": "Offene Bestellungen: {n}",
+      "purchase_order_amendment": "Offene Bestelländerungen: {n}",
+      "requisition": "Offene Anforderungen: {n}",
+      "goods_receipt": "Wareneingänge im Entwurf: {n}",
+      "supplier_return": "Rücksendungen im Entwurf: {n}",
+      "stock_count": "Offene Inventuren: {n}",
+      "item_unit": "Weitere Einheiten: {n}",
+      "supplier_price": "Lieferantenpreise je Gebinde: {n}",
+      "set_component": "Bestandteil von Sets: {n}"
+    },
     "error": {
+      "main_unit_in_use": "Diese Haupteinheit bleibt, solange damit gezählt wird. {held}. Lege für eine andere Einheit einen neuen Artikel an.",
       "sku_taken": "Diese Artikelnummer ist bereits vergeben.",
       "services_not_stockable": "Für Dienstleistungen ist keine Lagerführung möglich.",
       "stock_on_hand_nonzero": "Der Lagerbestand muss null sein, bevor die Lagerführung deaktiviert wird.",
-      "text_too_long": "Der Text ist zu lang (höchstens 4000 Zeichen)."
+      "text_too_long": "Der Text ist zu lang (höchstens 4000 Zeichen).",
+      "not_found": "Diesen Artikel gibt es nicht oder nicht mehr."
     },
     "loading": "Artikel wird geladen",
-    "readOnly": "Nur lesen",
-    "readOnlyHint": "Du siehst die Artikel; ändern darf eine Person mit Stammdaten-Recht",
     "missingTaxCode": "Kein MWST-Code: die Rechnung würde ohne MWST buchen",
     "missingTaxShort": "fehlt",
     "variantsCount": "{n} Varianten",
@@ -127,6 +201,8 @@
       "draft": "Entwurf"
     },
     "filter": {
+      "title": "Filter",
+      "set": "Filter der Liste",
       "status": "Status",
       "missing": "Fehlt",
       "missingTax": "ohne MWST-Code",
@@ -134,13 +210,14 @@
       "invalidTax": "MWST-Code ungültig"
     },
     "bulk": {
+      "change": "Ändern",
       "label": "Auswahl",
-      "count": "{n} gewählt",
+      "count": "{n} ausgewählt",
       "select": "{name} wählen",
       "selectAll": "Alle wählen",
       "clear": "Auswahl aufheben",
       "archiveContext": "{n} Artikel archivieren",
-      "deleteContext": "{n} Artikel löschen",
+      "more": "Mehr zu den ausgewählten Artikeln",
       "confirmDelete": "{n} Artikel endgültig löschen? Was in Belegen steht, bleibt und wird nicht gelöscht.",
       "setContext": "MWST-Code, Ertragskonto oder Kategorie von {n} Artikeln setzen",
       "undoContext": "Letzte Sammeländerung zurücknehmen",
@@ -158,13 +235,63 @@
       "margin": "Marge",
       "markup": "Zuschlag",
       "none": "Noch nicht verrechnet",
-      "marginUnknown": "Marge unbekannt: die Belegzeilen tragen keinen Einstandspreis",
+      "marginUnknown": "Marge unbekannt: nicht alle Belegzeilen tragen einen Einstandspreis",
       "deniedName": "Zahlen",
       "denied": "Menge und Umsatz sehen nur Personen mit dem Recht auf den Verkauf",
       "marginDenied": "Marge und Einstand sehen nur Personen mit dem Recht auf die Buchhaltung"
     },
     "history": {
-      "created": "angelegt"
+      "created": "angelegt",
+      "putBack": "Zurücksetzen",
+      "more": "Ältere anzeigen",
+      "empty": "leer",
+      "yes": "Ja",
+      "no": "Nein",
+      "gone": "gelöscht",
+      "reason": "Grund",
+      "automatic": "automatisch",
+      "unattributed": "unbekannt",
+      "proposal": "Vorschlag des Agenten, freigegeben von {person}",
+      "confirmChanged": "{field} wurde seither geändert, jetzt {current}. Auf {old} zurücksetzen?",
+      "confirmAlso": "Seither anders: {also}. {field} von {current} trotzdem auf {old} zurücksetzen?",
+      "confirmUnsaved": "{field} hat eine ungespeicherte Eingabe, sie geht verloren.",
+      "confirmPlain": "{field} von {current} auf {old} zurücksetzen?",
+      "field": {
+        "name": "Bezeichnung",
+        "sku": "Artikelnummer",
+        "kind": "Art",
+        "status": "Status",
+        "archived": "Archiviert",
+        "unit": "Einheit",
+        "categoryId": "Kategorie",
+        "variantOfId": "Variante von",
+        "description": "Beschreibung",
+        "note": "Interne Notiz",
+        "defaultUnitPriceMinor": "Verkaufspreis",
+        "currency": "Währung",
+        "unitPrice": "Preiseinheit",
+        "creditPriceMinor": "Gutschriftspreis",
+        "priceGroup": "Preisgruppe",
+        "discountGroup": "Rabattgruppe",
+        "kitDiscountBp": "Set-Rabatt",
+        "costPriceMinor": "Einstandspreis",
+        "defaultTaxCode": "MWST-Code",
+        "revenueAccountId": "Ertragskonto",
+        "expenseAccountId": "Aufwandkonto",
+        "purchaseTaxCode": "MWST-Code Einkauf",
+        "marginScheme": "Margenbesteuerung",
+        "isSold": "Wird verkauft",
+        "saleBlock": "Verkaufssperre",
+        "saleBlockReason": "Grund der Sperre",
+        "unitSales": "Verkaufseinheit",
+        "unitShip": "Versandeinheit",
+        "commissionGroup": "Provisionsgruppe",
+        "isPurchased": "Wird eingekauft",
+        "unitPurchase": "Einkaufseinheit",
+        "stockType": "Lagerart",
+        "trackingMode": "Rückverfolgung",
+        "reorderPointQty": "Meldebestand"
+      }
     },
     "page": {
       "crumb": "Artikel-Navigation",
@@ -188,6 +315,7 @@
       "set_components": "Set"
     },
     "set": {
+      "changed": "Die Teile wurden inzwischen geändert. Hier stehen jetzt die gespeicherten.",
       "quantity": "Menge von {name}",
       "remove": "{name} entfernen",
       "removeContext": "Aus dem Set nehmen; erst Speichern ändert es.",
@@ -229,7 +357,82 @@
       "off": "Nicht margenbesteuert",
       "turnOn": "Für die Margenbesteuerung markieren",
       "turnOff": "Markierung aufheben"
-    }
+    },
+    "stockType": {
+      "stocked": "Am Lager",
+      "not_stocked": "Nicht am Lager",
+      "set": "Set",
+      "made": "Eigenfertigung",
+      "bought": "Auf Bestellung",
+      "transferred": "Umlagerung"
+    },
+    "siteStockType": {
+      "asItem": "Wie Artikel",
+      "stocked": "Am Lager",
+      "bought": "Auf Bestellung",
+      "made": "Eigenfertigung",
+      "transferred": "Umlagerung",
+      "not_kept": "Hier nicht geführt"
+    },
+    "block": {
+      "none": "Keine",
+      "warn": "Warnen",
+      "refuse": "Ablehnen"
+    },
+    "siteBlock": {
+      "asItem": "Wie Artikel",
+      "none": "Keine",
+      "warn": "Warnen",
+      "refuse": "Ablehnen"
+    },
+    "allowNegative": {
+      "inherit": "Wie Firma",
+      "yes": "Erlaubt",
+      "no": "Verboten"
+    },
+    "sites": {
+      "title": "Planung je Lager",
+      "warehouse": "Lager",
+      "stockType": "Lagerart",
+      "purchaseBlock": "Einkaufssperre",
+      "allowNegative": "Negativer Bestand",
+      "save": "Lagerzeile speichern",
+      "saved": "Gespeichert",
+      "empty": "Keine Lager",
+      "source": {
+        "Lager": "Lager",
+        "Firma": "Firma"
+      },
+      "plan": "Planung",
+      "copy": "Auf Lager übertragen",
+      "notStored": "«{value}» nicht gespeichert: {why}",
+      "changed": "«{value}» nicht gespeichert, der Wert wurde inzwischen geändert.",
+      "standsNow": "Nicht gespeichert, jetzt gilt {now}.",
+      "copyNone": "Kein anderes aktives Lager",
+      "copyApply": "Übertragen",
+      "none": "Keine",
+      "field": {
+        "preferredSupplierId": "Bevorzugter Lieferant",
+        "defaultLocationId": "Standardplatz",
+        "reorderPointQty": "Meldebestand",
+        "minOrderQty": "Mindestbestellmenge",
+        "safetyStockQty": "Sicherheitsbestand",
+        "leadTimeDays": "Lieferzeit (Tage)"
+      },
+      "outcome": {
+        "created": "Wird angelegt",
+        "updated": "Wird überschrieben",
+        "unchanged": "Schon gleich",
+        "refused": "Abgelehnt"
+      }
+    },
+    "trackingMode": {
+      "none": "Keine",
+      "lot": "Charge",
+      "serial": "Seriennummer",
+      "lot_and_serial": "Charge und Seriennummer"
+    },
+    "skuNext": "Leer gelassen erhält der Artikel {number}."
   },
   "pricelists": {
     "tab": {
@@ -240,8 +443,12 @@
       "setPrice": "Preis festlegen",
       "resolve": "Preis ermitteln",
       "unsetPrice": "Preis entfernen",
-      "delete": "Preisliste löschen"
+      "delete": "Preisliste löschen",
+      "accept": "Preis freigeben",
+      "reject": "Preis ablehnen"
     },
+    "for": "Gilt für",
+    "state": "Stand",
     "scopeLabel": "Geltungsbereich",
     "scope": {
       "contact": "Kunde",
@@ -253,7 +460,9 @@
       "contact": "Kundenpreis"
     },
     "field": {
-      "valid_from": "Gültig ab"
+      "valid_from": "Gültig ab",
+      "valid_to": "Gültig bis",
+      "min_qty": "Ab Menge"
     },
     "item": "Artikel",
     "prices": "Preise",
@@ -268,6 +477,9 @@
     "confirmDelete": "Preisliste {name} samt allen Preisen löschen? Bestehende Belege behalten den Preis, mit dem sie erstellt wurden.",
     "confirmDeleteConfirm": "Preisliste löschen",
     "confirmUnset": "Preis für {name} aus dieser Liste entfernen? Danach gilt für {name} der nächste Geltungsbereich, sonst der Basispreis.",
+    "confirmUnsetMany": "Alle {count} Preise für {name} aus dieser Liste entfernen? Danach gilt für {name} der nächste Geltungsbereich, sonst der Basispreis.",
+    "confirmUnsetHidden": "Ausgefiltert, aber auch dabei: {hidden}.",
+    "pricesOf": "Preise: {name}",
     "confirmUnsetConfirm": "Preis entfernen",
     "needName": "Gib der Preisliste einen Namen.",
     "needContact": "Wähle den Kunden, für den die Liste gilt.",
@@ -278,21 +490,32 @@
     "needResolveItem": "Wähle den Artikel, dessen Preis du ermitteln willst.",
     "error": {
       "scope_taken_named": "Für diesen Geltungsbereich gibt es schon die Preisliste {name}. Bearbeite sie, statt eine zweite anzulegen."
-    }
+    },
+    "status": {
+      "pending": "Wartet auf Freigabe",
+      "rejected": "Abgelehnt",
+      "closeRequested": "Entfernen wartet auf Freigabe"
+    },
+    "needValidTo": "Das Enddatum liegt vor dem Startdatum.",
+    "needMinQty": "Gib die Mindestmenge als Zahl ein, z. B. 10."
   },
   "errors": {
+    "item_draft": "Dieser Artikel ist noch ein Entwurf. Gib ihn frei, bevor du ihn verkaufst.",
+    "draft_changed": "Der Entwurf hat sich inzwischen geändert. Lade ihn neu und übernimm noch einmal.",
     "item_referenced": "Dieser Artikel wird noch verwendet und lässt sich darum nicht löschen. Archiviere ihn stattdessen, dann bleibt er in verbuchten Belegen lesbar.",
     "item_archived": "Dieser Artikel ist archiviert. Stelle ihn wieder her, bevor du ihn bepreist.",
     "price_list_referenced": "Diese Preisliste wird noch verwendet und lässt sich darum nicht löschen.",
     "scope_ambiguous": "Eine Preisliste gilt entweder für einen Kunden oder für ein Segment, nie für beides und nie für keines.",
     "scope_taken": "Für diesen Geltungsbereich gibt es schon eine Preisliste. Bearbeite die bestehende, statt eine zweite anzulegen.",
-    "contact_not_found": "Diesen Kunden gibt es in diesem Arbeitsbereich nicht.",
     "invalid_price": "Dieser Preis ist ungültig. Gib einen Betrag ab 0.00 ein.",
     "invalid_cost_price": "Dieser Einstandspreis ist ungültig. Gib einen Betrag ab 0.00 ein.",
     "invalid_reorder_point": "Dieser Meldebestand ist ungültig. Gib eine Menge ab 0 ein.",
     "invalid_currency": "Diese Währung wird nicht geführt. Möglich sind CHF, EUR und USD.",
+    "main_unit_in_use": "Die Haupteinheit lässt sich nicht ändern, solange Bestand, Lagerbewegungen, offene Belege, weitere Einheiten, Lieferantenpreise oder Sets damit zählen.",
     "invalid_unit": "Diese Einheit gibt es nicht. Wähle eine aus der Liste.",
     "invalid_kind": "Diese Art gibt es nicht. Wähle Produkt oder Dienstleistung.",
+    "invalid_purchase_account": "Auf dieses Konto lässt sich kein Einkauf buchen.",
+    "purchase_account_is_inventory": "Dieses Konto bucht die Lagerbewertung. Wähle für einen Lagerartikel ein Aufwandkonto.",
     "invalid_revenue_account": "Das Ertragskonto muss ein Ertragskonto (3xxx) sein.",
     "category_not_found": "Diese Kategorie gibt es in diesem Arbeitsbereich nicht.",
     "category_in_use": "Diese Kategorie wird noch verwendet. Weise die Artikel und Unterkategorien zuerst um.",
@@ -306,6 +529,7 @@
     "set_component_untaxed": "Ein Bestandteil hat keinen MWST-Code. Gib ihm zuerst seinen Code.",
     "set_component_wrong_direction": "Ein Bestandteil trägt einen Vorsteuer-Code. Ein Verkauf braucht einen Umsatzsteuer-Code.",
     "set_component_currency": "Alle Bestandteile müssen in der Währung des Sets sein.",
+    "set_component_price_unit": "Der Preis von «{name}» gilt je {unit}, und für diese Einheit fehlt die Umrechnung in die Einheit des Artikels. Lass deinen Agenten den Faktor dieser Einheit eintragen oder den Preis je Einheit des Artikels angeben.",
     "set_export_service": "Eine Dienstleistung mit EXPORT0 kann nicht in einem Set stecken.",
     "set_zero_total": "Die Bestandteile ergeben zusammen 0. Gib ihnen Preise.",
     "set_saldo_unchecked": "Mit der Saldosteuersatz-Methode sind Sets noch nicht möglich.",
@@ -336,12 +560,23 @@
     "preview_committed": "Diese Datei ist schon übernommen.",
     "unreadable_file": "Diese Datei lässt sich nicht lesen.",
     "catalog_needs_approval": "Diese Änderung am Artikelstamm wartet auf deine Freigabe.",
-    "refused": "Abgelehnt."
+    "refused": "Abgelehnt.",
+    "stock_type_in_use": "In diesem Lager liegt noch Bestand. Die Lagerart lässt sich erst ändern, wenn der Bestand null ist. Es wurde nichts geändert.",
+    "item_not_kept_here": "Dieses Lager führt den Artikel nicht. Ändere die Lagerart dieses Lagers auf der Artikelseite, oder buche in einem anderen Lager.",
+    "item_blocked_for_sale": "Dieser Artikel ist für den Verkauf gesperrt. Den Grund siehst du beim Artikel unter Typ.",
+    "item_blocked_for_purchase": "Dieser Artikel ist in diesem Lager für den Einkauf gesperrt.",
+    "item_not_purchasable": "Dieser Artikel wird nicht eingekauft. Schalte «Wird eingekauft» beim Artikel ein, wenn du ihn bestellen willst.",
+    "item_not_sold": "Dieser Artikel wird nicht verkauft. Schalte «Wird verkauft» beim Artikel ein, wenn du ihn verrechnen willst.",
+    "item_not_stockable": "Dieser Artikel hat keine Lagerführung. Eine Lagerart pro Lager gilt nur für einen Artikel am Lager.",
+    "group_read_denied": "Diese Firma gehört nicht zu deiner Gruppe. Es wurde nichts übertragen.",
+    "warehouse_archived": "Dieses Lager ist archiviert.",
+    "history_field_changed": "Dieses Feld wurde seither geändert und lässt sich nicht zurücksetzen.",
+    "history_not_restorable": "Dieser Eintrag lässt sich nicht zurücksetzen."
   },
   "help": {
     "Items": {
       "title": "Artikel",
-      "body": "Der Artikelstamm: alles, was du verkaufst oder einkaufst, mit Kategorien, Varianten, Steuercode und Preisen.\n\nDie Liste zeigt die Spalten, die du im Zahnrad wählst; ein Klick öffnet den Artikel als eigene Seite. Mit den Filtern findest du Artikel ohne MWST-Code oder ohne Ertragskonto, die falsch buchen würden. Varianten stehen eingeklappt unter ihrem Artikel. Der zweite Reiter führt die Preislisten.\n\nArchivieren ist eine weiche Markierung: Der Artikel bleibt samt Historie erhalten. Endgültig löschen lässt sich nur, was nirgends mehr referenziert wird.",
+      "body": "Der Artikelstamm: alles, was du verkaufst oder einkaufst, mit Kategorien, Varianten, Steuercode und Preisen.\n\nDie Liste zeigt die Spalten, die du im Zahnrad wählst; ein Klick öffnet den Artikel als eigene Seite. Mit den Filtern findest du Artikel ohne MWST-Code oder ohne Ertragskonto, die falsch buchen würden. Varianten stehen eingeklappt unter ihrem Artikel. Was du aus der Liste machst, behältst du als Ansicht unter einem Namen, für dich oder für alle. Hinter den drei Punkten stehen weitere Filter, die Kategorien, die Preislisten und der Import.\n\nArchivieren ist eine weiche Markierung: Der Artikel bleibt samt Historie erhalten. Endgültig löschen lässt sich nur, was nirgends mehr referenziert wird.",
       "concepts": [],
       "docsPath": "introduction"
     },

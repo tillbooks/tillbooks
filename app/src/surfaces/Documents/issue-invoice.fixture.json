@@ -8,6 +8,7 @@
     "contactId": "ct_1",
     "currency": "CHF",
     "sourceDocumentId": null,
+    "draftVersion": null,
     "targetDocumentId": null,
     "postedEntryId": "entry_1",
     "subtotalMinor": 150000,
@@ -57,7 +58,7 @@
   "ok": true,
   "qr": {
     "available": true,
-    "swissQrPayload": "SPC\r\n0200\r\n1\r\nCH4431999123000889012\r\nS\r\nMuster Grafik GmbH\r\nBahnhofstrasse\r\n1\r\n8001\r\nZürich\r\nCH\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n1621.50\r\nCHF\r\nS\r\nMuster AG\r\nMusterweg\r\n7\r\n3000\r\nBern\r\nCH\r\nQRR\r\n000000000000000000202600013\r\nRechnung R-2026-0001\r\nEPD\r\n//S1/10/R-2026-0001/11/260716/30/123456789/32/8.1\r\neBill/B/kunde@example.ch",
+    "swissQrPayload": "SPC\r\n0200\r\n1\r\nCH4431999123000889012\r\nS\r\nMuster Grafik GmbH\r\nBeispielweg\r\n7\r\n9999\r\nMüsterwil\r\nCH\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n1621.50\r\nCHF\r\nS\r\nMuster AG\r\nMusterallee\r\n23\r\n9998\r\nBeispielhausen\r\nCH\r\nQRR\r\n000000000000000000202600013\r\nRechnung R-2026-0001\r\nEPD\r\n//S1/10/R-2026-0001/11/260716/30/123456789/32/8.1\r\neBill/B/kunde@example.ch",
     "referenceType": "QRR",
     "reference": "000000000000000000202600013",
     "igVersion": "2.3"

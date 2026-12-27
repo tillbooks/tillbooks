@@ -29,6 +29,9 @@ import type { Err, Result } from '../result.js';
 import { SETTLEMENT_KINDS, normalizeSourceName } from './format.js';
 import { isRevenueAccount, PAYOUT_KINDS } from './revenueAccounts.js';
 import type { SettlementKind } from './format.js';
+import { describeDays, planClearing, writeClearing } from './clearingChange.js';
+import type { ClearingPlan } from './clearingChange.js';
+import { clearingListOf } from './clearingDays.js';
 
 export const TEMPLATE_ACTIONS = ['book', 'skip', 'attention'] as const;
 export type TemplateAction = (typeof TEMPLATE_ACTIONS)[number];
@@ -88,8 +91,19 @@ export function readSource(input: { system?: unknown; processor?: unknown }): { 
  * every import (an account archived since the save refuses the import, never a half-booked file).
  */
 export function checkTemplate(ctx: WorkspaceContext, template: SettlementTemplate): Err | null {
-  const clearing = readAccountRow(ctx, template.clearingAccountId);
-  if (clearing === undefined) return err('invalid_account', { field: 'clearingAccountId', account: template.clearingAccountId, reason: 'no_such_account' });
+  const refused = checkClearingAccount(ctx, template.clearingAccountId) ?? checkKinds(ctx, template);
+  if (refused !== null) return refused;
+  for (const [kind, rule] of Object.entries(template.kinds) as [SettlementKind, KindRule][]) {
+    if (rule.action !== 'book' || rule.accountId !== template.clearingAccountId) continue;
+    return err('invalid_account', { field: `kinds.${kind}.accountId`, account: readAccountRow(ctx, rule.accountId)?.number ?? rule.accountId, reason: 'the contra account cannot be the clearing account' });
+  }
+  return null;
+}
+
+/** A clearing account a booking can stand on now: it exists, is not archived and holds a balance. */
+export function checkClearingAccount(ctx: WorkspaceContext, accountId: string): Err | null {
+  const clearing = readAccountRow(ctx, accountId);
+  if (clearing === undefined) return err('invalid_account', { field: 'clearingAccountId', account: accountId, reason: 'no_such_account' });
   if (clearing.archived === 1) return err('account_archived', { field: 'clearingAccountId', account: clearing.number });
   if (!BALANCE_TYPES.has(clearing.type)) {
     return err('invalid_account', {
@@ -98,13 +112,33 @@ export function checkTemplate(ctx: WorkspaceContext, template: SettlementTemplat
       reason: 'the clearing account holds the processor balance, so it must be a balance account (asset or liability)',
     });
   }
+  return null;
+}
+
+/**
+ * Does a source's template hold NOW, with the list of its clearing accounts (A42 section 18)? `invalid`: nothing of the source books,
+ * because a kind names an account or a code that no longer passes, or no account of the list takes a booking. `unusable`: the
+ * accounts that take none; they refuse the events of their own days only. The import, the list of what stands open and the way
+ * back into the import all ask here.
+ */
+export function holdsNow(ctx: WorkspaceContext, template: SettlementTemplate, rows: readonly { accountId: string }[]): { invalid: Err | null; unusable: Map<string, Err> } {
+  const accounts = [...new Set(rows.map((r) => r.accountId))];
+  const unusable = new Map(accounts.flatMap((id) => {
+    const refusal = checkClearingAccount(ctx, id);
+    return refusal === null ? [] : [[id, refusal] as const];
+  }));
+  const shut = unusable.size === accounts.length ? unusable.get(accounts[accounts.length - 1] as string) : undefined;
+  return { invalid: shut ?? checkKinds(ctx, template), unusable };
+}
+
+/** The accounts and tax codes of a template's kinds, as `checkTemplate` reads them; the clearing account is another matter. */
+export function checkKinds(ctx: WorkspaceContext, template: Pick<SettlementTemplate, 'kinds'>): Err | null {
   for (const [kind, rule] of Object.entries(template.kinds) as [SettlementKind, KindRule][]) {
     if (rule.action !== 'book') continue;
     const field = `kinds.${kind}.accountId`;
     const account = readAccountRow(ctx, rule.accountId);
     if (account === undefined) return err('invalid_account', { field, account: rule.accountId, reason: 'no_such_account' });
     if (account.archived === 1) return err('account_archived', { field, account: account.number });
-    if (account.id === clearing.id) return err('invalid_account', { field, account: account.number, reason: 'the contra account cannot be the clearing account' });
     // D203 (critic r1 L3): a payout is never turnover, so it is never booked to a revenue account.
     if (PAYOUT_KINDS.has(kind) && isRevenueAccount(account)) {
       return err('payout_not_turnover', {
@@ -219,18 +253,38 @@ export type SetSettlementTemplateOk = {
   processor: string;
   changed: boolean;
   template: Record<string, unknown>;
-};
+} & TemplateDays;
+
+/** Which clearing account counts from which day; `clearingConfirmed` false: the account changed and nobody said from which day. */
+export type TemplateDays = { clearingDays: { accountId: string; accountNumber: string | null; from: string | null }[]; clearingConfirmed: boolean };
+
+function daysOf(ctx: WorkspaceContext, system: string, processor: string): TemplateDays {
+  const list = clearingListOf(ctx, system, processor);
+  return { clearingDays: describeDays(ctx, list?.rows ?? []), clearingConfirmed: list?.confirmed ?? true };
+}
 
 export interface SetSettlementTemplateInput {
   system?: unknown;
   processor?: unknown;
   clearingAccountId?: unknown;
   kinds?: unknown;
+  /** «gilt ab» (`clearingChange.ts`): the first day the account counts, or `beginning`. */
+  clearingFrom?: unknown;
+  /** Or the whole list of the source's clearing accounts and their first days. */
+  clearingDays?: unknown;
+  clearingReason?: unknown;
   idempotencyKey?: unknown;
 }
 
+interface SetPrepared {
+  system: string;
+  processor: string;
+  template: SettlementTemplate;
+  clearing: ClearingPlan;
+}
+
 /** The checks `set_settlement_template` runs before it writes, shared with the pre-draft validation. */
-function prepareSet(ctx: WorkspaceContext, input: SetSettlementTemplateInput): { system: string; processor: string; template: SettlementTemplate } | Err {
+function prepareSet(ctx: WorkspaceContext, input: SetSettlementTemplateInput): SetPrepared | Err {
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) return err('invalid_input', { field: 'idempotencyKey' });
   const source = readSource(input);
   if ((source as { ok?: unknown }).ok === false) return source as Err;
@@ -239,19 +293,43 @@ function prepareSet(ctx: WorkspaceContext, input: SetSettlementTemplateInput): {
   const checked = checkTemplate(ctx, template as SettlementTemplate);
   if (checked !== null) return checked;
   const s = source as { system: string; processor: string };
-  return { system: s.system, processor: s.processor, template: template as SettlementTemplate };
+  const clearing = planClearing(ctx, s, (template as SettlementTemplate).clearingAccountId, input);
+  if ('ok' in clearing) return clearing;
+  // A kind books on every day of the source, so none of its clearing accounts can be a kind's account.
+  const accounts = new Set((clearing.rows ?? clearingListOf(ctx, s.system, s.processor)?.rows ?? []).map((r) => r.accountId));
+  for (const [kind, rule] of Object.entries((template as SettlementTemplate).kinds) as [SettlementKind, KindRule][]) {
+    if (rule.action !== 'book' || !accounts.has(rule.accountId)) continue;
+    return err('invalid_account', { field: `kinds.${kind}.accountId`, account: readAccountRow(ctx, rule.accountId)?.number ?? rule.accountId, reason: 'the contra account cannot be a clearing account of the source' });
+  }
+  return { system: s.system, processor: s.processor, template: template as SettlementTemplate, clearing };
 }
 
 /** `set_settlement_template`: save (replace) the booking template of one settlement source. */
 export function setSettlementTemplate(ctx: WorkspaceContext, input: SetSettlementTemplateInput): Result<SetSettlementTemplateOk> {
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
+  const source = readSource(input);
+  if ((source as { ok?: unknown }).ok === false) return source as Err;
+  const scopedKey = JSON.stringify(['set_settlement_template', (source as { system: string }).system, (source as { processor: string }).processor, input.idempotencyKey]);
+  // The same key again answers before the book is read: by its own save the account is the one in force.
+  if (typeof input.idempotencyKey === 'string') {
+    const replay = ctx.store.recallIdempotent<Result<SetSettlementTemplateOk>>(ctx.workspaceId, scopedKey, 'set_settlement_template');
+    if (replay !== undefined) return replay;
+  }
   const prepared = prepareSet(ctx, input);
   if ((prepared as { ok?: unknown }).ok === false) return prepared as Err;
-  const { system, processor, template } = prepared as { system: string; processor: string; template: SettlementTemplate };
+  const { system, processor, template } = prepared as SetPrepared;
   const json = canonical(template);
-  const scopedKey = JSON.stringify(['set_settlement_template', system, processor, input.idempotencyKey]);
-  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'set_settlement_template', () => {
+  class Changed extends Error {
+    constructor(readonly refusal: Err) {
+      super('changed');
+    }
+  }
+  try {
+    return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'set_settlement_template', () => {
+      // Under the write lock once more: another process may have booked, or changed the list, since the look above.
+      const clearing = planClearing(ctx, { system, processor }, template.clearingAccountId, input);
+      if ('ok' in clearing) throw new Changed(clearing);
       const now = ctx.clock.now();
       const existing = ctx.store.db
         .prepare('SELECT id, template_json FROM settlement_template WHERE workspace_id = ? AND source_system = ? AND source_processor = ?')
@@ -272,14 +350,19 @@ export function setSettlementTemplate(ctx: WorkspaceContext, input: SetSettlemen
             .run(json, ctx.actor, now, ctx.workspaceId, templateId);
         }
       }
+      writeClearing(ctx, { system, processor }, clearing);
       if (changed) {
         ctx.store.db
           .prepare('INSERT INTO settlement_template_change (id, workspace_id, template_id, old_json, new_json, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
           .run(ctx.ids.next('stltchg'), ctx.workspaceId, templateId, existing?.template_json ?? null, json, ctx.actor, now);
-        ctx.audit.record({ entityKind: 'settlement_template', entityId: templateId, action: existing === undefined ? 'create' : 'update', actor: ctx.actor, at: now });
       }
-      return ok<SetSettlementTemplateOk>({ templateId, system, processor, changed, template: describeTemplate(ctx, template) });
-  });
+      if (changed || clearing.rows !== null) ctx.audit.record({ entityKind: 'settlement_template', entityId: templateId, action: existing === undefined ? 'create' : 'update', actor: ctx.actor, at: now });
+      return ok<SetSettlementTemplateOk>({ templateId, system, processor, changed: changed || clearing.rows !== null, template: describeTemplate(ctx, template), ...daysOf(ctx, system, processor) });
+    });
+  } catch (x) {
+    if (x instanceof Changed) return x.refusal;
+    throw x;
+  }
 }
 
 /** D158: the save's own validation with nothing written, run before a governed seat's call is drafted. */
@@ -291,7 +374,7 @@ export function prevalidateSetSettlementTemplate(ctx: WorkspaceContext, input: S
 }
 
 export type GetSettlementTemplateOk = {
-  templates: Array<{ templateId: string; system: string; processor: string; template: Record<string, unknown>; updatedBy: string; updatedAt: string }>;
+  templates: Array<{ templateId: string; system: string; processor: string; template: Record<string, unknown>; updatedBy: string; updatedAt: string } & TemplateDays>;
 };
 
 /**
@@ -321,6 +404,7 @@ export function getSettlementTemplate(ctx: WorkspaceContext, input: { system?: u
       system: stored.system,
       processor: stored.processor,
       template: describeTemplate(ctx, stored.template),
+      ...daysOf(ctx, stored.system, stored.processor),
       updatedBy: stored.updatedBy,
       updatedAt: stored.updatedAt,
     });

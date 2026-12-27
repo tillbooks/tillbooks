@@ -1,0 +1,31 @@
+/* The act that moves the rest of an old clearing account, the same on every page that offers it. */
+.settlement-template-noright {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.settlement-template-refused {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  margin: 0;
+  color: var(--t-danger);
+  font-size: var(--t-font-md);
+}
+
+.settlement-template-refused svg {
+  flex: none;
+}
+
+.settlement-template-to {
+  color: var(--t-text);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.settlement-template-left {
+  font-variant-numeric: tabular-nums;
+}

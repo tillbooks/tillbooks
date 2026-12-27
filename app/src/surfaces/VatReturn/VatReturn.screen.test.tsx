@@ -5,9 +5,9 @@
  * amounts. Synthetic by construction: the periods and bookings are invented.
  */
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 import { I18nProvider } from '../../i18n';
 import { TillClientProvider } from '../../lib/client-context';
@@ -19,6 +19,7 @@ import { VatReturn } from './VatReturn';
 import returnFixture from './vat-return.fixture.json';
 import periodsFixture from './vat-periods.fixture.json';
 import settlementFixture from './vat-settlement.fixture.json';
+import { companyProfile } from './steps.testkit';
 
 type Body = RestResponse['body'];
 const at = (payload: unknown, status = 200): RestResponse => ({ status, body: payload as Body });
@@ -63,7 +64,7 @@ function transport(seen: Seen[], periods = periodsWith(), clean = false, attache
     seen.push({ action, input: i });
     if (action === 'vat_periods') return at(periods);
     if (action === 'vat_return') return at(returnFixture);
-    if (action === 'get_company_profile') return at({ ok: true, baseCurrency: 'CHF' });
+    if (action === 'get_company_profile') return at(companyProfile());
     if (action === 'vat_settlement_preview') return at(settlementFixture);
     if (action === 'vat_period_checks') {
       const only = i.withoutReceiptOnly === true;
@@ -87,6 +88,7 @@ function transport(seen: Seen[], periods = periodsWith(), clean = false, attache
       });
     }
     if (action === 'vat_due_extend') return at({ ok: true });
+    if (action === 'vat_mark_paid') return at({ ok: true, statementId: `vatpaid_${seen.length}`, older: i.older ?? [] });
     if (action === 'files_list_linked') return at({ ok: true, files: [] });
     if (action === 'files_upload') return at({ ok: true, file: { id: 'file_1' } });
     if (action === 'files_link') {
@@ -113,6 +115,7 @@ function renderSurface(t: Transport) {
         <WorkspaceProvider initialId="ws_1">
           <PrefsProvider store={prefs}>
             <MemoryRouter initialEntries={['/mwst']}>
+              <Link to="/mwst?period=2026-Q1">Q1 öffnen</Link>
               <Routes>
                 <Route path="/mwst" element={<VatReturn />} />
                 <Route path="/bank" element={<BankProbe />} />
@@ -144,9 +147,9 @@ describe('A07 screen: the due date (r-due-date, r-interest-hint, r-due-extend)',
     renderSurface(transport([]));
     await settled();
     const head = document.querySelector('.vr-card .vr-card-head') as HTMLElement;
-    expect(within(head).getByText(/fällig 31\.08\.2026/)).toBeInTheDocument();
+    expect(within(head).getByText(/fällig am 31\.08\.2026/)).toBeInTheDocument();
     expect(head.querySelector('[data-due-state="overdue"]')).not.toBeNull();
-    await userEvent.hover(within(head).getByText(/fällig 31\.08\.2026/));
+    await userEvent.hover(within(head).getByText(/fällig am 31\.08\.2026/));
     expect(await screen.findByText(/Verzugszins läuft ab dem gesetzlichen Fälligkeitsdatum, 31\.08\.2026/)).toBeInTheDocument();
   });
 
@@ -159,7 +162,7 @@ describe('A07 screen: the due date (r-due-date, r-interest-hint, r-due-extend)',
     renderSurface(transport([], periods));
     await settled();
     const head = document.querySelector('.vr-card .vr-card-head') as HTMLElement;
-    await userEvent.hover(within(head).getByText('verlängert bis 30.11.2026'));
+    await userEvent.hover(within(head).getByText(/verlängert bis 30\.11\.2026/));
     expect(await screen.findByText(/Verzugszins läuft ab dem gesetzlichen Fälligkeitsdatum, 31\.08\.2026/)).toBeInTheDocument();
   });
 
@@ -334,7 +337,7 @@ describe('A07 screen: the whole Ziffer row, the paged drill and the docked panel
     await settled();
     const row = screen.getByRole('rowheader', { name: '303' }).closest('tr') as HTMLElement;
     const chevron = within(row).getByRole('button', { name: 'Buchungen zu Ziffer 303 anzeigen' });
-    await userEvent.click(row.querySelector('.vr-label') as HTMLElement);
+    await userEvent.click(row.querySelector('.vr-estv-label') as HTMLElement);
     await waitFor(() => expect(chevron).toHaveAttribute('aria-expanded', 'true'));
     chevron.focus();
     await userEvent.keyboard('{Enter}');
@@ -379,19 +382,308 @@ describe('A07 screen: the whole Ziffer row, the paged drill and the docked panel
     expect(document.querySelector('.vr-receipt')).toBeNull();
     expect(document.querySelector('.vr-card')).not.toBeNull();
   });
+
+  it('the panel shows the receipt that hangs on the bill the booking came from', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(TODAY);
+    const seen: Seen[] = [];
+    const inner = transport(seen);
+    renderSurface(async (action, input) => {
+      const i = (input ?? {}) as Record<string, unknown>;
+      if (action === 'get_entry') return at({ ok: true, entry: { id: i.entryId }, lines: [], receiptRecords: [{ kind: 'journal_entry', id: i.entryId }, { kind: 'vendor_bill', id: 'vb_1' }] });
+      if (action === 'files_list_linked' && i.entityKind === 'vendor_bill') {
+        seen.push({ action, input: i });
+        return at({ ok: true, files: [{ id: 'file_9', filename: 'rechnung.txt' }] });
+      }
+      if (action === 'files_get_content') return at({ ok: true, fileId: 'file_9', filename: 'rechnung.txt', mime: 'text/plain', contentBase64: 'eA==' });
+      return inner(action, input);
+    });
+    await settled();
+    await userEvent.click(await screen.findByRole('button', { name: 'Buchungen zu Ziffer 303 anzeigen' }));
+    await waitFor(() => expect(document.querySelector('.vr-drill-entry[data-entry="je_1"]')).not.toBeNull());
+    await userEvent.click(document.querySelector('.vr-drill-entry[data-entry="je_1"]') as HTMLElement);
+    const panel = document.querySelector('.vr-receipt[data-entry="je_1"]') as HTMLElement;
+    expect(await within(panel).findByText('rechnung.txt')).toBeInTheDocument();
+    // The preview and the list below it both read the bill, and no other one.
+    expect([...new Set(seen.filter((c) => c.action === 'files_list_linked' && c.input.entityKind === 'vendor_bill').map((c) => c.input.entityId))]).toEqual(['vb_1']);
+  });
+});
+
+describe('A07 screen: the confirmation of the ESTV (US-A07.16)', () => {
+  const withRecords = (count = 0) =>
+    periodsWith(Object.fromEntries(['2026-Q1', '2026-Q2', '2026-Q3', '2026-Q4'].map((l) => [l, { recordId: `ws:${l}`, fileCount: l === '2026-Q2' ? count : 0 }])));
+
+  it('one icon in the head opens the files of the period beside the return, and a file dropped there is linked to the period', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(TODAY);
+    const user = userEvent.setup();
+    const seen: Seen[] = [];
+    renderSurface(transport(seen, withRecords()));
+    await settled();
+    await user.click(await screen.findByRole('button', { name: 'Bestätigung der ESTV Q2/2026' }));
+    const reads = seen.filter((s) => s.action === 'vat_return').length;
+    const panel = await screen.findByRole('complementary', { name: 'Bestätigung der ESTV Q2/2026' });
+    const input = await waitFor(() => {
+      const el = panel.querySelector('input[type=file]');
+      expect(el).not.toBeNull();
+      return el as HTMLInputElement;
+    });
+    await user.upload(input, new File(['%PDF-1.4'], 'bestaetigung.pdf', { type: 'application/pdf' }));
+    await waitFor(() => expect(seen.some((s) => s.action === 'files_link')).toBe(true));
+    expect(seen.find((s) => s.action === 'files_link')?.input).toMatchObject({ entityKind: 'vat_period', entityId: 'ws:2026-Q2', fileId: 'file_1' });
+    // The return is not read again for it, so the panel stays; the head counts the file once the panel is closed.
+    await waitFor(() => expect(seen.filter((s) => s.action === 'files_list_linked')).toHaveLength(2));
+    expect(seen.filter((s) => s.action === 'vat_return')).toHaveLength(reads);
+    await user.click(within(panel).getByRole('button', { name: /Schliessen/ }));
+    const icon = await screen.findByRole('button', { name: 'Bestätigung der ESTV Q2/2026: 1' });
+    expect(icon).toHaveTextContent('1');
+  });
+
+  it('a link to a period followed while the page is open opens that period (the notice of vat-warn)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(TODAY);
+    const user = userEvent.setup();
+    renderSurface(transport([], withRecords()));
+    await settled();
+    await screen.findByRole('button', { name: 'Bestätigung der ESTV Q2/2026' });
+    await user.click(screen.getByRole('link', { name: 'Q1 öffnen' }));
+    expect(await screen.findByRole('button', { name: 'Bestätigung der ESTV Q1/2026' })).toBeInTheDocument();
+  });
+
+  it('an engine that names no record offers nothing', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(TODAY);
+    renderSurface(transport([], periodsWith(Object.fromEntries(periodsFixture.periods.map((p) => [p.label, { recordId: null }])))));
+    await settled();
+    expect(screen.queryByRole('button', { name: /Bestätigung der ESTV/ })).toBeNull();
+  });
+});
+
+describe('A07 screen: the receipt panel opens the files that count (23.12.2026)', () => {
+  const EMPTY = 'Noch keine Dateien.';
+  const BILL_FILE = { id: 'file_bill', filename: 'rechnung-papeterie.pdf', title: 'Rechnung', mime: 'application/pdf', size: 1200, createdAt: '2026-05-02T08:00:00.000Z', version: 1 };
+
+  async function openPanel(over: (action: string, input: Record<string, unknown>) => Promise<RestResponse> | RestResponse | null) {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(TODAY);
+    const seen: Seen[] = [];
+    const base = transport(seen);
+    renderSurface(async (action, input) => (await over(action, (input ?? {}) as Record<string, unknown>)) ?? base(action, input));
+    await settled();
+    await userEvent.click(await screen.findByRole('button', { name: 'Buchungen zu Ziffer 303 anzeigen' }));
+    await waitFor(() => expect(document.querySelector('.vr-drill-entry[data-entry="je_1"]')).not.toBeNull());
+    await userEvent.click(document.querySelector('.vr-drill-entry[data-entry="je_1"]') as HTMLElement);
+    return document.querySelector('.vr-receipt[data-entry="je_1"]') as HTMLElement;
+  }
+  const entry = at({ ok: true, entry: { id: 'je_1', date: '2026-05-02' }, lines: [], receiptRecords: [{ kind: 'journal_entry', id: 'je_1' }, { kind: 'vendor_bill', id: 'vb_1' }] });
+  const files = (input: Record<string, unknown>) => at({ ok: true, files: input.entityKind === 'vendor_bill' && input.entityId === 'vb_1' ? [BILL_FILE] : [] });
+
+  it("lists the file that hangs on the booking's bill", async () => {
+    const panel = await openPanel((action, input) => (action === 'get_entry' ? entry : action === 'files_list_linked' ? files(input) : null));
+    expect((await within(panel).findAllByText(/rechnung-papeterie\.pdf|Rechnung/)).length).toBeGreaterThan(0);
+  });
+
+  it('never says there is no file while the booking still reads, and does once the read failed', async () => {
+    let release: (r: RestResponse) => void = () => {};
+    const panel = await openPanel((action, input) =>
+      action === 'get_entry' ? new Promise<RestResponse>((resolve) => (release = resolve)) : action === 'files_list_linked' ? files(input) : null,
+    );
+    await waitFor(() => expect(within(panel).getByText('Dateien werden geladen')).toBeInTheDocument());
+    expect(within(panel).queryByText(EMPTY)).toBeNull();
+    release(at({ ok: false, error: 'not_found' }, 404));
+    await waitFor(() => expect(within(panel).queryByText('Dateien werden geladen')).toBeNull());
+    expect(await within(panel).findByText(EMPTY)).toBeInTheDocument();
+  });
 });
 
 describe('A07 screen: the period list (r-due-date, r-list-amount)', () => {
-  it('lists each period with its due date and, for an ended period, its amount', async () => {
+  it('says what each period waits for, and of a filed one what it came to (the page approved on 12.12.2026)', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(TODAY);
-    renderSurface(transport([]));
+    renderSurface(transport([], periodsWith({ '2026-Q1': { filed: true } })));
     await settled();
-    const q2 = document.querySelector('.vr-period[data-period="2026-Q2"]') as HTMLElement;
-    expect(q2).not.toBeNull();
-    expect(within(q2).getByText(/31\.08\.2026/)).toBeInTheDocument();
-    await waitFor(() => expect((q2.querySelector('.vr-period-amount')?.textContent ?? '').trim()).not.toBe(''));
-    const q3 = document.querySelector('.vr-period[data-period="2026-Q3"]') as HTMLElement;
-    expect((q3.querySelector('.vr-period-amount')?.textContent ?? '').trim()).toBe('');
+    const fact = (label: string) => (document.querySelector(`.vr-period[data-period="${label}"] .vr-period-fact`)?.textContent ?? '').trim();
+    await waitFor(() => expect(fact('2026-Q1')).toMatch(/^CHF [\d']+\.\d\d$/));
+    expect(fact('2026-Q2')).toMatch(/^überfällig seit (einem Tag|\d+ Tagen)$/);
+    expect(fact('2026-Q3')).toBe('fällig 30.11.2026');
+  });
+});
+
+describe('A07 screen: «bezahlt» (owner, 23.12.2026)', () => {
+  const pay = (over: Record<string, unknown> = {}) => ({ marked: false, asks: true, canMark: true, statement: null, olderUnmarked: [], ...over });
+  const MARKED = { marked: true, asks: false, statement: { statementId: 'vatpaid_old', netMinor: 40500, by: 'studio', who: { kind: 'studio', name: null }, at: '2026-08-25T08:00:00.000Z' } };
+  type Marks = (input: Record<string, unknown>) => RestResponse | Promise<RestResponse> | null;
+  const open = async (payment: Record<string, unknown> | null, marks: Marks = () => null, filed = true) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(TODAY);
+    const seen: Seen[] = [];
+    const t = transport(seen, periodsWith({ '2026-Q2': { filed, payment } }));
+    renderSurface(async (action, input) => {
+      const usual = await t(action, input);
+      return (action === 'vat_mark_paid' ? await marks((input ?? {}) as Record<string, unknown>) : null) ?? usual;
+    });
+    await settled();
+    return seen;
+  };
+  const menu = async () => userEvent.click(document.querySelector('.vr-more button') as HTMLElement);
+  const ask = () => within(document.querySelector('.vr-paid-ask') as HTMLElement);
+  const said = (seen: Seen[]) => seen.filter((s) => s.action === 'vat_mark_paid').map(({ input: { idempotencyKey: _key, workspaceId: _ws, ...rest } }) => rest);
+  const DONE = 'Q2/2026 als bezahlt markiert';
+
+  it('asks in the card (pick C): one «Ja», the date stays, and Rückgängig withdraws exactly that answer', async () => {
+    const seen = await open(pay());
+    expect(seen.find((s) => s.action === 'vat_periods')?.input.withPaid).toBe(true);
+    expect(ask().getByText('Bezahlt?')).toBeTruthy();
+    expect(document.querySelector('.vr-card-head')?.textContent).toContain('31.08.2026');
+    expect(ask().getAllByRole('button').map((b) => b.textContent)).toEqual(['Ja']);
+    await userEvent.click(ask().getByRole('button', { name: 'Ja' }));
+    expect(await screen.findByText(DONE)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Rückgängig' }));
+    await waitFor(() => expect(said(seen)).toHaveLength(2));
+    const id = `vatpaid_${seen.findIndex((s) => s.action === 'vat_mark_paid') + 1}`;
+    expect(said(seen)).toEqual([{ period: '2026-Q2', paid: true }, { period: '2026-Q2', takeBack: id }]);
+  });
+
+  it('a marked period says so with who, when and the sum of that day; the menu takes it back, without a second way back', async () => {
+    const seen = await open(pay(MARKED));
+    expect(document.querySelector('.vr-paid-ask')).toBeNull();
+    await userEvent.hover(screen.getByText('als bezahlt markiert'));
+    const mark = document.querySelector('.vr-paid-mark')?.closest('.tooltip-wrap') as HTMLElement;
+    expect((await within(mark).findByRole('tooltip')).textContent).toMatch(/^Markiert am 25\.08\.2026 durch dich, damals CHF\s405\.00\. TILL prüft die Zahlung nicht\.$/);
+    await menu();
+    expect(screen.queryByText('Als bezahlt markieren')).toBeNull();
+    await userEvent.click(await screen.findByText('Doch nicht bezahlt'));
+    expect(await screen.findByText('Q2/2026 nicht mehr als bezahlt markiert')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Rückgängig' })).toBeNull();
+    expect(said(seen)).toEqual([{ period: '2026-Q2', paid: false }]);
+  });
+
+  it('marks of other periods speak for this one: filled it says «als bezahlt markiert», else «teils» with what is left', async () => {
+    const said = (period: string, netMinor: number) => ({ ...MARKED.statement, period, netMinor });
+    const words = async () => {
+      await userEvent.hover(document.querySelector('.vr-paid-mark') as HTMLElement);
+      return (await within(document.querySelector('.vr-paid-mark')?.closest('.tooltip-wrap') as HTMLElement).findByRole('tooltip')).textContent?.replace(/\s/g, ' ');
+    };
+    const seen = await open(pay({ marked: true, asks: false, saidFor: [said('2026-H1', 40500)] }), (input) => ({ status: 200, body: { ok: true, period: input.period, statementId: 'vatpaid_x', older: ['2026-H1'], payment: null } }));
+    expect(document.querySelector('.vr-paid-mark')?.textContent).toBe('als bezahlt markiert');
+    expect(await words()).toBe('H1/2026: markiert am 25.08.2026 durch dich, damals CHF 405.00. TILL prüft die Zahlung nicht.');
+    await menu();
+    expect(screen.queryByText('Als bezahlt markieren')).toBeNull();
+    await userEvent.click(await screen.findByText('Doch nicht bezahlt'));
+    expect(await screen.findByText('H1/2026 nicht mehr als bezahlt markiert')).toBeTruthy();
+    expect(seen.filter((s) => s.action === 'vat_mark_paid').map((s) => s.input.paid)).toEqual([false]);
+    cleanup();
+
+    await open(pay({ saidFor: [said('2026-M04', 8100), said('2026-M05', 16200)], restMinor: 32400 }));
+    expect(document.querySelector('.vr-paid-mark')?.textContent).toBe('teils als bezahlt markiert');
+    expect(await words()).toMatch(/^04\/2026: .* 05\/2026: .*CHF 162\.00\. Offen bleibt CHF 324\.00\. TILL prüft die Zahlung nicht\.$/);
+    expect(ask().getByRole('button', { name: 'Ja' })).toBeTruthy();
+    await menu();
+    expect(await screen.findByText('Als bezahlt markieren')).toBeTruthy();
+    expect(screen.getByText('Doch nicht bezahlt')).toBeTruthy();
+  });
+
+  it('a period not filed in TILL is not asked about, and can be marked in the menu', async () => {
+    const seen = await open(pay({ asks: false }), undefined, false);
+    expect(document.querySelector('.vr-paid-ask')).toBeNull();
+    await menu();
+    expect(screen.queryByText('Doch nicht bezahlt')).toBeNull();
+    await userEvent.click(await screen.findByText('Als bezahlt markieren'));
+    expect(said(seen)).toEqual([{ period: '2026-Q2', paid: true }]);
+  });
+
+  it('a period that has not ended, or one without an answer, offers nothing', async () => {
+    for (const payment of [pay({ asks: false, canMark: false }), null]) {
+      await open(payment);
+      expect(document.querySelector('.vr-paid-ask')).toBeNull();
+      if (document.querySelector('.vr-more button') !== null) await menu();
+      expect(screen.queryByText('Als bezahlt markieren')).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('Ctrl Z takes back what the line says, and nothing once it is closed', async () => {
+    const seen = await open(pay());
+    await userEvent.click(ask().getByRole('button', { name: 'Ja' }));
+    await screen.findByText(DONE);
+    await userEvent.keyboard('{Control>}z{/Control}');
+    await waitFor(() => expect(said(seen)).toHaveLength(2));
+    expect(Object.keys(said(seen)[1] ?? {})).toEqual(['period', 'takeBack']);
+    await userEvent.click(ask().getByRole('button', { name: 'Ja' }));
+    const line = (await screen.findByText(DONE)).closest('.wsp-toast') as HTMLElement;
+    await userEvent.click(within(line).getAllByRole('button').at(-1) as HTMLElement);
+    await userEvent.keyboard('{Control>}z{/Control}');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(said(seen)).toHaveLength(3);
+  });
+
+  it('another quarter: the line goes, and Ctrl Z there takes nothing back', async () => {
+    const seen = await open(pay());
+    await userEvent.click(ask().getByRole('button', { name: 'Ja' }));
+    await screen.findByText(DONE);
+    await userEvent.click(screen.getByRole('button', { name: 'Zeitraum: Q2/2026' }));
+    await userEvent.click((await screen.findAllByRole('menuitemradio', { name: /Q1\/2026/ }))[0] as HTMLElement);
+    await screen.findByRole('button', { name: 'Zeitraum: Q1/2026' });
+    expect(screen.queryByText(DONE)).toBeNull();
+    await userEvent.keyboard('{Control>}z{/Control}');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(said(seen)).toHaveLength(1);
+  });
+
+  it('a refused «Rückgängig» can be tried again, as the same request', async () => {
+    let refuse = true;
+    const seen = await open(pay(), (i) => (typeof i.takeBack === 'string' && refuse ? at({ ok: false, error: 'busy' }, 409) : null));
+    await userEvent.click(ask().getByRole('button', { name: 'Ja' }));
+    await screen.findByText(DONE);
+    await userEvent.click(screen.getByRole('button', { name: 'Rückgängig' }));
+    await waitFor(() => expect(said(seen)).toHaveLength(2));
+    refuse = false;
+    await userEvent.click(await screen.findByRole('button', { name: 'Rückgängig' }));
+    await waitFor(() => expect(said(seen)).toHaveLength(3));
+    const backs = seen.filter((s) => s.action === 'vat_mark_paid').slice(1);
+    expect(backs[1]?.input).toEqual(backs[0]?.input);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Rückgängig' })).toBeNull());
+  });
+
+  it('Ctrl Z while an answer is on its way does nothing', async () => {
+    let let_go = () => undefined as void;
+    const seen = await open(pay(), (i) => (i.paid === true ? new Promise((done) => { let_go = () => done(at({ ok: true, statementId: 'vatpaid_yes', older: [] })); }) : null));
+    await userEvent.click(ask().getByRole('button', { name: 'Ja' }));
+    await userEvent.keyboard('{Control>}z{/Control}');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(said(seen)).toHaveLength(1);
+    let_go();
+    await screen.findByText(DONE);
+    await userEvent.keyboard('{Control>}z{/Control}');
+    await waitFor(() => expect(said(seen)).toHaveLength(2));
+    expect(said(seen)[1]).toEqual({ period: '2026-Q2', takeBack: 'vatpaid_yes' });
+  });
+
+  it('one answer for the older ones too: exactly the ones the engine names, listed on hover', async () => {
+    const older = ['2025-Q3', '2025-Q4', '2026-Q1'];
+    const seen = await open(pay({ olderUnmarked: older }));
+    const all = ask().getByRole('button', { name: 'Ja, auch 3 ältere Quartale' });
+    await userEvent.hover(all);
+    expect((await ask().findByRole('tooltip')).textContent).toBe('Q3/2025 bis Q1/2026');
+    await userEvent.click(all);
+    expect(said(seen)[0]).toEqual({ period: '2026-Q2', paid: true, older });
+    expect(await screen.findByText('Q3/2025 bis Q2/2026 als bezahlt markiert')).toBeTruthy();
+    // The row is gone: for a moment nothing in the card takes a second tap.
+    expect(document.querySelector('.vr-card')?.hasAttribute('data-settling')).toBe(true);
+    await waitFor(() => expect(document.querySelector('.vr-card')?.hasAttribute('data-settling')).toBe(false));
+    cleanup();
+    await open(pay({ olderUnmarked: ['2025-Q2', '2025-Q4', '2026-Q1'] }));
+    await userEvent.click(ask().getByRole('button', { name: 'Ja, auch 3 ältere Quartale' }));
+    expect(await screen.findByText('4 Quartale als bezahlt markiert')).toBeTruthy();
+    cleanup();
+    await open(pay({ olderUnmarked: ['2026-Q1'] }));
+    expect(ask().getByRole('button', { name: 'Ja, auch Q1/2026' })).toBeTruthy();
+  });
+
+  it('a refused answer says so and shows no line', async () => {
+    await open(pay(), () => at({ ok: false, error: 'already_marked' }, 409));
+    await userEvent.click(ask().getByRole('button', { name: 'Ja' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Das wurde nicht gespeichert.');
+    expect(screen.queryByText(DONE)).toBeNull();
   });
 });

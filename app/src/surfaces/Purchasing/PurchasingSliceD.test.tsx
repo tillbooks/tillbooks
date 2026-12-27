@@ -72,7 +72,8 @@ function mount(c: Canned, calls: Call[] = [], prefs: Record<string, unknown> = {
   return calls;
 }
 
-const headers = () => screen.getAllByRole('columnheader').map((h) => h.textContent ?? '');
+// A head's name, without its sort and filter buttons.
+const headers = () => screen.getAllByRole('columnheader').map((h) => h.querySelector('.hf-sort__label')?.textContent ?? h.textContent ?? '');
 
 describe('poListColumns (ek-list-columns)', () => {
   it('keeps the stored order, drops unknown and repeated members, and falls back to the default', () => {
@@ -101,10 +102,35 @@ describe('Bestellungen list columns (ek-list-columns)', () => {
     await screen.findByText('BE-2026-0001');
     const h = headers();
     const ref = h.indexOf(de.po.d236.field.supplierReference);
-    const total = h.indexOf(de.po.d236.field.total);
+    const total = h.indexOf(de.po.d236.field.gross);
     expect(ref).toBeGreaterThan(-1);
     expect(total).toBeGreaterThan(ref);
     expect(h).not.toContain(de.po.d236.field.orderDate);
+  });
+});
+
+describe('the order list is sorted and filtered at its heads', () => {
+  it('sorts by the total, and a tick the search hides is not sent', async () => {
+    const calls: Call[] = [];
+    mount(
+      canned([PO('po_1', 'BE-2026-0001', { grossRappen: 90000 }), PO('po_2', 'BE-2026-0002', { grossRappen: 1000 })], {
+        settings_get: (input) => ok({ setting: { key: input.key, value: input.key === 'purchasing.bulk_actions' ? true : null } }),
+        po_send: (input) => ok({ sentPoId: input.poId }),
+      }),
+      calls,
+    );
+    await screen.findByText('BE-2026-0001');
+    const user = userEvent.setup();
+    const order = () => screen.getAllByRole('rowheader').map((h) => h.textContent);
+    expect(order()[0]).toContain('BE-2026-0001');
+    await user.click(within(screen.getByRole('columnheader', { name: (n) => n.includes(de.po.d236.field.gross) })).getAllByRole('button')[0]!);
+    expect(order()[0]).toContain('BE-2026-0002');
+    await user.click(await screen.findByRole('checkbox', { name: de.po.d.bulk.selectAll }));
+    await user.type(screen.getByRole('searchbox'), '0002');
+    const bar = await screen.findByRole('toolbar', { name: de.po.d.bulk.label });
+    await user.click(within(bar).getByRole('button', { name: de.po.d.bulk.send }));
+    await screen.findByRole('list', { name: de.po.d.bulk.outcome });
+    expect(calls.filter((c) => c.action === 'po_send').map((c) => c.input.poId)).toEqual(['po_2']);
   });
 });
 

@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS role_def (
   created_by        TEXT NOT NULL,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL,
+  -- US-A24.28: what this role was copied from, a role id or 'template:<id>'. NULL: defined from nothing.
+  copied_from       TEXT,
   PRIMARY KEY (workspace_id, id)
 );
 
@@ -131,4 +133,67 @@ CREATE TABLE IF NOT EXISTS api_token (
 );
 
 CREATE INDEX IF NOT EXISTS api_token_by_owner ON api_token (workspace_id, user_id, created_at);
+
+-- D281 decision 2, layer 2 (Verwaltung V5): single actions a role blocks, by action id (the verb name). Read only
+-- while the workspace setting access.action_rights is on. One row per block; a role's list is replaced whole by
+-- set_role_action_rights (audited on the role). 'deny' is the only effect this run writes.
+CREATE TABLE IF NOT EXISTS role_action_right (
+  workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  role_id      TEXT NOT NULL,
+  action       TEXT NOT NULL,
+  effect       TEXT NOT NULL CHECK (effect IN ('deny')),
+  created_by   TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, role_id, action)
+);
+
+-- The one Selbstbindungs-Riegel (docs/ux/verwaltung-build-plan.md, clause 4). An owner's narrowing of a person is its
+-- own record, keyed by PERSON (user_id, so it outlives a revoke and a re-invite), written only by the owner branch of
+-- applyAccessChange behind the second gate (till_owner_bound_gate). dimension: 'role_cap' (bound = JSON
+-- {caps, blocks}, the effective rights of the role the owner set), 'last_day' ('YYYY-MM-DD') or 'paused' ('1').
+-- set_by_was_owner is 1 for every runtime write and 0 only for a backfilled row whose actor holds no membership now.
+CREATE TABLE IF NOT EXISTS member_owner_bound (
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  user_id          TEXT NOT NULL,
+  dimension        TEXT NOT NULL CHECK (dimension IN ('role_cap', 'last_day', 'paused')),
+  bound            TEXT NOT NULL,
+  set_by           TEXT NOT NULL,
+  set_by_was_owner INTEGER NOT NULL DEFAULT 1,
+  at               TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, user_id, dimension)
+);
+
+-- Clause 4, the role's own bound: an owner's define_role that drops a capability, or set_role_action_rights that adds
+-- a block, records the role's capabilities and blocks after her write. A non-owner keeps the role inside it.
+CREATE TABLE IF NOT EXISTS role_owner_bound (
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  role_id          TEXT NOT NULL,
+  caps             TEXT NOT NULL,
+  blocks           TEXT NOT NULL,
+  set_by           TEXT NOT NULL,
+  set_by_was_owner INTEGER NOT NULL DEFAULT 1,
+  at               TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, role_id)
+);
+
+-- Clause 4, the revocation tombstone: one row per revoke, append-only. Re-inviting a person whose LATEST row was
+-- written by an owner is owner-only.
+CREATE TABLE IF NOT EXISTS member_revocation (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  workspace_id         TEXT NOT NULL REFERENCES workspace(id),
+  user_id              TEXT NOT NULL,
+  revoked_by           TEXT NOT NULL,
+  revoked_by_was_owner INTEGER NOT NULL,
+  at                   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS member_revocation_by_person ON member_revocation (workspace_id, user_id, id);
 `;
+
+/** Who wrote what a row does by itself (`./contentAuthor.ts`). NULL on every row from before: nobody can say. */
+const CONTENT_BY = "content_by TEXT CHECK (content_by IS NULL OR content_by IN ('person', 'agent', 'rule', 'import'))";
+export const CONTENT_AUTHOR_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  { table: 'automation_rule', column: 'content_by', ddl: CONTENT_BY },
+  { table: 'recurring_schedule', column: 'content_by', ddl: CONTENT_BY },
+  { table: 'vorlage_schedule', column: 'content_by', ddl: CONTENT_BY },
+];

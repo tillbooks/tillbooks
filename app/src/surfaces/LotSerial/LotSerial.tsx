@@ -26,29 +26,31 @@
  * gone; what remains is genuinely LotSerial-specific: the master-detail split, the item navigation
  * list, the mode selector, the status badges and the drawer form fields.
  *
- * The left item list stays a bespoke navigation list, not a `DataTable`: it is a single-column
- * pick-one master, not a tabular grid, and `DataTable`'s row-click opens a drawer rather than driving
- * a persistent detail pane. No `FilterBar`: the surface carries no search today and inventing one is
- * out of scope. No `Provenance` (C3): the lot/serial read model carries no actor/timestamp to show.
+ * The items, the lots and the serials are lists of `useTableList` (D311): each with its own columns, widths, sort and filters in
+ * the page's gear. No `Provenance` (C3): the lot/serial read model carries no actor/timestamp to show.
  * No `ConsequenceLine` (C4): no J01 verb carries a dial-capability consequence sentence.
  */
+import { allLots } from '../../lib/lotPages';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
+import { formatCalendar } from '../../lib/format';
+import { DateField } from '../../components/DateField';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, useSkeletonHold, refusalText } from '../../components/states';
 import { Status, type StatusKind } from '../../components/Status';
-import { formatCalendar } from '../../lib/format';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { FilterBar } from '../../components/FilterBar';
+import type { OverflowMenuItem } from '../../components/OverflowMenu';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import './LotSerial.css';
 
@@ -92,6 +94,7 @@ const newKey = () => crypto.randomUUID();
 interface Item {
   id: string;
   name: string;
+  sku: string | null;
   trackStock: boolean;
   trackingMode: TrackingMode;
 }
@@ -101,6 +104,8 @@ interface Lot {
   number: string;
   status: string;
   expiryDate: string | null;
+  /** The stored last day is no day of the calendar (from before days were checked): shown as it is, for a person to correct. */
+  dayUnreadable: boolean;
   supplierReference: string | null;
   onHand: number;
 }
@@ -132,6 +137,7 @@ function parseItems(body: unknown): Item[] {
     out.push({
       id: r.id,
       name: r.name,
+      sku: typeof r.sku === 'string' && r.sku !== '' ? r.sku : null,
       trackStock: true,
       trackingMode: (TRACKING_MODES.includes(mode as TrackingMode) ? mode : 'none') as TrackingMode,
     });
@@ -149,6 +155,7 @@ function parseLots(body: unknown): Lot[] {
       number: String(r.number ?? ''),
       status: String(r.status ?? 'open'),
       expiryDate: typeof r.expiryDate === 'string' ? r.expiryDate : null,
+      dayUnreadable: Array.isArray(r.invalidDays) && r.invalidDays.includes('expiryDate'),
       supplierReference: typeof r.supplierReference === 'string' ? r.supplierReference : null,
       onHand: typeof r.onHand === 'number' ? r.onHand : 0,
     }));
@@ -180,6 +187,70 @@ interface SerialDraft {
 }
 const EMPTY_SERIAL: SerialDraft = { numbers: '', lotId: '' };
 
+const byId = (row: { id: string }) => row.id;
+
+/** The lots of one item. An archived one dims down the whole row; its state is a glyph and a word, never colour alone. */
+function LotTable({ lots, rowActions }: { lots: readonly Lot[]; rowActions: ((l: Lot) => OverflowMenuItem[]) | undefined }) {
+  const t = useT();
+  const columns = useMemo<TableColumn<Lot>[]>(
+    () => [
+      { key: 'number', name: true, header: t('lotSerial.lots.col.number'), value: (l) => l.number, render: (l) => <span className="ls-code">{l.number}</span> },
+      {
+        key: 'status',
+        header: t('lotSerial.lots.col.status'),
+        kind: 'status',
+        value: (l) => t(`lotSerial.lotStatus.${l.status}`),
+        render: (l) => <Status kind={LOT_KIND[l.status] ?? 'neutral'} label={t(`lotSerial.lotStatus.${l.status}`)} />,
+      },
+      { key: 'expiry', header: t('lotSerial.lots.col.expiry'), kind: 'date', value: (l) => (l.dayUnreadable ? null : l.expiryDate), render: (l) => (l.dayUnreadable && l.expiryDate !== null ? <Status kind="warn" label={t('lotSerial.lots.dayUnreadable', { text: l.expiryDate })} /> : l.expiryDate === null ? null : formatCalendar(l.expiryDate)) },
+      { key: 'supplier', header: t('lotSerial.lots.field.supplier'), value: (l) => l.supplierReference, hidden: true },
+      { key: 'onHand', header: t('lotSerial.lots.col.onHand'), kind: 'number', value: (l) => l.onHand },
+    ],
+    [t],
+  );
+  const list = useTableList<Lot>({ id: 'lots', name: t('lotSerial.lots.title'), columns, rows: lots, rowKey: byId, loads: 'all' });
+  return (
+    <DataTable
+      list={list}
+      caption={t('lotSerial.lots.title')}
+      rowClassName={(l) => (l.status === 'archived' ? 'ls-archived' : undefined)}
+      rowActions={rowActions}
+      rowActionsLabel={(l) => t('lotSerial.rowActions', { number: l.number })}
+      emptyState={<p className="ls-muted">{t('lotSerial.lots.empty')}</p>}
+    />
+  );
+}
+
+/** The serial numbers of one item; the lot one came in, where the item keeps both. */
+function SerialTable({ serials, lots, rowActions }: { serials: readonly Serial[]; lots: readonly Lot[]; rowActions: ((s: Serial) => OverflowMenuItem[]) | undefined }) {
+  const t = useT();
+  const columns = useMemo<TableColumn<Serial>[]>(() => {
+    const lotNumber = new Map(lots.map((l) => [l.id, l.number]));
+    return [
+      { key: 'number', name: true, header: t('lotSerial.serials.col.number'), value: (s) => s.number, render: (s) => <span className="ls-code">{s.number}</span> },
+      {
+        key: 'status',
+        header: t('lotSerial.serials.col.status'),
+        kind: 'status',
+        value: (s) => t(`lotSerial.serialStatus.${s.status}`),
+        render: (s) => <Status kind={SERIAL_KIND[s.status] ?? 'neutral'} label={t(`lotSerial.serialStatus.${s.status}`)} />,
+      },
+      ...(lots.length === 0 ? [] : [{ key: 'lot', header: t('lotSerial.serials.field.lot'), value: (s: Serial) => (s.lotId === null ? null : (lotNumber.get(s.lotId) ?? null)), hidden: true }]),
+    ];
+  }, [t, lots]);
+  const list = useTableList<Serial>({ id: 'serials', name: t('lotSerial.serials.title'), columns, rows: serials, rowKey: byId, loads: 'all' });
+  return (
+    <DataTable
+      list={list}
+      caption={t('lotSerial.serials.title')}
+      rowClassName={(s) => (s.status === 'archived' ? 'ls-archived' : undefined)}
+      rowActions={rowActions}
+      rowActionsLabel={(s) => t('lotSerial.rowActions', { number: s.number })}
+      emptyState={<p className="ls-muted">{t('lotSerial.serials.empty')}</p>}
+    />
+  );
+}
+
 /** `embedded`: mounted under the Lager page's Lagerorte und Chargen tab (area 8), headed by a sub-title of its own. */
 export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
   const t = useT();
@@ -189,7 +260,7 @@ export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
   const canWrite = can(CAP.manageMasterData);
 
   const [items, setItems] = useState<Item[]>([]);
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const focusParam = params.get('focus');
   // D152 rule 5: nothing is selected on load. Only a deep link selects before the person acts, and a
   // link that arrives while the surface is mounted (a search hit, the /w/:ws/ handover) opens too.
@@ -303,7 +374,7 @@ export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
       const calls: Promise<unknown>[] = [];
       if (modeHasLot(item.trackingMode)) {
         calls.push(
-          client.call('lot_list', { workspaceId, itemId: item.id, includeArchived: true }).then((r) => {
+          allLots(client, { workspaceId, itemId: item.id, includeArchived: true }).then((r) => {
             if (mine !== detailSeq.current || liveWorkspace.current !== workspaceId) return;
             setLots(isErr(r.body) ? [] : parseLots(r.body));
           }),
@@ -405,79 +476,53 @@ export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
     }
   }, [write, selected, serialDraft]);
 
+  const itemColumns = useMemo<TableColumn<Item>[]>(
+    () => [
+      { key: 'name', name: true, header: t('lotSerial.col.item'), value: (i) => i.name, render: (i) => <span className="ls-item-name">{i.name}</span> },
+      { key: 'sku', header: t('lotSerial.col.sku'), value: (i) => i.sku, hidden: true },
+      { key: 'mode', header: t('lotSerial.modeLabel'), kind: 'category', value: (i) => t(`lotSerial.mode.${i.trackingMode}`), render: (i) => <span className="ls-tag">{t(`lotSerial.mode.${i.trackingMode}`)}</span> },
+    ],
+    [t],
+  );
+  const needle = search.trim().toLocaleLowerCase();
+  const keep = useCallback((i: Item) => (needle === '' || i.name.toLocaleLowerCase().includes(needle)) && (modeFilter === null || i.trackingMode === modeFilter), [needle, modeFilter]);
+  const list = useTableList<Item>({ id: 'lot-items', name: t('lotSerial.listLabel'), columns: itemColumns, rows: items, rowKey: byId, loads: 'all', keep });
+
   if (workspaceId === null) return <NoWorkspaceState body={t('lotSerial.noWorkspace')} />;
   if (denied) return <PermissionDenied title={t('lotSerial.title')} />;
 
   const activeLots = lots.filter((l) => l.status !== 'archived');
-
-  const needle = search.trim().toLocaleLowerCase();
-  const shownItems = items.filter(
-    (i) => (needle === '' || i.name.toLocaleLowerCase().includes(needle)) && (modeFilter === null || i.trackingMode === modeFilter),
-  );
   const clearFilters = () => {
     setSearch('');
     setModeFilter(null);
   };
-  const itemColumns: DataTableColumn<Item>[] = [
-    { key: 'name', header: t('lotSerial.col.item'), render: (i) => <span className="ls-item-name">{i.name}</span> },
-    { key: 'mode', header: t('lotSerial.modeLabel'), render: (i) => <span className="ls-tag">{t(`lotSerial.mode.${i.trackingMode}`)}</span> },
-  ];
-
-  // The Lots detail table: text left, on-hand a numeric right-aligned `.t-num` cell, an actions column
-  // whose header is read-only to assistive tech. An archived lot dims down the whole row via the shared
-  // DataTable rowClassName hook. The status badge is glyph + label, never colour alone.
-  const lotColumns: DataTableColumn<Lot>[] = [
-    { key: 'number', header: t('lotSerial.lots.col.number'), render: (l) => <span className="ls-code">{l.number}</span> },
-    {
-      key: 'status',
-      header: t('lotSerial.lots.col.status'),
-      render: (l) => <Status kind={LOT_KIND[l.status] ?? 'neutral'} label={t(`lotSerial.lotStatus.${l.status}`)} />,
-    },
-    { key: 'expiry', header: t('lotSerial.lots.col.expiry'), render: (l) => (l.expiryDate === null ? '-' : formatCalendar(l.expiryDate)) },
-    { key: 'onHand', header: t('lotSerial.lots.col.onHand'), numeric: true, render: (l) => l.onHand },
-  ];
 
   // K-21: every status change and the archive sit behind the row's one overflow, archive last.
-  const lotActions = (l: Lot) =>
-    l.status === 'archived'
-      ? []
-      : [
-          ...LOT_STATUSES.filter((s) => s !== 'archived' && s !== l.status).map((s) => ({
-            key: s,
-            label: t('lotSerial.statusTo', { status: t(`lotSerial.lotStatus.${s}`) }),
-            onSelect: () => void write('lot_set_status', { lotId: l.id, status: s, idempotencyKey: newKey() }),
-          })),
-          { key: 'archive', label: t('lotSerial.archive'), danger: true, onSelect: () => void write('lot_archive', { lotId: l.id, idempotencyKey: newKey() }) },
-        ];
-
-  // The Serials detail table: number, status badge, then the same read-only-header actions column.
-  const serialColumns: DataTableColumn<Serial>[] = [
-    { key: 'number', header: t('lotSerial.serials.col.number'), render: (s) => <span className="ls-code">{s.number}</span> },
-    {
-      key: 'status',
-      header: t('lotSerial.serials.col.status'),
-      render: (s) => <Status kind={SERIAL_KIND[s.status] ?? 'neutral'} label={t(`lotSerial.serialStatus.${s.status}`)} />,
-    },
+  // An archived one has its way back only: goods of an older book can still lie in it, blocked.
+  const lotActions = (l: Lot) => [
+    ...LOT_STATUSES.filter((s) => (l.status === 'archived' ? s === 'open' : s !== 'archived' && s !== l.status)).map((s) => ({
+      key: s,
+      label: t('lotSerial.statusTo', { status: t(`lotSerial.lotStatus.${s}`) }),
+      onSelect: () => void write('lot_set_status', { lotId: l.id, status: s, idempotencyKey: newKey() }),
+    })),
+    ...(l.status === 'archived' ? [] : [{ key: 'archive', label: t('lotSerial.archive'), danger: true, onSelect: () => void write('lot_archive', { lotId: l.id, idempotencyKey: newKey() }) }]),
   ];
 
-  const serialActions = (s: Serial) =>
-    s.status === 'archived'
-      ? []
-      : [
-          ...SERIAL_STATUSES.filter((st) => st !== 'archived' && st !== s.status).map((st) => ({
-            key: st,
-            label: t('lotSerial.statusTo', { status: t(`lotSerial.serialStatus.${st}`) }),
-            onSelect: () => void write('serial_set_status', { serialId: s.id, status: st, idempotencyKey: newKey() }),
-          })),
-          { key: 'archive', label: t('lotSerial.archive'), danger: true, onSelect: () => void write('serial_archive', { serialId: s.id, idempotencyKey: newKey() }) },
-        ];
+  const serialActions = (s: Serial) => [
+    ...SERIAL_STATUSES.filter((st) => (s.status === 'archived' ? st === 'available' : st !== 'archived' && st !== s.status)).map((st) => ({
+      key: st,
+      label: t('lotSerial.statusTo', { status: t(`lotSerial.serialStatus.${st}`) }),
+      onSelect: () => void write('serial_set_status', { serialId: s.id, status: st, idempotencyKey: newKey() }),
+    })),
+    ...(s.status === 'archived' ? [] : [{ key: 'archive', label: t('lotSerial.archive'), danger: true, onSelect: () => void write('serial_archive', { serialId: s.id, idempotencyKey: newKey() }) }]),
+  ];
 
   return (
     <div className="ls">
       {embedded ? (
         <h2 className="ls__subtitle">{t('lotSerial.title')}</h2>
       ) : (
-        <SurfaceHeader title={t('lotSerial.title')} help={<SurfaceHelp surface="LotSerial" />} count={showSkeleton ? undefined : shownItems.length} />
+        <SurfaceHeader title={t('lotSerial.title')} help={<SurfaceHelp surface="LotSerial" />} {...(showSkeleton ? {} : list.count)} actions={<TableGear />} />
       )}
 
       {failed && <ErrorBanner context="read" message={t('lotSerial.error.transport')} onRetry={() => void loadItems()} />}
@@ -493,7 +538,8 @@ export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
             onSearchChange={setSearch}
             searchLabel={t('lotSerial.search')}
             searchPlaceholder={t('lotSerial.search')}
-            facets={[
+            // The heads filter by it; here it stands while they are switched off.
+            facets={list.view.enabled ? undefined : [
               {
                 key: 'mode',
                 label: t('lotSerial.modeLabel'),
@@ -504,9 +550,7 @@ export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
             ]}
           />
           <DataTable
-            columns={itemColumns}
-            rows={shownItems}
-            rowKey={(i) => i.id}
+            list={list}
             caption={t('lotSerial.listLabel')}
             isRowCurrent={(i) => i.id === selectedId}
             rowLabel={(i) => i.name}
@@ -522,6 +566,7 @@ export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
               openKey: selectedId,
               onOpenChange: (key) => choose(key),
               label: (i) => t('lotSerial.expandLabel', { name: i.name }),
+              name: (i) => i.name,
               render: () =>
                 selected === null ? null : (
                   <section className="ls-detail" aria-label={t('lotSerial.detailLabel')}>
@@ -567,16 +612,7 @@ export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
                             {t('lotSerial.lots.new')}
                           </button>
                         </div>
-                        <DataTable
-                          columns={lotColumns}
-                          rows={lots}
-                          rowKey={(l) => l.id}
-                          caption={t('lotSerial.lots.title')}
-                          rowClassName={(l) => (l.status === 'archived' ? 'ls-archived' : undefined)}
-                          rowActions={canWrite ? lotActions : undefined}
-                          rowActionsLabel={(l) => t('lotSerial.rowActions', { number: l.number })}
-                          emptyState={<p className="ls-muted">{t('lotSerial.lots.empty')}</p>}
-                        />
+                        <LotTable lots={lots} rowActions={canWrite ? lotActions : undefined} />
                       </section>
                     )}
 
@@ -597,16 +633,7 @@ export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
                             {t('lotSerial.serials.new')}
                           </button>
                         </div>
-                        <DataTable
-                          columns={serialColumns}
-                          rows={serials}
-                          rowKey={(s) => s.id}
-                          caption={t('lotSerial.serials.title')}
-                          rowClassName={(s) => (s.status === 'archived' ? 'ls-archived' : undefined)}
-                          rowActions={canWrite ? serialActions : undefined}
-                          rowActionsLabel={(s) => t('lotSerial.rowActions', { number: s.number })}
-                          emptyState={<p className="ls-muted">{t('lotSerial.serials.empty')}</p>}
-                        />
+                        <SerialTable serials={serials} lots={lots} rowActions={canWrite ? serialActions : undefined} />
                       </section>
                     )}
                   </>
@@ -642,7 +669,7 @@ export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
             <input className="field" maxLength={60} value={lotDraft.number} onChange={(e) => setLotDraft({ ...lotDraft, number: e.target.value })} />
           </Field>
           <Field label={t('lotSerial.lots.field.expiry')} size="date">
-            <input className="field" type="date" value={lotDraft.expiryDate} onChange={(e) => setLotDraft({ ...lotDraft, expiryDate: e.target.value })} />
+            <DateField draft value={lotDraft.expiryDate || null} onChange={(iso) => setLotDraft({ ...lotDraft, expiryDate: iso ?? '' })} />
           </Field>
           <Field label={t('lotSerial.lots.field.supplier')} size="name">
             <input className="field" value={lotDraft.supplierReference} onChange={(e) => setLotDraft({ ...lotDraft, supplierReference: e.target.value })} />
@@ -670,7 +697,7 @@ export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
         >
           {writeError && <ErrorBanner error={writeError} message={localError(writeError)} />}
           <div className="form-stack">
-          <Field label={t('lotSerial.serials.field.numbers')} info={t('lotSerial.serials.field.numbersHint')} size="full">
+          <Field label={t('lotSerial.serials.field.numbers')} explain="manySerials" size="full">
             <textarea
               className="field"
               rows={4}

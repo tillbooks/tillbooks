@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import { makeContext } from '../../dist/core/context.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import {
+  answerSettlementSale,
   setSettlementSource,
   getSettlementSource,
   pullSettlement,
@@ -31,7 +32,8 @@ import { handleRest } from '../../dist/api/rest.js';
 import { runGoverned } from '../../dist/api/agent-gate.js';
 import { createBankAccount } from '../../dist/core/banking/index.js';
 import { createAccount } from '../../dist/core/accounts/accounts.js';
-import { importLines, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { createCreditNote, issueCreditNote } from '../../dist/core/sales/index.js';
+import { importLines, issueInvoice, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
 import { secondWorkspace } from './support.mjs';
 import { settlementWorld, setTemplate, must, refused, SYSTEM, PROCESSOR } from './support.mjs';
 
@@ -376,6 +378,36 @@ test('the pull asks the contract URL with the source range and books through imp
   assert.equal(src.lastPull.eventsNew, 17);
 });
 
+test('[INVARIANT] a pull that pays a refund beyond the credit says it, and its replay shows a reader without read_sales the figure alone', () => {
+  let events = [];
+  const t = feedWorld(serving(() => ({ ...q3Feed(), events })));
+  must(saveSource(t));
+  setTemplate(t);
+  const src = { system: SYSTEM, processor: PROCESSOR };
+  const bill = (key, more = {}) => issueInvoice(t.ctx, { contactId: t.customerId, netMinor: 10000, key, ...more });
+  const event = (id, kind, amount, net, vat, number) => ev(id, kind, '2026-08-10', amount, net, vat, { test: false }, { document: { type: 'invoice', number } });
+  const pull = (key, ctx = t.fctx) => must(pullSettlement(ctx, { ...src, ...Q3, idempotencyKey: key }));
+  const say = (id, more = {}) => must(answerSettlementSale(t.ctx, { ...src, eventIds: [id], answer: 'pays_invoice', idempotencyKey: `say-${id}`, ...more }));
+
+  const paid = bill('paid');
+  events = [event('s-1', 'sale', '108.10', '100.00', '8.10', paid.number)];
+  pull('one');
+  say('s-1');
+  const credit = must(createCreditNote(t.ctx, { fromInvoiceId: paid.id, mode: 'full', idempotencyKey: 'credit' })).document;
+  must(issueCreditNote(t.ctx, { creditNoteId: credit.id, idempotencyKey: 'credit-issue' }));
+  bill('due', { dueDate: '2026-07-20' });
+  events = [...events, event('r-1', 'refund', '-108.10', '-100.00', '-8.10', paid.number)];
+  pull('two');
+  say('r-1', { book: false });
+
+  const first = pull('three');
+  assert.deepEqual(first.import.refundOverCredit.map((o) => [o.code, o.overMinor, o.dueInvoices.length > 0]), [['refund_over_credit', 10810, true]]);
+  assert.deepEqual(pull('three'), first, 'the same call again is the same answer');
+  const short = { ...t.fctx, capabilities: { assert: (c) => (c === 'read_sales' ? { ok: false, error: 'permission_denied', capability: c } : t.fctx.capabilities.assert(c)) } };
+  const again = pull('three', short);
+  assert.deepEqual([again.import.refundOverCredit[0].overMinor, again.import.refundOverCredit[0].withheld, /dueInvoices|likely|billedMinor/.test(JSON.stringify(again))], [10810, 'read_sales', false]);
+});
+
 test('[INVARIANT idempotent-on-rows] a re-pull of the same range books nothing and stores nothing twice', () => {
   // Guards the reuse of import_settlement's per-event idempotency (settlement_event unique index) and the
   // observed-record dedupe in importSettlement's recordObserved (INSERT OR IGNORE on the unique index).
@@ -422,7 +454,7 @@ test('the default range runs from the watermark less 7 days to today, never befo
   setTemplate(t);
   const first = must(pullSettlement(t.fctx, { system: SYSTEM, processor: PROCESSOR, idempotencyKey: 'd1' }));
   assert.equal(first.from, '2026-07-01');
-  assert.equal(first.to, '2027-07-01', '366 days inclusive');
+  assert.equal(first.to, '2027-07-01', 'a year and a day, both ends counted');
   assert.equal(first.more, true);
   const second = must(pullSettlement(t.fctx, { system: SYSTEM, processor: PROCESSOR, idempotencyKey: 'd2' }));
   assert.equal(second.from, '2027-06-24', 'the watermark less 7 days');

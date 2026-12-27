@@ -20,6 +20,7 @@ import Database from 'better-sqlite3';
 
 import { envCopy } from '../../dist/core/landscape/index.js';
 import { REAL, landscape, must } from './d253-book.mjs';
+import { registerAccessGate } from '../../dist/core/access/accessGate.js';
 
 function lastAudit(dir) {
   const lines = readFileSync(join(dir, 'environments.audit.jsonl'), 'utf8').trim().split('\n');
@@ -28,6 +29,7 @@ function lastAudit(dir) {
 
 function setSetting(dbPath, key, value) {
   const db = new Database(dbPath);
+  registerAccessGate(db); // a raw connection to a store file: the access triggers call it
   try {
     for (const { id } of db.prepare('SELECT id FROM workspace').all()) {
       db.prepare(
@@ -180,6 +182,53 @@ test('name_patterns honours the file and AHV settings, and records row keying (c
   }
 });
 
+test('name_patterns with other amounts keeps no steps of a price: they hold the real ones in their JSON (D04.2)', async () => {
+  const { SqliteStore } = await import('../../dist/core/store/sqlite-store.js');
+  const { makeContext } = await import('../../dist/core/context.js');
+  const { systemIdGen } = await import('../../dist/core/ids.js');
+  const { fixedClock } = await import('../../dist/core/clock.js');
+  const { getAction } = await import('../../dist/api/registry.js');
+  const l = landscape();
+  const open = (path) => {
+    const store = new SqliteStore({ location: path });
+    const workspaceId = store.db.prepare('SELECT id FROM workspace ORDER BY rowid LIMIT 1').get().id;
+    const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock: fixedClock('2026-06-15T08:00:00.000Z'), ids: systemIdGen });
+    let n = 0;
+    return { store, run: (verb, input) => must(getAction(verb).run({ ...ctx, origin: undefined }, { workspaceId, ...input, idempotencyKey: `trace-${(n += 1)}` }), verb) };
+  };
+  const copied = (sanitize, more = {}) => {
+    must(envCopy(l.deps, { source: 'src', target: 'dst', sanitize, maskScope: 'name_patterns', maskingReason: 'Vergleich', confirmed: true, ...more }), sanitize);
+    const { store, run } = open(l.dstPath);
+    try {
+      const line = store.db.prepare("SELECT id, unit_price_minor AS price, price_trace_id AS trace FROM document_line WHERE unit_price_minor IN (4711, 4711 * 3, 4711 * 7) ORDER BY rowid DESC").get();
+      const rows = JSON.stringify(store.db.prepare('SELECT * FROM price_trace').all());
+      const order = store.db.prepare('SELECT unit_price_rappen AS price, price_trace_id AS trace FROM so_line ORDER BY rowid DESC').get();
+      assert.deepEqual([order.price, order.trace !== null], [line.price, line.trace !== null], 'the order line as the invoice line');
+      assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM price_trace_rule').get().n, line.trace !== null ? 1 : 0, 'the rules of the steps go and stay with them');
+      return [line.price, line.trace !== null, rows.includes('4711'), run('price_explain', { lineId: line.id }).line.state];
+    } finally {
+      store.close();
+    }
+  };
+  try {
+    const { store, run } = open(l.srcPath);
+    const itemId = run('create_item', { name: 'Kabel', unit: 'piece', defaultUnitPriceMinor: 4711, defaultTaxCode: 'UST81' }).item.id;
+    run('create_document', { type: 'invoice', lines: [{ itemId, fillFromItem: true, quantityMilli: 1000 }] });
+    run('sales_order_create', { contactId: run('create_contact', { name: 'Muster Bau AG', partyRole: 'customer' }).contact.id, lines: [{ itemId, fillFromItem: true, quantityMilli: 1000 }] });
+    // D04.4b: which rules a kept price used. Planted: no rule acts yet.
+    store.db.prepare("INSERT INTO price_trace_rule (workspace_id, trace_id, rule_id) SELECT workspace_id, id, 'regel' FROM price_trace LIMIT 1").run();
+    store.checkpoint();
+    store.close();
+    assert.deepEqual(copied('pseudonymize'), [4711, true, true, 'priced'], 'the same amounts: the steps go with the line');
+    const scaled = copied('structure_synthetic');
+    assert.deepEqual(scaled.slice(0, 3), [4711 * 7, false, false]);
+    assert.notEqual(scaled[3], 'priced');
+    assert.deepEqual(copied('pseudonymize', { scaleFactor: 3 }).slice(0, 3), [4711 * 3, false, false], 'names masked and the amounts multiplied');
+  } finally {
+    rmSync(l.dir, { recursive: true, force: true });
+  }
+});
+
 test('pseudonymKey row: no fake can be checked against a guessed real value (code critic r2 BLOCKER)', async () => {
   const { Pseudonyms, ROW_PSEUDONYM_SALT } = await import('../../dist/core/landscape/pseudonyms.js');
   const l = landscape();
@@ -203,6 +252,60 @@ test('pseudonymKey row: no fake can be checked against a guessed real value (cod
       }
     }
     assert.equal(recovered, 0, 'a guessed real name reproduces a fake of the copy');
+  } finally {
+    rmSync(l.dir, { recursive: true, force: true });
+  }
+});
+
+test('the company profile history leaves no real name, address or IBAN in a copy, whichever scope masks it', () => {
+  for (const maskScope of ['all_text', 'name_patterns']) {
+    const l = landscape();
+    try {
+      const src = new Database(l.srcPath, { readonly: true });
+      const real = src.prepare('SELECT after_description AS v FROM company_profile_change WHERE after_description IS NOT NULL').all().map((r) => r.v).filter((v) => v.length > 5);
+      src.close();
+      assert.ok(real.includes(REAL.creditorQrIban) && real.includes(REAL.street), 'control: the history of the original holds them');
+      must(envCopy(l.deps, { source: 'src', target: 'dst', sanitize: 'pseudonymize', maskScope, maskingReason: 'Verlauf', confirmed: true }), maskScope);
+      const db = new Database(l.dstPath, { readonly: true });
+      const text = JSON.stringify(db.prepare('SELECT * FROM company_profile_change').all());
+      db.close();
+      for (const v of [REAL.company, REAL.creditorQrIban, REAL.street, REAL.town, REAL.uid]) assert.ok(!text.includes(v), `${maskScope}: ${v}`);
+    } finally {
+      rmSync(l.dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('name_patterns redacts the sentences a person typed on a payment (D344)', async () => {
+  const { SqliteStore } = await import('../../dist/core/store/sqlite-store.js');
+  const { systemIdGen } = await import('../../dist/core/ids.js');
+  const { fixedClock } = await import('../../dist/core/clock.js');
+  const { getAction } = await import('../../dist/api/registry.js');
+  const l = landscape();
+  try {
+    const clock = fixedClock('2026-06-15T08:00:00.000Z');
+    const store = new SqliteStore({ location: l.srcPath, clock });
+    const workspaceId = store.db.prepare('SELECT id FROM workspace ORDER BY rowid LIMIT 1').get().id;
+    let n = 0;
+    const run = (verb, input) => must(getAction(verb).run({ store, clock, ids: systemIdGen, actor: 'studio' }, { workspaceId, ...input, idempotencyKey: `said-${(n += 1)}` }), verb);
+    const contactId = run('create_contact', { name: 'Muster Bau AG', partyRole: 'customer' }).contact.id;
+    const documentId = run('create_document', { type: 'invoice', contactId, lines: [{ description: 'Arbeit', unitPriceMinor: 4000, taxCode: 'UST81' }] }).document.id;
+    run('issue_invoice', { invoiceId: documentId });
+    const { total_minor: amountMinor } = store.db.prepare('SELECT total_minor FROM document WHERE id = ?').get(documentId);
+    const bankAccountId = store.db.prepare("SELECT id FROM account WHERE workspace_id = ? AND number = '1020'").get(workspaceId).id;
+    const { paymentId } = run('record_payment', { direction: 'incoming', date: '2026-06-15', amountMinor, bankAccountId, allocations: [{ documentId, amountMinor }], duplicateReason: 'Zwei Raten von Frau Tannenbach', intent: 'post_payment' });
+    const allocationId = store.db.prepare('SELECT id FROM payment_allocation WHERE payment_id = ?').get(paymentId).id;
+    run('release_payment_allocation', { allocationId, reason: 'Rechnung von Frau Tannenbach', intent: 'release_allocation' });
+    store.checkpoint();
+    store.close();
+    must(envCopy(l.deps, { source: 'src', target: 'dst', sanitize: 'pseudonymize', maskScope: 'name_patterns', maskingReason: 'Vergleich', confirmed: true }), 'copy');
+    const copy = new Database(l.dstPath, { readonly: true });
+    try {
+      assert.match(copy.prepare('SELECT duplicate_reason AS r FROM payment WHERE duplicate_reason IS NOT NULL').get().r, /^\[redigiert /);
+      assert.match(copy.prepare('SELECT release_reason AS r FROM payment_allocation WHERE releases_allocation_id IS NOT NULL').get().r, /^\[redigiert /);
+    } finally {
+      copy.close();
+    }
   } finally {
     rmSync(l.dir, { recursive: true, force: true });
   }

@@ -1,0 +1,51 @@
+{
+  "surfaces/Items/ItemSites.tsx#ItemSites:table:1": {
+    "what": "values per warehouse of one item",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an entry form's own lines: every cell is a field, one row per warehouse, its planning fields opening below it"
+  },
+  "surfaces/Items/Items.tsx#Items:datatable:1": {
+    "what": "Artikel",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_items; `items.list_columns` stays the store of the columns; ticks through `pick`; named views (US-G00.17)"
+  },
+  "surfaces/Items/ItemPage.tsx#item-variants:seen": {
+    "what": "variants of one item",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few links on the page of one item"
+  },
+  "surfaces/Items/ImportDialog.tsx#item-import-rows:seen": {
+    "what": "the rows of an item import",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the file's own order, whole or not at all"
+  },
+  "surfaces/Items/page/boxes.tsx#BoxTable:table:1": {
+    "what": "the few lines in a box of the item page",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a glance of a few lines in their own order; the tab behind the box has the whole list"
+  },
+  "surfaces/Items/page/FieldValue.tsx#FieldSheet:rows:1": {
+    "what": "the fields of one item, name and value",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a form: each row is another field, in the order of the item"
+  },
+  "surfaces/Items/page/einheiten/EinheitenTab.tsx#Table:table:1": {
+    "what": "the units of one item",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "every cell is a field, one row per unit of one item, each opened to its sizes by day; the columns are chosen in the page gear"
+  }
+}

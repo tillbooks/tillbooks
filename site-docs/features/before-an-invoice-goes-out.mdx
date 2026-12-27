@@ -1,0 +1,56 @@
+---
+title: "Before an invoice goes out"
+description: "See the booking of a draft invoice first, and choose what TILL asks before it is issued."
+---
+
+An issued invoice cannot be edited, only credited or cancelled. So TILL can check the
+draft first and ask about a missing reference or a date that cannot be right. Each question is a setting
+under **Settings > Sales > Invoices**. All of them are off until you switch them on.
+
+## See the booking first
+
+Ask your agent for the booking of a draft, or let it call `issue_preview` with the `documentId`. The
+answer lists every account with its number and name, debit, credit, cost centre and VAT, the number the
+invoice would get, its date and due date, and every question that is still open. It works for a credit
+note too.
+
+The preview runs the real issue and takes it back, so it shows exactly what would be booked. No number is
+used and nothing is stored. You need the right to read the books and the right to read sales.
+
+## What TILL can ask
+
+| Setting | Asks when | Answers |
+|---|---|---|
+| Dates that look wrong (`invoices.date_check`) | the due date is before the invoice date, or a supply date is more than a year away from it | `off`, `warn` |
+| The same invoice a second time (`invoices.duplicate_check`) | the same customer already has an invoice with the same reference, net amount and currency | `off`, `warn` |
+| The customer's reference (`invoices.reference_required`) | the customer wants their own number on the invoice and it is missing | `off`, `warn`, `reason`, `refuse` |
+| Invoice without a cost centre (`invoices.cost_centre_required`) | a line that books an amount has no cost centre | `off`, `warn`, `reason`, `refuse` |
+| Price changed after it was filled in (`documents.price_change_reason`) | a line leaves at another price than the one it began with | `off`, `warn`, `reason` |
+
+A discount typed on a line is not a changed price: it stands as a discount on the line and in the history, and TILL
+does not ask about it. How the paper shows it is a setting of its own (`documents.show_discount`).
+
+- `warn` issues the invoice and names the point in the answer (`warnings`).
+- `reason` holds the invoice back until someone says why. One reason answers all open questions. It is kept
+  in the history of the document and in the audit trail.
+- `refuse` holds the invoice back until the draft is corrected.
+
+## A customer who wants their reference
+
+Mark the customer with `requiresReference` in `create_contact` or `update_contact`. By default only marked
+customers are asked about. Set `invoices.reference_required_for` to `all` to ask for everyone; a customer
+marked `false` is then left out.
+
+## A changed price
+
+The first price of a line is the one the article filled in, or else the first one typed. Give the reason
+while you edit (`priceReason` in `document_edit`) and the issue asks nothing more for that price. A line
+from an order or a quote is compared with that order or quote instead, under its own setting
+(`documents.agreed_price_differs`).
+
+## What is not here yet
+
+- A sales order holds no cost centre, so an invoice made from one starts without it.
+- The Studio's customer page and invoice page do not show the new fields yet. Your agent sets them.
+- Someone who approves an agent's proposal to issue an invoice does not see points set to `warn`. They come
+  with the answer after the issue. Use `reason` or `refuse` for a point that must be seen before.

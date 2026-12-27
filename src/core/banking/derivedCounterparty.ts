@@ -38,11 +38,13 @@
  * Pure except `derivedCounterpartyOf`, which reads the two settings and the line's own Bankkonto (§H-TENANT).
  */
 
+import { normalizeText } from '../text/normalize.js';
 import type { WorkspaceContext } from '../context.js';
 import { getSetting } from '../settings/settings.js';
 import { normalizeIban } from '../setup/iban.js';
 import { decodeXmlEntities } from '../tabular/decode.js';
 import type { BankTxnDetailRow, BankTxnRow } from './bankLines.js';
+import { fixedPattern } from '../text/pattern.js';
 
 /** The kinds of derived counterparty (closed, §H-ENUM). */
 export const DERIVED_COUNTERPARTY_KINDS = ['card', 'bank_fee'] as const;
@@ -77,7 +79,7 @@ const CARD_WORD = /\b(?:card|cards|karte|karten|kartennr|kartennummer|debitkarte
  * bank text is a sender's free text: no input may make the pattern backtrack).
  */
 const MASKED_SOURCE = String.raw`(?:\b\d{4,6}(?: \d{2})?[ ]?[xX*]{2,}(?: [xX*]{2,})*[ ]?\d{4}\b|(?:\b[xX]{2,}|\*{2,})(?: [xX*]{2,})*[ -]?\d{4}\b)`;
-const MASKED_NUMBER = new RegExp(MASKED_SOURCE);
+const MASKED_NUMBER = fixedPattern(MASKED_SOURCE);
 
 /** A segment that is a currency and an amount (`USD 19.54`) or a date (`01.07.2026`, `12.07.2026 14:02`). */
 const AMOUNT_OR_DATE = /^(?:[A-Z]{3}\s?[\d'.,]{1,20}|[\d'.,]{1,20}\s?[A-Z]{3}|\d{1,4}[./-]\d{1,2}[./-]\d{1,4}(?:\s\d{1,2}:\d{2}(?::\d{2})?)?)$/u;
@@ -90,8 +92,7 @@ const AMOUNT_OR_DATE = /^(?:[A-Z]{3}\s?[\d'.,]{1,20}|[\d'.,]{1,20}\s?[A-Z]{3}|\d
  * one key, `Café` and `Cafe` two. Null when nothing is left.
  */
 export function cardKeyOf(merchant: string): string | null {
-  const folded = merchant
-    .normalize('NFKC')
+  const folded = normalizeText(merchant, 'NFKC')
     .toLowerCase()
     .split(/[^\p{L}\p{N}\p{M}]+/u)
     .filter((t) => t !== '')
@@ -107,7 +108,7 @@ export function cardMerchantOf(rawText: string | null | undefined): string | nul
   if (rawText === null || rawText === undefined) return null;
   // XML entities decoded first: a camt text stored before camt texts were decoded (`H&amp;M`) names the same
   // merchant, under the same key, as one stored after (`H&M`). A correctness fix, no setting (D172).
-  const text = decodeXmlEntities(rawText.slice(0, MAX_TEXT)).normalize('NFKC');
+  const text = normalizeText(decodeXmlEntities(rawText.slice(0, MAX_TEXT)), 'NFKC');
   const masked = MASKED_NUMBER.exec(text);
   if (masked === null) return null;
   if (!CARD_WORD.test(text.slice(0, masked.index))) return null;
@@ -135,39 +136,150 @@ const UMLAUT_SPELLING: Readonly<Record<string, string>> = { 'ä': 'ae', 'ö': 'o
 
 /** The fold a fee text and a fee pattern are compared in: NFKC, lower case, one space, no final full stop. */
 function foldFee(text: string, spellUmlauts: boolean): string {
-  const t = text.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim().replace(/\.$/u, '');
+  const t = normalizeText(text, 'NFKC').toLowerCase().replace(/ς/gu, 'σ').replace(/\s+/gu, ' ').trim().replace(/\.$/u, '');
   return spellUmlauts ? t.replace(/[äöü]/gu, (c) => UMLAUT_SPELLING[c] ?? c) : t;
 }
 
-/** One compiled fee pattern: the whole text, anchored at both ends. */
-export type FeePattern = RegExp;
+/** One part of a fee pattern: words to stand as written, the bank's name, or a masked card number. */
+type FeePart = { kind: 'words'; signs: readonly string[] } | { kind: 'bank' } | { kind: 'card' };
+
+/** One fee pattern, read: its parts in order. The whole text must be these parts, nothing before or after. */
+export type FeePattern = { readonly parts: readonly FeePart[] };
+
+/** The longest bank name `<bank>` stands for, in characters. */
+const BANK_NAME_MAX = 40;
 
 /**
- * The patterns of a `bank.fee_texts` value (`;`-separated), each compiled in both umlaut spellings. A pattern
- * is literal words plus `<bank>` (the bank's short name: 1 to 40 characters, no comma or semicolon) and
- * `<card>` (a masked card number); everything else is matched literally, anchored at both ends.
+ * The patterns of a `bank.fee_texts` value (`;`-separated), each in both umlaut spellings. A pattern is literal
+ * words plus `<bank>` (the bank's short name: 1 to 40 characters, no comma or semicolon) and `<card>` (a masked
+ * card number); everything else stands as written.
+ *
+ * Until 26.12.2026 a pattern became a regular expression. `<bank>` six times in a row, which the setting accepts,
+ * then held every read of the bank inbox for seconds, ten times for hours (D361): the text is short, so no length
+ * limit repairs that. Now a text is read part by part, see `matchesFeeText`.
  */
 export function feePatternsOf(setting: string): FeePattern[] {
   const out: FeePattern[] = [];
+  const seen = new Set<string>();
   for (const raw of setting.split(';')) {
     if (raw.trim() === '') continue;
     for (const spell of [false, true]) {
       const folded = foldFee(raw, spell);
-      const source = folded
-        .split(/(<bank>|<card>)/u)
-        .map((part) => (part === '<bank>' ? '[^,;]{1,40}?' : part === '<card>' ? MASKED_SOURCE : part.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&').replace(/ /gu, '\\s+')))
-        .join('');
-      out.push(new RegExp(`^${source}$`, 'iu'));
+      if (seen.has(folded)) continue;
+      seen.add(folded);
+      const parts: FeePart[] = [];
+      for (const part of folded.split(/(<bank>|<card>)/u)) {
+        if (part === '<bank>') parts.push({ kind: 'bank' });
+        else if (part === '<card>') parts.push({ kind: 'card' });
+        else if (part !== '') parts.push({ kind: 'words', signs: Array.from(part) });
+      }
+      out.push({ parts });
     }
   }
   return out;
 }
 
+/** The last setting read: every line of one answer asks for the same one. */
+let lastFeePatterns: { setting: string; patterns: FeePattern[] } | undefined;
+function feePatternsOnce(setting: string): FeePattern[] {
+  if (lastFeePatterns?.setting !== setting) lastFeePatterns = { setting, patterns: feePatternsOf(setting) };
+  return lastFeePatterns.patterns;
+}
+
+const MASKED_AT = fixedPattern(MASKED_SOURCE, 'iuy');
+
+/** A folded text, ready to be read part by part: its characters, and where a masked card number that starts at a character ends. */
+type FeeText = { signs: string[]; cardEnd: () => Int32Array };
+
+function feeTextOf(text: string): FeeText {
+  const signs = Array.from(text);
+  let ends: Int32Array | undefined;
+  return {
+    signs,
+    cardEnd: () => {
+      if (ends !== undefined) return ends;
+      ends = new Int32Array(signs.length + 1).fill(-1);
+      // Where each character starts in the text as the pattern engine counts, and back.
+      const startOf = new Int32Array(signs.length + 1);
+      const signAt = new Map<number, number>();
+      for (let i = 0, at = 0; i <= signs.length; i += 1) {
+        startOf[i] = at;
+        signAt.set(at, i);
+        at += signs[i]?.length ?? 0;
+      }
+      for (let i = 0; i < signs.length; i += 1) {
+        MASKED_AT.lastIndex = startOf[i]!;
+        // A masked number has ONE end from a given start: the four digits after its last mask group.
+        if (MASKED_AT.test(text)) ends[i] = signAt.get(MASKED_AT.lastIndex) ?? -1;
+      }
+      return ends;
+    },
+  };
+}
+
+/**
+ * Is the whole text this pattern? Read part by part: after each part, the places in the text where it may have
+ * ended. Each part passes over the text once, so the work is parts times text, whatever the parts are.
+ */
+function isFeeText(text: FeeText, pattern: FeePattern): boolean {
+  const { signs } = text;
+  const n = signs.length;
+  let reach = new Uint8Array(n + 1);
+  reach[0] = 1;
+  for (const part of pattern.parts) {
+    const next = new Uint8Array(n + 1);
+    let any = false;
+    if (part.kind === 'words') {
+      const words = part.signs;
+      for (let i = 0; i + words.length <= n; i += 1) {
+        if (reach[i] !== 1) continue;
+        let k = 0;
+        while (k < words.length && signs[i + k] === words[k]) k += 1;
+        if (k === words.length) {
+          next[i + words.length] = 1;
+          any = true;
+        }
+      }
+    } else if (part.kind === 'bank') {
+      // The name may end before j when it began at most 40 characters earlier, with no comma or semicolon between.
+      let open = 0; // how many of the places [from, j) are reached
+      let from = 0; // the earliest place a name ending before j may begin
+      for (let j = 1; j <= n; j += 1) {
+        if (reach[j - 1] === 1) open += 1;
+        if (signs[j - 1] === ',' || signs[j - 1] === ';') {
+          from = j;
+          open = 0;
+        } else if (j - from > BANK_NAME_MAX) {
+          if (reach[from] === 1) open -= 1;
+          from += 1;
+        }
+        if (open > 0) {
+          next[j] = 1;
+          any = true;
+        }
+      }
+    } else {
+      const ends = text.cardEnd();
+      for (let i = 0; i < n; i += 1) {
+        if (reach[i] === 1 && ends[i]! >= 0) {
+          next[ends[i]!] = 1;
+          any = true;
+        }
+      }
+    }
+    if (!any) return false;
+    reach = next;
+  }
+  return reach[n] === 1;
+}
+
 /** Does the WHOLE text match one of the patterns (either umlaut spelling)? */
 export function matchesFeeText(text: string, patterns: readonly FeePattern[]): boolean {
   if (text.trim() === '' || patterns.length === 0) return false;
-  const variants = [foldFee(text.slice(0, MAX_TEXT), false), foldFee(text.slice(0, MAX_TEXT), true)];
-  return patterns.some((p) => variants.some((v) => p.test(v)));
+  const a = foldFee(text.slice(0, MAX_TEXT), false);
+  const b = foldFee(text.slice(0, MAX_TEXT), true);
+  const variants = a === b ? [feeTextOf(a)] : [feeTextOf(a), feeTextOf(b)];
+  return patterns.some((p) => variants.some((v) => isFeeText(v, p)));
 }
 
 // --- The line ---------------------------------------------------------------------------------------------
@@ -208,7 +320,7 @@ export function derivedCounterpartyOf(ctx: WorkspaceContext, row: BankTxnRow, de
   if (!deriveCounterpartyOn(ctx)) return null;
   // A fee pattern first: a card FEE carries the masked number too, and names the card, not a merchant.
   const isFee =
-    row.btc_sub_family === 'CHRG' || (text !== '' && matchesFeeText(text, feePatternsOf(String(getSetting<string>(ctx, 'bank.fee_texts') ?? ''))));
+    row.btc_sub_family === 'CHRG' || (text !== '' && matchesFeeText(text, feePatternsOnce(String(getSetting<string>(ctx, 'bank.fee_texts') ?? ''))));
   if (isFee) {
     const bank = ownBankOf(ctx, row.bank_account_id);
     return bank === null ? null : { kind: 'bank_fee', label: bank.label, keyBody: bank.keyBody };

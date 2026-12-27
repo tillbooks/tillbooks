@@ -11,6 +11,7 @@
 //
 // SYNTHETIC BY CONSTRUCTION: invented vendors, amounts and dates.
 
+import { ACCESS_STATE_TABLES } from '../../dist/core/access/accessState.js';
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -18,9 +19,15 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { getAction } from '../../dist/api/registry.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { callTool } from '../../dist/api/mcp.js';
+import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
+import { OWN_WORDS } from '../../dist/core/sales/erasedName.js';
+import { textColumnsOf } from '../../dist/core/sales/typedWordsColumns.js';
 import { makeContext } from '../../dist/core/context.js';
+// G24 K6b: an agent files a Vorschlag through its own seat; a bare context is the host, which files none for an origin-gated verb.
+import { seatOrigin } from '../../dist/core/origin.js';
 import { withinPluginCall } from '../../dist/core/plugins/callScope.js';
 import { enqueueDraftedAction } from '../../dist/core/agent/draftedActions.js';
+import { FAMILY_DEFS, STATUS_FAMILIES } from '../../dist/core/customization/process/statusFamilies.js';
 import { attachBytes, getFileContent, repointFileLinks } from '../../dist/core/files/index.js';
 import { addVorschlagHolders, draftReceiptHolders, HOLD_READ_CAPABILITY } from '../../dist/core/files/receiptGuard.js';
 import { BELEG_READ_CAPABILITY } from '../../dist/core/banking/belegMatch.js';
@@ -85,7 +92,7 @@ const CHANNELS = {
   agent: (w, name, input) => handleRest(name, { workspaceId: w.t.workspaceId, ...input }, { ...w.t.deps, actor: 'agent' }).body,
   plugin: (w, name, input) => withinPluginCall('user_1', () => getAction(name).run({ ...w.t.deps, actor: 'user_1' }, { workspaceId: w.t.workspaceId, ...input })),
   approved_draft: (w, name, input) => {
-    const agentCtx = makeContext(w.t.store, { workspaceId: w.t.workspaceId, actor: 'agent', clock: w.t.clock, ids: w.t.ids });
+    const agentCtx = makeContext(w.t.store, { workspaceId: w.t.workspaceId, actor: 'agent', clock: w.t.clock, ids: w.t.ids, origin: seatOrigin('agent', 'mcp') });
     const drafted = enqueueDraftedAction(agentCtx, { actionTool: name, payload: { workspaceId: w.t.workspaceId, ...input }, dialCapability: null, idempotencyKey: `${w.tag}-draft-${name}` });
     if (!drafted.ok) return drafted;
     return getAction('approve_drafted_action').run({ ...w.t.deps, actor: 'studio' }, { workspaceId: w.t.workspaceId, actionId: drafted.actionId });
@@ -264,7 +271,7 @@ test('the drop link (attachBytes, the redemption core): the assigned bytes onto 
   const bytes = Buffer.from(must(getFileContent(w.t.ctx, { fileId: w.r.fileId })).contentBase64, 'base64');
   const file = { bytes, mime: 'image/png', filename: 'drop.png', sha256: sha(w.t, w.r.fileId) };
   const before = snapshot(w);
-  const agentCtx = makeContext(w.t.store, { workspaceId: w.t.workspaceId, actor: 'agent', clock: w.t.clock, ids: w.t.ids });
+  const agentCtx = makeContext(w.t.store, { workspaceId: w.t.workspaceId, actor: 'agent', clock: w.t.clock, ids: w.t.ids, origin: seatOrigin('agent', 'mcp') });
   assert.equal(w.t.store.tx(() => attachBytes(agentCtx, file, 'bank_txn', line)).error, 'receipt_assigned');
   assert.equal(w.t.store.tx(() => attachBytes(w.t.ctx, file, 'bank_txn', line)).error, 'receipt_assigned');
   assert.deepEqual(snapshot(w), before);
@@ -282,7 +289,7 @@ test('a twin of the assigned bytes onto a NON-booking record (a contact) is no h
 test('drafted card: an agent\'s Vorschlag attaching an assigned receipt is refused at approval naming { bankTxnId, assignmentId }; after "Lösen" the approval runs', () => {
   const w = world('person');
   const [other] = debits(w.t, [1910], { from: '2026-05-12' });
-  const agentCtx = makeContext(w.t.store, { workspaceId: w.t.workspaceId, actor: 'agent', clock: w.t.clock, ids: w.t.ids });
+  const agentCtx = makeContext(w.t.store, { workspaceId: w.t.workspaceId, actor: 'agent', clock: w.t.clock, ids: w.t.ids, origin: seatOrigin('agent', 'mcp') });
   const drafted = must(
     enqueueDraftedAction(agentCtx, {
       actionTool: 'book_bank_line',
@@ -507,7 +514,7 @@ test('D16 capture intake of assigned bytes with no live capture answers alreadyB
 test('list_drafted_actions: the card carries an assignment hold as { entityKind, entityId, reservedBy, assignmentId, bankTxnId, source }, no file id', () => {
   const w = world('person');
   const [open] = debits(w.t, [1910], { from: '2026-05-04' });
-  const agentCtx = makeContext(w.t.store, { workspaceId: w.t.workspaceId, actor: 'agent', clock: w.t.clock, ids: w.t.ids });
+  const agentCtx = makeContext(w.t.store, { workspaceId: w.t.workspaceId, actor: 'agent', clock: w.t.clock, ids: w.t.ids, origin: seatOrigin('agent', 'mcp') });
   const input = { fileId: w.r.fileId, entityKind: 'bank_txn', entityId: open, idempotencyKey: `${w.tag}-cd` };
   const drafted = must(enqueueDraftedAction(agentCtx, { actionTool: 'files_link', payload: { workspaceId: w.t.workspaceId, ...input }, dialCapability: null, idempotencyKey: `${w.tag}-cd-row` }));
   // What the transport seam stores for the card (agent-gate: `draftReceiptHolders` of the drafted call).
@@ -682,6 +689,26 @@ const WRITE_HEAD = /\b(INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+
 const unquote = (t) => t.replace(/["`[\]]/g, '').split('.').at(-1).toLowerCase();
 const LINK_COL = /\bentity_(kind|id)\b/i;
 
+/**
+ * Train critic LOW-1: every `into.db.prepare(` WRITE (INSERT, REPLACE, UPDATE, DELETE) in a source, each with the
+ * innermost `for (const <name> of <over>)` loop whose braced body holds it (null when none does).
+ */
+function intoWritesOf(src) {
+  const loops = [...src.matchAll(/for \(const (\w+) of ([^)]*)\) \{/g)].map((m) => {
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let end = open;
+    for (; end < src.length; end++) {
+      if (src[end] === '{') depth++;
+      else if (src[end] === '}' && --depth === 0) break;
+    }
+    return { name: m[1], over: m[2].trim(), start: open, end };
+  });
+  return [...src.matchAll(/into\.db\.prepare\(\s*([`'"])([^]*?)\1/g)]
+    .filter((m) => /^\s*(INSERT|REPLACE|UPDATE|DELETE)\b/i.test(m[2]))
+    .map((m) => ({ sql: m[2], loop: loops.filter((l) => l.start < m.index && m.index < l.end).sort((a, b) => b.start - a.start)[0] ?? null }));
+}
+
 /** Split a parenthesised list at its top-level commas. */
 const topLevel = (s) => {
   const parts = [];
@@ -790,6 +817,7 @@ const LINK_WRITERS = {
   'core/banking/belegAssignment.ts#unfileFromLine': 'exempt: inside a person release through closeAssignment (release_beleg / replace)',
   'core/banking/belegHold.ts#applyHoldPlan': 'exempt: the release unfiling of a plan, after closeAssignment',
   'core/files/files.ts#updateFile': 'exempt: a DYNAMIC SET list (r4) of title, tags, folder_id and pending_delete only, asserted below',
+  'core/files/retainedRunRepair.ts#linkRetainedRuns': 'exempt: F01, generation 37, once per book: links the file TILL itself drew for a kept report run to that run, only where the file has no link yet; never a receipt of a booking',
   'core/files/files.ts#storeIssuedPdf': 'exempt: Verkauf S1a, the issue writer links the invoice\'s OWN freshly rendered PDF (unique bytes, its number) to that invoice in the issue transaction; never a receipt of another booking',
 };
 const ASSIGNMENT_WRITERS = {
@@ -803,16 +831,37 @@ const ASSIGNMENT_WRITERS = {
  * choosing. A new one fails the guard until it is named here.
  */
 const DYNAMIC_TABLE_WRITERS = {
+  'core/store/migrations.ts#rebuildTableInPlace': 'the rebuild of Lohn L4: copies payroll_net_pay_runs and payroll_net_claim_moves into their rebuilt selves, row for row (no entity_ column of stored_file, no assignment table)',
+  'core/payroll/inhouse/schema.ts#renewPersonPay': 'Lohn L6: copies the pay data of a person into its rebuilt self, row for row (a payroll_ table: no entity_ column of stored_file, no assignment table)',
+  'core/payroll/inhouse/versions.ts#insertRow': 'Lohn L3, L4: INSERT of a row into person_pay, insurers, years, ytd, the run drafts or the runs of the payroll realm (payroll_ tables: no entity_ column of stored_file, no assignment table)',
+  'core/payroll/inhouse/shadowStore.ts#appendShadowAudit': 'Lohn L2: the audit chain of the workspace\'s own payroll file (payroll_shadow_audit in that file, never the book)',
+  'core/payroll/inhouse/shadowStore.ts#recordShadowReplay': 'Lohn L2: the idempotency memo of the workspace\'s own payroll file (never the book)',
+  'core/payroll/inhouse/shadowStore.ts#shadowRestore': 'Lohn L2: the restored copy of the workspace\'s own payroll file: its own tables, INHOUSE_TABLES and the idempotency memo (never the book)',
+  'core/payroll/inhouse/statutory.ts#payrollStatutorySet': 'Lohn L2: INSERT into the statutory_values table of the payroll realm; its file_id names the source document, it writes no entity_ column of stored_file and no assignment table',
+  'core/payroll/inhouse/wagetypes.ts#insertVersion': 'Lohn L2: INSERT into the wagetypes table of the payroll realm (a payroll_ table: no file link column, no assignment table)',
   'core/data/portability.ts#insertRows': 'the book copy (export/import, D23): every table restored as it was, an identical book, no new link',
   'core/data/portability.ts#loadTable': 'the book copy into a workspace (D23): the same rows, ids remapped, no new link',
+  // `insertSource` is a class method, so the guard names it by the function before the class.
+  'core/data/portability.ts#assertRowsLandedInside': 'an agent restore writes the rules of the running company into the copy: ACCESS_STATE_TABLES and workspace_setting only (asserted below: no stored_file, no assignment table)',
   'core/data/portability.ts#remapCopiedWorkspaceIds': 'env_copy: re-maps WORKSPACE ids of copied rows to their copied workspace; never a file link nor an assignment cell (remapNeverWrites, asserted below and probed)',
+  'core/sales/contactMerge.ts#redactPolymorphicTexts': 'G22 §13: the typed words of a company\'s own checklist steps and notes, three checklist_ tables written out in the statement\'s own list; never stored_file nor an assignment table',
   'core/sales/contactMerge.ts#mergeContacts': 'CONTACT_REF_CLASSES: contact foreign keys only (asserted below: no stored_file, no assignment table)',
+  'core/access/contentAuthor.ts#stampContentChange': 'G04 item 18: the one column content_by of automation_rule or recurring_schedule, the two tables its type allows; never stored_file nor an assignment table',
   'core/agent/trace.ts#purgeAgentTraceForStrings': 'agent_call / agent_turn / agent_action text columns only (a redaction)',
+  'core/sales/erasedName.ts#eraseNameInOwnRecords': 'C00 US-C00.9: the typed text columns of OWN_WORDS on its seven fixed tables (sales_agreement, project, deal, retainer, recurring_schedule, price_list, sales_order) only; never stored_file nor an assignment table',
+  'core/sales/customerStandingErase.ts#writerOf': 'D343: the remark and copy columns `textColumnsOf` calls swept, on whatever table holds them (asserted below: never a link column of a file, never an assignment beside its remark)',
   'core/landscape/secrets.ts#neutralizeSecrets': 'clears secret columns in a landscape copy (no link column)',
   'core/landscape/sanitize.ts#scaleMoney': 'money columns of a sanitized copy (no link column)',
+  'core/landscape/sanitize.ts#scaleLineDiscounts': 'discount_value of document_line and so_line in a sanitized copy, two fixed table names (no link column, no assignment table)',
   'core/landscape/sanitize.ts#applyNamePatterns': 'PII and free-text columns of a sanitized copy, name_patterns (no link column)',
   'core/landscape/maskShape.ts#maskTables': 'every text column of a masked copy by value shape, D259 (no link column kept by name; ids re-keyed consistently)',
+  'core/customization/process/statusDoor.ts#tryMoveStatus': 'K6, the one status door: status and the family\'s closed column list on a FAMILY_DEFS table (asserted below: no stored_file, no assignment table)',
   'core/landscape/maskShape.ts#dropStoredFileContents': 'a masked copy drops stored file contents, D253 copies.stored_files (no link column)',
+  'core/instance/carry.ts#carryInstanceTables': 'M01 critic L1: an env_copy rebuild carries the target\'s own INSTANCE_TABLES rows (instance_setting, instance_setting_change, instance_idempotency, instance_role, instance_role_assignment, instance_role_change) into the fresh file; never a file link nor an assignment table (asserted below)',
+  'core/sales/erasedName.ts#eraseNameInOwnRecords': 'an erasure takes the name out of the typed words of the customer\'s own records, OWN_WORDS only; never a file link nor an assignment table (asserted below)',
+  'core/sales/lineWriter.ts#forgetTraces': 'D04.2: price_trace_id set to NULL on document_line or so_line, the two tables written in the statement; never a file link nor an assignment cell',
+  'core/sales/priceRowStore.ts#decidePriceRow': 'Artikel G1 (D281 price_change): the status and close-request columns of PRICE_ROW_TABLES (price_list_item, price_list_group_price) only; never a file link nor an assignment table (asserted below)',
+  'core/sales/priceRowStore.ts#removePriceRows': 'Artikel G1 (D281 price_change): the close-request columns of a PriceRowTable (price_list_item, price_list_group_price) only; never a file link nor an assignment table (asserted below)',
 };
 
 test('SQL WRITER GUARD, the classifier itself sees every construct (r4 blind spots)', () => {
@@ -865,6 +914,18 @@ test('SQL WRITER GUARD: only the named statements write a file\'s link, and only
   const mergeFks = readFileSync(`${ROOT}/core/sales/contactMerge.ts`, 'utf8');
   const fkList = mergeFks.slice(mergeFks.indexOf('export const CONTACT_REF_CLASSES'), mergeFks.indexOf('];', mergeFks.indexOf('export const CONTACT_REF_CLASSES')));
   for (const t of GUARDED) assert.equal(new RegExp(`table: '${t}'`).test(fkList), false, `CONTACT_REF_CLASSES never names ${t}`);
+  assert.ok(ACCESS_STATE_TABLES.length > 0, 'the list of an agent restore is read');
+  for (const t of GUARDED) assert.equal(ACCESS_STATE_TABLES.includes(t), false, `ACCESS_STATE_TABLES never names ${t}`);
+  for (const t of GUARDED) assert.equal(t in OWN_WORDS, false, `OWN_WORDS never names ${t}`);
+  // K6: the status door writes only a FAMILY_DEFS table, and none of them is a link or assignment table.
+  // K6R4-L1: read from the built module, so a family written with a constant or a comment is still counted.
+  const familyTables = STATUS_FAMILIES.map((f) => FAMILY_DEFS[f].table);
+  assert.equal(familyTables.length, Object.keys(FAMILY_DEFS).length, 'every status family is in STATUS_FAMILIES');
+  for (const t of GUARDED) assert.equal(familyTables.includes(t), false, `FAMILY_DEFS never names ${t}`);
+  // D343: read from the open book, so a column added later is counted.
+  const swept = textColumnsOf({ store: new SqliteStore() }).filter(({ table }) => GUARDED.has(table));
+  assert.equal(swept.length, GUARDED.size, 'the erasure of typed words looks at every guarded table');
+  for (const { table, swept: columns } of swept) for (const c of columns) assert.match(c, /(^|_)(reason|notes?|remark|comment)$/, `${table}.${c} is a remark`);
   const files = readFileSync(`${ROOT}/core/files/files.ts`, 'utf8');
   const update = files.slice(files.indexOf('export function updateFile('), files.indexOf('\nexport function', files.indexOf('export function updateFile(') + 10));
   const pushed = [...update.matchAll(/sets\.push\(([^)]*)\)/g)].map((m) => m[1]);
@@ -880,6 +941,25 @@ test('SQL WRITER GUARD: only the named statements write a file\'s link, and only
   const remapBody = port.slice(port.indexOf('export function remapCopiedWorkspaceIds('), port.indexOf('\nexport function', port.indexOf('export function remapCopiedWorkspaceIds(') + 10));
   const check = remapBody.indexOf('if (remapNeverWrites(table, name))');
   assert.ok(check > 0 && check < remapBody.indexOf('db.prepare(`UPDATE'), 'remapCopiedWorkspaceIds asserts remapNeverWrites before its write');
+  // The two named-table families: each dynamic name comes from its own closed constant, which names no guarded table.
+  const carry = readFileSync(`${ROOT}/core/instance/carry.ts`, 'utf8');
+  // Train critic LOW-1: the loop pattern alone also matched the probe loop, so a widened WRITE loop passed. Every
+  // `into.db.prepare(` write in a carry.ts sits inside a loop over exactly INSTANCE_TABLES and writes that loop's table.
+  const carryWrites = walk(`${ROOT}/core`).filter((f) => f.endsWith('/carry.ts')).flatMap((f) => intoWritesOf(readFileSync(f, 'utf8')).map((w) => ({ file: f.slice(ROOT.length + 1), ...w })));
+  assert.equal(carryWrites.length, 1, `one into.db.prepare write in the carry.ts files: ${JSON.stringify(carryWrites)}`);
+  for (const w of carryWrites) {
+    assert.equal(w.loop?.over, 'INSTANCE_TABLES', `${w.file}: the write ${w.sql} sits in a loop over exactly INSTANCE_TABLES`);
+    assert.ok(w.sql.includes(`\${${w.loop.name}}`), `${w.file}: the write ${w.sql} names the loop's own table`);
+  }
+  const instanceSchema = readFileSync(`${ROOT}/core/instance/schema.ts`, 'utf8');
+  const instanceTables = /export const INSTANCE_TABLES = \[([^\]]*)\] as const;/.exec(instanceSchema)?.[1]?.match(/'([a-z_]+)'/g)?.map((t) => t.slice(1, -1));
+  assert.deepEqual(instanceTables, ['instance_setting', 'instance_setting_change', 'instance_idempotency', 'instance_role', 'instance_role_assignment', 'instance_role_change']);
+  const priceRows = readFileSync(`${ROOT}/core/sales/priceRowStore.ts`, 'utf8');
+  assert.match(priceRows, /export const PRICE_ROW_TABLES = \['price_list_item', 'price_list_group_price'\] as const;/);
+  assert.match(priceRows, /export function removePriceRows\([^)]*table: PriceRowTable/, 'removePriceRows takes a PriceRowTable');
+  const decide = priceRows.slice(priceRows.indexOf('export function decidePriceRow('));
+  assert.match(decide, /^[^]*?for \(const table of PRICE_ROW_TABLES\)/, 'decidePriceRow walks only the PRICE_ROW_TABLES');
+  for (const t of GUARDED) assert.equal([carry, priceRows].some((x) => new RegExp(`['"\`]${t}['"\`]`).test(x)), false, `neither names ${t} in any quote`);
   for (const [site, fn] of [['core/files/files.ts', 'linkFile'], ['core/files/files.ts', 'newFileVersion'], ['core/purchase/capture.ts', 'captureCommit'], ['core/banking/belegAssignment.ts', 'assignBelegFile']]) {
     const text = readFileSync(`${ROOT}/${site}`, 'utf8');
     const body = text.slice(text.indexOf(`export function ${fn}(`), text.indexOf('\nexport function', text.indexOf(`export function ${fn}(`) + 10));

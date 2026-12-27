@@ -43,6 +43,7 @@ const ROOT = join(HERE, '..', '..');
 const { SqliteStore } = await import(join(ROOT, 'dist/core/store/sqlite-store.js'));
 const { refuseUpgrade } = await import(join(ROOT, 'dist/core/store/generation.js'));
 const { handleRest } = await import(join(ROOT, 'dist/api/rest.js'));
+const { seatOrigin } = await import(join(ROOT, 'dist/core/origin.js'));
 const { callTool } = await import(join(ROOT, 'dist/api/mcp.js'));
 const { resolveDbPath } = await import(join(ROOT, 'dist/api/db-path.js'));
 const { AGENT_ACTOR } = await import(join(ROOT, 'dist/core/access/actors.js'));
@@ -77,8 +78,8 @@ const ids = {
   },
 };
 const store = new SqliteStore({ location: dbPath, clock, beforeUpgrade: refuseUpgrade('A repo script') });
-const person = { store, clock, ids, actor: 'user_1' };
-const agent = { store, clock, ids, actor: AGENT_ACTOR };
+const person = { store, clock, ids, actor: 'user_1', origin: seatOrigin('user_1', 'embedder') };
+const agent = { store, clock, ids, actor: AGENT_ACTOR, origin: seatOrigin(AGENT_ACTOR, 'embedder') };
 const call = (verb, input) => {
   const body = handleRest(verb, { ...input }, person).body;
   if (body && body.ok === false) throw new Error(`${verb} -> ${JSON.stringify(body).slice(0, 400)}`);

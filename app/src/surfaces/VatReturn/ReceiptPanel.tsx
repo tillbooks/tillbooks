@@ -9,15 +9,16 @@
  *
  * The arrow keys walk the bookings while it is open (r-keys); the host owns the list, so it owns the keys too.
  */
-import { useT, formatDate, formatMoney } from '../../i18n';
+import { useT, formatDate } from '../../i18n';
 import { IconButton } from '../../components/IconButton';
 import { LinkedBelegPreview } from '../../components/BelegPreview';
-import { LinkedFiles } from '../Files/LinkedFiles';
+import { LinkedFiles, type LinkedFilesWaiting, type RefusedAway } from '../Files/LinkedFiles';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { Skeleton } from '../../components/states';
 import { useEntry } from '../Bank/panelData';
 import { useAccountNames } from '../Agent/useAccountNames';
 import type { DrillEntry } from './FormLineTable';
+import { money, type Unit } from './money';
 
 export type ReceiptOpen = 'panel' | 'overlay' | 'inline';
 
@@ -27,18 +28,22 @@ export interface ReceiptPanelProps {
   mode: ReceiptOpen;
   /** The receipt count changed (a file was attached): the host recounts the drill and the checks. */
   onChanged: () => void;
+  /** A question about a file is open or waits, or a refusal stands to be read. */
+  onWaiting: (state: LinkedFilesWaiting) => void;
+  /** A file of this booking that did not arrive after the receipt was closed. */
+  onRefusedAway: (file: RefusedAway) => void;
   onOpenEntry: (entryId: string) => void;
   onClose: () => void;
   reloadKey: number;
   /** Round 4 (D272): the Ziffer the booking counts in, shown among its facts. */
   ziffer?: string | null;
-  currency?: string;
+  currency: Unit;
   /** «1 von 6»: the booking's place in the walk (the Ziffer's list, or every booking without a receipt). */
   position?: { index: number; total: number } | null;
   onWalk?: (dir: 1 | -1) => void;
 }
 
-export function ReceiptPanel({ workspaceId, entry, mode, onChanged, onOpenEntry, onClose, reloadKey, ziffer = null, currency = 'CHF', position = null, onWalk }: ReceiptPanelProps) {
+export function ReceiptPanel({ workspaceId, entry, mode, onChanged, onWaiting, onRefusedAway, onOpenEntry, onClose, reloadKey, ziffer = null, currency, position = null, onWalk }: ReceiptPanelProps) {
   const t = useT();
   const { can } = useCapabilities();
   // The head names the booking by its reference and date (the approved page); the text is the first fact below,
@@ -73,6 +78,7 @@ export function ReceiptPanel({ workspaceId, entry, mode, onChanged, onOpenEntry,
             <>
               {/* The context names the keys that walk too (the tooltip's second line), as the close button's does. */}
               <IconButton
+                quiet={false}
                 icon="previous"
                 small
                 name={t('vat.return.receipt.prev')}
@@ -81,6 +87,7 @@ export function ReceiptPanel({ workspaceId, entry, mode, onChanged, onOpenEntry,
                 onClick={() => onWalk(-1)}
               />
               <IconButton
+                quiet={false}
                 icon="next"
                 small
                 name={t('vat.return.receipt.next')}
@@ -119,21 +126,25 @@ export function ReceiptPanel({ workspaceId, entry, mode, onChanged, onOpenEntry,
                 <dd>{accountsWhere('debit')}</dd>
                 <dt>{t('vat.return.receipt.haben')}</dt>
                 <dd>{accountsWhere('credit')}</dd>
-                <dt>{t('vat.return.receipt.taxCode')}</dt>
-                <dd>{taxCodes === '' ? t('vat.return.receipt.noTaxCode') : taxCodes}</dd>
               </>
             )
           )}
           {entry.baseMinor != null && (
             <>
               <dt>{t('vat.return.drillCol.amount')}</dt>
-              <dd className="t-money">{formatMoney(entry.baseMinor, currency)}</dd>
+              <dd className="t-money">{money(entry.baseMinor, currency)}</dd>
             </>
           )}
           {entry.taxMinor != null && (
             <>
               <dt>{t('vat.return.drillCol.tax')}</dt>
-              <dd className="t-money">{formatMoney(entry.taxMinor, currency)}</dd>
+              <dd className="t-money">{money(entry.taxMinor, currency)}</dd>
+            </>
+          )}
+          {!detail.loading && detail.entry !== null && (
+            <>
+              <dt>{t('vat.return.receipt.taxCode')}</dt>
+              <dd>{taxCodes === '' ? t('vat.return.receipt.noTaxCode') : taxCodes}</dd>
             </>
           )}
           {ziffer !== null && (
@@ -147,6 +158,7 @@ export function ReceiptPanel({ workspaceId, entry, mode, onChanged, onOpenEntry,
           workspaceId={workspaceId}
           entityKind="journal_entry"
           entityId={entry.id}
+          places={detail.places}
           canRead={can(CAP.readMasterData) && can(CAP.readFileContent)}
           reloadKey={reloadKey}
         />
@@ -154,10 +166,15 @@ export function ReceiptPanel({ workspaceId, entry, mode, onChanged, onOpenEntry,
           workspaceId={workspaceId}
           entityKind="journal_entry"
           entityId={entry.id}
+          places={detail.places}
           title={t('vat.return.receipt.files')}
+          // Without a file the empty preview above already says it: no second heading over the drop zone.
+          titleHidden={(entry.receiptCount ?? 0) === 0}
           attachLabel={t('vat.return.receipt.attach')}
           dropZone={(entry.receiptCount ?? 0) === 0}
           onChanged={onChanged}
+          onWaiting={onWaiting}
+          onRefusedAway={onRefusedAway}
         />
       </div>
     </aside>

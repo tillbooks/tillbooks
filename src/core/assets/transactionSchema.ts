@@ -25,6 +25,13 @@
  * can mutate a recorded event.
  */
 
+/** The guard against every update of a register row, by itself: the one step that moves rows to their true places takes it off and puts it back (`restoredOrder.ts`). */
+export const ASSET_TRANSACTION_NO_UPDATE_SQL = `CREATE TRIGGER IF NOT EXISTS asset_transaction_no_update
+BEFORE UPDATE ON asset_transaction
+BEGIN
+  SELECT RAISE(ABORT, 'asset_transaction_immutable');
+END;`;
+
 export const ASSET_TRANSACTION_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS asset_transaction (
   id                       TEXT PRIMARY KEY,
@@ -136,11 +143,7 @@ WHERE source_document_type = 'asset_transaction';
 -- §H-AUDIT: the sub-ledger event is append-only. A recorded transaction can be neither updated nor
 -- deleted; correction is a reversing entry plus a compensating transaction, never a destructive edit.
 -- The database refuses before any verb gets a say, exactly as journal_entry / journal_line do.
-CREATE TRIGGER IF NOT EXISTS asset_transaction_no_update
-BEFORE UPDATE ON asset_transaction
-BEGIN
-  SELECT RAISE(ABORT, 'asset_transaction_immutable');
-END;
+${ASSET_TRANSACTION_NO_UPDATE_SQL}
 
 CREATE TRIGGER IF NOT EXISTS asset_transaction_no_delete
 BEFORE DELETE ON asset_transaction

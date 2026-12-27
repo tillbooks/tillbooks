@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter } from 'react-router-dom';
@@ -8,9 +8,12 @@ import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
 import { CAP, CapabilitiesContext, ENTITY_KINDS, type Capabilities, type EntityKind } from '../../lib/capabilities';
 import { ENTITY_KIND_IDS } from '../../../../src/core/customization/entities.js';
+import type { ReceiptPlace } from '../../lib/receipt-places';
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import { hang, watchReads } from '../../test-transport';
+import { hasMessage } from '../../components/states';
+import { entityKindKey } from './FileDrawer';
 import Files, { LinkedFiles } from './index';
 
 /**
@@ -202,6 +205,7 @@ describe('N02 R1: a new version of a booked receipt', () => {
     const versions: Record<string, unknown>[] = [];
     renderFiles({
       files_search: ok({ files: [file({ entityKind: 'journal_entry', entityId: 'je_5' })] }),
+      get_entry: ok({ entry: { id: 'je_5', number: '5', date: '2026-10-14', description: 'Papier Erfunden AG' }, lines: [] }),
       folders_list: TREE,
       files_new_version: (input) => {
         versions.push(input);
@@ -214,7 +218,8 @@ describe('N02 R1: a new version of a booked receipt', () => {
     const drawer = screen.getByRole('dialog');
     await user.upload(within(drawer).getByLabelText('Neue Version'), new File(['%PDF-1.4 x'], 'neu.pdf', { type: 'application/pdf' }));
     const ask = await screen.findByRole('alertdialog', { name: 'Gebuchten Beleg ersetzen' });
-    expect(within(ask).getByText('je_5')).toBeInTheDocument();
+    expect(await within(ask).findByRole('link', { name: /^Buchung 5, 14\.10\.2026, Papier Erfunden AG$/ })).toBeInTheDocument();
+    expect(ask).not.toHaveTextContent('je_5');
     fireEvent.click(within(ask).getByRole('button', { name: 'Trotzdem ersetzen' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(versions).toHaveLength(2);
@@ -250,6 +255,35 @@ describe('retention, as the engine judges it', () => {
     // A browser in another timezone must not be the thing that decides whether a statutory period has
     // run, so the control follows `retentionLocked` and not a local `new Date()`.
     expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Löschen' })).toBeDisabled();
+  });
+
+  it('asks before it deletes: the way out keeps the file and the drawer, the click on «Löschen» deletes', async () => {
+    const user = userEvent.setup();
+    const del = vi.fn<CannedHandler>(() => ok({ deleted: true }));
+    renderFiles({ files_search: LIST, folders_list: TREE, files_delete: del });
+    await user.click(await screen.findByRole('row', { name: 'Mietvertrag' }));
+    const press = async () => user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Löschen' }));
+    await press();
+    const asked = screen.getByRole('alertdialog', { name: /«Mietvertrag» löschen\? Der Inhalt lässt sich danach nicht zurückholen/ });
+    await user.click(within(asked).getByRole('button', { name: 'Abbrechen' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await press();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(del).not.toHaveBeenCalled();
+    await press();
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Löschen' }));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
+    expect(del.mock.calls[0]?.[0]).toMatchObject({ fileId: 'file_1', confirmed: true });
+  });
+
+  it('says in words what a file hangs on, for every kind a file can hang on', async () => {
+    for (const kind of ENTITY_KINDS) expect(hasMessage(entityKindKey(kind)), kind).toBe(true);
+    const user = userEvent.setup();
+    renderFiles({ files_search: ok({ files: [file({ entityKind: 'delivery_note', entityId: 'dn_1' })] }), folders_list: TREE });
+    await user.click(await screen.findByRole('row', { name: 'Mietvertrag' }));
+    expect(within(screen.getByRole('dialog')).getByText('Lieferschein')).toBeInTheDocument();
   });
 
   it('renders the engine refusal with the floor it named, and keeps the field open', async () => {
@@ -430,15 +464,41 @@ describe('D34: the ceiling', () => {
     // Found by its TEXT and not by `role="status"`, because that role is also the skeleton's and the
     // loading-proof guard classifies a block that awaits it as a loading assertion. This block is about
     // a settled list, so the role is asserted on the node instead of used to find it.
-    const notice = await screen.findByText(/1000 von 1005 Dateien/);
-    expect(notice).toHaveAttribute('role', 'status');
-    expect(notice).toHaveTextContent(/Schränke die Suche ein/);
+    // The words of the shared list: how many of how many, over the rows the engine sent.
+    const notice = await screen.findByText(/Die ersten 1 von 1.005/);
+    expect(notice.closest('.data-table-note')).toHaveAttribute('role', 'status');
   });
 
   it('says nothing at all when the list is complete', async () => {
     renderFiles({ files_search: LIST, folders_list: TREE });
     await screen.findByRole('row', { name: 'Mietvertrag' });
-    expect(screen.queryByText(/von .* Dateien werden angezeigt/)).toBeNull();
+    expect(document.querySelector('.data-table-note')).toBeNull();
+  });
+});
+
+describe('the shared list', () => {
+  it('sorts by size and filters by tag', async () => {
+    const user = userEvent.setup();
+    renderFiles({
+      files_search: ok({
+        files: [
+          file({ id: 'file_a', title: 'Gross', bytes: 900_000, tags: ['vertrag'] }),
+          file({ id: 'file_b', title: 'Klein', bytes: 100, tags: ['beleg'] }),
+        ],
+        truncated: false,
+        total: 2,
+        ceiling: 1000,
+      }),
+      folders_list: TREE,
+    });
+    await screen.findByRole('row', { name: 'Gross' });
+    const titles = () => screen.getAllByRole('row').slice(1).map((row) => row.getAttribute('aria-label'));
+    expect(titles()).toEqual(['Gross', 'Klein']);
+    await user.click(screen.getByRole('button', { name: 'Grösse' }));
+    expect(titles()).toEqual(['Klein', 'Gross']);
+    await user.click(screen.getByRole('button', { name: 'Filter Schlagwörter' }));
+    await user.click(screen.getByRole('checkbox', { name: /vertrag/ }));
+    expect(titles()).toEqual(['Gross']);
   });
 });
 
@@ -610,6 +670,96 @@ describe('the shared linked-files panel', () => {
     expect(listLinked.mock.calls.map((c) => c[0].entityKind)).toEqual(['document', 'payment']);
   });
 
+  describe('answers that come late', () => {
+    /** A panel whose reads and uploads are answered by hand, in the order the test chooses. */
+    function byHand() {
+      const open = new Map<string, (r: RestResponse) => void>();
+      const asked: string[] = [];
+      const transport: Transport = (action, input) =>
+        new Promise((resolve) => {
+          const of = action === 'files_list_linked' ? String((input as Record<string, unknown>).entityId) : action;
+          asked.push(of);
+          open.set(of, resolve);
+        });
+      const client = new TillClient(transport);
+      const panel = (id: string, places?: readonly ReceiptPlace[] | null) => (
+        <TillClientProvider client={client}>
+          <I18nProvider>
+            <MemoryRouter>
+              <LinkedFiles workspaceId="ws_test" entityKind="journal_entry" entityId={id} {...(places === undefined ? {} : { places })} />
+            </MemoryRouter>
+          </I18nProvider>
+        </TillClientProvider>
+      );
+      const answer = async (of: string, response: RestResponse) => {
+        await waitFor(() => expect(open.has(of)).toBe(true));
+        await act(async () => {
+          open.get(of)?.(response);
+          open.delete(of);
+          await new Promise((r) => setTimeout(r, 0));
+        });
+      };
+      return { panel, answer, asked };
+    }
+    const holding = (name: string) => ok({ files: [file({ id: `f_${name}`, title: `Beleg ${name}` })] });
+    const pick = () => userEvent.upload(screen.getByLabelText('Datei anhängen'), new File(['x'], 'beleg.pdf', { type: 'application/pdf' }));
+
+    it('never shows the files of the record opened before, its own or those of its bill', async () => {
+      const { panel, answer } = byHand();
+      const view = render(panel('je_a', [{ kind: 'vendor_bill', id: 'vb_a' }]));
+      await answer('je_a', holding('A'));
+      view.rerender(panel('je_b', []));
+      await answer('je_b', holding('B'));
+      expect(screen.getByText('Beleg B')).toBeInTheDocument();
+      await answer('vb_a', holding('der Rechnung A'));
+      expect(screen.queryByText(/Rechnung A|Beleg A/)).not.toBeInTheDocument();
+
+      view.rerender(panel('je_c', []));
+      view.rerender(panel('je_d', []));
+      await answer('je_d', holding('D'));
+      await answer('je_c', reject('not_found'));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.getByText('Beleg D')).toBeInTheDocument();
+    });
+
+    it.each(['while the list is read', 'after it was read'])('a file picked before the places are known, stored %s: the list ends up complete', async (when) => {
+      const { panel, answer } = byHand();
+      const bill = [{ kind: 'vendor_bill' as const, id: 'vb_a' }];
+      const view = render(panel('je_a', null));
+      await pick();
+      view.rerender(panel('je_a', bill));
+      const read = async () => {
+        await answer('je_a', holding('A'));
+        await answer('vb_a', holding('der Rechnung A'));
+      };
+      if (when === 'after it was read') await read();
+      await answer('files_upload', ok({ file: file() }));
+      await answer('files_link', ok({}));
+      await read();
+      expect(screen.getByText('Beleg A')).toBeInTheDocument();
+      expect(screen.getByText('Beleg der Rechnung A')).toBeInTheDocument();
+      expect(screen.queryByText('Dateien werden geladen')).not.toBeInTheDocument();
+    });
+
+    it('an upload that ends after another record was opened, or after the panel closed, reads nothing', async () => {
+      const { panel, answer, asked } = byHand();
+      const view = render(panel('je_a', []));
+      await answer('je_a', ok({ files: [] }));
+      await pick();
+      view.rerender(panel('je_b', []));
+      await answer('je_b', holding('B'));
+      await answer('files_upload', ok({ file: file() }));
+      await answer('files_link', ok({}));
+      expect(asked).toEqual(['je_a', 'files_upload', 'je_b', 'files_link']);
+      expect(screen.getByText('Beleg B')).toBeInTheDocument();
+      await pick();
+      await answer('files_upload', ok({ file: file() }));
+      view.unmount();
+      await answer('files_link', ok({}));
+      expect(asked.slice(4)).toEqual(['files_upload', 'files_link']);
+    });
+  });
+
   it('attaches as upload THEN link, and says the bytes are safe if the link fails', async () => {
     const user = userEvent.setup();
     renderLinked(
@@ -621,9 +771,9 @@ describe('the shared linked-files panel', () => {
       'document',
       'doc_1',
     );
-    await screen.findByText('Noch keine Dateien zu diesem Datensatz.');
+    await screen.findByText('Noch keine Dateien.');
     await user.upload(
-      screen.getByLabelText('Mit Datensatz verknüpfen'),
+      screen.getByLabelText('Datei anhängen'),
       new File(['x'], 'beleg.pdf', { type: 'application/pdf' }),
     );
     // The upload SUCCEEDED, so the message must not imply the file was lost.
@@ -647,15 +797,50 @@ describe('the shared linked-files panel', () => {
       'journal_entry',
       'je_1',
     );
-    await screen.findByText('Noch keine Dateien zu diesem Datensatz.');
-    await user.upload(screen.getByLabelText('Mit Datensatz verknüpfen'), new File(['x'], 'beleg.pdf', { type: 'application/pdf' }));
+    await screen.findByText('Noch keine Dateien.');
+    await user.upload(screen.getByLabelText('Datei anhängen'), new File(['x'], 'beleg.pdf', { type: 'application/pdf' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Beleg schon gebucht' });
     expect(within(dialog).getByText('Kreditorenrechnung')).toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: 'Trotzdem buchen' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Trotzdem anhängen' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(links).toHaveLength(2);
     expect(links[1]).toMatchObject({ bookAgain: true, idempotencyKey: links[0]?.idempotencyKey });
     expect(links[1]).not.toHaveProperty('overrideReason');
+  });
+
+  it('attaches every file handed over, names the one that did not go, and asks one question at a time', async () => {
+    const user = userEvent.setup();
+    const linked: string[] = [];
+    let n = 0;
+    renderLinked(
+      {
+        files_list_linked: () => ok({ files: linked.map((id) => file({ id, title: id })) }),
+        files_upload: (input) => (input.filename === 'gross.pdf' ? reject('file_too_large', { bytes: 99, max: 26_214_400 }) : ok({ file: file({ id: `${String(input.filename)}-${(n += 1)}` }) })),
+        files_link: (input) => {
+          const id = String(input.fileId);
+          if (id.startsWith('gebucht') && input.bookAgain !== true)
+            return reject('receipt_already_booked', { holders: [{ entityKind: 'vendor_bill', entityId: 'vb_3', reservedBy: null }], override: 'bookAgain with overrideReason' });
+          linked.push(id);
+          return ok({ file: file({ id }) });
+        },
+      },
+      'contact',
+      'c_1',
+    );
+    await screen.findByText('Noch keine Dateien.');
+    const pdf = (name: string) => new File(['x'], name, { type: 'application/pdf' });
+    await user.upload(screen.getByLabelText('Datei anhängen'), ['a.pdf', 'gebucht-1.pdf', 'gross.pdf', 'gebucht-2.pdf', 'b.pdf'].map(pdf));
+    // What could go went, and each one that waits for an answer gets its own question.
+    const first = await screen.findByRole('alertdialog', { name: 'Beleg schon gebucht' });
+    expect(linked).toEqual(['a.pdf-1', 'b.pdf-4']);
+    expect(screen.getByText('gross.pdf: Die Datei überschreitet die Grössenbeschränkung.')).toBeInTheDocument();
+    await user.click(within(first).getByRole('button', { name: 'Abbrechen' }));
+    const second = await screen.findByRole('alertdialog', { name: 'Beleg schon gebucht' });
+    await user.click(within(second).getByRole('button', { name: 'Trotzdem anhängen' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(linked).toEqual(['a.pdf-1', 'b.pdf-4', 'gebucht-2.pdf-3']);
+    // Let go by the person: stored, not attached, and said.
+    expect(screen.getByText('gebucht-1.pdf: Nicht angehängt. Die Datei ist gespeichert und unter Dateien erreichbar.')).toBeInTheDocument();
   });
 
   // F8: attaching is upload THEN link, so the affordance needs BOTH `manage_files` and the target
@@ -669,8 +854,8 @@ describe('the shared linked-files panel', () => {
       'doc_1',
       holding([CAP.manageFiles, CAP.readMasterData]),
     );
-    await screen.findByText('Noch keine Dateien zu diesem Datensatz.');
-    expect(screen.queryByLabelText('Mit Datensatz verknüpfen')).toBeNull();
+    await screen.findByText('Noch keine Dateien.');
+    expect(screen.queryByLabelText('Datei anhängen')).toBeNull();
     expect(screen.getByText('Verknüpfen gesperrt')).toBeInTheDocument();
   });
 
@@ -683,7 +868,7 @@ describe('the shared linked-files panel', () => {
     );
     // The LIST still renders: seeing what is filed is a different disclosure from filing more.
     expect(await screen.findByText('Mietvertrag')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Mit Datensatz verknüpfen')).toBeNull();
+    expect(screen.queryByLabelText('Datei anhängen')).toBeNull();
     expect(screen.getByText('Verknüpfen gesperrt')).toBeInTheDocument();
   });
 
@@ -694,8 +879,8 @@ describe('the shared linked-files panel', () => {
       'doc_1',
       holding([CAP.manageFiles, CAP.issue, CAP.readMasterData]),
     );
-    await screen.findByText('Noch keine Dateien zu diesem Datensatz.');
-    expect(screen.getByLabelText('Mit Datensatz verknüpfen')).toBeInTheDocument();
+    await screen.findByText('Noch keine Dateien.');
+    expect(screen.getByLabelText('Datei anhängen')).toBeInTheDocument();
     expect(screen.queryByText('Verknüpfen gesperrt')).toBeNull();
   });
 

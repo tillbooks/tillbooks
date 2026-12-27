@@ -75,6 +75,8 @@
  * reaching the customer (critic r2 MAJOR). `changed_items` and `reason` are the audited override of owner answer C.
  */
 
+import { DUNNING_EDIT_SCHEMA_SQL } from './editSchema.js';
+
 export const DUNNING_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS dunning_config (
   workspace_id           TEXT NOT NULL REFERENCES workspace(id),
@@ -132,7 +134,9 @@ CREATE TABLE IF NOT EXISTS dunning_item (
   interest_from   TEXT,
   interest_days   INTEGER,
   party_snapshot  TEXT,
-  reminder_account TEXT
+  reminder_account TEXT,
+  letter_text      TEXT,
+  taken_back_on    TEXT
 );
 
 CREATE INDEX IF NOT EXISTS dunning_item_run ON dunning_item (workspace_id, run_id);
@@ -156,6 +160,45 @@ CREATE TABLE IF NOT EXISTS dunning_posting (
   UNIQUE (workspace_id, item_id)
 );
 
+-- US-A15.20: what a customer still had with us when a reminder was issued ('named'), or that covered everything so no
+-- reminder went out ('left_out'), and a one-time override of dunning.net_credits with its reason ('override'; no run
+-- when it left everyone out). Written
+-- once, never edited; a discarded proposal takes its rows with it, as it takes its items.
+CREATE TABLE IF NOT EXISTS dunning_credit (
+  id              TEXT PRIMARY KEY,
+  workspace_id    TEXT NOT NULL REFERENCES workspace(id),
+  run_id          TEXT REFERENCES dunning_run(id),
+  kind            TEXT NOT NULL CHECK (kind IN ('named', 'left_out', 'override')),
+  debtor_id       TEXT,
+  currency        TEXT,
+  asked_minor     INTEGER,
+  credit_minor    INTEGER,
+  prepaid_minor   INTEGER,
+  document_ids    TEXT,
+  override_mode   TEXT,
+  override_reason TEXT,
+  recorded_by     TEXT NOT NULL,
+  recorded_at     TEXT NOT NULL,
+  CHECK (kind = 'override' OR (run_id IS NOT NULL AND debtor_id IS NOT NULL AND currency IS NOT NULL AND asked_minor IS NOT NULL
+         AND credit_minor IS NOT NULL AND prepaid_minor IS NOT NULL AND document_ids IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS dunning_credit_run ON dunning_credit (workspace_id, run_id);
+CREATE UNIQUE INDEX IF NOT EXISTS dunning_credit_named_once ON dunning_credit (workspace_id, run_id, debtor_id, currency) WHERE kind = 'named';
+
+CREATE TRIGGER IF NOT EXISTS dunning_credit_no_update
+BEFORE UPDATE ON dunning_credit
+BEGIN
+  SELECT RAISE(ABORT, 'dunning_credit is written once');
+END;
+
+CREATE TRIGGER IF NOT EXISTS dunning_credit_no_delete
+BEFORE DELETE ON dunning_credit
+WHEN OLD.run_id IS NULL OR EXISTS (SELECT 1 FROM dunning_run r WHERE r.id = OLD.run_id AND r.status <> 'proposed')
+BEGIN
+  SELECT RAISE(ABORT, 'dunning_credit of an issued run stands');
+END;
+
 CREATE INDEX IF NOT EXISTS dunning_posting_run ON dunning_posting (workspace_id, run_id);
 
 CREATE TRIGGER IF NOT EXISTS dunning_posting_no_update
@@ -169,4 +212,4 @@ BEFORE DELETE ON dunning_posting
 BEGIN
   SELECT RAISE(ABORT, 'dunning_posting is append-only');
 END;
-`;
+${DUNNING_EDIT_SCHEMA_SQL}`;

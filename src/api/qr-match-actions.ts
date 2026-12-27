@@ -72,7 +72,7 @@ export function qrMatchActions(h: QrMatchActionHelpers): ActionDef[] {
     ctxAction(
       'match_qr_payment',
       'read',
-      `Score a credit's facts against the open invoices, writing nothing: revalidates the reference (QRR mod-10 recursive / ISO 11649 mod-97, the same derivation A11 issues with), finds the invoice the reference names, and answers a confidence with the reason in words. 'high' is reserved for an exact reference AND an exact amount, where exact means the invoice's open amount or open + unpaid Mahngebühr (a Mahnung's QR part carries the invoice's own reference). Everything else is 'medium' (amount_short, amount_over, currency_differs) or 'none' (no_invoice, already_paid, ambiguous_reference, reference_invalid, no_reference). A mistyped check digit is reported as a typo and never ranks. Reads only.`,
+      `Score a credit's facts against the open invoices, writing nothing: revalidates the reference (QRR mod-10 recursive / ISO 11649 mod-97, the same derivation A11 issues with), finds the invoice the reference names, and answers a confidence with the reason in words. 'high' is reserved for an exact reference AND an exact amount, where exact means the invoice's open amount or open + unpaid Mahngebühr (a Mahnung's QR part carries the invoice's own reference). Everything else is 'medium' (amount_short, amount_over, currency_differs) or 'none' (no_invoice, already_paid, document_cancelled, ambiguous_reference, reference_invalid, no_reference). A mistyped check digit is reported as a typo and never ranks. Reads only.`,
       ctxSchema({ reference: STR, amountMinor: INT, currency: STR, valueDate: STR }, ['amountMinor']),
       (ctx, input) => matchIncomingByQrr(ctx, input as never),
     ),

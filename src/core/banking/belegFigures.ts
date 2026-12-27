@@ -8,31 +8,47 @@
 /** A receipt's figures as the matcher and the assignment compare them. */
 export interface ReceiptFigures {
   amountMinor: number;
+  /** The code, or the text as stated when it is no code (`Euro`): it equals no currency, so nothing agrees with it. */
   currency: string;
   /** The printed VAT in the receipt's currency, else null. */
   vatMinor: number | null;
 }
 
-/** A positive money value `{ minor, currency? }`, else null. */
-export function moneyOf(v: unknown): { minor: number; currency: string | null } | null {
+/** A currency as a person or an agent may write it (`eur`, ` EUR`), as its code; null when it is none. */
+export function currencyCode(v: unknown): string | null {
+  const code = typeof v === 'string' ? v.trim().toUpperCase() : '';
+  return /^[A-Z]{3}$/.test(code) ? code : null;
+}
+
+/** Nothing is stated: no value, or an empty one (it clears the field). */
+const absent = (v: unknown): boolean => v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+
+/** A positive money value: its minor units and the currency as stated (not yet read), else null. */
+function moneyOf(v: unknown): { minor: number; stated: unknown } | null {
   if (v === null || typeof v !== 'object') return null;
   const m = v as { minor?: unknown; currency?: unknown };
-  if (!Number.isSafeInteger(m.minor) || (m.minor as number) <= 0) return null;
-  return { minor: m.minor as number, currency: typeof m.currency === 'string' && /^[A-Z]{3}$/.test(m.currency) ? m.currency : null };
+  return Number.isSafeInteger(m.minor) && (m.minor as number) > 0 ? { minor: m.minor as number, stated: m.currency } : null;
+}
+
+/** The currency of an amount as stated: its own, else the receipt's `currency` field; undefined when neither states one. */
+export function statedCurrency(own: unknown, receipt: unknown): unknown {
+  return absent(own) ? (absent(receipt) ? undefined : receipt) : own;
 }
 
 /**
  * The figures of a receipt from its live fields: the amount, its currency (the amount's own, else the
- * stated `currency` field, else the workspace's base currency) and the printed VAT in that currency. Null
- * when the receipt states no positive amount.
+ * stated `currency` field, else, when neither states one, the workspace's base currency) and the printed VAT in
+ * that currency. Null when the receipt states no positive amount. A stated currency that is no code stays as
+ * stated: an amount in «Euro» is no amount in the book's own currency, and no missing amount either, which a drop on
+ * a bank line would fill with the line's (critic 24.12.2026).
  */
 export function receiptFigures(fields: ReadonlyMap<string, unknown>, baseCurrency: string): ReceiptFigures | null {
   const amount = moneyOf(fields.get('amount'));
   if (amount === null) return null;
-  const stated = fields.get('currency');
-  const currency = amount.currency ?? (typeof stated === 'string' && /^[A-Z]{3}$/.test(stated) ? stated : baseCurrency);
+  const stated = statedCurrency(amount.stated, fields.get('currency'));
+  const currency = stated === undefined ? baseCurrency : (currencyCode(stated) ?? (typeof stated === 'string' ? stated.trim() : '?'));
   const vat = moneyOf(fields.get('vat_amount'));
-  return { amountMinor: amount.minor, currency, vatMinor: vat !== null && (vat.currency === null || vat.currency === currency) ? vat.minor : null };
+  return { amountMinor: amount.minor, currency, vatMinor: vat !== null && (absent(vat.stated) || currencyCode(vat.stated) === currency) ? vat.minor : null };
 }
 
 /** The field keys whose live rows make up a receipt's figures (amount, its currency, the printed VAT). */

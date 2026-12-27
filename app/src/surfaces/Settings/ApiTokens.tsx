@@ -144,7 +144,7 @@ export function ApiTokensGroup() {
           <span className="api-token-fresh">
             <input className="field api-token-value" readOnly value={fresh.token} aria-label={t('settingsHub.tokens.value')} onFocus={(e) => e.currentTarget.select()} />
             <CopyButton value={fresh.token} label={t('settingsHub.tokens.copy')} />
-            <IconButton icon="close" context={t('settingsHub.tokens.hideContext')} small onClick={() => setFresh(null)} />
+            <IconButton quiet={false} icon="close" name={t('settingsHub.tokens.hide')} context={t('settingsHub.tokens.hideContext')} small onClick={() => setFresh(null)} />
           </span>
         </SettingRow>
       )}
@@ -169,7 +169,7 @@ export function ApiTokensGroup() {
             </span>
             <Segmented labelledBy={lifeId} value={chosen} options={options} onChange={(v) => setDays(Number(v))} />
             <IconButton icon="done" name={t('settingsHub.tokens.create')} context={t('settingsHub.tokens.createContext')} small disabled={busy || label.trim() === ''} onClick={() => void mint()} />
-            <IconButton icon="close" context={t('settingsHub.tokens.cancelContext')} small onClick={() => setAdding(false)} />
+            <IconButton icon="close" name={t('settingsHub.tokens.cancel')} context={t('settingsHub.tokens.cancelContext')} small onClick={() => setAdding(false)} />
           </span>
         </SettingRow>
       )}

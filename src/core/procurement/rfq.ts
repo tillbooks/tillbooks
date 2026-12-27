@@ -14,11 +14,17 @@
  * query; commit-on-ok transactions with an idempotency key, so a refusal writes zero rows.
  */
 
+import { copiedQty } from '../purchase/lineCopy.js';
+import { copiedPlace, placesNotCopied } from '../purchase/linePlaces.js';
+import { factorOf, priceOf, valueAt } from '../purchase/orderUnit.js';
+import type { MainUnitPrice } from '../purchase/orderUnit.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { poUpsert, poCancel } from '../purchase/purchaseOrders.js';
 import type { PoLineInput } from '../purchase/purchaseOrders.js';
+import { itemNameOf } from '../purchase/poShared.js';
+import { priceIsUnknown } from '../purchase/poLineMath.js';
 import { getSetting } from '../settings/settings.js';
 
 class TxAbort extends Error {
@@ -50,6 +56,10 @@ interface PoRow {
   supplier_contact_id: string;
   currency: string;
   total_base_rappen: number;
+  /** The receiving place; null when the order names none. */
+  location_id: string | null;
+  /** `blanket`: an agreement; null or `order`: an ordinary order. */
+  kind: string | null;
 }
 
 interface LineRow {
@@ -66,21 +76,30 @@ interface LineRow {
   price_unit: number | null;
   qty_milli: number | null;
   line_total_base_rappen: number | null;
+  // ek-line-unit: the unit the line counts in, so a copy never reads cartons as pieces.
+  purchase_unit: string | null;
+  purchase_factor: number | null;
+  price_source: string | null;
+  // D354 buy-places: where the line goes; null is the place of the order.
+  location_id: string | null;
+  // The agreement line a call-off line draws on, so a re-written line keeps drawing on that one.
+  blanket_line_id: string | null;
 }
 
 /** The exact price and quantity of a stored line for a re-written or copied line (never the whole-Rappen unit). */
-function exactLine(l: LineRow): { qtyMilli: number; unitPriceMicro: number; priceUnit?: number } {
+function exactLine(l: LineRow): { qtyMilli: number; unitPriceMicro?: number; priceUnknown?: boolean; priceUnit?: number; purchaseUnit?: string | null; purchaseFactor?: number } {
   return {
     qtyMilli: l.qty_milli ?? l.qty * 1000,
-    unitPriceMicro: l.unit_price_micro ?? l.unit_price_rappen * 10_000,
+    ...(priceIsUnknown(l) ? { priceUnknown: true } : { unitPriceMicro: l.unit_price_micro ?? l.unit_price_rappen * 10_000 }),
     ...(l.price_unit !== null && l.price_unit !== 1 ? { priceUnit: l.price_unit } : {}),
+    ...(l.purchase_factor !== null ? { purchaseUnit: l.purchase_unit, purchaseFactor: l.purchase_factor } : {}),
   };
 }
 
 function readPo(ctx: WorkspaceContext, poId: unknown): PoRow | undefined {
   if (typeof poId !== 'string' || poId.length === 0) return undefined;
   return ctx.store.db
-    .prepare('SELECT id, number, status, supplier_contact_id, currency, total_base_rappen FROM purchase_order WHERE workspace_id = ? AND id = ?')
+    .prepare('SELECT id, number, status, supplier_contact_id, currency, total_base_rappen, location_id, kind FROM purchase_order WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, poId) as PoRow | undefined;
 }
 
@@ -88,7 +107,7 @@ function readLines(ctx: WorkspaceContext, poId: string): LineRow[] {
   return ctx.store.db
     .prepare(
       `SELECT id, item_id, description, qty, unit_price_rappen, unit_price_base_rappen, tax_code, project_id,
-              unit_price_micro, price_unit, qty_milli, line_total_base_rappen
+              unit_price_micro, price_unit, qty_milli, line_total_base_rappen, purchase_unit, purchase_factor, price_source, location_id, blanket_line_id
          FROM po_line WHERE workspace_id = ? AND po_id = ? ORDER BY sort, id`,
     )
     .all(ctx.workspaceId, poId) as LineRow[];
@@ -138,6 +157,9 @@ export function poDocumentTitle(ctx: WorkspaceContext, poId: string): 'Anfrage' 
 export interface AlternativeCreateInput {
   poId?: string;
   supplierContactId?: string;
+  /** US-D00.46: override a `refuse` block of the receiving warehouse for this request's lines, with a reason. */
+  overrideBlock?: boolean | null;
+  overrideReason?: string | null;
   idempotencyKey?: string;
 }
 
@@ -163,28 +185,36 @@ export function poAlternativeCreate(ctx: WorkspaceContext, input: AlternativeCre
     // keeps the asked price as the starting figure the supplier's answer replaces.
     const lines = readLines(ctx, po.id);
     if (lines.length === 0) return err('invalid_line', { reason: 'no_lines' });
+    // The places of an agreement stay with it: what is asked for here is an ordinary order (D02 section 7h).
+    const agreement = po.kind === 'blanket';
     const copy: PoLineInput[] = lines.map((l) => {
-      const base: PoLineInput = { qtyMilli: exactLine(l).qtyMilli };
+      // The same goods in the other supplier's unit (`lineCopy.ts`): 2 cartons of 12 are 24 pieces to one who prices per piece.
+      const base: PoLineInput = copiedQty(ctx, { itemId: l.item_id, qtyMilli: exactLine(l).qtyMilli, purchaseUnit: l.purchase_unit, purchaseFactor: l.purchase_factor }, supplier, false);
       if (l.description !== null) base.description = l.description;
       if (l.item_id !== null) base.itemId = l.item_id;
       else {
         const exact = exactLine(l);
-        base.unitPriceMicro = exact.unitPriceMicro;
+        if (exact.unitPriceMicro !== undefined) Object.assign(base, { unitPriceMicro: exact.unitPriceMicro, priceCurrency: po.currency });
         if (exact.priceUnit !== undefined) base.priceUnit = exact.priceUnit;
       }
       if (l.project_id !== null) base.projectId = l.project_id;
-      return base;
+      // The copy goes to the same place, so its block is read; only this call can lift it (US-D00.46).
+      base.overrideBlock = input.overrideBlock ?? null;
+      base.overrideReason = input.overrideReason ?? null;
+      return { ...base, ...(agreement ? {} : copiedPlace(ctx, l)) };
     });
     const key = input.idempotencyKey;
     const made = ctx.store.innerWrite('po_alternative_create', () =>
       poUpsert(ctx, {
         supplierContactId: supplier,
         lines: copy,
+        // The same goods for the same place: what is on order counts there, whoever delivers it (US-D00.45).
+        ...(po.location_id === null ? {} : { locationId: po.location_id }),
         note: `Alternative zu ${po.number}`,
         sourceDocumentType: 'po_alternative',
         sourceDocumentId: po.id,
         ...(key ? { idempotencyKey: `${key}:po` } : {}),
-      }),
+      }, po.id, false, agreement ? [] : placesNotCopied(ctx, lines)),
     );
     if (!made.ok) return made;
     const altId = (made as unknown as { poId: string }).poId;
@@ -199,12 +229,28 @@ export function poAlternativeCreate(ctx: WorkspaceContext, input: AlternativeCre
     ctx.store.db
       .prepare("INSERT INTO po_rfq_member (workspace_id, group_id, po_id, role, created_at) VALUES (?, ?, ?, 'alternative', ?)")
       .run(ctx.workspaceId, groupId, altId, now);
-    return ok({ groupId, alternativePoId: altId, originPoId: existing?.origin_po_id ?? po.id });
+    const warnings = (made as unknown as { warnings?: unknown[] }).warnings;
+    return ok({ groupId, alternativePoId: altId, originPoId: existing?.origin_po_id ?? po.id, ...(warnings !== undefined ? { warnings } : {}) });
   };
   return runTx(ctx, 'po_alternative_create', input.idempotencyKey, run);
 }
 
 // --- po_alternatives_compare -------------------------------------------------------------------------
+
+interface Offer {
+  poId: string;
+  /** CHF base, per main unit of the item, in whole Rappen (display; the comparison is exact). Null: no price yet. */
+  unitPriceBaseRappen: number | null;
+  lineTotalBaseRappen: number | null;
+  purchaseUnit: string | null;
+  purchaseFactor: number | null;
+  perMain: MainUnitPrice | null;
+}
+
+/** Strictly cheaper per main unit, compared exactly (cross-multiplied, never on a rounded unit). */
+function cheaper(a: MainUnitPrice, b: MainUnitPrice): boolean {
+  return BigInt(a.micro) * BigInt(b.mainMilli) < BigInt(b.micro) * BigInt(a.mainMilli);
+}
 
 export function poAlternativesCompare(ctx: WorkspaceContext, input: { poId?: string }): Result {
   const po = readPo(ctx, input.poId);
@@ -214,20 +260,34 @@ export function poAlternativesCompare(ctx: WorkspaceContext, input: { poId?: str
   const ms = members(ctx, group.id)
     .map((m) => ({ m, po: readPo(ctx, m.po_id) }))
     .filter((x): x is { m: { po_id: string; role: string }; po: PoRow } => x.po !== undefined);
-  const byKey = new Map<string, { itemId: string | null; description: string | null; qty: number; offers: { poId: string; unitPriceBaseRappen: number; lineTotalBaseRappen: number }[] }>();
+  const byKey = new Map<string, { itemId: string | null; description: string | null; qty: number; offers: Offer[] }>();
   for (const { po: p } of ms) {
     if (p.status === 'cancelled') continue;
     for (const l of readLines(ctx, p.id)) {
       const k = lineKey(l);
-      const row = byKey.get(k) ?? { itemId: l.item_id, description: l.description, qty: l.qty, offers: [] };
-      row.offers.push({ poId: p.id, unitPriceBaseRappen: l.unit_price_base_rappen, lineTotalBaseRappen: l.line_total_base_rappen ?? l.unit_price_base_rappen * l.qty });
+      // Compared per MAIN unit: 1 carton of 12 at 60.00 is 5.00 a piece beside an offer of 4.90 a piece. An item line only;
+      // a free-text line has no main unit and compares as it reads.
+      const factor = l.item_id === null ? 1 : factorOf(l.purchase_factor);
+      const mainMilli = (l.qty_milli ?? l.qty * 1000) * factor;
+      const row = byKey.get(k) ?? { itemId: l.item_id, description: l.description, qty: factor === 1 ? l.qty : mainMilli / 1000, offers: [] };
+      const known = !priceIsUnknown(l);
+      const lineTotalBaseRappen = l.line_total_base_rappen ?? l.unit_price_base_rappen * l.qty;
+      row.offers.push({
+        poId: p.id,
+        unitPriceBaseRappen: !known ? null : factor === 1 ? l.unit_price_base_rappen : valueAt(priceOf(lineTotalBaseRappen, mainMilli), 1000),
+        lineTotalBaseRappen: known ? lineTotalBaseRappen : null,
+        purchaseUnit: factor > 1 ? l.purchase_unit : null,
+        purchaseFactor: factor > 1 ? factor : null,
+        perMain: known ? { micro: lineTotalBaseRappen * 10_000, mainMilli } : null,
+      });
       byKey.set(k, row);
     }
   }
   const lines = [...byKey].map(([key, row]) => {
-    // The cheapest offer by unit price in CHF base; a tie keeps the first asked (the origin first).
-    const cheapest = row.offers.reduce<(typeof row.offers)[number] | null>((best, o) => (best === null || o.unitPriceBaseRappen < best.unitPriceBaseRappen ? o : best), null);
-    return { key, ...row, cheapestPoId: cheapest?.poId ?? null };
+    // The cheapest offer by unit price in CHF base; a tie keeps the first asked (the origin first). An offer without a price
+    // is no cheap offer: it is not compared, and a line nobody priced has no cheapest one.
+    const cheapest = row.offers.reduce<Offer | null>((best, o) => (o.perMain !== null && (best === null || best.perMain === null || cheaper(o.perMain, best.perMain)) ? o : best), null);
+    return { key, itemName: itemNameOf(ctx, row.itemId), ...row, offers: row.offers.map(({ perMain: _perMain, ...o }) => o), cheapestPoId: cheapest?.poId ?? null };
   });
   const supplierName = (id: string) => (ctx.store.db.prepare('SELECT name FROM contact WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, id) as { name: string } | undefined)?.name ?? null;
   return ok({
@@ -243,6 +303,7 @@ export function poAlternativesCompare(ctx: WorkspaceContext, input: { poId?: str
       supplierName: supplierName(p.supplier_contact_id),
       currency: p.currency,
       totalBaseRappen: p.total_base_rappen,
+      unpricedLines: readLines(ctx, p.id).filter(priceIsUnknown).length,
     })),
     lines,
   });
@@ -318,8 +379,9 @@ export function poAlternativeChoose(ctx: WorkspaceContext, input: AlternativeCho
         i += 1;
       }
     } else {
-      const compared = poAlternativesCompare(ctx, { poId: po.id }) as unknown as { lines: { key: string; cheapestPoId: string | null }[] };
-      const winner = new Map(compared.lines.map((l) => [l.key, l.cheapestPoId]));
+      const compared = poAlternativesCompare(ctx, { poId: po.id }) as unknown as { lines: { key: string; cheapestPoId: string | null; offers: { poId: string }[] }[] };
+      // A line nobody priced stays on the request asked first.
+      const winner = new Map(compared.lines.map((l) => [l.key, l.cheapestPoId ?? l.offers[0]?.poId]));
       let i = 0;
       for (const d of drafts) {
         const lines = readLines(ctx, d.id);
@@ -337,10 +399,14 @@ export function poAlternativeChoose(ctx: WorkspaceContext, input: AlternativeCho
                 if (l.description !== null) b.description = l.description;
                 if (l.tax_code !== null) b.taxCode = l.tax_code;
                 if (l.project_id !== null) b.projectId = l.project_id;
+                // The order's own line written again: it stays where it goes, whatever the setting says by now.
+                if (l.location_id !== null) b.locationId = l.location_id;
+                // A call-off goes on drawing on the agreement line it named, not on the first one of its item.
+                if (l.blanket_line_id !== null) b.blanketLineId = l.blanket_line_id;
                 return b;
               }),
               ...(key ? { idempotencyKey: `${key}:edit:${i}` } : {}),
-            }),
+            }, undefined, true),
           );
           if (!edited.ok) return edited;
           kept.push(d.id);

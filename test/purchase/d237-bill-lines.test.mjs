@@ -74,9 +74,14 @@ test('kr-line-qty + kr-line-discount: quantity times price rounded once; a disco
   assert.equal(bill.taxAmountMinor, 810 - 81);
   assert.equal(accountBalance(t.store, t.workspaceId, '1170'), 729);
   assert.equal(listVendorBills(t.ctx, {}).reconciled, true);
-  assert.equal(reclassifyVendorBill(t.ctx, { vendorBillId: draft.vendorBillId, expenseAccountId: t.acc('6000'), idempotencyKey: 'qty-rc' }).reason, 'bill_with_lines');
+  // D285 ko-bill: a bill with lines is reclassified like a head-only one; the expense moves, the payable and the Vorsteuer stay.
+  const moved = reclassifyVendorBill(t.ctx, { vendorBillId: draft.vendorBillId, expenseAccountId: t.acc('6000'), idempotencyKey: 'qty-rc' });
+  assert.equal(moved.ok, true, JSON.stringify(moved));
+  assert.equal(accountBalance(t.store, t.workspaceId, '6500'), 0);
+  assert.equal(accountBalance(t.store, t.workspaceId, '6000'), 9000);
+  assert.equal(accountBalance(t.store, t.workspaceId, '1170'), 729);
   assert.equal(voidVendorBill(t.ctx, { vendorBillId: draft.vendorBillId, idempotencyKey: 'qty-v' }).ok, true);
-  for (const n of ['1170', '6500', '2000']) assert.equal(accountBalance(t.store, t.workspaceId, n), 0, n);
+  for (const n of ['1170', '6500', '6000', '2000']) assert.equal(accountBalance(t.store, t.workspaceId, n), 0, n);
 });
 
 test('kr-line-lines: a line without a code, a sales code, a discount larger than its code and an empty list are refused; a draft keeps or replaces its lines', () => {
@@ -111,7 +116,52 @@ test('kr-line-split: off by default it is refused; on, a line splits by percent 
   assert.equal(settingsSet(t.ctx, { key: 'bills.line_split', value: 'on', idempotencyKey: 'sp-on' }).ok, true);
   const posted = recordExpense(t.ctx, { vendorId: vendor, billDate: '2026-07-01', lines: [line], idempotencyKey: 'sp-1' });
   assert.equal(posted.ok, true, JSON.stringify(posted));
-  const legs = t.store.db.prepare('SELECT cost_center_id AS cc, debit_minor AS d FROM journal_line WHERE entry_id = ? AND debit_minor > 0 ORDER BY cost_center_id').all(posted.entryId);
+  // D285 sp-rappen: the line is priced once on the largest part's cost centre and the rest moves by transfer lines,
+  // so the invariant is the NET per cost centre on the expense account, not the shape of the debit legs.
+  const legs = t.store.db
+    .prepare('SELECT cost_center_id AS cc, SUM(debit_minor - credit_minor) AS d FROM journal_line WHERE entry_id = ? AND account_id = ? GROUP BY cost_center_id ORDER BY cost_center_id')
+    .all(posted.entryId, t.acc('6500'));
   assert.deepEqual(legs.map((l) => [l.cc, l.d]), [[a, 66600], [b, 33400]]);
   assert.equal(createVendorBill(t.ctx, { vendorId: vendor, billDate: '2026-07-01', lines: [{ ...line, splits: [{ costCenterId: a, amountMinor: 50000 }, { costCenterId: b, amountMinor: 40000 }] }], idempotencyKey: 'sp-bad' }).error, 'invalid_input');
+});
+
+test('US-D00.14a: the head account, amount and code of a draft with lines are its lines\': a head value that differs is refused and points to `lines`', () => {
+  const { t, vendor } = world();
+  const draft = createVendorBill(t.ctx, { vendorId: vendor, billDate: '2026-07-01', lines: TWO_RATES(t), idempotencyKey: 'h1' });
+  const read = () => getVendorBill(t.ctx, { vendorBillId: draft.vendorBillId });
+  const before = read();
+  assert.equal(before.vendorBill.lineCount, TWO_RATES(t).length);
+  const head = before.vendorBill;
+  const edit = (fields, key) => updateVendorBillDraft(t.ctx, { vendorBillId: draft.vendorBillId, ...fields, idempotencyKey: key });
+  for (const [fields, field] of [
+    [{ expenseAccountId: t.acc('4400') }, 'expenseAccountId'],
+    [{ amountMinor: head.grossMinor + 100 }, 'amountMinor'],
+    [{ amountIsGross: false, amountMinor: head.grossMinor }, 'amountIsGross'],
+    [{ taxCode: 'none' }, 'taxCode'],
+    [{ title: 'Neu', amountMinor: 1, note: 'x' }, 'amountMinor'],
+  ]) {
+    const r = edit(fields, `h-${JSON.stringify(fields)}`);
+    assert.deepEqual([r.error, r.field, r.reason, r.lineCount], ['invalid_input', field, 'bill_has_lines', head.lineCount], JSON.stringify(r));
+    assert.match(r.hint, /lines/);
+  }
+  assert.deepEqual(read(), before, 'nothing was stored');
+  // The stored values named again ask nothing; the head fields that are the bill's own are edited as ever.
+  const same = edit({ expenseAccountId: head.expenseAccountId, amountMinor: head.grossMinor, amountIsGross: true, taxCode: head.taxCode, title: 'Leim Juli' }, 'h-same');
+  assert.equal(same.ok, true, JSON.stringify(same));
+  assert.equal(same.vendorBill.title, 'Leim Juli');
+  const bare = (lines) => lines.map(({ id: _id, ...l }) => l);
+  assert.deepEqual(bare(read().lines), bare(before.lines));
+  // Net or gross ALONE says how the lines' own amounts are read, as it always did: 1'081.00 net at 8.1 % is 1'168.56 gross.
+  const net = edit({ amountIsGross: false }, 'h-net');
+  assert.equal(net.ok, true, JSON.stringify(net));
+  assert.deepEqual(read().lines.map((l) => [l.netMinor, l.taxMinor]), [[108100, 8756], [30780, 800]]);
+  assert.equal(edit({ amountIsGross: true }, 'h-gross').ok, true);
+  assert.deepEqual(bare(read().lines), bare(before.lines));
+  // With `lines` in the call the head follows them, as on a new bill; without lines on the draft, nothing changed.
+  assert.equal(edit({ lines: [TWO_RATES(t)[0]], amountMinor: 1 }, 'h-lines').ok, true);
+  const untaxed = createVendorBill(t.ctx, { vendorId: vendor, billDate: '2026-07-01', lines: [{ amountMinor: 500, taxCode: 'none', accountId: t.acc('6500') }], idempotencyKey: 'h-none' });
+  for (const taxCode of ['none', null]) assert.equal(updateVendorBillDraft(t.ctx, { vendorBillId: untaxed.vendorBillId, taxCode, idempotencyKey: `h-none-${taxCode}` }).ok, true, `no MWST is the same as ${taxCode}`);
+  const plain = createVendorBill(t.ctx, { vendorId: vendor, billDate: '2026-07-01', amountMinor: 10810, taxCode: 'VST-M', expenseAccountId: t.acc('6500'), idempotencyKey: 'h-plain' });
+  assert.equal(plain.vendorBill.lineCount, 0);
+  assert.equal(updateVendorBillDraft(t.ctx, { vendorBillId: plain.vendorBillId, amountMinor: 21620, expenseAccountId: t.acc('4400'), idempotencyKey: 'h-p1' }).vendorBill.grossMinor, 21620);
 });

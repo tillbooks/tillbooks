@@ -22,9 +22,29 @@
   flex: 0 0 auto;
 }
 
-/* The section's own gap spaces the blocks; the header's margin would double it. */
+/* The section's own gap spaces the blocks; the header's margin would double it. Where the title with its chip and the
+   acts do not fit on one line, the acts take the next: the chip lay over them in a window of 1120px. */
 .bank > .surface-header {
   margin-bottom: 0;
+}
+
+@media (min-width: 768px) {
+  .bank > .surface-header {
+    flex-wrap: wrap;
+    row-gap: var(--t-space-1);
+  }
+
+  .bank > .surface-header > .surface-header-titles {
+    flex: 0 0 auto;
+    max-width: 100%;
+  }
+
+  .bank > .surface-header > .surface-header-actions {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-left: auto;
+  }
 }
 
 .bank-account-filter {
@@ -1139,6 +1159,21 @@
   padding: var(--t-space-2);
   border-radius: var(--t-radius-md);
   background: var(--t-danger-soft);
+}
+
+/* On a phone the date stands right of the name, so the closed line's refusal starts at the name instead: there it has
+   the width to be read, in the select mode beside the pick box. */
+@container bz-list (max-width: 719px) {
+  .bank-ledger .bz-state {
+    grid-column: status / end;
+  }
+}
+
+/* A closed line's refusal under its row (a batch): on the row's own ground, apart from the next row. */
+.bank-refusal-row > td {
+  padding: var(--t-space-1);
+  border-bottom: 1px solid var(--t-border);
+  white-space: normal;
 }
 
 .bank-refusal__glyph {
@@ -2987,6 +3022,14 @@ textarea.field.bank-panel__text-input {
   border-bottom: 1px solid var(--t-border);
 }
 
+/* In the open line nothing follows the question, so it needs no line under it. */
+.bz-below .bank-dup,
+.bank-strip .bank-dup {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+
 .bank-dup__title {
   display: flex;
   align-items: center;
@@ -3028,7 +3071,8 @@ textarea.field.bank-panel__text-input {
 
 /* A text link that is a <button> in the detail area (the facts card's Belege, a candidate's "Zeigen",
    the private-payment offer): no user-agent button face, the link's own ink in both themes. */
-.bank-area button.link-inline {
+.bank-area button.link-inline,
+.bank-dup button.link-inline {
   padding: 0;
   background: none;
   color: var(--t-accent);
@@ -3445,6 +3489,15 @@ textarea.field.bank-panel__text-input {
   margin: 0;
   color: var(--t-text-dim);
 }
+.bank-rules__limit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+.bank-rules__limit-field {
+  inline-size: 8rem;
+}
 .bank-rules__schedule-title {
   margin: 0;
   font-size: var(--t-font-md, inherit);
@@ -3715,8 +3768,10 @@ textarea.field.bank-panel__text-input {
   padding: 0 var(--t-row-hover-bleed);
 }
 
+/* In its own scroll box the list has no page header above it. */
 .bank[data-scroll='box'] .bank-list--ledger .bz-head--sticky {
   position: sticky;
+  top: 0;
 }
 
 /* D215 points 6 and 12: the Zeitraum's date fields show TT.MM.JJJJ (the person's date format, `ch` by default)
@@ -3732,13 +3787,6 @@ textarea.field.bank-panel__text-input {
 
 /* B1/B2 (`bank.status_chip`): the balance check is one chip beside the title, warn ink on a warn tint, a chevron
    after it; the chip opens the card (no underlined link). The (i) beside a line is gone in this place. */
-.surface-header-aside {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  align-self: center;
-}
-
 .bank-trust--chip,
 .bank-trust--chip > .bank-info {
   flex: 0 0 auto;
@@ -3785,7 +3833,6 @@ textarea.field.bank-panel__text-input {
 }
 
 .bank-chip:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
 }
 
@@ -4044,6 +4091,20 @@ textarea.field.bank-panel__text-input {
 
   .bank-toolbar .bank-status:not([data-has='true']) {
     display: none;
+  }
+
+  /* A message longer than the phone's toolbar takes its own line and wraps: its words are never cut to a letter. */
+  .bank-toolbar .bank-status[data-has='true'] {
+    order: 5;
+    flex: 0 0 100%;
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+
+  .bank-toolbar .bank-status[data-has='true'] .bank-status__text {
+    overflow: visible;
   }
 
   .bank-toolbar__more {

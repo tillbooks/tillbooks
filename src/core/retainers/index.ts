@@ -13,6 +13,7 @@ export {
   readRetainer,
   pendingPeriods,
   feePendingPeriods,
+  mandatesReaching,
   feeIsDue,
   mapRetainer,
   RETAINER_HISTORY_ACTIONS,

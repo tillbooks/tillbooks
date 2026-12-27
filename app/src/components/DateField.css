@@ -44,6 +44,10 @@ input.field.date-field__input {
    elevated ground, one hairline, the overlay shadow). Seven 32px day buttons a row, Monday first; the chosen day
    is the neutral raise of a chosen segment, today a ring, a day of the next or last month quiet, a day outside the
    range faint and not choosable. */
+/* It takes the focus only from a click on its own ground. */
+.date-calendar:focus {
+  outline: none;
+}
 .date-calendar {
   position: fixed;
   z-index: var(--t-z-menu);

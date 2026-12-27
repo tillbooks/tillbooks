@@ -1,0 +1,23 @@
+{
+  "app/MenuCustomiser.tsx#MenuEditList:rows:1": {
+    "what": "the menu's pages while a person arranges them",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the order is what the person sets here"
+  },
+  "app/agent/AgentDock.tsx#Explained:rows:1": {
+    "what": "the sentences of one explanation",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a text in the order the page wrote it, a few sentences"
+  },
+  "app/agent/AgentDock.tsx#Panel:rows:1": {
+    "what": "the questions of this visit and their answers",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a talk, newest first, a few sentences each"
+  }
+}

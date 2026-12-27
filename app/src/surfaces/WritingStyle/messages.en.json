@@ -85,7 +85,7 @@
       "updates": "New models arrive when you update the drafting engine. TILL does not check for them online."
     },
     "download": {
-      "once": "This downloads once. Afterwards the engine never connects again."
+      "once": "The model downloads once. Afterwards the engine never connects again."
     }
   },
   "help": {

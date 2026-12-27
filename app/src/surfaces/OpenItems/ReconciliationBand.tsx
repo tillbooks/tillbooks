@@ -31,10 +31,12 @@
 import { useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 
+import { accountEntriesHref } from '../../lib/addresses';
 import { useT, useTRich, formatMoney } from '../../i18n';
 import { AlertGlyph, CheckGlyph } from '../../components/states/glyphs';
 import { ChevronRightGlyph } from '../../components/icons';
 import { IconButton } from '../../components/IconButton';
+import { PageExplain } from '../../components/PageExplain';
 
 export interface ReconciledLineProps {
   /** True when the caller is showing a narrowed set, which moves the statement onto its own line. */
@@ -59,6 +61,9 @@ export function ReconciledLine({ filtered, workspaceBaseTotalOpenMinor, baseCurr
     </p>
   );
 }
+
+/** The control account the open items are held against; the copy names it as well. */
+const DEBTORS_ACCOUNT = '1100';
 
 export interface ReconciliationBandProps {
   /** The signed difference, list minus ledger, in base-currency Rappen. */
@@ -107,6 +112,10 @@ export function ReconciliationBand({
             difference: <span className="t-money">{formatMoney(differenceMinor, baseCurrency)}</span>,
           })}
         </span>
+        <PageExplain
+          of="openItemsDifference"
+          values={{ list: formatMoney(listMinor, baseCurrency), ledger: formatMoney(ledgerMinor, baseCurrency) }}
+          draw={() => (
         <span className="oi-mismatch-info">
           <IconButton
             icon="info"
@@ -126,6 +135,8 @@ export function ReconciliationBand({
             }
           />
         </span>
+          )}
+        />
         <button
           type="button"
           className={`btn btn--ghost btn--icon btn--sm oi-mismatch-toggle${open ? ' oi-mismatch-toggle--on' : ''}`}
@@ -143,7 +154,7 @@ export function ReconciliationBand({
           <li>{t('openItems.mismatch.cause.document')}</li>
           {currencies.length > 1 && <li>{t('openItems.mismatch.cause.fxSkonto')}</li>}
         </ol>
-        <Link className="btn btn--secondary btn--sm oi-mismatch-journal" to="/journal">
+        <Link className="btn btn--secondary btn--sm oi-mismatch-journal" to={accountEntriesHref(DEBTORS_ACCOUNT)}>
           {t('openItems.mismatch.action')}
         </Link>
       </div>

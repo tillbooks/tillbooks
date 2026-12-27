@@ -125,7 +125,7 @@ test('R5-2 (fixed): a public lock_period cannot pre-claim the idempotency key th
   assert.deepEqual({ ...lockOf(w, '2026-01') }, { kind: 'hard', reason: 'vat_filed' });
 });
 
-test('R5-1 (consequence, fixed): after that filing, the period reads as filed and February does not reopen', () => {
+test('R5-1 (consequence, fixed): after that filing, the period reads as filed and February keeps its seal', () => {
   const w = world();
   assert.equal(w.call('lock_period', { period: '2026-02', kind: 'hard', idempotencyKey: key('lk') }).ok, true);
   const filed = w.call('vat_mark_filed', { period: '2026-Q1', idempotencyKey: key('file') });
@@ -135,7 +135,10 @@ test('R5-1 (consequence, fixed): after that filing, the period reads as filed an
   const q1 = periods.periods.find((p) => p.label === '2026-Q1' || p.period === '2026-Q1');
   assert.equal(q1?.filed, true, JSON.stringify(q1));
   const unlocked = w.call('unlock_period', { period: '2026-02', idempotencyKey: key('u') });
-  assert.equal(unlocked.error, 'hard_lock_sealed', `a month vat_mark_filed sealed was unlocked: ${JSON.stringify(unlocked)}`);
+  // The lock a person had set comes off by itself (D327); the filing under it stays, and nothing lifts that.
+  assert.deepEqual(unlocked.stillLocked, { kind: 'hard', reason: 'vat_filed' }, `the answer hides the filing: ${JSON.stringify(unlocked)}`);
+  assert.deepEqual({ ...lockOf(w, '2026-02') }, { kind: 'hard', reason: 'vat_filed' });
+  assert.equal(w.call('unlock_period', { period: '2026-02', idempotencyKey: key('u') }).error, 'hard_lock_sealed', 'a month vat_mark_filed sealed was unlocked');
 });
 
 test('R5-1 (belt and braces): a month that does not end up {hard, vat_filed} refuses the filing and rolls every month back', () => {

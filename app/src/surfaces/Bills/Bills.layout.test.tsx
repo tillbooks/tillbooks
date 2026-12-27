@@ -26,7 +26,7 @@ describe('layout A: the page gear and the aging tiles', () => {
     expect(within(layout).getByRole('radio', { name: 'Liste' })).toHaveAttribute('aria-checked', 'true');
     expect(within(layout).getByRole('radio', { name: 'Nebeneinander' })).toBeInTheDocument();
     expect(screen.getByRole('radiogroup', { name: 'Spalten' })).toBeInTheDocument();
-    expect(screen.getByRole('radiogroup', { name: 'Fälligkeit oben' })).toBeInTheDocument();
+    expect(screen.getByRole('radiogroup', { name: 'Altersgruppen' })).toBeInTheDocument();
   });
 
   it('each tile carries the engine figure and how many bills it holds', async () => {
@@ -87,7 +87,7 @@ describe('layout A: the panel acts are the engine verbs', () => {
   });
 
   it('Sperren asks its reason in place and sends it', async () => {
-    const calls = renderBills({ ...BASE, set_vendor_bill_hold: ok({ vendorBillId: 'vbill_2' }) });
+    const calls = renderBills({ ...BASE, settings_get: (input: Record<string, unknown>) => ok({ setting: input.key === 'bills.hold_reason' ? { key: 'bills.hold_reason', value: 'typed' } : { key: 'audit.ask_reason', value: 'never' } }), set_vendor_bill_hold: ok({ vendorBillId: 'vbill_2' }) });
     const panel = await openBillRow('LG-2026-0093');
     await userEvent.click(within(panel).getByRole('button', { name: 'Sperren' }));
     await userEvent.type(within(panel).getByRole('textbox', { name: 'Grund der Sperre' }), 'Mängel an der Lieferung');

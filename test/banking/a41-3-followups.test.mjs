@@ -64,9 +64,9 @@ function upload(w, content = raw((up += 1))) {
   return must(person(w, 'files_upload', { contentBase64: content, mime: 'image/png', filename: `drop-${up}.png`, title: `Drop ${up}`, idempotencyKey: `${w.tag}-up-${up}` })).file.id;
 }
 /** A hand-written Swiss QR bill (SPC) payload on the N04 sample IBAN, as the bytes of a PDF. */
-const spc = (amount) =>
+const spc = (amount, currency = 'CHF') =>
   Buffer.from(
-    ['SPC', '0200', '1', TELCO_IBAN, 'S', TELCO, 'Musterweg', '7', '8000', 'Zürich', 'CH', '', '', '', '', '', '', '', (amount / 100).toFixed(2), 'CHF', '', '', '', '', '', '', '', 'NON', '', `Rechnung ${amount}`, 'EPD'].join('\n'),
+    ['SPC', '0200', '1', TELCO_IBAN, 'S', TELCO, 'Musterweg', '7', '8000', 'Zürich', 'CH', '', '', '', '', '', '', '', (amount / 100).toFixed(2), currency, '', '', '', '', '', '', '', 'NON', '', `Rechnung ${amount}`, 'EPD'].join('\n'),
     'utf8',
   ).toString('base64');
 
@@ -88,6 +88,18 @@ let ik = 0;
 const drop = (w, fileId, extra = {}, line = w.line) => person(w, 'assign_beleg_file', { bankTxnId: line, fileId, idempotencyKey: `${w.tag}-abf-${(ik += 1)}`, ...extra });
 
 // --- 1. The drop on an open row: filed, captured, assigned, in one act ----------------------------------------------
+
+test('a dropped receipt in a currency nobody can read keeps its own amount, and autobook never books the line with it', () => {
+  for (const currency of ['Fr.', 'XYZ', 'eur']) {
+    const w = world(1250);
+    const fileId = upload(w, spc(1250, currency));
+    assert.equal(must(drop(w, fileId)).amountFrom, 'receipt', currency);
+    const amount = w.t.store.db.prepare("SELECT value FROM capture_fields WHERE capture_id = ? AND key = 'amount' AND superseded = 0").all(captureOf(w, fileId).id);
+    assert.deepEqual(amount.map((a) => JSON.parse(a.value)), [{ minor: 1250, currency }]);
+    w.ap.tick();
+    assert.notEqual(decisionOf(w.t, w.line)?.state, 'booked', currency);
+  }
+});
 
 test('a raw file dropped on an open line is filed, captured and assigned as the person\'s receipt; the line\'s amount is the person\'s; autobook books it', () => {
   const w = world(1250);

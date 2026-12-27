@@ -32,7 +32,7 @@ import { setOpeningBalances } from '../../dist/core/ledger/index.js';
 import { createPlan, importOpenItems, previewOpenItems } from '../../dist/core/migration/index.js';
 import { listOpenItems } from '../../dist/core/debtors/index.js';
 import { listVendorBills } from '../../dist/core/purchase/index.js';
-import { computeVatReturn } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { recordPayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
 import { settingsSet } from '../../dist/core/settings/index.js';
 

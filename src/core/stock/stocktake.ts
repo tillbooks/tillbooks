@@ -18,8 +18,12 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { findItem, findLocation } from './shared.js';
 import { insertMovement } from './movements.js';
-import { countCommitConflicts } from '../inventory/stocktake.js';
-import { guardItemMovement, guardLocationInbound, inboundUnitCost } from '../inventory/movement.js';
+import { countCommitConflicts, countDayOf, COUNTS_PER_LINE_SETTING } from '../inventory/stocktake.js';
+import { guardItemMovement, guardLocationInbound, guardSiteMovement, inboundUnitCost } from '../inventory/movement.js';
+import { isGovernedSeat } from '../access/capability.js';
+import { isCalendarDate, lastRealDay } from '../instance/dates.js';
+import { getSetting } from '../settings/settings.js';
+import type { BlockWarningStamp } from '../sales/itemSite.js';
 
 interface SessionRow {
   id: string;
@@ -31,6 +35,9 @@ interface SessionRow {
   idempotency_key: string;
   committed_at: string | null;
   created_at: string;
+  cancelled_at: string | null;
+  cancelled_by: string | null;
+  cancel_reason: string | null;
 }
 
 interface LineRow {
@@ -39,13 +46,18 @@ interface LineRow {
   location_id: string;
   book_qty: number;
   counted_qty: number | null;
+  counted_on: string | null;
+  moved_qty: number | null;
 }
+
+/** Counted less the book on the day of the count: the frozen book plus what moved since (US-J04.11). */
+const diffOf = (l: { book_qty: number; moved_qty: number | null }, counted: number): number => counted - l.book_qty - (l.moved_qty ?? 0);
 
 function findSession(ctx: WorkspaceContext, sessionId: unknown): SessionRow | undefined {
   if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined;
   return ctx.store.db
     .prepare(
-      'SELECT id, frozen_at, location_id, status, committed_by, inventar_document_id, idempotency_key, committed_at, created_at FROM stocktake_session WHERE workspace_id = ? AND id = ?',
+      'SELECT id, frozen_at, location_id, status, committed_by, inventar_document_id, idempotency_key, committed_at, created_at, cancelled_at, cancelled_by, cancel_reason FROM stocktake_session WHERE workspace_id = ? AND id = ?',
     )
     .get(ctx.workspaceId, sessionId) as SessionRow | undefined;
 }
@@ -54,7 +66,7 @@ function linesOf(ctx: WorkspaceContext, sessionId: string): (LineRow & { itemNam
   return ctx.store.db
     .prepare(
       `SELECT sl.id AS id, sl.item_id AS item_id, sl.location_id AS location_id, sl.book_qty AS book_qty,
-              sl.counted_qty AS counted_qty, i.name AS itemName, l.name AS locationName
+              sl.counted_qty AS counted_qty, sl.counted_on AS counted_on, sl.moved_qty AS moved_qty, i.name AS itemName, l.name AS locationName
          FROM stocktake_line sl
          JOIN item i ON i.id = sl.item_id
          JOIN stock_location l ON l.id = sl.location_id
@@ -73,6 +85,7 @@ function mapSession(row: SessionRow): Record<string, unknown> {
     committedBy: row.committed_by,
     inventarDocumentId: row.inventar_document_id,
     committedAt: row.committed_at,
+    ...(row.status === 'cancelled' ? { cancelledAt: row.cancelled_at, cancelledBy: row.cancelled_by, cancelReason: row.cancel_reason } : {}),
   };
 }
 
@@ -102,6 +115,11 @@ export function stocktakeOpen(ctx: WorkspaceContext, input: StocktakeOpenInput):
     const row = findSession(ctx, existing.id) as SessionRow;
     return ok({ session: mapSession(row), lines: linesOf(ctx, existing.id) });
   }
+  if (!isCalendarDate(frozenAt)) return err('invalid_input', { field: 'frozenAt' });
+
+  // US-J04.9: this session takes one figure per line, so it is no way past a company that counts each line more than once.
+  const companyCounts = getSetting<number>(ctx, COUNTS_PER_LINE_SETTING);
+  if (companyCounts > 1) return err('one_count_only', { companyCounts, setting: COUNTS_PER_LINE_SETTING, use: 'inventory_stocktake_create' });
 
   // Freeze the book qty of every item x location that has moved as of frozen_at (optionally one
   // location). Book qty IS the on-hand read model captured at this instant (P5).
@@ -165,6 +183,8 @@ export interface StocktakeCountInput {
   itemId?: string;
   locationId?: string;
   countedQty?: number;
+  /** US-J04.11: the day the figure was counted; needed only when goods moved since the freeze. */
+  countedOn?: string;
   idempotencyKey?: string;
 }
 
@@ -191,10 +211,12 @@ function stocktakeCountUnderLock(ctx: WorkspaceContext, input: StocktakeCountInp
     .get(ctx.workspaceId, session.id, input.itemId, input.locationId) as { id: string } | undefined;
   if (line === undefined) return err('not_found', { reason: 'line not in session', itemId: input.itemId, locationId: input.locationId });
 
+  const day = countDayOf(ctx, { itemId: input.itemId as string, locationId: input.locationId as string, lotId: null, serialId: null, byLot: false }, session.frozen_at.slice(0, 10), input.countedOn);
+  if ('refusal' in day) return day.refusal;
   ctx.store.db
-    .prepare('UPDATE stocktake_line SET counted_qty = ? WHERE workspace_id = ? AND id = ?')
-    .run(input.countedQty, ctx.workspaceId, line.id);
-  return ok({ sessionId: session.id, lineId: line.id, countedQty: input.countedQty });
+    .prepare('UPDATE stocktake_line SET counted_qty = ?, counted_on = ?, moved_qty = ? WHERE workspace_id = ? AND id = ?')
+    .run(input.countedQty, day.countedOn, day.movedQty, ctx.workspaceId, line.id);
+  return ok({ sessionId: session.id, lineId: line.id, countedQty: input.countedQty, countedOn: day.countedOn, movedQty: day.movedQty });
 }
 
 /** The diff read model (P5): book vs counted per line, and the uncounted/over/under tallies. */
@@ -209,7 +231,9 @@ export function stocktakeReport(ctx: WorkspaceContext, input: { sessionId?: stri
     locationName: l.locationName,
     bookQty: l.book_qty,
     countedQty: l.counted_qty,
-    diffQty: l.counted_qty === null ? null : l.counted_qty - l.book_qty,
+    countedOn: l.counted_on,
+    movedQty: l.counted_qty === null ? null : (l.moved_qty ?? 0),
+    diffQty: l.counted_qty === null ? null : diffOf(l, l.counted_qty),
   }));
   const uncounted = lines.filter((l) => l.countedQty === null).length;
   const over = lines.filter((l) => l.diffQty !== null && l.diffQty > 0).length;
@@ -217,12 +241,51 @@ export function stocktakeReport(ctx: WorkspaceContext, input: { sessionId?: stri
   return ok({ session: mapSession(session), lines, uncounted, over, under });
 }
 
+/**
+ * D299 rule 1b on a count: a person's per-line ask to book a surplus into a site that refuses it (a `not_kept` or
+ * purchase-refused warehouse). The line is named the way `stocktake_count` names it (item x location). The ask goes
+ * through the ONE override decision (`decideSiteMovement`: `items.blocks.override`, `override_item_block`, the reason
+ * under `by_right_reason`) and is recorded once by the writer when the movement is minted.
+ */
+export interface StocktakeLineOverride {
+  itemId?: string;
+  locationId?: string;
+  overrideReason?: string | null;
+}
+
 export interface StocktakeCommitInput {
   sessionId?: string;
   idempotencyKey?: string;
+  /** D299: the lines whose surplus the person books past a refusing site (default none: exactly today). */
+  overrides?: StocktakeLineOverride[] | null;
+}
+
+/** The per-line override asks of a commit, keyed by item x location; a malformed list or an unknown line is refused. */
+function overrideAsks(
+  input: StocktakeCommitInput,
+  lines: readonly { item_id: string; location_id: string }[],
+): { asks: Map<string, { overrideBlock: true; overrideReason: string | null }> } | { refusal: Result } {
+  const asks = new Map<string, { overrideBlock: true; overrideReason: string | null }>();
+  if (input.overrides === undefined || input.overrides === null) return { asks };
+  if (!Array.isArray(input.overrides)) return { refusal: err('invalid_input', { field: 'overrides' }) };
+  const known = new Set(lines.map((l) => `${l.item_id}\u0000${l.location_id}`));
+  for (const [index, o] of input.overrides.entries()) {
+    if (o === null || typeof o !== 'object' || typeof o.itemId !== 'string' || typeof o.locationId !== 'string') {
+      return { refusal: err('invalid_input', { field: 'overrides', index }) };
+    }
+    const key = `${o.itemId}\u0000${o.locationId}`;
+    if (!known.has(key)) return { refusal: err('not_found', { field: 'overrides', reason: 'line not in session', itemId: o.itemId, locationId: o.locationId }) };
+    asks.set(key, { overrideBlock: true, overrideReason: typeof o.overrideReason === 'string' ? o.overrideReason : null });
+  }
+  return { asks };
 }
 
 export function stocktakeCommit(ctx: WorkspaceContext, input: StocktakeCommitInput): Result {
+  // Under the write lock from the first read (as the count is), so a cancel in another process cannot slip in between.
+  return ctx.store.tx(() => stocktakeCommitUnderLock(ctx, input));
+}
+
+function stocktakeCommitUnderLock(ctx: WorkspaceContext, input: StocktakeCommitInput): Result {
   const capable = ctx.capabilities.assert('manage_master_data');
   if (!capable.ok) return capable;
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) {
@@ -243,12 +306,30 @@ export function stocktakeCommit(ctx: WorkspaceContext, input: StocktakeCommitInp
     return err('uncounted_lines', { lines: uncounted.map((l) => ({ itemId: l.item_id, locationId: l.location_id })) });
   }
 
+  // D284 dec-6 (fixed, no setting; critic on the governance fix): this count has no approval step, so a difference
+  // it books is a person's act. A governed seat may count and commit a count that matches the book; one with any
+  // difference waits for a person to commit it (or goes through the inventory stocktake, where a person approves).
+  if (isGovernedSeat(ctx.store, ctx.actor)) {
+    const differing = lines.filter((l) => diffOf(l, l.counted_qty as number) !== 0);
+    if (differing.length > 0) {
+      return err('person_only', {
+        sessionId: session.id,
+        lines: differing.map((l) => ({ itemId: l.item_id, locationId: l.location_id })),
+        reason: 'a person commits a count that books a difference; the agent may count it',
+      });
+    }
+  }
+
   // §H-PERIOD, before any mint: every adjustment is stamped with `frozen_at` (the balance-sheet date),
   // so a sealed year cannot be back-dated into. The committed session IS the Bestandesnachweis, and its
   // movements would alter the filed on-hand as-of the seal. This sits AFTER the idempotency recall (a
   // replay must still return its cached result) and BEFORE the mint block, so a refusal writes ZERO
   // rows. Same guard and structured `period_locked` refusal as the inventory stocktake path (spec §7).
-  const periodOpen = ctx.periods.assertOpen(session.frozen_at.slice(0, 10));
+  // An older session can stand on a day that does not exist. Its differences are booked on the last real day before it, which
+  // counts the same movements; a text that is not even in the form of a day has none, and the session is cancelled instead.
+  const bookedDay = lastRealDay(session.frozen_at.slice(0, 10));
+  if (bookedDay === null) return err('invalid_input', { field: 'frozenAt', sessionId: session.id, reason: 'not_a_day' });
+  const periodOpen = ctx.periods.assertOpen(bookedDay);
   if (!periodOpen.ok) return periodOpen;
 
   // lg-cnt-two / lg-cnt-moved: J04's one count-commit guard, so the two engines cannot book one shelf
@@ -256,7 +337,7 @@ export function stocktakeCommit(ctx: WorkspaceContext, input: StocktakeCommitInp
   const conflict = countCommitConflicts(
     ctx,
     { id: session.id, createdAt: session.created_at, freezeAt: session.frozen_at, byLot: false },
-    lines.map((l) => ({ lineId: l.id, itemId: l.item_id, locationId: l.location_id, lotId: null, serialId: null, bookQty: l.book_qty })),
+    lines.map((l) => ({ lineId: l.id, itemId: l.item_id, locationId: l.location_id, lotId: null, serialId: null, bookQty: l.book_qty, countedOn: l.counted_on, movedQty: l.moved_qty ?? 0 })),
   );
   if (conflict !== undefined) return conflict;
 
@@ -265,12 +346,26 @@ export function stocktakeCommit(ctx: WorkspaceContext, input: StocktakeCommitInp
   // serial item: the tracking mode may have changed since the open), and for a surplus the archived
   // location guard and the one cost snapshot (`inboundUnitCost`: the item's cost price now, or
   // `missing_cost` under stock.missing_cost=refuse). A shrink is outbound and carries no cost.
-  const planned: { line: (typeof lines)[number]; diff: number; unitCostMinor: number | null }[] = [];
+  const asked = overrideAsks(input, lines);
+  if ('refusal' in asked) return asked.refusal;
+  const planned: { line: (typeof lines)[number]; diff: number; unitCostMinor: number | null; siteOverride: BlockWarningStamp | null }[] = [];
+  // D299 (critic r3 LOW): every line the site rule refuses is collected and named together, so the person sees which
+  // lines to recount or override. The commit stays all or nothing (today's behaviour): one refused line books none.
+  const siteRefused: { lineId: string; itemId: string; locationId: string; refusal: Result }[] = [];
   for (const l of lines) {
-    const diff = (l.counted_qty as number) - l.book_qty;
+    const diff = diffOf(l, l.counted_qty as number);
     if (diff === 0) continue;
     const itemGuard = guardItemMovement(ctx, l.item_id, null, null);
     if (itemGuard !== undefined) return itemGuard;
+    // D00 G3 (D299): the site rule of the count's movement, asked here so a refusal writes nothing (the one writer
+    // judges it again). A count down empties a warehouse that no longer keeps the item; a count up there is refused
+    // unless the person asked the override for that line (rule 1b, the same chokepoint `stock_move` asks).
+    const ask = diff > 0 ? asked.asks.get(`${l.item_id}\u0000${l.location_id}`) ?? {} : {};
+    const site = guardSiteMovement(ctx, { itemId: l.item_id, locationId: l.location_id, qty: diff, reversesMovementId: null }, ask);
+    if ('refusal' in site) {
+      siteRefused.push({ lineId: l.id, itemId: l.item_id, locationId: l.location_id, refusal: site.refusal });
+      continue;
+    }
     let unitCostMinor: number | null = null;
     if (diff > 0) {
       const archived = guardLocationInbound(ctx, l.location_id);
@@ -279,12 +374,27 @@ export function stocktakeCommit(ctx: WorkspaceContext, input: StocktakeCommitInp
       if (!cost.ok) return cost.err;
       unitCostMinor = cost.unitCostMinor;
     }
-    planned.push({ line: l, diff, unitCostMinor });
+    planned.push({ line: l, diff, unitCostMinor, siteOverride: site.override });
+  }
+  if (siteRefused.length > 0) {
+    const first = siteRefused[0] as (typeof siteRefused)[number];
+    return {
+      ...first.refusal,
+      sessionId: session.id,
+      lineId: first.lineId,
+      lines: siteRefused.map((r) => ({
+        lineId: r.lineId,
+        itemId: r.itemId,
+        locationId: r.locationId,
+        warehouseId: (r.refusal as { warehouseId?: string }).warehouseId ?? null,
+        error: (r.refusal as { error?: string }).error ?? null,
+      })),
+    } as Result;
   }
 
   return ctx.store.rememberIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'stocktake_commit', () => {
     const movementIds: string[] = [];
-    for (const { line: l, diff, unitCostMinor } of planned) {
+    for (const { line: l, diff, unitCostMinor, siteOverride } of planned) {
       // Minted through the SAME movement path (spec §2 D01.6, §7): no direct insert of business
       // logic, no ledger reach. The adjustment brings on-hand exactly to the counted qty (>= 0), so
       // it can never drive on-hand negative. The guards above ran first.
@@ -294,10 +404,12 @@ export function stocktakeCommit(ctx: WorkspaceContext, input: StocktakeCommitInp
         qty: diff,
         reason: 'adjust',
         unitCostMinor,
-        movedAt: session.frozen_at,
+        movedAt: bookedDay,
         refKind: 'stocktake',
         refId: session.id,
         idempotencyKey: `${input.idempotencyKey}-ln-${l.id}`,
+        // D299 rule 1b: the override granted to this line, recorded once by the writer (a replay never reaches it).
+        siteOverride,
       });
       movementIds.push(m.id);
     }
@@ -314,5 +426,41 @@ export function stocktakeCommit(ctx: WorkspaceContext, input: StocktakeCommitInp
       // via files_link on entityKind 'stocktake'.
       bestandesnachweis: session.id,
     });
+  });
+}
+
+export interface StocktakeCancelInput {
+  sessionId?: string;
+  reason?: string;
+  idempotencyKey?: string;
+}
+
+/**
+ * Cancel an open Inventur (D334, the D01 twin of `inventory_stocktake_cancel`). No movement was minted, so nothing is
+ * taken back: the session and its counted lines stay, marked with who, when and the optional reason. Same right as
+ * opening one. A repeat answers the session as it is; a committed Inventur is final.
+ */
+export function stocktakeCancel(ctx: WorkspaceContext, input: StocktakeCancelInput): Result {
+  const capable = ctx.capabilities.assert('manage_master_data');
+  if (!capable.ok) return capable;
+  if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) {
+    return err('invalid_input', { field: 'idempotencyKey' });
+  }
+  const reason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? input.reason.trim() : null;
+  return ctx.store.tx(() => {
+    const session = findSession(ctx, input.sessionId);
+    if (session === undefined) return err('not_found', { sessionId: input.sessionId });
+    if (session.status !== 'open' && session.status !== 'cancelled') return err('already_committed', { sessionId: session.id });
+    if (session.status === 'open') {
+      const now = ctx.clock.now();
+      ctx.store.db
+        .prepare(
+          `UPDATE stocktake_session SET status = 'cancelled', cancelled_at = ?, cancelled_by = ?, cancel_reason = ?
+            WHERE workspace_id = ? AND id = ? AND status = 'open'`,
+        )
+        .run(now, ctx.actor, reason, ctx.workspaceId, session.id);
+      ctx.audit.record({ entityKind: 'stocktake', entityId: session.id, action: 'cancel', actor: ctx.actor, at: now });
+    }
+    return ok({ session: mapSession(findSession(ctx, session.id) as SessionRow), lines: linesOf(ctx, session.id) });
   });
 }

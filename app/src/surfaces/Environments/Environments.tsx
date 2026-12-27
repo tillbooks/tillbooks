@@ -20,7 +20,7 @@ import { useWorkspaceId } from '../../app/workspace';
 import { useCapabilities, CAP } from '../../lib/capabilities';
 import { useT, formatDate } from '../../i18n';
 import { EmptyState, NoWorkspaceState, PermissionDenied, ErrorBanner } from '../../components/states';
-import { envErrorMessage } from './errors';
+import { envErrorText } from './errors';
 import { LockGlyph } from '../../components/states/glyphs';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { Status } from '../../components/Status';
@@ -32,6 +32,8 @@ import { FilterBar } from '../../components/FilterBar';
 import {
   type EnvironmentRow,
   type EnvListOk,
+  dataWordKey,
+  envName,
   isProtected,
   isReadOnlyFace,
   partitionEnvironments,
@@ -142,9 +144,9 @@ export function Environments() {
   );
   const rowProps = {
     onRowClick: (env: EnvironmentRow) => setDialog({ kind: 'detail', name: env.name }),
-    rowLabel: (env: EnvironmentRow) => `${t('env.row.open')}: ${env.name}`,
+    rowLabel: (env: EnvironmentRow) => `${t('env.row.open')}: ${envName(t, env.name)}`,
     rowActions,
-    rowActionsLabel: (env: EnvironmentRow) => t('env.row.moreLabel', { name: env.name }),
+    rowActionsLabel: (env: EnvironmentRow) => t('env.row.moreLabel', { name: envName(t, env.name) }),
   };
 
   const columns: DataTableColumn<EnvironmentRow>[] = useMemo(
@@ -155,7 +157,7 @@ export function Environments() {
         rowHeader: true,
         render: (env) => (
           <span className="env-name">
-            <span className="env-name-text">{env.name}</span>
+            <span className="env-name-text">{envName(t, env.name)}</span>
             {/* K-22 (D137): the shared Status, a glyph plus the word, never a chip and never the
                 accent (it was an accent-on-accent-soft chip with no role, B3-18). */}
             {env.name === activeName && <Status kind="success" label={t('env.badge.current')} />}
@@ -164,22 +166,19 @@ export function Environments() {
             {isReadOnlyFace(env) && env.name !== activeName && (
               <Status kind="inactive" label={t('env.badge.readOnly')} />
             )}
-            {!env.exists && <Status kind="warn" label={t('env.badge.missing')} />}
+            {!env.exists &&
+              (env.lastRefreshAt === null ? (
+                <Status kind="inactive" label={t('env.badge.empty')} />
+              ) : (
+                <Status kind="warn" label={t('env.badge.gone')} />
+              ))}
           </span>
         ),
       },
-      { key: 'codeChannel', header: t('env.col.codeChannel'), render: (env) => <span className="env-mono">{env.codeChannel}</span> },
       {
         key: 'dataPolicy',
         header: t('env.col.dataPolicy'),
-        render: (env) => (
-          <span className="env-policy">
-            {t(`env.policy.${env.dataPolicy}`)}
-            {env.sanitization !== null && (
-              <span className="env-sanitize">{t(`env.sanitizeBadge.${env.sanitization}`)}</span>
-            )}
-          </span>
-        ),
+        render: (env) => t(dataWordKey(env, maskedCopies)),
       },
       {
         key: 'guard',
@@ -209,7 +208,7 @@ export function Environments() {
         render: (env) => <span>{formatSize(env.sizeBytes) ?? '-'}</span>,
       },
     ],
-    [t, activeName],
+    [t, activeName, maskedCopies],
   );
 
   // No read right: the surface is hidden behind the shared padlock (the engine gate is the real one).
@@ -217,7 +216,7 @@ export function Environments() {
     return (
       <section className="environments" aria-labelledby="environments-title">
         <SurfaceHeader title={t('env.title')} titleId="environments-title" help={<SurfaceHelp surface="Environments" />} />
-        <PermissionDenied body={t('env.manageDenied')} />
+        <PermissionDenied body={t('env.needsRight', { right: t('capability.landscape.read') })} />
       </section>
     );
   }
@@ -239,7 +238,6 @@ export function Environments() {
       <SurfaceHeader
         title={t('env.title')}
         titleId="environments-title"
-        subtitle={t('env.subtitle')}
         count={rows.length}
         help={<SurfaceHelp surface="Environments" />}
         actions={
@@ -248,7 +246,7 @@ export function Environments() {
             className="btn btn--primary"
             onClick={() => setDialog({ kind: 'create' })}
             disabled={!canManage}
-            title={canManage ? undefined : t('env.manageDenied')}
+            title={canManage ? undefined : t('env.needsRight', { right: t('capability.landscape.manage') })}
           >
             {t('env.create')}
           </button>
@@ -273,7 +271,7 @@ export function Environments() {
         <ErrorBanner
           error={state.error}
           context="read"
-          message={t(envErrorMessage(state.error).key, envErrorMessage(state.error).params)}
+          message={envErrorText(t, state.error)}
           onRetry={() => void load()}
         />
       ) : onlyMain ? (
@@ -284,10 +282,9 @@ export function Environments() {
         />
       ) : (
         <>
-          <section className="env-section" aria-labelledby="env-tiers-title">
-            <h2 id="env-tiers-title" className="env-subtitle">
-              {t('env.tiers.heading')}
-            </h2>
+          <section className="env-section" aria-label={t('env.tiers.heading')}>
+            {/* With one list on the page the title already names it. */}
+            {named.length > 0 && <h2 className="env-subtitle">{t('env.tiers.heading')}</h2>}
             <DataTable<EnvironmentRow>
               columns={columns}
               rows={state.kind === 'ok' ? [...tiers] : []}
@@ -337,7 +334,7 @@ export function Environments() {
         <CreateEnvironmentDrawer
           existingNames={allNames}
           onClose={() => setDialog(null)}
-          onDone={(name) => onDone(t('env.feedback.created', { name }))}
+          onDone={(name) => onDone(t('env.feedback.created', { name: envName(t, name) }))}
         />
       )}
       {dialog?.kind === 'copy' && (
@@ -347,21 +344,21 @@ export function Environments() {
           canRetainSecrets={canManage}
           maskedCopies={maskedCopies}
           onClose={() => setDialog(null)}
-          onDone={(source, target) => onDone(t('env.feedback.copied', { source, target }))}
+          onDone={(source, target) => onDone(t('env.feedback.copied', { source: envName(t, source), target: envName(t, target) }))}
         />
       )}
       {dialog?.kind === 'reset' && (
         <ResetDialog
           env={dialog.env}
           onClose={() => setDialog(null)}
-          onDone={(name) => onDone(t('env.feedback.reset', { name }))}
+          onDone={(name) => onDone(t('env.feedback.reset', { name: envName(t, name) }))}
         />
       )}
       {dialog?.kind === 'delete' && (
         <DeleteDialog
           env={dialog.env}
           onClose={() => setDialog(null)}
-          onDone={(name) => onDone(t('env.feedback.deleted', { name }))}
+          onDone={(name) => onDone(t('env.feedback.deleted', { name: envName(t, name) }))}
         />
       )}
       {dialog?.kind === 'detail' && (
@@ -372,7 +369,7 @@ export function Environments() {
           maskedCopies={maskedCopies}
           onClose={() => setDialog(null)}
           onRefresh={(name) => setDialog({ kind: 'copy', target: name })}
-          onSwitched={(name) => onDone(t('env.feedback.switched', { name }))}
+          onSwitched={(name) => onDone(t('env.feedback.switched', { name: envName(t, name) }))}
         />
       )}
     </section>

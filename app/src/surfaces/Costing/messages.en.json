@@ -12,6 +12,9 @@
       "expenses": "Expenses",
       "purchases": "Purchases",
       "accrued_purchases": "Accrued purchases",
+      "expense_claims": "Expense claims",
+      "journal": "Journal lines",
+      "goods": "Goods from the store",
       "committed": "Committed",
       "revenue": "Revenue"
     },
@@ -22,6 +25,7 @@
     },
     "hint": {
       "costRateMissing": "No cost rate configured; bill rate used.",
+      "goodsWithoutCost": "No known cost, so not counted: {goods}.",
       "unattributable": "Some cost components cannot be attributed to a project yet; their zeros are missing attribution, not measurements."
     },
     "budget": {
@@ -45,6 +49,8 @@
       "creditNoteLine": "Credit note line",
       "vendorBill": "Vendor bill",
       "poLine": "Purchase order line",
+      "stockMovement": "Stock movement",
+      "goodsFromPurchase": "Already counted as a purchase",
       "empty": "No entries in this component.",
       "aria": "Profitability source entries"
     },

@@ -31,14 +31,18 @@
  * horizontally-scrolling column set), while `DetailDrawer` is a modal overlay that would hide the
  * board behind a scrim. The create and settings panels stay inline expanders for the same reason.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { textHolds } from '../../../../src/core/search/fold.js';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { usePageParams } from '../../lib/addressState';
 
 import { useClient } from '../../lib/client-context';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney, formatDate } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Field } from '../../components/Field';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
@@ -47,6 +51,8 @@ import { DetailDrawer } from '../../components/DetailDrawer';
 import { Select } from '../../components/Select';
 import { Status, type StatusKind } from '../../components/Status';
 import { IconButton } from '../../components/IconButton';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, refusalText } from '../../components/states';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 import { usePref } from '../../lib/prefs';
@@ -277,7 +283,8 @@ export function Deals() {
   const [denied, setDenied] = useState(false);
   const [writeError, setWriteError] = useState<Err | null>(null);
   const [creating, setCreating] = useState(false);
-  const [draft, setDraft] = useState<DealDraft>(EMPTY_DRAFT);
+  const kept = useKeptForm(workspaceId, 'deals.new', { onAct: () => setWriteError(null) });
+  const [draft, setDraft] = useKept<DealDraft>(kept, 'draft', EMPTY_DRAFT);
   const [openId, setOpenId] = useState<string | null>(null);
   const [activity, setActivity] = useState<ActivityDraft>(EMPTY_ACTIVITY);
   const [lostFor, setLostFor] = useState<string | null>(null);
@@ -297,7 +304,6 @@ export function Deals() {
   const [merging, setMerging] = useState<{ mergedId: string; reason: string } | null>(null);
   const [leadTarget, setLeadTarget] = useState('');
   const [viewPref, setViewPref] = usePref<string>('deals.view');
-  const [columnsPref] = usePref<string[]>('deals.columns');
   const [nextPref] = usePref<string>('deals.card_next_activity');
 
   const canWrite = can(CAP.dealsWrite);
@@ -343,6 +349,49 @@ export function Deals() {
     setLoading(false);
   }, [client, workspaceId, viewId, pipelineId, showClosed, showArchived]);
 
+  // `?deal=` (a search hit) opens that deal: on the board in hand, else on the board that holds it, closed and archived
+  // ones too. Followed once, then used up.
+  const [params, setParams] = usePageParams();
+  const linked = params.get('deal');
+  /** The deal the link named was not found: it is gone, or not every board could be read. */
+  const [missing, setMissing] = useState<'gone' | 'unread' | null>(null);
+  useEffect(() => {
+    if (linked === null || board === null || loading || workspaceId === null) return undefined;
+    let live = true;
+    void (async () => {
+      let there = board.deals.some((d) => d.id === linked);
+      let unread = false;
+      if (!there) {
+        const places = [false, true].flatMap((archived) => board.pipelines.map((p) => ({ pipelineId: p.id, archived })));
+        for (const place of places) {
+          const { body } = await client.call('deals_list', { workspaceId, pipelineId: place.pipelineId, includeClosed: true, ...(place.archived ? { archived: true } : {}) });
+          if (!live) return;
+          const read = isErr(body) ? null : parseBoard(body);
+          if (read === null) unread = true;
+          const found = read?.deals.find((d) => d.id === linked);
+          if (found === undefined) continue;
+          there = true;
+          setViewId('');
+          setSearch('');
+          setPipelineId(place.pipelineId);
+          setShowClosed(found.status !== 'open');
+          setShowArchived(place.archived);
+          break;
+        }
+      }
+      if (there) setOpenId(linked);
+      setMissing(there ? null : unread ? 'unread' : 'gone');
+      setParams((prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('deal');
+        return next;
+      }, { replace: true });
+    })();
+    return () => {
+      live = false;
+    };
+  }, [linked, board, loading, workspaceId, client, setParams]);
+
   // D235 W3 (US-C01.12): the open deal's field history, read when it opens and after each write.
   useEffect(() => {
     if (openId === null || workspaceId === null) {
@@ -383,18 +432,15 @@ export function Deals() {
   const create = useCallback(async () => {
     const valueMinor = toMinor(draft.value);
     const body = await write('deals_create', {
+      idempotencyKey: kept.key(),
       contactId: draft.contactId,
       title: draft.title,
       valueMinor: valueMinor ?? -1,
       ...(draft.currency.trim() === '' ? {} : { currency: draft.currency.trim().toUpperCase() }),
       ...(draft.expectedCloseOn === '' ? {} : { expectedCloseOn: draft.expectedCloseOn }),
-      idempotencyKey: newKey(),
     });
-    if (body !== null) {
-      setCreating(false);
-      setDraft(EMPTY_DRAFT);
-    }
-  }, [write, draft]);
+    if (body !== null) setCreating(false);
+  }, [write, draft, kept]);
 
   const markLost = useCallback(
     async (dealId: string) => {
@@ -535,14 +581,58 @@ export function Deals() {
     return refusalText(t, error, { own: 'deals.error', known, keys: { permission_denied: 'deals.error.permissionDenied.write' } });
   };
 
+  /** A contact's name for the screen; a contact the list did not return reads as such, never as its id (K-38). */
+  const contactName = useCallback((contactId: string): string => contacts.get(contactId) ?? t('deals.unknownContact'), [contacts, t]);
+
+  /** The FilterBar quick-filter: a client-side find over the already-loaded board, title or contact. */
+  const dealMatches = (deal: DealView): boolean => textHolds(deal.title, search) || textHolds(contactName(deal.contactId), search);
+
+  /** D235 W3 (US-C01.13, list-deals-view): one table row per deal; `deals.columns` says which columns show. */
+  const tableColumns = useMemo<TableColumn<DealView>[]>(() => {
+    const stageName = (id: string) => board?.stages.find((st) => st.id === id)?.name ?? '';
+    // The board's own order of its stages.
+    const stageOrder = new Map((board?.stages ?? []).map((st, i) => [st.id, i]));
+    const base = board?.baseCurrency ?? 'CHF';
+    return [
+      {
+        key: 'title',
+        header: t('deals.w3.col.title'),
+        name: true,
+        fill: true,
+        value: (deal) => deal.title,
+        render: (deal) => (
+          <button type="button" className="link-inline" onClick={() => setOpenId((now) => (now === deal.id ? null : deal.id))}>
+            {deal.title}
+          </button>
+        ),
+      },
+      { key: 'contact', header: t('deals.w3.col.contact'), value: (deal) => contactName(deal.contactId) },
+      { key: 'stage', header: t('deals.w3.col.stage'), kind: 'category', value: (deal) => stageName(deal.stageId), order: (deal) => stageOrder.get(deal.stageId) ?? null },
+      { key: 'value', header: t('deals.w3.col.value'), kind: 'amount', value: (deal) => ({ minor: deal.valueMinor, currency: deal.currency }) },
+      { key: 'weighted', header: t('deals.w3.col.weighted'), kind: 'amount', hidden: true, value: (deal) => ({ minor: deal.weightedMinor, currency: base }) },
+      { key: 'expectedClose', header: t('deals.w3.col.expectedClose'), kind: 'date', value: (deal) => deal.expectedCloseOn },
+      { key: 'closedAt', header: t('deals.w3.col.closedAt'), kind: 'date', hidden: true, value: (deal) => (deal.closedAt ? bookDayOf(deal.closedAt) : null) },
+      { key: 'nextTask', header: t('deals.w3.col.nextTask'), hidden: true, value: (deal) => deal.nextTask?.title ?? null },
+      { key: 'status', header: t('deals.field.status'), kind: 'status', hidden: true, value: (deal) => t(`deals.status.${deal.status}`) },
+      { key: 'probability', header: t('deals.field.probability'), kind: 'number', hidden: true, value: (deal) => deal.probability },
+    ];
+  }, [board, contactName, t]);
+  const list = useTableList<DealView>({
+    id: 'deals.list',
+    columns: tableColumns,
+    rows: board?.deals ?? [],
+    keep: dealMatches,
+    rowKey: (deal) => deal.id,
+    loads: 'all',
+    choice: { pref: 'deals.columns', of: DEAL_TABLE_COLUMNS },
+  });
+
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('deals.error.permissionDenied.read')} />;
 
   const openDeals = board?.deals.filter((d) => d.status === 'open') ?? [];
   const selected = openId === null ? undefined : board?.deals.find((d) => d.id === openId);
 
-  /** A contact's name for the screen; a contact the list did not return reads as such, never as its id (K-38). */
-  const contactName = (contactId: string): string => contacts.get(contactId) ?? t('deals.unknownContact');
 
   /**
    * The lost dialog (D204: opened only where the workspace asks for a reason). D235 W3 (US-C01.17): under
@@ -651,13 +741,6 @@ export function Deals() {
     );
   };
 
-  /** The FilterBar quick-filter: a client-side find over the already-loaded board, title or contact. */
-  const dealMatches = (deal: DealView): boolean => {
-    const q = search.trim().toLowerCase();
-    if (q === '') return true;
-    return deal.title.toLowerCase().includes(q) || contactName(deal.contactId).toLowerCase().includes(q);
-  };
-
   const column = (stage: StageView) => {
     const cards = (board?.deals ?? []).filter((deal) => deal.stageId === stage.id && dealMatches(deal));
     return (
@@ -746,57 +829,10 @@ export function Deals() {
     setViewId('');
     setShowClosed(false);
     setShowArchived(false);
+    list.view.clearAll();
   };
 
-  /** D235 W3 (US-C01.13, list-deals-view): one table row per deal, the columns from `deals.columns`. */
-  const shownColumns = DEAL_TABLE_COLUMNS.filter((c) => (Array.isArray(columnsPref) ? columnsPref : []).includes(c));
   const stageName = (id: string) => board?.stages.find((st) => st.id === id)?.name ?? '';
-  const cell = (deal: DealView, column: (typeof DEAL_TABLE_COLUMNS)[number]) => {
-    switch (column) {
-      case 'contact':
-        return contactName(deal.contactId);
-      case 'stage':
-        return stageName(deal.stageId);
-      case 'value':
-        return <span className="t-money">{formatMoney(deal.valueMinor, deal.currency)}</span>;
-      case 'weighted':
-        return board === null ? '-' : <span className="t-money">{formatMoney(deal.weightedMinor, board.baseCurrency)}</span>;
-      case 'expectedClose':
-        return deal.expectedCloseOn === null ? '' : formatDate(deal.expectedCloseOn);
-      case 'closedAt':
-        return deal.closedAt === null || deal.closedAt === undefined ? '' : formatDate(bookDayOf(deal.closedAt));
-      case 'nextTask':
-        return deal.nextTask === null || deal.nextTask === undefined ? '' : deal.nextTask.title;
-    }
-  };
-  const table = () => (
-    <table className="deals-table">
-      <thead>
-        <tr>
-          <th scope="col">{t('deals.w3.col.title')}</th>
-          {shownColumns.map((c) => (
-            <th key={c} scope="col">
-              {t(`deals.w3.col.${c}`)}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {(board?.deals ?? []).filter(dealMatches).map((deal) => (
-          <tr key={deal.id}>
-            <td>
-              <button type="button" className="link-inline" onClick={() => setOpenId(openId === deal.id ? null : deal.id)}>
-                {deal.title}
-              </button>
-            </td>
-            {shownColumns.map((c) => (
-              <td key={c}>{cell(deal, c)}</td>
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
   const visibleCount = (board?.deals ?? []).filter(dealMatches).length;
 
   /** A history value for the screen: a stage or contact by its name, money in francs, a day as a date, never an id (K-38). */
@@ -817,11 +853,16 @@ export function Deals() {
       <SurfaceHeader
         title={t('deals.route.title')}
         titleId="deals-title"
-        count={loading || failed || board === null ? undefined : board.deals.filter(dealMatches).length}
+        {...(loading || failed || board === null
+          ? {}
+          : viewPref === 'list' && list.view.activeCount > 0
+            ? list.count
+            : { count: board.deals.filter(dealMatches).length })}
         help={<SurfaceHelp surface="Deals" />}
         actions={
           canWrite ? (
             <>
+              {viewPref === 'list' && <TableGear />}
               <IconButton icon="download" name={t('deals.w3.export')} context={t('deals.route.title')} onClick={() => void exportCsv()} />
               <button type="button" className="btn btn--secondary" aria-label={t('deals.settings.open')} onClick={() => setSettingsOpen(!settingsOpen)}>
                 {t('deals.settings.open')}
@@ -830,6 +871,8 @@ export function Deals() {
                 {t('deals.action.create')}
               </button>
             </>
+          ) : viewPref === 'list' ? (
+            <TableGear />
           ) : undefined
         }
       />
@@ -853,6 +896,7 @@ export function Deals() {
       />
 
       {writeError !== null && <ErrorBanner message={errorMessage(writeError)} />}
+      {missing !== null && <ErrorBanner message={t(missing === 'gone' ? 'deals.gone' : 'deals.error.transport')} />}
       {failed && <ErrorBanner message={t('deals.error.transport')} onRetry={() => void load()} />}
 
       {creating && canWrite && (
@@ -861,9 +905,10 @@ export function Deals() {
           onClose={() => setCreating(false)}
           title={t('deals.action.create')}
           closeLabel={t('deals.drawer.close')}
+          kept={kept}
           footer={
             <>
-              <button type="button" className="btn btn--secondary" onClick={() => setCreating(false)}>
+              <button type="button" className="btn btn--secondary" onClick={() => { kept.discard(); setCreating(false); }}>
                 {t('deals.editor.discard')}
               </button>
               <button type="submit" form="deals-create-form" className="btn btn--primary">
@@ -920,7 +965,7 @@ export function Deals() {
               </Field>
             </div>
             <Field label={t('deals.field.expectedClose')} size="date">
-              <input className="field" type="date" value={draft.expectedCloseOn} onChange={(e) => setDraft({ ...draft, expectedCloseOn: e.target.value })} />
+              <DateField draft value={draft.expectedCloseOn || null} onChange={(iso) => setDraft({ ...draft, expectedCloseOn: iso ?? '' })} />
             </Field>
           </form>
         </DetailDrawer>
@@ -1081,7 +1126,7 @@ export function Deals() {
           ) : visibleCount === 0 ? (
             <EmptyState title={t('deals.w3.emptySearch')} filtered={{ onClear: clearFilters }} />
           ) : viewPref === 'list' ? (
-            table()
+            <DataTable list={list} />
           ) : (
             <div className="deals-board">{board.stages.map(column)}</div>
           )}
@@ -1363,7 +1408,7 @@ export function Deals() {
                 </Field>
               </div>
               <Field label={t('deals.field.expectedClose')} size="date">
-                <input className="field" type="date" value={editing.expectedCloseOn} onChange={(e) => setEditing({ ...editing, expectedCloseOn: e.target.value })} />
+                <DateField draft value={editing.expectedCloseOn || null} onChange={(iso) => setEditing({ ...editing, expectedCloseOn: iso ?? '' })} />
               </Field>
               <Field label={t('deals.w3.labels')}>
                 <input className="field" type="text" value={editing.labels} onChange={(e) => setEditing({ ...editing, labels: e.target.value })} />

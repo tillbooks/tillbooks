@@ -17,6 +17,8 @@ import {
   listClaims,
 } from '../../dist/core/hr/index.js';
 import { recordExchangeRate } from '../../dist/core/fx/index.js';
+import { weeklyHoursOf } from '../../dist/core/payroll/profile.js';
+import { payrollYear } from '../../dist/core/payroll/reports.js';
 import { setup, addEmployee, submittedClaim, capCtx } from './support.mjs';
 
 // --- capability gating --------------------------------------------------------------------------
@@ -132,6 +134,18 @@ test('E02: empty claim cannot be submitted; invalid category/kind/pct/dates are 
   assert.equal(recordAbsence(t.ctx, { employeeId, kind: 'holiday', fromDate: '2026-07-01', toDate: '2026-07-02', idempotencyKey: 'ab' }).error, 'invalid_kind');
   assert.equal(upsertEmployee(t.ctx, { employee: { firstName: 'A', lastName: 'B', employmentPct: 0, startsOn: '2026-01-01' }, idempotencyKey: 'e1' }).error, 'invalid_pct');
   assert.equal(upsertEmployee(t.ctx, { employee: { firstName: 'A', lastName: 'B', employmentPct: 50, startsOn: '2026-05-01', endsOn: '2026-01-01' }, idempotencyKey: 'e2' }).error, 'invalid_dates');
+});
+
+test('E02: a job share takes two decimals: stored, listed, in the hours of the week and in the year report', () => {
+  const t = setup();
+  const put = (employmentPct, k) => upsertEmployee(t.ctx, { employee: { firstName: 'Runa', lastName: `Teilzeit ${k}`, employmentPct, startsOn: '2026-01-01' }, idempotencyKey: `pct-${k}` });
+  for (const [i, bad] of [0, 0.99, 100.01, 101, 62.555, -62.5, NaN, Infinity, '62.5', null].entries()) assert.equal(put(bad, `bad-${i}`).error, 'invalid_pct', String(bad));
+  const ids = [62.5, 33.33, 1, 100, 62.55].map((pct, i) => { const r = put(pct, i); assert.equal(r.ok, true, String(pct)); return r.employeeId; });
+  const of = (id) => listEmployees(t.ctx, {}).employees.find((e) => e.id === id).employmentPct;
+  assert.deepEqual(ids.map(of), [62.5, 33.33, 1, 100, 62.55]);
+  assert.equal(weeklyHoursOf(t.ctx, {}, 62.5).weeklyHours, Math.round(weeklyHoursOf(t.ctx, {}, 100).weeklyHours * 62.5) / 100);
+  const january = payrollYear(t.ctx, { year: 2026 }).months[0];
+  assert.deepEqual([january.headcount, january.employmentPctSum, january.fte], [5, 259.38, 2.59]);
 });
 
 test('E02: the per-line VAT trace is stored as values and the posting carries it', () => {

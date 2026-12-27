@@ -43,6 +43,11 @@
  *     the Studio one edge from a build that fails for a reason nobody would connect to this file.
  *     Both are worth failing on, and they need two different tests, which is what is below.
  *
+ *     UPDATE 21.12.2026 (G24 K1): the sentence above stopped being true. `postEntry` reads settings, and every
+ *     settings write is now recorded on the configuration ledger (`customization/package/ledger.ts`), which signs
+ *     its rows with an HMAC from `node:crypto`. Dropping `type` in `payloads.ts` would now break the browser
+ *     build, so the type-only import is load-bearing, not tidy. The mechanism test below names that one edge.
+ *
  *     The rule is NOT "the Studio imports nothing from `src/`", and stating it that way would be
  *     both wrong and unenforceable. Two surfaces already import engine modules at runtime on
  *     purpose: `Documents/currency.ts` takes `isQrIban` from `src/core/setup/iban.ts`, and
@@ -287,6 +292,8 @@ function nodeOnlyReach(start) {
     const file = queue.pop();
     if (file === undefined || seen.has(file)) continue;
     seen.add(file);
+    // Data, no code: a JSON file imports nothing, and the browser loads it as it is.
+    if (file.endsWith('.json')) continue;
     for (const specifier of runtimeSpecifiers(file)) {
       const edge = `${relative(ROOT, file)} -> ${specifier}`;
       if (!specifier.startsWith('.')) {
@@ -514,9 +521,15 @@ test('mechanism: the closure detector really sees the SQLite edge it exists for'
     'src/core/result.ts now reaches Node-only code. It has had zero imports since it was written, ' +
       'and the detector reporting otherwise means it is flagging by path rather than by graph.',
   );
+  // G24 K1 (21.12.2026): `postEntry` reads settings, and `settings.ts` records every settings write on the
+  // configuration ledger, whose book secret is an HMAC from `node:crypto`. So the pilot verb's runtime closure now
+  // reaches exactly that one Node-only edge, and the type-only import in `app/src/lib/payloads.ts` is load-bearing
+  // (see the note at the top). A02 act-draft-two (23.12.2026): `draftVersion.ts` is the second edge, the fingerprint of a draft
+  // (sha256). The book's own keyed digest is no way round it: it writes its key on first use, and `get_entry` only reads.
+  // A NEW edge still fails here.
   assert.deepEqual(
     nodeOnlyReach(join(ROOT, 'src/core/ledger/postEntry.ts')),
-    [],
+    ['src/core/customization/package/ledger.ts -> node:crypto', 'src/core/ledger/draftVersion.ts -> node:crypto'],
     'the pilot verb now reaches Node-only code at RUNTIME. It did not on 2026-07-26: its ' +
       "`WorkspaceContext` import is type-only and its runtime closure is 11 pure modules. If that " +
       'changed, the type-only import in `app/src/lib/payloads.ts` went from tidy to load-bearing, ' +

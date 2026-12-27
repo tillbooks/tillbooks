@@ -2,6 +2,7 @@
 export {
   DEFAULT_CASH_ACCOUNT_NUMBER,
   DEFAULT_REGISTER_REF,
+  bookCurrency,
   cashLedgerAccountIds,
   ensureRegister,
   isRegisterRejection,

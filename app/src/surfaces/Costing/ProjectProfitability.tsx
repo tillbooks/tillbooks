@@ -21,24 +21,26 @@
  *
  * Round 2 (D137): the basis and the drill component are Segmented controls, the bespoke toggle
  * buttons are gone (K-11); the overrun is a Status word and the notes carry no dingbat (K-22); the
- * drill is the shared DataTable with its own skeleton (K-34); a failed read says so (K-35); dates
+ * drill is the shared list (D311: it reads every page, sorts and filters) with its own skeleton (K-34); a failed read says so (K-35); dates
  * read TT.MM.JJJJ (K-38); every figure outside the table is `.t-money` (tabular, never wrapped).
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import type { Err } from '../../lib/client';
-import { useT, formatMoney } from '../../i18n';
+import { useT, formatMoney, type I18n } from '../../i18n';
 import { formatCalendar } from '../../lib/format';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Segmented } from '../../components/Segmented';
 import { Select } from '../../components/Select';
 import { formatMinutes } from '../Time/model';
 import { Status } from '../../components/Status';
-import { IconButton } from '../../components/IconButton';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { SignedAmount } from '../../components/SignedAmount';
+import { useAllRows, useTableList, type TableColumn } from '../../components/TableList';
 import { ErrorBanner, PermissionDenied, Skeleton } from '../../components/states';
+import { PageExplain } from '../../components/PageExplain';
 
 /** The card payload, exactly as `costing_project_pl` answers (spec §0 camelCase Minor names). */
 export interface ProjectPl {
@@ -52,7 +54,13 @@ export interface ProjectPl {
     expensesMinor: number;
     purchasesMinor: number;
     accruedPurchasesMinor: number;
+    /** Optional so an older payload without the two newer components still renders. */
+    expenseClaimsMinor?: number;
+    journalMinor?: number;
+    goodsMinor?: number;
   };
+  /** US-J02.9: goods taken for the project whose cost the store does not know. Absent while goods are not kept on projects. */
+  goodsWithoutCost?: { itemName: string; qty: number }[];
   committedMinor: number;
   marginMinor: number;
   marginBp: number | null;
@@ -85,9 +93,38 @@ interface DrillRow {
   description?: string | null;
   notes?: string | null;
   qty?: number;
+  movedOn?: string;
+  /** Units whose cost the store does not know: nothing is counted for them. */
+  qtyWithoutCost?: number;
+  itemName?: string;
+  cursor?: string;
 }
 
-const DRILL_COMPONENTS = ['time', 'expenses', 'purchases', 'accrued_purchases', 'revenue'] as const;
+/** What a row of the drill comes from, in words. */
+function sourceLabel(t: I18n['t'], kind: string): string {
+  return kind === 'time_entry'
+    ? t('costing.drill.timeEntry')
+    : kind === 'invoice_line'
+      ? t('costing.drill.invoiceLine')
+      : kind === 'vendor_bill'
+        ? t('costing.drill.vendorBill')
+        : kind === 'po_line'
+          ? t('costing.drill.poLine')
+          : kind === 'stock_movement'
+            ? t('costing.drill.stockMovement')
+            : kind === 'goods_from_purchase'
+              ? t('costing.drill.goodsFromPurchase')
+              : t('costing.drill.creditNoteLine');
+}
+
+const dayOf = (row: DrillRow): string => row.startedAt ?? row.issueDate ?? row.billDate ?? row.movedOn ?? '';
+const detailOf = (row: DrillRow): string =>
+  row.sourceKind === 'time_entry' ? formatMinutes(row.minutes ?? 0) : (row.number ?? row.description ?? row.itemName ?? '');
+/** Units whose cost the store does not know: the row says «-» and counts nothing. */
+const unknownCost = (row: DrillRow): boolean => row.qtyWithoutCost !== undefined && row.qtyWithoutCost === row.qty;
+const drillKey = (row: DrillRow): string => row.cursor ?? row.id;
+
+const DRILL_COMPONENTS = ['time', 'expenses', 'purchases', 'accrued_purchases', 'expense_claims', 'journal', 'goods', 'revenue'] as const;
 type DrillComponent = (typeof DRILL_COMPONENTS)[number];
 
 export interface ProjectProfitabilityProps {
@@ -133,7 +170,6 @@ export function ProjectProfitability({ workspaceId, projectId, budget: showBudge
   const [basis, setBasis] = useState<'bill' | 'cost'>('bill');
 
   const [drillComponent, setDrillComponent] = useState<DrillComponent>('time');
-  const [drillRows, setDrillRows] = useState<DrillRow[] | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -158,20 +194,66 @@ export function ProjectProfitability({ workspaceId, projectId, budget: showBudge
     void load();
   }, [load]);
 
-  const loadDrill = useCallback(async () => {
-    const resp = await client.call('costing_drilldown', {
-      workspaceId,
-      projectId,
-      component: drillComponent,
-      basis,
-      ...(includeOpenTime === undefined ? {} : { includeOpenTime }),
-    });
-    setDrillRows(isErr(resp.body) ? [] : ((resp.body.rows as DrillRow[] | undefined) ?? []));
-  }, [client, workspaceId, projectId, drillComponent, basis, includeOpenTime]);
+  // `costing_drilldown` pages by cursor: every page is read before a sorted or filtered list shows.
+  const readDrill = useCallback(
+    async ({ cursor }: { offset: number; cursor: string | null }) => {
+      const resp = await client.call('costing_drilldown', {
+        workspaceId,
+        projectId,
+        component: drillComponent,
+        basis,
+        ...(cursor === null ? {} : { cursor }),
+        ...(includeOpenTime === undefined ? {} : { includeOpenTime }),
+      });
+      if (isErr(resp.body)) return resp.body;
+      return { rows: (resp.body.rows as DrillRow[] | undefined) ?? [], cursor: (resp.body.nextCursor as string | null | undefined) ?? null };
+    },
+    [client, workspaceId, projectId, drillComponent, basis, includeOpenTime],
+  );
+  const drill = useAllRows<DrillRow>(readDrill);
 
-  useEffect(() => {
-    void loadDrill();
-  }, [loadDrill]);
+  // Every amount of the drill is in the workspace base currency, the one the card answers in (`computed.baseCurrency`);
+  // a revenue row's own `currency` is its document's and is not what `amountMinor` counts.
+  const currency = pl?.currency ?? '';
+  const drillColumns = useMemo<TableColumn<DrillRow>[]>(
+    () => [
+      {
+        key: 'date',
+        header: t('costing.drill.date'),
+        kind: 'date',
+        value: (row) => dayOf(row).slice(0, 10),
+        render: (row) => formatCalendar(dayOf(row)),
+      },
+      { key: 'source', header: t('costing.drill.source'), kind: 'category', value: (row) => sourceLabel(t, row.sourceKind) },
+      {
+        key: 'detail',
+        header: t('costing.drill.detail'),
+        // Class j: the drill's one text column takes the spare and the shrink (a long description ends in an
+        // ellipsis), so the four columns fit a 390px phone instead of scrolling their frame.
+        fill: '4ch',
+        value: detailOf,
+      },
+      {
+        key: 'amount',
+        header: t('costing.drill.amount'),
+        kind: 'amount',
+        value: (row) => (unknownCost(row) ? null : { minor: row.amountMinor, currency }),
+        // SignedAmount leaves the currency out where the head names it, as in every list.
+        render: (row) => (unknownCost(row) ? '-' : <SignedAmount minor={row.amountMinor} currency={currency} plus={false} spaced />),
+      },
+    ],
+    [t, currency],
+  );
+  const list = useTableList<DrillRow>({
+    id: 'costing-drill',
+    // A filter names the bookings of one project's one component.
+    headId: `costing-drill.${projectId}.${drillComponent}`,
+    name: t('costing.drill.title'),
+    columns: drillColumns,
+    rows: drill.rows,
+    rowKey: drillKey,
+    loads: drill.loads,
+  });
 
   if (denied) {
     return (
@@ -195,46 +277,9 @@ export function ProjectProfitability({ workspaceId, projectId, budget: showBudge
     );
   }
 
-  const isEmpty = pl.revenueMinor === 0 && pl.costMinor === 0;
+  const uncosted = pl.goodsWithoutCost ?? [];
+  const isEmpty = pl.revenueMinor === 0 && pl.costMinor === 0 && uncosted.length === 0;
   const pct = marginPct(pl.marginBp);
-  const currency = pl.currency;
-
-  const sourceLabel = (kind: string): string =>
-    kind === 'time_entry'
-      ? t('costing.drill.timeEntry')
-      : kind === 'invoice_line'
-        ? t('costing.drill.invoiceLine')
-        : kind === 'vendor_bill'
-          ? t('costing.drill.vendorBill')
-          : kind === 'po_line'
-            ? t('costing.drill.poLine')
-            : t('costing.drill.creditNoteLine');
-
-  const drillColumns: DataTableColumn<DrillRow>[] = [
-    {
-      key: 'date',
-      header: t('costing.drill.date'),
-      render: (row) => formatCalendar(row.startedAt ?? row.issueDate ?? row.billDate ?? ''),
-    },
-    { key: 'source', header: t('costing.drill.source'), render: (row) => sourceLabel(row.sourceKind) },
-    {
-      key: 'detail',
-      header: t('costing.drill.detail'),
-      // Class j: the drill's one text column takes the spare and the shrink (a long description ends in an
-      // ellipsis), so the four columns fit a 390px phone instead of scrolling their frame.
-      fill: '4ch',
-      render: (row) =>
-        row.sourceKind === 'time_entry'
-          ? formatMinutes(row.minutes ?? 0)
-          : (row.number ?? row.description ?? ''),
-    },
-    {
-      key: 'amount',
-      header: t('costing.drill.amount'),
-      numeric: true,
-      render: (row) => formatMoney(row.amountMinor, currency),
-    },
-  ];
 
   return (
     <section className="costing" aria-label={t('costing.tab.title')}>
@@ -292,6 +337,27 @@ export function ProjectProfitability({ workspaceId, projectId, budget: showBudge
           <dt>{t('costing.component.accrued_purchases')}</dt>
           <dd className="t-money">{formatMoney(pl.costBreakdown.accruedPurchasesMinor, pl.currency)}</dd>
         </div>
+        {(pl.costBreakdown.expenseClaimsMinor ?? 0) !== 0 && (
+          <div>
+            <dt>{t('costing.component.expense_claims')}</dt>
+            <dd className="t-money">{formatMoney(pl.costBreakdown.expenseClaimsMinor ?? 0, pl.currency)}</dd>
+          </div>
+        )}
+        {(pl.costBreakdown.journalMinor ?? 0) !== 0 && (
+          <div>
+            <dt>{t('costing.component.journal')}</dt>
+            <dd className="t-money">{formatMoney(pl.costBreakdown.journalMinor ?? 0, pl.currency)}</dd>
+          </div>
+        )}
+        {((pl.costBreakdown.goodsMinor ?? 0) !== 0 || uncosted.length > 0) && (
+          <div>
+            <dt>{t('costing.component.goods')}</dt>
+            <dd className="t-money costing-hinted">
+              {formatMoney(pl.costBreakdown.goodsMinor ?? 0, pl.currency)}
+              {uncosted.length > 0 && <PageExplain of="goodsWithoutCost" values={{ goods: uncosted.map((g) => `${g.qty} ${g.itemName}`).join(', ') }} />}
+            </dd>
+          </div>
+        )}
         {pl.committedMinor > 0 && (
           <div>
             <dt>{t('costing.component.committed')}</dt>
@@ -299,10 +365,10 @@ export function ProjectProfitability({ workspaceId, projectId, budget: showBudge
           </div>
         )}
       </dl>
-      {pl.unattributableComponents.length > 0 && <p className="costing-hint"><IconButton icon="info" small context={t('costing.hint.unattributable')} /></p>}
+      {pl.unattributableComponents.length > 0 && <p className="costing-hint"><PageExplain of="costUnattributed" /></p>}
       {basis === 'cost' && pl.basisDegraded && (
         <p className="costing-hint" role="status">
-          <IconButton icon="info" small context={t('costing.hint.costRateMissing')} />
+          <PageExplain of="costRateMissing" />
         </p>
       )}
 
@@ -344,16 +410,14 @@ export function ProjectProfitability({ workspaceId, projectId, budget: showBudge
           <Select
             value={drillComponent}
             onChange={(v) => setDrillComponent(v as DrillComponent)}
-            options={DRILL_COMPONENTS.map((c) => ({ value: c, label: t(`costing.component.${c}`) }))}
+            options={DRILL_COMPONENTS.filter((c) => c !== 'goods' || pl.costBreakdown.goodsMinor !== undefined).filter((c) => c !== 'expense_claims' || (pl.costBreakdown.expenseClaimsMinor ?? 0) !== 0 || drillComponent === c).filter((c) => c !== 'journal' || (pl.costBreakdown.journalMinor ?? 0) !== 0 || drillComponent === c).map((c) => ({ value: c, label: t(`costing.component.${c}`) }))}
             ariaLabel={t('costing.drill.component')}
           />
         </div>
         <DataTable
-          columns={drillColumns}
-          rows={drillRows ?? []}
-          rowKey={(row) => row.id}
+          list={list}
           caption={t('costing.drill.aria')}
-          loading={drillRows === null}
+          loading={drill.loading}
           skeletonRows={2}
           emptyState={<p className="costing-drill-empty">{t('costing.drill.empty')}</p>}
         />

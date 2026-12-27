@@ -377,7 +377,7 @@ function cellText(v: unknown, type: ColType, human: boolean, locale: 'de' | 'en'
   if (v === null || v === undefined) return '';
   if (type === 'money' && typeof v === 'number') return human ? chfHuman(v) : chf(v);
   if (type === 'bp' && typeof v === 'number') {
-    const s = (v / 100).toFixed(2).replace(/\.?0+$/, '');
+    const s = (v / 100).toFixed(2).replace(/\.?(?<!0)0+$/, '');
     return s;
   }
   if (type === 'bool') return v === true ? (locale === 'de' ? 'ja' : 'yes') : v === false ? (locale === 'de' ? 'nein' : 'no') : '';

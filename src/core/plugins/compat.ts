@@ -55,7 +55,7 @@ function expandToken(token: string): Comparator[] | null {
   const t = token.trim();
   if (t === '' || t === '*' || t === 'x' || t === 'X') return []; // matches anything
 
-  const opMatch = /^(<=|>=|<|>|=)\s*(.+)$/.exec(t);
+  const opMatch = /^(<=|>=|<|>|=)\s*(?!\s)(.+)$/.exec(t);
   if (opMatch !== null) {
     const op = opMatch[1] as Comparator['op'];
     const v = parseVersion(opMatch[2]);

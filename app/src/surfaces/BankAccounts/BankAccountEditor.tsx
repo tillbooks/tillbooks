@@ -6,20 +6,23 @@
  * are checking is whether this IBAN is already in the list.
  *
  * EDIT IN PLACE, AND THE FROZEN FIELDS ARE SHOWN RATHER THAN HIDDEN (B14). Once `openingEntryId` is
- * set the engine freezes IBAN, Währung and verknüpftes Konto, and the canon's "prevent at the
- * control" rule and DESIGN.md's permission rule agree on the treatment: those three render read-only
+ * set the engine freezes IBAN, Währung and verknüpftes Konto (from the first booking on already
+ * Währung and verknüpftes Konto, `locked`), and the canon's "prevent at the
+ * control" rule and DESIGN.md's permission rule agree on the treatment: those render read-only
  * WITH a visible reason, and Speichern stays enabled because the name is still editable for good.
  * Hiding them would be worse: an operator who came to check an IBAN would find the field gone and
  * conclude the data was lost. `account_in_use` therefore becomes unreachable from the GUI.
  *
  * THE PICKER OFFERS ONLY WHAT THE ENGINE WILL ACCEPT. `resolveLedgerAccount` requires an account
- * that exists in this workspace, is type `asset` and is not archived, so the picker filters to
- * exactly that set and `unusable` and `not_an_asset_account` cannot be produced from the GUI at all.
+ * that exists in this workspace, is type `asset` and is not archived, and a new link must be a money
+ * account of the chart (`not_a_money_account`), so the picker filters to exactly that set and none of
+ * those refusals can be produced from the GUI (under `payments.money_accounts` = `any_asset` it also
+ * offers the few asset accounts the engine keeps back, and the refusal lands on the field).
  *
- * B7 IS A DERIVED EMPTY STATE, NOT AN ENGINE REJECTION. A chart with no asset account produces no
+ * B7 IS A DERIVED EMPTY STATE, NOT AN ENGINE REJECTION. A chart with no money account produces no
  * error whatsoever: `needs_ledger_account {reason:'missing'}` fires when no id was SUPPLIED, which in
  * a GUI is an ordinary required-field validation. So the unseeded chart is derived client-side from
- * `list_accounts` returning no usable asset row, and the picker renders a banner CTA BEFORE any Save
+ * `list_accounts` returning no usable money account, and the picker renders a banner CTA BEFORE any Save
  * is attempted rather than after a rejection. The rest of the editor stays readable and every typed
  * value survives.
  *
@@ -42,7 +45,7 @@ import { Link } from 'react-router-dom';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT } from '../../i18n';
+import { useT, formatDate } from '../../i18n';
 import { ErrorBanner, Skeleton, refusalText } from '../../components/states';
 import { Select } from '../../components/Select';
 import { HelpHint } from '../../components/HelpHint';
@@ -50,9 +53,9 @@ import { IconButton } from '../../components/IconButton';
 import { BankDrawer } from './BankDrawer';
 import { OpeningBalanceStep } from './OpeningBalanceStep';
 import {
-  assetAccounts,
   groupIban,
   looksLikeQrIban,
+  moneyAccounts,
   ibanErrorKey,
   normalizeIban,
   openingAccountId,
@@ -94,6 +97,7 @@ export function BankAccountEditor({
   const [ledgerAccountId, setLedgerAccountId] = useState('');
 
   const [chart, setChart] = useState<ChartAccount[] | null>(null);
+  const [moneyRule, setMoneyRule] = useState<'registered' | 'any_asset'>('registered');
   const [chartFailed, setChartFailed] = useState(false);
   const [account, setAccount] = useState<BankAccount | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -120,7 +124,12 @@ export function BankAccountEditor({
     setChartFailed(false);
     // WITH archived rows, so an archived 9100 is never reported as missing and the operator is not
     // sent to create a duplicate.
-    const response = await client.call('list_accounts', { workspaceId, includeArchived: true });
+    const [response, money] = await Promise.all([
+      client.call('list_accounts', { workspaceId, includeArchived: true }),
+      client.call('list_money_accounts', { workspaceId }),
+    ]);
+    // Without an answer the picker keeps the default rule: it may offer fewer accounts, never one the engine refuses.
+    if (!isErr(money.body) && money.body.rule === 'any_asset') setMoneyRule('any_asset');
     if (isErr(response.body)) {
       setChartFailed(true);
       return;
@@ -170,13 +179,31 @@ export function BankAccountEditor({
     };
   }, [client, workspaceId, accountId, loadChart]);
 
-  const options = useMemo(() => (chart === null ? [] : assetAccounts(chart)), [chart]);
+  const options = useMemo(() => (chart === null ? [] : moneyAccounts(chart, moneyRule, account?.ledgerAccountId)), [chart, moneyRule, account]);
   const unseededChart = chart !== null && options.length === 0;
-  /** The three key fields freeze once the account carries a posted opening entry. */
-  const frozen = account !== null && account.openingEntryId !== null;
+  /** A standing first balance freezes all three key fields, the first booking the currency and the link (B1). */
+  const locked = account?.locked ?? {};
+  const opened = account !== null && account.openingEntryId !== null;
+  // An open payment run holds the IBAN too; the engine refuses that change and names the run, as before.
+  const ibanFrozen = opened;
+  const currencyChoice = opened ? null : (locked.currency?.mayBecome ?? null);
+  const currencyFrozen = opened || (locked.currency !== undefined && currencyChoice === null);
+  const ledgerFrozen = opened || locked.ledgerAccountId !== undefined;
+  const holdDate = locked.ledgerAccountId?.entryDate ?? locked.currency?.entryDate ?? null;
+  const holdText = opened
+    ? t('bank.error.accountInUse')
+    : currencyChoice !== null
+      ? t('bank.error.currencyOnlyTo', { currency: currencyChoice })
+      : ledgerFrozen
+        ? t('bank.error.accountBooked', { date: holdDate === null ? '' : formatDate(holdDate) })
+        : locked.currency === undefined
+          ? null
+          : holdDate === null
+            ? t('bank.error.currencyInRun')
+            : t('bank.error.currencyBooked', { date: formatDate(holdDate) });
 
   /** True when the picker is a real, editable control the operator has left unset. */
-  const ledgerMissing = !frozen && !unseededChart && chart !== null && ledgerAccountId === '';
+  const ledgerMissing = !ledgerFrozen && !unseededChart && chart !== null && ledgerAccountId === '';
 
   /**
    * THE IDEMPOTENCY KEY IS AN ANSWER TO THE QUESTION, so it is derived from it and never from the
@@ -197,11 +224,10 @@ export function BankAccountEditor({
    */
   const saveQuestion = JSON.stringify([
     account?.id ?? null,
-    frozen,
     name,
-    frozen ? null : iban,
-    frozen ? null : currency,
-    frozen ? null : ledgerAccountId,
+    ibanFrozen ? null : iban,
+    currencyFrozen ? null : currency,
+    ledgerFrozen ? null : ledgerAccountId,
   ]);
   if (idempotency.current.question !== saveQuestion) {
     idempotency.current = { question: saveQuestion, key: crypto.randomUUID() };
@@ -236,7 +262,9 @@ export function BankAccountEditor({
             workspaceId,
             bankAccountId: account.id,
             name,
-            ...(frozen ? {} : { iban: normalized, currency, ledgerAccountId }),
+            ...(ibanFrozen ? {} : { iban: normalized }),
+            ...(currencyFrozen ? {} : { currency }),
+            ...(ledgerFrozen ? {} : { ledgerAccountId }),
             idempotencyKey: idempotency.current.key,
           });
 
@@ -268,8 +296,11 @@ export function BankAccountEditor({
       openingBalanceMinor: null,
       openingBalanceDate: null,
       openingEntryId: null,
+      openingReversed: false,
+      locked: {},
       archived: false,
       createdAt: new Date().toISOString(),
+      notMoneyAccount: false,
     });
     onSaved();
   }, [
@@ -281,7 +312,9 @@ export function BankAccountEditor({
     currency,
     ledgerAccountId,
     ledgerMissing,
-    frozen,
+    ibanFrozen,
+    currencyFrozen,
+    ledgerFrozen,
     options,
     onSaved,
     onClose,
@@ -321,7 +354,7 @@ export function BankAccountEditor({
     );
   }
 
-  const qrHint = !frozen && looksLikeQrIban(iban);
+  const qrHint = !ibanFrozen && looksLikeQrIban(iban);
   const clash =
     error !== null && error.error === 'duplicate_iban' && typeof error.iban === 'string'
       ? (register.find((row) => row.iban === normalizeIban(String(error.iban))) ?? null)
@@ -359,8 +392,8 @@ export function BankAccountEditor({
                 id="bank-iban"
                 className="field bank-input"
                 value={iban}
-                readOnly={frozen}
-                aria-describedby={frozen ? 'bank-frozen-reason' : undefined}
+                readOnly={ibanFrozen}
+                aria-describedby={ibanFrozen ? 'bank-frozen-reason' : undefined}
                 onChange={(event) => setIban(event.target.value)}
               />
               {qrHint && <p className="field-hint">{t('bank.qrIban.explainer')}</p>}
@@ -384,9 +417,9 @@ export function BankAccountEditor({
                 id="bank-currency"
                 value={currency}
                 onChange={(value) => setCurrency(value)}
-                options={CURRENCIES.map((code) => ({ value: code, label: code }))}
-                disabled={frozen}
-                describedBy={frozen ? 'bank-frozen-reason' : undefined}
+                options={(currencyChoice === null ? CURRENCIES : [account?.currency ?? currency, currencyChoice]).map((code) => ({ value: code, label: code }))}
+                disabled={currencyFrozen}
+                describedBy={currencyFrozen ? 'bank-frozen-reason' : undefined}
                 ariaLabel={t('bank.currency')}
               />
             </div>
@@ -425,12 +458,12 @@ export function BankAccountEditor({
                       label: `${option.number} ${option.name}`,
                     })),
                   ]}
-                  disabled={frozen}
+                  disabled={ledgerFrozen}
                   invalid={ledgerFlagged}
                   describedBy={
                     ledgerFlagged
                       ? 'bank-ledger-account-error'
-                      : frozen
+                      : ledgerFrozen
                         ? 'bank-frozen-reason'
                         : undefined
                   }
@@ -464,9 +497,9 @@ export function BankAccountEditor({
             </div>
           </div>
 
-          {frozen && (
+          {holdText !== null && (
             <p id="bank-frozen-reason" className="field-hint">
-              {t('bank.error.accountInUse')}
+              {holdText}
             </p>
           )}
 

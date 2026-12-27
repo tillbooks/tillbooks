@@ -4,8 +4,8 @@
  * negative-day notice, a row opened below itself with its booking and the storno through reverse_entry, the empty
  * states' ways forward, and the form closed without cash.enter. Synthetic data only ("Papeterie Lindengrund").
  */
-import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { render, screen, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -17,6 +17,7 @@ import { recordedOk } from '../../../lib/test-support';
 import { WorkspaceProvider } from '../../../app/workspace';
 import { Kassenbuch, type CashBookRowDto } from './Kassenbuch';
 import { useCashBook } from './useCashBook';
+import { cells, filterBy, foot, sortBy } from '../tableTestKit';
 
 type Route = RestResponse | ((input: Record<string, unknown>) => RestResponse);
 const okBody = (body: Record<string, unknown>): RestResponse => ({ status: 200, body: recordedOk({ ok: true, ...body }) });
@@ -97,6 +98,38 @@ function renderTab(routes: Record<string, Route>, caps: Capabilities = ALLOW_ALL
 }
 
 describe('Kassenbuch (R01)', () => {
+  beforeEach(() => window.localStorage.clear());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('the shared list: amounts sort by value and the running Saldo stands in the book order only', async () => {
+    renderTab({ ...base, cash_book: okBody({ ...BOOK, rows: [row('e1', { text: 'Anfang', inMinor: 100_000, balanceMinor: 100_000 }), row('e2', { text: 'Papier', outMinor: 900, balanceMinor: 99_100 }), row('e3', { text: 'Regal', outMinor: 20_000, balanceMinor: 79_100 })] }) });
+    await screen.findAllByText('Papier');
+    // Newest first, as the engine's book turned round; the currency stands once, in the head.
+    expect(cells('balance').map((c) => c.replace('Saldo', ''))).toEqual(['791.00', '991.00', "1'000.00"]);
+    expect(screen.getByRole('columnheader', { name: /Saldo CHF/ })).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Filter Saldo' })).toBeNull();
+    await sortBy(/^Ausgabe CHF/);
+    expect([['9.00', '200.00', ''], ['200.00', '9.00', '']].map((x) => x.join())).toContain(cells('out').map((c) => c.split('-')[0]).join());
+    expect(cells('balance')).toEqual(['', '', '']);
+    // The opening balance closes the list whatever the order.
+    expect(foot()).toContain('Anfangsbestand');
+  });
+
+  it('the shared list: the text filters, and the Saldo goes while a filter stands', async () => {
+    renderTab(base);
+    await screen.findAllByText('Druckerpapier');
+    await filterBy('Text', 'Konto');
+    expect(cells('text')).toEqual(['Bargeld vom Konto']);
+    expect(cells('balance')).toEqual(['']);
+  });
+
+  it('on a phone, where no heads stand, each figure says its own currency', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('600px'), media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+    renderTab(base);
+    await screen.findAllByText('Druckerpapier');
+    expect(cells('balance')).toEqual(['SaldoCHF 391.90', 'SaldoCHF 500.00']);
+  });
+
   it('shows the engine rows newest first with the running Saldo, the opening balance closing the list', async () => {
     renderTab(base);
     const cells = await screen.findAllByText('Druckerpapier');
@@ -123,6 +156,35 @@ describe('Kassenbuch (R01)', () => {
     expect(sent['purpose']).toBe('Klebeband');
     expect(typeof sent['idempotencyKey']).toBe('string');
     expect(await screen.findByText(/Damit wird die Kasse an einem Tag negativ\./)).toBeInTheDocument();
+  });
+
+  it('a reason whose private account is left empty on purpose names the setting, a missing account the chart', async () => {
+    for (const [number, words] of [['', /kein Privatkonto gewählt/], ['6500', /fehlt im Kontenplan/]] as const) {
+      renderTab({ ...base, book_cash_entry: { status: 200, body: { ok: false, error: 'needs_account', number, reason: 'missing' } } as Route });
+      const user = userEvent.setup();
+      await screen.findAllByText('Druckerpapier');
+      // What was typed for a refused booking is kept, so the second round starts from empty fields.
+      await user.clear(screen.getByRole('textbox', { name: 'Betrag' }));
+      await user.type(screen.getByRole('textbox', { name: 'Betrag' }), '12.50');
+      await user.clear(screen.getByRole('textbox', { name: 'Wofür' }));
+      await user.type(screen.getByRole('textbox', { name: 'Wofür' }), 'Bezug');
+      await user.click(screen.getByRole('button', { name: /Buchen/ }));
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  it.each([
+    ['day_in_future', 'Nicht gebucht: das Datum liegt in der Zukunft.'],
+    ['control_account', 'Nicht gebucht: bar bezahlte Rechnungen buchst du als Zahlung.'],
+  ])('says in words why an entry is refused: %s', async (error, words) => {
+    renderTab({ ...base, book_cash_entry: { status: 422, body: { ok: false, error } } as unknown as RestResponse });
+    const user = userEvent.setup();
+    await screen.findAllByText('Druckerpapier');
+    await user.type(screen.getByRole('textbox', { name: 'Betrag' }), '9');
+    await user.type(screen.getByRole('textbox', { name: 'Wofür' }), 'Wechselgeld');
+    await user.click(screen.getByRole('button', { name: /Buchen/ }));
+    expect(await screen.findByText(words)).toBeInTheDocument();
   });
 
   it('an Einnahme is the default and carries its words as the text', async () => {
@@ -179,5 +241,80 @@ describe('Kassenbuch (R01)', () => {
     renderTab(base, caps);
     await screen.findAllByText('Druckerpapier');
     expect(screen.getByRole('button', { name: /Buchen/ })).toBeDisabled();
+  });
+});
+
+describe('Kassenbuch, a half-typed entry (D315)', () => {
+  it('survives a change of page with its direction, also after a booking, and is gone once booked', async () => {
+    const routes = { ...base, book_cash_entry: okBody({ entryId: 'e3', warnings: [] }) };
+    const amount = () => screen.getByRole('textbox', { name: 'Betrag' });
+    const out = () => screen.getByRole('radio', { name: 'Ausgabe' });
+    const open = async () => {
+      cleanup();
+      renderTab(routes);
+      await screen.findAllByText('Druckerpapier');
+    };
+    const user = userEvent.setup();
+    await open();
+    await user.click(out());
+    await user.type(amount(), '12.50');
+    await open();
+    expect(amount()).toHaveValue('12.50');
+    expect(out()).toBeChecked();
+    await user.click(screen.getByRole('button', { name: /Buchen/ }));
+    await waitFor(() => expect(amount()).toHaveValue(''));
+    await open();
+    expect(amount()).toHaveValue('');
+    expect(out()).not.toBeChecked();
+    // The direction left on the line goes with the next entry.
+    await user.click(out());
+    await user.type(amount(), '3');
+    await user.click(screen.getByRole('button', { name: /Buchen/ }));
+    await waitFor(() => expect(amount()).toHaveValue(''));
+    await user.type(amount(), '4');
+    await open();
+    expect(amount()).toHaveValue('4');
+    expect(out()).toBeChecked();
+  });
+  it('sent again after a lost answer and a change of page it is the same entry, changed too, until it is called another', async () => {
+    const keys: unknown[] = [];
+    const lost = (input: Record<string, unknown>) => {
+      keys.push(input.idempotencyKey);
+      return { status: 0, body: { ok: false, error: 'transport_error' } };
+    };
+    const routes = { ...base, book_cash_entry: lost } as unknown as typeof base;
+    const user = userEvent.setup();
+    const book = async (n: number) => {
+      await user.click(screen.getByRole('button', { name: /Buchen/ }));
+      await waitFor(() => expect(keys).toHaveLength(n));
+    };
+    renderTab(routes);
+    await screen.findAllByText('Druckerpapier');
+    await user.type(screen.getByRole('textbox', { name: 'Betrag' }), '12');
+    await book(1);
+    cleanup();
+    renderTab(routes);
+    await screen.findAllByText('Druckerpapier');
+    await book(2);
+    expect(keys[1]).toBe(keys[0]);
+    await user.type(screen.getByRole('textbox', { name: 'Betrag' }), '5');
+    await book(3);
+    expect(keys[2]).toBe(keys[0]);
+    await user.click(screen.getByRole('button', { name: 'Neuer Eintrag' }));
+    await book(4);
+    expect(keys[3]).not.toBe(keys[0]);
+  });
+
+  it('known to TILL with other details, it says so in words, and only until the person calls it another one', async () => {
+    const known = { status: 422, body: { ok: false, error: 'idempotency_key_conflict' } };
+    const user = userEvent.setup();
+    renderTab({ ...base, book_cash_entry: () => known } as unknown as typeof base);
+    await screen.findAllByText('Druckerpapier');
+    await user.type(screen.getByRole('textbox', { name: 'Betrag' }), '12');
+    await user.click(screen.getByRole('button', { name: /Buchen/ }));
+    expect(await screen.findByText(/schon einmal erhalten, mit anderen Angaben/)).toBeInTheDocument();
+    expect(screen.queryByText(/idempotency/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Neuer Eintrag' }));
+    expect(screen.queryByText(/schon einmal erhalten/)).toBeNull();
   });
 });

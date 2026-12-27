@@ -22,7 +22,7 @@
  * `vat-currency-eur.fixture.json`, pinned by `test/vat/vat-currency-fixture.test.mjs`. Nothing here
  * types a response shape by hand: four Studio defects in this repo shipped from an assumed key.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -61,6 +61,9 @@ function account(number: string) {
 
 /** The expense account the drawer cases below tag with a tax code, picked by its number. */
 const BUERO = account('6500');
+
+// A draft opens in the page since D311; the draft half of this suite holds the classic editor, which stays a choice.
+vi.mock('../Documents/editorLayout', async (load) => ({ ...(await load<typeof import('../Documents/editorLayout')>()), useEditorLayout: () => 'classic' }));
 
 type Canned = Record<string, RestResponse | ((input: Record<string, unknown>) => RestResponse)>;
 
@@ -133,20 +136,25 @@ const detailCanned = (document: Record<string, unknown>): Canned => ({
   get_invoice_qr: reject('needs_qr_iban'),
 });
 
-describe('DocumentDetail hands the VAT panel the document currency (A11-G2)', () => {
+/** The totals of the issued page (D311): the document's own stored figures, under a head and a total that name its currency. */
+const issuedTotals = async () => {
+  await waitFor(() => expect(document.querySelector('[data-slot="totals"]')).not.toBeNull());
+  return document.querySelector('[data-slot="totals"]') as HTMLElement;
+};
+
+describe('DocumentDetail states the VAT in the document currency (A11-G2)', () => {
   it('shows the booked francs and the EUR tax on one screen, each labelled truthfully', async () => {
     renderDetail(detailCanned(fx.issuedForeign));
-    const panel = await screen.findByLabelText('MWST-Übersicht');
+    const panel = await issuedTotals();
 
     // The bug in one screenshot: `Gebucht CHF 1'526.16` sat directly above `Total MWST CHF 121.50`,
     // and the second figure was the EUR tax. Both panels are on screen here, so a regression that
     // relabels one of them cannot hide behind the other.
     const fxPanel = screen.getByLabelText('Umrechnung der Buchung');
     expect(within(fxPanel).getByText("CHF 1'526.16")).toBeInTheDocument();
-    // Twice: the 8.1% row's tax and the panel total, which on a one-line document coincide. Both
-    // are separate `formatMoney` calls and the defect hit each of them, so both are asserted.
-    expect(within(panel).getAllByText('EUR 121.50')).toHaveLength(2);
-    expect(within(panel).queryByText('CHF 121.50')).not.toBeInTheDocument();
+    expect(panel).toHaveTextContent('MWST121.50');
+    expect(panel).toHaveTextContent("Total EUR1'621.50");
+    expect(screen.getByText('Betrag EUR')).toBeInTheDocument();
     expect(panel.textContent).not.toMatch(/CHF/);
 
     // Read back off the pinned fixtures, so a stale literal cannot keep this green.
@@ -154,14 +162,13 @@ describe('DocumentDetail hands the VAT panel the document currency (A11-G2)', ()
     expect(fx.issuedForeign.totalBaseMinor).toBe(eur.baseTotalMinor);
   });
 
-  it('never prints the francs the ledger holds for the tax, because vat_preview does not send them', async () => {
+  it('never prints the francs the ledger holds for the tax, because these totals are the document currency', async () => {
     renderDetail(detailCanned(fx.issuedForeign));
-    const panel = await screen.findByLabelText('MWST-Übersicht');
-    // CHF 114.36 is real, it is what an MWST return needs, and it now reaches the Studio as
-    // `baseTaxMinor` on `get_document`. It does NOT reach `vat_preview`, which is the only source
-    // this panel reads, so a franc figure appearing HERE was computed from the rate rather than read
-    // off the books. S3 shows the real one in the M11 panel above, and the assertion below is what
-    // keeps the two from being confused for one another.
+    const panel = await issuedTotals();
+    // CHF 114.36 is real, it is what an MWST return needs, and it reaches the Studio as `baseTaxMinor`
+    // on `get_document`. These totals are the invoice's own, so a franc figure HERE would be wrong.
+    // S3 shows the real one in the M11 panel, and the assertion below is what keeps the two from
+    // being confused for one another.
     expect(eur.baseTaxMinor).toBe(11436);
     expect(panel.textContent).not.toMatch(/114\.36/);
     // And the figure is genuinely on screen, one panel up, off the wire.
@@ -171,9 +178,10 @@ describe('DocumentDetail hands the VAT panel the document currency (A11-G2)', ()
 
   it('still labels a franc document CHF, which is why the defect went unnoticed', async () => {
     renderDetail(detailCanned(fx.issuedBase), '/documents/doc_fx_2');
-    const panel = await screen.findByLabelText('MWST-Übersicht');
+    const panel = await issuedTotals();
     expect(fx.issuedBase.currency).toBe('CHF');
-    expect(within(panel).getAllByText('CHF 121.50')).toHaveLength(2);
+    expect(panel).toHaveTextContent('MWST121.50');
+    expect(panel).toHaveTextContent("Total CHF1'621.50");
   });
 
   it('LOADING: no VAT figure is on screen until the document read has really gone in flight', async () => {

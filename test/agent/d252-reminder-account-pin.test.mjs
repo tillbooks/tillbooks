@@ -1589,7 +1589,7 @@ const ROUND2_STALE = {
       }
     },
   },
-  'a partial credit note is issued on the dunned invoice, then the person issues (the open amount stands, the principal the letter prints moves)': {
+  'a partial credit note is issued on the dunned invoice, then the person issues (what the letter asks moves with it)': {
     world: () => chfWorld(),
     change: (w) => {
       const db = w.fx.deps.store.db;
@@ -1598,8 +1598,7 @@ const ROUND2_STALE = {
       mustOk(asPerson(w.fx, 'issue_credit_note', { creditNoteId: cn.document.id, idempotencyKey: 'r2-cn-issue' }), 'its issue');
       personIssues(w.fx, w.runId);
       const issued = db.prepare('SELECT overdue_minor, principal_minor FROM dunning_item WHERE run_id = ?').get(w.runId);
-      assert.equal(issued.overdue_minor, drafted.overdue_minor, 'the open amount stands (the premise)');
-      assert.ok(issued.principal_minor < drafted.principal_minor, 'the principal moved (the premise)');
+      assert.deepEqual([issued.overdue_minor, issued.principal_minor], [drafted.overdue_minor - 10810, drafted.principal_minor - 10810], 'both moved by the credit note, its VAT included (the premise)');
     },
   },
   "the level-1 deadline is changed, the person issues, then the setup is set back (the letter's 'zahlbar bis' moved)": {

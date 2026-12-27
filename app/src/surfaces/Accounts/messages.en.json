@@ -24,16 +24,17 @@
     "costCenterAllowed": "Cost centre allowed",
     "archive": "Archive",
     "archived": "Archived",
+    "icAccount": "Group account",
     "delete": "Delete",
     "confirm": {
       "title": "Confirm deletion",
       "delete": "Delete this account? This cannot be undone."
     },
-    "search": "Search accounts",
+    "search": "Search accounts and cost centres",
     "empty": "No accounts yet.",
     "err": {
       "duplicateNumber": "This account number is already in use.",
-      "inUse": "This account has postings and cannot be deleted. Archive it instead."
+      "inUse": "This account belongs to the chart of TILL, or something in the book names it. Archive it instead."
     },
     "edit": "Edit",
     "rowOpen": "Edit account {number} {name}",
@@ -42,17 +43,42 @@
     "cancel": "Cancel",
     "close": "Close",
     "editTitle": "Edit account",
-    "showArchived": "Show archived",
     "noWorkspaceHint": "Without a workspace there is no chart of accounts to edit.",
     "warn": {
       "typeMismatch": "The type does not match the number range."
     },
     "emptyHint": "The SME chart of accounts ships with the workspace; add your own accounts here.",
     "noMatch": "No account matches the search.",
-    "noMatchHint": "Adjust the search term or show archived accounts.",
     "clearSearch": "Clear the search",
+    "fxRevaluation": {
+      "label": "Exchange difference at closing",
+      "auto": "Automatic",
+      "always": "Always post",
+      "never": "Never post"
+    },
     "statementIsVoucher": "Receipt = bank statement",
-    "statementIsVoucherHint": "For bank charges and interest: the bank statement is the receipt. Bank lines booked only to such accounts do not count as \"no receipt\"."
+    "statementIsVoucherHint": "For bank charges and interest: the bank statement is the receipt. Bank lines booked only to such accounts do not count as \"no receipt\".",
+    "konto": "Account",
+    "opening": "Opening",
+    "debit": "Debit",
+    "credit": "Credit",
+    "balance": "Balance",
+    "window": "{from} to {to}, {currency}",
+    "emptyFolded": "{n} without an amount",
+    "archivedHidden": "{n} archived",
+    "mismatch": "The balances do not match the journal.",
+    "trialBalance": "Trial balance",
+    "entries": {
+      "title": "Entries",
+      "caption": "Entries on account {number} {name}",
+      "open": "Open the entry of {date}: {text}",
+      "none": "No entry since {from}.",
+      "one": "1 line",
+      "all": "{n} lines",
+      "allLabel": "Account ledger {number} {name}, {n} lines"
+    },
+    "state": "Status",
+    "active": "Active"
   },
   "costCenter": {
     "title": "Cost centres",
@@ -69,13 +95,13 @@
       "inUse": "This cost centre is in use and cannot be deleted. Archive it instead."
     },
     "empty": "No cost centres yet.",
-    "toggle": "Toggle cost centres",
-    "rowActions": "More actions for cost centre {code} {name}"
+    "rowActions": "More actions for cost centre {code} {name}",
+    "noMatch": "No cost centre matches the search."
   },
   "help": {
     "Accounts": {
       "title": "Accounts",
-      "body": "The chart of accounts for this workspace, grouped into assets, liabilities, equity, revenue and expenses. Here you create and edit accounts and archive what is no longer needed. An account that carries postings can only be archived, never deleted: the history behind it stays complete. Below the chart you maintain the cost centres.",
+      "body": "The chart of accounts of this workspace with the debit, credit and balance of the current fiscal year. A balance reads as on the trial balance: no sign on the debit side, a minus on the credit side. Below an account stand its last entries, and the line count opens its account ledger. Here you add accounts, edit them and archive what is no longer needed. An account with entries can only be archived, never deleted: the history behind it stays complete. The cost centres stand on the other side of the switch.",
       "concepts": [],
       "docsPath": "introduction"
     }

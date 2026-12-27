@@ -78,7 +78,7 @@ test('L2 race: a second process repointing the rule at the moment of the tier re
     setDial(w.deps, w.workspaceId, { customize: 'auto' });
     const created = human(w.deps, 'create_automation_rule', {
       workspaceId: w.workspaceId, name: 'Nachfassen', trigger: { event: 'contact.created' },
-      action: { tool: 'tasks_create', inputTemplate: { title: 'Begrüssen' } }, enabled: false, idempotencyKey: 'r2-rule',
+      action: { tool: 'tasks_create', inputTemplate: { title: 'Begrüssen', assigneeUserId: 'user_x' } }, enabled: false, idempotencyKey: 'r2-rule',
     });
     assert.equal(created.ok, true, JSON.stringify(created));
     const ruleId = created.rule.ruleId;
@@ -189,7 +189,7 @@ test('L2 refusal: an archived rule refuses inside the transaction, the refusal i
   const { workspaceId } = mintWorkspace(deps);
   setDial(deps, workspaceId, { customize: 'auto' });
   const created = human(deps, 'create_automation_rule', {
-    workspaceId, name: 'Alt', trigger: { event: 'contact.created' }, action: { tool: 'tasks_create', inputTemplate: { title: 'x' } }, enabled: false, idempotencyKey: 'r2-arch',
+    workspaceId, name: 'Alt', trigger: { event: 'contact.created' }, action: { tool: 'tasks_create', inputTemplate: { title: 'x', assigneeUserId: 'user_x' } }, enabled: false, idempotencyKey: 'r2-arch',
   });
   assert.equal(human(deps, 'archive_automation_rule', { workspaceId, ruleId: created.rule.ruleId }).ok, true);
   const calls = () => deps.store.db.prepare("SELECT mode, ok, error_code FROM agent_call WHERE workspace_id = ? AND verb = 'enable_automation_rule'").all(workspaceId);
@@ -208,7 +208,7 @@ test('L2 throw after a write: the agent seat answers exactly as the human regist
     const { workspaceId } = mintWorkspace(deps);
     setDial(deps, workspaceId, { customize: 'auto' });
     const created = human(deps, 'create_automation_rule', {
-      workspaceId, name: 'Kaputt', trigger: { event: 'contact.created' }, action: { tool: 'tasks_create', inputTemplate: { title: 'x' } }, enabled: false, idempotencyKey: 'r2-throw',
+      workspaceId, name: 'Kaputt', trigger: { event: 'contact.created' }, action: { tool: 'tasks_create', inputTemplate: { title: 'x', assigneeUserId: 'user_x' } }, enabled: false, idempotencyKey: 'r2-throw',
     });
     const ruleId = created.rule.ruleId;
     // A stored condition that no longer parses: the enable's UPDATE runs, then mapRule throws on read.

@@ -13,6 +13,7 @@ import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney } from '../../i18n';
 import { formatCalendar } from '../../lib/format';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { useJustAdded, useTableList, type TableColumn } from '../../components/TableList';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Select } from '../../components/Select';
 import { IconButton } from '../../components/IconButton';
@@ -22,6 +23,7 @@ import { Modal } from '../../components/Modal';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { EmptyState, ErrorBanner, refusalText } from '../../components/states';
 import { bookToday } from '../../lib/bookDay';
+import { entryHref } from '../../lib/addresses';
 
 const newKey = () => crypto.randomUUID();
 
@@ -62,6 +64,7 @@ export function chfToRappen(text: string): number | null {
 }
 
 const today = () => bookToday();
+const settlementKey = (r: Settlement): string => r.id;
 
 export function PayrollSettlements() {
   const t = useT();
@@ -72,7 +75,7 @@ export function PayrollSettlements() {
 
   const [rows, setRows] = useState<Settlement[]>([]);
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<Err | null>(null);
   const [open, setOpen] = useState<Settlement | null>(null);
   const [qstOn, setQstOn] = useState(false);
   const [refundsOn, setRefundsOn] = useState(false);
@@ -90,12 +93,34 @@ export function PayrollSettlements() {
   // One key per previewed figure set: Buchen confirms under the preview's key, so a second click replays.
   const [opKey, setOpKey] = useState(newKey());
 
+  const columns = useMemo<TableColumn<Settlement>[]>(
+    () => [
+      { key: 'date', header: t('settle.col.date'), kind: 'date', name: true, value: (r) => r.entryDate, render: (r) => (r.entryDate === '' ? '' : formatCalendar(r.entryDate)) },
+      { key: 'kind', header: t('settle.col.kind'), kind: 'category', value: (r) => t(`settle.kind.${r.kind}`) },
+      { key: 'insurer', header: t('settle.col.insurer'), kind: 'category', name: true, value: (r) => (r.insurer === null ? null : t(`payroll.reports.insurer.${r.insurer}`)) },
+      { key: 'period', header: t('settle.col.period'), value: (r) => r.period },
+    ],
+    [t],
+  );
+  const list = useTableList<Settlement>({
+    id: 'hr-settlements',
+    headId: `hr-settlements.${workspaceId ?? ''}`,
+    name: t('settle.title'),
+    columns,
+    rows,
+    rowKey: settlementKey,
+    loads: 'all',
+    defaultSort: { key: 'date', dir: 'desc' },
+  });
+  // The settlement just booked is seen, whatever the heads filter.
+  const added = useJustAdded(list);
+
   const load = useCallback(async () => {
-    if (workspaceId === null || !canRead) { setLoading(false); return; }
+    if (workspaceId === null) { setLoading(false); return; }
     setLoading(true);
-    setFailed(false);
+    setFailed(null);
     const res = await client.call('list_payroll_settlements', { workspaceId });
-    if (isErr(res.body)) { setFailed(true); setLoading(false); return; }
+    if (isErr(res.body)) { setFailed(res.body); setLoading(false); return; }
     const list = (res.body as Record<string, unknown>).settlements;
     setRows(
       (Array.isArray(list) ? list : []).map((x) => {
@@ -111,7 +136,7 @@ export function PayrollSettlements() {
       }),
     );
     setLoading(false);
-  }, [client, workspaceId, canRead]);
+  }, [client, workspaceId]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -176,22 +201,15 @@ export function PayrollSettlements() {
     setFormOpen(false);
     setAmounts({});
     reset();
+    added(String((res.body as Record<string, unknown>).payrollSettlementId ?? ''));
     await load();
-  }, [client, workspaceId, input, opKey, load]);
+  }, [client, workspaceId, input, opKey, load, added]);
 
-  const columns: DataTableColumn<Settlement>[] = [
-    { key: 'date', header: t('settle.col.date'), rowHeader: true, render: (r) => (r.entryDate === '' ? '' : formatCalendar(r.entryDate)) },
-    { key: 'kind', header: t('settle.col.kind'), render: (r) => t(`settle.kind.${r.kind}`) },
-    { key: 'insurer', header: t('settle.col.insurer'), render: (r) => (r.insurer === null ? '' : t(`payroll.reports.insurer.${r.insurer}`)) },
-    { key: 'period', header: t('settle.col.period'), render: (r) => r.period ?? '' },
-  ];
   const legColumns: DataTableColumn<Leg & { i: number }>[] = [
     { key: 'account', header: t('settle.col.account'), rowHeader: true, render: (l) => l.accountNumber },
     { key: 'debit', header: t('settle.col.debit'), numeric: true, render: (l) => (l.debitMinor > 0 ? formatMoney(l.debitMinor, 'CHF') : '') },
     { key: 'credit', header: t('settle.col.credit'), numeric: true, render: (l) => (l.creditMinor > 0 ? formatMoney(l.creditMinor, 'CHF') : '') },
   ];
-
-  if (!canRead) return null;
 
   return (
     <section className="payroll-card" aria-labelledby="settle-h">
@@ -199,13 +217,11 @@ export function PayrollSettlements() {
         <h2 id="settle-h">{t('settle.title')}</h2>
         {canPost && <IconButton icon="add" small context={t('settle.new')} onClick={() => { reset(); setFormOpen(true); }} />}
       </div>
-      {failed ? (
-        <ErrorBanner context="read" message={t('settle.loadFailed')} onRetry={() => void load()} />
+      {failed !== null ? (
+        <ErrorBanner context="read" error={failed} message={t('settle.loadFailed')} onRetry={() => void load()} />
       ) : (
         <DataTable
-          columns={columns}
-          rows={rows}
-          rowKey={(r) => r.id}
+          list={list}
           loading={loading}
           caption={t('settle.title')}
           onRowClick={(r) => setOpen(r)}
@@ -221,7 +237,7 @@ export function PayrollSettlements() {
             <div><dt>{t('settle.col.date')}</dt><dd>{formatCalendar(open.entryDate)}</dd></div>
             {open.insurer !== null && <div><dt>{t('settle.col.insurer')}</dt><dd>{t(`payroll.reports.insurer.${open.insurer}`)}</dd></div>}
             {open.period !== null && <div><dt>{t('settle.col.period')}</dt><dd>{open.period}</dd></div>}
-            <div><dt>{t('settle.entry')}</dt><dd><a href={`/journal?entry=${encodeURIComponent(open.postedEntryId)}`}>{open.postedEntryId}</a></dd></div>
+            <div><dt>{t('settle.entry')}</dt><dd><a href={entryHref(open.postedEntryId)}>{open.postedEntryId}</a></dd></div>
           </dl>
         )}
       </DetailDrawer>
@@ -257,7 +273,7 @@ export function PayrollSettlements() {
             </Field>
           )}
           <Field label={t('settle.col.date')}>
-            <DateField value={entryDate === '' ? null : entryDate} onChange={(v) => { setEntryDate(v ?? ''); reset(); }} ariaLabel={t('settle.col.date')} />
+            <DateField draft value={entryDate === '' ? null : entryDate} onChange={(v) => { setEntryDate(v ?? ''); reset(); }} ariaLabel={t('settle.col.date')} />
           </Field>
           <Field label={t('settle.col.period')}>
             <input className="field" value={period} onChange={(e) => { setPeriod(e.target.value); reset(); }} aria-label={t('settle.col.period')} />

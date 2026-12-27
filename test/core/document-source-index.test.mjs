@@ -216,10 +216,10 @@ test('every statement that follows source_document_id SEARCHes document, and non
   const db = store.db;
 
   const statements = [
-    { what: 'listDocuments (src/core/sales/document.ts:926)', sql: LIST_DOCUMENTS, params: [workspaceId, 1000] },
-    { what: 'getDocument (src/core/sales/document.ts:370)', sql: GET_DOCUMENT, params: [workspaceId, documentIds[7]] },
+    { what: 'listDocuments (src/core/sales/document.ts:982)', sql: LIST_DOCUMENTS, params: [workspaceId, 1000] },
+    { what: 'getDocument (src/core/sales/document.ts:379)', sql: GET_DOCUMENT, params: [workspaceId, documentIds[7]] },
     {
-      what: 'convert-target lookup (src/core/sales/document.ts:809)',
+      what: 'convert-target lookup (src/core/sales/document.ts:819)',
       sql: CONVERT_TARGET,
       params: [workspaceId, convertedPairs[0].source, 'invoice'],
     },

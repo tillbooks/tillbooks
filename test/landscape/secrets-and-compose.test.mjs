@@ -21,6 +21,7 @@ import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { createWorkspace } from '../../dist/core/setup/workspace.js';
 import { systemIdGen } from '../../dist/core/ids.js';
 import { withMaskedCopiesOn } from './masked-copies-support.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 function tmp() {
   return mkdtempSync(join(tmpdir(), 'till-secrets-'));
@@ -52,7 +53,7 @@ function seederWithSecretAndInvite(path) {
   store.db.prepare(
     'INSERT INTO portal_grant (id, workspace_id, contact_id, kind, token_hash, scopes, expires_at, local_artifact_json, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
   ).run(systemIdGen.next('pg'), wsId, contactId, 'customer', 'ZZQSECRETONLY', '[]', '2030-01-01', '{}', 'seed', at, at);
-  store.db.prepare('INSERT INTO invite (token, workspace_id, email, role, expires_at, created_by, created_at) VALUES (?,?,?,?,?,?,?)').run(
+  fixtureDb(store).prepare('INSERT INTO invite (token, workspace_id, email, role, expires_at, created_by, created_at) VALUES (?,?,?,?,?,?,?)').run(
     'ZZQINVITETOKEN', wsId, 'invitee@example.com', 'bookkeeper', '2030-01-01', 'seed', at,
   );
   store.close();

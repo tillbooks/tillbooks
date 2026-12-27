@@ -194,7 +194,7 @@ describe('CRITIC: stale previews', () => {
         }
         return base(input);
       },
-      save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d' }),
+      save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }),
     });
     await satz(dialog, '6500', '1020', '107.70');
     await within(dialog).findByText(/of which VAT CHF 8.07/);
@@ -314,7 +314,7 @@ describe('CRITIC: retry after a lost answer', () => {
 
 describe('CRITIC: drafts keep what was typed', () => {
   it('C9 a grid line with an account but no amount yet survives Save draft (the engine keeps incomplete drafts)', async () => {
-    const { dialog, calls, onClose } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d' }) });
+    const { dialog, calls, onClose } = await openDrawer({ save_draft: () => cannedOk('save_draft', { ok: true, entryId: 'je_d', draftVersion: 'v1' }) });
     await satz(dialog, '6900', '1020', '100.00');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Split' }));
     // Line 2 balances itself; type its figure so the third line is not the auto line.
@@ -345,8 +345,9 @@ describe('CRITIC: reachability', () => {
 // CRITIC ROUND 2
 // ====================================================================================================
 
-describe('CRITIC r2: C7 keys never collide across different content', () => {
-  it('K1 a lost post of content A, then an edit to B: B gets a NEW key (else the engine would replay A for B)', async () => {
+describe('CRITIC r2: C7 a lost post never becomes two bookings', () => {
+  // The engine replays a key only for the same arguments and refuses others (N01), so one key can hide no second booking.
+  it('K1 a lost post of content A, then an edit to B: B goes out under the SAME key, for the engine to refuse if A is booked', async () => {
     let received = 0;
     const { dialog, calls } = await openDrawer({
       post_entry: () => {
@@ -364,7 +365,7 @@ describe('CRITIC r2: C7 keys never collide across different content', () => {
     await userEvent.click(postButton(dialog));
     await waitFor(() => expect(calls.filter((c) => c.action === 'post_entry')).toHaveLength(2));
     const [a, b] = calls.filter((c) => c.action === 'post_entry').map((c) => c.input.idempotencyKey);
-    expect(a).not.toBe(b);
+    expect(a).toBe(b);
   });
 
   it('K2 a refused post (period_locked) of A, then the date moved: the retry is new content and a new key', async () => {
@@ -372,7 +373,7 @@ describe('CRITIC r2: C7 keys never collide across different content', () => {
     const { dialog, calls } = await openDrawer({
       post_entry: () => {
         received += 1;
-        if (received === 1) return { status: 409, body: { ok: false, error: 'period_locked', period: '2026-10' } };
+        if (received === 1) return { status: 409, body: { ok: false, error: 'period_locked', period: '2026-10', nextOpenDate: '2026-11-01' } };
         return cannedOk('post_entry', { ok: true, entryId: 'je_b' });
       },
     });
@@ -480,7 +481,7 @@ describe('CRITIC r3: the M1 residual', () => {
         get_entry: { status: 200, body: { ok: true, entry: draftEntry({ source: 'manual' }), lines } },
         post_entry: () => {
           received += 1;
-          if (received === 1) return { status: 409, body: { ok: false, error: 'period_locked', period: '2026-09' } };
+          if (received === 1) return { status: 409, body: { ok: false, error: 'period_locked', period: '2026-09', nextOpenDate: '2026-10-01' } };
           return cannedOk('post_entry', { ok: true, entryId: 'je_d' });
         },
       },
@@ -505,7 +506,7 @@ describe('CRITIC r3: the M1 residual', () => {
 });
 
 describe('CRITIC r3: K3 keys by content', () => {
-  it('K4 a lost post of A, then the Referenz changed: a new key; the Referenz removed again: A\'s key', async () => {
+  it('K4 a lost post of A, then the Referenz changed and removed again: one key throughout', async () => {
     const { dialog, calls } = await openDrawer({
       post_entry: () => ({ status: 0, body: { ok: false, error: 'transport_error', detail: 'lost' } }),
     });
@@ -525,7 +526,6 @@ describe('CRITIC r3: K3 keys by content', () => {
     const keys = calls.filter((c) => c.action === 'post_entry').map((c) => c.input.idempotencyKey);
     const refs = calls.filter((c) => c.action === 'post_entry').map((c) => c.input.ref ?? null);
     expect(refs).toEqual([null, 'R-1', null]);
-    expect(keys[1]).not.toBe(keys[0]);
-    expect(keys[2]).toBe(keys[0]);
+    expect(new Set(keys).size).toBe(1);
   });
 });

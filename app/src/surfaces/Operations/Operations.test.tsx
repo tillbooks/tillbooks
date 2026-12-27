@@ -7,15 +7,15 @@
  *   1. ROUTING. `/operations` resolves to the real Operations surface (a route the registry carries
  *      and the router builds a REAL component for, never the Placeholder), and its nav label is
  *      `nav.operations`. This is the app-side half of the seam the drift generator also checks.
- *   2. COMPOSITION. Rendered with a workspace selected, the surface shows the six moved panels: the
- *      Vertrauen proof, the runtime line, sync & hosting, data & backup, the implementation roster
+ *   2. COMPOSITION. Rendered with a workspace selected, the surface shows the moved panels: the
+ *      Vertrauen proof, the runtime line, sync & hosting, the implementation roster
  *      and the diagnostics block. A snapshot of a title per panel is what stops a future tidy from
  *      quietly dropping one on the way across.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -35,13 +35,13 @@ const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200,
 /**
  * A permissive transport: every panel reads on mount, and this surface's job is to compose them, not
  * to drive any one panel's states (each panel owns those in its own suite). So an ok answer to
- * whatever a panel asks lets all six mount without throwing, and the titles below prove they did.
+ * whatever a panel asks lets all of them mount without throwing, and the titles below prove they did.
  */
 function permissiveTransport(calls: string[] = [], deny: string[] = []): Transport {
   return async (action) => {
     calls.push(action);
     if (deny.includes(action)) return { status: 403, body: { ok: false, error: 'permission_denied' } };
-    if (action === 'list_backups') return ok({ backups: [] });
+    if (action === 'get_api_catalog') return ok({ toolCount: 412 });
     if (action === 'whoami') {
       return ok({
         actor: 'studio',
@@ -109,40 +109,37 @@ describe('Operations (Betrieb) surface', () => {
     expect(container.querySelector('.operations-stack')).not.toBeNull();
   });
 
-  /**
-   * D152 (the owner's pick of 03.10.2026): "Jetzt sichern", the surface's ONE primary, renders in the
-   * SurfaceHeader action slot, in view at load, and nowhere else. It used to sit at the foot of Data
-   * & Backup at y=1962, off screen at 1280x800 and outside the slot DESIGN.md requires.
-   */
-  it('PRIMARY: Jetzt sichern sits in the header action slot, once, and is the only primary', async () => {
-    const { container } = render(tree());
-    const header = container.querySelector('.surface-header') as HTMLElement;
-    const button = await within(header).findByRole('button', { name: BACKUP });
-    expect(button.closest('.surface-header-actions')).not.toBeNull();
-    expect(button).toHaveClass('btn--primary');
-    expect(screen.getAllByRole('button', { name: BACKUP })).toHaveLength(1);
-    expect(container.querySelectorAll('.btn--primary')).toHaveLength(1);
-    // The panel keeps its secondary export, and no second Jetzt sichern.
-    const panel = container.querySelector('.data-panel') as HTMLElement;
-    expect(within(panel).queryByRole('button', { name: BACKUP })).toBeNull();
-  });
-
-  it('PRIMARY: pressing the header Jetzt sichern runs create_backup through the panel and re-reads the history', async () => {
+  it('the backups are a page of their own: nothing of them is read here, and a kept link opens the page', async () => {
     const calls: string[] = [];
-    const { container } = render(tree(calls));
-    const header = container.querySelector('.surface-header') as HTMLElement;
-    const button = await within(header).findByRole('button', { name: BACKUP });
-    const before = calls.filter((c) => c === 'list_backups').length;
-    await userEvent.click(button);
-    await waitFor(() => expect(calls).toContain('create_backup'));
-    await waitFor(() => expect(calls.filter((c) => c === 'list_backups').length).toBeGreaterThan(before));
+    const { unmount } = render(tree(calls));
+    await screen.findByText(de.egress.panel.title);
+    expect(calls).not.toContain('list_backups');
+    expect(screen.queryByRole('button', { name: BACKUP })).toBeNull();
+    unmount();
+    render(
+      <TillClientProvider client={new TillClient(permissiveTransport())}>
+        <I18nProvider>
+          <WorkspaceProvider initialId="ws_1">
+            <MemoryRouter initialEntries={['/operations#data-title']}>
+              <Routes>
+                <Route path="/operations" element={<Operations />} />
+                <Route path="/operations/backups" element={<p>Sicherungen offen</p>} />
+              </Routes>
+            </MemoryRouter>
+          </WorkspaceProvider>
+        </I18nProvider>
+      </TillClientProvider>,
+    );
+    expect(await screen.findByText('Sicherungen offen')).toBeInTheDocument();
   });
 
-  it('PRIMARY: without the backup right the panel shows its padlock and the header slot stays empty', async () => {
-    const { container } = render(tree([], ['list_backups']));
+  it('the count of the tools is read when it is asked for', async () => {
+    const calls: string[] = [];
+    render(tree(calls));
     await screen.findByText(de.egress.panel.title);
-    await waitFor(() => expect(container.querySelector('.data-panel')).not.toBeNull());
-    await waitFor(() => expect(screen.queryByRole('button', { name: BACKUP })).toBeNull());
+    expect(calls).not.toContain('get_api_catalog');
+    await userEvent.click(screen.getByRole('button', { name: 'API-Katalog' }));
+    expect(await screen.findByText('412 Werkzeuge, je mit ihrer REST-Route.')).toBeInTheDocument();
   });
 
   it('REST: no multi-sentence prose block on the working surface above Sync & Hosting', async () => {

@@ -41,6 +41,37 @@
   font-variant-numeric: tabular-nums;
 }
 
+.bills-total--day {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* What the closing takes off the bills: ink with its sign, a minus by nature is no fault (S11). */
+.bills-offset {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-variant-numeric: tabular-nums;
+}
+
+button.bills-offset {
+  cursor: pointer;
+}
+
+button.bills-offset:hover {
+  color: var(--t-text);
+}
+
+button.bills-offset:focus-visible {
+  border-radius: var(--t-radius-sm);
+  box-shadow: var(--t-focus-ring);
+}
+
 .bills-total--pending {
   min-height: var(--t-lh-lg);
 }
@@ -59,7 +90,7 @@
 .bills-summary {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: var(--t-space-1) var(--t-space-3);
 }
 
@@ -116,6 +147,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* As lines a name is never cut: it takes the lines it needs. */
+.bills-wrap {
+  overflow-wrap: anywhere;
 }
 
 .bills-nowrap {
@@ -179,6 +215,20 @@
   font-size: var(--t-font-sm);
   line-height: var(--t-lh-sm);
   color: var(--t-text-dim);
+}
+
+/* D340 bills-typo: a value that looks mistyped, said under its field. */
+.bill-typo {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-warn);
+}
+
+.bill-typo span {
+  color: var(--t-text);
 }
 
 /* A field label with its (i) beside it. */
@@ -308,6 +358,18 @@
 }
 
 /* kr-head-preview-ccy: the base equivalent of a foreign bill, dim beside the bill's own figures. */
+.bill-split-vat {
+  width: 7rem;
+}
+
+/* The figure, where it comes from and its pencil stay together on a narrow form. */
+.bill-split-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  white-space: nowrap;
+}
+
 .bill-split-base {
   color: var(--t-text-dim);
 }
@@ -353,6 +415,39 @@
   .bills-aging {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* From the open bills to the balance of account 2000: a sum, read downwards. */
+.bills-way {
+  display: grid;
+  gap: var(--t-space-1);
+  width: min(100%, 24rem);
+  margin: var(--t-space-2) 0 0 auto;
+}
+
+.bills-way > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+}
+
+.bills-way dt {
+  color: var(--t-text-dim);
+}
+
+.bills-way dd {
+  margin: 0;
+}
+
+.bills-way .bills-way-sum dt,
+.bills-way .bills-way-sum dd {
+  color: var(--t-text);
+  font-weight: 600;
+}
+
+.bills-way-sum {
+  padding-top: var(--t-space-1);
+  border-top: 1px solid var(--t-border);
 }
 
 /* kr-list-views: the picker, the save icon and the delete icon on the filter row; the save form opens
@@ -426,6 +521,7 @@
 .bill-frozen--wrap > .bill-fix,
 .bill-frozen--wrap > .bill-fix-done {
   flex-basis: 100%;
+  min-width: 0;
   color: var(--t-text);
 }
 
@@ -521,6 +617,109 @@
   width: calc(var(--t-space-8) * 2);
 }
 
+/* D341: what comes back per line of the corrected bill, and one row per account and code without a bill. */
+.credit-lines-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+}
+
+.credit-line-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Two lines per row: the account in full with the remove button, below it the amount and the VAT code. Side by side in the
+   drawer each of the three was cut, and a cut digit is a wrong figure. */
+.credit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.credit-row > :first-child {
+  grid-column: 1 / 3;
+}
+
+.credit-row > :last-child {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+/* The first row names its fields, the others stand under them. */
+.credit-row-first > :nth-child(-n + 2) {
+  grid-column: 1 / 3;
+}
+
+.credit-row-first > :last-child {
+  grid-row: 2;
+}
+
+/* Below its label, not in the free place of the remove button. */
+.credit-row-first > input {
+  grid-column: 1;
+}
+
+.credit-row .t-num {
+  text-align: right;
+}
+
+.credit-row + .credit-row {
+  margin-top: var(--t-space-1);
+}
+
+.credit-row-add {
+  display: flex;
+}
+
+/* What the note comes to, above the buttons that book it. */
+.credit-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--t-space-2);
+  margin: 0;
+}
+
+.credit-total strong {
+  margin-inline-start: auto;
+}
+
+.credit-total-base {
+  color: var(--t-text-dim);
+}
+
+/* On a phone the bill line's name and the amount of a row take a line of their own. */
+@media (max-width: 480px) {
+  .credit-lines .bills-detail-list {
+    gap: var(--t-space-2);
+  }
+
+  .credit-lines .bills-detail-list li {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .bill-split > [aria-hidden='true'] {
+    display: none;
+  }
+
+  .bill-split {
+    column-gap: var(--t-space-2);
+  }
+
+  .credit-lines .bills-detail-list li > .credit-line-name {
+    flex: 1 0 100%;
+  }
+
+  .credit-lines .bills-detail-list li > .t-money {
+    margin-inline-start: 0;
+    margin-inline-end: auto;
+  }
+}
+
 /* kr-io-import: the preview's skipped rows, a plain two-column table with the table's own hairline. */
 .bills-io-table {
   width: 100%;
@@ -582,8 +781,175 @@
 /* One bill, opened: below its row (A) or beside the list (C). The head facts, the notes, the booking, the acts. */
 .bill-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--t-space-3);
   min-width: 0;
+}
+
+/* One bill, opened as lines (`payables.row_open`): what the row does not say, the notes, then the lines themselves. */
+.bill-lines {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+/* As on the picked page: what we owe after it is said plainly, its words dim; every button of the lines has one width
+   and starts at the same place; the account takes the room of its column. */
+.bill-lines :is(.btn, .oi-off):not(.btn--icon) {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.bill-lines .row-line--sum {
+  font-weight: 400;
+}
+
+.bill-lines .row-line--sum > .row-line-detail {
+  color: var(--t-text-dim);
+}
+
+/* The buttons fill the last column of the list, down to its right edge: one width, one left edge, one right edge. */
+.bill-lines .row-lines:not([data-phone]) .row-line-act > .btn,
+.bill-lines .row-lines:not([data-phone]) .row-line-act > .oi-off {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  padding-inline: var(--t-space-1);
+}
+
+/* An act that is off stands in its tooltip: that takes the button's room, so the column keeps one edge. */
+.bill-lines :is(.row-line-act, .row-line-end) > :has(> .oi-off) {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bill-lines .row-lines:not([data-phone]) .row-line-act .oi-off {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline: 4px;
+}
+
+.bill-lines .row-lines[data-phone] .row-line-end .oi-off {
+  width: 8rem;
+  min-width: 8rem;
+}
+
+/* An act that is off is the button it stands in for, faded, as on the picked page; other pages keep the dashed one. */
+.bill-lines .row-line .oi-off:not(.oi-off-icon) {
+  border: 1px solid var(--t-border-strong);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  opacity: 0.5;
+}
+
+.bill-lines .row-line .oi-off--brass:not(.oi-off-icon),
+.bill-lines .row-line--main .oi-off:not(.oi-off-icon) {
+  border-color: transparent;
+  background: var(--t-accent);
+  color: var(--t-on-accent);
+}
+
+/* The lines are 44 high around fields of 36: 8 and 12 give the 12 and 16 of the picked page. */
+.bill-lines .row-lines:not([data-phone]) {
+  padding-block: 8px 12px;
+}
+
+/* The phone of the picked page: the amount stands above its button, every button 128 by 44 at the right edge; the names
+   of the fields are plain text, every field as wide as the others; what we owe after it is a low line. */
+.bill-lines .row-lines[data-phone] {
+  padding-block: 4px var(--t-space-2);
+}
+
+.bill-lines .row-lines[data-phone] .row-line-end {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+/* Every amount ends where the text of a field ends, as drawn. */
+.bill-lines .row-lines[data-phone] .row-line:not(.row-line--main) .row-line-amount {
+  padding-right: 8px;
+}
+
+.bill-lines .row-lines[data-phone] .row-line-end > .btn,
+.bill-lines .row-lines[data-phone] .row-line-end > .oi-off {
+  width: 8rem;
+  min-width: 8rem;
+  height: 44px;
+}
+
+.bill-lines .row-lines[data-phone] .pay-lines-name {
+  font-size: inherit;
+  color: inherit;
+}
+
+.bill-lines .row-lines[data-phone] .row-line--main .date-field,
+.bill-lines .row-lines[data-phone] .row-line--main .date-field .field {
+  width: 100%;
+}
+
+.bill-lines .row-lines[data-phone] .row-line--main > .row-line-date {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
+.bill-lines .row-lines[data-phone] .row-line:not(.row-line--main) {
+  column-gap: var(--t-space-1);
+}
+
+.bill-lines .row-lines[data-phone] .row-line--sum {
+  min-height: 32px;
+  padding-block: 0;
+}
+
+.bill-lines .row-line-detail > .select {
+  max-width: none;
+}
+
+.bill-lines-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--t-space-1);
+}
+
+.bill-lines .row-line-refused {
+  margin: 0;
+  color: var(--t-danger);
+}
+
+/* The state and its signs share the last column of the list, the one the acts of an opened bill stand under. */
+.bills-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  white-space: nowrap;
+}
+
+/* On a phone the opened bill is as wide as what is seen of the list and stays put when the list is pushed sideways:
+   otherwise its forms, their buttons and the menu stand off the screen. */
+@media (max-width: 767px) {
+  .data-table-detail > .bill-panel,
+  .data-table-detail > .bill-lines {
+    position: sticky;
+    left: var(--t-space-2);
+    justify-self: start;
+    box-sizing: border-box;
+    width: calc(var(--data-table-frame-w) - var(--t-space-2) * 2);
+  }
+
+  /* As drawn: from the text of the row to just before the edge of the list. */
+  .data-table-detail > .bill-lines {
+    width: calc(var(--data-table-frame-w) - var(--t-space-2) - 4px);
+  }
+
+  .bill-panel .bill-booking {
+    column-gap: var(--t-space-1);
+    font-size: var(--t-font-sm);
+  }
 }
 
 .bill-facts {
@@ -619,6 +985,30 @@
   color: var(--t-warn);
 }
 
+.bill-note > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* The button is taller than a line of text: it takes no room of its own, so it stands level with the first line. */
+.bill-note > button {
+  margin-block: -6px;
+}
+
+/* The number of the other bill is a figure in ink like the facts beside it. */
+.bill-facts a {
+  color: inherit;
+}
+
+.bill-notes {
+  display: grid;
+  gap: var(--t-space-1);
+}
+
+.bill-notes:empty {
+  display: none;
+}
+
 .bill-note span {
   color: var(--t-text);
 }
@@ -641,6 +1031,10 @@
   display: contents;
 }
 
+.bill-booking .t-num {
+  text-align: end;
+}
+
 .bill-booking-head span {
   color: var(--t-text-dim);
   font-size: var(--t-font-sm);
@@ -651,6 +1045,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Nothing says a cut name in full on a phone. */
+@media (max-width: 767px) {
+  .bill-booking {
+    align-items: start;
+  }
+
+  .bill-booking-acc {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
 }
 
 .bill-booking-sum span {
@@ -665,6 +1071,38 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--t-space-1);
+}
+
+.bill-parts-form,
+.bill-parts-row {
+  display: flex;
+  gap: var(--t-space-1);
+}
+
+.bill-parts-form {
+  flex-direction: column;
+}
+
+.bill-parts-row {
+  align-items: center;
+}
+
+.bill-parts-row .field {
+  flex: 0 1 11rem;
+  min-width: 0;
+}
+
+.bill-parts-row .t-num {
+  text-align: right;
+}
+
+.bill-parts-rest {
+  flex: 0 1 11rem;
+  text-align: right;
+}
+
+.bill-parts-rest[data-short] {
+  color: var(--t-danger);
 }
 
 .bill-panel-icons {
@@ -735,7 +1173,6 @@
 }
 
 .bills-side-row:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
 }
 
@@ -795,5 +1232,376 @@
   .bills-side,
   .bills-side-pane {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The list whose opened row is lines (the picks of 26.12.2026): the state is one plain word, the three dots stand at the
+   end of the row, 12px from its edge, and never make it higher. */
+.bills-word {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  white-space: nowrap;
+}
+
+.bills-word-held {
+  color: var(--t-warn);
+}
+
+.bills-word-done {
+  color: var(--t-success);
+}
+
+/* The number names the row for the eye, the supplier for a reader (a draft has no number yet). */
+.data-table-row:has(.bills-number, .bills-two) > th[scope='row'] {
+  font-weight: 400;
+}
+
+.bills-number {
+  font-weight: 600;
+}
+
+.bills-last {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-right: 32px;
+}
+
+.bills .data-table-row > :is(td, th):has(.bills-dots) {
+  position: relative;
+}
+
+.bills-dots {
+  position: absolute;
+  inset-block: 0;
+  right: 12px;
+  display: flex;
+  align-items: center;
+}
+
+.bills-dots .overflow-menu-trigger {
+  width: 36px;
+  height: 36px;
+}
+
+/* An opened bill's dots keep to its row: the wider touch area of a lone menu would cover the first button below. */
+.bills-dots .overflow-menu-trigger::after {
+  height: 36px;
+}
+
+/* A line that warns: its glyph in the warning ink, its words over the room of what, detail, date and amount. */
+.row-line--warn > .row-line-what {
+  grid-column: 2 / 6;
+}
+
+.row-line--warn > :is(.row-line-detail, .row-line-date, .row-line-amount) {
+  display: none;
+}
+
+.row-line--warn [role] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* On a phone the glyph stands over the words, in their ink, as drawn. */
+.row-lines[data-phone] .row-line--warn [role] {
+  display: grid;
+  gap: 0;
+}
+
+.row-line--warn svg {
+  flex: none;
+  color: var(--t-warn);
+}
+
+.row-lines[data-phone] .row-line--warn svg {
+  color: inherit;
+}
+
+/* «Fällig» in place, under the day of the row, over the lines; on a phone over their width. */
+.bill-due {
+  position: relative;
+  z-index: var(--t-z-raised);
+  height: 0;
+}
+
+.row-lines:not([data-phone]) > .bill-due {
+  display: grid;
+  grid-template-columns: var(--row-lines);
+}
+
+.bill-due-box {
+  position: absolute;
+  top: -4px;
+  display: grid;
+  gap: 4px;
+  width: 148px;
+  padding: 8px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay);
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  color: var(--t-text-dim);
+}
+
+.row-lines:not([data-phone]) .bill-due-box {
+  grid-column: 4;
+}
+
+.row-lines[data-phone] .bill-due-box {
+  inset-inline: 0;
+  width: auto;
+}
+
+.bill-due-box .date-field {
+  display: flex;
+}
+
+.bill-due-box .date-field .field {
+  width: 100%;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+}
+
+/* On a phone a bill is two lines: number over supplier, amount over day; a third for a state of its own. */
+.bills--two .data-table {
+  table-layout: fixed;
+}
+
+/* The head keeps the columns their room and their names for a reader; nothing of it is seen. */
+.bills--two .data-table > thead > tr > th {
+  position: static;
+  height: 0;
+  padding-block: 0;
+  border: 0;
+  line-height: 0;
+}
+
+.bills--two .data-table > thead > tr > th > * {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.bills-two {
+  display: grid;
+  min-width: 0;
+  line-height: var(--t-lh-md);
+}
+
+.bills-two > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bills-two > b {
+  font-weight: 500;
+}
+
+.bills-two > b.bills-number {
+  font-weight: 600;
+}
+
+/* A long name takes a second line rather than losing its end. */
+.bills-two > span {
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.bills-two > small {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text-dim);
+}
+
+.bills--two .data-table-row > :is(td, th) {
+  vertical-align: top;
+}
+
+.bills--two .data-table-row > :is(td, th) {
+  padding-inline: 16px 0;
+}
+
+.bills--two .data-table-row > .t-num {
+  padding-inline: 8px 0;
+}
+
+.bills--two .data-table-row > [data-control] {
+  padding: 0;
+}
+
+/* The whole row opens it on a phone, so its chevron is for the keyboard and a reader only. */
+.bills--two .data-table .data-table-expand {
+  position: relative;
+  width: 0;
+  padding: 0;
+}
+
+.bills--two .data-table-expand-toggle {
+  position: absolute;
+  right: 0;
+  width: 1px;
+  min-width: 0;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.bills--two .data-table-row:has(.data-table-expand-toggle:focus-visible) {
+  box-shadow: var(--t-focus-ring);
+}
+
+.bills--two .bills-dots {
+  right: 6px;
+}
+
+.bills--two .bills-dots .overflow-menu-trigger {
+  width: 44px;
+  height: 44px;
+}
+
+/* The forms of the three dots, docked beside the list (the pick of 26.12.2026): names left, figures right, hairlines
+   between; the button takes the whole width. */
+.bills-bench .wsp-panel {
+  min-width: 0;
+}
+
+.bills-bench[data-tight] .data-table {
+  --data-table-pad: 8px;
+}
+
+/* Beside the panel 8px stand between a date and its amount, and a detail keeps its line. */
+.bills-bench[data-tight] .row-lines:not([data-phone]) :is(.row-line-date, .row-line-detail) {
+  padding-right: 8px;
+}
+
+.bills-bench[data-tight] .row-lines:not([data-phone]) .row-line-date input.field.date-field__input {
+  width: 100%;
+  padding-right: 4px;
+}
+
+.bills-bench[data-tight] .row-lines:not([data-phone]) .row-line:not(.row-line--main) .row-line-detail {
+  padding-right: 4px;
+}
+
+.bills-bench[data-covered] .wsp-page {
+  display: none;
+}
+
+.bills-bench[data-covered] .wsp-panel {
+  flex: 1 1 auto;
+  margin-inline-start: calc(-1 * var(--main-pad-inline, 0px));
+  border-inline-start: 0;
+}
+
+.bill-dock {
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+}
+
+.bill-dock-lost {
+  display: grid;
+  gap: var(--t-space-1);
+  justify-items: start;
+  margin-block-end: var(--t-space-1);
+}
+
+.bill-dock-facts {
+  margin: 0;
+}
+
+.bill-dock-fact {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--t-space-2);
+  align-items: center;
+  min-height: 36px;
+  padding-block: 4px;
+  border-block-start: 1px solid var(--t-border);
+}
+
+.bill-dock-fact[data-words] {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+.bill-dock-fact:first-child {
+  border-block-start: 0;
+}
+
+.bill-dock-fact > :is(dt, dd) {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bill-dock-fact > dd {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.bill-dock-fact small {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.bill-dock-fact[data-tone='total'] > :is(dt, dd) {
+  font-weight: 600;
+}
+
+.bill-dock-field {
+  display: grid;
+  gap: 4px;
+  margin-block-start: 12px;
+}
+
+.bill-dock-field > :is(label, span) {
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  color: var(--t-text-dim);
+}
+
+.bill-dock-field > .field {
+  width: 100%;
+}
+
+.bill-dock-field > p {
+  margin: 0;
+  font-size: var(--t-font-sm);
+  color: var(--t-danger);
+}
+
+.bill-dock-count {
+  margin-block: 4px var(--t-space-1);
+}
+
+.bill-dock-form .btn {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.bill-dock-form > .btn {
+  width: 100%;
+  margin-block-start: var(--t-space-2);
+}
+
+@media (max-width: 767px) {
+  /* A sheet over the page, above the bar at the foot. */
+  .bills-bench .wsp-panel {
+    inset-block-end: calc(65px + env(safe-area-inset-bottom, 0px));
+    height: auto;
+  }
+
+  .bill-dock-field > .field,
+  .bill-dock-form > .btn {
+    height: 44px;
   }
 }

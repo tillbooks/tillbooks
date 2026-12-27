@@ -30,7 +30,9 @@ import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
 import { neverSettles, watchReads } from '../../test-transport';
 import Dispatch from './index';
 import de from './messages.de-CH.json';
+import en from './messages.en.json';
 import { dispatchDefaultText } from '../../../../src/core/customization/dispatchDefaults.js';
+import { DISPATCH_READ_VERB } from '../../../../src/core/customization/dispatchKinds.js';
 
 const STANDARD_INVOICE = dispatchDefaultText('invoice', 'de-CH');
 const STANDARD_QUOTE = dispatchDefaultText('quote', 'de-CH');
@@ -419,21 +421,206 @@ describe('Dispatch', () => {
     await user.click(await screen.findByRole('tab', { name: de.dispatch.tab.log }));
     // Scoped to the TABLE: the filter select's options carry the same outcome labels.
     const table = within(await screen.findByRole('table'));
-    expect(table.getByText(de.dispatch.log.outcome.sent)).toBeInTheDocument();
-    expect(table.getByText(de.dispatch.log.outcome.degraded)).toBeInTheDocument();
+    expect(table.getByText('Per E-Mail gesendet')).toBeInTheDocument();
+    expect(table.getByText('E-Mail nicht übermittelt')).toBeInTheDocument();
     // The degrade reason renders its HUMANISED label, never the raw engine code (f3).
     expect(table.getByText(new RegExp(de.dispatch.log.degradeReason.needs_email_config))).toBeInTheDocument();
     expect(table.queryByText(/needs_email_config/)).not.toBeInTheDocument();
     expect(table.getAllByRole('link', { name: de.dispatch.log.open })).toHaveLength(2);
     expect(table.getByText('kunde@example.ch')).toBeInTheDocument();
 
-    // The outcome filter narrows the table client-side: no failed rows exist, so the table gives
-    // way to the named empty state. (The select's own option labels remain, so the assertion is on
-    // the TABLE's absence, not on label text.)
-    await user.click(screen.getByRole('button', { name: 'Filter hinzufügen' }));
-    await user.click(screen.getByRole('menuitem', { name: new RegExp(de.dispatch.log.outcome.failed) }));
-    expect(screen.queryByRole('table')).not.toBeInTheDocument();
-    expect(screen.getByText(de.dispatch.log.empty)).toBeInTheDocument();
+    // The filters stand in the column heads, the search is the magnifier in the page head: no second row of controls.
+    expect(screen.queryByRole('button', { name: 'Filter hinzufügen' })).toBeNull();
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(document.querySelector('.filter-bar')).toBeNull();
+    expect(document.querySelector('.surface-header')?.contains(screen.getByRole('button', { name: de.dispatch.log.search }))).toBe(true);
+  });
+
+  it('PROTOKOLL: a row names the customer and the document, in words, and the search finds both', async () => {
+    const user = userEvent.setup();
+    render(
+      tree({
+        ...baseCanned(),
+        list_dispatches: ok({
+          dispatches: [
+            ROW({ contactName: 'Muster AG', documentNumber: 'R-2026-0001' }),
+            ROW({ dispatchId: 'dsp_2', documentKind: 'quote', documentId: 'doc_2', recipientEmail: null, contactName: 'Beispiel GmbH', documentNumber: 'O-2026-0007', channel: 'artifact_only', outcome: 'artifact_created' }),
+            ROW({ dispatchId: 'dsp_3', documentKind: 'dunning_run', documentId: null, dunningRunId: 'dun_1', dunningRunDate: '2026-07-20', contactName: 'Probe Sàrl' }),
+          ],
+          texts: [],
+        }),
+      }),
+    );
+    await user.click(await screen.findByRole('tab', { name: de.dispatch.tab.log }));
+    const cells = () => screen.getAllByRole('row').slice(1).map((r) => r.textContent ?? '');
+    expect(await screen.findByRole('link', { name: 'O-2026-0007' })).toHaveAttribute('href', '/documents/doc_2');
+    expect(screen.getByRole('link', { name: 'Mahnlauf 20.07.2026' })).toHaveAttribute('href', '/dunning');
+    // An offer marked as sent went out by hand: no mail and no PDF is claimed, and no developer word shows.
+    // One column says it once: no «Von Hand» beside «Als versendet markiert».
+    for (const word of ['Datum', 'Art', 'Empfänger', 'Ergebnis']) expect(screen.getByRole('button', { name: `Filter ${word}` })).toBeInTheDocument();
+    expect(screen.queryByText('Kanal')).toBeNull();
+    expect(cells()[1]).toMatch(/Beispiel GmbH.*Als versendet markiert.*O-2026-0007/);
+    expect(document.body.textContent).not.toMatch(/Von Hand/);
+    expect(cells()[0]).toMatch(/Muster AG kunde@example\.ch.*Per E-Mail gesendet/);
+    expect(document.body.textContent).not.toMatch(/Artefakt/);
+    await user.click(screen.getByRole('button', { name: de.dispatch.log.search }));
+    const search = screen.getByRole('searchbox', { name: de.dispatch.log.search });
+    await user.type(search, 'beispiel');
+    expect(cells()).toHaveLength(1);
+    await user.clear(search);
+    await user.type(search, 'r-2026-0001');
+    expect(cells()).toHaveLength(1);
+    // Beside the title: how many of how many.
+    expect(screen.getByText(/1 von 3/)).toBeInTheDocument();
+    // Without a hit the words speak of the search, and there is one way back.
+    await user.clear(search);
+    await user.type(search, 'zzz');
+    expect(screen.getByText(de.dispatch.log.noMatchSearchHint)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: de.dispatch.log.filterClear })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: de.dispatch.log.searchClear }));
+    expect(cells()).toHaveLength(3);
+  });
+
+  it('PROTOKOLL: the newest send stands first, the date head turns the order, and the document column filters', async () => {
+    const user = userEvent.setup();
+    render(
+      tree({
+        ...baseCanned(),
+        list_dispatches: ok({
+          dispatches: [
+            // The engine answers newest first.
+            ROW({ dispatchId: 'dsp_new', documentNumber: 'R-2026-0002', sentAt: '2026-07-20T00:00:00.000Z' }),
+            ROW({ dispatchId: 'dsp_old', documentNumber: 'R-2026-0001', sentAt: '2026-07-01T00:00:00.000Z' }),
+          ],
+          texts: [],
+        }),
+      }),
+    );
+    await user.click(await screen.findByRole('tab', { name: de.dispatch.tab.log }));
+    const numbers = () => screen.getAllByRole('link').map((a) => a.textContent).filter((x) => x?.startsWith('R-'));
+    await screen.findByRole('table');
+    expect(numbers()).toEqual(['R-2026-0002', 'R-2026-0001']);
+    await user.click(screen.getByRole('button', { name: de.dispatch.log.date }));
+    expect(numbers()).toEqual(['R-2026-0001', 'R-2026-0002']);
+    await user.click(screen.getByRole('button', { name: `Filter ${de.dispatch.log.document}` }));
+    await user.click(screen.getByRole('checkbox', { name: /R-2026-0002/ }));
+    expect(numbers()).toHaveLength(1);
+  });
+
+  /** The kind cell of each log row, in order. */
+  async function kindsShown(kinds: readonly string[]): Promise<string[]> {
+    const user = userEvent.setup();
+    render(
+      tree({
+        ...baseCanned(),
+        list_dispatches: ok({ dispatches: kinds.map((documentKind, i) => ROW({ dispatchId: `dsp_${i}`, documentKind, documentId: null })), texts: [] }),
+      }),
+    );
+    await user.click(await screen.findByRole('tab', { name: de.dispatch.tab.log }));
+    const table = await screen.findByRole('table');
+    return within(table).getAllByRole('row').slice(1).map((row) => row.querySelectorAll('th, td')[1]?.textContent ?? '');
+  }
+
+  it('PROTOKOLL: an order, a slip and an order confirmation read as what they are, never as «Rechnung»', async () => {
+    expect(await kindsShown(['invoice', 'quote', 'dunning_run', 'purchase_order', 'delivery_note', 'order_confirmation'])).toEqual([
+      'Rechnung',
+      'Offerte',
+      'Mahnung',
+      'Bestellung',
+      'Lieferschein',
+      'Auftragsbestätigung',
+    ]);
+  });
+
+  it('PROTOKOLL: a kind without a word reads «Dokument», never another document', async () => {
+    expect(await kindsShown(['some_future_kind', 'constructor', ''])).toEqual(['Dokument', 'Dokument', 'Dokument']);
+  });
+
+  it('PROTOKOLL: every kind the engine writes into the log has its own word', async () => {
+    // `recordDispatch` accepts no other kind than these (the type), so this list is complete.
+    const kinds = Object.keys(DISPATCH_READ_VERB);
+    const words = await kindsShown(kinds);
+    expect(words).not.toContain('Dokument');
+    expect(new Set(words).size).toBe(kinds.length);
+  });
+
+  it('PROTOKOLL: an order confirmation, a slip and a purchase order show their number, and a withheld one never', async () => {
+    const user = userEvent.setup();
+    const bare = { documentId: null, documentNumber: null };
+    render(
+      tree({
+        ...baseCanned(),
+        list_dispatches: ok({
+          dispatches: [
+            ROW({ ...bare, dispatchId: 'dsp_1', documentKind: 'order_confirmation', subjectResolved: 'Auftragsbestätigung AU-2026-0007' }),
+            ROW({ ...bare, dispatchId: 'dsp_2', documentKind: 'delivery_note', subjectResolved: 'Lieferschein LS-2026-0004' }),
+            ROW({ ...bare, dispatchId: 'dsp_3', documentKind: 'purchase_order', subjectResolved: 'Bestellung B-2026-0002', outcome: 'degraded', degradeReason: 'needs_supplier_email' }),
+            // Even an answer that carried both would say nothing of the document.
+            ROW({ ...bare, dispatchId: 'dsp_4', documentKind: 'delivery_note', subjectResolved: 'Lieferschein LS-2026-0009', withheld: 'read_sales' }),
+          ],
+          texts: [],
+        }),
+      }),
+    );
+    await user.click(await screen.findByRole('tab', { name: de.dispatch.tab.log }));
+    for (const words of ['Auftragsbestätigung AU-2026-0007', 'Lieferschein LS-2026-0004', 'Bestellung B-2026-0002']) expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(screen.getByText(/Lieferant ohne E-Mail-Adresse/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/LS-2026-0009/);
+    await user.click(screen.getByRole('button', { name: de.dispatch.log.search }));
+    const search = screen.getByRole('searchbox', { name: de.dispatch.log.search });
+    await user.type(search, 'LS-2026-0004');
+    expect(screen.getAllByRole('row')).toHaveLength(2);
+    await user.clear(search);
+    await user.type(search, 'LS-2026-0009');
+    // The heads stay over a list the search has emptied; no row and no word of the held back slip is under them.
+    expect(screen.getByText(de.dispatch.log.noMatchSearchHint)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Lieferschein LS/);
+  });
+
+  it('PROTOKOLL: a document this seat may not read shows the padlock with the right it needs, no link, and no search finds it', async () => {
+    const user = userEvent.setup();
+    render(
+      tree({
+        ...baseCanned(),
+        list_dispatches: ok({
+          dispatches: [
+            ROW({ contactName: 'Muster AG', documentNumber: null, subjectResolved: null, bodyResolved: null, withheld: 'read_sales' }),
+            ROW({ dispatchId: 'dsp_2', documentKind: 'dunning_run', documentId: null, dunningRunId: 'dun_1', dunningRunDate: null, contactName: 'Probe Sàrl', subjectResolved: null, bodyResolved: null, withheld: 'read_sales' }),
+          ],
+          texts: [],
+        }),
+      }),
+    );
+    await user.click(await screen.findByRole('tab', { name: de.dispatch.tab.log }));
+    const table = within(await screen.findByRole('table'));
+    const locks = table.getAllByText('Nicht sichtbar');
+    expect(locks).toHaveLength(2);
+    expect(locks[0]).toHaveAccessibleDescription('Dafür brauchst du das Recht «Belege und Zahlungen lesen».');
+    expect(table.queryByRole('link')).toBeNull();
+    expect(table.getByText(/Muster AG/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: de.dispatch.log.search }));
+    await user.type(screen.getByRole('searchbox', { name: de.dispatch.log.search }), 'R-2026-0001');
+    expect(screen.getByText(de.dispatch.log.noMatchSearchHint)).toBeInTheDocument();
+    expect(screen.queryByText('Nicht sichtbar')).toBeNull();
+  });
+
+  it('PROTOKOLL: the empty log promises only what the engine writes into it', async () => {
+    const user = userEvent.setup();
+    render(tree({ ...baseCanned(), list_dispatches: ok({ dispatches: [], texts: [] }) }));
+    await user.click(await screen.findByRole('tab', { name: de.dispatch.tab.log }));
+    // `recordDispatch` runs in the e-mail sends and in `quotes_send`; a letter marked as posted and a cash receipt write no row here.
+    expect(await screen.findByText('E-Mails aus TILL (ohne Kassenquittungen) und Offerten, die du als versendet markierst, stehen hier.')).toBeInTheDocument();
+    expect(en.dispatch.log.emptyHint).toBe('E-mails sent from TILL (except cash receipts) and quotes you mark as sent show here.');
+  });
+
+  it('PROTOKOLL: a kind this version does not know is locked without naming a right', async () => {
+    const user = userEvent.setup();
+    render(tree({ ...baseCanned(), list_dispatches: ok({ dispatches: [ROW({ documentKind: 'some_future_kind', subjectResolved: null, bodyResolved: null, withheld: 'unknown_kind' })], texts: [] }) }));
+    await user.click(await screen.findByRole('tab', { name: de.dispatch.tab.log }));
+    const table = within(await screen.findByRole('table'));
+    expect(table.getByText('Nicht sichtbar')).toBeInTheDocument();
+    expect(table.queryByRole('link')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Dafür brauchst du das Recht|unknown_kind/);
   });
 
   it('DEGRADE REASON (f3): a known code renders its humanised label, an unknown code degrades gracefully to a humanised form, never the raw token', async () => {

@@ -17,15 +17,15 @@
  * read surface: it posts nothing. `whoami` gates the view as a convenience and fails open; the engine
  * is the real gate (the standing Studio rule).
  */
-import { MonthField } from './MonthField';
+import { MonthField } from '../../components/MonthField';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
-import { isErr } from '../../lib/client';
+import { isErr, UNREADABLE_ANSWER, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { formatMoney, useT } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState } from '../../components/states';
+import { EmptyState, ErrorBanner, NoWorkspaceState, isRightRefusal } from '../../components/states';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
@@ -34,7 +34,9 @@ import { useCalendarFormat } from '../../lib/format';
 import { fillColumns } from '../../lib/fillColumns';
 import './FixedAssets.css';
 import { ASSET_SETTINGS_HREF } from './assetSettings';
+import { AssetsRefused, useBackToAnlagen } from './AnlagenPage';
 import { bookThisMonth } from '../../lib/bookDay';
+import { entryHref } from '../../lib/addresses';
 
 const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
 // K-71: format through the shared `formatMoney` so de-CH thousands grouping is applied once, in one
@@ -147,6 +149,7 @@ type CheckState =
 
 export function AssetReconciliation() {
   const t = useT();
+  const back = useBackToAnlagen();
   const navigate = useNavigate();
   const cal = useCalendarFormat();
   const client = useClient();
@@ -155,7 +158,7 @@ export function AssetReconciliation() {
   const [period, setPeriod] = useState(thisPeriod());
   const [report, setReport] = useState<Report | null>(null);
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<Err | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [check, setCheck] = useState<CheckState>({ kind: 'idle' });
   // Round 3 (new 4): the Beleg of a drift entry is its journal number, read from the engine (`get_entry`).
@@ -167,17 +170,17 @@ export function AssetReconciliation() {
       return;
     }
     setLoading(true);
-    setFailed(false);
+    setFailed(null);
     setCheck({ kind: 'idle' });
     const res = await client.call('asset_reconciliation_report', { workspaceId, period });
     if (isErr(res.body)) {
-      setFailed(true);
+      setFailed(res.body);
       setLoading(false);
       return;
     }
     const parsed = parseReport(res.body);
     if (parsed === null) {
-      setFailed(true);
+      setFailed(UNREADABLE_ANSWER);
       setLoading(false);
       return;
     }
@@ -288,7 +291,7 @@ export function AssetReconciliation() {
                 <span>{cal.date(e.date)}</span>
                 <Link
                   className="fa-ref fa-code"
-                  to={`/journal?entry=${encodeURIComponent(e.entryId)}`}
+                  to={entryHref(e.entryId)}
                   title={t('assets.reconciliation.driftEntry', { date: cal.date(e.date) })}
                 >
                   {entryNumbers.get(e.entryId) || t('assets.ledger.openEntry')}
@@ -322,10 +325,13 @@ export function AssetReconciliation() {
 
   if (workspaceId === null) return <NoWorkspaceState body={t('assets.reconciliation.noWorkspace')} />;
 
+  if (failed !== null && isRightRefusal(failed)) return <AssetsRefused title={t('assets.reconciliation.title')} back={back} error={failed} />;
+
   return (
     <div className="fa">
       <SurfaceHeader
         title={t('assets.reconciliation.title')}
+        back={back}
         settingsHref={ASSET_SETTINGS_HREF}
         settingsContext={t('assets.settings.context')}
         help={<SurfaceHelp surface="FixedAssets" />}
@@ -358,7 +364,7 @@ export function AssetReconciliation() {
         </div>
       )}
 
-      {failed && <ErrorBanner message={t('assets.reconciliation.error.transport')} onRetry={() => void load()} />}
+      {failed !== null && <ErrorBanner context="read" error={failed} message={t('assets.reconciliation.error.transport')} onRetry={() => void load()} />}
 
       {report !== null && (
         <div className="fa-recon-cards">
@@ -377,7 +383,7 @@ export function AssetReconciliation() {
         </div>
       )}
 
-      {!failed && (report !== null || loading) && (
+      {failed === null && (report !== null || loading) && (
         <DataTable
           columns={columns}
           rows={accounts}

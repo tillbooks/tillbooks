@@ -1,0 +1,516 @@
+/* O01 §2d: the warning line over every page (owner's pick, 25.12.2026) and the panel under it (his pick, 26.12.2026).
+   Every size here is the picked page's (`docs/planning/artifacts/warning-report-options.html`, option «TILL repairs
+   it by itself»): the line 44px tall, signs of 16px, quiet filled buttons of 32px. The panel hangs from the line and
+   lies over the page, which does not move. */
+.warn-wrap {
+  position: sticky;
+  top: calc(-1 * var(--main-pad-top, 0px));
+  z-index: var(--t-z-notice);
+  /* A strip from edge to edge of the page column, as picked: it lies in main's own padding. */
+  margin: calc(-1 * var(--main-pad-top, 0px)) calc(-1 * var(--main-pad-inline, 0px)) var(--t-space-3);
+}
+
+.warn-line {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  padding: var(--t-space-0-5) var(--t-space-3) var(--t-space-0-5) 20px;
+  border-bottom: 1px solid var(--t-border);
+  background: var(--t-bg-elev);
+}
+
+/* After the update the open line and its panel are one surface, without a rule between them, as picked. */
+.warn-line--calm[data-open] {
+  border-bottom-color: transparent;
+}
+
+.warn-line-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  text-align: left;
+}
+
+button.warn-line-main {
+  cursor: pointer;
+}
+
+button.warn-line-main:hover {
+  background: color-mix(in srgb, var(--t-text) 4.5%, transparent);
+}
+
+.warn-line-main b {
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+
+/* The words end where they end and the arrow follows them, as on the picked page. */
+.warn-line-lead {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--t-text);
+}
+
+/* The sign: amber for an error, red only for a security hole. */
+.warn-line-mark,
+.warn-mark,
+.rail-env-warn {
+  flex: 0 0 auto;
+  color: var(--t-warn);
+}
+
+.warn-line[data-level='red'] .warn-line-mark,
+.warn-mark[data-level='red'],
+.rail-env-warn[data-level='red'] {
+  color: var(--t-danger);
+}
+
+.warn-line-ok {
+  flex: 0 0 auto;
+  color: var(--t-success);
+}
+
+.warn-line-go {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+}
+
+/* The warning's buttons, as picked: quiet, filled with a tenth of the ink, no edge, 32px. The Studio's ladder has
+   no such step (its secondary carries an edge), so the look lives here, built from the tokens. */
+.btn.warn-btn {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: color-mix(in srgb, var(--t-text) 11%, transparent);
+  box-shadow: none;
+  color: var(--t-text);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 500;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.btn.warn-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--t-text) 18%, transparent);
+  color: var(--t-text);
+}
+
+.btn.warn-btn:disabled {
+  opacity: 0.45;
+}
+
+/* The one main button (a repair that waits for a click): filled ink. It opens an update and posts nothing, so it is
+   ink and not brass (DESIGN.md S17). */
+.btn.warn-btn--main,
+.btn.warn-btn--main:hover:not(:disabled) {
+  background: var(--t-text);
+  color: var(--t-bg);
+}
+
+/* The busy sign with its words, in place of «Jetzt». */
+.warn-busy {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--t-space-1);
+  height: 32px;
+  padding: 0 var(--t-space-1);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  white-space: nowrap;
+}
+
+.warn-spin {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--t-border-strong);
+  border-top-color: var(--t-text);
+  border-radius: var(--t-radius-full);
+  animation: warn-spin var(--t-motion-loop) linear infinite;
+}
+
+@keyframes warn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .warn-spin {
+    animation: none;
+  }
+}
+
+/* ---- the panel under the line. It never grows past 70% of the window: it scrolls inside itself, and what a click
+   opens is brought into view, so everything is reachable and nothing stays cut at its edge. */
+.warn-panel {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  max-height: 70dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-bottom: 1px solid var(--t-border);
+  background: var(--t-bg-elev);
+  box-shadow: 0 12px 24px -12px color-mix(in srgb, var(--t-text) 28%, transparent);
+}
+
+/* Its words start a step right of the line's bold words, as picked. */
+.warn-panel-in {
+  box-sizing: border-box;
+  display: grid;
+  gap: 12px;
+  max-width: 760px;
+  padding: var(--t-space-1) var(--t-space-4) 20px 62px;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+}
+
+.warn-what {
+  margin: 0;
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+  font-weight: 500;
+  text-wrap: pretty;
+}
+
+.warn-dim {
+  margin: 0;
+  color: var(--t-text-dim);
+}
+
+.warn-todo {
+  margin: 0;
+  text-wrap: pretty;
+}
+
+.warn-h {
+  font-weight: 600;
+}
+
+.warn-took {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin: 0;
+}
+
+/* ---- the records: rows that open below themselves */
+.warn-rows {
+  display: grid;
+  overflow: hidden;
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg);
+}
+
+.warn-row-wrap + .warn-row-wrap {
+  box-shadow: 0 -1px 0 var(--t-border);
+}
+
+.warn-row {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.warn-row:hover,
+.warn-row[aria-expanded='true'] {
+  background: var(--t-bg-soft);
+}
+
+.warn-row > svg {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+}
+
+.warn-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.warn-row-value {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Label and value pairs: the labels start under the row's name, the values end on the row's right edge. */
+.warn-row-detail {
+  display: grid;
+  gap: 12px;
+  padding: var(--t-space-0-5) 12px 12px 36px;
+  background: var(--t-bg-soft);
+}
+
+.warn-row-detail dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--t-space-0-5) var(--t-space-3);
+  margin: 0;
+}
+
+.warn-row-detail dl > div {
+  display: contents;
+}
+
+.warn-row-detail dt {
+  color: var(--t-text-dim);
+}
+
+.warn-row-detail dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn.warn-row-go {
+  justify-self: start;
+}
+
+.warn-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* «Mehr dazu»: a row over the whole width that opens; the link to GitHub is the same row. */
+.warn-more {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--t-border);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.warn-more:hover {
+  background: color-mix(in srgb, var(--t-text) 4.5%, transparent);
+}
+
+.warn-more > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.warn-more > svg {
+  flex: 0 0 auto;
+}
+
+.warn-tech {
+  display: grid;
+  gap: var(--t-space-1);
+  padding-top: var(--t-space-0-5);
+}
+
+.warn-cmd {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 40px;
+  padding: 6px var(--t-space-0-5) 6px 12px;
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.warn-cmd > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The phone, as picked: the bold words stand on the first line, the rest wraps under them in the small size; «Jetzt»
+   stays beside the cross; «Aktualisieren» is its icon alone (its words stay its name). The panel takes the whole width
+   under the line. In the rows the value stands under the name. */
+@media (max-width: 767px) {
+  /* The line runs from edge to edge, as picked: while it stands, the page keeps no 10px gutter for a bar on a phone. */
+  .frame > main:has(.warn-wrap) {
+    scrollbar-gutter: auto;
+    scrollbar-width: none;
+  }
+
+  .warn-wrap {
+    margin-bottom: var(--t-space-2);
+  }
+
+  .warn-line {
+    align-items: flex-start;
+    padding: var(--t-space-0-5) var(--t-space-1);
+  }
+
+  .warn-line-main {
+    flex-wrap: wrap;
+    gap: 0 var(--t-space-1);
+    padding: 6px var(--t-space-1);
+  }
+
+  .warn-line-lead {
+    flex: 1 0 100%;
+    order: 3;
+    padding-left: 26px;
+    font-size: var(--t-font-md);
+    line-height: var(--t-lh-md);
+  }
+
+  /* The buttons keep the picked 32px; the finger's target is 44px (D116), an invisible box around the button, the way
+     the menu editor's Fertig reaches it. */
+  .btn.warn-btn {
+    min-height: 0;
+  }
+
+  .btn.warn-btn::after {
+    position: absolute;
+    inset: -6px 0;
+    content: '';
+  }
+
+  /* The cross: 32 by 32 as picked, reached over 44 by 44 the same way. */
+  .warn-line .btn.icon-button {
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .warn-line .btn.icon-button::after {
+    position: absolute;
+    inset: -7px;
+    content: '';
+  }
+
+  /* «Jetzt» beside the cross: 36 by 32 as picked. */
+  .btn.warn-line-act {
+    width: 36px;
+    padding: 0;
+  }
+
+  .btn.warn-line-act::after {
+    inset: -6px -4px;
+  }
+
+  .warn-line-act--icon span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .warn-panel-in {
+    padding: var(--t-space-1) var(--t-space-2) var(--t-space-2);
+  }
+
+  .warn-row {
+    flex-wrap: wrap;
+    padding: var(--t-space-1) 12px;
+  }
+
+  .warn-row-name {
+    flex-basis: calc(100% - 32px);
+    white-space: normal;
+  }
+
+  .warn-row-value {
+    padding-left: var(--t-space-3);
+  }
+
+  .warn-row-detail dl {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+}
+
+/* The status dot of the menu after the line was put away: a plain dot in the warning's colour. */
+.rail-env-dot[data-update='warn'] {
+  background: var(--t-warn);
+}
+
+.rail-env-dot[data-update='warn-red'] {
+  background: var(--t-danger);
+}
+
+/* The agent sheet beside every page (`WarningAgentSheet`): the Studio's docked panel at the right edge of the window,
+   and the page moves beside it. On a phone the panel is a full sheet by its own rule. */
+@media (min-width: 768px) {
+  .warn-agent .wsp-panel {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-end: 0;
+    margin: 0;
+  }
+
+  main.has-warn-agent {
+    padding-inline-end: calc(372px + var(--main-pad-inline, 0px));
+  }
+}
+
+/* In the sheet a row puts its value under its name, as on a phone: the sheet is narrow. */
+.warn-agent .warn-row {
+  flex-wrap: wrap;
+  padding: var(--t-space-1) 12px;
+}
+
+.warn-agent .warn-row-name {
+  flex-basis: calc(100% - 32px);
+  white-space: normal;
+}
+
+.warn-agent .warn-row-value {
+  padding-left: var(--t-space-3);
+}
+
+.warn-agent .warn-row-detail {
+  padding-left: 12px;
+}
+
+.warn-agent .warn-row-detail dl {
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+/* The question's bubble, as picked: a smaller corner and a lighter ground than the panel on the item page. */
+.warn-agent .iask-talk .iask-me {
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+}

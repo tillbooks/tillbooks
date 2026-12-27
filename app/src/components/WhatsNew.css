@@ -319,11 +319,6 @@
   max-width: calc(100vw - 2 * var(--t-space-1));
 }
 
-/* The cog reads pressed while its menu is open. */
-.update-gear .btn[aria-expanded='true'] {
-  background: var(--t-bg-soft);
-}
-
 .update-gear-entry {
   display: contents;
 }
@@ -397,4 +392,41 @@
 
 .update-switch[data-on]::after {
   left: 18px;
+}
+
+/* O01 §2d: a row of the version dialog that leads somewhere (the known error's report, the e-mail form on the website). */
+.version-row {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  width: 100%;
+  min-height: var(--t-control-h);
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--t-border);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.version-row:hover {
+  background: var(--t-bg-soft);
+}
+
+.version-row > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.version-row > svg:last-child {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+}
+
+.version-nowarn {
+  margin: 0;
+  color: var(--t-text-dim);
 }

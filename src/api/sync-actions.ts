@@ -29,6 +29,7 @@ import {
   syncStreamStatus,
 } from '../core/sync/index.js';
 import type { ActionKind } from './actionKind.js';
+import { SYNC_CURSOR } from './nested-schemas.js';
 
 export interface SyncActionHelpers {
   ctxAction(
@@ -50,7 +51,6 @@ export const SYNC_READ = 'sync.read';
 
 export function syncActions(h: SyncActionHelpers): readonly ActionDef[] {
   const { ctxAction, ctxSchema, STR, INT } = h;
-  const CURSOR = { type: 'object' } as const;
 
   return [
     ctxAction(
@@ -78,7 +78,7 @@ export function syncActions(h: SyncActionHelpers): readonly ActionDef[] {
       'sync_stream_read',
       'read',
       'Read the append-only publish stream from a consumer-held cursor {seq, epoch}, up to limit events, with the current headSeq so you know your lag. At-least-once: a re-read from the same cursor is always safe. A cursor beyond the head is invalid_cursor; a cursor from a superseded epoch (after a restore) is cursor_reset_required. Requires publishing to be on and the sync.read capability.',
-      ctxSchema({ cursor: CURSOR, limit: INT, contractVersion: STR }),
+      ctxSchema({ cursor: SYNC_CURSOR, limit: INT, contractVersion: STR }),
       (ctx, input) => readSyncStream(ctx, input as never),
     ),
     ctxAction(
@@ -92,7 +92,7 @@ export function syncActions(h: SyncActionHelpers): readonly ActionDef[] {
       'sync_stream_status',
       'read',
       'The monitoring read: whether publishing is on, the stream head and epoch, and (when you pass your cursor) the lag = head - cursor.seq. Operational metadata only, no tenant rows. Requires the sync.read capability.',
-      ctxSchema({ cursor: { type: 'object' } }),
+      ctxSchema({ cursor: SYNC_CURSOR }),
       (ctx, input) => syncStreamStatus(ctx, input as never),
     ),
   ];

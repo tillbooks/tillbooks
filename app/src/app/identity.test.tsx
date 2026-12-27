@@ -190,6 +190,15 @@ describe('M01 IdentityGate: which face a request meets', () => {
     expect(screen.getByText(/stranger@x\.ch/)).toBeInTheDocument();
   });
 
+  it('D278 V1: renders the paused page, not the ledger, for a member who is paused or whose last day passed', () => {
+    const { unmount } = withCaps(<IdentityGate>{surface}</IdentityGate>, whoami({ suspended: true, capabilities: [] }));
+    expect(screen.queryByTestId('surface')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Dein Zugang ist pausiert' })).toBeInTheDocument();
+    unmount();
+    withCaps(<IdentityGate>{surface}</IdentityGate>, whoami({ expired: true, capabilities: [] }));
+    expect(screen.getByRole('heading', { name: 'Dein Zugang ist abgelaufen' })).toBeInTheDocument();
+  });
+
   it('renders the sign-in-required page for served mode with no subject (the 401-shape)', () => {
     withCaps(<IdentityGate>{surface}</IdentityGate>, whoami({ isMember: false, subject: null }));
     expect(screen.queryByTestId('surface')).toBeNull();

@@ -11,7 +11,7 @@
  *   - a `?focus=` deep link marks its row current without ticking it;
  *   - the create key is one per act: a retry of the same act reuses it, a changed selection does not.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
@@ -24,6 +24,12 @@ import { WorkspaceProvider, useWorkspace } from '../../app/workspace';
 import { installMemoryStorage } from '../../lib/test-support';
 import { CapabilitiesContext, CAP, type Capabilities } from '../../lib/capabilities';
 import CreditorPayments from './index';
+
+// Pin the clock (Date only, so timers and waitFor still run): the surface reads the LOCAL day and a UTC-derived
+// expectation disagreed with it in the first hour after local midnight.
+vi.useFakeTimers({ toFake: ['Date'] });
+vi.setSystemTime(new Date(2026, 11, 17, 12, 0, 0));
+
 
 const ok = (body: Record<string, unknown>): RestResponse => ({ status: 200, body: { ok: true, ...body } });
 
@@ -144,7 +150,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => '2026-12-17';
 const box = (name: RegExp) => screen.getByRole('checkbox', { name });
 const generateButton = () => screen.getByRole('button', { name: 'pain.001 generieren' });
 
@@ -210,7 +216,7 @@ describe('CreditorPayments: the run holds exactly the ticked ids (payload pinned
     await user.click(box(/Druckerei Probe/));
     await waitFor(() => expect(generateButton()).toBeEnabled());
     await user.click(generateButton());
-    await screen.findByText('Datei ist gültig');
+    await screen.findByText('Noch nicht bezahlt');
 
     const [create] = t.of('create_payment_batch');
     // The exact payload develop (8ddafb92) sends for the same ticked set: same verb, same five
@@ -236,7 +242,7 @@ describe('CreditorPayments: the run holds exactly the ticked ids (payload pinned
     await user.click(screen.getByRole('button', { name: 'Fällige auswählen' }));
     await waitFor(() => expect(generateButton()).toBeEnabled());
     await user.click(generateButton());
-    await screen.findByText('Datei ist gültig');
+    await screen.findByText('Noch nicht bezahlt');
     expect(t.of('create_payment_batch')[0].input.itemIds).toEqual(['vb_due']);
   });
 });
@@ -282,7 +288,7 @@ describe('CreditorPayments: a workspace switch', () => {
     await waitFor(() => expect(t.of('generate_pain001')).toHaveLength(1));
     expect(t.of('generate_pain001')[0].input.workspaceId).toBe('ws_a');
     // ...and nothing of it shows under ws_b.
-    expect(screen.queryByText('Datei ist gültig')).toBeNull();
+    expect(screen.queryByText('Noch nicht bezahlt')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByText('Anderer Mandant AG')).toBeTruthy();
     expectNothingChosen();
@@ -386,7 +392,7 @@ describe('CreditorPayments: the create key is one per act', () => {
     await user.click(box(/Druckerei Probe/));
     fail = false;
     await user.click(generateButton());
-    await screen.findByText('Datei ist gültig');
+    await screen.findByText('Noch nicht bezahlt');
     const third = t.of('create_payment_batch')[2];
     expect(third.input.itemIds).toEqual(['vb_later', 'vb_latest']);
     expect(third.input.idempotencyKey).not.toBe(first.input.idempotencyKey);
@@ -435,7 +441,7 @@ describe('CreditorPayments: a stale batch is never replayed', () => {
     dead.add('pbatch_1');
 
     await user.click(generateButton());
-    await screen.findByText('Datei ist gültig');
+    await screen.findByText('Noch nicht bezahlt');
     const creates = t.of('create_payment_batch');
     const generates = t.of('generate_pain001');
     // The retry first replays the act (same key, the same dead pbatch_1), sees it refused, and then
@@ -460,7 +466,7 @@ describe('CreditorPayments: a stale batch is never replayed', () => {
     await user.click(box(/Rösterei Probe/));
     await waitFor(() => expect(generateButton()).toBeEnabled());
     await user.click(generateButton());
-    await screen.findByText('Datei ist gültig');
+    await screen.findByText('Noch nicht bezahlt');
     expect(t.of('generate_pain001').map((g) => g.input.batchId)).toEqual(['pbatch_1', 'pbatch_2']);
   });
 
@@ -475,19 +481,20 @@ describe('CreditorPayments: a stale batch is never replayed', () => {
     await screen.findByRole('alert');
     expect(t.of('create_payment_batch')).toHaveLength(2);
     expect(t.of('generate_pain001')).toHaveLength(2);
-    expect(screen.queryByText('Datei ist gültig')).toBeNull();
+    expect(screen.queryByText('Noch nicht bezahlt')).toBeNull();
     // The refusal is said in words, with the way forward (a next click is a fresh run).
     expect(screen.getByRole('alert')).toHaveTextContent('Der Zahlungslauf wurde inzwischen verworfen.');
   });
 
-  // Two mechanisms hold this: Mark-paid clears the ticks (the question changes, so the act ends) and
-  // a completed act retires its key. The second is defence in depth; this case pins the outcome.
+  // Two mechanisms hold this: a made run takes its own bills out of the ticks (the question changes, so the act
+  // ends) and a completed act retires its key. The second is defence in depth; this case pins the outcome.
   it('the same question asked again after the run is paid is a new act with a new key', async () => {
     const user = userEvent.setup();
-    const t = engine((batchId) => ({ ...GENERATED, body: { ...GENERATED.body, batchId, batch: { ...BATCH_GENERATED, id: batchId } } }) as RestResponse);
+    const bills = [{ id: 'pbi_1', vendorBillId: LATER.billId, vendorId: LATER.vendorId, vendorName: LATER.vendorName, amountMinor: LATER.amountMinor, currency: 'CHF' }];
+    const t = engine((batchId) => ({ ...GENERATED, body: { ...GENERATED.body, batchId, batch: { ...BATCH_GENERATED, id: batchId, items: bills } } }) as RestResponse);
     const paid = recording(({ action, input }) =>
       action === 'mark_batch_paid'
-        ? ok({ batchId: input.batchId, paymentIds: ['pay_1'], batch: { ...BATCH_GENERATED, id: input.batchId, status: 'paid' } })
+        ? ok({ batchId: input.batchId, paymentIds: ['pay_1'], batch: { ...BATCH_GENERATED, id: input.batchId, status: 'paid', items: bills } })
         : undefined,
     );
     // Chain: mark_batch_paid from the second recorder, everything else from the engine model.
@@ -497,17 +504,19 @@ describe('CreditorPayments: a stale batch is never replayed', () => {
     await user.click(box(/Rösterei Probe/));
     await waitFor(() => expect(generateButton()).toBeEnabled());
     await user.click(generateButton());
-    await screen.findByText('Datei ist gültig');
+    await screen.findByText('Noch nicht bezahlt');
     await user.click(screen.getByRole('button', { name: 'Als bezahlt markieren' }));
     await user.click(screen.getByRole('checkbox', { name: /bestätige/ }));
     await user.click(screen.getByRole('button', { name: 'Bestätigen' }));
-    await user.click(await screen.findByRole('button', { name: 'Neuer Zahlungslauf' }));
+    expect(await screen.findByText(/^Bezahlt am /)).toBeInTheDocument();
     // The model's list still answers the same bill (e.g. the payment was reversed): the same tick,
     // account and date is a NEW act, so it never replays the paid run.
     await user.click(await screen.findByRole('checkbox', { name: /Rösterei Probe/ }));
     await waitFor(() => expect(generateButton()).toBeEnabled());
     await user.click(generateButton());
-    await screen.findByText('Datei ist gültig');
+    await waitFor(() => expect(t.of('generate_pain001')).toHaveLength(2));
+    // The new run's line takes the place of the paid one.
+    await waitFor(() => expect(screen.queryByText(/^Bezahlt am /)).toBeNull());
     const creates = t.of('create_payment_batch');
     expect(creates).toHaveLength(2);
     expect(creates[1].input.idempotencyKey).not.toBe(creates[0].input.idempotencyKey);
@@ -564,5 +573,22 @@ describe('CreditorPayments: reads in one mount, and the base currency (critic te
     await screen.findByText('Rösterei Probe');
     await waitFor(() => expect(screen.getByLabelText('Belastungskonto')).toHaveTextContent('Euro-Konto'));
     expectNothingChosen();
+  });
+});
+
+describe('the proposal under a filter of a head', () => {
+  beforeEach(() => installMemoryStorage());
+
+  it('names the due bills the filter hides with their sum, and another company does not inherit the filter', async () => {
+    const user = userEvent.setup();
+    mount(recording().transport);
+    await screen.findByText('Stadtwerke Probe');
+    expect(screen.queryByText(/Von einem Spaltenfilter ausgeblendet/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Filter Betrag' }));
+    await user.type(within(screen.getByRole('group', { name: 'Filter Betrag' })).getByRole('textbox'), '<60{Enter}');
+    await waitFor(() => expect(screen.queryByText('Stadtwerke Probe')).toBeNull());
+    expect(screen.getByRole('list', { name: 'Nicht im Vorschlag:' })).toHaveTextContent('CHF 480.00 Von einem Spaltenfilter ausgeblendet');
+    act(() => switchTo('ws_b'));
+    expect(await screen.findByText('Anderer Mandant AG')).toBeInTheDocument();
   });
 });

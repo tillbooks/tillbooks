@@ -152,7 +152,10 @@ export function nextOccurrenceAfter(
   current: string,
   shape: SeriesShape = {},
 ): string | undefined {
-  for (let n = 0; n <= MAX_OCCURRENCE_STEPS; n += 1) {
+  // A step of a fixed number of days leads straight to `current`; from there the walk is the same, up to the same bound.
+  const days = interval === 'custom' ? (customDays ?? 1) : interval === 'weekly' ? 7 * (typeof shape.count === 'number' && shape.count >= 1 ? shape.count : 1) : 0;
+  const since = days >= 1 ? Math.floor((Date.parse(current) - Date.parse(anchor)) / 86_400_000 / days) : 0;
+  for (let n = since > 0 ? since : 0; n <= MAX_OCCURRENCE_STEPS; n += 1) {
     const at = occurrenceAt(anchor, interval, customDays, n, shape);
     if (at > current) return at;
   }

@@ -64,6 +64,7 @@ function renderDialog(
   alreadyCreditedNetMinor = 0,
   onClose = () => {},
   priorCreditNoteIds: readonly string[] = [],
+  order: { number: string | null } | null = null,
 ) {
   const client = new TillClient(fakeTransport(canned));
   return render(
@@ -76,6 +77,7 @@ function renderDialog(
               lines={LINES}
               alreadyCreditedNetMinor={alreadyCreditedNetMinor}
               priorCreditNoteIds={priorCreditNoteIds}
+              order={order}
               onClose={onClose}
             />
           </MemoryRouter>
@@ -84,6 +86,46 @@ function renderDialog(
     </TillClientProvider>,
   );
 }
+
+describe('CreditNoteDialog on an invoice of an order (US-D03.54)', () => {
+  const ORDER = { number: 'AU-2026-0004' };
+  const draft = () => vi.fn<CannedHandler>(() => ok({ document: { id: 'doc_cn', type: 'credit_note', status: 'draft' } }));
+
+  it('shows the preset of the company and sends what the person chose', async () => {
+    const create = draft();
+    renderDialog({ create_credit_note: create, settings_get: ok({ setting: { key: 'sales_orders.credit_effect', value: 'none' } }) }, 0, () => {}, [], ORDER);
+    const box = screen.getByRole('combobox', { name: 'Was gilt für den Auftrag AU-2026-0004?' });
+    expect(await screen.findByText('Bleibt verrechnet')).toBeInTheDocument();
+    await userEvent.click(box);
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Bleibt verrechnet', 'Nochmals verrechnen', 'Ware ist zurück']);
+    await userEvent.click(screen.getByRole('option', { name: 'Nochmals verrechnen' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Entwurf erstellen' }));
+    expect(create.mock.calls[0]![0].orderEffect).toBe('bill_again');
+  });
+
+  it('waits for a choice under «ask», and an amount asks nothing', async () => {
+    const create = draft();
+    renderDialog({ create_credit_note: create, vat_preview: ok({ grossMinor: 1 }), settings_get: ok({ setting: { key: 'sales_orders.credit_effect', value: 'ask' } }) }, 0, () => {}, [], ORDER);
+    expect(screen.getByRole('combobox', { name: /^Was gilt für den Auftrag .+\?$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Entwurf erstellen' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('button', { name: 'Entwurf erstellen' })).toHaveAccessibleDescription('Zuerst wählen, was für den Auftrag gilt');
+    await userEvent.click(screen.getByRole('radio', { name: 'Ein Betrag (netto)' }));
+    expect(screen.queryByRole('combobox')).toBeNull();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Betrag in CHF (netto)' }), '10');
+    await userEvent.click(screen.getByRole('button', { name: 'Entwurf erstellen' }));
+    expect(create.mock.calls[0]![0]).not.toHaveProperty('orderEffect');
+  });
+
+  it('says how much can have come back', async () => {
+    renderDialog(
+      { create_credit_note: { status: 200, body: { ok: false, error: 'exceeds_delivered', maxQuantityMilli: 3000 } }, settings_get: ok({ setting: { key: 'sales_orders.credit_effect', value: 'goods_back' } }) },
+      0, () => {}, [], ORDER,
+    );
+    expect(await screen.findByText('Ware ist zurück')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Entwurf erstellen' }));
+    expect(await screen.findByText(/höchstens die Menge 3\./)).toBeInTheDocument();
+  });
+});
 
 describe('CreditNoteDialog (A13 §6)', () => {
   it('full arm sends mode full, and no lines or amount', async () => {
@@ -176,7 +218,8 @@ describe('CreditNoteDialog (A13 §6)', () => {
     await userEvent.click(screen.getByRole('radio', { name: 'Ein Betrag (netto)' }));
     await userEvent.type(screen.getByRole('textbox', { name: 'Betrag in CHF (netto)' }), '700');
     expect(screen.getByRole('alert')).toHaveTextContent('höchstens CHF 600.00');
-    expect(screen.getByRole('button', { name: 'Entwurf erstellen' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Entwurf erstellen' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('button', { name: 'Entwurf erstellen' })).toHaveAccessibleDescription(/höchstens CHF 600.00/);
     expect(createSpy).not.toHaveBeenCalled();
   });
 });

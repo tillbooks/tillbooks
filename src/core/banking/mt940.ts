@@ -52,6 +52,7 @@ import type { Result } from '../result.js';
 import type { CamtCreditDebit, ParsedBankStatement, ParsedCamtEntry, SkippedCamtEntry } from './camt.js';
 import { deriveFacts, emptyFacts, parseDecimal, swissAmountToMinor } from './statementFacts.js';
 import type { ChargeRecordFact, ParsedLineFacts } from './statementFacts.js';
+import { fixedPattern } from '../text/pattern.js';
 
 /** One MT940 statement: the shared shape plus the raw `:25:` the importer checks the account against. */
 export interface ParsedMt940Statement extends ParsedBankStatement {
@@ -301,7 +302,7 @@ const SEPA_KEYWORDS = ['EREF', 'KREF', 'MREF', 'CRED', 'DEBT', 'SVWZ', 'ABWA', '
 /** The SEPA keyword values inside a German purpose text (`EREF+...SVWZ+...`). */
 function sepaParts(purpose: string): Map<string, string> {
   const out = new Map<string, string>();
-  const re = new RegExp(`(${SEPA_KEYWORDS.join('|')})\\+`, 'g');
+  const re = fixedPattern(`(${SEPA_KEYWORDS.join('|')})\\+`, 'g');
   const hits: { key: string; at: number; end: number }[] = [];
   let m: RegExpExecArray | null;
   while ((m = re.exec(purpose)) !== null) hits.push({ key: m[1] as string, at: m.index, end: m.index + m[0].length });

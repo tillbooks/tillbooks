@@ -381,7 +381,7 @@ test('MCP: an AGENT calling list_journal through the registry gets the same curr
 
   // The GUI is one client of this verb, not the reason the field exists (MCP-first). An agent
   // reading the journal must be able to denominate the totals it reads without a second call.
-  const res = okOf(defined(getAction('list_journal'), "the 'list_journal' action").run(ctx, { workspaceId }), 'list_journal');
+  const res = okOf(defined(getAction('list_journal'), "the 'list_journal' action").run(/** @type {any} */ (ctx), { workspaceId }), 'list_journal');
   const row = obj(
     objs(res.entries, 'list_journal.entries').find((e) => e.id === entryId),
     'the entry list_journal reports',

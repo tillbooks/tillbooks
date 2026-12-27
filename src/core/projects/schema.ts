@@ -80,6 +80,8 @@ ON project_phase (workspace_id, project_id, sort);
 export const PROJECT_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
   { table: 'project', column: 'billing_method', ddl: 'billing_method TEXT' },
   { table: 'project', column: 'fixed_fee_minor', ddl: 'fixed_fee_minor INTEGER' },
+  // US-B00.15 (projekte-2): the Kostendach of a project billed by the hour, net, in its currency; NULL is none.
+  { table: 'project', column: 'ceiling_minor', ddl: 'ceiling_minor INTEGER' },
   { table: 'project', column: 'kind', ddl: 'kind TEXT' },
   { table: 'project', column: 'budget_minutes', ddl: 'budget_minutes INTEGER' },
   { table: 'project', column: 'manager_user_id', ddl: 'manager_user_id TEXT' },
@@ -126,4 +128,75 @@ CREATE TRIGGER IF NOT EXISTS project_reopen_log_no_update BEFORE UPDATE ON proje
 BEGIN SELECT RAISE(ABORT, 'project_reopen_log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS project_reopen_log_no_delete BEFORE DELETE ON project_reopen_log
 BEGIN SELECT RAISE(ABORT, 'project_reopen_log is append-only'); END;
+-- US-B00.13 (M-P3): what a project's budget was and what it became, one row per change (JSON {field:[from,to]}).
+-- Append-only; it goes only with a draft project that is deleted as a whole.
+CREATE TABLE IF NOT EXISTS project_budget_change (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL REFERENCES workspace(id),
+  project_id    TEXT NOT NULL REFERENCES project(id),
+  changes       TEXT NOT NULL,
+  actor         TEXT NOT NULL,
+  at            TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_budget_change_by_project ON project_budget_change (workspace_id, project_id, at);
+CREATE TRIGGER IF NOT EXISTS project_budget_change_no_update BEFORE UPDATE ON project_budget_change
+BEGIN SELECT RAISE(ABORT, 'project_budget_change is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS project_budget_change_no_delete BEFORE DELETE ON project_budget_change
+WHEN EXISTS (SELECT 1 FROM project p WHERE p.id = OLD.project_id AND p.status <> 'draft')
+BEGIN SELECT RAISE(ABORT, 'project_budget_change is append-only'); END;
+-- US-B00.14 (projekte-3): extra work agreed later, beside the first budget. A row is never edited: it is taken back
+-- once, with a reason, and stays. Amount net in the project's currency. It goes only with a deleted draft project.
+CREATE TABLE IF NOT EXISTS project_addition (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  project_id       TEXT NOT NULL REFERENCES project(id),
+  phase_id         TEXT REFERENCES project_phase(id),
+  title            TEXT NOT NULL,
+  reason           TEXT,
+  agreed_on        TEXT NOT NULL,
+  amount_minor     INTEGER NOT NULL,
+  minutes          INTEGER NOT NULL,
+  raises_ceiling   INTEGER NOT NULL,
+  document_id      TEXT,
+  created_at       TEXT NOT NULL,
+  created_by       TEXT NOT NULL,
+  withdrawn_at     TEXT,
+  withdrawn_by     TEXT,
+  withdrawn_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS project_addition_by_project ON project_addition (workspace_id, project_id, agreed_on);
+CREATE TRIGGER IF NOT EXISTS project_addition_only_withdrawn BEFORE UPDATE ON project_addition
+WHEN OLD.withdrawn_at IS NOT NULL OR NEW.withdrawn_at IS NULL
+  OR NEW.id IS NOT OLD.id OR NEW.workspace_id IS NOT OLD.workspace_id OR NEW.project_id IS NOT OLD.project_id OR NEW.phase_id IS NOT OLD.phase_id
+  OR NEW.title IS NOT OLD.title OR NEW.reason IS NOT OLD.reason OR NEW.agreed_on IS NOT OLD.agreed_on OR NEW.amount_minor IS NOT OLD.amount_minor
+  OR NEW.minutes IS NOT OLD.minutes OR NEW.raises_ceiling IS NOT OLD.raises_ceiling OR NEW.document_id IS NOT OLD.document_id
+  OR NEW.created_at IS NOT OLD.created_at OR NEW.created_by IS NOT OLD.created_by
+BEGIN SELECT RAISE(ABORT, 'project_addition is only taken back, never edited'); END;
+CREATE TRIGGER IF NOT EXISTS project_addition_no_delete BEFORE DELETE ON project_addition
+WHEN EXISTS (SELECT 1 FROM project p WHERE p.id = OLD.project_id AND p.status <> 'draft')
+BEGIN SELECT RAISE(ABORT, 'project_addition is append-only'); END;
+
+-- US-B00.16: what is still to come on a project or a phase, said on one day. The newest counts, none is edited.
+CREATE TABLE IF NOT EXISTS project_estimate (
+  id                TEXT PRIMARY KEY,
+  workspace_id      TEXT NOT NULL REFERENCES workspace(id),
+  project_id        TEXT NOT NULL REFERENCES project(id),
+  phase_id          TEXT REFERENCES project_phase(id),
+  estimated_on      TEXT NOT NULL,
+  minutes           INTEGER,
+  hourly_minor      INTEGER,
+  cost_minor        INTEGER,
+  -- The cost beside the time that stood on the project when cost_minor was typed.
+  other_then_minor  INTEGER,
+  note              TEXT,
+  cleared           INTEGER NOT NULL,
+  created_at        TEXT NOT NULL,
+  created_by        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_estimate_by_project ON project_estimate (workspace_id, project_id, estimated_on);
+CREATE TRIGGER IF NOT EXISTS project_estimate_no_update BEFORE UPDATE ON project_estimate
+BEGIN SELECT RAISE(ABORT, 'project_estimate is never edited, a newer one counts'); END;
+CREATE TRIGGER IF NOT EXISTS project_estimate_no_delete BEFORE DELETE ON project_estimate
+WHEN EXISTS (SELECT 1 FROM project p WHERE p.id = OLD.project_id AND p.status <> 'draft')
+BEGIN SELECT RAISE(ABORT, 'project_estimate is append-only'); END;
 `;

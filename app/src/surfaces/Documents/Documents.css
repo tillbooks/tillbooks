@@ -8,7 +8,6 @@
  * and never wraps (`.t-money`, K-18).
  */
 
-.documents,
 .documents-editor,
 .documents-detail {
   display: flex;
@@ -16,12 +15,12 @@
   gap: var(--t-space-3);
 }
 
-/* The Tabs panel: the notices and the list keep the surface's own vertical rhythm under the tab row. */
+/* The list, with the rhythm of the offers' list (`.quotes`): one and the same list. */
+.documents,
 .documents-panel {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
-  padding-top: var(--t-space-2);
 }
 
 /* The list header and the detail head are the shared SurfaceHeader now; only the editor keeps its
@@ -72,6 +71,21 @@
 /* The base-currency total under a foreign row's transaction total. A step dimmer, because it is the
    secondary reading of the same money, and never the brand accent: the accent belongs to actions.
    --t-text-dim measures 6.41:1 light / 7.72:1 dark on the panel ground, clear of the 4.5:1 floor. */
+/* A number is one word, beside a sum that says «netto». */
+/* A draft has no number: the word for that is no name. */
+.documents-number--none {
+  color: var(--t-text-dim);
+  font-weight: 400;
+}
+
+.documents-number {
+  white-space: nowrap;
+}
+/* A sum before the VAT is on it (a draft, a quote) says so beside the amount. */
+.documents-net {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
 .documents-base-total {
   display: block;
   font-size: var(--t-font-sm);
@@ -144,12 +158,13 @@
 /* Two weights, because a currency choice produces two different KINDS of news (A11 §7):
    `--warn` is a REFUSAL (no admissible rate, the invoice cannot be issued) and keeps `--t-danger`;
    `--consequence` is a CONSEQUENCE (a USD invoice simply carries no Swiss payment part) and keeps the
-   bar but not the alarm colour, which DESIGN.md spends only on attention. */
+   soft ground but not the alarm colour, which DESIGN.md spends only on attention. */
 .documents-currency-warn,
 .documents-currency-consequence {
   margin: 0;
   padding: var(--t-space-1) var(--t-space-2);
-  border-left: 2px solid var(--t-danger);
+  border-radius: var(--t-radius-md);
+  background: var(--t-danger-soft);
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
   color: var(--t-text);
@@ -158,7 +173,7 @@
   gap: var(--t-space-0-5);
 }
 .documents-currency-consequence {
-  border-left-color: var(--t-border-strong);
+  background: var(--t-bg-soft);
 }
 .documents-currency-warn p,
 .documents-currency-consequence p {
@@ -330,6 +345,10 @@
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
 }
+/* Where it came from stands over the steps, one gap away as they are from each other. */
+.documents-timeline > .provenance {
+  margin-bottom: var(--t-space-1);
+}
 .documents-timeline-list {
   list-style: none;
   margin: 0;
@@ -342,8 +361,6 @@
   display: flex;
   justify-content: space-between;
   gap: var(--t-space-2);
-  border-left: 2px solid var(--t-border-strong);
-  padding-left: var(--t-space-2);
 }
 .documents-timeline-status {
   font-weight: 600;
@@ -375,14 +392,15 @@
 .documents-confirm-body p {
   margin: 0;
 }
-/* What the invoice will LOSE, stated inside the confirmation (A11-G11): the neutral consequence bar,
+/* What the invoice will LOSE, stated inside the confirmation (A11-G11): the neutral soft ground,
    not the error colour, because the issue proceeds either way. */
 .documents-confirm-consequence {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-0-5);
   padding: var(--t-space-1) var(--t-space-2);
-  border-left: 2px solid var(--t-border-strong);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
   color: var(--t-text);
 }
 .documents-confirm-consequence ul {
@@ -398,13 +416,6 @@
 }
 
 /* --- D34 truncation notice: quiet, informative, never colour-alone --------------------------- */
-.documents-truncated {
-  margin: 0;
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-text-dim);
-}
-
 /* --- A11: invoice terms, QR panel, PDF overlay, send dialog ---------------------------------- */
 
 .invoice-terms,
@@ -687,3 +698,7 @@
   flex: 0 0 auto;
   color: var(--t-warn);
 }
+
+/* the reason an invoice is issued with although it differs from its order or quote */
+.issue-reason { display: grid; gap: 4px; margin-top: 8px; font-size: var(--t-font-sm); }
+.issue-reason .field { width: 100%; box-sizing: border-box; }

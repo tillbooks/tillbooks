@@ -214,7 +214,7 @@ describe('D260: the Einstellungen by topic', () => {
     expect(within(results).getByRole('heading', { level: 2 })).toHaveTextContent('Bank und Zahlungen › Bankzeilen');
     expect(rowOf('bank.fx_mode')).not.toBeNull();
     expect(rowOf('bank.row_approve')).toBeNull();
-    expect(rowOf('bank.fx_mode')!.querySelector('mark.settings-mark')).toHaveTextContent('Kartenzahlungen');
+    expect(rowOf('bank.fx_mode')!.querySelector('mark.word-mark')).toHaveTextContent('Kartenzahlungen');
     // Fix round: the page title is "Suche" with the count in the head, and no topic stays lit while filtering.
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Suche');
     expect(document.querySelector('.settings-hit-count')).toHaveTextContent('1 Treffer');

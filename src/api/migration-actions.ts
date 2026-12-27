@@ -33,6 +33,7 @@ import {
   closePlan,
 } from '../core/migration/index.js';
 import type { ActionKind } from './actionKind.js';
+import { SCOPE_CLASSES } from './nested-schemas.js';
 
 export interface MigrationActionHelpers {
   ctxAction(
@@ -55,7 +56,6 @@ function as<T>(input: ActionInput): T {
 export function migrationActions(h: MigrationActionHelpers): readonly ActionDef[] {
   const { ctxAction, ctxSchema, STR } = h;
   const STR_LIST = { type: 'array', items: STR } as const;
-  const CLASSES = { type: 'array' } as const;
   const BOOL = { type: 'boolean' } as const;
   // K-15: the discover override. Every field is optional; the engine validates each against its own
   // single-source vocab (the adapter registry, the encoding set, the delimiter names) and refuses a
@@ -88,7 +88,7 @@ export function migrationActions(h: MigrationActionHelpers): readonly ActionDef[
       'migration_set_scope',
       'write:correctable:internal',
       'Scope a plan per data class, one step per included class. Defaults come from discovery; a class outside first scope is returned in unavailable[] with its owning spec named, never silently absent. Excluding a class removes its step, so it can never import by accident.',
-      ctxSchema({ planId: STR, classes: CLASSES, idempotencyKey: STR }, ['planId', 'classes', 'idempotencyKey']),
+      ctxSchema({ planId: STR, classes: SCOPE_CLASSES, idempotencyKey: STR }, ['planId', 'classes', 'idempotencyKey']),
       (ctx, input) => setScope(ctx, as(input)),
     ),
     ctxAction(
@@ -129,14 +129,14 @@ export function migrationActions(h: MigrationActionHelpers): readonly ActionDef[
     ctxAction(
       'migration_record_approval',
       'write:correctable:statutory',
-      'Bind a human approval to a check result: a row for exactly (stepId, checkHash). Every return of the step to the mapped state voids it, so an agent cannot commit the import after a human approved a different result.',
+      'Bind a human approval to a check result: a row for exactly (stepId, checkHash). Every return of the step to the mapped state voids it, so an agent cannot commit the import after a human approved a different result. A person records it: an agent seat is refused person_only, also on the owner\'s word or under the dial (D284).',
       ctxSchema({ planId: STR, stepId: STR, checkHash: STR, idempotencyKey: STR }, ['planId', 'stepId', 'checkHash', 'idempotencyKey']),
       (ctx, input) => recordApproval(ctx, as(input)),
     ),
     ctxAction(
       'migration_rollback_step',
       'write:correctable:books',
-      'Reverse a committed step through A02 reversing entries and archive master rows through their owning verbs. Never a delete: posted entries are append-only. The step returns to the mapped state and the approval is voided. When the opening reversal is refused (a locked period), the rollback refuses with that reason and the step stays committed. After any commit this verb requires commit_migration.',
+      'Reverse a committed step through A02 reversing entries and archive master rows through their owning verbs. Never a delete: posted entries are append-only. The step returns to the mapped state and the approval is voided. An opening goes back on its own day; where that day is locked and today lies in the same business year it goes back today and reversedLate names both days. When the opening reversal is refused (a locked period), the rollback refuses with that reason and the step stays committed. After any commit this verb requires commit_migration.',
       ctxSchema({ planId: STR, stepId: STR, confirmed: BOOL, idempotencyKey: STR }, ['planId', 'stepId', 'idempotencyKey']),
       (ctx, input) => rollbackStep(ctx, as(input)),
     ),

@@ -469,6 +469,12 @@ describe('D175: ☆ on a split saves a Buchungsregel (story 1, 1e, 1f)', () => {
     await userEvent.clear(askLabel);
     await userEvent.type(askLabel, 'Bruttoumsatz');
     expect(save).toBeEnabled();
+    // Listened for before the click: the line leaves after six seconds, and on a loaded machine the click returns later than that.
+    let said = false;
+    const watch = new MutationObserver(() => {
+      said ||= screen.queryByText('Buchungsregel «Seeblick Akademie AG» gespeichert.') !== null;
+    });
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
     await userEvent.click(save);
     await waitFor(() => expect(calls.some((c) => c.action === 'set_bank_standard')).toBe(true));
     const sent = calls.find((c) => c.action === 'set_bank_standard')?.input ?? {};
@@ -484,7 +490,8 @@ describe('D175: ☆ on a split saves a Buchungsregel (story 1, 1e, 1f)', () => {
     });
     expect(sent.viaAccountId).toBeUndefined();
     expect(typeof sent.idempotencyKey).toBe('string');
-    expect(await screen.findByText('Buchungsregel «Seeblick Akademie AG» gespeichert.')).toBeInTheDocument();
+    await waitFor(() => expect(said).toBe(true));
+    watch.disconnect();
     // Saving a rule books nothing (D139).
     expect(calls.some((c) => c.action === 'book_bank_line' || c.action === 'approve_drafted_action')).toBe(false);
   });

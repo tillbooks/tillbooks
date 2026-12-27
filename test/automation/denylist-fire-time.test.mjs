@@ -301,7 +301,7 @@ test('generation 6: a stored rule naming a denied verb is DISABLED on open, with
       workspaceId,
       name: 'Jahr abschliessen',
       trigger: { event: 'contact.created' },
-      action: { tool: 'contacts_tag', inputTemplate: {} },
+      action: { tool: 'contacts_tag', inputTemplate: { contactId: 'y', segments: ['b'] } },
       idempotencyKey: 'mig-denied',
     });
     assert.equal(denied.ok, true);

@@ -135,6 +135,8 @@ const SEAT_CLIENT_ID = 'tillbooks-seat';
 /** The seat a modern request runs under, resolved by this door before the SDK sees the request. */
 interface ModernSeat {
   pinnedActor: string;
+  /** The request carried this host's Studio key and is no served one (`buildMcpServer`). */
+  holdsStudioKey?: boolean;
   served?: ServedIdentity;
 }
 
@@ -231,7 +233,7 @@ export function createMcpHttpHandler(deps: ApiDeps, opts: McpHttpOptions = {}): 
             deps,
             seat.served !== undefined
               ? { servedIdentity: seat.served, pinnedActor: seat.pinnedActor, connectionless: true, profile }
-              : { pinnedActor: seat.pinnedActor, connectionless: true, profile },
+              : { pinnedActor: seat.pinnedActor, holdsStudioKey: seat.holdsStudioKey === true, connectionless: true, profile },
           );
         },
         { legacy: 'reject' },
@@ -276,7 +278,7 @@ export function createMcpHttpHandler(deps: ApiDeps, opts: McpHttpOptions = {}): 
     // inside `buildMcpServer`, exactly as before.
     const pinnedActor = resolveSessionActor(undefined, key);
     const profile = profileFor(pinnedActor);
-    await buildMcpServer(deps, served !== undefined ? { servedIdentity: served, pinnedActor, profile } : { pinnedActor, profile }).connect(
+    await buildMcpServer(deps, served !== undefined ? { servedIdentity: served, pinnedActor, profile } : { pinnedActor, holdsStudioKey: key === 'valid', profile }).connect(
       transport as unknown as Transport,
     );
     await transport.handleRequest(req, res, parsedBody);
@@ -401,7 +403,7 @@ export function createMcpHttpHandler(deps: ApiDeps, opts: McpHttpOptions = {}): 
             return;
           }
           // The seat, from what THIS request carries: the served subject, else the Studio key.
-          const seat: ModernSeat = { pinnedActor: resolveSessionActor(undefined, key), ...(served !== null ? { served } : {}) };
+          const seat: ModernSeat = { pinnedActor: resolveSessionActor(undefined, key), ...(served !== null ? { served } : { holdsStudioKey: key === 'valid' }) };
           const authInfo: AuthInfo = { token: '', clientId: SEAT_CLIENT_ID, scopes: [], extra: { seat } };
           await modernFace().node({ ...nodeReq, auth: authInfo }, res, body);
           return;

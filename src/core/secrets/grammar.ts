@@ -35,6 +35,9 @@ export const SECRET_REF_MAX = 1024;
 // eslint-disable-next-line no-control-regex
 const FORBIDDEN = /[\u0000-\u001f\u007f;|&$`<>(){}[\]*?!"'\\^%=,]/;
 
+/** The Keychain service of the mailbox's password. Only the mail host reads it: no reference may name it, in any letter case. */
+export const MAIL_KEYCHAIN_SERVICE = 'till-mail';
+
 /** A Keychain service or account: no slash (the separator), no leading dash (never an option). */
 const KEYCHAIN_PART = /^[A-Za-z0-9._@+:-]{1,128}$/;
 /** A 1Password name: alphanumerics, `-`, `_`, `.` and inner spaces (their own syntax), at most 128. */
@@ -63,6 +66,7 @@ export function parseSecretRef(value: unknown): SecretRef | Err {
     const [service, account] = parts as [string, string];
     if (!KEYCHAIN_PART.test(service) || !KEYCHAIN_PART.test(account)) return bad('a Keychain service and account of 1 to 128 letters, digits and . _ @ + : -');
     if (service.startsWith('-') || account.startsWith('-')) return bad('a Keychain service or account never starts with a dash');
+    if (service.toLowerCase() === MAIL_KEYCHAIN_SERVICE) return bad('the password of the mailbox is never named by a reference');
     return { kind: 'keychain', service, account };
   }
   if (value.startsWith('op://')) {

@@ -13,6 +13,7 @@ import { TillClient, type RestResponse, type Transport } from '../../lib/client'
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import Deals from './index';
+import { PrefsProvider } from '../../lib/prefs';
 import de from './messages.de-CH.json';
 
 type Asked = Array<{ action: string; input: Record<string, unknown> }>;
@@ -85,7 +86,13 @@ function mount(deals: Record<string, unknown>[], extra: Canned = {}, over: Recor
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
           <MemoryRouter>
-            <Deals />
+            {'prefs_list' in canned ? (
+              <PrefsProvider>
+                <Deals />
+              </PrefsProvider>
+            ) : (
+              <Deals />
+            )}
           </MemoryRouter>
         </WorkspaceProvider>
       </I18nProvider>
@@ -197,5 +204,19 @@ describe('Deals W3, labels', () => {
     await userEvent.type(field, 'Messe, Bern');
     await userEvent.click(screen.getByRole('button', { name: de.deals.editor.save }));
     await waitFor(() => expect(asked.find((a) => a.action === 'deals_update')?.input.patch).toEqual({ labels: ['Messe', 'Bern'] }));
+  });
+});
+
+describe('Deals as a table', () => {
+  it('sorts by value and hides the columns deals.columns does not name', async () => {
+    mount([DEAL(), DEAL({ id: 'deal_2', title: 'Küche Bern', valueMinor: 90000 })], {
+      prefs_list: ok({ prefs: [{ key: 'deals.view', value: 'list', source: 'user' }, { key: 'deals.columns', value: ['contact', 'value'], source: 'user' }] }),
+    });
+    await screen.findByRole('table');
+    const titles = () => screen.getAllByRole('row').slice(1).map((row) => row.firstElementChild?.textContent);
+    expect(titles()).toEqual(['Ladenbau Thun', 'Küche Bern']);
+    await waitFor(() => expect(screen.queryByRole('columnheader', { name: new RegExp(de.deals.w3.col.stage) })).toBeNull());
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`^${de.deals.w3.col.value}`) }));
+    expect(titles()).toEqual(['Küche Bern', 'Ladenbau Thun']);
   });
 });

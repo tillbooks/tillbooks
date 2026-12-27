@@ -32,16 +32,17 @@ import { dirname, join, normalize, extname, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 
-import { makeApiDeps } from './mcp.js';
+import { makeApiDeps, SHADOW_TIDY_AFTER_MS } from './mcp.js';
 import { PreUpgradeBackupError } from '../core/store/pre-upgrade-backup.js';
 import { resolveEbicsRuntime, type HostEbicsPorts } from './host-runtime.js';
 import { resolveOutboundHostPorts } from './outbound-host-ports.js';
+import { takeOverSealedPeriods } from '../core/vat/keptTakeOver.js';
 import { startShopDailySweep, sweepShopAtStart } from '../core/shop/retention.js';
-import { createBankActivationOffload, createBankSyncOffload, isSharableDbPath } from './bank-sync-offload.js';
+import { createBankActivationOffload, createBankSyncOffload, isSharableDbPath, type BankSyncRunner } from './bank-sync-offload.js';
 import { reclaimDeadSyncLeases } from '../core/banking/ebics/index.js';
 import type { ApiDeps } from './registry.js';
 import type { LocalFileGrant } from '../core/files/index.js';
-import { createLocalHttpRouter, pathnameOf } from './local-http.js';
+import { createLocalHttpRouter, MCP_PATH, pathnameOf } from './local-http.js';
 import { resolveServedMode, type ServedModeConfig } from './served-mode.js';
 import { rejectNonLocal } from './local-guard.js';
 import { studioTicketLink } from './session.js';
@@ -59,13 +60,21 @@ import {
   DEFAULT_PORT,
   EXPOSE_ENV,
 } from './serve.js';
-import { MEMORY_DB, resolveSupportDir, type AdoptedBookUnavailable } from './db-path.js';
+import { err } from '../core/result.js';
+import type { ParentHold } from '../core/store/hold.js';
+import type { RepairMemory, RepairRun } from '../core/releases/repairState.js';
+import { shadowTidy } from '../core/payroll/inhouse/shadowStore.js';
+import { MEMORY_DB, resolveBackupDir, resolveSupportDir, type AdoptedBookUnavailable } from './db-path.js';
 import { setAdoptedBookUnavailable, setDeliveryRuntime, resetDeliveryRuntime } from './runtime-state.js';
 import { createScheduler, resolveTickMs, type Scheduler } from './scheduler.js';
-import { acquireLock, releaseLock, type UpLock } from './up-lock.js';
+import { acquireLock, releaseLock, type AcquireResult, type UpLock } from './up-lock.js';
+import { readLocalPresence } from './agent-presence.js';
 import { bookHasEntries } from './releases-actions.js';
+import type { ReleaseFeedPort } from '../core/releases/updateCheck.js';
 import { seedSeen } from '../core/releases/whatsNew.js';
 import { TILL_PACKAGE_VERSION } from '../core/version.js';
+import { startStallClock } from './stall-clock.js';
+import { createRepairHost } from './repair-install-host.js';
 
 import type { SqliteStore } from '../core/store/sqlite-store.js';
 
@@ -212,6 +221,9 @@ const HOLD_POLL_MS = 1000;
 const HELD_LOG_EVERY_MS = 60_000;
 const HELD_LOG_LINE =
   'till up: the book is HELD by an upgrade: reads work, writes are refused. The way out is `till-server upgrade` finishing, or `till-server rollback`.';
+
+/** How long a closing `till up` lets running requests end before it cuts the connections that still hang. */
+export const DRAIN_MS = 10_000;
 
 /** The prefix of a handoff directory, so a later open can sweep one an exited process left behind. */
 export const HANDOFF_DIR_PREFIX = 'till-open-';
@@ -410,6 +422,16 @@ export function openStudioLink(url: string, log: (line: string) => void = () => 
 }
 
 /**
+ * O01 §2e: WHERE THE INSTALLER OF A REPAIR IS WIRED IN AT ALL. Only a local TILL (no proxy between the person and
+ * this process), on a book that is there and is a file a second connection can open, that the guard started (which can
+ * switch it, `up-guard.ts`), and not under the desktop app (which starts and stops its own server). One false and
+ * the port stays absent: `repair_install_start` answers `unavailable` and nothing ever installs by itself.
+ */
+export function repairHostWanted(at: { local: boolean; bookAvailable: boolean; bookIsAFile: boolean; canStopItself: boolean; supervised: boolean }): boolean {
+  return at.local && at.bookAvailable && at.bookIsAFile && at.canStopItself && !at.supervised;
+}
+
+/**
  * N02 (D183, critic F6): the local-file grant `till up` hands its faces and its scheduler, or none. Only a
  * LOCAL instance (not served) bound to LOOPBACK reads receipts by path: a served caller sits across a
  * proxy, and a LAN bind (opted into with TILL_EXPOSE_LEDGER_UNAUTHENTICATED) is reachable by any peer.
@@ -467,6 +489,22 @@ export interface UpOptions {
    * critic R4-L1/R5-L1), so the Studio shows the sentence that fits.
    */
   adoptedBook?: { path: string; unavailable?: AdoptedBookUnavailable['reason'] };
+  /**
+   * O01 §2e: the guard of this process (`up-guard.ts`), which can switch to a repair: its memory, and what takes a fetched,
+   * proven version. Without it no installer is wired in, so an embedder or a suite never installs a repair by itself.
+   */
+  repair?: { memory: RepairMemory; handOver: (run: RepairRun, book: { path: string; backupDir: string; supportDir: string }) => boolean };
+  /** Who asks npm about versions, for the update check and before a repair installs. The suites pass a pretend one. */
+  releaseFeed?: ReleaseFeedPort;
+  /** O01 §2e: another TILL started this one and holds it until `UpHandle.release` (`up-guard.ts`). */
+  parentHold?: ParentHold;
+  /**
+   * O01 §2e: start even when the lock file cannot be written (a full disk), and say so. Only the guard asks for it, for the
+   * TILL it opens again after a switch that did not work; every other start fails with `LockNotWrittenError`.
+   */
+  withoutLock?: boolean;
+  /** How long `close` lets running requests end. Defaults to `DRAIN_MS`; the suites pass a short one. */
+  drainMs?: number;
   log?: (line: string) => void;
 }
 
@@ -492,7 +530,31 @@ export interface UpHandle {
   studioKeys: StudioKeySource;
   /** The paired browsers (D166 layer 2). */
   studioDevices: StudioDeviceRegistry;
+  /** The book this process really opened: `:memory:` for the stand-in of an adopted book that is not reachable. */
+  bookPath: string;
+  /**
+   * O01 §2e: the TILL that started this one lets go (`UpOptions.parentHold`): writes are open and the start work that waited
+   * runs now, once. `run` is the switch this TILL was started for: its steps go into the audit log. Throws what the start
+   * work throws, as an ordinary start would.
+   */
+  release(run: RepairRun): void;
+  /** O01 §2e, a global install: whether the `till` command was moved to this version. */
+  commandMoved(moved: boolean): void;
+  /**
+   * Take no new request, let the running ones end (at most `drainMs`, then their connections are cut), close the book, give
+   * the lock back. A second call waits for the first.
+   */
   close(): Promise<void>;
+  /** End a close that waits for a running request now: its connection is cut. For a second Ctrl-C. */
+  cut(): void;
+}
+
+/** The lock file could not be written (a full disk, a folder nobody may write). Nothing was opened. */
+export class LockNotWrittenError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'LockNotWrittenError';
+  }
 }
 
 /**
@@ -535,6 +597,8 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
   const port = opts.port ?? DEFAULT_PORT;
   const log = opts.log ?? ((line: string) => console.error(line));
   const supportDir = opts.supportDir ?? resolveSupportDir();
+  // D361: the stall clock's watcher, started before the first command (`stall-clock.ts`).
+  startStallClock();
 
   // M01: resolve served mode before anything opens; `resolveServedMode` throws the refusal on a
   // misconfiguration (fail closed). Unset env means local mode, so a plain `till up` is unaffected.
@@ -556,15 +620,18 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
   // lock is written with the requested port and rewritten with the BOUND port once listening (they
   // differ only when the caller asked for an ephemeral port, which real fixed-port usage never does).
   // P0.5: the lock names the ledger too, so an agent's `till mcp` can tell whether this Studio has its book open.
-  let lockDbPath: { dbPath?: string } = opts.dbPath !== undefined ? { dbPath: opts.dbPath } : {};
-  const acquired = acquireLock(supportDir, {
-    pid: process.pid,
-    host,
-    port,
-    url: `http://${authority}:${port}`,
-    startedAt,
-    ...lockDbPath,
-  });
+  // Written absolute: the reader is another process with its own working directory.
+  let lockDbPath: { dbPath?: string } = opts.dbPath !== undefined ? { dbPath: opts.dbPath === ':memory:' ? opts.dbPath : resolve(opts.dbPath) } : {};
+  const lock = (boundTo: number): AcquireResult => {
+    try {
+      return acquireLock(supportDir, { pid: process.pid, host, port: boundTo, url: `http://${authority}:${boundTo}`, startedAt, ...lockDbPath });
+    } catch (e) {
+      if (opts.withoutLock !== true) throw new LockNotWrittenError(e);
+      log(`till up: the lock file cannot be written (${e instanceof Error ? e.message : String(e)}). TILL runs without it: a second start will not find this one.`);
+      return { acquired: true };
+    }
+  };
+  const acquired = lock(port);
   if (!acquired.acquired) {
     // The redirect opens the live instance's Studio LINK (its URL plus the persisted key, D166), so a
     // second `till up` lands in a working Studio. Only the returned copy carries it: the lock on disk
@@ -603,7 +670,7 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
   }
   let dbPath = unavailable === null ? opts.dbPath : MEMORY_DB;
   try {
-    opened = makeApiDeps(dbPath, hostPorts, resolveOutboundHostPorts());
+    opened = makeApiDeps(dbPath, hostPorts, resolveOutboundHostPorts(), opts.parentHold);
   } catch (e) {
     // A refused copy before an upgrade is not an unopenable book: the book is fine and untouched, and
     // the message says what to do. It is never turned into the "not reachable" page.
@@ -614,7 +681,7 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
     unavailable = { path: opts.adoptedBook.path, reason: 'unopenable' };
     dbPath = MEMORY_DB;
     log(`till up: the adopted book could not be opened (${e instanceof Error ? e.message.split('\n')[0] : String(e)}); TILL shows what to do.`);
-    opened = makeApiDeps(dbPath, hostPorts, resolveOutboundHostPorts());
+    opened = makeApiDeps(dbPath, hostPorts, resolveOutboundHostPorts(), opts.parentHold);
   }
   if (unavailable !== null) log(`till up: the adopted book is not reachable (${unavailable.reason}): ${unavailable.path}. Nothing is written until it is chosen again or forgotten.`);
   const { store } = opened;
@@ -634,29 +701,46 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
     stopShopSweep = startShopDailySweep(store, { clock: opened.deps.clock, shopChannel: opened.deps.shopChannel, log });
   };
   let startWorkDone = false;
+  const heldByParent = opts.parentHold?.held === true;
   if (!store.isHeld()) {
     startWork();
     startWorkDone = true;
-  } else {
+  } else if (!heldByParent) {
     log(HELD_LOG_LINE);
   }
   // D142: `bank_sync` runs in a worker thread on its own connection to the same book, so the Studio
   // keeps answering while the bank wire waits. An in-memory book cannot be shared with a thread; there
   // the verb runs in process, exactly as before.
+  //
+  // Counted, and refused once this TILL closes: a worker writes on a connection of its own, so one that began while the
+  // running requests end would still write after the book was closed here (O01 §2e, a switch starts another TILL then).
+  let closing: Promise<void> | null = null;
+  let workers = 0;
+  const counted =
+    (run: BankSyncRunner): BankSyncRunner =>
+    async (deps, input) => {
+      if (closing !== null) return err('held', { retryable: true, partial: false });
+      workers += 1;
+      try {
+        return await run(deps, input);
+      } finally {
+        workers -= 1;
+      }
+    };
   const baseDeps: ApiDeps = isSharableDbPath(dbPath)
     ? {
         ...opened.deps,
-        bankSyncRunner: createBankSyncOffload({
+        bankSyncRunner: counted(createBankSyncOffload({
           dbPath,
           ...(hostPorts.recipe !== undefined ? { recipe: hostPorts.recipe } : {}),
           ...(opts.bankSyncPorts !== undefined ? opts.bankSyncPorts : {}),
-        }),
+        })),
         // D143 critic F1: the daily activation check's HPB runs in the same kind of worker.
-        bankActivationRunner: createBankActivationOffload({
+        bankActivationRunner: counted(createBankActivationOffload({
           dbPath,
           ...(hostPorts.recipe !== undefined ? { recipe: hostPorts.recipe } : {}),
           ...(opts.bankSyncPorts !== undefined ? opts.bankSyncPorts : {}),
-        }),
+        })),
       }
     : opened.deps;
   // D166 point 8 (critic N1): while the adopted book is unavailable, the transport dispatch refuses every
@@ -665,8 +749,8 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
   // Critic L-a: the lock names the book this process actually OPENED (`:memory:` for the stand-in), so
   // `till mcp` and a second `till up` read the truth, not the book that was asked for.
   if (dbPath !== opts.dbPath && dbPath !== undefined) {
-    lockDbPath = { dbPath };
-    acquireLock(supportDir, { pid: process.pid, host, port, url: `http://${authority}:${port}`, startedAt, ...lockDbPath });
+    lockDbPath = { dbPath: dbPath === ':memory:' ? dbPath : resolve(dbPath) };
+    lock(port);
   }
   // The REST twins are the Studio's own bridge (D25) and the Studio is the human; the MCP face seats
   // every session by the rule in `session.ts`. Until F-08 (2026-09-05) the REST actor was also the MCP
@@ -702,14 +786,42 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
   // answer carries the key. Served mode keeps the key in memory: there the proxy-attested subject
   // seats the person and the key seats nobody, so it has no business on disk, and no door is mounted.
   const local = !servedMode.enabled;
+  // An agent on `till mcp` is a process of its own on this book: a local Studio reads its presence file beside the
+  // lock (`agent-presence.ts`). A served install reads none: there no caller is «dein Agent».
+  const openedBook = (store.db as unknown as { name?: unknown }).name;
+  if (local && typeof openedBook === 'string') readLocalPresence(store, { supportDir, dbPath: openedBook });
   // N02 (D183): only a LOCAL `till up` may read a receipt by path and watch the Belegeingang folder: not
   // served (a caller across a proxy), and bound to loopback only (critic F6: a LAN bind opted into with
   // TILL_EXPOSE_LEDGER_UNAUTHENTICATED would let any peer read the roots). Otherwise the grant is absent
   // and `sourcePath` refuses `source_path_local_only`.
   const grant = localFileGrantFor({ served: !local, host, home: opts.homeDir ?? homedir() });
   const grantedDeps: ApiDeps = grant === undefined ? deps : { ...deps, localFiles: grant };
+  // O01 §2e: the installer of a repair, only where it can be safe: a local TILL on a book file, started by the guard
+  // (which can switch it), not under the desktop app. Everywhere else the port is absent and the verbs answer
+  // `unavailable`. Building it starts nothing; its first look is after the listener is bound.
+  const guard = opts.repair;
+  const repairBook = dbPath ?? MEMORY_DB;
+  const repairWanted = repairHostWanted({ local, bookAvailable: unavailable === null, bookIsAFile: isSharableDbPath(dbPath), canStopItself: guard !== undefined, supervised: process.env.TILL_SUPERVISED === 'app' });
+  const repairHost =
+    repairWanted && guard !== undefined && dbPath !== undefined
+      ? createRepairHost({
+          store,
+          supportDir,
+          dbPath,
+          backupDir: resolveBackupDir(),
+          clock: opened.deps.clock,
+          ids: opened.deps.ids,
+          memory: guard.memory,
+          handOver: (run) => closing === null && guard.handOver(run, { path: repairBook, backupDir: resolveBackupDir(), supportDir }),
+          workerRunning: () => workers > 0,
+          served: !local,
+          ...(opts.releaseFeed === undefined ? {} : { releaseFeed: opts.releaseFeed }),
+          log,
+          listWorkspaceIds: () => (store.db.prepare('SELECT id FROM workspace WHERE archived = 0').all() as { id: string }[]).map((r) => r.id),
+        })
+      : null;
   // O00 (D199): the install's support folder, where the What's new marker lives.
-  const fileDeps: ApiDeps = { ...grantedDeps, supportDir };
+  const fileDeps: ApiDeps = { ...grantedDeps, supportDir, ...(opts.releaseFeed === undefined ? {} : { releaseFeed: opts.releaseFeed }), ...(repairHost === null ? {} : { repairInstall: repairHost.installer.port, verbSeen: repairHost.verbSeen }) };
   // The What's new baseline is decided once, at the first start that meets this feature (whatsNew.ts).
   // Held (D263 unit 3): seeded on the release, so a version that is rolled back never marks its
   // notes as seen.
@@ -754,7 +866,24 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
       : {}),
   });
 
+  /** Requests being answered, without the standing streams (a GET of `/mcp`), which end only when their session does. */
+  let answering = 0;
+  let allAnswered: () => void = () => undefined;
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    if (closing !== null) {
+      // An open connection may still ask; nothing new is begun.
+      req.resume();
+      res.writeHead(503, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify({ ok: false, error: 'closing', message: 'TILL is closing or changing its version. Ask again in a moment.' }));
+      return;
+    }
+    if (!(req.method === 'GET' && pathnameOf(req) === MCP_PATH)) {
+      answering += 1;
+      res.once('close', () => {
+        answering -= 1;
+        if (answering === 0) allAnswered();
+      });
+    }
     void router
       .handle(req, res)
       .then(async (handled) => {
@@ -807,7 +936,7 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
   boundUrl = url;
   // Finalise the lock with the real bound port, so a second `till up` redirects to a URL that dials.
   if (boundPort !== port) {
-    acquireLock(supportDir, { pid: process.pid, host, port: boundPort, url, startedAt, ...lockDbPath });
+    lock(boundPort);
   }
 
   setDeliveryRuntime({ mode: 'up', host, port: boundPort, studioServed });
@@ -816,6 +945,9 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
   // No cadence runs against the stand-in in-memory book of an unavailable adopted one (D166 point 8).
   const scheduler = createScheduler(fileDeps, { intervalMs: opts.tickMs ?? resolveTickMs() });
   if (unavailable === null && startWorkDone) scheduler.start();
+  // O01 §2e: what a crash left of a repair's install is finished now, and a `next_start` install begins.
+  // Held by the TILL that started this one, it waits for the release: until then the run is that TILL's.
+  if (!heldByParent) repairHost?.start();
 
   // The hold watch: once a second, only when a hold file is configured. On the release it runs the
   // deferred start work once and starts the scheduler (its start-time bank catch-up included); while
@@ -867,7 +999,44 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
   const studioKey = studioKeys.current();
   const studioUrl = local ? studioTicketLink(url, studioDevices.mintTicket()) : url;
 
-  let closed = false;
+  /** Asked twice: a close stops waiting, whether it runs already or comes later. */
+  let cutNow: () => void = () => undefined;
+  const cutAsked = new Promise<void>((resolve) => (cutNow = resolve));
+
+  /** The way down, once. Each part runs whatever the one before it did: the book is closed and the lock given back. */
+  async function shutDown(): Promise<void> {
+    if (holdWatch !== undefined) clearInterval(holdWatch);
+    scheduler.stop();
+    repairHost?.stop();
+    stopShopSweep();
+    const gone = new Promise<void>((res) => server.close(() => res()));
+    let cut: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((res) => {
+      cut = setTimeout(res, opts.drainMs ?? DRAIN_MS);
+      void cutAsked.then(res);
+    });
+    try {
+      // The answers first (an MCP answer goes over the transport that is closed next), then the transports.
+      if (answering > 0) await Promise.race([new Promise<void>((res) => (allAnswered = res)), deadline]);
+      await Promise.race([router.closeAll().catch(() => undefined), deadline]);
+      // What is left is idle, or a stream whose session is over.
+      server.closeIdleConnections();
+      const idle = setInterval(() => server.closeIdleConnections(), 50);
+      await Promise.race([gone, deadline]);
+      clearInterval(idle);
+    } finally {
+      clearTimeout(cut);
+      server.closeAllConnections();
+      await gone;
+      try {
+        store.close();
+      } finally {
+        releaseLock(supportDir, process.pid);
+        resetDeliveryRuntime();
+      }
+    }
+  }
+  let released = !heldByParent;
   const handle: UpHandle = {
     server,
     store,
@@ -878,18 +1047,24 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
     studioKey,
     studioKeys,
     studioDevices,
-    async close() {
-      if (closed) return;
-      closed = true;
-      if (holdWatch !== undefined) clearInterval(holdWatch);
-      scheduler.stop();
-      stopShopSweep();
-      await router.closeAll();
-      await new Promise<void>((res, rej) => server.close((err) => (err ? rej(err) : res())));
-      store.close();
-      releaseLock(supportDir, process.pid);
-      resetDeliveryRuntime();
+    bookPath: dbPath ?? MEMORY_DB,
+    release(run) {
+      if (released) return;
+      released = true;
+      opts.parentHold?.release();
+      // The connection leaves its read-only mode here: the start work below writes past the store's own statements.
+      store.isHeld();
+      shadowTidy(store, SHADOW_TIDY_AFTER_MS);
+      takeOverSealedPeriods(store, { clock: deps.clock, ids: deps.ids });
+      startWork();
+      seedNow();
+      if (unavailable === null) scheduler.start();
+      repairHost?.released(run);
+      repairHost?.start();
     },
+    commandMoved: (moved) => repairHost?.installer.commandMoved(moved),
+    close: () => (closing ??= shutDown()),
+    cut: cutNow,
   };
 
   if (studioServed) {

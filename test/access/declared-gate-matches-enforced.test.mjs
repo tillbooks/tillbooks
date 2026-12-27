@@ -37,6 +37,7 @@ import { ACTIONS, getAction } from '../../dist/api/registry.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { CAPABILITY_FOR_ACTION, MINIMUM_CAPABILITIES_FOR_DYNAMIC, isUngated, requiredCapabilitiesFor } from '../../dist/core/access/index.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
+import { ITEM_QUESTION_IDS } from '../../dist/core/agent/itemQuestions.js';
 
 /** The write verbs the boundary really gates: ctx verbs with a capability rather than an exemption. */
 function gatedCtxWrites() {
@@ -152,6 +153,8 @@ test('A24: holding exactly what a verb DECLARES is never refused for lack of a c
     const probeActor = capabilities.includes('manage_agent_dial') ? 'studio' : 'agent';
     const { deps, workspaceId } = agentHoldingExactly(capabilities, label.replace(/[^a-z0-9]/gi, '-'), probeActor);
     const res = action.run(deps, validFiller(action, workspaceId, extra));
+    // One book per case and over a thousand cases: left open they held 8.8 GB and the night's run was killed for it.
+    deps.store.close();
     if (res.ok === false && res.error === 'permission_denied') {
       lies.push(
         `${label}: declares [${capabilities.join(', ')}] but the engine refused, wanting '${res.capability}'`,
@@ -264,10 +267,14 @@ test('A24, critic D176-R2-2: a NULL template is absent: typed lines with templat
 test('A24, D176: an input-keyed rule declares a MINIMUM the palette disables on, and every form of the verb asks it', () => {
   // Guards MINIMUM_CAPABILITIES_FOR_DYNAMIC (actionCapabilities.ts), which the command source projects for
   // the Studio palette: post_entry needs post and compose_entry the books and the VAT in every form.
-  assert.deepEqual({ ...MINIMUM_CAPABILITIES_FOR_DYNAMIC }, { post_entry: ['post'], compose_entry: ['read_books', 'read_vat'] });
+  // D00 US-D00.80: item_answer asks the item read for every question, the rights of its sources on top.
+  // A44 H2: approval_route_preview asks the configuration read in every form, the document's reader on top by id.
+  assert.deepEqual({ ...MINIMUM_CAPABILITIES_FOR_DYNAMIC }, { post_entry: ['post'], compose_entry: ['read_books', 'read_vat'], approval_route_preview: ['read_master_data'], item_answer: ['read_master_data'] });
   const forms = {
     post_entry: [{}, { lines: [] }, { template: { standardId: 'x', asks: {} } }, { template: null }],
     compose_entry: [{ mode: 'expand' }, { bankTxnId: 'x' }, { template: { standardId: 'x', asks: {} } }, { template: null }],
+    approval_route_preview: [{ kind: 'purchase_order' }, { kind: 'purchase_order', amountMinor: 1 }, { kind: 'vendor_bill', documentId: 'x' }, { kind: 'payment_run', documentId: 'x' }, { kind: 'requisition', documentId: 'x' }],
+    item_answer: [{}, { question: 'unknown' }, ...ITEM_QUESTION_IDS.map((question) => ({ question }))],
   };
   for (const [name, minimum] of Object.entries(MINIMUM_CAPABILITIES_FOR_DYNAMIC)) {
     assert.equal(typeof CAPABILITY_FOR_ACTION[name], 'function', `${name} is input-keyed`);

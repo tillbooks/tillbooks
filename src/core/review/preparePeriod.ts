@@ -14,18 +14,22 @@
  *
  * IDEMPOTENT twice over: the verb replays on its key (§H-IDEMPOTENT), and a re-run under a NEW key
  * refreshes the packet without duplicating a single machine flag, because every `prepare` flag is
- * recognised by its (entry, comment) identity before it would be written again. Reads are
- * §H-TENANT-scoped; the only rows written are `entry_review` flags (§H-AUDIT: the ledger is
+ * recognised by its (entry, comment) identity before it would be written again.
+ *
+ * An APPROVED entry stays approved: what the run finds there is written as a remark beside the approval, not as a flag, so
+ * preparing a year never takes back what a person signed off (`approved: true` on that flag in the answer).
+ *
+ * Reads are §H-TENANT-scoped; the only rows written are `entry_review` flags (§H-AUDIT: the ledger is
  * untouched by construction, see `shared.ts`).
  */
 
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { computeVatReturn } from '../vat/index.js';
+import { vatReturnFor } from '../vat/index.js';
 import { listOpenItems } from '../debtors/index.js';
 import { VAT_FREE_ENTRY_SOURCES } from '../ledger/postEntry.js';
-import { appendReviewEvent, parseReviewPeriod } from './shared.js';
+import { appendReviewEvent, currentReviewStatus, parseReviewPeriod, reviewPeriodOf } from './shared.js';
 import { reviewStatus } from './status.js';
 import { LINE_STATE_EXPR, LINE_STATE_JOINS } from '../banking/bankLines.js';
 
@@ -102,7 +106,7 @@ export function preparePeriod(ctx: WorkspaceContext, input: PreparePeriodInput):
   if (typeof input?.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) {
     return err('invalid_input', { field: 'idempotencyKey' });
   }
-  const period = parseReviewPeriod(input.period);
+  const period = reviewPeriodOf(ctx, input.period);
   if (period === undefined) {
     return err('invalid_period', { period: input?.period, expected: 'YYYY-MM or YYYY' });
   }
@@ -126,16 +130,17 @@ export function preparePeriod(ctx: WorkspaceContext, input: PreparePeriodInput):
     ];
     const flags = detected.map((flag) => {
       const isNew = !existing.has(`${flag.entryId}|${flag.comment}`);
+      const approved = currentReviewStatus(ctx, flag.entryId) === 'approved';
       if (isNew) {
         appendReviewEvent(ctx, {
           entryId: flag.entryId,
-          kind: 'flag',
-          status: 'flagged',
+          kind: approved ? 'comment' : 'flag',
+          status: approved ? 'approved' : 'flagged',
           comment: flag.comment,
           source: 'prepare',
         });
       }
-      return { ...flag, new: isNew };
+      return { ...flag, new: isNew, approved };
     });
 
     // --- The packet: every count from the read model that owns it. ------------------------------
@@ -183,17 +188,24 @@ export function preparePeriod(ctx: WorkspaceContext, input: PreparePeriodInput):
 
     // A07's preview. A workspace without VAT config gets the CODE surfaced as a packet note (the
     // spec's `needs_vat_config` state), never a failed prepare: the review still has value.
-    const vat = computeVatReturn(ctx, { periodStart: period.start, periodEnd: period.end });
+    // Of a year it is the tax period, the calendar year, as `export_vat` answers it; it names its own days.
+    const tax = parseReviewPeriod(period.period) ?? period;
+    const taxDays = { periodStart: tax.start, periodEnd: tax.end };
+    const vat = vatReturnFor(ctx, 'prepare_period', taxDays);
     const vatPreview = vat.ok
       ? {
+          ...taxDays,
           payableMinor: vat.payableMinor,
           creditMinor: vat.creditMinor,
           totalTaxDueMinor: vat.totalTaxDueMinor,
           totalInputTaxMinor: vat.totalInputTaxMinor,
+          ...('saldoCorrectionMinor' in vat ? { saldoCorrectionMinor: vat.saldoCorrectionMinor } : {}),
           empty: vat.empty,
+          basis: vat.basis,
+          ...('overSealed' in vat ? { overSealed: vat.overSealed } : {}),
           error: null,
         }
-      : { payableMinor: null, creditMinor: null, totalTaxDueMinor: null, totalInputTaxMinor: null, empty: null, error: vat.error };
+      : { ...taxDays, payableMinor: null, creditMinor: null, totalTaxDueMinor: null, totalInputTaxMinor: null, empty: null, error: vat.error };
 
     return ok({
       period: period.period,

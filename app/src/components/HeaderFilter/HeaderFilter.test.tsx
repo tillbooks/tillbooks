@@ -1,5 +1,5 @@
 // D262: the shared column head, option B «Menü am Kopf». Synthetic rows only (Atelier Feldmann GmbH's suppliers).
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 
@@ -104,6 +104,24 @@ describe('the shared column head (D262, pick B)', () => {
     fireEvent.click(sort());
     expect(shown()).toEqual(['r1', 'r2', 'r3', 'r4']);
     expect(sort().getAttribute('data-sort')).toBeNull();
+  });
+
+  it('in a window of its own the menu stays inside that window\'s right edge', () => {
+    const list = render(<div role="dialog" aria-modal="true" aria-label="Fenster"><I18nProvider><List /></I18nProvider></div>);
+    const box = (left: number, width: number) => ({ left, right: left + width, width, top: 0, bottom: 30, height: 30, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return this.getAttribute('aria-label') === 'Fenster' ? box(100, 700) : box(650, 100);
+    });
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(240);
+    try {
+      fireEvent.click(funnel('Gegenpartei'));
+      // 800 is the window's edge: 8 of air, 240 for the menu.
+      expect(menu('Gegenpartei').style.left).toBe('552px');
+    } finally {
+      rect.mockRestore();
+      width.mockRestore();
+      list.unmount();
+    }
   });
 
   it('tables.amount_sort = size sorts Betrag by its size, the sign ignored', () => {

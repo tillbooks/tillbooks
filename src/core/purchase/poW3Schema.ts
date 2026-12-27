@@ -33,6 +33,14 @@ export const PO_W3_ADDITIVE_COLUMNS: readonly { table: string; column: string; d
   { table: 'po_line', column: 'purchase_factor', ddl: 'purchase_factor INTEGER' },
   { table: 'supplier_item_price', column: 'purchase_unit', ddl: 'purchase_unit TEXT' },
   { table: 'supplier_item_price', column: 'purchase_factor', ddl: 'purchase_factor INTEGER' },
+  // ek-drop-order: how much of the sales line this order line covers, in the SALES line's own thousandths. An order in
+  // whole cartons brings more than the customer ordered, and only this much is delivered to the sales line. NULL (a row
+  // written before): the ordered quantity times its factor, read in the sales line's unit, as before.
+  { table: 'po_line', column: 'so_qty_milli', ddl: 'so_qty_milli INTEGER' },
+  // ek-use-item-cost: the exact cost behind the item's whole-Rappen `cost_price_minor`, as the ratio it came from (20.00
+  // for 24 pieces). Read only while its rounding still equals `cost_price_minor`, so a price typed later always wins.
+  { table: 'item', column: 'cost_exact_minor', ddl: 'cost_exact_minor INTEGER' },
+  { table: 'item', column: 'cost_exact_milli', ddl: 'cost_exact_milli INTEGER' },
 ];
 
 /** The two order kinds (e10). `order` is every order there was before. */

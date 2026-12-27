@@ -144,7 +144,8 @@ export function VatCaption({ caption, suppressed, currency, accountNumber }: Vat
 /** A Beleg picked before the entry has an id: filed at once, linked once the entry exists. */
 export interface PendingBeleg {
   name: string;
-  file: File;
+  /** null for one found again after a change of page before it was filed. */
+  file: File | null;
   status: 'uploading' | 'ready' | 'failed';
   fileId: string | null;
   /** Minted once per pick, so a retry repeats the same upload and the same link, never a second copy. */
@@ -172,6 +173,7 @@ export function BelegControl({ beleg, onPick, onRemove, disabled }: BelegControl
         <PaperclipGlyph size={16} />
         <span className="journal-beleg-name">{beleg.name}</span>
         {beleg.status === 'uploading' && <span className="journal-beleg-state">{t('entry.beleg.uploading')}</span>}
+        {beleg.status === 'failed' && beleg.file === null && <span className="journal-beleg-state">{t('entry.beleg.pickAgain')}</span>}
         <button
           type="button"
           className="btn btn--ghost btn--icon btn--sm"

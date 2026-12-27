@@ -1,0 +1,219 @@
+{
+  "itemPage": {
+    "tab": {
+      "artikel": "Artikel",
+      "lager": "Lager",
+      "planung": "Planung",
+      "einkauf": "Einkauf",
+      "preise": "Preise",
+      "verkauf": "Verkauf",
+      "kosten": "Kosten",
+      "einheiten": "Einheiten",
+      "stammdaten": "Stammdaten"
+    },
+    "group": {
+      "names": "Name und Nummern",
+      "texts": "Texte",
+      "sorting": "Einordnung",
+      "units": "Einheiten",
+      "trade": "Preis und Verkauf",
+      "buying": "Einkauf und Kosten",
+      "stock": "Lager und Planung"
+    },
+    "kind": {
+      "product": "Ware",
+      "service": "Dienstleistung"
+    },
+    "stockType": {
+      "stocked": "mit Lager",
+      "not_stocked": "ohne Lager",
+      "set": "Set",
+      "made": "Eigenfertigung",
+      "bought": "auf Bestellung",
+      "transferred": "Umlagerung"
+    },
+    "status": {
+      "active": "aktiv",
+      "draft": "Entwurf",
+      "archived": "archiviert"
+    },
+    "block": {
+      "none": "keine",
+      "warn": "warnen",
+      "refuse": "ablehnen"
+    },
+    "yes": "ja",
+    "no": "nein",
+    "price": "Preis",
+    "per": "{amount} je {unit}",
+    "markup": "Zuschlag {pct}",
+    "from": "ab {from}",
+    "unknown": "unbekannt",
+    "noAccess": "kein Zugriff",
+    "denied": "Dafür fehlt dir das Recht",
+    "goto": "Artikel suchen",
+    "gotoHint": "Nummer oder Name",
+    "gotoNone": "Nichts gefunden",
+    "noMore": "Keiner mehr",
+    "pin": "Auf die erste Seite",
+    "unpin": "Von der ersten Seite",
+    "changes": "Änderungen",
+    "firstFields": "Felder auf der ersten Seite",
+    "fieldsHint": "Auf die erste Seite nehmen",
+    "changed": "{what} geändert",
+    "restored": "Wiederhergestellt",
+    "madeDraft": "Gespeichert: {status}",
+    "required": "Dieses Feld verlangt dein Betrieb. Es kann nicht leer sein.",
+    "stands": "Nicht gespeichert, jetzt gilt {now}.",
+    "replace": "Ersetzen",
+    "gaps": "Vor dem Aktivieren fehlt noch: {fields}",
+    "emptyNew": "Die Übersicht füllt sich mit dem ersten Eingang",
+    "emptyPlain": "Die Übersicht füllt sich mit dem ersten Beleg",
+    "stock": {
+      "onHand": "Am Lager",
+      "place": "Ort",
+      "places": "Bestand je Ort"
+    },
+    "buy": {
+      "none": "Noch kein Lieferant",
+      "table": "Lieferanten",
+      "supplier": "Lieferant",
+      "state": "Stand",
+      "main": "Hauptlieferant",
+      "valid": "gültig",
+      "expired": "Preis abgelaufen",
+      "unknown": "Unbekannter Lieferant"
+    },
+    "sell": {
+      "table": "Preise von heute",
+      "who": "Wer",
+      "all": "Alle",
+      "noPrice": "Noch kein Preis",
+      "more": "{count} weitere stehen unter «Preislisten»",
+      "group": "Segment {name}",
+      "markup": "Zuschlag"
+    },
+    "sales": {
+      "table": "Verkauf im Zeitraum",
+      "ever": "Alles",
+      "since": "seit {from}",
+      "none": "Kein Verkauf {when}",
+      "never": "Noch kein Verkauf"
+    },
+    "cost": {
+      "unit": "Einstand",
+      "last": "zuletzt",
+      "value": "Lagerwert",
+      "none": "Noch keine Kosten",
+      "empty": "Nichts an Lager, darum kein Einstand",
+      "uncosted": "{qty} ohne Einstand, im Lagerwert nicht enthalten",
+      "noStandard": "Für Standardkosten fehlt der Standardpreis dieses Artikels."
+    },
+    "field": {
+      "base": {
+        "name": "Name",
+        "number": "Artikelnummer",
+        "sales_text": "Beschreibung",
+        "note": "Interne Notiz",
+        "type": "Ware oder Dienstleistung",
+        "category": "Kategorie",
+        "stock_kept": "Lagerführung",
+        "draft": "Status",
+        "variant_parent": "Variante von",
+        "created": "Erfasst am",
+        "is_purchased": "Wird eingekauft"
+      },
+      "pack": {
+        "gtin": "Strichcode (GTIN)",
+        "main_unit": "Haupteinheit",
+        "factor": "Umrechnung"
+      },
+      "sales": {
+        "list_price": "Listenpreis",
+        "price_currency": "Währung",
+        "vat_code": "MWST-Code Verkauf",
+        "revenue_account": "Ertragskonto",
+        "is_sold": "Wird verkauft",
+        "block": "Verkaufssperre",
+        "block_reason": "Grund der Sperre"
+      },
+      "own": {
+        "margin": "Marge",
+        "reorder_point": "Meldebestand"
+      },
+      "cost": {
+        "typed_cost": "Einstandspreis"
+      },
+      "purch": {
+        "main_supplier": "Hauptlieferant"
+      },
+      "stock": {
+        "default_bin": "Stammplatz"
+      }
+    },
+    "words": {
+      "base": {
+        "name": "bezeichnung titel",
+        "number": "sku nummer",
+        "sales_text": "verkaufstext offerte rechnung",
+        "note": "bemerkung kommentar",
+        "type": "art produkt",
+        "category": "gruppe warengruppe",
+        "stock_kept": "lagerführung bestand führen",
+        "draft": "entwurf aktiv archiviert",
+        "variant_parent": "übergeordnet",
+        "created": "verlauf angelegt datum",
+        "is_purchased": "einkauf"
+      },
+      "pack": {
+        "gtin": "ean barcode",
+        "main_unit": "einheit mengeneinheit",
+        "factor": "faktor gebinde packung"
+      },
+      "sales": {
+        "list_price": "verkaufspreis preis",
+        "price_currency": "chf eur usd",
+        "vat_code": "mehrwertsteuer steuer satz",
+        "revenue_account": "konto buchung",
+        "is_sold": "verkauf",
+        "block": "gesperrt",
+        "block_reason": "gesperrt warum"
+      },
+      "own": {
+        "margin": "zuschlag gewinn",
+        "reorder_point": "bestellpunkt mindestbestand"
+      },
+      "cost": {
+        "typed_cost": "einkaufspreis kosten"
+      },
+      "purch": {
+        "main_supplier": "bezugsquelle kreditor"
+      },
+      "stock": {
+        "default_bin": "lagerplatz gestell fach"
+      }
+    },
+    "unit": {
+      "piece": "Stück",
+      "hour": "Stunde",
+      "day": "Tag",
+      "kg": "Kilogramm",
+      "g": "Gramm",
+      "l": "Liter",
+      "m": "Meter",
+      "m2": "Quadratmeter",
+      "m3": "Kubikmeter",
+      "flat": "Pauschal"
+    },
+    "readOnly": "Du kannst diesen Artikel lesen, aber nicht ändern",
+    "unread": "nicht geladen"
+  },
+  "help": {
+    "ItemWorkspace": {
+      "title": "Artikelseite",
+      "body": "Ein Artikel auf einer Seite. Klick auf einen Wert, und du änderst ihn; er ist gespeichert, sobald du das Feld verlässt. «Rückgängig» nimmt die letzte Änderung zurück.\n\nDie Karten zeigen das Wichtigste aus den Registern, ein Klick öffnet das Register. Karten, Felder und Register ordnest du, wie du arbeitest. Mit «Ansicht» merkst du dir mehrere Anordnungen.\n\nWelche Felder Pflicht sind und welche fehlen, stellt dein Betrieb im Formular ein. Der Umsatz ist netto; die Marge rechnet mit dem Einstandspreis auf der Belegzeile.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

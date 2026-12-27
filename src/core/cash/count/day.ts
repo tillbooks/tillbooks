@@ -1,10 +1,8 @@
 /**
  * D243 R02: the reads every count and close stands on. The business day (ka-close-day-ends), the Swiss franc
- * denominations (ka-count-denoms) and the POSTED balance of a Kasse's ledger account (ka-count-expected).
- *
- * The balance is read from `journal_line` of POSTED entries of this workspace (§H-TENANT through the entry), base
- * amounts (the ledger's own CHF figure, the rule the balance sheet uses). R01 writes `cashBalanceAt` in
- * `../book/`; this private read is its twin, to be de-duplicated at integration.
+ * denominations (ka-count-denoms) and the days with movement. The POSTED balance a count compares with
+ * (ka-count-expected) is the cash book's own `cashBalanceAt` (`../book/balance.ts`), in the Kasse's currency: a private
+ * twin here summed francs, and a correct count of euros booked a difference that did not exist.
  */
 import type { WorkspaceContext } from '../../context.js';
 import { zurichParts } from '../../banking/ebics/autoSync.js';
@@ -39,34 +37,15 @@ export function dayEndsAt(ctx: WorkspaceContext): string {
   return HHMM.test(v) ? v : '00:00';
 }
 
+/** The calendar day of an instant, Swiss time. */
+export function calendarDayOf(instant: string): string {
+  return zurichParts(instant).date;
+}
+
 /** The business day an instant belongs to, Swiss time, under `cash.day_ends_at` (k15). */
 export function businessDayOf(ctx: WorkspaceContext, instant: string): string {
   const { date, time } = zurichParts(instant);
   return time < dayEndsAt(ctx) ? previousDay(date) : date;
-}
-
-/** The posted balance of an account up to and including `day` (base minor units, debit positive). */
-export function postedBalanceAt(ctx: WorkspaceContext, accountId: string, day: string): number {
-  const row = ctx.store.db
-    .prepare(
-      `SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS bal
-         FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
-        WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ? AND e.date <= ?`,
-    )
-    .get(ctx.workspaceId, accountId, day) as { bal: number };
-  return row.bal;
-}
-
-/** The posted movement of an account on one day: in (debits), out (credits). */
-export function postedMovementOn(ctx: WorkspaceContext, accountId: string, day: string): { inMinor: number; outMinor: number; lines: number } {
-  const row = ctx.store.db
-    .prepare(
-      `SELECT COALESCE(SUM(l.base_debit_minor), 0) AS i, COALESCE(SUM(l.base_credit_minor), 0) AS o, COUNT(*) AS n
-         FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
-        WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ? AND e.date = ?`,
-    )
-    .get(ctx.workspaceId, accountId, day) as { i: number; o: number; n: number };
-  return { inMinor: row.i, outMinor: row.o, lines: row.n };
 }
 
 /** The days in [from, to] with a posted line on the account, ascending. */

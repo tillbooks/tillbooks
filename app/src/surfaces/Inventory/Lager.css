@@ -125,6 +125,7 @@
 /* The Bewertung card: steps on top, the figures, the one act. */
 .lager__card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--t-space-2);
   padding: var(--t-space-2) var(--t-space-3);
   border-radius: var(--t-radius-card);
@@ -255,14 +256,5 @@
 @media (max-width: 720px) {
   .lager__split {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  /* The phone keeps the item, its quantity and its value: the number goes, and in layout A the location (the open
-     row names both). The tables inside an open row keep every column and scroll in their own frame. */
-  .lager__stock .data-table:not(.data-table-detail .data-table) > thead > tr > th:nth-child(1),
-  .lager__stock .data-table:not(.data-table-detail .data-table) > tbody > tr:not(.data-table-detail-row) > td:nth-child(1),
-  .lager--tasks .lager__stock .data-table:not(.data-table-detail .data-table) > thead > tr > th:nth-child(3),
-  .lager--tasks .lager__stock .data-table:not(.data-table-detail .data-table) > tbody > tr:not(.data-table-detail-row) > td:nth-child(3) {
-    display: none;
   }
 }

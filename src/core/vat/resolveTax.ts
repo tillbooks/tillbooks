@@ -30,6 +30,7 @@ import {
   saldoFormLineForPosition,
 } from './saldoGenerations.js';
 import { bookToday } from '../time/day.js';
+import { taxedByFlatRate } from './flatRate.js';
 
 export type TaxSign = 'credit' | 'debit' | 'both' | 'none';
 
@@ -62,7 +63,7 @@ const ERA_FORM_LINE_DIGIT: Readonly<Record<string, string>> = {
 };
 
 /** Resolve the Ziffer VINTAGE for the supply date: same family, the era's trailing digit (M2). */
-function formLineOn(formLine: string | null, supplyDate: string | null | undefined): string | null {
+export function formLineOn(formLine: string | null, supplyDate: string | null | undefined): string | null {
   if (formLine === null || !ERA_VARYING_FORM_LINES.has(formLine)) return formLine;
   if (typeof supplyDate !== 'string' || !isValidRateDate(supplyDate)) return formLine;
   const era = vatRatesOn(supplyDate);
@@ -137,7 +138,7 @@ export function resolveTax(ctx: WorkspaceContext, input: ResolveTaxInput): Resul
   const era = methodOn(ctx, day);
   const method = era.method;
   const timing = era.timing;
-  const saldo = method === 'saldo';
+  const saldo = taxedByFlatRate(method);
 
   if (input.taxCode === undefined || input.taxCode === null || input.taxCode === 'none') {
     return ok({

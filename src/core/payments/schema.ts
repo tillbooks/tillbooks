@@ -47,7 +47,9 @@ CREATE TABLE IF NOT EXISTS payment (
   reversed_at        TEXT,
   idempotency_key    TEXT,
   created_by         TEXT,
-  created_at         TEXT NOT NULL
+  created_at         TEXT NOT NULL,
+  -- US-A14.25: why a customer was paid back more than they had with us (NULL when nobody was asked or said).
+  refund_reason      TEXT
 );
 
 -- One row per settled item. The target is polymorphic (Pattern OP3): a customer document today, an
@@ -190,6 +192,45 @@ BEGIN
   SELECT RAISE(ABORT, 'payment_vat_piece_immutable');
 END;
 
+-- US-A14.30 (VAT benchmark of 26.12.2026, V1): a customer's Skonto as it booked, one row per account it lowered.
+-- Net and tax in the document's currency and in the currency of the books, the lines it was weighed from, the journal
+-- line. Read back by every later reader, never worked out again. A table of its own: payment_vat_piece is the
+-- write-off's and the recovery's, and its readers take every row. Insert-only; liveness is the payment's status.
+CREATE TABLE IF NOT EXISTS payment_skonto_part (
+  id              TEXT PRIMARY KEY,
+  workspace_id    TEXT NOT NULL REFERENCES workspace(id),
+  allocation_id   TEXT NOT NULL REFERENCES payment_allocation(id),
+  payment_id      TEXT NOT NULL REFERENCES payment(id),
+  target_id       TEXT NOT NULL,
+  account_id      TEXT NOT NULL REFERENCES account(id),
+  net_minor       INTEGER NOT NULL,
+  tax_minor       INTEGER NOT NULL,
+  base_net_minor  INTEGER NOT NULL,
+  base_tax_minor  INTEGER NOT NULL,
+  tax_code        TEXT,
+  supply_date     TEXT,
+  line_positions  TEXT NOT NULL DEFAULT '[]',
+  -- The reason of the call that named the account itself (skontoAccountId); NULL: TILL chose it.
+  given_reason    TEXT,
+  journal_line_id TEXT,
+  created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS payment_skonto_part_allocation
+ON payment_skonto_part (workspace_id, allocation_id);
+
+CREATE TRIGGER IF NOT EXISTS payment_skonto_part_no_update
+BEFORE UPDATE ON payment_skonto_part
+BEGIN
+  SELECT RAISE(ABORT, 'payment_skonto_part_immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS payment_skonto_part_no_delete
+BEFORE DELETE ON payment_skonto_part
+BEGIN
+  SELECT RAISE(ABORT, 'payment_skonto_part_immutable');
+END;
+
 -- D178 E3: a REFUND through the bank inbox's contact target (money back to a customer, or back from a
 -- supplier) nets against that contact's open Guthaben: the cash it hands back is no longer available to
 -- allocate on either payment. Append-only like an allocation; a netting counts only while BOTH payments
@@ -199,6 +240,9 @@ CREATE TABLE IF NOT EXISTS payment_refund_netting (
   guthaben_payment_id TEXT NOT NULL REFERENCES payment(id),
   workspace_id        TEXT NOT NULL REFERENCES workspace(id),
   amount_minor        INTEGER NOT NULL CHECK (amount_minor > 0),
+  -- US-A14.26: the part handed back with its receipt VAT kept, not corrected (\`bank.anzahlung_vat_refund\`, or the
+  -- call's own answer). NULL on a row from before: all of it, unless that refund corrected VAT.
+  vat_kept_minor      INTEGER,
   created_by          TEXT,
   created_at          TEXT NOT NULL,
   PRIMARY KEY (refund_payment_id, guthaben_payment_id)

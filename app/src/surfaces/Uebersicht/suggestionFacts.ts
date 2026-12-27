@@ -17,6 +17,7 @@
  *
  * THESE GO when D212's shared row builds its facts from one helper for both surfaces (`PendenzLine`).
  */
+import { VAT_PERIOD_LABEL, periodTitle } from '../../lib/vatPeriodLabel';
 import type { AccountNameMap } from '../Agent/vorschlagDetails';
 import type { RowFacts, VorschlagItem } from '../Agent/vorschlagView';
 import type { RuleInfo } from '../Attention/lineContext';
@@ -69,7 +70,6 @@ export function targetWords(t: T, item: Pick<VorschlagItem, 'actionTool' | 'payl
   return key === undefined ? null : t(key);
 }
 
-const QUARTER = /^(\d{4})-(Q[1-4]|H[12])$/;
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})/;
 /** A subject that names a VAT return and nothing else: "MWST-Abrechnung", "MWST Abrechnung", "Mehrwertsteuer". */
 const BARE_VAT = /^\s*(mwst[\s-]*abrechnung|mehrwertsteuer(abrechnung)?|vat return)\s*$/i;
@@ -77,8 +77,8 @@ const BARE_VAT = /^\s*(mwst[\s-]*abrechnung|mehrwertsteuer(abrechnung)?|vat retu
 /** The VAT period a payload names: `period` ("2026-Q3"), or `from`/`to` (or `periodFrom`/`periodTo`) of one quarter. */
 export function vatPeriodWords(payload: Record<string, unknown>): string | null {
   const period = str(payload.period) ?? str(payload.vatPeriod);
-  const q = period === null ? null : QUARTER.exec(period);
-  if (q !== null) return `${q[2]} ${q[1]}`;
+  const q = period === null ? null : VAT_PERIOD_LABEL.exec(period);
+  if (q !== null) return /^[QH]/.test(q[2] as string) ? `${q[2]} ${q[1]}` : periodTitle(q[0]);
   const from = ISO_DAY.exec(str(payload.from) ?? str(payload.periodFrom) ?? '');
   const to = ISO_DAY.exec(str(payload.to) ?? str(payload.periodTo) ?? str(payload.periodEnd) ?? '');
   if (from === null || to === null || from[1] !== to[1]) return null;

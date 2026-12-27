@@ -16,15 +16,26 @@
  * `contactActivity.ts`, `contactMerge.ts` and `contactImport.ts` and reuse the helpers exported here.
  */
 
+import { erasedContactRefusal } from './erasedContacts.js';
+import { holdsTyped } from '../search/sqlFold.js';
+import { guardCustomerPrices } from './customerPriceGuard.js';
+import { contactExpectedProblem, contactExpectedShape } from './contactExpected.js';
+import { wasContactErased } from './erasure.js';
+import { parseTags } from './segmentLists.js';
+import { headOfficeKindRefusal, headOfficeView } from './headOffice.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
-import type { Result } from '../result.js';
+import type { Err, Result } from '../result.js';
+import { settleRestoredPower } from '../data/restoredPowerSettled.js';
 import { CURRENCIES } from '../setup/enums.js';
 import { baseCurrencyOf } from '../fx/rates.js';
+import { judgeCustomer, overrideRefusal, passOf, standingRefusal } from './customerStanding.js';
+import type { CustomerAsk, StandingPass } from './customerStanding.js';
 import { getSetting } from '../settings/settings.js';
 import { applySavedView } from '../customization/views.js';
+import { beginOwnFields } from '../customization/ownValues.js';
 import { firstDisallowedQrChar, qrAddressValueIssues } from './qrbill.js';
-import { PAYMENT_TERMS_MAX_DAYS, isPaymentTermsDays } from '../setup/paymentTerms.js';
+import { PAYMENT_TERMS_MAX_DAYS, isPaymentTermsDays, judgeTermsRule, termsRuleAnswer } from '../setup/paymentTerms.js';
 
 /** The ESTV UID/MWST format an auditor checks verbatim (spec §6b, fixed). */
 const VAT_NUMBER_RE = /^CHE-\d{3}\.\d{3}\.\d{3} MWST$/;
@@ -56,6 +67,8 @@ export interface ContactAddress {
 }
 
 export interface CreateContactInput {
+  /** US-G00.10: the record's own fields by field key (`customization/ownValues.ts`). */
+  customFields?: Record<string, unknown>;
   partyRole: string;
   name?: string;
   address?: ContactAddress;
@@ -67,6 +80,8 @@ export interface CreateContactInput {
    * document falls due after the workspace default (D163). 0 is an explicit "due immediately".
    */
   paymentTermsDays?: number | null;
+  /** A00 §12: how those days are counted (`days`, `month_end_days`, `days_month_end`). Absent is plain days. */
+  paymentTermsRule?: string | null;
   description?: string;
   idempotencyKey?: string;
   // C00 CRM extension fields.
@@ -76,17 +91,23 @@ export interface CreateContactInput {
   segments?: string[];
   lang?: string;
   ledgerGroundingEnabled?: boolean;
+  /** D346: true: an invoice to this customer needs their reference; false: never; null or absent: as the company decides. */
+  requiresReference?: boolean | null;
 }
 
 export interface ContactPatch {
   partyRole?: string;
   name?: string;
-  address?: ContactAddress;
-  vatNumber?: string;
-  email?: string;
+  /** The address is one value: what is given replaces all of it, null or `{}` clears it. */
+  address?: ContactAddress | null;
+  /** Absent leaves the number and the address of the mail as stored, null clears them. */
+  vatNumber?: string | null;
+  email?: string | null;
   defaultCurrency?: string;
   /** Absent leaves the terms as stored; null clears them back to the workspace default (D163); 0 is "due immediately". */
   paymentTermsDays?: number | null;
+  /** A00 §12: absent keeps the stored rule, null is plain days; cleared days clear it too. */
+  paymentTermsRule?: string | null;
   // C00 CRM extension fields.
   kind?: string;
   companyContactId?: string | null;
@@ -94,6 +115,7 @@ export interface ContactPatch {
   segments?: string[];
   lang?: string | null;
   ledgerGroundingEnabled?: boolean;
+  requiresReference?: boolean | null;
 }
 
 export interface ContactRow {
@@ -111,6 +133,8 @@ export interface ContactRow {
   default_currency: string;
   /** D163: null = no terms of its own (the workspace default applies), 0 = due immediately. */
   payment_terms_days: number | null;
+  /** A00 §12: how those days are counted; null = plain days. */
+  payment_terms_rule: string | null;
   archived: number;
   created_at: string;
   kind: string;
@@ -120,19 +144,10 @@ export interface ContactRow {
   lang: string | null;
   merged_into_id: string | null;
   ledger_grounding_enabled: number;
+  requires_reference?: number | null;
 }
 
 /** Parse a JSON array column into a string array, tolerant of a NULL or malformed value. */
-function parseTags(raw: string | null): string[] {
-  if (raw === null || raw.length === 0) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
 export function mapContact(row: ContactRow) {
   const hasAddress =
     row.address_street !== null ||
@@ -158,6 +173,7 @@ export function mapContact(row: ContactRow) {
     email: row.email,
     defaultCurrency: row.default_currency,
     paymentTermsDays: row.payment_terms_days,
+    ...termsRuleAnswer('paymentTermsRule', row.payment_terms_rule),
     archived: row.archived === 1,
     createdAt: row.created_at,
     // C00 CRM extension fields.
@@ -168,6 +184,8 @@ export function mapContact(row: ContactRow) {
     lang: row.lang,
     mergedIntoId: row.merged_into_id,
     ledgerGroundingEnabled: row.ledger_grounding_enabled === 1,
+    // D346: named only where somebody marked the customer; absent, the company's setting decides.
+    ...(row.requires_reference != null ? { requiresReference: row.requires_reference === 1 } : {}),
   };
 }
 
@@ -298,6 +316,7 @@ export const OVERRIDE_REASON_MAX = 500;
  *  - a merge TOMBSTONE refuses `contact_merged` naming `survivorId`: a document frozen onto a retired id is
  *    the split the read-side resolver would have to paper over for the life of the row (the same refusal
  *    `record_payment` gives as `counterparty_merged`);
+ *  - an ERASED contact refuses `contact_erased` (US-C00.6), except for a paper that corrects another;
  *  - an ARCHIVED contact warns (`contact_archived`, `warning: true`) and is accepted only with an
  *    `overrideReason` (D172, "warn, don't block"); the reason is recorded by
  *    `recordArchivedContactOverride` in the create's own transaction.
@@ -310,23 +329,51 @@ export function contactDocumentGuard(
   ctx: WorkspaceContext,
   contactId: string | null | undefined,
   overrideReason: unknown,
-): { archivedOverride: string } | Result | null {
+  about: ContactGuardAbout = {},
+): ContactGuardPass | Result | null {
   if (typeof contactId !== 'string' || contactId.length === 0) return null;
   const row = readContact(ctx, contactId);
   if (row === undefined) return null;
+  // US-C00.6: nothing new for an erased contact, and no reason opens it. First, so a merged one never names an erased survivor.
+  const erased = about.erasedPasses === true ? null : erasedContactRefusal(ctx, contactId);
+  if (erased !== null) return erased;
   if (row.merged_into_id !== null) {
+    if (about.mergedPasses === true) return null;
     return err('contact_merged', {
       field: 'contactId',
       contactId,
       survivorId: resolveMergeChain(ctx, row).id,
     });
   }
-  if (row.archived !== 1) return null;
+  // D343 (C00 §2d): what a person decided about this customer, and what the book knows. Nothing said, nothing asked.
+  let amountMinor: number | null = null;
+  const verdict =
+    about.ask === undefined
+      ? null
+      : judgeCustomer(ctx, contactId, {
+          ...about.ask,
+          moment: 'new',
+          amount: () => {
+            const added = (about.ask as ContactAsk).amount();
+            amountMinor = added.minor;
+            return added;
+          },
+        });
+  const needs = verdict === null ? [] : [...verdict.stops, ...verdict.asks];
+  const tells = verdict?.tells ?? [];
+  const archived = row.archived === 1 && about.archivedPasses !== true;
+  if (!archived && needs.length === 0 && tells.length === 0) return null;
   const reason = typeof overrideReason === 'string' ? overrideReason.trim() : '';
-  if (reason.length > OVERRIDE_REASON_MAX) {
+  if ((archived || needs.length > 0) && reason.length > OVERRIDE_REASON_MAX) {
     return err('invalid_input', { field: 'overrideReason', maxLength: OVERRIDE_REASON_MAX });
   }
-  if (reason.length === 0) {
+  // What continues an older document answers for the archived contact on its own (K2), never for a block.
+  const archivedReason = reason !== '' ? reason : (about.continuation ?? '');
+  const closed = (verdict?.stops.length ?? 0) > 0 && overrideRefusal(ctx) !== null;
+  if (needs.length > 0 && (reason === '' || closed)) {
+    return standingRefusal(ctx, contactId, [...needs, ...(archived && archivedReason === '' ? [{ code: 'contact_archived' }] : [])], 'overrideReason');
+  }
+  if (archived && archivedReason === '') {
     return err('contact_archived', {
       field: 'contactId',
       contactId,
@@ -334,7 +381,31 @@ export function contactDocumentGuard(
       overrideWith: 'overrideReason',
     });
   }
-  return { archivedOverride: reason };
+  return {
+    archivedOverride: archived ? archivedReason : null,
+    standing: needs.length === 0 && tells.length === 0 ? null : passOf(needs, tells, needs.length > 0 ? reason : null, amountMinor),
+  };
+}
+
+/** What the guard is asked beside the contact. */
+type ContactAsk = Omit<CustomerAsk, 'moment'>;
+export interface ContactGuardAbout {
+  /** D343: the document that comes into being. Absent: only merged and archived are judged (a credit note). */
+  ask?: ContactAsk;
+  /** The engine's own reason on a document that continues another; it answers for an archived contact only. */
+  continuation?: string;
+  /** A caller that has never asked about an archived contact (a sales order, a re-pointed draft) keeps it that way. */
+  archivedPasses?: boolean;
+  /** A credit note or a delivery: it belongs to a paper that exists, so an erased contact passes (US-C00.6). */
+  erasedPasses?: boolean;
+  /** A caller that follows the merge itself, or has never asked (`convert_document`). */
+  mergedPasses?: boolean;
+}
+
+/** The contact may be used: with the reasons to write down and the warnings to answer. */
+export interface ContactGuardPass {
+  archivedOverride: string | null;
+  standing: StandingPass | null;
 }
 
 /**
@@ -345,7 +416,7 @@ export function contactDocumentGuard(
  */
 export function recordArchivedContactOverride(
   ctx: WorkspaceContext,
-  input: { contactId: string; documentId: string; reason: string },
+  input: { contactId: string; documentId: string; reason: string; entityKind?: 'document' | 'sales_order' },
 ): void {
   const now = ctx.clock.now();
   ctx.store.db
@@ -358,13 +429,13 @@ export function recordArchivedContactOverride(
       ctx.ids.next('activity'),
       ctx.workspaceId,
       input.contactId,
-      `Dokument ${input.documentId} für den archivierten Kontakt erstellt. Grund: ${input.reason}`,
+      `${input.entityKind === 'sales_order' ? 'Auftrag' : 'Dokument'} ${input.documentId} für den archivierten Kontakt erstellt. Grund: ${input.reason}`,
       now,
       ctx.actor,
       now,
     );
   ctx.audit.record({
-    entityKind: 'document',
+    entityKind: input.entityKind ?? 'document',
     entityId: input.documentId,
     action: 'contact_archived_override',
     actor: ctx.actor,
@@ -497,6 +568,27 @@ function validateContactFields(input: {
 }
 
 /**
+ * Whether `create_contact` would refuse these values, judged without a contact: the rules a template's values are held
+ * to when it is saved and again when they are copied (US-C00.40, `./contactTemplates.ts`).
+ */
+export function refuseContactValues(
+  values: Pick<CreateContactInput, 'defaultCurrency' | 'paymentTermsDays' | 'paymentTermsRule' | 'kind' | 'lang' | 'roles' | 'segments' | 'ledgerGroundingEnabled'>,
+): Err | null {
+  const invalid = validateContactFields(values);
+  if (invalid !== null) return invalid as Err;
+  const terms = judgeTermsRule('paymentTermsRule', { days: values.paymentTermsDays, rule: values.paymentTermsRule }, { days: null });
+  if ('refusal' in terms) return terms.refusal;
+  for (const field of ['roles', 'segments'] as const) {
+    if (values[field] === undefined) continue;
+    if (!Array.isArray(values[field])) return err('invalid_input', { field });
+    const tags = normalizeTags(field, values[field]);
+    if (isRejection(tags)) return tags as Err;
+  }
+  if (values.ledgerGroundingEnabled !== undefined && typeof values.ledgerGroundingEnabled !== 'boolean') return err('invalid_input', { field: 'ledgerGroundingEnabled' });
+  return null;
+}
+
+/**
  * The employer link (US-C00.1), TOTAL rather than one-shot.
  *
  * A `company_contact_id` must reference an existing contact in THIS tenant (§H-TENANT) whose `kind`
@@ -538,6 +630,8 @@ function validateEmployer(
  */
 export function normalizeTags(field: string, values: string[] | undefined): string[] | Result {
   if (values === undefined) return [];
+  // A text is iterable too: «partner» would be stored as seven one-letter tags over the list that was there.
+  if (!Array.isArray(values)) return err('invalid_input', { field });
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of values) {
@@ -559,11 +653,26 @@ function isRejection(value: string[] | Result): value is Result {
 }
 
 /**
+ * "Bahnhofstrasse 12 a" into the street and the house number. One pattern did this, `^(.+?)\s+(\d+\s*[a-zA-Z]?)$`,
+ * and tried every position as the end of the street: 20,000 blanks and a "!" held the process for a quarter of a second,
+ * ten rows of an import for seconds (D361). The house number is now looked for from the start of a run of blanks only,
+ * which reads the text once, and the street is what stands before it. Same answer for every text: a street is never
+ * empty and never runs over a line break. `part` is trimmed by the caller.
+ */
+export function streetAndHouseNo(part: string): { street: string; houseNo: string } | null {
+  const tail = /(?<!\s)\s+(\d+\s*[a-zA-Z]?)$/.exec(part);
+  if (!tail || tail.index === 0) return null;
+  const street = part.slice(0, tail.index);
+  if (/[\n\r\u2028\u2029]/.test(street)) return null;
+  return { street, houseNo: tail[1] ?? '' };
+}
+
+/**
  * US-A09.4: parse a free-text customer description into structured fields. The name is the first
  * comma-part (stripped of a leading "Kunde "/"Kundin " label); the rest are classified by shape into
  * VAT number, ZIP + town, payment terms, or street + house number.
  */
-function parseContactDescription(text: string): {
+export function parseContactDescription(text: string): {
   name?: string;
   address?: ContactAddress;
   vatNumber?: string;
@@ -587,21 +696,25 @@ function parseContactDescription(text: string): {
       parsed.vatNumber = `${vat[1]} MWST`;
       continue;
     }
-    const zipCity = part.match(/^(\d{4})\s+(.+)$/);
+    // The town starts where the blanks end: without that mark the pattern tried every blank as the first letter of the
+    // town and read to the next line break each time, the square of the length (D361).
+    const zipCity = part.match(/^(\d{4})\s+(?!\s)(.+)$/);
     if (zipCity) {
       address.zip = zipCity[1] ?? '';
       address.city = (zipCity[2] ?? '').trim();
       continue;
     }
-    const terms = part.match(/(\d+)\s*Tage/i);
+    // The number starts where a run of digits starts: begun in the middle of a long run, the pattern tried every
+    // digit again and took the square of its length (20,000 digits held the process half a second, D361).
+    const terms = part.match(/(?<!\d)(\d+)\s*Tage/i);
     if (terms) {
       parsed.paymentTermsDays = Number(terms[1]);
       continue;
     }
-    const streetHouse = part.match(/^(.+?)\s+(\d+\s*[a-zA-Z]?)$/);
+    const streetHouse = streetAndHouseNo(part);
     if (streetHouse) {
-      address.street = (streetHouse[1] ?? '').trim();
-      address.houseNo = (streetHouse[2] ?? '').replace(/\s+/g, '');
+      address.street = streetHouse.street.trim();
+      address.houseNo = streetHouse.houseNo.replace(/\s+/g, '');
       continue;
     }
   }
@@ -613,9 +726,25 @@ function parseContactDescription(text: string): {
   return parsed;
 }
 
+/** How hard an invoice without the customer's reference is asked about (D346, `issueChecks.ts`). */
+export const REFERENCE_REQUIRED_SETTING = 'invoices.reference_required';
+
+const mark = (value: boolean | null | undefined): number | null => (value == null ? null : value ? 1 : 0);
+
+/**
+ * D346: a mark TILL does not read yet is refused with the setting that reads it, never stored in silence. Clearing one, or
+ * sending back what is stored, is always fine.
+ */
+function referenceMarkRefusal(ctx: WorkspaceContext, value: unknown, stored: number | null): Result | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'boolean') return err('invalid_input', { field: 'requiresReference' });
+  if (mark(value) === stored || getSetting<string>(ctx, REFERENCE_REQUIRED_SETTING) !== 'off') return null;
+  return err('setting_off', { field: 'requiresReference', setting: REFERENCE_REQUIRED_SETTING, reason: 'the company does not ask for a reference: choose warn, reason or refuse there first' });
+}
+
 export function createContact(ctx: WorkspaceContext, input: CreateContactInput): Result {
   if (!PARTY_ROLES.has(input.partyRole)) {
-    return err('invalid_party_role', { partyRole: input.partyRole });
+    return err('invalid_party_role', { field: 'partyRole', partyRole: input.partyRole, allowed: [...PARTY_ROLES] });
   }
 
   let name = input.name;
@@ -644,6 +773,8 @@ export function createContact(ctx: WorkspaceContext, input: CreateContactInput):
     lang: input.lang,
   });
   if (invalid) return invalid;
+  const terms = judgeTermsRule('paymentTermsRule', { days: paymentTermsDays, rule: input.paymentTermsRule }, { days: null });
+  if ('refusal' in terms) return terms.refusal;
   // Runs on the RESOLVED values, so the free-text parse (US-A09.4) cannot smuggle an illegal
   // character in behind the structured path.
   const illegal = validateContactCharset({ name, ...(address !== undefined ? { address } : {}), email: input.email });
@@ -663,8 +794,12 @@ export function createContact(ctx: WorkspaceContext, input: CreateContactInput):
   if (isRejection(roles)) return roles;
   const segments = normalizeTags('segments', input.segments);
   if (isRejection(segments)) return segments;
+  const markBad = referenceMarkRefusal(ctx, input.requiresReference, null);
+  if (markBad) return markBad;
 
   const run = (): Result => {
+    const own = beginOwnFields(ctx, 'contact', input.customFields);
+    if (!own.ok) return own;
     const id = ctx.ids.next('contact');
     ctx.store.db
       .prepare(
@@ -672,8 +807,8 @@ export function createContact(ctx: WorkspaceContext, input: CreateContactInput):
            id, workspace_id, party_role, name,
            address_street, address_house_no, address_zip, address_city, address_country,
            vat_number, email, default_currency, payment_terms_days, created_at,
-           kind, company_contact_id, roles, segments, lang, ledger_grounding_enabled
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           kind, company_contact_id, roles, segments, lang, ledger_grounding_enabled, payment_terms_rule, requires_reference
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -702,43 +837,82 @@ export function createContact(ctx: WorkspaceContext, input: CreateContactInput):
         JSON.stringify(segments),
         input.lang ?? null,
         input.ledgerGroundingEnabled === true ? 1 : 0,
+        terms.write ?? null,
+        mark(input.requiresReference),
       );
+    own.store(id);
     const contact = mapContact(readContact(ctx, id) as ContactRow);
-    return hasStructuredAddress(address)
-      ? ok({ contact })
-      : ok({ contact, warning: 'needs_structured_address' });
+    return ok({ contact, ...(hasStructuredAddress(address) ? {} : { warning: 'needs_structured_address' }), ...own.told });
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'create_contact', run);
   }
-  return run();
+  return ctx.store.tx(run);
 }
 
-export function updateContact(
-  ctx: WorkspaceContext,
-  input: { contactId: string; patch: ContactPatch },
-): Result {
-  const existing = readContact(ctx, input.contactId);
-  if (existing === undefined) return err('not_found', { contactId: input.contactId });
+const ADDRESS_FIELDS = ['street', 'houseNo', 'zip', 'city', 'country'];
+
+/** A group that names an address field, or one that names nothing at all. */
+function isAddressGroup(address: unknown): boolean {
+  if (typeof address !== 'object' || address === null || Array.isArray(address)) return false;
+  const keys = Object.keys(address);
+  return keys.length === 0 || keys.some((key) => ADDRESS_FIELDS.includes(key));
+}
+
+export interface UpdateContactInput {
+  contactId: string;
+  patch: ContactPatch;
+  /** The values the caller saw, by field name (`contactExpected.ts`). Absent: nothing is compared. */
+  expected?: unknown;
+}
+
+/** What a change is refused for whatever it changes, under the lock of the write and for a draft before it is filed: an erased contact, a merged one, and `expected`. */
+export function updateContactProblem(ctx: WorkspaceContext, input: UpdateContactInput): Err | null {
   // A TOMBSTONE IS NOT EDITABLE, and this refuses rather than redirects on purpose. `getContact`
   // redirects a READ to the survivor because a read cannot damage the row it lands on. A patch sets
   // fields absolutely, and the name and address it would set are the Ultimate Debtor block of every
   // invoice the survivor carries: silently applying an edit meant for the retired duplicate to a
   // different, live party is worse than naming the id the caller should have used (US-C00.4).
-  if (existing.merged_into_id !== null) {
+  const row = typeof input.contactId === 'string' ? readContact(ctx, input.contactId) : undefined;
+  if (row !== undefined && row.merged_into_id !== null) {
     return err('contact_merged', {
       contactId: input.contactId,
-      survivorId: resolveMergeChain(ctx, existing).id,
+      survivorId: resolveMergeChain(ctx, row).id,
     });
   }
+  // An erased person stays erased: a form or an agent that read the contact before would write the name back.
+  if (typeof input.contactId === 'string' && wasContactErased(ctx, input.contactId)) return err('contact_erased', { contactId: input.contactId });
+  const shape = contactExpectedShape(input.expected);
+  if (shape || input.expected === undefined) return shape;
+  if (row === undefined) return err('not_found', { contactId: input.contactId });
+  return contactExpectedProblem(input.contactId, input.expected, mapContact(row), (input.patch ?? {}) as Record<string, unknown>);
+}
 
-  const patch = input.patch ?? {};
+/** One immediate transaction, as `updateItem`: the comparison, every check and the write see one state of the book. */
+export function updateContact(ctx: WorkspaceContext, input: UpdateContactInput): Result {
+  return ctx.store.tx(() => updateContactUnderLock(ctx, input));
+}
+
+function updateContactUnderLock(ctx: WorkspaceContext, input: UpdateContactInput): Result {
+  const existing = readContact(ctx, input.contactId);
+  if (existing === undefined) return err('not_found', { contactId: input.contactId });
+  const refused = updateContactProblem(ctx, input);
+  if (refused) return refused;
+
+  // The address is set as a whole, so a form nobody can read would empty the stored one. An empty group and null empty it.
+  if (input.patch?.address !== undefined && input.patch.address !== null && !isAddressGroup(input.patch.address)) {
+    return err('invalid_input', { field: 'patch.address', reason: 'address is a group of fields: street, houseNo, zip, city, country. The stored address is unchanged.' });
+  }
+  const { address: givenAddress, ...given } = input.patch ?? {};
+  const patch: ContactPatch & { address?: ContactAddress } = { ...given, ...(givenAddress === undefined ? {} : { address: givenAddress ?? {} }) };
   if (patch.partyRole !== undefined && !PARTY_ROLES.has(patch.partyRole)) {
-    return err('invalid_party_role', { partyRole: patch.partyRole });
+    return err('invalid_party_role', { field: 'partyRole', partyRole: patch.partyRole, allowed: [...PARTY_ROLES] });
   }
   const invalid = validateContactFields(patch);
   if (invalid) return invalid;
+  const terms = judgeTermsRule('paymentTermsRule', { days: patch.paymentTermsDays, rule: patch.paymentTermsRule }, { days: existing.payment_terms_days });
+  if ('refusal' in terms) return terms.refusal;
   const illegal = validateContactCharset(patch);
   if (illegal) return illegal;
   const outOfRule = validateContactQrValues({ name: patch.name, address: patch.address });
@@ -757,6 +931,8 @@ export function updateContact(
         employeeCount: employees.length,
       });
     }
+    const related = headOfficeKindRefusal(ctx, input.contactId);
+    if (related !== null) return related;
   }
 
   // A contact may not become its own employer, and a re-pointed employer must still be a live company.
@@ -771,6 +947,9 @@ export function updateContact(
     const employerBad = validateEmployer(ctx, nextEmployer, nextKind);
     if (employerBad) return employerBad;
   }
+
+  const markBad = referenceMarkRefusal(ctx, patch.requiresReference, existing.requires_reference ?? null);
+  if (markBad) return markBad;
 
   const sets: string[] = [];
   const params: (string | number | null)[] = [];
@@ -791,29 +970,42 @@ export function updateContact(
   if (patch.email !== undefined) push('email', patch.email);
   if (patch.defaultCurrency !== undefined) push('default_currency', patch.defaultCurrency);
   if (patch.paymentTermsDays !== undefined) push('payment_terms_days', patch.paymentTermsDays);
+  if (terms.write !== undefined) push('payment_terms_rule', terms.write);
   if (patch.kind !== undefined) push('kind', patch.kind);
   if (patch.companyContactId !== undefined) push('company_contact_id', patch.companyContactId);
   if (patch.lang !== undefined) push('lang', patch.lang);
   if (patch.ledgerGroundingEnabled !== undefined) {
     push('ledger_grounding_enabled', patch.ledgerGroundingEnabled === true ? 1 : 0);
   }
+  if (patch.requiresReference !== undefined) push('requires_reference', mark(patch.requiresReference));
   if (patch.roles !== undefined) {
     const roles = normalizeTags('roles', patch.roles);
     if (isRejection(roles)) return roles;
     push('roles', JSON.stringify(roles));
   }
+  let nextSegments: string[] | undefined;
   if (patch.segments !== undefined) {
     const segments = normalizeTags('segments', patch.segments);
     if (isRejection(segments)) return segments;
     push('segments', JSON.stringify(segments));
+    nextSegments = segments;
   }
 
-  if (sets.length > 0) {
-    ctx.store.db
-      .prepare(`UPDATE contact SET ${sets.join(', ')} WHERE workspace_id = ? AND id = ?`)
-      .run(...params, ctx.workspaceId, input.contactId);
-  }
-  return ok({ contact: mapContact(readContact(ctx, input.contactId) as ContactRow) });
+  const write = (): Result => {
+    if (sets.length > 0) {
+      ctx.store.db
+        .prepare(`UPDATE contact SET ${sets.join(', ')} WHERE workspace_id = ? AND id = ?`)
+        .run(...params, ctx.workspaceId, input.contactId);
+    }
+    if (patch.ledgerGroundingEnabled !== undefined) {
+      settleRestoredPower(ctx, 'grounding', input.contactId, () => (patch.ledgerGroundingEnabled === true ? 'on' : 'left_off'));
+      // What the agent may read of the books for this contact is a right: who gave or took it stays on record.
+      ctx.audit.record({ entityKind: 'contact', entityId: input.contactId, action: 'update', actor: ctx.actor, at: ctx.clock.now() });
+    }
+    return ok({ contact: mapContact(readContact(ctx, input.contactId) as ContactRow) });
+  };
+  // A segment with a price list decides what the customer pays (items.price.approval).
+  return nextSegments === undefined ? ctx.store.tx(write) : guardCustomerPrices(ctx, { contactId: input.contactId, segments: nextSegments }, write);
 }
 
 /**
@@ -836,6 +1028,7 @@ export function tagContact(
   const existing = resolveMergeChain(ctx, named);
   const contactId = existing.id;
 
+  const key = typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0 ? input.idempotencyKey : undefined;
   const run = (): Result => {
     const sets: string[] = [];
     const params: string[] = [];
@@ -862,10 +1055,11 @@ export function tagContact(
       : ok({ contact, mergedFrom: input.contactId });
   };
 
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'contacts_tag', run);
-  }
-  return run();
+  const write = (): Result => (key !== undefined ? ctx.store.rememberIdempotent(ctx.workspaceId, key, 'contacts_tag', run) : run());
+  // A segment with a price list decides what the customer pays (items.price.approval). Around the memo, so a refusal
+  // rolls it back and is never remembered under the key; a replay of a done tag writes nothing and answers what it did.
+  const tags = input.segments === undefined ? undefined : normalizeTags('segments', [...parseTags(existing.segments), ...input.segments]);
+  return tags === undefined || isRejection(tags) ? write() : guardCustomerPrices(ctx, { contactId, segments: tags }, write);
 }
 
 export function archiveContact(ctx: WorkspaceContext, input: { contactId: string }): Result {
@@ -893,10 +1087,12 @@ export function getContact(ctx: WorkspaceContext, input: { contactId: string }):
   const row = readContact(ctx, input.contactId);
   if (row === undefined) return err('not_found', { contactId: input.contactId });
   const resolved = resolveMergeChain(ctx, row);
+  // An erased person keeps the row: a form that holds something typed about them lets it go.
+  const erased = wasContactErased(ctx, row.id) ? { erased: true } : {};
   if (resolved.id !== row.id) {
-    return ok({ contact: mapContact(resolved), mergedFrom: row.id });
+    return ok({ contact: mapContact(resolved), ...headOfficeView(ctx, resolved.id), mergedFrom: row.id, ...erased });
   }
-  return ok({ contact: mapContact(resolved) });
+  return ok({ contact: mapContact(resolved), ...headOfficeView(ctx, resolved.id), ...erased });
 }
 
 export function listContacts(
@@ -942,9 +1138,8 @@ export function listContacts(
     params.push(`%${JSON.stringify(filter.role).slice(1, -1)}%`);
   }
   if (filter.query !== undefined && filter.query.length > 0) {
-    clauses.push('(name LIKE ? OR vat_number LIKE ? OR email LIKE ?)');
-    const like = `%${filter.query}%`;
-    params.push(like, like, like);
+    clauses.push(holdsTyped(['name', 'vat_number', 'email']));
+    params.push(filter.query, filter.query, filter.query);
   }
   const rows = ctx.store.db
     .prepare(`SELECT * FROM contact WHERE ${clauses.join(' AND ')} ORDER BY name`)

@@ -30,6 +30,16 @@
   min-width: 0;
 }
 
+/* In a table wider than the page the opened order keeps to the part that is seen and stays put while the
+   rows scroll under it (`--data-table-frame-w`, DataTable.css). A cap, not a width: it never stretches the columns. */
+.data-table-detail > .po-panel {
+  grid-template-columns: minmax(0, 1fr);
+  position: sticky;
+  left: var(--t-space-2);
+  box-sizing: border-box;
+  max-width: calc(var(--data-table-frame-w) - var(--t-space-4) - var(--t-space-2));
+}
+
 .po-panel--loading {
   min-height: 96px;
 }
@@ -57,6 +67,7 @@
 }
 
 .po-panel__scroll {
+  container-type: inline-size;
   overflow-x: auto;
 }
 
@@ -74,10 +85,24 @@
   vertical-align: top;
 }
 
+/* Inside an opened row the list's own cell space would apply, and seven columns had no room for the last sum. */
+.data-table .po-lines :is(th, td) {
+  padding-inline: var(--t-space-1);
+}
+
+.po-panel__scroll .po-lines tbody td:last-child {
+  white-space: nowrap;
+}
+
 .po-lines thead th {
   color: var(--t-text-dim);
   font-weight: 500;
   font-size: var(--t-font-xs);
+}
+
+/* The head of the list around it sticks below the page header; in this scroll frame that would lay it over the rows. */
+.po-panel__scroll .po-lines thead th {
+  position: static;
 }
 
 .po-lines .num {
@@ -101,8 +126,70 @@
   font-size: var(--t-font-xs);
 }
 
-.po-lines__vat {
-  color: var(--t-text-dim);
+/* Where the seven columns have no room, a line stands as a block: item and net, order and price, then the rest with its word.
+   `.po-panel .po-panel__scroll` outweighs the cell rules of the list this table stands in. */
+@container (max-width: 720px) {
+  .po-lines,
+  .po-lines :is(tbody, tfoot) {
+    display: block;
+  }
+
+  .po-lines thead {
+    display: none;
+  }
+
+  .po-lines tr {
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    gap: var(--t-space-0-5) var(--t-space-2);
+    padding: var(--t-space-1) 0;
+    border-bottom: 1px solid var(--t-border);
+  }
+
+  .po-lines tfoot tr {
+    border-bottom: 0;
+  }
+
+  .po-panel .po-panel__scroll .po-lines :is(td, th) {
+    grid-column: 3;
+    height: auto;
+    padding: 0;
+    border: 0;
+    text-align: end;
+  }
+
+  .po-panel .po-panel__scroll .po-lines :is(td:nth-child(-n + 2), th) {
+    grid-column: 1 / 3;
+    text-align: start;
+  }
+
+  .po-panel .po-panel__scroll .po-lines tbody td:nth-child(3) {
+    grid-column: 1;
+    text-align: start;
+  }
+
+  .po-panel .po-panel__scroll .po-lines tbody td:nth-child(4) {
+    grid-column: 2;
+    text-align: start;
+  }
+
+  .po-lines td:nth-child(5) {
+    grid-row: 2;
+  }
+
+  .po-lines td:nth-child(6),
+  .po-lines tfoot td:nth-child(3) {
+    grid-row: 1;
+  }
+
+  .po-panel .po-panel__scroll .po-lines td:empty {
+    display: none;
+  }
+
+  .po-lines td[data-label]::before {
+    content: attr(data-label) ' ';
+    color: var(--t-text-dim);
+  }
 }
 
 .po-panel__grp {

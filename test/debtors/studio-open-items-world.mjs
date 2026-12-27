@@ -42,8 +42,15 @@ import {
   listOpenItems,
   agingReport,
   customerBalance,
+  setFollowUp,
   getAgingBucketConfig,
 } from '../../dist/core/debtors/index.js';
+
+import { setDunningConfig, proposeDunningRun, issueDunningRun } from '../../dist/core/dunning/index.js';
+import { setCreditorProfile } from '../../dist/core/setup/index.js';
+import { listOpenItemsWithStanding } from '../../dist/core/sales/standingMarks.js';
+import { setCustomerStanding } from '../../dist/core/sales/customerStandingWrites.js';
+import { setHeadOffice } from '../../dist/core/sales/headOffice.js';
 
 import { setup, addCustomer, issueInvoice, seedRate, GROSS_MINOR } from '../payments/support.mjs';
 
@@ -219,4 +226,67 @@ export function liveMismatch() {
   assert.equal(items.reconciled, false, 'the mismatch world must NOT reconcile, or D-S5 never renders');
   assert.notEqual(items.reconciliationDifferenceMinor, 0);
   return items;
+}
+
+/**
+ * The work-list world (`worklist: true`): every step of «Heute» at once. An issued Mahnlauf of 05.06., a proposed one
+ * of 15.07. that holds the customers due for their next letter (one of them with a EUR invoice beside a CHF one), one
+ * reminded in June and not due again, one too young for any letter, one with a parked credit, one with nothing due yet.
+ */
+export function liveWorklist() {
+  const world = seedInvoices();
+  const { t, second } = world;
+  const must = (result, what) => {
+    assert.equal(result.ok, true, `${what}: ${JSON.stringify(result)}`);
+    return result;
+  };
+  must(
+    setCreditorProfile(t.ctx, {
+      creditorName: 'Atelier Feldmann GmbH',
+      address: { street: 'Seestrasse', buildingNo: '12', zip: '8800', town: 'Thalwil', country: 'CH' },
+      qrIban: 'CH4431999123000889012',
+    }),
+    'creditor',
+  );
+  must(
+    setDunningConfig(t.ctx, {
+      levels: [
+        { level: 1, daysOverdue: 10, feeMinor: 0 },
+        { level: 2, daysOverdue: 60, feeMinor: 0 },
+        { level: 3, daysOverdue: 160, feeMinor: 0 },
+      ],
+      idempotencyKey: 'work-levels',
+    }),
+    'levels',
+  );
+  const eurDay = t.at(day('2026-05-05'));
+  seedRate(eurDay, { currency: 'EUR', rate: '0.9412', asOf: '2026-05-05', key: 'rate-eur' });
+  issueInvoice(eurDay, { contactId: second, dueDate: DUE_DATES.bucket2, currency: 'EUR', key: 'inv-eur' });
+  const third = addCustomer(t.ctx, 'Genossenschaft Musterhof', 'c3');
+  issueInvoice(t.at(day('2026-06-12')), { contactId: third, dueDate: '2026-07-12', key: 'inv-young' });
+  // Each of these stands alone in its step, because a customer is whole in one group: reminded in June and not due for
+  // the next letter, nothing but a parked payment, nothing but an invoice that is not due yet.
+  const reminded = addCustomer(t.ctx, 'Muster Holzbau AG', 'c4');
+  issueInvoice(t.at(day('2026-04-20')), { contactId: reminded, dueDate: '2026-05-20', key: 'inv-reminded' });
+  const parked = addCustomer(t.ctx, 'Beispiel Gartenbau', 'c5');
+  must(recordPayment(t.at(day('2026-06-20')), { direction: 'incoming', date: '2026-06-20', amountMinor: 25000, bankAccountId: t.bankId, counterpartyId: parked, intent: PAYMENT_INTENTS.record, idempotencyKey: 'pay-parked' }), 'parked');
+  const upcoming = addCustomer(t.ctx, 'Praxis Beispiel', 'c6');
+  issueInvoice(t.at(day('2026-07-01')), { contactId: upcoming, dueDate: '2026-07-31', key: 'inv-upcoming' });
+
+  const june = t.at(day('2026-06-05'));
+  const first = must(proposeDunningRun(june, { idempotencyKey: 'run-june' }), 'propose June');
+  must(issueDunningRun(june, { runId: first.runId, confirmed: true, idempotencyKey: 'run-june-issue' }), 'issue June');
+  must(proposeDunningRun(t.at(day('2026-07-15')), { idempotencyKey: 'run-july' }), 'propose July');
+
+  const ctx = t.at(day(AS_OF));
+  // What stands about two of them, for the column «Stand»: one is blocked, one is paid for by its head office.
+  must(setCustomerStanding(ctx, { contactId: reminded, blockScope: 'all', blockReason: 'Gesperrt in Offene Posten', idempotencyKey: 'block-reminded' }), 'block');
+  must(setHeadOffice(ctx, { contactId: third, headOfficeId: second, headOfficePays: true, idempotencyKey: 'head-third' }), 'head office');
+  const items = must(listOpenItemsWithStanding(ctx, { asOf: AS_OF, worklist: true, expectedPay: true, standing: true }), 'work list');
+  assert.deepEqual(items.standing.map((m) => m.state).sort(), ['active', 'blocked']);
+  assert.deepEqual(items.worklist.map((g) => g.step), ['run', 'reminded', 'overdue', 'credit', 'upcoming']);
+  // The Kundenakte's own read, for the customer the work list begins with.
+  must(setFollowUp(ctx, { customerId: t.customerId, note: 'Ruft am Montag zurück', followUpOn: '2026-07-20', idempotencyKey: 'note' }), 'note');
+  const file = must(customerBalance(ctx, { customerId: t.customerId, asOf: AS_OF, history: true }), 'file');
+  return { items, file };
 }

@@ -82,10 +82,11 @@ test('MONEY PATH: a HARD-locked period refuses an automated post exactly as it r
   assert.equal(count(deps, ENTRIES, workspaceId), 0);
 });
 
-test('MONEY PATH: a FILED VAT period refuses an automated post', () => {
+test('MONEY PATH: a FILED VAT period refuses every automated post while periods.vat_filed_lock is all', () => {
   // `vat_mark_filed` applies A03's hard lock to the filed months, which makes this the statutory case
   // rather than a second spelling of the one above: the figure has gone to the ESTV.
   const { deps, workspaceId } = workspaceWithPostingRule('mp-filed');
+  assert.equal(call(deps, 'settings_set', { workspaceId, key: 'periods.vat_filed_lock', value: 'all', reason: 'Test', idempotencyKey: 'mp-filed-set' }).ok, true);
   assert.equal(call(deps, 'vat_seed_defaults', { workspaceId }).ok, true);
 
   const filed = call(deps, 'vat_mark_filed', { workspaceId, period: '2026-Q1', idempotencyKey: 'mp-filed-file' });
@@ -100,10 +101,29 @@ test('MONEY PATH: a FILED VAT period refuses an automated post', () => {
   assert.equal(rows[0].error_code, 'period_locked');
 });
 
+test('MONEY PATH: by default a FILED period takes an automated booking without VAT and refuses one on turnover (D327)', () => {
+  const open = workspaceWithPostingRule('mp-filed-free');
+  assert.equal(call(open.deps, 'vat_seed_defaults', { workspaceId: open.workspaceId }).ok, true);
+  assert.equal(call(open.deps, 'vat_mark_filed', { workspaceId: open.workspaceId, period: '2026-Q1', idempotencyKey: 'mpf-file' }).ok, true);
+  assert.equal(fireByCreatingAContact(open.deps, open.workspaceId, 'mpf-c').ok, true);
+  assert.equal(count(open.deps, ENTRIES, open.workspaceId), 1);
+  assert.equal(runRows(open.deps, open.workspaceId)[0].status, 'ok');
+
+  const { deps, workspaceId, accId } = workspace('mp-filed-turnover');
+  const template = { ...postTemplate(accId, 2500, '2026-03-15'), lines: [{ account: accId('1000'), debit: 2500 }, { account: accId('3400'), credit: 2500 }] };
+  defineRule(deps, workspaceId, { name: 'Ertrag buchen', event: 'contact.created', tool: 'post_entry', template }, 'mpt-rule');
+  assert.equal(call(deps, 'vat_seed_defaults', { workspaceId }).ok, true);
+  assert.equal(call(deps, 'vat_mark_filed', { workspaceId, period: '2026-Q1', idempotencyKey: 'mpt-file' }).ok, true);
+  assert.equal(fireByCreatingAContact(deps, workspaceId, 'mpt-c').ok, true);
+  assert.equal(count(deps, ENTRIES, workspaceId), 0);
+  assert.equal(runRows(deps, workspaceId)[0].error_code, 'period_locked');
+});
+
 test('MONEY PATH: an automated correction is a REVERSING entry, never an edit', () => {
   // OR 957a. The original row must survive byte for byte, and the correction must be a second posted
   // entry that names it. An engine that "corrected" by UPDATE would leave one row here.
   const { deps, workspaceId, accId } = workspace('mp-reverse');
+  assert.equal(call(deps, 'settings_set', { workspaceId, key: 'automation.cancel_posted', value: 'allow', idempotencyKey: 'mp-reverse-allow' }).ok, true);
   defineRule(
     deps,
     workspaceId,

@@ -21,22 +21,23 @@
  * An empty period is a NOTICE, not a failure: the engine returns a header-only file and `empty: true`,
  * so the page saves the file and says the period had no movements.
  */
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
-import { isErr } from '../../lib/client';
+import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { NoWorkspaceState, PermissionDenied } from '../../components/states';
+import { ErrorBanner, NoWorkspaceState, PermissionDenied, isRightRefusal } from '../../components/states';
 import { ActionFeedback } from '../../components/ActionFeedback';
 import { Segmented } from '../../components/Segmented';
+import { VOCABULARY } from '../../components/icons';
 import { FilterBar } from '../../components/FilterBar';
 import { useCan, CAP } from '../../lib/capabilities';
+import { useLandingTab } from '../../lib/page-access';
 import { RangeField, VatPeriodField } from './PeriodField';
-import { DownloadGlyph } from './glyphs';
 import {
   EXPORT_SOURCES,
   currentMonth,
@@ -55,6 +56,8 @@ import {
 import './Review.css';
 import './Export.css';
 
+const DownloadGlyph = VOCABULARY.download.glyph;
+
 type Format = 'csv' | 'pdf';
 type Kind = 'journal' | 'statements' | 'vat';
 type RowOutcome =
@@ -64,6 +67,7 @@ type RowOutcome =
   | { kind: 'needsVatConfig' }
   | { kind: 'badRange' }
   | { kind: 'unknownAccount'; account: string }
+  | { kind: 'refused'; error: Err }
   | { kind: 'error' };
 
 interface ExportKind {
@@ -128,7 +132,37 @@ export function Export() {
   // locked instead of the current month, so nothing is typed a second time. D190: it prefills Von/Bis.
   const [params] = useSearchParams();
   const linked = params.get('period');
-  const [range, setRange] = useState<DateRange>(() => rangeFromLink(linked));
+  // «2026» in the link is the business year, the one that was locked. Its first day comes from the company's profile; who
+  // may not read that hears the year's two dates from the review. Until then nothing is offered, so no other year downloads.
+  const linkedYear = linked !== null && /^\d{4}$/.test(linked) ? linked : null;
+  const [fiscalYearStart, setFiscalYearStart] = useState<string | null>(linkedYear === null ? '01-01' : null);
+  const [linkedRange, setLinkedRange] = useState<DateRange | null>(null);
+  useEffect(() => {
+    if (workspaceId === null) return;
+    let live = true;
+    void (async () => {
+      const { body } = await client.call('get_company_profile', { workspaceId });
+      let starts = isErr(body) ? undefined : (body as { profile?: { fiscalYearStart?: unknown } }).profile?.fiscalYearStart;
+      if (typeof starts !== 'string' && linkedYear !== null) {
+        const { body: year } = await client.call('review_status', { workspaceId, period: linkedYear });
+        const { periodStart, periodEnd } = year as { periodStart?: unknown; periodEnd?: unknown };
+        if (typeof periodStart === 'string' && typeof periodEnd === 'string') {
+          if (live) setLinkedRange({ from: periodStart, to: periodEnd });
+          starts = periodStart.slice(5);
+        } else if (live) {
+          // Neither may be read: the page opens on the current month, as without a link, never on a year it guessed.
+          setLinkedRange(rangeFromLink(null));
+        }
+      }
+      if (live) setFiscalYearStart(typeof starts === 'string' ? starts : '01-01');
+    })();
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, linkedYear]);
+  const [chosen, setRange] = useState<DateRange | null>(null);
+  const range = chosen ?? linkedRange ?? rangeFromLink(linked, undefined, fiscalYearStart ?? '01-01');
+  const waiting = linkedYear !== null && chosen === null && fiscalYearStart === null;
   const [vatGranularity, setVatGranularity] = useState<VatGranularity>(() => vatStart(linked).granularity);
   const [vatParts, setVatParts] = useState<VatPeriodParts>(() => vatStart(linked).parts);
   const [account, setAccount] = useState('');
@@ -136,14 +170,16 @@ export function Export() {
 
   // D187 (the owner's pick "Berichte A"): one bar on top (what, which format, the one action), the
   // dates under it, and the chosen export described beneath. It replaces a panel per export.
-  const [kind, setKind] = useState<Kind>('journal');
+  const [chosenKind, setKind] = useState<Kind | null>(null);
+  const kind = useLandingTab('export', KIND_ORDER, chosenKind);
   const spec = KINDS[kind];
-  const [format, setFormat] = useState<Format>(spec.formats[0] as Format);
+  const [chosenFormat, setFormat] = useState<Format | null>(null);
+  const format = chosenFormat ?? (spec.formats[0] as Format);
   const [outcome, setOutcome] = useState<RowOutcome>({ kind: 'idle' });
 
   const pick = (next: Kind) => {
     setKind(next);
-    setFormat(KINDS[next].formats[0] as Format);
+    setFormat(null);
     setOutcome({ kind: 'idle' });
   };
 
@@ -168,6 +204,7 @@ export function Export() {
       else if (RANGE_ERRORS.has(body.error) || (body.error === 'invalid_input' && (body.field === 'from' || body.field === 'to'))) {
         setOutcome({ kind: 'badRange' });
       } else if (body.error === 'unknown_account') setOutcome({ kind: 'unknownAccount', account: trimmedAccount });
+      else if (isRightRefusal(body)) setOutcome({ kind: 'refused', error: body });
       else setOutcome({ kind: 'error' });
       return;
     }
@@ -216,7 +253,7 @@ export function Export() {
             ) : (
               <span className="ex-format-static">{t(`export.format.${spec.formats[0]}`)}</span>
             )}
-            <button type="button" className="btn btn--primary ex-download" disabled={working} onClick={() => void run()}>
+            <button type="button" className="btn btn--primary ex-download" disabled={working || (waiting && kind !== 'vat')} onClick={() => void run()}>
               <DownloadGlyph size={16} aria-hidden="true" />
               {working ? t('export.working') : t('export.download')}
             </button>
@@ -230,40 +267,42 @@ export function Export() {
               value={kind}
               onChange={pick}
             />
-            {kind === 'vat' ? (
-              <VatPeriodField
-                granularity={vatGranularity}
-                parts={vatParts}
-                onGranularity={setVatGranularity}
-                onParts={setVatParts}
-              />
-            ) : (
-              <RangeField range={range} onRange={setRange} />
-            )}
-            {kind === 'journal' && (
-              // D187 list pattern: the account is a small field (a chart has too many accounts for a
-              // menu), the source a chip under "+ Filter". The engine writes both into the file.
-              <FilterBar
-                searchValue={account}
-                onSearchChange={setAccount}
-                searchLabel={t('export.filter.account')}
-                searchPlaceholder={t('export.filter.accountPlaceholder')}
-                onClear={() => {
-                  setAccount('');
-                  setSource(null);
-                }}
-                clearLabel={t('export.filter.clear')}
-                facets={[
-                  {
-                    key: 'source',
-                    label: t('export.filter.source'),
-                    options: EXPORT_SOURCES.map((s) => ({ value: s, label: t(`journal.source.${s}`) })),
-                    value: source,
-                    onChange: setSource,
-                  },
-                ]}
-              />
-            )}
+            <div className="ex-filters">
+              {kind === 'vat' ? (
+                <VatPeriodField
+                  granularity={vatGranularity}
+                  parts={vatParts}
+                  onGranularity={setVatGranularity}
+                  onParts={setVatParts}
+                />
+              ) : waiting ? null : (
+                <RangeField range={range} fiscalYearStart={fiscalYearStart ?? '01-01'} onRange={setRange} />
+              )}
+              {kind === 'journal' && (
+                // D187 list pattern: the account is a small field (a chart has too many accounts for a
+                // menu), the source a chip under "+ Filter". The engine writes both into the file.
+                <FilterBar
+                  searchValue={account}
+                  onSearchChange={setAccount}
+                  searchLabel={t('export.filter.account')}
+                  searchPlaceholder={t('export.filter.accountPlaceholder')}
+                  onClear={() => {
+                    setAccount('');
+                    setSource(null);
+                  }}
+                  clearLabel={t('export.filter.clear')}
+                  facets={[
+                    {
+                      key: 'source',
+                      label: t('export.filter.source'),
+                      options: EXPORT_SOURCES.map((s) => ({ value: s, label: t(`journal.source.${s}`) })),
+                      value: source,
+                      onChange: setSource,
+                    },
+                  ]}
+                />
+              )}
+            </div>
           </>
         }
       />
@@ -289,6 +328,7 @@ export function Export() {
         {outcome.kind === 'unknownAccount' && (
           <ActionFeedback tone="error" message={t('export.unknownAccount', { account: outcome.account })} />
         )}
+        {outcome.kind === 'refused' && <ErrorBanner context="read" error={outcome.error} />}
         {outcome.kind === 'error' && (
           <ActionFeedback tone="error" message={t('export.error')}>
             <button type="button" className="btn btn--secondary btn--sm ex-notice-cta" onClick={() => void run()}>

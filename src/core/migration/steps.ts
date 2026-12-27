@@ -17,15 +17,20 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
-import type { Result } from '../result.js';
+import type { Err, Result } from '../result.js';
 import { err, ok } from '../result.js';
 import { setOpeningBalances } from '../ledger/index.js';
-import { reverseEntryInternal } from '../ledger/reverseEntry.js';
+import { dayBefore } from '../ledger/openingBalances.js';
+import { firstDayOf, fiscalYearOf, fiscalYearStartOf } from '../ledger/periods.js';
+import { isLiveNow, reversalChainOf, signedCountThrough, type ChainMember } from '../ledger/reversalChain.js';
+import { reverseEntryInternal, type ReverseEntryOk } from '../ledger/reverseEntry.js';
 import { importContacts } from '../sales/index.js';
+import { bookToday } from '../time/day.js';
 import { getFileContent, linkFile, fileIsStreamOnly, readBlobSegmentsSync, payrollMasterSourceRefusal } from '../files/files.js';
 import { ReceiptGuardAbort, assignmentHoldersOf, receiptHolders, seatReadsHolds } from '../files/receiptGuard.js';
 import { allowAllCapabilities } from '../ports.js';
 import { markVatPeriodFiled } from '../vat/index.js';
+import { vatReductionsLineOf } from '../vat/reductionsLine.js';
 import { importCamt } from '../banking/index.js';
 import { parseSource, parseStreamSync, isParseFailure, STREAM_BATCH_ROWS, type ParsedRow } from './adapters/parse.js';
 import { dataClassDef } from './dataClasses.js';
@@ -38,12 +43,16 @@ import {
   type CrudRowResult,
 } from './crudCommit.js';
 import { checkStep, testmandantFor, hasPreMigrationBackup, glArchiveImport } from './seams.js';
+import { markPlanCommitted } from '../data/portability.js';
 import { isSubledgerClass, classifySubledgerRows, commitSubledgerStep, rollbackSubledgerStep, refusalStrings, TIE_OUT } from './subledgerOpening.js';
 import { tieoutHoldersOf, releaseTieoutEntries } from './tieoutEntries.js';
 import { classifyPayrollRows, commitPayrollRows, redactPayrollSample, payrollClassAccess, sourceReadContext } from './payrollMaster.js';
 import { buildOpeningLines } from './openingLines.js';
+import { isOpenItemsClass, openItemsFromFile, type FileRowRefusal } from './openItemsFile.js';
+import { importOpenItems, previewOpenItems } from './openItems.js';
 import { loadPlan, loadStep, loadSourceFiles, type StepRow, type PlanRow, type StepState } from './plan.js';
 import { isCutoverPending, cutoverInFuture } from './stichtag.js';
+import { isGovernedSeat } from '../access/capability.js';
 
 // --- The transition map, single source for the no-dead-end machine-walk test (spec §7) ----------
 
@@ -206,6 +215,24 @@ function classify(ctx: WorkspaceContext, plan: PlanRow, step: StepRow, rows: rea
     return out;
   }
 
+  if (isOpenItemsClass(step.data_class)) {
+    // D286 (op-list): an open-item list from a file. Every row is a create (a migrated open item is new by
+    // construction); a row the file reading or the G21 writer refuses is an error, and one error refuses
+    // the whole commit (G21 is all or nothing).
+    const file = openItemsFromFile(ctx, step.data_class, rows, appliedColumnMap(ctx, plan.id), rowRef);
+    for (const r of file.refusals) out.errors.push(`${r.ref}:${r.reason}${r.field !== undefined ? `:${r.field}` : ''}`);
+    if (file.rows.length > 0) {
+      const preview = previewOpenItems(ctx, { planId: plan.id, side: file.side, rows: file.rows.map((r) => r.row) });
+      if (!preview.ok) out.errors.push(`step:${(preview as { error?: string }).error ?? 'invalid'}`);
+      else {
+        const refused = writerRefusals(preview.refusals, file.rows);
+        for (const r of refused) out.errors.push(`${r.ref}:${r.reason}`);
+        out.willCreate += file.rows.length - refused.length;
+      }
+    }
+    return out;
+  }
+
   if (step.data_class === 'payroll_master') {
     // Employees and Lohnstammdaten: match on AHV number, else personnel number, else name + start.
     const map = appliedColumnMap(ctx, plan.id);
@@ -224,12 +251,10 @@ function classify(ctx: WorkspaceContext, plan: PlanRow, step: StepRow, rows: rea
     // Match key: account. A conflict is an account that already carries an opening balance, which A04
     // refuses with `account_already_has_balance`. Whole-position: if an opening entry already exists,
     // every mapped account is a conflict; otherwise all create.
-    // A04 posts the opening position with `source = 'import'` (openingBalances.ts): its presence is
-    // the signal that this workspace already holds an opening balance, which A04 itself refuses to
-    // double with `account_already_has_balance`. Detecting it here turns that into a preview conflict.
-    const existing = ctx.store.db
-      .prepare("SELECT 1 FROM journal_entry WHERE workspace_id = ? AND source = 'import' LIMIT 1")
-      .get(ctx.workspaceId) as unknown;
+    // Either kind, the company's or a bank account's, and only one that STANDS: an opening that was taken back is no
+    // conflict, or no plan could commit again after a rollback.
+    const opened = ctx.store.db.prepare("SELECT id FROM journal_entry WHERE workspace_id = ? AND status = 'posted' AND source = 'import'").all(ctx.workspaceId) as { id: string }[];
+    const existing = opened.find((e) => isLiveNow(ctx, e.id));
     rows.forEach((_r, i) => {
       if (existing !== undefined) out.willConflict.push({ ref: rowRef(i), reason: 'account_already_has_balance' });
       else out.willCreate++;
@@ -519,15 +544,23 @@ export function commitStep(ctx: WorkspaceContext, input: { planId: unknown; step
     // (`migstep:<step>:<key>...`), so the whole route runs in this composite's own idempotency scope:
     // a `set_opening_balances`, `contacts_import`, `files_link`, `import_camt`, `create_account`, ...
     // made first under such a key can never be replayed here as the step's own write.
+    const earlier = (ctx.store.db.prepare('SELECT COUNT(*) AS n FROM migration_step_row WHERE workspace_id = ? AND step_id = ?').get(ctx.workspaceId, step.id) as { n: number }).n;
     const outcome = ctx.store.innerWrite('migration_commit_step', () =>
       commitRoute(ctx, plan, step, def, rows, input.idempotencyKey as string),
     );
     if (!outcome.ok) return outcome;
+    // The trail keeps the rows of a load that was taken back; `row_count` compares this load with the source.
+    if (earlier > 0) {
+      ctx.store.db
+        .prepare("UPDATE migration_step SET counts = json_set(COALESCE(counts, '{}'), '$.earlierRows', ?) WHERE id = ? AND workspace_id = ?")
+        .run(earlier, step.id, ctx.workspaceId);
+    }
     // The plan is live once a step has COMMITTED into the real books. Judged on the step's landed
     // state, not on `outcome.ok`: a CRUD step whose every row failed returns ok (row-level partial
     // success, US-G09.3) but lands `failed` and moved nothing, so it must not flip the plan live.
     const landed = loadStep(ctx, plan.id, step.id);
     const stepCommitted = landed !== undefined && (landed.status === 'committed' || landed.status === 'verified');
+    if (stepCommitted) markPlanCommitted(ctx.store.db, ctx.workspaceId, plan.id, ctx.clock.now());
     if (stepCommitted && (plan.status === 'planned' || plan.status === 'trial')) {
       ctx.store.db.prepare("UPDATE migration_plan SET status = 'live' WHERE id = ? AND workspace_id = ?").run(plan.id, ctx.workspaceId);
     }
@@ -560,13 +593,16 @@ function commitRoute(
       ctx.store.db.prepare('UPDATE migration_step SET committed_at = ? WHERE id = ? AND workspace_id = ?').run(now, step.id, ctx.workspaceId);
       return ok({ created: [], skipped: skippedRefs, failed: [] });
     }
+    // On the plan's own day: the open items and the sub-ledgers of the same plan are read as of it, and a list with
+    // income and expenses is right only on the day it was made for (a switch in mid-year, or 31 December).
     const res = setOpeningBalances(ctx, {
+      ...(plan.cutover_date === null ? {} : { asOf: plan.cutover_date }),
       lines: lines.map((l) => ({ account: l.account, debitMinor: l.debitMinor, creditMinor: l.creditMinor })),
       idempotencyKey: `migstep:${step.id}:${idempotencyKey}`,
       reference: `migration:${plan.id}`,
       description: 'Datenübernahme Eröffnungsbilanz',
     });
-    if (!res.ok) return res;
+    if (!res.ok) return { ...res, ...wayOutOf(res, 'commit') };
     const entryId = (res as { entryId?: string }).entryId ?? null;
     setStatus(ctx, step, 'committed', { created: lines.length, skipped: skipped.length, failed: 0, openingEntryId: entryId });
     recordStepRows(ctx, step, lines.map((l) => l.ref), 'created', 'journal_entry', entryId ?? undefined);
@@ -602,6 +638,39 @@ function commitRoute(
     setStatus(ctx, step, 'committed', { created: created.length, skipped: skipped.length, failed: 0 });
     ctx.store.db.prepare('UPDATE migration_step SET committed_at = ? WHERE id = ? AND workspace_id = ?').run(now, step.id, ctx.workspaceId);
     return ok({ created: created.map((r) => r.targetId ?? r.ref), skipped: skipped.map((r) => r.targetId ?? r.ref), failed: [] });
+  }
+
+  if (isOpenItemsClass(step.data_class)) {
+    // D286 (op-list): the file's rows go through G21's own writer, which posts NOTHING and writes all or
+    // nothing. The tie-out it reads after the write is returned with the result.
+    const file = openItemsFromFile(ctx, step.data_class, rows, appliedColumnMap(ctx, plan.id), rowRef);
+    if (file.refusals.length > 0) {
+      return err('open_items_refused', { side: file.side, refusals: file.refusals, reason: 'no row was imported: fix the named rows and retry' });
+    }
+    const res = importOpenItems(ctx, {
+      planId: plan.id,
+      side: file.side,
+      rows: file.rows.map((r) => r.row),
+      idempotencyKey: `migstep:${step.id}:${idempotencyKey}`,
+    });
+    if (!res.ok) {
+      const detail = res as unknown as { error: string; refusals?: unknown };
+      return detail.error === 'open_items_refused'
+        ? err('open_items_refused', { side: file.side, refusals: writerRefusals(detail.refusals, file.rows), reason: 'no row was imported: fix the named rows and retry' })
+        : res;
+    }
+    const imported = (res.imported ?? []) as Array<{ documentId?: string; vendorBillId?: string }>;
+    const targetKind = file.side === 'ar' ? 'document' : 'vendor_bill';
+    const results: CrudRowResult[] = imported.map((it, i) => ({
+      ref: file.rows[i]!.ref,
+      outcome: 'created',
+      targetKind,
+      targetId: (it.documentId ?? it.vendorBillId) as string,
+    }));
+    recordRowOutcomes(ctx, step, results);
+    setStatus(ctx, step, 'committed', { created: results.length, skipped: 0, failed: 0 });
+    ctx.store.db.prepare('UPDATE migration_step SET committed_at = ? WHERE id = ? AND workspace_id = ?').run(now, step.id, ctx.workspaceId);
+    return ok({ created: results.map((r) => r.targetId), skipped: [], failed: [], control: res.control });
   }
 
   if (step.data_class === 'payroll_master') {
@@ -660,7 +729,10 @@ function commitRoute(
     // (spec §3: no new capability). Idempotent per period. The historical returns' source files stay
     // retained Belege (OR 958f / G13 archive), linked at discovery; the sealing is the act here.
     const sealCtx: WorkspaceContext = { ...ctx, capabilities: allowAllCapabilities };
+    // The old system sent the return: no export of this book speaks for it, the setting says how it showed its reductions (A07 §15).
+    const reductionsLine = vatReductionsLineOf(sealCtx);
     const created: string[] = [];
+    const createdRefs: string[] = [];
     const failed: Array<{ ref: string; reason: string; [detail: string]: unknown }> = [];
     rows.forEach((r, i) => {
       const period = String(r.period ?? r.Periode ?? '').trim();
@@ -668,9 +740,11 @@ function commitRoute(
         failed.push({ ref: rowRef(i), reason: 'missing_period' });
         return;
       }
-      const res = markVatPeriodFiled(sealCtx, { period, idempotencyKey: `migstep:${step.id}:${idempotencyKey}:${period}` });
-      if (res.ok) created.push(period);
-      else if (res.error === 'not_a_filing_period') {
+      const res = markVatPeriodFiled(sealCtx, { period, reductionsLine, idempotencyKey: `migstep:${step.id}:${idempotencyKey}:${period}` }, 'cutover');
+      if (res.ok) {
+        created.push(period);
+        createdRefs.push(rowRef(i));
+      } else if (res.error === 'not_a_filing_period') {
         // Critic L-R2-2: the old system filed this label under a method the book does not record for
         // that year (typically a book configured with TODAY's method and no dated history). The seal is
         // refused rightly, since that year would also compute under the wrong method; the row says how.
@@ -683,9 +757,19 @@ function commitRoute(
           filingPeriods: r2.filingPeriods,
           hint: `The book records ${String(r2.method)} for ${period.slice(0, 4)}, which files ${(r2.filingPeriods ?? []).join(', ')}. If the old system filed ${period} under another method, record the method history first with vat_configure and a dated methodChange (from the 01.01 the current method started), then commit vat_history again.`,
         });
+      } else if (res.error === 'period_not_ended') {
+        // D328: the file names a period that still runs. The other rows are sealed; this one says what to do with it.
+        const { periodEnd } = res as unknown as { periodEnd: string };
+        failed.push({
+          ref: rowRef(i),
+          reason: 'period_not_ended',
+          period,
+          periodEnd,
+          hint: `${period} runs until ${periodEnd}, so its return cannot be marked as filed yet. The other periods of this file are not affected. Mark it with vat_mark_filed after that day.`,
+        });
       } else failed.push({ ref: rowRef(i), reason: (res as { error?: string }).error ?? 'filing_failed' });
     });
-    recordStepRows(ctx, step, created.map((_p, i) => rowRef(i)), 'created', 'vat_filing');
+    recordStepRows(ctx, step, createdRefs, 'created', 'vat_filing');
     if (created.length === 0 && failed.length > 0) {
       setStatus(ctx, step, 'failed', { created: 0, skipped: 0, failed: failed.length });
       return ok({ created: [], skipped: [], failed });
@@ -701,6 +785,7 @@ function commitRoute(
     // E00: no new storage path. Idempotent on rows: a file already linked returns its existing link,
     // so a re-commit creates zero extra.
     const created: string[] = [];
+    const createdRefs: string[] = [];
     const failed: Array<{ ref: string; reason: string }> = [];
     const files = loadSourceFiles(ctx, plan.id).filter((f) => {
       const classes = f.data_classes === null ? [] : (JSON.parse(f.data_classes as string) as string[]);
@@ -728,10 +813,12 @@ function commitRoute(
         if (!(e instanceof ReceiptGuardAbort)) throw e;
         res = e.result;
       }
-      if (res.ok) created.push(f.file_id as string);
-      else failed.push({ ref: rowRef(i), reason: (res as { error?: string }).error ?? 'link_failed' });
+      if (res.ok) {
+        created.push(f.file_id as string);
+        createdRefs.push(rowRef(i));
+      } else failed.push({ ref: rowRef(i), reason: (res as { error?: string }).error ?? 'link_failed' });
     });
-    recordStepRows(ctx, step, created.map((_f, i) => rowRef(i)), 'created', 'file_link');
+    recordStepRows(ctx, step, createdRefs, 'created', 'file_link');
     if (created.length === 0 && failed.length > 0) {
       setStatus(ctx, step, 'failed', { created: 0, skipped: skippedAssigned.length, failed: failed.length });
       return ok({ created: [], skipped: [], failed, skippedAssigned });
@@ -754,6 +841,7 @@ function commitRoute(
       return classes.length === 0 || classes.includes('bank_statements');
     });
     const created: string[] = [];
+    const createdRefs: string[] = [];
     const failed: Array<{ ref: string; reason: string }> = [];
     files.forEach((f, i) => {
       const content = getFileContent(ctx, { fileId: f.file_id as string });
@@ -768,6 +856,7 @@ function commitRoute(
         const res = importCamt(importCtx, { bankAccountId: acc.id, xml, idempotencyKey: `migstep:${step.id}:${idempotencyKey}:${f.file_id}` });
         if (res.ok) {
           created.push(f.file_id as string);
+          createdRefs.push(rowRef(i));
           done = true;
           break;
         }
@@ -776,7 +865,7 @@ function commitRoute(
       }
       if (!done) failed.push({ ref: rowRef(i), reason: lastReason });
     });
-    recordStepRows(ctx, step, created.map((_f, i) => rowRef(i)), 'created', 'bank_statement');
+    recordStepRows(ctx, step, createdRefs, 'created', 'bank_statement');
     if (created.length === 0 && failed.length > 0) {
       setStatus(ctx, step, 'failed', { created: 0, skipped: 0, failed: failed.length });
       return ok({ created: [], skipped: [], failed });
@@ -829,6 +918,11 @@ export function recordApproval(
 ): Result {
   const g = reqStr(input.planId, 'planId') ?? reqStr(input.stepId, 'stepId') ?? reqStr(input.checkHash, 'checkHash') ?? reqStr(input.idempotencyKey, 'idempotencyKey');
   if (g) return g;
+  // D284 dec-6 (fixed, no setting): this row IS the human sign-off a money-path commit needs, so a governed seat
+  // (the agent, a token, a plugin's call) never records it, also not on the owner's word or under the dial.
+  if (isGovernedSeat(ctx.store, ctx.actor)) {
+    return err('person_only', { stepId: input.stepId, reason: 'a person approves a migration step; the agent may check and prepare it' });
+  }
   const plan = loadPlan(ctx, input.planId as string);
   if (plan === undefined) return err('not_found', { planId: input.planId });
   const step = loadStep(ctx, plan.id, input.stepId);
@@ -910,10 +1004,27 @@ export function rollbackStep(
       // Always empty since the D141 follow-up: a reversal that cannot be posted refuses the whole
       // rollback (below) instead of being listed here beside a step that already went back to `mapped`.
       const couldNotUndo: string[] = [];
+      let reversedLate: { openingDate: string; reversalDate: string } | null = null;
+      // D286 (op-list): a migrated open item posts nothing, so there is nothing to reverse, but it stays in
+      // the books until it is cancelled (Debitoren) or written off (Kreditoren). Going back to `mapped`
+      // while one is still open would let the next commit carry it a second time, so the rollback waits.
+      if (isOpenItemsClass(step.data_class)) {
+        const open = openItemsStillOpen(ctx, step);
+        if (open.length > 0) {
+          throw new RollbackRefused(
+            err('open_items_still_open', {
+              stepId: step.id,
+              open,
+              hint: step.data_class === 'open_items_ar' ? 'cancel these migrated invoices first' : 'write these migrated bills off first',
+            }),
+          );
+        }
+      }
       const counts = step.counts === null ? {} : (JSON.parse(step.counts) as Record<string, unknown>);
       const openingEntryId = counts.openingEntryId as string | undefined;
       if (openingEntryId !== undefined && openingEntryId !== null) {
-        const rev = reverseEntryInternal(ctx, { entryId: openingEntryId, idempotencyKey: `migrollback:${step.id}:${input.idempotencyKey}`, description: 'Datenübernahme rückgängig' }, 'migration_rollback_step_internal');
+        const { result: rev, late } = reverseOpening(ctx, openingEntryId, `migrollback:${step.id}:${input.idempotencyKey}`);
+        reversedLate = late;
         if (rev.ok) reversed.push(rev.reversalId);
         else if (rev.error === 'already_reversed' && typeof (rev as { reversalId?: unknown }).reversalId === 'string') {
           // Reversed before (by hand, under another key). That reversal may itself have been reversed,
@@ -930,12 +1041,31 @@ export function rollbackStep(
               }),
             );
           }
+          // It is out of the books, but it has to be out of its own business year too: an opening on 31 December and
+          // its reversal in January leave a whole balance sheet in the old year. The other way round, a reversal dated in the
+          // year before takes money out of it that was never there.
+          const chain = reversalChainOf(ctx, openingEntryId);
+          const opened = (chain[0] as ChainMember).date;
+          const year = businessYearOf(ctx, opened);
+          if (signedCountThrough(chain, year.lastDay) !== 0 || signedCountThrough(chain, year.lastDayBefore) !== 0) {
+            const last = chain.at(-1) as ChainMember;
+            throw new RollbackRefused(
+              err('opening_reversed_in_another_year', {
+                stepId: step.id,
+                openingEntryId,
+                openingDate: opened,
+                reversalId: last.entryId,
+                reversalDate: last.date,
+                hint: 'The opening was reversed by hand in another business year, so its own year is not even. Reverse that reversal on its own day, reverse the new entry on the day of the opening (setting ledger.reverse_before_entry = allow, back to refuse afterwards), then roll the step back. Where the day of the opening is filed or closed those entries are refused and the year keeps the opening: leave the step as it is and correct with an entry of its own on an open day.',
+              }),
+            );
+          }
         } else {
           // The opening entry still stands (a locked period, for example). Returning the step to `mapped`
           // now would let the next approval and commit post a SECOND opening beside it, so nothing moves:
           // the transaction is aborted, the step stays committed, its approval stands, and the refusal is
           // not memoised, so the same key rolls back once the cause is gone.
-          throw new RollbackRefused({ ...rev, stepId: step.id, openingEntryId });
+          throw new RollbackRefused({ ...rev, ...wayOutOf(rev, 'rollback'), stepId: step.id, openingEntryId });
         }
       }
       // The sub-ledger opening classes post nothing, so there is no entry to reverse: their rows are taken
@@ -951,11 +1081,66 @@ export function rollbackStep(
       }
       // Consumed ids stay consumed and document numbers are not reused: the honest-limit column (spec §2).
       returnToMapped(ctx, step);
-      return ok({ reversed, archived, couldNotUndo });
+      return ok({ reversed, archived, couldNotUndo, ...(reversedLate === null ? {} : { reversedLate }) });
     });
   } catch (e) {
     if (e instanceof RollbackRefused) return e.refusal;
     throw e;
+  }
+}
+
+/** The last day of the business year `day` lies in, and the last one before it. */
+const businessYearOf = (ctx: WorkspaceContext, day: string): { lastDay: string; lastDayBefore: string } => {
+  const start = fiscalYearStartOf(ctx);
+  const year = Number(fiscalYearOf(day, start));
+  return { lastDay: dayBefore(firstDayOf(year + 1, start)), lastDayBefore: dayBefore(firstDayOf(year, start)) };
+};
+
+/**
+ * Take an opening back on ITS OWN day, so nothing of it is left in the months or the year before the reversal. Where that
+ * day is locked (a filed month cannot be opened again) it goes back today, as long as today lies in the same business
+ * year: the year is right then, the months between are not, and `late` says so. In another year it is refused.
+ */
+function reverseOpening(ctx: WorkspaceContext, entryId: string, key: string): { result: Result<ReverseEntryOk>; late: { openingDate: string; reversalDate: string } | null } {
+  const opening = ctx.store.db.prepare('SELECT date FROM journal_entry WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, entryId) as { date: string } | undefined;
+  const back = (date: string | undefined, own: string): Result<ReverseEntryOk> =>
+    reverseEntryInternal(ctx, { entryId, idempotencyKey: own, description: 'Datenübernahme rückgängig', ...(date === undefined ? {} : { date }) }, 'migration_rollback_step_internal');
+  const result = back(opening?.date, key);
+  if (result.ok || result.error !== 'period_locked' || opening === undefined) return { result, late: null };
+  const today = bookToday(ctx);
+  const start = fiscalYearStartOf(ctx);
+  if (today <= opening.date || fiscalYearOf(today, start) !== fiscalYearOf(opening.date, start)) return { result, late: null };
+  const later = back(today, `${key}:today`);
+  return later.ok ? { result: later, late: { openingDate: opening.date, reversalDate: today } } : { result, late: null };
+}
+
+/** What a person can do about an opening the books refuse on the cutover date. No verb moves the date of a plan. */
+function wayOutOf(refused: Err, act: 'commit' | 'rollback'): { remedy?: string } {
+  switch (refused.error) {
+    case 'period_locked': {
+      // By the reason, not by the kind: a person may lock a month hard and open it again.
+      const sealed = refused.reason === 'vat_filed' || refused.reason === 'year_close';
+      if (act === 'rollback') {
+        return {
+          remedy: sealed
+            ? 'the day of the opening is filed or closed and stays as it is: leave the step committed and correct what is wrong with an entry of its own on an open day'
+            : 'open the month of the opening again, then roll the step back',
+        };
+      }
+      return {
+        remedy: sealed
+          ? 'a filed return or a closed year cannot be opened for an opening: make a plan with a cutover date in an open month'
+          : 'open the month of the cutover date again, then commit with a new idempotency key; or make a plan with another cutover date',
+      };
+    }
+    case 'account_already_has_balance':
+      return { remedy: 'these accounts hold bookings made on or before the cutover date. First decide whether the old list already contains them. If it does, reverse them here; if not, make a plan with a cutover date before the first of them' };
+    case 'account_already_opened':
+      return { remedy: 'reverse the openings named here on their own day, or leave their accounts out of the list, then commit with a new idempotency key' };
+    case 'opening_carries_result':
+      return { remedy: `a plan opens on its cutover date: for the list of a year end make a plan with the cutover date ${String(refused.lastDayBefore)}, for a list of the running year with the day of the switch; or give this plan the list after the closing entry` };
+    default:
+      return {};
   }
 }
 
@@ -981,4 +1166,32 @@ function openingStandsAfter(ctx: WorkspaceContext, firstMirror: string): boolean
 /** Aborts a rollback's transaction when its opening reversal is refused, carrying the refusal out. */
 class RollbackRefused {
   constructor(readonly refusal: Result) {}
+}
+
+/** D286: map the G21 writer's refusals (by position in the batch) back to the source rows they came from. */
+function writerRefusals(refusals: unknown, rows: ReadonlyArray<{ ref: string }>): FileRowRefusal[] {
+  if (!Array.isArray(refusals)) return [];
+  return (refusals as Array<{ rowIndex?: number; reason?: string }>).map((r) => ({
+    ref: typeof r.rowIndex === 'number' && rows[r.rowIndex] !== undefined ? rows[r.rowIndex]!.ref : 'step',
+    reason: r.reason ?? 'invalid_row',
+  }));
+}
+
+/** D286: the migrated items this step created that are still open (not cancelled, voided or written off). */
+function openItemsStillOpen(ctx: WorkspaceContext, step: StepRow): string[] {
+  const ids = (
+    ctx.store.db
+      .prepare("SELECT target_id FROM migration_step_row WHERE workspace_id = ? AND step_id = ? AND outcome = 'created' AND target_id IS NOT NULL")
+      .all(ctx.workspaceId, step.id) as Array<{ target_id: string }>
+  ).map((r) => r.target_id);
+  return ids.filter((id) => {
+    if (step.data_class === 'open_items_ar') {
+      const doc = ctx.store.db.prepare('SELECT status FROM document WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, id) as { status: string } | undefined;
+      return doc !== undefined && doc.status !== 'cancelled';
+    }
+    const bill = ctx.store.db
+      .prepare('SELECT status, reversal_entry_id FROM vendor_bill WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, id) as { status: string; reversal_entry_id: string | null } | undefined;
+    return bill !== undefined && bill.status !== 'void' && bill.reversal_entry_id === null;
+  });
 }

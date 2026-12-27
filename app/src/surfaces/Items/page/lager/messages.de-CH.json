@@ -1,0 +1,205 @@
+{
+  "itemLager": {
+    "line": "Bestand",
+    "note": "Meldung",
+    "undo": "Rückgängig",
+    "close": "Schliessen",
+    "figure": {
+      "on_hand": "Am Lager",
+      "blocked": "Gesperrt",
+      "reserved": "Reserviert",
+      "free": "Frei",
+      "inbound": "Wareneingang",
+      "moves": "Bewegungen"
+    },
+    "sub": {
+      "inspection": "in Prüfung {n}",
+      "ordered": "bestellt {n}",
+      "expired": "{lot}, abgelaufen",
+      "day_unreadable": "{lot}, letzter Tag kein Datum",
+      "lots": "{n} Chargen",
+      "oneOrder": "1 Auftrag",
+      "orders": "{n} Aufträge",
+      "afterInspection": "nach der Prüfung {n}",
+      "onDay": "am {day} {n}"
+    },
+    "col": {
+      "site": "Ort",
+      "place": "Platz",
+      "lot": "Charge",
+      "serial": "Seriennummer",
+      "qty": "Menge",
+      "state": "Stand",
+      "expiry": "Verfall",
+      "onHand": "Am Lager",
+      "blocked": "Gesperrt",
+      "usable": "Verwendbar",
+      "inspection": "In Prüfung",
+      "order": "Auftrag",
+      "customer": "Kunde",
+      "promised": "Zugesagt",
+      "dayFrom": "Tag aus",
+      "day": "Tag",
+      "what": "Was",
+      "evening": "Verwendbar",
+      "stillReserved": "Noch reserviert",
+      "doc": "Beleg",
+      "why": "Grund",
+      "due": "Erwartet",
+      "supplier": "Lieferant",
+      "arrival": "Eingang",
+      "date": "Datum",
+      "type": "Art",
+      "after": "Am Lager danach"
+    },
+    "state": {
+      "free": "frei",
+      "held": "gesperrt",
+      "expired": "abgelaufen",
+      "scrapped": "ausgeschieden",
+      "archived": "geschlossen",
+      "day_unreadable": "kein Datum",
+      "inspection": "in Prüfung"
+    },
+    "dayFrom": {
+      "line": "Auftragszeile",
+      "order_expected": "Liefertermin des Auftrags",
+      "order_supply": "Leistungsdatum des Auftrags",
+      "order_date": "Datum des Auftrags"
+    },
+    "event": {
+      "today": "heute verwendbar",
+      "reserved": "{number}",
+      "arrival": "{number}",
+      "inspection": "{number} nach der Prüfung",
+      "expiry": "{number} läuft ab",
+      "booked": "{number} schon gebucht"
+    },
+    "freeByDay": "Frei je Tag",
+    "notCounted": {
+      "title": "Nicht eingerechnet",
+      "late": "überfällig",
+      "no_day": "ohne Termin",
+      "lot_blocked": "Charge gesperrt",
+      "expired_by_then": "bis dahin abgelaufen"
+    },
+    "inbound": {
+      "inspection": "in Prüfung",
+      "ordered": "bestellt",
+      "late": "überfällig"
+    },
+    "binsOf": "Plätze in {site}",
+    "movesOf": "Bewegungen von {name}",
+    "receiptOf": "{number}, eingetroffen am {day}",
+    "doc": {
+      "goods_receipt": "Wareneingang",
+      "delivery_note": "Lieferschein",
+      "stocktake_session": "Inventur",
+      "stocktake": "Inventur",
+      "inventory_adjustment": "Korrektur",
+      "inventory_adjustment_reversal": "Korrektur storniert",
+      "supplier_return": "Rücksendung",
+      "pos_sale": "Kasse"
+    },
+    "act": {
+      "move": "Umlagern",
+      "block": "Sperren",
+      "release": "Freigeben",
+      "count": "Zählen",
+      "correct": "Korrigieren",
+      "accept": "Prüfen und einbuchen",
+      "bookDifference": "Unterschied buchen",
+      "leave": "Lassen",
+      "book": "Bestand setzen"
+    },
+    "block": {
+      "blockHint": "Sperrt die ganze Charge {lot}, an jedem Platz",
+      "releaseHint": "Gibt die ganze Charge {lot} frei, an jedem Platz"
+    },
+    "move": {
+      "nowhere": "Es gibt keinen anderen Platz."
+    },
+    "correct": {
+      "noReasons": "Es gibt keinen aktiven Korrekturgrund.",
+      "reasons": "Korrekturgründe"
+    },
+    "count": {
+      "diff": "gebucht {book}, gezählt {counted}, Unterschied {diff}",
+      "notBooked": "nicht gebucht",
+      "leftOpen": "nicht gebucht. Sie steht noch offen in «Inventur»."
+    },
+    "field": {
+      "qty": "Menge, in {unit}",
+      "to": "Nach",
+      "newStock": "Neuer Bestand, in {unit}",
+      "reason": "Grund",
+      "note": "Notiz",
+      "counted": "Gezählt, in {unit}",
+      "countedLot": "{lot} gezählt, in {unit}"
+    },
+    "done": {
+      "moved": "{qty} umgelagert nach {to}",
+      "blocked": "Charge {lot} gesperrt",
+      "released": "Charge {lot} freigegeben",
+      "corrected": "{place} korrigiert: {qty}",
+      "counted": "{place} gezählt: {qty}",
+      "countedSame": "{place} gezählt, kein Unterschied",
+      "accepted": "{qty} aus {receipt} eingebucht"
+    },
+    "empty": {
+      "on_hand": "Von diesem Artikel liegt nichts am Lager.",
+      "blocked": "Nichts ist gesperrt.",
+      "reserved": "Kein Auftrag hält Ware.",
+      "inbound": "Nichts ist bestellt.",
+      "moves": "Noch keine Bewegung.",
+      "notStocked": "Dieser Artikel hat keinen Lagerbestand."
+    },
+    "errors": {
+      "only_available": "Hier liegen {n}.",
+      "invalid_qty": "Gib eine ganze Zahl ein.",
+      "insufficient_stock": "Dafür liegt hier zu wenig.",
+      "note_required": "Dieser Grund verlangt eine Notiz.",
+      "reason_inactive": "Dieser Grund ist archiviert. Wähle einen anderen.",
+      "period_locked": "Diese Periode ist gesperrt.",
+      "lot_held": "Diese Charge ist gesperrt.",
+      "lot_expired": "Diese Charge ist abgelaufen.",
+      "lot_day_unreadable": "Der letzte Tag dieser Charge ist kein Datum. Korrigiere ihn bei der Charge.",
+      "count_book_changed": "Der Bestand hat sich seit der Zählung geändert. Zähle noch einmal.",
+      "stocktake_counted_elsewhere": "Diese Ware wurde gerade in einer anderen Inventur gezählt. Schau die Zahl nochmals an.",
+      "location_archived": "Dieser Platz ist archiviert. Wähle einen anderen.",
+      "lot_archived": "Diese Charge ist archiviert.",
+      "count_changed": "An diesem Platz hat sich der Bestand geändert. Zähle noch einmal.",
+      "inspection_gone": "Diese Ware ist nicht mehr in Prüfung.",
+      "person_only": "Einen Unterschied gibt eine Person frei.",
+      "already_reversed": "Diese Korrektur ist schon storniert.",
+      "stocktake_not_open": "Diese Zählung ist nicht mehr offen. Zähle noch einmal.",
+      "stock_changed": "Hier liegen jetzt {n}, die Seite zeigte einen älteren Stand. Schau die Zahl nochmals an.",
+      "lot_changed": "Jemand hat den Stand dieser Charge inzwischen geändert. Schau ihn nochmals an.",
+      "not_read": "Der Stand liess sich nicht nochmals lesen. Versuche es noch einmal.",
+      "booked_later": "Hier sind noch {n} frei. Der Rest ist schon auf einen späteren Tag ausgebucht.",
+      "gone": "Auf {place} liegt nichts mehr davon.",
+      "not_booked": "Keine Antwort. Es wurde nichts gebucht.",
+      "unsure": "Keine Antwort. Ob es gebucht ist, ist offen. Der nächste Klick schaut zuerst nach.",
+      "read_again": "Keine Antwort. Die Seite ist neu gelesen und zeigt, was gilt.",
+      "transport_error": "Keine Antwort. Ob es gebucht ist, ist offen.",
+      "count_open": "Keine Antwort. Ob die Zählung gebucht ist, steht in «Inventur»."
+    },
+    "why": {
+      "from": "von {place}",
+      "to": "nach {place}",
+      "transfer": "Umlagerung"
+    },
+    "needsRight": "Braucht das Recht «{right}»",
+    "due": "erwartet {day}",
+    "notUndone": "Nicht rückgängig gemacht: {what}. {why}",
+    "undoOpen": "Rückgängig machen: {what}. {why}"
+  },
+  "help": {
+    "ItemLager": {
+      "title": "Lager eines Artikels",
+      "body": "Die Zeile oben ist eine Rechnung: Am Lager, weniger Gesperrt, weniger Reserviert, ergibt Frei. Unter null heisst: es ist mehr zugesagt, als verwendbar ist. Wareneingang ist bestellte Ware und Ware in Prüfung, sie zählt noch nicht zum Bestand.\n\nJede Zahl öffnet, woraus sie besteht. Unter «Am Lager» öffnest du einen Ort und darin eine Charge: dort lagerst du um, sperrst, zählst und korrigierst.\n\nJede Änderung ist eine eigene Bewegung. «Rückgängig» bucht die Gegenbewegung, beide bleiben in den Bewegungen stehen.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

@@ -7,6 +7,7 @@
  * Every read and write filters `workspace_id` (§H-TENANT).
  */
 
+import { normalizeText } from '../text/normalize.js';
 import { createHash } from 'node:crypto';
 
 import type { WorkspaceContext } from '../context.js';
@@ -27,7 +28,7 @@ export interface CsvRow {
  * umlauts, and a file from a tool or keyboard that cannot write umlauts still maps its columns.
  */
 export function headerKey(name: string): string {
-  return name.normalize('NFC').trim().toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue');
+  return normalizeText(name, 'NFC').trim().toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue');
 }
 
 /** Does any of `names` (the accepted header spellings) appear among the folded `headers`? */

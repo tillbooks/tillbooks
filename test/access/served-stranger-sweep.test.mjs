@@ -49,6 +49,39 @@ const SERVED_DENY = {
   clear_diagnostics: 'F4 (served-diagnostics-fence.test.mjs)',
   prepare_feedback: 'F4 feedback (served-diagnostics-fence.test.mjs): machine-scope file write, host-only',
   preview_feedback: 'F4 feedback (served-diagnostics-fence.test.mjs): machine-scope self-service, host-only',
+  // A46 K1: a group verb is judged by group_grant, and every company it touches by that company's own door
+  // (capabilityFor refuses the stranger and a served subject on an unprovisioned company): test/konzern.
+  group_set: 'A46 K1 (group-structure.test.mjs): manage_members in every named company by its own door',
+  group_member_set: 'A46 K1 (group-structure.test.mjs): group.managers, and manage_members for a joining company',
+  group_get: 'A46 K1 (group-view.test.mjs): group.view grant',
+  group_history: 'A46 K1 (group-structure.test.mjs): group.view grant',
+  group_search: 'A46 US-A46.18 (search.test.mjs): group.view grant, then each company by its own door; the stranger searches nothing',
+  group_open_items: 'A46 US-A46.123 (ic-reconcile.test.mjs): group.view grant, then each company by its own door; the stranger reads nothing',
+  ic_diff_report: 'A46 US-A46.124 (ic-reconcile.test.mjs): group.view grant, then each company by its own door; the stranger reads nothing',
+  group_report: 'A46 K1 (group-view.test.mjs): group.view grant, then each company by its own door; the stranger reads nothing',
+  // A46 K2: group verbs under group.managers, every named company by its own door (test/konzern).
+  group_setting_set: 'A46 K2 (group-grant.test.mjs): group.managers grant',
+  group_grant_set: 'A46 K2 (group-grant.test.mjs): group.managers grant, person only',
+  group_chart_set: 'A46 K2 (group-chart.test.mjs): group.managers, then the source by its own door',
+  group_account_set: 'A46 K2 (group-chart.test.mjs): group.managers grant',
+  account_mapping_set: 'A46 K2 (group-chart.test.mjs): group.managers, and manage_chart in the company',
+  group_check: 'A46 K2 (group-chart.test.mjs): group.managers, then each company by its own door',
+  group_rate_set: 'A46 K2 (group-rate.test.mjs): group.managers grant',
+  ic_partner_set: 'A46 K2 (ic-partner.test.mjs): group.managers, and manage_master_data in the company',
+  // M01 US-M01.10 (D278.7): the instance table answers the file holder and the people in instance.admins only
+  // (test/instance/instance-settings.test.mjs, the stranger and the no-self-permissioning bites).
+  instance_settings_list: 'M01 (instance-settings.test.mjs): file holder or instance admin',
+  instance_settings_get: 'M01 (instance-settings.test.mjs): file holder or instance admin',
+  instance_settings_history: 'M01 (instance-settings.test.mjs): file holder or instance admin',
+  instance_settings_set: 'M01 (instance-settings.test.mjs): file holder or instance admin, person only',
+  instance_settings_reset: 'M01 (instance-settings.test.mjs): file holder or instance admin, person only',
+  instance_role_list: 'M01 R1 (instance-roles.test.mjs): roles_read',
+  instance_role_get: 'M01 R1 (instance-roles.test.mjs): roles_read',
+  instance_role_history: 'M01 R1 (instance-roles.test.mjs): roles_read',
+  instance_role_define: 'M01 R1 (instance-roles-attacks.test.mjs): full instance admin, person only',
+  instance_role_retire: 'M01 R1 (instance-roles-attacks.test.mjs): full instance admin, person only',
+  instance_role_assign: 'M01 R1 (instance-roles-attacks.test.mjs): full instance admin, person only',
+  instance_role_unassign: 'M01 R1 (instance-roles-attacks.test.mjs): full instance admin, person only',
 };
 
 /**
@@ -57,12 +90,14 @@ const SERVED_DENY = {
  * another tenant's data or mints a tenant a served identity could not open.
  */
 const SERVED_ALLOW = {
+  instance_whoami: 'M01 R1 (US-M01.49): a self read; a stranger is told that it holds nothing, and nobody else is named',
   accept_invite: 'the single-use token IS the authorisation (a stranger redeems it)',
   delivery_status: 'describes the running delivery process, not tenant data',
   get_api_catalog: 'the software contract (every tool + route), not workspace data',
   list_concepts: 'the Begriffe corpus is a build-time constant, identical in every workspace',
   get_concept: 'same corpus, the wording of record',
   list_workspaces: 'the D12 tenant picker, A23-scoped PER ACTOR; a served subject sees ONLY workspaces it is an accepted member of (the unprovisioned-name branch is disabled for served, served-list-workspaces-scope.test.mjs)',
+  companies_overview: 'the same per-actor list as list_workspaces, and per company its own membership and rights again (companies-overview.test.mjs)',
   migration_list_source_adapters: 'adapter catalogue, build-time descriptions, no tenant data',
   migration_list_locale_packs: 'locale-pack catalogue, build-time, no tenant data',
   migration_list_extraction_guides: 'extraction-guide catalogue, build-time, no tenant data',
@@ -119,6 +154,19 @@ test('SWEEP runtime: a served stranger is refused every drivable SERVED_DENY ver
     verify_backup: { source: '/etc' },
     set_diagnostics: { workspaceId: w1, capture: true },
     clear_diagnostics: { workspaceId: w1 },
+    group_set: { name: 'Fremd', parentCompanyId: w1, idempotencyKey: 'sweep-gs' },
+    instance_settings_list: {},
+    instance_settings_get: { key: 'instance.admins' },
+    instance_settings_history: {},
+    instance_settings_set: { key: 'instance.admins', value: ['nobody@evil.example'], idempotencyKey: 'sweep-is' },
+    instance_settings_reset: { key: 'instance.admins', idempotencyKey: 'sweep-ir' },
+    instance_role_list: {},
+    instance_role_get: { roleId: 'instance_admin' },
+    instance_role_history: {},
+    instance_role_define: { name: 'Fremd', rights: ['roles_read'], idempotencyKey: 'sweep-rd' },
+    instance_role_retire: { roleId: 'irole_1', idempotencyKey: 'sweep-rr' },
+    instance_role_assign: { roleId: 'instance_admin', match: { by: 'email', value: 'nobody@evil.example' }, idempotencyKey: 'sweep-ra' },
+    instance_role_unassign: { assignmentId: 'admins:nobody@evil.example', idempotencyKey: 'sweep-ru' },
   };
 
   for (const [name, input] of Object.entries(inputs)) {

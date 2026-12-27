@@ -36,16 +36,13 @@
       "link": "Go online"
     },
     "revoke": "Remove access",
-    "revoked": "Access removed.",
+    "revoked": "Access revoked",
     "revokeConfirm": {
       "title": "Revoke access?",
       "body": "{name} loses access to this client from the next request on. A new invitation restores it.",
       "confirm": "Revoke access",
       "cancel": "Cancel"
     },
-    "roleChanged": "Role changed. It applies from their next call.",
-    "roleSaved": "Role saved.",
-    "roleArchived": "Role archived.",
     "dismiss": "Close",
     "empty": "Just you",
     "emptyHint": "Invite a bookkeeper or your Treuhänder, and you share these books.",
@@ -54,19 +51,23 @@
     "boundTo": "Session: {actor}",
     "actor": {
       "studio": "Studio on this machine",
-      "agent": "MCP agent"
+      "agent": "MCP agent",
+      "token": "Access token",
+      "gone": "no longer here"
     },
     "agentIsOwner": "The MCP agent is seated as an owner, so it may do anything. Whoever reaches the MCP socket has the same rights. Give it a narrower role below once you know what it should do.",
     "column": {
       "person": "Person",
       "role": "Role",
       "status": "Status",
-      "since": "Since",
-      "actions": "Actions"
+      "lastActive": "Last active"
     },
     "status": {
       "pending": "Invited",
-      "active": "Active"
+      "active": "Active",
+      "suspended": "Paused",
+      "expired": "Expired",
+      "until": "until {date}"
     },
     "role": {
       "owner": "Owner",
@@ -76,21 +77,66 @@
       "agent": "Agent"
     },
     "roles": {
-      "define": "Define a role",
-      "edit": "Edit",
-      "archive": "Archive",
-      "fixed": "Fixed",
-      "name": "Role name",
+      "viewAs": "View as this role",
+      "kind": {
+        "fixed": "fixed",
+        "standard": "Standard",
+        "own": "Custom"
+      },
+      "column": {
+        "kind": "Kind",
+        "approves": "Approves",
+        "changed": "Changed"
+      },
+      "approvesAll": "everything",
+      "approvesPart": "{area} in part",
+      "conflict": "Conflict",
+      "conflictChipOne": "Conflict in 1 role",
+      "conflictChipMany": "Conflict in {count} roles",
+      "conflictIn": "{pair} in one role",
+      "takeRight": "{right}: take away",
+      "personOne": "1 person",
+      "personMany": "{count} people",
+      "open": "Role {role}",
+      "none": "No role matches.",
+      "aria": "Roles",
+      "areas": "Areas of the role {role}",
+      "copy": "New role from this one",
+      "new": "New role",
+      "fromTemplate": "From a template",
+      "fromRole": "From a role",
+      "template": {
+        "revision": "External audit",
+        "lohnstelle": "External payroll office",
+        "kasse": "Cash register",
+        "leer": "Empty role"
+      },
+      "originSame": "From {source}, still the same",
+      "originDiffers": "From {source}, different:",
+      "history": "Changes",
+      "act": {
+        "create": "Created",
+        "update": "Changed",
+        "archive": "Archived",
+        "set_action_rights": "Single activities changed",
+        "cancel_right_given": "Given the right to cancel bookings"
+      },
+      "pendingOne": "1 change, not saved yet",
+      "pendingMany": "{count} changes, not saved yet",
+      "pendingAria": "Unsaved changes",
+      "discard": "Discard",
       "save": "Save",
-      "cancel": "Cancel",
-      "noCapabilities": "No rights at all",
-      "memberCount": "{count} person(s)",
-      "group": {
-        "reading": "Reading",
-        "money": "Money",
-        "compliance": "Close and VAT",
-        "governance": "Administration"
-      }
+      "saved": "{role}: saved",
+      "renamed": "Renamed to {name}",
+      "saidFor": "{role}: {what}, applies to {count} people",
+      "created": "New role: {role}",
+      "archived": "{role} archived",
+      "archiveTitle": "Archive {role}?",
+      "archive": "Archive",
+      "showPeople": "Show people",
+      "name": "Role name",
+      "actions": "Actions",
+      "actionSearch": "Search action"
     },
     "error": {
       "generic": "That did not work. Nothing was changed.",
@@ -108,7 +154,15 @@
       "invite_not_found": "TILL does not know that invite code.",
       "actor_already_bound": "This session already belongs to somebody else. Accept the invite from the session it was meant for.",
       "actor_already_member": "This session already has access here. Change its role in the list instead of inviting it.",
-      "member_kind_mismatch": "TILL already knows this address as something else (a person or an agent). The kind belongs to the identity and cannot be changed by an invitation."
+      "member_kind_mismatch": "TILL already knows this address as something else (a person or an agent). The kind belongs to the identity and cannot be changed by an invitation.",
+      "sod_conflict": "This role would combine two rights that must stay apart. Nothing was changed.",
+      "grant_exceeds_own_rights": "You can only grant rights you hold yourself. Nothing was changed.",
+      "owner_only": "Only an owner loosens this rule. Nothing was changed.",
+      "own_role": "An owner changes the blocked actions of your own role. Nothing was changed.",
+      "self_bound": "You do not change your own access. Nothing was changed.",
+      "person_only": "Only a person changes this, not an agent. Nothing was changed.",
+      "area_read_elsewhere": "\"{capability}\" needs reading here. Nothing was changed.",
+      "member_role_moved": "This person has another role by now. Nothing was changed."
     },
     "device": {
       "title": "Browsers on this computer",
@@ -127,10 +181,207 @@
       "unclaimed": "Nobody owns this yet",
       "notAMember": "Read only",
       "agentIsOwner": "The MCP agent is an owner",
-      "goOnline": "Invitations need an online instance"
+      "goOnline": "Invitations need an online instance",
+      "profileHint": "A second person works in the book"
     },
     "roleEdit": "Role of {name}",
-    "actionsFor": "Actions for {name}"
+    "lastSeen": {
+      "now": "now",
+      "minutes": "{count} min ago",
+      "hours": "{count} h ago",
+      "yesterday": "yesterday {time}"
+    },
+    "you": "you",
+    "conflictOne": "1 conflict",
+    "conflictMany": "{count} conflicts",
+    "pairJoin": " and ",
+    "inviteSend": "Create invitation",
+    "detail": {
+      "validUntil": "Valid until",
+      "unlimited": "no end date",
+      "pause": "Pause",
+      "resume": "Release again",
+      "may": "What {name} may do",
+      "role": "Role {role}",
+      "openRole": "Open role",
+      "open": "Access of {name}",
+      "holdsNothing": {
+        "pending": "Not accepted yet: holds no right.",
+        "suspended": "Paused: holds no right until released.",
+        "expired": "Expired: holds no right any more."
+      }
+    },
+    "profileHint": {
+      "notice": "A second person works in the book. The Team profile shows you what you can protect.",
+      "preview": "Preview",
+      "close": "Notice about the Team profile"
+    },
+    "word": {
+      "kein": "no access",
+      "lesen": "read",
+      "bearbeiten": "edit",
+      "freigeben": "approve",
+      "teilweise": "partly"
+    },
+    "step": {
+      "lesen": "read",
+      "bearbeiten": "edit",
+      "freigeben": "approve",
+      "export": "export",
+      "verwalten": "manage"
+    },
+    "area": {
+      "partTick": "{tick} partly",
+      "alsoTaken": "{ticks} taken too",
+      "adjusted": "adjusted",
+      "given": "given",
+      "taken": "taken",
+      "singleOf": "Single activities {held} of {all}",
+      "singleTitle": "Single activities, {area}",
+      "actionsOff": "Turn on blocking per activity"
+    },
+    "areaName": {
+      "verkauf": "Sales",
+      "deals": "Deals",
+      "stammdaten": "Master data, purchasing, stock",
+      "abgleich": "Bill matching",
+      "zahlungen": "Bank, payments",
+      "kasse": "Cash register",
+      "buchhaltung": "Accounting, payables",
+      "storno": "Cancel bookings",
+      "kontrolle": "Entry review",
+      "abschluss": "Closing",
+      "mwst": "VAT",
+      "berichte": "Reports",
+      "belege": "Files",
+      "signaturen": "Signatures, portal",
+      "mail": "Mail, drafts",
+      "projekte": "Projects",
+      "verrechnung": "Billing of time",
+      "aufgaben": "Tasks",
+      "zeit": "Time",
+      "personal": "Staff",
+      "spesen": "Expenses",
+      "loehne": "Single salaries, AHV",
+      "zugriff": "Access",
+      "agent": "Agent",
+      "automatik": "Automation",
+      "einstellungen": "Settings",
+      "umzug": "Migration",
+      "diagnose": "Error reports",
+      "system": "System"
+    },
+    "searchPeople": "Search people",
+    "searchRoles": "Search roles",
+    "none": "Nobody matches.",
+    "clearSearch": "Show all",
+    "clearFilter": "Remove filter",
+    "onlyRole": "Role {role}",
+    "resumedWord": "Resumed",
+    "conflictOpen": "Conflict of {name}: open the role {role}",
+    "compare": {
+      "choose": "Choose roles",
+      "chooseOf": "{shown} of {all} roles",
+      "aria": "Roles compared",
+      "same": "These roles do not differ.",
+      "which": "Areas",
+      "all": "all areas",
+      "differences": "only differences",
+      "allShort": "all",
+      "differencesShort": "Differences",
+      "look": "View of the roles",
+      "list": "List",
+      "compare": "Comparison"
+    },
+    "bulk": {
+      "aria": "Chosen people",
+      "count": "{count} chosen",
+      "role": "Give a role",
+      "date": "Valid until",
+      "clear": "Clear selection",
+      "start": "Choose several",
+      "pick": "Choose {name}",
+      "pickAll": "Choose all",
+      "nothing": "Already so",
+      "refused": "{name}: {why}",
+      "saidRoleOne": "1 person: role {role}",
+      "saidRole": "{count} people: role {role}",
+      "saidDateOne": "1 person: until {date}",
+      "saidDate": "{count} people: until {date}",
+      "saidUnlimitedOne": "1 person: unlimited",
+      "saidUnlimited": "{count} people: unlimited",
+      "saidPausedOne": "1 person paused",
+      "saidPaused": "{count} people paused",
+      "saidResumedOne": "1 person resumed",
+      "saidResumed": "{count} people resumed"
+    },
+    "ask": {
+      "label": "Ask or search",
+      "placeholder": "Who may …? Or: Anna should …",
+      "clear": "Clear",
+      "who": "Who may",
+      "should": "should",
+      "not": "not",
+      "butNot": "but not",
+      "and": "and",
+      "group": {
+        "who": "Who may",
+        "someone": "Someone should"
+      },
+      "may": "may",
+      "mayNot": "may not",
+      "side": "Who",
+      "holds": "may",
+      "inRoleOne": "in 1 role",
+      "inRoleMany": "in {count} roles",
+      "inNoRole": "in no role",
+      "rolesMore": "{count} more",
+      "nobody": "Nobody may do this right now.",
+      "everybody": "Everybody may do this.",
+      "take": "take away",
+      "takeFrom": "{name}: take away {right}",
+      "give": "give",
+      "giveTo": "{name}: give {right}",
+      "fixed": "fixed",
+      "today": "Today",
+      "role": "Role {role}",
+      "yes": "yes",
+      "no": "no",
+      "met": "It is so already.",
+      "more": "{count} more",
+      "gives": "New:",
+      "takes": "Goes away:",
+      "stays": "Stays:",
+      "already": "may already",
+      "notYet": "may not yet",
+      "column": {
+        "change": "Change",
+        "effect": "Effect",
+        "people": "Applies to",
+        "act": "Right"
+      },
+      "change": {
+        "role": "Give the role {role}",
+        "new": "New role \"{name}\" from {role}",
+        "area": "{area} from {from} to {to}",
+        "areas": "Role {role}: {areas}",
+        "rights": "Change the role {role}"
+      },
+      "apply": "Apply",
+      "applyThis": "Apply: {change}",
+      "applied": "{name}: {change}",
+      "refused": {
+        "last_owner": "This is the only owner.",
+        "self_bound": "You do not change your own access.",
+        "owner_only": "Only an owner loosens this.",
+        "grant_exceeds_own_rights": "More rights than you hold yourself.",
+        "sod_conflict": "Joins two rights that are to stay apart.",
+        "person_only": "Only a person does this.",
+        "builtin_fixed": "This role is fixed.",
+        "other": "This is not possible right now."
+      },
+      "contradicts": "These do not go together: one needs \"{right}\", the other takes it away."
+    }
   },
   "capability": {
     "read_books": "Read the books and reports",
@@ -159,6 +410,7 @@
     },
     "manage_chart": "Manage the chart of accounts",
     "manage_master_data": "Manage master data",
+    "approve_price": "Accept or reject price changes",
     "contacts": {
       "merge": "Merge and anonymise contacts"
     },
@@ -267,12 +519,14 @@
       "enter": "Enter cash and move it between Kassen",
       "count": "Count the Kasse",
       "close": "Close and reopen the cash day"
-    }
+    },
+    "override_item_block": "Override an item block",
+    "cancel_bookings": "Cancel bookings"
   },
   "help": {
     "Members": {
       "title": "Access",
-      "body": "Who may open these books and what each role allows. The members tab lists everyone with access and their role; here you invite people, change roles and revoke access. The roles tab describes which rights sit behind a role. While nobody has been invited, the workspace is open; with the first invite the inviting person takes the owner role. Under \"Browsers on this computer\" you sign out every other browser, in case a key ended up in the wrong hands.",
+      "body": "Who may open these books and what each role allows. The People tab lists everyone with access; here you invite people, give roles and a last day, pause or revoke access, also for several people together. The Roles tab shows one word per area: no access, read, edit or approve, with export and manage beside it. A click on a word changes it. While nobody has been invited, the workspace is open; with the first invite the inviting person takes the owner role. Under \"Browsers on this computer\" you sign out every other browser, in case a key ended up in the wrong hands.",
       "concepts": [],
       "docsPath": "introduction"
     }

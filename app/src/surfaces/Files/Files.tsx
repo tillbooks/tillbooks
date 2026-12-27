@@ -28,8 +28,8 @@
  * marker is a `Status` word (K-22).
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useBookAgain } from '../../components/BookAgain';
@@ -38,7 +38,8 @@ import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatDate } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, refusalText } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { cut, TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { FileDrop } from '../../components/FileDrop';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
 import { Status } from '../../components/Status';
@@ -46,6 +47,7 @@ import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FolderTree } from './FolderTree';
 import { FileDrawer } from './FileDrawer';
 import type { SignContact, SignRequestItem } from './SignSection';
+import { bookDayOf } from '../../lib/bookDay';
 import { LockGlyph, MimeGlyph } from './glyphs';
 import {
   downloadContent,
@@ -73,7 +75,7 @@ export function Files() {
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
 
   const folderParam = params.get('folder');
   const queryParam = params.get('q') ?? '';
@@ -84,7 +86,7 @@ export function Files() {
 
   const [files, setFiles] = useState<StoredFile[]>([]);
   const [folders, setFolders] = useState<FileFolder[]>([]);
-  const [truncation, setTruncation] = useState<{ total: number; ceiling: number } | null>(null);
+  const [truncation, setTruncation] = useState<{ total: number } | null>(null);
   const [search, setSearch] = useState(queryParam);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -333,67 +335,77 @@ export function Files() {
     if (openId !== null && !loading && open === null) setParam('file', null);
   }, [openId, loading, open, setParam]);
 
-  const visible = useMemo(
-    () => (openSignFileIds === null ? files : files.filter((f) => openSignFileIds.has(f.id))),
-    [files, openSignFileIds],
+  // D311: the shared list. The title names the row and the row opens the drawer. The open-signatures facet is the
+  // page's own filter, so the list counts and sorts what it leaves.
+  const keep = useCallback((f: StoredFile) => openSignFileIds === null || openSignFileIds.has(f.id), [openSignFileIds]);
+  const columns = useMemo<TableColumn<StoredFile>[]>(
+    () => [
+      {
+        key: 'title',
+        name: true,
+        header: t('files.field.title'),
+        value: (file) => file.title || t('belegPreview.unnamed'),
+        // The leading cell of a row that opens the drawer (K-21): the kind glyph and the title in ink.
+        render: (file) => (
+          <span className="files-title-cell">
+            <MimeGlyph kind={mimeKind(file.mime)} />
+            <span>{file.title || t('belegPreview.unnamed')}</span>
+            {/* A state, so the one Status word (K-22): glyph AND text, never colour alone. */}
+            {file.pendingDelete && <Status kind="warn" label={t('files.delete.pending.badge')} />}
+          </span>
+        ),
+      },
+      {
+        key: 'tags',
+        header: t('files.field.tags'),
+        kind: 'category',
+        value: (file) => file.tags,
+        render: (file) => (file.tags.length === 0 ? <span className="files-muted">&ndash;</span> : file.tags.join(', ')),
+      },
+      { key: 'version', header: t('files.field.version'), kind: 'number', align: 'start', value: (file) => file.version },
+      {
+        key: 'size',
+        header: t('files.field.size'),
+        kind: 'number',
+        align: 'start',
+        // The value is in bytes and the cell in KiB or MiB: a funnel would ask for a figure nobody sees.
+        filterable: false,
+        value: (file) => file.bytes,
+        render: (file) => formatBytes(file.bytes),
+      },
+      {
+        key: 'retention',
+        header: t('files.field.retentionUntil'),
+        kind: 'date',
+        align: 'start',
+        value: (file) => file.retentionUntil,
+        render: (file) =>
+          file.retentionUntil === null ? (
+            <span className="files-muted">&ndash;</span>
+          ) : (
+            <span className="files-retention-cell">
+              {file.retentionLocked && <LockGlyph size={14} />}
+              {formatDate(file.retentionUntil)}
+            </span>
+          ),
+      },
+      { key: 'filename', header: t('files.field.filename'), hidden: true, value: (file) => file.filename },
+      { key: 'created', header: t('files.field.created'), kind: 'date', hidden: true, value: (file) => bookDayOf(file.createdAt) },
+    ],
+    [t],
   );
+  const list = useTableList<StoredFile>({
+    id: 'files',
+    columns,
+    rows: files,
+    rowKey: (file) => file.id,
+    // `files_search` stops at its ceiling and says so: the list names what is missing (D34).
+    loads: cut({ truncated: truncation !== null, total: truncation?.total ?? null }),
+    keep,
+  });
 
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('files.error.permissionDenied.read')} />;
-
-  // The list columns for the shared DataTable. The three number columns keep the surface's LEFT
-  // alignment (`align: 'start'`) while opting into the tabular, density-aware `.t-num` cell class
-  // (`numeric: true`), so the figures still line up down the page without becoming right-aligned money.
-  const columns: DataTableColumn<StoredFile>[] = [
-    {
-      key: 'title',
-      header: t('files.field.title'),
-      // The leading cell of a row that opens the drawer (K-21): the kind glyph and the title in ink.
-      render: (file) => (
-        <span className="files-title-cell">
-          <MimeGlyph kind={mimeKind(file.mime)} />
-          <span>{file.title}</span>
-          {/* A state, so the one Status word (K-22): glyph AND text, never colour alone. */}
-          {file.pendingDelete && <Status kind="warn" label={t('files.delete.pending.badge')} />}
-        </span>
-      ),
-    },
-    {
-      key: 'tags',
-      header: t('files.field.tags'),
-      render: (file) =>
-        file.tags.length === 0 ? <span className="files-muted">&ndash;</span> : file.tags.join(', '),
-    },
-    {
-      key: 'version',
-      header: t('files.field.version'),
-      numeric: true,
-      align: 'start',
-      render: (file) => file.version,
-    },
-    {
-      key: 'size',
-      header: t('files.field.size'),
-      numeric: true,
-      align: 'start',
-      render: (file) => formatBytes(file.bytes),
-    },
-    {
-      key: 'retention',
-      header: t('files.field.retentionUntil'),
-      numeric: true,
-      align: 'start',
-      render: (file) =>
-        file.retentionUntil === null ? (
-          <span className="files-muted">&ndash;</span>
-        ) : (
-          <span className="files-retention-cell">
-            {file.retentionLocked && <LockGlyph size={14} />}
-            {formatDate(file.retentionUntil)}
-          </span>
-        ),
-    },
-  ];
 
   // D187 Listen A: the folder and the open-signatures switch are facets (chips while set, under "+ Filter"
   // while not); the search text is the search box itself, so it needs no chip.
@@ -414,27 +426,57 @@ export function Files() {
     },
   ];
 
+  // K-33: a search or the signature facet that hides every row offers the way back, never a create; an empty book or an
+  // empty folder offers the upload.
+  const nothingHere =
+    signParam === 'open' || queryParam !== '' ? (
+      <EmptyState
+        title={signParam === 'open' ? t('sign.filter.empty') : t('files.search.noResults')}
+        hint={t('files.search.noResultsHint')}
+        filtered={{
+          onClear: () => {
+            setSearch('');
+            const next = new URLSearchParams(params);
+            next.delete('q');
+            next.delete('sign');
+            setParams(next, { replace: false });
+          },
+        }}
+      />
+    ) : (
+      <EmptyState
+        title={folderParam !== null ? t('files.folder.empty') : t('files.empty')}
+        hint={t('files.emptyHint')}
+        {...(canWrite
+          ? { action: { label: t('files.action.upload'), onClick: () => document.getElementById(UPLOAD_INPUT_ID)?.click() } }
+          : {})}
+      />
+    );
+
   return (
     <section className="files" aria-labelledby="files-title">
       <SurfaceHeader
         title={t('files.route.title')}
         titleId="files-title"
-        count={loading || failed ? undefined : visible.length}
+        {...(loading || failed ? {} : list.count)}
         help={<SurfaceHelp surface="Files" />}
         actions={
-          canWrite ? (
-            // The shared FileDrop (K-13): a real, keyboard-operable file input behind a labelled
-            // button in the product's language, never the browser's own "Choose File".
-            <FileDrop
-              variant="button"
-              id={UPLOAD_INPUT_ID}
-              label={t('files.action.upload')}
-              onFiles={(picked) => {
-                const first = picked[0];
-                if (first !== undefined) void upload(first);
-              }}
-            />
-          ) : undefined
+          <>
+            <TableGear />
+            {canWrite && (
+              // The shared FileDrop (K-13): a real, keyboard-operable file input behind a labelled
+              // button in the product's language, never the browser's own "Choose File".
+              <FileDrop
+                variant="button"
+                id={UPLOAD_INPUT_ID}
+                label={t('files.action.upload')}
+                onFiles={(picked) => {
+                  const first = picked[0];
+                  if (first !== undefined) void upload(first);
+                }}
+              />
+            )}
+          </>
         }
       />
 
@@ -493,69 +535,22 @@ export function Files() {
         />
 
         <div className="files-list-wrap">
-          {loading ? (
-            // The table's own shape while the read is in flight (K-34), named for a screen reader.
-            <div role="status" aria-live="polite">
-              <span className="visually-hidden">{t('files.loading')}</span>
-              <DataTable columns={columns} rows={[]} rowKey={(file) => file.id} loading skeletonRows={4} />
-            </div>
-          ) : failed ? null : (
-            <>
-              {/* D34: the engine caps the list and says so. A `status` region rather than an error, and
-                  it names the numbers, because "narrow the search" is only actionable advice next to how
-                  much is missing. Shown above the table, so only when the table has rows. */}
-              {truncation !== null && visible.length > 0 && (
-                <p className="files-truncated" role="status">
-                  {t('files.list.truncated', { shown: truncation.ceiling, total: truncation.total })}
-                </p>
-              )}
-              {/* The one shared list table (D118 B2): frame overflow, sticky header, density and the five
-                  states from the primitive; the row name stays a button so opening the drawer is a named
-                  affordance (the Contacts idiom). This surface has no multi-select or per-row selection,
-                  and the pending-delete state is carried by the in-cell badge, so no `rowClassName` hook
-                  is needed. */}
+          {failed ? null : (
+            // One table with its own states (K-34); while the read is in flight it is named for a screen reader.
+            <div {...(loading ? { role: 'status', 'aria-live': 'polite' as const } : {})}>
+              {loading && <span className="visually-hidden">{t('files.loading')}</span>}
               <DataTable
-                columns={columns}
-                rows={visible}
-                rowKey={(file) => file.id}
+                list={list}
+                loading={loading}
+                skeletonRows={4}
                 caption={t('files.table.caption')}
                 onRowClick={(file) => setParam('file', file.id)}
-                rowLabel={(file) => file.title}
+                rowLabel={(file) => file.title || t('belegPreview.unnamed')}
                 isRowCurrent={(file) => file.id === openId}
-                emptyState={
-                  // K-33: a search or the signature facet that hides every row offers the way back,
-                  // never a create; an empty book or an empty folder offers the upload.
-                  signParam === 'open' || queryParam !== '' ? (
-                    <EmptyState
-                      title={signParam === 'open' ? t('sign.filter.empty') : t('files.search.noResults')}
-                      hint={t('files.search.noResultsHint')}
-                      filtered={{
-                        onClear: () => {
-                          setSearch('');
-                          const next = new URLSearchParams(params);
-                          next.delete('q');
-                          next.delete('sign');
-                          setParams(next, { replace: false });
-                        },
-                      }}
-                    />
-                  ) : (
-                    <EmptyState
-                      title={folderParam !== null ? t('files.folder.empty') : t('files.empty')}
-                      hint={t('files.emptyHint')}
-                      {...(canWrite
-                        ? {
-                            action: {
-                              label: t('files.action.upload'),
-                              onClick: () => document.getElementById(UPLOAD_INPUT_ID)?.click(),
-                            },
-                          }
-                        : {})}
-                    />
-                  )
-                }
+                emptyState={nothingHere}
+                {...(signParam === 'open' && list.view.activeCount === 0 ? { noMatch: nothingHere } : {})}
               />
-            </>
+            </div>
           )}
         </div>
       </div>
@@ -601,7 +596,7 @@ export function Files() {
                 if (isErr(again.body)) return again.body;
                 await load();
                 return null;
-              });
+              }, 'attach');
               if (!asked) setDrawerError(first.body);
             })();
           }}

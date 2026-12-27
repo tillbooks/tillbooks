@@ -88,6 +88,12 @@ export function bookZoneOfToolResult(raw: unknown): RestResponse['bookZone'] {
   return bookZoneOf((meta as Record<string, unknown>)[BOOK_ZONE_META_KEY]);
 }
 
+/** The SDK throws a refused request with the HTTP status as `code`. */
+const isSignedOut = (cause: unknown): boolean => typeof cause === 'object' && cause !== null && (cause as { code?: unknown }).code === 401;
+
+/** No answer from the engine: status 0. A 401 stays status 0 for the Studio key's guard, and is named `signedOut`. */
+const lost = (cause: unknown): RestResponse => ({ status: 0, body: transportError(String(cause)), ...(isSignedOut(cause) ? { signedOut: true as const } : {}) });
+
 /**
  * Build a `Transport` over a connect function that yields an MCP caller.
  *
@@ -108,7 +114,7 @@ export function mcpTransportOver(connect: () => Promise<McpToolCaller>): Transpo
       caller = await attempt;
     } catch (cause) {
       if (session === attempt) session = null;
-      return { status: 0, body: transportError(String(cause)) };
+      return lost(cause);
     }
 
     try {
@@ -125,7 +131,7 @@ export function mcpTransportOver(connect: () => Promise<McpToolCaller>): Transpo
         session = null;
         void Promise.resolve((caller as { close?: () => Promise<void> }).close?.()).catch(() => undefined);
       }
-      return { status: 0, body: transportError(String(cause)) };
+      return lost(cause);
     }
   };
 

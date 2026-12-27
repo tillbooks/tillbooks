@@ -5,6 +5,8 @@
  *  - Erfassen: a drawer (`create_vendor_credit`). From a bill ("Gutschrift erfassen" on its row or under
  *    the drawer's Mehr) the bill is named (`correctsBillId`) and the engine takes the supplier, the code
  *    and the account from it; without a bill the supplier, the account and the code are asked.
+ *    A bill with several lines lists them, and the person says what comes back per line; without a bill a credit on
+ *    several accounts takes one row per account and code (D341).
  *    "Buchen" creates and posts in one act (`post_vendor_credit`); "Als Entwurf speichern" only drafts.
  *  - Buchen a draft, Verrechnen a posted credit with the open bills of the same supplier and currency
  *    (`apply_vendor_credit`), Rückzahlung to the ledger bank account (`refund_vendor_credit`), and
@@ -18,18 +20,27 @@ import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useCan, CAP } from '../../lib/capabilities';
 import { useT, formatDate, formatMoney } from '../../i18n';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DateField } from '../../components/DateField';
+import { DataTable } from '../../components/DataTable';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Field } from '../../components/Field';
+import { IconButton } from '../../components/IconButton';
 import { Select } from '../../components/Select';
 import { Status, type StatusKind } from '../../components/Status';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { EmptyState, ErrorBanner } from '../../components/states';
+import { useJustAdded, cutAt, useTableList, type TableColumn } from '../../components/TableList';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 import { minorToInput, parseAmountToMinor, parseBill, parseBills, todayIso, type VendorBill } from './model';
 import { parseCredits, type VendorCredit } from './kreditorenModel';
 import { kreditorenErrorMessage } from './kreditorenErrors';
 import { useLookups, type Lookups } from './useLookups';
+import { convertMinor, parseRate } from '../../../../src/core/fx/rateMath.js';
+
+/** `list_vendor_credits` stops here without saying so. */
+const CREDITS_MAX = 1000;
+/** An empty list that stays the same object between renders. */
+const NONE: VendorCredit[] = [];
 
 function creditStatusKind(credit: VendorCredit): StatusKind {
   if (credit.status === 'void') return 'inactive';
@@ -80,26 +91,27 @@ export function VendorCredits({ workspaceId, creditFor, onCreditForDone, onBills
     onBillsChanged();
   }, [load, onBillsChanged]);
 
-  const columns: DataTableColumn<VendorCredit>[] = [
-    { key: 'date', header: t('bills.column.billDate'), render: (c) => <span className="bills-nowrap">{formatDate(c.creditDate)}</span> },
-    {
-      key: 'vendor',
-      header: t('bills.vendor'),
-      render: (c) => (
-        <span className="bills-clip" title={c.vendorName ?? ''}>
-          {c.vendorName ?? t('bills.unknownVendor')}
-        </span>
-      ),
-    },
-    { key: 'reference', header: t('bills.credit.number'), render: (c) => c.vendorReference ?? '' },
-    { key: 'gross', header: t('bills.column.gross'), numeric: true, render: (c) => formatMoney(c.grossMinor, c.currency) },
-    { key: 'open', header: t('bills.column.open'), numeric: true, render: (c) => (c.status === 'posted' ? formatMoney(c.openMinor, c.currency) : '') },
-    {
-      key: 'status',
-      header: t('bills.column.status'),
-      render: (c) => <Status kind={creditStatusKind(c)} label={t(`bills.credit.status.${creditStatusWord(c)}`)} />,
-    },
-  ];
+  const columns = useMemo<TableColumn<VendorCredit>[]>(
+    () => [
+      { key: 'date', header: t('bills.column.billDate'), kind: 'date', value: (c) => c.creditDate },
+      { key: 'vendor', name: true, header: t('bills.vendor'), value: (c) => c.vendorName ?? t('bills.unknownVendor') },
+      { key: 'reference', header: t('bills.credit.number'), value: (c) => c.vendorReference },
+      { key: 'gross', header: t('bills.column.gross'), kind: 'amount', value: (c) => ({ minor: c.grossMinor, currency: c.currency }) },
+      { key: 'open', header: t('bills.column.open'), kind: 'amount', value: (c) => (c.status === 'posted' ? { minor: c.openMinor, currency: c.currency } : null) },
+      {
+        key: 'status',
+        header: t('bills.column.status'),
+        kind: 'status',
+        value: (c) => t(`bills.credit.status.${creditStatusWord(c)}`),
+        render: (c) => <Status kind={creditStatusKind(c)} label={t(`bills.credit.status.${creditStatusWord(c)}`)} />,
+      },
+    ],
+    [t],
+  );
+  const rows = credits ?? NONE;
+  const list = useTableList<VendorCredit>({ id: 'vendor-credits', name: t('bills.tabs.credits'), columns, rows, rowKey: (c) => c.id, loads: cutAt(rows.length, CREDITS_MAX), defaultSort: { key: 'date', dir: 'desc' } });
+  // The one just recorded is opened: a filter of the heads must not keep it out of sight.
+  const recorded = useJustAdded(list);
 
   return (
     <div className="bills-subview">
@@ -117,9 +129,7 @@ export function VendorCredits({ workspaceId, creditFor, onCreditForDone, onBills
       {failed && <ErrorBanner message={t('bills.error.transport')} onRetry={() => void load()} />}
       {!failed && (
         <DataTable
-          columns={columns}
-          rows={credits ?? []}
-          rowKey={(c) => c.id}
+          list={list}
           caption={t('bills.credit.caption')}
           loading={credits === null}
           skeletonRows={3}
@@ -154,6 +164,7 @@ export function VendorCredits({ workspaceId, creditFor, onCreditForDone, onBills
           onSaved={(id) => {
             setCreating(false);
             onCreditForDone();
+            recorded(id);
             setOpenRow(id);
             changed();
           }}
@@ -161,6 +172,33 @@ export function VendorCredits({ workspaceId, creditFor, onCreditForDone, onBills
       )}
     </div>
   );
+}
+
+/** The key of the first row: the form's own amount, account and code. */
+const FIRST_ROW = 'first';
+
+/** One row of a credit on several accounts. The first row is the form's own amount, account and code. */
+interface Row {
+  key: string;
+  amount: string;
+  accountId: string;
+  taxCode: string;
+}
+
+/** A line of the corrected bill, as `get_vendor_bill` lists it. */
+interface BillLine {
+  position: number;
+  name: string;
+  grossMinor: number;
+}
+
+function readBillLines(raw: unknown, accountName: (id: string) => string): BillLine[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((value) => {
+    const l = value as { position?: unknown; text?: unknown; accountId?: unknown; grossMinor?: unknown };
+    if (typeof l.position !== 'number' || typeof l.grossMinor !== 'number') return [];
+    const text = typeof l.text === 'string' && l.text !== '' ? l.text : accountName(typeof l.accountId === 'string' ? l.accountId : '');
+    return [{ position: l.position, name: text, grossMinor: l.grossMinor }];
+  });
 }
 
 // --- the form ------------------------------------------------------------------------------------------
@@ -185,6 +223,11 @@ function CreditForm({ workspaceId, correctsBillId, lookups, onClose, onSaved }: 
   const [taxCode, setTaxCode] = useState('');
   const [reference, setReference] = useState('');
   const [text, setText] = useState('');
+  const [rawBillLines, setRawBillLines] = useState<unknown>(null);
+  const [back, setBack] = useState<Record<number, string>>({});
+  const [rows, setRows] = useState<Row[]>([]);
+  const [currency, setCurrency] = useState('');
+  const [fxRate, setFxRate] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Err | null>(null);
   // One key for the act of recording this credit note; the created draft is remembered, so a "Buchen"
@@ -200,6 +243,8 @@ function CreditForm({ workspaceId, correctsBillId, lookups, onClose, onSaved }: 
       if (!live || isErr(response.body)) return;
       const read = parseBill((response.body as { vendorBill?: unknown }).vendorBill);
       setBill(read);
+      // The lines stand beside the bill in the answer, not in it.
+      setRawBillLines((response.body as { lines?: unknown }).lines ?? null);
       if (read !== null) setVendorId(read.vendorId);
     });
     return () => {
@@ -209,11 +254,86 @@ function CreditForm({ workspaceId, correctsBillId, lookups, onClose, onSaved }: 
 
   const amountMinor = parseAmountToMinor(amount);
   const fromBill = correctsBillId !== null;
+  // US-D00.14a: a bill booked on several accounts does not say which one the credit reduces: the engine names them.
+  const [billAccounts, setBillAccounts] = useState<{ accountId: string; number: string | null }[]>([]);
+  // D341: a bill with several lines is credited line by line, so nobody has to know its accounts and codes. A bill whose
+  // cost or code was corrected since no longer sits where its lines say, and is asked about as before.
+  const billLines = useMemo(() => {
+    if (bill === null || bill.corrected === true) return [];
+    const read = readBillLines(rawBillLines, (id) => lookups.expenseAccounts.find((a) => a.id === id)?.name ?? '');
+    return read.length > 1 ? read : [];
+  }, [bill, rawBillLines, lookups]);
+  const byLine = billLines.length > 0;
+  const backMinor = billLines.map((l) => ({ line: l, minor: parseAmountToMinor(back[l.position] ?? '') ?? 0 }));
+  const taken = backMinor.filter((b) => b.minor > 0);
+  const whole = byLine && backMinor.every((b) => b.minor === Math.abs(b.line.grossMinor));
+  const readRows = rows.map((row) => ({ ...row, amountMinor: parseAmountToMinor(row.amount) }));
+  // What the whole note comes to, shown as soon as it is more than the one amount in the form.
+  const totalMinor = byLine
+    ? taken.reduce((n, b) => n + b.minor, 0)
+    : rows.length > 0
+      ? (amountMinor ?? 0) + readRows.reduce((n, row) => n + (row.amountMinor ?? 0), 0)
+      : null;
+  const usedCurrency = fromBill ? (bill?.currency ?? lookups.baseCurrency) : currency === '' ? lookups.baseCurrency : currency;
+  const foreign = usedCurrency !== lookups.baseCurrency;
+  const askRate = foreign && (!fromBill || failure?.error === 'needs_fx_rate' || fxRate !== '');
+  // The rate on file stands in the field until a person types another one: it is the one the engine books at.
+  const [rateOnFile, setRateOnFile] = useState('');
+  useEffect(() => {
+    setRateOnFile('');
+    if (fromBill || !foreign || creditDate === '') return undefined;
+    let live = true;
+    void client.call('get_exchange_rate', { workspaceId, currency: usedCurrency, date: creditDate }).then((response) => {
+      const rate = isErr(response.body) ? undefined : (response.body as { rate?: unknown }).rate;
+      if (live && typeof rate === 'string') setRateOnFile(rate);
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, fromBill, foreign, usedCurrency, creditDate]);
+  const shownRate = fxRate !== '' ? fxRate : rateOnFile;
+  const rateScaled = foreign ? parseRate(fromBill && fxRate === '' ? (bill?.fxRate ?? '') : shownRate) : null;
+  const totalBase = totalMinor === null || rateScaled === null ? null : convertMinor(totalMinor, rateScaled);
   const complete =
-    amountMinor !== null && amountMinor > 0 && creditDate !== '' && (fromBill ? bill !== null : vendorId !== '' && accountId !== '' && taxCode !== '');
+    creditDate !== '' &&
+    (byLine
+      ? taken.length > 0
+      : amountMinor !== null &&
+        amountMinor > 0 &&
+        (fromBill
+          ? bill !== null && (billAccounts.length === 0 || accountId !== '')
+          : vendorId !== '' && accountId !== '' && taxCode !== '' && readRows.every((row) => (row.amountMinor ?? 0) > 0 && row.accountId !== '' && row.taxCode !== '')));
+
+  /** What is credited: the whole bill, some of its lines, one amount, or one row per account and code. */
+  const credited = (): Record<string, unknown> => {
+    if (byLine) return whole ? { correctsBillId, amountMinor: bill?.grossMinor } : { correctsBillId, lines: taken.map((b) => ({ billLine: b.line.position, amountMinor: b.minor })) };
+    if (fromBill) return { correctsBillId, amountMinor, ...(accountId === '' ? {} : { expenseAccountId: accountId }) };
+    if (rows.length === 0) return { vendorId, amountMinor, expenseAccountId: accountId, taxCode };
+    return { vendorId, lines: [{ amountMinor, accountId, taxCode }, ...readRows.map((row) => ({ amountMinor: row.amountMinor, accountId: row.accountId, taxCode: row.taxCode }))] };
+  };
+  // With a second row the form's own amount, account and code become row 1 of the same grid.
+  const gridRows: Row[] = rows.length === 0 ? [] : [{ key: FIRST_ROW, amount, accountId, taxCode }, ...rows];
+  const changeRow = (key: string, change: Partial<Row>) => {
+    if (key !== FIRST_ROW) {
+      setRows((prev) => prev.map((row) => (row.key === key ? { ...row, ...change } : row)));
+      return;
+    }
+    if (change.amount !== undefined) setAmount(change.amount);
+    if (change.accountId !== undefined) setAccountId(change.accountId);
+    if (change.taxCode !== undefined) setTaxCode(change.taxCode);
+  };
+  const removeRow = (key: string) => {
+    const next = rows[0];
+    if (key === FIRST_ROW && next !== undefined) {
+      setAmount(next.amount);
+      setAccountId(next.accountId);
+      setTaxCode(next.taxCode);
+    }
+    setRows((prev) => (key === FIRST_ROW ? prev.slice(1) : prev.filter((row) => row.key !== key)));
+  };
 
   const save = async (post: boolean) => {
-    if (!complete || amountMinor === null) return;
+    if (!complete) return;
     setBusy(true);
     setFailure(null);
     let id = created.current;
@@ -221,8 +341,9 @@ function CreditForm({ workspaceId, correctsBillId, lookups, onClose, onSaved }: 
       const response = await client.call('create_vendor_credit', {
         workspaceId,
         creditDate,
-        amountMinor,
-        ...(fromBill ? { correctsBillId } : { vendorId, expenseAccountId: accountId, taxCode }),
+        ...credited(),
+        ...(foreign && !fromBill ? { currency: usedCurrency } : {}),
+        ...(foreign && fxRate.trim() !== '' ? { fxRate: fxRate.trim() } : {}),
         ...(reference.trim() === '' ? {} : { vendorReference: reference.trim() }),
         ...(text.trim() === '' ? {} : { text: text.trim() }),
         idempotencyKey: createKey,
@@ -230,6 +351,8 @@ function CreditForm({ workspaceId, correctsBillId, lookups, onClose, onSaved }: 
       if (isErr(response.body)) {
         setBusy(false);
         setFailure(response.body);
+        const named = (response.body as { accounts?: unknown }).accounts;
+        if (response.body.error === 'needs_account' && Array.isArray(named)) setBillAccounts(named as { accountId: string; number: string | null }[]);
         return;
       }
       id = (response.body as { vendorCreditId?: unknown }).vendorCreditId as string;
@@ -245,6 +368,12 @@ function CreditForm({ workspaceId, correctsBillId, lookups, onClose, onSaved }: 
     }
     setBusy(false);
     onSaved(id);
+  };
+
+  const showCurrency = !fromBill && lookups.otherCurrencies.length > 0;
+  const accountLabel = (named: { accountId: string; number: string | null }): string => {
+    const known = lookups.expenseAccounts.find((a) => a.id === named.accountId);
+    return known === undefined ? (named.number ?? named.accountId) : `${known.number} ${known.name}`;
   };
 
   const footer = (
@@ -266,7 +395,7 @@ function CreditForm({ workspaceId, correctsBillId, lookups, onClose, onSaved }: 
           <p className="bill-frozen">
             {bill === null
               ? t('bills.credit.forBillLoading')
-              : t('bills.credit.forBill', {
+              : t(byLine ? 'bills.credit.forBillLines' : billAccounts.length > 0 ? 'bills.credit.forBillAccount' : 'bills.credit.forBill', {
                   ref: bill.vendorReference ?? bill.id,
                   vendor: bill.vendorName ?? '',
                   gross: formatMoney(bill.grossMinor, bill.currency),
@@ -285,16 +414,69 @@ function CreditForm({ workspaceId, correctsBillId, lookups, onClose, onSaved }: 
         )}
         <div className="bill-pair">
           <Field label={t('bills.credit.date')} id="credit-date">
-            <input className="field" type="date" value={creditDate} onChange={(event) => setCreditDate(event.target.value)} />
+            <DateField draft value={creditDate || null} onChange={(iso) => setCreditDate(iso ?? '')} />
           </Field>
           <Field label={t('bills.credit.number')} id="credit-reference">
             <input className="field" value={reference} maxLength={120} onChange={(event) => setReference(event.target.value)} />
           </Field>
         </div>
-        <Field label={t('bills.credit.amount')} id="credit-amount">
-          <input className="field t-num" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} />
-        </Field>
-        {!fromBill && (
+        {byLine ? (
+          <div className="credit-lines" role="group" aria-labelledby="credit-lines-label">
+            <div className="credit-lines-head">
+              <span id="credit-lines-label" className="label">
+                {t('bills.credit.back')}
+              </span>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setBack(Object.fromEntries(billLines.map((l) => [l.position, minorToInput(Math.abs(l.grossMinor))])))}>
+                {t('bills.credit.whole')}
+              </button>
+            </div>
+            <ul className="bills-detail-list">
+              {billLines.map((l) => (
+                <li key={l.position}>
+                  <span className="credit-line-name">{l.name}</span>
+                  <span className="t-money">{formatMoney(l.grossMinor, usedCurrency)}</span>
+                  <input
+                    className="field t-num bills-amount-input"
+                    inputMode="decimal"
+                    aria-label={t('bills.credit.backOf', { name: l.name })}
+                    value={back[l.position] ?? ''}
+                    onChange={(event) => setBack((prev) => ({ ...prev, [l.position]: event.target.value }))}
+                  />
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <div className={showCurrency && rows.length === 0 ? 'bill-pair' : undefined}>
+            {rows.length === 0 && (
+              <Field label={t('bills.credit.amount')} id="credit-amount">
+                <input className="field t-num" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} />
+              </Field>
+            )}
+            {showCurrency && (
+              <Field label={t('bills.currency')}>
+                <Select
+                  value={usedCurrency}
+                  onChange={setCurrency}
+                  options={[lookups.baseCurrency, ...lookups.otherCurrencies].map((c) => ({ value: c, label: c }))}
+                  ariaLabel={t('bills.currency')}
+                />
+              </Field>
+            )}
+          </div>
+        )}
+        {billAccounts.length > 0 && (
+          <Field label={t('bills.expenseAccount')}>
+            <Select
+              value={accountId}
+              onChange={setAccountId}
+              placeholder={t('bills.chooseAccount')}
+              options={billAccounts.map((a) => ({ value: a.accountId, label: accountLabel(a) }))}
+              ariaLabel={t('bills.expenseAccount')}
+            />
+          </Field>
+        )}
+        {!fromBill && rows.length === 0 && (
           <div className="bill-pair">
             <Field label={t('bills.expenseAccount')}>
               <Select
@@ -316,9 +498,65 @@ function CreditForm({ workspaceId, correctsBillId, lookups, onClose, onSaved }: 
             </Field>
           </div>
         )}
+        {gridRows.map((row, i) => (
+          <div key={row.key} className={i === 0 ? 'credit-row credit-row-first' : 'credit-row'} role="group" aria-label={t('bills.credit.row', { number: i + 1 })}>
+            {i === 0 && (
+              <span className="label" aria-hidden="true">
+                {t('bills.expenseAccount')}
+              </span>
+            )}
+            <Select
+              value={row.accountId}
+              onChange={(id) => changeRow(row.key, { accountId: id })}
+              placeholder={t('bills.chooseAccount')}
+              options={lookups.expenseAccounts.map((a) => ({ value: a.id, label: `${a.number} ${a.name}` }))}
+              ariaLabel={t('bills.credit.rowAccount', { number: i + 1 })}
+            />
+            {i === 0 && (
+              <>
+                <span className="label" aria-hidden="true">{`${t('bills.credit.amount')} (${usedCurrency})`}</span>
+                <span className="label" aria-hidden="true">
+                  {t('bills.vatCode')}
+                </span>
+              </>
+            )}
+            <input
+              className="field t-num"
+              inputMode="decimal"
+              aria-label={t('bills.credit.rowAmount', { number: i + 1 })}
+              value={row.amount}
+              onChange={(event) => changeRow(row.key, { amount: event.target.value })}
+            />
+            <Select
+              value={row.taxCode}
+              onChange={(code) => changeRow(row.key, { taxCode: code })}
+              placeholder={t('bills.chooseVat')}
+              options={[{ value: 'none', label: t('bills.noVat') }, ...lookups.taxCodes.map((c) => ({ value: c.code, label: c.label }))]}
+              ariaLabel={t('bills.credit.rowVat', { number: i + 1 })}
+            />
+            <IconButton icon="remove" small name={t('bills.credit.rowRemove', { number: i + 1 })} context={t('bills.credit.new')} onClick={() => removeRow(row.key)} />
+          </div>
+        ))}
+        {!fromBill && (
+          <div className="credit-row-add">
+            <IconButton icon="add" small name={t('bills.credit.rowAdd')} context={t('bills.credit.new')} onClick={() => setRows((prev) => [...prev, { key: crypto.randomUUID(), amount: '', accountId: '', taxCode }])} />
+          </div>
+        )}
+        {askRate && (
+          <Field label={t('bills.fxRate', { currency: usedCurrency, base: lookups.baseCurrency })} id="credit-rate">
+            <input className="field t-num" inputMode="decimal" value={shownRate} onChange={(event) => setFxRate(event.target.value)} />
+          </Field>
+        )}
         <Field label={t('bills.credit.text')} id="credit-text">
           <input className="field" value={text} maxLength={500} onChange={(event) => setText(event.target.value)} />
         </Field>
+        {totalMinor !== null && (
+          <p className="credit-total" aria-live="polite">
+            <span>{t('bills.reports.total')}</span>
+            <strong className="t-money">{formatMoney(totalMinor, usedCurrency)}</strong>
+            {totalBase !== null && <span className="t-money credit-total-base">{formatMoney(totalBase, lookups.baseCurrency)}</span>}
+          </p>
+        )}
       </div>
     </DetailDrawer>
   );
@@ -339,6 +577,7 @@ interface CreditDetailProps {
 function CreditDetail({ workspaceId, credit, lookups, canPost, onChanged }: CreditDetailProps) {
   const t = useT();
   const canPay = useCan(CAP.pay);
+  const canCancel = useCan(CAP.cancelBookings);
   const client = useClient();
   const askReason = useAskReason();
   const [act, setAct] = useState<Act | null>(null);
@@ -350,6 +589,7 @@ function CreditDetail({ workspaceId, credit, lookups, canPost, onChanged }: Cred
   const [refund, setRefund] = useState(minorToInput(credit.openMinor));
   const [bankId, setBankId] = useState('');
   const [refundDate, setRefundDate] = useState(todayIso());
+  const [arrived, setArrived] = useState('');
   const [reason, setReason] = useState('');
   const bank = bankId !== '' ? bankId : (lookups.bankLedgers[0]?.id ?? '');
 
@@ -381,6 +621,8 @@ function CreditDetail({ workspaceId, credit, lookups, canPost, onChanged }: Cred
     [amounts],
   );
   const refundMinor = parseAmountToMinor(refund);
+  const arrivedMinor = parseAmountToMinor(arrived);
+  const foreign = credit.baseGrossMinor !== null;
 
   const run = async (action: 'post_vendor_credit' | 'apply_vendor_credit' | 'refund_vendor_credit' | 'void_vendor_credit', input: Record<string, unknown>) => {
     setBusy(true);
@@ -402,6 +644,22 @@ function CreditDetail({ workspaceId, credit, lookups, canPost, onChanged }: Cred
 
   return (
     <div className="bills-detail">
+      {credit.lines.length > 0 && (
+        <ul className="bills-detail-list" aria-label={t('bills.credit.lines')}>
+          {credit.lines.map((l, i) => (
+            <li key={i}>
+              <span>{l.text ?? lookups.expenseAccounts.find((a) => a.id === l.accountId)?.name ?? ''}</span>
+              <span className="t-dim">{l.taxCode === 'none' ? t('bills.noVat') : l.taxCode}</span>
+              <span className="t-money">{formatMoney(l.grossMinor, credit.currency)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {credit.baseGrossMinor !== null && credit.fxRate !== null && (
+        <p className="bills-detail-line">
+          {t('bills.panel.amountFx', { amount: formatMoney(credit.grossMinor, credit.currency), rate: credit.fxRate, base: formatMoney(credit.baseGrossMinor, lookups.baseCurrency) })}
+        </p>
+      )}
       {credit.applications.length > 0 && (
         <ul className="bills-detail-list" aria-label={t('bills.credit.applications')}>
           {credit.applications.map((a) => (
@@ -465,9 +723,14 @@ function CreditDetail({ workspaceId, credit, lookups, canPost, onChanged }: Cred
               <input className="field t-num" inputMode="decimal" value={refund} onChange={(event) => setRefund(event.target.value)} />
             </Field>
             <Field label={t('bills.credit.refundDate')} id={`credit-refund-date-${credit.id}`}>
-              <input className="field" type="date" value={refundDate} onChange={(event) => setRefundDate(event.target.value)} />
+              <DateField draft value={refundDate || null} onChange={(iso) => setRefundDate(iso ?? '')} />
             </Field>
           </div>
+          {foreign && (
+            <Field label={t('bills.credit.arrived', { currency: lookups.baseCurrency })} id={`credit-arrived-${credit.id}`}>
+              <input className="field t-num" inputMode="decimal" value={arrived} onChange={(event) => setArrived(event.target.value)} />
+            </Field>
+          )}
           <Field label={t('bills.credit.bank')}>
             <Select
               value={bank}
@@ -484,8 +747,8 @@ function CreditDetail({ workspaceId, credit, lookups, canPost, onChanged }: Cred
             <button
               type="button"
               className="btn btn--secondary btn--sm"
-              disabled={busy || refundMinor === null || refundMinor <= 0 || bank === '' || refundDate === ''}
-              onClick={() => void run('refund_vendor_credit', { amountMinor: refundMinor, bankAccountId: bank, date: refundDate })}
+              disabled={busy || refundMinor === null || refundMinor <= 0 || bank === '' || refundDate === '' || (foreign && arrived.trim() !== '' && (arrivedMinor ?? 0) <= 0)}
+              onClick={() => void run('refund_vendor_credit', { amountMinor: refundMinor, bankAccountId: bank, date: refundDate, ...(foreign && arrivedMinor !== null ? { arrivedBaseMinor: arrivedMinor } : {}) })}
             >
               {t('bills.credit.refundAction')}
             </button>
@@ -544,7 +807,7 @@ function CreditDetail({ workspaceId, credit, lookups, canPost, onChanged }: Cred
                 label: credit.status === 'draft' ? t('bills.discard') : t('bills.void'),
                 onSelect: () => begin('void'),
                 danger: true,
-                disabled: !canPost,
+                disabled: !canPost || (credit.status !== 'draft' && !canCancel),
               },
             ]}
           />

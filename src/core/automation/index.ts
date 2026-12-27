@@ -19,6 +19,8 @@ export {
 } from './events.js';
 export type { AutomationEventDef } from './events.js';
 
+export { FAILURE_NOTICE_SETTING, ruleStoppedProvider } from './stopped.js';
+export { registerVerbInputs } from './neverWorks.js';
 export { CONDITION_OPS, validateCondition, conditionHolds, resolveTemplate } from './condition.js';
 
 export {
@@ -47,5 +49,8 @@ export type { TickSource } from './tick.js';
 
 export { listAutomationRuns, getAutomationRun } from './runs.js';
 export type { AutomationRunView } from './runs.js';
+
+export { CLOCK_ACTOR, TIMED_RULES_VERB, automationClockProvider, clockMayAsk, noteTick, timedRulesRunIn, timedRulesState } from './timedRules.js';
+export type { TimedRulesState } from './timedRules.js';
 
 export { AUTOMATION_SCHEMA_SQL } from './schema.js';

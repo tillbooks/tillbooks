@@ -54,7 +54,7 @@ const MONEY_ACT_VERBS: ReadonlySet<string> = new Set(['issue_dunning_run', 'book
 const MONEY_ACT_SHORT: Readonly<Record<string, string>> = { issue_dunning_run: 'attention.act.issueShort', book_settlement_payout: 'attention.act.bookShort' };
 
 /** A click on the row's body, not on a control inside it. */
-function isRowBody(e: MouseEvent<HTMLElement>): boolean {
+export function isRowBody(e: MouseEvent<HTMLElement>): boolean {
   return (e.target as HTMLElement).closest('button, a, input, label, select, textarea, [role="menu"], [role="menuitem"]') === null;
 }
 

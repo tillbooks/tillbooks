@@ -14,9 +14,12 @@ import { useI18n, formatMoney, formatDate } from '../../../i18n';
 import { CAP, useCan } from '../../../lib/capabilities';
 import { useClient } from '../../../lib/client-context';
 import { isErr } from '../../../lib/client';
+import { useOneWrite } from '../useOneWrite';
 import { useWorkspaceId } from '../../../app/workspace';
 import { IconButton } from '../../../components/IconButton';
-import { DataTable, type DataTableColumn, type DataTableGroup } from '../../../components/DataTable';
+import { DataTable, type DataTableGroup } from '../../../components/DataTable';
+import { useJustAdded, useTableList, type TableColumn } from '../../../components/TableList';
+import { OwnCurrency } from '../OwnCurrency';
 import { EmptyState } from '../../../components/states/EmptyState';
 import { Field } from '../../../components/Field';
 import { Status } from '../../../components/Status';
@@ -27,6 +30,10 @@ import { Provenance } from '../../../components/Provenance';
 import { ActionFeedback } from '../../../components/ActionFeedback';
 import './Kassensturz.css';
 import '../phone.css';
+
+const countKey = (c: CountDto): string => c.id;
+/** The states in the order of the work: to confirm, counted, closed, reversed. */
+const STATE_ORDER = { confirm: 0, counted: 1, closed: 2, reversed: 3 } as const;
 
 /** The Swiss series in Rappen (the engine's `CHF_DENOMINATIONS_MINOR`). */
 export const NOTES = [100_000, 20_000, 10_000, 5_000, 2_000, 1_000] as const;
@@ -80,6 +87,9 @@ export interface CashRefusal {
   dependentDays?: string[];
   dependentCountIds?: string[];
   period?: string;
+  /** A foreign Kasse's currency and the books' (`needs_fx_rate`, `cash_currency_unstated`). */
+  currency?: string;
+  baseCurrency?: string;
   /** The count the close just tried inline (undone with the refusal). */
   inline?: boolean;
   /**
@@ -87,7 +97,7 @@ export interface CashRefusal {
    * when none is possible, what must change first. The Studio offers exactly this act and never guesses one.
    */
   act?: { verb: 'reverse_cash_count'; registerId: string; registerName: string; countId: string; day: string } | { verb: 'reopen_cash_day'; registerId: string; registerName: string; day: string };
-  actBlocked?: 'cash.day_reopen' | 'period_locked' | 'rights';
+  actBlocked?: 'cash.day_reopen' | 'period_locked' | 'vat_return_ready' | 'rights';
   /** With `actBlocked: rights`: the right the act needs (`cash.count` to reverse, `cash.close` to reopen). */
   actCapability?: string;
 }
@@ -113,10 +123,6 @@ function face(minor: number): string {
   return minor >= 100 ? String(minor / 100) : (minor / 100).toFixed(2);
 }
 
-function newKey(): string {
-  return crypto.randomUUID();
-}
-
 function download(name: string, mime: string, body: string, base64: boolean): void {
   const bytes = base64 ? Uint8Array.from(atob(body), (c) => c.charCodeAt(0)) : new TextEncoder().encode(body);
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
@@ -129,6 +135,8 @@ function download(name: string, mime: string, body: string, base64: boolean): vo
 
 export interface KassensturzProps {
   registerId?: string;
+  /** The Kasse's own currency: its counts are in it. */
+  currency?: string;
   hideClosed?: boolean;
   /** The Kasse's Wechselgeld: what stays in the Kasse after the count (the rest goes to the Tresor). */
   floatMinor?: number;
@@ -143,7 +151,7 @@ export interface KassensturzProps {
   bar?: (act: ReactNode) => ReactNode;
 }
 
-export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAccount, accountNames = {}, bar }: KassensturzProps) {
+export function Kassensturz({ registerId, currency = 'CHF', hideClosed = false, floatMinor, cashAccount, accountNames = {}, bar }: KassensturzProps) {
   const { t, tStrict } = useI18n();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -153,9 +161,12 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
   const [formOpen, setFormOpen] = useState(false);
   const [pieces, setPieces] = useState<Record<string, number>>({});
   const [reason, setReason] = useState('');
+  // The engine asked for a reason (`reason_required`), whatever this form believes the difference is.
+  const [reasonAsked, setReasonAsked] = useState(false);
   const [expected, setExpected] = useState<number | null>(null);
+  // The Soll is on its way: the count waits for it, else a difference would book without its reason being asked for.
+  const [expectedPending, setExpectedPending] = useState(false);
   const [blind, setBlind] = useState(false);
-  const [currency, setCurrency] = useState('CHF');
   const [reopenFor, setReopenFor] = useState<string | null>(null);
   const [reopenReason, setReopenReason] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -166,11 +177,13 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
   // D248: under `cash.backdated_count = allow_with_reason` a count before a later one needs its audited reason.
   const [backdatedAllowed, setBackdatedAllowed] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
+  // The engine asked for it: francs on a foreign Kasse's account that name none of its money (`cash_currency_unstated`).
+  const [overrideAsked, setOverrideAsked] = useState(false);
   // D248: «Kassensturz stornieren» from the row's overflow: the count it reverses, its reason, the success toast.
   const [reverseFor, setReverseFor] = useState<string | null>(null);
   const [reverseReason, setReverseReason] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
-  const override = backdatedAllowed && overrideReason.trim() !== '' ? { overrideReason: overrideReason.trim() } : {};
+  const override = (backdatedAllowed || overrideAsked) && overrideReason.trim() !== '' ? { overrideReason: overrideReason.trim() } : {};
   const reg = registerId === undefined ? {} : { registerId };
 
   // The account a difference books on (`cash.difference_account`, 6700 by default), for the posting line.
@@ -193,6 +206,8 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
 
   // D248 round 8 (F8): the acts are gated by the rights their verbs check at the boundary (as on the other Kasse screens).
   const canCount = useCan(CAP.cashCount);
+  const holdsCancel = useCan(CAP.cancelBookings);
+  const canTakeBack = canCount && holdsCancel;
   const canClose = useCan(CAP.cashClose);
   // D248 round 6: the act a refusal offers (reverse the carrier or the later count, reopen a day, close an earlier day).
   const [remedy, setRemedy] = useState<CashRemedy | null>(null);
@@ -219,6 +234,8 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
           closedDays: days((b.reopenDays ?? []).length > 0 ? b.reopenDays : day === undefined ? [] : [day]),
           dependentDays: days(b.dependentDays),
           period: b.period ?? '',
+          currency: b.currency ?? '',
+          baseCurrency: b.baseCurrency ?? '',
         },
         fallback: 'kassensturz.error.generic',
         fallbackParams: { code: b.error },
@@ -232,6 +249,8 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
               ? t('kassensturz.next.dayReopen')
               : b.actBlocked === 'period_locked'
                 ? t('kassensturz.next.periodLocked')
+                : b.actBlocked === 'vat_return_ready'
+                ? t('kassensturz.next.vatReady')
                 : b.actBlocked === 'rights'
                   ? t('kassensturz.next.rights', { right: t(b.actCapability === 'cash.close' ? 'kassensturz.right.close' : 'kassensturz.right.count') })
                   : '';
@@ -240,7 +259,7 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
       // The act button opens the reversal or the reopening of exactly the engine's act (its reason box needs the row).
       let next: CashRemedy | null = null;
       // Only on this screen's Kasse (the act names its own), and only for a person who holds the verb's right.
-      if (b.act?.verb === 'reverse_cash_count' && canCount) {
+      if (b.act?.verb === 'reverse_cash_count' && canTakeBack) {
         const { countId, registerId: kasse } = b.act;
         const c = counts.find((x) => x.id === countId && x.registerId === kasse && x.status !== 'reversed');
         if (c !== undefined) next = { kind: 'reverse', countId: c.id, day: c.businessDay };
@@ -250,7 +269,7 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
       }
       setRemedy(next);
     },
-    [t, tStrict, counts, canCount, canClose],
+    [t, tStrict, counts, canTakeBack, canClose],
   );
   const say = (body: unknown, fallbackDay?: string) => refuse(body, fallbackDay);
 
@@ -272,45 +291,62 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
     void load();
   }, [load]);
 
+  const { busy: counting, send: sendCount, forget } = useOneWrite();
+  const { busy: acting, send } = useOneWrite();
+  const busy = counting || acting;
+
   const openForm = async () => {
+    forget();
     setFormOpen(true);
     setPieces({});
     setReason('');
+    setReasonAsked(false);
+    setOverrideAsked(false);
+    setExpected(null);
     setError(null);
     if (workspaceId === null) return;
-    const e = await client.call('cash_count_expected', { workspaceId, ...reg });
+    setExpectedPending(true);
+    const e = await client.call('cash_count_expected', { workspaceId, ...reg }).finally(() => setExpectedPending(false));
     if (!isErr(e.body)) {
-      const b = e.body as unknown as { expectedMinor: number | null; blind: boolean; currency: string };
+      const b = e.body as unknown as { expectedMinor: number | null; blind: boolean };
       setExpected(b.expectedMinor);
       setBlind(b.blind);
-      setCurrency(b.currency);
     }
   };
 
   const total = sumPieces(pieces);
+  // A reason explains a difference, so its field is there only while there is one. Where the form cannot know (a blind
+  // count, a Soll that could not be read) it offers it; a count the engine refused for a missing reason offers it too.
+  const reasonOffered = reasonAsked || (expected === null ? !expectedPending : total !== expected);
   const dayOf = useMemo(() => new Map(days.map((d) => [d.businessDay, d])), [days]);
 
   const save = async () => {
     if (workspaceId === null) return;
     const denominations = Object.fromEntries(Object.entries(pieces).filter(([, n]) => n > 0));
-    const r = await client.call('record_cash_count', {
+    const r = await sendCount('record_cash_count', {
       workspaceId,
       ...reg,
       denominations,
-      ...(reason.trim() === '' ? {} : { reason: reason.trim() }),
+      ...(reasonOffered && reason.trim() !== '' ? { reason: reason.trim() } : {}),
       ...override,
-      idempotencyKey: newKey(),
     });
-    if (isErr(r.body)) return say(r.body);
+    if (r === null) return;
+    if (isErr(r.body)) {
+      if ((r.body as CashRefusal).error === 'reason_required') setReasonAsked(true);
+      if ((r.body as CashRefusal).error === 'cash_currency_unstated') setOverrideAsked(true);
+      return say(r.body);
+    }
     setFormOpen(false);
     setError(null);
     setRemedy(null);
+    added((r.body as { count?: { id?: string } }).count?.id);
     await load();
   };
 
   const act = async (action: string, input: Record<string, unknown>) => {
     if (workspaceId === null) return;
-    const r = await client.call(action, { workspaceId, ...reg, ...input, idempotencyKey: newKey() });
+    const r = await send(action, { workspaceId, ...reg, ...input });
+    if (r === null) return;
     if (isErr(r.body)) return say(r.body);
     setError(null);
     setRemedy(null);
@@ -327,9 +363,6 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
     download(b.filename, b.mime, b.contentBase64 ?? b.content ?? '', b.contentBase64 !== undefined);
   };
 
-  const open = counts.filter((c) => dayOf.get(c.businessDay)?.closed !== true);
-  const closed = counts.filter((c) => dayOf.get(c.businessDay)?.closed === true);
-
   /** An account as number and name, the name once (the owner rule). */
   const accountLabel = (n: string | undefined | null): string => (n == null ? '' : accountNames[n] !== undefined ? `${n} ${accountNames[n]}` : n);
 
@@ -340,7 +373,8 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
    */
   const reverse = async (c: CountDto) => {
     if (workspaceId === null) return;
-    const r = await client.call('reverse_cash_count', { workspaceId, countId: c.id, reason: reverseReason.trim(), idempotencyKey: newKey() });
+    const r = await send('reverse_cash_count', { workspaceId, countId: c.id, reason: reverseReason.trim() });
+    if (r === null) return;
     if (isErr(r.body)) {
       refuse(r.body, c.businessDay);
       return;
@@ -358,7 +392,7 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
     if (workspaceId === null) return;
     const denominations = Object.fromEntries(Object.entries(edits[c.id] ?? {}).filter(([, n]) => n > 0));
     const why = (diffReasons[c.id] ?? c.reason ?? '').trim();
-    const r = await client.call('record_cash_count', {
+    const r = await send('record_cash_count', {
       workspaceId,
       registerId: c.registerId,
       day: c.businessDay,
@@ -366,8 +400,8 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
       correctsCountId: c.id,
       ...(why === '' ? {} : { reason: why }),
       ...override,
-      idempotencyKey: newKey(),
     });
+    if (r === null) return;
     if (isErr(r.body)) return say(r.body);
     setEdits((e) => {
       const next = { ...e };
@@ -489,16 +523,16 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
         ))}
         <div className="kassensturz__acts">
           {!canCount ? null : changed ? (
-            <button type="button" className="btn btn--secondary btn--sm" onClick={() => void correct(c)}>
+            <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => void correct(c)}>
               {t('kassensturz.correct')}
             </button>
           ) : !c.confirmed ? (
-            <button type="button" className="btn btn--primary btn--sm" onClick={() => void act('confirm_cash_count', { countId: c.id })}>
+            <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => void act('confirm_cash_count', { countId: c.id })}>
               <CheckGlyph aria-hidden="true" /> {t('kassensturz.confirm')}
             </button>
           ) : null}
           {!isClosed && canClose ? (
-            <button type="button" className="btn btn--secondary btn--sm" disabled={changed} onClick={() => void act('close_cash_day', { registerId: c.registerId, day: c.businessDay })}>
+            <button type="button" className="btn btn--secondary btn--sm" disabled={changed || busy} onClick={() => void act('close_cash_day', { registerId: c.registerId, day: c.businessDay })}>
               {t('kassensturz.closeDay')}
             </button>
           ) : null}
@@ -518,7 +552,7 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
                 : t('kassensturz.reverseAsk', { day: formatDate(c.businessDay), amount: formatMoney(c.differenceMinor, currency) })}
             </p>
             <input className="field" aria-label={t('kassensturz.reason')} placeholder={t('kassensturz.reason')} value={reverseReason} onChange={(e) => setReverseReason(e.target.value)} />
-            <button type="button" className="btn btn--secondary btn--sm" disabled={reverseReason.trim() === ''} onClick={() => void reverse(c)}>
+            <button type="button" className="btn btn--secondary btn--sm" disabled={busy || reverseReason.trim() === ''} onClick={() => void reverse(c)}>
               {t('kassensturz.reverse')}
             </button>
             <button type="button" className="btn btn--ghost btn--sm" onClick={() => setReverseFor(null)}>
@@ -529,7 +563,7 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
         {reopenFor === c.businessDay && (
           <div className="kassensturz__reopen">
             <input className="field" aria-label={t('kassensturz.reason')} placeholder={t('kassensturz.reason')} value={reopenReason} onChange={(e) => setReopenReason(e.target.value)} />
-            <button type="button" className="btn btn--secondary btn--sm" disabled={reopenReason.trim() === ''} onClick={() => void act('reopen_cash_day', { registerId: c.registerId, day: c.businessDay, reason: reopenReason.trim() })}>
+            <button type="button" className="btn btn--secondary btn--sm" disabled={busy || reopenReason.trim() === ''} onClick={() => void act('reopen_cash_day', { registerId: c.registerId, day: c.businessDay, reason: reopenReason.trim() })}>
               {t('kassensturz.reopenConfirm')}
             </button>
           </div>
@@ -538,60 +572,90 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
     );
   };
 
-  /** Layout A's columns: Datum, Zustand, Soll, Gezählt, Differenz and the Z number of a closed day. */
-  const columns: DataTableColumn<CountDto>[] = [
-    { key: 'day', header: t('kassensturz.col.day'), render: (c) => <span data-ph="a">{formatDate(c.businessDay)}</span> },
-    {
-      key: 'state',
-      header: t('kassensturz.col.state'),
-      render: (c) => {
-        const st = c.status === 'reversed' ? 'reversed' : dayOf.get(c.businessDay)?.closed === true ? 'closed' : c.confirmed ? 'counted' : 'confirm';
+  /**
+   * Layout A's columns: Datum, Zustand, Soll, Gezählt, Differenz and the Z number of a closed day, on the shared list.
+   * The figures are in the Kasse's own currency (the engine's counts).
+   */
+  const columns = useMemo<TableColumn<CountDto>[]>(() => {
+    const stateOf = (c: CountDto): keyof typeof STATE_ORDER =>
+      c.status === 'reversed' ? 'reversed' : dayOf.get(c.businessDay)?.closed === true ? 'closed' : c.confirmed ? 'counted' : 'confirm';
+    const zOf = (c: CountDto): number | null => {
+      const day = dayOf.get(c.businessDay);
+      return day?.closed === true ? (day.zNumbers.at(-1) ?? null) : null;
+    };
+    const money = (minor: number) => ({ minor, currency });
+    return [
+      { key: 'day', header: t('kassensturz.col.day'), kind: 'date', name: true, value: (c) => c.businessDay, render: (c) => <span data-ph="a">{formatDate(c.businessDay)}</span> },
+      {
+        key: 'state',
+        header: t('kassensturz.col.state'),
+        kind: 'status',
+        value: (c) => t(`kassensturz.state.${stateOf(c)}`),
+        order: (c) => STATE_ORDER[stateOf(c)],
         // The state is a glyph and its word, never colour alone (DESIGN Status).
-        return (
-          <span data-ph="c" className="kassensturz__state">
-            <Status kind={st === 'closed' || st === 'reversed' ? 'inactive' : st === 'counted' ? 'success' : 'warn'} label={t(`kassensturz.state.${st}`)} />
-          </span>
-        );
+        render: (c) => {
+          const st = stateOf(c);
+          return (
+            <span data-ph="c" className="kassensturz__state">
+              <Status kind={st === 'closed' || st === 'reversed' ? 'inactive' : st === 'counted' ? 'success' : 'warn'} label={t(`kassensturz.state.${st}`)} />
+            </span>
+          );
+        },
       },
-    },
-    { key: 'expected', header: t('kassensturz.expected'), numeric: true, render: (c) => formatMoney(c.expectedMinor, currency) },
-    { key: 'counted', header: t('kassensturz.counted'), numeric: true, render: (c) => formatMoney(c.countedMinor, currency) },
-    {
-      key: 'difference',
-      header: t('kassensturz.difference'),
-      numeric: true,
-      render: (c) =>
-        c.differenceMinor === 0 ? (
-          <span data-ph="b" className="kassensturz__dim">
-            {formatMoney(0, currency)}
-          </span>
-        ) : (
-          <span data-ph="b">
-            <KasseAmount minor={c.differenceMinor} currency={currency} plus />
+      { key: 'expected', header: t('kassensturz.expected'), kind: 'amount', value: (c) => money(c.expectedMinor), render: (c) => <KasseAmount minor={c.expectedMinor} currency={currency} /> },
+      { key: 'counted', header: t('kassensturz.counted'), kind: 'amount', value: (c) => money(c.countedMinor), render: (c) => <KasseAmount minor={c.countedMinor} currency={currency} /> },
+      {
+        key: 'difference',
+        header: t('kassensturz.difference'),
+        kind: 'amount',
+        value: (c) => money(c.differenceMinor),
+        render: (c) => (
+          <span data-ph="b" className={c.differenceMinor === 0 ? 'kassensturz__dim' : undefined}>
+            <OwnCurrency>
+              <KasseAmount minor={c.differenceMinor} currency={currency} plus={c.differenceMinor !== 0} />
+            </OwnCurrency>
           </span>
         ),
-    },
-    {
-      key: 'z',
-      header: t('kassensturz.col.z'),
-      render: (c) => {
-        const day = dayOf.get(c.businessDay);
-        const z = day?.zNumbers.at(-1);
-        return z !== undefined && day?.closed === true ? (
-          <span data-ph="d" className="kassensturz__dim">
-            {t('kassensturz.zNumber', { n: z })}
-          </span>
-        ) : (
-          ''
-        );
       },
-    },
-  ];
+      {
+        key: 'z',
+        header: t('kassensturz.col.z'),
+        kind: 'number',
+        align: 'start',
+        value: zOf,
+        render: (c) => {
+          const z = zOf(c);
+          return z === null ? (
+            ''
+          ) : (
+            <span data-ph="d" className="kassensturz__dim">
+              {t('kassensturz.zNumber', { n: z })}
+            </span>
+          );
+        },
+      },
+    ];
+  }, [t, currency, dayOf]);
 
-  const groups: DataTableGroup<CountDto>[] = [
-    ...(open.length > 0 ? [{ key: 'open', header: <h3 className="kassensturz__group">{t('kassensturz.open')}</h3>, rows: open }] : []),
-    ...(closed.length > 0 && !hideClosed ? [{ key: 'closed', header: <h3 className="kassensturz__group">{t('kassensturz.closedDays')}</h3>, rows: closed }] : []),
-  ];
+  // The closed days stand apart, and `cash.closed_days` may leave them out: the list's rows are the ones it can show.
+  const shownCounts = useMemo(() => (hideClosed ? counts.filter((c) => dayOf.get(c.businessDay)?.closed !== true) : counts), [counts, dayOf, hideClosed]);
+  const byDayState = useCallback(
+    (rows: readonly CountDto[]): DataTableGroup<CountDto>[] => {
+      const open = rows.filter((c) => dayOf.get(c.businessDay)?.closed !== true);
+      const closed = rows.filter((c) => dayOf.get(c.businessDay)?.closed === true);
+      return [
+        ...(open.length > 0 ? [{ key: 'open', header: <h3 className="kassensturz__group">{t('kassensturz.open')}</h3>, rows: open }] : []),
+        ...(closed.length > 0 ? [{ key: 'closed', header: <h3 className="kassensturz__group">{t('kassensturz.closedDays')}</h3>, rows: closed }] : []),
+      ];
+    },
+    [dayOf, t],
+  );
+  const list = useTableList<CountDto>({ id: 'kasse-counts', columns, rows: shownCounts, rowKey: countKey, loads: 'all', group: byDayState });
+  const added = useJustAdded(list);
+  /** The row an offered act opens must be on screen: a filter that hides it goes. */
+  const bringIntoSight = (id: string | null): void => {
+    if (id !== null && !list.rows.some((c) => c.id === id)) list.view.clearAll();
+  };
 
   const grid = (faces: readonly number[], label: string) => (
     <fieldset className="kassensturz__grid">
@@ -647,10 +711,13 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
                 setReverseFor(r.countId);
                 setReverseReason('');
                 setSelected(r.countId);
+                bringIntoSight(r.countId);
               } else if (r.kind === 'reopen') {
+                const id = counts.find((c) => c.businessDay === r.day && c.registerId === r.registerId)?.id ?? null;
                 setReopenFor(r.day);
                 setReopenReason('');
-                setSelected(counts.find((c) => c.businessDay === r.day && c.registerId === r.registerId)?.id ?? null);
+                setSelected(id);
+                bringIntoSight(id);
               }
             }}
           >
@@ -669,57 +736,67 @@ export function Kassensturz({ registerId, hideClosed = false, floatMinor, cashAc
         >
           {grid(NOTES, t('kassensturz.notes'))}
           {grid(COINS, t('kassensturz.coins'))}
-          <dl className="kassensturz__sums">
-            <div>
-              <dt>{t('kassensturz.counted')}</dt>
-              <dd data-testid="kassensturz-total">{formatMoney(total, currency)}</dd>
-            </div>
-            <div>
-              <dt>{t('kassensturz.expected')}</dt>
-              <dd data-testid="kassensturz-expected">{expected === null ? (
-                blind ? (
-                  <span className="kassensturz__dim" title={t('kassensturz.blind')} aria-label={t('kassensturz.blind')}>
-                    –
-                  </span>
-                ) : (
-                  ''
-                )
-              ) : (
-                formatMoney(expected, currency)
-              )}</dd>
-            </div>
-            {expected !== null && (
+          <div className="kassensturz__foot">
+            <dl className="kassensturz__sums">
               <div>
-                <dt>{t('kassensturz.difference')}</dt>
-                <dd data-testid="kassensturz-difference">
-                  <KasseAmount minor={total - expected} currency={currency} plus />
-                </dd>
+                <dt>{t('kassensturz.counted')}</dt>
+                <dd data-testid="kassensturz-total">{formatMoney(total, currency)}</dd>
               </div>
-            )}
-          </dl>
-          <input className="field" aria-label={t('kassensturz.reason')} placeholder={t('kassensturz.reason')} value={reason} onChange={(e) => setReason(e.target.value)} />
-          {backdatedAllowed ? (
-            <input className="field" aria-label={t('kassensturz.overrideReason')} placeholder={t('kassensturz.overrideReason')} title={t('kassensturz.overrideReasonHint')} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />
-          ) : null}
-          <div className="kassensturz__acts">
-            <IconButton icon="done" type="submit" name={t('kassensturz.save')} context={t('kassensturz.saveContext')} />
-            <IconButton icon="close" name={t('kassensturz.cancel')} context={t('kassensturz.countContext')} onClick={() => setFormOpen(false)} />
+              <div>
+                <dt>{t('kassensturz.expected')}</dt>
+                <dd data-testid="kassensturz-expected">{expected === null ? (
+                  blind ? (
+                    <span className="kassensturz__dim" title={t('kassensturz.blind')} aria-label={t('kassensturz.blind')}>
+                      –
+                    </span>
+                  ) : (
+                    ''
+                  )
+                ) : (
+                  formatMoney(expected, currency)
+                )}</dd>
+              </div>
+              {expected !== null && (
+                <div>
+                  <dt>{t('kassensturz.difference')}</dt>
+                  <dd data-testid="kassensturz-difference">
+                    <KasseAmount minor={total - expected} currency={currency} plus />
+                  </dd>
+                </div>
+              )}
+            </dl>
+            {reasonOffered ? (
+              <Field label={t('kassensturz.reason')} className="kassensturz__reason" size="full">
+                <input className="field" value={reason} onChange={(e) => setReason(e.target.value)} />
+              </Field>
+            ) : null}
+            {backdatedAllowed || overrideAsked ? (
+              <Field label={t(overrideAsked ? 'kassensturz.overrideUnstated' : 'kassensturz.overrideReason')} className="kassensturz__reason" size="full">
+                <input className="field" title={t(overrideAsked ? 'kassensturz.overrideUnstatedHint' : 'kassensturz.overrideReasonHint')} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />
+              </Field>
+            ) : null}
+            <div className="kassensturz__acts kassensturz__acts--form">
+              <button type="button" className="btn btn--secondary" onClick={() => setFormOpen(false)}>
+                {t('kassensturz.cancel')}
+              </button>
+              <button type="submit" className="btn btn--primary" disabled={busy || expectedPending}>
+                {t('kassensturz.save')}
+              </button>
+            </div>
           </div>
         </form>
       )}
       {counts.length === 0 && !formOpen && (
         <EmptyState title={t('kassensturz.empty')} hint={t('kassensturz.emptyHint')} {...(canCount ? { action: { label: t('kassensturz.count'), onClick: () => void openForm() } } : {})} />
       )}
-      {groups.length > 0 ? (
+      {shownCounts.length > 0 ? (
         <DataTable<CountDto>
-          columns={columns}
-          groups={groups}
-          rowKey={(c) => c.id}
+          list={list}
           caption={t('kassensturz.title')}
           rowClassName={(c) => (dayOf.get(c.businessDay)?.closed === true ? 'kassensturz__row--closed' : undefined)}
           expand={{ label: (c) => formatDate(c.businessDay), render: detail, openKey: selected, onOpenChange: setSelected }}
           rowActions={(c) =>
-            c.status === 'reversed' || !canCount
+            c.status === 'reversed' || !canTakeBack
               ? []
               : [
                   {

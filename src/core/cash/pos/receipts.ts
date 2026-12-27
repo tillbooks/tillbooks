@@ -13,8 +13,12 @@ import type { Err, Result } from '../../result.js';
 import { cashLedgerAccountIds, isRegisterRejection, resolveRegister } from '../registers.js';
 import { cashSetting } from '../settings.js';
 import { resolveContactRef } from '../../sales/contact.js';
+import { paperMailBody } from '../../customization/paperMail.js';
+import { landMail, mailPaper, readSendAttempt } from '../../sales/sendAttempt.js';
+import type { MailedPaper } from '../../sales/sendAttempt.js';
 import { businessOf, chf, guardedPos, isIsoDay, loadSale, posGate, PosAbort, receiptTextOf, saleView, storeReceipt, today } from './shared.js';
 import type { SaleRow } from './shared.js';
+import { liveAllocation } from '../../payments/allocationLive.js';
 
 const isStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const keyOf = (v: unknown): string | Err => (isStr(v) ? v : err('invalid_input', { field: 'idempotencyKey' }));
@@ -137,8 +141,30 @@ export function posReceiptEmail(ctx: WorkspaceContext, input: Record<string, unk
   if (typeof key !== 'string') return key;
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, key, 'pos_receipt_email');
   if (replayed !== undefined) return replayed;
+  // A mail that may have left is never sent a second time by the same key (`sendAttempt.ts`, as an order or an invoice).
+  const attemptKey = JSON.stringify([input['saleId'] ?? null, key]);
+  const attempt = readSendAttempt(ctx, 'pos_receipt_email', attemptKey);
+  if (attempt?.phase === 'settled') return attempt.answer;
+  if (attempt?.phase === 'dispatching') return err('send_outcome_unknown', { saleId: input['saleId'] ?? null, email: attempt.to, transmitted: null, reason: 'a prior attempt reached the transport and its outcome is unknown; resolve it by hand' });
   const row = loadSale(ctx, input['saleId']);
   if (row === undefined) return err('not_found', { saleId: input['saleId'] ?? null });
+  const log = (recipient: string, outcome: string, reason: string | null): void => {
+    ctx.store.db
+      .prepare('INSERT INTO pos_receipt_email (id, workspace_id, sale_id, recipient, outcome, reason, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(ctx.ids.next('posmail'), ctx.workspaceId, row.id, recipient, outcome, reason, ctx.clock.now(), ctx.actor);
+  };
+  const paper: MailedPaper = {
+    verb: 'pos_receipt_email',
+    paperId: row.id,
+    scopedKey: attemptKey,
+    memoKey: key,
+    record: ({ to }) => {
+      log(to, 'sent', null);
+      return ok({ saleId: row.id, email: to, transmitted: true });
+    },
+  };
+  // It left under this key and only its records are missing: they land, nothing is mailed.
+  if (attempt?.phase === 'transmitted') return landMail(ctx, paper);
   if (row.training === 1) return err('training_not_sent', { saleId: row.id });
   let to: string | null = isStr(input['email']) ? input['email'].trim() : null;
   if (to === null && row.contact_id !== null) {
@@ -148,31 +174,30 @@ export function posReceiptEmail(ctx: WorkspaceContext, input: Record<string, unk
     const c = ctx.store.db.prepare('SELECT email FROM contact WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, party) as { email: string | null } | undefined;
     to = isStr(c?.email) ? (c?.email as string) : null;
   }
-  if (to === null || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return err('needs_customer_email', { saleId: row.id });
+  if (to === null || !/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/.test(to)) return err('needs_customer_email', { saleId: row.id });
   const recipient = to;
   const text = receiptTextOf(ctx, row.id) ?? '';
-  const log = (outcome: string, reason: string | null): void => {
-    ctx.store.db
-      .prepare('INSERT INTO pos_receipt_email (id, workspace_id, sale_id, recipient, outcome, reason, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(ctx.ids.next('posmail'), ctx.workspaceId, row.id, recipient, outcome, reason, ctx.clock.now(), ctx.actor);
-  };
   const relay = ctx.emailRelay;
   if (relay === undefined) {
-    log('degraded', 'needs_email_transport');
+    log(recipient, 'degraded', 'needs_email_transport');
     return err('needs_email_transport', { saleId: row.id, email: recipient, transmitted: false });
   }
-  return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'pos_receipt_email', (): Result => {
-    const biz = businessOf(ctx);
-    const pdf = renderPdf({
-      columns: [{ key: 'l', label: '', type: 'text' }],
-      rows: text.split('\n').map((l) => ({ l })),
-      meta: { workspaceName: biz.name, reportName: `Quittung ${row.receipt_label}`, filterSummary: '', ranAt: row.date },
-      emptyLabel: '',
-    });
-    const sent = relay.send({ to: recipient, subject: `Quittung ${row.receipt_label}, ${biz.name}`, pdfBase64: pdf.toString('base64') });
-    log(sent.ok ? 'sent' : 'failed', sent.ok ? null : sent.reason);
-    return sent.ok ? ok({ saleId: row.id, email: recipient, transmitted: true }) : ok({ saleId: row.id, email: recipient, transmitted: false, reason: sent.reason });
+  // The paper is made before the attempt is written, and the mail goes outside every transaction: a break afterwards
+  // finds the attempt and not a till that forgot what it sent.
+  const biz = businessOf(ctx);
+  const pdf = renderPdf({
+    columns: [{ key: 'l', label: '', type: 'text' }],
+    rows: text.split('\n').map((l) => ({ l })),
+    meta: { workspaceName: biz.name, reportName: `Quittung ${row.receipt_label}`, filterSummary: '', ranAt: row.date },
+    emptyLabel: '',
   });
+  const mail = { to: recipient, subject: `Quittung ${row.receipt_label}, ${biz.name}`, body: paperMailBody(ctx, 'de-CH', `Quittung ${row.receipt_label}`), pdfBase64: pdf.toString('base64') };
+  const mailed = mailPaper(ctx, paper, { to: recipient }, () => relay.send(mail));
+  if (mailed.state === 'open') return err(mailed.error, { saleId: row.id, email: recipient, transmitted: false });
+  if (mailed.state === 'mailed') return mailed.answer;
+  // Nothing left: recorded, and the same key may try again.
+  log(recipient, 'failed', mailed.reason);
+  return ok({ saleId: row.id, email: recipient, transmitted: false, reason: mailed.reason });
 }
 
 /** `pos_fiscal_sign` (ka-law-fiscal, plugin seam): a foreign signing unit's receipt id and signature, once per sale. */
@@ -245,7 +270,7 @@ export function posPaymentReceipt(ctx: WorkspaceContext, input: Record<string, u
       const docs = (ctx.store.db
         .prepare(
           `SELECT d.number FROM payment_allocation a JOIN document d ON d.workspace_id = a.workspace_id AND d.id = a.target_id
-            WHERE a.workspace_id = ? AND a.payment_id = ? AND a.target_kind = 'document' ORDER BY d.number`,
+            WHERE a.workspace_id = ? AND a.payment_id = ? AND a.target_kind = 'document' AND ${liveAllocation('a')} ORDER BY d.number`,
         )
         .all(ctx.workspaceId, pay.id) as { number: string | null }[])
         .map((r) => r.number ?? '')

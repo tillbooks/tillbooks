@@ -2,52 +2,69 @@
  * S3, the DocumentDetail (issued and later, `/documents/:id` once past draft): read an immutable
  * document and take the one legal next step.
  *
- * Header (number, customer, total, WORD status chip), then the status timeline, then the read-only
- * positions, then the VAT summary. The action row shows ONLY legal transitions (D19/M23): the primary
+ * The page of a draft with nothing to write in it (the pick of 22.12.2026): head (number, WORD status chip, total),
+ * facts, the read-only table with the figures as posted, the sheet as issued beside it; below, the trail and the rest. The action row shows ONLY legal transitions (D19/M23): the primary
  * forward step as an accent button, the rest (and the destructive Storno) in the overflow. Convert
  * opens the new target with a toast; Storno runs behind a ConfirmDialog (a reversal, never a delete).
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { usePageParams } from '../../lib/addressState';
 
+import { backState } from '../../components/SurfaceHeader';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatDate, formatMoney } from '../../i18n';
 import { EmptyState, ErrorBanner, Skeleton } from '../../components/states';
-import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { ActionFeedback } from '../../components/ActionFeedback';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { Provenance, type ProvenanceOrigin } from '../../components/Provenance';
 import { Status } from '../../components/Status';
 import { useCan, CAP } from '../../lib/capabilities';
-import { VatSummary } from '../Vat/VatSummary';
-import type { LineVat } from '../Vat/types';
-import { summariseVat, contributionOf } from '../Vat/summary';
-import '../Vat/Vat.css';
+import { documentHref, entryHref, quoteHref } from '../../lib/addresses';
 import { ConfirmDialog } from '../Accounts/ConfirmDialog';
 import { CreditNoteDialog, type UncodedLines } from './CreditNoteDialog';
 import { IconButton } from '../../components/IconButton';
+import { DockRightGlyph } from '../../components/icons';
+import { PageViewMenu } from '../../components/PageViewMenu';
+import { Tooltip } from '../../components/Tooltip';
+import { usePref } from '../../lib/prefs';
 import { DocumentEditor } from './DocumentEditor';
+import { useEditorLayout, type EditorLayout } from './editorLayout';
+import { DocumentPage, PAGE_PREFS, type DocumentHome, type PageIssued } from './page/DocumentPage';
+import { viewOf, type DraftView } from './page/draftTypes';
+import { IssuedBody } from './page/IssuedBody';
+import { OFFER_KIND, offerOf, offerParts, type Offer } from './page/offer';
+import { useOfferActs } from './page/OfferActs';
+import { useSideColumn } from './page/room';
+import { PageHead } from './page/PageHead';
+import { Ib, useMedia } from './page/parts';
+import { useChain } from './page/useChain';
+import { issuedWords } from './page/tell';
+import type { EngineWarning } from './page/draftTypes';
+import { useUnitWord } from './page/UnitCell';
+import { useSheet } from './page/useSheet';
 import { PdfViewer, QrPanel, useInvoiceQr } from './InvoiceArtifacts';
 import { EbillPanel } from './EbillPanel';
 import { SendDialog } from './SendDialog';
 import { hasInvoiceArtifacts, invoiceErrorKey } from './invoice';
 import { LinkedFiles } from '../Files/LinkedFiles';
 import {
+  DOCUMENT_TYPES,
   documentActions,
   documentStatusKind,
-  effectiveSupplyDate,
   idemKey,
-  isPosted,
   postedBaseFigures,
   statusKey,
-  typeKey,
   type DocumentAction,
   type DocumentDto,
   type DocumentLine,
+  type DocumentType,
   type HistoryEntry,
   type SendOutcome,
+  totalIsNet,
+  typeKey,
 } from './model';
 
 interface Contact {
@@ -89,86 +106,177 @@ function documentOrigin(actor: string | null): ProvenanceOrigin {
 }
 
 /**
- * The route element for `/documents/:id`: a draft edits in place (S2), everything else is the
- * immutable detail (S3). One route, mode follows status (there is no separate edit URL).
+ * The route element for `/documents/:id`, `/documents/new` and `/documents/new-invoice`: a draft (and a document that
+ * does not exist yet) is the page it is written on, everything else the immutable detail. One route, the mode follows
+ * the status.
  *
- * D270 critic (13.12.2026): keyed by `:id`, so moving from one document to another remounts it. What it holds
- * (`justIssued`, the send outcome, the uncoded-line warning, the probe's status) belongs to the document it was raised
- * for, and React Router keeps this element mounted across an id change: without the key, the detail of invoice B
- * showed invoice A's issue acknowledgement and warning.
+ * D270 critic (13.12.2026): keyed by the document, so moving from one document to another remounts it. What it holds
+ * (`justIssued`, the send outcome, the uncoded-line warning) belongs to the document it was raised for, and React Router
+ * keeps this element mounted across an id change. A new document keeps its page when it gets its id: the cursor stays
+ * where the person is typing.
  */
-export function DocumentRoute() {
+export function DocumentRoute({ forcedType, home = '/documents' }: { forcedType?: DocumentType; home?: DocumentHome } = {}) {
   const { id } = useParams();
-  return <DocumentRouteFor key={id ?? ''} />;
+  const location = useLocation();
+  const at = id ?? `new:${location.key}`;
+  const held = useRef({ at, key: at });
+  if (held.current.at !== at) held.current = { at, key: at };
+  return (
+    <DocumentRouteFor
+      key={held.current.key}
+      forcedType={forcedType}
+      home={home}
+      onCreated={(made) => {
+        held.current = { at: made, key: held.current.key };
+      }}
+    />
+  );
 }
 
-function DocumentRouteFor() {
+function DocumentRouteFor({ forcedType, home, onCreated }: { forcedType?: DocumentType; home: DocumentHome; onCreated: (id: string) => void }) {
+  const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [params] = useSearchParams();
   const { id } = useParams();
-  const [status, setStatus] = useState<'loading' | 'draft' | 'other' | 'error'>('loading');
-  // A10-D1/G2: the probe used to key on `[client, workspaceId, id]` alone. Issuing a draft that was
-  // reached AT its own `/documents/:id` url (a saved draft opened from the list, or a convert target)
-  // navigates to the SAME url, so `id` never changed, the effect never re-ran, and the user kept
-  // looking at a stale editable form for an already-issued, immutable document. The editor now bumps
-  // this token whenever it changes the document's status, which re-probes and swaps S2 for S3.
-  const [statusToken, setStatusToken] = useState(0);
-  // Set when the editor hosted here issued the document, so the detail that replaces it acks.
-  const [justIssued, setJustIssued] = useState(false);
-  const [sendOutcome, setSendOutcome] = useState<SendOutcome | null>(null);
-  const [uncodedLines, setUncodedLines] = useState<UncodedLines | null>(null);
+  // Only the document the page was opened with is asked: a new one that got its id meanwhile is known to be a draft.
+  const [opened] = useState(id ?? null);
+  const [status, setStatus] = useState<'loading' | 'draft' | 'other' | 'error'>(opened === null ? 'draft' : 'loading');
+  const [issued, setIssued] = useState<PageIssued | null>(null);
+  // The editor in use changes only once the one before has stored what was typed in it.
+  const wanted = useEditorLayout(workspaceId);
+  const [shown, setShown] = useState<EditorLayout | null>(wanted);
+  const [draftId, setDraftId] = useState<string | null>(opened);
+  const [quote, setQuote] = useState(false);
+  const [unread, setUnread] = useState<Err | null>(null);
+  const [again, setAgain] = useState(0);
+  if (shown === null && wanted !== null) setShown(wanted);
+  const leaving = shown !== null && wanted !== null && shown !== wanted;
 
   useEffect(() => {
+    if (opened === null) return undefined;
     let live = true;
     async function probe() {
-      if (workspaceId === null || id === undefined) {
+      if (workspaceId === null) {
         if (live) setStatus('error');
         return;
       }
-      const { body } = await client.call('get_document', { workspaceId, documentId: id });
+      const { body } = await client.call('get_document', { workspaceId, documentId: opened });
       if (!live) return;
-      if (isErr(body)) setStatus('error');
-      else setStatus((body.document as DocumentDto).status === 'draft' ? 'draft' : 'other');
+      if (isErr(body)) {
+        // An unknown id is an answer. A reading that failed is none: it is asked for again, and nothing is decided on it.
+        setUnread(body.error === 'not_found' ? null : body);
+        setStatus('error');
+      } else {
+        const doc = body.document as DocumentDto;
+        setUnread(null);
+        setQuote(doc.type === 'quote');
+        setStatus(doc.status === 'draft' ? 'draft' : 'other');
+      }
     }
     void probe();
     return () => {
       live = false;
     };
-  }, [client, workspaceId, id, statusToken]);
+  }, [client, workspaceId, opened, again]);
 
-  if (status === 'loading') {
+  if (workspaceId === null && opened === null) {
+    return (
+      <div className="documents-editor">
+        <p>{t('document.noWorkspaceHint')}</p>
+      </div>
+    );
+  }
+  if (status === 'error' && unread !== null) {
+    return (
+      <div className="documents-detail">
+        <ErrorBanner error={unread} onRetry={() => setAgain((n) => n + 1)} />
+      </div>
+    );
+  }
+  // An offer has its own place in the menu: it opens on the page there, also from a list of documents. With «Bisherig» it
+  // stays the form and the panel over the list; only the old form can delete a draft.
+  const atOffers = home === '/quotes';
+  const offer = quote || issued?.quoteSent !== undefined;
+  const sent = issued?.quoteSent === undefined ? null : { sent: issued.quoteSent };
+  if (offer && !atOffers && shown === 'page') return <Navigate to={quoteHref(issued?.id ?? opened ?? '')} replace state={sent ?? location.state} />;
+  if (atOffers && opened !== null && status !== 'loading' && status !== 'error' && !quote) return <Navigate to={documentHref(opened)} replace />;
+  if (atOffers && status === 'other' && shown === 'classic') return <Navigate to={`/quotes?open=${encodeURIComponent(issued?.id ?? id ?? '')}`} replace state={sent} />;
+  if (atOffers && status === 'draft' && shown === 'classic') return <Navigate to={`/quotes?edit=${encodeURIComponent(draftId ?? id ?? 'new')}`} replace />;
+  if (status === 'loading' || ((status === 'draft' || offer) && shown === null)) {
     return (
       <div className="documents-detail">
         <Skeleton rows={6} height={40} />
       </div>
     );
   }
-  // Re-probing on the token alone would leave the editor mounted for one render with stale state, so
-  // the swap is keyed too: the detail mounts fresh against the issued document.
-  if (status === 'draft') {
+  if (status === 'draft' && workspaceId !== null) {
+    const asked = params.get('type');
+    const kind = forcedType ?? DOCUMENT_TYPES.find((k) => k === asked);
+    if (shown === 'classic') {
+      return (
+        <DocumentEditor
+          forcedType={forcedType}
+          leaving={leaving}
+          onReadyToLeave={(made) => {
+            setDraftId(made);
+            setShown(wanted);
+            if (made !== null && id === undefined) {
+              onCreated(made);
+              navigate(documentHref(made), { replace: true });
+            }
+          }}
+          onStatusChanged={
+            // A new draft issued here takes its own address, as it always did.
+            id === undefined
+              ? undefined
+              : (send, uncoded, warnings) => {
+                  setIssued({ id, send, uncoded: uncoded ?? null, warnings: warnings ?? [] });
+                  setStatus('other');
+                }
+          }
+        />
+      );
+    }
     return (
-      <DocumentEditor
-        key={`draft-${statusToken}`}
-        onStatusChanged={(outcome, uncoded) => {
-          setJustIssued(true);
-          setSendOutcome(outcome);
-          setUncodedLines(uncoded ?? null);
-          setStatusToken((n) => n + 1);
+      <DocumentPage
+        workspaceId={workspaceId}
+        documentId={draftId}
+        leaving={leaving}
+        onReadyToLeave={(made) => {
+          setDraftId(made);
+          setShown(wanted);
+        }}
+        type={kind ?? 'invoice'}
+        kinds={forcedType === undefined}
+        home={home}
+        onCreated={(made) => {
+          onCreated(made);
+          navigate(documentHref(made, home), { replace: true });
+        }}
+        onLeft={(done) => {
+          setIssued(done);
+          setStatus('other');
         }}
       />
     );
   }
-  return <DocumentDetail key={`detail-${statusToken}`} justIssued={justIssued} sendOutcome={sendOutcome} uncodedLines={uncodedLines} />;
+  return <DocumentDetail home={home} justIssued={issued !== null} sentQuote={issued?.quoteSent} sendOutcome={issued?.send ?? null} uncodedLines={issued?.uncoded ?? null} warnings={issued?.warnings} />;
 }
 
 /** D270 critic F1: the settings row that lets an uncoded line issue (`?focus=` moves to the key's own topic). */
 export const UNCODED_LINE_SETTING_HREF = '/settings?focus=invoices.issue_without_tax_code';
 
 export function DocumentDetail({
+  home = '/documents',
   justIssued = false,
+  sentQuote,
   sendOutcome = null,
   uncodedLines = null,
-}: { justIssued?: boolean; sendOutcome?: SendOutcome | null; uncodedLines?: UncodedLines | null } = {}) {
+  warnings,
+}: { home?: DocumentHome; justIssued?: boolean; sentQuote?: PageIssued['quoteSent']; sendOutcome?: SendOutcome | null; uncodedLines?: UncodedLines | null; warnings?: EngineWarning[] } = {}) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -182,9 +290,13 @@ export function DocumentDetail({
    */
   const canIssue = useCan(CAP.issue);
   const canSend = useCan(CAP.send);
+  const canCancelBookings = useCan(CAP.cancelBookings);
 
   const [doc, setDoc] = useState<DocumentDto | null>(null);
   const [lines, setLines] = useState<DocumentLine[]>([]);
+  const [view, setView] = useState<DraftView | null>(null);
+  /** At «Offerten» the page reads what only an offer has; elsewhere (and with «Bisherig») it stays a document. */
+  const [offer, setOffer] = useState<Offer | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [customer, setCustomer] = useState<string>('');
   const [customerEmail, setCustomerEmail] = useState<string | null>(null);
@@ -193,47 +305,91 @@ export function DocumentDetail({
   const [notFound, setNotFound] = useState(false);
   const [actionErr, setActionErr] = useState<Err | null>(null);
   const [confirm, setConfirm] = useState<DocumentAction | null>(null);
-  const [lineVats, setLineVats] = useState<Record<number, LineVat>>({});
-  // The posted-figure check below must not judge a half-loaded breakdown.
-  // The lines every preview has answered for. Derived against the CURRENT lines, so a new set of
-  // lines is "loading" from its very first render, never one frame late.
-  const [vatLoadedFor, setVatLoadedFor] = useState<DocumentLine[] | null>(null);
-  const vatLoaded = vatLoadedFor === lines;
   const [busy, setBusy] = useState(false);
   const [showPdf, setShowPdf] = useState(false);
   // Verkauf S1a (D232, A10 US-A10.6): an issued invoice shows what it was issued with ("Stand bei Ausstellung"),
   // or, issued before the freeze, that it reads today's data ("Stand heute"). Never today's IBAN as its pay-to.
   const [frozen, setFrozen] = useState<'issued' | 'today' | null>(null);
   const [showSend, setShowSend] = useState(false);
+  const [earlierTo, setEarlierTo] = useState<string | null>(null);
   // A13: the Gutschriften referencing this invoice (one read, the creditedDocumentId filter), and
   // the dialog that derives a new one. Loaded only for a posted invoice.
   const [creditNotes, setCreditNotes] = useState<DocumentDto[]>([]);
+  /** US-D03.54: the order this invoice bills; on a credit note, what it means for the order. */
+  const [originOrder, setOriginOrder] = useState<{ number: string | null } | null>(null);
+  const [orderEffect, setOrderEffect] = useState<string | null>(null);
   const [showCreditNote, setShowCreditNote] = useState(false);
   // The QR rides its own read: a quote never pays for an artifact it cannot have, and a QR gap (a
   // missing IBAN) never fails the whole document read.
   const qr = useInvoiceQr(doc);
+  const sheet = useSheet(workspaceId ?? '', doc?.id ?? null, doc?.status ?? '');
+  const chain = useChain(workspaceId, doc, view?.originOrder ?? null, view?.replaces ?? null);
+  const [columnPref] = usePref<string>('documents.side_column');
+  const [sideOpen, setSideOpen] = useState<boolean | null>(null);
+  // Below this the head has no room for every act beside the main one; below the second nor for a word beside the status.
+  const tight = useMedia('(max-width: 1399px)');
+  const narrow = useMedia('(max-width: 1099px)');
+  const column = useSideColumn(sideOpen ?? columnPref !== 'closed');
 
   const fromNumber = (location.state as { fromNumber?: string } | null)?.fromNumber;
   // D192 point 2: arriving from a credit note on an invoice a fixed-asset disposal cleared.
   const clearedByDisposal = (location.state as { clearedByDisposal?: { assetNumber: string; disposalDate: string } } | null)?.clearedByDisposal;
   // The Commit moment (D122 D-I): arriving from an issue, the banner lands and draws its check.
-  const issuedNow = justIssued || (location.state as { justIssued?: boolean } | null)?.justIssued === true;
+  const quoteSent = sentQuote ?? (location.state as { sent?: PageIssued['quoteSent'] } | null)?.sent;
+  const issuedNow = justIssued || quoteSent !== undefined || (location.state as { justIssued?: boolean } | null)?.justIssued === true;
   // F-03 (J3.5): the send half of "Ausstellen und senden", from the route state or the route wrapper.
   const sendNow: SendOutcome | null = sendOutcome ?? (location.state as { sendOutcome?: SendOutcome | null } | null)?.sendOutcome ?? null;
   // D270 critic F1: issued with lines without a VAT code (allowed by the setting): their turnover is missing from the
   // MWST return. From the route state or the route wrapper, like the send outcome.
   // Bound to the invoice it was raised for (`invoiceId`, compared with `doc.id` below): never shown on another document.
+  // US-A10.32: another price than agreed stands on the invoice for good, read with it (whoever issued it: a person, an
+  // agent, an automation); what the issue alone could name (a price rounded into a unit) is said on arriving from it.
+  const [departs, setDeparts] = useState<EngineWarning[]>([]);
   const uncodedNow: UncodedLines | null = uncodedLines ?? (location.state as { uncodedLines?: UncodedLines | null } | null)?.uncodedLines ?? null;
 
-  const load = useCallback(async () => {
+  const word = useUnitWord();
+  const atIssue = issuedNow ? (warnings ?? (location.state as { warnings?: EngineWarning[] } | null)?.warnings ?? []).filter((w) => w.code !== 'agreed_price_differs') : [];
+  // Said in the same breath as the number (the page picked on 26.12.2026); beside a send it stands on its own.
+  const lacking = sendNow === null ? atIssue.filter((w) => w.code === 'containers_missing').flatMap((w) => issuedWords(t, [w], String))[0] : undefined;
+  const told = issuedWords(t, [...departs, ...atIssue.filter((w) => lacking === undefined || w.code !== 'containers_missing')], (unit) => word(typeof unit === 'string' ? unit : ''));
+  // The page the person pressed on is gone: the cursor goes to the words that say it is issued.
+  const ack = useRef<HTMLDivElement | null>(null);
+  const shownIssued = issuedNow && doc !== null && doc.status !== 'draft';
+  // The words are there once the page has read everything: until then the skeleton stands. Once is enough.
+  const acknowledged = useRef(false);
+  useEffect(() => {
+    if (!shownIssued || loading || acknowledged.current) return;
+    acknowledged.current = true;
+    if (document.activeElement === null || document.activeElement === document.body) ack.current?.focus();
+  }, [shownIssued, loading]);
+
+  // D344 (US-A16.23): Pendenzen leads to the credit note for an accepted amount. The form opens once, for a person who may
+  // issue; the address keeps nothing of it, so going back or reloading does not open it again.
+  const [params, setParams] = usePageParams();
+  const askedAct = params.get('act');
+  const mayCredit = canIssue && doc !== null && doc.type === 'invoice' && ['issued', 'sent', 'partially_paid', 'settled'].includes(doc.status);
+  useEffect(() => {
+    if (askedAct !== 'credit_note' || loading || doc === null) return;
+    if (mayCredit) setShowCreditNote(true);
+    setParams(
+      (now) => {
+        now.delete('act');
+        return now;
+      },
+      { replace: true },
+    );
+  }, [askedAct, loading, doc, mayCredit, setParams]);
+
+  // `quiet`: after an act on it the page stays where it is and only says what is different now.
+  const load = useCallback(async (quiet = false) => {
     if (workspaceId === null || id === undefined) {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!quiet) setLoading(true);
     setError(null);
     setNotFound(false);
-    const { body } = await client.call('get_document', { workspaceId, documentId: id });
+    const { body } = await (home === '/quotes' ? client.call('quotes_get', { workspaceId, quoteId: id }) : client.call('get_document', { workspaceId, documentId: id }));
     if (isErr(body)) {
       if (body.error === 'not_found') setNotFound(true);
       else setError(body);
@@ -244,7 +400,12 @@ export function DocumentDetail({
     setDoc(d);
     setFrozen(body.snapshot !== undefined && body.snapshot !== null ? 'issued' : body.legacyLive === true ? 'today' : null);
     setLines((body.lines as DocumentLine[]) ?? []);
+    setView(viewOf(body));
+    setOffer(home === '/quotes' ? offerOf(body) : null);
+    setDeparts(Array.isArray(body.agreedPriceDiffers) && body.agreedPriceDiffers.length > 0 ? [{ code: 'agreed_price_differs', lines: body.agreedPriceDiffers }] : []);
     setHistory((body.history as HistoryEntry[]) ?? []);
+    setOriginOrder((body.originOrder as { number: string | null } | null | undefined) ?? null);
+    setOrderEffect(typeof body.orderEffect === 'string' ? body.orderEffect : null);
     if (d.type === 'invoice' && d.postedEntryId !== null) {
       const cn = await client.call('list_documents', {
         workspaceId,
@@ -264,62 +425,24 @@ export function DocumentDetail({
       }
     }
     setLoading(false);
-  }, [client, workspaceId, id]);
+  }, [client, workspaceId, id, home]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  // The VAT summary is computed live from the lines' codes (the same vat_preview code path), so an
-  // issued document shows its per-rate breakdown even though A10 stores no tax on the document row.
-  //
-  // Each line is priced through `effectiveSupplyDate`, the Studio twin of the engine's `lineSupplyDate`
-  // (D164): the line's own date (a derived Gutschrift carries the credited invoice's, so a 2023 credit
-  // is 7.7%, not 8.1%), else the document-level Leistungsdatum, else the issue date.
-  useEffect(() => {
-    if (workspaceId === null) return;
-    // A document with no lines has nothing to preview: its (empty) breakdown is settled at once.
-    if (lines.length === 0) {
-      setVatLoadedFor(lines);
-      return;
-    }
-    let live = true;
-    async function run() {
-      const results: Record<number, LineVat> = {};
-      await Promise.all(
-        lines.map(async (l, i) => {
-          const amount = l.lineTotalMinor ?? 0;
-          if (l.taxCode === null || l.taxCode === undefined || l.taxCode === '' || amount <= 0) return;
-          // C02 S5.4: an optional quote position counts in no total, so its VAT is not in the summary.
-          if (l.optional === true) return;
-          const { body } = await client.call('vat_preview', {
-            workspaceId,
-            amountMinor: amount,
-            amountIsGross: false,
-            taxCode: l.taxCode,
-            supplyDate: effectiveSupplyDate(l, doc ?? {}, doc?.issueDate ?? null) ?? undefined,
-          });
-          results[i] = body as LineVat;
-        }),
-      );
-      if (live) {
-        setLineVats(results);
-        setVatLoadedFor(lines);
-      }
-    }
-    void run();
-    return () => {
-      live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines]);
-
-  const vatSummary = useMemo(() => {
-    const contribs = lines
-      .map((_, i) => contributionOf(lineVats[i]))
-      .filter((c): c is NonNullable<typeof c> => c !== null);
-    return summariseVat(contribs);
-  }, [lines, lineVats]);
+  const stateWord = useRef<HTMLSpanElement | null>(null);
+  const acts = useOfferActs({
+    workspaceId: workspaceId ?? '',
+    doc,
+    offer,
+    lines: view?.lines ?? [],
+    mayIssue: canIssue,
+    maySend: canSend,
+    tight,
+    // The button that was pressed is gone: the cursor goes to the word that says what the offer is now.
+    onDone: () => load(true).then(() => stateWord.current?.focus()),
+  });
 
   async function runTransition(action: DocumentAction) {
     if (workspaceId === null || doc === null) return;
@@ -352,7 +475,7 @@ export function DocumentDetail({
       return;
     }
     const target = (body.document as DocumentDto).id;
-    navigate(`/documents/${target}`, { state: { fromNumber: doc.number } });
+    navigate(documentHref(target), { state: { fromNumber: doc.number } });
   }
 
   function onAction(action: DocumentAction) {
@@ -384,9 +507,9 @@ export function DocumentDetail({
     return (
       <div className="documents-detail">
         <EmptyState
-          title={t('document.detail.notFound')}
-          hint={t('document.detail.notFoundHint')}
-          action={{ label: t('document.action.back'), to: '/documents' }}
+          title={t(home === '/quotes' ? 'quotes.error.notFound' : 'document.detail.notFound')}
+          hint={home === '/quotes' ? undefined : t('document.detail.notFoundHint')}
+          action={{ label: t(home === '/quotes' ? 'beleg.backToQuotes' : 'document.action.back'), to: home }}
         />
       </div>
     );
@@ -400,36 +523,53 @@ export function DocumentDetail({
     );
   }
 
-  const allActions = documentActions(doc);
+  // An offer whose last day has passed is over, as both lists say, before the sweep has written it.
+  const asRead: DocumentDto = doc.expired === true ? { ...doc, status: 'expired' } : doc;
+  const allActions = offer === null ? documentActions(asRead) : { primary: null, overflow: [] };
   // The capability filter mirrors the engine's per-target rule, so the action row can never offer a
   // step whose engine answer would be permission_denied.
   const mayTake = (a: DocumentAction) =>
-    a.kind === 'transition' && a.to === 'sent' ? canSend : canIssue;
+    a.kind === 'transition' && a.to === 'sent'
+      ? canSend
+      : canIssue &&
+        // Only an invoice and a credit note are booked: cancelling one takes the booking back.
+        (canCancelBookings || a.kind !== 'transition' || a.to !== 'cancelled' || !(doc.type === 'invoice' || doc.type === 'credit_note'));
   const actions = {
     primary: allActions.primary !== null && mayTake(allActions.primary) ? allActions.primary : null,
     overflow: allActions.overflow.filter(mayTake),
   };
+  const beside = [
+    ...(hasInvoiceArtifacts(doc) ? [{ key: 'pdf', label: t('invoice.pdf.open'), onSelect: () => setShowPdf(true) }] : []),
+    ...(mayCredit
+      ? [{ key: 'credit', label: t('creditNote.create'), onSelect: () => setShowCreditNote(true) }]
+      : []),
+  ];
+  const state = offer === null ? <Status kind={documentStatusKind(asRead.status)} label={t(statusKey(asRead.status))} /> : <Status kind={OFFER_KIND[offer.state] ?? 'neutral'} label={t(`quotes.status.${offer.state}`)} />;
+  const frozenHint = frozen === null ? '' : t(frozen === 'issued' ? 'document.detail.frozenIssuedHint' : 'document.detail.frozenTodayHint');
   // M11: the base-currency figures, or null. Present only once a posting stamped a rate, so a quote
   // in EUR (which posts nothing) and a franc invoice (which converted nothing) both get null and
   // this panel never renders. Nothing here is derived: see the panel below.
   const fx = postedBaseFigures(doc);
 
   return (
-    <div className="documents-detail">
+    <div className="beleg-page documents-detail">
       {fromNumber !== undefined && (
         <ActionFeedback tone="info" message={t('document.detail.convertedToast', { number: fromNumber })} />
       )}
+      {earlierTo !== null && doc.status === 'sent' && <ActionFeedback tone="info" message={t('invoice.send.recordedEarlier', { email: earlierTo })} />}
       {clearedByDisposal !== undefined && (
         <ActionFeedback
           tone="warn"
           message={t('document.detail.clearedByDisposal', { asset: clearedByDisposal.assetNumber, date: formatDate(clearedByDisposal.disposalDate) })}
         />
       )}
-      {issuedNow && doc.status !== 'draft' && sendNow === null && (
+      <div ref={ack} tabIndex={-1} className="beleg-ack">
+      {quoteSent !== undefined && doc.status === 'sent' && <ActionFeedback tone="success" landed message={t(quoteSent.transmitted ? 'quotes.send.transmitted' : 'quotes.send.marked', { number: quoteSent.number }).trim()} />}
+      {issuedNow && quoteSent === undefined && doc.status !== 'draft' && sendNow === null && (
         <ActionFeedback
           tone="success"
           landed
-          message={t('document.detail.issuedAck', { number: doc.number ?? t('document.draftNumber') })}
+          message={lacking === undefined ? t('document.detail.issuedAck', { number: doc.number ?? t('document.draftNumber') }) : t('document.detail.issuedLacking', { number: doc.number ?? t('document.draftNumber'), lacking })}
         />
       )}
       {issuedNow && doc.status !== 'draft' && sendNow !== null && sendNow.kind === 'sent' && (
@@ -462,6 +602,7 @@ export function DocumentDetail({
           </span>
         </ActionFeedback>
       )}
+      {told.length > 0 && doc.status !== 'draft' && <ActionFeedback tone="warn" message={told.join('. ')} />}
       {/* The invoice IS issued; only the send half was refused. The reason is the engine's own, and
           both ways out are offered here (the PDF, the setup), so nothing is a dead end. */}
       {issuedNow && doc.status !== 'draft' && sendNow !== null && sendNow.kind === 'failed' && (
@@ -481,49 +622,75 @@ export function DocumentDetail({
           </span>
         </ActionFeedback>
       )}
+      </div>
 
-      <Link to="/documents" className="documents-back">
-        {t('document.action.back')}
-      </Link>
-      <SurfaceHeader
-        title={`${t(typeKey(doc.type))} ${doc.number ?? t('document.draftNumber')}`}
-        actions={
+      <PageHead
+        home={home}
+        type={doc.type}
+        number={doc.number}
+        status={doc.status}
+        state={
           <>
-            {frozen !== null && (
-              <span
-                className="documents-frozen"
-                title={t(frozen === 'issued' ? 'document.detail.frozenIssuedHint' : 'document.detail.frozenTodayHint')}
-              >
-                {t(frozen === 'issued' ? 'document.detail.frozenIssued' : 'document.detail.frozenToday')}
-              </span>
+            {/* In a narrow head the word of the status carries what stands beside it in a wide one. */}
+            {frozen !== null && narrow ? (
+              <Tooltip content={frozenHint}>
+                <span className="beleg-state" tabIndex={0}>{state}</span>
+              </Tooltip>
+            ) : (
+              <span ref={stateWord} tabIndex={-1} className="beleg-state">{state}</span>
             )}
-            {/* The PDF exists from issue onward, so the control appears exactly where it is legal
-                (M23): never on a draft, where the engine would refuse it anyway. */}
-            {hasInvoiceArtifacts(doc) && (
-              <button type="button" className="btn btn--secondary" onClick={() => setShowPdf(true)}>
-                {t('invoice.pdf.open')}
-              </button>
+            {frozen !== null && !narrow && (
+              <Tooltip content={frozenHint}>
+                <span className="documents-frozen" tabIndex={0}>
+                  {t(frozen === 'issued' ? 'document.detail.frozenIssued' : 'document.detail.frozenToday')}
+                </span>
+              </Tooltip>
             )}
-            {/* A13 (§6): the Gutschrift entry point, on an invoice that has posted and still stands.
-                Gated by the same A24 `issue` capability the engine's two credit-note verbs carry: the
-                affordance is ABSENT without it (the F5 padlock idiom), never disabled-then-refused. */}
-            {canIssue &&
-              doc.type === 'invoice' &&
-              ['issued', 'sent', 'partially_paid', 'settled'].includes(doc.status) && (
-                <button type="button" className="btn btn--secondary" onClick={() => setShowCreditNote(true)}>
-                  {t('creditNote.create')}
+          </>
+        }
+        chain={chain}
+        chips={[]}
+        currency={doc.currency}
+        // An accepted offer comes to what the customer took of it.
+        totalMinor={offer?.accepted?.gross === true ? offer.accepted.minor : doc.postedEntryId !== null ? doc.totalMinor : (sheet.sheet?.totals.totalMinor ?? (totalIsNet(doc) ? null : doc.totalMinor))}
+        stale={false}
+        icons={
+          <>
+            {(sheet.sheet?.pages.length ?? 0) > 0 && (
+              <Ib name={t('beleg.side')} ref={column.button} className="beleg-side-toggle" aria-pressed={column.open} onClick={() => (column.narrow ? column.setOver : setSideOpen)(!column.open)}>
+                <DockRightGlyph size={16} />
+              </Ib>
+            )}
+          </>
+        }
+        menu={[]}
+        menuLabel=""
+        gear={<PageViewMenu keys={[...PAGE_PREFS]} allHref="/my-settings?area=documents" />}
+      >
+            {/* The PDF exists from issue onward, so the act appears exactly where it is legal (M23): never on a draft, where
+                the engine would refuse it anyway. A13 (§6): the Gutschrift, on an invoice that has posted and still stands,
+                under the same A24 `issue` capability as the engine's two credit-note verbs: ABSENT without it, never
+                disabled-then-refused. Where the head has no room both stand in «Mehr», so the main act keeps its place. */}
+            {!tight &&
+              beside.map((a) => (
+                <button key={a.key} type="button" className="btn btn--secondary" onClick={a.onSelect}>
+                  {a.label}
                 </button>
-              )}
-            {actions.overflow.length > 0 && (
+              ))}
+            {offer !== null && acts.head}
+            {(tight ? beside.length : 0) + actions.overflow.length > 0 && (
               <OverflowMenu
                 label={t('document.rowActions', { name: doc.number ?? t('document.draftNumber') })}
                 disabled={busy}
-                items={actions.overflow.map((a) => ({
-                  key: a.labelKey,
-                  label: t(a.labelKey),
-                  danger: a.danger,
-                  onSelect: () => onAction(a),
-                }))}
+                items={[
+                  ...(tight ? beside : []),
+                  ...actions.overflow.map((a) => ({
+                    key: a.labelKey,
+                    label: t(a.labelKey),
+                    danger: a.danger,
+                    onSelect: () => onAction(a),
+                  })),
+                ]}
               />
             )}
             {actions.primary !== null ? (
@@ -554,39 +721,30 @@ export function DocumentDetail({
                     whose source is this one, which is a page-capped scan pretending to be a lookup:
                     past D34's 1000-row ceiling the target simply fell off the page and a converted
                     document became a dead end again, silently. One read, no ceiling. */}
-                {doc.status === 'converted' && doc.targetDocumentId !== null && (
-                  <Link to={`/documents/${doc.targetDocumentId}`} className="btn btn--secondary">
+                {offer === null && doc.status === 'converted' && doc.targetDocumentId !== null && (
+                  <Link to={documentHref(doc.targetDocumentId)} className="btn btn--secondary">
                     {t('document.detail.target')}
                   </Link>
                 )}
               </>
             )}
-          </>
-        }
-      />
+      </PageHead>
 
-      <p className="documents-detail-sub">
-        <span>{customer}</span>
-        <span aria-hidden="true"> · </span>
-        <span className="t-num t-money">{formatMoney(doc.totalMinor, doc.currency)}</span>
-        <span aria-hidden="true"> · </span>
-        <Status kind={documentStatusKind(doc.status)} label={t(statusKey(doc.status))} />
-      </p>
+      {offer !== null && acts.below}
+      {actionErr !== null &&
+        (actionErr.error === 'period_locked' ? (
+          <div className="error-banner panel" role="alert">
+            <span aria-hidden="true">! </span>
+            <div>
+              <p className="error-body">{t('document.periodLocked', { period: String(actionErr.period ?? '') })}</p>
+              <Link className="link-inline" to="/abschluss">{t('document.periodLockedLink')}</Link>
+            </div>
+          </div>
+        ) : (
+          <ErrorBanner error={actionErr} message={t('document.genericError')} />
+        ))}
 
-      {/* C3: who created this document and when, from the creation row of the read model's own status
-          history. Rendered only when that row exists, so a document with no trail fabricates nothing;
-          a legacy row with no actor shows the neutral "unbekannt" form, never a made-up name. */}
-      {(() => {
-        const created = creationEntry(history);
-        return created !== null ? (
-          <Provenance
-            origin={documentOrigin(created.actor)}
-            actor={created.actor}
-            timestamp={created.at}
-          />
-        ) : null;
-      })()}
-
+      <IssuedBody workspaceId={workspaceId ?? ''} doc={doc} view={view as DraftView} customer={customer} sheet={sheet} column={column} onChanged={() => load(true)} {...(offer === null ? {} : offerParts(t, offer, acts.picks))}>
       {/* M11, the side by side: what was billed, what the books hold, and the rate that connects
           them. Every one of the four figures is the ENGINE's own, read off the posted journal rows
           at read time. The client multiplies nothing out: given the transaction total and the rate
@@ -655,25 +813,26 @@ export function DocumentDetail({
         </section>
       )}
 
-      {actionErr !== null &&
-        (actionErr.error === 'period_locked' ? (
-          <div className="error-banner panel" role="alert">
-            <span aria-hidden="true">! </span>
-            <div>
-              <p className="error-body">{t('document.periodLocked', { period: String(actionErr.period ?? '') })}</p>
-              <Link className="link-inline" to="/periods">{t('document.periodLockedLink')}</Link>
-            </div>
-          </div>
-        ) : (
-          <ErrorBanner error={actionErr} message={t('document.genericError')} />
-        ))}
-
       <section className="documents-timeline panel" aria-label={t('document.detail.timeline')}>
         <h2 className="documents-section-title">{t('document.detail.timeline')}</h2>
+      {/* C3: who created this document and when, from the creation row of the read model's own status
+          history. Rendered only when that row exists, so a document with no trail fabricates nothing;
+          a legacy row with no actor shows the neutral "unbekannt" form, never a made-up name. */}
+      {(() => {
+        const created = creationEntry(history);
+        return created !== null ? (
+          <Provenance
+            origin={documentOrigin(created.actor)}
+            actor={created.actor}
+            timestamp={created.at}
+          />
+        ) : null;
+      })()}
+
         <ol className="documents-timeline-list">
           {history.map((h, i) => (
             <li key={i} className="documents-timeline-item">
-              <span className="documents-timeline-status">{t(statusKey(h.toStatus))}</span>
+              <span className="documents-timeline-status">{t(offer === null ? statusKey(h.toStatus) : `quotes.status.${h.toStatus}`)}</span>
               <span className="documents-timeline-meta">
                 {formatDate(h.at)} · {t(actorKey(h.actor))}
               </span>
@@ -690,48 +849,14 @@ export function DocumentDetail({
             {t('invoice.send.sentTo', { email: doc.sentToEmail })}
           </p>
         )}
-        {doc.sourceDocumentId !== null && (
-          <Link to={`/documents/${doc.sourceDocumentId}`} className="documents-timeline-link link-inline">
-            {t('document.detail.source')}
-          </Link>
-        )}
-        {/* A13: a Gutschrift links to the invoice it credits, one hop, no list scan. */}
-        {doc.creditedDocumentId !== null && (
-          <Link to={`/documents/${doc.creditedDocumentId}`} className="documents-timeline-link link-inline">
-            {t('creditNote.reference')}
-          </Link>
+        {orderEffect !== null && (
+          <p className="documents-timeline-meta">{t('creditNote.effectLine', { effect: t(`creditNote.effect.${orderEffect}`) })}</p>
         )}
         {doc.postedEntryId !== null && (
-          <Link to="/journal" className="documents-timeline-link link-inline">
+          <Link to={entryHref(doc.postedEntryId)} state={backState(`${location.pathname}${location.search}`, `${t(typeKey(doc.type))} ${doc.number ?? ''}`.trim(), location.state)} className="documents-timeline-link link-inline">
             {t('document.detail.ledgerEntry')}
           </Link>
         )}
-      </section>
-
-      <section className="documents-detail-positions panel" aria-label={t('document.detail.positions')}>
-        <h2 className="documents-section-title">{t('document.detail.positions')}</h2>
-        <table className="documents-detail-lines">
-          <thead>
-            <tr>
-              <th scope="col">{t('document.editor.description')}</th>
-              <th scope="col">{t('document.editor.quantity')}</th>
-              <th scope="col">{t('document.editor.unitPrice')}</th>
-              <th scope="col" className="documents-amount">
-                {t('document.editor.amount')}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {lines.map((l, i) => (
-              <tr key={l.id ?? i}>
-                <td>{l.description ?? ''}</td>
-                <td className="t-num">{((l.quantityMilli ?? 1000) / 1000).toString()}</td>
-                <td className="documents-amount t-num t-money">{formatMoney(l.unitPriceMinor, doc.currency)}</td>
-                <td className="documents-amount t-num t-money">{formatMoney(l.lineTotalMinor ?? 0, doc.currency)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
       </section>
 
       {/* A13: the credits standing against this invoice, so the detail answers "was ist davon schon
@@ -743,7 +868,7 @@ export function DocumentDetail({
           <ul className="documents-timeline-list">
             {creditNotes.map((cn) => (
               <li key={cn.id} className="documents-timeline-item">
-                <Link to={`/documents/${cn.id}`} className="documents-timeline-link link-inline">
+                <Link to={documentHref(cn.id)} className="documents-timeline-link link-inline">
                   {cn.number ?? t('document.draftNumber')}
                 </Link>
                 <span className="documents-timeline-meta">
@@ -755,33 +880,8 @@ export function DocumentDetail({
         </section>
       )}
 
-      {/* A11-G2: the document's OWN currency. Every figure in this panel came out of `vat_preview`
-          on a line denominated in it, so the transaction currency is the only true label. The franc
-          VAT an MWST return is filed on is a different number and it is NOT missing any more: the
-          M11 panel above prints it, off `baseTaxMinor`, derived by the engine from the posted rows.
-          It stays out of this panel because `vat_preview` has no franc answer to give, and the only
-          way to put one here would be to multiply `fx.fxRate` out, which is the forbidden move. */}
-      {/* A POSTED document's tax is a stored fact (`taxMinor`, persisted by the issue in the same
-          transaction as the posting). The per-rate breakdown is shown only when the previews add up
-          to exactly that figure; if they do not (a code or rate changed since, a lost preview), the
-          panel states the posted figure instead of a breakdown the books do not hold. */}
-      {/* `data-vat-state` says whether every line's preview has answered: the tests settle on it,
-          because the posted-figure line stands from the first paint and is no sign of a settled panel. */}
-      <div className="documents-detail-vat" data-vat-state={vatLoaded ? 'settled' : 'loading'}>
-        {(() => {
-          if (!isPosted(doc)) return <VatSummary summary={vatSummary} currency={doc.currency} />;
-          // Until the breakdown is in and confirmed, the stored figure stands: never a gap, never a
-          // half-loaded breakdown.
-          const posted = <p className="documents-detail-vat-posted">{t('document.detail.vatPosted', { tax: formatMoney(doc.taxMinor, doc.currency) })}</p>;
-          if (!vatLoaded) return posted;
-          const complete = lines.every(
-            (l, i) => l.taxCode === null || l.taxCode === undefined || l.taxCode === '' || (l.lineTotalMinor ?? 0) <= 0 || lineVats[i]?.ok === true,
-          );
-          return complete && vatSummary.totalTaxMinor === doc.taxMinor ? <VatSummary summary={vatSummary} currency={doc.currency} /> : posted;
-        })()}
-      </div>
-
-      {hasInvoiceArtifacts(doc) && <QrPanel doc={doc} qr={qr} />}
+      {/* US-A11.23: a cancelled invoice asks for nothing any more. */}
+      {hasInvoiceArtifacts(doc) && doc.status !== 'cancelled' && <QrPanel doc={doc} qr={qr} />}
 
       {/* A32: the eBill delivery panel, on the same invoice detail the QR/PDF artifacts ride, for an
           issued+ invoice. It owns prepare/transmit/status; posts nothing (P3). */}
@@ -793,6 +893,7 @@ export function DocumentDetail({
       {workspaceId !== null && (
         <LinkedFiles workspaceId={workspaceId} entityKind="document" entityId={doc.id} />
       )}
+      </IssuedBody>
 
       {showPdf && <PdfViewer doc={doc} onClose={() => setShowPdf(false)} />}
 
@@ -806,6 +907,7 @@ export function DocumentDetail({
           priorCreditNoteIds={creditNotes
             .filter((cn) => cn.status !== 'draft' && cn.status !== 'cancelled')
             .map((cn) => cn.id)}
+          order={originOrder}
           onClose={() => setShowCreditNote(false)}
         />
       )}
@@ -822,8 +924,9 @@ export function DocumentDetail({
           // The reload is the only thing that has to happen: the recipient, the status and the
           // timeline all come back off the document, so nothing is mirrored into local state where
           // it could disagree with the ledger.
-          onSent={() => {
+          onSent={(to) => {
             setShowSend(false);
+            setEarlierTo(to);
             void load();
           }}
         />

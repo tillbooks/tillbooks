@@ -9,11 +9,17 @@
  */
 
 export { commentEntry, reviewThread } from './comments.js';
+export { withdrawNote } from './notes.js';
+export type { WithdrawNoteInput } from './notes.js';
 export type { CommentEntryInput } from './comments.js';
-export { flagEntry } from './flags.js';
-export type { FlagEntryInput } from './flags.js';
+export { flagEntry, unflagEntry } from './flags.js';
+export type { FlagEntryInput, UnflagEntryInput } from './flags.js';
 export { approveEntry } from './approve.js';
 export type { ApproveEntryInput } from './approve.js';
+export { approveEntries, APPROVE_ENTRIES_MAX } from './approveMany.js';
+export type { ApproveEntriesInput } from './approveMany.js';
+export { reviewChecks, REVIEW_CHECKS } from './checks.js';
+export type { ReviewCheck, ReviewCheckedEntry, ReviewChecksInput, ReviewReason } from './checks.js';
 export { reviewStatus } from './status.js';
 export type { ReviewStatusInput } from './status.js';
 export { preparePeriod } from './preparePeriod.js';

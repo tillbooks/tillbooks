@@ -19,6 +19,17 @@
  * document. A target whose generation is higher than this build's opens the book into a format this build can no
  * longer read: the card says so. A target that declares none (every release before this one) or a document that
  * cannot be read says so too: the warning fails toward showing.
+ *
+ * A SECURITY REPAIR (US-O01.7). A release also declares the newest version that repaired a security hole
+ * (`till.securityVersion`, from the release notes). When that is newer than this install, the answer says
+ * `security: true`, also when the version on offer is a later one without a repair of its own. A release that declares
+ * none, or a document that cannot be read, never claims it.
+ *
+ * A WARNING ABOUT A PUBLISHED VERSION (§2d, `versionWarning.ts`). The first request asks for npm's list of all TILL
+ * versions: it names the channels and carries the publisher's warnings. The question is the same for every install and
+ * every company, whatever `releases.warnings` says; the running version is looked up in the answer here, so the request
+ * does not name it. `releases.warnings` = `off` hides the warnings of that company and changes nothing that is asked
+ * (two critics, 24.12.2026: two kinds of request over one shared cache silenced a warning or asked too often).
  */
 
 import { execFile } from 'node:child_process';
@@ -29,6 +40,8 @@ import { fileURLToPath } from 'node:url';
 import { makeDirectoryDurably, writeFileDurably } from '../store/sqlite-store.js';
 import { noteConnectionUse } from '../egress/connections.js';
 import { compareVersions, isVersion } from './notes.js';
+import { cleanWarnings, warningFor, warningsOf, type VersionWarning } from './versionWarning.js';
+import { fixedPattern } from '../text/pattern.js';
 
 export const UPDATE_CHECK_FILE = 'update-check.json';
 export const UPDATE_CHECK_SETTING = 'releases.update_check';
@@ -51,7 +64,10 @@ export function updateIntervalOf(value: unknown): UpdateInterval {
 export const UPDATE_FETCH_TIMEOUT_MS = 8000;
 
 export const NPM_PACKAGE = 'tillbooks';
-export const DIST_TAGS_URL = `https://registry.npmjs.org/-/package/${NPM_PACKAGE}/dist-tags`;
+/** npm's list of all published versions: the channels and, per version, the publisher's warning. */
+export const VERSION_LIST_URL = `https://registry.npmjs.org/${NPM_PACKAGE}`;
+/** npm's short form of that list (about 1 kB a version, no README); a registry that does not know it sends the long one. */
+const VERSION_LIST_ACCEPT = 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8';
 export function versionDocUrl(version: string): string {
   return `https://registry.npmjs.org/${NPM_PACKAGE}/${encodeURIComponent(version)}`;
 }
@@ -73,15 +89,15 @@ export interface ReleaseFeedPort {
   getJson(url: string, timeoutMs: number): Promise<unknown>;
 }
 
-/** The child that asks: reads the address and the timeout from its arguments, prints the answer body. */
+/** The child that asks: reads the address, the timeout and the form it accepts from its arguments, prints the answer body. */
 const FETCH_CHILD = `
-const [url, ms] = process.argv.slice(1);
-fetch(url, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(Number(ms)) })
+const [url, ms, accept] = process.argv.slice(1);
+fetch(url, { headers: { accept }, redirect: 'error', signal: AbortSignal.timeout(Number(ms)) })
   .then(async (res) => { if (!res.ok) { process.exitCode = 2; return; } process.stdout.write(await res.text()); })
   .catch(() => { process.exitCode = 3; });
 `;
 
-/** The largest answer read: the dist-tags are a few bytes, a version document a few kilobytes. */
+/** The largest answer read: a version document is a few kilobytes, the version list about 1 kB a version. */
 const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
 
 /**
@@ -96,7 +112,7 @@ export const fetchReleaseFeed: ReleaseFeedPort = {
     const body = await new Promise<string>((resolve, reject) => {
       execFile(
         process.execPath,
-        ['--input-type=commonjs', '-e', FETCH_CHILD, url, String(timeoutMs)],
+        ['--input-type=commonjs', '-e', FETCH_CHILD, url, String(timeoutMs), url === VERSION_LIST_URL ? VERSION_LIST_ACCEPT : 'application/json'],
         { timeout: timeoutMs + 5000, maxBuffer: MAX_ANSWER_BYTES, env: proxyEnv() },
         (error, stdout) => (error === null ? resolve(String(stdout)) : reject(error)),
       );
@@ -121,6 +137,12 @@ export interface UpdateCache {
   readonly latest: string | null;
   /** The target's declared book generation, or null when it declares none or could not be read. */
   readonly bookGeneration: number | null;
+  /** The newest version with a security repair the target declares, or null. */
+  readonly securityVersion: string | null;
+  /** The publisher's warnings by version, cleaned (`versionWarning.ts`); empty when there are none or none were read. */
+  readonly warnings: Readonly<Record<string, string>>;
+  /** When npm's list of versions, with its warnings, last answered; null when it never did. */
+  readonly warningsCheckedAt: string | null;
 }
 
 export interface UpdateStatus {
@@ -129,6 +151,14 @@ export interface UpdateStatus {
   readonly latest: string | null;
   readonly newer: boolean;
   readonly formatChange: FormatChange;
+  /** True when the way to `latest` holds a security repair this install lacks. */
+  readonly security: boolean;
+  /** The publisher's warning about the version that runs, or null. */
+  readonly warning: VersionWarning | null;
+  /** The publisher's warning about `latest`, or null: then `latest` is no clean way out. */
+  readonly latestWarning: VersionWarning | null;
+  /** When the warnings were last read from npm, or null: then no warning means nobody looked, not that there is none. */
+  readonly warningsCheckedAt: string | null;
   readonly releaseNotesUrl: string | null;
   /** The line that updates this install, or null when this install has no honest one (TILL.app, a pinned or git runtime). */
   readonly command: string | null;
@@ -157,7 +187,7 @@ export type InstallKind = 'npx' | 'global' | 'other';
 export function installKindOf(modulePath: string): InstallKind {
   const p = modulePath.replace(/\\/g, '/');
   if (p.includes('/_npx/')) return 'npx';
-  if (new RegExp(`/(?:lib|npm)/node_modules/${NPM_PACKAGE}/`).test(p)) return 'global';
+  if (fixedPattern(`/(?:lib|npm)/node_modules/${NPM_PACKAGE}/`).test(p)) return 'global';
   return 'other';
 }
 
@@ -194,6 +224,9 @@ export function readUpdateCache(supportDir: string | undefined): UpdateCache | n
       checkedAt: typeof checkedAt === 'string' ? checkedAt : null,
       latest: isVersion(latest) ? latest : null,
       bookGeneration: generationOf(raw.bookGeneration),
+      securityVersion: isVersion(raw.securityVersion) ? raw.securityVersion : null,
+      warnings: cleanWarnings(raw.warnings),
+      warningsCheckedAt: typeof raw.warningsCheckedAt === 'string' ? raw.warningsCheckedAt : null,
     };
   } catch {
     return null;
@@ -217,6 +250,12 @@ export function declaredGeneration(doc: unknown): number | null {
   return generationOf((till as { bookGeneration?: unknown }).bookGeneration);
 }
 
+/** The newest version with a security repair a version document declares (`till.securityVersion`), or null. */
+export function declaredSecurityVersion(doc: unknown): string | null {
+  const till = (doc as { till?: { securityVersion?: unknown } | null } | null)?.till;
+  return isVersion(till?.securityVersion) ? till.securityVersion : null;
+}
+
 /** true: the target writes a newer book format; 'unknown': it declares none or it could not be read. */
 export function formatChangeOf(targetGeneration: number | null, ownGeneration: number): FormatChange {
   if (targetGeneration === null) return 'unknown';
@@ -231,13 +270,18 @@ export function isFresh(cache: UpdateCache | null, installed: string, now: strin
 }
 
 /** The answer, from the cache alone. Never reaches the network. */
-export function updateStatus(input: { installed: string; setting: UpdateCheckSetting; cache: UpdateCache | null; ownGeneration: number; installKind?: InstallKind; interval?: UpdateInterval }): UpdateStatus {
+export function updateStatus(input: { installed: string; setting: UpdateCheckSetting; cache: UpdateCache | null; ownGeneration: number; installKind?: InstallKind; interval?: UpdateInterval; warnings?: boolean }): UpdateStatus {
   const channel = channelOf(input.installed);
   const installKind = input.installKind ?? runningInstallKind();
   const base = { installed: input.installed, channel, installKind, command: updateCommand(channel, installKind), setting: input.setting, interval: input.interval ?? 'daily' };
   const cache = input.cache;
+  // The warnings name their version, so they hold for this copy also when another version of TILL on this computer
+  // asked (an agent's own TILL reads what the Studio's looked up), and right after an update.
+  const warned = input.setting === 'on' && input.warnings !== false && cache !== null && cache.warningsCheckedAt !== null ? cache : null;
+  const warning = warned === null ? null : warningFor(warned.warnings, input.installed);
+  const warningsCheckedAt = warned?.warningsCheckedAt ?? null;
   const usable = input.setting === 'on' && cache !== null && cache.installed === input.installed && cache.channel === channel;
-  if (!usable) return { ...base, latest: null, newer: false, formatChange: false, releaseNotesUrl: null, checkedAt: null, attemptedAt: null, lastCheckFailed: false };
+  if (!usable) return { ...base, latest: null, newer: false, formatChange: false, security: false, warning, latestWarning: null, warningsCheckedAt, releaseNotesUrl: null, checkedAt: null, attemptedAt: null, lastCheckFailed: false };
   const latest = cache.latest;
   const newer = latest !== null && isVersion(input.installed) && compareVersions(latest, input.installed) > 0;
   return {
@@ -245,12 +289,46 @@ export function updateStatus(input: { installed: string; setting: UpdateCheckSet
     latest,
     newer,
     formatChange: newer ? formatChangeOf(cache.bookGeneration, input.ownGeneration) : false,
+    security: newer && cache.securityVersion !== null && compareVersions(cache.securityVersion, input.installed) > 0,
+    warning,
+    latestWarning: newer && latest !== null && warned !== null ? warningFor(warned.warnings, latest) : null,
+    warningsCheckedAt,
     releaseNotesUrl: newer && latest !== null ? releaseNotesUrl(latest) : null,
     checkedAt: cache.checkedAt,
     attemptedAt: cache.attemptedAt,
     // The success writes `checkedAt` equal to the attempt's start; any other value means the last attempt failed.
     lastCheckFailed: cache.checkedAt !== cache.attemptedAt,
   };
+}
+
+/** What npm says about a repair right before it is installed: the checksum it publishes, or why it is not installed. */
+export type RepairWord = { ok: true; integrity: string } | { ok: false; reason: 'no_answer' | 'withdrawn' | 'no_checksum' };
+
+/**
+ * ASK NPM NOW whether `version` is still what the publisher offers, whatever the interval says, and remember the answer. The
+ * remembered answer may be a week old, and taking a version back (a warning on it, the channel's tag moved) is the
+ * publisher's only brake: so an install never rests on memory. `no_answer` says nothing about the version.
+ */
+export async function askAboutRepair(input: { installed: string; version: string; supportDir: string; now: string; feed: ReleaseFeedPort }): Promise<RepairWord> {
+  const answers = new Map<string, unknown>();
+  const feed: ReleaseFeedPort = {
+    async getJson(url, timeoutMs) {
+      const answer = await input.feed.getJson(url, timeoutMs);
+      answers.set(url, answer);
+      return answer;
+    },
+  };
+  await refreshUpdateCache({ installed: input.installed, setting: 'on', supportDir: input.supportDir, now: input.now, feed, intervalMs: 0 });
+  const list = answers.get(VERSION_LIST_URL) as { 'dist-tags'?: Record<string, unknown> | null; versions?: Record<string, { deprecated?: unknown } | null> } | null | undefined;
+  if (list === undefined || warningsOf(list) === null) return { ok: false, reason: 'no_answer' };
+  const entry = list?.versions?.[input.version];
+  if (typeof entry !== 'object' || entry === null || list?.['dist-tags']?.[channelOf(input.installed)] !== input.version) return { ok: false, reason: 'withdrawn' };
+  // Any mark counts here, also one that holds nothing to read: a clean version carries none.
+  if (entry.deprecated !== undefined && entry.deprecated !== false && entry.deprecated !== '') return { ok: false, reason: 'withdrawn' };
+  const doc = answers.get(versionDocUrl(input.version)) as { dist?: { integrity?: unknown } | null } | null | undefined;
+  if (doc === undefined) return { ok: false, reason: 'no_answer' };
+  const integrity = doc?.dist?.integrity;
+  return typeof integrity === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity) ? { ok: true, integrity } : { ok: false, reason: 'no_checksum' };
 }
 
 /** Whether the person's skipped version hides the notice: only that version or an older one does. */
@@ -288,6 +366,10 @@ export async function refreshUpdateCache(input: {
     checkedAt: kept?.checkedAt ?? null,
     latest: kept?.latest ?? null,
     bookGeneration: kept?.bookGeneration ?? null,
+    securityVersion: kept?.securityVersion ?? null,
+    // A warning names its version, so the last known ones stay whatever version asked.
+    warnings: previous?.warnings ?? {},
+    warningsCheckedAt: previous?.warningsCheckedAt ?? null,
   };
   try {
     writeUpdateCache(supportDir, attempt);
@@ -296,19 +378,30 @@ export async function refreshUpdateCache(input: {
     return false;
   }
   try {
-    const tags = await input.feed.getJson(DIST_TAGS_URL, UPDATE_FETCH_TIMEOUT_MS);
+    const list = await input.feed.getJson(VERSION_LIST_URL, UPDATE_FETCH_TIMEOUT_MS);
+    const tags = (list as { 'dist-tags'?: unknown } | null)?.['dist-tags'];
+    const read = warningsOf(list);
+    // A warning that is no longer in the list was taken back; an answer without a list says nothing about warnings.
+    const known: UpdateCache = read === null ? attempt : { ...attempt, warnings: read, warningsCheckedAt: input.now };
     const latest = typeof tags === 'object' && tags !== null ? (tags as Record<string, unknown>)[channel] : undefined;
-    if (!isVersion(latest)) return true;
+    if (!isVersion(latest)) {
+      if (read !== null) writeUpdateCache(supportDir, known);
+      return true;
+    }
     let bookGeneration: number | null = null;
+    let securityVersion: string | null = null;
     if (compareVersions(latest, input.installed) > 0) {
       try {
-        bookGeneration = declaredGeneration(await input.feed.getJson(versionDocUrl(latest), UPDATE_FETCH_TIMEOUT_MS));
+        const doc = await input.feed.getJson(versionDocUrl(latest), UPDATE_FETCH_TIMEOUT_MS);
+        bookGeneration = declaredGeneration(doc);
+        securityVersion = declaredSecurityVersion(doc);
       } catch {
-        // The version document failed: keep the earlier generation when it was declared for this very version.
+        // The version document failed: keep the earlier answers when they were declared for this very version.
         bookGeneration = latest === kept?.latest ? kept.bookGeneration : null;
+        securityVersion = latest === kept?.latest ? kept.securityVersion : null;
       }
     }
-    writeUpdateCache(supportDir, { ...attempt, checkedAt: input.now, latest, bookGeneration });
+    writeUpdateCache(supportDir, { ...known, checkedAt: input.now, latest, bookGeneration, securityVersion });
   } catch {
     // Network failure: the attempt stays written (the earlier answer, if any, stays; no retry before the next interval).
   }

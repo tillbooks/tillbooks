@@ -53,7 +53,9 @@ export {
   LAG_DEFAULT_DAYS,
   VAT_DUE_DAYS,
 } from './flows.js';
-export { CONSERVATIVE_REASONS } from './flows.js';
+export { CONSERVATIVE_REASONS, FORECAST_SCOPES } from './flows.js';
+export { moneyAtHand, moneyAtHandRule, MONEY_AT_HAND_KEY, MONEY_AT_HAND_RULES } from './moneyAtHand.js';
+export type { MoneyAtHand, MoneyAtHandAccount, MoneyAtHandRule } from './moneyAtHand.js';
 export type { FlowEvent, FlowKind, FlowModel, ExcludedFlow, PayableCandidate, ConservativeLine, ConservativeReason } from './flows.js';
 export { vatObligations, vatLiabilityMinor, OPENING_ENTRY_KEY_PREFIX } from './vat.js';
 export type { VatObligations, VatPeriodObligation } from './vat.js';

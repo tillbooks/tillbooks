@@ -321,7 +321,7 @@ function ClipButton({
   const groups = line.belegCandidates ?? [];
   if (count === 0 && groups.length > 0 && canAttach && onAttachBeleg !== undefined) {
     const one = groups.length === 1;
-    const file = groups[0]?.files[0]?.filename ?? '';
+    const file = groups[0]?.files[0]?.filename ?? t('belegPreview.unnamed');
     return (
       <Tooltip content={plural(t, 'bankInbox.receipts.clipMatch', groups.length, { file })}>
         <button

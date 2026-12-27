@@ -13,10 +13,10 @@
  * one-door rule.
  */
 import { describe, it, expect } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter } from 'react-router-dom';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -98,10 +98,11 @@ const baseCanned = (): Canned => ({
   list_contacts: ok({ contacts: [{ id: 'contact_1', name: 'Muster AG' }] }),
 });
 
-function tree(canned: Canned, workspaceId: string | null, withProvider: boolean) {
+function tree(canned: Canned, workspaceId: string | null, withProvider: boolean, path = '/deals') {
   const inner = (
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[path]}>
       <Deals />
+      <Link to="/deals?deal=deal_2">Treffer</Link>
     </MemoryRouter>
   );
   return (
@@ -403,5 +404,74 @@ describe('Deals, the writes', () => {
     await userEvent.click(screen.getByRole('button', { name: /Website-Relaunch/ }));
     await userEvent.click(await screen.findByRole('button', { name: de.deals.action.to_quote }));
     expect(await screen.findByText(de.deals.error.needs_quotes_module)).toBeInTheDocument();
+  });
+});
+
+describe('Deals, a half-typed new deal (D315)', () => {
+  it('is there again after the page changed, and the form opens empty once saved', async () => {
+    const canned: Canned = { ...baseCanned(), deals_create: ok({ dealId: 'deal_2' }) };
+    const open = async () => {
+      const page = renderDeals(canned);
+      await screen.findByText('Website-Relaunch');
+      await userEvent.click(screen.getByRole('button', { name: de.deals.action.create }));
+      return { page, title: within(await screen.findByRole('dialog')).getByLabelText(de.deals.field.title) };
+    };
+    let form = await open();
+    await userEvent.type(form.title, 'Neuer Auftrag');
+    form.page.unmount();
+    form = await open();
+    expect(form.title).toHaveValue('Neuer Auftrag');
+    await userEvent.type(screen.getByLabelText(de.deals.field.value), '100');
+    await userEvent.click(screen.getByRole('button', { name: de.deals.editor.save }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    form.page.unmount();
+    expect((await open()).title).toHaveValue('');
+  });
+});
+
+describe('Deals, a link to one deal', () => {
+  const twoPipelines = (): Canned => ({
+    ...baseCanned(),
+    deals_list: (input) => {
+      const pipelines = { pipelines: [{ id: 'pl_1', name: 'Pipeline' }, { id: 'pl_2', name: 'Partner' }] };
+      if (input.pipelineId === 'pl_2' && input.includeClosed === true && input.archived !== true) return BOARD([DEAL({ id: 'deal_2', title: 'Umbau Lager', status: 'lost', pipelineId: 'pl_2' })], { ...pipelines, pipeline: pipelines.pipelines[1], pipelineId: 'pl_2' });
+      return BOARD([DEAL()], pipelines);
+    },
+  });
+
+  it('opens the deal of the board in hand', async () => {
+    render(tree(twoPipelines(), 'ws_test', true, '/deals?deal=deal_1'));
+    expect(await screen.findByRole('heading', { name: 'Website-Relaunch', level: 2 })).toBeInTheDocument();
+  });
+
+  it('finds a lost deal of another pipeline and opens it there', async () => {
+    render(tree(twoPipelines(), 'ws_test', true, '/deals?deal=deal_2'));
+    expect(await screen.findByRole('heading', { name: 'Umbau Lager', level: 2 })).toBeInTheDocument();
+  });
+
+  it('takes the search away for a deal of another board, and the same link works again', async () => {
+    render(tree(twoPipelines(), 'ws_test', true));
+    for (const words of ['zzzz', 'yyyy']) {
+      await userEvent.type(await screen.findByRole('searchbox'), words);
+      await userEvent.click(screen.getByRole('link', { name: 'Treffer' }));
+      expect(await screen.findByRole('heading', { name: 'Umbau Lager', level: 2 })).toBeInTheDocument();
+      if (words === 'zzzz') expect(screen.getByRole('searchbox')).toHaveValue('');
+      await userEvent.click(screen.getByRole('button', { name: de.deals.drawer.close }));
+      await waitFor(() => expect(screen.queryByRole('heading', { name: 'Umbau Lager', level: 2 })).toBeNull());
+    }
+  });
+
+  it('finds an archived deal, says when one is gone, and says nothing of the kind when a board could not be read', async () => {
+    const board = (input: Record<string, unknown>) => (twoPipelines().deals_list as (i: Record<string, unknown>) => RestResponse)(input);
+    const page = (list: (input: Record<string, unknown>) => RestResponse) => render(tree({ ...twoPipelines(), deals_list: list }, 'ws_test', true, '/deals?deal=deal_9'));
+    let view = page((input) => (input.archived === true ? BOARD([DEAL({ id: 'deal_9', title: 'Altes Geschäft' })], {}) : board(input)));
+    expect(await screen.findByRole('heading', { name: 'Altes Geschäft', level: 2 })).toBeInTheDocument();
+    view.unmount();
+    view = page(board);
+    expect(await screen.findByText('Diesen Deal gibt es nicht mehr.')).toBeInTheDocument();
+    view.unmount();
+    page((input) => (input.archived === true ? { status: 500, body: { ok: false, error: 'internal' } } : board(input)));
+    expect(await screen.findByText(de.deals.error.transport)).toBeInTheDocument();
+    expect(screen.queryByText('Diesen Deal gibt es nicht mehr.')).toBeNull();
   });
 });

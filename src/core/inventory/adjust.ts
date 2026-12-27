@@ -35,6 +35,8 @@
  * `inventory_adjustment` row is written, or none is.
  */
 
+import { judgePostedCancel } from '../automation/cancelPostedFire.js';
+import { cancelRefused } from '../access/secondPerson.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -270,6 +272,8 @@ interface MintArgs {
   sourceDocumentType: string;
   movementKey: string;
   verbKey: string;
+  /** On a reversal: the movement of the adjustment it takes back. */
+  cancelsMovementId?: string;
 }
 
 type MintOutcome = { ok: true; movement: Record<string, unknown>; onHand: number } | Result;
@@ -295,7 +299,7 @@ function mintAdjustment(ctx: WorkspaceContext, a: MintArgs): MintOutcome {
     sourceDocumentType: a.sourceDocumentType,
     sourceDocumentId: a.adjId,
     idempotencyKey: a.movementKey,
-  });
+  }, a.cancelsMovementId === undefined ? {} : { cancelsMovementId: a.cancelsMovementId });
   if (!res.ok) return res;
   const movement = (res as unknown as { movement: { id: string; qty: number } }).movement;
   const onHand = (res as unknown as { onHand?: number }).onHand ?? 0;
@@ -457,6 +461,8 @@ function reversalOf(ctx: WorkspaceContext, adjustmentId: string): AdjustmentRow 
 export function inventoryAdjustReverse(ctx: WorkspaceContext, input: AdjustReverseInput): Result {
   const capable = ctx.capabilities.assert('manage_master_data');
   if (!capable.ok) return capable;
+  const mayNotCancel = cancelRefused(ctx, true);
+  if (mayNotCancel !== null) return mayNotCancel;
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) {
     return err('invalid_input', { field: 'idempotencyKey' });
   }
@@ -499,6 +505,9 @@ export function inventoryAdjustReverse(ctx: WorkspaceContext, input: AdjustRever
   const periodOpen = ctx.periods.assertOpen(effectiveDate);
   if (!periodOpen.ok) return periodOpen;
 
+  const judged = judgePostedCancel(ctx, 'inventory_adjust_reverse', { ...input }, { adjustmentIds: targets.map((t) => t.id) });
+  if (judged !== null) return judged;
+
   try {
     return ctx.store.rememberIdempotent<Result>(ctx.workspaceId, key, 'inventory_adjust_reverse', () => {
       const reversalIds: string[] = [];
@@ -519,6 +528,7 @@ export function inventoryAdjustReverse(ctx: WorkspaceContext, input: AdjustRever
           effectiveDate,
           sourceDocumentType: 'inventory_adjustment_reversal',
           movementKey: `adjrev:${key}:${i}`,
+          cancelsMovementId: original.movement_id,
           verbKey: `${key}:rev:${i}`,
         });
         if (!minted.ok) throw new AdjustAbort(minted);

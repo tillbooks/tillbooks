@@ -5,8 +5,8 @@
  *
  * Fixtures are synthetic: invented people, invented ids, no real book.
  */
-import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, it, expect } from 'vitest';
+import { fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -15,7 +15,9 @@ import { TillClient, type RestResponse, type Transport } from '../../lib/client'
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
+import { personIs } from '../../lib/person';
 import Hr from './index';
+import { storedIn } from '../../lib/test-support';
 
 type Handler = RestResponse | ((input: Record<string, unknown>) => RestResponse);
 type Canned = Record<string, Handler>;
@@ -74,12 +76,12 @@ describe('Mitarbeitende (sp-emp-columns, sp-emp-edit, sp-emp-contact, sp-emp-log
     renderHr(base(MANAGER));
     const table = await screen.findByRole('table', { name: 'Mitarbeitende' });
     await within(table).findByText('Lea Muster');
-    for (const header of ['Name', 'Pensum', 'Eintritt', 'Genehmigt durch', 'Steht noch zu']) {
+    for (const header of ['Name', 'Pensum', 'Eintritt', 'Genehmigt durch', 'Steht noch zu CHF', 'Kontakt']) {
       expect(within(table).getByRole('columnheader', { name: header })).toBeInTheDocument();
     }
     expect(within(table).queryByRole('columnheader', { name: 'Austritt' })).toBeNull();
     expect(await within(table).findByText('Chefin Beispiel')).toBeInTheDocument();
-    expect(within(table).getByText('CHF 125.50')).toBeInTheDocument();
+    expect(within(table).getByText('125.50')).toBeInTheDocument();
     // A person without a contact cannot be approved: the row says so, its words on hover.
     expect(within(table).getByRole('img', { name: 'Kein Kontakt' })).toBeInTheDocument();
   });
@@ -112,6 +114,30 @@ describe('Mitarbeitende (sp-emp-columns, sp-emp-edit, sp-emp-contact, sp-emp-log
     await userEvent.click(screen.getByRole('button', { name: 'Aktionen für Lea Muster' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Archivieren' }));
     await waitFor(() => expect(calls(asked, 'hr_employee_archive')[0]?.input).toMatchObject({ employeeId: 'emp_1', archived: true }));
+  });
+
+  it('sorts by the Pensum, filters by the name, and archives the row that shows', async () => {
+    const asked = renderHr(base(MANAGER, { hr_employee_list: ok({ employees: [LEA, { ...TIM, employmentPct: 100 }] }), hr_employee_archive: ok({ employeeId: 'emp_2', archived: true }) }));
+    const table = await screen.findByRole('table', { name: 'Mitarbeitende' });
+    await within(table).findByText('Lea Muster');
+    const names = () => within(screen.getByRole('table', { name: 'Mitarbeitende' })).getAllByText(/^(Lea Muster|Tim Probe)$/, { selector: '.hr-ellip' }).map((x) => x.textContent);
+    await userEvent.click(within(table).getByRole('button', { name: 'Pensum' }));
+    await userEvent.click(within(table).getByRole('button', { name: 'Pensum, aufsteigend sortiert' }));
+    expect(names()).toEqual(['Tim Probe', 'Lea Muster']);
+    await userEvent.click(screen.getByRole('button', { name: 'Filter Name' }));
+    fireEvent.change(within(screen.getByRole('group', { name: 'Filter Name' })).getByRole('textbox'), { target: { value: 'Tim' } });
+    await waitFor(() => expect(names()).toEqual(['Tim Probe']));
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(screen.getByRole('button', { name: 'Aktionen für Tim Probe' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Archivieren' }));
+    await waitFor(() => expect(calls(asked, 'hr_employee_archive')[0]?.input).toMatchObject({ employeeId: 'emp_2', archived: true }));
+  });
+
+  it('a balance that was not read says so, never a column of dashes', async () => {
+    renderHr(base(MANAGER, { hr_employee_balance: { status: 500, body: { ok: false, error: 'internal_error' } } }));
+    await screen.findByText('Lea Muster');
+    expect(await screen.findByText(/Steht noch zu/)).toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: /Steht noch zu/ })).toBeNull();
   });
 
   it('a mistyped AHV number reads as the engine refused it (invalid_ahv)', async () => {
@@ -205,5 +231,51 @@ describe('Abwesenheiten (sp-abs-studio, sp-abs-kinds, sp-abs-halfday, sp-abs-ope
     await userEvent.click(await screen.findByRole('button', { name: 'Aktionen für die Abwesenheit von Lea Muster ab 02.03.2026' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Stornieren' }));
     await waitFor(() => expect(calls(asked, 'hr_absence_cancel')[0]?.input.absenceId).toBe('abs_1'));
+  });
+
+  it('sorts by the start day, filters by the person, and cancels the row that shows', async () => {
+    const asked = renderHr(base(MANAGER, { hr_absence_list: ABSENCES, hr_absence_cancel: ok({ absenceId: 'abs_2' }) }));
+    await userEvent.click(await screen.findByRole('tab', { name: /^Abwesenheiten/ }));
+    const table = await screen.findByRole('table', { name: 'Abwesenheiten' });
+    await within(table).findByText('02.03.2026');
+    const days = () => within(screen.getByRole('table', { name: 'Abwesenheiten' })).getAllByText(/^\d\d\.\d\d\.2026$/, { selector: '.t-num[data-ph]' }).map((x) => x.firstChild?.textContent);
+    await userEvent.click(within(table).getByRole('button', { name: 'Von' }));
+    expect(days()).toEqual(['02.03.2026', '05.03.2026', '06.04.2026']);
+    await userEvent.click(within(table).getByRole('button', { name: 'Von, aufsteigend sortiert' }));
+    expect(days()).toEqual(['06.04.2026', '05.03.2026', '02.03.2026']);
+    await userEvent.click(screen.getByRole('button', { name: 'Filter Person' }));
+    fireEvent.change(within(screen.getByRole('group', { name: 'Filter Person' })).getByRole('textbox'), { target: { value: 'Tim' } });
+    await waitFor(() => expect(within(screen.getByRole('table', { name: 'Abwesenheiten' })).queryByRole('button', { name: /Lea Muster/ })).toBeNull());
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(screen.getByRole('button', { name: 'Aktionen für die Abwesenheit von Tim Probe ab 05.03.2026' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Stornieren' }));
+    await waitFor(() => expect(calls(asked, 'hr_absence_cancel')[0]?.input.absenceId).toBe('abs_2'));
+  });
+});
+
+describe('Mitarbeitende, a half-typed person (D315)', () => {
+  // The page frame opens a page only when the person is known (`PersonGate`).
+  beforeEach(() => personIs('act_boss'));
+
+  it('survives a change of page in this window and is gone once saved', async () => {
+    const canned = base(MANAGER, { hr_employee_upsert: ok({ employeeId: 'emp_3' }) });
+    const open = async () => {
+      renderHr(canned);
+      await screen.findByText('Lea Muster');
+      await userEvent.click(screen.getByRole('button', { name: 'Person' }));
+    };
+    await open();
+    await userEvent.type(await screen.findByLabelText('Vorname'), 'Ida');
+    expect(JSON.stringify(storedIn(localStorage))).not.toContain('Ida');
+    expect(JSON.stringify(storedIn(sessionStorage))).toContain('Ida');
+    cleanup();
+    await open();
+    expect(await screen.findByLabelText('Vorname')).toHaveValue('Ida');
+    await userEvent.type(screen.getByLabelText('Nachname'), 'Neu');
+    await userEvent.click(screen.getByRole('button', { name: 'Mitarbeitende hinzufügen' }));
+    await waitFor(() => expect(screen.getByLabelText('Vorname')).toHaveValue(''));
+    cleanup();
+    await open();
+    expect(await screen.findByLabelText('Vorname')).toHaveValue('');
   });
 });

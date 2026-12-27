@@ -15,7 +15,9 @@
  * quantities into thousandths, and the create test reads the actual `create_recurring_schedule`
  * input off the fake transport rather than trusting the form to have meant well (P2).
  */
-import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
@@ -162,6 +164,8 @@ const withCapabilities = (canned: Canned, workspaceId: string | null = 'ws_test'
 
 // --- The five states ---------------------------------------------------------------------------
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe('Recurring, the load states', () => {
   it('shows loading skeletons while the schedule list is in flight, and only once it started', async () => {
     const transport = watchReads(neverSettles);
@@ -182,9 +186,14 @@ describe('Recurring, the load states', () => {
     for (const node of skeletons) expect(node).toHaveAttribute('aria-busy', 'true');
   });
 
-  it('renders the error banner when the schedule list is refused', async () => {
-    renderRecurring({ ...baseCanned(), list_recurring_schedules: reject('permission_denied') });
+  it('refused for a missing right the list is the padlock, failed it is red', async () => {
+    const refused = renderRecurring({ ...baseCanned(), list_recurring_schedules: reject('permission_denied') });
+    expect(await screen.findByRole('note')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    refused.unmount();
+    renderRecurring({ ...baseCanned(), list_recurring_schedules: reject('transport_error') });
     expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByRole('note')).toBeNull();
   });
 
   it('guides to a workspace when none is open', async () => {
@@ -205,8 +214,9 @@ describe('Recurring, the load states', () => {
     expect(screen.getByText('Muster AG')).toBeInTheDocument();
     expect(screen.getByText(de.recurring.interval.monthly)).toBeInTheDocument();
     expect(screen.getByText(de.recurring.status.active)).toBeInTheDocument();
-    // The template total, formatted by the house formatter: 1 x CHF 2'000.00.
-    expect(screen.getByText("CHF 2'000.00")).toBeInTheDocument();
+    // The template total, 1 x CHF 2'000.00: one currency in every row, so it stands once, in the head.
+    expect(screen.getByRole('columnheader', { name: new RegExp(`${de.recurring.col.amount} CHF`) })).toBeInTheDocument();
+    expect(screen.getByText("2'000.00")).toBeInTheDocument();
     // The next-run date renders de-CH.
     expect(screen.getByText('01.09.2026')).toBeInTheDocument();
   });
@@ -227,10 +237,13 @@ describe('Recurring, the permission gate', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: de.recurring.new })).toBeDisabled();
     });
-    expect(screen.getByRole('button', { name: de.recurring.tick.now })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: de.recurring.more }));
+    expect(screen.getByRole('menuitem', { name: de.recurring.tick.now })).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(screen.getByRole('button', { name: 'Beratung Muster AG: Aufklappen' }));
+    expect(await screen.findByRole('button', { name: de.recurring.action.edit })).toBeDisabled();
+    for (const name of ['Pausieren', 'Überspringen', 'Duplizieren']) expect(screen.getByRole('button', { name })).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: 'Aktionen für Beratung Muster AG' }));
-    expect(screen.getByRole('menuitem', { name: de.recurring.action.edit })).toHaveAttribute('aria-disabled', 'true');
-    expect(screen.getByRole('menuitem', { name: de.recurring.action.pause })).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByRole('menuitem', { name: de.recurring.action.end })).toHaveAttribute('aria-disabled', 'true');
     // The reason is stated in prose beside the controls, never hung on a hover-only title.
     expect(screen.getByText(de.recurring.needsPermission)).toBeInTheDocument();
@@ -242,8 +255,8 @@ describe('Recurring, the permission gate', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: de.recurring.new })).toBeEnabled();
     });
-    await userEvent.click(screen.getByRole('button', { name: 'Aktionen für Beratung Muster AG' }));
-    expect(screen.getByRole('menuitem', { name: de.recurring.action.pause })).not.toHaveAttribute('aria-disabled');
+    await userEvent.click(screen.getByRole('button', { name: 'Beratung Muster AG: Aufklappen' }));
+    expect(await screen.findByRole('button', { name: de.recurring.action.pause })).toBeEnabled();
     expect(screen.queryByText(de.recurring.needsPermission)).not.toBeInTheDocument();
   });
 });
@@ -259,6 +272,9 @@ describe('Recurring, creating a schedule', () => {
     expect(parsePriceMinor('12,50')).toBeNull();
     expect(parseQuantityMilli('10.5')).toBe(10500);
     expect(parseQuantityMilli('1')).toBe(1000);
+    expect(parseQuantityMilli("1'200,25")).toBe(1200250);
+    expect(parseQuantityMilli('-1')).toBeNull();
+    expect(parseQuantityMilli('1.2345')).toBeNull();
     expect(parseQuantityMilli('')).toBeNull();
   });
 
@@ -307,8 +323,9 @@ describe('Recurring, creating a schedule', () => {
     await user.click(await screen.findByRole('button', { name: de.recurring.new }));
     const anchor = screen.getByLabelText(de.recurring.form.anchorDate) as HTMLInputElement;
     // Defaulted, not empty: the first of the month after today.
-    expect(anchor.value).toMatch(/^\d{4}-\d{2}-01$/);
-    expect(anchor.value > new Date().toISOString().slice(0, 10)).toBe(true);
+    expect(anchor.value).toMatch(/^01\.\d{2}\.\d{4}$/);
+    const first = anchor.value.split('.').reverse().join('-');
+    expect(first > new Date().toISOString().slice(0, 10)).toBe(true);
     await user.type(screen.getByLabelText(de.recurring.form.name), 'Retainer Hotel Blaustern');
     await chooseOption(user, de.recurring.form.customer, 'contact_1');
     await user.type(screen.getByLabelText(de.recurring.form.linePrice), '1200');
@@ -316,7 +333,7 @@ describe('Recurring, creating a schedule', () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     const input = sent[0] as Record<string, unknown>;
     expect(input.name).toBe('Retainer Hotel Blaustern');
-    expect(input.anchorDate).toBe(anchor.value);
+    expect(input.anchorDate).toBe(first);
     // The description was never typed a second time: the position carries the series name.
     expect(input.lines).toEqual([{ description: 'Retainer Hotel Blaustern', quantityMilli: 1000, unitPriceMinor: 120000 }]);
   });
@@ -415,8 +432,8 @@ describe('Recurring, controls and provenance', () => {
         return ok({ schedule: SCHEDULE({ status: 'paused' }) });
       },
     });
-    await user.click(await screen.findByRole('button', { name: 'Aktionen für Beratung Muster AG' }));
-    await user.click(screen.getByRole('menuitem', { name: de.recurring.action.pause }));
+    await user.click(await screen.findByRole('button', { name: 'Beratung Muster AG: Aufklappen' }));
+    await user.click(await screen.findByRole('button', { name: de.recurring.action.pause }));
     await waitFor(() => expect(called).toEqual(['rsched_1']));
     expect(await screen.findByText(de.recurring.paused)).toBeInTheDocument();
   });
@@ -439,7 +456,8 @@ describe('Recurring, controls and provenance', () => {
       ...baseCanned(),
       run_due_recurring: ok({ asOf: '2026-09-01', generated: 2, results: [] }),
     });
-    await user.click(await screen.findByRole('button', { name: de.recurring.tick.now }));
+    await user.click(await screen.findByRole('button', { name: de.recurring.more }));
+    await user.click(screen.getByRole('menuitem', { name: de.recurring.tick.now }));
     expect(await screen.findByText(de.recurring.tick.done.replace('{n}', '2'))).toBeInTheDocument();
   });
 
@@ -451,7 +469,8 @@ describe('Recurring, controls and provenance', () => {
       ...baseCanned(),
       run_due_recurring: ok({ asOf: '2026-09-01', generated: 1, results: [] }),
     });
-    await user.click(await screen.findByRole('button', { name: de.recurring.tick.now }));
+    await user.click(await screen.findByRole('button', { name: de.recurring.more }));
+    await user.click(screen.getByRole('menuitem', { name: de.recurring.tick.now }));
     const feedback = await screen.findByText(de.recurring.tick.done.replace('{n}', '1'));
     expect(feedback).toBeInTheDocument();
     expect(feedback.textContent).not.toMatch(/1 Rechnungen/);
@@ -463,19 +482,140 @@ describe('Recurring, controls and provenance', () => {
       ...baseCanned(),
       run_due_recurring: ok({ asOf: '2026-09-01', generated: 0, results: [] }),
     });
-    await user.click(await screen.findByRole('button', { name: de.recurring.tick.now }));
+    await user.click(await screen.findByRole('button', { name: de.recurring.more }));
+    await user.click(screen.getByRole('menuitem', { name: de.recurring.tick.now }));
     expect(await screen.findByText(de.recurring.tick.nothingDue)).toBeInTheDocument();
   });
 
   it('opens the run history from the schedule name and links the generated document', async () => {
     const user = userEvent.setup();
     renderRecurring(baseCanned());
-    await user.click(await screen.findByRole('button', { name: 'Beratung Muster AG' }));
-    const detail = await screen.findByRole('region', { name: de.recurring.history.title });
+    await user.click(await screen.findByRole('button', { name: 'Beratung Muster AG: Aufklappen' }));
+    const detail = await screen.findByRole('region', { name: 'Beratung Muster AG' });
     expect(within(detail).getByText('01.08.2026')).toBeInTheDocument();
     expect(within(detail).getByText(de.recurring.outcome.issued)).toBeInTheDocument();
     const link = within(detail).getByRole('link', { name: 'RE-2026-0001' });
     expect(link).toHaveAttribute('href', '/documents/doc_1');
+  });
+
+  it('a click anywhere on a row opens the Serie right below that row, and a second click closes it', async () => {
+    const user = userEvent.setup();
+    renderRecurring({
+      ...baseCanned(),
+      list_recurring_schedules: ok({
+        schedules: [SCHEDULE(), SCHEDULE({ id: 'rsched_2', name: 'Miete Mühle' }), SCHEDULE({ id: 'rsched_3', name: 'Bohnen-Abo' })],
+      }),
+    });
+    await user.click(await screen.findByText('Beratung Muster AG'));
+    const detail = await screen.findByRole('region', { name: 'Beratung Muster AG' });
+    const row = screen.getByRole('button', { name: 'Beratung Muster AG: Zuklappen' }).closest('tr');
+    expect(detail.closest('tr')).toBe(row?.nextElementSibling);
+    // The name is the row's text, not a second control beside the chevron.
+    expect(screen.queryByRole('button', { name: 'Beratung Muster AG' })).toBeNull();
+    await user.click(within(row as HTMLElement).getByText('Beratung Muster AG'));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Beratung Muster AG' })).toBeNull());
+  });
+
+  it('the magnifier in the head finds a Serie by its customer, and a head filter by its state', async () => {
+    const user = userEvent.setup();
+    renderRecurring({
+      ...baseCanned(),
+      list_recurring_schedules: ok({
+        schedules: [SCHEDULE(), SCHEDULE({ id: 'rsched_2', name: 'Miete Mühle', contactName: 'Bistro Probe', status: 'paused' })],
+      }),
+    });
+    await screen.findByText('Miete Mühle');
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    await user.keyboard('/');
+    await user.type(await screen.findByRole('searchbox', { name: de.recurring.search }), 'bistro');
+    expect(screen.queryByText('Beratung Muster AG')).toBeNull();
+    expect(screen.getByText('Miete Mühle')).toBeInTheDocument();
+    await user.clear(screen.getByRole('searchbox'));
+    await user.type(screen.getByRole('searchbox'), 'zzz');
+    // One way back, and it brings both.
+    await user.click(screen.getByRole('button', { name: 'Filter zurücksetzen' }));
+    expect(await screen.findByText('Beratung Muster AG')).toBeInTheDocument();
+  });
+
+  it('a phone shows two columns: what the Serie is and for whom, its amount and its next day', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width: 767px'), media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+    renderRecurring({ ...baseCanned(), list_recurring_schedules: ok({ schedules: [SCHEDULE(), SCHEDULE({ id: 'rsched_2', name: 'Miete Mühle', status: 'paused' })] }) });
+    const row = (await screen.findByText('Beratung Muster AG')).closest('tr') as HTMLElement;
+    expect([...row.querySelectorAll('th, td')].slice(0, 2).map((c) => c.textContent)).toEqual(['Beratung Muster AGMuster AG', "CHF 2'000.0001.09.2026"]);
+    // Running is the rule and says nothing; any other state is said.
+    expect(screen.getByText(new RegExp(de.recurring.status.paused))).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(de.recurring.status.active))).toBeNull();
+  });
+
+  it('speaks English in English: no «Serie» or «Serien» is left in the messages', () => {
+    expect(JSON.stringify(en)).not.toMatch(/\bSerien?\b/);
+  });
+
+  it('a position fits the drawer: the description over the full width, no column with a fixed minimum', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/surfaces/Recurring/Recurring.css'), 'utf8');
+    expect(css).toMatch(/\.recurring__lines\s*\{[^}]*min-width:\s*0/);
+    expect(css).toMatch(/\.recurring__lineRow\s*\{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\)/);
+    expect(css).toMatch(/\.recurring__lineRow > :first-child,[^}]*grid-column:\s*1 \/ -1/);
+  });
+
+  it('the list keeps one line per Serie, and the open Serie adds no second sticky head and no indent', async () => {
+    renderRecurring(baseCanned());
+    await screen.findByText('Beratung Muster AG');
+    const css = readFileSync(resolve(process.cwd(), 'src/surfaces/Recurring/Recurring.css'), 'utf8');
+    expect(css).toMatch(/\.recurring__name\s*\{[^}]*white-space:\s*nowrap/);
+    expect(css).toMatch(/\.recurring__detail \.data-table thead th\s*\{[^}]*position:\s*static/);
+    expect(css).toMatch(/\.recurring__detail \.data-table :is\(th, td\):first-child\s*\{[^}]*padding-inline-start:\s*0/);
+    expect(css).toMatch(/\.recurring__detail \.data-table :is\(th, td\):last-child\s*\{[^}]*padding-inline-end:\s*0/);
+  });
+
+  it('sorts by the value of the amount and of the day, and the heads filter by state', async () => {
+    const user = userEvent.setup();
+    renderRecurring({
+      ...baseCanned(),
+      list_recurring_schedules: ok({
+        schedules: [
+          SCHEDULE({ id: 'a', name: 'Alpha', nextRunDate: '2026-10-02', lines: [{ quantityMilli: 1000, unitPriceMinor: 90000 }] }),
+          SCHEDULE({ id: 'b', name: 'Beta', nextRunDate: '2026-09-15', lines: [{ quantityMilli: 1000, unitPriceMinor: 1000000 }], status: 'paused' }),
+        ],
+      }),
+    });
+    await screen.findByText('Alpha');
+    const names = () => [...document.querySelectorAll('.recurring__name')].map((n) => n.textContent);
+    // The next invoice first.
+    expect(names()).toEqual(['Beta', 'Alpha']);
+    await user.click(screen.getByRole('button', { name: new RegExp(`^${de.recurring.col.amount}`) }));
+    const first = names();
+    await user.click(screen.getByRole('button', { name: new RegExp(`^${de.recurring.col.amount}`) }));
+    expect(new Set([first[0], names()[0]])).toEqual(new Set(['Alpha', 'Beta']));
+    await user.click(screen.getByRole('button', { name: `Filter ${de.recurring.col.status}` }));
+    await user.click(await screen.findByRole('checkbox', { name: new RegExp(de.recurring.status.paused) }));
+    expect(names()).toEqual(['Beta']);
+  });
+
+  it('says each row\'s currency when the Serien differ, and a Serie without one bills in the book\'s', async () => {
+    renderRecurring({
+      ...baseCanned(),
+      get_company_profile: ok({ profile: { baseCurrency: 'EUR' } }),
+      list_recurring_schedules: ok({ schedules: [SCHEDULE(), SCHEDULE({ id: 'rsched_2', name: 'Miete Mühle', currency: 'USD' })] }),
+    });
+    await screen.findByText('Miete Mühle');
+    const cells = screen.getAllByRole('cell').map((c) => c.textContent?.replace(/\s+/g, ' '));
+    expect(cells).toContain("EUR 2'000.00");
+    expect(cells).toContain("USD 2'000.00");
+  });
+
+  it('the run history of a Serie sorts by its period and keeps the link to the document', async () => {
+    const user = userEvent.setup();
+    renderRecurring({
+      ...baseCanned(),
+      get_recurring_schedule: ok({ schedule: SCHEDULE(), runs: [RUN(), RUN({ id: 'rrun_2', periodKey: '2026-07-01', documentNumber: 'RE-2026-0000' })] }),
+    });
+    await user.click(await screen.findByText('Beratung Muster AG'));
+    const table = await screen.findByRole('table', { name: de.recurring.history.title });
+    const links = () => within(table).getAllByRole('link').map((l) => l.textContent);
+    expect(links()).toEqual(['RE-2026-0001', 'RE-2026-0000']);
+    await user.click(within(table).getByRole('button', { name: new RegExp(`^${de.recurring.col.period}`) }));
+    expect(links()).toEqual(['RE-2026-0000', 'RE-2026-0001']);
   });
 
   it('shows a schedule whose last run failed AS failing on the list, with the reason (critic C5)', async () => {
@@ -502,8 +642,8 @@ describe('Recurring, controls and provenance', () => {
         runs: [RUN({ outcome: 'skipped_locked', error: 'period_locked', documentNumber: null, documentStatus: 'draft' })],
       }),
     });
-    await user.click(await screen.findByRole('button', { name: 'Beratung Muster AG' }));
-    const detail = await screen.findByRole('region', { name: de.recurring.history.title });
+    await user.click(await screen.findByRole('button', { name: 'Beratung Muster AG: Aufklappen' }));
+    const detail = await screen.findByRole('region', { name: 'Beratung Muster AG' });
     expect(within(detail).getByText(de.recurring.outcome.skipped_locked)).toBeInTheDocument();
     expect(within(detail).getByText(de.recurring.error.period_locked)).toBeInTheDocument();
     // Spec 4b, where the operator acts: both responses to a waiting draft are legal, and the
@@ -520,8 +660,8 @@ describe('Recurring, controls and provenance', () => {
         runs: [RUN({ outcome: 'discarded', documentId: null, documentNumber: null, documentStatus: null })],
       }),
     });
-    await user.click(await screen.findByRole('button', { name: 'Beratung Muster AG' }));
-    const detail = await screen.findByRole('region', { name: de.recurring.history.title });
+    await user.click(await screen.findByRole('button', { name: 'Beratung Muster AG: Aufklappen' }));
+    const detail = await screen.findByRole('region', { name: 'Beratung Muster AG' });
     expect(within(detail).getByText(de.recurring.outcome.discarded)).toBeInTheDocument();
     expect(within(detail).queryByRole('link')).not.toBeInTheDocument();
   });
@@ -539,7 +679,8 @@ describe('Recurring, a book a newer TILL moved on', () => {
       ...baseCanned(),
       run_due_recurring: reject('schema_newer_than_runtime', { ...NEWER, partial: true, completed: false }),
     });
-    await user.click(await screen.findByRole('button', { name: de.recurring.tick.now }));
+    await user.click(await screen.findByRole('button', { name: de.recurring.more }));
+    await user.click(screen.getByRole('menuitem', { name: de.recurring.tick.now }));
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Bis dahin hatte dieses TILL einen Teil der Aktion gespeichert, den Rest nicht.');
     expect(alert).not.toHaveTextContent(/nicht verändert/);
@@ -584,5 +725,18 @@ describe('Recurring, the catalogues', () => {
     for (const interval of RECURRING_INTERVALS) expect(catalogue.interval?.[interval]).toBeTruthy();
     for (const status of RECURRING_STATUSES) expect(catalogue.status?.[status]).toBeTruthy();
     for (const outcome of RUN_OUTCOMES) expect(catalogue.outcome?.[outcome]).toBeTruthy();
+  });
+});
+
+describe('Recurring, a new Serie half typed (D315 point 4)', () => {
+  it('is there again after the page was left', async () => {
+    const user = userEvent.setup();
+    const first = renderRecurring(baseCanned());
+    await user.click(await screen.findByRole('button', { name: de.recurring.new }));
+    await user.type(screen.getByLabelText(de.recurring.form.lineDescription), 'Beratung');
+    first.unmount();
+    renderRecurring(baseCanned());
+    await user.click(await screen.findByRole('button', { name: de.recurring.new }));
+    expect(screen.getByLabelText(de.recurring.form.lineDescription)).toHaveValue('Beratung');
   });
 });

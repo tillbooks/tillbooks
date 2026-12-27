@@ -25,12 +25,16 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 
+import { compareLedgerFiles } from './ledgerIdentity.js';
 import { CONTROL_FILE_NAME, type Environment } from './model.js';
 
 /** How many parent directories above a data root are searched for the landscape's control file. */
 const CONTROL_SEARCH_DEPTH = 6;
 
-/** The real absolute path of `p`: the deepest existing ancestor resolved through symlinks, plus the missing tail. */
+/**
+ * The real absolute path of `p`: the deepest existing ancestor as the disk spells it, plus the missing tail. Only for the
+ * "is it under the environments root" question below; whether two paths are ONE ledger is `compareLedgerFiles`.
+ */
 function canonicalPath(p: string): string {
   let cur = resolve(p);
   const tail: string[] = [];
@@ -41,7 +45,7 @@ function canonicalPath(p: string): string {
     cur = parent;
   }
   try {
-    cur = realpathSync(cur);
+    cur = realpathSync.native(cur);
   } catch {
     // keep the lexical path when the ancestor cannot be resolved
   }
@@ -120,7 +124,8 @@ export function missingEnvironmentLedger(dbPath: string, supportDirs: readonly s
     for (const env of readEnvironments(dir)) {
       if (env.name === 'main' || env.guard_tier === 'protected') continue;
       if (typeof env.db_path !== 'string') continue;
-      if (canonicalPath(env.db_path) === target) return { environment: env.name, dbPath, landscapeDir: dir, empty };
+      // `unknown` does not count here: one environment on a folder nobody may read must not stop a first `till up`.
+      if (compareLedgerFiles(env.db_path, dbPath) === 'same') return { environment: env.name, dbPath, landscapeDir: dir, empty };
     }
     // An unregistered path under this landscape's environments root is still an environment data root.
     const root = canonicalPath(join(dir, 'environments'));

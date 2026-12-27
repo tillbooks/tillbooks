@@ -13,17 +13,19 @@
 // minting set is everything that reaches `postEntry` or `postEntryInternal` in `src/core/ledger/postEntry.ts`, the ONE
 // posting path (P3). A registry verb mints when its handler names a minting symbol.
 //
-// Per verb it answers `{ mints, invokes, file, coreModules }`: `invokes` when the handler holds an
+// Per verb it answers `{ mints, invokes, file, coreModules, writes }`: `invokes` when the handler holds an
 // `ActionInvoker` (`invokerFor` / `invoke`, or a G01 `firingAction`), `file` the repo-relative
 // `src/api/*.ts` that registers it, and `coreModules` the `src/core/<dir>` names the handler's own
-// symbols are declared in (the verb's engine home, used for grouping, never for a verdict).
+// symbols are declared in (the verb's engine home, used for grouping, never for a verdict), and `writes` the tables
+// the verb can INSERT into or UPDATE, read from the SQL text of every unit it reaches (the same edges). SQL held by a
+// module-level constant outside any unit belongs to the units that name that constant.
 
 import { join, relative, sep } from 'node:path';
 
 import ts from 'typescript';
 
 /**
- * @typedef {{ mints: boolean, invokes: boolean, file: string, coreModules: string[] }} VerbFacts
+ * @typedef {{ mints: boolean, invokes: boolean, file: string, coreModules: string[], writes: string[] }} VerbFacts
  */
 
 /**
@@ -85,13 +87,33 @@ export function analysePostingGraph(root) {
     if (declared !== undefined && declared !== sym) link(declared, sym);
   };
 
+  // The tables a unit's own SQL text writes.
+  /** @type {Map<ts.Symbol, Set<string>>} */
+  const ownWrites = new Map();
+  /** @param {string} text */
+  const tablesWritten = (text) => [...text.matchAll(/\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?)\s+([a-z_][a-z0-9_]*)(?=\s*\(|\s+(?:SET|SELECT|AS)\b)/g)].map((m) => String(m[1]));
+  /** @param {ts.Symbol} unit @param {ts.Node} node */
+  const noteSql = (unit, node) => {
+    if (!ts.isStringLiteralLike(node) && !ts.isTemplateExpression(node)) return;
+    for (const table of tablesWritten(node.getText())) {
+      let set = ownWrites.get(unit);
+      if (set === undefined) ownWrites.set(unit, (set = new Set()));
+      set.add(table);
+    }
+  };
+
   for (const sf of program.getSourceFiles()) {
     if (!sf.fileName.startsWith(SRC)) continue;
     /** @type {ts.Symbol[]} */
     const stack = [];
+    /** A module-level constant: SQL and names in it belong to it, unless a unit inside it owns them. @type {ts.Symbol | undefined} */
+    let constant;
     /** @param {ts.Node} node */
     const visit = (node) => {
       const unit = unitOf(node);
+      if (ts.isVariableDeclaration(node) && stack.length === 0 && ts.isIdentifier(node.name)) constant = checker.getSymbolAtLocation(node.name);
+      const owner = stack[stack.length - 1] ?? constant;
+      if (owner !== undefined) noteSql(owner, node);
       if (unit !== undefined) {
         stack.push(unit);
         if (ts.isMethodDeclaration(node)) noteImplementation(node, unit);
@@ -139,7 +161,31 @@ export function analysePostingGraph(root) {
     }
   }
 
-  // Every registered verb: `ctxAction` / `depsAction` / `firingAction` with a literal name.
+  // Tables written, pulled up along the same edges until nothing changes.
+  /** @type {Map<ts.Symbol, Set<string>>} */
+  const writes = new Map();
+  for (const [unit, tables] of ownWrites) {
+    for (const table of tables) {
+      const seen = new Set([unit]);
+      const open = [unit];
+      while (open.length > 0) {
+        const next = open.pop();
+        if (next === undefined) break;
+        let set = writes.get(next);
+        if (set === undefined) writes.set(next, (set = new Set()));
+        if (set.has(table) && next !== unit) continue;
+        set.add(table);
+        for (const caller of callers.get(next) ?? []) {
+          if (!seen.has(caller)) {
+            seen.add(caller);
+            open.push(caller);
+          }
+        }
+      }
+    }
+  }
+
+  // Every registered verb: `ctxAction` / `depsAction` / `firingAction` / `groupAction` (A46) with a literal name.
   /** @type {Map<string, VerbFacts>} */
   const verbs = new Map();
   for (const sf of program.getSourceFiles()) {
@@ -149,10 +195,12 @@ export function analysePostingGraph(root) {
       const first = ts.isCallExpression(node) ? node.arguments[0] : undefined;
       if (ts.isCallExpression(node) && node.arguments.length >= 2 && first !== undefined && ts.isStringLiteral(first)) {
         const callee = node.expression.getText(sf);
-        if (/(^|\.)(ctxAction|depsAction|firingAction)$/.test(callee)) {
+        if (/(^|\.)(ctxAction|depsAction|firingAction|groupAction)$/.test(callee)) {
           const handler = node.arguments[node.arguments.length - 1];
           let mints = false;
           let invokes = false;
+          /** @type {Set<string>} */
+          const written = new Set();
           /** @type {Map<string, number>} */
           const modules = new Map();
           /** @param {ts.Node} n */
@@ -161,6 +209,7 @@ export function analysePostingGraph(root) {
               if (n.text === 'invokerFor' || n.text === 'invoke') invokes = true;
               const sym = resolve(checker.getSymbolAtLocation(n));
               if (sym !== undefined && minting.has(sym)) mints = true;
+              for (const table of (sym !== undefined ? writes.get(sym) : undefined) ?? []) written.add(table);
               for (const decl of sym?.declarations ?? []) {
                 const file = decl.getSourceFile().fileName;
                 if (!file.startsWith(CORE)) continue;
@@ -174,7 +223,7 @@ export function analysePostingGraph(root) {
           // firingAction wraps invokerFor itself (automation-actions.ts), so each firing verb holds one.
           if (/(^|\.)firingAction$/.test(callee)) invokes = true;
           const coreModules = [...modules].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([dir]) => dir);
-          verbs.set(first.text, { mints, invokes, file: relative(root, sf.fileName), coreModules });
+          verbs.set(first.text, { mints, invokes, file: relative(root, sf.fileName), coreModules, writes: [...written].sort() });
         }
       }
       ts.forEachChild(node, visit);

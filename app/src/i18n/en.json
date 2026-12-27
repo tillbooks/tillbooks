@@ -1,4 +1,11 @@
 {
+  "roleView": {
+    "label": "View of a role",
+    "title": "View as",
+    "leave": "Leave the view",
+    "role": "Role",
+    "readOnly": "View only"
+  },
   "identity": {
     "signed_in_as": "Signed in as {subject}",
     "local_session": "Local session",
@@ -38,6 +45,11 @@
       "bookkeeper": "Bookkeeping",
       "treuhaender": "Fiduciary",
       "agent": "Agent"
+    },
+    "paused": {
+      "title": "Your access is paused",
+      "expiredTitle": "Your access has expired",
+      "body": "Whoever manages members here can release you again."
     }
   },
   "data": {
@@ -66,7 +78,10 @@
     },
     "status": {
       "complete": "Complete",
-      "failed": "Failed"
+      "failed": "Failed",
+      "missing": "File not found",
+      "incomplete": "Incomplete",
+      "unreadable": "Not readable"
     },
     "history": {
       "empty": "No backups yet. Back up now to create a safety net."
@@ -85,7 +100,27 @@
         "one": "Restored. {count} portal link stays closed until you hand it over again: open the contact's portal access and activate it if you still want it.",
         "other": "Restored. {count} portal links stay closed until you hand them over again: open the contact's portal access and activate each one you still want."
       },
-      "continue": "Continue"
+      "closingPeople": {
+        "one": "{count} checklist step has no person any more, because that person does not exist here. Assign it again.",
+        "other": "{count} checklist steps have no person any more, because that person does not exist here. Assign them again."
+      },
+      "settingsLeftOut": "Not carried over, because it was set for another computer: {names}.",
+      "numbers": {
+        "twice": {
+          "one": "This number is already used in the original and will come again in the new workspace: {numbers}.",
+          "other": "These numbers are already used in the original and will come again in the new workspace: {numbers}."
+        },
+        "range": "{from} to {to}",
+        "receipt": "till receipt {range} ({till})",
+        "more": "and more",
+        "unknown": "TILL cannot tell here whether invoices were sent after the backup of {at}. The next one is {next}.",
+        "unknownNoDate": "TILL cannot tell here whether invoices were sent after the backup. The next one is {next}."
+      },
+      "continue": "Continue",
+      "agentPowers": {
+        "one": "One right of the agent is off in the new workspace.",
+        "other": "{count} rights of the agent are off in the new workspace."
+      }
     },
     "verify": {
       "result": "Valid. {entries} posted entries, balanced {balance}."
@@ -107,8 +142,8 @@
         "unbalanced_entry": "The backup holds an entry whose debits and credits do not match. It was not restored; nothing was changed.",
         "foreign_reference": "The backup points at data of another workspace in this book. It was not restored; nothing was changed. Check where the file came from.",
         "constraint_violation": "The backup breaks a rule of this book, for example a unique key that is already taken here. It was not restored; nothing was changed.",
-        "ambiguous_reference": "A value in the backup matches more than one record, so TILL cannot tell which one it means. It was not restored; nothing was changed.",
-        "referential_integrity": "The backup points at records it does not contain. It was not restored; nothing was changed."
+        "ambiguous_reference": "A value in the backup matches more than one entry, so TILL cannot tell which one it means. It was not restored; nothing was changed.",
+        "referential_integrity": "The backup points at entries it does not contain. It was not restored; nothing was changed."
       },
       "export_destination_unwritable": "The export could not be written. Free up space and try again.",
       "unrestorable_format": "An export (.tillexport) is not a restore source. Use a .tillbackup file."
@@ -120,6 +155,7 @@
   "pageView": {
     "open": "Adjust the view",
     "reset": "Back to defaults",
+    "resetSettings": "Reset settings",
     "all": "All settings"
   },
   "nav": {
@@ -128,13 +164,13 @@
     "settings": "All settings",
     "operations": "Operations",
     "members": "Access",
-    "customization": "Customization",
+    "customization": "Custom fields",
     "accounts": "Accounts",
     "journal": "Journal",
-    "periods": "Periods",
     "vat": "VAT settings",
     "contacts": "Contacts",
     "items": "Items",
+    "prices": "Prices",
     "group": {
       "masterData": "Master data",
       "accounting": "Accounting",
@@ -191,8 +227,7 @@
         "movedDown": "{name} moved down",
         "movedTo": "{name} moved to {target}",
         "hidden": "{name} hidden",
-        "shown": "{name} shown",
-        "reset": "Menu reset to the default"
+        "shown": "{name} shown"
       },
       "edit": "Edit menu",
       "pin": "Add to favourites",
@@ -211,9 +246,6 @@
       "locked": "Only someone who may manage settings",
       "undo": "Undo",
       "toast": {
-        "pinned": "{name} in the favourites",
-        "unpinned": "{name} out of the favourites",
-        "added": "{name} in the menu",
         "addedWithArea": "{name} in the menu, area {area} turned on",
         "areaOn": "Area {area} turned on, for everyone in the book",
         "areaOff": "Area {area} turned off, for everyone in the book",
@@ -353,6 +385,13 @@
     "failed": "Copying does not work here"
   },
   "states": {
+    "vatReady": {
+      "exported": "Posted into {period}. The return is already exported.",
+      "handed_in": "Posted into {period}. The return is already handed in.",
+      "open": "Open"
+    },
+    "priceMissing": "Price missing",
+    "nameMissing": "Name missing",
     "loading": {
       "label": "Loading"
     },
@@ -375,7 +414,9 @@
     },
     "permission": {
       "title": "No access",
-      "body": "You are missing the right needed for this view."
+      "body": "You are missing the right needed for this view.",
+      "inView": "The role does not see this page.",
+      "right": "This needs the “{right}” permission."
     },
     "placeholder": {
       "hint": "This view arrives with Module 1."
@@ -454,23 +495,92 @@
     }
   },
   "errors": {
+    "backup_file_not_removed": "The file could not be deleted, so the entry stays in the list. Close programs that have it open, or allow TILL to delete in this folder, and try again.",
+    "backup_file_not_found": "TILL does not find the file of this backup, so the entry stays in the list. If it is on a drive, plug it in and try again, or remove only the entry under Settings, Backups.",
+    "backup_file_linked": "There is only a link to another folder in this place. TILL deletes nothing there. Move the folder back to its place or remove the link, and try again.",
+    "backup_file_within_reach": "The file can be reached again. Delete the backup once more under Settings, Backups, and the file goes too.",
+    "view_changed_since": "This view has changed in the meantime.",
+    "view_name_taken": "There is already a view with this name. Give one of the two another name, then try again.",
+    "view_too_large": "This view is too large to save. Take out columns or shorten the filters.",
+    "view_unanswered": "TILL got no answer. The list of views shows whether your change was saved, as soon as TILL answers again.",
+    "vat_method_change_undated": "A VAT period is already filed. The change therefore needs the day it counts from. You give it in the VAT settings.",
+    "referenced_code_immutable": "This code is already booked, so its kind, rate and box stay. Use a new code for the new rate.",
+    "tax_code_not_on_form": "The official VAT form has no such box or rate for this kind. Check the kind, the rate and the box.",
+    "tax_code_exists": "This code already stands with another kind, rate or box. Reload the page and check it before you replace it.",
+    "vat_method_change_out_of_order": "The method of today already counts from this day or later. First put the earlier method back («The old entry was wrong»), then choose the day again.",
+    "vat_method_change_filed": "This day lies in a period that is already filed. Choose a later 1 January.",
+    "vat_method_change_not_period_start": "A change counts from a 1 January (Art. 37 para. 4 VAT Act).",
+    "vat_method_correction_needs_start": "Choose from when the right entry counts.",
+    "vat_method_correction_moves_nothing": "This method already stands for this time. There is nothing to correct.",
+    "saldo_grant_filed": "The approval starts in a period that is already filed. Choose a later day.",
+    "saldo_grant_required_on_reentry": "There is no approval for this time. Say from when the flat rate is approved.",
+    "reason_required": "Give a reason.",
+    "vat_method_change_needs_day": "VAT is already booked. The change therefore needs the day it counts from, or the reason why the old entry was wrong. You give either in the VAT settings.",
+    "vat_method_without_registration": "A VAT method and «not VAT-liable» do not go together. Decide in the VAT settings which one is right.",
+    "preview_one_company": "This view shows one company. What spans several companies is not part of it.",
+    "preview_read_only": "You are only looking: nothing changes in the view of a role.",
+    "preview_off": "The view as a role is switched off in this company.",
+    "containers_not_out": "This customer does not have that many containers any more. Check how many are still out and whether a draft already takes some back.",
+    "containers_not_out_then": "Not that many containers were out on that day, or on a day since. Take a later day or fewer containers.",
+    "deposit_written_off": "The customer has not paid all of this deposit: part of the invoice is written off as a loss. Pay back only what was paid, or reverse the loss first.",
+    "nothing_to_credit": "There is nothing to credit here: every deposit on this invoice was kept. Take a kept deposit back first.",
+    "container_not_at_till": "You cannot sell a container with a deposit at the till. Sell it on an invoice, without VAT on that line.",
+    "deposit_line_invalid": "This deposit line does not work as it is. A deposit is for whole containers, in the currency of your books, with a price, without a discount and without VAT.",
+    "container_has_tax": "There is no VAT on a deposit. Take the VAT code off the item first.",
+    "containers_missing": "This invoice lacks the containers for its goods. Put them on the draft, then issue it.",
+    "containers_on_order": "These containers are on the order and cannot be added from here. Invoice them from the order.",
+    "containers_kept": "A deposit on this invoice was kept. Take it back first, then cancel the invoice.",
+    "containers_still_out": "Customers still have some of these containers. It stays a container until all of them came back or were kept.",
+    "goods_came_back": "Some of these goods came back into the store. Change the quantity or remove the line.",
+    "goods_released": "The goods of this line are free again. Remove the line and bill the goods anew.",
+    "billed_again": "Time or goods of this credit note were billed again meanwhile. Take them off the new invoice first.",
+    "changed_since_credit": "Time or goods of this credit note are no longer what was billed. Put them back as they were, or leave the credit note standing.",
+    "second_person_needed": "Nothing is cancelled yet. Another person with the right to cancel has to approve it. The request is with the proposals.",
+    "no_second_person": "Nothing is cancelled. Another person would have to approve it, but nobody else has the right to cancel. Give it to somebody or switch the approval off in the settings.",
+    "later_run_booked": "Nothing was booked, because a later valuation already stands. Reverse the ones booked last first, in this order: {runs}.",
+    "later_run_locked": "Nothing was booked. A later valuation stands in a locked month and cannot be reversed there: {runs}. Value the next open month, the difference is booked there. Or unlock that month first.",
+    "old_write_downs_open": "Write-downs from an older version are still open for this day. Confirm first what the items are worth at most. Your agent shows you the old values and records your answer.",
+    "takeover_changed": "Something changed in the meantime. Look at the items once more, then confirm.",
+    "nothing_to_take_over": "There is nothing to confirm for this item on this day.",
+    "quantity_needs_place": "A quantity always belongs to a place or a lot. Say where these units are.",
     "report_this": "Report this error",
     "invalid_input": "An input was invalid. Please check the fields and try again.",
-    "account_in_use": "This bank account is in use, so this change is refused: an opening balance is posted on it, or a payment batch that is still a draft or generated (not yet paid) names its IBAN. If the IBAN really changed, discard that batch or mark it paid first. Nothing was changed.",
+    "account_in_use": "This bank account is in use, so this change is refused: a booking or an opening balance stands on it, or a payment batch that is still a draft or generated (not yet paid) names its IBAN. If the IBAN really changed, discard that batch or mark it paid first. Nothing was changed.",
     "creditor_name_missing": "A vendor has no name, and a payment file cannot name its creditor by an internal ID. Give the vendor a name under Contacts. If the bill is already in a draft payment batch, discard that draft first, then batch the bill again. Nothing was changed.",
+    "vat_filed": "The VAT return for this period is filed. The entry on account {number} concerns VAT, so nothing was posted.",
+    "vat_outside_duty": "On {day} the company is not registered for VAT: it may neither show nor deduct VAT. Choose “No VAT”. If the supply was earlier, its date counts.",
+    "vat_return_ready": "The VAT return {period} is ready. This entry would change it, so nothing was posted. Whether TILL posts in that case is a setting under VAT.",
+    "reductions_line_needed": "TILL cannot tell how the filed return shows credit notes, cash discounts and losses: the last recorded export and the setting say different things. Look at the file and choose. Nothing was locked.",
     "workspace_not_found": "The selected workspace could not be found.",
     "workspace_archived": "This ledger is archived and read-only. Nothing was changed. It can be reactivated from the workspace roster.",
     "unknown_action": "The application does not know this action.",
+    "own_fields_missing": "A required field of your own is empty. Nothing was changed.",
     "permission_denied": "You are missing the right needed for this action. Nothing was changed.",
     "forbidden": "Your role is not allowed to perform this action. Nothing was changed.",
     "unexpected_error": "Something went wrong inside TILL itself. Nothing was changed. Try again, and report it if it keeps happening.",
     "unexpected_error_partial": "Something went wrong inside TILL itself after it had saved part of this action. The rest was not saved. Check the result, and report it if it keeps happening.",
+    "vorschlag_stale": "Changed since the proposal, can no longer be approved",
+    "value_changed": "This was changed in the meantime, and nothing was saved. Look at how it stands now, then decide again.",
+    "refund_needs_reason": "This payment is more than the customer has with you, and the proposal gives no reason. Reject it and have it made again with one.",
+    "duplicate_reason_required": "{earlier} The proposal gives no reason why both are right. Reject it, or have it made again with one.",
+    "duplicate_payments_changed": "{earlier} The reason in the proposal does not cover all of them. Reject it, or have it made again with a new reason.",
+    "stale_draft": "The draft is out of date. Calculate it again.",
+    "run_discarded": "This draft was discarded and can no longer be booked. Calculate the valuation again.",
+    "several_stock_accounts": "This book has or had several inventory accounts. TILL cannot tell for certain which amount belongs to the stock, and books no stock valuation. For now, book the stock change by hand against 4200, only on an account that really holds goods. Nothing was booked.",
+    "stock_account_person_only": "Change the inventory account by hand under Settings, \"Inventory account\".",
+    "stock_entries_open": "Entries made by hand stand on the inventory account, and nobody has said yet what they are. Calculate the valuation again under Stock, Valuation: there you say for each entry whether it belongs to the stock value. Nothing was booked.",
+    "not_a_hand_entry": "TILL made this entry itself, so it always counts as stock value. Name only entries someone made by hand. Nothing was changed.",
+    "vorschlag_no_pin": "This proposal is older than a check TILL now makes. Have it proposed again.",
     "store_busy": "The ledger was busy and could not take this. Nothing was changed. Try again in a moment.",
     "store_busy_partial": "The ledger was busy after TILL had already saved part of this action. The rest was not saved. Check the result before you try again.",
     "schema_newer_than_runtime": "That database was written by a newer TILL. Update TILL, then try again. The file was not changed.",
     "schema_newer_than_runtime_partial": "A newer TILL changed this database while the action ran. This TILL had saved part of the action by then, but not the rest. Update TILL, then check the result before you try again.",
     "schema_newer_than_runtime_saved": "This action is saved. Right after that, a newer TILL updated the database, so what you see here may be out of date. Update TILL before you go on. Do not repeat the action, or it will be saved twice.",
+    "unsure": "No answer. Whether it was stored is open.",
+    "read_again": "No answer. The page has been read again and shows what holds.",
     "transport_error": "TILL could not reach the ledger service. Nothing was changed. Check that it is running and try again.",
+    "in_payment_run": "A bill concerned is in a payment run. Take it out or discard the run first.",
+    "already_released": "This set-off was already taken back.",
     "payment_refunded": "Part of this payment was refunded to the contact. Reverse the refund first (take the refund line back under Bank), then this payment.",
     "open_guthaben": "This contact still has an unapplied payment (a Guthaben). Apply or refund it first, then anonymise the contact. Nothing was changed.",
     "open_anzahlung": "A bank line is still booked to this contact as an advance payment (Anzahlung). Reclassify or take it back first, or state the reason to anonymise anyway. Nothing was changed.",
@@ -478,7 +588,7 @@
     "fallback": "The action could not be completed. Please try again or check your input.",
     "open_documents": "This contact still has open documents. Settle or cancel them first.",
     "self_merge": "A contact cannot be merged into itself.",
-    "invalid_scope": "Scope must reference this contact's own records.",
+    "invalid_scope": "Access can only cover this contact's own documents and projects.",
     "grant_denied": "This link is no longer valid.",
     "expiry_in_past": "The expiry date must be in the future.",
     "contact_not_found": "This contact was not found.",
@@ -487,9 +597,15 @@
     "target_merged": "That target contact has itself been merged away. Pick the surviving contact.",
     "already_merged": "This contact has already been merged.",
     "too_many_tags": "Too many tags on this contact. At most 50 are allowed.",
+    "price_change_needs_approval": "This gives a customer other prices, and a second person checks price changes. Give the customer a price list of their own, or switch the check off in the settings for this change. Nothing was changed.",
     "tag_too_long": "That tag is too long. At most 40 characters are allowed.",
     "invalid_country": "The country is the two-letter code a QR-bill needs, for example CH. Nothing was changed.",
     "field_too_long": "A field is longer than a QR-bill allows. Please shorten it. Nothing was changed.",
+    "invalid_postcode": "A postcode in Switzerland and Liechtenstein has four digits. Nothing was changed.",
+    "invalid_uid": "A UID reads CHE-000.000.000. Nothing was changed.",
+    "invalid_mwst_no": "A VAT number reads CHE-000.000.000 MWST. Nothing was changed.",
+    "invalid_vat_number": "A VAT number reads CHE-000.000.000 MWST. Nothing was changed.",
+    "uid_check_digit": "The last digit of the number does not fit the first eight: a digit is wrong or swapped. Nothing was changed.",
     "iban_not_ch_li": "A QR-bill needs an IBAN starting with CH or LI. Nothing was changed.",
     "occurred_in_future": "An activity cannot be dated in the future.",
     "invalid_activity_kind": "That activity type is not recognised.",
@@ -497,7 +613,18 @@
     "invalid_import_row": "A row has a currency TILL does not know or payment terms outside 0 to 365 days. Nothing was imported.",
     "contact_merged": "This contact was merged into another one. Create the document for the contact it was merged into.",
     "contact_archived": "This contact is archived. Give a reason to create the document anyway.",
-    "read_fallback": "The data could not be loaded. Try again."
+    "contact_erased": "This contact is anonymised, so nothing new can be made for it. Create a new contact.",
+    "customer_blocked": "This customer is blocked. Nothing was changed.",
+    "customer_inactive": "This customer is no longer active. Nothing was changed.",
+    "customer_paused": "This customer is paused at the moment. Nothing was changed.",
+    "customer_late": "This customer has overdue invoices. Nothing was changed.",
+    "customer_over_limit": "This takes the customer over their credit limit. Nothing was changed.",
+    "block_reason_required": "A block needs a reason.",
+    "limit_request_waiting": "A requested credit limit is waiting for this customer. Someone decides on it first.",
+    "limit_request_decided": "This credit limit has already been decided.",
+    "read_fallback": "The data could not be loaded. Try again.",
+    "idempotency_key_conflict": "TILL has already received this save once, with other details. Nothing was saved now. First check what is already there.",
+    "agent_powers_to_decide": "Nothing was restored: the company of the backup asks each time whether the agent gets its rights back. In its settings, under “Agent rights after a restore”, choose “Switched off” or “As in the backup”."
   },
   "shell": {
     "skipToContent": "Skip to content",
@@ -524,6 +651,24 @@
       "label": "Environment: {face}, {name}. {egress}",
       "labelNoFace": "Environment: {name}. {egress}",
       "labelLocal": "{egress}. Environment and view"
+    },
+    "kept": {
+      "unanswered": "Already saved?",
+      "ask": "What now?",
+      "hint": "This entry may already be saved. Check the list before you go on. If it is another one, choose “New entry”.",
+      "asNew": "New entry",
+      "asNewContext": "What you typed stays",
+      "discard": "Discard what you typed",
+      "undo": "Undo",
+      "context": "Starts with an empty form",
+      "contextRecord": "Shows what is saved again",
+      "notSaved": "Not saved",
+      "erased": "The contact was anonymised. Your change was not kept.",
+      "gone": "Not in the list",
+      "itemGone": "Item not in the list",
+      "changedMeanwhile": "Changed in the meantime: {value}",
+      "emptiedMeanwhile": "Emptied in the meantime",
+      "take": "Take this"
     }
   },
   "shortcut": {
@@ -538,7 +683,7 @@
     }
   },
   "palette": {
-    "aria": "Search screens, records and actions",
+    "aria": "Search pages, contacts, documents and actions",
     "legend": "Enter to act, Esc to close",
     "resultCount": "Results: {count}",
     "trigger": "Search",
@@ -549,7 +694,7 @@
       "actions": "Actions",
       "actionsHere": "Actions here",
       "settings": "Settings",
-      "records": "Records",
+      "records": "Matches",
       "concepts": "Terms"
     },
     "kind": {
@@ -558,6 +703,7 @@
     },
     "openItemsOf": "Open items of {name}: {total}",
     "empty": "Nothing here you can open or run.",
+    "searchFailed": "The search failed.",
     "searchAll": "Search all data",
     "showAll": "All results",
     "overflow": "{count} more in search",
@@ -573,7 +719,9 @@
     "askKind": "ask",
     "askSection": "Ask the agent",
     "askNoRuntime": "No local agent runtime is configured.",
-    "askFailed": "The agent could not answer just now."
+    "askFailed": "The agent could not answer just now.",
+    "askNeedsQuestion": "I do not understand that question. Ask for example “revenue last year” or “open invoices as of today”.",
+    "askNeedsDates": "VAT needs a period. Open the VAT return for it."
   },
   "provenance": {
     "byAgent": "Recorded by the agent",
@@ -699,6 +847,8 @@
       "reverse_entry": "Reverse entry",
       "issue_invoice": "Issue invoice",
       "issue_credit_note": "Issue credit note",
+      "ic_document_send": "Hand invoice to partner company",
+      "ic_document_reject": "Send invoice back to partner company",
       "send_invoice": "Send invoice",
       "propose_dunning_run": "Propose reminder run",
       "issue_dunning_run": "Issue reminder run",
@@ -706,9 +856,16 @@
       "send_dunning_run": "Send reminder run",
       "record_payment": "Record payment",
       "allocate_payment": "Allocate payment",
+      "release_payment_allocation": "Take payment off invoice",
       "reverse_payment": "Reverse payment",
       "vat_mark_filed": "Mark VAT as filed",
       "vat_due_extend": "Record a VAT filing extension",
+      "vat_filing_rhythm_set": "Set how often VAT is filed",
+      "vat_box_add": "Enter an amount in the VAT return",
+      "vat_box_remove": "Take an entered VAT amount out",
+      "state_reversal_method": "State the VAT day of a reversal between two methods",
+      "vat_mark_paid": "Mark a VAT period as paid",
+      "vat_no_code_state": "Record that a cost has no VAT",
       "checklist_item_complete": "Complete checklist item",
       "define_field": "Create field",
       "install_plugin": "Install plugin",
@@ -744,9 +901,12 @@
       "asset_dispose": "Book asset disposal",
       "asset_import": "Import assets",
       "asset_capitalise_from_bill": "Capitalise a bill line as an asset",
+      "asset_cost_center_shares_set": "Set the cost centres of an asset",
+      "asset_plan_set": "Record, change or drop a planned purchase",
       "asset_extra_depreciation": "Book extra depreciation",
       "asset_method_change": "Change the depreciation method",
       "asset_private_share_post": "Book the private share",
+      "asset_reduce_cost": "Book a supplier refund on an asset",
       "asset_split": "Split an asset",
       "asset_private_share_reverse": "Reverse the private share",
       "asset_transaction_reverse": "Reverse asset booking",
@@ -763,19 +923,108 @@
       "import_open_items": "Import open items",
       "book_bank_line": "Book a bank line",
       "ignore_bank_line": "Ignore a bank line",
+      "answer_bank_line_payout": "Answer whether a bank line is a payout",
       "set_bank_standard": "Set a bank standard",
       "clear_bank_standard": "Remove a bank standard",
-      "reopen_bank_line": "Reverse and reopen a bank line"
+      "reopen_bank_line": "Reverse and reopen a bank line",
+      "item_site_set": "Set item warehouse data",
+      "item_copy_to_sites": "Copy item to warehouses"
     }
   },
   "fileDrop": {
     "choose": "Choose file",
     "chooseMany": "Choose files",
     "prompt": "Drop a file here",
-    "promptMany": "Drop files here"
+    "promptMany": "Drop files here",
+    "oneTaken": "Only one file at a time here. Taken: {name}",
+    "wrongType": "This format does not work here: {names}"
   },
   "dataTable": {
-    "actions": "Actions"
+    "edit": {
+      "unknown": "TILL got no answer and does not know whether {column} ({name}) was changed. Load the list again and check the value.",
+      "storedUnread": "{column} changed ({name}). The list could not be read again after that.",
+      "backUnread": "{column} taken back ({name}). The list could not be read again after that.",
+      "refused": "{column} not changed ({name}): {why}",
+      "changedMeanwhile": "Another value stands here since a moment ago: {value}. Nothing was changed.",
+      "closedSince": "{column} ({name}) can no longer be taken back: the entry is closed or no longer in the list.",
+      "label": "Change {column}, {name}: {value}",
+      "stored": "{column} changed ({name})",
+      "none": "None",
+      "needed": "This field cannot be empty.",
+      "unreadable": "“{typed}” cannot be read here.",
+      "tooEarly": "The day is too early.",
+      "changedSince": "{column} ({name}) was changed again since. It stays as it is now."
+    },
+    "addColumn": "Show a column",
+    "views": {
+      "label": "View",
+      "labelOf": "View: {list}",
+      "standard": "Standard",
+      "changed": "changed",
+      "name": "Name of the new view",
+      "keep": "Keep",
+      "empty": "Give the view a name.",
+      "taken": "This name is taken.",
+      "newName": "New name for {name}",
+      "acts": "Actions for {name}",
+      "rename": "Rename",
+      "forAll": "Share with everyone",
+      "onlyMe": "Only for me",
+      "first": "Open first for everyone",
+      "notFirst": "No longer open first",
+      "isFirst": "opens first",
+      "shared": "shared",
+      "remove": "Delete",
+      "removed": "{name} deleted",
+      "restore": "Bring back",
+      "restoreNamed": "Bring “{name}” back",
+      "take": "Take into the view",
+      "takeAll": "Take over for everyone",
+      "drop": "Take the change back",
+      "undo": "Take back the last change",
+      "not_owner": "This view belongs to someone else. Keep what you see under a name of your own.",
+      "not_found": "This view does not exist any more. Keep what you see under a new name.",
+      "names": "Views",
+      "new": "New view",
+      "newDefault": "My view",
+      "copy": "Copy",
+      "more": "{n} more",
+      "moreNames": "{n} more views",
+      "ofTill": "From TILL",
+      "ofMine": "Mine",
+      "ofCompany": "Shared",
+      "firstShort": "first",
+      "idle": "Filter not applied",
+      "idleWhy": "This view filters a column that is not shown here, so you also see the rows the filter would hide."
+    },
+    "actions": "Actions",
+    "resize": "Column width: {column}",
+    "resetWidths": "Reset column widths",
+    "resetColumns": "Reset columns",
+    "columns": "Columns",
+    "columnsOf": "Columns: {list}",
+    "noRoom": "No room",
+    "pinColumn": "Always show: {column}",
+    "pinHint": "Stays when there is little room",
+    "pinLocked": "Always stays",
+    "roomless": "{count} columns without room: {columns}",
+    "roomlessOne": "1 column without room: {columns}",
+    "moveColumn": "Move column: {column}",
+    "total": "Total",
+    "totalOf": "Total, {shown} of {total}",
+    "totalPart": "Total of the first {loaded}, more are missing",
+    "totalPartOf": "Total of the first {loaded} of {total}",
+    "totalOfLoaded": "Total, {shown} of {loaded} loaded",
+    "picked": "{count} selected",
+    "pickedClosed": "{count} selected in closed groups",
+    "cut": "The first {shown}, more are missing",
+    "cutOf": "The first {shown} of {total}",
+    "cutNone": "Not every row could be read",
+    "readRest": "Load the rest",
+    "unread": "Not read: {columns}",
+    "readAgain": "Read again",
+    "yes": "Yes",
+    "no": "No"
   },
   "seat": {
     "studio": "Studio on this machine",
@@ -830,6 +1079,7 @@
     "loading": "Loading {name}.",
     "alt": "Receipt {name}",
     "openTab": "Open in a new tab",
+    "next": "Next receipt",
     "download": "Download",
     "fallbackPdf": "This device shows only the first page here. Open the receipt in a new tab or download it.",
     "fallbackType": "There is no preview for this file type.",
@@ -861,6 +1111,10 @@
     },
     "unshowable": "A field cannot be shown exactly as it is stored (hidden characters or an invalid amount). Correct it in the Belegeingang, then confirm."
   },
+  "undoToast": {
+    "undo": "Undo",
+    "undone": "Taken back: {what}"
+  },
   "calm": {
     "hints": "{count} notes",
     "hintsOne": "1 note",
@@ -869,8 +1123,26 @@
     "filterRemove": "Remove",
     "filterChange": "Change {facet}",
     "settingResetContext": "Default: {value}",
+    "settingReset": "Reset to default",
     "rowOpen": "Expand",
     "rowClose": "Collapse"
+  },
+  "terms": {
+    "immediate": "at once",
+    "dueFrom": "Due for an invoice of {date}",
+    "typeANumber": "Type a number from 0 to 365",
+    "aNumber": "Type a number, for example 45",
+    "one": {
+      "days": "{days} day",
+      "month_end_days": "{days} day from the month end",
+      "days_month_end": "{days} day, then the month end"
+    },
+    "monthEnd": "end of the month",
+    "words": {
+      "days": "{days} days",
+      "month_end_days": "{days} days from the month end",
+      "days_month_end": "{days} days, then the month end"
+    }
   },
   "date": {
     "placeholder": {
@@ -879,6 +1151,8 @@
       "us": "MM/DD/YYYY"
     },
     "unreadable": "Date as {format}",
+    "from": "Not before {date}",
+    "until": "Not after {date}",
     "calendar": {
       "label": "Calendar",
       "prev": "Previous month",
@@ -923,7 +1197,7 @@
       "copyAgent": "Copy the sentence for your agent",
       "later": "Later",
       "skip": "Skip this version",
-      "sends": "Asks npm for the newest version of TILL, once a day or as often as you set. npm sees your IP address and that TILL runs, nothing else. Your books stay on your device.",
+      "sends": "Asks npm for the newest version of TILL and for warnings about versions with an error, once a day or as often as you set. npm sees your IP address and that TILL runs, nothing else. Your books stay on your device.",
       "sendsName": "What is sent?",
       "checking": "Looking for versions",
       "checkingLong": "Looking for new versions",
@@ -959,6 +1233,87 @@
         "header": "In the page header",
         "bottom_right": "Bottom right",
         "bottom_center": "Bottom centre"
+      }
+    },
+    "warning": {
+      "name": "Warning",
+      "title": "Error in {version}",
+      "titleSecurity": "Security hole in {version}",
+      "sign": "Version {version}: known error",
+      "signAfter": "Version {version}",
+      "row": "{title}: {words}",
+      "lead": {
+        "maybe": "maybe affected",
+        "yes": "affected",
+        "security": "Your figures are right",
+        "installsToday": "{words}, {version} installs itself today at {time}",
+        "installsOn": "{words}, {version} installs itself on {day} at {time}",
+        "installsSoon": "{words}, {version} installs itself",
+        "installsNextStart": "{words}, {version} installs itself at the next start",
+        "fixes": "{words}, {version} repairs it",
+        "follows": "{words}, a repair follows"
+      },
+      "now": "Now",
+      "update": "Update",
+      "updateTo": "Update to {version}",
+      "installNow": "Install now",
+      "installing": "Installing {version}",
+      "cancel": "Cancel",
+      "selfToday": "Installs itself today at {time}",
+      "selfOn": "Installs itself on {day} at {time}",
+      "selfSoon": "Installs itself",
+      "selfNextStart": "Installs itself at the next start",
+      "hide": "Hide, stays at the sign in the menu",
+      "close": "Close",
+      "touchSum": "{hit}, {sum} in all",
+      "todo": {
+        "fixes": "{version} repairs the error.",
+        "closes": "{version} closes the hole.",
+        "maybeFixes": "TILL cannot tell this by itself. {version} repairs the error.",
+        "wait": "The repair is being worked on.",
+        "maybeWait": "TILL cannot tell this by itself. The repair is being worked on."
+      },
+      "more": "More about this",
+      "forAgent": "For your own agent",
+      "prompt": "Read the warning about {version} in TILL. Check whether my figures are affected, and propose the next steps. Change nothing without my yes.",
+      "copy": "Copy",
+      "github": "Report on GitHub",
+      "fixedWith": "Repaired with {version}",
+      "nothingToDo": "Nothing left to do",
+      "holeClosed": "Hole closed",
+      "holeClosedDone": "Hole closed, nothing left to do",
+      "noLonger": "No longer affected",
+      "notHere": "Not affected here",
+      "noneKnown": "No known error in this version",
+      "searchOff": "TILL does not look for new versions. So no warnings arrive either.",
+      "mailRow": "Get an e-mail about errors",
+      "page": {
+        "what": "What is wrong",
+        "me": "Does it touch me",
+        "todo": "What to do"
+      },
+      "agent": "Agent",
+      "agentAsk": "What about the error in {version}?",
+      "agentAskSecurity": "What about the security problem in {version}?",
+      "agentFixes": "{version} repairs it.",
+      "settings": {
+        "title": "Versions",
+        "install": "Install repairs by itself",
+        "installHint": "Only small versions that repair errors or holes. TILL restarts once for it, when nobody is working.",
+        "installValue": {
+          "quiet": "At a quiet moment",
+          "next_start": "At the next start",
+          "off": "Never"
+        },
+        "show": "Show warnings",
+        "showHint": "Only for wrong figures, data at risk or a security hole.",
+        "click": "A click on the warning",
+        "clickValue": {
+          "under": "Opens under it",
+          "page": "Its own page",
+          "agent": "Agent"
+        },
+        "reason": "Settings of the versions"
       }
     }
   },
@@ -1049,5 +1404,360 @@
     "empty": "No rows",
     "clearFilters": "Clear the filters",
     "hiddenSelected": "{count} selected, hidden"
+  },
+  "arrange": {
+    "undo": "Undo",
+    "close": "Close",
+    "undone": "Undone",
+    "refused": "Not saved. The last saved arrangement applies again.",
+    "reset": "Back to the start",
+    "box": {
+      "menu": "Size and place: {name}",
+      "menuTip": "Size and place. Alt and arrows move, with Shift they size.",
+      "wider": "Wider",
+      "narrower": "Narrower",
+      "more": "Show more",
+      "less": "Show less",
+      "asStart": "As at the start",
+      "up": "Move up",
+      "down": "Move down",
+      "hide": "Hide",
+      "open": "Open {name}",
+      "size": "Make {name} larger or smaller",
+      "sizeTip": "Drag, or arrow keys",
+      "columns": "{count} of 12 columns"
+    },
+    "tabs": {
+      "menu": "Arrange tabs"
+    },
+    "fields": {
+      "title": "Fields",
+      "search": "Search fields",
+      "first": "On the first page",
+      "cards": "Cards",
+      "found": "Found",
+      "none": "Nothing found",
+      "cut": "{shown} of {count}: keep typing",
+      "moved": "Saved"
+    },
+    "views": {
+      "label": "View",
+      "standard": "Standard",
+      "changed": "changed",
+      "name": "Name of the new view",
+      "keep": "Keep",
+      "remove": "Remove {name}",
+      "removeTip": "The view, not the data",
+      "full": "No more than {count} views. Remove one first."
+    }
+  },
+  "priceStairs": {
+    "losers": "Not counted",
+    "more": "{count} more",
+    "less": "Less"
+  },
+  "agentPanel": {
+    "title": "Agent",
+    "sees": "What the agent sees",
+    "drop": "Leave out {what}",
+    "ask": "Question",
+    "send": "Ask",
+    "askAgent": "Ask the agent",
+    "talk": "Answers",
+    "asked": "Questions",
+    "wait": "TILL is looking …",
+    "marks": "{count} marked",
+    "q": {
+      "page": "What does this page show?",
+      "term": "What does «{term}» mean?",
+      "more": "What else is there to know here?"
+    },
+    "noAgent": "No agent connected. TILL answers by itself.",
+    "waits": "Waits until an agent is connected.",
+    "connect": "Connect an agent",
+    "discard": "Discard",
+    "opened": "Opened in your agent app. Press Enter there.",
+    "openIn": "Open in the agent",
+    "copy": "Copy question",
+    "copied": "Copied",
+    "copiedOnly": "Question copied. Paste it into your agent.",
+    "noCopy": "Copying does not work here.",
+    "hand": {
+      "page": "I am in TILL on the page «{page}».",
+      "record": "Open: {record}.",
+      "marks": "In the table: {marks}."
+    },
+    "explain": {
+      "agentRecord": "Does this history count for an audit?",
+      "agentConnect": "How do I connect my agent?",
+      "agentConfig": "Where does the client configuration go?",
+      "looseMoney": "What are payments without an invoice?",
+      "noticeChannels": "Where do I set what reaches me?",
+      "noticeCloud": "When do e-mail and push arrive?",
+      "bankAuto": "When does TILL fetch from the bank?",
+      "bankByHand": "Does it work without a bank channel?",
+      "bankConsent": "Where do I give bLink my consent?",
+      "settlementFeed": "What is a settlement feed?",
+      "draftSend": "Does TILL send this draft?",
+      "mailApps": "Which mail apps can I connect?",
+      "mailPassword": "Does TILL need my mail password?",
+      "textVariables": "How do I insert a variable?",
+      "textPreview": "What does the preview show?",
+      "writingStyle": "Does TILL store my messages?",
+      "writingModel": "How often does TILL download a model?",
+      "templateLogo": "Which logo can I use?",
+      "templateColumns": "Which columns can I hide?",
+      "dunningPurpose": "What do I do in dunning?",
+      "dunningLevels": "Are three reminder levels required?",
+      "dunningInterval": "What does the minimum interval do?",
+      "dunningDeadline": "Which deadline does the reminder give?",
+      "terms": "Where does the payment term come from?",
+      "payReference": "Where does the payment reference come from?",
+      "qrPart": "When is there a QR payment part?",
+      "reference": "What kind of reference is this?",
+      "openMeans": "What counts as «Open»?",
+      "expectedMeans": "What does «not foreseeable» mean?",
+      "vatRate": "Why 8.1% VAT?",
+      "lateInterest": "Why 5% late interest?",
+      "ageing": "Does the split by age change the amounts?",
+      "recurring": "How are recurring invoices made?",
+      "paymentMatch": "How do I find the items for a payment?",
+      "paymentReference": "What do I enter as the reference?",
+      "bankBalance": "How recent is the balance «At the bank»?",
+      "receiptDate": "Can I change the receipt date later?",
+      "newLot": "Where do I get the lot number?",
+      "returnedSerial": "Why is a serial number missing from the list?",
+      "newSerial": "How many pieces does a serial number stand for?",
+      "supplierMinimum": "What does the minimum order value do?",
+      "importVat": "Does import VAT belong in the stock value?",
+      "varianceAccount": "What is the variance account for?",
+      "netRealisable": "When does the net realisable value count?",
+      "methodReason": "When is a reason needed?",
+      "movementSign": "When do I enter a minus?",
+      "manySerials": "How do I enter several serial numbers?",
+      "reasonCode": "Where do I set that a note is required?",
+      "qrText": "How do I take over the QR code of a bill?",
+      "projectRate": "Do I need a rate of my own?",
+      "triggerValue": "How do I insert a value from the trigger?",
+      "depreciationPreview": "Does TILL post depreciation here?",
+      "depreciationMethods": "How do I hide a method?",
+      "assetReports": "Which asset reports are there?",
+      "wagePayment": "Does TILL pay the wages itself?",
+      "wageFile": "What does a payroll file look like?",
+      "trialTotals": "Why must the totals add up to 0.00?",
+      "balanceOrder": "How is the balance sheet structured?",
+      "incomeOrder": "How do I read the income statement?",
+      "outsideChart": "Why do some accounts have no class?",
+      "vatMethodChange": "When can I change the method?",
+      "vatEffective": "What does the effective method mean?",
+      "vatNetRate": "What does the net tax rate method mean?",
+      "vatTimingChange": "When can I change the accounting basis?",
+      "vatAgreed": "When is VAT due on the agreed basis?",
+      "vatReceived": "When is VAT due on the received basis?",
+      "vatRhythm": "How often do I file VAT?",
+      "legalForm": "Where does the legal form come from?",
+      "newCompany": "What happens to my other workspaces?",
+      "companyIban": "QR-IBAN or ordinary IBAN?",
+      "ebillSignUp": "How do I sign up for eBill?",
+      "backNumbers": "Which numbers apply after restoring?",
+      "shopNumbers": "What happens when a sale carries an invoice number?",
+      "leaveHosting": "Can I take my books with me?",
+      "managedOffer": "Does this installation connect to the cloud?",
+      "managedWhen": "When will the managed instance be available?",
+      "hostingLocal": "What does «Local» mean?",
+      "hostingSelf": "What do I need to host TILL myself?",
+      "hostingManaged": "What does «Managed» mean?",
+      "epoch": "What is the epoch?",
+      "oneLedger": "Can several people work in the same book?",
+      "otherMachine": "Does TILL check the steps on the other machine?",
+      "diagnostics": "What does diagnostics record?",
+      "diagnosticsCap": "How many errors does TILL keep?",
+      "sentReports": "Does TILL know whether my report was sent?",
+      "ownSetting": "Where do I change a customised setting?",
+      "filterSigns": "Which signs can I use in a filter?",
+      "openItemsDifference": "What does the difference from the ledger mean?",
+      "billsDifference": "What does the difference from account 2000 mean?",
+      "vatStep": "What does this step of the return mean?",
+      "vatRunning": "When can I mark the period as filed?",
+      "vatRecon": "What does the reconciliation of the VAT accounts mean?",
+      "vatFiled": "What does it mean that the period is locked?",
+      "reportTies": "Does it add up?",
+      "closingEntry": "Is the closing entry included?",
+      "ledgerSide": "How do I read the balance of the account?",
+      "ledgerPriorYears": "Is anything from earlier years missing?",
+      "expenseRing": "How are the largest expenses worked out?",
+      "moreTiles": "Why do I not see all tiles?",
+      "scheduler": "Do recurring tasks run by themselves?",
+      "syncDial": "What does «Publish ledger stream» mean?",
+      "offlineProof": "What does the offline proof cover?",
+      "agentSeat": "What may an invited agent do?",
+      "goodsWithoutCost": "Are goods missing from the costs?",
+      "costUnattributed": "Why are some costs zero?",
+      "costRateMissing": "Which rate does TILL use for the hours?",
+      "feedPath": "What do I enter as the path?",
+      "tradeIn": "How does TILL post a trade-in?",
+      "assetInputTax": "What does the input tax code do for an asset?",
+      "overReceipt": "What happens to an over-delivery?",
+      "runBeforeSkonto": "Is the total before or after the cash discount?",
+      "turnoverDays": "Why does a day count from one source only?",
+      "turnoverPair": "Why does TILL ask what kind of sales these are?",
+      "turnoverInvoice": "Is there new turnover when the sale pays an invoice?",
+      "turnoverWaits": "Why are these payments waiting?"
+    },
+    "say": {
+      "terms": "From the customer. Without a term of their own, the company’s standard term applies.",
+      "open": "The invoice amount less posted payments. A credit counts only once it is allocated.",
+      "expected": "TILL knows no payment of this customer yet from which it could read their usual time. Or the invoice has been open longer than any payment so far.",
+      "vatRate": "Standard rate since 01.01.2024 (Swiss VAT Act Art. 25).",
+      "lateInterest": "By law 5% per year (Swiss Code of Obligations Art. 104), more if the contract says so.",
+      "invoicePage": "An issued invoice with its lines, payments and reminders. What is issued is never overwritten.",
+      "documentPage": "A document with its customer, lines and total. A draft can be changed, what is issued is never overwritten.",
+      "filterSigns": "The funnel in a column head opens a field. These signs work in it. TILL compares amounts there by size, without their sign.",
+      "filterSignsSigned": "The funnel in a column head opens a field. These signs work in it. TILL compares amounts there with their sign.",
+      "filterSignsList": "!x: without x\n>  <  >=  <=: larger, smaller\na..b: from to\n*: any characters\na, b: one of them\n=  !=: empty, not empty\n+  -: in, out\nUSD: currency\n31.12.2026: day\n12.2026: month",
+      "openItemsDifference": "The list counts the open invoices and credits, account 1100 the postings. Both should be the same."
+    }
+  },
+  "agentRights": {
+    "title": "Agent rights",
+    "right": "Right",
+    "may": "What it may do",
+    "on": "On",
+    "off": "Off",
+    "never": "never comes along",
+    "oneByOne": "one at a time",
+    "busy": "Switching on",
+    "add": "Add a right",
+    "notInBackup": "not in the backup",
+    "inBackup": "in the backup: {value}",
+    "allow": "Allow {name} again",
+    "allowKind": "{name}, all {count}",
+    "change": "{name}, {value}, change",
+    "upTo": "Books by itself up to",
+    "amount": "Amount",
+    "restoreRule": "Agent rights after a restore",
+    "inCurrency": "{what}, in {currency}",
+    "onOf": "{on} of {all} on",
+    "someOff": "{off} of {all} off",
+    "allowAll": "Allow all",
+    "allowMany": "Allow {count}",
+    "leaveOne": "Leave off",
+    "leaveRest": "Leave the rest off",
+    "leaveAll": "Leave all off",
+    "see": "View rights",
+    "since": "since the restore",
+    "allAllowed": "Agent rights: all allowed",
+    "offCount": {
+      "one": "1 agent right is off",
+      "other": "{count} agent rights are off"
+    },
+    "allowed": {
+      "one": "1 right allowed",
+      "other": "{count} rights allowed"
+    },
+    "stays": {
+      "one": "1 right stays off",
+      "other": "{count} rights stay off"
+    },
+    "allowedRest": {
+      "one": "{allowed}, 1 stays off",
+      "other": "{allowed}, {count} stay off"
+    },
+    "hidden": {
+      "one": "1 more is not shown to you",
+      "other": "{count} more are not shown to you"
+    },
+    "sees": {
+      "one": {
+        "it": "{names} sees it",
+        "them": "{names} sees them"
+      },
+      "other": {
+        "it": "{names} see it",
+        "them": "{names} see them"
+      }
+    },
+    "lock": "You need the right “{right}”.",
+    "holds": {
+      "one": "{names} has it.",
+      "other": "{names} have it."
+    },
+    "moreOffers": {
+      "one": "1 more on its own page",
+      "other": "{count} more on their own pages"
+    },
+    "failed": "The rights could not be loaded.",
+    "again": "Try again",
+    "copy": "Copy message",
+    "kind": {
+      "autobook": {
+        "one": "Booking rule",
+        "other": "Booking rules"
+      },
+      "schedule": {
+        "one": "Standing entry",
+        "other": "Standing entries"
+      },
+      "series": {
+        "one": "Series",
+        "other": "Series"
+      },
+      "dial": {
+        "one": "Acts without asking",
+        "other": "Without asking"
+      },
+      "setting": {
+        "one": "Setting",
+        "other": "Settings"
+      },
+      "automation": {
+        "one": "Automation",
+        "other": "Automations"
+      },
+      "grounding": {
+        "one": "Contact",
+        "other": "Contacts"
+      }
+    },
+    "value": {
+      "autobook": "Books by itself up to {amount}",
+      "schedule": {
+        "month": "Books by itself, monthly",
+        "quarter": "Books by itself, quarterly",
+        "year": "Books by itself, yearly"
+      },
+      "from": "{what} from {day}",
+      "series": "Issues invoices by itself",
+      "dial": "Automatic",
+      "automation": "Runs by itself",
+      "grounding": "Reads entries for drafts"
+    },
+    "way": {
+      "autobook": "Go to the rule",
+      "schedule": "Go to the template",
+      "series": "Go to the series",
+      "automation": "Go to the automation",
+      "grounding": "Go to the contact",
+      "setting": "Go to the setting"
+    },
+    "refused": {
+      "autobook_not_eligible": "The rule has changed.",
+      "rule_not_found": "The rule has changed.",
+      "autobook_off": "Rules do not book by themselves in this company.",
+      "autobook_not_earned": "The rule has to earn this right anew.",
+      "autobook_already_granted": "The rule books by itself already.",
+      "autobook_ceiling_above_earned": "The amount is higher than the rule has earned.",
+      "restored_power_not_open": "Somebody has decided about this already.",
+      "restored_power_on": "The agent has this right already.",
+      "restored_power_changed": "This was changed in the meantime.",
+      "restored_power_unknown": "This right is not part of this list.",
+      "action_not_automatable": "This action only runs with a person.",
+      "agent_power_choices_invalid": "The value no longer fits.",
+      "autobook_no_human_use": "The rule has to earn this right anew.",
+      "invalid_condition": "The rule asks for something this trigger does not have.",
+      "action_input_missing": "The action of the rule is missing inputs.",
+      "same_rule_exists": "This rule exists already."
+    },
+    "allButOne": "{allowed}, “{name}” one at a time"
   }
 }

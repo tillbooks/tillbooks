@@ -54,7 +54,8 @@ interface RegisterRow {
   account_name: string;
 }
 
-function baseCurrency(ctx: WorkspaceContext): string {
+/** The currency the book is kept in: the takings and the counter sale are answered in it on every Kasse. */
+export function bookCurrency(ctx: WorkspaceContext): string {
   const row = ctx.store.db.prepare('SELECT base_currency FROM workspace WHERE id = ?').get(ctx.workspaceId) as
     | { base_currency: string }
     | undefined;
@@ -102,7 +103,7 @@ function implicitDefault(ctx: WorkspaceContext): CashRegister | null {
     implicit: true,
     name: 'Kasse',
     kind: 'till',
-    currency: baseCurrency(ctx),
+    currency: bookCurrency(ctx),
     ledgerAccountId: acc.id,
     ledgerAccountNumber: acc.number,
     ledgerAccountName: acc.name,

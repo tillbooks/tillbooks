@@ -1,0 +1,9 @@
+{
+  "surfaces/Closing/FxStep.tsx#FxStep:rows:1": {
+    "what": "the closing rate of each currency",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "one line per foreign currency with its field to fill in, no list to search"
+  }
+}

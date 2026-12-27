@@ -3,10 +3,35 @@
     "inventoryValuationRuns": "Bewertungsläufe"
   },
   "invRun": {
+    "lower": {
+      "short": "Tieferer Wert",
+      "value": "Tieferer Wert pro Stück",
+      "label": "Tieferer Wert pro Stück für {item}",
+      "writeDown": "Abwertung",
+      "uncosted": "{qty} ohne Einstandspreis",
+      "wrong": "Erfasse einen Betrag in Franken, zum Beispiel 12.50.",
+      "stands": "Für {item} steht schon ein tieferer Wert. Anheben oder aufheben kannst du ihn in der Lagerbewertung."
+    },
+    "change": {
+      "ofWhich": "davon",
+      "onlyNamed": "nicht gebucht",
+      "laterRun": "Am {date} steht schon ein Lauf. Dieser Tag kann danach abweichen, bis er neu bewertet ist.",
+      "reverseFirst": "Zuerst stornieren, in dieser Reihenfolge: {runs}.",
+      "openFirst": "Eine spätere Bewertung steht in einem gesperrten Monat: {runs}.",
+      "ask": {
+        "counts": "Gehört zum Lagerwert",
+        "beside": "Bleibt daneben",
+        "label": "Buchung vom {date} über {amount}",
+        "result": "Zu buchende Anpassung",
+        "calculate": "Mit dieser Antwort berechnen"
+      },
+      "byHand": "Von Hand gebucht"
+    },
     "title": "Bestandesbewertung und Abstimmung",
     "noWorkspace": "Wähle einen Mandanten, um dessen Warenbestand zu bewerten und mit dem Hauptbuch abzustimmen.",
     "newRun": "Neuer Lauf",
     "reverse": "Stornieren",
+    "discard": "Verwerfen",
     "asOf": "Stichtag",
     "period": "Periode",
     "calculate": "Berechnen",
@@ -51,8 +76,6 @@
       "delta": "Differenz",
       "actions": "Aktionen",
       "item": "Artikel",
-      "qty": "Menge",
-      "unitCost": "Stückkosten",
       "value": "Wert",
       "account": "Bestandeskonto",
       "lines": "Zeilen",
@@ -62,10 +85,12 @@
     "status": {
       "draft": "Entwurf",
       "posted": "Gebucht",
-      "reversed": "Storniert"
+      "reversed": "Storniert",
+      "discarded": "Verworfen"
     },
     "reconStatus": {
       "balanced": "Abgestimmt",
+      "open": "Rückfrage offen",
       "drift": "Abweichung",
       "unposted": "Nicht gebucht"
     },
@@ -85,7 +110,7 @@
   "help": {
     "ValuationRuns": {
       "title": "Bestandesbewertung und Abstimmung",
-      "body": "Hier wird das Lager bewertet, in die Bücher gebucht und gegen das Hauptbuch abgestimmt. Ein Lauf: Stichtag wählen, berechnen, die Zeilen und die vorgeschlagene Anpassungsbuchung prüfen, dann buchen oder rückbuchen.\n\nDer Bericht zeigt die massgebende Bewertung zum Stichtag je Sachkonto, direkt aus der Engine gelesen.\n\nDie Abstimmung stellt Nebenbuch und Hauptbuch gegenüber und benennt jede Abweichung. Dieselbe Prüfung läuft beim Periodenabschluss.",
+      "body": "Hier wird das Lager bewertet, in die Bücher gebucht und gegen das Hauptbuch abgestimmt. Ein Lauf: Stichtag wählen, berechnen, die Artikel und die vorgeschlagene Anpassungsbuchung prüfen, dann buchen oder rückbuchen.\n\nLässt sich ein Artikel nur unter seinen Kosten verkaufen, erfasse den tieferen Wert pro Stück: den Verkaufswert abzüglich der noch anfallenden Kosten. Die Abwertung steht daneben, bevor etwas gebucht ist. Mit der Buchung gilt der Wert, bis du ihn in der Lagerbewertung änderst oder aufhebst.\n\nDer Bericht zeigt die Bewertung zum Stichtag je Sachkonto. Die Abstimmung stellt Lager und Hauptbuch gegenüber und benennt jede Abweichung.",
       "concepts": [],
       "docsPath": "introduction"
     }

@@ -20,6 +20,8 @@ import {
   compareVersions,
   entryFor,
   fingerprintOf,
+  isSmallRelease,
+  newestSecurityVersion,
   validateNotes,
 } from '../../dist/core/releases/notes.js';
 import { baselineFor, markSeen, readSeen, seedSeen, whatsNew, writeSeen } from '../../dist/core/releases/whatsNew.js';
@@ -89,6 +91,31 @@ test('validation names every problem: dashes, the sharp s, length, order, kinds 
   assert.match(problems, /not newest first/);
   assert.match(problems, /needs 2 to 4 "items"/);
   assert.deepEqual(validateNotes({ releases: [{ version: 'unreleased', items: sample()[0]?.items }, ...sample().slice(1)] }), []);
+});
+
+test('a small release may hold one repair, a full release needs two notes', () => {
+  const one = { kind: 'fixed', icon: 'vat', title: { en: 'A rate', 'de-CH': 'Ein Satz' }, body: { en: 'It is right.', 'de-CH': 'Er stimmt.' } };
+  const doc = (/** @type {string} */ version, /** @type {any[]} */ items) => ({ releases: [{ version, date: '2026-12-30', items }] });
+  for (const v of ['1.0.0-beta.12.1', '1.0.0-beta.12.10', '1.0.1', '2.3.4']) {
+    assert.equal(isSmallRelease(v), true, v);
+    assert.deepEqual(validateNotes(doc(v, [one])), [], v);
+    assert.match(validateNotes(doc(v, [])).join(), /needs 1 to 4 "items"/);
+  }
+  for (const v of ['1.0.0-beta.12', '1.0.0', '1.1.0', '1.0.0-beta.12.0', '1.0.0-beta.12.1.1', 'unreleased']) assert.equal(isSmallRelease(v), false, v);
+  assert.match(validateNotes(doc('1.0.0-beta.12', [one])).join(), /needs 2 to 4 "items"/);
+});
+
+test('a security repair is marked by hand, on a repair only, and package.json declares the newest one', () => {
+  const [, ten, nine] = sample();
+  assert.ok(ten && nine);
+  const marked = [ten, { ...nine, items: nine.items.map((it) => ({ ...it, kind: /** @type {const} */ ('fixed'), security: true })) }];
+  assert.equal(newestSecurityVersion(sample()), null);
+  assert.equal(newestSecurityVersion(marked), '1.0.0-beta.9');
+  assert.deepEqual(validateNotes({ releases: marked }), []);
+  assert.match(validateNotes({ releases: [{ ...ten, items: ten.items.map((it) => ({ ...it, security: true })) }] }).join(), /of the kind "fixed"/);
+  assert.match(validateNotes({ releases: [{ ...ten, items: ten.items.map((it) => ({ ...it, security: 'yes' })) }] }).join(), /must be true or false/);
+  const pkg = JSON.parse(readFileSync(new URL('package.json', ROOT), 'utf8'));
+  assert.equal(pkg.till.securityVersion ?? null, newestSecurityVersion(), 'run node ops/release.mjs bump: it writes till.securityVersion');
 });
 
 test('the baseline: a fresh book sees nothing, an existing install sees the running version once', () => {

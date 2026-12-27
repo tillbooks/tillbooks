@@ -115,7 +115,8 @@ test('P1a: a credit against a FILED quarter posts into the CURRENT quarter and l
   assert.ok(q2Before.ok, JSON.stringify(q2Before));
   assert.equal(ziffer(q2Before, '303').taxMinor, 8100);
 
-  // File Q2. A03 hard-locks 2026-04/05/06 with reason vat_filed.
+  // File Q2 once it is over. A03 hard-locks 2026-04/05/06 with reason vat_filed.
+  clock.set('2026-07-10T00:00:00.000Z');
   const filed = markVatPeriodFiled(ctx, { period: '2026-Q2', idempotencyKey: 'file-q2' });
   assert.ok(filed.ok, JSON.stringify(filed));
 
@@ -155,9 +156,9 @@ test('P1b: a credit CREATED before the filing and issued after still cannot reac
   // Draft made INSIDE the period that is about to be filed.
   const cn = createCreditNote(ctx, { fromInvoiceId: invoice.id, idempotencyKey: 'pre-1' });
   assert.ok(cn.ok);
+  clock.set('2026-07-20T00:00:00.000Z');
   assert.ok(markVatPeriodFiled(ctx, { period: '2026-Q2', idempotencyKey: 'file-q2' }).ok);
 
-  clock.set('2026-07-20T00:00:00.000Z');
   assert.ok(issueCreditNote(ctx, { creditNoteId: cn.document.id, idempotencyKey: 'pre-1-issue' }).ok);
   const e = ctx.store.db
     .prepare('SELECT date FROM journal_entry WHERE id = ?')
@@ -171,8 +172,10 @@ test('P1c: issuing while the CURRENT month is itself vat_filed-locked refuses, a
   clock.set('2026-07-20T00:00:00.000Z');
   const cn = createCreditNote(ctx, { fromInvoiceId: invoice.id, idempotencyKey: 'lk-1' });
   assert.ok(cn.ok);
-  // Somebody files Q3 early (or the credit is attempted after the quarter was filed).
+  // The quarter was filed, and the credit is attempted on a day inside it (a clock set back, D328 files no running one).
+  clock.set('2026-10-05T00:00:00.000Z');
   assert.ok(markVatPeriodFiled(ctx, { period: '2026-Q3', idempotencyKey: 'file-q3' }).ok);
+  clock.set('2026-07-20T00:00:00.000Z');
 
   const before = lineCount(ctx);
   const refused = issueCreditNote(ctx, { creditNoteId: cn.document.id, idempotencyKey: 'lk-1-issue' });
@@ -371,10 +374,8 @@ test('P3c: an invoice an ISSUED credit note relieved refuses cancellation, and n
   assert.equal(after.totalTaxDueMinor, 0);
 });
 
-test('P3e: for contrast, cancelling a PARTIALLY PAID invoice breaks the A16 reconciliation loudly', () => {
-  // The pre-existing analogue of P3c. It mattered because A16 CATCHES this one (`reconciled:
-  // false`) while the credit-note twin explained its wrong balance away, which is why the twin is
-  // now guarded at the transition (F1) instead of left to the reconciliation.
+test('P3e: cancelling a PARTIALLY PAID invoice leaves its money named on account, and A16 ties (US-A14.26)', () => {
+  // The analogue of P3c: the money no longer lies on a document that is gone, so nothing has to be explained away.
   const { ctx } = setup();
   const invoice = issuedInvoice(ctx, [{ description: 'x', unitPriceMinor: 100000, taxCode: 'UST81' }]);
   const bank = ctx.store.db
@@ -389,7 +390,8 @@ test('P3e: for contrast, cancelling a PARTIALLY PAID invoice breaks the A16 reco
   );
   assert.ok(transitionDocument(ctx, { documentId: invoice.id, to: 'cancelled' }).ok);
   const list = listOpenItems(ctx, {});
-  assert.equal(list.reconciled, false, 'A16 flags this one; the credit-note twin is guarded at the edge instead');
+  assert.equal(list.reconciled, true);
+  assert.deepEqual(list.items.map((item) => [item.kind, item.openMinor]), [['on_account', -50000]]);
 });
 
 test('P3d: kind guards: a credit note, a quote and an unknown id are all refused as sources', () => {

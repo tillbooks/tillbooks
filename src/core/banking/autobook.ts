@@ -11,13 +11,15 @@
  *      own-account transfer or another rule outranks it: no double booking, D139 §7 for transfers);
  *   2. the grant is live (not suspended, not revoked, its rule version still the live one, `rules.autobook`
  *      not `off`);
- *   3. the line is in the ceiling's currency and within the ceiling FIXED at grant time;
+ *   3. the line is in the ceiling's currency and within the ceiling fixed at grant time, or moved by a person since;
  *   4. the line's period is open;
  *   5. the granter still holds `post`, live, and is not a governed seat (else the grant is suspended).
  *
  * Anything else leaves the line a normal proposal and records why ("nicht automatisch"). Each (grant,
  * line) pair is decided ONCE (`autobook_run`, UNIQUE), and a line is autobooked at most once EVER (a partial
- * unique index on the booked rows), so a re-run, a reopen and a re-grant never book a line twice. The key
+ * unique index on the booked rows), so a re-run, a reopen and a re-grant never book a line twice. A closed
+ * month or a filed VAT return is a note and no decision: the line is looked at again once the day is open
+ * (`lockStillStands`). The key
  * is `autobook:<grantId>:<bankTxnId>` (a reserved prefix: no caller can squat it) and the decision row
  * carries the channel `autobook:<ruleId>` (OR 957a: the booking names its rule; `granted_by` the person).
  *
@@ -34,18 +36,21 @@ import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { answeredSetting, getSetting } from '../settings/settings.js';
 import { isGovernedSeat } from '../access/capability.js';
+import { notAPersonsWord } from '../access/contentAuthor.js';
 import { enqueueDraftedAction } from '../agent/draftedActions.js';
 import { approvingActionIds } from '../agent/approving.js';
 import { requireString } from '../ledger/inputGuards.js';
 import { normalizeIban } from '../setup/iban.js';
-import { lineBookingDate, lineStateOf, readBankTxnDetail, withDecisionChannel } from './bankLines.js';
+import { bankLedgerOfLine, lineBookingDate, lineStateOf, readBankTxnDetail, withDecisionChannel } from './bankLines.js';
 import type { BankTxnRow } from './bankLines.js';
 import { fullLadderWhereRuleSpeaks, ruleRungAlone, ruleRungContext } from './bankProposals.js';
 import type { BankLineProposal } from './bankProposals.js';
 import { readLiveRule, readRuleRow, recipeOfRow, restLegIndex, ruleInvalidReason, standardKeyOfLine } from './bankStandards.js';
 import type { BankStandardRow } from './bankStandards.js';
+import { autobookLockNoteSql } from './autobookSchema.js';
+import { assertOpenForLines } from '../ledger/vatTouch.js';
 import { zurichParts } from './ebics/autoSync.js';
-import { STATEMENT_COVERS_SQL } from './bankInbox.js';
+import { STATEMENT_COVERS_SQL } from '../files/entryReceipts.js';
 import { receiptExpected } from './belegEvidence.js';
 import { BELEG_READ_CAPABILITY, holdsRead } from './belegMatch.js';
 import { reconcileEngineAssignments } from './belegAssignment.js';
@@ -139,6 +144,7 @@ function offerAfterAnswer(ctx: WorkspaceContext): number | null {
   return answeredSetting<number>(ctx, OFFER_AFTER);
 }
 const HEADROOM = 'rules.autobook_amount_headroom';
+const TYPED_CEILING = 'rules.autobook_typed_ceiling';
 const SUSPEND_ON_CHANGE = 'rules.autobook_suspend_on_change';
 const SCOPE = 'rules.autobook_scope';
 
@@ -163,6 +169,7 @@ interface GrantRow {
   amount_ceiling_minor: number;
   ceiling_currency: string;
   clean_uses: number;
+  computed_ceiling_minor: number | null;
   suspended_at: string | null;
   suspended_reason: string | null;
   revoked_at: string | null;
@@ -178,11 +185,21 @@ export interface AutobookGrant {
   grantedAt: string;
   ceilingMinor: number;
   currency: string;
+  /** Only when a person typed the ceiling: the one it stands in place of. */
+  computedCeilingMinor?: number;
   cleanUsesAtGrant: number;
   suspendedAt: string | null;
   suspendedReason: string | null;
   revokedAt: string | null;
+  /** Every move of the limit since it was given, newest first; absent while there is none. */
+  ceilingChanges?: { fromMinor: number; toMinor: number; by: string; at: string }[];
 }
+
+/** The moves of a grant's limit, newest first. */
+const ceilingChangesOf = (ctx: WorkspaceContext, grantId: string): NonNullable<AutobookGrant['ceilingChanges']> =>
+  ctx.store.db
+    .prepare('SELECT from_minor AS fromMinor, to_minor AS toMinor, changed_by AS "by", changed_at AS at FROM rule_autobook_ceiling_change WHERE workspace_id = ? AND grant_id = ? ORDER BY seq DESC')
+    .all(ctx.workspaceId, grantId) as NonNullable<AutobookGrant['ceilingChanges']>;
 
 function grantState(ctx: WorkspaceContext, g: GrantRow, on: boolean): AutobookGrantState {
   if (g.revoked_at !== null) return 'revoked';
@@ -192,6 +209,7 @@ function grantState(ctx: WorkspaceContext, g: GrantRow, on: boolean): AutobookGr
 }
 
 function grantView(ctx: WorkspaceContext, g: GrantRow, on: boolean): AutobookGrant {
+  const ceilingChanges = ceilingChangesOf(ctx, g.id);
   return {
     grantId: g.id,
     standardId: g.standard_id,
@@ -200,10 +218,12 @@ function grantView(ctx: WorkspaceContext, g: GrantRow, on: boolean): AutobookGra
     grantedAt: g.granted_at,
     ceilingMinor: g.amount_ceiling_minor,
     currency: g.ceiling_currency,
+    ...(g.computed_ceiling_minor === null ? {} : { computedCeilingMinor: g.computed_ceiling_minor }),
     cleanUsesAtGrant: g.clean_uses,
     suspendedAt: g.suspended_at,
     suspendedReason: g.suspended_reason,
     revokedAt: g.revoked_at,
+    ...(ceilingChanges.length === 0 ? {} : { ceilingChanges }),
   };
 }
 
@@ -354,9 +374,88 @@ export interface GrantRuleAutobookInput {
   idempotencyKey?: unknown;
   /** The offer's facts, stored in its Vorschlag for Pendenzen; ignored here. */
   offerFacts?: unknown;
+  /** The most the rule may book alone for one line, typed by the person, in the currency the rule has earned. */
+  ceilingMinor?: unknown;
 }
 
 export type GrantRuleAutobookOk = { grant: AutobookGrant; alreadyGranted: boolean };
+
+// --- The typed ceiling (4a, 24.12.2026) ----------------------------------------------------------------
+
+/** A ceiling a person can type: a whole amount in minor units, above zero. */
+export function isTypedCeiling(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
+
+/**
+ * May this call carry a typed ceiling at all? Only what a person says themselves: a released Vorschlag, a rule, the scheduler and a plugin run
+ * under a person's name and carry somebody else's amount. `undefined` when nothing was typed, or it may stand.
+ */
+export function typedCeilingRefusal(ctx: WorkspaceContext, ceilingMinor: unknown): Err | undefined {
+  if (ceilingMinor === undefined) return undefined;
+  if (notAPersonsWord(ctx)) {
+    return err('human_only', { field: 'ceilingMinor', reason: 'only a person types how much a rule may book on its own' }) as Err;
+  }
+  return isTypedCeiling(ceilingMinor) ? undefined : (err('invalid_input', { field: 'ceilingMinor', reason: 'a whole amount in minor units, above zero' }) as Err);
+}
+
+/** Under `rules.autobook_typed_ceiling` = `up_to_earned` a typed ceiling above `earned` is refused by name. */
+export function ceilingAboveEarned(ctx: WorkspaceContext, standardId: string, typed: number, earned: { amountMinor: number; currency: string }): Err | undefined {
+  if (typed <= earned.amountMinor || getSetting<string>(ctx, TYPED_CEILING) === 'any') return undefined;
+  return err('autobook_ceiling_above_earned', { standardId, ceilingMinor: typed, earnedMinor: earned.amountMinor, currency: earned.currency, setting: TYPED_CEILING }) as Err;
+}
+
+/** One grant row, with its audit row. `computed`: the ceiling a typed one replaces. Inside the caller's transaction. */
+export function insertGrant(ctx: WorkspaceContext, g: { standardId: string; ceilingMinor: number; currency: string; cleanUses: number; computed: number | null }): string {
+  const id = ctx.ids.next('agrant');
+  const at = ctx.clock.now();
+  ctx.store.db
+    .prepare(
+      `INSERT INTO rule_autobook_grant (id, workspace_id, standard_id, granted_by, granted_at, amount_ceiling_minor, ceiling_currency, clean_uses, computed_ceiling_minor)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(id, ctx.workspaceId, g.standardId, ctx.actor, at, g.ceilingMinor, g.currency, g.cleanUses, g.computed);
+  ctx.audit.record({ entityKind: 'rule_autobook_grant', entityId: id, action: 'create', actor: ctx.actor, at });
+  return id;
+}
+
+/** What a rule has earned today, or what a grant of it is refused for. The live grant is the caller's to look at. */
+function earnedGrant(ctx: WorkspaceContext, standardId: string): { refusal: Err } | { uses: CleanUse[]; ceiling: { amountMinor: number; currency: string } } {
+  const { uses } = cleanUsesOf(ctx, standardId);
+  const needed = offerAfterAnswer(ctx);
+  if (needed === null) {
+    return {
+      refusal: err('needs_setting_answer', {
+        key: OFFER_AFTER,
+        suggestion: getSetting<number>(ctx, OFFER_AFTER),
+        reason: 'a person first decides after how many unchanged bookings a rule may book on its own (settings_set, human only)',
+      }) as Err,
+    };
+  }
+  if (uses.length < needed) return { refusal: err('autobook_not_earned', { standardId, cleanUses: uses.length, needed }) as Err };
+  const ceiling = ceilingOf(ctx, uses);
+  if (ceiling === null) return { refusal: err('autobook_no_human_use', { standardId, reason: 'no unchanged booking of this rule was confirmed by a person, so there is no amount to fix a ceiling from' }) as Err };
+  return { uses, ceiling };
+}
+
+/** Can this rule be switched on at all: automatic booking on, a live bank rule, one that can be sure? */
+function grantableRule(ctx: WorkspaceContext, standardId: string): Err | undefined {
+  if (!autobookOn(ctx)) return err('autobook_off', { setting: SETTING, reason: 'automatic booking is switched off for this workspace (rules.autobook = off)' }) as Err;
+  const rule = readLiveRule(ctx, standardId);
+  if (rule === undefined || rule.scope !== 'bank') {
+    return err('rule_not_found', { standardId, reason: 'no live bank rule of this workspace has this id (another workspace\'s, a Vorlage, or already edited or removed)' }) as Err;
+  }
+  const eligibility = autobookEligibility(ctx, rule);
+  return eligibility.eligible ? undefined : (err('autobook_not_eligible', { standardId, reason: eligibility.reason }) as Err);
+}
+
+/** Read-only: what `grant_rule_autobook` would refuse this rule for now, and the ceiling it has earned. */
+export function grantBlockedBy(ctx: WorkspaceContext, standardId: string): { blocked?: Err; ceiling?: { amountMinor: number; currency: string } } {
+  const blocked = grantableRule(ctx, standardId);
+  if (blocked !== undefined) return { blocked };
+  const earned = earnedGrant(ctx, standardId);
+  return 'refusal' in earned ? { blocked: earned.refusal } : { ceiling: earned.ceiling };
+}
 
 /** The refusal every governed seat gets for a grant, under every dial, as a call and as a proposal. */
 export function grantHumanOnly(ctx: WorkspaceContext): Err | undefined {
@@ -371,7 +470,8 @@ export function grantHumanOnly(ctx: WorkspaceContext): Err | undefined {
  * reason), one that has not earned it (`autobook_not_earned`: fewer clean uses than
  * `rules.autobook_offer_after`), and one with no clean use a person confirmed (`autobook_no_human_use`).
  * A version with a live grant answers it (`alreadyGranted`). The ceiling and its currency are fixed on the
- * row now. Any pending offer for the rule closes.
+ * row now. Any pending offer for the rule closes. `ceilingMinor` moves the limit and nothing else: the rule must have
+ * earned its grant all the same, and one that books already with another limit is refused, never changed on the quiet.
  */
 export function grantRuleAutobook(ctx: WorkspaceContext, input: GrantRuleAutobookInput): Result<GrantRuleAutobookOk> {
   const human = grantHumanOnly(ctx);
@@ -382,35 +482,32 @@ export function grantRuleAutobook(ctx: WorkspaceContext, input: GrantRuleAutoboo
   if (guard) return guard;
   const standardId = input.standardId as string;
   const scopedKey = JSON.stringify(['grant_rule_autobook', standardId, input.idempotencyKey]);
+  const typedRefusal = typedCeilingRefusal(ctx, input.ceilingMinor);
+  if (typedRefusal !== undefined) return typedRefusal;
+  const typed = input.ceilingMinor as number | undefined;
   const replayed = ctx.store.recallIdempotent<Result<GrantRuleAutobookOk>>(ctx.workspaceId, scopedKey, 'grant_rule_autobook');
   if (replayed !== undefined) return replayed;
-  if (!autobookOn(ctx)) return err('autobook_off', { setting: SETTING, reason: 'automatic booking is switched off for this workspace (rules.autobook = off)' });
-  const rule = readLiveRule(ctx, standardId);
-  if (rule === undefined || rule.scope !== 'bank') {
-    return err('rule_not_found', { standardId, reason: 'no live bank rule of this workspace has this id (another workspace\'s, a Vorlage, or already edited or removed)' });
-  }
-  const eligibility = autobookEligibility(ctx, rule);
-  if (!eligibility.eligible) return err('autobook_not_eligible', { standardId, reason: eligibility.reason });
+  const cannot = grantableRule(ctx, standardId);
+  if (cannot !== undefined) return cannot;
   const standing = liveGrantOn(ctx, standardId);
-  if (standing !== undefined) return ok<GrantRuleAutobookOk>({ grant: grantView(ctx, standing, true), alreadyGranted: true });
-  // The refusals are answered BEFORE the memo: a rule that earns its grant later is granted under the same key.
-  const { uses } = cleanUsesOf(ctx, standardId);
-  const needed = offerAfterAnswer(ctx);
-  if (needed === null) {
-    return err('needs_setting_answer', {
-      key: OFFER_AFTER,
-      suggestion: getSetting<number>(ctx, OFFER_AFTER),
-      reason: 'a person first decides after how many unchanged bookings a rule may book on its own (settings_set, human only)',
-    });
+  if (standing !== undefined) {
+    if (typed !== undefined && typed !== standing.amount_ceiling_minor) {
+      return err('autobook_already_granted', { standardId, ceilingMinor: standing.amount_ceiling_minor, currency: standing.ceiling_currency, reason: 'this rule books on its own already with another ceiling; set_rule_autobook_ceiling moves it' });
+    }
+    return ok<GrantRuleAutobookOk>({ grant: grantView(ctx, standing, true), alreadyGranted: true });
   }
-  if (uses.length < needed) return err('autobook_not_earned', { standardId, cleanUses: uses.length, needed });
-  const ceiling = ceilingOf(ctx, uses);
-  if (ceiling === null) return err('autobook_no_human_use', { standardId, reason: 'no unchanged booking of this rule was confirmed by a person, so there is no amount to fix a ceiling from' });
+  // The refusals are answered BEFORE the memo: a rule that earns its grant later is granted under the same key.
+  const earned = earnedGrant(ctx, standardId);
+  if ('refusal' in earned) return earned.refusal;
+  const { uses, ceiling } = earned;
+  const above = typed === undefined ? undefined : ceilingAboveEarned(ctx, standardId, typed, ceiling);
+  if (above !== undefined) return above;
   // Critic N04 F2: what the person saw is what they grant. An offer (or the rule card's switch) carries the
   // ceiling it showed; when the ceiling now differs, the grant refuses `offer_stale` and the next tick
-  // re-drafts the offer with the fresh figures. Never a higher (or another currency's) ceiling than shown.
+  // re-drafts the offer with the fresh figures. Never a higher (or another currency's) ceiling than shown. A typed one is
+  // what the person saw; only its currency can still have moved.
   const shown = storedOfferFacts(input as Record<string, unknown>);
-  if (shown !== null && (shown.standardId !== standardId || shown.ceilingMinor !== ceiling.amountMinor || shown.currency !== ceiling.currency)) {
+  if (shown !== null && (shown.standardId !== standardId || (typed === undefined && shown.ceilingMinor !== ceiling.amountMinor) || shown.currency !== ceiling.currency)) {
     return err('offer_stale', {
       standardId,
       shownCeilingMinor: shown.ceilingMinor,
@@ -422,21 +519,79 @@ export function grantRuleAutobook(ctx: WorkspaceContext, input: GrantRuleAutoboo
   }
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'grant_rule_autobook', () => {
     // Under the write lock: another window may have granted it meanwhile (the partial unique index would refuse a second).
+    // The answer then shows that grant with its own ceiling, never this call's.
     const existing = liveGrantOn(ctx, standardId);
     if (existing !== undefined) return ok<GrantRuleAutobookOk>({ grant: grantView(ctx, existing, true), alreadyGranted: true });
-    const id = ctx.ids.next('agrant');
-    const at = ctx.clock.now();
-    ctx.store.db
-      .prepare(
-        `INSERT INTO rule_autobook_grant (id, workspace_id, standard_id, granted_by, granted_at, amount_ceiling_minor, ceiling_currency, clean_uses)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(id, ctx.workspaceId, standardId, ctx.actor, at, ceiling.amountMinor, ceiling.currency, uses.length);
-    ctx.audit.record({ entityKind: 'rule_autobook_grant', entityId: id, action: 'create', actor: ctx.actor, at });
+    const id = insertGrant(ctx, { standardId, ceilingMinor: typed ?? ceiling.amountMinor, currency: ceiling.currency, cleanUses: uses.length, computed: typed === undefined ? null : ceiling.amountMinor });
     voidOffers(ctx, (s) => s === standardId);
     const row = ctx.store.db.prepare('SELECT * FROM rule_autobook_grant WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, id) as GrantRow;
     return ok<GrantRuleAutobookOk>({ grant: grantView(ctx, row, true), alreadyGranted: false });
   });
+}
+
+// --- set_rule_autobook_ceiling -------------------------------------------------------------------------
+
+export interface SetRuleAutobookCeilingInput {
+  standardId?: unknown;
+  /** The most the rule may book alone for one line from now on, in the currency of the grant. */
+  ceilingMinor?: unknown;
+  idempotencyKey?: unknown;
+}
+
+export type SetRuleAutobookCeilingOk = { grant: AutobookGrant; fromCeilingMinor: number; changed: boolean };
+
+/**
+ * A PERSON moves the limit of a rule that books on its own (owner, 26.12.2026). The grant stays: the same person behind it, the same
+ * lines decided, nothing to earn again. Each move is a row of its own (`rule_autobook_ceiling_change`). A line the rule left to a person
+ * because it was above the limit stays with them. Refused for a rule without a live grant (`no_live_grant`), and above what the rule
+ * has earned under `rules.autobook_typed_ceiling` = `up_to_earned`.
+ */
+export function setRuleAutobookCeiling(ctx: WorkspaceContext, input: SetRuleAutobookCeilingInput): Result<SetRuleAutobookCeilingOk> {
+  const human = grantHumanOnly(ctx);
+  if (human !== undefined) return human;
+  const capable = ctx.capabilities.assert('post');
+  if (!capable.ok) return capable;
+  const guard = requireString(input.standardId, 'standardId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  if (input.ceilingMinor === undefined) return err('invalid_input', { field: 'ceilingMinor', reason: 'a whole amount in minor units, above zero' });
+  const mistyped = typedCeilingRefusal(ctx, input.ceilingMinor);
+  if (mistyped !== undefined) return mistyped;
+  const standardId = input.standardId as string;
+  const to = input.ceilingMinor as number;
+  const scopedKey = JSON.stringify(['set_rule_autobook_ceiling', standardId, to, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result<SetRuleAutobookCeilingOk>>(ctx.workspaceId, scopedKey, 'set_rule_autobook_ceiling');
+  if (replayed !== undefined) return replayed;
+  if (readRuleRow(ctx, standardId) === undefined) return err('rule_not_found', { standardId });
+  // Read under the write lock: a window that moved it, or switched the rule off, has the first word.
+  return ctx.store.tx(() => {
+    const g = readLiveRule(ctx, standardId) === undefined ? undefined : liveGrantOn(ctx, standardId);
+    if (g === undefined) return err('no_live_grant', { standardId, reason: 'this rule does not book on its own; its limit is set when it is switched on (grant_rule_autobook)' });
+    const from = g.amount_ceiling_minor;
+    const above = to <= from ? undefined : ceilingAboveEarned(ctx, standardId, to, bestEarned(ctx, g));
+    if (above !== undefined) return above;
+    return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'set_rule_autobook_ceiling', () => {
+      if (to !== from) {
+        const at = ctx.clock.now();
+        ctx.store.db
+          .prepare(
+            `INSERT INTO rule_autobook_ceiling_change (id, workspace_id, grant_id, seq, from_minor, to_minor, changed_by, changed_at)
+             SELECT ?, ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ? FROM rule_autobook_ceiling_change WHERE workspace_id = ? AND grant_id = ?`,
+          )
+          .run(ctx.ids.next('aceil'), ctx.workspaceId, g.id, from, to, ctx.actor, at, ctx.workspaceId, g.id);
+        ctx.store.db.prepare('UPDATE rule_autobook_grant SET amount_ceiling_minor = ? WHERE workspace_id = ? AND id = ?').run(to, ctx.workspaceId, g.id);
+        ctx.audit.record({ entityKind: 'rule_autobook_grant', entityId: g.id, action: 'update', actor: ctx.actor, at });
+      }
+      return ok<SetRuleAutobookCeilingOk>({ grant: grantView(ctx, { ...g, amount_ceiling_minor: to }, autobookOn(ctx)), fromCeilingMinor: from, changed: to !== from });
+    });
+  });
+}
+
+/** The most a rule has earned: what its grant was given for before anybody typed or moved a limit, or what its bookings since come to. */
+function bestEarned(ctx: WorkspaceContext, g: GrantRow): { amountMinor: number; currency: string } {
+  const first = ctx.store.db.prepare('SELECT from_minor FROM rule_autobook_ceiling_change WHERE workspace_id = ? AND grant_id = ? AND seq = 1').pluck().get(ctx.workspaceId, g.id) as number | undefined;
+  const given = { amountMinor: g.computed_ceiling_minor ?? first ?? g.amount_ceiling_minor, currency: g.ceiling_currency };
+  const since = ceilingOf(ctx, cleanUsesOf(ctx, g.standard_id).uses);
+  return since !== null && since.currency === given.currency && since.amountMinor > given.amountMinor ? since : given;
 }
 
 // --- revoke_rule_autobook -----------------------------------------------------------------------------
@@ -726,10 +881,10 @@ class AutobookRefused {
 /** Another tick decided the pair, or the line was booked, between the read and the write lock. */
 class AutobookRaced {}
 
-/** Has this (grant, line) pair a run row, or has the line been autobooked or decided by anyone? */
+/** Is this (grant, line) pair decided, or has the line been autobooked or decided by anyone? A lock note is no decision. */
 function decidedAlready(ctx: WorkspaceContext, grantId: string, bankTxnId: string): boolean {
   const run = ctx.store.db
-    .prepare("SELECT 1 AS r FROM autobook_run WHERE workspace_id = ? AND bank_txn_id = ? AND (grant_id = ? OR outcome = 'booked') LIMIT 1")
+    .prepare(`SELECT 1 AS r FROM autobook_run WHERE workspace_id = ? AND bank_txn_id = ? AND ((grant_id = ? AND NOT ${autobookLockNoteSql()}) OR outcome = 'booked') LIMIT 1`)
     .get(ctx.workspaceId, bankTxnId, grantId);
   if (run !== undefined) return true;
   const decision = ctx.store.db
@@ -757,26 +912,66 @@ function insertRun(ctx: WorkspaceContext, run: RunRow): void {
     .run(ctx.ids.next('abrun'), ctx.workspaceId, at, swissDay(at), run.bankTxnId, run.grantId, run.outcome, run.entryId, run.reason, run.detail);
 }
 
+/** Has this (grant, line) pair its lock note already? One is enough, however many ticks the lock lasts. */
+function lockNoted(ctx: WorkspaceContext, grantId: string, bankTxnId: string): boolean {
+  return (
+    ctx.store.db
+      .prepare(`SELECT 1 AS n FROM autobook_run WHERE workspace_id = ? AND bank_txn_id = ? AND grant_id = ? AND ${autobookLockNoteSql()} LIMIT 1`)
+      .get(ctx.workspaceId, bankTxnId, grantId) !== undefined
+  );
+}
+
 /**
- * The candidate lines of one grant: open, in the rule's direction, never looked at under this grant, never
- * autobooked under any grant, never reopened (a line whose booking anybody undid is a person's for good,
- * critic N04 F1), and (under `rules.autobook_scope` = `new_lines`) imported after the grant.
+ * Would the lock that was noted still refuse this rule's booking of a line? Asked before the ladder, so a line of a
+ * closed month costs one look at the lock per tick and is judged only when it could be booked. The booking's accounts
+ * (the rule's legs and the bank's own) decide whether a filed VAT return refuses (D327), as `postEntry` asks it; the
+ * booking itself has the last word. One answer per Bankkonto and booking day, for the length of one look over the lines.
+ */
+function standingLock(ctx: WorkspaceContext, rule: BankStandardRow): (line: BankTxnRow) => boolean {
+  const legs = (recipeOfRow(rule) ?? []).map((l) => ({ account: l.accountId, taxCode: l.taxCode }));
+  const answers = new Map<string, boolean>();
+  return (line) => {
+    const date = lineBookingDate(line);
+    const key = `${line.bank_account_id} ${date}`;
+    let locked = answers.get(key);
+    if (locked === undefined) {
+      const bank = bankLedgerOfLine(ctx, line);
+      locked = !assertOpenForLines(ctx, date, bank === undefined ? legs : [...legs, { account: bank, taxCode: null }]).ok;
+      answers.set(key, locked);
+    }
+    return locked;
+  };
+}
+
+/** Record one line left to a person: a decision once per pair, a lock note once per pair. False when it stood already. */
+function recordNotBooked(ctx: WorkspaceContext, grantId: string, bankTxnId: string, reason: AutobookNotBookedReason, detail: string | null): boolean {
+  if (decidedAlready(ctx, grantId, bankTxnId)) return false;
+  if (reason === 'period_locked' && lockNoted(ctx, grantId, bankTxnId)) return false;
+  insertRun(ctx, { grantId, bankTxnId, outcome: 'not_booked', entryId: null, reason, detail });
+  return true;
+}
+
+/**
+ * The candidate lines of one grant: open, in the rule's direction, never decided under this grant (a lock note
+ * is no decision, `noted` says there is one), never autobooked under any grant, never reopened (a line whose
+ * booking anybody undid is a person's for good, critic N04 F1), and (under `rules.autobook_scope` = `new_lines`) imported after the grant.
  * Oldest first. The counterparty and text are matched by the ladder itself afterwards.
  */
-function candidateLines(ctx: WorkspaceContext, g: GrantRow, rule: BankStandardRow): BankTxnRow[] {
+function candidateLines(ctx: WorkspaceContext, g: GrantRow, rule: BankStandardRow): (BankTxnRow & { noted: number })[] {
   const direction = rule.direction === 'in' ? 'CRDT' : 'DBIT';
   const newOnly = getSetting<string>(ctx, SCOPE) !== 'open_lines';
   return ctx.store.db
     .prepare(
-      `SELECT t.* FROM bank_txn t
+      `SELECT t.*, EXISTS (SELECT 1 FROM autobook_run n WHERE n.workspace_id = t.workspace_id AND n.bank_txn_id = t.id AND n.grant_id = ? AND ${autobookLockNoteSql('n.')}) AS noted
+         FROM bank_txn t
         WHERE t.workspace_id = ? AND t.credit_debit = ? AND (? = 0 OR t.created_at > ?)
           AND NOT EXISTS (SELECT 1 FROM bank_line_decision d WHERE d.workspace_id = t.workspace_id AND d.bank_txn_id = t.id AND d.superseded_at IS NULL)
           -- Critic N04 F1: a line that ever had a decision someone undid was reopened by a person; it stays theirs.
           AND NOT EXISTS (SELECT 1 FROM bank_line_decision s WHERE s.workspace_id = t.workspace_id AND s.bank_txn_id = t.id AND s.superseded_at IS NOT NULL)
-          AND NOT EXISTS (SELECT 1 FROM autobook_run r WHERE r.workspace_id = t.workspace_id AND r.bank_txn_id = t.id AND (r.grant_id = ? OR r.outcome = 'booked'))
+          AND NOT EXISTS (SELECT 1 FROM autobook_run r WHERE r.workspace_id = t.workspace_id AND r.bank_txn_id = t.id AND ((r.grant_id = ? AND NOT ${autobookLockNoteSql('r.')}) OR r.outcome = 'booked'))
         ORDER BY COALESCE(t.booking_date, t.value_date, t.created_at), t.rowid`,
     )
-    .all(ctx.workspaceId, direction, newOnly ? 1 : 0, g.granted_at, g.id) as BankTxnRow[];
+    .all(g.id, ctx.workspaceId, direction, newOnly ? 1 : 0, g.granted_at, g.id) as (BankTxnRow & { noted: number })[];
 }
 
 /** Why the full-ladder proposal does not let this grant book the line, or null when it does. */
@@ -865,7 +1060,9 @@ export function runAutobookStep(ctx: WorkspaceContext, ports: AutobookStepPorts)
       if (ctx.store.tx(() => suspendGrant(ctx, g.id, 'granter_lost_capability'))) report.suspended.push({ grantId: g.id, reason: 'granter_lost_capability' });
       continue;
     }
+    const locked = standingLock(ctx, rule);
     for (const line of candidateLines(ctx, g, rule)) {
+      if (line.noted === 1 && locked(line)) continue;
       const v = autobookVerdict(ctx, g, rule, line, requiresBeleg);
       if (v.kind === 'skip') continue;
       if (v.kind === 'wait') {
@@ -874,8 +1071,7 @@ export function runAutobookStep(ctx: WorkspaceContext, ports: AutobookStepPorts)
         continue;
       }
       if (v.kind === 'not_booked') {
-        ctx.store.tx(() => insertRun(ctx, { grantId: g.id, bankTxnId: line.id, outcome: 'not_booked', entryId: null, reason: v.reason, detail: v.detail }));
-        report.notBooked.push({ grantId: g.id, bankTxnId: line.id, reason: v.reason, detail: v.detail });
+        if (ctx.store.tx(() => recordNotBooked(ctx, g.id, line.id, v.reason, v.detail))) report.notBooked.push({ grantId: g.id, bankTxnId: line.id, reason: v.reason, detail: v.detail });
         continue;
       }
       const target = v.target;
@@ -925,11 +1121,12 @@ export function runAutobookStep(ctx: WorkspaceContext, ports: AutobookStepPorts)
           continue;
         }
         const detail = e instanceof AutobookRefused ? String(e.result.ok ? 'unexpected' : e.result.error) : 'unexpected_error';
+        // The day is open and the filed VAT return still locks it (D327): the same reason as a locked day, not "refused".
+        const locked = detail === 'period_locked';
+        const reason: AutobookNotBookedReason = locked ? 'period_locked' : 'refused';
+        const said = locked ? lineBookingDate(line) : detail;
         // Never a second run row for a pair another tick recorded meanwhile.
-        ctx.store.tx(() => {
-          if (!decidedAlready(ctx, g.id, line.id)) insertRun(ctx, { grantId: g.id, bankTxnId: line.id, outcome: 'not_booked', entryId: null, reason: 'refused', detail });
-        });
-        report.notBooked.push({ grantId: g.id, bankTxnId: line.id, reason: 'refused', detail });
+        if (ctx.store.tx(() => recordNotBooked(ctx, g.id, line.id, reason, said))) report.notBooked.push({ grantId: g.id, bankTxnId: line.id, reason, detail: said });
         if (!(e instanceof AutobookRefused)) throw e;
       }
     }
@@ -1098,7 +1295,9 @@ export function autobookWaiting(ctx: WorkspaceContext): AutobookWaitingLine[] {
   for (const g of grants) {
     const rule = readLiveRule(ctx, g.standard_id);
     if (rule === undefined) continue;
+    const locked = standingLock(ctx, rule);
     for (const line of candidateLines(ctx, g, rule)) {
+      if (line.noted === 1 && locked(line)) continue;
       const verdict = autobookVerdict(ctx, g, rule, line, true);
       const reason: AutobookWaitReason | null =
         verdict.kind === 'wait' ? verdict.reason : verdict.kind === 'book' && verdict.beleg !== null && assignedReceiptInUse(ctx, line.id, g.granted_by) ? 'beleg_in_use' : null;
@@ -1119,6 +1318,11 @@ export function autobookWaiting(ctx: WorkspaceContext): AutobookWaitingLine[] {
   return out;
 }
 
+/** A lock note `r` whose line the step decided later the SAME day: that day's digest shows the line once, as it ended.
+ *  The `+` keeps SQLite on the line's own few rows (`autobook_run_by_line`), not on every row of the day per note. */
+const outdatedNoteSql = `(${autobookLockNoteSql('r.')} AND EXISTS (
+  SELECT 1 FROM autobook_run later WHERE later.workspace_id = r.workspace_id AND later.bank_txn_id = r.bank_txn_id AND +later.day = r.day AND later.rowid > r.rowid))`;
+
 /** `autobook_digest`: what the step did on one Swiss day (default today). Read-only. */
 export function autobookDigest(ctx: WorkspaceContext, input: { date?: unknown } = {}): Result<AutobookDigestOk> {
   const date = input.date === undefined || input.date === null ? swissDay(ctx.clock.now()) : input.date;
@@ -1132,7 +1336,7 @@ export function autobookDigest(ctx: WorkspaceContext, input: { date?: unknown } 
          JOIN rule_autobook_grant g ON g.workspace_id = r.workspace_id AND g.id = r.grant_id
          JOIN bank_standard s ON s.workspace_id = g.workspace_id AND s.id = g.standard_id
          JOIN bank_txn t ON t.workspace_id = r.workspace_id AND t.id = r.bank_txn_id
-        WHERE r.workspace_id = ? AND r.day = ?
+        WHERE r.workspace_id = ? AND r.day = ? AND NOT ${outdatedNoteSql}
         ORDER BY r.run_at, r.rowid`,
     )
     .all(ctx.workspaceId, date) as {
@@ -1189,7 +1393,7 @@ export function unseenDigestDays(ctx: WorkspaceContext, days = 30): { day: strin
     .prepare(
       `SELECT r.day AS day, SUM(CASE WHEN r.outcome = 'booked' THEN 1 ELSE 0 END) AS booked, SUM(CASE WHEN r.outcome = 'not_booked' THEN 1 ELSE 0 END) AS notBooked
          FROM autobook_run r
-        WHERE r.workspace_id = ? AND r.day >= ?
+        WHERE r.workspace_id = ? AND r.day >= ? AND NOT ${outdatedNoteSql}
           AND NOT EXISTS (SELECT 1 FROM autopilot_seen s WHERE s.workspace_id = r.workspace_id AND s.kind = 'digest' AND s.ref = r.day)
         GROUP BY r.day ORDER BY r.day DESC`,
     )

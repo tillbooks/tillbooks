@@ -64,12 +64,14 @@ export interface GridLine {
    * Studio never reads it. Null for every other line.
    */
   verbatim: LineInput | null;
+  /** A46 K2 (US-A46.85): the line's own partner company, kept from the stored line; '' for none (critic R2-1). */
+  partner: string;
 }
 
 let lineSeq = 0;
 export function blankGridLine(over: Partial<Omit<GridLine, 'key'>> = {}): GridLine {
   lineSeq += 1;
-  return { key: `l${lineSeq}`, account: '', debit: '', credit: '', costCenter: '', taxCode: '', supplyDate: '', statesSupplyDate: true, verbatim: null, ...over };
+  return { key: `l${lineSeq}`, account: '', debit: '', credit: '', costCenter: '', taxCode: '', supplyDate: '', statesSupplyDate: true, verbatim: null, partner: '', ...over };
 }
 
 /** A row after an edit: the patch applied, and the stored line it may have carried dropped. */
@@ -103,6 +105,7 @@ export function gridLineFromCompose(line: ComposeLine, storedDate: string, keepV
       taxCode: line.taxCode ?? '',
       supplyDate: line.taxCode !== undefined ? supply(line.supplyDate) : '',
       statesSupplyDate: line.taxCode === undefined || line.supplyDate !== undefined,
+      partner: line.partner ?? '',
     });
   }
   const toStr = (v?: number) => (typeof v === 'number' && v > 0 ? minorToDecimal(v) : '');
@@ -119,6 +122,7 @@ export function gridLineFromCompose(line: ComposeLine, storedDate: string, keepV
     supplyDate: taxCode === '' ? '' : line.supplyDate ?? (unpriced ? '' : storedDate),
     statesSupplyDate: taxCode === '' || line.supplyDate !== undefined || unpriced,
     verbatim: keepVerbatim ? { ...line } : null,
+    partner: line.partner ?? '',
   });
 }
 
@@ -224,6 +228,26 @@ export function effectiveLines(lines: readonly GridLine[]): EffectiveLine[] {
   });
 }
 
+/** A line whose typed amount no save would keep: it names no account, or the amount cannot be read. */
+export interface UnkeptLine {
+  readonly key: string;
+  /** Its place in the grid, from 1; null for the Buchungssatz's one amount. */
+  readonly number: number | null;
+  readonly missing: 'account' | 'amount';
+}
+
+const unreadable = (typed: string): boolean => typed.trim() !== '' && parseAmountToMinor(typed) === null;
+
+/** What a draft would drop without a word (act-draft-line): named before it is saved, never left out. */
+export function unkeptLines(face: 'satz' | 'grid', satz: SatzState, lines: readonly GridLine[]): UnkeptLine[] {
+  if (face === 'satz') return unreadable(satz.amount) ? [{ key: 'satz', number: null, missing: 'amount' }] : [];
+  return lines.flatMap((l, i): UnkeptLine[] => {
+    if (unreadable(l.debit) || unreadable(l.credit)) return [{ key: l.key, number: i + 1, missing: 'amount' }];
+    if (l.account === '' && (l.debit.trim() !== '' || l.credit.trim() !== '')) return [{ key: l.key, number: i + 1, missing: 'account' }];
+    return [];
+  });
+}
+
 /** True when any grid line sits on a VAT account: derivation is off for the whole entry (the manual path). */
 export function gridIsManual(lines: readonly GridLine[], accountOf: (id: string) => ComposerAccount | undefined): boolean {
   return lines.some((l) => isVatAccount(accountOf(l.account)));
@@ -258,6 +282,7 @@ export function gridComposed(eff: readonly EffectiveLine[]): (ComposedLine & { k
       ...(e.line.supplyDate !== '' && e.line.taxCode !== '' ? { supplyDate: e.line.supplyDate } : {}),
       ...(!e.line.statesSupplyDate && e.line.taxCode !== '' ? { statesSupplyDate: false } : {}),
       ...(e.line.verbatim !== null ? { verbatim: e.line.verbatim } : {}),
+      ...(e.line.partner !== '' ? { partner: e.line.partner } : {}),
     });
   }
   return out;
@@ -354,10 +379,12 @@ function padded(lines: GridLine[]): GridLine[] {
 export function reopenState(
   d: Pick<Decomposed, 'date' | 'lines' | 'intent' | 'roundTrips'>,
   accountOf: (id: string) => ComposerAccount | undefined,
+  opts: { readonly grid?: boolean } = {},
 ): ReopenState {
   const derivedGrid = () => derivedGridOf(d);
   if (opensDerived(d, accountOf)) {
-    const satz = satzFromIntent(d.intent, accountOf, d.date);
+    // A46 K2 (critic R2-1): an entry with several partners opens as lines, each keeping its own partner.
+    const satz = opts.grid === true ? null : satzFromIntent(d.intent, accountOf, d.date);
     if (satz !== null) {
       return {
         face: 'satz',

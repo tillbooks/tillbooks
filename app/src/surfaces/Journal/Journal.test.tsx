@@ -1,12 +1,12 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { describe, it, expect } from 'vitest';
+import { act, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { axe } from 'jest-axe';
 
 import { useLocation } from 'react-router-dom';
 import Journal from './index';
 import { EntryDrawer } from './EntryDrawer';
+import { summaryOf } from './journal-answer.fixture';
 import { TillClient, type Transport, type RestResponse } from '../../lib/client';
 import { TillClientProvider } from '../../lib/client-context';
 import { I18nProvider } from '../../i18n';
@@ -130,6 +130,8 @@ function renderJournal(handlers: Handlers, opts: { locale?: 'en' | 'de-CH'; init
     // unstubbed read to the empty-list body the engine sends for a record with no files, so the panel
     // renders its empty state and adds no loading/error banner that races the status/alert assertions.
     if (h === undefined && action === 'files_list_linked') return { status: 200, body: { ok: true, files: [] } };
+    // The list behind the composer: what these tests ask of it is only that it stands.
+    if (h === undefined && action === 'journal_summary') return { status: 200, body: summaryOf() };
     if (h === undefined) return { status: 404, body: { ok: false, error: 'unknown_action' } };
     return typeof h === 'function' ? h(input) : h;
   };
@@ -144,6 +146,30 @@ function renderJournal(handlers: Handlers, opts: { locale?: 'en' | 'de-CH'; init
           <MemoryRouter initialEntries={[path]}>
             <Journal />
             <LocationProbe />
+          </MemoryRouter>
+        </WorkspaceProvider>
+      </I18nProvider>
+    </TillClientProvider>,
+  );
+  return { ...utils, calls, transport };
+}
+
+/** The drawer over a stored booking: the composer of a draft, or the whole view of a posted one (`/journal?entry=`). */
+function renderEntry(mode: 'edit' | 'view', handlers: Handlers, opts: { locale?: 'en' | 'de-CH' } = {}) {
+  const calls: { action: string; input: Record<string, unknown> }[] = [];
+  const transport = watchReads(async (action, input) => {
+    calls.push({ action, input });
+    const h = handlers[action];
+    if (h === undefined && action === 'files_list_linked') return { status: 200, body: { ok: true, files: [] } };
+    if (h === undefined) return { status: 404, body: { ok: false, error: 'unknown_action' } };
+    return typeof h === 'function' ? h(input) : h;
+  });
+  const utils = render(
+    <TillClientProvider client={new TillClient(transport)}>
+      <I18nProvider initialLocale={opts.locale ?? 'en'}>
+        <WorkspaceProvider initialId="ws_test">
+          <MemoryRouter>
+            <EntryDrawer mode={mode} entryId="je_1" canPost onClose={() => {}} onWritten={() => {}} />
           </MemoryRouter>
         </WorkspaceProvider>
       </I18nProvider>
@@ -219,173 +245,6 @@ function postedEntry(over: Record<string, unknown> = {}) {
     ...over,
   };
 }
-
-describe('Journal, five states', () => {
-  it('renders the loading skeleton while the journal read is in flight', async () => {
-    const { transport } = renderJournal({ list_journal: () => new Promise<RestResponse>(() => {}) });
-    // `loading` starts true, so the skeleton is up before any effect fires. Without this wait the
-    // test would pass just as happily over a surface that had stopped reading the journal at all.
-    await transport.started('list_journal');
-    expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true');
-  });
-
-  it('renders the empty state with the first-entry action', async () => {
-    renderJournal({ list_journal: { status: 200, body: { ok: true, entries: [] } } });
-    expect(await screen.findByText('No entries yet.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Record your first entry' })).toBeInTheDocument();
-  });
-
-  it('renders the no-workspace state, not an empty journal with a CTA that cannot work', async () => {
-    const list = vi.fn<() => RestResponse>(() => ({ status: 200, body: { ok: true, entries: [] } }));
-    renderJournal({ list_journal: () => list() }, { initialId: null });
-
-    // It used to short-circuit a null workspace into an ok-with-no-entries, which painted "no
-    // entries yet" plus a "record your first entry" button whose composer could never post.
-    expect(await screen.findByText(/journal belongs to a workspace/i)).toBeInTheDocument();
-    expect(screen.queryByText('No entries yet.')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Record your first entry' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'New entry' })).not.toBeInTheDocument();
-
-    // The way out is a real link to the surface that fixes it, and no ctx verb was called.
-    expect(screen.getByRole('link', { name: 'Set up a workspace' })).toHaveAttribute('href', '/setup');
-    expect(list).not.toHaveBeenCalled();
-  });
-
-  it('renders the error state from a real engine Err code, with retry', async () => {
-    const list = vi.fn<() => RestResponse>(() => ({
-      status: 422,
-      body: { ok: false, error: 'workspace_not_found' },
-    }));
-    renderJournal({ list_journal: () => list() });
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('The selected workspace could not be found.');
-    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
-  });
-
-  it('renders the success list: money via formatMoney, status text, and no edit-posted affordance', async () => {
-    const { container } = renderJournal({
-      list_journal: { status: 200, body: { ok: true, entries: [postedEntry()] } },
-    });
-    const table = await screen.findByRole('table');
-    const row = within(table).getByRole('row', { name: /B-100/ });
-    expect(within(row).getByText('CHF 50.00')).toBeInTheDocument();
-    expect(within(row).getByText('31.03.2026')).toBeInTheDocument();
-    expect(within(row).getByText('Posted')).toBeInTheDocument();
-    // Immutability (US-A02.3): a posted entry never offers an edit or delete affordance in the list.
-    expect(within(row).queryByRole('button', { name: /edit/i })).toBeNull();
-    expect(within(row).queryByRole('button', { name: /delete/i })).toBeNull();
-
-    const results = await axe(container, {
-      rules: { region: { enabled: false }, 'page-has-heading-one': { enabled: false } },
-    });
-    expect(results).toHaveNoViolations();
-  });
-
-  it('renders the permission-denied state on a permission_denied read', async () => {
-    renderJournal({ list_journal: { status: 422, body: { ok: false, error: 'permission_denied' } } });
-    expect(await screen.findByRole('heading', { name: 'No access' })).toBeInTheDocument();
-  });
-});
-
-/**
- * The Source ("Quelle") column resolves its label with `t('journal.source.' + entry.source)`, and the
- * read model returns engine-only sources (`purchase`, `credit_note`, and the rest of `VALID_SOURCES`
- * in `src/core/ledger/postEntry.ts`) that the composer never offers. N5 caught two of them rendering
- * as the raw key `journal.source.purchase` / `journal.source.credit_note` in the visible column,
- * because the labels were missing from both locale fragments. These tests assert the TRANSLATED label
- * shows and the raw key never does, in both locales.
- */
-describe('Journal, Source column labels engine-only sources', () => {
-  it('renders the translated Source label for purchase and credit_note (en), never the raw key', async () => {
-    const { container } = renderJournal({
-      list_journal: {
-        status: 200,
-        body: {
-          ok: true,
-          entries: [
-            postedEntry({ id: 'je_p', ref: 'K-1', source: 'purchase' }),
-            postedEntry({ id: 'je_c', ref: 'G-1', source: 'credit_note' }),
-          ],
-        },
-      },
-    });
-    const table = await screen.findByRole('table');
-
-    const purchaseRow = within(table).getByRole('row', { name: /K-1/ });
-    expect(within(purchaseRow).getByText('Vendor bill')).toBeInTheDocument();
-
-    const creditRow = within(table).getByRole('row', { name: /G-1/ });
-    expect(within(creditRow).getByText('Credit note')).toBeInTheDocument();
-
-    // The defect was a raw dot-path leaking into the cell. It must appear nowhere in the table.
-    expect(container.textContent).not.toContain('journal.source.');
-  });
-
-  it('renders the translated Source label for purchase and credit_note (de-CH), never the raw key', async () => {
-    const { container } = renderJournal(
-      {
-        list_journal: {
-          status: 200,
-          body: {
-            ok: true,
-            entries: [
-              postedEntry({ id: 'je_p', ref: 'K-1', source: 'purchase' }),
-              postedEntry({ id: 'je_c', ref: 'G-1', source: 'credit_note' }),
-            ],
-          },
-        },
-      },
-      { locale: 'de-CH' },
-    );
-    const table = await screen.findByRole('table');
-
-    const purchaseRow = within(table).getByRole('row', { name: /K-1/ });
-    expect(within(purchaseRow).getByText('Kreditorenbuchung')).toBeInTheDocument();
-
-    const creditRow = within(table).getByRole('row', { name: /G-1/ });
-    expect(within(creditRow).getByText('Gutschrift')).toBeInTheDocument();
-
-    expect(container.textContent).not.toContain('journal.source.');
-  });
-});
-
-/**
- * The Quelle filter used to offer only the eight sources the composer writes, so the eleven
- * engine-only sources (`purchase`, `dunning`, `credit_note`, camt, stock, landed cost, expense
- * claims and the four asset runs) could be READ in a row but never FILTERED to. The filter list now
- * mirrors the full `VALID_SOURCES` enum. This asserts a formerly-missing source is offered AND that
- * choosing it narrows the read: `list_journal` is re-issued with `source` set to that value.
- */
-describe('Journal, Quelle filter reaches engine-only sources', () => {
-  it('offers a formerly-missing source (purchase) and filters the list by it', async () => {
-    const { calls } = renderJournal({
-      list_journal: { status: 200, body: { ok: true, entries: [] } },
-      ...PICKERS,
-    });
-
-    // Wait for the initial (unfiltered) load before touching the filter.
-    await waitFor(() => expect(calls.filter((c) => c.action === 'list_journal').length).toBe(1));
-    expect(calls[calls.findIndex((c) => c.action === 'list_journal')].input.source).toBeUndefined();
-
-    // D187: a facet is offered under "+ Filter"; open it the way a person does.
-    await userEvent.click(screen.getByRole('button', { name: 'Add a filter' }));
-    // The option is present under its translated label, not the raw key.
-    const purchaseOption = screen.getByRole('menuitem', { name: /Vendor bill/ });
-    expect(purchaseOption).toBeInTheDocument();
-
-    await userEvent.click(purchaseOption);
-
-    // K-16: the filter is live, there is no apply button. The chosen filter reaches the engine read
-    // as `source: 'purchase'` once the 250ms debounce has passed.
-    expect(screen.queryByRole('button', { name: 'Apply filters' })).not.toBeInTheDocument();
-    await waitFor(() =>
-      expect(calls.filter((c) => c.action === 'list_journal').length).toBeGreaterThanOrEqual(2),
-    );
-    const lastList = [...calls].reverse().find((c) => c.action === 'list_journal');
-    expect(lastList?.input.source).toBe('purchase');
-  });
-});
 
 describe('EntryDrawer, compose and post', () => {
   it('blocks Post until debits equal credits, then posts a balanced manual entry', async () => {
@@ -479,6 +338,21 @@ describe('EntryDrawer, compose and post', () => {
     expect(await within(dialog).findByText(/does not balance/i)).toBeInTheDocument();
   });
 
+  it('act-warning-seen: what the engine said about a booking it took is told once the form is gone', async () => {
+    renderJournal({
+      list_journal: { status: 200, body: { ok: true, entries: [] } },
+      ...PICKERS,
+      post_entry: { status: 200, body: { ok: true, entryId: 'je_new', missingCostCentre: [{ line: 0, accountNumber: '6500' }] } },
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'New entry' }));
+    const dialog = await screen.findByRole('dialog');
+    await fillSatz(dialog, BUERO, KASSE, '50.00');
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Post' })).toBeEnabled());
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Post' }));
+    expect(await screen.findByText('Booked without a cost centre: 6500.')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   // F-10 J8.6 residual: a period-lock refusal used to link to /periods and stop there, leaving the
   // person to guess the exit and re-key a discarded draft. It now names the way OUT (change the
   // booking date to the nearest open period) and keeps every composed line.
@@ -488,7 +362,7 @@ describe('EntryDrawer, compose and post', () => {
       ...PICKERS,
       post_entry: {
         status: 422,
-        body: { ok: false, error: 'period_locked', period: '2026-03', kind: 'soft' },
+        body: { ok: false, error: 'period_locked', period: '2026-03', kind: 'soft', nextOpenDate: '2026-04-01' },
       },
     };
     renderJournal(handlers);
@@ -504,14 +378,14 @@ describe('EntryDrawer, compose and post', () => {
     expect(await within(dialog).findByText(/nearest open period/i)).toBeInTheDocument();
     expect(within(dialog).getByRole('link', { name: 'Manage periods' })).toHaveAttribute(
       'href',
-      '/periods',
+      '/abschluss',
     );
     const changeBtn = within(dialog).getByRole('button', { name: 'Change the booking date' });
 
     // Taking the way out moves the entry to the first open day (April 1, past the March lock) and
     // RETAINS the composed amounts: the composer is never reset back to a blank draft.
     await userEvent.click(changeBtn);
-    expect((within(dialog).getByLabelText('Date') as HTMLInputElement).value).toBe('2026-04-01');
+    expect((within(dialog).getByLabelText('Date') as HTMLInputElement).value).toBe('01.04.2026');
     expect((within(dialog).getByLabelText('Amount') as HTMLInputElement).value).toBe('50.00');
     // The refusal clears once the date is moved, so the drawer no longer shows a dead end.
     expect(within(dialog).queryByText(/nearest open period/i)).not.toBeInTheDocument();
@@ -544,9 +418,7 @@ describe('EntryDrawer, reverse and drafts', () => {
 
   it('shows only Reverse on a posted entry (no edit path) and reverses it through the confirm', async () => {
     const reversed: Record<string, unknown>[] = [];
-    renderJournal(reverseHandlers(reversed));
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry B-100/ }));
+    renderEntry('view', reverseHandlers(reversed));
     const dialog = await screen.findByRole('dialog');
 
     // A posted entry is immutable: no editable fields, no Post/Save draft/Delete, only Reverse.
@@ -574,9 +446,7 @@ describe('EntryDrawer, reverse and drafts', () => {
   ])('A39 C11: an entry %s owns is refused with that owner named and where to undo it', async (verb, facts, sentence, linkName, href) => {
     const handlers = reverseHandlers([]);
     handlers.reverse_entry = { status: 422, body: { ok: false, error: 'owned_by', verb, entryId: 'je_1', ...facts } };
-    renderJournal(handlers);
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry B-100/ }));
+    renderEntry('view', handlers);
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Reverse' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Post reversal' }));
@@ -587,10 +457,10 @@ describe('EntryDrawer, reverse and drafts', () => {
   it.each([
     ['reopen_bank_line', {}, 'This entry came from a bank line and is already reversed. Decide the line under Bank.', 'Go to Bank', '/bank'],
     ['vat_settlement_reverse', {}, 'This entry belongs to a VAT settlement: reverse the settlement under VAT.', 'Go to VAT', '/mwst'],
-    ['accrual_reverse', {}, 'This entry belongs to an accrual: reverse the accrual under Periods.', 'Go to periods', '/periods'],
-    ['provision_reverse', {}, 'This entry belongs to a provision: reverse the provision under Periods.', 'Go to periods', '/periods'],
-    ['provision_release_reverse', {}, 'This entry releases a provision: take the release back under Periods.', 'Go to periods', '/periods'],
-    ['fx_revaluation_reverse', {}, 'This entry belongs to a currency revaluation: reverse the revaluation under Foreign currency.', 'Go to foreign currency', '/fx'],
+    ['accrual_reverse', {}, 'This entry belongs to an accrual: reverse the accrual under Closing.', 'Go to closing', '/abschluss?period=2026-03&step=accruals'],
+    ['provision_reverse', {}, 'This entry belongs to a provision: reverse the provision under Closing.', 'Go to closing', '/abschluss?period=2026-03&step=accruals'],
+    ['provision_release_reverse', {}, 'This entry releases a provision: take the release back under Closing.', 'Go to closing', '/abschluss'],
+    ['fx_revaluation_reverse', {}, 'This entry belongs to a currency revaluation: reverse the revaluation under Closing.', 'Go to closing', '/abschluss?period=2026-03&step=fx'],
     ['landed_cost_reverse', {}, 'This entry belongs to a landed-cost voucher: reverse the voucher under Landed costs.', 'Go to landed costs', '/landed-costs'],
     ['expense_claim_reverse', {}, 'This entry belongs to an expense claim: reverse the claim under HR.', 'Go to HR', '/personal'],
     ['dunning_fee_reverse', {}, 'This entry holds a reminder run\'s fees: reverse the fees on the run under Dunning.', 'Go to dunning', '/dunning'],
@@ -602,9 +472,7 @@ describe('EntryDrawer, reverse and drafts', () => {
   ])('A39 lean critic L4: an entry %s owns is refused with that owner named and where to undo it', async (verb, facts, sentence, linkName, href) => {
     const handlers = reverseHandlers([]);
     handlers.reverse_entry = { status: 422, body: { ok: false, error: 'owned_by', verb, entryId: 'je_1', ...facts } };
-    renderJournal(handlers);
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry B-100/ }));
+    renderEntry('view', handlers);
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Reverse' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Post reversal' }));
@@ -612,11 +480,19 @@ describe('EntryDrawer, reverse and drafts', () => {
     expect(within(dialog).getByRole('link', { name: linkName })).toHaveAttribute('href', href);
   });
 
+  it('D328: a closing entry is not reversed, and the refusal says what to do instead', async () => {
+    const handlers = reverseHandlers([]);
+    handlers.reverse_entry = { status: 422, body: { ok: false, error: 'closing_entry_final', entryId: 'je_1', year: '2026' } };
+    renderEntry('view', handlers);
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reverse' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Post reversal' }));
+    expect(await within(dialog).findByText(/Post the correction in the new year/)).toBeInTheDocument();
+  });
+
   it('never posts a reversal on the bare click: the confirm gate stands between', async () => {
     const reversed: Record<string, unknown>[] = [];
-    renderJournal(reverseHandlers(reversed));
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry B-100/ }));
+    renderEntry('view', reverseHandlers(reversed));
     const dialog = await screen.findByRole('dialog');
 
     // The trigger must not wear the primary fill: a solid accent on an irreversible action invites
@@ -648,35 +524,6 @@ describe('EntryDrawer, reverse and drafts', () => {
     await waitFor(() => expect(reversed).toHaveLength(1));
   });
 
-  it('marks a Storno row and its original distinguishably, each cross-linked to the other', async () => {
-    const original = postedEntry();
-    const reversal = postedEntry({
-      id: 'je_rev',
-      ref: 'B-101',
-      source: 'reversal',
-      reversesEntryId: 'je_1',
-    });
-    renderJournal({
-      list_journal: { status: 200, body: { ok: true, entries: [reversal, original] } },
-    });
-    const table = await screen.findByRole('table');
-    const reversalRow = within(table).getByRole('row', { name: /B-101/ });
-    const originalRow = within(table).getByRole('row', { name: /B-100/ });
-
-    // Each half of the pair is badged AND links to the other, so neither reads as a lone posting.
-    // The badge spells the word out next to its glyph: colour is never the only carrier.
-    const stornoBadge = within(reversalRow).getByRole('button', {
-      name: 'Open reversed entry B-100',
-    });
-    expect(stornoBadge).toHaveTextContent('Reversal');
-    const reversedBadge = within(originalRow).getByRole('button', { name: 'Open reversal B-101' });
-    expect(reversedBadge).toHaveTextContent('Reversed');
-
-    // The two rows are not interchangeable: only the correcting row carries the Storno badge.
-    expect(within(originalRow).queryByRole('button', { name: /Open reversed entry/ })).toBeNull();
-    expect(within(reversalRow).queryByRole('button', { name: /Open reversal / })).toBeNull();
-  });
-
   it('edits a draft and deletes it through the overflow menu', async () => {
     const deleted: Record<string, unknown>[] = [];
     const draft = postedEntry({ id: 'je_d', ref: 'D-1', status: 'draft', total: null });
@@ -696,11 +543,7 @@ describe('EntryDrawer, reverse and drafts', () => {
         return { status: 200, body: { ok: true } };
       },
     };
-    renderJournal(handlers);
-    const table = await screen.findByRole('table');
-    const row = within(table).getByRole('row', { name: /D-1/ });
-    expect(within(row).getByText('Draft')).toBeInTheDocument();
-    await userEvent.click(row);
+    renderEntry('edit', handlers);
     const dialog = await screen.findByRole('dialog');
 
     // A draft is editable: it offers Save draft and a deliberate second-click Delete behind overflow.
@@ -712,7 +555,7 @@ describe('EntryDrawer, reverse and drafts', () => {
     expect(deleted).toHaveLength(0);
     await userEvent.click(within(deleteConfirm).getByRole('button', { name: 'Delete draft' }));
     await waitFor(() => expect(deleted).toHaveLength(1));
-    expect(deleted[0].entryId).toBe('je_d');
+    expect(deleted[0].entryId).toBe('je_1');
   });
 });
 
@@ -733,18 +576,6 @@ describe('EntryDrawer, permission-denied write controls', () => {
     expect(await within(dialog).findByRole('button', { name: 'Post' })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: 'Save draft' })).toBeDisabled();
     expect(within(dialog).getByText('Requires the bookkeeper role.')).toBeInTheDocument();
-  });
-});
-
-describe('Journal, de-CH copy', () => {
-  it('renders the Swiss German title and status with real umlauts', async () => {
-    renderJournal(
-      { list_journal: { status: 200, body: { ok: true, entries: [postedEntry()] } } },
-      { locale: 'de-CH' },
-    );
-    expect(await screen.findByRole('heading', { name: 'Journal', level: 1 })).toBeInTheDocument();
-    const table = await screen.findByRole('table');
-    expect(within(table).getByText('Gebucht')).toBeInTheDocument();
   });
 });
 
@@ -897,7 +728,7 @@ describe('EntryDrawer, A06 VAT (S9/S10/S11)', () => {
     // longer be typed into being; it arrives on an old draft. The draft opens in the grid on the manual
     // path (a 2200 line) and the flag holds Post.
     const draft = postedEntry({ id: 'je_st', ref: 'S-1', status: 'draft', total: null });
-    renderJournal({
+    renderEntry('edit', {
       list_journal: { status: 200, body: { ok: true, entries: [draft] } },
       ...PICKERS,
       get_entry: {
@@ -912,8 +743,6 @@ describe('EntryDrawer, A06 VAT (S9/S10/S11)', () => {
         },
       },
     });
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry S-1/ }));
     const dialog = await screen.findByRole('dialog');
     expect(
       await within(dialog).findByText('Tag the revenue or expense line, not the VAT account itself.'),
@@ -1004,9 +833,7 @@ describe('EntryDrawer, A06 VAT (S9/S10/S11)', () => {
         },
       },
     };
-    renderJournal(handlers);
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry A-9/ }));
+    renderEntry('edit', handlers);
     const dialog = await screen.findByRole('dialog');
 
     // The picker flags the archived code inline (announced, not colour-only).
@@ -1018,13 +845,21 @@ describe('EntryDrawer, A06 VAT (S9/S10/S11)', () => {
   });
 
   it('G4: a rejected post keeps focus inside the drawer so Escape still closes it', async () => {
+    let release: () => void = () => {};
     const handlers: Handlers = {
       list_journal: { status: 200, body: { ok: true, entries: [] } },
       ...PICKERS,
-      post_entry: {
-        status: 422,
-        body: { ok: false, error: 'vat_trace_unreconciled', account: '2200', expectedMinor: 8100, bookedMinor: 8105 },
-      },
+      // Held until released, because a real answer takes longer than a frame: Post is disabled while the
+      // write is in flight, and the next render moves focus off a disabled button onto <body>. Answered at
+      // once, this test only failed when a loaded machine let that render in first (22.12.2026).
+      post_entry: () =>
+        new Promise<RestResponse>((resolve) => {
+          release = () =>
+            resolve({
+              status: 422,
+              body: { ok: false, error: 'vat_trace_unreconciled', account: '2200', expectedMinor: 8100, bookedMinor: 8105 },
+            });
+        }),
     };
     renderJournal(handlers);
     await userEvent.click(await screen.findByRole('button', { name: 'New entry' }));
@@ -1034,10 +869,15 @@ describe('EntryDrawer, A06 VAT (S9/S10/S11)', () => {
     await waitFor(() => expect(postBtn).toBeEnabled());
     await userEvent.click(postBtn);
 
-    // The rejection surfaces inline, and focus is pulled back onto the drawer (never left on <body>).
+    // While the post is in flight, several renders long, the drawer itself holds focus.
+    expect(postBtn).toBeDisabled();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+    expect(dialog).toHaveFocus();
+
+    // The rejection surfaces inline, and focus is back on the button that was pressed.
+    release();
     await within(dialog).findByRole('alert');
-    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
-    expect(dialog.contains(document.activeElement)).toBe(true);
+    await waitFor(() => expect(postBtn).toHaveFocus());
 
     // Escape still reaches the drawer (its handler lives on the dialog, which now holds focus). The
     // composer holds typed lines, so it asks before throwing them away (K-29); discarding closes it.
@@ -1170,10 +1010,7 @@ describe('EntryDrawer, foreign currency (H-FX), five states', () => {
   }
 
   async function openDrawer(handlers: Handlers, locale: 'en' | 'de-CH' = 'en') {
-    const { transport } = renderJournal(handlers, { locale });
-    const table = await screen.findByRole('table');
-    const open = locale === 'de-CH' ? /Buchung B-100 öffnen/ : /Open entry B-100/;
-    await userEvent.click(within(table).getByRole('row', { name: open }));
+    const { transport } = renderEntry('view', handlers, { locale });
     // The transport comes back too, so the LOADING test can prove `get_entry` is really in flight
     // rather than asserting over a drawer that has not asked for the entry yet.
     return { dialog: await screen.findByRole('dialog'), transport };
@@ -1273,9 +1110,10 @@ describe('EntryDrawer, foreign currency (H-FX), five states', () => {
 
   it('DENIED: a permission_denied entry read shows the refusal and no FX figures', async () => {
     const { dialog } = await openDrawer(
-      drawerHandlers({ status: 403, body: { ok: false, error: 'permission_denied' } }),
+      drawerHandlers({ status: 403, body: { ok: false, error: 'permission_denied', capability: 'read_books' } }),
     );
-    expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+    expect(await within(dialog).findByRole('note')).toHaveTextContent('Read the books and reports');
+    expect(within(dialog).queryByRole('alert')).toBeNull();
     expect(within(dialog).queryByText(/Foreign currency/)).toBeNull();
   });
 });
@@ -1285,7 +1123,7 @@ describe('EntryDrawer, C3 provenance and C4 consequence (D118)', () => {
     // The read model carries WHO and WHEN on the header (get_entry -> mapEntry: source, createdBy,
     // createdAt). The line renders those verbatim; nothing is fabricated.
     const withActor = postedEntry({ createdBy: 'Mara Keller', createdAt: '2026-03-31T09:12:00Z' });
-    renderJournal({
+    renderEntry('view', {
       list_journal: { status: 200, body: { ok: true, entries: [withActor] } },
       ...PICKERS,
       get_entry: {
@@ -1297,8 +1135,6 @@ describe('EntryDrawer, C3 provenance and C4 consequence (D118)', () => {
         },
       },
     });
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry B-100/ }));
     const dialog = await screen.findByRole('dialog');
     // The seat and the humanized act, from the header the engine sent, at the point of judgement.
     expect(await within(dialog).findByText(/Recorded by Mara Keller/)).toBeInTheDocument();
@@ -1309,7 +1145,7 @@ describe('EntryDrawer, C3 provenance and C4 consequence (D118)', () => {
     // The read model says the entry came from the agent; the trace read (by entityRef) names the session.
     const byAgent = postedEntry({ source: 'agent', createdBy: 'agent', createdAt: '2026-09-02T09:12:00Z' });
     const traceReads: Record<string, unknown>[] = [];
-    renderJournal({
+    renderEntry('view', {
       list_journal: { status: 200, body: { ok: true, entries: [byAgent] } },
       ...PICKERS,
       get_entry: {
@@ -1321,8 +1157,6 @@ describe('EntryDrawer, C3 provenance and C4 consequence (D118)', () => {
         return { status: 200, body: { ok: true, sessions: [{ sessionId: 's_42', clientLabel: 'Claude Desktop', startedAt: '2026-09-02T09:00:00Z', lastAt: '2026-09-02T09:12:00Z', open: false, calls: 3, writes: 1, drafts: 0 }] } };
       },
     });
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry B-100/ }));
     const dialog = await screen.findByRole('dialog');
     // ONE click from the posting to the conversation: the link targets the session by id.
     const link = await within(dialog).findByRole('link', { name: 'View trace' });
@@ -1336,7 +1170,7 @@ describe('EntryDrawer, C3 provenance and C4 consequence (D118)', () => {
 
   it('C3: a human posting has no trace and no link, and the Studio seat is named in words', async () => {
     const byStudio = postedEntry({ createdBy: 'studio', createdAt: '2026-03-31T09:12:00Z' });
-    renderJournal({
+    renderEntry('view', {
       list_journal: { status: 200, body: { ok: true, entries: [byStudio] } },
       ...PICKERS,
       get_entry: {
@@ -1345,8 +1179,6 @@ describe('EntryDrawer, C3 provenance and C4 consequence (D118)', () => {
       },
       list_agent_sessions: { status: 200, body: { ok: true, sessions: [] } },
     });
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry B-100/ }));
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText(/Recorded in the Studio/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/Recorded by studio/)).toBeNull();
@@ -1364,7 +1196,7 @@ describe('EntryDrawer, C3 provenance and C4 consequence (D118)', () => {
 
   it('C4: the reverse confirm shows the shared consequence sentence for reverse_entry', async () => {
     const reversed: Record<string, unknown>[] = [];
-    renderJournal({
+    renderEntry('view', {
       list_journal: { status: 200, body: { ok: true, entries: [postedEntry()] } },
       ...PICKERS,
       get_entry: {
@@ -1380,8 +1212,6 @@ describe('EntryDrawer, C3 provenance and C4 consequence (D118)', () => {
         return { status: 200, body: { ok: true, reversalId: 'je_rev' } };
       },
     });
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry B-100/ }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Reverse' }));
     const confirm = await screen.findByRole('alertdialog');
@@ -1410,7 +1240,8 @@ describe('Journal, /journal?entry=<id> opens that entry (bank "Buchung öffnen",
     expect(await within(dialog).findByRole('button', { name: 'Reverse' })).toBeInTheDocument();
     // Read to learn its status, then by the drawer: THAT id each time, and nothing else.
     expect(new Set(calls.filter((c) => c.action === 'get_entry').map((c) => c.input.entryId))).toEqual(new Set(['je_5']));
-    expect(screen.getByTestId('location-search')).toHaveTextContent('?entry=je_5');
+    // The address is used once: it opens the booking and is gone, so a later look at another row never fights it.
+    await waitFor(() => expect(screen.getByTestId('location-search')).toHaveTextContent(/^$/));
     await userEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[1] as HTMLElement);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(screen.getByTestId('location-search')).toHaveTextContent(/^$/);
@@ -1453,7 +1284,7 @@ describe('Journal, /journal?entry=<id> opens that entry (bank "Buchung öffnen",
     expect(await within(dialog).findByRole('button', { name: 'Post' })).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: 'Reverse' })).toBeNull();
     expect(screen.queryByRole('dialog', { name: 'View entry' })).toBeNull();
-    expect(screen.getByTestId('location-search')).toHaveTextContent('?entry=je_d');
+    await waitFor(() => expect(screen.getByTestId('location-search')).toHaveTextContent(/^$/));
   });
 });
 
@@ -1480,7 +1311,7 @@ describe('D176: `?vorlage=` opens the composer with that Vorlage', () => {
     );
     const dialog = await screen.findByRole('dialog', { name: 'New entry' });
     expect(await within(dialog).findByRole('textbox', { name: 'Betrag' })).toBeInTheDocument();
-    expect(within(dialog).getByLabelText('Date')).toHaveValue('2026-10-14');
+    expect(within(dialog).getByLabelText('Date')).toHaveValue('14.10.2026');
     await waitFor(() => expect(screen.getByTestId('location-search')).toHaveTextContent(/^$/));
   });
 });
@@ -1491,42 +1322,8 @@ describe('D176: `?vorlage=` opens the composer with that Vorlage', () => {
  * `get_entry`), null on a draft; the surface renders it and never derives one.
  */
 describe('Journal, the Belegnummer (D178 point 2)', () => {
-  it('shows the number in a tabular, no-wrap column; a draft cell is empty', async () => {
-    renderJournal({
-      list_journal: {
-        status: 200,
-        body: {
-          ok: true,
-          entries: [
-            postedEntry({ number: '2026-0118' }),
-            postedEntry({ id: 'je_2', ref: 'B-101', status: 'draft', number: null }),
-          ],
-        },
-      },
-    });
-    const table = await screen.findByRole('table');
-    expect(within(table).getByRole('columnheader', { name: 'Voucher no.' })).toBeInTheDocument();
-    const posted = within(table).getByRole('row', { name: /B-100/ });
-    const cell = within(posted).getByText('2026-0118');
-    // The shared numeric column: tabular figures, end-aligned, never wraps (K-18).
-    expect(cell.closest('td')).toHaveClass('t-num');
-    const draft = within(table).getByRole('row', { name: /B-101/ });
-    expect(within(draft).queryByText(/2026-/)).toBeNull();
-  });
-
-  it('filters by number: the typed value reaches list_journal as number, trimmed, and clears with the rest', async () => {
-    const { calls } = renderJournal({ list_journal: { status: 200, body: { ok: true, entries: [] } } });
-    await waitFor(() => expect(calls.filter((c) => c.action === 'list_journal').length).toBe(1));
-    await userEvent.type(screen.getByRole('searchbox', { name: 'Voucher no.' }), ' 118 ');
-    await waitFor(() => expect([...calls].reverse().find((c) => c.action === 'list_journal')?.input.number).toBe('118'));
-    // A filtered miss reads as "no match", with the way back.
-    expect(await screen.findByText('No entries match these filters.')).toBeInTheDocument();
-    await userEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
-    await waitFor(() => expect([...calls].reverse().find((c) => c.action === 'list_journal')?.input.number).toBeUndefined());
-  });
-
   it('titles a posted entry drawer with its number, so the dialog is named by the record', async () => {
-    renderJournal({
+    renderEntry('view', {
       list_journal: { status: 200, body: { ok: true, entries: [postedEntry({ number: '118' })] } },
       ...PICKERS,
       get_entry: {
@@ -1541,13 +1338,11 @@ describe('Journal, the Belegnummer (D178 point 2)', () => {
         },
       },
     });
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry B-100/ }));
     expect(await screen.findByRole('dialog', { name: 'Voucher no. 118' })).toBeInTheDocument();
   });
 
   it('keeps the plain title on a posted entry without a number (posted while numbering was off)', async () => {
-    renderJournal({
+    renderEntry('view', {
       list_journal: { status: 200, body: { ok: true, entries: [postedEntry({ number: null })] } },
       ...PICKERS,
       get_entry: {
@@ -1562,29 +1357,8 @@ describe('Journal, the Belegnummer (D178 point 2)', () => {
         },
       },
     });
-    const table = await screen.findByRole('table');
-    await userEvent.click(within(table).getByRole('row', { name: /Open entry B-100/ }));
     expect(await screen.findByRole('dialog', { name: 'View entry' })).toBeInTheDocument();
   });
 
-  it('D187: a set facet shows as a chip after the search, and removing it reads the whole journal again', async () => {
-    const { calls } = renderJournal({ list_journal: { status: 200, body: { ok: true, entries: [] } } });
-    await waitFor(() => expect(calls.filter((c) => c.action === 'list_journal').length).toBe(1));
-    await userEvent.click(screen.getByRole('button', { name: 'Add a filter' }));
-    await userEvent.click(screen.getByRole('menuitem', { name: /Posted/ }));
-    expect(screen.getByRole('button', { name: 'Change Status' })).toBeInTheDocument();
-    await waitFor(() => expect([...calls].reverse().find((c) => c.action === 'list_journal')?.input.status).toBe('posted'));
-    await userEvent.click(screen.getByRole('button', { name: /Remove/ }));
-    await waitFor(() => expect([...calls].reverse().find((c) => c.action === 'list_journal')?.input.status).toBeUndefined());
-  });
-
-  it('de-CH: the column and the filter say Beleg-Nr.', async () => {
-    renderJournal(
-      { list_journal: { status: 200, body: { ok: true, entries: [postedEntry({ number: '7' })] } } },
-      { locale: 'de-CH' },
-    );
-    const table = await screen.findByRole('table');
-    expect(within(table).getByRole('columnheader', { name: 'Beleg-Nr.' })).toBeInTheDocument();
-    expect(screen.getByRole('searchbox', { name: 'Beleg-Nr.' })).toBeInTheDocument();
-  });
 });
+

@@ -9,6 +9,9 @@
  * parses a typed decimal to Rappen once, at the edge, and renders it back through `formatMoney`.
  */
 
+import { textHolds } from '../../../../src/core/search/fold.js';
+import { RESERVED_ACCOUNT_NUMBERS } from '../Bills/model';
+
 /**
  * The item KINDS and UNITS the engine admits (D00 §H-ENUM). MIRRORED, not invented: these equal
  * `ITEM_KINDS` / `ITEM_UNITS` in `src/core/sales/itemEnums.ts`, and
@@ -17,6 +20,11 @@
  * no screen can reach.
  */
 export const ITEM_KINDS = ['product', 'service'] as const;
+/** D00 G3 (US-D00.41, .44, .46): mirrors of `src/core/sales/itemSite.ts` (held by the §H-ENUM mirror guard). */
+export const ITEM_STOCK_TYPES = ['stocked', 'not_stocked', 'set', 'made', 'bought', 'transferred'] as const;
+export const SITE_STOCK_TYPES = ['stocked', 'bought', 'made', 'transferred', 'not_kept'] as const;
+export const BLOCK_LEVELS = ['none', 'warn', 'refuse'] as const;
+export const ALLOW_NEGATIVE_VALUES = ['inherit', 'yes', 'no'] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 export const ITEM_UNITS = ['piece', 'hour', 'day', 'kg', 'g', 'l', 'm', 'm2', 'm3', 'flat'] as const;
 export type ItemUnit = (typeof ITEM_UNITS)[number];
@@ -25,6 +33,7 @@ export const ITEM_STATUSES = ['active', 'draft'] as const;
 
 /** An item (product/service) read model, extended with the D00 products/items master fields. */
 export interface Item {
+  priceGroup?: string | null;
   id: string;
   name: string;
   /** Integer Rappen (minor units), never a float (Pattern P2). This is the SALES price. */
@@ -55,13 +64,24 @@ export interface Item {
   currency?: string | null;
   defaultTaxCode?: string | null;
   revenueAccountId?: string | null;
+  /** D00 US-D00.14a: the expense account and input VAT code a purchase line of this item takes; absent when not set. */
+  expenseAccountId?: string | null;
+  purchaseTaxCode?: string | null;
   unit?: string | null;
+  /** The unit the list price is for, where it is not the main unit («Bund»). It counts only while the company keeps several units. */
+  unitPrice?: string | null;
   archived?: boolean;
   /** D00 US-D00.10: the sales text, the internal note (never printed), and `active` or `draft`. */
   description?: string | null;
   note?: string | null;
   status?: string | null;
   createdAt?: string;
+  /** D00 G3 (US-D00.41, .46): sold, purchased, the stock type and the sale block. */
+  isSold?: boolean;
+  isPurchased?: boolean;
+  stockType?: string;
+  saleBlock?: string;
+  saleBlockReason?: string | null;
 }
 
 /** A minimal account read model, enough to drive the income-only revenue picker (A01). */
@@ -117,6 +137,12 @@ export interface PriceRow {
   priceMinor: number;
   currency: string;
   validFrom: string;
+  /** D00 G1 (US-D00.48): each key present only when set. */
+  validTo?: string;
+  unit?: string;
+  minQtyMilli?: number;
+  status?: 'pending' | 'accepted' | 'rejected';
+  closeRequested?: boolean;
 }
 
 /**
@@ -151,6 +177,16 @@ export function isIncomeAccount(account: Account): boolean {
   return account.number.trim().startsWith('3');
 }
 
+/** Whether an account may be an item's expense account: the accounts a purchase may be booked to, as the bill form offers them. */
+export function isExpenseAccount(account: Account & { archived?: boolean }): boolean {
+  return account.archived !== true && (account.type === 'expense' || account.type === 'asset') && !(RESERVED_ACCOUNT_NUMBERS as readonly string[]).includes(account.number);
+}
+
+/** Whether a VAT code may be an item's input VAT code: Vorsteuer or Bezugsteuer. An import code belongs on the customs document. */
+export function isPurchaseCode(code: VatCode): boolean {
+  return code.kind === 'input' || code.kind === 'reverse_charge';
+}
+
 /**
  * Case-insensitive match of a query against an item's name, its SKU, or its unit.
  *
@@ -166,16 +202,9 @@ export function isIncomeAccount(account: Account): boolean {
  * right row and then the client filtered that row back out again.
  */
 export function matchesSearch(item: Item, query: string, unitLabel?: (unit: string) => string): boolean {
-  const q = query.trim().toLowerCase();
-  if (q === '') return true;
   const unit = item.unit ?? '';
   const label = unit !== '' && unitLabel !== undefined ? unitLabel(unit) : '';
-  return (
-    item.name.toLowerCase().includes(q) ||
-    (item.sku ?? '').toLowerCase().includes(q) ||
-    unit.toLowerCase().includes(q) ||
-    label.toLowerCase().includes(q)
-  );
+  return [item.name, item.sku ?? '', unit, label].some((text) => textHolds(text, query));
 }
 
 /**
@@ -287,4 +316,22 @@ export function marginFacts(priceMinor: number | null, costMinor: number | null)
 /** A short, stable idempotency key for agent-safe creates (§H-IDEMPOTENT). */
 export function idemKey(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Every item that is not archived: parents, each followed by its variants. */
+export function inOrder(items: readonly Item[]): Item[] {
+  const live = items.filter((i) => i.archived !== true);
+  return live.filter((i) => (i.variantOfId ?? null) === null).flatMap((p) => [p, ...live.filter((i) => i.variantOfId === p.id)]);
+}
+
+/** What the list last had on screen, in its order (a sort or a filter of the heads, a view), a folded variant after its parent. */
+let listed: { workspaceId: string; ids: readonly string[] } | null = null;
+export function tellListed(workspaceId: string, ids: readonly string[]): void {
+  listed = { workspaceId, ids };
+}
+/** The items that «previous» and «next» walk from one of them (`items.page_walk`): the list the person came from, else every item. */
+export function walkFrom(by: string, workspaceId: string, itemId: string | undefined, items: readonly Item[]): Item[] {
+  if (by === 'all' || listed?.workspaceId !== workspaceId || itemId === undefined || !listed.ids.includes(itemId)) return inOrder(items);
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return listed.ids.flatMap((id) => byId.get(id) ?? []);
 }

@@ -58,7 +58,8 @@
         }
       ],
       "subtotalMinor": 1470000,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": 1470000
     },
     {
       "key": "bestandes_aenderungen",
@@ -72,7 +73,8 @@
       "cite": "OR Art. 959b Abs. 2 Ziff. 2",
       "lines": [],
       "subtotalMinor": 0,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": 0
     },
     {
       "key": "materialaufwand",
@@ -99,7 +101,8 @@
         }
       ],
       "subtotalMinor": 15000,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": 15000
     },
     {
       "key": "personalaufwand",
@@ -126,7 +129,8 @@
         }
       ],
       "subtotalMinor": -600000,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": -600000
     },
     {
       "key": "uebriger_betrieblicher_aufwand",
@@ -153,7 +157,8 @@
         }
       ],
       "subtotalMinor": -120000,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": -120000
     },
     {
       "key": "abschreibungen",
@@ -180,7 +185,8 @@
         }
       ],
       "subtotalMinor": -200000,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": -200000
     },
     {
       "key": "finanzergebnis",
@@ -207,7 +213,8 @@
         }
       ],
       "subtotalMinor": -25000,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": -25000
     },
     {
       "key": "betriebsfremder_erfolg",
@@ -221,7 +228,8 @@
       "cite": "OR Art. 959b Abs. 2 Ziff. 8",
       "lines": [],
       "subtotalMinor": 0,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": 0
     },
     {
       "key": "ausserordentlicher_erfolg",
@@ -235,7 +243,8 @@
       "cite": "OR Art. 959b Abs. 2 Ziff. 9",
       "lines": [],
       "subtotalMinor": 0,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": 0
     },
     {
       "key": "direkte_steuern",
@@ -249,7 +258,8 @@
       "cite": "OR Art. 959b Abs. 2 Ziff. 10",
       "lines": [],
       "subtotalMinor": 0,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": 0
     },
     {
       "key": "uebrige_positionen",
@@ -263,11 +273,13 @@
       "cite": "OR Art. 959b Abs. 5",
       "lines": [],
       "subtotalMinor": 0,
-      "compareSubtotalMinor": 0
+      "compareSubtotalMinor": 0,
+      "subtotalDeltaMinor": 0
     }
   ],
   "reingewinnMinor": 540000,
   "compareReingewinnMinor": 0,
+  "reingewinnDeltaMinor": 540000,
   "noActivity": false,
   "reconciles": true,
   "reconciliation": {

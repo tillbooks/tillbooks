@@ -9,8 +9,10 @@ export { reverseEntry } from './reverseEntry.js';
 export type { ReverseEntryInput } from './reverseEntry.js';
 export { saveDraft, deleteDraft } from './draft.js';
 export type { SaveDraftInput, DeleteDraftInput } from './draft.js';
-export { getEntry, listJournal } from './reads.js';
-export type { JournalFilter } from './reads.js';
+export { getEntry, journalSummary, listJournal } from './reads.js';
+export { projectOfLine, previewProjectLinks, runProjectLinks, PROJECT_ON_LINE_KEY } from './projectLine.js';
+export type { ProjectLinkPreviewOk, ProjectLinkRunOk } from './projectLine.js';
+export type { JournalFilter, JournalSummaryInput } from './reads.js';
 // A02 §4b, the Belegnummer (D178 point 2): the inspection read. Assignment has no public verb: it happens
 // only inside `postEntry`'s own transaction (`./entryNumber.ts`), so nothing here can number an entry.
 export { journalNumberingPlan } from './entryNumberPlan.js';
@@ -47,6 +49,11 @@ export {
   OPENING_KEY_PREFIX,
 } from './openingBalances.js';
 export type { OpeningLineInput, SetOpeningBalancesInput, PreviewOpeningBalancesInput } from './openingBalances.js';
+export { saveOpeningDraft, deleteOpeningDraft, prevalidateDeleteOpeningDraft, getOpeningDraft } from './openingDraft.js';
+export type { SaveOpeningDraftInput, DeleteOpeningDraftInput } from './openingDraft.js';
+// V1: which openings stand on an account, for every verb that states an account's whole start.
+export { liveOpeningsOn } from './liveOpenings.js';
+export type { LiveOpening, OpenedBy } from './liveOpenings.js';
 export { importMigration, prevalidateImportMigration, parseSwissAmount } from './importMigration.js';
 export type { ImportMapping, ImportMigrationInput } from './importMigration.js';
 export { readOpeningImportFile } from './openingImportFile.js';

@@ -62,19 +62,6 @@
   white-space: nowrap;
 }
 
-/* The drawer the row opens (K-26). */
-.pay-drawer {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-2);
-}
-
-.pay-drawer-note {
-  margin: 0;
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-}
-
 .pay-link {
   color: var(--t-text);
   font-weight: 500;
@@ -433,6 +420,12 @@
   flex: 1 1 100%;
 }
 
+/* A day is as wide as a day: the fields beside it share the rest. */
+.pay-field--date {
+  flex: 0 0 auto;
+  width: auto;
+}
+
 /* The Guthaben field in the sticky bar: sized to its money, so it never crowds the confirm. */
 .pay-field--inline {
   flex: 0 0 auto;
@@ -499,6 +492,15 @@
   border-collapse: collapse;
   font-size: var(--t-font-body);
   line-height: var(--t-lh-body);
+}
+
+/* The figure says «Soll» or «Haben» itself: an empty side takes no width, so no figure is pushed off a narrow column. */
+.pay-legs td:empty {
+  display: none;
+}
+
+.pay-legs td.pay-num {
+  white-space: nowrap;
 }
 
 .pay-legs td {
@@ -608,6 +610,19 @@
   gap: var(--t-space-2);
 }
 
+/* US-A14.25: wide enough for the refund box, and it scrolls inside itself on a small window. */
+.pay-confirm--over {
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  border-color: var(--t-danger);
+}
+
+/* Three buttons, one of them carrying an amount: on a phone they stand under each other. */
+.pay-confirm--over .pay-confirm-foot {
+  flex-wrap: wrap;
+}
+
 .pay-confirm-message {
   margin: 0;
   font-size: var(--t-font-lg);
@@ -656,10 +671,27 @@
 
 /* --- the detail panel (S3, inside the row's drawer) --------------------------------------------- */
 
+/* The open row: what the payment settled on the left, the account it moved on beside it; one under the other when narrow. */
 .pay-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--t-space-2) var(--t-space-8);
+  padding-top: var(--t-space-1);
+}
+
+.pay-detail-part {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-1);
+  min-width: 0;
+}
+
+/* On a phone the list scrolls sideways inside itself: the parts stand under each other so both are in view. */
+@media (max-width: 767px) {
+  .pay-detail {
+    flex-direction: column;
+  }
 }
 
 .pay-detail-title {
@@ -670,27 +702,40 @@
   color: var(--t-text-dim);
 }
 
-.pay-detail-empty {
+.pay-detail-empty,
+.pay-detail-account {
   margin: 0;
   font-size: var(--t-font-body);
   line-height: var(--t-lh-body);
 }
 
+.pay-detail-account {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* The numbers in one column, the amounts in the next, right-aligned under each other. */
 .pay-detail-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-0-5);
+  display: grid;
+  grid-template-columns: max-content max-content auto;
+  gap: var(--t-space-0-5) var(--t-space-2);
 }
 
 .pay-detail-list li {
-  display: flex;
-  gap: var(--t-space-2);
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: baseline;
   font-size: var(--t-font-body);
   line-height: var(--t-lh-body);
+}
+
+.pay-detail-list .pay-dim {
+  grid-column: 3;
 }
 
 .pay-detail-meta {

@@ -14,16 +14,21 @@ import type { ReactElement } from 'react';
 
 import { RouteCrash } from './ErrorBoundary';
 import { Shell } from './Shell';
+import { WARNING_PAGE_PATH } from '../components/WarningLine';
+import { WarningPage } from '../surfaces/Warning/WarningPage';
+import { VERSION_SETTINGS_PATH, VersionSettings } from '../surfaces/Settings/VersionSettings';
 import { Placeholder } from './Placeholder';
 import { AREA_ROUTE, NAV_ITEMS, ROUTE_REGISTRY } from './nav';
 import { NotFound } from './NotFound';
 import { WorkspaceRoute, WorkspaceSurfaceRoute } from './workspace';
 import { installMotionNavigation } from '../lib/motion';
+import { PageGate } from '../lib/PageGate';
 
 import Setup from '../surfaces/Setup';
 import Settings from '../surfaces/Settings/Settings';
 import MySettings from '../surfaces/MySettings';
 import Operations from '../surfaces/Operations';
+import Backups from '../surfaces/Backups';
 import Members from '../surfaces/Members';
 import Customization from '../surfaces/Customization';
 import Forms from '../surfaces/Forms';
@@ -34,8 +39,10 @@ import Accounts from '../surfaces/Accounts';
 import Journal from '../surfaces/Journal';
 import Contacts from '../surfaces/Contacts';
 import Items from '../surfaces/Items';
+import Prices from '../surfaces/Prices';
 import Files from '../surfaces/Files';
-import Periods from '../surfaces/Periods';
+import Closing from '../surfaces/Closing';
+import { closingAddress } from '../surfaces/Closing/oldAddresses';
 import VatSettings from '../surfaces/VatSettings';
 import Documents from '../surfaces/Documents';
 import Payments from '../surfaces/Payments';
@@ -60,11 +67,12 @@ import Inventory from '../surfaces/Inventory';
 import Tasks from '../surfaces/Tasks';
 import Attention from '../surfaces/Attention';
 import Einrichten from '../surfaces/Einrichten';
-import Checklists from '../surfaces/Checklists';
 import Correspondence from '../surfaces/Correspondence';
 import WritingStyle from '../surfaces/WritingStyle';
 import Hausbuch from '../surfaces/Hausbuch';
 import Kasse from '../surfaces/Kasse/Kasse';
+import Insights from '../surfaces/Insights/Insights';
+import ContactTemplates from '../surfaces/ContactTemplates';
 import DocumentTemplates from '../surfaces/DocumentTemplates';
 import Dispatch from '../surfaces/Dispatch';
 import Quotes from '../surfaces/Quotes';
@@ -72,7 +80,6 @@ import SalesOrders from '../surfaces/SalesOrders';
 import Einkauf from '../surfaces/Einkauf';
 import Hr from '../surfaces/Hr';
 import Uebersicht from '../surfaces/Uebersicht';
-import ReportBuilder from '../surfaces/ReportBuilder';
 import Onboarding from '../surfaces/Onboarding';
 import FirstRun from '../surfaces/FirstRun';
 import Search from '../surfaces/Search';
@@ -95,6 +102,8 @@ import ProcurementAnalytics from '../surfaces/ProcurementAnalytics';
 import InventoryValuation from '../surfaces/InventoryValuation';
 import ValuationRuns from '../surfaces/ValuationRuns';
 import CycleCounts from '../surfaces/CycleCounts';
+import StockRepeats from '../surfaces/StockRepeats';
+import Containers from '../surfaces/Containers';
 import Adjustments from '../surfaces/Adjustments';
 import ReasonCodes from '../surfaces/ReasonCodes';
 import InventoryAlerts from '../surfaces/InventoryAlerts';
@@ -102,10 +111,14 @@ import Review from '../surfaces/Review/Review';
 import Drop from '../surfaces/Drop';
 import Export from '../surfaces/Review/Export';
 import GroupOverview from '../surfaces/GroupOverview';
+import Konzern from '../surfaces/Konzern';
+import KonzernSettings from '../surfaces/Konzern/KonzernSettings';
 
 /** Built surfaces, keyed by their route path. Unlisted paths render the Placeholder. */
 const SURFACES: Record<string, ReactElement> = {
   '/overview': <Uebersicht />,
+  // D303: the Insights board.
+  '/insights': <Insights />,
   '/search': <Search />,
   '/agent': <Agent />,
   '/setup': <Setup />,
@@ -113,6 +126,9 @@ const SURFACES: Record<string, ReactElement> = {
   '/settings': <Settings />,
   '/operations': <Operations />,
   '/members': <Members />,
+  // A46 K2: Verwaltung › Gruppe and Einstellungen › Gruppe, off the rail (a book outside a group has no Konzern menu).
+  '/konzern': <Konzern />,
+  '/konzern-einstellungen': <KonzernSettings />,
   '/customization': <Customization />,
   '/forms': <Forms />,
   '/configuration': <Configuration />,
@@ -120,12 +136,13 @@ const SURFACES: Record<string, ReactElement> = {
   '/extensions': <Extensions />,
   '/accounts': <Accounts />,
   '/journal': <Journal />,
-  '/periods': <Periods />,
+  '/abschluss': <Closing />,
   '/vat': <VatSettings />,
   '/mwst': <VatReturn />,
-  '/fx': <Fx />,
+  '/wechselkurse': <Fx />,
   '/contacts': <Contacts />,
   '/items': <Items />,
+  '/prices': <Prices />,
   '/files': <Files />,
   '/documents': <Documents />,
   '/payments': <Payments />,
@@ -140,8 +157,8 @@ const SURFACES: Record<string, ReactElement> = {
   // D243 cluster R: the Kasse.
   '/kasse': <Kasse />,
   '/reports': <Reports />,
-  '/report-builder': <ReportBuilder />,
   '/recurring': <Recurring />,
+  '/containers': <Containers />,
   '/migration': <Migration />,
   '/opening-balance': <OpeningBalance />,
   '/environments': <Environments />,
@@ -154,7 +171,6 @@ const SURFACES: Record<string, ReactElement> = {
   '/tasks': <Tasks />,
   '/attention': <Attention />,
   '/einrichten': <Einrichten />,
-  '/checklisten': <Checklists />,
   '/correspondence': <Correspondence />,
   '/writing-style': <WritingStyle />,
   // D178 point 7: the person's own preferences (G00 spec §10).
@@ -163,6 +179,7 @@ const SURFACES: Record<string, ReactElement> = {
   // N00: the house notes (Einstellungen > Hausbuch).
   '/hausbuch': <Hausbuch />,
   '/document-templates': <DocumentTemplates />,
+  '/contact-templates': <ContactTemplates />,
   '/dispatch': <Dispatch />,
   // D235 layout A: Pipeline and Prognose are tabs of the Aufträge page; their routes stay and open that tab.
   '/deals': <SalesOrders tab="pipeline" />,
@@ -191,6 +208,7 @@ const SURFACES: Record<string, ReactElement> = {
   '/procurement-analytics': <ProcurementAnalytics />,
   '/inventory-valuation': <InventoryValuation />,
   '/inventory-valuation-runs': <ValuationRuns />,
+  '/stock-repeats': <StockRepeats />,
   '/cycle-counts': <CycleCounts />,
   '/inventory-adjustments': <Adjustments />,
   '/inventory-reason-codes': <ReasonCodes />,
@@ -207,10 +225,18 @@ const SURFACES: Record<string, ReactElement> = {
  * links (G15's attention rows, G22's checklist items name `/reconciliation`) still land on the
  * surface that took over. Each maps its old query parameters onto the new surface's.
  */
-const REDIRECTS: Record<string, { to: string; params: Record<string, string> }> = {
+const REDIRECTS: Record<string, { to: string; params: Record<string, string> } | ((old: URLSearchParams) => string)> = {
   // A2: the bank inbox replaced the Abgleich screen. An attention row's `creditId` selects the line
   // that carries that A21 credit.
   '/reconciliation': { to: '/bank', params: { creditId: 'credit' } },
+  // G22 §11: Perioden, Checklisten and Fremdwährung became one page; a month, a run or a day in the old address finds its place.
+  '/periods': closingAddress.periods,
+  '/checklisten': closingAddress.checklists,
+  '/fx': closingAddress.fx,
+  // F01: the own reports stand on the shelf of Berichte.
+  '/report-builder': { to: '/reports', params: {} },
+  // assets-3: Anlagen is one page, so its area overview is the page itself.
+  '/area/anlagen-group': { to: '/assets', params: {} },
 };
 
 function LegacyRedirect({ from }: { from: string }) {
@@ -218,6 +244,7 @@ function LegacyRedirect({ from }: { from: string }) {
   const rule = REDIRECTS[from];
   if (rule === undefined) return <Navigate to="/" replace />;
   const old = new URLSearchParams(location.search);
+  if (typeof rule === 'function') return <Navigate to={rule(old)} replace />;
   const next = new URLSearchParams();
   for (const [oldName, newName] of Object.entries(rule.params)) {
     const value = old.get(oldName);
@@ -240,10 +267,11 @@ const surfaceRoutes: RouteObject[] = ROUTE_REGISTRY.map((entry) => ({
   // Documents owns a nested route tree (list / new / :id), so it mounts with a splat and resolves
   // its own sub-routes internally. Payments does the same for `/payments/new`, the P21 handover.
   // D186, D204: `/overview/kennzahlen` opens the Übersicht with its card sheet. D228 point 8: `/items/:itemId` is the item page.
-  path: ['/documents', '/payments', '/overview', '/settings', '/items'].includes(entry.path)
+  path: ['/documents', '/quotes', '/payments', '/overview', '/settings', '/items'].includes(entry.path)
     ? `${entry.path.replace(/^\//, '')}/*`
     : entry.path.replace(/^\//, ''),
-  element: SURFACES[entry.path] ?? <Placeholder titleKey={entry.labelKey} />,
+  // Never keyed by the page: two addresses of one surface (Pipeline, Prognose) keep it mounted between them.
+  element: <PageGate navId={entry.navId}>{SURFACES[entry.path] ?? <Placeholder titleKey={entry.labelKey} />}</PageGate>,
   // Per surface, so a crash keeps the rail and the user can navigate away from the broken screen
   // instead of losing the whole application to it.
   errorElement: <RouteCrash />,
@@ -271,7 +299,13 @@ export const routes: RouteObject[] = [
     children: [
       { index: true, element: <Navigate to={NAV_ITEMS[0].path} replace /> },
       ...surfaceRoutes,
-      { path: AREA_ROUTE.replace(/^\//, ''), element: SURFACES[AREA_ROUTE], errorElement: <RouteCrash /> },
+      // The backups are a page of the Einstellungen beside `/operations`, found through `src/core/settings/areas.ts`.
+      // O01 §2d: the warning on a page of its own (`releases.warning_click` = `page`). No menu entry: the line leads to it.
+      { path: WARNING_PAGE_PATH.replace(/^\//, ''), element: <WarningPage />, errorElement: <RouteCrash /> },
+      // Einstellungen › Versionen (the pick of 26.12.2026): its own screen, three rows. The version window's gear leads to it.
+      { path: VERSION_SETTINGS_PATH.replace(/^\//, ''), element: <PageGate navId="/settings"><VersionSettings /></PageGate>, errorElement: <RouteCrash /> },
+      { path: 'operations/backups', element: <PageGate navId="operations-backups"><Backups /></PageGate>, errorElement: <RouteCrash /> },
+      { path: AREA_ROUTE.replace(/^\//, ''), element: <PageGate navId={AREA_ROUTE}>{SURFACES[AREA_ROUTE]}</PageGate>, errorElement: <RouteCrash /> },
       ...Object.keys(REDIRECTS).map((from) => ({ path: from.replace(/^\//, ''), element: <LegacyRedirect from={from} />, errorElement: <RouteCrash /> })),
       // K-10, US-G16.9: an address the router does not know is a detour in plain words, never the
       // crash screen. RouteCrash stays what it is, the panel for a route that THREW.

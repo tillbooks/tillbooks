@@ -30,13 +30,13 @@
  * stays only for a caller that passes `onCollapse`. It is the
  * rail's shared menu button (`useMenuButton`), opening upward from the footer.
  */
-import { useId, useState } from 'react';
+import { useContext, useId, useState, type ReactElement } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { useT } from '../i18n';
 import { FloatingCard } from '../components/FloatingCard';
 import { useClient } from '../lib/client-context';
-import { Tooltip } from '../components/Tooltip';
+import { Tooltip, TooltipOffContext } from '../components/Tooltip';
 import type { EgressIndicatorState } from '../components/EgressIndicator';
 import {
   FACE_WORD_KEY,
@@ -45,12 +45,16 @@ import {
   useLandscape,
   type EnvironmentFace,
 } from '../surfaces/Environments/EnvironmentIndicator';
+import { envName as nameOf, isStandardTier } from '../surfaces/Environments/model';
 import { useDensity } from './density';
 import { useThemeOptional } from './theme';
 import { useRailOptional } from './nav-prefs';
 import { useMenuButton } from './useMenuButton';
 import { openVersionDialog, shouldShowNewer, useUpdateStore } from '../components/UpdateNotice.store';
 import { useWorkspaceId } from './workspace';
+import { usePref } from '../lib/prefs';
+import { shortVersion, warningSay } from '../components/warningModel';
+import { WarnTriangleGlyph } from '../components/icons';
 
 interface MenuEntry {
   key: string;
@@ -94,7 +98,26 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
   // which opens the one version dialog (`VersionDialogHost`, mounted with the release toast).
   const updateStore = useUpdateStore();
   const newer = shouldShowNewer(updateStore) ? (updateStore.status?.latest ?? null) : null;
-  const newerWords = newer === null ? null : t('releases.update.available', { version: newer });
+  const availableWords = newer === null ? null : t('releases.update.available', { version: newer });
+  // O01 §2d: a known error of this version that touches the company colours the dot, also after its line was put away.
+  const [readWarning] = usePref<string>('releases.read_warning');
+  const said = warningSay(updateStore.status, readWarning);
+  const warned = said.kind === 'warn' ? said : null;
+  const dotUpdate = warned !== null ? (warned.red ? 'warn-red' : 'warn') : newer !== null ? 'new' : undefined;
+  // While the line stands, the version carries the warning sign itself (amber, red for a security hole); once the line
+  // was put away, a plain dot in the same colour stays («Ausblenden, bleibt beim Zeichen im Menü»).
+  const sign =
+    warned !== null && !warned.read ? (
+      <WarnTriangleGlyph className="rail-env-warn" data-level={warned.red ? 'red' : 'amber'} size={16} aria-hidden="true" data-testid="rail-warning-sign" />
+    ) : (
+      <span className="rail-env-dot" data-egress={egress} data-update={dotUpdate} aria-hidden="true" />
+    );
+  const warnedWords = warned === null ? null : t('releases.warning.sign', { version: shortVersion(warned.warning.version) });
+  // The sign's hint, as picked: the version and its known error, and after the update the version that runs now. Only
+  // then does the sign show a bubble in the menu; else the menu stays calm (21.12.2026).
+  const signHint = warnedWords ?? (said.kind === 'calm' && said.why === 'fixed' ? t('releases.warning.signAfter', { version: shortVersion(said.installed) }) : null);
+  // The dot's words and the version line's: the known error first, else the newer version.
+  const newerWords = warnedWords ?? availableWords;
   const menuId = useId();
   const triggerId = useId();
 
@@ -102,7 +125,8 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
   const egressText = t(`egress.indicator.${egress}`);
   const faceWord = face === null || face === 'missing' ? null : t(FACE_WORD_KEY[face]);
   // `missing` names the engine's own fallback, develop, and the menu note says why.
-  const envName = landscape === null ? null : face === 'missing' ? 'develop' : landscape.active;
+  const envId = landscape === null ? null : face === 'missing' ? 'develop' : landscape.active;
+  const envName = envId === null ? null : nameOf(t, envId);
 
   const entries: MenuEntry[] = [
     { key: 'manage', label: t('env.indicator.manage'), role: 'menuitem', onSelect: () => navigate('/environments') },
@@ -111,7 +135,7 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
     for (const row of landscape.rows) {
       entries.push({
         key: `env:${row.name}`,
-        label: row.name,
+        label: nameOf(t, row.name),
         role: 'menuitemradio',
         checked: row.name === landscape.active,
         disabled: busy,
@@ -158,6 +182,7 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
   });
 
   const menu = useMenuButton(entries.length);
+  const menuCalm = useContext(TooltipOffContext);
 
   const baseLabel =
     envName === null
@@ -167,11 +192,12 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
         : t('shell.status.label', { face: faceWord, name: envName, egress: egressText });
   const label = newerWords === null ? baseLabel : `${baseLabel}; ${newerWords}`;
 
-  // The tooltip's words (the dot alone carries none): "Live · main", or the egress word with no landscape.
+  // The tooltip's words (the dot alone carries none): "Echte Bücher", "Test · probelauf", or the egress word with no
+  // landscape. A fixed environment's name already says its face; only a hosted one adds that it is hosted.
   const words =
     envName === null
       ? t('shell.status.local')
-      : faceWord === null
+      : faceWord === null || (face !== 'served' && envId !== null && isStandardTier(envId))
         ? envName
         : `${faceWord} · ${envName}`;
 
@@ -183,35 +209,40 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
     entry.onSelect();
   }
 
-  if (dotOnly) {
-    return (
+  const hint = (trigger: ReactElement) => {
+    const bubble = (
       <Tooltip
+        align="start"
+        suppressed={menu.open}
         content={
-          <>
-            <span className="tooltip-name">{words}</span>
-            <span className="tooltip-context">{egressText}</span>
-            {newerWords !== null ? <span className="tooltip-context">{newerWords}</span> : null}
-          </>
+          signHint !== null ? (
+            <span className="tooltip-context">{signHint}</span>
+          ) : (
+            <>
+              <span className="tooltip-name">{words}</span>
+              <span className="tooltip-context">{egressText}</span>
+              {newerWords !== null ? <span className="tooltip-context">{newerWords}</span> : null}
+            </>
+          )
         }
       >
-        <span className="rail-env-btn" data-face={face ?? 'none'} role="img" aria-label={label} tabIndex={0}>
-          <span className="rail-env-dot" data-egress={egress} data-update={newer !== null ? 'new' : undefined} aria-hidden="true" />
-        </span>
+        {trigger}
       </Tooltip>
+    );
+    return <TooltipOffContext.Provider value={signHint === null && menuCalm}>{bubble}</TooltipOffContext.Provider>;
+  };
+
+  if (dotOnly) {
+    return hint(
+      <span className="rail-env-btn" data-face={face ?? 'none'} role="img" aria-label={label} tabIndex={0}>
+        {sign}
+      </span>,
     );
   }
 
   return (
     <div className="rail-status" ref={menu.rootRef}>
-      <Tooltip
-        content={
-          <>
-            <span className="tooltip-name">{words}</span>
-            <span className="tooltip-context">{egressText}</span>
-            {newerWords !== null ? <span className="tooltip-context">{newerWords}</span> : null}
-          </>
-        }
-      >
+      {hint(
         <button
           type="button"
           id={triggerId}
@@ -225,9 +256,9 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
           onClick={menu.onTriggerClick}
           onKeyDown={menu.onTriggerKeyDown}
         >
-          <span className="rail-env-dot" data-egress={egress} data-update={newer !== null ? 'new' : undefined} aria-hidden="true" />
-        </button>
-      </Tooltip>
+          {sign}
+        </button>,
+      )}
 
       <FloatingCard open={menu.open} anchorRef={menu.rootRef} cardRef={menu.popRef} align="stretch" onDismiss={menu.closeQuietly} className="ws-switcher-pop ws-switcher-pop--up">
           {/* The status lines sit OUTSIDE role="menu" (a menu owns items and separators only). */}

@@ -46,8 +46,8 @@ import { disposalAbgrenzungOf } from '../accruals/index.js';
 import { getSetting } from '../settings/settings.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { postEntry } from '../ledger/postEntry.js';
-import { getEntry } from '../ledger/reads.js';
+import { readEntry } from '../ledger/reads.js';
+import { postEvent } from '../ledger/postingRules/door.js';
 
 /** An ISO calendar date `YYYY-MM-DD`, the shape A02 dates already use. */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -63,6 +63,8 @@ const OFFSET_ACCOUNT_TYPES: ReadonlySet<string> = new Set(['equity', 'liability'
 const ASSET_TRANSACTION_TYPES: ReadonlySet<string> = new Set([
   'acquisition',
   'additional_capitalisation',
+  'cost_reduction',
+  'cost_reduction_depreciation',
   'opening',
   'depreciation',
   'disposal',
@@ -72,6 +74,8 @@ const ASSET_TRANSACTION_TYPES: ReadonlySet<string> = new Set([
   'depreciation_reversal',
   'acquisition_reversal',
   'additional_capitalisation_reversal',
+  'cost_reduction_reversal',
+  'cost_reduction_depreciation_reversal',
   'opening_reversal',
   'disposal_reversal',
 ]);
@@ -575,7 +579,7 @@ export function assetOpeningBalance(ctx: WorkspaceContext, input: AssetOpeningBa
       if (accum > 0) lines.push({ account: asset.gl_accum_depr_account_id, credit: accum });
       if (nbv > 0 && offsetAccountId !== null) lines.push({ account: offsetAccountId, credit: nbv });
 
-      const posted = postEntry(ctx, {
+      const posted = postEvent(ctx, 'asset opening balance posted', {
         date,
         source: 'asset_acquisition',
         description: description ?? `Eröffnungsbilanz Anlage ${asset.number}`,
@@ -588,7 +592,7 @@ export function assetOpeningBalance(ctx: WorkspaceContext, input: AssetOpeningBa
       // Trust nothing, including our own posting path: read the entry back and assert it is a posted,
       // balanced entry that debits the asset account by the cost and credits the accumulated account by
       // the accumulated. This is the check that makes "the opening reconciles" bite.
-      const check = getEntry(ctx, { entryId });
+      const check = readEntry(ctx, { entryId });
       if (!check.ok) throw new OpeningAbort(check);
       const entryLines = check.lines;
       const debit = entryLines.reduce((s, l) => s + l.debit, 0);
@@ -616,11 +620,12 @@ export function assetOpeningBalance(ctx: WorkspaceContext, input: AssetOpeningBa
       // out-of-tx read. It trips H01's financial-field lock exactly as a primary acquisition does.
       const moved = ctx.store.db
         .prepare(
-          `UPDATE asset SET status = 'active', acquisition_date = ?, acquisition_cost_rappen = ?,
+          `UPDATE asset SET status = 'active', life_started_on = CASE WHEN acquisition_date < ? THEN acquisition_date ELSE NULL END,
+              acquisition_date = ?, acquisition_cost_rappen = ?,
                   accumulated_depr_rappen = ?, net_book_value_rappen = ?, updated_at = ?
              WHERE workspace_id = ? AND id = ? AND status = 'draft'`,
         )
-        .run(date, cost, accum, nbv, now, ctx.workspaceId, asset.id);
+        .run(date, date, cost, accum, nbv, now, ctx.workspaceId, asset.id);
       // Zero rows means the asset is no longer a draft baseline candidate (a concurrent writer opened or
       // acquired it first, or it moved to a terminal state between the early read and here). Throw so the
       // whole dual write rolls back and nothing is committed or memoised, surfacing the same already_opened

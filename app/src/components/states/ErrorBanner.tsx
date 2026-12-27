@@ -16,6 +16,11 @@
  * page load with "prüfe die Eingaben". `context="read"` gives a read its own title and its own
  * generic sentence; `DataTable` passes it, because a table's error is always its read.
  *
+ * REFUSED OR FAILED (ui87, A5). A READ the engine refuses because the person lacks the right is no failure: it is the
+ * padlock that names the right, here, for every page that hands its read's `error` over (`isRightRefusal`). Everything
+ * else stays the red banner: no connection, a 500, an answer that cannot be read. A refused WRITE stays the banner too,
+ * beside the form it was asked from.
+ *
  * G08 §6: it also carries **Report this error**, and it reads the feedback context ITSELF rather
  * than taking an `onReport` prop, which is what keeps its 19 call sites untouched. The offer is not
  * unconditional. It appears for
@@ -34,7 +39,11 @@ import type { Err } from '../../lib/client';
 import { useI18n } from '../../i18n';
 import { useFeedback } from '../FeedbackProvider';
 import { AlertGlyph } from './glyphs';
-import { refusalSuffix, sharedRefusalKey } from './refusalSuffix';
+import { isRightRefusal } from './missingRight';
+import { PermissionDenied } from './PermissionDenied';
+import { commonRefusalKey, refusalSuffix, sharedRefusalKey } from './refusalSuffix';
+import { laterRunSentence } from '../../lib/laterRuns';
+import { blockedByLaterRuns, vatReturnRefusal } from './refusalText';
 import './states.css';
 
 /**
@@ -44,11 +53,18 @@ import './states.css';
  */
 const NEVER_REPORTABLE: ReadonlySet<string> = new Set(['schema_newer_than_runtime']);
 
+/** The refusal's own words and numbers, for a sentence that names them (`{name}`: the article a set refusal is about). */
+function wordsOf(error: Err | undefined): Record<string, string | number> {
+  const words: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(error ?? {})) if (typeof value === 'string' || typeof value === 'number') words[key] = value;
+  return words;
+}
+
 /** What failed: a write the person asked for, or a read the page made on its own. */
 export type ErrorContext = 'action' | 'read';
 
 export interface ErrorBannerProps {
-  /** The engine rejection to explain. Its `error` code drives the friendly message. */
+  /** The engine rejection to explain. Its `error` code drives the friendly message; a read always hands it over. */
   error?: Err;
   /** Override the mapped body copy entirely. */
   message?: string;
@@ -61,22 +77,29 @@ export interface ErrorBannerProps {
   context?: ErrorContext;
 }
 
-export function ErrorBanner({ error, message, onRetry, context = 'action' }: ErrorBannerProps) {
+export function ErrorBanner(props: ErrorBannerProps) {
+  if (props.context === 'read' && isRightRefusal(props.error)) return <PermissionDenied refusal={props.error} />;
+  return <FailureBanner {...props} />;
+}
+
+function FailureBanner({ error, message, onRetry, context = 'action' }: ErrorBannerProps) {
   const { t } = useI18n();
   const feedback = useFeedback();
   const code = error?.error;
   const fallbackKey = context === 'read' ? 'errors.read_fallback' : 'errors.fallback';
   const suffix = refusalSuffix(error);
-  const messageKey = code === undefined ? undefined : `${code}${suffix}`;
+  const messageKey = error === undefined ? undefined : commonRefusalKey(error);
   // A call saved WHOLE before the book moved on (critic R4-1): its sentence says not to repeat it, so
   // no "try again" button may sit beside it. Every other refusal keeps the offer it was given.
   const retry = suffix === '_saved' ? undefined : onRetry;
   // The shared sentence wins over a surface's own `message` for a newer-book or after-save refusal
   // (critic R5-1): the surface's words were written for a call that did not save, and say so.
   const shared = error === undefined ? undefined : sharedRefusalKey(error);
-  const body = shared !== undefined ? t(shared) : message ?? (messageKey !== undefined ? t(`errors.${messageKey}`) : t(fallbackKey));
+  const vat = vatReturnRefusal(error);
+  const later = blockedByLaterRuns(error) ? laterRunSentence(t, error) : undefined;
+  const body = shared !== undefined ? t(shared) : message ?? later ?? (vat !== null ? t(vat.key, vat.params) : messageKey !== undefined ? t(messageKey, wordsOf(error)) : t(fallbackKey));
   // A key that has no dedicated message falls back to the generic sentence, never the raw code.
-  const unmapped = body === `errors.${messageKey}`;
+  const unmapped = body === messageKey;
   const resolved = unmapped ? t(fallbackKey) : body;
   const title = t(context === 'read' ? 'states.error.readTitle' : 'states.error.title');
 

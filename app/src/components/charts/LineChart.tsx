@@ -7,7 +7,7 @@
  * (`aria-hidden`), so it needs no table.
  */
 import { formatMoney } from '../../i18n';
-import { ChartFigure } from './ChartFigure';
+import { ChartFigure, usePlotHeight } from './ChartFigure';
 import { linePath, linear, niceCeil } from './scale';
 
 export interface LinePoint {
@@ -25,10 +25,11 @@ export interface LineChartProps {
 }
 
 const W = 640;
-const H = 180;
+const BASE = 180;
 const PAD = 8;
 
 export function LineChart({ points, currency, summary, labels }: LineChartProps) {
+  const { height: H, fit } = usePlotHeight(W, BASE);
   const values = points.map((p) => p.valueMinor);
   // One axis that always holds zero: the nice ceiling of the largest gain, the nice floor of the largest loss.
   const gain = Math.max(0, ...values);
@@ -40,6 +41,7 @@ export function LineChart({ points, currency, summary, labels }: LineChartProps)
   const xy = points.map((p, i) => ({ x: slot * i + slot / 2, y: y(p.valueMinor), p }));
   return (
     <ChartFigure
+      fit={fit}
       width={W}
       height={H}
       summary={summary}
@@ -66,7 +68,7 @@ export function LineChart({ points, currency, summary, labels }: LineChartProps)
       ))}
     >
       <line x1={0} x2={W} y1={y(0)} y2={y(0)} className="chart-grid chart-grid--zero" />
-      {xy.length > 1 ? <path d={linePath(xy)} pathLength={1} className="chart-line chart-draw" /> : null}
+      {xy.length > 1 ? <path d={linePath(xy)} className="chart-line" /> : null}
       {xy.map(({ x, y: py, p }, i) => (
         <circle key={p.key} cx={x} cy={py} r={4} className="chart-dot chart-grow chart-grow--arc" style={{ ['--i' as string]: i }}>
           <title>{`${p.longLabel}: ${formatMoney(p.valueMinor, currency)}`}</title>
@@ -77,7 +79,7 @@ export function LineChart({ points, currency, summary, labels }: LineChartProps)
 }
 
 /** A tile-sized trend line, decorative beside the figure it follows. */
-export function Sparkline({ values }: { values: readonly number[] }) {
+export function Sparkline({ values, height }: { values: readonly number[]; /** In px, where a box pulled higher gives it more than its own. */ height?: number }) {
   if (values.length < 2) return null;
   const w = 120;
   const h = 28;
@@ -88,7 +90,7 @@ export function Sparkline({ values }: { values: readonly number[] }) {
   const d = linePath(values.map((v, i) => ({ x: x(i), y: y(v) })));
   return (
     // Judge round 4 (U3): the line spans its box's whole width (stretched, never letterboxed), its stroke unscaled.
-    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="chart-sparkline" aria-hidden="true" focusable="false">
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="chart-sparkline" style={height === undefined ? undefined : { height }} aria-hidden="true" focusable="false">
       {/* No draw-in here: a dash measured in `pathLength` units is cut short by the unscaled stroke (round 2: the line
           stopped half way across the tile). */}
       <path d={d} className="chart-line" vectorEffect="non-scaling-stroke" />

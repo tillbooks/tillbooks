@@ -180,6 +180,21 @@ test('F03: a CHF advice snapshots the allocation and header base == Σ line base
   assert.equal(advice.totalBaseRappen, sumBase);
 });
 
+test('F03 (D342): the bank\'s charge is ours: the advice names what the supplier got, never the cash with the charge', () => {
+  const w = world();
+  const v = vendor(w, 'Lieferant GmbH');
+  const bill = postedBill(w, v);
+  const on = getAction('settings_set').run({ ...w.deps, actor: 'studio' }, { workspaceId: w.workspaceId, key: 'payments.supplier_bank_charge', value: 'book', idempotencyKey: k('fee') });
+  assert.equal(on.ok, true, JSON.stringify(on));
+  const paid = w.must('record_payment', {
+    direction: 'outgoing', date: '2026-03-20', amountMinor: 108600, bankAccountId: w.accId('1020'),
+    allocations: [{ vendorBillId: bill, amountMinor: 108100, bankChargeMinor: 500 }], intent: 'post_payment', idempotencyKey: k('pay'),
+  });
+  const advice = w.must('vendor_portal_remittance_create', { paymentId: paid.paymentId, idempotencyKey: k('adv') }).advice;
+  assert.equal(advice.totalRappen, 108100);
+  assert.deepEqual(advice.lines.map((l) => [l.amountRappen, l.amountBaseRappen]), [[108100, 108100]]);
+});
+
 test('F03: a FOREIGN advice carries txn + base + rate on every line (§H-FX at row level)', () => {
   const w = world();
   const v = vendor(w, 'Auslandslieferant SA');

@@ -6,8 +6,8 @@
  * `_rappen` COLUMN ANYWHERE (asserted by test, spec §4: a checklist never touches the journal, so
  * P3 is satisfied by having nothing to delegate).
  *
- *   - `checklist_run`: one instantiated template per workspace, template and period start (the
- *     partial unique index makes `checklist_start` idempotent on the natural key, independent of the
+ *   - `checklist_run`: at most one LIVE run per workspace, template and period start (the
+ *     partial unique index over the runs nobody abandoned makes `checklist_start` idempotent on the natural key, independent of the
  *     idempotency key). `status` is `open` or `abandoned`; `done` is DERIVED on every read because a
  *     system check may flip back.
  *   - `checklist_run_item`: one row per template item. A system check item's `status` stays `open`
@@ -42,8 +42,10 @@ CREATE TABLE IF NOT EXISTS checklist_run (
   abandon_reason   TEXT
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS checklist_run_one_per_period
-ON checklist_run (workspace_id, template_id, period_start);
+-- One LIVE run per template and period. An abandoned run stays in the books and no longer holds the place, so
+-- checklist_start with restart opens a fresh one beside it. The older index over every run is dropped by generation 35.
+CREATE UNIQUE INDEX IF NOT EXISTS checklist_run_one_live_per_period
+ON checklist_run (workspace_id, template_id, period_start) WHERE status <> 'abandoned';
 
 CREATE INDEX IF NOT EXISTS checklist_run_by_workspace
 ON checklist_run (workspace_id, status, period_start);

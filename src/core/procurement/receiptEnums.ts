@@ -71,6 +71,8 @@ export type ReceiptEventType = (typeof RECEIPT_EVENT_TYPES)[number];
  * the Studio all name it.
  */
 export const RECEIPT_SOURCE_DOCUMENT_TYPE = 'goods_receipt';
+/** The same on the movements a supplier return writes (A55), here so the stock value reads it without the whole module. */
+export const SUPPLIER_RETURN_SOURCE_DOCUMENT_TYPE = 'supplier_return';
 
 /** D236 (ek-gr-over): the over-receipt posture, the values of `goods_receipts.over_receipt`. */
 export const OVER_RECEIPT_MODES = ['accept_flag', 'refuse', 'cap'] as const;

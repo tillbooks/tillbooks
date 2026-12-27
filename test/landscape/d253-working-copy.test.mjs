@@ -43,6 +43,19 @@ function readAnswers(dbPath) {
   }
 }
 
+/** The return of the quarter that holds the reversal of a sale of the old rate (it reads `journal_entry.reversed_day`). */
+function returnOf(dbPath) {
+  const clock = fixedClock(AT);
+  const store = new SqliteStore({ location: dbPath, clock });
+  try {
+    const workspaceId = store.db.prepare('SELECT id FROM workspace ORDER BY rowid DESC LIMIT 1').get().id;
+    const r = ACTIONS.find((a) => a.name === 'vat_return').run({ store, clock, ids: systemIdGen, actor: 'studio' }, { workspaceId, periodStart: '2024-01-01', periodEnd: '2024-03-31' });
+    return r.ok ? r.lines.filter((l) => l.rateBp !== null && l.baseMinor !== 0).map((l) => [l.code, l.rateBp]) : r.error;
+  } finally {
+    store.close();
+  }
+}
+
 for (const level of ['pseudonymize', 'structure_synthetic']) {
   test(`${level}: every read verb that answers on the book answers on its masked copy`, () => {
     const l = landscape();
@@ -50,6 +63,7 @@ for (const level of ['pseudonymize', 'structure_synthetic']) {
       const book = readAnswers(l.srcPath);
       must(envCopy(l.deps, { source: 'src', target: 'dst', scope: 'instance', sanitize: level, confirmed: true }), 'env_copy');
       const copy = readAnswers(l.dstPath);
+      assert.deepEqual([returnOf(l.srcPath), returnOf(l.dstPath)], [[['302', 770]], [['302', 770]]], 'the return of a reversed old sale');
       const broken = Object.keys(copy).filter((verb) => /^(unexpected_error|threw)/.test(copy[verb]) && !/^(unexpected_error|threw)/.test(book[verb] ?? ''));
       assert.ok(Object.keys(book).length > 100, `the sweep ran ${Object.keys(book).length} read verbs`);
       assert.deepEqual(

@@ -34,6 +34,7 @@
  * never ground a draft in client Y's books.
  */
 
+import { containsText } from '../search/contains.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -202,7 +203,7 @@ function collectLedgerFacts(ctx: WorkspaceContext, contactId: string, threadText
     );
     for (const doc of documents.documents) {
       if (doc.number === null || openNumbers.has(doc.number)) continue;
-      if (!threadText.includes(doc.number)) continue;
+      if (!containsText(threadText, doc.number)) continue;
       const paid = doc.status === 'settled' ? 'bezahlt' : doc.status === 'partially_paid' ? 'teilweise bezahlt' : doc.status;
       facts.push(`Rechnung ${doc.number}: ${paid}, Betrag ${formatAmount(doc.totalMinor, doc.currency)}`);
     }

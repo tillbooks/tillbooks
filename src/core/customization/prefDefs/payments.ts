@@ -28,4 +28,20 @@ export const PAYMENTS_PREFS: readonly PrefDef[] = [
       'de-CH': 'Zeigt vor dem Erfassen oder Zuteilen einer Zahlung eine Bestätigung mit dem Betrag.',
     },
   },
+  {
+    key: 'payments.planning_start_account',
+    schema: { type: 'enum', values: ['first_account', 'all_accounts'] },
+    default: 'first_account',
+    scope: 'workspace',
+    area: PAYMENTS,
+    label: { en: 'Payment planning starts with', 'de-CH': 'Zahlungsplanung beginnt mit' },
+    description: {
+      en: 'Which balance the planning page shows first. Payments are always proposed for one account.',
+      'de-CH': 'Welchen Stand die Planung zuerst zeigt. Zahlungen schlägt sie immer für ein Konto vor.',
+    },
+    valueLabels: {
+      first_account: { en: 'The first account', 'de-CH': 'Dem ersten Konto' },
+      all_accounts: { en: 'All accounts', 'de-CH': 'Allen Konten' },
+    },
+  },
 ];

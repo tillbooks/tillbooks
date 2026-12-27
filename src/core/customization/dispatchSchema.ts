@@ -54,6 +54,10 @@ CREATE TABLE IF NOT EXISTS dispatches (
   outcome                  TEXT NOT NULL,
   degrade_reason           TEXT,
   actor                    TEXT NOT NULL,
+  -- US-A12.29: 1 where a person sent it, by their own act or their click on this very proposal; NULL otherwise and before that story.
+  by_person                INTEGER,
+  -- US-A12.29: the digest of the text an invoice was mailed with, before its variables were filled in; NULL elsewhere.
+  text_digest              TEXT,
   sent_at                  TEXT NOT NULL
 );
 
@@ -63,3 +67,8 @@ ON dispatches (workspace_id, sent_at);
 CREATE INDEX IF NOT EXISTS dispatches_by_contact
 ON dispatches (workspace_id, contact_id);
 `;
+
+export const DISPATCH_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  { table: 'dispatches', column: 'by_person', ddl: 'by_person INTEGER' },
+  { table: 'dispatches', column: 'text_digest', ddl: 'text_digest TEXT' },
+];

@@ -124,16 +124,19 @@ export const BANK_PREFS: readonly PrefDef[] = [
     // D215 point 3: a rule's name says what it books, generated from its legs ("Auf 6940 Bankspesen", "Aufgeteilt
     // auf 5 Konten", "Nicht buchen"); `label` shows the person's own label (else the counterparty), as before.
     key: 'bank.rule_name',
-    schema: { type: 'enum', values: ['effect', 'label'] },
-    default: 'effect',
+    // 20.12.2026, owner: the dropdown leads with the rule's own name; `label_first` is the default, what it books
+    // stays a quiet second line. `effect` and `label` stay as choices.
+    schema: { type: 'enum', values: ['effect', 'label', 'label_first'] },
+    default: 'label_first',
     scope: 'person',
     area: BANK,
     label: { en: 'Rule names', 'de-CH': 'Namen der Regeln' },
     description: {
-      en: 'A booking rule is named by what it books, or by its own label.',
-      'de-CH': 'Eine Buchungsregel heisst nach dem, was sie bucht, oder nach ihrer eigenen Bezeichnung.',
+      en: 'A booking rule is named by its own label with what it books beneath, by what it books, or by its own label alone.',
+      'de-CH': 'Eine Buchungsregel heisst nach ihrer eigenen Bezeichnung mit dem Gebuchten darunter, nach dem, was sie bucht, oder nur nach ihrer Bezeichnung.',
     },
     valueLabels: {
+      label_first: { en: 'Its label, then what it books', 'de-CH': 'Bezeichnung, darunter das Gebuchte' },
       effect: { en: 'What it books', 'de-CH': 'Was sie bucht' },
       label: { en: 'Its own label', 'de-CH': 'Eigene Bezeichnung' },
     },
@@ -173,6 +176,26 @@ export const BANK_PREFS: readonly PrefDef[] = [
     valueLabels: {
       pendenzen: { en: 'As on Pendenzen', 'de-CH': 'Wie auf Pendenzen' },
       ledger: { en: 'Fields in the row', 'de-CH': 'Felder in der Zeile' },
+    },
+  },
+  {
+    // A42 section 19 (owner's pick B of 26.12.2026 on the page «Bank line: which payout is it»): how a bank line that
+    // could be one of several equal payouts of one source asks. `rows`: the payouts as rows, a click takes one.
+    // `field`: one field with a list. `pairs`: every equal line with its payout, TILL's order filled in, one button.
+    key: 'bank.payout_chooser',
+    schema: { type: 'enum', values: ['rows', 'field', 'pairs'] },
+    default: 'rows',
+    scope: 'person',
+    area: BANK,
+    label: { en: 'Choosing the payout', 'de-CH': 'Auswahl der Auszahlung' },
+    description: {
+      en: 'A bank line that could be one of several equal payouts shows them as rows, in one field, or all equal lines with their payouts at once.',
+      'de-CH': 'Eine Bankzeile, die eine von mehreren gleichen Auszahlungen sein kann, zeigt sie als Zeilen, in einem Feld, oder alle gleichen Zeilen mit ihren Auszahlungen auf einmal.',
+    },
+    valueLabels: {
+      rows: { en: 'As rows', 'de-CH': 'Als Zeilen' },
+      field: { en: 'In the field', 'de-CH': 'Im Feld' },
+      pairs: { en: 'All pairs', 'de-CH': 'Alle Paare' },
     },
   },
   {

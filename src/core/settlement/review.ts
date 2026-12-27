@@ -73,17 +73,22 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { isGovernedSeat } from '../access/index.js';
+import { seesPayers } from './entryText.js';
 import { getSetting } from '../settings/index.js';
 import { computeLineTax } from '../vat/applyVat.js';
 import { reversalChainOf, isLiveNowChain, signedCountThrough } from '../ledger/reversalChain.js';
 import { zurichParts } from '../banking/ebics/autoSync.js';
 import { isSettlementDay, readSettlementDocument } from './format.js';
 import type { SettlementDocument } from './format.js';
+import { clearingAccountOfEntry, clearingListOf } from './clearingDays.js';
+import type { ClearingList } from './clearingDays.js';
 import { readSource, readStoredTemplate, TEMPLATE_KIND_DEFAULTS } from './template.js';
 import type { SettlementKind } from './format.js';
 import { importSettlement, SETTLEMENT_MAX_BYTES, SETTLEMENT_OUTCOME_TEXT } from './importSettlement.js';
 import type { ImportSettlementOk, SettlementEventOutcome } from './importSettlement.js';
 import { baseCurrencyOf } from '../fx/rates.js';
+import { fiscalYearStartOf } from '../ledger/periods.js';
+import { fiscalYearStartFor, yearRange } from '../reports/statementPeriod.js';
 import { fetchFeedDocument, listSourceRows, preparePull } from './source.js';
 import { compositionOf } from './payoutLink.js';
 import type { FeedEventRow } from './payoutLink.js';
@@ -91,6 +96,8 @@ import { isTestEvent, testSkips, testEventsModeOf, testFeesModeOf } from './flag
 import { handledOutsideOf, latestInclusionsOf } from './overrides.js';
 import { derivationOf } from './derivation.js';
 import type { SettlementDerivation } from './derivation.js';
+import { paymentsForOthers } from './salePair.js';
+import type { SourceName } from './salePair.js';
 
 export const REVIEW_PERIODS = ['quarter', 'month', 'year'] as const;
 export type ReviewPeriodUnit = (typeof REVIEW_PERIODS)[number];
@@ -138,6 +145,8 @@ export interface ReviewRow {
   sentence: string | null;
   /** The entry of an event the import booked BEFORE this review (a dry run's entry does not survive). */
   entryId: string | null;
+  /** A43 §2c: the source whose sale it pays: it moves money between two clearing accounts, no turnover and no VAT. */
+  paymentOf: SourceName | null;
   /** The VAT the books carry for it (output positive, input negative, like the file), through the period's end. */
   vatPostedMinor: number;
   /** Whether a person may answer it here, and how an include is given (`not_test` for a test event). */
@@ -209,6 +218,9 @@ export type SettlementReviewOk = {
   system: string;
   processor: string;
   period: { from: string; to: string; unit: ReviewPeriodUnit | 'custom' };
+  /** The book's own currency and the day its business year starts (`MM-DD`), for a seat that may book and not read the books. */
+  currency: string;
+  yearStart: string;
   reviewSha256: string;
   rows: ReviewRow[];
   toBook: number;
@@ -250,22 +262,19 @@ export function agentReviewsFeed(ctx: WorkspaceContext): boolean {
   }
 }
 
-/** `settlement.agent_sees_email`: `masked` (default and fallback) | `shown`. */
-export function agentSeesEmail(ctx: WorkspaceContext): boolean {
-  try {
-    return getSetting<string>(ctx, 'settlement.agent_sees_email') === 'shown';
-  } catch {
-    return false;
-  }
-}
-
-/** The period of `unit` around a Swiss day. */
-export function periodAround(day: string, unit: ReviewPeriodUnit): { from: string; to: string } {
+/**
+ * The period of `unit` around a Swiss day. A YEAR is the business year of the book (`yearStart`, `MM-DD`), as in the
+ * reports and the insights; months and quarters are the calendar's, because the MWST counts those.
+ */
+export function periodAround(day: string, unit: ReviewPeriodUnit, yearStart: string): { from: string; to: string } {
   const y = Number(day.slice(0, 4));
   const m = Number(day.slice(5, 7));
   const lastDay = (yy: number, mm: number): string => String(new Date(Date.UTC(yy, mm, 0)).getUTCDate()).padStart(2, '0');
   const pad = (n: number): string => String(n).padStart(2, '0');
-  if (unit === 'year') return { from: `${y}-01-01`, to: `${y}-12-31` };
+  if (unit === 'year') {
+    // The reports' own rule, so a start of 29.02. is 01.03. in the years without one.
+    return yearRange(Number(fiscalYearStartFor(day, yearStart).slice(0, 4)), yearStart);
+  }
   if (unit === 'month') return { from: `${y}-${pad(m)}-01`, to: `${y}-${pad(m)}-${lastDay(y, m)}` };
   const q0 = Math.floor((m - 1) / 3) * 3 + 1;
   return { from: `${y}-${pad(q0)}-01`, to: `${y}-${pad(q0 + 2)}-${lastDay(y, q0 + 2)}` };
@@ -355,12 +364,19 @@ interface EntryFigures {
   standsNow: boolean;
 }
 
+/** Not on the books for its reading's sake (A43 §2a). */
+const offForReading = (o: SettlementEventOutcome): boolean => o.reason === 'reading_waits' || o.reason === 'reading_outside';
+
+/** Its turnover and VAT are booked with the invoice, or the other source's sale, it pays (A43 §2b, §2c). */
+const paidElsewhere = (r: ReviewRow): boolean => r.paymentOf !== null || r.reason === 'pays_invoice';
+
 interface Gathered {
   report: ImportSettlementOk;
   /** Event id: the import's row after the dry run (entry and figures). */
   stored: Map<string, { entryId: string; amountMinor: number }>;
   storedBefore: Set<string>;
   entries: Map<string, EntryFigures>;
+  payments: Map<string, SourceName>;
   test: Set<string>;
   payouts: { row: FeedEventRow; basis: 'refs' | 'partial' | 'none'; residualMinor: number; members: { eventId: string; kind: string; day: string; amountMinor: number; test: boolean }[] }[];
   formLine: Map<string, string | null>;
@@ -441,13 +457,15 @@ function documentUnderReview(
 }
 
 /** D203 point 3: the answer with no document to review (no file, no source saved). */
-export function noneReview(period: SettlementReviewOk['period']): SettlementReviewOk {
+export function noneReview(ctx: WorkspaceContext, period: SettlementReviewOk['period']): SettlementReviewOk {
   const zero = { events: 0, vatMinor: 0 };
   return {
     mode: 'none',
     system: '',
     processor: '',
     period,
+    currency: baseCurrencyOf(ctx),
+    yearStart: fiscalYearStartOf(ctx),
     reviewSha256: '',
     rows: [],
     toBook: 0,
@@ -477,11 +495,12 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
   const unit = reviewPeriodOf(ctx);
   const today = zurichParts(ctx.clock.now()).date;
   const asked = input.from !== undefined ? { from: input.from as string, to: input.to as string } : null;
-  const defaultFeed = periodAround(today, unit);
+  const yearStart = fiscalYearStartOf(ctx);
+  const defaultFeed = periodAround(today, unit, yearStart);
   // D203 point 3: no file, no source named and none saved is a CALM START, not a refusal. The answer names the
   // period and carries no row, nothing to book and no check; the page offers a file and a source from here.
   if (!isFile && input.system === undefined && input.processor === undefined && listSourceRows(ctx).length === 0) {
-    return ok(noneReview(asked !== null ? { ...asked, unit: 'custom' } : { ...defaultFeed, unit }));
+    return ok(noneReview(ctx, asked !== null ? { ...asked, unit: 'custom' } : { ...defaultFeed, unit }));
   }
   const docd = documentUnderReview(ctx, input, isFile ? null : (asked ?? defaultFeed));
   if (isErr(docd)) return docd;
@@ -493,7 +512,7 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
       : isFile
         ? // A file defaults to the period of `settlement.review_period` around its FIRST day (a pack that runs
           // 01.07 to 12.11 opens on Q3, never on both quarters at once); the person steps to the next one.
-          { ...periodAround(days[0] ?? today, unit), unit }
+          { ...periodAround(days[0] ?? today, unit, yearStart), unit }
         : { ...defaultFeed, unit };
   const system = doc.system;
   const processor = doc.processor;
@@ -509,7 +528,8 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
   // observed (a test event is included with `not_test`, which answers only an observed event).
   const bookedRows = ctx.store.db
     .prepare(
-      'SELECT event_id, kind, day, amount_minor, net_minor, vat_minor, counterparty, document_number, refs_json FROM settlement_event WHERE workspace_id = ? AND source_system = ? AND source_processor = ?',
+      `SELECT event_id, kind, day, amount_minor, net_minor, vat_minor, counterparty, document_number, refs_json FROM settlement_event
+        WHERE workspace_id = ? AND source_system = ? AND source_processor = ?`,
     )
     .all(ctx.workspaceId, system, processor) as {
     event_id: string;
@@ -544,7 +564,7 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
         });
         if (!ran.ok) throw new ReviewDone(ran as Err);
         const report = ran as unknown as ImportSettlementOk;
-        const clearing = report.reconciliation.clearingAccountId;
+        const clearing = clearingListOf(ctx, system, processor) as ClearingList;
         const stored = new Map(
           (
             ctx.store.db
@@ -553,8 +573,11 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
           ).map((r) => [r.event_id, { entryId: r.entry_id, amountMinor: r.amount_minor }]),
         );
         const entries = new Map<string, EntryFigures>();
-        for (const [, s] of stored) if (!entries.has(s.entryId)) entries.set(s.entryId, entryFigures(ctx, s.entryId, clearing, period.to));
-        const test = new Set(doc.events.filter((e) => isTestEvent(ctx, system, processor, e.id)).map((e) => e.id));
+        for (const [, s] of stored) if (!entries.has(s.entryId)) entries.set(s.entryId, entryFigures(ctx, s.entryId, clearingAccountOfEntry(ctx, clearing, s.entryId), period.to));
+        // A43 §2c: a sale booked as a payment of another source moves money between two clearing accounts: no turnover here.
+        const payments = paymentsForOthers(ctx, system, processor);
+        for (const [id, s] of stored) if (payments.has(id)) (entries.get(s.entryId) as EntryFigures).netMinor = 0;
+        const test = new Set(report.events.flatMap((o) => (o.id !== null && !offForReading(o) && isTestEvent(ctx, system, processor, o.id) ? [o.id] : [])));
         const payouts: Gathered['payouts'] = [];
         const payoutRows = ctx.store.db
           .prepare(
@@ -575,7 +598,7 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
             formLine.set(code, probe.ok ? (((probe as unknown as { formLine?: string | null }).formLine ?? null) as string | null) : null);
           }
         }
-        throw new ReviewDone({ report, stored, storedBefore, entries, test, payouts, formLine });
+        throw new ReviewDone({ report, stored, storedBefore, entries, payments, test, payouts, formLine });
       }),
     );
   } catch (x) {
@@ -588,13 +611,15 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
 
   const handled = handledOutsideOf(ctx, system, processor);
   const answers = latestInclusionsOf(ctx, system, processor);
-  const showPerson = !governed || agentSeesEmail(ctx);
-  const outcomeById = new Map<string, SettlementEventOutcome>();
-  for (const o of g.report.events) if (o.id !== null) outcomeById.set(o.id, o);
+  const showPerson = seesPayers(ctx);
+  // A43 §2a: an event of a second reading may carry another id on the books than in the document: the row takes that one.
+  const outcomeAt = new Map(g.report.events.map((o) => [o.index, o]));
+  const outcomeById = new Map(g.report.events.flatMap((o) => (o.id !== null && !offForReading(o) ? [[o.id, o] as const] : [])));
+  const reviewedEvents = events.map((e) => ({ ...e, id: outcomeAt.get(e.index)?.id ?? e.id }));
 
   const rows: ReviewRow[] = [];
-  for (const e of events) {
-    const o = outcomeById.get(e.id);
+  for (const e of reviewedEvents) {
+    const o = outcomeAt.get(e.index);
     const before = g.storedBefore.has(e.id);
     const s = g.stored.get(e.id);
     const figures = s !== undefined ? g.entries.get(s.entryId) : undefined;
@@ -621,7 +646,7 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
     else if (o?.reason === 'test_event') inclusion = { state: 'ignored', source: 'test_default', reason: null, actor: null, at: null };
     else if (a !== undefined) inclusion = { state: 'included', source: 'override', reason: a.reason, actor: a.actor, at: a.at };
     else inclusion = { state: 'included', source: 'default', reason: null, actor: null, at: null };
-    const neverBooked = o?.reason === 'template_skip' || o?.reason === 'needs_attention';
+    const neverBooked = o?.reason === 'template_skip' || o?.reason === 'needs_attention' || (o !== undefined && offForReading(o));
     const vatPosted = figures !== undefined && (before || status === 'to_book') ? (figures.outputVatMinor - figures.inputVatMinor) * figures.standsThroughEnd : 0;
     rows.push({
       rowKey: `id:${e.id}`,
@@ -641,6 +666,7 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
       code: o?.code ?? null,
       sentence: o?.sentence ?? (o?.reason !== undefined ? (SETTLEMENT_OUTCOME_TEXT[o.reason] ?? null) : null),
       entryId: before ? (s?.entryId ?? null) : null,
+      paymentOf: (before ? g.payments.get(e.id) : o?.paymentOf) ?? null,
       vatPostedMinor: vatPosted,
       // A test event is included with `not_test`, which answers only an event TILL observed (r2 M4): a test event
       // of a document never imported has no toggle until it is booked once (its import records it).
@@ -680,6 +706,7 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
       code: u.code ?? 'invalid_event',
       sentence: u.sentence ?? null,
       entryId: null,
+      paymentOf: null,
       vatPostedMinor: 0,
       toggleable: false,
       includeVia: 'inclusion',
@@ -703,7 +730,7 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
   }
 
   // BOOKED EVENTS THE DOCUMENT LACKS (module header, r2 M2).
-  const inDocument = new Set(events.map((e) => e.id));
+  const inDocument = new Set(reviewedEvents.map((e) => e.id));
   for (const b of bookedRows) {
     if (inDocument.has(b.event_id)) continue;
     const s = g.stored.get(b.event_id);
@@ -728,6 +755,7 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
       code: null,
       sentence: NOT_IN_DOCUMENT,
       entryId: s?.entryId ?? null,
+      paymentOf: g.payments.get(b.event_id) ?? null,
       vatPostedMinor: figures !== undefined ? (figures.outputVatMinor - figures.inputVatMinor) * figures.standsThroughEnd : 0,
       toggleable: false,
       includeVia: 'inclusion',
@@ -791,8 +819,11 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
       for (const c of f.inputCodes) inLines.add(g.formLine.get(c) ?? '');
       continue;
     }
+    // The VAT of a sale that pays an invoice or another source's sale is booked there (A43 §2b, §2c): no gap.
+    if (paidElsewhere(r)) continue;
     // A kind the template never books (payouts, reserves) is no gap: left out of every bucket (KISS, r2).
-    if (r.reason === 'template_skip') continue;
+    // Nor is an event that stands outside for its reading's sake: another reading has its day (A43 §2a).
+    if (r.reason === 'template_skip' || r.reason === 'reading_outside') continue;
     const bucket = r.inclusion.source === 'test_default' ? totals.test : r.inclusion.state === 'ignored' ? totals.ignored : totals.notBooked;
     bucket.events += 1;
     bucket.vatMinor += r.vatMinor ?? 0;
@@ -818,9 +849,13 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
       continue;
     }
     if (r.kind !== 'sale' && r.kind !== 'refund' && (r.vatMinor ?? 0) === 0) continue;
+    if (paidElsewhere(r)) {
+      outOfScope += 1;
+      continue;
+    }
     // Out of scope only when the import never booked it by design (r4 L3: a booked event whose kind the template
     // skips today still carries its VAT on the books and stays in scope).
-    if (r.status !== 'booked' && (r.reason === 'before_from_date' || r.reason === 'template_skip')) {
+    if (r.status !== 'booked' && (r.reason === 'before_from_date' || r.reason === 'template_skip' || r.reason === 'reading_outside')) {
       outOfScope += 1;
       continue;
     }
@@ -927,6 +962,8 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
     known.some((p) => p.restMinor !== 0) ? 'differs' : known.length === 0 || payoutChecks.some((p) => p.basis !== 'refs') ? 'unknown' : 'ok';
 
   return ok<SettlementReviewOk>({
+    currency: baseCurrencyOf(ctx),
+    yearStart,
     mode: docd.mode,
     system,
     processor,

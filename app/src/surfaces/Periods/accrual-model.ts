@@ -85,7 +85,7 @@ export function previewAccrualLines(
   kind: AccrualKind,
   amountMinor: number,
   contra: PickerAccount | null,
-  balance: PickerAccount | null,
+  balance: (Pick<PickerAccount, 'number' | 'name'> & Partial<PickerAccount>) | null,
   periodEnd: string,
 ): { lines: PreviewLine[]; reversalLines: PreviewLine[] } {
   const rule = ACCRUAL_KIND_RULES[kind];
@@ -189,6 +189,8 @@ export interface AccrualRow {
   contraAccountNumber: string;
   contraAccountName: string;
   balanceAccountNumber: string;
+  balanceAccountId?: string;
+  costCenterId?: string | null;
   description: string;
   status: 'draft' | 'posted' | 'reversed' | 'discarded';
   entryId: string | null;
@@ -198,6 +200,8 @@ export interface AccrualRow {
   stornoDate?: string | null;
   /** D192: `asset_transaction:<id>` when a fixed-asset disposal posted this Abgrenzung itself. */
   sourceRef?: string | null;
+  /** The draft in one word, as the engine figures it: a booking sends it back as what was seen. */
+  fingerprint?: string | null;
 }
 
 /** D192: an Abgrenzung a fixed-asset disposal posted itself; only the disposal's reverse takes it back. */
@@ -218,6 +222,7 @@ export interface ProvisionRow {
   status: 'draft' | 'posted' | 'released' | 'reversed' | 'discarded';
   entryId: string | null;
   openBalanceMinor: number;
+  fingerprint?: string | null;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

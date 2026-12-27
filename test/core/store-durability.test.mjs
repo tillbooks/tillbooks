@@ -32,7 +32,9 @@ import { makeApiDeps } from '../../dist/api/mcp.js';
 import { ensureDbPath } from '../../dist/api/db-path.js';
 import { createWorkspace } from '../../dist/core/setup/workspace.js';
 import { systemIdGen } from '../../dist/core/ids.js';
-import { createBackup, verifyBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, verifyBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { envCreate, envCopy } from '../../dist/core/landscape/index.js';
 
 // Production configuration from here on (see the header).
@@ -478,15 +480,26 @@ const SCAN_FILES = ['app/dev-api.ts'];
 const DRIVER_MODULES = {
   'src/core/store/sqlite-store.ts': 'THE choke point: every store open is durable by construction',
   'src/core/data/portability.ts': 'G04: read-only snapshot reads, and the snapshot destination made durable on its next statement',
+  'src/core/data/backupTry.ts': 'G04 item 22: a read-only read of the backup beside the book just restored from it into a folder of its own; never a write',
   'src/core/landscape/operations.ts': 'N00: a read-only gate over a freshly built environment',
   'src/core/landscape/copy.ts': 'N00: read-only probes and gates over environment files, and the swap quiescing an old target on a connection made durable on its next statement',
   'src/core/store/pre-upgrade-backup.ts':
     'the copy before a database upgrade: read-only opens of the book and of the finished copy; the copy itself is written by SQLite (VACUUM INTO) from the read-only connection, never through a writable open',
+  'src/core/payroll/inhouse/shadowStore.ts':
+    'Q00 (D282 points 10 to 12): the payroll test file beside the book, one per workspace, opened by this module only; every file open is made durable before its first write',
+  'src/core/instance/carry.ts':
+    'M01 S2a: one read-only look at the target environment\'s own file during an instance-scope rebuild, to carry the instance tables; never a write',
   'src/api/book-adopt.ts': 'D166 point 8: a read-only probe of a book the person picks, before it is adopted; never a write',
+  'src/api/repair-install-host.ts':
+    'O01 §2e: read-only opens of the book and of its backup for the counts, and one switch of a working copy of the backup to WAL; never a write to the book',
   'scripts/marketing-screenshots.mjs':
     'website screenshots: one read-only query of the throwaway Seeblick demo book in its own temp dir, never a write',
   'scripts/upgrade/build-release-book.mjs':
     'the release-book builder: one read-only read of the throwaway book a published release wrote in its own temp dir, and an in-memory rebuild to prove the export; never a write to a file',
+  'scripts/upgrade/build-release-backups.mjs':
+    'the release-backup builder: read-only opens of the backups a published release wrote in its own temp dir, and an in-memory rebuild to prove the export; never a write to a file',
+  'scripts/check-set-vat-basis.mjs':
+    'the check of issued invoices with sets: read-only opens of the book, or of a copy of it in its own temp dir, never a write',
   'ops/private-data-scan.mjs':
     'the private-data guard reads the owner\'s live ledger and TILL backups to fingerprint them: read-only opens only, never a write',
 };
@@ -505,6 +518,27 @@ const LISTED_OPENS = {
       call: 'new GuardedDatabase(freshMemoryTemplate(), { timeout })',
       reason: 'deserializes the pre-built in-memory template Buffer: an anonymous in-memory database, no file',
     },
+  ],
+  'src/core/store/sqlite-store.ts#openHeldAsIs': [
+    {
+      call: 'new GuardedDatabase(location, { timeout, fileMustExist: true })',
+      reason: 'a book another TILL holds must stay byte for byte as it is: its generation and mode are READ first; applyDurableSync and query_only follow before any statement of the store',
+    },
+  ],
+  'src/api/repair-install-host.ts#makeProofScratch': [
+    {
+      call: 'new Database(scratch, { fileMustExist: true })',
+      reason: 'the working copy a new version is proven on: made from the backup just before, deleted right after, never a book',
+    },
+  ],
+  'src/core/payroll/inhouse/shadowStore.ts#openReadable': [
+    {
+      call: 'new Database(path, { timeout: BUSY_MS, fileMustExist: true })',
+      reason: 'the generation is READ first, because a file of a newer TILL must stay byte for byte as it is; applyDurableSync follows before anything is written',
+    },
+  ],
+  'src/core/payroll/inhouse/shadowStore.ts#fromImage': [
+    { call: 'new Database(copy)', reason: 'deserializes a Buffer: an anonymous in-memory database, no file' },
   ],
 };
 

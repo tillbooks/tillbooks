@@ -5,8 +5,9 @@
  * Synthetic data only.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -15,7 +16,7 @@ import { WorkspaceProvider } from '../../app/workspace';
 import { installMemoryStorage } from '../../lib/test-support';
 import { CapabilitiesContext, CAP, type Capabilities } from '../../lib/capabilities';
 import CreditorPayments from './index';
-import { dueBillIds, payableNow, type PayableItem } from './model';
+import { dueProposal, payableNow, type PayableItem } from './model';
 import de from './messages.de-CH.json';
 
 const ITEM = (over: Partial<PayableItem> = {}): PayableItem => ({
@@ -53,15 +54,17 @@ const caps = (held: readonly string[]): Capabilities => ({
   refresh: () => undefined,
 });
 
-function mount(items: PayableItem[]) {
+const Where = () => <span data-testid="where">{useLocation().pathname + useLocation().search}</span>;
+
+function mount(items: PayableItem[], at = '/creditor-payments') {
   return render(
-    <MemoryRouter initialEntries={['/creditor-payments']}>
+    <MemoryRouter initialEntries={[at]}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
           <TillClientProvider client={new TillClient(transportWith(items))}>
             <CapabilitiesContext.Provider value={caps([CAP.pay, CAP.post])}>
               <Routes>
-                <Route path="/creditor-payments" element={<CreditorPayments />} />
+                <Route path="/creditor-payments" element={<><CreditorPayments /><Where /></>} />
               </Routes>
             </CapabilitiesContext.Provider>
           </TillClientProvider>
@@ -76,6 +79,32 @@ beforeEach(() => {
 });
 
 const P = de.pay;
+
+describe('«In den Zahlungslauf» on one bill (?pick=)', () => {
+  const bills = [ITEM({ billId: 'vb_a', vendorName: 'Alpha Beispiel AG' }), ITEM({ billId: 'vb_b', vendorName: 'Beta Muster GmbH' })];
+  const box = (vendor: string) => within(screen.getByText(vendor).closest('tr') as HTMLElement).getByRole('checkbox');
+
+  it('ticks that bill and no other, and a tick taken back stays back', async () => {
+    mount(bills, '/creditor-payments?pick=vb_b');
+    await screen.findByText('Beta Muster GmbH');
+    await waitFor(() => expect(box('Beta Muster GmbH')).toBeChecked());
+    expect(box('Alpha Beispiel AG')).not.toBeChecked();
+    // Used up: the page opened again on this address ticks nothing.
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/creditor-payments'));
+    await userEvent.click(box('Beta Muster GmbH'));
+    expect(box('Beta Muster GmbH')).not.toBeChecked();
+  });
+
+  it('never ticks a bill that cannot be paid, and a mere pointer (?focus=) ticks nothing', async () => {
+    const first = mount([ITEM({ billId: 'vb_b', vendorName: 'Beta Muster GmbH', hasCreditorProfile: false })], '/creditor-payments?pick=vb_b');
+    await screen.findByText('Beta Muster GmbH');
+    expect(box('Beta Muster GmbH')).not.toBeChecked();
+    first.unmount();
+    mount(bills, '/creditor-payments?focus=vb_b');
+    await screen.findByText('Beta Muster GmbH');
+    expect(box('Beta Muster GmbH')).not.toBeChecked();
+  });
+});
 
 describe('D236 ek-use-pay-gate on the payment run', () => {
   it('show: each bill names its match state; a bill without an order names none', async () => {
@@ -106,6 +135,8 @@ describe('D236 ek-use-pay-gate on the payment run', () => {
     const held = ITEM({ billId: 'vb_h', matchGate: { mode: 'hold', mark: 'variance', hold: true } });
     const free = ITEM({ billId: 'vb_f' });
     expect(payableNow(held)).toBe(false);
-    expect(dueBillIds([held, free], '2026-12-31')).toEqual(['vb_f']);
+    const [chf] = dueProposal([held, free], [], { by: '2026-12-31', baseCurrency: 'CHF', currencies: 'all' }).currencies;
+    expect(chf?.ready.billIds).toEqual(['vb_f']);
+    expect(chf?.left).toEqual([{ reason: 'match_variance_held', count: 1, totalMinor: 108100, billIds: ['vb_h'] }]);
   });
 });

@@ -1,0 +1,82 @@
+---
+title: "Configuration history and undo"
+description: "See every change to your setup, who made it, and take a whole change back."
+---
+
+Every change to how your workspace is set up is recorded in one list: the **configuration ledger**
+(G24). It answers "who changed this, when, from what to what", and it lets you take a whole change
+back. Nothing in it is a booking; it records setup, not money.
+
+## What it records
+
+One entry per changed object, grouped into a **change set**: one act is one set. A package apply or a
+revert is also one set.
+
+- settings
+- form layouts
+- custom fields
+- shared saved views
+- automation rules
+- document templates
+
+Each entry names the object, the area, the operation, the value before and after, who made it, and
+whether that was a person, an agent, a plugin or the system. It also names where it came from: a
+direct change, a [configuration package](/features/config-package), a revert (with the set it took
+back), or an automation rule.
+
+Changes TILL makes itself to keep today's behaviour on an upgrade, and the seeds of the starter
+checklists, are not setup changes and write no entry.
+
+## Read the history
+
+Ask your agent for the history of a setting, an area or one person's changes. It calls
+`config_history`, which needs the right to manage settings. You can filter by `object` (exact, or a
+prefix ending in a dot), `area`, `actor` or `changeSet`, and page through with `limit` (1 to 200,
+default 50) and `before`.
+
+An entry is shown only to a reader who may read its object. The others in the same page are counted,
+not shown.
+
+In the Studio, each row under **Settings** has a history icon that opens that one setting's own list of
+changes.
+
+## Take a change back
+
+Ask your agent to take a change set back with `config_revert`, giving the set's id (`cs_...`). It
+needs the right to manage settings and a key that makes a retry safe. Under the default approval dial
+your agent's revert, like its setting changes, waits as a proposal until you approve it.
+
+- The inverse runs as a **new change set**, through the same rules as a normal change. A revert can
+  itself be reverted.
+- A row is restored only if nothing touched its object since. A row that moved on is left as it is
+  and named `changed_since`, with who changed it and when. An agent never overwrites a later change.
+  A person may name such rows in `overwrite`; that is recorded on the new entry.
+- If nothing can be restored the call is refused `revert_partial` and writes nothing. If some rows
+  can, they are restored and the answer lists what was restored and what was not, with the cause.
+
+What a revert restores today: **settings, form layouts and custom fields**. A field that the change
+created comes back archived, never deleted.
+
+What it names and leaves alone:
+
+- shared saved views, automation rules and templates (`layer_not_in_package`): they are recorded, and
+  you change them back with their own verbs;
+- counters and start numbers, and settings that do not travel in a package (`runtime_key`,
+  `not_portable`);
+- a setting only a person may change, or one that moves money (`person_only`): an agent's own revert
+  does not restore it. Under the default approval dial the agent's call waits as a proposal under
+  **Agent > Proposals**, and your approval carries the revert out. You can also call `config_revert`
+  yourself, or change the setting back in **Settings**: the row's history icon shows the earlier value,
+  and a changed row offers a reset to TILL's default.
+
+## Undo one setting in the Studio
+
+In **Settings**, a setting you changed shows a reset beside it. It puts the setting back to TILL's
+default and is itself recorded. The history icon on the same row lists earlier values. To go back to a
+value that was not the default, set it by hand.
+
+## What is not here yet
+
+There is no Studio screen for the whole ledger or for reverting a change set. Both go through your
+agent. A rule that decides which of a change's rows an agent may revert on its own (a setting for
+that) is planned, not built: today the rule above applies.

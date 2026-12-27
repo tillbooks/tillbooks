@@ -4,14 +4,11 @@
   },
   "umsatz": {
     "title": "Turnover",
-    "denied": "Reviewing settlement events needs the right to post.",
     "loadFile": "Load a file",
     "loadFileContext": "A till-settlement file, or a CSV or XLSX export, reviewed before it is booked",
     "closeFile": "Close the file",
     "book": "Book",
     "booked": "{count} booked",
-    "checkPayouts": "Payouts",
-    "checkVat": "VAT",
     "check": {
       "payouts": {
         "ok": "Every payout is explained by the events the books carry",
@@ -21,15 +18,27 @@
         "gap": "Payout of {day}: {amount} not explained by its events",
         "test": "Payout of {day}: {amount} from test payments, not booked",
         "skipped": "Payout of {day}: {amount} stays on the clearing account (reserve)",
-        "opening": "Payout of {day}: {amount} from before the start date (opening balance)"
+        "opening": "Payout of {day}: {amount} from before the start date (opening balance)",
+        "open": {
+          "one": "{count} payout unexplained",
+          "other": "{count} payouts unexplained"
+        },
+        "unchecked": {
+          "one": "{count} payout not checkable",
+          "other": "{count} payouts not checkable"
+        },
+        "note": {
+          "one": "{count} payout with a note",
+          "other": "{count} payouts with a note"
+        }
       },
       "vat": {
-        "ok": "The VAT of the included events is in the books",
         "differs": "{count} included events carry other VAT than the books",
-        "unknown": "No included event carries VAT"
+        "wrong": "{count} with other VAT"
       }
     },
-    "empty": "No settlement events in this period",
+    "unsplit": "Payouts not split, counted as a whole: {entries}",
+    "empty": "No settlements in this period",
     "caption": "Settlement events from {from} to {to}",
     "col": {
       "day": "Date",
@@ -51,7 +60,8 @@
       "reserve": "Reserve",
       "bank_payout": "Payout",
       "bank_payout_summary": "Payout",
-      "other": "Other"
+      "other": "Other",
+      "reversal": "Reversal"
     },
     "status": {
       "booked": "Booked",
@@ -65,8 +75,12 @@
     "test": "Test payment",
     "outsidePeriod": "Outside this period: shown so nothing is booked unseen, not counted here",
     "masked": "Payer hidden",
+    "ignore": "Ignore",
     "include": "Include",
     "refusal": {
+      "board_full": "At most 40 charts fit. Remove one first.",
+      "board_would_be_empty": "One chart stays.",
+      "board": "Not saved. The stored view is back.",
       "settlement_source_missing": "No settlement source is saved. Load a settlement file, or save the source under Bank accounts.",
       "settlement_template_missing": "This source has no booking template yet.",
       "settlement_template_incomplete": "The booking template does not map every kind in this file.",
@@ -102,6 +116,7 @@
       "yes": "yes",
       "no": "no",
       "field": {
+        "email": "Email",
         "gross": "Gross",
         "vat": "VAT",
         "net": "Net",
@@ -126,7 +141,8 @@
         "transferId": "Transfer",
         "payoutId": "Payout",
         "document": "Document",
-        "trimmed": "Trimmed"
+        "trimmed": "Trimmed",
+        "eventId": "Event"
       }
     },
     "noId": "No id",
@@ -279,30 +295,30 @@
     },
     "periodState": {
       "to_book": "to book",
-      "booked": "booked",
-      "empty": "empty"
+      "waits_payout": "waits for the payout",
+      "booked": "booked"
     },
     "events": "Events",
     "showAll": "Show all",
     "start": {
-      "label": "Bring turnover in",
-      "file": "Load a file",
-      "connect": "Connect a source"
+      "connect": "Connect a source",
+      "connectContext": "To the bank accounts, where you save a source"
     },
-    "bookBar": "Book",
-    "bookBarWhat": "{count} events: {net} turnover, {vat} VAT",
+    "bookBar": {
+      "sales": {
+        "one": "{count} sale: {net} turnover, {vat} VAT",
+        "other": "{count} sales: {net} turnover, {vat} VAT"
+      },
+      "events": {
+        "one": "{count} event: {net} turnover, {vat} VAT",
+        "other": "{count} events: {net} turnover, {vat} VAT"
+      }
+    },
     "booking": "Booking",
     "answeredBy": "{who}, {at}",
     "figures": {
       "kpis": "Key figures",
-      "turnover": "Turnover excl. VAT",
-      "vat": "VAT from settlements",
-      "sales": "Number of sales",
-      "average": "Average sale",
-      "payouts": "Payouts",
       "toBook": "To book",
-      "toBookValue": "{count}",
-      "toBookAmount": "{net} turnover, {vat} VAT",
       "compareLabel": "Compare",
       "compareWord": {
         "previous_period": "previous period",
@@ -312,13 +328,14 @@
       "fromZero": "new against {word}",
       "delta": "{sign}{pct} % against {word} ({value})",
       "hint": {
-        "turnover": "The revenue accounts 3xxx excl. VAT, as they stand in the books.\nVAT return: line 200, taxable line 299.\nWhat is still to book counts once it is booked.",
+        "turnover": "The revenue accounts 3xxx excl. VAT, as they stand in the books.\nVAT return: line 200 minus line 235, taxable line 299.\nWhat is still to book counts once it is booked.",
         "vat": "Output VAT on 2200 from your settlements' sales and refunds: line {lines}.\nThe VAT on these sales less the input VAT on their fees {input} (line {inLines}): {net}.",
         "sales": "Sales from your settlements that stand in the books: booked in the period and not reversed by its end.\nInvoices and manual entries count as turnover, not here. A refund lowers the turnover.",
         "average": "These sales' revenue excl. VAT, divided by their number.",
         "payouts": "What left the clearing account {clearing} for the bank account.\nNot turnover: the turnover comes from the sales.",
         "toBook": "Events of the period that Book brings into the books.\nA click shows only them.",
-        "vatSaldo": "Output VAT on 2200 from your settlements' sales and refunds, as billed: line {lines}.\nUnder the net tax rate method you deduct no input VAT."
+        "vatSaldo": "Output VAT on 2200 from your settlements' sales and refunds, as billed: line {lines}.\nUnder the net tax rate method you deduct no input VAT.",
+        "fees": "Input VAT on 1170 and 1171 from the fees in your settlements: line {lines}."
       },
       "source": {
         "invoices": "Invoices",
@@ -327,67 +344,453 @@
       "noCustomer": "Not stated",
       "restCustomers": "{count} more",
       "byMonth": "By month",
-      "bySource": "By source",
-      "byCustomer": "By customer",
-      "none": "No turnover",
       "vatBilled": "VAT billed",
-      "fromSettlement": "{amount} of it from settlements"
+      "fees": "Input VAT on fees",
+      "salesValue": "{count}, {average} on average",
+      "thisPeriod": "This period",
+      "customer": "Customer",
+      "sourceName": "Source",
+      "share": "Share",
+      "showAll": "Show all {count}"
     },
     "rules": {
-      "templates": "Booking template",
-      "noSource": "No source",
-      "editTemplate": "Edit template",
-      "settings": "Behaviour",
-      "saved": "Saved",
+      "templates": "Booking templates",
+      "notReadable": "You do not have the right to see this",
+      "noTemplate": "No template yet",
+      "clearing": "Clearing account {account}",
+      "settlements": "Settlements",
+      "view": "View",
+      "payouts": "Payouts",
       "bankRules": "Bank booking rules",
-      "openBankRules": "Booking rules",
-      "openBankRulesContext": "Bank inbox, booking rules",
-      "noBankRule": "No rule for payouts",
-      "setting": {
-        "review_period": {
-          "label": "Period on opening",
-          "quarter": "Quarter",
-          "month": "Month",
-          "year": "Year"
-        },
-        "test_events": {
-          "label": "Test payments",
-          "skip": "Do not book",
-          "book": "Book"
-        },
-        "test_fees": {
-          "label": "Fees on test payments",
-          "book": "Book",
-          "skip": "Do not book"
-        },
-        "pull_mode": {
-          "label": "Pull the feed",
-          "manual": "By hand",
-          "daily": "Daily"
-        },
-        "agent_sees_email": {
-          "label": "Email for the agent",
-          "masked": "Hidden",
-          "shown": "Visible"
-        }
+      "start": {
+        "label": "Starting view for everyone",
+        "till": "Drafted by TILL",
+        "mine": "My view as it is now",
+        "none": "not changed yet",
+        "set": "Of {at}"
       }
     },
-    "bookBarOutside": "{count} of them outside the period"
+    "bookBarOutside": "{count} of them outside the period",
+    "entries": {
+      "booking": "Booking",
+      "date": "Date",
+      "document": "Document",
+      "text": "Text",
+      "amount": "Amount",
+      "more": "Show {count} more",
+      "of": "Bookings: {name}"
+    },
+    "board": {
+      "exclVat": "excl. VAT",
+      "months": "Months",
+      "close": "Close",
+      "net": "Net",
+      "gross": "Gross",
+      "nobody": "No customer",
+      "noBookings": "No bookings in this period",
+      "note": {
+        "nothing_booked": "{name}: nothing booked",
+        "nothing_together": "No booking matches every filter",
+        "also_called": "{name}: also booked as {others}",
+        "also_called_hidden": "{name}: also booked under another email",
+        "clearing_shared": "{name}: payouts cannot be assigned, account {account} is also used by {others}",
+        "clearing_moved": "Not counted: {account}"
+      },
+      "showAll": "Show all {count}",
+      "bookingsCount": "{count} bookings",
+      "partOf": "{count} of {of}",
+      "by": {
+        "month": "Month",
+        "quarter": "Quarter",
+        "source": "Source",
+        "account": "Account",
+        "customer": "Customer",
+        "none": "Total"
+      },
+      "view": {
+        "mine": "My view",
+        "month": "By month",
+        "source": "By source",
+        "account": "By account",
+        "customer": "By customer"
+      },
+      "views": "View",
+      "running": "still running",
+      "until": "to {date}",
+      "summary": "{name}, every value opens its bookings",
+      "hintToBook": "Events of the period that Book puts into the books.",
+      "agent": "Agent",
+      "agentLabel": "Tell the agent how “{name}” should look",
+      "agentPlaceholder": "e.g. by account, as a ring",
+      "agentSend": "Redraw",
+      "notUnderstood": "TILL cannot read that. Try: by account · as a line · with previous year",
+      "move": "Move {name}",
+      "moveHint": "Drag or arrow keys",
+      "edit": "Adjust",
+      "remove": "Remove",
+      "size": "Make {name} larger or smaller",
+      "keep": "Add to “My view”",
+      "mark": {
+        "new": "New from the agent, click: seen",
+        "changed": "Changed by the agent, click: seen"
+      },
+      "width": {
+        "quarter": "Quarter",
+        "half": "Half",
+        "most": "Three quarters",
+        "full": "Full"
+      },
+      "height": {
+        "1": "Low",
+        "2": "Medium",
+        "3": "High"
+      },
+      "editName": "Adjust {name}",
+      "tab": {
+        "data": "Data",
+        "look": "Look"
+      },
+      "edit_": {
+        "type": "Chart",
+        "shows": "Shows",
+        "by": "By",
+        "split": "Split",
+        "only": "Only",
+        "period": "Period",
+        "compare": "Compare",
+        "title": "Title",
+        "lead": "Large total",
+        "top": "Rows",
+        "palette": "Colours",
+        "width": "Width",
+        "height": "Height",
+        "place": "Place"
+      },
+      "type": {
+        "bar": "Columns",
+        "rows": "Bars",
+        "line": "Line",
+        "area": "Area",
+        "donut": "Ring",
+        "stack": "Stacked",
+        "number": "Figure",
+        "table": "List"
+      },
+      "palette": {
+        "geldfluss": "Blue",
+        "ocker": "Ochre",
+        "tinte": "Ink",
+        "bunt": "Colourful"
+      },
+      "periodOf": {
+        "page": "As the page",
+        "this_month": "This month",
+        "this_quarter": "This quarter",
+        "this_year": "This year",
+        "last_12_months": "Last 12 months",
+        "last_year": "Last year",
+        "custom": "Own period"
+      },
+      "no": "No",
+      "all": "All",
+      "everything": "Everything",
+      "forward": "Forward",
+      "back": "Back",
+      "dropMeasure": "Leave out {name}",
+      "addMeasure": "Add a second value",
+      "from": "From",
+      "to": "To",
+      "rangeOrder": "The end is before the start",
+      "rangeLong": "Two years at most",
+      "ownPeriod": "Own period",
+      "add": "New chart",
+      "ownChart": "Your own chart",
+      "chart": "Chart",
+      "figure": "Figure",
+      "twelve": "12 months",
+      "lastStays": "The last chart stays",
+      "reset": "Back to standard",
+      "emptyFigures": "Figures at 0",
+      "empty": {
+        "show": "Show",
+        "hide": "Hide"
+      },
+      "openEntry": "Open the booking"
+    },
+    "why": {
+      "template_skip": "The template does not book this kind here",
+      "needs_attention": "The template does not book this kind: look at it",
+      "zero_amount": "It moves no money",
+      "event_amended": "Already booked with other figures; the entry stands, correct it with a correcting entry",
+      "vat_not_exact": "The VAT does not match the rate to the cent",
+      "vat_unmapped": "Carries VAT, but the template books this kind without a tax code",
+      "vat_not_bookable": "The tax code books no tax under your VAT method",
+      "vat_outside_duty": "The company is not registered for VAT on this day, but the sale shows VAT",
+      "vat_purchase_unknown": "The company is no longer registered for VAT, and TILL cannot find the purchase: book the refund by hand",
+      "vat_account_missing": "The chart lacks the VAT account of this tax code",
+      "attachment_failed": "A document could not be attached, so it was not booked",
+      "attachment_not_linked": "Booked, but a document could not be attached",
+      "period_locked": "The period of this day is locked",
+      "vat_return_ready": "The VAT return of this period is already exported or handed in",
+      "before_from_date": "Dated before the start date of the source",
+      "test_event": "Belongs to a test payment",
+      "handled_outside": "Marked as handled outside",
+      "ignored": "Ignored by a person",
+      "with_payout": "Booked with its payout",
+      "reading_waits": "The source is read in two ways: waits until somebody says which one counts for this day",
+      "reading_outside": "The other way of reading the source counts for this day",
+      "invoice_waits": "Has the number of one of your invoices: waits until somebody says whether the sale pays it",
+      "pair_waits": "Another source books turnover too: waits until somebody says whether this is its payment",
+      "already_on_books": "Is on the books already",
+      "same_id_open": "An open sale has the same ID and other figures: book that one first",
+      "settlement_template_incomplete": "The template of this source no longer names this kind",
+      "clearing_account_unusable": "The clearing account of this day is archived",
+      "contra_is_clearing": "This account is itself the clearing account on this day",
+      "settlement_template_invalid": "The template of this source no longer holds: check its accounts",
+      "refs_truncated": "Its details were too long to keep: the next file books it",
+      "pays_invoice": "Pays one of your invoices: booked as a payment, not as turnover",
+      "duplicate_id": "This id is in the file twice",
+      "missing_id": "Without an id",
+      "id_too_long": "The id is too long",
+      "invalid_day": "The date cannot be read",
+      "invalid_amount": "The amount cannot be read",
+      "currency_mismatch": "Not in the book's currency"
+    },
+    "open": {
+      "title": "Open",
+      "waits": "Waits for your answer",
+      "answered": "Answered",
+      "answeredOn": "answered on {day}",
+      "toBook": "Answered, to post",
+      "count": {
+        "one": "{count} waiting",
+        "other": "{count} waiting",
+        "toBook": "{count} to post"
+      },
+      "allSales": "Show all {count} sales with an invoice number",
+      "noRight": "You do not have the right to post",
+      "take": "Apply",
+      "leave": "Dismiss",
+      "agent": "Agent",
+      "book": "Post: {count}, {amount}",
+      "bookOf": "Post, {source}: {count}, {amount}",
+      "booked": "{count} posted, {amount}",
+      "undo": "Take the answer back",
+      "rules": "Rules, {source}",
+      "notBooked": {
+        "one": "{count} sale is not posted: {why}",
+        "other": "{count} sales are not posted: {why}"
+      },
+      "notBookedFees": {
+        "one": "{count} event is not posted: {why}",
+        "other": "{count} events are not posted: {why}"
+      },
+      "effect": "What the answer does",
+      "total": "Total",
+      "cause": {
+        "choose": "Choose an answer first",
+        "from": "The first day is missing",
+        "inverted": "The last day is before the first",
+        "bookedPair": "Already posted. Under Rules you change the answer for everything still to come",
+        "bookedSale": "Already posted. Reverse the payment or the entry first",
+        "refused": "This answer cannot be applied"
+      },
+      "col": {
+        "day": "Day",
+        "first": "First day",
+        "last": "Last day",
+        "sales": "Sales",
+        "payments": "Payments",
+        "count": "Number",
+        "number": "No.",
+        "vat": "VAT CHF",
+        "vatOf": "VAT {amount}"
+      },
+      "shared": {
+        "caption": "Days both show",
+        "total": "{count} shared days",
+        "other": "{count} differing days",
+        "equal": "{count} equal days"
+      },
+      "left": {
+        "sales": "Open sales",
+        "invoices": "Payments of invoices",
+        "fees": "Fees and other events"
+      },
+      "days": {
+        "title": "Which days count from this file?",
+        "hint": "Feed and file show the same source. A day counts from one of the two. TILL shows the figures and decides nothing.",
+        "feed": "Feed",
+        "file": "File",
+        "fileBy": "File by {columns}",
+        "inBook": "In the books, {door}",
+        "inFile": "Waiting, {door}",
+        "from": "from",
+        "to": "to",
+        "theFeed": "the {door}",
+        "theFile": "the {door}",
+        "openEnd": "open",
+        "counts": "Counts",
+        "isBooked": "Posted",
+        "outside": "Outside",
+        "answer": {
+          "days": "These days",
+          "beside": "Both have sales of their own",
+          "never": "Only to compare"
+        },
+        "said": {
+          "from": "{file} counts from {from}, {other} on every other day",
+          "fromTo": "{file} counts from {from} to {to}, {other} on every other day",
+          "beside": "{other} and {file} both count, on every day",
+          "never": "{file} does not count, it was read to compare"
+        },
+        "held": "Refused: the books already hold sales on these days ({door}). Choose other days, or reverse their entries with their own date and mark the sales as handled outside.",
+        "heldOwn": "Refused: sales are posted ({door}) that would then stand outside. Choose other days, or reverse their entries with their own date and mark the sales as handled outside.",
+        "takeIn": "Take in",
+        "putBack": "Put back",
+        "takeInOne": "Take in {number}, {amount}",
+        "putBackOne": "Put back {number}, {amount}"
+      },
+      "pair": {
+        "title": "Does {source} show sales of its own, or only how the sales of {other} were paid?",
+        "hint": "If both post turnover, the same sale counts twice. A payment goes to the clearing account of {other}, without VAT.",
+        "from": "from",
+        "clearing": "Clearing account {account}",
+        "own": "Own turnover",
+        "ofVat": "of which VAT",
+        "waits": "Waiting",
+        "inBook": "{source}, in the books",
+        "unread": {
+          "one": "{count} payment waits: its sale stands in a file of {other} that is not posted yet",
+          "other": "{count} payments wait: their sales stand in a file of {other} that is not posted yet"
+        },
+        "waitsOf": "{source}, waiting",
+        "every": "All {count}",
+        "waitsHint": "The number names no single sale of {other}, it stands there only as the id of a row, or the sale is from before the first day of your answer. Say what it is: TILL does not guess.",
+        "sameNumber": "also at {other}",
+        "answer": {
+          "payments": "{source} shows payments of {other}",
+          "both": "Both, told apart by the number",
+          "own": "Both show sales of their own"
+        },
+        "said": {
+          "payments": "From {from} {source} shows payments of {other}",
+          "paymentsAlways": "{source} shows payments of {other}",
+          "both": "From {from} {source} shows both, told apart by the number",
+          "bothAlways": "{source} shows both, told apart by the number",
+          "own": "{source} and {other} show sales of their own"
+        },
+        "bothBefore": "Before {from} both have turnover, and it stays posted that way: {count} sales of {amount} from {source}, {otherCount} of {otherAmount} from {other}. If it is the same money, choose an earlier day.",
+        "noSale": {
+          "one": "{month}: {count} payment, {amount}, and no posted sale at {other}",
+          "other": "{month}: {count} payments, {amount}, and no posted sale at {other}"
+        },
+        "one": {
+          "payment_of": "Payment",
+          "own": "Own sale"
+        },
+        "otherwise": {
+          "booked_beside": "Already posted as turnover of {source}. The answer does not change that; TILL names it until it is reversed.",
+          "booked_unplaced": "Already posted as turnover of {source}, and it is open whether they are payments of {other}. TILL names it until somebody says so or the entry is reversed.",
+          "own_as_payment": "Already posted as payments of {other}, and by the answer they are sales of {source} itself. The turnover is missing; TILL names it until the entry is reversed or somebody says that they are payments.",
+          "payment_unplaced": "Already posted as payments of {other}, and the answer leaves open whether they are. TILL names it until somebody says so or the entry is reversed.",
+          "payment_elsewhere": "Already posted as payments of {other}, and by the answer they belong to another source. TILL names it until the entry is reversed."
+        }
+      },
+      "sale": {
+        "title": "Does this sale pay invoice {number}?",
+        "refundTitle": "Does this refund pay out the credit note for {number}?",
+        "hint": "The number of the sale belongs to an invoice in TILL. If it pays that invoice, there is no new turnover.",
+        "saleAt": "Payment at {source}",
+        "refundAt": "Refund at {source}",
+        "invoiceTo": "Invoice to {who}",
+        "invoiceToNobody": "Invoice",
+        "creditTo": "Credit note to {who}",
+        "creditToNobody": "Credit note",
+        "openOf": "Open of it",
+        "answer": {
+          "pays": "Pays the invoice",
+          "paysOne": "Pays {number}",
+          "credit": "Pays out the credit note",
+          "own": "A sale of its own",
+          "ownRefund": "A refund of its own",
+          "left_out": "Leave out"
+        },
+        "said": {
+          "pays": "The sale pays invoice {number}",
+          "credit": "The refund pays out credit note {number}",
+          "own": "A sale of its own",
+          "left_out": "Left out"
+        },
+        "invoice": "Invoice {number}",
+        "credit": "Credit note {number}",
+        "settled": "{amount} paid",
+        "staysOpen": "open, {amount}",
+        "openAfter": "Open after that",
+        "willSettle": "{amount} will be paid",
+        "willSettleAll": "will be paid",
+        "stillOpen": "Still open",
+        "rest": "Stays on the clearing account",
+        "newTurnover": "New turnover",
+        "none": "none",
+        "vat": "VAT",
+        "clearing": "Clearing account {account}",
+        "until": "{amount}, until somebody posts it",
+        "settledAll": "paid"
+      },
+      "rule": {
+        "days": "Days",
+        "pair": "With {other}",
+        "numbers": "Invoice numbers",
+        "numbersHint": "When a sale carries the number of an invoice: ask every time, never ask, or pay it when the open amount is exactly the same.",
+        "ask": "Ask",
+        "own": "Own",
+        "till": "From TILL",
+        "change": "Change",
+        "answer": "Answer"
+      },
+      "refusal": {
+        "reading_days_held": "The books already hold sales on these days.",
+        "reading_unknown": "The source no longer has this file.",
+        "reading_which": "The source is read in more than two ways: say which one stops on these days.",
+        "reading_rows_unknown": "This row no longer stands outside.",
+        "reading_unanswered": "These rows still wait for an answer about the file.",
+        "sales_changed": "Something changed since you looked. This is what would be posted now.",
+        "sale_not_open": "This sale is no longer open: it is posted or left out.",
+        "sale_invoice_paid": "Nothing is open on this invoice any more.",
+        "sale_invoice_unknown": "This invoice no longer exists.",
+        "sale_invoice_currency": "The invoice is in another currency. Record its payment by hand and leave the sale out.",
+        "sale_amount": "Only a sale with money in pays an invoice, only a refund pays out a credit note.",
+        "sale_booked": "The sale is posted as turnover. Reverse its entry first, with its date.",
+        "sale_booked_payment": "The sale is posted as a payment of another source. If it is a sale of its own, reverse that entry first.",
+        "sale_booked_with_payout": "The sale is posted with its payout. Undo that entry first.",
+        "sale_reversed_payment": "The entry of this sale was reversed, and a sale is read in only once. Post the payment by hand and link it to the sale.",
+        "sale_reversed_own": "The entry of this sale was reversed, and a sale is read in only once. Post the turnover by hand and link it to the sale.",
+        "sale_paid": "The sale paid an invoice. Reverse that payment first.",
+        "sale_no_answer": "There is no answer for this sale.",
+        "person_decides": "A person decides this.",
+        "settlement_template_missing": "One of the sources has no booking template yet. It is under Rules."
+      },
+      "toBookOf": "{source}: {count} answered, {amount}",
+      "withPayout": "{count} count, {amount}, posted with the payout"
+    }
   },
   "help": {
     "Umsatz": {
       "title": "Turnover",
-      "body": "Turnover shows a period's turnover from your books: turnover excl. VAT, VAT from settlements, sales, payouts and what is still to book, each against the previous period or year, plus by month, source and customer. Hover a figure to see where it comes from. A payout is never turnover. Below are your payment processor's events before they are booked: ignore what should stay off the books or include it again, with no reason; TILL keeps who and when. When something is ready to book, the bar with Book appears at the bottom. Without a source, load a file or connect one. Rules holds the template, the behaviour and the bank's booking rules.",
+      "body": "Turnover shows a period from the books. You arrange “My view” yourself: “New chart” adds one, the sliders on a card change its chart, data, period, colours and size, and the grip moves it. Everything is stored at once; Undo takes it back. Beside it stands the turnover by month, source, account or customer. Click a value to see its bookings. A payout is never turnover. Settlements lists the events of your payment provider: ignore what should stay out, or include it again. While something waits to be booked, Book stands there. Without a source you load a file. Rules holds the booking templates and the settings.",
       "concepts": [],
       "docsPath": "formats/till-settlement"
     }
   },
   "attention": {
     "queue": {
-      "settlementPayoutOpen": "Payouts without a bank line"
+      "settlementPayoutOpen": "Payouts without a bank line",
+      "settlementClearingLeft": "Money left on an old clearing account"
     },
     "queueLabel": {
-      "settlement_payout_open": "Payouts without a bank line"
+      "settlement_payout_open": "Payouts without a bank line",
+      "settlement_clearing_left": "Money left on an old clearing account"
     },
     "item": {
       "settlementPayoutOpen": {
@@ -395,11 +798,15 @@
       },
       "settlementOpenEvents": {
         "title": "{processor}: open events with no bank line through {through}: {count}"
+      },
+      "settlementClearingLeft": {
+        "title": "{processor}: money left on the old clearing account {account}"
       }
     },
     "act": {
       "bookPayout": "Book with all its parts",
-      "openUmsatz": "Open turnover"
+      "openUmsatz": "Open turnover",
+      "openTemplate": "Open the booking template"
     }
   }
 }

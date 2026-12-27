@@ -23,6 +23,7 @@ import { TillClient, type RestResponse, type Transport } from '../../lib/client'
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
+import { personIs } from '../../lib/person';
 import LandedCosts from './index';
 import de from './messages.de-CH.json';
 import accountsFixture from '../Accounts/list-accounts.fixture.json';
@@ -49,7 +50,7 @@ function recorder(canned: Canned): Recorder {
   return fn;
 }
 
-const CAPS = ['read_master_data', 'procurement.landed_cost'];
+const CAPS = ['read_master_data', 'procurement.landed_cost', 'cancel_bookings'];
 const LINES = [
   { id: 'grl_a', grId: 'gr_a', grNumber: 'WE-2026-0001', receivedAt: '2026-03-04', supplierName: 'Muster Import AG', lineNo: 1, itemId: 'it_a', itemName: 'Teekanne', qty: 10, unitCostMinor: 10000, valueMinor: 100000, heldBy: null },
   { id: 'grl_b', grId: 'gr_b', grNumber: 'WE-2026-0002', receivedAt: '2026-03-05', supplierName: 'Muster Import AG', lineNo: 1, itemId: 'it_b', itemName: 'Tasse', qty: 5, unitCostMinor: 20000, valueMinor: 100000, heldBy: null },
@@ -133,7 +134,6 @@ async function openCreate(user: ReturnType<typeof userEvent.setup>): Promise<HTM
 }
 
 async function chooseAccounts(user: ReturnType<typeof userEvent.setup>, drawer: HTMLElement) {
-  await pick(user, drawer, L.form.inventoryAccount, /^1200 /);
   await pick(user, drawer, L.form.clearingAccount, /^2300 /);
 }
 
@@ -181,6 +181,7 @@ describe('D236 the create form sends what the person chose', () => {
     expect(input.targetGrLineIds).toEqual(['grl_a', 'grl_b']);
     expect(input.currency).toBe('CHF');
     expect('fxRate' in input).toBe(false);
+    expect('inventoryAccountId' in input, 'the engine takes the stock account of the setting').toBe(false);
   });
 
   it('a picked forwarder bill fills the amount, the currency and the rate, and is linked (ek-lc-from-bill, ek-lc-fx)', async () => {
@@ -210,6 +211,19 @@ describe('D236 the create form sends what the person chose', () => {
     await chooseAccounts(user, drawer);
     await user.click(within(drawer).getByRole('button', { name: L.form.submit }));
     expect(await within(drawer).findByText(L.errors.needs_fx_rate)).toBeInTheDocument();
+  });
+
+  it.each([[0, 'setting_names_other_account'], [1, 'setting_names_other_account_closed']] as const)('names both accounts when stock stands on another account than the setting says (%i in a closed year)', async (closed, words) => {
+    const user = userEvent.setup();
+    const refusal = { ok: false, error: 'setting_names_other_account', setting: 'inventory.control_account', stockAccountNumber: '1200', settingShouldName: { accountId: 'acc_1300', accountNumber: '1300' }, closed };
+    renderSurface(recorder(canned({ landed_cost_voucher_create: { status: 422, body: refusal } })));
+    const drawer = await openCreate(user);
+    await user.type(within(drawer).getAllByPlaceholderText('0.00')[0] as HTMLElement, '10');
+    await user.click(within(drawer).getByRole('checkbox', { name: /WE-2026-0001/ }));
+    await chooseAccounts(user, drawer);
+    await user.click(within(drawer).getByRole('button', { name: L.form.submit }));
+    const said = L.errors[words].replaceAll('{account}', '1300').replaceAll('{stockAccount}', '1200');
+    expect(await within(drawer).findByText(said)).toBeInTheDocument();
   });
 });
 
@@ -394,5 +408,149 @@ describe('D236 slice C1: ek-lc-default-method and ek-lc-weight', () => {
     await user.click(within(drawer).getByRole('button', { name: L.form.submit }));
     await waitFor(() => expect(t.inputOf('landed_cost_voucher_create')).toBeDefined());
     expect(t.inputOf('landed_cost_voucher_create')?.targetMeasures).toEqual({ grl_a: { volumeMilli: 2_000_000 }, grl_b: { volumeMilli: 3_000_000 } });
+  });
+});
+
+describe('LandedCosts, a half-typed new voucher (D315)', () => {
+  it('is there again after the page changed, and the form opens empty once saved', async () => {
+    personIs('studio');
+    const user = userEvent.setup();
+    const t = recorder(canned());
+    const open = async () => {
+      const page = renderSurface(t);
+      const drawer = await openCreate(user);
+      const amount = () => within(drawer).getAllByPlaceholderText('0.00')[0] as HTMLElement;
+      const line = () => within(drawer).getByRole('checkbox', { name: /WE-2026-0001/ });
+      return { page, drawer, amount, line };
+    };
+    let form = await open();
+    await user.type(form.amount(), '12.50');
+    await user.click(form.line());
+    form.page.unmount();
+    form = await open();
+    expect(form.amount()).toHaveValue('12.50');
+    expect(form.line()).toBeChecked();
+    await chooseAccounts(user, form.drawer);
+    await user.click(within(form.drawer).getByRole('button', { name: L.form.submit }));
+    await waitFor(() => expect(t.inputOf('landed_cost_voucher_create')).toBeDefined());
+    form.page.unmount();
+    form = await open();
+    expect(form.amount()).toHaveValue('');
+    expect(form.line()).not.toBeChecked();
+  });
+
+  it('a link from a bill never overwrites what was begun by hand, and its own entry stays as typed', async () => {
+    personIs('studio');
+    const user = userEvent.setup();
+    const amountOf = async (drawer: HTMLElement | null) => {
+      const place = drawer ?? drawerOf(await screen.findByRole('button', { name: L.form.submit }));
+      return within(place).getAllByPlaceholderText('0.00')[0] as HTMLElement;
+    };
+    const linked = '/landed-costs?fromBill=vb_1';
+    let page = renderSurface(recorder(canned()));
+    await user.type(await amountOf(await openCreate(user)), '12.50');
+    page.unmount();
+    page = renderSurface(recorder(canned()), linked);
+    const amount = await amountOf(null);
+    await waitFor(() => expect(amount).not.toHaveValue(''));
+    expect(amount).not.toHaveValue('12.50');
+    await user.clear(amount);
+    await user.type(amount, '77.00');
+    page.unmount();
+    page = renderSurface(recorder(canned()), linked);
+    expect(await amountOf(null)).toHaveValue('77.00');
+    page.unmount();
+    renderSurface(recorder(canned()));
+    expect(await amountOf(await openCreate(user))).toHaveValue('12.50');
+  });
+
+  it('a link stays with its bill, and a voucher begun with the button is not the bill\'s', async () => {
+    personIs('studio');
+    const user = userEvent.setup();
+    const page = renderSurface(recorder(canned()), '/landed-costs?fromBill=vb_1');
+    let drawer = drawerOf(await screen.findByRole('button', { name: L.form.submit }));
+    const bill = () => within(drawer).getByLabelText(L.form.fromBill);
+    expect(bill()).toHaveTextContent(/Spedition Beispiel/);
+    expect(bill()).toBeDisabled();
+    await user.click(within(drawer).getByRole('button', { name: L.close }));
+    drawer = await openCreate(user);
+    expect(bill()).toBeEnabled();
+    expect(bill()).not.toHaveTextContent(/Spedition Beispiel/);
+    await user.type(within(drawer).getAllByPlaceholderText('0.00')[0] as HTMLElement, '12.50');
+    page.unmount();
+    renderSurface(recorder(canned()), '/landed-costs?fromBill=vb_1');
+    drawer = drawerOf(await screen.findByRole('button', { name: L.form.submit }));
+    expect(within(drawer).getAllByPlaceholderText('0.00')[0]).toHaveValue('420.00');
+  });
+
+  it('after a voucher from the link, the next one starts empty', async () => {
+    personIs('studio');
+    const user = userEvent.setup();
+    const t = recorder(canned());
+    renderSurface(t, '/landed-costs?fromBill=vb_1');
+    let drawer = drawerOf(await screen.findByRole('button', { name: L.form.submit }));
+    await user.click(await within(drawer).findByRole('checkbox', { name: /WE-2026-0001/ }));
+    await chooseAccounts(user, drawer);
+    await user.click(within(drawer).getByRole('button', { name: L.form.submit }));
+    await waitFor(() => expect(t.inputOf('landed_cost_voucher_create')).toBeDefined());
+    expect(t.inputOf('landed_cost_voucher_create')).toMatchObject({ sourceBillIds: ['vb_1'], currency: 'EUR', fxRate: '0.9412', costLines: [{ amountMinor: 42000 }] });
+    drawer = await openCreate(user);
+    expect(within(drawer).getByLabelText(L.form.fromBill)).not.toHaveTextContent(/Spedition Beispiel/);
+    expect(within(drawer).getAllByPlaceholderText('0.00')[0]).toHaveValue('');
+    // The clearing account stands for the next voucher.
+    expect(within(drawer).getByLabelText(L.form.clearingAccount)).toHaveTextContent(/^2300 /);
+  });
+
+  it('a ticked receipt line and a bill that are no longer offered still show, and the line can be unticked', async () => {
+    personIs('studio');
+    const user = userEvent.setup();
+    const page = renderSurface(recorder(canned()));
+    let drawer = await openCreate(user);
+    await pick(user, drawer, L.form.fromBill, /Spedition Beispiel/);
+    await user.click(within(drawer).getByRole('checkbox', { name: /WE-2026-0002/ }));
+    page.unmount();
+    renderSurface(recorder(canned({ landed_cost_sources: ok({ receiptLines: LINES.slice(0, 1), bills: [] }) })));
+    drawer = await openCreate(user);
+    expect(within(drawer).getByLabelText(L.form.fromBill)).toHaveTextContent(/Spedition Beispiel/);
+    const line = within(drawer).getByRole('checkbox', { name: /WE-2026-0002/ });
+    expect(line).toBeChecked();
+    await user.click(line);
+    expect(within(drawer).queryByRole('checkbox', { name: /WE-2026-0002/ })).toBeNull();
+  });
+
+  it('every field comes back: the second save after a lost answer is the first one again, whatever has left its list since', async () => {
+    personIs('studio');
+    const user = userEvent.setup();
+    const estimate = { id: 'lcv_est', number: 'LC-2026-0009', status: 'allocated', isEstimated: true, totalCostMinor: 45000, allocationMethod: 'by_value', effectiveDate: '2026-03-08', journalEntryId: 'je_1' };
+    const lost = { landed_cost_voucher_create: { status: 500, body: { ok: false, error: 'transport_error' } } };
+    const first = recorder(
+      canned({ ...lost, landed_cost_list: ok({ items: [estimate] }), settings_get: (input) => ok({ setting: { key: input.key, value: input.key === 'landed_costs.estimates' ? 'on' : 'never' } }) }),
+    );
+    const save = async (t: Recorder, drawer: HTMLElement) => {
+      await user.click(within(drawer).getByRole('button', { name: L.form.submit }));
+      await waitFor(() => expect(t.inputOf('landed_cost_voucher_create')).toBeDefined());
+      return t.inputOf('landed_cost_voucher_create');
+    };
+    const page = renderSurface(first);
+    let drawer = await openCreate(user);
+    await pick(user, drawer, L.form.fromBill, /Spedition Beispiel/);
+    await user.click(within(drawer).getByRole('checkbox', { name: /WE-2026-0002/ }));
+    await user.click(within(drawer).getByRole('checkbox', { name: /WE-2026-0001/ }));
+    await pick(user, drawer, L.form.method, L.method.by_weight);
+    await user.type(within(drawer).getByRole('textbox', { name: /Gewicht von WE-2026-0001/ }), '1,5');
+    await user.type(within(drawer).getByRole('textbox', { name: /Gewicht von WE-2026-0002/ }), '0.5');
+    await chooseAccounts(user, drawer);
+    await pick(user, drawer, L.form.varianceAccount, /^4200 /);
+    await pick(user, drawer, L.form.estimate, 'Bereinigt LC-2026-0009');
+    const sent = await save(first, drawer);
+    expect(sent).toMatchObject({ sourceBillIds: ['vb_1'], targetGrLineIds: ['grl_b', 'grl_a'], allocationMethod: 'by_weight', trueUpOfVoucherId: 'lcv_est' });
+    expect(sent).toHaveProperty('varianceAccountId');
+    page.unmount();
+
+    const second = recorder(canned({ ...lost, list_accounts: ok({ accounts: [] }), landed_cost_sources: ok({ receiptLines: LINES.slice(0, 1), bills: [] }), settings_get: { status: 500, body: { ok: false, error: 'transport_error' } } }));
+    renderSurface(second);
+    drawer = await openCreate(user);
+    expect(within(drawer).getByLabelText(L.form.estimate)).toHaveTextContent('Bereinigt LC-2026-0009');
+    expect(await save(second, drawer)).toEqual(sent);
   });
 });

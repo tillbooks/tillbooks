@@ -23,9 +23,10 @@ import { currencyPair } from './amount';
 const RECOVERY: Record<string, string> = {
   needs_bank_account: '/setup',
   needs_account: '/accounts',
-  period_locked: '/periods',
+  period_locked: '/abschluss',
   needs_fx_rate: '/setup',
   currency_mismatch: '/journal',
+  in_payment_run: '/creditor-payments',
 };
 
 /** Where a bank line is shown: the decided lines of `/bank`, that line selected (A39). */
@@ -41,6 +42,23 @@ function heldByBankLine(error: Err): string | null {
   return error.error === 'owned_by' && error.verb === 'reopen_bank_line' && typeof error.bankTxnId === 'string' ? error.bankTxnId : null;
 }
 
+/** The sentences for it, whole keys (one refusal path, critic R5-1). */
+const VAT_BEFORE_TILL = {
+  vatBeforeTill: 'payment.error.vatBeforeTill',
+  vatBeforeTillDiffers: 'payment.error.vatBeforeTillDiffers',
+  vatBeforeTillSkonto: 'payment.error.vatBeforeTillSkonto',
+  vatBeforeTillSkontoDiffers: 'payment.error.vatBeforeTillSkontoDiffers',
+} as const;
+type VatBeforeTill = keyof typeof VAT_BEFORE_TILL;
+
+/** W23, W25: why the write-off or the Skonto of an invoice taken over does not book: its VAT was never said, or what was said does not hold. */
+function vatBeforeTill(error: Err): VatBeforeTill | null {
+  if (error.error !== 'write_off_vat_needs_decision' || !Array.isArray(error.why)) return null;
+  const of = error.correction === 'skonto' ? 'Skonto' : '';
+  if (error.why.includes('vat_reported_needed')) return `vatBeforeTill${of}`;
+  return error.why.some((w) => typeof w === 'string' && w.startsWith('vat_')) ? `vatBeforeTill${of}Differs` : null;
+}
+
 /** The codes whose copy this surface owns. Anything else falls to the honest generic line. */
 const KNOWN = new Set([
   'allocation_mismatch',
@@ -49,6 +67,8 @@ const KNOWN = new Set([
   'allocation_direction_mismatch',
   'allocation_exceeds_open',
   'skonto_exceeds_open',
+  // Somebody booked on it since it was read: with `documents` against what the caller saw, without against its plan.
+  'open_amount_changed',
   // D249: the write-off's VAT correction and its recovery.
   'write_off_vat_needs_decision',
   'write_off_exceeds_principal',
@@ -60,8 +80,16 @@ const KNOWN = new Set([
   'needs_account',
   'period_locked',
   'document_already_settled',
+  'document_cancelled',
   'already_reversed',
   'payment_refunded',
+  'duplicate_reason_required',
+  'duplicate_payments_changed',
+  // A49 US-A49.6: a bill of this payment is in a live payment run.
+  'in_payment_run',
+  // D172 (26.12.2026): a held bill or a held supplier takes no payment by hand.
+  'bill_on_hold',
+  'vendor_on_hold',
   'advance_offset_in_claim',
   // `allocate_payment`'s own refusal, which the allocation-mode Werkbank also says up front.
   'nothing_to_allocate',
@@ -71,6 +99,9 @@ const KNOWN = new Set([
   'reference_unknown',
   'currency_mismatch',
   'intent_required',
+  // US-A14.25: the refund warning's two refusals.
+  'refund_credit_moved',
+  'needs_reason',
 ]);
 
 function str(value: unknown): string {
@@ -99,7 +130,10 @@ function paramsFor(error: Err, currency: string): TParams {
   if (code === 'period_locked') {
     return { period: str(error.period) || str(error.periodLabel) || str(error.date) };
   }
-  if (code === 'document_already_settled') {
+  if (code === 'bill_on_hold' || code === 'vendor_on_hold') {
+    return { reason: str(error.holdReason) };
+  }
+  if (code === 'document_already_settled' || code === 'document_cancelled') {
     return { number: str(error.number) };
   }
   if (code === 'allocation_mismatch') {
@@ -118,6 +152,10 @@ function paramsFor(error: Err, currency: string): TParams {
       open: money(error.openMinor, currency),
       skonto: money(error.skontoMinor, currency),
     };
+  }
+  if (code === 'open_amount_changed') {
+    const now = Array.isArray(error.documents) ? (error.documents as { number?: unknown; openMinor?: unknown }[]).map((d) => `${str(d.number)} ${money(d.openMinor, currency)}`.trim()) : [];
+    return { which: now.length === 0 ? '' : ` (${now.join(', ')})` };
   }
   if (code === 'write_off_vat_needs_decision' || code === 'recovery_exceeds_write_off') {
     return { number: str(error.number) };
@@ -148,12 +186,14 @@ export function paymentErrorMessage(
   error: Err,
   currency: string,
 ): string {
+  const before = vatBeforeTill(error);
   // Through the one refusal path (critic R5-1): a payment saved whole or in part before a newer TILL
   // moved the book on reads the shared sentence, never "Die Zahlung konnte nicht gebucht werden."
   return refusalText(t, error, {
     own: 'payment.error',
     known: KNOWN,
     ...(heldByBankLine(error) !== null ? { keys: { owned_by: 'payment.error.ownedByBankLine' } } : {}),
+    ...(before !== null ? { keys: { write_off_vat_needs_decision: VAT_BEFORE_TILL[before] } } : {}),
     params: paramsFor(error, currency),
     fallback: 'payment.error.unexpected',
   });

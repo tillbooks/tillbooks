@@ -44,19 +44,26 @@
  *    settlement path.
  */
 
-import { inBatchSettlement } from './batchSettlement.js';
+import { clearingScope } from './clearingScope.js';
+import { inBatchSettlement, liveRunHoldingBill, liveRunOfBill, LIVE_RUN_HINT } from './batchSettlement.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { requireString, requireDate, optionalId, optionalDate } from '../ledger/inputGuards.js';
-import { postEntry } from '../ledger/postEntry.js';
+import { carryCostCentre, carryTaxCode, markDifferenceLine, markDocumentCode, previewPostingLines } from '../ledger/postEntry.js';
 import type { LineInput } from '../ledger/postEntry.js';
-import { reverseOwnedEntry, claimHolderOf } from '../ledger/reverseEntry.js';
+import { reverseOwnedEntry, claimHolderOf, VENDOR_BILL_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
+import { assertOpenForLines } from '../ledger/vatTouch.js';
 import { computeLineTax } from '../vat/applyVat.js';
+import { keepMigratedRate, migratedRateOf } from '../fx/migratedRate.js';
+import { methodOn } from '../vat/saldoGenerations.js';
+import { answerFits, measureGiveBack, VAT_REPORTED, vatReportedAnswerOf, vatReportedNeeded } from '../vat/measuredBack.js';
+import type { VatReportedAnswer } from '../vat/measuredBack.js';
 import { resolveFxRate, baseCurrencyOf as fxBaseCurrencyOf } from '../fx/rates.js';
-import { convertMinor, RATE_ONE } from '../fx/rateMath.js';
+import { convertMinor, parseRate, RATE_ONE } from '../fx/rateMath.js';
 import { classifyReference, formatReference, buildQrrReference, buildScorReference } from './reference.js';
 import type { ClassifiedReference, ReferenceKind } from './reference.js';
+import { resolveDifferenceAccount } from './differenceAccounts.js';
 import { resolveRole, resolveBankAccount, resolveFeeAccount, isRejection, vatRoleFor, ROLE_ACCOUNT_NUMBER } from './accounts.js';
 import { getSetting } from '../settings/settings.js';
 import type { ResolvedAccount, AccountRole } from './accounts.js';
@@ -65,7 +72,14 @@ import type { ResolvedAccount, AccountRole } from './accounts.js';
 // instead, and a NEW payment is refused a tombstone outright rather than minting a reference that
 // could then never be corrected.
 import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
+import { headOfficePaysFor } from '../sales/headOffice.js';
+import { reasonText } from './reasonText.js';
 import { lineSupplyDate } from '../sales/supplyDate.js';
+import { isTakenOver, takenOverClasses } from '../sales/takenOverVat.js';
+import type { TakenOverLine } from '../sales/takenOverVat.js';
+import { DocumentStatusChanged, moveDocumentStatus } from '../sales/documentStatusWrite.js';
+import { targetsStillHold, allocationSettledMinor } from './settlementTargets.js';
+import { releasedDaySql, settlesNowSql } from './releasedAllocation.js';
 // G00's saved-view seam. A leaf import: the customization module knows nothing about payments.
 import { applySavedView } from '../customization/views.js';
 // A17's ONE settlement-status rule, imported rather than restated. `purchase/enums.ts` is a pure leaf
@@ -73,9 +87,19 @@ import { applySavedView } from '../customization/views.js';
 // second copy of "when is a bill paid" beside A17's.
 import { settlementStatusFor, displayStatus, type VendorBillStatus } from '../purchase/enums.js';
 import { readVendorBillRow } from '../purchase/reads.js';
-import { effectiveBillCoding } from '../purchase/billCorrections.js';
-import { creditAppliedToBill, correctedAgainstBill } from '../purchase/vendorCredit.js';
-import { prepaymentAppliedToBill } from '../purchase/supplierPrepayment.js';
+import { heldRefusal, holdOfBill, holdReasonAsked, recordHoldOverride, saysNoReason, type BillHold } from '../purchase/billHold.js';
+import { billCostCentreKey, effectiveBillCoding, liveSkontoMovesOfPayment } from '../purchase/billCorrections.js';
+import type { EffectiveBillCoding } from '../purchase/billCorrections.js';
+import { storedLines } from '../purchase/vendorBillLines.js';
+import type { VendorBillRow } from '../purchase/reads.js';
+import { skontoStepsOfBill } from '../liquidity/terms.js';
+import type { SkontoStep } from '../liquidity/terms.js';
+import { homePartIndex, shareByKey, spreadTransfers } from '../accounts/costCentreSpread.js';
+import type { SpreadPart } from '../accounts/costCentreSpread.js';
+import { creditAppliedToBill, creditBaseAppliedToBill, correctedAgainstBill } from '../purchase/vendorCredit.js';
+import { prepaymentAppliedToBill, prepaymentBaseAppliedToBill } from '../purchase/prepaymentFacts.js';
+import { heldByKeptVat, paymentStillNeeded } from '../purchase/prepaymentHolds.js';
+import { markerOf } from '../purchase/prepaymentMarker.js';
 // A15's ONE "is this booked fee LIVE" predicate, and its shared display label (critic C1/C2/N6 on
 // this file's own `dunning_fee` target). Imported from the file directly, never the `dunning`
 // barrel: the barrel re-exports `run.ts`, which imports `../debtors/index.js`, and `openItems.ts`
@@ -92,15 +116,29 @@ import { readLiveDunningFeeItem, dunningFeeLabel } from '../dunning/reads.js';
 import { revertReimbursedClaimsForPayment, claimsOffsettingAdvancePayment } from '../hr/reimbursementReversal.js';
 // D178 E3: the VAT clearing of a received Anzahlung applied to an invoice. A LEAF module (it imports neither
 // the payments nor the banking barrel), the same discipline as the two leaf edges above.
+import { refundSeenAtRelease } from '../agent/approving.js';
+import { dueExtensions, effectiveDueDay } from '../debtors/dueDay.js';
+import { refundAnswerForReader, refundOverCredit } from '../debtors/refundCredit.js';
+import type { RefundOverCredit, RefundOverCreditMode } from '../debtors/refundCredit.js';
 import { clearAnzahlungVatOnAllocation, planAnzahlungVat, liveAnzahlungVatClearingsOfOwnEntry } from '../banking/anzahlungVat.js';
 import { autobookAfterPaymentReversed } from '../banking/autobook.js';
 // D192: a LEAF of the assets module (it imports nothing from payments or sales), so no cycle.
 import { invoiceClearedByDisposal } from '../assets/invoiceClearing.js';
 // D249 (D233 P0): the Entgeltskorrektur of a write-off and of its recovery. A leaf of this module.
-import { planWriteOff, planRecovery, overrideAccount, overrideAccountIds, WRITE_OFF_VAT_MODES } from './vatCorrection.js';
+import { planWriteOff, planRecovery, overrideAccount, overrideAccountIds, remainingInvoiceWeights, remainingNet, splitLargestRemainder, WRITE_OFF_VAT_MODES } from './vatCorrection.js';
 import type { CorrectionPiece, WriteOffVatMode } from './vatCorrection.js';
+import { planSkontoAccounts } from './skontoAccount.js';
 import type { InvoiceClearedWarning } from '../assets/invoiceClearing.js';
+import { afterPayment, guardSeenOpen, openAmountChanged, settledAfter } from './seenOpen.js';
+import type { SeenOpen } from './seenOpen.js';
 import { bookToday, workDayOf } from '../time/day.js';
+import { postEvent } from '../ledger/postingRules/door.js';
+import { liveAllocation } from './allocationLive.js';
+import { earlierLikePayments, readReasonFor, type PaymentCheck, type ReasonFor } from './duplicateCheck.js';
+import { releaseRefusal, releaseRefusalSentence } from './releaseRules.js';
+import { skontoShareWarning } from './skontoCheck.js';
+import type { SkontoShareWarning } from './skontoCheck.js';
+import { tieOrderSql } from '../ledger/tieOrder.js';
 
 // --- Fixed §H-ENUM value lists this spec owns ---------------------------------------------------
 
@@ -118,7 +156,7 @@ export type PaymentDirection = (typeof PAYMENT_DIRECTIONS)[number];
 export const PAYMENT_STATUSES = ['posted', 'reversed'] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
-/** `payment.source`. `manual` today; A20a fills `camt` and A21 fills `qr` without a new verb. */
+/** `payment.source`, as a caller may state it. A43 §2b writes `settlement` too, and only inside its scope (`clearingScope.ts`). */
 export const PAYMENT_SOURCES = ['manual', 'camt', 'qr'] as const;
 
 /**
@@ -175,10 +213,11 @@ export const PAYMENT_INTENTS = {
   record: 'post_payment',
   allocate: 'allocate_payment',
   reverse: 'reverse_payment',
+  release: 'release_allocation',
 } as const;
 
 /** Assert the caller stated the exact intent for this verb, or reject before anything is read. */
-function requireIntent(value: unknown, expected: string): Result | null {
+export function requireIntent(value: unknown, expected: string): Result | null {
   if (value === expected) return null;
   return err('intent_required', {
     field: 'intent',
@@ -198,7 +237,7 @@ const PAYMENT_DERIVED_STATUSES = new Set(['partially_paid', 'settled']);
 
 // --- Row shapes ---------------------------------------------------------------------------------
 
-interface PaymentRow {
+export interface PaymentRow {
   id: string;
   workspace_id: string;
   direction: PaymentDirection;
@@ -220,6 +259,10 @@ interface PaymentRow {
   idempotency_key: string | null;
   created_by: string | null;
   created_at: string;
+  /** US-A14.29: why a payment that looks typed twice is right; NULL when nobody said. */
+  duplicate_reason: string | null;
+  /** US-A14.25: why a customer was paid back more than they had with us. */
+  refund_reason: string | null;
 }
 
 interface AllocationRow {
@@ -241,8 +284,15 @@ interface AllocationRow {
   journal_entry_id: string | null;
   /** D249: the recovered cash and the correction's mode and reason. */
   recovery_minor?: number;
+  /** D342 (bills-fee): our own bank's charge beside a supplier payment, part of the cash and never of the settlement. */
+  bank_charge_minor?: number;
   writeoff_vat_mode?: string | null;
   writeoff_reason?: string | null;
+  /** US-A14.28: the row this one takes back, by whom and why; NULL on every assignment. */
+  releases_allocation_id: string | null;
+  release_reason: string | null;
+  released_by: string | null;
+  created_at: string;
 }
 
 interface DocRow {
@@ -305,6 +355,12 @@ export interface AllocationInput {
   skontoMinor?: number;
   /** D237 / A48: the reason a purchase Skonto is taken after its window closed (D172, the per-call override). */
   skontoReason?: string;
+  /**
+   * US-A14.30: the call's own answer to `skonto_account_needs_decision`: the one account the whole Skonto of this
+   * allocation books on (a live class 3 account, in a Tätigkeit where the book attributes by account). Needs
+   * `skontoReason`; audited (D172, the per-call override).
+   */
+  skontoAccountId?: string;
   writeOffMinor?: number;
   /**
    * US-A14.13 (D233 decision 5): a fee the payer's or an intermediary bank deducted from this customer
@@ -313,6 +369,12 @@ export interface AllocationInput {
    * Art. 21 Abs. 2 Ziff. 19), so no input tax is claimed. Only on an incoming invoice allocation.
    */
   feeMinor?: number;
+  /**
+   * D342 (bills-fee, `payments.supplier_bank_charge`): what our own bank charged for paying this supplier bill, in
+   * the PAYMENT's currency. It left the account with the payment (`paymentAmountMinor` counts it), it books to the
+   * fee account without VAT, and it settles nothing: the supplier received `amountMinor`.
+   */
+  bankChargeMinor?: number;
   /**
    * D249: cash received on a WRITTEN-OFF amount (a recovery, e.g. a Verlustschein paid later). It settles
    * nothing (the receivable stays closed); it re-declares the VAT its write-off released, piece by piece.
@@ -325,6 +387,9 @@ export interface AllocationInput {
   writeOffNetAccountId?: string;
   /** D249: the audited reason, required with either override. */
   writeOffReason?: string;
+  /** W23: how the VAT of an invoice taken over was reported before TILL (`VAT_REPORTED`), asked on its write-off. */
+  vatReported?: string;
+  vatReportedSaldoRateBp?: number;
 }
 
 export interface RecordPaymentInput {
@@ -357,7 +422,13 @@ export interface RecordPaymentInput {
    * outgoing payment, without a customer counterparty and beside a Skonto.
    */
   onAccountKind?: string;
+  /** US-A14.25: why a customer is paid back more than they have with us. Kept on the payment. Outgoing to a customer only. */
+  refundReason?: string;
   source?: string;
+  /** US-A14.29: why this payment is right although it looks typed twice. Kept on the payment. */
+  duplicateReason?: string;
+  /** What the caller showed as open, per named document (`seenOpen.ts`). Absent, nothing is judged against it. */
+  seenOpen?: SeenOpen[];
   /** `PAYMENT_INTENTS.record`. Required (P9): money never moves as a side effect of anything. */
   intent?: string;
   idempotencyKey: string;
@@ -390,7 +461,7 @@ const baseCurrencyOf = fxBaseCurrencyOf;
  * receivable was BOOKED at (the invoice-date rate), never a re-conversion at today's rate. For a
  * base-currency document the booked base equals the face amount and this is the identity.
  */
-function baseShare(bookedBaseMinor: number, partMinor: number, totalMinor: number): number {
+export function baseShare(bookedBaseMinor: number, partMinor: number, totalMinor: number): number {
   if (totalMinor === 0) return 0;
   if (bookedBaseMinor === totalMinor) return partMinor;
   return roundHalfAwayFromZero(bookedBaseMinor * partMinor, totalMinor);
@@ -405,7 +476,7 @@ function baseShare(bookedBaseMinor: number, partMinor: number, totalMinor: numbe
  */
 function documentBookedBase(ctx: WorkspaceContext, doc: DocRow): number {
   if (doc.currency === baseCurrencyOf(ctx)) return doc.total_minor;
-  if (doc.posted_entry_id === null) return doc.total_minor;
+  if (doc.posted_entry_id === null) return migratedBaseMinor(ctx, doc);
   const receivable = ROLE_NUMBER_RECEIVABLE;
   const row = ctx.store.db
     .prepare(
@@ -419,12 +490,46 @@ function documentBookedBase(ctx: WorkspaceContext, doc: DocRow): number {
 
 const ROLE_NUMBER_RECEIVABLE = '1100';
 
-/** `ist` or `soll` (MWSTG Art. 39). A14 only READS this: changing it is an ESTV-permissioned act. */
-function vatTimingOf(ctx: WorkspaceContext): string {
-  const row = ctx.store.db
-    .prepare('SELECT vat_accounting FROM workspace WHERE id = ?')
-    .get(ctx.workspaceId) as { vat_accounting: string | null } | undefined;
-  return row?.vat_accounting ?? 'soll';
+type MaybeMigrated = Pick<DocRow, 'id' | 'origin' | 'currency' | 'issue_date' | 'total_minor'>;
+
+const isForeignMigrated = <T extends MaybeMigrated>(ctx: WorkspaceContext, doc: T): doc is T & { issue_date: string } =>
+  doc.origin === 'migrated' && doc.issue_date !== null && doc.currency !== baseCurrencyOf(ctx);
+
+/**
+ * The base a migrated open item stands at on 1100, the figure A16 lists it at: its amount at the rate it was taken over at
+ * (`fx/migratedRate.ts`). A document that is no migrated one keeps its face amount. An item whose rate nobody can tell is
+ * listed at its face amount, where the control account shows the gap, and `migratedRateMissing` keeps a payment from
+ * booking it.
+ */
+export function migratedBaseMinor(ctx: WorkspaceContext, doc: MaybeMigrated): number {
+  const rate = isForeignMigrated(ctx, doc) ? migratedRateOf(ctx, doc) : null;
+  const scaled = typeof rate === 'string' ? parseRate(rate) : null;
+  return scaled === null ? doc.total_minor : convertMinor(doc.total_minor, scaled);
+}
+
+/** A payment clears an item at the francs it stands at, so one without a rate is refused, never cleared one to one. */
+function migratedRateMissing(ctx: WorkspaceContext, doc: DocRow | null): { code: string; [key: string]: unknown } | null {
+  if (doc === null || !isForeignMigrated(ctx, doc)) return null;
+  const rate = migratedRateOf(ctx, doc);
+  if (typeof rate === 'string') return null;
+  const otherMethod = rate.error === 'fx_method_not_elected';
+  return {
+    code: 'needs_fx_rate',
+    documentId: doc.id,
+    number: doc.number,
+    currency: doc.currency,
+    baseCurrency: baseCurrencyOf(ctx),
+    date: doc.issue_date,
+    ...(otherMethod ? { rateId: rate.rateId, method: rate.method, electedMethod: rate.electedMethod } : {}),
+    reason: otherMethod
+      ? 'this open item came from the old system, and the rate on file for its issue date is on another basis than the one this year converts on: take that rate back with exchange_rate_correct, then record the one on the elected basis'
+      : 'this open item came from the old system without a rate the book still knows: record the rate of its issue date',
+  };
+}
+
+/** `ist` or `soll` (MWSTG Art. 39) on the day of the payment. A14 only READS this: changing it is an ESTV-permissioned act. */
+function vatTimingOf(ctx: WorkspaceContext, day: string): string {
+  return methodOn(ctx, day).timing;
 }
 
 /** The configured one-click write-off threshold, or the CHF 1.00 default. */
@@ -561,7 +666,7 @@ function readTarget(ctx: WorkspaceContext, kind: AllocationTargetKind, id: strin
       id: doc.id,
       number: doc.number,
       currency: doc.currency,
-      dueDate: doc.due_date,
+      dueDate: effectiveDueDay(dueExtensions(ctx), doc.id, doc.due_date),
       totalMinor: doc.total_minor,
       bookedBaseMinor: documentBookedBase(ctx, doc),
       status: doc.status,
@@ -693,25 +798,9 @@ function readDocRow(ctx: WorkspaceContext, id: string): DocRow | undefined {
  * documents it touched without rewriting a single allocation row.
  */
 function settledMinor(ctx: WorkspaceContext, targetKind: string, targetId: string, excludePaymentId?: string): number {
-  const row = ctx.store.db
-    .prepare(
-      `SELECT COALESCE(SUM(a.amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor), 0) AS total
-         FROM payment_allocation a
-         JOIN payment p ON p.id = a.payment_id AND p.workspace_id = ?
-        WHERE a.workspace_id = ? AND a.target_kind = ? AND a.target_id = ?
-          AND p.status = 'posted'
-          AND (? IS NULL OR a.payment_id <> ?)`,
-    )
-    .get(
-      ctx.workspaceId,
-      ctx.workspaceId,
-      targetKind,
-      targetId,
-      excludePaymentId ?? null,
-      excludePaymentId ?? null,
-    ) as { total: number };
+  const paid = allocationSettledMinor(ctx, targetKind, targetId, excludePaymentId);
   // D237 / A49 (kr-cr-apply): a credit set off against a vendor bill settles it with no payment.
-  return targetKind === 'vendor_bill' ? row.total + creditAppliedToBill(ctx, targetId) + prepaymentAppliedToBill(ctx, targetId) : row.total;
+  return targetKind === 'vendor_bill' ? paid + creditAppliedToBill(ctx, targetId) + prepaymentAppliedToBill(ctx, targetId) : paid;
 }
 
 /**
@@ -747,7 +836,7 @@ function releasedBaseMinor(
 ): number | Result {
   const rows = ctx.store.db
     .prepare(
-      `SELECT a.base_amount_minor AS cashBase, a.skonto_minor AS skonto, a.writeoff_minor AS writeOff, a.fee_minor AS fee
+      `SELECT a.id AS allocationId, a.base_amount_minor AS cashBase, a.skonto_minor AS skonto, a.skonto_vat_minor AS skontoVat, a.writeoff_minor AS writeOff, a.fee_minor AS fee, a.skonto_parts AS parts, p.journal_entry_id AS entryId, p.date AS date
          FROM payment_allocation a
          JOIN payment p ON p.id = a.payment_id AND p.workspace_id = ?
         WHERE a.workspace_id = ? AND a.target_kind = ? AND a.target_id = ?
@@ -761,37 +850,101 @@ function releasedBaseMinor(
       targetId,
       excludePaymentId ?? null,
       excludePaymentId ?? null,
-    ) as { cashBase: number; skonto: number; writeOff: number; fee: number }[];
+    ) as { allocationId: string; cashBase: number; skonto: number; skontoVat: number; writeOff: number; fee: number; parts: string | null; entryId: string | null; date: string }[];
 
   let total = 0;
   for (const r of rows) {
-    // The cash base is stored exactly as it was credited to 1100.
-    total += r.cashBase;
-    // The write-off base, recomputed exactly as the plan booked it (a pure share, no VAT side).
-    if (r.writeOff !== 0) total += baseShare(bookedBaseMinor, r.writeOff, totalMinor);
-    // US-A14.13: the fee base, the same pure share the plan booked.
-    if (r.fee !== 0) total += baseShare(bookedBaseMinor, r.fee, totalMinor);
-    // The Skonto base plus its VAT base. Skonto only ever sits on an incoming-invoice document, so a
-    // prior allocation carrying it always has a `doc`. `skontoVatFor(base Skonto)` reproduces the
-    // plan-time Skonto VAT base to the Rappen in every branch (it is zero on a tax-free document).
-    if (r.skonto !== 0 && doc !== null) {
-      const skontoBase = baseShare(bookedBaseMinor, r.skonto, totalMinor);
-      total += skontoBase;
+    // The cash base is stored exactly as it was credited to 1100; the rest is recomputed as the plan booked it.
+    const nonCash = nonCashBaseMinor(ctx, targetKind, targetId, bookedBaseMinor, totalMinor, doc, r);
+    if (typeof nonCash !== 'number') return nonCash;
+    total += r.cashBase + nonCash;
+  }
+  // D341 (bills-credit), A47: a credit or an Anzahlung in the bill's currency set off against it released the francs its row says.
+  if (targetKind === 'vendor_bill') total += creditBaseAppliedToBill(ctx, targetId) + prepaymentBaseAppliedToBill(ctx, targetId);
+  return total;
+}
+
+/** The non-cash part one allocation released off the control account, share by share as the plan booked it. */
+function nonCashBaseMinor(
+  ctx: WorkspaceContext,
+  targetKind: string,
+  targetId: string,
+  bookedBaseMinor: number,
+  totalMinor: number,
+  doc: DocRow | null,
+  r: { skonto: number; skontoVat: number; writeOff: number; fee: number; parts: string | null; entryId: string | null; date?: string | null; allocationId?: string | null },
+): number | Result {
+  let total = 0;
+  // The write-off base, recomputed exactly as the plan booked it (a pure share, no VAT side).
+  if (r.writeOff !== 0) total += baseShare(bookedBaseMinor, r.writeOff, totalMinor);
+  // US-A14.13: the fee base, the same pure share the plan booked.
+  if (r.fee !== 0) total += baseShare(bookedBaseMinor, r.fee, totalMinor);
+  // The Skonto base plus its VAT base. Skonto only ever sits on an incoming-invoice document, so a
+  // prior allocation carrying it always has a `doc`. `skontoVatFor(base Skonto)` reproduces the
+  // plan-time Skonto VAT base to the Rappen in every branch (it is zero on a tax-free document).
+  if (r.skonto !== 0 && doc !== null) {
+    const skontoBase = baseShare(bookedBaseMinor, r.skonto, totalMinor);
+    total += skontoBase;
+    // US-A14.30: a Skonto booked since stores its parts and is READ, never worked out again. One from before has no
+    // parts and was always whole on the discount account: `skontoVatFor` reproduces it.
+    const stored = storedSkontoTaxBase(ctx, r.allocationId);
+    if (stored !== null) total += stored;
+    else {
       const vat = skontoVatFor(ctx, doc, skontoBase);
       if ('ok' in vat) return vat;
       total += vat.taxMinor;
     }
-    // D237 / A48: a purchase Skonto (pro rata only, `bills.skonto_part_payment`) is recomputed the same way
-    // from the bill's effective code. A VAT correction between two such payments is an open point (D237).
-    if (r.skonto !== 0 && targetKind === 'vendor_bill') {
-      const skontoBase = baseShare(bookedBaseMinor, r.skonto, totalMinor);
-      total += skontoBase;
-      const bought = purchaseSkonto(ctx, targetId, skontoBase, '9999-12-31', 'recomputed');
-      if ('ok' in bought) return bought;
-      total += bought.taxMinor;
-    }
+  }
+  // D237 / A48: a purchase Skonto is recomputed the same way, with the Vorsteuer the payment wrote down when it booked:
+  // a code corrected since books its own entry and moves nothing on 2000.
+  if (r.skonto !== 0 && targetKind === 'vendor_bill') {
+    const skontoBase = baseShare(bookedBaseMinor, r.skonto, totalMinor);
+    const parts = bookedSkontoParts(ctx, targetId, r);
+    if (!Array.isArray(parts)) return parts;
+    total += skontoBase + parts.reduce((n, p) => n + p.taxMinor, 0);
   }
   return total;
+}
+
+/**
+ * D330 (A22 §4a.1): the francs one allocation really released off 1100 or 2000, for the open-item reads. The stored cash
+ * base plus the separately rounded shares its entry booked; one share of the whole would be a Rappen off. A tax code
+ * that cannot be priced any more falls back to the share of the stored Skonto VAT.
+ */
+export function releasedByAllocation(
+  ctx: WorkspaceContext,
+  target: { kind: 'document' | 'vendor_bill'; id: string; currency: string; bookedBaseMinor: number; totalMinor: number },
+  a: { id?: string; payment_id: string; base_amount_minor: number; skonto_minor: number; skonto_vat_minor: number; writeoff_minor: number; fee_minor: number },
+): number {
+  const nonCash = a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor;
+  if (nonCash === 0) return a.base_amount_minor;
+  if (target.currency === baseCurrencyOf(ctx)) return a.base_amount_minor + nonCash;
+  const doc = target.kind === 'document' ? (readDocRow(ctx, target.id) ?? null) : null;
+  const allocationId = a.id ?? allocationIdOf(ctx, a.payment_id, target);
+  const payment = ctx.store.db
+    .prepare('SELECT p.journal_entry_id AS entryId, p.date, a.skonto_parts AS parts FROM payment p LEFT JOIN payment_allocation a ON a.payment_id = p.id AND a.workspace_id = p.workspace_id AND a.id = ? WHERE p.workspace_id = ? AND p.id = ?')
+    .get(allocationId, ctx.workspaceId, a.payment_id) as { entryId: string | null; date: string; parts: string | null } | undefined;
+  const booked = nonCashBaseMinor(ctx, target.kind, target.id, target.bookedBaseMinor, target.totalMinor, doc, {
+    skonto: a.skonto_minor,
+    skontoVat: a.skonto_vat_minor,
+    writeOff: a.writeoff_minor,
+    fee: a.fee_minor,
+    parts: payment?.parts ?? null,
+    entryId: payment?.entryId ?? null,
+    date: payment?.date ?? null,
+    allocationId,
+  });
+  if (typeof booked === 'number') return a.base_amount_minor + booked;
+  const share = (part: number): number => baseShare(target.bookedBaseMinor, part, target.totalMinor);
+  return a.base_amount_minor + share(a.writeoff_minor) + share(a.fee_minor) + share(a.skonto_minor) + share(a.skonto_vat_minor);
+}
+
+/** The one allocation of a payment on a target, for a reader whose row carries no id (null when there are several). */
+function allocationIdOf(ctx: WorkspaceContext, paymentId: string, target: { kind: string; id: string }): string | null {
+  const rows = ctx.store.db
+    .prepare('SELECT id FROM payment_allocation WHERE workspace_id = ? AND payment_id = ? AND target_kind = ? AND target_id = ? LIMIT 2')
+    .all(ctx.workspaceId, paymentId, target.kind, target.id) as { id: string }[];
+  return rows.length === 1 ? (rows[0] as { id: string }).id : null;
 }
 
 /**
@@ -825,11 +978,15 @@ function entrySettlementSide(
   return null;
 }
 
-/** The unallocated remainder of a payment: derived, never stored (see schema.ts). */
-function onAccountMinorOf(ctx: WorkspaceContext, payment: PaymentRow): number {
+/**
+ * The unallocated remainder of a payment: derived, never stored (see schema.ts). What lies on a document that was
+ * cancelled since settles nothing and counts as unallocated (US-A14.26).
+ */
+export function onAccountMinorOf(ctx: WorkspaceContext, payment: PaymentRow): number {
   const row = ctx.store.db
     .prepare(
-      'SELECT COALESCE(SUM(payment_amount_minor), 0) AS total FROM payment_allocation WHERE workspace_id = ? AND payment_id = ?',
+      `SELECT COALESCE(SUM(a.payment_amount_minor), 0) AS total FROM payment_allocation a
+        WHERE a.workspace_id = ? AND a.payment_id = ? AND ${settlesNowSql('a')}`,
     )
     .get(ctx.workspaceId, payment.id) as { total: number };
   return payment.amount_minor - row.total - refundNettedMinorOf(ctx, payment.id);
@@ -902,13 +1059,13 @@ export function openOnAccountPaymentsOf(
 }
 
 /** D178 E3: record a refund payment netting against Guthaben payments. Append-only rows, one per pair. */
-export function recordRefundNetting(ctx: WorkspaceContext, refundPaymentId: string, nettings: readonly { paymentId: string; cashMinor: number }[]): void {
+export function recordRefundNetting(ctx: WorkspaceContext, refundPaymentId: string, nettings: readonly { paymentId: string; cashMinor: number; vatKeptMinor: number }[]): void {
   const insert = ctx.store.db.prepare(
-    `INSERT INTO payment_refund_netting (refund_payment_id, guthaben_payment_id, workspace_id, amount_minor, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO payment_refund_netting (refund_payment_id, guthaben_payment_id, workspace_id, amount_minor, vat_kept_minor, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
   for (const n of nettings) {
-    if (n.cashMinor > 0) insert.run(refundPaymentId, n.paymentId, ctx.workspaceId, n.cashMinor, ctx.actor, ctx.clock.now());
+    if (n.cashMinor > 0) insert.run(refundPaymentId, n.paymentId, ctx.workspaceId, n.cashMinor, n.vatKeptMinor, ctx.actor, ctx.clock.now());
   }
 }
 
@@ -934,9 +1091,10 @@ function preSettlementStatus(ctx: WorkspaceContext, documentId: string): string 
 /** Write a document's derived payment status plus its trail row. Never a `transitionDocument` edge. */
 function writeDocumentStatus(ctx: WorkspaceContext, doc: { id: string; status: string }, to: string): void {
   if (doc.status === to) return;
-  ctx.store.db
-    .prepare('UPDATE document SET status = ? WHERE workspace_id = ? AND id = ?')
-    .run(to, ctx.workspaceId, doc.id);
+  // K0 fix-transition-race: the one guarded status write (`... AND status = ?` on the status read in this same
+  // transaction); a row that moved under it throws `status_changed` and the whole write rolls back.
+  // K6: A14's derived payment status, admitted by the A10 family's derived edges (into or out of a derived word).
+  moveDocumentStatus(ctx, { documentId: doc.id, from: doc.status, to, derived: true });
   ctx.store.db
     .prepare(
       `INSERT INTO document_status_history (id, document_id, workspace_id, from_status, to_status, actor, at)
@@ -1049,6 +1207,11 @@ export interface PlannedRow {
   settlementMinor: number;
   resultingOpenMinor: number;
   resultingStatus: string;
+  /**
+   * K0 re-critic R2-H1: the target's own status word when the plan read it (a document's or a bill's status, a fee's
+   * liveness word), the status `targetsStillHold` judges it on again under the write lock.
+   */
+  plannedStatus: string;
   /** The residual this row would leave, offered as a one-click write-off when within the threshold. */
   writeOffOfferedMinor: number;
   taxBaseMinor: number | null;
@@ -1060,6 +1223,14 @@ export interface PlannedRow {
   skontoVatRole: AccountRole | null;
   /** D237 / A48: the account a PURCHASE Skonto reduces (`bills.skonto_account`); null takes the role (4900). */
   skontoAccount?: ResolvedAccount | null;
+  /** A purchase Skonto per VAT code (A48 US-A48.3), in the base currency; absent, the one code above. */
+  skontoParts?: SkontoPart[];
+  /** US-A14.30: a customer's Skonto as stored when it books (`payment_skonto_part`): the parts in the document's currency. */
+  salesSkontoStored?: { parts: SkontoPart[]; givenReason: string | null } | null;
+  /** ERP error 7: a high Skonto on a bill without terms (`payments.skonto_check_percent`). */
+  skontoWarning?: Record<string, unknown> | null;
+  /** D285 wo-skonto (F3): the corrected bill's cost-centre key; the Skonto reduces each cost centre by it. */
+  skontoCostCentres?: SpreadPart[];
   doc: DocRow | null;
   /** D249: the write-off's pieces (null: a write-off outside D249's scope, booked gross as before). */
   writeOffPieces: CorrectionPiece[] | null;
@@ -1068,10 +1239,17 @@ export interface PlannedRow {
   writeOffNetAccountId: string | null;
   /** D249: the recovered cash, its pieces and their base (credited back to the write-off pieces' accounts). */
   recoveryMinor: number;
+  /** D342: our bank's charge beside this bill, in the payment's currency and at its rate. */
+  bankChargeMinor: number;
+  bankChargeBaseMinor: number;
   recoveryPieces: CorrectionPiece[];
   recoveryBaseMinor: number;
   /** D249: preview notes for this row (never a blocker). */
   correctionWarnings: string[];
+  /** W23, W25: on a write-off or a Skonto of an invoice taken over, how its VAT was reported before TILL and what goes back. */
+  takenOverVat?: VatReportedAnswer & { givesBackMinor: number };
+  /** US-C00.H1: the item is `contactId`'s and the payer their head office. Asked again under the write lock. */
+  paidByHeadOffice?: { payerId: string; contactId: string };
 }
 
 export interface PaymentLeg {
@@ -1086,6 +1264,16 @@ export interface PaymentLeg {
   taxAmount?: number;
   /** D249: which correction piece this base line books (row index, kind, piece index), for its journal line id. */
   piece?: { row: number; kind: 'write_off' | 'recovery'; index: number };
+  /** US-A14.30: the part of a customer's Skonto this leg books (`payment_skonto_part` reads its journal line by it). */
+  skontoPart?: { row: number; index: number };
+  /** D285 wo-skonto (F3): the cost centre a purchase Skonto leg reduces, the corrected bill's. */
+  costCenter?: string;
+  /**
+   * D285 KR2 (US-A01.K31, KR-7): a leg the engine composed as a DIFFERENCE (a write-off or a recovery of the
+   * receivable's residue, the realised FX difference plug). Its journal line carries the engine's difference mark, so
+   * an account rule `required` never refuses or lists it. Never read from a payload: the plan sets it here only.
+   */
+  difference?: true;
 }
 
 export interface PaymentPlan {
@@ -1137,13 +1325,15 @@ function guardScalars(input: RecordPaymentInput): Result | null {
     return err('invalid_input', { field: 'direction', allowed: [...PAYMENT_DIRECTIONS] });
   }
   if (!isPositiveMinor(input.amountMinor)) return err('invalid_input', { field: 'amountMinor' });
+  const seenErr = guardSeenOpen(input.seenOpen, input.direction);
+  if (seenErr) return seenErr;
   if (input.currency !== undefined && typeof input.currency !== 'string') {
     return err('invalid_input', { field: 'currency' });
   }
   if (input.counterpartyKind !== undefined && !(COUNTERPARTY_KINDS as readonly string[]).includes(input.counterpartyKind)) {
     return err('invalid_input', { field: 'counterpartyKind', allowed: [...COUNTERPARTY_KINDS] });
   }
-  if (input.source !== undefined && !(PAYMENT_SOURCES as readonly string[]).includes(input.source)) {
+  if (input.source !== undefined && !(PAYMENT_SOURCES as readonly string[]).includes(input.source) && !(input.source === 'settlement' && clearingScope() !== null)) {
     return err('invalid_input', { field: 'source', allowed: [...PAYMENT_SOURCES] });
   }
   if (input.onAccountMinor !== undefined && !isNonNegativeMinor(input.onAccountMinor)) {
@@ -1185,6 +1375,8 @@ function guardScalars(input: RecordPaymentInput): Result | null {
     if (a.writeOffVat === 'declare' && !recovering) {
       return err('invalid_input', { field: `allocations[${i}].writeOffVat`, reason: 'declare_only_on_a_recovery' });
     }
+    const answer = vatReportedAnswerOf(a, `allocations[${i}].`);
+    if (answer !== null && 'invalid' in answer) return answer.invalid;
     if (a.skontoMinor !== undefined && !isNonNegativeMinor(a.skontoMinor)) {
       return err('invalid_input', { field: `allocations[${i}].skontoMinor` });
     }
@@ -1194,8 +1386,17 @@ function guardScalars(input: RecordPaymentInput): Result | null {
     if (a.skontoReason !== undefined && (typeof a.skontoReason !== 'string' || a.skontoReason.length > 500)) {
       return err('invalid_input', { field: `allocations[${i}].skontoReason` });
     }
+    if (a.skontoAccountId !== undefined) {
+      if (typeof a.skontoAccountId !== 'string' || a.skontoAccountId.length === 0) return err('invalid_input', { field: `allocations[${i}].skontoAccountId` });
+      // D172: a per-call override always carries its audited reason.
+      if (typeof a.skontoReason !== 'string' || a.skontoReason.trim() === '') return err('invalid_input', { field: `allocations[${i}].skontoReason`, reason: 'override_needs_reason' });
+      if ((a.skontoMinor ?? 0) === 0) return err('invalid_input', { field: `allocations[${i}].skontoAccountId`, reason: 'override_needs_a_skonto' });
+    }
     if (a.feeMinor !== undefined && !isNonNegativeMinor(a.feeMinor)) {
       return err('invalid_input', { field: `allocations[${i}].feeMinor` });
+    }
+    if (a.bankChargeMinor !== undefined && !isNonNegativeMinor(a.bankChargeMinor)) {
+      return err('invalid_input', { field: `allocations[${i}].bankChargeMinor` });
     }
   }
   return null;
@@ -1213,7 +1414,7 @@ function guardScalars(input: RecordPaymentInput): Result | null {
  * A document whose lines carry more than one tax code is REFUSED rather than split on an averaged
  * rate: an averaged VAT reversal is a figure no line of the invoice supports.
  */
-function skontoVatFor(
+export function skontoVatFor(
   ctx: WorkspaceContext,
   doc: DocRow,
   skontoNetMinor: number,
@@ -1221,7 +1422,9 @@ function skontoVatFor(
   | { taxMinor: number; taxCode: string | null; supplyDate: string | null; vatRole: AccountRole | null }
   | Result {
   const lines = ctx.store.db
-    .prepare('SELECT tax_code, supply_date FROM document_line WHERE workspace_id = ? AND document_id = ?')
+    // The first line is the first POSITION, stated: the date the correction is priced at is never left to the order the
+    // store happens to answer in.
+    .prepare('SELECT tax_code, supply_date FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position, id')
     .all(ctx.workspaceId, doc.id) as { tax_code: string | null; supply_date: string | null }[];
   const codes = new Set(lines.map((l) => l.tax_code ?? 'none'));
   if (codes.size > 1) {
@@ -1264,6 +1467,61 @@ function skontoVatFor(
 }
 
 /**
+ * D342 (bills-skonto): a term has one or two steps. The payment earns the highest step whose day it meets; a stated reason
+ * (the supplier granted it anyway) opens every step, as it opened the one window before. Every step closed: the refusal.
+ *
+ * `aboveTerms` judges a Skonto (gross) on `baseMinor`: what the bill asks, or, in a payment run that counts credit notes
+ * (A18 US-A18.24), that less the credits that name the bill. Null: within the terms, or none are recorded.
+ */
+function purchaseSkontoWindow(
+  ctx: WorkspaceContext,
+  bill: VendorBillRow,
+  paymentDate: string,
+  reason: string | undefined,
+): { steps: SkontoStep[]; aboveTerms: (grossMinor: number, baseMinor: number) => Result | null } | Result {
+  const steps = skontoStepsOfBill(ctx, { id: bill.id, vendorId: resolveContactRef(ctx, bill.contact_id)?.id ?? bill.contact_id, billDate: bill.bill_date });
+  // One Rappen of room, because the net and its Vorsteuer are each rounded.
+  const maxOf = (some: readonly SkontoStep[], baseMinor: number): number => Math.round((baseMinor * Math.max(...some.map((s) => s.rateBp))) / 10000) + 1;
+  // Critic 2511-07 F2: a run's Skonto window is decided when the run is created (`create_payment_batch` checks it
+  // at the execution date, and the item row is that frozen decision). Its settlement (`mark_batch_paid`, the bank
+  // inbox booking the run's line) is dated by the bank's value date, which may fall after the window: re-deciding
+  // it there left a run that could never be marked paid. Every other payment is decided here, at its own date.
+  const granted = inBatchSettlement() || (typeof reason === 'string' && reason.trim() !== '');
+  const inTime = granted ? steps : steps.filter((s) => paymentDate <= s.untilDate);
+  const closed = (step: SkontoStep): Result =>
+    err('skonto_window_closed', {
+      field: 'skontoMinor',
+      vendorBillId: bill.id,
+      untilDate: step.untilDate,
+      paymentDate,
+      hint: 'the Skonto window has closed: pay in full, or state skontoReason if the supplier granted it anyway',
+    });
+  const last = steps[steps.length - 1];
+  if (last !== undefined && inTime.length === 0) return closed(last);
+  return {
+    steps,
+    /** Above the step the day still earns and within a step that closed: the closed step is the cause. */
+    aboveTerms: (grossMinor, baseMinor) => {
+      if (inTime.length === 0) return null;
+      const maxGrossMinor = maxOf(inTime, baseMinor);
+      if (grossMinor <= maxGrossMinor) return null;
+      const missed = steps.find((s) => !inTime.includes(s) && grossMinor <= maxOf([s], baseMinor));
+      return missed !== undefined ? closed(missed) : err('invalid_input', { reason: 'skonto_above_terms', skontoGrossMinor: grossMinor, termsMaxMinor: maxGrossMinor });
+    },
+  };
+}
+
+/** A18 US-A18.24: whether a payment run may take this Skonto (gross) on `baseMinor`, or the refusal, named for the bill. */
+export function runSkontoRefusal(ctx: WorkspaceContext, vendorBillId: string, grossMinor: number, baseMinor: number, date: string, reason: string | undefined): Result | null {
+  const bill = readVendorBillRow(ctx, vendorBillId);
+  if (bill === undefined) return err('not_found', { vendorBillId });
+  const window = purchaseSkontoWindow(ctx, bill, date, reason);
+  if ('ok' in window) return window;
+  const refused = window.aboveTerms(grossMinor, baseMinor);
+  return refused === null || refused.ok || refused.error !== 'invalid_input' ? refused : { ...refused, field: 'items.skontoMinor', vendorBillId, baseMinor };
+}
+
+/**
  * D237 / A48 (kr-pay-skonto, kr-acct-skonto-vat): the purchase Skonto of one vendor bill.
  *
  * The VAT part is computed on the NET discount at the bill's EFFECTIVE code (a corrected code counts) and its
@@ -1271,7 +1529,7 @@ function skontoVatFor(
  * account (1170 for Ziffer 400, 1171 for 405) in the PAYMENT's period (Art. 41: the correction is dated when the
  * reduced Entgelt is paid), which is where `buildLegs` dates every leg. A non-deductible code (Saldo, Art. 37)
  * corrects no Vorsteuer: the whole discount reduces the cost. A Bezugsteuer or import code corrects across more
- * than one leg and is refused, as on the sales side. The window comes from A40's `skonto_term` (the bill's own
+ * than one leg and is refused, as on the sales side. A bill on several codes corrects each (`skontoParts`). The window comes from A40's `skonto_term` (the bill's own
  * term, else the supplier's default from the bill date); past it the Skonto is refused `skonto_window_closed`
  * unless the call states why (D172).
  */
@@ -1282,36 +1540,18 @@ function purchaseSkonto(
   paymentDate: string,
   reason: string | undefined,
 ):
-  | { taxMinor: number; taxCode: string | null; supplyDate: string | null; vatRole: AccountRole | null; account: ResolvedAccount | null; maxGrossMinor: number | null }
+  | { taxMinor: number; parts: SkontoPart[]; account: ResolvedAccount | null; aboveTerms: (grossMinor: number) => Result | null; costCentres: SpreadPart[]; withoutTerms: boolean }
   | Result {
   const bill = readVendorBillRow(ctx, vendorBillId);
   if (bill === undefined) return err('not_found', { vendorBillId });
   const coding = effectiveBillCoding(ctx, bill);
+  // D285 wo-skonto (F3, 17.12.2026): the Skonto reduces the cost centres the bill booked, by the bill's own key.
+  const costCentres = billCostCentreKey(ctx, bill);
 
-  const term = (ctx.store.db
-    .prepare("SELECT rate_bp, days, until_date FROM skonto_term WHERE workspace_id = ? AND scope_kind = 'bill' AND scope_id = ?")
-    .get(ctx.workspaceId, bill.id) ??
-    ctx.store.db
-      .prepare("SELECT rate_bp, days, until_date FROM skonto_term WHERE workspace_id = ? AND scope_kind = 'vendor' AND scope_id = ?")
-      .get(ctx.workspaceId, resolveContactRef(ctx, bill.contact_id)?.id ?? bill.contact_id)) as { rate_bp: number; days: number | null; until_date: string | null } | undefined;
-  let maxGrossMinor: number | null = null;
-  if (term !== undefined && term.rate_bp > 0) {
-    const until = term.until_date ?? (term.days !== null ? addDaysIso(bill.bill_date, term.days) : null);
-    // Critic 2511-07 F2: a run's Skonto window is decided when the run is created (`create_payment_batch` checks it
-    // at the execution date, and the item row is that frozen decision). Its settlement (`mark_batch_paid`, the bank
-    // inbox booking the run's line) is dated by the bank's value date, which may fall after the window: re-deciding
-    // it there left a run that could never be marked paid. Every other payment is decided here, at its own date.
-    if (until !== null && paymentDate > until && !inBatchSettlement() && (typeof reason !== 'string' || reason.trim() === '')) {
-      return err('skonto_window_closed', {
-        field: 'skontoMinor',
-        vendorBillId: bill.id,
-        untilDate: until,
-        paymentDate,
-        hint: 'the Skonto window has closed: pay in full, or state skontoReason if the supplier granted it anyway',
-      });
-    }
-    maxGrossMinor = Math.round((bill.payable_minor * term.rate_bp) / 10000) + 1;
-  }
+  const window = purchaseSkontoWindow(ctx, bill, paymentDate, reason);
+  if ('ok' in window) return window;
+  const { steps } = window;
+  const aboveTerms = (grossMinor: number): Result | null => window.aboveTerms(grossMinor, bill.payable_minor);
 
   let account: ResolvedAccount | null = null;
   if (getSetting<string>(ctx, 'bills.skonto_account') !== '4900') {
@@ -1321,32 +1561,327 @@ function purchaseSkonto(
     if (row !== undefined) account = { id: row.id, number: row.number, label: row.name };
   }
 
-  const taxCode = coding.taxCode;
-  const supplyDate = bill.supply_date ?? bill.bill_date;
-  if (taxCode === 'mixed') {
-    // A45: a bill of several codes corrects each code pro rata (A48 US-A48.3); not built yet (open point, D237).
-    return err('unsupported', { field: 'skontoMinor', reason: 'skonto_on_mixed_codes', vendorBillId: bill.id, hint: 'a Skonto on a bill of several VAT codes is booked as a supplier credit note per code' });
+  const parts = skontoParts(ctx, bill, coding, skontoNetMinor);
+  if (!Array.isArray(parts)) return parts;
+  return { taxMinor: parts.reduce((n, p) => n + p.taxMinor, 0), parts, account, aboveTerms, costCentres, withoutTerms: steps.length === 0 };
+}
+
+/** What a payment that stands booked as Skonto on one bill. `parts` is what it wrote down; NULL on a row from before. */
+export interface BookedSkonto {
+  entryId: string | null;
+  /** Net and Vorsteuer in the bill's currency. */
+  skonto: number;
+  skontoVat: number;
+  parts: string | null;
+}
+
+/** One code's part of a booked Skonto, in francs, as `payment_allocation.skonto_parts` keeps it. */
+export interface BookedSkontoPart {
+  taxCode: string | null;
+  netMinor: number;
+  taxMinor: number;
+}
+
+/**
+ * A booked Skonto on a bill, in francs per VAT code. The payment wrote its parts down, so nothing that changed since (the
+ * VAT method, a rate, a rounding) is asked. A row from before is priced again as closely as its entry allows.
+ */
+export function bookedSkontoParts(ctx: WorkspaceContext, vendorBillId: string, booked: BookedSkonto): BookedSkontoPart[] | Result {
+  if (booked.parts !== null) return JSON.parse(booked.parts) as BookedSkontoPart[];
+  const bill = readVendorBillRow(ctx, vendorBillId);
+  if (bill === undefined) return err('not_found', { vendorBillId });
+  const coding = effectiveBillCoding(ctx, bill, booked.entryId);
+  const net = baseShare(bill.base_payable_minor ?? bill.payable_minor, booked.skonto, bill.payable_minor);
+  return partsOver(ctx, bill, coding, net, booked.entryId === null ? null : codesDeducted(ctx, bill, coding, booked, booked.entryId), true);
+}
+
+/** One VAT code's share of a purchase Skonto: its net, its Vorsteuer part and where that goes. */
+export interface SkontoPart {
+  netMinor: number;
+  taxMinor: number;
+  taxCode: string | null;
+  supplyDate: string | null;
+  vatRole: AccountRole | null;
+  /** A customer's Skonto: the account this part books on (`payments.skonto_account`); absent, the row's one account. */
+  account?: ResolvedAccount;
+  /** A customer's Skonto: the positions of the invoice's lines this part was weighed from. */
+  positions?: number[];
+}
+
+/** The parts of a row's Skonto in the currency of the books, as they are booked, stored and measured: the one reading of them. */
+const partsOfRow = (row: PlannedRow): SkontoPart[] =>
+  row.skontoParts ?? [{ netMinor: row.skontoBaseMinor, taxMinor: row.skontoVatBaseMinor, taxCode: row.skontoTaxCode, supplyDate: row.skontoSupplyDate, vatRole: row.skontoVatRole }];
+
+/** One rate era of an invoice whose lines carry one tax code and Leistungsdaten under different rates. */
+interface SkontoRateEra {
+  /** The Leistungsdatum of its first line: what the part is priced at. */
+  supplyDate: string | null;
+  positions: Set<number>;
+  /** The net still standing on its lines. */
+  netMinor: number;
+}
+
+/**
+ * N41 (VAT benchmark of 26.12.2026): the rate eras a customer's Skonto lies in, in the order of the invoice's lines. Null
+ * when every line was taxed at one rate, whatever their days: the Skonto is then priced once, as ever. `unattributed`: a
+ * live credit note names no line, so what is left of each era is not known.
+ */
+function skontoRateEras(ctx: WorkspaceContext, doc: DocRow): { eras: SkontoRateEra[]; unattributed: boolean } | null | Result {
+  const left = remainingInvoiceWeights(ctx, 'document', doc.id, doc);
+  if (new Set(left.weights.map((l) => l.supplyDate)).size < 2) return null;
+  const eras = new Map<string, SkontoRateEra & { invoicedMinor: number }>();
+  for (const l of left.weights) {
+    const priced = computeLineTax(ctx, { amountMinor: 10_000, amountIsGross: false, taxCode: l.taxCode, supplyDate: l.supplyDate });
+    if (!priced.ok) return priced;
+    // The Ziffer counts beside the rate: two rates of one code are two boxes of the return.
+    const key = `${String(priced.rateBp)}|${String(priced.formLine)}`;
+    const era = eras.get(key) ?? { supplyDate: l.supplyDate, positions: new Set<number>(), netMinor: 0, invoicedMinor: 0 };
+    era.positions.add(l.position);
+    era.netMinor += remainingNet(l);
+    era.invoicedMinor += l.netMinor;
+    eras.set(key, era);
   }
-  if (taxCode === null || taxCode === 'none') {
-    return { taxMinor: 0, taxCode: null, supplyDate: null, vatRole: null, account, maxGrossMinor };
-  }
-  const computed = computeLineTax(ctx, { amountMinor: skontoNetMinor, amountIsGross: false, taxCode, supplyDate });
-  if (!computed.ok) return computed;
-  const kind = computed.kind as string;
-  if (kind === 'input' && computed.deductible !== true) {
-    return { taxMinor: 0, taxCode: null, supplyDate: null, vatRole: null, account, maxGrossMinor };
-  }
-  const vatRole = vatRoleFor(kind, (computed.formLine as string | null) ?? null, computed.deductible as boolean);
-  if (vatRole === null || (vatRole !== 'inputVat' && vatRole !== 'inputVatInvestment')) {
+  if (eras.size < 2) return null;
+  const all = [...eras.values()];
+  const standing = all.filter((e) => e.netMinor > 0);
+  return {
+    // Nothing left on any line: weighed as invoiced, and the bound on the open amount says what is wrong with the Skonto.
+    eras: standing.length > 0 ? standing : all.map((e) => ({ ...e, netMinor: Math.max(0, e.invoicedMinor) })),
+    unattributed: left.why.includes('credit_unattributed'),
+  };
+}
+
+/** The most net (in Rappen) a Skonto over several accounts moves between two of them to keep one rounding of its VAT. */
+const SKONTO_SHIFT_MAX_MINOR = 50;
+
+/**
+ * A customer's Skonto of `netMinor` on `date`: its VAT (`skontoVatFor`) and, where it does not book whole on the discount
+ * account, its parts per account (`payments.skonto_account`, `skontoAccount.ts`). One account keeps the one rounding of
+ * the tax; several are each taxed alone, as A02's gate recomputes every tagged line, and their taxes sum to the figure.
+ * Lines in two rate eras (`payments.skonto_rate_eras`): the Skonto is shared over the eras first, each at its own rate.
+ * Every reader of a customer Skonto's VAT (booking, preview, proposal, the base of an earlier payment) calls this.
+ */
+export function salesSkonto(
+  ctx: WorkspaceContext,
+  doc: DocRow,
+  netMinor: number,
+  date: string,
+  /** The call's own account for the whole Skonto (`skontoAccountId`, already checked). */
+  given: ResolvedAccount | null = null,
+): SalesSkonto | Result {
+  const vat = skontoVatFor(ctx, doc, netMinor);
+  if ('ok' in vat) return vat;
+  const discount = resolveRole(ctx, 'salesSkonto');
+  if (isRejection(discount)) return discount;
+  const split = vat.taxCode === null ? null : skontoRateEras(ctx, doc);
+  if (split === null) return skontoAtOneRate(ctx, doc, netMinor, date, given, vat, discount, null);
+  if ('ok' in split) return split;
+  // N41: the lines lie in two rate eras. Never the first line's rate for all: each era's part is taxed at its own.
+  if (split.eras.length > 1 && getSetting<string>(ctx, 'payments.skonto_rate_eras') === 'refuse') {
     return err('unsupported', {
       field: 'skontoMinor',
-      reason: 'skonto_on_this_tax_code_not_modelled',
-      taxCode,
-      kind,
-      hint: 'Bezugsteuer and Einfuhrsteuer correct across more than one leg: book the reduction as a supplier credit note',
+      reason: 'skonto_mixed_rate_eras',
+      documentId: doc.id,
+      setting: 'payments.skonto_rate_eras',
+      hint: 'The lines of this invoice were taxed at different VAT rates. payments.skonto_rate_eras = split shares the Skonto over them.',
     });
   }
-  return { taxMinor: computed.taxMinor as number, taxCode, supplyDate, vatRole, account, maxGrossMinor };
+  const nets = splitLargestRemainder(netMinor, split.eras.map((e) => e.netMinor));
+  const parts: SkontoPart[] = [];
+  const why: string[] = [];
+  const regime: string[] = split.unattributed && split.eras.length > 1 ? ['credit_unattributed'] : [];
+  for (const [i, era] of split.eras.entries()) {
+    const net = nets[i] as number;
+    if (net <= 0) continue;
+    const computed = computeLineTax(ctx, { amountMinor: net, amountIsGross: false, taxCode: vat.taxCode, supplyDate: era.supplyDate });
+    if (!computed.ok) return computed;
+    const taxMinor = computed.taxMinor as number;
+    const role = vatRoleFor(computed.kind as string, (computed.formLine as string | null) ?? null, computed.deductible as boolean);
+    const own = { taxMinor, taxCode: vat.taxCode, supplyDate: era.supplyDate, vatRole: role };
+    const booked = skontoAtOneRate(ctx, doc, net, date, given, own, discount, era.positions);
+    if ('ok' in booked) return booked;
+    // Always as parts, one on the discount account too: a later reader takes the stored rows, not the first line's rate.
+    parts.push(...(booked.parts ?? [{ netMinor: net, ...own, vatRole: taxMinor === 0 ? null : role, account: discount, positions: [...era.positions] }]));
+    for (const w of booked.why) if (!why.includes(w)) why.push(w);
+    for (const r of booked.regime) if (!regime.includes(r)) regime.push(r);
+  }
+  return { ...vat, supplyDate: parts[0]?.supplyDate ?? vat.supplyDate, taxMinor: parts.reduce((n, p) => n + p.taxMinor, 0), parts, why, regime };
+}
+
+interface SalesSkonto {
+  taxMinor: number;
+  taxCode: string | null;
+  supplyDate: string | null;
+  vatRole: AccountRole | null;
+  parts: SkontoPart[] | undefined;
+  why: string[];
+  regime: string[];
+}
+
+/** A Skonto (or its part in one rate era, `only` its lines) taxed at the one rate of `vat`, over the accounts it books on. */
+function skontoAtOneRate(
+  ctx: WorkspaceContext,
+  doc: DocRow,
+  netMinor: number,
+  date: string,
+  given: ResolvedAccount | null,
+  vat: { taxMinor: number; taxCode: string | null; supplyDate: string | null; vatRole: AccountRole | null },
+  discount: ResolvedAccount,
+  only: ReadonlySet<number> | null,
+): SalesSkonto | Result {
+  const plan = planSkontoAccounts(ctx, doc, netMinor, date, discount, vat, given, only);
+  const whole = plan.parts.length === 1;
+  if (whole && (plan.parts[0] as { account: ResolvedAccount }).account.id === discount.id) return { ...vat, parts: undefined, why: plan.why, regime: plan.regime };
+  const seen = new Map<number, number | Result>();
+  const taxOf = (net: number): number | Result => {
+    if (vat.taxCode === null || net === 0) return 0;
+    const known = seen.get(net);
+    if (known !== undefined) return known;
+    const computed = computeLineTax(ctx, { amountMinor: net, amountIsGross: false, taxCode: vat.taxCode, supplyDate: vat.supplyDate });
+    const tax = computed.ok ? (computed.taxMinor as number) : computed;
+    seen.set(net, tax);
+    return tax;
+  };
+  const nets = plan.parts.map((p) => p.netMinor);
+  const taxes: number[] = [];
+  for (const net of nets) {
+    const t = whole ? vat.taxMinor : taxOf(net);
+    if (typeof t !== 'number') return t;
+    taxes.push(t);
+  }
+  // ONE FUNCTION FOR EVERY READER. Each part is taxed alone (A02's gate recomputes every tagged line, so a part's tax
+  // cannot be bent), and the VAT of the Skonto IS the sum of its parts: the proposal (`skontoNetForGross`), the preview
+  // and the booking read it here; the open amount and the base of an earlier payment (`nonCashBaseMinor`) read the
+  // parts the booking stored (`payment_skonto_part`). None of them can be a Rappen apart from the booking.
+  //
+  // Two parts of 5.00 carry 0.41 each where 10.00 carries 0.81, and a customer deducts 10.81. So where the parts' own
+  // roundings miss the one rounding of the whole, net moves between two parts, as little as does it and at most
+  // SKONTO_SHIFT_MAX_MINOR, in a fixed order (the same split every time it is worked out again). The parts still sum to
+  // the Skonto. Where no such move exists (a Skonto of a few Rappen), the sum of the parts stands and is what everybody reads.
+  for (let round = 0; round < plan.parts.length && !whole; round += 1) {
+    const diff = taxes.reduce((n, t) => n + t, 0) - vat.taxMinor;
+    if (diff === 0) break;
+    let moved = false;
+    search: for (let k = 1; k <= SKONTO_SHIFT_MAX_MINOR; k += 1) {
+      for (let from = 0; from < nets.length; from += 1) {
+        if ((nets[from] as number) - k <= 0) continue;
+        for (let to = 0; to < nets.length; to += 1) {
+          if (from === to) continue;
+          // A part never takes more net than is left of its account's lines (an activity must not go below zero).
+          const cap = (plan.parts[to] as { leftMinor?: number }).leftMinor;
+          if (cap !== undefined && (nets[to] as number) + k > cap) continue;
+          const a = taxOf((nets[from] as number) - k);
+          const b = taxOf((nets[to] as number) + k);
+          if (typeof a !== 'number' || typeof b !== 'number') continue;
+          if (a + b - (taxes[from] as number) - (taxes[to] as number) !== -Math.sign(diff)) continue;
+          nets[from] = (nets[from] as number) - k;
+          nets[to] = (nets[to] as number) + k;
+          taxes[from] = a;
+          taxes[to] = b;
+          moved = true;
+          break search;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  const parts: SkontoPart[] = plan.parts.map((p, i) => ({
+    netMinor: nets[i] as number,
+    taxMinor: taxes[i] as number,
+    taxCode: vat.taxCode,
+    supplyDate: vat.supplyDate,
+    vatRole: (taxes[i] as number) === 0 ? null : vat.vatRole,
+    account: p.account,
+    positions: p.positions,
+  }));
+  return { ...vat, taxMinor: parts.reduce((n, p) => n + p.taxMinor, 0), parts, why: plan.why, regime: plan.regime };
+}
+
+/**
+ * A row from before `skonto_parts`: the codes its payment deducted VAT on for this bill, read off the entry. That names the
+ * codes of all its bills, so the allocation's own VAT says whether this bill was among them, unless the Skonto is too
+ * small to carry any in the bill's currency. VAT there means the whole bill deducted.
+ */
+function codesDeducted(ctx: WorkspaceContext, bill: VendorBillRow, coding: EffectiveBillCoding, booked: BookedSkonto, entryId: string): ReadonlySet<string> {
+  const tagged = ctx.store.db
+    .prepare('SELECT DISTINCT l.tax_code AS code FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id WHERE e.workspace_id = ? AND e.id = ? AND l.tax_code IS NOT NULL')
+    .all(ctx.workspaceId, entryId) as { code: string }[];
+  const codes = new Set(tagged.map((l) => l.code));
+  if (codes.size === 0) return codes;
+  // The bill deducted, so all its codes did: one whose share rounded to nothing left no line to read it off.
+  if (booked.skontoVat !== 0) return new Set([...codes, coding.taxCode ?? 'none', ...storedLines(ctx, bill.id).map((l) => l.tax_code)]);
+  const inItsCurrency = partsOver(ctx, bill, coding, booked.skonto, codes, true);
+  return Array.isArray(inItsCurrency) && inItsCurrency.every((p) => p.taxMinor === 0) ? codes : new Set();
+}
+
+/**
+ * The net Skonto over the bill's VAT codes (A48 US-A48.3). A bill on one code is one part; a bill whose lines carry
+ * several is shared by what each code booked as cost (`shareByKey`), ONE rounding of the tax per code. Lines without a
+ * deductible VAT weigh with their gross, because that is their cost.
+ */
+function skontoParts(ctx: WorkspaceContext, bill: VendorBillRow, coding: EffectiveBillCoding, netMinor: number): SkontoPart[] | Result {
+  return partsOver(ctx, bill, coding, netMinor, null, false);
+}
+
+/** `skontoParts` with the codes that deduct given (`null`: today's VAT method says it). */
+function partsOver(ctx: WorkspaceContext, bill: VendorBillRow, coding: EffectiveBillCoding, netMinor: number, deducted: ReadonlySet<string> | null, stands: boolean): SkontoPart[] | Result {
+  const supplyDate = bill.supply_date ?? bill.bill_date;
+  const price = (code: string | null, minor: number): SkontoPart | Result => {
+    const untaxed: SkontoPart = { netMinor: minor, taxMinor: 0, taxCode: null, supplyDate: null, vatRole: null };
+    if (code === null || code === 'none') return untaxed;
+    const computed = computeLineTax(ctx, { amountMinor: minor, amountIsGross: false, taxCode: code, supplyDate });
+    if (!computed.ok) return computed;
+    const kind = computed.kind as string;
+    const deducts = deducted === null ? computed.deductible === true : deducted.has(code);
+    if (kind === 'input' && !deducts) return untaxed;
+    const vatRole = vatRoleFor(kind, (computed.formLine as string | null) ?? null, deducts);
+    if (vatRole === null || (vatRole !== 'inputVat' && vatRole !== 'inputVatInvestment')) {
+      return err('unsupported', {
+        field: 'skontoMinor',
+        reason: 'skonto_on_this_tax_code_not_modelled',
+        taxCode: code,
+        kind,
+        hint: 'Bezugsteuer and Einfuhrsteuer correct across more than one leg: book the reduction as a supplier credit note',
+      });
+    }
+    return { netMinor: minor, taxMinor: computed.taxMinor as number, taxCode: code, supplyDate, vatRole };
+  };
+  if (coding.taxCode !== 'mixed') {
+    const one = price(coding.taxCode, netMinor);
+    return 'ok' in one ? one : [one];
+  }
+  // A credit note already took part of a code back, and a Skonto stores one sum for all codes: together they could give a
+  // code more than it booked (critic on 87624a1e7, S1). So such a bill takes one or the other, never both.
+  // `stands`: a payment that stands is priced again, and a credit written since changes nothing about it.
+  const credit = stands
+    ? undefined
+    : (ctx.store.db
+        .prepare("SELECT id FROM vendor_credit WHERE workspace_id = ? AND corrects_bill_id = ? AND status = 'posted' LIMIT 1")
+        .get(ctx.workspaceId, bill.id) as { id: string } | undefined);
+  if (credit !== undefined) {
+    return err('unsupported', { field: 'skontoMinor', reason: 'credit_on_several_codes', vendorBillId: bill.id, vendorCreditId: credit.id, hint: 'this bill has several VAT codes and a credit note: book the Skonto as a supplier credit note per code' });
+  }
+  const weights = new Map<string, number>();
+  for (const line of storedLines(ctx, bill.id)) {
+    const code = line.tax_code;
+    const probe = price(code, 10_000);
+    if ('ok' in probe) return probe;
+    weights.set(code, (weights.get(code) ?? 0) + (probe.taxCode === null ? line.gross_minor : line.net_minor));
+  }
+  // A code whose discount lines outweigh its goods has no cost left to reduce, and guessing one would move VAT.
+  if ([...weights.values()].some((w) => w < 0) || ![...weights.values()].some((w) => w > 0)) {
+    return err('unsupported', { field: 'skontoMinor', reason: 'skonto_on_mixed_codes', vendorBillId: bill.id, hint: 'one VAT code of this bill has no cost left: book the Skonto as a supplier credit note per code' });
+  }
+  const shares = shareByKey(netMinor, [...weights.values()]);
+  const parts: SkontoPart[] = [];
+  for (const [i, code] of [...weights.keys()].entries()) {
+    const share = shares[i] as number;
+    if (share === 0) continue;
+    const part = price(code, share);
+    if ('ok' in part) return part;
+    parts.push(part);
+  }
+  return parts;
 }
 
 /**
@@ -1364,18 +1899,48 @@ export function purchaseSkontoVatMinor(
   return 'ok' in bought ? bought : bought.taxMinor;
 }
 
+/**
+ * What a Skonto of `skontoNetMinor` takes off the bill's Vorsteuer, whatever day it is and however many codes the bill
+ * has: the figure its settlement will book. For a planned run item, whose Skonto was already allowed (A49 over_credit).
+ */
+export function plannedSkontoVatMinor(ctx: WorkspaceContext, vendorBillId: string, skontoNetMinor: number): number {
+  const bill = readVendorBillRow(ctx, vendorBillId);
+  if (bill === undefined) return 0;
+  const parts = skontoParts(ctx, bill, effectiveBillCoding(ctx, bill), skontoNetMinor);
+  return Array.isArray(parts) ? parts.reduce((n, p) => n + p.taxMinor, 0) : 0;
+}
+
+/**
+ * The plan of a payment that is made on a later day (a payment run). The rate of that day does not exist yet, so a rate
+ * missing only for that reason is no refusal: today's stands in for it here, and the booking takes that day's own.
+ */
+function planAhead(ctx: WorkspaceContext, input: RecordPaymentInput): PlanResult {
+  const planned = planPayment(ctx, input);
+  const today = bookToday(ctx);
+  if (planned.ok || planned.error.ok || planned.error.error !== 'needs_fx_rate' || (input.date as string) <= today) return planned;
+  const now = resolveFxRate(ctx, { currency: input.currency ?? baseCurrencyOf(ctx), date: today });
+  return now.ok ? planPayment(ctx, { ...input, fxRate: now.resolved.rate }) : planned;
+}
+
 /** A plan's refusal (a caller error or a blocker) as the Result `record_payment` would answer, or null. */
 export function planRefusal(ctx: WorkspaceContext, input: RecordPaymentInput): Result | null {
-  const planned = planPayment(ctx, input);
+  const planned = planAhead(ctx, input);
   if (!planned.ok) return planned.error;
   if (planned.plan.blocker !== null) return err(String(planned.plan.blocker.code), planned.plan.blocker);
   return null;
 }
 
-function addDaysIso(date: string, days: number): string {
-  const d = new Date(`${date}T00:00:00.000Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
+/**
+ * Everything that would refuse this payment, or null: its plan, then its POSTING, asked with the lines the payment
+ * would book and without writing. A plan alone is not enough where money leaves before the payment is booked (a payment
+ * run): a VAT code switched off or a cost centre rule refuses only at the posting, when the bank has already paid.
+ */
+export function settlementRefusal(ctx: WorkspaceContext, input: RecordPaymentInput): Result | null {
+  const planned = planAhead(ctx, input);
+  if (!planned.ok) return planned.error;
+  if (planned.plan.blocker !== null) return err(String(planned.plan.blocker.code), planned.plan.blocker);
+  const posting = previewPostingLines(ctx, { date: planned.plan.date, source: 'payment', lines: toLineInputs(planned.plan.legs) });
+  return posting.ok ? null : posting.error;
 }
 
 /**
@@ -1396,10 +1961,11 @@ function istVatSplit(doc: DocRow, cashMinor: number): { baseMinor: number; taxMi
 /** D249: the blocker that names why a correction is not automatic, beside the booking it would make. */
 function needsDecision(
   ctx: WorkspaceContext,
-  target: SettlementTarget,
-  kind: 'write_off' | 'recovery',
+  target: Pick<SettlementTarget, 'kind' | 'id' | 'number'>,
+  kind: 'write_off' | 'skonto' | 'recovery',
   why: string[],
   date: string,
+  more: Record<string, unknown> = {},
 ): Record<string, unknown> {
   return {
     code: 'write_off_vat_needs_decision',
@@ -1410,7 +1976,150 @@ function needsDecision(
     // The accounts `writeOffNetAccountId` accepts on this date, so a surface offers no dead end (code critic F6).
     acceptedAccountIds: overrideAccountIds(ctx, date),
     hint: "state writeOffVat 'none' or writeOffNetAccountId, each with writeOffReason, or correct the cause the why names",
+    ...more,
   };
+}
+
+/** How the VAT of invoices taken over was reported before TILL: asked on each, one answer for all, or not asked. */
+export const TAKEN_OVER_VAT_REPORTED_KEY = 'payments.taken_over_vat_reported';
+
+/** Ends the trial of a correction; its transaction never commits. */
+class TrialDone {
+  constructor(public readonly result: ReturnType<typeof measureGiveBack>) {}
+}
+
+/** What the write-off and the Skonto of `row` would give back: its legs posted for a trial, TILL's own return read, everything thrown away. */
+function trialOfCorrection(ctx: WorkspaceContext, parts: readonly TaggedPart[], date: string): ReturnType<typeof measureGiveBack> {
+  try {
+    ctx.store.discardingChanges(() =>
+      ctx.store.tx(() => {
+        throw new TrialDone(measureGiveBack(ctx, date, () => postCorrectionAlone(ctx, parts, date)));
+      }),
+    );
+  } catch (e) {
+    if (e instanceof TrialDone) return e.result;
+    throw e;
+  }
+  return { refused: err('internal_error', { reason: 'the trial posting answered nothing' }) };
+}
+
+/** The corrections by themselves: each part that carries a code, and its VAT, against the receivable. */
+function postCorrectionAlone(ctx: WorkspaceContext, parts: readonly TaggedPart[], date: string): Result {
+  const receivable = resolveRole(ctx, 'receivable');
+  if (isRejection(receivable)) return receivable;
+  const lines: LineInput[] = [];
+  let gross = 0;
+  const skonto = resolveRole(ctx, 'salesSkonto');
+  if (isRejection(skonto)) return skonto;
+  for (const p of parts) {
+    const side = p.owed ? 'credit' : 'debit';
+    const net: LineInput = { account: p.account?.id ?? skonto.id, [side]: p.baseNetMinor, taxCode: p.taxCode, taxAmount: p.baseTaxMinor };
+    if (p.supplyDate !== null) net.supplyDate = p.supplyDate;
+    carryTaxCode(net);
+    markDifferenceLine(net);
+    lines.push(net);
+    if (p.baseTaxMinor > 0 && p.vatRole !== null) {
+      const vat = resolveRole(ctx, p.vatRole);
+      if (isRejection(vat)) return vat;
+      lines.push({ account: vat.id, [side]: p.baseTaxMinor });
+    }
+    gross += (p.owed ? -1 : 1) * (p.baseNetMinor + p.baseTaxMinor);
+  }
+  if (gross !== 0) lines.push({ account: receivable.id, ...(gross > 0 ? { credit: gross } : { debit: -gross }) });
+  return postEvent(ctx, 'payment received', {
+    date,
+    source: 'payment',
+    description: 'Entgeltsminderung, Probe',
+    idempotencyKey: JSON.stringify(['write_off_trial', ctx.ids.next('trial')]),
+    lines,
+  });
+}
+
+/** The invoice's lines, each with the day its supply counts for. */
+const takenOverLinesOf = (ctx: WorkspaceContext, doc: DocRow): TakenOverLine[] =>
+  (ctx.store.db
+    .prepare('SELECT position, line_total_minor, tax_code, supply_date FROM document_line WHERE workspace_id = ? AND document_id = ? AND COALESCE(optional, 0) = 0 ORDER BY position')
+    .all(ctx.workspaceId, doc.id) as { position: number; line_total_minor: number; tax_code: string | null; supply_date: string | null }[]
+  ).map((l) => ({ position: l.position, netMinor: l.line_total_minor, taxCode: l.tax_code, supplyDate: lineSupplyDate(l, doc) ?? doc.issue_date }));
+
+/** A part of a correction that a VAT return reads. `account` null: the role's Skonto account. `owed`: a recovery, its VAT is owed again. */
+type TaggedPart = Pick<CorrectionPiece, 'supplyDate' | 'vatRole' | 'baseNetMinor' | 'baseTaxMinor'> & { account: ResolvedAccount | null; taxCode: string; owed: boolean; skonto?: true };
+
+/**
+ * The write-off's pieces and the customer's Skonto, as far as they carry a tax code. A recovery only where it `declare`s VAT
+ * that its write-off left out: any other mirrors a write-off that was asked itself.
+ */
+function taggedParts(row: PlannedRow, declares: boolean): TaggedPart[] {
+  const tagged = (pieces: readonly CorrectionPiece[], owed: boolean): TaggedPart[] => pieces.filter((p) => p.vatBooked && p.baseNetMinor > 0).map((p) => ({ ...p, taxCode: p.taxCode as string, owed }));
+  const parts = [...tagged(row.writeOffPieces ?? [], false), ...(declares ? tagged(row.recoveryPieces, true) : [])];
+  // The Skonto as `buildLegs` books it: one part per account and rate era where it is split, else the one on the role's account.
+  if (row.skontoBaseMinor > 0) {
+    for (const s of partsOfRow(row)) {
+      if (s.taxCode === null || s.netMinor === 0) continue;
+      parts.push({ account: s.account ?? row.skontoAccount ?? null, taxCode: s.taxCode, supplyDate: s.supplyDate, vatRole: s.vatRole, baseNetMinor: s.netMinor, baseTaxMinor: s.taxMinor, owed: false, skonto: true });
+    }
+  }
+  return parts;
+}
+
+/** Who said how the VAT was reported: the call, else the company (`payments.taken_over_vat_reported`). */
+function correctionAnswer(ctx: WorkspaceContext, stated: AllocationInput | undefined): VatReportedAnswer | null | 'not_asked' {
+  const own = vatReportedAnswerOf(stated ?? {});
+  if (own !== null) return own as VatReportedAnswer;
+  const mode = getSetting<string>(ctx, TAKEN_OVER_VAT_REPORTED_KEY);
+  return mode === 'as_invoiced' ? { how: 'as_invoiced', saldoRateBp: null } : mode === 'not_asked' ? 'not_asked' : null;
+}
+
+/**
+ * W23, W25: the write-off or the Skonto of an invoice TAKEN OVER gives VAT back that was reported before TILL, by a method TILL does not know.
+ * So the person says how it was reported, and the VAT goes back only when that is the amount TILL's own return would take
+ * off. A difference up to the company's own small-difference limit asks nothing, and neither does a correction without VAT.
+ * Under received consideration nobody is asked: TILL has no such return yet, so there is nothing to measure against.
+ */
+function takenOverVatBlocker(ctx: WorkspaceContext, input: RecordPaymentInput, rows: readonly PlannedRow[]): Record<string, unknown> | null {
+  for (const [index, row] of rows.entries()) {
+    const { doc } = row;
+    if (doc === null || row.targetKind !== 'document' || !isTakenOver(doc)) continue;
+    const stated = input.allocations?.[index];
+    const declares = stated?.writeOffVat === 'declare' && row.recoveryPieces.length > 0;
+    const parts = taggedParts(row, declares);
+    if (parts.length === 0 || methodOn(ctx, input.date).timing === 'ist') continue;
+    const answer = correctionAnswer(ctx, stated);
+    if (answer === 'not_asked') continue;
+    // The limit holds for the company's one answer too: the bank books such a difference by itself and could not answer.
+    if (stated?.vatReported === undefined && ((stated?.writeOffVat === 'none' ? 0 : row.writeOffMinor) + row.skontoMinor + row.skontoVatMinor + (declares ? row.recoveryMinor : 0) <= writeOffThresholdOf(ctx) || !vatReportedNeeded(ctx))) continue;
+    // A Skonto is named first: its way out is another one, and it stays when the write-off beside it goes without VAT.
+    const what = declares ? 'recovery' : parts.some((p) => p.skonto === true) ? 'skonto' : 'write_off';
+    const blocked = (why: string, hint: string, more: Record<string, unknown> = {}) =>
+      needsDecision(ctx, { kind: row.targetKind, id: row.targetId, number: row.number }, what, [why], input.date, { hint, acceptedAccountIds: [], ...more });
+    // A Skonto has no booking without VAT; the same amount written off has one.
+    const withoutVat = declares ? "Or leave writeOffVat out: the recovery books without VAT, and the VAT is corrected with the ESTV the way it was reported." : `Or book it without VAT (${row.skontoMinor > 0 ? 'the Skonto with its VAT as writeOffMinor, with ' : ''}writeOffVat 'none' and writeOffReason) and correct the VAT with the ESTV the way it was reported.`;
+    const classes = takenOverClasses(ctx, doc, takenOverLinesOf(ctx, doc));
+    if ('refusal' in classes) {
+      const { invoiceVatMinor, computedVatMinor } = classes.refusal as { invoiceVatMinor?: number; computedVatMinor?: number };
+      return blocked('vat_not_clear', `the VAT on the invoice is not what its lines give. ${withoutVat}`, { ...(invoiceVatMinor === undefined ? {} : { invoiceVatMinor, computedVatMinor }) });
+    }
+    const ask = () =>
+      blocked(
+        'vat_reported_needed',
+        `how was the VAT of this invoice reported to the ESTV before TILL? as_invoiced: the VAT that stands on it. none: it was not reported. saldo: its amount with VAT at a Saldo rate, with vatReportedSaldoRateBp. Ask the person or read the old VAT return, never guess. ${withoutVat} One answer for every invoice taken over: the setting ${TAKEN_OVER_VAT_REPORTED_KEY}.`,
+        { field: 'vatReported', allowed: [...VAT_REPORTED], settingKey: TAKEN_OVER_VAT_REPORTED_KEY },
+      );
+    const invoicedVatMinor = parts.reduce((n, p) => n + (p.owed ? -1 : 1) * p.baseTaxMinor, 0);
+    // Asked before anything is tried out: a person who may only read sees the question too.
+    if (answer === null && invoicedVatMinor !== 0) return ask();
+    const trial = trialOfCorrection(ctx, parts, input.date);
+    if ('refused' in trial) return { ...trial.refused, code: (trial.refused as { error?: string }).error };
+    if ('stop' in trial) return blocked(trial.stop, `TILL cannot say what its own VAT return would take off. ${withoutVat}`, trial.cause === undefined ? {} : { cause: trial.cause });
+    if (invoicedVatMinor === 0 && trial.measure.givesBackMinor === 0) continue;
+    if (answer === null) return ask();
+    // The refusal names neither TILL's amount nor its rate: an answer picked because it fits would give back tax never reported.
+    if (!answerFits(answer, trial.measure, invoicedVatMinor)) {
+      return blocked('vat_reported_differs', `reported that way, the VAT is not what TILL's own return would take off. Do not try another answer to make it fit. ${withoutVat}`, { vatReported: answer.how });
+    }
+    row.takenOverVat = { how: answer.how, saldoRateBp: answer.saldoRateBp, givesBackMinor: trial.measure.givesBackMinor };
+  }
+  return null;
 }
 
 /** D249: the invoice a booked Mahngebühr chases (its D69 weights come from that invoice's lines). */
@@ -1424,11 +2133,13 @@ function feeInvoiceOf(ctx: WorkspaceContext, dunningItemId: string): DocRow | nu
 /**
  * Build the plan. `excludePaymentId` lets `allocatePayment` re-plan a payment that already exists
  * without counting its own earlier allocations twice.
+ * `withoutTrial` leaves out the question about an invoice taken over, whose answer is measured by a trial posting: a list
+ * that only reads takes no lock and needs no right to post.
  */
 export function planPayment(
   ctx: WorkspaceContext,
   input: RecordPaymentInput,
-  options: { excludePaymentId?: string; existingAllocatedMinor?: number } = {},
+  options: { excludePaymentId?: string; existingAllocatedMinor?: number; withoutTrial?: boolean } = {},
 ): PlanResult {
   const scalarErr = guardScalars(input);
   if (scalarErr) return { ok: false, error: scalarErr };
@@ -1491,7 +2202,7 @@ export function planPayment(
 
   const reference = classifyReference(input.reference);
   const thresholdMinor = writeOffThresholdOf(ctx);
-  const timing = vatTimingOf(ctx);
+  const timing = vatTimingOf(ctx, input.date);
 
   const rows: PlannedRow[] = [];
   let allocatedMinor = 0;
@@ -1553,20 +2264,14 @@ export function planPayment(
     // bank executing the file. Refused naming the run; only the run's own settlement passes
     // (`runAsBatchSettlement`, entered by `mark_batch_paid`).
     if (targetKind === 'vendor_bill' && !inBatchSettlement()) {
-      const run = ctx.store.db
-        .prepare(
-          `SELECT pb.id FROM payment_batch_item pbi
-             JOIN payment_batch pb ON pb.id = pbi.batch_id AND pb.workspace_id = pbi.workspace_id
-            WHERE pbi.workspace_id = ? AND pbi.vendor_bill_id = ? AND pb.status IN ('draft', 'generated') LIMIT 1`,
-        )
-        .get(ctx.workspaceId, targetId) as { id: string } | undefined;
-      if (run !== undefined) {
+      const run = liveRunOfBill(ctx, targetId);
+      if (run !== null) {
         return {
           ok: false,
           error: err('bill_in_payment_run', {
             field: `allocations[${i}].vendorBillId`,
             vendorBillId: targetId,
-            batchId: run.id,
+            batchId: run,
             hint: 'this bill is paid by its payment run: mark the run paid, or take the bill out of the run (remove_payment_batch_item) or discard the run first',
           }),
         };
@@ -1613,13 +2318,19 @@ export function planPayment(
     // single coherent entry regardless of how many distinct vendors the batch spans. P7's mixed
     // vendor-bill + dunning-fee call is untouched: its second row flips the side, so `mixesSide` skips
     // X1 there exactly as before and `mixed_allocation_targets` owns that refusal after the loop.
+    //
+    // THE ONE EXCEPTION (US-C00.H1, D344): the caller STATED the payer (never the party derived from the first row), money comes
+    // in, and a person has said that the payer is the head office that pays for this customer. The rest is the payer's.
+    let paidByHeadOffice: PlannedRow['paidByHeadOffice'];
     if (!mixesSide && rowSide === 'receivable' && target.contactId !== null) {
       const targetContact = resolveContactRef(ctx, target.contactId);
       const targetContactId = targetContact !== null ? targetContact.id : target.contactId;
       if (counterpartyId !== null) {
         const inForce = resolveContactRef(ctx, counterpartyId);
         const inForceId = inForce !== null ? inForce.id : counterpartyId;
-        if (targetContactId !== inForceId) {
+        if (targetContactId !== inForceId && direction === 'incoming' && typeof input.counterpartyId === 'string' && headOfficePaysFor(ctx, inForceId, targetContactId)) {
+          paidByHeadOffice = { payerId: inForceId, contactId: targetContactId };
+        } else if (targetContactId !== inForceId) {
           return {
             ok: false,
             error: err('allocation_counterparty_mismatch', {
@@ -1655,8 +2366,26 @@ export function planPayment(
     if (feeMinor > 0 && (targetKind !== 'document' || direction !== 'incoming' || doc === null || doc.type !== 'invoice')) {
       return {
         ok: false,
-        error: err('invalid_input', { field: `allocations[${i}].feeMinor`, reason: 'fee_only_on_incoming_invoice_payments' }),
+        error: err('invalid_input', {
+          field: `allocations[${i}].feeMinor`,
+          reason: 'fee_only_on_incoming_invoice_payments',
+          ...(targetKind === 'vendor_bill' ? { hint: 'our own bank charge beside a supplier payment is bankChargeMinor' } : {}),
+        }),
       };
+    }
+
+    // D342 (bills-fee): our own bank's charge, beside a supplier bill we pay and nowhere else.
+    const bankChargeMinor = a.bankChargeMinor ?? 0;
+    if (bankChargeMinor > 0) {
+      if (targetKind !== 'vendor_bill' || direction !== 'outgoing') {
+        return { ok: false, error: err('invalid_input', { field: `allocations[${i}].bankChargeMinor`, reason: 'bank_charge_only_on_supplier_payments' }) };
+      }
+      if (getSetting<string>(ctx, 'payments.supplier_bank_charge') !== 'book') {
+        return {
+          ok: false,
+          error: err('bank_charge_off', { field: `allocations[${i}].bankChargeMinor`, setting: 'payments.supplier_bank_charge', hint: 'switch the setting to book, or book the charge as an entry of its own' }),
+        };
+      }
     }
 
     if (writeOffMinor > 0 && targetKind === 'vendor_bill') {
@@ -1689,8 +2418,8 @@ export function planPayment(
         error: err('unsupported', { field: `allocations[${i}].recoveryMinor`, reason: 'recovery_needs_document_currency', docCurrency: target.currency, payCurrency: currency }),
       };
     }
-    const paymentAmountMinor = a.paymentAmountMinor ?? amountMinor + recoveryMinor;
-    if (!isPositiveMinor(paymentAmountMinor)) {
+    const paymentAmountMinor = a.paymentAmountMinor ?? amountMinor + recoveryMinor + bankChargeMinor;
+    if (!isPositiveMinor(paymentAmountMinor) || paymentAmountMinor <= bankChargeMinor) {
       return { ok: false, error: err('invalid_input', { field: `allocations[${i}].paymentAmountMinor` }) };
     }
     if (crossCurrency && a.paymentAmountMinor === undefined) {
@@ -1706,7 +2435,7 @@ export function planPayment(
         }),
       };
     }
-    if (!crossCurrency && paymentAmountMinor !== amountMinor + recoveryMinor) {
+    if (!crossCurrency && paymentAmountMinor !== amountMinor + recoveryMinor + bankChargeMinor) {
       return {
         ok: false,
         error: err('invalid_input', {
@@ -1721,7 +2450,9 @@ export function planPayment(
           ? 'vendor_bill_not_settleable'
           : target.kind === 'dunning_fee'
             ? 'dunning_fee_not_settleable'
-            : 'document_already_settled',
+            : target.status === 'cancelled' // US-A14: nobody paid it, so "settled" would be a false reason
+              ? 'document_cancelled'
+              : 'document_already_settled',
       [idFieldFor(target.kind)]: target.id,
       number: target.number,
       status: target.status,
@@ -1732,6 +2463,7 @@ export function planPayment(
     const paidMinor = settledMinor(ctx, targetKind, targetId, options.excludePaymentId);
     const openMinor = target.totalMinor - paidMinor;
     if (openMinor <= 0 && settlesSomething) blocker ??= alreadySettledBlocker();
+    if (settlesSomething) blocker ??= migratedRateMissing(ctx, target.doc);
 
     const bookedBase = target.bookedBaseMinor;
     let skontoVatMinor = 0;
@@ -1739,17 +2471,33 @@ export function planPayment(
     let skontoSupplyDate: string | null = null;
     let skontoVatRole: AccountRole | null = null;
     let skontoAccount: ResolvedAccount | null = null;
+    let skontoCostCentres: SpreadPart[] = [];
+    /** A purchase Skonto's parts per VAT code, in the base currency once that is known. */
+    let skontoBase: SkontoPart[] | undefined;
+    /** A customer's Skonto per account (`payments.skonto_account`); absent, whole on the discount account. */
+    let salesSkontoParts: SkontoPart[] | undefined;
+    /** The same in the document's currency (null: whole on the discount account), and the call's own account. */
+    let salesSkontoDocParts: SkontoPart[] | null | undefined;
+    let skontoGiven: ResolvedAccount | null = null;
+    let skontoWarning: Record<string, unknown> | null = null;
+    if (a.skontoAccountId !== undefined && !(direction === 'incoming' && doc !== null && doc.type === 'invoice')) {
+      // The answer for a CUSTOMER's Skonto only; elsewhere it would be dropped without a word.
+      return { ok: false, error: err('invalid_input', { field: `allocations[${i}].skontoAccountId`, reason: 'only_for_a_customer_skonto' }) };
+    }
     if (skontoMinor > 0 && targetKind === 'vendor_bill' && direction === 'outgoing') {
       // D237 / A48 (kr-pay-skonto, kr-acct-skonto-vat): the purchase Skonto, an Einkaufspreisminderung that
       // corrects the INPUT tax (MWSTG Art. 41) on the bill's own code and Ziffer, dated by the payment. The
       // refusal below stays for every other non-invoice target.
+      if (markerOf(ctx, targetId) !== undefined) {
+        // A47 (M7): what is paid of an Anzahlung is money that a refund or a loss is measured on, so nothing else settles it.
+        return { ok: false, error: err('unsupported', { field: `allocations[${i}].skontoMinor`, reason: 'skonto_on_prepayment_invoice', vendorBillId: targetId, hint: 'a deduction on an Anzahlungsrechnung is a credit note on it (create_vendor_credit with correctsBillId)' }) };
+      }
       const bought = purchaseSkonto(ctx, targetId, skontoMinor, input.date, a.skontoReason);
       if ('ok' in bought) return { ok: false, error: bought };
       skontoVatMinor = bought.taxMinor;
-      skontoTaxCode = bought.taxCode;
-      skontoSupplyDate = bought.supplyDate;
-      skontoVatRole = bought.vatRole;
+      skontoBase = bought.parts;
       skontoAccount = bought.account;
+      skontoCostCentres = bought.costCentres;
       if (skontoMinor + skontoVatMinor > openMinor) {
         blocker ??= { code: 'skonto_exceeds_open', vendorBillId: targetId, number: target.number, skontoMinor: skontoMinor + skontoVatMinor, openMinor };
       }
@@ -1780,16 +2528,12 @@ export function planPayment(
           };
         }
       }
-      if (bought.maxGrossMinor !== null && skontoMinor + skontoVatMinor > bought.maxGrossMinor) {
-        return {
-          ok: false,
-          error: err('invalid_input', {
-            field: `allocations[${i}].skontoMinor`,
-            reason: 'skonto_above_terms',
-            skontoGrossMinor: skontoMinor + skontoVatMinor,
-            termsMaxMinor: bought.maxGrossMinor,
-          }),
-        };
+      const above = bought.aboveTerms(skontoMinor + skontoVatMinor);
+      if (above !== null) return { ok: false, error: above.ok ? above : { ...above, field: `allocations[${i}].skontoMinor` } };
+      // ERP error 7: a bill without terms has no maximum to hold a mistyped Skonto against, so a high one is named.
+      const from = getSetting<number>(ctx, 'payments.skonto_check_percent');
+      if (from > 0 && bought.withoutTerms && billRow !== undefined && (skontoMinor + skontoVatMinor) * 100 > billRow.payable_minor * from) {
+        skontoWarning = { code: 'skonto_high_without_terms', vendorBillId: targetId, number: target.number, skontoGrossMinor: skontoMinor + skontoVatMinor, billMinor: billRow.payable_minor, percent: from };
       }
       if (
         getSetting<string>(ctx, 'bills.skonto_part_payment') !== 'pro_rata' &&
@@ -1823,20 +2567,55 @@ export function planPayment(
           }),
         };
       }
-      const vat = skontoVatFor(ctx, doc, skontoMinor);
+      if (a.skontoAccountId !== undefined) {
+        const acc = overrideAccount(ctx, a.skontoAccountId, input.date, `allocations[${i}].skontoAccountId`);
+        if ('ok' in acc) return { ok: false, error: acc };
+        skontoGiven = acc;
+      }
+      const vat = salesSkonto(ctx, doc, skontoMinor, input.date, skontoGiven);
       if ('ok' in vat) return { ok: false, error: vat };
+      salesSkontoDocParts = vat.parts ?? null;
       skontoVatMinor = vat.taxMinor;
       skontoTaxCode = vat.taxCode;
       skontoSupplyDate = vat.supplyDate;
       skontoVatRole = vat.vatRole;
-      if (skontoMinor + skontoVatMinor > openMinor) {
+      salesSkontoParts = vat.parts;
+      if (vat.why.length > 0) {
+        // V1 (VAT benchmark, 26.12.2026): never a Skonto taxed at the rate of another Tätigkeit than its sale's.
+        blocker ??= {
+          code: 'skonto_account_needs_decision',
+          documentId: doc.id,
+          number: doc.number,
+          why: vat.why,
+          settingKey: 'payments.skonto_account',
+          overrideField: `allocations[${i}].skontoAccountId`,
+          hint: 'the Skonto must lower the Tätigkeit of its sale: map the account the why names to that Tätigkeit (vat_configure), or take the payment without the Skonto and book the reduction by hand with its tax code',
+        };
+      }
+      if (vat.regime.length > 0) {
+        // N3 (same benchmark): a Skonto on a sale from under another method, approval or rate era asks, as a write-off does.
+        blocker ??= {
+          code: 'skonto_vat_needs_decision',
+          documentId: doc.id,
+          number: doc.number,
+          why: vat.regime,
+          hint: vat.regime.includes('credit_unattributed')
+            ? 'a credit note on this invoice names no line, and its lines lie in several rate eras, so nobody can say at which rate the Skonto lowers the VAT: take the payment without the Skonto and book the reduction by hand with its tax code'
+            : 'the sale was taxed under another MWST method, Saldosteuersatz approval or rate era than this payment, and TILL does not guess the VAT its Skonto takes back: take the payment without the Skonto and book the reduction by hand as your Treuhänder says',
+        };
+      }
+      // N40 (VAT benchmark of 26.12.2026): what live credit notes took is no part of the sale any more, so no Skonto lies on it
+      // (the write-off's principal, `write_off_exceeds_principal`). Without a credit note this is the open amount.
+      const creditedMinor = creditCoverMinor(ctx, doc.id);
+      if (skontoMinor + skontoVatMinor > openMinor - creditedMinor) {
         // Its OWN code, never the generic mismatch: the two causes must never share a sentence.
         blocker ??= {
           code: 'skonto_exceeds_open',
           documentId: doc.id,
           number: doc.number,
           skontoMinor: skontoMinor + skontoVatMinor,
-          openMinor,
+          openMinor: Math.max(0, openMinor - creditedMinor),
+          ...(creditedMinor > 0 ? { creditCoverMinor: creditedMinor } : {}),
         };
       }
     }
@@ -1868,7 +2647,18 @@ export function planPayment(
     const writeOffBaseMinor = baseShare(bookedBase, writeOffMinor, target.totalMinor);
     const feeBaseMinor = baseShare(bookedBase, feeMinor, target.totalMinor);
     let skontoVatBaseMinor = skontoVatMinor;
-    if (skontoBaseMinor !== skontoMinor && skontoTaxCode !== null) {
+    if (skontoBase !== undefined && skontoBaseMinor !== skontoMinor) {
+      const again = purchaseSkonto(ctx, targetId, skontoBaseMinor, '9999-12-31', 'recomputed');
+      if ('ok' in again) return { ok: false, error: again };
+      skontoBase = again.parts;
+      skontoVatBaseMinor = again.taxMinor;
+    }
+    if (salesSkontoParts !== undefined && skontoBaseMinor !== skontoMinor && doc !== null) {
+      const again = salesSkonto(ctx, doc, skontoBaseMinor, input.date, skontoGiven);
+      if ('ok' in again) return { ok: false, error: again };
+      salesSkontoParts = again.parts;
+      skontoVatBaseMinor = again.taxMinor;
+    } else if (skontoBaseMinor !== skontoMinor && skontoTaxCode !== null) {
       const baseVat = computeLineTax(ctx, {
         amountMinor: skontoBaseMinor,
         amountIsGross: false,
@@ -1930,6 +2720,10 @@ export function planPayment(
       const acc = overrideAccount(ctx, a.writeOffNetAccountId, input.date, `allocations[${i}].writeOffNetAccountId`);
       if ('ok' in acc) return { ok: false, error: acc };
       netAccount = acc;
+    }
+    if (a.vatReported !== undefined && !(((writeOffMinor > 0 && vatMode === 'auto') || skontoMinor > 0 || (recoveryMinor > 0 && vatMode === 'declare')) && targetKind === 'document' && doc !== null && doc.type === 'invoice' && isTakenOver(doc))) {
+      // An answer nobody asked for would be stored and do nothing.
+      return { ok: false, error: err('invalid_input', { field: `allocations[${i}].vatReported`, reason: 'only_on_a_correction_of_an_invoice_taken_over' }) };
     }
     if (writeOffMinor > 0 && vatMode === 'declare') {
       return { ok: false, error: err('invalid_input', { field: `allocations[${i}].writeOffVat`, reason: 'declare_only_on_a_recovery' }) };
@@ -2032,6 +2826,7 @@ export function planPayment(
       // The word the PREVIEW shows. For a document it is A10's own status vocabulary, which A14 then
       // writes; for a vendor bill it is A17's derived settlement word, which nothing writes anywhere.
       resultingStatus: resultingStatusFor(ctx, target, paidMinor, settlementMinor, resultingOpen),
+      plannedStatus: target.status,
       // The one-click offer, inclusive at the boundary (P10). Beyond the threshold it is ZERO, so
       // the surface shows no chip and the honest default stays a partial payment (P11). ZERO on a
       // vendor-bill row too, always: the write-off is refused on a payable (Art. 41 Abs. 2, the
@@ -2048,16 +2843,29 @@ export function planPayment(
       skontoTaxCode,
       skontoSupplyDate,
       skontoVatRole,
+      ...(skontoBase !== undefined ? { skontoParts: skontoBase } : salesSkontoParts !== undefined ? { skontoParts: salesSkontoParts } : {}),
+      salesSkontoStored:
+        salesSkontoDocParts === undefined
+          ? null
+          : {
+              parts: salesSkontoDocParts ?? [{ netMinor: skontoMinor, taxMinor: skontoVatMinor, taxCode: skontoTaxCode, supplyDate: skontoSupplyDate, vatRole: skontoVatRole }],
+              givenReason: skontoGiven === null ? null : (a.skontoReason ?? '').trim(),
+            },
+      skontoWarning,
       skontoAccount,
+      skontoCostCentres,
       doc,
       writeOffPieces,
       writeOffVatMode: writeOffPieces === null ? null : vatMode === 'none' ? 'none' : 'auto',
       writeOffReason: a.writeOffReason ?? null,
       writeOffNetAccountId: netAccount === null ? null : netAccount.id,
       recoveryMinor,
+      bankChargeMinor,
+      bankChargeBaseMinor: convertMinor(bankChargeMinor, fx.rateScaled),
       recoveryPieces,
       recoveryBaseMinor,
       correctionWarnings,
+      ...(paidByHeadOffice === undefined ? {} : { paidByHeadOffice }),
     });
 
     if (counterpartyId === null && target.contactId !== null) {
@@ -2190,13 +2998,6 @@ export function planPayment(
     blocker = { code: 'needs_counterparty', onAccountMinor };
   }
 
-  // §H-PERIOD. Reported as a blocker rather than a hard rejection so the preview still renders the
-  // whole booking and the surface can name the exact period beside a disabled confirm.
-  const periodOpen = ctx.periods.assertOpen(input.date);
-  if (!periodOpen.ok && blocker === null) {
-    blocker = { ...periodOpen, code: periodOpen.error };
-  }
-
   const cashMinor = input.amountMinor - existingAllocated;
   const baseAmountMinor = convertMinor(cashMinor, fx.rateScaled);
   const onAccountBaseMinor = convertMinor(onAccountMinor, fx.rateScaled);
@@ -2231,6 +3032,7 @@ export function planPayment(
   const legs = buildLegs(ctx, {
     direction,
     bank,
+    currency,
     rows,
     onAccountMinor,
     onAccountBaseMinor,
@@ -2299,6 +3101,17 @@ export function planPayment(
     }
   }
 
+  // §H-PERIOD. Reported as a blocker rather than a hard rejection so the preview still renders the
+  // whole booking and the surface can name the exact period beside a disabled confirm. Asked over the
+  // finished lines (D327): in a month whose VAT return is filed, a payment with a Skonto passes no more,
+  // a plain payment does.
+  const periodOpen = assertOpenForLines(ctx, input.date, legs.map((l) => ({ account: l.accountId, taxCode: l.taxCode })));
+  if (!periodOpen.ok && blocker === null) {
+    blocker = { ...periodOpen, code: periodOpen.error };
+  }
+
+  if (blocker === null && options.withoutTrial !== true) blocker = takenOverVatBlocker(ctx, input, rows);
+
   const istTotals = rows.reduce(
     (acc, r) => ({
       baseMinor: acc.baseMinor + (r.taxBaseMinor ?? 0),
@@ -2340,7 +3153,7 @@ export function planPayment(
               rateMethod: fx.rateMethod,
               baseAmountMinor: convertMinor(input.amountMinor, fx.rateScaled),
               realisedDiffMinor:
-                baseAmountMinor - (rows.reduce((n, r) => n + r.cashBaseMinor + r.recoveryBaseMinor, 0) + onAccountBaseMinor),
+                baseAmountMinor - (rows.reduce((n, r) => n + r.cashBaseMinor + r.recoveryBaseMinor + r.bankChargeBaseMinor, 0) + onAccountBaseMinor),
             },
       legs,
       istVat: timing === 'ist' && rows.length > 0 ? { ...istTotals, recognizedAt: input.date } : null,
@@ -2373,6 +3186,8 @@ function buildLegs(
   input: {
     direction: PaymentDirection;
     bank: ResolvedAccount;
+    /** Of the payment: what an account of its own for the exchange difference is chosen by. */
+    currency: string;
     rows: PlannedRow[];
     onAccountMinor: number;
     onAccountBaseMinor: number;
@@ -2442,18 +3257,39 @@ function buildLegs(
       const skontoAccount = r.skontoAccount ?? roleAccount;
       // The §H-VAT-TRACE rides the BASE line (the net Erlösminderung), the one convention A06
       // established: the tag belongs on the line whose booked amount IS the tax base.
-      const extra: Partial<PaymentLeg> = {};
-      if (r.skontoTaxCode !== null) extra.taxCode = r.skontoTaxCode;
-      if (r.skontoSupplyDate !== null) extra.supplyDate = r.skontoSupplyDate;
-      push(skontoAccount, r.skontoBaseMinor, 0, extra);
+      const parts = partsOfRow(r);
+      // D285 wo-skonto (F3): the priced leg on the bill's largest cost centre, untagged transfers to the others.
+      const key = r.skontoCostCentres ?? [];
+      // Re-check NB1: under costing.account_switch=everywhere a Skonto account that takes no cost centre books the
+      // Skonto without one (the payment still goes through); the carried mark never lifts the account rule here.
+      const accountTakesCc =
+        getSetting<string>(ctx, 'costing.account_switch') !== 'everywhere' ||
+        (ctx.store.db.prepare('SELECT cost_center_allowed AS a FROM account WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, skontoAccount.id) as { a: number } | undefined)?.a === 1;
+      const spread = accountTakesCc && key.some((p) => p.costCenterId !== null);
+      const home = spread ? (key[homePartIndex(key)]?.costCenterId ?? null) : null;
+      const rowIndex = input.rows.indexOf(r);
+      parts.forEach((p, index) => {
+        const extra: Partial<PaymentLeg> = {};
+        if (p.taxCode !== null) extra.taxCode = p.taxCode;
+        if (p.supplyDate !== null) extra.supplyDate = p.supplyDate;
+        if (home !== null) extra.costCenter = home;
+        if (r.salesSkontoStored != null) extra.skontoPart = { row: rowIndex, index };
+        push(p.account ?? skontoAccount, p.netMinor, 0, extra);
+      });
+      if (spread) {
+        for (const t of spreadTransfers(skontoAccount.id, 'debit', r.skontoBaseMinor, key)) {
+          push(skontoAccount, t.debit ?? 0, t.credit ?? 0, t.costCenter !== undefined ? { costCenter: t.costCenter } : {});
+        }
+      }
       // The VAT side is NOT A14's to choose. The tax code on the line above already records
       // whether this tax was charged or reclaimed, A02's post-boundary gate recomputes the expected
       // movement from that same code, and an entry that books the correction anywhere else is
       // rejected as `vat_trace_unreconciled` rather than silently posted.
-      if (r.skontoVatBaseMinor !== 0 && r.skontoVatRole !== null) {
-        const vatCorrection = resolveRole(ctx, r.skontoVatRole);
+      for (const p of parts) {
+        if (p.taxMinor === 0 || p.vatRole === null) continue;
+        const vatCorrection = resolveRole(ctx, p.vatRole);
         if (isRejection(vatCorrection)) return vatCorrection;
-        push(vatCorrection, r.skontoVatBaseMinor, 0);
+        push(vatCorrection, p.taxMinor, 0);
       }
     }
   }
@@ -2462,17 +3298,50 @@ function buildLegs(
   // account: the net with its code and Leistungsdatum (the gross-split VAT as A02's hint) when its VAT is booked,
   // else its gross untagged; the pieces' VAT is debited on its role (2200). A recovery is the mirror image. A
   // write-off outside the correction's scope (a credit note's residual) still books gross on 3805, as before.
+  //
+  // D285 KR2-C2 (`costing.writeoff_axis`): `exempt` (default, as built) marks every write-off and recovery leg as the
+  // payment's difference (KR-7), so a required account never refuses or lists it. `carry_document_axis` books the
+  // leg on the settled document's cost centres instead (the invoice's, or the bill's key, the way the purchase Skonto
+  // does), with no mark: the leg is then judged like any line. In real use today the key is empty (KR2-R2-2): no sales
+  // posting writes a cost centre until KR4, and a vendor-bill write-off is refused above, so the leg books untagged.
+  const carryAxis = getSetting<string>(ctx, WRITEOFF_AXIS_KEY) === 'carry_document_axis';
   const vatByRole = new Map<AccountRole, number>();
+  /** Push a write-off or recovery leg: marked under `exempt`, on the document's cost-centre key under `carry`. */
+  const pushCorrection = (r: PlannedRow, account: ResolvedAccount, side: 'debit' | 'credit', amount: number, extra: Partial<PaymentLeg>) => {
+    if (!carryAxis) {
+      push(account, side === 'debit' ? amount : 0, side === 'credit' ? amount : 0, { ...extra, difference: true });
+      return;
+    }
+    const key = documentAxisKey(ctx, r);
+    const accountTakesCc =
+      getSetting<string>(ctx, 'costing.account_switch') !== 'everywhere' ||
+      (ctx.store.db.prepare('SELECT cost_center_allowed AS a FROM account WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, account.id) as { a: number } | undefined)?.a === 1;
+    const spread = accountTakesCc && key.some((p) => p.costCenterId !== null);
+    const home = spread ? (key[homePartIndex(key)]?.costCenterId ?? null) : null;
+    push(account, side === 'debit' ? amount : 0, side === 'credit' ? amount : 0, home !== null ? { ...extra, costCenter: home } : extra);
+    if (spread) {
+      for (const t of spreadTransfers(account.id, side, amount, key)) {
+        push(account, t.debit ?? 0, t.credit ?? 0, t.costCenter !== undefined ? { costCenter: t.costCenter } : {});
+      }
+    }
+  };
   const legacyWriteOff = input.rows.reduce((n, r) => n + (r.writeOffPieces === null ? r.writeOffBaseMinor : 0), 0);
   if (legacyWriteOff > 0) {
     const writeOffAccount = resolveRole(ctx, 'writeOff');
     if (isRejection(writeOffAccount)) return writeOffAccount;
-    push(writeOffAccount, legacyWriteOff, 0);
+    if (!carryAxis) push(writeOffAccount, legacyWriteOff, 0, { difference: true });
+    else {
+      for (const r of input.rows) {
+        if (r.writeOffPieces === null && r.writeOffBaseMinor > 0) pushCorrection(r, writeOffAccount, 'debit', r.writeOffBaseMinor, {});
+      }
+    }
   }
-  const pushPiece = (p: CorrectionPiece, side: 'debit' | 'credit', ref: NonNullable<PaymentLeg['piece']>) => {
+  const pushPiece = (r: PlannedRow, p: CorrectionPiece, side: 'debit' | 'credit', ref: NonNullable<PaymentLeg['piece']>) => {
     const tagged = p.vatBooked && p.taxCode !== null;
     const amount = tagged ? p.baseNetMinor : p.baseGrossMinor;
     if (amount === 0) return;
+    // D285 KR2: a write-off or recovery piece is the payment's difference (KR-7), on whatever account it books,
+    // unless `costing.writeoff_axis` carries the document's cost centre onto it (KR2-C2).
     const extra: Partial<PaymentLeg> = { piece: ref };
     if (tagged) {
       extra.taxCode = p.taxCode as string;
@@ -2480,11 +3349,11 @@ function buildLegs(
       extra.taxAmount = p.baseTaxMinor;
       if (p.baseTaxMinor !== 0 && p.vatRole !== null) vatByRole.set(p.vatRole, (vatByRole.get(p.vatRole) ?? 0) + (side === 'debit' ? p.baseTaxMinor : -p.baseTaxMinor));
     }
-    push(p.account, side === 'debit' ? amount : 0, side === 'credit' ? amount : 0, extra);
+    pushCorrection(r, p.account, side, amount, extra);
   };
   input.rows.forEach((r, row) => {
-    (r.writeOffPieces ?? []).forEach((p, index) => pushPiece(p, 'debit', { row, kind: 'write_off', index }));
-    r.recoveryPieces.forEach((p, index) => pushPiece(p, 'credit', { row, kind: 'recovery', index }));
+    (r.writeOffPieces ?? []).forEach((p, index) => pushPiece(r, p, 'debit', { row, kind: 'write_off', index }));
+    r.recoveryPieces.forEach((p, index) => pushPiece(r, p, 'credit', { row, kind: 'recovery', index }));
   });
   for (const [role, net] of vatByRole) {
     if (net === 0) continue;
@@ -2500,6 +3369,15 @@ function buildLegs(
     const feeAccount = resolveFeeAccount(ctx, String(getSetting<string>(ctx, 'bank.fee_account') ?? ''));
     if (isRejection(feeAccount)) return feeAccount;
     push(feeAccount, feeTotal, 0);
+  }
+
+  // D342 (bills-fee): our own bank's charge beside a supplier payment, on the same account and exempt alike. It only
+  // sits on an outgoing payment, so the leg is written as a credit and the mirror below makes it the cost it is.
+  const chargeTotal = input.rows.reduce((n, r) => n + r.bankChargeBaseMinor, 0);
+  if (chargeTotal > 0) {
+    const feeAccount = resolveFeeAccount(ctx, String(getSetting<string>(ctx, 'bank.fee_account') ?? ''));
+    if (isRejection(feeAccount)) return feeAccount;
+    push(feeAccount, 0, chargeTotal);
   }
 
   // The REALISED currency difference (§H-FX, owner decision P10).
@@ -2521,19 +3399,52 @@ function buildLegs(
   // so no leg is emitted and a CHF payment posts precisely the two lines it always did.
   // D249: a recovery's cash releases the write-off pieces' base, not 1100's, so it counts here too (round 1 m2).
   const releasedBase =
-    input.rows.reduce((n, r) => n + r.cashBaseMinor + r.recoveryBaseMinor, 0) + input.onAccountBaseMinor;
+    input.rows.reduce((n, r) => n + r.cashBaseMinor + r.recoveryBaseMinor + r.bankChargeBaseMinor, 0) + input.onAccountBaseMinor;
   const fxDiff = input.baseAmountMinor - releasedBase;
   if (fxDiff !== 0) {
-    const fxAccount = resolveRole(ctx, settlesAPayable ? 'purchaseFxRealised' : 'salesFxRealised');
+    // The mirror below turns the side of an outgoing payment, so a gain is what ends as a credit.
+    const gained = input.direction === 'outgoing' ? fxDiff < 0 : fxDiff > 0;
+    const fxAccount = resolveDifferenceAccount(ctx, settlesAPayable ? 'purchase' : 'sales', gained ? 'gain' : 'loss', input.currency);
     if (isRejection(fxAccount)) return fxAccount;
     // More base arrived than the receivable carried: a gain, credited. Less: a loss, debited.
-    push(fxAccount, fxDiff < 0 ? -fxDiff : 0, fxDiff > 0 ? fxDiff : 0);
+    push(fxAccount, fxDiff < 0 ? -fxDiff : 0, fxDiff > 0 ? fxDiff : 0, { difference: true });
   }
 
   if (input.direction === 'outgoing') {
     return legs.map((l) => ({ ...l, debitMinor: l.creditMinor, creditMinor: l.debitMinor }));
   }
   return legs;
+}
+
+/** D285 KR2-C2: the setting that decides whether a write-off or recovery leg is exempt or carries the document's axis. */
+export const WRITEOFF_AXIS_KEY = 'costing.writeoff_axis';
+
+/**
+ * D285 KR2-C2: the settled document's cost-centre key, for `costing.writeoff_axis` `carry_document_axis`. A vendor
+ * bill answers its own key (`billCostCentreKey`, as the purchase Skonto); an invoice or credit note answers its posted
+ * entry's income and expense lines summed per cost centre (by size, a line without one as a part of its own). Any
+ * other target (a Mahngebühr, a document not posted) answers no key, so the leg books without a cost centre and is
+ * judged like any line. §H-TENANT: every read carries the caller's workspace.
+ */
+function documentAxisKey(ctx: WorkspaceContext, r: PlannedRow): SpreadPart[] {
+  if (r.targetKind === 'vendor_bill') {
+    const bill = readVendorBillRow(ctx, r.targetId);
+    return bill === undefined ? [] : billCostCentreKey(ctx, bill);
+  }
+  const entryId = r.targetKind === 'document' ? (r.doc?.posted_entry_id ?? null) : null;
+  if (entryId === null) return [];
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT l.cost_center_id AS cc, SUM(l.credit_minor - l.debit_minor) AS net
+         FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id AND e.workspace_id = ?
+         JOIN account a ON a.id = l.account_id AND a.workspace_id = e.workspace_id
+         LEFT JOIN cost_center c ON c.id = l.cost_center_id AND c.workspace_id = e.workspace_id
+        WHERE l.entry_id = ? AND a.type IN ('income', 'expense')
+        GROUP BY l.cost_center_id
+        ORDER BY ${tieOrderSql({ costCentreCode: 'c.code' })}`,
+    )
+    .all(ctx.workspaceId, entryId) as { cc: string | null; net: number }[];
+  return rows.filter((x) => x.net !== 0).map((x) => ({ costCenterId: x.cc, weight: Math.abs(x.net) }));
 }
 
 /** The legs, as A02 line inputs. `postEntry` recomputes and stamps the VAT trace itself (B2). */
@@ -2545,6 +3456,18 @@ function toLineInputs(legs: PaymentLeg[]): LineInput[] {
     if (l.taxCode !== undefined) line.taxCode = l.taxCode;
     if (l.supplyDate !== undefined) line.supplyDate = l.supplyDate;
     if (l.taxAmount !== undefined) line.taxAmount = l.taxAmount;
+    // D285 B2: a payment leg carries only a booked document's cost centre (the corrected bill's Skonto, F3; a write-off
+    // under `costing.writeoff_axis` carry_document_axis, KR2-C2), so it is carried.
+    if (l.costCenter !== undefined) {
+      line.costCenter = l.costCenter;
+      carryCostCentre(line);
+    }
+    // A correction piece keeps the code its document was booked with, a recovery in the document's own direction.
+    if (l.piece !== undefined) carryTaxCode(line);
+    // V11: the code is the settled document's, so its side is no choice of this payment.
+    if (l.taxCode !== undefined) markDocumentCode(line);
+    // D285 KR2 (KR-7): the engine's own difference leg carries the Symbol mark, never a payload field.
+    if (l.difference === true) markDifferenceLine(line);
     return line;
   });
 }
@@ -2561,10 +3484,46 @@ function toLineInputs(legs: PaymentLeg[]): LineInput[] {
  * booking and the reason side by side. That distinction is what lets a confirm control be disabled
  * with its reason on screen instead of disabled with nothing.
  */
-export function previewPayment(ctx: WorkspaceContext, input: RecordPaymentInput): Result {
+/** `check` (US-A14.29): the verb's own second look at the plan. A caller that books for another module passes none. */
+export function previewPayment(ctx: WorkspaceContext, call: RecordPaymentInput & { paymentId?: unknown; duplicateReasonFor?: unknown } & HoldOverride, check?: PaymentCheck): Result {
+  // US-A14.29: the parked payment an assignment is about. Its money is booked already and cannot be typed twice.
+  // `duplicateReasonFor` as `record_payment` takes it, so the preview shows the refusal the write would answer.
+  const { paymentId, duplicateReasonFor, overrideHold, overrideHoldReason, ...input } = call;
+  const named = readReasonFor(duplicateReasonFor);
+  if ('error' in named) return named.error;
+  const assigning = paymentId !== undefined && paymentId !== null;
+  if (assigning) {
+    const noId = requireString(paymentId, 'paymentId');
+    if (noId) return noId;
+    if (ctx.store.db.prepare('SELECT 1 FROM payment WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, paymentId) === undefined) return err('not_found', { paymentId });
+  }
+  const badly = input.seenOpen === undefined ? null : guardScalars(input);
+  if (badly) return badly;
+  // Before the plan: an invoice paid meanwhile is `open_amount_changed`, not the plan's word for a paid one.
+  const changed = openAmountChanged(ctx, input.seenOpen);
+  if (changed !== null && changed.error !== 'open_amount_changed') return changed;
   const planned = planPayment(ctx, input);
-  if (!planned.ok) return planned.error;
-  return ok({ ...renderPreview(planned.plan), warnings: clearedInvoiceWarnings(ctx, planned.plan.rows) });
+  if (!planned.ok) return changed ?? planned.error;
+  const { plan } = planned;
+  const after = input.seenOpen === undefined ? null : afterPayment(ctx, plan, input.seenOpen);
+  const overCredit = refundOverCredit(ctx, plan);
+  const rendered = renderPreview(plan);
+  // US-A14.29: what the check would refuse is shown where every other cause stands, behind the plan's own.
+  const checked = assigning ? undefined : check?.(ctx, plan, input, named.reasonFor ?? []);
+  // D172 (26.12.2026): what `record_payment` would answer for a held bill, before the plan's own causes as there. An assignment of
+  // a parked payment settles the bill like a payment and is asked the same (`allocatePaymentAsked`).
+  const holdAsked = holdQuestion(ctx, input, { overrideHold, overrideHoldReason });
+  const heldError = 'refusal' in holdAsked && !holdAsked.refusal.ok ? { code: holdAsked.refusal.error, ...holdAsked.refusal } : null;
+  const error = heldError ?? rendered.error ?? (checked?.refusal ? { code: checked.refusal.error, ...checked.refusal } : null);
+  return ok({
+    ...rendered,
+    ...('passed' in holdAsked && holdAsked.passed.length > 0 ? { holdOverridden: holdAsked.passed.map((p) => ({ vendorBillId: p.row.id, code: p.hold.code, holdReason: p.hold.reason })) } : {}),
+    error: changed === null ? error : { code: changed.error, documents: changed.documents },
+    ...(after === null ? {} : { after }),
+    warnings: [...clearedInvoiceWarnings(ctx, plan.rows), ...skontoWarnings(ctx, plan.rows), ...overCredit, ...(checked?.warnings ?? [])],
+    // US-A14.25: said before the person presses, so the reason is asked at the last press and not after a refusal.
+    ...(overCredit.length > 0 && getSetting<RefundOverCreditMode>(ctx, 'payments.refund_over_credit') === 'reason' ? { refundReasonNeeded: true } : {}),
+  });
 }
 
 /**
@@ -2572,14 +3531,24 @@ export function previewPayment(ctx: WorkspaceContext, input: RecordPaymentInput)
  * names that disposal (`invoice_cleared_by_disposal`), in the preview before the click and in the
  * result after it. A warning only: the reduction books where it always does.
  */
-function clearedInvoiceWarnings(ctx: WorkspaceContext, rows: readonly PlannedRow[]): InvoiceClearedWarning[] {
+function clearedInvoiceWarnings(ctx: WorkspaceContext, rows: readonly PlannedRow[]): (InvoiceClearedWarning | Record<string, unknown>)[] {
   const out: InvoiceClearedWarning[] = [];
   for (const r of rows) {
     if (r.targetKind !== 'document' || (r.skontoMinor <= 0 && r.writeOffMinor <= 0)) continue;
     const w = invoiceClearedByDisposal(ctx, r.targetId);
     if (w !== null && !out.some((x) => x.transactionId === w.transactionId)) out.push(w);
   }
-  return out;
+  return [...out, ...rows.flatMap((r) => (r.skontoWarning != null ? [r.skontoWarning] : []))];
+}
+
+/** US-A14.27: a Skonto on a customer's invoice above `payments.skonto_check_percent`. The bills' side asks for itself. */
+function skontoWarnings(ctx: WorkspaceContext, rows: readonly PlannedRow[]): SkontoShareWarning[] {
+  return rows.flatMap((r) => {
+    if (r.targetKind !== 'document' || r.doc?.type !== 'invoice') return [];
+    const { targetId, number, currency, grossMinor: totalMinor } = r;
+    const w = skontoShareWarning(ctx, { targetKind: 'document', targetId, number, currency, totalMinor, skontoMinor: r.skontoMinor + r.skontoVatMinor });
+    return w === null ? [] : [w];
+  });
 }
 
 /** D249: one correction piece as a preview, a write echo and `get_payment` show it. */
@@ -2641,10 +3610,12 @@ function renderPreview(plan: PaymentPlan) {
       resultingStatus: r.resultingStatus,
       writeOffOfferedMinor: r.writeOffOfferedMinor,
       recoveryMinor: r.recoveryMinor,
+      ...(r.bankChargeMinor > 0 ? { bankChargeMinor: r.bankChargeMinor } : {}),
       writeOffVat: r.writeOffVatMode,
       writeOffPieces: r.writeOffPieces === null ? null : r.writeOffPieces.map(pieceView),
       recoveryPieces: r.recoveryPieces.map(pieceView),
       warnings: r.correctionWarnings,
+      ...(r.paidByHeadOffice === undefined ? {} : { paidForContactId: r.paidByHeadOffice.contactId }),
     })),
     legs: plan.legs.map((l) => ({
       accountId: l.accountId,
@@ -2680,7 +3651,260 @@ function scopedPaymentKey(verb: string, input: RecordPaymentInput, discriminator
   return JSON.stringify([verb, discriminator, input.direction, input.date, input.amountMinor, input.idempotencyKey]);
 }
 
-export function recordPayment(ctx: WorkspaceContext, input: RecordPaymentInput): Result {
+/** The longest reason kept on a payment, as long as an agent's own sentence. */
+export const REFUND_REASON_MAX = 500;
+
+/** US-A14.25: what `refundReason` may look like. A caller error, so it is told before any plan. */
+function refundInputError(input: RecordPaymentInput): Result | null {
+  const { refundReason } = input;
+  if (refundReason === undefined) return null;
+  if (input.direction !== 'outgoing') return err('invalid_input', { field: 'refundReason', reason: 'outgoing_payment_only' });
+  // Characters nobody can see are no reason (`\p{Cf}`: a zero-width space and its kind).
+  if (typeof refundReason !== 'string' || refundReason.replace(/[\s\p{Cf}]/gu, '') === '') return err('invalid_input', { field: 'refundReason' });
+  if (refundReason.trim().length > REFUND_REASON_MAX) return err('invalid_input', { field: 'refundReason', maxLength: REFUND_REASON_MAX });
+  return null;
+}
+
+/**
+ * US-A14.25: how much too much somebody accepts, per currency; an empty list for nothing. It can only stop a booking, never
+ * change one, so it is no part of the payment: it travels beside the call and is never stored, hashed or replayed with it.
+ */
+export type RefundSeen = readonly { readonly currency: string; readonly overMinor: number }[];
+
+/** The figures as they came over the wire (`expectedRefundOver`): absent and `null` compare nothing. */
+function readRefundSeen(direction: unknown, raw: unknown): { seen: RefundSeen | undefined } | { error: Result } {
+  if (raw === undefined || raw === null) return { seen: undefined };
+  if (direction !== 'outgoing') return { error: err('invalid_input', { field: 'expectedRefundOver', reason: 'outgoing_payment_only' }) };
+  const fits = Array.isArray(raw)
+    && raw.every((e) => typeof e === 'object' && e !== null && typeof e.currency === 'string' && Number.isSafeInteger(e.overMinor) && e.overMinor >= 0)
+    && new Set(raw.map((e) => e.currency)).size === raw.length;
+  return fits ? { seen: raw as RefundSeen } : { error: err('invalid_input', { field: 'expectedRefundOver' }) };
+}
+
+/** Whether a payment stands under this key already: then `recordPayment` has the answer, and nothing is asked or compared. */
+function paymentKeySpent(ctx: WorkspaceContext, key: unknown): boolean {
+  if (typeof key !== 'string') return false;
+  return ctx.store.db.prepare('SELECT 1 FROM payment WHERE workspace_id = ? AND idempotency_key = ?').get(ctx.workspaceId, key) !== undefined;
+}
+
+/**
+ * US-A14.25: `needs_reason` when `payments.refund_over_credit` = `reason`, this refund is more than the customer has with
+ * us and nobody said why. Asked at the public verb and before an agent's call becomes a proposal, never inside
+ * `recordPayment`, which the bank and the wage payments call for money that has already left. Undefined for a plan that is
+ * refused anyway and a credit that moved: `recordPayment` has the better answer to each. A malformed reason is told
+ * first, so nobody writes a reason for a call that cannot book.
+ */
+function refundReasonAsked(ctx: WorkspaceContext, input: RecordPaymentInput, seen: RefundSeen | undefined): Result | undefined {
+  const malformed = refundInputError(input);
+  if (malformed !== null) return malformed;
+  if (input.direction !== 'outgoing' || input.refundReason !== undefined) return undefined;
+  if (getSetting<RefundOverCreditMode>(ctx, 'payments.refund_over_credit') !== 'reason') return undefined;
+  const planned = planPayment(ctx, input);
+  if (!planned.ok || planned.plan.blocker !== null) return undefined;
+  const over = refundOverCredit(ctx, planned.plan);
+  if (over.length === 0 || refundWorseThanSeen(seen, over) !== undefined) return undefined;
+  return err('needs_reason', { field: 'refundReason', reason: 'refund_over_credit', settingKey: 'payments.refund_over_credit', refundOverCredit: over });
+}
+
+/** `record_payment` as it comes over the wire: the payment, and beside it what the caller saw as too much. */
+export type RecordPaymentCall = RecordPaymentInput & { expectedRefundOver?: unknown; duplicateReasonFor?: unknown } & HoldOverride;
+
+/** D172 (26.12.2026): one payment on a held bill in spite of its hold. Asked at the verb only (`purchase/billHold.ts`). */
+export interface HoldOverride {
+  overrideHold?: unknown;
+  overrideHoldReason?: unknown;
+}
+
+/** The kind of an allocation, as the plan reads it. */
+const allocationKind = (a: AllocationInput): string => a.targetKind ?? (a.vendorBillId !== undefined ? 'vendor_bill' : a.dunningItemId !== undefined ? 'dunning_fee' : 'document');
+
+/** A call that names a vendor bill at all, held or not: read without the store, so it decides who waits for the lock. */
+function namesVendorBill(allocations: unknown): boolean {
+  return Array.isArray(allocations) && allocations.some((a) => a !== null && typeof a === 'object' && allocationKind(a as AllocationInput) === 'vendor_bill');
+}
+
+/** A reason somebody can read: characters nobody sees are none (`\p{Cf}`), and it has an end. */
+const HOLD_REASON_MAX = 500;
+
+/** The vendor bills a call pays, read as the plan reads its rows, with the hold that counts on each. */
+function heldBillsOf(ctx: WorkspaceContext, allocations: unknown): { row: VendorBillRow; hold: BillHold; field: string }[] {
+  if (!Array.isArray(allocations)) return [];
+  const out: { row: VendorBillRow; hold: BillHold; field: string }[] = [];
+  for (const [i, raw] of allocations.entries()) {
+    if (raw === null || typeof raw !== 'object') continue;
+    const a = raw as AllocationInput;
+    if (allocationKind(a) !== 'vendor_bill') continue;
+    const row = readVendorBillRow(ctx, a.targetId ?? a.documentId ?? a.vendorBillId);
+    if (row === undefined) continue;
+    const hold = holdOfBill(ctx, row);
+    if (hold !== null) out.push({ row, hold, field: `allocations[${i}]` });
+  }
+  return out;
+}
+
+/**
+ * What the verb answers for held bills in a call, or the holds a rightful override passes. The plan refuses everything
+ * else about the bill (void, settled, in a run) with its own words; a bill it does not know is left to it.
+ */
+function holdQuestion(ctx: WorkspaceContext, input: { allocations?: unknown }, over: HoldOverride): { refusal: Result } | { passed: { row: VendorBillRow; hold: BillHold }[]; reason: string | null } {
+  const held = heldBillsOf(ctx, input.allocations);
+  if (held.length === 0) return { passed: [], reason: null };
+  if (over.overrideHold !== true) return { refusal: heldRefusal(held[0]!.hold, held[0]!.row.id, held[0]!.field) };
+  // Who may not lift a hold may not pay past it: `pay` lifts a bill's own hold and waives papers (`set_vendor_bill_hold`),
+  // `manage_master_data` lifts a supplier's (`set_creditor_payment_options`).
+  const may = ctx.capabilities.assert('pay');
+  if (!may.ok) return { refusal: may };
+  if (held.some((h) => h.hold.code === 'vendor_on_hold')) {
+    const lifts = ctx.capabilities.assert('manage_master_data');
+    if (!lifts.ok) return { refusal: lifts };
+  }
+  const reason = over.overrideHoldReason;
+  if (reason !== undefined && reason !== null && typeof reason !== 'string') return { refusal: err('invalid_input', { field: 'overrideHoldReason' }) };
+  if (typeof reason !== 'string' || saysNoReason(reason)) {
+    if (!holdReasonAsked(ctx)) return { passed: held, reason: '' };
+    return { refusal: err('needs_reason', { field: 'overrideHoldReason', setting: 'bills.hold_reason', because: held[0]!.hold.code, vendorBillId: held[0]!.row.id, hint: 'say why this bill is paid although it is on hold' }) };
+  }
+  if (reason.trim().length > HOLD_REASON_MAX) return { refusal: err('invalid_input', { field: 'overrideHoldReason', maxLength: HOLD_REASON_MAX }) };
+  return { passed: held, reason: reason.trim() };
+}
+
+/** `check`, told which earlier payments the reason was given for. */
+const boundTo = (check: PaymentCheck | undefined, reasonFor: ReasonFor): PaymentCheck | undefined =>
+  check === undefined ? undefined : (ctx, plan, input) => check(ctx, plan, input, reasonFor);
+
+/** A write-off, a Skonto or a recovery whose VAT needs a word: the approver has no field for it, so the agent is told at once. */
+function correctionAsked(ctx: WorkspaceContext, input: RecordPaymentInput): Result | undefined {
+  if (!Array.isArray(input.allocations) || !input.allocations.some((a) => (a?.writeOffMinor ?? 0) > 0 || (a?.skontoMinor ?? 0) > 0 || (a?.recoveryMinor ?? 0) > 0)) return undefined;
+  const planned = planPayment(ctx, input);
+  const blocker = planned.ok ? planned.plan.blocker : null;
+  return blocker?.code === 'write_off_vat_needs_decision' ? err('write_off_vat_needs_decision', blocker) : undefined;
+}
+
+/**
+ * What an agent's call is told before it becomes a proposal. The figures it sends are checked for their shape and then
+ * count for nothing, here as at the approval: with them, a proposal could be filed that nobody can approve.
+ */
+export function paymentProposalRefusal(ctx: WorkspaceContext, call: RecordPaymentCall, check?: PaymentCheck): Result | undefined {
+  const { expectedRefundOver, duplicateReasonFor, overrideHold, overrideHoldReason, ...input } = call;
+  if (paymentKeySpent(ctx, input.idempotencyKey)) return undefined;
+  // D172: a proposal on a held bill could never be approved while the hold stands, so it is refused when it is filed.
+  const heldAsked = holdQuestion(ctx, input, { overrideHold, overrideHoldReason });
+  if ('refusal' in heldAsked) return heldAsked.refusal;
+  const read = readRefundSeen(input.direction, expectedRefundOver);
+  if ('error' in read) return read.error;
+  const named = readReasonFor(duplicateReasonFor);
+  if ('error' in named) return named.error;
+  return refundReasonAsked(ctx, input, undefined) ?? correctionAsked(ctx, input) ?? checkAsked(ctx, input, boundTo(check, named.reasonFor ?? 'as_filed'));
+}
+
+/**
+ * What a proposal of an agent keeps beside its reason (US-A14.29): the earlier payments that stand as it is filed, unless the
+ * call says itself which ones the reason is for. The approval compares with these. Undefined without a reason.
+ */
+export function paymentProposalReasonFor(ctx: WorkspaceContext, call: RecordPaymentCall): string[] | undefined {
+  const { expectedRefundOver: _seen, duplicateReasonFor, ...input } = call;
+  if ((duplicateReasonFor !== undefined && duplicateReasonFor !== null) || reasonText(input.duplicateReason) === '') return undefined;
+  const planned = planPayment(ctx, input);
+  return planned.ok ? earlierLikePayments(ctx, planned.plan).map((p) => p.id) : [];
+}
+
+/** What a waiting proposal would warn of if it were approved now (US-A14.29), for whoever reads it. Empty for one that cannot book. */
+export function paymentProposalWarnings(ctx: WorkspaceContext, call: RecordPaymentCall, check: PaymentCheck): Record<string, unknown>[] {
+  const { expectedRefundOver: _seen, duplicateReasonFor, overrideHold, overrideHoldReason, ...input } = call;
+  const planned = planPayment(ctx, input, { withoutTrial: true });
+  if (!planned.ok || planned.plan.blocker !== null) return [];
+  const named = readReasonFor(duplicateReasonFor);
+  // D172: whoever approves a payment past a hold reads that it is one, with the hold's reason and the proposer's.
+  const held = overrideHold === true ? heldBillsOf(ctx, input.allocations).map((h) => ({ code: 'pays_despite_hold', vendorBillId: h.row.id, hold: h.hold.code, holdReason: h.hold.reason, reason: saysNoReason(overrideHoldReason) ? '' : String(overrideHoldReason).trim() })) : [];
+  return [...held, ...check(ctx, planned.plan, input, 'error' in named ? [] : (named.reasonFor ?? [])).warnings.map((w) => ({ ...w }))];
+}
+
+/** What `check` would refuse the payment for (US-A14.29). A plan refused anyway gets its own answer from `recordPayment`. */
+function checkAsked(ctx: WorkspaceContext, input: RecordPaymentInput, check?: PaymentCheck): Result | undefined {
+  if (check === undefined) return undefined;
+  const planned = planPayment(ctx, input);
+  if (!planned.ok || planned.plan.blocker !== null) return undefined;
+  return check(ctx, planned.plan, input).refusal ?? undefined;
+}
+
+/**
+ * The public verb `record_payment`: `recordPayment`, with the question a person can answer asked first. Inside the replay of
+ * a proposal the approver's figures count, an empty list when they gave none; the figures the proposing seat stored count
+ * for nothing. A payment that already stands under the key answers before anything is compared. `check` as in `recordPayment`;
+ * a reason that comes without the payments it was given for counts as given for none, in a call and in a proposal.
+ */
+export function recordPaymentAsked(ctx: WorkspaceContext, call: RecordPaymentCall, unbound?: PaymentCheck): Result {
+  const capable = ctx.capabilities.assert('post');
+  if (!capable.ok) return capable;
+  const { expectedRefundOver, duplicateReasonFor, overrideHold, overrideHoldReason, ...input } = call;
+  const intentErr = requireIntent(input.intent, PAYMENT_INTENTS.record);
+  if (intentErr) return intentErr;
+  // A key that already booked answers from the store, whatever stands beside the call, and waits for no lock.
+  if (paymentKeySpent(ctx, input.idempotencyKey)) return recordPayment(ctx, input, { check: unbound });
+  // D172 (26.12.2026): a held bill takes no payment at the verb. Every call that names a vendor bill is asked and booked
+  // in one write transaction, so a hold another connection sets meanwhile counts (the question is read under the write
+  // lock) and the record of an override stands or falls with its payment.
+  if (namesVendorBill(input.allocations) || overrideHold !== undefined) {
+    return runGuarded(() =>
+      ctx.store.tx(() => {
+        if (paymentKeySpent(ctx, input.idempotencyKey)) return recordPayment(ctx, input, { check: unbound });
+        const asked = holdQuestion(ctx, input, { overrideHold, overrideHoldReason });
+        if ('refusal' in asked) return asked.refusal;
+        const booked = recordPaymentAfterHold(ctx, { expectedRefundOver, duplicateReasonFor, ...input }, unbound);
+        if (!booked.ok) throw new PaymentAbort(booked);
+        const paymentId = String((booked as { paymentId?: unknown }).paymentId ?? '');
+        for (const p of asked.passed) recordHoldOverride(ctx, { vendorBillId: p.row.id, paymentId, hold: p.hold, reason: asked.reason as string });
+        return booked;
+      }),
+    );
+  }
+  return recordPaymentAfterHold(ctx, { expectedRefundOver, duplicateReasonFor, ...input }, unbound);
+}
+
+/** `recordPaymentAsked` behind the question of a hold: the refund question and the booking, as before. */
+function recordPaymentAfterHold(ctx: WorkspaceContext, call: RecordPaymentInput & { expectedRefundOver?: unknown; duplicateReasonFor?: unknown }, unbound?: PaymentCheck): Result {
+  const { expectedRefundOver, duplicateReasonFor, ...input } = call;
+  const release = ctx.origin.kind === 'release';
+  const named = readReasonFor(duplicateReasonFor);
+  if ('error' in named) return named.error;
+  // US-A14.29: a reason without its payments was given for none, booked at once as in a proposal.
+  const check = boundTo(unbound, named.reasonFor ?? []);
+  const read = readRefundSeen(input.direction, release ? refundSeenAtRelease(ctx.origin) : expectedRefundOver);
+  if ('error' in read) return read.error;
+  // Only money out to a customer (or to nobody named, whose party the plan derives) is asked about and compared.
+  if (input.direction !== 'outgoing' || (input.counterpartyKind !== undefined && input.counterpartyKind !== null && input.counterpartyKind !== 'customer')) return recordPayment(ctx, input, { check });
+  const seen = read.seen ?? (release ? [] : undefined);
+  // One write transaction around the question and the booking: no other process takes the credit away between the two. A
+  // refusal aborts it whole, so it leaves no trace, whatever was written before it.
+  return runGuarded(() =>
+    ctx.store.tx(() => {
+      const asked = paymentKeySpent(ctx, input.idempotencyKey) ? undefined : refundReasonAsked(ctx, input, seen);
+      if (asked !== undefined) return asked;
+      const booked = recordPayment(ctx, input, { check, ...(seen === undefined ? {} : { refundSeen: seen }) });
+      if (!booked.ok) throw new PaymentAbort(booked);
+      return booked;
+    }),
+  );
+}
+
+/** The first currency in which more would be too much than was seen. Undefined when nothing was compared or nothing got worse. */
+function refundWorseThanSeen(seen: RefundSeen | undefined, over: readonly RefundOverCredit[]): RefundOverCredit | undefined {
+  if (seen === undefined) return undefined;
+  return over.find((o) => o.overMinor > (seen.find((s) => s.currency === o.currency)?.overMinor ?? 0));
+}
+
+/** Read inside the booking transaction. */
+function assertRefundCreditStands(seen: RefundSeen | undefined, over: readonly RefundOverCredit[]): void {
+  const worse = refundWorseThanSeen(seen, over);
+  if (worse === undefined) return;
+  throw new PaymentAbort(err('refund_credit_moved', { currency: worse.currency, overMinor: worse.overMinor, creditMinor: worse.creditMinor, refundOverCredit: over }));
+}
+
+/**
+ * `refundSeen` (US-A14.25): book only while no more would be too much than this. Left out, nothing is compared.
+ * `check` (US-A14.29): the verb's own second look at the plan, inside the write transaction. Left out, nothing is asked.
+ */
+export function recordPayment(ctx: WorkspaceContext, input: RecordPaymentInput, beside: { refundSeen?: RefundSeen; check?: PaymentCheck | undefined } = {}): Result {
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
   // P9: the intent is checked FIRST, before the key, before the plan, before anything is read. A
@@ -2695,7 +3919,12 @@ export function recordPayment(ctx: WorkspaceContext, input: RecordPaymentInput):
   // Replay a completed record BEFORE any state-dependent guard, so a retry returns the original
   // payment instead of tripping `document_already_settled` on the invoice it itself closed.
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'record_payment');
-  if (replayed !== undefined) return replayed;
+  if (replayed !== undefined) return refundAnswerForReader(ctx, replayed);
+  // Asked again before every refusal below: this very request may have been booked since, and its first result is the answer.
+  const bookedMeanwhile = (): Result | undefined => {
+    const first = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'record_payment');
+    return first === undefined ? undefined : refundAnswerForReader(ctx, first);
+  };
 
   // The raw client key is unique per workspace at the DB layer, which is a STRONGER guarantee than
   // the scoped memo above and deliberately so: the memo replays an identical retry, and this
@@ -2703,29 +3932,47 @@ export function recordPayment(ctx: WorkspaceContext, input: RecordPaymentInput):
   // the payment that already holds the key, rather than a driver constraint escaping as a throw.
   // Silently minting a second payment under a reused key is exactly the shape of hole that let a
   // guessable key stand a CHF 0.01 entry in for a CHF 1'081.00 posting.
-  const keyHolder = ctx.store.db
-    .prepare('SELECT id FROM payment WHERE workspace_id = ? AND idempotency_key = ?')
-    .get(ctx.workspaceId, input.idempotencyKey) as { id: string } | undefined;
-  if (keyHolder !== undefined) {
-    return err('idempotency_key_conflict', {
-      idempotencyKey: input.idempotencyKey,
-      paymentId: keyHolder.id,
-      reason: 'this key already recorded a different payment; a retry must repeat the same money side',
-    });
-  }
+  const taken = keyTaken(ctx, input.idempotencyKey);
+  if (taken !== undefined) return bookedMeanwhile() ?? taken;
 
+  const refundErr = refundInputError(input);
+  if (refundErr) return refundErr;
+  const { seenOpen } = input;
+  const badly = seenOpen === undefined ? null : guardScalars(input);
+  if (badly) return badly;
+  const changed = openAmountChanged(ctx, seenOpen);
+  if (changed !== null) return bookedMeanwhile() ?? changed;
   const planned = planPayment(ctx, input);
-  if (!planned.ok) return planned.error;
+  if (!planned.ok) return bookedMeanwhile() ?? planned.error;
   const plan = planned.plan;
-  if (plan.blocker !== null) return err(String(plan.blocker.code), plan.blocker);
+  if (plan.blocker !== null) return bookedMeanwhile() ?? err(String(plan.blocker.code), plan.blocker);
+  if (input.refundReason !== undefined && plan.counterpartyKind !== 'customer') {
+    return err('invalid_input', { field: 'refundReason', reason: 'refund_to_a_customer_only' });
+  }
 
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'record_payment', () => {
+      // The same request sent twice at once: the other one booked while this one waited for the lock. Its first result is the
+      // answer, before any question is asked, or the payment of this very request would be named as its own duplicate.
+      const meanwhile = bookedMeanwhile();
+      if (meanwhile !== undefined) throw new PaymentAbort(meanwhile);
+      assertKeyFree(ctx, input.idempotencyKey);
+      // What the caller saw is judged here again: nobody can move it any more.
+      assertStillSeen(ctx, seenOpen);
+      const forecast = seenOpen === undefined ? null : afterPayment(ctx, plan, seenOpen);
+      // US-A14.25: read before the payment itself is written, so this refund is not in its own credit.
+      const overCredit = refundOverCredit(ctx, plan);
+      assertRefundCreditStands(beside.refundSeen, overCredit);
+      // Round 5: every target's open amount is re-read inside this transaction before anything is posted.
+      assertPlanStillHolds(ctx, plan.rows);
+      const checked = beside.check?.(ctx, plan, input);
+      if (checked?.refusal) throw new PaymentAbort(checked.refusal);
+      const largeSkonto = skontoWarnings(ctx, plan.rows); // read before this payment's own Skonto is written
       const paymentId = ctx.ids.next('pay');
-      const posted = postEntry(ctx, {
+      const posted = postEvent(ctx, 'payment received', {
         date: plan.date,
         source: 'payment',
-        description: `Zahlung ${plan.direction === 'incoming' ? 'Eingang' : 'Ausgang'}`,
+        description: clearingScope()?.text ?? `Zahlung ${plan.direction === 'incoming' ? 'Eingang' : 'Ausgang'}`,
         // The entry's key is scoped to THIS payment id, which is minted here and cannot be guessed
         // from anything a caller sent.
         idempotencyKey: JSON.stringify(['payment_entry', paymentId]),
@@ -2749,6 +3996,7 @@ export function recordPayment(ctx: WorkspaceContext, input: RecordPaymentInput):
       plan.rows.forEach((row, index) => {
         const allocationId = writeAllocationRow(ctx, paymentId, row, entryId);
         writeCorrectionPieces(ctx, { paymentId, allocationId, row, rowIndex: index, legs: plan.legs, lineIds });
+        writeSkontoParts(ctx, { paymentId, allocationId, row, rowIndex: index, legs: plan.legs, lineIds });
       });
       applyDocumentStatuses(ctx, plan.rows);
 
@@ -2759,16 +4007,51 @@ export function recordPayment(ctx: WorkspaceContext, input: RecordPaymentInput):
         actor: ctx.actor,
         at: ctx.clock.now(),
       });
+      // Who paid out more than was there stays findable by itself; the reason stands on the payment.
+      for (const { takenOverVat: vat } of plan.rows) {
+        if (vat === undefined) continue;
+        const how = vat.saldoRateBp === null ? vat.how : `${vat.how} ${vat.saldoRateBp}`;
+        ctx.audit.record({ entityKind: 'payment', entityId: paymentId, action: `correction_of_taken_over: vat ${how}, gives back ${vat.givesBackMinor}`, actor: ctx.actor, at: ctx.clock.now() });
+      }
+      if (overCredit.length > 0) {
+        ctx.audit.record({ entityKind: 'payment', entityId: paymentId, action: 'refund_over_credit', actor: ctx.actor, at: ctx.clock.now() });
+      }
 
       return ok({
         paymentId,
         entryId,
         onAccountMinor: plan.onAccountMinor,
         ...echoes(ctx, plan.rows),
-        warnings: clearedInvoiceWarnings(ctx, plan.rows),
+        ...(seenOpen === undefined || forecast === null ? {} : { after: settledAfter(ctx, forecast, seenOpen) }),
+        warnings: [...clearedInvoiceWarnings(ctx, plan.rows), ...largeSkonto, ...overCredit, ...(checked?.warnings ?? [])],
       });
     }),
   );
+}
+
+/** The refusal of a key that already holds another payment, or undefined. */
+function keyTaken(ctx: WorkspaceContext, idempotencyKey: string): Result | undefined {
+  const holder = ctx.store.db
+    .prepare('SELECT id FROM payment WHERE workspace_id = ? AND idempotency_key = ?')
+    .get(ctx.workspaceId, idempotencyKey) as { id: string } | undefined;
+  if (holder === undefined) return undefined;
+  return err('idempotency_key_conflict', {
+    idempotencyKey,
+    paymentId: holder.id,
+    reason: 'this key already recorded a different payment; a retry must repeat the same money side',
+  });
+}
+
+/** Under the write lock: nobody took the key for another payment meanwhile. */
+function assertKeyFree(ctx: WorkspaceContext, idempotencyKey: string): void {
+  const taken = keyTaken(ctx, idempotencyKey);
+  if (taken !== undefined) throw new PaymentAbort(taken);
+}
+
+/** Under the write lock: every named document still has the open amount the caller showed, or nothing is written. */
+function assertStillSeen(ctx: WorkspaceContext, seen: readonly SeenOpen[] | undefined): void {
+  const changed = openAmountChanged(ctx, seen);
+  if (changed !== null) throw new PaymentAbort(changed);
 }
 
 /** Abort the write transaction with a structured cause, so nothing is memoised on a rejection. */
@@ -2787,7 +4070,67 @@ function runGuarded(body: () => Result): Result {
     return body();
   } catch (e) {
     if (e instanceof PaymentAbort) return e.result;
+    if (e instanceof DocumentStatusChanged) return e.result;
     throw e;
+  }
+}
+
+/**
+ * Round 5 of the approval race: a payment plan is made BEFORE the write lock (`planPayment` reads each target's
+ * settled amount), so a second connection settling the same target in between left the plan standing on an open
+ * amount that no longer was, and nothing capped the sum. Called FIRST inside the write's one IMMEDIATE transaction,
+ * before any row is written: every target is read again and must still have the settled amount the plan saw, and
+ * for `allocate_payment` the payment must still be posted with the credit the plan was sized to. A difference
+ * THROWS (rolled back, never memoised); the caller previews again. Reads only, §H-TENANT through `settledMinor`
+ * and `readPaymentRow`.
+ */
+function assertPlanStillHolds(
+  ctx: WorkspaceContext,
+  rows: readonly PlannedRow[],
+  credit?: { paymentId: string; availableMinor: number },
+): void {
+  if (credit !== undefined) {
+    const fresh = readPaymentRow(ctx, credit.paymentId);
+    if (fresh === undefined) throw new PaymentAbort(err('not_found', { paymentId: credit.paymentId }));
+    if (fresh.status !== 'posted') throw new PaymentAbort(err('already_reversed', { paymentId: credit.paymentId }));
+    const availableMinor = onAccountMinorOf(ctx, fresh);
+    if (availableMinor !== credit.availableMinor) {
+      throw new PaymentAbort(err('credit_changed', {
+        paymentId: credit.paymentId,
+        plannedAvailableMinor: credit.availableMinor,
+        availableMinor,
+        hint: 'the parked credit changed since it was read (another allocation or refund): read it again and allocate what is left',
+      }));
+    }
+  }
+  for (const row of rows) {
+    // US-C00.H1: a person may have ended the relation since the plan was made; then this is another customer's item again.
+    if (row.paidByHeadOffice !== undefined && !headOfficePaysFor(ctx, row.paidByHeadOffice.payerId, row.paidByHeadOffice.contactId)) {
+      throw new PaymentAbort(err('allocation_counterparty_mismatch', {
+        targetKind: row.targetKind,
+        targetId: row.targetId,
+        effectiveCounterpartyId: row.paidByHeadOffice.payerId,
+        targetContactId: row.paidByHeadOffice.contactId,
+        reason: 'the head office no longer pays for this customer',
+      }));
+    }
+    const paidMinor = settledMinor(ctx, row.targetKind, row.targetId);
+    if (paidMinor !== row.paidMinor) {
+      throw new PaymentAbort(err('open_amount_changed', {
+        targetKind: row.targetKind,
+        targetId: row.targetId,
+        plannedPaidMinor: row.paidMinor,
+        paidMinor,
+        hint: 'another payment settled this item since it was read: read its open amount again',
+      }));
+    }
+    // K0 critic H1, re-critic R2-H1: the target's STATUS is judged again under the lock too, for EVERY kind through
+    // the one table (`settlementTargets.ts`), after the amount so a racing payment keeps answering
+    // `open_amount_changed`. A process that cancelled the invoice, voided the bill or reversed the fee between the plan
+    // and this transaction leaves the open amount untouched, so the amount check alone let the payment post against a
+    // receivable or a payable that no longer was. Any move refuses `status_changed` and nothing of the payment commits.
+    const moved = targetsStillHold(ctx, [{ kind: row.targetKind, id: row.targetId, expected: row.plannedStatus, to: row.resultingStatus }]);
+    if (moved !== null) throw new PaymentAbort(moved);
   }
 }
 
@@ -2838,8 +4181,8 @@ function writePaymentRow(
          (id, workspace_id, direction, date, amount_minor, currency, base_amount_minor, fx_rate,
           bank_account_id, counterparty_kind, counterparty_id, reference_kind, reference_value,
           status, source, journal_entry_id, reversal_entry_id, reversed_at, idempotency_key,
-          created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, NULL, NULL, ?, ?, ?)`,
+          created_by, created_at, duplicate_reason, refund_reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, NULL, NULL, ?, ?, ?, ?, ?)`,
     )
     .run(
       paymentId,
@@ -2860,19 +4203,23 @@ function writePaymentRow(
       input.idempotencyKey,
       ctx.actor,
       ctx.clock.now(),
+      reasonText(input.duplicateReason) || null,
+      input.refundReason?.trim() ?? null,
     );
 }
 
 function writeAllocationRow(ctx: WorkspaceContext, paymentId: string, row: PlannedRow, entryId: string | null): string {
   const allocationId = ctx.ids.next('palloc');
+  // The francs this row takes off 1100 were worked out at the item's rate: from here on it stands at that one.
+  if (row.targetKind === 'document') keepMigratedRate(ctx, row.targetId);
   ctx.store.db
     .prepare(
       `INSERT INTO payment_allocation
          (id, payment_id, workspace_id, target_kind, target_id, amount_minor,
           payment_amount_minor, base_amount_minor, skonto_minor,
           skonto_vat_minor, writeoff_minor, fee_minor, tax_base_minor, tax_amount_minor, recognized_at,
-          journal_entry_id, created_at, recovery_minor, writeoff_vat_mode, writeoff_reason, writeoff_net_account_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          journal_entry_id, created_at, recovery_minor, writeoff_vat_mode, writeoff_reason, writeoff_net_account_id, bank_charge_minor, bank_charge_base_minor, skonto_parts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       allocationId,
@@ -2896,8 +4243,71 @@ function writeAllocationRow(ctx: WorkspaceContext, paymentId: string, row: Plann
       row.writeOffVatMode,
       row.writeOffPieces !== null || row.recoveryMinor > 0 ? row.writeOffReason : null,
       row.writeOffNetAccountId,
+      row.bankChargeMinor,
+      row.bankChargeBaseMinor,
+      row.skontoParts === undefined ? null : JSON.stringify(row.skontoParts.map((p): BookedSkontoPart => ({ taxCode: p.taxCode, netMinor: p.netMinor, taxMinor: p.taxMinor }))),
     );
   return allocationId;
+}
+
+/**
+ * US-A14.30: store a customer's Skonto as it booked, one row per account, insert-only: net and tax in the document's
+ * currency and in the currency of the books, the journal line, the lines it was weighed from. Every later reader (the
+ * base an earlier payment released, the open items) takes these rows and works nothing out again, so no setting,
+ * election, correction or archived account can move a Rappen afterwards. Liveness is the owning payment's status.
+ */
+function writeSkontoParts(
+  ctx: WorkspaceContext,
+  input: { paymentId: string; allocationId: string; row: PlannedRow; rowIndex: number; legs: PaymentLeg[]; lineIds: string[] },
+): void {
+  const { row } = input;
+  const stored = row.salesSkontoStored;
+  if (stored == null || row.skontoBaseMinor === 0) return;
+  const booked = partsOfRow(row);
+  // The parts in the document's currency, by account and rate era. In a foreign currency a part of a few Rappen can exist on one
+  // side only: what has no twin stands on the first row, so the rows always sum to the allocation's own figures.
+  const doc = stored.parts.map((p) => ({ ...p }));
+  const twin = (b: SkontoPart, index: number): SkontoPart | undefined => {
+    const at = b.account === undefined ? (doc.length === booked.length ? index : -1) : doc.findIndex((d) => d.account?.id === b.account?.id && d.supplyDate === b.supplyDate);
+    return at < 0 ? undefined : doc.splice(at, 1, { ...(doc[at] as SkontoPart), netMinor: 0, taxMinor: 0 })[0];
+  };
+  const insert = ctx.store.db.prepare(
+    `INSERT INTO payment_skonto_part
+       (id, workspace_id, allocation_id, payment_id, target_id, account_id, net_minor, tax_minor, base_net_minor,
+        base_tax_minor, tax_code, supply_date, line_positions, given_reason, journal_line_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const now = ctx.clock.now();
+  const rows = booked.map((b, index) => {
+    const at = input.legs.findIndex((l) => l.skontoPart !== undefined && l.skontoPart.row === input.rowIndex && l.skontoPart.index === index);
+    const d = twin(b, index);
+    return { b, leg: at < 0 ? undefined : input.legs[at], lineId: at < 0 ? null : (input.lineIds[at] ?? null), net: d?.netMinor ?? 0, tax: d?.taxMinor ?? 0 };
+  });
+  const first = rows[0];
+  if (first !== undefined) {
+    first.net += doc.reduce((n, d) => n + d.netMinor, 0);
+    first.tax += doc.reduce((n, d) => n + d.taxMinor, 0);
+  }
+  for (const r of rows) {
+    const accountId = r.b.account?.id ?? r.leg?.accountId;
+    if (accountId === undefined) continue;
+    insert.run(
+      ctx.ids.next('pskp'), ctx.workspaceId, input.allocationId, input.paymentId, row.targetId, accountId, r.net, r.tax, r.b.netMinor,
+      r.b.taxMinor, r.b.taxCode, r.b.supplyDate, JSON.stringify(r.b.positions ?? []), stored.givenReason, r.lineId, now,
+    );
+  }
+  if (stored.givenReason !== null) {
+    ctx.audit.record({ entityKind: 'payment', entityId: input.paymentId, action: 'skonto_account_override', actor: ctx.actor, at: now });
+  }
+}
+
+/** The tax in the currency of the books that an allocation's stored Skonto parts booked; null when it has none (a payment from before). */
+function storedSkontoTaxBase(ctx: WorkspaceContext, allocationId: string | null | undefined): number | null {
+  if (allocationId == null) return null;
+  const row = ctx.store.db
+    .prepare('SELECT COUNT(*) AS n, COALESCE(SUM(base_tax_minor), 0) AS tax FROM payment_skonto_part WHERE workspace_id = ? AND allocation_id = ?')
+    .get(ctx.workspaceId, allocationId) as { n: number; tax: number };
+  return row.n === 0 ? null : row.tax;
 }
 
 /** D249: an entry's line ids in insertion order (A02 inserts the lines in the order they were given). */
@@ -2965,7 +4375,14 @@ function applyDocumentStatuses(ctx: WorkspaceContext, rows: PlannedRow[]): void 
     const doc = readDocRow(ctx, row.targetId);
     if (doc === undefined) continue;
     const settled = settledMinor(ctx, row.targetKind, row.targetId);
-    writeDocumentStatus(ctx, doc, derivedStatus(ctx, row.targetId, settled, doc.total_minor));
+    // K0 critic H1: the guarded write is guarded on the status the PLAN was judged on (`plannedStatus`), never on a
+    // read made inside this same transaction, which could not miss. Re-critic R2-L3: this is a second fence, not a
+    // guard of its own. `assertPlanStillHolds` (through `targetsStillHold`) already refused any moved target before
+    // anything posted, so no test can reach this layer alone; and on its own it would NOT cover a derived status that
+    // equals the current one (a further partial payment on a partly paid invoice someone cancelled meanwhile: the write
+    // is skipped as a no-op). The plan check is the guard; never drop it on the strength of this line.
+    const judged = { id: doc.id, status: row.plannedStatus };
+    writeDocumentStatus(ctx, judged, derivedStatus(ctx, row.targetId, settled, doc.total_minor));
     // D78: an allocation against a CREDIT NOTE (a refund payout) shrinks how much of its invoice
     // that credit still offsets, so the invoice's own derived status is re-run at the same choke
     // point: an invoice settled by payment-plus-credit re-opens the moment its relief is paid out
@@ -3051,6 +4468,8 @@ function echoes(ctx: WorkspaceContext, rows: readonly PlannedRow[]) {
 export interface AllocatePaymentInput {
   paymentId: string;
   allocations: AllocationInput[];
+  /** What the caller showed as open, per named document (`seenOpen.ts`). */
+  seenOpen?: SeenOpen[];
   /** `PAYMENT_INTENTS.allocate`. Required (P9). */
   intent?: string;
   idempotencyKey: string;
@@ -3066,15 +4485,14 @@ export interface AllocatePaymentInput {
  * "reclassification entry only if the initial posting used a suspense split" reduces to no entry at
  * all in this model: nothing was ever parked in a suspense account.
  *
- * The correction path is deliberately the whole payment (`reversePayment`). A14 registers no
- * un-allocate verb, so the design warns before the click rather than after.
+ * A wrong assignment is taken back with `releasePaymentAllocation` (release.ts, US-A14.28).
  */
 export function allocatePayment(ctx: WorkspaceContext, input: AllocatePaymentInput): Result {
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
   const intentErr = requireIntent(input.intent, PAYMENT_INTENTS.allocate);
   if (intentErr) return intentErr;
-  const guard = requireString(input.paymentId, 'paymentId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  const guard = requireString(input.paymentId, 'paymentId') ?? requireString(input.idempotencyKey, 'idempotencyKey') ?? guardSeenOpen(input.seenOpen);
   if (guard) return guard;
 
   const scopedKey = JSON.stringify(['allocate_payment', input.paymentId, input.idempotencyKey]);
@@ -3084,6 +4502,12 @@ export function allocatePayment(ctx: WorkspaceContext, input: AllocatePaymentInp
   const payment = readPaymentRow(ctx, input.paymentId);
   if (payment === undefined) return err('not_found', { paymentId: input.paymentId });
   if (payment.status !== 'posted') return err('already_reversed', { paymentId: input.paymentId });
+
+  const { seenOpen } = input;
+  const misplaced = guardSeenOpen(seenOpen, payment.direction);
+  if (misplaced) return misplaced;
+  const changed = openAmountChanged(ctx, seenOpen);
+  if (changed !== null) return ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'allocate_payment') ?? changed;
 
   const available = onAccountMinorOf(ctx, payment);
   if (available <= 0) return err('nothing_to_allocate', { paymentId: input.paymentId });
@@ -3109,6 +4533,9 @@ export function allocatePayment(ctx: WorkspaceContext, input: AllocatePaymentInp
         hint: 'Allocating a parked credit moves no money; a recovery of a written-off amount is recorded with record_payment.',
       });
     }
+    if (a !== null && typeof a === 'object' && a.vatReported !== undefined) {
+      return err('unsupported', { field: 'allocations', reason: 'write_off_belongs_to_record_payment', hint: 'Allocating a parked credit writes nothing off, so nobody asks how the VAT was reported.' });
+    }
     if (a !== null && typeof a === 'object' && (a.feeMinor ?? 0) > 0) {
       // US-A14.13: Bankspesen are a ledger leg (6940/6900) of the payment that arrived short, and this verb
       // posts nothing: a fee here would close an invoice with a charge the journal never saw.
@@ -3117,6 +4544,9 @@ export function allocatePayment(ctx: WorkspaceContext, input: AllocatePaymentInp
         reason: 'fee_belongs_to_record_payment',
         hint: 'Allocating a parked credit moves no money; a fee the bank deducted is stated when the payment is recorded.',
       });
+    }
+    if (a !== null && typeof a === 'object' && (a.bankChargeMinor ?? 0) > 0) {
+      return err('unsupported', { field: 'allocations', reason: 'fee_belongs_to_record_payment', hint: "Our bank's charge is stated when the payment is recorded (record_payment, bankChargeMinor)." });
     }
   }
 
@@ -3187,6 +4617,8 @@ export function allocatePayment(ctx: WorkspaceContext, input: AllocatePaymentInp
     intent: PAYMENT_INTENTS.record,
     idempotencyKey: input.idempotencyKey,
   };
+  // The rate the payment was booked at, never one looked up again: the store may hold none for its day, or another.
+  if (payment.fx_rate !== null) replan.fxRate = payment.fx_rate;
   if (payment.counterparty_kind !== null) replan.counterpartyKind = payment.counterparty_kind;
   // The replan RESOLVES where a fresh input is refused, and the asymmetry is deliberate. This id is
   // already on a posted, frozen row: refusing it would strand a parked Guthaben whose counterparty was
@@ -3206,6 +4638,11 @@ export function allocatePayment(ctx: WorkspaceContext, input: AllocatePaymentInp
 
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'allocate_payment', () => {
+      // Round 5: the credit and every target's open amount are re-read inside this transaction, so two
+      // allocations of one Guthaben can never together exceed it.
+      assertStillSeen(ctx, seenOpen);
+      const forecast = seenOpen === undefined ? null : afterPayment(ctx, { ...plan, onAccountMinor: 0 }, seenOpen);
+      assertPlanStillHolds(ctx, plan.rows, { paymentId: payment.id, availableMinor: available });
       for (const row of plan.rows) writeAllocationRow(ctx, payment.id, row, payment.journal_entry_id);
       applyDocumentStatuses(ctx, plan.rows);
       // D178 E3 (owner, 21.10.2026): a Guthaben from a bank line whose receipt VAT was booked (setting
@@ -3217,7 +4654,8 @@ export function allocatePayment(ctx: WorkspaceContext, input: AllocatePaymentInp
         ctx.store.db.prepare('SELECT * FROM payment WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, payment.id) as PaymentRow,
       );
       // The cash this application applies; the clearing takes its share on the cumulative figure it records.
-      const cleared = clearAnzahlungVatOnAllocation(ctx, { id: payment.id, amountMinor: payment.amount_minor }, appliedAfter - (payment.amount_minor - available));
+      const appliedBefore = payment.amount_minor - available;
+      const cleared = clearAnzahlungVatOnAllocation(ctx, { id: payment.id, amountMinor: payment.amount_minor }, appliedAfter - appliedBefore, appliedBefore);
       if (cleared !== null) throw new PaymentAbort(cleared);
       ctx.audit.record({
         entityKind: 'payment',
@@ -3234,9 +4672,69 @@ export function allocatePayment(ctx: WorkspaceContext, input: AllocatePaymentInp
         entryId: payment.journal_entry_id,
         onAccountMinor: onAccountMinorOf(ctx, after),
         ...echoes(ctx, plan.rows),
+        ...(seenOpen === undefined || forecast === null ? {} : { after: settledAfter(ctx, forecast, seenOpen) }),
       });
     }),
   );
+}
+
+/** `allocate_payment` as it comes over the wire: the assignment, and beside it the one case past a hold. */
+export type AllocatePaymentCall = AllocatePaymentInput & HoldOverride;
+
+const allocateKeySpent = (ctx: WorkspaceContext, input: AllocatePaymentInput): boolean =>
+  typeof input.paymentId === 'string' &&
+  typeof input.idempotencyKey === 'string' &&
+  ctx.store.recallIdempotent<Result>(ctx.workspaceId, JSON.stringify(['allocate_payment', input.paymentId, input.idempotencyKey]), 'allocate_payment') !== undefined;
+
+/**
+ * The public verb `allocate_payment` (D172, 26.12.2026): `allocatePayment` behind the question of a hold.
+ *
+ * ASSIGNING PARKED MONEY TO A BILL IS A PAYMENT, NOT A SET-OFF. The money left the bank when the Guthaben was booked;
+ * the assignment is the moment that money settles THIS bill, which is exactly what a hold forbids until someone looked.
+ * So it is refused under both values of `bills.hold_stops` (the setting decides only the set-off of a credit note or an
+ * Anzahlung), with `record_payment`'s words, and one case passes with the same override, rights and reason.
+ *
+ * Asked and written in ONE write transaction, as `recordPaymentAsked` does: a hold another connection sets meanwhile
+ * counts, and the record of an override stands or falls with its assignment. A key that already assigned answers from
+ * the store before anything is asked. What assigns beside the verb (the core `allocatePayment`) is not asked.
+ */
+export function allocatePaymentAsked(ctx: WorkspaceContext, call: AllocatePaymentCall): Result {
+  const { overrideHold, overrideHoldReason, ...input } = call;
+  if (!namesVendorBill(input.allocations) && overrideHold === undefined) return allocatePayment(ctx, input);
+  const capable = ctx.capabilities.assert('post');
+  if (!capable.ok) return capable;
+  const intentErr = requireIntent(input.intent, PAYMENT_INTENTS.allocate);
+  if (intentErr) return intentErr;
+  const guard = requireString(input.paymentId, 'paymentId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  if (allocateKeySpent(ctx, input)) return allocatePayment(ctx, input);
+  return runGuarded(() =>
+    ctx.store.tx(() => {
+      if (allocateKeySpent(ctx, input)) return allocatePayment(ctx, input);
+      // A payment this book does not know says so before any bill is looked at.
+      if (readPaymentRow(ctx, input.paymentId) === undefined) return err('not_found', { paymentId: input.paymentId });
+      const asked = holdQuestion(ctx, input, { overrideHold, overrideHoldReason });
+      if ('refusal' in asked) return asked.refusal;
+      const assigned = allocatePayment(ctx, input);
+      if (!assigned.ok) throw new PaymentAbort(assigned);
+      for (const p of asked.passed) recordHoldOverride(ctx, { vendorBillId: p.row.id, paymentId: input.paymentId, hold: p.hold, reason: asked.reason as string });
+      return assigned;
+    }),
+  );
+}
+
+/** What an agent's assignment is told before it becomes a proposal: one on a held bill could never be approved (D172). */
+export function allocationProposalRefusal(ctx: WorkspaceContext, call: AllocatePaymentCall): Result | undefined {
+  const { overrideHold, overrideHoldReason, ...input } = call;
+  if (allocateKeySpent(ctx, input)) return undefined;
+  const asked = holdQuestion(ctx, input, { overrideHold, overrideHoldReason });
+  return 'refusal' in asked ? asked.refusal : undefined;
+}
+
+/** What a waiting proposal of an assignment past a hold warns whoever approves it of, as `paymentProposalWarnings` does. */
+export function allocationProposalWarnings(ctx: WorkspaceContext, call: AllocatePaymentCall): Record<string, unknown>[] {
+  if (call.overrideHold !== true) return [];
+  return heldBillsOf(ctx, call.allocations).map((h) => ({ code: 'pays_despite_hold', vendorBillId: h.row.id, hold: h.hold.code, holdReason: h.hold.reason, reason: saysNoReason(call.overrideHoldReason) ? '' : String(call.overrideHoldReason).trim() }));
 }
 
 // --- reversePayment -------------------------------------------------------------------------------
@@ -3247,6 +4745,15 @@ export interface ReversePaymentInput {
   /** `PAYMENT_INTENTS.reverse`. Required (P9). */
   intent?: string;
   idempotencyKey: string;
+}
+
+/** Whether a payment reimbursed an expense claim or paid an employee an advance on expenses. */
+function paysExpenses(ctx: WorkspaceContext, paymentId: string): boolean {
+  return (
+    ctx.store.db
+      .prepare('SELECT 1 FROM expense_claim WHERE workspace_id = @ws AND payment_id = @id UNION ALL SELECT 1 FROM expense_advance WHERE workspace_id = @ws AND payment_id = @id LIMIT 1')
+      .get({ ws: ctx.workspaceId, id: paymentId }) !== undefined
+  );
 }
 
 /**
@@ -3278,6 +4785,11 @@ export function reversePayment(ctx: WorkspaceContext, input: ReversePaymentInput
     return err('already_reversed', { paymentId: input.paymentId, reversalEntryId: payment.reversal_entry_id });
   }
   if (payment.journal_entry_id === null) return err('not_posted', { paymentId: input.paymentId });
+  // Paying an expense claim or an advance asked for the right that approves expenses, and so does taking it back (`../ledger/undoRights.ts`).
+  if (paysExpenses(ctx, payment.id)) {
+    const approves = ctx.capabilities.assert('spesen.approve');
+    if (!approves.ok) return approves;
+  }
 
   // Integration critic r2 (23.11.2026), an INVARIANT, no setting: a Guthaben whose cash a refund handed back
   // cannot be reversed while that refund stands, or the books would undo the receipt and keep the refund
@@ -3373,16 +4885,37 @@ export function reversePayment(ctx: WorkspaceContext, input: ReversePaymentInput
     });
   }
 
+  // A49 US-A49.6, an INVARIANT like the refund above: a live run was made from what is open on its bills. Reopening a
+  // part of one behind it left a run the bank executes and the books refuse (`skonto_needs_full_settlement`).
+  const inRun = billInLiveRun(ctx, payment.id);
+  if (inRun !== null) return inRun;
+  const needed = neededByPrepayment(ctx, payment.id);
+  if (needed !== null) return needed;
+
   const date = input.date ?? bookToday(ctx);
   const periodOpen = ctx.periods.assertOpen(date);
   if (!periodOpen.ok) return periodOpen;
 
-  const targets = ctx.store.db
-    .prepare('SELECT DISTINCT target_kind, target_id FROM payment_allocation WHERE workspace_id = ? AND payment_id = ?')
-    .all(ctx.workspaceId, input.paymentId) as { target_kind: AllocationTargetKind; target_id: string }[];
-
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'reverse_payment', () => {
+      // Round 5 of the approval race: the status is read AGAIN inside this one IMMEDIATE transaction. A second
+      // connection that reversed the payment after the read above (under its own key) has filed the Storno under
+      // the derived key below, so `reverseOwnedEntry` would REPLAY it as ok and this call would stamp
+      // `reversed_at` again and write a second audit row. It is refused instead, THROWN so nothing is memoised.
+      const fresh = readPaymentRow(ctx, payment.id);
+      if (fresh === undefined) throw new PaymentAbort(err('not_found', { paymentId: payment.id }));
+      if (fresh.status === 'reversed') {
+        throw new PaymentAbort(err('already_reversed', { paymentId: payment.id, reversalEntryId: fresh.reversal_entry_id }));
+      }
+      // Read under the lock: a release or an assignment since then would leave an invoice paid by a payment that is gone.
+      const targets = ctx.store.db
+        .prepare(`SELECT DISTINCT a.target_kind, a.target_id FROM payment_allocation a WHERE a.workspace_id = ? AND a.payment_id = ? AND ${liveAllocation('a')}`)
+        .all(ctx.workspaceId, input.paymentId) as { target_kind: AllocationTargetKind; target_id: string }[];
+      // US-A49.6 again under the lock: another process may have made a run of the bill since.
+      const inRunNow = billInLiveRun(ctx, payment.id);
+      if (inRunNow !== null) throw new PaymentAbort(inRunNow);
+      const neededNow = neededByPrepayment(ctx, payment.id);
+      if (neededNow !== null) throw new PaymentAbort(neededNow);
       // A39 L3 (lean critic C1): a payment's entry belongs to THIS verb (`OWNED_REVERSAL_SOURCES`), so the
       // raw journal Storno refuses `owned_by reverse_payment` and the payment row always moves with it.
       const reversed = reverseOwnedEntry(
@@ -3399,11 +4932,13 @@ export function reversePayment(ctx: WorkspaceContext, input: ReversePaymentInput
 
       // The ONLY update a posted payment ever takes, and the schema's trigger allows exactly this
       // one: the status word plus its reversal stamp. Every money and identity column is frozen.
-      ctx.store.db
+      // Guarded on the status just read, with a row count of 1 (round 5): the flip happens once.
+      const flipped = ctx.store.db
         .prepare(
-          "UPDATE payment SET status = 'reversed', reversal_entry_id = ?, reversed_at = ? WHERE workspace_id = ? AND id = ?",
+          "UPDATE payment SET status = 'reversed', reversal_entry_id = ?, reversed_at = ? WHERE workspace_id = ? AND id = ? AND status = 'posted'",
         )
         .run(reversalId, date, ctx.workspaceId, payment.id);
+      if (flipped.changes !== 1) throw new PaymentAbort(err('already_reversed', { paymentId: payment.id }));
 
       // E02 (D95): a reimbursement payment settled 2260 employee-payable through the payableAccountId
       // override with NO allocation to its claim, so nothing in the allocation-unwind below reopens
@@ -3420,6 +4955,16 @@ export function reversePayment(ctx: WorkspaceContext, input: ReversePaymentInput
           ctx,
           { entryId: clearing, date, idempotencyKey: JSON.stringify(['payment_reversal_anzahlung_vat', payment.id, clearing]) },
           'reverse_payment',
+        );
+        if (!undone.ok) throw new PaymentAbort(undone);
+      }
+      // V12: a reclassified bill took this payment's Skonto with it, in an entry of its own per payment. The mirror above
+      // puts the Skonto back where the payment booked it, so that move goes back with it, or it would stand twice.
+      for (const move of liveSkontoMovesOfPayment(ctx, payment.id)) {
+        const undone = reverseOwnedEntry(
+          ctx,
+          { entryId: move, date, idempotencyKey: JSON.stringify(['payment_reversal_skonto_move', payment.id, move]) },
+          VENDOR_BILL_REVERSAL_OWNER,
         );
         if (!undone.ok) throw new PaymentAbort(undone);
       }
@@ -3454,7 +4999,8 @@ export function reversePayment(ctx: WorkspaceContext, input: ReversePaymentInput
         }
         if (t.target_kind !== 'document') continue;
         const doc = readDocRow(ctx, t.target_id);
-        if (doc === undefined) continue;
+        // US-A14.26: a cancelled document is not re-opened, or what other payments once paid would bring it back as `partially_paid`.
+        if (doc === undefined || doc.status === 'cancelled') continue;
         // Recomputed, not restored: the allocations of a reversed payment simply stop counting.
         const settled = settledMinor(ctx, t.target_kind, t.target_id);
         writeDocumentStatus(ctx, doc, derivedStatus(ctx, t.target_id, settled, doc.total_minor));
@@ -3487,6 +5033,47 @@ export function reversePayment(ctx: WorkspaceContext, input: ReversePaymentInput
   );
 }
 
+/**
+ * A47: a payment stays while an Anzahlung stands on it: its Anzahlungsrechnung was paid back or written off (M6), or its
+ * Skonto lowered the input VAT that a set-off on the bill was measured on (O4).
+ */
+function neededByPrepayment(ctx: WorkspaceContext, paymentId: string): Result | null {
+  const bills = ctx.store.db
+    .prepare(
+      `SELECT a.target_id AS id, SUM(a.amount_minor) AS paid, SUM(COALESCE(a.skonto_vat_minor, 0)) AS skontoVat FROM payment_allocation a
+        WHERE a.workspace_id = ? AND a.payment_id = ? AND a.target_kind = 'vendor_bill' AND ${liveAllocation('a')} GROUP BY a.target_id ORDER BY a.target_id`,
+    )
+    .all(ctx.workspaceId, paymentId) as { id: string; paid: number; skontoVat: number }[];
+  for (const bill of bills) {
+    const held = paymentStillNeeded(ctx, bill.id, bill.paid) ?? (bill.skontoVat === 0 ? null : heldByKeptVat(ctx, bill.id));
+    if (held !== null) return held;
+  }
+  return null;
+}
+
+/** US-A49.6: the refusal to reverse a payment while a bill it settles is in a live payment run, or null. */
+function billInLiveRun(ctx: WorkspaceContext, paymentId: string): Result | null {
+  const bills = ctx.store.db
+    .prepare("SELECT DISTINCT target_id AS id FROM payment_allocation WHERE workspace_id = ? AND payment_id = ? AND target_kind = 'vendor_bill' ORDER BY target_id")
+    .all(ctx.workspaceId, paymentId) as { id: string }[];
+  const inRuns = bills.flatMap(({ id }) => {
+    const batchId = liveRunHoldingBill(ctx, id);
+    return batchId === null ? [] : [{ vendorBillId: id, batchId }];
+  });
+  const first = inRuns[0];
+  if (first === undefined) return null;
+  return err('in_payment_run', {
+    paymentId,
+    ...first,
+    inRuns,
+    hint: LIVE_RUN_HINT,
+    sentence: {
+      en: 'A bill this payment settles is in a payment run. Take it out of the run or discard the run first, then reverse this payment.',
+      'de-CH': 'Eine Rechnung dieser Zahlung liegt in einem Zahlungslauf. Nimm sie zuerst heraus oder verwirf den Lauf, dann storniere diese Zahlung.',
+    },
+  });
+}
+
 // --- Reads ----------------------------------------------------------------------------------------
 
 function readPaymentRow(ctx: WorkspaceContext, id: string): PaymentRow | undefined {
@@ -3496,10 +5083,13 @@ function readPaymentRow(ctx: WorkspaceContext, id: string): PaymentRow | undefin
 }
 
 function mapPayment(ctx: WorkspaceContext, row: PaymentRow) {
-  const allocations = ctx.store.db
-    .prepare('SELECT * FROM payment_allocation WHERE workspace_id = ? AND payment_id = ? ORDER BY rowid')
-    .all(ctx.workspaceId, row.id) as AllocationRow[];
-  const allocatedMinor = allocations.reduce((n, a) => n + a.payment_amount_minor, 0);
+  const stored = ctx.store.db
+    .prepare(`SELECT a.*, ${releasedDaySql('a')} AS released_on FROM payment_allocation a WHERE a.workspace_id = ? AND a.payment_id = ? ORDER BY a.rowid`)
+    .all(ctx.workspaceId, row.id) as (AllocationRow & { released_on: string | null })[];
+  // US-A14.28: what stands, and beside it what was taken off again (who, when, why). A release is never listed as money.
+  const releases = new Map(stored.filter((a) => a.releases_allocation_id !== null).map((a) => [a.releases_allocation_id as string, a]));
+  const allocations = stored.filter((a) => a.releases_allocation_id === null && !releases.has(a.id));
+  const allocatedMinor = allocations.reduce((n, a) => n + (a.released_on === null ? a.payment_amount_minor : 0), 0);
   const bank = ctx.store.db
     .prepare('SELECT number, name FROM account WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, row.bank_account_id) as { number: string; name: string } | undefined;
@@ -3519,6 +5109,7 @@ function mapPayment(ctx: WorkspaceContext, row: PaymentRow) {
     bankAccount: { id: row.bank_account_id, number: bank?.number ?? null, label: bank?.name ?? null },
     counterparty:
       party === null ? null : { kind: row.counterparty_kind, id: party.id, name: party.name },
+    refundReason: row.refund_reason,
     reference:
       row.reference_value === null
         ? null
@@ -3538,9 +5129,16 @@ function mapPayment(ctx: WorkspaceContext, row: PaymentRow) {
     bankLineId: row.status === 'reversed' || row.journal_entry_id === null ? null : claimHolderOf(ctx, row.journal_entry_id),
     allocatedMinor,
     onAccountMinor: row.amount_minor - allocatedMinor,
-    allocations: allocations.map((a) => mapAllocation(ctx, a)),
+    // US-A14.26: `released` = its document was cancelled since; the cash counts in `onAccountMinor` again.
+    allocations: allocations.map((a) => ({ ...mapAllocation(ctx, a), ...(a.released_on !== null ? { released: true } : {}) })),
+    releasedAllocations: stored.flatMap((a) => {
+      const release = releases.get(a.id);
+      if (release === undefined) return [];
+      return [{ ...mapAllocation(ctx, a), releasedAt: release.created_at, releasedBy: release.released_by, releaseReason: release.release_reason }];
+    }),
     createdBy: row.created_by,
     createdAt: row.created_at,
+    duplicateReason: row.duplicate_reason,
   };
 }
 
@@ -3580,6 +5178,7 @@ function mapAllocation(ctx: WorkspaceContext, a: AllocationRow) {
     recognizedAt: a.recognized_at,
     journalEntryId: a.journal_entry_id,
     recoveryMinor: a.recovery_minor ?? 0,
+    ...((a.bank_charge_minor ?? 0) > 0 ? { bankChargeMinor: a.bank_charge_minor } : {}),
     writeOffVat: a.writeoff_vat_mode ?? null,
     writeOffReason: a.writeoff_reason ?? null,
     vatPieces: allocationPieces(ctx, a.id),
@@ -3626,7 +5225,29 @@ export function getPayment(ctx: WorkspaceContext, input: { paymentId: string }):
     .prepare('SELECT * FROM payment WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, input.paymentId) as PaymentRow | undefined;
   if (row === undefined) return err('not_found', { paymentId: input.paymentId });
-  return ok({ payment: mapPayment(ctx, row) });
+  return ok({ payment: withReleaseRules(ctx, row, mapPayment(ctx, row)) });
+}
+
+/** US-A14.28: beside each standing assignment, why it cannot be taken off its invoice (null: it can). Detail only, never the list. */
+function withReleaseRules(ctx: WorkspaceContext, row: PaymentRow, mapped: ReturnType<typeof mapPayment>) {
+  if (row.status !== 'posted') return mapped;
+  const byId = ctx.store.db.prepare('SELECT * FROM payment_allocation WHERE workspace_id = ? AND id = ?');
+  return {
+    ...mapped,
+    allocations: mapped.allocations.map((a) => {
+      const why = releaseRefusal(ctx, row, byId.get(ctx.workspaceId, a.id) as AllocationRow, onAccountMinorOf(ctx, row));
+      return { ...a, notReleasable: why === null ? null : { why, sentence: releaseRefusalSentence(why, mapped.bankLineId !== null) } };
+    }),
+  };
+}
+
+/** The payments among `ids` that `allocate_payment` assigned after they were booked. §H-TENANT on the read. */
+function assignedLater(ctx: WorkspaceContext, ids: readonly string[]): Set<string> {
+  if (ids.length === 0) return new Set();
+  const rows = ctx.store.db
+    .prepare(`SELECT DISTINCT entity_id FROM audit_log WHERE workspace_id = ? AND entity_kind = 'payment' AND action = 'allocate' AND entity_id IN (SELECT value FROM json_each(?))`)
+    .all(ctx.workspaceId, JSON.stringify(ids)) as { entity_id: string }[];
+  return new Set(rows.map((r) => r.entity_id));
 }
 
 /** The ceiling `list_payments` loads to, mirroring A10's D34 posture: load all, flag truncation. */
@@ -3640,6 +5261,8 @@ export function listPayments(
     from?: string;
     to?: string;
     documentId?: string;
+    /** Exactly the payment a `record_payment` with this key booked: the way to learn what a lost answer did. */
+    idempotencyKey?: string;
     savedViewId?: string;
   } = {},
 ): Result {
@@ -3670,9 +5293,15 @@ export function listPayments(
     // §H-TENANT on BOTH sides of the subquery: the allocation rows are workspace-scoped too, so a
     // foreign document id can never widen the outer result.
     clauses.push(
-      'p.id IN (SELECT a.payment_id FROM payment_allocation a WHERE a.workspace_id = ? AND a.target_id = ?)',
+      `p.id IN (SELECT a.payment_id FROM payment_allocation a WHERE a.workspace_id = ? AND a.target_id = ? AND ${liveAllocation('a')})`,
     );
     params.push(ctx.workspaceId, filter.documentId);
+  }
+  if (filter.idempotencyKey !== undefined) {
+    const guard = requireString(filter.idempotencyKey, 'idempotencyKey');
+    if (guard) return guard;
+    clauses.push('p.idempotency_key = ?');
+    params.push(filter.idempotencyKey);
   }
   const rows = ctx.store.db
     .prepare(
@@ -3680,7 +5309,10 @@ export function listPayments(
     )
     .all(...params, PAYMENT_LIST_CEILING + 1) as PaymentRow[];
   const truncated = rows.length > PAYMENT_LIST_CEILING;
-  const payments = (truncated ? rows.slice(0, PAYMENT_LIST_CEILING) : rows).map((r) => mapPayment(ctx, r));
+  // Read for one document only: its page offers to take a payment back, and `reverse_payment` takes the whole booking.
+  // Money parked first and assigned later is not undone that way, so the read says which one that is.
+  const later = filter.documentId === undefined ? new Set<string>() : assignedLater(ctx, rows.map((r) => r.id));
+  const payments = (truncated ? rows.slice(0, PAYMENT_LIST_CEILING) : rows).map((r) => ({ ...mapPayment(ctx, r), ...(later.has(r.id) ? { assignedLater: true } : {}) }));
   return ok({ payments, truncated, total: payments.length, ceiling: PAYMENT_LIST_CEILING });
 }
 

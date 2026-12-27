@@ -36,6 +36,7 @@ import {
   poRfqList,
 } from '../core/procurement/index.js';
 import type { ActionKind } from './actionKind.js';
+import { LINE_BLOCK_OVERRIDE, REQUISITION_CONVERT_LINES, REQUISITION_LINES } from './nested-schemas.js';
 
 export interface RequisitionActionHelpers {
   ctxAction(
@@ -74,7 +75,7 @@ export function requisitionActions(h: RequisitionActionHelpers): readonly Action
     ctxAction(
       'requisition_upsert',
       'write:correctable:internal',
-      'Create or edit a DRAFT requisition (the controlled internal-demand document that opens the procure-to-pay chain). D236: sourceSalesOrderLineId (create only) names the sales-order line whose backorder raised it; one requisition per source line, a second create answers the first. requesterId defaults to the caller; neededBy (ISO date) and urgency (normal | high | critical) are the header; each line carries an optional itemId (else a required description), qtyMilli (> 0, integer milli-units where 1000 = one whole unit), an optional uom, estimatedUnitCostRappen (>= 0), an optional preferredSupplierId, and an optional taxCode (D236: the VAT code its ordered line carries, a purchase code or none; a sales code is tax_code_wrong_direction, an unknown one invalid_reference). The header total is the exact integer sum of the line estimates. Editing is refused once the requisition has left draft (invalid_transition). Posts nothing and emits no outward artifact.',
+      'Create or edit a DRAFT requisition (the controlled internal-demand document that opens the procure-to-pay chain). D236: sourceSalesOrderLineId (create only) names the sales-order line whose backorder raised it; one requisition per source line, a second create answers the first. requesterId defaults to the caller; neededBy (ISO date) and urgency (normal | high | critical) are the header; each line carries an optional itemId (else a required description), qtyMilli (> 0, integer milli-units where 1000 = one whole unit), an optional uom (absent: the item main unit; another one counts with the factor its supplier or the item states, so 2 Karton of 12 are 24 pieces; an edit sends every line again, each stored one with its id from requisition_get: it keeps that id, and the factor it was written with (answered as uomFactor) unless its item, uom or preferredSupplierId changed. id null, or an id that no longer stands in the draft, is a new line, and so is a second line with the same id; when no line has an id member at all, they are matched by description, price and quantity), estimatedUnitCostRappen (>= 0, per uom; 0 is a free sample. Leave it out when nobody said a price: the line then takes price and currency from the supplier offer, else the item cost, else it is not known and reads null, never 0), an optional preferredSupplierId, and an optional taxCode (D236: the VAT code its ordered line carries, a purchase code or none; a sales code is tax_code_wrong_direction, an unknown one invalid_reference). A line is valued at what it will ORDER: 10 pieces from a supplier with a Palette of 144 answer lines[].order { needQty: 10, orderQty: 144, purchaseQty: 1, purchaseUnit, purchaseFactor, valueRappen } and estimatedTotalRappen is the Palette. The header total is the exact integer sum of the line estimates, null while a line has no price. Editing is refused once the requisition has left draft (invalid_transition). Posts nothing and emits no outward artifact.',
       ctxSchema(
         {
           id: STR,
@@ -85,7 +86,7 @@ export function requisitionActions(h: RequisitionActionHelpers): readonly Action
           projectId: STR,
           description: STR,
           currency: STR,
-          lines: ARR,
+          lines: REQUISITION_LINES,
           sourceSalesOrderLineId: STR,
           idempotencyKey: STR,
         },
@@ -96,7 +97,7 @@ export function requisitionActions(h: RequisitionActionHelpers): readonly Action
     ctxAction(
       'requisition_submit',
       'write:correctable:internal',
-      'Submit a draft for approval. The policy evaluator decides the required approvers: an estimate below requisitions.approval_threshold_rappen (default 1 Rappen, so today every positive estimate; 0 = no approval) auto-approves (status approved), otherwise it becomes pending_approval with an open approval task. A line in a fraction of a unit is qty_not_convertible under requisitions.fractional_qty = refuse (default; e12). Submit of an already-pending or terminal document is invalid_transition; a line-less draft is invalid_line.',
+      'Submit a draft for approval. Every line is valued again at what it would order today, then the policy evaluator decides the required approvers: an estimate below requisitions.approval_threshold_rappen (default 1 Rappen, so today every positive estimate; 0 = no approval) auto-approves (status approved), otherwise it becomes pending_approval with an open approval task. A line nobody has a price for always asks for the approval (requisitions.unpriced_approval = always; by_limit counts it as 0). A line in a fraction of a unit is qty_not_convertible under requisitions.fractional_qty = refuse (default; e12). Submit of an already-pending or terminal document is invalid_transition; a line-less draft is invalid_line.',
       ctxSchema({ requisitionId: STR, idempotencyKey: STR }, ['requisitionId', 'idempotencyKey']),
       (ctx, input) => requisitionSubmit(ctx, as(input)),
     ),
@@ -117,16 +118,16 @@ export function requisitionActions(h: RequisitionActionHelpers): readonly Action
     ctxAction(
       'requisition_return',
       'write:correctable:internal',
-      'Return a pending requisition to the requester for revision, with an optional comment (D204). Status returns to draft, open tasks are cancelled, and the requester can edit and re-submit; the prior approval events stay queryable.',
+      'Return a pending requisition to the requester for revision, with an optional comment (D204). Status returns to draft, open tasks are cancelled, and the requester can edit and re-submit; the prior approval events stay queryable. A request already ordered from in part (sent back by requisition_convert_to_po) is has_conversions: approve or reject the rest.',
       ctxSchema({ requisitionId: STR, taskId: STR, reason: STR, idempotencyKey: STR }, ['requisitionId', 'idempotencyKey']),
       (ctx, input) => requisitionReturn(ctx, as(input)),
     ),
     ctxAction(
       'requisition_convert_to_po',
       'write:correctable:outbound',
-      'Convert selected open quantities of an approved (or partially converted) requisition into a D02 purchase order. lines is a list of { lineId, qtyMilli } where each qtyMilli is a positive whole-unit multiple (1000 = one unit) and must not exceed the line open quantity (over_conversion). supplierContactId overrides the lines preferred supplier (required when the selection has none in common). bySupplier (D236 ek-req-split) makes one PO per line preferred supplier in one step (supplierContactId then only covers lines without one; lines omitted = every open line in full). A fractional qtyMilli is qty_not_convertible unless requisitions.fractional_qty = round_up (the PO takes the next whole unit). createAs is draft | sent. Each ordered line carries its requisition line taxCode; taxCodes (D236, { requisitionLineId: code }) sets the code for this conversion only. With neither, the order decides (the item fill, else tax_code_required in a VAT-registered book, naming lineId and lineNo, writing nothing). The requisition becomes partially_converted while any open quantity remains, else converted, with an immutable conversion link back to the PO.',
+      'Convert selected open quantities of an approved (or partially converted) requisition into a D02 purchase order. lines is a list of { lineId, qtyMilli } where each qtyMilli is a positive whole-unit multiple (1000 = one unit) and must not exceed the line open quantity (over_conversion). supplierContactId overrides the lines preferred supplier (required when the selection has none in common). bySupplier (D236 ek-req-split) makes one PO per line preferred supplier in one step (supplierContactId then only covers lines without one; lines omitted = every open line in full). A fractional qtyMilli is qty_not_convertible unless requisitions.fractional_qty = round_up (the PO takes the next whole unit). createAs is draft | sent. Each ordered line carries its requisition line taxCode; taxCodes (D236, { requisitionLineId: code }) sets the code for this conversion only. With neither, the order decides (the item fill, else tax_code_required in a VAT-registered book, naming lineId and lineNo, writing nothing). The requisition becomes partially_converted while any open quantity remains, else converted, with an immutable conversion link back to the PO. An item line counts in main units, so 10 pieces from a supplier with a carton of 12 become 1 carton at the carton price (purchasing.need_rounding: whole_units, or loose for the exact quantity); purchaseOrders[].lines says needQty, orderQty and purchaseQty. The order keeps the currency and the stated price of the requisition. When the order would cost more than was approved and the limit asks for an approval, NOTHING is ordered: the answer is ok with purchaseOrderId null, purchaseOrders empty and returnedForApproval { approvedRappen (null: it was approved without a price), orderRappen, currency }, and the requisition is pending_approval at the new amount; tell the person both amounts. A request the limit approved is held against it again at today\'s rate. With createAs sent an order with a line nobody has a price for stays a draft: purchaseOrders[] says sent false and names the lines in unpricedLines. A line in a unit whose factor nobody states is unit_unknown_to_supplier (lineNo, unit): enter a supplier price or an item unit with that name.',
       ctxSchema(
-        { requisitionId: STR, lines: ARR, supplierContactId: STR, createAs: STR, bySupplier: BOOL, taxCodes: OBJ, idempotencyKey: STR },
+        { requisitionId: STR, lines: REQUISITION_CONVERT_LINES, supplierContactId: STR, createAs: STR, bySupplier: BOOL, taxCodes: OBJ, idempotencyKey: STR },
         ['requisitionId', 'idempotencyKey'],
       ),
       (ctx, input) => requisitionConvertToPo(ctx, as(input)),
@@ -179,14 +180,14 @@ export function requisitionActions(h: RequisitionActionHelpers): readonly Action
     ctxAction(
       'reorder_list',
       'read',
-      'Nachbestellen (D236 ek-need-list): every stock item whose available quantity (on hand plus what is already on order on a draft or sent PO, ek-need-incoming) is below its reorder point, grouped by the supplier a reorder goes to (the newest supplier price, rank 1 once supplier ranks exist), with the suggested whole-unit quantity and the resolved price. Lines with no supplier come apart in unassigned. purchasing.reorder_to_max tops up to the maximum in order multiples; purchasing.reorder_by_location reads a point per location; purchasing.buy_on_order leaves make-to-order items out. Dismissed items are hidden unless includeDismissed. Reads only.',
+      'Nachbestellen (D236 ek-need-list): every stock item whose available quantity (on hand plus what is already on order on a draft or sent PO, ek-need-incoming) is below its reorder point, grouped by the supplier a reorder goes to (the newest supplier price, rank 1 once supplier ranks exist), with the need (suggestedQty) and what is ordered for it (orderQty in main units, orderPurchaseQty of purchaseUnit x purchaseFactor), the price per main unit (unitPriceRappen, exact in unitPriceMicro) and lineValueRappen. What is on order counts in main units; a framework agreement (only its call-offs count) and a direct delivery to a customer do not. totals is one sum per currency; estimatedTotalRappen is null when a group has several, or a line without a price (unpricedLines). Lines with no supplier come apart in unassigned. purchasing.reorder_to_max tops up to the maximum in order multiples; purchasing.reorder_by_location reads a point per location; with items.site_records on, a warehouse with its own reorder point, safety stock, minimum order or preferred supplier (item_site_set) gets its own line (warehouseId, warehouseName, levelQty = what it is filled up to, by purchasing.reorder_safety_stock), an empty value falls back to the item, and all other warehouses stay one line against the reorder point of the item; purchasing.buy_on_order leaves make-to-order items out. Dismissed items are hidden unless includeDismissed. Reads only.',
       ctxSchema({ supplierContactId: STR, includeDismissed: BOOL }),
       (ctx, input) => reorderList(ctx, as(input)),
     ),
     ctxAction(
       'po_draft_from_candidates',
       'write:correctable:internal',
-      'Bestellung anlegen from the reorder list (D236 ek-need-list): one DRAFT purchase order per supplier (and currency) for the reorder lines, prices resolved by D02, never sent. supplierContactId limits it to one supplier group, itemIds to some items, quantities ({ itemId: wholeUnits }) overrides the suggestion. nothing_to_reorder when no line with a supplier remains. A drafted line counts as incoming at once, so the list shrinks and a retry drafts nothing twice.',
+      'Bestellung anlegen from the reorder list (D236 ek-need-list): one DRAFT purchase order per supplier and currency for the reorder lines, and one of its own for each warehouse with its own reorder values, received there, prices resolved by D02, never sent. supplierContactId limits it to one supplier group, itemIds to some items, quantities ({ itemId: wholeUnits }) overrides the need in main units; a supplier who sells per carton is still asked for whole cartons (purchasing.need_rounding); an item that goes into several drafts refuses quantities with invalid_input (several_orders): change the draft instead. lines answers needQty, orderQty and purchaseQty. nothing_to_reorder when no line with a supplier remains. A drafted line counts as incoming at once, so the list shrinks and a retry drafts nothing twice.',
       ctxSchema({ supplierContactId: STR, itemIds: ARR, quantities: OBJ, idempotencyKey: STR }, ['idempotencyKey']),
       (ctx, input) => poDraftFromCandidates(ctx, as(input)),
     ),
@@ -210,7 +211,7 @@ export function requisitionActions(h: RequisitionActionHelpers): readonly Action
     ctxAction(
       'procurement_run_due',
       'write:correctable:internal',
-      'The Einkauf scheduler step (D236), run by the tick as the owner seat: under purchasing.reorder_auto = draft it drafts the reorder list, once per supplier and day, never sending anything (ek-need-auto); under purchasing.backorder_requisition it raises one draft requisition per short confirmed sales-order line, and under purchasing.buy_on_order one per line of an item marked make-to-order, each once per line (ek-use-backorder, ek-need-mto). With every key at its default it writes nothing. SELF-KEYED (no idempotencyKey): a re-run drafts and raises nothing twice.',
+      'The Einkauf scheduler step (D236), run by the tick as the owner seat: under purchasing.reorder_auto = draft it drafts the reorder list, once per supplier and day, never sending anything (ek-need-auto); under purchasing.backorder_requisition it raises one draft requisition per short confirmed sales-order line, and under purchasing.buy_on_order one per line of an item marked make-to-order, each once per line (ek-use-backorder, ek-need-mto), in main units, at the supplier price per main unit and in its currency. With every key at its default it writes nothing. SELF-KEYED (no idempotencyKey): a re-run drafts and raises nothing twice.',
       ctxSchema({}),
       (ctx, input) => procurementRunDue(ctx, as(input)),
     ),
@@ -218,14 +219,14 @@ export function requisitionActions(h: RequisitionActionHelpers): readonly Action
     ctxAction(
       'po_alternative_create',
       'write:correctable:internal',
-      'Ask another supplier for the same lines (D236 ek-rfq-alternatives, under purchasing.alternatives, off by default: alternatives_off). Copies a DRAFT purchase order lines into a new draft for supplierContactId (item lines priced by that supplier own price) and links the two in one comparison group. supplier_already_asked, alternatives_closed once one was ordered. Sends nothing.',
-      ctxSchema({ poId: STR, supplierContactId: STR, idempotencyKey: STR }, ['poId', 'supplierContactId', 'idempotencyKey']),
+      'Ask another supplier for the same lines (D236 ek-rfq-alternatives, under purchasing.alternatives, off by default: alternatives_off). Copies a DRAFT purchase order lines into a new draft for supplierContactId (item lines priced by that supplier own price, the same goods in that supplier own unit: 2 cartons of 12 are 24 pieces) and links the two in one comparison group. It keeps the receiving place, so the purchase block of that warehouse is read again (item_blocked_for_purchase); overrideBlock with overrideReason lifts it for this request, by the rules of items.blocks.override, never what was granted on the first one. supplier_already_asked, alternatives_closed once one was ordered. Sends nothing.',
+      ctxSchema({ poId: STR, supplierContactId: STR, ...LINE_BLOCK_OVERRIDE, idempotencyKey: STR }, ['poId', 'supplierContactId', 'idempotencyKey']),
       (ctx, input) => poAlternativeCreate(ctx, as(input)),
     ),
     ctxAction(
       'po_alternatives_compare',
       'read',
-      'Compare the requests of one group line by line (D236 ek-rfq-compare): every member draft with its supplier and total in CHF base Rappen, and per line (by item, else by text) each offer unit price in CHF base with the cheapest request named. An order with no alternatives answers an empty group.',
+      'Compare the requests of one group line by line (D236 ek-rfq-compare): every member draft with its supplier and total in CHF base Rappen, and per line (by item, else by text) each offer unit price in CHF base per main unit of the item with the cheapest request named. An offer without a price has null amounts and is never the cheapest. An order with no alternatives answers an empty group.',
       ctxSchema({ poId: STR }, ['poId']),
       (ctx, input) => poAlternativesCompare(ctx, as(input)),
     ),

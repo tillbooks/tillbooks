@@ -18,10 +18,11 @@ import assert from 'node:assert/strict';
 
 import { world, importLines, must, refused, rowCounts, balanceOf, issueInvoice, assertClaimInvariantHolds } from './bank-inbox-support.mjs';
 import { bookBankLine, reopenBankLine } from '../../dist/core/banking/index.js';
+import { transitionDocument } from '../../dist/core/sales/index.js';
 import { settingsSet } from '../../dist/core/settings/index.js';
 import { createAccount } from '../../dist/core/accounts/index.js';
 import { allocatePayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
-import { computeVatReturn } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { reverseOwnedEntry } from '../../dist/core/ledger/reverseEntry.js';
 import { makeContext } from '../../dist/core/context.js';
 import { ok, err } from '../../dist/core/result.js';
@@ -278,3 +279,120 @@ function decisionWhoWhen(t, bankTxnId) {
     .prepare('SELECT created_by AS actor, created_at AS at FROM bank_line_decision WHERE workspace_id = ? AND bank_txn_id = ? AND superseded_at IS NULL ORDER BY rowid DESC LIMIT 1')
     .get(t.workspaceId, bankTxnId);
 }
+
+/** US-A14.26: 1'081.00 received with its VAT, 432.40 of it on an invoice that is then cancelled. */
+function afterCancel(refunds, { keepFirst = false, reopened = false, refundBefore = false, setting } = {}) {
+  const { t, line } = receipt();
+  const { paymentId } = must(bookBankLine(t.ctx, { bankTxnId: line, target: { kind: 'contact', contactId: t.customerId }, idempotencyKey: 'b' }), 'receipt');
+  const q4 = t.at('2026-10-05T09:00:00.000Z');
+  const use = (key, netMinor, amountMinor) => {
+    const inv = issueInvoice(q4, { contactId: t.customerId, netMinor, key });
+    must(allocatePayment(q4, { paymentId, allocations: [{ documentId: inv.id, amountMinor }], intent: PAYMENT_INTENTS.allocate, idempotencyKey: `a-${key}` }), key);
+    return inv.id;
+  };
+  const target = { kind: 'contact', contactId: t.customerId };
+  if (keepFirst) {
+    // 432.40 go back first, and their VAT stays declared on purpose.
+    const line0 = importLines(t, { statementId: 'e3v-k', from: '2026-10-01', to: '2026-10-05', entries: [{ ref: 'KEEP', amountMinor: 43240, cd: 'DBIT', date: '2026-10-04', name: 'Muster AG' }] }).lines['KEEP'];
+    must(bookBankLine(q4, { bankTxnId: line0, target: { ...target, refundVat: 'keep' }, idempotencyKey: 'keep' }), 'keep');
+    if (reopened) must(reopenBankLine(q4, { bankTxnId: line0, reason: 'falsch', idempotencyKey: 'keep-r' }), 'reopen');
+  }
+  if (setting !== undefined) must(settingsSet(t.ctx, { key: 'bank.anzahlung_vat_refund', value: setting, reason: 'Test', idempotencyKey: 'refund-setting' }), 'setting');
+  const lines = importLines(t, { statementId: 'e3v-c', from: '2026-10-01', to: '2026-10-31', entries: refunds.map((amountMinor, i) => ({ ref: `RF${i}`, amountMinor, cd: 'DBIT', date: `2026-10-1${i}`, name: 'Muster AG' })) }).lines;
+  const refund = (i) => must(bookBankLine(q4, { bankTxnId: lines[`RF${i}`], target, idempotencyKey: `rf${i}` }), `refund ${i}`);
+  if (refundBefore) refunds.forEach((_, n) => refund(n));
+  must(transitionDocument(q4, { documentId: use('gone', 50000, 43240), to: 'cancelled', idempotencyKey: 'cancel' }), 'cancel');
+  return { t, use, refund, waiting: () => balanceOf(t.store, t.workspaceId, '1300') };
+}
+
+test('US-A14.26: a refund takes the money of the cancelled invoice first, and the VAT of what stays with us stays declared', () => {
+  const { t, refund, waiting } = afterCancel([43240, 10810, 54050]);
+  assert.equal(waiting(), 8100 - 3240);
+  assert.ok(!refund(0).warnings.includes('anzahlung_vat_refund_corrected'), 'its VAT went with the invoice');
+  assert.equal(waiting(), 4860, '648.60 are still with us, and so is their VAT');
+  assert.deepEqual(z303(t, '2026-07-01', '2026-12-31'), { base: 60000, tax: 4860, reconciled: true });
+  assert.ok(refund(1).warnings.includes('anzahlung_vat_refund_corrected'));
+  assert.equal(waiting(), 4860 - 810);
+  refund(2);
+  assert.equal(waiting(), 0);
+  assert.equal(balanceOf(t.store, t.workspaceId, '2200'), 0);
+});
+
+test('US-A14.26: a refund over both takes the VAT of its second part only; money used again is not refundable twice', () => {
+  const over = afterCancel([54050]);
+  over.refund(0);
+  assert.equal(over.waiting(), 4860 - 810);
+
+  // The 432.40 pay another invoice; the 648.60 left go back, with their VAT.
+  const again = afterCancel([64860]);
+  again.use('next', 40000, 43240);
+  assert.equal(again.waiting(), 4860);
+  again.refund(0);
+  assert.equal(again.waiting(), 0);
+  assert.equal(balanceOf(again.t.store, again.t.workspaceId, '2200'), -3240, 'the one invoice');
+});
+
+test('US-A14.26: the VAT a refund kept on purpose stays declared when the money of a cancelled invoice is used again', () => {
+  const half = { base: 100000 - 40000, tax: 8100 - 3240, reconciled: true };
+  // Used on the next invoice, then the rest on a third one: only the kept 32.40 wait on 1300, as without the cancel.
+  const w = afterCancel([], { keepFirst: true });
+  assert.equal(w.waiting(), 4860);
+  w.use('next', 50000, 43240);
+  assert.equal(w.waiting(), 4860, 'its VAT went with the cancelled invoice');
+  w.use('last', 50000, 21620);
+  assert.equal(w.waiting(), 3240);
+
+  // Paid back instead, whatever the setting asks: there is no VAT in this money to decide on.
+  for (const setting of ['reverse', 'refuse', 'warn']) {
+    const r = afterCancel([43240], { keepFirst: true, setting });
+    assert.deepEqual(r.refund(0).warnings.filter((x) => x.startsWith('anzahlung_vat_refund')), [], setting);
+    assert.equal(r.waiting(), 4860, setting);
+    assert.deepEqual(z303(r.t, '2026-07-01', '2026-12-31'), half, setting);
+  }
+});
+
+test('US-A14.26: a kept refund that is opened again keeps nothing any more', () => {
+  const w = afterCancel([54050], { keepFirst: true, reopened: true });
+  assert.equal(w.waiting(), 4860);
+  w.refund(0);
+  assert.equal(w.waiting(), 4860 - 810, 'the 108.10 over the freed money give their VAT back');
+});
+
+test('US-A14.26: a refund booked before the kept part was on record reads the same from what it corrected', () => {
+  const old = (w) => {
+    w.t.store.db.exec('DROP TRIGGER payment_refund_netting_no_update');
+    w.t.store.db.prepare('UPDATE payment_refund_netting SET vat_kept_minor = NULL WHERE workspace_id = ?').run(w.t.workspaceId);
+  };
+  const kept = afterCancel([], { keepFirst: true });
+  old(kept);
+  kept.use('next', 50000, 43240);
+  assert.equal(kept.waiting(), 4860);
+
+  // 648.60 back: 432.40 of the cancelled invoice and 216.20 corrected. All that is left carries its VAT.
+  const corrected = afterCancel([64860]);
+  corrected.refund(0);
+  assert.equal(corrected.waiting(), 3240);
+  old(corrected);
+  corrected.use('next', 50000, 43240);
+  assert.equal(corrected.waiting(), 0);
+});
+
+test('US-A14.26: a kept refund records only the part that carried VAT, and older refunds are read one by one', () => {
+  // The freed 432.40 leave first without VAT, so of 540.50 back with the VAT kept only 108.10 kept any.
+  const w = afterCancel([54050]);
+  must(settingsSet(w.t.ctx, { key: 'bank.anzahlung_vat_refund', value: 'warn', reason: 'Test', idempotencyKey: 'warn' }), 'setting');
+  assert.ok(w.refund(0).warnings.includes('anzahlung_vat_refund_uncorrected'));
+  assert.deepEqual(w.t.store.db.prepare('SELECT vat_kept_minor AS kept FROM payment_refund_netting WHERE workspace_id = ?').all(w.t.workspaceId).map((r) => r.kept), [10810]);
+  w.use('next', 60000, 54050);
+  assert.equal(w.waiting(), 810, 'the kept part alone waits');
+
+  // One prepayment, two refunds from before: 432.40 kept, 108.10 corrected. Neither answers for the other.
+  const old = afterCancel([10810], { keepFirst: true, refundBefore: true });
+  old.t.store.db.exec('DROP TRIGGER payment_refund_netting_no_update');
+  old.t.store.db.prepare('UPDATE payment_refund_netting SET vat_kept_minor = NULL WHERE workspace_id = ?').run(old.t.workspaceId);
+  assert.equal(old.waiting(), 8100 - 810 - 3240);
+  old.use('next', 50000, 43240);
+  assert.equal(old.waiting(), 8100 - 810 - 3240, 'the freed money, its VAT cleared already');
+  old.use('last', 50000, 10810);
+  assert.equal(old.waiting(), 3240, 'the kept VAT');
+});

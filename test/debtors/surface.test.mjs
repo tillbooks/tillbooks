@@ -17,13 +17,14 @@ import { callTool } from '../../dist/api/mcp.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
-/** The five tools A16 registers (§7 §H-ENUM), with the read/write split the spec fixes. */
+/** The six tools A16 registers (§7 §H-ENUM), with the read/write split the spec fixes. */
 const A16_TOOLS = [
   ['list_open_items', 'read'],
   ['customer_balance', 'read'],
   ['aging_report', 'read'],
   ['get_aging_bucket_config', 'read'],
   ['set_aging_bucket_config', 'write'],
+  ['open_items_followup', 'write'],
 ];
 
 function viaMcp(deps, name, input) {
@@ -43,12 +44,12 @@ test('A16 §5: every verb is in the registry, with the read/write kind the spec 
   assert.equal(new Set(ACTIONS.map((a) => a.name)).size, ACTIONS.length, 'no duplicate tool name');
 });
 
-test('A16 §5: only set_aging_bucket_config can write; the other four are read models (P5)', () => {
+test('A16 §5: the aging boundaries and the note are its only writes; the other four are read models (P5)', () => {
   const writes = A16_TOOLS.filter(([name]) => getAction(name).kind === 'write');
   assert.deepEqual(
     writes.map(([n]) => n),
-    ['set_aging_bucket_config'],
-    'A16 posts nothing and settles nothing: the aging boundaries are its only write',
+    ['set_aging_bucket_config', 'open_items_followup'],
+    'A16 posts nothing and settles nothing: it writes the aging boundaries and the note on a customer (a task)',
   );
 });
 
@@ -57,6 +58,9 @@ test('A16 §5: the MCP tool and its REST twin return the identical Result on an 
   const rest = freshDeps();
   const { workspaceId } = mintWorkspace(mcp);
   mintWorkspace(rest);
+  const customer = { workspaceId, partyRole: 'customer', name: 'Muster AG', idempotencyKey: 'c' };
+  const customerId = viaMcp(mcp, 'create_contact', customer).contact.id;
+  assert.equal(handleRest('create_contact', customer, rest).body.contact.id, customerId);
 
   for (const [name] of A16_TOOLS) {
     const input =
@@ -64,7 +68,9 @@ test('A16 §5: the MCP tool and its REST twin return the identical Result on an 
         ? { workspaceId, customerId: 'contact_none' }
         : name === 'set_aging_bucket_config'
           ? { workspaceId, boundariesDays: [14, 28], idempotencyKey: 'parity' }
-          : { workspaceId };
+          : name === 'open_items_followup'
+            ? { workspaceId, customerId, note: 'Ruft im Januar zurück', followUpOn: '2026-08-14', idempotencyKey: 'parity-note' }
+            : { workspaceId };
     const m = viaMcp(mcp, name, input);
     const r = handleRest(name, input, rest);
     assert.equal(r.status, 200, `${name} must be reachable over REST: ${JSON.stringify(r.body)}`);

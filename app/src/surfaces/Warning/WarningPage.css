@@ -1,0 +1,48 @@
+/* O01 §2d: the warning on a page of its own (the owner's pick of 26.12.2026, «Eigene Seite»). Two columns of cards in
+   the shipped card look: what is wrong and what it touches on the left, what to do and «Mehr dazu» on the right. */
+.warn-page {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--t-space-2);
+  align-items: start;
+  max-width: 1180px;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+}
+
+.warn-page-c1 {
+  grid-column: 1;
+}
+
+.warn-page-c2 {
+  display: grid;
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  gap: var(--t-space-2);
+}
+
+.warn-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px var(--t-space-2);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+/* «Mehr dazu» is the card's only row: no line over it. */
+.warn-card > .warn-more:first-child {
+  border-top: 0;
+}
+
+@media (max-width: 767px) {
+  .warn-page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .warn-page-c2 {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}

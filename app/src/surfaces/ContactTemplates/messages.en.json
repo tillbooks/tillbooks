@@ -1,0 +1,22 @@
+{
+  "nav": {
+    "contactTemplates": "Templates for customers"
+  },
+  "contactTemplates": {
+    "new": "New template",
+    "currency": "Currency",
+    "default": "Standard",
+    "isDefault": "{name} is the standard",
+    "empty": "No templates yet",
+    "noWorkspace": "Choose a workspace.",
+    "unread": "The templates could not be read."
+  },
+  "help": {
+    "ContactTemplates": {
+      "title": "Templates for customers",
+      "body": "A template holds the usual values of a new customer: kind, currency, payment terms, language and segments. You choose it in the form for a new contact, and TILL fills in the fields.\n\nThe values are copied, not linked: when you change the template later, existing customers stay as they are. A template set as standard applies to every new customer until you choose another one in the form.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

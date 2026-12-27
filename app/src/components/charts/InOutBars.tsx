@@ -5,7 +5,7 @@
  * hover read), the legend names both series with their totals, and the table twin every value.
  */
 import { formatMoney } from '../../i18n';
-import { ChartFigure } from './ChartFigure';
+import { ChartFigure, usePlotHeight } from './ChartFigure';
 import { linear, niceCeil } from './scale';
 
 export interface InOutPoint {
@@ -26,7 +26,7 @@ export interface InOutBarsProps {
 }
 
 const W = 640;
-const H = 180;
+const BASE = 180;
 const TOP = 8;
 
 /** A bar whose top corners are rounded and whose foot sits square on the baseline. */
@@ -38,6 +38,7 @@ function barPath(x: number, y: number, w: number, base: number): string {
 }
 
 export function InOutBars({ points, currency, summary, labels }: InOutBarsProps) {
+  const { height: H, fit } = usePlotHeight(W, BASE);
   const max = niceCeil(Math.max(0, ...points.map((p) => Math.max(p.inMinor, p.outMinor))));
   const y = linear(0, max, H, TOP);
   const slot = W / Math.max(1, points.length);
@@ -47,6 +48,7 @@ export function InOutBars({ points, currency, summary, labels }: InOutBarsProps)
 
   return (
     <ChartFigure
+      fit={fit}
       width={W}
       height={H}
       summary={summary}

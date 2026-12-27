@@ -117,8 +117,8 @@ describe('Serien, W5: "Perioden im Voraus" (US-A12.38, recurring.prebill)', () =
   it('is hidden while the setting is off (the default)', async () => {
     const user = userEvent.setup();
     renderIt(base({ settings_get: prebillSetting('off') }));
-    await user.click((await screen.findAllByRole('button', { name: /Aktionen für/ }))[0] as HTMLElement);
-    await user.click(screen.getByRole('menuitem', { name: R.action.edit }));
+    await user.click((await screen.findAllByRole('button', { name: /: Aufklappen$/ }))[0] as HTMLElement);
+    await user.click(await screen.findByRole('button', { name: R.action.edit }));
     await screen.findByRole('button', { name: R.form.save });
     expect(screen.queryByLabelText(R.form.prebillPeriods)).toBeNull();
   });
@@ -132,8 +132,8 @@ describe('Serien, W5: "Perioden im Voraus" (US-A12.38, recurring.prebill)', () =
         update_recurring_schedule: (input) => (sent.push(input), ok({ schedule: SCHEDULE('rsched_1', 'Gartenpflege', { prebillPeriods: 3 }) })),
       }),
     );
-    await user.click((await screen.findAllByRole('button', { name: /Aktionen für/ }))[0] as HTMLElement);
-    await user.click(screen.getByRole('menuitem', { name: R.action.edit }));
+    await user.click((await screen.findAllByRole('button', { name: /: Aufklappen$/ }))[0] as HTMLElement);
+    await user.click(await screen.findByRole('button', { name: R.action.edit }));
     const field = await screen.findByLabelText(R.form.prebillPeriods);
     await user.clear(field);
     await user.type(field, '3');

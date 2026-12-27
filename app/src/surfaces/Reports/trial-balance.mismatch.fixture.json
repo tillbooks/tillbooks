@@ -230,6 +230,7 @@
         "1100",
         "1500"
       ],
+      "openingMinor": 3700000,
       "debitMinor": 1744900,
       "creditMinor": 975000,
       "closingMinor": 4469900
@@ -248,6 +249,7 @@
         "2400",
         "2800"
       ],
+      "openingMinor": -3700000,
       "debitMinor": 15000,
       "creditMinor": 121500,
       "closingMinor": -3806500
@@ -265,6 +267,7 @@
         "3400",
         "3800"
       ],
+      "openingMinor": 0,
       "debitMinor": 30000,
       "creditMinor": 1500000,
       "closingMinor": -1470000
@@ -280,6 +283,7 @@
       "accounts": [
         "4900"
       ],
+      "openingMinor": 0,
       "debitMinor": 0,
       "creditMinor": 15000,
       "closingMinor": -15000
@@ -295,6 +299,7 @@
       "accounts": [
         "5000"
       ],
+      "openingMinor": 0,
       "debitMinor": 600000,
       "creditMinor": 0,
       "closingMinor": 600000
@@ -312,6 +317,7 @@
         "6800",
         "6900"
       ],
+      "openingMinor": 0,
       "debitMinor": 345000,
       "creditMinor": 0,
       "closingMinor": 345000

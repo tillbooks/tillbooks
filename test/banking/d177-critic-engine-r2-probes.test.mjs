@@ -32,6 +32,7 @@ import { postEntry } from '../../dist/core/ledger/index.js';
 import { world, importLines, must, refused, postedBill, issueInvoice } from './bank-inbox-support.mjs';
 import { assertClaimInvariantHolds } from './bank-inbox-support.mjs';
 import { chainedOpening } from './e2-adapt.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 afterEach(assertClaimInvariantHolds);
 
@@ -73,7 +74,7 @@ function billWorld() {
 
 test('[PROBE R2] a successful settlement dry run through the wired verb (real audit port) leaves every table byte-identical, other seats\' drafts pending and the audit chain verifiable', () => {
   const { t, bill, l } = billWorld();
-  t.store.db.prepare("INSERT INTO user (actor_id, kind, display_name, created_at) VALUES ('agent-zwei', 'agent', 'Zweiter Agent', '2026-07-01T00:00:00.000Z')").run();
+  fixtureDb(t.store).prepare("INSERT INTO user (actor_id, kind, display_name, created_at) VALUES ('agent-zwei', 'agent', 'Zweiter Agent', '2026-07-01T00:00:00.000Z')").run();
   // Another seat's pending Vorschlag for the line: a decision would resolve it (an UPDATE, invisible to row counts).
   const other = must(governed(t, 'ignore_bank_line', { bankTxnId: l.PAY, reason: 'duplicate', idempotencyKey: 'r2-other' }, 'agent-zwei'));
   const before = fingerprint(t);

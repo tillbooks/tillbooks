@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import Database from 'better-sqlite3';
+import { registerAccessGate } from '../../dist/core/access/accessGate.js';
 
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { postEntry } from '../../dist/core/ledger/index.js';
@@ -56,6 +57,7 @@ function measure(n) {
     // Back to what a generation-16 build left (the author's recipe): no number table, no guards, no counter,
     // and no Belegnummer setting (an older build could not have stored one).
     const raw = new Database(file);
+    registerAccessGate(raw); // a raw connection to a store file: the access triggers call it
     for (const t of raw.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND (tbl_name = 'journal_entry_number' OR name LIKE 'journal_number_seq%')").all()) {
       raw.exec(`DROP TRIGGER "${t.name}"`);
     }

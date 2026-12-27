@@ -29,6 +29,7 @@ import { Tooltip } from '../Tooltip';
 import { SortDownGlyph, SortUpGlyph, StatusWarnGlyph } from '../icons';
 import type { HeaderColumn, HeaderFilterView, HeaderSortDir } from './useHeaderFilter';
 import './HeaderFilter.css';
+import { PageExplain } from '../PageExplain';
 
 type T = ReturnType<typeof useT>;
 
@@ -36,24 +37,33 @@ function sortWords(t: T, label: string, next: HeaderSortDir | null): string {
   return t(next === 'asc' ? 'headerFilter.nextAsc' : next === 'desc' ? 'headerFilter.nextDesc' : 'headerFilter.nextOff', { column: label });
 }
 
+/** The name of a head that does not sort. */
+function HeadName<R>({ column }: { column: HeaderColumn<R> }) {
+  const name = <span className="hf-label" tabIndex={column.tip === undefined ? undefined : 0}>{column.label}</span>;
+  return column.tip === undefined ? name : <Tooltip content={column.tip} placement="bottom">{name}</Tooltip>;
+}
+
 /** The column's name as its sort button, the arrow when the list is sorted by it. */
-export function SortButton<R>({ view, column }: { view: HeaderFilterView<R>; column: HeaderColumn<R> }) {
+export function SortButton<R>({ view, column, unit }: { view: HeaderFilterView<R>; column: HeaderColumn<R>; /** The currency every figure is in, beside the name. */ unit?: string }) {
   const t = useT();
   const s = view.state.sort;
   const dir = s !== null && s.key === column.key ? s.dir : null;
   const quiet = s === null && view.defaultSort !== null && view.defaultSort.key === column.key ? view.defaultSort.dir : null;
   const shown = dir ?? quiet;
-  const tip = sortWords(t, column.label, view.nextSort(column.key));
+  const next = sortWords(t, column.label, view.nextSort(column.key));
+  const tip = column.tip === undefined ? next : `${column.tip}. ${next}`;
+  const name = unit === undefined ? column.label : `${column.label} ${unit}`;
   return (
     <Tooltip content={tip} placement="bottom">
       <button
         type="button"
         className={`hf-sort${dir !== null ? ' hf-sort--on' : ''}`}
-        aria-label={dir === null ? column.label : `${column.label}, ${t(dir === 'asc' ? 'headerFilter.sortedAsc' : 'headerFilter.sortedDesc')}`}
+        aria-label={dir === null ? name : `${name}, ${t(dir === 'asc' ? 'headerFilter.sortedAsc' : 'headerFilter.sortedDesc')}`}
         data-sort={dir ?? undefined}
         onClick={() => view.cycleSort(column.key)}
       >
         <span className="hf-sort__label">{column.label}</span>
+        {unit !== undefined && <span className="hf-unit">{unit}</span>}
         {/* The arrow keeps its room while the column is unsorted, so a sort never moves the columns. */}
         <span className={`hf-sort__arrow${dir === null && quiet !== null ? ' hf-sort__arrow--quiet' : ''}`} aria-hidden="true">
           {shown === 'asc' && <SortUpGlyph size={16} />}
@@ -69,7 +79,8 @@ export function FilterMenuBody<R>({ view, column, onDone, autoFocus = true }: { 
   const t = useT();
   const s = view.state.sort;
   const dir = s !== null && s.key === column.key ? s.dir : null;
-  const src = view.filterOf(column.key);
+  const chosen = column.chosenText?.(view.filterOf(column.key)) ?? null;
+  const src = chosen === null ? view.filterOf(column.key) : '';
   const q = view.queryOf(column.key);
   const inputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
@@ -134,14 +145,15 @@ const QUICK: readonly (readonly [string, string])[] = [
 function QuickList<R>({ view, column }: { view: HeaderFilterView<R>; column: HeaderColumn<R> }) {
   const t = useT();
   const cur = view.filterOf(column.key).trim();
+  const list = column.quick ?? QUICK.map(([term, key]) => [term, t(key)] as const);
   return (
     <div className="hf-values">
-      {QUICK.map(([term, words]) => {
+      {list.map(([term, words]) => {
         const n = view.countWith(column.key, term);
         return (
           <button key={term} type="button" className={`hf-value${n === 0 ? ' hf-value--zero' : ''}`} aria-pressed={cur === term} onClick={() => view.setFilter(column.key, cur === term ? '' : term)}>
             <span className="hf-value__text">
-              {t(words)} <code className="hf-sign">{term}</code>
+              {words} <code className="hf-sign">{term}</code>
             </span>
             {n !== null && <span className="hf-value__count t-num">{n}</span>}
           </button>
@@ -199,7 +211,9 @@ function Popover({ anchor, align, onClose, label, size = 'menu', children }: { a
       if (rect === undefined) return;
       // The panel's own width, measured: it opens under its anchor's start (or end) and never past the window.
       const width = panelRef.current?.offsetWidth ?? 0;
-      const room = window.innerWidth - 8;
+      // In a window of its own (a dialog) it stays inside that window's edge.
+      const inside = anchor?.closest('[aria-modal="true"]')?.getBoundingClientRect();
+      const room = Math.min(window.innerWidth, inside === undefined || inside.width === 0 ? Infinity : inside.right) - 8;
       const wanted = align === 'end' ? rect.right - width : rect.left;
       const left = Math.max(8, Math.min(wanted, room - width));
       setPlace({ position: 'fixed', top: rect.bottom + 4, left, right: 'auto' });
@@ -242,29 +256,32 @@ function Popover({ anchor, align, onClose, label, size = 'menu', children }: { a
 }
 
 /** One column's head: the name that sorts, the funnel that opens the menu, the active filter with its cross. */
-export function HeadCell<R>({ view, column, className }: { view: HeaderFilterView<R>; column: HeaderColumn<R>; className?: string }) {
+export function HeadCell<R>({ view, column, className, unit }: { view: HeaderFilterView<R>; column: HeaderColumn<R>; className?: string; /** The currency every figure is in. */ unit?: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const cellRef = useRef<HTMLSpanElement | null>(null);
   const funnelRef = useRef<HTMLSpanElement | null>(null);
   const src = view.filterOf(column.key);
   const q = view.queryOf(column.key);
-  const active = src.trim() !== '';
+  const filterable = column.filterable !== false && !view.sortOnly;
+  // A remembered filter that is not in force here shows no sign.
+  const active = filterable && src.trim() !== '';
+  const shownFilter = column.chosenText?.(src) ?? src;
   const close = useCallback((refocus: boolean) => {
     setOpen(false);
     if (refocus) funnelRef.current?.querySelector('button')?.focus();
   }, []);
   const label = t('headerFilter.filter', { column: column.label });
-  const filterable = column.filterable !== false && !view.sortOnly;
   return (
     <span ref={cellRef} className={['hf-cell', column.align === 'end' ? 'hf-cell--end' : '', className ?? column.className ?? ''].filter(Boolean).join(' ')} data-col={column.key} data-kind={column.kind}>
-        {column.sortable === false ? <span className="hf-label">{column.label}</span> : <SortButton view={view} column={column} />}
+        {column.sortable === false ? <HeadName column={column} /> : <SortButton view={view} column={column} unit={unit} />}
+        {column.sortable === false && unit !== undefined && <span className="hf-unit">{unit}</span>}
         {filterable && <span className="hf-funnel" ref={funnelRef}>
           <IconButton
             icon="filter"
             small
             name={label}
-            context={active ? src : ''}
+            context={active ? shownFilter : ''}
             className={active ? 'hf-funnel--on' : undefined}
             aria-expanded={open}
             aria-haspopup="true"
@@ -274,8 +291,8 @@ export function HeadCell<R>({ view, column, className }: { view: HeaderFilterVie
       {/* The filter in the same row: it takes the room the cell has and never widens the column (`contain`). */}
       {active && (
         <span className={`hf-active${q.bad.length > 0 ? ' hf-active--bad' : ''}`}>
-          <span className="hf-active__text" title={src}>
-            {src}
+          <span className="hf-active__text" title={shownFilter}>
+            {shownFilter}
           </span>
           <IconButton icon="close" small name={t('headerFilter.clear', { column: column.label })} context="" onClick={() => view.setFilter(column.key, '')} />
         </span>
@@ -388,7 +405,7 @@ export function MoreFilters({ more }: { more: readonly MoreFilter[] }) {
 }
 
 /** Beside the heads: the terms not understood, clear-all (then its undo) and the sign list. */
-export function HeadTools<R>({ view, className, hiddenSelected = 0, more = [], reserve = false }: { view: HeaderFilterView<R>; className?: string; hiddenSelected?: number; more?: readonly MoreFilter[]; reserve?: boolean }) {
+export function HeadTools<R>({ view, className, hiddenSelected = 0, more = [], reserve = false, one = false, signs = true }: { view: HeaderFilterView<R>; className?: string; hiddenSelected?: number; more?: readonly MoreFilter[]; reserve?: boolean; /** One place for all: the way back while there is one, else the signs. A list whose last cell holds nothing else keeps no empty strip. */ one?: boolean; /** Off where the page says the signs elsewhere: a narrow list keeps the room. */ signs?: boolean }) {
   const t = useT();
   const [legend, setLegend] = useState(false);
   const signsRef = useRef<HTMLSpanElement | null>(null);
@@ -413,9 +430,16 @@ export function HeadTools<R>({ view, className, hiddenSelected = 0, more = [], r
           place while no filter is set, so setting one never pushes the tools over the Betrag funnel. */}
       {reserve && view.activeCount === 0 && view.undoClear === null && <span className="hf-slot" aria-hidden="true" />}
       <MoreFilters more={more} />
-      <span ref={signsRef}>
-        <IconButton icon="info" small name={t('headerFilter.signs')} context="" aria-expanded={legend} aria-haspopup="true" onClick={() => setLegend((o) => !o)} />
-      </span>
+      {signs && (!one || (view.activeCount === 0 && view.undoClear === null)) && (
+        <PageExplain
+          of={view.signed ? 'filterSignsSigned' : 'filterSigns'}
+          draw={() => (
+            <span ref={signsRef}>
+              <IconButton icon="info" small name={t('headerFilter.signs')} context="" aria-expanded={legend} aria-haspopup="true" onClick={() => setLegend((o) => !o)} />
+            </span>
+          )}
+        />
+      )}
       {legend && (
         <Popover anchor={signsRef.current} align="end" onClose={closeLegend} label={t('headerFilter.signs')} size="fit">
           <SignLegend signed={view.signed} />
@@ -437,7 +461,7 @@ function PhoneChip<R>({ view, column, onOpen }: { view: HeaderFilterView<R>; col
   return (
     <span className={`hf-chip${src !== '' ? ' hf-chip--on' : ''}`} data-col={column.key}>
       {column.sortable === false ? <span className="hf-label">{column.label}</span> : <SortButton view={view} column={column} />}
-      {src !== '' && <span className="hf-chip__text">{src}</span>}
+      {src !== '' && <span className="hf-chip__text">{column.chosenText?.(src) ?? src}</span>}
       {column.filterable !== false && !view.sortOnly && (
         <IconButton icon="filter" small name={t('headerFilter.filter', { column: column.label })} context="" className={src !== '' ? 'hf-funnel--on' : undefined} onClick={() => onOpen(column.key)} />
       )}
@@ -506,7 +530,8 @@ export function HeaderFilterButton<R>({ view, more = [] }: { view: HeaderFilterV
 export function HeaderStrip<R>({ view, hiddenSelected = 0, more = [] }: { view: HeaderFilterView<R>; hiddenSelected?: number; more?: readonly MoreFilter[] }) {
   const [openKey, setOpenKey] = useState<string | null>(null);
   const phone = phoneWindow();
-  if (phone && view.activeCount === 0 && openKey === null) return null;
+  // With the last filter gone it stays as long as clearing can be taken back.
+  if (phone && view.activeCount === 0 && openKey === null && view.undoClear === null) return null;
   const order = view.columns
     .filter((c) => !phone || view.filterOf(c.key) !== '')
     .map((c, i) => ({ c, i, w: view.filterOf(c.key) !== '' ? 0 : view.state.sort?.key === c.key ? 1 : 2 }))
@@ -595,14 +620,14 @@ export function HeaderFilterHead<R>({ view, box, sticky = false, hiddenSelected 
 }
 
 /** The list when the head's filters leave no row: the words and the way back. */
-export function HeaderFilterEmpty<R>({ view }: { view: HeaderFilterView<R> }) {
+export function HeaderFilterEmpty<R>({ view, clear }: { view: HeaderFilterView<R>; /** A page's own words for the way back. */ clear?: string }) {
   const t = useT();
   return (
     <div className="hf-empty bz-sub">
       <span>{t('headerFilter.empty')}</span>
       {view.activeCount > 0 && (
         <button type="button" className="btn btn--secondary btn--sm" onClick={view.clearAll}>
-          {t('headerFilter.clearFilters')}
+          {clear ?? t('headerFilter.clearFilters')}
         </button>
       )}
     </div>

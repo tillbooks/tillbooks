@@ -48,6 +48,7 @@ import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
 import { createWorkspace } from '../../dist/core/setup/index.js';
 import { postEntry } from '../../dist/core/ledger/index.js';
+import { rateLoadStatus } from '../../dist/core/fx/rateLoad.js';
 import {
   parseBazgFeed,
   importExchangeRates,
@@ -394,7 +395,7 @@ test('an imported rate prices a posting end to end, and stamps the whole §H-FX 
 
 test('describeRateFeed names both series, their endpoints, and the citation chain', () => {
   const { ctx } = setup();
-  const res = describeRateFeed(ctx);
+  const res = describeRateFeed(ctx, rateLoadStatus(ctx));
   assert.equal(res.ok, true);
   const daily = res.series.find((s) => s.method === 'daily');
   assert.equal(daily.endpoint, BAZG_DAILY_URL);
@@ -408,9 +409,9 @@ test('describeRateFeed names both series, their endpoints, and the citation chai
 
 test('describeRateFeed points at the series the WORKSPACE has elected', () => {
   const { ctx } = setup();
-  assert.equal(describeRateFeed(ctx).recommended, null, 'nothing elected, nothing recommended');
+  assert.equal(describeRateFeed(ctx, rateLoadStatus(ctx)).recommended, null, 'nothing elected, nothing recommended');
   setFxMethod(ctx, { method: 'monthly_avg', taxPeriod: '2026' });
-  const res = describeRateFeed(ctx);
+  const res = describeRateFeed(ctx, rateLoadStatus(ctx));
   assert.equal(res.recommended.method, 'monthly_avg');
   assert.equal(res.recommended.endpoint, BAZG_MONTHLY_URL);
 });

@@ -16,6 +16,7 @@ import { err } from '../result.js';
 import type { Err } from '../result.js';
 import type { LineInput } from './postEntry.js';
 import { optionalDate } from './inputGuards.js';
+import { projectShapeError } from './projectLine.js';
 
 function nonNegativeInteger(value: number | undefined): boolean {
   return value === undefined || (Number.isSafeInteger(value) && value >= 0);
@@ -56,6 +57,10 @@ export function validateLineFields(ctx: WorkspaceContext, lines: LineInput[]): E
     if (!optionalNonEmptyString(line.taxCode) || !optionalNonEmptyString(line.costCenter)) {
       return err('invalid_line', { account: line.account, reason: 'taxCode / costCenter must be non-empty strings' });
     }
+    // D285 KR1 (US-A01.K28): a project is a non-empty string or absent; its rules (setting, tenant, P&L line) are
+    // `projectLineRule`'s, run by the posting path and by `saveDraft`.
+    const projectShape = projectShapeError(line);
+    if (projectShape !== null) return projectShape;
     // F2: a PRESENT-but-malformed Leistungsdatum is a structured rejection, never silently the
     // entry date (that coercion would book the wrong era's rate, the M3 no-go).
     if (optionalDate(line.supplyDate, 'supplyDate') !== null) {

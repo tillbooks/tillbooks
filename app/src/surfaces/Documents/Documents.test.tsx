@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -114,6 +114,41 @@ describe('Documents list, five states', () => {
     expect(screen.getAllByText('Muster AG').length).toBeGreaterThan(0);
   });
 
+  it('the column heads the sum with VAT; a sum before it (a draft, a quote) says «netto»', async () => {
+    const doc = (over: Record<string, unknown>) => ({
+      ...((happy().list_documents as RestResponse).body as unknown as { documents: Record<string, unknown>[] }).documents[0],
+      currency: 'CHF', baseCurrency: 'CHF', subtotalMinor: 145000, ...over,
+    });
+    renderList({
+      ...happy(),
+      list_documents: ok({
+        documents: [
+          doc({ id: 'q', type: 'quote', status: 'accepted', number: 'O-2026-0091', postedEntryId: null, taxMinor: 0, totalMinor: 145000 }),
+          doc({ id: 'i', type: 'invoice', status: 'issued', number: 'R-2026-0092', postedEntryId: 'je_1', taxMinor: 11745, totalMinor: 156745 }),
+          doc({ id: 'm', type: 'invoice', status: 'issued', number: 'ALT-0093', postedEntryId: null, origin: 'migrated', taxMinor: 0, subtotalMinor: 125050, totalMinor: 125050 }),
+        ],
+      }),
+    });
+    const amount = async (number: string) => ((await screen.findByText(number)).closest('tr') as HTMLElement).querySelector('[data-col="total"]')?.textContent;
+    expect(await screen.findByRole('columnheader', { name: /^Total inkl\. MWST/ })).toHaveTextContent('CHF');
+    expect(await amount('O-2026-0091')).toBe("netto 1'450.00");
+    expect(await amount('R-2026-0092')).toMatch(/^1'567\.45/);
+    // An open item taken over without a VAT column posts nothing itself, and its amount is what the customer owes.
+    expect(await amount('ALT-0093')).toMatch(/^1'250\.50/);
+  });
+
+  it('«Datum» folds away while there are only drafts without a day, and is back with the first one (S32)', async () => {
+    const draft = { ...((happy().list_documents as RestResponse).body as unknown as { documents: Record<string, unknown>[] }).documents[0], id: 'd', number: 'X-1', issueDate: null };
+    const heads = () => screen.getAllByRole('columnheader').map((h) => h.textContent ?? '');
+    const first = renderList({ ...happy(), list_documents: ok({ documents: [draft] }) });
+    await screen.findByText('X-1');
+    await waitFor(() => expect(heads().some((h) => h.startsWith('Datum'))).toBe(false));
+    first.unmount();
+    renderList({ ...happy(), list_documents: ok({ documents: [draft, { ...draft, id: 'e', number: 'X-2', issueDate: '2026-12-24' }] }) });
+    await screen.findByText('X-2');
+    expect(heads().some((h) => h.startsWith('Datum'))).toBe(true);
+  });
+
   it('has no axe violations on the success render', async () => {
     const { container } = renderList(happy());
     await screen.findByText('O-2026-0001');
@@ -131,28 +166,39 @@ describe('Documents list, truncation notice (D34)', () => {
       list_contacts: ok({ contacts: CONTACTS }),
     });
     // Truncation is never silent: the user is told the list shows the first 1000 of 1234.
-    expect(await screen.findByText(/Zeigt die ersten 1000 von 1234 Belegen\./)).toBeInTheDocument();
+    expect(await screen.findByText(/^Die ersten \d+ von 1'234$/)).toBeInTheDocument();
   });
 
   it('renders no truncation notice when the list is complete', async () => {
     renderList(happy());
     await screen.findByText('O-2026-0001');
-    expect(screen.queryByText(/Zeigt die ersten/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Die ersten/)).not.toBeInTheDocument();
   });
 });
 
 describe('Documents list, type facet', () => {
-  it('drives a ?type= filter through list_documents', async () => {
+  it('a link with ?type= asks the engine for that kind, and its chip takes it away again', async () => {
     const listSpy = vi.fn((input: Record<string, unknown>) =>
       ok({ documents: input.type === 'invoice' ? [listFixture.documents[0]] : listFixture.documents }),
     );
-    renderList({ list_documents: listSpy, list_contacts: ok({ contacts: CONTACTS }) });
+    renderList({ list_documents: listSpy, list_contacts: ok({ contacts: CONTACTS }) }, 'ws_test', '/documents?type=invoice');
+    await waitFor(() => expect(listSpy.mock.calls[0]?.[0].type).toBe('invoice'));
+    await waitFor(() => expect(document.querySelector('.facet-chip')?.textContent).toContain('Rechnung'));
+    await userEvent.click(within(document.querySelector('.facet-chip') as HTMLElement).getAllByRole('button').at(-1) as HTMLElement);
+    await waitFor(() => expect(listSpy.mock.calls.at(-1)?.[0].type).toBeUndefined());
+  });
+
+  it('where every document came, the funnel of the column is the one way to a kind; where not, the engine can be asked', async () => {
+    renderList(happy());
     await screen.findByText('O-2026-0001');
-    await userEvent.click(screen.getByRole('button', { name: 'Filter hinzufügen' }));
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Typ: Rechnung' }));
-    await waitFor(() =>
-      expect(listSpy.mock.calls.some((c) => (c[0] as Record<string, unknown>).type === 'invoice')).toBe(true),
-    );
+    expect(screen.queryByRole('button', { name: 'Weitere Filter' })).toBeNull();
+    expect(screen.getByRole('button', { name: /Typ filtern|Filter.*Typ/ })).toBeInTheDocument();
+    cleanup();
+    const listSpy = vi.fn<CannedHandler>(() => ok({ documents: listFixture.documents, truncated: true, total: 1234, ceiling: 1000 }));
+    renderList({ ...happy(), list_documents: listSpy });
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Filter' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Rechnung' }));
+    await waitFor(() => expect(listSpy.mock.calls.some((c) => (c[0] as Record<string, unknown>).type === 'invoice')).toBe(true));
   });
 });
 

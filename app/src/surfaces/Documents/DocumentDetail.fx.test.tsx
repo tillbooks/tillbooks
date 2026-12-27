@@ -13,7 +13,7 @@
  * on some invoice nobody was watching. `rendersTheEngineFigureNotTheProduct` below proves the UI
  * prints what it was handed even when the two disagree.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { axe } from 'jest-axe';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -26,6 +26,9 @@ import { neverSettles, watchReads } from '../../test-transport';
 import DocumentsSurface from './index';
 import getFixture from './get-document.fixture.json';
 import fx from './document-fx.fixture.json';
+
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
 
 type Canned = Record<string, RestResponse | ((input: Record<string, unknown>) => RestResponse)>;
 
@@ -54,8 +57,6 @@ const VAT_PREVIEW = ok({
 const CONTACT = ok({ contact: { id: 'ct_1', name: 'Muster AG' } });
 
 const PANEL = 'Umrechnung der Buchung';
-/** The VAT summary panel. It exists only once every per-line `vat_preview` read has answered. */
-const VAT_SUMMARY = 'MWST-Übersicht';
 /** The QR panel's settled heading: the artifact read answered, and this fake serves no payment part. */
 const QR_SETTLED = 'Kein QR-Zahlteil';
 
@@ -109,11 +110,8 @@ function renderDetail(canned: Canned, initial = '/documents/doc_fx_1') {
  * leaves nothing in flight for the rest of the test to race.
  */
 async function settleInvoiceReads(): Promise<void> {
-  // Every `vat_preview` has answered: the panel says so itself. Its content (the per-rate summary, or
-  // on a posted document whose previews do not add up to its stored tax, this file's fixed preview
-  // against the pinned arms, the stored figure) is no settle signal, since the stored figure stands
-  // from the first paint.
-  await waitFor(() => expect(document.querySelector('[data-vat-state="settled"]')).not.toBeNull());
+  // The totals of the issued page (D311): the stored figures, with no `vat_preview` of its own any more.
+  await waitFor(() => expect(document.querySelector('[data-slot="totals"]')).not.toBeNull());
   await screen.findByRole('heading', { name: QR_SETTLED });
 }
 
@@ -132,6 +130,8 @@ function docFrom(document: Record<string, unknown>, overrides: Record<string, un
 const cannedFor = (document: Record<string, unknown>): Canned => ({
   get_document: docFrom(document),
   get_contact: CONTACT,
+  // Left without an answer, the page asks for its sheet again and again, also while a test reads the screen.
+  document_sheet: ok({ pages: [] }),
   vat_preview: VAT_PREVIEW,
   // The QR read rides its own request; a missing IBAN must not fail the document read.
   get_invoice_qr: reject('needs_qr_iban'),
@@ -354,9 +354,9 @@ describe('DocumentDetail FX panel, documents with nothing posted', () => {
       cannedFor({ ...fx.draftForeign, type: 'quote', status: 'issued', number: 'O-2026-0009', issueDate: '2026-07-16' }),
     );
     await screen.findByRole('heading', { name: /O-2026-0009/ });
-    // A quote carries no payment part, so the QR read never starts and the VAT summary is the whole
+    // A quote carries no payment part, so the QR read never starts and the totals are the whole
     // of what outlives the document read here.
-    await screen.findByLabelText(VAT_SUMMARY);
+    await waitFor(() => expect(document.querySelector('[data-slot="totals"]')).not.toBeNull());
     expect(screen.queryByLabelText(PANEL)).not.toBeInTheDocument();
   });
 });

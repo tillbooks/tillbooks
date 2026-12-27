@@ -1,0 +1,16 @@
+{
+  "surfaces/Insights/DataPanel.tsx#PartTable:table:1": {
+    "what": "the bookings behind one figure",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "cut",
+    "why": "the proof of one figure with its total, cut by the engine and said so; the shared list is the next step"
+  },
+  "surfaces/Insights/DataBand.tsx#DataBand:table:1": {
+    "what": "the bookings behind one figure, in a band under its box",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "cut",
+    "why": "the proof of one figure with its total, cut by the engine and said so, as in the panel beside it; the shared list is the next step"
+  }
+}

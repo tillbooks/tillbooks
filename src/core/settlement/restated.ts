@@ -92,3 +92,21 @@ export function latestStatedOf(ctx: WorkspaceContext, system: string, processor:
     restatements: lists.length,
   };
 }
+
+/**
+ * D216 critic F2: an event as the producer states it NOW. `settlement_feed_event` keeps the first sighting and is
+ * immutable; a later sighting with other figures is a `restated` row (`restated.ts`). The plan books the latest
+ * stated figures (as the pre-filing check reads them), never the first ones, so the mark it writes, which records
+ * every restatement it saw, is true.
+ */
+export function latestFigures<T extends { eventId: string; kind: string; day: string; amountMinor: number; netMinor: number; vatMinor: number | null }>(
+  ctx: WorkspaceContext,
+  system: string,
+  processor: string,
+  e: T,
+): T {
+  const latest = latestStatedOf(ctx, system, processor, e.eventId);
+  if (latest === undefined || latest.restatements === 0) return e;
+  const f = latest.figures;
+  return { ...e, kind: f.kind, day: f.day, amountMinor: f.amountMinor, netMinor: f.netMinor, vatMinor: f.vatMinor };
+}

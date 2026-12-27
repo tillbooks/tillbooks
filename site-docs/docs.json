@@ -2,13 +2,25 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
   "name": "TILL",
-  "description": "An agent-first ERP for Swiss SMEs. Open source, MIT, local-first.",
+  "description": "Free, open-source ERP for Swiss SMEs. MIT, local-first, works with your AI agent.",
   "colors": {
     "primary": "#7a5a16",
     "light": "#e0b444",
     "dark": "#7a5a16"
   },
   "favicon": "/favicon.svg",
+  "logo": {
+    "light": "/logo-light.png",
+    "dark": "/logo-dark.png",
+    "href": "https://tillbooks.ch"
+  },
+  "seo": {
+    "metatags": {
+      "og:image": "https://docs.tillbooks.ch/og-image.png",
+      "twitter:image": "https://docs.tillbooks.ch/og-image.png",
+      "twitter:card": "summary_large_image"
+    }
+  },
   "navigation": {
     "tabs": [
       {
@@ -27,6 +39,12 @@
             "pages": [
               "features/kasse",
               "features/lohn",
+              "features/project-and-cost-centre",
+              "features/before-an-invoice-goes-out",
+              "features/units-and-price-lists",
+              "features/saved-lines-and-issued-invoices",
+              "features/approval-routes",
+              "features/configuration-history",
               "features/bank-ebics",
               "features/supplier-iban",
               "features/shopify",
@@ -59,7 +77,7 @@
           },
           {
             "group": "Self-hosting",
-            "pages": ["self-hosting/under-an-hour", "self-hosting/upgrade-to-beta-7", "self-hosting/upgrade-and-rollback", "self-hosting/served-access", "self-hosting/single-sign-on", "self-hosting/threat-model", "self-hosting/cost-sheet"]
+            "pages": ["self-hosting/under-an-hour", "self-hosting/upgrade-to-beta-7", "self-hosting/upgrade-and-rollback", "self-hosting/served-access", "self-hosting/single-sign-on", "self-hosting/instance-settings", "self-hosting/threat-model", "self-hosting/cost-sheet"]
           }
         ]
       }

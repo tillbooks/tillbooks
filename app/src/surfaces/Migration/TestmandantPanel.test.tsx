@@ -202,3 +202,31 @@ describe('TestmandantPanel on a COPY of the books (one plan owns a Testmandant, 
     expect(await screen.findByText(de.migration.testmandant.err.notOwned)).toBeTruthy();
   });
 });
+
+describe('TestmandantPanel after going productive', () => {
+  it.each([[undefined], [['2024-Q1', '2024-Q2']]])('names the VAT periods left open, and only those: %s', async (open) => {
+    let kind = 'sandbox';
+    render(
+      <TillClientProvider client={new TillClient(fakeTransport({
+        migration_get_testmandant: () => ok({ workspaceId: 'ws_trial', kind }),
+        get_company_profile: ok({ profile: { name: 'ACME AG' } }),
+        go_productive: () => {
+          kind = 'live';
+          return ok({ workspaceId: 'ws_trial', frozenPeriods: [], ...(open === undefined ? {} : { periodsLeftOpen: open.map((period) => ({ period, reason: 'reductions_line_needed' })) }) });
+        },
+      }))}>
+        <I18nProvider>
+          <MemoryRouter>
+            <TestmandantPanel workspaceId="ws_1" planId="migplan_1" planState="trial" checkClean onChanged={() => {}} />
+          </MemoryRouter>
+        </I18nProvider>
+      </TillClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText(de.migration.testmandant.confirmLabel), { target: { value: 'ACME AG' } });
+    fireEvent.click(screen.getByRole('button', { name: de.migration.testmandant.goProductive }));
+    expect(await screen.findByText(de.migration.testmandant.wentLive)).toBeTruthy();
+    const line = screen.queryByText(/Nicht als eingereicht markiert/);
+    if (open === undefined) expect(line).toBeNull();
+    else expect(line).toHaveTextContent('2024-Q1, 2024-Q2');
+  });
+});

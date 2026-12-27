@@ -149,51 +149,6 @@
 
 /* --- the tables --------------------------------------------------------------------------------- */
 
-.oi-table-wrap {
-  overflow-x: auto;
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-md);
-  background: var(--t-bg-elev);
-}
-
-/* The customer table is hand-rolled (it expands a row in place); it reads the DataTable row tokens
-   (K-20): the row height, the block padding and the cell sides, and the 12px/500 dim head (K-23). */
-.oi-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--t-font-body);
-  line-height: var(--t-lh-body);
-}
-
-.oi-table th,
-.oi-table td {
-  height: var(--t-row-h);
-  text-align: left;
-  padding: var(--t-row-pad-y) var(--t-cell-pad-x);
-  border-bottom: 1px solid var(--t-border);
-  font-weight: 400;
-  vertical-align: middle;
-}
-
-.oi-table thead th {
-  height: var(--t-row-head-h);
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  color: var(--t-text-dim);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.oi-table tbody tr:last-child th,
-.oi-table tbody tr:last-child td {
-  border-bottom-color: transparent;
-}
-
-.oi-num {
-  text-align: right;
-  white-space: nowrap;
-}
-
 .oi-money {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -253,38 +208,6 @@
 }
 
 /* --- the customer tab and its expansion --------------------------------------------------------- */
-
-.oi-customer-cell {
-  min-width: 220px;
-}
-
-.oi-expander {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  font: inherit;
-  font-weight: 500;
-  color: inherit;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--t-radius-sm);
-  padding: 0;
-  min-height: var(--t-control-h);
-  cursor: pointer;
-}
-
-.oi-expander-glyph {
-  flex: none;
-  transition: transform var(--t-motion-pill) var(--t-ease-out);
-}
-
-.oi-expander--on .oi-expander-glyph {
-  transform: rotate(90deg);
-}
-
-.oi-expansion-row > td {
-  background: var(--t-bg-soft);
-}
 
 .oi-expansion {
   display: flex;
@@ -472,3 +395,660 @@
   font-size: inherit;
 }
 
+
+/* --- the opened row (`open-items-2`) -------------------------------------------------------------- */
+
+.oi-offset {
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+/* --- the three views: Zeitachse, Arbeitsliste, Kundenakte (US-A16.21) ----------------------------------- */
+
+.oi-card {
+  min-width: 0;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+/* One card, not two: the list in it draws none of its own. */
+.oi-card .data-table-wrap[data-list] {
+  background: none;
+  box-shadow: none;
+}
+
+/* Seven columns and a payment line on one card: half the shared cell sides, so a name is read whole. */
+.oi-card .data-table {
+  --t-cell-pad-x: var(--t-space-1);
+}
+
+.oi-card .data-table > thead > tr > :first-child,
+.oi-card .data-table > tbody > tr:not(.data-table-detail-row) > :first-child {
+  padding-inline-start: var(--t-space-2);
+}
+
+/* A table in an opened row scrolls with its row: its head has nothing to stick to. */
+.oi-card .data-table-detail-row .data-table > thead > tr > th,
+.oi-file .data-table > thead > tr > th {
+  position: static;
+}
+
+.oi-number {
+  color: inherit;
+  text-decoration: none;
+}
+
+.oi-number:hover {
+  text-decoration: underline;
+}
+
+.oi-queue .data-table > thead > tr > .data-table-end,
+.oi-work > .data-table-wrap .data-table > thead > tr > .data-table-end {
+  background: var(--t-bg-soft);
+}
+
+.oi-queue .data-table > thead > tr > .data-table-end {
+  border-bottom: 1px solid var(--t-border);
+}
+
+/* The lists' edges are drawn 1px outside the column: the pinned head covers them too. */
+.oi .surface-header {
+  box-shadow: -2px 0 0 var(--t-bg), 2px 0 0 var(--t-bg);
+}
+
+.oi-card-title {
+  display: inline-block;
+  padding: var(--t-space-1) var(--t-space-2) 0;
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+  color: var(--t-text-dim);
+}
+
+.oi-done {
+  margin: 0;
+  padding: var(--t-space-4);
+  text-align: center;
+  color: var(--t-text-dim);
+}
+
+.oi-open-chip,
+.oi-chip-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  height: 28px;
+  padding: 0 var(--t-space-1);
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-soft);
+  font-size: var(--t-font-md);
+  color: var(--t-text);
+  white-space: nowrap;
+}
+
+.oi-chip-button {
+  border: 1px solid transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.oi-chip-button:hover {
+  border-color: var(--t-border-strong);
+}
+
+.oi-chip-button:focus-visible,
+.oi-week:focus-visible,
+.oi-age-bar button:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+.oi-chip-button[aria-pressed='true'] {
+  border-color: var(--t-accent);
+}
+
+.oi-search {
+  width: 16rem;
+}
+
+.oi-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+}
+
+.oi-ages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+}
+
+.oi-age-bar {
+  display: flex;
+  flex: 1 1 24rem;
+  gap: 2px;
+  min-width: 0;
+}
+
+.oi-age-bar > * {
+  min-width: 0;
+}
+
+.oi-age-bar button {
+  height: 28px;
+  min-width: 0;
+  padding: 0 var(--t-space-1);
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+  font-family: inherit;
+  font-size: var(--t-font-sm);
+  color: var(--t-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.oi-age-bar button[aria-pressed='true'] {
+  border-color: var(--t-accent);
+}
+
+.oi-head-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.oi-dim {
+  color: var(--t-text-dim);
+}
+
+/* Something waits for the person: amber, never red (nothing is wrong). */
+.oi-wait {
+  color: var(--t-warn);
+}
+
+.oi-gear-failed {
+  font-size: var(--t-font-sm);
+  color: var(--t-danger);
+}
+
+/* The weeks: one bar each, as high as its money is against the week with the most. */
+.oi-weeks {
+  display: flex;
+  align-items: stretch;
+  gap: var(--t-space-0-5);
+  padding: var(--t-space-1) var(--t-space-2) var(--t-space-2);
+  overflow-x: auto;
+}
+
+.oi-weeks > .tooltip-wrap {
+  display: flex;
+  flex: 1 1 64px;
+  min-width: 64px;
+}
+
+.oi-weeks > .tooltip-wrap:has(.oi-week--side) {
+  flex: none;
+}
+
+/* «diese Woche» is the widest name on the axis: its slot fits it, clear of its neighbours at every width. */
+.oi-weeks > .tooltip-wrap:has(.oi-week-now) {
+  flex-basis: max-content;
+  min-width: max-content;
+}
+
+.oi-week:has(.oi-week-now) {
+  padding-inline: var(--t-space-1);
+}
+
+.oi-week {
+  display: flex;
+  flex: 1 1 64px;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 64px;
+  height: 156px;
+  padding: var(--t-space-0-5) 2px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  font-family: inherit;
+  font-size: var(--t-font-sm);
+  color: var(--t-text);
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.oi-week:hover {
+  background: var(--t-bg-soft);
+}
+
+.oi-week[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1.5px var(--t-accent);
+}
+
+.oi-week--side {
+  flex: none;
+  justify-content: center;
+  gap: var(--t-space-0-5);
+  min-width: max-content;
+  padding: var(--t-space-0-5) var(--t-space-2);
+  background: var(--t-bg-soft);
+}
+
+.oi-week-bar {
+  flex: none;
+  min-height: 2px;
+  margin: 0 6px;
+  border-radius: var(--t-radius-sm) var(--t-radius-sm) 0 0;
+  background: var(--t-border);
+}
+
+.oi-week-now {
+  font-weight: 600;
+}
+
+/* The customer file: the customers beside one of them. The file keeps the room of its ticked amounts, the list gives way;
+   below 1400px one stands at a time (useSingle). */
+.oi-duo {
+  display: grid;
+  grid-template-columns: minmax(0, 51fr) minmax(36rem, 49fr);
+  align-items: start;
+  gap: var(--t-space-2);
+}
+
+.oi-file-head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-width: 0;
+  padding: var(--t-space-1) var(--t-space-2) 0;
+}
+
+.oi-file-head h2 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--t-font-lg);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oi-file-steps {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.oi-file-line {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5) var(--t-space-2);
+}
+
+.oi-file-line:empty {
+  display: none;
+}
+
+.oi-file .data-table > thead > tr > th {
+  background: none;
+}
+
+.oi-file .data-table > thead > tr > .data-table-end {
+  border-bottom: 1px solid var(--t-border);
+}
+
+.oi-file-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  padding: var(--t-space-0-5) var(--t-space-2) var(--t-space-1);
+}
+
+.oi-file-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  font-size: var(--t-font-md);
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
+.oi-file-pay {
+  padding: 0 var(--t-space-2) var(--t-space-2);
+  border-top: 1px solid var(--t-border);
+}
+
+.oi-file .pay-line-effect {
+  min-width: 0;
+}
+
+/* Date, amount and account on one line of the file. */
+@media (min-width: 768px) {
+  .oi-file .pay-line-amount .field {
+    width: 6rem;
+  }
+}
+
+/* Six columns beside the queue: the ticked amount needs the room of the cell sides. */
+.oi-file-pay .data-table {
+  --t-cell-pad-x: var(--t-space-0-5);
+}
+
+.oi-file-pay .oi-part.field {
+  width: 5.5rem;
+  padding-inline: var(--t-space-0-5);
+}
+
+.oi-file-pay .data-table > :is(thead, tbody) > tr > :first-child {
+  padding-inline: 0 var(--t-space-0-5);
+}
+
+.oi-file-past {
+  padding-bottom: var(--t-space-2);
+  border-top: 1px solid var(--t-border);
+}
+
+.oi-file-none {
+  margin: 0;
+  padding: var(--t-space-1) var(--t-space-2);
+}
+
+.oi-text-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.oi-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+  padding: var(--t-space-1) var(--t-space-2) 0;
+}
+
+.oi-note > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.oi-note label {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
+.oi-note-text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.oi-note-text .field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.oi-note .field {
+  height: 32px;
+}
+
+.oi-run-phone {
+  gap: var(--t-space-0-5);
+  padding: 0 var(--t-space-0-5);
+  font-weight: 600;
+}
+
+.oi-off-icon {
+  color: var(--t-text-dim);
+  cursor: not-allowed;
+}
+
+@media (min-width: 768px) {
+  .oi .surface-header-title {
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 767px) {
+  /* A finger's size for what is pressed. */
+  .oi-card .data-table > tbody > .data-table-row > td {
+    height: 44px;
+  }
+
+  .oi-chip-button,
+  .oi-open-chip:is(button),
+  .oi-age-bar button {
+    min-height: 44px;
+  }
+
+  .pay-line .field,
+  .pay-line .select-trigger,
+  .oi-part.field,
+  .oi-toolbar .segmented {
+    height: 44px;
+  }
+
+  /* The head of a group is one finger high in all, as its rows are. */
+  .oi-card .data-table > tbody > tr > .data-table-group-cell {
+    padding-block: 0;
+  }
+
+  /* The words of the difference may break, its two buttons stay beside them. */
+  .oi-mismatch {
+    flex-wrap: nowrap;
+  }
+
+  /* Name, days, amount and the chevron fit a phone without a sideways scroll. */
+  .oi-card .data-table {
+    --t-cell-pad-x: var(--t-space-0-5);
+  }
+
+  .oi-card .data-table > thead > tr > :first-child,
+  .oi-card .data-table > tbody > tr:not(.data-table-detail-row) > :first-child {
+    padding-inline-start: var(--t-space-1);
+  }
+
+  .oi-card .data-table .data-table-expand {
+    padding-inline: 0;
+  }
+
+  .oi-file-head {
+    flex-wrap: wrap;
+    padding-inline: var(--t-space-1);
+  }
+
+  .oi-file-head h2 {
+    flex: 1 1 calc(100% - 64px);
+  }
+
+  .oi-search {
+    width: 100%;
+  }
+
+  /* The approved two lines: the title with its buttons, then the total, with the help at its end. */
+  .oi .surface-header > .surface-header-actions {
+    flex-wrap: nowrap;
+    gap: 0;
+  }
+
+  .oi .surface-header-help {
+    order: 6;
+    margin-top: var(--t-space-1);
+    margin-inline-start: auto;
+  }
+}
+/* US-A14.25: the amount of an open credit note with its mark under it. */
+.oi-open-over {
+  display: inline-grid;
+  justify-items: end;
+  gap: var(--t-space-0-5);
+}
+
+/* Values changed where they stand (the owner's pick «In der Tabelle», 25.12.2026). The customer's line is a row of
+   name and value pairs over the invoices; the name is dim, the value is the value. */
+.oi-change-customer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) 28px;
+  margin: 0;
+  font-size: var(--t-font-table);
+}
+
+.oi-change-lines {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-0-5) var(--t-space-3);
+  margin-bottom: var(--t-space-1);
+}
+
+.oi-change-lines:empty {
+  display: none;
+}
+
+.oi-change-customer > div {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: var(--t-row-h);
+}
+
+.oi-change-customer dt {
+  color: var(--t-text-dim);
+}
+
+.oi-change-customer dd {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin: 0;
+}
+
+.oi-change-bar {
+  display: inline-block;
+  width: 72px;
+  height: 6px;
+  border-radius: var(--t-radius-full);
+  background: var(--t-border);
+  overflow: hidden;
+}
+
+.oi-change-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--t-text-dim);
+}
+
+.oi-change-bar--over > span {
+  background: var(--t-warn);
+}
+
+.oi-change-due {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+
+.oi-change-mark {
+  display: inline-flex;
+  color: var(--t-text-dim);
+}
+
+/* What stands about a customer, in their row of the list. */
+.oi-marks {
+  display: inline-flex;
+  vertical-align: middle;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  color: var(--t-text-dim);
+}
+
+.oi-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.oi-mark--warn {
+  color: var(--t-warn);
+}
+
+.oi-change-payments {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 240px;
+}
+
+.oi-change-payment {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: var(--t-space-2);
+  padding-inline-start: var(--t-space-1);
+}
+
+.oi-change-reason {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  padding: var(--t-space-0-5) var(--t-space-1);
+}
+
+.oi-change-reason .field {
+  width: 100%;
+}
+
+.oi-change-menu {
+  display: inline-flex;
+}
+
+/* The three dots keep the row at its height. */
+.data-table td .oi-change-menu {
+  margin-block: calc(-1 * var(--t-row-pad-y));
+}
+
+/* An empty «Mahnung» that has something to say on hover keeps room to point at. */
+.oi-level--empty {
+  display: inline-block;
+  width: 100%;
+  min-width: 3rem;
+  height: 1lh;
+  vertical-align: middle;
+}
+
+/* A note in the place of the level takes a second line before it is cut. */
+.oi-pay .data-table[data-held] > tbody > .data-table-row > td[data-col='level'] {
+  white-space: normal;
+}
+
+/* What is open is the figure of the row: bold in the customer list and in their invoices (the picked page). */
+:is(.oi-work, .oi-pay) .data-table > tbody > tr > td[data-col='open'] {
+  font-weight: 600;
+}
+
+/* The marks of a customer on a phone: the second line under the name. */
+.oi-phone-marks {
+  display: block;
+  font-weight: 400;
+}
+
+.oi-phone-marks:empty {
+  display: none;
+}

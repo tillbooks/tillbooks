@@ -37,6 +37,7 @@ import { createProject } from '../../dist/core/projects/projects.js';
 import { createContact } from '../../dist/core/sales/index.js';
 import { buildScorReference } from '../../dist/core/sales/qrbill.js';
 import { setup, addEmployee, submittedClaim, counts, claimRow } from './support.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 function setSetting(t, key, value) {
   t.store.db
@@ -182,7 +183,7 @@ test('D240 number and month: the mask numbers at submit, once; month mode needs 
 test('D240 Pendenz: the approver gets one on submit, the claimant one on return', () => {
   const t = setup();
   // Two logins of this book: the approver and the claimant (synthetic users).
-  const ins = t.store.db.prepare('INSERT INTO user (id, actor_id, email, created_at) VALUES (?, ?, ?, ?)');
+  const ins = fixtureDb(t.store).prepare('INSERT INTO user (id, actor_id, email, created_at) VALUES (?, ?, ?, ?)');
   ins.run('u_appr', 'approver', 'approver@example.org', '2026-01-01T00:00:00Z');
   ins.run('u_clm', 'claimant', 'claimant@example.org', '2026-01-01T00:00:00Z');
   const { employeeId } = addEmployee(t.ctx, {}, 'pz');

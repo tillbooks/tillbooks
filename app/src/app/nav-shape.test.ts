@@ -103,8 +103,12 @@ describe('the tree and the registry stay in sync (the guard that replaces the ol
       [
         'first-run', 'search', 'agent', 'tasks', 'vat',
         'settings-home', 'setup', 'operations', 'my-settings', 'hausbuch', 'members', 'customization',
-        'automations', 'extensions', 'writing-style', 'document-templates', 'dispatch', 'migration',
+        'automations', 'extensions', 'writing-style', 'document-templates', 'contact-templates', 'dispatch', 'migration',
         'environments', 'onboarding', 'forms', 'configuration', 'opening-balance',
+        // A46 K2: Verwaltung › Gruppe and Einstellungen › Gruppe (a book outside a group has no Konzern menu row).
+        'konzern', 'konzern-settings',
+        // assets-3: the pages of the one Anlagen row.
+        'asset-categories', 'depreciation', 'asset-locations', 'depreciation-runs', 'asset-reconciliation', 'asset-maintenance',
       ].sort(),
     );
   });
@@ -204,7 +208,7 @@ describe('the resolved rail', () => {
       'overview-cluster', 'bank', 'sales', 'purchasing', 'accounting', 'master-data', 'projects',
     ]);
     expect(NAV_RAIL[0]!.labelKey).toBeNull();
-    expect(NAV_RAIL[0]!.items.map((n) => n.navId)).toEqual(['overview', 'attention', 'einrichten']);
+    expect(NAV_RAIL[0]!.items.map((n) => n.navId)).toEqual(['overview', 'insights', 'attention', 'einrichten']);
   });
 });
 
@@ -212,7 +216,7 @@ describe('the A2 regrouping (D118): folding the taxonomy', () => {
   const groupByLabel = (labelKey: string) => NAV_RAIL.find((g) => g.labelKey === labelKey);
   const parentByLabel = (labelKey: string) => parents.find((p) => p.labelKey === labelKey);
 
-  it('folds the ten inventory routes behind a Lager parent, with inventory leading', () => {
+  it('folds the eleven inventory routes behind a Lager parent, with inventory leading', () => {
     const lager = parentByLabel('nav.parent.lager');
     expect(lager).toBeDefined();
     expect(lager?.children.map((c) => c.path)).toEqual([
@@ -222,6 +226,7 @@ describe('the A2 regrouping (D118): folding the taxonomy', () => {
       '/inventory-movements',
       '/inventory-valuation',
       '/inventory-valuation-runs',
+      '/stock-repeats',
       '/cycle-counts',
       '/inventory-adjustments',
       '/inventory-reason-codes',
@@ -229,30 +234,27 @@ describe('the A2 regrouping (D118): folding the taxonomy', () => {
     ]);
   });
 
-  it('folds the fixed-asset register behind an Anlagen parent (its report door sits in Buchhaltung)', () => {
-    const anlagen = parentByLabel('nav.parent.anlagen');
-    expect(anlagen).toBeDefined();
-    expect(anlagen?.children.map((c) => c.path)).toEqual([
-      '/asset-categories',
-      '/assets',
-      '/depreciation',
-      '/asset-locations',
-      '/depreciation-runs',
-      '/asset-reconciliation',
-      '/asset-maintenance',
-    ]);
-    // The report door is NOT here; it lives in Buchhaltung.
-    expect(anlagen?.children.map((c) => c.path)).not.toContain('/asset-reports');
+  it('makes Anlagen ONE row; its other pages open from it and keep their routes (assets-3)', () => {
+    expect(parentByLabel('nav.parent.anlagen')).toBeUndefined();
+    const rows = groupByLabel('nav.group.accounting')?.items.map((n) => n.navId) ?? [];
+    expect(rows).toContain('assets');
+    expect(rows.indexOf('assets')).toBeGreaterThan(rows.indexOf('reports'));
+    expect(groupByLabel('nav.group.masterData')?.items.map((n) => n.navId)).not.toContain('assets');
+    const routed = new Set(ROUTE_REGISTRY.map((r) => r.path));
+    for (const path of ['/asset-categories', '/depreciation', '/asset-locations', '/depreciation-runs', '/asset-reconciliation', '/asset-maintenance']) {
+      expect(routed.has(path), `${path} stays routed`).toBe(true);
+      expect(NAV_ITEMS.map((i) => i.path), `${path} is no row`).not.toContain(path);
+    }
   });
 
   it('gathers the report doors into Buchhaltung, after the period work (D210)', () => {
     const accounting = groupByLabel('nav.group.accounting');
     expect(accounting).toBeDefined();
     const paths = accounting?.items.map((n) => (n as NavItem).path);
-    for (const door of ['/reports', '/report-builder', '/procurement-analytics', '/asset-reports', '/forecast', '/review', '/export']) {
+    for (const door of ['/reports', '/procurement-analytics', '/asset-reports', '/forecast', '/review', '/export']) {
       expect(paths).toContain(door);
     }
-    expect(paths!.indexOf('/periods')).toBeLessThan(paths!.indexOf('/reports'));
+    expect(paths!.indexOf('/abschluss')).toBeLessThan(paths!.indexOf('/reports'));
     // The old Berichte, Treuhänder and Einstellungen groups are gone.
     for (const gone of ['nav.group.berichte', 'nav.group.treuhaender', 'nav.group.einstellungen']) {
       expect(groupByLabel(gone)).toBeUndefined();
@@ -262,7 +264,7 @@ describe('the A2 regrouping (D118): folding the taxonomy', () => {
   it('moves the governance cluster off the rail: every Einstellungen page stays routed, none is a row (D210)', () => {
     const settingsPaths = [
       '/settings', '/setup', '/operations', '/my-settings', '/hausbuch', '/members', '/customization',
-      '/automations', '/extensions', '/writing-style', '/document-templates', '/dispatch', '/migration',
+      '/automations', '/extensions', '/writing-style', '/document-templates', '/contact-templates', '/dispatch', '/migration',
       '/environments', '/onboarding',
     ];
     const railPaths = new Set(NAV_ITEMS.map((i) => i.path));
@@ -276,7 +278,7 @@ describe('the A2 regrouping (D118): folding the taxonomy', () => {
   it('keeps the daily doors top-level (a headerless cluster), not folded into a group', () => {
     const queueGroup = NAV_RAIL.find((g) => g.items.some((n) => (n as NavItem).path === '/attention'));
     expect(queueGroup?.labelKey).toBeNull();
-    expect(queueGroup?.items.map((n) => n.navId)).toEqual(['overview', 'attention', 'einrichten']);
+    expect(queueGroup?.items.map((n) => n.navId)).toEqual(['overview', 'insights', 'attention', 'einrichten']);
   });
 });
 
@@ -295,8 +297,7 @@ describe('firstLeafPath: a parent navigates to its natural landing (D135)', () =
 
   it('resolves a nested parent to the path of its first child leaf', () => {
     expect(firstLeafPath(parentByLabel('nav.parent.lager'))).toBe('/inventory');
-    expect(firstLeafPath(parentByLabel('nav.parent.anlagen'))).toBe('/asset-categories');
-  });
+      });
 
   it('recurses when a group leads with a nested parent, landing on that parent first leaf', () => {
     const group: NavGroup = {

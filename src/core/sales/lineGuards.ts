@@ -118,7 +118,8 @@ export interface PeriodWarning {
 /**
  * US-A10.14: judge one line's period against its resolved start. `start` null means the start is not
  * known yet (no line date, no document date, before issue): the check waits for issue. Returns the
- * refusal or null, and pushes a proposed-era warning into `warnings` when one applies.
+ * refusal or null, and pushes a proposed-era warning into `warnings` when one applies. `proposedEras` is for a test
+ * of the warning only: no caller passes it, and the table is empty while nothing is proposed.
  */
 export function judgeLinePeriod(
   ctx: WorkspaceContext,
@@ -126,6 +127,7 @@ export function judgeLinePeriod(
   start: string | null,
   position: number,
   warnings: PeriodWarning[],
+  proposedEras: readonly VatRateEra[] = PROPOSED_RATE_ERAS,
 ): Result | null {
   const rawEnd = line.supplyPeriodEnd ?? null;
   if (rawEnd === null) return null;
@@ -160,7 +162,7 @@ export function judgeLinePeriod(
   }
 
   // A proposal is not law: it warns, it never refuses.
-  const proposed = boundaryWithin(PROPOSED_RATE_ERAS, start, end);
+  const proposed = boundaryWithin(proposedEras, start, end);
   if (proposed !== null) {
     const cls = classOn(rateAtStart, start);
     if (cls !== null && proposed[cls] !== rateAtStart) {

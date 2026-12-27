@@ -765,7 +765,7 @@ export function RuleEditor({
           {title}
         </p>
         {/* D154: the X and Escape close the form; the footer holds only Speichern. */}
-        <IconButton icon="close" small context={t('bankInbox.rules.pop.closeContext')} onClick={onCancel} />
+        <IconButton quiet={false} icon="close" small context={t('bankInbox.rules.pop.closeContext')} onClick={onCancel} />
       </div>
       {manual ? (
         nameField

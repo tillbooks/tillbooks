@@ -12,15 +12,6 @@
    the filter bar, the Journal-specific cell content (base-currency second figure, the reversal
    cross-links), and the EntryDrawer body that rides inside the shared DetailDrawer. */
 
-/* Filter bar. The controls are the shared `.field` and `Select` (K-15); the filters are live (K-16). */
-.journal-filter-date {
-  width: 9.5rem;
-}
-
-.journal-filter-account {
-  width: 9rem;
-}
-
 .journal-filters {
   display: flex;
   flex-wrap: wrap;
@@ -42,12 +33,6 @@
 .journal-filter-actions {
   display: flex;
   gap: var(--t-space-1);
-}
-
-/* D178 point 2: the Beleg-Nr. filter holds a short number (`118`, `2026-0007`). Its tabular figures come
-   from the shared `.t-num` on the input (the `input.field:is(.t-num, ...)` restore rule); this only sizes it. */
-.journal-field .journal-field--number {
-  width: 14ch;
 }
 
 /* The archive's hand-rolled table, on the same row tokens as DataTable (K-20): a text row is
@@ -88,20 +73,6 @@
   text-align: right;
 }
 
-/* The base-currency total under the transaction figure on a foreign entry. A step smaller than the
-   figure it qualifies, in dim ink, never the brand accent (money never takes the accent), and
-   tabular like every other number in the column so the two lines align digit for digit. It never
-   wraps (K-18). --t-text-dim clears the 4.5:1 floor at this size, where --t-text-faint does not. */
-.journal-base-total {
-  display: block;
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  color: var(--t-text-dim);
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: 'tnum' 1;
-  white-space: nowrap;
-}
-
 /* The archive row opener: the reference in the text ink at 500, underlined on hover as the text-link
    cue (K-12), never the accent on every row. A transparent edge is the focus cue's landing place. */
 .journal-row-open {
@@ -127,50 +98,6 @@
   text-underline-offset: 3px;
 }
 
-/* The status cell: the shared Status word, then the reversal cross-links. */
-.journal-status {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  white-space: nowrap;
-}
-
-/* The reversal cross-links. A Storno and the entry it corrects must never read as two ordinary
-   postings of the same amount, so each carries a glyph AND a word and jumps to the other half of the
-   pair. They are quiet text controls in dim ink (K-22: no chip, no status colour; a reversal is a
-   fact, not an alarm), underlined on hover like every text link. */
-.journal-xref {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--t-space-0-5);
-  padding: 0 var(--t-space-0-5);
-  border: 1px solid transparent;
-  border-radius: var(--t-radius-sm);
-  background: none;
-  font: inherit;
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  font-weight: 500;
-  color: var(--t-text-dim);
-  white-space: nowrap;
-}
-
-button.journal-xref {
-  cursor: pointer;
-  transition: color var(--t-motion-hover) var(--t-ease-out);
-}
-
-button.journal-xref:hover {
-  color: var(--t-text);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-/* A faint tint so the pair is scannable at a glance; the cross-links carry the actual meaning. */
-.journal-row-reversal > :is(td, th) {
-  background: var(--t-bg-soft);
-}
-
 /* The EntryDrawer body content. The overlay, scrim, header and close control are the shared
    DetailDrawer (`.drawer*`, the wide 720px width for the composer, K-30); only the body's own
    field/line/balance styling lives here. */
@@ -186,13 +113,13 @@ button.journal-xref:hover {
    through `.field`, the account combobox and the picker trigger; every gap is a spacing token. */
 .journal-meta {
   display: grid;
-  grid-template-columns: minmax(144px, 168px) minmax(0, 1fr) auto;
+  grid-template-columns: max-content minmax(0, 1fr) auto;
   gap: var(--t-space-1);
   align-items: end;
 }
 
 .journal-meta--two {
-  grid-template-columns: minmax(144px, 168px) minmax(0, 1fr);
+  grid-template-columns: max-content minmax(0, 1fr);
 }
 
 .journal-meta .field {
@@ -328,6 +255,7 @@ button.journal-xref:hover {
 }
 
 .journal-satz-cc,
+.journal-partner,
 .journal-ref {
   min-width: 176px;
 }
@@ -627,7 +555,7 @@ button.journal-xref:hover {
   line-height: var(--t-lh-md);
 }
 
-.journal-archive-table .journal-archive-row td {
+.journal-archive .journal-archive-row > :is(td, th) {
   color: var(--t-text-dim);
 }
 
@@ -727,4 +655,17 @@ button.journal-xref:hover {
 
 .journal-vorlage-form {
   max-width: 480px;
+}
+
+/* A46 K2 (critic R2-1): several partner companies, read-only; the names are on hover. */
+.journal-partner-mixed {
+  display: inline-flex;
+  align-items: center;
+  color: var(--t-text-dim);
+}
+
+.journal-archive-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
 }

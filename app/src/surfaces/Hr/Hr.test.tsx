@@ -39,13 +39,13 @@ const base = (caps: string[], over: Canned = {}): Canned => ({
   ...over,
 });
 
-function tree(canned: Canned, asked?: Array<{ action: string; input: Record<string, unknown> }>) {
+function tree(canned: Canned, asked?: Array<{ action: string; input: Record<string, unknown> }>, path = '/personal') {
   return (
     <TillClientProvider client={new TillClient(fakeTransport(canned, asked))}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
           <CapabilitiesProvider>
-            <MemoryRouter>
+            <MemoryRouter initialEntries={[path]}>
               <Hr />
             </MemoryRouter>
           </CapabilitiesProvider>
@@ -73,8 +73,14 @@ describe('Personal surface', () => {
     expect(await screen.findByDisplayValue(/zugriffsbeschränkt/)).toBeInTheDocument();
   });
 
+  it('an address that names the claims opens them (D334: the year\'s refusal leads there)', async () => {
+    render(tree(base(['hr.read', 'hr.manage', 'spesen.approve', 'post', 'cancel_bookings']), undefined, '/personal?tab=claims'));
+    expect(await screen.findByRole('tab', { name: /^Spesen/ })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText('Reise Zürich')).toBeInTheDocument();
+  });
+
   it('shows the Spesen approve CTA for an approver and hides it otherwise', async () => {
-    const { unmount } = render(tree(base(['hr.read', 'spesen.approve', 'post'])));
+    const { unmount } = render(tree(base(['hr.read', 'spesen.approve', 'post', 'cancel_bookings'])));
     await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
     // Layout A: the decision sits in the opened claim, under its lines; approving is brass (it posts).
     await userEvent.click(await screen.findByRole('button', { name: /^Abrechnung Reise Zürich öffnen/ }));
@@ -100,7 +106,7 @@ describe('Personal surface', () => {
   // sp-rep-approve-preview (D240, a Fix row): the menu opens the preview; only the dialog's confirm books.
   it('calls expense_claim_approve with confirm only after the preview, from the dialog', async () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
-    render(tree(base(['hr.read', 'spesen.approve', 'post'], {
+    render(tree(base(['hr.read', 'spesen.approve', 'post', 'cancel_bookings'], {
       expense_claim_approve: (input) =>
         input.confirm === true
           ? ok({ claimId: 'clm_1', postedEntryId: 'je_1', confirmed: true })
@@ -128,7 +134,7 @@ describe('Personal surface', () => {
 
   it('D204 offers Stornieren on an approved claim and calls expense_claim_reverse after the confirm, with no reason', async () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
-    render(tree(base(['hr.read', 'spesen.approve', 'post'], {
+    render(tree(base(['hr.read', 'spesen.approve', 'post', 'cancel_bookings'], {
       expense_claim_list: ok({ claims: [APPROVED], selfScoped: false }),
       expense_claim_reverse: ok({ claimId: 'clm_1', reversalEntryId: 'je_2' }),
     }), asked));
@@ -155,7 +161,7 @@ describe('Personal surface', () => {
 
   it('cancelling the confirm sends nothing', async () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
-    render(tree(base(['hr.read', 'spesen.approve', 'post'], { expense_claim_list: ok({ claims: [APPROVED], selfScoped: false }) }), asked));
+    render(tree(base(['hr.read', 'spesen.approve', 'post', 'cancel_bookings'], { expense_claim_list: ok({ claims: [APPROVED], selfScoped: false }) }), asked));
     await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
     await decide('Stornieren');
     await screen.findByRole('alertdialog');
@@ -167,7 +173,7 @@ describe('Personal surface', () => {
   });
 
   it('offers no Stornieren on a reimbursed or reversed claim, and names the reimbursed refusal in words', async () => {
-    const { unmount } = render(tree(base(['hr.read', 'spesen.approve', 'post'], {
+    const { unmount } = render(tree(base(['hr.read', 'spesen.approve', 'post', 'cancel_bookings'], {
       expense_claim_list: ok({ claims: [{ ...CLAIM, status: 'reimbursed' }, { ...CLAIM, id: 'clm_2', title: 'Alt', status: 'reversed' }], selfScoped: false }),
     })));
     await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
@@ -182,7 +188,7 @@ describe('Personal surface', () => {
     }
     unmount();
 
-    render(tree(base(['hr.read', 'spesen.approve', 'post'], {
+    render(tree(base(['hr.read', 'spesen.approve', 'post', 'cancel_bookings'], {
       expense_claim_list: ok({ claims: [APPROVED], selfScoped: false }),
       expense_claim_reverse: { status: 422, body: { ok: false, error: 'claim_reimbursed', claimId: 'clm_1', paymentId: 'pay_1' } },
     })));

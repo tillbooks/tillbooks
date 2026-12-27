@@ -633,7 +633,7 @@ test('send degrades honestly without a transport, and transmits once per debtor 
   assert.equal(sent.transmitted, 1);
   assert.equal(relay.sent.length, 1);
   assert.equal(relay.sent[0].to, 'debitor@kunde.example');
-  assert.equal(relay.sent[0].subject, 'Zahlungserinnerung');
+  assert.equal(relay.sent[0].subject, 'Zahlungserinnerung von Treuhand Muster GmbH', 'US-A11.24: the subject its preview shows');
 
   // Idempotent: the settled outcome replays and nothing is transmitted again.
   const replay = must(

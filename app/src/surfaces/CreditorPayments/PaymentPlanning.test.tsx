@@ -16,7 +16,9 @@ import { CapabilitiesContext, CAP, type Capabilities } from '../../lib/capabilit
 import { watchReads, neverSettles } from '../../test-transport';
 import { PaymentPlanning } from './PaymentPlanning';
 import { LiquidityChart } from './LiquidityChart';
-import { chartGeometry, parseAmountToMinor, percentToBp, bpToPercent } from './planning-model';
+import { chartGeometry, parseAmountToMinor, percentToBp, bpToPercent, notDraftedKey } from './planning-model';
+import de from './messages.de-CH.json';
+import en from './messages.en.json';
 
 const DAYS = [
   { date: '2026-07-16', inMinor: 0, outMinor: 0, balanceMinor: 5_000_000 },
@@ -108,7 +110,7 @@ const DRAFTED = {
   status: 'drafted',
   draft: {
     batches: [{ batchId: 'pbatch_1', executionDate: '2026-08-04', itemCount: 1, totalMinor: 500_000 }],
-    notDrafted: [{ vendorBillId: 'vbill_1', payDate: '2026-07-23', reason: 'skonto_needs_reduced_amount' }],
+    notDrafted: [{ vendorBillId: 'vbill_1', payDate: '2026-07-23', reason: 'skonto_refused', cause: 'skonto_on_mixed_codes' }],
   },
 };
 
@@ -191,6 +193,8 @@ describe('PaymentPlanning, the five states', () => {
         {
           liquidity_plan_propose: ok({ planId: 'pplan_1', replayed: false, plan: PLAN }),
           liquidity_plan_draft_batches: ok({ planId: 'pplan_1', status: 'drafted', ...DRAFTED.draft, plan: DRAFTED }),
+          generate_pain001: ok({ filename: 'lauf.xml', xmlBase64: 'PGE+PC9hPg==' }),
+          get_payment_batch: ok({ batch: { status: 'generated', items: [{ vendorName: 'Malerei Erfunden AG', vendorHold: 'Mangel' }] } }),
         },
         calls,
       ),
@@ -199,24 +203,36 @@ describe('PaymentPlanning, the five states', () => {
     const chart = await screen.findByRole('img');
     expect(chart.getAttribute('aria-label')).toMatch(/tiefster Stand CHF 48.940,62|tiefster Stand .*48.?940\.62/);
 
-    const propose = screen.getByRole('button', { name: 'Vorschlag berechnen' });
-    expect(propose).toBeDisabled(); // no floor typed yet
+    expect(screen.getByRole('button', { name: 'Vorschlag berechnen' })).toHaveAttribute('aria-disabled', 'true'); // no floor typed yet
     await user.type(screen.getByLabelText(/Mindestbestand/), '20000');
+    const propose = screen.getByRole('button', { name: 'Vorschlag berechnen' });
+    expect(propose).not.toHaveAttribute('aria-disabled');
     expect(propose).toBeEnabled();
     await user.click(propose);
 
     expect(await screen.findByRole('heading', { name: 'Zahlungsvorschlag' })).toBeTruthy();
-    expect(screen.getByText(/Skonto möglich: CHF 21.62, letzter Tag/)).toBeTruthy();
+    expect(screen.getByText('Skonto möglich: CHF 21.62')).toBeTruthy();
     expect(screen.getByText('Letzter Tag vor Fälligkeit')).toBeTruthy();
     expect(screen.getByText(/nachgewiesen/)).toBeTruthy();
     // The forecast is reloaded with the plan overlaid.
     await waitFor(() => expect(calls.filter((c) => c === 'liquidity_forecast').length).toBeGreaterThanOrEqual(2));
 
     await user.click(screen.getByRole('button', { name: 'Zahlungsläufe entwerfen' }));
-    expect(await screen.findByText(/Diese Zahlungsläufe sind Entwürfe/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'pain.001 erzeugen' })).toBeTruthy();
-    // M3: the Skonto line is stated plainly, never as an instruction to pay with a deduction TILL cannot book.
-    expect(screen.getByText(/Skonto möglich: CHF 21.62 bis 24.07.2026; TILL kann den Abzug noch nicht verbuchen/)).toBeTruthy();
+    // supplier-payments-2: the run carries one mark and no sentence; once its file is there the word changes, and what to
+    // do with the file is said on the download.
+    expect(await screen.findByText('Entwurf')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'pain.001 erzeugen' }));
+    const download = await screen.findByRole('link', { name: 'Datei herunterladen' });
+    expect(screen.getByText('Noch nicht bezahlt')).toBeTruthy();
+    expect(screen.queryByText('Entwurf')).toBeNull();
+    await user.hover(download);
+    const words = await screen.findByText(/^Diese Datei wird nicht automatisch übermittelt/);
+    expect(words.closest('[role="tooltip"]')).not.toBeNull();
+    // US-A18.13: a hold set since keeps the file on the page, in words.
+    await user.click(download);
+    expect(await screen.findByText('Zahlungssperre: Malerei Erfunden AG. Nimm die Rechnung aus dem Lauf.')).toBeTruthy();
+    // US-A40.5: a Skonto the settlement refuses is named with its amount and its last day.
+    expect(screen.getByText('Skonto von CHF 21.62 (bis 24.07.2026) kann TILL hier nicht abziehen.')).toBeTruthy();
     expect(screen.queryByText(/mit Abzug/)).toBeNull();
     // R2-L3: the summary says the Skonto is possible, never that it was taken, and no copy promises a roadmap.
     const summary = screen.getByRole('region', { name: 'Zahlungsvorschlag' });
@@ -224,6 +240,60 @@ describe('PaymentPlanning, the five states', () => {
     expect(document.body.textContent ?? '').not.toMatch(/genutzt|kommt als Nächstes/);
     // Drafted: the draft action is gone, so it cannot be pressed twice.
     expect(screen.queryByRole('button', { name: 'Zahlungsläufe entwerfen' })).toBeNull();
+  });
+
+  it('US-A40.5: every cause has its one sentence, a fact without an instruction, in both languages', () => {
+    const words = (m: typeof de) => Object.fromEntries([
+      ...['needs_account', 'needs_fx_rate', 'period_locked', 'vat_filed', 'archived_tax_code', 'missing_cost_centre', 'over_credit', 'skonto_on_mixed_codes'].map((cause) => {
+        const key = notDraftedKey({ reason: 'skonto_refused', cause });
+        return [cause, key.split('.').reduce<unknown>((o, k) => (o as Record<string, unknown>)[k], m)];
+      }),
+      ['row', m.pay.plan.reason.skonto_captured],
+      ['rest', m.pay.plan.reason.skonto_remainder],
+    ]);
+    const no = 'Skonto von {amount} nicht buchbar: ';
+    expect(words(de)).toEqual({
+      needs_account: `${no}Ein Konto dafür fehlt oder ist archiviert.`,
+      needs_fx_rate: `${no}Der Wechselkurs fehlt oder ist zu alt.`,
+      period_locked: `${no}Der Monat der Zahlung ist gesperrt.`,
+      vat_filed: `${no}Die MWST für den Monat der Zahlung ist schon eingereicht.`,
+      archived_tax_code: `${no}Der Steuercode der Rechnung ist ausgeschaltet.`,
+      missing_cost_centre: `${no}Eine Zeile der Buchung braucht eine Kostenstelle und hat keine.`,
+      over_credit: `${no}Mit den Gutschriften zusammen wäre er mehr als die Rechnung.`,
+      skonto_on_mixed_codes: 'Skonto von {amount} (bis {date}) kann TILL hier nicht abziehen.',
+      row: 'Skonto möglich: {skonto}',
+      rest: 'Offener Skonto-Rest: wird nicht bezahlt.',
+    });
+    const cannot = 'Skonto of {amount} cannot be booked: ';
+    expect(words(en)).toEqual({
+      needs_account: `${cannot}an account for it is missing or archived.`,
+      needs_fx_rate: `${cannot}the exchange rate is missing or too old.`,
+      period_locked: `${cannot}the month of the payment is locked.`,
+      vat_filed: `${cannot}the VAT for the month of the payment is already filed.`,
+      archived_tax_code: `${cannot}the bill's tax code is switched off.`,
+      missing_cost_centre: `${cannot}a line of the booking needs a cost centre and has none.`,
+      over_credit: `${cannot}together with the credit notes it would be more than the bill.`,
+      skonto_on_mixed_codes: 'TILL cannot take off the Skonto of {amount} (until {date}) here.',
+      row: 'Skonto possible: {skonto}',
+      rest: 'Open Skonto remainder: not paid.',
+    });
+  });
+
+  it('US-A40.5: when no bill could be drafted, each one still says why', async () => {
+    const user = userEvent.setup();
+    const notDrafted = [{ vendorBillId: 'vbill_1', payDate: '2026-07-23', reason: 'skonto_refused', cause: 'needs_account' }];
+    renderWith(
+      transportFor({
+        liquidity_plan_propose: ok({ planId: 'pplan_1', replayed: false, plan: PLAN }),
+        liquidity_plan_draft_batches: { status: 422, body: { ok: false, error: 'nothing_to_draft', planId: 'pplan_1', notDrafted } },
+      }),
+    );
+    await screen.findByRole('img');
+    await user.type(screen.getByLabelText(/Mindestbestand/), '20000');
+    await user.click(screen.getByRole('button', { name: 'Vorschlag berechnen' }));
+    await user.click(await screen.findByRole('button', { name: 'Zahlungsläufe entwerfen' }));
+    expect(await screen.findByText(/Keine Zeile dieses Vorschlags/)).toBeTruthy();
+    expect(screen.getByText('Skonto von CHF 21.62 nicht buchbar: Ein Konto dafür fehlt oder ist archiviert.')).toBeTruthy();
   });
 
   it('a stale proposal is refused in words, with the way to recompute', async () => {
@@ -240,6 +310,7 @@ describe('PaymentPlanning, the five states', () => {
     await user.click(await screen.findByRole('button', { name: 'Zahlungsläufe entwerfen' }));
     const alert = await screen.findByRole('alert');
     expect(within(alert).getByText(/Berechne den Vorschlag neu/)).toBeTruthy();
+    expect(screen.queryByText('Nicht in einen Zahlungslauf übernommen:')).toBeNull();
     expect(screen.getByRole('button', { name: 'Neu berechnen' })).toBeTruthy();
   });
 
@@ -277,13 +348,13 @@ describe('PaymentPlanning, the five states', () => {
     };
     renderWith(transport);
     await screen.findByRole('img');
-    expect(screen.getByRole('combobox', { name: 'Belastungskonto' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Konto' })).toBeTruthy();
     const forecastCall = seen.find((c) => c.action === 'liquidity_forecast');
     expect(forecastCall?.input.bankAccountIds).toEqual(['ba_1']);
     await user.type(screen.getByLabelText(/Mindestbestand/), '20000');
     await user.click(screen.getByRole('button', { name: 'Vorschlag berechnen' }));
     await user.click(await screen.findByRole('button', { name: 'Zahlungsläufe entwerfen' }));
-    await screen.findByText(/Diese Zahlungsläufe sind Entwürfe/);
+    await screen.findByText('Entwurf');
     expect(seen.find((c) => c.action === 'liquidity_plan_propose')?.input.bankAccountIds).toEqual(['ba_1']);
     expect(seen.find((c) => c.action === 'liquidity_plan_draft_batches')?.input.bankAccountId).toBe('ba_1');
   });
@@ -438,6 +509,7 @@ describe('PaymentPlanning, the five states', () => {
       transportFor({ liquidity_forecast: ok(shared), liquidity_plan_propose: ok({ planId: 'pplan_1', replayed: false, plan: PLAN }) }),
     );
     await screen.findByRole('img');
+    await user.click(screen.getByRole('button', { name: 'Annahmen' }));
     const block = screen.getByRole('region', { name: 'Annahmen' });
     expect(within(block).getByText(/2 Zahlungen ohne bekanntes Konto sind Kantonalbank Kontokorrent zugerechnet \(Kundenrechnungen, MWST\)/)).toBeTruthy();
     await user.type(screen.getByLabelText(/Mindestbestand/), '20000');
@@ -522,6 +594,7 @@ describe('PaymentPlanning, the five states', () => {
       }),
     );
     await screen.findByRole('img');
+    await user.click(screen.getByRole('button', { name: 'Annahmen' }));
     const block = screen.getByRole('region', { name: 'Annahmen' });
     expect(within(block).getByText(/2 Zahlungseingänge \(CHF 2.162,00\)|2 Zahlungseingänge \(CHF 2.?162\.00\) von Kunden ohne Zahlungsgeschichte/)).toBeTruthy();
     expect(within(block).getByText(/laut Buchhaltung, nicht laut Bank/)).toBeTruthy();
@@ -546,6 +619,7 @@ describe('PaymentPlanning, the five states', () => {
 });
 
 describe('PaymentPlanning conservative MWST (R4-M1, owner decision 01.10.2026)', () => {
+  const vatItem = (ref: string, amountMinor: number) => ({ date: '2026-08-27', amountMinor, kind: 'vat', ref, label: ref, provenance: 'vat_overdue' });
   it('shows every conservatively debited amount as its own line, beside the forecast and beside the proposal', async () => {
     const user = userEvent.setup();
     const lines = [
@@ -553,21 +627,53 @@ describe('PaymentPlanning conservative MWST (R4-M1, owner decision 01.10.2026)',
       { kind: 'vat', reason: 'vat_return_refused', ref: '2026-Q3', amountMinor: 16_200, date: '2026-11-27', dueDate: '2026-11-29', refusal: 'unsupported' },
       { kind: 'vat', reason: 'vat_input_not_settled', ref: '2026-Q1', amountMinor: 40_500, date: '2026-07-16', dueDate: '2026-05-30', refusal: null },
     ];
+    // The curve's own items: an overdue quarter with its whole open tax, never only the part its reason names.
+    const flows = [vatItem('2026-Q1', -418_932), vatItem('2026-Q2', -810_000), vatItem('2026-Q3', -16_200), vatItem('2026-Q4', -99_900)];
     renderWith(
       transportFor({
-        liquidity_forecast: ok({ ...FORECAST, conservative: lines }),
+        liquidity_forecast: ok({ ...FORECAST, flows, conservative: lines }),
         liquidity_plan_propose: ok({ planId: 'pplan_1', replayed: false, plan: { ...PLAN, conservative: [lines[0]], excluded: [] } }),
       }),
     );
-    expect(await screen.findByText(/MWST nicht periodengenau zuordenbar: CHF 8.100.00, vorsichtshalber am 27.08.2026 abgezogen/)).toBeTruthy();
+    // supplier-payments-3: what the curve takes for the periods it names, which leads to them; the rest on its own line.
+    const warning = await screen.findByRole('link', { name: /MWST 2026-Q1, 2026-Q3: CHF 4.351.32 abgezogen/ });
+    expect(screen.getByRole('link', { name: /MWST ohne Periode: CHF 8.100.00 abgezogen/ })).toHaveAttribute('href', '/mwst');
+    expect(warning).toHaveAttribute('href', '/mwst');
+    expect(screen.queryByText(/vorsichtshalber/)).toBeNull();
+    // Each amount with its day and its reason stands on its own line behind the (i).
+    await user.click(screen.getByRole('button', { name: 'Annahmen' }));
+    expect(screen.getByText(/MWST nicht periodengenau zuordenbar: CHF 8.100.00, vorsichtshalber am 27.08.2026 abgezogen/)).toBeTruthy();
     expect(screen.getByText(/MWST 2026-Q3: Die Abrechnung kann TILL noch nicht berechnen/)).toBeTruthy();
-    expect(screen.getByText(/Vorsteuer nicht abgerechnet \(2026-Q1\): CHF 405.00 vorsichtshalber am 16.07.2026 abgezogen. Schliesse die MWST-Periode ab/)).toBeTruthy();
+    expect(screen.getByText('MWST 2026-Q1 ist überfällig und am 16.07.2026 abgezogen. Hast du sie schon bezahlt, buche die Abrechnung dieser Periode.')).toBeTruthy();
+    expect(screen.queryByText(/405.00/)).toBeNull();
     await user.type(screen.getByLabelText(/Mindestbestand/), '20000');
     await user.click(screen.getByRole('button', { name: 'Vorschlag berechnen' }));
     await screen.findByRole('heading', { name: 'Zahlungsvorschlag' });
-    const notes = screen.getAllByRole('note').filter((n) => /vorsichtshalber/.test(n.textContent ?? ''));
-    expect(notes.length).toBe(1);
-    expect(notes[0]?.textContent).toMatch(/vorsichtshalber am 27.08.2026 abgezogen/);
+    // With a proposal both say what the PROPOSAL leaned on.
+    expect(screen.getByRole('link', { name: /MWST ohne Periode: CHF 8.100.00 abgezogen/ })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /MWST 2026/ })).toBeNull();
+    const lines_ = screen.getAllByText(/vorsichtshalber/);
+    expect(lines_.length).toBe(1);
+    expect(lines_[0]?.textContent).toMatch(/vorsichtshalber am 27.08.2026 abgezogen/);
+  });
+
+  it('what belongs to no period stands on its own line, never in the sum said of the named periods', async () => {
+    // The engine's answer in the demo book: 4.01 is booked in 2026-Q2, but no return explains it.
+    const line = (reason: string, ref: string | null, amountMinor: number) => ({ kind: 'vat', reason, ref, amountMinor, date: '2026-08-27', dueDate: null, refusal: null });
+    const lines = [line('vat_unattributed', '2026-Q2', 401), line('vat_input_not_settled', '2026-Q2', 117_931), line('vat_input_not_settled', '2026-Q3', 40_617)];
+    // One item of the curve holds the quarter's own tax AND the 4.01 booked in it: the 4.01 is said once, on its own line.
+    const flows = [vatItem('2026-Q2', -118_332), vatItem('2026-Q3', -40_617)];
+    renderWith(transportFor({ liquidity_forecast: ok({ ...FORECAST, flows, conservative: lines }) }));
+    const dated = await screen.findByRole('link', { name: /MWST 2026-Q2, 2026-Q3: CHF 1.585.48 abgezogen/ });
+    expect(dated).toHaveAttribute('href', '/mwst');
+    expect(screen.getByRole('link', { name: /MWST ohne Periode: CHF 4.01 abgezogen/ })).toHaveAttribute('href', '/mwst');
+    expect(screen.queryByText(/1.589.49/)).toBeNull();
+  });
+
+  it('with nothing but amounts of no period there is only that line', async () => {
+    renderWith(transportFor({ liquidity_forecast: ok({ ...FORECAST, conservative: [{ kind: 'vat', reason: 'vat_unattributed', ref: null, amountMinor: 401, date: '2026-08-27', dueDate: null, refusal: null }] }) }));
+    expect(await screen.findByRole('link', { name: /MWST ohne Periode: CHF 4.01 abgezogen/ })).toBeTruthy();
+    expect(screen.queryByText(/MWST 2026/)).toBeNull();
   });
 });
 
@@ -592,15 +698,34 @@ describe('PaymentPlanning copy (L4)', () => {
         liquidity_plan_propose: ok({ planId: 'pplan_1', replayed: false, plan: oneDayLate }),
       }),
     );
-    expect(
-      await screen.findByText(
-        /4 Posten sind nicht eingerechnet: andere Währung, Kundenguthaben, MWST einer noch nicht begonnenen Periode \(nur Serienrechnungen gezählt\), MWST einer Periode, die erst nach dem Zeitraum fällig wird/,
-      ),
-    ).toBeTruthy();
+    // «4 nicht eingerechnet» opens the four, each with its reason, its amount and the way to it.
+    const count = await screen.findByRole('button', { name: '4 nicht eingerechnet' });
+    expect(count).toHaveAttribute('aria-expanded', 'false');
+    await user.click(count);
+    const list = screen.getByRole('list', { name: '4 nicht eingerechnet' });
+    expect(within(list).getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['Andere Währung', '/bills?bill=vbill_9'],
+      ['MWST einer noch nicht begonnenen Periode (nur Serienrechnungen gezählt)', '/mwst'],
+      ['Kundenguthaben', '/payments?payment=pay_1'],
+      ['MWST einer Periode, die erst nach dem Zeitraum fällig wird', '/mwst'],
+    ]);
+    expect(within(list).getByText('EUR 10.00')).toBeTruthy();
+    await user.click(count);
+    expect(screen.queryByRole('list', { name: '4 nicht eingerechnet' })).toBeNull();
     await user.type(screen.getByLabelText(/Mindestbestand/), '20000');
     await user.click(screen.getByRole('button', { name: 'Vorschlag berechnen' }));
     expect(await screen.findByText(/^1 Tag zu spät wegen Mindestbestand/)).toBeTruthy();
     expect(screen.queryByText(/1 Tage/)).toBeNull();
+  });
+});
+
+describe('LiquidityChart', () => {
+  it('supplier-payments-3: each of the three lines behind the curve says its amount', async () => {
+    const day = (date: string, balanceMinor: number) => ({ date, inMinor: 0, outMinor: 0, balanceMinor });
+    renderWith(transportFor({ liquidity_forecast: ok({ ...FORECAST, days: [day('2026-07-16', 1_000_000), day('2026-07-17', 24_563_000)] }) }));
+    await screen.findByRole('img');
+    const scale = document.querySelector('.pay-plan-chart-scale')!;
+    expect([...scale.children].map((s) => s.textContent)).toEqual(["CHF 245'630", "CHF 122'815", 'CHF 0']);
   });
 });
 

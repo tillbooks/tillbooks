@@ -99,8 +99,8 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     evidenceKind: 'preview',
     verb: 'fx_revaluation',
     verbInput: 'periodEnd',
-    emptyWhen: '/positions',
-    deepLink: '/fx',
+    emptyWhen: '/openCount',
+    deepLink: '/abschluss?step=fx',
     prerequisiteItemId: 'has_fc_positions',
     includedWhen: FC,
     dueOffsetDays: PACING_DAYS,
@@ -115,7 +115,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     verbInput: 'periodEnd',
     probe: 'fx_revaluation_posted',
     previewOf: 'fx_preview',
-    deepLink: '/fx',
+    deepLink: '/abschluss?step=fx',
     includedWhen: FC,
     dueOffsetDays: PACING_DAYS,
   },
@@ -126,7 +126,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     evidenceKind: 'choice',
     options: YES_NO,
     defaultOptionId: 'no',
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     dueOffsetDays: PACING_DAYS,
   },
   {
@@ -136,7 +136,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     evidenceKind: 'preview',
     verb: 'accrual_list',
     verbInput: 'periodEnd',
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     prerequisiteItemId: 'accruals_needed',
     includedWhen: ACCRUALS,
     dueOffsetDays: PACING_DAYS,
@@ -151,7 +151,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     verbInput: 'periodEnd',
     probe: 'accruals_posted',
     previewOf: 'accruals_preview',
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     includedWhen: ACCRUALS,
     dueOffsetDays: PACING_DAYS,
   },
@@ -164,7 +164,7 @@ const ITEMS: readonly ChecklistTemplateItem[] = [
     reverseVerb: 'reopen_month',
     verbInput: 'period',
     probe: 'lock_on_month',
-    deepLink: '/periods',
+    deepLink: '/abschluss',
     prerequisiteItemIds: ['no_drafts', 'bank_reconciled', 'tax_codes_complete'],
     dueOffsetDays: PACING_DAYS,
   },
@@ -175,7 +175,7 @@ export const MONTH_CLOSE_TEMPLATE: ChecklistTemplate = {
   kind: 'month_close',
   label: 'Monatsabschluss',
   description:
-    'Ein Monat von den offenen Büchern bis zur weichen Sperre: drei Prüfungen, die das System selbst ' +
+    'Ein Monat von den offenen Büchern bis zum Abschluss: drei Prüfungen, die das System selbst ' +
     'erfüllt, die offenen Posten gegen die Konten, die Fremdwährungsbewertung und die Abgrenzungen ' +
     'mit Vorschau und Buchung, und der Monatsabschluss, der sich wieder öffnen lässt. Startet ' +
     'automatisch, sobald ein Monat vorbei ist.',

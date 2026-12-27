@@ -19,7 +19,7 @@
  * label control render only with `mail.write`; reading and applying a saved view rides plain
  * `mail.read`.
  */
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -30,13 +30,15 @@ import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Field } from '../../components/Field';
 import { IconButton } from '../../components/IconButton';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable, type DataTableGroup } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
 import { Select } from '../../components/Select';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
 import { ActionFeedback } from '../../components/ActionFeedback';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Status } from '../../components/Status';
+import { PageExplain } from '../../components/PageExplain';
 import './Correspondence.css';
 import { bookDayOf } from '../../lib/bookDay';
 
@@ -68,6 +70,8 @@ interface AccountItem {
   id: string;
   adapter: string;
   address: string;
+  /** False after a restore: the folder was on another computer until somebody connects it again. */
+  hasFolder: boolean;
   lastIndexedAt: string | null;
 }
 
@@ -155,6 +159,7 @@ function parseAccounts(body: unknown): AccountItem[] {
       id: a.id as string,
       adapter: typeof a.adapter === 'string' ? a.adapter : '',
       address: a.address as string,
+      hasFolder: a.storePath !== '',
       lastIndexedAt: typeof a.lastIndexedAt === 'string' ? a.lastIndexedAt : null,
     }));
 }
@@ -192,6 +197,17 @@ interface ConnectDraft {
   address: string;
 }
 
+/** A restored account the folder may belong to: how many of the letters it knows lie in the folder. */
+interface WaitingAccount {
+  accountId: string;
+  letters: number;
+  found: number;
+  /** The date of its newest letter: two accounts from one backup may count alike. */
+  newest?: string | null;
+  /** It has a folder and would leave it. */
+  connected?: boolean;
+}
+
 const EMPTY_CONNECT: ConnectDraft = { adapter: 'apple_mail', storePath: '', address: '' };
 
 export function Correspondence() {
@@ -213,6 +229,14 @@ export function Correspondence() {
   const [connecting, setConnecting] = useState(false);
   const storePathId = useId();
   const [connect, setConnect] = useState<ConnectDraft>(EMPTY_CONNECT);
+  // The letters did not say whose folder it is: the accounts that wait, and the one the person picks (no guess is preset).
+  const [waiting, setWaiting] = useState<WaitingAccount[] | null>(null);
+  const [owner, setOwner] = useState('');
+  const editConnect = (next: ConnectDraft): void => {
+    setConnect(next);
+    setWaiting(null);
+    setOwner('');
+  };
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -284,6 +308,7 @@ export function Correspondence() {
       const response = await client.call(action, { workspaceId, ...input });
       if (isErr(response.body)) {
         setWriteError(response.body);
+        if (response.body.reason === 'account_unclear') setWaiting((response.body as { waiting?: WaitingAccount[] }).waiting ?? []);
         return null;
       }
       await load();
@@ -294,6 +319,7 @@ export function Correspondence() {
 
   const submitConnect = useCallback(async () => {
     const body = await write('mail_connect', {
+      ...(owner === '' ? {} : { accountId: owner }),
       adapter: connect.adapter,
       storePath: connect.storePath.trim(),
       address: connect.address.trim(),
@@ -301,15 +327,17 @@ export function Correspondence() {
     });
     if (body !== null) {
       setConnecting(false);
-      setConnect(EMPTY_CONNECT);
+      editConnect(EMPTY_CONNECT);
       // The first reindex rides the connect (spec US-E04.1: "the first reindex is queued").
       const accountId = body.accountId;
       if (typeof accountId === 'string') await write('mail_reindex', { accountId, idempotencyKey: newKey() });
     }
-  }, [write, connect]);
+  }, [write, connect, owner]);
 
   const reindexAll = useCallback(async () => {
-    for (const account of accounts) {
+    // An account that waits for its folder has nothing to read; it is asked only when no other account answers.
+    const readable = accounts.filter((a) => a.hasFolder);
+    for (const account of readable.length > 0 ? readable : accounts) {
       await write('mail_reindex', { accountId: account.id, idempotencyKey: newKey() });
     }
   }, [write, accounts]);
@@ -350,10 +378,101 @@ export function Correspondence() {
   );
 
   const errorMessage = (error: Err): string => {
+    if (error.reason === 'account_unclear') return t('mail.error.account_unclear');
     if (cannotRuleOutMailClient(error)) return t('mail.error.mail_client_unknown');
     const known = ['needs_mailstore', 'unknown_mail_adapter', 'drafts_not_writable', 'mail_store_busy', 'mail_store_changed', 'message_moved'];
     return refusalText(t, error, { own: 'mail.error', known, keys: { permission_denied: 'mail.error.permissionDenied.write' } });
   };
+
+  // D311: one list, the three states as its groups. The subject names the row and the row opens the thread.
+  // The label is a column only when a select field def exists.
+  const columns = useMemo<TableColumn<ThreadItem>[]>(
+    () => [
+      {
+        key: 'direction',
+        header: t('mail.column.direction'),
+        kind: 'category',
+        value: (thread) => t(`mail.direction.${thread.lastDirection ?? 'inbound'}`),
+        render: (thread) => (
+          <span className="mail-direction">
+            <DirectionGlyph direction={thread.lastDirection} />
+            {t(`mail.direction.${thread.lastDirection ?? 'inbound'}`)}
+          </span>
+        ),
+      },
+      {
+        key: 'subject',
+        name: true,
+        header: t('mail.column.subject'),
+        value: (thread) => thread.subject ?? t('mail.thread.noSubject'),
+        render: (thread) => (
+          // K-21/K-12: the row itself opens the thread (onRowClick below); the subject reads in ink 500.
+          <span className="mail-subject-cell">
+            <span className="mail-row-subject">{thread.subject ?? t('mail.thread.noSubject')}</span>
+            {thread.draftReady && <Status kind="pending" label={t('mail.draft.badge')} className="mail-draft-status" />}
+          </span>
+        ),
+      },
+      { key: 'messages', header: t('mail.column.messages'), kind: 'number', align: 'start', value: (thread) => thread.messageCount },
+      {
+        key: 'last',
+        header: t('mail.column.last'),
+        kind: 'date',
+        value: (thread) => (thread.lastMessageAt === null ? null : bookDayOf(thread.lastMessageAt)),
+        render: (thread) =>
+          thread.lastMessageAt === null ? <span className="mail-muted">&ndash;</span> : formatDate(bookDayOf(thread.lastMessageAt)),
+      },
+      {
+        key: 'state',
+        header: t('mail.bucket.label'),
+        kind: 'status',
+        hidden: true,
+        value: (thread) => t(`mail.bucket.${thread.bucket}`),
+      },
+      ...(labelField !== null
+        ? [
+            {
+              key: 'label',
+              header: t('mail.field.label'),
+              kind: 'category',
+              value: (thread: ThreadItem) => labels[thread.id] ?? null,
+              render: (thread: ThreadItem) => labels[thread.id] ?? <span className="mail-muted">&ndash;</span>,
+            } satisfies TableColumn<ThreadItem>,
+          ]
+        : []),
+    ],
+    [t, labelField, labels],
+  );
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback(
+    (thread: ThreadItem) =>
+      (BUCKETS as readonly string[]).includes(thread.bucket) &&
+      (bucketFilter === null || thread.bucket === bucketFilter) &&
+      (needle === '' || (thread.subject ?? '').toLowerCase().includes(needle)),
+    [bucketFilter, needle],
+  );
+  const group = useCallback(
+    (rows: readonly ThreadItem[]): DataTableGroup<ThreadItem>[] =>
+      // Nothing left by a filter: the table says so and offers to clear it.
+      rows.length === 0 ? [] : BUCKETS.filter((bucket) => bucketFilter === null || bucket === bucketFilter).map((bucket) => {
+        const own = rows.filter((thread) => thread.bucket === bucket);
+        return {
+          key: bucket,
+          header: (
+            <>
+              <h2 className="mail-section-title">
+                {t(`mail.bucket.${bucket}`)}
+                <span className="mail-count">{own.length}</span>
+              </h2>
+              {own.length === 0 && <p className="mail-section-empty">{t('mail.section.empty')}</p>}
+            </>
+          ),
+          rows: own,
+        };
+      }),
+    [t, bucketFilter],
+  );
+  const list = useTableList<ThreadItem>({ id: 'correspondence', columns, rows: threads, rowKey: (thread) => thread.id, loads: 'all', keep, group });
 
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('mail.error.permissionDenied.read')} />;
@@ -369,10 +488,10 @@ export function Correspondence() {
       }}
     >
       <div className="mail-connect-fields form-stack">
-        <Field label={t('mail.connect.adapter')} info={t('mail.connect.supported')} size="short">
+        <Field label={t('mail.connect.adapter')} explain="mailApps" size="short">
           <Select
             value={connect.adapter}
-            onChange={(val) => setConnect({ ...connect, adapter: val })}
+            onChange={(val) => editConnect({ ...connect, adapter: val })}
             options={[
               { value: 'apple_mail', label: t('mail.connect.adapter_apple_mail') },
               { value: 'thunderbird', label: t('mail.connect.adapter_thunderbird') },
@@ -381,68 +500,30 @@ export function Correspondence() {
           />
         </Field>
         <Field label={t('mail.connect.storePath')} size="full">
-          <input className="field" id={storePathId} type="text" value={connect.storePath} onChange={(e) => setConnect({ ...connect, storePath: e.target.value })} required />
+          <input className="field" id={storePathId} type="text" value={connect.storePath} onChange={(e) => editConnect({ ...connect, storePath: e.target.value })} required />
         </Field>
-        <Field label={t('mail.connect.address')} info={t('mail.connect.no_password')}>
-          <input className="field" type="email" value={connect.address} onChange={(e) => setConnect({ ...connect, address: e.target.value })} required />
+        <Field label={t('mail.connect.address')} explain="mailPassword">
+          <input className="field" type="email" value={connect.address} onChange={(e) => editConnect({ ...connect, address: e.target.value })} required />
         </Field>
+        {waiting !== null && (
+          <Field label={t('mail.connect.owner')} {...(waiting.length > 0 ? { info: t(waiting.some((a) => a.connected === true) ? 'mail.connect.owner_info_connected' : 'mail.connect.owner_info') } : {})}>
+            <Select
+              value={owner}
+              onChange={setOwner}
+              options={[
+                { value: '', label: t('mail.connect.owner_pick') },
+                ...waiting.map((a) => ({ value: a.accountId, label: a.newest
+                    ? t(a.connected === true ? 'mail.connect.owner_connected' : 'mail.connect.owner_waiting_newest', { found: a.found, letters: a.letters, date: formatDate(bookDayOf(a.newest)) })
+                    : t('mail.connect.owner_waiting', { found: a.found, letters: a.letters }) })),
+                { value: 'new', label: t('mail.connect.owner_new') },
+              ]}
+              ariaLabel={t('mail.connect.owner')}
+            />
+          </Field>
+        )}
       </div>
     </form>
   );
-
-  // The list columns for the shared DataTable (D118 B2), one set for all three bucket tables. The
-  // subject stays a button so opening the reading drawer is a named affordance (the Files idiom),
-  // and the draft badge folds into the subject cell (glyph AND label, never colour alone). The label
-  // control is a column only when a select field def exists AND the viewer may write it.
-  const columns: DataTableColumn<ThreadItem>[] = [
-    {
-      key: 'direction',
-      header: t('mail.column.direction'),
-      render: (thread) => (
-        <span className="mail-direction">
-          <DirectionGlyph direction={thread.lastDirection} />
-          {t(`mail.direction.${thread.lastDirection ?? 'inbound'}`)}
-        </span>
-      ),
-    },
-    {
-      key: 'subject',
-      header: t('mail.column.subject'),
-      render: (thread) => (
-        // K-21/K-12: the row itself opens the thread (onRowClick below); the subject reads in ink 500.
-        <span className="mail-subject-cell">
-          <span className="mail-row-subject">{thread.subject ?? t('mail.thread.noSubject')}</span>
-          {thread.draftReady && <Status kind="pending" label={t('mail.draft.badge')} className="mail-draft-status" />}
-        </span>
-      ),
-    },
-    {
-      key: 'messages',
-      header: t('mail.column.messages'),
-      numeric: true,
-      align: 'start',
-      render: (thread) => thread.messageCount,
-    },
-    {
-      key: 'last',
-      header: t('mail.column.last'),
-      render: (thread) =>
-        thread.lastMessageAt === null ? (
-          <span className="mail-muted">&ndash;</span>
-        ) : (
-          formatDate(bookDayOf(thread.lastMessageAt))
-        ),
-    },
-    ...(labelField !== null
-      ? [
-          {
-            key: 'label',
-            header: t('mail.field.label'),
-            render: (thread: ThreadItem) => labels[thread.id] ?? <span className="mail-muted">&ndash;</span>,
-          } satisfies DataTableColumn<ThreadItem>,
-        ]
-      : []),
-  ];
 
   // The label changes under the row's Mehr, one item per option (the current one checked), never a select in a cell.
   const rowActions =
@@ -465,12 +546,6 @@ export function Correspondence() {
         ]
       : undefined;
 
-  const needle = search.trim().toLowerCase();
-  const shownThreads = threads.filter(
-    (thread) =>
-      (bucketFilter === null || thread.bucket === bucketFilter) &&
-      (needle === '' || (thread.subject ?? '').toLowerCase().includes(needle)),
-  );
   const facets: FilterFacet[] = [
     ...(views.length > 0
       ? [
@@ -497,34 +572,6 @@ export function Correspondence() {
     setViewId('');
   };
 
-  const section = (bucket: (typeof BUCKETS)[number]) => {
-    const rows = shownThreads.filter((thread) => thread.bucket === bucket);
-    return (
-      <section key={bucket} className="mail-section" aria-labelledby={`mail-h-${bucket}`}>
-        <h2 id={`mail-h-${bucket}`} className="mail-section-title">
-          {t(`mail.bucket.${bucket}`)}
-          <span className="mail-count">{rows.length}</span>
-        </h2>
-        <DataTable
-          columns={columns}
-          rows={rows}
-          rowKey={(thread) => thread.id}
-          onRowClick={(thread) => void openThread(thread.id)}
-          rowLabel={(thread) => `${t('mail.action.open')}: ${thread.subject ?? t('mail.thread.noSubject')}`}
-          {...(rowActions === undefined
-            ? {}
-            : {
-                rowActions,
-                rowActionsLabel: (thread: ThreadItem) =>
-                  t('mail.rowActions', { title: thread.subject ?? t('mail.thread.noSubject') }),
-              })}
-          caption={t(`mail.bucket.${bucket}`)}
-          emptyState={<p className="mail-section-empty">{t('mail.section.empty')}</p>}
-        />
-      </section>
-    );
-  };
-
   // The thread whose reading drawer is open, resolved from the current queue so a drawer whose thread
   // left the list (a new saved view, a reindex) has nothing to render.
   const openRow = openThreadId === null ? null : (threads.find((thread) => thread.id === openThreadId) ?? null);
@@ -535,9 +582,10 @@ export function Correspondence() {
         title={t('mail.route.title')}
         titleId="mail-title"
         help={<SurfaceHelp surface="Correspondence" />}
-        count={loading || failed ? undefined : shownThreads.length}
+        {...(loading || failed ? {} : list.count)}
         actions={
           <>
+            {!loading && !failed && threads.length > 0 && <TableGear />}
             {accounts.length > 0 && (
               <IconButton icon="refresh" name={t('mail.action.reindex')} context={t('mail.action.reindexContext')} onClick={() => void reindexAll()} />
             )}
@@ -555,10 +603,16 @@ export function Correspondence() {
           <span className="mail-account-title">{t('mail.account.title')}:</span>{' '}
           {accounts.map((account) => (
             <span key={account.id} className="mail-account">
-              {t('mail.account.connected', { address: account.address })}{' '}
-              {account.lastIndexedAt === null
-                ? t('mail.account.never')
-                : t('mail.account.lastIndexed', { at: formatDate(bookDayOf(account.lastIndexedAt)) })}
+              {account.hasFolder ? (
+                <>
+                  {t('mail.account.connected', { address: account.address })}{' '}
+                  {account.lastIndexedAt === null
+                    ? t('mail.account.never')
+                    : t('mail.account.lastIndexed', { at: formatDate(bookDayOf(account.lastIndexedAt)) })}
+                </>
+              ) : (
+                t('mail.account.noFolder', { address: account.address })
+              )}
             </span>
           ))}
         </p>
@@ -616,7 +670,18 @@ export function Correspondence() {
             clearLabel={t('mail.filter.clear')}
             facets={facets}
           />
-          {BUCKETS.filter((bucket) => bucketFilter === null || bucket === bucketFilter).map((bucket) => section(bucket))}
+          <DataTable
+            list={list}
+            onRowClick={(thread) => void openThread(thread.id)}
+            rowLabel={(thread) => `${t('mail.action.open')}: ${thread.subject ?? t('mail.thread.noSubject')}`}
+            {...(rowActions === undefined
+              ? {}
+              : {
+                  rowActions,
+                  rowActionsLabel: (thread: ThreadItem) => t('mail.rowActions', { title: thread.subject ?? t('mail.thread.noSubject') }),
+                })}
+            caption={t('mail.route.title')}
+          />
         </>
       )}
 
@@ -646,8 +711,8 @@ export function Correspondence() {
                   <span>{message.fromAddress ?? ''}</span>
                   {message.sentAt !== null && <span>{formatDate(bookDayOf(message.sentAt))}</span>}
                 </header>
-                {message.error === 'message_moved' ? (
-                  <p className="mail-message-issue">{t('mail.error.message_moved')}</p>
+                {message.error === 'message_moved' || message.error === 'message_awaited' ? (
+                  <p className="mail-message-issue">{refusalText(t, message.error, { own: 'mail.error' })}</p>
                 ) : (
                   <>
                     {message.stale === true && (
@@ -810,7 +875,7 @@ function DraftPane({ workspaceId, thread }: { workspaceId: string; thread: Threa
     <section className="mail-draft-pane" aria-label={t('draft.pane.title')}>
       <div className="mail-draft-head">
         <h3 className="mail-draft-title">{t('draft.pane.title')}</h3>
-        <IconButton icon="info" small context={t('draft.review.note')} />
+        <PageExplain of="draftSend" />
       </div>
       {error !== null && <p className="mail-draft-error" role="alert">{error}</p>}
       {edited !== null && (

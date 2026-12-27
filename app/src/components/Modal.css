@@ -65,11 +65,29 @@
 /* Actions sit bottom-right (save/confirm at the right edge), secondary to their left. */
 .modal-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--t-space-1);
   padding: var(--t-space-2) var(--t-space-3);
   border-top: 1px solid var(--t-border);
+}
+
+/* An act that is not possible yet (`DialogAct`): the look of a disabled button, still in reach, so its cause is too. */
+.modal-foot .btn[aria-disabled='true'],
+.modal-foot .btn[aria-disabled='true']:hover:not(:disabled),
+.modal-foot .btn[aria-disabled='true']:active:not(:disabled) {
+  background: transparent;
+  color: var(--t-text-faint);
+  border-color: var(--t-border);
+  cursor: not-allowed;
+}
+
+.modal-foot .btn--primary[aria-disabled='true'],
+.modal-foot .btn--primary[aria-disabled='true']:hover:not(:disabled),
+.modal-foot .btn--primary[aria-disabled='true']:active:not(:disabled) {
+  background: var(--t-bg-soft);
+  box-shadow: none;
 }
 
 /* The Reveal moment (D122 D-I): the modal lives in the middle, so it rises by `--t-travel` in

@@ -82,11 +82,15 @@ export const QR_MATCH_REASONS = [
   'currency_differs',
   'no_invoice',
   'already_paid',
+  'document_cancelled',
   'ambiguous_reference',
   'reference_invalid',
   'no_reference',
 ] as const;
 export type QrMatchReason = (typeof QR_MATCH_REASONS)[number];
+
+/** Why an invoice with nothing open takes no money: it is cancelled (US-A14, sales error S1), or it is paid. */
+export const nothingOpenReason = (status: string): 'document_cancelled' | 'already_paid' => (status === 'cancelled' ? 'document_cancelled' : 'already_paid');
 
 export const QR_MATCH_STATUSES = ['open', 'applied', 'dismissed'] as const;
 export type QrMatchStatus = (typeof QR_MATCH_STATUSES)[number];
@@ -429,9 +433,41 @@ interface InvoiceHit {
   feeMinor: number;
 }
 
-/** Every non-draft invoice whose A11-derived reference equals `value`, open or settled. */
-function invoicesByReference(ctx: WorkspaceContext, value: string): InvoiceHit[] {
+/**
+ * Every non-draft invoice by its A11-derived references, open or settled: which invoice a line names
+ * (`referenceBesideEntry.ts`). The rows `invoicesByReference` scores, without their figures.
+ */
+export function invoiceReferenceIndex(ctx: WorkspaceContext): Map<string, { id: string; number: string; contactId: string | null }[]> {
   const rows = ctx.store.db
+    .prepare(
+      `SELECT * FROM document
+        WHERE workspace_id = ? AND type = 'invoice' AND number IS NOT NULL AND status NOT IN ('draft', 'cancelled', 'converted')
+        ORDER BY rowid`,
+    )
+    .all(ctx.workspaceId) as unknown as DocRow[];
+  const index = new Map<string, { id: string; number: string; contactId: string | null }[]>();
+  for (const d of rows) {
+    const hit = { id: d.id, number: d.number as string, contactId: d.contact_id };
+    for (const { value } of documentReferences(d)) index.set(value, [...(index.get(value) ?? []), hit]);
+  }
+  return index;
+}
+
+type InvoiceRow = DocRow & { contact_name: string | null };
+
+/**
+ * What ONE read of many credits shares: every non-draft invoice by each reference it derives, and the open figures, each
+ * read on first use. Only for a pure read (`proposalContext`): a caller that writes between two credits passes none.
+ */
+export interface InvoiceReads {
+  byReference?: ReadonlyMap<string, readonly InvoiceRow[]>;
+  cancelledByReference?: ReadonlyMap<string, readonly InvoiceRow[]>;
+  figures?: ReturnType<typeof openItemFigures>;
+}
+
+/** Every issued invoice that stands, or every cancelled one, in the order they were written. */
+function referencedInvoices(ctx: WorkspaceContext, cancelled: boolean): InvoiceRow[] {
+  return ctx.store.db
     .prepare(
       `SELECT d.id, d.type, d.number, d.status, d.contact_id, d.currency, d.subtotal_minor,
               d.tax_minor, d.total_minor, d.issue_date, d.due_date, d.posted_entry_id,
@@ -439,15 +475,37 @@ function invoicesByReference(ctx: WorkspaceContext, value: string): InvoiceHit[]
          FROM document d
          LEFT JOIN contact c ON c.id = d.contact_id AND c.workspace_id = ?
         WHERE d.workspace_id = ? AND d.type = 'invoice' AND d.number IS NOT NULL
-          AND d.status NOT IN ('draft', 'cancelled', 'converted')
+          AND d.status ${cancelled ? "= 'cancelled'" : "NOT IN ('draft', 'cancelled', 'converted')"}
         ORDER BY d.rowid`,
     )
-    .all(ctx.workspaceId, ctx.workspaceId) as (DocRow & { contact_name: string | null })[];
+    .all(ctx.workspaceId, ctx.workspaceId) as InvoiceRow[];
+}
 
-  const figures = openItemFigures(ctx);
+function invoiceRowsByReference(ctx: WorkspaceContext, cancelled = false): Map<string, InvoiceRow[]> {
+  const index = new Map<string, InvoiceRow[]>();
+  for (const doc of referencedInvoices(ctx, cancelled)) {
+    for (const value of new Set(documentReferences(doc).map((r) => r.value))) {
+      const same = index.get(value);
+      if (same === undefined) index.set(value, [doc]);
+      else same.push(doc);
+    }
+  }
+  return index;
+}
+
+/** The cancelled invoice a reference names, when no standing one does. */
+function cancelledInvoiceByReference(ctx: WorkspaceContext, value: string, shared: InvoiceReads = {}): Pick<InvoiceHit, 'doc'> | undefined {
+  const doc = (shared.cancelledByReference ??= invoiceRowsByReference(ctx, true)).get(value)?.[0];
+  return doc === undefined ? undefined : { doc };
+}
+
+/** Every non-draft invoice whose A11-derived reference equals `value`, open or settled. */
+function invoicesByReference(ctx: WorkspaceContext, value: string, shared: InvoiceReads = {}): InvoiceHit[] {
+  const rows = (shared.byReference ??= invoiceRowsByReference(ctx)).get(value) ?? [];
+  if (rows.length === 0) return [];
+  const figures = (shared.figures ??= openItemFigures(ctx));
   const hits: InvoiceHit[] = [];
   for (const doc of rows) {
-    if (!documentReferences(doc).some((r) => r.value === value)) continue;
     const paid = settledMinor(ctx, 'document', doc.id);
     const grossOpenMinor = Math.max(0, doc.total_minor - paid);
     const creditedMinor = figures.get(doc.id)?.creditedMinor ?? 0;
@@ -542,7 +600,7 @@ export interface MatchQrPaymentInput {
 }
 
 /** The pure scoring read (US-A21.1/3/5). Writes nothing; both faces and the P8 gate call it. */
-export function matchIncomingByQrr(ctx: WorkspaceContext, input: MatchQrPaymentInput): Result<MatchQrPaymentOk> {
+export function matchIncomingByQrr(ctx: WorkspaceContext, input: MatchQrPaymentInput, shared?: InvoiceReads): Result<MatchQrPaymentOk> {
   const guard = optionalReference(input.reference) ?? optionalDate(input.valueDate, 'valueDate');
   if (guard) return guard;
   if (!Number.isSafeInteger(input.amountMinor) || (input.amountMinor as number) <= 0) {
@@ -571,16 +629,17 @@ export function matchIncomingByQrr(ctx: WorkspaceContext, input: MatchQrPaymentI
     return ok<MatchQrPaymentOk>({ match: emptyScore(reference, 'reference_invalid') });
   }
 
-  const hits = invoicesByReference(ctx, classified.value as string);
+  const hits = invoicesByReference(ctx, classified.value as string, shared);
   const openHits = hits.filter((h) => h.open);
   if (openHits.length === 0) {
-    if (hits.length > 0) {
-      // The reference resolves, but the invoice is settled: "you already booked this" is the
-      // answer, with the invoice named so the surface can link it.
-      const settled = hits[0]!;
+    // The reference resolves, but the invoice is settled ("you already booked this") or cancelled: that is the answer, with
+    // the invoice named so the surface can link it. A cancelled one is looked up here alone: it is never scored, so an
+    // open reminder fee on it cannot rank.
+    const settled = hits[0] ?? cancelledInvoiceByReference(ctx, classified.value as string, shared);
+    if (settled !== undefined) {
       return ok<MatchQrPaymentOk>({
         match: {
-          ...emptyScore(reference, 'already_paid'),
+          ...emptyScore(reference, nothingOpenReason(settled.doc.status)),
           invoiceId: settled.doc.id,
           invoiceNumber: settled.doc.number,
           contactId: settled.doc.contact_id,
@@ -987,7 +1046,7 @@ export function applyQrMatch(ctx: WorkspaceContext, input: ApplyQrMatchInput): R
   if (figures === undefined) return err('not_found', { invoiceId: input.invoiceId });
   const principalMinor = SETTLEABLE_STATUSES.has(doc.status) ? figures.principalMinor : 0;
   if (principalMinor <= 0 && figures.feesOpenMinor <= 0) {
-    return err('already_paid', { invoiceId: doc.id, status: doc.status });
+    return err(nothingOpenReason(doc.status), { invoiceId: doc.id, status: doc.status });
   }
 
   // THE NAMING TRAP, resolved here (the A19 file's own warning): A14's `bankAccountId` is the

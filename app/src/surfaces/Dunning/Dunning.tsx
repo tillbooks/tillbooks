@@ -34,8 +34,9 @@
  * card renders under the list, so the row that was clicked does not move. A second click closes it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
@@ -44,32 +45,43 @@ import { useT, formatMoney, formatDate } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { StackedRows } from '../../components/StackedRows';
+import { HeaderStrip } from '../../components/HeaderFilter';
+import { usePhoneRows, useTableList, type TableColumn } from '../../components/TableList';
 import { Field } from '../../components/Field';
 import { DateField } from '../../components/DateField';
 import { IconButton } from '../../components/IconButton';
 import { Select } from '../../components/Select';
+import { HeadCurrency, SignedAmount } from '../../components/SignedAmount';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { Modal } from '../../components/Modal';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { Provenance } from '../../components/Provenance';
 import { Status, type StatusKind } from '../../components/Status';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton } from '../../components/states';
+import { PageExplain } from '../../components/PageExplain';
 import { useIdempotencyKey } from '../../lib/idempotency';
 import { ConfigPanel, type FeeAccountOption } from './ConfigPanel';
+import { useRunChanges, type ReviewRow } from './RunChanges';
+import { DecisionToast, type ToastState } from '../Agent/DecisionToast';
 // The book's zone seam (re-cut): the Studio's one zone, read at call time; this surface keeps no copy of its own.
 import { bookToday } from '../../lib/bookDay';
 import {
+  droppedByAgreement,
   parseConfig,
+  parseNamed,
   parseRun,
   parseRuns,
   parsePostingRefusal,
   type PostingChange,
   type DunningConfigView,
+  type DunningCredit,
   type DunningItemChange,
   type DunningLetterDate,
   type DunningRefreezeMode,
   type DunningRefreezeOverride,
-  type DunningItemView,
+  type DunningLevelConfig,
+  type DunningNamed,
   type DunningRunSummary,
   type DunningRunView,
 } from './model';
@@ -89,7 +101,7 @@ export function Dunning() {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const viewParam = params.get('view');
 
   const [config, setConfig] = useState<DunningConfigView | null>(null);
@@ -135,6 +147,11 @@ export function Dunning() {
   /** A verb-level note the last action produced: nothing overdue, transport missing, fee skipped. */
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  /** US-A15.33: what a change of one reminder says, with its way back. */
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastSeq = useRef(0);
+  const say = useCallback((next: Omit<ToastState, 'id'>) => setToast({ id: (toastSeq.current += 1), ...next }), []);
+  const doneSaying = useCallback(() => setToast(null), []);
   /** Whether the policy disclosure stands open. Seeded once from the config, then owned by the operator. */
   const [configOpen, setConfigOpen] = useState(false);
   const configSeeded = useRef(false);
@@ -168,6 +185,7 @@ export function Dunning() {
   // The engine asserts `post` before a fee-bearing issue (the unlock_period shape); the courtesy
   // gate mirrors it so the refusal is told BEFORE the click (critic N2).
   const canPost = useCan(CAP.post);
+  const canCancel = useCan(CAP.cancelBookings);
 
   // Every load is numbered; only the latest may answer, and never one begun under another workspace
   // (an issue's re-read that returns after a switch would otherwise paint the old workspace's runs).
@@ -277,7 +295,12 @@ export function Dunning() {
       return;
     }
     if (response.body.runId === null) {
-      setNote(t('dunning.noOverdue'));
+      const left = parseNamed(response.body.notReminded).map((n) => `${n.number ?? ''} (${leftWords(n, t)})`);
+      setNote(
+        left.length > 0
+          ? t('dunning.allLeftOut', { list: left.join(', ') })
+          : t(response.body.reason === 'credit_covers' ? 'dunning.allCovered' : 'dunning.noOverdue'),
+      );
       return;
     }
     // The engine dedupes on the asOf date: a second propose for the same day returns the run that
@@ -325,6 +348,9 @@ export function Dunning() {
     });
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     setBusy(null);
+    const dropped = droppedByAgreement(response.body)
+      .map((d) => `${current.items.find((i) => i.documentId === d.documentId)?.number ?? ''} (${t(`dunning.left.${d.key}`)})`)
+      .join(', ');
     if (isErr(response.body)) {
       const code = response.body.error;
       // `recovery_needs_its_own_key` IS reachable from here, despite the separate recovery key
@@ -343,8 +369,10 @@ export function Dunning() {
       setNote(
         code === 'needs_creditor_address'
           ? t('dunning.needsCreditorAddress')
+          : code === 'nothing_to_issue' && dropped !== ''
+            ? t('dunning.nothingToIssueLeft', { list: dropped })
           : code === 'nothing_to_issue'
-            ? t('dunning.nothingToIssue')
+            ? t(response.body.reason === 'credit_covers' ? 'dunning.issueAllCovered' : 'dunning.nothingToIssue')
             : code === 'period_locked'
               ? t('dunning.feeStillLocked')
               : t('dunning.error.action'),
@@ -353,6 +381,8 @@ export function Dunning() {
     }
     if ((response.body as { feeSkippedReason?: string | null }).feeSkippedReason === 'period_locked') {
       setNote(t('dunning.feeSkippedLockedPeriod'));
+    } else if (dropped !== '') {
+      setNote(t('dunning.issuedWithout', { list: dropped }));
     }
     void load();
   };
@@ -445,6 +475,11 @@ export function Dunning() {
       );
       return;
     }
+    // US-A16.22: a letter held for more time that could not be taken back stays held; the person is told what frees it.
+    const held = (response.body.heldForMoreTime ?? []) as { reason?: string }[];
+    const outcomes = (response.body.outcomes ?? []) as { outcome?: string }[];
+    if (outcomes.some((o) => o.outcome === 'needs_email_config' || o.outcome === 'needs_email_transport')) setNote(t('dunning.needsEmailTransport'));
+    if (held.length > 0) setNote(t(held.some((h) => h.reason === 'fee_shared') ? 'dunning.heldFeeShared' : held.every((h) => h.reason === 'agreed_while_sending') ? 'dunning.heldWhileSending' : 'dunning.heldNotTakenBack'));
     void load();
   };
 
@@ -477,6 +512,8 @@ export function Dunning() {
       setNote(
         code === 'already_sent' || code === 'already_posted'
           ? t('dunning.postedAlready')
+          : code === 'letter_held_for_more_time' || code === 'letter_taken_back'
+            ? t('dunning.postedMoreTime')
           : code === 'invalid_input'
             ? t('dunning.postedDateInvalid')
             : t('dunning.error.action'),
@@ -570,7 +607,7 @@ export function Dunning() {
       />
       <p className="dunning-dim dunning-sub">
         <Link className="link-inline" to="/open-items">{t('dunning.toOpenItems')}</Link>
-        <IconButton icon="info" small context={t('dunning.subtitle')} />
+        <PageExplain of="dunningPurpose" />
       </p>
 
       {note !== null && (
@@ -582,6 +619,8 @@ export function Dunning() {
         </div>
       )}
 
+      {/* Not beside the first load's own status; from then on the live region stays, so each message is heard. */}
+      {(!loading || toast !== null) && <DecisionToast toast={toast} onDone={doneSaying} />}
       {failed && <ErrorBanner message={t('dunning.error.transport')} onRetry={() => void load()} />}
 
       {loading ? (
@@ -638,9 +677,15 @@ export function Dunning() {
           {current !== null && (
             <CurrentRun
               run={current}
+              workspaceId={workspaceId}
+              levels={config?.levels ?? []}
+              onChanged={() => void load()}
+              say={say}
+              done={doneSaying}
               canDun={canDun}
               canSend={canSend}
               canPost={canPost}
+              canCancel={canCancel}
               busy={busy}
               onIssue={() => void issue('issue')}
               onRecoverFee={() => void issue('recover-fee')}
@@ -687,6 +732,15 @@ export function Dunning() {
   );
 }
 
+function creditWords(m: DunningCredit, t: ReturnType<typeof useT>): Record<string, string> {
+  return {
+    debtor: m.debtorName ?? t('dunning.unknownDebtor'),
+    credit: formatMoney(m.creditMinor, m.currency),
+    prepaid: formatMoney(m.prepaidMinor, m.currency),
+    asked: formatMoney(m.askedMinor, m.currency),
+  };
+}
+
 /** The Status kind per run status (K-22): proposed is a draft, issued under way, sent done. */
 function runStatusKind(status: string): StatusKind {
   if (status === 'sent') return 'success';
@@ -700,15 +754,33 @@ function StatusChip({ status }: { status: string }) {
   return <Status kind={runStatusKind(status)} label={t(`dunning.status.${status}`)} />;
 }
 
+type Translate = ReturnType<typeof useT>;
+
+/** Why a run left an invoice out; a held earlier letter names its run and what to do with it. */
+function leftWords(n: DunningNamed, t: Translate): string {
+  if (n.why === 'accepted_not_booked') return t('dunning.left.accepted');
+  if (n.letter === null) return t(n.why === 'earlier_letter_waits' ? 'dunning.left.letterWaits' : 'dunning.left.heldBack');
+  if (n.letter.waitsFor === 'held_back') return t('dunning.left.letterHeldBack');
+  return t(n.letter.feePaid ? 'dunning.left.letterFeePaid' : n.letter.feeShared ? 'dunning.left.letterFeeShared' : 'dunning.left.letterMoreTime', { date: formatDate(n.letter.runDate) });
+}
+
+/** What happens to a letter held for more time: a paid or shared reminder fee keeps the next send from taking it back. */
+function heldWords(letter: DunningNamed['letter'] | undefined): string {
+  if (letter?.feePaid === true) return 'dunning.letterHeldFeePaid';
+  return letter?.feeShared === true ? 'dunning.letterHeldFeeShared' : 'dunning.letterHeldMoreTime';
+}
+
+/** One invoice on a held letter: the level that never left, and what to do with it. */
+function waitingWords(n: DunningNamed, t: Translate): string {
+  const who = { number: n.number ?? '', debtor: n.debtorName ?? t('dunning.unknownDebtor') };
+  if (n.letter === null) return t('dunning.leftOutLine', { ...who, why: t('dunning.left.letterWaits') });
+  return t('dunning.waitingLetter', { ...who, level: n.letter.level, why: leftWords(n, t) });
+}
+
 /** The i18n key suffix for a change cause: 'partially_paid' becomes the camelCase 'partiallyPaid'. */
+
 function changeKey(reason: DunningItemChange): string {
-  return reason === 'partially_paid'
-    ? 'partiallyPaid'
-    : reason === 'fee_reversed'
-      ? 'feeReversed'
-      : reason === 'letter_refrozen'
-        ? 'letterRefrozen'
-        : reason;
+  return reason.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase());
 }
 
 /**
@@ -738,9 +810,15 @@ function LevelChip({ level }: { level: number }) {
 /** The newest run: its review table and the two commitments. */
 function CurrentRun({
   run,
+  workspaceId,
+  levels,
+  onChanged,
+  say,
+  done,
   canDun,
   canSend,
   canPost,
+  canCancel,
   busy,
   onIssue,
   onRecoverFee,
@@ -753,9 +831,18 @@ function CurrentRun({
   letterDateSetting,
 }: {
   run: DunningRunView;
+  workspaceId: string;
+  /** The policy's levels: the usual fee of a reminder. */
+  levels: readonly DunningLevelConfig[];
+  /** US-A15.33: a reminder of this run was changed; read it again. */
+  onChanged: () => void;
+  /** The page's message with its way back. */
+  say: (toast: Omit<ToastState, 'id'>) => void;
+  done: () => void;
   canDun: boolean;
   canSend: boolean;
   canPost: boolean;
+  canCancel: boolean;
   busy: string | null;
   onIssue: () => void;
   onRecoverFee: () => void;
@@ -808,7 +895,7 @@ function CurrentRun({
   const numberOf = (documentId: string): string => run.items.find((i) => i.documentId === documentId)?.number ?? documentId;
   // Offered on an issued or sent run whose fee entry stands, to someone who may operate dunning AND
   // post (the engine asserts both). A settled fee is the engine's refusal, said in words on the note.
-  const mayReverseFee = issued && run.feeEntryId !== null && run.feeReversalEntryId === null && canDun && canPost;
+  const mayReverseFee = issued && run.feeEntryId !== null && run.feeReversalEntryId === null && canDun && canPost && canCancel;
   // A run whose items carry a fee that is not yet on the ledger BOOKS when issued (or recovered),
   // so issuing it needs `post` as well as `dun`: the engine asserts exactly this, and the courtesy
   // gate says it before the click (critic N2).
@@ -825,14 +912,29 @@ function CurrentRun({
     run.status === 'proposed' ? 'issue_dunning_run' : run.status === 'issued' ? 'send_dunning_run' : null;
 
   // The review columns for the shared DataTable. Text left, the money and count columns numeric and
-  // right-aligned with tabular figures. EVERY figure is the engine's, rendered verbatim: no total is
-  // summed here (the run may mix currencies, which never add, so there is no honest column total).
-  const reviewColumns: DataTableColumn<DunningItemView>[] = [
+  // right-aligned with tabular figures. Every cell is the engine's figure, rendered verbatim; the one
+  // sum is the fees beside the title, per currency.
+  // An invoice left out because of a held letter is named once, with that letter.
+  const waiting = run.status === 'proposed' ? run.waitingLetters : [];
+  const beside = run.notReminded.filter((n) => !waiting.some((w) => w.documentId === n.documentId));
+  // US-A15.33, the owner's pick «In der Tabelle»: while the run is a proposal, a reminder is changed where it stands.
+  const changes = useRunChanges({ workspaceId, run, levels, enabled: !issued && canDun && busy === null, onChanged, say, done });
+  // The head names the currency when all rows share it; else each figure says its own.
+  const plain = (item: ReviewRow) => <SignedAmount minor={issued ? item.demandedFeeMinor : item.feeMinor} currency={item.currency} plus={false} spaced />;
+  // Beside the title (the owner's pick of 25.12.2026): the fees of the run's reminders as the column «Gebühr» shows
+  // them, in Rappen, one sum per currency and never across two. A row left out keeps its currency and counts nothing.
+  const feeSums = new Map<string, number>();
+  for (const item of changes.rows) {
+    if (item.bare !== true) feeSums.set(item.currency, (feeSums.get(item.currency) ?? 0) + (item.out === true ? 0 : issued ? item.demandedFeeMinor : item.feeMinor));
+  }
+  const reviewColumns: TableColumn<ReviewRow>[] = [
     // A debtor or an invoice without a name or number reads as such, never as its raw id (K-38).
-    { key: 'debtor', header: t('dunning.column.debtor'), render: (item) => item.debtorName ?? t('dunning.unknownDebtor') },
+    { key: 'debtor', sortOnly: true, name: true, header: t('dunning.change.column.customer'), value: (item) => item.debtorName ?? t('dunning.unknownDebtor'), render: (item) => (item.out === true ? <span className="dunning-out-name">{item.debtorName ?? t('dunning.unknownDebtor')}</span> : (item.debtorName ?? t('dunning.unknownDebtor'))) },
     {
       key: 'invoice',
+      sortOnly: true,
       header: t('dunning.column.invoice'),
+      value: (item) => item.number,
       // K-31: a named invoice that took a payment, was cancelled or credited SINCE issue carries a
       // visible warning right here, so the operator sees it before mailing or downloading the letter.
       // Never a settled invoice silently shown as chased.
@@ -843,58 +945,70 @@ function CurrentRun({
         </>
       ),
     },
-    { key: 'level', header: t('dunning.column.level'), render: (item) => <LevelChip level={item.level} /> },
-    {
-      key: 'dueDate',
-      header: t('dunning.column.dueDate'),
-      render: (item) => (item.dueDate === null ? '' : formatDate(item.dueDate)),
-    },
-    { key: 'daysOverdue', header: t('dunning.column.daysOverdue'), numeric: true, render: (item) => item.daysOverdue },
-    {
-      key: 'open',
-      header: t('dunning.column.open'),
-      numeric: true,
-      render: (item) => formatMoney(item.overdueMinor, item.currency),
-    },
+    { key: 'dueDate', sortOnly: true, header: t('dunning.column.dueDate'), kind: 'date', value: (item) => item.dueDate },
+    { key: 'daysOverdue', sortOnly: true, header: t('dunning.change.column.days'), kind: 'number', value: (item) => (item.bare === true ? null : item.daysOverdue) },
+    { key: 'level', header: t('dunning.column.level'), value: (item) => (item.out === true ? t('dunning.change.outWord') : t('dunning.change.level', { level: item.level })), render: (item) => (item.out === true ? <span className="dunning-out">{t('dunning.change.outWord')}</span> : t('dunning.change.level', { level: item.level })) },
     {
       key: 'fee',
+      sortOnly: true,
       header: t('dunning.column.fee'),
-      numeric: true,
+      kind: 'amount',
+      value: (item) => (item.out === true ? null : { minor: issued ? item.demandedFeeMinor : item.feeMinor, currency: item.currency }),
       // Critic N6: on an ISSUED run this column is the FROZEN DEMAND, never the policy's fee. The two
       // part company exactly when a period lock defers the booking: the letter then asks for no
       // Mahngebühr at all, and `feeMinor` here would print a franc amount the debtor's copy never
-      // mentions. A bare blank would be just as wrong in the other direction (it reads as "no fee
-      // configured"), so the cell says the fee was not demanded, which stays true after the C8
-      // recovery books it.
+      // mentions. A bare figure would be just as wrong in the other direction, so the cell says the fee was
+      // not demanded, which stays true after the C8 recovery books it.
       render: (item) =>
-        issued
-          ? item.demandedFeeMinor > 0
-            ? formatMoney(item.demandedFeeMinor, item.currency)
-            : item.feeMinor > 0
-              ? <span className="dunning-dim">{t('dunning.feeNotDemanded')}</span>
-              : ''
-          : item.feeMinor > 0
-            ? formatMoney(item.feeMinor, item.currency)
-            : '',
+        item.out === true
+          ? null
+          : (changes.fee(item) ?? (issued && item.demandedFeeMinor === 0 && item.feeMinor > 0 ? <span className="dunning-dim">{t('dunning.feeNotDemanded')}</span> : plain(item))),
     },
+    ...(changes.hasText ? [{ key: 'text', sortOnly: true, header: t('dunning.change.text.column'), value: (item: ReviewRow) => (item.out !== true && changes.hasOwn(item) ? t('dunning.change.text.own') : null), render: changes.text }] : []),
     {
       key: 'interest',
+      sortOnly: true,
       header: t('dunning.column.interest'),
-      numeric: true,
-      render: (item) =>
-        item.interestMinor !== null && item.interestMinor > 0
-          ? formatMoney(item.interestMinor, item.currency)
-          : '',
+      kind: 'amount',
+      value: (item) => (item.interestMinor !== null && item.interestMinor > 0 ? { minor: item.interestMinor, currency: item.currency } : null),
     },
+    { key: 'open', sortOnly: true, header: t('dunning.column.open'), kind: 'amount', value: (item) => (item.bare === true ? null : { minor: item.overdueMinor, currency: item.currency }) },
+    ...(changes.menu === null ? [] : [{ key: 'more', header: '', control: true, align: 'end' as const, render: changes.menu }]),
   ];
+  // The run is issued whole, whatever «Stufe» is filtered to (the only funnel): each act says how many hidden rows IT takes: the issue all, the fee the ones it books,
+  // «Versenden» the letters that have not left and are neither taken back, held for a change nor still on the wire.
+  const review = useTableList<ReviewRow>({ id: 'dunning-review', name: t('dunning.reviewCaption'), columns: reviewColumns, rows: changes.rows, rowKey: (item) => item.documentId, loads: 'all' });
+  const listed = new Set(review.rows.map((item) => item.documentId));
+  const letterOf = new Map(run.debtors.map((group) => [group.debtorId, group]));
+  const onTheWire = new Set(run.items.filter((item) => item.sentAt === null && item.sendError === 'dispatching').map((item) => item.debtorId));
+  const takes = {
+    issue: () => true,
+    recoverFee: (item: ReviewRow) => item.feeMinor > 0 && !item.feeBooked && (letterOf.get(item.debtorId)?.takenBackOn ?? null) === null,
+    send: (item: ReviewRow) => {
+      const letter = letterOf.get(item.debtorId);
+      return item.sentAt === null && (letter?.takenBackOn ?? null) === null && letter?.changedSinceIssue !== true && !onTheWire.has(item.debtorId);
+    },
+  };
+  const actWords = (key: keyof typeof takes) => {
+    const hidden = run.items.filter((item) => !listed.has(item.documentId) && takes[key](item)).length;
+    return hidden === 0 ? t(`dunning.${key}`) : t(`dunning.${key}Hidden`, { count: hidden });
+  };
+  const stacked = usePhoneRows() && review.rows.length > 0;
+  /** The same cells as the table's, by the key of their column. */
+  const cellOf = (key: string, item: ReviewRow) => reviewColumns.find((c) => c.key === key)?.render?.(item) ?? null;
 
   return (
     <div ref={cardRef} className="dunning-current panel" data-testid="dunning-current">
       <div className="dunning-current-head">
         <div>
-          <h2>
-            {t('dunning.currentRun', { date: formatDate(run.runDate) })} <StatusChip status={run.status} />
-          </h2>
+          <div className="dunning-current-title">
+            <h2>
+              {t('dunning.currentRun', { date: formatDate(run.runDate) })} <StatusChip status={run.status} />
+            </h2>
+            {feeSums.size > 0 && (
+              <span className="dunning-fees t-num">{t('dunning.fees', { amount: [...feeSums].map(([currency, minor]) => formatMoney(minor, currency)).join(' · ') })}</span>
+            )}
+          </div>
           {run.feeSkippedReason === 'period_locked' && (
             <p className="dunning-dim" role="note">
               {t('dunning.feeSkippedLockedPeriod')}
@@ -924,7 +1038,7 @@ function CurrentRun({
               disabled={!mayIssue || busy !== null}
               onClick={onIssue}
             >
-              {mayIssue ? t('dunning.issue') : issueDeniedLabel}
+              {mayIssue ? actWords('issue') : issueDeniedLabel}
             </button>
           )}
           {/* C8: a period-skipped fee is recoverable in place: the same issue verb books it once
@@ -939,7 +1053,7 @@ function CurrentRun({
               disabled={!(canDun && canPost) || busy !== null}
               onClick={onRecoverFee}
             >
-              {canDun && canPost ? t('dunning.recoverFee') : issueDeniedLabel}
+              {canDun && canPost ? actWords('recoverFee') : issueDeniedLabel}
             </button>
           )}
           {run.status === 'issued' && (
@@ -949,7 +1063,7 @@ function CurrentRun({
               disabled={!(canDun && canSend) || busy !== null}
               onClick={onSend}
             >
-              {canDun && canSend ? t('dunning.send') : t('dunning.sendDenied')}
+              {canDun && canSend ? actWords('send') : t('dunning.sendDenied')}
             </button>
           )}
           {/* D161.3, D154: a destructive act lives under Mehr, never as a bare button beside Ausstellen.
@@ -1027,6 +1141,7 @@ function CurrentRun({
           <div className="form-stack">
             <Field label={t('dunning.postedOn')}>
               <DateField
+                draft
                 value={postedOn}
                 onChange={setPostedOn}
                 ariaLabel={t('dunning.postedOn')}
@@ -1173,17 +1288,72 @@ function CurrentRun({
         </div>
       </Modal>
 
+      {/* US-A15.20: a customer who still has money or a credit note with us, before a reminder goes out; and the
+          ones the run left out because it covers everything. One line per customer and currency, never per invoice. */}
+      {run.credits.length + run.leftOut.length > 0 && (
+        <ul className="dunning-letters" aria-label={t('dunning.creditCaption')}>
+          {run.credits.map((m) => (
+            <li key={`${m.debtorId}-${m.currency}`}>
+              <Status kind="warn" label={t(m.prepaidMinor === 0 ? 'dunning.credit' : m.creditMinor === 0 ? 'dunning.creditPrepaid' : 'dunning.creditBoth', creditWords(m, t))} />
+            </li>
+          ))}
+          {run.leftOut.map((m) => (
+            <li key={`out-${m.debtorId}-${m.currency}`}>
+              <Status kind="neutral" label={t('dunning.creditLeftOut', creditWords(m, t))} />
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* D344: what the run leaves out, and the held letters beside it. On an issued run the line of the letter says it. */}
+      {beside.length + waiting.length > 0 && (
+        <ul className="dunning-letters" aria-label={t('dunning.besideCaption')}>
+          {beside.map((n) => (
+            <li key={`left-${n.documentId}`}>
+              <Status kind="neutral" label={t('dunning.leftOutLine', { number: n.number ?? '', debtor: n.debtorName ?? t('dunning.unknownDebtor'), why: leftWords(n, t) })} />
+            </li>
+          ))}
+          {waiting.map((n) => (
+            <li key={`waits-${n.documentId}`}>
+              <Status kind="warn" label={waitingWords(n, t)} />
+            </li>
+          ))}
+        </ul>
+      )}
+
       {/* C4: the consequence sentence for the write the commit button will make, the same one an
           approver reads for an agent's proposal of it. Quiet by law (the ConsequenceLine's own
           styling), placed where the operator decides. */}
       {pendingVerb !== null && <ConsequenceLine verb={pendingVerb} />}
 
-      <DataTable
-        columns={reviewColumns}
-        rows={run.items}
-        rowKey={(item) => item.documentId}
-        caption={t('dunning.reviewCaption')}
-      />
+      {/* A phone's rows have no head: a filter that stands is shown, with its way back. */}
+      {stacked && review.view.activeCount > 0 && <HeaderStrip view={review.view} />}
+      {stacked ? (
+        <StackedRows
+          label={t('dunning.reviewCaption')}
+          rows={review.rows.map((item) => ({
+            key: item.documentId,
+            name: cellOf('debtor', item),
+            end: changes.menu?.(item),
+            values: [
+              { key: 'invoice', value: cellOf('invoice', item) },
+              { key: 'days', word: t('dunning.change.column.days'), value: item.bare === true ? null : item.daysOverdue },
+              { key: 'level', value: cellOf('level', item) },
+              { key: 'fee', word: `${t('dunning.column.fee')} ${item.currency}`, value: item.out === true ? null : <HeadCurrency.Provider value={item.currency}>{cellOf('fee', item)}</HeadCurrency.Provider> },
+              { key: 'text', word: t('dunning.change.text.column'), value: cellOf('text', item) },
+              { key: 'interest', word: t('dunning.column.interest'), value: item.interestMinor !== null && item.interestMinor > 0 ? formatMoney(item.interestMinor, item.currency) : null },
+              { key: 'open', strong: true, value: item.bare === true ? null : formatMoney(item.overdueMinor, item.currency) },
+            ],
+          }))}
+        />
+      ) : (
+        <DataTable
+          list={review}
+          tools={false}
+          rowClassName={(item) => (item.out === true ? 'dunning-row--out' : undefined)}
+          caption={t('dunning.reviewCaption')}
+        />
+      )}
 
       {issued && (
         <ul className="dunning-letters">
@@ -1199,7 +1369,7 @@ function CurrentRun({
               {/* D254 item 5: a letter the person mailed is marked as sent by post. Offered while the letter has
                   not left, an email whose outcome is unknown included (owner answer A), to someone who may operate
                   dunning and send. */}
-              {!group.sent && canDun && canSend && (
+              {!group.sent && group.takenBackOn === null && canDun && canSend && (
                 <IconButton
                   icon="flag"
                   small
@@ -1252,11 +1422,16 @@ function CurrentRun({
               {/* K-31 f1: a letter naming an invoice changed since issue is HELD. The operator is
                   warned by name and cause here, BEFORE they manually mail or download it: the frozen
                   demand no longer matches what the debtor owes (D73 keeps the letter as evidence). */}
-              {group.changedSinceIssue && group.changeReason !== null && (
+              {group.takenBackOn !== null && <span className="dunning-dim"> {t('dunning.letterTakenBack', { date: formatDate(group.takenBackOn) })}</span>}
+              {group.takenBackOn === null && group.changedSinceIssue && group.changeReason !== null && (
                 <span className="dunning-changed" role="note">
                   <Status
                     kind="warn"
-                    label={t('dunning.changedLetterHeld', { reason: t(`dunning.changed.${changeKey(group.changeReason)}`) })}
+                    label={
+                      group.changeReason === 'more_time'
+                        ? t(heldWords(run.waitingLetters.find((w) => w.debtorId === group.debtorId)?.letter))
+                        : t('dunning.changedLetterHeld', { reason: t(`dunning.changed.${changeKey(group.changeReason)}`) })
+                    }
                   />
                 </span>
               )}

@@ -19,19 +19,9 @@
   },
   "company": {
     "title": "Firmenprofil",
-    "sections": {
-      "profile": "Firmenangaben",
-      "fiscal": "Geschäftsjahr und Währung",
-      "creditor": "Rechnungssteller (QR-Rechnung)",
-      "more": "Weitere Angaben"
-    },
     "firstHour": {
-      "lead": "Rechtsform, MWST und die IBAN für deine Rechnungen: einmal angeben, einmal speichern. Basiswährung CHF und Geschäftsjahr ab 01.01. sind voreingestellt.",
-      "vatHint": "Effektiv und vereinbart (Soll) mit Quartalsabrechnung ist der übliche Fall. Die Steuercodes legt TILL beim Speichern an.",
       "vatSetUp": "Unter MWST einrichten",
-      "vatChange": "Unter MWST ändern",
-      "addressLater": "Die Adresse brauchst du erst, wenn die erste QR-Rechnung rausgeht. Die IBAN speicherst du schon jetzt.",
-      "addressLead": "Name und strukturierte Adresse stehen auf der QR-Rechnung. Ohne Name gilt der Firmenname."
+      "vatChange": "Unter MWST ändern"
     },
     "vatChoice": {
       "effektiv": "MWST-pflichtig, effektive Methode",
@@ -42,10 +32,11 @@
       "label": "Rechtsform",
       "einzelfirma": "Einzelfirma",
       "gmbh": "Gesellschaft mit beschränkter Haftung (GmbH)",
-      "ag": "Aktiengesellschaft (AG)"
+      "ag": "Aktiengesellschaft (AG)",
+      "genossenschaft": "Genossenschaft",
+      "verein": "Verein",
+      "stiftung": "Stiftung"
     },
-    "baseCurrency": "Basiswährung",
-    "fiscalYearStart": "Geschäftsjahresbeginn",
     "fiscalYearStartMonth": "Geschäftsjahresbeginn, Monat",
     "fiscalYearStartDay": "Geschäftsjahresbeginn, Tag",
     "vatMethod": {
@@ -59,44 +50,10 @@
       "ist": "Vereinnahmt (Ist)",
       "soll": "Vereinbart (Soll)"
     },
-    "creditorName": "Name Rechnungssteller",
-    "creditorSummary": {
-      "line": "Rechnungssteller: {name} · {address}",
-      "sameName": "wie Firmenname",
-      "noAddress": "Adresse fehlt noch",
-      "incompleteAddress": "Adresse unvollständig"
-    },
-    "address": {
-      "label": "Adresse",
-      "street": "Strasse",
-      "buildingNo": "Haus-Nr.",
-      "zip": "PLZ",
-      "town": "Ort",
-      "country": "Land"
-    },
-    "iban": "IBAN für deine Rechnungen",
     "ibanHelp": "Welche IBAN brauche ich?",
     "ibanHint": "Beide Arten gehen. Eine QR-IBAN (QR-IID 30000 bis 31999) gibt deinen Rechnungen eine QRR-Referenz, eine gewöhnliche IBAN eine SCOR-Referenz.",
-    "uid": "UID",
-    "mwstNo": "MWST-Nummer",
     "save": "Speichern",
-    "saved": "Gespeichert",
-    "saving": "Wird gespeichert",
-    "notSaved": "Nicht gespeichert: {parts}",
-    "parts": {
-      "identity": "Firmenangaben",
-      "uid": "UID",
-      "mwstNo": "MWST-Nummer",
-      "fiscal": "Geschäftsjahr und Währung",
-      "vat": "MWST",
-      "creditor": "Rechnungssteller",
-      "ebill": "eBill",
-      "terms": "Standard-Zahlungsfrist"
-    },
     "infoLabel": "Mehr zu {topic}",
-    "locked": {
-      "note": "Gesperrt: in diesem Arbeitsbereich wurde bereits gebucht. Basiswährung und Geschäftsjahresbeginn liegen damit fest, denn die bestehenden Buchungen bauen auf ihnen auf."
-    },
     "err": {
       "invalidName": "Bitte einen Firmennamen eingeben.",
       "invalidIban": "Das ist keine gültige IBAN. Bitte prüfe die Nummer: eine QR-IBAN und eine gewöhnliche IBAN sind hier beide richtig.",
@@ -105,42 +62,200 @@
       "invalidCountry": "Das Land ist der zweistellige Ländercode, den eine QR-Rechnung braucht, zum Beispiel CH, LI oder DE.",
       "fieldTooLong": "Ein Feld ist länger, als eine QR-Rechnung erlaubt: Name und Strasse höchstens 70 Zeichen, Haus-Nr. und PLZ 16, Ort 35.",
       "ibanNotChLi": "Eine QR-Rechnung braucht ein Schweizer oder Liechtensteiner Konto (eine IBAN, die mit CH oder LI beginnt). Diese IBAN ist gültig, aber auf sie lässt sich keine QR-Rechnung bezahlen.",
+      "addressChangedSince": "Die Adresse wurde inzwischen von jemand anderem eingetragen. Gespeichert ist hier nichts.",
+      "saveFailed": "Das liess sich nicht speichern.",
       "needsEmptyLedger": "Geschäftsjahr und Währung lassen sich nicht mehr ändern, sobald Buchungen vorhanden sind.",
-      "invalidUid": "Die UID hat die Form CHE-123.456.789.",
-      "invalidMwstNo": "Die MWST-Nummer hat die Form CHE-123.456.789 MWST.",
+      "invalidUid": "Die UID hat die Form CHE-000.000.000",
+      "invalidMwstNo": "Die Nummer hat die Form CHE-000.000.000 MWST",
+      "invalidPostcode": "Eine Postleitzahl in der Schweiz und in Liechtenstein hat vier Ziffern.",
       "invalidLegalForm": "Diese Rechtsform kennt TILL nicht.",
-      "vatFailed": "Die MWST liess sich nicht einrichten. Die übrigen Angaben sind gespeichert; richte die MWST unter MWST ein.",
-      "cannotClear": {
-        "creditorName": "Den Namen des Rechnungsstellers kannst du hier nicht leeren. Trag den Firmennamen ein oder behalte den bisherigen Namen.",
-        "iban": "Die IBAN lässt sich hier nicht entfernen. Trag eine andere IBAN ein oder behalte die bisherige.",
-        "uid": "Die UID lässt sich hier nicht entfernen. Trag die richtige UID ein oder behalte die bisherige.",
-        "mwstNo": "Die MWST-Nummer lässt sich hier nicht entfernen. Trag die richtige Nummer ein oder behalte die bisherige."
-      },
-      "invalidPaymentTermsDays": "Die Standard-Zahlungsfrist ist eine ganze Zahl von Tagen, von 0 bis 365."
-    },
-    "customFields": {
-      "title": "Eigene Felder"
+      "vatFailed": "Die MWST liess sich nicht einrichten. Versuch es noch einmal.",
+      "invalidPaymentTermsDays": "Die Standard-Zahlungsfrist ist eine ganze Zahl von Tagen, von 0 bis 365.",
+      "uidDigit": "Letzte Ziffer passt nicht: eine Ziffer ist falsch oder vertauscht",
+      "invalidCurrency": "Diese Währung kennt TILL nicht."
     },
     "terms": {
-      "label": "Standard-Zahlungsfrist (Tage)",
       "placeholder": "keine",
-      "info": "Gilt für Kunden und Lieferanten ohne eigene Zahlungsfrist: ihre Rechnungen sind so viele Tage nach dem Rechnungsdatum fällig. 0 heisst sofort. Leer lassen: fällig am Rechnungsdatum."
+      "info": "Gilt für Kunden und Lieferanten ohne eigene Zahlungsfrist: ihre Rechnungen sind nach dieser Frist fällig. Leer lassen: fällig am Rechnungsdatum."
+    },
+    "tab": {
+      "profile": "Profil",
+      "companies": "Firmen",
+      "companiesCount": "Firmen {count}",
+      "changes": "Änderungen",
+      "changesCount": "Änderungen {count}"
+    },
+    "col": {
+      "who": "Wer es sieht",
+      "shows": "Zeigt",
+      "state": "Stand",
+      "company": "Firma",
+      "town": "Ort",
+      "vat": "MWST",
+      "missing": "Fehlt",
+      "created": "Angelegt",
+      "when": "Wann",
+      "field": "Feld",
+      "before": "Vorher",
+      "after": "Neu",
+      "by": "Von"
+    },
+    "channel": {
+      "documents": "Rechnung, Offerte, Mahnung",
+      "qr": "QR-Zahlteil",
+      "ebill": "eBill",
+      "vat": "MWST-Abrechnung",
+      "mail": "E-Mail",
+      "orders": "Bestellung, Kassenbeleg",
+      "books": "Nur in den Büchern"
+    },
+    "row": {
+      "name": "Firmenname",
+      "invoiceName": "Name auf Rechnung",
+      "street": "Strasse und Nr.",
+      "zip": "PLZ und Ort",
+      "country": "Land",
+      "uid": "UID",
+      "mwstNo": "MWST-Nummer",
+      "terms": "Zahlungsfrist",
+      "iban": "IBAN",
+      "billerPid": "Biller-ID",
+      "transfer": "Übermittlung",
+      "vatMethod": "MWST-Methode",
+      "legalForm": "Rechtsform",
+      "baseCurrency": "Währung",
+      "fiscalYearStart": "Geschäftsjahr ab",
+      "custom": "Eigene Felder"
+    },
+    "field": {
+      "name": "Firmenname",
+      "creditorName": "Name auf Rechnung",
+      "address": "Adresse",
+      "street": "Strasse",
+      "buildingNo": "Nr.",
+      "zip": "PLZ",
+      "town": "Ort",
+      "country": "Land",
+      "uid": "UID",
+      "mwstNo": "MWST-Nummer",
+      "defaultPaymentTermsDays": "Zahlungsfrist",
+      "iban": "IBAN",
+      "billerPid": "Biller-ID",
+      "legalForm": "Rechtsform",
+      "baseCurrency": "Währung",
+      "fiscalYearStart": "Geschäftsjahr"
+    },
+    "state": {
+      "ready": "bereit",
+      "off": "nicht eingerichtet",
+      "internal": "intern",
+      "unsent": "ohne Übermittlung",
+      "unsaved": "nicht gespeichert"
+    },
+    "missing": {
+      "address": "Adresse fehlt",
+      "iban": "IBAN fehlt",
+      "uid": "UID fehlt",
+      "mwstNo": "MWST-Nummer fehlt",
+      "vatMethod": "MWST offen"
+    },
+    "lacks": {
+      "address": "Adresse",
+      "iban": "IBAN",
+      "uid": "UID",
+      "mwstNo": "MWST-Nummer",
+      "vatMethod": "MWST"
+    },
+    "why": {
+      "zip": "Vier Ziffern, z. B. 8004",
+      "name": "Die Firma braucht einen Namen",
+      "max70": "Höchstens 70 Zeichen",
+      "max35": "Höchstens 35 Zeichen",
+      "max16": "Höchstens 16 Zeichen",
+      "uid": "Die UID hat die Form CHE-000.000.000",
+      "mwstNo": "Die Nummer hat die Form CHE-000.000.000 MWST",
+      "ibanCountry": "Eine QR-Rechnung braucht ein Konto mit CH oder LI",
+      "ibanLength": "Eine Schweizer IBAN hat 21 Zeichen",
+      "ibanDigits": "Prüfziffer stimmt nicht: ein Zeichen ist falsch",
+      "terms": "Tage als Zahl, 0 bis 365",
+      "billerPid": "17 Ziffern, beginnt mit 41",
+      "currency": "Drei Buchstaben, zum Beispiel CHF",
+      "addressIncomplete": "Noch nicht gespeichert, es fehlt: {parts}"
+    },
+    "pick": "Firma wählen",
+    "readOnly": "Nur lesen",
+    "readOnlyWhy": "Ändern braucht das Recht «Einstellungen verwalten»",
+    "newCompany": "Neue Firma",
+    "discard": "Verwerfen",
+    "saveCount": "Speichern ({count})",
+    "gearAll": "Einstellungen der Firma",
+    "savedOne": "{field} gespeichert, gilt ab dem nächsten Beleg",
+    "savedPlain": "{field} gespeichert",
+    "savedAddress": "Adresse gespeichert: {address}, gilt ab dem nächsten Beleg",
+    "addressLeftOut": "Die Adresse ist noch nicht gespeichert",
+    "address": {
+      "meanwhile": "Firmenadresse inzwischen geändert",
+      "meanwhileBy": "Firmenadresse inzwischen geändert, {who} am {at}",
+      "book": "Gespeichert",
+      "mine": "Deine",
+      "takeMine": "Deine nehmen",
+      "leaveTheirs": "Gespeicherte lassen",
+      "unanswered": "Keine Antwort: vielleicht gespeichert, vielleicht nicht",
+      "again": "Nochmals",
+      "by": {
+        "studio": "von dir",
+        "agent": "vom Agenten",
+        "member": "von {who}"
+      }
+    },
+    "foot": {
+      "waits": "{what} von {company} nicht gespeichert",
+      "open": "Öffnen"
+    },
+    "savedMany": "{count} Angaben gespeichert",
+    "savedPart": "{saved} gespeichert, {open} noch offen",
+    "vatSet": "MWST festgelegt",
+    "vatSetNow": "Festlegen",
+    "backTo": "Zurück zu {value}",
+    "empty": "leer",
+    "followsName": "Folgt dem Firmennamen",
+    "likeName": "wie Firmenname",
+    "followsUid": "Folgt der UID",
+    "likeUid": "wie UID",
+    "lockedShort": "Fest seit der ersten Buchung",
+    "notLiable": "nicht MWST-pflichtig",
+    "noRight": "Du darfst die eBill-Angaben nicht lesen",
+    "choose": "wählen",
+    "openNow": "offen",
+    "archived": "archiviert",
+    "search": "Firma, Ort oder UID",
+    "incomplete": "{count} Firmen unvollständig",
+    "incompleteOne": "1 Firma unvollständig",
+    "noneFound": "Keine Firma passt",
+    "noChanges": "Noch keine Änderung",
+    "proposedBy": "{who}, Vorschlag von {by}",
+    "seat": {
+      "studio": "Du",
+      "agent": "Agent"
+    },
+    "vatOff": "MWST nicht eingerichtet",
+    "vatShort": {
+      "effektiv": "MWST effektiv",
+      "saldo": "MWST Saldosteuersatz",
+      "none": "Nicht MWST-pflichtig"
     }
   },
   "ebillConfig": {
-    "title": "eBill",
     "enrollmentExplainer": "Die Anmeldung als Rechnungssteller erfolgt bei einem zertifizierten Netzwerkpartner, nicht in TILL. Nach der Anmeldung trägst du hier die eBill-Biller-ID ein, die dir der Partner ausgestellt hat.",
     "partnerListLink": "Zertifizierte Netzwerkpartner (ebill.ch)",
-    "billerPid": "eBill-Biller-ID",
-    "invalidBillerPid": "Die eBill-Biller-ID besteht aus 41 gefolgt von 15 Ziffern.",
     "connectorTopic": "eBill-Konnektor",
-    "connectorAbsent": "Kein eBill-Konnektor konfiguriert",
+    "connectorAbsent": "Noch nicht verbunden",
     "connectorAbsentDetail": "Das Vorbereiten von Nutzlasten funktioniert offline; für die Übermittlung wird der Cloud-Konnektor benötigt, der separat aktiviert wird."
   },
   "help": {
     "Setup": {
-      "title": "Einrichtung",
-      "body": "Die Grundlagen dieses Arbeitsbereichs: das Firmenprofil mit Name, Adresse, UID, Währung und Geschäftsjahr sowie die Verwaltung deiner Arbeitsbereiche.\n\nBeim ersten Start führt dich die Seite durch das Anlegen des Arbeitsbereichs; danach bearbeitest du hier das Profil. Sobald gebucht wurde, liegen Währung und Geschäftsjahresbeginn fest, denn die bestehenden Buchungen bauen darauf auf.\n\nDie betrieblichen Bereiche wie Datensicherung, Vertrauen und Diagnose findest du unter Betrieb.",
+      "title": "Firmenprofil",
+      "body": "Jede Zeile ist ein Ort, an dem deine Firma erscheint: auf der Rechnung, im QR-Zahlteil, in der MWST-Abrechnung. Öffne sie, um zu sehen, was dort steht, und es zu ändern.\n\nWährung und Geschäftsjahr liegen fest, sobald gebucht ist.",
       "concepts": [],
       "docsPath": "quickstart"
     }

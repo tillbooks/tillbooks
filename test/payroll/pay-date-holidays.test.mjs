@@ -56,6 +56,8 @@ test('Q02 lo-pay-date (D273): with no own days, sic is exactly the SIC banking-d
 
 test('Q02 lo-pay-date: a new book skips SIC closing days; own_list keeps the weekend and the list; a bad list refuses', () => {
   const t = world();
+  // The calendar under the roll forward (`payroll.pay_day_roll = next`); the default roll back has its own suite.
+  setSetting(t.ctx, 'payroll.pay_day_roll', 'next');
   assert.equal(payDateFor(t.ctx, '2026-12'), '2026-12-28', 'default sic: Christmas and St Stephen are skipped');
   assert.equal(payDateFor(t.ctx, '2026-05'), '2026-05-26', 'default sic: Whit Monday 25.5. is skipped');
   setSetting(t.ctx, 'payroll.pay_day', 1);

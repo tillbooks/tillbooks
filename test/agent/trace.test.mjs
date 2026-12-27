@@ -90,6 +90,11 @@ test('agent_ask: refuses without a runtime; with one it persists the prose turn 
       .get(workspaceId, asked.sessionId).n,
     2,
   );
+  // A date that is no day is refused, never dropped: without it the answer would be for all years.
+  const dated = (dates, idempotencyKey) => rest(deps, 'agent_ask', { workspaceId, text: 'Umsatz', ...dates, idempotencyKey });
+  assert.deepEqual([dated({ periodStart: null }, 'ask-d1').field, dated({ periodEnd: null }, 'ask-d2').field], ['periodStart', 'periodEnd']);
+  const both = dated({ periodStart: '2026-01-01', periodEnd: '2026-01-31' }, 'ask-d3').answer;
+  assert.deepEqual([both.periodStart, both.periodEnd], ['2026-01-01', '2026-01-31']);
   resetRuntimeRegistration();
   deps.store.close();
 });

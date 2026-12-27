@@ -29,6 +29,7 @@ import {
   poAmendmentList,
 } from '../core/purchase/poAmendment.js';
 import type { ActionKind } from './actionKind.js';
+import { PURCHASE_LINE_AMOUNTS } from './nested-schemas.js';
 
 export interface PoAmendmentActionHelpers {
   ctxAction(
@@ -51,7 +52,7 @@ function as<T>(input: ActionInput): T {
 
 /** The I01 version + amendment verbs, in append order. */
 export function poAmendmentActions(h: PoAmendmentActionHelpers): readonly ActionDef[] {
-  const { ctxAction, ctxSchema, STR, INT } = h;
+  const { ctxAction, ctxSchema, STR } = h;
 
   // One amendment change operation: `change` edits a live line's qty/price/description (a NULL field
   // keeps the live value), `add` inserts a new line (item or free text), `remove` drops an open line.
@@ -59,7 +60,7 @@ export function poAmendmentActions(h: PoAmendmentActionHelpers): readonly Action
     type: 'array',
     items: {
       type: 'object',
-      properties: { op: STR, poLineId: STR, itemId: STR, qty: { type: 'number' }, qtyMilli: INT, unitPriceRappen: INT, unitPriceMicro: INT, description: STR, taxCode: STR },
+      properties: { op: STR, poLineId: STR, itemId: STR, ...PURCHASE_LINE_AMOUNTS, description: STR, taxCode: STR, locationId: { type: ['string', 'null'], description: 'the place of the line; null: where the order goes. Left out, the line keeps its place' } },
       required: ['op'],
     },
   } as const;
@@ -117,7 +118,7 @@ export function poAmendmentActions(h: PoAmendmentActionHelpers): readonly Action
     ctxAction(
       'po_amendment_apply',
       'write:correctable:outbound',
-      'Wende eine Änderung an und erzeuge die nächste PO-Version (OP14): supersedes the current active version, updates the live purchase_order + po_line to the amended values (received_qty and billed_qty on surviving lines are NEVER touched), mints version N+1 (active) with the frozen snapshot, and RE-RENDERS the outbound PO artifact carrying the new revision. P8: it returns { transmitted:false } and never emails the supplier on its own; an amended commitment reaches the supplier only through the approval dial. Applies from draft or pending_approval. Refuses qty_below_received / line_has_receipts / no_effective_change (a refusal writes zero rows). Idempotent on ROWS: a replay under the same idempotencyKey creates NO second version. D236: changed and added lines convert at the order\'s own rate (purchasing.amendment_fx order_rate; today re-rates the whole order), the rate used is answered as fxRate; the line amount is rounded once; an order brought down to what arrived becomes received (and a received order that gains open quantity is sent again); a change whose CHF delta reaches purchasing.amendment_approval_rappen applies only from pending_approval and only for a holder of post (approval_required).',
+      'Wende eine Änderung an und erzeuge die nächste PO-Version (OP14): supersedes the current active version, updates the live purchase_order + po_line to the amended values (received_qty and billed_qty on surviving lines are NEVER touched), mints version N+1 (active) with the frozen snapshot, and RE-RENDERS the outbound PO artifact carrying the new revision. P8: it returns { transmitted:false } and never emails the supplier on its own; an amended commitment reaches the supplier only through the approval dial. Applies from draft or pending_approval. Refuses qty_below_received / line_has_receipts / no_effective_change (a refusal writes zero rows). Idempotent on ROWS: a replay under the same idempotencyKey creates NO second version. D236: changed and added lines convert at the order\'s own rate (purchasing.amendment_fx order_rate; today re-rates the whole order), the rate used is answered as fxRate; the line amount is rounded once; an order brought down to what arrived becomes received (and a received order that gains open quantity is sent again); a change whose CHF delta reaches purchasing.amendment_approval_rappen applies only from pending_approval and only for a holder of post (approval_required), and only by a person: an agent seat is refused person_only there (D284); under purchasing.approve_by_other = other_person the person who entered or submitted the change is refused approval_by_submitter (D281). approvals.threshold_rule decides whether the threshold amount itself counts (default from: «ab»).',
       ctxSchema({ amendmentId: STR, reason: STR, actor: STR, idempotencyKey: STR }, ['amendmentId']),
       (ctx, input) => poAmendmentApply(ctx, as(input)),
     ),

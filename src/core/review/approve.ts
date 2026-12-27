@@ -16,12 +16,20 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { appendReviewEvent, isReversed, mapReviewEvent, postedEntry } from './shared.js';
+import type { ReviewEventRow } from './shared.js';
 
 export interface ApproveEntryInput {
   entryId: string;
   /** An optional sign-off note, kept on the approval row itself. */
   note?: string;
   idempotencyKey: string;
+}
+
+/** The one place an approval is written, for `approve_entry` and `approve_entries`. */
+export function appendApproval(ctx: WorkspaceContext, entryId: string, note: string | null): { row: ReviewEventRow; alreadyReversed: boolean } {
+  const alreadyReversed = isReversed(ctx, entryId);
+  const comment = alreadyReversed ? `${note === null ? '' : `${note} `}(approved after reversal)`.trim() : note;
+  return { row: appendReviewEvent(ctx, { entryId, kind: 'approve', status: 'approved', comment }), alreadyReversed };
 }
 
 export function approveEntry(ctx: WorkspaceContext, input: ApproveEntryInput): Result {
@@ -36,17 +44,8 @@ export function approveEntry(ctx: WorkspaceContext, input: ApproveEntryInput): R
   }
 
   const run = (): Result => {
-    const alreadyReversed = isReversed(ctx, entry.id);
     const note = typeof input.note === 'string' && input.note.trim().length > 0 ? input.note : null;
-    const comment = alreadyReversed
-      ? `${note === null ? '' : `${note} `}(approved after reversal)`.trim()
-      : note;
-    const row = appendReviewEvent(ctx, {
-      entryId: entry.id,
-      kind: 'approve',
-      status: 'approved',
-      comment,
-    });
+    const { row, alreadyReversed } = appendApproval(ctx, entry.id, note);
     return ok({
       reviewId: row.id,
       entryId: entry.id,

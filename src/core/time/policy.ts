@@ -227,34 +227,122 @@ export function startMs(_ctx: WorkspaceContext, startedAt: string): number {
   return Date.parse(startedAt.length === 10 ? `${startedAt}T00:00:00Z` : startedAt);
 }
 
-/** The day cap and the overlap rule (pj-te-policy, both off by default). `excludeId` is the entry being edited. */
+/** The day cap (off by default) and an overlap that is refused (pj-te-policy; the default only says it, `overlapWarning`). `excludeId` is the entry being edited. */
 export function guardPolicy(
   ctx: WorkspaceContext,
-  entry: { userId: string; startedAt: string; minutes: number; excludeId?: string },
+  entry: PolicyEntry,
 ): Result | null {
   const cap = getSetting<number>(ctx, 'time.max_minutes_per_day');
-  const overlap = getSetting<string>(ctx, 'time.overlap');
-  if (cap === 0 && overlap !== 'refuse') return null;
+  if (cap > 0) {
+    const refused = dayCap(ctx, entry, cap);
+    if (refused !== null) return refused;
+  }
+  if (getSetting<string>(ctx, 'time.overlap') !== 'refuse') return null;
+  const other = overlapping(ctx, entry);
+  return other === null ? null : err('entries_overlap', { entryId: other, setting: 'time.overlap' });
+}
+
+type PolicyEntry = { userId: string; startedAt: string; minutes: number; excludeId?: string };
+
+/** The person's other entries of the work day `entry` starts on. */
+function sameDay(ctx: WorkspaceContext, entry: PolicyEntry): { day: string; rows: { id: string; started_at: string; minutes: number }[] } {
   const day = workDayOf(ctx, entry.startedAt);
   const span = startedInDays(ctx, day, nextCalendarDay(day));
   const rows = ctx.store.db
     .prepare(`SELECT id, started_at, minutes FROM time_entry WHERE workspace_id = ? AND user_id = ? AND minutes IS NOT NULL AND id != ? AND ${span.sql}`)
     .all(ctx.workspaceId, entry.userId, entry.excludeId ?? '', ...span.params) as { id: string; started_at: string; minutes: number }[];
-  if (cap > 0) {
-    const total = rows.reduce((sum, r) => sum + r.minutes, 0) + entry.minutes;
-    if (total > cap) return err('day_limit_exceeded', { day, minutes: total, limit: cap, setting: 'time.max_minutes_per_day' });
+  return { day, rows };
+}
+
+function dayCap(ctx: WorkspaceContext, entry: PolicyEntry, cap: number): Result | null {
+  const { day, rows } = sameDay(ctx, entry);
+  const total = rows.reduce((sum, r) => sum + r.minutes, 0) + entry.minutes;
+  return total > cap ? err('day_limit_exceeded', { day, minutes: total, limit: cap, setting: 'time.max_minutes_per_day' }) : null;
+}
+
+type Span = { id: string; started_at: string; minutes: number; billable_minutes: number | null };
+
+/**
+ * The person's finished entries with a clock time that stand between two instants, whatever day they start on. The query
+ * only narrows (its day arithmetic is not exact, so it takes a minute more on both sides); the caller compares to the millisecond.
+ */
+function standingIn(ctx: WorkspaceContext, userId: string, from: number, to: number, billedOnly = false): (Span & { from: number; to: number })[] {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT id, started_at, minutes, billable_minutes FROM time_entry
+        WHERE workspace_id = ? AND user_id = ? AND minutes IS NOT NULL AND length(started_at) > 10${billedOnly ? " AND status = 'billed'" : ''}
+          AND julianday(started_at) < julianday(?) AND julianday(started_at) + minutes / 1440.0 > julianday(?)
+        ORDER BY started_at, id`,
+    )
+    .all(ctx.workspaceId, userId, new Date(to + 60000).toISOString(), new Date(from - 60000).toISOString()) as Span[];
+  return rows
+    .map((r) => ({ ...r, from: Date.parse(r.started_at), to: Date.parse(r.started_at) + r.minutes * 60000 }))
+    .filter((r) => r.from < to && from < r.to);
+}
+
+/** The first other entry of the person that stands at the same time, or null. An entry with a day and no clock time overlaps nothing. */
+function overlapping(ctx: WorkspaceContext, entry: PolicyEntry): string | null {
+  if (entry.startedAt.length === 10) return null;
+  const from = Date.parse(entry.startedAt);
+  return standingIn(ctx, entry.userId, from, from + entry.minutes * 60000).find((r) => r.id !== entry.excludeId)?.id ?? null;
+}
+
+/** The hint beside a written entry (`time.overlap` = `warn`): the other entry it overlaps. Read before the write. */
+export function overlapWarning(ctx: WorkspaceContext, entry: PolicyEntry): { warnings?: { code: 'entries_overlap'; entryId: string }[] } {
+  if (getSetting<string>(ctx, 'time.overlap') !== 'warn') return {};
+  const other = overlapping(ctx, entry);
+  return other === null ? {} : { warnings: [{ code: 'entries_overlap', entryId: other }] };
+}
+
+export interface OverlapPair {
+  /** The earlier entry first. */
+  entryIds: [string, string];
+  userId: string;
+  /** The minutes that stand in both, at most what the shorter of them bills. */
+  minutes: number;
+  /** When the common time begins. */
+  from: string;
+  /** The entry of the pair that an invoice already carries. */
+  billedEntryId?: string;
+}
+
+/**
+ * Every pair of one person's entries that stand at the same time (`time.overlap` = `warn`): among the given ones, and of
+ * a given one with an entry that is billed already. An entry that bills nothing makes no pair.
+ */
+export function overlapPairs(ctx: WorkspaceContext, entries: readonly { id: string; user_id: string; started_at: string; minutes: number | null; billable_minutes?: number | null }[]): OverlapPair[] {
+  if (getSetting<string>(ctx, 'time.overlap') !== 'warn') return [];
+  type Item = { id: string; from: number; to: number; bills: number; billed: boolean };
+  const given = new Set(entries.map((e) => e.id));
+  const byPerson = new Map<string, Item[]>();
+  for (const e of entries) {
+    const bills = e.billable_minutes ?? e.minutes ?? 0;
+    if (e.minutes === null || e.started_at.length === 10 || bills <= 0) continue;
+    const from = Date.parse(e.started_at);
+    const list = byPerson.get(e.user_id) ?? [];
+    list.push({ id: e.id, from, to: from + e.minutes * 60000, bills, billed: false });
+    byPerson.set(e.user_id, list);
   }
-  if (overlap === 'refuse' && entry.startedAt.length > 10) {
-    const a0 = Date.parse(entry.startedAt);
-    const a1 = a0 + entry.minutes * 60000;
-    for (const r of rows) {
-      if (r.started_at.length === 10) continue;
-      const b0 = Date.parse(r.started_at);
-      const b1 = b0 + r.minutes * 60000;
-      if (a0 < b1 && b0 < a1) return err('entries_overlap', { entryId: r.id, setting: 'time.overlap' });
+  const pairs: OverlapPair[] = [];
+  for (const [userId, list] of byPerson) {
+    const first = list.reduce((n, x) => Math.min(n, x.from), Infinity);
+    const last = list.reduce((n, x) => Math.max(n, x.to), -Infinity);
+    for (const r of standingIn(ctx, userId, first, last, true)) {
+      const bills = r.billable_minutes ?? r.minutes;
+      if (!given.has(r.id) && bills > 0) list.push({ id: r.id, from: r.from, to: r.to, bills, billed: true });
     }
+    list.sort((a, b) => a.from - b.from || a.to - b.to || (a.id < b.id ? -1 : 1));
+    list.forEach((a, i) => {
+      for (const b of list.slice(i + 1)) {
+        if (b.from >= a.to) break;
+        if (a.billed && b.billed) continue;
+        const minutes = Math.min(Math.round((Math.min(a.to, b.to) - b.from) / 60000), a.bills, b.bills);
+        const billedEntryId = a.billed ? a.id : b.billed ? b.id : null;
+        if (minutes > 0) pairs.push({ entryIds: [a.id, b.id], userId, minutes, from: new Date(b.from).toISOString(), ...(billedEntryId === null ? {} : { billedEntryId }) });
+      }
+    });
   }
-  return null;
+  return pairs;
 }
 
 /** The activity (pj-task-activity, e1): an active D00 service item of this tenant. */

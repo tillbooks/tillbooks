@@ -29,6 +29,7 @@ const { SqliteStore } = await import(join(ROOT, 'dist/core/store/sqlite-store.js
 const { refuseUpgrade } = await import(join(ROOT, 'dist/core/store/generation.js'));
 const { systemIdGen } = await import(join(ROOT, 'dist/core/ids.js'));
 const { handleRest } = await import(join(ROOT, 'dist/api/rest.js'));
+const { seatOrigin } = await import(join(ROOT, 'dist/core/origin.js'));
 const { resolveDbPath } = await import(join(ROOT, 'dist/api/db-path.js'));
 const { callTool } = await import(join(ROOT, 'dist/api/mcp.js'));
 const { AGENT_ACTOR } = await import(join(ROOT, 'dist/core/access/actors.js'));
@@ -43,7 +44,7 @@ const TODAY = process.env.TILL_SEED_TODAY ?? '2026-12-04';
 let NOW = `${TODAY}T09:00:00.000Z`;
 const clock = { now: () => NOW };
 const store = new SqliteStore({ location: dbPath, clock, beforeUpgrade: refuseUpgrade('A repo script') });
-const deps = { store, clock, ids: systemIdGen, actor: 'user_1' };
+const deps = { store, clock, ids: systemIdGen, actor: 'user_1', origin: seatOrigin('user_1', 'embedder') };
 
 function call(verb, input) {
   const res = handleRest(verb, { ...input }, deps);
@@ -222,7 +223,7 @@ for (const [key, [number, taxCode, label]] of Object.entries(STANDARDS)) {
 
 // --- 4. Four Vorschläge by the agent seat, so Pendenzen lists bank lines (a governed post drafts) -----------------
 handleRest('set_agent_dial', { workspaceId, capability: 'post', level: 'ask', idempotencyKey: 'seed:d262:dial' }, deps);
-const agent = { store, clock, ids: systemIdGen, actor: AGENT_ACTOR };
+const agent = { store, clock, ids: systemIdGen, actor: AGENT_ACTOR, origin: seatOrigin(AGENT_ACTOR, 'embedder') };
 const DRAFTS = [
   ['Weinhandlung Vogt und Erni GmbH', '6600'],
   ['Transportgenossenschaft Tösstal', '4200'],

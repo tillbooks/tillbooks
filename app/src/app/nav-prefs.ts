@@ -35,11 +35,12 @@ import {
 } from 'react';
 import { useLocation } from 'react-router-dom';
 
-import { importLegacyPref, PREF_CACHE_KEY, usePref, type PrefValue } from '../lib/prefs';
+import { importLegacyPref, PREF_CACHE_KEY, usePref, usePrefsStore, type PrefValue } from '../lib/prefs';
 import type { Err } from '../lib/client';
 import {
   bookHiddenRows,
   isCanonicalMenuLayout,
+  type AssetsMenuPlace,
   normalizeMenuLayout,
   personalNavTree,
   resolveNavTree,
@@ -57,7 +58,8 @@ import {
   type RailLocation,
 } from './nav';
 import { useWorkspaceId } from './workspace';
-import { useBookAreas } from './book-areas';
+import { useAssetsMenuPlace, useBookAreas, useContainersInMenu } from './book-areas';
+import { useMenuAccess, useRememberMenu } from './menu-access';
 import { useEinrichtenMenuHidden } from '../surfaces/Einrichten/visibility';
 
 // --- The preference keys and the legacy browser keys ----------------------------------------------
@@ -191,9 +193,10 @@ function serialiseSections(sections: NavSections): Record<string, boolean> {
 /** The rail's width bounds and its snapping widths (A4). */
 export const RAIL_MIN_WIDTH = 200;
 export const RAIL_MAX_WIDTH = 400;
-/** D222: 256px (it was 240), so the longest page name of the menu, "Kreditorenzahlungen", reads in full with its
- *  group's indent. A width the person dragged stays theirs. */
-export const RAIL_DEFAULT_WIDTH = 256;
+/** Wide enough for the longest page name at its group's indent, in both languages (D222; 278px since the ui-audit of
+ *  22.12.2026: at 256 "Abschreibungsläufe" and "Anlagenabstimmung" were cut one level deeper). `nav-labels.test.ts`
+ *  holds it against the names. A width the person dragged stays theirs. */
+export const RAIL_DEFAULT_WIDTH = 278;
 export const RAIL_ICON_WIDTH = 56;
 /** D222: the folded rail with each icon's word under it (`nav.icon_words = on`, the default). */
 export const RAIL_WORDS_WIDTH = 80;
@@ -278,8 +281,8 @@ export function resetNavPrefsForTests(): void {
 // --- The menu editor's undo toast (D260 point 5) ---------------------------------------------------
 
 /**
- * D260: every change in the menu editor (hide, show, favourite, move, an area on or off, Zurücksetzen) says what it
- * did with Rückgängig. Both doors write here (the pencil's editor in the rail, the topic "Menü und Bereiche"), so
+ * D260: an area switched on or off for the whole book says what it did with Rückgängig, and so does what was refused. A
+ * change of the person's own menu says nothing (owner, 24.12.2026: a stored view is never announced). Both doors write here (the pencil's editor in the rail, the topic "Menü und Bereiche"), so
  * the toast outlives the editor that raised it ("Fertig" does not swallow the undo). ONE toast shows: the panel's
  * when a panel is mounted, else the rail's.
  */
@@ -340,30 +343,52 @@ function useNavPref<T>(
   key: string,
   parse: (value: unknown) => T,
   serialise: (value: T) => PrefValue,
-): { value: T; set: (next: T | ((current: T) => T)) => void; error: Err | null; isDefault: boolean; reset: () => void } {
+): { value: T; set: (next: T | ((current: T) => T)) => void; error: Err | null; isDefault: boolean; reset: (seen?: (was: T) => void) => void } {
   const workspaceId = useWorkspaceId();
   const [raw, setRaw, meta] = usePref<PrefValue>(key);
+  const store = usePrefsStore();
   const parsed = useMemo(() => parse(raw), [raw, parse]);
   const [kept, setKept] = useState<{ ws: string | null; value: T } | null>(null);
   const value = kept !== null && kept.ws === workspaceId ? kept.value : parsed;
   const latest = useRef(value);
   latest.current = value;
+  // A refused write stays on screen, and the next one writes it whole. Never what was drawn while nothing could be read.
+  const refused = useRef(false);
+  refused.current = value !== parsed;
+  const known = useRef(true);
+  known.current = meta.status === 'ready';
 
   const set = useCallback(
     (next: T | ((current: T) => T)): void => {
-      const resolved = typeof next === 'function' ? (next as (current: T) => T)(latest.current) : next;
+      // As of the click: what was drawn before the first answer is never what is stored.
+      const sure = known.current;
+      const step = typeof next === 'function' ? (next as (current: T) => T) : null;
+      const resolved = step === null ? (next as T) : step(latest.current);
       latest.current = resolved;
       setKept(null);
-      void setRaw(serialise(resolved)).then((accepted) => {
-        if (!accepted) setKept({ ws: workspaceId, value: resolved });
+      // By what to do, so it holds on what is stored too (a change made before the first answer).
+      void setRaw(step === null || refused.current ? serialise(resolved) : (now) => serialise(step(parse(now)))).then((accepted) => {
+        if (!accepted && sure) setKept({ ws: workspaceId, value: resolved });
       });
     },
-    [setRaw, serialise, workspaceId],
+    [setRaw, parse, serialise, workspaceId],
   );
-  const reset = useCallback((): void => {
-    setKept(null);
-    void meta.reset();
-  }, [meta]);
+  const { reset: resetRaw } = meta;
+  /** `seen` hears what stood there, for a way back. */
+  const reset = useCallback(
+    (seen?: (was: T) => void): void => {
+      const shown = latest.current;
+      const whole = store === null || refused.current;
+      setKept(null);
+      if (whole) seen?.(shown);
+      if (store === null) return void resetRaw();
+      void store.change((at) => {
+        if (!whole) seen?.(parse(at.get(key)));
+        at.reset(key);
+      });
+    },
+    [store, resetRaw, parse, key],
+  );
   return { value, set, error: meta.error, isDefault: meta.isDefault, reset };
 }
 
@@ -459,13 +484,15 @@ export function readNavFavourites(workspaceId: string | null): NavFavourite[] {
   }
 }
 
+const NO_PAGES: ReadonlySet<string> = new Set();
+
 const serialiseFavourites = (f: NavFavourite[]): PrefValue => asPref(f);
 
 /**
  * The favourites lane's state. `pin` lands a new pin at the END; `move` is the WCAG 2.5.7 keyboard and
  * single-pointer reorder; `reorder` is the drag commit; `setAlias` sets or clears the rename.
  */
-export function useNavFavourites(): {
+export function useNavFavourites(heldBack: ReadonlySet<string> = NO_PAGES): {
   favourites: NavFavourite[];
   isFavourite: (navId: string) => boolean;
   pin: (navId: string) => void;
@@ -475,7 +502,7 @@ export function useNavFavourites(): {
   reorder: (fromIndex: number, toIndex: number) => void;
   setAlias: (navId: string, alias: string | null) => void;
   /** D260: put back a whole earlier list (the menu editor's Rückgängig). */
-  replace: (next: NavFavourite[]) => void;
+  replace: (next: NavFavourite[] | ((current: NavFavourite[]) => NavFavourite[])) => void;
   error: Err | null;
 } {
   const workspaceId = useWorkspaceId();
@@ -492,35 +519,46 @@ export function useNavFavourites(): {
   );
   const unpin = useCallback((navId: string) => set((current) => current.filter((f) => f.navId !== navId)), [set]);
   const toggleFavourite = useCallback(
-    (navId: string) =>
-      set((current) =>
-        current.some((f) => f.navId === navId) ? current.filter((f) => f.navId !== navId) : [...current, { navId }],
-      ),
+    (navId: string) => {
+      let on: boolean | undefined;
+      set((current) => {
+        const others = current.filter((f) => f.navId !== navId);
+        // What was asked for on screen, also where the stored list already holds it.
+        on ??= others.length === current.length;
+        return !on ? others : others.length === current.length ? [...current, { navId }] : current;
+      });
+    },
     [set],
   );
   const move = useCallback(
     (navId: string, direction: 'up' | 'down') =>
       set((current) => {
+        const step = direction === 'up' ? -1 : 1;
         const index = current.findIndex((f) => f.navId === navId);
-        const target = direction === 'up' ? index - 1 : index + 1;
+        // A favourite the person cannot open stays stored and is not on screen: step over it to the next one she sees.
+        let target = index + step;
+        while (heldBack.has(current[target]?.navId ?? '')) target += step;
         if (index === -1 || target < 0 || target >= current.length) return current;
         const next = [...current];
         [next[index], next[target]] = [next[target], next[index]];
         return next;
       }),
-    [set],
+    [set, heldBack],
   );
   const reorder = useCallback(
-    (fromIndex: number, toIndex: number) =>
+    (fromIndex: number, toIndex: number) => {
+      // The two pages the person sees at these places: the stored list may hold others before them.
+      let pages: (string | undefined)[] | null = null;
       set((current) => {
-        if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= current.length || toIndex >= current.length) {
-          return current;
-        }
+        const [moved, over] = (pages ??= [current[fromIndex]?.navId, current[toIndex]?.navId]);
+        const from = current.findIndex((f) => f.navId === moved);
+        const to = current.findIndex((f) => f.navId === over);
+        if (from === to || from < 0 || to < 0) return current;
         const next = [...current];
-        const [moved] = next.splice(fromIndex, 1);
-        next.splice(toIndex, 0, moved);
+        next.splice(to, 0, ...next.splice(from, 1));
         return next;
-      }),
+      });
+    },
     [set],
   );
   const setAlias = useCallback(
@@ -536,7 +574,7 @@ export function useNavFavourites(): {
     [set],
   );
 
-  const replace = useCallback((next: NavFavourite[]) => set(next), [set]);
+  const replace = set;
 
   return { favourites, isFavourite, pin, unpin, toggleFavourite, move, reorder, setAlias, replace, error };
 }
@@ -593,9 +631,10 @@ export function useNavExpansion(
   );
   const isExpanded = useCallback((navId: string): boolean => resolvedIn(overrides, navId), [overrides, resolvedIn]);
   const toggle = useCallback(
-    (navId: string, exclusiveWith?: readonly string[]): void =>
+    (navId: string, exclusiveWith?: readonly string[]): void => {
+      let asked: boolean | undefined;
       set((current) => {
-        const opened = !resolvedIn(current, navId);
+        const opened = (asked ??= !resolvedIn(current, navId));
         const next: NavOverrides = { ...current, [navId]: opened };
         const siblings = exclusiveWith ?? (topLevel.includes(navId) ? topLevel : undefined);
         if (opened && siblings !== undefined) {
@@ -609,7 +648,8 @@ export function useNavExpansion(
           }
         }
         return next;
-      }),
+      });
+    },
     [set, autoExpand, resolvedIn, topLevel],
   );
   return { isExpanded, toggle };
@@ -621,7 +661,10 @@ const serialiseSectionsPref = (s: NavSections): PrefValue => serialiseSections(s
 export function useNavSections(): { sections: NavSections; toggleSection: (section: keyof NavSections) => void } {
   const { value: sections, set } = useNavPref(NAV_PREF.sections, parseNavSections, serialiseSectionsPref);
   const toggleSection = useCallback(
-    (section: keyof NavSections) => set((current) => ({ ...current, [section]: !current[section] })),
+    (section: keyof NavSections) => {
+      let open: boolean | undefined;
+      set((current) => ({ ...current, [section]: (open ??= !current[section]) }));
+    },
     [set],
   );
   return { sections, toggleSection };
@@ -630,19 +673,23 @@ export function useNavSections(): { sections: NavSections; toggleSection: (secti
 // --- The personal menu (D178 point 6) ------------------------------------------------------------------
 
 /** The canonical layout is stored as `{}`, so a reset and an untouched menu are the same row. */
-const serialiseLayout = (layout: MenuLayout): PrefValue =>
-  isCanonicalMenuLayout(layout) ? {} : asPref({ v: 1, ...layout });
+const layoutCodec = (place: AssetsMenuPlace) => ({
+  parse: (raw: unknown): MenuLayout => normalizeMenuLayout(raw, place),
+  serialise: (layout: MenuLayout): PrefValue => (isCanonicalMenuLayout(layout, place) ? {} : asPref({ v: 1, ...layout })),
+});
+const LAYOUT_CODEC = { accounting: layoutCodec('accounting'), master_data: layoutCodec('master_data') } as const;
 
 /** The personal menu order, normalised against the catalog on every read. */
 export function useMenuLayout(): {
   layout: MenuLayout;
   setLayout: (next: MenuLayout | ((current: MenuLayout) => MenuLayout)) => void;
-  resetLayout: () => void;
+  resetLayout: (seen?: (was: MenuLayout) => void) => void;
   isCustom: boolean;
   error: Err | null;
 } {
-  const { value: layout, set, reset, error } = useNavPref(NAV_PREF.menuLayout, normalizeMenuLayout, serialiseLayout);
-  return { layout, setLayout: set, resetLayout: reset, isCustom: !isCanonicalMenuLayout(layout), error };
+  const place = useAssetsMenuPlace(useWorkspaceId());
+  const { value: layout, set, reset, error } = useNavPref(NAV_PREF.menuLayout, LAYOUT_CODEC[place].parse, LAYOUT_CODEC[place].serialise);
+  return { layout, setLayout: set, resetLayout: reset, isCustom: !isCanonicalMenuLayout(layout, place), error };
 }
 
 // --- The resizable rail (A4) ------------------------------------------------------------------------
@@ -699,12 +746,12 @@ export function useRailPrefs(): {
     (collapsed: boolean): void => {
       if (timer.current !== null) clearTimeout(timer.current);
       timer.current = null;
-      const width = pending.current ?? prefs.width;
+      const width = pending.current;
       pending.current = null;
       setDraft(null);
-      set({ width, collapsed });
+      set((now) => ({ width: width ?? now.width, collapsed }));
     },
-    [set, prefs.width],
+    [set],
   );
   const reset = useCallback((): void => {
     if (timer.current !== null) clearTimeout(timer.current);
@@ -745,6 +792,12 @@ export interface RailState {
   menu: ReturnType<typeof useMenuLayout>;
   /** D257: the rows the book leaves out (its switched-off areas); "Menü anpassen" does not offer them. */
   bookHidden: ReadonlySet<string>;
+  /** start-1: the pages this person cannot open. The editor never offers them, whatever the setting says. */
+  locked: ReadonlySet<string>;
+  /** `access.menu_by_role = padlock`: they stay in the menu with their padlock instead of being left out. */
+  showLocked: boolean;
+  /** The first answer about this person's rights is still on its way. */
+  rightsPending: boolean;
   /** The visible personal tree, resolved (hidden rows and empty headers left out). */
   rail: readonly NavGroup[];
   /** The ONE active row (D178 point 16), for the expanded rail. */
@@ -763,7 +816,11 @@ const RailContext = createContext<RailState | null>(null);
 function useRailModel(): RailState {
   const { pathname } = useLocation();
   const look = useNavLook();
-  const favourites = useNavFavourites();
+  const railWorkspaceId = useWorkspaceId();
+  // start-1: hiding is courtesy. Pins, names and order stay stored; only what is shown leaves a locked page out.
+  const { locked, showLocked, pending: rightsPending } = useMenuAccess(railWorkspaceId);
+  const leftOut = showLocked ? NO_PAGES : locked;
+  const favourites = useNavFavourites(leftOut);
   const { sections: stored, toggleSection } = useNavSections();
   const menu = useMenuLayout();
   const [customising, setCustomising] = useState(false);
@@ -772,11 +829,11 @@ function useRailModel(): RailState {
     () =>
       favourites.favourites.flatMap((f) => {
         const surface = surfaceByNavId(f.navId);
-        if (surface === undefined) return [];
+        if (surface === undefined || leftOut.has(f.navId)) return [];
         const item: NavItem = { navId: surface.navId, path: surface.path, labelKey: surface.labelKey, icon: surface.icon };
         return [f.alias === undefined ? { navId: f.navId, surface: item } : { navId: f.navId, surface: item, alias: f.alias }];
       }),
-    [favourites.favourites],
+    [favourites.favourites, leftOut],
   );
   // D210: with the headings off (the default) neither section has a header, so neither can be folded.
   const menuHeader = look.menuHeader && resolvedFavourites.length > 0;
@@ -786,18 +843,20 @@ function useRailModel(): RailState {
     [look.sectionHeaders, stored.favourites, stored.menu, menuHeader],
   );
   // D257: the book's switched-off areas leave the menu of every person in it; the person only hides more.
-  const railWorkspaceId = useWorkspaceId();
   const areas = useBookAreas(railWorkspaceId);
+  useRememberMenu(railWorkspaceId, areas, showLocked);
   // The Einrichten row (02.12.2026) shows per `setup.menu_entry`: while something is open (default), always, or off.
   const setupHidden = useEinrichtenMenuHidden(railWorkspaceId);
+  const withContainers = useContainersInMenu(railWorkspaceId);
   const bookHidden = useMemo(() => {
     const rows = bookHiddenRows(areas);
     if (setupHidden) rows.add('einrichten');
+    if (withContainers) rows.delete('containers');
     return rows;
-  }, [areas, setupHidden]);
+  }, [areas, setupHidden, withContainers]);
   const rail = useMemo(
-    () => resolveNavTree(personalNavTree(menu.layout, { visibleOnly: true, scope: look.menuScope, bookHidden })),
-    [menu.layout, look.menuScope, bookHidden],
+    () => resolveNavTree(personalNavTree(menu.layout, { visibleOnly: true, scope: look.menuScope, bookHidden: leftOut.size === 0 ? bookHidden : new Set([...bookHidden, ...leftOut]) })),
+    [menu.layout, look.menuScope, bookHidden, leftOut],
   );
   const topLevel = useMemo(() => rail.filter((g) => g.labelKey !== null).map((g) => g.navId), [rail]);
   const pinned = useMemo(
@@ -831,6 +890,9 @@ function useRailModel(): RailState {
     menuHeader,
     menu,
     bookHidden,
+    locked,
+    showLocked,
+    rightsPending,
     rail,
     active,
     location,

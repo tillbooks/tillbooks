@@ -23,7 +23,7 @@ import { createContext, useContext, useLayoutEffect, useRef, useState, type HTML
 
 import { formatDate, formatMoney, formatPrefsNow, useT } from '../../i18n';
 import { usePref } from '../../lib/prefs';
-import { AgentMarkGlyph, ClockGlyph, InvoiceGlyph, PayoutGlyph, SparkGlyph, StatusChangedGlyph, VOCABULARY } from '../icons';
+import { AgentMarkGlyph, ClockGlyph, InvoiceGlyph, PayoutGlyph, SparkGlyph, StatusChangedGlyph, StatusWarnGlyph, VOCABULARY, NoneGlyph, WarnTriangleGlyph } from '../icons';
 import { CopyButton } from '../CopyButton';
 import { IconButton } from '../IconButton';
 import { OverflowMenu, type OverflowMenuItem } from '../OverflowMenu';
@@ -73,6 +73,18 @@ export interface BzBooks {
   sourceTip?: string;
   /** Nothing chosen yet: the words in support ink. */
   empty?: boolean;
+  /** 20.12.2026 (`lines.missing_mark`): an open line a person can book that still lacks its account: a warn glyph, never colour alone. */
+  missing?: boolean;
+  /** A42 section 19: the mark of a line that asks which payout it is, a triangle as on the picked page (default: the round mark). */
+  missingMark?: 'triangle';
+  /** The hover words of the missing mark and of the words (A42 section 19: why the line asks), else the words themselves. */
+  missingTip?: string;
+  /** A42 section 19: a person said the line is no payout and chose no account yet: a barred circle before the words. */
+  none?: boolean;
+  /** The hover words of the words where they are not the words themselves («Von dir gewählt»). */
+  wordsTip?: string;
+  /** Figures in the words stand in columns (a payout's number, as on the picked page). */
+  figures?: boolean;
 }
 
 export function BzSourceGlyph({ source, tip, pilot = false }: { source: BzSource; tip: string; pilot?: boolean }) {
@@ -92,7 +104,7 @@ function BooksCell({ books, staleWord = null, sizer = false, pilot = false }: { 
   const tip = books.sourceTip ?? (books.source === 'rule' ? t('lines.source.rule') : books.source === 'agent' ? t('lines.source.agent') : books.source === 'payout' ? t('lines.source.payout') : books.source === 'item' ? t('lines.source.item') : t('lines.source.new'));
   const words = `${books.code !== undefined && books.code !== null && books.code !== '' ? `${books.code} ` : ''}${books.words}`;
   return (
-    <span className={`bz-books${books.empty === true ? ' bz-books--empty' : ''}`} {...(sizer ? {} : { 'data-books': '' })}>
+    <span className={`bz-books${books.empty === true ? ' bz-books--empty' : ''}${books.missingMark === 'triangle' ? ' bz-books--ask' : ''}${books.figures === true ? ' bz-books--figures' : ''}`} {...(sizer ? {} : { 'data-books': '' })}>
       {/* The open row's sizer draws the same glyph box, without its tooltip (it is never seen or read). */}
       {sizer ? (
         books.source !== null && (
@@ -103,13 +115,23 @@ function BooksCell({ books, staleWord = null, sizer = false, pilot = false }: { 
       ) : (
         <BzSourceGlyph source={books.source} tip={tip} pilot={pilot} />
       )}
-      <span className="bz-books__words" title={words}>
+      {books.missing === true && (
+        <span className="bz-missing" data-missing="" {...(books.missingTip !== undefined ? { title: books.missingTip } : { 'aria-hidden': true })}>
+          {books.missingMark === 'triangle' ? <WarnTriangleGlyph size={18} strokeWidth={2.1} style={{ margin: -1 }} /> : <StatusWarnGlyph size={16} />}
+        </span>
+      )}
+      {books.none === true && (
+        <span className="bz-none" data-no-payout="" aria-hidden="true">
+          <NoneGlyph size={16} strokeWidth={2.4} />
+        </span>
+      )}
+      <span className="bz-books__words" title={books.missingTip ?? books.wordsTip ?? words}>
         {books.code !== undefined && books.code !== null && books.code !== '' && <span className="bz-no t-num">{books.code}</span>}
         {books.words}
       </span>
       {/* Z7 `lines.stale_mark = word`: the word after the account, the full words on hover. */}
       {staleWord !== null && (
-        <span className="bz-stale-word" title={staleWord} data-stale="">
+        <span className="bz-stale-word" data-stale="">
           {t('lines.staleWord')}
         </span>
       )}
@@ -528,6 +550,8 @@ export interface BzLineProps {
   /** Files dropped on the row (a Beleg). */
   dropHandlers?: Record<string, unknown>;
   ariaLabel?: string;
+  /** The id of words under the row that belong to it: read with the row's button. */
+  describedBy?: string;
   openLabel?: string;
   /** A list item of a `BzGrid` (the default); a line hosted in another list (Pendenzen's own `li`) is none. */
   listItem?: boolean;
@@ -617,6 +641,7 @@ export function BzLine({
   onRowKeyDown,
   dropHandlers = {},
   ariaLabel,
+  describedBy,
   openLabel,
   listItem = true,
   stable = false,
@@ -662,6 +687,7 @@ export function BzLine({
           tabIndex={rowTabIndex}
           aria-expanded={open}
           aria-label={ariaLabel ?? party}
+          aria-describedby={describedBy}
           aria-current={current ? 'true' : undefined}
           onClick={(e) => {
             e.stopPropagation();
@@ -825,6 +851,11 @@ export interface BzRuleSelectProps {
   disabled?: boolean;
   onPick: (value: string) => void;
   /**
+   * 20.12.2026: the rule this line was made by, when it is not among `rules` (a payout rule, a rule keyed otherwise,
+   * one no longer live): it is listed and named, so the field never says "Keine Regel" while a rule applied.
+   */
+  applied?: BzRuleOption | null;
+  /**
    * UI pilot, side-by-side round 1 (item 4): where the proposal comes from when no rule made it ("Auszahlung Zahlfix",
    * "Vorschlag des Agenten", "Rechnung R-2026-041"), first in the list with its glyph; `RULE_SOURCE` is its value.
    */
@@ -836,8 +867,9 @@ export interface BzRuleSelectProps {
  * counterparty with what they match as their second line, Keine Regel, Neue Regel aus dieser Zeile. It opens
  * below its trigger and never covers the chosen option (the shared `Select`, D187).
  */
-export function BzRuleSelect({ party, rules, value, newRule, disabled = false, onPick, source = null }: BzRuleSelectProps) {
+export function BzRuleSelect({ party, rules: given, value, newRule, disabled = false, onPick, source = null, applied = null }: BzRuleSelectProps) {
   const t = useT();
+  const rules = applied !== null && !given.some((r) => r.id === applied.id) ? [...given, applied] : given;
   const groups: SelectGroup[] = [];
   if (source !== null) groups.push({ label: '', options: [{ value: RULE_SOURCE, label: source.label, ...(source.hint !== undefined ? { hint: source.hint } : {}) }] });
   if (rules.length > 0) {

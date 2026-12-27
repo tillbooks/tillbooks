@@ -22,8 +22,9 @@ import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useCan } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT, formatDate, formatMoney } from '../../i18n';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { useT, formatDate } from '../../i18n';
+import { DataTable } from '../../components/DataTable';
+import { moreOf, SetFacets, useJustAdded, useTableList, type TableColumn } from '../../components/TableList';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
@@ -34,10 +35,17 @@ import { Status } from '../../components/Status';
 import { WarnTriangleGlyph } from '../../components/icons';
 import { displayName } from '../../lib/displayName';
 import { EmptyState, ErrorBanner, PermissionDenied, refusalText } from '../../components/states';
+import { KeptMark, KeptScope } from '../../components/KeptMark';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
+import { Money, PhoneHeads } from './listParts';
 import { newKey, parseEmployee, parseMembers, rowsOf, type Employee, type HrCommand, type Member } from './model';
+
+const NO_PERSON = { firstName: '', lastName: '', employmentPct: '100', startsOn: '' };
 
 /** The contact choice that creates a new vendor contact named after the person. */
 const CREATE_CONTACT = '__create__';
+
+const employeeKey = (e: Employee): string => e.id;
 
 export interface EmployeesTabProps {
   /** The page head's `+ Person`: opens the add row and puts the cursor in its first field. */
@@ -68,8 +76,14 @@ export function EmployeesTab({ command = null, onCommandDone, onChanged, only }:
   const [contacts, setContacts] = useState<ComboboxOption[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [balance, setBalance] = useState<{ currency: string; owed: Map<string, number> } | null>(null);
-  const [addEmp, setAddEmp] = useState({ firstName: '', lastName: '', employmentPct: '100', startsOn: '' });
-  const [addContact, setAddContact] = useState('');
+  // The balance read failed (not refused): the list says so and offers to read it again, never a row of dashes.
+  const [balanceFailed, setBalanceFailed] = useState(false);
+  // The person just added is seen, whatever the heads filter (`useJustAdded`).
+  const added = useRef<(key: string | null | undefined) => void>(() => {});
+  // Personal data: the entry goes no further than this window.
+  const kept = useKeptForm(workspaceId, 'hr.employee.new', { sensitive: true, onAct: () => setWriteError(null) });
+  const [addEmp, setAddEmp] = useKept(kept, 'person', NO_PERSON);
+  const [addContact, setAddContact] = useKept(kept, 'contact', '');
   const firstNameRef = useRef<HTMLInputElement>(null);
   const [adding, setAdding] = useState(false);
   const startAdd = useCallback(() => {
@@ -111,6 +125,7 @@ export function EmployeesTab({ command = null, onCommandDone, onChanged, only }:
       const owed = new Map((rowsOf(bal.body, 'balances') ?? []).map((r) => [String(r.employeeId), typeof r.owedBaseMinor === 'number' ? r.owedBaseMinor : 0]));
       setBalance(typeof b.currency === 'string' ? { currency: b.currency, owed } : null);
     } else setBalance(null);
+    setBalanceFailed(isErr(bal.body) && bal.body.error !== 'permission_denied' && bal.status !== 403);
   }, [client, workspaceId, archived]);
 
   useEffect(() => {
@@ -144,10 +159,14 @@ export function EmployeesTab({ command = null, onCommandDone, onChanged, only }:
     async (verb: string, input: Record<string, unknown>): Promise<boolean> => {
       if (workspaceId === null) return false;
       setWriteError(null);
-      const res = await client.call(verb, { workspaceId, ...input, idempotencyKey: newKey() });
+      const res = await client.call(verb, { workspaceId, idempotencyKey: newKey(), ...input });
       if (isErr(res.body)) {
         setWriteError(res.body);
         return false;
+      }
+      if (verb === 'hr_employee_upsert' && (input.employee as { id?: string }).id === undefined) {
+        setSearch('');
+        added.current(String((res.body as { employeeId?: unknown }).employeeId ?? ''));
       }
       await load(true);
       onChanged?.();
@@ -157,7 +176,8 @@ export function EmployeesTab({ command = null, onCommandDone, onChanged, only }:
   );
 
   const createEmployee = async () => {
-    const ok = await write('hr_employee_upsert', {
+    await write('hr_employee_upsert', {
+      idempotencyKey: kept.key(),
       employee: {
         firstName: addEmp.firstName,
         lastName: addEmp.lastName,
@@ -166,61 +186,90 @@ export function EmployeesTab({ command = null, onCommandDone, onChanged, only }:
         ...(addContact === CREATE_CONTACT ? { createContact: true } : addContact !== '' ? { contactId: addContact } : {}),
       },
     });
-    if (ok) {
-      setAddEmp({ firstName: '', lastName: '', employmentPct: '100', startsOn: '' });
-      setAddContact('');
-    }
   };
 
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return employees.filter((e) => (archived === null ? !e.archived : true) && (q === '' || `${e.firstName} ${e.lastName}`.toLowerCase().includes(q)));
-  }, [employees, search, archived]);
-
-  const owedOf = (e: Employee): number | null => e.owedBaseMinor ?? balance?.owed.get(e.id) ?? null;
-
-  const columns: DataTableColumn<Employee>[] = [
-    {
-      key: 'name',
-      header: t('hr.employee.name'),
-      fill: true,
-      render: (e) => (
-        <span className="hr-title" data-ph="a" title={`${e.firstName} ${e.lastName}`.trim()}>
-          <span className="hr-ellip">{`${e.firstName} ${e.lastName}`.trim()}</span>
-          {e.archived && <Status kind="inactive" label={t('hr.employee.archived')} />}
-        </span>
-      ),
-    },
-    { key: 'pct', header: t('hr.employee.pct'), numeric: true, render: (e) => <span data-ph="c">{`${e.employmentPct} %`}</span> },
-    { key: 'startsOn', header: t('hr.employee.startsOn'), render: (e) => <span className="t-num">{e.startsOn === '' ? '' : formatDate(e.startsOn)}</span> },
-    { key: 'approver', header: t('hr.employee.approver'), render: (e) => (e.approverActor === null ? '' : (memberName.get(e.approverActor) ?? displayName(e.approverActor, [], t).label)) },
-    {
-      key: 'owed',
-      header: t('hr.employee.owed'),
-      numeric: true,
-      render: (e) => {
-        const owed = owedOf(e);
-        return owed === null || owed === 0 || balance === null ? <span className="hr-mute" data-ph="b">–</span> : <span data-ph="b">{formatMoney(owed, balance.currency)}</span>;
-      },
-    },
-    {
-      key: 'contact',
-      header: t('hr.employee.contact'),
-      headerHidden: true,
-      render: (e) =>
-        e.contactId === null ? (
-          <span className="hr-glyph hr-glyph--warn" data-ph="d" role="img" aria-label={t('hr.employee.contactMissing')} title={t('hr.employee.contactMissing')}>
-            <WarnTriangleGlyph size={16} />
+  const owedOf = useCallback((e: Employee): number | null => e.owedBaseMinor ?? balance?.owed.get(e.id) ?? null, [balance]);
+  const approverOf = useCallback(
+    (e: Employee): string => (e.approverActor === null ? '' : (memberName.get(e.approverActor) ?? displayName(e.approverActor, [], t).label)),
+    [memberName, t],
+  );
+  const columns = useMemo<TableColumn<Employee>[]>(
+    () => [
+      {
+        key: 'name',
+        header: t('hr.employee.name'),
+        name: true,
+        fill: true,
+        value: (e) => `${e.firstName} ${e.lastName}`.trim(),
+        render: (e) => (
+          <span className="hr-title" data-ph="a" title={`${e.firstName} ${e.lastName}`.trim()}>
+            <span className="hr-ellip">{`${e.firstName} ${e.lastName}`.trim()}</span>
+            {e.archived && <Status kind="inactive" label={t('hr.employee.archived')} />}
           </span>
-        ) : (
-          ''
         ),
-    },
-  ];
+      },
+      { key: 'pct', header: t('hr.employee.pct'), kind: 'number', value: (e) => e.employmentPct, render: (e) => <span data-ph="c">{`${e.employmentPct} %`}</span> },
+      { key: 'startsOn', header: t('hr.employee.startsOn'), kind: 'date', value: (e) => e.startsOn, render: (e) => <span className="t-num">{e.startsOn === '' ? '' : formatDate(e.startsOn)}</span> },
+      { key: 'approver', header: t('hr.employee.approver'), kind: 'category', value: approverOf },
+      // What the person is still to be paid: never hidden.
+      {
+        key: 'owed',
+        header: t('hr.employee.owed'),
+        kind: 'amount',
+        always: true,
+        value: (e) => {
+          const owed = owedOf(e);
+          return owed === null || balance === null ? null : { minor: owed, currency: balance.currency };
+        },
+        ...(balanceFailed ? { readAgain: () => void load(true) } : {}),
+        render: (e) => {
+          const owed = owedOf(e);
+          return owed === null || owed === 0 || balance === null ? (
+            <span className="hr-mute" data-ph="b">–</span>
+          ) : (
+            <span data-ph="b"><Money minor={owed} currency={balance.currency} /></span>
+          );
+        },
+      },
+      {
+        key: 'contact',
+        header: t('hr.employee.contact'),
+        kind: 'status',
+        value: (e) => (e.contactId === null ? t('hr.employee.contactMissing') : null),
+        render: (e) =>
+          e.contactId === null ? (
+            <span className="hr-glyph hr-glyph--warn" data-ph="d" role="img" aria-label={t('hr.employee.contactMissing')} title={t('hr.employee.contactMissing')}>
+              <WarnTriangleGlyph size={16} />
+            </span>
+          ) : (
+            ''
+          ),
+      },
+    ],
+    [t, approverOf, owedOf, balance, balanceFailed, load],
+  );
+  const rows = useMemo(() => employees.filter((e) => (archived === null ? !e.archived : true)), [employees, archived]);
+  const keep = useCallback((e: Employee) => `${e.firstName} ${e.lastName}`.toLowerCase().includes(search.trim().toLowerCase()), [search]);
+  const list = useTableList<Employee>({
+    id: 'hr-employees',
+    // Filters that name a person or what they are owed are one company's own.
+    headId: `hr-employees.${workspaceId ?? ''}`,
+    name: t('hr.tab.employees'),
+    columns,
+    rows,
+    rowKey: employeeKey,
+    loads: 'all',
+    ...(search.trim() === '' ? {} : { keep }),
+    // The person layout shows one record and no list.
+    configurable: only === undefined,
+  });
+  added.current = useJustAdded(list);
 
+  // No column covers the archived ones: the choice stands behind «Weitere Filter» at the heads.
   const facets: FilterFacet[] = [
     { key: 'archived', label: t('hr.employee.archivedFacet'), options: [{ value: 'yes', label: t('hr.employee.archivedShow') }], value: archived, onChange: setArchived },
   ];
+  const more = list.view.enabled ? moreOf(facets) : [];
 
   if (denied) return <PermissionDenied title={t('hr.denied.title')} body={t('hr.denied.body')} />;
   if (failed) return <ErrorBanner context="read" message={t('hr.error.load')} onRetry={() => void load()} />;
@@ -249,11 +298,20 @@ export function EmployeesTab({ command = null, onCommandDone, onChanged, only }:
     );
   }
 
+  const emptyState =
+    search.trim() !== '' || archived !== null ? (
+      <EmptyState title={t('hr.empty.employees')} filtered={{ onClear: () => { setSearch(''); setArchived(null); }, clearLabel: t('spesen.filter.clear') }} />
+    ) : (
+      // K-33: the empty roster offers the first step, the add row's first field.
+      <EmptyState title={t('hr.empty.employees')} {...(canManage ? { action: { label: t('hr.action.add'), onClick: startAdd } } : {})} />
+    );
+
   return (
     <div className="hr-panel hr-ph">
       {/* D187 (Hinzufügen A): a short add is one row above the table, fields side by side, opened by the head's +. */}
       {canManage && adding && (
         <form
+          {...kept.mark}
           className="form-line hr-form"
           onSubmit={(e) => {
             e.preventDefault();
@@ -262,24 +320,29 @@ export function EmployeesTab({ command = null, onCommandDone, onChanged, only }:
         >
           <input ref={firstNameRef} className="field hr-form-name" aria-label={t('hr.employee.firstName')} placeholder={t('hr.employee.firstName')} value={addEmp.firstName} onChange={(e) => setAddEmp({ ...addEmp, firstName: e.target.value })} />
           <input className="field hr-form-name" aria-label={t('hr.employee.lastName')} placeholder={t('hr.employee.lastName')} value={addEmp.lastName} onChange={(e) => setAddEmp({ ...addEmp, lastName: e.target.value })} />
-          <input className="field hr-form-pct" aria-label={t('hr.employee.pct')} type="number" min={1} max={100} value={addEmp.employmentPct} onChange={(e) => setAddEmp({ ...addEmp, employmentPct: e.target.value })} />
+          <input className="field hr-form-pct" aria-label={t('hr.employee.pct')} type="number" min={1} max={100} step={0.01} value={addEmp.employmentPct} onChange={(e) => setAddEmp({ ...addEmp, employmentPct: e.target.value })} />
           <DateField value={addEmp.startsOn === '' ? null : addEmp.startsOn} onChange={(v) => setAddEmp({ ...addEmp, startsOn: v ?? '' })} ariaLabel={t('hr.employee.startsOn')} className="hr-form-date" />
           <span className="hr-form-contact">
-            <Combobox id="hr-add-contact" ariaLabel={t('hr.employee.contact')} options={contactOptions} value={addContact} onChange={setAddContact} placeholder={t('hr.employee.contact')} noMatchLabel={t('hr.employee.contactNone')} />
+            <KeptScope form={kept}><Combobox id="hr-add-contact" ariaLabel={t('hr.employee.contact')} options={contactOptions} value={addContact} onChange={setAddContact} placeholder={t('hr.employee.contact')} noMatchLabel={t('hr.employee.contactNone')} /></KeptScope>
           </span>
           <button type="submit" className="btn btn--secondary">{t('hr.action.add')}</button>
-          <IconButton icon="close" small name={t('spesen.reverseDialog.cancel')} context={t('hr.action.add')} onClick={() => setAdding(false)} />
+          <span className="kept-end">
+            <KeptMark form={kept} />
+            <IconButton icon="close" small name={t('spesen.reverseDialog.cancel')} context={t('hr.action.add')} onClick={() => setAdding(false)} />
+          </span>
         </form>
       )}
       {writeError !== null && <ErrorBanner error={writeError} message={refusalText(t, writeError, { own: 'hr.error' })} />}
-      <FilterBar searchValue={search} onSearchChange={setSearch} searchLabel={t('hr.employee.search')} searchPlaceholder={t('hr.employee.search')} facets={facets} onClear={() => { setSearch(''); setArchived(null); }} clearLabel={t('spesen.filter.clear')} active={search.trim() !== '' || archived !== null} />
+      <FilterBar searchValue={search} onSearchChange={setSearch} searchLabel={t('hr.employee.search')} searchPlaceholder={t('hr.employee.search')} facets={list.view.enabled ? [] : facets} onClear={() => { setSearch(''); setArchived(null); }} clearLabel={t('spesen.filter.clear')} active={search.trim() !== '' || archived !== null}>
+        {list.view.enabled && <SetFacets facets={facets} />}
+        <PhoneHeads view={list.view} more={more} />
+      </FilterBar>
       <DataTable
-        columns={columns}
-        rows={visible}
-        rowKey={(e) => e.id}
+        list={list}
         loading={loading}
         caption={t('hr.tab.employees')}
         rowClassName={(e) => (e.archived ? 'hr-cancelled' : undefined)}
+        moreFilters={more}
         {...(canManage
           ? {
               expand: {
@@ -308,14 +371,8 @@ export function EmployeesTab({ command = null, onCommandDone, onChanged, only }:
               rowActionsLabel: (e: Employee) => t('hr.employee.actions', { name: `${e.firstName} ${e.lastName}` }),
             }
           : {})}
-        emptyState={
-          search.trim() !== '' || archived !== null ? (
-            <EmptyState title={t('hr.empty.employees')} filtered={{ onClear: () => { setSearch(''); setArchived(null); }, clearLabel: t('spesen.filter.clear') }} />
-          ) : (
-            // K-33: the empty roster offers the first step, the add row's first field.
-            <EmptyState title={t('hr.empty.employees')} {...(canManage ? { action: { label: t('hr.action.add'), onClick: startAdd } } : {})} />
-          )
-        }
+        emptyState={emptyState}
+        noMatch={list.view.activeCount === 0 ? emptyState : undefined}
       />
     </div>
   );
@@ -346,7 +403,8 @@ function EmployeeEditor({ employee, contactOptions, members, canSensitive, onSav
 
   const memberOptions = members.map((m) => ({ value: m.actorId, label: m.name }));
   const save = () => {
-    const patch: Record<string, unknown> = { firstName, lastName, employmentPct: Number(pct) };
+    const patch: Record<string, unknown> = { firstName, lastName };
+    if (Number(pct) !== employee.employmentPct) patch.employmentPct = Number(pct);
     if (startsOn !== null) patch.startsOn = startsOn;
     if (endsOn !== employee.endsOn) patch.endsOn = endsOn;
     if (contact === CREATE_CONTACT) patch.createContact = true;
@@ -374,7 +432,7 @@ function EmployeeEditor({ employee, contactOptions, members, canSensitive, onSav
           <input className="field" value={lastName} onChange={(e) => setLastName(e.target.value)} />
         </Field>
         <Field label={t('hr.employee.pct')} size="short">
-          <input className="field" type="number" min={1} max={100} value={pct} onChange={(e) => setPct(e.target.value)} />
+          <input className="field" type="number" min={1} max={100} step={0.01} value={pct} onChange={(e) => setPct(e.target.value)} />
         </Field>
         <Field label={t('hr.employee.startsOn')} size="date">
           <DateField value={startsOn} onChange={setStartsOn} ariaLabel={t('hr.employee.startsOn')} />

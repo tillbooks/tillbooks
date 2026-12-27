@@ -15,6 +15,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { entryTextFor } from '../settlement/entryText.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { baseCurrencyOf } from '../fx/rates.js';
@@ -126,7 +127,8 @@ function renderJournalPayload(ctx: WorkspaceContext, entryId: string): Record<st
     entryId: entry.id,
     date: entry.date,
     ref: entry.ref,
-    description: entry.description,
+    // The same rule as every other read: a token or agent consumer gets no payer's text unless the company allows it.
+    description: entryTextFor(ctx)(entry.id, entry.description),
     source: entry.source,
     reversesEntryId: entry.reverses_entry_id,
     baseCurrency: baseCurrencyOf(ctx),

@@ -190,16 +190,27 @@ function toolEntry(row: { name: string; summary: string }): SettingsIndexEntry {
   };
 }
 
+/** Each tool's entry, kept by name while its summary is the same: the matcher keeps the words of an entry it knows. */
+const TOOL_ENTRIES = new Map<string, SettingsIndexEntry>();
+
+function keptToolEntry(row: { name: string; summary: string }): SettingsIndexEntry {
+  const kept = TOOL_ENTRIES.get(row.name);
+  if (kept !== undefined && kept.descriptions[0] === row.summary) return kept;
+  const made = toolEntry(row);
+  TOOL_ENTRIES.set(row.name, made);
+  return made;
+}
+
 /** The tools that match `query`, best first, each with its score (the catalog order breaks ties). */
 export function rankTools<T extends { name: string; summary: string }>(rows: readonly T[], query: string, options: CatalogSearchOptions): { row: T; score: number }[] {
   if (options.match === 'all_words') {
     return rows.filter((row) => allWords(query, [row.name, row.summary])).map((row) => ({ row, score: 1 }));
   }
-  const entries = rows.map((row) => ({ ...toolEntry(row), row }));
+  const rowOf = new Map(rows.map((row) => [keptToolEntry(row), row]));
   const order = new Map(rows.map((row, i) => [row, i]));
   const synonyms = options.synonyms === 'on' ? { synonyms: DEFAULT_CATALOG_SYNONYMS } : {};
-  return searchSettings(entries, query, { typos: options.typos === 'one', ...synonyms })
-    .map((h) => ({ row: h.entry.row, score: h.score + h.bonus }))
+  return searchSettings([...rowOf.keys()], query, { typos: options.typos === 'one', ...synonyms })
+    .map((h) => ({ row: rowOf.get(h.entry) as T, score: h.score + h.bonus }))
     .sort((a, b) => b.score - a.score || (order.get(a.row) ?? 0) - (order.get(b.row) ?? 0));
 }
 

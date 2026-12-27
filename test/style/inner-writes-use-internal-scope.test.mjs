@@ -37,19 +37,27 @@ import { cleanGitEnv } from '../lib/git-env.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const KEY_PROPS = new Set(['idempotencyKey', 'verbKey', 'movementKey']);
-const SCOPED_CALLEES = new Set(['postEntryInternal', 'postEntryInternalChecked', 'reverseEntryInternal', 'reverseOwnedEntry']);
+// G24 K6b (US-G24.46): the door's two internal twins take the scope as a typed parameter exactly as the primitives do;
+// the public twin `postEvent` is NEVER here, so a derived key handed to it reds exactly as one handed to `postEntry`.
+const SCOPED_CALLEES = new Set(['postEntryInternal', 'postEntryInternalChecked', 'postEventInternal', 'postEventInternalChecked', 'reverseEntryInternal', 'reverseOwnedEntry', 'bookMirrorWithEntry']);
 
 /**
  * The derived keys that are NOT under an internal scope, each with the reason. Keyed by
  * `<file>|<callee>|<key source text>`; a reason is a statement about the code a reader can check.
  */
 const DECIDED = {
+  // --- D00 G3 (US-D00.53): the copy's per-target write memoises in the copy's own scope, not item_site_set's. ---
+  'src/core/sales/itemCopy.ts|itemSiteSet|key':
+    "item_copy_to_sites hands itemSiteSet the key <callerKey>:<warehouseId> with memoVerb item_copy_to_sites, so the memo lives in the copy's scope and a public item_site_set call under the same key neither replays nor is replayed by it; the only door into that scope is item_copy_to_sites itself, where the same caller key and target is the same act (R5), and a refused target is never memoised; nothing posts (master data, no journal row)",
   // --- A42: the Umsatz review runs the real import as a dry run that is always rolled back. ---------------
   "src/core/settlement/review.ts|importSettlement|`settlement_review:${randomBytes(12).toString('hex')}`":
     'the review runs import_settlement inside discardingChanges, a transaction that ALWAYS rolls back, the memo row included, so nothing memoised under the key survives the call; the key carries 96 random bits per call, so no caller can claim it first nor replay it',
   // --- D192: the disposal reverse takes back the Abgrenzung its disposal posted. -----------------------
   'src/core/assets/reversal.ts|reverseDisposalAbgrenzungWithin|`${typed.id}:abgrenzung-reverse`':
     "the key is only ever stored as the accrual row's reverse_idempotency_key, never memoised in a public scope: the one public door that reads it, accrual_reverse, refuses every accrual in the asset_transaction: namespace (accrual_backs_disposal) before it looks at the key, the Storno entries post under A38's internal scope (accrual_reverse_internal) and the owned reversal, and the whole call runs inside the asset_transaction_reverse memo, so a replay never reaches it",
+  // --- US-A19.9: the owners' line about an own IBAN. ----------------------------------------------------
+  'src/core/banking/ownIbanNotice.ts|deliverNotification|`own-iban-${notice.traceId}-${userId}`':
+    "the key carries a trace id the caller minted in the same transaction (the audit row, the new account, or ids.next('back')), so nobody can know it beforehand; it makes the line one per change and person",
   // --- N01 (D183): a batch item IS the public single call, under the key the spec names. ----------------
   'src/api/batch-actions.ts|governedRun|`${batchKey}:${bankTxnId}`':
     "N01 US-N01.6: each book_bank_lines item is deliberately ONE public book_bank_line through the transport seam (its own act, its own Vorschlag under a draft dial), so its key lives in the public scope on purpose; a caller who spent <batchKey>:<bankTxnId> first is held by the registry argument claim (idempotency_args, US-N01.5): the same arguments replay the same act, other arguments refuse idempotency_key_conflict, so no other act is ever replayed as the item",
@@ -76,6 +84,8 @@ const DECIDED = {
     "commitRoute runs only inside innerWrite('migration_commit_step') (commitStep)",
   'src/core/migration/steps.ts|importContacts|`migstep:${step.id}:${idempotencyKey}`':
     "commitRoute runs only inside innerWrite('migration_commit_step') (commitStep)",
+  'src/core/migration/steps.ts|importOpenItems|`migstep:${step.id}:${idempotencyKey}`':
+    'migration_commit_step composite: commitStep runs commitRoute inside innerWrite (D286 op-list, open items from a file)',
   'src/core/migration/steps.ts|markVatPeriodFiled|`migstep:${step.id}:${idempotencyKey}:${period}`':
     "commitRoute runs only inside innerWrite('migration_commit_step') (commitStep)",
   'src/core/migration/steps.ts|linkFile|`migstep:${step.id}:${idempotencyKey}:${f.file_id}`':
@@ -123,7 +133,7 @@ const DECIDED = {
     'inventoryMove replays a key only for the SAME movement (sameMovement, K1) and refuses idempotency_key_conflict otherwise',
   'src/core/inventory/adjust.ts|mintAdjustment|`adjrev:${key}:${i}`':
     'inventoryMove replays a key only for the SAME movement (sameMovement, K1) and refuses idempotency_key_conflict otherwise',
-  'src/core/inventory/movement.ts|insertMovement|inKey':
+  'src/core/inventory/movement.ts|writeMovement|inKey':
     'a raw insert, not a replay: a taken key throws the stock_movement unique index inside the transfer transaction, no row is adopted',
   'src/core/inventory/stocktake.ts|inventoryMove|`stk:${session.id}:${l.id}`':
     'inventoryMove replays a key only for the SAME movement (sameMovement, K1) and refuses idempotency_key_conflict otherwise',
@@ -211,6 +221,8 @@ const DECIDED = {
     'D141 (critics F1/F2/R2, 28.09.2026): the tick checks provenance itself (a fresh create, or a run row naming the document with its fingerprint) and auto-issues only its own unchanged draft; the recurring rebuild (D141.6) removes the class',
   'src/core/recurring/recurring.ts|invoke|`recurring_issue:${row.id}:${period}`':
     'D141: the issue runs only on a draft the tick created and verified by fingerprint (see the create entry)',
+  'src/core/recurring/autoSend.ts|invoke|`recurring_send:${s.id}:${period}`':
+    'US-A12.29: a claimed key mails nothing twice and nothing wrong: under another input the registry refuses it and the invoice waits for a person; under the same input that very invoice has already been mailed, and its status says so',
   'src/core/migration/archive.ts|deleteFile|`glpurge:${recordId}:${fileId}`':
     "recordId is minted in the same transaction (ctx.ids.next('glpurge')) before the loop, so no caller holds the key first",
 };
@@ -356,11 +368,14 @@ test('the analyser: a derived key outside a scope bites; inside one, minted, or 
     'f(ctx, { idempotencyKey: input.idempotencyKey + ":x" });',
     'g(ctx, { ...(k === undefined ? {} : { idempotencyKey: `${k}:w` }) });',
     'poInput.idempotencyKey = `${input.idempotencyKey}:po`; poUpsert(ctx, poInput);',
+    // G24 K6b: the accrual poster moved onto the PUBLIC twin by mistake reds (the critic's scenario).
+    'postEvent(ctx, "accrual posted", { date, source: "accrual", lines, idempotencyKey: `accrual:${row.id}` });',
   ];
   for (const s of bites) assert.equal(unscopedDerivedKeys(s, 'probe.ts').length, 1, s);
   const quiet = [
     'ctx.store.innerWrite("x", () => postEntry(ctx, { idempotencyKey: `${input.idempotencyKey}:x` }));',
     'postEntryInternalChecked(ctx, { idempotencyKey: `${input.idempotencyKey}:x` }, "x_internal");',
+    'postEventInternalChecked(ctx, "accrual posted", { idempotencyKey: `accrual:${row.id}` }, "accrual_post_internal");',
     'reverseOwnedEntry(ctx, { entryId, idempotencyKey: `rev:${row.id}` }, "owner");',
     'postEntry(ctx, { idempotencyKey: `invoice-post-${doc.id}-${ctx.ids.next("ipk")}` });',
     'const runId = ctx.ids.next("r"); uploadFile(ctx, { idempotencyKey: `${runId}-file` });',

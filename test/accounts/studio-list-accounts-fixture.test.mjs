@@ -38,11 +38,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { KMU_CORE_SEED } from '../../dist/core/accounts/index.js';
 import { liveListAccounts, POSTED_DEBIT, POSTED_CREDIT } from './studio-list-accounts-world.mjs';
 import { cleanGitEnv } from '../lib/git-env.mjs';
+import { call } from '../konzern/fixture.mjs';
+import { icWorld, STUDIO, companyKey, flag } from '../konzern/k2-fixture.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const APP = new URL('../../app/src/surfaces/', import.meta.url);
@@ -56,12 +58,23 @@ const ENGINE_KEYS = [
   'inUse',
   'name',
   'number',
+  'relatedParty',
   // D142 amendment: "Beleg = Kontoauszug", the effective value.
   'statementIsVoucher',
   'type',
   'vatCodeDefault',
   'workspaceId',
 ];
+
+/**
+ * A46 K2 (US-A46.84, .87): the keys `mapAccount` adds on a Konzernkonto only, so every other row (and the recording,
+ * a book outside a group) stays byte-identical. A Studio row may declare them as optional; the last test below
+ * proves the engine really sends them on a flagged account.
+ */
+const ENGINE_KEYS_KONZERNKONTO = ['icAccount', 'icPartnerCompany'];
+
+/** D330: the key a row carries only while a person has set the account to `always` or `never`; proven by the last test. */
+const ENGINE_KEYS_FX = ['fxRevaluation'];
 
 /**
  * Every file that re-declares an account row for the browser bundle. The Studio cannot import engine
@@ -136,15 +149,12 @@ test('the engine sends `name` and does NOT send `label`, which is the sixth defe
   assert.deepEqual(Object.keys(live.accounts[0]).sort(), ENGINE_KEYS);
 });
 
-test('`inUse` really has two arms, or Archive-XOR-Delete is only ever tested one way', () => {
+test('`inUse` is true for every account of the shipped chart, booked or not; one a person adds is the other arm', () => {
+  // The recording holds TILL's own chart, which is archived and never deleted. `Accounts.test.tsx` adds the free account,
+  // and `account-holders.test.mjs` holds that arm against the engine.
   const live = liveListAccounts();
-  const used = live.accounts.filter((account) => account.inUse).map((account) => account.number);
-  const free = live.accounts.filter((account) => !account.inUse).map((account) => account.number);
-
-  // The posted entry is what makes the distinction real. Without it every row is `inUse: false`, the
-  // Studio offers the destructive path on every account, and no fixture would ever show it.
-  assert.deepEqual(used.sort(), [POSTED_DEBIT, POSTED_CREDIT].sort(), 'only the posted accounts are in use');
-  assert.ok(free.length > 0, 'no free account left, so the Delete arm has nothing to render');
+  assert.deepEqual(live.accounts.filter((account) => !account.inUse).map((account) => account.number), []);
+  for (const number of [POSTED_DEBIT, POSTED_CREDIT]) assert.ok(live.accounts.some((account) => account.number === number));
 });
 
 test('every surface that re-declares an account row names only keys the engine sends', () => {
@@ -161,7 +171,7 @@ test('every surface that re-declares an account row names only keys the engine s
       `${relative}: \`label\` is a payments BankAccountRef key, not a list_accounts one`,
     );
 
-    const invented = fields.filter((field) => !ENGINE_KEYS.includes(field));
+    const invented = fields.filter((field) => !ENGINE_KEYS.includes(field) && !ENGINE_KEYS_KONZERNKONTO.includes(field) && !ENGINE_KEYS_FX.includes(field));
     assert.deepEqual(
       invented,
       [],
@@ -196,6 +206,18 @@ const ARMED_ON = [
   'app/src/surfaces/Items/Items.base-currency.test.tsx',
   'app/src/surfaces/Accounts/Accounts.test.tsx',
 ];
+
+/**
+ * Suites that ask the REAL engine for `list_accounts`, so there is no recording to import: the live answer is
+ * what a recording stands in for. Named one by one, and each must really load the built engine.
+ */
+const LIVE_ENGINE = ['app/src/surfaces/Documents/critic-invoice-page-r7.probe.test.tsx', 'app/src/surfaces/Documents/critic-item-changes.probe.test.tsx'];
+/** The same, where a shared invented book loads the engine for the suite: the suite, and the book it must import. */
+const LIVE_ENGINE_BOOK = {
+  'app/src/surfaces/Items/page/Desk.engine.test.tsx': 'app/test-support/itemBook.mjs',
+  'app/src/surfaces/Customization/ownRecord.engine.test.tsx': 'app/test-support/itemBook.mjs',
+  'app/src/surfaces/Documents/page/onePress.test.tsx': 'app/src/surfaces/Documents/page/draftHarness.ts',
+};
 
 test('every Studio suite that consumes list_accounts renders the recording, never a literal of its own', () => {
   // This was a hand-written list of five and it went stale the first time a sixth suite was armed:
@@ -237,7 +259,22 @@ test('every Studio suite that consumes list_accounts renders the recording, neve
 
   for (const relative of suites) {
     const source = readFileSync(join(ROOT, relative), 'utf8');
-    // TWO recordings satisfy this, and they are named rather than pattern-matched.
+    if (LIVE_ENGINE.includes(relative)) {
+      assert.match(source, /createRequire\(/, `${relative}: stands as a live-engine suite but loads no engine`);
+      assert.match(source, /dist\/|, 'dist'\)/, `${relative}: stands as a live-engine suite but never names the built engine`);
+      assert.doesNotMatch(source, /\baccounts: \[/, `${relative}: a live-engine suite must not answer accounts by hand`);
+      continue;
+    }
+    if (relative in LIVE_ENGINE_BOOK) {
+      const book = LIVE_ENGINE_BOOK[relative];
+      const loader = readFileSync(join(ROOT, book), 'utf8');
+      const imported = [...source.matchAll(/from '(\.[^']+)'/g)].map(([, path]) => join(dirname(relative), path));
+      assert.ok(imported.some((path) => path === book || `${path}.ts` === book), `${relative}: does not import its book ${book}`);
+      assert.match(loader, /'dist'\)[^]*createRequire\(/, `${book}: does not load the built engine`);
+      for (const text of [source, loader]) assert.doesNotMatch(text, /\baccounts: \[/, `${relative}: a live-engine suite must not answer accounts by hand`);
+      continue;
+    }
+    // THREE recordings satisfy this, and they are named rather than pattern-matched.
     //
     // A01's `list-accounts.fixture.json` is the original, pinned by this file. A19 records the same
     // verb WITH archived rows, because an archived 9100 Eröffnungsbilanz must never be reported as
@@ -249,9 +286,12 @@ test('every Studio suite that consumes list_accounts renders the recording, neve
     // suite satisfy the guard with any file it invented and called a fixture, which is the exact
     // failure mode ("the fixture agrees with the author rather than with the engine") that the
     // recordings exist to close. A third recording joins this list only alongside its own pin.
+    //
+    // The third is `accounts-figures.fixture.json`: a whole small book (chart, trial balance, ledgers), pinned value
+    // for value by `test/accounts/studio-accounts-figures-fixture.test.mjs`.
     assert.match(
       source,
-      /list-accounts\.fixture\.json|list-accounts-with-9100\.fixture\.json/,
+      /list-accounts\.fixture\.json|list-accounts-with-9100\.fixture\.json|accounts-figures\.fixture\.json/,
       `${relative}: must import a PINNED recording, or its accounts are hand-typed again`,
     );
     // Any account ROW still written out by hand is checked against the chart, name and all.
@@ -274,4 +314,29 @@ test('every Studio suite that consumes list_accounts renders the recording, neve
       );
     }
   }
+});
+
+test('A46 K2: the Konzernkonto keys a Studio row may declare are exactly what list_accounts adds on a flagged account', () => {
+  const w = icWorld();
+  companyKey(w.deps, w.H, 'group.ic_account_style', 'per_partner');
+  flag(w.deps, w.H, '1100', { icPartnerCompany: w.S });
+  const listed = call(STUDIO(w.deps), 'list_accounts', { workspaceId: w.H });
+  assert.equal(listed.ok, true, JSON.stringify(listed));
+  const flagged = listed.accounts.find((a) => a.number === '1100');
+  const plain = listed.accounts.find((a) => a.number === '1000');
+  assert.deepEqual(Object.keys(flagged).filter((k) => !Object.keys(plain).includes(k)).sort(), [...ENGINE_KEYS_KONZERNKONTO].sort());
+  assert.deepEqual(Object.keys(plain).sort(), ENGINE_KEYS, 'a row that is no Konzernkonto carries none of them');
+});
+
+test('D330: list_accounts adds fxRevaluation on an account a person has decided, and on no other row', () => {
+  const w = icWorld();
+  const rows = () => call(STUDIO(w.deps), 'list_accounts', { workspaceId: w.H }).accounts;
+  const target = rows().find((a) => a.number === '1100');
+  const set = (fxRevaluation) => call(STUDIO(w.deps), 'update_account', { workspaceId: w.H, accountId: target.id, fxRevaluation });
+  assert.equal(set('never').ok, true);
+  const decided = rows().find((a) => a.number === '1100');
+  assert.deepEqual(Object.keys(decided).filter((k) => !Object.keys(target).includes(k)), ENGINE_KEYS_FX);
+  assert.equal(decided.fxRevaluation, 'never');
+  assert.equal(set('auto').ok, true);
+  assert.deepEqual(rows().find((a) => a.number === '1100'), target, 'back on auto the row reads as before');
 });

@@ -63,8 +63,11 @@ const EVENTS = [
 const LINE = 45_000 + 32_400 - 2_970 - 10_480;
 const PAYOUT = throughSteps({ legs: LEGS, bankId: 'a1020', viaId: 'a1091', lineMinor: LINE, events: EVENTS, vatAccountFor: (s) => (s === 'credit' ? 'a2200' : null) });
 
+/** The look before 20.12.2026 (the first step with fields opens, "Alle" last): both are settings now. */
+const BEFORE_20_12: Partial<BzBookingView> = { start: 'first_with_fields', allPlace: 'last' };
+
 const booking = (view: Partial<BzBookingView> = {}, steps: readonly BookingStep[] = PAYOUT) =>
-  wrap(<BzBooking steps={steps} currency="CHF" lineMinor={LINE} bankId="a1020" viaId="a1091" view={{ ...BZ_BOOKING_VIEW_DEFAULT, ...view }} accountOf={accountOf} taxWords={taxWords} />);
+  wrap(<BzBooking steps={steps} currency="CHF" lineMinor={LINE} bankId="a1020" viaId="a1091" view={{ ...BZ_BOOKING_VIEW_DEFAULT, ...BEFORE_20_12, ...view }} accountOf={accountOf} taxWords={taxWords} />);
 
 describe('steps: one step at a time, then "Alle"', () => {
   it('a tab per step with its sum, and a last tab "Alle" with the count of lines; the first member step is open', () => {
@@ -134,6 +137,21 @@ describe('steps: one step at a time, then "Alle"', () => {
   it('`lines.multi_start = all` opens on "Alle"', () => {
     booking({ start: 'all' });
     expect(screen.getByRole('tab', { name: 'Alle Buchungen' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('20.12.2026: by default "Alle" is the first tab and opens; `lines.multi_all_place = last` and `lines.multi_start = first_with_fields` bring the old order back', () => {
+    const { unmount } = wrap(<BzBooking steps={PAYOUT} currency="CHF" lineMinor={LINE} bankId="a1020" viaId="a1091" view={BZ_BOOKING_VIEW_DEFAULT} accountOf={accountOf} taxWords={taxWords} />);
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs[0]).toHaveAccessibleName('Alle Buchungen');
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+    // The arrow keys follow the drawn order: right from "Alle" is Buchung 1, left wraps to the last step.
+    fireEvent.keyDown(tabs[0] as HTMLElement, { key: 'ArrowRight' });
+    expect(screen.getAllByRole('tab')[1]).toHaveAttribute('aria-selected', 'true');
+    unmount();
+    booking();
+    const kept = screen.getAllByRole('tab');
+    expect(kept[kept.length - 1]).toHaveAccessibleName('Alle Buchungen');
+    expect(kept[0]).toHaveAttribute('aria-selected', 'false');
   });
 
   it('the arrow keys move between the tabs', () => {
@@ -210,7 +228,7 @@ describe('UI pilot unit 2: a payout\'s parts and step rows carry account and MWS
     stepVatFieldFor: (s: BookingStep) => <button type="button">{`Schritt-MWST ${s.kind}`}</button>,
   };
   const payout = (steps: readonly BookingStep[], view: Partial<BzBookingView> = {}) =>
-    wrap(<BzBooking steps={steps} currency="CHF" lineMinor={LINE} bankId="a1020" viaId="a1091" view={{ ...BZ_BOOKING_VIEW_DEFAULT, ...view }} accountOf={accountOf} taxWords={taxWords} {...fieldProps} />);
+    wrap(<BzBooking steps={steps} currency="CHF" lineMinor={LINE} bankId="a1020" viaId="a1091" view={{ ...BZ_BOOKING_VIEW_DEFAULT, ...BEFORE_20_12, ...view }} accountOf={accountOf} taxWords={taxWords} {...fieldProps} />);
 
   it('withPartEdits: each member part edits the side its leg books on, the bank\'s head part never', () => {
     const steps = withPartEdits(PAYOUT, 'a1091', new Map(), true);

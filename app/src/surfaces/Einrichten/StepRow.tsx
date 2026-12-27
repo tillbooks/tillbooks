@@ -11,21 +11,26 @@
  *
  * Brass only where something books or issues: no button here does, so every button is secondary.
  */
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { useI18n } from '../../i18n';
 import { useClient } from '../../lib/client-context';
-import { isErr, type Err } from '../../lib/client';
+import { isErr, type Err, type RestResponse } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { IconButton } from '../../components/IconButton';
 import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
 import { Select } from '../../components/Select';
 import { ErrorBanner } from '../../components/states';
+import { AlertGlyph } from '../../components/states/glyphs';
 import { AgentMarkGlyph as RobotGlyph, DashGlyph, DoneCheckGlyph, OpenRingGlyph } from '../../components/icons';
+import { bookOf, valuesOfAddress, type Book } from '../Setup/profile/addressDraft';
+import { AddressPair } from '../Setup/profile/AddressPair';
+import { countries } from '../Setup/profile/countries';
+import { MoneyAccountPicker } from './MoneyAccountPicker';
 import { say, unlockCue, valueWords, type AskedView, type OutcomeView, type QuestionView, type StepView } from './model';
 
-const LEGAL_FORMS = ['einzelfirma', 'gmbh', 'ag'] as const;
+const LEGAL_FORMS = ['einzelfirma', 'gmbh', 'ag', 'genossenschaft', 'verein', 'stiftung'] as const;
 
 /** One glyph per meaning: done and default share the check, the value says which. */
 export function StateGlyph({ state }: { state: StepView['state'] }) {
@@ -150,43 +155,93 @@ function useWrite() {
   const workspaceId = useWorkspaceId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Err | null>(null);
-  const run = async (verb: string, input: Record<string, unknown>): Promise<boolean> => {
-    if (workspaceId === null) return false;
+  /** The answer; a refusal is shown too. */
+  const run = async (verb: string, input: Record<string, unknown>): Promise<RestResponse['body']> => {
+    if (workspaceId === null) return { ok: false, error: 'unknown_workspace' };
     setBusy(true);
     setError(null);
     const { body } = await client.call(verb, { workspaceId, ...input });
     setBusy(false);
     if (isErr(body)) {
       setError(body);
-      return false;
     }
-    return true;
+    return body;
   };
   return { busy, error, run };
 }
 
 /** The inline fields of F2, F3, V4 and Z1, prefilled with what the books hold. */
+/** What a QR bill asks of an address; an empty country is Switzerland. */
+const ADDRESS_PARTS = ['street', 'zip', 'town'];
+
 function StepFields({ step, onChanged }: { step: StepView; onChanged: () => void }) {
   const { t, locale } = useI18n();
   const { busy, error, run } = useWrite();
   const fields = step.fields;
   const [values, setValues] = useState<Record<string, string>>(() => ({ ...step.values }));
+  const [seen, setSeen] = useState(step.addressVersion);
+  /** Somebody stored another address meanwhile: theirs, until one of the two is chosen. */
+  const [moved, setMoved] = useState<{ book: Book; since: number } | null>(null);
+  const abroad = !['', 'CH'].includes(step.values.country ?? '');
   const set = (field: string, value: string) => setValues((v) => ({ ...v, [field]: value }));
+  /** Save was pressed on a Bankkonto without its account: the field says so, the engine is not asked. */
+  const [accountMissing, setAccountMissing] = useState(false);
+  // The proposed account arrives (or moves on after a save) with the next read; what a person picked stays.
+  useEffect(() => {
+    const proposed = step.values.ledgerAccountId ?? '';
+    if (proposed !== '') setValues((v) => ((v.ledgerAccountId ?? '') === '' ? { ...v, ledgerAccountId: proposed } : v));
+  }, [step]);
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    const ok = await run(...callOf(step.id, values));
-    if (ok) onChanged();
+  /** The parts of the address that stood empty at the last press. */
+  const [lacks, setLacks] = useState<string[]>([]);
+  const save = async (against: string | undefined) => {
+    if (step.id === 'Z1' && (values.ledgerAccountId ?? '') === '') {
+      setAccountMissing(true);
+      return undefined;
+    }
+    const empty = step.id === 'F2' ? ADDRESS_PARTS.filter((f) => (values[f] ?? '').trim() === '') : [];
+    setLacks(empty);
+    if (empty.length > 0) return undefined;
+    const answer = await run(...callOf(step.id, values, against));
+    if (answer.ok) {
+      if (typeof answer.addressVersion === 'string') setSeen(answer.addressVersion);
+      setMoved(null);
+      // Every save of this step registers one more Bankkonto, so the form is empty for the next one.
+      if (step.id === 'Z1') setValues({});
+      return onChanged();
+    }
+    if (answer.error === 'address_changed_since') setMoved((was) => ({ book: bookOf(answer.current), since: (was?.since ?? 0) + 1 }));
+    return undefined;
+  };
+  const leaveTheirs = (book: Book) => {
+    setValues((v) => ({ ...v, ...book.values }));
+    setSeen(book.version);
+    setMoved(null);
+    setLacks([]);
+    onChanged();
   };
 
   return (
-    <form className="ein-fields" onSubmit={(e) => void submit(e)}>
+    <form className="ein-fields" onSubmit={(e) => {
+        e.preventDefault();
+        if (moved === null && !busy) void save(seen);
+      }}>
       {fields.map((f) => {
         const id = `ein-${step.id}-${f.field}`;
         return (
           <div key={f.field} className={`ein-field ein-field--${f.field}`}>
             <label htmlFor={id}>{say(f.label, locale)}</label>
-            {f.field === 'legalForm' ? (
+            {f.field === 'ledgerAccountId' ? (
+              <MoneyAccountPicker
+                id={id}
+                value={values.ledgerAccountId ?? ''}
+                missing={accountMissing}
+                onChange={(v) => {
+                  set('ledgerAccountId', v);
+                  if (v !== '') setAccountMissing(false);
+                }}
+              />
+            ) : f.field === 'legalForm' ? (
               <Select
                 noActiveWhileEmpty
                 id={id}
@@ -201,10 +256,33 @@ function StepFields({ step, onChanged }: { step: StepView; onChanged: () => void
           </div>
         );
       })}
-      <button type="submit" className="btn btn--secondary btn--sm" disabled={busy}>
-        {t('einrichten.save')}
-      </button>
-      {error !== null ? <ErrorBanner error={error} /> : null}
+      {step.id === 'F2' && abroad && (
+        <div className="ein-field ein-field--country">
+          <label htmlFor={`ein-${step.id}-country`}>{t('company.field.country')}</label>
+          <Select id={`ein-${step.id}-country`} value={values.country || 'CH'} onChange={(v) => set('country', v)} options={countries(values.country || 'CH', locale)} />
+        </div>
+      )}
+      {moved === null ? (
+        <button type="submit" className="btn btn--secondary btn--sm" disabled={busy}>
+          {t('einrichten.save')}
+        </button>
+      ) : (
+        <AddressPair
+          book={moved.book}
+          mine={{ ...valuesOfAddress(values as never), country: values.country || 'CH' }}
+          since={moved.since}
+          busy={busy}
+          onMine={() => void save(moved.book.version)}
+          onTheirs={() => leaveTheirs(moved.book)}
+        />
+      )}
+      {lacks.length > 0 && (
+        <span role="alert" className="cprof-said">
+          <AlertGlyph size={16} className="cprof-warn" />
+          <span>{t('company.why.addressIncomplete', { parts: lacks.map((f) => t(`company.field.${f}`)).join(', ') })}</span>
+        </span>
+      )}
+      {lacks.length > 0 || error === null || error.error === 'address_changed_since' ? null : <ErrorBanner error={error} />}
     </form>
   );
 }
@@ -218,11 +296,11 @@ function newKey(prefix: string): string {
 }
 
 /** The step's own verb and its input. */
-function callOf(stepId: string, v: Record<string, string>): [string, Record<string, unknown>] {
+function callOf(stepId: string, v: Record<string, string>, seen: string | undefined): [string, Record<string, unknown>] {
   const trim = (s: string | undefined) => (s ?? '').trim();
   switch (stepId) {
     case 'F2':
-      return ['set_creditor_profile', { address: { street: trim(v.street), buildingNo: trim(v.buildingNo), zip: trim(v.zip), town: trim(v.town), country: 'CH' } }];
+      return ['set_creditor_profile', { address: { street: trim(v.street), buildingNo: trim(v.buildingNo), zip: trim(v.zip), town: trim(v.town), country: trim(v.country) || 'CH' }, ...(seen === undefined ? {} : { seen }) }];
     case 'F3':
       return ['update_company_profile', { ...(trim(v.legalForm) !== '' ? { legalForm: trim(v.legalForm) } : {}), ...(trim(v.uid) !== '' ? { uid: trim(v.uid) } : {}) }];
     case 'V4':
@@ -240,8 +318,7 @@ function StepAct({ step, onChanged }: { step: StepView; onChanged: () => void })
   const { busy, error, run } = useWrite();
   const act = async () => {
     if (step.how.verb === null) return;
-    const ok = await run(step.how.verb, { idempotencyKey: newKey('setup-act') });
-    if (ok) onChanged();
+    if ((await run(step.how.verb, { idempotencyKey: newKey('setup-act') })).ok) onChanged();
   };
   return (
     <div className="ein-act">
@@ -258,10 +335,10 @@ export function VatAnswer({ question, onChanged }: { question: QuestionView; onC
   const { t, locale } = useI18n();
   const { busy, error, run } = useWrite();
   const answer = async (value: string) => {
-    const ok = value === 'unanswered'
+    const answered = value === 'unanswered'
       ? await run('settings_reset', { key: question.key, idempotencyKey: newKey('setup-vat') })
       : await run('settings_set', { key: question.key, value, idempotencyKey: newKey('setup-vat') });
-    if (ok) onChanged();
+    if (answered.ok) onChanged();
   };
   return (
     <span className="ein-vat" data-state={question.state}>

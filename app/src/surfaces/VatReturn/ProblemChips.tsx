@@ -7,9 +7,10 @@
  */
 
 import type { ReactElement } from 'react';
-import { useT, formatMoney } from '../../i18n';
+import { useT } from '../../i18n';
 import { Tooltip } from '../../components/Tooltip';
-import { BankGlyph, ClipGlyph, ListGlyph, ScaleGlyph, WarnGlyph } from './glyphs';
+import { BankGlyph, ClipGlyph, ListGlyph, RoundGlyph, ScaleGlyph } from './glyphs';
+import { figure } from './money';
 
 export type ChipId = 'miss' | 'bank' | 'diff' | 'feed' | 'round';
 
@@ -35,9 +36,9 @@ interface Chip {
   sentence: string;
 }
 
-export function chipsOf(t: ReturnType<typeof useT>, f: ChipFacts, currency: string): Chip[] {
+export function chipsOf(t: ReturnType<typeof useT>, f: ChipFacts): Chip[] {
   const out: Chip[] = [];
-  const money = (minor: number) => formatMoney(Math.abs(minor), currency).replace(/^[A-Z]{3}\s?/, '');
+  const amount = (minor: number) => figure(Math.abs(minor));
   if (f.missing > 0) {
     out.push({
       id: 'miss',
@@ -60,9 +61,9 @@ export function chipsOf(t: ReturnType<typeof useT>, f: ChipFacts, currency: stri
     out.push({
       id: 'diff',
       glyph: <ScaleGlyph className="vr-chip-glyph" />,
-      count: money(f.differenceMinor),
+      count: amount(f.differenceMinor),
       words: t('vat.return.chip.diff.word'),
-      sentence: t('vat.return.chip.diff.tip', { amount: money(f.differenceMinor) }),
+      sentence: t('vat.return.chip.diff.tip', { amount: amount(f.differenceMinor) }),
     });
   }
   if (f.feedDeviations > 0) {
@@ -77,10 +78,10 @@ export function chipsOf(t: ReturnType<typeof useT>, f: ChipFacts, currency: stri
   if (f.roundingMinor !== null && f.roundingMinor !== 0) {
     out.push({
       id: 'round',
-      glyph: <WarnGlyph className="vr-chip-glyph" />,
-      count: money(f.roundingMinor),
+      glyph: <RoundGlyph className="vr-chip-glyph" />,
+      count: amount(f.roundingMinor),
       words: t('vat.return.chip.round.word'),
-      sentence: t('vat.return.chip.round.tip', { amount: money(f.roundingMinor) }),
+      sentence: t('vat.return.chip.round.tip', { amount: amount(f.roundingMinor) }),
     });
   }
   return out;
@@ -88,20 +89,18 @@ export function chipsOf(t: ReturnType<typeof useT>, f: ChipFacts, currency: stri
 
 export function ProblemChips({
   facts,
-  currency,
   pressed,
   compact = false,
   onChip,
 }: {
   facts: ChipFacts;
-  currency: string;
   /** The chip whose destination is open on the page (the filter or the panel). */
   pressed: ChipId | null;
   compact?: boolean;
   onChip: (id: ChipId) => void;
 }) {
   const t = useT();
-  const chips = chipsOf(t, facts, currency);
+  const chips = chipsOf(t, facts);
   if (chips.length === 0) return null;
   return (
     <div className={compact ? 'vr-chips vr-chips--compact' : 'vr-chips'} role="group" aria-label={t('vat.return.chip.group')}>

@@ -8,6 +8,8 @@
   "bills": {
     "title": "Kreditoren",
     "headerTotal": "Offen {total}",
+    "headerTotalOn": "Offen am {date} {total}",
+    "leaveDay": "Heute zeigen",
     "list": {
       "caption": "Liste der Kreditorenrechnungen"
     },
@@ -18,6 +20,8 @@
     "due": {
       "info": "Woher das Fälligkeitsdatum kommt",
       "fromTerms": "Aus der Zahlungsfrist des Lieferanten: {days} Tage ab Rechnungsdatum.",
+      "fromTermsRule": "Aus der Zahlungsfrist des Lieferanten: {terms}.",
+      "fromDefaultRule": "Der Lieferant hat keine eigene Zahlungsfrist, darum gilt die Standard-Zahlungsfrist aus dem Firmenprofil: {terms}.",
       "noTerms": "Weder der Lieferant noch das Firmenprofil nennt eine Zahlungsfrist, darum ist die Rechnung am Rechnungsdatum fällig.",
       "blankFromTerms": "Leer lassen: fällig am {date} aus der Zahlungsfrist.",
       "blankBillDate": "Leer lassen: fällig am {date}, dem Rechnungsdatum.",
@@ -30,11 +34,16 @@
     "net": "Netto",
     "gross": "Brutto",
     "amount": "Betrag",
+    "vatPaper": "MWST laut Beleg",
+    "vatPaperMax": "Höchstens {max} Rappen Abweichung",
     "vat": "MWST",
+    "linesNet": "Positionen netto",
+    "linesGross": "Positionen brutto",
     "amountIs": "Der Betrag ist",
     "vatCode": "Vorsteuer",
     "noVat": "Keine MWST",
     "expenseAccount": "Aufwand- oder Aktivkonto",
+    "onLines": "Betrag, Konto und Vorsteuer stehen auf den Positionen dieser Rechnung.",
     "chooseVendor": "Lieferant wählen",
     "chooseAccount": "Konto wählen",
     "costCenter": "Kostenstelle",
@@ -48,6 +57,16 @@
     "fxRate": "Kurs ({base} für 1 {currency})",
     "fxRateInfo": "Woher der Kurs kommt",
     "fxRateFromFile": "Der erfasste Kurs vom {date}. Überschreib ihn, wenn die Rechnung einen anderen nennt.",
+    "typo": {
+      "in_future": "Liegt in der Zukunft",
+      "long_ago": "Liegt weit zurück",
+      "before_bill_date": "Liegt vor dem Rechnungsdatum",
+      "far_from_bill_date": "Weit weg vom Rechnungsdatum",
+      "far_from_table_rate": "Hinterlegt ist {compared}",
+      "receivedDate": "Eingangsdatum",
+      "rate": "Kurs",
+      "rateLine": "Kurs {value}, hinterlegt {compared}"
+    },
     "voidConfirm": {
       "voidQuestion": "Rechnung stornieren? TILL bucht die Storno-Buchung, die Rechnung bleibt im Journal.",
       "discardQuestion": "Entwurf verwerfen? Gebucht wird nichts.",
@@ -76,13 +95,16 @@
     "column": {
       "reference": "Nummer",
       "billDate": "Datum",
-      "gross": "Brutto",
+      "gross": "Total inkl. MWST",
       "open": "Offen",
       "status": "Status",
       "number": "Nr.",
       "account": "Konto",
       "signs": "Zeichen",
-      "vendorReference": "Referenz"
+      "vendorReference": "Referenz",
+      "openOn": "Offen am {date}",
+      "openToday": "Heute offen",
+      "days": "Tage"
     },
     "status": {
       "draft": "Entwurf",
@@ -146,7 +168,9 @@
       "name": "Name der Ansicht",
       "saveAction": "Speichern",
       "cancel": "Abbrechen",
-      "delete": "Ansicht löschen"
+      "delete": "Ansicht löschen",
+      "refused": "Ein Filter der Ansicht «{name}» ist ungültig.",
+      "leave": "Ansicht verlassen"
     },
     "reconciliation": {
       "short": "Abweichung zu Konto 2000: {difference}",
@@ -185,7 +209,10 @@
       "invalidCurrency": "Diese Währung kennt TILL nicht. Wähl CHF, EUR oder USD.",
       "invalidAmount": "Gib einen Betrag über 0 ein.",
       "invalidAmountIs": "Wähl, ob der Betrag brutto oder netto ist.",
+      "vatChangeTooLarge": "Die MWST weicht mehr als {max} Rappen von der berechneten ab. Prüf Betrag und Code.",
+      "vatChangeNotPossible": "Bei diesem MWST-Code kannst du die MWST nicht ändern.",
       "invalidTaxCode": "Dieser MWST-Code ist ungültig. Wähl einen aus der Liste.",
+      "taxCodeNotValidYet": "Dieser MWST-Code gilt am Tag der Leistung noch nicht. Wähl den Code, der damals galt.",
       "archivedTaxCode": "Dieser MWST-Code ist archiviert. Wähl einen anderen.",
       "vatBuildFailed": "TILL konnte die MWST für diesen Code nicht berechnen. Prüf den MWST-Code.",
       "postingCheckFailed": "Die Buchung ging in der Prüfung nicht auf, darum hat TILL nichts gebucht.",
@@ -217,6 +244,7 @@
       "unmapped": "TILL lehnt ab ({code}).",
       "needsApproval": "Diese Rechnung liegt über dem Freigabebetrag: Eine zweite Person gibt sie frei und bucht sie. Speichere sie als Entwurf.",
       "approvalByDrafter": "Du hast diese Rechnung erfasst: Eine andere Person gibt sie frei.",
+      "approvalVersionMismatch": "Die Rechnung hat sich geändert, seit du sie geöffnet hast. Öffne sie neu und prüfe sie, bevor du weitermachst.",
       "personOnly": "Eine Rechnung gibt eine Person frei, kein Agent.",
       "changesPayable": "Dieser Code würde ändern, was der Lieferant zugut hat (Bezugsteuer oder Einfuhr). Storniere die Rechnung und erfasse sie neu.",
       "nothingToMove": "Auf dem bisherigen Konto steht nichts mehr, das sich umbuchen lässt.",
@@ -243,11 +271,14 @@
       "reason": "Sperrgrund",
       "action": "Sperren",
       "held": "Zahlung gesperrt: {reason}",
-      "release": "Freigeben"
+      "release": "Freigeben",
+      "heldPlain": "Zahlung gesperrt"
     },
     "history": {
       "title": "Chronik",
+      "dueChanged": "fällig statt {from} am {to}",
       "kind": {
+        "set_parts": "in Teilen fällig",
         "create": "erfasst",
         "post": "gebucht",
         "reverse": "storniert",
@@ -256,8 +287,10 @@
         "update_reference": "Referenz korrigiert",
         "hold": "gesperrt",
         "release": "freigegeben",
+        "replace": "ersetzt eine stornierte Rechnung",
         "reclassify": "umgebucht",
         "correct_vat": "MWST korrigiert",
+        "reclass_vat_box_once": "Vorsteuer-Ziffer für diese Umbuchung gewählt",
         "attach_receipt": "Beleg angehängt",
         "in_run": "im Zahlungslauf",
         "paid": "bezahlt",
@@ -297,7 +330,7 @@
       "newVat": "Neuer MWST-Code",
       "question": {
         "reference": "Rechnungsnummer und Zahlungsreferenz korrigieren. Gebucht wird nichts.",
-        "reclass": "Auf ein anderes Konto oder eine andere Kostenstelle umbuchen. TILL bucht heute eine Umbuchung, Kreditoren und Vorsteuer bleiben gleich.",
+        "reclass": "Auf ein anderes Konto oder eine andere Kostenstelle umbuchen. TILL bucht heute eine Umbuchung, Kreditoren und Vorsteuerbetrag bleiben gleich.",
         "vat": "MWST-Code korrigieren. TILL bucht heute eine Korrektur auf dem gleichen Bruttobetrag.",
         "retention": "Den Garantierückbehalt als offenen Posten freigeben?"
       },
@@ -314,6 +347,13 @@
         "retention": "Rückbehalt freigegeben."
       },
       "vatDone": "MWST korrigiert, Vorsteuer {delta}.",
+      "vatLine": "Vorsteuer",
+      "vatLines": {
+        "400": "Ziffer 400, Material und Dienstleistungen",
+        "405": "Ziffer 405, Investitionen, übriger Aufwand"
+      },
+      "vatLineMoved": "Umgebucht. Vorsteuer {amount} neu auf Ziffer {line}.",
+      "vatLineStays": "Umgebucht. Vorsteuer {amount} bleibt auf Ziffer {line}.",
       "retention": "Rückbehalt {amount} freigeben",
       "retentionDue": "Fällig am"
     },
@@ -330,6 +370,19 @@
       "more": "Mehr zu dieser Gutschrift",
       "forBillLoading": "Rechnung wird gelesen",
       "forBill": "Korrigiert {ref} von {vendor} über {gross}. Lieferant, Konto und MWST kommen von der Rechnung.",
+      "forBillAccount": "Korrigiert {ref} von {vendor} über {gross}. Lieferant und MWST kommen von der Rechnung.",
+      "forBillLines": "Korrigiert {ref} von {vendor} über {gross}.",
+      "back": "Gutgeschrieben",
+      "backOf": "Gutgeschrieben: {name}",
+      "whole": "Ganze Rechnung",
+      "row": "Zeile {number}",
+      "rowAmount": "Betrag Zeile {number}",
+      "rowAccount": "Konto Zeile {number}",
+      "rowVat": "Vorsteuer Zeile {number}",
+      "rowRemove": "Zeile {number} entfernen",
+      "rowAdd": "Zeile hinzufügen",
+      "lines": "Zeilen der Gutschrift",
+      "arrived": "Eingegangen in {currency}",
       "status": {
         "draft": "Entwurf",
         "open": "Offen",
@@ -400,7 +453,8 @@
         "unknownSupplier": "Lieferant unbekannt oder nicht eindeutig",
         "duplicate": "Schon erfasst: gleicher Lieferant, gleiche Rechnungsnummer",
         "account": "Kein aktives Konto {number}"
-      }
+      },
+      "exportDay": "Kreditoren am {date} als CSV-Datei"
     },
     "reports": {
       "label": "Auswertung",
@@ -418,8 +472,20 @@
       "kind": "Art",
       "kinds": {
         "bill": "Rechnung",
-        "credit": "Gutschrift"
+        "credit": "Gutschrift",
+        "on_account": "Auf Konto"
       },
+      "toLedger": "Von den Rechnungen zu Konto 2000",
+      "way": {
+        "openCredit": "Offene Gutschriften",
+        "notOnDay": "Später datiert oder storniert",
+        "onAccount": "Auf Konto bezahlt",
+        "settlementDifference": "Kursdifferenz",
+        "revaluation": "Fremdwährungsbewertung",
+        "ledger": "Konto 2000",
+        "bills": "Offene Rechnungen"
+      },
+      "prepaid": "Anzahlung vom {date}",
       "balance": "Saldo",
       "balanceIn": "Saldo {currency} am {date}",
       "base": "Basis",
@@ -436,20 +502,25 @@
       "needs2000": "Konto 2000 Kreditoren fehlt im Kontenplan.",
       "reservedAccount": "Auf dieses Konto bucht TILL selbst: Wähle ein Aufwand- oder Aktivkonto.",
       "needsAccount": "Wähle das Konto, das die Gutschrift mindert.",
-      "foreignCredit": "Eine Gutschrift in fremder Währung kann TILL noch nicht buchen.",
+      "needsRate": "Kein Kurs für diesen Tag: Gib den Kurs ein.",
       "unsupportedCode": "Eine Gutschrift auf Bezugsteuer oder Einfuhrsteuer kann TILL noch nicht buchen.",
       "notADraft": "Das ist kein Entwurf mehr.",
       "alreadyVoid": "Schon storniert.",
       "alreadyRefunded": "Der Lieferant hat diese Gutschrift schon zurückbezahlt: Storniere zuerst die Rückzahlung.",
       "alreadySettled": "Schon verrechnet oder zurückbezahlt: Storniere zuerst diese Buchung.",
+      "billOnHold": "Diese Rechnung ist gesperrt: Heb zuerst die Sperre auf.",
+      "vendorOnHold": "Der Lieferant ist gesperrt: Heb zuerst die Sperre beim Lieferanten auf.",
       "inPaymentRun": "Diese Rechnung liegt in einem Zahlungslauf: Nimm sie zuerst aus dem Lauf.",
       "periodLocked": "Die Periode ist abgeschlossen: Wähle ein Datum in einer offenen Periode.",
       "duplicateBill": "Zeile {line} ist schon erfasst (gleicher Lieferant, gleiche Rechnungsnummer). Entferne sie, oder lass solche Zeilen in den Einstellungen auslassen.",
       "notFound": "Nicht gefunden.",
       "alreadyImported": "Dieser Statusbericht ist schon eingelesen.",
       "creditAboveBill": "Die Gutschrift ist höher als die Rechnung, die sie korrigiert.",
+      "creditAboveCode": "Mehr als die Rechnung mit {code} noch trägt.",
       "billNotPosted": "Diese Rechnung ist nicht gebucht.",
       "needsOrder": "Eine Anzahlung nennt hier ihre Bestellung (Einstellung Anzahlung braucht eine Bestellung).",
+      "creditInPaymentRun": "Eine verrechnete Rechnung liegt in einem Zahlungslauf: Nimm sie zuerst heraus oder verwirf den Lauf.",
+      "dateTaken": "Vorher galt noch eine frühere Verrechnung: Wähle den {earliest} oder später.",
       "dateBefore": "Das Datum liegt vor der Gutschrift.",
       "toBeforeFrom": "Das Bis-Datum liegt vor dem Von-Datum.",
       "asOfFuture": "Der Stichtag liegt in der Zukunft.",
@@ -459,7 +530,10 @@
       "otherSupplier": "Diese Rechnung ist von einem anderen Lieferanten.",
       "otherCurrency": "Diese Rechnung ist in einer anderen Währung.",
       "sameBillTwice": "Die gleiche Rechnung steht zweimal.",
-      "amount": "Gib einen positiven Betrag ein."
+      "amount": "Gib einen positiven Betrag ein.",
+      "billOfOrder": "Diese Rechnung gehört zu einer Bestellung. Storniere sie und erstelle sie aus der Bestellung neu.",
+      "severalCodes": "Bei diesen Positionen lässt sich der MWST-Code nicht mehr ändern. Storniere die Rechnung und erfasse sie neu.",
+      "oldCodeInUse": "Skonto oder eine Gutschrift hängt schon am alten MWST-Code. Nimm das zuerst zurück."
     },
     "retention": "Garantierückbehalt",
     "more": {
@@ -476,7 +550,7 @@
       "debit": "Soll",
       "credit": "Haben",
       "inputVat": "Vorsteuer {code}",
-      "payables": "Kreditoren",
+      "payables": "2000 Kreditoren",
       "retention": "Garantierückbehalt",
       "total": "Total",
       "amount": "Betrag",
@@ -487,26 +561,340 @@
       "held": "Gesperrt: {reason}",
       "rejected": "Zurückgeschickt: {reason}",
       "voided": "Storniert: {reason}",
+      "correct": "Korrigieren",
+      "correctDo": "Stornieren und neu öffnen",
+      "replacedBy": "Ersetzt durch",
+      "replaces": "Ersetzt",
+      "open": "Öffnen",
+      "changeDue": "Fälligkeit ändern",
+      "newDue": "Neue Fälligkeit",
+      "dueReason": "Grund",
       "holdReason": "Grund der Sperre",
+      "waive": "Zur Zahlung freigeben",
+      "waiveReason": "Grund, ohne Unterlagen zu zahlen",
+      "accountAbroad": "Konto im Ausland ({country}), ohne BIC: Spesen möglich",
+      "papersHold": "Zahlung zurückgehalten, es fehlt: {papers}",
+      "papersOwed": "Vom Lieferanten fehlt: {papers}",
+      "paperExpired": "{name} (abgelaufen am {date})",
       "hold": "Sperren",
       "release": "Sperre aufheben",
       "toRun": "In den Zahlungslauf",
       "original": "Original",
       "originalHide": "Original ausblenden",
-      "edit": "Bearbeiten"
+      "edit": "Bearbeiten",
+      "reasonFirst": "Schreib zuerst den Grund",
+      "leftBehind": "Bleibt bei der stornierten Rechnung: {items}",
+      "reasonFree": "Grund (freiwillig)",
+      "dueChoose": "Neues Datum wählen",
+      "dueReasonNeeded": "Grund angeben",
+      "toVendor": "Zum Lieferanten",
+      "twin": "Diese Nummer hat schon eine andere Rechnung des Lieferanten:",
+      "twinOpen": "{number} öffnen",
+      "rate": "Kurs erfassen",
+      "rateNote": "Ohne Kurs steht der Betrag in {currency} noch nicht fest.",
+      "amountBase": "Betrag in {currency}"
+    },
+    "parts": {
+      "title": "In Teilen zahlen",
+      "change": "Teile ändern",
+      "day": "Teil {n}, fällig",
+      "amount": "Teil {n}, Betrag",
+      "rest": "Rest",
+      "remove": "Entfernen",
+      "part": "Teil {n}",
+      "add": "Teil hinzufügen",
+      "save": "Teile speichern",
+      "one": "Wieder in einer Summe"
     },
     "side": {
       "pane": "Rechnung {row}",
       "more": "{n} weitere zeigen"
+    },
+    "openToday": "Heute offen {amount}",
+    "offset": {
+      "credits": "Gutschriften {amount}",
+      "reversals": "Stornos {amount}"
+    },
+    "leftBehind": {
+      "reclassification": "Umbuchung",
+      "vat_code": "MWST-Korrektur",
+      "vendor_credit": "Gutschrift",
+      "asset": "Anlage",
+      "landed_cost": "Einstandskosten"
+    },
+    "vatStated": "laut Beleg",
+    "work": {
+      "column": {
+        "number": "Rechnung",
+        "state": "Zustand",
+        "hint": "Hinweis"
+      },
+      "step": {
+        "post": "Buchen",
+        "approve": "Freigeben",
+        "pay": "Zahlen, überfällig und nächste {n} Tage",
+        "payShort": "Zahlen, {n} Tage",
+        "run": "Im Zahlungslauf",
+        "held": "Gesperrt",
+        "later": "Später fällig",
+        "credit": "Guthaben",
+        "paid": "Bezahlt",
+        "void": "Storniert"
+      },
+      "state": {
+        "open": "Offen",
+        "partly": "Teilbezahlt",
+        "draftAgent": "Entwurf vom Agenten",
+        "creditNote": "Gutschrift",
+        "overpaid": "Zu viel bezahlt",
+        "day": "Überfällig, 1 Tag",
+        "days": "Überfällig, {n} Tage",
+        "sentBack": "Rückzahlung",
+        "noBill": "Zahlung ohne Rechnung"
+      },
+      "hint": {
+        "approve": "Wartet auf die Freigabe",
+        "approveOther": "Du hast sie erfasst: Eine andere Person gibt sie frei",
+        "rejected": "Zurückgeschickt",
+        "twin": "Doppelt",
+        "order": "Abweichung",
+        "rest": "von {amount}",
+        "noOriginal": "Ohne Original",
+        "twinOf": "Nummer schon erfasst: {number}",
+        "leftPay": "Nicht dabei",
+        "leftPost": "Nicht gebucht",
+        "leftUnknown": "Antwort fehlt"
+      },
+      "owed": "Geschuldet",
+      "open": "Offen",
+      "owedHint": "Offene Rechnungen abzüglich Guthaben bei Lieferanten",
+      "owedFiltered": "Offen in dieser Auswahl",
+      "differenceShort": "Differenz",
+      "chipOff": "{name}: Filter entfernen",
+      "more": "Weitere Aktionen",
+      "menu": {
+        "exportBills": "Rechnungen herunterladen",
+        "exportPayments": "Zahlungen herunterladen"
+      },
+      "unpriced": "{n} ohne Kurs",
+      "toRuns": "Öffnen",
+      "pick": "{name} auswählen",
+      "pickAll": "Alle auswählen",
+      "select": "Auswählen",
+      "bar": "Ausgewählte Rechnungen",
+      "picked": "{n} ausgewählt",
+      "unpick": "Auswahl aufheben",
+      "prepare": "{n} Zahlungen vorbereiten",
+      "prepareOne": "1 Zahlung vorbereiten",
+      "prepareShort": "{n} vorbereiten",
+      "post": "{n} buchen",
+      "booked": "{n} Rechnungen gebucht",
+      "bookedOne": "1 Rechnung gebucht",
+      "prepared": "Zahlungslauf: {n} Rechnungen, {amount}, ab {account}",
+      "preparedOne": "Zahlungslauf: 1 Rechnung, {amount}, ab {account}",
+      "undo": "Rückgängig",
+      "undone": "Der Zahlungslauf ist verworfen",
+      "left": {
+        "post": "{n} Rechnungen nicht gebucht",
+        "postOne": "1 Rechnung nicht gebucht",
+        "pay": "{n} Rechnungen nicht im Zahlungslauf",
+        "payOne": "1 Rechnung nicht im Zahlungslauf",
+        "unknown": "bei {n} Rechnungen fehlt die Antwort",
+        "unknownOne": "bei 1 Rechnung fehlt die Antwort"
+      },
+      "twinWhy": "Nummer doppelt ({number}): öffne und prüfe sie einzeln.",
+      "amountMoved": "Inzwischen sind {amount} offen. Prüfe sie nochmals.",
+      "noAccount": "Kein Belastungskonto in {currency}.",
+      "layout": {
+        "jobs": "Nach Arbeit",
+        "list": "Liste",
+        "side": "Nebeneinander"
+      },
+      "start": "Start für alle",
+      "startFailed": "Nicht gespeichert",
+      "preparedRuns": "{runs} Zahlungsläufe: {n} Rechnungen, {amount}, ab {account}",
+      "undoneRuns": "Die Zahlungsläufe sind verworfen",
+      "differenceHint": "Liste {list}, Konto 2000 {ledger}. Auf 2000 ist etwas gebucht, das zu keiner Rechnung gehört.",
+      "noFile": "{currency} geht nicht in eine Zahlungsdatei: zahle im E-Banking, dann «Zahlung erfassen» in der Rechnung.",
+      "doneAndLeft": "{done}. {left}.",
+      "differenceAccount": "Konto 2000",
+      "noAnswer": {
+        "post": "Keine Antwort erhalten. Ob die Rechnung gebucht ist, zeigt die Liste.",
+        "pay": "Keine Antwort erhalten. Ob die Rechnung im Zahlungslauf ist, zeigt die Liste.",
+        "undo": "Keine Antwort erhalten. Ob der Zahlungslauf verworfen ist, zeigt die Liste."
+      },
+      "undoGone": "Den Zahlungslauf hat inzwischen jemand geändert oder verworfen. Was noch in einem Lauf ist, zeigt die Liste.",
+      "undoFile": "Für den Zahlungslauf gibt es schon eine Datei. Verwirf ihn unter Kreditorenzahlungen.",
+      "short": {
+        "prepared": "Zahlungslauf: {n} Rechnungen",
+        "preparedOne": "Zahlungslauf: 1 Rechnung",
+        "preparedRuns": "{runs} Zahlungsläufe: {n} Rechnungen",
+        "pay": "{n} nicht dabei",
+        "post": "{n} nicht gebucht",
+        "unknown": "{n} ohne Antwort"
+      },
+      "undonePart": "{n} von {of} Zahlungsläufen verworfen. {why}"
+    },
+    "lines": {
+      "applyAsk": "{amount} verrechnen, mit Rückfrage",
+      "heldNoSetOff": "Gesperrt: zuerst die Sperre aufheben",
+      "owedAfter": "Wir schulden danach {amount}",
+      "owedAfterName": "Wir schulden danach",
+      "paidIn": "Bezahlt in {currency}",
+      "paidInMissing": "Bezahlter Betrag fehlt",
+      "crossSingle": "Von einem Konto in {currency} geht eine Rechnung aufs Mal, bis zum offenen Betrag.",
+      "inRun": "im Zahlungslauf",
+      "credit": "Gutschrift",
+      "prepayment": "Anzahlung",
+      "partOf": "davon {amount}",
+      "applyAmount": "{amount} verrechnen",
+      "noRightSetOff": "Kein Recht: Zahlungen buchen",
+      "beleg": "Beleg",
+      "noBeleg": "Kein Beleg",
+      "belegMore": "{name} und {n} weitere",
+      "view": "Ansehen",
+      "hide": "Ausblenden",
+      "notRead": "Nichts gebucht. Die Rechnung liess sich nicht neu lesen.",
+      "nothingBooked": "Nichts gebucht. Die Rechnung ist inzwischen: {what}.",
+      "openNow": "offen {amount}",
+      "booked": "gebucht",
+      "assigned": "zugewiesen",
+      "undo": "Rückgängig",
+      "undoUnknown": "Keine Antwort. Ob es zurückgenommen ist, steht noch nicht fest.",
+      "nothingOpen": "Nichts mehr offen",
+      "legDebit": "Soll",
+      "legCredit": "Haben",
+      "rate": "Kurs",
+      "rateOne": "1 {currency} = {base}",
+      "fxLoss": "Kursverlust, gebucht zu {rate}",
+      "fxGain": "Kursgewinn, gebucht zu {rate}",
+      "run": "Zahlungslauf",
+      "runNew": "Neuer Lauf",
+      "runFrom": "Neuer Lauf, {account}",
+      "plan": "Einplanen",
+      "debits": "Lieferant bucht ab",
+      "runBy": "von {name}",
+      "takeOut": "Herausnehmen",
+      "takenOut": "herausgenommen",
+      "hold": "Sperre",
+      "release": "Aufheben",
+      "released": "aufgehoben",
+      "papers": "Unterlagen fehlen: {papers}",
+      "vendorHeld": "Lieferant gesperrt",
+      "openVendor": "Lieferant öffnen",
+      "heldBy": "{name}: {reason}",
+      "payOver": "Trotzdem zahlen",
+      "bookedOver": "gebucht, trotz Sperre",
+      "draft": "Entwurf",
+      "positionOne": "1 Position",
+      "positions": "{n} Positionen",
+      "by": "erfasst von {name}",
+      "twin": "Nummer schon bei {number}",
+      "sentBack": "zurückgeschickt: {reason}",
+      "discarded": "verworfen",
+      "bill": "Rechnung",
+      "fixed": "storniert, neu als Entwurf",
+      "voided": "Storniert",
+      "voidedWhy": "Storniert: {reason}",
+      "reload": "Neu laden",
+      "nowInRun": "Nichts gebucht. Die Rechnung steht inzwischen im Zahlungslauf.",
+      "nowHeld": "Nichts gebucht. Die Rechnung ist inzwischen gesperrt.",
+      "noRightPost": "Kein Recht: Rechnungen buchen",
+      "byBank": "Gehört zu einer Bankzeile: dort zurücknehmen",
+      "withOthers": "Zahlt auch andere Posten: bei den Zahlungen zurücknehmen",
+      "nowOtherHold": "Nichts gebucht. Die Sperre ist inzwischen eine andere.",
+      "againChanged": "Der Entwurf ist nicht mehr wie die stornierte Rechnung",
+      "againBooked": "Ist schon wieder gebucht",
+      "againUnknown": "Keine Antwort. Ob die Rechnung wieder gebucht ist, steht noch nicht fest.",
+      "againLocked": "Der Buchungstag ist gesperrt",
+      "againOtherDay": "Storno und Rechnung stehen an verschiedenen Tagen"
+    },
+    "word": {
+      "open": "offen",
+      "overdue": "überfällig",
+      "held": "gesperrt",
+      "run": "im Lauf",
+      "runOn": "im Lauf {day}",
+      "paid": "erledigt",
+      "discarded": "verworfen",
+      "why": "{who}, {day}"
+    },
+    "dock": {
+      "editor": "Alles bearbeiten",
+      "creditForm": "Ganzes Formular",
+      "day": "Belegdatum",
+      "vat": "Vorsteuer",
+      "total": "Total {currency}",
+      "number": "Beleg-Nr.",
+      "sameNumber": "Dieser Lieferant hat schon eine Rechnung mit dieser Nummer.",
+      "parts": "Teile",
+      "none": "Keine",
+      "tooSmall": "Zu wenig offen für so viele Teile",
+      "creditText": "Nachlass auf {number}",
+      "amount": "Betrag {currency}",
+      "account": "Konto",
+      "creditBook": "Gutschrift buchen",
+      "creditDraft": "Sie liegt als Entwurf unter Gutschriften.",
+      "creditAsked": "Keine Antwort. Ob die Gutschrift erfasst ist, steht noch nicht fest. «Gutschrift buchen» fragt nach derselben, nie nach einer zweiten.",
+      "creditDenied": "Kein Recht: Rechnungen buchen. Ob die Gutschrift erfasst ist, steht noch nicht fest.",
+      "creditChecking": "Keine Antwort. TILL prüft, ob die Gutschrift gebucht ist.",
+      "creditUnknown": "Keine Antwort. Ob die Gutschrift gebucht ist, steht noch nicht fest.",
+      "creditStillDraft": "Noch nicht gebucht: sie steht als Entwurf unter Gutschriften.",
+      "creditWasBooked": "Die Gutschrift von vorhin ist gebucht.",
+      "creditCheck": "Nochmals prüfen"
+    },
+    "act": {
+      "edit": "Bearbeiten",
+      "discard": "Verwerfen",
+      "run": "Zahlungslauf öffnen",
+      "more": "Mehr",
+      "fixPaid": "Zuerst die Zahlung zurücknehmen",
+      "due": "Fällig",
+      "dueDone": "Fällig neu am {day}",
+      "gearActs": "Handlungen",
+      "gearStates": "Zustände"
     }
   },
   "help": {
     "Bills": {
       "title": "Kreditoren",
-      "body": "Die Kreditorenliste: jede Lieferantenrechnung mit ihrem offenen Betrag, ihrer Fälligkeit und ihrem Zustand. Auf diesen Rechnungen entsteht die Vorsteuer.\n\nEine Rechnung öffnet sich unter ihrer Zeile, mit der Buchung in Soll und Haben. Dort buchst du einen Entwurf, sperrst eine Rechnung mit Grund oder gibst sie in den Zahlungslauf. Über das Zahnrad zeigst du die Seite als Liste oder nebeneinander mit dem Original.\n\nDie Liste bindet sich an das Kreditorenkonto der Buchhaltung zurück. Eine Abweichung wird ausgewiesen statt versteckt.",
+      "body": "Die Kreditorenliste: jede Lieferantenrechnung mit ihrem offenen Betrag, ihrer Fälligkeit und ihrem Zustand. Auf diesen Rechnungen entsteht die Vorsteuer.\n\nEine Rechnung öffnet sich unter ihrer Zeile, mit der Buchung in Soll und Haben. Dort buchst du einen Entwurf, sperrst eine Rechnung mit Grund oder gibst sie in den Zahlungslauf. Über das Zahnrad zeigst du die Seite als Liste oder nebeneinander mit dem Original.\n\nIm Menü einer gebuchten Rechnung korrigierst du sie, änderst ihre Fälligkeit oder teilst sie in mehrere Zahlungen. Was davon erscheint, legst du in den Einstellungen der Kreditoren fest.\n\nDie Liste bindet sich an das Kreditorenkonto der Buchhaltung zurück. Eine Abweichung wird ausgewiesen statt versteckt.",
       "concepts": [
         "vorsteuer"
       ]
+    }
+  },
+  "attention": {
+    "queue": {
+      "billSeries": "Wiederkehrende Kreditorenrechnungen",
+      "supplierPrepaymentsOpen": "Offene Anzahlungen an Lieferanten"
+    },
+    "queueLabel": {
+      "bill_series": "Wiederkehrende Rechnungen",
+      "supplier_prepayments_open": "Offene Anzahlungen"
+    },
+    "item": {
+      "billSeriesRefused": {
+        "title": "{series}: Rechnung {period} liess sich nicht erstellen ({code})",
+        "needsVendor": "{series}: Rechnung {period} liess sich nicht erstellen, der Lieferant fehlt oder ist archiviert",
+        "needsAccount": "{series}: Rechnung {period} liess sich nicht erstellen, das Aufwandskonto fehlt oder ist archiviert",
+        "needsTaxCode": "{series}: Rechnung {period} liess sich nicht erstellen, der MWST-Code fehlt oder gilt nicht",
+        "periodLocked": "{series}: Rechnung {period} liess sich nicht erstellen, die Periode ist gesperrt",
+        "duplicateBill": "{series}: Rechnung {period} liess sich nicht erstellen, es gibt sie wohl schon"
+      },
+      "billSeriesWaiting": {
+        "title": "{series}: {count} Perioden von {from} bis {to} warten auf deinen Entscheid"
+      },
+      "supplierPrepaymentsOpen": {
+        "one": "1 Anzahlung an einen Lieferanten ist seit mehr als {days} Tagen offen, seit {since}",
+        "title": "{count} Anzahlungen an Lieferanten sind seit mehr als {days} Tagen offen, die älteste seit {since}"
+      }
+    },
+    "option": {
+      "billSeries": {
+        "draft": "Erstellen",
+        "skip": "Überspringen"
+      }
     }
   }
 }

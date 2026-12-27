@@ -32,7 +32,10 @@ export interface EnvironmentRow {
   readonly createdAt: string;
   readonly lastRefreshAt: string | null;
   readonly seed: string | null;
+  /** Set active. Not always the one whose book is open: that is `open`. */
   readonly current: boolean;
+  /** The book this session has open (`env_list` only). */
+  readonly open?: boolean;
   /** A served (hosted) env is read-only from a local face; a local main stays writable (`env_current.readOnly`, D135). */
   readonly readOnly: boolean;
   /** Whether the data root file exists on disk right now. */
@@ -61,6 +64,25 @@ export type StandardTier = (typeof STANDARD_TIERS)[number];
 
 export function isStandardTier(name: string): name is StandardTier {
   return (STANDARD_TIERS as readonly string[]).includes(name);
+}
+
+/**
+ * The name a person reads: the three fixed environments have words of their own (`env.tier.*`), every other
+ * one keeps the name it was given. The identifier (`main`, `test`, `develop`) stays in every call.
+ */
+export function envName(t: (key: string) => string, name: string): string {
+  return isStandardTier(name) ? t(`env.tier.${name}`) : name;
+}
+
+/**
+ * What the environment's data are, in words (`env.data.*`). A copy that was made says what it was made as. One that
+ * was never made says what it WILL be under the setting of today: with `environments.masked_copies` off the engine
+ * makes only a copy with the real names, whatever level the row stores (the fresh `test` tier stores `pseudonymize`).
+ */
+export function dataWordKey(env: EnvironmentRow, maskedCopies: boolean): string {
+  if (env.dataPolicy !== 'copy') return `env.data.${env.dataPolicy}`;
+  const made = env.lastRefreshAt !== null;
+  return `env.data.${made || maskedCopies ? (env.sanitization ?? 'raw') : 'raw'}`;
 }
 
 /** `main` is protected: it never offers a destructive action, only a padlock (E7). */

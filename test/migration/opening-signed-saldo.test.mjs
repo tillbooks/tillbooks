@@ -126,7 +126,7 @@ function commitMoneyPath(deps, wid, planId, stepId, key) {
   assert.equal(staged.staged, true, `first money-path commit must draft-stage: ${JSON.stringify(staged)}`);
   grantBackup(deps, planId);
   must(
-    call(deps, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: `${key}-appr` }),
+    call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: `${key}-appr` }),
     'approval',
   );
   return must(call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: key }), 'commit');

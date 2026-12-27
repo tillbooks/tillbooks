@@ -16,8 +16,7 @@
     "difference": "Differenz",
     "reason": "Begründung",
     "day": "Tag",
-    "save": "Speichern",
-    "saveContext": "Kassensturz speichern",
+    "save": "Zählung speichern",
     "cancel": "Abbrechen",
     "closeDay": "Tag abschliessen",
     "closeDayContext": "Danach bucht nichts mehr auf diesen Tag",
@@ -56,6 +55,8 @@
       "period_locked": "Die Periode {period} ist gesperrt.",
       "day_not_closed": "Dieser Tag ist offen: es gibt nichts wieder zu öffnen.",
       "count_required_inline": "Dieser Kassensturz läge vor dem späteren vom {carrierDay} und buchte keine eigene Differenz; ein Z-Bericht hielte sie ungebucht fest. Zuerst werden die späteren Kassenstürze storniert, dann zählst du diesen Tag neu und schliesst ihn ab.",
+      "needs_fx_rate": "Für diesen Tag fehlt der Kurs {currency}. Erfasse ihn, dann speichere den Kassensturz noch einmal.",
+      "cash_currency_unstated": "Auf dem Konto dieser Kasse liegen Buchungen in {baseCurrency}, die nicht sagen, wie viel {currency} sich bewegt hat. Die Differenz kann von ihnen kommen. Storniere sie (einen alten Kassensturz in seiner eigenen Zeile) und buche sie in {currency}, dann zähle neu. Stimmt die Differenz trotzdem, begründe sie im Feld dafür.",
       "generic": "Das ging nicht: {code}"
     },
     "emptyHint": "Jede Zählung der Kasse steht hier.",
@@ -78,6 +79,8 @@
     "correct": "Korrektur speichern",
     "overrideReason": "Begründung für den früheren Tag",
     "overrideReasonHint": "Nur nötig, wenn ein späterer Kassensturz schon steht. Er bucht dann keine Differenz.",
+    "overrideUnstated": "Begründung für die echte Differenz",
+    "overrideUnstatedHint": "Die Differenz wird gebucht, obwohl auf dem Konto Buchungen in Franken ohne Fremdwährung liegen.",
     "reverse": "Kassensturz stornieren",
     "reverseAsk": "Kassensturz vom {day} stornieren? Die Differenz von {amount} wird am {day} storniert.",
     "reverseAskZero": "Kassensturz vom {day} stornieren? Er hat keine Differenz gebucht.",
@@ -91,7 +94,8 @@
       "reverse": "Nächster Schritt: storniere den Kassensturz vom {day} der Kasse {kasse}.",
       "reopen": "Nächster Schritt: öffne den Kassentag {day} der Kasse {kasse} mit einer Begründung wieder.",
       "dayReopen": "Das geht erst, wenn jemand, der Einstellungen verwaltet, «Abgeschlossenen Tag öffnen» von «Nie» auf «Nur mit Grund» stellt.",
-      "periodLocked": "Das geht erst, wenn eine Person mit dem Recht, Perioden zu verwalten (meist der Inhaber), die Periode entsperrt.",
+      "periodLocked": "Eine Sperre, die jemand gesetzt hat, hebt auf, wer Perioden verwalten darf (meist der Inhaber).",
+      "vatReady": "Die MWST-Abrechnung der Periode ist schon exportiert oder eingereicht. In den MWST-Einstellungen lässt sich das Buchen dort erlauben.",
       "rights": "Das darf nur, wer das Recht «{right}» hat. Wer Zugriffe verwaltet, kann es vergeben."
     },
     "right": {

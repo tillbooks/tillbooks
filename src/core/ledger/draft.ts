@@ -12,12 +12,17 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import type { LineInput } from './postEntry.js';
 import { requireString, requireDate, optionalId, optionalText } from './inputGuards.js';
+import { projectLineRule } from './projectLine.js';
 import { validateLineFields } from './lineValidation.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { resolveTax } from '../vat/resolveTax.js';
+import { draftRefusal, draftVersionOf } from './draftVersion.js';
+import { PostingRuleAbort } from './postEntry.js';
 
 export interface SaveDraftInput {
   entryId?: string;
+  /** The version `get_entry` named: another one now refuses (`draft_changed`). */
+  draftVersion?: string;
   date: string;
   ref?: string;
   description?: string;
@@ -27,6 +32,7 @@ export interface SaveDraftInput {
 
 export interface DeleteDraftInput {
   entryId: string;
+  draftVersion?: string;
   idempotencyKey: string;
 }
 
@@ -39,6 +45,8 @@ export interface DeleteDraftInput {
 export type SaveDraftOk = {
   /** The draft's id. Minted on a first save, echoed back when the caller supplied one. */
   readonly entryId: string;
+  /** What the draft holds now, for the next save, post or deletion of it. */
+  readonly draftVersion: string;
 };
 
 export function saveDraft(ctx: WorkspaceContext, input: SaveDraftInput): Result<SaveDraftOk> {
@@ -52,6 +60,15 @@ export function saveDraft(ctx: WorkspaceContext, input: SaveDraftInput): Result<
     optionalText(input.description, 'description') ??
     optionalText(input.ref, 'ref');
   if (guard) return guard;
+  // A46 K2 (US-A46.85): a partner on a draft line is a company id; whether it may stand there is the post's question.
+  if (Array.isArray(input.lines)) {
+    for (const [i, line] of input.lines.entries()) {
+      const partner = (line as { partner?: unknown } | null)?.partner;
+      if (partner !== undefined && (typeof partner !== 'string' || partner.trim().length === 0 || partner.length > 200)) {
+        return err('invalid_input', { field: `lines[${i}].partner` });
+      }
+    }
+  }
 
   // Replay a completed save before the state-dependent draft check, so a stale retry that arrives
   // after the draft was promoted elsewhere returns the original result, not `not_a_draft`.
@@ -75,23 +92,39 @@ export function saveDraft(ctx: WorkspaceContext, input: SaveDraftInput): Result<
     if (row === undefined) return err('not_found', { entryId: input.entryId });
     if (row.status === 'posted') return err('not_a_draft', { entryId: input.entryId });
   }
+  const older = draftRefusal(ctx, input);
+  if (older !== null) return older;
 
   // A draft may be unbalanced or one-sided, but its lines must still be well-shaped and reference real
   // in-workspace accounts / cost centres: a structured error, never a throw or a cross-tenant row.
   const fieldErr = validateLineFields(ctx, input.lines);
   if (fieldErr) return fieldErr;
+  // D285 KR1 (US-A01.K28): a draft's project is held to the post's rules now (the setting, a project of this
+  // workspace, an income or expense line), so a draft never stores another workspace's project id (§H-TENANT).
+  const projectRule = projectLineRule(ctx, input.lines, { carried: false });
+  if (projectRule) return projectRule;
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'save_draft', () => {
+    // Again under the write lock: another process may have saved between the check above and here.
+    const meanwhile = draftRefusal(ctx, input);
+    if (meanwhile !== null) throw new PostingRuleAbort(meanwhile);
     const { db } = ctx.store;
     const at = ctx.clock.now();
+    let unchangedSince: (after: string) => void = () => {};
     const entryId = input.entryId ?? ctx.ids.next('entry');
 
     if (input.entryId !== undefined) {
-      // The outer check proved this is a draft in this workspace: replace its lines and fields.
+      // The outer check proved this is a draft in this workspace: replace its lines and fields. Who and when move
+      // together: they name whoever last CHANGED it, so saving the same content again moves neither (below).
+      const held = db.prepare('SELECT created_by, created_at FROM journal_entry WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, entryId) as { created_by: string | null; created_at: string };
+      const before = draftVersionOf(ctx, entryId);
+      unchangedSince = (after) => {
+        if (after === before) db.prepare('UPDATE journal_entry SET created_by = ?, created_at = ? WHERE workspace_id = ? AND id = ?').run(held.created_by, held.created_at, ctx.workspaceId, entryId);
+      };
       db.prepare('DELETE FROM journal_line WHERE entry_id = ?').run(entryId);
       db.prepare(
-        'UPDATE journal_entry SET date = ?, ref = ?, description = ?, idempotency_key = ?, created_at = ? WHERE id = ?',
-      ).run(input.date, input.ref ?? null, input.description ?? null, input.idempotencyKey, at, entryId);
+        'UPDATE journal_entry SET date = ?, ref = ?, description = ?, idempotency_key = ?, created_by = ?, created_at = ? WHERE id = ?',
+      ).run(input.date, input.ref ?? null, input.description ?? null, input.idempotencyKey, ctx.actor, at, entryId);
     } else {
       db.prepare(
         `INSERT INTO journal_entry
@@ -136,8 +169,9 @@ export function saveDraft(ctx: WorkspaceContext, input: SaveDraftInput): Result<
     const insertLine = db.prepare(
       `INSERT INTO journal_line
          (id, entry_id, account_id, cost_center_id, debit_minor, credit_minor, currency,
-          base_debit_minor, base_credit_minor, fx_rate, tax_code, tax_base_minor, tax_amount_minor, supply_date)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+          base_debit_minor, base_credit_minor, fx_rate, tax_code, tax_base_minor, tax_amount_minor, supply_date,
+          ic_partner_company, project_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
     );
     for (const line of input.lines) {
       const debit = line.debit ?? 0;
@@ -169,11 +203,26 @@ export function saveDraft(ctx: WorkspaceContext, input: SaveDraftInput): Result<
         // (`invalid_line`). Stored under postEntry's own rule, so promotion relabels nothing: only a
         // line that bears VAT carries one, and an absent value stays NULL.
         bearsVat ? (line.supplyDate ?? null) : null,
+        // A46 K2 (US-A46.85): a draft keeps the partner as typed (its shape checked above); the post judges it.
+        line.partner ?? null,
+        // D285 KR1 (US-A01.K28): the project, checked above by `projectLineRule`.
+        line.project ?? null,
       );
     }
 
-    return ok({ entryId });
+    const draftVersion = draftVersionOf(ctx, entryId) as string;
+    unchangedSince(draftVersion);
+    return ok({ entryId, draftVersion });
   });
+}
+
+/** What a deletion would refuse, asked when an agent files it: a Vorschlag nobody could approve is never queued. */
+export function prevalidateDeleteDraft(ctx: WorkspaceContext, input: DeleteDraftInput): Result | undefined {
+  const guard = requireString(input.entryId, 'entryId');
+  if (guard) return guard;
+  const row = ctx.store.db.prepare('SELECT status FROM journal_entry WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, input.entryId) as { status: string } | undefined;
+  if (row?.status === 'posted') return err('not_a_draft', { entryId: input.entryId });
+  return draftRefusal(ctx, input) ?? undefined;
 }
 
 export function deleteDraft(ctx: WorkspaceContext, input: DeleteDraftInput): Result {
@@ -190,8 +239,13 @@ export function deleteDraft(ctx: WorkspaceContext, input: DeleteDraftInput): Res
   if (row !== undefined && row.status === 'posted') {
     return err('not_a_draft', { entryId: input.entryId });
   }
+  // A key that already deleted it replays; a draft that is gone has nothing to compare.
+  const older = draftRefusal(ctx, input);
+  if (older !== null) return older;
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'delete_draft', () => {
+    const meanwhile = draftRefusal(ctx, input);
+    if (meanwhile !== null) throw new PostingRuleAbort(meanwhile);
     const { db } = ctx.store;
     db.prepare(
       "DELETE FROM journal_line WHERE entry_id IN (SELECT id FROM journal_entry WHERE workspace_id = ? AND id = ? AND status = 'draft')",

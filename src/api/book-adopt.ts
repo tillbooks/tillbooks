@@ -46,8 +46,12 @@ const CONSTRAINT_WORDS = new Set(['PRIMARY', 'UNIQUE', 'FOREIGN', 'CHECK', 'CONS
  * so it cannot drift from it; `user_version` cannot be the check, because 0 is a legitimate old book.
  */
 export function guaranteedColumns(table: string): readonly string[] {
-  const match = new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\(([\\s\\S]*?)\\n\\);`).exec(SCHEMA_SQL);
-  if (match === null) throw new Error(`book-adopt: no base CREATE TABLE for ${table} in SCHEMA_SQL`);
+  // The body between the table's opening line and the first line that closes it (`);`), found by its place.
+  const head = `CREATE TABLE IF NOT EXISTS ${table} (`;
+  const from = SCHEMA_SQL.indexOf(head);
+  const to = from < 0 ? -1 : SCHEMA_SQL.indexOf('\n);', from + head.length);
+  if (to < 0) throw new Error(`book-adopt: no base CREATE TABLE for ${table} in SCHEMA_SQL`);
+  const match = [head, SCHEMA_SQL.slice(from + head.length, to)];
   const additive = new Set(ADDITIVE_COLUMNS.filter((c) => c.table === table).map((c) => c.column));
   const columns: string[] = [];
   for (const raw of (match[1] as string).split('\n')) {

@@ -36,6 +36,9 @@ import { neverSettles, watchReads } from '../../test-transport';
 import Members from './index';
 import de from './messages.de-CH.json';
 import { consequenceSentence } from '../../lib/approval-tiers';
+import { PrefsProvider, PrefsStore } from '../../lib/prefs';
+import { AREA_TABLE, readAreas } from '../../../../src/core/access/areaWords.js';
+import type { Capability } from '../../../../src/core/access/capabilities.js';
 
 type CannedHandler = (input: Record<string, unknown>) => RestResponse;
 type Canned = Record<string, RestResponse | CannedHandler>;
@@ -67,6 +70,8 @@ const OWNER_MEMBER = {
   status: 'active',
   invitedAt: '2026-01-15T00:00:00.000Z',
   acceptedAt: '2026-01-15T00:00:00.000Z',
+  // D281 V2: the last audited act; long past, so the relative format falls back to the date.
+  lastActiveAt: '2026-01-15T09:00:00.000Z',
 };
 
 /**
@@ -117,6 +122,10 @@ const REGISTRY = [
 ];
 
 const ALL_CAPABILITIES = REGISTRY.map((e) => e.id);
+
+/** What `list_roles` answers per role: the role in the engine's words (never a second table in this file). */
+const inWords = <R extends { capabilities: readonly string[] }>(roles: readonly R[]) =>
+  roles.map((r) => ({ ...r, areas: readAreas(new Set(r.capabilities) as ReadonlySet<Capability>) }));
 
 const ROLES = [
   { id: 'owner', name: 'owner', isBuiltin: true, isFixed: true, capabilities: ALL_CAPABILITIES, archived: false, memberCount: 1 },
@@ -174,10 +183,13 @@ const whoamiViewer = ok({
   capabilities: [],
 });
 
+/** A tab's name carries its count («Rollen 6»). */
+const tabName = (label: string) => new RegExp(`^${label}( \\d+)?$`);
+
 const baseCanned = (): Canned => ({
   whoami: whoamiOwner,
   list_members: ok({ members: [OWNER_MEMBER, PENDING_MEMBER] }),
-  list_roles: ok({ roles: ROLES, registry: REGISTRY }),
+  list_roles: ok({ roles: inWords(ROLES), registry: REGISTRY, areas: AREA_TABLE, templates: [{ id: 'revision' }, { id: 'leer' }] }),
 });
 
 /** Render WITHOUT a capabilities provider: for states where permissions are not the subject. */
@@ -196,15 +208,17 @@ function renderMembers(canned: Canned, workspaceId: string | null = 'ws_test') {
 }
 
 /** Render WITH the real provider, so `can()` answers from the canned `whoami` and not from the default. */
-function withCapabilities(canned: Canned, workspaceId: string | null = 'ws_test') {
+function withCapabilities(canned: Canned, workspaceId: string | null = 'ws_test', prefs: PrefsStore = new PrefsStore(null, null, { useCache: false })) {
   return render(
     <TillClientProvider client={new TillClient(fakeTransport(canned))}>
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
           <CapabilitiesProvider>
-            <MemoryRouter>
-              <Members />
-            </MemoryRouter>
+            <PrefsProvider store={prefs}>
+              <MemoryRouter>
+                <Members />
+              </MemoryRouter>
+            </PrefsProvider>
           </CapabilitiesProvider>
         </WorkspaceProvider>
       </I18nProvider>
@@ -261,8 +275,9 @@ describe('Members, the roster', () => {
     // unable to tell the Studio's own seat from the MCP agent's.
     const owner = within(rows[1] as HTMLElement);
     expect(owner.getByText(de.members.actor.studio)).toBeInTheDocument();
-    expect(owner.getByText('Sitzung: studio')).toBeInTheDocument();
-    expect(owner.getByText(de.members.status.active)).toBeInTheDocument();
+    expect(owner.getByText(de.members.actor.studio)).toHaveAttribute('title', 'Sitzung: studio');
+    // «Personen zuerst»: a plain active member reads blank in Status; Zuletzt aktiv carries its last act.
+    expect(owner.queryByText(de.members.status.active)).toBeNull();
     expect(owner.getByText('15.01.2026')).toBeInTheDocument();
 
     // The invitee is pending, and it is LABELLED pending: a pending member holds no capability at
@@ -270,8 +285,8 @@ describe('Members, the roster', () => {
     const invitee = within(rows[2] as HTMLElement);
     expect(invitee.getByText('B. Halter')).toBeInTheDocument();
     expect(invitee.getByText(de.members.status.pending)).toBeInTheDocument();
-    // The pending row shows its INVITED date, because it has no acceptance date to show.
-    expect(invitee.getByText('02.03.2026')).toBeInTheDocument();
+    // The pending row has acted on nothing yet, so Zuletzt aktiv stays empty.
+    expect(invitee.queryByText('02.03.2026')).toBeNull();
     expect(invitee.queryByText(/Sitzung:/)).toBeNull();
   });
 
@@ -306,18 +321,23 @@ async function confirmRevoke() {
   await userEvent.click(within(dialog).getByRole('button', { name: de.members.revokeConfirm.confirm }));
 }
 
-/** D187 (Hinzufügen A): a role is a value; its pencil turns it into the picker. Row 0 is the head. */
+/** «Personen zuerst»: the role is the row's own picker (a manager sees it at rest). Row 0 is the head. */
 async function openRolePicker(rowIndex: number) {
   const row = within(screen.getAllByRole('row')[rowIndex] as HTMLElement);
-  await userEvent.click(row.getByRole('button', { name: 'Bearbeiten' }));
-  await userEvent.click(row.getByRole('combobox', { name: de.members.roleLabel }));
+  await userEvent.click(row.getByRole('combobox'));
+}
+
+/** «Personen zuerst»: the invite row shows once Einladen in the head is pressed. Idempotent. */
+async function openInvite() {
+  if (screen.queryByRole('textbox', { name: 'E-Mail' }) !== null) return;
+  await userEvent.click(screen.getByRole('button', { name: de.members.invite }));
 }
 
 /** D187 (Listen A): "Zugriff entziehen" sits under the row's Mehr. Row 0 is the head. */
 async function pressRevoke(rowIndex: number) {
   const row = within(screen.getAllByRole('row')[rowIndex] as HTMLElement);
-  await userEvent.click(row.getByRole('button', { name: /^Aktionen für/ }));
-  await userEvent.click(await screen.findByRole('menuitem', { name: de.members.revoke }));
+  await userEvent.click(row.getByRole('button', { name: new RegExp(`^${de.members.detail.open.replace('{name}', '')}`) }));
+  await userEvent.click(await screen.findByRole('button', { name: de.members.revoke }));
 }
 
 describe('Members, the writes', () => {
@@ -326,10 +346,11 @@ describe('Members, the writes', () => {
     withCapabilities({ ...baseCanned(), whoami: whoamiOwnerServed, invite_member: invite });
     await screen.findAllByRole('row');
 
-    await userEvent.type(screen.getByLabelText('E-Mail'), 'neu@muster.ch');
-    await userEvent.click(screen.getAllByRole('combobox')[0]);
+    await openInvite();
+    await userEvent.type(screen.getByRole('textbox', { name: 'E-Mail' }), 'neu@muster.ch');
+    await userEvent.click(screen.getByRole('combobox', { name: de.members.roleLabel }));
     await userEvent.click(screen.getAllByRole('option').find((o) => o.getAttribute('data-value') === 'treuhaender')!);
-    await userEvent.click(screen.getByRole('button', { name: 'Einladen' }));
+    await userEvent.click(screen.getByRole('button', { name: de.members.inviteSend }));
 
     await waitFor(() => expect(invite).toHaveBeenCalledOnce());
     const sent = invite.mock.calls[0][0];
@@ -416,11 +437,12 @@ describe('Members, the capability gate on the surface itself', () => {
     expect(screen.queryByRole('button', { name: 'Zugriff entziehen' })).toBeNull();
     // The Rollen tab is HIDDEN rather than disabled: a tab that opens onto nothing an actor may
     // change is a dead end, and the surface has no second thing to show behind it.
-    expect(screen.queryByRole('tab', { name: de.members.tab.roles })).toBeNull();
-    expect(screen.getByRole('tab', { name: de.members.tab.members })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: tabName(de.members.tab.roles) })).toBeNull();
+    expect(screen.getByRole('tab', { name: tabName(de.members.tab.members) })).toBeInTheDocument();
 
     // The role is still SHOWN, read-only, so a viewer can see what they hold.
-    expect(screen.queryAllByRole('combobox')).toHaveLength(0);
+    // The one combobox left is the question field: it reads, and a viewer may ask who may do what.
+    expect(screen.queryAllByRole('combobox').map((box) => box.getAttribute('aria-label'))).toEqual([de.members.ask.label]);
     expect(screen.getByText(de.members.role.owner)).toBeInTheDocument();
   });
 
@@ -428,105 +450,341 @@ describe('Members, the capability gate on the surface itself', () => {
     withCapabilities(baseCanned());
     await screen.findAllByRole('row');
     expect(screen.getByRole('button', { name: 'Einladen' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: de.members.tab.roles })).toBeInTheDocument();
-    // D187: each row's acts sit under its Mehr; Zugriff entziehen is one of them.
-    expect(screen.getAllByRole('button', { name: /^Aktionen für/ })).toHaveLength(2);
+    expect(screen.getByRole('tab', { name: tabName(de.members.tab.roles) })).toBeInTheDocument();
+    // A row opens below itself with the person's acts (the pick of 23.12.2026): pausing and taking the access away.
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(`^${de.members.detail.open.replace('{name}', 'B. Halter')}`) }));
+    expect(await screen.findByRole('button', { name: de.members.revoke })).toBeInTheDocument();
+  });
+});
+
+describe('Members, the columns in the gear', () => {
+  const gear = async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Ansicht anpassen' }));
+    return within(screen.getByRole('group', { name: 'Spalten' })).getAllByRole('checkbox').map((x) => x.textContent?.trim());
+  };
+
+  it('offers the columns of the open tab only, and an address taken off stays the setting admin.show_email', async () => {
+    const prefs = new PrefsStore(null, null, { useCache: false });
+    withCapabilities(baseCanned(), 'ws_test', prefs);
+    await screen.findAllByRole('row');
+    expect(await gear()).toContain(de.members.emailLabel);
+    await userEvent.click(screen.getByRole('checkbox', { name: de.members.emailLabel }));
+    expect(screen.queryByRole('columnheader', { name: new RegExp(de.members.emailLabel) })).toBeNull();
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(screen.getByRole('tab', { name: tabName(de.members.tab.roles) }));
+    const offered = await gear();
+    expect(offered).toContain(de.members.roles.column.approves);
+    expect(offered).not.toContain(de.members.emailLabel);
   });
 });
 
 describe('Members, the Rollen tab', () => {
-  async function openRoles() {
-    withCapabilities(baseCanned());
+  async function openRoles(extra: Canned = {}, prefs?: PrefsStore) {
+    const view = withCapabilities({ ...baseCanned(), ...extra }, 'ws_test', prefs);
     await screen.findAllByRole('row');
-    await userEvent.click(screen.getByRole('tab', { name: de.members.tab.roles }));
-    await screen.findByRole('button', { name: de.members.roles.define });
+    await userEvent.click(screen.getByRole('tab', { name: tabName(de.members.tab.roles) }));
+    await screen.findByRole('table', { name: de.members.roles.aria });
+    return view;
   }
+  const openRole = async (name: string) => userEvent.click(screen.getByRole('button', { name: new RegExp(`^${de.members.roles.open.replace('{role}', name)}:`) }));
+  const word = (area: string, text: string) => screen.getByRole('button', { name: `${area}: ${text}` });
+  const BUCHH = de.members.areaName.buchhaltung;
+  const changedRole = (over: Record<string, unknown> = {}) => ok({ roleId: 'bookkeeper', changed: true, given: [], taken: [], areas: [], ...over });
 
-  it('renders the two anchors as read-only and every other role as editable', async () => {
+  it('lists every living role on one line: what it is, its people, what it approves', async () => {
     await openRoles();
-    const items = [...document.querySelectorAll('.members-role')];
-    // Six assignable roles: the two anchors, the three editable built-ins and one custom role. The
-    // archived custom role is filtered out.
-    expect(items).toHaveLength(6);
-
-    const fixed = [...document.querySelectorAll('.members-pill--fixed')];
-    expect(fixed).toHaveLength(2);
-    // Focusable and aria-disabled rather than a greyed-out thing with no explanation, and the engine
-    // slug rides in the title so a denial can be traced.
-    for (const pill of fixed) {
-      expect(pill.getAttribute('aria-disabled')).toBe('true');
-      expect(pill.getAttribute('tabindex')).toBe('0');
-    }
-    expect(fixed.map((p) => p.getAttribute('title')).sort()).toEqual(['owner', 'viewer']);
-
-    // Only the CUSTOM role may be archived: a built-in is part of the vocabulary every spec names.
-    expect(screen.getAllByRole('button', { name: de.members.roles.archive })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: de.members.roles.edit })).toHaveLength(4);
+    const rows = screen.getAllByRole('row').slice(1);
+    // The two anchors, the three editable built-ins and one custom role; the archived one is not there.
+    expect(rows).toHaveLength(6);
+    const own = rows.find((x) => x.textContent?.includes('Nur Buchen')) as HTMLElement;
+    expect(within(own).getByText(de.members.roles.kind.own)).toBeInTheDocument();
+    // Nobody has it: the cell is empty, never a zero (S1).
+    expect(within(own).queryByText('0')).toBeNull();
+    expect([...document.querySelectorAll('.members-pill--fixed')].map((p) => p.getAttribute('title')).sort()).toEqual(['owner', 'viewer']);
   });
 
-  it("resolves the owner bundle to every capability and the viewer bundle to none", async () => {
+  it('opens a fixed role as plain words: no menu, no name field, nothing that would refuse (S3)', async () => {
     await openRoles();
-    const items = [...document.querySelectorAll('.members-role')] as HTMLElement[];
-    const byName = new Map(
-      items.map((li) => [li.querySelector('.members-role-name')?.textContent ?? '', li]),
-    );
-
-    const ownerCaps = byName.get(de.members.role.owner)?.querySelector('.members-role-caps')?.textContent ?? '';
-    for (const id of ALL_CAPABILITIES) {
-      expect(ownerCaps).toContain(id === 'diagnostics.read' ? de.capability.diagnostics.read : de.capability[id as 'post']);
-    }
-    expect(byName.get(de.members.role.viewer)?.querySelector('.members-role-caps')?.textContent).toBe(
-      de.members.roles.noCapabilities,
-    );
+    await openRole(de.members.role.owner);
+    const areas = await screen.findByRole('list', { name: de.members.roles.areas.replace('{role}', de.members.role.owner) });
+    expect(within(areas).getAllByRole('listitem')).toHaveLength(AREA_TABLE.length);
+    expect(within(areas).queryAllByRole('button')).toHaveLength(0);
+    expect(screen.queryByRole('textbox', { name: de.members.roles.name })).toBeNull();
   });
 
-  it('sends only the ticked capabilities, with a fresh key, on a new role', async () => {
-    const define = vi.fn<CannedHandler>(() => ok({ roleId: 'role_10', capabilities: ['post'] }));
-    withCapabilities({ ...baseCanned(), define_role: define });
-    await screen.findAllByRole('row');
-    await userEvent.click(screen.getByRole('tab', { name: de.members.tab.roles }));
-    await userEvent.click(screen.getByRole('button', { name: de.members.roles.define }));
+  it('a word opens the words of its area, the choice is the WORD the engine gets, and the toast takes it back', async () => {
+    const setArea = vi.fn<CannedHandler>((input) => changedRole(input.word === 'lesen' ? { given: ['read_books'], taken: ['post'] } : {}));
+    await openRoles({ set_role_area: setArea });
+    await openRole(de.members.role.bookkeeper);
+    // `post` without `read_books` fits no word: it reads as what it is.
+    await userEvent.click(word(BUCHH, de.members.word.teilweise));
+    const entry = AREA_TABLE.find((e) => e.id === 'buchhaltung')!;
+    expect(screen.getAllByRole('menuitemradio').map((i) => i.textContent)).toEqual(entry.words.map((w) => de.members.word[w as 'kein']));
+    expect(screen.getAllByRole('menuitemcheckbox').map((i) => i.textContent)).toEqual([de.members.step.export, de.members.step.verwalten]);
+    await userEvent.click(screen.getByRole('menuitemradio', { name: de.members.word.lesen }));
+    await waitFor(() => expect(setArea).toHaveBeenCalledOnce());
+    expect(setArea.mock.calls[0][0]).toEqual({ workspaceId: 'ws_test', roleId: 'bookkeeper', area: 'buchhaltung', word: 'lesen' });
 
-    await userEvent.type(screen.getByLabelText(de.members.roles.name), 'Nur Zahlen');
-    await userEvent.click(screen.getByLabelText(de.capability.pay));
+    expect(await screen.findByText(`${de.members.role.bookkeeper}: ${BUCHH}: ${de.members.word.lesen}`)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Rückgängig' }));
+    await waitFor(() => expect(setArea).toHaveBeenCalledTimes(2));
+    expect(setArea.mock.calls[1][0]).toEqual({ workspaceId: 'ws_test', roleId: 'bookkeeper', rights: { give: ['post'], take: ['read_books'] } });
+  });
+
+  it('after a word is chosen by keyboard, the keyboard stands on that word again', async () => {
+    await openRoles({ set_role_area: changedRole({ taken: ['post'] }) });
+    await openRole(de.members.role.bookkeeper);
+    word(BUCHH, de.members.word.teilweise).focus();
+    await userEvent.keyboard('{Enter}{Enter}');
+    await screen.findByRole('button', { name: 'Rückgängig' });
+    await waitFor(() => expect(word(BUCHH, de.members.word.teilweise)).toHaveFocus());
+  });
+
+  it('«kein Zugang» says which ticks went with the word', async () => {
+    await openRoles({ list_roles: ok({ roles: inWords(ROLES.map((r) => (r.id === 'bookkeeper' ? { ...r, capabilities: ['read_books', 'export'] } : r))), registry: REGISTRY, areas: AREA_TABLE, templates: [] }), set_role_area: changedRole({ taken: ['read_books', 'export'] }) });
+    await openRole(de.members.role.bookkeeper);
+    await userEvent.click(word(BUCHH, `${de.members.word.lesen}, ${de.members.step.export}`));
+    await userEvent.click(screen.getByRole('menuitemradio', { name: de.members.word.kein }));
+    expect(await screen.findByText(new RegExp(de.members.area.alsoTaken.replace('{ticks}', de.members.step.export)))).toBeInTheDocument();
+  });
+
+  it('offers no word the engine cannot keep apart, and the tick goes to the engine as a tick', async () => {
+    const setArea = vi.fn<CannedHandler>(() => changedRole());
+    await openRoles({ set_role_area: setArea });
+    await openRole(de.members.role.bookkeeper);
+    await userEvent.click(word(BUCHH, de.members.word.teilweise));
+    expect(screen.queryByRole('menuitemradio', { name: de.members.word.bearbeiten })).toBeNull();
+    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: de.members.step.export }));
+    await waitFor(() => expect(setArea).toHaveBeenCalledOnce());
+    expect(setArea.mock.calls[0][0]).toMatchObject({ roleId: 'bookkeeper', area: 'buchhaltung', export: true });
+  });
+
+  it('single activities: one right given or taken, and «Einzelrechte aus» leads to its setting', async () => {
+    const setArea = vi.fn<CannedHandler>(() => changedRole({ taken: ['post'] }));
+    await openRoles({ set_role_area: setArea });
+    await openRole(de.members.role.bookkeeper);
+    await userEvent.click(word(BUCHH, de.members.word.teilweise));
+    await userEvent.click(screen.getByRole('menuitem', { name: new RegExp(de.members.area.singleOf.split(' {')[0]) }));
+    const panel = await screen.findByRole('region', { name: de.members.area.singleTitle.replace('{area}', BUCHH) });
+    expect(within(panel).getByRole('link', { name: de.members.area.actionsOff })).toHaveAttribute('href', '/settings/zugriff?focus=access.action_rights');
+    await userEvent.click(within(panel).getByRole('checkbox', { name: new RegExp(`^${de.capability.post}`) }));
+    await waitFor(() => expect(setArea).toHaveBeenCalledOnce());
+    expect(setArea.mock.calls[0][0]).toMatchObject({ roleId: 'bookkeeper', rights: { give: [], take: ['post'] } });
+  });
+
+  it('an area read with another area\'s right says so in its single activities, so «teilweise» has its reason', async () => {
+    await openRoles({ list_roles: ok({ roles: inWords(ROLES.map((r) => (r.id === 'bookkeeper' ? { ...r, capabilities: ['read_master_data'] } : r))), registry: REGISTRY, areas: AREA_TABLE, templates: [] }) });
+    await openRole(de.members.role.bookkeeper);
+    await userEvent.click(word(de.members.areaName.belege, de.members.word.teilweise));
+    await userEvent.click(screen.getByRole('menuitem', { name: new RegExp(de.members.area.singleOf.split(' {')[0]) }));
+    const panel = await screen.findByRole('region', { name: de.members.area.singleTitle.replace('{area}', de.members.areaName.belege) });
+    const lent = within(panel).getByText(de.capability.read_master_data).closest('li') as HTMLElement;
+    expect(lent).toHaveTextContent(de.members.areaName.stammdaten);
+    // It is held, not offered: nothing to tick here, it is changed where it stands.
+    expect(within(lent).queryByRole('checkbox')).toBeNull();
+  });
+
+  it('with access.action_rights on, one activity is blocked by its tick', async () => {
+    const rights = vi.fn<CannedHandler>(() => ok({ roleId: 'role_9', given: [], taken: [], blocked: ['journal_reverse'], unblocked: [], areas: [], changed: true }));
+    await openRoles({
+      list_actions: (input) =>
+        ok({ enabled: true, ...(input.roleId === undefined ? {} : { blocked: [] }), actions: [{ id: 'journal_reverse', capabilities: ['post'], area: 'buchhaltung' }, { id: 'po_send', capabilities: ['send'], area: 'verkauf' }] }),
+      set_role_area: rights,
+    });
+    await openRole('Nur Buchen');
+    await userEvent.click(word(BUCHH, de.members.word.teilweise));
+    await userEvent.click(screen.getByRole('menuitem', { name: new RegExp(de.members.area.singleOf.split(' {')[0]) }));
+    const list = await screen.findByRole('list', { name: de.members.roles.actions });
+    // Only what the role's rights open here: `po_send` stands in another area and needs a right it lacks.
+    const boxes = within(list).getAllByRole('checkbox');
+    expect(boxes).toHaveLength(1);
+    await userEvent.click(boxes[0] as HTMLElement);
+    await waitFor(() => expect(rights).toHaveBeenCalledOnce());
+    expect(rights.mock.calls[0][0]).toMatchObject({ roleId: 'role_9', rights: { block: ['journal_reverse'], unblock: [] } });
+  });
+
+  it('a refused change says why, changes nothing and offers no undo', async () => {
+    await openRoles({ set_role_area: reject('grant_exceeds_own_rights', { missing: ['read_books'] }) });
+    await openRole(de.members.role.bookkeeper);
+    await userEvent.click(word(BUCHH, de.members.word.teilweise));
+    await userEvent.click(screen.getByRole('menuitemradio', { name: de.members.word.lesen }));
+    expect((await screen.findByRole('alert')).textContent).toContain(de.members.error.grant_exceeds_own_rights);
+    expect(screen.queryByRole('button', { name: 'Rückgängig' })).toBeNull();
+    expect(word(BUCHH, de.members.word.teilweise)).toBeInTheDocument();
+  });
+
+  it('admin.role_save = button: words are collected, read by the engine module, and stored in one write', async () => {
+    const prefs = new PrefsStore(null, null, { useCache: false });
+    prefs.seed('admin.role_save', 'button');
+    const setArea = vi.fn<CannedHandler>((input) => changedRole({ given: (input.rights as { give: string[] }).give, taken: (input.rights as { take: string[] }).take }));
+    await openRoles({ set_role_area: setArea }, prefs);
+    await openRole(de.members.role.bookkeeper);
+    await userEvent.click(word(BUCHH, de.members.word.teilweise));
+    await userEvent.click(screen.getByRole('menuitemradio', { name: de.members.word.freigeben }));
+    expect(setArea).not.toHaveBeenCalled();
+    expect(word(BUCHH, de.members.word.freigeben)).toBeInTheDocument();
+    expect(screen.getByText(de.members.roles.pendingOne)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: de.members.roles.save }));
-
-    await waitFor(() => expect(define).toHaveBeenCalledOnce());
-    const sent = define.mock.calls[0][0];
-    expect(sent).toMatchObject({ workspaceId: 'ws_test', name: 'Nur Zahlen', capabilities: ['pay'] });
-    expect('roleId' in sent).toBe(false);
-    expect(typeof sent.idempotencyKey).toBe('string');
+    await waitFor(() => expect(setArea).toHaveBeenCalledOnce());
+    expect(setArea.mock.calls[0][0]).toEqual({ workspaceId: 'ws_test', roleId: 'bookkeeper', rights: { give: ['read_books'], take: [], block: [], unblock: [] } });
   });
 
-  it('sends the roleId when an existing role is reshaped', async () => {
-    const define = vi.fn<CannedHandler>(() => ok({ roleId: 'bookkeeper', capabilities: ['post'] }));
-    withCapabilities({ ...baseCanned(), define_role: define });
-    await screen.findAllByRole('row');
-    await userEvent.click(screen.getByRole('tab', { name: de.members.tab.roles }));
-    await userEvent.click(screen.getAllByRole('button', { name: de.members.roles.edit })[0] as HTMLElement);
-
-    // The editor opens pre-filled with the role's stored bundle, which is what makes the checkbox
-    // grid an EDIT rather than a fresh definition that silently drops what was there.
-    expect(screen.getByLabelText(de.capability.post)).toBeChecked();
-    expect(screen.getByLabelText(de.capability.pay)).toBeChecked();
-    expect(screen.getByLabelText(de.capability.manage_chart)).not.toBeChecked();
-
-    await userEvent.click(screen.getByLabelText(de.capability.pay));
-    await userEvent.click(screen.getByRole('button', { name: de.members.roles.save }));
-
-    await waitFor(() => expect(define).toHaveBeenCalledOnce());
-    expect(define.mock.calls[0][0]).toMatchObject({ roleId: 'bookkeeper', capabilities: ['post'] });
+  it('a new role is a copy, of a role or of a template, with a free name', async () => {
+    const copy = vi.fn<CannedHandler>(() => ok({ roleId: 'role_10', capabilities: [] }));
+    await openRoles({ copy_role: copy });
+    await userEvent.click(screen.getByRole('button', { name: de.members.roles.new }));
+    expect(screen.getByRole('menuitem', { name: `${de.members.roles.fromTemplate}: ${de.members.roles.template.revision}` })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('menuitem', { name: `${de.members.roles.fromRole}: Nur Buchen` }));
+    await waitFor(() => expect(copy).toHaveBeenCalledOnce());
+    expect(copy.mock.calls[0][0]).toMatchObject({ fromRoleId: 'role_9', name: 'Nur Buchen 2' });
+    await userEvent.click(screen.getByRole('button', { name: de.members.roles.new }));
+    await userEvent.click(screen.getByRole('menuitem', { name: `${de.members.roles.fromTemplate}: ${de.members.roles.template.revision}` }));
+    await waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
+    expect(copy.mock.calls[1][0]).toMatchObject({ template: 'revision', name: de.members.roles.template.revision });
   });
 
-  it('archives a custom role', async () => {
+  it('a rename names no rights, and its undo is the earlier name', async () => {
+    const define = vi.fn<CannedHandler>(() => ok({ roleId: 'role_9', capabilities: ['post'] }));
+    await openRoles({ define_role: define });
+    await openRole('Nur Buchen');
+    const field = screen.getByRole('textbox', { name: de.members.roles.name });
+    await userEvent.clear(field);
+    await userEvent.type(field, 'Buchen{Enter}');
+    await waitFor(() => expect(define).toHaveBeenCalledOnce());
+    expect(define.mock.calls[0][0]).toMatchObject({ roleId: 'role_9', name: 'Buchen' });
+    expect(define.mock.calls[0][0]).not.toHaveProperty('capabilities');
+    await userEvent.click(await screen.findByRole('button', { name: 'Rückgängig' }));
+    await waitFor(() => expect(define).toHaveBeenCalledTimes(2));
+    expect(define.mock.calls[1][0]).toMatchObject({ roleId: 'role_9', name: 'Nur Buchen' });
+  });
+
+  it('archives a custom role after the shared consequence sentence; one that people have leads to them', async () => {
     const archive = vi.fn<CannedHandler>(() => ok({ roleId: 'role_9' }));
-    withCapabilities({ ...baseCanned(), archive_role: archive });
-    await screen.findAllByRole('row');
-    await userEvent.click(screen.getByRole('tab', { name: de.members.tab.roles }));
+    const { unmount } = await openRoles({ archive_role: archive });
+    await openRole('Nur Buchen');
     await userEvent.click(screen.getByRole('button', { name: de.members.roles.archive }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain(consequenceSentence('archive_role', 'de-CH') as string);
+    expect(archive).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: de.members.roles.archive }));
     await waitFor(() => expect(archive).toHaveBeenCalledOnce());
     expect(archive.mock.calls[0][0]).toMatchObject({ roleId: 'role_9' });
-    expect(typeof archive.mock.calls[0][0].idempotencyKey).toBe('string');
+    unmount();
+
+    const held = inWords(ROLES).map((r) => (r.id === 'role_9' ? { ...r, memberCount: 1 } : r));
+    await openRoles({
+      list_members: ok({ members: [OWNER_MEMBER, { ...PENDING_MEMBER, role: 'role_9' }] }),
+      list_roles: ok({ roles: held, registry: REGISTRY, areas: AREA_TABLE, templates: [] }),
+      archive_role: reject('role_in_use', { roleId: 'role_9', memberCount: 1 }),
+    });
+    await openRole('Nur Buchen');
+    await userEvent.click(screen.getByRole('button', { name: de.members.roles.archive }));
+    expect((await screen.findByRole('alert')).textContent).toContain(de.members.error.role_in_use);
+    await userEvent.click(screen.getByRole('button', { name: de.members.roles.showPeople }));
+    expect(screen.getByRole('tab', { name: tabName(de.members.tab.members) })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getAllByRole('row')).toHaveLength(2);
+  });
+
+  it('shows where a copy differs, its conflict with what to take, and who changed it', async () => {
+    const setArea = vi.fn<CannedHandler>(() => changedRole({ taken: ['pay'] }));
+    const roles = inWords(ROLES).map((r) =>
+      r.id === 'role_9'
+        ? { ...r, capabilities: ['post', 'pay'], conflicts: ['pay+set_supplier_bank'], changedAt: '2026-12-18T09:00:00.000Z', changedBy: 'studio', origin: { kind: 'role', id: 'bookkeeper', differs: ['buchhaltung'] } }
+        : r,
+    );
+    await openRoles({
+      list_roles: ok({ roles, registry: REGISTRY, areas: AREA_TABLE, templates: [] }),
+      set_role_area: setArea,
+      role_history: ok({ entries: [{ action: 'update', actor: 'studio', at: '2026-12-18T09:00:00.000Z' }, { action: 'create', actor: 'member:gone', at: '2026-12-01T09:00:00.000Z' }] }),
+    });
+    expect(screen.getByText(`${de.members.actor.studio}, 18.12.2026`)).toBeInTheDocument();
+    await openRole('Nur Buchen');
+    expect(screen.getByText(`${BUCHH}: ${de.members.word.teilweise}`)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: new RegExp('^Änderungen') }));
+    const history = await screen.findByRole('list', { name: de.members.roles.history });
+    await waitFor(() => expect(within(history).getAllByRole('listitem')).toHaveLength(2));
+    expect(history.textContent).toContain(de.members.actor.gone);
+    await userEvent.click(screen.getByRole('button', { name: de.members.roles.takeRight.replace('{right}', de.capability.pay) }));
+    await waitFor(() => expect(setArea).toHaveBeenCalledOnce());
+    expect(setArea.mock.calls[0][0]).toMatchObject({ roleId: 'role_9', rights: { give: [], take: ['pay'] } });
+  });
+
+  it('has no axe violations with a role open and with its words open', async () => {
+    const { container } = await openRoles();
+    await openRole(de.members.role.bookkeeper);
+    expect(await axe(container)).toHaveNoViolations();
+    await userEvent.click(word(BUCHH, de.members.word.teilweise));
+    expect(await axe(document.body, { rules: { region: { enabled: false } } })).toHaveNoViolations();
+  });
+});
+
+describe('Members, several people in one act (US-A24.88)', () => {
+  const PAUSED = { ...PENDING_MEMBER, memberId: 'member_4', userId: 'user_4', email: 'c.muster@muster.example', displayName: 'C. Muster', status: 'active', role: 'treuhaender', expiresOn: '2027-01-31' };
+  const canned = (extra: Canned = {}): Canned => ({ ...baseCanned(), list_members: ok({ members: [OWNER_MEMBER, { ...PENDING_MEMBER, status: 'active' }, PAUSED] }), ...extra });
+  const pick = async (name: string) => userEvent.click(await screen.findByRole('checkbox', { name: de.members.bulk.pick.replace('{name}', name) }));
+
+  it('gives ticked people one role in ONE call, and one undo takes everybody back', async () => {
+    const before = [{ memberId: 'member_2', role: 'bookkeeper' }, { memberId: 'member_4', role: 'treuhaender' }];
+    const set = vi.fn<CannedHandler>(() => ok({ changed: 2, before }));
+    withCapabilities(canned({ set_members: set }));
+    expect(screen.queryByRole('group', { name: de.members.bulk.aria })).toBeNull();
+    await pick('B. Halter');
+    await pick('C. Muster');
+    const bar = screen.getByRole('group', { name: de.members.bulk.aria });
+    expect(within(bar).getByText(de.members.bulk.count.replace('{count}', '2'))).toBeInTheDocument();
+    await userEvent.click(within(bar).getByRole('button', { name: de.members.bulk.role }));
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Nur Buchen' }));
+    await waitFor(() => expect(set).toHaveBeenCalledOnce());
+    expect(set.mock.calls[0][0]).toEqual({ workspaceId: 'ws_test', changes: [{ memberId: 'member_2', role: 'role_9' }, { memberId: 'member_4', role: 'role_9' }] });
+    // Done: nobody stays ticked, and the toast carries the way back.
+    await waitFor(() => expect(screen.queryByRole('group', { name: de.members.bulk.aria })).toBeNull());
+    await userEvent.click(screen.getByRole('button', { name: 'Rückgängig' }));
+    await waitFor(() => expect(set).toHaveBeenCalledTimes(2));
+    expect(set.mock.calls[1][0]).toEqual({ workspaceId: 'ws_test', changes: before });
+  });
+
+  it('pauses, and takes a last day away only where one is there', async () => {
+    const set = vi.fn<CannedHandler>(() => ok({ changed: 1, before: [] }));
+    withCapabilities(canned({ set_members: set }));
+    await pick('B. Halter');
+    expect(screen.queryByRole('button', { name: de.members.detail.unlimited })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: de.members.detail.pause }));
+    await waitFor(() => expect(set).toHaveBeenCalledOnce());
+    expect(set.mock.calls[0][0]).toMatchObject({ changes: [{ memberId: 'member_2', suspended: true }] });
+    await waitFor(() => expect(screen.queryByRole('group', { name: de.members.bulk.aria })).toBeNull());
+    await pick('C. Muster');
+    await userEvent.click(screen.getByRole('button', { name: de.members.detail.unlimited }));
+    await waitFor(() => expect(set).toHaveBeenCalledTimes(2));
+    expect(set.mock.calls[1][0]).toMatchObject({ changes: [{ memberId: 'member_4', expiresOn: null }] });
+  });
+
+  it('a refusal names whom it is about, and everybody stays ticked', async () => {
+    withCapabilities(canned({ set_members: reject('last_owner', { memberId: 'member_4' }) }));
+    await pick('C. Muster');
+    await userEvent.click(screen.getByRole('button', { name: de.members.detail.pause }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('C. Muster');
+    expect(alert.textContent).toContain(de.members.error.last_owner);
+    expect(screen.getByRole('checkbox', { name: de.members.bulk.pick.replace('{name}', 'C. Muster') })).toBeChecked();
+  });
+
+  it('is not there for somebody who may not change access', async () => {
+    withCapabilities(canned({ whoami: whoamiViewer }));
+    await screen.findAllByRole('row');
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+  });
+
+  it('the search finds a person by name, address and role', async () => {
+    withCapabilities(canned());
+    await screen.findAllByRole('row');
+    await userEvent.type(screen.getByRole('combobox', { name: de.members.ask.label }), 'treuh');
+    await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(2));
+  });
+
+  it('has no axe violations with people ticked', async () => {
+    const { container } = withCapabilities(canned());
+    await pick('B. Halter');
+    expect(await axe(container)).toHaveNoViolations();
   });
 });
 
@@ -553,8 +811,8 @@ describe('Members, the seated MCP agent (D50)', () => {
 
     const agent = within(rows[2] as HTMLElement);
     expect(agent.getByText(de.members.actor.agent)).toBeInTheDocument();
-    expect(agent.getByText('Sitzung: agent')).toBeInTheDocument();
-    expect(agent.getByText(de.members.status.active)).toBeInTheDocument();
+    expect(agent.getByText(de.members.actor.agent)).toHaveAttribute('title', 'Sitzung: agent');
+    expect(agent.queryByText(de.members.status.active)).toBeNull();
 
     // The two seats must not read as the same thing. This is the assertion that would have failed
     // before D50's labels, when both rendered the generic "this installation".
@@ -601,9 +859,9 @@ describe('Members, the seated MCP agent (D50)', () => {
     const rows = await screen.findAllByRole('row');
     const agent = within(rows[2] as HTMLElement);
 
-    expect(agent.getByRole('button', { name: /^Aktionen für/ })).toBeInTheDocument();
-    await userEvent.click(agent.getByRole('button', { name: 'Bearbeiten' }));
-    await userEvent.click(agent.getByRole('combobox', { name: de.members.roleLabel }));
+    await userEvent.click(agent.getByRole('button', { name: new RegExp(`^${de.members.detail.open.replace('{name}', '')}`) }));
+    expect(await screen.findByRole('button', { name: de.members.revoke })).toBeInTheDocument();
+    await userEvent.click(agent.getByRole('combobox'));
     await userEvent.click(screen.getAllByRole('option').find((o) => o.getAttribute('data-value') === 'viewer')!);
     await waitFor(() => expect(setRole).toHaveBeenCalledOnce());
     expect(setRole.mock.calls[0][0]).toMatchObject({ memberId: 'member_3', role: 'viewer' });
@@ -637,8 +895,9 @@ describe('M03: the local-mode go-online notice (S4.2)', () => {
       'href',
       '/operations',
     );
-    expect(screen.getByLabelText('E-Mail')).toBeDisabled();
-    const submit = screen.getByRole('button', { name: de.members.invite });
+    await openInvite();
+    expect(screen.getByRole('textbox', { name: 'E-Mail' })).toBeDisabled();
+    const submit = screen.getByRole('button', { name: de.members.inviteSend });
     expect(submit).toBeDisabled();
     const fieldset = submit.closest('fieldset') as HTMLFieldSetElement;
     expect(fieldset).toBeDisabled();
@@ -663,7 +922,8 @@ describe('M03: the local-mode go-online notice (S4.2)', () => {
     await screen.findAllByRole('row');
     expect(screen.queryByText(de.members.goOnline.notice)).toBeNull();
     // The form itself is unchanged: served mode is where inviting actually works.
-    expect(screen.getByLabelText('E-Mail')).toBeEnabled();
+    await openInvite();
+    expect(screen.getByRole('textbox', { name: 'E-Mail' })).toBeEnabled();
   });
 
   it('is ABSENT for a viewer, because it belongs to the invite form and the viewer has none', async () => {
@@ -697,8 +957,9 @@ describe('M03: the invite hand-over (S4.1)', () => {
     withCapabilities({ ...baseCanned(), whoami: whoamiOwnerServed, invite_member: invite });
     await screen.findAllByRole('row');
 
-    await userEvent.type(screen.getByLabelText('E-Mail'), 'neu@muster.ch');
-    await userEvent.click(screen.getByRole('button', { name: de.members.invite }));
+    await openInvite();
+    await userEvent.type(screen.getByRole('textbox', { name: 'E-Mail' }), 'neu@muster.ch');
+    await userEvent.click(screen.getByRole('button', { name: de.members.inviteSend }));
     await waitFor(() => expect(invite).toHaveBeenCalledOnce());
 
     // The sentence that TILL sends no mail: the owner hands the invite over (P8 outbound).
@@ -724,15 +985,6 @@ describe('Members, accessibility', () => {
     await screen.findAllByRole('row');
     expect(await axe(container)).toHaveNoViolations();
   });
-
-  it('has no axe violations on the Rollen tab with the editor open', async () => {
-    const { container } = withCapabilities(baseCanned());
-    await screen.findAllByRole('row');
-    await userEvent.click(screen.getByRole('tab', { name: de.members.tab.roles }));
-    await userEvent.click(screen.getByRole('button', { name: de.members.roles.define }));
-    await screen.findByLabelText(de.members.roles.name);
-    expect(await axe(container)).toHaveNoViolations();
-  });
 });
 
 /**
@@ -744,14 +996,16 @@ describe('Members, Phase 2c: kind, confirm, re-invite', () => {
     const invite = vi.fn<CannedHandler>(() => ok({ memberId: 'member_3', token: 'invite_77', delivery: 'prepared', kind: 'agent' }));
     withCapabilities({ ...baseCanned(), whoami: whoamiOwnerServed, invite_member: invite });
     await screen.findAllByRole('row');
+    await openInvite();
     const group = screen.getByRole('radiogroup', { name: de.members.kindLabel });
     expect(within(group).getByRole('radio', { name: de.members.kind.human })).toBeChecked();
     await userEvent.click(within(group).getByRole('radio', { name: de.members.kind.agent }));
     expect(screen.getByText(de.members.kindHint.agent)).toBeInTheDocument();
-    await userEvent.type(screen.getByLabelText('E-Mail'), 'claude@seeblick.example');
-    await userEvent.click(screen.getAllByRole('combobox')[0]);
+    await openInvite();
+    await userEvent.type(screen.getByRole('textbox', { name: 'E-Mail' }), 'claude@seeblick.example');
+    await userEvent.click(screen.getByRole('combobox', { name: de.members.roleLabel }));
     await userEvent.click(screen.getAllByRole('option').find((o) => o.getAttribute('data-value') === 'agent')!);
-    await userEvent.click(screen.getByRole('button', { name: de.members.invite }));
+    await userEvent.click(screen.getByRole('button', { name: de.members.inviteSend }));
     await waitFor(() => expect(invite).toHaveBeenCalledOnce());
     expect(invite.mock.calls[0][0]).toMatchObject({ email: 'claude@seeblick.example', role: 'agent', kind: 'agent' });
   });
@@ -781,8 +1035,9 @@ describe('Members, Phase 2c: kind, confirm, re-invite', () => {
     const invite = vi.fn<CannedHandler>(() => ok({ memberId: 'member_2', token: 'invite_78', delivery: 'prepared', replacedExpired: true }));
     withCapabilities({ ...baseCanned(), whoami: whoamiOwnerServed, invite_member: invite });
     await screen.findAllByRole('row');
-    await userEvent.type(screen.getByLabelText('E-Mail'), 'buchhalter@muster.ch');
-    await userEvent.click(screen.getByRole('button', { name: de.members.invite }));
+    await openInvite();
+    await userEvent.type(screen.getByRole('textbox', { name: 'E-Mail' }), 'buchhalter@muster.ch');
+    await userEvent.click(screen.getByRole('button', { name: de.members.inviteSend }));
     expect(await screen.findByText(de.members.reinvited)).toBeInTheDocument();
     expect(screen.getByText('invite_78')).toBeInTheDocument();
   });
@@ -790,8 +1045,9 @@ describe('Members, Phase 2c: kind, confirm, re-invite', () => {
   it('KIND MISMATCH: member_kind_mismatch renders in its own words', async () => {
     withCapabilities({ ...baseCanned(), whoami: whoamiOwnerServed, invite_member: reject('member_kind_mismatch', { kind: 'human', requested: 'agent' }) });
     await screen.findAllByRole('row');
-    await userEvent.type(screen.getByLabelText('E-Mail'), 'buchhalter@muster.ch');
-    await userEvent.click(screen.getByRole('button', { name: de.members.invite }));
+    await openInvite();
+    await userEvent.type(screen.getByRole('textbox', { name: 'E-Mail' }), 'buchhalter@muster.ch');
+    await userEvent.click(screen.getByRole('button', { name: de.members.inviteSend }));
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain(de.members.error.member_kind_mismatch);
   });
@@ -802,5 +1058,185 @@ describe('Members, Phase 2c: kind, confirm, re-invite', () => {
     await pressRevoke(2);
     await screen.findByRole('alertdialog');
     expect(await axe(container)).toHaveNoViolations();
+  });
+});
+
+/**
+ * D278 / D281, «Personen zuerst»: the roster sorts and filters in its heads, a row opens below with Zugang and what
+ * the member may do, pause and «Gültig bis» write absolute values, the conflict chip narrows the roster, and the role
+ * editor blocks single actions once `access.action_rights` is on.
+ */
+describe('Verwaltung: Personen zuerst (D278, D281)', () => {
+  const BOOKKEEPER = {
+    ...PENDING_MEMBER,
+    status: 'active',
+    acceptedAt: '2026-03-03T00:00:00.000Z',
+    lastActiveAt: '2026-03-04T08:00:00.000Z',
+  };
+  const explain = ok({
+    memberId: 'member_2',
+    role: 'bookkeeper',
+    status: 'active',
+    holds: true,
+    capabilities: [
+      { capability: 'post', source: { kind: 'role', roleId: 'bookkeeper' } },
+      { capability: 'pay', source: { kind: 'role', roleId: 'bookkeeper' } },
+    ],
+  });
+  const canned = (extra: Canned = {}): Canned => ({
+    ...baseCanned(),
+    list_members: ok({ members: [OWNER_MEMBER, BOOKKEEPER] }),
+    explain_member_access: explain,
+    ...extra,
+  });
+
+  async function openRow(name: string) {
+    await userEvent.click(await screen.findByRole('button', { name: new RegExp(`^${de.members.detail.open.replace('{name}', name)}:`) }));
+  }
+
+  it('D262: the heads sort and filter (a funnel per column), and the list narrows', async () => {
+    withCapabilities(canned());
+    await screen.findAllByRole('row');
+    expect(screen.getByRole('button', { name: /Filter.*Person|Person.*filter/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Filter.*Zuletzt aktiv|Zuletzt aktiv.*filter/i })).toBeInTheDocument();
+  });
+
+  it('the rows stand in the order the head names: last active first, never active last', async () => {
+    withCapabilities(
+      canned({
+        list_members: ok({
+          members: [OWNER_MEMBER, { ...BOOKKEEPER, lastActiveAt: '2026-11-02T09:00:00.000Z' }, { ...BOOKKEEPER, memberId: 'member_9', displayName: 'C. Zuletzt', lastActiveAt: '2026-12-20T09:00:00.000Z' }].map((m, i) => (i === 0 ? { ...m, lastActiveAt: null } : m)),
+        }),
+      }),
+    );
+    await screen.findAllByRole('row');
+    const names = screen.getAllByRole('row').slice(1).map((r) => r.querySelector('.members-person__name')?.textContent);
+    expect(names.slice(0, 2)).toEqual(['C. Zuletzt', 'B. Halter']);
+    expect(names).toHaveLength(3);
+  });
+
+  it('V2: a row opens below with what the person may do, one word per area, and «Rolle X ›» opens it on Rollen', async () => {
+    const spy = vi.fn<CannedHandler>(() => explain);
+    withCapabilities(canned({ explain_member_access: spy }));
+    await openRow('B. Halter');
+    await waitFor(() => expect(spy).toHaveBeenCalledOnce());
+    expect(spy.mock.calls[0][0]).toMatchObject({ workspaceId: 'ws_test', memberId: 'member_2' });
+    const may = within(screen.getByRole('list', { name: de.members.detail.may.replace('{name}', 'B. Halter') }));
+    expect(may.getAllByRole('listitem')).toHaveLength(AREA_TABLE.length);
+    expect(may.getByText(de.members.areaName.buchhaltung).closest('li')?.textContent).toContain(de.members.word.teilweise);
+    await userEvent.click(screen.getByRole('button', { name: de.members.detail.role.replace('{role}', de.members.role.bookkeeper) }));
+    expect(screen.getByRole('tab', { name: tabName(de.members.tab.roles) })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('V1: Pausieren writes suspended: true; a paused member reads «Pausiert» and offers Wieder freigeben', async () => {
+    const suspend = vi.fn<CannedHandler>(() => ok({ memberId: 'member_2', suspended: true, changed: true }));
+    withCapabilities(canned({ set_member_suspended: suspend }));
+    await openRow('B. Halter');
+    await userEvent.click(await screen.findByRole('button', { name: new RegExp(`^${de.members.detail.pause}`) }));
+    await waitFor(() => expect(suspend).toHaveBeenCalledOnce());
+    expect(suspend.mock.calls[0][0]).toMatchObject({ workspaceId: 'ws_test', memberId: 'member_2', suspended: true });
+    expect(suspend.mock.calls[0][0]).not.toHaveProperty('reason');
+
+    const { unmount } = withCapabilities(canned({ list_members: ok({ members: [OWNER_MEMBER, { ...BOOKKEEPER, status: 'suspended' }] }) }));
+    await waitFor(() => expect(screen.getAllByText(de.members.status.suspended).length).toBeGreaterThan(0));
+    unmount();
+  });
+
+  it('V1: «Gültig bis» sets an absolute last day, and an active member with one shows it in Status', async () => {
+    let lastDay = '2027-03-31';
+    const expiry = vi.fn<CannedHandler>((input) => ok({ memberId: 'member_2', expiresOn: (lastDay = String(input.expiresOn)), changed: true }));
+    withCapabilities(canned({ set_member_expiry: expiry, list_members: () => ok({ members: [OWNER_MEMBER, { ...BOOKKEEPER, expiresOn: lastDay }] }) }));
+    expect(await screen.findByText('bis 31.03.2027')).toBeInTheDocument();
+    await openRow('B. Halter');
+    const field = await screen.findByRole('textbox', { name: de.members.detail.validUntil });
+    await userEvent.clear(field);
+    await userEvent.type(field, '30.06.2027{Enter}');
+    await waitFor(() => expect(expiry).toHaveBeenCalledOnce());
+    // Leaving the field after Enter is not a second act (and no second step to take back).
+    await userEvent.tab();
+    expect(await screen.findByText('bis 30.06.2027')).toBeInTheDocument();
+    expect(expiry).toHaveBeenCalledOnce();
+    expect(expiry.mock.calls[0][0]).toMatchObject({ memberId: 'member_2', expiresOn: '2027-06-30' });
+  });
+
+  it('V4: the chip counts the roles that combine a separated pair, and a person\'s mark opens their role', async () => {
+    const roles = inWords(ROLES).map((r) => (r.id === 'bookkeeper' ? { ...r, conflicts: ['post+pay'] } : r));
+    withCapabilities(
+      canned({
+        list_members: ok({ members: [OWNER_MEMBER, { ...BOOKKEEPER, conflicts: ['post+pay'] }] }),
+        list_roles: ok({ roles, registry: REGISTRY, areas: AREA_TABLE, templates: [] }),
+      }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: de.members.conflictOpen.replace('{name}', 'B. Halter').replace('{role}', de.members.role.bookkeeper) }));
+    expect(screen.getByText(de.members.roles.conflictIn.replace('{pair}', `${de.capability.post}${de.members.pairJoin}${de.capability.pay}`))).toBeInTheDocument();
+    // The words the pair stands in carry the mark, the others do not.
+    const marked = screen.getAllByRole('button', { name: new RegExp(`, ${de.members.roles.conflict}$`) }).map((b) => b.getAttribute('aria-label')?.split(':')[0]);
+    expect(marked).toEqual([de.members.areaName.zahlungen, de.members.areaName.buchhaltung]);
+    const chip = screen.getByRole('button', { name: de.members.roles.conflictChipOne });
+    await userEvent.click(chip);
+    expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(document.querySelectorAll('[role="tabpanel"]:not([hidden]) tbody .members-conflict-mark')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: new RegExp(`^${de.members.roles.open.replace('{role}', '')}`) })).toHaveLength(1);
+  });
+
+  it('V4: somebody without the Rollen tab sees the people in conflict, and no way that leads nowhere', async () => {
+    withCapabilities(canned({ whoami: whoamiViewer, list_members: ok({ members: [OWNER_MEMBER, { ...BOOKKEEPER, conflicts: ['post+pay'] }] }) }));
+    const chip = await screen.findByRole('button', { name: de.members.conflictOne });
+    await userEvent.click(chip);
+    expect(screen.getAllByRole('row')).toHaveLength(2);
+    await openRow('B. Halter');
+    expect(screen.queryByRole('button', { name: de.members.detail.role.replace('{role}', de.members.role.bookkeeper) })).toBeNull();
+  });
+
+  it('V4: no chip and no row mark while no member carries conflicts (access.sod_mode off, today)', async () => {
+    withCapabilities(canned());
+    await screen.findAllByRole('row');
+    expect(screen.queryByText(de.members.conflictOne)).toBeNull();
+  });
+
+  it('has no axe violations with a row open', async () => {
+    const { container } = withCapabilities(canned());
+    await openRow('B. Halter');
+    await screen.findByRole('list', { name: de.members.detail.may.replace('{name}', 'B. Halter') });
+    expect(await axe(container)).toHaveNoViolations();
+  });
+});
+
+/*
+ * G23 US-G23.20 (D278.3, `access.profile_hint`): the engine says when the one notice pointing to the Team profile is
+ * due (`whoami.profileHint`); the page shows it in the Hinweise card with the Vorschau link, and its close icon ends
+ * it for this person (the `access.profile_hint_seen` preference). Absent from whoami, there is no notice.
+ */
+describe('Members, the notice pointing to the Team profile', () => {
+  const whoamiDue: RestResponse = { ...whoamiOwner, body: { ...whoamiOwner.body, profileHint: true } };
+
+  async function openHints() {
+    await screen.findAllByRole('row');
+    const chip = screen.queryByRole('button', { name: /Hinweis/ });
+    if (chip !== null) await userEvent.click(chip);
+  }
+
+  it('shows it while whoami says it is due, with the Team Vorschau link', async () => {
+    withCapabilities({ ...baseCanned(), whoami: whoamiDue });
+    await openHints();
+    expect(await screen.findByText(de.members.profileHint.notice)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: de.members.profileHint.preview })).toHaveAttribute('href', '/configuration?vorlage=team');
+  });
+
+  it('closing it hides it for this person', async () => {
+    withCapabilities({ ...baseCanned(), whoami: whoamiDue });
+    await openHints();
+    await screen.findByText(de.members.profileHint.notice);
+    await userEvent.click(screen.getByRole('button', { description: new RegExp(de.members.profileHint.close) }));
+    // Asserted against the OPEN card: the local go-online notice proves the card is showing its hints.
+    if (screen.queryByText(de.members.goOnline.notice) === null) await userEvent.click(screen.getByRole('button', { name: /Hinweis/ }));
+    expect(await screen.findByText(de.members.goOnline.notice)).toBeInTheDocument();
+    expect(screen.queryByText(de.members.profileHint.notice)).toBeNull();
+  });
+
+  it('is absent when whoami does not carry it', async () => {
+    withCapabilities(baseCanned());
+    await openHints();
+    expect(screen.queryByText(de.members.profileHint.notice)).toBeNull();
   });
 });

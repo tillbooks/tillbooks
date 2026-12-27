@@ -25,32 +25,48 @@ import { APPEARANCE_PREFS } from './appearance.js';
 import { ATTENTION_PREFS } from './attention.js';
 import { NAV_PREFS } from './nav.js';
 import { BANK_PREFS } from './bank.js';
+import { PRICES_PREFS } from './prices.js';
 import { MOTION_PREFS, OVERVIEW_PREFS } from './overview.js';
 import { AREA_PREFS } from './area.js';
 import { PAYMENTS_PREFS } from './payments.js';
 import { BANK_COLUMN_PREFS } from './bankColumns.js';
+import { FIELD_PREFS } from './fields.js';
 import { FORM_PREFS } from './forms.js';
 import { SETTINGS_PREFS } from './settings.js';
-import { AGENT_MAY_SET_PREFS } from './agentAccess.js';
+import { AGENT_MAY_SET_PREFS, AGENT_WRITES_THROUGH } from './agentAccess.js';
 import { LINES_PREFS } from './lines.js';
 import { MONEY_PREFS } from './money.js';
 import { FEEDBACK_PREFS } from './feedback.js';
 import { ITEMS_PREFS } from './items.js';
+import { DOCUMENTS_PREFS } from './documents.js';
 import { SALES_ORDERS_PREFS } from './salesOrders.js';
 import { DEALS_PREFS } from './deals.js';
 import { RECURRING_PREFS } from './recurring.js';
 import { PAYROLL_PREFS } from './payroll.js';
 import { ASSETS_PREFS } from './assets.js';
+import { ACCOUNTS_PREFS } from './accounts.js';
 import { INVENTORY_PREFS } from './inventory.js';
+import { CONTAINERS_PREFS } from './containers.js';
 import { CASH_PREFS } from './cash.js';
 import { PURCHASING_PREFS, EINKAUF_LIST_PREFS } from './purchasing.js';
 import { PROJECTS_PREFS } from './projects.js';
 import { PAYABLES_PREFS } from './payables.js';
 import { SPESEN_PREFS } from './spesen.js';
 import { SETUP_PREFS } from './setup.js';
+import { BACKUPS_PREFS } from './backups.js';
 import { TABLES_PREFS } from './tables.js';
+import { ACCESS_PREFS, ADMIN_PREFS } from './admin.js';
 import { VAT_PREFS } from './vat.js';
+import { KONZERN_PREFS } from './konzern.js';
+import { CLOSING_PREFS } from './closing.js';
 import { RELEASES_PREFS } from './releases.js';
+import { REVIEW_PREFS } from './review.js';
+import { TURNOVER_PREFS } from './turnover.js';
+import { INSIGHTS_PREFS } from './insights.js';
+import { REPORTS_PREFS } from './reports.js';
+import { JOURNAL_PREFS } from './journal.js';
+import { OPEN_ITEMS_PREFS } from './openItems.js';
+import { AGENT_PANEL_PREFS } from './agent.js';
 import type { LocalisedText, PrefArea, PrefDef, PrefJsonSchema, PrefSchema, PrefScope, PrefValue } from './types.js';
 
 export type {
@@ -106,9 +122,11 @@ export const PREF_DEFS: readonly PrefDef[] = [
   ...FEEDBACK_PREFS,
   // G23 (D230): a person's own hidden field groups of a form, on top of the workspace's form layout.
   ...FORM_PREFS,
+  ...FIELD_PREFS,
   // D00 Artikel U1 (D228 point 8): how the Artikel page opens, lists and counts for one person.
   ...ITEMS_PREFS,
   // D03 Aufträge (D235 layout A): the to-do counts above the order list.
+  ...DOCUMENTS_PREFS,
   ...SALES_ORDERS_PREFS,
   // C01 Pipeline (D235 W3): the next activity on the card, board or table, the table's columns.
   ...DEALS_PREFS,
@@ -128,18 +146,43 @@ export const PREF_DEFS: readonly PrefDef[] = [
   ...PROJECTS_PREFS,
   // Lager (area 8, layout pick of 25.11.2026): the page layout, the stock list's columns and zero rows for one person.
   ...INVENTORY_PREFS,
+  ...CONTAINERS_PREFS,
   // UI pass 25.11.2026 area 7: the Kreditoren page's layout (A list, C side by side), columns and aging tiles.
   ...PAYABLES_PREFS,
   // E02 Spesen und Personal (area 10, pick of 25.11.2026): the page layout, the line columns and the line VAT.
   ...SPESEN_PREFS,
   // The Einrichten hub (owner pick 02.12.2026): the layout, the steps shown, the Übersicht row, the menu row, the next step.
   ...SETUP_PREFS,
+  // The page «Sicherungen» (owner pick 23.12.2026, C «Zeitlinie»).
+  ...BACKUPS_PREFS,
   // D262 (area 4 of the 03.12 picker, pick B): every list sorts and filters through its column heads.
   ...TABLES_PREFS,
+  ...ADMIN_PREFS,
   // The MWST-Abrechnung screen (owner's pick, 12.12.2026): layout, form rows and look, steps, checks, receipt.
   ...VAT_PREFS,
+  // Konten (audit point accounts-2): what a click on an account opens for one person.
+  ...ACCOUNTS_PREFS,
+  ...CLOSING_PREFS,
   // O01 small notice (owner, 15.12.2026): the version a person skipped on the update card.
   ...RELEASES_PREFS,
+  // The page Prüfung (A25 §11): what happens after an entry is approved.
+  ...REVIEW_PREFS,
+  // G23 US-G23.20 (D278.3): the person closed the notice pointing to the Team profile in this workspace.
+  ...ACCESS_PREFS,
+  // The group check (owner's picks, 22.12.2026): the group account column and the empty date's words.
+  ...KONZERN_PREFS,
+  // turnover-2 (22.12.2026): whether the Umsatz page shows a figure that is zero.
+  ...TURNOVER_PREFS,
+  // D303 Insights (owner, 20.12.2026): the board per person and book, the agent's cadence, the picked looks.
+  ...INSIGHTS_PREFS,
+  ...REPORTS_PREFS,
+  ...JOURNAL_PREFS,
+  // D324 (V1): the boxes, fields and views of the page «Preise» for one person.
+  ...PRICES_PREFS,
+  // A16 US-A16.21 (the owner's answer of 22.12.2026): the views of Offene Posten and what belongs to them.
+  ...OPEN_ITEMS_PREFS,
+  // Round 2412-3 (owner, 24.12.2026): the agent button of every page, and where a page's explanations live.
+  ...AGENT_PANEL_PREFS,
 ];
 
 const KEY_SHAPE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
@@ -246,7 +289,11 @@ for (const key of AGENT_MAY_SET_PREFS) {
   if (!PREF_DEFS.some((d) => d.key === key)) throw new Error(`preference registry: AGENT_MAY_SET_PREFS names '${key}', which is not a preference`);
 }
 
-export { AGENT_MAY_SET_PREFS } from './agentAccess.js';
+for (const key of AGENT_WRITES_THROUGH.keys()) {
+  if (!PREF_DEFS.some((d) => d.key === key)) throw new Error(`preference registry: AGENT_WRITES_THROUGH names '${key}', which is not a preference`);
+  if (AGENT_MAY_SET_PREFS.has(key)) throw new Error(`preference registry: '${key}' is written through its own verbs, never through prefs_set`);
+}
+export { AGENT_MAY_SET_PREFS, AGENT_WRITES_THROUGH } from './agentAccess.js';
 
 const BY_KEY: ReadonlyMap<string, PrefDef> = new Map(PREF_DEFS.map((d) => [d.key, d]));
 

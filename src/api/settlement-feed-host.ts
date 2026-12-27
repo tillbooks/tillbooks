@@ -28,6 +28,7 @@ import { SETTLEMENT_TOKEN_SERVICE } from '../core/secrets/pasteSession.js';
 import { hostSecretSources } from './secret-sources-host.js';
 import { noteConnectionUse } from '../core/egress/connections.js';
 import { nodeChildEnv } from './node-child-env.js';
+import { textPattern } from '../core/text/pattern.js';
 
 /** The Keychain service of TILL's own feed tokens (one name, shared with the engine's paste references). */
 export const SETTLEMENT_KEYCHAIN_SERVICE = SETTLEMENT_TOKEN_SERVICE;
@@ -148,7 +149,7 @@ export function blankToken(body: string, token: string): string {
     if (ch === '+') forms.add('%2[bB]');
     return `(?:${[...forms].join('|')})`;
   };
-  const pattern = new RegExp([...token].map(spellings).join('\\s*'), 'gi');
+  const pattern = textPattern([...token].map(spellings).join('\\s*'), 'gi');
   return body.replace(pattern, '[token]');
 }
 

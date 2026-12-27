@@ -18,12 +18,20 @@ through [call_tool](/mcp/tool-profiles).
 - A document for a merged contact is refused; one for an archived contact needs a reason, which the
   contact's timeline keeps.
 - An import reports the duplicates it found, with the candidates.
+- Templates for new customers hold terms, currency, language and segments (`contact_template_save`, also read from an
+  existing contact). `create_contact` with `templateId` copies the values; what you state wins, and a later change of
+  the template touches no contact. `contacts.default_template` (empty) names one that every new customer takes.
 
 ## Sales (first slices)
 
+- Payment days can count from the end of the month. `paymentTermsRule` on a contact, an order and the company profile is
+  `days` (from the document's date, as before), `month_end_days` (30 days from the end of the month) or `days_month_end`
+  (30 days, then to the end of that month). The due date, the printed terms and the QR code's billing information follow it.
 - An issued invoice keeps a frozen record of what it was issued with: debtor, creditor, the account it
   is paid into, the language. The Studio shows it beside today's data.
-- The PDF is stored at issue (`documents.archive_pdf`, on).
+- The PDF is stored at issue (`documents.archive_pdf`, on). A Gutschrift is frozen and stored the same way.
+- The billing information for the recipient's software stands in the QR code. `invoices.print_billing_info` (off)
+  also prints it beside the code.
 - An invoice without a payment part needs a reason (`invoices.issue_without_payment_part`).
 - A line with an input tax code on a sale is refused, and so is a period that crosses a VAT rate change
   unless `invoices.period_across_rate_change` says otherwise.

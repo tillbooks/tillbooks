@@ -315,6 +315,10 @@ export interface RefusalView {
   differenceMinor: number | null;
   differenceAccountHint: string | null;
   account: string | null;
+  /** The days of the openings that stand on those accounts (`openings`), oldest first, each once. */
+  openedOn: string[];
+  /** The last day of the business year before: where an opening with income and expenses belongs. */
+  lastDayBefore: string | null;
 }
 
 export function refusalViewOf(body: unknown): RefusalView | null {
@@ -333,5 +337,7 @@ export function refusalViewOf(body: unknown): RefusalView | null {
     differenceMinor: typeof r.differenceMinor === 'number' ? r.differenceMinor : null,
     differenceAccountHint: str(r.differenceAccountHint),
     account: accountField === '' ? null : accountField,
+    lastDayBefore: str(r.lastDayBefore),
+    openedOn: Array.isArray(r.openings) ? [...new Set(r.openings.map((o) => str(rec(o)?.date)).filter((d): d is string => d !== null))].sort() : [],
   };
 }

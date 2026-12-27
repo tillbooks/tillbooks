@@ -1,0 +1,7 @@
+{
+  "itemPreise": {
+    "unknown": "Unbekannter Kunde",
+    "hidden": "Kunde (kein Zugriff)",
+    "per": "je {unit}"
+  }
+}

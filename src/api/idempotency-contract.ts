@@ -11,7 +11,8 @@
  * the governed dispatch, so MCP still equals REST and an in-process `run` (a scheduler, a test) is untouched.
  * The refusal is written to the A35 trace through the same recorder the governed seam uses (critic,
  * 20.11.2026: the owner sees every agent attempt, refusals included). A token verb (`portal_quote_accept`)
- * is out of the population: the portal token, not the agent seat, is its caller.
+ * is out of the population: the portal token, not the agent seat, is its caller. So is a call with `preview: true` on
+ * a verb that declares it: it stores nothing, so there is nothing to repeat.
  */
 
 import type { ApiDeps, ActionDef, ActionInput } from './registry.js';
@@ -35,6 +36,11 @@ export function keyIsOptional(a: ActionDef): boolean {
     && !('token' in a.inputSchema.properties);
 }
 
+/** Whether this call only asks what the write would do: the verb declares `preview`, and `preview: true` stores nothing. */
+export function onlyPreviews(a: ActionDef, input: ActionInput): boolean {
+  return 'preview' in a.inputSchema.properties && input.preview === true;
+}
+
 /** The input schema's required list as an agent is told it: the optional key becomes required. */
 export function advertisedRequired(a: ActionDef): readonly string[] {
   return keyIsOptional(a) ? [...a.inputSchema.required, 'idempotencyKey'] : a.inputSchema.required;
@@ -46,7 +52,7 @@ export function advertisedRequired(a: ActionDef): readonly string[] {
  * directly; the doors call `missingKeyRefusal`.
  */
 export function agentKeyRefusal(ctx: WorkspaceContext, a: ActionDef, input: ActionInput): Result | undefined {
-  if (!keyIsOptional(a)) return undefined;
+  if (!keyIsOptional(a) || onlyPreviews(a, input)) return undefined;
   const key = input.idempotencyKey;
   if (typeof key === 'string' && key.trim().length > 0) return undefined;
   if (!isGovernedSeat(ctx.store, ctx.actor)) return undefined;
@@ -66,7 +72,7 @@ export function agentKeyRefusal(ctx: WorkspaceContext, a: ActionDef, input: Acti
 
 /** The rule for a pre-workspace write (`depsAction`), read in the call's workspace if it names one. */
 export function missingKeyRefusal(deps: ApiDeps, a: ActionDef, input: ActionInput): Result | undefined {
-  if (!keyIsOptional(a)) return undefined;
+  if (!keyIsOptional(a) || onlyPreviews(a, input)) return undefined;
   // While the adopted book cannot be opened the dispatch refuses every verb (D166 point 8): that stop speaks first.
   if (deps.adoptedBookUnavailable !== undefined) return undefined;
   if (!isGovernedSeat(deps.store, deps.actor)) return undefined;

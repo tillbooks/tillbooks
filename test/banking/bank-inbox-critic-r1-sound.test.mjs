@@ -20,11 +20,13 @@ import {
   applyQrMatch,
 } from '../../dist/core/banking/index.js';
 import { buildVatLines } from '../../dist/core/vat/applyVat.js';
-import { computeVatReturn } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { postEntry, softCloseMonth } from '../../dist/core/ledger/index.js';
 import { settledMinor } from '../../dist/core/payments/payment.js';
 import { buildQrrReference } from '../../dist/core/payments/reference.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { makeContext } from '../../dist/core/context.js';
 import { setup as vatSetup } from '../vat/support.mjs';
 import { seedRate } from '../payments/support.mjs';

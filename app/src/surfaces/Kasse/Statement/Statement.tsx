@@ -15,7 +15,7 @@ import { isErr } from '../../../lib/client';
 import { useWorkspaceId } from '../../../app/workspace';
 import { CAP, useCapabilities } from '../../../lib/capabilities';
 import { DataTable, type DataTableGroup } from '../../../components/DataTable';
-import { EmptyState } from '../../../components/states/EmptyState';
+import { EmptyState, ErrorBanner } from '../../../components/states';
 import { IconButton } from '../../../components/IconButton';
 import { ClockGlyph, StatusPendingGlyph, VOCABULARY, WarnTriangleGlyph } from '../../../components/icons';
 import { Status } from '../../../components/Status';
@@ -211,23 +211,22 @@ export function Statement({
       />
       {entryOpen ? <EntryForm ref={amountRef} registerId={cash.registerId} currency={currency} reasons={cash.reasons} onBooked={cash.reload} /> : null}
       {cash.error !== null ? (
-        <p className="kasse-notice kasse-notice--error" role="alert">
-          {t('kasse.book.error.generic', { code: cash.error })}
-        </p>
-      ) : null}
-      <DataTable<CashBookRowDto>
-        columns={bookColumns(t, currency, withReason, counter)}
-        groups={groups}
-        rowKey={(r) => r.entryId}
-        caption={t('kasse.statement.caption')}
-        loading={book === null && cash.error === null}
-        emptyState={empty}
-        rowClassName={(r) => (r.balanceMinor < 0 ? 'kasse-row--neg' : undefined)}
-        expand={{
-          label: (r) => r.belegNumber ?? formatDate(r.date),
-          render: (r) => <EntryDetail row={r} currency={currency} cashAccount={cashAccount} accountNames={cash.accountNames} reasons={cash.reasons} reversed={reversedIds.has(r.entryId)} onChanged={cash.reload} />,
-        }}
-      />
+        <ErrorBanner context="read" error={cash.error} onRetry={cash.reload} />
+      ) : (
+        <DataTable<CashBookRowDto>
+          columns={bookColumns(t, currency, withReason, counter)}
+          groups={groups}
+          rowKey={(r) => r.entryId}
+          caption={t('kasse.statement.caption')}
+          loading={book === null}
+          emptyState={empty}
+          rowClassName={(r) => (r.balanceMinor < 0 ? 'kasse-row--neg' : undefined)}
+          expand={{
+            label: (r) => r.belegNumber ?? formatDate(r.date),
+            render: (r) => <EntryDetail row={r} currency={currency} cashAccount={cashAccount} accountNames={cash.accountNames} reasons={cash.reasons} reversed={reversedIds.has(r.entryId)} onChanged={cash.reload} />,
+          }}
+        />
+      )}
     </div>
   );
 }

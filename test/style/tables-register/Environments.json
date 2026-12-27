@@ -1,0 +1,16 @@
+{
+  "surfaces/Environments/Environments.tsx#Environments:datatable:1": {
+    "what": "the fixed environments",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "one to four fixed rows, from Produktion down"
+  },
+  "surfaces/Environments/Environments.tsx#Environments:datatable:2": {
+    "what": "own environments",
+    "role": "main",
+    "todo": "move",
+    "loads": "all",
+    "why": "env_list"
+  }
+}

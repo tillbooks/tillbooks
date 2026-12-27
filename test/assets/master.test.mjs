@@ -191,6 +191,17 @@ test('descriptive fields update freely while the asset is draft', () => {
   assert.equal(u.asset.serialNumber, 'SN-42');
 });
 
+test('assets-3: what the units are counted in is kept, corrected and cleared; it is descriptive', () => {
+  const { ctx, category } = setup();
+  const a = createAsset(ctx, validAsset(category().id, { unitName: ' m² ' }));
+  assert.equal(a.asset.unitName, 'm²');
+  ctx.store.db.prepare("UPDATE asset SET status = 'active' WHERE id = ?").run(a.asset.id);
+  const patch = (unitName, k) => updateAsset(ctx, { assetId: a.asset.id, patch: { unitName }, idempotencyKey: k });
+  assert.equal(patch('Stunden', 'un1').asset.unitName, 'Stunden', 'an asset in use takes it too');
+  assert.equal(patch('', 'un2').asset.unitName, null);
+  assert.equal(patch(7, 'un3').error, 'invalid_input');
+});
+
 test('financial fields may be corrected while still draft (no event yet)', () => {
   const { ctx, category } = setup();
   const cat = category();

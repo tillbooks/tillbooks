@@ -93,6 +93,7 @@ function boot(studioKey: string) {
       };
       const { systemClock } = (await import(DIST('core/clock.js'))) as { systemClock: unknown };
       const { systemIdGen } = (await import(DIST('core/ids.js'))) as { systemIdGen: unknown };
+      const { hostOrigin } = (await import(DIST('core/origin.js'))) as { hostOrigin: () => unknown };
       const { ensureDbPath } = (await import(DIST('api/db-path.js'))) as {
         ensureDbPath: () => string;
       };
@@ -130,6 +131,8 @@ function boot(studioKey: string) {
         clock: systemClock,
         ids: systemIdGen,
         actor: 'agent',
+        // G24 K6b: the host's base deps, admitted by no gated verb; the router mints each request's seat.
+        origin: hostOrigin(),
         diagnostics: makeDiagnosticsPort(),
       };
       // Closing the store checkpoints the write-ahead log. Without it, every `npm run dev` session

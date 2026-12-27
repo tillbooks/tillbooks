@@ -2,7 +2,8 @@
  * D00 S5a (US-D00.23 without the reprice): `items_bulk_update`, one audited act over a selection of items, with a
  * dry run, a mandatory digest, and a way back. The S5 decided block (spec D00) is the law; in short:
  *
- *   - A CLOSED FIELD LIST: `defaultTaxCode` (the sales code), `revenueAccountId`, `categoryId`. Any other key under
+ *   - A CLOSED FIELD LIST: `defaultTaxCode` (the sales code), `revenueAccountId`, `categoryId`, and what a purchase line
+ *     starts with (US-D00.14a): `expenseAccountId`, `purchaseTaxCode`. Any other key under
  *     `set` is refused `field_not_bulk`: no price, currency, cost, kind, `trackStock` or unit. Bulk archive is the
  *     separate act `archive: true` on the same selection. Bulk delete is never this verb (a loop of `delete_item`).
  *   - EVERY CHECK OF A SINGLE WRITE: the introduced sales code fits a sale and is active, the revenue account is an
@@ -35,14 +36,19 @@ import { getSetting } from '../settings/settings.js';
 import { isGovernedSeat } from '../access/capability.js';
 import { catalogWriterRefusal } from './catalogGuard.js';
 import { salesCodeProblem, accountArchived } from './itemSalesCode.js';
+import { itemAccountRefusal, itemCodeRefusal } from '../purchase/purchaseAccounts.js';
 import { updateItem, itemPatchProblem } from './item.js';
+import { guardItemPrices } from './priceGuard.js';
 import type { ItemPatch } from './item.js';
+import { itemStatement, joinItemAct } from './itemHistoryLedger.js';
 
 /** The fields a bulk set may change, and the column each one writes. */
 export const BULK_FIELDS = {
   defaultTaxCode: 'default_tax_code',
   revenueAccountId: 'revenue_account_id',
   categoryId: 'category_id',
+  expenseAccountId: 'expense_account_id',
+  purchaseTaxCode: 'purchase_tax_code',
 } as const;
 export type BulkField = keyof typeof BULK_FIELDS;
 
@@ -170,6 +176,9 @@ function fieldProblem(ctx: WorkspaceContext, field: BulkField, value: ColumnValu
     if (accountArchived(ctx, value)) return 'account_archived';
     return null;
   }
+  // US-D00.14a: judged for an item without stock here; `planSet` judges the stock items of the selection one by one.
+  if (field === 'expenseAccountId') return itemAccountRefusal(ctx, value, false)?.error ?? null;
+  if (field === 'purchaseTaxCode') return itemCodeRefusal(ctx, value);
   const cat = ctx.store.db.prepare('SELECT 1 AS p FROM item_category WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, value);
   return cat === undefined ? 'category_not_found' : null;
 }
@@ -196,6 +205,8 @@ const REVERT_PATCH: Record<string, (v: ColumnValue) => [keyof ItemPatch, unknown
   currency: (v) => ['currency', v],
   default_tax_code: (v) => ['defaultTaxCode', v],
   revenue_account_id: (v) => ['revenueAccountId', v],
+  expense_account_id: (v) => ['expenseAccountId', v],
+  purchase_tax_code: (v) => ['purchaseTaxCode', v],
   unit: (v) => ['unit', v],
   item_sku: (v) => ['sku', v],
   kind: (v) => ['kind', v],
@@ -206,7 +217,16 @@ const REVERT_PATCH: Record<string, (v: ColumnValue) => [keyof ItemPatch, unknown
   description: (v) => ['description', v],
   note: (v) => ['note', v],
   status: (v) => ['status', v],
+  // D00 G3: the stock type follows track_stock (R2, one trigger writer), so its before value is consistent with the
+  // track_stock one; a row recorded before G3 holds null, which restores nothing (the trigger derives it).
+  stock_type: (v) => ['stockType', v ?? undefined],
+  is_sold: (v) => ['isSold', v === 1],
+  is_purchased: (v) => ['isPurchased', v === 1],
+  sale_block: (v) => ['saleBlock', v],
 };
+
+/** The exact cost learned from an order (D02 7b), a pair beside `cost_price_minor` that no patch carries. */
+const EXACT_COST = ['cost_exact_minor', 'cost_exact_milli'] as const;
 
 /** Split recorded values into the `update_item` patch, the archived flag, and the first column no patch carries. */
 function revertPatchOf(values: Record<string, ColumnValue>): { patch: ItemPatch; archived: ColumnValue | undefined; unknown: string | null } {
@@ -218,6 +238,7 @@ function revertPatchOf(values: Record<string, ColumnValue>): { patch: ItemPatch;
       archived = value;
       continue;
     }
+    if ((EXACT_COST as readonly string[]).includes(col)) continue;
     const map = REVERT_PATCH[col];
     if (map === undefined) {
       unknown ??= col;
@@ -247,8 +268,12 @@ function applyRevert(ctx: WorkspaceContext, changes: readonly ItemChange[]): voi
       const done = updateItem(ctx, { itemId: c.itemId, patch });
       if (!done.ok) throw new RevertRefused(c.itemId, done.error);
     }
+    // The pair goes with the cost it belongs to: the patch cleared it, the way back brings both.
+    for (const col of EXACT_COST) {
+      if (c.after[col] !== undefined) ctx.store.db.prepare(`UPDATE item SET ${col} = ? WHERE workspace_id = ? AND id = ?`).run(c.after[col], ctx.workspaceId, c.itemId);
+    }
     if (archived !== undefined) {
-      ctx.store.db.prepare('UPDATE item SET archived = ? WHERE workspace_id = ? AND id = ?').run(archived, ctx.workspaceId, c.itemId);
+      itemStatement(ctx.store.db, 'UPDATE item SET archived = ? WHERE workspace_id = ? AND id = ?').run(archived, ctx.workspaceId, c.itemId);
     }
   }
 }
@@ -335,7 +360,7 @@ export function itemsBulkUpdate(ctx: WorkspaceContext, input: ItemsBulkUpdateInp
   if (typeof input.digest !== 'string' || input.digest.length === 0) return err('invalid_input', { field: 'digest', reason: 'digest_required' });
 
   const commit = (): Result<ItemsBulkUpdateOk> =>
-    ctx.store.tx(() => {
+    joinItemAct(ctx, 'items_bulk_update', () => ctx.store.tx(() => {
       const planned = plan();
       if (!planned.ok) return planned;
       if (planned.digest !== input.digest) return err('stale_selection', { reason: 'the selected items changed after the dry run' });
@@ -343,8 +368,13 @@ export function itemsBulkUpdate(ctx: WorkspaceContext, input: ItemsBulkUpdateInp
       if (p.kind === 'revert' && p.refused.length > 0 && input.confirmPartial !== true) {
         return err('revert_partial_needs_confirm', { refused: p.refused });
       }
-      if (p.kind === 'revert') applyRevert(ctx, p.changes);
-      else applyChanges(ctx, p.changes);
+      // Security review 20.12.2026: under items.price.approval the outcome check holds the act's items.
+      const applied = guardItemPrices(ctx, { itemIds: p.changes.map((c) => c.itemId) }, () => {
+        if (p.kind === 'revert') applyRevert(ctx, p.changes);
+        else applyChanges(ctx, p.changes);
+        return ok({});
+      });
+      if (!applied.ok) return applied as Result<ItemsBulkUpdateOk>;
       const actId = recordItemBulkAct(ctx, {
         kind: p.kind,
         digest: p.digest,
@@ -354,7 +384,7 @@ export function itemsBulkUpdate(ctx: WorkspaceContext, input: ItemsBulkUpdateInp
         partial: p.kind === 'revert' && p.refused.length > 0,
       });
       return ok({ ...p, dryRun: false, actId });
-    });
+    }));
   const run = (): Result<ItemsBulkUpdateOk> => {
     try {
       return commit();
@@ -375,8 +405,7 @@ function applyChanges(ctx: WorkspaceContext, changes: readonly ItemChange[]): vo
   for (const c of changes) {
     const cols = Object.keys(c.after);
     if (cols.length === 0) continue;
-    ctx.store.db
-      .prepare(`UPDATE item SET ${cols.map((col) => `${col} = ?`).join(', ')} WHERE workspace_id = ? AND id = ?`)
+    itemStatement(ctx.store.db, `UPDATE item SET ${cols.map((col) => `${col} = ?`).join(', ')} WHERE workspace_id = ? AND id = ?`)
       .run(...cols.map((col) => c.after[col] ?? null), ctx.workspaceId, c.itemId);
   }
 }
@@ -412,6 +441,13 @@ function planSet(ctx: WorkspaceContext, input: ItemsBulkUpdateInput): Result<Ite
       target[BULK_FIELDS[field as BulkField]] = value as ColumnValue;
       if (field === 'defaultTaxCode') newCode = value as string | null;
     }
+  }
+
+  // US-D00.14a: an account the stock valuation posts to never becomes the expense account of a stock item.
+  const account = target.expense_account_id;
+  if (typeof account === 'string' && itemAccountRefusal(ctx, account, true) !== null) {
+    const stocked = rows.filter((r) => r.track_stock === 1 && r.expense_account_id !== account).map((r) => r.id);
+    if (stocked.length > 0) return err('purchase_account_is_inventory', { field: 'expenseAccountId', value: account, itemIds: stocked });
   }
 
   const changes: ItemChange[] = [];

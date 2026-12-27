@@ -28,24 +28,27 @@
  * snooze form stay inline as queue quick-actions, where the work finishes. No `Provenance`/`ConsequenceLine`: a task has no engine consequence sentence and no
  * provenance line to show here.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatDate } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
+import { DateField } from '../../components/DateField';
+import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton } from '../../components/states';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { Field } from '../../components/Field';
-import { IconButton } from '../../components/IconButton';
 import { Status, type StatusKind } from '../../components/Status';
-import { useSeatNames } from '../../app/useSeatNames';
 import { Select } from '../../components/Select';
 import { ActionFeedback } from '../../components/ActionFeedback';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
+import { RecurrenceField } from './RecurrenceField';
+import { draftOf, samePerson, taskErrorText, taskPatch, toInstant, useTaskPeople, type TaskDraft } from './taskFields';
 import './Tasks.css';
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
@@ -108,37 +111,23 @@ function parseViews(body: unknown): SavedView[] {
     .filter((v) => v.id !== '');
 }
 
-/** A datetime-local value to a sortable ISO instant; empty stays absent. */
-function toInstant(value: string): string | undefined {
-  if (value === '') return undefined;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString();
-}
-
 /** K-22: the task state as the shared Status, a drawn glyph plus the word, never a dingbat. */
 const STATUS_KIND: Record<string, StatusKind> = { open: 'neutral', doing: 'pending', done: 'success', cancelled: 'inactive' };
 
 const BUCKETS = ['overdue', 'today', 'upcoming', 'done'] as const;
 
-interface Draft {
-  title: string;
-  assigneeUserId: string;
-  dueAt: string;
-  reminderAt: string;
-  recurrenceRule: string;
-}
-
-const EMPTY_DRAFT: Draft = { title: '', assigneeUserId: '', dueAt: '', reminderAt: '', recurrenceRule: '' };
+const EMPTY_DRAFT: TaskDraft = { title: '', assigneeUserId: '', dueAt: '', reminderAt: '', recurrenceRule: '' };
 
 /** The editor drawer is either creating a new task or editing one by id; closed is `null`. */
-type Editor = { mode: 'create' } | { mode: 'edit'; taskId: string; title: string };
+type Editor = { mode: 'create' } | { mode: 'edit'; taskId: string; title: string; before: TaskDraft };
 
 export function Tasks() {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { can, whoami } = useCapabilities();
-  const seatName = useSeatNames();
+  const people = useTaskPeople(workspaceId, whoami?.actor);
+  const [params, setParams] = usePageParams();
 
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [views, setViews] = useState<SavedView[]>([]);
@@ -149,11 +138,16 @@ export function Tasks() {
   const [writeError, setWriteError] = useState<Err | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  // The new task and the edit of a stored one hold their own fields: only the new one is kept.
+  const kept = useKeptForm(workspaceId, 'tasks.new', { onAct: () => setWriteError(null) });
+  const [newDraft, setNewDraft] = useKept<TaskDraft>(kept, 'draft', EMPTY_DRAFT);
+  const [editDraft, setEditDraft] = useState<TaskDraft>(EMPTY_DRAFT);
   const [snoozingId, setSnoozingId] = useState<string | null>(null);
   const [snoozeUntil, setSnoozeUntil] = useState('');
 
   const canWrite = can(CAP.tasksWrite);
+  /** The seat a new task is for until the person picks somebody else. */
+  const me = whoami?.actor ?? 'studio';
 
   const load = useCallback(async () => {
     if (workspaceId === null) {
@@ -205,53 +199,78 @@ export function Tasks() {
     [client, workspaceId, load],
   );
 
-  /** Open the drawer to create a fresh task (clears any stale field values and write error). */
+  /** Open the drawer for a new task, with what was typed before. */
   const openCreate = useCallback(() => {
     setWriteError(null);
-    setDraft(EMPTY_DRAFT);
     setEditor({ mode: 'create' });
   }, []);
 
   /** Open the drawer to edit a task, seeding the form from the row. */
   const openEdit = useCallback((task: TaskItem) => {
     setWriteError(null);
-    setDraft({
-      title: task.title,
-      assigneeUserId: task.assigneeUserId,
-      dueAt: task.dueAt?.slice(0, 10) ?? '',
-      reminderAt: '',
-      recurrenceRule: task.recurrenceRule ?? '',
-    });
-    setEditor({ mode: 'edit', taskId: task.id, title: task.title });
+    const before = draftOf(task);
+    setEditDraft(before);
+    setEditor({ mode: 'edit', taskId: task.id, title: task.title, before });
   }, []);
 
   const closeEditor = useCallback(() => setEditor(null), []);
 
+  /**
+   * `?focus=<taskId>` (a line of Pendenzen, a search hit, the Übersicht card) opens THAT task: its row comes into view,
+   * marked, with the editor over it where this person may edit it. The link is used up once it has been followed, so a
+   * reload shows the queue and the same link opens the task again. A task the list in hand does not hold (a view leaves
+   * it out, or it is newer than the list) is looked for once in the whole queue before the page calls it gone.
+   */
+  const focusId = params.get('focus');
+  const [markedId, setMarkedId] = useState<string | null>(null);
+  const markedRow = useRef<HTMLLIElement | null>(null);
+  useEffect(() => {
+    if (focusId === null || workspaceId === null || loading || failed) return;
+    const show = (task: TaskItem) => {
+      setMarkedId(task.id);
+      if (task.status === 'open' || task.status === 'doing') openEdit(task);
+    };
+    const task = tasks.find((row) => row.id === focusId);
+    if (task !== undefined) show(task);
+    else {
+      void client.call('tasks_list', { workspaceId }).then(({ body }) => {
+        if (isErr(body)) return setWriteError(body);
+        const all = parseTasks(body) ?? [];
+        const found = all.find((row) => row.id === focusId);
+        if (found === undefined) return setNotice(t('tasks.gone'));
+        setTasks(all);
+        setViewId('');
+        return show(found);
+      });
+    }
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('focus');
+      return next;
+    }, { replace: true });
+  }, [focusId, workspaceId, loading, failed, tasks, client, t, openEdit, setParams]);
+  useEffect(() => {
+    if (markedId !== null) markedRow.current?.scrollIntoView?.({ block: 'center' });
+  }, [markedId]);
+
   const create = useCallback(async () => {
     const body = await write('tasks_create', {
-      title: draft.title,
-      assigneeUserId: draft.assigneeUserId === '' ? (whoami?.actor ?? 'studio') : draft.assigneeUserId,
-      ...(draft.dueAt === '' ? {} : { dueAt: draft.dueAt }),
-      ...(toInstant(draft.reminderAt) === undefined ? {} : { reminderAt: toInstant(draft.reminderAt) }),
-      ...(draft.recurrenceRule === '' ? {} : { recurrenceRule: draft.recurrenceRule.trim() }),
-      idempotencyKey: newKey(),
+      idempotencyKey: kept.key(),
+      title: newDraft.title,
+      assigneeUserId: newDraft.assigneeUserId === '' ? me : newDraft.assigneeUserId,
+      ...(newDraft.dueAt === '' ? {} : { dueAt: newDraft.dueAt }),
+      ...(toInstant(newDraft.reminderAt) === undefined ? {} : { reminderAt: toInstant(newDraft.reminderAt) }),
+      ...(newDraft.recurrenceRule === '' ? {} : { recurrenceRule: newDraft.recurrenceRule }),
     });
-    if (body !== null) {
-      setEditor(null);
-      setDraft(EMPTY_DRAFT);
-    }
-  }, [write, draft, whoami]);
+    if (body !== null) setEditor(null);
+  }, [write, newDraft, me, kept]);
 
   const saveEdit = useCallback(
-    async (taskId: string) => {
-      const patch: Record<string, unknown> = { title: draft.title };
-      if (draft.assigneeUserId !== '') patch.assigneeUserId = draft.assigneeUserId;
-      patch.dueAt = draft.dueAt === '' ? null : draft.dueAt;
-      patch.reminderAt = toInstant(draft.reminderAt) ?? null;
-      const body = await write('tasks_update', { taskId, patch, idempotencyKey: newKey() });
-      if (body !== null) setEditor(null);
+    async (taskId: string, before: TaskDraft) => {
+      const patch = taskPatch(before, editDraft);
+      if (Object.keys(patch).length === 0 || (await write('tasks_update', { taskId, patch, idempotencyKey: newKey() })) !== null) setEditor(null);
     },
-    [write, draft],
+    [write, editDraft],
   );
 
   const complete = useCallback(
@@ -281,17 +300,12 @@ export function Tasks() {
     [write, snoozeUntil],
   );
 
-  const errorMessage = (error: Err): string => {
-    const known = ['reminder_in_past', 'reminder_after_due', 'snooze_in_past', 'recurrence_invalid', 'task_not_open', 'invalid_status_transition'];
-    return refusalText(t, error, { own: 'tasks.error', known, keys: { permission_denied: 'tasks.error.permissionDenied.write' } });
-  };
-
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('tasks.error.permissionDenied.read')} />;
 
-  const editorFields = (value: Draft, onChange: (next: Draft) => void, idPrefix: string) => (
+  const editorFields = (value: TaskDraft, onChange: (next: TaskDraft) => void, idPrefix: string) => (
     <div className="form-stack">
-      <Field label={t('tasks.field.title')}>
+      <Field label={t('tasks.field.title')} size="full">
         <input
           className="field"
           id={`${idPrefix}-title`}
@@ -301,19 +315,17 @@ export function Tasks() {
           required
         />
       </Field>
-      <Field label={t('tasks.field.assignee')}>
-        <input
-          className="field"
+      <Field label={t('tasks.field.assignee')} {...(people.denied ? { info: t('tasks.assignee.needsRight', { right: t('capability.read_members') }) } : {})}>
+        <Select
           id={`${idPrefix}-assignee`}
-          type="text"
-          value={value.assigneeUserId}
-          placeholder={whoami?.actor ?? ''}
-          onChange={(e) => onChange({ ...value, assigneeUserId: e.target.value })}
+          value={value.assigneeUserId === '' ? me : value.assigneeUserId}
+          onChange={(assigneeUserId) => onChange({ ...value, assigneeUserId })}
+          options={people.options(value.assigneeUserId === '' ? me : value.assigneeUserId, me)}
         />
       </Field>
       <div className="form-line">
         <Field label={t('tasks.field.due')} size="date">
-          <input className="field" id={`${idPrefix}-due`} type="date" value={value.dueAt} onChange={(e) => onChange({ ...value, dueAt: e.target.value })} />
+          <DateField draft id={`${idPrefix}-due`} value={value.dueAt || null} onChange={(iso) => onChange({ ...value, dueAt: iso ?? '' })} />
         </Field>
         <Field label={t('tasks.field.reminder')} size="name">
           <input
@@ -325,6 +337,7 @@ export function Tasks() {
           />
         </Field>
       </div>
+      <RecurrenceField id={`${idPrefix}-recurrence`} value={value.recurrenceRule} onChange={(recurrenceRule) => onChange({ ...value, recurrenceRule })} />
     </div>
   );
 
@@ -336,17 +349,21 @@ export function Tasks() {
           {t(`tasks.bucket.${bucket}`)}
           <span className="tasks-count">{rows.length}</span>
           {rows.length === 0 && (
-            // K-33: each bucket says what is not there, behind an (i) rather than as a sentence per bucket.
-            <IconButton icon="info" small context={t(`tasks.section.empty.${bucket}`)} />
+            // The count says it to the eye (no (i) on a page, round 2412-3); a reader hears the words.
+            <span className="visually-hidden">{t(`tasks.section.empty.${bucket}`)}</span>
           )}
         </h2>
         {rows.length === 0 ? null : (
           <ul className="tasks-rows">
             {rows.map((task) => {
               const live = task.status === 'open' || task.status === 'doing';
-              const mayComplete = canWrite || whoami === null || whoami.actor === task.assigneeUserId;
+              const mayComplete = canWrite || whoami === null || samePerson(whoami.actor, task.assigneeUserId);
               return (
-                <li key={task.id} className="tasks-row">
+                <li
+                  key={task.id}
+                  className={task.id === markedId ? 'tasks-row tasks-row--marked' : 'tasks-row'}
+                  {...(task.id === markedId ? { ref: markedRow, 'aria-current': true as const } : {})}
+                >
                   <div className="tasks-row-main">
                     <Status
                       kind={STATUS_KIND[task.status] ?? 'neutral'}
@@ -377,7 +394,7 @@ export function Tasks() {
                         </span>
                       )}
                       {/* K-38: the seat by name, never the raw user id. */}
-                      <span>{t('tasks.field.assignee')}: {seatName(task.assigneeUserId).label}</span>
+                      <span>{t('tasks.field.assignee')}: {people.nameOf(task.assigneeUserId)}</span>
                     </span>
                   </div>
                   {live && (
@@ -434,10 +451,10 @@ export function Tasks() {
                         <input className="field" type="datetime-local" value={snoozeUntil} onChange={(e) => setSnoozeUntil(e.target.value)} required />
                       </Field>
                       <div className="form-actions tasks-editor-actions">
-                        <button type="submit" className="btn btn--primary btn--sm">
+                        <button type="submit" className="btn btn--secondary btn--sm">
                           {t('tasks.action.snooze')}
                         </button>
-                        <button type="button" className="btn btn--secondary btn--sm" onClick={() => setSnoozingId(null)}>
+                        <button type="button" className="btn btn--ghost btn--sm" onClick={() => setSnoozingId(null)}>
                           {t('tasks.editor.discard')}
                         </button>
                       </div>
@@ -495,7 +512,7 @@ export function Tasks() {
       )}
       {/* The write error rides the surface for the inline quick-actions (complete, snooze, cancel);
           while the editor drawer is open it shows INSIDE the drawer instead, above the fields. */}
-      {writeError !== null && editor === null && <ErrorBanner message={errorMessage(writeError)} />}
+      {writeError !== null && editor === null && <ErrorBanner message={taskErrorText(t, writeError)} />}
       {failed && <ErrorBanner context="read" message={t('tasks.error.transport')} onRetry={() => void load()} />}
 
       {loading ? (
@@ -516,17 +533,19 @@ export function Tasks() {
           onClose={closeEditor}
           title={editor.mode === 'create' ? t('tasks.editor.createTitle') : t('tasks.editor.label', { title: editor.title })}
           closeLabel={t('tasks.editor.close')}
+          {...(editor.mode === 'create' ? { kept } : {})}
           footer={
             <>
-              <button type="button" className="btn btn--secondary" onClick={closeEditor}>
+              {/* D257: brass is for what posts or issues; a task books nothing, so its save is edged ink. */}
+              <button type="button" className="btn btn--ghost" onClick={() => { if (editor.mode === 'create') kept.discard(); closeEditor(); }}>
                 {t('tasks.editor.discard')}
               </button>
               <button
                 type="button"
-                className="btn btn--primary"
+                className="btn btn--secondary"
                 onClick={() => {
                   if (editor.mode === 'create') void create();
-                  else void saveEdit(editor.taskId);
+                  else void saveEdit(editor.taskId, editor.before);
                 }}
               >
                 {t('tasks.editor.save')}
@@ -534,19 +553,8 @@ export function Tasks() {
             </>
           }
         >
-          {writeError !== null && <ErrorBanner message={errorMessage(writeError)} />}
-          {editorFields(draft, setDraft, editor.mode === 'create' ? 'create' : `edit-${editor.taskId}`)}
-          {editor.mode === 'create' && (
-            <Field label={t('tasks.field.recurrence')} size="short" className="tasks-recurrence">
-              <input
-                className="field"
-                type="text"
-                value={draft.recurrenceRule}
-                placeholder="FREQ=MONTHLY"
-                onChange={(e) => setDraft({ ...draft, recurrenceRule: e.target.value })}
-              />
-            </Field>
-          )}
+          {writeError !== null && <ErrorBanner message={taskErrorText(t, writeError)} />}
+          {editor.mode === 'create' ? editorFields(newDraft, setNewDraft, 'create') : editorFields(editDraft, setEditDraft, `edit-${editor.taskId}`)}
         </DetailDrawer>
       )}
     </section>

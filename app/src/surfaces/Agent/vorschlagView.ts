@@ -10,8 +10,13 @@
  * `rowFacts` turns one into the row's cells: subject, kind in words, date, signed amount, certainty, Beleg.
  * Nothing is guessed: an absent fact is an empty cell.
  */
+import { changeWords, newFieldWords, type FieldState } from '../Customization/fieldHistory';
+import { historyFieldLabel, historyValueWords, type HistoryValue } from '../Items/itemHistoryWords';
 import { formatDate, formatMoney, type Locale } from '../../i18n';
 import { bookDayOf } from '../../lib/bookDay';
+import { VAT_PERIOD_LABEL } from '../../lib/vatPeriodLabel';
+import { formatInstant } from '../../lib/instant';
+import { entryHref, itemHref } from '../../lib/addresses';
 import { LABELLED_VERBS, parseDrafted, type DraftedAction } from './model';
 import { accountsPhrase, payloadAmount, payloadTitle, periodLabel, type AccountNameMap } from './vorschlagDetails';
 
@@ -47,11 +52,53 @@ export interface SettingChange {
   currentLabel?: { en: string; 'de-CH': string };
 }
 
+/** D00 US-D00.25: a proposed put-back of one item field: whose, which, the value now and the value to come. */
+export interface ItemRestore {
+  itemName: string;
+  field: string;
+  current: HistoryValue;
+  value: HistoryValue;
+  currentLabel?: string;
+  valueLabel?: string;
+  currency?: string;
+  unit?: string;
+  alsoChanged: string[];
+}
+
+export interface TrackedStatus {
+  kind: 'lot' | 'serial';
+  current: string;
+  value: string;
+}
+
+/** G00: the own field a proposal makes, changes or brings back: as it is (null: not there yet) and as it would be. */
+export interface OwnFieldChange {
+  entityKind: string;
+  before: FieldState | null;
+  after: FieldState | null;
+  /** A new field the engine would refuse as things stand (both null): what was proposed, so the card still names it. */
+  proposed?: FieldState;
+}
+
+/** A backup the agent proposes to delete: which one, and what goes with it. */
+export interface BackupFact {
+  kind: string;
+  createdAt: string;
+  status: string;
+  restorable: boolean;
+  lastWayBack: boolean;
+}
+
 /** A listed Vorschlag with the facts this screen reads (all optional: an older engine sends none). */
 export interface VorschlagItem extends DraftedAction {
   lineFacts?: LineFacts | null;
   bankDetail?: BankDetail;
   setting?: SettingChange;
+  itemRestore?: ItemRestore;
+  /** A lot's or a serial number's status now and to come. */
+  trackedStatus?: TrackedStatus;
+  fieldChange?: OwnFieldChange;
+  backup?: BackupFact;
   batchable: boolean;
   /** The engine's evidence certainty on a pending `book_bank_line` row, else null. */
   certainty: Certainty | null;
@@ -177,6 +224,68 @@ function parseSetting(raw: unknown): SettingChange | undefined {
   };
 }
 
+function parseItemRestore(raw: unknown): ItemRestore | undefined {
+  const f = record(raw);
+  if (typeof f.itemName !== 'string' || typeof f.field !== 'string') return undefined;
+  return {
+    itemName: f.itemName,
+    field: f.field,
+    current: (f.current as HistoryValue | undefined) ?? null,
+    value: (f.value as HistoryValue | undefined) ?? null,
+    ...(typeof f.currentLabel === 'string' ? { currentLabel: f.currentLabel } : {}),
+    ...(typeof f.valueLabel === 'string' ? { valueLabel: f.valueLabel } : {}),
+    ...(typeof f.currency === 'string' ? { currency: f.currency } : {}),
+    ...(typeof f.unit === 'string' ? { unit: f.unit } : {}),
+    alsoChanged: Array.isArray(f.alsoChanged) ? f.alsoChanged.filter((x): x is string => typeof x === 'string') : [],
+  };
+}
+
+/** The value now or the value to come in words: the name behind an id, else the item page's own words. */
+export function itemRestoreWords(t: T, r: ItemRestore, which: 'current' | 'value'): string {
+  return (which === 'current' ? r.currentLabel : r.valueLabel) ?? historyValueWords(t, r.field, r[which], r);
+}
+
+function parseTrackedStatus(raw: unknown): TrackedStatus | undefined {
+  const f = record(raw);
+  if ((f.kind !== 'lot' && f.kind !== 'serial') || typeof f.current !== 'string' || typeof f.value !== 'string') return undefined;
+  return { kind: f.kind, current: f.current, value: f.value };
+}
+
+export function parseBackup(raw: unknown): BackupFact | undefined {
+  const f = record(raw);
+  if (typeof f.kind !== 'string' || typeof f.createdAt !== 'string' || typeof f.status !== 'string') return undefined;
+  return { kind: f.kind, createdAt: f.createdAt, status: f.status, restorable: f.restorable === true, lastWayBack: f.lastWayBack === true };
+}
+
+/** The status of a lot or a serial number in the words of its own page. */
+export function trackedStatusWords(t: T, kind: TrackedStatus['kind'], status: string): string {
+  const key = `lotSerial.${kind}Status.${status}`;
+  const word = t(key);
+  return word === key ? status : word;
+}
+
+function parseFieldChange(raw: unknown, payload: unknown): OwnFieldChange | undefined {
+  const f = record(raw);
+  if (typeof f.entityKind !== 'string') return undefined;
+  const state = (v: unknown): FieldState | null => (v === null || v === undefined ? null : (record(v) as FieldState));
+  const [before, after] = [state(f.before), state(f.after)];
+  if (before !== null || after !== null) return { entityKind: f.entityKind, before, after };
+  return { entityKind: f.entityKind, before, after, proposed: { labelI18n: record(record(payload).labelI18n) } as FieldState };
+}
+
+/** What the field is called now, or would be when it is new. */
+export function ownFieldName(locale: Locale, change: OwnFieldChange): string | null {
+  const names = (change.before ?? change.after ?? change.proposed)?.labelI18n ?? {};
+  return str(names[locale]) ?? str(names['de-CH']) ?? str(names['en']);
+}
+
+/** What the proposal does to the field, in the words of its own page; null when the engine would refuse it as things stand. */
+export function ownFieldWords(t: T, change: OwnFieldChange): string | null {
+  if (change.after === null) return null;
+  const said = change.before === null ? newFieldWords(change.after, t) : changeWords(change.before, change.after, t);
+  return said.length > 0 ? said.join(', ') : null;
+}
+
 function localised(raw: unknown): { en: string; 'de-CH': string } | undefined {
   const r = record(raw);
   return typeof r.en === 'string' && typeof r['de-CH'] === 'string' ? { en: r.en, 'de-CH': r['de-CH'] } : undefined;
@@ -200,11 +309,19 @@ export function itemOf(action: DraftedAction, raw: unknown): VorschlagItem {
   const lineFacts = parseLineFacts(r.lineFacts);
   const bankDetail = parseBankDetail(r.bankDetail);
   const setting = parseSetting(r.setting);
+  const itemRestore = parseItemRestore(r.itemRestore);
+  const trackedStatus = parseTrackedStatus(r.trackedStatus);
+  const fieldChange = parseFieldChange(r.fieldChange, r.payload);
+  const backup = parseBackup(r.backup);
   return {
     ...action,
     ...(lineFacts !== undefined ? { lineFacts } : {}),
     ...(bankDetail !== undefined ? { bankDetail } : {}),
     ...(setting !== undefined ? { setting } : {}),
+    ...(itemRestore !== undefined ? { itemRestore } : {}),
+    ...(trackedStatus !== undefined ? { trackedStatus } : {}),
+    ...(fieldChange !== undefined ? { fieldChange } : {}),
+    ...(backup !== undefined ? { backup } : {}),
     // Never a supplier IBAN change, whatever a row says (the judge): it is confirmed one by one.
     batchable: r.batchable === true && action.actionTool !== IBAN_CHANGE_VERB,
     certainty,
@@ -237,6 +354,12 @@ export function verbWords(t: T, verb: string): string {
   return LABELLED_VERBS.has(verb) ? t(`agent.verb.${verb}`) : verb.replace(/_/g, ' ');
 }
 
+/** The act of one Vorschlag in words. The two answers about a payout are opposites, so the words say which one is proposed. */
+export function actWords(t: T, item: Pick<VorschlagItem, 'actionTool' | 'payload'>): string {
+  if (item.actionTool === 'answer_bank_line_payout') return t(item.payload.answer === 'ask' ? 'agent.vq.payoutAsk' : 'agent.vq.payoutNone');
+  return verbWords(t, item.actionTool);
+}
+
 /** The enum values of the settings the agent proposes most, said in words (`agent.vq.settingValue.*`). */
 const SETTING_VALUE_WORDS: ReadonlySet<string> = new Set([
   'suggest', 'book', 'bulk', 'off', 'on', 'tick', 'single', 'all_with_confirm', 'engine', 'refuse', 'warn', 'reverse', 'keep', 'guthaben', 'anzahlung', 'ask', 'auto',
@@ -264,14 +387,14 @@ export function typographicQuotes(locale: Locale, text: string): string {
 
 /** The last day of a period ("2026-Q1" -> "2026-03-31", "2026-H2" -> "2026-12-31", "2026-03" -> "2026-03-31"). */
 export function periodEnd(period: string): string | null {
-  const q = /^(\d{4})-(Q[1-4]|H[12])$/.exec(period);
+  const q = VAT_PERIOD_LABEL.exec(period);
   const m = /^(\d{4})-(\d{2})$/.exec(period);
   let year: number;
   let month: number;
   if (q !== null) {
     year = Number(q[1]);
     const part = q[2] as string;
-    month = part === 'H1' ? 6 : part === 'H2' ? 12 : Number(part.slice(1)) * 3;
+    month = part === 'H1' ? 6 : part === 'H2' || part === 'Y' ? 12 : Number(part.slice(1)) * (part.startsWith('M') ? 1 : 3);
   } else if (m !== null) {
     year = Number(m[1]);
     month = Number(m[2]);
@@ -308,8 +431,12 @@ export function businessDate(item: Pick<VorschlagItem, 'lineFacts' | 'payload'>)
  */
 export function recordRouteOf(item: Pick<VorschlagItem, 'payload' | 'actionTool'>): string | null {
   const p = item.payload;
+  // Its entryId is an entry of the item history, never one of the journal.
+  if (item.actionTool === 'item_history_restore') return typeof p.itemId === 'string' ? itemHref(p.itemId) : null;
+  if (item.actionTool === 'define_field' || item.actionTool === 'update_field' || item.actionTool === 'restore_field') return '/customization';
+  if (typeof p.lotId === 'string' || typeof p.serialId === 'string') return '/lot-serial-tracking';
   if (typeof p.bankTxnId === 'string' && p.bankTxnId !== '') return `/bank?line=${encodeURIComponent(p.bankTxnId)}`;
-  if (typeof p.entryId === 'string' && p.entryId !== '') return `/journal?entryId=${encodeURIComponent(p.entryId)}`;
+  if (typeof p.entryId === 'string' && p.entryId !== '') return entryHref(p.entryId);
   if (typeof p.vendorId === 'string' && p.vendorId !== '') return `/bills?vendor=${encodeURIComponent(p.vendorId)}`;
   return null;
 }
@@ -345,6 +472,10 @@ export function subjectOf(t: T, locale: Locale, item: VorschlagItem): string {
   if (thing !== null) return thing.text;
   if (line !== null && line.text !== null) return line.text;
   if (item.bankDetail !== undefined) return item.bankDetail.contactName ?? item.payloadLabels?.vendorId ?? t('agent.vq.ibanUnknownSupplier');
+  if (item.itemRestore !== undefined) return item.itemRestore.itemName;
+  const ownField = item.fieldChange === undefined ? null : ownFieldName(locale, item.fieldChange);
+  if (ownField !== null) return ownField;
+  if (item.backup !== undefined) return `${t(`data.kind.${item.backup.kind}`)} ${formatInstant(item.backup.createdAt)}`;
   if (item.setting !== undefined) {
     const label = typographicQuotes(locale, item.setting.label?.[locale === 'en' ? 'en' : 'de-CH'] ?? item.setting.key);
     const value = settingChangeWords(t, locale, item.setting, 'value');
@@ -354,15 +485,15 @@ export function subjectOf(t: T, locale: Locale, item: VorschlagItem): string {
   }
   const f = item.figures ?? null;
   if (f !== null && f.counterparty !== null) return f.counterparty;
-  // The contact the act is about, as the engine named it (a supplier's bill, a customer's payment).
+  // What the act is about, as the engine named it: a supplier's bill, a customer's payment, a lot or a piece of an item.
   const labels = item.payloadLabels ?? {};
-  for (const key of ['vendorId', 'contactId', 'customerId', 'debtorId']) {
+  for (const key of ['vendorId', 'contactId', 'customerId', 'debtorId', 'lotId', 'serialId']) {
     const name = labels[key];
     if (typeof name === 'string' && name !== '') return name;
   }
   // A filing or a report is about a period: "2026-Q1 (Jan. bis März)", the act in words beside it.
   if (typeof item.payload.period === 'string' && item.payload.period !== '') return periodLabel(t, locale, item.payload.period);
-  return verbWords(t, item.actionTool);
+  return actWords(t, item);
 }
 
 /**
@@ -374,13 +505,23 @@ export function kindOf(t: T, item: VorschlagItem, accounts?: AccountNameMap, sub
   if (item.bankDetail !== undefined) {
     return t('agent.vq.ibanRow', { old: oldIbanText(t, item.bankDetail), new: item.bankDetail.newIban ?? '' });
   }
+  if (item.itemRestore !== undefined) {
+    const r = item.itemRestore;
+    return t('agent.vq.itemRestoreRow', { field: historyFieldLabel(t, r.field), now: itemRestoreWords(t, r, 'current'), then: itemRestoreWords(t, r, 'value') });
+  }
+  if (item.trackedStatus !== undefined) {
+    const { kind, current, value } = item.trackedStatus;
+    return `${trackedStatusWords(t, kind, current)} → ${trackedStatusWords(t, kind, value)}`;
+  }
+  const ownField = item.fieldChange === undefined ? null : ownFieldWords(t, item.fieldChange);
+  if (ownField !== null) return ownField;
   const parts: string[] = [];
   const phrase = accountsPhrase(t, item, accounts, false);
   if (phrase !== null) parts.push(phrase);
   const f = item.figures ?? null;
   if (f !== null && f.counterparty !== null && f.counterparty !== subject) parts.push(f.counterparty);
   if (f !== null && f.recipient !== null) parts.push(t('agent.line.essentials.recipient', { recipient: f.recipient }));
-  return parts.length > 0 ? parts.join(' · ') : verbWords(t, item.actionTool);
+  return parts.length > 0 ? parts.join(' · ') : actWords(t, item);
 }
 
 export function rowFacts(t: T, locale: Locale, item: VorschlagItem, accounts?: AccountNameMap, subjectOverride?: string): RowFacts {
@@ -421,7 +562,7 @@ export function rowFacts(t: T, locale: Locale, item: VorschlagItem, accounts?: A
 export function searchText(t: T, locale: Locale, item: VorschlagItem, accounts?: AccountNameMap): string {
   const r = rowFacts(t, locale, item, accounts);
   const money = r.amountMinor === null ? '' : `${formatMoney(r.amountMinor, r.currency)} ${formatMoney(Math.abs(r.amountMinor), r.currency)}`;
-  return [r.subject, r.kind, verbWords(t, item.actionTool), r.date ?? '', money, item.agentReason ?? '', item.lineFacts?.text ?? ''].join(' ').toLowerCase();
+  return [r.subject, r.kind, actWords(t, item), r.date ?? '', money, item.agentReason ?? '', item.lineFacts?.text ?? ''].join(' ').toLowerCase();
 }
 
 /** The current IBAN as the row and the detail say it: the IBAN, "keine" when none is set, "nicht sichtbar" when withheld. */

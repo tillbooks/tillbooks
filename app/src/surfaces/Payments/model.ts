@@ -19,6 +19,8 @@
  * That is the engine's spelling on both, verified against the fixture, and NOT a typo to "fix" here.
  */
 
+import type { EarlierPayments } from '../../lib/duplicatePayments';
+
 /** A resolved account, always number AND label: no raw id ever reaches the screen (D32). */
 export interface BankAccountRef {
   id: string;
@@ -49,7 +51,8 @@ export interface PaymentAllocation {
   id: string;
   targetKind: string;
   targetId: string;
-  targetNumber: string;
+  /** Null for a supplier bill entered without the supplier's own invoice number: say what it is, never an empty link. */
+  targetNumber: string | null;
   amountMinor: number;
   paymentAmountMinor: number;
   baseAmountMinor: number;
@@ -59,10 +62,22 @@ export interface PaymentAllocation {
   writeoffMinor: number;
   /** US-A14.13: the Bankspesen deducted (absent from an older engine). */
   feeMinor?: number;
+  bankChargeMinor?: number;
   taxBaseMinor: number | null;
   taxAmountMinor: number | null;
   recognizedAt: string | null;
   journalEntryId: string;
+  /** US-A14.28: why this one cannot be taken off its invoice, in both languages; null when it can. Detail read only. */
+  notReleasable?: { why: string; sentence: { en: string; 'de-CH': string } } | null;
+  /** US-A14.26: its document was cancelled since, so the money no longer settles it. Absent otherwise. */
+  released?: boolean;
+}
+
+/** US-A14.28: an assignment that was taken off again: what it was, when, by whom and why. */
+export interface ReleasedAllocation extends PaymentAllocation {
+  releasedAt: string;
+  releasedBy: string | null;
+  releaseReason: string | null;
 }
 
 /** A payment as `list_payments` and `get_payment` return it. */
@@ -75,11 +90,17 @@ export interface Payment {
   baseAmountMinor: number;
   bankAccount: BankAccountRef;
   counterparty: CounterpartyRef | null;
-  reference: ReferenceRef;
+  /**
+   * NULL for every payment nobody gave a reference, which is most of them: `mapPayment` answers the object only
+   * when `reference_value` is stored. A preview and the matcher always answer an object (`kind: 'none'`).
+   */
+  reference: ReferenceRef | null;
   /** The status set is exactly `posted` and `reversed`: a credit is a CHIP, never a status word. */
   status: 'posted' | 'reversed';
   source: string;
-  journalEntryId: string;
+  /** US-A14.25: why the customer got more back than they had here; null on every payment nobody was asked about. */
+  refundReason?: string | null;
+  journalEntryId: string | null;
   reversalEntryId: string | null;
   reversedAt: string | null;
   /**
@@ -90,18 +111,24 @@ export interface Payment {
   allocatedMinor: number;
   onAccountMinor: number;
   allocations: PaymentAllocation[];
+  releasedAllocations?: ReleasedAllocation[];
   /** C3: the member seat that recorded the payment, from `payment.created_by`. Null on a legacy row. */
   createdBy: string | null;
   createdAt: string;
+  /** US-A14.29: why this payment is right although it looked typed twice. */
+  duplicateReason?: string | null;
 }
 
 /** One ranked open item from `suggest_payment_matches`. */
 export interface Candidate {
   targetKind: string;
   targetId: string;
-  number: string;
+  /** Null for a supplier bill without an invoice number of its own. */
+  number: string | null;
   contactId: string | null;
   contactName: string | null;
+  /** US-C00.H1: another customer's item, and the chosen payer is the head office that pays for them. */
+  paidByHeadOffice?: boolean;
   currency: string;
   dueDate: string | null;
   daysOverdue: number | null;
@@ -109,7 +136,8 @@ export interface Candidate {
   paidMinor: number;
   openMinor: number;
   status: string;
-  reference: ReferenceRef;
+  /** The reference the item was issued with, or null (a supplier bill, a fee, an invoice that carries none). */
+  reference: { kind: string; value: string } | null;
   /**
    * The tier, or null. A candidate that fits no tier carries NO reason word at all: labelling a
    * CHF 540.00 open against a CHF 1'081.00 payment "Betrag ähnlich" would make the confidence
@@ -117,7 +145,8 @@ export interface Candidate {
    */
   kind: 'exact_reference' | 'exact_amount_customer' | 'amount_tolerance' | null;
   reason: string | null;
-  deltaMinor: number;
+  /** Null while the payment has no amount yet. */
+  deltaMinor: number | null;
   prefillMinor: number;
   settled: boolean;
   disabledReason: string | null;
@@ -139,7 +168,7 @@ export interface SuggestMatches {
 export interface PreviewRow {
   targetKind: string;
   targetId: string;
-  number: string;
+  number: string | null;
   currency: string;
   dueDate: string | null;
   grossMinor: number;
@@ -153,6 +182,7 @@ export interface PreviewRow {
   writeOffMinor: number;
   /** US-A14.13: the Bankspesen deducted (absent from an older engine). */
   feeMinor?: number;
+  bankChargeMinor?: number;
   settlementMinor: number;
   settlementBaseMinor: number;
   resultingOpenMinor: number;
@@ -184,6 +214,13 @@ export interface PreviewBlocker {
   [key: string]: unknown;
 }
 
+/** What a payment leaves, in the named documents' currency (`src/core/payments/seenOpen.ts`): before the press and after it. */
+export interface AfterPayment {
+  missingMinor: number;
+  surplusMinor: number;
+  owedMinor: number;
+}
+
 export interface PaymentPreview {
   direction: string;
   date: string;
@@ -213,8 +250,32 @@ export interface PaymentPreview {
   writeOffThresholdMinor: number;
   balanced: boolean;
   error: PreviewBlocker | null;
+  /** Only for a request with `seenOpen`. */
+  after?: AfterPayment;
   /** D192 point 2: `invoice_cleared_by_disposal` when a Skonto or write-off reduces an invoice a disposal cleared. */
-  warnings?: { code: string; assetNumber?: string; disposalDate?: string }[];
+  warnings?: PaymentWarning[];
+  /** US-A14.25: this refund is more than the customer has with you, and the book asks for a reason. */
+  refundReasonNeeded?: boolean;
+}
+
+/** One warning of `preview_payment` or `record_payment`: its `code` says which of the fields it carries. */
+export interface PaymentWarning extends EarlierPayments {
+  code: string;
+  assetNumber?: string;
+  disposalDate?: string;
+  /** `skonto_above_check` (US-A14.27): the Skonto with its VAT, and its share in hundredths of a percent. */
+  targetId?: string;
+  number?: string | null;
+  currency?: string;
+  skontoMinor?: number;
+  totalMinor?: number;
+  shareBasisPoints?: number;
+  /** `skonto_high_without_terms` (D342): the Skonto on a supplier bill without a term, and the percentage it was held against. */
+  vendorBillId?: string;
+  skontoGrossMinor?: number;
+  percent?: number;
+  /** `payment_maybe_duplicate` (US-A14.29): the earlier equal payments, and whether a reason is asked for. */
+  reasonRequired?: boolean;
 }
 
 /**
@@ -270,10 +331,11 @@ export function asArray<T>(value: unknown): T[] {
  * The label for a payment's allocation column: one document number, or a count.
  *
  * A count rather than a truncated list, because "R-2026-0183, R-2026-0184, ..." in a fixed column
- * reads as data loss while "3 Belege" reads as a summary that the expanded row completes.
+ * reads as data loss while "3 Belege" reads as a summary that the expanded row completes. A `one` with a null
+ * value is a supplier bill without an invoice number: the caller says what it is. A cancelled document is not counted.
  */
-export function allocationSummary(payment: Payment): { kind: 'none' | 'one' | 'many'; value: string } {
-  const allocations = asArray<PaymentAllocation>(payment.allocations);
+export function allocationSummary(payment: Payment): { kind: 'none' | 'many'; value: string } | { kind: 'one'; value: string | null } {
+  const allocations = asArray<PaymentAllocation>(payment.allocations).filter((a) => a.released !== true);
   if (allocations.length === 0) return { kind: 'none', value: '' };
   if (allocations.length === 1) return { kind: 'one', value: allocations[0].targetNumber };
   return { kind: 'many', value: String(allocations.length) };
@@ -382,7 +444,7 @@ export function enginePreAssignment(
   // "The customer agrees" needs a customer: without a chosen Gegenpartei the engine cannot give this
   // tier at all, so a list claiming it is not trusted to pre-assign.
   if (target.kind === 'exact_amount_customer' && counterpartyId === '') return none;
-  if (counterpartyId !== '' && target.contactId !== counterpartyId) return none;
+  if (counterpartyId !== '' && target.contactId !== counterpartyId && target.paidByHeadOffice !== true) return none;
   return { target, tied: [] };
 }
 

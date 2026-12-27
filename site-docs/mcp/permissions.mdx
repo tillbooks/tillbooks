@@ -47,11 +47,11 @@ revoke it. Two rules hold whatever the role:
 {/* GENERATED:roles START (generated from the server; do not edit) */}
 | Role | Bundle | Capabilities | `post` | `pay` | `issue` | `send` | `vat_file` | `manage_periods` | `manage_settings` | `manage_members` | `manage_agent_dial` |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| `owner` | fixed | 85 of 85 | yes | yes | yes | yes | yes | yes | yes | yes | yes |
-| `viewer` | fixed | 8 of 85 | no | no | no | no | no | no | no | no | no |
-| `bookkeeper` | editable (`define_role`) | 49 of 85 | yes | yes | yes | yes | no | yes | no | no | no |
-| `treuhaender` | editable (`define_role`) | 42 of 85 | yes | no | no | no | yes | yes | no | no | no |
-| `agent` | editable (`define_role`) | 43 of 85 | yes | yes | yes | no | no | no | no | no | no |
+| `owner` | fixed | 88 of 88 | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| `viewer` | fixed | 8 of 88 | no | no | no | no | no | no | no | no | no |
+| `bookkeeper` | editable (`define_role`) | 50 of 88 | yes | yes | yes | yes | no | yes | no | no | no |
+| `treuhaender` | editable (`define_role`) | 43 of 88 | yes | no | no | no | yes | yes | no | no | no |
+| `agent` | editable (`define_role`) | 44 of 88 | yes | yes | yes | no | no | no | no | no | no |
 {/* GENERATED:roles END */}
 
 ## The dial
@@ -71,20 +71,22 @@ under [Settings](#settings).
 {/* GENERATED:dial-families START (generated from the server; do not edit) */}
 | Family | Default | Strong default | Verbs | Grant approves | Owner's word approves | What it does |
 |---|---|---|---|---|---|---|
-| `post` | `ask` | no | 96 | yes, the grant families' verbs only | when switched on | Books this in your accounts. If it is wrong, you correct it with a new correcting entry; both stay visible. |
-| `issue` | `ask` | no | 24 | no | when switched on | Issues the document with its number and books it; from then on it can't be edited. You correct it with a credit note or a cancellation, and the original stays on record. |
-| `send` | `ask` | no | 17 | no | when switched on | Sends it to the recipient. Once it is out, it can't be called back; a correction goes out separately. |
-| `dun` | `ask` | no | 8 | no | when switched on | Raises each overdue invoice in the run one reminder level and books any fee. A reminder that went out stays out; a wrong fee is corrected with a correcting entry. |
-| `pay` | `ask` | no | 52 | yes, the grant families' verbs only | when switched on | Records the payment and marks what it settles as paid. If it is wrong, you reverse the payment, which reopens them; both stay visible. |
-| `vat-file` | `ask` | yes | 13 | never | not by default | Records that you filed this MWST period with the ESTV and seals its months for good. TILL sends nothing; later corrections go to the ESTV as a correction return. |
-| `customize` | `ask` | no | 26 | never | when switched on | Changes how this workspace is set up for everyone in it. You can change it back, but the earlier setting is not kept. |
+| `post` | `ask` | no | 118 | yes, the grant families' verbs only | when switched on | Books this in your accounts. If it is wrong, you correct it with a new correcting entry; both stay visible. |
+| `issue` | `ask` | no | 38 | no | when switched on | Issues the document with its number and books it; from then on it can't be edited. You correct it with a credit note or a cancellation, and the original stays on record. |
+| `send` | `ask` | no | 21 | no | when switched on | Sends it to the recipient. Once it is out, it can't be called back; a correction goes out separately. |
+| `dun` | `ask` | no | 13 | no | when switched on | Raises each overdue invoice in the run one reminder level and books any fee. A reminder that went out stays out; a wrong fee is corrected with a correcting entry. |
+| `pay` | `ask` | no | 60 | yes, the grant families' verbs only | when switched on | Records the payment and marks what it settles as paid. If it is wrong, you reverse the payment, which reopens them; both stay visible. |
+| `vat-file` | `ask` | yes | 18 | never | not by default | Records that you filed this MWST period with the ESTV and locks it for good (details in the help of Closing). TILL sends nothing; later corrections go to the ESTV as a correction return. |
+| `customize` | `ask` | no | 37 | never | when switched on | Changes how this workspace is set up for everyone in it. You can change it back, but the earlier setting is not kept. |
 | `plugin-install` | `ask` | yes | 6 | never | not by default | Installs third-party code that runs with the rights you grant. You can disable or uninstall it; what it already did stays done. |
-| `close-period` | `ask` | no | 21 | yes, the grant families' verbs only | when switched on | Closes the period to further bookings. A soft close or a plain hard lock can be lifted with the right; a filed MWST period or a closed year stays sealed. |
+| `close-period` | `ask` | no | 23 | yes, the grant families' verbs only | when switched on | Closes the period to further bookings. Whoever has the right can lift the lock; a filed MWST period or a closed year stays sealed. |
 | `go-live` | `ask` | no | 11 | no | when switched on | Moves migrated data into your real books. Undoing a step books correcting entries that stay on record; the switch to live books itself is final. |
-| `erase` | `ask` | no | 32 | no | when switched on | Deletes this for good. TILL keeps no copy to bring it back; keep your own if you may need it. |
+| `erase` | `ask` | no | 35 | no | when switched on | Deletes this for good. TILL keeps no copy to bring it back; keep your own if you may need it. |
 | `share` | `ask` | no | 8 | never | not by default | Lets data leave this machine or gives someone outside access to it. You can stop it at any time; what was already shared stays with whoever received it. |
-| `stock` | `ask` | no | 17 | no | when switched on | Changes your stock: the movement is recorded with its date, and nothing is booked to the ledger. A wrong movement is corrected with an opposite one; both stay on record. |
-| `catalog` | `ask` | no | 11 | no | when switched on | Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back. |
+| `stock` | `ask` | no | 26 | no | when switched on | Changes your stock: the movement is recorded with its date, and nothing is booked to the ledger. A wrong movement is corrected with an opposite one; both stay on record. |
+| `catalog` | `ask` | no | 26 | no | when switched on | Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back. |
+| `stock-takeover` | `ask` | no | 3 | no | when switched on | Settles what stock written down by an earlier version is worth: at your value, or at cost again. Nothing is booked until the next stock valuation; you can change it with another statement. |
+| `cancel` | `ask` | no | 33 | no | when switched on | Takes back something that is booked: TILL adds the opposite, and the original stays on record. |
 {/* GENERATED:dial-families END */}
 
 ## Vorschläge and who releases them
@@ -143,10 +145,10 @@ books twice. The tool list advertises the key as required wherever an agent must
 {/* GENERATED:idempotency-key START (generated from the server; do not edit) */}
 | Writes | Count |
 |---|---|
-| every write | 658 |
-| the key is required for every caller | 414 |
-| the key is required for an agent seat while `agent.require_idempotency_key` is on | 184 |
-| take no key: they set an absolute state or key themselves | 60 |
+| every write | 845 |
+| the key is required for every caller | 548 |
+| the key is required for an agent seat while `agent.require_idempotency_key` is on | 214 |
+| take no key: they set an absolute state or key themselves | 83 |
 {/* GENERATED:idempotency-key END */}
 
 ## Preview digests
@@ -159,8 +161,10 @@ person approves the Vorschlag.
 | Preview | Commit that takes `expectPreviewSha256` |
 |---|---|
 | `preview_payment` | `record_payment` |
+| `preview_payment_batch` | `create_payment_batch` |
 | `preview_bank_opening_balance` | `set_bank_opening_balance` |
 | `preview_opening_balances` | `set_opening_balances` |
+| `project_line_link_preview` | `project_line_link` |
 | `preview_opening_import` | `import_opening_balances` |
 | `bank_csv_preview` | `import_bank_statement` |
 | `migration_preview_step` | `migration_commit_step` |
@@ -168,6 +172,7 @@ person approves the Vorschlag.
 | `gl_archive_preview` | `gl_archive_import` |
 | `po_amendment_preview` | `po_amendment_apply` |
 | `asset_disposal_preview` | `asset_dispose` |
+| `asset_reduce_cost_preview` | `asset_reduce_cost` |
 | `asset_private_share_preview` | `asset_private_share_post` |
 | `goods_receipt_preview` | `goods_receipt_post` |
 | `landed_cost_allocate_preview` | `landed_cost_allocate_confirm` |
@@ -182,22 +187,28 @@ With `agent.require_preview_digest` on, an agent must pass the digest on every c
 |---|---|
 | `vat_preview` | no commit twin: a calculator for one line; post_entry computes the tax itself |
 | `preview_cash_takings` | post_cash_takings recomputes net and tax per rate and the tender check from its own input in the same run; the preview is the form's live arithmetic, so the commit books exactly what its input says |
+| `issue_preview` | its commit issue_invoice takes only the draft and has its own guard: expectVersion refuses the issue of a draft changed since it was looked at. The number and the day are those of the issue, so a digest over them would refuse every issue on a later day or after another invoice |
 | `tax_provision_preview` | no commit takes its input: provision_create carries the amount itself, so what is booked is what the caller passes |
 | `preview_document_template` | no commit twin: renders a saved template against a sample; no write takes its input |
 | `settlement_review` | the commit already has its own digest: reviewSha256 with expectReviewSha256 on import_settlement and pull_settlement |
+| `inventory_writedown_takeover_preview` | the commit already has its own digest, and it is required: inventory_writedown_takeover repeats `seen` and works it out again in its own transaction, refusing takeover_changed |
 | `shop_push_preview` | the commit already has its own digest: shop_push repeats previewSha256 as expectPreviewSha256 and recomputes the same preview in its own run, refusing preview_stale |
 | `review_status` | a read-only report (review coverage of a period) |
+| `review_checks` | a read-only report (the entries of a period with what to look at) |
 | `reports_preview` | a read-only report (the report builder live preview) |
 | `review_bank_txn` | a write, not a preview: it flags one bank line for a person |
+| `payroll_run_review` | a write, not a preview: it marks the stored calculation of a draft as reviewed (Lohn L4); payroll_run_release takes that very calculation by its id and refuses run_not_reviewed after any newer one |
 | `preview_feedback` | no digest can hold: the report it renders carries the moment it is written, and prepare_feedback writes a file outside the book and sends nothing (TILL cannot send) |
 | `files_pending_preview` | no commit twin: reads a Beleg of a pending Vorschlag; the approval pins the Vorschlag itself |
 | `billing_unbilled_preview` | its commit billing_generate_invoice stops at an invoice DRAFT (P8) the person reviews before issue_invoice, and the preview lists the whole unbilled pile, not the selected timeEntryIds |
 | `asset_depreciation_preview` | its commit asset_depreciation_run_create stores a DRAFT run, which is itself the reviewed artefact; asset_depreciation_run_post posts that stored run by id |
+| `asset_depreciation_run_preview` | the commit already has its own digest: asset_depreciation_run_create takes the preview's selectionHash as expectedSelectionHash and recomputes the same plan in its own run, refusing run_changed |
 | `compose_entry` | its commits (post_entry, book_bank_line) carry what they book: plain lines are booked exactly as passed and shown line by line on a Vorschlag; a template is pinned by its id (an edited Vorlage gets a new id, the old one is refused rule_not_found), and its lines are built again at posting from the book as it then is, which the Vorschlag shows before a person approves |
 | `project_import_preview` | its commit project_import_commit takes expectPreviewSha256 of this exact CSV and refuses preview_stale itself, and re-runs every line through project_create or create_item |
 | `time_import_preview` | its commit time_import_commit takes expectPreviewSha256 of this exact CSV and refuses preview_stale itself, and re-runs every line through the time_log path (rates, settings, locks) |
 | `items_import_preview` | its commit items_import_commit takes the stored preview by previewId and re-checks every matched item itself, refusing stale_preview per row |
 | `preview_recurring_invoice` | no commit takes its input: run_due_recurring runs every due Serie on the book's day (time.zone) through the same decisions and drafts what the stored schedule says at that moment (an unnumbered draft unless autoIssue), so a digest of one schedule's next run has no call to bind |
+| `approval_route_preview` | no commit takes its input: «Weg zeigen» reads the route of a document or of typed values; a decision binds the document itself through its own fingerprint (expectedFingerprint, A44 §4.1 and US-A44 FR6.05), never a digest of this read |
 | `inventory_valuation_preview` | its commit inventory_valuation_create stores a DRAFT run, which is itself the reviewed artefact; inventory_valuation_post posts it by id and refuses stale_draft on its own |
 {/* GENERATED:preview-digests END */}
 
@@ -277,6 +288,7 @@ These are the agent's settings:
 | `agent.require_idempotency_key` | Agent names every repeatable write | `off`, `on` | `on` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
 | `agent.require_preview_digest` | Agent books only what it previewed | `off`, `on` | `off` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
 | `agent.owner_word_before_draft_minutes` | Approval in chat: words before the proposal | 0 to 1440 | `60` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.money_release` | Agent and money release | `allowed`, `person_only` | `allowed` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
 | `agent.owner_word_excluded` | Always your click, even on your word | text, at most 200 characters | `vat-file,plugin-install,share` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
 | `agent.ignore_under_grant` | Agent ignores bank lines in one step | `one_call`, `two_calls` | `one_call` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
 | `agent.reject_reason` | Agent says why it rejects | `required`, `optional` | `optional` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |

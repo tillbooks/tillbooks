@@ -16,6 +16,7 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { createAccount } from '../../dist/core/accounts/index.js';
 import { world, importLines, must, refused, rowCounts, balanceOf, assertClaimInvariantHolds, SAVINGS_IBAN } from './bank-inbox-support.mjs';
 import { bookBankLine, reopenBankLine, createBankAccount } from '../../dist/core/banking/index.js';
 import { reverseEntry } from '../../dist/core/ledger/index.js';
@@ -142,7 +143,8 @@ test('a foreign leg on a foreign-currency line refuses fx_leg_needs_base_line', 
   const t = world();
   // A EUR Bankkonto (an invented second account) whose own statement is in EUR: its lines book in EUR,
   // so a counter-leg in yet another currency has no CHF to convert from.
-  const eur = must(createBankAccount(t.ctx, { name: 'EUR-Konto', iban: SAVINGS_IBAN, currency: 'EUR', ledgerAccountId: t.acc('1060'), idempotencyKey: 'eur-acc' }), 'eur account');
+  must(createAccount(t.ctx, { number: '1025', name: 'Zweites Bankkonto', type: 'asset', idempotencyKey: 'acc-1025' }), '1025');
+  const eur = must(createBankAccount(t.ctx, { name: 'EUR-Konto', iban: SAVINGS_IBAN, currency: 'EUR', ledgerAccountId: t.acc('1025'), idempotencyKey: 'eur-acc' }), 'eur account');
   const { lines } = importLines(t, { statementId: 'e3f-eur', currency: 'EUR', iban: SAVINGS_IBAN, entries: [{ ref: 'EU', amountMinor: 5000, cd: 'DBIT', name: 'Hotel' }] }, { bankAccountId: eur.bankAccountId });
   const counts = rowCounts(t.store, t.workspaceId);
   refused(

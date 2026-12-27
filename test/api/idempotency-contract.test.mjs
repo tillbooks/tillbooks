@@ -131,3 +131,20 @@ test('till://verb/{name} and get_api_catalog give the same schema an agent is he
   assert.ok(JSON.stringify(cat).includes('"idempotencyKey"'));
   deps.store.close();
 });
+
+test('a call that only looks needs no key: preview true stores nothing, preview false is a write', () => {
+  const deps = freshDeps();
+  const { workspaceId } = mintWorkspace(deps);
+  const agent = { ...deps, actor: 'agent' };
+  const studio = { ...deps, actor: 'studio' };
+  const contactId = mcp(studio, 'create_contact', { workspaceId, ...CONTACT, idempotencyKey: 'ik-c' }).contact.id;
+  const made = mcp(studio, 'create_document', { workspaceId, type: 'invoice', contactId, lines: [{ description: 'Montage', unitPriceMinor: 1000 }], idempotencyKey: 'ik-d' });
+  assert.equal(made.ok, true, JSON.stringify(made));
+  const args = { workspaceId, documentId: made.document.id, ops: [{ op: 'set', fields: { title: 'Dach' } }] };
+  assert.equal(mcp(agent, 'document_edit', args).reason, 'required_for_agents');
+  assert.equal(mcp(agent, 'document_edit', { ...args, preview: false }).reason, 'required_for_agents');
+  const seen = mcp(agent, 'document_edit', { ...args, preview: true });
+  assert.deepEqual([seen.ok, seen.changes?.length, seen.revisionId], [true, 1, null], JSON.stringify(seen));
+  assert.equal(mcp(agent, 'get_document', { workspaceId, documentId: made.document.id }).document.title, null);
+  deps.store.close();
+});

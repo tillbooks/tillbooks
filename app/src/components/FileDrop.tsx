@@ -18,8 +18,10 @@
  *   - **`accept` holds for dropped files too.** The picker filters by `accept`, a drop does not, so
  *     dropped files are checked here and the ones that do not match go to `onReject` instead of
  *     `onFiles`. A drop of only wrong files never reaches the caller's upload.
+ *   - **No dropped file goes without a word.** A drop can hold more files than this place takes, which a picker cannot:
+ *     the first is taken and a line under the zone says so. So does a file of the wrong type where the caller says nothing.
  *
- * Stateless: every pick or drop calls `onFiles` with the files and resets the input, so picking the
+ * Nothing is kept but that line: every pick or drop calls `onFiles` with the files and resets the input, so picking the
  * same file twice still fires. The caller owns progress and errors.
  */
 import { useId, useRef, useState, type DragEvent, type ReactNode } from 'react';
@@ -59,6 +61,10 @@ export interface FileDropProps {
   id?: string;
   /** An extra class on the root, for layout only. */
   className?: string;
+  /** A second act beside the button of the zone (a template to download). The button variant has none. */
+  beside?: ReactNode;
+  /** The upload glyph stands in the button instead of before the prompt (a zone whose prompt is its headline). */
+  glyphInButton?: boolean;
 }
 
 /** One `accept` token against one file: `.ext`, `type/*` or an exact MIME type. */
@@ -89,6 +95,8 @@ export function FileDrop({
   variant = 'zone',
   id,
   className,
+  beside,
+  glyphInButton = false,
 }: FileDropProps) {
   const t = useT();
   const generatedId = useId();
@@ -102,13 +110,20 @@ export function FileDrop({
   const buttonText = label ?? t(multiple ? 'fileDrop.chooseMany' : 'fileDrop.choose');
   const promptText = prompt ?? t(multiple ? 'fileDrop.promptMany' : 'fileDrop.prompt');
 
+  // What the last drop left out, until the next pick or drop.
+  const [left, setLeft] = useState<string | null>(null);
+
   const deliver = (list: FileList | null, fromDrop: boolean) => {
     if (list === null || list.length === 0) return;
     const all = Array.from(list);
-    const offered = multiple ? all : all.slice(0, 1);
     // The picker has already applied `accept`; a drop has not, so only a drop is filtered here.
-    const accepted = fromDrop ? offered.filter((file) => matchesAccept(file, accept)) : offered;
-    const rejected = fromDrop ? offered.filter((file) => !matchesAccept(file, accept)) : [];
+    const fits = fromDrop ? all.filter((file) => matchesAccept(file, accept)) : all;
+    const rejected = all.filter((file) => !fits.includes(file));
+    const accepted = multiple ? fits : fits.slice(0, 1);
+    const [taken] = accepted;
+    if (taken !== undefined && accepted.length < fits.length) setLeft(t('fileDrop.oneTaken', { name: taken.name }));
+    else if (rejected.length > 0 && onReject === undefined) setLeft(t('fileDrop.wrongType', { names: rejected.map((file) => file.name).join(', ') }));
+    else setLeft(null);
     if (accepted.length > 0) onFiles(accepted);
     if (rejected.length > 0) onReject?.(rejected);
   };
@@ -132,6 +147,7 @@ export function FileDrop({
           event.target.value = '';
         }}
       />
+      {glyphInButton && variant === 'zone' && <UploadGlyph size={16} />}
       {buttonText}
     </label>
   );
@@ -187,10 +203,18 @@ export function FileDrop({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      <UploadGlyph className="file-drop-glyph" size={20} />
+      {!glyphInButton && <UploadGlyph className="file-drop-glyph" size={20} />}
       <span className="file-drop-prompt">{promptText}</span>
-      {button}
+      {beside === undefined ? (
+        button
+      ) : (
+        <span className="file-drop-acts">
+          {button}
+          {beside}
+        </span>
+      )}
       {hintNode}
+      {left !== null && <span role="status" className="file-drop-hint">{left}</span>}
     </div>
   );
 }

@@ -1,0 +1,9 @@
+{
+  "surfaces/Dispatch/Dispatch.tsx#Dispatch:datatable:1": {
+    "what": "Versandprotokoll",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_dispatches"
+  }
+}

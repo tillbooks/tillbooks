@@ -6,12 +6,14 @@
 // workspace before copying. Synthetic: it writes one settings row per workspace a test seeded itself.
 
 import Database from 'better-sqlite3';
+import { registerAccessGate } from '../../dist/core/access/accessGate.js';
 
 const KEY = 'environments.masked_copies';
 
 /** Switch the masked copies on for every workspace in the ledger file at `dbPath`. */
 export function allowMaskedCopies(dbPath) {
   const db = new Database(dbPath);
+  registerAccessGate(db); // a raw connection to a store file: the access triggers call it
   try {
     const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_setting'").get();
     if (has === undefined) return;

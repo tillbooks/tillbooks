@@ -44,6 +44,12 @@ export function formatUnitPriceMicro(micro: number): string {
   return `${whole}.${frac.padEnd(2, '0')}`;
 }
 
+/** The price of an order line as it is stated: `12.50`, `6.33 / 100`, `60.00 / Karton`. The exact price, never its Rappen. */
+export function unitPriceText(l: { unitPriceRappen: number; unitPriceMicro?: number | null; priceUnit?: number; purchaseUnit?: string | null }): string {
+  const per = [(l.priceUnit ?? 1) > 1 ? l.priceUnit : null, l.purchaseUnit].filter(Boolean).join(' ');
+  return `${formatUnitPriceMicro(l.unitPriceMicro ?? l.unitPriceRappen * 10_000)}${per === '' ? '' : ` / ${per}`}`;
+}
+
 /** Thousandths for an input field (2500 -> "2.5", 3000 -> "3"). */
 export function formatQtyMilli(milli: number): string {
   const whole = Math.floor(milli / 1000);

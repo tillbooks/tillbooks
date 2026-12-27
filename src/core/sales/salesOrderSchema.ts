@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS sales_order (
   fx_rate       TEXT,
   order_date    TEXT NOT NULL,
   expected_on   TEXT,
+  -- US-D03.37: the day the customer asked for; expected_on is the day we promised.
+  wanted_on     TEXT,
   notes         TEXT,
   actor         TEXT,
   -- D164: the document-level Leistungsdatum carried from the quote to the invoice (lineSupplyDate).
@@ -80,6 +82,9 @@ CREATE TABLE IF NOT EXISTS so_line (
   sort                   INTEGER NOT NULL,
   -- D164: the line's own stated Leistungsdatum, carried from the quote line to the invoice line.
   supply_date            TEXT,
+  -- US-D03.37: the line's own days, asked for and promised. NULL: the line follows the order.
+  wanted_on              TEXT,
+  promised_on            TEXT,
   created_at             TEXT NOT NULL
 );
 
@@ -117,6 +122,9 @@ CREATE TABLE IF NOT EXISTS dn_line (
   delivery_note_id  TEXT NOT NULL REFERENCES delivery_note(id),
   so_line_id        TEXT NOT NULL REFERENCES so_line(id),
   qty               INTEGER NOT NULL,
+  -- US-D03.44: the lot and the serial number the line takes from the shelf; NULL for an item followed by neither.
+  lot_id            TEXT,
+  serial_id         TEXT,
   stock_movement_id TEXT,
   created_at        TEXT NOT NULL
 );
@@ -145,6 +153,10 @@ CREATE TABLE IF NOT EXISTS so_line_invoice (
 
 CREATE INDEX IF NOT EXISTS so_line_invoice_by_line
 ON so_line_invoice (workspace_id, so_line_id);
+
+-- The other way round: which order lines a document bills. Without it every such question reads every link of the book.
+CREATE INDEX IF NOT EXISTS so_line_invoice_by_invoice
+ON so_line_invoice (workspace_id, invoice_id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS so_line_invoice_unique
 ON so_line_invoice (workspace_id, so_line_id, invoice_line_id);

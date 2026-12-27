@@ -1,0 +1,192 @@
+/* The Journal's list and its opened booking (the owner's pick of 22.12.2026, option A with C). Tokens only. One card, one
+   grid: every row takes the card's columns through a subgrid, so the figures stand in one line. */
+.journal-page { --jl-pad: var(--t-space-2); --jl-head: 36px; }
+
+/* The card passes under the header: its edge must not show beside it. */
+.journal-page > .surface-header { box-shadow: -2px 0 0 var(--t-bg), 2px 0 0 var(--t-bg); }
+/* Figures in the size of the words beside them. */
+.journal-page :is(.jl-card, .jl-panel, .jl-pop) .t-num { font-size: inherit; line-height: inherit; }
+
+/* --- the header's chips and the search --- */
+.jl-asides { display: flex; align-items: center; gap: var(--t-space-1); min-width: 0; flex: 1 1 auto; }
+.journal-page .surface-header-titles:has(.jl-asides), .journal-page .surface-header-aside { flex: 1 1 auto; min-width: 0; }
+.jl-chip {
+  display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; height: 32px; padding: 0 10px; border: 0; border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft); color: var(--t-text); font: inherit; font-size: var(--t-font-sm); line-height: var(--t-lh-sm); white-space: nowrap; cursor: pointer;
+}
+.jl-chip svg { color: var(--t-text-dim); }
+.jl-chip--set { padding-right: 2px; cursor: default; }
+.jl-search {
+  display: flex; align-items: center; flex: 1 1 0; min-width: 0; max-width: 420px; height: 32px; padding: 0 2px 0 var(--t-space-1);
+  border: 1px solid var(--t-border-strong); border-radius: var(--t-radius-sm); background: var(--t-bg-elev);
+}
+.jl-search:focus-within { outline: 2px solid var(--t-accent); outline-offset: 1px; }
+.jl-search input { flex: 1 1 0; min-width: 0; border: 0; outline: 0; background: none; color: var(--t-text); font: inherit; font-size: var(--t-font-sm); }
+.jl-search input::placeholder { color: var(--t-text-dim); }
+
+/* --- the card --- */
+.jl-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--t-space-2); align-items: start; }
+.jl-body--side { grid-template-columns: minmax(0, 1fr) clamp(360px, 40%, 440px); }
+/* The answer to another question is on its way: what stands here is still the last one. */
+.jl-body[aria-busy='true'] .jl-row { opacity: 0.6; transition: opacity var(--t-motion-hover) var(--t-ease-out) calc(var(--t-motion-stagger) * 10); }
+/* Its sticky head and days stack among themselves, always under the page header. */
+.jl-card { isolation: isolate; min-width: 0; border-radius: var(--t-radius-lg); background: var(--t-bg-elev); box-shadow: var(--t-shadow-card); font-size: var(--t-font-sm); line-height: var(--t-lh-sm); }
+.jl-card--waiting { padding: var(--t-space-2); }
+.jl-grid { --jl-span: 1; display: grid; column-gap: var(--t-space-2); padding: 0 var(--jl-pad) 6px; }
+.jl-grid > * { grid-column: 1 / -1; }
+.jl-section { display: grid; grid-template-columns: subgrid; }
+.jl-across { display: contents; }
+.jl-section > *, .jl-across > :not(.jl-across) { grid-column: 1 / -1; }
+.jl-head, .jl-grid .jl-row { display: grid; grid-template-columns: subgrid; align-items: center; }
+.jl-head {
+  position: sticky; top: var(--surface-header-height, 56px); z-index: 4; height: var(--jl-head); margin: 0 calc(-1 * var(--jl-pad)); padding: 0 var(--jl-pad);
+  border-bottom: 1px solid var(--t-border); border-radius: var(--t-radius-lg) var(--t-radius-lg) 0 0; background: var(--t-bg-elev);
+}
+.jl-h { position: relative; display: flex; align-items: center; min-width: 0; height: var(--jl-head); }
+.jl-head .hf-sort { color: var(--t-text-dim); font-size: var(--t-font-xs); line-height: var(--t-lh-xs); font-weight: 400; }
+.jl-head .hf-sort:is(:hover, .hf-sort--on) { color: var(--t-text); }
+/* Over a figure the name ends where the figures end; its funnel stands right of it, in the room before the next column. */
+.jl-h:has(> .hf-cell--end) { padding-right: var(--t-space-1); }
+.jl-c--number, .jl-c--amount { padding-right: var(--t-space-1); }
+.jl-h:has(> [data-col='number']), .jl-c--number { padding-right: 12px; }
+.jl-head .hf-cell--end { gap: 0; }
+.jl-head .hf-cell--end .hf-sort { flex-direction: row-reverse; }
+.jl-head .hf-cell--end .hf-funnel { margin-right: -20px; }
+.jl-head .hf-cell--end .hf-active { order: -1; }
+.jl-h > .hf-cell { flex: 1 1 auto; min-width: 0; }
+.jl-grip { position: absolute; top: 6px; right: -10px; bottom: 6px; width: 6px; border-radius: var(--t-radius-sm); cursor: col-resize; touch-action: none; }
+.jl-grip:hover, .jl-grip:focus-visible { background: var(--t-border-strong); }
+
+/* --- the rows --- */
+.jl-row { min-height: 40px; border-bottom: 1px solid var(--t-border); cursor: pointer; }
+.jl-row:hover { background: var(--t-bg-soft); box-shadow: -8px 0 0 var(--t-bg-soft), 8px 0 0 var(--t-bg-soft); }
+.jl-row--open, .jl-row--open:hover, .jl-row--in, .jl-row--in:hover {
+  background: var(--t-bg-soft); box-shadow: calc(-1 * var(--jl-pad)) 0 0 var(--t-bg-soft), var(--jl-pad) 0 0 var(--t-bg-soft);
+}
+.jl-row--open { border-bottom-color: transparent; }
+.jl-section:last-child > :last-child, .jl-grid > .jl-row:last-child, .jl-phone-section:last-child > .jl-row:last-child { border-bottom-color: transparent; }
+.jl-c { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.jl-c--number, .jl-c--amount, .jl-c--act { justify-content: flex-end; }
+.jl-c--text { gap: 10px; }
+.jl-c--amount, .jl-c--number, .jl-c--date { white-space: nowrap; }
+.jl-foreign { margin-right: 10px; }
+.jl-dim { color: var(--t-text-dim); }
+.jl-faint { color: var(--t-text-faint); }
+/* Too narrow for names: the number, its name on hover. */
+.jl-grid:is(.jl-grid--numbers, .jl-grid--short) { column-gap: 12px; }
+.jl-grid--numbers .jl-c--arrow, .jl-grid--short :is(.jl-c--debit, .jl-c--arrow, .jl-c--credit, .jl-c--receipt) { display: none; }
+.jl-grid--numbers :is(.jl-c--debit, .jl-c--credit) .jl-cut > .jl-dim { display: none; }
+.jl-cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jl-glyph { display: inline-flex; align-items: center; }
+.jl-again { display: inline-block; width: 1rem; height: 1rem; }
+.jl-text { padding: 4px 0; border: 0; border-radius: var(--t-radius-sm); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.jl-text b { font-weight: 600; }
+.jl-mark { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; color: var(--t-text-dim); white-space: nowrap; }
+.jl-clip {
+  display: inline-flex; align-items: center; gap: 3px; height: 28px; padding: 0 4px; border: 0; border-radius: var(--t-radius-sm); background: none; color: var(--t-text-dim); font: inherit; white-space: nowrap;
+}
+button.jl-clip { cursor: pointer; }
+button.jl-clip:hover { color: var(--t-text); }
+.jl-c--receipt > .jl-clip, .jl-c--receipt > .tooltip-wrap { margin-left: -4px; }
+.jl-clip--missing, button.jl-clip--missing:hover { color: var(--t-warn); }
+.jl-clip--missing svg { stroke-dasharray: 2.5 2.5; }
+
+/* A day, and «Entwürfe». The day sticks under the head while its bookings pass. */
+.jl-group {
+  display: flex; align-items: center; gap: var(--t-space-1); height: 36px; margin: 0 calc(-1 * var(--jl-pad)); padding: 0 var(--jl-pad); border: 0; border-bottom: 1px solid var(--t-border);
+  background: var(--t-bg-elev); color: var(--t-text); font: inherit; font-weight: 600; text-align: left; cursor: pointer;
+}
+.jl-group > svg { color: var(--t-text-dim); }
+.jl-group > .jl-dim { font-weight: 400; }
+.jl-group--day { position: sticky; top: calc(var(--surface-header-height, 56px) + var(--jl-head)); z-index: 3; }
+.jl-unit { margin: 0 0 0 auto; font-size: var(--t-font-xs); line-height: var(--t-lh-xs); font-weight: 400; text-align: right; }
+p.jl-unit { padding: 6px 0 2px; }
+.jl-more { display: flex; justify-content: center; padding: var(--t-space-1) 0 6px; }
+.jl-empty { display: grid; justify-items: start; gap: var(--t-space-1); padding: var(--t-space-4) var(--t-space-2); }
+.jl-empty p { margin: 0; color: var(--t-text-dim); }
+.jl-empty h2 { margin: 0; font-size: var(--t-font-body); line-height: var(--t-lh-body); font-weight: 600; }
+
+/* --- the opened booking --- */
+.jl-open {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--t-space-1) var(--t-space-3); margin: 0 calc(-1 * var(--jl-pad)); padding: 4px var(--jl-pad) var(--t-space-2);
+  border-bottom: 1px solid var(--t-border); background: var(--t-bg-soft);
+}
+.jl-open__body { min-width: 0; }
+/* As tall as what stands beside it: the receipt takes the height that is there and asks for little of its own. */
+.jl-open__side { --beleg-crop: 72px; display: flex; flex-direction: column; align-self: stretch; gap: var(--t-space-1); width: 232px; }
+.jl-open__side .jl-receipt { display: grid; flex: 1 0 auto; }
+.jl-tools { display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-height: 32px; }
+.jl-legs { border-collapse: collapse; }
+/* An account's name wraps before anything beside it is covered. */
+.jl-legs td:first-child, .jl-legs td:first-child .jl-cut { white-space: normal; }
+.jl-legs :is(th, td) { height: 30px; padding: 0 var(--t-space-3) 0 0; border-bottom: 1px solid var(--t-border); text-align: left; font-weight: 400; vertical-align: middle; white-space: nowrap; }
+.jl-legs td { padding-block: 5px; }
+.jl-legs :is(th, td):last-child { padding-right: 0; }
+.jl-legs th { height: 26px; color: var(--t-text-dim); font-size: var(--t-font-xs); line-height: var(--t-lh-xs); }
+.jl-legs tbody tr:last-child td { border-bottom: 0; }
+.jl-legs .jl-end { text-align: right; }
+.jl-facts { display: grid; justify-items: start; gap: 2px; margin-top: var(--t-space-1); }
+.jl-facts .tooltip-wrap { display: inline-flex; }
+.jl-fact { display: inline-flex; align-items: center; gap: var(--t-space-1); min-height: 28px; margin: 0; border: 0; border-radius: var(--t-radius-sm); background: none; color: var(--t-text); font: inherit; text-align: left; text-decoration: none; }
+.jl-fact > svg { flex: 0 0 auto; color: var(--t-text-dim); }
+.jl-fact.jl-dim { color: var(--t-text-dim); }
+.jl-fact--act { margin-left: -6px; padding: 0 6px; cursor: pointer; }
+.jl-fact--act:hover { background: var(--t-bg-soft); }
+.jl-fact--bad { color: var(--t-danger); }
+.jl-note { width: min(100%, 520px); }
+.jl-note .field { width: 100%; }
+.jl-refusal { display: grid; justify-items: start; gap: var(--t-space-1); margin-top: var(--t-space-1); }
+.jl-receipt, .jl-drop { min-width: 0; width: 100%; }
+.jl-drop { justify-content: center; }
+.jl-drop .file-drop-glyph, .jl-drop .file-drop-prompt { display: none; }
+
+/* In a panel on the right: the same content in one column, with the row's words over it. */
+.jl-panel {
+  position: sticky; top: var(--surface-header-height, 56px); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--t-space-1); max-height: calc(100dvh - var(--surface-header-height, 56px) - var(--t-space-2)); overflow: auto;
+  padding: var(--t-space-1) var(--t-space-2) var(--t-space-2); border-radius: var(--t-radius-lg); background: var(--t-bg-elev); box-shadow: var(--t-shadow-overlay); font-size: var(--t-font-sm); line-height: var(--t-lh-sm);
+}
+.jl-panel__head { display: flex; align-items: center; justify-content: space-between; gap: var(--t-space-1); font-weight: 600; }
+.jl-panel .jl-legs { width: 100%; }
+.jl-panel .jl-legs :is(th, td) { padding-right: 12px; }
+
+/* --- the small menus and the line that says what happened --- */
+.jl-pop { display: grid; padding: 6px; border: 1px solid var(--t-border); border-radius: var(--t-radius-md); background: var(--t-bg-elev); box-shadow: var(--t-shadow-overlay); font-size: var(--t-font-sm); line-height: var(--t-lh-sm); }
+.jl-pop__option { display: flex; align-items: center; gap: var(--t-space-1); min-height: 32px; padding: 0 var(--t-space-1); border: 0; border-radius: var(--t-radius-sm); background: none; color: var(--t-text); font: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
+.jl-pop__option:hover { background: var(--t-bg-soft); }
+.jl-pop__mark { display: inline-flex; flex: 0 0 16px; }
+.jl-pop__form { display: flex; align-items: center; gap: var(--t-space-1); padding: 4px 2px; }
+.jl-pop--text { justify-items: start; gap: 4px; max-width: 320px; padding: var(--t-space-1) 12px 12px; }
+.jl-pop--text p { margin: 4px 0; }
+.jl-toast {
+  position: fixed; right: var(--t-space-3); bottom: var(--t-space-3); z-index: 60; display: flex; align-items: center; gap: var(--t-space-1); max-width: calc(100vw - 2 * var(--t-space-2)); min-height: 40px; padding: 4px 8px 4px 14px;
+  border-radius: var(--t-radius-md); background: var(--t-text); color: var(--t-bg); font-size: var(--t-font-sm); line-height: var(--t-lh-sm); box-shadow: var(--t-shadow-overlay);
+}
+.jl-toast[hidden] { display: none; }
+.jl-toast button { height: 28px; padding: 0 10px; border: 0; border-radius: var(--t-radius-sm); background: none; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+.jl-toast button:hover { text-decoration: underline; }
+
+/* --- a phone: two lines per booking, no heads --- */
+@media (max-width: 719px) {
+  .journal-page { --jl-pad: 12px; }
+  .journal-page .surface-header > .surface-header-titles > .surface-header-titleline > .surface-header-aside { flex: 1 0 100%; }
+  .jl-asides { justify-content: space-between; padding-bottom: var(--t-space-1); }
+  .jl-c--amount { padding-right: 0; }
+  .jl-search { max-width: none; }
+  .jl-card--phone { padding: 0 var(--jl-pad) 6px; }
+  .jl-phone-section .jl-group { width: calc(100% + 2 * var(--jl-pad)); }
+  .jl-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 7px 0; }
+  .jl-row:hover:not(.jl-row--open, .jl-row--in) { background: none; box-shadow: none; }
+  .jl-group--day { top: var(--surface-header-height, 96px); }
+  .jl-second > .t-num { margin-right: 6px; }
+  .jl-second { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 22px; }
+  .jl-clip { height: 22px; }
+  .jl-text { padding: 0; }
+  .jl-open { grid-template-columns: minmax(0, 1fr); }
+  .jl-open__side { --beleg-crop: 160px; width: 100%; }
+  .jl-legs { width: 100%; }
+  .jl-legs :is(th, td) { padding-right: 12px; }
+  .jl-toast { right: var(--t-space-2); left: var(--t-space-2); bottom: var(--t-space-2); }
+}
+@media (pointer: coarse) {
+  .jl-chip, .jl-search { height: 40px; }
+}

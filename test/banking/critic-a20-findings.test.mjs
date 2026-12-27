@@ -851,7 +851,7 @@ test('[A20-C8, DOCUMENTED not fixed] importing credits fires NO needs-review mom
   const { getAction } = await import('../../dist/api/registry.js');
   const { AUTOMATION_EVENTS } = await import('../../dist/core/automation/events.js');
   const { freshDeps, mintWorkspace } = await import('../api/support.mjs');
-  const { defineRule, runRows } = await import('../automation/support.mjs');
+  const { defineRule, postTemplate, runRows } = await import('../automation/support.mjs');
   const run = (deps, name, input) => getAction(name).run(deps, input);
 
   const deps = freshDeps();
@@ -878,7 +878,7 @@ test('[A20-C8, DOCUMENTED not fixed] importing credits fires NO needs-review mom
   const ruleId = defineRule(
     deps,
     workspaceId,
-    { name: 'review', event: 'qr_match.needs_review', tool: 'post_entry', template: {} },
+    { name: 'review', event: 'qr_match.needs_review', tool: 'post_entry', template: postTemplate(accId) },
     'c8-rule',
   );
   assert.ok(ruleId);

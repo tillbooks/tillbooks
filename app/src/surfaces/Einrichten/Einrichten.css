@@ -581,6 +581,8 @@ button.ein-chip:hover {
 
 .ein-field {
   display: grid;
+  /* The field gives way to its column, not the other way round: Nr. and PLZ are short. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--t-space-0-5);
   flex: 0 1 17rem;
   min-width: 0;

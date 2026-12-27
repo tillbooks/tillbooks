@@ -127,3 +127,13 @@ CREATE TABLE IF NOT EXISTS stocktake_line (
 CREATE INDEX IF NOT EXISTS stocktake_line_by_session
 ON stocktake_line (workspace_id, session_id);
 `;
+
+/** D334: who cancelled an open Inventur, when and why. Nullable, widened on open through `ADDITIVE_COLUMNS` (`core/store/schema.ts`). */
+export const STOCK_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  { table: 'stocktake_session', column: 'cancelled_at', ddl: 'cancelled_at TEXT' },
+  { table: 'stocktake_session', column: 'cancelled_by', ddl: 'cancelled_by TEXT' },
+  { table: 'stocktake_session', column: 'cancel_reason', ddl: 'cancel_reason TEXT' },
+  // US-J04.11: the day a figure was counted, and what moved from the freeze to that day.
+  { table: 'stocktake_line', column: 'counted_on', ddl: 'counted_on TEXT' },
+  { table: 'stocktake_line', column: 'moved_qty', ddl: 'moved_qty INTEGER' },
+];

@@ -13,18 +13,19 @@
  * Deep links keep working in both layouts: `?tab=kassensturz` (a Pendenz), `?tab=kassen` (the Bankkonten panel).
  */
 import { useEffect, useState, type ReactNode } from 'react';
-import { useSearchParams } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useI18n } from '../../i18n';
 import { useClient } from '../../lib/client-context';
-import { isErr } from '../../lib/client';
+import { isErr, type Err } from '../../lib/client';
 import { usePref } from '../../lib/prefs';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Tabs } from '../../components/Tabs';
 import { IconButton } from '../../components/IconButton';
 import { PageViewMenu } from '../../components/PageViewMenu';
-import { EmptyState } from '../../components/states/EmptyState';
+import { EmptyState, PermissionDenied, isRightRefusal } from '../../components/states';
+import { CAP, useCan, useCapabilities } from '../../lib/capabilities';
 import { Kassenbuch } from './Kassenbuch/Kassenbuch';
 import { useCashBook, type CashBookState } from './Kassenbuch/useCashBook';
 import { bookCsv, downloadText, periodRange } from './Kassenbuch/model';
@@ -105,6 +106,7 @@ function partOf(id: TabId, posEnabled: boolean | null, cash: CashBookState, hide
           registerId={cash.registerId}
           hideClosed={hideClosed}
           accountNames={cash.accountNames}
+          {...(reg !== undefined ? { currency: reg.currency } : {})}
           {...(reg?.floatMinor !== undefined ? { floatMinor: reg.floatMinor } : {})}
           {...(reg !== undefined ? { cashAccount: { number: reg.ledgerAccountNumber, ...(reg.ledgerAccountName !== undefined ? { name: reg.ledgerAccountName } : {}) } } : {})}
         />
@@ -119,7 +121,6 @@ function partOf(id: TabId, posEnabled: boolean | null, cash: CashBookState, hide
           registerId={cash.registerId}
           from={from}
           to={to}
-          {...(reg !== undefined ? { currency: reg.currency } : {})}
           {...(withBar ? { bar: (act: ReactNode, more: readonly BarExtra[]) => <BookBar cash={cash} withRegister withSearch={false} act={act} more={more} /> } : {})}
         />
       </div>
@@ -128,6 +129,9 @@ function partOf(id: TabId, posEnabled: boolean | null, cash: CashBookState, hide
   if (id === 'verkauf') return <VerkaufPart posEnabled={posEnabled} />;
   return <KassenTab balances={cash.balances} lastCounts={cash.lastCounts} />;
 }
+
+/** What the engine answers without the right; the padlock names it before the first read is back. */
+const NO_CASH_READ: Err = { ok: false, error: 'permission_denied', capability: CAP.cashRead };
 
 export function Kasse() {
   const { t } = useI18n();
@@ -139,7 +143,7 @@ export function Kasse() {
 
   // The active tab (A) or the part opened from the statement (C) lives in the URL (`?tab=`), so a Pendenz's deep
   // link (`/kasse?tab=kassensturz`) and the Bankkonten panel's link (`?tab=kassen`) open what they name.
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const named = TABS.find((x) => x.id === params.get('tab'))?.id;
   const setTab = (id: TabId | null): void => {
     const next = new URLSearchParams(params);
@@ -147,6 +151,31 @@ export function Kasse() {
     else next.set('tab', id);
     setParams(next, { replace: true });
   };
+
+  // Every read of this page takes `cash.read`. Without it nothing here can work (not the book, not the entry line that
+  // picks its Grund from a read), so the page is the shared padlock and names the right, as «Bankzeilen» does. The
+  // engine's own refusal counts too: `useCan` stays open while the person's rights are not known yet.
+  const canRead = useCan(CAP.cashRead);
+  // Who may sell but not see the cash (a role of the company's own) keeps the counter sale, the one part that needs no
+  // read; only once the rights are known, for `useCan` answers yes until then.
+  const { whoami } = useCapabilities();
+  const canSell = useCan(CAP.cashEnter) && whoami !== null;
+  if (!canRead && canSell && posEnabled !== false) {
+    return (
+      <section className="kasse">
+        <SurfaceHeader title={t('kasse.title')} help={<SurfaceHelp surface="Kasse" />} />
+        <VerkaufPart posEnabled={posEnabled} />
+      </section>
+    );
+  }
+  if (!canRead || isRightRefusal(cash.error)) {
+    return (
+      <section className="kasse">
+        <SurfaceHeader title={t('kasse.title')} help={<SurfaceHelp surface="Kasse" />} />
+        <PermissionDenied refusal={isRightRefusal(cash.error) && cash.error !== null ? cash.error : NO_CASH_READ} />
+      </section>
+    );
+  }
 
   const statement = layout === 'statement';
   const tab: TabId = named ?? 'kassenbuch';

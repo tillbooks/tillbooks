@@ -4,18 +4,17 @@
  * depreciation for period P?" and "what does the remaining schedule look like?" for one asset, and
  * lets a setup user enable or disable a method for the workspace.
  *
- * The numbers come straight from `asset_depreciation_preview` / `asset_depreciation_schedule`, so the
- * live next-period figure and the schedule table can never disagree with what H04 will book. Amounts
- * are Rappen formatted to CHF exactly as the register does. Status/finality is glyph + text, never
- * colour alone (WCAG 2.2 AA). No new colour token (design-canon).
+ * The numbers come straight from `asset_depreciation_preview` / `asset_depreciation_schedule`, which read
+ * what the run reads: the figure here is the figure H04 books. The rate and the total units are shown as
+ * stored on the asset and changed there; the units produced are the one figure of the period, and the run
+ * takes them too. Amounts are Rappen formatted to CHF exactly as the register does. Status/finality is
+ * glyph + text, never colour alone (WCAG 2.2 AA). No new colour token (design-canon).
  *
- * H01 PARAMETER GAP surfaced honestly: the asset master stores no declining rate or units total yet, so
- * for those two methods the screen exposes an optional input and passes it as a per-call override. The
- * permission gate on the Methods toggles is a convenience (`whoami` fails open); the engine is the gate.
+ * The permission gate on the Methods toggles is a convenience (`whoami` fails open); the engine is the gate.
  */
-import { MonthField } from './MonthField';
+import { MonthField } from '../../components/MonthField';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -23,15 +22,18 @@ import { CAP, useCapabilities } from '../../lib/capabilities';
 import { Select } from '../../components/Select';
 import { useWorkspaceId } from '../../app/workspace';
 import { formatMoney, useT } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton } from '../../components/states';
+import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton, isRightRefusal } from '../../components/states';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { IconButton } from '../../components/IconButton';
 import { Field } from '../../components/Field';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { PageExplain } from '../../components/PageExplain';
 import { useCalendarFormat } from '../../lib/format';
 import './FixedAssets.css';
+import { takesRate, takesUnits } from './storedValue';
 import { ASSET_SETTINGS_HREF } from './assetSettings';
+import { AssetSetupSwitch, useBackToAnlagen } from './AnlagenPage';
 import { bookThisMonth } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
@@ -55,6 +57,8 @@ interface AssetLite {
   acquisitionCostRappen: number;
   residualValueRappen: number;
   netBookValueRappen: number;
+  decliningRateBp: number | null;
+  totalEstimatedUnits: number | null;
 }
 
 interface PreviewResult {
@@ -99,6 +103,8 @@ function parseAssets(body: unknown): AssetLite[] {
       acquisitionCostRappen: num(r.acquisitionCostRappen),
       residualValueRappen: num(r.residualValueRappen),
       netBookValueRappen: num(r.netBookValueRappen),
+      decliningRateBp: typeof r.decliningRateBp === 'number' ? r.decliningRateBp : null,
+      totalEstimatedUnits: typeof r.totalEstimatedUnits === 'number' ? r.totalEstimatedUnits : null,
     }))
     .filter((a) => a.id !== '');
 }
@@ -119,6 +125,7 @@ function parseMethods(body: unknown): MethodDescriptor[] {
 
 export function AssetDepreciation() {
   const t = useT();
+  const back = useBackToAnlagen();
   const navigate = useNavigate();
   const cal = useCalendarFormat();
   const client = useClient();
@@ -129,18 +136,17 @@ export function AssetDepreciation() {
   const [assets, setAssets] = useState<AssetLite[]>([]);
   const [methods, setMethods] = useState<MethodDescriptor[]>([]);
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<Err | null>(null);
 
   const [assetId, setAssetId] = useState('');
   const [period, setPeriod] = useState(currentPeriod());
   const [unitsThisPeriod, setUnitsThisPeriod] = useState('');
-  const [rateBp, setRateBp] = useState('');
-  const [totalUnits, setTotalUnits] = useState('');
 
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [lines, setLines] = useState<ScheduleLine[]>([]);
   const [scheduleWarning, setScheduleWarning] = useState<string | null>(null);
   const [calcError, setCalcError] = useState<Err | null>(null);
+  const [termsOpen, setTermsOpen] = useState(false);
   const [methodError, setMethodError] = useState<Err | null>(null);
 
   const selected = useMemo(() => assets.find((a) => a.id === assetId) ?? null, [assets, assetId]);
@@ -151,18 +157,20 @@ export function AssetDepreciation() {
       return;
     }
     setLoading(true);
-    setFailed(false);
-    const [listed, meth] = await Promise.all([
+    setFailed(null);
+    const [listed, meth, terms] = await Promise.all([
       client.call('asset_list', { workspaceId }),
       client.call('asset_depreciation_methods', { workspaceId }),
+      client.call('settings_get', { workspaceId, key: 'assets.method_change' }),
     ]);
     if (isErr(listed.body)) {
-      setFailed(true);
+      setFailed(listed.body);
       setLoading(false);
       return;
     }
     setAssets(parseAssets(listed.body));
     if (!isErr(meth.body)) setMethods(parseMethods(meth.body));
+    setTermsOpen(!isErr(terms.body) && (terms.body as { setting?: { value?: unknown } }).setting?.value === true);
     setLoading(false);
   }, [client, workspaceId]);
 
@@ -170,38 +178,26 @@ export function AssetDepreciation() {
     void load();
   }, [load]);
 
-  const overrideFor = useCallback(
-    (id: string): { unitsByAsset?: Record<string, number>; paramsByAsset?: Record<string, unknown> } => {
-      const out: { unitsByAsset?: Record<string, number>; paramsByAsset?: Record<string, unknown> } = {};
-      const units = Number(unitsThisPeriod.trim());
-      if (unitsThisPeriod.trim() !== '' && Number.isFinite(units)) out.unitsByAsset = { [id]: units };
-      const params: Record<string, number> = {};
-      const rate = Number(rateBp.trim());
-      if (rateBp.trim() !== '' && Number.isFinite(rate)) params.decliningRateBp = rate;
-      const total = Number(totalUnits.trim());
-      if (totalUnits.trim() !== '' && Number.isFinite(total)) params.totalEstimatedUnits = total;
-      if (Object.keys(params).length > 0) out.paramsByAsset = { [id]: params };
-      return out;
-    },
-    [unitsThisPeriod, rateBp, totalUnits],
-  );
-
   const runPreview = useCallback(async () => {
     if (workspaceId === null || assetId === '') return;
     setCalcError(null);
     setScheduleWarning(null);
-    const ov = overrideFor(assetId);
-    const forecast = ov.unitsByAsset ? { [period]: ov.unitsByAsset[assetId] } : undefined;
-    const [prev, sched] = await Promise.all([
-      client.call('asset_depreciation_preview', { workspaceId, period, assetIds: [assetId], ...ov }),
+    // Whole units only, as the run takes them; another method has none, whatever the field still holds.
+    const typed = unitsThisPeriod.trim();
+    const units = takesUnits(selected?.depreciationMethod ?? '') && typed !== '' && Number.isSafeInteger(Number(typed)) ? Number(typed) : null;
+    // The asset is read again with its figures: after a run or a correction elsewhere the facts above would be old.
+    const [listed, prev, sched] = await Promise.all([
+      client.call('asset_list', { workspaceId }),
+      client.call('asset_depreciation_preview', { workspaceId, period, assetIds: [assetId], ...(units === null ? {} : { unitsByAsset: { [assetId]: units } }) }),
       client.call('asset_depreciation_schedule', {
         workspaceId,
         assetId,
         fromPeriod: period,
-        ...(ov.paramsByAsset ? { params: ov.paramsByAsset[assetId] } : {}),
-        ...(forecast ? { unitsForecast: forecast } : {}),
+        catchUp: true,
+        ...(units === null ? {} : { unitsForecast: { [period]: units }, toPeriod: period }),
       }),
     ]);
+    if (!isErr(listed.body)) setAssets(parseAssets(listed.body));
     if (isErr(prev.body)) {
       setCalcError(prev.body);
       setPreview(null);
@@ -217,7 +213,7 @@ export function AssetDepreciation() {
     } else {
       setLines([]);
     }
-  }, [client, workspaceId, assetId, period, overrideFor]);
+  }, [client, workspaceId, assetId, period, unitsThisPeriod, selected]);
 
   // Recompute whenever the asset or period changes (and on first selection).
   useEffect(() => {
@@ -250,7 +246,7 @@ export function AssetDepreciation() {
   );
 
   const scheduleColumns: DataTableColumn<ScheduleLine>[] = [
-    { key: 'period', header: t('assets.depreciation.schedule.period'), render: (l) => cal.month(l.period) },
+    { key: 'period', name: true, header: t('assets.depreciation.schedule.period'), render: (l) => cal.month(l.period) },
     { key: 'amount', header: t('assets.depreciation.schedule.amount'), numeric: true, render: (l) => money(l.amountRappen) },
     { key: 'accum', header: t('assets.depreciation.schedule.accum'), numeric: true, render: (l) => money(l.projectedAccumRappen) },
     { key: 'nbv', header: t('assets.depreciation.schedule.nbv'), numeric: true, render: (l) => money(l.projectedNbvRappen) },
@@ -285,7 +281,6 @@ export function AssetDepreciation() {
             aria-label={`${t(`assets.depreciation.method.${m.key}`)} ${t('assets.depreciation.methods.enabled')}`}
             onChange={() => void toggleMethod(m)}
           />
-          <span>{m.enabled ? t('assets.depreciation.yes') : t('assets.depreciation.no')}</span>
         </label>
       ),
     },
@@ -294,19 +289,20 @@ export function AssetDepreciation() {
   if (workspaceId === null) return <NoWorkspaceState body={t('assets.depreciation.noWorkspace')} />;
 
   const method = selected?.depreciationMethod ?? '';
-  const showUnits = method === 'units_of_production';
-  const showRate = method === 'declining_balance';
+  const showUnits = takesUnits(method);
 
   return (
     <div className="fa">
       <SurfaceHeader
-        title={t('assets.depreciation.title')}
+        title={t('assets.setup.title')}
+        titleAside={<AssetSetupSwitch page="methods" />}
+        back={back}
         settingsHref={ASSET_SETTINGS_HREF}
         settingsContext={t('assets.settings.context')}
         help={
           <>
             <SurfaceHelp surface="FixedAssets" />
-            <IconButton icon="info" small context={t('assets.depreciation.subtitle')} />
+            <PageExplain of="depreciationPreview" />
           </>
         }
         toolbar={
@@ -331,16 +327,6 @@ export function AssetDepreciation() {
                     <input className="field" type="number" min={0} value={unitsThisPeriod} onChange={(e) => setUnitsThisPeriod(e.target.value)} />
                   </Field>
                 )}
-                {showUnits && (
-                  <Field label={t('assets.depreciation.totalUnits')} size="amount">
-                    <input className="field" type="number" min={0} value={totalUnits} onChange={(e) => setTotalUnits(e.target.value)} />
-                  </Field>
-                )}
-                {showRate && (
-                  <Field label={t('assets.depreciation.rateBp')} size="amount">
-                    <input className="field" type="number" min={0} value={rateBp} onChange={(e) => setRateBp(e.target.value)} />
-                  </Field>
-                )}
                 <IconButton
                   icon="refresh"
                   name={t('assets.depreciation.refresh')}
@@ -348,17 +334,16 @@ export function AssetDepreciation() {
                   onClick={() => void runPreview()}
                   disabled={assetId === ''}
                 />
-                {(showUnits || showRate) && <IconButton icon="info" small context={t('assets.depreciation.paramHint')} />}
             </>
           ) : undefined
         }
       />
 
-      {failed && <ErrorBanner message={t('assets.depreciation.error.transport')} onRetry={() => void load()} />}
+      {failed !== null && <ErrorBanner context="read" error={failed} message={t('assets.depreciation.error.transport')} onRetry={() => void load()} />}
 
       {loading ? (
         <Skeleton rows={4} />
-      ) : assets.length === 0 ? (
+      ) : isRightRefusal(failed) ? null : assets.length === 0 ? (
         <EmptyState title={t('assets.depreciation.empty.title')} hint={t('assets.depreciation.empty.hint')} action={{ label: t('assets.register.new'), onClick: () => navigate('/assets') }} />
       ) : (
         <>
@@ -372,6 +357,18 @@ export function AssetDepreciation() {
                   <dt>{t('assets.depreciation.methodLabel')}</dt>
                   <dd>{t(`assets.depreciation.method.${method}`)}</dd>
                 </div>
+                {takesRate(method) && (
+                  <div>
+                    <dt>{t('assets.depreciation.rate')}</dt>
+                    <dd className="fa-num">{selected.decliningRateBp === null ? '-' : `${selected.decliningRateBp / 100} %`}</dd>
+                  </div>
+                )}
+                {showUnits && (
+                  <div>
+                    <dt>{t('assets.depreciation.totalUnits')}</dt>
+                    <dd className="fa-num">{selected.totalEstimatedUnits ?? '-'}</dd>
+                  </div>
+                )}
                 <div>
                   <dt>{t('assets.depreciation.cost')}</dt>
                   <dd className="fa-num t-money">{money(selected.acquisitionCostRappen)}</dd>
@@ -405,7 +402,17 @@ export function AssetDepreciation() {
                   </div>
                 )}
               </dl>
-              <p className="fa-hint">{t(preview.reason ? `assets.depreciation.reason.${preview.reason}` : preview.explanation)}</p>
+              <p className="fa-hint">
+                {t(preview.reason ? `assets.depreciation.reason.${preview.reason}` : preview.explanation)}
+                {(preview.reason === 'missing_units_estimate' || preview.reason === 'missing_declining_rate') && (
+                  <>
+                    {' '}
+                    <Link to={termsOpen ? `/assets?asset=${encodeURIComponent(selected.id)}` : '/settings/buchhaltung?focus=assets.method_change'}>
+                      {t(termsOpen ? 'assets.depreciation.termsGo' : 'assets.depreciation.termsOn')}
+                    </Link>
+                  </>
+                )}
+              </p>
             </section>
           )}
 
@@ -425,7 +432,7 @@ export function AssetDepreciation() {
           <section aria-label={t('assets.depreciation.methods.title')} className="fa-methods">
             <div className="fa-subtitle-row">
               <h2 className="fa-drawer-subtitle">{t('assets.depreciation.methods.title')}</h2>
-              <IconButton icon="info" small context={t('assets.depreciation.methods.hint')} />
+              <PageExplain of="depreciationMethods" />
             </div>
             {methodError && <ErrorBanner error={methodError} />}
             <DataTable columns={methodColumns} rows={methods} rowKey={(m) => m.key} />

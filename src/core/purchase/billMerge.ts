@@ -64,6 +64,7 @@
 
 import { createHash } from 'node:crypto';
 
+import { writtenFieldValue } from './captureFieldGuard.js';
 import type { WorkspaceContext } from '../context.js';
 import type { CaptureConfidence, CaptureProvenance, CaptureQrPayloadSource } from './captureEnums.js';
 import type { QrDecodeIssue } from './qrbill/decode.js';
@@ -102,6 +103,8 @@ export const BILL_KEYS: ReadonlySet<string> = new Set([
   'vat_rate', 'vat_breakdown', 'import_vat', 'payment_conditions', 'vat_amount',
   // D237 (kr-use-swico-31): the Leistungsdatum is a fact of the paper.
   'supply_date',
+  // The printed-figures check: the net the paper prints is a fact of the paper, and goes with its bill.
+  'net_amount', 'rounding_amount',
 ]);
 /** The keys no bill states (a booking choice, not a fact of the paper): a bill never touches them. */
 export const TYPED_ONLY_KEYS: ReadonlySet<string> = new Set(['expense_account_id', 'tax_code', 'doc_type']);
@@ -207,7 +210,8 @@ function writeRow(ctx: WorkspaceContext, captureId: string, incoming: IncomingFi
  * touches a value and a DIFFERENT bill resets the key either way (owner decision 01.10.2026). Returns
  * whether a row was written.
  */
-export function applyTypedField(ctx: WorkspaceContext, captureId: string, incoming: IncomingField): boolean {
+export function applyTypedField(ctx: WorkspaceContext, captureId: string, typed: IncomingField): boolean {
+  const incoming = { ...typed, value: writtenFieldValue(typed.key, typed.value) };
   if (BILL_READ_PROVENANCES.has(incoming.provenance)) {
     throw new Error(`applyTypedField: ${incoming.provenance} is a bill provenance; a bill is merged whole through mergeBill`);
   }

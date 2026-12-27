@@ -1,0 +1,16 @@
+{
+  "surfaces/Warehouses/Warehouses.tsx#Warehouses:datatable:1": {
+    "what": "the loading and error state of Lager",
+    "role": "state",
+    "todo": "done",
+    "loads": "all",
+    "why": "goes: the one table shows its own states"
+  },
+  "surfaces/Warehouses/Warehouses.tsx#LocationTable:datatable:1": {
+    "what": "the locations of a warehouse",
+    "role": "detail",
+    "todo": "done",
+    "loads": "all",
+    "why": "a tree in its own order: chooses columns, neither sorts nor filters"
+  }
+}

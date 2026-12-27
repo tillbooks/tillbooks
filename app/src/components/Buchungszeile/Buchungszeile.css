@@ -348,10 +348,11 @@
 }
 
 /* `bank.list_scroll = page`: the list scrolls with the page, its header stays at the top of the scroll. */
+/* Under the page's own sticky header, not on its line: the head lay over the page title once the list scrolled. */
 .bz-head--sticky {
   position: sticky;
-  top: 0;
-  z-index: 2;
+  top: var(--surface-header-height, 0px);
+  z-index: var(--t-z-raised);
   background: var(--t-bg);
   padding-top: var(--t-space-1);
 }
@@ -414,8 +415,8 @@
 }
 
 .bz-row:has(.bz-toggle:focus-visible) {
-  outline: 2px solid var(--t-accent);
-  outline-offset: 2px;
+  outline: var(--t-focus-line);
+  outline-offset: var(--t-focus-outline-offset);
   border-radius: var(--t-row-hover-radius);
 }
 
@@ -1565,6 +1566,34 @@
 
 .bz .bz-select--warn .select-trigger {
   border-color: var(--t-warn);
+}
+
+/* 20.12.2026 (`lines.missing_mark`): an open line without its account: the warn edge and a glyph (status is never
+   colour alone), the words "Konto wählen" on the glyph's hover. */
+.bz .picker-trigger.bz-picker--missing {
+  border-color: var(--t-warn);
+}
+
+/* A42 section 19: a line that asks which payout it is says so in warn ink, mark and words (the picked page). */
+.bz .bz-books--ask {
+  color: var(--t-warn);
+}
+
+.bz .bz-books--figures {
+  font-variant-numeric: tabular-nums;
+}
+
+.bz .bz-none {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.bz .bz-missing {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  color: var(--t-warn);
 }
 
 .bz-hint {

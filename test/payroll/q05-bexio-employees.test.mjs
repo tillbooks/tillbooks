@@ -82,7 +82,7 @@ test('Q05 lo-imp-bexio: without hr.sensitive the AHV number is left out and the 
 test('Q05 lo-imp-bexio: semicolons, a mapped start column, a duplicate row and the refusals', () => {
   const t = setup();
   on(t.ctx);
-  const csv = 'Vorname;Nachname;Eintritt;Pensum\nLena;Beispiel;15.03.2026;60\nLena;Beispiel;15.03.2026;60\nJon;Muster;2026-04-01;100%\n';
+  const csv = 'Vorname;Nachname;Eintritt;Pensum\nLena;Beispiel;15.03.2026;60\nLena;Beispiel;15.03.2026;60\nJon;Muster;2026-04-01;100%\nMia;Muster;2026-04-01;62,5 %\n';
   const ref = file(t.ctx, csv);
   const columnMap = { first_name: 'Vorname', last_name: 'Nachname', starts_on: 'Eintritt', employment_pct: 'Pensum' };
   const pv = must(importBexioEmployees(t.ctx, { fileRef: ref, columnMap, idempotencyKey: 'b5' }));
@@ -90,7 +90,10 @@ test('Q05 lo-imp-bexio: semicolons, a mapped start column, a duplicate row and t
     ['create', null, '2026-03-15', 60],
     ['skip', 'duplicate_in_file', '2026-03-15', 60],
     ['create', null, '2026-04-01', 100],
+    ['create', null, '2026-04-01', 62.5],
   ]);
+  const third = importBexioEmployees(t.ctx, { fileRef: file(t.ctx, 'Vorname;Nachname;Eintritt;Pensum\nMia;Muster;2026-04-01;62.555\n', 'e.csv'), columnMap, idempotencyKey: 'b5c' });
+  assert.deepEqual([third.error, third.field], ['invalid_input', 'employment_pct']);
 
   assert.equal(importBexioEmployees(t.ctx, { fileRef: ref, idempotencyKey: 'b6' }).error, 'missing_columns');
   assert.equal(importBexioEmployees(t.ctx, { fileRef: file(t.ctx, CSV, 'b.csv'), idempotencyKey: 'b7' }).error, 'invalid_input', 'no start date at all');

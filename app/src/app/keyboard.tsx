@@ -10,7 +10,7 @@
  *   1. A duplicate binding is a build failure, not a bug report (`keyboard.test.tsx`).
  *   2. The `?` shortcut sheet is GENERATED from the same `KEY_BINDINGS` array the dispatcher reads,
  *      so a binding that exists but is undocumented cannot happen.
- *   3. The suppression rule (never inside an input/textarea/contenteditable, never with a modifier,
+ *   3. The suppression rule (never where a person types, `lib/typing.ts`, never with a modifier,
  *      never while a modal owns focus) is written once and cannot be forgotten in the 23rd surface.
  *
  * THE LAYOUT CONSTRAINT (de-CH / QWERTZ, design §4b): no binding uses a digit (Cmd+digit switches
@@ -30,6 +30,8 @@ import {
   type RefObject,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
+
+import { takesTyping } from '../lib/typing';
 
 /** A `g`-then-letter navigation chord, or a global/overlay binding, described once for both faces. */
 export interface KeyBinding {
@@ -102,14 +104,6 @@ interface KeyboardApi {
 
 const KeyboardContext = createContext<KeyboardApi | null>(null);
 
-/** True while the event target is a place a person is typing text, where chords must not fire. */
-function isTextTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (el === null) return false;
-  const tag = el.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable === true;
-}
-
 /**
  * The provider owns the single document listener, the overlay open-state and the chord machine. It
  * renders inside the router (as a child of the Shell route element), so `useNavigate` is in context.
@@ -156,8 +150,12 @@ export function KeyboardProvider({ children }: { children: ReactNode }) {
       // Everything below is suppressed while a modifier is held, inside a text field, or while an
       // overlay owns focus. Written once, here, so it cannot be forgotten downstream.
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isTextTarget(event.target)) return;
-      if (paletteOpen || helpOpen) return;
+      if (takesTyping(event.target)) {
+        clearLeader();
+        return;
+      }
+      // A dialog or drawer over the page keeps its own keys: leaving would drop what is written in it.
+      if (paletteOpen || helpOpen || document.querySelector('[aria-modal="true"]') !== null) return;
 
       // `?` opens the shortcut sheet: the single declared punctuation exception.
       if (event.key === '?') {

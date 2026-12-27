@@ -294,7 +294,7 @@ test('J06 DRIFT: an external GL-only posting shows as drift and fails the hard c
   assert.equal(check1.status, 'balanced');
 
   // A manual entry moves the inventory control account with no valuation run behind it.
-  must(
+  const { entryId } = must(
     postEntry(ctx, {
       date: '2026-03-15',
       source: 'manual',
@@ -316,11 +316,12 @@ test('J06 DRIFT: an external GL-only posting shows as drift and fails the hard c
   assert.equal(check2.ok, false);
   assert.equal(check2.error, 'reconciliation_drift');
 
-  // A subsequent run must NOT absorb the external drift: its delta is measured against J06's own last
-  // posted total (18000), not the live GL (23000). The sub-ledger is unchanged, so the new run posts
+  // A subsequent run asks what the entry is, and told it is something else must NOT absorb the external drift: its delta
+  // is measured against what TILL's own entries left (18000), not the live GL (23000). The sub-ledger is unchanged, so the new run posts
   // nothing, the stray 5000 stays put, and the drift remains visible. Were the delta measured against
   // the live GL it would post -5000 and silently mask the very drift the recon exists to catch.
-  const d2 = must(inventoryValuationCreate(ctx, { asOf: '2026-03-31', idempotencyKey: 'c2' }), 'c2');
+  assert.equal(inventoryValuationCreate(ctx, { asOf: '2026-03-31', idempotencyKey: 'c2' }).error, 'stock_entries_open');
+  const d2 = must(inventoryValuationCreate(ctx, { asOf: '2026-03-31', stockEntries: [{ entryId, counts: false }], idempotencyKey: 'c2' }), 'c2');
   const p2 = must(inventoryValuationPost(ctx, { runId: d2.run.id, idempotencyKey: 'p2' }), 'p2');
   assert.equal(p2.run.deltaRappen, 0, 'the sub-ledger did not move, so nothing is posted');
   assert.equal(glBalance(ctx, '1200', '2026-03-31'), 23000, 'the external 5000 is untouched, not absorbed');

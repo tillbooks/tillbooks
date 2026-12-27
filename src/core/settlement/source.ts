@@ -40,12 +40,15 @@ import { readSource, readStoredTemplate } from './template.js';
 import { importSettlement, prevalidateImportSettlement, SETTLEMENT_MAX_BYTES } from './importSettlement.js';
 import { rawFlagEventsOf, recordFlags, recordPayoutRefs } from './flags.js';
 import type { ImportSettlementOk } from './importSettlement.js';
+import { refundAnswerForReader } from '../debtors/refundCredit.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { zurichParts } from '../banking/ebics/autoSync.js';
 import { allowedSecretRefKinds, isMintedReference, parseSecretRef, readAllowedSecretRef, refuseDisabledRef, secretRefAllowedFor, TILL_KEYCHAIN_SERVICE } from '../secrets/secretRef.js';
 import { resolveSecretRef } from '../secrets/resolve.js';
 import { consumePasteBinding, describePasteSession, mintPasteSession, pastedLocatorBoundTo, pasteItemOwnedHere, pastePageOn, redeemPasteSession } from '../secrets/pasteSession.js';
 import type { PasteSessionRow, RedeemPasteInput } from '../secrets/pasteSession.js';
+import { PRODUCER } from './readingKeys.js';
+import { isOpenRow, ReadingBook } from './readings.js';
 
 /** The path every producer serves the feed under (the D198 contract). */
 export const SETTLEMENT_FEED_PATH = '/api/accounting/till-settlement';
@@ -173,7 +176,7 @@ export function readBaseUrl(value: unknown): string | Err {
   }
   if (url.username !== '' || url.password !== '') return err('invalid_input', { field: 'baseUrl', reason: 'no user or password in the address: the token goes in the token field' }) as Err;
   if (url.search !== '' || url.hash !== '') return err('invalid_input', { field: 'baseUrl', reason: 'the base address, without a query or a fragment' }) as Err;
-  const path = url.pathname.replace(/\/+$/, '');
+  const path = url.pathname.replace(/(?<!\/)\/+$/, '');
   return `${url.protocol}//${url.host}${path}`;
 }
 
@@ -203,7 +206,7 @@ export function readFeedPath(value: unknown): string | Err {
 export function composeFeedUrl(baseUrl: string, feedPath: string, range?: { from: string; to: string }): string | null {
   try {
     const base = new URL(baseUrl);
-    const basePath = base.pathname.replace(/\/+$/, '');
+    const basePath = base.pathname.replace(/(?<!\/)\/+$/, '');
     const url = new URL(`${base.origin}${basePath}${feedPath}`);
     if (url.origin !== base.origin || url.pathname !== `${basePath}${feedPath}` || url.search !== '' || url.hash !== '') return null;
     if (range !== undefined) url.search = `?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`;
@@ -1123,7 +1126,8 @@ export function pullSettlement(ctx: WorkspaceContext, input: PullSettlementInput
   const { source, from, to, more, trigger } = prepared;
   const scopedKey = JSON.stringify(['pull_settlement', source.source_system, source.source_processor, input.idempotencyKey]);
   const replay = ctx.store.recallIdempotent<Result<PullSettlementOk>>(ctx.workspaceId, scopedKey, 'pull_settlement');
-  if (replay !== undefined) return replay;
+  // Whoever pulled first may have been allowed to read more about a customer.
+  if (replay !== undefined) return refundAnswerForReader(ctx, replay);
 
   const fetchedDoc = fetchFeedDocument(ctx, source, from, to);
   if (isErr(fetchedDoc)) return fetchedDoc;
@@ -1162,7 +1166,9 @@ export function pullSettlement(ctx: WorkspaceContext, input: PullSettlementInput
   // row: no figure is frozen from it), the pull is logged `incomplete`, and nothing is imported.
   if ((raw as Record<string, unknown>)['complete'] === false) {
     return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'pull_settlement', () => {
-      const rawEvents = rawFlagEventsOf(raw);
+      // Under the ids the feed's events have on the books (A43 §2a): the same text of another reading is another event.
+      const book = new ReadingBook(ctx, source.source_system, source.source_processor);
+      const rawEvents = rawFlagEventsOf(raw).map((r) => ({ ...r, id: book.knownId(PRODUCER, r.id) ?? book.freeId(PRODUCER, r.id) }));
       recordFlags(ctx, source.source_system, source.source_processor, rawEvents);
       recordPayoutRefs(ctx, source.source_system, source.source_processor, rawEvents, pullId);
       logPull('incomplete', { seen: doc.events.length, fresh: 0, amended: 0, report: null });
@@ -1202,10 +1208,17 @@ export function pullSettlement(ctx: WorkspaceContext, input: PullSettlementInput
       const seen = ctx.store.db.prepare(
         'SELECT kind, day, amount_minor, net_minor, vat_minor FROM settlement_feed_event WHERE workspace_id = ? AND source_system = ? AND source_processor = ? AND event_id = ?',
       );
+      const book = new ReadingBook(ctx, source.source_system, source.source_processor);
       let fresh = 0;
       let amendedSeen = 0;
       for (const e of doc.events) {
-        const before = seen.get(ctx.workspaceId, source.source_system, source.source_processor, e.id) as
+        const waits = book.rowOf(PRODUCER, e.id);
+        const id = book.knownId(PRODUCER, e.id, waits);
+        const before = (id === null
+          ? waits !== undefined && isOpenRow(waits.state)
+            ? { kind: waits.kind, day: waits.day, amount_minor: waits.amountMinor, net_minor: waits.netMinor, vat_minor: waits.vatMinor }
+            : undefined
+          : seen.get(ctx.workspaceId, source.source_system, source.source_processor, id)) as
           | { kind: string; day: string; amount_minor: number; net_minor: number; vat_minor: number | null }
           | undefined;
         if (before === undefined) fresh += 1;

@@ -14,9 +14,11 @@ import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT, formatDate, formatMoney } from '../../i18n';
+import { useT, formatDate } from '../../i18n';
 import { ErrorBanner, Skeleton, refusalText } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
+import { SignedAmount } from '../../components/SignedAmount';
 import { Select } from '../../components/Select';
 import { DateField } from '../../components/DateField';
 import { useSeatLabel } from './seatLabels';
@@ -145,93 +147,106 @@ export function RateCards() {
       keys: { permission_denied: 'time.error.permissionDenied.write' },
     });
 
-  const refLabel = (card: RateCard): string => {
-    const ref = card.scopeRef ?? '';
-    if (card.scope === 'project') return projectLabel(ref);
-    if (card.scope === 'client') return contacts.find((c) => c.id === ref)?.label ?? ref;
-    if (card.scope === 'activity') return activities.find((a) => a.id === ref)?.label ?? ref;
-    if (card.scope === 'employee') return personLabel(ref);
-    return '–';
-  };
+  const refLabel = useCallback(
+    (card: RateCard): string => {
+      const ref = card.scopeRef ?? '';
+      if (card.scope === 'project') return projectLabel(ref);
+      if (card.scope === 'client') return contacts.find((c) => c.id === ref)?.label ?? ref;
+      if (card.scope === 'activity') return activities.find((a) => a.id === ref)?.label ?? ref;
+      if (card.scope === 'employee') return personLabel(ref);
+      return '–';
+    },
+    [projectLabel, contacts, activities, personLabel],
+  );
   const refOptions = (scope: string) => {
     const list = scope === 'project' ? projects : scope === 'client' ? contacts : scope === 'activity' ? activities : members.map((m) => ({ id: m.id, label: personLabel(m.id) }));
     return [{ value: '', label: t('time.rates.pick') }, ...list.map((r) => ({ value: r.id, label: r.label }))];
   };
 
-  const rateColumns: DataTableColumn<RateCard>[] = [
-    { key: 'scope', header: t('time.rates.col.scope'), render: (card) => t(`time.rates.scope.${card.scope}`) },
-    { key: 'ref', header: t('time.rates.col.ref'), render: refLabel },
-    {
-      key: 'rate',
-      header: t('time.rates.col.rate'),
-      numeric: true,
-      render: (card) => (
-        <>
-          {formatMoney(card.rateMinor, card.currency)}
-          {card.unit === 'day' && <span className="time-notes"> / {t('time.rates.unit.day')}</span>}
-        </>
-      ),
-    },
-    {
-      key: 'cost',
-      header: t('time.rates.col.cost'),
-      numeric: true,
-      render: (card) => (card.costRateMinor === null ? '–' : formatMoney(card.costRateMinor, card.currency)),
-    },
-    {
-      key: 'validity',
-      header: t('time.rates.col.validity'),
-      render: (card) => (
-        <>
-          {formatDate(card.validFrom)}
-          {card.validTo !== null && ` – ${formatDate(card.validTo)}`}
-        </>
-      ),
-    },
-    {
-      key: 'actions',
-      header: t('time.col.actions'),
-      headerHidden: true,
-      align: 'end',
-      render: (card) => (
-        <span className="time-actions">
-          {canRates && card.validTo === null && (
-            <button
-              type="button"
-              className="btn btn--secondary btn--sm"
-              onClick={() => {
-                setEndingCardId(endingCardId === card.id ? null : card.id);
-                setEndDate('');
-              }}
-            >
-              {t('time.rates.action.end')}
-            </button>
-          )}
-          {endingCardId === card.id && (
-            <form
-              className="time-editor"
-              aria-label={t('time.rates.action.end')}
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (endDate === '') return;
-                void write(`end:${card.id}`, 'rate_card_end', { rateCardId: card.id, validTo: endDate }).then((body) => {
-                  if (body !== null) setEndingCardId(null);
-                });
-              }}
-            >
-              <label className="time-field">
-                <span>{t('time.rates.field.validTo')}</span>
-                <DateField value={endDate === '' ? null : endDate} onChange={(iso) => setEndDate(iso ?? '')} ariaLabel={t('time.rates.field.validTo')} />
-              </label>
-              <button type="submit" className="btn btn--secondary btn--sm" disabled={saving}>
+  // D311: the shared list. The register answers every card.
+  const rateColumns = useMemo<TableColumn<RateCard>[]>(
+    () => [
+      { key: 'scope', header: t('time.rates.col.scope'), kind: 'category', value: (card) => t(`time.rates.scope.${card.scope}`) },
+      { key: 'ref', name: true, header: t('time.rates.col.ref'), value: refLabel },
+      {
+        key: 'rate',
+        header: t('time.rates.col.rate'),
+        kind: 'amount',
+        value: (card) => ({ minor: card.rateMinor, currency: card.currency }),
+        render: (card) => (
+          <>
+            <SignedAmount minor={card.rateMinor} currency={card.currency} plus={false} spaced />
+            {card.unit === 'day' && <span className="time-notes"> / {t('time.rates.unit.day')}</span>}
+          </>
+        ),
+      },
+      {
+        key: 'cost',
+        header: t('time.rates.col.cost'),
+        kind: 'amount',
+        value: (card) => (card.costRateMinor === null ? null : { minor: card.costRateMinor, currency: card.currency }),
+        render: (card) => (card.costRateMinor === null ? '–' : <SignedAmount minor={card.costRateMinor} currency={card.currency} plus={false} spaced />),
+      },
+      {
+        key: 'validity',
+        header: t('time.rates.col.validity'),
+        kind: 'date',
+        // By the day a card starts.
+        value: (card) => card.validFrom,
+        render: (card) => (
+          <>
+            {formatDate(card.validFrom)}
+            {card.validTo !== null && ` – ${formatDate(card.validTo)}`}
+          </>
+        ),
+      },
+      {
+        key: 'actions',
+        header: t('time.col.actions'),
+        control: true,
+        align: 'end',
+        render: (card) => (
+          <span className="time-actions">
+            {canRates && card.validTo === null && (
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={() => {
+                  setEndingCardId(endingCardId === card.id ? null : card.id);
+                  setEndDate('');
+                }}
+              >
                 {t('time.rates.action.end')}
               </button>
-            </form>
-          )}
-        </span>
-      ),
-    },
-  ];
+            )}
+            {endingCardId === card.id && (
+              <form
+                className="time-editor"
+                aria-label={t('time.rates.action.end')}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (endDate === '') return;
+                  void write(`end:${card.id}`, 'rate_card_end', { rateCardId: card.id, validTo: endDate }).then((body) => {
+                    if (body !== null) setEndingCardId(null);
+                  });
+                }}
+              >
+                <label className="time-field">
+                  <span>{t('time.rates.field.validTo')}</span>
+                  <DateField value={endDate === '' ? null : endDate} onChange={(iso) => setEndDate(iso ?? '')} ariaLabel={t('time.rates.field.validTo')} />
+                </label>
+                <button type="submit" className="btn btn--secondary btn--sm" disabled={saving}>
+                  {t('time.rates.action.end')}
+                </button>
+              </form>
+            )}
+          </span>
+        ),
+      },
+    ],
+    [t, refLabel, canRates, endingCardId, endDate, saving, write],
+  );
+  const list = useTableList<RateCard>({ id: 'time.rates', columns: rateColumns, rows: cards, rowKey: (card) => card.id, loads: 'all' });
 
   if (workspaceId === null) return null;
 
@@ -246,7 +261,7 @@ export function RateCards() {
       ) : cards.length === 0 ? (
         <p className="time-rates-empty">{t('time.rates.empty')}</p>
       ) : (
-        <DataTable columns={rateColumns} rows={cards} rowKey={(card) => card.id} caption={t('time.rates.tableCaption')} />
+        <DataTable list={list} caption={t('time.rates.tableCaption')} />
       )}
 
       {canRates && (

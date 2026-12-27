@@ -39,9 +39,14 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { requisitionBaseRappen, unpricedRequisitions } from './requisitionAmount.js';
 import { supplierScorecardGet } from './supplier-performance.js';
 import { getSetting } from '../settings/settings.js';
-import { poLineValueSql } from '../purchase/poLineMath.js';
+import { comparesInPercent } from '../percentChange.js';
+import { bringsGoodsSql } from '../purchase/openOrders.js';
+import { lineMoneyOf, poLineValueSql, priceIsUnknown, MILLI } from '../purchase/poLineMath.js';
+import { factorOf, microPerMainUnit, priceOf, valueAt } from '../purchase/orderUnit.js';
+import type { PoLineRow } from '../purchase/poShared.js';
 import { bookDayOf, bookMonthOf, bookToday, fromDayUtc, throughDayUtc } from '../time/day.js';
 
 /**
@@ -164,6 +169,7 @@ interface CommitmentLineRow {
   received_qty: number;
   billed_qty: number;
   unit_price_base_rappen: number;
+  price_source: string | null;
 }
 
 export interface OpenCommitmentsInput {
@@ -185,7 +191,8 @@ export interface OpenCommitmentsInput {
 /**
  * US-I06.1: every still-open PO line with ordered / received / billed quantities and the residual
  * commitment value (ordered - billed, at PO base price). Cancelled POs contribute nothing; closed POs
- * are omitted unless `include_closed`. Grouped or flat, with aging-bucketed totals.
+ * are omitted unless `include_closed`. Grouped or flat, with aging-bucketed totals. A draft line nobody has a price for has
+ * no value (null) and is counted in `without_price`, never added as 0.00.
  */
 export function procurementOpenCommitments(ctx: WorkspaceContext, input: OpenCommitmentsInput): Result {
   const filter = (input.filter ?? {}) as NonNullable<OpenCommitmentsInput['filter']>;
@@ -199,7 +206,7 @@ export function procurementOpenCommitments(ctx: WorkspaceContext, input: OpenCom
 
   const where: string[] = ['po.workspace_id = ?'];
   const params: unknown[] = [ctx.workspaceId];
-  where.push("po.status != 'cancelled'");
+  where.push("po.status != 'cancelled'", bringsGoodsSql('po')); // an agreement is committed by its call-offs, never beside them
   if (!includeClosed) where.push("po.status != 'closed'");
   const statusList = strArray(filter.status);
   const st = inClause('po.status', statusList);
@@ -235,7 +242,7 @@ export function procurementOpenCommitments(ctx: WorkspaceContext, input: OpenCom
               po.currency AS currency, po.expected_on AS expected_on, po.created_at AS created_at,
               pl.id AS line_id, pl.item_id AS item_id, pl.description AS description,
               pl.qty AS ordered_qty, pl.received_qty AS received_qty, pl.billed_qty AS billed_qty,
-              pl.unit_price_base_rappen AS unit_price_base_rappen, pl.qty_milli AS qty_milli, pl.line_total_base_rappen AS line_total_base_rappen
+              pl.unit_price_base_rappen AS unit_price_base_rappen, pl.qty_milli AS qty_milli, pl.line_total_base_rappen AS line_total_base_rappen, pl.price_source AS price_source
          FROM po_line pl
          JOIN purchase_order po ON po.workspace_id = pl.workspace_id AND po.id = pl.po_id
          LEFT JOIN contact c ON c.workspace_id = po.workspace_id AND c.id = po.supplier_contact_id
@@ -257,8 +264,8 @@ export function procurementOpenCommitments(ctx: WorkspaceContext, input: OpenCom
     receivedQty: number;
     billedQty: number;
     openQty: number;
-    unitPriceRappen: number;
-    openValueRappen: number;
+    unitPriceRappen: number | null;
+    openValueRappen: number | null;
     currency: string;
     expectedDate: string | null;
     daysOpen: number;
@@ -268,7 +275,7 @@ export function procurementOpenCommitments(ctx: WorkspaceContext, input: OpenCom
   for (const r of rows) {
     const openQty = r.ordered_qty - r.billed_qty;
     if (onlyPositive && openQty <= 0) continue;
-    const openValue = lineValue(r, openQty);
+    const known = !priceIsUnknown(r);
     const orderDate = bookDayOf(ctx, r.created_at);
     const daysOpen = Math.max(0, daysBetween(orderDate, now));
     all.push({
@@ -283,8 +290,8 @@ export function procurementOpenCommitments(ctx: WorkspaceContext, input: OpenCom
       receivedQty: r.received_qty,
       billedQty: r.billed_qty,
       openQty,
-      unitPriceRappen: r.unit_price_base_rappen,
-      openValueRappen: openValue,
+      unitPriceRappen: known ? r.unit_price_base_rappen : null,
+      openValueRappen: known ? lineValue(r, openQty) : null,
       currency: r.currency,
       expectedDate: r.expected_on,
       daysOpen,
@@ -293,11 +300,12 @@ export function procurementOpenCommitments(ctx: WorkspaceContext, input: OpenCom
   }
 
   // Totals over the FULL filtered set (before pagination), the money-identity tripwire target.
-  const totals = { count: all.length, open_value_rappen: 0, by_aging: emptyAging() };
+  const totals = { count: all.length, open_value_rappen: 0, without_price: 0, by_aging: emptyAging() };
   for (const row of all) {
-    totals.open_value_rappen += row.openValueRappen;
+    totals.open_value_rappen += row.openValueRappen ?? 0;
+    if (row.openValueRappen === null) totals.without_price += 1;
     totals.by_aging[row.agingBucket].count += 1;
-    totals.by_aging[row.agingBucket].value_rappen += row.openValueRappen;
+    totals.by_aging[row.agingBucket].value_rappen += row.openValueRappen ?? 0;
   }
 
   if (groupBy !== 'none') {
@@ -327,24 +335,35 @@ function asCursorNum(cursor: unknown): number {
   return 0;
 }
 
+interface CommitmentGroup {
+  key: string;
+  label: string;
+  count: number;
+  open_value_rappen: number;
+  open_qty: number;
+  /** Lines nobody has a price for: not in `open_value_rappen`. */
+  without_price: number;
+}
+
 function groupCommitments(
   rows: {
     supplierId: string;
     supplierName: string;
     itemId: string | null;
     agingBucket: AgingKey;
-    openValueRappen: number;
+    openValueRappen: number | null;
     openQty: number;
   }[],
   groupBy: 'supplier' | 'item' | 'aging',
-): { key: string; label: string; count: number; open_value_rappen: number; open_qty: number }[] {
-  const map = new Map<string, { key: string; label: string; count: number; open_value_rappen: number; open_qty: number }>();
+): CommitmentGroup[] {
+  const map = new Map<string, CommitmentGroup>();
   for (const r of rows) {
     const key = groupBy === 'supplier' ? r.supplierId : groupBy === 'item' ? (r.itemId ?? '(no-item)') : r.agingBucket;
     const label = groupBy === 'supplier' ? r.supplierName : key;
-    const g = map.get(key) ?? { key, label, count: 0, open_value_rappen: 0, open_qty: 0 };
+    const g = map.get(key) ?? { key, label, count: 0, open_value_rappen: 0, open_qty: 0, without_price: 0 };
     g.count += 1;
-    g.open_value_rappen += r.openValueRappen;
+    g.open_value_rappen += r.openValueRappen ?? 0;
+    if (r.openValueRappen === null) g.without_price += 1;
     g.open_qty += r.openQty;
     map.set(key, g);
   }
@@ -539,6 +558,7 @@ interface SpendLineRow {
   category_id: string | null;
   category_name: string | null;
   order_month: string;
+  price_source: string | null;
   po_id: string;
   ordered_qty: number;
   received_qty: number;
@@ -575,7 +595,7 @@ export function procurementSpendSummary(ctx: WorkspaceContext, input: SpendSumma
       g.prior = {
         billed_rappen: priorBilled,
         delta_rappen: delta,
-        delta_pct: priorBilled === 0 ? null : roundTo(1, (delta * 100) / priorBilled),
+        delta_pct: !comparesInPercent(g.billed_rappen, priorBilled) ? null : roundTo(1, (delta * 100) / priorBilled),
       };
     }
     result.grand_total.prior_billed_rappen = [...prevByKey.values()].reduce((s, v) => s + v, 0);
@@ -597,7 +617,7 @@ function loadSpendRows(
   to: string,
   filter: { supplier_ids?: unknown; item_ids?: unknown; category_ids?: unknown },
 ): SpendLineRow[] {
-  const where: string[] = ['po.workspace_id = ?', "po.status != 'cancelled'", 'po.created_at >= ?', 'po.created_at < ?'];
+  const where: string[] = ['po.workspace_id = ?', "po.status != 'cancelled'", bringsGoodsSql('po'), 'po.created_at >= ?', 'po.created_at < ?'];
   const params: unknown[] = [ctx.workspaceId, fromDayUtc(ctx, from), throughDayUtc(ctx, to)];
   const sup = inClause('po.supplier_contact_id', strArray(filter.supplier_ids));
   if (sup !== null) {
@@ -621,7 +641,7 @@ function loadSpendRows(
               i.category_id AS category_id, cat.name AS category_name,
               po.created_at AS order_month, po.id AS po_id,
               pl.qty AS ordered_qty, pl.received_qty AS received_qty, pl.billed_qty AS billed_qty,
-              pl.unit_price_base_rappen AS unit_price_base_rappen, pl.qty_milli AS qty_milli, pl.line_total_base_rappen AS line_total_base_rappen
+              pl.unit_price_base_rappen AS unit_price_base_rappen, pl.qty_milli AS qty_milli, pl.line_total_base_rappen AS line_total_base_rappen, pl.price_source AS price_source
          FROM po_line pl
          JOIN purchase_order po ON po.workspace_id = pl.workspace_id AND po.id = pl.po_id
          LEFT JOIN contact c ON c.workspace_id = po.workspace_id AND c.id = po.supplier_contact_id
@@ -641,16 +661,18 @@ interface SpendGroupRow {
   ordered_rappen: number;
   received_rappen: number;
   billed_rappen: number;
+  /** Draft lines nobody has a price for: not in `ordered_rappen`. */
+  without_price: number;
   prior?: { billed_rappen: number; delta_rappen: number; delta_pct: number | null };
 }
 
 function aggregateSpend(
   rows: SpendLineRow[],
   groupBy: SpendGroup,
-): { rows: SpendGroupRow[]; grand_total: { document_count: number; ordered_rappen: number; received_rappen: number; billed_rappen: number; prior_billed_rappen?: number } } {
+): { rows: SpendGroupRow[]; grand_total: { document_count: number; ordered_rappen: number; received_rappen: number; billed_rappen: number; without_price: number; prior_billed_rappen?: number } } {
   const map = new Map<string, SpendGroupRow & { pos: Set<string> }>();
   const grandPos = new Set<string>();
-  const grand = { document_count: 0, ordered_rappen: 0, received_rappen: 0, billed_rappen: 0 };
+  const grand = { document_count: 0, ordered_rappen: 0, received_rappen: 0, billed_rappen: 0, without_price: 0 };
   for (const r of rows) {
     const key =
       groupBy === 'supplier'
@@ -668,10 +690,14 @@ function aggregateSpend(
           : groupBy === 'category'
             ? (r.category_name ?? '(no-category)')
             : r.order_month;
-    const g = map.get(key) ?? { key, label, document_count: 0, ordered_rappen: 0, received_rappen: 0, billed_rappen: 0, pos: new Set<string>() };
+    const g = map.get(key) ?? { key, label, document_count: 0, ordered_rappen: 0, received_rappen: 0, billed_rappen: 0, without_price: 0, pos: new Set<string>() };
     g.ordered_rappen += lineValue(r, r.ordered_qty);
     g.received_rappen += lineValue(r, r.received_qty);
     g.billed_rappen += lineValue(r, r.billed_qty);
+    if (priceIsUnknown(r)) {
+      g.without_price += 1;
+      grand.without_price += 1;
+    }
     g.pos.add(r.po_id);
     map.set(key, g);
     grand.ordered_rappen += lineValue(r, r.ordered_qty);
@@ -731,7 +757,7 @@ export function procurementSupplierScorecard(ctx: WorkspaceContext, input: Suppl
     const metric = (mid: string): number | null => c.metrics.find((m) => m.id === mid)?.value ?? null;
     const activity = c.activityCount;
     if (activity < minActivity) continue;
-    const openCommitment = supplierOpenCommitmentRappen(ctx, id);
+    const openCommitment = supplierOpenCommitment(ctx, id);
     const warnings: string[] = [];
     if (c.empty || c.overallScore === null) warnings.push('insufficient_data');
     rows.push({
@@ -744,7 +770,9 @@ export function procurementSupplierScorecard(ctx: WorkspaceContext, input: Suppl
       qtyVariancePct: metric('qty_variance_pct'),
       matchOverrideRate: metric('match_override_rate'),
       rejectionRate: metric('rejection_rate'),
-      openCommitmentRappen: openCommitment,
+      openCommitmentRappen: openCommitment.rappen,
+      // Draft lines nobody has a price for: not in the commitment.
+      openCommitmentWithoutPrice: openCommitment.withoutPrice,
       spendInPeriodRappen: c.spendRappen,
       activityCount: activity,
       ...(input.include_trend === true ? { trend: trendLabel(c.trendDelta) } : {}),
@@ -766,12 +794,12 @@ function trendLabel(delta: number | null): 'improving' | 'stable' | 'declining' 
   return 'stable';
 }
 
-/** Every supplier with a non-cancelled PO created in [from, to]. */
+/** Every supplier with a non-cancelled PO created in [from, to]. An agreement alone is no order to score. */
 function loadActiveSupplierIds(ctx: WorkspaceContext, from: string, to: string): string[] {
   const rows = ctx.store.db
     .prepare(
       `SELECT DISTINCT supplier_contact_id AS id FROM purchase_order
-        WHERE workspace_id = ? AND status != 'cancelled'
+        WHERE workspace_id = ? AND status != 'cancelled' AND ${bringsGoodsSql('purchase_order')}
           AND created_at >= ? AND created_at < ?
         ORDER BY supplier_contact_id`,
     )
@@ -779,19 +807,20 @@ function loadActiveSupplierIds(ctx: WorkspaceContext, from: string, to: string):
   return rows.map((r) => r.id);
 }
 
-/** Residual commitment (ordered - billed, at base price) across a supplier's open POs. */
-function supplierOpenCommitmentRappen(ctx: WorkspaceContext, supplierId: string): number {
+/** Residual commitment (ordered - billed, at base price) across a supplier's open POs, an agreement by its call-offs. */
+function supplierOpenCommitment(ctx: WorkspaceContext, supplierId: string): { rappen: number; withoutPrice: number } {
   const row = ctx.store.db
     .prepare(
-      `SELECT COALESCE(SUM(${poLineValueSql('pl', 'pl.qty - pl.billed_qty', 'base')}), 0) AS v
+      `SELECT COALESCE(SUM(${poLineValueSql('pl', 'pl.qty - pl.billed_qty', 'base')}), 0) AS rappen,
+              COUNT(CASE WHEN pl.price_source = 'unknown' THEN 1 END) AS withoutPrice
          FROM po_line pl
          JOIN purchase_order po ON po.workspace_id = pl.workspace_id AND po.id = pl.po_id
         WHERE po.workspace_id = ? AND po.supplier_contact_id = ?
-          AND po.status NOT IN ('cancelled', 'closed')
+          AND po.status NOT IN ('cancelled', 'closed') AND ${bringsGoodsSql('po')}
           AND pl.qty > pl.billed_qty`,
     )
-    .get(ctx.workspaceId, supplierId) as { v: number };
-  return row.v;
+    .get(ctx.workspaceId, supplierId) as { rappen: number; withoutPrice: number };
+  return row;
 }
 
 // --- US-I06.5: Requisition pipeline -----------------------------------------------------------------
@@ -811,6 +840,7 @@ interface RequisitionRow {
   requester_id: string;
   needed_by: string;
   total_estimated_rappen: number;
+  currency: string;
   created_at: string;
   updated_at: string;
   converted_po_id: string | null;
@@ -843,7 +873,7 @@ export function procurementRequisitionPipeline(ctx: WorkspaceContext, input: Req
   const rows = ctx.store.db
     .prepare(
       `SELECT r.id AS id, r.number AS number, r.status AS status, r.requester_id AS requester_id,
-              r.needed_by AS needed_by, r.total_estimated_rappen AS total_estimated_rappen,
+              r.needed_by AS needed_by, r.total_estimated_rappen AS total_estimated_rappen, r.currency AS currency,
               r.created_at AS created_at, r.updated_at AS updated_at,
               (SELECT rc.purchase_order_id FROM requisition_conversion rc
                 WHERE rc.workspace_id = r.workspace_id AND rc.requisition_id = r.id
@@ -863,10 +893,19 @@ export function procurementRequisitionPipeline(ctx: WorkspaceContext, input: Req
   let convertedCount = 0;
   let lagSum = 0;
   let lagCount = 0;
+  let withoutRate = 0;
+  let withoutPrice = 0;
+  const unpriced = unpricedRequisitions(ctx);
   for (const r of rows) {
     const bucket = summary[r.status] ?? { count: 0, value_rappen: 0 };
     bucket.count += 1;
-    bucket.value_rappen += r.total_estimated_rappen;
+    // The sums are in the base currency: a EUR request is converted, and one without a rate, or with a line nobody has a
+    // price for, is counted apart, never added.
+    const known = !unpriced.has(r.id);
+    const base = known ? requisitionBaseRappen(ctx, r, now) : null;
+    if (!known) withoutPrice += 1;
+    else if (base === null) withoutRate += 1;
+    bucket.value_rappen += base ?? 0;
     summary[r.status] = bucket;
     const isConverted = r.status === 'converted' || r.status === 'partially_converted' || r.converted_po_id !== null;
     if (isConverted) {
@@ -884,7 +923,8 @@ export function procurementRequisitionPipeline(ctx: WorkspaceContext, input: Req
       number: r.number,
       requesterId: r.requester_id,
       neededBy: r.needed_by,
-      totalEstimatedRappen: r.total_estimated_rappen,
+      totalEstimatedRappen: known ? r.total_estimated_rappen : null,
+      currency: r.currency,
       status: r.status,
       daysInStatus,
       linkedPoId: r.converted_po_id,
@@ -897,6 +937,8 @@ export function procurementRequisitionPipeline(ctx: WorkspaceContext, input: Req
   return ok({
     period,
     summary,
+    withoutRate,
+    withoutPrice,
     rows: openRows,
     conversion: {
       total: rows.length,
@@ -1116,7 +1158,7 @@ export function procurementPoCycle(ctx: WorkspaceContext, input: PoCycleInput): 
                   AND m.status IN ('matched', 'partial', 'overridden') AND m.reversing_match_id IS NULL) AS last_match_at
          FROM purchase_order po
          LEFT JOIN contact c ON c.workspace_id = po.workspace_id AND c.id = po.supplier_contact_id
-        WHERE po.workspace_id = ? AND po.status IN ('received', 'closed')
+        WHERE po.workspace_id = ? AND po.status IN ('received', 'closed') AND ${bringsGoodsSql('po')}
           AND po.updated_at >= ? AND po.updated_at < ?
         ORDER BY po.created_at, po.id`,
     )
@@ -1272,7 +1314,7 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
               COALESCE(SUM(${poLineValueSql('pl', 'pl.qty - pl.billed_qty', 'base')}), 0) AS open_value
          FROM po_line pl
          JOIN purchase_order po ON po.workspace_id = pl.workspace_id AND po.id = pl.po_id
-        WHERE po.workspace_id = ? AND po.status NOT IN ('cancelled', 'closed') AND pl.qty > pl.billed_qty
+        WHERE po.workspace_id = ? AND po.status NOT IN ('cancelled', 'closed') AND ${bringsGoodsSql('po')} AND pl.qty > pl.billed_qty
         GROUP BY po.id`,
     )
     .all(ctx.workspaceId) as { po_id: string; supplier_id: string; created_at: string; open_value: number }[];
@@ -1495,10 +1537,11 @@ export function procurementPoHistory(ctx: WorkspaceContext, input: PoHistoryInpu
   const live = ctx.store.db
     .prepare(
       `SELECT COALESCE(SUM(qty), 0) AS ordered_qty, COALESCE(SUM(billed_qty), 0) AS billed_qty,
-              COALESCE(SUM(${poLineValueSql('po_line', 'qty - billed_qty', 'base')}), 0) AS open_value
+              COALESCE(SUM(${poLineValueSql('po_line', 'qty - billed_qty', 'base')}), 0) AS open_value,
+              COUNT(CASE WHEN price_source = 'unknown' THEN 1 END) AS unpriced
          FROM po_line WHERE workspace_id = ? AND po_id = ?`,
     )
-    .get(ctx.workspaceId, poId) as { ordered_qty: number; billed_qty: number; open_value: number };
+    .get(ctx.workspaceId, poId) as { ordered_qty: number; billed_qty: number; open_value: number; unpriced: number };
   const runningOpenQty = live.ordered_qty - live.billed_qty;
 
   const fromD = asDate(input.from_date);
@@ -1516,7 +1559,8 @@ export function procurementPoHistory(ctx: WorkspaceContext, input: PoHistoryInpu
     status: po.status,
     events: shown,
     running_open_qty: runningOpenQty,
-    running_open_value_rappen: live.open_value,
+    // Null while a line of the draft has no price.
+    running_open_value_rappen: live.unpriced > 0 ? null : live.open_value,
   });
 }
 
@@ -1539,7 +1583,9 @@ export interface ItemPriceTrendInput {
  * D236 ek-ana-price-trend: the purchase price of one item over time, per supplier. Two sources, each
  * point naming its own: `order` (every non-draft, non-cancelled PO line of the item, dated by its order
  * day, with the line's price in the order currency and its CHF base) and `price_list` (every supplier
- * price row, dated by its valid-from day). Oldest first. A pure read; §H-TENANT on every query.
+ * price row, dated by its valid-from day). Every price is per MAIN unit of the item, so a carton of 12 at 60.00 and a
+ * piece at 5.00 are the same point; `priceMicro` is the exact figure (1 Rappen = 10'000), `purchaseUnit` and
+ * `purchaseFactor` say what it was quoted in, and `qty` is in main units. Oldest first. A pure read; §H-TENANT on every query.
  */
 export function procurementItemPriceTrend(ctx: WorkspaceContext, input: ItemPriceTrendInput): Result {
   if (typeof input.itemId !== 'string' || input.itemId === '') return err('invalid_input', { field: 'itemId' });
@@ -1552,28 +1598,43 @@ export function procurementItemPriceTrend(ctx: WorkspaceContext, input: ItemPric
   const supplier = typeof input.supplierContactId === 'string' && input.supplierContactId !== '' ? input.supplierContactId : null;
   const orders = (ctx.store.db
     .prepare(
-      `SELECT po.supplier_contact_id AS supplierId, po.created_at AS created_at, l.unit_price_rappen AS priceRappen,
-              l.unit_price_base_rappen AS baseRappen, po.currency AS currency, po.number AS ref, l.qty AS qty
+      `SELECT l.*, po.supplier_contact_id AS supplierId, po.created_at AS order_created_at, po.currency AS currency, po.number AS ref
          FROM po_line l JOIN purchase_order po ON po.workspace_id = l.workspace_id AND po.id = l.po_id
         WHERE l.workspace_id = ? AND l.item_id = ? AND po.status NOT IN ('draft', 'cancelled')
           AND po.created_at >= ? AND po.created_at < ? ${supplier !== null ? 'AND po.supplier_contact_id = ?' : ''}
         ORDER BY po.number, l.rowid`,
     )
-    .all(ctx.workspaceId, item.id, fromDayUtc(ctx, from), throughDayUtc(ctx, to), ...(supplier !== null ? [supplier] : [])) as {
+    .all(ctx.workspaceId, item.id, fromDayUtc(ctx, from), throughDayUtc(ctx, to), ...(supplier !== null ? [supplier] : [])) as ({
     supplierId: string;
-    created_at: string;
-    priceRappen: number;
-    baseRappen: number;
+    order_created_at: string;
     currency: string;
     ref: string;
-    qty: number;
-  }[])
+    purchase_unit: string | null;
+    purchase_factor: number | null;
+  } & PoLineRow)[])
     // The order's day is the book's day of its `created_at` (engine-book-day); ordered by that day, then the number.
-    .map(({ created_at, ...o }) => ({ ...o, date: bookDayOf(ctx, created_at) }))
+    .map((o) => {
+      const m = lineMoneyOf(o);
+      const factor = factorOf(o.purchase_factor);
+      const mainMilli = m.qtyMilli * factor;
+      const price = { micro: m.unitPriceMicro, mainMilli: factor * m.priceUnit * MILLI };
+      return {
+        supplierId: o.supplierId,
+        currency: o.currency,
+        ref: o.ref,
+        date: bookDayOf(ctx, o.order_created_at),
+        priceRappen: valueAt(price, MILLI),
+        priceMicro: microPerMainUnit(price),
+        baseRappen: factor === 1 ? o.unit_price_base_rappen : valueAt(priceOf(m.lineTotalBaseRappen, mainMilli), MILLI),
+        qty: factor === 1 ? o.qty : mainMilli / MILLI,
+        purchaseUnit: factor > 1 ? o.purchase_unit : null,
+        purchaseFactor: factor > 1 ? factor : null,
+      };
+    })
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   const listed = ctx.store.db
     .prepare(
-      `SELECT supplier_contact_id AS supplierId, valid_from AS date, price_rappen AS priceRappen, currency, COALESCE(min_qty, 1) AS minQty, id AS ref
+      `SELECT supplier_contact_id AS supplierId, valid_from AS date, price_rappen AS priceRappen, currency, COALESCE(min_qty, 1) AS minQty, id AS ref, purchase_unit AS purchaseUnit, purchase_factor AS purchaseFactor
          FROM supplier_item_price
         WHERE workspace_id = ? AND item_id = ? AND valid_from BETWEEN ? AND ? ${supplier !== null ? 'AND supplier_contact_id = ?' : ''}
         ORDER BY valid_from, created_at`,
@@ -1585,6 +1646,8 @@ export function procurementItemPriceTrend(ctx: WorkspaceContext, input: ItemPric
     currency: string;
     minQty: number;
     ref: string;
+    purchaseUnit: string | null;
+    purchaseFactor: number | null;
   }[];
   const names = new Map(
     (ctx.store.db.prepare('SELECT id, name FROM contact WHERE workspace_id = ?').all(ctx.workspaceId) as { id: string; name: string }[]).map((c) => [c.id, c.name]),
@@ -1598,8 +1661,15 @@ export function procurementItemPriceTrend(ctx: WorkspaceContext, input: ItemPric
     }
     return s;
   };
-  for (const o of orders) series(o.supplierId).points.push({ date: o.date, source: 'order', priceRappen: o.priceRappen, baseRappen: o.baseRappen, currency: o.currency, qty: o.qty, ref: o.ref });
-  for (const p of listed) series(p.supplierId).points.push({ date: p.date, source: 'price_list', priceRappen: p.priceRappen, currency: p.currency, minQty: p.minQty, ref: p.ref });
+  for (const { supplierId, ...o } of orders) series(supplierId).points.push({ source: 'order', ...o });
+  for (const p of listed) {
+    const factor = factorOf(p.purchaseFactor);
+    const price = priceOf(p.priceRappen, factor * MILLI);
+    series(p.supplierId).points.push({
+      date: p.date, source: 'price_list', priceRappen: valueAt(price, MILLI), priceMicro: microPerMainUnit(price), currency: p.currency, minQty: p.minQty, ref: p.ref,
+      purchaseUnit: factor > 1 ? p.purchaseUnit : null, purchaseFactor: factor > 1 ? factor : null,
+    });
+  }
   const out = [...bySupplier.values()]
     .map((s) => ({ ...s, points: s.points.sort((a, b) => String(a.date).localeCompare(String(b.date))) }))
     .sort((a, b) => a.name.localeCompare(b.name));

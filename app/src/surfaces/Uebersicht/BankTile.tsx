@@ -11,7 +11,7 @@
  * read from the one `dashboard_overview` answer the wall already holds; nothing is recounted here, and
  * no figure counts up (a bank figure is something you act on, DESIGN.md Motion levels).
  */
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { formatDate, formatMoney, useT } from '../../i18n';
@@ -20,6 +20,7 @@ import { isErr } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { parseInbox, type BankInboxLine } from '../Bank/model';
 import { partyOf } from '../Bank/lookups';
+import { BoxRows, askOf } from '../../components/workspace/boxRows';
 import { Fill } from './Fill';
 import { shortDate } from './listDate';
 import { NavIcon } from '../../app/nav-icons';
@@ -61,7 +62,10 @@ export function bankFigures(tile: unknown): BankTileFigures | null {
 const FACETS = ['needs', 'sure', 'noReceipt'] as const;
 
 /** D215 point 9: at most this many next open lines fill a taller tile; the ones that fit whole show. */
-export const BANK_FILL_LINES = 12;
+export const BANK_FILL_LINES = 24;
+
+/** How many of them one row more of the box holds: how far its corner may be pulled. */
+export const LINES_A_ROW = 5;
 
 /** One open line as a row: its date, who, the signed amount (the Vorschläge row's look). */
 interface FillLine {
@@ -80,18 +84,18 @@ function fillLineOf(t: ReturnType<typeof useT>, l: BankInboxLine): FillLine {
 
 /**
  * The next open bank lines, read only while the tile fills (`list_bank_inbox`, the same open lines `/bank`
- * lists). A refused or failed read leaves the rows out; the count and its button stand alone as before.
+ * lists); null until they are read. A refused or failed read leaves the rows out; the count and its button stand alone as before.
  */
-function useNextLines(on: boolean, skip: readonly string[]): FillLine[] {
+function useNextLines(on: boolean, skip: readonly string[]): FillLine[] | null {
   const client = useClient();
   const t = useT();
   const workspaceId = useWorkspaceId();
-  const [lines, setLines] = useState<FillLine[]>([]);
+  const [lines, setLines] = useState<FillLine[] | null>(null);
   // A stable key for the skipped lines, so a new array with the same ids reads nothing again.
   const skipKey = skip.join('|');
   useEffect(() => {
     if (!on || workspaceId === null) {
-      setLines([]);
+      setLines(null);
       return undefined;
     }
     let live = true;
@@ -138,6 +142,7 @@ export function BankTile({
   button = 'beside',
   skip = [],
   base = 'CHF',
+  onLength,
 }: {
   figures: BankTileFigures;
   variant: 'tile' | 'card';
@@ -147,6 +152,8 @@ export function BankTile({
   skip?: readonly string[];
   /** D216 U4: the base currency, whose amounts carry no code on the rows; a foreign amount keeps its code. */
   base?: string;
+  /** Says how many lines it has to list, so its corner offers no more rows than they fill. */
+  onLength?: (id: string, length: number) => void;
 }) {
   const t = useT();
   const { open } = figures;
@@ -157,9 +164,17 @@ export function BankTile({
   const lead = useBankLead(open, (figures.sure ?? 0) + (figures.vorschlag ?? 0), variant === 'tile' && busy ? figures.waiting : null);
   const titleId = `uebersicht-bank-${variant}`;
   const filling = fill && variant === 'tile';
-  const next = useNextLines(filling && open > 0, skip);
+  // The lines fill the room the box has; a box pulled higher asks for more of it, also while they are read.
+  const { own } = useContext(BoxRows);
+  const read = useNextLines(filling && open > 0, skip);
+  const next = read ?? [];
   // Each fact once: a state that holds every open line ("34 brauchen dich" under "34 offen") says nothing new.
   const facets = FACETS.filter((f) => (figures[f] ?? 0) > 0 && (figures[f] ?? 0) !== open && !(lead !== null && f === 'needs'));
+  // The facts take the room of a line each, so they count for how far the corner may be pulled.
+  const listed = read === null ? undefined : read.length + facets.length;
+  useEffect(() => {
+    if (listed !== undefined) onLength?.('bank_inbox', listed);
+  }, [listed, onLength]);
   // D216 X4: one bold figure per card, the count; its word beside it in the quiet ink ("34 offen").
   const figure =
     variant === 'tile' && lead !== null ? (
@@ -223,8 +238,8 @@ export function BankTile({
       {/* D215 point 9: a tile taller than its count fills the room with what waits, never empty: the states that
           say something beside the count, then the next open lines, as many as fit whole; the rest are behind the
           button. */}
-      {filling && (facets.length > 0 || next.length > 0) ? (
-        <Fill as="div" align="start" className="uebersicht-bank__fill">
+      {filling && (facets.length > 0 || next.length > 0 || (own > 1 && open > 0 && read === null)) ? (
+        <Fill as="div" align="start" ask={askOf(own)} className="uebersicht-bank__fill">
           {facets.map((f) => {
             const n = figures[f] ?? 0;
             return (

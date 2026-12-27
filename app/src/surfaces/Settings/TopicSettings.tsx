@@ -32,20 +32,23 @@ import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SettingColumns, SettingGroup, type ColumnGroup } from '../../components/SettingRow';
 import { IconButton } from '../../components/IconButton';
 import { Tooltip, TooltipPortalContext } from '../../components/Tooltip';
-import { ErrorBanner, NoWorkspaceState, Skeleton } from '../../components/states';
+import { ErrorBanner, NoWorkspaceState, Skeleton, isRightRefusal } from '../../components/states';
 import { PageViewMenu } from '../../components/PageViewMenu';
 import { PrefRow } from '../MySettings/MySettings';
 import { RateCards } from '../Time/RateCards';
 import { NUMBER_START_PREFIX, useNumberRanges } from './NumberRanges';
 import { PaymentDials } from './PaymentDials';
 import { ApiTokens } from './ApiTokens';
-import { CONTROL, NoMatch, PageRow, Row, copyText, markWords, useNarrow, useSettingWrites, type Write } from './SettingsParts';
+import { KonzernDepthRow } from '../Konzern/KonzernDepthRow';
+import { markWords } from '../../components/markWords';
+import { CONTROL, NoMatch, PageRow, Row, copyText, useNarrow, useSettingWrites, type Write } from './SettingsParts';
 import { SettingsNavProvider, useHasSettingsNav, useSettingsNav } from './SettingsNav';
 import { ChangedChip, NavSearch, SettingsList } from './SettingsRail';
 import { useSettingsModel, type NavEntry, type PlacedHit, type SettingsModel } from './useSettingsModel';
 import { isPagePrefArea, membersOf, selectionPath, topicOf, type TopicSelection } from './topics';
 import { MenuAreasPanel } from '../../app/MenuAreasPanel';
 import './Settings.css';
+import { takesTyping } from '../../lib/typing';
 
 /** D260 point 4: the page gear (Aufbau, Zeilen, Gliederung, Suche, Zeichen für deine), with "Zurück auf Standard". */
 export const TOPIC_VIEW_KEYS = ['settings.screen_model', 'settings.layout', 'settings.grouping', 'settings.search_mode', 'settings.scope_mark'] as const;
@@ -66,7 +69,7 @@ interface Block {
   title: string;
   settings: SettingEntryView[];
   prefs: PrefView[];
-  pages: { id: string; label: string; route: string }[];
+  pages: { id: string; label: string; route: string; why?: string }[];
   /** A group drawn by its own component (the payment dials, the rate cards). */
   node?: ReactNode;
   /** An act of the whole group beside its heading ("Menü bearbeiten"). */
@@ -90,6 +93,8 @@ function areaBlocks(catalog: SettingsCatalog, areaId: string, locale: Locale, pa
   if (area.id === 'bank') out.push(block('__payment_dials', '', { node: <PaymentDials /> }));
   // D264: the person's own API tokens, served instances only (the block renders nothing locally).
   if (area.id === 'agent') out.push(block('__api_tokens', '', { node: <ApiTokens /> }));
+  // A46 K2 (US-A46.1): the Konzern depth, shown only in a company of a group to a reader the group names.
+  if (area.id === 'bereiche') out.push(block('__konzern', '', { node: <KonzernDepthRow /> }));
   // UI pass 25.11.2026: the Tarife live with the Verkauf settings.
   if (area.id === 'verkauf') out.push(block('__time_rates', '', { node: <RateCards /> }));
   if (area.pages.length > 0) {
@@ -170,7 +175,7 @@ function hitBlocks(hits: readonly PlacedHit[], entries: readonly NavEntry[], cat
       const page = area?.pages.find((x) => x.id === e.id);
       if (area === undefined || page === undefined) continue;
       key = `${h.place}|${area.id}:__pages`;
-      into(key, `${place} › ${pagesWord}`).pages.push({ id: page.id, label: textOf(page.label, locale), route: page.route });
+      into(key, `${place} › ${pagesWord}`).pages.push({ id: page.id, label: textOf(page.label, locale), route: page.route, ...(h.why !== undefined ? { why: h.why } : {}) });
     } else {
       const s = catalog?.settings.find((x) => x.key === e.id);
       if (s === undefined) continue;
@@ -197,12 +202,6 @@ function selectionFor(key: string, catalog: SettingsCatalog | null, prefs: reado
   if (p !== undefined) return isPagePrefArea(p.area.id) ? { topic: 'seiten', page: p.area.id } : { topic: topicOf('pref', p.area.id), page: null };
   const s = catalog?.settings.find((x) => x.key === key);
   return s === undefined ? null : { topic: topicOf('area', s.section), page: null };
-}
-
-function isTyping(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (el === null || typeof el.tagName !== 'string') return false;
-  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable;
 }
 
 export function TopicSettings() {
@@ -259,7 +258,7 @@ function TopicPage({ standalone }: { standalone: boolean }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const find = (event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f';
-      const slash = event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !isTyping(event.target);
+      const slash = event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !takesTyping(event.target);
       if (!find && !slash) return;
       const field = document.querySelector<HTMLInputElement>('.settings-search-field');
       if (field === null) return;
@@ -425,7 +424,7 @@ function TopicPage({ standalone }: { standalone: boolean }) {
                 {b.settings.map(settingRow)}
                 {b.prefs.map(prefRow)}
                 {b.pages.map((p) => (
-                  <PageRow key={p.id} label={mark(p.label)} id={p.id} route={p.route} {...(leadOn ? { lead: null } : {})} />
+                  <PageRow key={p.id} label={mark(p.label)} id={p.id} route={p.route} {...(p.why !== undefined ? { why: mark(p.why) } : {})} />
                 ))}
               </SettingGroup>
             </>
@@ -435,7 +434,9 @@ function TopicPage({ standalone }: { standalone: boolean }) {
 
   // --- the states ------------------------------------------------------------------------------------
   let rows: ReactNode;
-  const catalogMissing = needsCatalog && catalog === null;
+  // The company's settings refused for a missing right: the person's own rows on the page stay hers to set (ui87, A5).
+  const catalogRefused = needsCatalog && catalog === null && isRightRefusal(catalogState.error);
+  const catalogMissing = needsCatalog && catalog === null && !catalogRefused;
   const prefsMissing = needsPrefs && prefsOrNull === null;
   // Fix round: a failed read says so on the first load ("Die Einstellungen liessen sich nicht laden", "Erneut
   // versuchen"), and over the rows it still holds from before.
@@ -447,17 +448,19 @@ function TopicPage({ standalone }: { standalone: boolean }) {
     <ErrorBanner context="read" message={t('settingsHub.loadFailed')} error={prefsError ?? undefined} onRetry={() => void reloadPrefs()} />
   ) : null;
   if (drillList && !filtering) rows = null;
-  else if ((catalogFailed && catalog === null) || (prefsFailed && prefsOrNull === null)) rows = failed;
+  else if (catalogRefused && blocks.length === 0 && !prefsMissing) rows = failed;
+  else if ((catalogMissing && catalogFailed) || (prefsFailed && prefsOrNull === null)) rows = failed;
   else if ((catalogMissing && !filtering) || (prefsMissing && !filtering) || (filtering && catalog === null && prefsOrNull === null)) rows = <Skeleton rows={6} labelKey="settingsHub.loading" />;
   else if (filtering && blocks.length === 0) rows = <NoMatch query={query} text={t('settingsHub.search.nothing')} />;
   else
     rows = (
       <>
-      {failed}
+      {!catalogRefused && failed}
       <div className="settings-groups" {...(filtering ? { role: 'region', 'aria-label': t('settingsHub.search.results') } : {})}>
         {lead !== null && <div className="settings-lead">{lead}</div>}
         <SettingColumns groups={columns} layout={layout} />
       </div>
+      {catalogRefused && failed}
       </>
     );
   // The phone: the search and "Geändert" head every level (the topics and a topic's page, fix round); while searching

@@ -17,6 +17,8 @@
  * the window between writing the row and the invitee actually holding the grant can be days.
  */
 
+import { applyAccessChange } from './accessWrite.js';
+import { makeContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import type { WorkspaceContext } from '../context.js';
@@ -26,13 +28,19 @@ import type { IdGen } from '../ids.js';
 import { requireString, optionalText } from '../ledger/inputGuards.js';
 import type { Capability } from './capabilities.js';
 import { CAPABILITY_IDS, OWNER_ROLE } from './capabilities.js';
-import { credentialNow, isMemberKind, isTokenActor, MEMBER_KINDS, seatingOrder, SERVED_STRANGER_ACTOR, servedMemberActor } from './actors.js';
+import { isMemberKind, MEMBER_KINDS, SERVED_STRANGER_ACTOR } from './actors.js';
 import type { MemberKind } from './actors.js';
-import { isGovernedSeat, isProvisioned, memberFor, resolveCapabilities } from './capability.js';
+import { isGovernedSeat, isProvisioned, memberFor, membershipLapsed, membershipToday, resolveCapabilities } from './capability.js';
 import { isAssignableRole } from './roles.js';
 import { DIAL_CAPABILITIES, effectiveDialLevel } from '../agent/dial.js';
 import type { DialLevel } from '../agent/dial.js';
 import { activeOwnerWordGrant, ownerWordExcludedFamilies, OWNER_WORD_RULE } from '../agent/decisionGrant.js';
+import { sodConflictsOf, sodMode, noWayBackTo, roleMoved } from './accessRules.js';
+import { isActionId } from './sodRules.js';
+import { requiredCapabilitiesFor } from './actionCapabilities.js';
+import { bookMenuOf } from '../settings/bookMenu.js';
+import { roleViewOf } from './roleView.js';
+import { profileHintDue } from './profileHint.js';
 
 /** How long an unredeemed invite stays valid, in days. */
 export const INVITE_VALIDITY_DAYS = 14;
@@ -47,9 +55,21 @@ export interface MemberView {
   /** M01 US-M01.3: a person or a machine. An `agent` member is the governed seat (F-08 d). */
   kind: MemberKind;
   role: string;
-  status: 'pending' | 'active';
+  /**
+   * D278 V1: `suspended` (paused, US-M01.13) and `expired` (past its last day, US-A24.39) join the two
+   * states of before; both hold no capability. Pending wins over both: an invite not yet redeemed is pending.
+   */
+  status: 'pending' | 'active' | 'suspended' | 'expired';
   invitedAt: string;
   acceptedAt: string | null;
+  /** When the membership was paused, or null. */
+  suspendedAt: string | null;
+  /** The note given with the pause, or null (D287: never required). */
+  suspendReason: string | null;
+  /** The membership's last day (`YYYY-MM-DD`, inclusive), or null for open-ended (today's behaviour). */
+  expiresOn: string | null;
+  /** D278 V2 (US-A24.50): the member's last recorded act in this workspace (the audit trail), or null. */
+  lastActiveAt: string | null;
 }
 
 interface MemberRow {
@@ -62,6 +82,17 @@ interface MemberRow {
   role: string;
   invited_at: string;
   accepted_at: string | null;
+  suspended_at: string | null;
+  suspend_reason: string | null;
+  expires_on: string | null;
+  last_active_at: string | null;
+}
+
+function memberStatus(row: MemberRow): MemberView['status'] {
+  if (row.accepted_at === null) return 'pending';
+  if (row.suspended_at !== null) return 'suspended';
+  if (membershipLapsed(row.expires_on)) return 'expired';
+  return 'active';
 }
 
 function toMemberView(row: MemberRow): MemberView {
@@ -73,18 +104,32 @@ function toMemberView(row: MemberRow): MemberView {
     actorId: row.actor_id,
     kind: isMemberKind(row.kind) ? row.kind : 'human',
     role: row.role,
-    status: row.accepted_at === null ? 'pending' : 'active',
+    status: memberStatus(row),
     invitedAt: row.invited_at,
     acceptedAt: row.accepted_at,
+    suspendedAt: row.suspended_at,
+    suspendReason: row.suspend_reason,
+    expiresOn: row.expires_on,
+    lastActiveAt: row.last_active_at,
   };
 }
 
 /** §H-TENANT: the workspace is the whole predicate, never a filter applied afterwards. */
+/**
+ * The members as the engine names them inside another answer (who does a closing step), ungated: a name beside a record
+ * is what `describeActor` already gives a reader of the books. A caller that ANSWERS the member list uses `listMembers`.
+ */
+export function membersForNaming(ctx: WorkspaceContext): readonly MemberView[] {
+  return readMembers(ctx).map(toMemberView);
+}
+
 function readMembers(ctx: WorkspaceContext): MemberRow[] {
   return ctx.store.db
     .prepare(
       `SELECT m.id AS member_id, m.user_id, u.email, u.display_name, u.actor_id, u.kind,
-              m.role, m.invited_at, m.accepted_at
+              m.role, m.invited_at, m.accepted_at, m.suspended_at, m.suspend_reason, m.expires_on,
+              (SELECT MAX(a.at) FROM audit_log a
+                WHERE a.workspace_id = m.workspace_id AND a.actor = u.actor_id) AS last_active_at
          FROM workspace_member m
          JOIN user u ON u.id = m.user_id
         WHERE m.workspace_id = ?
@@ -93,14 +138,32 @@ function readMembers(ctx: WorkspaceContext): MemberRow[] {
     .all(ctx.workspaceId) as MemberRow[];
 }
 
-/** How many ACCEPTED owners this workspace has. The `last_owner` rail reads exactly this. */
-function acceptedOwnerCount(ctx: WorkspaceContext): number {
+/**
+ * How many ACTIVE owners this workspace has: accepted, not paused, not past their last day. The `last_owner`
+ * rail reads exactly this (D278 V1: before, "accepted" alone; a paused owner holds nothing, so it no longer
+ * counts as the somebody who can still grant `manage_members`).
+ */
+export function activeOwnerCount(ctx: WorkspaceContext): number {
   const row = ctx.store.db
     .prepare(
-      'SELECT COUNT(*) AS n FROM workspace_member WHERE workspace_id = ? AND role = ? AND accepted_at IS NOT NULL',
+      `SELECT COUNT(*) AS n FROM workspace_member
+        WHERE workspace_id = ? AND role = ? AND accepted_at IS NOT NULL AND suspended_at IS NULL
+          AND (expires_on IS NULL OR expires_on >= ?)`,
     )
-    .get(ctx.workspaceId, OWNER_ROLE) as { n: number };
+    .get(ctx.workspaceId, OWNER_ROLE, membershipToday()) as { n: number };
   return row.n;
+}
+
+/** Is this stored membership an active owner (the one `activeOwnerCount` counts)? */
+export function isActiveOwnerRow(row: { role: string; accepted_at: string | null; suspended_at?: string | null; expires_on?: string | null }): boolean {
+  return row.role === OWNER_ROLE && row.accepted_at !== null && (row.suspended_at ?? null) === null && !membershipLapsed(row.expires_on ?? null);
+}
+
+/** A calendar date `YYYY-MM-DD` that exists (31.02. does not). */
+export function isCalendarDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const d = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
 }
 
 /**
@@ -123,9 +186,11 @@ export function holdsAnyMembership(store: SqliteStore, actor: string): boolean {
          FROM workspace_member m
          JOIN user u ON u.id = m.user_id
         WHERE u.actor_id = ? AND m.accepted_at IS NOT NULL
+          -- D278 V1 (critic F4): a paused or lapsed seat is not "seated" either.
+          AND m.suspended_at IS NULL AND (m.expires_on IS NULL OR m.expires_on >= ?)
         LIMIT 1`,
     )
-    .get(actor) as { present: number } | undefined;
+    .get(actor, membershipToday()) as { present: number } | undefined;
   return row !== undefined;
 }
 
@@ -169,45 +234,10 @@ export function holdsAnyMembership(store: SqliteStore, actor: string): boolean {
  */
 export function seatFirstOwner(ctx: WorkspaceContext): string | undefined {
   if (isProvisioned(ctx.store, ctx.workspaceId)) return undefined;
-  const now = ctx.clock.now();
-
-  let callerMemberId: string | undefined;
-  for (const actor of seatingOrder(ctx.actor)) {
-    const memberId = seatOwner(ctx, actor, now);
-    if (actor === ctx.actor) callerMemberId = memberId;
-  }
-  return callerMemberId;
-}
-
-/** One accepted `owner` row for one actor, reusing the actor's `user` row when it already has one. */
-function seatOwner(ctx: WorkspaceContext, actor: string, now: string): string {
-  const existing = ctx.store.db
-    .prepare('SELECT id FROM user WHERE actor_id = ?')
-    .get(actor) as { id: string } | undefined;
-  const userId = existing?.id ?? ctx.ids.next('user');
-  if (existing === undefined) {
-    ctx.store.db
-      .prepare('INSERT INTO user (id, actor_id, email, display_name, created_at) VALUES (?, ?, NULL, NULL, ?)')
-      .run(userId, actor, now);
-  }
-
-  const memberId = ctx.ids.next('member');
-  ctx.store.db
-    .prepare(
-      `INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(memberId, ctx.workspaceId, userId, OWNER_ROLE, now, now, ctx.actor);
-  // `actor` is who was SEATED; `ctx.actor` is who did the seating, and the audit column means the
-  // latter. The seated identity is recoverable from the member row the entry points at.
-  ctx.audit.record({
-    entityKind: 'workspace_member',
-    entityId: memberId,
-    action: 'claim_owner',
-    actor: ctx.actor,
-    at: now,
-  });
-  return memberId;
+  // The rows are written by `accessWrite.ts` (`system.seat_first_owner`), allowed only while the book is unprovisioned.
+  const seated = applyAccessChange(ctx, { kind: 'system.seat_first_owner' });
+  if (!seated.ok) return undefined;
+  return (seated as unknown as { memberId: string | null }).memberId ?? undefined;
 }
 
 /**
@@ -218,6 +248,18 @@ function seatOwner(ctx: WorkspaceContext, actor: string, now: string): string {
  * workspace yet, so everything is open and inviting anyone will make you the owner".
  */
 export function whoami(ctx: WorkspaceContext): Result {
+  const view = roleViewOf(ctx.workspaceId, ctx.actor);
+  const mine = ownWhoami(ctx);
+  if (view === null || view === 'elsewhere' || !mine.ok) return mine;
+  // US-A24.32: the caller stays the caller (actor, member, user); the role and what it opens are the viewed role's, as far
+  // as the caller holds it, and `viewingAs` says that this is a view. The caller's own dial and notices are not the role's.
+  const { agentDial: _dial, approveOnOwnerWord: _word, profileHint: _hint, ...answer } = mine as unknown as Record<string, unknown>;
+  const own = new Set(answer['capabilities'] as readonly Capability[]);
+  const capabilities = resolveCapabilities(ctx.store, ctx.workspaceId, view.roleId).filter((c) => own.has(c));
+  return ok({ ...answer, role: view.roleId, capabilities, viewingAs: view.roleId });
+}
+
+function ownWhoami(ctx: WorkspaceContext): Result {
   // A35 critic F1: the ADVERTISEMENT stays honest with the decision point. `capabilityFor` runs a
   // step 0 that denies the governed seat its own governor (`manage_agent_dial`) before any role
   // resolution, so whoami subtracts the same capability for the same seat: a Studio (or any client)
@@ -306,6 +348,21 @@ export function whoami(ctx: WorkspaceContext): Result {
   }
 
   const member = memberFor(ctx.store, ctx.workspaceId, ctx.actor);
+  // D278 V1 (US-M01.13, US-A24.39): a seated member who is PAUSED or past her last day holds nothing, and says
+  // why, so the Studio renders «Dein Zugang ist pausiert» instead of the not-a-member page. No dial levels.
+  if (member !== undefined && member.accepted && (member.suspended || member.expired)) {
+    return ok({
+      actor: ctx.actor,
+      ...identity,
+      provisioned,
+      isMember: true,
+      memberId: member.memberId,
+      userId: member.userId,
+      role: member.role,
+      capabilities: [] as readonly Capability[],
+      ...(member.suspended ? { suspended: true } : { expired: true }),
+    });
+  }
   if (member === undefined || !member.accepted) {
     return ok({
       actor: ctx.actor,
@@ -330,13 +387,36 @@ export function whoami(ctx: WorkspaceContext): Result {
     userId: member.userId,
     role: member.role,
     capabilities: advertise(resolveCapabilities(ctx.store, ctx.workspaceId, member.role)),
+    // start-1 (22.12.2026): the names of the areas this book's menu shows, so a person without the right to read the
+    // settings still gets the book's own menu. On this branch only: a stranger, a non-member, a pending or paused
+    // person and an unprovisioned book read exactly what they read before.
+    ...bookMenuOf(ctx),
     ...dialFor(),
+    // G23 US-G23.20 (D278.3): while the one notice pointing to the Team profile is due for this caller (for the agent:
+    // for a person who has not closed it), so the Studio shows it and an agent can mention it. Absent otherwise, so
+    // every other payload is byte-compatible with before. Only a seated member can be due: an unprovisioned book has no
+    // second person.
+    ...(profileHintDue(ctx) ? { profileHint: true } : {}),
   });
 }
 
-/** Everyone bound to this workspace, pending invites included and labelled as such. */
+/**
+ * Everyone bound to this workspace, pending invites included and labelled as such. D278 V4: while `access.sod_mode`
+ * is not `off`, each member whose role combines a pair of `access.sod_rules` carries `conflicts` (absent otherwise,
+ * so the payload of a book that switched nothing is the payload of before plus the V1/V2 fields).
+ */
 export function listMembers(ctx: WorkspaceContext): Result {
-  return ok({ members: readMembers(ctx).map(toMemberView) });
+  const views = readMembers(ctx).map(toMemberView);
+  if (sodMode(ctx) === 'off') return ok({ members: views });
+  const byRole = new Map<string, string[]>();
+  const conflictsOf = (role: string): string[] => {
+    const known = byRole.get(role);
+    if (known !== undefined) return known;
+    const found = sodConflictsOf(ctx, role, resolveCapabilities(ctx.store, ctx.workspaceId, role));
+    byRole.set(role, found);
+    return found;
+  };
+  return ok({ members: views.map((m) => { const c = conflictsOf(m.role); return c.length > 0 ? { ...m, conflicts: c } : m; }) });
 }
 
 export interface InviteMemberInput {
@@ -349,6 +429,8 @@ export interface InviteMemberInput {
    * enters (the dial drafts its writes, the trace records its calls, it never holds `manage_agent_dial`).
    */
   kind?: string;
+  /** D278 V1 (US-A24.39): the membership's last day, `YYYY-MM-DD`; absent = open-ended (today). */
+  expiresOn?: string | null;
   idempotencyKey?: string;
 }
 
@@ -364,8 +446,6 @@ export interface InviteMemberInput {
 export function inviteMember(ctx: WorkspaceContext, input: InviteMemberInput): Result {
   const allowed = ctx.capabilities.assert('manage_members');
   if (!allowed.ok) return allowed;
-  // D264: who may sit in this workspace is a person's call; a personal API token never makes it.
-  if (isTokenActor(ctx.actor)) return err('person_only', { reason: 'api_token' });
 
   const guard =
     requireString(input.email, 'email') ??
@@ -391,9 +471,10 @@ export function inviteMember(ctx: WorkspaceContext, input: InviteMemberInput): R
   }
 
   if (!isAssignableRole(ctx, role)) return err('unknown_role', { role });
-
-  // Before the duplicate check, so the caller is the owner of the workspace they are inviting into.
-  seatFirstOwner(ctx);
+  const expiresOn = input.expiresOn ?? null;
+  if (expiresOn !== null && !isCalendarDate(expiresOn)) return err('invalid_input', { field: 'expiresOn', format: 'YYYY-MM-DD' });
+  // Who may grant what (person only, the ceiling, the owner's bounds, the segregation pairs) is judged by
+  // `applyAccessChange`; on an unprovisioned book its writer seats the D13 owners first (D50).
 
   const existingUser = ctx.store.db
     .prepare('SELECT id, kind FROM user WHERE email = ?')
@@ -408,7 +489,6 @@ export function inviteMember(ctx: WorkspaceContext, input: InviteMemberInput): R
    * membership, or a pending one whose invite is still live, stays `already_member` exactly as
    * before: this widens nothing for a seated member and mints no second token beside a live one.
    */
-  let replacedPending: string | null = null;
   if (existingUser !== undefined) {
     const already = ctx.store.db
       .prepare('SELECT id, accepted_at FROM workspace_member WHERE workspace_id = ? AND user_id = ?')
@@ -422,7 +502,6 @@ export function inviteMember(ctx: WorkspaceContext, input: InviteMemberInput): R
       if (already.accepted_at !== null || liveInvite !== undefined) {
         return err('already_member', { email, memberId: already.id });
       }
-      replacedPending = already.id;
     }
     // The kind is a property of the IDENTITY, not of one membership: one email is one principal
     // across every mandate on this machine (see the schema note on `user`). An invite that would
@@ -432,75 +511,19 @@ export function inviteMember(ctx: WorkspaceContext, input: InviteMemberInput): R
       return err('member_kind_mismatch', { email, kind: existingUser.kind, requested: kind });
     }
   }
-  // What the identity IS after this invite: the stored kind for a known email (an invite without a
-  // kind carries it, never resets it), the requested or default kind for a new one.
-  const effectiveKind: MemberKind =
-    existingUser !== undefined && isMemberKind(existingUser.kind) ? existingUser.kind : kind;
-
-  const run = (): Result => {
-    const now = ctx.clock.now();
-    const userId = existingUser?.id ?? ctx.ids.next('user');
-    if (existingUser === undefined) {
-      ctx.store.db
-        .prepare('INSERT INTO user (id, actor_id, email, display_name, kind, created_at) VALUES (?, NULL, ?, ?, ?, ?)')
-        .run(userId, email, input.displayName ?? null, kind, now);
-    }
-
-    const memberId = replacedPending ?? ctx.ids.next('member');
-    if (replacedPending !== null) {
-      // The expired pending row is re-armed in place: same member, new role, invited again now.
-      ctx.store.db
-        .prepare('UPDATE workspace_member SET role = ?, invited_at = ?, created_by = ? WHERE id = ? AND accepted_at IS NULL')
-        .run(role, now, ctx.actor, memberId);
-    } else {
-      ctx.store.db
-        .prepare(
-          `INSERT INTO workspace_member (id, workspace_id, user_id, role, invited_at, accepted_at, created_by)
-           VALUES (?, ?, ?, ?, ?, NULL, ?)`,
-        )
-        .run(memberId, ctx.workspaceId, userId, role, now, ctx.actor);
-    }
-
-    const token = ctx.ids.next('invite');
-    const expiresAt = addDays(now, INVITE_VALIDITY_DAYS);
-    ctx.store.db
-      .prepare(
-        `INSERT INTO invite (token, workspace_id, email, role, expires_at, accepted_at, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
-      )
-      .run(token, ctx.workspaceId, email, role, expiresAt, ctx.actor, now);
-
-    ctx.audit.record({
-      entityKind: 'workspace_member',
-      entityId: memberId,
-      action: 'invite',
-      actor: ctx.actor,
-      at: now,
-    });
-    return ok({
-      memberId,
-      userId,
+  const run = (): Result =>
+    applyAccessChange(ctx, {
+      kind: 'member.invite',
       email,
       role,
-      kind: effectiveKind,
-      token,
-      expiresAt,
-      delivery: 'prepared',
-      /** True when this invite re-armed a pending row whose earlier invite had expired (J8.8). */
-      replacedExpired: replacedPending !== null,
+      displayName: (input.displayName as string | undefined) ?? null,
+      memberKind: kind,
+      expiresOn,
     });
-  };
 
   return hasKey
     ? ctx.store.rememberIdempotent(ctx.workspaceId, key as string, 'invite_member', run)
     : run();
-}
-
-/** ISO instant plus `days`, keeping the full timestamp so an expiry is comparable to `clock.now()`. */
-function addDays(isoInstant: string, days: number): string {
-  const base = new Date(isoInstant);
-  if (Number.isNaN(base.getTime())) return isoInstant;
-  return new Date(base.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
 }
 
 export interface AcceptInviteDeps {
@@ -636,26 +659,24 @@ function acceptInviteUnderLock(deps: AcceptInviteDeps, input: { token?: unknown 
 
   // M01: in served mode the identity is the SUBJECT, so the user is bound by `subject` and stamps with
   // the stable `member:<user_id>` actor (which equals what `resolveServedActor` will compute on the
-  // subject's next request, so `memberFor` resolves it). In local mode nothing above set `deps.subject`,
-  // and the D13 actor (`studio`/`agent`/embedder) is bound into `actor_id` exactly as before.
-  if (deps.subject !== undefined) {
-    deps.store.db
-      .prepare('UPDATE user SET actor_id = ?, subject = ? WHERE id = ?')
-      .run(servedMemberActor(user.id), deps.subject.trim(), user.id);
-  } else {
-    deps.store.db.prepare('UPDATE user SET actor_id = ? WHERE id = ?').run(deps.actor, user.id);
-  }
-  deps.store.db
-    .prepare('UPDATE workspace_member SET accepted_at = ? WHERE id = ?')
-    .run(now, member.id);
-  deps.store.db.prepare('UPDATE invite SET accepted_at = ? WHERE token = ?').run(now, token);
-
-  return ok({ workspaceId: invite.workspace_id, role: invite.role, memberId: member.id });
+  // subject's next request, so `memberFor` resolves it). In local mode the D13 actor is bound into
+  // `actor_id`. The writes and the judgement (the INVITER re-judged in `invite.workspace_id`, a bound
+  // identity never rebound: `actor_rebind`) are `accessWrite.ts`'s (`member.accept`).
+  const ctx = makeContext(deps.store, {
+    workspaceId: invite.workspace_id,
+    actor: deps.actor,
+    ids: deps.ids,
+    clock: deps.clock,
+    ...(deps.subject !== undefined ? { subject: deps.subject, identitySource: 'served_subject' as const } : {}),
+  });
+  return applyAccessChange(ctx, { kind: 'member.accept', token, ...(deps.subject !== undefined ? { subject: deps.subject } : {}) });
 }
 
 export interface SetRoleInput {
   memberId?: string;
   role?: string;
+  /** The role the caller saw; the person holding another one now, it is refused (`roleMoved`). */
+  expectedRole?: unknown;
 }
 
 /**
@@ -668,8 +689,6 @@ export interface SetRoleInput {
 export function setRole(ctx: WorkspaceContext, input: SetRoleInput): Result {
   const allowed = ctx.capabilities.assert('manage_members');
   if (!allowed.ok) return allowed;
-  // D264: who may sit in this workspace is a person's call; a personal API token never makes it.
-  if (isTokenActor(ctx.actor)) return err('person_only', { reason: 'api_token' });
 
   const guard = requireString(input.memberId, 'memberId') ?? requireString(input.role, 'role');
   if (guard) return guard;
@@ -679,28 +698,16 @@ export function setRole(ctx: WorkspaceContext, input: SetRoleInput): Result {
   if (!isAssignableRole(ctx, role)) return err('unknown_role', { role });
 
   const row = ctx.store.db
-    .prepare('SELECT role, accepted_at FROM workspace_member WHERE workspace_id = ? AND id = ?')
-    .get(ctx.workspaceId, memberId) as { role: string; accepted_at: string | null } | undefined;
+    .prepare('SELECT role, accepted_at, suspended_at, expires_on FROM workspace_member WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, memberId) as { role: string; accepted_at: string | null; suspended_at: string | null; expires_on: string | null } | undefined;
   if (row === undefined) return err('member_not_found', { memberId });
+  const moved = roleMoved(memberId, row.role, input.expectedRole);
+  if (moved !== null) return moved;
 
   if (row.role === role) return ok({ memberId, role });
-
-  if (row.role === OWNER_ROLE && row.accepted_at !== null && acceptedOwnerCount(ctx) === 1) {
-    return err('last_owner', { memberId });
-  }
-
-  const now = ctx.clock.now();
-  ctx.store.db
-    .prepare('UPDATE workspace_member SET role = ? WHERE workspace_id = ? AND id = ?')
-    .run(role, ctx.workspaceId, memberId);
-  ctx.audit.record({
-    entityKind: 'workspace_member',
-    entityId: memberId,
-    action: 'set_role',
-    actor: ctx.actor,
-    at: now,
-  });
-  return ok({ memberId, role });
+  // Person only, the last anchor, the ceiling, the owner's bounds and the pairs: the judge of `applyAccessChange`.
+  const done = applyAccessChange(ctx, { kind: 'member.role', memberId, role });
+  return done.ok ? { ...done, ...noWayBackTo(ctx, row.role) } : done;
 }
 
 /**
@@ -718,65 +725,138 @@ export function setRole(ctx: WorkspaceContext, input: SetRoleInput): Result {
 export function revokeMember(ctx: WorkspaceContext, input: { memberId?: string }): Result {
   const allowed = ctx.capabilities.assert('manage_members');
   if (!allowed.ok) return allowed;
-  // D264: who may sit in this workspace is a person's call; a personal API token never makes it.
-  if (isTokenActor(ctx.actor)) return err('person_only', { reason: 'api_token' });
 
   const guard = requireString(input.memberId, 'memberId');
   if (guard) return guard;
   const memberId = input.memberId as string;
 
   const row = ctx.store.db
-    .prepare('SELECT role, accepted_at, user_id FROM workspace_member WHERE workspace_id = ? AND id = ?')
+    .prepare('SELECT role, accepted_at, suspended_at, expires_on, user_id FROM workspace_member WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, memberId) as
-    | { role: string; accepted_at: string | null; user_id: string }
+    | { role: string; accepted_at: string | null; suspended_at: string | null; expires_on: string | null; user_id: string }
     | undefined;
   // A replay of a completed revoke settles rather than rejecting (§H-IDEMPOTENT): this verb is
   // absolute, so the second call must answer what the first one made true.
   if (row === undefined) return ok({ memberId, revoked: true });
+  // The writer (`member.revoke`) deletes the row, expires the address's un-accepted invites (F-11 critic F1: a
+  // cancelled invitation must not redeem into a later membership), revokes the person's API tokens in this book
+  // (D264) and leaves the tombstone `member_revocation` (clause 4). The last anchor and who may revoke whom: the judge.
+  return applyAccessChange(ctx, { kind: 'member.revoke', memberId });
+}
 
-  if (row.role === OWNER_ROLE && row.accepted_at !== null && acceptedOwnerCount(ctx) === 1) {
-    return err('last_owner', { memberId });
-  }
+export interface SetMemberSuspendedInput {
+  memberId?: unknown;
+  suspended?: unknown;
+  reason?: unknown;
+}
 
-  const now = ctx.clock.now();
-  ctx.store.db
-    .prepare('DELETE FROM workspace_member WHERE workspace_id = ? AND id = ?')
-    .run(ctx.workspaceId, memberId);
-  // F-11 critic F1: the grant is the row, but a PENDING member also holds a live invite TOKEN, and
-  // deleting the row alone left that token redeemable. A later re-invite then minted a SECOND live
-  // token beside it, and the revoked one still redeemed (`role` from the invite row) into the new
-  // membership. So the revoke expires the address's un-accepted invite(s) too: exactly one live token
-  // survives a re-invite, and the cancelled invitation cannot be redeemed. An accepted member has no
-  // un-accepted invite (a re-invite is refused `already_member`), so this is a no-op for them. The
-  // expiry is set STRICTLY in the past (not `now`): `acceptInvite` treats a token as expired only when
-  // `expires_at < now`, and the invite-live check is `expires_at >= now`, so `now` itself would leave
-  // the token redeemable at the revoke instant. A past instant expires it under both comparisons.
-  const expired = addDays(now, -INVITE_VALIDITY_DAYS);
-  ctx.store.db
-    .prepare(
-      `UPDATE invite SET expires_at = ?
-        WHERE workspace_id = ? AND accepted_at IS NULL
-          AND email = (SELECT email FROM user WHERE id = ?)`,
-    )
-    .run(expired, ctx.workspaceId, row.user_id);
-  // D264: the person's API tokens in this workspace die with the membership. The live delegation
-  // already resolved them to nothing, but a later re-invite would have revived them; revoked here,
-  // they stay dead (and their audit rows keep naming them).
-  const tokens = ctx.store.db
-    .prepare('SELECT id FROM api_token WHERE workspace_id = ? AND user_id = ? AND revoked_at IS NULL')
-    .all(ctx.workspaceId, row.user_id) as { id: string }[];
-  for (const tok of tokens) {
-    ctx.store.db
-      .prepare('UPDATE api_token SET revoked_at = ?, revoked_by = ? WHERE workspace_id = ? AND id = ?')
-      .run(credentialNow(), ctx.actor, ctx.workspaceId, tok.id);
-    ctx.audit.record({ entityKind: 'api_token', entityId: tok.id, action: 'revoke', actor: ctx.actor, at: credentialNow() });
+/**
+ * D278 V1 (US-M01.13): pause a membership, or lift the pause. Absolute (a replay of the same state writes nothing).
+ *
+ * A paused member holds no capability from her next call on (`capabilityFor`), her API tokens with her; the row, its
+ * role and its history stay, so lifting the pause restores exactly what she had. The reason is a note, never
+ * required (D287 point 6): the Studio offers the field only when `audit.ask_reason` is `optional`. The last active
+ * owner cannot be paused (`last_owner`), the same rail `set_role` and `revoke_member` keep.
+ */
+export function setMemberSuspended(ctx: WorkspaceContext, input: SetMemberSuspendedInput): Result {
+  const allowed = ctx.capabilities.assert('manage_members');
+  if (!allowed.ok) return allowed;
+  const guard = requireString(input.memberId, 'memberId') ?? optionalText(input.reason, 'reason');
+  if (guard) return guard;
+  if (typeof input.suspended !== 'boolean') return err('invalid_input', { field: 'suspended' });
+  const memberId = input.memberId as string;
+  const suspended = input.suspended;
+  const row = ctx.store.db
+    .prepare('SELECT role, accepted_at, suspended_at, expires_on FROM workspace_member WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, memberId) as { role: string; accepted_at: string | null; suspended_at: string | null; expires_on: string | null } | undefined;
+  if (row === undefined) return err('member_not_found', { memberId });
+  if ((row.suspended_at !== null) === suspended) return ok({ memberId, suspended, changed: false });
+  const reason = typeof input.reason === 'string' && input.reason.trim() !== '' ? input.reason.trim() : null;
+  return applyAccessChange(ctx, { kind: 'member.suspend', memberId, suspended, reason });
+}
+
+export interface SetMemberExpiryInput {
+  memberId?: unknown;
+  expiresOn?: unknown;
+}
+
+/**
+ * D278 V1 (US-A24.39): give a membership a last day (`YYYY-MM-DD`, inclusive), move it, or clear it (null =
+ * open-ended, today's behaviour). From the day after, the member holds nothing (`capabilityFor`) and the roster
+ * says «abgelaufen»; «Verlängern» is this verb with a later date. Absolute. The last active owner cannot be given a
+ * date that has already passed, nor any date while she is the only one (`last_owner`): the book must keep one
+ * owner who does not lapse.
+ */
+export function setMemberExpiry(ctx: WorkspaceContext, input: SetMemberExpiryInput): Result {
+  const allowed = ctx.capabilities.assert('manage_members');
+  if (!allowed.ok) return allowed;
+  const guard = requireString(input.memberId, 'memberId');
+  if (guard) return guard;
+  const memberId = input.memberId as string;
+  const expiresOn = input.expiresOn ?? null;
+  if (expiresOn !== null && !isCalendarDate(expiresOn)) return err('invalid_input', { field: 'expiresOn', format: 'YYYY-MM-DD' });
+  const row = ctx.store.db
+    .prepare('SELECT role, accepted_at, suspended_at, expires_on FROM workspace_member WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, memberId) as { role: string; accepted_at: string | null; suspended_at: string | null; expires_on: string | null } | undefined;
+  if (row === undefined) return err('member_not_found', { memberId });
+  if (row.expires_on === expiresOn) return ok({ memberId, expiresOn, changed: false });
+  return applyAccessChange(ctx, { kind: 'member.expiry', memberId, expiresOn: expiresOn as string | null });
+}
+
+/** One right a member holds, with where it comes from (D278 V2, US-A24.43). */
+export interface AccessSource {
+  kind: 'role';
+  roleId: string;
+}
+
+/**
+ * D278 V2 (US-A24.43, frame rows 2.5, 2.6, 7.1): what a member may do and where each right comes from, or, given a
+ * right or an action id instead, who holds it and from where (the reverse lookup «Wer darf ...»).
+ *
+ * A right comes from exactly one place in this run: the member's role (multiple roles, overrides and account rules
+ * are later rows; when they land they add a `kind` here). A paused, lapsed or pending member holds nothing and the
+ * answer says so (`holds: false`) while still naming the role she would hold. Read-only, gated `read_members`.
+ */
+export function explainMemberAccess(ctx: WorkspaceContext, input: { memberId?: unknown; capability?: unknown; action?: unknown }): Result {
+  const given = [input.memberId, input.capability, input.action].filter((x) => x !== undefined && x !== null && x !== '');
+  if (given.length !== 1) return err('invalid_input', { field: 'memberId', reason: 'exactly one of memberId, capability, action' });
+  const members = readMembers(ctx).map(toMemberView);
+  if (typeof input.memberId === 'string') {
+    const m = members.find((x) => x.memberId === input.memberId);
+    if (m === undefined) return err('member_not_found', { memberId: input.memberId });
+    const bundle = m.role === OWNER_ROLE ? CAPABILITY_IDS : resolveCapabilities(ctx.store, ctx.workspaceId, m.role);
+    const source: AccessSource = { kind: 'role', roleId: m.role };
+    return ok({
+      memberId: m.memberId,
+      role: m.role,
+      status: m.status,
+      holds: m.status === 'active',
+      capabilities: bundle.map((capability) => ({ capability, source })),
+      ...(sodMode(ctx) === 'off' ? {} : { conflicts: sodConflictsOf(ctx, m.role, bundle) }),
+    });
   }
-  ctx.audit.record({
-    entityKind: 'workspace_member',
-    entityId: memberId,
-    action: 'revoke',
-    actor: ctx.actor,
-    at: now,
-  });
-  return ok({ memberId, revoked: true, ...(tokens.length > 0 ? { tokensRevoked: tokens.length } : {}) });
+  const isCap = typeof input.capability === 'string';
+  const target = (isCap ? input.capability : input.action) as string;
+  if (typeof target !== 'string') return err('invalid_input', { field: isCap ? 'capability' : 'action' });
+  if (isCap && !(CAPABILITY_IDS as readonly string[]).includes(target)) return err('unknown_capability', { capability: target });
+  const needs: readonly Capability[] = isCap ? [target as Capability] : actionNeedsFor(target);
+  if (!isCap && needs === UNKNOWN_ACTION) return err('unknown_action', { action: target });
+  const holders = members
+    .filter((m) => m.status === 'active')
+    .filter((m) => {
+      const bundle = m.role === OWNER_ROLE ? CAPABILITY_IDS : resolveCapabilities(ctx.store, ctx.workspaceId, m.role);
+      return needs.every((c) => bundle.includes(c));
+    })
+    .map((m) => ({ memberId: m.memberId, displayName: m.displayName, email: m.email, actorId: m.actorId, kind: m.kind, role: m.role, source: { kind: 'role', roleId: m.role } as AccessSource }));
+  return ok({ ...(isCap ? { capability: target } : { action: target, capabilities: [...needs] }), holders });
+}
+
+const UNKNOWN_ACTION: readonly Capability[] = Object.freeze([]) as readonly Capability[];
+function actionNeedsFor(action: string): readonly Capability[] {
+  if (!isActionId(action)) return UNKNOWN_ACTION;
+  try {
+    return [...requiredCapabilitiesFor(action, {})];
+  } catch {
+    return [];
+  }
 }

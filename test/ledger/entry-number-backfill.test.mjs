@@ -328,9 +328,9 @@ test('(g) the real generation-17 step: a generation-16 file book opens numbered,
     assert.deepEqual(numbersOf(db, 'ws_z'), { [z1]: '100' }, 'from_start honoured; a manual ref is never adopted');
     const after = everyRow(db);
     // Verkauf S1a (D232): generations 21 and 22 (U3) pin two money keys for every existing workspace; those rows
-    // are theirs, not generation 17's. Generations 30 (D237, U3), 32 (D253 item 5, U3) and 33 (D273, U3) pin vendors.iban_change_confirm,
-    // payroll.export_missing_ahv and payroll.pay_day_calendar the same way.
-    const S1A_PINS = new Set(['invoices.issue_without_payment_part', 'dunning.frozen_null_account', 'vendors.iban_change_confirm', 'payroll.export_missing_ahv', 'payroll.pay_day_calendar']);
+    // are theirs, not generation 17's. Generations 30 (D237, U3), 32 (D253 item 5, U3) and 33 (D273, U3), 41 (US-A18.13, U3) and 45 (US-A18.23, U3) pin vendors.iban_change_confirm,
+    // payroll.export_missing_ahv, payroll.pay_day_calendar, creditor_payments.vendor_hold and creditor_payments.open_credits the same way, and 47 and 48 (D01 §13) the two keys of goods promised once, and 52 (US-A19.9) the notice of a changed own IBAN, 62 (D172) bills.hold_stops and 63 (SA-S5) fx.rate_check_percent, 66 (J01 US-J01.16) inventory.lot.number_change, 67 (J01 US-J01.19) stock.lot_reservation, 80 (V12) bills.reclass_vat_box.
+    const S1A_PINS = new Set(['bills.hold_stops', 'bills.reclass_vat_box', 'inventory.lot.number_change', 'invoices.issue_without_payment_part', 'dunning.frozen_null_account', 'vendors.iban_change_confirm', 'payroll.export_missing_ahv', 'payroll.pay_day_calendar', 'creditor_payments.vendor_hold', 'creditor_payments.open_credits', 'bank.own_iban_notice', 'stock.oversell', 'sales_orders.backorder_after_reserved', 'fx.rate_check_percent', 'stock.lot_reservation']);
     const notS1a = (rows) => rows.filter((r) => !S1A_PINS.has(r.key));
     for (const name of Object.keys(before)) {
       if (name === 'document_number_seq') continue;

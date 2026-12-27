@@ -19,6 +19,7 @@
     "needs_fx_rate": "Für diese Währung ist kein Kurs erfasst. Erfasse einen Kurs oder gib ihn direkt an."
   },
   "project": {
+    "gone": "Dieses Projekt gibt es nicht mehr.",
     "route": {
       "title": "Projekte"
     },
@@ -65,6 +66,8 @@
       "subprojectOf": "Unterprojekt von {code}",
       "billingFilter": "Verrechnung"
     },
+    "stillToBill": "Noch nicht verrechnet: {what}",
+    "stillToBillExpenses": "{count} Spesen",
     "detail": {
       "contact": "Kunde",
       "dates": "Laufzeit",

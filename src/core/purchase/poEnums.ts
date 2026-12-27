@@ -36,6 +36,8 @@ export function isPoStatus(v: unknown): v is PoStatus {
  *  - `sent -> closed`     po_close_short (waive the remaining open quantity)
  *  - `received -> closed` match_bill (fully billed) OR po_close_short
  *  - `received -> sent`   goods_receipt_reverse (I02), ONLY when the reversal leaves a line short
+ *  - `closed -> received` a reversed 3-way match reopens the order it closed (I04 undo)
+ *  - `closed -> sent`     po_reopen (D236, behind purchasing.allow_reopen), when open quantity remains
  *
  * THE REOPEN EDGE (owner decision, 11.08.2026). `received -> sent` was absent while the only writer
  * of `received` was `receipt_record`, which never walks a quantity back. I02's `goods_receipt_reverse`
@@ -59,6 +61,11 @@ const ALLOWED_TRANSITIONS: ReadonlySet<string> = new Set([
   'received>closed',
   // The I02 reopen edge, see the note above: a reversal that leaves a line short walks the order back.
   'received>sent',
+  // K0 fix-po-edges: the two edges the code walked without the table. A reversed 3-way match reopens the order it
+  // closed (`closed -> received`, I04 undo), and `po_reopen` (purchasing.allow_reopen, D236) sends a closed order
+  // with open quantity back out (`closed -> sent`). Listing them makes the table say what the code does.
+  'closed>received',
+  'closed>sent',
 ]);
 
 /** Is `from -> to` a legal PO_STATUS transition? The P7 discipline in one predicate. */

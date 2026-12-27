@@ -214,6 +214,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var serverProcess: Process?
     var watchdog: Timer?
     var lastRekey = Date.distantPast
+    /// The last question handed to an agent app (`openAgentLink`): at most one a second.
+    var lastAgentLink = Date.distantPast
     /// When the app last brought a vanished server back by itself (D166 point 8): at most once a minute,
     /// so a server that keeps dying shows the stopped page instead of restarting in a loop.
     var lastAutoRestart = Date.distantPast
@@ -278,6 +280,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         // D166 point 8: the first-run door asks for a book file through the native open panel. A
         // reply-capable handler, so the page's `postMessage` resolves with the chosen path (or null).
         configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "tillPick")
+        // A question for the person's agent app (the owner's answer of 26.12.2026): `isAgentLink` and nothing else.
+        configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "tillAgent")
         configuration.websiteDataStore = .default() // keeps this window's pairing across launches
         webView = WKWebView(frame: frame, configuration: configuration)
         webView.navigationDelegate = self
@@ -551,6 +555,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     /// the `till` handler.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
+        if message.name == "tillAgent" {
+            replyHandler(openAgentLink(message), nil)
+            return
+        }
         guard message.name == "tillPick", message.frameInfo.isMainFrame,
               message.frameInfo.securityOrigin.host == "127.0.0.1",
               message.frameInfo.securityOrigin.port == config.port,
@@ -569,6 +577,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         panel.beginSheetModal(for: window) { result in
             replyHandler(result == .OK ? panel.url?.path : nil, nil)
         }
+    }
+
+    /// The links to an agent app the Studio may ask for, each with a question filled in that the person sends there. The same
+    /// list stands in packaging/desktop/lib.mjs (`isAgentLink`, tested there) and app/src/app/agent/agentApp.ts.
+    static let agentLinks = ["claude://claude.ai/new?q=", "claude-cli://open?q=", "codex://threads/new?prompt=", "cursor://anysphere.cursor-deeplink/prompt?text="]
+
+    /// Is this address one of those links, whole and with its percent-coded question only?
+    static func isAgentLink(_ address: String) -> Bool {
+        guard address.utf8.count <= 13_000, let start = agentLinks.first(where: { address.hasPrefix($0) }) else { return false }
+        let question = String(address.dropFirst(start.count))
+        return question.range(of: "\\A(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-Fa-f]{2})+\\z", options: .regularExpression) != nil
+    }
+
+    /// `tillAgent`: opens the person's agent app, only where the system names an app for the link and at most once a second.
+    /// Answers whether it opened, else the Studio copies the question. Links a page follows by itself stay blocked.
+    private func openAgentLink(_ message: WKScriptMessage) -> Bool {
+        guard message.frameInfo.isMainFrame,
+              message.frameInfo.securityOrigin.host == "127.0.0.1",
+              message.frameInfo.securityOrigin.port == config.port,
+              let address = message.body as? String, Self.isAgentLink(address),
+              Date().timeIntervalSince(lastAgentLink) >= 1,
+              let url = URL(string: address), NSWorkspace.shared.urlForApplication(toOpen: url) != nil else { return false }
+        lastAgentLink = Date()
+        return NSWorkspace.shared.open(url)
     }
 
     // MARK: messages shown by the app itself

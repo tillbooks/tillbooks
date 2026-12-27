@@ -82,9 +82,10 @@ test('FACT for F3: a due date before the issue date is accepted, so the confirm 
   assert.deepEqual({ ...row }, { issue_date: '2026-07-16', due_date: '2026-07-15' });
 });
 
-test('FACT for the zero-line reason: a zero-amount position is refused at issue with invalid_line', () => {
+// Changed 22.12.2026 (A10 US-A10.28): a stated 0.00 beside a priced line is issued; only nothing to book is refused.
+test('FACT for the zero-line reason: an invoice of nothing but zero-amount positions is refused at issue with invalid_line', () => {
   const { run } = setup();
-  const doc = run('create_document', { type: 'invoice', contactId: 'ct_1', currency: 'CHF', lines: [line, { ...line, unitPriceMinor: 0 }] });
+  const doc = run('create_document', { type: 'invoice', contactId: 'ct_1', currency: 'CHF', lines: [{ ...line, unitPriceMinor: 0 }, { ...line, unitPriceMinor: 0 }] });
   assert.ok(doc.ok, JSON.stringify(doc));
   const issued = run('issue_invoice', { invoiceId: doc.document.id, idempotencyKey: 'I3' });
   assert.equal(issued.ok, false);

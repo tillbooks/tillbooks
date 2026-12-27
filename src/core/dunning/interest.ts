@@ -18,6 +18,10 @@ import type { DunningLevelConfig, DunningInterestFrom, DunningInterestFirstRemin
 // D254 critic r2 minor 5: the day an email left is cut in the book's own `time.zone` (a leaf: it reads the setting only).
 import { dayInZone, workZone } from '../time/day.js';
 import { verbFeeMirrorDay } from './feeChain.js';
+import { dueExtensions } from '../debtors/dueDay.js';
+import type { DueExtension, InterestAfterExtension } from '../debtors/dueDay.js';
+import { getSetting } from '../settings/settings.js';
+import { LETTER_STANDS } from './heldLetter.js';
 
 /**
  * D174 (owner Q9): the audit action of an item's re-freeze without the reversed fee under `dunning.letter_date =
@@ -92,7 +96,8 @@ export function letterDateOf(ctx: WorkspaceContext, run: { readonly id: string; 
 }
 
 /**
- * D233 (US-A15.9): each document's FIRST issued reminder (its level-1 item on an issued or sent run), the
+ * D233 (US-A15.9): each document's FIRST issued reminder (its level-1 item on an issued or sent run, or the earliest
+ * item when a person let the letters begin at a higher level, D344), the
  * anchor `dunning.interest_from` measures from. Like `issuedLevels` this is the escalation record and is not
  * read as-of: what was issued was issued. Section H-TENANT on both sides of the join.
  */
@@ -116,7 +121,13 @@ export function firstReminders(ctx: WorkspaceContext, which: DunningInterestFirs
          FROM dunning_item i
          JOIN dunning_run r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
          LEFT JOIN dunning_posting p ON p.item_id = i.id AND p.workspace_id = i.workspace_id
-        WHERE i.workspace_id = ? AND r.status IN ('issued', 'sent') AND i.level = 1 ${sentOnly}
+        WHERE i.workspace_id = ? AND r.status IN ('issued', 'sent') AND ${LETTER_STANDS} ${sentOnly}
+          -- D344 (US-A15.33): a person may let the first letter begin at a higher level; it is then the first reminder.
+          AND (i.level = 1 OR NOT EXISTS (
+                 SELECT 1 FROM dunning_item f
+                   JOIN dunning_run fr ON fr.id = f.run_id AND fr.workspace_id = f.workspace_id
+                  WHERE f.workspace_id = i.workspace_id AND f.document_id = i.document_id AND f.level = 1
+                    AND f.taken_back_on IS NULL AND fr.status IN ('issued', 'sent')))
         ORDER BY r.run_date, i.sent_at`,
     )
     .all(ctx.workspaceId) as (FirstReminder & { documentId: string })[];
@@ -191,6 +202,9 @@ export interface InterestInputs {
   which: DunningInterestFirstReminder;
   first: ReadonlyMap<string, FirstReminder>;
   level1DeadlineDays: number;
+  /** D344 (US-A16.22): the invoices whose customer was given more time, and whose day the note counts from then. */
+  extensions: ReadonlyMap<string, DueExtension>;
+  afterExtension: InterestAfterExtension;
 }
 
 export function interestInputs(ctx: WorkspaceContext, levels: readonly DunningLevelConfig[]): InterestInputs {
@@ -200,6 +214,8 @@ export function interestInputs(ctx: WorkspaceContext, levels: readonly DunningLe
     which,
     first: firstReminders(ctx, which),
     level1DeadlineDays: levels[0]?.deadlineDays ?? DEFAULT_DEADLINE_DAYS,
+    extensions: dueExtensions(ctx),
+    afterExtension: getSetting<InterestAfterExtension>(ctx, 'dunning.interest_after_extension'),
   };
 }
 
@@ -214,6 +230,12 @@ export function noteFor(
   principalMinor: number,
 ): { interestFrom: string | null; interestDays: number | null; interestMinor: number | null } {
   if (!cfg.showInterest) return { interestFrom: null, interestDays: null, interestMinor: null };
-  const anchor = interestAnchor(ctx, interest.mode, interest.which, dueDate, interest.first.get(documentId), interest.level1DeadlineDays);
+  // D344 (US-A16.22): after more time was given, `new_day` counts no day up to the agreed one, wherever the note would
+  // start; `original_day` counts as if nothing had been agreed. One agreement may decide it for itself.
+  const agreed = interest.extensions.get(documentId);
+  const fromNewDay = agreed !== undefined && (agreed.interestDay ?? interest.afterExtension) === 'new_day';
+  const due = agreed === undefined ? dueDate : fromNewDay ? agreed.newDay : agreed.originalDay;
+  let anchor = interestAnchor(ctx, interest.mode, interest.which, due, interest.first.get(documentId), interest.level1DeadlineDays);
+  if (fromNewDay && anchor !== null && anchor < agreed.newDay) anchor = agreed.newDay;
   return interestFor(anchor, letterDate, principalMinor, cfg.interestBp);
 }

@@ -117,6 +117,8 @@ test('F8: the link gate is a function of the TARGET, resolved through G00 rather
     // the capability `attach_receipt` itself gates on (D60's rule, `actionCapabilities.ts`), so the
     // receipt POINTER and the receipt FILE cannot cost different rights.
     ['vendor_bill', 'post'],
+    // D342 (bills-saved): the rule of a payment run over the same bills. `pay` is what making the run costs.
+    ['payable_item', 'pay'],
     // A15: attaching data to a Mahnlauf costs what operating one costs. `dun` is the capability the
     // run's own writes gate on, so a custom field or a linked file on a run is never a side door.
     ['dunning_run', 'dun'],
@@ -353,6 +355,10 @@ test('F8: the link gate is a function of the TARGET, resolved through G00 rather
     ['implementation_project', 'manage_implementation'],
     ['implementation_task', 'manage_implementation'],
     ['implementation_signoff', 'manage_implementation'],
+    // A07 US-A07.16: the receipt of the ESTV hangs on the period; whoever marks a return as filed may attach it.
+    ['vat_period', 'vat_file'],
+    // G22 §13: a paper at a step of a checklist costs what doing the step costs.
+    ['checklist_run_item', 'manage_checklists'],
   ]);
   assert.deepEqual(
     [...EXPECTED.keys()].filter((kind) => !ENTITY_KIND_IDS.includes(kind)),

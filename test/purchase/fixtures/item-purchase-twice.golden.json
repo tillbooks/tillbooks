@@ -1,0 +1,210 @@
+{
+ "registered": {
+  "removed": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 4000,
+     "base": 4000
+    }
+   ]
+  },
+  "swapped": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 4000,
+     "base": 4000
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 1000,
+     "base": 1000
+    }
+   ]
+  },
+  "changed": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 9000,
+     "base": 9000
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 4000,
+     "base": 4000
+    }
+   ]
+  },
+  "added": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 1000,
+     "base": 1000
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 4000,
+     "base": 4000
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 16000,
+     "base": 16000
+    }
+   ]
+  },
+  "typed": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 4000,
+     "base": 4000
+    },
+    {
+     "code": "none",
+     "account": null,
+     "total": 1000,
+     "base": 1000
+    }
+   ]
+  },
+  "currency": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "none",
+     "account": null,
+     "total": 1053,
+     "base": 1000
+    },
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 4211,
+     "base": 4001
+    }
+   ]
+  }
+ },
+ "unregistered": {
+  "removed": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 4000,
+     "base": 4000
+    }
+   ]
+  },
+  "swapped": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 4000,
+     "base": 4000
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 1000,
+     "base": 1000
+    }
+   ]
+  },
+  "changed": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 9000,
+     "base": 9000
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 4000,
+     "base": 4000
+    }
+   ]
+  },
+  "added": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": null,
+     "account": null,
+     "total": 1000,
+     "base": 1000
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 4000,
+     "base": 4000
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 16000,
+     "base": 16000
+    }
+   ]
+  },
+  "typed": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "VST-M",
+     "account": null,
+     "total": 4000,
+     "base": 4000
+    },
+    {
+     "code": "none",
+     "account": null,
+     "total": 1000,
+     "base": 1000
+    }
+   ]
+  },
+  "currency": {
+   "warnings": null,
+   "lines": [
+    {
+     "code": "none",
+     "account": null,
+     "total": 1053,
+     "base": 1000
+    },
+    {
+     "code": null,
+     "account": null,
+     "total": 4211,
+     "base": 4001
+    }
+   ]
+  }
+ }
+}

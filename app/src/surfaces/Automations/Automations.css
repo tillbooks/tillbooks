@@ -33,6 +33,11 @@
   color: var(--t-text-dim);
 }
 
+/* A whole sentence, not one word: on a phone it wraps instead of leaving the screen. */
+.automations__feedback .status-word {
+  white-space: normal;
+}
+
 .automations__feedback--error {
   color: var(--t-danger);
 }
@@ -58,11 +63,6 @@
   color: var(--t-text-dim);
 }
 
-/*
- * The action verb is a MACHINE NAME (`post_entry`, `send_invoice`), so it is set as code rather than
- * dressed up as prose. It is the string the operator will paste into a question, and a verb list is
- * the one place in this product where the engine's own vocabulary is the useful vocabulary.
- */
 /* The resolved payload, one click away. Closed by default: the log is scanned far more often than
    it is interrogated, and the canon wants the default surface calm. */
 .automations__payload summary {
@@ -106,11 +106,4 @@
 
 .automations__retry {
   margin-block-start: var(--t-space-0-5);
-}
-
-.automations__tool {
-  font-family: var(--t-font-mono, ui-monospace, monospace);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  color: var(--t-text-dim);
 }

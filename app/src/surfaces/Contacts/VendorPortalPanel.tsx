@@ -20,6 +20,7 @@ import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useT, formatMoney, formatDate } from '../../i18n';
 import { useCan, CAP } from '../../lib/capabilities';
+import { DateField } from '../../components/DateField';
 import { ErrorBanner, Skeleton } from '../../components/states';
 import { Status, type StatusKind } from '../../components/Status';
 import type { Err } from '../../lib/client';
@@ -189,7 +190,7 @@ export function VendorPortalPanel({ contact, workspaceId }: { contact: Contact; 
         <div className="ct-subsection">
           <label className="ct-field-inner">
             <span className="ct-field-label">{t('vendorPortal.field.expiresAt')}</span>
-            <input type="date" className="field" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
+            <DateField draft value={expiresAt || null} onChange={(iso) => setExpiresAt(iso ?? '')} />
           </label>
           <button type="button" className="btn btn--primary btn--sm" disabled={saving || expiresAt === ''} onClick={() => void createGrant()}>
             {t('vendorPortal.action.grant')}

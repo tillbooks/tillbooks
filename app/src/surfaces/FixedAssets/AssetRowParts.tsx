@@ -27,12 +27,14 @@ const money = (rappen: number): string => formatMoney(rappen, 'CHF');
 const figure = (rappen: number): string => money(rappen).replace(/^CHF /, '');
 
 /** The parts of an opened asset, in the pick's order. */
-export const ASSET_ROW_PARTS = ['plan', 'mov', 'trf', 'mnt', 'files', 'disp'] as const;
+export const ASSET_ROW_PARTS = ['plan', 'cc', 'mov', 'trf', 'mnt', 'files', 'disp'] as const;
 export type AssetRowPart = (typeof ASSET_ROW_PARTS)[number];
 
 /** The parts a given status offers: Abgang only while the asset is in use, Umbuchungen while it stands. */
-export function partsFor(status: string): AssetRowPart[] {
+export function partsFor(status: string, costCenters = false): AssetRowPart[] {
   return ASSET_ROW_PARTS.filter((p) => {
+    // Kostenstellen: only while the company has several cost centres per asset switched on (`assets.cost_center_shares`).
+    if (p === 'cc') return costCenters;
     if (p === 'disp') return status === 'active' || status === 'fully_depreciated';
     if (p === 'trf') return status !== 'disposed' && status !== 'archived';
     return true;
@@ -45,6 +47,8 @@ interface ScheduleLine {
   projectedAccumRappen: number;
   projectedNbvRappen: number;
   isFinal: boolean;
+  /** Never booked; the next run catches it up. */
+  skipped?: boolean;
 }
 
 /** The current month as `YYYY-MM`, where the projection starts. */
@@ -68,9 +72,13 @@ export interface PlanYear {
   year: string;
   months: number;
   monthlyRappen: number;
+  /** What its last month charges: the plan's very last one takes what is left, so it can be more or less than the others. */
+  lastRappen: number;
   accumRappen: number;
   nbvRappen: number;
   isFinal: boolean;
+  /** How many of its months were never booked. */
+  skipped: number;
 }
 
 export function planYears(lines: readonly ScheduleLine[]): PlanYear[] {
@@ -80,11 +88,13 @@ export function planYears(lines: readonly ScheduleLine[]): PlanYear[] {
     const cur = out[out.length - 1];
     if (cur !== undefined && cur.year === year) {
       cur.months += 1;
+      cur.lastRappen = l.amountRappen;
       cur.accumRappen = l.projectedAccumRappen;
       cur.nbvRappen = l.projectedNbvRappen;
       cur.isFinal = l.isFinal;
+      if (l.skipped === true) cur.skipped += 1;
     } else {
-      out.push({ year, months: 1, monthlyRappen: l.amountRappen, accumRappen: l.projectedAccumRappen, nbvRappen: l.projectedNbvRappen, isFinal: l.isFinal });
+      out.push({ year, months: 1, monthlyRappen: l.amountRappen, lastRappen: l.amountRappen, accumRappen: l.projectedAccumRappen, nbvRappen: l.projectedNbvRappen, isFinal: l.isFinal, skipped: l.skipped === true ? 1 : 0 });
     }
   }
   return out;
@@ -93,8 +103,8 @@ export function planYears(lines: readonly ScheduleLine[]): PlanYear[] {
 /**
  * STOP 3 (12, 38): the picked plan columns Jahr, Monate, Anfang, Ende and the state of each year. The opening value
  * of a year is the engine's closing book value of the year before (the asset's book value for the first); the
- * charge shows per month as the engine projects it. The engine's schedule projects from this month on, so every
- * line is a Vorschau: a booked year lives in Bewegungen.
+ * charge shows per month as the engine projects it. The plan names what the runs to come book (`catchUp`), so it
+ * starts at the first month never booked and marks those months; a booked year lives in Bewegungen.
  */
 export function AssetPlanPart({
   workspaceId,
@@ -124,7 +134,7 @@ export function AssetPlanPart({
       return;
     }
     void (async () => {
-      const res = await client.call('asset_depreciation_schedule', { workspaceId, assetId, fromPeriod: currentPeriod() });
+      const res = await client.call('asset_depreciation_schedule', { workspaceId, assetId, fromPeriod: currentPeriod(), catchUp: true });
       if (cancelled) return;
       if (isErr(res.body)) {
         setYears([]);
@@ -143,17 +153,27 @@ export function AssetPlanPart({
     const i = (years ?? []).indexOf(y);
     return i <= 0 ? nbvRappen : (years ?? [])[i - 1]!.nbvRappen;
   };
+  /** A year of months never booked says so, a year with some of them says how many. */
+  const planState = (y: PlanYear): string => {
+    if (y.skipped > 0) return y.skipped === y.months ? t('assets.row.plan.skipped') : t('assets.row.plan.skippedSome', { n: String(y.skipped) });
+    return y.isFinal ? t('assets.row.plan.last') : t('assets.row.plan.forecast');
+  };
   const columns: DataTableColumn<PlanYear>[] = [
     { key: 'year', header: t('assets.row.plan.year'), render: (y) => y.year },
     { key: 'months', header: t('assets.row.plan.months'), numeric: true, render: (y) => String(y.months) },
     { key: 'open', header: t('assets.row.plan.open'), numeric: true, render: (y) => figure(opening(y)) },
-    { key: 'monthly', header: t('assets.row.plan.monthly'), numeric: true, render: (y) => figure(y.monthlyRappen) },
+    { key: 'monthly', header: t('assets.row.plan.monthly'), numeric: true, render: (y) => (
+      <>
+        {figure(y.monthlyRappen)}
+        {y.isFinal && y.lastRappen !== y.monthlyRappen && <small className="fa-plan-last">{t('assets.row.plan.lastMonth', { amount: figure(y.lastRappen) })}</small>}
+      </>
+    ) },
     { key: 'nbv', header: t('assets.row.plan.close'), numeric: true, render: (y) => figure(y.nbvRappen) },
     {
       key: 'state',
       header: t('assets.row.plan.state'),
       fill: true,
-      render: (y) => <Status kind={y.isFinal ? 'inactive' : 'neutral'} label={y.isFinal ? t('assets.row.plan.last') : t('assets.row.plan.forecast')} />,
+      render: (y) => <Status kind={y.isFinal && y.skipped === 0 ? 'inactive' : 'neutral'} label={planState(y)} />,
     },
   ];
 

@@ -85,12 +85,19 @@
     "hintTitle": {
       "readOnly": "Read only",
       "withheld": "Hidden"
-    }
+    },
+    "archivedCount": "{count} archived",
+    "archivedList": "Archived house rules",
+    "archivedOn": "archived {date}",
+    "restore": "Restore",
+    "restoreOf": "Restore «{text}»",
+    "restored": "Restored, agents read it again",
+    "noRight": "You lack the right to change house rules"
   },
   "help": {
     "Hausbuch": {
       "title": "House book",
-      "body": "The house book holds the rules your workspace books by: how a particular counterparty is booked, for example, or what happens with VAT. Every agent reads them first and follows them. A house rule never books anything itself, it is a hint. When an agent writes a house rule, it waits in Pendenzen for your approval. Under What agents see you find what an agent learns about your books first.",
+      "body": "The house book holds the rules your workspace books by: how a particular counterparty is booked, for example, or what happens with VAT. Every agent reads them first and follows them. A house rule never books anything itself, it is a hint. When an agent writes a house rule, it waits in Pendenzen for your approval. Archived house rules stand at the end of the list and can be restored there. Under What agents see you find what an agent learns about your books first.",
       "concepts": [],
       "docsPath": "introduction"
     }

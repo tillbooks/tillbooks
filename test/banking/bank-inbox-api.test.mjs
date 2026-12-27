@@ -10,6 +10,8 @@ import { dialCapabilityForCall, enqueueDraftedAction } from '../../dist/core/age
 import { NOT_AUTOMATABLE } from '../../dist/core/automation/denylist.js';
 import { requiredCapabilitiesFor } from '../../dist/core/access/index.js';
 import { makeContext } from '../../dist/core/context.js';
+// G24 K6b: an agent files a Vorschlag through its own seat; a bare context is the host, which files none for an origin-gated verb.
+import { seatOrigin } from '../../dist/core/origin.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 import { assertClaimInvariantHolds, trackClaimInvariant, camt, MAIN_IBAN } from './bank-inbox-support.mjs';
 
@@ -54,7 +56,7 @@ test('B14.3: approving a stale Vorschlag after a human booked the line returns t
   const w = studio('stale');
   const imported = importStatement(w, { statementId: 'ST-1', entries: [{ ref: 'A10', amountMinor: 4200, cd: 'DBIT' }] }, 'st-imp');
   const line = lineIds(w, imported.statementId).A10;
-  const agentCtx = makeContext(w.deps.store, { workspaceId: w.workspaceId, actor: 'agent', clock: w.deps.clock, ids: w.deps.ids });
+  const agentCtx = makeContext(w.deps.store, { workspaceId: w.workspaceId, actor: 'agent', clock: w.deps.clock, ids: w.deps.ids, origin: seatOrigin('agent', 'mcp') });
   const drafted = must(enqueueDraftedAction(agentCtx, {
     actionTool: 'create_entry_for_txn',
     payload: { workspaceId: w.workspaceId, bankTxnId: line, contraAccountId: w.accId('6500'), idempotencyKey: 'agent-key' },

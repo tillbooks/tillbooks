@@ -7,12 +7,13 @@
  *
  * Low cognitive load (CLAUDE.md, DESIGN.md rule 7): icons with their words on hover, no helper sentences.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
+import { RECORD } from '../../lib/desk';
+import { useBeside, useDesk } from '../../lib/useDesk';
 import { useT } from '../../i18n';
-import { ErrorBanner } from '../../components/states';
+import { ErrorBanner, refusalText } from '../../components/states';
 import { IconButton } from '../../components/IconButton';
 import { ItemPicker, type PickerItem } from '../Documents/ItemPicker';
 import { milliToQtyInput, parseQtyToMilli } from './model';
@@ -48,17 +49,32 @@ export interface SetComponentsProps {
   onSaved: (components: SetComponentRow[]) => void;
 }
 
+const WORDS = { keys: { value_changed: 'item.set.changed' } };
+type Parts = readonly { itemId: string; quantityMilli: number }[];
+const listOf = (components: readonly SetComponentRow[]): Parts => components.map(({ itemId, quantityMilli }) => ({ itemId, quantityMilli }));
+const rowsOf = (list: Parts): DraftRow[] => list.map((c) => ({ itemId: c.itemId, quantity: milliToQtyInput(c.quantityMilli) }));
+
 export function SetComponents({ workspaceId, itemId, items, components, canManage, onSaved }: SetComponentsProps) {
   const t = useT();
-  const client = useClient();
-  const [rows, setRows] = useState<DraftRow[]>(() => components.map((c) => ({ itemId: c.itemId, quantity: milliToQtyInput(c.quantityMilli) })));
+  const beside = useBeside(useDesk('item', itemId, workspaceId));
+  const [rows, setRows] = useState<DraftRow[]>(() => rowsOf(listOf(components)));
   const [query, setQuery] = useState('');
   const [error, setError] = useState<Err | null>(null);
   const [saving, setSaving] = useState(false);
   const [carried, setCarried] = useState<{ predominant: string | null; thresholdPercent: number } | null>(null);
+  // Every reload of the page answers a new list. What somebody typed stays, on the list it began with (`from`): saved, that one
+  // must still stand, or the engine refuses it and the parts that stand now take its place.
+  const stored = JSON.stringify([itemId, listOf(components)]);
+  const [from, setFrom] = useState(() => ({ itemId, list: listOf(components) }));
+  const typed = JSON.stringify(rows) !== JSON.stringify(rowsOf(from.list));
+  const show = (list: Parts) => {
+    setFrom({ itemId, list });
+    setRows(rowsOf(list));
+  };
   useEffect(() => {
-    setRows(components.map((c) => ({ itemId: c.itemId, quantity: milliToQtyInput(c.quantityMilli) })));
-  }, [components]);
+    if (!typed || from.itemId !== itemId) show(listOf(components));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stored]);
 
   const nameOf = (id: string) => items.find((i) => i.id === id)?.name ?? id;
   const pickable = useMemo(
@@ -67,20 +83,33 @@ export function SetComponents({ workspaceId, itemId, items, components, canManag
   );
   const parsed = rows.map((r) => ({ itemId: r.itemId, quantityMilli: parseQtyToMilli(r.quantity) }));
   const valid = parsed.every((r) => r.quantityMilli !== null && r.quantityMilli > 0);
-  const dirty =
-    parsed.length !== components.length || parsed.some((r, i) => r.itemId !== components[i]?.itemId || r.quantityMilli !== components[i]?.quantityMilli);
+  const dirty = JSON.stringify(parsed) !== JSON.stringify(from.list);
+  const newest = useRef(components);
+  newest.current = components;
 
   async function save() {
     if (!valid) return;
     setSaving(true);
     setError(null);
     const list = parsed.map((r) => ({ itemId: r.itemId, quantityMilli: r.quantityMilli as number }));
-    const { body } = await client.call('item_components_set', { workspaceId, itemId, components: list });
+    let body: unknown = null;
+    const end = await beside({
+      name: t('item.group.set_components'),
+      why: (e) => refusalText(t, e, WORDS),
+      order: RECORD,
+      act: async ({ send }) => {
+        body = await send('item_components_set', { itemId, components: list, expected: from.list });
+        return isErr(body as Err) ? { refused: body as Err } : { done: null };
+      },
+    });
     setSaving(false);
-    if (isErr(body)) {
-      setError(body);
+    if ('refused' in end) {
+      setError(end.refused);
+      if (end.refused.error === 'value_changed') show(listOf(newest.current));
       return;
     }
+    // What was typed while it was saved stays, now on the saved list.
+    setFrom({ itemId, list });
     const check = (body as unknown as { check: { ok: boolean; basis?: { predominant: string | null; thresholdPercent: number } } | null }).check;
     setCarried(check !== null && check.ok && check.basis !== undefined ? { predominant: check.basis.predominant, thresholdPercent: check.basis.thresholdPercent } : null);
     onSaved(list);
@@ -88,7 +117,7 @@ export function SetComponents({ workspaceId, itemId, items, components, canManag
 
   return (
     <div className="item-set" data-testid="item-set">
-      {error !== null && <ErrorBanner error={error} />}
+      {error !== null && <ErrorBanner error={error} {...(error.error === 'value_changed' ? { message: refusalText(t, error, WORDS) } : {})} />}
       <ul className="item-set__rows">
         {rows.map((r, index) => (
           <li key={r.itemId} className="item-set__row">

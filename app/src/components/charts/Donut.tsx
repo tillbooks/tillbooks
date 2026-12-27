@@ -52,8 +52,11 @@ export function Donut({ parts, totalMinor, currency, summary, labels }: DonutPro
             <li key={p.key}>
               <span className={p.rest === true ? 'chart-swatch chart-step--rest' : `chart-swatch chart-step--${Math.min(i, 4)}`} aria-hidden="true" />
               <span className="chart-parts__label">{p.label}</span>
-              <span className="chart-parts__value t-money">{formatMoney(p.valueMinor, currency)}</span>
-              <span className="chart-parts__share t-num">{share(p.valueMinor, totalMinor)}</span>
+              {/* One unit: with no room beside the name both go under it, at the right. */}
+              <span className="chart-parts__figures">
+                <span className="chart-parts__value t-money">{formatMoney(p.valueMinor, currency)}</span>
+                <span className="chart-parts__share t-num">{share(p.valueMinor, totalMinor)}</span>
+              </span>
             </li>
           ))}
         </ul>

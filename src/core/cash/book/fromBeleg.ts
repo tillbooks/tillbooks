@@ -12,11 +12,37 @@
 import type { WorkspaceContext } from '../../context.js';
 import { ok, err } from '../../result.js';
 import type { Result } from '../../result.js';
+import { currencyCode, statedCurrency } from '../../banking/belegFigures.js';
 import { getSetting } from '../../settings/settings.js';
+import { statedRates, vatOnNet } from '../../banking/receiptVat.js';
 import { isRegisterRejection, resolveRegister } from '../registers.js';
 
 /** The input code a receipt's printed rate suggests (Ziffer 405, übriger Betriebsaufwand, the cash-book default). */
 const INPUT_CODE_FOR_RATE: Readonly<Record<string, string>> = { '8.1': 'VST-I', '2.6': 'VST-I26', '3.8': 'VST-I38' };
+
+/** The most Rappen the rates of a receipt may miss its total by (rounding per rate, and the total to 5 Rappen). */
+const BREAKDOWN_SLACK_MINOR = 5;
+
+/**
+ * kasse-2: a receipt that states several rates (`8.1:100.00;2.6:50`) as the parts of one cash entry, each its gross. The
+ * Rappen the rounding leaves go on the largest part. Null when it states one rate, no net, a rate without a code here, or
+ * nets that do not make up the total: then the person splits it.
+ */
+function partsOfReceipt(breakdown: unknown, totalMinor: number): { amountMinor: number; vatCode: string }[] | null {
+  const rates = statedRates(breakdown);
+  if (rates === null || rates.length < 2) return null;
+  const parts: { amountMinor: number; vatCode: string }[] = [];
+  for (const { rateBp, netMinor } of rates) {
+    const vatCode = rateBp === 0 ? 'none' : INPUT_CODE_FOR_RATE[String(rateBp / 100)];
+    if (netMinor === null || vatCode === undefined) return null;
+    if (netMinor > 0) parts.push({ amountMinor: netMinor + vatOnNet(netMinor, rateBp), vatCode });
+  }
+  const rest = totalMinor - parts.reduce((s, p) => s + p.amountMinor, 0);
+  if (parts.length < 2 || Math.abs(rest) > BREAKDOWN_SLACK_MINOR) return null;
+  const largest = parts.reduce((a, b) => (b.amountMinor > a.amountMinor ? b : a));
+  largest.amountMinor += rest;
+  return largest.amountMinor > 0 ? parts : null;
+}
 
 function parse(value: string): unknown {
   try {
@@ -53,9 +79,14 @@ export function cashEntryFromBeleg(ctx: WorkspaceContext, input: { fileId?: unkn
   else missing.push('date');
   if (typeof vendor === 'string' && vendor !== '') draft['party'] = vendor;
   else missing.push('party');
-  if (typeof rate === 'string' && INPUT_CODE_FOR_RATE[rate] !== undefined) draft['vatCode'] = INPUT_CODE_FOR_RATE[rate];
-  const currency = amount !== undefined && typeof amount.currency === 'string' ? amount.currency : null;
-  const warnings = currency !== null && currency !== reg.currency ? ['currency_differs_from_kasse'] : [];
+  const stated = statedRates(fields.get('vat_breakdown'));
+  const several = stated !== null && new Set(stated.map((r) => r.rateBp)).size > 1;
+  const parts = several && typeof draft['amountMinor'] === 'number' ? partsOfReceipt(fields.get('vat_breakdown'), draft['amountMinor']) : null;
+  if (parts !== null) draft['parts'] = parts;
+  else if (several) missing.push('parts');
+  else if (typeof rate === 'string' && INPUT_CODE_FOR_RATE[rate] !== undefined) draft['vatCode'] = INPUT_CODE_FOR_RATE[rate];
+  const currency = statedCurrency(amount?.currency, fields.get('currency'));
+  const warnings = currency !== undefined && currencyCode(currency) !== reg.currency ? ['currency_differs_from_kasse'] : [];
   missing.push('purpose');
   return ok({ captureId: capture.id, draft, missing, warnings });
 }

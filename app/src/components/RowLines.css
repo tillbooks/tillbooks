@@ -1,0 +1,188 @@
+/*
+ * The lines of an opened row (`RowLines`): what, detail, date, amount, act, on the columns of the list where it has
+ * them (`--row-lines`, measured from its head), else on a grid of their own. Fields and buttons are 36px, as everywhere.
+ */
+.row-lines {
+  /* The lines' own grid; on the columns of a list `RowLines` sets the measured tracks on this element. */
+  --row-lines: 0 minmax(4.5rem, 7rem) minmax(9rem, 1fr) minmax(8.5rem, 9.5rem) minmax(6.5rem, 8rem) var(--t-space-2) minmax(8rem, 12rem);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.row-line {
+  display: grid;
+  /* Before the first part, what, detail, date, amount, the gap to the act, the act. */
+  grid-template-columns: var(--row-lines);
+  align-items: center;
+  min-height: 44px;
+  line-height: 20px;
+}
+
+.row-line > * {
+  min-width: 0;
+}
+
+.row-line-what {
+  grid-column: 2;
+}
+
+.row-line-detail {
+  grid-column: 3;
+  padding-right: var(--t-space-2);
+  overflow-wrap: anywhere;
+}
+
+.row-line-date {
+  grid-column: 4;
+  padding-right: var(--t-space-2);
+}
+
+.row-line-amount {
+  grid-column: 5;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.row-line-act {
+  grid-column: 7;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.row-line-below {
+  grid-column: 3 / -1;
+  padding-bottom: var(--t-space-1);
+}
+
+.row-line--sum {
+  min-height: 36px;
+  font-weight: 600;
+}
+
+/* One height and one width for every act of the lines: the buttons stand under each other as one column. */
+.row-line .field,
+.row-line .select-trigger,
+.row-line .btn {
+  height: 36px;
+}
+
+.row-line-act > .btn,
+.row-line-act .oi-off {
+  min-width: min(9.5rem, 100%);
+  justify-content: center;
+}
+
+.row-line-detail > .select,
+.row-line-date > * {
+  width: 100%;
+}
+
+.row-line-detail > .select {
+  max-width: 18.75rem;
+}
+
+.row-line-amount > .field {
+  width: 100%;
+  text-align: right;
+}
+
+.row-line-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.row-line-ok > svg {
+  color: var(--t-success);
+}
+
+/* A phone: the line of the main act is name and field under each other, every other line is two lines. */
+.row-lines[data-phone] .row-line {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--t-space-2);
+  min-height: 52px;
+  padding-block: var(--t-space-1);
+}
+
+.row-lines[data-phone] .row-line-text {
+  display: grid;
+}
+
+/* The day stands under the words, not beside them. */
+.row-lines[data-phone] .row-line-text > .row-line-date {
+  grid-column: 1;
+  padding-right: 0;
+}
+
+.row-lines[data-phone] .row-line-date {
+  font-size: var(--t-font-sm);
+  line-height: 16px;
+  color: var(--t-text-dim);
+}
+
+.row-lines[data-phone] .row-line-end {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+
+.row-lines[data-phone] .row-line-end > .btn {
+  min-width: 0;
+}
+
+.row-lines[data-phone] .row-line--main {
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: var(--t-space-1) var(--t-space-2);
+}
+
+.row-lines[data-phone] .row-line--main > .row-line-what {
+  display: none;
+}
+
+.row-lines[data-phone] .row-line--main > .row-line-detail,
+.row-lines[data-phone] .row-line--main > .row-line-date,
+.row-lines[data-phone] .row-line--main > .row-line-amount,
+.row-lines[data-phone] .row-line--main > .row-line-act,
+.row-lines[data-phone] .row-line--main > .row-line-below {
+  grid-column: 1 / -1;
+  padding-right: 0;
+}
+
+.row-lines[data-phone] .row-line--main > .row-line-detail,
+.row-lines[data-phone] .row-line--main > .row-line-date,
+.row-lines[data-phone] .row-line--main > .row-line-amount {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+.row-lines[data-phone] .row-line--main > .row-line-act > .btn,
+.row-lines[data-phone] .row-line--main > .row-line-act .oi-off {
+  flex: 1 1 auto;
+}
+
+.row-lines[data-phone] .row-line-below {
+  grid-column: 1 / -1;
+}
+
+.row-line-below:empty {
+  display: none;
+}
+
+/* What remains is said in one line: its words take the room of the date, which it does not have. */
+.row-lines:not([data-phone]) .row-line--sum > .row-line-detail {
+  grid-column: 3 / 5;
+  white-space: nowrap;
+}
+
+.row-lines:not([data-phone]) .row-line--sum > .row-line-date {
+  display: none;
+}
+
+.row-lines[data-phone] .pay-lines-name,
+.row-lines[data-phone] .row-line--main > .row-line-amount {
+  text-align: left;
+}

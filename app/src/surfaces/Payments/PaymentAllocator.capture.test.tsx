@@ -18,7 +18,7 @@
  *     empty, no preview ran, and the confirm never enabled. The money side is now read from the
  *     payment and the `allocate_payment` payload is pinned.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { act, fireEvent, render, screen, within, waitFor, cleanup } from '@testing-library/react';
@@ -128,7 +128,7 @@ async function pickCounterparty(dialog: HTMLElement, name: string) {
 
 /** Every control a person can type into or choose with, as the audit counted them. */
 function inputsIn(dialog: HTMLElement): HTMLElement[] {
-  return [...dialog.querySelectorAll<HTMLElement>('input:not([type=hidden]), select, textarea, [role="combobox"]')];
+  return [...dialog.querySelectorAll<HTMLElement>('input:not([type=hidden], .date-field__native), select, textarea, [role="combobox"]')];
 }
 
 const CSS = readFileSync(join(process.cwd(), 'src/surfaces/Payments/Payments.css'), 'utf8');
@@ -384,6 +384,8 @@ describe('3. the exact match is pre-assigned visibly, and posts what a hand assi
     expect(target(cands, 50000, '')).toBeNull();
     // M1: the item of a DIFFERENT Gegenpartei than the chosen one.
     expect(target(cands, 50000, 'contact_1')).toBeNull();
+    // US-C00.H1: unless the engine says the chosen payer is the head office that pays for that customer.
+    expect(target([{ ...b, paidByHeadOffice: true }, other], 50000, 'contact_1')).toBe('doc_2');
     // No prefill at all: the Studio invents nothing, even where amount and customer agree.
     expect(target([{ ...b, prefillMinor: 0 }, other], 50000, 'contact_2')).toBeNull();
     // A part payment the engine prefilled (the item stays open): the person's call, not a default.
@@ -546,7 +548,7 @@ describe('5. stale answers and a workspace switch', () => {
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Zahlung buchen' }));
     const confirm = await screen.findByRole('alertdialog');
     // The Datum behind the dialog changes (as any input could), and its new plan answers at once.
-    fireEvent.change(within(dialog).getByLabelText('Datum'), { target: { value: '2026-07-01' } });
+    fireEvent.change(within(dialog).getByLabelText('Datum'), { target: { value: '01.07.2026' } });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });
@@ -556,7 +558,7 @@ describe('5. stale answers and a workspace switch', () => {
     expect(posts).toHaveLength(0);
     // Every value stayed, the new Datum included.
     expect(within(dialog).getByLabelText('Betrag')).toHaveValue('500');
-    expect(within(dialog).getByLabelText('Datum')).toHaveValue('2026-07-01');
+    expect(within(dialog).getByLabelText('Datum')).toHaveValue('01.07.2026');
   });
 
   it('drops a candidate answer a newer read overtook', async () => {
@@ -739,6 +741,8 @@ describe('6. allocation mode spends a parked Guthaben', () => {
     const asked = previews[previews.length - 1];
     expect(asked).toEqual({
       workspaceId: 'ws_test',
+      // US-A14.29: the parked payment itself, which is never its own duplicate.
+      paymentId: 'pay_1',
       direction: 'incoming',
       date: '2026-07-19',
       currency: 'CHF',
@@ -811,5 +815,324 @@ describe('the Konto picker reads the money-account rule (D243 R01 ka-use-pay-acc
     await userEvent.click(within(dialog).getByLabelText('Konto'));
     expect(await screen.findByRole('option', { name: '1020 Bankkonto' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: '1000 Kassenbestand' })).toBeInTheDocument();
+  });
+});
+
+describe('A payment half typed (D315 point 4)', () => {
+  it('is there again after the page was left; its rows are proposed again, never carried over', async () => {
+    const dialog = await settled();
+    await userEvent.type(within(dialog).getByLabelText('Betrag'), '25.00');
+    await userEvent.type(within(dialog).getByLabelText('Referenz'), 'Miete');
+    cleanup();
+    const again = await settled();
+    expect(within(again).getByLabelText('Betrag')).toHaveValue('25.00');
+    expect(within(again).getByLabelText('Referenz')).toHaveValue('Miete');
+    const kept = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '').filter((k) => k.startsWith('till-kept:')).map((k) => localStorage.getItem(k));
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).not.toContain('"rows"');
+  });
+
+  it('found again, it books on the account it was shown with, also when another one would be proposed by now', async () => {
+    const konto = (dialog: HTMLElement) => within(dialog).getByLabelText('Konto');
+    const moved: Canned = { ...HAPPY, list_bank_accounts: ok({ bankAccounts: [{ ...listBankAccounts.bankAccounts[0], ledgerAccountId: 'acc_1', ledgerAccountNumber: '1000' }] }) };
+    const dialog = await settled();
+    await waitFor(() => expect(konto(dialog)).toHaveTextContent('1020 Bankkonto'));
+    await userEvent.type(within(dialog).getByLabelText('Betrag'), '25.00');
+    cleanup();
+    const again = await settled('/payments/new', moved);
+    await waitFor(() => expect(konto(again)).toHaveTextContent('1020 Bankkonto'));
+    await userEvent.click(within(again).getByRole('button', { name: 'Eingaben verwerfen' }));
+    await waitFor(() => expect(konto(again)).toHaveTextContent('1000 Kassenbestand'));
+    // The next entry stands beside the new proposal, not beside the old one.
+    await userEvent.type(within(again).getByLabelText('Betrag'), '30.00');
+    expect(konto(again)).toHaveTextContent('1000 Kassenbestand');
+  });
+
+  it('typed before the accounts were read, it stands beside the account shown afterwards', async () => {
+    let arrive = (): void => undefined;
+    const slow: Canned = { ...HAPPY, list_bank_accounts: () => new Promise<RestResponse>((done) => { arrive = () => done(ok(listBankAccounts)); }) };
+    const dialog = await settled('/payments/new', slow);
+    await userEvent.type(within(dialog).getByLabelText('Betrag'), '25.00');
+    await act(async () => arrive());
+    await waitFor(() => expect(within(dialog).getByLabelText('Konto')).toHaveTextContent('1020 Bankkonto'));
+    cleanup();
+    const again = await settled('/payments/new', { ...HAPPY, list_bank_accounts: ok({ bankAccounts: [{ ...listBankAccounts.bankAccounts[0], ledgerAccountId: 'acc_1', ledgerAccountNumber: '1000' }] }) });
+    await waitFor(() => expect(within(again).getByLabelText('Konto')).toHaveTextContent('1020 Bankkonto'));
+  });
+
+  it('sent again after a lost answer and a change of page, it is the same payment, also with another amount, until it is called another one', async () => {
+    setConfirmPostSuppressed('ws_test', true);
+    const posts: Record<string, unknown>[] = [];
+    const lost: Canned = {
+      ...HAPPY,
+      record_payment: (input) => {
+        posts.push(input);
+        return { status: 0, body: { ok: false, error: 'transport_error' } };
+      },
+    };
+    const send = async (dialog: HTMLElement) => {
+      const before = posts.length;
+      const button = await within(dialog).findByRole('button', { name: 'Zahlung buchen' });
+      await waitFor(() => expect(button).toBeEnabled());
+      await userEvent.click(button);
+      await waitFor(() => expect(posts).toHaveLength(before + 1));
+    };
+    const dialog = await settled('/payments/new', lost);
+    await userEvent.type(within(dialog).getByLabelText('Betrag'), '500');
+    await send(dialog);
+    cleanup();
+    const again = await settled('/payments/new', lost);
+    expect(within(again).getByLabelText('Betrag')).toHaveValue('500');
+    // Enter on a form found again must not throw it away.
+    expect(within(again).getByRole('button', { name: 'Eingaben verwerfen' })).not.toHaveFocus();
+    await send(again);
+    expect(posts[1]).toEqual(posts[0]);
+    await userEvent.type(within(again).getByLabelText('Betrag'), '{Backspace}1');
+    await send(again);
+    expect(posts[2].idempotencyKey).toBe(posts[0].idempotencyKey);
+    await userEvent.click(within(again).getByRole('button', { name: 'Neuer Eintrag' }));
+    await send(again);
+    expect(posts[3].idempotencyKey).not.toBe(posts[0].idempotencyKey);
+  });
+
+  describe('a save without a clear answer', () => {
+    const [first] = suggestMatches.candidates;
+    const twin = { ...first, targetId: 'doc_9', number: 'R-2026-0009', dueDate: '2026-09-02' };
+    const posts: Record<string, unknown>[] = [];
+    let answer: RestResponse;
+    // The first save landed: its invoice is settled and gone, an equal one is still open.
+    const canned = (others: unknown[]): Canned => ({
+      ...HAPPY,
+      suggest_payment_matches: () => ok({ ...suggestMatches, candidates: posts.length === 0 ? [first, ...others] : others }),
+      record_payment: (input) => {
+        posts.push(input);
+        return answer;
+      },
+    });
+    const send = async (dialog: HTMLElement, times: number) => {
+      const button = await within(dialog).findByRole('button', { name: 'Zahlung buchen' });
+      await waitFor(() => expect(button).toBeEnabled());
+      await userEvent.click(button);
+      await waitFor(() => expect(posts).toHaveLength(times));
+      await new Promise((r) => setTimeout(r, 20));
+    };
+    const LOST: RestResponse = { status: 0, body: { ok: false, error: 'transport_error' } };
+    const PARTIAL: RestResponse = { status: 422, body: { ok: false, error: 'unexpected_error', partial: true } };
+    beforeEach(() => {
+      posts.length = 0;
+      setConfirmPostSuppressed('ws_test', true);
+    });
+
+    it.each([['lost', LOST], ['partly written', PARTIAL]])('%s, with an invoice assigned by hand: after a change of page it is still that payment, never the equal invoice', async (_name, given) => {
+      answer = given;
+      const one = await settled('/payments/new', canned([twin]));
+      await userEvent.type(within(one).getByLabelText('Betrag'), '500');
+      await pickCounterparty(one, 'Beispiel GmbH');
+      const link = await within(one).findByRole('link', { name: 'R-2026-0002' });
+      await userEvent.type(within(link.closest('tr') as HTMLElement).getByLabelText('Zuweisen'), '500');
+      await send(one, 1);
+      cleanup();
+      const two = await settled('/payments/new', canned([twin]));
+      await within(two).findByRole('link', { name: 'R-2026-0009' });
+      expect(within(two).getByText('Schon gespeichert?')).toBeInTheDocument();
+      expect(within(two).queryByText('zugewiesen')).toBeNull();
+      await send(two, 2);
+      expect(posts[1]).toEqual(posts[0]);
+      expect(JSON.stringify(posts[0].allocations)).toContain(first.targetId);
+      // Let go and taken back it is that payment still, its doubt and its invoice with it.
+      await userEvent.click(within(two).getByRole('button', { name: 'Eingaben verwerfen' }));
+      expect(within(two).getByLabelText('Betrag')).toHaveValue('');
+      await userEvent.click(within(two).getByRole('button', { name: 'Rückgängig' }));
+      expect(within(two).getByText('Schon gespeichert?')).toBeInTheDocument();
+      await send(two, 3);
+      expect(posts[2]).toEqual(posts[0]);
+      // Begun anew it is another payment, with nothing left of the first.
+      cleanup();
+      const three = await settled('/payments/new', canned([twin]));
+      await userEvent.click(within(three).getByRole('button', { name: 'Eingaben verwerfen' }));
+      await userEvent.type(within(three).getByLabelText('Betrag'), '20');
+      await send(three, 4);
+      expect(posts[3].idempotencyKey).not.toBe(posts[0].idempotencyKey);
+      expect(JSON.stringify(posts[3].allocations)).not.toContain(first.targetId);
+    });
+
+    it.each([false, true])('with the invoice TILL assigned: the same payment again (page left: %s)', async (left) => {
+      answer = LOST;
+      let dialog = await settled('/payments/new', canned([]));
+      await userEvent.type(within(dialog).getByLabelText('Betrag'), '500');
+      await pickCounterparty(dialog, 'Beispiel GmbH');
+      await within(dialog).findByText('zugewiesen');
+      await send(dialog, 1);
+      if (left) {
+        cleanup();
+        dialog = await settled('/payments/new', canned([]));
+      }
+      await send(dialog, 2);
+      expect(JSON.stringify(posts[0].allocations)).toContain(first.targetId);
+      expect(posts[1]).toEqual(posts[0]);
+    });
+
+    it('sent the other way than it was typed first, it stays on the account it was sent with, whatever is proposed later', async () => {
+      answer = LOST;
+      const bank = (over: Record<string, unknown>) => ok({ bankAccounts: [{ ...listBankAccounts.bankAccounts[0], ...over }] });
+      const out = async (dialog: HTMLElement) => {
+        await userEvent.click(within(dialog).getByLabelText('Richtung'));
+        await userEvent.click(await screen.findByRole('option', { name: 'Ausgehend' }));
+      };
+      const one = await settled('/payments/new', { ...canned([]), list_bank_accounts: bank({ receiveOnly: true }) });
+      await userEvent.type(within(one).getByLabelText('Betrag'), '25.00');
+      cleanup();
+      const two = await settled('/payments/new', { ...canned([]), list_bank_accounts: bank({ receiveOnly: false }) });
+      await out(two);
+      await send(two, 1);
+      expect(posts[0].bankAccountId).toBe('acc_2');
+      cleanup();
+      const three = await settled('/payments/new', { ...canned([]), list_bank_accounts: bank({ receiveOnly: false, ledgerAccountId: 'acc_1', ledgerAccountNumber: '1000' }) });
+      await waitFor(() => expect(within(three).getByLabelText('Konto')).toHaveTextContent('1020 Bankkonto'));
+      await send(three, 2);
+      expect(posts[1]).toEqual(posts[0]);
+    });
+
+    it('a link that names an account no longer offered: it stays on the account it was sent with', async () => {
+      const route = '/payments/new?amount=500&bankAccount=acc_gone';
+      const konto = (dialog: HTMLElement) => within(dialog).getByLabelText('Konto');
+      answer = LOST;
+      await send(await settled(route, canned([])), 1);
+      expect(posts[0].bankAccountId).toBe('acc_2');
+      cleanup();
+      const again = await settled(route, canned([]));
+      expect(konto(again)).toHaveTextContent('1020 Bankkonto');
+      await send(again, 2);
+      expect(posts[1]).toEqual(posts[0]);
+    });
+
+    it('refused as a whole, the account is a proposal again and not the person\'s choice', async () => {
+      answer = { status: 422, body: { ok: false, error: 'period_locked' } };
+      const dialog = await settled('/payments/new', canned([]));
+      await userEvent.type(within(dialog).getByLabelText('Betrag'), '25.00');
+      const chosen = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '').filter((k) => k.startsWith('till-kept:')).some((k) => (localStorage.getItem(k) ?? '').includes('"chosenAccountId":"acc_2"'));
+      await send(dialog, 1);
+      expect(chosen()).toBe(false);
+      answer = LOST;
+      await send(dialog, 2);
+      expect(chosen()).toBe(true);
+    });
+
+    it('TILL assigns nothing new to a payment in doubt, though a matching invoice has turned up since', async () => {
+      answer = LOST;
+      const none: Canned = { ...canned([]), suggest_payment_matches: ok({ ...suggestMatches, candidates: [] }) };
+      const one = await settled('/payments/new', none);
+      await userEvent.type(within(one).getByLabelText('Betrag'), '500');
+      await pickCounterparty(one, 'Beispiel GmbH');
+      await send(one, 1);
+      expect(JSON.stringify(posts[0].allocations)).not.toContain(first.targetId);
+      cleanup();
+      const two = await settled('/payments/new', { ...none, suggest_payment_matches: ok(suggestMatches) });
+      await within(two).findByRole('link', { name: first.number });
+      await send(two, 2);
+      expect(posts[1]).toEqual(posts[0]);
+    });
+
+    it('one an entry point filled in, sent again after the page was left: it says so, and it is the same payment', async () => {
+      answer = LOST;
+      const from = '/payments/new?amount=99.00&reference=Miete';
+      await send(await settled(from, canned([])), 1);
+      cleanup();
+      expect(within(await settled('/payments/new?amount=99.00&reference=Strom', canned([]))).queryByText('Schon gespeichert?')).toBeNull();
+      cleanup();
+      const two = await settled(from, canned([]));
+      expect(within(two).getByText('Schon gespeichert?')).toBeInTheDocument();
+      await send(two, 2);
+      expect(posts[1]).toEqual(posts[0]);
+    });
+
+    it('known to TILL with other details, it says so in words, and only until the person calls it another one', async () => {
+      answer = { status: 422, body: { ok: false, error: 'idempotency_key_conflict' } };
+      const dialog = await settled('/payments/new', canned([]));
+      await userEvent.type(within(dialog).getByLabelText('Betrag'), '500');
+      await send(dialog, 1);
+      expect(within(dialog).getByText(/schon einmal erhalten, mit anderen Angaben/)).toBeInTheDocument();
+      // The Escape that closes the hint does not ask to throw the payment away.
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Was jetzt?' }));
+      expect(screen.getByRole('dialog', { name: 'Schon gespeichert?' })).toBeInTheDocument();
+      await userEvent.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog', { name: 'Schon gespeichert?' })).toBeNull();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(within(dialog).queryByText(/konnte nicht gebucht werden/)).toBeNull();
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Neuer Eintrag' }));
+      expect(within(dialog).queryByText(/schon einmal erhalten/)).toBeNull();
+    });
+
+    it.each([false, true])('refused, TILL\'s own row follows the amount again, unless the person corrected it meanwhile (%s)', async (corrected) => {
+      let refuse: () => void = () => undefined;
+      const slow: Canned = { ...canned([]), suggest_payment_matches: ok(suggestMatches) };
+      const asked: Asked = [];
+      const transport = fakeTransport(slow, asked);
+      const client = new TillClient(async (action, input) => {
+        if (action !== 'record_payment') return transport(action, input);
+        posts.push(input as Record<string, unknown>);
+        await new Promise<void>((r) => { refuse = r; });
+        return { status: 422, body: { ok: false, error: 'period_locked', period: '2026-07' } };
+      });
+      render(
+        <MemoryRouter initialEntries={['/payments/new']}>
+          <I18nProvider><WorkspaceProvider initialId="ws_test"><TillClientProvider client={client}>
+            <Routes><Route path="/payments/*" element={<Payments />} /></Routes>
+          </TillClientProvider></WorkspaceProvider></I18nProvider>
+        </MemoryRouter>,
+      );
+      const dialog = await screen.findByRole('dialog', { name: 'Zahlung erfassen' });
+      await waitFor(() => expect(dialog.querySelector('[aria-busy="true"]')).toBeNull());
+      await userEvent.type(within(dialog).getByLabelText('Betrag'), '500');
+      await pickCounterparty(dialog, 'Beispiel GmbH');
+      await within(dialog).findByText('zugewiesen');
+      await userEvent.click(await within(dialog).findByRole('button', { name: 'Zahlung buchen' }));
+      await waitFor(() => expect(posts).toHaveLength(1));
+      const row = () => within(dialog).getByRole('link', { name: first.number }).closest('tr') as HTMLElement;
+      if (corrected) {
+        const field = within(row()).getByLabelText('Zuweisen');
+        await userEvent.clear(field);
+        await userEvent.type(field, '300');
+      }
+      await act(async () => {
+        refuse();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      if (corrected) expect(within(row()).getByLabelText('Zuweisen')).toHaveValue('300');
+      else expect(within(dialog).getByText('zugewiesen')).toBeInTheDocument();
+    });
+  });
+
+  it('sent again the next day, it is still the payment of the day it was typed on', async () => {
+    setConfirmPostSuppressed('ws_test', true);
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-31T10:00:00Z') });
+    try {
+      const posts: Record<string, unknown>[] = [];
+      const lost: Canned = { ...HAPPY, record_payment: (input) => { posts.push(input); return { status: 0, body: { ok: false, error: 'transport_error' } }; } };
+      const send = async (dialog: HTMLElement, times: number) => {
+        const button = await within(dialog).findByRole('button', { name: 'Zahlung buchen' });
+        await waitFor(() => expect(button).toBeEnabled());
+        await userEvent.click(button);
+        await waitFor(() => expect(posts).toHaveLength(times));
+      };
+      const dialog = await settled('/payments/new', lost);
+      await userEvent.type(within(dialog).getByLabelText('Betrag'), '500');
+      await send(dialog, 1);
+      cleanup();
+      vi.setSystemTime(new Date('2027-01-01T10:00:00Z'));
+      await send(await settled('/payments/new', lost), 2);
+      expect(posts[1].date).toBe('2026-12-31');
+      expect(posts[1]).toEqual(posts[0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never stands over what an entry point filled in', async () => {
+    const dialog = await settled();
+    await userEvent.type(within(dialog).getByLabelText('Betrag'), '25.00');
+    cleanup();
+    const from = await settled('/payments/new?amount=99.00');
+    expect(within(from).getByLabelText('Betrag')).toHaveValue('99.00');
   });
 });

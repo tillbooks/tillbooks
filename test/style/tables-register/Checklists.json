@@ -1,0 +1,23 @@
+{
+  "surfaces/Checklists/Checklists.tsx#Checklists:datatable:1": {
+    "what": "Checklisten",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "checklist_list answers every run; the state is a group and a column"
+  },
+  "surfaces/Checklists/RowBodies.tsx#PostingBody:table:1": {
+    "what": "the booking of one step",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one step"
+  },
+  "surfaces/Checklists/RowBodies.tsx#PreviewBody:table:1": {
+    "what": "the preview of one step",
+    "role": "preview",
+    "todo": "widths",
+    "loads": "all",
+    "why": "the engine's columns, whole or not at all"
+  }
+}

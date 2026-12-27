@@ -17,11 +17,19 @@
  * then custom-field-only, ties broken by `created_at` DESC then id. No numeric relevance figure is
  * computed, so none can be misread as one.
  *
+ * WHAT IS REMEMBERED OF A PAPER (24.12.2026): an offer, invoice, bill or order is also found by its customer, an amount, a day and
+ * the words of its lines (`papers.ts`), after the records whose own name was typed.
+ *
+ * ONE LETTER WRONG (24.12.2026): only when nothing holds what was typed, the same kinds are read again and a word of five letters or
+ * more may be one letter away. The answer then says `typos: true`. The person's `search.typo_tolerance` decides (one letter by
+ * default), `typos` in the call goes before it.
+ *
  * ONE ADAPTER FAILING NEVER FAILS THE SEARCH (P9): the kind is dropped and named in `failedKinds`,
  * so the GUI renders its honest partial-failure notice while every other group still answers.
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { prefsGetWhole } from '../customization/prefs.js';
 import { applySavedView } from '../customization/views.js';
 import { err, ok, type Result } from '../result.js';
 import {
@@ -33,8 +41,13 @@ import {
   type SearchableKindDef,
   type SearchableRecordKindDef,
 } from './registry.js';
-import { parseRecordQuery, recordMatches, type QueryToken } from './recordQuery.js';
-import { RECORD_READERS, RECORD_SCAN_LIMIT } from './records.js';
+import { parseRecordQuery, recordMatches, searchText } from './recordQuery.js';
+import { RECORD_SCAN_LIMIT, type RecordCandidate, type RecordReader } from './candidate.js';
+import { NAMED_RECORD_READERS, PAPER_READERS } from './papers.js';
+import { RECORD_READERS } from './records.js';
+import { foldText } from './matcher.js';
+import { textHolds } from './fold.js';
+import { foldedStart, holdsTyped } from './sqlFold.js';
 
 /** Below this the palette shows a hint and the verb refuses: one character matches everything. */
 export const SEARCH_MIN_QUERY_LENGTH = 2;
@@ -57,6 +70,8 @@ export interface SearchGlobalInput {
   /** A saved global search (G00, `entityKind:'global_search'`): its stored `{q, entityKinds}` merge
    *  UNDER the explicit fields, so a value named in the request always wins (US-G07.4). */
   savedViewId?: string;
+  /** Whether a word may be one letter wrong when nothing holds it as typed; absent: the person's `search.typo_tolerance`. */
+  typos?: 'one' | 'off';
 }
 
 export interface SearchResultRow {
@@ -77,21 +92,22 @@ interface Candidate extends SearchResultRow {
   createdAt: string;
 }
 
-/** Escape LIKE metacharacters so a literal `%`/`_` in the query stays literal. */
-function likePattern(q: string): string {
-  return `%${q.replace(/([\\%_])/g, '\\$1')}%`;
-}
-
 /** The rank of a FIELD match, judged against the title the person will see. */
 function fieldRank(title: string, q: string): number {
-  const t = title.toLowerCase();
-  const needle = q.toLowerCase();
+  const t = foldText(title);
+  const needle = foldText(q);
   if (t === needle) return 0;
   if (t.startsWith(needle)) return 1;
   return 2;
 }
 
-const CUSTOM_FIELD_RANK = 3;
+/** A paper found by its customer, an amount, a day or a line: after every record whose own words were typed. */
+const REMEMBERED_RANK = 3;
+const CUSTOM_FIELD_RANK = 4;
+
+/** The most hits one kind answers; a kind that has more is named in `truncatedKinds`, never cut without a word. */
+export const ADAPTER_LIMIT = 200;
+const FIELD_VALUE_LIMIT = 400;
 
 /**
  * One kind's adapter: a single tenant-scoped SELECT off the registry row's declared facts. D212 phase C:
@@ -101,53 +117,64 @@ const CUSTOM_FIELD_RANK = 3;
 function adapterRows(
   ctx: WorkspaceContext,
   def: SearchableKindDef,
-  patterns: readonly string[],
+  words: readonly string[],
+  q: string,
 ): { id: string; title: string | null; created_at: string }[] {
-  const one = `(${def.matchColumns.map((c) => `${c} LIKE ? ESCAPE '\\'`).join(' OR ')})`;
-  const match = patterns.map(() => one).join(' AND ');
+  const one = holdsTyped(def.matchColumns);
+  const match = words.map(() => one).join(' AND ');
   const extra = def.extraWhere === undefined ? '' : ` AND (${def.extraWhere})`;
   const sql =
     `SELECT id, ${def.titleSql} AS title, created_at ` +
     `FROM ${def.table} WHERE workspace_id = ? AND (${match})${extra} ` +
-    `ORDER BY created_at DESC, id LIMIT 200`;
-  const args = [ctx.workspaceId, ...patterns.flatMap((p) => def.matchColumns.map(() => p))];
+    // The best title first, so a cut never takes the record whose name was typed.
+    `ORDER BY till_fold(${def.titleSql}) = ? DESC, till_fold(${def.titleSql}) LIKE ? ESCAPE '\\' DESC, created_at DESC, id LIMIT ${ADAPTER_LIMIT + 1}`;
+  const args = [ctx.workspaceId, ...words.flatMap((w) => def.matchColumns.map(() => w)), foldText(q), foldedStart(q)];
   return ctx.store.db.prepare(sql).all(...args) as { id: string; title: string | null; created_at: string }[];
 }
 
-/** The words of a query for the named kinds' LIKE: split on white space, each one escaped. */
-function wordPatterns(q: string): string[] {
-  return q.split(/\s+/).filter((w) => w !== '').map(likePattern);
+/** A named kind's rows as records, its matched columns as their text: what the search for a wrong letter reads. */
+const columnReader =
+  (def: SearchableKindDef): RecordReader =>
+  (ctx) => {
+    const extra = def.extraWhere === undefined ? '' : ` AND (${def.extraWhere})`;
+    const rows = ctx.store.db
+      .prepare(
+        `SELECT id, ${def.titleSql} AS title, created_at, ${def.matchColumns.map((c, i) => `${c} AS c${i}`).join(', ')}
+           FROM ${def.table} WHERE workspace_id = ?${extra} ORDER BY created_at DESC, id LIMIT ?`,
+      )
+      .all(ctx.workspaceId, RECORD_SCAN_LIMIT) as ({ id: string; title: string | null; created_at: string } & Record<string, string | null>)[];
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title ?? '',
+      createdAt: r.created_at,
+      text: searchText(def.matchColumns.map((_, i) => r[`c${i}`])),
+      amounts: [],
+      dates: [],
+    }));
+  };
+
+/** One kind's record as a hit. */
+function toHit(def: { kind: string; route: string }, r: RecordCandidate, rank: number): Candidate {
+  return {
+    entityKind: def.kind,
+    entityId: r.id,
+    title: r.title,
+    matchedVia: 'field',
+    route: def.route,
+    rank,
+    createdAt: r.createdAt,
+    ...(r.snippet !== undefined ? { snippet: r.snippet } : {}),
+    ...(r.date !== undefined ? { date: r.date } : {}),
+    ...(r.amountMinor !== undefined ? { amountMinor: r.amountMinor } : {}),
+    ...(r.currency !== undefined ? { currency: r.currency } : {}),
+  };
 }
 
-/** D212 phase C: one record kind's hits, read and matched (`records.ts`, `recordQuery.ts`). */
-function recordHits(
-  ctx: WorkspaceContext,
-  def: SearchableRecordKindDef,
-  tokens: readonly QueryToken[],
-  q: string,
-): { hits: Candidate[]; truncated: boolean } {
-  const reader = RECORD_READERS[def.kind];
-  if (reader === undefined) throw new Error(`no reader for record kind ${def.kind}`);
-  const rows = reader(ctx);
-  const hits: Candidate[] = [];
-  for (const r of rows) {
-    if (!recordMatches(tokens, r)) continue;
-    const c: Candidate = {
-      entityKind: def.kind,
-      entityId: r.id,
-      title: r.title,
-      matchedVia: 'field',
-      route: def.route,
-      rank: fieldRank(r.title, q),
-      createdAt: r.createdAt,
-    };
-    if (r.snippet !== undefined) c.snippet = r.snippet;
-    if (r.date !== undefined) c.date = r.date;
-    if (r.amountMinor !== undefined) c.amountMinor = r.amountMinor;
-    if (r.currency !== undefined) c.currency = r.currency;
-    hits.push(c);
-  }
-  return { hits, truncated: rows.length >= RECORD_SCAN_LIMIT };
+/** The call's own word, else the person's preference; a seat without one (the agent) reads the default. */
+function forgivesTypos(ctx: WorkspaceContext, asked: SearchGlobalInput['typos']): boolean {
+  if (asked !== undefined) return asked === 'one';
+  const pref = prefsGetWhole(ctx, { key: 'search.typo_tolerance' });
+  return !(pref.ok && pref.pref.value === 'off');
 }
 
 /** Resolve a custom-field-only candidate's title through its kind's own base row (registry facts). */
@@ -231,6 +258,8 @@ export function searchGlobal(ctx: WorkspaceContext, input: SearchGlobalInput): R
     requestedRecords = records;
   }
 
+  if (input.typos !== undefined && input.typos !== 'one' && input.typos !== 'off') return err('invalid_input', { field: 'typos', known: ['one', 'off'] });
+
   const rawLimit = typeof input.limit === 'number' ? Math.floor(input.limit) : SEARCH_DEFAULT_LIMIT;
   if (rawLimit < 1) return err('invalid_limit', { limit: input.limit, max: SEARCH_MAX_LIMIT });
   const limit = Math.min(rawLimit, SEARCH_MAX_LIMIT);
@@ -247,26 +276,41 @@ export function searchGlobal(ctx: WorkspaceContext, input: SearchGlobalInput): R
   const readable = requested.filter((def) => ctx.capabilities.assert(def.readCapability).ok);
   const readableRecords = requestedRecords.filter((def) => ctx.capabilities.assert(def.readCapability).ok);
 
-  const pattern = likePattern(q);
-  const words = wordPatterns(q);
+  const words = q.split(/\s+/).filter((w) => w !== '');
   const byKey = new Map<string, Candidate>();
   const failedKinds: string[] = [];
   const truncatedKinds: string[] = [];
 
+  const tokens = parseRecordQuery(q);
+  /** A kind's records, read once per call. */
+  const read = new Map<string, RecordCandidate[]>();
+  const recordsOf = (kind: string, reader: RecordReader): RecordCandidate[] => {
+    const had = read.get(kind);
+    if (had !== undefined) return had;
+    const rows = reader(ctx);
+    read.set(kind, rows);
+    return rows;
+  };
+
   for (const def of readable) {
     try {
-      for (const row of adapterRows(ctx, def, words)) {
+      const rows = adapterRows(ctx, def, words, q);
+      for (const row of rows.slice(0, ADAPTER_LIMIT)) {
         const title = row.title ?? '';
-        byKey.set(`${def.kind}:${row.id}`, {
-          entityKind: def.kind,
-          entityId: row.id,
-          title,
-          matchedVia: 'field',
-          route: def.route,
-          rank: fieldRank(title, q),
-          createdAt: row.created_at,
-        });
+        byKey.set(`${def.kind}:${row.id}`, toHit(def, { id: row.id, title, createdAt: row.created_at, text: '', amounts: [], dates: [] }, fieldRank(title, q)));
       }
+      const paper = PAPER_READERS[def.kind];
+      if (paper === undefined) {
+        if (rows.length > ADAPTER_LIMIT) truncatedKinds.push(def.kind);
+        continue;
+      }
+      // A paper is also found by what a person remembers of it, and says its customer, day and amount either way.
+      const records = recordsOf(def.kind, paper);
+      for (const r of records) {
+        const own = byKey.get(`${def.kind}:${r.id}`);
+        if (own !== undefined || recordMatches(tokens, r)) byKey.set(`${def.kind}:${r.id}`, toHit(def, r, own?.rank ?? REMEMBERED_RANK));
+      }
+      if (records.length >= RECORD_SCAN_LIMIT) truncatedKinds.push(def.kind);
     } catch {
       // P9: one adapter failing must not fail the whole search. Named, never silent.
       failedKinds.push(def.kind);
@@ -275,48 +319,50 @@ export function searchGlobal(ctx: WorkspaceContext, input: SearchGlobalInput): R
 
   // D212 phase C: the record kinds, token-AND with amounts and dates read (`recordQuery.ts`). One reader
   // failing drops its kind and names it (P9), exactly like an adapter above.
-  const tokens = parseRecordQuery(q);
+  const readerOf = (kind: string): RecordReader => {
+    const reader = RECORD_READERS[kind];
+    if (reader === undefined) throw new Error(`no reader for record kind ${kind}`);
+    return reader;
+  };
   for (const def of readableRecords) {
     try {
-      const { hits, truncated } = recordHits(ctx, def, tokens, q);
-      for (const c of hits) byKey.set(`${def.kind}:${c.entityId}`, c);
-      if (truncated) truncatedKinds.push(def.kind);
+      const records = recordsOf(def.kind, readerOf(def.kind));
+      // A contract that only its customer or a day found comes after the customer.
+      const ownName = (r: RecordCandidate): boolean =>
+        NAMED_RECORD_READERS[def.kind] === undefined || (r.borrowed !== true && recordMatches(tokens, { text: searchText([r.title]), amounts: [], dates: [] }));
+      for (const r of records) if (recordMatches(tokens, r)) byKey.set(`${def.kind}:${r.id}`, toHit(def, r, ownName(r) ? fieldRank(r.title, q) : REMEMBERED_RANK));
+      if (records.length >= RECORD_SCAN_LIMIT) truncatedKinds.push(def.kind);
     } catch {
       failedKinds.push(def.kind);
     }
   }
 
   // The OP7 branch (US-G07.2): live custom-field values, joined to their LIVE defs (not draft, not
-  // archived), free-text types only. The SQL LIKE over the JSON-encoded value is a prefilter; the
+  // archived), free-text types only. The SQL search over the JSON-encoded value is a prefilter; the
   // decoded value is re-checked in JS so a match on JSON punctuation never surfaces.
   const readableKinds = new Set(readable.map((d) => d.kind));
   if (readableKinds.size > 0) {
     const placeholders = [...readableKinds].map(() => '?').join(', ');
-    const needle = q.toLowerCase();
     try {
-      const valueRows = ctx.store.db
-        .prepare(
-          `SELECT v.entity_kind, v.entity_id, v.value, d.key, d.label_i18n
-             FROM custom_field_value v
+      const matching = `FROM custom_field_value v
              JOIN custom_field_def d ON d.id = v.field_def_id
             WHERE v.workspace_id = ?
               AND d.workspace_id = ?
               AND d.archived = 0 AND d.draft = 0
               AND d.type IN (${SEARCHED_FIELD_TYPES.map(() => '?').join(', ')})
               AND v.entity_kind IN (${placeholders})
-              AND v.value LIKE ? ESCAPE '\\'
-            LIMIT 400`,
-        )
-        .all(
-          ctx.workspaceId,
-          ctx.workspaceId,
-          ...SEARCHED_FIELD_TYPES,
-          ...readableKinds,
-          pattern,
-        ) as { entity_kind: string; entity_id: string; value: string; key: string; label_i18n: string }[];
+              AND ${holdsTyped(['v.value'])}`;
+      const asked = [ctx.workspaceId, ctx.workspaceId, ...SEARCHED_FIELD_TYPES, ...readableKinds, q];
+      const valueRows = ctx.store.db
+        .prepare(`SELECT v.entity_kind, v.entity_id, v.value, d.key, d.label_i18n ${matching} LIMIT ${FIELD_VALUE_LIMIT + 1}`)
+        .all(...asked) as { entity_kind: string; entity_id: string; value: string; key: string; label_i18n: string }[];
 
-      for (const row of valueRows) {
-        const matched = decodedStrings(row.value).find((s) => s.toLowerCase().includes(needle));
+      if (valueRows.length > FIELD_VALUE_LIMIT) {
+        const kinds = ctx.store.db.prepare(`SELECT DISTINCT v.entity_kind AS kind ${matching}`).all(...asked) as { kind: string }[];
+        for (const { kind } of kinds) if (!truncatedKinds.includes(kind)) truncatedKinds.push(kind);
+      }
+      for (const row of valueRows.slice(0, FIELD_VALUE_LIMIT)) {
+        const matched = decodedStrings(row.value).find((s) => textHolds(s, q));
         if (matched === undefined) continue;
         const key = `${row.entity_kind}:${row.entity_id}`;
         const existing = byKey.get(key);
@@ -345,6 +391,26 @@ export function searchGlobal(ctx: WorkspaceContext, input: SearchGlobalInput): R
     } catch {
       failedKinds.push('custom_field');
     }
+  }
+
+  // Nothing holds what was typed: the same kinds, one letter wrong. A kind that failed above stays named and is not read again.
+  let typos = false;
+  if (byKey.size === 0 && tokens.some((t) => t.near !== null) && forgivesTypos(ctx, input.typos)) {
+    const again = [
+      ...readable.map((def) => ({ def, reader: PAPER_READERS[def.kind] ?? columnReader(def) })),
+      ...readableRecords.map((def) => ({ def, reader: RECORD_READERS[def.kind] })),
+    ];
+    for (const { def, reader } of again) {
+      if (reader === undefined || failedKinds.includes(def.kind)) continue;
+      try {
+        const records = recordsOf(def.kind, reader);
+        for (const r of records) if (recordMatches(tokens, r, true)) byKey.set(`${def.kind}:${r.id}`, toHit(def, r, REMEMBERED_RANK));
+        if (records.length >= RECORD_SCAN_LIMIT && !truncatedKinds.includes(def.kind)) truncatedKinds.push(def.kind);
+      } catch {
+        failedKinds.push(def.kind);
+      }
+    }
+    typos = byKey.size > 0;
   }
 
   const ranked = [...byKey.values()].sort((a, b) => {
@@ -378,5 +444,6 @@ export function searchGlobal(ctx: WorkspaceContext, input: SearchGlobalInput): R
     ...(hasMore ? { nextCursor: String(offset + limit) } : {}),
     failedKinds,
     truncatedKinds,
+    ...(typos ? { typos: true } : {}),
   });
 }

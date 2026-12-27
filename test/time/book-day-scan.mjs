@@ -53,7 +53,7 @@ const FIXED = [
   ['instant-cut', new RegExp(String.raw`\b${INSTANT}\b\s*\)*\s*(?:as string\s*\)*)?\s*${CUT}`)],
   ['instant-date', /new Date\(\s*[\w.]*(?:_at|At)\s*\)/, true],
   ['epoch-day', /Math\.floor\(\s*\w+\s*\/\s*(?:DAY_MS|MS_PER_DAY|86_?400_?000)\s*\)/],
-  ['sql-cut', /\bsubstr\(\s*[\w.]*_at\s*,\s*1\s*,\s*(?:4|7|10)\s*\)|(?<!new\s+)(?<![\w.])date\(\s*[\w.]*_at\s*[,)]|\bstrftime\(/i],
+  ['sql-cut', /\bsubstr\(\s*(?:\$\{\w+\})?[\w.]*_at\s*,\s*1\s*,\s*(?:4|7|10)\s*\)|(?<!new\s+)(?<![\w.])date\(\s*(?:\$\{\w+\})?[\w.]*_at\s*[,)]|\bstrftime\(/i],
 ];
 
 function walk(dir, out) {

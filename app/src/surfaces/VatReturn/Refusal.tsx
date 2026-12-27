@@ -15,7 +15,11 @@
 import { Link } from 'react-router-dom';
 
 import { useT } from '../../i18n';
-import { rateLabel, type Refusal } from './model';
+import { IconButton } from '../../components/IconButton';
+import { VOCABULARY } from '../../components/icons';
+import { WarnGlyph } from './glyphs';
+import { rateLabel, type EnteredBox, type Refusal } from './model';
+import { money, type Unit } from './money';
 
 /**
  * EVERY REFUSAL REPLACES THE TABLE, and the design expected two of them to sit above surviving
@@ -29,14 +33,56 @@ import { rateLabel, type Refusal } from './model';
  * is the same panel either way, deliberately: the operator is being told one thing, and which of two
  * reads discovered it is not a fact they can act on.
  */
-export function RefusalPanel({ refusal }: { refusal: Refusal }) {
+export function RefusalPanel({ refusal, currency, onRemoveEntered, alone = false }: { refusal: Refusal; currency: Unit; /** No period, so no head card above: the refusal takes its place. */ alone?: boolean; onRemoveEntered?: (entry: EnteredBox) => void }) {
   const t = useT();
+
+  // US-A07.17: the way out is the figure itself, not the settings.
+  if (refusal.kind === 'boxNotOnForm') {
+    return (
+      <div className="state-panel panel vr-refusal" role="note">
+        <h2 className="state-title">{t('vat.return.refusal.title.boxNotOnForm')}</h2>
+        <p className="state-body">{t('vat.return.box.notOnForm')}</p>
+        <ul className="vr-refusal-boxes">
+          {(refusal.entered ?? []).map((e) => (
+            <li key={e.id}>
+              <span className="vr-estv-code">{e.code}</span>
+              <span className="vr-entered-text" title={e.note}>{e.note}</span>
+              <span className="t-money">{money(e.amountMinor, currency)}</span>
+              {onRemoveEntered !== undefined && <IconButton icon="remove" small name={t('vat.return.box.remove')} context={e.note} onClick={() => onRemoveEntered(e)} />}
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
 
   if (refusal.kind === 'permissionDenied') {
     return (
       <div className="state-panel panel" role="note">
         <h2 className="state-title">{t('vat.return.refusal.deniedTitle')}</h2>
         <p className="state-body">{t('vat.return.refusal.denied')}</p>
+      </div>
+    );
+  }
+
+  // MWST is not set up: the head card itself says so, with the one act that helps (the page approved on 12.12.2026).
+  if (refusal.kind === 'needsConfig' && alone) {
+    return (
+      <div className="vr-card" role="note">
+        <div className="vr-card-head">
+          <h2 className="vr-head-period">{t('vat.return.title')}</h2>
+          <span className="vr-state">
+            <WarnGlyph className="vr-chip-glyph" />
+            {t('vat.return.refusal.title.needsConfig')}
+          </span>
+        </div>
+        <div className="vr-amount-row">
+          <p className="vr-head-method">{t('vat.return.needsConfigShort')}</p>
+          <Link className="btn vr-act vr-act--ink vr-act--own" to="/vat">
+            <VOCABULARY.settings.glyph size={16} />
+            {t('vat.return.needsConfigCta')}
+          </Link>
+        </div>
       </div>
     );
   }

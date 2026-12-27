@@ -54,6 +54,8 @@ export const BANK_VORSCHLAG_VERBS: readonly string[] = [
   'book_bank_line',
   'ignore_bank_line',
   'reopen_bank_line',
+  // A42 section 19: «Keine Auszahlung» for a line that could be a payout of a payment provider.
+  'answer_bank_line_payout',
   'set_bank_standard',
   'clear_bank_standard',
   // A20 statements and matching.
@@ -73,6 +75,15 @@ export const BANK_VORSCHLAG_VERBS: readonly string[] = [
   'pull_settlement',
   // A42: the Umsatz review's answer per event.
   'set_settlement_event_ignored',
+  // A43 §2a: what a second reading of a source is.
+  'state_settlement_reading',
+  'answer_settlement_rows',
+  // A43 §2b: whether a sale pays an invoice.
+  'answer_settlement_sale',
+  'state_settlement_numbers',
+  // A43 §2c: whether one source shows the payments of another.
+  'state_settlement_pair',
+  'book_settlement_sales',
   // A21, the QR Abgleich.
   'apply_qr_match',
   'override_qr_match',
@@ -81,8 +92,10 @@ export const BANK_VORSCHLAG_VERBS: readonly string[] = [
   // A14, Zahlungen.
   'record_payment',
   'allocate_payment',
+  'release_payment_allocation',
   'reverse_payment',
   'set_write_off_threshold',
+  'contacts_set_head_office',
   // A18 / A40, Kreditorenzahlungen.
   'create_payment_batch',
   'generate_pain001',
@@ -100,7 +113,10 @@ export const BANK_VORSCHLAG_VERBS: readonly string[] = [
   // A47: an Anzahlung moves money on a Bankkonto (and its set-off and refund close it there).
   'create_supplier_prepayment',
   'apply_supplier_prepayment',
+  'release_supplier_prepayment_application',
   'refund_supplier_prepayment',
+  'write_off_supplier_prepayment',
+  'release_supplier_prepayment_use',
   'void_supplier_prepayment',
   // A19 / A33 / A36, Bankkonten and the bank channel.
   'create_bank_account',
@@ -423,6 +439,7 @@ function vorschlagItem(ctx: WorkspaceContext, queueId: string, a: Record<string,
     // Critic N1: what is being approved, as the agent proposed it, and whether it changed since.
     ...(a.figures !== undefined ? { figures: a.figures as VorschlagFigures | null } : {}),
     ...(changed ? { changedSinceProposal: true } : {}),
+    ...(a.staleReason === 'no_pin' ? { staleReason: 'no_pin' as const } : {}),
     ...(stale ? { stale: true } : {}),
     // D178 M1: the batch reaches the decisions on a bank line only, and never a changed one.
     batchable: !changed && isBatchable(tool),

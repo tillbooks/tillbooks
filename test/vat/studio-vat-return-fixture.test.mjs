@@ -43,7 +43,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 import {
   ESTV_FORM_LINE_LABELS,
@@ -51,6 +51,9 @@ import {
   SALDO_PER_POSITION_LAST_DAY,
 } from '../../dist/core/vat/index.js';
 import { ACTIONS } from '../../dist/api/registry.js';
+import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
+import { fixedClock } from '../../dist/core/clock.js';
+import { sequenceIdGen } from '../../dist/core/ids.js';
 
 import {
   liveEffektivSoll,
@@ -140,6 +143,22 @@ test('A07 fixtures: no payload carries a currency, which is why the surface read
   }
 });
 
+test('A07 fixtures: the unit and the MWST number stand where the surface reads them, in the live company profile', () => {
+  const clock = fixedClock('2026-08-15T09:00:00.000Z');
+  const deps = { store: new SqliteStore({ clock }), clock, ids: sequenceIdGen(), actor: 'studio' };
+  const run = (name, input) => ACTIONS.find((a) => a.name === name).run(deps, input);
+  const { workspaceId } = run('create_workspace', { name: 'Muster AG', idempotencyKey: 'ws' });
+  const live = plain(run('get_company_profile', { workspaceId }));
+  const recorded = read('company-profile.fixture.json');
+  assert.equal(live.ok, true);
+  assert.deepEqual({ baseCurrency: live.profile.baseCurrency, mwstNo: live.profile.mwstNo }, recorded.profile);
+  assert.equal('baseCurrency' in live, false);
+  // No suite of the surface mocks it by hand: the kit's `companyProfile()` is the one shape.
+  const suites = readdirSync(DIR).filter((name) => name.endsWith('.test.tsx'));
+  assert.ok(suites.length > 5);
+  for (const name of suites) assert.doesNotMatch(readFileSync(new URL(name, DIR), 'utf8'), /ok: true, (baseCurrency|profile):/, name);
+});
+
 test('A07 fixtures: a period carries `filed` and no status word (design finding F13)', () => {
   assert.ok(PERIODS.periods.length > 0);
   for (const period of PERIODS.periods) {
@@ -148,10 +167,12 @@ test('A07 fixtures: a period carries `filed` and no status word (design finding 
     // The due-date facts (A07 §11.1, US-A07.7, D272): the statutory date, the date in force with an extension
     // (`filingDueDate`), the extension itself, the day interest runs from and the deadline state, all derived when
     // read. Dates and a deadline state, never the period's status word: the Studio still derives that.
+    // `recordId` and `fileCount` (US-A07.16): the period as a record a file can hang on, and how many do.
     assert.deepEqual(Object.keys(period).sort(), [
       'dueState',
       'extension',
-      'filed',
+      'fileCount',
+      'filed', 'filedOn',
       'filingDueDate',
       'interestFrom',
       'label',
@@ -159,6 +180,7 @@ test('A07 fixtures: a period carries `filed` and no status word (design finding 
       'months',
       'periodEnd',
       'periodStart',
+      'recordId',
       'statutoryDueDate',
     ]);
     assert.equal('status' in period, false, 'the engine now sends a status word: move the derivation out of the Studio');
@@ -326,7 +348,7 @@ test('A07 claims: the export verb EXISTS, so the primary-action slot is now clai
   for (const verb of ['vat_return', 'vat_periods', 'vat_mark_filed', 'vat_export_ech0217']) {
     assert.ok(names.includes(verb), `${verb} is gone: the surface reads it`);
   }
-  // A07's eCH-0217 machine file (the surface's primary-action slot) is one of two VAT-named export
+  // A07's eCH-0217 machine file (the surface's primary-action slot) is one of three VAT-named export
   // verbs now: A25 (Treuhänder review & export) added `export_vat`, the fiduciary filing extract of
   // the same figures, which is a DIFFERENT artifact for a different surface and gated on `export`
   // rather than being A07's. Both must exist; neither is the other. A07's slot still reads the
@@ -334,8 +356,8 @@ test('A07 claims: the export verb EXISTS, so the primary-action slot is now clai
   const exportVerbs = names.filter((n) => /export/.test(n) && /vat|mwst|ech/.test(n)).sort();
   assert.deepEqual(
     exportVerbs,
-    ['export_vat', 'vat_export_ech0217'],
-    "A07's eCH-0217 export plus A25 review & export's export_vat: two distinct VAT export verbs",
+    ['export_vat', 'vat_bookings_export', 'vat_export_ech0217'],
+    "A07's eCH-0217 file, the bookings behind it as a table (US-A07.14) and A25's export_vat: three distinct files",
   );
 });
 

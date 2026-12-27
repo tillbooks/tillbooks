@@ -36,7 +36,50 @@ const S3A_DIFFERENCE = ['quotes_create: input code on an item line is kept (no d
 // only; every line figure is the legacy one.
 const D235_INVOICED_DIFFERENCE = ['sales_order_invoice: order from that quote invoiced'];
 
+// R8-B1 as amended on 23.12.2026: `quotes_update` prices at the customer on the quote when the call names none. The
+// pre-S1 engine took the item's base price there (120.00 for a customer whose list says 90.00).
+const QUOTE_CONTACT_DIFFERENCE = ['quotes_update: contact with a price list, contact not patched, prices at the base'];
+
 const now = await runCorpus(new URL('../../dist/', import.meta.url).href);
+
+// A10 D311, D315: the read of one document answers more (its texts, the rows of its table, per line where the price
+// comes from and what it bills). Added keys only: each must hold the value of a document that uses none of it, and
+// with them gone the answer is the legacy one.
+const LINE_KEYS = ['priceOpen', 'priceOrigin', 'source'];
+function withoutDraftView(answer) {
+  if (answer === null || typeof answer !== 'object') return answer;
+  const r = structuredClone(answer);
+  // US-A10.31: every answer that carries a document names the version of its draft, null once it is issued.
+  if (r.document !== undefined && 'draftVersion' in r.document) {
+    assert.ok(r.document.status === 'draft' ? r.document.draftVersion >= 1 : r.document.draftVersion === null, String(r.document.draftVersion));
+    delete r.document.draftVersion;
+  }
+  // C02: an offer names the version it replaced, the one that replaced it, and what became of it.
+  if (r.document?.type === 'quote' && 'targets' in r) {
+    assert.equal(r.replaces === null, r.document.supersedesId === null, 'the version before, exactly where one is stored');
+    assert.equal(r.replacedBy, null);
+    assert.deepEqual(r.targets, []);
+    for (const key of ['replaces', 'replacedBy', 'targets']) delete r[key];
+  }
+  if (!Array.isArray(r.rows)) return r;
+  const { rows, parts, document: given, lines, ...rest } = structuredClone(r);
+  assert.deepEqual(rows, lines.map((l) => ({ line: l.id })));
+  assert.deepEqual(parts, []);
+  const quote = given.type === 'quote';
+  const document = { ...given };
+  for (const key of ['title', 'reference', ...(quote ? [] : ['intro', 'outro'])]) {
+    assert.equal(document[key], null, key);
+    delete document[key];
+  }
+  for (const l of lines) {
+    assert.equal(l.priceOpen, false);
+    assert.ok(['calculated', 'typed', 'source'].includes(l.priceOrigin), l.priceOrigin);
+    assert.equal(l.source, null);
+    for (const key of LINE_KEYS) delete l[key];
+  }
+  return { ...rest, document, lines };
+}
+for (const name of Object.keys(now)) now[name] = withoutDraftView(now[name]);
 
 test('the golden was recorded for every case of the corpus', () => {
   assert.deepEqual(Object.keys(golden.results).sort(), Object.keys(CASES).sort());
@@ -81,6 +124,12 @@ for (const name of Object.keys(CASES)) {
       );
       return;
     }
+    if (QUOTE_CONTACT_DIFFERENCE.includes(name)) {
+      assert.equal(before.lines[0].unitPriceMinor, 12000, 'before the repair the customer on the quote was ignored (the defect)');
+      const at90 = { ...before.document, subtotalMinor: 9000, totalMinor: 9000 };
+      assert.deepEqual(after, { ...before, document: at90, lines: [{ ...before.lines[0], unitPriceMinor: 9000, lineTotalMinor: 9000 }] });
+      return;
+    }
     assert.deepEqual(after, before);
   });
 }
@@ -89,5 +138,5 @@ test('the archived-item conversion and the price-list update are in the corpus w
   const sofq = golden.results['sales_order_from_quote: accepted quote whose item is archived before the conversion'];
   assert.equal(sofq.ok, true, 'a copy never re-checks the item');
   const update = golden.results['quotes_update: contact with a price list, contact not patched, prices at the base'];
-  assert.equal(update.lines[0].unitPriceMinor, 12000, 'the legacy quirk: no contact, the item base');
+  assert.equal(update.lines[0].unitPriceMinor, 12000, 'as recorded before S1: no contact, the item base (QUOTE_CONTACT_DIFFERENCE)');
 });

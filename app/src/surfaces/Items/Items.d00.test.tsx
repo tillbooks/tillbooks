@@ -28,7 +28,7 @@ import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { PrefsProvider } from '../../lib/prefs';
-import { seededPrefs, SHEET_VIEW } from './testPrefs';
+import { more, searchBox, seededPrefs, SHEET_VIEW } from './testPrefs';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -312,7 +312,27 @@ describe('D00 categories, the sidebar tree', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Mineralwasser' }));
     expect(rowNames(container)).toEqual([]);
-    expect(screen.getByText('Kein Artikel passt zur Suche.')).toBeInTheDocument();
+    expect(screen.getByText('Kein Artikel passt zu diesem Filter.')).toBeInTheDocument();
+  });
+
+  it('folds the categories into one line for the phone: it names the chosen one, opens them, and closes on a choice', async () => {
+    const { container } = renderItems();
+    await catalogReady(container);
+    const rail = screen.getByRole('navigation', { name: 'Kategorien' });
+    const fold = screen.getByRole('button', { name: 'Kategorien: Alle Artikel' });
+    expect(fold).toHaveAttribute('aria-expanded', 'false');
+    expect(fold).toHaveAttribute('aria-controls', rail.id);
+
+    await userEvent.click(fold);
+    expect(fold).toHaveAttribute('aria-expanded', 'true');
+    expect(rail.className).toContain('items-sidebar--open');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Getränke' }));
+    expect(rowNames(container)).toEqual(['Wasserflasche']);
+    expect(rail.className).not.toContain('items-sidebar--open');
+    expect(fold).toHaveAccessibleName('Kategorien: Getränke');
+    // The line that was clicked is gone from the phone's screen: the focus goes back to the fold, never to nothing.
+    expect(fold).toHaveFocus();
   });
 
   it('keeps an uncategorised A09-era row out of every category filter but in Alle Artikel', async () => {
@@ -533,15 +553,25 @@ describe('D00 variants, indented under their parent', () => {
     const { container } = renderItems();
     await catalogReady(container);
 
-    await userEvent.type(screen.getByPlaceholderText('Artikel suchen'), 'Wasser');
+    await userEvent.type(await searchBox(), 'Wasser');
     await waitFor(() => expect(rowNames(container)).toEqual(['Wasserflasche']));
+  });
+
+  it('shows a variant whose parent is not in the list as a line of its own, so the count never names a row nobody sees', async () => {
+    const { container } = renderItems({ ...HAPPY, list_items: ok({ items: [VARIANT_JUNIOR, ARCHIVED] }) });
+    await waitFor(() => expect(rowNames(container)).toHaveLength(2));
+    expect(rowNames(container)).toContain('Beratung Junior');
+    expect(container.querySelector('.item-name--variant')).toBeNull();
+    expect(container.querySelector('.surface-header')).toHaveTextContent(/2/);
+    // An archived row steps back whole: its price too.
+    expect(within(itemRow(container, 'Altprodukt')).getByText(/CHF|\d\.\d\d/).closest('.item-name--muted')).not.toBeNull();
   });
 
   it('keeps a matching parent WITH its variants, even though the variants do not match the query', async () => {
     const { container } = renderItems();
     await catalogReady(container);
 
-    await userEvent.type(screen.getByPlaceholderText('Artikel suchen'), 'Beratung');
+    await userEvent.type(await searchBox(), 'Beratung');
     await waitFor(() =>
       expect(rowNames(container)).toEqual(['Beratung', 'Beratung Junior', 'Beratung Senior']),
     );
@@ -553,7 +583,7 @@ describe('D00 variants, indented under their parent', () => {
     // for what was visibly on screen returned nothing, which is the worst answer a search box can give.
     const { container } = renderItems();
     await catalogReady(container);
-    const box = screen.getByPlaceholderText('Artikel suchen');
+    const box = await searchBox();
 
     await userEvent.type(box, 'Stunde');
     await waitFor(() =>
@@ -574,7 +604,7 @@ describe('D00 variants, indented under their parent', () => {
     const { container } = renderItems();
     await catalogReady(container);
 
-    await userEvent.type(screen.getByPlaceholderText('Artikel suchen'), 'A-100');
+    await userEvent.type(await searchBox(), 'A-100');
     await waitFor(() => expect(rowNames(container)).toContain('Beratung'));
     expect(rowNames(container)).not.toContain('Wasserflasche');
   });
@@ -626,8 +656,7 @@ describe('D00 variants, indented under their parent', () => {
   it('offers no variant action on an archived row, whose only ways out are restore and delete', async () => {
     const { container } = renderItems();
     await catalogReady(container);
-    await userEvent.click(screen.getByRole('button', { name: 'Filter hinzufügen' }));
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Archivierte anzeigen' }));
+    await more(/Archivierte anzeigen/, 'menuitemcheckbox');
     await waitFor(() => expect(rowNames(container)).toContain('Altprodukt'));
 
     const row = itemRow(container, 'Altprodukt');
@@ -645,8 +674,7 @@ describe('D00 variants, indented under their parent', () => {
     const unarchiveSpy = vi.fn<CannedHandler>(() => ok());
     const { container } = renderItems({ ...HAPPY, unarchive_item: unarchiveSpy });
     await catalogReady(container);
-    await userEvent.click(screen.getByRole('button', { name: 'Filter hinzufügen' }));
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Archivierte anzeigen' }));
+    await more(/Archivierte anzeigen/, 'menuitemcheckbox');
     await waitFor(() => expect(rowNames(container)).toContain('Altprodukt'));
 
     await rowAction(itemRow(container, 'Altprodukt'), 'Altprodukt', 'Wiederherstellen');
@@ -877,6 +905,18 @@ describe('D00 sku, the article number', () => {
     expect(document.getElementById(describedBy as string)?.textContent).toBe(
       'Diese Artikelnummer ist bereits vergeben.',
     );
+  });
+
+  it('says on the main unit field what holds it (main_unit_in_use)', async () => {
+    const refused = { status: 409, body: { ok: false, error: 'main_unit_in_use', itemId: 'i1', unit: 'piece', requested: 'm', heldBy: [{ kind: 'stock', count: 5 }, { kind: 'purchase_order', count: 1 }, { kind: 'item_unit', count: 2 }, { kind: 'supplier_price', count: 1 }, { kind: 'set_component', count: 3 }] } };
+    const { container } = renderItems({ ...HAPPY, create_item: refused });
+    await catalogReady(container);
+    await userEvent.click(screen.getByRole('button', { name: 'Neuer Artikel' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Bezeichnung'), 'Kabel');
+    await userEvent.type(within(dialog).getByLabelText('Verkaufspreis'), '10');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Speichern' }));
+    expect(await within(dialog).findByText(/An Lager: 5, Offene Bestellungen: 1, Weitere Einheiten: 2, Lieferantenpreise je Gebinde: 1, Bestandteil von Sets: 3\./)).toBeInTheDocument();
   });
 });
 

@@ -24,7 +24,8 @@
  *     hidden from assistive tech. They moved under Mehr in D178: four arrow and pencil glyphs on a
  *     hovered row left its title three letters, and D154 admits an icon alone only from the closed
  *     vocabulary, which has Mehr and no arrows.
- *   - RENAME (alias), favourites-only, also under Mehr. The canonical name survives as the tooltip.
+ *   - RENAME (alias), favourites-only, also under Mehr. The canonical name survives as the link's description (no
+ *     hover title: the menu is calm, owner 21.12.2026).
  *   - UNPIN, the one glyph button: under `icon_star` it sits exactly where the resting star is; also
  *     "Entfernen" under Mehr, which is the path while "Menü anpassen" is open (the star steps out there
  *     and Mehr stays visible, so a touch screen never depends on the drag).
@@ -48,7 +49,8 @@ import { useT } from '../i18n';
 import { OverflowMenu } from '../components/OverflowMenu';
 import { NavIcon } from './nav-icons';
 import { RailSectionHeader, RouteCount } from './NavTree';
-import { Tooltip, TooltipPortalContext } from '../components/Tooltip';
+import { LockMark } from './LockMark';
+import { Tooltip, TooltipOffContext, TooltipPortalContext } from '../components/Tooltip';
 import { useRail, type FavouriteHover, type FavouriteStyle, type ResolvedFavourite } from './nav-prefs';
 import { AgentBadge, AttentionBadge, SlotBoundary } from './chrome';
 
@@ -96,6 +98,7 @@ function FavouriteRow({
 }) {
   const t = useT();
   const canonical = t(fav.surface.labelKey);
+  const canonicalId = useId();
   const shown = fav.alias ?? canonical;
 
   const [editing, setEditing] = useState(false);
@@ -163,6 +166,7 @@ function FavouriteRow({
         </SlotBoundary>
       )}
       {fav.surface.path !== '/attention' && fav.surface.path !== '/agent' && <RouteCount path={fav.surface.path} />}
+      <LockMark navId={fav.navId} />
       {style === 'icon_star' && <NavIcon name="starFilled" size={16} className="rail-fav-star" />}
     </>
   );
@@ -199,8 +203,9 @@ function FavouriteRow({
           href={fav.surface.path}
           className="rail-fav-link rail-link"
           aria-current={active ? 'page' : undefined}
-          // The canonical name always survives as the tooltip, even when an alias is shown.
-          title={fav.alias !== undefined ? canonical : undefined}
+          // The canonical name survives an alias as the link's description, never as a hover title (the calm menu,
+          // owner 21.12.2026: no tooltips in the menu).
+          aria-describedby={fav.alias !== undefined ? canonicalId : undefined}
           // D261 calm: the whole row is the pointer handle; the sensor waits for a short hold, so a click stays a click.
           ref={calm && !showGrip ? setActivatorNodeRef : undefined}
           {...(calm && !showGrip ? listeners : {})}
@@ -219,6 +224,11 @@ function FavouriteRow({
             <NavIcon name={slotIcon} className={style === 'star_only' ? 'rail-icon rail-fav-slot-star' : 'rail-icon'} />
           )}
           <span className="rail-label">{shown}</span>
+          {fav.alias !== undefined && (
+            <span id={canonicalId} hidden>
+              {canonical}
+            </span>
+          )}
           {/* D261 calm: the marks hold a slot at least one control wide, the place Mehr takes on hover, so the label
               never shrinks under the pointer. */}
           {calm ? <span className="rail-fav-slot">{trailing}</span> : trailing}
@@ -383,6 +393,8 @@ export function FavouritesRail({ onNavigate }: { onNavigate?: () => void }) {
 /**
  * D222: the Favoriten as one row of icons, each page's name (or alias) and its count in the tooltip and the
  * accessible name. It starts where the rows' icons start, so the row lines up with the tree below.
+ * The one place in the menu that keeps a hover bubble (owner, 21.12.2026, the calm menu): these icons carry no
+ * visible words, so their names come back here under the rail's `TooltipOffContext`.
  */
 function FavouriteIcons({
   favourites,
@@ -397,6 +409,7 @@ function FavouriteIcons({
 }) {
   const t = useT();
   return (
+    <TooltipOffContext.Provider value={false}>
     <TooltipPortalContext.Provider value={true}>
       <ul className="rail-fav-icons" id={listId} aria-label={t('nav.favourites.label')}>
         {favourites.map((fav) => {
@@ -416,6 +429,7 @@ function FavouriteIcons({
                   }}
                 >
                   <NavIcon name={fav.surface.icon ?? 'overview'} className="rail-icon" />
+                  <LockMark navId={fav.navId} className="lock-mark--corner" />
                 </a>
               </Tooltip>
             </li>
@@ -423,5 +437,6 @@ function FavouriteIcons({
         })}
       </ul>
     </TooltipPortalContext.Provider>
+    </TooltipOffContext.Provider>
   );
 }

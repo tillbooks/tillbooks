@@ -10,8 +10,9 @@
  * WHY THE POPOVER IS PORTALED. A dropdown that renders in place is clipped by any `overflow` ancestor,
  * and two of the first consumers sit in one: the environment switcher lives in the rail
  * (`overflow: hidden`) and form selects live in scrolling drawers. So the listbox is portaled to
- * <body> and positioned against the trigger's viewport rect, flipping above when the trigger is near
- * the bottom edge (the rail-footer switcher is), and it repositions on scroll and resize.
+ * <body> and positioned against the trigger's viewport rect, and it repositions on scroll and resize. It opens BELOW:
+ * near the bottom edge the page first moves up by what the list is short of (`scrollForRoom`), then the list scrolls
+ * inside the room there is, and only where the page cannot give a few rows does it flip above (the rail-footer switcher).
  *
  * ACCESSIBILITY is the WAI-ARIA "select-only combobox" pattern: the trigger is `role="combobox"` with
  * `aria-haspopup="listbox"`, `aria-expanded` and `aria-activedescendant`; the popover is a
@@ -26,11 +27,14 @@
  * same control choosing several values: the listbox is `aria-multiselectable`, a click or Enter/Space ticks
  * or unticks the active option and the list stays open, and the closed trigger shows `displayLabel`.
  */
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { ChevronDownGlyph } from './icons';
-import { useKeepInView } from '../lib/useKeepInView';
+import { KeptGone } from './keptGone';
+import { scrollForRoom } from '../lib/scrollForRoom';
+import { onFontsLoaded, widestText } from '../lib/textWidth';
+import { KEEP_IN_VIEW_MARGIN, useKeepInView } from '../lib/useKeepInView';
 import { CheckGlyph } from './states/glyphs';
 
 export interface SelectOption {
@@ -39,6 +43,8 @@ export interface SelectOption {
   readonly disabled?: boolean;
   /** D215: a second, dim line under the label (a rule's match: "Hausbank, Geld raus"). */
   readonly hint?: string;
+  /** Drawn in the open list in place of the label (a value made of two parts); the label stays its name. */
+  readonly content?: React.ReactNode;
 }
 
 export interface SelectGroup {
@@ -84,6 +90,8 @@ export interface SelectProps {
    * so an open "wählen" never reads as preselected. Off by default: the first option is active, as before.
    */
   readonly noActiveWhileEmpty?: boolean;
+  /** The tick stands before the words, in a column of its own that is kept for every option (the lists of `ChoiceCell`). */
+  readonly tickBefore?: boolean;
   /** Internal: set by `MultiSelect`, never passed by a caller of `Select`. */
   readonly multiple?: { readonly values: readonly string[]; readonly onChange: (values: string[]) => void };
 }
@@ -94,6 +102,11 @@ export interface MultiSelectProps extends Omit<SelectProps, 'value' | 'onChange'
   /** Called with the new choice, in the order of `options`. */
   readonly onChange: (values: string[]) => void;
 }
+
+/** The tallest an open list gets, the air between it and its trigger, and the room below that is still a list. */
+const POP_MAX = 360;
+const POP_GAP = 4;
+const POP_USEFUL = 160;
 
 const NO_CHANGE = () => undefined;
 
@@ -135,6 +148,7 @@ export function Select({
   onOpenChange,
   fitLongest = false,
   noActiveWhileEmpty = false,
+  tickBefore = false,
 }: SelectProps) {
   const [open, setOpen] = useState(false);
   // D216 X2: the host's tooltip around the field closes while the list shows (it would cover the list).
@@ -162,46 +176,57 @@ export function Select({
   const selectable = useMemo(() => flat.filter((o) => o.disabled !== true), [flat]);
   const isChosen = (v: string) => (multiple !== undefined ? multiple.values.includes(v) : v === value);
   const selected = multiple !== undefined ? undefined : flat.find((o) => o.value === value);
+  const keptGone = useContext(KeptGone);
+  const gone = selected === undefined && multiple === undefined && value !== '' ? keptGone : null;
   const triggerLabel =
     multiple !== undefined
       ? (displayLabel ?? flat.filter((o) => isChosen(o.value)).map((o) => o.label).join(', ')) || (placeholder ?? '')
-      : ((selected !== undefined ? (displayLabel ?? selected.label) : undefined) ?? placeholder ?? '');
+      : ((selected !== undefined ? (displayLabel ?? selected.label) : undefined) ?? gone ?? placeholder ?? '');
   const optionId = (v: string) => `${baseId}-opt-${flat.findIndex((o) => o.value === v)}`;
 
-  // Position the portaled popover against the trigger, flipping above near the viewport bottom.
+  // Position the portaled popover below the trigger, above it only without useful room below (see the header).
   useLayoutEffect(() => {
     if (!open) {
       setPos(null);
       return undefined;
     }
+    const list = listRef.current;
+    // Its own height, unplaced and uncapped; 0 without layout (jsdom), where the tallest is assumed.
+    const natural = list === null || list.scrollHeight === 0 ? POP_MAX : list.scrollHeight + list.offsetHeight - list.clientHeight;
+    const wanted = Math.min(POP_MAX, natural);
+    const roomBelow = (r: DOMRect) => window.innerHeight - r.bottom - POP_GAP - KEEP_IN_VIEW_MARGIN;
     const compute = () => {
       const el = triggerRef.current;
       if (el === null) return;
       const r = el.getBoundingClientRect();
-      const gap = 4;
-      const below = window.innerHeight - r.bottom - 8;
-      const above = r.top - 8;
-      const placeBelow = below >= 200 || below >= above;
+      const below = roomBelow(r);
+      const above = r.top - POP_GAP - KEEP_IN_VIEW_MARGIN;
+      const placeBelow = below >= Math.min(wanted, POP_USEFUL) || below >= above;
       setPos({
         left: r.left,
         width: r.width,
-        maxHeight: Math.max(140, Math.min(360, placeBelow ? below : above)),
+        maxHeight: Math.max(140, Math.min(POP_MAX, placeBelow ? below : above)),
         anchor: placeBelow
-          ? { edge: 'top', px: r.bottom + gap }
-          : { edge: 'bottom', px: window.innerHeight - r.top + gap },
+          ? { edge: 'top', px: r.bottom + POP_GAP }
+          : { edge: 'bottom', px: window.innerHeight - r.top + POP_GAP },
       });
     };
+    const trigger = triggerRef.current;
+    const room = trigger === null ? wanted : roomBelow(trigger.getBoundingClientRect());
+    const giveBack = trigger !== null && room < wanted ? scrollForRoom(trigger, wanted - room, Math.min(wanted, POP_USEFUL) - room) : undefined;
     compute();
     window.addEventListener('scroll', compute, true);
     window.addEventListener('resize', compute);
     return () => {
+      giveBack?.();
       window.removeEventListener('scroll', compute, true);
       window.removeEventListener('resize', compute);
     };
   }, [open]);
 
   // Judge round 4 (E3, `fitLongest`): measure every option's label in the value's own type, once per option set; the
-  // value takes the widest as its minimum width. Without layout (jsdom) every width reads 0 and nothing is set.
+  // value takes the widest as its minimum width. The probes stay out of the page: one put into it restyles all of it
+  // (`lib/textWidth`). Without layout (jsdom) every width reads 0 and nothing is set.
   const valueRef = useRef<HTMLSpanElement>(null);
   const [fitWidth, setFitWidth] = useState<number | null>(null);
   const labelsKey = fitLongest && multiple === undefined ? flat.map((o) => o.label).join('\u0000') : '';
@@ -209,21 +234,15 @@ export function Select({
     const el = valueRef.current;
     if (labelsKey === '' || el === null) {
       setFitWidth(null);
-      return;
+      return undefined;
     }
-    const probe = document.createElement('span');
-    probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;left:-9999px;top:0;';
-    const cs = window.getComputedStyle(el);
-    probe.style.font = cs.font;
-    probe.style.letterSpacing = cs.letterSpacing;
-    el.parentElement?.appendChild(probe);
-    let widest = 0;
-    for (const label of labelsKey.split('\u0000')) {
-      probe.textContent = label;
-      widest = Math.max(widest, probe.getBoundingClientRect().width);
-    }
-    probe.remove();
-    setFitWidth(widest > 0 ? Math.ceil(widest) + 1 : null);
+    const measure = () => {
+      const widest = widestText(el, labelsKey.split('\u0000'));
+      setFitWidth(widest > 0 ? Math.ceil(widest) + 1 : null);
+    };
+    measure();
+    // Measured before a web font arrived: measured again with it.
+    return onFontsLoaded(measure);
   }, [labelsKey]);
 
   // Judge round 4 (all Selects): the open list is at least as wide as its longest option and never narrower than its
@@ -263,11 +282,13 @@ export function Select({
 
   // Keep the active option scrolled into view. `scrollIntoView` is guarded because jsdom (the test
   // DOM) does not implement it, and a raw call would throw.
+  // Once the list has its place, and with it its height: before that there is nothing to scroll.
+  const placed = pos !== null;
   useEffect(() => {
-    if (!open || activeValue === null || listRef.current === null) return;
+    if (!open || !placed || activeValue === null || listRef.current === null) return;
     const el = listRef.current.querySelector<HTMLElement>(`[data-value="${CSS.escape(activeValue)}"]`);
     el?.scrollIntoView?.({ block: 'nearest' });
-  }, [open, activeValue]);
+  }, [open, placed, activeValue]);
 
   const commit = useCallback(
     (v: string) => {
@@ -358,13 +379,16 @@ export function Select({
       role="option"
       aria-selected={isChosen(o.value)}
       aria-disabled={o.disabled === true || undefined}
+      aria-label={o.content !== undefined ? o.label : undefined}
       data-value={o.value}
       data-active={o.value === activeValue || undefined}
       className="select-option"
       onMouseEnter={() => o.disabled !== true && setActiveValue(o.value)}
       onClick={() => o.disabled !== true && commit(o.value)}
     >
-      {o.hint !== undefined && o.hint !== '' ? (
+      {o.content !== undefined ? (
+        o.content
+      ) : o.hint !== undefined && o.hint !== '' ? (
         <span className="select-option-text">
           <span className="select-option-label">{o.label}</span>
           <span className="select-option-hint">{o.hint}</span>
@@ -383,7 +407,7 @@ export function Select({
   // node itself so a select inside a drawer, a dialog or the feedback dialog always opens above them.
   const popStyle: React.CSSProperties =
     pos === null
-      ? { zIndex: 'var(--t-z-listbox)' }
+      ? { position: 'fixed', top: 0, left: 0, width: 'max-content', maxWidth: 'calc(100vw - 16px)', zIndex: 'var(--t-z-listbox)' }
       : {
           position: 'fixed',
           zIndex: 'var(--t-z-listbox)',
@@ -423,7 +447,7 @@ export function Select({
         )}
         <span
           ref={valueRef}
-          className={`select-value${selected === undefined && multiple === undefined ? ' select-value--placeholder' : ''}`}
+          className={`select-value${selected === undefined && multiple === undefined && gone === null ? ' select-value--placeholder' : ''}`}
           style={fitWidth !== null ? { minWidth: fitWidth } : undefined}
         >
           {triggerLabel}
@@ -437,7 +461,7 @@ export function Select({
             role="listbox"
             aria-label={ariaLabel}
             aria-multiselectable={multiple !== undefined || undefined}
-            className="select-pop panel"
+            className={tickBefore ? 'select-pop select-pop--tick-before panel' : 'select-pop panel'}
             ref={listRef}
             style={popStyle}
           >

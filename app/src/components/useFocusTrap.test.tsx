@@ -9,11 +9,13 @@
  *   - A key pressed inside ANOTHER modal is that modal's (the feedback dialog over a drawer).
  *   - `initialFocus` lands focus on a named element, and `firstInvalidOrField` picks the first invalid
  *     field, else the first field, else the container: never the close control.
+ *   - A control that is disabled or removed WHILE it holds focus never strands focus on <body>: the trap
+ *     takes it, and hands it back when the control can hold it again.
  */
 import { useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { AccountCombobox } from './AccountCombobox';
@@ -208,5 +210,91 @@ describe('useFocusTrap, initial focus (K-31)', () => {
   it('focusFirstInvalid reports false when no field is invalid, so the caller keeps its banner', () => {
     render(<Form />);
     expect(focusFirstInvalid(screen.getByRole('dialog'))).toBe(false);
+  });
+});
+
+describe('useFocusTrap, a focused control that goes away (a save in flight, a removed row)', () => {
+  /**
+   * Two rendering ticks. The browser (and jsdom, on its 60 Hz tick) moves focus off a control that can no
+   * longer hold it at the next RENDER, not at once, so a check in the same tick proves nothing.
+   */
+  const frames = () => act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+
+  function Form({ busy = false, row = true, label = 'Buchung erfassen' }: { busy?: boolean; row?: boolean; label?: string }) {
+    return (
+      <Trap onEscape={() => undefined} label={label}>
+        <input aria-label="Text" />
+        {row && <button type="button">Zeile entfernen</button>}
+        <button type="button" disabled={busy}>
+          Buchen
+        </button>
+      </Trap>
+    );
+  }
+
+  it('disabled while it holds focus: the dialog holds focus, and the control gets it back', async () => {
+    const { rerender } = render(<Form />);
+    const post = screen.getByRole('button', { name: 'Buchen' });
+    post.focus();
+
+    rerender(<Form busy />);
+    await frames();
+    expect(screen.getByRole('dialog')).toHaveFocus();
+
+    rerender(<Form />);
+    await frames();
+    expect(post).toHaveFocus();
+  });
+
+  it('does not take focus back from where the person moved it meanwhile', async () => {
+    const { rerender } = render(<Form />);
+    screen.getByRole('button', { name: 'Buchen' }).focus();
+    rerender(<Form busy />);
+    await frames();
+    const field = screen.getByRole('textbox', { name: 'Text' });
+    field.focus();
+
+    rerender(<Form />);
+    await frames();
+    expect(field).toHaveFocus();
+  });
+
+  it('removed while it holds focus: the dialog holds focus', async () => {
+    const { rerender } = render(<Form />);
+    screen.getByRole('button', { name: 'Zeile entfernen' }).focus();
+    rerender(<Form row={false} />);
+    await frames();
+    expect(screen.getByRole('dialog')).toHaveFocus();
+  });
+
+  it('leaves a control disabled inside a nested modal to that modal', async () => {
+    const nested = (busy: boolean) => (
+      <Trap onEscape={() => undefined} label="Aussen">
+        <input aria-label="Aussenfeld" />
+        <Form busy={busy} label="Innen" />
+      </Trap>
+    );
+    const { rerender } = render(nested(false));
+    const post = screen.getByRole('button', { name: 'Buchen' });
+    post.focus();
+    rerender(nested(true));
+    await frames();
+    expect(screen.getByRole('dialog', { name: 'Innen' })).toHaveFocus();
+    rerender(nested(false));
+    await frames();
+    expect(post).toHaveFocus();
+  });
+
+  it('leaves focus alone when a control that does not hold it is disabled, or the person blurred', async () => {
+    const { rerender } = render(<Form />);
+    const field = screen.getByRole('textbox', { name: 'Text' });
+    field.focus();
+    rerender(<Form busy />);
+    await frames();
+    expect(field).toHaveFocus();
+    act(() => field.blur());
+    rerender(<Form />);
+    await frames();
+    expect(document.body).toHaveFocus();
   });
 });

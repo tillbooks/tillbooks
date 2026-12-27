@@ -1,0 +1,9 @@
+{
+  "surfaces/Fx/Fx.tsx#Fx:datatable:1": {
+    "what": "Wechselkurse",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_exchange_rates answers every rate; on a phone no funnel (`filterable: false`): the four columns do not fit with them"
+  }
+}

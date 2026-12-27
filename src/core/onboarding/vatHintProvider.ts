@@ -22,10 +22,10 @@
 import type { WorkspaceContext } from '../context.js';
 import type { AttentionItem, QueueProvider } from '../attention/types.js';
 import { getSetting } from '../settings/settings.js';
-import { isVatRegisteredBook } from '../vat/generatedLineTax.js';
+import { isVatRegisteredFrom } from '../vat/generatedLineTax.js';
 import { turnoverSummary } from '../settlement/turnover.js';
 import { fiscalYearStartOf } from '../checklists/periods.js';
-import { baseCurrencyOf, MAX_RATE_AGE_DAYS } from '../fx/rates.js';
+import { baseCurrencyOf, maxRateAgeDays } from '../fx/rates.js';
 import { RATE_SCALE } from '../fx/rateMath.js';
 import { isGovernedSeat } from '../access/capability.js';
 import { fiscalYearStartFor } from '../accruals/taxProvision.js';
@@ -67,21 +67,23 @@ const HINT_CURRENCY = 'CHF';
 
 /**
  * The newest rate for CHF (priced in the book currency) that a person or an official feed recorded, within the
- * rate window of `date` (`MAX_RATE_AGE_DAYS`, or the month of a Monatsmittelkurs). An agent seat's rate is never
+ * rate window of `date` (`maxRateAgeDays`, or the month of a Monatsmittelkurs). An agent seat's rate is never
  * used: a tiny rate would silence the hint. A row with no recorder is of unknown provenance and is not used either.
  */
 function trustedRate(ctx: WorkspaceContext, base: string, date: string): { rateScaled: bigint; rate: string; asOf: string } | null {
+  const maxAge = maxRateAgeDays(ctx);
   const rows = ctx.store.db
     .prepare(
       `SELECT rate, rate_scaled, as_of, method, created_by FROM exchange_rate
         WHERE workspace_id = ? AND base_currency = ? AND quote_currency = ? AND as_of <= ?
-        ORDER BY as_of DESC, created_at DESC`,
+        ORDER BY as_of DESC, created_at DESC, rowid DESC`,
     )
     .all(ctx.workspaceId, HINT_CURRENCY, base, date) as { rate: string; rate_scaled: number | bigint; as_of: string; method: string | null; created_by: string | null }[];
   for (const r of rows) {
     const ageDays = Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${r.as_of}T00:00:00Z`)) / 86_400_000);
     const monthly = r.method === 'monthly_avg' && r.as_of.slice(0, 7) === date.slice(0, 7);
-    if (!monthly && ageDays > MAX_RATE_AGE_DAYS) break; // older rows are older still
+    if (r.method === 'monthly_avg' && !monthly) continue; // an average counts in its own month only
+    if (!monthly && ageDays > maxAge) break; // older rows are older still
     if (r.created_by === null || isGovernedSeat(ctx.store, r.created_by)) continue;
     const scaled = BigInt(r.rate_scaled);
     if (scaled <= 0n) continue;
@@ -160,7 +162,7 @@ export function effectiveThreshold(ctx: WorkspaceContext): number {
 export function vatHint(ctx: WorkspaceContext): VatHintStatus | null {
   const threshold = effectiveThreshold(ctx);
   if (threshold <= 0) return null;
-  if (isVatRegisteredBook(ctx)) return null;
+  if (isVatRegisteredFrom(ctx)) return null;
   if (getSetting<string>(ctx, VAT_QUESTION_KEY) === 'yes') return null;
   const today = bookToday(ctx);
   const period = getSetting<SetupVatHintPeriod>(ctx, SETUP_VAT_HINT_PERIOD_KEY) === 'rolling_12_months' ? 'rolling_12_months' : 'fiscal_year';
@@ -199,7 +201,7 @@ function hintItems(ctx: WorkspaceContext): AttentionItem[] {
         currency: hint.missingRate.currency,
         since: hint.from,
         urgency: 'open',
-        deepLink: { route: '/fx', params: { currency: HINT_CURRENCY } },
+        deepLink: { route: '/wechselkurse', params: { currency: HINT_CURRENCY } },
         reasonCode: 'vat_turnover_rate_missing',
       },
     ];

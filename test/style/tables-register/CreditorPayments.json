@@ -1,0 +1,51 @@
+{
+  "surfaces/CreditorPayments/CreditorPayments.tsx#CreditorPaymentsView:datatable:1": {
+    "what": "Zahlungslauf, open bills to tick",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_payable; money path: ticks through `pick`, a hidden row is never paid"
+  },
+  "surfaces/CreditorPayments/CreditorPayments.tsx#CreditorPaymentsView:datatable:2": {
+    "what": "Zahlungsläufe",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_payment_batches"
+  },
+  "surfaces/CreditorPayments/CreditorPayments.tsx#CreditorPaymentsView:rows:1": {
+    "what": "what holds back a payment run",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "notes on one run"
+  },
+  "surfaces/CreditorPayments/PaymentPlanning.tsx#PaymentPlanning:datatable:1": {
+    "what": "the proposed plan",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the draft takes the whole plan, a hidden row would mislead"
+  },
+  "surfaces/CreditorPayments/PaymentPlanning.tsx#PaymentPlanning:rows:1": {
+    "what": "expected money of the plan",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few typed lines"
+  },
+  "surfaces/CreditorPayments/RunSteps.tsx#AdviceStep:rows:1": {
+    "what": "the suppliers of a run to tell, each with its advice text",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few lines of one run"
+  },
+  "surfaces/CreditorPayments/SupplierPapers.tsx#SupplierPapers:rows:1": {
+    "what": "the papers one supplier owes, on its contact page",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few papers of one supplier, each with its state and its two acts; nothing to sort or filter"
+  }
+}

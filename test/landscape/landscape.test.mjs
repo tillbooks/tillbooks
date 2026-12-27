@@ -17,6 +17,7 @@ import {
   envCreate,
   envReset,
   envDelete,
+  envRename,
   readLandscape,
   readAuditChain,
   writeLandscape,
@@ -487,7 +488,7 @@ test('landscape: each mutation appends one verified, chained audit record', () =
 test('landscape: the env_* verbs declare their A24 gates (landscape.read / landscape.manage)', () => {
   // The wiring: reads gate on landscape.read, writes on landscape.manage (D-ENV-7), enforced at the
   // shared A24 boundary every verb goes through (assertActionCapability in registry.ts).
-  for (const w of ['env_switch', 'env_create', 'env_reset', 'env_delete']) {
+  for (const w of ['env_switch', 'env_create', 'env_rename', 'env_reset', 'env_delete']) {
     assert.deepEqual(requiredCapabilitiesFor(w, {}), ['landscape.manage'], `${w} must gate on landscape.manage`);
   }
   for (const r of ['env_list', 'env_status', 'env_current']) {
@@ -550,6 +551,68 @@ test('landscape: a confirmed write replays under the same idempotency key (host-
     // Exactly one env was created (the replay did not mint a second).
     const listed = getAction('env_list').run(deps, { workspaceId });
     assert.equal(listed.environments.filter((e) => e.name === 'dev1').length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- env_rename (be-env-rename) ------------------------------------------------------------------
+
+test('landscape: a renamed environment keeps its books, stays the source of its copies and the active one', () => {
+  const dir = tmp();
+  try {
+    const deps = makeDeps(dir);
+    envCreate(deps, { name: 'probe', policy: 'synthetic', seed: 'minimal', confirmed: true });
+    envCreate(deps, { name: 'tochter', policy: 'live', confirmed: true });
+    // A copy taken from it, as `env_copy` records one.
+    const seen = readLandscape(dir);
+    const environments = { ...seen.environments, tochter: { ...seen.environments.tochter, data_policy: 'copy', source_env: 'probe' } };
+    writeLandscape(dir, { version: 1, environments, active: 'probe' }, { at: deps.now(), actor: 'owner', action: 'env_copy', target: 'tochter', outcome: 'copied' }, seen.audit_head);
+    const before = readLandscape(dir).environments;
+
+    const plan = envRename(deps, { name: 'probe', newName: 'Schulung 2027' });
+    assert.deepEqual(plan.plan, { from: 'probe', to: 'Schulung 2027', active: true, copiesThatFollow: ['tochter'], dataRootStays: before.probe.db_path });
+    assert.deepEqual(readLandscape(dir).environments, before, 'a plan changes nothing');
+
+    const r = envRename(deps, { name: 'probe', newName: ' Schulung 2027 ', confirmed: true });
+    assert.deepEqual([r.ok, r.name, r.previousName, r.active], [true, 'Schulung 2027', 'probe', true]);
+    const after = readLandscape(dir);
+    assert.equal(after.active, 'Schulung 2027');
+    assert.deepEqual(after.environments['Schulung 2027'], { ...before.probe, name: 'Schulung 2027' }, 'only the name changed');
+    assert.equal(after.environments.probe, undefined);
+    assert.equal(after.environments.tochter.source_env, 'Schulung 2027');
+    assert.equal(readMarker(before.probe.db_path), 'base', 'the books stand where they stood');
+    const [last] = readAuditChain(dir).slice(-1);
+    assert.deepEqual([last.action, last.target, last.detail], ['env_rename', 'Schulung 2027', { previousName: 'probe' }]);
+    // The old folder is still in use: a new environment of the old name does not take it over.
+    assert.equal(envCreate(deps, { name: 'probe', policy: 'synthetic', seed: 'minimal', confirmed: true }).ok, false);
+    assert.equal(readMarker(before.probe.db_path), 'base');
+    // And back.
+    assert.equal(envRename(deps, { name: 'Schulung 2027', newName: 'probe', confirmed: true }).ok, true);
+    assert.deepEqual(readLandscape(dir).environments, before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('landscape: the three tiers keep their names, a taken or unusable name is refused, and nothing is written', () => {
+  const dir = tmp();
+  try {
+    const deps = makeDeps(dir);
+    envCreate(deps, { name: 'probe', policy: 'live', confirmed: true });
+    envCreate(deps, { name: 'zweite', policy: 'live', confirmed: true });
+    const chain = readAuditChain(dir).length;
+    const rename = (name, newName) => envRename(deps, { name, newName, confirmed: true });
+    for (const tier of ['main', 'test', 'develop']) {
+      assert.equal(rename(tier, 'anders').error, 'standard_tier');
+      assert.equal(rename('probe', tier).ok, false, tier);
+    }
+    assert.equal(rename('probe', 'zweite').ok, false);
+    assert.equal(rename('probe', 'probe').ok, false);
+    assert.equal(rename('nirgends', 'x').error, 'environment_not_found');
+    for (const bad of ['', '  ', 'a/b', 'a\\b', '.', '..', '__proto__', 7]) assert.deepEqual([rename('probe', bad).error, rename('probe', bad).field], ['invalid_input', 'newName'], String(bad));
+    assert.equal(rename('__proto__', 'x').error, 'environment_not_found');
+    assert.equal(readAuditChain(dir).length, chain);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

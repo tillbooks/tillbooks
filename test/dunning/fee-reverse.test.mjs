@@ -273,7 +273,7 @@ test('D204 dunning: the fee reverses with no reason; the mirror is new, the trai
   assert.notDeepEqual(after, before, 'the reversal wrote its mirror');
 });
 
-test('D169: dun AND post are required, and another tenant sees not_found', () => {
+test('D169: dun, post AND the right to cancel are required, and another tenant sees not_found', () => {
   const w = world();
   const r = issuedRun(w);
   const before = counts(w);
@@ -282,7 +282,7 @@ test('D169: dun AND post are required, and another tenant sees not_found', () =>
   assert.equal(foreign.error, 'not_found');
   assert.deepEqual(counts(w), before);
   const { CAPABILITY_FOR_ACTION } = getCaps();
-  assert.deepEqual(CAPABILITY_FOR_ACTION.dunning_fee_reverse, ['dun', 'post']);
+  assert.deepEqual(CAPABILITY_FOR_ACTION.dunning_fee_reverse, ['dun', 'post', 'cancel_bookings']);
 });
 
 import { CAPABILITY_FOR_ACTION as CAPS } from '../../dist/core/access/actionCapabilities.js';

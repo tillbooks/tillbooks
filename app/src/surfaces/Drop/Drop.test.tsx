@@ -159,11 +159,11 @@ describe('Drop page (N02)', () => {
     pick('r.jpg', 'image/jpeg', 'jpeg');
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog.textContent).toMatch(/Buchung|entry/);
-    expect(dialog.textContent).toMatch(/entry_9/);
+    expect(dialog.textContent).not.toMatch(/entry_9/);
     // D204: the confirmation alone books it a second time, no reason field.
     expect(calls.filter((c) => c.path.endsWith('/redeem'))).toHaveLength(1);
     expect(screen.queryByLabelText(/Notiz|Note/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Trotzdem buchen|Book anyway/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Trotzdem anhängen|Attach anyway/ }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     const second = calls.filter((c) => c.path.endsWith('/redeem'))[1];
     expect(second?.body).toMatchObject({ bookAgain: true, filename: 'r.jpg' });

@@ -152,8 +152,8 @@ export function locationCreate(ctx: WorkspaceContext, input: CreateLocationInput
     ctx.store.db
       .prepare(
         `INSERT INTO stock_location
-           (id, workspace_id, name, type, archived, created_at, warehouse_id, code, parent_id, location_type, path, depth, is_default_for_warehouse)
-         VALUES (?, ?, ?, NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, workspace_id, name, type, archived, created_at, warehouse_id, code, parent_id, location_type, path, depth, is_default_for_warehouse, description)
+         VALUES (?, ?, ?, NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -167,6 +167,7 @@ export function locationCreate(ctx: WorkspaceContext, input: CreateLocationInput
         path,
         depth,
         makeDefault ? 1 : 0,
+        typeof input.description === 'string' && input.description.trim() !== '' ? input.description.trim() : null,
       );
     return ok({ location: mapLocation(readLocation(ctx, id) as LocationRow) });
   };
@@ -358,8 +359,9 @@ export function locationList(ctx: WorkspaceContext, input: ListLocationsInput = 
     }
   }
   if (typeof input.search === 'string' && input.search.trim().length > 0) {
-    clauses.push('(lower(code) LIKE ? OR lower(name) LIKE ?)');
-    const like = `%${input.search.trim().toLowerCase()}%`;
+    // The same folding on both sides (`lower()` folds A to Z only): a name with an umlaut is found by its own letters.
+    clauses.push('(lower(code) LIKE lower(?) OR lower(name) LIKE lower(?))');
+    const like = `%${input.search.trim()}%`;
     params.push(like, like);
   }
   const rows = ctx.store.db
@@ -382,6 +384,7 @@ interface LocationNode {
   code: string | null;
   name: string;
   locationType: string | null;
+  description: string | null;
   depth: number;
   isDefaultForWarehouse: boolean;
   active: boolean;
@@ -407,6 +410,7 @@ export function locationTree(ctx: WorkspaceContext, input: { warehouseId?: strin
       code: r.code,
       name: r.name,
       locationType: r.location_type,
+      description: r.description,
       depth: r.depth,
       isDefaultForWarehouse: r.is_default_for_warehouse === 1,
       active: r.archived === 0,

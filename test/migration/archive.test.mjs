@@ -41,7 +41,7 @@ const HISTORY_CSV = [
 ].join('\n');
 
 /** Upload the export, plan it, map the accounts (10 -> 1000, 34 -> 3400), scope gl_history in. */
-function seedHistory(deps, workspaceId, seed, csv = HISTORY_CSV) {
+function seedHistory(deps, workspaceId, seed, csv = HISTORY_CSV, more = []) {
   const uploaded = must(
     call(deps, 'files_upload', {
       workspaceId,
@@ -72,6 +72,7 @@ function seedHistory(deps, workspaceId, seed, csv = HISTORY_CSV) {
         { source: '10', sourceName: 'Kasse (alt)', target: '1000' },
         { source: '34', sourceName: 'Ertrag (alt)', target: '3400' },
         // 9999 stays deliberately unmapped: history is evidence and imports anyway.
+        ...more,
       ],
       idempotencyKey: `${seed}-map`,
     }),
@@ -91,7 +92,7 @@ function seedHistory(deps, workspaceId, seed, csv = HISTORY_CSV) {
 }
 
 /** A workspace with BOTH worlds: live 2026 postings AND the 2012/2013 archive, same accounts. */
-function bothWorlds(seed) {
+function bothWorlds(seed, liveIncome = '3400', csv = HISTORY_CSV, more = []) {
   const deps = freshDeps();
   const { workspaceId, accId } = mintWorkspace(deps, `Both ${seed}`, `${seed}-ws`);
   must(
@@ -102,12 +103,12 @@ function bothWorlds(seed) {
       idempotencyKey: `${seed}-live-1`,
       lines: [
         { account: accId('1000'), debit: 111100 },
-        { account: accId('3400'), credit: 111100 },
+        { account: accId(liveIncome), credit: 111100 },
       ],
     }),
     'post_entry',
   );
-  const { planId, stepId, fileId } = seedHistory(deps, workspaceId, seed);
+  const { planId, stepId, fileId } = seedHistory(deps, workspaceId, seed, csv, more);
   const imported = must(
     call(deps, 'gl_archive_import', { workspaceId, planId, stepId, idempotencyKey: `${seed}-imp` }),
     'gl_archive_import',
@@ -466,6 +467,120 @@ test('G13: the Vorsystem comparative equals the archive-only sum and carries its
   );
   assert.equal(bilanz.comparative.status, 'ok');
   assert.equal(bilanz.compareTo, '2012-12-31');
+});
+
+// A08 §11, critic B2: the archive of 2012 holds 1000 = +125.00 and 3400 = -125.00. The live book has no line on 3400, so
+// the comparison's rows show only half of it. The totals must still be the prior system's own.
+test('A08: totals compare with the whole archive, and an account without a live line is named, never a 0', () => {
+  const { deps, workspaceId, accId } = bothWorlds('g13-only', '3000');
+  const old = { periodStart: '2012-01-01', periodEnd: '2012-12-31', source: 'archive' };
+  const window = { workspaceId, periodStart: '2026-01-01', periodEnd: '2026-12-31', compareTo: old };
+
+  const trial = must(call(deps, 'trial_balance', window), 'trial');
+  assert.ok(trial.rows.every((r) => r.account.id !== accId('3400')), 'the fixture has no live line on 3400');
+  assert.deepEqual(trial.comparative.unlisted, { accounts: ['3400'], amountMinor: -12500 });
+  assert.equal(trial.totals.compareClosingMinor, 0, 'the archive balances');
+  assert.equal(trial.totals.deltaMinor, trial.totals.closingMinor);
+  for (const group of trial.groups) {
+    const rows = trial.rows.filter((r) => group.accounts.includes(r.account.number) && r.compareClosingMinor !== undefined);
+    if (rows.length === 0) {
+      assert.equal('compareClosingMinor' in group, false, `group ${group.key}: no archive figure, no comparison`);
+      assert.equal('deltaMinor' in group, false);
+    } else {
+      assert.equal(group.compareClosingMinor, rows.reduce((sum, r) => sum + r.compareClosingMinor, 0));
+    }
+  }
+
+  const income = must(call(deps, 'income_statement', window), 'income');
+  assert.equal(income.comparative.reingewinnMinor, 12500, 'the prior system earned 125.00 in 2012');
+  assert.deepEqual(income.comparative.unlisted, { accounts: ['3400'], amountMinor: 12500 });
+  assert.equal(income.reingewinnDeltaMinor, income.reingewinnMinor - 12500);
+  for (const s of income.sections) assert.equal('subtotalDeltaMinor' in s, false, s.key);
+
+  const bilanz = must(call(deps, 'balance_sheet', { workspaceId, asOf: '2026-12-31', compareTo: { asOf: '2012-12-31', source: 'archive' } }), 'bilanz');
+  assert.equal('unlistedAktiven' in bilanz.comparative, false, 'every balance account of the archive has its line here');
+  assert.equal(bilanz.aktivenDeltaMinor, bilanz.aktivenMinor - 12500);
+  assert.equal(bilanz.passivenDeltaMinor, bilanz.passivenMinor - 12500);
+
+  // 2013 holds 77.00 on a source account nobody mapped: it belongs to no side, so no total states a difference.
+  const later = { ...window, compareTo: { ...old, periodStart: '2013-01-01', periodEnd: '2013-12-31' } };
+  const income13 = must(call(deps, 'income_statement', later), 'income 2013');
+  assert.equal(income13.comparative.unassignedLines, 1);
+  assert.equal('reingewinnDeltaMinor' in income13, false);
+  const trial13 = must(call(deps, 'trial_balance', later), 'trial 2013');
+  // 130.00 cash, -202.00 income, 77.00 unmapped: the fixture's B-4 is unbalanced by 5.00 on purpose.
+  assert.equal(trial13.totals.compareClosingMinor, 13000 - 20200 + 7700);
+});
+
+test('A08: the Fremdkapital of the archive counts what stands only there, without its equity', () => {
+  // 1'000.00 in: 300.00 owed to suppliers (a live line), 450.00 loan (archive only), 250.00 capital (archive only).
+  const csv = ['Datum,BelegNr,Konto,Soll,Haben,Buchungstext', '2012-03-05,D-1,10,100000,0,Start', '2012-03-05,D-1,20,0,30000,Start', '2012-03-05,D-1,24,0,45000,Start', '2012-03-05,D-1,28,0,25000,Start', ''].join('\n');
+  const more = [['20', '2000'], ['24', '2400'], ['28', '2800']].map(([source, target]) => ({ source, sourceName: `Alt ${source}`, target }));
+  const { deps, workspaceId, accId } = bothWorlds('g13-owed', '3400', csv, more);
+  must(call(deps, 'post_entry', { workspaceId, date: '2026-04-01', source: 'manual', idempotencyKey: 'g13-owed-2', lines: [{ account: accId('1000'), debit: 7000 }, { account: accId('2000'), credit: 7000 }] }), 'post_entry');
+  const bilanz = must(call(deps, 'balance_sheet', { workspaceId, asOf: '2026-12-31', compareTo: { asOf: '2012-12-31', source: 'archive' } }), 'bilanz');
+  assert.deepEqual(bilanz.comparative.unlistedPassiven, { accounts: ['2400', '2800'], amountMinor: 70000 });
+  assert.equal(bilanz.fremdkapitalMinor, 7000);
+  assert.equal(bilanz.compareFremdkapitalMinor, 30000, 'the accounts on both sides');
+  assert.equal(bilanz.comparative.fremdkapitalMinor, 75000, '300.00 + 450.00, never the capital');
+  assert.equal(bilanz.fremdkapitalDeltaMinor, -68000, '70.00 - 750.00');
+
+  // With a live line on the capital too it is a matched account, and still no debt.
+  must(call(deps, 'post_entry', { workspaceId, date: '2026-04-02', source: 'manual', idempotencyKey: 'g13-owed-3', lines: [{ account: accId('1000'), debit: 9000 }, { account: accId('2800'), credit: 9000 }] }), 'post_entry');
+  const both = must(call(deps, 'balance_sheet', { workspaceId, asOf: '2026-12-31', compareTo: { asOf: '2012-12-31', source: 'archive' } }), 'bilanz');
+  const equity = both.sections.find((s) => s.key === 'eigenkapital');
+  assert.equal(equity.compareSubtotalMinor, 25000);
+  assert.equal(both.compareFremdkapitalMinor, 30000);
+  assert.equal(both.compareFremdkapitalMinor + equity.compareSubtotalMinor, both.comparePassivenMinor);
+  assert.equal(both.comparative.fremdkapitalMinor, 75000);
+});
+
+test('A08 §13: a bank account the archive holds below zero stood among the debts then, with or without a live line', () => {
+  // Capital 250.00, a machine for 400.00 paid from the bank: 1020 at minus 150.00 on 31.12.2012.
+  const csv = ['Datum,BelegNr,Konto,Soll,Haben,Buchungstext', '2012-03-05,E-1,12,25000,0,Start', '2012-03-05,E-1,28,0,25000,Start', '2012-05-05,E-2,15,40000,0,Kauf', '2012-05-05,E-2,12,0,40000,Kauf', ''].join('\n');
+  const more = [['12', '1020'], ['28', '2800'], ['15', '1500']].map(([source, target]) => ({ source, sourceName: `Alt ${source}`, target }));
+  const { deps, workspaceId, accId } = bothWorlds('g13-over', '3400', csv, more);
+  const sheet = () => must(call(deps, 'balance_sheet', { workspaceId, asOf: '2026-12-31', compareTo: { asOf: '2012-12-31', source: 'archive' } }), 'bilanz');
+  // Nothing on 1020 here: it stands only there, on the side of the debts.
+  const only = sheet();
+  assert.deepEqual(only.comparative.unlistedAktiven, { accounts: ['1500'], amountMinor: 40000 });
+  assert.deepEqual(only.comparative.unlistedPassiven, { accounts: ['1020', '2800'], amountMinor: 40000 });
+  assert.equal(only.comparative.fremdkapitalMinor, 15000);
+
+  // Money on it now: a line on both sides, each with zero for the other date.
+  must(call(deps, 'post_entry', { workspaceId, date: '2026-04-02', source: 'manual', idempotencyKey: 'g13-over-2', lines: [{ account: accId('1020'), debit: 9000 }, { account: accId('2800'), credit: 9000 }] }), 'post_entry');
+  const both = sheet();
+  const line = (key) => both.sections.find((s) => s.key === key).lines.find((l) => l.key === '1020');
+  assert.deepEqual([line('umlaufvermoegen').balanceMinor, line('umlaufvermoegen').compareBalanceMinor], [9000, 0]);
+  assert.deepEqual([line('kurzfristiges_fremdkapital').balanceMinor, line('kurzfristiges_fremdkapital').compareBalanceMinor, line('kurzfristiges_fremdkapital').overdrawn], [0, 15000, true]);
+  assert.equal(both.compareFremdkapitalMinor, 15000);
+  assert.equal(both.comparative.aktivenMinor, 40000);
+  assert.equal(both.comparative.passivenMinor, 40000);
+});
+
+test('A08: an archive entry with both sides unmapped nets to zero and still leaves the totals without a difference', () => {
+  const csv = ['Datum,BelegNr,Konto,Soll,Haben,Buchungstext', '2012-03-05,C-1,10,10000,0,Bar', '2012-03-05,C-1,34,0,10000,Ertrag', '2012-06-05,C-2,8888,30000,0,Fremd', '2012-06-05,C-2,9999,0,30000,Fremd', ''].join('\n');
+  const { deps, workspaceId } = bothWorlds('g13-zero', '3400', csv);
+  const compareTo = { periodStart: '2012-01-01', periodEnd: '2012-12-31', source: 'archive' };
+  const income = must(call(deps, 'income_statement', { workspaceId, periodStart: '2026-01-01', periodEnd: '2026-12-31', compareTo }), 'income');
+  assert.equal(income.comparative.unassignedLines, 2);
+  assert.equal('unassignedNetMinor' in income.comparative, false, 'that net is to date, the count here is the window');
+  assert.equal('reingewinnDeltaMinor' in income, false);
+  const bilanz = must(call(deps, 'balance_sheet', { workspaceId, asOf: '2026-12-31', compareTo: { asOf: '2012-12-31', source: 'archive' } }), 'bilanz');
+  assert.equal(bilanz.comparative.unassignedLines, 2);
+  assert.equal('aktivenDeltaMinor' in bilanz, false);
+  assert.equal('passivenDeltaMinor' in bilanz, false);
+  assert.equal('fremdkapitalDeltaMinor' in bilanz, false);
+  assert.equal(bilanz.comparative.unassignedNetMinor, 0);
+  const equity = bilanz.sections.find((s) => s.key === 'eigenkapital');
+  assert.equal('subtotalDeltaMinor' in equity, false, 'its result is not known, so neither is its difference');
+  for (const line of equity.lines.filter((l) => l.account === null)) assert.equal('deltaMinor' in line, false, line.key);
+  const cash = bilanz.sections.find((s) => s.key === 'umlaufvermoegen');
+  assert.equal(cash.subtotalDeltaMinor, cash.subtotalMinor - cash.compareSubtotalMinor, 'a sum of the lines under it stays');
+  // The Erfolgsrechnung of a window before those lines is whole.
+  const spring = must(call(deps, 'income_statement', { workspaceId, periodStart: '2026-01-01', periodEnd: '2026-03-31', compareTo: { ...compareTo, periodEnd: '2012-03-31' } }), 'spring');
+  assert.equal('unassignedLines' in spring.comparative, false);
+  assert.equal(spring.reingewinnDeltaMinor, spring.reingewinnMinor - 10000);
 });
 
 test('G13: a partially covered compare window yields NO figures, never a partial sum', () => {

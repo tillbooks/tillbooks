@@ -1,0 +1,65 @@
+{
+  "payment": {
+    "id": "pay_1",
+    "direction": "outgoing",
+    "date": "2026-07-19",
+    "amountMinor": 5000,
+    "currency": "CHF",
+    "baseAmountMinor": 5000,
+    "bankAccount": {
+      "id": "acc_2",
+      "number": "1020",
+      "label": "Bankkonto"
+    },
+    "counterparty": {
+      "kind": "supplier",
+      "id": "contact_2",
+      "name": "Papier Muster AG"
+    },
+    "reference": null,
+    "status": "posted",
+    "source": "manual",
+    "journalEntryId": "entry_2",
+    "refundReason": null,
+    "reversalEntryId": null,
+    "reversedAt": null,
+    "bankLineId": null,
+    "allocatedMinor": 5000,
+    "onAccountMinor": 0,
+    "allocations": [
+      {
+        "id": "palloc_1",
+        "targetKind": "vendor_bill",
+        "targetId": "vbill_1",
+        "targetNumber": null,
+        "amountMinor": 5000,
+        "paymentAmountMinor": 5000,
+        "baseAmountMinor": 5000,
+        "skontoMinor": 0,
+        "skontoVatMinor": 0,
+        "writeoffMinor": 0,
+        "feeMinor": 0,
+        "taxBaseMinor": null,
+        "taxAmountMinor": null,
+        "recognizedAt": null,
+        "journalEntryId": "entry_2",
+        "recoveryMinor": 0,
+        "writeOffVat": null,
+        "writeOffReason": null,
+        "vatPieces": [],
+        "notReleasable": {
+          "why": "supplier",
+          "sentence": {
+            "en": "This payment settles a supplier bill. Reverse the whole payment instead.",
+            "de-CH": "Diese Zahlung begleicht eine Lieferantenrechnung. Storniere stattdessen die ganze Zahlung."
+          }
+        }
+      }
+    ],
+    "releasedAllocations": [],
+    "createdBy": "user_1",
+    "createdAt": "2026-07-19T00:00:00.000Z",
+    "duplicateReason": null
+  },
+  "ok": true
+}

@@ -226,7 +226,12 @@ export function decodeSwissQrBill(supplied: string): QrDecodeResult {
 
   // IG §4.1.4: "The carriage return after the final element is eliminated." A reader that appends one
   // changes nothing the payload says, so it is stripped and reported, never refused.
-  const withoutTrailing = text.replace(/(?:\r\n|\n|\r)+$/, '');
+  // Counted from the end, never matched with a pattern: a repeated "CR+LF or LF or CR" can read each
+  // pair in two ways, so a run of them that is not at the end took exponential time (a supplied text of
+  // 60 characters held the whole process for seconds).
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
+  const withoutTrailing = text.slice(0, end);
   if (withoutTrailing.length !== text.length) {
     warn('trailing_separator', 'payload', null, 'The payload ends with a line break; the guideline eliminates the one after the final element. It was ignored.');
     text = withoutTrailing;

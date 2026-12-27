@@ -26,18 +26,27 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { cancelRefused } from '../access/secondPerson.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { runTx, readPo, contactExists } from '../purchase/poShared.js';
+import { isCalendarDate } from '../instance/dates.js';
+import { itemNameOf, runTx, readPo, contactExists } from '../purchase/poShared.js';
 import type { PoLineRow } from '../purchase/poShared.js';
+import { purchaseFactorOf, stockQtyOf } from '../purchase/poW3.js';
 import { lineMoneyOf, lineValueForQty, MILLI, receiptLineValueFor } from '../purchase/poLineMath.js';
 import { inventoryMove } from '../inventory/movement.js';
-import { computeLineTax } from '../vat/applyVat.js';
 import { getSetting } from '../settings/settings.js';
 import { mergeIdentityRows, resolveContactRef } from '../sales/contact.js';
 import { supplierReturnAdjustReceived } from './receipt.js';
+import { SUPPLIER_RETURN_SOURCE_DOCUMENT_TYPE } from './receiptEnums.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { bookThisYear } from '../time/day.js';
+import { nextInSeries } from './yearSeries.js';
+import { bonusDraftNow, expectedTax, isResult, priceBonus, type BonusLine } from './bonusPrice.js';
+import { BONUS_STEP_BASES, agreementsOf, basisOf, bonusRequestOf, furtherSteps, readSteps, type BonusAgreementRow } from './supplierBonus.js';
+import { agreedNet, agreementRefusal, agreementView, declineStands, NOTHING_AGREED } from './supplierReturnAgreement.js';
+import type { AgreedLineColumns, AgreedLines, AgreementColumns, WithoutAgreementAsk } from './supplierReturnAgreement.js';
+import { moveStatus } from '../customization/process/statusDoor.js';
 
 const WRITE_CAP = 'manage_master_data';
 const READ_CAP = 'read_master_data';
@@ -48,12 +57,10 @@ export const SUPPLIER_RETURN_STATUSES = ['draft', 'sent', 'credited', 'closed', 
 export type SupplierReturnStatus = (typeof SUPPLIER_RETURN_STATUSES)[number];
 export const SUPPLIER_RETURN_KINDS = ['goods', 'bonus'] as const;
 export type SupplierReturnKind = (typeof SUPPLIER_RETURN_KINDS)[number];
-export const SUPPLIER_RETURN_EVENT_TYPES = ['created', 'updated', 'sent', 'cancelled', 'reversed', 'credit_linked', 'credited', 'closed', 'reopened'] as const;
+export const SUPPLIER_RETURN_EVENT_TYPES = ['created', 'updated', 'sent', 'cancelled', 'reversed', 'credit_linked', 'credited', 'closed', 'reopened', 'asked', 'agreed', 'declined', 'agreement_voided'] as const;
 export type SupplierReturnEventType = (typeof SUPPLIER_RETURN_EVENT_TYPES)[number];
 /** The statuses in which a return's goods are out: they count against the receipt line's quantity. */
 export const STANDING_RETURN_STATUSES: readonly SupplierReturnStatus[] = ['sent', 'credited', 'closed'];
-/** J02's `sourceDocumentType` on the movements a return writes. */
-export const SUPPLIER_RETURN_SOURCE_DOCUMENT_TYPE = 'supplier_return';
 
 // --- settings (registry area D02) ---------------------------------------------------------------------------------
 
@@ -73,7 +80,7 @@ export function returnReasons(ctx: WorkspaceContext): string[] {
 
 // --- rows ---------------------------------------------------------------------------------------------------------
 
-interface ReturnRow {
+export interface ReturnRow extends AgreementColumns {
   id: string;
   workspace_id: string;
   number: string;
@@ -107,7 +114,7 @@ interface ReturnRow {
   closed_by: string | null;
 }
 
-interface ReturnLineRow {
+export interface ReturnLineRow extends AgreedLineColumns {
   id: string;
   workspace_id: string;
   return_id: string;
@@ -165,12 +172,7 @@ interface GrLineRow {
   tax_code: string | null;
 }
 
-interface AgreementRow {
-  id: string;
-  supplier_contact_id: string;
-  year: number;
-  rate_bp: number;
-  threshold_rappen: number;
+interface AgreementRow extends BonusAgreementRow {
   note: string | null;
   created_at: string;
   created_by: string | null;
@@ -190,6 +192,8 @@ function mapReturn(r: ReturnRow): Record<string, unknown> {
     returnDate: r.return_date,
     reasonCode: r.reason_code,
     note: r.note,
+    agreement: agreementView(r),
+    agreementOverrideReason: r.agreement_override_reason ?? null,
     currency: r.currency,
     reopenMode: r.reopen_mode,
     creditMode: r.credit_mode,
@@ -213,14 +217,23 @@ function mapReturn(r: ReturnRow): Record<string, unknown> {
   };
 }
 
-function mapLine(l: ReturnLineRow): Record<string, unknown> {
+/** ek-line-unit: the unit a line's quantities count in (its order line's), null for the main unit. */
+function unitOfPoLine(ctx: WorkspaceContext, poLineId: string | null): { purchaseUnit: string | null; purchaseFactor: number | null } {
+  const line = poLineId === null ? undefined : (readPoLine(ctx, poLineId) as (PoLineRow & { purchase_unit?: string | null }) | undefined);
+  const factor = purchaseFactorOf(line);
+  return factor > 1 ? { purchaseUnit: line?.purchase_unit ?? null, purchaseFactor: factor } : { purchaseUnit: null, purchaseFactor: null };
+}
+
+function mapLine(ctx: WorkspaceContext, l: ReturnLineRow): Record<string, unknown> {
   return {
+    ...unitOfPoLine(ctx, l.po_line_id),
     id: l.id,
     lineNo: l.line_no,
     grLineId: l.gr_line_id,
     poLineId: l.po_line_id,
     itemId: l.item_id,
     description: l.description,
+    itemName: itemNameOf(ctx, l.item_id),
     qty: l.qty,
     unitCostRappen: l.unit_cost_rappen,
     taxCode: l.tax_code,
@@ -238,19 +251,21 @@ function mapLine(l: ReturnLineRow): Record<string, unknown> {
     reversalMovementId: l.reversal_movement_id,
     reversalTrailLineId: l.reversal_trail_line_id,
     reopenedQty: l.reopened_qty,
+    askedQty: l.asked_qty ?? null,
+    agreedUnitPriceMicro: l.agreed_unit_micro ?? null,
   };
 }
 
 // --- tenant-scoped reads ------------------------------------------------------------------------------------------
 
-function readReturn(ctx: WorkspaceContext, id: unknown): ReturnRow | undefined {
+export function readReturn(ctx: WorkspaceContext, id: unknown): ReturnRow | undefined {
   if (typeof id !== 'string' || id.length === 0) return undefined;
   return ctx.store.db.prepare('SELECT * FROM supplier_return WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, id) as
     | ReturnRow
     | undefined;
 }
 
-function readReturnLines(ctx: WorkspaceContext, returnId: string): ReturnLineRow[] {
+export function readReturnLines(ctx: WorkspaceContext, returnId: string): ReturnLineRow[] {
   return ctx.store.db
     .prepare('SELECT * FROM supplier_return_line WHERE workspace_id = ? AND return_id = ? ORDER BY line_no, id')
     .all(ctx.workspaceId, returnId) as ReturnLineRow[];
@@ -303,6 +318,49 @@ function returnedQtyOf(ctx: WorkspaceContext, grLineId: string, exceptReturnId: 
   return row.n;
 }
 
+/** The quantity and the expected credit (order currency) of the lines that came before one, and how many they are. */
+interface Running {
+  qty: number;
+  net: number;
+  lines: number;
+}
+
+const NOTHING_YET: Running = { qty: 0, net: 0, lines: 0 };
+
+/** The order-currency and CHF amounts the standing returns of an order line, or of a receipt line, already carry. A line at an
+ *  agreed price counts with what the ORDER's price gives: a price agreed for one return is no rounding the next one makes up. */
+function standingFigures(ctx: WorkspaceContext, column: 'gr_line_id' | 'po_line_id', id: string, exceptReturnId: string | null): Running & { base: number } {
+  return ctx.store.db
+    .prepare(
+      `SELECT COALESCE(SUM(l.qty), 0) AS qty, COALESCE(SUM(COALESCE(l.order_net_minor, l.expected_net_minor)), 0) AS net, COALESCE(SUM(l.base_net_rappen), 0) AS base,
+              COUNT(*) AS lines
+         FROM supplier_return_line l
+         JOIN supplier_return r ON r.id = l.return_id AND r.workspace_id = l.workspace_id
+        WHERE l.workspace_id = ? AND l.${column} = ? AND r.status IN ('sent', 'credited', 'closed') AND r.id IS NOT ?`,
+    )
+    .get(ctx.workspaceId, id, exceptReturnId) as Running & { base: number };
+}
+
+/**
+ * What a return of `qty` of a receipt line is worth: the value of everything returned so far INCLUDING this return, less
+ * what the standing returns took. So three single returns of 3 units for 10.00 take 3.33, 3.34 and 3.33, never 9.99, and
+ * the last one takes exactly what is left of the line. The CHF value runs over the receipt line's frozen value, the
+ * expected credit over the order line's amount. An order line's price can still be amended between two returns, so its
+ * running difference counts only while it is rounding (at most one Rappen per return line so far); else the return takes
+ * its own share of the amount as it stands now. Never negative (a reversed return can leave the running sum ahead).
+ */
+function returnFigures(ctx: WorkspaceContext, grLine: GrLineRow, poLine: PoLineRow, qty: number, exceptReturnId: string | null, before: Running = NOTHING_YET): { netMinor: number; baseNetRappen: number } {
+  const gr = standingFigures(ctx, 'gr_line_id', grLine.id, exceptReturnId);
+  const po = standingFigures(ctx, 'po_line_id', poLine.id, exceptReturnId);
+  const money = lineMoneyOf(poLine);
+  const share = lineValueForQty(money.lineTotalRappen, money.qtyMilli, qty * MILLI);
+  const running = lineValueForQty(money.lineTotalRappen, money.qtyMilli, (po.qty + before.qty + qty) * MILLI) - po.net - before.net;
+  return {
+    netMinor: Math.max(0, Math.abs(running - share) <= po.lines + before.lines ? running : share),
+    baseNetRappen: Math.max(0, receiptLineValueFor(grLine, gr.qty + qty) - gr.base),
+  };
+}
+
 // --- small helpers ------------------------------------------------------------------------------------------------
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -326,24 +384,6 @@ function checkReason(ctx: WorkspaceContext, code: unknown, field: string): Resul
 }
 
 /**
- * The VAT the expected credit carries: A06's own rate for the code at the supply date, rounded once on the line (P2).
- * Only an ordinary input-tax code (kind `input`) is reduced by a supplier credit: a Bezugsteuer code nets to zero on
- * both sides and an Einfuhrsteuer was assessed by the BAZG, not invoiced by the supplier, so neither carries a VAT
- * figure on the credit request.
- */
-function expectedTax(ctx: WorkspaceContext, netMinor: number, taxCode: string | null, supplyDate: string): Result | { tax: number } {
-  if (taxCode === null || taxCode === 'none' || netMinor === 0) return { tax: 0 };
-  const computed = computeLineTax(ctx, { amountMinor: netMinor, amountIsGross: false, taxCode, supplyDate });
-  if (!computed.ok) return computed;
-  const c = computed as unknown as { kind: string; taxMinor: number };
-  return { tax: c.kind === 'input' ? c.taxMinor : 0 };
-}
-
-function isResult(v: unknown): v is Result {
-  return typeof (v as { ok?: unknown }).ok === 'boolean';
-}
-
-/**
  * The next number of the gap-free series (ek-ret-doc): `RS-YYYY-NNNN` by year (default) or `RS-NNNN` running. The year
  * is the book year of the ACT's own instant `now` (critic r2 R2-2): never a second clock read, so the number year and
  * the row's `created_at` can never straddle midnight on 31.12.
@@ -362,11 +402,8 @@ function nextNumber(ctx: WorkspaceContext, now: string): string {
     return `RS-${String(last + 1).padStart(4, '0')}`;
   }
   const prefix = `RS-${bookThisYear(ctx, now)}-`;
-  const row = ctx.store.db
-    .prepare('SELECT number FROM supplier_return WHERE workspace_id = ? AND number LIKE ? ORDER BY number DESC LIMIT 1')
-    .get(ctx.workspaceId, `${prefix}%`) as { number: string } | undefined;
-  const last = row === undefined ? 0 : Number.parseInt(row.number.slice(prefix.length), 10);
-  return `${prefix}${String(last + 1).padStart(4, '0')}`;
+  // K0 fix-number-max: the numeric maximum of the sequence part, never the text order (GR-2026-9999 < GR-2026-10000).
+  return nextInSeries(ctx, 'supplier_return', prefix);
 }
 
 const AUDIT_ACTION: Record<SupplierReturnEventType, string> = {
@@ -379,10 +416,14 @@ const AUDIT_ACTION: Record<SupplierReturnEventType, string> = {
   credited: 'close',
   closed: 'close',
   reopened: 'reopen',
+  asked: 'submit',
+  agreed: 'approve',
+  declined: 'reject',
+  agreement_voided: 'update',
 };
 
 /** The event row and its audit row, stamped with the act's one instant `now` (critic r2 R2-2: one clock read per act). */
-function recordEvent(ctx: WorkspaceContext, returnId: string, eventType: SupplierReturnEventType, reason: string | null, now: string): void {
+export function recordEvent(ctx: WorkspaceContext, returnId: string, eventType: SupplierReturnEventType, reason: string | null, now: string): void {
   ctx.store.db
     .prepare(
       `INSERT INTO supplier_return_event (id, workspace_id, return_id, event_type, reason, actor, created_at)
@@ -408,15 +449,20 @@ interface PricedLine {
   netMinor: number;
   taxMinor: number;
   baseNetRappen: number;
+  askedQty: number | null;
+  agreedUnitMicro: number | null;
+  /** What the order's price gives, on a line with an agreed one. */
+  orderNetMinor: number | null;
 }
 
 /**
  * Validate the requested lines against the receipt and price them. The figures come from the receipt's own frozen
- * facts: the order line's amount pro rata of the returned quantity (order currency, rounded once), the receipt line's
+ * facts through `returnFigures`: the order line's amount pro rata of the returned quantity (order currency), the receipt line's
  * VAT code snapshot at the receipt's supply date (the Vorsteuer is corrected under the code it was deducted under, at
- * the rate of that supply), and the receipt line's CHF unit cost for the base.
+ * the rate of that supply), and the receipt line's frozen CHF value for the base. A price the supplier agreed (D353) is
+ * the credit we expect instead of the order's; the CHF base stays the cost the goods came in at.
  */
-function priceGoodsLines(ctx: WorkspaceContext, doc: GrDocRow, lines: unknown, headerReason: string | null, exceptReturnId: string | null): Result | PricedLine[] {
+function priceGoodsLines(ctx: WorkspaceContext, doc: GrDocRow, lines: unknown, headerReason: string | null, exceptReturnId: string | null, agreed: AgreedLines = NOTHING_AGREED, stored = false): Result | PricedLine[] {
   const grLines = readGrLines(ctx, doc.id);
   const byId = new Map(grLines.map((l) => [l.id, l]));
   const anyReturnable = grLines.some((l) => isReceived(l) && l.qty - returnedQtyOf(ctx, l.id, exceptReturnId) > 0);
@@ -424,6 +470,8 @@ function priceGoodsLines(ctx: WorkspaceContext, doc: GrDocRow, lines: unknown, h
   if (!Array.isArray(lines) || lines.length === 0) return err('invalid_input', { field: 'lines' });
   const seen = new Set<string>();
   const out: PricedLine[] = [];
+  // Two receipt lines of ONE order line in one return share that order line's amount.
+  const sofar = new Map<string, Running>();
   for (const raw of lines as LineInput[]) {
     const grLineId = typeof raw?.grLineId === 'string' ? raw.grLineId : '';
     const grLine = byId.get(grLineId);
@@ -438,12 +486,17 @@ function priceGoodsLines(ctx: WorkspaceContext, doc: GrDocRow, lines: unknown, h
     if (qty > returnable) {
       return err('return_exceeds_received', { grLineId: grLine.id, received: grLine.qty, alreadyReturned: returned, returnable, requested: qty });
     }
-    const reasonErr = checkReason(ctx, raw.reasonCode, 'lines.reasonCode');
+    // A reason the draft carries already stays, also when the list has changed since.
+    const reasonErr = stored ? undefined : checkReason(ctx, raw.reasonCode, 'lines.reasonCode');
     if (reasonErr !== undefined) return reasonErr;
     const poLine = readPoLine(ctx, grLine.po_line_id);
     if (poLine === undefined) return err('invalid_reference', { poLineId: grLine.po_line_id });
-    const money = lineMoneyOf(poLine);
-    const netMinor = lineValueForQty(money.lineTotalRappen, money.qtyMilli, qty * MILLI);
+    const before = sofar.get(poLine.id) ?? NOTHING_YET;
+    const figures = returnFigures(ctx, grLine, poLine, qty, exceptReturnId, before);
+    const said = agreed.get(grLine.id);
+    const netMinor = agreedNet(said?.unitMicro, qty) ?? figures.netMinor;
+    const { baseNetRappen } = figures;
+    sofar.set(poLine.id, { qty: before.qty + qty, net: before.net + figures.netMinor, lines: before.lines + 1 });
     const taxCode = grLine.tax_code ?? poLine.tax_code ?? null;
     const tax = expectedTax(ctx, netMinor, taxCode, doc.received_at);
     if (isResult(tax)) return tax;
@@ -454,8 +507,11 @@ function priceGoodsLines(ctx: WorkspaceContext, doc: GrDocRow, lines: unknown, h
       taxCode,
       netMinor,
       taxMinor: tax.tax,
-      // The receipt line's frozen CHF value pro rata (ek-ch-unit-precision), never qty x the whole-Rappen unit.
-      baseNetRappen: receiptLineValueFor(grLine, qty),
+      // The receipt line's frozen CHF value (ek-ch-unit-precision), never qty x the whole-Rappen unit.
+      baseNetRappen,
+      askedQty: said?.askedQty ?? null,
+      agreedUnitMicro: said?.unitMicro ?? null,
+      orderNetMinor: typeof said?.unitMicro === 'number' ? figures.netMinor : null,
     });
   }
   return out;
@@ -466,8 +522,8 @@ function insertGoodsLines(ctx: WorkspaceContext, returnId: string, priced: reado
     `INSERT INTO supplier_return_line
        (id, workspace_id, return_id, line_no, gr_line_id, po_line_id, item_id, description, qty, unit_cost_rappen, tax_code,
         location_id, lot_id, serial_id, reason_code, volume_base_rappen, expected_net_minor, expected_tax_minor,
-        expected_gross_minor, base_net_rappen)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+        expected_gross_minor, base_net_rappen, asked_qty, agreed_unit_micro, order_net_minor)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
   );
   priced.forEach((p, i) => {
     stmt.run(
@@ -490,8 +546,31 @@ function insertGoodsLines(ctx: WorkspaceContext, returnId: string, priced: reado
       p.taxMinor,
       p.netMinor + p.taxMinor,
       p.baseNetRappen,
+      p.askedQty,
+      p.agreedUnitMicro,
+      p.orderNetMinor,
     );
   });
+}
+
+/** Replace a DRAFT's lines and its totals (`given`: a person wrote them, else they are the draft's own); the refusal, or null. Nothing was issued yet, so no history is rewritten. */
+export function rewriteGoodsLines(ctx: WorkspaceContext, r: ReturnRow, lines: unknown, agreed: AgreedLines, now: string, given?: { headerReason: string | null }): Result | null {
+  const doc = readGrDoc(ctx, r.gr_id);
+  if (doc === undefined) return err('not_found', { grId: r.gr_id });
+  const priced = priceGoodsLines(ctx, doc, lines, given === undefined ? r.reason_code : given.headerReason, r.id, agreed, given === undefined);
+  if (isResult(priced)) return priced;
+  ctx.store.db.prepare('DELETE FROM supplier_return_line WHERE workspace_id = ? AND return_id = ?').run(ctx.workspaceId, r.id);
+  insertGoodsLines(ctx, r.id, priced);
+  refreshTotals(ctx, r.id, now);
+  return null;
+}
+
+/** What was agreed, while `lines` still ask for exactly that: the same receipt lines in the same quantities. */
+function stillAgreed(stored: readonly ReturnLineRow[], lines: unknown): AgreedLines | null {
+  if (!Array.isArray(lines) || lines.length !== stored.length) return null;
+  const asked = new Map((lines as LineInput[]).map((l) => [l?.grLineId, l?.qty]));
+  if (!stored.every((l) => asked.get(l.gr_line_id) === l.qty)) return null;
+  return new Map(stored.map((l) => [l.gr_line_id as string, { askedQty: l.asked_qty ?? null, unitMicro: l.agreed_unit_micro ?? null }]));
 }
 
 /** Re-sum the header's expected figures from the STORED lines (the totals are sums, never a second rounding). */
@@ -514,48 +593,50 @@ function refreshTotals(ctx: WorkspaceContext, returnId: string, now: string): vo
 
 // --- the bonus lines (ek-ret-bonus) -------------------------------------------------------------------------------
 
-interface BonusLine {
-  taxCode: string | null;
-  volume: number;
-  netMinor: number;
-  taxMinor: number;
-}
-
-/** Round a non-negative fraction half away from zero, in integers. */
-function roundDiv(n: number, d: number): number {
-  return Number((BigInt(n) * 2n + BigInt(d)) / (BigInt(d) * 2n));
+function insertBonusLines(ctx: WorkspaceContext, returnId: string, priced: readonly BonusLine[]): void {
+  const stmt = ctx.store.db.prepare(
+    `INSERT INTO supplier_return_line
+       (id, workspace_id, return_id, line_no, qty, tax_code, reason_code, volume_base_rappen, expected_net_minor,
+        expected_tax_minor, expected_gross_minor, base_net_rappen)
+     VALUES (?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, ?)`,
+  );
+  priced.forEach((b, i) => stmt.run(ctx.ids.next('rsl'), ctx.workspaceId, returnId, i + 1, b.taxCode, b.volume, b.netMinor, b.taxMinor, b.netMinor + b.taxMinor, b.netMinor));
 }
 
 /**
- * The bonus of an agreement, split by the VAT codes the year's volume was booked under: the supplier's POSTED A17
- * bills whose bill date falls in the year (CHF base net, the merge identity of the supplier included). One round per
- * line on the bonus net and one on its VAT (P2). An Entgeltsminderung reduces the Vorsteuer that was deducted
- * (MWSTG Art. 41 Abs. 2), so the credit request carries the codes of the purchases it reduces.
+ * A drafted bonus was worked out on the day of the draft. Bills booked, voided or read again since (book generation 67)
+ * move the year's volume, and there is one request a year: the send stores today's figures, as it does for goods. True when
+ * a figure moved. A refusal (the year fell below the threshold) leaves the draft as it is.
  */
-function priceBonus(ctx: WorkspaceContext, a: AgreementRow): Result | BonusLine[] {
-  const identity = mergeIdentityRows(ctx, a.supplier_contact_id);
-  const rows = ctx.store.db
-    .prepare(
-      `SELECT tax_code, COALESCE(SUM(COALESCE(base_net_minor, net_minor)), 0) AS volume
-         FROM vendor_bill
-        WHERE workspace_id = ? AND status = 'posted' AND bill_date >= ? AND bill_date <= ?
-          AND contact_id IN (${identity.map(() => '?').join(', ')})
-        GROUP BY tax_code ORDER BY tax_code`,
-    )
-    .all(ctx.workspaceId, `${a.year}-01-01`, `${a.year}-12-31`, ...identity) as { tax_code: string | null; volume: number }[];
-  const total = rows.reduce((n, r) => n + r.volume, 0);
-  if (total <= 0) return err('nothing_returnable', { agreementId: a.id, year: a.year });
-  if (total < a.threshold_rappen) return err('bonus_threshold_not_met', { agreementId: a.id, volumeRappen: total, thresholdRappen: a.threshold_rappen });
-  const out: BonusLine[] = [];
-  for (const r of rows) {
-    if (r.volume <= 0) continue;
-    const netMinor = roundDiv(r.volume * a.rate_bp, 10_000);
-    const taxCode = r.tax_code === 'none' ? null : r.tax_code;
-    const tax = expectedTax(ctx, netMinor, taxCode, `${a.year}-12-31`);
-    if (isResult(tax)) return tax;
-    out.push({ taxCode, volume: r.volume, netMinor, taxMinor: tax.tax });
-  }
-  return out;
+function repriceBonusDraft(ctx: WorkspaceContext, returnId: string): Result | boolean {
+  const priced = bonusDraftNow(ctx, returnId);
+  if (priced === null) return false;
+  if (isResult(priced)) return priced;
+  const stored = readReturnLines(ctx, returnId).map((l) => [l.tax_code, l.volume_base_rappen, l.expected_net_minor, l.expected_tax_minor]);
+  if (JSON.stringify(stored) === JSON.stringify(priced.map((b) => [b.taxCode, b.volume, b.netMinor, b.taxMinor]))) return false;
+  ctx.store.db.prepare('DELETE FROM supplier_return_line WHERE workspace_id = ? AND return_id = ?').run(ctx.workspaceId, returnId);
+  insertBonusLines(ctx, returnId, priced);
+  return true;
+}
+
+/** A return as a person reads it: a drafted bonus with today's figures (`bonusDraftNow`), every other one as stored. */
+function asRead<R extends ReturnRow>(ctx: WorkspaceContext, r: R): { row: R; lines: ReturnLineRow[] | null } {
+  const now = r.kind === 'bonus' && r.status === 'draft' ? bonusDraftNow(ctx, r.id) : null;
+  if (now === null || isResult(now)) return { row: r, lines: null };
+  const stored = readReturnLines(ctx, r.id);
+  const lines = now.map((b, i) => ({
+    ...(stored[i] ?? { ...(stored[0] as ReturnLineRow), id: `${r.id}:${i + 1}` }),
+    line_no: i + 1,
+    tax_code: b.taxCode,
+    volume_base_rappen: b.volume,
+    expected_net_minor: b.netMinor,
+    expected_tax_minor: b.taxMinor,
+    expected_gross_minor: b.netMinor + b.taxMinor,
+    base_net_rappen: b.netMinor,
+  }));
+  const net = now.reduce((n, b) => n + b.netMinor, 0);
+  const tax = now.reduce((n, b) => n + b.taxMinor, 0);
+  return { row: { ...r, expected_net_minor: net, expected_tax_minor: tax, expected_gross_minor: net + tax, expected_base_net_rappen: net }, lines };
 }
 
 // --- supplier_return_create ---------------------------------------------------------------------------------------
@@ -570,6 +651,9 @@ export interface SupplierReturnCreateInput {
   lines?: { grLineId?: string; qty?: number; reasonCode?: string }[];
   idempotencyKey?: string;
 }
+
+/** A posted receipt keeps the supplier it came from; goods go back to the one that supplier was joined into since. */
+const supplierNow = (ctx: WorkspaceContext, doc: { supplier_contact_id: string }): string => resolveContactRef(ctx, doc.supplier_contact_id)?.id ?? doc.supplier_contact_id;
 
 export function supplierReturnCreate(ctx: WorkspaceContext, input: SupplierReturnCreateInput): Result {
   const capable = ctx.capabilities.assert(WRITE_CAP);
@@ -586,6 +670,7 @@ export function supplierReturnCreate(ctx: WorkspaceContext, input: SupplierRetur
   const note = trimmed(input.note);
 
   const run = (): Result => {
+    if (!isCalendarDate(returnDate)) return err('invalid_input', { field: 'returnDate' });
     const period = ctx.periods.assertOpen(returnDate);
     if (!period.ok) return period;
     const id = ctx.ids.next('srtn');
@@ -604,20 +689,15 @@ export function supplierReturnCreate(ctx: WorkspaceContext, input: SupplierRetur
     if (kind === 'bonus') {
       const a = readAgreement(ctx, input.agreementId);
       if (a === undefined) return err('not_found', { agreementId: input.agreementId });
-      const taken = ctx.store.db
-        .prepare("SELECT id FROM supplier_return WHERE workspace_id = ? AND agreement_id = ? AND status NOT IN ('cancelled', 'reversed') LIMIT 1")
-        .get(ctx.workspaceId, a.id) as { id: string } | undefined;
-      if (taken !== undefined) return err('bonus_already_requested', { agreementId: a.id, returnId: taken.id });
+      // One volume, one bonus: after a merge the supplier may have two agreements for the year (D354).
+      const { all, counting, supplierId } = agreementsOf(ctx, a.supplier_contact_id, a.year);
+      const taken = bonusRequestOf(ctx, all);
+      if (taken !== null) return err('bonus_already_requested', { agreementId: a.id, returnId: taken });
+      if (counting?.id !== a.id) return err('bonus_agreement_not_counting', { agreementId: a.id, countingAgreementId: counting?.id ?? null });
       const priced = priceBonus(ctx, a);
       if (isResult(priced)) return priced;
-      insertHeader({ grId: null, poId: null, agreementId: a.id, supplier: a.supplier_contact_id, currency: baseCurrencyOf(ctx) });
-      const stmt = ctx.store.db.prepare(
-        `INSERT INTO supplier_return_line
-           (id, workspace_id, return_id, line_no, qty, tax_code, reason_code, volume_base_rappen, expected_net_minor,
-            expected_tax_minor, expected_gross_minor, base_net_rappen)
-         VALUES (?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, ?)`,
-      );
-      priced.forEach((b, i) => stmt.run(ctx.ids.next('rsl'), ctx.workspaceId, id, i + 1, b.taxCode, b.volume, b.netMinor, b.taxMinor, b.netMinor + b.taxMinor, b.netMinor));
+      insertHeader({ grId: null, poId: null, agreementId: a.id, supplier: supplierId, currency: baseCurrencyOf(ctx) });
+      insertBonusLines(ctx, id, priced);
     } else {
       const doc = readGrDoc(ctx, input.grId);
       if (doc === undefined) return err('not_found', { grId: input.grId });
@@ -626,7 +706,7 @@ export function supplierReturnCreate(ctx: WorkspaceContext, input: SupplierRetur
       const priced = priceGoodsLines(ctx, doc, input.lines, headerReason, null);
       if (isResult(priced)) return priced;
       const po = readPo(ctx, doc.po_id);
-      insertHeader({ grId: doc.id, poId: doc.po_id, agreementId: null, supplier: doc.supplier_contact_id, currency: po?.currency ?? baseCurrencyOf(ctx) });
+      insertHeader({ grId: doc.id, poId: doc.po_id, agreementId: null, supplier: supplierNow(ctx, doc), currency: po?.currency ?? baseCurrencyOf(ctx) });
       insertGoodsLines(ctx, id, priced);
     }
     refreshTotals(ctx, id, now);
@@ -666,7 +746,7 @@ export function supplierReturnUpdate(ctx: WorkspaceContext, input: SupplierRetur
     let returnDate = r.return_date;
     if (input.returnDate !== undefined) {
       returnDate = typeof input.returnDate === 'string' ? input.returnDate.slice(0, 10) : '';
-      if (!DATE_RE.test(returnDate)) return err('invalid_input', { field: 'returnDate' });
+      if (!isCalendarDate(returnDate)) return err('invalid_input', { field: 'returnDate' });
     }
     const period = ctx.periods.assertOpen(returnDate);
     if (!period.ok) return period;
@@ -677,11 +757,16 @@ export function supplierReturnUpdate(ctx: WorkspaceContext, input: SupplierRetur
       if (doc === undefined) return err('not_found', { grId: r.gr_id });
       if (returnDate < doc.received_at.slice(0, 10)) return err('return_before_receipt', { grId: doc.id, receivedAt: doc.received_at, returnDate });
       if (input.lines !== undefined) {
-        const priced = priceGoodsLines(ctx, doc, input.lines, reason, r.id);
-        if (isResult(priced)) return priced;
-        // A DRAFT's lines are not an issued document yet: replacing them is the draft edit, not a rewrite of history.
-        ctx.store.db.prepare('DELETE FROM supplier_return_line WHERE workspace_id = ? AND return_id = ?').run(ctx.workspaceId, r.id);
-        insertGoodsLines(ctx, r.id, priced);
+        // D353: other goods or quantities are not what the supplier was asked about, so their answer falls away.
+        const kept = r.agreement_state ? stillAgreed(readReturnLines(ctx, r.id), input.lines) : NOTHING_AGREED;
+        const refused = (kept === null ? declineStands(ctx, r) : null) ?? rewriteGoodsLines(ctx, r, input.lines, kept ?? NOTHING_AGREED, now, { headerReason: reason });
+        if (refused !== null) return refused;
+        if (kept === null) {
+          ctx.store.db
+            .prepare('UPDATE supplier_return SET agreement_state = NULL, agreement_ref = NULL, agreement_note = NULL, agreement_at = NULL, agreement_by = NULL, agreement_asked_json = NULL WHERE workspace_id = ? AND id = ?')
+            .run(ctx.workspaceId, r.id);
+          recordEvent(ctx, r.id, 'agreement_voided', r.agreement_ref ?? null, now);
+        }
       }
     } else if (input.lines !== undefined) {
       return err('invalid_input', { field: 'lines', reason: 'a bonus return derives its lines from the agreement' });
@@ -706,23 +791,42 @@ export interface SupplierReturnSimpleInput {
 
 /**
  * Send the return (draft -> sent, US-A55.1, .3, .5). ONE transaction: re-check every line's quantity bound against the
- * live standing returns, move each stock line out through J02 at the receipt line's own unit cost and dated the return
- * date, give the quantity back to the order under `reopen` (I02's seam, the trail kept equal to `received_qty`),
+ * live standing returns, price it again against them (`returnFigures`: another return sent since the draft may have taken
+ * a Rappen of the rounding), move each stock line out through J02 in the item's MAIN unit (1 carton of 12 leaves as 12
+ * pieces, the quantity its receipt booked) at the receipt line's own cost and exact value and dated the return date, give the quantity back to the order under `reopen` (I02's seam, the trail kept equal to `received_qty`),
  * freeze the settings in force and the expected credit. Under `request_credit = none` (or with nothing to credit) a
  * goods return closes at once. Nothing is transmitted: the P8 dial governs any mail to the supplier.
  */
-export function supplierReturnSend(ctx: WorkspaceContext, input: SupplierReturnSimpleInput): Result {
+export function supplierReturnSend(ctx: WorkspaceContext, input: SupplierReturnSimpleInput & WithoutAgreementAsk): Result {
   const capable = ctx.capabilities.assert(WRITE_CAP);
   if (!capable.ok) return capable;
   const keyErr = requireKey(input.idempotencyKey);
   if (keyErr !== undefined) return keyErr;
 
   const run = (): Result => {
-    const r = readReturn(ctx, input.returnId);
+    let r = readReturn(ctx, input.returnId);
     if (r === undefined) return err('not_found', { returnId: input.returnId });
     if (r.status !== 'draft') return err('invalid_transition', { returnId: r.id, status: r.status });
+    const notAgreed = agreementRefusal(ctx, r, input);
+    if (notAgreed !== null) return notAgreed;
+    if (r.kind === 'bonus') {
+      // Two requests drafted before their suppliers were merged: one bonus a year, so the second one is not sent.
+      const a = readAgreement(ctx, r.agreement_id);
+      const { all, counting } = a === undefined ? { all: [], counting: undefined } : agreementsOf(ctx, a.supplier_contact_id, a.year);
+      const sent = a === undefined ? null : bonusRequestOf(ctx, all, true);
+      if (sent !== null) return err('bonus_already_requested', { agreementId: r.agreement_id, returnId: sent });
+      if (counting?.id !== r.agreement_id) return err('bonus_agreement_not_counting', { agreementId: r.agreement_id, countingAgreementId: counting?.id ?? null });
+    }
+    // A draft from before the check: `supplier_return_update` gives it a real day.
+    if (!isCalendarDate(r.return_date)) return err('invalid_input', { field: 'returnDate', returnId: r.id, reason: 'not_a_day' });
     const period = ctx.periods.assertOpen(r.return_date);
     if (!period.ok) return period;
+    let repriced = false;
+    if (r.kind === 'bonus') {
+      const again = repriceBonusDraft(ctx, r.id);
+      if (isResult(again)) return again;
+      repriced = again;
+    }
     const lines = readReturnLines(ctx, r.id);
     if (lines.length === 0) return err('invalid_input', { field: 'lines', returnId: r.id });
     const reopen = getSetting<string>(ctx, REOPEN_KEY) === 'close' ? 'close' : 'reopen';
@@ -733,6 +837,7 @@ export function supplierReturnSend(ctx: WorkspaceContext, input: SupplierReturnS
       if (doc === undefined) return err('not_found', { grId: r.gr_id });
       if (doc.status !== 'posted') return err('receipt_not_posted', { grId: doc.id, status: doc.status });
       const grLines = new Map(readGrLines(ctx, doc.id).map((l) => [l.id, l]));
+      const sofar = new Map<string, Running>();
       for (const line of lines) {
         const grLine = line.gr_line_id === null ? undefined : grLines.get(line.gr_line_id);
         if (grLine === undefined) return err('invalid_reference', { grLineId: line.gr_line_id });
@@ -742,14 +847,33 @@ export function supplierReturnSend(ctx: WorkspaceContext, input: SupplierReturnS
         if (line.qty > grLine.qty - returned) {
           return err('return_exceeds_received', { grLineId: grLine.id, received: grLine.qty, alreadyReturned: returned, returnable: grLine.qty - returned, requested: line.qty });
         }
+        const poLine = readPoLine(ctx, grLine.po_line_id);
+        if (poLine === undefined) return err('invalid_reference', { poLineId: grLine.po_line_id });
+        const before = sofar.get(poLine.id) ?? NOTHING_YET;
+        const figures = returnFigures(ctx, grLine, poLine, line.qty, r.id, before);
+        const netMinor = agreedNet(line.agreed_unit_micro, line.qty) ?? figures.netMinor;
+        const { baseNetRappen } = figures;
+        sofar.set(poLine.id, { qty: before.qty + line.qty, net: before.net + figures.netMinor, lines: before.lines + 1 });
+        const orderNet = typeof line.agreed_unit_micro === 'number' ? figures.netMinor : null;
+        if (netMinor !== line.expected_net_minor || baseNetRappen !== line.base_net_rappen || orderNet !== (line.order_net_minor ?? null)) {
+          const tax = expectedTax(ctx, netMinor, line.tax_code, doc.received_at);
+          if (isResult(tax)) return tax;
+          ctx.store.db
+            .prepare('UPDATE supplier_return_line SET expected_net_minor = ?, expected_tax_minor = ?, expected_gross_minor = ?, base_net_rappen = ?, order_net_minor = ? WHERE workspace_id = ? AND id = ?')
+            .run(netMinor, tax.tax, netMinor + tax.tax, baseNetRappen, orderNet, ctx.workspaceId, line.id);
+          repriced = true;
+        }
         let movementId: string | null = null;
         if (grLine.movement_id !== null && line.item_id !== null && line.location_id !== null) {
+          // ek-line-unit: the stock went in as qty x factor main units, so it goes out as the same.
+          const stock = stockQtyOf(ctx, grLine.po_line_id, line.qty, line.unit_cost_rappen);
           const moved = inventoryMove(ctx, {
             itemId: line.item_id,
             locationId: line.location_id,
-            qty: -line.qty,
+            qty: -stock.qty,
             movementType: 'return',
-            unitCostMinor: line.unit_cost_rappen,
+            unitCostMinor: stock.unitCostRappen,
+            totalCostMinor: baseNetRappen,
             effectiveDate: r.return_date,
             lotId: line.lot_id,
             serialId: line.serial_id,
@@ -776,15 +900,28 @@ export function supplierReturnSend(ctx: WorkspaceContext, input: SupplierReturnS
     }
 
     const now = ctx.clock.now();
+    if (repriced) {
+      refreshTotals(ctx, r.id, now);
+      r = readReturn(ctx, r.id) as ReturnRow;
+    }
     const closes = r.kind === 'goods' && (creditMode === 'none' || r.expected_gross_minor <= 0);
-    ctx.store.db
-      .prepare(
-        `UPDATE supplier_return SET status = ?, reopen_mode = ?, credit_mode = ?, sent_at = ?, sent_by = ?, updated_at = ?,
-                closed_at = ?, closed_by = ?
-          WHERE workspace_id = ? AND id = ?`,
-      )
-      .run(closes ? 'closed' : 'sent', r.kind === 'goods' ? reopen : null, creditMode, now, ctx.actor, now, closes ? now : null, closes ? ctx.actor : null, ctx.workspaceId, r.id);
-    recordEvent(ctx, r.id, 'sent', null, now);
+    // K6: the send through the one status door (`draft -> sent`, or `draft -> closed` when nothing is to be credited).
+    moveStatus(ctx, {
+      family: 'supplier_return',
+      id: r.id,
+      from: r.status,
+      to: closes ? 'closed' : 'sent',
+      set: {
+        reopen_mode: r.kind === 'goods' ? reopen : null,
+        credit_mode: creditMode,
+        sent_at: now,
+        sent_by: ctx.actor,
+        updated_at: now,
+        closed_at: closes ? now : null,
+        closed_by: closes ? ctx.actor : null,
+      },
+    });
+    recordEvent(ctx, r.id, 'sent', readReturn(ctx, r.id)?.agreement_override_reason ?? null, now);
     if (closes) recordEvent(ctx, r.id, 'closed', creditMode === 'none' ? 'request_credit=none' : 'nothing to credit', now);
     return ok({ ...detailOf(ctx, r.id), sentReturnId: r.id, transmitted: false });
   };
@@ -805,9 +942,8 @@ export function supplierReturnCancel(ctx: WorkspaceContext, input: SupplierRetur
     if (r === undefined) return err('not_found', { returnId: input.returnId });
     if (r.status !== 'draft') return err('invalid_transition', { returnId: r.id, status: r.status });
     const now = ctx.clock.now();
-    ctx.store.db
-      .prepare("UPDATE supplier_return SET status = 'cancelled', cancelled_at = ?, cancel_reason = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
-      .run(now, reason, now, ctx.workspaceId, r.id);
+    // K6: through the one status door (`draft -> cancelled`).
+    moveStatus(ctx, { family: 'supplier_return', id: r.id, from: r.status, to: 'cancelled', set: { cancelled_at: now, cancel_reason: reason, updated_at: now } });
     recordEvent(ctx, r.id, 'cancelled', reason, now);
     return ok(detailOf(ctx, r.id));
   };
@@ -818,7 +954,8 @@ export function supplierReturnCancel(ctx: WorkspaceContext, input: SupplierRetur
 
 /**
  * Reverse a sent (or credit-less closed) return (US-A55.2): the ONE correction of an issued return. Per moved line a
- * POSITIVE J02 `return` of the same quantity, at the same unit cost and dated the return date, the received quantity
+ * POSITIVE J02 `return` of the quantity its own movement took (read off that movement, so a return sent before cartons were
+ * converted comes back as the pieces it really moved), at the same value and dated the return date, the received quantity
  * taken again when the send had given it back (I02's seam, a positive trail row), and the return marked `reversed`.
  * Nothing of the original is edited. Refused with `return_has_credit` once a credit is linked: the credit would be left
  * without the goods it credits.
@@ -826,6 +963,8 @@ export function supplierReturnCancel(ctx: WorkspaceContext, input: SupplierRetur
 export function supplierReturnReverse(ctx: WorkspaceContext, input: SupplierReturnSimpleInput): Result {
   const capable = ctx.capabilities.assert(WRITE_CAP);
   if (!capable.ok) return capable;
+  const mayNotCancel = cancelRefused(ctx);
+  if (mayNotCancel !== null) return mayNotCancel;
   const keyErr = requireKey(input.idempotencyKey);
   if (keyErr !== undefined) return keyErr;
   const reason = trimmed(input.reason);
@@ -840,15 +979,19 @@ export function supplierReturnReverse(ctx: WorkspaceContext, input: SupplierRetu
     for (const line of readReturnLines(ctx, r.id)) {
       let reversalMovementId: string | null = null;
       if (line.movement_id !== null && line.item_id !== null && line.location_id !== null) {
+        const out = ctx.store.db.prepare('SELECT qty FROM stock_movement WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, line.movement_id) as { qty: number } | undefined;
+        const stock = stockQtyOf(ctx, line.po_line_id ?? '', line.qty, line.unit_cost_rappen);
+        const back = out === undefined ? stock.qty : -out.qty;
         const moved = inventoryMove(ctx, {
           itemId: line.item_id,
           locationId: line.location_id,
-          qty: line.qty,
+          qty: back,
           movementType: 'return',
-          unitCostMinor: line.unit_cost_rappen,
-          // ek-ch-unit-precision: the goods come back at the receipt line's frozen value pro rata, the figure the
-          // return was priced at, so a sub-Rappen receipt price does not shrink to qty x a whole-Rappen unit cost.
-          totalCostMinor: line.base_net_rappen,
+          unitCostMinor: stock.unitCostRappen,
+          // ek-ch-unit-precision: the goods come back at the receipt line's frozen value, the figure the return was
+          // priced at, so a sub-Rappen receipt price does not shrink to qty x a whole-Rappen unit cost. A return that
+          // moved only a part of what it was priced for brings that part back.
+          totalCostMinor: back === stock.qty ? line.base_net_rappen : lineValueForQty(line.base_net_rappen, stock.qty * MILLI, back * MILLI),
           effectiveDate: r.return_date,
           lotId: line.lot_id,
           serialId: line.serial_id,
@@ -856,7 +999,7 @@ export function supplierReturnReverse(ctx: WorkspaceContext, input: SupplierRetu
           sourceDocumentId: r.id,
           description: `Storno Rücksendung ${r.number}`,
           idempotencyKey: `rs:${line.id}:back`,
-        });
+        }, { storedDay: true });
         if (!moved.ok) return moved;
         reversalMovementId = (moved as unknown as { movement: { id: string } }).movement.id;
       }
@@ -871,9 +1014,8 @@ export function supplierReturnReverse(ctx: WorkspaceContext, input: SupplierRetu
         .run(reversalMovementId, reversalTrailLineId, ctx.workspaceId, line.id);
     }
     const now = ctx.clock.now();
-    ctx.store.db
-      .prepare("UPDATE supplier_return SET status = 'reversed', reversed_at = ?, reversed_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
-      .run(now, ctx.actor, now, ctx.workspaceId, r.id);
+    // K6: through the one status door (sent or closed `-> reversed`).
+    moveStatus(ctx, { family: 'supplier_return', id: r.id, from: r.status, to: 'reversed', set: { reversed_at: now, reversed_by: ctx.actor, updated_at: now } });
     recordEvent(ctx, r.id, 'reversed', reason, now);
     return ok({ ...detailOf(ctx, r.id), reversedReturnId: r.id });
   };
@@ -944,9 +1086,8 @@ function linkCredit(ctx: WorkspaceContext, input: LinkSupplierReturnCreditSeamIn
   const credited = r.credited_gross_minor + amount;
   const covered = credited >= r.expected_gross_minor;
   const becameCredited = covered && r.status !== 'credited';
-  ctx.store.db
-    .prepare('UPDATE supplier_return SET credited_gross_minor = ?, status = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-    .run(credited, covered ? 'credited' : 'sent', now, ctx.workspaceId, r.id);
+  // K6: the credited amount and the status it derives, through the one status door (a derived move).
+  moveStatus(ctx, { family: 'supplier_return', id: r.id, from: r.status, to: covered ? 'credited' : 'sent', set: { credited_gross_minor: credited, updated_at: now }, derived: true });
   recordEvent(ctx, r.id, 'credit_linked', creditRef, now);
   if (becameCredited) recordEvent(ctx, r.id, 'credited', null, now);
   return ok({ ...detailOf(ctx, r.id), creditedReturnId: becameCredited ? r.id : null });
@@ -991,9 +1132,8 @@ export function supplierReturnClose(ctx: WorkspaceContext, input: SupplierReturn
     if (r === undefined) return err('not_found', { returnId: input.returnId });
     if (r.status !== 'sent' && r.status !== 'credited') return err('invalid_transition', { returnId: r.id, status: r.status });
     const now = ctx.clock.now();
-    ctx.store.db
-      .prepare("UPDATE supplier_return SET status = 'closed', closed_at = ?, closed_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
-      .run(now, ctx.actor, now, ctx.workspaceId, r.id);
+    // K6: through the one status door (sent or credited `-> closed`).
+    moveStatus(ctx, { family: 'supplier_return', id: r.id, from: r.status, to: 'closed', set: { closed_at: now, closed_by: ctx.actor, updated_at: now } });
     recordEvent(ctx, r.id, 'closed', reason, now);
     return ok({ ...detailOf(ctx, r.id), closedReturnId: r.id });
   };
@@ -1016,9 +1156,8 @@ export function supplierReturnReopen(ctx: WorkspaceContext, input: SupplierRetur
     if (r === undefined) return err('not_found', { returnId: input.returnId });
     if (r.status !== 'closed') return err('invalid_transition', { returnId: r.id, status: r.status });
     const status = r.credited_gross_minor >= r.expected_gross_minor && r.credited_gross_minor > 0 ? 'credited' : 'sent';
-    ctx.store.db
-      .prepare('UPDATE supplier_return SET status = ?, closed_at = NULL, closed_by = NULL, updated_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(status, now, ctx.workspaceId, r.id);
+    // K6: the reopen through the one status door (`closed -> credited` or `closed -> sent`).
+    moveStatus(ctx, { family: 'supplier_return', id: r.id, from: r.status, to: status, set: { closed_at: null, closed_by: null, updated_at: now } });
     recordEvent(ctx, r.id, 'reopened', reason, now);
     return ok({ ...detailOf(ctx, r.id), reopenedReturnId: r.id });
   };
@@ -1027,8 +1166,8 @@ export function supplierReturnReopen(ctx: WorkspaceContext, input: SupplierRetur
 
 // --- reads --------------------------------------------------------------------------------------------------------
 
-function detailOf(ctx: WorkspaceContext, returnId: string): Record<string, unknown> {
-  const r = readReturn(ctx, returnId) as ReturnRow;
+export function detailOf(ctx: WorkspaceContext, returnId: string): Record<string, unknown> {
+  const { row: r, lines } = asRead(ctx, readReturn(ctx, returnId) as ReturnRow);
   const supplier = ctx.store.db
     .prepare('SELECT name FROM contact WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, r.supplier_contact_id) as { name: string } | undefined;
@@ -1057,7 +1196,7 @@ function detailOf(ctx: WorkspaceContext, returnId: string): Record<string, unkno
       grNumber: gr?.number ?? null,
       poNumber: po?.number ?? null,
     },
-    lines: readReturnLines(ctx, r.id).map(mapLine),
+    lines: (lines ?? readReturnLines(ctx, r.id)).map((l) => mapLine(ctx, l)),
     credits: credits.map((c) => ({
       id: c.id,
       creditRef: c.credit_ref,
@@ -1141,7 +1280,10 @@ export function supplierReturnList(ctx: WorkspaceContext, input: SupplierReturnL
     )
     .all(...params) as (ReturnRow & { supplier_name: string; gr_number: string | null; line_count: number })[];
   return ok({
-    supplierReturns: rows.map((r) => ({ ...mapReturn(r), supplierName: r.supplier_name, grNumber: r.gr_number, lineCount: r.line_count })),
+    supplierReturns: rows.map((stored) => {
+      const { row: r, lines } = asRead(ctx, stored);
+      return { ...mapReturn(r), supplierName: r.supplier_name, grNumber: r.gr_number, lineCount: lines?.length ?? r.line_count };
+    }),
   });
 }
 
@@ -1159,6 +1301,7 @@ export function supplierReturnReturnable(ctx: WorkspaceContext, input: { grId?: 
       poLineId: l.po_line_id,
       itemId: l.item_id,
       description: l.description,
+      itemName: itemNameOf(ctx, l.item_id),
       lineNo: l.line_no,
       receivedQty: received,
       returnedQty: returned,
@@ -1167,6 +1310,7 @@ export function supplierReturnReturnable(ctx: WorkspaceContext, input: { grId?: 
       taxCode: l.tax_code,
       locationId: l.location_id,
       movesStock: l.movement_id !== null,
+      ...unitOfPoLine(ctx, l.po_line_id),
     };
   });
   return ok({
@@ -1174,7 +1318,7 @@ export function supplierReturnReturnable(ctx: WorkspaceContext, input: { grId?: 
     grNumber: doc.number,
     status: doc.status,
     receivedAt: doc.received_at,
-    supplierContactId: doc.supplier_contact_id,
+    supplierContactId: supplierNow(ctx, doc),
     returnable: doc.status === 'posted' && lines.some((l) => l.returnableQty > 0),
     reasons: returnReasons(ctx),
     lines,
@@ -1189,6 +1333,10 @@ export interface SupplierBonusAgreementSetInput {
   rateBp?: number;
   thresholdRappen?: number;
   note?: string | null;
+  /** D354: further steps above the threshold; left out keeps them, `[]` takes them away. */
+  steps?: { fromRappen?: number; rateBp?: number }[];
+  /** `whole` (default) or `above`. */
+  stepBasis?: string;
   idempotencyKey?: string;
 }
 
@@ -1199,6 +1347,8 @@ function mapAgreement(a: AgreementRow): Record<string, unknown> {
     year: a.year,
     rateBp: a.rate_bp,
     thresholdRappen: a.threshold_rappen,
+    steps: furtherSteps(a),
+    stepBasis: basisOf(a),
     note: a.note,
     createdAt: a.created_at,
     createdBy: a.created_by,
@@ -1220,31 +1370,38 @@ export function supplierBonusAgreementSet(ctx: WorkspaceContext, input: Supplier
   if (typeof rateBp !== 'number' || !Number.isInteger(rateBp) || rateBp <= 0 || rateBp > 10_000) return err('invalid_input', { field: 'rateBp' });
   const threshold = input.thresholdRappen ?? 0;
   if (typeof threshold !== 'number' || !Number.isSafeInteger(threshold) || threshold < 0) return err('invalid_input', { field: 'thresholdRappen' });
+  if (input.stepBasis !== undefined && !(BONUS_STEP_BASES as readonly unknown[]).includes(input.stepBasis)) return err('invalid_input', { field: 'stepBasis', allowed: BONUS_STEP_BASES });
   const run = (): Result => {
     const supplier = resolveContactRef(ctx, input.supplierContactId)?.id ?? input.supplierContactId;
     if (typeof supplier !== 'string' || !contactExists(ctx, supplier)) return err('not_found', { supplierContactId: input.supplierContactId });
     const now = ctx.clock.now();
-    const existing = ctx.store.db
-      .prepare('SELECT * FROM supplier_bonus_agreement WHERE workspace_id = ? AND supplier_contact_id = ? AND year = ?')
-      .get(ctx.workspaceId, supplier, year) as AgreementRow | undefined;
+    // The one that counts is changed, also when it was agreed with a contact merged into this one; it moves along.
+    const existing = agreementsOf(ctx, supplier, year).counting as AgreementRow | undefined;
+    const steps = readSteps(input.steps ?? (existing === undefined ? [] : furtherSteps(existing)), threshold);
+    if (!Array.isArray(steps)) return steps;
+    const stepsJson = steps.length === 0 ? null : JSON.stringify(steps);
+    // A basis says how steps count: without steps there is none to keep, and `above` alone would say something else.
+    if (steps.length === 0 && input.stepBasis === 'above') return err('invalid_input', { field: 'stepBasis', reason: 'needs_steps' });
+    const basis = steps.length === 0 ? null : (input.stepBasis ?? existing?.step_basis ?? null);
+    const note = input.note === undefined ? (existing?.note ?? null) : trimmed(input.note);
     if (existing !== undefined) {
       const used = ctx.store.db
         .prepare("SELECT 1 FROM supplier_return WHERE workspace_id = ? AND agreement_id = ? AND status IN ('sent', 'credited', 'closed')")
         .get(ctx.workspaceId, existing.id);
       if (used !== undefined) return err('agreement_in_use', { agreementId: existing.id });
       ctx.store.db
-        .prepare('UPDATE supplier_bonus_agreement SET rate_bp = ?, threshold_rappen = ?, note = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-        .run(rateBp, threshold, trimmed(input.note), now, ctx.workspaceId, existing.id);
+        .prepare('UPDATE supplier_bonus_agreement SET supplier_contact_id = ?, rate_bp = ?, threshold_rappen = ?, steps_json = ?, step_basis = ?, note = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
+        .run(supplier, rateBp, threshold, stepsJson, basis, note, now, ctx.workspaceId, existing.id);
       ctx.audit.record({ entityKind: 'supplier_bonus_agreement', entityId: existing.id, action: 'update', actor: ctx.actor, at: now });
       return ok({ agreement: mapAgreement(readAgreement(ctx, existing.id) as AgreementRow) });
     }
     const id = ctx.ids.next('sbag');
     ctx.store.db
       .prepare(
-        `INSERT INTO supplier_bonus_agreement (id, workspace_id, supplier_contact_id, year, rate_bp, threshold_rappen, note, created_at, created_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO supplier_bonus_agreement (id, workspace_id, supplier_contact_id, year, rate_bp, threshold_rappen, steps_json, step_basis, note, created_at, created_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, ctx.workspaceId, supplier, year, rateBp, threshold, trimmed(input.note), now, ctx.actor, now);
+      .run(id, ctx.workspaceId, supplier, year, rateBp, threshold, stepsJson, basis, note, now, ctx.actor, now);
     ctx.audit.record({ entityKind: 'supplier_bonus_agreement', entityId: id, action: 'create', actor: ctx.actor, at: now });
     return ok({ agreement: mapAgreement(readAgreement(ctx, id) as AgreementRow) });
   };
@@ -1257,8 +1414,9 @@ export function supplierBonusAgreementList(ctx: WorkspaceContext, input: { suppl
   const clauses = ['a.workspace_id = ?'];
   const params: unknown[] = [ctx.workspaceId];
   if (typeof input.supplierContactId === 'string' && input.supplierContactId.length > 0) {
-    clauses.push('a.supplier_contact_id = ?');
-    params.push(resolveContactRef(ctx, input.supplierContactId)?.id ?? input.supplierContactId);
+    const identity = mergeIdentityRows(ctx, resolveContactRef(ctx, input.supplierContactId)?.id ?? input.supplierContactId);
+    clauses.push(`a.supplier_contact_id IN (${identity.map(() => '?').join(', ')})`);
+    params.push(...identity);
   }
   if (typeof input.year === 'number') {
     clauses.push('a.year = ?');

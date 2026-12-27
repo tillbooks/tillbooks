@@ -18,11 +18,9 @@
  * ADDING AN ERA IS A DATA CHANGE. Append a row to `VAT_RATE_ERAS` in ascending order. No resolver,
  * no caller, and no test that reads the table needs to change.
  *
- * NOT-YET-ENACTED RATES ARE NEVER LIVE DATA. A mandatory referendum is scheduled for 2026-11-29 on
- * raising the Normalsatz by 0.4 points (8.1 -> 8.5) from 2028 to fund the 13th AHV pension; both
- * chambers passed it on 2026-06-19 and the popular vote has NOT happened. It is therefore absent
- * from the table below. See `PROPOSED_RATE_ERAS`, which is inert scenario data, exported for
- * what-if modelling only and never consulted by `vatRatesOn`.
+ * NOT-YET-ENACTED RATES ARE NEVER LIVE DATA. A rate that is only proposed goes into
+ * `PROPOSED_RATE_ERAS`, which `vatRatesOn` never consults, and leaves it again when it is enacted (a row
+ * here) or rejected (no row anywhere). None is proposed today.
  *
  * STATUTORY PROVENANCE (verified 2026-07-19 against primary sources):
  *  - MWSTG SR 641.20 Art. 25, fedlex version in force 1.1.2023: 7.7 / 2.5 / 3.7. VERIFIED.
@@ -82,28 +80,18 @@ export const VAT_RATE_ERAS: readonly VatRateEra[] = [
 ];
 
 /**
- * INERT SCENARIO DATA. Not law, never consulted by `vatRatesOn`, never merged into `VAT_RATE_ERAS`.
+ * INERT DATA: rates a proposal would bring. Not law, never consulted by `vatRatesOn`, never merged into
+ * `VAT_RATE_ERAS`. The one reader is the period guard of a sales line (`core/sales/lineGuards.ts`), which warns.
  *
- * The 2026-11-29 mandatory referendum on financing the 13th AHV pension would raise the Normalsatz
- * from 8.1% to 8.5% from 2028; the reduzierter Satz stays at 2.6%. The Beherbergung Sondersatz and
- * the accompanying Saldosteuersatz ladder are NOT settled in a primary source, so this row carries
- * the current values for them and must not be treated as a forecast. Present only so a what-if
- * projection has somewhere honest to read from.
+ * EMPTY since 23.12.2026: nothing is proposed. The one row it held (more VAT for the AHV: 8.1 to 8.5 and 3.8 to
+ * 4.0, from 2028 at the earliest) was REJECTED by people and cantons in the vote of 29.11.2026, so it brings no
+ * change to 8.1 / 2.6 / 3.8. The 3.8 has an end of its own: Art. 25 para. 4 MWSTG in force limits it to 31.12.2027;
+ * Parliament extended it to 31.12.2031 on 02.10.2026 (BBl 2026 2723), referendum deadline 21.01.2027.
+ * Sources of the vote: votations.admin.ch/overview/2026-11-29 (provisional official result, 55.20 % No) and EDI, «Volk und
+ * Stände lehnen AHV-Zusatzfinanzierung ab», edi.admin.ch/de/volk-und-staende-lehnen-ahv-zusatzfinanzierung-ab. All
+ * were found and read on 23.12.2026 through a search index, NOT on the page itself (not reachable from there).
  */
-export const PROPOSED_RATE_ERAS: readonly VatRateEra[] = [
-  {
-    effectiveFrom: '2028-01-01',
-    normalBp: 850,
-    reducedBp: 260,
-    accommodationBp: 400,
-    saldoLadderBp: [],
-    source:
-      'NOT LAW: Vorlage passed by both chambers 2026-06-19, mandatory referendum 2026-11-29 pending, ' +
-      'entry into force from 2028. Rates VERIFIED 2026-07-19 (admin.ch / bsv.admin.ch, 13. AHV-Rente): ' +
-      'Normalsatz 8.1 to 8.5, Sondersatz Beherbergung 3.8 to 4.0, reduzierter Satz UNCHANGED at 2.6. ' +
-      'The rebased Saldo ladder for this era is UNVERIFIED and stays empty.',
-  },
-];
+export const PROPOSED_RATE_ERAS: readonly VatRateEra[] = [];
 
 /**
  * The Saldosteuersatz ELIGIBILITY limits of MWSTG Art. 37 Abs. 1, date-versioned like the rates

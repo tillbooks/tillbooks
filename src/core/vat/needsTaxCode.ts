@@ -15,12 +15,14 @@ import type { Result } from '../result.js';
 import { methodOn } from './saldoGenerations.js';
 import { bookToday } from '../time/day.js';
 
-/** Whether the workspace is VAT-registered on `day` (registered and a method other than `none`). */
+/**
+ * Whether the workspace was VAT-registered on `day`. A closed era answers for its own days: `vat_registered` says how
+ * the book stands since the last one, so a company that left the MWST still owes the codes of the time before (its last
+ * return is filed after it left). An era closed before the book recorded the answer reads as registered.
+ */
 export function vatRegisteredOn(ctx: WorkspaceContext, day: string): boolean {
-  const ws = ctx.store.db.prepare('SELECT vat_registered FROM workspace WHERE id = ?').get(ctx.workspaceId) as
-    | { vat_registered: number }
-    | undefined;
-  return ws?.vat_registered === 1 && methodOn(ctx, day).method !== 'none';
+  const era = methodOn(ctx, day);
+  return era.method !== 'none' && (era.registered ?? true);
 }
 
 /** A line as the guard reads it: the code it will bill with (null or '' is none). */

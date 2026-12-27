@@ -13,6 +13,10 @@ import { resolveServedActor, resolveServedRequest } from '../../dist/api/session
 import { memberFor, principalOf, samePerson } from '../../dist/core/access/capability.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
+// Verwaltung unit 2: the local agent seat is governed and never writes access on a provisioned book (person_only); the
+// local owner here is the studio seat, the file holder in person.
+const localOwnerDeps = () => ({ ...freshDeps(), actor: 'studio' });
+
 const SERVED = { enabled: true, headerName: 'till-authenticated-subject' };
 const call = (deps, name, input) => getAction(name).run(deps, input);
 
@@ -23,7 +27,7 @@ function served(deps, subject) {
 
 /** alice, an owner seated through the served door, and her token's own seat. */
 function world() {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const ws = mintWorkspace(deps);
   const inv = call(deps, 'invite_member', { workspaceId: ws.workspaceId, email: 'alice@muster.ch', role: 'owner', idempotencyKey: 'i' });
   assert.equal(call(served(deps, 'alice@muster.ch'), 'accept_invite', { token: inv.token }).ok, true);
@@ -124,7 +128,7 @@ test('a backup and its restore never carry a token (identity table)', async () =
 // D264 critic r2, MAJOR 1: the first owner is seated LOCALLY (actor `studio`, not `member:<uid>`). Her
 // token is still her: the person is resolved through user.actor_id, as memberFor does.
 test('a locally seated owner (studio) and her token are one person: she cannot approve what it drafted', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   deps.actor = 'studio';
   const { workspaceId } = mintWorkspace(deps);
   const inv = call(deps, 'invite_member', { workspaceId, email: 'owner@muster.ch', role: 'owner', idempotencyKey: 'i' });
@@ -174,7 +178,7 @@ test('time four eyes: alice and her token cannot approve each other\'s hours', (
 test('restored copy: the owner still cannot approve the bill her token drafted', () => {
   const dir = mkdtempSync(join(tmpdir(), 'till-tok-restore-'));
   try {
-    const deps = freshDeps();
+    const deps = localOwnerDeps();
     deps.actor = 'studio';
     deps.backupDir = join(dir, 'b');
     const { workspaceId } = mintWorkspace(deps);
@@ -207,7 +211,7 @@ test('restored copy: the owner still cannot approve the bill her token drafted',
 test('restored copy: time four eyes still knows the owner by her user id', () => {
   const dir = mkdtempSync(join(tmpdir(), 'till-time-restore-'));
   try {
-    const deps = freshDeps();
+    const deps = localOwnerDeps();
     deps.actor = 'studio';
     deps.backupDir = join(dir, 'b');
     const { workspaceId } = mintWorkspace(deps);

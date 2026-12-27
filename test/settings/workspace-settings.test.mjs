@@ -38,6 +38,7 @@ import { dialCapabilitiesForCall } from '../../dist/core/agent/dialMap.js';
 import { NOT_AUTOMATABLE, NOT_AUTOMATABLE_LEGS } from '../../dist/core/automation/denylist.js';
 import { WAY_BACK } from '../../dist/core/agent/wayBack.js';
 import { CHECKLIST_DUE_WINDOW_DAYS, CHECKLIST_DUE_WINDOW_SETTING } from '../../dist/core/checklists/index.js';
+import { GROUP_COMPANY_SETTINGS } from '../../dist/core/settings/groupSettings.js';
 
 const KEY = 'checklists.attention_window_days';
 
@@ -81,7 +82,9 @@ test('a missing row reads the default; settings_list says so for every registry 
   const fx = fixture();
   const listed = fx.call('settings_list', {});
   assert.equal(listed.ok, true, JSON.stringify(listed));
-  assert.deepEqual(listed.settings.map((s) => s.key), SETTINGS.map((s) => s.key));
+  // A46 K2 (US-A46.22, code critic F2): a book outside a group lists no company Konzernkonto key.
+  const groupOnly = new Set(GROUP_COMPANY_SETTINGS.map((d) => d.key));
+  assert.deepEqual(listed.settings.map((s) => s.key), SETTINGS.map((s) => s.key).filter((k) => !groupOnly.has(k)));
   for (const s of listed.settings) {
     assert.equal(s.overridden, false);
     assert.equal(s.value, s.default);
@@ -202,10 +205,10 @@ test('A24: reading is read_master_data; a change needs the capability that owns 
   assert.deepEqual([...requiredCapabilitiesFor('settings_set', { key: 'unknown.key' })], ['manage_settings']);
   // Measured: a seat moved onto the viewer role reads the setting and is refused the change.
   const fx = fixture();
-  getAction('invite_member').run(fx.deps, { workspaceId: fx.workspaceId, email: 'leser@muster.example', role: 'bookkeeper', idempotencyKey: 'inv' });
+  getAction('invite_member').run({ ...fx.deps, actor: 'studio' }, { workspaceId: fx.workspaceId, email: 'leser@muster.example', role: 'bookkeeper', idempotencyKey: 'inv' });
   const seat = getAction('list_members').run(fx.deps, { workspaceId: fx.workspaceId }).members.find((m) => m.actorId === 'agent');
   assert.ok(seat, 'the agent seat exists');
-  assert.equal(getAction('set_role').run(fx.deps, { workspaceId: fx.workspaceId, memberId: seat.memberId, role: 'viewer' }).ok, true);
+  assert.equal(getAction('set_role').run({ ...fx.deps, actor: 'studio' }, { workspaceId: fx.workspaceId, memberId: seat.memberId, role: 'viewer' }).ok, true);
   const viewer = { ...fx.deps, actor: 'agent' };
   assert.equal(getAction('settings_get').run(viewer, { workspaceId: fx.workspaceId, key: KEY }).ok, true);
   const denied = getAction('settings_set').run(viewer, { workspaceId: fx.workspaceId, key: KEY, value: 21, reason: 'r', idempotencyKey: 'v' });

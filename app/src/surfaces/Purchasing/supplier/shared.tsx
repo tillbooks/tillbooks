@@ -40,7 +40,7 @@ export function useSetting(key: string): string | number | boolean | null {
   return value;
 }
 
-const KNOWN = ['price_breaks_off', 'price_valid_to_off', 'price_import_off', 'po_import_off', 'import_has_errors', 'import_order_refused', 'invalid_reference', 'invalid_input'];
+const KNOWN = ['price_breaks_off', 'price_valid_to_off', 'price_import_off', 'po_import_off', 'import_has_errors', 'import_order_refused', 'invalid_reference', 'invalid_input', 'agreement_in_use'];
 
 /** The slice's refusal words (`sup.error.<code>`), the shared catalogue after them. */
 export function useSupRefusal(): (error: Err) => string {

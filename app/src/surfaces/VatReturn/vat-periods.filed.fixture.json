@@ -12,12 +12,15 @@
         "2026-03"
       ],
       "filed": false,
+      "filedOn": null,
       "method": "effektiv",
       "statutoryDueDate": "2026-05-30",
       "extension": null,
       "filingDueDate": "2026-05-30",
       "dueState": "overdue",
-      "interestFrom": "2026-05-30"
+      "interestFrom": "2026-05-30",
+      "recordId": "ws_1:2026-Q1",
+      "fileCount": 0
     },
     {
       "label": "2026-Q2",
@@ -29,12 +32,15 @@
         "2026-06"
       ],
       "filed": true,
+      "filedOn": "2026-07-16",
       "method": "effektiv",
       "statutoryDueDate": "2026-08-29",
       "extension": null,
       "filingDueDate": "2026-08-29",
       "dueState": null,
-      "interestFrom": "2026-08-29"
+      "interestFrom": "2026-08-29",
+      "recordId": "ws_1:2026-Q2",
+      "fileCount": 0
     },
     {
       "label": "2026-Q3",
@@ -46,12 +52,15 @@
         "2026-09"
       ],
       "filed": false,
+      "filedOn": null,
       "method": "effektiv",
       "statutoryDueDate": "2026-11-29",
       "extension": null,
       "filingDueDate": "2026-11-29",
       "dueState": null,
-      "interestFrom": "2026-11-29"
+      "interestFrom": "2026-11-29",
+      "recordId": "ws_1:2026-Q3",
+      "fileCount": 0
     },
     {
       "label": "2026-Q4",
@@ -63,12 +72,15 @@
         "2026-12"
       ],
       "filed": false,
+      "filedOn": null,
       "method": "effektiv",
       "statutoryDueDate": "2027-02-28",
       "extension": null,
       "filingDueDate": "2027-02-28",
       "dueState": null,
-      "interestFrom": "2027-02-28"
+      "interestFrom": "2027-02-28",
+      "recordId": "ws_1:2026-Q4",
+      "fileCount": 0
     }
   ],
   "stubs": [],

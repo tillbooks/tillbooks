@@ -7,25 +7,28 @@
  * can never go stale. A broken chain renders a banner naming the first bad row (`brokenAtId`), never a
  * silent red badge. Both stay in view whatever the trail below them does.
  *
- * THE TRAIL IS BEHIND A DISCLOSURE (K-25, D137). Perioden used to end in the whole log, 531 rows and
- * 25 screens under the month-end checklist, which nobody had asked for. The trail is now "Verlauf",
- * closed by default: opened, it shows the newest 20 entries, filters by object, action and period,
- * and loads 50 more at a time. Timestamps render through `formatDate`, the actor through
- * `displayName` (K-38): a seat or a person by name, never the raw `user_1`.
+ * It is its own view of the page «Abschluss» (`?view=log`, G22 §11.6), reached through «Mehr», so nobody meets the log
+ * who did not ask for it (K-25). The trail is the shared list (D311), newest first: its heads sort and filter by day,
+ * object, action and person; the period above narrows the READ. With the heads off, object and action stand beside it as
+ * choices of their own. Timestamps render through `formatDate`, the actor through `displayName` (K-38): never the raw
+ * `user_1`.
  */
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
+import { usePref } from '../../lib/prefs';
 import { useT, useTStrict, formatDate } from '../../i18n';
 import { displayName, type SeatMember } from '../../lib/displayName';
+import { DateField } from '../../components/DateField';
 import { EmptyState, NoWorkspaceState } from '../../components/states';
 import { Field } from '../../components/Field';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
 import { Select } from '../../components/Select';
-import { ChevronRightGlyph } from '../../components/icons';
 import { ChainVerifiedGlyph, ChainBrokenGlyph } from './glyphs';
+import './Periods.css';
 import { AUDIT_ACTIONS, AUDIT_ENTITY_KINDS } from './audit-vocabulary';
 
 export interface AuditRow {
@@ -45,16 +48,15 @@ type PanelState =
   | { kind: 'noWorkspace' }
   | { kind: 'ok'; rows: AuditRow[]; chainVerified: boolean; brokenAtId?: string };
 
-/** How many entries the opened trail shows first, and how many each "Mehr laden" adds (K-25). */
-export const AUDIT_FIRST_PAGE = 20;
-export const AUDIT_PAGE_STEP = 50;
-
 interface AuditFilters {
   entityKind: string;
   action: string;
   from: string;
   to: string;
 }
+
+const NO_ROWS: readonly AuditRow[] = [];
+const auditKey = (row: AuditRow): string => row.id;
 
 const NO_FILTERS: AuditFilters = { entityKind: '', action: '', from: '', to: '' };
 
@@ -99,14 +101,59 @@ export function AuditPanel() {
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const members = useSeatRoster();
-  const bodyId = useId();
 
   const [state, setState] = useState<PanelState>({ kind: 'loading' });
   const [filters, setFilters] = useState<AuditFilters>(NO_FILTERS);
-  const [open, setOpen] = useState(false);
-  const [shown, setShown] = useState(AUDIT_FIRST_PAGE);
 
-  // Object and period narrow the READ (the engine filters them); the action narrows what is shown.
+  // Newest first: the chain is stored oldest first, and the person opening "Verlauf" wants the latest
+  // change on top. The order of the READ, and so the chain it verifies, is untouched.
+  const newestFirst = useMemo(() => (state.kind === 'ok' ? [...state.rows].reverse() : NO_ROWS), [state]);
+
+  // The trail columns. Every value is read VERBATIM off `get_audit_log`: the timestamp through the
+  // shared `formatDate`, the kind and action through the strict catalogue, the actor as a name (K-38).
+  const columns = useMemo<TableColumn<AuditRow>[]>(
+    () => [
+      { key: 'at', header: t('audit.col.at'), kind: 'date', value: (row) => row.at, render: (row) => <span className="audit-num">{formatDate(row.at)}</span> },
+      { key: 'entity', name: true, header: t('audit.col.entity'), kind: 'category', value: (row) => tStrict(`audit.entityKind.${row.entityKind}`) },
+      {
+        key: 'action',
+        header: t('audit.col.action'),
+        kind: 'category',
+        value: (row) => tStrict(`audit.action.${row.action}`),
+        render: (row) =>
+          row.ownerWord !== undefined ? (
+            <>
+              {tStrict(`audit.action.${row.action}`)}
+              {/* D209: the owner's words, verbatim; the whole quote and when it was said on hover. */}
+              <span className="audit-owner-word" title={`${t('audit.ownerWord', { quote: row.ownerWord.quote })}, ${formatDate(row.ownerWord.saidAt)}`}>
+                {t('audit.ownerWord', { quote: row.ownerWord.quote })}
+              </span>
+            </>
+          ) : (
+            tStrict(`audit.action.${row.action}`)
+          ),
+      },
+      { key: 'actor', header: t('audit.col.actor'), kind: 'category', value: (row) => displayName(row.actor, members, t).label },
+    ],
+    [t, tStrict, members],
+  );
+  // The action choice stands only while the heads are off: the action column's funnel says the same.
+  const keep = useCallback((row: AuditRow) => filters.action === '' || row.action === filters.action, [filters.action]);
+  const [headsPref] = usePref<string>('tables.header_filter');
+  const headsOff = headsPref === 'off';
+  const list = useTableList<AuditRow>({
+    id: 'audit.trail',
+    name: t('audit.title'),
+    columns,
+    rows: newestFirst,
+    rowKey: auditKey,
+    loads: 'all',
+    ...(headsOff ? { keep } : {}),
+    defaultSort: { key: 'at', dir: 'desc' },
+  });
+  const entityKind = headsOff ? filters.entityKind : '';
+
+  // Object and period narrow the READ (the engine filters them).
   const load = useCallback(
     async (entityKind: string, from: string, to: string) => {
       if (workspaceId === null) {
@@ -134,68 +181,32 @@ export function AuditPanel() {
   );
 
   useEffect(() => {
-    void load(filters.entityKind, filters.from, filters.to);
-  }, [load, filters.entityKind, filters.from, filters.to]);
+    void load(entityKind, filters.from, filters.to);
+  }, [load, entityKind, filters.from, filters.to]);
 
   const refetch = useCallback(
-    () => void load(filters.entityKind, filters.from, filters.to),
-    [load, filters.entityKind, filters.from, filters.to],
+    () => void load(entityKind, filters.from, filters.to),
+    [load, entityKind, filters.from, filters.to],
   );
 
-  const setFilter = (patch: Partial<AuditFilters>) => {
-    setFilters((current) => ({ ...current, ...patch }));
-    setShown(AUDIT_FIRST_PAGE);
-  };
-
-  // Newest first: the chain is stored oldest first, and the person opening "Verlauf" wants the latest
-  // change on top. The order of the READ, and so the chain it verifies, is untouched.
-  const matching = useMemo(() => {
-    if (state.kind !== 'ok') return [];
-    const rows = filters.action === '' ? state.rows : state.rows.filter((r) => r.action === filters.action);
-    return [...rows].reverse();
-  }, [state, filters.action]);
-  const visible = matching.slice(0, shown);
-  const filterActive = filters.entityKind !== '' || filters.action !== '' || filters.from !== '' || filters.to !== '';
-
-  // The trail columns. Every value is read VERBATIM off `get_audit_log`: the timestamp through the
-  // shared `formatDate`, the kind and action through the strict catalogue, the actor as a name
-  // (K-38). Text left, no numeric column, so no `footer` total.
-  const auditColumns: DataTableColumn<AuditRow>[] = [
-    {
-      key: 'at',
-      header: t('audit.col.at'),
-      render: (row) => <span className="audit-num">{formatDate(row.at)}</span>,
-    },
-    {
-      key: 'entity',
-      header: t('audit.col.entity'),
-      render: (row) => tStrict(`audit.entityKind.${row.entityKind}`),
-    },
-    {
-      key: 'action',
-      header: t('audit.col.action'),
-      render: (row) =>
-        row.ownerWord !== undefined ? (
-          <>
-            {tStrict(`audit.action.${row.action}`)}
-            {/* D209: the owner's words, verbatim; the whole quote and when it was said on hover. */}
-            <span className="audit-owner-word" title={`${t('audit.ownerWord', { quote: row.ownerWord.quote })}, ${formatDate(row.ownerWord.saidAt)}`}>
-              {t('audit.ownerWord', { quote: row.ownerWord.quote })}
-            </span>
-          </>
-        ) : (
-          tStrict(`audit.action.${row.action}`)
-        ),
-    },
-    { key: 'actor', header: t('audit.col.actor'), render: (row) => displayName(row.actor, members, t).label },
-  ];
+  const setFilter = (patch: Partial<AuditFilters>) => setFilters((current) => ({ ...current, ...patch }));
+  const filterActive = (headsOff && (filters.entityKind !== '' || filters.action !== '')) || filters.from !== '' || filters.to !== '';
+  const noneFound = (
+    <EmptyState
+      title={t('audit.emptyFiltered')}
+      hint={t('audit.emptyFilteredHint')}
+      filtered={{
+        onClear: () => {
+          setFilter(NO_FILTERS);
+          list.view.clearAll();
+        },
+      }}
+    />
+  );
 
   return (
-    <section className="audit-panel panel" aria-labelledby="audit-title">
+    <section className="audit-panel panel" aria-label={t('audit.title')}>
       <div className="audit-head">
-        <h2 id="audit-title" className="audit-title">
-          {t('audit.title')}
-        </h2>
         {state.kind === 'ok' && <ChainBadge verified={state.chainVerified} />}
         {/* The read is announced while it runs, whether or not the trail is open. */}
         {state.kind === 'loading' && (
@@ -222,103 +233,55 @@ export function AuditPanel() {
         <NoWorkspaceState body={t('period.noWorkspaceHint')} />
       ) : (
         <>
-          <button
-            type="button"
-            className="audit-toggle"
-            aria-expanded={open}
-            aria-controls={bodyId}
-            onClick={() => setOpen((value) => !value)}
-          >
-            <ChevronRightGlyph className="audit-toggle-chevron" size={16} data-open={open ? '' : undefined} />
-            <span className="audit-toggle-label">{t('audit.history')}</span>
-            {state.kind === 'ok' && (
-              <span className="audit-toggle-count t-num">{state.rows.length}</span>
-            )}
-          </button>
-
-          {open && (
-            <div id={bodyId} className="audit-body">
+            <div className="audit-body">
               <div className="audit-controls" role="search" aria-label={t('audit.filters')}>
-                <div className="period-field">
-                  {t('audit.filterEntity')}
-                  <Select
-                    value={filters.entityKind}
-                    onChange={(value) => setFilter({ entityKind: value })}
-                    options={[
-                      { value: '', label: t('audit.filterAll') },
-                      ...AUDIT_ENTITY_KINDS.map((k) => ({ value: k, label: tStrict(`audit.entityKind.${k}`) })),
-                    ]}
-                    ariaLabel={t('audit.filterEntity')}
-                  />
-                </div>
-                <div className="period-field">
-                  {t('audit.filterAction')}
-                  <Select
-                    value={filters.action}
-                    onChange={(value) => setFilter({ action: value })}
-                    options={[
-                      { value: '', label: t('audit.filterAll') },
-                      ...AUDIT_ACTIONS.map((a) => ({ value: a, label: tStrict(`audit.action.${a}`) })),
-                    ]}
-                    ariaLabel={t('audit.filterAction')}
-                  />
-                </div>
+                {headsOff && (
+                  <>
+                  <div className="period-field">
+                    {t('audit.filterEntity')}
+                    <Select
+                      value={filters.entityKind}
+                      onChange={(value) => setFilter({ entityKind: value })}
+                      options={[
+                        { value: '', label: t('audit.filterAll') },
+                        ...AUDIT_ENTITY_KINDS.map((k) => ({ value: k, label: tStrict(`audit.entityKind.${k}`) })),
+                      ]}
+                      ariaLabel={t('audit.filterEntity')}
+                    />
+                  </div>
+                  <div className="period-field">
+                    {t('audit.filterAction')}
+                    <Select
+                      value={filters.action}
+                      onChange={(value) => setFilter({ action: value })}
+                      options={[
+                        { value: '', label: t('audit.filterAll') },
+                        ...AUDIT_ACTIONS.map((a) => ({ value: a, label: tStrict(`audit.action.${a}`) })),
+                      ]}
+                      ariaLabel={t('audit.filterAction')}
+                    />
+                  </div>
+                  </>
+                )}
                 <Field label={t('audit.filterFrom')} className="period-field">
-                  <input
-                    className="field"
-                    type="date"
-                    value={filters.from}
-                    onChange={(e) => setFilter({ from: e.target.value })}
-                  />
+                  <DateField value={filters.from || null} onChange={(iso) => setFilter({ from: iso ?? '' })} />
                 </Field>
                 <Field label={t('audit.filterTo')} className="period-field">
-                  <input
-                    className="field"
-                    type="date"
-                    value={filters.to}
-                    onChange={(e) => setFilter({ to: e.target.value })}
-                  />
+                  <DateField value={filters.to || null} onChange={(iso) => setFilter({ to: iso ?? '' })} />
                 </Field>
               </div>
 
-              <DataTable<AuditRow>
-                columns={auditColumns}
-                rows={visible}
-                rowKey={(row) => row.id}
+              <DataTable
+                list={list}
                 caption={t('audit.title')}
                 loading={state.kind === 'loading'}
                 error={state.kind === 'error' ? state.error : undefined}
                 onRetry={refetch}
                 skeletonRows={4}
-                emptyState={
-                  filterActive ? (
-                    <EmptyState
-                      title={t('audit.emptyFiltered')}
-                      hint={t('audit.emptyFilteredHint')}
-                      filtered={{ onClear: () => setFilter(NO_FILTERS) }}
-                    />
-                  ) : (
-                    <EmptyState title={t('audit.empty')} hint={t('audit.emptyHint')} />
-                  )
-                }
+                emptyState={filterActive ? noneFound : <EmptyState title={t('audit.empty')} hint={t('audit.emptyHint')} />}
+                noMatch={filterActive ? noneFound : undefined}
               />
-
-              {state.kind === 'ok' && matching.length > visible.length && (
-                <div className="audit-more">
-                  <span className="audit-more-count">
-                    {t('audit.shownOf', { shown: visible.length, total: matching.length })}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn--secondary btn--sm"
-                    onClick={() => setShown((count) => count + AUDIT_PAGE_STEP)}
-                  >
-                    {t('audit.loadMore')}
-                  </button>
-                </div>
-              )}
             </div>
-          )}
         </>
       )}
     </section>

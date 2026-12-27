@@ -1,0 +1,58 @@
+{
+  "surfaces/Journal/ArchiveTab.tsx#PeriodsTable:datatable:1": {
+    "what": "archived periods",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "gl_archive_periods"
+  },
+  "surfaces/Journal/ArchiveTab.tsx#ArchiveTab:datatable:1": {
+    "what": "bookings of the old system",
+    "role": "main",
+    "todo": "done",
+    "loads": "paged:50 of n, read whole up to 2000",
+    "why": "gl_archive_query sorts nothing itself: above 2000 entries the pages stay and the heads neither sort nor filter one page"
+  },
+  "surfaces/Journal/ArchiveTab.tsx#ArchiveTab:datatable:2": {
+    "what": "lines of one old booking",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one booking: the order is the booking's"
+  },
+  "surfaces/Journal/EntryDrawer.tsx#EntryDrawer:rows:1": {
+    "what": "lines of one booking, typed in",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an editor grid, the order is the booking's"
+  },
+  "surfaces/Journal/EntryDrawer.tsx#EntryDrawer:table:1": {
+    "what": "lines of one booking",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one booking, in the order it books: the two sides of one record, not a list"
+  },
+  "surfaces/Journal/VorlageParts.tsx#VorlageFields:table:1": {
+    "what": "lines of a template",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "every cell is a field"
+  },
+  "surfaces/Journal/JournalList.tsx#JournalList:aria-table:1": {
+    "what": "Buchungen",
+    "role": "main",
+    "todo": "keep",
+    "loads": "all",
+    "why": "its own grid of days, folds and Soll beside Haben; its heads sort, filter and keep their widths with the shared parts"
+  },
+  "surfaces/Journal/EntryInline.tsx#Legs:table:1": {
+    "what": "lines of one booking, opened in its row",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben of one booking, Soll first"
+  }
+}

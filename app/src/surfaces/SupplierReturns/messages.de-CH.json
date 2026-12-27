@@ -64,6 +64,23 @@
       "reverse": "Rücksendung stornieren",
       "download": "Rücksendung als PDF"
     },
+    "agreement": {
+      "record": "Antwort erfassen",
+      "title": "Zusage des Lieferanten",
+      "ask": "Angefragt, noch offen",
+      "agree": "Zusage erfassen",
+      "decline": "Absage erfassen",
+      "sendAnyway": "Trotzdem senden",
+      "asked": "Angefragt am {day}",
+      "agreed": "Zugesagt am {day}",
+      "declined": "Abgelehnt am {day}",
+      "ref": "Rücksendenummer des Lieferanten",
+      "qty": "Menge",
+      "price": "Gutschrift je Einheit, netto ({currency})",
+      "asOrdered": "wie bestellt",
+      "askedQty": "Angefragt",
+      "agreedPrice": "Vereinbart je Einheit"
+    },
     "form": {
       "receipt": "Wareneingang",
       "date": "Rücksendedatum",
@@ -75,6 +92,13 @@
       "creditAmount": "Betrag inkl. MWST"
     },
     "errors": {
+      "bonus_already_requested": "Den Bonus dieses Jahres hast du beim Lieferanten schon verlangt.",
+      "bonus_agreement_not_counting": "Seit die Lieferanten zusammengelegt sind, zählt eine andere Vereinbarung. Verwirf diesen Entwurf und verlange den Bonus dort.",
+      "agreement_required": "Der Lieferant hat der Rücksendung noch nicht zugesagt.",
+      "return_declined": "Der Lieferant nimmt diese Ware nicht zurück.",
+      "agreed_qty_above_asked": "Mehr, als du zurückgeben willst. Ändere zuerst die Menge im Entwurf.",
+      "nothing_agreed": "So bliebe keine Position übrig. Halte stattdessen fest, dass der Lieferant ablehnt.",
+      "reason_required": "Gib einen Grund an.",
       "return_exceeds_received": "Mehr, als diese Position noch zurückgeben kann.",
       "nothing_returnable": "Alles aus diesem Wareneingang ist schon zurückgesandt.",
       "receipt_not_posted": "Zurücksenden geht nur aus einem gebuchten Wareneingang.",
@@ -92,7 +116,7 @@
   "help": {
     "SupplierReturns": {
       "title": "Rücksendungen",
-      "body": "Die Rücksendungen: Ware, die du einem Lieferanten aus einem gebuchten Wareneingang zurückschickst, mit Grund und der Gutschrift, die du dafür erwartest. Auch ein Jahresbonus ohne Ware steht hier.\n\nEine Rücksendung öffnet sich unter ihrer Zeile, mit den zurückgesandten Positionen und den verknüpften Gutschriften. Mehr zurückschicken, als eingegangen ist, geht nicht. Die Ware verlässt das Lager zu den Kosten, zu denen sie kam.\n\nDie Rücksendung selbst bucht kein Geld. Erst die Gutschrift des Lieferanten mindert die Schuld und die Vorsteuer.",
+      "body": "Ware, die du einem Lieferanten aus einem gebuchten Wareneingang zurückschickst, mit Grund und erwarteter Gutschrift. Ein Jahresbonus ohne Ware steht auch hier.\n\nUnter der Zeile stehen die Positionen und die verknüpften Gutschriften. Mehr, als eingegangen ist, geht nicht zurück. Die Ware verlässt das Lager zu den Kosten, zu denen sie kam.\n\nGeld bucht erst die Gutschrift des Lieferanten: Sie mindert die Schuld und die Vorsteuer.\n\nMit Vereinbarung hältst du vor dem Senden fest, was der Lieferant sagt: Rücksendenummer, Menge und Gutschrift je Einheit. Geänderte Positionen heben sie auf.\n\nMit dem Stand zum Jahresbonus zeigt die Seite des Lieferanten, was dieses Jahr verrechnet ist, welche Stufe gilt und was bis zur nächsten fehlt.",
       "concepts": [
         "vorsteuer"
       ]

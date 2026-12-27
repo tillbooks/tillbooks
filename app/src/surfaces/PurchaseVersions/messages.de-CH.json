@@ -6,6 +6,7 @@
     "title": "Bestellversionen",
     "noWorkspace": "Wähle einen Mandanten, um Bestellversionen zu sehen.",
     "error": {
+      "order_on_hold": "Die Bestellung ist angehalten: gib sie zuerst frei.",
       "transport": "Die Bestellungen konnten nicht geladen werden."
     },
     "empty": {
@@ -41,6 +42,8 @@
       "superseded": "Ersetzt"
     },
     "amend": {
+      "place": "Lieferort",
+      "placeOfOrder": "Ort der Bestellung",
       "title": "Änderung",
       "reason": "Grund",
       "qty": "Menge",
@@ -50,6 +53,8 @@
       "delta": "Verpflichtungsänderung"
     },
     "violation": {
+      "line_all_received": "Diese Position ist schon ganz da: ihr Ort bleibt.",
+      "place_archived": "Dieser Lagerort ist archiviert: wähle einen anderen.",
       "qty_below_received": "Die Menge darf nicht unter die bereits erhaltene Menge fallen.",
       "line_has_receipts": "Eine Position mit Wareneingang kann nicht entfernt werden.",
       "line_not_found": "Die Position existiert nicht mehr."

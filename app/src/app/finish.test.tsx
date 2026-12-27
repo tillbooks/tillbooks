@@ -28,7 +28,7 @@ function stampWith(prefs: Record<string, PrefValue>): HTMLElement {
 }
 
 afterEach(() => {
-  for (const name of ['data-card-depth', 'data-card-radius', 'data-row-hover', 'data-header-primary']) document.documentElement.removeAttribute(name);
+  for (const name of ['data-card-depth', 'data-card-radius', 'data-row-hover', 'data-header-primary', 'data-focus-style', 'data-hover-edge', 'data-row-focus', 'data-row-actions']) document.documentElement.removeAttribute(name);
 });
 
 describe('D214 round 2: the card finish on the root', () => {
@@ -54,5 +54,29 @@ describe('D214 round 2: the card finish on the root', () => {
   it('D257 item 7: a header primary is outlined by default; appearance.header_primary = filled brings the fill back', () => {
     expect(stampWith({})).toHaveAttribute('data-header-primary', 'outline');
     expect(stampWith({ 'appearance.header_primary': 'filled' })).toHaveAttribute('data-header-primary', 'filled');
+  });
+
+  it('D297: the focus and state effects default to the neutral picks', () => {
+    const root = stampWith({});
+    expect(root).toHaveAttribute('data-focus-style', 'rand');
+    expect(root).toHaveAttribute('data-hover-edge', 'neutral');
+    expect(root).toHaveAttribute('data-row-focus', 'grund');
+    expect(root).toHaveAttribute('data-row-actions', 'voll');
+  });
+
+  it.each(['heute', 'hauch', 'grund'])('D297: appearance.focus_style = %s stamps it', (v) => {
+    expect(stampWith({ 'appearance.focus_style': v })).toHaveAttribute('data-focus-style', v);
+  });
+
+  it('D297: appearance.hover_edge = akzent stamps akzent', () => {
+    expect(stampWith({ 'appearance.hover_edge': 'akzent' })).toHaveAttribute('data-hover-edge', 'akzent');
+  });
+
+  it('D297: appearance.row_focus = box stamps box', () => {
+    expect(stampWith({ 'appearance.row_focus': 'box' })).toHaveAttribute('data-row-focus', 'box');
+  });
+
+  it('D297: appearance.row_actions = bei_hover stamps bei_hover', () => {
+    expect(stampWith({ 'appearance.row_actions': 'bei_hover' })).toHaveAttribute('data-row-actions', 'bei_hover');
   });
 });

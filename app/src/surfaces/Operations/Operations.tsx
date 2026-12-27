@@ -5,11 +5,11 @@
  * WHY THE SPLIT. `/setup` had grown into one twelve-panel scroll that mixed two rhythms: the
  * first-hour profile work a person does once when a workspace is born (name, address, currency,
  * fiscal year, the workspaces list), and the standing operational panels a person visits ON PURPOSE
- * later (the offline-trust proof, the runtime line, sync and hosting, data and backup, the
+ * later (the offline-trust proof, the runtime line, sync and hosting, the
  * implementation roster, diagnostics and feedback). Profil stays at `/setup`; this surface holds the
- * six operational panels, in the order they read: trust and its live runtime line first, then the
- * publish/egress posture, then the backup tool it hands off to, then the cross-client roster, then
- * the diagnostics preference last.
+ * operational panels, in the order they read: trust and its live runtime line first, then the
+ * publish/egress posture, then the cross-client roster, then the diagnostics preference. The backups are a page
+ * of their own since 23.12.2026 (`/operations/backups`, surfaces/Backups).
  *
  * This is a MOVE, not a rewrite: each panel keeps its own behaviour, its A24 padlock, its help entry
  * and its no-workspace render-away. The composition mirrors the one it left on `/setup`.
@@ -18,9 +18,9 @@
  * to have no h1 at all, so it read as a document whose first heading was "Vertrauen", with no name
  * for a screen reader and no help entry point.
  */
-import { useState } from 'react';
+import { Navigate, useLocation } from 'react-router-dom';
 
-import { DataBackup } from './DataBackup';
+import { ApiCatalog } from './ApiCatalog';
 import { Diagnostics } from './Diagnostics';
 import { ImplementationRoster } from './ImplementationRoster';
 import { SyncHosting } from './SyncHosting';
@@ -29,16 +29,14 @@ import { Trust } from './Trust';
 import { RuntimeLine } from '../FirstRun/RuntimeLine';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
+import { TableGear } from '../../components/TableList';
 import { useT } from '../../i18n';
 import './Diagnostics.css';
 
 export function Operations() {
   const t = useT();
-  // D152 (03.10.2026): the header's action slot, handed to Data & Backup so "Jetzt sichern", the
-  // surface's one primary, renders in the header and is in view at load. The panel keeps the
-  // button's behaviour; only where it renders moves. With no workspace or no right the panel
-  // renders away, and the slot stays empty (hide, never show-then-reject).
-  const [actionSlot, setActionSlot] = useState<HTMLElement | null>(null);
+  // The backups stood here under this anchor; a kept link still opens them.
+  if (useLocation().hash === '#data-title') return <Navigate to="/operations/backups" replace />;
   return (
     // One column, one measure, one rhythm: the operational panels sit in a single stack, the same
     // gap and measure the profile surface uses, so the two surfaces read as siblings.
@@ -47,7 +45,7 @@ export function Operations() {
         title={t('nav.operations')}
         titleId="operations-title"
         help={<SurfaceHelp surface="Operations" />}
-        actions={<span ref={setActionSlot} className="operations-header-action" />}
+        actions={<TableGear />}
       />
       {/* M02: Trust and SyncHosting read the SAME sync contract; the provider lets a dial flip on
           SyncHosting refresh Trust's availability line live, without a reload (they stay decoupled). */}
@@ -59,17 +57,14 @@ export function Operations() {
             design, so unlike Trust it stays visible before a ledger exists (spec §6, surface 2). */}
         <RuntimeLine />
         {/* M02 Sync & hosting: the publish dial and the delivery/egress posture (spec §6). It reads as
-            a sibling of Trust/RuntimeLine above, and its exit box hands off to Data & Backup directly
-            below, so the link is a one-scroll hop. Renders away with no workspace, like Trust. */}
+            a sibling of Trust/RuntimeLine above, and its exit box links the page Sicherungen. Renders away with no workspace, like Trust. */}
         <SyncHosting />
       </SyncSignalProvider>
-      {/* G04 Data & Backup: a full-workspace tool with a handful of actions (spec §6). Renders itself
-          away with no workspace, like Diagnostics and Trust. */}
-      <DataBackup headerSlot={actionSlot} />
       {/* G20 US-G20.4: the cross-client implementation roster, the Datenübernahme home. One row per
           mandate, composed over A23 client-side, metadata only. Renders away with no projects. */}
       <ImplementationRoster />
       <Diagnostics />
+      <ApiCatalog />
     </section>
   );
 }

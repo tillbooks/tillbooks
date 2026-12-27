@@ -1,0 +1,9 @@
+{
+  "release": "1.0.0-beta.11",
+  "what": "An invented book that the published release wrote: a settlement feed with one sale of 108.10 and one fee of 54.05 without VAT, booked as one payout with its events in one entry, then a backup and a restore of the company by the same release. Every name and amount is invented.",
+  "schemaGeneration": 33,
+  "original": "ws_b1ca0937-275a-4326-9f19-b0cb52a06e3c",
+  "restored": "ws_67e0be94-815e-4c51-9de6-87f4e9de3999",
+  "sqlSha256": "c132f180e9229f1e083f355bbc2be711f59cb7a8606fe31d073758fff55d9cf2",
+  "bookDigest": "83b69bdf482c44c5cebb7145db88ea2bf59c78ceeb120f9b0d221196559dbbcd"
+}

@@ -39,6 +39,8 @@ export const UPSERT_FIELDS = [
   'description',
   'note',
   'status',
+  'expenseAccountId',
+  'purchaseTaxCode',
 ] as const;
 
 type Row = Record<string, unknown> & { id: string };
@@ -111,6 +113,7 @@ export function applyItemWrites(
   ctx: WorkspaceContext,
   writes: readonly PlannedItemWrite[],
   atomic: boolean,
+  spokenFor?: ReadonlySet<string>,
 ): { results: ItemRowResult[]; changes: ItemChange[]; createdIds: string[]; unchanged: number } {
   const results: ItemRowResult[] = [];
   const changes: ItemChange[] = [];
@@ -118,15 +121,17 @@ export function applyItemWrites(
   let unchanged = 0;
   for (const w of writes) {
     if (w.itemId === null) {
-      const made = createItem(ctx, w.fields as unknown as CreateItemInput);
+      const made = createItem(ctx, w.fields as unknown as CreateItemInput, spokenFor);
       if (!made.ok) {
         results.push({ index: w.index, sku: w.sku, ok: false, error: made.error, detail: detailOf(made as unknown as Record<string, unknown>) });
         continue;
       }
       const id = (made.item as { id: string }).id;
       createdIds.push(id);
+      // US-D00.71: a row without a number answers with the one its item was given.
+      const sku = w.sku ?? (made.item as { sku?: string | null }).sku ?? null;
       const warnings = (made.item as { defaultTaxCode: string | null }).defaultTaxCode === null ? ['tax_code_missing'] : [];
-      results.push({ index: w.index, sku: w.sku, ok: true, itemId: id, created: true, ...(warnings.length > 0 ? { warnings } : {}) });
+      results.push({ index: w.index, sku, ok: true, itemId: id, created: true, ...(warnings.length > 0 ? { warnings } : {}) });
       continue;
     }
     const before = readRow(ctx, w.itemId);
@@ -134,7 +139,11 @@ export function applyItemWrites(
       results.push({ index: w.index, sku: w.sku, ok: false, error: 'not_found' });
       continue;
     }
-    const done = updateItem(ctx, { itemId: w.itemId, patch: w.fields as ItemPatch });
+    // A row that repeats the stored cost states nothing new: it is not sent, so the exact cost learned from an order
+    // (D02 7b) outlives an import that only renames. `update_item` with the same amount does replace it.
+    const { costPriceMinor, ...others } = w.fields;
+    const patch = (costPriceMinor === undefined || costPriceMinor === before.cost_price_minor ? others : w.fields) as ItemPatch;
+    const done = updateItem(ctx, { itemId: w.itemId, patch });
     if (!done.ok) {
       results.push({ index: w.index, sku: w.sku, ok: false, error: done.error, detail: detailOf(done as unknown as Record<string, unknown>) });
       continue;
@@ -154,7 +163,7 @@ export function runItemWriteAct(
   kind: ItemBulkActKind,
   writes: readonly PlannedItemWrite[],
   refusedUpFront: readonly ItemRowResult[],
-  opts: { atomic: boolean; reason?: string | null },
+  opts: { atomic: boolean; reason?: string | null; spokenFor?: ReadonlySet<string> },
   afterApply?: (actId: string | null) => void,
 ): Result<ItemsUpsertOk> {
   if (opts.atomic && refusedUpFront.length > 0) {
@@ -163,7 +172,7 @@ export function runItemWriteAct(
   try {
     return ctx.store.tx(() => {
       const matched = writes.filter((w) => w.itemId !== null).map((w) => readRow(ctx, w.itemId as string)).filter((r): r is Row => r !== undefined);
-      const applied = applyItemWrites(ctx, writes, opts.atomic);
+      const applied = applyItemWrites(ctx, writes, opts.atomic, opts.spokenFor);
       const results = [...refusedUpFront, ...applied.results].sort((a, b) => a.index - b.index);
       let actId: string | null = null;
       if (applied.changes.length > 0 || applied.createdIds.length > 0) {

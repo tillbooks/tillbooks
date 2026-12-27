@@ -63,7 +63,7 @@ test('routes: a denied queue, a failed queue and an empty queue add nothing', ()
     provider('bank_a', '/bank', 3),
     provider('books', '/journal', 9, { cap: 'read_books' }),
     provider('boom', '/umsatz', 5, { throws: true }),
-    provider('empty', '/checklisten', 0),
+    provider('empty', '/abschluss', 0),
   ]);
   assert.deepEqual(res.routes, [{ route: '/bank', count: 3 }]);
   assert.equal(res.incomplete, true);

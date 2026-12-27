@@ -12,6 +12,7 @@
  *   - ArrowDown opens at the first item, ArrowUp opens at the LAST one.
  *   - ArrowDown / ArrowUp move between items and wrap at both ends.
  *   - Home / End jump to the first / last item.
+ *   - A letter moves to the next item that starts with it, so a long list needs no search field of its own.
  *   - Escape closes the menu and returns focus TO THE TRIGGER. Losing the focus position to the
  *     body is the classic bug in this pattern, so it is asserted in the tests.
  *   - Tab closes the menu and lets the browser move on naturally.
@@ -30,10 +31,11 @@
  * `quiet` makes the trigger a ghost (K-21): a list with one overflow per row would otherwise draw a
  * bordered box on every line.
  */
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 
 import { MoreGlyph, VOCABULARY, type VocabularyIcon } from './icons';
 import { Overlay } from './Overlay';
+import { LockGlyph } from './states/glyphs';
 import { Tooltip } from './Tooltip';
 import { UNPLACED, useAnchoredPlacement } from '../lib/useAnchoredPlacement';
 import { useKeepInView } from '../lib/useKeepInView';
@@ -44,6 +46,8 @@ export interface OverflowMenuItem {
   key: string;
   /** The visible, already-localised label. There is no glyph-only item: every row reads as words. */
   label: string;
+  /** A fact beside the item's name (what is free of it), on a line of its own in the dim ink; such a name may wrap too. */
+  detail?: string;
   /**
    * A small glyph BESIDE the label (D180), never instead of it: decorative, so it is hidden from
    * assistive tech and the label stays the item's name.
@@ -55,15 +59,34 @@ export interface OverflowMenuItem {
    * the state is never colour alone. Omitted: a plain `menuitem`.
    */
   checked?: boolean;
+  /**
+   * A choice of its own beside the group's one (the ticks Export and verwalten beside a role's word): a `menuitemcheckbox`,
+   * `mixed` while only a part of it is on. Never together with `checked`.
+   */
+  tick?: boolean | 'mixed';
+  /** D324: `checked` is a switch of its own, not one of a group (which tabs show): `menuitemcheckbox`. */
+  toggle?: boolean;
+  /** D324: the menu stays open after the act, for one that is repeated (wider, wider) or a list of switches. */
+  stay?: boolean;
+  /** D324: a hairline above this item. */
+  rule?: boolean;
   onSelect: () => void;
   /** Renders the item in the danger variant. Destructive items are passed last by the caller. */
   danger?: boolean;
   disabled?: boolean;
+  /** Why it cannot be done now: the item stays in its place, off, with a padlock, and says this on hover and focus. */
+  cause?: string | undefined;
   /**
    * D187 (the filter menu): items that share a `group` sit under one quiet heading, shown once above the
    * first of them. The heading is presentational; the item's accessible name gains it ("Status: Offen").
    */
   group?: string;
+  /** A short fact at the end of the line, in the dim ink (how many rows a view shows). Part of the item's name. */
+  end?: string;
+  /** A small sign right after the words (a shared view's two people), and what it says: part of the item's name. */
+  sign?: { glyph: ReactNode; name: string };
+  /** The group's heading says that something is wrong (two rights that must not meet): in the warning ink. */
+  groupTone?: 'warn';
 }
 
 export interface OverflowMenuProps {
@@ -87,7 +110,7 @@ export interface OverflowMenuProps {
    * trigger's accessible name stays `label`.
    */
   icon?: VocabularyIcon;
-  /** The tooltip's second line for an `icon` trigger. */
+  /** The tooltip's second line for an `icon` trigger; for a word trigger that is a count, what it counts. */
   tooltip?: string;
   /** An extra class on the menu's root (a surface's reveal rules). */
   className?: string;
@@ -101,16 +124,56 @@ export interface OverflowMenuProps {
   triggerClassName?: string;
   /** D261: the trigger's tab stop inside a roving-tabindex widget (a menu tree row): -1 keeps it out of the Tab order. */
   triggerTabIndex?: number;
+  /** One quiet line over the items: what the menu is about, where a grid opens the same menu in every cell. */
+  heading?: string | undefined;
+  /** The edge the menu shares with its trigger (default: the start of words, the end of a glyph). */
+  align?: 'start' | 'end';
   /** D261: dense rows (32px, the D116 floor) under a fine pointer; a touch screen keeps the 44px target. */
   dense?: boolean;
+  /**
+   * US-G00.17: a word trigger that is also something else, a tab of a row (`role`, `aria-selected`, `id`, `data-*`). What the
+   * menu itself says of its trigger stays.
+   */
+  triggerProps?: Pick<ButtonHTMLAttributes<HTMLButtonElement>, 'role' | 'id' | 'aria-selected' | 'aria-controls'> & Record<`data-${string}`, string | undefined>;
+  /** On a phone: a sheet from the bottom, above the tab bar, instead of a list at the trigger. */
+  sheet?: boolean;
+  /** Items as high as the rows of the list the menu stands in (36px) and in the plain weight. */
+  rows?: boolean;
+  /** The trigger's ancestor the menu opens under (a selector), when the words it belongs to stand before the trigger. */
+  anchor?: string;
+  /**
+   * A long list under a button at the end of its content («Recht hinzufügen»): the menu opens BELOW its trigger and never above.
+   * Where the window ends too soon, the page scrolls first (room is made under the trigger while the menu is open); the list is
+   * as high as the room under the trigger and scrolls inside. A later scroll of the page closes it, like every menu.
+   */
+  below?: boolean;
+  /** The look of a drawn value menu: words in the regular weight, the check at the END of the chosen entry. */
+  plain?: boolean;
 }
 
 /** The check beside the chosen item of a radio group: the vocabulary's own (Fertig), drawn once. */
 const CheckMark = VOCABULARY.done.glyph;
 /** The check's slot keeps its width when empty, so the words of a group line up. */
 const CHECK_SLOT: CSSProperties = { display: 'inline-flex', width: 16, flex: '0 0 auto' };
+/** `below`: the height a long list gets at least under its trigger, and the air kept to the window's edge. */
+const BELOW_ROOM = 320;
+const BELOW_EDGE = 8;
 
-export function OverflowMenu({ label, items, disabled = false, quiet = true, icon, tooltip, className, triggerLabel, triggerClassName, triggerTabIndex, dense = false }: OverflowMenuProps) {
+/** An item that is off says why, as every act that is off does. */
+function Cause({ text, children }: { text: string | undefined; children: ReactElement }) {
+  return text === undefined ? children : <Tooltip content={text}>{children}</Tooltip>;
+}
+
+/** What scrolls `el`: the nearest ancestor that scrolls on the block axis, or the page. */
+function scrollerOf(el: HTMLElement): Element | null {
+  for (let node = el.parentElement; node !== null && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight) return node;
+  }
+  return document.scrollingElement;
+}
+
+export function OverflowMenu({ label, items, disabled = false, quiet = true, icon, tooltip, className, triggerLabel, triggerClassName, triggerTabIndex, align, dense = false, heading, triggerProps, anchor, sheet = false, rows = false, below = false, plain = false }: OverflowMenuProps) {
   const worded = triggerLabel !== undefined;
   const [open, setOpen] = useState(false);
   /** Index of the item currently holding focus. -1 while the menu is closed. */
@@ -119,10 +182,12 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
   const rootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const anchorRef = useRef<Element | null>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const menuId = useId();
-  const triggerId = useId();
+  const ownId = useId();
+  const triggerId = triggerProps?.id ?? ownId;
   const nameId = useId();
 
   const openAt = useCallback(
@@ -150,8 +215,45 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
   // The list always renders in the overlay layer (a portal on `document.body`), fixed to the trigger: below
   // it, or above it when the viewport has no room below. A scroll or a resize closes it rather than leaving
   // it hanging where the trigger was. It is never in flow: a clipping container would cut it.
-  const place = useAnchoredPlacement(open, { anchorRef: triggerRef, floatingRef: listRef, estimate: items.length * 46 + 16, align: worded ? 'start' : 'end', onDismiss: closeQuietly });
-  useKeepInView(listRef, open && place !== null, triggerRef);
+  // The sheet of a phone hangs from no trigger, so a scroll behind it leaves it open.
+  const place = useAnchoredPlacement(open && !sheet, { anchorRef: anchor === undefined ? triggerRef : anchorRef, floatingRef: listRef, estimate: items.length * (dense ? 34 : 46) + 16, align: align ?? (worded ? 'start' : 'end'), onDismiss: closeQuietly, ...(below === true ? { below: true } : {}) });
+  // `below` keeps its own side: the shared net would flip a long list above its trigger.
+  useKeepInView(listRef, open && place !== null && !sheet && !below, triggerRef);
+
+  // `below`: the room made under the trigger goes when the menu closes.
+  const roomRef = useRef<{ root: HTMLElement; was: string } | null>(null);
+  useEffect(() => {
+    if (open) return undefined;
+    const made = roomRef.current;
+    if (made !== null) made.root.style.marginBottom = made.was;
+    roomRef.current = null;
+    return undefined;
+  }, [open]);
+  useEffect(
+    () => () => {
+      if (roomRef.current !== null) roomRef.current.root.style.marginBottom = roomRef.current.was;
+    },
+    [],
+  );
+  /**
+   * Opens the menu. `below`: where the window ends too soon under the trigger, room is made there first and the page scrolls to
+   * it; the menu opens once that scroll is over, since a scroll closes a menu like every other.
+   */
+  const openFrom = (index: number) => {
+    const root = rootRef.current;
+    const from = triggerRef.current;
+    if (!below || sheet || disabled || items.length === 0 || root === null || from === null || roomRef.current !== null) return openAt(index);
+    const want = Math.min(items.length * 48 + 16, BELOW_ROOM);
+    const need = Math.ceil(want - (window.innerHeight - from.getBoundingClientRect().bottom - 4 - BELOW_EDGE));
+    if (need <= 0) return openAt(index);
+    roomRef.current = { root, was: root.style.marginBottom };
+    root.style.marginBottom = `${need}px`;
+    const scroller = scrollerOf(root);
+    if (typeof scroller?.scrollBy === 'function') scroller.scrollBy({ top: need, behavior: 'instant' });
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => openAt(index)));
+  };
+  const top = below && place !== null && typeof place.top === 'number' ? place.top : null;
+  const placed: CSSProperties | null = top === null ? place : { ...place, maxHeight: Math.max(0, window.innerHeight - top - BELOW_EDGE), overflowY: 'auto' };
 
   // Roving focus: whenever the active index changes while open, move real DOM focus to match.
   useEffect(() => {
@@ -174,15 +276,18 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [open, closeQuietly]);
 
+  // A menu of choices opens on the one that is chosen, so Enter twice changes nothing (APG).
+  const start = Math.max(0, items.findIndex((i) => i.checked === true));
+
   function onTriggerKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      openAt(0);
+      openFrom(start);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      openAt(items.length - 1);
+      openFrom(items.length - 1);
     }
-    // Enter and Space are left to the browser: they fire `click`, which opens at the first item.
+    // Enter and Space are left to the browser: they fire `click`, which opens at the chosen or the first item.
   }
 
   function onMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
@@ -212,12 +317,22 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
         closeQuietly();
         break;
       default:
+        if (event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          const letter = event.key.toLocaleLowerCase();
+          const order = items.map((_, i) => (activeIndex + 1 + i) % items.length);
+          const next = order.find((i) => items[i]?.label.toLocaleLowerCase().startsWith(letter) === true);
+          if (next !== undefined) setActiveIndex(next);
+        }
         break;
     }
   }
 
   function selectItem(item: OverflowMenuItem) {
-    if (item.disabled === true) return;
+    if (item.disabled === true || item.cause !== undefined) return;
+    if (item.stay === true) {
+      item.onSelect();
+      return;
+    }
     // Focus returns to the trigger BEFORE the action runs, so an action that opens a dialog
     // inherits a sane return point once that dialog closes.
     closeAndRefocus();
@@ -227,9 +342,13 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
   const Glyph = icon === undefined ? MoreGlyph : VOCABULARY[icon].glyph;
   const trigger = (
     <button
+      {...triggerProps}
       type="button"
       id={triggerId}
-      ref={triggerRef}
+      ref={(node) => {
+        triggerRef.current = node;
+        anchorRef.current = anchor === undefined ? node : (node?.closest(anchor) ?? node);
+      }}
       className={
         worded
           ? `${triggerClassName ?? 'btn btn--ghost btn--sm'} overflow-menu-trigger overflow-menu-trigger--words`
@@ -238,11 +357,11 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
       aria-label={label}
       aria-haspopup="menu"
       aria-expanded={open}
-      aria-controls={open ? menuId : undefined}
+      aria-controls={open ? menuId : triggerProps?.['aria-controls']}
       disabled={disabled || items.length === 0}
       data-icon={icon}
       tabIndex={triggerTabIndex}
-      onClick={() => (open ? closeQuietly() : openAt(0))}
+      onClick={() => (open ? closeQuietly() : openFrom(start))}
       onKeyDown={onTriggerKeyDown}
     >
       {worded ? (
@@ -257,50 +376,91 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
 
   const menuList = (
         <div
-          className={['overflow-menu-list', 'overflow-menu-list--portal', worded ? 'overflow-menu-list--start' : '', dense ? 'overflow-menu-list--dense' : ''].filter(Boolean).join(' ')}
+          className={['overflow-menu-list', 'overflow-menu-list--portal', worded ? 'overflow-menu-list--start' : '', dense ? 'overflow-menu-list--dense' : '', below ? 'overflow-menu-list--below' : '', plain ? 'overflow-menu-list--plain' : '', rows ? 'overflow-menu-list--rows' : '', sheet ? 'overflow-menu-list--sheet' : ''].filter(Boolean).join(' ')}
           id={menuId}
           ref={listRef}
-          style={place ?? UNPLACED}
+          style={sheet ? undefined : (placed ?? UNPLACED)}
           role="menu"
           aria-labelledby={triggerId}
           onKeyDown={onMenuKeyDown}
         >
+          {heading !== undefined && (
+            <div className="overflow-menu-heading" aria-hidden="true">
+              {heading}
+            </div>
+          )}
           {items.map((item, index) => (
             <Fragment key={item.key}>
-              {item.danger === true && index > 0 && items[index - 1]?.danger !== true && (
+              {index > 0 && (item.rule === true || (item.danger === true && items[index - 1]?.danger !== true)) && (
                 <div role="separator" className="overflow-menu-separator" />
               )}
               {item.group !== undefined && items[index - 1]?.group !== item.group && (
-                <div className="overflow-menu-group" aria-hidden="true">
+                <div className={item.groupTone === 'warn' ? 'overflow-menu-group overflow-menu-group--warn' : 'overflow-menu-group'} aria-hidden="true">
                   {item.group}
                 </div>
               )}
-              <button
-                type="button"
-                role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
-                aria-checked={item.checked === undefined ? undefined : item.checked}
-                aria-label={item.group === undefined ? undefined : `${item.group}: ${item.label}`}
-                ref={(node) => {
-                  itemRefs.current[index] = node;
-                }}
-                className={`btn btn--sm btn--menu ${item.danger === true ? 'btn--danger' : 'btn--secondary'}`}
-                tabIndex={index === activeIndex ? 0 : -1}
-                aria-disabled={item.disabled === true ? true : undefined}
-                onClick={() => selectItem(item)}
-                onFocus={() => setActiveIndex(index)}
-              >
-                {item.checked !== undefined ? (
-                  <span aria-hidden="true" className="overflow-menu-check" style={CHECK_SLOT}>
-                    {item.checked ? <CheckMark size={16} /> : null}
-                  </span>
-                ) : null}
-                {item.glyph !== undefined ? (
-                  <span aria-hidden="true" className="overflow-menu-item-glyph">
-                    {item.glyph}
-                  </span>
-                ) : null}
-                {item.label}
-              </button>
+              <Cause text={item.cause}>
+                <button
+                  type="button"
+                  role={item.tick !== undefined || (item.checked !== undefined && item.toggle === true) ? 'menuitemcheckbox' : item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+                  aria-checked={item.tick ?? item.checked}
+                  aria-label={
+                    item.group === undefined && item.end === undefined && item.sign === undefined
+                      ? undefined
+                      : `${item.group === undefined ? '' : `${item.group}: `}${[item.label, item.detail, item.end, item.sign?.name].filter((part) => part !== undefined).join(', ')}`
+                  }
+                  ref={(node) => {
+                    itemRefs.current[index] = node;
+                  }}
+                  className={`btn btn--sm btn--menu ${item.danger === true ? 'btn--danger' : 'btn--secondary'}${item.detail === undefined ? '' : ' btn--menu-two'}`}
+                  tabIndex={index === activeIndex ? 0 : -1}
+                  aria-disabled={item.disabled === true || item.cause !== undefined ? true : undefined}
+                  onClick={() => selectItem(item)}
+                  onFocus={() => setActiveIndex(index)}
+                >
+                  {item.cause !== undefined && <LockGlyph size={14} />}
+                  {item.tick !== undefined ? (
+                    <span aria-hidden="true" className="overflow-menu-box" data-on={item.tick === true ? '' : undefined} data-mixed={item.tick === 'mixed' ? '' : undefined}>
+                      {item.tick === true ? <CheckMark size={16} /> : null}
+                    </span>
+                  ) : item.checked !== undefined && !plain ? (
+                    <span aria-hidden="true" className="overflow-menu-check" style={CHECK_SLOT}>
+                      {item.checked ? <CheckMark size={16} /> : null}
+                    </span>
+                  ) : null}
+                  {item.glyph !== undefined ? (
+                    <span aria-hidden="true" className="overflow-menu-item-glyph">
+                      {item.glyph}
+                    </span>
+                  ) : null}
+                  {item.end === undefined && item.sign === undefined && item.detail === undefined ? (
+                    item.label
+                  ) : (
+                    <>
+                      <span className="overflow-menu-words">
+                        {item.label}
+                        {item.detail !== undefined && (
+                          <>
+                            {' '}
+                            <span className="overflow-menu-detail">{item.detail}</span>
+                          </>
+                        )}
+                      </span>
+                      {item.sign !== undefined && (
+                        <span aria-hidden="true" className="overflow-menu-sign">
+                          {item.sign.glyph}
+                        </span>
+                      )}
+                      {item.end !== undefined && <span className="overflow-menu-end t-num">{item.end}</span>}
+                    </>
+                  )}
+                  {plain && item.checked !== undefined && item.tick === undefined ? (
+                    <span aria-hidden="true" className="overflow-menu-check overflow-menu-check--end" style={CHECK_SLOT}>
+                      {item.checked ? <CheckMark size={16} /> : null}
+                    </span>
+                  ) : null}
+                </button>
+              </Cause>
             </Fragment>
           ))}
         </div>
@@ -309,7 +469,7 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
   if (worded) {
     return (
       <div className={className === undefined ? 'overflow-menu' : `overflow-menu ${className}`} ref={rootRef}>
-        {trigger}
+        {tooltip === undefined ? trigger : <Tooltip suppressed={open} descriptionId={nameId} content={<span id={nameId}>{tooltip}</span>}>{trigger}</Tooltip>}
         {open && <Overlay>{menuList}</Overlay>}
       </div>
     );
@@ -317,13 +477,14 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
 
   return (
     <div className={className === undefined ? 'overflow-menu' : `overflow-menu ${className}`} ref={rootRef}>
-      {/* D187: every glyph-only trigger is named on hover. The plain overflow reads "Mehr" over its
-          own label ("Weitere Aktionen für Kontakt X"), so a sighted pointer user sees what the three
-          dots hold; it used to show nothing on 166 rows (the 07.10.2026 audit). */}
+      {/* Three dots are known everywhere and show no words on hover (owner, 24.12.2026: "remove unnecessary tooltips"; it
+          replaces D187's bubble on every one). Their label is the accessible name as before. Any other glyph that opens a
+          menu (a download, a plus) still says what it opens. */}
       {/* D187 critic nit: the trigger's accessible name is already `label`, so the bubble describes it by
           its glyph's name only ("Mehr"); pointing at the whole bubble read the label a second time. */}
       <Tooltip
         suppressed={open}
+        quiet={icon === undefined || icon === 'more'}
         descriptionId={nameId}
         content={
           <>

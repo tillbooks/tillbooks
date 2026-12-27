@@ -65,6 +65,13 @@ export function renderBills(canned: Record<string, Handler>, route = '/bills', c
   const transport: Transport = async (action, input) => {
     calls.push({ action, input: input as Record<string, unknown> });
     const entry = canned[action];
+    // One bill is what the list says of it, unless the test says otherwise.
+    if (entry === undefined && action === 'get_vendor_bill') {
+      const list = canned.list_vendor_bills;
+      const answer = typeof list === 'function' ? list(input as Record<string, unknown>) : list;
+      const bill = ((answer?.body as { bills?: Record<string, unknown>[] } | undefined)?.bills ?? []).find((b) => b.id === (input as Record<string, unknown>).vendorBillId);
+      if (bill !== undefined) return ok({ vendorBill: bill });
+    }
     if (entry === undefined) return { status: 404, body: { ok: false, error: 'unknown_action' } };
     return typeof entry === 'function' ? entry(input as Record<string, unknown>) : entry;
   };
@@ -73,13 +80,10 @@ export function renderBills(canned: Record<string, Handler>, route = '/bills', c
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
           <TillClientProvider client={new TillClient(transport)}>
-            {prefs === undefined ? (
+            {/* The suites of the list say so; «Nach Arbeit», the default, has its own. */}
+            <PrefsProvider store={seededPrefs({ 'payables.page_layout': 'list', 'payables.row_open': 'panel', 'payables.aging': 'show', ...prefs })}>
               <Bills />
-            ) : (
-              <PrefsProvider store={seededPrefs(prefs)}>
-                <Bills />
-              </PrefsProvider>
-            )}
+            </PrefsProvider>
           </TillClientProvider>
         </WorkspaceProvider>
       </I18nProvider>
@@ -148,5 +152,67 @@ export async function openBillRow(ref: string): Promise<HTMLElement> {
     const panel = row.nextElementSibling?.querySelector<HTMLElement>('.bill-panel') ?? null;
     if (panel === null) throw new Error('the row did not open');
     return panel;
+  });
+}
+
+type Input = Record<string, unknown>;
+/** The stand-in: what a press books is kept in `ledger`, and the list answers the open amount that is left. */
+export function engine(list: Record<string, unknown> = listFixture) {
+  const state = { ledger: [] as { id: string; key: string; amountMinor: number }[], paid: new Map<string, number>(), setOff: [] as Input[], now: null as Record<string, unknown> | null };
+  const bills = (): Record<string, unknown>[] => (list.bills as Record<string, unknown>[]).map((b) => ({ ...b, openMinor: (b.openMinor as number) - (state.paid.get(b.id as string) ?? 0), paidMinor: (b.paidMinor as number) + (state.paid.get(b.id as string) ?? 0) }));
+  const canned: Record<string, Handler> = {
+    ...BASE,
+    list_vendor_bills: () => ok({ ...list, bills: bills() }),
+    get_vendor_bill: (input) => ok({ vendorBill: state.now ?? bills().find((b) => b.id === input.vendorBillId) }),
+    list_money_accounts: ok({ accounts: [{ id: 'acc_1' }, { id: 'acc_2' }] }),
+    suggest_payment_matches: ok({ candidates: [], bankAccount: { id: 'acc_2', reason: 'only' } }),
+    preview_payment: (input) => {
+      const row = (input.allocations as Input[])[0]!;
+      const open = bills().find((b) => b.id === row.documentId)?.openMinor as number;
+      const taken = row.amountMinor as number;
+      if (taken > open) return ok({ rows: [], legs: [], fx: null, error: { code: 'allocation_exceeds_open', documentId: row.documentId, openMinor: open } });
+      return ok({ currency: input.currency, amountMinor: input.amountMinor, onAccountMinor: 0, rows: [{ targetKind: 'vendor_bill', targetId: row.documentId, skontoVatMinor: 0, resultingOpenMinor: open - taken }], legs: [], fx: null, error: null });
+    },
+    record_payment: (input) => {
+      const held = state.ledger.find((p) => p.key === input.idempotencyKey);
+      const payment = held ?? { id: `pay_${state.ledger.length + 1}`, key: input.idempotencyKey as string, amountMinor: input.amountMinor as number };
+      if (held === undefined) {
+        state.ledger.push(payment);
+        const id = ((input.allocations as Input[])[0]!.documentId as string);
+        state.paid.set(id, (state.paid.get(id) ?? 0) + payment.amountMinor);
+      }
+      return ok({ paymentId: payment.id });
+    },
+    list_payments: (input) => ok({ payments: state.ledger.filter((p) => p.key === input.idempotencyKey).map((p) => ({ id: p.id, amountMinor: p.amountMinor, currency: 'CHF', status: 'posted' })) }),
+    list_vendor_credits: ok({ credits: [], total: 0 }),
+    list_supplier_prepayments: ok({ prepayments: [], openMinor: 0 }),
+    files_list_linked: ok({ files: [] }),
+    apply_vendor_credit: (input) => {
+      state.setOff.push(input);
+      for (const a of input.applications as Input[]) state.paid.set(a.vendorBillId as string, (state.paid.get(a.vendorBillId as string) ?? 0) + (a.amountMinor as number));
+      return ok({ vendorCreditId: input.vendorCreditId, applicationIds: [`vcapp_${state.setOff.length}`] });
+    },
+    apply_supplier_prepayment: (input) => {
+      state.setOff.push(input);
+      return ok({ supplierPrepaymentId: input.supplierPrepaymentId, applicationId: `spapp_${state.setOff.length}` });
+    },
+  };
+  return { state, canned };
+}
+
+export const credit = (extra: Record<string, unknown> = {}) => ({
+  id: 'vcredit_1', vendorId: 'contact_3', vendorName: 'Werkstoff AG', creditDate: '2026-07-08', vendorReference: 'GS-77', correctsBillId: null, currency: 'CHF',
+  netMinor: 19426, taxCode: 'VST-M', taxAmountMinor: 1574, grossMinor: 21000, status: 'posted', appliedMinor: 0, refundedMinor: 0, openMinor: 21000, text: 'Bruchware Lieferung 12',
+  applications: [], lines: [], baseGrossMinor: null, fxRate: null, ...extra,
+});
+
+/** Open a bill below its row and return its lines. */
+export async function openLines(ref: string): Promise<HTMLElement> {
+  const row = await findBillRow(ref);
+  await userEvent.click(row.querySelector('.data-table-expand-toggle') as HTMLElement);
+  return waitFor(() => {
+    const lines = row.nextElementSibling?.querySelector<HTMLElement>('.bill-lines') ?? null;
+    if (lines === null) throw new Error('the row did not open as lines');
+    return lines;
   });
 }

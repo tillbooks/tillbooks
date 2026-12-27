@@ -16,7 +16,7 @@
  * The glyph is decorative (the text carries the meaning) and never larger than 24px; the block is
  * left-aligned and replaces the table rather than sitting inside it.
  */
-import { Link } from 'react-router-dom';
+import { Link, useHref, useLocation } from 'react-router-dom';
 
 import { useT } from '../../i18n';
 import { InboxGlyph } from './glyphs';
@@ -50,7 +50,7 @@ export interface EmptyFilter {
 export interface EmptyStateProps {
   /** Title copy: names what is missing, with a full stop. Defaults to the shared empty title. */
   title?: string;
-  /** One sentence under 14 words: when something appears here. Defaults to the shared hint. */
+  /** One sentence under 14 words: when something appears here. Defaults to the shared hint; an empty string shows none. */
   hint?: string;
   /**
    * The first action, mirroring the title. A handler for an in-place step, a `to` route for a step
@@ -62,6 +62,18 @@ export interface EmptyStateProps {
    * clear the filter, never to create. Title and hint default to the shared filtered copy.
    */
   filtered?: EmptyFilter;
+}
+
+/** The link to the first step. A button never leads to the page one is on: there it is not drawn. */
+function WayOn({ to, label }: EmptyActionLink) {
+  const here = useLocation();
+  const [target, current] = [useHref(to), useHref(here)];
+  if (target === current) return null;
+  return (
+    <Link className="btn btn--secondary" to={to}>
+      {label}
+    </Link>
+  );
 }
 
 export function EmptyState({ title, hint, action, filtered }: EmptyStateProps) {
@@ -77,7 +89,7 @@ export function EmptyState({ title, hint, action, filtered }: EmptyStateProps) {
     <div className="state-panel panel" data-filtered={isFiltered ? '' : undefined}>
       <InboxGlyph className="state-glyph" size={24} />
       <h2 className="state-title">{titleText}</h2>
-      <p className="state-body">{hintText}</p>
+      {hintText !== '' && <p className="state-body">{hintText}</p>}
       {/*
         `btn--secondary`, by owner decision (D21, chosen over an Artifact showing both variants).
         Every state panel (empty and permission-denied alike) wears the same quiet button, and the
@@ -87,9 +99,7 @@ export function EmptyState({ title, hint, action, filtered }: EmptyStateProps) {
       */}
       {shown !== undefined &&
         (isLink(shown) ? (
-          <Link className="btn btn--secondary" to={shown.to}>
-            {shown.label}
-          </Link>
+          <WayOn {...shown} />
         ) : (
           <button type="button" className="btn btn--secondary" onClick={shown.onClick}>
             {shown.label}

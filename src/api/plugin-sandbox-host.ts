@@ -741,6 +741,7 @@ export function createProcessSandboxHost(config: ProcessSandboxHostConfig): Proc
           pluginActor: handle.actor,
           tool,
           input,
+          pluginId,
         });
         try {
           handle.child.send({ __g02: 'host_result', id, result });

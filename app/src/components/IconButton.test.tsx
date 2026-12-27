@@ -38,8 +38,8 @@ describe('IconButton (Ruhig 3, D154)', () => {
   });
 
   it('shows its tooltip on hover and on keyboard focus, and Escape dismisses it', () => {
-    render(<IconButton icon="close" context="Ohne Buchen" onClick={() => {}} />);
-    const button = screen.getByRole('button', { name: 'Schliessen' });
+    render(<IconButton icon="copy" context="Als neuen Entwurf" onClick={() => {}} />);
+    const button = screen.getByRole('button', { name: 'Kopieren' });
     const tip = screen.getByRole('tooltip');
     fireEvent.pointerEnter(button, { pointerType: 'mouse' });
     expect(tip).toHaveClass('is-open', 'is-hoverable');
@@ -133,8 +133,8 @@ describe('IconButton (Ruhig 3, D154)', () => {
 
   it('a pointercancel after the long press fired closes the bubble and arms nothing', () => {
     const onClick = vi.fn();
-    render(<IconButton icon="search" context="In dieser Liste" onClick={onClick} />);
-    const button = screen.getByRole('button', { name: 'Suchen' });
+    render(<IconButton icon="copy" context="Als neuen Entwurf" onClick={onClick} />);
+    const button = screen.getByRole('button', { name: 'Kopieren' });
     const tip = screen.getByRole('tooltip');
     fireEvent.pointerDown(button, { pointerType: 'touch', clientX: 0, clientY: 0 });
     act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
@@ -167,6 +167,15 @@ describe('IconButton (Ruhig 3, D154)', () => {
     expect(tip).not.toHaveClass('is-open');
   });
 
+  it('its name goes while the menu it opened is showing, and is back once it is shut', () => {
+    const button = (open: boolean) => <IconButton icon="customize" context="" aria-haspopup="true" aria-expanded={open} />;
+    const { rerender } = render(button(true));
+    fireEvent.pointerEnter(screen.getByRole('button').parentElement as HTMLElement, { pointerType: 'mouse' });
+    expect(document.querySelector('.tooltip.is-open')).toBeNull();
+    rerender(button(false));
+    expect(document.querySelector('.tooltip.is-open')).not.toBeNull();
+  });
+
   it('keeps the caller’s own handlers and composes the shared button classes', () => {
     const onFocus = vi.fn();
     render(<IconButton icon="more" context="Weitere Aktionen" small className="row-more" onFocus={onFocus} />);
@@ -176,7 +185,7 @@ describe('IconButton (Ruhig 3, D154)', () => {
     expect(button).toHaveClass('btn', 'btn--ghost', 'btn--icon', 'btn--sm', 'icon-button', 'row-more');
   });
 
-  it('the vocabulary is the twelve of D154 plus the five of D177 the five of D180 and the Freigeben of A41.5 (and the Ablehnen of D197, and the settings row glyphs Auf Standard zurück and Änderungen, and the MWST walk and due-date glyphs Vorherige, Nächste and Frist of D272), and no money commit or destructive act is named as one (Ignorieren excepted by D177 point 5; Freigeben is the D184 point 7 approve)', () => {
+  it('the vocabulary is the twelve of D154 plus the five of D177 the five of D180 and the Freigeben of A41.5 (and the Ablehnen of D197, and the settings row glyphs Auf Standard zurück and Änderungen, and the MWST walk and due-date glyphs Vorherige, Nächste and Frist of D272, and the Serie glyphs Pausieren, Überspringen and Weiterführen of recurring-1), and no money commit or destructive act is named as one (Ignorieren excepted by D177 point 5; Freigeben is the D184 point 7 approve)', () => {
     expect(Object.values(VOCABULARY).map((entry) => entry.name)).toEqual([
       'Bearbeiten',
       'Anhängen',
@@ -200,6 +209,7 @@ describe('IconButton (Ruhig 3, D154)', () => {
       'Ausblenden',
       'Einblenden',
       'Grösse ändern',
+      'Verschieben',
       'Freigeben',
       'Vergleichen',
       'Verlauf',
@@ -214,9 +224,22 @@ describe('IconButton (Ruhig 3, D154)', () => {
       'Ablehnen',
       'Auf Standard zurück',
       'Änderungen',
+      'Pausieren',
+      'Überspringen',
+      'Weiterführen',
       'Vorherige',
       'Nächste',
       'Frist',
+      'Eigener Server',
+      'TILL Cloud',
+      'Agent',
+      'Anheften',
+      'Rückgängig',
+      // The arrow that sends a question in the agent panel: on the owner's picked page of 24.12.2026 (round 2412-3).
+      'Senden',
+      'Lösen',
+      // A42 section 18: the mark on an account that needs a look; it opens what is wrong, it changes nothing.
+      'Achtung',
     ]);
     for (const { name } of Object.values(VOCABULARY)) {
       if (name === 'Ignorieren') continue;

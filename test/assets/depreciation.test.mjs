@@ -342,8 +342,10 @@ function setup() {
 }
 
 test('§H-TENANT: previewing a foreign-workspace asset id is rejected with not_found, no leak', () => {
-  const { deps, wsA, wsB, ctxA, mkAsset } = setup();
+  const { store, deps, wsA, wsB, ctxA, mkAsset } = setup();
   const asset = mkAsset(ctxA, wsA);
+  // On the books and charged up to June: the preview is the run's figure, and a draft has none.
+  store.db.prepare("UPDATE asset SET status = 'active', last_depreciation_period = '2026-06' WHERE id = ?").run(asset.id);
   // wsB cannot preview wsA's asset by id.
   const foreign = getAction('asset_depreciation_preview').run(deps, { workspaceId: wsB, period: '2026-07', assetIds: [asset.id] });
   assert.equal(foreign.ok, false);

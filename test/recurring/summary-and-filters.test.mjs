@@ -84,4 +84,10 @@ test('a seat without billing.read sees the Serien alone: no Mandat in the summar
   assert.equal(yeFull.proposals.filter((p) => p.source === 'mandat').length, 1);
   const yeSales = recurringYearEndAccruals(withoutBillingRead(w.ctx), { closingDate: '2026-12-31' });
   assert.deepEqual([yeSales.proposals.filter((p) => p.source === 'mandat').length, yeSales.mandateOmitted], [0, true]);
+  // An accrual already made for the Mandat is not told to that seat either.
+  const offer = yeFull.proposals.find((p) => p.source === 'mandat').accrualCreate;
+  assert.equal(w.call('accrual_create', { ...offer }).ok, true);
+  w.store.db.prepare("UPDATE retainer SET ends_on = '2026-11-30' WHERE workspace_id = ?").run(w.workspaceId);
+  assert.deepEqual(recurringYearEndAccruals(w.ctx, { closingDate: '2026-12-31' }).unsupported.map((u) => u.reason), ['not_billed_here']);
+  assert.deepEqual(recurringYearEndAccruals(withoutBillingRead(w.ctx), { closingDate: '2026-12-31' }).unsupported, []);
 });

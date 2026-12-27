@@ -3,6 +3,8 @@
     "inventoryValuation": "Valuation"
   },
   "invValuation": {
+    "previewOnly": "Preview, not booked",
+    "startRun": "Start a run with these values",
     "title": "Inventory valuation",
     "noWorkspace": "Pick a workspace to see its inventory valuation.",
     "workspaceTotal": "Total inventory value",
@@ -25,7 +27,22 @@
     "variance": "Variance",
     "asOf": "Value as of",
     "netRealisableValue": "Net realisable value (CHF per unit)",
-    "nrvHint": "OR 960c: the selling value less the costs still to be incurred. Where it sits below cost it must be used.",
+    "nrvHint": "OR 960c: selling price less the costs still to come. Below cost it must be used. It holds per unit for everything on hand at the balance day, goods bought later included. Enter or leaving the field records it: the next valuation books it, and it stays until you change it or take it back. Look at it on every balance day; Enter confirms it for the chosen day.",
+    "writeDownReason": "Reason for the write-down",
+    "release": "Take the write-down back",
+    "releaseContext": "The next valuation books the cost again, unless another write-down still holds.",
+    "releaseScope": "Take the write-down back: {scope}",
+    "bound": "a lower value holds",
+    "notes": {
+      "label": "Write-downs",
+      "review": "Not reviewed since {date}: {item}, at most {value} per unit.",
+      "goods_elsewhere": "{item}, {scope}: {left} of {covered} units are still there. What was moved stands at cost in its new place.",
+      "not_reached": "{scope} stays at {value} per unit at most. Change the write-down there if the new value should hold there too.",
+      "binds": "{scope} stood at {value} per unit and now takes the new, lower value too.",
+      "later": "From {date} a value of its own holds for {scope}: {value} per unit at most.",
+      "replaced": "Replaces the write-down to {value} per unit for more units: the others stand at cost again.",
+      "whole": "the whole item"
+    },
     "effectiveFrom": "Effective from",
     "reasonHint": "Required once movements exist from that date on: the reason is what the method history shows later.",
     "forceRevaluation": "Confirm the revaluation of existing movements",
@@ -34,7 +51,9 @@
     "noValuation": "There is no valuation for this item at that date.",
     "cancel": "Cancel",
     "save": "Save",
-    "error": { "transport": "The inventory valuation could not be loaded. Please try again." },
+    "error": {
+      "transport": "The inventory valuation could not be loaded. Please try again."
+    },
     "empty": {
       "title": "No stocked items yet",
       "hint": "Create a stocked item and record some movements, then you can value it here."
@@ -92,7 +111,8 @@
       "invalid_net_realisable_value": "The net realisable value must be a whole number of zero or more."
     },
     "warning": {
-      "missing_unit_cost": "{qty} units arrived with no unit cost, so they are valued at zero rather than at the average of the rest. Movements affected:",
+      "missing_unit_cost": "{qty} units in stock have no unit cost, so they are valued at zero rather than at the average of the rest. Receipts without a unit cost:",
+      "uncosted_left_first": "Goods without a unit cost count as gone first. Receipts without a unit cost:",
       "transfer_cost_ignored": "A transfer carries a unit cost of its own. Valuation uses what the moved goods cost, not the stated figure: otherwise moving stock would change what it is worth.",
       "unpaired_transfer_leg": "A transfer is missing its other half. TILL treats it as an ordinary movement and tells you, rather than inventing a counterparty."
     },
@@ -107,8 +127,17 @@
       "method_is_default": "This method is the current default. Change the default first, then you can disable it.",
       "method_change_blocked_open_period": "The item already has movements from this date on, and the change would recalculate their valuation. Confirm the revaluation and state a reason.",
       "missing_standard_cost": "Standard cost needs a standard price in Rappen.",
+      "write_down_stands": "This value would lift the stock above the recorded write-down. Take that back first, then you can value it anew.",
+      "value_not_below_cost": "The value is not below cost: there is nothing to write down.",
+      "nothing_to_write_down": "None of this item is in stock with a cost on that date.",
+      "no_write_down": "No write-down stands for this item on that date.",
+      "no_amount": "“{typed}” is not an amount. Enter francs per unit, for example 9.50.",
+      "write_down_changed": "Somebody recorded another value in the meantime. It is in the field now.",
+      "narrower_write_down_stands": "One place or lot already has the same or a lower value for these goods. Take that back first.",
+      "reason_required": "Give a reason.",
       "unknown_method": "TILL does not know this valuation method.",
-      "period_locked": "That date sits in a closed period. A method cannot be back-dated into a year that is already closed."
+      "period_locked": "That date sits in a closed period. A method cannot be back-dated into a year that is already closed.",
+      "smaller_quantity": "A write-down for more units already stands, and this one would replace it. State all the units concerned together."
     },
     "explain": {
       "none": "No valuation.",
@@ -130,7 +159,7 @@
   "help": {
     "InventoryValuation": {
       "title": "Inventory valuation",
-      "body": "Here you choose the method your inventory is valued by and read the valuation that follows from it. The method list comes from the engine; a change takes effect from a date and stays traceable as history.\n\nPer item the valuation shows on-hand, unit cost and total value, at any as-of date if you wish. A lower market value can be recorded as a write-down.\n\nNothing posts here: the valuation reaches the books through the valuation runs.",
+      "body": "Here you choose the method your inventory is valued by and read the valuation that follows from it. The method list comes from the engine; a change takes effect from a date and stays traceable as history.\n\nPer item the valuation shows on-hand, unit cost and total value, at any as-of date if you wish. TILL records a lower value per unit, and you see what it writes down.\n\nNothing posts here: \"Start a run with these values\" opens a valuation run for the chosen date. It takes over your value and all recorded ones, and only that run posts.",
       "concepts": [],
       "docsPath": "introduction"
     }

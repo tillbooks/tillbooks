@@ -16,6 +16,7 @@
  * paid on clearing day `x` arrives `lag` clearing days later, `a(x)`, and:
  *
  *   - costs cash `A_i - K_i` and is worth `K_i = round(A_i * r_i)` when `a(x) <= S_i` (Skonto),
+ *     (with a second, lower step `r'_i` until `S'_i > S_i`: `K'_i` when `S_i < a(x) <= S'_i`, D342),
  *   - costs cash `A_i` and is worth 0 when `S_i < a(x) <= D_i` (on time),
  *   - costs cash `A_i` and is worth `-round(A_i * bp * (a(x) - D_i) / 365)` after `D_i` (OR 104).
  *
@@ -52,7 +53,7 @@
  *  3. An option is DOMINATED when another is worth at least as much, is no more days late, costs no more
  *     cash and is paid on no earlier day: swapping it in lowers or keeps every prefix sum.
  *
- * Each bill therefore keeps at most: its Skonto day, its on-time day, its late candidates, defer.
+ * Each bill therefore keeps at most: its Skonto day (one per step), its on-time day, its late candidates, defer.
  * The reduction is checked against a plain brute force over EVERY clearing day, which lives in the test
  * tree (`test/liquidity/oracle.mjs`), never in this module.
  *
@@ -149,6 +150,10 @@ export interface DecisionBill {
   skontoRateBp: number;
   /** The last day the payment may ARRIVE and still earn the Skonto, or null. */
   skontoUntil: string | null;
+  /** What the Skonto is reckoned on when that is not the open amount (credit notes counted in the run, US-A18.24). */
+  skontoBaseMinor?: number;
+  /** D342: a second, lower Skonto with a later last day (3 % in 10 days, 2 % in 30). */
+  secondSkonto?: { rateBp: number; untilDate: string };
 }
 
 export interface OptimiseInput {
@@ -296,7 +301,7 @@ interface PreparedBill {
   options: Candidate[];
   maxValue: number;
   maxScore: number;
-  lastExecSkonto: string | null;
+  steps: { rateBp: number; stated: string; worth: number; lastExec: string; inHorizon: boolean }[];
   lastExecDue: string;
   /** Late candidates the cap dropped (with consent only): they still enter the full-problem bound. */
   dropped: Candidate[];
@@ -404,18 +409,19 @@ export function optimisePaymentPlan(input: OptimiseInput): OptimiseResult {
     // fewer late days, which makes the answer heuristic rather than late.
     if ((billNo++ & 31) === 0 && lateCap > DEGRADED_LATE_CANDIDATES && outOfTime()) lateCap = DEGRADED_LATE_CANDIDATES;
     const A = assertSafe(bill.openMinor, `the open amount of ${bill.id}`);
-    const skontoUntil =
-      bill.skontoRateBp > 0 && bill.skontoUntil !== null
-        ? bill.skontoUntil < bill.dueDate
-          ? bill.skontoUntil
-          : bill.dueDate
-        : null;
-    const lastExecSkonto = skontoUntil === null ? null : lastExecutionFor(skontoUntil, lagDays);
+    // The Skonto steps, the highest first: each its last day (never after the due date), its worth, its execution day.
+    const steps = [{ rateBp: bill.skontoRateBp, untilDate: bill.skontoUntil }, ...(bill.secondSkonto === undefined ? [] : [bill.secondSkonto])].flatMap((s) => {
+      const reckoned = s.rateBp > 0 && s.untilDate !== null ? skontoMinor(bill.skontoBaseMinor ?? A, s.rateBp) : 0;
+      // A Skonto that leaves nothing to pay is none: it is taken with a payment.
+      const worth = reckoned < A ? reckoned : 0;
+      if (s.untilDate === null || worth <= 0) return [];
+      const until = s.untilDate < bill.dueDate ? s.untilDate : bill.dueDate;
+      const lastExec = lastExecutionFor(until, lagDays);
+      return [{ rateBp: s.rateBp, stated: s.untilDate, until, worth, lastExec, inHorizon: firstExec !== null && lastExec >= firstExec && lastExec <= end }];
+    });
     const lastExecDue = lastExecutionFor(bill.dueDate, lagDays);
-    const K = skontoUntil === null ? 0 : skontoMinor(A, bill.skontoRateBp);
 
-    const skontoInHorizon =
-      lastExecSkonto !== null && firstExec !== null && lastExecSkonto >= firstExec && lastExecSkonto <= end && K > 0;
+    const skontoInHorizon = steps.some((s) => s.inHorizon);
     const dueInHorizon = lastExecDue <= end;
     if (!skontoInHorizon && !dueInHorizon) {
       beyondHorizon.push(bill.id);
@@ -431,7 +437,7 @@ export function optimisePaymentPlan(input: OptimiseInput): OptimiseResult {
         return { kind: 'defer', date: null, arrival: null, cashMinor: 0, skontoMinor: 0, interestMinor: interest, daysLate: late, valueMinor: -interest, point: -1, dk: Number.POSITIVE_INFINITY, score: 0 };
       }
       const arrival = arrive(date);
-      const captured = skontoUntil !== null && arrival <= skontoUntil ? K : 0;
+      const captured = steps.find((s) => arrival <= s.until)?.worth ?? 0;
       const late = Math.max(0, daysBetween(bill.dueDate, arrival));
       const interest = interestMinor(A, lateInterestBp, late);
       const kind: OptionKind = captured > 0 ? 'skonto' : late > 0 ? 'late' : 'on_time';
@@ -441,7 +447,12 @@ export function optimisePaymentPlan(input: OptimiseInput): OptimiseResult {
 
     const raw: Candidate[] = [];
     const dropped: Candidate[] = [];
-    if (skontoInHorizon) raw.push(make(lastExecSkonto));
+    // A second step that runs past the horizon is earned on the horizon's own last clearing day.
+    const lastClearing = clearing[clearing.length - 1];
+    for (const s of steps) {
+      if (s.inHorizon) raw.push(make(s.lastExec));
+      else if (lastClearing !== undefined && s.lastExec > end) raw.push(make(lastClearing));
+    }
     if (firstExec !== null && dueInHorizon && lastExecDue >= firstExec) raw.push(make(lastExecDue));
     if (firstExec !== null && dueInHorizon) {
       const firstLate = lastExecDue >= firstExec ? nextClearingDay(lastExecDue) : firstExec;
@@ -472,7 +483,7 @@ export function optimisePaymentPlan(input: OptimiseInput): OptimiseResult {
     // Exchange argument 3: drop a dominated option (the earlier index survives an exact tie). LINEAR, not
     // quadratic (critic R4-M2): two LATE options never dominate each other (distinct clearing days arrive
     // on distinct days, so the later one is strictly more days late), so every comparison has a non-late
-    // option (Skonto, on time, defer: at most three) on at least one side.
+    // option (Skonto by step, on time, defer: at most four) on at least one side.
     const dominates = (p: Candidate, o: Candidate, j: number, i: number): boolean =>
       p.valueMinor >= o.valueMinor &&
       p.daysLate <= o.daysLate &&
@@ -504,7 +515,7 @@ export function optimisePaymentPlan(input: OptimiseInput): OptimiseResult {
       maxValue: (kept[0] as Candidate).valueMinor,
       maxScore: 0,
       dropped,
-      lastExecSkonto: skontoInHorizon ? lastExecSkonto : null,
+      steps,
       lastExecDue,
     });
   }
@@ -1083,6 +1094,8 @@ export function optimisePaymentPlan(input: OptimiseInput): OptimiseResult {
       bestAlternative = { kind: alt.kind, date: alt.date, valueMinor: alt.valueMinor, fitsAlone };
     }
     const hadSkonto = p.options.some((x) => x.skontoMinor > 0);
+    // The step the line names: the one it earns, else the first.
+    const step = p.steps.find((s) => o.skontoMinor > 0 && s.worth === o.skontoMinor) ?? p.steps[0];
     let reason: PlanReason;
     if (o.skontoMinor > 0) reason = 'skonto_captured';
     else if (o.kind === 'defer') {
@@ -1117,9 +1130,9 @@ export function optimisePaymentPlan(input: OptimiseInput): OptimiseResult {
       reason,
       detail: {
         dueDate: p.bill.dueDate,
-        skontoUntil: p.bill.skontoRateBp > 0 ? p.bill.skontoUntil : null,
-        skontoRateBp: p.bill.skontoRateBp,
-        lastExecutionSkonto: p.lastExecSkonto,
+        skontoUntil: step !== undefined ? step.stated : p.bill.skontoRateBp > 0 ? p.bill.skontoUntil : null,
+        skontoRateBp: step?.rateBp ?? p.bill.skontoRateBp,
+        lastExecutionSkonto: step?.inHorizon === true ? step.lastExec : null,
         lastExecutionDue: p.lastExecDue,
         bestAlternative,
       },

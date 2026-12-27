@@ -38,7 +38,7 @@ function served(deps, subject) {
 }
 
 function seatServedMember(deps, workspaceId, email, role, key) {
-  const invited = call(deps, 'invite_member', { workspaceId, email, role, idempotencyKey: `${key}:inv` });
+  const invited = call({ ...deps, actor: 'studio' }, 'invite_member', { workspaceId, email, role, idempotencyKey: `${key}:inv` });
   assert.equal(invited.ok, true, `invite failed: ${JSON.stringify(invited)}`);
   const accepted = call(served(deps, email), 'accept_invite', { token: invited.token });
   assert.equal(accepted.ok, true, `accept failed: ${JSON.stringify(accepted)}`);
@@ -101,7 +101,7 @@ test('F2: a served MEMBER cannot restore ANY bundle (their own or another mandat
 test('F2 money-path: a LOCAL restore is UNAFFECTED and round-trips the ledger', () => {
   const { deps, source } = backedUpWorld();
   const before = workspaceCount(deps);
-  const res = call(deps, 'restore_backup', { source, newWorkspaceName: 'Local Restore', confirmed: true, idempotencyKey: 'r3' });
+  const res = call({ ...deps, actor: 'studio' }, 'restore_backup', { source, newWorkspaceName: 'Local Restore', confirmed: true, idempotencyKey: 'r3' });
   assert.equal(res.ok, true, `a local restore must still work: ${JSON.stringify(res)}`);
   assert.equal(workspaceCount(deps), before + 1, 'the local restore mints exactly one new workspace');
   // The restored ledger carries the two posted entries (round-trip fidelity, unchanged).

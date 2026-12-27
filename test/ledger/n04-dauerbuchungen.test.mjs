@@ -17,6 +17,7 @@ import { getAction } from '../../dist/api/registry.js';
 import { callTool } from '../../dist/api/mcp.js';
 import { createScheduler } from '../../dist/api/scheduler.js';
 import { makeContext } from '../../dist/core/context.js';
+import { scheduledOrigin } from '../../dist/core/origin.js';
 import { setBankStandard, clearBankStandard } from '../../dist/core/banking/bankStandards.js';
 import { softCloseMonth } from '../../dist/core/ledger/index.js';
 import { settingsSet } from '../../dist/core/settings/settings.js';
@@ -180,7 +181,9 @@ test('S2 post right checked live: a person who lost post gets a Vorschlag and a 
   const t = vorlageWorld();
   must(schedule(t, { mode: 'post', start: '2026-03-01' }));
   at(t, '2026-03-31T08:00:00.000Z');
-  const report = runDauerbuchungenStep(makeContext(t.store, { workspaceId: t.workspaceId, actor: 'system', clock: t.clock, ids: t.ids }), {
+  // G24 K6b: the step runs under the origin the scheduler mints for it (a context without one is the host's, and
+  // the host files nothing for `post_entry`).
+  const report = runDauerbuchungenStep(makeContext(t.store, { workspaceId: t.workspaceId, actor: 'system', origin: scheduledOrigin('dauerbuchungen'), clock: t.clock, ids: t.ids }), {
     post: () => assert.fail('a person without post never posts'),
     holdsPost: () => false,
   });

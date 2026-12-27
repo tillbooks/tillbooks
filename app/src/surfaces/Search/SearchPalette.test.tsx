@@ -8,8 +8,9 @@
  * carries the active row's verb name as a token; and Esc closes. The direct-run path calls the same
  * client the surfaces use.
  */
+import type { ReactNode } from 'react';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, within, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -17,12 +18,15 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
 import { I18nProvider } from '../../i18n';
-import { WorkspaceProvider } from '../../app/workspace';
+import { WorkspaceProvider, useWorkspace } from '../../app/workspace';
 import { KeyboardProvider } from '../../app/keyboard';
 import { CapabilitiesContext, ALLOW_ALL, type Capabilities } from '../../lib/capabilities';
 import { SearchPalette } from './SearchPalette';
 import { resetSettingsCatalogForTests } from '../../lib/settings-index';
 import { realSettingsListBody } from '../../lib/settings-test-kit';
+
+const ME = { actor: 'studio', provisioned: true, isMember: true, memberId: null, userId: null, role: null, capabilities: [] };
+const AS_ME: Capabilities = { ...ALLOW_ALL, whoami: ME };
 
 const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200, body: { ok: true, ...data } });
 
@@ -45,7 +49,7 @@ function WhereAmI() {
   return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
 }
 
-function tree(transport: Transport, caps: Capabilities = ALLOW_ALL) {
+function tree(transport: Transport, caps: Capabilities = ALLOW_ALL, beside: ReactNode = null) {
   return (
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
@@ -54,6 +58,7 @@ function tree(transport: Transport, caps: Capabilities = ALLOW_ALL) {
             <MemoryRouter initialEntries={['/overview']}>
               <KeyboardProvider>
                 <SearchPalette />
+                {beside}
                 <Routes>
                   <Route path="*" element={<WhereAmI />} />
                 </Routes>
@@ -93,6 +98,28 @@ describe('the command palette', () => {
     expect(screen.getAllByRole('option').length).toBeGreaterThan(0);
   });
 
+  it('start-1: offers no page this person cannot open, or says so under access.menu_by_role = padlock', async () => {
+    const clerk = (over: object = {}): Capabilities => ({
+      whoami: { capabilities: ['time.read', 'hr.read'], areas: ['projekte'], ...over } as unknown as Capabilities['whoami'],
+      can: () => true,
+      refresh: () => undefined,
+      status: 'ready',
+    });
+    const first = render(tree(transportOf({}), clerk()));
+    await openPalette();
+    await userEvent.type(screen.getByRole('combobox'), 'Journal');
+    // The page's own row, with or without its padlock words; «Journal exportieren» would be another row.
+    expect(screen.queryAllByRole('option').map((o) => o.textContent ?? '').filter((text) => /^Journal($|.*Kein Zugriff)/.test(text))).toEqual([]);
+    await userEvent.clear(screen.getByRole('combobox'));
+    await userEvent.type(screen.getByRole('combobox'), 'Zeit');
+    expect(await screen.findByRole('option', { name: /^Zeit/ })).toBeInTheDocument();
+    first.unmount();
+    render(tree(transportOf({}), clerk({ lockedPages: 'show' })));
+    await openPalette();
+    await userEvent.type(screen.getByRole('combobox'), 'Journal');
+    expect(await screen.findByRole('option', { name: /^Journal.*Kein Zugriff/ })).toBeInTheDocument();
+  });
+
   it('rises in the middle like a modal; the rows it opens with stagger over three steps, a typed result does not', async () => {
     render(tree(transportOf({ search_global: ok({ results: [], total: 0, hasMore: false, failedKinds: [] }) })));
     await openPalette();
@@ -122,7 +149,7 @@ describe('the command palette', () => {
     render(tree(transportOf({ search_global: RESULTS })));
     await openPalette();
     await userEvent.type(screen.getByRole('combobox'), 'Muster');
-    await waitFor(() => expect(screen.getByText(/Muster AG/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('option', { name: /Muster AG/ })).toBeInTheDocument());
   });
 
   it('routes a handoff verb to its owning surface and closes', async () => {
@@ -145,7 +172,153 @@ describe('the command palette', () => {
     await userEvent.type(screen.getByRole('combobox'), 'Buchung erfassen');
     const row = await screen.findByRole('option', { name: /^Buchung erfassen/ });
     expect(row).toHaveAttribute('aria-disabled', 'true');
-    expect(row.textContent).toContain('Benötigt');
+    expect(row.textContent).toMatch(/Benötigt: \p{Lu}/u); // the right in words, never `post`
+  });
+
+  it('says that the search failed, and never that nothing was found', async () => {
+    render(tree(transportOf({ search_global: { status: 500, body: { ok: false, error: 'internal' } } })));
+    await openPalette();
+    await userEvent.type(screen.getByRole('combobox'), 'qxzv');
+    expect(await screen.findByText('Die Suche ist fehlgeschlagen.')).toBeInTheDocument();
+    expect(screen.queryByText('Nichts hier, das du öffnen oder ausführen kannst.')).toBeNull();
+  });
+
+  it('lists the record opened last under «Zuletzt», in this workspace, while its kind may be read', async () => {
+    const first = render(tree(transportOf({ search_global: RESULTS }), AS_ME));
+    await openPalette();
+    await userEvent.type(screen.getByRole('combobox'), 'Muster');
+    await userEvent.click(await screen.findByRole('option', { name: /Muster AG/ }));
+    await openPalette();
+    await userEvent.click(within(await screen.findByRole('group', { name: 'Zuletzt' })).getByRole('option', { name: 'Kontakte, Muster AG' }));
+    expect(screen.getByTestId('location')).toHaveTextContent('/contacts?contact=contact_1');
+    first.unmount();
+    render(tree(transportOf({ search_global: RESULTS }), { ...AS_ME, can: (c) => c !== 'read_master_data' }));
+    await openPalette();
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+    expect(screen.queryByRole('option', { name: /Muster AG/ })).toBeNull();
+  });
+
+  describe('«Zuletzt» shows what the books hold now', () => {
+    const KEY = 'till.recent.records.ws_test.studio';
+    const one = (id: string, title: string) => ({ entityKind: 'contact', entityId: id, title, matchedVia: 'field', route: '/contacts' });
+    const found = (...results: unknown[]) => ok({ results, total: results.length, hasMore: false, failedKinds: [], truncatedKinds: [] });
+    const keep = (...hits: unknown[]) => window.localStorage.setItem(KEY, JSON.stringify(hits.map((h) => JSON.stringify(h))));
+    const kept = () => (JSON.parse(window.localStorage.getItem(KEY) ?? '[]') as string[]).map((h) => (JSON.parse(h) as { title: string }).title);
+    const rows = () => screen.queryAllByRole('option', { name: /^Kontakte, / });
+    const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
+    const asked = (input: unknown) => (input as { q: string }).q;
+
+    it('a renamed record stands once, under its new name', async () => {
+      keep(one('c1', 'Muster AG'), one('c2', 'Beispiel GmbH'));
+      render(tree(async (_action, input) => (asked(input) === 'Muster AG' ? found(one('c1', 'Muster AG Holding')) : found(one('c2', 'Beispiel GmbH'))), AS_ME));
+      await openPalette();
+      const row = await screen.findByRole('option', { name: /Muster AG Holding/ });
+      expect(rows()).toHaveLength(2);
+      await userEvent.click(row);
+      expect(kept()).toEqual(['Muster AG Holding', 'Beispiel GmbH']);
+    });
+
+    it('the seat known only after the first render: the record is kept, under that person', async () => {
+      const at = (whoami: typeof ME | null) => tree(transportOf({ search_global: RESULTS }), { ...ALLOW_ALL, whoami });
+      const { rerender } = render(at(null));
+      rerender(at(ME));
+      await openPalette();
+      await userEvent.type(screen.getByRole('combobox'), 'Muster');
+      rerender(at({ ...ME, userId: 'user_2' } as unknown as typeof ME));
+      await userEvent.click(await screen.findByRole('option', { name: /Muster AG/ }));
+      expect(kept()).toEqual([]);
+      expect(window.localStorage.getItem('till.recent.records.ws_test.user_2')).toContain('Muster AG');
+    });
+
+    it('a draft the books do not find by its title is not shown, and stays kept', async () => {
+      keep({ ...one('d1', 'invoice'), entityKind: 'document', route: '/documents' });
+      render(tree(async () => found(), AS_ME));
+      await openPalette();
+      await settle();
+      expect(kept()).toEqual(['invoice']);
+    });
+
+    it('an erased one is not shown and its name leaves the browser', async () => {
+      keep(one('c1', 'Muster AG'), one('c2', 'Beispiel GmbH'));
+      render(tree(async (_action, input) => (asked(input) === 'Muster AG' ? found(one('c9', 'Muster AG')) : found(one('c2', 'Beispiel GmbH'))), AS_ME));
+      await openPalette();
+      await screen.findByRole('option', { name: /Beispiel GmbH/ });
+      expect(rows()).toHaveLength(1);
+      expect(kept()).toEqual(['Beispiel GmbH']);
+    });
+
+    it.each([
+      ['no answer', { status: 500, body: { ok: false, error: 'internal' } }],
+      ['a kind that could not be read', ok({ results: [], total: 0, hasMore: false, failedKinds: ['contact'], truncatedKinds: [] })],
+      ['a cut answer', ok({ results: [], total: 0, hasMore: false, failedKinds: [], truncatedKinds: ['contact'] })],
+      ['more hits than sent', ok({ results: [], total: 60, hasMore: true, failedKinds: [], truncatedKinds: [] })],
+    ])('%s: nothing is shown, nothing is let go', async (_what, answer) => {
+      keep(one('c1', 'Muster AG'));
+      render(tree(async () => answer as RestResponse, AS_ME));
+      await openPalette();
+      await settle();
+      expect(rows()).toEqual([]);
+      expect(kept()).toEqual(['Muster AG']);
+    });
+
+    it('the next person at this browser does not see them', async () => {
+      keep(one('c1', 'Muster AG'));
+      render(tree(async () => found(one('c1', 'Muster AG')), { ...ALLOW_ALL, whoami: { ...ME, userId: 'user_2' } }));
+      await openPalette();
+      await settle();
+      expect(rows()).toEqual([]);
+    });
+
+    it('a change of workspace clears those of the one left, and no other', async () => {
+      keep(one('c1', 'Muster AG'));
+      window.localStorage.setItem('till.recent.records.ws_test', '["old form"]');
+      window.localStorage.setItem('till.recent.records.ws_test2.studio', '[]');
+      function Switch() {
+        const { setWorkspaceId } = useWorkspace();
+        return (
+          <button type="button" onClick={() => setWorkspaceId('ws_other')}>
+            wechseln
+          </button>
+        );
+      }
+      render(tree(async () => found(), AS_ME, <Switch />));
+      await userEvent.click(screen.getByRole('button', { name: 'wechseln' }));
+      expect([KEY, 'till.recent.records.ws_test', 'till.recent.records.ws_test2.studio'].map((k) => window.localStorage.getItem(k))).toEqual([null, null, '[]']);
+    });
+
+    it('an entry opened last leads to its own day again', async () => {
+      const entry = { entityKind: 'journal_entry', entityId: 'je_1', title: 'Miete', date: '2026-11-15', matchedVia: 'field', route: '/journal' };
+      render(tree(async () => found(entry), AS_ME));
+      await openPalette();
+      await userEvent.type(screen.getByRole('combobox'), 'Miete');
+      await userEvent.click(await screen.findByRole('option', { name: /, Miete$/ }));
+      expect(window.localStorage.getItem(KEY)).toContain('2026-11-15');
+    });
+
+    it('at most three records stand above the verbs opened last', async () => {
+      const four = ['a', 'b', 'c', 'd'].map((id) => one(id, `Muster ${id}`));
+      keep(...four);
+      window.localStorage.setItem('till.recent.verbs', JSON.stringify(['record_payment']));
+      render(tree(async (_action, input) => found(...four.filter((h) => h.title === asked(input))), AS_ME));
+      await openPalette();
+      await screen.findByRole('option', { name: /Muster a/ });
+      expect(rows()).toHaveLength(3);
+    });
+  });
+
+  it.each([
+    ['a kind that could not be read', ok({ results: [], total: 0, hasMore: false, failedKinds: ['contact'] })],
+    ['an answer that cannot be read', ok({ rows: [] })],
+    ['a refused search', { status: 500, body: { ok: false, error: 'internal' } }],
+  ])('%s is said, never shown as nothing found, and goes with the next words', async (_what, first) => {
+    const says = /Einige Ergebnisse konnten nicht geladen werden|Die Suche ist fehlgeschlagen/;
+    render(tree(async (_action, input) => ((input as { q?: string }).q === 'zzzz' ? (first as RestResponse) : ok({ results: [], total: 0, hasMore: false, failedKinds: [] }))));
+    await openPalette();
+    await userEvent.type(screen.getByRole('combobox'), 'zzzz');
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(screen.queryByText('Nichts hier, das du öffnen oder ausführen kannst.')).toBeNull();
+    await userEvent.type(screen.getByRole('combobox'), 'z');
+    expect(screen.queryByText(says)).toBeNull();
   });
 
   it('shows the active row verb name as a footer token', async () => {
@@ -302,6 +475,30 @@ describe('the command palette', () => {
     await userEvent.click(await screen.findByRole('option', { name: /Frag den Agenten/ }));
     expect(await screen.findByText(/Keine lokale Agent-Laufzeit konfiguriert/)).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it.each(['needs_period', 'needs_question'])('C1: a question that is not understood says how to ask, not that the agent is down (%s)', async (error) => {
+    const transport: Transport = async (action) => {
+      if (action === 'agent_ask') return { status: 400, body: { ok: false, error, examples: ['Umsatz letztes Jahr'] } };
+      return { status: 200, body: { ok: true, results: [], total: 0, hasMore: false, failedKinds: [] } };
+    };
+    render(tree(transport));
+    await openPalette();
+    await userEvent.type(screen.getByRole('combobox'), 'Umsatz 2025 ohne Q4');
+    await userEvent.click(await screen.findByRole('option', { name: /Frag den Agenten/ }));
+    expect(await screen.findByText(/Diese Frage verstehe ich nicht/)).toBeInTheDocument();
+  });
+
+  it('C1: a VAT question without dates says what is missing, not that the agent is down', async () => {
+    const transport: Transport = async (action) => {
+      if (action === 'agent_ask') return { status: 400, body: { ok: false, error: 'needs_period' } };
+      return { status: 200, body: { ok: true, results: [], total: 0, hasMore: false, failedKinds: [] } };
+    };
+    render(tree(transport));
+    await openPalette();
+    await userEvent.type(screen.getByRole('combobox'), 'MWST');
+    await userEvent.click(await screen.findByRole('option', { name: /Frag den Agenten/ }));
+    expect(await screen.findByText(/Für die MWST braucht es einen Zeitraum/)).toBeInTheDocument();
   });
 });
 

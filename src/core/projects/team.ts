@@ -11,7 +11,7 @@
  *   client rate through its scope and you add a project rate on the copy if it differs).
  * - pj-proj-template: a template (`is_template`, `projects.templates`, off) is a project you duplicate from.
  * - pj-proj-from-quote: `project_from_quote` (`projects.from_quote`, off) makes a draft from an accepted quote:
- *   client, name, currency and the quote's net as the budget (or as the fee, `fixed`).
+ *   client, name, currency and the net the customer accepted, picked options included, as the budget (and as the fee, `fixed`).
  *
  * No money moves here (P3): planning rows only. Every query is scoped to `ctx.workspaceId` (§H-TENANT); every write
  * takes an idempotency key (§H-IDEMPOTENT) and runs in one transaction.
@@ -20,6 +20,8 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
+import { acceptedLinesOf } from '../sales/acceptedLines.js';
+import { ownFieldsTold } from '../customization/ownValues.js';
 import { getSetting } from '../settings/settings.js';
 import { createProject, readProject, mapProject } from './projects.js';
 import type { ProjectRow } from './projects.js';
@@ -199,17 +201,18 @@ export function duplicateProject(
       ...(from.fx_rate !== null ? { fxRate: from.fx_rate } : {}),
       billingMethod: from.billing_method ?? 'hourly',
       fixedFeeMinor: from.fixed_fee_minor ?? null,
+      ceilingMinor: from.ceiling_minor ?? null,
       kind: from.kind ?? 'client',
       managerUserId: from.manager_user_id ?? null,
       description: from.description ?? null,
       customerReference: input.contactId !== undefined && input.contactId !== from.contact_id ? null : (from.customer_reference ?? null),
       costCenterId: from.cost_center_id ?? null,
       isTemplate: input.asTemplate === true,
-    });
+    }, from.id);
     if (!created.ok) return created;
     const newId = (created as unknown as { project: { id: string } }).project.id;
     copyPlanningRows(ctx, from, newId);
-    return ok({ project: mapProject(readProject(ctx, newId) as ProjectRow), duplicatedFromId: from.id });
+    return ok({ project: mapProject(readProject(ctx, newId) as ProjectRow), duplicatedFromId: from.id, ...ownFieldsTold(ctx, 'project', newId) });
   });
 }
 
@@ -223,9 +226,9 @@ export function projectFromQuote(
   }
   return remembered(ctx, input.idempotencyKey, 'project_from_quote', () => {
     const quote = ctx.store.db
-      .prepare('SELECT id, type, status, number, contact_id, currency, subtotal_minor FROM document WHERE workspace_id = ? AND id = ?')
+      .prepare('SELECT id, type, status, number, contact_id, currency, accepted_selection FROM document WHERE workspace_id = ? AND id = ?')
       .get(ctx.workspaceId, input.documentId) as
-      | { id: string; type: string; status: string; number: string | null; contact_id: string | null; currency: string; subtotal_minor: number }
+      | { id: string; type: string; status: string; number: string | null; contact_id: string | null; currency: string; accepted_selection: string | null }
       | undefined;
     if (quote === undefined || quote.type !== 'quote') return err('quote_not_found', { documentId: input.documentId });
     if (quote.status !== 'accepted') return err('quote_not_accepted', { documentId: quote.id, status: quote.status });
@@ -236,13 +239,16 @@ export function projectFromQuote(
     if (already !== undefined) return err('quote_has_project', { documentId: quote.id, projectId: already.id });
     const method = input.billingMethod ?? getSetting<string>(ctx, 'projects.default_billing_method');
     const name = typeof input.name === 'string' && input.name.trim().length > 0 ? input.name.trim() : `Offerte ${quote.number ?? quote.id}`;
+    // The lines an invoice or an order of this quote would take: a quote's own subtotal leaves the picked options out.
+    const lines = ctx.store.db.prepare('SELECT position, optional, line_total_minor AS net FROM document_line WHERE workspace_id = ? AND document_id = ?').all(ctx.workspaceId, quote.id) as { position: number; optional: number | null; net: number }[];
+    const netMinor = acceptedLinesOf(lines, quote.accepted_selection).reduce((sum, l) => sum + l.net, 0);
     const created = createProject(ctx, {
       name,
       contactId: quote.contact_id,
       currency: quote.currency,
-      budgetMinor: quote.subtotal_minor,
+      budgetMinor: netMinor,
       billingMethod: method,
-      ...(method === 'fixed' ? { fixedFeeMinor: quote.subtotal_minor } : {}),
+      ...(method === 'fixed' ? { fixedFeeMinor: netMinor } : {}),
       sourceQuoteId: quote.id,
     });
     if (!created.ok) return created;

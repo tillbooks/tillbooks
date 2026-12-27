@@ -6,6 +6,7 @@
     }
   },
   "time": {
+    "savedOverlap": "Saved. It overlaps another entry.",
     "route": {
       "title": "Time"
     },
@@ -186,7 +187,8 @@
       "nothing_to_approve": "There is nothing to approve here.",
       "import_line_refused": "Line {line} was refused, nothing was imported.",
       "preview_stale": "The file changed since the preview.",
-      "nothing_to_import": "This file holds nothing to import."
+      "nothing_to_import": "This file holds nothing to import.",
+      "ceiling_used_up": "The ceiling of this project is reached. Billable time needs a reason."
     },
     "rowActions": "Actions for the entry of {date}, {project}",
     "override": {
@@ -346,7 +348,10 @@
       "empty_selection": "Select at least one entry.",
       "vat_code_missing": "Hours need a VAT code: give the activity or the revenue account a default code.",
       "time_backed_lines": "The draft holds hours. Give them back first.",
-      "credit_time_stays_billed": "Hours of a credit note stay billed (setting)."
+      "credit_time_stays_billed": "Hours of a credit note stay billed (setting).",
+      "ceiling_reached": "The ceiling is fully billed. Add extra work if more was agreed.",
+      "ceiling_other_currency": "These hours are in another currency than the ceiling of their project.",
+      "ceiling_changed_meanwhile": "The ceiling or what is billed has just changed. Please try again."
     },
     "wip": {
       "title": "Work in progress",
@@ -390,6 +395,9 @@
       "cred": "Credited"
     },
     "worked": "Worked {hours}",
+    "travelNotBilled": "Travel does not go on the invoice: {travel}",
+    "minutesTwice": "{hours} h stand twice in the selected entries",
+    "travelCost": "cost {amount}",
     "dbar": {
       "label": "Invoice draft",
       "selected": "{count} entries · {hours} h",
@@ -542,10 +550,12 @@
   },
   "attention": {
     "queue": {
-      "retainerAttention": "Retainers"
+      "retainerAttention": "Retainers",
+      "projectCeiling": "Project ceiling"
     },
     "queueLabel": {
-      "retainer_attention": "Retainers"
+      "retainer_attention": "Retainers",
+      "project_ceiling": "Project ceiling"
     },
     "item": {
       "retainerRunFailed": {
@@ -553,6 +563,12 @@
       },
       "retainerThreshold": {
         "title": "{mandat}: {percent} % of period {period} used"
+      },
+      "projectCeiling": {
+        "title": "{project}: {percent} % of the ceiling used"
+      },
+      "projectCeilingOver": {
+        "title": "{project}: over the ceiling ({percent} %)"
       }
     }
   }

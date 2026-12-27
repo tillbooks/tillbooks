@@ -15,7 +15,9 @@ import { createContact, createDocument, transitionDocument, updateContact } from
 import { recordExpense } from '../../dist/core/purchase/index.js';
 import { updateCompanyProfile, getCompanyProfile } from '../../dist/core/setup/index.js';
 import { listOpenItems } from '../../dist/core/debtors/openItems.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { getAction } from '../../dist/api/registry.js';
 import { setup, AT } from '../payments/support.mjs';
 

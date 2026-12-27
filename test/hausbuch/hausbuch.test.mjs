@@ -436,3 +436,55 @@ test('the server instructions name workspace_brief in the whoami sentence', () =
   assert.match(MCP_SERVER_INSTRUCTIONS, /Call whoami first, then workspace_brief/);
   assert.match(MCP_SERVER_INSTRUCTIONS, /Hausregeln/);
 });
+
+test('firm-4: the same words about the same thing are one note; another text, another scope or a retired note is a new one', () => {
+  const t = world();
+  const set = (text, scope, key) => call(human(t.deps), t.workspaceId, 'hausbuch_note_set', { text, scope, idempotencyKey: key });
+  const live = () => rows(t.deps, 'hausbuch_note', t.workspaceId).length;
+  const start = live();
+  const first = set('Bilder ablegen.', { kind: 'workspace' }, 'same-1');
+  assert.equal(first.changed, true, JSON.stringify(first));
+  const again = set(' Bilder ablegen. ', { kind: 'workspace' }, 'same-2');
+  assert.deepEqual([again.note.id, again.changed, again.changeId], [first.note.id, false, null]);
+  assert.equal(live(), start + 1);
+  assert.equal(set('Bilder ablegen.', { kind: 'topic', ref: 'MWST' }, 'same-3').changed, true);
+  assert.equal(set('Bilder nie ablegen.', { kind: 'workspace' }, 'same-4').changed, true);
+  assert.equal(call(human(t.deps), t.workspaceId, 'hausbuch_note_archive', { id: first.note.id, idempotencyKey: 'same-5' }).ok, true);
+  const anew = set('Bilder ablegen.', { kind: 'workspace' }, 'same-6');
+  assert.equal(anew.changed, true);
+  assert.notEqual(anew.note.id, first.note.id);
+  assert.equal(set('Bilder ablegen.', { kind: 'topic', ref: 'Bilder' }, 'same-7').changed, true, 'another topic is another thing');
+  t.deps.store.close();
+});
+
+test('firm-4 (§H-TENANT, §H-ACCESS): another company gets its own note, and nobody without the bank right learns that one is there', () => {
+  const t = world();
+  const other = mintWorkspace(t.deps, 'Andere GmbH', 'same-other').workspaceId;
+  const set = (workspaceId, scope, idempotencyKey, deny = []) =>
+    setNote(
+      makeContext(t.deps.store, { workspaceId, actor: 'studio', clock: t.deps.clock, ids: t.deps.ids, capabilities: { assert: (c) => (deny.includes(c) ? err('permission_denied', { capability: c }) : ok()) } }),
+      { text: 'Gleicher Text.', scope, idempotencyKey },
+    );
+  const mine = set(t.workspaceId, { kind: 'workspace' }, 'ten-1');
+  const theirs = set(other, { kind: 'workspace' }, 'ten-2');
+  assert.equal(theirs.changed, true);
+  assert.notEqual(theirs.note.id, mine.note.id);
+  const payer = { kind: 'counterparty', ref: 'Muster AG' };
+  const known = set(t.workspaceId, payer, 'acc-1');
+  assert.equal(set(t.workspaceId, payer, 'acc-2').changed, false, 'with the right it is the note that stands');
+  const blind = set(t.workspaceId, payer, 'acc-3', ['read_sales']);
+  assert.equal(blind.changed, true, 'without it a note is written, and nothing tells of the other');
+  assert.notEqual(blind.note.id, known.note.id);
+  t.deps.store.close();
+});
+
+test('an archived counterparty note comes back with the name it was written with, however long its key is', () => {
+  const t = world();
+  const long = `Genossenschaft ${'Handwerk und Technik '.repeat(6)}`.trim();
+  for (const [i, name] of ['Hof Lindenau GmbH', long].entries()) {
+    const { note } = call(t.h, t.workspaceId, 'hausbuch_note_set', { text: `Regel ${i}`, scope: { kind: 'counterparty', ref: name }, idempotencyKey: `kc-${i}` });
+    assert.equal(call(t.h, t.workspaceId, 'hausbuch_note_archive', { id: note.id, idempotencyKey: `ka-${i}` }).ok, true);
+    const back = call(t.h, t.workspaceId, 'hausbuch_note_set', { id: note.id, text: note.text, scope: { kind: 'counterparty', ref: note.scope.ref }, idempotencyKey: `kr-${i}` });
+    assert.deepEqual([back.ok, back.note?.status, back.note?.scope], [true, 'active', note.scope]);
+  }
+});

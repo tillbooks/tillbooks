@@ -1,24 +1,42 @@
 /**
- * A25 Review + Export styling (Brass, brand/DESIGN.md).
+ * A25 §11: the page Prüfung (option C) and, below it, what the Export page keeps here. Only --t-* tokens.
  *
- * D118 B2: the page header is the shared `SurfaceHeader`, the review list is the shared `DataTable`,
- * and both the flag/comment composer and the Periode-sperren confirm are the shared `Modal`, so the
- * per-surface header, table and dialog CSS is gone. What stays here is genuinely surface-specific:
- * the period control, the coverage band, the status tags and row-action buttons, and the three
- * Export artifact rows.
- *
- * One panel treatment (`--t-bg-elev`, one radius, no default border, no shadow stacks). Status is
- * glyph plus text; the ONE accent is never spent on status (approved rides `--t-success`, open and
- * flagged ride neutral ink). Money right-aligns with tabular numerals (the DataTable numeric column).
- * Tap targets follow the two-tier rule (D116): `.rv-action` is a standalone/primary control at 44px;
- * `.rv-rowbtn` sits in the dense-row band at 32px. The period toggle is the shared Segmented and the
- * pickers are `.field` inputs (K-11, K-15, D137).
+ * The list is one grid whose rows are subgrids, so every group shares one set of columns; `useFittedColumns` sets the
+ * three text columns. Status is a glyph beside a word, never colour alone; the accent is spent on nothing here.
  */
 
 .rv {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
+}
+
+/* A window too narrow for one row: the actions go to a second one, never over the chips. */
+@media (min-width: 768px) {
+  .rv > .surface-header {
+    flex-wrap: wrap;
+    /* The page header brings its own room below. */
+    margin-bottom: calc(-1 * var(--t-space-2));
+  }
+
+  .rv > .surface-header > .surface-header-titles {
+    flex: 1 1 auto;
+  }
+
+  .rv .surface-header-aside {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  .rv .surface-header-actions {
+    margin-inline-start: auto;
+  }
+}
+
+/* The retry under a refused note starts where its words start. */
+.rv-retry {
+  align-self: flex-start;
+  justify-self: start;
 }
 
 /* --- the period control: the shared Segmented plus one .field picker --- */
@@ -38,284 +56,1262 @@
   width: 6rem;
 }
 
-/* --- the sticky coverage header (2a) ---
-   It pins directly UNDER the sticky SurfaceHeader (whose measured height SurfaceHeader.tsx publishes
-   on <main>), not at the same line: at `top: 0` the two shared one pin line and this later, same-tier
-   band painted over the page title and the period picker. */
-.rv-coverage {
-  position: sticky;
-  top: var(--surface-header-height, 0px);
-  z-index: var(--t-z-sticky);
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-3);
-  padding: var(--t-space-1) var(--t-space-2);
-  flex-wrap: wrap;
-}
-
-.rv-coverage-counts {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  flex-wrap: wrap;
-}
-
-.rv-count {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--t-space-0-5);
-  color: var(--t-text-dim);
-  font-size: var(--t-font-body);
-  line-height: var(--t-lh-body);
-}
-
-.rv-count--approved {
-  color: var(--t-text);
-}
-
-.rv-count--approved .rv-count-glyph {
-  color: var(--t-success);
-}
-
-.rv-count-figure {
-  font-weight: 600;
-  color: var(--t-text);
+.rv-num {
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.rv-count-sep {
-  color: var(--t-text-faint);
+.rv-dim {
+  color: var(--t-text-dim);
 }
 
-.rv-meter {
-  flex: 1 1 120px;
-  min-width: 96px;
-  height: 8px;
-  border-radius: var(--t-radius-full);
-  background: var(--t-bg-soft);
+.rv-cut {
+  min-width: 0;
   overflow: hidden;
-}
-
-.rv-meter-fill {
-  display: block;
-  height: 100%;
-  background: var(--t-success);
-  transition: width var(--t-motion-reveal) var(--t-ease-out);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rv-meter-fill {
-    transition: none;
-  }
-}
-
-/* The (i) at the end of the counts: why Periode sperren is not on the bar, as a hover and focus card
-   (D152 rule 4). The ghost icon button keeps the counts line one line tall. */
-.rv-lock-info {
-  display: inline-flex;
-  align-items: center;
-}
-
-.rv-lock-info .tooltip {
-  max-width: 320px;
-}
-
-/* Standalone / primary controls: the 44px tier (D116). */
-.rv-action {
-  min-height: 44px;
-  height: auto;
-}
-
-/* --- the locked banner --- */
-.rv-locked {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--t-space-2);
-  padding: var(--t-space-2);
-}
-
-.rv-locked-glyph {
-  color: var(--t-text-dim);
-  flex: 0 0 auto;
-  margin-top: 2px;
-}
-
-.rv-locked-title {
-  margin: 0;
-  font-weight: 600;
-  color: var(--t-text);
-}
-
-.rv-locked-body {
-  margin: var(--t-space-0-5) 0 var(--t-space-1);
-  color: var(--t-text-dim);
-  font-size: var(--t-font-body);
-  line-height: var(--t-lh-body);
-  max-width: 60ch;
-}
-
-.rv-allclear {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-1);
-  padding: var(--t-space-2);
-}
-
-.rv-allclear-glyph {
-  color: var(--t-success);
-  flex: 0 0 auto;
-}
-
-.rv-allclear-text {
-  margin: 0;
-  color: var(--t-text);
-}
-
-/* --- the review list: cell content on the shared DataTable --- */
-/* A flagged row reads as needing attention: a neutral soft ground (never a second accent), joined
-   onto DataTable's base row class via `rowClassName`. The status column still carries glyph + text,
-   so the tint is a secondary signal, never colour alone. */
-.rv-row--flagged td {
-  background: var(--t-bg-soft);
-}
-
-.rv-date {
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.rv-ref {
-  color: var(--t-text-dim);
-  white-space: nowrap;
+.rv-min {
+  min-width: 0;
 }
 
-.rv-desc {
+.rv-end {
+  justify-self: end;
+  text-align: end;
+}
+
+/* --- the header: the month, what is left, the acts --- */
+.rv-aside {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--t-space-1);
 }
 
-.rv-comment-count {
+.rv-month {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  color: var(--t-text-dim);
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  font-variant-numeric: tabular-nums;
-}
-
-.rv-no-amount {
-  color: var(--t-text-dim);
-}
-
-.rv-rowactions {
-  display: inline-flex;
-  gap: var(--t-space-0-5);
-}
-
-/*
- * D152 rule 3: the row actions rest VISUALLY hidden and show on the row that is SELECTED (DataTable's
- * `data-selected` on the current row) or holds FOCUS (`:focus-within` matches the focused row itself
- * and keeps the actions up while focus is on one of them). It is the rail's favourite-controls pattern
- * (global.css `.rail-fav-controls`): opacity plus `pointer-events: none`, never `visibility` or
- * `display`, so the actions stay in the accessibility tree (a screen reader finds them in every row's
- * Aktionen cell) and in the Tab order both ways (Tab from a row reaches its actions, Shift+Tab from the
- * next row reaches them too, and the focus reveals them). A pointer on a resting row passes through to
- * the row, whose click selects it. The hover reveal is for a real hover only: on touch, a tap selects
- * the row, and a sticky emulated hover never leaves a second row's actions up. The cell keeps its
- * width, so the row does not jump when its actions appear.
- */
-.rv-rowactions {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--t-motion-pill) var(--t-ease-out);
-}
-
-.rv .data-table-row[data-selected] .rv-rowactions,
-.rv .data-table-row:focus-within .rv-rowactions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-@media (hover: hover) {
-  .rv .data-table-row:hover .rv-rowactions {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
-/* An approved row's empty approve slot: the same 32px square, so comment and flag line up. */
-.rv-rowbtn-slot {
-  display: inline-block;
-  width: 32px;
   height: 32px;
-}
-
-/* Dense-row controls: the 32px band (D116), comfortably above the 24px AA floor. */
-.rv-rowbtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--t-border);
   border-radius: var(--t-radius-sm);
-  background: var(--t-bg-elev);
-  color: var(--t-text-dim);
-  cursor: pointer;
-  transition:
-    background-color var(--t-motion-hover) var(--t-ease-out),
-    border-color var(--t-motion-hover) var(--t-ease-out),
-    color var(--t-motion-hover) var(--t-ease-out);
-}
-
-.rv-rowbtn:hover:not(:disabled) {
   background: var(--t-bg-soft);
-  color: var(--t-text);
-  border-color: var(--t-border-strong);
 }
 
-.rv-rowbtn:disabled {
-  color: var(--t-text-faint);
+.rv-month-name {
+  height: 32px;
+  min-width: 108px;
+  padding: 0 var(--t-space-0-5);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rv-month-name:hover,
+.rv-chip:hover {
+  background: var(--t-border);
+}
+
+.rv-chip,
+.rv-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  color: var(--t-text);
+  font-size: var(--t-font-md);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rv-chip {
+  padding: 0 10px 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.rv-chip[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1.5px var(--t-text);
+}
+
+.rv-chip--warn svg,
+.rv-group--odd .rv-group-button svg,
+.rv-why-word svg,
+.rv-why > svg {
+  color: var(--t-warn);
+}
+
+.rv-search {
+  width: 220px;
+  height: 32px;
+}
+
+.rv .btn--sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.rv-not-yet,
+.rv-not-yet:hover {
+  background: transparent;
+  border-color: var(--t-border);
+  color: var(--t-text-dim);
   cursor: not-allowed;
 }
 
-.rv-rowbtn--approve:not(:disabled):hover {
-  color: var(--t-success);
-  border-color: var(--t-success);
+.rv-month .btn--icon {
+  height: 32px;
+  min-height: 0;
 }
 
-/* --- the flag/comment composer, inside the shared Modal --- */
-.rv-composer {
+/* The vocabulary's chevrons point along a list (up, down); a month lies beside the next one. */
+.rv-month .btn--icon svg {
+  transform: rotate(-90deg);
+}
+
+/* --- the popovers, one overlay look --- */
+.rv-pop-wrap {
+  display: inline-flex;
+}
+
+.rv-pop {
+  z-index: var(--t-z-menu);
+  padding: var(--t-space-0-5);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay);
+  color: var(--t-text);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  overflow: auto;
+}
+
+.rv-pop-item {
   display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-height: 32px;
+  padding: var(--t-space-0-5) var(--t-space-2) var(--t-space-0-5) var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rv-pop-item:hover {
+  background: var(--t-bg-soft);
+}
+
+.rv-pop-mark {
+  display: inline-flex;
+  flex: 0 0 16px;
+}
+
+.rv-pop-line {
+  display: block;
+  height: 1px;
+  margin: var(--t-space-0-5) 0;
+  background: var(--t-border);
+}
+
+.rv-pop-form {
+  display: grid;
+  gap: var(--t-space-1);
+  padding: var(--t-space-1);
+}
+
+.rv-pop-form p {
+  margin: 0;
+}
+
+.rv-pop-form .btn {
+  justify-self: end;
+}
+
+.rv-pop-fact {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 24px;
+}
+
+.rv-pop-fact svg {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+}
+
+/* --- the gear's own part --- */
+.rv-gear {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--t-space-0-5);
+  min-width: 280px;
+}
+
+.rv-gear-head {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+}
+
+.rv-gear-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  min-height: 28px;
+  font-size: var(--t-font-md);
+}
+
+/* --- the list --- */
+.rv-card {
+  overflow: clip;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.rv-list {
+  display: grid;
+  column-gap: 12px;
+  grid-template-columns: 28px max-content max-content minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) repeat(3, max-content) minmax(max-content, 1fr);
+}
+
+.rv-list[data-vat='show']:not(.rv-list--narrow) {
+  grid-template-columns: 28px max-content max-content minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) repeat(4, max-content) minmax(max-content, 1fr);
+}
+
+/* `review.default_reason_place` front: the reason's column stands before the date, not after the receipt. */
+.rv-list[data-reason='front']:not(.rv-list--narrow) {
+  grid-template-columns: 28px repeat(3, max-content) minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) repeat(2, max-content) minmax(max-content, 1fr);
+}
+
+.rv-list[data-reason='front'][data-vat='show']:not(.rv-list--narrow) {
+  grid-template-columns: 28px repeat(3, max-content) minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) repeat(3, max-content) minmax(max-content, 1fr);
+}
+
+.rv-list--narrow {
+  column-gap: 6px;
+  grid-template-columns: 28px minmax(0, 1fr) max-content;
+}
+
+.rv-sub {
+  display: contents;
+}
+
+.rv-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.rv-head {
+  position: sticky;
+  top: var(--surface-header-height, 0px);
+  z-index: var(--t-z-raised);
+  height: 36px;
+  background: var(--t-bg-elev);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* Nine heads do not keep room for one arrow: the width goes to the names. The columns are fitted again on every sort. */
+.rv-head .hf-sort__arrow:empty,
+.rv-card > .hf-strip .hf-sort__arrow:empty {
+  display: none;
+}
+
+.rv-entry {
+  height: 40px;
+  cursor: pointer;
+}
+
+.rv-list--narrow .rv-entry {
+  height: 56px;
+}
+
+.rv-entry:hover {
+  background: var(--t-bg-soft);
+}
+
+.rv-entry--open,
+.rv-entry--open:hover {
+  border-bottom-color: transparent;
+  background: var(--t-bg-soft);
+}
+
+.rv-tick {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: 0 -6px;
+}
+
+.rv-tick input {
+  margin: 0;
+}
+
+/* The entry's own button: the text itself, so the row opens from the keyboard too. */
+.rv-opener {
+  display: block;
+  max-width: 100%;
+  padding: 2px var(--t-space-0-5);
+  margin: 0 calc(-1 * var(--t-space-0-5));
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+
+.rv-text {
+  display: block;
+}
+
+.rv-side {
+  display: flex;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.rv-clip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  height: 28px;
+  margin: 0 -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.rv-clip:hover {
+  background: var(--t-bg-soft);
+}
+
+.rv-clip svg {
+  color: var(--t-text-dim);
+}
+
+/* «anhängen» in the row reads as the receipt cell, not as one more button. */
+.rv-attach {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.rv-attach > svg {
+  position: absolute;
+  left: 0;
+  color: var(--t-text-dim);
+  pointer-events: none;
+}
+
+.rv-attach--waits > svg {
+  color: var(--t-warn);
+}
+
+.rv-attach .file-drop-button {
+  height: 28px;
+  min-height: 0;
+  margin: 0 -6px;
+  padding: 0 6px 0 28px;
+  border-color: transparent;
+  background: transparent;
+  font-size: var(--t-font-md);
+  font-weight: 400;
+}
+
+.rv-attach .file-drop-button:hover {
+  background: var(--t-bg-soft);
+}
+
+.rv-why-word {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.rv-why-word svg {
+  flex: 0 0 auto;
+}
+
+.rv-why-word--note svg {
+  color: var(--t-text-dim);
+}
+
+.rv-more-count {
+  flex: 0 0 auto;
+}
+
+.rv-why-word--note .rv-cut {
+  max-width: 132px;
+}
+
+.rv-acts {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.rv-more {
+  display: inline-flex;
+}
+
+/* `review.row_acts`: what every row offers shows in the row one is on; a mark that is set always shows. */
+@media (hover: hover) {
+  .rv-list[data-acts='hover'] .rv-entry:not(:hover, :focus-within, .rv-entry--open) .rv-more > :not(.rv-flag--on, :has(.rv-flag--on)) {
+    opacity: 0;
+  }
+
+  /* In the plain list the status says the mark already. */
+  .rv-list[data-acts='hover'][data-flat] .rv-entry:not(:hover, :focus-within, .rv-entry--open) .rv-more > * {
+    opacity: 0;
+  }
+}
+
+.rv-flag--on.btn {
+  background: var(--t-bg-soft);
+}
+
+.rv-flag--on svg {
+  fill: var(--t-text);
+  color: var(--t-text);
+}
+
+/* the group rows */
+.rv-group {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--t-border);
+  cursor: pointer;
+}
+
+.rv-list--narrow .rv-group {
+  height: 48px;
+}
+
+/* The calm group's own button is a full touch target here. */
+.rv-list--narrow .rv-group--calm {
+  height: 60px;
+}
+
+.rv-list--narrow .rv-lines td {
+  padding-block: var(--t-space-1);
+}
+
+.rv-list > .rv-sub:last-child > :last-child {
+  border-bottom: 0;
+}
+
+.rv-group:hover {
+  background: var(--t-bg-soft);
+}
+
+.rv-group--armed,
+.rv-group--armed:hover {
+  position: sticky;
+  top: calc(var(--surface-header-height, 0px) + 36px);
+  z-index: var(--t-z-raised);
+  background: var(--t-bg-elev);
+}
+
+.rv-list--narrow .rv-group--armed {
+  top: var(--surface-header-height, 0px);
+}
+
+.rv-group-name {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.rv-group-sum {
+  margin-inline-start: auto;
+}
+
+/* A phone has room for the name and the sum only below each other. */
+.rv-group-name--two {
   flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
+.rv-group-name--two .rv-group-sum {
+  margin-inline-start: var(--t-space-3);
+}
+
+.rv-group-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding: 2px var(--t-space-0-5);
+  margin: 0 calc(-1 * var(--t-space-0-5));
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rv-group-word {
+  font-weight: 600;
+}
+
+.rv-group-acts {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
   gap: var(--t-space-1);
 }
 
-.rv-composer-label {
-  font-size: var(--t-font-md);
-  line-height: var(--t-lh-md);
-  font-weight: 600;
-  color: var(--t-text-dim);
+.rv-group .btn--sm {
+  height: 28px;
 }
 
-/* --- the Periode-sperren confirm body, inside the shared Modal (alertdialog) --- */
-.rv-dialog-body {
+/* Approving is a review mark and posts nothing, so its filled button is ink, never the accent. */
+.rv-group .btn--primary:not(:disabled) {
+  border-color: var(--t-text);
+  background: var(--t-text);
+  color: var(--t-bg-elev);
+}
+
+/* --- a phone, or a list too narrow for its columns: two lines per entry --- */
+.rv-card > .hf-strip {
+  padding: var(--t-space-1) var(--t-space-1) 0;
+}
+
+.rv-list--narrow .rv-row {
+  padding: 0 var(--t-space-1);
+}
+
+/* The touch target reaches into the gap and the edge; the column stays as narrow as its icon. */
+.rv-list--narrow .rv-entry .rv-acts {
+  margin-inline: calc(-1 * var(--t-space-1));
+}
+
+/* Three acts take the room they need; only a phone's one act reaches into the gap. */
+.rv-list--narrow .rv-entry .rv-acts:has(.rv-more) {
+  margin-inline-start: var(--t-space-0-5);
+}
+
+/* No heads over a list without columns: the header's icon opens them all, as on a phone; a filter that is set shows. */
+.rv:has(.rv-list--narrow) .hf-phone-only {
+  display: inline-flex;
+}
+
+.rv-card > .hf-strip:not(:has(.hf-chip--on)) {
+  padding: 0;
+}
+
+.rv-card > .hf-strip:not(:has(.hf-chip--on)) .hf-strip__in,
+.rv-card > .hf-strip .hf-chip:not(.hf-chip--on) {
+  display: none;
+}
+
+.rv-card > .hf-strip .hf-strip__chips {
+  flex-wrap: wrap;
+  padding-right: 0;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.rv-card > .hf-strip .hf-chip {
+  min-height: 28px;
+}
+
+.rv-two {
+  min-width: 0;
+}
+
+.rv-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--t-space-1);
+}
+
+.rv-line .rv-opener {
+  min-width: 0;
+}
+
+.rv-line > .rv-num:last-child:not(:first-child),
+.rv-line-end {
+  margin-inline-start: auto;
+}
+
+/* The words at the end give way, never the facts before them. */
+.rv-second > :not(.rv-line-end) {
+  flex: 0 0 auto;
+}
+
+.rv-line-end,
+.rv-line-end .rv-why-word {
+  min-width: 0;
+}
+
+.rv-second {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  white-space: nowrap;
+}
+
+.rv-list--narrow .rv-second {
+  gap: var(--t-space-0-5);
+}
+
+.rv-second svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+}
+
+/* --- the open entry --- */
+.rv-open-row {
+  grid-column: 1 / -1;
+  min-width: 0;
+  border-bottom: 1px solid var(--t-border);
+  background: var(--t-bg-soft);
+}
+
+.rv-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 264px;
+  align-items: start;
+  gap: 12px var(--t-space-4);
+  padding: var(--t-space-0-5) 12px var(--t-space-2);
+}
+
+/* The receipt is as tall as the entry beside it, never taller: a long page scrolls inside (as in the Journal). */
+.rv-open:has(> .beleg-preview, > * > .beleg-preview) {
+  align-items: stretch;
+}
+
+.rv-open .beleg-preview {
+  display: flex;
+  flex-direction: column;
+  height: 0;
+  min-height: max(100%, 240px);
+}
+
+.rv-open .beleg-preview__page {
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+  overflow: auto;
+}
+
+.rv-open .beleg-preview__page > :is(.beleg-preview__frame, .beleg-preview__skeleton) {
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+/* The page itself says that it is the receipt, the download says its file name. */
+.rv-open :is(.beleg-preview__title, .beleg-preview__name) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.rv-open-main {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.rv-open p {
   margin: 0;
+}
+
+.rv-open-text {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* The smallest phones: the reason goes before the accounts, which the open entry lists. */
+@media (max-width: 379px) {
+  .rv-second > .rv-num:not(:first-child, .rv-line-end),
+  .rv-second > svg {
+    display: none;
+  }
+}
+
+.rv-ways {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.rv-why,
+.rv-note {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.rv-why {
+  min-height: 28px;
+}
+
+.rv-why svg,
+.rv-note svg {
+  flex: 0 0 auto;
+}
+
+.rv-why .btn {
+  flex: 0 0 auto;
+  height: 28px;
+}
+
+.rv-note {
+  overflow-wrap: anywhere;
+}
+
+/* The answers to a missing MWST code: one row, one height; a phone stacks them. */
+.rv-code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.rv-code .btn {
+  min-height: 32px;
+}
+
+/* What was answered: the last line of the page, its answers lightly indented below it. */
+.rv-list + .rv-answered,
+.rv-empty + .rv-answered {
+  border-top: 1px solid var(--t-border);
+}
+
+/* As the groups above it: no currency where the list has no columns. */
+.rv-list--narrow + .rv-answered .rv-cur {
+  display: none;
+}
+
+.rv-answered > .rv-group {
+  border-bottom: 0;
+}
+
+.rv-answers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) max-content max-content max-content;
+  column-gap: var(--t-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rv-answer {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 12px 0 calc(12px + var(--t-space-3));
+  border-top: 1px solid var(--t-border);
+}
+
+.rv-answer-for,
+.rv-answer-by {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 767px) {
+  .rv-code .btn {
+    flex: 1 1 100%;
+    justify-content: center;
+    height: auto;
+    min-height: 40px;
+    white-space: normal;
+  }
+
+  .rv-answers {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+
+  .rv-answer {
+    padding-block: var(--t-space-1);
+  }
+
+  .rv-answer > .rv-answer-for,
+  .rv-answer > .rv-answer-by {
+    grid-column: 1;
+    color: var(--t-text-dim);
+  }
+
+  .rv-answer > .rv-end {
+    grid-area: 1 / 2;
+  }
+}
+
+/* Taken back: still on record, no longer said. */
+.rv-note--back {
   color: var(--t-text-dim);
-  font-size: var(--t-font-body);
-  line-height: var(--t-lh-body);
 }
 
-.rv-dialog-body + .rv-dialog-body {
-  margin-top: var(--t-space-1);
+.rv-note svg {
+  color: var(--t-text-dim);
 }
 
-.rv-dialog-error {
-  margin: var(--t-space-1) 0 0;
-  color: var(--t-danger);
+.rv-lines {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.rv-lines th,
+.rv-lines td {
+  height: 32px;
+  padding: 0 0 0 var(--t-space-3);
+  border-bottom: 1px solid var(--t-border);
+  text-align: start;
+}
+
+.rv-lines th {
+  height: 28px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+}
+
+.rv-lines th:first-child,
+.rv-lines td:first-child {
+  width: 100%;
+  padding-inline-start: 0;
+}
+
+.rv-lines .rv-end {
+  text-align: end;
+}
+
+.rv-line-tax {
+  display: block;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.rv-do {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.rv-do .field {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+}
+
+.rv-journal {
+  margin-inline-start: calc(-1 * var(--t-space-1));
+}
+
+.rv-quiet {
+  color: var(--t-text-dim);
+}
+
+.rv-drop.file-drop--zone {
+  justify-content: center;
+  min-height: 96px;
+  padding: var(--t-space-1);
+}
+
+/* --- waiting, nothing there --- */
+.rv-empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--t-space-1);
+  padding: 56px 12px;
+  font-size: var(--t-font-body);
+  text-align: center;
+}
+
+.rv-empty p {
+  margin: 0;
+}
+
+.rv-empty svg {
+  color: var(--t-text-dim);
+}
+
+.rv-skeleton {
+  display: grid;
+  grid-template-columns: 64px 2fr 1fr 1fr 96px;
+  align-items: center;
+  gap: var(--t-space-3);
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.rv-skeleton:last-child {
+  border-bottom: 0;
+}
+
+.rv-bone {
+  display: block;
+  height: 12px;
+  border-radius: var(--t-space-0-5);
+  background: var(--t-bg-soft);
+}
+
+.rv-toast {
+  position: fixed;
+  bottom: var(--t-space-2);
+  left: 50%;
+  width: max-content;
+  max-width: calc(100vw - 2 * var(--t-space-2));
+  z-index: var(--t-z-notice);
+  margin: 0;
+  padding: var(--t-space-1) var(--t-space-2);
+  transform: translateX(-50%);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay);
+  color: var(--t-text);
+  font-size: var(--t-font-md);
+}
+
+@media (max-width: 767px) {
+  /* The month, the counts and the lock take four rows here: they leave with the page, the list gets the screen. */
+  .rv {
+    --surface-header-height: 0px;
+  }
+
+  .rv > .surface-header {
+    position: static;
+  }
+
+  .rv-search {
+    width: 100%;
+  }
+
+  .rv-skeleton {
+    grid-template-columns: 48px 1fr 64px;
+  }
+}
+
+/* A phone, or a list as narrow as one: the receipt stands under the entry, in a window of its own. */
+.rv-open-cell {
+  container: rv-open / inline-size;
+}
+
+@container rv-open (max-width: 759px) {
+  .rv-open {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rv-open .beleg-preview {
+    height: 340px;
+    min-height: 0;
+  }
+
+  .rv-lines th,
+  .rv-lines td {
+    padding-inline-start: 12px;
+  }
+
+  .rv-lines td {
+    height: 40px;
+  }
+}
+
+@container rv-open (max-width: 479px) {
+  .rv-do {
+    flex-wrap: wrap;
+  }
+
+  .rv-do .field {
+    flex: 0 0 100%;
+  }
+}
+
+/* --- one after the other (`review.view` = `one_by_one`) --- */
+.rv-one:focus {
+  outline: none;
+}
+
+.rv-one:not(.rv-one--tight) {
+  display: flex;
+  flex-direction: column;
+  /* The page's own height: the queue, the entry and the receipt scroll by themselves, the page stands still. */
+  height: calc(100dvh - var(--main-pad-top, 0px) - var(--surface-header-height, 0px) - var(--t-space-3));
+  min-height: 420px;
+}
+
+.rv-one:not(.rv-one--tight) > .rv-one-in {
+  flex: 1;
+  display: grid;
+  grid-template-columns: clamp(340px, 31%, 500px) minmax(0, 1fr);
+  min-height: 0;
+}
+
+.rv-queue {
+  overflow-y: auto;
+  border-inline-end: 1px solid var(--t-border);
+}
+
+/* Each row keeps its text as long as it can: what one entry lacks takes no room from the others. */
+.rv-queue .rv-row {
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  column-gap: 12px;
+}
+
+.rv-queue .rv-head {
+  top: 0;
+}
+
+.rv-queue .rv-entry--on,
+.rv-queue .rv-entry--on:hover {
+  background: var(--t-bg-soft);
+}
+
+.rv-queue .rv-entry:not(.rv-entry--on) .rv-opener {
+  font-weight: 400;
+}
+
+.rv-queue-end,
+.rv-queue-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.rv-queue-mark {
+  color: var(--t-text-dim);
+}
+
+.rv-one-entry {
+  container: rv-open / inline-size;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.rv-one .rv-open {
+  gap: 0;
+  padding: 0;
+}
+
+.rv-one .rv-open-main,
+.rv-one .rv-open-receipt {
+  min-width: 0;
+  padding: var(--t-space-2) var(--t-space-3);
+}
+
+.rv-one .rv-open-main {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--t-space-2);
+}
+
+.rv-one .rv-do {
+  flex-wrap: wrap;
+}
+
+.rv-one-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+}
+
+.rv-one-head h2 {
+  grid-column: 1 / -1;
+  margin: 0;
   font-size: var(--t-font-body);
   line-height: var(--t-lh-body);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.rv-one .rv-one-meta {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--t-space-2);
+  margin-bottom: 12px;
+  color: var(--t-text-dim);
+}
+
+.rv-one-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--t-text);
+}
+
+.rv-one-amount {
+  font-size: var(--t-font-xl);
+  line-height: var(--t-lh-xl);
+  font-weight: 600;
+}
+
+.rv-one-amount > span {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  font-weight: 400;
+}
+
+.rv-one-step {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+
+/* One entry lies beside the next, as a month does. */
+.rv-one-step .btn--icon svg {
+  transform: rotate(-90deg);
+}
+
+.rv-one .rv-lines td {
+  height: 40px;
+  padding-block: 6px;
+}
+
+.rv-key {
+  padding: 0 5px;
+  border-radius: var(--t-radius-sm);
+  box-shadow: inset 0 0 0 1px var(--t-border-strong);
+  color: var(--t-text-dim);
+  font-family: inherit;
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+@media (hover: none) {
+  .rv-key {
+    display: none;
+  }
+}
+
+.rv-one-pop {
+  max-width: 358px;
+}
+
+.rv-one-pop .rv-pop-item[aria-current='true'] {
+  background: var(--t-bg-soft);
+  font-weight: 500;
+}
+
+.rv-pop-sum {
+  margin-inline-start: auto;
+}
+
+/* A phone: the page scrolls, the acts stay under the thumb. */
+.rv-one--tight .rv-open-main,
+.rv-one--tight .rv-open-receipt {
+  padding: 12px;
+}
+
+.rv-one--tight .rv-key {
+  display: none;
+}
+
+.rv-one-bar {
+  position: sticky;
+  /* The page ends a little above the phone's menu bar; nothing shows through between the two. */
+  bottom: -5px;
+  z-index: var(--t-z-raised);
+  display: flex;
+  gap: var(--t-space-1);
+  padding: var(--t-space-1) 12px;
+  border-top: 1px solid var(--t-border);
+  background: var(--t-bg-elev);
+}
+
+.rv-one-bar .btn {
+  flex: 1 1 0;
+  justify-content: center;
+  height: 40px;
+}
+
+@container rv-open (min-width: 760px) {
+  /* The receipt beside it leaves the two buttons no room for a sentence: the note has a line of its own. */
+  .rv-one .rv-do .field {
+    flex: 0 0 100%;
+  }
+
+  .rv-one .rv-open {
+    grid-template-columns: minmax(0, 1fr) clamp(320px, 41%, 400px);
+    align-items: stretch;
+    height: 100%;
+  }
+
+  .rv-one .rv-open > * {
+    overflow-y: auto;
+  }
+
+  .rv-one .rv-open-receipt {
+    border-inline-start: 1px solid var(--t-border);
+  }
+}
+
+@container rv-open (max-width: 759px) {
+  .rv-one .rv-open-receipt {
+    border-top: 1px solid var(--t-border);
+  }
+}
+
+@container rv-open (max-width: 479px) {
+  .rv-one:not(.rv-one--tight) .rv-open-main,
+  .rv-one:not(.rv-one--tight) .rv-open-receipt {
+    padding-inline: var(--t-space-2);
+  }
 }
 
 /* --- Export (D187, the owner's pick "Berichte A"): one bar on top, the chosen export beneath --- */
@@ -364,13 +1360,4 @@
    to the full banner. */
 .ex-notice-cta {
   align-self: flex-start;
-}
-
-/* A soft-closed month (F-07, J4.3): one quiet line saying the review stays open. Not the locked
-   panel: nothing here is sealed, so it gets no glyph and no border, only dim ink. */
-.rv-softclosed {
-  margin: 0;
-  font-size: var(--t-font-body);
-  line-height: var(--t-lh-body);
-  color: var(--t-text-dim);
 }

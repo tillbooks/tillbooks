@@ -18,7 +18,6 @@
 import { useEffect, useState } from 'react';
 
 import { useI18n, useT } from '../i18n';
-import { IconButton } from '../components/IconButton';
 import { Select } from '../components/Select';
 import { Tooltip } from '../components/Tooltip';
 import { LockGlyph } from '../components/states/glyphs';
@@ -34,7 +33,7 @@ import {
 } from '../../../src/core/settings/bookAreas.js';
 import { AREA_ROWS, surfaceByNavId, menuContainerLabelKey } from './nav';
 import { claimMenuToastPanel, showMenuToast, useRail } from './nav-prefs';
-import { AreaSwitch, MenuEditList, MenuUndoToast, useAreaWaiting, useMenuEdits } from './MenuCustomiser';
+import { AreaSwitch, MenuEditList, MenuReset, MenuUndoToast, useAreaWaiting, useMenuEdits } from './MenuCustomiser';
 import { useWorkspaceId } from './workspace';
 import './MenuAreasPanel.css';
 
@@ -163,7 +162,7 @@ function MenuPanel() {
         </h3>
         <span className="menu-areas-spacer" />
         {/* The same quiet reset as the rail editor's head, its word on hover. */}
-        <IconButton icon="reset" name={t('nav.customise.reset')} context="" small className="rail-icon-btn" disabled={!menu.isCustom} onClick={edits.reset} />
+        <MenuReset edits={edits} isCustom={menu.isCustom} className="rail-icon-btn" />
       </div>
       {menu.error !== null && (
         <p className="rail-save-note" role="status">

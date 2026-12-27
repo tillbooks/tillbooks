@@ -1,0 +1,44 @@
+{
+  "surfaces/Requisitions/Requisitions.tsx#Requisitions:datatable:1": {
+    "what": "Anforderungen",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "requisition_list; `requisitions.columns` stays the store of the columns"
+  },
+  "surfaces/Requisitions/Requisitions.tsx#Requisitions:datatable:2": {
+    "what": "requests that wait for me",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "requisition_tasks"
+  },
+  "surfaces/Requisitions/Requisitions.tsx#Requisitions:rows:1": {
+    "what": "the positions being typed",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "an editor grid"
+  },
+  "surfaces/Requisitions/Requisitions.tsx#Requisitions:table:1": {
+    "what": "positions of one request",
+    "role": "statement",
+    "todo": "widths",
+    "loads": "all",
+    "why": "positions of one document"
+  },
+  "surfaces/Requisitions/Rfq.tsx#Rfq:table:1": {
+    "what": "offers side by side",
+    "role": "editor",
+    "todo": "widths",
+    "loads": "all",
+    "why": "a price per supplier and position"
+  },
+  "surfaces/Requisitions/Reorder.tsx#ReorderTable:datatable:1": {
+    "what": "items to order, per supplier and without one",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "reorder_list; under a supplier no funnel: «Bestellung anlegen» orders every line, so none may be out of sight. The lines without a supplier filter"
+  }
+}

@@ -21,7 +21,9 @@ import { join } from 'node:path';
 const { listBankInbox, suggestBankLines } = await import('../../dist/core/banking/index.js');
 const { registerRuntime, resetRuntimeRegistration, selectRuntimeModel } = await import('../../dist/core/voice/index.js');
 const { makeContext } = await import('../../dist/core/context.js');
-const { createBackup, restoreBackup } = await import('../../dist/core/data/portability.js');
+const { createBackup, restoreBackup: restoreBackupUntyped, RESTORE_OR_IMPORT } = await import('../../dist/core/data/portability.js');
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 const { envCreate, envCopy } = await import('../../dist/core/landscape/index.js');
 const { SqliteStore } = await import('../../dist/core/store/sqlite-store.js');
 const { systemIdGen } = await import('../../dist/core/ids.js');

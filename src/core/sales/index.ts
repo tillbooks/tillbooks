@@ -17,7 +17,9 @@ export type { CreateContactInput, ContactPatch, ContactAddress } from './contact
 // C00, the CRM extension of A09: the OP5 activity log, dedupe/merge and revDSG anonymise.
 export { logActivity, contactTimeline, ACTIVITY_KINDS } from './contactActivity.js';
 export { mergeContacts, anonymiseContact } from './contactMerge.js';
-export { importContacts } from './contactImport.js';
+export { setHeadOffice, headOfficeShapeRefusal } from './headOffice.js';
+export { importContacts, checkContactImport } from './contactImport.js';
+export { createContactVerb, deleteContactTemplate, listContactTemplates, saveContactTemplate } from './contactTemplates.js';
 
 export { createItem, updateItem, archiveItem, unarchiveItem, deleteItem, getItem, listItems } from './item.js';
 export type { CreateItemInput, ItemPatch, ListItemsFilter } from './item.js';
@@ -30,7 +32,10 @@ export { itemsUpsert, UPSERT_FIELDS } from './itemUpsert.js';
 export type { ItemsUpsertOk, ItemRowResult } from './itemUpsert.js';
 export { itemsImportPreview, itemsImportCommit, parsePriceCell, IMPORT_COLUMNS, IMPORT_TEMPLATE_CSV } from './itemImport.js';
 export type { ItemsImportPreviewOk } from './itemImport.js';
-export { ITEM_MONEY_COLUMNS, ITEM_COLUMN_WAIVERS, ITEM_MONEY_CHILD_TABLES, isItemMoneyColumn } from './itemMoneyColumns.js';
+export { ITEM_MONEY_COLUMNS, ITEM_COLUMN_WAIVERS, ITEM_MONEY_CHILD_TABLES, isItemMoneyColumn, ITEM_SITE_MONEY_COLUMNS, ITEM_SITE_COLUMN_WAIVERS } from './itemMoneyColumns.js';
+// D00 slice G3 (D289): the item per warehouse and the one moves-stock answer.
+export { itemSiteSet, itemSiteList, itemResolve, movesStock, ITEM_STOCK_TYPES, SITE_STOCK_TYPES, BLOCK_LEVELS, ALLOW_NEGATIVE_VALUES } from './itemSite.js';
+export { itemCopyToSites, ITEM_COPY_GROUPS } from './itemCopy.js';
 // D00 US-D00.9: turnover, quantity and margin per item (a read model, posts nothing).
 export { itemSalesSummary, itemStatsRange, ITEM_STATS_PERIODS } from './itemStats.js';
 export type { ItemSalesSummaryOk, ItemSalesFigure, ItemSalesCurrencyFigure, ItemStatsPeriod } from './itemStats.js';
@@ -50,6 +55,13 @@ export {
   resolvePrice,
   priceListPriceAt,
 } from './priceLists.js';
+export { chargedPriceAnswer } from './chargedPrice.js';
+export { explainPrice } from './priceExplain.js';
+export { listPriceRules, priceSheet } from './priceRules.js';
+export { draftPriceRule, dropPriceRule, getPriceRule } from './priceRuleStore.js';
+export type { PriceRuleInput } from './priceRuleStore.js';
+export type { PriceRulesInput } from './priceRules.js';
+export type { PriceExplainInput } from './priceExplain.js';
 export type { UpsertPriceListInput, SetPriceInput, UnsetPriceInput, ResolvePriceInput } from './priceLists.js';
 export { itemPriceOn } from './lineFill.js';
 
@@ -60,6 +72,7 @@ export {
   transitionDocument,
   convertDocument,
   getDocument,
+  getDocumentNow,
   listDocuments,
   countDocuments,
   assertTransition,
@@ -140,6 +153,11 @@ import { creditNotePoster } from './creditNote.js';
 
 registerDocumentPoster('credit_note', creditNotePoster);
 
+// C02 US-C02.7: a quote posts nothing, and freezes its paper as it is sent.
+import { quotePoster } from './quotes.js';
+
+registerDocumentPoster('quote', quotePoster);
+
 export {
   createCreditNote,
   issueCreditNote,
@@ -164,7 +182,7 @@ export {
 } from './invoice.js';
 
 // Verkauf S1a (D232): the write-once artifacts of an issued invoice and the one chokepoint that serves them.
-export { issuedArtifacts, renderIssuedPdf, parseFrozenAccount, documentSnapshotOf, isContactErased, issuedSnapshotView } from './issuedArtifacts.js';
+export { issuedArtifacts, renderIssuedPdf, parseFrozenAccount, documentSnapshotOf, isContactErased, issuedSnapshotView, quoteWasSent } from './issuedArtifacts.js';
 export type { IssuedSnapshot, IssuedArtifacts } from './issuedArtifacts.js';
 
 export {
@@ -230,6 +248,7 @@ export {
   createSalesOrder,
   salesOrderFromQuote,
   confirmSalesOrder,
+  unconfirmSalesOrder,
   cancelSalesOrder,
   salesOrderInvoice,
   updateSalesOrder,
@@ -244,7 +263,15 @@ export {
   listBackorders,
   SALES_ORDER_STATUSES,
 } from './salesOrders.js';
-export { createDeliveryNote, issueDeliveryNote, renderDeliveryNote, reverseDeliveryNote, notifyDeliveryNote } from './deliveryNotes.js';
+export { setOrderDates } from './orderDates.js';
+export { reserveLots } from './lotReservations.js';
+export { proposeOrderDates } from './orderPromise.js';
+export { salesOrderPickingList } from './pickingList.js';
+export { callOffSalesAgreement, closeSalesAgreement, listSalesAgreements, saveSalesAgreement } from './salesAgreements.js';
+export { itemSubstituteList, itemSubstituteSet } from './itemSubstitutes.js';
+export { customerDaysLeftList, customerDaysLeftSet } from './customerDaysLeft.js';
+export { createDeliveryNote, issueDeliveryNote, renderDeliveryNote, reverseDeliveryNote, notifyDeliveryNote, setDeliveryShipping } from './deliveryNotes.js';
+export { deliveryLots } from './deliveryTracking.js';
 export { salesOrderYearEndAccruals } from './yearEndAccrual.js';
 export type { SoYearEndAccrualProposal, SoYearEndAccrualsOk } from './yearEndAccrual.js';
 export { renderSalesOrder, sendSalesOrder } from './orderDocuments.js';
@@ -275,5 +302,5 @@ export {
 export type { EbillDeliveryStatus, EbillFormat, EbillBcFunction, EbillPartnerStatus } from './ebillEnums.js';
 export { EBILL_SCHEMA_SQL } from './ebillSchema.js';
 // D00 S4a (US-D00.18): sets on quotes and invoices (no stock), the one VAT test and the one component writer.
-export { setItemComponents, checkSetLine, readComponents, isSetItem, setInUse, predominanceThresholdOn, SET_PREDOMINANCE_THRESHOLDS, SET_COMPONENTS_MAX } from './itemComponents.js';
+export { setItemComponents, checkSetLine, weighComponents, judgeShares, readComponents, isSetItem, setInUse, predominanceThresholdOn, SET_PREDOMINANCE_THRESHOLDS, SET_COMPONENTS_MAX } from './itemComponents.js';
 export type { ItemComponentsSetInput, ItemComponentsSetOk, SetBasis, SetBasisComponent, SetComponent, SetCheckOk } from './itemComponents.js';

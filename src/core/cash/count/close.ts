@@ -26,7 +26,10 @@ import { ensureRegister, isRegisterRejection, resolveRegister } from '../registe
 import type { CashRegister } from '../registers.js';
 import { TENDER_ACCOUNT_SETTING } from '../tenders.js';
 import { cashSetting } from '../settings.js';
-import { businessDayOf, isIsoDay, movementDays, postedBalanceAt, postedMovementOn, previousDay } from './day.js';
+import { businessDayOf, isIsoDay, movementDays, previousDay } from './day.js';
+import { baseCurrencyOf } from '../../fx/rates.js';
+import { convertMinor, parseRate } from '../../fx/rateMath.js';
+import { cashBalanceAt, cashMovementOn, isForeignKasse } from '../book/balance.js';
 import { CountAbort, closedDaysFrom, dayEvents, humanOnlyRefusal, latestDayEvent, optionalReason, DAY_EVENT_COLUMNS } from './state.js';
 import type { DayEventRow } from './state.js';
 import { nextActToReverse, nextStepText, prepareCashCount, reopenAct, writeCashCount } from './count.js';
@@ -112,6 +115,9 @@ export interface ZReport {
   readonly countId: string | null;
   /** D248 round 6: what moved on the Kasse for the day after the count (0 when nothing did). Older reports lack it. */
   readonly afterCountMinor?: number;
+  /** A foreign Kasse only: the currency of its own figures, and the one the two takings lists are in (VAT is francs). */
+  readonly currency?: string;
+  readonly takingsCurrency?: string;
   readonly takingsByTender: readonly { tender: string; accountNumber: string; amountMinor: number }[];
   readonly takingsByRate: readonly { taxCode: string; baseMinor: number; taxMinor: number; grossMinor: number }[];
   readonly voids: number;
@@ -140,12 +146,13 @@ function takingsOf(ctx: WorkspaceContext, register: CashRegister, day: string): 
   for (const [tender, key] of Object.entries(TENDER_ACCOUNT_SETTING)) tenderNumbers.set(String(cashSetting<string>(ctx, key)), tender);
   const byTender = new Map<string, { tender: string; accountNumber: string; amountMinor: number }>();
   const byRate = new Map<string, { taxCode: string; baseMinor: number; taxMinor: number; grossMinor: number }>();
+  const francs = baseCurrencyOf(ctx);
   let voids = 0;
   for (const e of entries) {
     if (e.source === 'reversal') voids += 1;
     const lines = ctx.store.db
-      .prepare('SELECT account_id, base_debit_minor AS d, base_credit_minor AS c, tax_code, tax_base_minor, tax_amount_minor FROM journal_line WHERE entry_id = ?')
-      .all(e.id) as { account_id: string; d: number; c: number; tax_code: string | null; tax_base_minor: number | null; tax_amount_minor: number | null }[];
+      .prepare('SELECT account_id, base_debit_minor AS d, base_credit_minor AS c, currency, fx_rate, tax_code, tax_base_minor, tax_amount_minor FROM journal_line WHERE entry_id = ?')
+      .all(e.id) as { account_id: string; d: number; c: number; currency: string; fx_rate: string | null; tax_code: string | null; tax_base_minor: number | null; tax_amount_minor: number | null }[];
     const hasTaxed = lines.some((l) => l.tax_code !== null && l.c > 0);
     if (!hasTaxed) continue; // a takings entry carries revenue with a tax code; a deposit or an expense does not
     for (const l of lines) {
@@ -157,8 +164,13 @@ function takingsOf(ctx: WorkspaceContext, register: CashRegister, day: string): 
       }
       if (l.tax_code !== null) {
         const sign = l.c > 0 ? 1 : -1;
-        const base = sign * Math.abs(l.tax_base_minor ?? l.c - l.d);
-        const tax = sign * Math.abs(l.tax_amount_minor ?? 0);
+        // The VAT trace of a line stays in its entry's currency (§H-FX), so a foreign one is turned into francs here.
+        const inFrancs = (minor: number): number => {
+          const rate = l.currency === francs || l.fx_rate === null ? null : parseRate(l.fx_rate);
+          return rate === null ? minor : convertMinor(minor, rate);
+        };
+        const base = sign * Math.abs(l.tax_base_minor === null ? l.c - l.d : inFrancs(l.tax_base_minor));
+        const tax = sign * Math.abs(inFrancs(l.tax_amount_minor ?? 0));
         const r = byRate.get(l.tax_code) ?? { taxCode: l.tax_code, baseMinor: 0, taxMinor: 0, grossMinor: 0 };
         byRate.set(l.tax_code, { taxCode: l.tax_code, baseMinor: r.baseMinor + base, taxMinor: r.taxMinor + tax, grossMinor: r.grossMinor + base + tax });
       }
@@ -266,8 +278,8 @@ export function closeCashDay(outer: WorkspaceContext, input: CloseCashDayInput):
       const series = zSeriesOf(ctx, day);
       const zNumber = nextZNumber(ctx, register.id, series);
       const now = ctx.clock.now();
-      const opening = postedBalanceAt(ctx, register.ledgerAccountId, previousDay(day));
-      const moved = postedMovementOn(ctx, register.ledgerAccountId, day);
+      const opening = cashBalanceAt(ctx, register, previousDay(day));
+      const moved = cashMovementOn(ctx, register, day);
       const report: ZReport = {
         zNumber,
         zSeries: series,
@@ -283,8 +295,9 @@ export function closeCashDay(outer: WorkspaceContext, input: CloseCashDayInput):
         expectedMinor: count.expectedMinor,
         countedMinor: count.countedMinor,
         differenceMinor: count.differenceMinor,
-        afterCountMinor: postedBalanceAt(ctx, register.ledgerAccountId, day) - count.countedMinor,
+        afterCountMinor: cashBalanceAt(ctx, register, day) - count.countedMinor,
         countId: count.id,
+        ...(isForeignKasse(ctx, register) ? { currency: register.currency, takingsCurrency: baseCurrencyOf(ctx) } : {}),
         ...takingsOf(ctx, register, day),
         reopenOf: reopen?.id ?? null,
         reopenReason: reopen?.reason ?? null,
@@ -405,6 +418,7 @@ function zLines(z: ZReport): string[] {
     `Geschäftstag:     ${swissDay(z.businessDay)}`,
     `Abgeschlossen:    ${z.closedAt} von ${z.closedBy}`,
   ];
+  if (z.currency !== undefined) lines.push(`Währung:          ${z.currency}`);
   if (z.reopenOf !== null) lines.push(`Wieder geöffnet:  ${z.reopenReason ?? ''}`);
   lines.push('', `Anfangsbestand:   ${chf(z.openingMinor).padStart(12)}`, `Eingänge:         ${chf(z.cashInMinor).padStart(12)}`, `Ausgänge:         ${chf(z.cashOutMinor).padStart(12)}`);
   lines.push(`Sollbestand:      ${chf(z.expectedMinor).padStart(12)}`);
@@ -412,11 +426,11 @@ function zLines(z: ZReport): string[] {
   lines.push(`Differenz:        ${z.differenceMinor === null ? '' : chf(z.differenceMinor).padStart(12)}`);
   if ((z.afterCountMinor ?? 0) !== 0) lines.push(`Nach dem Kassensturz gebucht: ${chf(z.afterCountMinor ?? 0).padStart(12)}`);
   if (z.takingsByTender.length > 0) {
-    lines.push('', 'Umsatz nach Zahlungsart');
+    lines.push('', `Umsatz nach Zahlungsart${z.takingsCurrency === undefined ? '' : ` (${z.takingsCurrency})`}`);
     for (const t of z.takingsByTender) lines.push(`  ${t.tender.padEnd(10)} ${t.accountNumber.padEnd(6)} ${chf(t.amountMinor).padStart(12)}`);
   }
   if (z.takingsByRate.length > 0) {
-    lines.push('', 'Umsatz nach MWST-Code      Netto        MWST       Brutto');
+    lines.push('', `Umsatz nach MWST-Code      Netto        MWST       Brutto${z.takingsCurrency === undefined ? '' : ` (${z.takingsCurrency})`}`);
     for (const r of z.takingsByRate) lines.push(`  ${r.taxCode.padEnd(10)} ${chf(r.baseMinor).padStart(12)} ${chf(r.taxMinor).padStart(11)} ${chf(r.grossMinor).padStart(12)}`);
   }
   if (z.voids > 0) lines.push('', `Stornos:          ${z.voids}`);
@@ -437,6 +451,7 @@ function zCsv(z: ZReport): string {
     ['head', 'register_id', z.registerId],
     ['head', 'business_day', z.businessDay],
     ['head', 'reopen_of', z.reopenOf ?? ''],
+    ...(z.currency === undefined ? [] : [['head', 'currency', z.currency], ['head', 'takings_currency', z.takingsCurrency ?? '']]),
     ['figure', 'opening_minor', z.openingMinor],
     ['figure', 'cash_in_minor', z.cashInMinor],
     ['figure', 'cash_out_minor', z.cashOutMinor],

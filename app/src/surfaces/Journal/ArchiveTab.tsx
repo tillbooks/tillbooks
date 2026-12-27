@@ -19,9 +19,13 @@
  * workspace asks, `audit.ask_reason`); it is never a button beside the query. `retention_active` renders the date
  * AND the statutory reference. Permission-denied renders A24's padlock naming the capability.
  */
-import { useCallback, useEffect, useRef, useState, type SVGProps } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type SVGProps } from 'react';
 
+import { DateField } from '../../components/DateField';
 import { FloatingCard } from '../../components/FloatingCard';
+import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { SignedAmount } from '../../components/SignedAmount';
+import { useAllRows, useTableList, type TableColumn } from '../../components/TableList';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 
 /** D204 point 5: the year a purge of `from`..`to` (YYYY-MM) is confirmed with; null until both are periods. */
@@ -34,7 +38,7 @@ export function purgeYearOf(from: string, to: string): string | null {
 }
 
 import { useClient } from '../../lib/client-context';
-import { isErr, type Err } from '../../lib/client';
+import { isErr } from '../../lib/client';
 import { useT, useI18n, formatMoney, formatDate } from '../../i18n';
 import { formatCalendar } from '../../lib/format';
 import { Skeleton, EmptyState, ErrorBanner, PermissionDenied } from '../../components/states';
@@ -74,11 +78,10 @@ interface ArchivePeriod {
   purged: boolean;
 }
 
-type QueryState =
-  | { kind: 'loading' }
-  | { kind: 'error'; error: Err }
-  | { kind: 'denied' }
-  | { kind: 'ok'; entries: ArchiveEntry[]; total: number; page: number; provenance: Provenance };
+interface Meta {
+  total: number;
+  provenance: Provenance;
+}
 
 interface Filters {
   from: string;
@@ -88,6 +91,14 @@ interface Filters {
 }
 
 const EMPTY_FILTERS: Filters = { from: '', to: '', sourceAccount: '', text: '' };
+
+/** Up to this many entries the whole answer is read, so the heads can sort and filter it; above it the pages stay. */
+const WHOLE_MAX = 2000;
+/** `gl_archive_query` answers this many a page. */
+const PAGE_SIZE = 50;
+
+const entryKey = (entry: ArchiveEntry): string => entry.entryId;
+const periodKey = (p: ArchivePeriod): string => p.period;
 
 /** A small archive-box glyph. Decorative beside its text, named for screen readers on rows. */
 function ArchiveGlyph(props: SVGProps<SVGSVGElement> & { title?: string }) {
@@ -115,6 +126,23 @@ function ArchiveGlyph(props: SVGProps<SVGSVGElement> & { title?: string }) {
   );
 }
 
+/** The periods the archive holds, with how long each is kept. */
+function PeriodsTable({ periods }: { periods: readonly ArchivePeriod[] }) {
+  const t = useT();
+  const { locale } = useI18n();
+  const columns = useMemo<TableColumn<ArchivePeriod>[]>(
+    () => [
+      { key: 'period', header: t('archive.periods.period'), name: true, kind: 'date', value: (p) => `${p.period}-01`, render: (p) => formatCalendar(p.period, locale) },
+      { key: 'entries', header: t('archive.periods.entries'), kind: 'number', value: (p) => p.entryCount },
+      { key: 'retention', header: t('archive.periods.retentionUntil'), kind: 'date', value: (p) => p.retentionUntil },
+      { key: 'status', header: t('archive.periods.status'), kind: 'status', value: (p) => (p.purged ? t('archive.periods.purged') : null), render: (p) => (p.purged ? t('archive.periods.purged') : '') },
+    ],
+    [t, locale],
+  );
+  const list = useTableList<ArchivePeriod>({ id: 'archive-periods', name: t('archive.periods.title'), columns, rows: periods, rowKey: periodKey, loads: 'all' });
+  return <DataTable list={list} caption={t('archive.periods.title')} rowClassName={() => 'journal-archive-row'} />;
+}
+
 /** The non-dismissible provenance band (safeguard 1). Text, not styling, so a reader hears it. */
 function ProvenanceBand({ provenance }: { provenance: Provenance }) {
   const t = useT();
@@ -132,10 +160,11 @@ function ProvenanceBand({ provenance }: { provenance: Provenance }) {
 
 export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
   const t = useT();
-  const { locale } = useI18n();
   const client = useClient();
 
-  const [state, setState] = useState<QueryState>({ kind: 'loading' });
+  // What is typed, and what was asked for: the archive is queried on «Anwenden» only.
+  const [query, setQuery] = useState<{ filters: Filters; page: number }>({ filters: EMPTY_FILTERS, page: 1 });
+  const [meta, setMeta] = useState<Meta | null>(null);
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [openEntry, setOpenEntry] = useState<string | null>(null);
   const [showPeriods, setShowPeriods] = useState(false);
@@ -151,34 +180,79 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
   const [purgeResult, setPurgeResult] = useState<string | null>(null);
   const purgeSeq = useRef(0);
 
-  const load = useCallback(
-    async (applied: Filters, page: number) => {
-      setState({ kind: 'loading' });
-      const input: Record<string, unknown> = { workspaceId, page };
+  const read = useCallback(
+    async ({ offset }: { offset: number }) => {
+      const { filters: applied, page } = query;
+      const input: Record<string, unknown> = { workspaceId, page: page + offset / PAGE_SIZE };
       if (applied.from !== '') input.from = applied.from;
       if (applied.to !== '') input.to = applied.to;
       if (applied.sourceAccount !== '') input.sourceAccount = applied.sourceAccount;
       if (applied.text !== '') input.text = applied.text;
       const { body } = await client.call('gl_archive_query', input);
-      if (isErr(body)) {
-        if (body.error === 'permission_denied') setState({ kind: 'denied' });
-        else setState({ kind: 'error', error: body });
-        return;
-      }
-      setState({
-        kind: 'ok',
-        entries: body.entries as ArchiveEntry[],
-        total: body.total as number,
-        page: body.page as number,
-        provenance: body.provenance as Provenance,
-      });
+      if (isErr(body)) return body;
+      const entries = body.entries as ArchiveEntry[];
+      const total = body.total as number;
+      setMeta({ total, provenance: body.provenance as Provenance });
+      // A large archive is read one page at a time: the answer says it is whole, so nothing further is asked.
+      return { rows: entries, total: total > WHOLE_MAX ? entries.length : total };
     },
-    [client, workspaceId],
+    [client, workspaceId, query],
   );
+  const archive = useAllRows<ArchiveEntry>(read);
+  const load = (applied: Filters, page: number) => setQuery({ filters: applied, page });
+  const large = (meta?.total ?? 0) > WHOLE_MAX;
 
-  useEffect(() => {
-    void load(EMPTY_FILTERS, 1);
-  }, [load]);
+  const columns = useMemo<TableColumn<ArchiveEntry>[]>(
+    () => [
+      { key: 'date', header: t('journal.columns.date'), kind: 'date', value: (e) => e.date },
+      {
+        key: 'ref',
+        header: t('journal.columns.ref'),
+        name: true,
+        value: (e) => e.sourceEntryId ?? formatDate(e.date),
+        render: (e) => (
+          <span className="journal-archive-open">
+            <ArchiveGlyph title={t('archive.rowGlyph')} />
+            {e.sourceEntryId ?? formatDate(e.date)}
+          </span>
+        ),
+      },
+      { key: 'description', header: t('journal.columns.description'), fill: true, value: (e) => e.description },
+      {
+        key: 'amount',
+        header: t('journal.columns.amount'),
+        kind: 'amount',
+        value: (e) => ({ minor: e.lines.reduce((sum, l) => sum + l.debitMinor, 0), currency: e.lines[0]?.currency ?? 'CHF' }),
+        render: (e) => <SignedAmount minor={e.lines.reduce((sum, l) => sum + l.debitMinor, 0)} currency={e.lines[0]?.currency ?? 'CHF'} plus={false} spaced />,
+      },
+      {
+        key: 'flags',
+        header: t('archive.columns.flags'),
+        kind: 'status',
+        value: (e) =>
+          [e.balanced ? null : t('archive.row.unbalanced'), e.lines.some((l) => l.targetNumber === null) ? t('archive.row.unmapped') : null].filter((x) => x !== null).join(', ') || null,
+        /* K-22: each flag is the shared Status word, glyph plus word, never a chip. */
+        render: (e) => (
+          <span className="journal-archive-flags">
+            {!e.balanced && <Status kind="warn" label={t('archive.row.unbalanced')} />}
+            {e.lines.some((l) => l.targetNumber === null) && <Status kind="warn" label={t('archive.row.unmapped')} />}
+          </span>
+        ),
+      },
+    ],
+    [t],
+  );
+  // One page of a large archive is not the list: it neither sorts nor filters, the form above asks the engine.
+  const list = useTableList<ArchiveEntry>({ id: 'archive-entries', columns, rows: archive.rows, rowKey: entryKey, loads: archive.loads, sortable: !large, filterable: !large });
+  const lineColumns = useMemo<DataTableColumn<ArchiveLine>[]>(
+    () => [
+      { key: 'source', header: t('archive.columns.sourceAccount'), render: (l) => `${l.sourceAccount}${l.sourceAccountName !== null ? ` ${l.sourceAccountName}` : ''}` },
+      { key: 'target', header: t('archive.columns.targetAccount'), render: (l) => (l.targetNumber === null ? t('archive.row.unmapped') : `${l.targetNumber} ${l.targetName ?? ''}`) },
+      { key: 'debit', header: t('entry.debit'), numeric: true, render: (l) => (l.debitMinor === 0 ? '' : formatMoney(l.debitMinor, l.currency ?? 'CHF')) },
+      { key: 'credit', header: t('entry.credit'), numeric: true, render: (l) => (l.creditMinor === 0 ? '' : formatMoney(l.creditMinor, l.currency ?? 'CHF')) },
+    ],
+    [t],
+  );
 
   const loadPeriods = useCallback(async () => {
     const { body } = await client.call('gl_archive_periods', { workspaceId });
@@ -224,14 +298,12 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
     void load(filters, 1);
   }
 
-  if (state.kind === 'loading') return <Skeleton rows={5} height={40} />;
-  if (state.kind === 'denied') return <PermissionDenied body={t('archive.requiresReadBooks')} />;
-  if (state.kind === 'error') {
-    return <ErrorBanner error={state.error} onRetry={() => void load(filters, 1)} />;
-  }
+  if (archive.error?.error === 'permission_denied') return <PermissionDenied body={t('archive.requiresReadBooks')} />;
+  if (archive.error !== undefined) return <ErrorBanner error={archive.error} onRetry={archive.reload} />;
+  if (archive.loading || meta === null) return <Skeleton rows={5} height={40} />;
 
-  const empty = state.total === 0 && filters === EMPTY_FILTERS;
-  if (empty && state.provenance.system === null) {
+  const empty = meta.total === 0 && query.filters === EMPTY_FILTERS;
+  if (empty && meta.provenance.system === null) {
     // No archive at all: name what the archive is and point at the plan's scope step.
     return (
       <EmptyState
@@ -242,12 +314,12 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
     );
   }
 
-  const pages = Math.max(1, Math.ceil(state.total / 50));
+  const pages = large ? Math.max(1, Math.ceil(meta.total / PAGE_SIZE)) : 1;
 
   return (
     <div className="journal-archive" data-testid="archive-tab">
       {/* Safeguard 1: always present, no dismiss control exists. */}
-      <ProvenanceBand provenance={state.provenance} />
+      <ProvenanceBand provenance={meta.provenance} />
 
       <form
         className="journal-filters panel"
@@ -259,11 +331,11 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
       >
         <label className="journal-field">
           {t('journal.filters.from')}
-          <input className="field" type="date" value={filters.from} onChange={(e) => setFilters((f) => ({ ...f, from: e.target.value }))} />
+          <DateField draft value={filters.from || null} onChange={(iso) => setFilters((f) => ({ ...f, from: iso ?? '' }))} />
         </label>
         <label className="journal-field">
           {t('journal.filters.to')}
-          <input className="field" type="date" value={filters.to} onChange={(e) => setFilters((f) => ({ ...f, to: e.target.value }))} />
+          <DateField draft value={filters.to || null} onChange={(iso) => setFilters((f) => ({ ...f, to: iso ?? '' }))} />
         </label>
         <label className="journal-field">
           {t('archive.filters.sourceAccount')}
@@ -387,127 +459,39 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
                   {purgeResult}
                 </p>
               )}
-              <table className="journal-table journal-archive-table">
-                <thead>
-                  <tr>
-                    <th scope="col">{t('archive.periods.period')}</th>
-                    <th scope="col" className="journal-num">
-                      {t('archive.periods.entries')}
-                    </th>
-                    <th scope="col">{t('archive.periods.retentionUntil')}</th>
-                    <th scope="col">{t('archive.periods.status')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {periods.map((p) => (
-                    <tr key={p.period} className="journal-archive-row">
-                      <td>{formatCalendar(p.period, locale)}</td>
-                      <td className="journal-num">{p.entryCount}</td>
-                      <td>{formatDate(`${p.retentionUntil}`)}</td>
-                      <td>{p.purged ? t('archive.periods.purged') : ''}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <PeriodsTable periods={periods} />
             </>
           )}
         </section>
       )}
 
-      {state.entries.length === 0 ? (
-        <EmptyState title={t('archive.query.noHits')} action={{ label: t('archive.query.clearFilters'), onClick: () => { setFilters(EMPTY_FILTERS); void load(EMPTY_FILTERS, 1); } }} />
+      {meta.total === 0 ? (
+        <EmptyState title={t('archive.query.noHits')} action={{ label: t('archive.query.clearFilters'), onClick: () => { setFilters(EMPTY_FILTERS); load(EMPTY_FILTERS, 1); } }} />
       ) : (
-        <table className="journal-table journal-archive-table">
-          <thead>
-            <tr>
-              <th scope="col">{t('journal.columns.date')}</th>
-              <th scope="col">{t('journal.columns.ref')}</th>
-              <th scope="col">{t('journal.columns.description')}</th>
-              <th scope="col" className="journal-num">
-                {t('journal.columns.amount')}
-              </th>
-              <th scope="col">{t('archive.columns.flags')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {state.entries.map((entry) => {
-              const totalMinor = entry.lines.reduce((sum, l) => sum + l.debitMinor, 0);
-              const isOpen = openEntry === entry.entryId;
-              return [
-                <tr key={entry.entryId} className="journal-archive-row">
-                  <td className="journal-num">{formatDate(entry.date)}</td>
-                  <td>
-                    {/* Safeguard 3: a plain read-only expansion, not the live drawer. */}
-                    <button
-                      type="button"
-                      className="journal-row-open journal-archive-open"
-                      aria-expanded={isOpen}
-                      onClick={() => setOpenEntry(isOpen ? null : entry.entryId)}
-                    >
-                      <ArchiveGlyph title={t('archive.rowGlyph')} />
-                      {entry.sourceEntryId ?? formatDate(entry.date)}
-                    </button>
-                  </td>
-                  <td>{entry.description}</td>
-                  <td className="journal-num t-money">{formatMoney(totalMinor, entry.lines[0]?.currency ?? 'CHF')}</td>
-                  <td>
-                    {/* K-22: each flag is the shared Status word, glyph plus word, never a chip. */}
-                    <span className="journal-archive-flags">
-                      {!entry.balanced && <Status kind="warn" label={t('archive.row.unbalanced')} />}
-                      {entry.lines.some((l) => l.targetNumber === null) && (
-                        <Status kind="warn" label={t('archive.row.unmapped')} />
-                      )}
-                    </span>
-                  </td>
-                </tr>,
-                isOpen ? (
-                  <tr key={`${entry.entryId}-detail`} className="journal-archive-row">
-                    <td colSpan={5}>
-                      <div className="journal-archive-detail">
-                        <ProvenanceBand provenance={state.provenance} />
-                        <table className="journal-table journal-archive-table">
-                          <thead>
-                            <tr>
-                              <th scope="col">{t('archive.columns.sourceAccount')}</th>
-                              <th scope="col">{t('archive.columns.targetAccount')}</th>
-                              <th scope="col" className="journal-num">
-                                {t('entry.debit')}
-                              </th>
-                              <th scope="col" className="journal-num">
-                                {t('entry.credit')}
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {entry.lines.map((line, i) => (
-                              <tr key={i} className="journal-archive-row">
-                                <td>
-                                  {line.sourceAccount}
-                                  {line.sourceAccountName !== null ? ` ${line.sourceAccountName}` : ''}
-                                </td>
-                                <td>
-                                  {line.targetNumber === null
-                                    ? t('archive.row.unmapped')
-                                    : `${line.targetNumber} ${line.targetName ?? ''}`}
-                                </td>
-                                <td className="journal-num t-money">
-                                  {line.debitMinor === 0 ? '' : formatMoney(line.debitMinor, line.currency ?? 'CHF')}
-                                </td>
-                                <td className="journal-num t-money">
-                                  {line.creditMinor === 0 ? '' : formatMoney(line.creditMinor, line.currency ?? 'CHF')}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </td>
-                  </tr>
-                ) : null,
-              ];
-            })}
-          </tbody>
-        </table>
+        <DataTable
+          list={list}
+          caption={t('archive.tab')}
+          rowClassName={() => 'journal-archive-row'}
+          /* Safeguard 3: a plain read-only expansion, not the live drawer. */
+          expand={{
+            openKey: openEntry,
+            onOpenChange: setOpenEntry,
+            label: (entry) => entry.sourceEntryId ?? formatDate(entry.date),
+            render: (entry) => (
+              <div className="journal-archive-detail">
+                <ProvenanceBand provenance={meta.provenance} />
+                <DataTable
+                  tableId="archive-lines"
+                  caption={entry.sourceEntryId ?? formatDate(entry.date)}
+                  columns={lineColumns}
+                  rows={entry.lines}
+                  rowKey={(line) => String(entry.lines.indexOf(line))}
+                  rowClassName={() => 'journal-archive-row'}
+                />
+              </div>
+            ),
+          }}
+        />
       )}
 
       {pages > 1 && (
@@ -515,19 +499,19 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
           <button
             type="button"
             className="btn btn--secondary btn--sm"
-            disabled={state.page <= 1}
-            onClick={() => void load(filters, state.page - 1)}
+            disabled={query.page <= 1}
+            onClick={() => void load(filters, query.page - 1)}
           >
             {t('archive.pagerPrev')}
           </button>
           <span>
-            {t('archive.pagerPage', { page: state.page, pages })}
+            {t('archive.pagerPage', { page: query.page, pages })}
           </span>
           <button
             type="button"
             className="btn btn--secondary btn--sm"
-            disabled={state.page >= pages}
-            onClick={() => void load(filters, state.page + 1)}
+            disabled={query.page >= pages}
+            onClick={() => void load(filters, query.page + 1)}
           >
             {t('archive.pagerNext')}
           </button>

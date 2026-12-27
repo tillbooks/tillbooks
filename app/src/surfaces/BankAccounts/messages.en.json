@@ -19,6 +19,9 @@
     "archive": "Archive",
     "unarchive": "Restore",
     "archivedDone": "\"{name}\" is archived.",
+    "archivedStillNamed": "New invoices still carry its IBAN until you change it in the company profile.",
+    "archivedRefused": "Invoices in {currencies} cannot be issued until you choose another bank account for them.",
+    "archivedWithoutPart": "Invoices in {currencies} have no payment part until you choose another bank account for them.",
     "iban": {
       "label": "IBAN",
       "copy": "Copy the IBAN of {name}"
@@ -27,6 +30,7 @@
       "label": "Linked account",
       "choose": "Pick an account",
       "unknown": "no account",
+      "notMoney": "Not a money account",
       "foreignHint": "For a foreign-currency account you would normally add its own chart account, for example 1021 Bankkonto EUR."
     },
     "status": {
@@ -67,6 +71,7 @@
       "typed": "You entered this rate yourself.",
       "typeIt": "No rate is recorded for this date. Enter it here.",
       "remember": "Remember this rate",
+      "far": "The rate {rate} for {currency} is far from the last one: {last} on {date}.",
       "notStored": {
         "text": "The balance is posted. The rate was not stored.",
         "conflict": "A rate of {stored} is already recorded for this date, and a posted line may depend on it. Record a correction under a different date.",
@@ -93,7 +98,7 @@
         "action": "Add account"
       },
       "noAssetAccounts": {
-        "text": "Your chart has no asset accounts yet. A bank account needs one.",
+        "text": "Your chart has no money account yet. A bank account needs one, for example 1020.",
         "action": "Open the chart"
       }
     },
@@ -129,12 +134,17 @@
         "action": "Back to the list"
       },
       "periodLocked": {
-        "text": "Period {period} is locked. Post the balance on another date, or open the period.",
-        "action": "Open periods",
+        "text": "Period {period} is locked. Post the balance on a date in an open period.",
+        "action": "Open closing",
         "unnamed": "this date"
       },
       "needsFxRate": "No rate is recorded for {currency} on {date}. Enter the rate here.",
       "openingBalanceAlreadySet": "This account already has a posted opening balance. A correction is a reversing entry in the journal.",
+      "accountAlreadyOpened": "Account {account} already has an opening as of {date}.",
+      "accountBooked": "Currency and linked account are locked, because there is a booking on them dated {date}.",
+      "currencyBooked": "The currency is locked, because there is a booking on the account dated {date}.",
+      "currencyInRun": "The currency is locked while a payment run is open.",
+      "currencyOnlyTo": "There are bookings on the account. The currency can only become {currency}, as the bank keeps the account.",
       "accountInUse": "Locked since the opening balance was posted. You can still change the name.",
       "permissionDenied": {
         "write": "You do not have permission to register bank accounts.",
@@ -320,7 +330,9 @@
       "multipage": "Statement {n} is split over several files. TILL does not read those yet: import it from e-banking.",
       "camt054Lines": "This account holds bookings from camt.054. It cannot run over EBICS, because the camt.053 lines would double them.",
       "unmatchedAccount": "Statement for IBAN {iban}, which belongs to no routed account. Route the account, then fetch again.",
-      "readyToImport": "Statement {n} fits now: the next fetch imports it."
+      "readyToImport": "Statement {n} fits now: the next fetch imports it.",
+      "tooLarge": "This statement is larger than 25 MB. TILL does not read it.",
+      "batchKept": "At least one collective booking was imported as a single line, without its single payments: its texts are far longer than the bank standard allows."
     },
     "keyReview": {
       "fetch": "Fetch and compare the bank keys",
@@ -400,7 +412,8 @@
       "bankKeysReview": "Bank: compare the keys",
       "bankActivation": "Bank: activation",
       "bankStatementGap": "Bank: statements missing",
-      "bankFetchFailed": "Bank: fetch failed"
+      "bankFetchFailed": "Bank: fetch failed",
+      "bankAccountWatch": "Bank accounts"
     },
     "item": {
       "bankKeysReview": {
@@ -453,6 +466,11 @@
         "untrusted": "The bank's answer could not be verified. Download the day in e-banking and import it. If it happens again, call the bank.",
         "local": "The fetch could not finish on this device. Fetch the statements by hand under Bank accounts.",
         "other": "The fetch ended with {code}. Open Bank accounts and fetch again."
+      },
+      "bankAccountWatch": {
+        "low": "{bank}: {amountMinor} on the account, less than {lowestMinor}",
+        "lowByStatement": "{bank}: {amountMinor} by the statement of {day}, less than {lowestMinor}",
+        "statement": "{bank}: last statement {days} days ago ({day})"
       }
     },
     "act": {
@@ -521,6 +539,7 @@
     "templateSaved": "Booking template saved."
   },
   "settlementTemplate": {
+    "notStored": "Not saved.",
     "title": "Booking template",
     "denied": "Editing a booking template needs the right to post.",
     "label": "Booking template of {system} / {processor}",
@@ -562,7 +581,33 @@
       "archived_tax_code": "This tax code is archived.",
       "tax_code_unsupported": "A settlement books output, input, zero-rated or exempt codes only.",
       "invalid_input": "Something in the template is missing.",
-      "payout_not_turnover": "A payout is never turnover: book it to a clearing or bank account, never to a revenue account."
+      "payout_not_turnover": "A payout is never turnover: book it to a clearing or bank account, never to a revenue account.",
+      "clearing_from_required": "The old account is in use: from which day does the new one count?",
+      "clearing_days_required": "The account changed before: from which day did which one count?",
+      "clearing_days_not_rising": "Each account counts from a later day than the one before it.",
+      "clearing_days_last": "The last account of the list is the template's.",
+      "clearing_account_is_bank": "This is the account of a bank connection: the payout arrives there."
+    },
+    "from": {
+      "label": "From",
+      "day": "First day",
+      "beginning": "From the beginning",
+      "other": "Another day",
+      "take": "Apply",
+      "closed": "{period} is locked: payouts {before} become {after}",
+      "left": "{amount} from {from} to {to}, {date}",
+      "stays": "{amount} on {account}",
+      "move": "Transfer",
+      "entryLine": "Debit {to}, credit {from}, {date}",
+      "moved": "Transferred: {what}",
+      "noRight": "No right to book",
+      "locked": "This period is locked, nothing was booked.",
+      "unsure": "TILL got no answer. The journal shows whether the entry was booked.",
+      "lockedBack": "This period is locked, nothing was taken back.",
+      "openClosing": "Open closing",
+      "entry": "Transfer from {account}",
+      "rule": "The bank rule \"{rule}\" still books on {account}",
+      "ruleHidden": "A bank rule still books on {account}"
     }
   }
 }

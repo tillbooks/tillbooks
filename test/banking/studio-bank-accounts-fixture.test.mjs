@@ -68,7 +68,9 @@ test('a bank account row carries exactly the keys the engine emits', () => {
   ];
   assert.ok(ARCHIVED.bankAccounts.length > 0);
   for (const row of ARCHIVED.bankAccounts) {
-    assert.deepEqual(Object.keys(row).sort(), expected, JSON.stringify(row));
+    // `locked` (B1) is sent only while something holds a key field: here, the standing first balance.
+    const keys = row.openingEntryId === null ? expected : [...expected, 'locked'].sort();
+    assert.deepEqual(Object.keys(row).sort(), keys, JSON.stringify(row));
   }
   assert.deepEqual(Object.keys(ONE.bankAccount).sort(), expected);
 });

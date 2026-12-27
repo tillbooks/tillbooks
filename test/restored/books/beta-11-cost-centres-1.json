@@ -1,0 +1,9 @@
+{
+  "release": "1.0.0-beta.11",
+  "what": "An invented book that the published release wrote: supplier bills with two or three lines of the same amount on different expense accounts and cost centres, then a backup and a restore of the company by the same release. Every name and amount is invented.",
+  "schemaGeneration": 33,
+  "original": "ws_29625fea-b26b-43bd-8379-b0d5cb1381a3",
+  "restored": "ws_9c3c8d19-73b0-40c7-8a11-954ca7beeea8",
+  "sqlSha256": "ed0b08b68da77956aa6dcc7a22883469def8880f56503a617d551461b88754da",
+  "bookDigest": "af6cc840ca41457a455d9dd5882934717a1cee9dd250c3708ab2e5912d886bba"
+}

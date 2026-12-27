@@ -66,7 +66,9 @@ import { useT, formatMoney, formatDate } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useTableList, type TableColumn } from '../../components/TableList';
+import { SignedAmount } from '../../components/SignedAmount';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, refusalText } from '../../components/states';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
 import { Status } from '../../components/Status';
@@ -81,6 +83,7 @@ import { SettlementSourcesPanel } from './SettlementSourcesPanel';
 import { KassenOnBank } from '../Kasse/KassenOnBank';
 import { GapRepairDialog } from '../Bank/GapRepairDialog';
 import {
+  archivedInvoiceSentences,
   dismissalCoversRegister,
   liveQrIbanIds,
   maskIban,
@@ -89,6 +92,7 @@ import {
   parseBankAccounts,
   parseChart,
   qrIbanRegisterIsIncomplete,
+  type ArchivedAccountInvoices,
   type BankAccount,
   type ChartAccount,
 } from './model';
@@ -129,6 +133,8 @@ function forgetDismissal(workspaceId: string): void {
   }
 }
 
+const accountKey = (account: BankAccount): string => account.id;
+
 export function BankAccounts() {
   const t = useT();
   const client = useClient();
@@ -166,7 +172,7 @@ export function BankAccounts() {
   const [denied, setDenied] = useState(false);
   const [rowError, setRowError] = useState<Err | null>(null);
   /** The account just archived, so the undo can be offered without re-reading anything. */
-  const [undo, setUndo] = useState<BankAccount | null>(null);
+  const [undo, setUndo] = useState<(BankAccount & { invoices?: ArchivedAccountInvoices[] }) | null>(null);
   const [noteDismissed, setNoteDismissed] = useState(false);
 
   const load = useCallback(async () => {
@@ -292,7 +298,7 @@ export function BankAccounts() {
         setRowError(response.body);
         return;
       }
-      setUndo(account);
+      setUndo({ ...account, invoices: (response.body as { invoices?: ArchivedAccountInvoices[] }).invoices });
       void load();
     },
     [client, workspaceId, load],
@@ -339,88 +345,99 @@ export function BankAccounts() {
       : []),
   ];
 
-  /**
-   * The opening-balance cell. The FIGURE is always formatted through `formatMoney`, never hardcoded
-   * into a sentence: a bare "0.00" beside a EUR account carries no unit. A zero opening balance (B12)
-   * records the intent and posts NOTHING, so it reads as a sentence and is not a link; a posted
-   * balance links to the journal entry it created.
-   */
-  const renderOpening = (account: BankAccount) => {
-    if (account.openingBalanceMinor === null) return t('bank.openingBalance.none');
-    if (account.openingEntryId === null) {
+  // D311: the shared list. The name names the row; the IBAN stays masked in the cell and in what sorts, and the search
+  // above covers the full number. Each balance is in its account's own currency (the engine's `list_bank_accounts`).
+  const columns = useMemo<TableColumn<BankAccount>[]>(() => {
+    /**
+     * The opening-balance cell. The FIGURE always carries its unit, in the cell or once in the column's head, never
+     * hardcoded into a sentence: a bare "0.00" beside a EUR account carries no unit. A zero opening balance (B12)
+     * records the intent and posts NOTHING, so it reads as a sentence and is not a link; a posted balance links to the
+     * journal entry it created.
+     */
+    const renderOpening = (account: BankAccount) => {
+      if (account.openingBalanceMinor === null) return t('bank.openingBalance.none');
+      if (account.openingEntryId === null) {
+        return (
+          <span className="bank-money">
+            {t('bank.openingBalance.zeroNoEntry', {
+              amount: formatMoney(account.openingBalanceMinor, account.currency),
+            })}
+          </span>
+        );
+      }
       return (
-        <span className="bank-money">
-          {t('bank.openingBalance.zeroNoEntry', {
-            amount: formatMoney(account.openingBalanceMinor, account.currency),
-          })}
-        </span>
+        <Link to="/journal" className="bank-money t-money">
+          <SignedAmount minor={account.openingBalanceMinor} currency={account.currency} plus={false} spaced minus="-" />
+          {account.openingBalanceDate !== null && (
+            <span className="bank-opening-date"> {formatDate(account.openingBalanceDate)}</span>
+          )}
+        </Link>
       );
-    }
-    return (
-      <Link to="/journal" className="bank-money t-money">
-        {formatMoney(account.openingBalanceMinor, account.currency)}
-        {account.openingBalanceDate !== null && (
-          <span className="bank-opening-date"> {formatDate(account.openingBalanceDate)}</span>
-        )}
-      </Link>
-    );
-  };
-
-  /**
-   * The register columns. The IBAN is MASKED here (full value rides the `CopyButton`, never a
-   * hover-only `title`). The QR chip is ONE chip, "nur Eingang", the consequence stated once. The
-   * archived state is a WORD (the chip) as well as a dimmed row (`rowClassName`), never colour alone.
-   */
-  const columns: DataTableColumn<BankAccount>[] = [
-    {
-      key: 'name',
-      header: t('bank.name'),
-      rowHeader: true,
-      // K-21: the row itself opens the account (onRowClick below), so the name is plain text rather
-      // than a 44px bespoke button; the archived state is the shared Status word (K-22).
-      render: (account) => (
-        <>
-          <span className="bank-row-name">{account.name}</span>
-          {account.archived && <Status kind="inactive" label={t('bank.status.archived')} />}
-        </>
-      ),
-    },
-    {
-      key: 'iban',
-      header: t('bank.iban.label'),
-      render: (account) => (
-        <>
-          <span className="bank-iban">{maskIban(account.iban)}</span>
-          <CopyButton value={account.iban} label={t('bank.iban.copy', { name: account.name })} />
-          {account.isQrIban && <span className="bank-chip">{t('bank.qrIbanChip')}</span>}
-        </>
-      ),
-    },
-    {
-      key: 'currency',
-      header: t('bank.currency'),
-      render: (account) => account.currency,
-    },
-    {
-      key: 'ledger',
-      header: t('bank.ledgerAccount.label'),
-      render: (account) => account.ledgerAccountNumber ?? t('bank.ledgerAccount.unknown'),
-    },
-    {
-      key: 'opening',
-      header: t('bank.openingBalance.label'),
-      render: renderOpening,
-    },
-  ];
+    };
+    return [
+      {
+        key: 'name',
+        header: t('bank.name'),
+        name: true,
+        // K-21: the row itself opens the account (onRowClick below), so the name is plain text rather
+        // than a 44px bespoke button; the archived state is the shared Status word (K-22).
+        render: (account) => (
+          <>
+            <span className="bank-row-name">{account.name}</span>
+            {account.archived && <Status kind="inactive" label={t('bank.status.archived')} />}
+          </>
+        ),
+      },
+      {
+        key: 'iban',
+        header: t('bank.iban.label'),
+        value: (account) => maskIban(account.iban),
+        filterable: false,
+        render: (account) => (
+          <span className="bank-iban-cell">
+            <span className="bank-iban">{maskIban(account.iban)}</span>
+            <CopyButton icon value={account.iban} label={t('bank.iban.copy', { name: account.name })} />
+            {account.isQrIban && <span className="bank-chip">{t('bank.qrIbanChip')}</span>}
+          </span>
+        ),
+      },
+      { key: 'currency', header: t('bank.currency'), kind: 'category' },
+      {
+        key: 'ledger',
+        header: t('bank.ledgerAccount.label'),
+        kind: 'category',
+        value: (account) => account.ledgerAccountNumber ?? t('bank.ledgerAccount.unknown'),
+        render: (account) => (
+          <>
+            {account.ledgerAccountNumber ?? t('bank.ledgerAccount.unknown')}
+            {account.notMoneyAccount && (
+              <>
+                {' '}
+                <Status kind="warn" label={t('bank.ledgerAccount.notMoney')} />
+              </>
+            )}
+          </>
+        ),
+      },
+      {
+        key: 'opening',
+        header: t('bank.openingBalance.label'),
+        kind: 'amount',
+        value: (account) => (account.openingBalanceMinor === null ? null : { minor: account.openingBalanceMinor, currency: account.currency }),
+        render: renderOpening,
+      },
+    ];
+  }, [t]);
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback(
+    (account: BankAccount) =>
+      needle === '' || account.name.toLowerCase().includes(needle) || account.iban.toLowerCase().replace(/\s/g, '').includes(needle.replace(/\s/g, '')),
+    [needle],
+  );
+  const list = useTableList<BankAccount>({ id: 'bank-accounts', columns, rows: accounts, rowKey: accountKey, loads: 'all', keep });
 
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('bank.error.permissionDenied.read')} />;
-
-  const needle = search.trim().toLowerCase();
-  const shownAccounts =
-    needle === ''
-      ? accounts
-      : accounts.filter((account) => account.name.toLowerCase().includes(needle) || account.iban.toLowerCase().replace(/\s/g, '').includes(needle.replace(/\s/g, '')));
 
   return (
     <section className="bank" aria-labelledby="bank-title">
@@ -428,13 +445,16 @@ export function BankAccounts() {
         title={t('bank.title')}
         titleId="bank-title"
         help={<SurfaceHelp surface="BankAccounts" />}
-        count={loading || failed ? undefined : shownAccounts.length}
+        {...(loading || failed ? {} : list.count)}
         actions={
-          canManage ? (
-            <button type="button" className="btn btn--primary" onClick={() => setParam('new', '1')}>
-              {t('bank.add')}
-            </button>
-          ) : undefined
+          <>
+            {canManage && (
+              <button type="button" className="btn btn--primary" onClick={() => setParam('new', '1')}>
+                {t('bank.add')}
+              </button>
+            )}
+            <TableGear />
+          </>
         }
       />
 
@@ -490,7 +510,7 @@ export function BankAccounts() {
 
       {undo !== null && (
         <div className="bank-undo" role="status">
-          <span>{t('bank.archivedDone', { name: undo.name })}</span>
+          <span>{[t('bank.archivedDone', { name: undo.name }), ...archivedInvoiceSentences(undo.invoices ?? [], t)].join(' ')}</span>
           <button type="button" className="btn btn--ghost btn--sm" onClick={() => void unarchive(undo)}>
             {t('bank.unarchive')}
           </button>
@@ -513,9 +533,7 @@ export function BankAccounts() {
         <ErrorBanner message={t('bank.error.transport')} onRetry={() => void load()} />
       ) : (
         <DataTable
-          columns={columns}
-          rows={shownAccounts}
-          rowKey={(account) => account.id}
+          list={list}
           caption={t('bank.title')}
           loading={loading}
           skeletonRows={4}

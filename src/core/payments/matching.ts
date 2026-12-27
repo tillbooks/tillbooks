@@ -27,12 +27,15 @@
  *     agreement may order rows INSIDE a tier and may never raise one.
  */
 
+import { dueExtensions, effectiveDueDay } from '../debtors/dueDay.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { optionalId, optionalText } from '../ledger/inputGuards.js';
+import { liveAllocation } from './allocationLive.js';
 import { classifyReference, formatReference } from './reference.js';
 import {
+  creditCoverMinor,
   documentReferences,
   settledMinor,
   writeOffThresholdOf,
@@ -49,7 +52,12 @@ import { getSetting } from '../settings/settings.js';
 // one-way, exactly as `openItems.ts`'s identical import is.
 import { liveDunningFeeItemsAsOf, dunningFeeLabel } from '../dunning/reads.js';
 import { resolveContactRef } from '../sales/contact.js';
-import { workDayOf } from '../time/day.js';
+import { bookToday, workDayOf } from '../time/day.js';
+import { branchesPaidBy } from '../sales/headOffice.js';
+import { paymentAccountOf } from './paymentAccount.js';
+import { proposeSettlement, SETTLEMENT_RESTS } from './settlementProposal.js';
+import type { ProposalItem, SettlementProposal, SettlementRest } from './settlementProposal.js';
+import { isIsoDate } from '../recurring/dates.js';
 
 export interface SuggestMatchesInput {
   amountMinor?: number;
@@ -57,6 +65,14 @@ export interface SuggestMatchesInput {
   counterpartyId?: string;
   direction?: string;
   currency?: string;
+  /** Also answer the money account such a payment starts with (`paymentAccount.ts`). */
+  bankAccount?: boolean;
+  /** The invoices this money received is for: asks for `settlement`, the exact allocations. */
+  documentIds?: string[];
+  /** With `documentIds`: what a missing part of ONE invoice is (`SETTLEMENT_RESTS`, default `open`). */
+  rest?: string;
+  /** With `documentIds`: the day the payment will carry (default: today). A Skonto is worked out as on that day. */
+  date?: string;
 }
 
 interface Candidate {
@@ -70,6 +86,8 @@ interface Candidate {
   number: string | null;
   contactId: string | null;
   contactName: string | null;
+  /** US-C00.H1: the item is another customer's, and the asking payer is the head office that pays for them. */
+  paidByHeadOffice: boolean;
   currency: string;
   dueDate: string | null;
   daysOverdue: number | null;
@@ -188,6 +206,7 @@ function vendorBillCandidates(
       number: row.vendor_reference,
       contactId: row.contact_id,
       contactName: row.contact_name,
+      paidByHeadOffice: false,
       currency: row.currency,
       dueDate: row.due_date,
       daysOverdue: row.due_date === null ? null : Math.max(0, daysBetween(row.due_date, asOf)),
@@ -229,6 +248,7 @@ function dunningFeeCandidates(
   payCurrency: string,
   thresholdMinor: number,
   asOf: string,
+  paidFor: ReadonlySet<string>,
 ): { candidates: Candidate[]; openCount: number; feeDocument: Map<string, string> } {
   const baseCurrency = baseCurrencyOf(ctx);
   const items = liveDunningFeeItemsAsOf(ctx, asOf);
@@ -259,7 +279,8 @@ function dunningFeeCandidates(
 
     const currencyMismatch = baseCurrency !== payCurrency;
     const delta = input.amountMinor === undefined ? null : openMinor - input.amountMinor;
-    const customerMatched = input.counterpartyId !== undefined && item.debtorId === input.counterpartyId;
+    const paidByHeadOffice = paidFor.size > 0 && paidFor.has(resolveContactRef(ctx, item.debtorId)?.id ?? item.debtorId);
+    const customerMatched = paidByHeadOffice || (input.counterpartyId !== undefined && item.debtorId === input.counterpartyId);
 
     let kind: MatchKind | null = null;
     if (delta === 0 && customerMatched) kind = 'exact_amount_customer';
@@ -274,6 +295,7 @@ function dunningFeeCandidates(
       number: dunningFeeLabel(item.number, item.level),
       contactId: item.debtorId,
       contactName: names.get(item.debtorId) ?? null,
+      paidByHeadOffice,
       currency: baseCurrency,
       dueDate: item.dueDate,
       daysOverdue: item.dueDate === null ? null : Math.max(0, daysBetween(item.dueDate, asOf)),
@@ -350,16 +372,108 @@ function distributionOf(
   return { steps, restMinor: left };
 }
 
+/** Why a named document takes no money. */
+export type NotPayableReason = 'paid' | 'written_off' | 'reversed' | 'credited' | 'draft' | 'currency' | 'wrong_direction' | 'not_found' | 'blocked';
+
+export interface NotPayable {
+  documentId: string;
+  reason: NotPayableReason;
+  number?: string | null;
+  status?: string;
+  /** The day of the payment that settled it (it may lie ahead), and that payment. */
+  paidOn?: string;
+  paymentId?: string;
+  currency?: string;
+}
+
+/**
+ * Why a document named in `documentIds` takes no money, or null when it does. The caller named it, so a refusal says
+ * which one and why; an id of another workspace reads as an id that does not exist (§H-TENANT).
+ */
+function notPayable(ctx: WorkspaceContext, id: string, candidates: readonly Candidate[], docs: ReadonlyMap<string, DocRow>, feeDocument: ReadonlyMap<string, string>, direction: string): NotPayable | null {
+  const own = candidates.find((c) => c.targetKind === 'document' && c.targetId === id && !c.settled);
+  const doc = docs.get(id);
+  if (own !== undefined && own.disabledReason === 'currency_mismatch') return { documentId: id, reason: 'currency', number: own.number, currency: own.currency };
+  // A booked Mahngebühr of a paid or credited invoice still takes money.
+  if (candidates.some((c) => c.targetKind === 'dunning_fee' && c.disabledReason === null && c.openMinor > 0 && feeDocument.get(c.targetId) === id)) return null;
+  if (own !== undefined && own.disabledReason === null && doc !== undefined) {
+    return creditCoverMinor(ctx, id) < own.openMinor ? null : { documentId: id, reason: 'credited', number: doc.number, status: doc.status };
+  }
+  const row = ctx.store.db.prepare('SELECT type, number, status FROM document WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, id) as
+    | { type: string; number: string | null; status: string }
+    | undefined;
+  if (row === undefined) return { documentId: id, reason: 'not_found' };
+  const named = { documentId: id, number: row.number, status: row.status };
+  if (!settleableTypes(direction).includes(row.type)) return { ...named, reason: 'wrong_direction' };
+  if (row.status === 'draft') return { ...named, reason: 'draft' };
+  if (row.status === 'cancelled' || row.status === 'converted') return { ...named, reason: 'reversed' };
+  const last = ctx.store.db
+    .prepare(
+      `SELECT p.id, p.date, a.amount_minor AS paid, a.writeoff_minor AS writtenOff
+         FROM payment_allocation a JOIN payment p ON p.id = a.payment_id AND p.workspace_id = a.workspace_id
+        WHERE a.workspace_id = ? AND a.target_kind = 'document' AND a.target_id = ? AND p.status = 'posted' AND ${liveAllocation('a')}
+        ORDER BY p.date DESC, p.created_at DESC, p.id DESC LIMIT 1`,
+    )
+    .get(ctx.workspaceId, id) as { id: string; date: string; paid: number; writtenOff: number } | undefined;
+  if (last === undefined) return { ...named, reason: 'blocked' };
+  return { ...named, reason: last.paid === 0 && last.writtenOff > 0 ? 'written_off' : 'paid', paidOn: last.date, paymentId: last.id };
+}
+
+/**
+ * The named items as the proposal's input, in the order they are paid: the candidates of this read, never a second
+ * derivation of what is open. A fee rides with its invoice (also when the invoice itself is already paid).
+ */
+function settlementOf(
+  ctx: WorkspaceContext,
+  candidates: readonly Candidate[],
+  docs: ReadonlyMap<string, DocRow>,
+  feeDocument: ReadonlyMap<string, string>,
+  input: SuggestMatchesInput,
+  direction: string,
+): Result<{ settlement: SettlementProposal }> {
+  const wanted = new Set(input.documentIds);
+  const refused = [...wanted].flatMap((id) => notPayable(ctx, id, candidates, docs, feeDocument, direction) ?? []);
+  if (refused.length > 0) return err('documents_not_payable', { documents: refused });
+  const usable = candidates.filter((c) => !c.settled && c.disabledReason === null && c.openMinor > 0);
+  const due = (c: Candidate) => c.dueDate ?? '9999-12-31';
+  const byDue = (a: Candidate, b: Candidate) => (due(a) < due(b) ? -1 : due(a) > due(b) ? 1 : 0);
+  const documents = usable.filter((c) => c.targetKind === 'document' && wanted.has(c.targetId)).sort(byDue);
+  const fees = usable.filter((c) => c.targetKind === 'dunning_fee' && wanted.has(feeDocument.get(c.targetId) ?? '')).sort(byDue);
+  const feesFirst = getSetting<string>(ctx, 'payments.fees_first') === 'on';
+  const order: Candidate[] = [];
+  for (const d of documents) {
+    const riding = fees.filter((f) => feeDocument.get(f.targetId) === d.targetId);
+    order.push(...(feesFirst ? [...riding, d] : [d, ...riding]));
+  }
+  for (const f of fees) if (!order.includes(f)) order.push(f);
+  const items: ProposalItem[] = order.map((c) => ({
+    targetKind: c.targetKind as 'document' | 'dunning_fee',
+    targetId: c.targetId,
+    openMinor: c.openMinor,
+    doc: c.targetKind === 'document' ? (docs.get(c.targetId) ?? null) : null,
+  }));
+  return ok({ settlement: proposeSettlement(ctx, { items, amountMinor: input.amountMinor ?? 0, rest: (input.rest ?? 'open') as SettlementRest, date: input.date ?? bookToday(ctx) }) });
+}
+
 export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatchesInput = {}): Result {
   const guard = optionalId(input.counterpartyId, 'counterpartyId') ?? optionalText(input.reference, 'reference');
   if (guard) return guard;
   if (input.amountMinor !== undefined && !Number.isSafeInteger(input.amountMinor)) {
     return err('invalid_input', { field: 'amountMinor' });
   }
+  if (input.documentIds !== undefined && (!Array.isArray(input.documentIds) || input.documentIds.length === 0 || input.documentIds.some((id) => typeof id !== 'string' || id === ''))) {
+    return err('invalid_input', { field: 'documentIds' });
+  }
+  if (input.rest !== undefined && !(SETTLEMENT_RESTS as readonly string[]).includes(input.rest)) {
+    return err('invalid_input', { field: 'rest', allowed: [...SETTLEMENT_RESTS] });
+  }
+  if (input.rest !== undefined && input.documentIds === undefined) return err('invalid_input', { field: 'rest', reason: 'rest_needs_document_ids' });
+  if (input.date != null && !isIsoDate(input.date)) return err('invalid_input', { field: 'date', reason: 'not_a_day' });
   const direction = input.direction ?? 'incoming';
   if (!(PAYMENT_DIRECTIONS as readonly string[]).includes(direction)) {
     return err('invalid_input', { field: 'direction', allowed: [...PAYMENT_DIRECTIONS] });
   }
+  if (input.documentIds !== undefined && direction !== 'incoming') return err('invalid_input', { field: 'documentIds', reason: 'only for money received' });
 
   const reference = classifyReference(input.reference);
   const thresholdMinor = writeOffThresholdOf(ctx);
@@ -384,7 +498,7 @@ export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatch
   const rows = ctx.store.db
     .prepare(
       `SELECT d.id, d.type, d.number, d.status, d.contact_id, d.currency, d.subtotal_minor, d.tax_minor,
-              d.total_minor, d.issue_date, d.due_date, c.name AS contact_name
+              d.total_minor, d.issue_date, d.due_date, d.supply_date, d.credited_document_id, c.name AS contact_name
          FROM document d
          LEFT JOIN contact c ON c.id = d.contact_id AND c.workspace_id = ?
         WHERE d.workspace_id = ? AND d.type IN (${placeholders})
@@ -398,18 +512,24 @@ export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatch
       ? vendorBillCandidates(ctx, input, payCurrency, thresholdMinor, asOf)
       : { candidates: [] as Candidate[], openCount: 0 };
 
+  // US-C00.H1: whose items the asking payer may settle beside their own. The distribution below stays the payer's own items:
+  // OR 87 orders the debts of ONE debtor, and which branch comes first is a person's word.
+  const paidFor: ReadonlySet<string> =
+    direction === 'incoming' && input.counterpartyId !== undefined ? new Set(branchesPaidBy(ctx, input.counterpartyId)) : new Set<string>();
+
   // Booked Mahngebühren are receivables (K-29), so they are candidates for an INCOMING payment only,
   // exactly where invoices are and vendor bills are not. A fee is a separately-allocatable open
   // position, so each open one is counted like any other open item.
   const fees =
     direction === 'incoming'
-      ? dunningFeeCandidates(ctx, input, payCurrency, thresholdMinor, asOf)
+      ? dunningFeeCandidates(ctx, input, payCurrency, thresholdMinor, asOf, paidFor)
       : { candidates: [] as Candidate[], openCount: 0, feeDocument: new Map<string, string>() };
 
   const candidates: Candidate[] = [...bills.candidates, ...fees.candidates];
   let openItemCount = bills.openCount + fees.openCount;
   let referenceMatchCount = 0;
 
+  const moreTime = dueExtensions(ctx, asOf);
   for (const row of rows) {
     const paidMinor = settledMinor(ctx, 'document', row.id);
     const openMinor = row.total_minor - paidMinor;
@@ -430,8 +550,9 @@ export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatch
 
     const currencyMismatch = row.currency !== payCurrency;
     const delta = input.amountMinor === undefined ? null : openMinor - input.amountMinor;
+    const paidByHeadOffice = row.contact_id !== null && paidFor.has(row.contact_id);
     const customerMatched =
-      input.counterpartyId !== undefined && row.contact_id !== null && row.contact_id === input.counterpartyId;
+      paidByHeadOffice || (input.counterpartyId !== undefined && row.contact_id !== null && row.contact_id === input.counterpartyId);
 
     let kind: MatchKind | null = null;
     if (referenceHit !== null && isOpen) {
@@ -445,15 +566,18 @@ export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatch
     const disabledReason = !isOpen ? 'settled' : currencyMismatch ? 'currency_mismatch' : null;
     if (disabledReason !== null) kind = null;
 
+    // US-A16.22: a customer who was given more time owes on the agreed day, so an invoice due before it comes first.
+    const dueDate = effectiveDueDay(moreTime, row.id, row.due_date);
     candidates.push({
       targetKind: 'document',
       targetId: row.id,
       number: row.number,
       contactId: row.contact_id,
       contactName: row.contact_name,
+      paidByHeadOffice,
       currency: row.currency,
-      dueDate: row.due_date,
-      daysOverdue: row.due_date === null ? null : Math.max(0, daysBetween(row.due_date, asOf)),
+      dueDate,
+      daysOverdue: dueDate === null ? null : Math.max(0, daysBetween(dueDate, asOf)),
       grossMinor: row.total_minor,
       paidMinor,
       openMinor,
@@ -491,6 +615,10 @@ export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatch
     }
   }
 
+  // Only when asked for: the exact allocations of a payment on the named items, or why they take none.
+  const named = input.documentIds === undefined ? null : settlementOf(ctx, candidates, new Map(rows.map((r) => [r.id, r])), fees.feeDocument, input, direction);
+  if (named !== null && !named.ok) return named;
+
   const referenceStatus =
     reference.kind === 'none' || reference.kind === 'free_text'
       ? null
@@ -518,5 +646,8 @@ export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatch
       const d = distributionOf(ctx, candidates, fees.feeDocument, input, direction, referenceMatchCount > 0);
       return { distribution: d.steps, distributionRestMinor: d.restMinor };
     })(),
+    // Only when asked for: the account a payment in this currency starts with, or null, then the person says it.
+    ...(input.bankAccount === true ? { bankAccount: paymentAccountOf(ctx, payCurrency, direction) } : {}),
+    ...(named === null ? {} : { settlement: named.settlement }),
   });
 }

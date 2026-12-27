@@ -10,12 +10,14 @@
  *
  * Money is the engine's: the tab formats integer Rappen and adds nothing up.
  */
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useI18n, formatMoney, formatDate, type I18n } from '../../../i18n';
 import { CAP, useCapabilities } from '../../../lib/capabilities';
 import { DataTable, type DataTableColumn, type DataTableFooterCell } from '../../../components/DataTable';
-import { EmptyState } from '../../../components/states/EmptyState';
+import { useTableList, type TableColumn } from '../../../components/TableList';
+import { OwnCurrency } from '../OwnCurrency';
+import { EmptyState, ErrorBanner } from '../../../components/states';
 import { NoteGlyph, VOCABULARY, WarnTriangleGlyph } from '../../../components/icons';
 import { KasseAmount } from './KasseAmount';
 import { EntryForm } from './EntryForm';
@@ -92,6 +94,9 @@ export function TextCell({ row, currency }: { row: CashBookRowDto; currency: str
 }
 
 /** The columns of the Kassenbuch list, shared with layout C. */
+/** The account a line books against, from its Grund. */
+const counterOf = (r: CashBookRowDto, reasons: readonly CashReasonDto[]): string | null => reasons.find((x) => x.code === r.reasonCode)?.counterAccountNumber ?? null;
+
 /**
  * `counter` (the person's `cash.book_columns` = `counter`): the account each line books against, its number in the
  * cell and its name on hover, from the line's Grund.
@@ -102,7 +107,6 @@ export function bookColumns(
   withReason: boolean,
   counter?: { reasons: readonly CashReasonDto[]; accountNames: Readonly<Record<string, string>> },
 ): DataTableColumn<CashBookRowDto>[] {
-  const counterOf = (r: CashBookRowDto): string | null => counter?.reasons.find((x) => x.code === r.reasonCode)?.counterAccountNumber ?? null;
   return [
     // The shared column rule (class j): Text is the ONE fill column, every other column is as wide as its content,
     // so Text cuts with an ellipsis (its words on hover) only when the row has no free space left.
@@ -127,7 +131,7 @@ export function bookColumns(
             key: 'counter',
             header: t('kasse.book.col.counter'),
             render: (r: CashBookRowDto) => {
-              const n = counterOf(r);
+              const n = counterOf(r, counter.reasons);
               return n === null ? '' : (
                 <span className="t-num kasse-dim" title={counter.accountNames[n] !== undefined ? `${n} ${counter.accountNames[n]}` : n}>
                   {n}
@@ -168,6 +172,68 @@ export function bookColumns(
   ];
 }
 
+/**
+ * The Kassenbuch tab's columns on the shared list: the cells of `bookColumns`, and what each sorts and filters by. Every
+ * figure is in the Kasse's own currency (the engine's `cash_book`). The Saldo is the engine's running balance: it means
+ * something in the book's own order only.
+ */
+export function bookTableColumns(
+  t: I18n['t'],
+  currency: string,
+  withReason: boolean,
+  counter?: { reasons: readonly CashReasonDto[]; accountNames: Readonly<Record<string, string>> },
+): TableColumn<CashBookRowDto>[] {
+  const money = (minor: number) => ({ minor, currency });
+  // Einnahme and Ausgabe are the two sides of the cash book: both stand, also in a month that has only one of them, so
+  // a blank cell draws an empty element and the column does not fold away.
+  const side = (minor: number, out: boolean): ReactNode =>
+    minor > 0 ? (
+      <span data-ph="b">
+        {out ? (
+          <>
+            <span className="kasse-ph__wide">
+              <KasseAmount minor={minor} currency={currency} />
+            </span>
+            <OwnCurrency>
+              <KasseAmount minor={-minor} currency={currency} className="kasse-ph__narrow" />
+            </OwnCurrency>
+          </>
+        ) : (
+          <OwnCurrency>
+            <KasseAmount minor={minor} currency={currency} />
+          </OwnCurrency>
+        )}
+      </span>
+    ) : (
+      <span />
+    );
+  const own: Record<string, Partial<TableColumn<CashBookRowDto>>> = {
+    date: { kind: 'date', value: (r) => r.date },
+    beleg: { value: (r) => r.belegNumber },
+    text: { name: true, fill: true, value: (r) => r.text ?? r.purpose },
+    reason: { kind: 'category', value: (r) => r.reasonName },
+    counter: { kind: 'category', value: (r) => (counter === undefined ? null : counterOf(r, counter.reasons)) },
+    in: { kind: 'amount', value: (r) => (r.inMinor > 0 ? money(r.inMinor) : null), render: (r) => side(r.inMinor, false) },
+    out: { kind: 'amount', value: (r) => (r.outMinor > 0 ? money(r.outMinor) : null), render: (r) => side(r.outMinor, true) },
+    balance: {
+      kind: 'amount',
+      ownOrder: true,
+      value: (r) => money(r.balanceMinor),
+      render: (r) => (
+        <span data-ph="d" className="kasse-saldo">
+          <span className="kasse-ph__l">{t('kasse.book.col.balance')}</span>
+          <OwnCurrency>
+            <KasseAmount minor={r.balanceMinor} currency={currency} />
+          </OwnCurrency>
+        </span>
+      ),
+    },
+  };
+  return bookColumns(t, currency, withReason, counter).map((c): TableColumn<CashBookRowDto> => ({ key: c.key, header: c.header, render: c.render, ...own[c.key] }));
+}
+
+const entryKey = (r: CashBookRowDto): string => r.entryId;
+
 export function Kassenbuch({ cash, hideClosed = false }: { cash: CashBookState; hideClosed?: boolean }) {
   const { t } = useI18n();
   const { can } = useCapabilities();
@@ -185,7 +251,11 @@ export function Kassenbuch({ cash, hideClosed = false }: { cash: CashBookState; 
   const reversedIds = useMemo(() => new Set((book?.rows ?? []).map((r) => r.reversesEntryId).filter((x): x is string => x !== null)), [book]);
   const withReason = book?.columns.includes('reasonName') ?? true;
   const [bookCols] = usePref<string>('cash.book_columns');
-  const counter = bookCols === 'counter' ? { reasons: cash.reasons, accountNames: cash.accountNames } : undefined;
+  const columns = useMemo(
+    () => bookTableColumns(t, currency, withReason, bookCols === 'counter' ? { reasons: cash.reasons, accountNames: cash.accountNames } : undefined),
+    [t, currency, withReason, bookCols, cash.reasons, cash.accountNames],
+  );
+  const list = useTableList<CashBookRowDto>({ id: 'kasse-book', columns, rows, rowKey: entryKey, loads: 'all' });
 
   const footer: DataTableFooterCell[] | undefined =
     book !== null && book.rows.length > 0
@@ -207,7 +277,7 @@ export function Kassenbuch({ cash, hideClosed = false }: { cash: CashBookState; 
 
   return (
     <div className="kassenbuch kasse-ph" {...(entryOpen ? { 'data-entry-open': '' } : {})}>
-      <EntryForm ref={amountRef} registerId={cash.registerId} currency={currency} reasons={cash.reasons} onBooked={cash.reload} />
+      <EntryForm key={cash.registerId} ref={amountRef} registerId={cash.registerId} currency={currency} reasons={cash.reasons} onBooked={cash.reload} />
       <BookBar
         cash={cash}
         withRegister
@@ -225,24 +295,21 @@ export function Kassenbuch({ cash, hideClosed = false }: { cash: CashBookState; 
         </p>
       ) : null}
       {cash.error !== null ? (
-        <p className="kasse-notice kasse-notice--error" role="alert">
-          {t('kasse.book.error.generic', { code: cash.error })}
-        </p>
-      ) : null}
-      <DataTable<CashBookRowDto>
-        columns={bookColumns(t, currency, withReason, counter)}
-        rows={rows}
-        rowKey={(r) => r.entryId}
-        caption={t('kasse.tab.kassenbuch')}
-        loading={book === null && cash.error === null}
-        emptyState={empty}
-        rowClassName={(r) => (r.balanceMinor < 0 ? 'kasse-row--neg' : undefined)}
-        expand={{
-          label: (r) => r.belegNumber ?? formatDate(r.date),
-          render: (r) => <EntryDetail row={r} currency={currency} cashAccount={cashAccount} accountNames={cash.accountNames} reasons={cash.reasons} reversed={reversedIds.has(r.entryId)} onChanged={cash.reload} />,
-        }}
-        {...(footer !== undefined ? { footer } : {})}
-      />
+        <ErrorBanner context="read" error={cash.error} onRetry={cash.reload} />
+      ) : (
+        <DataTable<CashBookRowDto>
+          list={list}
+          caption={t('kasse.tab.kassenbuch')}
+          loading={book === null}
+          emptyState={empty}
+          rowClassName={(r) => (r.balanceMinor < 0 ? 'kasse-row--neg' : undefined)}
+          expand={{
+            label: (r) => r.belegNumber ?? formatDate(r.date),
+            render: (r) => <EntryDetail row={r} currency={currency} cashAccount={cashAccount} accountNames={cash.accountNames} reasons={cash.reasons} reversed={reversedIds.has(r.entryId)} onChanged={cash.reload} />,
+          }}
+          {...(footer !== undefined ? { footer } : {})}
+        />
+      )}
     </div>
   );
 }

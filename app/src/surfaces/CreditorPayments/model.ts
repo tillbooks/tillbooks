@@ -6,11 +6,38 @@
  * cast `Payments/model.ts` uses: a transport hiccup or an unexpected shape never crashes the render.
  */
 
+import { paymentDue, type DueCurrencies, type NotBookedReason, type PaymentDue } from '../../../../src/core/banking/paymentDue.js';
+
+export type { DueCurrencies };
+
 export function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
 }
 
 /** One row of `list_payable`: an A17 open item, plus what A18 needs before it can be batched. */
+/** One part a bill is due in, and what of it is open. */
+export interface BillPart {
+  dueDate: string;
+  openMinor: number;
+}
+
+/** The payable bills with their parts: such a bill is due on the day of its next open part. */
+export function withParts(items: readonly PayableItem[], read: readonly { vendorBillId: string; parts: BillPart[] }[]): PayableItem[] {
+  const byId = new Map(read.map((b) => [b.vendorBillId, b.parts.filter((p) => p.openMinor > 0)]));
+  return items.map((i) => {
+    const parts = byId.get(i.billId);
+    return parts === undefined || parts.length === 0 ? i : { ...i, parts, dueDate: parts[0]?.dueDate ?? i.dueDate };
+  });
+}
+
+/** What a run on `day` pays of a bill nobody typed an amount for: its parts due by then, else the next one; without parts all of it. */
+export function dueNowMinor(item: Pick<PayableItem, 'amountMinor' | 'parts'>, day: string): number {
+  const parts = item.parts ?? [];
+  if (parts.length === 0) return item.amountMinor;
+  const due = Math.max(1, parts.filter((p) => p.dueDate <= day).length);
+  return Math.min(item.amountMinor, parts.slice(0, due).reduce((n, p) => n + p.openMinor, 0));
+}
+
 export interface PayableItem {
   billId: string;
   vendorId: string;
@@ -18,6 +45,8 @@ export interface PayableItem {
   currency: string;
   amountMinor: number;
   dueDate: string | null;
+  /** D342 (bills-parts): the open parts of a bill due in several, from `list_vendor_bill_parts`. */
+  parts?: BillPart[];
   vendorReference: string | null;
   hasCreditorProfile: boolean;
   creditorIban: string | null;
@@ -42,6 +71,8 @@ export interface PayableItem {
   holdReason?: string | null;
   ibanPending?: string | null;
   directDebit?: boolean;
+  /** US-A18.22: the code `create_payment_batch` refuses this bill with whatever else the run holds, or null. */
+  runRefusal?: string | null;
 }
 
 /** D236 ek-use-pay-gate: the match gate holds this bill back from a payment run. */
@@ -58,6 +89,8 @@ export interface BatchItemView {
   vendorBillId: string;
   vendorId: string;
   vendorName: string | null;
+  /** The supplier's own number of the bill. */
+  vendorReference?: string | null;
   amountMinor: number;
   currency: string;
   creditorIban: string;
@@ -74,9 +107,46 @@ export interface BatchItemView {
   skontoMinor?: number;
   /** D237 (kr-pay-date-per-bill): the date this transfer executes on (the run's unless the bill has its own). */
   executionDate?: string;
+  /** US-A18.13: the reason of a payment hold on this supplier that counts in this book, else null. */
+  vendorHold?: string | null;
 }
 
-export type BatchStatus = 'draft' | 'generated' | 'paid' | 'discarded';
+/** US-A18.24: one amount of one credit note against one bill of the run. */
+export interface RunSetOff {
+  applicationId: string;
+  vendorCreditId?: string;
+  creditReference: string | null;
+  creditDate: string;
+  vendorBillId: string;
+  /** The supplier it stands with today (a merged one is its survivor), as its advice names it. */
+  vendorId?: string | null;
+  vendorName: string | null;
+  amountMinor: number;
+  /** Taken back, or its credit voided: it counts no more. */
+  releasedOn?: string | null;
+  voidedOn?: string | null;
+}
+
+export interface CoveredBill {
+  vendorBillId: string;
+  vendorName: string | null;
+  vendorReference: string | null;
+  currency: string | null;
+  amountMinor: number;
+}
+
+/** US-A18.23: an open credit note of a supplier in a run, as the engine names it. */
+export interface OpenCreditNote {
+  vendorCreditId: string;
+  vendorName: string | null;
+  vendorReference: string | null;
+  creditDate: string;
+  openMinor: number;
+  currency: string;
+}
+
+/** `set_off` (US-A18.25): its credits settled every bill, so it has no transfer and no file. */
+export type BatchStatus = 'draft' | 'generated' | 'paid' | 'set_off' | 'discarded';
 
 export interface BatchView {
   id: string;
@@ -92,6 +162,21 @@ export interface BatchView {
   items: BatchItemView[];
   /** D237: the date the person asked for when the engine moved it to the next banking day. */
   requestedExecutionDate?: string | null;
+  /** US-A18.23: empty under `creditor_payments.open_credits = off` and on a run that is no longer live. */
+  openCreditNotes?: OpenCreditNote[];
+  /** US-A18.24: the credit notes this run set off, and the bills they cover whole (settled by the run, in no transfer). */
+  setOffs?: RunSetOff[];
+  coveredBills?: CoveredBill[];
+  skontoNotTaken?: { vendorBillId: string; skontoMinor: number; vendorReference: string | null }[];
+  /** US-A18.24 rule 9: whether the suppliers still have to be told of the set-offs; null when there is nothing to tell. */
+  advice?: { toSend: boolean; sentAt: string | null; sentBy: string | null } | null;
+  currency?: string | null;
+  setOffMinor?: number;
+  /** When its file was first made, and the day the bank paid it (the last one). */
+  generatedAt?: string | null;
+  paidOn?: string | null;
+  /** An open prepayment to a supplier of the run: named, never used. */
+  openPrepayments?: { prepaymentId: string; vendorName: string | null; date: string; openMinor: number; currency: string }[];
 }
 
 /** The slice of A19's `BankAccountView` this surface's debtor-account picker needs. */
@@ -112,25 +197,81 @@ export function debtorEligible(a: DebtorAccountOption): boolean {
 
 /** A payable row a batch can take right now: batchable currency, an IBAN on file, not in a batch already. */
 export function payableNow(item: PayableItem): boolean {
-  return item.batchable && item.hasCreditorProfile && item.alreadyBatchedInto === null && !matchHeld(item);
+  return item.batchable && item.hasCreditorProfile && item.alreadyBatchedInto === null && !matchHeld(item) && runRefusalOf(item) === null;
+}
+
+/** US-A18.22: a due draft bill (`list_payable.drafts`): no debt in the books yet, named beside the proposal. */
+export interface DraftBill {
+  billId: string;
+  vendorId: string;
+  vendorName: string | null;
+  vendorReference: string | null;
+  currency: string;
+  amountMinor: number;
+  dueDate: string | null;
+  notBooked: NotBookedReason;
 }
 
 /**
- * F-03 (J3.4): the bills due by `dueBy` (ISO date), SUGGESTED for the batch (D152 rule 5: the
- * surface names them on a suggestion line and ticks them only when the person takes it). A batch is one
- * currency: the selection takes the BASE currency when any due bill is in it (the books' own
- * currency is the batch a Swiss KMU runs first), else the currency of the earliest-due payable
- * bill, and every payable bill in that currency due by the date; the rest stay unticked and the
- * person adds them by hand.
+ * The code a run refuses this bill with, or null. The engine's own (`runRefusal`); an engine that does not answer it
+ * yet is read by its older fields.
  */
-export function dueBillIds(items: readonly PayableItem[], dueBy: string, baseCurrency = 'CHF'): string[] {
-  const due = items
-    .filter((i) => payableNow(i) && i.dueDate !== null && i.dueDate <= dueBy)
-    .sort((a, b) => (a.dueDate ?? '').localeCompare(b.dueDate ?? ''));
-  const first = due[0];
-  if (first === undefined) return [];
-  const currency = due.some((i) => i.currency === baseCurrency) ? baseCurrency : first.currency;
-  return due.filter((i) => i.currency === currency).map((i) => i.billId);
+export function runRefusalOf(item: PayableItem): string | null {
+  if (item.runRefusal !== undefined) return item.runRefusal;
+  if (item.alreadyBatchedInto !== null) return 'already_batched';
+  if (matchHeld(item)) return 'match_variance_held';
+  if (item.blockedBy != null) return item.blockedBy;
+  if (!item.hasCreditorProfile) return 'needs_creditor_iban';
+  return item.batchable ? null : 'unsupported_currency';
+}
+
+/**
+ * US-A18.22 (F-03, D152 rule 5): the proposal for the day on the page over the rows the filter shows, by the engine's
+ * own function (`core/banking/paymentDue`): every currency with its own sum, and what it leaves out with its cause.
+ */
+export function dueProposal(
+  items: readonly PayableItem[],
+  drafts: readonly DraftBill[],
+  options: { by: string; baseCurrency: string; currencies: DueCurrencies },
+): PaymentDue {
+  return paymentDue(
+    [...items.map((i) => ({ ...i, runRefusal: runRefusalOf(i) })), ...drafts.map((d) => ({ ...d, runRefusal: null }))],
+    options,
+  );
+}
+
+/** One cause of the line under the proposal: the reason and its sum, one amount per currency. */
+export interface DueLeft {
+  reason: string;
+  count: number;
+  amounts: { currency: string; minor: number }[];
+}
+
+/** What is due and not in the proposal, one entry per cause: refused by a run, then not booked, then without a date. */
+export function dueLeft(due: PaymentDue): DueLeft[] {
+  const out: DueLeft[] = [];
+  const put = (reason: string, currency: string, part: { count: number; totalMinor: number }) => {
+    if (part.count === 0) return;
+    let entry = out.find((e) => e.reason === reason);
+    if (entry === undefined) out.push((entry = { reason, count: 0, amounts: [] }));
+    entry.count += part.count;
+    entry.amounts.push({ currency, minor: part.totalMinor });
+  };
+  for (const c of due.currencies) for (const l of c.left) put(l.reason, c.currency, l);
+  for (const c of due.currencies) for (const l of c.notBooked) put(l.reason, c.currency, l);
+  for (const c of due.currencies) put('undated', c.currency, c.undated);
+  return out;
+}
+
+/** The due bills a filter in a head hides, ready for a run or not: one cause with its own sum per currency. */
+export function dueHidden(due: PaymentDue): DueLeft[] {
+  const parts = due.currencies.flatMap((c) => {
+    const all = [{ count: c.ready.billIds.length, totalMinor: c.ready.totalMinor }, ...c.left];
+    const count = all.reduce((n, p) => n + p.count, 0);
+    return count === 0 ? [] : [{ count, currency: c.currency, minor: all.reduce((n, p) => n + p.totalMinor, 0) }];
+  });
+  if (parts.length === 0) return [];
+  return [{ reason: 'filtered', count: parts.reduce((n, p) => n + p.count, 0), amounts: parts.map(({ currency, minor }) => ({ currency, minor })) }];
 }
 
 /**
@@ -239,7 +380,7 @@ export interface PayableFilter {
  * `today` due by today, `days7`/`days30` due within that many days from today. A row with no due
  * date passes no due window (it is not due by any date).
  */
-export function passesPayableFilter(item: PayableItem, filter: PayableFilter, today: string): boolean {
+export function passesPayableFilter(item: Pick<PayableItem, 'vendorId' | 'currency' | 'dueDate'>, filter: PayableFilter, today: string): boolean {
   if (filter.vendorId !== null && item.vendorId !== filter.vendorId) return false;
   if (filter.currency !== null && item.currency !== filter.currency) return false;
   if (filter.due !== null) {
@@ -257,7 +398,34 @@ export function passesPayableFilter(item: PayableItem, filter: PayableFilter, to
 
 /** A batch's currency: its items share one (the engine refuses a mixed run), or null for an empty one. */
 export function batchCurrency(batch: BatchView): string | null {
-  return batch.items[0]?.currency ?? null;
+  return batch.items[0]?.currency ?? batch.currency ?? null;
+}
+
+/** The set-offs of a run that count: not taken back, and their credit not voided. */
+export function standingSetOffs(batch: BatchView): RunSetOff[] {
+  return (batch.setOffs ?? []).filter((s) => (s.releasedOn ?? null) === null && (s.voidedOn ?? null) === null);
+}
+
+/** A run that was only set-offs, also after it was taken back: it never had a transfer. */
+export function withoutTransfer(batch: BatchView): boolean {
+  return batch.status === 'set_off' || (batch.status === 'discarded' && batch.nbOfTxs === 0);
+}
+
+/** The suppliers a run's set-offs have to be told to, each once, with what was set off. */
+export function tellSuppliers(batch: BatchView): { vendorId: string; vendorName: string; amountMinor: number }[] {
+  const out = new Map<string, { vendorId: string; vendorName: string; amountMinor: number }>();
+  for (const s of standingSetOffs(batch)) {
+    const key = s.vendorId ?? s.vendorName ?? '';
+    const row = out.get(key) ?? { vendorId: key, vendorName: s.vendorName ?? '', amountMinor: 0 };
+    row.amountMinor += s.amountMinor;
+    out.set(key, row);
+  }
+  return [...out.values()];
+}
+
+/** The suppliers of this run wait to be told: its file exists or it needs none, and nobody stated that the advice went out. */
+export function adviceOpen(batch: BatchView): boolean {
+  return batch.advice?.toSend === true && (batch.status === 'generated' || batch.status === 'paid' || batch.status === 'set_off');
 }
 
 /** The statuses a run can still leave: a draft or generated run may be discarded, only a generated one paid. */
@@ -268,4 +436,11 @@ export function canDiscard(batch: BatchView): boolean {
 /** A data: URI for the generated file, so the browser's own "Save As" downloads it with no server. */
 export function xmlDownloadHref(base64: string): string {
   return `data:application/xml;base64,${base64}`;
+}
+
+/** The first and the last day a run's payments leave the account: one day, or two when its bills carry their own. */
+export function executionDays(run: { executionDate: string; items: readonly { id: string; executionDate?: string }[] }): string[] {
+  const days = run.items.map((i) => i.executionDate ?? run.executionDate).sort();
+  const [first, last] = [days[0] ?? run.executionDate, days[days.length - 1] ?? run.executionDate];
+  return first === last ? [first] : [first, last];
 }

@@ -1,4 +1,11 @@
 {
+  "roleView": {
+    "label": "Ansicht einer Rolle",
+    "title": "Ansehen als",
+    "leave": "Ansicht verlassen",
+    "role": "Rolle",
+    "readOnly": "Nur Ansicht"
+  },
   "identity": {
     "signed_in_as": "Angemeldet als {subject}",
     "local_session": "Lokale Sitzung",
@@ -38,6 +45,11 @@
       "bookkeeper": "Buchhaltung",
       "treuhaender": "Treuhänder",
       "agent": "Agent"
+    },
+    "paused": {
+      "title": "Dein Zugang ist pausiert",
+      "expiredTitle": "Dein Zugang ist abgelaufen",
+      "body": "Wer hier Mitglieder verwaltet, kann dich wieder freigeben."
     }
   },
   "data": {
@@ -66,7 +78,10 @@
     },
     "status": {
       "complete": "Abgeschlossen",
-      "failed": "Fehlgeschlagen"
+      "failed": "Fehlgeschlagen",
+      "missing": "Datei nicht gefunden",
+      "incomplete": "Unvollständig",
+      "unreadable": "Nicht lesbar"
     },
     "history": {
       "empty": "Noch keine Sicherungen. Sichere jetzt, um ein Sicherheitsnetz zu schaffen."
@@ -85,7 +100,27 @@
         "one": "Wiederhergestellt. {count} Portal-Link bleibt zu, bis du ihn wieder freigibst: Öffne beim Kontakt den Portal-Zugang und aktiviere ihn, wenn du ihn noch willst.",
         "other": "Wiederhergestellt. {count} Portal-Links bleiben zu, bis du sie wieder freigibst: Öffne beim Kontakt den Portal-Zugang und aktiviere jeden, den du noch willst."
       },
-      "continue": "Weiter"
+      "closingPeople": {
+        "one": "Bei {count} Schritt in den Checklisten fehlt die Person, weil es sie hier nicht gibt. Weise ihn neu zu.",
+        "other": "Bei {count} Schritten in den Checklisten fehlt die Person, weil es sie hier nicht gibt. Weise sie neu zu."
+      },
+      "settingsLeftOut": "Nicht übernommen, weil für einen anderen Computer eingestellt: {names}.",
+      "numbers": {
+        "twice": {
+          "one": "Diese Nummer ist im Original schon vergeben und kommt im neuen Arbeitsbereich nochmals: {numbers}.",
+          "other": "Diese Nummern sind im Original schon vergeben und kommen im neuen Arbeitsbereich nochmals: {numbers}."
+        },
+        "range": "{from} bis {to}",
+        "receipt": "Kassenbon {range} ({till})",
+        "more": "und weitere",
+        "unknown": "Ob nach der Sicherung vom {at} noch Rechnungen verschickt wurden, weiss TILL hier nicht. Die nächste ist {next}.",
+        "unknownNoDate": "Ob nach der Sicherung noch Rechnungen verschickt wurden, weiss TILL hier nicht. Die nächste ist {next}."
+      },
+      "continue": "Weiter",
+      "agentPowers": {
+        "one": "Im neuen Arbeitsbereich ist ein Recht des Agenten aus.",
+        "other": "Im neuen Arbeitsbereich sind {count} Rechte des Agenten aus."
+      }
     },
     "verify": {
       "result": "Gültig. {entries} verbuchte Einträge, ausgeglichen {balance}."
@@ -107,8 +142,8 @@
         "unbalanced_entry": "Die Sicherung enthält eine Buchung, bei der Soll und Haben nicht übereinstimmen. Sie wurde nicht wiederhergestellt, es wurde nichts verändert.",
         "foreign_reference": "Die Sicherung verweist auf Daten eines anderen Arbeitsbereichs in diesem Buch. Sie wurde nicht wiederhergestellt, es wurde nichts verändert. Prüfe, woher die Datei stammt.",
         "constraint_violation": "Die Sicherung verletzt eine Regel dieses Buchs, zum Beispiel einen eindeutigen Schlüssel, der hier schon vergeben ist. Sie wurde nicht wiederhergestellt, es wurde nichts verändert.",
-        "ambiguous_reference": "Ein Wert in der Sicherung passt auf mehrere Datensätze, darum kann TILL ihn nicht eindeutig zuordnen. Sie wurde nicht wiederhergestellt, es wurde nichts verändert.",
-        "referential_integrity": "Die Sicherung verweist auf Datensätze, die sie selbst nicht enthält. Sie wurde nicht wiederhergestellt, es wurde nichts verändert."
+        "ambiguous_reference": "Ein Wert in der Sicherung passt auf mehrere Einträge, darum kann TILL ihn nicht eindeutig zuordnen. Sie wurde nicht wiederhergestellt, es wurde nichts verändert.",
+        "referential_integrity": "Die Sicherung verweist auf Einträge, die sie selbst nicht enthält. Sie wurde nicht wiederhergestellt, es wurde nichts verändert."
       },
       "export_destination_unwritable": "Der Export konnte nicht geschrieben werden. Schaffe Speicherplatz und versuche es erneut.",
       "unrestorable_format": "Ein Export (.tillexport) ist keine Wiederherstellungsquelle. Verwende eine .tillbackup-Datei."
@@ -120,6 +155,7 @@
   "pageView": {
     "open": "Ansicht anpassen",
     "reset": "Zurück auf Standard",
+    "resetSettings": "Einstellungen zurücksetzen",
     "all": "Alle Einstellungen"
   },
   "nav": {
@@ -129,11 +165,11 @@
     "operations": "Betrieb",
     "accounts": "Konten",
     "journal": "Journal",
-    "periods": "Perioden",
     "vat": "MWST-Einstellungen",
     "contacts": "Kontakte",
     "items": "Artikel",
-    "customization": "Anpassung",
+    "prices": "Preise",
+    "customization": "Eigene Felder",
     "members": "Zugriff",
     "group": {
       "masterData": "Stammdaten",
@@ -191,8 +227,7 @@
         "movedDown": "{name} nach unten verschoben",
         "movedTo": "{name} nach {target} verschoben",
         "hidden": "{name} ausgeblendet",
-        "shown": "{name} eingeblendet",
-        "reset": "Menü auf den Standard zurückgesetzt"
+        "shown": "{name} eingeblendet"
       },
       "edit": "Menü bearbeiten",
       "pin": "Zu den Favoriten",
@@ -211,9 +246,6 @@
       "locked": "Nur wer Einstellungen verwalten darf",
       "undo": "Rückgängig",
       "toast": {
-        "pinned": "{name} bei den Favoriten",
-        "unpinned": "{name} aus den Favoriten",
-        "added": "{name} im Menü",
         "addedWithArea": "{name} im Menü, Bereich {area} eingeschaltet",
         "areaOn": "Bereich {area} eingeschaltet, für alle im Buch",
         "areaOff": "Bereich {area} ausgeschaltet, für alle im Buch",
@@ -353,6 +385,13 @@
     "failed": "Kopieren geht hier nicht"
   },
   "states": {
+    "vatReady": {
+      "exported": "Gebucht in {period}. Die Abrechnung ist schon exportiert.",
+      "handed_in": "Gebucht in {period}. Die Abrechnung ist schon eingereicht.",
+      "open": "Öffnen"
+    },
+    "priceMissing": "Preis fehlt",
+    "nameMissing": "Name fehlt",
     "loading": {
       "label": "Wird geladen"
     },
@@ -375,7 +414,9 @@
     },
     "permission": {
       "title": "Kein Zugriff",
-      "body": "Dir fehlt das nötige Recht für diese Ansicht."
+      "body": "Dir fehlt das nötige Recht für diese Ansicht.",
+      "inView": "Die Rolle sieht diese Seite nicht.",
+      "right": "Dafür brauchst du das Recht «{right}»."
     },
     "placeholder": {
       "hint": "Diese Ansicht kommt mit Modul 1."
@@ -454,23 +495,92 @@
     }
   },
   "errors": {
+    "backup_file_not_removed": "Die Datei liess sich nicht löschen, darum steht der Eintrag weiter in der Liste. Schliesse Programme, die sie offen haben, oder erlaube TILL, in diesem Ordner zu löschen, und versuch es nochmals.",
+    "backup_file_not_found": "TILL findet die Datei dieser Sicherung nicht, darum steht der Eintrag weiter in der Liste. Liegt sie auf einem Laufwerk, schliesse es an und versuch es nochmals, oder lösche unter Einstellungen, Sicherungen nur den Eintrag.",
+    "backup_file_linked": "An dieser Stelle liegt nur ein Verweis auf einen anderen Ordner. TILL löscht dort nichts. Verschiebe den Ordner an seinen Platz zurück oder entferne den Verweis, und versuch es nochmals.",
+    "backup_file_within_reach": "Die Datei ist wieder erreichbar. Lösche die Sicherung unter Einstellungen, Sicherungen nochmals, dann geht auch die Datei.",
+    "view_changed_since": "Diese Ansicht wurde inzwischen geändert.",
+    "view_name_taken": "Eine Ansicht mit diesem Namen gibt es schon. Gib einer der beiden einen anderen Namen und versuche es dann erneut.",
+    "view_too_large": "Diese Ansicht ist zu gross, um sie zu speichern. Nimm Spalten heraus oder kürze die Filter.",
+    "view_unanswered": "TILL hat keine Antwort bekommen. Ob deine Änderung schon gespeichert ist, zeigt die Liste der Ansichten, sobald TILL wieder antwortet.",
+    "vat_method_change_undated": "Eine MWST-Periode ist schon eingereicht. Darum braucht der Wechsel den Tag, ab dem er gilt. Den gibst du in den MWST-Einstellungen an.",
+    "referenced_code_immutable": "Mit diesem Code ist schon gebucht, darum bleiben Art, Satz und Ziffer. Nimm für den neuen Satz einen neuen Code.",
+    "tax_code_not_on_form": "Diese Ziffer oder diesen Satz kennt das amtliche MWST-Formular für diese Art nicht. Prüfe Art, Satz und Ziffer.",
+    "tax_code_exists": "Diesen Code gibt es schon mit anderer Art, anderem Satz oder anderer Ziffer. Lade die Seite neu und prüfe ihn, bevor du ihn ersetzt.",
+    "vat_method_change_out_of_order": "Die heutige Methode gilt schon ab diesem Tag oder später. Stelle zuerst die frühere Methode wieder her («Die bisherige Angabe war falsch»), dann wähle den Tag neu.",
+    "vat_method_change_filed": "Dieser Tag liegt in einer Periode, die schon abgerechnet ist. Wähle einen späteren 1. Januar.",
+    "vat_method_change_not_period_start": "Ein Wechsel gilt ab einem 1. Januar (Art. 37 Abs. 4 MWSTG).",
+    "vat_method_correction_needs_start": "Wähle, ab wann die richtige Angabe gilt.",
+    "vat_method_correction_moves_nothing": "Diese Methode steht für diese Zeit schon. Es gibt nichts zu berichtigen.",
+    "saldo_grant_filed": "Die Bewilligung beginnt in einer Periode, die schon abgerechnet ist. Wähle einen späteren Tag.",
+    "saldo_grant_required_on_reentry": "Für diese Zeit steht keine Bewilligung. Gib an, ab wann der Saldosteuersatz bewilligt ist.",
+    "reason_required": "Gib einen Grund an.",
+    "vat_method_change_needs_day": "MWST ist schon gebucht. Darum braucht der Wechsel den Tag, ab dem er gilt, oder den Grund, warum die bisherige Angabe falsch war. Beides nimmst du in den MWST-Einstellungen vor.",
+    "vat_method_without_registration": "Eine MWST-Methode und «nicht MWST-pflichtig» passen nicht zusammen. Entscheide in den MWST-Einstellungen, was stimmt.",
+    "preview_one_company": "Diese Ansicht zeigt eine Firma. Was über mehrere Firmen geht, gehört nicht dazu.",
+    "preview_read_only": "Hier schaust du nur zu: In der Ansicht einer Rolle ändert sich nichts.",
+    "preview_off": "Die Ansicht als Rolle ist in dieser Firma ausgeschaltet.",
+    "containers_not_out": "So viele Gebinde hat dieser Kunde nicht mehr. Schau nach, wie viele noch draussen sind und ob ein Entwurf schon welche zurücknimmt.",
+    "containers_not_out_then": "An diesem Tag oder seither waren nicht so viele Gebinde draussen. Nimm einen späteren Tag oder weniger Gebinde.",
+    "deposit_written_off": "Dieses Pfand hat der Kunde nicht ganz bezahlt: Ein Teil der Rechnung ist als Verlust ausgebucht. Zahl nur zurück, was bezahlt ist, oder nimm zuerst den Verlust zurück.",
+    "nothing_to_credit": "Hier gibt es nichts gutzuschreiben: Alles Pfand dieser Rechnung ist einbehalten. Nimm zuerst ein einbehaltenes Pfand zurück.",
+    "container_not_at_till": "Ein Gebinde mit Pfand kannst du nicht an der Kasse verkaufen. Verkauf es auf Rechnung und ohne MWST auf dieser Zeile.",
+    "deposit_line_invalid": "Diese Pfandzeile geht so nicht. Pfand steht in ganzen Gebinden, in der Währung deiner Buchhaltung, mit einem Preis, ohne Rabatt und ohne MWST.",
+    "container_has_tax": "Auf Pfand gibt es keine MWST. Nimm beim Artikel zuerst den MWST-Code weg.",
+    "containers_missing": "Auf dieser Rechnung fehlen Gebinde zur Ware. Setz sie auf den Entwurf und stell ihn dann aus.",
+    "containers_on_order": "Diese Gebinde stehen auf dem Auftrag und lassen sich von hier nicht dazunehmen. Verrechne sie im Auftrag.",
+    "containers_kept": "Auf dieser Rechnung ist Pfand einbehalten. Nimm es zuerst zurück und storniere dann die Rechnung.",
+    "containers_still_out": "Von diesem Gebinde sind noch welche beim Kunden. Es bleibt ein Gebinde, bis alle zurück oder einbehalten sind.",
+    "goods_came_back": "Von dieser Ware ist etwas ins Lager zurückgekommen. Pass die Menge an oder nimm die Zeile weg.",
+    "goods_released": "Die Ware dieser Zeile ist wieder frei. Nimm die Zeile weg und verrechne die Ware neu.",
+    "billed_again": "Zeit oder Ware dieser Gutschrift ist inzwischen neu verrechnet. Nimm sie zuerst von der neuen Rechnung.",
+    "changed_since_credit": "Zeit oder Ware dieser Gutschrift ist nicht mehr so, wie sie verrechnet wurde. Stell sie wieder so her oder lass die Gutschrift stehen.",
+    "second_person_needed": "Es ist noch nichts storniert. Eine andere Person mit dem Recht zum Stornieren muss es freigeben. Die Anfrage steht bei den Vorschlägen.",
+    "no_second_person": "Es ist nichts storniert. Eine andere Person müsste es freigeben, aber niemand sonst hat das Recht zum Stornieren. Gib es jemandem oder schalte die Freigabe in den Einstellungen aus.",
+    "later_run_booked": "Es wurde nichts gebucht, weil schon eine spätere Bewertung steht. Storniere zuerst die zuletzt gebuchten, in dieser Reihenfolge: {runs}.",
+    "later_run_locked": "Es wurde nichts gebucht. Eine spätere Bewertung steht in einem gesperrten Monat und lässt sich dort nicht stornieren: {runs}. Bewerte den nächsten offenen Monat, dort wird die Differenz gebucht. Oder entsperre zuerst diesen Monat.",
+    "old_write_downs_open": "Für diesen Tag stehen noch Abwertungen aus einer älteren Version offen. Bestätige zuerst, was die Artikel höchstens wert sind. Dein Agent zeigt dir die alten Werte und hält deine Antwort fest.",
+    "takeover_changed": "Inzwischen hat sich etwas geändert. Schau dir die Artikel noch einmal an und bestätige dann.",
+    "nothing_to_take_over": "Für diesen Artikel ist an diesem Tag nichts zu bestätigen.",
+    "quantity_needs_place": "Eine Menge gilt immer für einen Ort oder ein Los. Gib an, wo diese Stück liegen.",
     "report_this": "Diesen Fehler melden",
     "invalid_input": "Eine Eingabe war ungültig. Bitte prüfe die Felder und versuche es erneut.",
-    "account_in_use": "Dieses Bankkonto wird verwendet, darum ist diese Änderung nicht möglich: Ein Eröffnungssaldo ist darauf gebucht, oder ein Zahlungslauf im Entwurf oder generiert (noch nicht bezahlt) nennt seine IBAN. Hat sich die IBAN wirklich geändert, verwirf diesen Zahlungslauf oder markiere ihn zuerst als bezahlt. Es wurde nichts geändert.",
+    "account_in_use": "Dieses Bankkonto wird verwendet, darum ist diese Änderung nicht möglich: Eine Buchung oder ein Eröffnungssaldo steht darauf, oder ein Zahlungslauf im Entwurf oder generiert (noch nicht bezahlt) nennt seine IBAN. Hat sich die IBAN wirklich geändert, verwirf diesen Zahlungslauf oder markiere ihn zuerst als bezahlt. Es wurde nichts geändert.",
     "creditor_name_missing": "Ein Lieferant hat keinen Namen, und eine Zahlungsdatei kann den Empfänger nicht mit einer internen ID benennen. Gib dem Lieferanten unter Kontakte einen Namen. Steht die Rechnung schon in einem Entwurf eines Zahlungslaufs, verwirf diesen Entwurf zuerst und nimm die Rechnung dann erneut in einen Zahlungslauf. Es wurde nichts geändert.",
+    "vat_filed": "Die MWST-Abrechnung dieser Periode ist eingereicht. Die Buchung auf Konto {number} betrifft die MWST, es wurde nichts gebucht.",
+    "vat_outside_duty": "Am {day} ist die Firma nicht MWST-pflichtig: Sie darf keine MWST zeigen und keine abziehen. Wähle «Keine MWST». War die Leistung früher, zählt ihr Datum.",
+    "vat_return_ready": "Die MWST-Abrechnung {period} ist bereit. Diese Buchung würde sie ändern, darum wurde nichts gebucht. Ob TILL dann bucht, steht in den Einstellungen unter MWST.",
+    "reductions_line_needed": "TILL weiss nicht, wie die eingereichte Abrechnung Gutschriften, Skonti und Verluste zeigt: Der letzte festgehaltene Export und die Einstellung sagen Verschiedenes. Schau in der Datei nach und wähle. Es wurde nichts gesperrt.",
     "workspace_not_found": "Der gewählte Arbeitsbereich wurde nicht gefunden.",
     "workspace_archived": "Dieses Hauptbuch ist stillgelegt und schreibgeschützt. Es wurde nichts geändert. Wieder aktivierbar über die Mandatsliste.",
     "unknown_action": "Diese Aktion ist der Anwendung nicht bekannt.",
+    "own_fields_missing": "Ein Pflichtfeld unter «Eigene Felder» ist leer. Es wurde nichts geändert.",
     "permission_denied": "Dir fehlt das nötige Recht für diese Aktion. Es wurde nichts geändert.",
     "forbidden": "Deine Rolle darf diese Aktion nicht ausführen. Es wurde nichts geändert.",
     "unexpected_error": "In TILL selbst ist etwas schiefgelaufen. Es wurde nichts geändert. Versuche es erneut und melde es, wenn es wieder passiert.",
     "unexpected_error_partial": "In TILL selbst ist etwas schiefgelaufen, nachdem ein Teil dieser Aktion schon gespeichert war. Den Rest hat TILL nicht gespeichert. Prüfe das Ergebnis und melde es, wenn es wieder passiert.",
+    "vorschlag_stale": "Seit dem Vorschlag geändert, nicht mehr freizugeben",
+    "value_changed": "Das wurde inzwischen geändert, und es wurde nichts gespeichert. Schau dir den jetzigen Stand an und entscheide dann nochmals.",
+    "refund_needs_reason": "Diese Zahlung ist mehr, als der Kunde bei dir guthat, und der Vorschlag nennt keinen Grund. Lehn ihn ab und lass ihn mit einem Grund neu machen.",
+    "duplicate_reason_required": "{earlier} Der Vorschlag nennt keinen Grund, warum beide stimmen. Lehn ihn ab, oder lass ihn mit einem Grund neu machen.",
+    "duplicate_payments_changed": "{earlier} Der Grund im Vorschlag gilt nicht für alle. Lehn ihn ab, oder lass ihn mit einem neuen Grund nochmals machen.",
+    "stale_draft": "Der Entwurf ist nicht mehr aktuell. Berechne ihn neu.",
+    "run_discarded": "Dieser Entwurf wurde verworfen und lässt sich nicht mehr buchen. Berechne die Bewertung neu.",
+    "several_stock_accounts": "Dieses Buch hat oder hatte mehrere Lagerkonten. TILL kann nicht sicher sagen, welcher Betrag zum Lager gehört, und bucht keine Lagerbewertung. Buche die Bestandesänderung vorerst von Hand gegen 4200, nur auf einem Konto, das wirklich Ware führt. Es wurde nichts gebucht.",
+    "stock_account_person_only": "Das Lagerkonto änderst du von Hand unter Einstellungen, «Konto für den Lagerbestand».",
+    "stock_entries_open": "Auf dem Lagerkonto stehen Buchungen von Hand, zu denen noch niemand etwas gesagt hat. Berechne die Bewertung unter Lager, Bewertung neu: Dort sagst du bei jeder Buchung, ob sie zum Lagerwert gehört. Es wurde nichts gebucht.",
+    "not_a_hand_entry": "Diese Buchung hat TILL selbst gemacht, sie zählt immer zum Lagerwert. Nenne nur Buchungen, die jemand von Hand gemacht hat. Es wurde nichts geändert.",
+    "vorschlag_no_pin": "Dieser Vorschlag ist älter als eine Prüfung, die TILL jetzt macht. Lass ihn neu vorschlagen.",
     "store_busy": "Der Ledger war belegt und konnte das nicht annehmen. Es wurde nichts geändert. Versuche es gleich noch einmal.",
     "store_busy_partial": "Der Ledger war belegt, nachdem TILL einen Teil dieser Aktion schon gespeichert hatte. Den Rest hat TILL nicht gespeichert. Prüfe das Ergebnis, bevor du es erneut versuchst.",
     "schema_newer_than_runtime": "Diese Datenbank wurde von einem neueren TILL geschrieben. Aktualisiere TILL und versuche es erneut. Die Datei wurde nicht verändert.",
     "schema_newer_than_runtime_partial": "Ein neueres TILL hat diese Datenbank verändert, während die Aktion lief. Bis dahin hatte dieses TILL einen Teil der Aktion gespeichert, den Rest nicht. Aktualisiere TILL und prüfe dann das Ergebnis, bevor du es erneut versuchst.",
     "schema_newer_than_runtime_saved": "Diese Aktion ist gespeichert. Gleich danach hat ein neueres TILL die Datenbank aktualisiert, darum stimmt die Anzeige hier vielleicht nicht mehr. Aktualisiere TILL, bevor du weiterarbeitest. Wiederhole die Aktion nicht, sonst entsteht sie doppelt.",
+    "unsure": "Keine Antwort. Ob es gespeichert ist, ist offen.",
+    "read_again": "Keine Antwort. Die Seite ist neu gelesen und zeigt, was gilt.",
     "transport_error": "TILL konnte den Ledger-Dienst nicht erreichen. Es wurde nichts geändert. Prüfe, ob er läuft, und versuche es erneut.",
+    "in_payment_run": "Eine betroffene Rechnung liegt in einem Zahlungslauf. Nimm sie zuerst heraus oder verwirf den Lauf.",
+    "already_released": "Diese Verrechnung ist schon aufgehoben.",
     "payment_refunded": "Ein Teil dieser Zahlung wurde dem Kontakt zurückbezahlt. Nimm zuerst die Rückzahlung zurück (die Rückzahlungszeile unter Bank), dann diese Zahlung.",
     "open_guthaben": "Dieser Kontakt hat noch eine nicht zugewiesene Zahlung (ein Guthaben). Weise sie zu oder zahle sie zurück, dann anonymisiere den Kontakt. Es wurde nichts geändert.",
     "open_anzahlung": "Eine Bankzeile ist noch als Anzahlung auf diesen Kontakt gebucht. Buche sie um oder nimm sie zurück, oder nenne einen Grund, um trotzdem zu anonymisieren. Es wurde nichts geändert.",
@@ -478,7 +588,7 @@
     "fallback": "Die Aktion konnte nicht abgeschlossen werden. Bitte versuche es erneut oder prüfe die Eingaben.",
     "open_documents": "Dieser Kontakt hat noch offene Belege. Schliesse oder storniere sie zuerst.",
     "self_merge": "Ein Kontakt kann nicht mit sich selbst zusammengeführt werden.",
-    "invalid_scope": "Die Freigabe muss sich auf Datensätze dieses Kontakts beziehen.",
+    "invalid_scope": "Die Freigabe darf nur Belege und Projekte dieses Kontakts umfassen.",
     "grant_denied": "Dieser Link ist nicht mehr gültig.",
     "expiry_in_past": "Das Ablaufdatum muss in der Zukunft liegen.",
     "contact_not_found": "Dieser Kontakt wurde nicht gefunden.",
@@ -487,9 +597,15 @@
     "target_merged": "Dieser Zielkontakt wurde selbst schon zusammengeführt. Wähle den bestehenden Kontakt.",
     "already_merged": "Dieser Kontakt wurde bereits zusammengeführt.",
     "too_many_tags": "Zu viele Tags an diesem Kontakt. Höchstens 50 sind möglich.",
+    "price_change_needs_approval": "Damit zahlt eine Kundin andere Preise, und Preisänderungen prüft eine zweite Person. Gib der Kundin eine eigene Preisliste, oder schalte die Prüfung in den Einstellungen für diese Änderung aus. Es wurde nichts geändert.",
     "tag_too_long": "Dieses Tag ist zu lang. Höchstens 40 Zeichen sind möglich.",
     "invalid_country": "Das Land ist der zweistellige Ländercode, den eine QR-Rechnung braucht, zum Beispiel CH. Es wurde nichts geändert.",
     "field_too_long": "Ein Feld ist länger, als eine QR-Rechnung erlaubt. Kürze es bitte. Es wurde nichts geändert.",
+    "invalid_postcode": "Eine Postleitzahl in der Schweiz und in Liechtenstein hat vier Ziffern. Es wurde nichts geändert.",
+    "invalid_uid": "Eine UID hat die Form CHE-000.000.000. Es wurde nichts geändert.",
+    "invalid_mwst_no": "Eine MWST-Nummer hat die Form CHE-000.000.000 MWST. Es wurde nichts geändert.",
+    "invalid_vat_number": "Eine MWST-Nummer hat die Form CHE-000.000.000 MWST. Es wurde nichts geändert.",
+    "uid_check_digit": "Die letzte Ziffer der Nummer passt nicht zu den ersten acht: Eine Ziffer ist falsch oder vertauscht. Es wurde nichts geändert.",
     "iban_not_ch_li": "Eine QR-Rechnung braucht eine IBAN, die mit CH oder LI beginnt. Es wurde nichts geändert.",
     "occurred_in_future": "Eine Aktivität kann nicht in der Zukunft liegen.",
     "invalid_activity_kind": "Diese Aktivitätsart ist nicht bekannt.",
@@ -497,7 +613,18 @@
     "invalid_import_row": "Eine Zeile hat eine Währung, die TILL nicht kennt, oder eine Zahlungsfrist ausserhalb von 0 bis 365 Tagen. Nichts wurde importiert.",
     "contact_merged": "Dieser Kontakt wurde mit einem anderen zusammengeführt. Erstelle das Dokument für den Kontakt, in den er überführt wurde.",
     "contact_archived": "Dieser Kontakt ist archiviert. Gib einen Grund an, um das Dokument trotzdem zu erstellen.",
-    "read_fallback": "Die Daten konnten nicht geladen werden. Versuche es erneut."
+    "contact_erased": "Dieser Kontakt ist anonymisiert, für ihn geht nichts Neues mehr. Lege einen neuen Kontakt an.",
+    "customer_blocked": "Dieser Kunde ist gesperrt. Es wurde nichts geändert.",
+    "customer_inactive": "Dieser Kunde ist nicht mehr aktiv. Es wurde nichts geändert.",
+    "customer_paused": "Dieser Kunde ist zurzeit pausiert. Es wurde nichts geändert.",
+    "customer_late": "Dieser Kunde hat überfällige Rechnungen. Es wurde nichts geändert.",
+    "customer_over_limit": "Damit geht der Kunde über seine Kreditlimite. Es wurde nichts geändert.",
+    "block_reason_required": "Eine Sperre braucht einen Grund.",
+    "limit_request_waiting": "Für diesen Kunden wartet eine beantragte Kreditlimite. Zuerst entscheidet jemand darüber.",
+    "limit_request_decided": "Über diese Kreditlimite wurde schon entschieden.",
+    "read_fallback": "Die Daten konnten nicht geladen werden. Versuche es erneut.",
+    "idempotency_key_conflict": "TILL hat dieses Speichern schon einmal erhalten, mit anderen Angaben. Jetzt wurde nichts gespeichert. Schau zuerst nach, was schon da ist.",
+    "agent_powers_to_decide": "Es wurde nichts wiederhergestellt: Die Firma der Sicherung fragt jedes Mal, ob der Agent seine Rechte zurückbekommt. Wähle in ihren Einstellungen bei «Rechte des Agenten nach dem Wiederherstellen» «Ausgeschaltet» oder «Wie in der Sicherung»."
   },
   "shell": {
     "skipToContent": "Zum Inhalt springen",
@@ -524,6 +651,24 @@
       "label": "Umgebung: {face}, {name}. {egress}",
       "labelNoFace": "Umgebung: {name}. {egress}",
       "labelLocal": "{egress}. Umgebung und Ansicht"
+    },
+    "kept": {
+      "unanswered": "Schon gespeichert?",
+      "ask": "Was jetzt?",
+      "hint": "Dieser Eintrag ist vielleicht schon gespeichert. Schau in der Liste nach, bevor du weitermachst. Ist es ein anderer, wähle «Neuer Eintrag».",
+      "asNew": "Neuer Eintrag",
+      "asNewContext": "Die Eingaben bleiben stehen",
+      "discard": "Eingaben verwerfen",
+      "undo": "Rückgängig",
+      "context": "Beginnt mit einem leeren Formular",
+      "contextRecord": "Zeigt wieder, was gespeichert ist",
+      "notSaved": "Nicht gespeichert",
+      "erased": "Der Kontakt wurde anonymisiert. Deine Änderung wurde nicht behalten.",
+      "gone": "Nicht in der Liste",
+      "itemGone": "Artikel nicht in der Liste",
+      "changedMeanwhile": "Inzwischen geändert: {value}",
+      "emptiedMeanwhile": "Inzwischen geleert",
+      "take": "Übernehmen"
     }
   },
   "shortcut": {
@@ -538,7 +683,7 @@
     }
   },
   "palette": {
-    "aria": "Bildschirme, Datensätze und Aktionen durchsuchen",
+    "aria": "Seiten, Kontakte, Belege und Aktionen durchsuchen",
     "legend": "Enter zum Ausführen, Esc zum Schliessen",
     "resultCount": "Ergebnisse: {count}",
     "trigger": "Suchen",
@@ -549,7 +694,7 @@
       "actions": "Aktionen",
       "actionsHere": "Aktionen hier",
       "settings": "Einstellungen",
-      "records": "Datensätze",
+      "records": "Treffer",
       "concepts": "Begriffe"
     },
     "kind": {
@@ -558,6 +703,7 @@
     },
     "openItemsOf": "Offene Posten von {name}: {total}",
     "empty": "Nichts hier, das du öffnen oder ausführen kannst.",
+    "searchFailed": "Die Suche ist fehlgeschlagen.",
     "searchAll": "In allen Daten suchen",
     "showAll": "Alle Treffer",
     "overflow": "{count} weitere in der Suche",
@@ -573,7 +719,9 @@
     "askKind": "fragen",
     "askSection": "Frag den Agenten",
     "askNoRuntime": "Keine lokale Agent-Laufzeit konfiguriert.",
-    "askFailed": "Der Agent konnte gerade nicht antworten."
+    "askFailed": "Der Agent konnte gerade nicht antworten.",
+    "askNeedsQuestion": "Diese Frage verstehe ich nicht. Frag zum Beispiel «Umsatz letztes Jahr» oder «Offene Debitoren per heute».",
+    "askNeedsDates": "Für die MWST braucht es einen Zeitraum. Öffne dafür die MWST-Abrechnung."
   },
   "provenance": {
     "byAgent": "Erfasst durch den Agenten",
@@ -699,6 +847,8 @@
       "reverse_entry": "Buchung stornieren",
       "issue_invoice": "Rechnung ausstellen",
       "issue_credit_note": "Gutschrift ausstellen",
+      "ic_document_send": "Rechnung an Partnerfirma übergeben",
+      "ic_document_reject": "Rechnung an Partnerfirma zurückschicken",
       "send_invoice": "Rechnung senden",
       "propose_dunning_run": "Mahnlauf vorschlagen",
       "issue_dunning_run": "Mahnlauf ausstellen",
@@ -706,9 +856,16 @@
       "send_dunning_run": "Mahnlauf senden",
       "record_payment": "Zahlung erfassen",
       "allocate_payment": "Zahlung zuordnen",
+      "release_payment_allocation": "Zahlung von Rechnung lösen",
       "reverse_payment": "Zahlung stornieren",
       "vat_mark_filed": "MWST-Abrechnung als eingereicht markieren",
       "vat_due_extend": "MWST-Fristerstreckung festhalten",
+      "vat_filing_rhythm_set": "MWST-Abrechnungsperiode festlegen",
+      "vat_box_add": "Betrag in die MWST-Abrechnung eintragen",
+      "vat_box_remove": "Eingetragenen MWST-Betrag entfernen",
+      "state_reversal_method": "Tag einer Korrekturbuchung zwischen zwei MWST-Methoden festhalten",
+      "vat_mark_paid": "MWST-Periode als bezahlt markieren",
+      "vat_no_code_state": "Kosten ohne MWST festhalten",
       "checklist_item_complete": "Checklisten-Schritt abschliessen",
       "define_field": "Feld anlegen",
       "install_plugin": "Plugin installieren",
@@ -744,9 +901,12 @@
       "asset_dispose": "Anlagenabgang buchen",
       "asset_import": "Anlagen übernehmen",
       "asset_capitalise_from_bill": "Rechnungszeile als Anlage erfassen",
+      "asset_cost_center_shares_set": "Kostenstellen einer Anlage setzen",
+      "asset_plan_set": "Geplante Anschaffung erfassen, ändern oder streichen",
       "asset_extra_depreciation": "Zusatzabschreibung buchen",
       "asset_method_change": "Abschreibungsmethode ändern",
       "asset_private_share_post": "Privatanteil buchen",
+      "asset_reduce_cost": "Rückzahlung des Lieferanten buchen",
       "asset_split": "Anlage aufteilen",
       "asset_private_share_reverse": "Privatanteil stornieren",
       "asset_transaction_reverse": "Anlagenbuchung stornieren",
@@ -763,19 +923,108 @@
       "import_open_items": "Offene Posten übernehmen",
       "book_bank_line": "Bankzeile buchen",
       "ignore_bank_line": "Bankzeile ignorieren",
+      "answer_bank_line_payout": "Auszahlung einer Bankzeile beantworten",
       "set_bank_standard": "Bank-Standard setzen",
       "clear_bank_standard": "Bank-Standard entfernen",
-      "reopen_bank_line": "Bankzeile stornieren und wieder öffnen"
+      "reopen_bank_line": "Bankzeile stornieren und wieder öffnen",
+      "item_site_set": "Artikel-Lagerdaten setzen",
+      "item_copy_to_sites": "Artikel in andere Lager kopieren"
     }
   },
   "fileDrop": {
     "choose": "Datei wählen",
     "chooseMany": "Dateien wählen",
     "prompt": "Datei hierher ziehen",
-    "promptMany": "Dateien hierher ziehen"
+    "promptMany": "Dateien hierher ziehen",
+    "oneTaken": "Hier geht nur eine Datei auf einmal. Übernommen: {name}",
+    "wrongType": "Dieses Format geht hier nicht: {names}"
   },
   "dataTable": {
-    "actions": "Aktionen"
+    "edit": {
+      "unknown": "TILL hat keine Antwort bekommen und weiss nicht, ob {column} ({name}) geändert ist. Lade die Liste neu und prüfe den Wert.",
+      "storedUnread": "{column} geändert ({name}). Die Liste liess sich danach nicht neu lesen.",
+      "backUnread": "{column} zurückgenommen ({name}). Die Liste liess sich danach nicht neu lesen.",
+      "refused": "{column} nicht geändert ({name}): {why}",
+      "changedMeanwhile": "Hier steht seit eben ein anderer Wert: {value}. Nichts wurde geändert.",
+      "closedSince": "{column} ({name}) lässt sich nicht mehr zurücknehmen: Der Eintrag ist abgeschlossen oder nicht mehr in der Liste.",
+      "label": "{column} ändern, {name}: {value}",
+      "stored": "{column} geändert ({name})",
+      "none": "Ohne",
+      "needed": "Dieses Feld darf nicht leer sein.",
+      "unreadable": "«{typed}» lässt sich hier nicht lesen.",
+      "tooEarly": "Der Tag liegt zu früh.",
+      "changedSince": "{column} ({name}) wurde seither nochmals geändert. Es bleibt, wie es jetzt ist."
+    },
+    "addColumn": "Spalte einblenden",
+    "views": {
+      "label": "Ansicht",
+      "labelOf": "Ansicht: {list}",
+      "standard": "Standard",
+      "changed": "geändert",
+      "name": "Name der neuen Ansicht",
+      "keep": "Merken",
+      "empty": "Gib der Ansicht einen Namen.",
+      "taken": "Diesen Namen gibt es schon.",
+      "newName": "Neuer Name für {name}",
+      "acts": "Aktionen für {name}",
+      "rename": "Umbenennen",
+      "forAll": "Mit allen teilen",
+      "onlyMe": "Nur für mich",
+      "first": "Für alle zuerst öffnen",
+      "notFirst": "Nicht mehr zuerst öffnen",
+      "isFirst": "öffnet zuerst",
+      "shared": "geteilt",
+      "remove": "Löschen",
+      "removed": "{name} gelöscht",
+      "restore": "Zurückholen",
+      "restoreNamed": "«{name}» zurückholen",
+      "take": "In die Ansicht übernehmen",
+      "takeAll": "Für alle übernehmen",
+      "drop": "Änderung zurücknehmen",
+      "undo": "Letzte Änderung zurücknehmen",
+      "not_owner": "Diese Ansicht gehört jemand anderem. Merke dir, was du siehst, unter einem eigenen Namen.",
+      "not_found": "Diese Ansicht gibt es nicht mehr. Merke dir, was du siehst, unter einem neuen Namen.",
+      "names": "Ansichten",
+      "new": "Neue Ansicht",
+      "newDefault": "Meine Ansicht",
+      "copy": "Kopieren",
+      "more": "{n} weitere",
+      "moreNames": "{n} weitere Ansichten",
+      "ofTill": "Von TILL",
+      "ofMine": "Meine",
+      "ofCompany": "Geteilt",
+      "firstShort": "zuerst",
+      "idle": "Filter wirkt nicht",
+      "idleWhy": "Diese Ansicht filtert eine Spalte, die hier nicht zu sehen ist. Du siehst darum auch die Zeilen, die der Filter ausblenden würde."
+    },
+    "actions": "Aktionen",
+    "resize": "Spaltenbreite: {column}",
+    "resetWidths": "Spaltenbreiten zurücksetzen",
+    "resetColumns": "Spalten zurücksetzen",
+    "columns": "Spalten",
+    "columnsOf": "Spalten: {list}",
+    "noRoom": "Kein Platz",
+    "pinColumn": "Immer zeigen: {column}",
+    "pinHint": "Bleibt auch bei wenig Platz",
+    "pinLocked": "Bleibt immer",
+    "roomless": "{count} Spalten ohne Platz: {columns}",
+    "roomlessOne": "1 Spalte ohne Platz: {columns}",
+    "moveColumn": "Spalte verschieben: {column}",
+    "total": "Total",
+    "totalOf": "Total, {shown} von {total}",
+    "totalPart": "Total der ersten {loaded}, weitere fehlen",
+    "totalPartOf": "Total der ersten {loaded} von {total}",
+    "totalOfLoaded": "Total, {shown} von {loaded} geladenen",
+    "picked": "{count} ausgewählt",
+    "pickedClosed": "{count} ausgewählt in geschlossenen Gruppen",
+    "cut": "Die ersten {shown}, weitere fehlen",
+    "cutOf": "Die ersten {shown} von {total}",
+    "cutNone": "Nicht alle Zeilen konnten gelesen werden",
+    "readRest": "Rest laden",
+    "unread": "Nicht gelesen: {columns}",
+    "readAgain": "Nochmals lesen",
+    "yes": "Ja",
+    "no": "Nein"
   },
   "seat": {
     "studio": "Studio auf diesem Gerät",
@@ -830,6 +1079,7 @@
     "loading": "{name} wird geladen.",
     "alt": "Beleg {name}",
     "openTab": "Im neuen Tab öffnen",
+    "next": "Nächster Beleg",
     "download": "Herunterladen",
     "fallbackPdf": "Hier zeigt das Gerät nur die erste Seite. Öffne den Beleg im neuen Tab oder lade ihn herunter.",
     "fallbackType": "Für diesen Dateityp gibt es keine Vorschau.",
@@ -861,6 +1111,10 @@
     },
     "unshowable": "Ein Feld lässt sich nicht genau so zeigen, wie es gespeichert ist (verborgene Zeichen oder ein ungültiger Betrag). Korrigiere es im Belegeingang, dann bestätige."
   },
+  "undoToast": {
+    "undo": "Rückgängig",
+    "undone": "Zurückgenommen: {what}"
+  },
   "calm": {
     "hints": "{count} Hinweise",
     "hintsOne": "1 Hinweis",
@@ -869,8 +1123,26 @@
     "filterRemove": "Entfernen",
     "filterChange": "{facet} ändern",
     "settingResetContext": "Standard: {value}",
+    "settingReset": "Auf Standard zurück",
     "rowOpen": "Aufklappen",
     "rowClose": "Zuklappen"
+  },
+  "terms": {
+    "immediate": "sofort",
+    "dueFrom": "Fällig bei Rechnung vom {date}",
+    "typeANumber": "Eine Zahl von 0 bis 365 eingeben",
+    "aNumber": "Eine Zahl eingeben, zum Beispiel 45",
+    "one": {
+      "days": "{days} Tag",
+      "month_end_days": "{days} Tag ab Monatsende",
+      "days_month_end": "{days} Tag, dann Monatsende"
+    },
+    "monthEnd": "Monatsende",
+    "words": {
+      "days": "{days} Tage",
+      "month_end_days": "{days} Tage ab Monatsende",
+      "days_month_end": "{days} Tage, dann Monatsende"
+    }
   },
   "date": {
     "placeholder": {
@@ -879,6 +1151,8 @@
       "us": "MM/TT/JJJJ"
     },
     "unreadable": "Datum als {format}",
+    "from": "Frühestens am {date}",
+    "until": "Spätestens am {date}",
     "calendar": {
       "label": "Kalender",
       "prev": "Vorheriger Monat",
@@ -923,7 +1197,7 @@
       "copyAgent": "Satz für deinen Agenten kopieren",
       "later": "Später",
       "skip": "Diese Version überspringen",
-      "sends": "Fragt npm nach der neusten Version von TILL, einmal am Tag oder so oft, wie du es einstellst. npm sieht dabei deine IP-Adresse und dass TILL läuft, sonst nichts. Deine Buchhaltung bleibt auf deinem Gerät.",
+      "sends": "Fragt npm nach der neusten Version von TILL und nach Warnungen vor fehlerhaften Versionen, einmal am Tag oder so oft, wie du es einstellst. npm sieht dabei deine IP-Adresse und dass TILL läuft, sonst nichts. Deine Buchhaltung bleibt auf deinem Gerät.",
       "sendsName": "Was wird gesendet?",
       "checking": "Sucht nach Versionen",
       "checkingLong": "Sucht nach neuen Versionen",
@@ -959,6 +1233,87 @@
         "header": "In der Kopfzeile",
         "bottom_right": "Unten rechts",
         "bottom_center": "Unten Mitte"
+      }
+    },
+    "warning": {
+      "name": "Warnung",
+      "title": "Fehler in {version}",
+      "titleSecurity": "Sicherheitslücke in {version}",
+      "sign": "Version {version}: bekannter Fehler",
+      "signAfter": "Version {version}",
+      "row": "{title}: {words}",
+      "lead": {
+        "maybe": "vielleicht betroffen",
+        "yes": "betroffen",
+        "security": "Deine Zahlen sind richtig",
+        "installsToday": "{words}, {version} installiert sich heute um {time}",
+        "installsOn": "{words}, {version} installiert sich am {day} um {time}",
+        "installsSoon": "{words}, {version} installiert sich von selbst",
+        "installsNextStart": "{words}, {version} installiert sich beim nächsten Start",
+        "fixes": "{words}, {version} behebt es",
+        "follows": "{words}, Korrektur folgt"
+      },
+      "now": "Jetzt",
+      "update": "Aktualisieren",
+      "updateTo": "Auf {version} aktualisieren",
+      "installNow": "Jetzt installieren",
+      "installing": "{version} wird installiert",
+      "cancel": "Abbrechen",
+      "selfToday": "Installiert sich heute um {time} von selbst",
+      "selfOn": "Installiert sich am {day} um {time} von selbst",
+      "selfSoon": "Installiert sich von selbst",
+      "selfNextStart": "Installiert sich beim nächsten Start von selbst",
+      "hide": "Ausblenden, bleibt beim Zeichen im Menü",
+      "close": "Schliessen",
+      "touchSum": "{hit}, zusammen {sum}",
+      "todo": {
+        "fixes": "{version} behebt den Fehler.",
+        "closes": "{version} schliesst die Lücke.",
+        "maybeFixes": "TILL kann das nicht selbst erkennen. {version} behebt den Fehler.",
+        "wait": "Die Korrektur ist in Arbeit.",
+        "maybeWait": "TILL kann das nicht selbst erkennen. Die Korrektur ist in Arbeit."
+      },
+      "more": "Mehr dazu",
+      "forAgent": "Für deinen eigenen Agenten",
+      "prompt": "Lies in TILL die Warnung zu {version}. Prüfe, ob meine Zahlen betroffen sind, und schlag mir die nächsten Schritte vor. Ändere nichts ohne mein Ja.",
+      "copy": "Kopieren",
+      "github": "Bericht auf GitHub",
+      "fixedWith": "Behoben mit {version}",
+      "nothingToDo": "Nichts mehr zu tun",
+      "holeClosed": "Lücke geschlossen",
+      "holeClosedDone": "Lücke geschlossen, nichts mehr zu tun",
+      "noLonger": "Nicht mehr betroffen",
+      "notHere": "Hier nicht betroffen",
+      "noneKnown": "Kein bekannter Fehler in dieser Version",
+      "searchOff": "TILL sucht keine neuen Versionen. Warnungen kommen so auch keine an.",
+      "mailRow": "Bei Fehlern eine E-Mail erhalten",
+      "page": {
+        "what": "Was ist falsch",
+        "me": "Betrifft es mich",
+        "todo": "Was tun"
+      },
+      "agent": "Agent",
+      "agentAsk": "Was ist mit dem Fehler in {version}?",
+      "agentAskSecurity": "Was ist mit dem Sicherheitsproblem in {version}?",
+      "agentFixes": "{version} behebt es.",
+      "settings": {
+        "title": "Versionen",
+        "install": "Korrekturen selbst installieren",
+        "installHint": "Nur kleine Versionen, die Fehler oder Lücken beheben. TILL startet dafür einmal neu, wenn niemand arbeitet.",
+        "installValue": {
+          "quiet": "In einem ruhigen Moment",
+          "next_start": "Beim nächsten Start",
+          "off": "Nie"
+        },
+        "show": "Warnungen zeigen",
+        "showHint": "Nur bei falschen Zahlen, gefährdeten Daten oder einer Sicherheitslücke.",
+        "click": "Ein Klick auf die Warnung",
+        "clickValue": {
+          "under": "Öffnet darunter",
+          "page": "Eigene Seite",
+          "agent": "Agent"
+        },
+        "reason": "Einstellungen der Versionen"
       }
     }
   },
@@ -1049,5 +1404,360 @@
     "empty": "Keine Zeilen",
     "clearFilters": "Filter löschen",
     "hiddenSelected": "{count} ausgewählt, ausgeblendet"
+  },
+  "arrange": {
+    "undo": "Rückgängig",
+    "close": "Schliessen",
+    "undone": "Zurückgenommen",
+    "refused": "Nicht gespeichert. Es gilt wieder, was zuletzt gespeichert war.",
+    "reset": "Zurück auf den Start",
+    "box": {
+      "menu": "Grösse und Platz: {name}",
+      "menuTip": "Grösse und Platz. Alt und Pfeile verschieben, mit Umschalt die Grösse.",
+      "wider": "Breiter",
+      "narrower": "Schmaler",
+      "more": "Mehr zeigen",
+      "less": "Weniger zeigen",
+      "asStart": "Wie am Anfang",
+      "up": "Nach oben",
+      "down": "Nach unten",
+      "hide": "Ausblenden",
+      "open": "{name} öffnen",
+      "size": "{name} vergrössern oder verkleinern",
+      "sizeTip": "Ziehen oder Pfeiltasten",
+      "columns": "{count} von 12 Spalten"
+    },
+    "tabs": {
+      "menu": "Register ordnen"
+    },
+    "fields": {
+      "title": "Felder",
+      "search": "Feld suchen",
+      "first": "Auf der ersten Seite",
+      "cards": "Karten",
+      "found": "Gefunden",
+      "none": "Nichts gefunden",
+      "cut": "{shown} von {count}: weiter tippen",
+      "moved": "Gespeichert"
+    },
+    "views": {
+      "label": "Ansicht",
+      "standard": "Standard",
+      "changed": "geändert",
+      "name": "Name der neuen Ansicht",
+      "keep": "Merken",
+      "remove": "{name} entfernen",
+      "removeTip": "Die Ansicht, nicht die Daten",
+      "full": "Mehr als {count} Ansichten gehen nicht. Entferne zuerst eine."
+    }
+  },
+  "priceStairs": {
+    "losers": "Nicht gezählt",
+    "more": "{count} weitere",
+    "less": "Weniger"
+  },
+  "agentPanel": {
+    "title": "Agent",
+    "sees": "Was der Agent sieht",
+    "drop": "{what} weglassen",
+    "ask": "Frage",
+    "send": "Fragen",
+    "askAgent": "Den Agenten fragen",
+    "talk": "Antworten",
+    "asked": "Fragen",
+    "wait": "TILL sucht …",
+    "marks": "{count} markiert",
+    "q": {
+      "page": "Was zeigt diese Seite?",
+      "term": "Was heisst «{term}»?",
+      "more": "Was gibt es hier noch zu wissen?"
+    },
+    "noAgent": "Kein Agent verbunden. TILL antwortet selbst.",
+    "waits": "Wartet, bis ein Agent verbunden ist.",
+    "connect": "Agent verbinden",
+    "discard": "Verwerfen",
+    "opened": "In deiner Agenten-App geöffnet. Drück dort Enter.",
+    "openIn": "Im Agenten öffnen",
+    "copy": "Frage kopieren",
+    "copied": "Kopiert",
+    "copiedOnly": "Frage kopiert. Füg sie in deinem Agenten ein.",
+    "noCopy": "Kopieren geht hier nicht.",
+    "hand": {
+      "page": "Ich bin in TILL auf der Seite «{page}».",
+      "record": "Offen ist: {record}.",
+      "marks": "In der Tabelle: {marks}."
+    },
+    "explain": {
+      "agentRecord": "Gilt dieser Verlauf für die Revision?",
+      "agentConnect": "Wie verbinde ich meinen Agenten?",
+      "agentConfig": "Wohin kommt die Client-Konfiguration?",
+      "looseMoney": "Was sind Zahlungen ohne Rechnung?",
+      "noticeChannels": "Wo stelle ich ein, was mich erreicht?",
+      "noticeCloud": "Wann kommen E-Mail und Push an?",
+      "bankAuto": "Wann ruft TILL die Bank ab?",
+      "bankByHand": "Geht es auch ohne Bankkanal?",
+      "bankConsent": "Wo stimme ich bLink zu?",
+      "settlementFeed": "Was ist ein Abrechnungs-Feed?",
+      "draftSend": "Sendet TILL diesen Entwurf?",
+      "mailApps": "Welche Mail-Apps kann ich verbinden?",
+      "mailPassword": "Braucht TILL mein Mail-Passwort?",
+      "textVariables": "Wie setze ich eine Variable ein?",
+      "textPreview": "Was zeigt die Vorschau?",
+      "writingStyle": "Speichert TILL meine Nachrichten?",
+      "writingModel": "Wie oft lädt TILL ein Modell herunter?",
+      "templateLogo": "Welches Logo kann ich nehmen?",
+      "templateColumns": "Welche Spalten kann ich ausblenden?",
+      "dunningPurpose": "Was mache ich im Mahnwesen?",
+      "dunningLevels": "Sind drei Mahnstufen Pflicht?",
+      "dunningInterval": "Was bewirkt der Mindestabstand?",
+      "dunningDeadline": "Welche Zahlungsfrist nennt die Mahnung?",
+      "terms": "Woher kommt die Zahlungsfrist?",
+      "payReference": "Woher kommt die Zahlungsreferenz?",
+      "qrPart": "Wann gibt es den QR-Zahlteil?",
+      "reference": "Was ist das für eine Referenz?",
+      "openMeans": "Was zählt zu «Offen»?",
+      "expectedMeans": "Was heisst «nicht absehbar»?",
+      "vatRate": "Warum 8.1 % MWST?",
+      "lateInterest": "Warum 5 % Verzugszins?",
+      "ageing": "Ändert die Aufteilung nach Alter etwas an den Beträgen?",
+      "recurring": "Wie entstehen wiederkehrende Rechnungen?",
+      "paymentMatch": "Wie finde ich die Posten zu einer Zahlung?",
+      "paymentReference": "Was trage ich als Referenz ein?",
+      "bankBalance": "Von wann ist der Stand «Auf der Bank»?",
+      "receiptDate": "Kann ich das Eingangsdatum später ändern?",
+      "newLot": "Woher nehme ich die Chargennummer?",
+      "returnedSerial": "Warum fehlt eine Seriennummer in der Auswahl?",
+      "newSerial": "Wie viele Stück trägt eine Seriennummer?",
+      "supplierMinimum": "Was bewirkt der Mindestbestellwert?",
+      "importVat": "Gehört die Einfuhrsteuer in den Bestand?",
+      "varianceAccount": "Wofür ist das Abweichungskonto?",
+      "netRealisable": "Wann zählt der Netto-Veräusserungswert?",
+      "methodReason": "Wann braucht es eine Begründung?",
+      "movementSign": "Wann gebe ich ein Minus ein?",
+      "manySerials": "Wie erfasse ich mehrere Seriennummern?",
+      "reasonCode": "Wo stelle ich die Notizpflicht ein?",
+      "qrText": "Wie übernehme ich den QR-Code einer Rechnung?",
+      "projectRate": "Brauche ich einen eigenen Kurs?",
+      "triggerValue": "Wie setze ich einen Wert aus dem Auslöser ein?",
+      "depreciationPreview": "Bucht TILL hier Abschreibungen?",
+      "depreciationMethods": "Wie blende ich eine Methode aus?",
+      "assetReports": "Welche Anlageberichte gibt es?",
+      "wagePayment": "Zahlt TILL die Löhne selbst aus?",
+      "wageFile": "Wie sieht eine Lohndatei aus?",
+      "trialTotals": "Warum müssen die Summen 0.00 ergeben?",
+      "balanceOrder": "Wie ist die Bilanz gegliedert?",
+      "incomeOrder": "Wie lese ich die Erfolgsrechnung?",
+      "outsideChart": "Warum haben manche Konten keine Klasse?",
+      "vatMethodChange": "Wann kann ich die Methode wechseln?",
+      "vatEffective": "Was heisst «effektiv» abrechnen?",
+      "vatNetRate": "Was heisst mit Saldosteuersatz abrechnen?",
+      "vatTimingChange": "Wann kann ich die Abrechnungsart wechseln?",
+      "vatAgreed": "Wann ist die MWST bei Soll fällig?",
+      "vatReceived": "Wann ist die MWST bei Ist fällig?",
+      "vatRhythm": "Wie oft rechne ich die MWST ab?",
+      "legalForm": "Woher kommt die Rechtsform?",
+      "newCompany": "Was passiert mit meinen anderen Arbeitsbereichen?",
+      "companyIban": "QR-IBAN oder gewöhnliche IBAN?",
+      "ebillSignUp": "Wie melde ich mich für eBill an?",
+      "backNumbers": "Welche Nummern gelten nach dem Zurückspielen?",
+      "shopNumbers": "Was geschieht, wenn ein Verkauf eine Rechnungsnummer trägt?",
+      "leaveHosting": "Kann ich meine Bücher mitnehmen?",
+      "managedOffer": "Verbindet sich diese Installation mit der Cloud?",
+      "managedWhen": "Wann gibt es die verwaltete Instanz?",
+      "hostingLocal": "Was heisst «Lokal»?",
+      "hostingSelf": "Was brauche ich, um TILL selbst zu hosten?",
+      "hostingManaged": "Was heisst «Verwaltet»?",
+      "epoch": "Was ist die Epoche?",
+      "oneLedger": "Können mehrere Personen am selben Buch arbeiten?",
+      "otherMachine": "Prüft TILL die Schritte auf der anderen Maschine?",
+      "diagnostics": "Was zeichnet die Diagnose auf?",
+      "diagnosticsCap": "Wie viele Fehler bewahrt TILL auf?",
+      "sentReports": "Weiss TILL, ob mein Bericht gesendet ist?",
+      "ownSetting": "Wo ändere ich eine angepasste Einstellung?",
+      "filterSigns": "Welche Zeichen kann ich im Filter brauchen?",
+      "openItemsDifference": "Was bedeutet die Abweichung zum Hauptbuch?",
+      "billsDifference": "Was bedeutet die Abweichung zu Konto 2000?",
+      "vatStep": "Was heisst dieser Schritt der Abrechnung?",
+      "vatRunning": "Wann kann ich die Periode als eingereicht markieren?",
+      "vatRecon": "Was bedeutet die Abstimmung der MWST-Konten?",
+      "vatFiled": "Was heisst es, dass die Periode gesperrt ist?",
+      "reportTies": "Geht die Rechnung auf?",
+      "closingEntry": "Ist die Abschlussbuchung dabei?",
+      "ledgerSide": "Wie lese ich den Saldo im Kontoblatt?",
+      "ledgerPriorYears": "Fehlt etwas aus früheren Jahren?",
+      "expenseRing": "Wie sind die grössten Aufwände gerechnet?",
+      "moreTiles": "Warum sehe ich nicht alle Kacheln?",
+      "scheduler": "Laufen wiederkehrende Aufgaben von selbst?",
+      "syncDial": "Was heisst «Ledger-Stream publizieren»?",
+      "offlineProof": "Was deckt der Offline-Nachweis ab?",
+      "agentSeat": "Was darf ein eingeladener Agent?",
+      "goodsWithoutCost": "Fehlen Waren in den Kosten?",
+      "costUnattributed": "Warum stehen manche Kosten auf null?",
+      "costRateMissing": "Mit welchem Satz rechnet TILL die Stunden?",
+      "feedPath": "Was trage ich als Pfad ein?",
+      "tradeIn": "Wie bucht TILL eine Anlage in Zahlung?",
+      "assetInputTax": "Was macht der Vorsteuer-Code bei einer Anlage?",
+      "overReceipt": "Was geschieht mit einer Mehrlieferung?",
+      "runBeforeSkonto": "Steht das Total vor oder nach Skonto?",
+      "turnoverDays": "Warum zählt ein Tag nur aus einer Quelle?",
+      "turnoverPair": "Warum fragt TILL nach der Art der Verkäufe?",
+      "turnoverInvoice": "Entsteht neuer Umsatz, wenn der Verkauf eine Rechnung zahlt?",
+      "turnoverWaits": "Warum warten diese Zahlungen?"
+    },
+    "say": {
+      "terms": "Vom Kunden. Ohne eigene Frist gilt die Standardfrist der Firma.",
+      "open": "Der Rechnungsbetrag ohne gebuchte Zahlungen. Ein Guthaben zählt erst, wenn es zugewiesen ist.",
+      "expected": "TILL kennt noch keine Zahlung dieses Kunden, an der es seine übliche Zeit ablesen kann. Oder die Rechnung ist länger offen als jede bisherige Zahlung.",
+      "vatRate": "Normalsatz seit 01.01.2024 (MWSTG Art. 25).",
+      "lateInterest": "Von Gesetzes wegen 5 % pro Jahr (OR Art. 104), laut Vertrag auch mehr.",
+      "invoicePage": "Eine gestellte Rechnung mit Positionen, Zahlungen und Mahnungen. Gestelltes wird nie überschrieben.",
+      "documentPage": "Ein Beleg mit Kunde, Positionen und Total. Einen Entwurf kannst du ändern, Gestelltes wird nie überschrieben.",
+      "filterSigns": "Der Trichter in einem Spaltenkopf öffnet ein Feld. Darin gelten diese Zeichen. Beträge vergleicht TILL dort nach der Grösse, ohne Vorzeichen.",
+      "filterSignsSigned": "Der Trichter in einem Spaltenkopf öffnet ein Feld. Darin gelten diese Zeichen. Beträge vergleicht TILL dort mit ihrem Vorzeichen.",
+      "filterSignsList": "!x: ohne x\n>  <  >=  <=: grösser, kleiner\na..b: von bis\n*: beliebige Zeichen\na, b: eines davon\n=  !=: leer, nicht leer\n+  -: Eingang, Ausgang\nUSD: Währung\n31.12.2026: Tag\n12.2026: Monat",
+      "openItemsDifference": "Die Liste zählt die offenen Rechnungen und Guthaben, das Konto 1100 die Buchungen. Beide sollten gleich sein."
+    }
+  },
+  "agentRights": {
+    "title": "Rechte des Agenten",
+    "right": "Recht",
+    "may": "Was es darf",
+    "on": "Ein",
+    "off": "Aus",
+    "never": "kommt nie mit",
+    "oneByOne": "nur einzeln",
+    "busy": "Wird eingeschaltet",
+    "add": "Recht hinzufügen",
+    "notInBackup": "nicht in der Sicherung",
+    "inBackup": "in der Sicherung: {value}",
+    "allow": "{name} wieder erlauben",
+    "allowKind": "{name}, alle {count}",
+    "change": "{name}, {value}, ändern",
+    "upTo": "Bucht selbst bis",
+    "amount": "Betrag",
+    "restoreRule": "Rechte des Agenten nach dem Zurückspielen",
+    "inCurrency": "{what}, in {currency}",
+    "onOf": "{on} von {all} ein",
+    "someOff": "{off} von {all} aus",
+    "allowAll": "Alle erlauben",
+    "allowMany": "{count} erlauben",
+    "leaveOne": "Aus lassen",
+    "leaveRest": "Rest aus lassen",
+    "leaveAll": "Alle aus lassen",
+    "see": "Rechte ansehen",
+    "since": "seit dem Zurückspielen",
+    "allAllowed": "Rechte des Agenten: alle erlaubt",
+    "offCount": {
+      "one": "1 Recht des Agenten ist aus",
+      "other": "{count} Rechte des Agenten sind aus"
+    },
+    "allowed": {
+      "one": "1 Recht erlaubt",
+      "other": "{count} Rechte erlaubt"
+    },
+    "stays": {
+      "one": "1 Recht bleibt aus",
+      "other": "{count} Rechte bleiben aus"
+    },
+    "allowedRest": {
+      "one": "{allowed}, 1 bleibt aus",
+      "other": "{allowed}, {count} bleiben aus"
+    },
+    "hidden": {
+      "one": "1 weiteres siehst du nicht",
+      "other": "{count} weitere siehst du nicht"
+    },
+    "sees": {
+      "one": {
+        "it": "{names} sieht es",
+        "them": "{names} sieht sie"
+      },
+      "other": {
+        "it": "{names} sehen es",
+        "them": "{names} sehen sie"
+      }
+    },
+    "lock": "Dafür brauchst du das Recht «{right}».",
+    "holds": {
+      "one": "{names} hat es.",
+      "other": "{names} haben es."
+    },
+    "moreOffers": {
+      "one": "1 weiteres auf seiner Seite",
+      "other": "{count} weitere auf ihren Seiten"
+    },
+    "failed": "Die Rechte konnten nicht geladen werden.",
+    "again": "Nochmals",
+    "copy": "Meldung kopieren",
+    "kind": {
+      "autobook": {
+        "one": "Buchungsregel",
+        "other": "Buchungsregeln"
+      },
+      "schedule": {
+        "one": "Dauerbuchung",
+        "other": "Dauerbuchungen"
+      },
+      "series": {
+        "one": "Serie",
+        "other": "Serien"
+      },
+      "dial": {
+        "one": "Handelt ohne Rückfrage",
+        "other": "Ohne Rückfrage"
+      },
+      "setting": {
+        "one": "Einstellung",
+        "other": "Einstellungen"
+      },
+      "automation": {
+        "one": "Automatisierung",
+        "other": "Automatisierungen"
+      },
+      "grounding": {
+        "one": "Kontakt",
+        "other": "Kontakte"
+      }
+    },
+    "value": {
+      "autobook": "Bucht selbst bis {amount}",
+      "schedule": {
+        "month": "Bucht selbst, monatlich",
+        "quarter": "Bucht selbst, vierteljährlich",
+        "year": "Bucht selbst, jährlich"
+      },
+      "from": "{what} ab {day}",
+      "series": "Stellt Rechnungen selbst aus",
+      "dial": "Automatisch",
+      "automation": "Läuft selbst",
+      "grounding": "Liest Buchungen für Entwürfe"
+    },
+    "way": {
+      "autobook": "Zur Regel",
+      "schedule": "Zur Vorlage",
+      "series": "Zur Serie",
+      "automation": "Zur Automatisierung",
+      "grounding": "Zum Kontakt",
+      "setting": "Zur Einstellung"
+    },
+    "refused": {
+      "autobook_not_eligible": "Die Regel wurde geändert.",
+      "rule_not_found": "Die Regel wurde geändert.",
+      "autobook_off": "Regeln buchen in dieser Firma nicht selbst.",
+      "autobook_not_earned": "Die Regel muss sich das Recht neu verdienen.",
+      "autobook_already_granted": "Die Regel bucht schon selbst.",
+      "autobook_ceiling_above_earned": "Der Betrag ist höher, als die Regel verdient hat.",
+      "restored_power_not_open": "Jemand hat darüber schon entschieden.",
+      "restored_power_on": "Der Agent hat dieses Recht schon.",
+      "restored_power_changed": "Das wurde inzwischen geändert.",
+      "restored_power_unknown": "Dieses Recht gehört nicht zu dieser Liste.",
+      "action_not_automatable": "Diese Aktion läuft nur mit einer Person.",
+      "agent_power_choices_invalid": "Der Wert passt nicht mehr.",
+      "autobook_no_human_use": "Die Regel muss sich das Recht neu verdienen.",
+      "invalid_condition": "Die Regel fragt etwas ab, das es bei diesem Auslöser nicht gibt.",
+      "action_input_missing": "Der Aktion der Regel fehlen Eingaben.",
+      "same_rule_exists": "Diese Regel gibt es schon."
+    },
+    "allButOne": "{allowed}, «{name}» nur einzeln"
   }
 }

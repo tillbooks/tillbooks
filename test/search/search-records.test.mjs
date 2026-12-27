@@ -72,6 +72,11 @@ function recordWorld() {
   );
   assert.equal(drafted.drafted, true, 'the agent seat drafts');
   ids.vorschlag = drafted.actionId;
+  const studio = (name, input) => must(getAction(name).run({ store: t.store, clock: t.clock, ids: t.ids, actor: 'studio' }, { workspaceId: t.workspaceId, ...input }), name);
+  const contactId = studio('create_contact', { partyRole: 'customer', name: 'Quellhof Muster', idempotencyKey: 'sr-c' }).contact.id;
+  ids.employee = studio('hr_employee_upsert', { employee: { firstName: 'Rahel', lastName: 'Beispielmann', startsOn: '2026-01-01', employmentPct: 100 }, idempotencyKey: 'sr-emp' }).employee.id;
+  ids.retainer = studio('retainer_create', { contactId, period: 'quarterly', feeRappen: 300000, includedHours: 0, taxCode: 'UST81', startsOn: '2026-10-01', idempotencyKey: 'sr-ret' }).retainer.id;
+  ids.recurring_schedule = studio('create_recurring_schedule', { contactId, name: 'Hallenmiete', lines: [{ description: 'Miete', unitPriceMinor: 80000, taxCode: 'UST81' }], interval: 'monthly', anchorDate: '2026-08-01', idempotencyKey: 'sr-rec' }).schedule.id;
   return { t, ids };
 }
 
@@ -86,6 +91,9 @@ const PROBES = {
   bank_rule: 'znüni morgenrot',
   settlement_event: 'zf_tr_0002',
   vorschlag: 'serverkosten',
+  employee: 'beispielmann',
+  retainer: 'quellhof',
+  recurring_schedule: 'hallenmiete',
 };
 
 test('W2: the probe map is total over the record kinds, and every record kind has a reader', () => {

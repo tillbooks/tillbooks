@@ -27,7 +27,7 @@
  * overlays are the shared `DetailDrawer` (focus trap, Escape, independent body scroll). The
  * per-surface CSS that duplicated all of that is gone; what remains in GoodsReceipt.css is genuinely
  * surface-specific (the master-detail layout, the status/inspection badges, the selection and
- * over-delivery row cues, the mono movement cell, the over-receipt/issue markers, the audit trail,
+ * over-delivery row cues, the movement cell, the over-receipt/issue markers, the audit trail,
  * the hold panel and the drawer form fields). There is no FilterBar: this surface has no search or
  * filter row, and the B2 rule is not to invent one. The C3 Provenance line (added P1.8) is preserved.
  *
@@ -45,14 +45,19 @@
  * the engine is the real gate. Write controls disable behind `manage_master_data`; a click that
  * slips through still surfaces the engine's own `permission_denied`.
  */
+import { allLots } from '../../lib/lotPages';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
+import { choiceFrom, withHeldChoice, type HeldChoice } from '../../lib/heldChoice';
+import { useKept, useKeptDay, useKeptForm } from '../../lib/useKeptForm';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { formatMoney, useT } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
@@ -64,6 +69,7 @@ import { Select } from '../../components/Select';
 import { Provenance } from '../../components/Provenance';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, useSkeletonHold, refusalText } from '../../components/states';
 import { Status, type StatusKind } from '../../components/Status';
+import { usePhone } from '../Journal/usePhone';
 import { formatCalendar } from '../../lib/format';
 import { useSeatLabel } from '../Time/seatLabels';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
@@ -76,6 +82,7 @@ import { EvvSlot } from './EvvSlot';
 import { usePref } from '../../lib/prefs';
 import { PageViewMenu } from '../../components/PageViewMenu';
 import { chosenList, ListColumnChips } from '../../components/PrefChips';
+import { PageExplain } from '../../components/PageExplain';
 import { GR_LIST_COLUMNS, GR_LIST_COLUMNS_DEFAULT } from '../../../../src/core/customization/prefDefs/purchasing.js';
 import './GoodsReceipt.css';
 import { bookToday } from '../../lib/bookDay';
@@ -112,6 +119,8 @@ const I02_ERROR_CODES = new Set([
   'period_locked',
   'insufficient_stock',
   'invalid_transition',
+  'order_on_hold',
+  'line_place_differs',
   'invalid_qty',
   'lot_required',
   'serial_required',
@@ -162,12 +171,15 @@ interface ReceiptLine {
   description: string | null;
   qty: number;
   unitCostRappen: number;
+  /** The unit cost with the decimals it is counted in, where quantity times whole Rappen misses the line's value. */
+  unitCostExact: string | null;
   inspectionStatus: string;
   movementId: string | null;
   reversalMovementId: string | null;
   rejectReason: string | null;
   overReceiptQty: number;
   locationId: string | null;
+  locationName: string | null;
 }
 
 interface ReceiptEvent {
@@ -228,6 +240,9 @@ interface OpenPoLine {
   itemId: string | null;
   description: string | null;
   openQty: number;
+  /** D354 buy-places: the place the order line goes to, when it names one. */
+  locationId: string | null;
+  locationName: string | null;
 }
 
 /** A J01 lot or serial the selected order line's item actually has. */
@@ -271,6 +286,13 @@ function parseReceipts(body: unknown): ReceiptRow[] {
 
 const textOrNull = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null);
 
+/** 4 pieces worth 2'000.01 cost 500.0025 each: said in full, so the sum below can be checked. Null: whole Rappen say it. */
+export function exactUnitCost(qty: number, unitCostRappen: number, valueRappen: number | null): string | null {
+  if (valueRappen === null || qty <= 0 || qty * unitCostRappen === valueRappen) return null;
+  const [whole, decimals] = (valueRappen / qty / 100).toFixed(4).split('.') as [string, string];
+  return `${formatMoney(Number(whole) * 100, 'CHF').slice(0, -2)}${decimals}`;
+}
+
 function parseDetail(body: unknown): ReceiptDetail | null {
   const gr = (body as { goodsReceipt?: Record<string, unknown> })?.goodsReceipt;
   if (gr === undefined || gr === null) return null;
@@ -289,15 +311,17 @@ function parseDetail(body: unknown): ReceiptDetail | null {
     lines: asArray<Record<string, unknown>>(gr.lines).map((l) => ({
       id: str(l.id),
       poLineId: str(l.poLineId),
-      description: typeof l.description === 'string' ? l.description : null,
+      description: typeof l.description === 'string' && l.description !== '' ? l.description : typeof l.itemName === 'string' ? l.itemName : null,
       qty: num(l.qty),
       unitCostRappen: num(l.unitCostRappen),
+      unitCostExact: exactUnitCost(num(l.qty), num(l.unitCostRappen), typeof l.valueRappen === 'number' ? l.valueRappen : null),
       inspectionStatus: str(l.inspectionStatus),
       movementId: typeof l.movementId === 'string' ? l.movementId : null,
       reversalMovementId: typeof l.reversalMovementId === 'string' ? l.reversalMovementId : null,
       rejectReason: typeof l.rejectReason === 'string' ? l.rejectReason : null,
       overReceiptQty: num(l.overReceiptQty),
       locationId: typeof l.locationId === 'string' ? l.locationId : null,
+      locationName: typeof l.locationName === 'string' ? l.locationName : null,
     })),
     events: asArray<Record<string, unknown>>(gr.events).map((e) => ({
       id: str(e.id),
@@ -311,16 +335,18 @@ function parseDetail(body: unknown): ReceiptDetail | null {
 
 /** `embedded`: a tab of the Einkauf page, which carries the title, the help and the gear (UI pass 25.11.2026). */
 export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) {
+  const phone = usePhone();
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
   const canWrite = can(CAP.manageMasterData);
+  const canCancel = canWrite && can(CAP.cancelBookings);
   // D236 ek-list-columns (`goods_receipts.columns`): the person's optional columns, in their order.
   const [columnsPref] = usePref<string[]>('goods_receipts.columns');
 
   const [receipts, setReceipts] = useState<ReceiptRow[]>([]);
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const focusParam = params.get('focus');
   // D152 rule 5: nothing is selected on load. Only a deep link selects before the person acts, and a
   // link that arrives while the surface is mounted (a search hit, the /w/:ws/ handover) opens too.
@@ -361,19 +387,35 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
   const [overOnly, setOverOnly] = useState<string | null>(null);
 
   const [createDrawer, setCreateDrawer] = useState(false);
-  const [newPoId, setNewPoId] = useState('');
-  const [newDate, setNewDate] = useState(today);
-  const [newNote, setNewNote] = useState('');
+  const [linkedPo, setLinkedPo] = useState('');
+  // A link to an order has an entry of its own, and that entry stays with the order: another one is received through «Neu».
+  const kept = useKeptForm(workspaceId, linkedPo === '' ? 'goodsReceipt.new' : `goodsReceipt.new?po=${linkedPo}`, { onAct: () => setWriteError(null) });
+  // null: not chosen yet, so the linked or first order and that order's location stand.
+  const [pickedPo, setPickedPo] = useKept<HeldChoice | null>(kept, 'po', null);
+  const [pickedLocation, setPickedLocation] = useKept<HeldChoice | null>(kept, 'location', null);
+  const [newDate, setNewDate, seedDate] = useKeptDay(kept, 'receivedAt', today);
+  const [newNote, setNewNote] = useKept(kept, 'note', '');
   // D236: the delivery facts and the default location of a new receipt (ek-gr-dn-ref, ek-gr-carrier, ek-gr-location).
-  const [newDn, setNewDn] = useState('');
-  const [newCarrier, setNewCarrier] = useState('');
-  const [newTracking, setNewTracking] = useState('');
-  const [newLocationId, setNewLocationId] = useState('');
+  const [newDn, setNewDn] = useKept(kept, 'deliveryNote', '');
+  const [newCarrier, setNewCarrier] = useKept(kept, 'carrier', '');
+  const [newTracking, setNewTracking] = useKept(kept, 'tracking', '');
   const [locations, setLocations] = useState<LocationOption[]>([]);
   const [carrierFields, setCarrierFields] = useState(false);
   // D236 (ek-gr-multi-po, off by default): further orders of the same supplier on one receipt.
   const [multiPo, setMultiPo] = useState(false);
-  const [newExtraPoIds, setNewExtraPoIds] = useState<Set<string>>(new Set());
+  // Held as a list: a Set cannot be stored.
+  const [extraPos, setExtraPos] = useKept<HeldChoice[]>(kept, 'extraPos', []);
+  const newPo = useMemo((): HeldChoice => {
+    const linked = linkedPo === '' ? undefined : pos.find((p) => p.id === linkedPo);
+    const stands = linked ?? (pickedPo === null ? pos[0] : undefined);
+    return stands === undefined ? (pickedPo ?? { id: '', label: '' }) : { id: stands.id, label: stands.number };
+  }, [linkedPo, pickedPo, pos]);
+  const newPoId = newPo.id;
+  const orderLocation = pos.find((p) => p.id === newPoId)?.locationId ?? null;
+  // D236 (ek-po-location): the order's receiving location, while that still takes goods in.
+  const newLocationId = pickedLocation?.id ?? (orderLocation !== null && locations.some((l) => l.id === orderLocation) ? orderLocation : '');
+  /** Something typed belongs to the order on screen: a newer order must not take it over. */
+  const pinOrder = (): void => setPickedPo(newPo);
   // D236 (ek-list-views): the G00 saved views over this list.
   const [views, setViews] = useState<SavedViewDto[]>([]);
   const [savedViewId, setSavedViewId] = useState<string | null>(null);
@@ -423,13 +465,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
       setOpenLines([]);
       setWriteError(null);
       setCreateDrawer(false);
-      setNewPoId('');
-      setNewNote('');
-      setNewDn('');
-      setNewCarrier('');
-      setNewTracking('');
-      setNewLocationId('');
-      setNewExtraPoIds(new Set());
+      setLinkedPo('');
       setSavedViewId(null);
       setEditLineId(null);
       setHeldPick(new Set());
@@ -492,7 +528,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
         ? []
         : asArray<Record<string, unknown>>((locRes.body as { locations?: unknown }).locations)
             .filter((l) => typeof l.id === 'string')
-            .map((l) => ({ id: str(l.id), name: str(l.name) || str(l.id) })),
+            .map((l) => ({ id: str(l.id), name: str(l.name) || t('states.nameMissing') })),
     );
     setCarrierFields(!isErr(carrierRes.body) && (carrierRes.body as { setting?: { value?: unknown } }).setting?.value === true);
     setMultiPo(!isErr(multiRes.body) && (multiRes.body as { setting?: { value?: unknown } }).setting?.value === true);
@@ -511,6 +547,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
       isErr(poRes.body)
         ? []
         : asArray<Record<string, unknown>>((poRes.body as { pos?: unknown }).pos)
+            .filter((p) => p.kind !== 'blanket')
             .map((p) => ({
               id: str(p.id),
               number: str(p.number),
@@ -518,14 +555,14 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
               supplierContactId: str(p.supplierContactId),
               locationId: typeof p.locationId === 'string' && p.locationId.length > 0 ? p.locationId : null,
             }))
-            // Only an order that can still receive: `sent`, or `received` with quantity reopened by
+            // Only an order that can still receive (never a framework agreement, only its call-offs): `sent`, or `received` with quantity reopened by
             // a reversal (D02 has no received -> sent edge, so the status alone does not say).
             .filter((p) => p.status === 'sent' || p.status === 'received'),
     );
     // A receipt that left the list closes; nothing is put in its place (D152 rule 5).
     setSelectedId((prev) => (prev !== null && rows.some((r) => r.id === prev) ? prev : null));
     setLoading(false);
-  }, [client, workspaceId, savedViewId]);
+  }, [client, workspaceId, savedViewId, t]);
 
   // Every detail read is numbered; only the LATEST may answer into the pane. A read that a close or a
   // newer selection overtook is dropped, so the pane never shows one row under another row's pill.
@@ -561,8 +598,10 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
                   .map((l) => ({
                     id: str(l.id),
                     itemId: typeof l.itemId === 'string' ? l.itemId : null,
-                    description: typeof l.description === 'string' ? l.description : null,
+                    description: typeof l.description === 'string' && l.description !== '' ? l.description : typeof l.itemName === 'string' ? l.itemName : null,
                     openQty: num(l.openQty),
+                    locationId: textOrNull(l.locationId),
+                    locationName: textOrNull(l.locationName),
                   }))
                   .filter((l) => l.openQty > 0),
           ),
@@ -673,7 +712,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
         return;
       }
       const [lotRes, serialRes] = await Promise.all([
-        client.call('lot_list', { workspaceId, itemId }),
+        allLots(client, { workspaceId, itemId }),
         client.call('serial_list', { workspaceId, itemId }),
       ]);
       if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
@@ -696,6 +735,9 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
     [client, workspaceId, openLines],
   );
 
+  /** The place the order line names, or null. */
+  const placeOfLine = (poLineId: string): string | null => openLines.find((l) => l.id === poLineId)?.locationId ?? null;
+
   const submitCreate = useCallback(async () => {
     if (newPoId === '') {
       setWriteError({ error: 'invalid_input' } as Err);
@@ -703,7 +745,9 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
     }
     if (workspaceId === null) return;
     setWriteError(null);
+    setPickedPo(newPo);
     const response = await client.call('goods_receipt_create', {
+      idempotencyKey: kept.key(),
       workspaceId,
       poId: newPoId,
       receivedAt: newDate,
@@ -713,8 +757,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
       ...(newCarrier.trim() === '' ? {} : { carrier: newCarrier.trim() }),
       ...(newTracking.trim() === '' ? {} : { tracking: newTracking.trim() }),
       ...(newLocationId === '' ? {} : { defaultLocationId: newLocationId }),
-      ...(multiPo && newExtraPoIds.size > 0 ? { poIds: [...newExtraPoIds] } : {}),
-      idempotencyKey: newKey(),
+      ...(extraPos.length > 0 ? { poIds: extraPos.map((p) => p.id) } : {}),
     });
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     if (isErr(response.body)) {
@@ -723,15 +766,11 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
     }
     const created = parseDetail(response.body);
     setCreateDrawer(false);
-    setNewNote('');
-    setNewDn('');
-    setNewCarrier('');
-    setNewTracking('');
-    setNewExtraPoIds(new Set());
+    setLinkedPo('');
     await loadList();
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     if (created !== null) choose(created.id);
-  }, [client, workspaceId, newPoId, newDate, newNote, newDn, newCarrier, newTracking, newLocationId, multiPo, newExtraPoIds, loadList, choose]);
+  }, [client, workspaceId, newPo, newPoId, newDate, newNote, newDn, newCarrier, newTracking, newLocationId, extraPos, loadList, choose, kept, setPickedPo]);
 
   const lineItemId = useMemo(
     () => openLines.find((l) => l.id === linePoLineId)?.itemId ?? null,
@@ -859,7 +898,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
 
   const heldLines = useMemo(() => (detail?.lines ?? []).filter((l) => l.inspectionStatus === 'pending'), [detail]);
   const pickedHeld = useMemo(() => heldLines.filter((l) => heldPick.has(l.id)).map((l) => l.id), [heldLines, heldPick]);
-  const locationName = useCallback((id: string | null): string => (id === null ? '' : (locations.find((l) => l.id === id)?.name ?? id)), [locations]);
+  const locationName = useCallback((id: string | null): string => (id === null ? '' : (locations.find((l) => l.id === id)?.name ?? t('states.nameMissing'))), [locations, t]);
 
   /** D236 (ek-gr-edit): open the line drawer on an existing draft line, prefilled. */
   const editLine = useCallback(
@@ -908,10 +947,8 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
   useEffect(() => {
     if (receiveFor === null || !canWrite || !pos.some((p) => p.id === receiveFor)) return;
     setWriteError(null);
-    setNewPoId(receiveFor);
-    const ordered = pos.find((p) => p.id === receiveFor)?.locationId ?? null;
-    setNewLocationId(ordered !== null && locations.some((l) => l.id === ordered) ? ordered : '');
-    setNewDate(today());
+    setLinkedPo(receiveFor);
+    seedDate(today());
     setCreateDrawer(true);
     const next = new URLSearchParams(params);
     next.delete('receiveFor');
@@ -957,6 +994,20 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
       if (c === 'lines') return [t('goodsReceipt.list.lineCount', { n: String(r.lineCount) })];
       return [];
     });
+  const badgesOf = (r: ReceiptRow) => (
+    <span className="gr-list-badges">
+      <Status kind={STATUS_KIND[r.status] ?? 'neutral'} label={t(`goodsReceipt.status.${r.status}`)} />
+      {/* The exception is visible where a buyer scans, not buried in the detail. Glyph AND label,
+          never colour alone (design-canon, WCAG 2.2 AA). */}
+      {r.overReceiptQty > 0 && (
+        <Status kind="warn" label={`${t('goodsReceipt.overReceipt.badge')} +${r.overReceiptQty}`} />
+      )}
+      {/* D236 (ek-gr-billed): how much of a posted receipt the supplier bills consumed. */}
+      {r.status === 'posted' && BILLING_KIND[r.billingStatus] !== undefined && (
+        <Status kind={BILLING_KIND[r.billingStatus] ?? 'neutral'} label={t(`goodsReceipt.billing.${r.billingStatus}`)} />
+      )}
+    </span>
+  );
   const receiptColumns: DataTableColumn<ReceiptRow>[] = [
     {
       key: 'receipt',
@@ -968,12 +1019,19 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
           <span className="gr-list-cell">
             <span className="gr-list-number">{r.number}</span>
             {meta.length > 0 && <span className="gr-muted">{meta.join(' · ')}</span>}
+            {/* A phone reads a receipt in one cell: what it is worth and where it stands below its number. */}
+            {phone && (
+              <span className="gr-list-line">
+                {grCols.includes('value') && <span className="t-money">{formatMoney(r.valueRappen, 'CHF')}</span>}
+                {badgesOf(r)}
+              </span>
+            )}
           </span>
         );
       },
     },
     // D236 (ek-gr-total): the value of what the receipt recognised, held and rejected lines left out.
-    ...(grCols.includes('value')
+    ...(grCols.includes('value') && !phone
       ? [
           {
             key: 'value',
@@ -984,37 +1042,28 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
           },
         ]
       : []),
-    {
-      key: 'status',
-      header: t('goodsReceipt.col.status'),
-      headerHidden: true,
-      align: 'end',
-      render: (r) => (
-        <span className="gr-list-badges">
-          <Status kind={STATUS_KIND[r.status] ?? 'neutral'} label={t(`goodsReceipt.status.${r.status}`)} />
-          {/* The exception is visible where a buyer scans, not buried in the detail. Glyph AND label,
-              never colour alone (design-canon, WCAG 2.2 AA). */}
-          {r.overReceiptQty > 0 && (
-            <Status kind="warn" label={`${t('goodsReceipt.overReceipt.badge')} +${r.overReceiptQty}`} />
-          )}
-          {/* D236 (ek-gr-billed): how much of a posted receipt the supplier bills consumed. */}
-          {r.status === 'posted' && BILLING_KIND[r.billingStatus] !== undefined && (
-            <Status kind={BILLING_KIND[r.billingStatus] ?? 'neutral'} label={t(`goodsReceipt.billing.${r.billingStatus}`)} />
-          )}
-        </span>
-      ),
-    },
+    ...(phone
+      ? []
+      : [
+          {
+            key: 'status',
+            header: t('goodsReceipt.col.status'),
+            headerHidden: true,
+            align: 'end',
+            render: badgesOf,
+          } satisfies DataTableColumn<ReceiptRow>,
+        ]),
   ];
 
   // The lines of the selected receipt: numeric qty and unit-cost right-align (DataTable `numeric`),
-  // the inspection state is a glyph + label badge, the minted J02 movement is mono, and the note cell
+  // the inspection state is a glyph + label badge, whether the J02 movement was minted is said in a word (its id is nobody's name), and the note cell
   // carries the over-delivery marker, any preview issue and the rejection reason.
   const lineColumns: DataTableColumn<ReceiptLine>[] = [
-    { key: 'description', header: t('goodsReceipt.col.description'), render: (l) => l.description ?? l.poLineId },
+    { key: 'description', name: true, header: t('goodsReceipt.col.description'), render: (l) => l.description ?? t('states.nameMissing') },
     { key: 'qty', header: t('goodsReceipt.col.qty'), numeric: true, render: (l) => l.qty },
-    { key: 'unitCost', header: t('goodsReceipt.col.unitCost'), numeric: true, render: (l) => formatMoney(l.unitCostRappen, 'CHF') },
+    { key: 'unitCost', header: t('goodsReceipt.col.unitCost'), numeric: true, render: (l) => l.unitCostExact ?? formatMoney(l.unitCostRappen, 'CHF') },
     // D236 (ek-gr-location): where the line lands.
-    { key: 'location', header: t('goodsReceipt.col.location'), render: (l) => locationName(l.locationId) },
+    { key: 'location', header: t('goodsReceipt.col.location'), render: (l) => l.locationName ?? locationName(l.locationId) },
     {
       key: 'inspection',
       header: t('goodsReceipt.col.inspection'),
@@ -1028,11 +1077,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
     {
       key: 'movement',
       header: t('goodsReceipt.col.movement'),
-      render: (l) => (
-        <span className="gr-mono">
-          {l.reversalMovementId !== null ? t('goodsReceipt.reversed') : (l.movementId ?? t('goodsReceipt.noMovement'))}
-        </span>
-      ),
+      render: (l) => l.reversalMovementId !== null ? t('goodsReceipt.reversed') : t(l.movementId !== null ? 'goodsReceipt.moved' : 'goodsReceipt.noMovement'),
     },
     {
       key: 'note',
@@ -1092,7 +1137,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
               l.inspectionStatus === 'pending' ? (
                 <input
                   type="checkbox"
-                  aria-label={t('goodsReceipt.pickLine', { line: l.description ?? l.poLineId })}
+                  aria-label={t('goodsReceipt.pickLine', { line: l.description ?? t('states.nameMissing') })}
                   checked={heldPick.has(l.id)}
                   onChange={(e) => {
                     const next = new Set(heldPick);
@@ -1107,19 +1152,19 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
       : []),
   ];
 
-  // D236 (ek-po-location): choosing the order prefills its receiving location, while that still takes goods in;
-  // an order without one leaves the default choice, and the person may still pick another.
+  const locationOptions = [{ value: '', label: t('goodsReceipt.form.defaultLocation') }, ...locations.map((l) => ({ value: l.id, label: l.name }))];
+
+  // Choosing the order brings that order's location; the person may still pick another.
   const pickOrder = (poId: string): void => {
-    setNewPoId(poId);
-    const ordered = pos.find((p) => p.id === poId)?.locationId ?? null;
-    setNewLocationId(ordered !== null && locations.some((l) => l.id === ordered) ? ordered : '');
+    setPickedPo({ id: poId, label: pos.find((p) => p.id === poId)?.number ?? '' });
+    setPickedLocation(null);
   };
 
 
   const startReceipt = (): void => {
     setWriteError(null);
-    pickOrder(pos[0]?.id ?? '');
-    setNewDate(today());
+    setLinkedPo('');
+    seedDate(today());
     setCreateDrawer(true);
   };
 
@@ -1230,6 +1275,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
               openKey: selectedId,
               onOpenChange: (key) => choose(key),
               label: (r) => t('goodsReceipt.expandLabel', { number: r.number }),
+              name: (r) => r.number,
               render: () =>
                 detail === null ? null : (
                   <section className="gr-detail" aria-label={t('goodsReceipt.detailLabel')}>
@@ -1241,7 +1287,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
                       {t('goodsReceipt.field.receivedAt')}: <strong>{formatCalendar(detail.receivedAt)}</strong>
                       {' · '}
                       <Status kind={STATUS_KIND[detail.status] ?? 'neutral'} label={t(`goodsReceipt.status.${detail.status}`)} />
-                      <IconButton icon="info" small context={t('goodsReceipt.dateIsFixed')} />
+                      <PageExplain of="receiptDate" />
                     </p>
                     {/* D236 (ek-gr-dn-ref, ek-gr-carrier): the delivery facts, only when the receipt has them. */}
                     {(detail.supplierDeliveryNote !== null || detail.carrier !== null || detail.tracking !== null) && (
@@ -1277,7 +1323,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
                             setWriteError(null);
                             const first = openLines[0]?.id ?? '';
                             setEditLineId(null);
-                            setLineLocationId('');
+                            setLineLocationId(openLines[0]?.locationId ?? '');
                             setLinePoLineId(first);
                             setLineQty(String(openLines[0]?.openQty ?? 1));
                             setLineLotId('');
@@ -1315,7 +1361,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
                       <button
                         type="button"
                         className="btn btn--secondary"
-                        disabled={!canWrite}
+                        disabled={!canCancel}
                         onClick={() => {
                           setWriteError(null);
                           setPostReason('');
@@ -1363,7 +1409,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
                     Shown on a draft that carries one and on a posted receipt that recorded one. */}
                 {(detail.hasOverReceipt || (preview?.lines ?? []).some((l) => l.overReceiptQty > 0)) && (
                   <p className="gr-muted">
-                    <IconButton icon="info" small context={t('goodsReceipt.overReceiptHint')} />
+                    <PageExplain of="overReceipt" />
                     {/* D236 (ek-gr-over): the hint points to a real control, the setting on the settings screen. */}
                     <Link className="gr-settings-link" to="/settings/verkauf?focus=goods_receipts.over_receipt">
                       {t('goodsReceipt.overReceiptSetting')}
@@ -1412,7 +1458,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
                     <li key={e.id}>
                       <span className="t-num">{formatCalendar(e.createdAt)}</span> {t(`goodsReceipt.event.${e.eventType}`)}
                       {e.actor !== null ? ` · ${seatLabel(e.actor).label}` : ''}
-                      {e.reason !== null ? ` · ${e.reason}` : ''}
+                      {e.reason !== null ? ` · ${e.eventType === 'line_changed' ? t(`goodsReceipt.lineOp.${e.reason}`) : e.reason}` : ''}
                     </li>
                   ))}
                 </ul>
@@ -1447,6 +1493,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
           onClose={() => setCreateDrawer(false)}
           title={t('goodsReceipt.form.createTitle')}
           closeLabel={t('goodsReceipt.close')}
+          kept={kept}
           footer={
             <>
               <button type="button" className="btn btn--secondary" onClick={() => setCreateDrawer(false)}>
@@ -1466,17 +1513,20 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
               value={newPoId}
               onChange={(value) => {
                 pickOrder(value);
-                setNewExtraPoIds(new Set());
+                setExtraPos([]);
               }}
-              options={pos.map((p) => ({ value: p.id, label: p.number }))}
+              disabled={linkedPo !== ''}
+              options={withHeldChoice(pos.map((p) => ({ value: p.id, label: p.number })), newPo)}
               ariaLabel={t('goodsReceipt.form.po')}
             />
           </Field>
           {/* D236 (ek-gr-multi-po): further open orders of the same supplier, only while the setting is on. */}
-          {multiPo &&
+          {(multiPo || extraPos.length > 0) &&
             (() => {
               const supplier = pos.find((p) => p.id === newPoId)?.supplierContactId ?? '';
-              const siblings = pos.filter((p) => p.id !== newPoId && p.supplierContactId !== '' && p.supplierContactId === supplier);
+              const offered = pos.filter((p) => p.id !== newPoId && p.supplierContactId !== '' && p.supplierContactId === supplier).map((p) => ({ id: p.id, label: p.number }));
+              // One that was ticked and is no longer offered still travels, so it still shows and can be unticked.
+              const siblings = [...offered, ...extraPos.filter((e) => !offered.some((p) => p.id === e.id))];
               return siblings.length === 0 ? null : (
                 <fieldset className="gr-more-pos">
                   <legend>{t('goodsReceipt.form.morePos')}</legend>
@@ -1484,49 +1534,51 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
                     <label key={p.id} className="gr-check">
                       <input
                         type="checkbox"
-                        checked={newExtraPoIds.has(p.id)}
+                        checked={extraPos.some((e) => e.id === p.id)}
                         onChange={(e) => {
-                          const next = new Set(newExtraPoIds);
-                          if (e.target.checked) next.add(p.id);
-                          else next.delete(p.id);
-                          setNewExtraPoIds(next);
+                          const others = extraPos.filter((x) => x.id !== p.id);
+                          pinOrder();
+                          setExtraPos(e.target.checked ? [...others, p] : others);
                         }}
                       />
-                      <span>{p.number}</span>
+                      <span>{p.label}</span>
                     </label>
                   ))}
                 </fieldset>
               );
             })()}
-          <Field label={t('goodsReceipt.form.receivedAt')} info={t('goodsReceipt.dateIsFixed')} size="date">
-            <input id="gr-date" className="field" type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} />
+          <Field label={t('goodsReceipt.form.receivedAt')} explain="receiptDate" size="date">
+            <DateField draft id="gr-date" value={newDate || null} onChange={(iso) => { pinOrder(); setNewDate(iso ?? ''); }} />
           </Field>
           <Field label={t('goodsReceipt.form.deliveryNote')} size="short">
-            <input id="gr-dn" className="field" value={newDn} maxLength={200} onChange={(e) => setNewDn(e.target.value)} />
+            <input id="gr-dn" className="field" value={newDn} maxLength={200} onChange={(e) => { pinOrder(); setNewDn(e.target.value); }} />
           </Field>
-          {locations.length > 1 && (
+          {(locations.length > 1 || (pickedLocation !== null && pickedLocation.id !== '')) && (
             <Field label={t('goodsReceipt.form.location')} size="short">
               <Select
                 id="gr-location"
                 value={newLocationId}
-                onChange={setNewLocationId}
-                options={[{ value: '', label: t('goodsReceipt.form.defaultLocation') }, ...locations.map((l) => ({ value: l.id, label: l.name }))]}
+                onChange={(value) => {
+                  pinOrder();
+                  setPickedLocation(choiceFrom(locationOptions, value));
+                }}
+                options={withHeldChoice(locationOptions, pickedLocation)}
                 ariaLabel={t('goodsReceipt.form.location')}
               />
             </Field>
           )}
-          {carrierFields && (
+          {(carrierFields || kept.stands('carrier', newCarrier !== '' || newTracking !== '')) && (
             <>
               <Field label={t('goodsReceipt.form.carrier')} size="short">
-                <input id="gr-carrier" className="field" value={newCarrier} maxLength={200} onChange={(e) => setNewCarrier(e.target.value)} />
+                <input id="gr-carrier" className="field" value={newCarrier} maxLength={200} onChange={(e) => { pinOrder(); setNewCarrier(e.target.value); }} />
               </Field>
               <Field label={t('goodsReceipt.form.tracking')} size="short">
-                <input id="gr-tracking" className="field" value={newTracking} maxLength={200} onChange={(e) => setNewTracking(e.target.value)} />
+                <input id="gr-tracking" className="field" value={newTracking} maxLength={200} onChange={(e) => { pinOrder(); setNewTracking(e.target.value); }} />
               </Field>
             </>
           )}
           <Field label={t('goodsReceipt.form.note')} size="name">
-            <input id="gr-note" className="field" value={newNote} onChange={(e) => setNewNote(e.target.value)} />
+            <input id="gr-note" className="field" value={newNote} onChange={(e) => { pinOrder(); setNewNote(e.target.value); }} />
           </Field>
           </div>
         </DetailDrawer>
@@ -1558,6 +1610,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
               value={linePoLineId}
               onChange={(value) => {
                 setLinePoLineId(value);
+                setLineLocationId(placeOfLine(value) ?? '');
                 setLineLotId('');
                 setLineSerialId('');
                 void loadTracking(value);
@@ -1565,11 +1618,11 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
               options={[
                 ...openLines.map((l) => ({
                   value: l.id,
-                  label: `${l.description ?? l.id} (${t('goodsReceipt.form.open')}: ${l.openQty})`,
+                  label: `${l.description ?? t('states.nameMissing')}${l.locationName !== null ? `, ${l.locationName}` : ''} (${t('goodsReceipt.form.open')}: ${l.openQty})`,
                 })),
                 // A line being changed may name an order line that has nothing open any more.
                 ...(editLineId !== null && !openLines.some((l) => l.id === linePoLineId)
-                  ? [{ value: linePoLineId, label: detail.lines.find((l) => l.id === editLineId)?.description ?? linePoLineId }]
+                  ? [{ value: linePoLineId, label: detail.lines.find((l) => l.id === editLineId)?.description ?? t('states.nameMissing') }]
                   : []),
               ]}
               ariaLabel={t('goodsReceipt.form.poLine')}
@@ -1584,7 +1637,8 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
                 id="gr-line-location"
                 value={lineLocationId}
                 onChange={setLineLocationId}
-                options={[{ value: '', label: t('goodsReceipt.form.defaultLocation') }, ...locations.map((l) => ({ value: l.id, label: l.name }))]}
+                // A line ordered for a place arrives there unless another one is chosen: the receipt's is no answer for it.
+                options={[...(placeOfLine(linePoLineId) === null ? [{ value: '', label: t('goodsReceipt.form.defaultLocation') }] : []), ...locations.map((l) => ({ value: l.id, label: l.name }))]}
                 ariaLabel={t('goodsReceipt.form.location')}
               />
             </Field>
@@ -1610,7 +1664,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
                   />
                 </Field>
               )}
-              <Field label={t('goodsReceipt.form.newLot')} info={t('goodsReceipt.form.newLotHint')} size="short">
+              <Field label={t('goodsReceipt.form.newLot')} explain="newLot" size="short">
                 <input
                   id="gr-new-lot"
                   className="field"
@@ -1620,7 +1674,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
                 />
               </Field>
               {serials.length > 0 && (
-                <Field label={t('goodsReceipt.form.serial')} info={t('goodsReceipt.form.serialReturnHint')} size="short">
+                <Field label={t('goodsReceipt.form.serial')} explain="returnedSerial" size="short">
                   <Select
                     id="gr-serial"
                     value={lineSerialId}
@@ -1633,7 +1687,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
                   />
                 </Field>
               )}
-              <Field label={t('goodsReceipt.form.newSerial')} info={t('goodsReceipt.form.serialHint')} size="short">
+              <Field label={t('goodsReceipt.form.newSerial')} explain="newSerial" size="short">
                 <input
                   id="gr-new-serial"
                   className="field"
@@ -1666,7 +1720,7 @@ export function GoodsReceipt({ embedded = false }: { embedded?: boolean } = {}) 
               <button type="button" className="btn btn--secondary" onClick={() => setConfirm(null)}>
                 {t('goodsReceipt.close')}
               </button>
-              <button type="button" className="btn btn--primary" disabled={!canWrite} onClick={() => void confirmAct()}>
+              <button type="button" className="btn btn--primary" disabled={!(confirm === 'reverse' ? canCancel : canWrite)} onClick={() => void confirmAct()}>
                 {confirm === 'post' ? t('goodsReceipt.confirm.post') : t('goodsReceipt.confirm.reverse')}
               </button>
             </>

@@ -1,4 +1,9 @@
 {
+  "agent": {
+    "verb": {
+      "create_vendor_bill": "Enter a vendor bill"
+    }
+  },
   "settingsHub": {
     "title": "Settings",
     "loading": "Loading the settings",
@@ -10,6 +15,19 @@
     "humanOnly": "Only a person changes this, never the agent.",
     "areasChosen": "{n} of {total}",
     "noneChosen": "None",
+    "pairs": {
+      "one": "1 pair",
+      "count": "{n} pairs",
+      "spoken": "{a}, together with {b}",
+      "add": "Add a pair",
+      "cancel": "Do not add",
+      "first": "First right or action",
+      "second": "Second right or action",
+      "rights": "Rights",
+      "actions": "Actions",
+      "noMatch": "No right or action matches.",
+      "tip": "Only applies while “Conflicting rights in one role” is not set to “Do not check”."
+    },
     "saved": "Saved: {setting}",
     "undo": "Undo",
     "reason": {
@@ -20,6 +38,26 @@
       "next": "Next number: {number}",
       "takeHint": "Take the migration's suggestion: {start}",
       "hintFrom": "Highest migrated number: {number}"
+    },
+    "contactTemplates": {
+      "none": "None",
+      "gone": "Deleted template"
+    },
+    "itemNumbers": {
+      "all": "All items",
+      "rest": "Other items",
+      "product": "Products",
+      "service": "Services",
+      "category": "Category",
+      "gone": "Deleted category",
+      "prefix": "Prefix",
+      "digits": "Digits",
+      "next": "Next number",
+      "add": "Add a range",
+      "cancel": "Do not add",
+      "remove": "Remove the range",
+      "for": "Applies to",
+      "kind": "Kind"
     },
     "bounds": "From {min} to {max}",
     "unit": {
@@ -62,6 +100,8 @@
       "belegnummer_display_clash": "This change could repeat a later voucher number {display} that is already taken. Choose another prefix, start number or numbering.",
       "belegnummer_prefix_invalid": "A prefix is empty or up to 12 characters from {characters}, starts with a letter or a digit and does not end in a digit.",
       "number_start_below_issued": "The start must be above {highestNumber}, the highest number this year: at least {minimum}.",
+      "stock_account_in_use": "Stock valuations or landed costs stand on {stockAccountNumber}. With another account the book would get no stock valuation for now. If {stockAccountNumber} is wrong, take them back first.",
+      "stock_account_reason": "{stockAccountNumber} already has entries. With the new account the book gets no stock valuation for now. If you want it anyway, give a reason. It stays in the changes.",
       "reason_required": "Give a reason. It stays in the changes.",
       "zone_change_backdates": "In {value} it is still {today}, before {latestIssueDay}, the date of the latest document. Switch once that day has come."
     },
@@ -102,6 +142,7 @@
       "cancelContext": "Cancel",
       "value": "New token",
       "copy": "Copy token",
+      "hide": "Close",
       "hideContext": "Hide the token, it cannot be shown again",
       "onceTip": "Shown only now. Copy it into your agent.",
       "meta": "Created {created}, valid until {expires}, last used {used}",

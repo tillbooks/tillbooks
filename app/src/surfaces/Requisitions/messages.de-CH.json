@@ -50,7 +50,8 @@
       "auto_approved": "Automatisch freigegeben",
       "approved": "Freigegeben",
       "rejected": "Abgelehnt",
-      "returned": "Zurückgewiesen"
+      "returned": "Zurückgewiesen",
+      "above_approval": "Bestellung über dem freigegebenen Betrag, zurück zur Freigabe"
     },
     "field": {
       "neededBy": "Benötigt bis",
@@ -76,7 +77,7 @@
       "uom": "Einheit",
       "taxCode": "MWST-Code",
       "taxCodePick": "MWST-Code wählen",
-      "noVat": "Keine MWST"
+      "noVat": "Ohne MWST"
     },
     "detail": {
       "title": "Anforderung",
@@ -162,15 +163,17 @@
       "buyOnOrder": "Einkauf",
       "fromStock": "Ab Lager",
       "perOrder": "Pro Auftrag",
-      "emptyCta": "Meldebestände festlegen"
+      "emptyCta": "Meldebestände festlegen",
+      "levelParts": "Meldebestand {point}, Sicherheitsbestand {safety}"
     },
     "errors": {
       "qty_not_convertible": "Eine Bestellung nimmt nur ganze Einheiten. Runde die Menge auf eine ganze Zahl, oder lass in den Einstellungen aufrunden.",
       "not_an_approver": "Du bist nicht als freigebende Person eingetragen.",
       "self_approval": "Eine eigene Anforderung darfst du nicht selbst freigeben. Jemand anders muss sie freigeben.",
+      "unit_unknown_to_supplier": "Position {lineNo}: TILL weiss nicht, wie viele Stück ein {unit} ist. Erfasse einen Lieferantenpreis oder eine Artikeleinheit mit diesem Namen, oder fordere die Menge in der Haupteinheit des Artikels an.",
       "over_conversion": "Die Menge ist grösser als das, was noch offen ist.",
       "missing_supplier": "Wähle einen Lieferanten, oder bestelle je Position beim bevorzugten Lieferanten.",
-      "has_conversions": "Aus dieser Anforderung wurde schon bestellt. Schliesse sie ab, statt sie zu stornieren.",
+      "has_conversions": "Aus dieser Anforderung wurde schon bestellt. Schliesse sie ab, oder lehne ab, was noch auf die Freigabe wartet.",
       "invalid_transition": "Dieser Schritt ist im aktuellen Status nicht möglich.",
       "invalid_qty": "Gib eine Menge über null ein.",
       "invalid_line": "Die Anforderung braucht mindestens eine Position mit Menge.",

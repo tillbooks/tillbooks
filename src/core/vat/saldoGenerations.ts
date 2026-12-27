@@ -52,8 +52,6 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
-import { err } from '../result.js';
-import type { Result } from '../result.js';
 
 /** The sentinel opening day of a workspace's FIRST approval and FIRST method era. */
 export const OPEN_FROM_THE_START = '0001-01-01';
@@ -165,6 +163,8 @@ export interface MethodEra {
   validTo: string | null;
   method: string;
   timing: string;
+  /** Whether the company was registered: the flag for the open era, what stood when it closed for a closed one (null: not recorded). */
+  registered: boolean | null;
 }
 
 // --- Method eras ---------------------------------------------------------------------------------
@@ -182,23 +182,24 @@ interface EraRow {
   valid_to: string | null;
   method: string;
   timing: string;
+  registered: number | null;
 }
 
-function currentMethod(ctx: WorkspaceContext): { method: string; timing: string } {
+function currentMethod(ctx: WorkspaceContext): { method: string; timing: string; registered: boolean } {
   const ws = ctx.store.db
-    .prepare('SELECT vat_method, vat_accounting FROM workspace WHERE id = ?')
-    .get(ctx.workspaceId) as { vat_method: string | null; vat_accounting: string | null } | undefined;
-  return { method: ws?.vat_method ?? 'none', timing: ws?.vat_accounting ?? 'soll' };
+    .prepare('SELECT vat_method, vat_accounting, vat_registered FROM workspace WHERE id = ?')
+    .get(ctx.workspaceId) as { vat_method: string | null; vat_accounting: string | null; vat_registered: number } | undefined;
+  return { method: ws?.vat_method ?? 'none', timing: ws?.vat_accounting ?? 'soll', registered: ws?.vat_registered === 1 };
 }
 
 /** Every recorded historical era, oldest first. The current method is NOT among them. */
 function closedEras(ctx: WorkspaceContext): MethodEra[] {
   const rows = ctx.store.db
     .prepare(
-      'SELECT valid_from, valid_to, method, timing FROM vat_method_era WHERE workspace_id = ? ORDER BY valid_from',
+      'SELECT valid_from, valid_to, method, timing, registered FROM vat_method_era WHERE workspace_id = ? ORDER BY valid_from',
     )
     .all(ctx.workspaceId) as EraRow[];
-  return rows.map((r) => ({ validFrom: r.valid_from, validTo: r.valid_to, method: r.method, timing: r.timing }));
+  return rows.map((r) => ({ validFrom: r.valid_from, validTo: r.valid_to, method: r.method, timing: r.timing, registered: r.registered === null ? null : r.registered === 1 }));
 }
 
 /**
@@ -223,72 +224,34 @@ export function methodOn(ctx: WorkspaceContext, day: string): MethodEra {
 }
 
 /**
- * Close the current method at `validFrom - 1` and let the workspace row carry the new one.
- *
- * Called by `configureVat` when a caller states a `methodChange`. Writing the CLOSED era before the
- * workspace row is updated is what preserves the old method for the days it governed; the caller
- * updates the row afterwards.
- *
- * Returns a refusal, or `null` when the era was written (or was already there).
- *
- * ## The two guards, and the state they exist to make unreachable
- *
- * `saldoGrant` has had an ordering guard since F11 landed; this had none, and the asymmetry was not
- * a judgement, it was an omission. The era's start is DERIVED (`nextDay` of the previous era's end)
- * while its end is the caller's, so a date earlier than the previous era produced a row with
- * `valid_from > valid_to`: a negative era that `methodsGoverning` matches against nothing sane, so
- * every period around it answers `period_straddles_method_change` and NO VERB IN THIS ENGINE CAN
- * REPAIR IT. A previously filable period became permanently unfilable from one accepted call.
- *
- * Plain replay produced the same wreck by a different route. The `ON CONFLICT (workspace_id,
- * valid_from)` clause cannot fire on a second call, because the second call derives a DIFFERENT
- * `valid_from` from the era the first one wrote, so an operator re-saving the settings panel under a
- * fresh idempotency key appended a second, negative era rather than updating the first. That is why
- * the replay is caught by identity here and not left to the conflict clause.
+ * Does `day` lie outside the VAT duty of a book that has it at another time? Nothing NEW on such a day shows VAT (MWSTG Art. 27
+ * Abs. 1) or deducts it (Art. 28 Abs. 1); what stands in the books is read as it was booked. A book that never had a method answers false: nobody said yet whether its company is registered.
  */
-export function recordMethodChange(
-  ctx: WorkspaceContext,
-  input: { validFrom: string },
-): Result | null {
-  const closed = closedEras(ctx);
-  const last = closed[closed.length - 1];
-  const newValidTo = previousDay(input.validFrom);
+export function outsideVatDuty(ctx: WorkspaceContext, day: string): boolean {
+  return methodOn(ctx, day).method === 'none' && allMethodEras(ctx).some((era) => era.method !== 'none');
+}
 
-  // ALREADY RECORDED, so this is a no-op rather than a refusal. Re-saving the settings panel with
-  // the method change still on it must not be an error: the row it asks for is the row already
-  // there, and the state afterwards is the state it wanted.
-  if (last !== undefined && last.validTo === newValidTo) return null;
+/** Every era with the open one last: what `methodTimeline.ts` works on. */
+export function allMethodEras(ctx: WorkspaceContext): MethodEra[] {
+  return methodsGoverning(ctx, OPEN_FROM_THE_START, '9999-12-31');
+}
 
-  const from = last === undefined ? OPEN_FROM_THE_START : nextDay(last.validTo as string);
-  if (newValidTo < from) {
-    return err('vat_method_change_out_of_order', {
-      validFrom: input.validFrom,
-      earliestValidFrom: nextDay(from),
-      previousEraValidTo: last?.validTo ?? null,
-      reason:
-        'A method change starts after the era it supersedes. Dating it earlier would leave a method era ending before it begins, and every period around it would then refuse as straddling a method change.',
-      hint: 'MWSTG Art. 37 Abs. 4 puts a method change at the start of a Steuerperiode. Record it from a day after the previous era ends, or leave the recorded history alone if it is already correct.',
-    });
+/**
+ * Store the closed eras of `after` (`methodTimeline.ts` worked it out from `before`). The open one is the workspace row, which the
+ * caller writes. A row that stands is not touched, so it keeps who recorded it and when.
+ */
+export function storeMethodEras(ctx: WorkspaceContext, before: MethodEra[], after: MethodEra[]): void {
+  const key = (e: MethodEra): string => JSON.stringify([e.validFrom, e.validTo, e.method, e.timing, e.registered]);
+  const [old, now] = [before.filter((e) => e.validTo !== null), after.filter((e) => e.validTo !== null)];
+  const [had, has] = [new Set(old.map(key)), new Set(now.map(key))];
+  for (const e of old.filter((x) => !has.has(key(x)))) {
+    ctx.store.db.prepare('DELETE FROM vat_method_era WHERE workspace_id = ? AND valid_from = ?').run(ctx.workspaceId, e.validFrom);
   }
-
-  const current = currentMethod(ctx);
-  ctx.store.db
-    .prepare(
-      `INSERT INTO vat_method_era (workspace_id, valid_from, valid_to, method, timing, created_at, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (workspace_id, valid_from) DO UPDATE SET
-         valid_to = excluded.valid_to, method = excluded.method, timing = excluded.timing`,
-    )
-    .run(
-      ctx.workspaceId,
-      from,
-      newValidTo,
-      current.method,
-      current.timing,
-      ctx.clock.now(),
-      ctx.actor ?? null,
-    );
-  return null;
+  for (const e of now.filter((x) => !had.has(key(x)))) {
+    ctx.store.db
+      .prepare('INSERT INTO vat_method_era (workspace_id, valid_from, valid_to, method, timing, created_at, created_by, registered) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(ctx.workspaceId, e.validFrom, e.validTo, e.method, e.timing, ctx.clock.now(), ctx.actor ?? null, e.registered === null ? null : e.registered ? 1 : 0);
+  }
 }
 
 // --- Saldo approval generations ------------------------------------------------------------------
@@ -427,6 +390,12 @@ export interface WriteGenerationInput {
   }[];
 }
 
+function deleteGeneration(ctx: WorkspaceContext, validFrom: string): void {
+  for (const table of ['vat_saldo_activity_account', 'vat_saldo_activity', 'vat_saldo_generation_rate', 'vat_saldo_generation']) {
+    ctx.store.db.prepare(`DELETE FROM ${table} WHERE workspace_id = ? AND valid_from = ?`).run(ctx.workspaceId, validFrom);
+  }
+}
+
 /**
  * Write one Bewilligung, replacing whatever is stored at that `validFrom`.
  *
@@ -439,22 +408,7 @@ export interface WriteGenerationInput {
 export function writeGeneration(ctx: WorkspaceContext, input: WriteGenerationInput): void {
   const { validFrom } = input;
   const db = ctx.store.db;
-  db.prepare('DELETE FROM vat_saldo_activity_account WHERE workspace_id = ? AND valid_from = ?').run(
-    ctx.workspaceId,
-    validFrom,
-  );
-  db.prepare('DELETE FROM vat_saldo_activity WHERE workspace_id = ? AND valid_from = ?').run(
-    ctx.workspaceId,
-    validFrom,
-  );
-  db.prepare('DELETE FROM vat_saldo_generation_rate WHERE workspace_id = ? AND valid_from = ?').run(
-    ctx.workspaceId,
-    validFrom,
-  );
-  db.prepare('DELETE FROM vat_saldo_generation WHERE workspace_id = ? AND valid_from = ?').run(
-    ctx.workspaceId,
-    validFrom,
-  );
+  deleteGeneration(ctx, validFrom);
 
   if (input.rates.length === 0) return;
 
@@ -488,6 +442,48 @@ export function writeGeneration(ctx: WorkspaceContext, input: WriteGenerationInp
   }
 }
 
+/** An approval without its day of record: what `methodTimeline.ts` works on. */
+export interface ApprovalTerms {
+  rates: { rateBp: number }[];
+  activities: { activityId: string; name: string; activityCode: string | null; position: number; accountIds: string[] }[];
+}
+export interface Approval extends ApprovalTerms {
+  validFrom: string;
+  validTo: string | null;
+}
+
+/**
+ * All of an approval a return reads, as one comparable string. The name of a Tätigkeit is a label and no part of it: it reaches no
+ * return, no Ziffer and no eCH-0217 file. The rates, the rate of each Tätigkeit, its Ertragskonten and its official code do.
+ */
+export function approvalFingerprint(terms: ApprovalTerms): string {
+  const rates = terms.rates.map((r) => r.rateBp).join(',');
+  const activities = terms.activities.map((a) => `${a.activityId}|${a.activityCode ?? ''}|${a.position}|${[...a.accountIds].sort().join('+')}`).sort().join(';');
+  return `${rates}#${activities}`;
+}
+/** Store the approvals `methodTimeline.ts` worked out. One that stands or only ends on another day keeps its row, so also who recorded it and when. */
+export function storeApprovals(ctx: WorkspaceContext, before: Approval[], after: Approval[]): void {
+  const stands = (a: Approval, b: Approval): boolean => a.validFrom === b.validFrom && approvalFingerprint(a) === approvalFingerprint(b);
+  for (const b of before.filter((x) => !after.some((a) => stands(a, x)))) deleteGeneration(ctx, b.validFrom);
+  const close = ctx.store.db.prepare('UPDATE vat_saldo_generation SET valid_to = ? WHERE workspace_id = ? AND valid_from = ?');
+  const rename = ctx.store.db.prepare('UPDATE vat_saldo_activity SET name = ? WHERE workspace_id = ? AND valid_from = ? AND activity_id = ?');
+  for (const a of after) {
+    if (before.some((b) => stands(a, b))) for (const x of a.activities) rename.run(x.name, ctx.workspaceId, a.validFrom, x.activityId);
+    else writeGeneration(ctx, a);
+    close.run(a.validTo, ctx.workspaceId, a.validFrom);
+  }
+}
+
+/** The approvals on record in the shape `methodTimeline.ts` works on, oldest first. */
+export function listApprovals(ctx: WorkspaceContext): Approval[] {
+  return listGenerations(ctx).map((g) => ({
+    validFrom: g.validFrom,
+    validTo: g.validTo,
+    rates: g.rates.map((r) => ({ rateBp: r.rateBp })),
+    activities: g.activities.map((a) => ({ activityId: a.activityId, name: a.name, activityCode: a.activityCode, position: a.position, accountIds: a.accounts.map((x) => x.accountId) })),
+  }));
+}
+
 /** Close every open generation older than `validFrom` at the day before it. */
 export function closeGenerationsBefore(ctx: WorkspaceContext, validFrom: string): void {
   ctx.store.db
@@ -496,11 +492,6 @@ export function closeGenerationsBefore(ctx: WorkspaceContext, validFrom: string)
         WHERE workspace_id = ? AND valid_from < ? AND valid_to IS NULL`,
     )
     .run(previousDay(validFrom), ctx.workspaceId, validFrom);
-}
-
-/** Drop every recorded Bewilligung. Used only when a workspace leaves the Saldo method entirely. */
-export function clearOpenGeneration(ctx: WorkspaceContext, validFrom: string): void {
-  closeGenerationsBefore(ctx, validFrom);
 }
 
 // --- The MWSTV Art. 88 Abs. 6 election ------------------------------------------------------------
@@ -576,6 +567,6 @@ export function previousDay(day: string): string {
   return shiftDay(day, -1);
 }
 
-function nextDay(day: string): string {
+export function nextDay(day: string): string {
   return shiftDay(day, 1);
 }

@@ -23,15 +23,17 @@ existed before 1.0.0-beta.7 keeps `allow`, where the field goes out empty.
 
 ## 2. The wage file
 
-`wage_file_upload` stores the provider's wage file (CSV) with the month, in a record only HR may read
+`wage_file_upload` stores the provider's wage file (CSV) in a record only HR may read
 (`payroll.wage_file_gate` can narrow that to the sensitive-data right). It books nothing.
 
 ## 3. The wage entry
 
 `wage_journal_post` books the provider's wage journal as **one** entry. It reads lines or a CSV file
-with the account, debit and credit in Rappen, and optionally cost centre, text, date and project. A
-saved column mapping translates your provider's headers. The entry must balance, and the call
-previews until you confirm it. A second wage journal for the same month is refused by default
+with the account, debit and credit in francs or in whole Rappen, and optionally a cost centre and a date. Save it
+with semicolons: a file with commas in francs is read only with every value in quotes. A line text is
+dropped by default, since it can name a person beside an amount (`payroll.line_text`), and a project
+on a line needs `payroll.line_project` switched on. A saved column mapping translates your
+provider's headers. The entry must balance, and the call previews until you confirm it. A second wage journal for the same month is refused by default
 (`payroll.month_guard`); the run can be a regular month, a bonus, the 13th salary or a correction.
 `wage_journal_reverse` undoes it with a counter-entry.
 
@@ -61,6 +63,53 @@ Both are verbs for now, without a screen.
 
 With `payroll.pay_net` on, `payroll_net_pay` turns the provider's net pay list into a pain.001 file
 that you upload and release in your eBanking, like every payment TILL prepares. It is off by default.
+
+## Payroll master data
+
+Under **HR > Payroll > Payroll master data** each person has a payroll profile: personnel number, birth date, sex,
+nationality, permit, civil status, residence and work canton, weekly hours and holiday weeks. It is the
+data a provider asks for. It computes nothing.
+
+- Every save writes a **new version**; the earlier ones stay readable.
+- Birth date, sex, nationality, permit and civil status need the right to sensitive HR data.
+- Four groups are **off by default** and appear only when switched on: children (`hr.children`),
+  exit reason and last working day (`hr.exit_reason`), a cost-centre split of the wage
+  (`hr.cost_center_split`), and withholding tax or cross-border details (`payroll.source_tax`,
+  `payroll.cross_border`).
+- By default a change takes effect today. `hr.dated_changes` (default `off`) allows a change from a
+  later date.
+- The personnel number is assigned for you (`hr.personnel_number`, default `auto`).
+
+The agent writes the same profile with `payroll_profile_set` and reads it with `payroll_profile_get`.
+
+## A negative net wage
+
+The provider's net pay list can hold a person whose net is negative, for instance after an advance.
+TILL never wires a negative amount. What it does is a setting, **Negative net-pay line**
+(`payroll.negative_net`):
+
+- `refuse` (default): the run stops and names the line.
+- `skip`: the line is left out and named. The amount stays on the net-pay clearing account until the
+  payroll program offsets it in a later run.
+- `carry_forward`: the line is left out and becomes a **claim on the person**, booked in the run's own
+  entry (debit the advance account, credit the clearing account).
+
+A list with nothing to wire is refused by default. **Net-pay list with nothing to wire**
+(`payroll.claim_only_list`, default `refuse`, other value `post`) lets it book the claims on their own.
+
+`list_payroll_net_claims` shows each claim per person and month with what was claimed, repaid, written
+off and still open. A person settles a claim with `payroll_claim_settle`: repaid (`paid_in`, against
+the entry the repayment is already booked with), written off (`written_off`, with a reason), carried by
+the provider into a later month (`provider_carried`) or refunded (`refunded`). The write-off account is
+**Written-off wage claim account** (`payroll.claim_writeoff_account`, default 5800). Settling is a person's act: an
+agent does not do it.
+
+## The payroll switch
+
+**Payroll** (`payroll.mode`) has three values. `handoff` (default) is everything on this page.
+`off` hides the payroll pages and changes nothing booked. `inhouse` is reserved for a payroll TILL
+computes itself. It is not built: choosing it is refused (`payroll_inhouse_not_ready`) and the book
+stays on `handoff`.
 
 ## What TILL does not do
 

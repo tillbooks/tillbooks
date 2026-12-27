@@ -26,9 +26,15 @@ import { getSetting } from '../settings/settings.js';
 import { APPROVAL_CONFIRMS_FIELD } from './dialMap.js';
 import { REFERENCE_ARG_FIELDS, SECRET_ARG_FIELDS, isKeepableReference } from './secretArgs.js';
 
+/**
+ * US-A14.25: per verb, a field that says what the caller has seen. It can only stop the act, never change it, so the same act
+ * sent again with other figures is the same call.
+ */
+const GUARD_ONLY_FIELDS: Readonly<Record<string, readonly string[]>> = { record_payment: ['expectedRefundOver', 'duplicateReasonFor'] };
+
 function transportOf(verb: string): string[] {
   const confirm = APPROVAL_CONFIRMS_FIELD[verb];
-  return confirm === undefined ? [] : [confirm];
+  return [...(confirm === undefined ? [] : [confirm]), ...(GUARD_ONLY_FIELDS[verb] ?? [])];
 }
 
 /**

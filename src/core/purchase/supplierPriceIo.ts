@@ -11,7 +11,8 @@
  * Columns (header, de or en, case-insensitive, ä/ö/ü also read as ae/oe/ue): `lieferant`/`supplier` (contact id or exact name),
  * `artikel`/`item` (item id, SKU or exact name), `preis`/`price`, optional `währung`/`currency` (CHF),
  * `gültig ab`/`valid_from` (today), `gültig bis`/`valid_to`, `ab menge`/`min_qty`, `lieferfrist`/`lead_time_days`,
- * `lieferanten-nr`/`supplier_sku`. A `supplierContactId` input fixes the supplier for a one-supplier list.
+ * `lieferanten-nr`/`supplier_sku`, `einkaufseinheit`/`purchase_unit` with `inhalt`/`purchase_factor` (ek-line-unit: the price
+ * is per this unit of that many main units, both or neither, `purchasing.purchase_units` on). A `supplierContactId` input fixes the supplier for a one-supplier list.
  */
 
 import type { WorkspaceContext } from '../context.js';
@@ -35,6 +36,9 @@ import {
   priorImport,
   recordImport,
 } from './purchasingIo.js';
+import { factorOf, isUnitRefusal, purchaseUnitOf } from './orderUnit.js';
+import { MICRO_PER_RAPPEN, MILLI } from './poLineMath.js';
+import { looksLikeTillsOwnPrice } from './tillsOwnPrice.js';
 import { bookToday } from '../time/day.js';
 
 const COL = {
@@ -47,7 +51,33 @@ const COL = {
   minQty: ['ab menge', 'mindestmenge', 'min_qty', 'min qty'],
   leadTime: ['lieferfrist', 'lead_time_days', 'lead time'],
   supplierSku: ['lieferanten-nr', 'lieferantennummer', 'supplier_sku', 'supplier sku'],
+  purchaseUnit: ['einkaufseinheit', 'purchase_unit', 'purchase unit'],
+  purchaseFactor: ['inhalt', 'purchase_factor', 'purchase factor'],
 } as const;
+
+/**
+ * Upsert (really append) a supplier price row. Append-only history: a new `valid_from` is a new row. This is the order to write
+ * a price into his list, by whoever calls it: it is written, and when the number is one TILL made itself the answer says so.
+ */
+export function supplierPriceUpsert(ctx: WorkspaceContext, input: SupplierPriceUpsertInput): Result {
+  const capable = ctx.capabilities.assert('manage_master_data');
+  if (!capable.ok) return capable;
+  const problem = supplierPriceProblem(ctx, input);
+  if (problem !== null) return problem;
+  const unit = purchaseUnitOf(ctx, input.purchaseUnit, input.purchaseFactor, 1);
+  if (isUnitRefusal(unit)) return unit;
+  return runTx(ctx, 'supplier_price_upsert', input.idempotencyKey, () => {
+    const price = { ...input, purchaseUnit: unit.unit, purchaseFactor: unit.factor };
+    const warnings = isTillsOwn(ctx, price) ? [{ code: 'price_is_tills_own', itemId: input.itemId }] : [];
+    return ok({ price: insertSupplierPrice(ctx, price, 'manual'), ...(warnings.length > 0 ? { warnings } : {}) });
+  });
+}
+
+/** Asked before the row is written: today his list still says what TILL would convert. */
+function isTillsOwn(ctx: WorkspaceContext, p: SupplierPriceUpsertInput): boolean {
+  const price = { itemId: p.itemId as string, currency: p.currency ?? 'CHF', unitPriceMicro: (p.priceRappen as number) * MICRO_PER_RAPPEN, priceUnit: 1, purchaseUnit: p.purchaseUnit ?? null, purchaseFactor: p.purchaseFactor ?? null };
+  return looksLikeTillsOwnPrice(ctx, { supplierContactId: p.supplierContactId as string, price, qtyMilli: Math.max(1, p.minQty ?? 1) * MILLI, day: bookToday(ctx) });
+}
 
 export interface SupplierPriceImportInput {
   csv?: unknown;
@@ -72,6 +102,7 @@ function alreadyStored(ctx: WorkspaceContext, p: SupplierPriceUpsertInput): bool
         WHERE workspace_id = ? AND supplier_contact_id = ? AND item_id = ? AND price_rappen = ? AND currency = ?
           AND valid_from = ? AND COALESCE(min_qty, 1) = ? AND COALESCE(valid_to, '') = ?
           AND COALESCE(supplier_sku, '') = ? AND COALESCE(lead_time_days, -1) = ?
+          AND COALESCE(purchase_unit, '') = ? AND COALESCE(purchase_factor, 1) = ?
         LIMIT 1`,
     )
     .get(
@@ -85,6 +116,8 @@ function alreadyStored(ctx: WorkspaceContext, p: SupplierPriceUpsertInput): bool
       p.validTo ?? '',
       p.supplierSku ?? '',
       p.leadTimeDays ?? -1,
+      p.purchaseUnit ?? '',
+      p.purchaseFactor ?? 1,
     );
   return row !== undefined;
 }
@@ -120,7 +153,19 @@ function checkRows(ctx: WorkspaceContext, csv: string, fixedSupplier: string | n
     if (leadText !== '' && leadTimeDays === null) return refuse('invalid_input', 'leadTimeDays');
     const currency = (cell(row, COL.currency) || 'CHF').toUpperCase();
     const supplierSku = cell(row, COL.supplierSku) || null;
-    const price: SupplierPriceUpsertInput = { supplierContactId, itemId, priceRappen, currency, validFrom, validTo, minQty, leadTimeDays, supplierSku };
+    // A carton price stays a carton price: the unit travels with it, and half a unit is refused, never read as a piece.
+    const factorText = cell(row, COL.purchaseFactor);
+    const factor = factorText === '' ? null : parseWhole(factorText);
+    if (factorText !== '' && factor === null) return refuse('invalid_input', 'purchaseFactor');
+    const unit = purchaseUnitOf(ctx, cell(row, COL.purchaseUnit), factor, row.line);
+    if (isUnitRefusal(unit)) {
+      const u = unit as unknown as { error: string; field?: string };
+      return refuse(u.error, u.field ?? 'purchaseUnit');
+    }
+    const price: SupplierPriceUpsertInput = {
+      supplierContactId, itemId, priceRappen, currency, validFrom, validTo, minQty, leadTimeDays, supplierSku,
+      ...(factorOf(unit.factor) > 1 ? { purchaseUnit: unit.unit, purchaseFactor: unit.factor } : {}),
+    };
     const problem = supplierPriceProblem(ctx, price);
     if (problem !== null && !problem.ok) {
       const p = problem as unknown as { error: string; field?: string };
@@ -156,7 +201,9 @@ export function supplierPriceImport(ctx: WorkspaceContext, input: SupplierPriceI
     refused: checked.filter((r) => r.status === 'refused').length,
   };
   const rows = checked.map((r) => ({ line: r.line, status: r.status, ...(r.error !== undefined ? { error: r.error, field: r.field } : {}), ...(r.price !== undefined ? { price: r.price } : {}) }));
-  if (mode === 'preview') return ok({ mode, fileSha256: sha, alreadyImported: prior !== undefined, counts, rows });
+  const tillsOwn = checked.filter((r) => r.status === 'new' && isTillsOwn(ctx, r.price as SupplierPriceUpsertInput)).map((r) => ({ code: 'price_is_tills_own', line: r.line, itemId: r.price?.itemId ?? null }));
+  const warned = tillsOwn.length > 0 ? { warnings: tillsOwn } : {};
+  if (mode === 'preview') return ok({ mode, fileSha256: sha, alreadyImported: prior !== undefined, counts, rows, ...warned });
 
   if (getSetting<string>(ctx, 'purchasing.price_import') !== 'on') return err('price_import_off', { setting: 'purchasing.price_import' });
   if (counts.refused > 0 && prior === undefined) return err('import_has_errors', { refused: rows.filter((r) => r.status === 'refused') });
@@ -167,7 +214,7 @@ export function supplierPriceImport(ctx: WorkspaceContext, input: SupplierPriceI
     const added = checked.filter((r) => r.status === 'new').map((r) => insertSupplierPrice(ctx, r.price as SupplierPriceUpsertInput, 'import', sha));
     const result = { added: added.length, duplicate: counts.duplicate };
     const importId = recordImport(ctx, 'supplier_prices', sha, result);
-    return ok({ mode, fileSha256: sha, alreadyImported: false, importId, added: added.length, duplicate: counts.duplicate, prices: added });
+    return ok({ mode, fileSha256: sha, alreadyImported: false, importId, added: added.length, duplicate: counts.duplicate, prices: added, ...warned });
   });
 }
 
@@ -214,6 +261,8 @@ export function supplierPriceExport(
     min_qty: number | null;
     lead_time_days: number | null;
     supplier_sku: string | null;
+    purchase_unit: string | null;
+    purchase_factor: number | null;
   }[];
   const today = bookToday(ctx);
   const picked =
@@ -231,8 +280,8 @@ export function supplierPriceExport(
           });
         })();
   const csv = buildCsv(
-    ['Lieferant', 'Artikel', 'Lieferanten-Nr', 'Preis', 'Währung', 'Gültig ab', 'Gültig bis', 'Ab Menge', 'Lieferfrist'],
-    picked.map((r) => [r.supplier_name, r.item_ref, r.supplier_sku, formatRappen(r.price_rappen), r.currency, r.valid_from, r.valid_to, r.min_qty ?? 1, r.lead_time_days]),
+    ['Lieferant', 'Artikel', 'Lieferanten-Nr', 'Preis', 'Währung', 'Gültig ab', 'Gültig bis', 'Ab Menge', 'Lieferfrist', 'Einkaufseinheit', 'Inhalt'],
+    picked.map((r) => [r.supplier_name, r.item_ref, r.supplier_sku, formatRappen(r.price_rappen), r.currency, r.valid_from, r.valid_to, r.min_qty ?? 1, r.lead_time_days, ...(factorOf(r.purchase_factor) > 1 ? [r.purchase_unit, r.purchase_factor] : [null, null])]),
   );
   return ok({ scope, rowCount: picked.length, filename: `lieferantenpreise-${today}.csv`, mediaType: 'text/csv', csv });
 }

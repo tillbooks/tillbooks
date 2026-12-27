@@ -73,7 +73,12 @@ test('due and overdue tasks list; done, undated, far and snoozed ones do not; li
       ['Quittung ablegen', 'due'],
     ],
   );
-  assert.equal(items[0].deepLink.route, '/tasks');
+  // Each line opens ITS task, on the row and on its one decision (the UI audit: the click ended at the top of the list).
+  for (const item of items) {
+    assert.deepEqual(item.deepLink, { route: '/tasks', params: { focus: item.entityId } });
+    assert.deepEqual(item.decisionOptions[0].deepLink, item.deepLink);
+  }
+  assert.equal(new Set(items.map((i) => i.deepLink.params.focus)).size, 2);
   assert.equal(fx.deps.store.db.prepare('SELECT COUNT(*) AS n FROM task').get().n, before, 'reading wrote no task');
 });
 

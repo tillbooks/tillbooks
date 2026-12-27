@@ -14,26 +14,29 @@
  * click that slips through still surfaces the engine's own `permission_denied`.
  */
 import { VOCABULARY } from '../../components/icons';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
-import { isErr, type Err } from '../../lib/client';
+import { isErr, UNREADABLE_ANSWER, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied } from '../../components/states';
+import { EmptyState, ErrorBanner, NoWorkspaceState, isRightRefusal } from '../../components/states';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { TableGear, useReadRows, useTableList, type TableColumn } from '../../components/TableList';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
 import { Status } from '../../components/Status';
 import { DetailDrawer } from '../../components/DetailDrawer';
+import { useKept, useKeptForm } from '../../lib/useKeptForm';
 import { Modal } from '../../components/Modal';
 import './FixedAssets.css';
 import { ASSET_SETTINGS_HREF } from './assetSettings';
+import { AssetSetupSwitch, AssetsRefused, useBackToAnlagen } from './AnlagenPage';
 
 const AddGlyph = VOCABULARY.add.glyph;
 
@@ -88,59 +91,38 @@ function draftFrom(l: Location): Draft {
 
 export function AssetLocations() {
   const t = useT();
+  const back = useBackToAnlagen();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
 
-  const [locations, setLocations] = useState<Location[]>([]);
   const [search, setSearch] = useState('');
-  const shown = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return needle === '' ? locations : locations.filter((r) => `${r.code + ' ' + r.name}`.toLowerCase().includes(needle));
-  }, [locations, search]);
+  const needle = search.trim().toLowerCase();
+  const keep = useCallback((r: Location) => needle === '' || `${r.code} ${r.name}`.toLowerCase().includes(needle), [needle]);
   const [showArchived, setShowArchived] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const [denied, setDenied] = useState(false);
+  const read = useMemo(
+    () =>
+      workspaceId === null
+        ? null
+        : async (): Promise<Location[] | Err> => {
+            const listed = await client.call('asset_location_list', { workspaceId, ...(showArchived ? {} : { active: true }) });
+            return isErr(listed.body) ? listed.body : (parseLocations(listed.body) ?? UNREADABLE_ANSWER);
+          },
+    [client, workspaceId, showArchived],
+  );
+  const { rows: locations, loading, error: failed, load, again } = useReadRows<Location>(read);
   const [writeError, setWriteError] = useState<Err | null>(null);
   const [drawer, setDrawer] = useState<'closed' | 'create' | string>('closed');
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const kept = useKeptForm(workspaceId, 'assets.location.new', { onAct: () => setWriteError(null) });
+  const [newDraft, setNewDraft] = useKept<Draft>(kept, 'draft', EMPTY_DRAFT);
+  const [editDraft, setEditDraft] = useState<Draft>(EMPTY_DRAFT);
+  const creating = drawer === 'create';
+  const draft = creating ? newDraft : editDraft;
+  const setDraft = creating ? setNewDraft : setEditDraft;
   const [archiving, setArchiving] = useState<Location | null>(null);
 
   const canWrite = can(CAP.manageMasterData);
   const byId = useMemo(() => new Map(locations.map((l) => [l.id, l])), [locations]);
-
-  const load = useCallback(async () => {
-    if (workspaceId === null) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setFailed(false);
-    setDenied(false);
-    const listed = await client.call('asset_location_list', {
-      workspaceId,
-      ...(showArchived ? {} : { active: true }),
-    });
-    if (isErr(listed.body)) {
-      if (listed.body.error === 'permission_denied' || listed.status === 403) setDenied(true);
-      else setFailed(true);
-      setLoading(false);
-      return;
-    }
-    const parsed = parseLocations(listed.body);
-    if (parsed === null) {
-      setFailed(true);
-      setLoading(false);
-      return;
-    }
-    setLocations(parsed);
-    setLoading(false);
-  }, [client, workspaceId, showArchived]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const write = useCallback(
     async (action: string, input: Record<string, unknown>): Promise<boolean> => {
@@ -157,14 +139,22 @@ export function AssetLocations() {
     [client, workspaceId, load],
   );
 
+  /** One value from its cell: the form's verb, with this one field. The list reads itself again. */
+  const patch = useCallback(
+    async (l: Location, change: Record<string, unknown>): Promise<Err | null> => {
+      const response = await client.call('asset_location_update', { workspaceId, locationId: l.id, patch: change, idempotencyKey: newKey() });
+      return isErr(response.body) ? response.body : null;
+    },
+    [client, workspaceId],
+  );
+
   const openCreate = () => {
     setWriteError(null);
-    setDraft(EMPTY_DRAFT);
     setDrawer('create');
   };
   const openEdit = (l: Location) => {
     setWriteError(null);
-    setDraft(draftFrom(l));
+    setEditDraft(draftFrom(l));
     setDrawer(l.id);
   };
   const closeDrawer = () => setDrawer('closed');
@@ -177,7 +167,7 @@ export function AssetLocations() {
     };
     let ok = false;
     if (drawer === 'create') {
-      ok = await write('asset_location_create', { code: draft.code.trim(), ...shared, idempotencyKey: newKey() });
+      ok = await write('asset_location_create', { idempotencyKey: kept.key(), code: draft.code.trim(), ...shared });
     } else {
       // On edit, parentId '' means "clear to a root"; pass null so the engine detaches it.
       ok = await write('asset_location_update', {
@@ -187,7 +177,7 @@ export function AssetLocations() {
       });
     }
     if (ok) closeDrawer();
-  }, [write, draft, drawer]);
+  }, [write, draft, drawer, kept]);
 
   const confirmArchive = useCallback(async () => {
     if (archiving === null) return;
@@ -201,25 +191,50 @@ export function AssetLocations() {
     [locations, drawer],
   );
 
-  const columns: DataTableColumn<Location>[] = [
-    { key: 'code', header: t('assets.locations.col.code'), render: (l) => <span className="fa-code">{l.code}</span> },
-    { key: 'name', header: t('assets.locations.col.name'), render: (l) => l.name },
+  const parentCode = (l: Location): string => (l.parentId === null ? '-' : byId.get(l.parentId)?.code ?? l.parentId);
+  const columns = useMemo<TableColumn<Location>[]>(
+    () => [
+    { key: 'code', header: t('assets.locations.col.code'), name: true, render: (l) => <span className="fa-code">{l.code}</span> },
+    {
+      key: 'name',
+      header: t('assets.locations.col.name'),
+      name: true,
+      fill: true,
+      render: (l) => (
+        <>
+          <span className="fa-lead" title={l.name}>
+            {l.name}
+          </span>
+          {/* In use is the rule, so only what is not says so. */}
+          {!l.active && <span className="fa-state"> <Status kind="inactive" label={t('assets.locations.archived')} /></span>}
+        </>
+      ),
+    },
     {
       key: 'parent',
       header: t('assets.locations.col.parent'),
-      render: (l) => (l.parentId === null ? '-' : byId.get(l.parentId)?.code ?? l.parentId),
+      kind: 'category',
+      value: (l) => (l.parentId === null ? null : parentCode(l)),
+      edit: {
+        kind: 'choice',
+        needs: CAP.manageMasterData,
+        can: (l) => l.active,
+        now: (l) => l.parentId,
+        empty: true,
+        options: (l) => locations.filter((o) => o.active && o.id !== l.id).map((o) => ({ value: o.id, label: `${o.code} ${o.name}` })),
+        store: (l, next) => patch(l, { parentId: next }),
+      },
     },
     {
-      key: 'status',
-      header: t('assets.locations.col.status'),
-      render: (l) => (
-        <Status
-          kind={l.active ? 'success' : 'inactive'}
-          label={l.active ? t('assets.locations.active') : t('assets.locations.archived')}
-        />
-      ),
+      key: 'description',
+      header: t('assets.locations.field.description'),
+      hidden: true,
+      edit: { kind: 'text', needs: CAP.manageMasterData, can: (l) => l.active, now: (l) => l.description, empty: true, store: (l, next) => patch(l, { description: next }) },
     },
-  ];
+  ],
+    [t, byId, locations, patch]
+  );
+  const list = useTableList<Location>({ id: 'asset-locations', columns, rows: locations, rowKey: (l) => l.id, loads: 'all', keep, again });
 
   // K-21: the row opens the location's edit drawer; archiving sits behind the one quiet overflow.
   const locationActions = (l: Location): OverflowMenuItem[] =>
@@ -238,24 +253,25 @@ export function AssetLocations() {
       : [];
 
   if (workspaceId === null) return <NoWorkspaceState body={t('assets.locations.noWorkspace')} />;
-  if (denied) return <PermissionDenied title={t('assets.locations.title')} />;
+  if (failed !== null && isRightRefusal(failed)) return <AssetsRefused title={t('assets.setup.title')} aside={<AssetSetupSwitch page="locations" />} back={back} error={failed} />;
 
   return (
     <div className="fa">
       <SurfaceHeader
-        title={t('assets.locations.title')}
-        settingsHref={ASSET_SETTINGS_HREF}
-        settingsContext={t('assets.settings.context')}
+        title={t('assets.setup.title')}
+        titleAside={<AssetSetupSwitch page="locations" />}
+        back={back}
         help={<SurfaceHelp surface="FixedAssets" />}
+        {...(loading || failed !== null ? {} : list.count)}
         actions={
           <>
+            <TableGear allHref={ASSET_SETTINGS_HREF} />
             <button type="button" className="btn btn--secondary" onClick={openCreate} disabled={!canWrite}>
               <AddGlyph size={16} aria-hidden="true" />
               {t('assets.locations.new')}
             </button>
           </>
         }
-        count={shown.length}
       />
 
       <FilterBar
@@ -274,13 +290,11 @@ export function AssetLocations() {
         ]}
       />
 
-      {failed ? (
-        <ErrorBanner message={t('assets.locations.error.transport')} onRetry={() => void load()} />
+      {failed !== null ? (
+        <ErrorBanner error={failed} context="read" message={t('assets.locations.error.transport')} onRetry={() => void load()} />
       ) : (
         <DataTable
-          columns={columns}
-          rows={shown}
-          rowKey={(l) => l.id}
+          list={list}
           caption={t('assets.locations.title')}
           loading={loading}
           rowClassName={(l) => (l.active ? undefined : 'fa-row-archived')}
@@ -307,6 +321,7 @@ export function AssetLocations() {
         onClose={closeDrawer}
         title={drawer === 'create' ? t('assets.locations.form.createTitle') : t('assets.locations.form.editTitle')}
         closeLabel={t('assets.common.close')}
+        {...(creating ? { kept } : {})}
         footer={
           <>
             <button type="button" className="btn btn--ghost" onClick={closeDrawer}>

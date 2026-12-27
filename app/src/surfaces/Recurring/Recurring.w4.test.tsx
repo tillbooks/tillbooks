@@ -154,6 +154,23 @@ describe('Serien, W4: the selection bar (US-A12.34)', () => {
   });
 });
 
+describe('Serien on the shared list: ticks under a search', () => {
+  it('a ticked Serie the search hides is not taken by the run, and the line above says so', async () => {
+    const user = userEvent.setup();
+    const sent: Record<string, unknown>[] = [];
+    renderIt(base({ run_due_recurring: (input) => (sent.push(input), ok({ generated: 1, results: [] })) }, { bulk: 'on' }));
+    await user.click(await screen.findByRole('checkbox', { name: R.bulk.select.replace('{name}', 'Gartenpflege') }));
+    await user.click(screen.getByRole('checkbox', { name: R.bulk.select.replace('{name}', 'Hecke schneiden') }));
+    await user.click(screen.getByRole('button', { name: R.search }));
+    await user.type(screen.getByRole('searchbox'), 'Hecke');
+    const bar = screen.getByRole('toolbar', { name: R.bulk.bar });
+    expect(within(bar).getByText(R.bulk.count.replace('{n}', '1'))).toBeInTheDocument();
+    expect(screen.getByText(/ausgeblendet/)).toBeInTheDocument();
+    await user.click(within(bar).getByRole('button', { name: R.bulk.run }));
+    await waitFor(() => expect(sent[0]).toMatchObject({ scheduleIds: ['rsched_2'] }));
+  });
+});
+
 describe('Serien, W4: the group "Änderung" and the detail', () => {
   it('the group is hidden by default and, on, sends the one-off line as nextOnly', async () => {
     const user = userEvent.setup();
@@ -161,16 +178,16 @@ describe('Serien, W4: the group "Änderung" and the detail', () => {
     const canned = (change: string) =>
       base({ update_recurring_schedule: (input) => (sent.push(input), ok({ schedule: SCHEDULE('rsched_1', 'Gartenpflege') })) }, { change });
     const first = renderIt(canned('off'));
-    await user.click((await screen.findAllByRole('button', { name: /Aktionen für/ }))[0] as HTMLElement);
-    await user.click(screen.getByRole('menuitem', { name: R.action.edit }));
+    await user.click((await screen.findAllByRole('button', { name: /: Aufklappen$/ }))[0] as HTMLElement);
+    await user.click(await screen.findByRole('button', { name: R.action.edit }));
     expect(screen.queryByRole('group', { name: R.change.group })).toBeNull();
     first.unmount();
     resetPrefsModuleForTests();
     window.localStorage.clear();
 
     renderIt(canned('on'));
-    await user.click((await screen.findAllByRole('button', { name: /Aktionen für/ }))[0] as HTMLElement);
-    await user.click(screen.getByRole('menuitem', { name: R.action.edit }));
+    await user.click((await screen.findAllByRole('button', { name: /: Aufklappen$/ }))[0] as HTMLElement);
+    await user.click(await screen.findByRole('button', { name: R.action.edit }));
     const group = await screen.findByRole('group', { name: R.change.group });
     await user.click(within(group).getByRole('button', { name: R.change.oneOffAdd }));
     await user.type(within(group).getByRole('textbox', { name: `${R.change.oneOff} 1` }), 'Einrichtung');
@@ -179,7 +196,7 @@ describe('Serien, W4: the group "Änderung" and the detail', () => {
     await user.type(inputs[2] as HTMLElement, '150');
     await user.click(screen.getByRole('button', { name: R.form.save }));
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]).toMatchObject({ scheduleId: 'rsched_1', nextOnly: [{ description: 'Einrichtung', unitPriceMinor: 15000 }] });
+    expect(sent[0]).toMatchObject({ scheduleId: 'rsched_1', nextOnly: [{ description: 'Einrichtung', unitPriceMinor: 15000 }], nextOnlyRead: [] });
     expect((sent[0]?.patch as Record<string, unknown>).indexation).toBeUndefined();
   });
 
@@ -187,11 +204,13 @@ describe('Serien, W4: the group "Änderung" and the detail', () => {
     const user = userEvent.setup();
     const sent: Record<string, unknown>[] = [];
     renderIt(base({ pause_recurring_schedule: (input) => (sent.push(input), ok({ schedule: SCHEDULE('rsched_1', 'Gartenpflege', { status: 'paused' }) })) }));
-    await user.click(await screen.findByRole('button', { name: 'Gartenpflege' }));
-    await user.click(await screen.findByRole('button', { name: R.pauseUntil.open }));
+    await user.click(await screen.findByRole('button', { name: 'Gartenpflege: Aufklappen' }));
+    await user.click(await screen.findByRole('button', { name: /Aktionen für/ }));
+    await user.click(screen.getByRole('menuitem', { name: R.pauseUntil.open }));
     await user.type(screen.getByLabelText(R.pauseUntil.day), '2027-01-15');
-    const detail = screen.getByRole('region', { name: R.history.title });
-    await user.click(within(detail).getByRole('button', { name: R.action.pause }));
+    const detail = screen.getByRole('region', { name: 'Gartenpflege' });
+    // The form's own button, beside the icon that pauses at once.
+    await user.click(within(detail).getAllByRole('button', { name: R.action.pause }).at(-1) as HTMLElement);
     await waitFor(() => expect(sent[0]).toMatchObject({ scheduleId: 'rsched_1', resumeOn: '2027-01-15' }));
   });
 
@@ -208,11 +227,28 @@ describe('Serien, W4: the group "Änderung" and the detail', () => {
         update_recurring_schedule: (input) => (sent.push(input), ok({ schedule: proposed })),
       }),
     );
-    await user.click(await screen.findByRole('button', { name: 'Gartenpflege' }));
+    await user.click(await screen.findByRole('button', { name: 'Gartenpflege: Aufklappen' }));
     const due = await screen.findByRole('region', { name: R.change.indexDue });
     expect(within(due).getByText(/430\.50/)).toBeInTheDocument();
     await user.click(within(due).getByRole('button', { name: R.change.indexConfirm }));
     await waitFor(() => expect(sent[0]).toMatchObject({ scheduleId: 'rsched_1', patch: {}, confirmIndex: {} }));
+  });
+
+  it('what was typed into one Serie and left is not shown in the next one, nor in a new one (D315)', async () => {
+    const user = userEvent.setup();
+    renderIt(base({}, { change: 'off' }));
+    const line = () => screen.getByPlaceholderText<HTMLInputElement>(R.form.lineDescriptionPlaceholder);
+    const edit = async () => user.click(await screen.findByRole('button', { name: R.action.edit }));
+    await user.click((await screen.findAllByRole('button', { name: /: Aufklappen$/ }))[0] as HTMLElement);
+    await edit();
+    const stored = line().value;
+    await user.type(line(), ' XYZ');
+    await user.keyboard('{Escape}');
+    await edit();
+    expect(line()).toHaveValue(stored);
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: R.new }));
+    expect(line().value).not.toContain('XYZ');
   });
 });
 
@@ -221,22 +257,26 @@ describe('Serien, W4: history, contract terms and own fields (US-A12.23, .24, .1
     const user = userEvent.setup();
     renderIt(
       base({
+        list_members: ok({ members: [{ userId: 'user_1', actorId: 'studio', displayName: 'Nora Beispiel', email: null }, { userId: 'user_2', actorId: 'user_2', displayName: null, email: null }] }),
         get_recurring_schedule: ok({
           schedule: SCHEDULE('rsched_1', 'Gartenpflege'),
           runs: [],
           upcoming: [],
           history: [
-            { action: 'recurring_schedule_created', actor: 'owner', at: '2026-07-01T09:00:00.000Z' },
-            { action: 'recurring_schedule_updated', actor: 'owner', at: '2026-07-02T09:00:00.000Z' },
+            { action: 'recurring_schedule_created', actor: 'user_1', at: '2026-07-01T09:00:00.000Z' },
+            { action: 'recurring_schedule_updated', actor: 'user_2', at: '2026-07-02T09:00:00.000Z' },
           ],
           contract: { termEnd: '2027-07-31', lastNoticeDay: '2027-07-01' },
         }),
       }),
     );
-    await user.click(await screen.findByRole('button', { name: 'Gartenpflege' }));
+    await user.click(await screen.findByRole('button', { name: 'Gartenpflege: Aufklappen' }));
     expect(await screen.findByText(periodsDe.audit.action.recurring_schedule_updated)).toBeInTheDocument();
     expect(screen.getByText(periodsDe.audit.action.recurring_schedule_created)).toBeInTheDocument();
     expect(screen.getByText(/01\.07\.2027/)).toBeInTheDocument();
+    // Who changed it is a person's name, never the stored id.
+    expect(await screen.findByText('Nora Beispiel')).toBeInTheDocument();
+    expect(screen.queryByText(/user_\d/)).toBeNull();
   });
 
   it('an end before the term asks again, naming the term, and confirm sends the reason', async () => {
@@ -251,7 +291,8 @@ describe('Serien, W4: history, contract terms and own fields (US-A12.23, .24, .1
             : { status: 400, body: { ok: false, error: 'needs_confirmation', termEnd: '2027-07-31' } }),
       }),
     );
-    await user.click((await screen.findAllByRole('button', { name: /Aktionen für/ }))[0] as HTMLElement);
+    await user.click((await screen.findAllByRole('button', { name: /: Aufklappen$/ }))[0] as HTMLElement);
+    await user.click(await screen.findByRole('button', { name: /Aktionen für/ }));
     await user.click(screen.getByRole('menuitem', { name: R.action.end }));
     const dialog = await screen.findByRole('dialog', { name: R.contract.endTitle });
     await user.click(within(dialog).getByRole('button', { name: R.action.end }));
@@ -275,7 +316,7 @@ describe('Serien, W4: history, contract terms and own fields (US-A12.23, .24, .1
         set_field_value: (input) => (sent.push(input), ok({ fieldKey: 'vertragsnummer', cleared: false })),
       }),
     );
-    await user.click(await screen.findByRole('button', { name: 'Gartenpflege' }));
+    await user.click(await screen.findByRole('button', { name: 'Gartenpflege: Aufklappen' }));
     const group = await screen.findByRole('region', { name: R.fields.title });
     await user.type(within(group).getByRole('textbox'), 'V-2026-7');
     await user.click(within(group).getByRole('button', { name: R.form.save }));

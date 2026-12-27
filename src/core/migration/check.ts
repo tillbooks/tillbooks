@@ -296,7 +296,8 @@ export function runCheck(ctx: WorkspaceContext, plan: PlanRow, step: StepRow, ag
   // The hash, over LOCALE-NEUTRAL values only (raw Rappen, ISO dates): stable under a locale change,
   // moved by any input change. `detail` is presentation and deliberately outside it.
   const checkHash = sha256Canonical({
-    v: 1,
+    // 2 since 24.12.2026: the opening is booked on the cutover date, so an approval given before that is asked again.
+    v: step.data_class === 'opening_balances' ? 2 : 1,
     planId: plan.id,
     stepId: step.id,
     against,

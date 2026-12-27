@@ -59,7 +59,7 @@ export function prefsActions(h: PrefsActionHelpers): ActionDef[] {
     ctxAction(
       'prefs_set',
       'write:reversible:ui-state',
-      "Set a person's preference (a look or arrangement, never anything the books do; workspace behaviour is settings_set). A person sets their own. An agent passes forPerson, the person whose screen it arranges, while agent.may_set_person_prefs is on; refusals are pref_not_yours with a reason (name_the_person lists the persons). value must fit the key's schema (invalid_pref_value). The way back is prefs_set to previousValue, or prefs_reset.",
+      "Set a person's preference (a look or arrangement, never anything the books do; workspace behaviour is settings_set). A person sets their own. An agent passes forPerson, the person whose screen it arranges, while agent.may_set_person_prefs is on; refusals are pref_not_yours with a reason (name_the_person lists the persons; person_only for a key that stays the person's, and for a key written through its own verbs, such as insights.board, use names them). value must fit the key's schema (invalid_pref_value). The way back is prefs_set to previousValue, or prefs_reset.",
       ctxSchema({ key: STR, value: VALUE, forPerson: STR }, ['key', 'value']),
       (ctx, input) => prefsSet(ctx, input),
     ),

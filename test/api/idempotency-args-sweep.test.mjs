@@ -23,13 +23,17 @@
  *    authentication (security review), so its engine-scoped memo decides, as before N01.
  */
 
+import { LIVE_ONLY_VERBS } from '../payroll/guard-support.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate as turn } from 'node:timers/promises';
 
 import { ACTIONS, getAction } from '../../dist/api/registry.js';
 import { APPROVAL_CONFIRMS_FIELD } from '../../dist/core/agent/dialMap.js';
 import { TRANSPORT_ONLY_FIELDS, freeTextFieldsOf } from '../../dist/core/store/idempotencyArgs.js';
-import { SCENARIOS, fixture } from './conformance-contract.mjs';
+import { shadowReplayOf, withShadowRead } from '../../dist/core/payroll/inhouse/shadowStore.js';
+import { shadowTableNames } from '../../dist/core/payroll/inhouse/schema.js';
+import { SCENARIOS, fixture, seatFor } from './conformance-contract.mjs';
 
 /**
  * The verbs whose scenario's first call writes nothing to the book, so no key is spent. A key is spent
@@ -53,6 +57,7 @@ const UNCLAIMED = {
   onboard_client: PRE_WORKSPACE,
   restore_backup: PRE_WORKSPACE,
   portal_quote_accept: 'token-authenticated: the tenant is the token\'s live grant, resolved inside the verb; its memo is scoped to (grant, quote, key)',
+  apply_restored_agent_powers: 'a dispatcher: every right is remembered under the key and its own name, and another value for it under the same key refuses idempotency_key_conflict (test/data/restored-powers-choice.test.mjs)',
   // N01 critic: a dispatcher holds no outer claim; each item claims its own key (<key>:<bankTxnId>).
   book_bank_lines: 'a dispatcher: every item is one book_bank_line under <idempotencyKey>:<bankTxnId>, claimed and compared there (test/api/n01-agent-ergonomics.test.mjs)',
 };
@@ -80,6 +85,13 @@ function snapshot(store) {
   for (const t of tables) out[t] = rowsStatement(store, t).all();
   return JSON.stringify(out);
 }
+
+/**
+ * A shadow-realm write (`realm: 'shadow'`, Lohn L2) keeps its key and its rows in the workspace's shadow payroll file,
+ * never in the book: `spent` and `wrote` are read there too, and its book must hold no claim of it.
+ */
+const shadowOf = (fx, read) => withShadowRead(fx.deps.store, fx.workspaceId, (db) => (db === null ? null : read(db)));
+const shadowSnapshot = (fx) => shadowOf(fx, (db) => JSON.stringify(shadowTableNames().map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())));
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** Another value of the same kind, or undefined when there is no obvious one (an object). */
@@ -112,8 +124,19 @@ const SECRET_ARGUMENTS = {
   'set_settlement_source.feedToken': 'the feed token: its value is never hashed into the book; a same-key retry replays and stores nothing',
 };
 
-/** Every write verb with a keyed scenario, and the fields a real-argument mutation may change. */
-function keyedVerbs() {
+/**
+ * Every write verb with a keyed scenario, and the fields a real-argument mutation may change. Computed once per file
+ * and shared by the tests below (17.12.2026): it builds one fixture per write verb (about 650 of them, some 40 s) only
+ * to read each scenario's input, and holds no store, only the action, its scenario and field names, so sharing it
+ * changes nothing a test sees.
+ */
+let keyedVerbsMemo;
+async function keyedVerbs() {
+  keyedVerbsMemo ??= await computeKeyedVerbs();
+  return keyedVerbsMemo;
+}
+
+async function computeKeyedVerbs() {
   const out = [];
   for (const action of ACTIONS.filter((a) => a.kind === 'write')) {
     const scenario = SCENARIOS[action.name];
@@ -130,39 +153,49 @@ function keyedVerbs() {
       out.push({ action, scenario, fields });
     } finally {
       fx.deps.store.close();
+      await turn();
     }
   }
   return out;
 }
 
-/** Run the scenario, then `variant(input)` under the same key; report what the second call did. */
-function probe(action, scenario, variant) {
+/**
+ * Run the scenario, then `variant(input)` under the same key; report what the second call did. The event loop turns after
+ * each book: only then SQLite's memory for its statements comes back.
+ */
+async function probe(action, scenario, variant) {
   const fx = fixture();
   try {
     const input = scenario(fx);
-    const first = action.run(fx.deps, input);
+    const first = action.run(seatFor(fx, action.name), input);
     if (first.ok !== true) return { skipped: `the scenario's first call failed: ${first.error}` };
     // By verb and key: a pre-workspace verb (`create_workspace`) and a token verb record under the
     // workspace they act in, which is not always the fixture's.
-    const spent = fx.deps.store.db
+    const inBook = fx.deps.store.db
       .prepare('SELECT COUNT(*) AS n FROM idempotency_args WHERE verb = ? AND caller_key = ?')
       .get(action.name, input.idempotencyKey).n;
+    // Lohn L4: a release or a correction runs in a book switched over (`LIVE_ONLY_VERBS`), where the book's own claim holds the key.
+    const shadow = action.realm === 'shadow' && !LIVE_ONLY_VERBS.includes(action.name);
+    if (shadow) assert.equal(inBook, 0, `${action.name}: a shadow write leaves no claim in the book`);
+    const spent = shadow ? Number(shadowOf(fx, (db) => shadowReplayOf(db, fx.workspaceId, action.name, input.idempotencyKey)) !== undefined) : inBook;
     const second = variant(input);
     if (second === undefined) return { skipped: 'no mutation for this value' };
-    const before = snapshot(fx.deps.store);
-    const res = action.run(fx.deps, second.input);
-    return { spent: spent === 1, res, field: second.field, wrote: snapshot(fx.deps.store) !== before };
+    const state = () => snapshot(fx.deps.store) + (shadow ? shadowSnapshot(fx) : '');
+    const before = state();
+    const res = action.run(seatFor(fx, action.name), second.input);
+    return { spent: spent === 1, res, field: second.field, wrote: state() !== before };
   } finally {
     fx.deps.store.close();
+    await turn();
   }
 }
 
-test('every keyed write verb spends its key on its act, and refuses it with an UNREAD field added', () => {
+test('every keyed write verb spends its key on its act, and refuses it with an UNREAD field added', async () => {
   const problems = [];
   let refused = 0;
-  const verbs = keyedVerbs();
+  const verbs = await keyedVerbs();
   for (const { action, scenario } of verbs) {
-    const r = probe(action, scenario, (input) => ({ input: { ...input, n01ArgsProbe: 'other arguments' }, field: 'n01ArgsProbe' }));
+    const r = await probe(action, scenario, (input) => ({ input: { ...input, n01ArgsProbe: 'other arguments' }, field: 'n01ArgsProbe' }));
     if (r.skipped !== undefined) continue; // conformance rule 8 reports a scenario that cannot succeed
     if (r.wrote) problems.push(`${action.name}: the same-key probe WROTE to the database`);
     if (action.name in NOT_SPENT || action.name in UNCLAIMED) {
@@ -182,13 +215,13 @@ test('every keyed write verb spends its key on its act, and refuses it with an U
   assert.ok(refused > 380, `the sweep must be real: ${refused} verbs refused`);
 });
 
-test('every REAL argument of every keyed write verb, mutated under the spent key, refuses naming it and writes nothing', () => {
+test('every REAL argument of every keyed write verb, mutated under the spent key, refuses naming it and writes nothing', async () => {
   const problems = [];
   let refused = 0;
-  for (const { action, scenario, fields } of keyedVerbs()) {
+  for (const { action, scenario, fields } of await keyedVerbs()) {
     if (action.name in NOT_SPENT || action.name in UNCLAIMED) continue;
     for (const field of fields) {
-      const r = probe(action, scenario, (input) => {
+      const r = await probe(action, scenario, (input) => {
         const mv = mutate(input[field]);
         return mv === undefined ? undefined : { input: { ...input, [field]: mv }, field };
       });
@@ -203,15 +236,15 @@ test('every REAL argument of every keyed write verb, mutated under the spent key
   assert.ok(refused > 850, `the mutation pass must be real: ${refused} mutations refused`);
 });
 
-test('every ENUM-valued argument (a closed code, a coded reason included) changed to another value refuses naming it', () => {
+test('every ENUM-valued argument (a closed code, a coded reason included) changed to another value refuses naming it', async () => {
   const problems = [];
   let refused = 0;
-  for (const { action, scenario } of keyedVerbs()) {
+  for (const { action, scenario } of await keyedVerbs()) {
     if (action.name in NOT_SPENT || action.name in UNCLAIMED) continue;
     for (const [field, spec] of Object.entries(action.inputSchema.properties)) {
       const values = Array.isArray(spec?.enum) ? spec.enum : undefined;
       if (values === undefined || values.length < 2) continue;
-      const r = probe(action, scenario, (input) => {
+      const r = await probe(action, scenario, (input) => {
         if (!(field in input)) return undefined;
         const other = values.find((v) => v !== input[field]);
         return { input: { ...input, [field]: other }, field };
@@ -226,9 +259,9 @@ test('every ENUM-valued argument (a closed code, a coded reason included) change
   assert.ok(refused >= 3, `the enum pass must be real: ${refused} refused`);
 });
 
-test('CRITIC: a coded reason changed under a spent key refuses (stock_move, provision_create, ignore_bank_line)', () => {
-  for (const [verb, other] of [['stock_move', 'issue'], ['stock_move', 'adjust'], ['provision_create', 'prozess'], ['ignore_bank_line', 'duplicate']]) {
-    const r = probe(getAction(verb), SCENARIOS[verb], (input) => (input.reason === other ? undefined : { input: { ...input, reason: other }, field: 'reason' }));
+test('CRITIC: a coded reason changed under a spent key refuses (stock_move, provision_create, ignore_bank_line)', async () => {
+  for (const [verb, other] of [['stock_move', 'receipt'], ['stock_move', 'adjust'], ['provision_create', 'prozess'], ['ignore_bank_line', 'duplicate']]) {
+    const r = await probe(getAction(verb), SCENARIOS[verb], (input) => (input.reason === other ? undefined : { input: { ...input, reason: other }, field: 'reason' }));
     assert.equal(r.skipped, undefined, `${verb}: ${r.skipped}`);
     assert.equal(r.res.error, 'idempotency_key_conflict', `${verb} reason=${other}: ${JSON.stringify(r.res)}`);
     assert.deepEqual(r.res.fields, ['reason']);
@@ -236,7 +269,7 @@ test('CRITIC: a coded reason changed under a spent key refuses (stock_move, prov
   }
 });
 
-test('the money verbs the critic reproduced refuse on the argument that moves money', () => {
+test('the money verbs the critic reproduced refuse on the argument that moves money', async () => {
   const cases = [
     ['record_expense', 'amountMinor'],
     ['create_entry_for_txn', 'contraAccountId'],
@@ -247,7 +280,7 @@ test('the money verbs the critic reproduced refuse on the argument that moves mo
     ['create_vendor_bill', 'amountMinor'],
   ];
   for (const [verb, field] of cases) {
-    const r = probe(getAction(verb), SCENARIOS[verb], (input) => {
+    const r = await probe(getAction(verb), SCENARIOS[verb], (input) => {
       assert.ok(field in input, `${verb}: the scenario sends no ${field}`);
       return { input: { ...input, [field]: mutate(input[field]) }, field };
     });
@@ -258,7 +291,7 @@ test('the money verbs the critic reproduced refuse on the argument that moves mo
   }
 });
 
-test('an approval replay never false-conflicts: the confirm field it injects is not an argument', () => {
+test('an approval replay never false-conflicts: the confirm field it injects is not an argument', async () => {
   // `approveDraftedAction` replays the drafted payload with the verb's confirm field set to true. A
   // later same-key call WITHOUT the field (the agent's own retry) must not be told the key means
   // something else. Driven over every confirm-gated verb that has a keyed scenario.
@@ -272,12 +305,12 @@ test('an approval replay never false-conflicts: the confirm field it injects is 
     try {
       const input = scenario(fx);
       if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) continue;
-      const approvedReplay = action.run(fx.deps, { ...input, [field]: true });
+      const approvedReplay = action.run(seatFor(fx, action.name), { ...input, [field]: true });
       if (approvedReplay.ok !== true) continue;
       driven += 1;
       const { [field]: _dropped, ...withoutField } = input;
       for (const retry of [withoutField, { ...input, [field]: true }]) {
-        const res = action.run(fx.deps, retry);
+        const res = action.run(seatFor(fx, action.name), retry);
         if (res.ok === false && res.error === 'idempotency_key_conflict') {
           problems.push(`${verb}: a retry ${field in retry ? 'with' : 'without'} ${field} false-conflicted`);
         }

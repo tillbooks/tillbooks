@@ -19,7 +19,9 @@ import { buildScorReference } from '../../dist/core/sales/qrbill.js';
 import { captureIntake, captureExtract, captureCommit, captureDiscard, getCapture, getVendorBill } from '../../dist/core/purchase/index.js';
 import { getFileContent } from '../../dist/core/files/files.js';
 import { createContact } from '../../dist/core/sales/index.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { makeContext } from '../../dist/core/context.js';
 import { setup } from './support.mjs';
 

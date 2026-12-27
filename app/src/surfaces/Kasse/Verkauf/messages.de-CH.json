@@ -49,7 +49,11 @@
       "gwg_identification_required": "Über der GwG-Grenze braucht es die Angaben zur Käuferin und die Unterlagen.",
       "void_not_same_day": "Ein Verkauf von einem anderen Tag geht nur als Rückgabe.",
       "refund_exceeds_sale": "Mehr als verkauft geht nicht zurück.",
-      "reason_required": "Bitte einen Grund angeben."
+      "reason_required": "Bitte einen Grund angeben.",
+      "pos_currency_unsupported": "Der Preis dieses Artikels steht in einer anderen Währung. Tippe den Preis ein.",
+      "needs_fx_rate": "Für die Währung dieses Artikels fehlt der Kurs von heute. Tippe den Preis ein.",
+      "unit_conversion_inexact": "Der Preis dieses Artikels gilt für eine andere Einheit und geht nicht auf den Rappen auf. Tippe den Preis ein.",
+      "unit_factor_invalid": "Der Preis dieses Artikels gilt für eine Einheit ohne Umrechnung. Tippe den Preis ein."
     }
   }
 }

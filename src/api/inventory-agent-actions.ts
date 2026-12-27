@@ -33,6 +33,7 @@ import {
   inventoryReorderCandidates,
 } from '../core/inventory/index.js';
 import type { ActionKind } from './actionKind.js';
+import { STOCK_FILTER } from './nested-schemas.js';
 
 export interface InventoryAgentActionHelpers {
   ctxAction(
@@ -67,7 +68,7 @@ export function inventoryAgentActions(h: InventoryAgentActionHelpers): readonly 
       'inventory_stock_position',
       'read',
       `Die Bestandsposition (stock position, US-J07.1): what is on hand, where, and (optionally) what it is worth, in one structured call. Sum the append-only J02 movement ledger into (item, location) positions under an optional filter (item_ids, location_ids, warehouse_ids, lot_codes, serial_numbers, only_positive), optionally rolled up by group_by (none | item | location | warehouse). On-hand is always SUM(stock_movement.qty), never a stored column, so a position can never disagree with the ledger it sums. With include_valuation the extended value comes from the pure J03 valuation preview, integer Rappen, so it equals a direct valuation call for the same (item, location). Returns rows plus a totals footer (count, qty, value_rappen) and stable limit / offset pagination; an empty match answers ok with message no_positions_matching. A foreign item / location / warehouse id is not_found (tenant isolation). Posts nothing.`,
-      ctxSchema({ filter: OBJECT, include_valuation: BOOL, group_by: STR, limit: INT, offset: INT }),
+      ctxSchema({ filter: STOCK_FILTER, include_valuation: BOOL, group_by: STR, limit: INT, offset: INT }),
       (ctx, input) => inventoryStockPosition(ctx, as(input)),
     ),
     ctxAction(
@@ -80,7 +81,7 @@ export function inventoryAgentActions(h: InventoryAgentActionHelpers): readonly 
     ctxAction(
       'inventory_valuation_status',
       'read',
-      `Der Bewertungsstatus (valuation status / drift, US-J07.3, the OP11 surface): recompute the current inventory value LIVE from the J02 ledger through the J03 method at as_of (default today, optional method override), read the most recent POSTED J06 valuation run at or before that cut-off, and report current_value_rappen, last_posted_value_rappen, drift_rappen, drift_pct, last_posted_at, last_run_id and a status of aligned | drift_present | never_posted. Drift is REPORTED, never auto-corrected: J07 posts nothing and reaches no GL. With include_detail the per-item current values are returned. This is the hard check the period-close checklist reads. Zero inventory answers zeros, aligned.`,
+      `Der Bewertungsstatus (valuation status / drift, US-J07.3, the OP11 surface): the value of the goods LIVE from the J02 ledger through the J03 method at as_of (default today, optional method override) beside what the stock account shows, as inventory_reconciliation_report says it. Reports current_value_rappen, drift_rappen (goods less stock account), drift_pct, next_run_rappen (what a run for that day would book now), open_entries, open_write_downs (items whose old write-down nobody has answered for; next_run_rappen is null then, inventory_writedown_takeover_preview shows them), last_posted_value_rappen, last_posted_at, last_run_id and a status: aligned | drift_present | entries_open (entries made by hand on the stock account or an old write-down wait for a person's word, a run asks for it) | never_posted (no run yet, drift 0) | several_stock_accounts (drift, next run, open entries and open write-downs are null, the accounts are listed, and every run is refused). Drift with next_run_rappen 0 is an entry a person left beside the stock: no run books it away. Drift is REPORTED, never auto-corrected: J07 posts nothing and reaches no GL. With include_detail the per-item current values are returned. The check before a period is locked is inventory_reconciliation_check.`,
       ctxSchema({ as_of: STR, method: STR, include_detail: BOOL, thresholds: OBJECT }),
       (ctx, input) => inventoryValuationStatus(ctx, as(input)),
     ),
@@ -108,7 +109,7 @@ export function inventoryAgentActions(h: InventoryAgentActionHelpers): readonly 
     ctxAction(
       'inventory_lot_trace',
       'read',
-      `Die Chargen- / Seriennummern-Verfolgung (lot / serial trace, US-J07.7): given a lot_code or a serial_number (optionally disambiguated by item_id), return the current position(s) (location and remaining qty for a lot, current location and status for a serial) and the full chronological J02 movement history for that lot / serial. Supports the OR 957a duty to keep orderly, verifiable inventory records. A lot / serial that does not exist in this workspace answers a soft found:false (not a hard error, and never a cross-tenant leak). Reads only, posts nothing.`,
+      `Die Chargen- / Seriennummern-Verfolgung (lot / serial trace, US-J07.7): given a lot_code or a serial_number (optionally disambiguated by item_id), return the current position(s) (location and remaining qty for a lot, current location and status for a serial) and the full chronological J02 movement history for that lot / serial. Supports the OR 957a duty to keep orderly, verifiable inventory records. The history is whole however long it is (movementsTotal says how many movements). A number that several items carry, asked without item_id, answers every one of them: ambiguous true, choices [{ itemId, itemName, lotId or serialId }] and traces, one whole trace per item; with item_id, or with one match, the trace stands in the answer itself as before. A lot / serial that does not exist in this workspace answers a soft found:false (not a hard error, and never a cross-tenant leak). Reads only, posts nothing.`,
       ctxSchema({ lot_code: STR, serial_number: STR, item_id: STR }),
       (ctx, input) => inventoryLotTrace(ctx, as(input)),
     ),

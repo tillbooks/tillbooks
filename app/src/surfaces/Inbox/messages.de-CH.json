@@ -41,7 +41,11 @@
       "invoice_issued": "Rechnung gestellt",
       "invoice_sent": "Rechnung versendet",
       "deal_stage_changed": "Deal in neue Phase verschoben",
-      "payment_recorded": "Zahlung erfasst"
+      "payment_recorded": "Zahlung erfasst",
+      "own_iban_changed": "IBAN von «{account}» geändert",
+      "own_iban_added": "Neues Bankkonto «{account}»",
+      "own_iban_returned": "Bankkonto «{account}» ist wieder aktiv",
+      "own_iban_company": "IBAN deiner Firma geändert"
     },
     "prefs": {
       "title": "Benachrichtigungen",

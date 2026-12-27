@@ -43,6 +43,7 @@ test('F02: the portal engine reaches no posting path (P3)', () => {
   // a money table.
   const forbidden = [
     /\bpostEntry\s*\(/,
+    /\bpostEvent(?:Internal|InternalChecked)?\b\s*\(/, // G24 K6b: the one door's three twins
     /\brecordPayment\s*\(/,
     /INSERT INTO journal_entry\b/,
     /INSERT INTO payment\b/,
@@ -59,7 +60,7 @@ test('F02: the portal engine reaches no posting path (P3)', () => {
   // Non-vacuous both ways: the posting probe MUST find its prey where it legitimately lives, and
   // F02's two allowed money-path touches must really be there.
   const payments = readFileSync(fileURLToPath(new URL('../../src/core/payments/payment.ts', import.meta.url)), 'utf8');
-  assert.ok(/\bpostEntry\s*\(/.test(payments), 'the postEntry probe cannot find postEntry even in A14');
+  assert.ok(/\bpostEvent\b\s*\(/.test(payments), 'the door probe cannot find recordPayment\'s postEvent call in A14 (G24 K6b)');
   const engine = readFileSync(`${PORTAL_DIR}grants.ts`, 'utf8');
   assert.ok(/\bacceptQuote\s*\(/.test(engine), 'the C02 accept delegation is gone: how does the portal accept a quote?');
   assert.ok(/\bbuildQrBill\s*\(/.test(engine), 'the A11 QR-reference read is gone: the portal must surface A11\'s own reference');

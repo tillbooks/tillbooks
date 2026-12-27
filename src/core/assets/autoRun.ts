@@ -24,7 +24,9 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import type { AttentionItem, QueueProvider } from '../attention/types.js';
 import { getSetting } from '../settings/settings.js';
-import { assetDepreciationRunCreate } from './depreciationRun.js';
+import { assetDepreciationRunCreate, isStaleDraft } from './depreciationRun.js';
+import { fiscalYearStartOf } from '../ledger/periods.js';
+import { askedRunPeriod, monthsFrom, previousPeriod, runPeriodOf } from './depreciationSpan.js';
 import { bookToday } from '../time/day.js';
 
 export const AUTO_RUN_SETTING = 'assets.auto_run';
@@ -35,23 +37,25 @@ const RUN_ENTITY_KIND = 'asset_depreciation_run';
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}/;
 
 /**
- * The last period that has ENDED by `today` (YYYY-MM-DD), in the run's own vocabulary: the previous
- * month `YYYY-MM`, the previous quarter `YYYY-Qn` or the previous year `YYYY`.
+ * The run periods to prepare by `today` (YYYY-MM-DD), oldest first: the last one of the frequency that has ENDED. A
+ * quarter the closing date falls into, or a business year from the middle of a month, has no run of its own: its ended
+ * months are prepared one by one, so that none of them posts in the next business year.
  */
-export function lastEndedPeriod(frequency: string, today: string): string {
-  const y = Number(today.slice(0, 4));
-  const m = Number(today.slice(5, 7));
-  if (frequency === 'yearly') return String(y - 1);
-  if (frequency === 'quarterly') {
-    const q = Math.floor((m - 1) / 3) + 1;
-    return q === 1 ? `${y - 1}-Q4` : `${y}-Q${q - 1}`;
-  }
-  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+export function endedPeriods(ctx: WorkspaceContext, today: string): string[] {
+  const lastMonth = previousPeriod(today.slice(0, 7));
+  const own = runPeriodOf(ctx, lastMonth);
+  const ended = own.end <= lastMonth ? own : runPeriodOf(ctx, previousPeriod(own.start));
+  const splitQuarter = ended.kind === 'month' && getSetting<string>(ctx, 'assets.run_frequency') === 'quarterly' && fiscalYearStartOf(ctx).endsWith('-01');
+  if (!splitQuarter) return [ended.label];
+  const month = Number(ended.start.slice(5, 7));
+  return monthsFrom(`${ended.start.slice(0, 5)}${String(month - ((month - 1) % 3)).padStart(2, '0')}`, ended.start);
 }
 
 interface LiveRunRow {
   id: string;
   period: string;
+  period_start: string | null;
+  period_end: string | null;
   status: string;
   total_amount_rappen: number;
   asset_count: number;
@@ -59,13 +63,19 @@ interface LiveRunRow {
 }
 
 function liveRunFor(ctx: WorkspaceContext, period: string): LiveRunRow | undefined {
-  return ctx.store.db
-    .prepare(
-      `SELECT id, period, status, total_amount_rappen, asset_count, calculated_at FROM asset_depreciation_run
-        WHERE workspace_id = ? AND period = ? AND status != 'reversed'
-        ORDER BY created_at DESC, id DESC LIMIT 1`,
-    )
-    .get(ctx.workspaceId, period) as LiveRunRow | undefined;
+  const asked = askedRunPeriod(ctx, period);
+  const [start, end] = 'ok' in asked ? [period, period] : [asked.start, asked.end];
+  // A draft that can never post does not count as the period's run, so it never keeps the next one from being prepared.
+  // One made under a name no run takes any more (a quarter over the closing date) counts for the months it holds.
+  return (
+    ctx.store.db
+      .prepare(
+        `SELECT id, period, period_start, period_end, status, total_amount_rappen, asset_count, calculated_at FROM asset_depreciation_run
+          WHERE workspace_id = ? AND status != 'reversed' AND (period = ? OR (status = 'draft' AND period_start <= ? AND period_end >= ?))
+          ORDER BY period = ? DESC, created_at DESC, id DESC`,
+      )
+      .all(ctx.workspaceId, period, start, end, period) as LiveRunRow[]
+  ).find((r) => (r.period === period || 'ok' in askedRunPeriod(ctx, r.period)) && !isStaleDraft(ctx, r));
 }
 
 export interface RunPrepareInput {
@@ -90,34 +100,43 @@ export function assetDepreciationRunPrepare(ctx: WorkspaceContext, input: RunPre
   // The `run_due_automations` clamp: a day after today would prepare a period that has not ended.
   if (today > now) return err('as_of_in_future', { asOf: today, now });
 
-  const frequency = getSetting<string>(ctx, 'assets.run_frequency');
-  const period = lastEndedPeriod(typeof frequency === 'string' ? frequency : 'monthly', today);
-
   return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'asset_depreciation_run_prepare', (): Result => {
-    const live = liveRunFor(ctx, period);
-    if (live !== undefined) {
-      return ok({ prepared: false, reason: live.status === 'posted' ? 'run_posted' : 'run_exists', period, runId: live.id, runStatus: live.status });
+    let answer: Result = err('invalid_period', { asOf: today });
+    let locked: Result | null = null;
+    for (const period of endedPeriods(ctx, today)) {
+      const live = liveRunFor(ctx, period);
+      if (live !== undefined) {
+        answer = ok({ prepared: false, reason: live.status === 'posted' ? 'run_posted' : 'run_exists', period, runId: live.id, runStatus: live.status });
+        // A draft waits for the person before the next month is prepared, which would charge its months again.
+        if (live.status === 'draft') return answer;
+        continue;
+      }
+      const created = assetDepreciationRunCreate(ctx, { period, idempotencyKey: `asset_run_prepare:${ctx.ids.next('arp')}` });
+      // A refusal of the create (a locked period, a missing rate) is the person's to read: nothing was written. A locked
+      // month of a split quarter does not hold back the open ones after it.
+      if (!created.ok && created.error !== 'period_locked') return created;
+      if (!created.ok) {
+        locked = created;
+        continue;
+      }
+      const run = (created as unknown as { run: { id: string } | null }).run;
+      if (run !== null) return ok({ prepared: true, period, runId: run.id, runStatus: 'draft', run, lines: created.lines, warnings: created.warnings, skipped: created.skipped });
+      answer = ok({ prepared: false, reason: 'nothing_due', period, runId: null, runStatus: null });
     }
-    const created = assetDepreciationRunCreate(ctx, { period, idempotencyKey: `asset_run_prepare:${ctx.ids.next('arp')}` });
-    if (!created.ok) {
-      // A refusal of the create (a locked period, a missing rate) is the person's to read: nothing was written.
-      return created;
-    }
-    const run = (created as unknown as { run: { id: string } | null }).run;
-    if (run === null) return ok({ prepared: false, reason: 'nothing_due', period, runId: null, runStatus: null });
-    return ok({ prepared: true, period, runId: run.id, runStatus: 'draft', run, lines: created.lines, warnings: created.warnings, skipped: created.skipped });
+    return locked ?? answer;
   });
 }
 
 /** The drafts waiting to be posted, oldest period first. Only listed while `assets.auto_run` is on. */
 function draftRuns(ctx: WorkspaceContext): LiveRunRow[] {
   if (getSetting<boolean>(ctx, AUTO_RUN_SETTING) !== true) return [];
-  return ctx.store.db
+  // A draft whose assets another run has booked since can never post, so it waits for nobody (assets-3).
+  return (ctx.store.db
     .prepare(
-      `SELECT id, period, status, total_amount_rappen, asset_count, calculated_at FROM asset_depreciation_run
-        WHERE workspace_id = ? AND status = 'draft' ORDER BY period, created_at, id`,
+      `SELECT id, period, period_start, period_end, status, total_amount_rappen, asset_count, calculated_at FROM asset_depreciation_run
+        WHERE workspace_id = ? AND status = 'draft' ORDER BY COALESCE(period_end, period), period, created_at, id`,
     )
-    .all(ctx.workspaceId) as LiveRunRow[];
+    .all(ctx.workspaceId) as LiveRunRow[]).filter((r) => !isStaleDraft(ctx, r));
 }
 
 /** G15: a prepared draft run waits for a person to post it. A link to the run: it settles nothing itself. */

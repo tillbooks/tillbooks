@@ -13,7 +13,7 @@ import { getAction } from '../../dist/api/registry.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { withVorschlagFacts, lineFactsOf, bankDetailOf } from '../../dist/api/vorschlag-facts.js';
 import { setCreditorBankProfile } from '../../dist/core/banking/index.js';
-import { createContact } from '../../dist/core/sales/index.js';
+import { createContact, mergeContacts } from '../../dist/core/sales/index.js';
 import { must, world, secondWorkspace } from '../banking/bank-inbox-support.mjs';
 import { lines, receipt } from '../banking/a41-beleg-support.mjs';
 
@@ -51,6 +51,26 @@ test('a bank-line Vorschlag carries the line\'s signed amount, date and counterp
   // The payload the approval replays is untouched.
   assert.equal(byId.get(outId).payload.bankTxnId, out);
   assert.equal('lineFacts' in byId.get(outId).payload, false);
+});
+
+test('a status change of a lot carries the status now beside the new one, and nothing without the right or the lot (§H-TENANT)', () => {
+  const t = world();
+  const call = (verb, input) => {
+    const res = getAction(verb).run({ ...t.deps, actor: 'user_1' }, { workspaceId: t.workspaceId, ...input });
+    assert.equal(res.ok, true, JSON.stringify(res).slice(0, 300));
+    return res;
+  };
+  const itemId = call('create_item', { name: 'Holzleim', kind: 'product', defaultUnitPriceMinor: 900, trackStock: true, idempotencyKey: 'vf-i' }).item.id;
+  call('item_set_tracking_mode', { itemId, mode: 'lot', idempotencyKey: 'vf-m' });
+  const lotId = call('lot_create', { itemId, number: 'K-7', idempotencyKey: 'vf-l' }).lot.id;
+  call('lot_set_status', { lotId, status: 'held', idempotencyKey: 'vf-h' });
+  const row = { actionId: 'x', actionTool: 'lot_set_status', status: 'pending', payload: { lotId, status: 'open' } };
+  const facts = (ctx, over = {}) => withVorschlagFacts(ctx, { ok: true, actions: [{ ...row, ...over }] }).actions[0].trackedStatus;
+  assert.deepEqual(facts(t.ctx), { kind: 'lot', current: 'held', value: 'open' });
+  assert.equal(facts(t.ctx, { status: 'executed' }), undefined, 'nothing about "now" once decided');
+  assert.equal(facts({ ...t.ctx, workspaceId: 'ws_other' }), undefined);
+  const without = { ...t.ctx, capabilities: { ...t.ctx.capabilities, assert: (c) => (c === 'read_master_data' ? { ok: false } : t.ctx.capabilities.assert(c)) } };
+  assert.equal(facts(without), undefined);
 });
 
 test('a line that is gone, or a line of ANOTHER workspace, yields null facts (§H-TENANT)', () => {
@@ -196,4 +216,13 @@ test('D261: a receipt link to a bank line carries the line\'s facts and the file
   // A link to anything but a bank line is left as it was.
   const elsewhere = withVorschlagFacts(t.ctx, { ok: true, actions: [{ ...row, payload: { ...row.payload, entityKind: 'journal_entry' } }] }).actions[0];
   assert.equal('lineFacts' in elsewhere, false);
+});
+
+test('a proposal drafted for a supplier that was joined with another since shows the IBAN the one that is left is paid at', () => {
+  const t = world();
+  const old = must(createContact(t.ctx, { partyRole: 'vendor', name: 'Rahmenbau Beispiel AG (doppelt)', idempotencyKey: 'vf-j1' })).contact.id;
+  must(setCreditorBankProfile(t.ctx, { vendorId: old, iban: 'CH9300762011623852957', idempotencyKey: 'vf-j2' }));
+  const left = must(createContact(t.ctx, { partyRole: 'vendor', name: 'Rahmenbau Beispiel AG', idempotencyKey: 'vf-j3' })).contact.id;
+  must(mergeContacts(t.ctx, { sourceId: old, targetId: left, idempotencyKey: 'vf-j4' }));
+  assert.deepEqual(bankDetailOf(t.ctx, { vendorId: old, iban: 'CH4431999123000889012' }), { contactName: 'Rahmenbau Beispiel AG', oldIban: 'CH9300762011623852957', newIban: 'CH4431999123000889012' });
 });

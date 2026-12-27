@@ -75,3 +75,32 @@
 .mandates-count--dim {
   color: var(--t-text-dim);
 }
+
+/* One field for many companies (pick u1): the same pill, with the arrow of a list, and the shared picker below it. */
+.mandates-btn--field {
+  align-items: center;
+}
+
+.mandates-pop {
+  min-width: min(340px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+}
+
+/* A dozen companies without scrolling, where the window has the room. */
+.mandates-pop .combobox__list {
+  max-height: min(456px, calc(100vh - 160px));
+}
+
+/* Names under the search field's own words. */
+.mandates-pop .combobox__option {
+  align-items: center;
+  padding-inline: calc(var(--t-space-2) - var(--t-space-0-5));
+}
+
+.mandates-pop .combobox__label {
+  font-weight: 600;
+}
+
+.mandates-pop .combobox__trailing {
+  color: var(--t-text-dim);
+}

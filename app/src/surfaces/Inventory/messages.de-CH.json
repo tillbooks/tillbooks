@@ -73,14 +73,26 @@
     },
     "error": {
       "insufficient_stock": "Nicht genügend Lagerbestand verfügbar.",
+      "only_available": "Nur {n} verfügbar.",
       "period_locked": "Die Periode ist gesperrt; die Bewertung kann nicht gebucht werden.",
-      "invalid_qty": "Bitte eine Menge ungleich null eingeben.",
+      "invalid_qty": "Bitte eine ganze Zahl ausser null eingeben.",
+      "positive_qty": "Bitte eine ganze Zahl über null eingeben.",
+      "invalid_cost": "Bitte einen Betrag wie 12.50 eingeben.",
+      "missing_cost": "Bitte die Stückkosten eingeben: der Artikel hat keinen Einstandspreis.",
+      "location_archived": "Dieser Lagerort ist archiviert und nimmt keine Ware mehr an.",
+      "several_stock_accounts": "Dieses Buch hat oder hatte mehrere Lagerkonten: {accounts}. TILL kann nicht sicher sagen, welcher Betrag zum Lager gehört, und bucht keine Lagerbewertung. Nimm eine Bewertung oder Landkosten auf einem falschen Konto zuerst zurück. Buche die Bestandesänderung vorerst von Hand gegen 4200, nur auf einem Konto, das wirklich Ware führt. Es wurde nichts gebucht.",
+      "stock_account_not_named": "Dieses Buch hat mehrere Lagerkonten: {accounts}. Führt {account} deine ganze Ware, nenne es in der Einstellung «Konto für den Lagerbestand», dann geht die Bewertung. Sonst nimm eine Bewertung oder Landkosten auf einem falschen Konto zuerst zurück und buche die Bestandesänderung danach vorerst von Hand gegen 4200, nur auf einem Konto, das wirklich Ware führt. Es wurde nichts gebucht.",
+      "stock_accounts_look_alike": "Die Nummern dieser Konten sehen gleich aus: {accounts}. TILL kann nicht sagen, welches dein Lagerkonto ist. Archiviere das Konto, auf dem nie etwas gebucht wurde. Steht auf beiden etwas, nimm eine Bewertung oder Landkosten auf einem falschen Konto zuerst zurück und buche die Bestandesänderung danach vorerst von Hand gegen 4200, nur auf einem Konto, das wirklich Ware führt. Es wurde nichts gebucht.",
+      "stock_answer_not_needed": "Diese Berechnung enthält deine Antwort zu einer Buchung auf dem Lagerkonto. Es liegt aber keine Ware mehr da, und es gilt keine frühere Bewertung: Die Antwort würde verloren gehen. Berechne neu. Liegt wieder Ware da, siehst du die Buchung vor dem Buchen wieder.",
+      "stock_entries_open": "Auf dem Lagerkonto stehen Buchungen von Hand. Sag bei jeder, ob sie zum Lagerwert gehört.",
+      "stale_draft": "Der Bestand hat sich seit der Berechnung geändert. Berechne neu.",
+      "run_discarded": "Dieser Entwurf wurde verworfen. Berechne neu.",
       "invalid_reason": "Bitte einen gültigen Grund wählen.",
       "stocktake_not_open": "Diese Inventur ist nicht mehr offen.",
       "uncounted_lines": "Einige Positionen sind noch nicht gezählt.",
       "valuation_out_of_order": "Es besteht bereits eine spätere Bewertung; bitte den neuesten Stichtag bewerten.",
-      "needs_inventory_accounts": "Die Bestandeskonten (1200/4200) fehlen.",
-      "not_found": "Dieser Datensatz wurde nicht gefunden.",
+      "needs_inventory_accounts": "Das Konto für den Lagerbestand oder das Konto 4200 fehlt, oder die Nummer 4200 gibt es zweimal.",
+      "not_found": "Dieser Artikel oder Lagerort wurde nicht gefunden.",
       "forbidden": "Dir fehlt die Berechtigung für diese Aktion."
     }
   },
@@ -95,6 +107,7 @@
   "lager": {
     "title": "Lager",
     "totalHint": "Lagerwert heute, jeder Artikel nach seiner Bewertungsmethode",
+    "totalHintAhead": "Lagerwert per {date}, dem Tag der letzten erfassten Bewegung, jeder Artikel nach seiner Bewertungsmethode",
     "export": "Inventarliste herunterladen",
     "toastClose": "Schliessen",
     "tabs": "Lager",
@@ -174,7 +187,26 @@
       "adjustment": "Korrektur",
       "return": "Retoure",
       "scrap": "Ausschuss",
-      "count": "Inventur"
+      "count": "Inventur",
+      "landed_cost": "Bezugskosten"
+    },
+    "moveSource": {
+      "stocktake_session": "Inventur",
+      "stocktake": "Inventur",
+      "delivery_note": "Lieferschein",
+      "pos_sale": "Kassenverkauf",
+      "goods_receipt": "Wareneingang",
+      "supplier_return": "Rücksendung",
+      "landed_cost_voucher": "Bezugskosten",
+      "inventory_adjustment": "Bestandeskorrektur",
+      "inventory_adjustment_reversal": "Storno Korrektur",
+      "migration_plan": "Datenübernahme",
+      "stock_movement": "Storno Bewegung"
+    },
+    "moveText": {
+      "stocktake": "Vollinventur",
+      "cycle_count": "Zykluszählung",
+      "cost_estimated": "Einstandspreis geschätzt"
     },
     "transfer": {
       "from": "Von",
@@ -194,7 +226,6 @@
       "book": "Buchen",
       "change": "Veränderung",
       "writeDown": "Abschreibung tieferer Wert",
-      "writeDownLines": "{n} Artikel",
       "lastPosted": "Zuletzt gebucht per",
       "posted": "Bewertungslauf gebucht.",
       "subLedger": "Lagerwert laut Lager",

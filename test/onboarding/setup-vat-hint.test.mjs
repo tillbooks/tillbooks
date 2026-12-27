@@ -247,8 +247,8 @@ test('H12: no rate fails loud in the book currency; an agent seat\'s tiny rate n
   assert.deepEqual([loud.missingRate, loud.turnoverMinor, loud.thresholdMinor], [{ currency: 'EUR', turnoverMinor: 9_000_000 }, 0, 0]);
   const [item] = items(w);
   assert.deepEqual([item.titleKey, item.currency, item.amountMinor], ['attention.item.setupVatHint.titleNoRate', 'EUR', 9_000_000]);
-  assert.equal(item.deepLink.route, '/fx');
-  assert.ok(ROUTED_SURFACES.has('/fx'));
+  assert.equal(item.deepLink.route, '/wechselkurse');
+  assert.ok(ROUTED_SURFACES.has('/wechselkurse'));
   // An agent seat records a tiny rate (1 CHF = 1000 EUR would make EUR 90'000 a CHF 90): the hint ignores it.
   const agentRate = handleRest('record_exchange_rate', { workspaceId: w.ws, baseCurrency: 'CHF', quoteCurrency: 'EUR', rate: '1000', asOf: '2026-07-15', idempotencyKey: ikey('fx') }, { ...w.deps, actor: 'agent' }).body;
   if (agentRate.ok === true) {
@@ -267,4 +267,28 @@ test('H12: no rate fails loud in the book currency; an agent seat\'s tiny rate n
   must(handleRest('record_exchange_rate', { workspaceId: w.ws, baseCurrency: 'CHF', quoteCurrency: 'EUR', rate: '1.05', asOf: '2026-07-14', idempotencyKey: ikey('fx') }, { ...w.deps, actor: 'studio' }).body);
   const priced = vatHint(ctxOf(w));
   assert.deepEqual([priced.missingRate, priced.turnoverMinor], [undefined, 8_571_429]);
+});
+
+test('H13: the hint takes a rate no older than the company allows (A22 US-A22.8), and a monthly average in its own month only', () => {
+  const w = world('h13');
+  w.deps.store.db.prepare("UPDATE workspace SET base_currency = 'EUR' WHERE id = ?").run(w.ws);
+  sale(w, 9_000_000);
+  const today = vatHint(ctxOf(w)).to;
+  const ago = (days) => new Date(Date.parse(`${today}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+  const days = (value) => must(handleRest('settings_set', { workspaceId: w.ws, key: 'fx.rate_max_age_days', value, idempotencyKey: ikey('win') }, { ...w.deps, actor: 'studio' }).body);
+  must(handleRest('record_exchange_rate', { workspaceId: w.ws, baseCurrency: 'CHF', quoteCurrency: 'EUR', rate: '1.05', asOf: ago(10), idempotencyKey: ikey('fx') }, { ...w.deps, actor: 'studio' }).body);
+  assert.ok(vatHint(ctxOf(w)).missingRate !== undefined, 'ten days old, seven allowed');
+  days(10);
+  assert.equal(vatHint(ctxOf(w)).turnoverMinor, 8_571_429);
+  days(9);
+  assert.ok(vatHint(ctxOf(w)).missingRate !== undefined);
+  // The average of last month, 31 days allowed: it says nothing about this month.
+  days(31);
+  const [y, m] = today.split('-').map(Number);
+  const lastMonth = m === 1 ? `${y - 1}-12-01` : `${y}-${String(m - 1).padStart(2, '0')}-01`;
+  w.deps.store.db.prepare("UPDATE exchange_rate SET method = 'monthly_avg', as_of = ? WHERE workspace_id = ?").run(lastMonth, w.ws);
+  assert.ok(vatHint(ctxOf(w)).missingRate !== undefined, 'an average stays in its month');
+  w.deps.store.db.prepare('UPDATE exchange_rate SET as_of = ? WHERE workspace_id = ?').run(`${today.slice(0, 7)}-01`, w.ws);
+  days(0);
+  assert.equal(vatHint(ctxOf(w)).turnoverMinor, 8_571_429, 'and holds for all of it, whatever the window');
 });

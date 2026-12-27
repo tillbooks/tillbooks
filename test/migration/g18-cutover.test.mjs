@@ -18,7 +18,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -78,6 +78,103 @@ test('R1: create_backup with a planId writes backup_ref and satisfies the readin
   const after = must(call('migration_readiness', { planId }), 'readiness after');
   assert.equal(after.backupOnRecord, true, 'the backup is now on record');
   assert.ok(!after.blocking.some((b) => b.item === 'backup_required'), 'backup no longer blocks');
+});
+
+test('betr-1: a backup made without a plan, as the page makes it, opens the move too; the newest before the first commit counts', () => {
+  const { deps, call } = world('betr1');
+  const draft = must(call('migration_create_plan', { sourceSystem: 'csv', cutoverDate: '2020-01-01', localePack: 'ch', idempotencyKey: 'b1-draft' }), 'plan').planId;
+  const back = (key) => must(call('create_backup', { idempotencyKey: key }), 'create_backup').backupId;
+  back('b1-0');
+  assert.equal(backupRef(deps, draft), null, 'a draft waits for nothing yet');
+  const planId = plannedPlan(call, 'b1');
+  const read = () => must(call('migration_readiness', { planId }), 'readiness');
+  assert.equal(read().backupOnRecord, false, 'a backup from before the plan is none for it');
+  const linked = () => JSON.parse(backupRef(deps, planId)).backupId;
+  const first = back('b1-1');
+  assert.equal(linked(), first);
+  assert.equal(read().backupOnRecord, true);
+  assert.ok(!read().blocking.some((b) => b.item === 'backup_required'));
+  const newest = back('b1-2');
+  assert.equal(linked(), newest);
+  back('b1-1');
+  assert.equal(linked(), newest, 'a replay links nothing again');
+  // Another company's backup is none for this plan (§H-TENANT).
+  deps.store.db.prepare('UPDATE migration_plan SET backup_ref = NULL WHERE id = ?').run(planId);
+  const { workspaceId: other } = mintWorkspace(deps, 'Andere GmbH', 'b1-other');
+  must(getAction('create_backup').run(deps, { workspaceId: other, idempotencyKey: 'b1-o' }), 'create_backup');
+  assert.equal(backupRef(deps, planId), null);
+});
+
+/** A plan whose opening is ready to commit, taken through the real verbs; with `trial` its Testmandant exists too. */
+function openingPlan(t, seed, { trial = false } = {}) {
+  const { call } = t;
+  const [a, b] = must(call('list_accounts', {}), 'list_accounts').accounts;
+  const csv = `account,debitMinor,creditMinor\n${a.number},100000,0\n${b.number},0,100000\n`;
+  const fileId = must(call('files_upload', { title: `Eröffnung ${seed}`, filename: `${seed}.csv`, mime: 'text/csv', contentBase64: Buffer.from(csv).toString('base64'), idempotencyKey: `${seed}-up` }), 'upload').file.id;
+  const planId = must(call('migration_create_plan', { sourceSystem: 'csv', cutoverDate: '2026-01-01', localePack: 'ch', idempotencyKey: `${seed}-plan` }), 'plan').planId;
+  must(call('migration_discover_source', { fileIds: [fileId], planId }), 'discover');
+  const stepId = must(call('migration_set_scope', { planId, classes: [{ dataClass: 'opening_balances', include: true }], idempotencyKey: `${seed}-scope` }), 'scope').steps[0].stepId;
+  for (const [scope, declaredMinor] of [[a.number, 100000], [b.number, -100000]]) {
+    must(call('migration_declare_control_total', { planId, stepId, kind: 'trial_balance_matches_source', scope, declaredMinor, idempotencyKey: `${seed}-d${scope}` }), 'declare');
+  }
+  if (trial) must(call('migration_create_testmandant', { planId, idempotencyKey: `${seed}-t` }), 'testmandant');
+  must(call('migration_trial_load_step', { planId, stepId, idempotencyKey: `${seed}-trial` }), 'trial');
+  const commit = () => {
+    const input = { planId, stepId, idempotencyKey: `${seed}-commit` };
+    const staged = must(call('migration_commit_step', input), 'stage');
+    if (staged.staged !== true) return staged;
+    must(call('migration_record_approval', { planId, stepId, checkHash: staged.checkHash, idempotencyKey: `${seed}-ap` }), 'approve');
+    return must(call('migration_commit_step', input), 'commit');
+  };
+  return { planId, stepId, commit };
+}
+
+test('betr-1: after the first commit the backup from before the move stays, also after a rollback and a discarded Testmandant', () => {
+  for (const way of ['commit', 'rollback', 'discard']) {
+    const t = world(`b1${way}`);
+    const plan = openingPlan(t, `b1${way}`, { trial: way === 'discard' });
+    const page = (key) => must(t.call('create_backup', { idempotencyKey: key }), 'create_backup').backupId;
+    const linked = () => JSON.parse(backupRef(t.deps, plan.planId)).backupId;
+    const good = page('good');
+    plan.commit();
+    const step = () => t.deps.store.db.prepare('SELECT status, committed_at FROM migration_step WHERE id = ?').get(plan.stepId);
+    assert.ok(step().committed_at, way);
+    if (way === 'rollback') must(t.call('migration_rollback_step', { planId: plan.planId, stepId: plan.stepId, confirmed: true, idempotencyKey: 'rb' }), 'rollback');
+    if (way === 'discard') {
+      must(t.call('discard_testmandant', { planId: plan.planId, confirmed: true, idempotencyKey: 'dc' }), 'discard');
+      assert.deepEqual({ ...step() }, { status: 'mapped', committed_at: null }, 'the step itself forgets the commit');
+    }
+    page('late');
+    assert.equal(linked(), good, `${way}: the state before the move stays on record`);
+    // The backup named for the plan by hand replaces it, and the commit stays remembered.
+    const named = must(t.call('create_backup', { planId: plan.planId, idempotencyKey: 'named' }), 'create_backup').backupId;
+    assert.equal(linked(), named);
+    page('later');
+    assert.equal(linked(), named);
+    // A backup that is gone protects nothing: the next one takes its place, and readiness no longer blocks.
+    rmSync(t.deps.store.db.prepare('SELECT storage_ref FROM backups WHERE id = ?').get(named).storage_ref, { recursive: true });
+    const blocks = () => must(t.call('migration_readiness', { planId: plan.planId }), 'readiness').blocking.some((b) => b.item === 'backup_required');
+    assert.equal(blocks(), true);
+    const fresh = page('fresh');
+    assert.equal(linked(), fresh);
+    assert.equal(blocks(), false);
+  }
+});
+
+test('betr-1: one plan that has committed does not hold back another, and a closed or abandoned plan takes no backup', () => {
+  const { deps, call } = world('b1two');
+  const ids = ['a', 'b', 'c', 'd'].map((k) => plannedPlan(call, `b1two-${k}`));
+  const set = (planId, status) => deps.store.db.prepare('UPDATE migration_plan SET status = ? WHERE id = ?').run(status, planId);
+  const page = (key) => must(call('create_backup', { idempotencyKey: key }), 'create_backup').backupId;
+  const first = page('first');
+  // A plan committed before the mark existed: its step says it.
+  deps.store.db.prepare("UPDATE migration_step SET status = 'committed', committed_at = '2026-01-02T00:00:00.000Z' WHERE plan_id = ?").run(ids[0]);
+  set(ids[0], 'live');
+  set(ids[1], 'trial');
+  set(ids[2], 'closed');
+  set(ids[3], 'abandoned');
+  const second = page('second');
+  assert.deepEqual(ids.map((id) => JSON.parse(backupRef(deps, id)).backupId), [first, second, first, first]);
 });
 
 test('R1: a backup taken while the plan is still draft does NOT satisfy the leg', () => {

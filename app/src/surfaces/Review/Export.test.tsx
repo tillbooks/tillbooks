@@ -41,6 +41,8 @@ const reject = (body: { error: string } & Record<string, unknown>, status = 422)
 const artifact = (filename: string) => ({ filename, mediaType: 'text/csv; charset=utf-8', base64: 'aGVsbG8=' });
 
 const DEFAULT: Canned = {
+  // The real answer: every field stands under `profile`.
+  get_company_profile: ok({ profile: { fiscalYearStart: '01-01' } }),
   export_journal: ok({ artifact: artifact('journal.csv'), empty: false }),
   export_statements: ok({ artifacts: [artifact('bilanz.pdf'), artifact('erfolg.pdf')], empty: false }),
   export_vat: ok({ artifact: artifact('mwst.csv'), empty: false }),
@@ -91,6 +93,62 @@ function renderSurface(canned: Canned = DEFAULT, options: RenderOptions = {}) {
 beforeEach(() => {
   Object.defineProperty(URL, 'createObjectURL', { value: vi.fn(() => 'blob:x'), configurable: true });
   Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true });
+});
+
+describe('Export: a business year that does not start in January', () => {
+  it('opens the link of the locked year on that business year, and «Jahr» keeps it', async () => {
+    const calls: Record<string, unknown>[] = [];
+    renderSurface(
+      { ...DEFAULT, get_company_profile: ok({ profile: { fiscalYearStart: '04-01' } }), export_journal: (input) => (calls.push(input as Record<string, unknown>), DEFAULT.export_journal as RestResponse) },
+      { route: '/export?period=2026' },
+    );
+    await screen.findByDisplayValue('31.03.2027');
+    const span = screen.getByRole('radiogroup', { name: 'Zeitraum' });
+    expect(within(span).getByRole('radio', { name: 'Jahr' })).toBeChecked();
+    await userEvent.setup().click(screen.getByRole('button', { name: /Herunterladen/ }));
+    expect(calls.at(-1)).toMatchObject({ from: '2026-04-01', to: '2027-03-31' });
+  });
+
+  it('downloads nothing before it knows which days the linked year has', async () => {
+    const user = userEvent.setup();
+    let answer: (r: RestResponse) => void = () => undefined;
+    const profile = new Promise<RestResponse>((resolve) => (answer = resolve));
+    renderSurface({ ...DEFAULT, get_company_profile: (() => profile) as never }, { route: '/export?period=2026' });
+    expect(screen.getByRole('button', { name: /Herunterladen/ })).toBeDisabled();
+    expect(screen.queryByDisplayValue('31.12.2026')).not.toBeInTheDocument();
+    // MWST has its own period, which waits for nothing.
+    await user.click(screen.getByRole('radio', { name: 'MWST-Zahlen' }));
+    expect(screen.getByRole('button', { name: /Herunterladen/ })).toBeEnabled();
+    await user.click(screen.getByRole('radio', { name: 'Journal' }));
+    answer(ok({ profile: { fiscalYearStart: '04-01' } }));
+    await screen.findByDisplayValue('31.03.2027');
+    expect(screen.getByRole('button', { name: /Herunterladen/ })).toBeEnabled();
+  });
+
+  it('who may not read the company profile gets the same days from the review', async () => {
+    const calls: Record<string, unknown>[] = [];
+    renderSurface(
+      {
+        ...DEFAULT,
+        get_company_profile: { status: 403, body: { ok: false, error: 'capability_forbidden' } } as RestResponse,
+        review_status: ok({ periodStart: '2026-04-01', periodEnd: '2027-03-31', entries: [] }),
+        export_journal: (input) => (calls.push(input as Record<string, unknown>), DEFAULT.export_journal as RestResponse),
+      },
+      { route: '/export?period=2026' },
+    );
+    await screen.findByDisplayValue('31.03.2027');
+    expect(within(screen.getByRole('radiogroup', { name: 'Zeitraum' })).getByRole('radio', { name: 'Jahr' })).toBeChecked();
+    await userEvent.setup().click(screen.getByRole('button', { name: /Herunterladen/ }));
+    expect(calls.at(-1)).toMatchObject({ from: '2026-04-01', to: '2027-03-31' });
+  });
+
+  it('who may read neither gets the current month, never a year the page guessed', async () => {
+    const refused = { status: 403, body: { ok: false, error: 'capability_forbidden' } } as RestResponse;
+    renderSurface({ ...DEFAULT, get_company_profile: refused, review_status: refused }, { route: '/export?period=2019' });
+    await waitFor(() => expect(screen.getByRole('button', { name: /Herunterladen/ })).toBeEnabled());
+    expect(screen.queryByDisplayValue('31.12.2019')).not.toBeInTheDocument();
+    expect(within(screen.getByRole('radiogroup', { name: 'Zeitraum' })).getByRole('radio', { name: 'Monat' })).toBeChecked();
+  });
 });
 
 describe('Export: gate and the three rows', () => {
@@ -183,16 +241,16 @@ describe('Export: the honest error and empty paths', () => {
 describe('Export: the period carried over from the lock (F-07, D190)', () => {
   it('/export?period=2026-07 opens on July as Von/Bis, with Monat chosen', async () => {
     renderSurface(DEFAULT, { route: '/export?period=2026-07' });
-    expect(((await screen.findByLabelText('Von')) as HTMLInputElement).value).toBe('2026-07-01');
-    expect((screen.getByLabelText('Bis') as HTMLInputElement).value).toBe('2026-07-31');
+    expect(((await screen.findByLabelText('Von')) as HTMLInputElement).value).toBe('01.07.2026');
+    expect((screen.getByLabelText('Bis') as HTMLInputElement).value).toBe('31.07.2026');
     const quick = screen.getByRole('radiogroup', { name: 'Zeitraum' });
     expect(within(quick).getByRole('radio', { name: 'Monat' })).toHaveAttribute('aria-checked', 'true');
   });
 
   it('/export?period=2025 opens on the year', async () => {
     renderSurface(DEFAULT, { route: '/export?period=2025' });
-    expect(((await screen.findByLabelText('Von')) as HTMLInputElement).value).toBe('2025-01-01');
-    expect((screen.getByLabelText('Bis') as HTMLInputElement).value).toBe('2025-12-31');
+    expect(await screen.findByDisplayValue('01.01.2025')).toBe(screen.getByLabelText('Von'));
+    expect((screen.getByLabelText('Bis') as HTMLInputElement).value).toBe('31.12.2025');
     const quick = screen.getByRole('radiogroup', { name: 'Zeitraum' });
     expect(within(quick).getByRole('radio', { name: 'Jahr' })).toHaveAttribute('aria-checked', 'true');
   });
@@ -219,11 +277,11 @@ describe('Export: the range, the quick picks and the journal filters (D190)', ()
     renderSurface(DEFAULT, { route: '/export?period=2026-08' });
     const quick = screen.getByRole('radiogroup', { name: 'Zeitraum' });
     await user.click(within(quick).getByRole('radio', { name: 'Quartal' }));
-    expect((screen.getByLabelText('Von') as HTMLInputElement).value).toBe('2026-07-01');
-    expect((screen.getByLabelText('Bis') as HTMLInputElement).value).toBe('2026-09-30');
+    expect((screen.getByLabelText('Von') as HTMLInputElement).value).toBe('01.07.2026');
+    expect((screen.getByLabelText('Bis') as HTMLInputElement).value).toBe('30.09.2026');
     await user.click(within(quick).getByRole('radio', { name: 'Jahr' }));
-    expect((screen.getByLabelText('Von') as HTMLInputElement).value).toBe('2026-01-01');
-    expect((screen.getByLabelText('Bis') as HTMLInputElement).value).toBe('2026-12-31');
+    expect((screen.getByLabelText('Von') as HTMLInputElement).value).toBe('01.01.2026');
+    expect((screen.getByLabelText('Bis') as HTMLInputElement).value).toBe('31.12.2026');
     fireEvent.change(screen.getByLabelText('Bis'), { target: { value: '2026-03-15' } });
     for (const radio of within(quick).getAllByRole('radio')) expect(radio).toHaveAttribute('aria-checked', 'false');
   });

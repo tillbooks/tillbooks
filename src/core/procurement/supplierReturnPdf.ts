@@ -10,6 +10,7 @@
  * register is Sie: correspondence to a third party.
  */
 
+import { qtyWithUnit } from '../purchase/orderUnit.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -19,29 +20,29 @@ export type ReturnLang = 'de-CH' | 'fr-CH' | 'it-CH' | 'en';
 
 type WordKey =
   | 'title' | 'bonus' | 'date' | 'supplier' | 'receipt' | 'order' | 'reason' | 'pos' | 'text' | 'qty' | 'amount' | 'net' | 'vat'
-  | 'gross' | 'request' | 'draft' | 'cancelled' | 'reversed' | 'defective' | 'wrong_item' | 'excess' | 'quality';
+  | 'gross' | 'theirNumber' | 'request' | 'draft' | 'cancelled' | 'reversed' | 'defective' | 'wrong_item' | 'excess' | 'quality';
 
 const WORDS: Record<ReturnLang, Record<WordKey, string>> = {
   'de-CH': {
-    title: 'Rücksendung', bonus: 'Bonusanforderung', date: 'Datum', supplier: 'Lieferant', receipt: 'Wareneingang', order: 'Bestellung',
+    title: 'Rücksendung', bonus: 'Bonusanforderung', date: 'Datum', supplier: 'Lieferant', receipt: 'Wareneingang', order: 'Bestellung', theirNumber: 'Ihre Rücksendenummer',
     reason: 'Grund', pos: 'Pos.', text: 'Text', qty: 'Menge', amount: 'Gutschrift erwartet', net: 'Total netto', vat: 'MWST',
     gross: 'Total brutto', request: 'Bitte stellen Sie uns für diese Rücksendung eine Gutschrift aus.', draft: 'Entwurf', cancelled: 'Storniert', reversed: 'Storniert',
     defective: 'defekt', wrong_item: 'falscher Artikel', excess: 'Überlieferung', quality: 'Qualitätsmangel',
   },
   'fr-CH': {
-    title: 'Retour', bonus: 'Demande de bonus', date: 'Date', supplier: 'Fournisseur', receipt: 'Réception', order: 'Commande',
+    title: 'Retour', bonus: 'Demande de bonus', date: 'Date', supplier: 'Fournisseur', receipt: 'Réception', order: 'Commande', theirNumber: 'Votre numéro de retour',
     reason: 'Motif', pos: 'Pos.', text: 'Texte', qty: 'Quantité', amount: 'Avoir attendu', net: 'Total net', vat: 'TVA',
     gross: 'Total brut', request: 'Nous vous prions de nous établir une note de crédit pour ce retour.', draft: 'Projet', cancelled: 'Annulé', reversed: 'Annulé',
     defective: 'défectueux', wrong_item: 'mauvais article', excess: 'livraison excédentaire', quality: 'défaut de qualité',
   },
   'it-CH': {
-    title: 'Reso', bonus: 'Richiesta di bonus', date: 'Data', supplier: 'Fornitore', receipt: 'Entrata merce', order: 'Ordinazione',
+    title: 'Reso', bonus: 'Richiesta di bonus', date: 'Data', supplier: 'Fornitore', receipt: 'Entrata merce', order: 'Ordinazione', theirNumber: 'Vostro numero di reso',
     reason: 'Motivo', pos: 'Pos.', text: 'Testo', qty: 'Quantità', amount: 'Nota di credito attesa', net: 'Totale netto', vat: 'IVA',
     gross: 'Totale lordo', request: 'Vi preghiamo di emetterci una nota di credito per questo reso.', draft: 'Bozza', cancelled: 'Annullato', reversed: 'Annullato',
     defective: 'difettoso', wrong_item: 'articolo errato', excess: 'fornitura eccedente', quality: 'difetto di qualità',
   },
   en: {
-    title: 'Supplier return', bonus: 'Bonus request', date: 'Date', supplier: 'Supplier', receipt: 'Goods receipt', order: 'Purchase order',
+    title: 'Supplier return', bonus: 'Bonus request', date: 'Date', supplier: 'Supplier', receipt: 'Goods receipt', order: 'Purchase order', theirNumber: 'Your return number',
     reason: 'Reason', pos: 'Item', text: 'Text', qty: 'Qty', amount: 'Credit expected', net: 'Total net', vat: 'VAT',
     gross: 'Total gross', request: 'Please issue a credit note for this return.', draft: 'Draft', cancelled: 'Cancelled', reversed: 'Cancelled',
     defective: 'defective', wrong_item: 'wrong item', excess: 'excess delivery', quality: 'quality defect',
@@ -107,6 +108,7 @@ interface ReturnHead {
   returnDate: string;
   reasonCode: string | null;
   note: string | null;
+  agreement: { state: string; supplierRef: string | null } | null;
   currency: string;
   expectedNetMinor: number;
   expectedTaxMinor: number;
@@ -119,6 +121,8 @@ interface ReturnLineView {
   lineNo: number;
   description: string | null;
   qty: number;
+  purchaseUnit?: string | null;
+  purchaseFactor?: number | null;
   reasonCode: string | null;
   expectedNetMinor: number;
 }
@@ -143,6 +147,8 @@ export function supplierReturnPdfLines(ctx: WorkspaceContext, head: ReturnHead, 
   out.push(`${w.date}: ${swissDate(head.returnDate)}`);
   if (head.grNumber !== null) out.push(`${w.receipt}: ${head.grNumber}`);
   if (head.poNumber !== null) out.push(`${w.order}: ${head.poNumber}`);
+  // D353: the supplier's own number for the return they agreed to, so their goods-in finds it.
+  if (head.agreement?.state === 'agreed' && head.agreement.supplierRef !== null) out.push(`${w.theirNumber}: ${head.agreement.supplierRef}`);
   if (head.reasonCode !== null) out.push(`${w.reason}: ${reasonText(head.reasonCode)}`);
   out.push('');
   out.push(`${w.supplier}:`);
@@ -160,7 +166,7 @@ export function supplierReturnPdfLines(ctx: WorkspaceContext, head: ReturnHead, 
   for (const l of lines) {
     out.push(
       goods
-        ? `${l.lineNo}  ${l.description ?? ''}  |  ${l.qty}  |  ${reasonText(l.reasonCode ?? head.reasonCode)}  |  ${money(l.expectedNetMinor, cur)}`
+        ? `${l.lineNo}  ${l.description ?? ''}  |  ${qtyWithUnit(l.qty, l.purchaseUnit, l.purchaseFactor)}  |  ${reasonText(l.reasonCode ?? head.reasonCode)}  |  ${money(l.expectedNetMinor, cur)}`
         : `${l.lineNo}  ${l.description ?? ''}  |  ${money(l.expectedNetMinor, cur)}`,
     );
   }

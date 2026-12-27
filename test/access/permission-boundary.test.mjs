@@ -37,6 +37,7 @@ import {
 import { ENTITY_KIND_IDS } from '../../dist/core/customization/index.js';
 import { systemIdGen, sequenceIdGen } from '../../dist/core/ids.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 /** Every row of every table, as a comparable string. Table list from `sqlite_master`, so a table a */
 /* future migration adds is covered without touching this harness. */
@@ -473,6 +474,10 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
           // bookkeeping read. A workspace that wants a viewer to see it grants a custom role. A policy
           // someone made on purpose, per the note above.
           res.capability === 'manage_data_export' ||
+          // «Was soll jemand können?»: the plan of who could be given what answers with roles and people and prepares a
+          // change only `manage_members` may make, so it asks that right and nothing less (the preview inherits the
+          // write's domain, D50). Scoped to this one verb by name.
+          (res.capability === 'manage_members' && action.name === 'plan_access_need') ||
           // G02: `preview_plugin_install` gates on `manage_plugins`, owner-only by default and NOT in
           // the viewer anchor. It is a READ (it persists nothing) but it inherits the domain of the
           // write it previews (the D50 preview-inherits rule): parsing an untrusted third-party
@@ -498,16 +503,31 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
           // Q02 (D242, decision l18): the per-person pay reads gate on `hr.payroll`, owner-only by default
           // and NOT in the viewer anchor: a viewer of the books has no claim on a colleague's salary,
           // IBAN or garnishment (revDSG Art. 6). A policy someone made on purpose, per the note above.
-          res.capability === 'hr.payroll',
+          res.capability === 'hr.payroll' ||
+          // Q04 L5 (US-E02.15): `hr_employments_get` is the record of who entered which dates of a person and why, for the one
+          // who keeps the roster, so it gates on `hr.manage` like its write. The dates that count today stay on
+          // `hr_employee_get` (`hr.read`). A policy on purpose, per the note above.
+          (action.name === 'hr_employments_get' && res.capability === 'hr.manage') ||
+          // G24 K1 (US-G24.3): `config_history` gates on `manage_settings` (the spec: configure_processes or
+          // manage_settings), NOT the viewer anchor: the one ledger spans every configuration area at once (settings,
+          // forms, fields and shared views of every kind, automation rules, templates), each of which has its own read
+          // domain, so the whole record is the configuring right's. The per-area reads (`settings_history`,
+          // `forms_history`) stay on `read_master_data`. A policy on purpose, per the note above.
+          (action.name === 'config_history' && res.capability === 'manage_settings'),
         `${action.name} refused a viewer on ${res.capability}, which is not one of the deliberate exceptions`,
       );
     }
   }
   assert.deepEqual(denied.sort(), [
     // B02's three reads, on `billing.read`, which no anchor grants (see the exception note above).
+    'backup_changes',
+    'billing_ceiling_status',
     'billing_entry_trail',
+    'billing_link_check',
     'billing_unbilled_preview',
     'billing_wip_report',
+    // G24 K1: the configuration ledger, on `manage_settings` (see the exception note above).
+    'config_history',
     // B03's four costing reads, on `costing.read`, which no anchor grants (see the exception note
     // above).
     'costing_budget_alerts',
@@ -532,6 +552,8 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
     'expense_claim_export',
     'expense_claim_get',
     'expense_claim_list',
+    // D281 (Verwaltung): "why can this person do this", on `read_members` like the roster itself.
+    'explain_member_access',
     'export_journal',
     'export_statements',
     'export_vat',
@@ -553,25 +575,36 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
     'hr_employee_balance',
     'hr_employee_get',
     'hr_employee_list',
+    // Q04 L5: a person's employments with who entered what, on `hr.manage` (see the exception note above).
+    'hr_employments_get',
     // G20, the two implementation-project DETAIL reads, on `manage_implementation`, which no anchor
     // grants: reading a cutover project end to end and its filed-figure reconciliation is governing
     // work over the implementation, not a bookkeeping read. The roster metadata read
     // (`implementation_project_list`) stays on `read_master_data`, so it is NOT here.
     'implementation_parallel_status',
     'implementation_project_get',
-    // G04's backup history read, on `manage_data_export`, which no anchor grants (see the exception
-    // note above).
+    // G04's backup history read and what the books did since a backup, on `manage_data_export`, which no anchor grants
+    // (see the exception note above).
+    // D281 V5: the action list behind the role editor, on `read_members` like the roster.
+    'list_actions',
     'list_backups',
     'list_feedback',
     'list_members',
     // A34's payroll hand-off history read, on `hr.read` (the export/posting union is personnel-data,
     // the E02 reasoning), which no anchor grants (see the exception note above).
     'list_payroll_handoffs',
+    'list_payroll_insurers',
     // Q05 (D242): the saved column mappings, on `hr.read` like the hand-off history.
     'list_payroll_mappings',
     // Q02's per-person pay reads, on `hr.payroll`, which no anchor grants (decision l18, revDSG Art. 6).
+    // Lohn L1c (US-Q02.9): the net-pay claims, the same per-person pay read.
+    'list_payroll_net_claims',
     'list_payroll_net_pay_runs',
+    'list_payroll_runs',
     'list_payroll_slips',
+    'list_payroll_statutory',
+    'list_payroll_wagetypes',
+    'list_payroll_ytd',
     'list_roles',
     // E04's four mail reads, on `mail.read`, which no anchor grants (see the exception note above):
     // the mail index is Art. 321 correspondence, the strictest read domain in the product.
@@ -610,9 +643,14 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
     'migration_suggest_map',
     // Q02: a person's payout profile (IBAN, garnishment), on `hr.payroll`.
     'payroll_payout_profile_get',
+    'payroll_person_pay_get',
     'payroll_profile_get',
+    'payroll_run_get',
     // Q05 (D242): the payroll year (wage cost plus headcount), on `hr.read`.
     'payroll_year',
+    // Q04 L5: what a year's contributions are computed with, on `hr.payroll`.
+    'payroll_year_choices_get',
+    'plan_access_need', // the planning of rights: `manage_members`, as its exception above says
     // G21: `preview_open_items` computes the open-items control tie-out, import-scoped work on
     // `manage_import` like the rest of the migration reads (spec §3), so a viewer is refused it.
     'preview_open_items',
@@ -624,6 +662,7 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
     // above): the saved-report list, the source registry and the run history are operational analytics
     // tooling, not books, so a viewer is refused them. `reports_preview` is NOT here: it is ungated at
     // the boundary and asserts the composed source's own read gate in the engine instead.
+    'reports_history',
     'reports_list',
     'reports_runs',
     'reports_sources',
@@ -632,6 +671,8 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
     // refused the unbilled preview and WIP report above. A policy on purpose, per the note above.
     'retainer_burndown',
     'retainer_list',
+    // US-A24.29: who changed a role, `manage_members` like every other question about somebody else's access.
+    'role_history',
     // E05's two runtime reads, on `voice.read` (see the exception note above): which local model
     // runs over confidential mail is part of the same correspondence story, so they sit in the
     // same strictest read domain as the profile reads below.
@@ -653,6 +694,10 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
     'time_import_preview',
     'time_list',
     'time_resolve_rate',
+    // US-A07.14: the bookings behind the VAT return as a file, on `export` like `export_vat`.
+    'vat_bookings_export',
+    // US-A05.7: open offers, orders and Mandate a new rate touches, on `read_sales` and `billing.read`.
+    'vat_rate_change',
     // E05's three voice reads, on `voice.read`, which no anchor grants (see the exception note
     // above): the profile is derived from Art. 321 correspondence and retrieval returns bodies.
     'voice_profile_get',
@@ -751,6 +796,17 @@ test('A24: a NON-MEMBER of a provisioned workspace reads nothing, which is the D
   //                     the engine refuses a non-member and every governed seat itself
   //                     (`core/access/tokens.ts`), and `all:true`, every member's tokens, asserts
   //                     `manage_members` there. No token secret is ever in the answer.
+  //   list_field_kinds  G00's kinds of record span every read domain (the F00 argument per kind): the verb asks
+  //                     each kind's own read capability and leaves the refused ones out (`listFieldKinds`), so
+  //                     a non-member gets `kinds: []`, no kind and no count of the book.
+  //   insights_board_get, insights_chart_data, insights_drill, insights_suggestions, insights_ask,
+  //   insights_refresh_status
+  //                     D303's board is the person's OWN (the prefs argument: `insights.board` is a
+  //                     person-per-book preference read through `prefsGet`, which refuses a non-member), and
+  //                     a chart spans several read domains (the F00 argument per chart): each chart asserts
+  //                     its measure's own read capability in the engine (`chartRequires` in
+  //                     `core/insights/spec.ts`), so a non-member is refused before any figure is read. The
+  //                     assertion after the loop holds that every one of them refuses the stranger.
   const exempt = reads
     .filter((a) => isUngated(CAPABILITY_FOR_ACTION[a.name]))
     .map((a) => a.name)
@@ -764,7 +820,14 @@ test('A24: a NON-MEMBER of a provisioned workspace reads nothing, which is the D
       'dashboard_overview',
       'dashboard_tile',
       'explain_permission',
+      'insights_ask',
+      'insights_board_get',
+      'insights_chart_data',
+      'insights_drill',
+      'insights_refresh_status',
+      'insights_suggestions',
       'list_api_tokens',
+      'list_field_kinds',
       'notifications_list',
       'notifications_list_preferences',
       'prefs_get',
@@ -788,6 +851,20 @@ test('A24: a NON-MEMBER of a provisioned workspace reads nothing, which is the D
     if (!exempt.includes(action.name)) leaked.push(action.name);
   }
   assert.deepEqual(leaked, [], 'these reads answered somebody with no membership in this workspace');
+
+  // D303: every Insights read refuses the stranger outright (membership first, in the engine).
+  for (const name of exempt.filter((n) => n.startsWith('insights_'))) {
+    const input = name === 'insights_ask' ? { workspaceId, question: 'Umsatz pro Monat' } : name === 'insights_chart_data' || name === 'insights_drill' ? { workspaceId, chartId: 'umsatz' } : { workspaceId };
+    const res = getAction(name).run(deps, input);
+    assert.equal(res.ok, false, `${name} answered somebody with no membership: ${JSON.stringify(res).slice(0, 200)}`);
+    assert.equal(res.error, 'permission_denied', `${name}: ${JSON.stringify(res).slice(0, 200)}`);
+    assert.equal(res.role, null, `${name} reported a role for somebody who is not a member`);
+  }
+  // A named role is no way around it: the proposals for «Verkauf» are refused the stranger too.
+  const named = getAction('insights_suggestions').run(deps, { workspaceId, role: 'sales' });
+  assert.equal(named.ok, false, `insights_suggestions with a role answered somebody with no membership: ${JSON.stringify(named).slice(0, 200)}`);
+  assert.equal(named.error, 'permission_denied');
+  assert.equal(named.role, null);
 
   const me = getAction('whoami').run(deps, { workspaceId });
   assert.equal(me.ok, true, 'whoami must answer a non-member, or nothing can tell them why they are refused');
@@ -915,7 +992,7 @@ test('A24: `owner` and `viewer` cannot be shadowed by a role_def row, even one w
 
   // Now write the shadowing row directly, which is the case no verb can produce and no policy can
   // stop. The resolver must still answer `viewer` = nothing.
-  deps.store.db
+  fixtureDb(deps.store)
     .prepare(
       `INSERT INTO role_def (id, workspace_id, name, capabilities_json, is_builtin, archived, created_by, created_at, updated_at)
        VALUES ('viewer', ?, 'viewer', '["post","manage_chart"]', 0, 0, 'hand', '2026-01-01', '2026-01-01')`,

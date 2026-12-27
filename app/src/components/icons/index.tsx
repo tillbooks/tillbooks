@@ -13,7 +13,7 @@
 import { glyphBase as base, type GlyphProps } from './base';
 
 export { glyphBase, type GlyphProps, type IconSize } from './base';
-export { VOCABULARY, type VocabularyIcon, type VocabularyEntry } from './vocabulary';
+export { VOCABULARY, GripGlyph, PinGlyph, UndoGlyph, RestoreGlyph, WarnTriangleGlyph, type VocabularyIcon, type VocabularyEntry } from './vocabulary';
 export { KIND_GLYPHS, type KindGlyph } from './kinds';
 
 /**
@@ -198,6 +198,16 @@ export function StatusWarnGlyph(props: GlyphProps) {
   );
 }
 
+/** An open eye: looked at, not worked in (the bar of a role view). The vocabulary's «Einblenden» is its button. */
+export function EyeGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M2.75 12S6 5.75 12 5.75 21.25 12 21.25 12 18 18.25 12 18.25 2.75 12 2.75 12z" />
+      <circle cx="12" cy="12" r="2.75" />
+    </svg>
+  );
+}
+
 /** A cross in a circle: failed, rejected, blocked. */
 export function StatusDangerGlyph(props: GlyphProps) {
   return (
@@ -256,6 +266,26 @@ export function UploadGlyph(props: GlyphProps) {
     <svg {...base(props)}>
       <path d="M12 15V4M7.5 8.5L12 4l4.5 4.5" />
       <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+    </svg>
+  );
+}
+
+/** Goods that come in: the tray of `UploadGlyph` with the arrow down into it. */
+export function InboundGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5" />
+      <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+    </svg>
+  );
+}
+
+/** Goods that change their place: one arrow there, one back. */
+export function TransferGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 9h13M14 6l3 3-3 3" />
+      <path d="M20 15H7M10 12l-3 3 3 3" />
     </svg>
   );
 }
@@ -332,6 +362,18 @@ export function PersonGlyph(props: GlyphProps) {
   );
 }
 
+/** Two people: something of mine that the others see too. */
+export function PeopleGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="9" cy="8" r="3.25" />
+      <path d="M3 19.5v-.5a6 6 0 0 1 12 0v.5" />
+      <path d="M15.5 4.9a3.25 3.25 0 0 1 0 6.2" />
+      <path d="M18 13.8a6 6 0 0 1 3 5.2v.5" />
+    </svg>
+  );
+}
+
 /** Three text lines of falling length: the bank's own description of the movement. */
 export function TextLinesGlyph(props: GlyphProps) {
   return (
@@ -380,25 +422,20 @@ export function ExchangeGlyph(props: GlyphProps) {
   );
 }
 
+/** A table with its columns: how many of them wait for more room (`DataTable`). */
+export function ColumnsGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4.75 5.5h14.5v13H4.75zM9.6 5.5v13M14.4 5.5v13" />
+    </svg>
+  );
+}
+
 /** A building with columns: the Bankkonto the line belongs to. */
 export function BankGlyph(props: GlyphProps) {
   return (
     <svg {...base(props)}>
       <path d="M4 9.5L12 4.5l8 5M5 20h14M6.5 10.5v6.5M10 10.5v6.5M14 10.5v6.5M17.5 10.5v6.5" />
-    </svg>
-  );
-}
-
-/** Six points in two columns: a drag grip (the /bank detail area's header). Pointer-only, never named. */
-export function GripGlyph(props: GlyphProps) {
-  return (
-    <svg {...base(props)}>
-      <circle cx="9.5" cy="8" r="1.1" fill="currentColor" stroke="none" />
-      <circle cx="14.5" cy="8" r="1.1" fill="currentColor" stroke="none" />
-      <circle cx="9.5" cy="12" r="1.1" fill="currentColor" stroke="none" />
-      <circle cx="14.5" cy="12" r="1.1" fill="currentColor" stroke="none" />
-      <circle cx="9.5" cy="16" r="1.1" fill="currentColor" stroke="none" />
-      <circle cx="14.5" cy="16" r="1.1" fill="currentColor" stroke="none" />
     </svg>
   );
 }
@@ -469,13 +506,12 @@ export function DockAutoGlyph(props: GlyphProps) {
   );
 }
 
-/** D216 P1: a warning triangle: an overdue to-do (the preview's glyph), the words beside it in the meta. */
-export function WarnTriangleGlyph(props: GlyphProps) {
+/** A42 section 19: a barred circle: a person said «Keine Auszahlung» for the line. */
+export function NoneGlyph(props: GlyphProps) {
   return (
     <svg {...base(props)}>
-      <path d="M12 4.5l8.5 15h-17z" />
-      <path d="M12 10v4" />
-      <path d="M12 16.75h.01" />
+      <circle cx="12" cy="12" r="9" />
+      <path d="M6 18L18 6" />
     </svg>
   );
 }
@@ -599,6 +635,16 @@ export function DoneCheckGlyph(props: GlyphProps) {
   );
 }
 
+/** Abschluss: a ring with a bar, a step this period does not need. */
+export function NotNeededGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="12" cy="12" r="7.5" />
+      <path d="M9 12h6" />
+    </svg>
+  );
+}
+
 /** Einrichten: an open ring, still open. */
 export function OpenRingGlyph(props: GlyphProps) {
   return (
@@ -632,6 +678,43 @@ export function GoLiveFlagGlyph(props: GlyphProps) {
   return (
     <svg {...base(props)}>
       <path d="M6 21V4M6 4.5h11l-2.5 4 2.5 4H6" />
+    </svg>
+  );
+}
+
+/** Berichte: a sheet with lines, a statement. */
+export function FileGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M6 3.5h8.5l4 4v13H6z" />
+      <path d="M14.5 3.5v4h4M9 12.5h6M9 16h6" />
+    </svg>
+  );
+}
+
+/** Berichte: three level lines, a list. */
+export function ListGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M5 7h14M5 12h14M5 17h14" />
+    </svg>
+  );
+}
+
+/** A plus beside its word: something new. */
+export function PlusGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+/** Two arrows, one each way: this set against that. */
+export function CompareGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 8h15M15.5 4.5 19 8l-3.5 3.5M20 16H5M8.5 12.5 5 16l3.5 3.5" />
     </svg>
   );
 }

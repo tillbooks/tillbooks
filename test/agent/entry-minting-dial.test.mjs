@@ -239,6 +239,7 @@ test('a draft-only schedule stays free for the agent: it executes, and its tick 
   deps.store.close();
 });
 
+let serieKey = 0;
 test('an agent update_recurring_schedule that turns autoIssue on, retargets the template or retimes the cadence DRAFTS; a payment-terms patch does not', () => {
   const deps = freshDeps();
   const { workspaceId } = mintWorkspace(deps);
@@ -247,19 +248,19 @@ test('an agent update_recurring_schedule that turns autoIssue on, retargets the 
   const scheduleId = created.scheduleId ?? created.schedule?.id;
   assert.equal(typeof scheduleId, 'string', JSON.stringify(created));
 
-  const on = mcp(deps, 'update_recurring_schedule', { workspaceId, scheduleId, patch: { autoIssue: true } });
+  const on = mcp(deps, 'update_recurring_schedule', { workspaceId, scheduleId, idempotencyKey: `serie-${(serieKey += 1)}`, patch: { autoIssue: true } });
   assert.equal(on.drafted, true, JSON.stringify(on));
   assert.equal(on.dialCapability, 'issue');
   const other = human(deps, 'create_contact', { workspaceId, partyRole: 'customer', name: 'Andere AG', idempotencyKey: 'up-o' });
-  const retarget = mcp(deps, 'update_recurring_schedule', { workspaceId, scheduleId, patch: { contactId: other.contact.id } });
+  const retarget = mcp(deps, 'update_recurring_schedule', { workspaceId, scheduleId, idempotencyKey: `serie-${(serieKey += 1)}`, patch: { contactId: other.contact.id } });
   assert.equal(retarget.drafted, true, JSON.stringify(retarget));
   // The cadence decides WHEN an auto-issuing schedule issues (non-author critic F3, owner decision
   // 28.09.2026): retiming to one invoice a day from today drafts too.
   for (const patch of [{ interval: 'custom', customDays: 1 }, { anchorDate: '2026-07-16' }, { endDate: '2027-12-31' }, { maxOccurrences: 99 }]) {
-    const retimed = mcp(deps, 'update_recurring_schedule', { workspaceId, scheduleId, patch });
+    const retimed = mcp(deps, 'update_recurring_schedule', { workspaceId, scheduleId, idempotencyKey: `serie-${(serieKey += 1)}`, patch });
     assert.equal(retimed.drafted, true, `${JSON.stringify(patch)}: ${JSON.stringify(retimed)}`);
   }
-  const terms = mcp(deps, 'update_recurring_schedule', { workspaceId, scheduleId, patch: { dueDays: 45 } });
+  const terms = mcp(deps, 'update_recurring_schedule', { workspaceId, scheduleId, idempotencyKey: `serie-${(serieKey += 1)}`, patch: { dueDays: 45 } });
   assert.equal(terms.ok, true, JSON.stringify(terms));
   assert.notEqual(terms.drafted, true, 'payment terms decide nothing about which invoices are issued, or when');
   deps.store.close();
@@ -271,14 +272,21 @@ test('R2-5: every governed recurring patch key drafts ON ITS OWN, and the list i
   assert.deepEqual(
     [...RECURRING_GOVERNED_PATCH_KEYS].sort(),
     // D234 W2 adds the timing, the series shape and the index clause (review finding 2).
-    ['anchorDate', 'billingTiming', 'contactId', 'currency', 'customDays', 'endDate', 'indexBothWays', 'indexDate', 'indexPercentBp', 'indexation', 'interval', 'intervalCount', 'lines', 'maxOccurrences', 'monthlyRule', 'templateDocumentId'],
+    ['anchorDate', 'billingTiming', 'contactId', 'currency', 'customDays', 'endDate', 'indexBothWays', 'indexDate', 'indexPercentBp', 'indexation', 'interval', 'intervalCount', 'lines', 'maxOccurrences', 'monthlyRule', 'prebillPeriods', 'templateDocumentId'],
   );
   for (const key of RECURRING_GOVERNED_PATCH_KEYS) {
     assert.equal(dialCapabilityForCall('update_recurring_schedule', { scheduleId: 's_1', patch: { [key]: null } }), 'issue', key);
   }
-  for (const key of ['dueDays', 'name', 'notes']) {
+  // Every key the verb takes is governed or free by name, so a new one is judged before an agent may send it alone.
+  // The customer's own reference is a text on the invoice, as the notes are.  How the days to pay are counted (US-A12.40) stands beside the days themselves.
+  const free = ['customerReference', 'dueDays', 'dueDaysRule', 'minimumTermEnd', 'name', 'noticeDays', 'notes', 'renewalMonths'];
+  const known = Object.keys(getAction('update_recurring_schedule').inputSchema.properties.patch.properties);
+  assert.deepEqual(known.filter((k) => k !== 'autoIssue' && k !== 'autoSend' && !free.includes(k) && !RECURRING_GOVERNED_PATCH_KEYS.includes(k)), [], 'a new patch key: does it decide which invoices are issued, over how much, or when?');
+  for (const key of free) {
     assert.equal(dialCapabilityForCall('update_recurring_schedule', { scheduleId: 's_1', patch: { [key]: 'x' } }), undefined, key);
   }
   assert.equal(dialCapabilityForCall('update_recurring_schedule', { scheduleId: 's_1', patch: { autoIssue: true } }), 'issue');
   assert.equal(dialCapabilityForCall('update_recurring_schedule', { scheduleId: 's_1', patch: { autoIssue: false } }), undefined);
+  assert.equal(dialCapabilityForCall('update_recurring_schedule', { scheduleId: 's_1', patch: { autoSend: true } }), 'send');
+  assert.equal(dialCapabilityForCall('update_recurring_schedule', { scheduleId: 's_1', patch: { autoSend: false } }), undefined);
 });

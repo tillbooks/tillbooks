@@ -30,7 +30,7 @@ function world(dir) {
   const { workspaceId, accId } = mintWorkspace(deps);
   const call = (name, input) => getAction(name).run(deps, { workspaceId, ...input });
   for (let i = 1; i <= 4; i += 1) assert.equal(call('post_entry', manualPost(accId, `p-${i}`, 1000 * i)).ok, true);
-  return { deps, workspaceId, call };
+  return { deps, workspaceId, accId, call };
 }
 
 function auditOf(deps, workspaceId) {
@@ -42,7 +42,7 @@ function auditOf(deps, workspaceId) {
 function backupAndRestore(w, key) {
   const bkp = w.call('create_backup', { idempotencyKey: key });
   assert.equal(bkp.ok, true, JSON.stringify(bkp));
-  return getAction('restore_backup').run(w.deps, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
+  return getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
 }
 
 /** The position of a restored audit row id inside its workspace's chain. */
@@ -189,7 +189,7 @@ test('a portal grant restores BESIDE the original as a revoked copy (the live li
 
     const bkp = w.call('create_backup', { idempotencyKey: 'bk' });
     assert.equal(bkp.ok, true, JSON.stringify(bkp));
-    const beside = getAction('restore_backup').run(w.deps, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
+    const beside = getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
     assert.equal(beside.ok, true, `a restore beside the original used to die on the token_hash UNIQUE: ${JSON.stringify(beside)}`);
     const copy = db.prepare('SELECT id, token_hash, revoked_at FROM portal_grant WHERE workspace_id = ?').get(beside.workspaceId);
     assert.notEqual(copy.token_hash, hash);
@@ -206,6 +206,31 @@ test('a portal grant restores BESIDE the original as a revoked copy (the live li
     assert.equal(empty.ok, true, JSON.stringify(empty));
     const moved = fresh.store.db.prepare('SELECT token_hash, revoked_at, sent_at, minted_draft FROM portal_grant WHERE workspace_id = ?').get(empty.workspaceId);
     assert.deepEqual({ ...moved }, { token_hash: hash, revoked_at: null, sent_at: null, minted_draft: 1 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Found 18.12.2026: the snapshot copied `audit_log` with no ORDER BY, and the `audit_log_by_actor` index (workspace,
+// actor, at) made SQLite answer in actor order. A book with acts by two seats then restored with its chain reported
+// broken, though nothing was tampered with. Two actors, interleaved, is the shape that bites.
+test('a chain written by TWO actors, interleaved, restores verified (the snapshot keeps the chain order, not an index order)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'g04-int-'));
+  try {
+    const w = world(dir);
+    const studio = { ...w.deps, actor: 'studio' };
+    // agent, studio, agent, studio: any index on the actor regroups these.
+    w.call('post_entry', manualPost(w.accId, 'ta-1', 100));
+    getAction('post_entry').run(studio, { workspaceId: w.workspaceId, ...manualPost(w.accId, 'ta-2', 200) });
+    w.call('post_entry', manualPost(w.accId, 'ta-3', 300));
+    getAction('post_entry').run(studio, { workspaceId: w.workspaceId, ...manualPost(w.accId, 'ta-4', 400) });
+    const actors = new Set(auditOf(w.deps, w.workspaceId).rows.map((r) => r.actor));
+    assert.ok(actors.has('agent') && actors.has('studio'), `two actors in the chain: ${[...actors]}`);
+    assert.equal(auditOf(w.deps, w.workspaceId).chainVerified, true, 'the live chain verifies');
+    const restored = backupAndRestore(w, 'two-actors');
+    assert.equal(restored.ok, true, JSON.stringify(restored));
+    assert.equal(restored.auditChain.verified, true, JSON.stringify(restored.auditChain));
+    assert.equal(auditOf(w.deps, restored.workspaceId).chainVerified, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

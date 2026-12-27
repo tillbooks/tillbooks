@@ -46,7 +46,9 @@ import {
   markBatchPaid,
 } from '../../dist/core/banking/index.js';
 import { compactReference } from '../../dist/core/banking/pain001.js';
-import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
+import { createBackup, restoreBackup as restoreBackupUntyped, RESTORE_OR_IMPORT } from '../../dist/core/data/portability.js';
+// Clause 5 re-cut 4.2: a load names its authority (no untyped fallback); a direct engine restore is the verb's own.
+const restoreBackup = (d, i) => restoreBackupUntyped({ copyAuthority: RESTORE_OR_IMPORT, ...d }, i);
 import { envCreate, envCopy } from '../../dist/core/landscape/index.js';
 import { withMaskedCopiesOn } from '../landscape/masked-copies-support.mjs';
 
@@ -547,7 +549,14 @@ test('(f) D148: a C00 erasure of the vendor between two generations leaves the f
   const otherRun = seedBatch(other.ctx, other.acc, otherBank, 'fo');
   // A row of the OTHER workspace that names this workspace's vendor (a hand-edited or cross-tenant
   // anomaly): an erasure here must neither count it nor, by extension, speak for it.
-  const otherBill = store.db.prepare('SELECT vendor_bill_id FROM payment_batch_item WHERE workspace_id = ? AND batch_id = ?').get(other.workspaceId, otherRun.batchId).vendor_bill_id;
+  // A bill of the other workspace that no live run carries yet: the trigger payment_batch_item_one_live_run (round 5
+  // of the approval race) refuses a bill in two live runs, so the anomaly names its own bill (otherRun's are taken).
+  assert.ok(otherRun.batchId);
+  const crossVendor = must(createContact(other.ctx, { partyRole: 'vendor', name: 'Erfunden Quer AG', idempotencyKey: 'v-cross' }), 'create_contact').contact.id;
+  const otherBill = must(
+    createVendorBill(other.ctx, { taxCode: 'none', vendorId: crossVendor, billDate: '2026-09-01', amountMinor: 100, expenseAccountId: other.acc('6500'), idempotencyKey: 'bill-cross' }),
+    'create_vendor_bill',
+  ).vendorBillId;
   store.db
     .prepare(
       `INSERT INTO payment_batch (id, workspace_id, bank_account_id, execution_date, status, cre_dt_tm, idempotency_key, created_at)

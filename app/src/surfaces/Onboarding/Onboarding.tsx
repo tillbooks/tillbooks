@@ -29,7 +29,7 @@ import { useWorkspace } from '../../app/workspace';
 import { useT } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { ErrorBanner, Skeleton } from '../../components/states';
+import { ErrorBanner, Skeleton, isRightRefusal } from '../../components/states';
 import './Onboarding.css';
 
 function newIdempotencyKey(): string {
@@ -44,7 +44,7 @@ interface ProgressDto {
 
 type Phase =
   | { status: 'loading' }
-  | { status: 'ready'; progress: ProgressDto | null; workspaceKind: string };
+  | { status: 'ready'; progress: ProgressDto | null; workspaceKind: string; readError?: Err };
 
 const RESUME_TARGET: Record<string, string> = { fresh: '/einrichten', import: '/migration', demo: '/overview' };
 
@@ -69,8 +69,9 @@ export function Onboarding(): React.ReactElement {
     setPhase({ status: 'loading' });
     const res = (await client.call('get_onboarding_progress', { workspaceId })).body;
     if (isErr(res)) {
-      // A denied or failed read never blocks the on-ramp: the choice is still the honest screen.
-      setPhase({ status: 'ready', progress: null, workspaceKind: 'live' });
+      // Refused: without the right to read the company there is nothing to set up here. Failed: the choice still
+      // stands, under the banner that says the saved step could not be read.
+      setPhase({ status: 'ready', progress: null, workspaceKind: 'live', readError: res });
       return;
     }
     setPhase({
@@ -133,6 +134,15 @@ export function Onboarding(): React.ReactElement {
     );
   }
 
+  if (isRightRefusal(phase.readError)) {
+    return (
+      <section className="onboarding" aria-labelledby="onboarding-title">
+        {header()}
+        <ErrorBanner context="read" error={phase.readError} />
+      </section>
+    );
+  }
+
   const progress = phase.progress;
 
   // The saved pointer only ever reads back one of the three known paths; anything else falls to the
@@ -164,6 +174,7 @@ export function Onboarding(): React.ReactElement {
           </button>
         ) : undefined,
       )}
+      {phase.readError !== undefined && <ErrorBanner context="read" error={phase.readError} onRetry={() => void load()} />}
       <p className="onboarding-intro">{t('onboarding.intro')}</p>
 
       {resumable && (

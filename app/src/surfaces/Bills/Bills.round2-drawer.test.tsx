@@ -36,6 +36,61 @@ describe('a posted bill is corrected without a storno', () => {
     await waitFor(() => expect(writesOf(calls, 'list_vendor_bills').length).toBeGreaterThan(readsBefore));
   });
 
+  const OTHER_LINE = { stands: 'VST-I', standsFormLine: '405', proposed: 'VST-M', proposedFormLine: '400', vorsteuerMinor: 24300, setting: 'bills.reclass_vat_box' };
+  const ACCOUNT = 'Aufwand- oder Aktivkonto';
+  const OTHER = '6570 Informatik, Software und Lizenzen';
+  const move = async (before: Record<string, unknown> | null, after: Record<string, unknown> | null = null) => {
+    const { calls, dialog } = await openBill({ ...BASE, vendor_bill_reclass_vat: ok({ vatCode: before }), reclassify_vendor_bill: ok({ vendorBillId: POSTED, ...(after === null ? {} : { vatCode: after }) }) }, POSTED);
+    const form = await openFix(dialog, 'Umbuchen');
+    expect(within(form).queryByLabelText(/^Vorsteuer/)).toBeNull();
+    await pick(form, ACCOUNT, OTHER);
+    await waitFor(() => expect(within(form).getByRole('button', { name: 'Umbuchen' })).toBeEnabled());
+    const book = async () => {
+      await userEvent.click(within(form).getByRole('button', { name: 'Umbuchen' }));
+      await waitFor(() => expect(writesOf(calls, 'reclassify_vendor_bill')).toHaveLength(1));
+      return writesOf(calls, 'reclassify_vendor_bill')[0] ?? {};
+    };
+    return { calls, dialog, form, book };
+  };
+
+  it('Umbuchen to an account of the other Ziffer: the field stands there filled in, one button books both, the line says it', async () => {
+    const { calls, dialog, form, book } = await move({ ...OTHER_LINE, follows: true }, { ...OTHER_LINE, followed: true });
+    expect(writesOf(calls, 'vendor_bill_reclass_vat')).toEqual([{ workspaceId: 'ws_test', vendorBillId: POSTED, expenseAccountId: 'acc_57' }]);
+    expect(within(form).getByLabelText('Vorsteuer')).toHaveTextContent('Ziffer 400, Material und Dienstleistungen');
+    expect(await book()).toMatchObject({ expenseAccountId: 'acc_57', vatBox: 'follow' });
+    expect(await within(dialog).findByText(/^Umgebucht\. Vorsteuer CHF.243\.00 neu auf Ziffer 400\.$/)).toBeInTheDocument();
+  });
+
+  it('the person leaves the Ziffer: sent as that, and said', async () => {
+    const { dialog, form, book } = await move({ ...OTHER_LINE, follows: true }, { ...OTHER_LINE, followed: false });
+    await pick(form, 'Vorsteuer', 'Ziffer 405, Investitionen, übriger Aufwand');
+    expect(await book()).toMatchObject({ vatBox: 'name' });
+    expect(await within(dialog).findByText(/^Umgebucht\. Vorsteuer CHF.243\.00 bleibt auf Ziffer 405\.$/)).toBeInTheDocument();
+  });
+
+  it('where the company leaves the Ziffer, the field stands on the old one', async () => {
+    const { form, book } = await move({ ...OTHER_LINE, follows: false });
+    expect(within(form).getByLabelText('Vorsteuer')).toHaveTextContent('Ziffer 405');
+    expect(await book()).toMatchObject({ vatBox: 'name' });
+  });
+
+  it('opened again, the form starts without the field', async () => {
+    const first = await move({ ...OTHER_LINE, follows: true });
+    await userEvent.click(within(first.form).getByRole('button', { name: 'Abbrechen' }));
+    const again = await openFix(first.dialog, 'Umbuchen');
+    expect(within(again).queryByLabelText('Vorsteuer')).toBeNull();
+  });
+
+  it.each([
+    ['inside one Ziffer', null, /^Umgebucht\.$/],
+    ['the Vorsteuer was typed from the paper', { ...OTHER_LINE, follows: false, refusal: { ok: false, error: 'changes_deduction' } }, /bleibt auf Ziffer 405\.$/],
+  ])('no field: %s', async (_name, before, said) => {
+    const { dialog, form, book } = await move(before, before === null ? null : { ...before, followed: false });
+    expect(within(form).queryByLabelText('Vorsteuer')).toBeNull();
+    expect(await book()).not.toHaveProperty('vatBox');
+    expect(await within(dialog).findByText(said)).toBeInTheDocument();
+  });
+
   it('MWST korrigieren offers the other codes, sends the chosen one and says the engine’s Vorsteuer delta', async () => {
     const { calls, dialog } = await openBill(
       { ...BASE, correct_vendor_bill_vat: ok({ vendorBillId: POSTED, vorsteuerDeltaMinor: -8100 }) },
@@ -65,6 +120,14 @@ describe('a posted bill is corrected without a storno', () => {
     await waitFor(() => expect(writesOf(calls, 'correct_vendor_bill_vat')).toHaveLength(2));
     const [first, second] = writesOf(calls, 'correct_vendor_bill_vat');
     expect(second?.idempotencyKey).toBe(first?.idempotencyKey);
+  });
+
+  it('a Skonto taken at the old code is said in words', async () => {
+    const { dialog } = await openBill({ ...BASE, correct_vendor_bill_vat: reject({ error: 'old_code_in_use', vendorBillId: POSTED, paymentId: 'pay_1' }) }, POSTED);
+    const form = await openFix(dialog, 'MWST korrigieren');
+    await pick(form, 'Neuer MWST-Code', 'Vorsteuer Investitionen');
+    await userEvent.click(within(form).getByRole('button', { name: 'Korrigieren' }));
+    expect(await within(dialog).findByText(/Nimm das zuerst zurück/)).toBeInTheDocument();
   });
 
   it('needs_input_tax_code reads in words', async () => {
@@ -132,6 +195,12 @@ describe('a posted bill is corrected without a storno', () => {
     const { dialog } = await openBill(canned, POSTED);
     expect(within(dialog).getByText('Rechnung LG-2026-0093 · Beleg 2026-0042')).toBeInTheDocument();
   });
+
+  it('a bill without a supplier number is titled by supplier and date, never by its id', async () => {
+    const { dialog } = await openBill({ ...BASE, list_vendor_bills: ok(billWith(POSTED, { vendorReference: null })) }, POSTED);
+    expect(dialog).toHaveAccessibleName(/^Rechnung .*[A-Za-z].*, \d{2}\.\d{2}\.\d{4}/);
+    expect(dialog.getAttribute('aria-label') ?? dialog.textContent).not.toContain('vbill_');
+  });
 });
 
 describe('a draft is edited in place', () => {
@@ -151,6 +220,26 @@ describe('a draft is edited in place', () => {
     // Saved: nothing left to save, and the drawer is still open on the draft.
     await waitFor(() => expect(save).toBeDisabled());
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('US-D00.14a: a draft with lines shows their account, amount and code read-only and sends none of them; net or gross stays a choice', async () => {
+    const canned = { ...BASE, list_vendor_bills: ok(billWith(DRAFT, { lineCount: 2, taxCode: 'mixed' })), update_vendor_bill_draft: ok({ vendorBillId: DRAFT }) };
+    const { calls, dialog } = await openBill(canned, DRAFT);
+    expect(dialog.querySelector('#bill-amount')).toBeDisabled();
+    expect(within(dialog).getByLabelText('Aufwand- oder Aktivkonto')).toBeDisabled();
+    expect(within(dialog).getByLabelText('Vorsteuer')).toBeDisabled();
+    expect(within(dialog).getByText('Betrag, Konto und Vorsteuer stehen auf den Positionen dieser Rechnung.')).toBeInTheDocument();
+    // The choice that stays open is about the lines, so it says so.
+    expect(within(dialog).getByLabelText('Positionen netto')).toBeEnabled();
+    const reference = dialog.querySelector('#bill-reference') as HTMLInputElement;
+    await userEvent.clear(reference);
+    await userEvent.type(reference, 'LG-2026-0107C');
+    await userEvent.click(dialog.querySelector('#bill-is-net') as HTMLElement);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(writesOf(calls, 'update_vendor_bill_draft')).toHaveLength(1));
+    const sent = writesOf(calls, 'update_vendor_bill_draft')[0] ?? {};
+    expect(sent).toMatchObject({ vendorBillId: DRAFT, vendorReference: 'LG-2026-0107C', amountIsGross: false });
+    for (const owned of ['amountMinor', 'taxCode', 'expenseAccountId']) expect(sent).not.toHaveProperty(owned);
   });
 
   it('with a retention account set, the draft offers the Garantierückbehalt and saves it as retentionMinor', async () => {
@@ -230,6 +319,166 @@ describe('the second person above bills.approval_threshold_minor (US-A17.17)', (
     await waitFor(() => expect(writesOf(calls, 'approve_vendor_bill')).toHaveLength(1));
     expect(writesOf(calls, 'approve_vendor_bill')[0]).toMatchObject({ vendorBillId: DRAFT });
     expect(writesOf(calls, 'post_vendor_bill')).toHaveLength(0);
+  });
+
+  // Paper critic 18.12.2026: the approval names the version it approves, so the engine posts that bill or
+  // refuses approval_version_mismatch, never a bill another writer changed after this drawer read it.
+  it('Freigeben und buchen sends the fingerprint of the bill it shows', async () => {
+    const { calls, dialog } = await openBill(
+      {
+        ...BASE,
+        list_vendor_bills: ok(billWith(DRAFT, { approvalFingerprint: 'vbf1:shown' })),
+        settings_get: settings(50000),
+        get_vendor_bill_history: history,
+        approve_vendor_bill: ok({ vendorBillId: DRAFT }),
+      },
+      DRAFT,
+      caps('u_beat'),
+    );
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Freigeben und buchen' }));
+    await waitFor(() => expect(writesOf(calls, 'approve_vendor_bill')).toHaveLength(1));
+    expect(writesOf(calls, 'approve_vendor_bill')[0]).toMatchObject({ vendorBillId: DRAFT, expectedFingerprint: 'vbf1:shown' });
+  });
+
+  it('an edited draft is saved first and the approval carries the saved draft\'s fingerprint', async () => {
+    const { calls, dialog } = await openBill(
+      {
+        ...BASE,
+        list_vendor_bills: ok(billWith(DRAFT, { approvalFingerprint: 'vbf1:before' })),
+        settings_get: settings(50000),
+        get_vendor_bill_history: history,
+        update_vendor_bill_draft: ok({ vendorBillId: DRAFT, vendorBill: { id: DRAFT, approvalFingerprint: 'vbf1:saved' } }),
+        approve_vendor_bill: ok({ vendorBillId: DRAFT }),
+      },
+      DRAFT,
+      caps('u_beat'),
+    );
+    const amount = dialog.querySelector('#bill-amount') as HTMLInputElement;
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '1200');
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Freigeben und buchen' }));
+    await waitFor(() => expect(writesOf(calls, 'approve_vendor_bill')).toHaveLength(1));
+    const order = calls.map((c) => c.action).filter((a) => a === 'update_vendor_bill_draft' || a === 'approve_vendor_bill');
+    expect(order).toEqual(['update_vendor_bill_draft', 'approve_vendor_bill']);
+    expect(writesOf(calls, 'approve_vendor_bill')[0]).toMatchObject({ expectedFingerprint: 'vbf1:saved' });
+  });
+
+  // Critic 18.12.2026 F2: save, another writer edits, the list re-read arrives under the open drawer, Freigeben.
+  // The fields still show the saved figures, so the call must carry the SAVED fingerprint, never the re-read one.
+  it('a re-read after another writer\'s edit never lends its fingerprint to the figures the drawer shows', async () => {
+    let reads = 0;
+    const { calls, dialog } = await openBill(
+      {
+        ...BASE,
+        list_vendor_bills: () => {
+          reads += 1;
+          return reads === 1
+            ? ok(billWith(DRAFT, { approvalFingerprint: 'vbf1:before' }))
+            : ok(billWith(DRAFT, { approvalFingerprint: 'vbf1:other-writer', grossMinor: 4000000, payableMinor: 4000000 }));
+        },
+        settings_get: settings(50000),
+        get_vendor_bill_history: history,
+        update_vendor_bill_draft: ok({ vendorBillId: DRAFT, vendorBill: { id: DRAFT, approvalFingerprint: 'vbf1:saved' } }),
+        approve_vendor_bill: ok({ vendorBillId: DRAFT }),
+      },
+      DRAFT,
+      caps('u_beat'),
+    );
+    const amount = dialog.querySelector('#bill-amount') as HTMLInputElement;
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '1200');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(writesOf(calls, 'update_vendor_bill_draft')).toHaveLength(1));
+    await waitFor(() => expect(reads).toBeGreaterThan(1));
+    await userEvent.click(await within(screen.getByRole('dialog')).findByRole('button', { name: 'Freigeben und buchen' }));
+    await waitFor(() => expect(writesOf(calls, 'approve_vendor_bill')).toHaveLength(1));
+    expect(writesOf(calls, 'approve_vendor_bill')[0]).toMatchObject({ expectedFingerprint: 'vbf1:saved' });
+  });
+
+  it('a bill changed meanwhile reads as approval_version_mismatch, in words', async () => {
+    const { dialog } = await openBill(
+      {
+        ...BASE,
+        list_vendor_bills: ok(billWith(DRAFT, { approvalFingerprint: 'vbf1:shown' })),
+        settings_get: settings(50000),
+        get_vendor_bill_history: history,
+        approve_vendor_bill: reject({ error: 'approval_version_mismatch', vendorBillId: DRAFT }),
+      },
+      DRAFT,
+      caps('u_beat'),
+    );
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Freigeben und buchen' }));
+    expect(await within(dialog).findByText(/Die Rechnung hat sich geändert, seit du sie geöffnet hast/)).toBeInTheDocument();
+  });
+
+  // Critic round 2, R2-F1: update_vendor_bill_draft is a patch, so a second writer's change to a field the
+  // drawer does not send rides into the save echo. The drawer therefore sends its stamp on EVERY save, and the
+  // engine (a compare-and-set in its write transaction) refuses a save against a bill the drawer never showed.
+  // The fake below is that engine: it holds the bill's current fingerprint and checks the sent stamp.
+  function casEngine(current: { fp: string }) {
+    return (input: Record<string, unknown>) =>
+      input.expectedFingerprint !== current.fp
+        ? reject({ error: 'approval_version_mismatch', vendorBillId: DRAFT, expectedFingerprint: input.expectedFingerprint ?? null, actualFingerprint: current.fp })
+        : ((current.fp = `${current.fp}+edit`), ok({ vendorBillId: DRAFT, vendorBill: { id: DRAFT, approvalFingerprint: current.fp } }));
+  }
+
+  it('every save sends the stamp it shows, and a second save sends the echo of the first', async () => {
+    const server = { fp: 'vbf2:shown' };
+    const { calls, dialog } = await openBill(
+      {
+        ...BASE,
+        list_vendor_bills: ok(billWith(DRAFT, { approvalFingerprint: 'vbf2:shown' })),
+        settings_get: settings(50000),
+        get_vendor_bill_history: history,
+        update_vendor_bill_draft: casEngine(server),
+        approve_vendor_bill: ok({ vendorBillId: DRAFT }),
+      },
+      DRAFT,
+      caps('u_beat'),
+    );
+    const amount = dialog.querySelector('#bill-amount') as HTMLInputElement;
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '1200');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(writesOf(calls, 'update_vendor_bill_draft')).toHaveLength(1));
+    expect(writesOf(calls, 'update_vendor_bill_draft')[0]).toMatchObject({ expectedFingerprint: 'vbf2:shown' });
+    const live = screen.getByRole('dialog');
+    const again = live.querySelector('#bill-amount') as HTMLInputElement;
+    await userEvent.clear(again);
+    await userEvent.type(again, '1300');
+    await userEvent.click(await within(live).findByRole('button', { name: 'Freigeben und buchen' }));
+    await waitFor(() => expect(writesOf(calls, 'approve_vendor_bill')).toHaveLength(1));
+    expect(writesOf(calls, 'update_vendor_bill_draft')[1]).toMatchObject({ expectedFingerprint: 'vbf2:shown+edit' });
+    expect(writesOf(calls, 'approve_vendor_bill')[0]).toMatchObject({ expectedFingerprint: 'vbf2:shown+edit+edit' });
+  });
+
+  it('a save whose echo would carry a fingerprint the drawer never showed is refused, never adopted, and nothing is approved', async () => {
+    // Another writer moved the Eingangsdatum after this drawer opened: the bill on the server is not the shown one.
+    const server = { fp: 'vbf2:other-writer' };
+    const { calls, dialog } = await openBill(
+      {
+        ...BASE,
+        list_vendor_bills: ok(billWith(DRAFT, { approvalFingerprint: 'vbf2:shown' })),
+        settings_get: settings(50000),
+        get_vendor_bill_history: history,
+        update_vendor_bill_draft: casEngine(server),
+        approve_vendor_bill: ok({ vendorBillId: DRAFT }),
+      },
+      DRAFT,
+      caps('u_beat'),
+    );
+    const amount = dialog.querySelector('#bill-amount') as HTMLInputElement;
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '1200');
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Freigeben und buchen' }));
+    expect(await within(dialog).findByText(/Die Rechnung hat sich geändert, seit du sie geöffnet hast/)).toBeInTheDocument();
+    expect(writesOf(calls, 'update_vendor_bill_draft')[0]).toMatchObject({ expectedFingerprint: 'vbf2:shown' });
+    expect(writesOf(calls, 'approve_vendor_bill')).toHaveLength(0);
+    // A second click sends the SAME old stamp: the refusal's actualFingerprint was never adopted silently.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Freigeben und buchen' }));
+    await waitFor(() => expect(writesOf(calls, 'update_vendor_bill_draft')).toHaveLength(2));
+    expect(writesOf(calls, 'update_vendor_bill_draft')[1]).toMatchObject({ expectedFingerprint: 'vbf2:shown' });
+    expect(writesOf(calls, 'approve_vendor_bill')).toHaveLength(0);
   });
 
   it('Zurückschicken asks for the required reason and sends it to reject_vendor_bill', async () => {

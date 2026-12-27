@@ -3,6 +3,8 @@
     "inventoryValuation": "Bewertung"
   },
   "invValuation": {
+    "previewOnly": "Vorschau, nicht gebucht",
+    "startRun": "Lauf mit diesen Werten starten",
     "title": "Lagerbewertung",
     "noWorkspace": "Wähle einen Mandanten, um die Lagerbewertung zu sehen.",
     "workspaceTotal": "Lagerwert gesamt",
@@ -25,7 +27,22 @@
     "variance": "Abweichung",
     "asOf": "Bewertung per",
     "netRealisableValue": "Netto-Veräusserungswert (CHF pro Stück)",
-    "nrvHint": "OR 960c: Veräusserungswert abzüglich der noch anfallenden Kosten. Liegt er unter den Anschaffungskosten, wird er zwingend eingesetzt.",
+    "nrvHint": "OR 960c: Veräusserungswert abzüglich der noch anfallenden Kosten. Liegt er unter den Anschaffungskosten, wird er zwingend eingesetzt. Er gilt pro Stück für alles, was am Bilanzstichtag an Lager ist, auch für später gekaufte Ware. Mit Enter oder beim Verlassen des Felds hält TILL ihn fest: Die nächste Bewertung bucht ihn, und er bleibt, bis du ihn änderst oder aufhebst. Prüfe ihn an jedem Bilanzstichtag; mit Enter bestätigst du ihn für den gewählten Tag.",
+    "writeDownReason": "Grund der Abwertung",
+    "release": "Abwertung aufheben",
+    "releaseContext": "Die nächste Bewertung bucht wieder den Einstand, ausser es gilt noch eine andere Abwertung.",
+    "releaseScope": "Abwertung aufheben: {scope}",
+    "bound": "ein tieferer Wert gilt",
+    "notes": {
+      "label": "Abwertungen",
+      "review": "Seit {date} nicht mehr geprüft: {item}, höchstens {value} pro Stück.",
+      "goods_elsewhere": "{item}, {scope}: Noch {left} von {covered} Stück sind da. Was umgelagert wurde, steht am neuen Ort zum Einstand.",
+      "not_reached": "{scope} bleibt bei höchstens {value} pro Stück. Ändere die Abwertung dort, wenn der neue Wert auch dort gelten soll.",
+      "binds": "{scope} stand bei {value} pro Stück und gilt jetzt auch zum neuen, tieferen Wert.",
+      "later": "Ab {date} gilt für {scope} ein eigener Wert: höchstens {value} pro Stück.",
+      "replaced": "Ersetzt die Abwertung auf {value} pro Stück für mehr Stück: Die übrigen stehen wieder zum Einstand.",
+      "whole": "den ganzen Artikel"
+    },
     "effectiveFrom": "Gültig ab",
     "reasonHint": "Pflicht, sobald ab diesem Datum schon Bewegungen erfasst sind: die Begründung steht später im Methodenverlauf.",
     "forceRevaluation": "Neubewertung bestehender Bewegungen bestätigen",
@@ -34,7 +51,9 @@
     "noValuation": "Für diesen Artikel gibt es zu diesem Datum keine Bewertung.",
     "cancel": "Abbrechen",
     "save": "Speichern",
-    "error": { "transport": "Die Lagerbewertung konnte nicht geladen werden. Bitte versuche es erneut." },
+    "error": {
+      "transport": "Die Lagerbewertung konnte nicht geladen werden. Bitte versuche es erneut."
+    },
     "empty": {
       "title": "Noch keine Lagerartikel",
       "hint": "Lege zuerst einen Lagerartikel an und erfasse Bewegungen, dann kannst du hier bewerten."
@@ -92,7 +111,8 @@
       "invalid_net_realisable_value": "Der Netto-Veräusserungswert muss eine ganze Zahl ab null sein."
     },
     "warning": {
-      "missing_unit_cost": "{qty} Stück sind ohne Stückkosten zugegangen und deshalb mit null bewertet, nicht mit dem Durchschnitt der übrigen. Betroffene Bewegungen:",
+      "missing_unit_cost": "{qty} Stück an Lager haben keine Stückkosten und sind deshalb mit null bewertet, nicht mit dem Durchschnitt der übrigen. Zugänge ohne Stückkosten:",
+      "uncosted_left_first": "Ware ohne Stückkosten gilt als zuerst abgegangen. Zugänge ohne Stückkosten:",
       "transfer_cost_ignored": "Eine Umlagerung trägt eigene Stückkosten. Für die Bewertung zählen die Kosten der umgelagerten Ware, nicht der angegebene Wert: sonst würde eine reine Verschiebung den Warenwert verändern.",
       "unpaired_transfer_leg": "Zu einer Umlagerung fehlt die Gegenbuchung. TILL behandelt sie wie eine gewöhnliche Bewegung und sagt es dir, statt eine Gegenseite zu erfinden."
     },
@@ -107,8 +127,17 @@
       "method_is_default": "Diese Methode ist aktuell der Standard. Ändere zuerst den Standard, dann kannst du sie deaktivieren.",
       "method_change_blocked_open_period": "Der Artikel hat ab diesem Datum bereits Bewegungen, die Umstellung würde ihre Bewertung neu berechnen. Bestätige die Neubewertung und gib eine Begründung an.",
       "missing_standard_cost": "Für Standardkosten brauchst du einen Standardpreis in Rappen.",
+      "write_down_stands": "Der Wert würde das Lager über die festgehaltene Abwertung heben. Hebe sie zuerst auf, dann kannst du neu bewerten.",
+      "value_not_below_cost": "Der Wert liegt nicht unter dem Einstand: Es gibt nichts abzuwerten.",
+      "nothing_to_write_down": "Von diesem Artikel ist an diesem Datum nichts mit Einstand an Lager.",
+      "no_write_down": "Für diesen Artikel steht an diesem Datum keine Abwertung.",
+      "no_amount": "«{typed}» ist kein Betrag. Gib Franken pro Stück ein, zum Beispiel 9.50.",
+      "write_down_changed": "Inzwischen hat jemand einen anderen Wert festgehalten. Er steht jetzt im Feld.",
+      "narrower_write_down_stands": "Für diese Ware steht an einem Ort oder für ein Los schon ein gleicher oder tieferer Wert. Hebe ihn dort zuerst auf.",
+      "reason_required": "Gib einen Grund an.",
       "unknown_method": "Diese Bewertungsmethode kennt TILL nicht.",
-      "period_locked": "Dieses Datum liegt in einer abgeschlossenen Periode. Eine Methode lässt sich nicht rückwirkend in ein abgeschlossenes Jahr legen."
+      "period_locked": "Dieses Datum liegt in einer abgeschlossenen Periode. Eine Methode lässt sich nicht rückwirkend in ein abgeschlossenes Jahr legen.",
+      "smaller_quantity": "Für mehr Stück steht schon eine Abwertung, und diese hier würde sie ersetzen. Gib alle betroffenen Stück zusammen an."
     },
     "explain": {
       "none": "Keine Bewertung.",
@@ -130,7 +159,7 @@
   "help": {
     "InventoryValuation": {
       "title": "Lagerbewertung",
-      "body": "Hier legst du fest, nach welcher Methode dein Lager bewertet wird, und liest die Bewertung, die daraus folgt. Die Methodenliste kommt aus der Engine; ein Wechsel gilt ab einem Datum und bleibt als Verlauf nachvollziehbar.\n\nPro Artikel zeigt die Bewertung Bestand, Einstandswert und Gesamtwert, auf Wunsch zu einem Stichtag. Einen tieferen Marktwert erfasst du als Wertberichtigung.\n\nGebucht wird hier nichts: In die Bücher gelangt die Bewertung über die Bestandesbewertung.",
+      "body": "Hier legst du fest, nach welcher Methode dein Lager bewertet wird, und liest die Bewertung, die daraus folgt. Die Methodenliste kommt aus der Engine; ein Wechsel gilt ab einem Datum und bleibt als Verlauf nachvollziehbar.\n\nPro Artikel zeigt die Bewertung Bestand, Einstandswert und Gesamtwert, auf Wunsch zu einem Stichtag. Einen tieferen Wert pro Stück hält TILL fest, und du siehst, was er abwertet.\n\nGebucht wird hier nichts: «Lauf mit diesen Werten starten» öffnet einen Bewertungslauf für das gewählte Datum. Er übernimmt deinen Wert und alle festgehaltenen, und erst er bucht.",
       "concepts": [],
       "docsPath": "introduction"
     }

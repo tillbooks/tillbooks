@@ -18,6 +18,9 @@ import { hang, watchReads } from '../../test-transport';
 import DocumentsSurface from './index';
 import profileFixture from '../Setup/company-profile.fixture.json';
 
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
+
 /**
  * A canned handler exactly as the transport calls it: the request input in, a RestResponse out.
  *
@@ -158,13 +161,13 @@ describe('InvoiceEditor, the five states', () => {
     await userEvent.click(await screen.findByLabelText('Kunde'));
     await userEvent.click(screen.getByRole('option', { name: 'Muster AG' }));
     const due = screen.getByLabelText('Zahlbar bis');
-    await userEvent.type(due, '2026-12-24');
-    expect(due).toHaveValue('2026-12-24');
+    await userEvent.type(due, '24.12.2026');
+    expect(due).toHaveValue('24.12.2026');
     expect(screen.queryByText(/Ergibt sich beim Ausstellen/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Mehr zu den Konditionen' })).not.toHaveAccessibleDescription(/Zahlungsfrist/);
     await userEvent.click(screen.getByLabelText('Kunde'));
     await userEvent.click(screen.getByRole('option', { name: 'Muster AG' }));
-    expect(due).toHaveValue('2026-12-24');
+    expect(due).toHaveValue('24.12.2026');
   });
 
   // D163, the one rule (src/core/setup/paymentTerms.ts): the customer's own terms (null: none of its
@@ -184,6 +187,22 @@ describe('InvoiceEditor, the five states', () => {
     expect(screen.getByRole('button', { name: 'Mehr zu den Konditionen' })).toHaveAccessibleDescription(
       /Muster AG hat keine eigene Zahlungsfrist, also gilt die Standardfrist von 30 Tagen/,
     );
+  });
+
+  it('POPULATED (A00 §12): terms counted from the month end are said that way, the customer\'s and the company\'s', async () => {
+    const first = renderEditor(base([{ ...COMPLETE_CONTACT, paymentTermsDays: 30, paymentTermsRule: 'days_month_end' }]));
+    await pickMuster();
+    expect(screen.getByLabelText('Zahlbar bis')).toHaveAccessibleDescription('Ergibt sich beim Ausstellen: 30 Tage, dann Monatsende.');
+    expect(screen.getByRole('button', { name: 'Mehr zu den Konditionen' })).toHaveAccessibleDescription(/nach der Zahlungsfrist von Muster AG: 30 Tage, dann Monatsende/);
+    first.unmount();
+
+    renderEditor({
+      ...base([{ ...COMPLETE_CONTACT, paymentTermsDays: null }]),
+      get_company_profile: ok({ profile: { ...profileFixture.profile, defaultPaymentTermsDays: 0, defaultPaymentTermsRule: 'month_end_days' } }),
+    });
+    await pickMuster();
+    await waitFor(() => expect(screen.getByLabelText('Zahlbar bis')).toHaveAccessibleDescription('Ergibt sich beim Ausstellen: Monatsende.'));
+    expect(screen.getByRole('button', { name: 'Mehr zu den Konditionen' })).toHaveAccessibleDescription(/also gilt die Standardfrist: Monatsende/);
   });
 
   it('POPULATED (D163): a customer whose terms are 0 is due on the invoice date, even with a default set', async () => {
@@ -247,7 +266,7 @@ describe('InvoiceEditor, the five states', () => {
     await customerAndAmount();
     const panel = screen.getByLabelText('QR-Bereitschaft');
     expect(within(panel).getByText(/PLZ, Ort/)).toBeInTheDocument();
-    expect(within(panel).getByRole('link', { name: 'Adresse vervollständigen' })).toHaveAttribute('href', '/contacts');
+    expect(within(panel).getByRole('link', { name: 'Adresse vervollständigen' })).toHaveAttribute('href', '/contacts?contact=ct_1');
   });
 
   it('ERROR: no IBAN of any kind names it and links to Setup, and does NOT block issuing (M9)', async () => {
@@ -460,7 +479,7 @@ describe('InvoiceEditor, the due date reaches the engine', () => {
         history: [],
       });
     const first = renderEditor({ ...base(), get_document: draft('2027-01-15') }, '/documents/doc_1');
-    expect(await screen.findByLabelText('Zahlbar bis')).toHaveValue('2027-01-15');
+    expect(await screen.findByLabelText('Zahlbar bis')).toHaveValue('15.01.2027');
     first.unmount();
 
     renderEditor({ ...base(), get_document: draft(null) }, '/documents/doc_1');

@@ -7,6 +7,8 @@
  * an address that arrives flat (addressStreet) or nested (address.street) both resolve.
  */
 
+import { textHolds } from '../../../../src/core/search/fold.js';
+
 /** The customer/vendor axis (spec A09 §4, a fixed §H-ENUM: A14 payments and A17 vendor bills route off it). */
 export type PartyRole = 'customer' | 'vendor' | 'both';
 
@@ -76,6 +78,8 @@ export interface Contact {
   email?: string | null;
   defaultCurrency?: string | null;
   paymentTermsDays?: number | null;
+  /** How those days are counted (A00 §12); absent for plain days. */
+  paymentTermsRule?: string;
   description?: string | null;
   archived?: boolean;
   createdAt?: string;
@@ -159,16 +163,13 @@ export function isValidVatNumber(value: string): boolean {
   return v === '' || VAT_RE.test(v);
 }
 
-/** Case-insensitive match of a query against a contact's name, city, MWST number or email. */
+/** The search's own match (no case, umlauts in every spelling) of a query against a contact's name, city, MWST number or email. */
 export function matchesSearch(contact: Contact, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (q === '') return true;
   const a = addressOf(contact as unknown as Record<string, unknown>);
   const haystack = [contact.name, a.city, contact.vatNumber, contact.email]
     .filter((s): s is string => typeof s === 'string')
-    .join(' ')
-    .toLowerCase();
-  return haystack.includes(q);
+    .join(' ');
+  return textHolds(haystack, query);
 }
 
 /** A short, stable idempotency key for agent-safe writes (§H-IDEMPOTENT). */

@@ -72,7 +72,7 @@ test('tools/list follows the process profile, and a verb outside the list still 
     assert.equal(viaDoor.ok, true, JSON.stringify(viaDoor));
     const found = await lean.call('get_api_catalog', { query: 'cost center list' });
     assert.ok(Object.keys(found.openapi.paths).includes('/api/list_cost_centers'), Object.keys(found.openapi.paths).join(','));
-    assert.ok(Object.keys(found.openapi.paths).length < 20, 'the query narrows the catalog');
+    assert.ok(Object.keys(found.openapi.paths).length < full.tools.length / 50, 'the query narrows the catalog');
   } finally {
     await full.close();
     await lean.close();

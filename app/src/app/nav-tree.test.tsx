@@ -71,17 +71,17 @@ describe('the default-collapsed shape (the rail never scrolls)', () => {
   it('shows only the two daily leaves and the five group headers on a fresh workspace', () => {
     renderTree('/overview');
     const rows = treeitems();
-    // D210: 2 always-visible daily leaves + 5 collapsed group headers = 7 rows, well under a scroll.
-    expect(rows).toHaveLength(7);
+    // D210: 2 always-visible daily leaves + Insights (D303) + 5 collapsed group headers = 8 rows, well under a scroll.
+    expect(rows).toHaveLength(8);
     expect(rows.map((el) => (el.querySelector('.rail-label') ?? el).textContent?.trim())).toEqual(
-      expect.arrayContaining(['Übersicht', 'Pendenzen', 'Bank', 'Verkauf', 'Einkauf', 'Buchhaltung', 'Stammdaten']),
+      expect.arrayContaining(['Übersicht', 'Insights', 'Pendenzen', 'Bank', 'Verkauf', 'Einkauf', 'Buchhaltung', 'Stammdaten']),
     );
     expect(screen.queryByRole('treeitem', { name: 'Projekte' })).toBeNull();
   });
 
   it('shows Projekte, Lager and Anlagen once the menu scope is all', async () => {
     await renderAllAreas('/overview');
-    expect(treeitems()).toHaveLength(8);
+    expect(treeitems()).toHaveLength(9);
     expect(header('Projekte')).toBeInTheDocument();
   });
 
@@ -450,13 +450,12 @@ describe('D135: with nav.group_open = one, the top-level headed groups behave as
     expect(header('Stammdaten')).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('does not apply the accordion to nested parents (they keep their independent state)', async () => {
+  it('does not apply the accordion to a nested parent: another group opening leaves its state alone', async () => {
     await renderAccordion('/overview');
     await userEvent.click(header('Stammdaten')); // open the group
     await userEvent.click(header('Lager'));
-    await userEvent.click(header('Anlagen'));
-    // Two sibling parents inside one group stay open together: only top-level groups are exclusive.
+    // Only top-level groups are exclusive: the nested parent opens and its group stays open.
     expect(header('Lager')).toHaveAttribute('aria-expanded', 'true');
-    expect(header('Anlagen')).toHaveAttribute('aria-expanded', 'true');
+    expect(header('Stammdaten')).toHaveAttribute('aria-expanded', 'true');
   });
 });

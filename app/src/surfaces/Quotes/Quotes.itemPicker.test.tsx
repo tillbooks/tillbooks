@@ -16,6 +16,9 @@ import Quotes from './index';
 import { quoteLinePayload } from './Quotes';
 import de from './messages.de-CH.json';
 
+// The form of the old editor lies over the list; the page has its own tests (`Quotes.page.engine.test.tsx`).
+vi.mock('../Documents/editorLayout', async (original) => ({ ...(await original<typeof import('../Documents/editorLayout')>()), useEditorLayout: () => 'classic' as const }));
+
 type CannedHandler = (input: Record<string, unknown>) => RestResponse;
 type Canned = Record<string, RestResponse | CannedHandler>;
 const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200, body: { ok: true, ...data } });
@@ -47,6 +50,7 @@ function renderQuotes(canned: Canned) {
 describe('the quote line on the wire', () => {
   it('a picked line goes with its item and the flag; typed text and price win; a typed line is unchanged', () => {
     expect(quoteLinePayload({ itemId: 'i', description: 'Gartenplanung', pickedText: 'Gartenplanung', price: '' })).toEqual({ itemId: 'i', fillFromItem: true });
+    expect(quoteLinePayload({ itemId: 'i', description: 'Gartenplanung', pickedText: 'Gartenplanung', price: '', lineId: 'l' })).toEqual({ id: 'l', itemId: 'i', fillFromItem: true });
     expect(quoteLinePayload({ itemId: 'i', description: 'Planung Terrasse', pickedText: 'Gartenplanung', price: '80' })).toEqual({
       itemId: 'i',
       fillFromItem: true,

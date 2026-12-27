@@ -21,7 +21,8 @@
  *       opaque, on the same tier, with no border at rest. Its scrolled-state hairline is a 1px
  *       absolutely positioned pseudo-element keyed on `data-stuck`, so stamping it moves no box.
  *   (d) A sticky band that lives under the header offsets by the header's published height
- *       (`--surface-header-height`): the DataTable head and the Review coverage bar. At `top: 0` the
+ *       (`--surface-header-height`): the DataTable head, the Review coverage bar and the head of the Bank
+ *       list (24.12.2026: it lay over the title «Bank»). At `top: 0` the
  *       coverage bar shared the header's pin line and painted over the page title.
  *
  * The walker is a comment-blanking brace walker, not a CSS parser: the corpus is hand-written and the
@@ -39,6 +40,8 @@ const GLOBAL_CSS = 'app/src/styles/global.css';
 const HEADER_CSS = 'app/src/components/SurfaceHeader.css';
 const DATATABLE_CSS = 'app/src/components/DataTable.css';
 const REVIEW_CSS = 'app/src/surfaces/Review/Review.css';
+const LINES_CSS = 'app/src/components/Buchungszeile/Buchungszeile.css';
+const BANK_CSS = 'app/src/surfaces/Bank/Bank.css';
 
 const MOBILE_MEDIA = '@media (max-width: 767px)';
 const PAD = 'var(--main-pad-top)';
@@ -260,6 +263,11 @@ test('(d) the sticky bands under the header offset by its published height', () 
   const offset = 'var(--surface-header-height, 0px)';
   assert.equal(valueOf(rulesOf(read(DATATABLE_CSS)), '.data-table thead th', 'top'), offset);
   const review = rulesOf(read(REVIEW_CSS));
-  assert.equal(valueOf(review, '.rv-coverage', 'position'), 'sticky');
-  assert.equal(valueOf(review, '.rv-coverage', 'top'), offset, 'the coverage bar pins under the header, not over it');
+  assert.equal(valueOf(review, '.rv-head', 'position'), 'sticky');
+  assert.equal(valueOf(review, '.rv-head', 'top'), offset, 'the heads of the page Prüfung pin under the header, not over it');
+  const lines = rulesOf(read(LINES_CSS));
+  assert.equal(valueOf(lines, '.bz-head--sticky', 'top'), offset, 'the head of the Bank list pins under the header, not over the title');
+  assert.equal(valueOf(lines, '.bz-head--sticky', 'z-index'), 'var(--t-z-raised)', 'and below its tier');
+  // In a scroll box of its own the list has no page header above it.
+  assert.equal(valueOf(rulesOf(read(BANK_CSS)), ".bank[data-scroll='box'] .bank-list--ledger .bz-head--sticky", 'top'), '0');
 });

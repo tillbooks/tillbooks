@@ -56,6 +56,23 @@ const SHAPES: Readonly<Record<NavIconName, ReactNode>> = {
       <path d="M16 8l4 4-4 4" />
     </>
   ),
+  /** Betrieb: a pulse, how the installation is doing (backup, sync, diagnostics). */
+  operations: <path d="M3 12h4l3-7 4.5 14 2.5-7h4" />,
+  /** Umgebungen: layers, one set of books above the other. */
+  environments: (
+    <>
+      <path d="M12 3.5l8.5 4.25L12 12 3.5 7.75z" />
+      <path d="M3.5 12l8.5 4.25L20.5 12" />
+      <path d="M3.5 16.25l8.5 4.25 8.5-4.25" />
+    </>
+  ),
+  /** Konfiguration: a nut, how this book is put together (never the gear, which is the settings' own). */
+  configuration: (
+    <>
+      <path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z" />
+      <circle cx="12" cy="12" r="3.25" />
+    </>
+  ),
   /**
    * A24 Zugriff: two people, not a padlock.
    *
@@ -144,6 +161,13 @@ const SHAPES: Readonly<Record<NavIconName, ReactNode>> = {
     <>
       <path d="M4 13l7-7a2 2 0 0 1 1.4-.6H18a2 2 0 0 1 2 2v5.6a2 2 0 0 1-.6 1.4l-7 7a2 2 0 0 1-2.8 0l-5.6-5.6a2 2 0 0 1 0-2.8z" />
       <path d="M15.5 8.5h.01" />
+    </>
+  ),
+  /** Prices: a coin with its value struck on it (the approved page «Preise», D324). */
+  prices: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M14.6 9.2c-.5-.8-1.4-1.2-2.6-1.2-1.5 0-2.6.7-2.6 1.9 0 2.7 5.3 1.3 5.3 4.1 0 1.2-1.1 2-2.7 2-1.3 0-2.3-.5-2.8-1.3M12 6.5v11" />
     </>
   ),
   /**
@@ -264,6 +288,13 @@ const SHAPES: Readonly<Record<NavIconName, ReactNode>> = {
       <path d="M20 12.5V14a4 4 0 0 1-4 4H4" />
     </>
   ),
+  /** Containers with a deposit: the crate the empties come back in. */
+  containers: (
+    <>
+      <path d="M3.5 8h17l-1.2 11.500H4.700z" />
+      <path d="M4 12h16M4.400 15.700h15.200M9 8v11.500M15 8v11.500" />
+    </>
+  ),
   /** Projects: a briefcase, the B00 master (judge round 1 L5: the flag it was is D154's "Markieren"). */
   projects: (
     <>
@@ -345,6 +376,13 @@ const SHAPES: Readonly<Record<NavIconName, ReactNode>> = {
       <path d="M4 13.5h16v6H4z" />
       <path d="M7 13.5V8h10v5.5" />
       <path d="M9.5 10.5h5M10 16.5h4" />
+    </>
+  ),
+  /** Insights (D303): a pie with one slice drawn out, the board of charts. Not Umsatz's columns. */
+  insights: (
+    <>
+      <path d="M11 4.5a8 8 0 1 0 8.5 8.5H11z" />
+      <path d="M14 2v8h8a8 8 0 0 0-8-8z" />
     </>
   ),
   /** Kreditorenzahlungen: a coin going out. The banknote stays with Zahlungen. */

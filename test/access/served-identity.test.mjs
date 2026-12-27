@@ -23,6 +23,10 @@ import { resolveServedActor } from '../../dist/api/session.js';
 import { SERVED_STRANGER_ACTOR, servedMemberActor } from '../../dist/core/access/index.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
+// Verwaltung unit 2: the local agent seat is governed and never writes access on a provisioned book (person_only); the
+// local owner here is the studio seat, the file holder in person.
+const localOwnerDeps = () => ({ ...freshDeps(), actor: 'studio' });
+
 const call = (deps, name, input) => getAction(name).run(deps, input);
 
 /** Build the per-request deps a served request runs under, resolved exactly as the transport does. */
@@ -39,7 +43,7 @@ function inviteSubject(deps, workspaceId, email, role, key) {
 }
 
 test('the served subject resolves to member:<user_id> once bound, and to the stranger before', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const token = inviteSubject(deps, workspaceId, 'bob@treuhand.ch', 'bookkeeper', 'i1');
 
@@ -62,7 +66,7 @@ test('the served subject resolves to member:<user_id> once bound, and to the str
 });
 
 test('whoami carries identitySource + subject, and a served member sees its role', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
 
   // A LOCAL whoami: identitySource local_client, subject null, byte-compatible plus the two fields.
@@ -82,7 +86,7 @@ test('whoami carries identitySource + subject, and a served member sees its role
 });
 
 test('the full flow: invite -> accept -> bounded by role -> revoke -> not a member on the NEXT call', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const token = inviteSubject(deps, workspaceId, 'bob@treuhand.ch', 'bookkeeper', 'i1');
   const accepted = call(served(deps, 'bob@treuhand.ch'), 'accept_invite', { token });
@@ -113,7 +117,7 @@ test('the full flow: invite -> accept -> bounded by role -> revoke -> not a memb
 });
 
 test('invite_subject_mismatch: a signed-in stranger cannot redeem a token meant for someone else', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps);
   const token = inviteSubject(deps, workspaceId, 'bob@treuhand.ch', 'bookkeeper', 'i1');
 
@@ -127,7 +131,7 @@ test('invite_subject_mismatch: a signed-in stranger cannot redeem a token meant 
 });
 
 test('the served stranger holds NOTHING, even on an UNPROVISIONED workspace (no auto-provisioning)', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const { workspaceId } = mintWorkspace(deps); // unprovisioned: no member rows yet
 
   // A local caller on an unprovisioned workspace is granted everything (the persona-F solo case)...
@@ -150,7 +154,7 @@ test('the served stranger holds NOTHING, even on an UNPROVISIONED workspace (no 
 });
 
 test('§H-TENANT: a subject bound to one mandate cannot reach another mandate’s books', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   const w1 = mintWorkspace(deps, 'Mandate One', 'ws1').workspaceId;
   const w2 = mintWorkspace(deps, 'Mandate Two', 'ws2').workspaceId;
 
@@ -170,7 +174,7 @@ test('§H-TENANT: a subject bound to one mandate cannot reach another mandate’
 });
 
 test('no secret is stored: the user table has no password, token, or session column', () => {
-  const deps = freshDeps();
+  const deps = localOwnerDeps();
   mintWorkspace(deps);
   const cols = deps.store.db.prepare('PRAGMA table_info(user)').all().map((c) => c.name);
   for (const forbidden of ['password', 'password_hash', 'token', 'secret', 'session', 'credential']) {

@@ -14,11 +14,13 @@
  * record as the ways on (DESIGN.md rule 3 as amended by D177). A supplier IBAN change is confirmed first,
  * naming the supplier and both IBANs; the standing grant says its reach before it is given.
  */
+import { ClearingFacts } from './ClearingFacts';
 import { useId, useState, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { formatDate, formatMoney, useI18n } from '../../i18n';
+import { earlierPaymentsText } from '../../lib/duplicatePayments';
 import { useCan, useCapabilities } from '../../lib/capabilities';
 import { useConsequence } from '../../lib/approval-tiers';
 import { IconButton } from '../../components/IconButton';
@@ -31,8 +33,11 @@ import { VorschlagBelege } from './VorschlagBelege';
 import { RejectControl } from './RejectControl';
 import { CertaintyMark, SignedAmount } from './VorschlagRow';
 import { bankLineOf, essentials, readbackRows, type AccountNameMap, type DetailRow } from './vorschlagDetails';
-import { IBAN_CHANGE_VERB, actorWords, oldIbanText, recordRouteOf, rowFacts, settingChangeWords, verbWords, type VorschlagItem } from './vorschlagView';
+import { IBAN_CHANGE_VERB, actorWords, oldIbanText, recordRouteOf, rowFacts, itemRestoreWords, ownFieldWords, settingChangeWords, trackedStatusWords, actWords, type VorschlagItem } from './vorschlagView';
+import { proposedDeleteTexts } from '../Backups/model';
+import { historyFieldLabel } from '../Items/itemHistoryWords';
 import type { DialLevels } from './useDialLevels';
+import { staleKeys } from './model';
 import './VorschlagLine.css';
 import './VorschlagDetail.css';
 
@@ -92,7 +97,7 @@ export function VorschlagDetail({ item, dial = null, accountNames, busy = false,
   // The read-back says only what the face does not (the judge, D197 point 3): no "Art" (the kind is under
   // the title), no single bank leg (the account is on the facts line, the signed amount in the header), no
   // line repeating the subject, and no settings note (the Freigabe level lives on the Berechtigungen tab).
-  const omit = ['kind', ...(item.lineFacts !== undefined ? ['legs'] : []), ...(isIban && item.bankDetail !== undefined ? ['iban', 'vendorId'] : []), ...(item.setting !== undefined ? ['key', 'value'] : [])];
+  const omit = ['kind', ...(item.lineFacts !== undefined ? ['legs'] : []), ...(isIban && item.bankDetail !== undefined ? ['iban', 'vendorId'] : []), ...(item.setting !== undefined ? ['key', 'value'] : []), ...(item.actionTool === 'item_history_restore' ? ['itemId', 'entryId', 'confirmChanged'] : []), ...(item.trackedStatus !== undefined ? ['status'] : []), ...(item.fieldChange !== undefined ? Object.keys(item.payload) : []), ...(item.backup !== undefined ? ['backupId'] : [])];
   const headerMoney = facts.amountMinor === null ? null : [formatMoney(facts.amountMinor, facts.currency), formatMoney(Math.abs(facts.amountMinor), facts.currency)];
   const allRows = readbackRows(t, locale, item, { accountNames, extra: extraDetails, omit });
   // A lone amount equal to the header's is a repeat; Netto, MWST and Total together are a breakdown and stay.
@@ -101,6 +106,7 @@ export function VorschlagDetail({ item, dial = null, accountNames, busy = false,
     (row) => row.value !== facts.subject && !(row.money === true && !breakdown && headerMoney !== null && headerMoney.includes(row.value)),
   );
   const recordRoute = recordRouteOf(item);
+  const earlier = earlierPaymentsText(t, item.earlierPayments);
 
   const approve = () => {
     if (changed || busy) return;
@@ -137,7 +143,7 @@ export function VorschlagDetail({ item, dial = null, accountNames, busy = false,
           <h2 id={headingId} ref={headingRef} tabIndex={-1} className="vdet-subject">
             {facts.subject}
           </h2>
-          <span className="vdet-kind">{verbWords(t, item.actionTool)}</span>
+          <span className="vdet-kind">{actWords(t, item)}</span>
         </div>
         {facts.amountMinor !== null && <SignedAmount minor={facts.amountMinor} currency={facts.currency} className="vdet-amount" />}
       </header>
@@ -160,7 +166,7 @@ export function VorschlagDetail({ item, dial = null, accountNames, busy = false,
                 size={24}
                 className={changed ? 'vdet-approve vdet-approve--disabled' : 'vdet-approve'}
                 name={t('agent.vq.approve')}
-                context={changed ? t('agent.vq.staleReason') : (consequence ?? t('agent.vq.approveContext'))}
+                context={changed ? t(staleKeys(item).reason) : (consequence ?? t('agent.vq.approveContext'))}
                 aria-disabled={changed || busy ? true : undefined}
                 onClick={approve}
               />
@@ -215,6 +221,62 @@ export function VorschlagDetail({ item, dial = null, accountNames, busy = false,
         </dl>
       )}
 
+      {item.itemRestore !== undefined && (
+        <dl className="vdet-change" aria-label={historyFieldLabel(t, item.itemRestore.field)}>
+          <div>
+            <dt>{t('agent.vq.itemRestoreNow', { field: historyFieldLabel(t, item.itemRestore.field) })}</dt>
+            <dd>{itemRestoreWords(t, item.itemRestore, 'current')}</dd>
+          </div>
+          <div>
+            <dt>{t('agent.vq.itemRestoreThen')}</dt>
+            <dd className="vdet-change-new">{itemRestoreWords(t, item.itemRestore, 'value')}</dd>
+          </div>
+          {item.itemRestore.alsoChanged.length > 0 && (
+            <div>
+              <dt>{t('agent.vq.itemRestoreAlso')}</dt>
+              <dd>{item.itemRestore.alsoChanged.map((f) => historyFieldLabel(t, f)).join(', ')}</dd>
+            </div>
+          )}
+        </dl>
+      )}
+
+      {item.trackedStatus !== undefined && (
+        <dl className="vdet-change" aria-label={actWords(t, item)}>
+          <div>
+            <dt>{t('agent.vq.settingNow')}</dt>
+            <dd>{trackedStatusWords(t, item.trackedStatus.kind, item.trackedStatus.current)}</dd>
+          </div>
+          <div>
+            <dt>{t('agent.vq.settingNew')}</dt>
+            <dd className="vdet-change-new">{trackedStatusWords(t, item.trackedStatus.kind, item.trackedStatus.value)}</dd>
+          </div>
+        </dl>
+      )}
+
+      {item.fieldChange !== undefined && (
+        <dl className="vdet-change" aria-label={actWords(t, item)}>
+          <div>
+            <dt>{t('customization.entityKind')}</dt>
+            <dd>{t(`customization.entity.${item.fieldChange.entityKind}`)}</dd>
+          </div>
+          {ownFieldWords(t, item.fieldChange) !== null && (
+            <div>
+              <dt>{t('agent.vq.settingNew')}</dt>
+              <dd className="vdet-change-new">{ownFieldWords(t, item.fieldChange)}</dd>
+            </div>
+          )}
+        </dl>
+      )}
+
+      {pending && earlier !== null && <Status kind="warn" label={earlier} className="vdet-notice" />}
+
+      {item.backup !== undefined &&
+        proposedDeleteTexts(t, item.backup, item.payload).map((said) => (
+          <p key={said} className="vdet-reason">
+            {said}
+          </p>
+        ))}
+
       {pending && item.receiptHolders !== undefined && item.receiptHolders.length > 0 && <ReceiptHolderNotice holders={item.receiptHolders} className="vdet-notice" />}
       {item.belege !== undefined && item.belege.length > 0 && <VorschlagBelege actionId={item.actionId} belege={item.belege} canPreview={canDecide} />}
 
@@ -239,6 +301,7 @@ export function VorschlagDetail({ item, dial = null, accountNames, busy = false,
             </dd>
           </div>
         ))}
+        {pending && <ClearingFacts tool={item.actionTool} payload={item.payload} />}
         {item.resolvedAt !== null && (
           <div className="vorschlag-readback-row">
             <dt>{t('agent.vq.decidedLabel')}</dt>

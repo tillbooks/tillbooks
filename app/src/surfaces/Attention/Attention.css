@@ -135,7 +135,6 @@ h2.att-section-head {
 }
 
 .att-section-head > .att-section-title:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
 }
 
@@ -298,7 +297,6 @@ button.att-row-title {
 }
 
 .att-row-title:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
 }
 
@@ -432,7 +430,6 @@ button.att-row-title {
 }
 
 .att-batch-title:focus-visible {
-  outline: none;
   box-shadow: var(--t-focus-ring);
 }
 
@@ -513,7 +510,6 @@ button.att-row-title {
 }
 
 .att-batch-box:focus-visible {
-  outline: none;
   border-color: var(--t-focus-border);
   box-shadow: var(--t-focus-ring);
 }
@@ -1739,4 +1735,221 @@ div.att-section-head > h2.att-section-title {
   margin-top: calc(-1 * var(--t-space-3));
   margin-bottom: 0;
   padding-bottom: var(--t-space-0-5);
+}
+
+/* A42 §18, the rest on an old clearing account booked in its row: opened, the row and what stands under it are one ground,
+   as wide as a row's hover, and what stands under it starts at the title. */
+.att-sections.bz-grid .att-row-line.att-rest-line--open::before,
+.att-sections.bz-grid .att-row-line.att-rest-line--open:is(:hover, :has([aria-current='true']))::before {
+  background: var(--t-bg-soft);
+  border-radius: var(--t-row-hover-radius) var(--t-row-hover-radius) 0 0;
+}
+
+.att-sections.bz-grid .att-row-detail.att-rest {
+  position: relative;
+  isolation: isolate;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  column-gap: normal;
+  padding: var(--t-space-0-5) 0 var(--t-space-2);
+  color: var(--t-text);
+  contain: none;
+}
+
+.att-sections.bz-grid .att-row-detail.att-rest::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 calc(-1 * var(--t-row-hover-bleed));
+  border-radius: 0 0 var(--t-row-hover-radius) var(--t-row-hover-radius);
+  background: var(--t-bg-soft);
+}
+
+.att-sections.bz-grid .att-rest > * {
+  grid-column: date / -1;
+  min-width: 0;
+  contain: inline-size;
+}
+
+.att-sections.bz-grid:not(:has(.bz-row)) .att-row-detail.att-rest {
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 16px;
+}
+
+.att-sections.bz-grid:not(:has(.bz-row)) .att-rest > * {
+  grid-column: 2;
+}
+
+/* A page with no bank line: «Umbuchen» reaches over its facts' free end, so the facts start where every row's do. Below 800px a
+   long amount would run into it. */
+@container att (min-width: 800px) {
+  .att-sections.bz-grid:not(:has(.bz-row)) .att-row[data-queue='settlement_clearing_left'] .att-row-end:has(.att-row-action > .tooltip-wrap) {
+    width: 32px;
+    justify-content: flex-end;
+  }
+
+  .att-sections.bz-grid:not(:has(.bz-row)) .att-row[data-queue='settlement_clearing_left']:has(.att-row-action > .tooltip-wrap) .att-row-meta {
+    padding-right: 96px;
+  }
+}
+
+/* The words «Kein Recht zu buchen» are longer: where the facts would run into them, they keep a column of their own. */
+@container att (min-width: 920px) {
+  .att-sections.bz-grid:not(:has(.bz-row)) .att-row[data-queue='settlement_clearing_left'] .att-row-end:has(.settlement-template-noright) {
+    width: 32px;
+    justify-content: flex-end;
+  }
+
+  .att-sections.bz-grid:not(:has(.bz-row)) .att-row[data-queue='settlement_clearing_left']:has(.settlement-template-noright) .att-row-meta {
+    padding-right: 144px;
+  }
+}
+
+.att-rest-table {
+  border-collapse: collapse;
+  font-size: var(--t-font-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.att-rest-table :is(th, td) {
+  padding: 0 var(--t-space-3) 8px 0;
+  text-align: left;
+  font-weight: 400;
+}
+
+.att-rest-table thead th {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+}
+
+.att-rest-table td:first-child {
+  color: var(--t-text-dim);
+}
+
+.att-rest-table :is(thead th:nth-child(n + 2), td:nth-child(n + 3)) {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.att-rest-table :is(th, td):last-child {
+  padding-right: 0;
+}
+
+.att-rest-below {
+  color: var(--t-danger);
+}
+
+@container att (max-width: 720px) {
+  .att-sections.bz-grid .att-row-detail.att-rest,
+  .att-sections.bz-grid:not(:has(.bz-row)) .att-row-detail.att-rest {
+    display: block;
+    border-top: 1px solid var(--t-border);
+  }
+
+  .att-rest-table {
+    width: 100%;
+  }
+
+  .att-rest-table :is(th, td):not(:last-child) {
+    padding-right: 10px;
+  }
+}
+
+/* The agent's rights after a restore (24.12.2026, C): one line that opens as a card on its own rows, lightly indented. */
+.att-sections.bz-grid .att-item--rights[hidden],
+.att-sections.bz-grid .att-section[hidden] {
+  display: none;
+}
+
+.att-rights {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.att-rights[data-open] {
+  margin: 0 0 8px;
+  padding: 4px 8px 12px;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.att-rights-line {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto 24px;
+  column-gap: 12px;
+  align-items: center;
+  width: 100%;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-row-hover-radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.att-rights:not([data-open]) .att-rights-line:hover {
+  background: color-mix(in srgb, var(--t-text) 5%, transparent);
+  box-shadow: 0 0 0 var(--t-row-hover-bleed) color-mix(in srgb, var(--t-text) 5%, transparent);
+}
+
+.att-rights-words {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  min-width: 0;
+}
+
+.att-rights-title {
+  font-weight: 500;
+}
+
+.att-rights-since {
+  display: none;
+  color: var(--t-text-dim);
+}
+
+@media (min-width: 1100px) {
+  .att-rights-since {
+    display: inline;
+  }
+}
+
+.att-rights-date {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.att-rights-turn {
+  display: inline-flex;
+  justify-content: flex-end;
+}
+
+.att-rights-line[aria-expanded='true'] .att-rights-turn svg {
+  transform: rotate(180deg);
+}
+
+.att-rights-in {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-left: 32px;
+}
+
+@media (max-width: 767px) {
+  .att-rights-date {
+    display: none;
+  }
+
+  .att-rights-in {
+    padding-left: 0;
+  }
+
+  .att-rights-line {
+    grid-template-columns: 20px minmax(0, 1fr) 24px;
+    min-height: 48px;
+  }
 }

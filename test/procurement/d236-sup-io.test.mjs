@@ -20,7 +20,7 @@ import { createItem, createContact } from '../../dist/core/sales/index.js';
 import { poUpsert, poSend } from '../../dist/core/purchase/purchaseOrders.js';
 import { makePeriodPort } from '../../dist/core/ledger/index.js';
 import { poExport, poImport } from '../../dist/core/purchase/poIo.js';
-import { supplierPriceUpsert } from '../../dist/core/purchase/supplierPrices.js';
+import { supplierPriceUpsert } from '../../dist/core/purchase/supplierPriceIo.js';
 import { purchaseCommitmentFlows } from '../../dist/core/purchase/purchaseCommitmentFlows.js';
 import { procurementItemPriceTrend, ANOMALY_DEFAULTS } from '../../dist/core/procurement/index.js';
 import { settingsSet, getSetting } from '../../dist/core/settings/settings.js';
@@ -142,4 +142,31 @@ test('ek-ana-liquidity: off adds nothing; open_commitments adds the not-billed v
   assert.match(flows[0].provenance, /purchase_order/);
   assert.deepEqual(purchaseCommitmentFlows(w.ctx, 'EUR', '2026-06-15', '2026-09-12'), [], 'another currency is not mixed in');
   assert.deepEqual(purchaseCommitmentFlows(w.other, 'CHF', '2026-06-15', '2026-09-12'), [], '§H-TENANT');
+});
+
+test('an order file TILL wrote comes back with its exact prices, below a Rappen too', () => {
+  const w = world();
+  must(settingsSet(w.ctx, { key: 'purchasing.po_import', value: 'on', idempotencyKey: key() }), 'on');
+  const line = (/** @type {string} */ poId) => w.store.db.prepare('SELECT unit_price_micro AS micro, price_unit AS unit, line_total_rappen AS total FROM po_line WHERE workspace_id = ? AND po_id = ?').get(w.ctx.workspaceId, poId);
+  for (const [unitPriceMicro, priceUnit, qty, text, back] of [
+    [46_500, 1, 250, '0,0465', [46_500, 1]],
+    [4_650_000, 100, 250, '0,0465', [46_500, 1]],
+    [527_426_160, 1, 4, '527,42616', [527_426_160, 1]],
+    [12_345, 1000, 3000, '0,000012345', [12_345, 1000]],
+    [12_500_000, 1, 4, '12,50', [12_500_000, 1]],
+  ]) {
+    const made = must(poUpsert(w.ctx, { supplierContactId: w.v, lines: [{ itemId: w.item, qty, unitPriceMicro, priceUnit }], idempotencyKey: key() }), 'order');
+    const row = must(poExport(w.ctx, { table: 'lines' }), 'export').csv.split('\r\n').find((/** @type {string} */ r) => r.includes(`;${qty};${text};CHF`));
+    assert.ok(row !== undefined, `the file says ${text}`);
+    const csv = `Bestellung;Lieferant;Artikel;Menge;Preis\r\n${key()};Alpha Werkzeug AG;SCH-6;${qty};${text}\r\n`;
+    const r = must(poImport(w.ctx, { csv, mode: 'apply', idempotencyKey: key() }), 'import');
+    assert.equal(r.created, 1);
+    const copy = w.store.db.prepare('SELECT id FROM purchase_order WHERE workspace_id = ? ORDER BY rowid DESC LIMIT 1').pluck().get(w.ctx.workspaceId);
+    assert.deepEqual([line(copy).micro, line(copy).unit], back);
+    assert.equal(line(copy).total, line(made.po.id).total, 'the same amount');
+  }
+  for (const wrong of ['0,0000000001', '1,2,3', '-0,0465', '1e3']) {
+    const p = must(poImport(w.ctx, { csv: `Bestellung;Lieferant;Artikel;Menge;Preis\r\nB-1;Alpha Werkzeug AG;SCH-6;1;${wrong}\r\n` }), 'preview');
+    assert.equal(p.counts.refused, 1, wrong);
+  }
 });

@@ -26,6 +26,7 @@ import { Select, type SelectOption } from '../../components/Select';
 import { Tooltip } from '../../components/Tooltip';
 import { StatusSuccessGlyph, StatusWarnGlyph, TextLinesGlyph, TagGlyph, HelpGlyph } from '../../components/icons';
 import { SettlementTemplateEditor, SETTLEMENT_KINDS } from '../BankAccounts/SettlementTemplateEditor';
+import { useBookCurrency } from './bookCurrency';
 
 /** The mapping as `settlement_from_table` answers it (and takes it back). */
 export interface TableMapping {
@@ -152,6 +153,7 @@ export function TableIntake({
   /** Load another file instead (the empty table's one action). */
   onOtherFile: () => void;
 }) {
+  const cur = useBookCurrency();
   const { t } = useI18n();
   const client = useClient();
   const id = useId();
@@ -389,7 +391,7 @@ export function TableIntake({
 
   // The mapping step.
   if (draft === null) {
-    return error !== null ? <ErrorBanner message={word(error)} onRetry={() => void fromTable(null)} context="read" /> : <Skeleton rows={4} />;
+    return error !== null ? <ErrorBanner error={error} message={word(error)} onRetry={() => void fromTable(null)} context="read" /> : <Skeleton rows={4} />;
   }
   if (preview !== null && preview.rowCount === 0) return <EmptyState title={t('umsatz.table.empty')} hint="" action={{ label: t('umsatz.table.otherFile'), onClick: onOtherFile }} />;
 
@@ -677,7 +679,7 @@ export function TableIntake({
                       ? ''
                       : 'code' in r.parsed
                         ? t('umsatz.table.refusedRow', { row: r.row, code: rowCodeWord(r.parsed.code) })
-                        : `${formatDate(r.parsed.day)} · ${t(`umsatz.kind.${r.parsed.kind}`)} · ${formatMoney(r.parsed.amountMinor, 'CHF')}`}
+                        : `${formatDate(r.parsed.day)} · ${t(`umsatz.kind.${r.parsed.kind}`)} · ${formatMoney(r.parsed.amountMinor, cur)}`}
                   </td>
                   {headers.map((h) => (
                     <td key={h}>{r.cells[h] ?? ''}</td>

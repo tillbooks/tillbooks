@@ -34,13 +34,16 @@ import { getAction } from '../../dist/api/registry.js';
 import { setup, entry } from './a03-support.mjs';
 import { defined, numCol, objs, strCol } from '../support/narrow.mjs';
 
+/** A day on which the years these tests seal are over (D328). */
+const YEAR_OVER = '2027-02-15T00:00:00.000Z';
+
 const YEAR = 2026;
 const FROM = '2026-01-01';
 const TO = '2026-12-31';
 
 /** An EUR-based book with a USD rate recorded, and one USD sale plus one USD cost posted into 2026. */
 function eurBookWithUsdMovement() {
-  const s = setup({ baseCurrency: 'EUR' });
+  const s = setup({ at: YEAR_OVER, baseCurrency: 'EUR' });
   const { ctx, byNumber } = s;
   // Both postings sit inside the rate's freshness window on purpose: A19 refuses to price a posting
   // off a stale quote, and a suite about LABELLING a figure should not be the one arguing about that.
@@ -184,7 +187,7 @@ test('the currency is unconditional: a CHF book gets it too, and a year with no 
   // Unlike `get_document`, where a base figure beside an identical currency would be noise on every
   // domestic row, `result` is a single number with no transaction twin beside it. There is no reading
   // of it that does not need a unit, so the field is never omitted.
-  const chf = setup();
+  const chf = setup({ at: YEAR_OVER });
   const chfClose = hardCloseYear(chf.ctx, { year: YEAR, idempotencyKey: 'close-chf' });
   assert.equal(chfClose.ok, true, JSON.stringify(chfClose));
   assert.equal(chfClose.result, 0, 'nothing was posted, so the year closes at zero');
@@ -200,7 +203,7 @@ test('the currency is unconditional: a CHF book gets it too, and a year with no 
 
   // Same through the MCP verb, because MCP-first means the agent surface is the contract and not a
   // second-class view of it. A field the GUI can reach and an agent cannot is not shipped.
-  const viaVerb = defined(getAction('close_year'), "the 'close_year' action").run(chf.ctx, {
+  const viaVerb = defined(getAction('close_year'), "the 'close_year' action").run(/** @type {any} */ (chf.ctx), {
     workspaceId: chf.workspaceId,
     year: '2025',
     idempotencyKey: 'close-chf-2025',

@@ -117,8 +117,9 @@ export function ebicsActions(h: EbicsActionHelpers): readonly ActionDef[] {
     ctxAction(
       'payment_batch_transmit',
       'write:final:outbound',
-      "Hand a generated A18 pain.001 payment batch to a bank channel that uploads payments. The EBICS channel downloads statements only: a batch whose debtor account is routed over EBICS is refused upload_disabled before anything is sent (upload the pain.001 in eBanking and release it there). A batch whose account is routed over the managed bLink rail (A37) is submitted there, P8-gated (confirm=true). With no channel it returns needs_bank_channel and the file path stands. Never marks anything paid (paid comes from the camt debit). Posts nothing.",
+      "Hand a generated A18 pain.001 payment batch to a bank channel that uploads payments. The EBICS channel downloads statements only: a batch whose debtor account is routed over EBICS is refused upload_disabled before anything is sent (upload the pain.001 in eBanking and release it there). A batch whose account is routed over the managed bLink rail (A37) is submitted there, P8-gated (confirm=true). With no channel it returns needs_bank_channel and the file path stands. Never marks anything paid (paid comes from the camt debit). Posts nothing. Under agent.money_release = person_only an agent seat is refused person_only, also on the owner's word (D284): a person transmits.",
       ctxSchema({ batchId: STR, confirm: BOOL, idempotencyKey: STR }, ['batchId', 'idempotencyKey']),
+      // D284 point 4: under agent.money_release = person_only the engine refuses a governed seat (moneyRelease.ts).
       (ctx, input) => transmitPaymentBatch(ctx, as(input)),
     ),
     ctxAction(

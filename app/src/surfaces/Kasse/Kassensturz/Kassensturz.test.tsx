@@ -3,8 +3,11 @@
  * the count form with the Swiss note and coin grid, its live sum, the expected beside it (withheld while blind) and
  * the difference. Synthetic data; copy read through the catalogue.
  */
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -15,6 +18,7 @@ import { WorkspaceProvider } from '../../../app/workspace';
 import { Kassensturz, sumPieces } from './Kassensturz';
 import { CapabilitiesContext, ALLOW_ALL, type Capabilities } from '../../../lib/capabilities';
 import de from './messages.de-CH.json';
+import { cells, filterBy, sortBy } from '../tableTestKit';
 
 type Canned = Record<string, RestResponse | ((input: Record<string, unknown>) => RestResponse)>;
 const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200, body: { ok: true, ...data } });
@@ -37,7 +41,7 @@ const COUNT = (id: string, day: string, over: Record<string, unknown> = {}) => (
   ...over,
 });
 
-function harness(over: Canned = {}, caps: Capabilities = ALLOW_ALL) {
+function harness(over: Canned = {}, caps: Capabilities = ALLOW_ALL, currency?: string) {
   const calls: { action: string; input: Record<string, unknown> }[] = [];
   const canned: Canned = {
     list_cash_counts: ok({ counts: [COUNT('cc_2', '2026-07-16', { differenceMinor: 0, reason: null, differenceEntryId: null, status: 'evidence' }), COUNT('cc_1', '2026-07-15')] }),
@@ -59,7 +63,7 @@ function harness(over: Canned = {}, caps: Capabilities = ALLOW_ALL) {
         <WorkspaceProvider initialId="ws_test">
           <MemoryRouter>
             <CapabilitiesContext.Provider value={caps}>
-              <Kassensturz />
+              <Kassensturz {...(currency !== undefined ? { currency } : {})} />
             </CapabilitiesContext.Provider>
           </MemoryRouter>
         </WorkspaceProvider>
@@ -70,6 +74,49 @@ function harness(over: Canned = {}, caps: Capabilities = ALLOW_ALL) {
 }
 
 describe('Kassensturz, layout A', () => {
+  it('the shared list: the counts sort by value inside their group, filter by state, and carry the Kasse currency', async () => {
+    window.localStorage.clear();
+    harness(
+      {
+        list_cash_counts: ok({ counts: [COUNT('cc_3', '2026-07-17', { differenceMinor: -900 }), COUNT('cc_2', '2026-07-16', { differenceMinor: -10_000, confirmed: false }), COUNT('cc_1', '2026-07-15', { differenceMinor: -250 })] }),
+      },
+      ALLOW_ALL,
+      'EUR',
+    );
+    await screen.findByRole('heading', { name: K.open });
+    expect(screen.getByRole('button', { name: new RegExp(`^${K.expected} EUR`) })).toBeInTheDocument();
+    expect(cells('difference')).toEqual(['-9.00', '-100.00', '-2.50']);
+    await sortBy(new RegExp(`^${K.difference} EUR`));
+    // The open days stay above the closed one; inside the group the figures go by value.
+    expect(['-100.00,-9.00,-2.50', '-9.00,-100.00,-2.50']).toContain(cells('difference').join());
+    await filterBy(K.col.state, K.state.confirm);
+    expect(cells('difference')).toEqual(['-100.00']);
+    expect(screen.queryByRole('heading', { name: K.closedDays })).toBeNull();
+    window.localStorage.clear();
+  });
+
+  it('a count saved while a filter would hide it shows, and the filter goes', async () => {
+    window.localStorage.clear();
+    const user = userEvent.setup();
+    const before = [COUNT('cc_1', '2026-07-15', { differenceMinor: -100, status: 'evidence' })];
+    let saved = false;
+    harness({
+      list_cash_counts: () => ok({ counts: saved ? [COUNT('cc_3', '2026-07-16', { differenceMinor: -700 }), ...before] : before }),
+      record_cash_count: () => {
+        saved = true;
+        return ok({ count: COUNT('cc_3', '2026-07-16') });
+      },
+    });
+    await screen.findByRole('button', { name: new RegExp(`^${K.difference}`) });
+    await filterBy(K.difference, '-1.00');
+    expect(cells('difference')).toEqual(['-1.00']);
+    await user.click(screen.getByRole('button', { name: K.count }));
+    await user.type(await screen.findByRole('spinbutton', { name: K.pieces.replace('{face}', '100') }), '1');
+    await user.click(screen.getByRole('button', { name: K.save }));
+    await waitFor(() => expect(cells('difference')).toEqual(['-7.00', '-1.00']));
+    window.localStorage.clear();
+  });
+
   it('sums pieces in Rappen', () => {
     expect(sumPieces({ 100000: 1, 50: 3, 5: 1 })).toBe(100_155);
   });
@@ -104,6 +151,102 @@ describe('Kassensturz, layout A', () => {
     expect(typeof rec?.input['idempotencyKey']).toBe('string');
   });
 
+  it('cash-1: saving and leaving are buttons with words, never a bare tick', async () => {
+    const user = userEvent.setup();
+    harness();
+    await user.click(await screen.findByRole('button', { name: K.count }));
+    const form = screen.getByRole('form', { name: K.count });
+    expect(within(form).getByText('Zählung speichern').closest('button')).toHaveAttribute('type', 'submit');
+    await user.click(within(form).getByText('Abbrechen'));
+    expect(screen.queryByRole('form', { name: K.count })).toBeNull();
+  });
+
+  it('cash-1: the reason is there only while there is a difference, and a hidden one is not sent', async () => {
+    const user = userEvent.setup();
+    const calls = harness();
+    await user.click(await screen.findByRole('button', { name: K.count }));
+    // Soll CHF 120.00: a hundred note leaves CHF 20.00 open, a twenty closes it.
+    await user.type(screen.getByRole('spinbutton', { name: K.pieces.replace('{face}', '100') }), '1');
+    await user.type(await screen.findByRole('textbox', { name: K.reason }), 'Rückgeld');
+    // Its name stays on the page while the person types, not only as a placeholder.
+    expect(document.querySelector('.kassensturz__reason label')).toHaveTextContent(K.reason);
+    await user.type(screen.getByRole('spinbutton', { name: K.pieces.replace('{face}', '20') }), '1');
+    expect(screen.queryByRole('textbox', { name: K.reason })).toBeNull();
+    await user.click(screen.getByRole('button', { name: K.save }));
+    const rec = calls.find((c) => c.action === 'record_cash_count');
+    expect(rec?.input['denominations']).toEqual({ 10000: 1, 2000: 1 });
+    expect(rec?.input['reason']).toBeUndefined();
+  });
+
+  it('cash-1: a blind count offers the reason (the form cannot know the difference), and so does a count the engine refused for one', async () => {
+    const user = userEvent.setup();
+    harness({ cash_count_expected: ok({ expectedMinor: null, blind: true, currency: 'CHF' }) });
+    await user.click(await screen.findByRole('button', { name: K.count }));
+    expect(await screen.findByRole('textbox', { name: K.reason })).toBeInTheDocument();
+    cleanup();
+    // The till moved while the person counted: the form sees no difference, the engine does.
+    harness({ cash_count_expected: ok({ expectedMinor: 0, blind: false, currency: 'CHF' }), record_cash_count: { status: 422, body: { ok: false, error: 'reason_required', field: 'reason' } } });
+    await user.click(await screen.findByRole('button', { name: K.count }));
+    await waitFor(() => expect(screen.getByTestId('kassensturz-difference')).toBeInTheDocument());
+    expect(screen.queryByRole('textbox', { name: K.reason })).toBeNull();
+    await user.click(screen.getByRole('button', { name: K.save }));
+    expect(await screen.findByRole('textbox', { name: K.reason })).toBeInTheDocument();
+  });
+
+  it('cash-1: the count waits for the Soll, and offers the reason when the Soll cannot be read', async () => {
+    const user = userEvent.setup();
+    let answer: (r: RestResponse) => void = () => undefined;
+    harness({ cash_count_expected: () => new Promise<RestResponse>((resolve) => { answer = resolve; }) as unknown as RestResponse });
+    await user.click(await screen.findByRole('button', { name: K.count }));
+    expect(screen.getByRole('button', { name: K.save })).toBeDisabled();
+    expect(screen.queryByRole('textbox', { name: K.reason })).toBeNull();
+    answer({ status: 500, body: { ok: false, error: 'internal' } } as RestResponse);
+    expect(await screen.findByRole('textbox', { name: K.reason })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: K.save })).toBeEnabled();
+  });
+
+  it('a double click counts once', async () => {
+    let answer: (r: RestResponse) => void = () => undefined;
+    const calls = harness({ record_cash_count: () => new Promise<RestResponse>((resolve) => { answer = resolve; }) as unknown as RestResponse });
+    fireEvent.click(await screen.findByRole('button', { name: K.count }));
+    await waitFor(() => expect(screen.getByRole('button', { name: K.save })).toBeEnabled());
+    const form = screen.getByRole('form', { name: K.count });
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    expect(screen.getByRole('button', { name: K.save })).toBeDisabled();
+    answer(ok({ count: COUNT('cc_3', '2026-07-16') }));
+    await waitFor(() => expect(screen.queryByRole('form', { name: K.count })).toBeNull());
+    expect(calls.filter((c) => c.action === 'record_cash_count')).toHaveLength(1);
+  });
+
+  it('a count without an answer keeps its key while the form is open; opened again it is a new count', async () => {
+    const calls = harness({ record_cash_count: () => ({ status: 0, body: { ok: false, error: 'transport_error' } }) as RestResponse });
+    const keys = () => calls.filter((c) => c.action === 'record_cash_count').map((c) => c.input['idempotencyKey']);
+    const save = async (n: number) => {
+      await waitFor(() => expect(screen.getByRole('button', { name: K.save })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: K.save }));
+      await waitFor(() => expect(keys()).toHaveLength(n));
+    };
+    fireEvent.click(await screen.findByRole('button', { name: K.count }));
+    await save(1);
+    await save(2);
+    await waitFor(() => expect(screen.getByRole('button', { name: K.save })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: K.cancel }));
+    fireEvent.click(await screen.findByRole('button', { name: K.count }));
+    await save(3);
+    expect(keys()[1]).toBe(keys()[0]);
+    expect(keys()[2]).not.toBe(keys()[0]);
+  });
+
+  it('cash-1: a note or coin field keeps to its own column (the browser default ran over its neighbours)', () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'Kassensturz.css'), 'utf8');
+    const rule = /\.kassensturz__grid input \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toMatch(/width: 100%/);
+    expect(rule).toMatch(/min-width: 0/);
+  });
+
   it('D248: under allow_with_reason the form takes the audited reason for an earlier day and sends it as overrideReason', async () => {
     const user = userEvent.setup();
     const calls = harness({
@@ -132,6 +275,31 @@ describe('Kassensturz, layout A', () => {
     await user.click(await screen.findByRole('button', { name: K.count }));
     await user.click(screen.getByRole('button', { name: K.save }));
     expect(await screen.findByRole('alert')).toHaveTextContent(K.error.later_count_exists.split('{laterDay}').join('15.07.2026'));
+  });
+
+  it('a euro Kasse: its counts read in euros at once, and an unstated franc entry is said and answered with a reason', async () => {
+    const user = userEvent.setup();
+    let asked = 0;
+    const calls = harness(
+      {
+        cash_count_expected: ok({ expectedMinor: 12_000, blind: false, currency: 'EUR' }),
+        record_cash_count: () => {
+          asked += 1;
+          return asked === 1 ? { status: 422, body: { ok: false, error: 'cash_currency_unstated', currency: 'EUR', baseCurrency: 'CHF' } } : ok({ count: COUNT('cc_3', '2026-07-16') });
+        },
+      },
+      ALLOW_ALL,
+      'EUR',
+    );
+    expect((await screen.findAllByText(/EUR/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/CHF/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: K.count }));
+    expect(screen.queryByRole('textbox', { name: K.overrideUnstated })).toBeNull();
+    await user.click(screen.getByRole('button', { name: K.save }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(K.error.cash_currency_unstated.split('{currency}').join('EUR').split('{baseCurrency}').join('CHF'));
+    await user.type(await screen.findByRole('textbox', { name: K.overrideUnstated }), 'Kursdifferenz von Hand');
+    await user.click(screen.getByRole('button', { name: K.save }));
+    expect(calls.filter((c) => c.action === 'record_cash_count')[1]?.input['overrideReason']).toBe('Kursdifferenz von Hand');
   });
 
   it('a blind count withholds the expected', async () => {

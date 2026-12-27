@@ -1,0 +1,176 @@
+/* The staircase of a price (D324). Tokens only. */
+.stairs {
+  font-variant-numeric: tabular-nums;
+}
+
+.stairs :is(ol, ul) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stairs-unit {
+  margin: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  text-align: end;
+}
+
+.stairs-cols {
+  display: grid;
+}
+
+.stairs-cols > * {
+  min-width: 0;
+  padding-inline: var(--t-space-0-5) var(--t-space-2);
+}
+
+.stairs-head {
+  display: block;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.stairs-why {
+  display: block;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.stairs-svg {
+  display: block;
+  width: 100%;
+  margin-block: var(--t-space-1);
+}
+
+.stairs-area {
+  fill: var(--t-accent-soft);
+}
+
+.stairs-area.is-below {
+  fill: var(--t-danger-soft);
+}
+
+.stairs-guide {
+  stroke: var(--t-border-strong);
+  stroke-dasharray: 2 4;
+  opacity: 0.6;
+}
+
+.stairs-base {
+  stroke: var(--t-border-strong);
+}
+
+.stairs-line {
+  fill: none;
+  stroke: var(--t-text);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.stairs-dot {
+  fill: var(--t-text);
+}
+
+.stairs-text {
+  fill: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+}
+
+.stairs-below {
+  color: var(--t-danger);
+}
+
+.stairs-text.is-below {
+  fill: var(--t-danger);
+}
+
+.stairs-text.is-step {
+  fill: var(--t-text);
+  font-weight: 600;
+}
+
+.stairs-text.is-price {
+  fill: var(--t-text);
+  font-size: var(--t-font-lg);
+  font-weight: 600;
+}
+
+/* ---- the words: a name, its price at the right, the reason under it */
+.stairs-pair {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+}
+
+.stairs-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stairs-num {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.stairs strong {
+  font-weight: 600;
+}
+
+.stairs .stairs-losers {
+  display: grid;
+  gap: var(--t-space-1);
+  margin-block-start: 12px;
+  color: var(--t-text-dim);
+}
+
+.stairs-under {
+  padding-block-start: var(--t-space-1);
+  border-block-start: 1px solid var(--t-border);
+}
+
+/* Nothing drawn between the heads and the words. */
+.stairs-under.is-alone {
+  margin-block-start: var(--t-space-1);
+}
+
+.stairs-under > * > * {
+  max-width: 320px;
+}
+
+.stairs-more {
+  margin-block-start: var(--t-space-0-5);
+  margin-inline-start: calc(-1 * var(--t-space-1));
+}
+
+/* ---- the same steps from top to bottom */
+.stairs-list {
+  display: grid;
+  gap: 12px;
+}
+
+.stairs-no {
+  color: var(--t-text-dim);
+}
+
+.stairs-effect {
+  margin-inline-end: var(--t-space-1);
+  color: var(--t-text-dim);
+}
+
+.stairs-cost {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--t-space-2);
+  margin: 12px 0 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}

@@ -298,7 +298,7 @@ test('G11: the check hash is stable for unchanged inputs (same snapshot returned
 
   // And the G09 approval binding really binds: the stale hash is refused.
   must(call(deps, 'migration_trial_load_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'hs-trial' }), 'trial');
-  const stale = call(deps, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: first.checkHash, idempotencyKey: 'hs-appr' });
+  const stale = call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: first.checkHash, idempotencyKey: 'hs-appr' });
   assert.equal(stale.ok, false, 'an approval must not bind to a hash the step has moved past');
 });
 
@@ -355,7 +355,7 @@ test('G11: a live check that disagrees with the trial check reports diverged and
   const staged = call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'dv-commit' });
   assert.equal(staged.staged, true);
   grantRealBackup(deps, planId);
-  must(call(deps, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'dv-appr' }), 'approval');
+  must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'dv-appr' }), 'approval');
   must(call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'dv-commit' }), 'commit');
 
   // The live books now hold the opening position: the live run AGREES with the trial run.

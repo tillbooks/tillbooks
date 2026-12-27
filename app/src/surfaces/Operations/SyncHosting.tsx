@@ -1,7 +1,6 @@
 /**
  * M02 Sync & hosting panel (spec §6, §6b): the publish dial and the delivery/egress posture, on the
- * Betrieb (Operations) surface, between RuntimeLine and DataBackup so its exit box is a one-scroll
- * hop to Data & Backup. It renders itself away with no workspace, exactly as Trust and DataBackup do.
+ * Betrieb (Operations) surface, after RuntimeLine; its exit box links the page Sicherungen. It renders itself away with no workspace, exactly as Trust does.
  * K-16 (Option A) moved this panel here off `/setup`; the spec §6 prose was retargeted to match.
  *
  * THIS PANEL CARRIES OUTWARD CLAIMS, so every sentence it renders is scoped to what the LOCAL build
@@ -18,6 +17,7 @@
  * focus ring; ON and OFF are visually symmetric.
  */
 import { useCallback, useEffect, useId, useState } from 'react';
+import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -26,9 +26,8 @@ import { useT } from '../../i18n';
 import { useCapabilities } from '../../lib/capabilities';
 import { ErrorBanner, PermissionDenied, Skeleton } from '../../components/states';
 import { LockGlyph } from '../../components/states/glyphs';
-import { IconButton } from '../../components/IconButton';
-import { HelpHint } from '../../components/HelpHint';
 import { SettingRow } from '../../components/SettingRow';
+import { PageExplain } from '../../components/PageExplain';
 import { useSyncSignal } from './sync-signal';
 import { HostingJourney, ExitChecklist } from './HostingJourney';
 import './SyncHosting.css';
@@ -98,7 +97,7 @@ export function SyncHosting() {
   }, [refresh]);
 
   // A dial flip re-reads the contract and re-renders (design §4): no toast, no optimistic guess about
-  // a posture the engine owns. The idempotency key is per click (the DataBackup `g04-` precedent).
+  // a posture the engine owns. The idempotency key is per click.
   const flip = useCallback(
     async (next: boolean) => {
       if (workspaceId === null) return;
@@ -121,7 +120,7 @@ export function SyncHosting() {
 
   if (workspaceId === null) return null;
 
-  // (a) The read itself refused (non-member / 403): the full A24 padlock panel, as DataBackup does.
+  // (a) The read itself refused (non-member / 403): the full A24 padlock panel.
   if (load.kind === 'denied') {
     return (
       <section className="sync-panel">
@@ -139,13 +138,12 @@ export function SyncHosting() {
       <div className="sync-exit" id="sync-exit">
         <div className="sync-exit-head">
           <h3 className="sync-exit-title">{t('sync.exit.title')}</h3>
-          <IconButton icon="info" small context={t('sync.exit.body')} />
+          <PageExplain of="leaveHosting" />
         </div>
-        {/* Fronts G04 in place: no backup/export control is re-implemented here, the anchor to Data &
-            Backup's existing heading is the whole affordance. */}
-        <a className="sync-exit-link link-inline" href="#data-title">
+        {/* No backup control is built twice: the link to the page Sicherungen is the whole affordance. */}
+        <Link className="sync-exit-link link-inline" to="/operations/backups">
           {t('sync.exit.link')}
-        </a>
+        </Link>
         {/* M03 (S6.1): the exit guarantee's mechanics as the SAME checklist component the move
             journey uses: one design language, same step vocabulary, position marker included. */}
         <ExitChecklist />
@@ -160,11 +158,11 @@ export function SyncHosting() {
           <h2 id="sync-title" className="diag-subtitle">
             {t('sync.title')}
           </h2>
-          <IconButton icon="info" small context={t('sync.tier.note')} />
+          <PageExplain of="managedOffer" />
         </span>
       </header>
 
-      {/* D187 (Einstellungen A): the dial is one setting row, its posture sentence visible beside it.
+      {/* D187 (Einstellungen A): the dial is one setting row, its posture sentence behind its (?).
           The dial renders only on a known posture: never a switch whose state is unknown (design §4).
           OFF says no stream is published; ON says the stream is AVAILABLE to authorised readers and
           explicitly NOT that anything is connected (the claims-honesty anchor). */}
@@ -172,7 +170,7 @@ export function SyncHosting() {
         <div className="sync-dial-wrap">
           <SettingRow
             label={t('sync.dial.label')}
-            note={publishing ? t('sync.state.on.body') : t('sync.state.off.body')}
+            explain={publishing ? 'syncOn' : 'syncOff'}
             dataKey="sync-publish"
             status={
               /* A non-owner sees the switch DISABLED with a padlock and the reason, never
@@ -232,11 +230,7 @@ export function SyncHosting() {
                 <div className="sync-row">
                   <dt className="sync-label">
                     {t('sync.epoch.label')}
-                    <HelpHint
-                      label={t('sync.epoch.help_label')}
-                      title={t('sync.epoch.label')}
-                      body={t('sync.epoch.reset_hint')}
-                    />
+                    <PageExplain of="epoch" help={{ label: t('sync.epoch.help_label'), title: t('sync.epoch.label') }} />
                   </dt>
                   <dd className="sync-value">{load.contract.epoch ?? ''}</dd>
                 </div>

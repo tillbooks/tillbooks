@@ -19,7 +19,7 @@ import { isErr } from '../lib/client';
 import { useWorkspaceId } from './workspace';
 import { BANK_NEEDS_YOU_QUEUE } from '../surfaces/Bank/bankGroups';
 import { parseInbox } from '../surfaces/Bank/model';
-import { SURFACE_CATALOG } from './nav';
+import { OPENED_FROM, SURFACE_CATALOG } from './nav';
 
 /* ------------------------------------------------------------------ the per-slot error boundary */
 
@@ -188,9 +188,11 @@ function queuePart(t: Translate, queueId: string, count: number, path: string): 
  */
 export function pageCountOf(t: Translate, path: string, data: Summary, bank: CountPart | null): CountPart | null {
   if (path === BANK_ROUTE) return bank === null || bank.count === 0 ? null : bank;
-  const hit = data.routes.find((r) => r.route === path);
-  if (hit === undefined || hit.count <= 0) return null;
-  const parts = (data.queues ?? []).filter((q) => q.route === path && q.count > 0).map((q) => queuePart(t, q.queueId, q.count, path));
+  // A page without a row of its own is counted on the row it opens from (assets-3: a prepared run on «Anlagen»).
+  const here = (route: string | undefined): boolean => route === path || (route !== undefined && OPENED_FROM[route] === path);
+  const hit = { count: data.routes.filter((r) => here(r.route)).reduce((sum, r) => sum + r.count, 0) };
+  if (hit.count <= 0) return null;
+  const parts = (data.queues ?? []).filter((q) => here(q.route) && q.count > 0).map((q) => queuePart(t, q.queueId, q.count, path));
   // An older engine names no route per queue: the page's figure in plain words.
   if (parts.length === 0 || parts.reduce((sum, p) => sum + p.count, 0) !== hit.count) {
     const generic = t(`nav.countPart.page.${plural(hit.count)}`, { count: hit.count, page: pageName(t, path) });

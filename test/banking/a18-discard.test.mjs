@@ -75,6 +75,19 @@ test('A18 discard: a PAID batch cannot be discarded (the money has moved)', () =
   assert.equal(res.error, 'already_paid');
 });
 
+test('A18: the file of a discarded or paid run is not handed out again, also under the key that made it', () => {
+  for (const end of ['discarded', 'paid']) {
+    const { ctx, batchId } = world(setup(), `d-file-${end}`);
+    const input = { batchId, idempotencyKey: 'gen-file' };
+    const first = must(generatePain001(ctx, input), 'generate');
+    assert.deepEqual(must(generatePain001(ctx, input), 'replay while the run stands').xmlBase64, first.xmlBase64);
+    if (end === 'paid') must(markBatchPaid(ctx, { batchId, confirmation: true, valueDate: '2026-03-21', idempotencyKey: 'mbp-file' }), 'mark_batch_paid');
+    else must(discardPaymentBatch(ctx, { batchId, confirmation: true, idempotencyKey: 'disc-file' }), 'discard');
+    const again = generatePain001(ctx, input);
+    assert.deepEqual([again.ok, again.error, again.xmlBase64], [false, end === 'paid' ? 'already_paid' : 'batch_discarded', undefined]);
+  }
+});
+
 test('A18 discard: discarding is idempotent on ROWS, and re-discard under a NEW key is refused', () => {
   const s = setup();
   const { ctx, batchId } = world(s, 'd-idem');

@@ -14,6 +14,15 @@ import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import DocumentsSurface from './index';
 
+// A draft opens in the page since D311; this suite holds the classic editor, which stays a choice (`documents.editor_layout`).
+vi.mock('./editorLayout', async (load) => ({ ...(await load<typeof import('./editorLayout')>()), useEditorLayout: () => 'classic' }));
+
+// Pin the clock (Date only, so timers and waitFor still run): the surface reads the LOCAL day and a UTC-derived
+// expectation disagreed with it in the first hour after local midnight.
+vi.useFakeTimers({ toFake: ['Date'] });
+vi.setSystemTime(new Date(2026, 11, 17, 12, 0, 0));
+
+
 type CannedHandler = (input: Record<string, unknown>) => RestResponse | Promise<RestResponse>;
 type Canned = Record<string, RestResponse | CannedHandler>;
 const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200, body: { ok: true, ...data } });
@@ -53,7 +62,7 @@ describe('R2 PROBE A (R2-1): a line is previewed at its OWN supply date, the one
   const draft = {
     document: { id: 'doc_cn', type: 'credit_note', status: 'draft', contactId: 'ct_1', currency: 'CHF', notes: null, dueDate: null, sourceDocumentId: null, creditedDocumentId: 'doc_inv' },
     // As get_document sends it: createCreditNote pinned the credited invoice's supply date.
-    lines: [{ description: 'Beratung 2023', quantityMilli: 1000, unitPriceMinor: 100000, taxCode: 'UST81', supplyDate: '2023-06-01', creditedLinePosition: 1 }],
+    lines: [{ id: 'l1', position: 1, lineTotalMinor: 100000, description: 'Beratung 2023', quantityMilli: 1000, unitPriceMinor: 100000, taxCode: 'UST81', supplyDate: '2023-06-01', creditedLinePosition: 1 }],
     history: [],
   };
 
@@ -124,7 +133,7 @@ describe('R2 PROBE A (R2-1): a line is previewed at its OWN supply date, the one
       '/documents/doc_inv',
     );
     await waitFor(() => expect(previews.length).toBe(2));
-    expect(previews.map((p) => p.supplyDate).sort()).toEqual(['2023-06-01', new Date().toISOString().slice(0, 10)].sort());
+    expect(previews.map((p) => p.supplyDate).sort()).toEqual(['2023-06-01', '2026-12-17'].sort());
     // The stated date is said on its line; the other line follows "Datum" and says nothing.
     expect(screen.getByText(/^Leistungsdatum 01\.06\.2023/)).toBeInTheDocument();
     expect(screen.getAllByText(/^Leistungsdatum /)).toHaveLength(1);

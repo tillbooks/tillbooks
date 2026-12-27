@@ -43,7 +43,7 @@ describe('ReverseDialog', () => {
     const dialog = screen.getByRole('alertdialog');
     expect(within(dialog).getByText(/ganz|whole|immer/i)).toBeTruthy();
     // The date field the reversal posts on is present, and the Stornieren action is the danger button.
-    expect(dialog.querySelector('input[type="date"]')).not.toBeNull();
+    expect(dialog.querySelector('.date-field__input')).not.toBeNull();
     expect(within(dialog).getByRole('button', { name: 'Stornieren' })).toBeTruthy();
   });
 });

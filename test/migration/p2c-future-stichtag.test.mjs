@@ -129,7 +129,7 @@ test('the commit refuses cutover_in_future before the date and writes NOTHING, t
   assert.equal(staged.staged, true);
   assert.equal(countEntries(deps, wid), before, 'the staged commit writes nothing');
   grantRealBackup(deps, planId, 'backup-1');
-  must(call(deps, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'commit-appr' }), 'approval');
+  must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'commit-appr' }), 'approval');
   const committed = must(call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'commit-1' }), 'commit');
   assert.ok(committed.openingEntryId, 'the commit did not report its opening entry');
   assert.equal(countEntries(deps, wid), before + 1, 'exactly ONE opening entry after the date');
@@ -149,7 +149,7 @@ test('go_productive refuses cutover_in_future before the date and promotes nothi
     'create_plan',
   ).planId;
   const t = must(call(deps, 'migration_create_testmandant', { workspaceId: wid, planId, idempotencyKey: 'gp-t' }), 'testmandant');
-  must(call(deps, 'update_company_profile', { workspaceId: t.workspaceId, legalForm: 'gmbh', uid: 'CHE-123.456.789' }), 'profile');
+  must(call(deps, 'update_company_profile', { workspaceId: t.workspaceId, legalForm: 'gmbh', uid: 'CHE-123.456.788' }), 'profile');
   const name = must(call(deps, 'get_company_profile', { workspaceId: t.workspaceId }), 'profile read').profile.name;
   const kindOf = () => deps.store.db.prepare('SELECT kind FROM workspace WHERE id = ?').get(t.workspaceId).kind;
 
@@ -187,7 +187,7 @@ test('the boundary: a Stichtag ON today is NOT pending and commits, it does not 
   assert.equal(staged.staged, true);
   assert.equal(countEntries(deps, wid), before, 'the staged commit writes nothing');
   grantRealBackup(deps, planId, 'backup-today');
-  must(call(deps, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'today-appr' }), 'approval');
+  must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'today-appr' }), 'approval');
   const committed = must(call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'today-1' }), 'commit');
   assert.ok(committed.openingEntryId, 'a Stichtag of today must COMMIT, not wait');
   assert.equal(countEntries(deps, wid), before + 1, 'exactly ONE opening entry when the Stichtag is today');

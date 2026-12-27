@@ -134,9 +134,12 @@ export function workspaceActions(h: WorkspaceActionHelpers): readonly ActionDef[
       'Archivieren: retire a finished mandate (archived:true) or put it back in play (archived:false). A reversible flag, never a delete: the books stay intact and exportable (OR 958f), reads keep answering, and every OTHER write into an archived workspace returns workspace_archived.',
       ctxSchema({ archived: BOOL, idempotencyKey: STR }, ['archived', 'idempotencyKey']),
       (ctx, input) =>
-        input.archived === false
-          ? unarchiveWorkspace(ctx, as(input))
-          : archiveWorkspace(ctx, as(input)),
+        // Its absence is no yes: one word decides whether a book goes out of play.
+        typeof input.archived !== 'boolean'
+          ? err('invalid_input', { field: 'archived', expected: 'true (retire) or false (put back in play)' })
+          : input.archived
+            ? archiveWorkspace(ctx, as(input))
+            : unarchiveWorkspace(ctx, as(input)),
     ),
   ];
 }

@@ -40,6 +40,7 @@ test('E01: the sign engine reaches no posting path and no transport', () => {
     /from '.*ledger\//, // postEntry and friends live here
     /from '.*payments\//, // recordPayment lives here
     /\bpostEntry\b\s*\(/,
+    /\bpostEvent(?:Internal|InternalChecked)?\b\s*\(/, // G24 K6b: the one door's three twins
     /\brecordPayment\b\s*\(/,
     /from 'node:http'/,
     /from 'node:https'/,
@@ -58,7 +59,7 @@ test('E01: the sign engine reaches no posting path and no transport', () => {
   // Non-vacuous, both ways: the probes MUST find their prey where it legitimately lives, and the
   // one delegation E01 is allowed must really be there (E00's newFileVersion, never raw bytes).
   const payments = readFileSync(fileURLToPath(new URL('../../src/core/payments/payment.ts', import.meta.url)), 'utf8');
-  assert.ok(/\bpostEntry\b\s*\(/.test(payments), 'the postEntry probe cannot find postEntry even in A14');
+  assert.ok(/\bpostEvent\b\s*\(/.test(payments), 'the door probe cannot find recordPayment\'s postEvent call in A14 (G24 K6b)');
   const engine = readFileSync(`${SIGN_DIR}signRequests.ts`, 'utf8');
   assert.ok(/\bnewFileVersion\b\s*\(/.test(engine), 'the E00 delegation is gone: who writes the signed bytes now?');
   assert.equal(

@@ -28,7 +28,8 @@
       "methodBinding": "Wann ein Wechsel der Methode gilt",
       "timingBinding": "Wann ein Wechsel der Abrechnungsart gilt",
       "option": "Was {option} bedeutet",
-      "ist": "Warum TILL Ist noch nicht rechnet"
+      "ist": "Warum TILL Ist noch nicht rechnet",
+      "rhythm": "Wer wie oft abrechnet"
     },
     "leaveIst": {
       "title": "Auf Soll wechseln?",
@@ -39,7 +40,7 @@
     "registered": "MWST-pflichtig",
     "registeredHint": "Dieser Arbeitsbereich rechnet MWST ab.",
     "vatNumber": "MWST-Nummer",
-    "vatNumberPlaceholder": "CHE-123.456.789 MWST",
+    "vatNumberPlaceholder": "CHE-123.456.788 MWST",
     "saldo": {
       "title": "Saldosteuersätze",
       "hint": "Ein Satz je Geschäftstätigkeit mit mehr als 10% des Umsatzes (seit 1.1.2025 ohne feste Obergrenze).",
@@ -102,14 +103,14 @@
       "title": "Steuercodes",
       "seed": "Standardcodes anlegen",
       "empty": "Noch keine Steuercodes vorhanden.",
-      "add": "Code hinzufügen"
+      "add": "Code hinzufügen",
+      "more": "Mehr"
     },
     "code": {
       "code": "Code",
       "kindLabel": "Art",
       "rate": "Satz",
-      "rateBpLabel": "Satz (Basispunkte)",
-      "rateBpHint": "810 = 8.1%",
+      "ratePctLabel": "Satz in %",
       "formLine": "Ziffer",
       "label": "Bezeichnung",
       "statusLabel": "Status",
@@ -120,6 +121,10 @@
       "archive": "Archivieren",
       "rowActionsFor": "Aktionen für Code {code}",
       "reactivate": "Reaktivieren",
+      "takenTitle": "{code} gibt es schon",
+      "taken": "Heute: {kind}, {rate}, Ziffer {formLine}. Neu: {newKind}, {newRate}, Ziffer {newFormLine}.",
+      "overwrite": "Überschreiben",
+      "stillProposed": "Code {code} wird noch vorgeschlagen bei {accounts}. Gib diesen Konten einen anderen Code.",
       "confirmArchiveTitle": "Diesen Steuercode archivieren?",
       "confirmArchive": "Code {code} erscheint auf neuen Belegen nicht mehr. Bereits gebuchte Zeilen, die ihn verwenden, lösen weiterhin auf, es ändert sich also nichts an bereits Eingereichtem. Du kannst ihn später wieder reaktivieren.",
       "confirmArchiveClose": "Code behalten",
@@ -131,6 +136,18 @@
         "exempt": "Ausgenommen",
         "zero": "Echt befreit (0%)",
         "none": "Keine"
+      },
+      "paper": {
+        "act": "Text auf dem Beleg",
+        "title": "Text auf dem Beleg für {code}",
+        "language": {
+          "de": "Deutsch",
+          "fr": "Französisch",
+          "it": "Italienisch",
+          "en": "Englisch"
+        },
+        "stored": "Gespeichert: {language}",
+        "undo": "Rückgängig"
       }
     },
     "account": {
@@ -138,11 +155,13 @@
     },
     "error": {
       "invalidSaldoRate": "Satz nicht auf der aktuellen ESTV-Liste.",
-      "rateUnit": "Bitte Basispunkte als ganze Zahl 0..10000 eingeben (810 = 8.1%).",
+      "rateUnit": "Bitte einen Satz von 0 bis 100 eingeben, zum Beispiel 8.1.",
+      "rateDecimals": "Höchstens zwei Nachkommastellen, zum Beispiel 8.25.",
       "invalidVatNumber": "Format muss CHE-###.###.### MWST sein.",
       "invalidActivity": "Eine Tätigkeit ist unvollständig oder nennt einen Satz, den diese Bewilligung nicht führt.",
       "unknownAccount": "Ein zugeordnetes Ertragskonto gibt es in diesem Kontenplan nicht.",
       "generationFiled": "Für diese Bewilligung ist bereits eine Periode eingereicht. Erfasse die neuen Sätze als neue Bewilligung und reiche für die gesendeten Perioden eine Korrekturabrechnung ein.",
+      "ratesApart": "Neue Sätze oder Tätigkeiten und ein Wechsel mit Datum gehen nicht in einem Speichern. Speichere zuerst den Wechsel mit den bisherigen Sätzen und Tätigkeiten, dann die neuen.",
       "grantOutOfOrder": "Eine neue Bewilligung beginnt nach der bisherigen. Wähle einen späteren Tag oder korrigiere die offene Bewilligung."
     },
     "needsRegistration": "Aktiviere zuerst die MWST für diesen Arbeitsbereich.",
@@ -151,6 +170,10 @@
       "default": "MWST aktivieren setzt Methode und Abrechnungsart auf Effektiv und Soll, den gesetzlichen Normalfall. Beides kannst du später ändern; ein Wechsel gilt aber erst ab Beginn einer Steuerperiode, und Saldosteuersatz und Ist musst du bei der ESTV beantragen."
     },
     "notLiable": "Nicht MWST-pflichtig",
+    "registration": {
+      "question": "Ist dein Unternehmen MWST-pflichtig?",
+      "yes": "MWST-pflichtig"
+    },
     "notLiableState": {
       "title": "Dieser Arbeitsbereich rechnet keine MWST ab.",
       "hint": "Das ist als Antwort gespeichert, nicht als Lücke. Wird dein Unternehmen MWST-pflichtig, aktivierst du die MWST hier; die Antwort ist jederzeit umkehrbar."
@@ -165,7 +188,9 @@
       "method": "Ein Wechsel gilt erst ab Beginn einer {steuerperiode}. Den Saldosteuersatz musst du mindestens eine Steuerperiode behalten; nach einem Wechsel zu Effektiv kannst du frühestens nach drei Jahren zurück.",
       "methodCite": "MWSTG Art. 37 Abs. 1 und 4",
       "timing": "Die gewählte Abrechnungsart musst du mindestens eine Steuerperiode behalten.",
-      "timingCite": "MWSTG Art. 39 Abs. 3"
+      "timingCite": "MWSTG Art. 39 Abs. 3",
+      "rhythm": "Ohne Antrag rechnest du vierteljährlich ab, mit dem Saldosteuersatz halbjährlich. Monatlich und jährlich nur, wenn die ESTV es bewilligt hat. Jährlich beginnt am 1. Januar; die Raten dafür legt die ESTV fest, TILL berechnet sie nicht. Wann ein Wechsel zwischen vierteljährlich und monatlich beginnt, haben wir in keiner amtlichen Quelle gefunden: In TILL beginnt er mit einem Quartal, massgebend ist die Bewilligung der ESTV.",
+      "rhythmCite": "MWSTG Art. 35, 35a und 86a"
     },
     "eligibility": {
       "limits": "Zulässig bis {turnoverLimit} steuerbarem Umsatz und bis {taxLimit} Steuer im Jahr. Beides muss zutreffen. Die Steuer je Satz kann TILL vor der Bewilligung nicht rechnen.",
@@ -179,12 +204,64 @@
       "ist": "Ist",
       "vorsteuer": "Vorsteuer",
       "steuerperiode": "Steuerperiode"
+    },
+    "rateChange": {
+      "title": "Satzänderung prüfen",
+      "close": "Schliessen",
+      "day": "Gültig ab",
+      "normalBp": "Normal, %",
+      "reducedBp": "Reduziert, %",
+      "accommodationBp": "Beherbergung, %",
+      "record": "Beleg",
+      "when": "Leistung",
+      "noDate": "ohne Datum",
+      "period": "{from} bis {to}",
+      "rates": "{before} auf {after}",
+      "net": "Netto",
+      "difference": "Differenz",
+      "spans": "aufzuteilen",
+      "caption": "Betroffen ab {date}",
+      "none": "Nichts Offenes ist betroffen",
+      "kind": {
+        "quote": "Offerte",
+        "invoice": "Rechnung",
+        "order": "Auftrag",
+        "sales_order": "Auftrag",
+        "series": "Serie",
+        "mandate": "Mandat"
+      },
+      "notInTheFuture": "Wähle einen Tag nach heute."
+    },
+    "methodDay": {
+      "title": "Ab wann gilt das?",
+      "close": "Schliessen",
+      "fromDay": "Ab einem Tag",
+      "wrong": "Die bisherige Angabe war falsch",
+      "filed": "Schon eingereicht",
+      "filedThrough": "Bis {date} ist eingereicht",
+      "day": "Gültig ab",
+      "start": "Von Anfang an",
+      "reason": "Grund",
+      "from": "ab {date}"
+    },
+    "rhythm": {
+      "label": "Abrechnungsperiode",
+      "statutory": "Vierteljährlich",
+      "halfYearly": "Halbjährlich",
+      "monthly": "Monatlich",
+      "annual": "Jährlich",
+      "granted": "Rhythmus",
+      "from": "{rhythm} ab {date}",
+      "filed": "{period} ist eingereicht. Wähle einen Tag danach.",
+      "day": "Gültig ab",
+      "stands": "Das ist schon so eingetragen.",
+      "stays": "{period} ist eingereicht. Die Änderung bleibt."
     }
   },
   "help": {
     "VatSettings": {
       "title": "MWST-Einstellungen",
-      "body": "Hier legst du fest, wie dieser Arbeitsbereich die MWST abrechnet: Methode, Abrechnungsart, MWST-Nummer und Steuercodes. Unter dem Saldosteuersatz pflegst du zusätzlich die bewilligten Sätze und ihre Tätigkeiten.\n\nMethode und Abrechnungsart sind bindende Wahlen: Ein Wechsel gilt erst ab Beginn einer Steuerperiode und braucht teils eine Bewilligung der ESTV. Was du hier einstellst, bestimmt jede spätere Abrechnung.",
+      "body": "Hier legst du fest, wie dieser Arbeitsbereich die MWST abrechnet: Methode, Abrechnungsart, MWST-Nummer und Steuercodes. Warum ein Code ohne Steuer ist, schreibst du über das Menü seiner Zeile in deinen Worten, je Sprache. Der Grund steht auf Offerten, Entwürfen und neuen Rechnungen. «Satzänderung prüfen» unter «Mehr» zeigt, welche offenen Dokumente und Serien ein neuer Satz betrifft, und ändert nichts daran. «Abrechnungsperiode» hält fest, ob dir die ESTV eine monatliche oder jährliche Abrechnung bewilligt hat, und ab wann. Unter dem Saldosteuersatz pflegst du auch die bewilligten Sätze und ihre Tätigkeiten.\n\nMethode und Abrechnungsart sind bindende Wahlen: Ein Wechsel gilt erst ab Beginn einer Steuerperiode und braucht teils eine Bewilligung der ESTV.",
       "concepts": [
         "saldosteuersatz",
         "vereinbarte-entgelte",

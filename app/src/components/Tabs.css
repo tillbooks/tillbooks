@@ -45,6 +45,11 @@
     border-color var(--t-motion-hover) var(--t-ease-out);
 }
 
+/* In a drawer the strip is 400px at most: four tabs fit there with 12px beside their words, not with 16px. */
+.drawer .tabs-tab {
+  padding-inline: calc(var(--t-space-1) + var(--t-space-0-5));
+}
+
 .tabs-tab:hover {
   background: var(--t-bg-soft);
   color: var(--t-text);
@@ -60,8 +65,15 @@
 
 /* The focus cue, stated here rather than inherited, so no state rule of this file can outrank it:
    the transparent border turns brass and the soft halo sits outside it. Never removed. */
+/* How many the tab holds: dim, tabular, part of its name. */
+.tabs-count {
+  margin-inline-start: var(--t-space-0-5);
+  font-weight: 400;
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .tabs-tab:focus-visible {
-  outline: none;
   border-color: var(--t-focus-border);
   box-shadow: var(--t-focus-ring);
 }
@@ -101,4 +113,87 @@
 .tabs--vertical > .tabs-panel {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* Phone (owner-eye scroll probe, 20.12.2026): beside a 160px list the panel kept about 140px on a 390px
+   phone, its cards' words broke one per line and a button pushed <main> 6px sideways. Below the
+   collapse width the vertical tabs become the ordinary strip above the panel: one line of pills that
+   scrolls inside itself, closed by the hairline, exactly the horizontal treatment above. */
+@media (max-width: 767px) {
+  .tabs--vertical {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  .tabs--vertical > .tabs-list {
+    flex-direction: row;
+    min-width: 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    padding-inline: 2px;
+    padding-top: 2px;
+    padding-bottom: var(--t-space-0-5);
+    border-bottom: 1px solid var(--t-border);
+    margin-bottom: var(--t-space-2);
+  }
+
+  .tabs--vertical .tabs-tab {
+    width: auto;
+    flex: 0 0 auto;
+  }
+}
+
+/* D324, a record's own tabs (Artikel, Lager, Planung): quiet words on the page ground, the open one in full ink over a
+   line in ink. One hairline closes the row, the menu at its end included. */
+.tabs-row {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  border-bottom: 1px solid var(--t-border);
+  margin-bottom: var(--t-space-2);
+}
+
+.tabs-row > .tabs-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-bottom: 0;
+  margin-bottom: -1px;
+}
+
+.tabs--line .tabs-list {
+  position: relative;
+  padding-block: 2px 0;
+}
+
+.tabs--line .tabs-tab {
+  position: relative;
+  padding: 0 12px;
+}
+
+.tabs--line .tabs-tab--active,
+.tabs--line .tabs-tab--active:hover {
+  background: none;
+  color: var(--t-text);
+}
+
+.tabs--line .tabs-tab--active::after {
+  content: '';
+  position: absolute;
+  inset-inline: 12px;
+  inset-block-end: -1px;
+  height: 2px;
+  background: var(--t-text);
+}
+
+/* No room for its whole word: it stands in the menu at the end, and here only to be measured. */
+.tabs-tab.is-out {
+  position: absolute;
+  inset-inline-start: 0;
+  visibility: hidden;
+}
+
+.tabs-tab.is-held {
+  opacity: 0.5;
 }

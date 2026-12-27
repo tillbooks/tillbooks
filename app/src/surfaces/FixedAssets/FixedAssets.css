@@ -38,11 +38,16 @@
   color: var(--t-text-dim);
 }
 
-/* A code cell: the register number, a location code. Monospace so columns of identifiers line up.
-   Used as DataTable cell content and in the bespoke blocks. */
-.fa-code {
-  font-family: var(--t-font-mono, ui-monospace, monospace);
-  font-weight: 600;
+/* A code cell: the register number, a location code. The plain face and weight (the lead, 22.12.2026, as in the mockup):
+   the name is what the eye finds, and tabular figures line the numbers up. */
+.fa-code,
+.fa .data-table tbody th[scope='row']:has(> .fa-code) {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.fa-lead {
+  font-weight: 500;
 }
 
 /* A money cell inside the bespoke (non-DataTable) blocks: the summary grid, the preview lines and the
@@ -279,11 +284,6 @@
   padding: 0 var(--t-space-0-5);
 }
 
-.fa-total {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
 /* A sub-heading with its (i) beside it. */
 .fa-subtitle-row {
   display: flex;
@@ -294,6 +294,7 @@
 /* D241 (area 11, layout A): the row detail an asset row opens below itself: its head with the verbs as
    icons, its facts in a grid, then its files (the shared E00 panel). */
 .fa-row-detail {
+  container: fa-row-detail / inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
@@ -506,6 +507,11 @@
   font-weight: 500;
 }
 
+/* Seven parts (with «Kostenstellen») still stand on one line in the owner's window. */
+.fa-steps[data-tight] .fa-step {
+  padding-inline: 6px;
+}
+
 .fa-step[aria-pressed='true'] {
   background: var(--t-bg-elev);
   border-color: var(--t-border);
@@ -547,7 +553,8 @@
   padding-block: var(--t-space-1);
 }
 
-@media (max-width: 760px) {
+/* Beside the facts the plan of a narrow window has no room for its figures: it goes below them. */
+@media (max-width: 1100px) {
   .fa-row-two {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -556,7 +563,6 @@
 /* UI pass 25.11.2026: up to twelve report tabs scroll inside their own row on a narrow screen, the page never does. */
 .fa-reports .tabs-list {
   overflow-x: auto;
-  scrollbar-width: thin;
 }
 
 .fa-reports .tabs-tab {
@@ -694,6 +700,12 @@
   display: block;
 }
 
+/* The fill column gives its own end padding to its text: the next column's start padding is gap enough, and a name is
+   cut later. */
+.fa .data-table :is(td, th)[data-fill] {
+  padding-right: 0;
+}
+
 /* A reference (a journal number, a recon entry): the text ink, a quiet button that underlines on hover. Brass stays
    on the posting acts. */
 .fa-ref {
@@ -757,6 +769,10 @@
     overflow: visible;
   }
 
+  /* A window made narrow keeps the widths the list held before, written on the table itself: rows without columns need none. */
+  .fa .data-table {
+    min-width: 0 !important;
+  }
   .fa .data-table,
   .fa .data-table > :is(tbody, tfoot) {
     display: block;
@@ -784,7 +800,7 @@
   }
 
   .fa .fa-place {
-    max-width: none;
+    max-width: 20ch;
   }
 
   .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) {
@@ -809,6 +825,11 @@
     font-size: var(--t-font-sm);
     line-height: var(--t-lh-sm);
     color: var(--t-text-dim);
+  }
+
+  /* A name longer than the screen takes a second line; it never widens the page. */
+  .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):not(.t-num, [data-lead]) {
+    white-space: normal;
   }
 
   .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > .data-table-check {
@@ -920,4 +941,2452 @@
   display: flex;
   justify-content: flex-start;
   gap: var(--t-space-1);
+}
+
+/* assets-3 (the owner's pick A, 22.12.2026): the page's own line beside its title, and the run in the register. */
+.fa-page-aside,
+.fa-run-period,
+.fa-through,
+.fa-run-months,
+.fa-run-blocked,
+.fa-booked-acts,
+.fa-leave-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.fa-page-aside {
+  flex-wrap: wrap;
+}
+
+.fa-through,
+.fa-run-count,
+.fa-run-blocked {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
+/* «Something waits» (D315): the icon alone, amber. Red stays with errors. */
+.fa-wait {
+  display: inline-flex;
+  color: var(--t-warn);
+  border-radius: var(--t-radius-sm);
+}
+
+/* The units to type, a block of its own: what is typed never stands among what is read or worked out. */
+.fa-run-units {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+}
+
+.fa-run-units h2 {
+  margin: 0;
+}
+
+.fa-run-unit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.fa-run-unit label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fa-leave-field .field[data-numeric] {
+  inline-size: 9rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.fa-run-drag[draggable='true'] {
+  cursor: grab;
+}
+
+/* The place an asset can be dropped shows itself only while one is dragged. */
+.fa-run-list[data-drop],
+.fa-run-out[data-drop] {
+  outline: 2px dashed var(--t-accent);
+  outline-offset: var(--t-space-0-5);
+  border-radius: var(--t-radius-md);
+}
+
+/* Nine columns and their funnels: below 1920 the cells stand closer, so «Weglassen» and the row's arrow stay in sight. */
+@media (min-width: 761px) and (max-width: 1800px) {
+  :is(.fa-run-list, .fa-run-out, .fa-register) .data-table > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(th, td) {
+    padding-inline: var(--t-space-1);
+  }
+}
+
+@media (min-width: 761px) and (max-width: 1800px) {
+  .fa-register .data-table > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(th, td) {
+    padding-inline: var(--t-space-0-5);
+  }
+}
+
+/* A booked run says its month and its sum: the two stand near each other. */
+.fa-runs-short {
+  max-width: 44rem;
+}
+
+.fa-run-out {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.fa-run-fold {
+  align-self: flex-start;
+}
+
+.fa-run-chevron--open {
+  transform: rotate(90deg);
+}
+
+.fa-run-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--t-space-3);
+  padding: var(--t-space-1) 0;
+}
+
+.fa-run-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  margin: 0;
+}
+
+.fa-run-fact {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+}
+
+.fa-run-facts dt {
+  color: var(--t-text-dim);
+}
+
+.fa-run-facts dd {
+  margin: 0;
+}
+
+/* The run's own line above its list: until when, how many, and on the right what can be done with it. */
+.fa-run {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.fa-run-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-1) var(--t-space-2);
+}
+
+.fa-run-period {
+  flex-wrap: wrap;
+}
+
+.fa-run-title {
+  white-space: nowrap;
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 600;
+}
+
+.fa-run-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.fa-run-accounts .fa-run-fact {
+  display: grid;
+  grid-template-columns: 6ch minmax(0, 1fr);
+}
+
+.fa-run-detail > .fa-ref {
+  margin-inline-start: auto;
+}
+
+/* A row that books several months says so beside its name, or below it where the name needs the room. */
+.fa-run-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--t-space-1);
+  min-width: 0;
+}
+
+.fa-run-name > .fa-lead {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fa-run-name > .fa-run-months {
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+/* From 1400 up a category is read in full: the date and the figures take what they need, no more. */
+@media (min-width: 761px) {
+  .fa .fa-run-list .fa-place {
+    max-width: 30ch;
+  }
+}
+
+@media (min-width: 1400px) {
+  .fa :is(.fa-run-list, .fa-register) .fa-place {
+    max-width: 44ch;
+  }
+}
+
+@media (max-width: 760px) {
+  .fa-run-detail > .fa-run-facts {
+    flex: 1 0 100%;
+  }
+
+  .fa-run-detail > :is(.fa-ref, .btn) {
+    align-self: center;
+  }
+
+  .fa-run-acts {
+    flex-wrap: nowrap;
+    width: 100%;
+  }
+
+  .fa-run-acts > .btn--ghost {
+    padding-inline: var(--t-space-1);
+  }
+
+  .fa-run-acts > .btn--accent {
+    flex: 1;
+    white-space: nowrap;
+  }
+}
+
+/* One line of verbs on a phone: the plus stands beside «Abschreiben», never alone below it. */
+@media (max-width: 760px) {
+  .fa .surface-header > .surface-header-actions {
+    gap: 0;
+  }
+
+  .fa .surface-header > .surface-header-actions .btn--secondary {
+    padding-inline: var(--t-space-1);
+  }
+}
+
+/* The two switches among the options carry the label of a field, at a field's height. */
+.fa-run-choice {
+  justify-content: space-between;
+}
+
+.fa-run-choice > span {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 500;
+  color: var(--t-text-dim);
+}
+
+/* A state beside a name is quieter than the name, and its longest word fits the narrow name column. */
+.fa-state,
+.fa-state * {
+  font-size: var(--t-font-sm);
+  letter-spacing: 0;
+}
+
+.fa-state > * {
+  gap: 2px;
+}
+
+/* A table never stands on the page's own colour (DESIGN.md; owner, 22.12.2026): register, run and runs are a card, the
+   heads on it. `clip`, not `hidden`: the heads still stick below the page header. */
+.fa-card,
+.fa > .data-table-wrap {
+  border-radius: var(--t-radius-md);
+  border: 1px solid var(--t-border);
+  background: var(--t-bg-elev);
+}
+
+.fa-card:not(.fa-run),
+.fa > .data-table-wrap {
+  overflow: clip;
+}
+
+:is(.fa-card, .fa > .data-table-wrap) .data-table :is(thead th, tfoot td, tbody td.data-table-group-cell) {
+  background: var(--t-bg-elev);
+}
+
+:is(.fa-card, .fa > .data-table-wrap) .data-table tfoot td {
+  border-top-width: 1px;
+}
+
+:is(.fa-card, .fa > .data-table-wrap) .data-table:not(:has(> tfoot)) > tbody:last-child > tr:last-child > :is(td, th) {
+  border-bottom: 0;
+}
+
+/* The filter stands right behind its word, a figure's head above its figures. The arrow takes its room only in the
+   column that is sorted (as in Umsatz and Prüfung). */
+.fa .hf-sort__arrow:empty {
+  display: none;
+}
+
+/* The run is one card: its bar, what is typed, the list and what is left out, a line between them. */
+.fa-run.fa-card {
+  gap: 0;
+}
+
+.fa-run.fa-card > * {
+  padding: 12px var(--t-space-2);
+}
+
+.fa-run.fa-card > .fa-run-list,
+.fa-run.fa-card > .fa-run-out {
+  padding: 0;
+}
+
+.fa-run.fa-card > .fa-run-list > :is(.fa-mute, .skeleton) {
+  margin: 0;
+  padding: 12px var(--t-space-2);
+}
+
+.fa-run.fa-card > * + *,
+.fa-run-out > .data-table-wrap {
+  border-top: 1px solid var(--t-border);
+}
+
+/* The first and the last cell keep the card's own margin. */
+@media (min-width: 761px) {
+  .fa .fa-card .data-table > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):first-child {
+    padding-inline-start: var(--t-space-2);
+  }
+
+  .fa .fa-card .data-table > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):last-child {
+    padding-inline-end: var(--t-space-2);
+  }
+}
+
+/* The room for «clear all» comes with a filter that is set, not before. */
+.fa .hf-slot {
+  width: 0;
+}
+
+/* The line under a row runs the card's whole width, the head's tool column included. */
+.fa-run-out .data-table tbody > tr:not(:last-child) {
+  border-bottom: 1px solid var(--t-border);
+}
+
+@media (min-width: 761px) and (max-width: 1480px) {
+  .fa .fa-register .data-table > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):first-child {
+    padding-inline-start: 12px;
+  }
+
+  .fa .fa-register .data-table > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):last-child {
+    padding-inline-end: var(--t-space-1);
+  }
+}
+
+@media (max-width: 760px) {
+  .fa-run-acts > .btn--accent {
+    min-width: 0;
+    padding-inline: var(--t-space-1);
+  }
+
+  .fa .fa-card .data-table-group-row,
+  .fa .fa-card .data-table-group-row > td {
+    display: block;
+  }
+
+  /* One ground under the opened row, not one per cell. */
+  .fa .fa-card .data-table > tbody > tr:has(+ .data-table-detail-row) {
+    background: var(--t-bg-soft);
+  }
+}
+
+/* A group's rows start where their head starts: the fold says the group, so no second margin does. */
+@media (min-width: 761px) {
+  .fa .fa-register .data-table tbody :is(td, th)[data-indented]:not(:first-child) {
+    padding-inline-start: var(--t-cell-pad-x);
+  }
+}
+
+@media (min-width: 761px) and (max-width: 1800px) {
+  .fa .fa-register .data-table tbody :is(td, th)[data-indented]:not(:first-child) {
+    padding-inline-start: var(--t-space-0-5);
+  }
+}
+
+/* Written off in full, in the folded list: the value beside it says the rest, so the icon stands alone with its words on
+   hover and for a screen reader. */
+.fa-state--icon .status-word-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.fa-register .data-table td[data-fill]:has(> .fa-state--icon) > .fa-lead {
+  display: inline;
+}
+
+@media (min-width: 761px) {
+  .fa-run-controls > .fa-run-choice {
+    align-self: stretch;
+  }
+}
+
+.fa-run-acts > .btn:not(.btn--icon)[aria-expanded='true'] {
+  background: var(--t-bg-soft);
+  box-shadow: inset 0 0 0 1px var(--t-border);
+}
+
+@media (max-width: 760px) {
+  /* The second line has the room for a category's whole name. */
+  .fa .fa-place {
+    max-width: 34ch;
+  }
+
+  .fa .data-table > tbody > tr > .data-table-expand {
+    margin-inline-start: calc(-1 * var(--t-space-1));
+  }
+}
+
+/* Two sums side by side keep a gap: the room comes from the free space before the arrow. */
+@media (min-width: 1500px) {
+  .fa .fa-register .data-table tfoot td.t-num {
+    padding-inline-start: var(--t-space-2);
+  }
+}
+
+@media (max-width: 760px) {
+  .fa .data-table > tbody > tr > .data-table-actions {
+    margin-block: -10px;
+  }
+}
+
+/* The last month of a plan takes what is left: its own figure stands under the year's. */
+.fa-plan-last {
+  display: block;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+/* An opened asset on a narrow card: its facts above, its parts below them at full width, so no column runs out. */
+@container fa-row-detail (max-width: 900px) {
+  .fa-row-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Title, switch and acts in one line while they fit; where they do not, the acts stand under them, never over them. */
+@media (min-width: 761px) {
+  .fa .surface-header {
+    flex-wrap: wrap;
+    row-gap: var(--t-space-1);
+  }
+
+  .fa .surface-header > .surface-header-actions {
+    margin-inline-start: auto;
+  }
+}
+
+/* Kostenstellen einer Anlage (26.12.2026): the shares as fields of the opened asset, the band of months, the history. */
+.fa-cc {
+  display: grid;
+  gap: var(--t-space-2);
+  max-width: 760px;
+}
+
+.fa-cc-editor {
+  display: grid;
+  gap: var(--t-space-1);
+}
+
+.fa-cc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+}
+
+.fa-cc-from {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  color: var(--t-text-dim);
+}
+
+.fa-cc-readonly,
+.fa-cc-until,
+.fa-cc-by {
+  color: var(--t-text-dim);
+}
+
+.fa-cc-until {
+  margin: 0;
+}
+
+.fa-cc-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding: var(--t-space-1) var(--t-space-2);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+}
+
+.fa-cc-note > svg {
+  color: var(--t-warn);
+  flex: none;
+}
+
+.fa-cc-note > span {
+  flex: 1 1 200px;
+}
+
+.fa-cc-rows {
+  display: grid;
+  gap: var(--t-space-0-5);
+}
+
+.fa-cc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 104px 96px minmax(32px, max-content);
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.fa-cc-row--head {
+  color: var(--t-text-dim);
+  min-height: 24px;
+}
+
+.fa-cc-num {
+  text-align: end;
+}
+
+.fa-cc-pct {
+  position: relative;
+  display: block;
+}
+
+.fa-cc-pct > .field {
+  width: 100%;
+  padding-inline-end: 28px;
+  text-align: end;
+}
+
+.fa-cc-pct > span {
+  position: absolute;
+  inset-inline-end: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--t-text-dim);
+  pointer-events: none;
+}
+
+.fa-cc-rest {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  white-space: nowrap;
+}
+
+.fa-cc-rest > svg {
+  color: var(--t-warn);
+}
+
+.fa-cc-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--t-text-dim);
+}
+
+.fa-cc-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+
+.fa-cc-legend .fa-cc-tone {
+  width: 12px;
+  height: 12px;
+  border-radius: calc(var(--t-radius-sm) / 2);
+}
+
+.fa-cc-tone {
+  display: block;
+}
+
+.fa-cc-tone--0 {
+  background: var(--t-text);
+}
+
+.fa-cc-tone--1 {
+  background: color-mix(in srgb, var(--t-text) 60%, var(--t-bg-soft));
+}
+
+.fa-cc-tone--2 {
+  background: color-mix(in srgb, var(--t-text) 36%, var(--t-bg-soft));
+}
+
+.fa-cc-tone--3 {
+  background: color-mix(in srgb, var(--t-text) 22%, var(--t-bg-soft));
+}
+
+.fa-cc-tone--4 {
+  background: color-mix(in srgb, var(--t-text) 12%, var(--t-bg-soft));
+}
+
+.fa-cc-band-wrap {
+  display: grid;
+  gap: var(--t-space-0-5);
+  container-type: inline-size;
+}
+
+/* A narrow band says a month by its first letter; the whole name is on the bar itself (hover, screen reader). */
+.fa-cc-month-rest {
+  display: none;
+}
+
+@container (min-width: 800px) {
+  .fa-cc-month-rest {
+    display: inline;
+  }
+}
+
+.fa-cc-years,
+.fa-cc-band {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.fa-cc-years {
+  color: var(--t-text-dim);
+}
+
+.fa-cc-years > span {
+  grid-column: span 12;
+}
+
+.fa-cc-month {
+  display: grid;
+  grid-template-rows: 64px auto 14px;
+  gap: 2px;
+  justify-items: center;
+  padding: 3px 2px;
+  border: 2px solid transparent;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text-dim);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.fa-cc-month[aria-pressed='true'] {
+  border-color: var(--t-text);
+  color: var(--t-text);
+}
+
+.fa-cc-month:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.fa-cc-cols {
+  display: flex;
+  gap: 1px;
+  width: 100%;
+  height: 100%;
+}
+
+.fa-cc-col {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex-basis: 0;
+  min-width: 0;
+  border-radius: calc(var(--t-radius-sm) / 2);
+  overflow: hidden;
+}
+
+.fa-cc-month-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+}
+
+.fa .fa-place.fa-place--cc.fa-place--cc {
+  max-width: 30ch;
+}
+
+/* With the cost centres beside it, a category and a cost centre keep short so the name and the row's arrow have room. */
+.fa .fa-run-list[data-divided] .fa-place.fa-place {
+  max-width: 20ch;
+}
+
+.fa-cc-lock {
+  height: 14px;
+  line-height: 0;
+}
+
+.fa-cc-history {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.fa .fa-cc-history th,
+.fa .fa-cc-history td {
+  padding: 6px var(--t-space-2) 6px 0;
+  text-align: start;
+  font-weight: 400;
+  border-bottom: 1px solid var(--t-border);
+  vertical-align: top;
+  background: none;
+}
+
+.fa .fa-cc-history th {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+/* A share never breaks between its number and its sign. */
+.fa-cc-share {
+  white-space: nowrap;
+}
+
+/* Inside the register's table the shipped head band would apply: this small table has a plain head. */
+.fa .fa-cc-history.fa-cc-history.fa-cc-history thead th {
+  background: none;
+  position: static;
+  padding: 6px var(--t-space-2) 6px 0;
+  border-bottom: 1px solid var(--t-border);
+}
+
+/* The days take what they need; the cost centres take the room. */
+.fa-cc-history th:nth-child(-n + 2) {
+  width: 1%;
+}
+
+.fa-cc-history th:nth-child(4) {
+  width: 1%;
+}
+
+.fa-cc-legend,
+.fa-cc-years {
+  font-size: var(--t-font-sm);
+}
+
+/* The days and who set it keep one line; the cost centres take the room and wrap. */
+.fa-cc-history th:not(:nth-child(3)),
+.fa-cc-history td:not(:nth-child(3)) {
+  white-space: nowrap;
+}
+
+.fa-cc-history tr[data-replaced='true'] td {
+  color: var(--t-text-dim);
+}
+
+@media (max-width: 760px) {
+  .fa-cc-years,
+  .fa-cc-band {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+
+  .fa-cc-years > span {
+    grid-column: span 12;
+  }
+
+  .fa-cc-history th:nth-child(4),
+  .fa-cc-history td:nth-child(4) {
+    display: none;
+  }
+
+}
+
+/* The run's amount of one asset, per cost centre: its own rows, the asset's amount as their sum line. */
+.fa-run-parts-sum {
+  font-weight: 600;
+  border-top: 1px solid var(--t-border);
+  padding-top: var(--t-space-0-5);
+}
+
+.fa-run-parts-sum dt {
+  color: var(--t-text);
+}
+
+/* Verteilschlüssel: every asset beside every cost centre for one day. */
+.fa-cc-key {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.fa-cc-key-head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-3);
+  flex-wrap: wrap;
+}
+
+.fa-cc-key-table .fa-cc-pct .field {
+  width: 72px;
+}
+
+.fa-cc-key-two {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.fa-cc-key-two > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fa-cc-key-second {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.fa-cc-tokey {
+  margin-left: auto;
+}
+
+/* The heads of the cost centre columns wrap, so a long name does not push the amounts off the page. */
+.fa-cc-key-table .data-table > thead > tr > th,
+.fa-cc-key-table .data-table > thead > tr > th * {
+  white-space: normal;
+}
+
+.fa-cc-key-table .data-table > thead > tr > th {
+  vertical-align: bottom;
+  padding-top: var(--t-space-1);
+  padding-bottom: var(--t-space-1);
+}
+
+/* A row of fields is as high as its field and a little air, as the pick drew it. */
+.fa .fa-cc-key-table .data-table > tbody > tr:not(.data-table-detail-row) > :is(td, th) {
+  padding-block: 3px;
+}
+
+/* The parts of a divided line with the line that says how its month was divided, one below the other. */
+.fa-run-parts-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  flex: 1 0 100%;
+}
+
+.fa-run-parts-block > .fa-run-parts {
+  width: fit-content;
+  min-width: 280px;
+}
+
+.fa-run-parts-note {
+  margin: 0;
+}
+
+/* «Je Anlage / Je Kostenstelle» stands as high as the buttons beside it. */
+.fa-run-acts > .segmented {
+  height: 36px;
+}
+
+/* Kostenstellen einer Anlage: the measures of the pick (26.12.2026). */
+.fa-cc-editor {
+  max-width: 640px;
+}
+
+.fa-cc-rows {
+  gap: 6px;
+}
+
+.fa .fa-cc-row {
+  grid-template-columns: minmax(0, 1fr) 104px 104px 28px;
+  gap: 10px;
+}
+
+.fa-cc-row--head {
+  font-size: var(--t-font-sm);
+}
+
+/* One more cost centre: a dashed line with a plus, as wide as the cost centres above it. */
+.fa-cc-add .select-trigger {
+  border-style: dashed;
+  background: none;
+  color: var(--t-text-dim);
+  justify-content: flex-start;
+}
+
+.fa-cc-add .select-caret {
+  display: none;
+}
+
+.fa-cc-add .select-value::before {
+  content: '+';
+  margin-inline-end: var(--t-space-1);
+}
+
+.fa .fa-cc-history {
+  margin-top: var(--t-space-1);
+  max-width: min(760px, 100%);
+}
+
+.fa .fa-cc-history.fa-cc-history.fa-cc-history :is(thead th, td) {
+  padding: 6px 20px 6px 0;
+  vertical-align: middle;
+}
+
+.fa-cc-band {
+  gap: 3px;
+}
+
+.fa .fa-cc-month {
+  grid-template-rows: 64px 18px 16px;
+  justify-items: stretch;
+  padding: 3px 2px 2px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  text-align: center;
+}
+
+.fa .fa-cc-month[aria-pressed='true'] {
+  background: var(--t-bg-elev);
+  box-shadow: 0 0 0 2px var(--t-text);
+}
+
+.fa-cc-cols {
+  border-radius: calc(var(--t-radius-sm) * 2 / 3);
+  overflow: hidden;
+}
+
+.fa-cc-col {
+  flex-shrink: 1;
+}
+
+.fa-cc-month-name {
+  font-size: var(--t-font-xs);
+  line-height: 18px;
+  letter-spacing: -0.2px;
+}
+
+.fa-cc-lock {
+  display: grid;
+  place-items: center;
+}
+
+.fa-cc-legend {
+  gap: 4px 16px;
+  margin-bottom: 4px;
+}
+
+.fa-cc-years {
+  font-size: var(--t-font-sm);
+}
+
+@container (min-width: 520px) {
+  .fa-cc-month-rest {
+    display: inline;
+  }
+}
+
+/* A phone, as picked: cost centre, share and the remove mark on one line; the amount is on the wide screen. */
+@media (max-width: 760px) {
+  .fa .fa-cc-row {
+    grid-template-columns: minmax(0, 1fr) 88px 28px;
+    gap: 8px;
+  }
+
+  .fa .fa-cc-row > :nth-child(3) {
+    display: none;
+  }
+
+  .fa-cc,
+  .fa-cc-editor,
+  .fa-cc-rows {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .fa .fa-cc-history.fa-cc-history.fa-cc-history :is(thead th, td) {
+    padding-right: 8px;
+  }
+}
+
+/* The part never sets the width of the row it stands in. */
+.fa-cc,
+.fa-cc-editor,
+.fa-cc-rows {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Verteilschlüssel as picked: the title and its day are the card's head; rows of 40. */
+.fa-cc-key-table > .fa-cc-key-head {
+  padding: 12px 16px;
+  gap: 8px 12px;
+}
+
+.fa-cc-key-table > .fa-cc-note {
+  margin: 0 16px 12px;
+}
+
+.fa .fa-cc-key-table .data-table > tbody > tr:not(.data-table-detail-row) > :is(td, th) {
+  padding-block: 3px;
+}
+
+.fa-cc-key-table .fa-cc-pct .field {
+  height: 32px;
+}
+
+.fa .fa-cc-key-table .data-table > thead > tr > th {
+  line-height: 16px;
+  padding-bottom: 6px;
+}
+
+/* The assets of one cost centre inside its opened row: a small plain table, as picked. */
+.fa .fa-run-sub {
+  border-collapse: collapse;
+  min-width: 280px;
+}
+
+.fa .fa-run-sub.fa-run-sub.fa-run-sub :is(thead th, td) {
+  height: 32px;
+  padding: 0 20px 0 0;
+  text-align: start;
+  font-weight: 400;
+  white-space: nowrap;
+  background: none;
+  position: static;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.fa .fa-run-sub.fa-run-sub.fa-run-sub thead th {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.fa .fa-run-sub.fa-run-sub.fa-run-sub :is(thead th, td):last-child {
+  padding-right: 0;
+  text-align: end;
+}
+
+.fa .fa-run-sub.fa-run-sub.fa-run-sub :is(thead th, td):first-child {
+  width: 52px;
+}
+
+.fa .fa-run-sub tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* The run's card ends round under its sum row. */
+.fa-run.fa-card > .fa-run-list .data-table > tfoot > tr:last-child > :first-child {
+  border-bottom-left-radius: var(--t-radius-md);
+}
+
+.fa-run.fa-card > .fa-run-list .data-table > tfoot > tr:last-child > :last-child {
+  border-bottom-right-radius: var(--t-radius-md);
+}
+
+/* Second comparison with the pick (26.12.2026): type sizes, line heights, tones and tables of the new part. */
+.fa .fa-place.fa-place--cc.fa-place--cc,
+.fa .fa-run-list[data-divided] .fa-place.fa-place--cc.fa-place--cc {
+  max-width: 44ch;
+}
+
+.fa-cc-row--head,
+.fa .fa-cc-history.fa-cc-history.fa-cc-history thead th,
+.fa .fa-run-sub.fa-run-sub.fa-run-sub thead th,
+.fa-cc-from,
+.fa-cc-legend,
+.fa-run-parts-note.fa-run-parts-note {
+  font-size: var(--t-font-md);
+}
+
+.fa-cc-month-name {
+  font-size: var(--t-font-sm);
+  letter-spacing: 0;
+}
+
+.fa .fa-cc-history {
+  margin-top: 0;
+}
+
+.fa .fa-cc-history.fa-cc-history.fa-cc-history :is(thead th, td) {
+  padding-block: 4px;
+  height: 32px;
+}
+
+.fa-cc-add .select-value,
+.fa-cc-add .select-value--placeholder {
+  color: var(--t-text-dim);
+  opacity: 1;
+}
+
+.fa-cc-add .select-value::before {
+  font-size: var(--t-font-lg);
+  line-height: 1;
+}
+
+/* The tones of the pick: steps of the ink over the raised ground, the lightest with a hairline. */
+.fa-cc-tone--1 {
+  background: color-mix(in srgb, var(--t-text) 62%, var(--t-bg-elev));
+}
+
+.fa-cc-tone--2 {
+  background: color-mix(in srgb, var(--t-text) 40%, var(--t-bg-elev));
+}
+
+.fa-cc-tone--3 {
+  background: color-mix(in srgb, var(--t-text) 24%, var(--t-bg-elev));
+}
+
+.fa-cc-tone--4 {
+  background: color-mix(in srgb, var(--t-text) 12%, var(--t-bg-elev));
+  box-shadow: inset 0 0 0 1px var(--t-border-strong);
+}
+
+/* Verteilschlüssel: a hairline under the card's head, heads centred against the two-line ones, an even grid of fields. */
+.fa-cc-key-table > .fa-cc-key-head {
+  border-bottom: 1px solid var(--t-border);
+}
+
+.fa .fa-cc-key-table .data-table > thead > tr > th {
+  vertical-align: middle;
+  font-size: var(--t-font-md);
+}
+
+.fa .fa-cc-key-table .data-table > thead > tr > th:not([data-col-key^='cc:']),
+.fa .fa-cc-key-table .data-table > thead > tr > th:not([data-col-key^='cc:']) * {
+  white-space: nowrap;
+}
+
+.fa-cc-key-table .fa-cc-pct .field {
+  width: 96px;
+}
+
+.fa .fa-cc-key-table .data-table > :is(thead, tbody, tfoot) > tr > [data-col^='cc:'],
+.fa .fa-cc-key-table .data-table > thead > tr > th[data-col-key^='cc:'] {
+  padding-inline: 5px;
+}
+
+.fa .fa-cc-key-table .data-table > tfoot > tr > :is(td, th) {
+  height: 40px;
+}
+
+/* The run by cost centre: rows of 40, names in the regular weight; the small tables with their lines. */
+.fa .fa-run-list[data-by-center] .data-table > tbody > tr:not(.data-table-detail-row) > :is(td, th) {
+  height: 40px;
+  font-weight: 400;
+}
+
+.fa .fa-run-sub.fa-run-sub.fa-run-sub :is(thead th, td):first-child {
+  width: 96px;
+}
+
+.fa .fa-run-sub--parts.fa-run-sub--parts.fa-run-sub--parts :is(thead th, td):first-child {
+  width: auto;
+}
+
+.fa .fa-run-sub tbody tr.fa-run-sub-sum td {
+  font-weight: 600;
+  border-bottom: 0;
+}
+
+.fa .fa-run-sub--parts tbody tr:nth-last-child(2) td {
+  border-bottom: 1px solid var(--t-border);
+}
+
+.fa .fa-run-sub {
+  margin-bottom: 6px;
+}
+
+/* The Verteilschlüssel on a phone, as picked: one card, the amount over its currency, rows of 57. */
+.fa-cc-key-two--end {
+  align-items: flex-end;
+}
+
+.fa .fa-cc-key-table--phone .data-table > tbody > tr:not(.data-table-detail-row) > :is(td, th) {
+  padding-block: 8px;
+  height: 57px;
+}
+
+.fa-cc-key-table--phone .fa-cc-key-two > .fa-lead {
+  font-weight: 600;
+}
+
+/* The run's column of cost centres takes the room that is left and never widens the table: what has no room is cut. */
+.fa .fa-run-list[data-divided] .data-table > tbody > tr > td[data-col='cc'] {
+  width: 34%;
+  max-width: 0;
+}
+
+.fa .fa-run-list[data-divided] .fa-place.fa-place--cc.fa-place--cc {
+  max-width: 100%;
+}
+
+/* As picked, the name and the cost centres share the room that is left. */
+.fa .fa-run-list[data-divided] .data-table > :is(thead, tbody) > tr > :is(td, th)[data-col='name'],
+.fa .fa-run-list[data-divided] .data-table > thead > tr > th[data-col-key='name'] {
+  width: 40%;
+}
+
+.fa .fa-run-list[data-divided] .data-table > :is(thead, tbody) > tr > td[data-col='cc'],
+.fa .fa-run-list[data-divided] .data-table > thead > tr > th[data-col-key='cc'] {
+  width: 60%;
+}
+
+.fa .fa-run-list[data-divided] .data-table[data-fill] > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th)[data-fill] {
+  width: 35%;
+}
+
+.fa .fa-run-list[data-divided] .data-table[data-fill] > :is(thead, tbody) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td[data-col='cc'], th[data-col-key='cc']) {
+  width: 65%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Second comparison with the pick (26.12.2026). */
+/* The sum line of an asset's parts: semibold, no line under it; the line above it stays. */
+.fa .fa-run-sub.fa-run-sub.fa-run-sub tbody tr.fa-run-sub-sum td {
+  font-weight: 600;
+  border-bottom: 0;
+}
+
+.fa .fa-run-sub.fa-run-sub.fa-run-sub tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.fa-run-parts-note {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The month names of the time band stand whole, also over a narrow bar. */
+.fa .fa-cc-month,
+.fa-cc-month-name {
+  overflow: visible;
+}
+
+.fa-cc-month-name {
+  white-space: nowrap;
+  justify-self: center;
+}
+
+/* The history: rows of 32 with their line, the shares with 6 above and below. */
+.fa .fa-cc-history.fa-cc-history.fa-cc-history :is(thead th, td) {
+  padding-block: 0;
+  height: 32px;
+  line-height: 20px;
+}
+
+.fa .fa-cc-history.fa-cc-history.fa-cc-history td:nth-child(3) {
+  padding-block: 6px;
+}
+
+/* The add line: an icon's room of 16, then 8, then the word. */
+.fa-cc-add .select-trigger {
+  padding-inline: 12px 10px;
+}
+
+.fa-cc-add .select-value.select-value::before {
+  display: inline-block;
+  width: 16px;
+  margin-inline-end: 8px;
+  /* The plus is a drawn sign: 21px, as picked. */
+  font-size: calc(var(--t-font-xl) * 1.05);
+  font-weight: 300;
+  line-height: 16px;
+  text-align: center;
+  vertical-align: -2px;
+}
+
+/* The Verteilschlüssel: heads in the regular weight, rows of 40 under a head of 48, sums on the fields' edge. */
+.fa .fa-cc-key-table .data-table > thead > tr > th,
+.fa .fa-cc-key-table .data-table > thead > tr > th * {
+  font-weight: 400;
+}
+
+.fa .fa-cc-key-table .data-table > thead > tr > th {
+  height: 48px;
+}
+
+.fa .fa-cc-key-table:not(.fa-cc-key-table--phone) .data-table > tbody > tr:not(.data-table-detail-row) > :is(td, th) {
+  height: 40px;
+}
+
+.fa .fa-cc-key-table .data-table > tfoot > tr > td:nth-child(n + 3):nth-last-child(n + 3) {
+  padding-inline: 5px;
+}
+
+.fa .fa-cc-row.fa-cc-row--head {
+  min-height: 0;
+}
+
+/* The Verteilschlüssel on a phone: rows of 57 (8, two lines of 20, 8, the line), 12 at the sides, a narrow chevron. */
+.fa .fa-cc-key-table--phone .data-table > tbody > tr:not(.data-table-detail-row) {
+  padding: 8px 12px;
+  align-items: center;
+}
+
+.fa .fa-cc-key-table--phone .data-table > tbody > tr:not(.data-table-detail-row) > :is(td, th) {
+  height: auto;
+  padding-block: 0;
+}
+
+.fa .fa-cc-key-table--phone .data-table > tbody > tr:not(.data-table-detail-row) > .data-table-expand {
+  width: 20px;
+  flex: 0 0 20px;
+}
+
+.fa .fa-cc-key-table--phone .data-table > tbody > tr:not(.data-table-detail-row) > .data-table-expand > * {
+  width: 20px;
+  min-width: 0;
+  height: 40px;
+  padding: 0;
+}
+
+.fa .fa-cc-key-table--phone .data-table > tbody > tr:not(.data-table-detail-row) > .data-table-expand > * {
+  min-height: 0;
+}
+
+.fa .fa-cc-key-table--phone .data-table > tbody > tr:not(.data-table-detail-row) > :is(td, th) {
+  min-height: 0;
+}
+
+/* The assets of one cost centre start under its name. */
+.fa .fa-run-list[data-by-center] .data-table-detail > .fa-run-sub {
+  margin-inline-start: -15px;
+}
+
+.fa .fa-cc-key-table--phone .data-table > tbody > tr:not(.data-table-detail-row) {
+  flex-wrap: nowrap;
+}
+
+.fa .fa-cc-key-table--phone .data-table > tbody > tr:not(.data-table-detail-row) > :first-child {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+}
+
+.fa .fa-cc-key-table--phone .data-table > tbody > tr:not(.data-table-detail-row) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 20px;
+  gap: 0 8px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.fa .fa-cc-key-table--phone .data-table > tbody > tr:not(.data-table-detail-row) > :is(td, th) {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  flex: none;
+}
+
+.fa .fa-cc-key-table--phone .data-table > tbody {
+  display: block;
+  width: 100%;
+}
+
+/* Third comparison with the pick (26.12.2026). */
+/* The time band: 24 bars of one width; a month name stands centred over its bar, whole. */
+.fa .fa-cc-month {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.fa .fa-cc-month-name {
+  max-width: none;
+  justify-self: center;
+}
+
+/* Verteilschlüssel: «Summe» ends 94 px right of the last field, «Im Monat CHF» 110 px right of that. */
+.fa .fa-cc-key-table:not(.fa-cc-key-table--phone) .data-table > thead > tr > th[data-col-key='sum'] {
+  min-width: 105px;
+}
+
+.fa .fa-cc-key-table:not(.fa-cc-key-table--phone) .data-table > thead > tr > th[data-col-key='amount'] {
+  min-width: 110px;
+  max-width: 110px;
+}
+
+/* Its head has room for its words, so it ends with the amounts under it. */
+.fa .fa-cc-key-table:not(.fa-cc-key-table--phone) .data-table > thead > tr > th[data-col-key='amount'],
+.fa .fa-cc-key-table:not(.fa-cc-key-table--phone) .data-table > tbody > tr > [data-col='amount'] {
+  padding-inline-start: 4px;
+}
+
+/* A month the shares change in is one bar cut by a line: only its outer corners are round. */
+.fa .fa-cc-col {
+  border-radius: 0;
+}
+
+/* The assets of one cost centre: the number column as picked, and a line under every row, the last one too. */
+.fa .fa-run-sub.fa-run-sub.fa-run-sub:not(.fa-run-sub--parts) :is(thead th, td):first-child {
+  width: 123px;
+}
+
+.fa .fa-run-sub.fa-run-sub.fa-run-sub:not(.fa-run-sub--parts) tbody tr:last-child td {
+  border-bottom: 1px solid var(--t-border);
+}
+
+/* The line that says how a month was divided: 8 px under the parts, on a line of 20. */
+.fa .fa-run-parts-block > .fa-run-sub {
+  margin-bottom: 0;
+}
+
+.fa .fa-run-parts-note {
+  line-height: 20px;
+}
+
+/* Geplante Anschaffungen (the owner's pick of 26.12.2026): the list, the year in columns, the year plan. */
+.fa-pl-card {
+  container: fa-pl / inline-size;
+}
+
+.fa-pl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) 12px;
+  padding: 12px var(--t-space-2);
+}
+
+.fa-pl-bar strong {
+  font-weight: 600;
+}
+
+.fa-pl-space {
+  flex: 1;
+}
+
+.fa-pl-dim,
+.fa-pl-empty,
+.fa-pl-of,
+.fa-pl-missing,
+.fa-pl-unit {
+  margin: 0;
+  color: var(--t-text-dim);
+}
+
+.fa-pl-empty {
+  padding: 10px var(--t-space-2);
+  border-top: 1px solid var(--t-border);
+}
+
+.fa-pl-year {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* The vocabulary's «Vorherige» and «Nächste» point up and down; a year goes left and right. */
+.fa-pl-year .icon-button svg {
+  transform: rotate(-90deg);
+}
+
+.fa-pl-year strong {
+  min-width: 44px;
+  text-align: center;
+}
+
+/* A name with the mark of what was not stored: the name is cut before the mark is. */
+.fa-pl-named {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.fa-pl-named > .fa-lead {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fa-pl-named > :not(.fa-lead) {
+  flex: none;
+}
+
+/* Where a name takes more lines, the mark follows its last word. */
+.fa-pl-named > :not(.fa-lead) {
+  vertical-align: -3px;
+}
+
+.fa .fa-pl-list[data-narrow] td .fa-pl-named,
+.fa .fa-pl-list[data-narrow] th .fa-pl-named {
+  display: inline;
+}
+
+.fa-pl-late {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.fa-pl-late > svg {
+  color: var(--t-warn);
+}
+
+/* A long name stands whole beside its category: the columns are as close as on the picked page. */
+.fa .fa-pl-list:not(.fa-pl-phone) .data-table > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row) > :is(td, th) {
+  padding-inline: 5px;
+}
+
+.fa .fa-pl-list:not(.fa-pl-phone) .data-table > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row) > :is(td, th):first-child {
+  padding-left: var(--t-space-2);
+}
+
+.fa .fa-pl-list .data-table > thead > tr > th {
+  border-top: 1px solid var(--t-border);
+}
+
+/* Beside a chat a name takes a second line before it is cut. */
+.fa .fa-pl-list[data-narrow] .data-table .fa-lead {
+  white-space: normal;
+}
+
+.fa .fa-pl-list[data-narrow] .data-table > :is(thead, tbody, tfoot) > tr:not(.data-table-detail-row) > .data-table-expand {
+  width: 32px;
+  min-width: 0;
+  max-width: 32px;
+  padding-inline: 0 12px;
+}
+
+.fa .fa-pl-list[data-narrow] .data-table .data-table-expand > * {
+  width: 20px;
+  min-width: 0;
+  padding: 0;
+}
+
+.fa .fa-pl-list:not(.fa-pl-phone) .data-table .fa-pl-late {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+  font-size: var(--t-font-sm);
+}
+
+/* One plan, opened. */
+.fa .fa-pl-list .data-table-frame.data-table-frame > .data-table > tbody > .data-table-detail-row > td {
+  padding-inline: var(--t-space-2);
+}
+
+.fa .fa-pl-list .data-table-frame.data-table-frame > .data-table > tbody > .data-table-detail-row > td > .data-table-detail {
+  left: var(--t-space-2);
+  width: calc(var(--data-table-frame-w) - 2 * var(--t-space-2));
+}
+
+.fa-pl-new {
+  padding: 4px var(--t-space-2) var(--t-space-2);
+  border-top: 1px solid var(--t-border);
+  background: var(--t-bg-soft);
+}
+
+.fa-pl-body {
+  container: fa-pl-body / inline-size;
+  display: grid;
+  gap: var(--t-space-1);
+  padding-top: var(--t-space-1);
+  white-space: normal;
+}
+
+.fa-pl-body .fa-cc-readonly {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--t-font-sm);
+}
+
+.fa-pl-two {
+  display: grid;
+  grid-template-columns: minmax(0, 2.4fr) minmax(250px, 1fr);
+  gap: var(--t-space-2) 40px;
+  padding-top: 4px;
+}
+
+.fa-pl-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px var(--t-space-2);
+  align-content: start;
+}
+
+.fa-pl-field {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  min-width: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.fa-pl-field--wide {
+  grid-column: span 2;
+}
+
+.fa-pl-field :is(.field, .date-field, .combobox, .picker-trigger, .select-trigger) {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  font-size: var(--t-font-body);
+}
+
+.fa-pl-field input.field:not(.date-field__input) {
+  padding-inline: 12px;
+}
+
+.fa-pl-field .date-field input.field.date-field__input {
+  width: 100%;
+}
+
+.fa-pl-field input.field::placeholder {
+  color: var(--t-text-dim);
+}
+
+.fa-pl-field .picker-trigger {
+  height: var(--t-control-h);
+  border-color: var(--t-border-strong);
+}
+
+.fa-pl-field input.t-num:not(.date-field__input) {
+  text-align: right;
+}
+
+/* The rate stands whole; what kind of input tax it is, the list and the field's full name say. */
+.fa-pl-field .picker-trigger__family {
+  display: none;
+}
+
+/* Locked, a field is read: its value stays dark, and nothing opens. */
+.fa-pl-field :is(input.field, .picker-trigger, .select-trigger, .combobox):disabled,
+.fa-pl-field :is(.picker-trigger, .select-trigger):disabled span {
+  background: transparent;
+  color: var(--t-text);
+  opacity: 1;
+  -webkit-text-fill-color: currentColor;
+}
+
+.fa-pl-field input.field:disabled::placeholder {
+  -webkit-text-fill-color: var(--t-text-dim);
+}
+
+.fa-pl-field :is(.picker-trigger, .select-trigger, .combobox):disabled svg {
+  display: none;
+}
+
+.fa-pl-add {
+  gap: 8px;
+}
+
+.fa-pl-add[aria-disabled='true'] {
+  border-style: dashed;
+  background: none;
+  color: var(--t-text-dim);
+  cursor: not-allowed;
+}
+
+.fa-pl-facts {
+  display: grid;
+  gap: var(--t-space-1);
+  margin: 0;
+}
+
+.fa-pl-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  white-space: nowrap;
+}
+
+.fa-pl-facts dt {
+  color: var(--t-text-dim);
+}
+
+.fa-pl-facts dd {
+  margin: 0;
+}
+
+.fa-pl-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) 12px;
+  margin-top: 12px;
+}
+
+.fa-pl-down {
+  display: inline-flex;
+}
+
+.fa-pl-pick {
+  display: grid;
+  gap: 2px;
+  width: min(380px, calc(100vw - 16px));
+  padding: 6px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay);
+}
+
+/* The entries of the menu this card stands in for. */
+.fa-pl-pick .btn--menu {
+  height: auto;
+  min-height: 44px;
+  padding: 0 var(--t-space-1);
+  text-align: start;
+  white-space: normal;
+}
+
+/* Beside the chat the figures stand in a line below the fields. */
+@container fa-pl-body (max-width: 960px) {
+  .fa-pl-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .fa-pl-facts {
+    grid-auto-flow: column;
+    justify-content: start;
+    gap: 28px;
+  }
+
+  .fa-pl-facts > div {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .fa-pl-facts dt {
+    font-size: var(--t-font-sm);
+  }
+}
+
+@container fa-pl-body (max-width: 600px) {
+  .fa-pl-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .fa-pl-facts {
+    grid-auto-flow: row;
+    justify-content: stretch;
+    gap: var(--t-space-1);
+  }
+
+  .fa-pl-facts > div {
+    flex-direction: row;
+    gap: 20px;
+  }
+
+  .fa-pl-facts dt {
+    font-size: inherit;
+  }
+}
+
+/* «Beendet» stands in the list's card, below its foot, or in a card of its own. */
+.fa-pl-ended {
+  padding: 4px var(--t-space-2) var(--t-space-2);
+  border-top: 1px solid var(--t-border);
+  background: var(--t-bg-soft);
+}
+
+.fa-pl-sub {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.fa-pl-sub :is(th, td) {
+  height: 32px;
+  padding: 0 var(--t-space-1) 0 0;
+  border-bottom: 1px solid var(--t-border);
+  font-weight: 400;
+  text-align: left;
+}
+
+.fa-pl-sub thead th {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.fa-pl-sub :is(th, td).t-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.fa-pl-sub :is(th, td):last-child {
+  padding-right: 0;
+}
+
+.fa-pl-ended-choice {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.fa-pl-ended-choice:hover {
+  background: var(--t-bg-soft);
+}
+
+.fa-pl-check {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.fa-pl-state {
+  margin-left: auto;
+  padding-left: var(--t-space-2);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+/* «Ausblick»: twelve columns, what is planned on top of what is in the books. */
+.fa-pl-tone {
+  display: block;
+}
+
+.fa-pl-tone--own {
+  background: color-mix(in srgb, var(--t-text) 62%, var(--t-bg-elev));
+}
+
+.fa-pl-tone--plan {
+  background: color-mix(in srgb, var(--t-text) 24%, var(--t-bg-elev));
+  box-shadow: inset 0 0 0 1px var(--t-border-strong);
+}
+
+.fa-pl-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 28px;
+  margin: 0;
+}
+
+.fa-pl-keys dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.fa-pl-keys .fa-pl-tone {
+  width: 12px;
+  height: 12px;
+  border-radius: calc(var(--t-radius-sm) / 2);
+}
+
+.fa-pl-keys dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 600;
+}
+
+.fa-pl-unit {
+  padding: 0 20px;
+  font-size: var(--t-font-sm);
+  line-height: 18px;
+}
+
+.fa-pl-chart {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--t-space-1);
+  padding: 4px var(--t-space-2) 14px;
+}
+
+.fa-pl-col {
+  display: grid;
+  grid-template-rows: 20px 148px 22px;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  padding: 4px 4px 2px;
+  border: 0;
+  border-radius: calc(var(--t-radius-sm) * 4 / 3);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.fa-pl-col:hover {
+  background: var(--t-bg-soft);
+}
+
+.fa-pl-col[aria-expanded='true'] {
+  background: var(--t-bg-soft);
+}
+
+.fa-pl-col-sum {
+  font-size: var(--t-font-sm);
+  line-height: 18px;
+  white-space: nowrap;
+  justify-self: center;
+}
+
+.fa-pl-col-bar {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 1px;
+  border-bottom: 1px solid var(--t-border-strong);
+}
+
+.fa-pl-col-bar .fa-pl-tone {
+  width: 100%;
+  max-width: 56px;
+  margin: 0 auto;
+  border-radius: calc(var(--t-radius-sm) / 3);
+}
+
+.fa-pl-col-name {
+  padding-top: 4px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: 18px;
+}
+
+.fa-pl-month {
+  padding: 4px var(--t-space-2) var(--t-space-2);
+  border-top: 1px solid var(--t-border);
+  background: var(--t-bg-soft);
+}
+
+.fa-pl-month > .fa-pl-bar {
+  padding: 10px 0;
+}
+
+.fa-pl-month > .fa-pl-empty {
+  padding: 2px 0;
+  border: 0;
+}
+
+/* The month's lines lie on the opened ground, head and foot too. */
+.fa .fa-pl-month .data-table.data-table > :is(thead, tbody, tfoot) > tr > :is(td, th) {
+  background: transparent;
+}
+
+.fa .fa-pl-month .data-table.data-table > :is(thead, tbody, tfoot) > tr > :is(td, th):first-child {
+  padding-left: 0;
+}
+
+.fa .fa-pl-month.fa-pl-month .data-table.data-table > :is(thead, tbody, tfoot) > tr > :is(.t-num, [data-col-key='amount'], [data-col='amount']) {
+  padding-right: 0;
+}
+
+.fa .fa-pl-month .data-table.data-table > tbody > tr > th {
+  font-weight: 400;
+}
+
+.fa .fa-pl-month.fa-pl-month .data-table > thead .hf-sort {
+  margin-right: 0;
+}
+
+.fa .fa-pl-month.fa-pl-month .data-table-head-tools {
+  display: none;
+}
+
+.fa-pl-of {
+  padding-top: var(--t-space-1);
+}
+
+/* «Jahresplan»: a row per purchase over twelve months. */
+.fa-pl-plan {
+  overflow-x: auto;
+}
+
+.fa-pl-row {
+  display: grid;
+  grid-template-columns: minmax(196px, 4.95fr) repeat(12, minmax(58px, 1fr));
+  align-items: stretch;
+  min-height: 40px;
+  padding: 0 var(--t-space-2);
+  border-top: 1px solid var(--t-border);
+}
+
+.fa-pl-row > span {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 2px;
+}
+
+.fa-pl-row > :first-child {
+  padding-left: 0;
+}
+
+.fa-pl-row > span:not(:first-child) {
+  justify-content: center;
+}
+
+.fa-pl-row--head {
+  min-height: 32px;
+  border-top: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.fa-pl-heads {
+  gap: 10px;
+}
+
+.fa-pl-heads [data-col='category'] .hf-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.fa-pl-row--plan {
+  min-height: 52px;
+  cursor: pointer;
+}
+
+.fa-pl-row--plan:hover {
+  background: var(--t-bg-soft);
+}
+
+.fa-pl-row--plan[data-open] {
+  background: var(--t-bg-soft);
+}
+
+.fa-pl-name {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding: 0 2px 0 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fa-pl-name > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fa-pl-second {
+  height: 20px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: 20px;
+}
+
+.fa-pl-row > .fa-pl-cell {
+  position: relative;
+  padding: 0;
+}
+
+.fa-pl-cell[data-over] {
+  border-radius: calc(var(--t-radius-sm) * 4 / 3);
+  background: var(--t-bg-soft);
+  box-shadow: inset 0 0 0 2px var(--t-text);
+}
+
+.fa-pl-run {
+  position: absolute;
+  inset: calc(50% - 2px) 0 auto;
+  height: 4px;
+  background: var(--t-border-strong);
+}
+
+.fa-pl-run--start {
+  left: 50%;
+}
+
+.fa-pl-block {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 48px;
+  height: 32px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: calc(var(--t-radius-sm) * 4 / 3);
+  background: var(--t-text);
+  color: var(--t-bg);
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: grab;
+  touch-action: none;
+}
+
+.fa-pl-block:disabled {
+  cursor: default;
+}
+
+.fa-pl-pay {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: calc(var(--t-radius-sm) * 4 / 3);
+  background: var(--t-bg-elev);
+  box-shadow: inset 0 0 0 1px var(--t-border-strong);
+}
+
+.fa-pl-row--foot {
+  min-height: 36px;
+  font-size: var(--t-font-sm);
+}
+
+.fa-pl-row--foot > .t-num {
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+}
+
+.fa-pl-row--strong {
+  font-weight: 600;
+}
+
+.fa-pl-row--foot > :first-child {
+  gap: 0.3em;
+}
+
+.fa-pl-short {
+  display: none;
+}
+
+@container fa-pl (max-width: 1100px) {
+  .fa-pl-row {
+    grid-template-columns: 174px repeat(12, minmax(55px, 1fr));
+    padding-inline: 12px;
+  }
+
+  .fa-pl-row > span {
+    padding: 0;
+  }
+
+  .fa-pl-row > .fa-pl-heads {
+    gap: 6px;
+  }
+
+  .fa-pl-heads > * {
+    flex: none;
+  }
+
+  .fa-pl-row--foot > .t-num {
+    font-size: var(--t-font-xs);
+  }
+
+  .fa-pl-row--plan {
+    padding-block: 6px;
+  }
+
+  .fa-pl-name .fa-pl-named {
+    display: inline;
+  }
+
+  .fa-pl-name .fa-lead {
+    white-space: normal;
+    line-height: 18px;
+  }
+
+  .fa-pl-second[data-category],
+  .fa-pl-long {
+    display: none;
+  }
+
+  .fa-pl-short {
+    display: inline;
+  }
+}
+
+.fa-pl-prow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 20px;
+  align-items: center;
+  gap: 0 10px;
+  width: 100%;
+  min-height: 56px;
+  padding: var(--t-space-1) 12px;
+  border: 0;
+  border-top: 1px solid var(--t-border);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.fa-pl-prow[aria-expanded='true'] {
+  background: var(--t-bg-soft);
+}
+
+.fa-pl-prow > svg {
+  color: var(--t-text-dim);
+}
+
+.fa-pl-months {
+  width: calc(100% - 24px);
+  margin: 0 12px;
+  border-collapse: collapse;
+}
+
+.fa-pl-months :is(th, td) {
+  height: 32px;
+  padding: 0 8px 0 0;
+  border-bottom: 1px solid var(--t-border);
+  font-weight: 400;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.fa-pl-months :is(th, td):last-child {
+  padding-right: 0;
+}
+
+.fa-pl-months tr > th:first-child {
+  text-align: left;
+}
+
+.fa-pl-months thead th {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.fa-pl-months tfoot :is(th, td) {
+  border-bottom: 0;
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .fa-pl-bar {
+    padding: 12px;
+  }
+
+  .fa-pl-bar .fa-pl-add {
+    width: 100%;
+    height: 44px;
+    justify-content: center;
+  }
+
+  .fa-pl-bar > .tooltip-wrap:has(.fa-pl-add) {
+    width: 100%;
+  }
+
+  .fa-pl-ended-choice {
+    min-height: 44px;
+  }
+
+  .fa-pl-ended {
+    padding-inline: 12px;
+  }
+
+  .fa-pl-sub :is(th, td) {
+    padding-right: 6px;
+  }
+
+  /* The name takes what the other columns leave; a word that is too long for it gets a hyphen, no other does. */
+  .fa-pl-sub {
+    table-layout: fixed;
+    font-size: var(--t-font-md);
+  }
+
+  .fa-pl-sub thead th:nth-child(2) {
+    width: 70px;
+  }
+
+  .fa-pl-sub thead th.t-num {
+    width: 76px;
+  }
+
+  .fa-pl-sub thead td {
+    width: 58px;
+  }
+
+  .fa-pl-sub :is(th, td):first-child {
+    hyphens: auto;
+    hyphenate-limit-chars: 14 5 5;
+    overflow-wrap: break-word;
+  }
+
+  /* Two lines in the button, so that the name beside it breaks at whole words and nothing leaves the card. */
+  .fa-pl-sub .btn {
+    width: min-content;
+    padding-inline: 6px;
+    font-size: var(--t-font-sm);
+    line-height: 16px;
+    white-space: normal;
+  }
+
+  .fa-pl-new,
+  .fa-pl-month {
+    padding: 4px 12px 12px;
+  }
+
+  .fa-pl-keys {
+    width: 100%;
+    justify-content: space-between;
+    gap: 4px 8px;
+  }
+
+  .fa-pl-chart {
+    gap: 2px;
+    padding: 4px 8px 12px;
+  }
+
+  .fa-pl-col {
+    grid-template-rows: 0 148px 22px;
+    padding: 4px 1px 2px;
+  }
+
+  .fa-pl-col-sum {
+    display: none;
+  }
+
+  .fa-pl-col-bar {
+    grid-row: 2;
+  }
+
+  .fa-pl-col-name {
+    grid-row: 3;
+  }
+
+  .fa-pl-bar {
+    column-gap: 6px;
+  }
+
+  .fa-pl-year {
+    gap: 0;
+  }
+
+  .fa-pl-year .icon-button.btn--icon.btn--sm {
+    width: 28px;
+    min-width: 28px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+  }
+
+  /* A row of two lines, 12 at the sides; the foot says its words left and its sum right. */
+  .fa .fa-pl-phone.fa-pl-phone.fa-pl-phone .data-table > :is(tbody, tfoot) {
+    display: block;
+    width: 100%;
+  }
+
+  .fa .fa-pl-phone.fa-pl-phone.fa-pl-phone .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 20px;
+    align-items: center;
+    gap: 0 10px;
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 56px;
+    padding: 8px 12px;
+  }
+
+  .fa .fa-pl-phone.fa-pl-phone.fa-pl-phone .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row)::after {
+    content: none;
+  }
+
+  .fa .fa-pl-month .fa-pl-phone.fa-pl-phone.fa-pl-phone .data-table > :is(tbody, tfoot) > tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-inline: 0;
+  }
+
+  .fa .fa-pl-phone.fa-pl-phone.fa-pl-phone .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row) > :is(td, th) {
+    order: 0;
+    flex: none;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    font-size: var(--t-font-table);
+  }
+
+  .fa .fa-pl-list.fa-pl-phone .data-table > tbody {
+    border-top: 1px solid var(--t-border);
+  }
+
+  .fa .fa-pl-phone.fa-pl-phone.fa-pl-phone.fa-pl-phone .data-table > tfoot > tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .fa .fa-pl-phone.fa-pl-phone.fa-pl-phone .data-table > tfoot > tr > :is(td, th) {
+    color: var(--t-text);
+  }
+
+  .fa .fa-pl-phone.fa-pl-phone.fa-pl-phone .data-table > tfoot > tr > :is(td, th):empty {
+    display: none;
+  }
+
+  .fa .fa-pl-phone.fa-pl-phone.fa-pl-phone .data-table > tbody > tr:not(.data-table-detail-row) > .data-table-expand > * {
+    width: 20px;
+    min-width: 0;
+    height: 40px;
+    min-height: 0;
+    padding: 0;
+  }
+
+  .fa .fa-pl-list.fa-pl-phone .data-table-frame.data-table-frame > .data-table > tbody > .data-table-detail-row > td {
+    padding: 4px 12px 12px;
+  }
+
+  .fa .fa-pl-list.fa-pl-phone .data-table-frame.data-table-frame > .data-table > tbody > .data-table-detail-row > td > .data-table-detail {
+    width: auto;
+  }
+
+  .fa-pl-field :is(.field, .date-field, .combobox, .picker-trigger, .select-trigger) {
+    min-height: 44px;
+    font-size: var(--t-font-lg);
+  }
+
+  .fa-pl-field .picker-trigger {
+    font-size: var(--t-font-body);
+  }
 }

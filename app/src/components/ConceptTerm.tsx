@@ -14,6 +14,7 @@
  */
 import { useState } from 'react';
 
+import { useExplain, useMarkMoves, type Explanation } from '../app/agent/store';
 import { useI18n } from '../i18n';
 import {
   agentHandoffProvider,
@@ -57,7 +58,35 @@ export function conceptContent(
   return content;
 }
 
+/** What a marked term hands to the panel: its corpus entry by key, in the panel's shape. Null for a key the corpus does not hold. */
+export function termHanded(k: string, locale: 'de-CH' | 'en', t: (key: string, params?: Record<string, string | number>) => string): Explanation | null {
+  const own = conceptByKey(k);
+  if (own === undefined) return null;
+  const c = conceptContent(own, locale, t, () => undefined);
+  return { kind: 'term', question: t('agentPanel.q.term', { term: own.term[locale] }), body: c.body, ...(c.articles === undefined ? {} : { articles: c.articles }), ...(c.seeAlso === undefined ? {} : { seeAlso: c.seeAlso }), ...(c.learnMore === undefined ? {} : { learnMore: c.learnMore }) };
+}
+
+/**
+ * «ALL IN THE AGENT», second cut (lane file `agent-every-page.md`): where the panel can be reached, the term stands as plain
+ * words and its corpus entry is a question in the panel. What is handed over is the entry by key, never the `text` shown.
+ */
 export function ConceptTerm({ k, text }: { k: string; text?: string }) {
+  const { locale, t } = useI18n();
+  const known = conceptByKey(k);
+  const { moved, anchor } = useMarkMoves(known !== undefined);
+  useExplain(moved ? termHanded(k, locale, t) : null);
+  if (moved && known !== undefined) {
+    return (
+      <>
+        {text ?? known.term[locale]}
+        <span ref={anchor} hidden />
+      </>
+    );
+  }
+  return <ConceptTermOnPage k={k} {...(text === undefined ? {} : { text })} />;
+}
+
+function ConceptTermOnPage({ k, text }: { k: string; text?: string }) {
   const { locale, t } = useI18n();
   const [open, setOpen] = useState(false);
   // The concept currently SHOWN: seeAlso replaces it in place. Reset to the term's own concept on

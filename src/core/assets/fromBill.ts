@@ -19,7 +19,7 @@ import type { Result } from '../result.js';
 import { createAsset } from './master.js';
 import { resolveContactRef } from '../sales/contact.js';
 import { assetAcquire } from './acquisition.js';
-import { billAssetDebit, billCandidates, isVendorBill } from './billSeam.js';
+import { billAssetDebit, billCandidates, billInputTaxShare, isVendorBill } from './billSeam.js';
 import { getSetting } from '../settings/settings.js';
 
 export interface CapitaliseFromBillInput {
@@ -58,8 +58,13 @@ export function assetCapitaliseFromBill(ctx: WorkspaceContext, input: Capitalise
   if (open <= 0) return err('bill_already_capitalised', { billId, entryId: debit.entryId });
   if (amount > open) return err('amount_exceeds_bill_line', { billId, openRappen: open, amountRappen: amount });
 
+  // an-acq-vat: the bill claimed the Vorsteuer; the asset records the share of its own line for the Zeitwert.
+  const inputTax = billInputTaxShare(debit, amount);
+
   const { billId: _b, categoryId: _c, amountRappen: _a, idempotencyKey: _k, ...fields } = input;
   void _b; void _c; void _a; void _k;
+  // What the bill claims on the account decides, also where this asset's share is zero; a stated tax counts only without it.
+  if (debit.parts.some((p) => p.tax > 0)) delete fields.inputTaxRappen;
   try {
   return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'asset_capitalise_from_bill', () => {
   // K1: the inner keys are minted, so no caller can pre-claim them; this verb's own key replays the whole.
@@ -74,8 +79,7 @@ export function assetCapitaliseFromBill(ctx: WorkspaceContext, input: Capitalise
     supplierContactId: resolveContactRef(ctx, debit.contactId)?.id ?? debit.contactId,
     purchaseDocumentType: 'vendor_bill',
     purchaseDocumentId: billId,
-    // an-acq-vat: the bill claimed the Vorsteuer; the asset records its share for the Zeitwert.
-    ...(debit.taxRappen > 0 ? { inputTaxRappen: Math.round((debit.taxRappen * amount) / debit.debitRappen) } : {}),
+    ...(inputTax > 0 ? { inputTaxRappen: inputTax } : {}),
     idempotencyKey: JSON.stringify(['asset_capitalise_from_bill', inner, 'create']),
   });
   if (!created.ok) throw new FromBillAbort(created);
@@ -138,6 +142,7 @@ export function assetDraftsFromBills(ctx: WorkspaceContext, input: { idempotency
         supplierContactId: resolveContactRef(ctx, c.contactId)?.id ?? c.contactId,
         purchaseDocumentType: 'vendor_bill',
         purchaseDocumentId: c.billId,
+        // No input tax yet: `asset_acquire` records it for the cost the draft really takes (writeEvent).
       });
       if (made.ok) drafts.push(made.asset);
       else skipped.push({ billId: c.billId, accountId: c.accountId, reason: made.error ?? 'refused' });

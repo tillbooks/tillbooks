@@ -146,6 +146,6 @@ test('R2 §H-TENANT: a foreign disposal row naming this invoice id never warns h
   assert.equal(a.warnings?.[0]?.code, 'invoice_cleared_by_disposal');
   const i1 = issueCreditNote(w.ctx, { creditNoteId: a.document.id, idempotencyKey: 't2-cni' });
   const i2 = issueCreditNote(w.ctx, { creditNoteId: a.document.id, idempotencyKey: 't2-cni' });
-  assert.equal(i1.warnings?.[0]?.code, 'invoice_cleared_by_disposal');
+  assert.equal(i1.warnings.filter((w) => w.code === 'invoice_cleared_by_disposal').length, 1); // beside what the paper itself lacks (A11, unit 1b)
   assert.deepEqual(i2.warnings, i1.warnings);
 });

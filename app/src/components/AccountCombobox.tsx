@@ -43,6 +43,7 @@
  */
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -56,6 +57,7 @@ import { createPortal } from 'react-dom';
 
 import { CheckGlyph } from './states/glyphs';
 import { ChevronDownGlyph, CloseGlyph } from './icons';
+import { KeptGone } from './keptGone';
 import { useKeepInView } from '../lib/useKeepInView';
 import { UNPLACED, useAnchoredPlacement } from '../lib/useAnchoredPlacement';
 import { Overlay } from './Overlay';
@@ -76,6 +78,10 @@ export interface ComboboxOption {
   group?: string;
   /** Marks the option that is the current value; rendered with a check glyph. */
   current?: boolean;
+  /** What was typed names this option in full: Tab and blur take it even where others are listed. */
+  whole?: boolean;
+  /** This option makes what was typed (a new segment); drawn as the create row is. */
+  creates?: boolean;
   /** Listed but not pickable; `meta` says why (prevention at the control). */
   disabled?: boolean;
 }
@@ -91,6 +97,8 @@ export interface ComboboxGroup {
    * (D167 polish 9: the bank picker's first TILL suggestion, not the actions above it).
    */
   defaultActive?: boolean;
+  /** Rows offered where what was typed names nothing: none is active until the person moves to one, and Enter keeps the words. */
+  passive?: boolean;
 }
 
 export interface ComboboxProps {
@@ -102,6 +110,13 @@ export interface ComboboxProps {
   onChange: (id: string) => void;
   placeholder?: string;
   disabled?: boolean;
+  /**
+   * The list for what was typed, where it is worked out and not looked up (any number of days): shown as answered, never
+   * filtered or ranked. '' until something is typed. `options` then only names the current value.
+   */
+  optionsFor?: (query: string) => readonly ComboboxOption[];
+  /** With `optionsFor`: something was typed that names no option. The caller keeps it, so its form can refuse it at the field. */
+  onUnknown?: (text: string) => void;
   /** Rendered when the query matches nothing (already localised). */
   noMatchLabel?: string;
   /** Inline create: offered as the one row when nothing matches. Receives the typed query. */
@@ -116,6 +131,12 @@ export interface ComboboxProps {
   'aria-describedby'?: string;
   /** Sections the list; options name theirs in `group`. Ungrouped options render first. */
   groups?: readonly ComboboxGroup[];
+  /** A chevron at the field's end: the field is a dropdown that also takes typing. */
+  caret?: boolean;
+  /** The list stands below the field, never above it. */
+  below?: boolean;
+  /** The current value's row is bold and carries no band. */
+  boldCurrent?: boolean;
   /**
    * The popover form: the list renders in flow and is always open, the field starts empty (it is a
    * SEARCH field, not the value's display), and blur settles nothing. Escape and Tab call `onDismiss`.
@@ -126,6 +147,8 @@ export interface ComboboxProps {
 }
 
 const LIST_CEILING = 40;
+/** The room a list that only stands below asks for under its field. */
+const ROOM_BELOW = 280;
 const CREATE_ID = '__create__';
 
 function display(option: ComboboxOption | undefined): string {
@@ -174,16 +197,17 @@ export function rankSections(
   options: readonly ComboboxOption[],
   groups: readonly ComboboxGroup[] | undefined,
   query: string,
+  rank: (options: readonly ComboboxOption[], query: string) => ComboboxOption[] = rankOptions,
 ): Section[] {
-  if (groups === undefined || groups.length === 0) return [{ key: '', label: null, options: rankOptions(options, query) }];
+  if (groups === undefined || groups.length === 0) return [{ key: '', label: null, options: rank(options, query) }];
   const searching = query.trim() !== '';
   const known = new Set(groups.map((g) => g.key));
   const sections: Section[] = [];
   const loose = options.filter((o) => o.group === undefined || !known.has(o.group));
-  if (loose.length > 0) sections.push({ key: '', label: null, options: rankOptions(loose, query) });
+  if (loose.length > 0) sections.push({ key: '', label: null, options: rank(loose, query) });
   for (const g of groups) {
     if (searching && g.hideWhileSearching === true) continue;
-    const ranked = rankOptions(
+    const ranked = rank(
       options.filter((o) => o.group === g.key),
       query,
     );
@@ -200,6 +224,8 @@ export function Combobox({
   onChange,
   placeholder,
   disabled = false,
+  optionsFor,
+  onUnknown,
   noMatchLabel,
   onCreate,
   createLabel,
@@ -208,6 +234,9 @@ export function Combobox({
   'aria-invalid': ariaInvalid,
   'aria-describedby': ariaDescribedBy,
   groups,
+  caret,
+  below,
+  boldCurrent,
   inline = false,
   onDismiss,
 }: ComboboxProps) {
@@ -216,6 +245,8 @@ export function Combobox({
   const listId = `${inputId}-listbox`;
   const byId = useMemo(() => new Map(options.map((o) => [o.id, o])), [options]);
   const selected = byId.get(value);
+  const keptGone = useContext(KeptGone);
+  const gone = selected === undefined && value !== '' ? keptGone : null;
 
   const [openState, setOpen] = useState(false);
   const open = inline || openState;
@@ -227,8 +258,23 @@ export function Combobox({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   // The in-field list hangs from the field; the inline one sits in flow inside a popover that is kept in view itself.
-  const place = useAnchoredPlacement(open && !inline, { anchorRef: rootRef, floatingRef: listRef, estimate: 288, align: 'start', follow: true, matchWidth: true, onDismiss: () => undefined });
+  const place = useAnchoredPlacement(open && !inline, { anchorRef: rootRef, floatingRef: listRef, estimate: 288, align: 'start', follow: true, matchWidth: true, below, onDismiss: () => undefined });
   useKeepInView(listRef, open && !inline && place !== null, rootRef);
+  // A list that only stands below needs its room there: the field moves up in what scrolls it before the list is placed.
+  useLayoutEffect(() => {
+    if (!open || inline || below !== true) return;
+    const at = rootRef.current;
+    if (at === null || window.innerHeight - at.getBoundingClientRect().bottom >= ROOM_BELOW) return;
+    // The last field of a form has nothing under it to scroll up by: what scrolls it gets that room while the list is open.
+    let box: HTMLElement | null = at.parentElement;
+    while (box !== null && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+    const was = box?.style.paddingBottom ?? '';
+    if (box !== null) box.style.paddingBottom = `${ROOM_BELOW}px`;
+    at.scrollIntoView?.({ block: 'center' });
+    return () => {
+      if (box !== null) box.style.paddingBottom = was;
+    };
+  }, [open, inline, below]);
 
   // A value set from outside (a default from the ledger, a reset) re-renders the display text,
   // but never while the person is typing.
@@ -236,7 +282,14 @@ export function Combobox({
     if (!open) setText(display(selected));
   }, [selected, open]);
 
-  const sections = useMemo(() => (open ? rankSections(options, groups, text) : []), [open, options, groups, text]);
+  // The text of the value the field was opened with is no query yet.
+  const typed = optionsFor !== undefined && (text === display(selected) || text.trim() === '') ? '' : text;
+  // The value's text was deleted: Enter then takes the value away, as Tab does, unless the arrows chose a row.
+  const emptied = !inline && value !== '' && text.trim() === '';
+  const sections = useMemo(
+    () => (!open ? [] : optionsFor !== undefined ? rankSections(optionsFor(typed), groups, '', (all) => [...all]) : rankSections(options, groups, text)),
+    [open, options, optionsFor, groups, text, typed],
+  );
   const matches = useMemo(() => sections.flatMap((s) => s.options), [sections]);
   const offersCreate = onCreate !== undefined && text.trim() !== '' && matches.length === 0;
   const rowCount = matches.length + (offersCreate ? 1 : 0);
@@ -244,15 +297,23 @@ export function Combobox({
   // The option the list rests on with no query: a `defaultActive` group's first pickable option, else the
   // first row. Typing ranks the matches and starts from the top again.
   const restIndex = useMemo(() => {
+    if (emptied && selected !== undefined) return -1;
+    // A worked-out list rests on the value it was opened with, and on nothing without one: Enter then changes nothing.
+    if (optionsFor !== undefined && typed === '') return matches.findIndex((o) => o.id === value);
     if (text.trim() !== '' || groups === undefined) return 0;
     const preferred = new Set(groups.filter((g) => g.defaultActive === true).map((g) => g.key));
     if (preferred.size === 0) return 0;
     const at = matches.findIndex((o) => o.group !== undefined && preferred.has(o.group) && o.disabled !== true);
     return at < 0 ? 0 : at;
-  }, [text, groups, matches]);
+  }, [text, typed, emptied, selected, optionsFor, value, groups, matches]);
+  // Rows that are offered instead of an answer (a `passive` group): nothing is active until the person moves to one.
+  const passive = optionsFor !== undefined && typed !== '' && matches.length > 0 && matches.every((o) => groups?.find((g) => g.key === o.group)?.passive === true);
+  const passiveText = passive ? text : '';
+  // The band of the active row shows once the person moved to a row with the arrows (a list with a bold current row).
+  const [keyed, setKeyed] = useState(false);
   useEffect(() => {
-    if (open) setActive(restIndex);
-  }, [open, restIndex]);
+    if (open) setActive(passive ? -1 : restIndex);
+  }, [open, restIndex, passive, passiveText]);
 
   const close = useCallback(() => {
     setOpen(false);
@@ -279,14 +340,18 @@ export function Combobox({
       close();
       return;
     }
-    const exact = matches.find((o) => (o.code ?? '').toLowerCase() === q.toLowerCase());
+    if (optionsFor !== undefined && typed === '') return close();
+    const exact = matches.find((o) => o.whole === true || (o.code ?? '').toLowerCase() === q.toLowerCase());
     const target = exact ?? (matches.length === 1 ? matches[0] : undefined);
     if (target !== undefined && target.disabled !== true) pick(target);
-    else {
+    else if (onUnknown !== undefined) {
+      onUnknown(q);
+      close();
+    } else {
       setText(display(selected));
       close();
     }
-  }, [open, inline, text, value, onChange, matches, pick, selected, close]);
+  }, [open, inline, text, typed, optionsFor, onUnknown, value, onChange, matches, pick, selected, close]);
 
   // A pointer press outside settles the field the way blur does (the popover host owns this inline).
   useEffect(() => {
@@ -318,6 +383,7 @@ export function Combobox({
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
     if (disabled) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') setKeyed(true);
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!open) {
@@ -335,7 +401,7 @@ export function Combobox({
         setActive(0);
         return;
       }
-      if (rowCount > 0) setActive((i) => (i - 1 + rowCount) % rowCount);
+      if (rowCount > 0) setActive((i) => ((i < 0 ? 0 : i) - 1 + rowCount) % rowCount);
       return;
     }
     if (e.key === 'Home' && open) {
@@ -352,6 +418,9 @@ export function Combobox({
       if (!open) return;
       e.preventDefault();
       const q = text.trim();
+      if (emptied && active < 0) return settle();
+      // Words that name nothing: they are kept as typed, as Tab keeps them.
+      if (q !== '' && typed !== '' && (rowCount === 0 || (passive && active < 0)) && onUnknown !== undefined) return settle();
       const exact = q === '' ? undefined : matches.find((o) => (o.code ?? '').toLowerCase() === q.toLowerCase());
       if (exact !== undefined && exact.disabled !== true) {
         pick(exact);
@@ -388,7 +457,7 @@ export function Combobox({
     }
   }
 
-  const activeId = open && rowCount > 0 ? `${listId}-opt-${active}` : undefined;
+  const activeId = open && rowCount > 0 && active >= 0 ? `${listId}-opt-${active}` : undefined;
 
   const renderOption = (o: ComboboxOption, i: number) => (
     <li
@@ -397,7 +466,7 @@ export function Combobox({
       role="option"
       aria-selected={o.id === value}
       aria-disabled={o.disabled === true ? true : undefined}
-      className={`combobox__option${i === active ? ' combobox__option--active' : ''}${o.meta !== undefined ? ' combobox__option--meta' : ''}${o.disabled === true ? ' combobox__option--disabled' : ''}`}
+      className={`combobox__option${o.id === value ? ' combobox__option--current' : ''}${i === active ? ' combobox__option--active' : ''}${o.meta !== undefined ? ' combobox__option--meta' : ''}${o.disabled === true ? ' combobox__option--disabled' : ''}${o.creates === true ? ' combobox__option--create' : ''}`}
       onPointerDown={(e) => {
         e.preventDefault();
         pick(o);
@@ -425,7 +494,7 @@ export function Combobox({
   // The in-field list is in the overlay layer (a portal on body, fixed under the field), so no container clips
   // it; the inline one sits in flow inside a popover that is itself in the overlay layer.
   const listEl = (
-      <ul id={listId} ref={listRef} role="listbox" aria-label={inline ? ariaLabel : undefined} className="combobox__list" hidden={!open} style={inline ? undefined : (place ?? UNPLACED)}>
+      <ul id={listId} ref={listRef} role="listbox" aria-label={inline ? ariaLabel : undefined} className={`combobox__list${boldCurrent === true ? ' combobox__list--bold' : ''}`} data-keyed={keyed ? '' : undefined} hidden={!open} style={inline ? undefined : (place ?? UNPLACED)}>
         {grouped
           ? sections.map((section) => {
               const rows = section.options.map((o) => renderOption(o, index++));
@@ -473,7 +542,7 @@ export function Combobox({
   );
 
   return (
-    <div className={`combobox${inline ? ' combobox--inline' : ''}`} ref={rootRef}>
+    <div className={`combobox${inline ? ' combobox--inline' : ''}${caret === true ? ' combobox--caret' : ''}`} ref={rootRef}>
       <input
         ref={inputRef}
         id={inputId}
@@ -489,18 +558,22 @@ export function Combobox({
         aria-describedby={ariaDescribedBy}
         autoComplete="off"
         spellCheck={false}
-        placeholder={placeholder}
+        placeholder={gone ?? placeholder}
+        data-gone={gone === null ? undefined : ''}
         disabled={disabled}
         // eslint-disable-next-line jsx-a11y/no-autofocus
         autoFocus={autoFocus}
         value={text}
         onChange={(e) => {
           setText(e.target.value);
+          setKeyed(false);
           setOpen(true);
-          setActive(0);
+          setActive(!inline && (selected !== undefined || optionsFor !== undefined) && e.target.value.trim() === '' ? -1 : 0);
         }}
-        onFocus={() => {
+        onFocus={(e) => {
           if (!disabled) setOpen(true);
+          // A worked-out list answers a new entry: typing replaces what stands there.
+          if (optionsFor !== undefined) e.currentTarget.select();
         }}
         onClick={() => {
           if (!disabled && !open) setOpen(true);
@@ -514,6 +587,7 @@ export function Combobox({
         }}
         onKeyDown={onKeyDown}
       />
+      {caret === true && <ChevronDownGlyph className="combobox__caret" size={16} aria-hidden="true" />}
       {/* The inline list (the picker popover) is always visible, so it carries its own name for
           assistive tech; the in-field list keeps the original contract (named by its combobox) so a
           label query for the field still finds exactly one element. */}

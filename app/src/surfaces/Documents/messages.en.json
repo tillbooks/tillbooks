@@ -6,17 +6,28 @@
     "documents": "Documents"
   },
   "document": {
+    "net": "net",
+    "itemChanges": {
+      "blocked": "cannot be taken as it stands",
+      "badge": "Item data changed",
+      "take": "Take",
+      "restamp": "Take the new factor",
+      "restampContext": "Line {position}: 1 {unit} = {factor}, {price}",
+      "line": "Line {position}:",
+      "field": {
+        "unitPriceMinor": "Price",
+        "taxCode": "VAT code",
+        "accountId": "Revenue account"
+      }
+    },
     "title": "Documents",
     "new": "New document",
     "search": "Search documents",
     "empty": "No documents yet",
-    "emptyHint": "Quotes, orders, invoices and credit notes appear here.",
     "noMatch": "No documents found",
     "noMatchHint": "No document matches this filter.",
     "clearFilters": "Reset filters",
     "loadError": "Documents could not be loaded.",
-    "truncatedNotice": "Showing the first {ceiling} of {total} documents.",
-    "truncatedHint": "Use the filters to narrow the list.",
     "noWorkspaceHint": "Set up a workspace first, then you can create documents.",
     "savedView": "View",
     "overdue": "overdue",
@@ -30,7 +41,7 @@
       "type": "Type",
       "customer": "Customer",
       "date": "Date",
-      "total": "Total",
+      "total": "Total incl. VAT",
       "status": "Status"
     },
     "type": {
@@ -78,7 +89,7 @@
     "needsLines": "Add a position first.",
     "needsCustomer": "Choose a customer first.",
     "periodLocked": "The period {period} is locked.",
-    "periodLockedLink": "Open periods",
+    "periodLockedLink": "Open closing",
     "genericError": "The document could not be updated.",
     "denied": "You do not have permission to create or edit documents.",
     "editor": {
@@ -126,6 +137,7 @@
       "createCustomer": "Add customer",
       "newCustomerCancel": "Cancel",
       "customerCreated": "{name} is added as a customer and selected.",
+      "customerNeedsFields": "A customer needs this first: {fields}. Add them under Contacts.",
       "customerCreateFailed": "The customer could not be added. Try again or add them under Contacts.",
       "linePeriodEnd": "until",
       "linePeriodEndAria": "Line {number}: service until",
@@ -143,6 +155,7 @@
       "waitingPayment": "waiting for payment",
       "convertedToast": "Created from {number}",
       "issuedAck": "{number} is issued.",
+      "issuedLacking": "{number} issued, {lacking}",
       "actor": {
         "you": "you",
         "agent": "Agent",
@@ -155,9 +168,9 @@
       "uncodedLineNotInVatReturn": "Line {positions} has no VAT code: its turnover is missing from your VAT return (Ziffer 200). Issue a credit note and the invoice again with a code.",
       "uncodedLineSetting": "Line without a VAT code at issue",
       "frozenIssued": "As issued",
-      "frozenIssuedHint": "Name, address, language and account as the invoice was issued. Later changes to the contact or the bank do not change it.",
+      "frozenIssuedHint": "Name, address, language and account as the document went out. Later changes to the contact or the bank do not change it.",
       "frozenToday": "As of today",
-      "frozenTodayHint": "Issued before the freeze: the PDF and the QR-bill show today’s data."
+      "frozenTodayHint": "Went out before the freeze: the paper shows today’s data."
     },
     "issue": {
       "title": "Issue document",
@@ -182,6 +195,10 @@
       "dueDate": "Payable by",
       "infoLabel": "More about the terms",
       "fromTerms": "Left empty, TILL sets the due date at issue: the issue date plus {name}'s payment terms ({days} days).",
+      "fromTermsRule": "Left empty, TILL sets the due date at issue by {name}'s payment terms: {terms}.",
+      "fromDefaultRule": "Left empty, TILL sets the due date at issue: {name} has no payment terms of their own, so the default applies: {terms}.",
+      "derivedRule": "Set at issue: {terms}.",
+      "fromOrder": "Left empty, TILL sets the due date at issue by the order's payment terms: {terms}.",
       "fromTermsImmediate": "{name} pays immediately: left empty, the invoice is due on its issue date.",
       "fromDefault": "Left empty, TILL sets the due date at issue: {name} has no payment terms of their own, so the default of {days} days applies.",
       "fromNone": "Neither {name} nor the workspace has payment terms: left empty, the invoice is due on its issue date.",
@@ -321,6 +338,7 @@
       "confirm": "Send",
       "cancel": "Cancel",
       "sentTo": "Sent to {email}",
+      "recordedEarlier": "This invoice had already been sent to {email}. No second email went out.",
       "downloadInstead": "Download PDF",
       "toSetup": "Set up email sending"
     },
@@ -330,11 +348,32 @@
       "noQrLine": "This invoice gets no QR payment part:",
       "sendLine": "Then email it to {email}",
       "confirmAndSend": "Issue and send",
-      "dueBeforeIssue": "Due by {due} is before today's issue date, so the invoice is overdue at once."
+      "dueBeforeIssue": "Due by {due} is before today's issue date, so the invoice is overdue at once.",
+      "preview": {
+        "show": "See the booking",
+        "context": "Accounts and amounts before you issue",
+        "account": "Account",
+        "debit": "Debit",
+        "credit": "Credit",
+        "total": "Total",
+        "number": "{number} on {date}"
+      },
+      "ask": {
+        "reason": "Open before this is issued. Give a reason or change the draft.",
+        "change": "Open before this is issued. Change the draft.",
+        "due_before_issue": "Due {due}, which is before the invoice date {issue}.",
+        "supply_date_far": "Supply date {date} is more than a year away from the invoice date.",
+        "supply_date_far_line": "Line {n}: supply date {date} is more than a year away from the invoice date.",
+        "possible_duplicate": "Already issued with reference {reference} and the same amount: {numbers}.",
+        "reference_missing": "The customer's reference is missing.",
+        "cost_centre_missing": "No cost centre on line {n}.",
+        "price_change_unexplained": "Line {n}: price {after} instead of {before}."
+      }
     },
     "qrFix": {
       "title": "The QR payment part still needs something",
-      "lead": "Fill it in here and the invoice gets its QR payment part, so it can be paid from any banking app. Leave the fields empty and it is issued without a payment part.",
+      "lead": "Fill it in here and the invoice gets its QR payment part, so it can be paid from any banking app.",
+      "leave": "Leave the fields empty and it is issued without a payment part.",
       "creditorHeading": "Your address (payee)",
       "ibanHeading": "Your account",
       "customerHeading": "Address of {name}",
@@ -358,13 +397,18 @@
       "saveIssueAndSend": "Save, issue and send"
     },
     "error": {
+      "needsVatNumber": "Your VAT number is missing. Fill it in to issue the invoice.",
       "needsQrIban": "Without a stored IBAN there is no QR payment part. The invoice itself stays valid.",
+      "needsTaxCode": "Line {position} has no VAT code. Choose it on the line.",
+      "needsQrIbanHeld": "Without a stored IBAN there is no QR payment part, and your company issues no invoice without one.",
       "needsCreditorAddress": "Your own address is incomplete, so the QR payment part cannot be built.",
       "needsCustomerAddress": "The customer address is incomplete, so the QR payment part cannot be built.",
       "needsCustomer": "Choose a customer first.",
       "exceedsOrder": "A line bills more than the order still allows. Adjust the quantity.",
       "orderLineDiffers": "Price or VAT code differ from the order. Give a reason or take the order's values.",
+      "returnedMoreThanDelivered": "Less was delivered than this credit note takes back.",
       "alreadyRebilled": "This quantity was billed again after the credit note. Cancel or credit the later invoice first.",
+      "creditedDeliveryGone": "The delivery note of the credited invoice was taken back or is billed by another invoice. Leave the credit note and bill the new delivery.",
       "needsCustomerEmail": "No email is stored for this customer. Enter one, or download the PDF.",
       "needsEmailConfig": "No email sending is configured. Download the PDF and send it by hand, or set sending up.",
       "needsEmailTransport": "Email sending is set up, but this installation cannot send. Download the PDF and send it by hand.",
@@ -380,9 +424,15 @@
       "zeroTotal": "An invoice for zero gets no QR payment part.",
       "invalidQrBill": "The QR payment part does not meet the SIX guidelines yet.",
       "notAvailable": "A draft has no number yet, so it has neither a reference nor a PDF.",
+      "sendRunning": "This invoice is being sent right now. Wait a moment and reload the page before you send it again.",
       "sendFailed": "Sending did not work. The invoice stays issued, so you can try again.",
       "notAnInvoice": "This document is not an invoice.",
-      "needsSupplyDate": "Position {number} with {code} needs a supply date. Set the date to the day of the supply, or give the position its own supply date."
+      "needsSupplyDate": "Position {number} with {code} needs a supply date. Set the date to the day of the supply, or give the position its own supply date.",
+      "differsFrom": {
+        "order": "Differs from the order. Give a reason or take the values of the order.",
+        "quote": "Differs from the quote. Give a reason or take the values of the quote.",
+        "agreed": "Differs from what was agreed. Give a reason or take the agreed values."
+      }
     }
   },
   "creditNote": {
@@ -400,6 +450,20 @@
     "reason": "Reason (optional)",
     "total": "Credit total (net): {amount}",
     "overCap": "At most {amount} is still creditable on this invoice.",
+    "order": "What applies to order {number}?",
+    "why": {
+      "order": "Choose what applies to the order first",
+      "positions": "No line selected",
+      "amount": "Enter the amount first"
+    },
+    "effect": {
+      "none": "Stays billed",
+      "bill_again": "Bill again",
+      "goods_back": "Goods came back",
+      "pick": "Please choose"
+    },
+    "effectLine": "On the order: {effect}",
+    "exceedsDelivered": "That much was not delivered. At most a quantity of {quantity} can have come back.",
     "reference": "To the credited invoice",
     "listForInvoice": "Credit notes for this invoice",
     "issue": {
@@ -410,7 +474,8 @@
     "linesDerived": "The positions of a credit note are derived from the invoice and cannot be edited here.",
     "changeSelectionHint": "To change the selection, delete this draft and create a new credit note from the invoice.",
     "overCredit": "At most {amount} is still open for credit notes on this invoice.",
-    "lineOverCredit": "Position {position} has only {lineAmount} (net) left to credit; the invoice as a whole still allows {amount}."
+    "lineOverCredit": "Position {position} has only {lineAmount} (net) left to credit; the invoice as a whole still allows {amount}.",
+    "lineQuantityOverCredit": "Only a quantity of {quantity} of line {position} can still be credited."
   },
   "ebill": {
     "title": "eBill delivery",
@@ -464,5 +529,545 @@
     "create": "Create item",
     "codeMissing": "The item has VAT code {code}, this line has none.",
     "codeMissingName": "VAT code missing"
+  },
+  "beleg": {
+    "undo": "Undo",
+    "redo": "Redo",
+    "undone": "Undone",
+    "redone": "Done again",
+    "copied": "Copied as a new draft",
+    "more": "more",
+    "less": "less",
+    "and": "and",
+    "side": "Column beside",
+    "chain": "Where the document comes from",
+    "columnWidth": "Width of the column {column}",
+    "offline": "No connection. Your entries go out as soon as it is back.",
+    "validUntil": "Valid until",
+    "dueDate": "Due",
+    "net": "Net",
+    "total": "Total {currency}",
+    "options": "Options",
+    "optionsNet": "Options, net",
+    "menu": {
+      "label": "More",
+      "copy": "Copy",
+      "pdf": "Download PDF",
+      "pdfName": "Draft",
+      "history": "History",
+      "delete": "Delete draft"
+    },
+    "tab": {
+      "doc": "Document",
+      "sheet": "Sheet",
+      "history": "History"
+    },
+    "containers": {
+      "title": "Missing containers",
+      "missing": "{n} containers missing",
+      "missingOne": "1 container missing",
+      "total": "Total {currency}",
+      "add": "Add",
+      "added": "{n} containers added",
+      "addOne": "Add {name}",
+      "follows": "Follows the goods",
+      "byHand": "By hand: follow the goods again",
+      "byHandTip": "By hand. Press: follow the goods again",
+      "followsNow": "This number follows the goods",
+      "handNow": "This number was set by hand",
+      "followsAgain": "{name} follows the goods again",
+      "addedOne": "{n} {name} added",
+      "denied": "You may not edit documents",
+      "first": "Add the containers first"
+    },
+    "chip": {
+      "customer": "Customer missing",
+      "price": "{n} without a price",
+      "over": "{n} over the order",
+      "changed": "{n} changed in the item",
+      "payment": "no payment part",
+      "open": "{n} not saved"
+    },
+    "why": {
+      "permission": "You may not issue documents",
+      "permissionSend": "You may not send documents"
+    },
+    "customer": {
+      "search": "Find a customer",
+      "searchOrNew": "Find or add a customer",
+      "create": "Add “{name}”",
+      "none": "Choose a customer",
+      "noHit": "No customer found"
+    },
+    "due": {
+      "days": "{n} days",
+      "none": "none",
+      "open": "No end date",
+      "own": "Own date",
+      "contact": "Customer's terms: {terms}",
+      "company": "Company's terms: {terms}",
+      "order": "Order's terms: {terms}",
+      "atOnce": "At once"
+    },
+    "words": {
+      "texts": "Header text",
+      "address": "Addresses",
+      "note": "Note"
+    },
+    "field": {
+      "title": "Title",
+      "reference": "Customer reference",
+      "intro": "Introduction",
+      "outro": "Closing text",
+      "billTo": "Bill to",
+      "note": "Note"
+    },
+    "col": {
+      "description": "Description",
+      "quantity": "Quantity",
+      "unit": "Unit",
+      "price": "Price",
+      "amount": "Amount {currency}"
+    },
+    "unit": {
+      "piece": "pcs",
+      "hour": "h",
+      "day": "day",
+      "kg": "kg",
+      "g": "g",
+      "l": "l",
+      "m": "m",
+      "m2": "m²",
+      "m3": "m³",
+      "flat": "flat rate"
+    },
+    "units": {
+      "calculated": "calculated",
+      "none": "no price"
+    },
+    "line": {
+      "name": "Line {n}: {name}",
+      "nameless": "Line {n}",
+      "description": "Description, line {n}",
+      "quantity": "Quantity, line {n}",
+      "unit": "Unit, line {n}",
+      "price": "Price, line {n}",
+      "priceTyped": "Price, line {n}, typed",
+      "noPrice": "Price",
+      "vat": "VAT rate, line {n}",
+      "vatReason": "VAT code, line {n}",
+      "vatDiffers": "Different VAT rate",
+      "supplyLabel": "Supply",
+      "supply": "Supply date, line {n}",
+      "option": "Option",
+      "open": "open {n}",
+      "overTip": "More than is open, order {number}",
+      "openTip": "This much is still open, {number}",
+      "newPrice": "New price in the item: {price}. Click to take it",
+      "newValue": "{field} in the item is now {value}. Click to take it",
+      "more": "Open line {n}",
+      "close": "Close line {n}",
+      "moreTip": "VAT, supply",
+      "moreTipQuote": "VAT, supply, option",
+      "remove": "Remove line {n}",
+      "removeTip": "Remove",
+      "itemText": "Text from the item, line {n}",
+      "itemTextTip": "Text from the item",
+      "itemTextTaken": "Text taken from the item"
+    },
+    "part": {
+      "text": "Text",
+      "subtotal": "Subtotal",
+      "group": "Group",
+      "page_break": "Page break",
+      "textHint": "Text",
+      "groupHint": "Title of the group"
+    },
+    "remove": {
+      "text": "Remove text",
+      "subtotal": "Remove subtotal",
+      "group": "Dissolve group",
+      "page_break": "Remove page break"
+    },
+    "removed": {
+      "line": "1 line removed",
+      "text": "Text removed",
+      "subtotal": "Subtotal removed",
+      "group": "Group dissolved",
+      "page_break": "Page break removed"
+    },
+    "group": {
+      "fold": "Fold {name}",
+      "unfold": "Unfold {name}"
+    },
+    "text": {
+      "prints": "Prints",
+      "hidden": "Does not print"
+    },
+    "last": {
+      "label": "Item, template or free text",
+      "hits": "{n} found · Enter takes it · Esc text only",
+      "free": "Tab: on to the quantity",
+      "asText": "As free text: {text}",
+      "more": "Text, subtotal, group, page break"
+    },
+    "at": {
+      "self": "stays here",
+      "before_positions": "before the lines",
+      "after_positions": "after the lines",
+      "below_position": "below line {n}",
+      "below_group": "below {name}",
+      "below_row": "below the row",
+      "top": "at the top",
+      "bottom": "at the bottom",
+      "after_position": "after line {n}",
+      "top_of_group": "at the top of {name}",
+      "after_row": "after the row"
+    },
+    "move": {
+      "grip": "Drag, or arrow keys",
+      "name": "Move {name}",
+      "end": "No further",
+      "done": "{name} moved, {place}",
+      "where": "{name}: where to?",
+      "here": "Here, {place}",
+      "cancel": "Do not move",
+      "act": "Move"
+    },
+    "sheet": {
+      "page": "Page {n} of {of}",
+      "previous": "Previous page",
+      "next": "Next page",
+      "enlarge": "Show {page} large",
+      "shrink": "Small again",
+      "out": "The amounts cannot be read right now, TILL keeps asking."
+    },
+    "backToQuotes": "Back to quotes",
+    "send": {
+      "act": "Send",
+      "title": "Send quote",
+      "mark": "Mark as sent",
+      "byHand": "You send the quote yourself",
+      "options": "Plus options {currency} {total}",
+      "optionsNet": "Plus options {currency} {total}, without VAT",
+      "after": "After that it changes with a new version only",
+      "total": "Offers {currency} {total}, of it VAT {tax}",
+      "totalUnread": "You may not see the total",
+      "valid": "Valid until {date}",
+      "over": "Valid until {date}, which has passed"
+    },
+    "issue": {
+      "books": "Books {currency} {total}, VAT {tax}",
+      "credits": "Credits {currency} {total}, VAT {tax}",
+      "booksUnread": "Books the amounts TILL computes on issue",
+      "sendTo": "Send goes to {email}",
+      "after": "After that only a credit note or a cancellation",
+      "afterCredit": "Cannot be changed after that",
+      "afterQuote": "Cannot be changed after that",
+      "overdue": "Due on {date}, which has passed",
+      "noPayment": "No payment part:",
+      "changed": "The draft was changed just now. Look at it and press again.",
+      "vatNumber": "Your VAT number",
+      "vatNumberBad": "This is not a VAT number. It looks like this: CHE-123.456.788 MWST. Nothing was saved and nothing was issued.",
+      "ibanThere": "Your company has the account {iban} by now. It was not replaced, and nothing was issued.",
+      "addressThere": "The address was changed meanwhile and was not replaced. Look at it and press again.",
+      "already": "Issued just now as {number}.",
+      "vatNumberThere": "Your company has the VAT number {number} by now. It was not replaced, and nothing was issued.",
+      "lost": "The answer did not arrive. Press again: if the document is issued already, it is not issued a second time.",
+      "number": "Number",
+      "total": "Total",
+      "sendInfo": "What sending does"
+    },
+    "changes": {
+      "taken": "Line {n} now follows the item"
+    },
+    "refused": {
+      "row_not_found": "This line is not there any more.",
+      "newer_changes": "This can no longer be undone: work went on since.",
+      "draft_changed": "The draft was changed just now. You see the new state.",
+      "document_immutable": "The document is issued and can no longer be changed.",
+      "permission_denied": "You may not change this document.",
+      "already_billed": "This is already billed.",
+      "invalid_date": "This date does not exist.",
+      "invalid_period": "The end is before the start.",
+      "period_spans_rate_change": "The VAT rate changes within this period. Split the line on the day of the change.",
+      "validity_in_past": "“Valid until” is already past.",
+      "wrong_vat_direction": "This VAT code is for purchases.",
+      "nothing_to_undo": "This cannot be taken back.",
+      "source_not_restorable": "This state cannot come back: what it billed belongs elsewhere now.",
+      "currency_change": "There are item prices in {from} here. Remove those lines, change to {to} and pick the items again.",
+      "currency_mismatch": "This item has no price in {currency}. Take it as text, or give the item a price in {currency}.",
+      "price_required": "The price is missing here.",
+      "invalid_qty": "This quantity is not possible. A stock item comes in whole pieces only.",
+      "invalid_line": "This line does not work like this. Check quantity and price.",
+      "unknown_item": "This item no longer exists.",
+      "tax_code_required": "The VAT code is missing here.",
+      "source_head": "This heading belongs to what is billed here. You can hide it.",
+      "not_found": "This document no longer exists.",
+      "negative_price": "A price below zero is not possible.",
+      "negative_quantity": "A quantity below zero is not possible.",
+      "reason": "That did not work: {reason}",
+      "set": "“{name}” does not fit here. {why}",
+      "set_gone": "This template no longer exists.",
+      "set_name": "There is already a template “{name}”.",
+      "contact_erased": "This customer was erased. Nothing more is written here.",
+      "after_off": "Correcting after the issue is switched off."
+    },
+    "told": {
+      "repriced": "Line {n}: price {before} → {after}",
+      "repricedMany": "{n} prices calculated again",
+      "order_released": "The order is open again",
+      "ceiling_note_differs": "The sentence about the ceiling no longer fits the amount",
+      "past_ceiling": "The ceiling is passed",
+      "time_released": "The hours are open again",
+      "sources_open_again": "What was billed is open again",
+      "sources_stay_billed": "It stays billed",
+      "sources_stay_closed": "It stays closed",
+      "sources_can_be_given_back": "It can be opened again",
+      "sources_billed_again": "It is billed again",
+      "quote_rest_closed": "The rest of the quote is closed",
+      "supply_date_set": "Supply date taken over",
+      "source_gone_on_draft": "This is already on another draft",
+      "source_gone_on_invoice": "This is already billed",
+      "converted": "Line {n}: {before} → {after}",
+      "order_reduced": "Part of the order is open again",
+      "exceeds_order": "This is more than the order still allows",
+      "discount_kept": "The discount keeps its amount in the new currency",
+      "discount_rounded_away": "The discount rounds to 0.00 and is gone",
+      "time_already_billed": "The hours stay on the first invoice",
+      "expense_already_billed": "Goods and expenses stay on the first invoice"
+    },
+    "history": {
+      "more": "and {n} more",
+      "person": "by hand",
+      "yes": "yes",
+      "no": "no",
+      "back": "Back to this state",
+      "restored": "Back at the earlier state",
+      "position": "Line {n}",
+      "line_added": "Line {n} added: {name}",
+      "line_removed": "Line {n} removed: {name}",
+      "line_moved": "Line {n} moved",
+      "part_added": "Text added: {name}",
+      "part_removed": "Text removed: {name}",
+      "part_moved": "{name} moved",
+      "act": {
+        "create": "Created",
+        "edit": "Changed",
+        "update": "Changed",
+        "pull": "Taken over",
+        "unpull": "Given back",
+        "item_changes": "from the item",
+        "undo": "undone",
+        "restore": "put back",
+        "outside": "from outside"
+      },
+      "field": {
+        "contactId": "Customer",
+        "currency": "Currency",
+        "supplyDate": "Supply",
+        "supplyPeriodEnd": "Supply until",
+        "dueDate": "Due",
+        "notes": "Note",
+        "intro": "Introduction",
+        "outro": "Closing text",
+        "title": "Title",
+        "reference": "Reference",
+        "validUntil": "Valid until",
+        "description": "Description",
+        "quantityMilli": "Quantity",
+        "unitPriceMinor": "Price",
+        "taxCode": "VAT",
+        "optional": "Option",
+        "unit": "Unit",
+        "itemId": "Item",
+        "body": "Text",
+        "label": "Title",
+        "hidden": "Hidden",
+        "priceOrigin": "Origin of the price",
+        "priceOpen": "Price open",
+        "other": "Entry"
+      }
+    },
+    "note": {
+      "price_kept": {
+        "text": "Price stays",
+        "tip": "Your price {price} was per {from} and is now per {to}"
+      },
+      "price_rounded": {
+        "text": "Price rounded",
+        "tip": "{before} → {after}, {difference} on the line"
+      },
+      "unit_factor_moved": {
+        "text": "new size",
+        "tip": "On this date 1 {unit} counts {now}, before {before}"
+      },
+      "calculated_kept": {
+        "text": "old price",
+        "tip": "The item gives no price here, {price} stays"
+      },
+      "contact_merged": {
+        "text": "Customer merged",
+        "tip": "The former customer was merged into this one"
+      },
+      "stays": {
+        "text": "stays",
+        "tip": "The customer was merged, this cannot be taken back here"
+      },
+      "period_spans_proposed_rate_change": {
+        "text": "new VAT rate planned",
+        "tip": "Another rate is planned from {date}, and the service runs past it"
+      },
+      "contact_archived": {
+        "text": "archived",
+        "tip": "This customer is archived"
+      },
+      "customer_blocked": {
+        "text": "blocked",
+        "tip": "This customer is blocked"
+      },
+      "customer_inactive": {
+        "text": "no longer active",
+        "tip": "This customer is no longer active"
+      },
+      "customer_paused": {
+        "text": "paused",
+        "tip": "This customer is paused"
+      },
+      "customer_late": {
+        "text": "overdue",
+        "tip": "This customer has overdue invoices"
+      },
+      "customer_over_limit": {
+        "text": "over the limit",
+        "tip": "The customer is over their credit limit"
+      },
+      "customer_limit_incomplete": {
+        "text": "limit incomplete",
+        "tip": "An amount is not converted and does not count for the credit limit"
+      }
+    },
+    "price": {
+      "label": "Price",
+      "mark": "Price, line {n}: {origin}",
+      "calculated": "From the price list",
+      "typed": "Typed",
+      "source": "From the order",
+      "sourceOf": "From {number}",
+      "back": "Back to the calculated price"
+    },
+    "added": "Line {n} added",
+    "open": {
+      "quantity": "Quantity missing",
+      "missing": "Entry missing",
+      "unread": "“{text}” is not a readable number",
+      "left": "Not saved",
+      "take": "Put into a new line",
+      "drop": "Discard",
+      "noDate": "“{text}” is not a date ({format})",
+      "noCurrency": "“{text}” is not a currency (three letters)",
+      "go": "Go there",
+      "goTo": "Go there: {name}",
+      "dropIt": "Discard: {name}",
+      "press": "Saved when you issue",
+      "goneOf": "Belongs to {name}, not to this document",
+      "gone": "Issuing no longer asks for this",
+      "line": "New line",
+      "at": "{name}, line {n}",
+      "seen": "Close this note"
+    },
+    "paper": {
+      "vat_number_missing": "Your VAT number is missing on the sheet",
+      "supplier_address_missing": "Your address is missing on the sheet",
+      "recipient_address_missing": "The customer's address is missing on the sheet",
+      "billing_info_left_out": "The QR code leaves out the VAT details, they do not fit",
+      "issue_refused": "This credit note cannot be issued as it is, so no VAT is shown here",
+      "characters_not_printable": "TILL does not print these characters: {characters}",
+      "logo_not_drawable": "TILL cannot print the logo of the template: use a PNG or a JPEG",
+      "payment_part_shortened": "Texts in the payment part are shortened, the QR code carries them whole"
+    },
+    "issued": {
+      "quote": "Different from the quote",
+      "agreed": "Different from what was agreed",
+      "ceiling_note_differs": "Line {n}: the sentence about the ceiling no longer fits the amount",
+      "containers_missing": "{n} containers missing",
+      "past_ceiling": "The ceiling of «{project}» is passed by {amount}",
+      "price_rounded": "Line {n}: price rounded, {before} → {after}",
+      "period_spans_proposed_rate_change": "Line {n}: another VAT rate is planned from {date}"
+    },
+    "differs": {
+      "line": "Line {n}: {field} {invoice} instead of {order}",
+      "itemId": "Line {n}: another item",
+      "deliveryNote": "Line {n}: delivery note {note} was taken back. Delete the draft and invoice the order again.",
+      "field": {
+        "unitPriceMinor": "price",
+        "discount": "discount",
+        "currency": "currency",
+        "taxCode": "VAT code",
+        "quantityMilli": "quantity",
+        "amountMinor": "amount",
+        "chargeAllocation": "share of the charges"
+      },
+      "reason": "Reason"
+    },
+    "slow": "Saving takes longer than usual.",
+    "leave": {
+      "slow": "Your last entry is not saved yet: the answer is taking its time. If you leave now, it may be lost.",
+      "go": "Leave anyway"
+    },
+    "agent": {
+      "ask": "Ask the agent",
+      "draft": "Draft {type}",
+      "line": "line {n} «{name}»"
+    },
+    "offer": {
+      "version": "Version {n}",
+      "opens": "Open {what}",
+      "taken": "Option, accepted",
+      "acceptedNet": "Accepted, without VAT",
+      "pick": "Convert item {n}",
+      "pickTip": "Will be converted",
+      "pickNone": "Pick at least one item",
+      "optionsTaken": "Options picked",
+      "optionsVat": "VAT on them",
+      "lost": "The answer did not arrive. Press again: what is done already is not done twice.",
+      "some": "Only some items",
+      "whole": "Whole quote",
+      "unit": "{currency}, without VAT",
+      "cancelConfirm": "Cancel this quote? This cannot be undone."
+    },
+    "sets": {
+      "none": "Nothing found",
+      "title": "Templates",
+      "articles": "Items",
+      "list": "Templates and items",
+      "one": "{n} item",
+      "many": "{n} items",
+      "added": "{n} items added",
+      "addedOne": "1 item added",
+      "keep": "Keep {n} items as a template",
+      "keepOne": "Keep 1 item as a template",
+      "name": "Name of the template",
+      "save": "Save",
+      "cancel": "Cancel",
+      "tick": "Select item {n}",
+      "tickRow": "Select {name}"
+    },
+    "after": {
+      "title": "Corrections",
+      "one": "Correction",
+      "issued": "Issued",
+      "today": "Today",
+      "on": "On",
+      "which": "Word",
+      "store": "Record",
+      "done": "{word} corrected",
+      "moved": "{word} was corrected again meanwhile. Nothing was taken back.",
+      "word": {
+        "reference": "Customer order number",
+        "title": "Title",
+        "notes": "Internal note"
+      }
+    }
   }
 }

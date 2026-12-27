@@ -136,7 +136,7 @@ test('G00: define, confirm, set and read a field on EVERY registered kind', () =
       workspaceId,
       entityKind: kind,
       name: 'Meine Ansicht',
-      filters: { includeArchived: true },
+      filters: {},
       columns: ['cf:segment'],
       idempotencyKey: `er-all-${kind}-view`,
     });

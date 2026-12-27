@@ -14,6 +14,7 @@ import {
   computeIncomeStatement,
   computeGeneralLedger,
 } from '../../dist/core/reports/index.js';
+import { settingsSet } from '../../dist/core/settings/settings.js';
 import { hardCloseYear } from '../../dist/core/ledger/index.js';
 import {
   setup,
@@ -533,6 +534,20 @@ test('the Saldenbilanz kmuClass follows the account number, and the groups follo
   assert.equal(res.groups.find((g) => g.key === '5').labels.de, 'Personalaufwand');
 });
 
+test('a KMU group carries the opening of its accounts, and opening + Soll - Haben is its closing', () => {
+  const t = setup();
+  seedBooks(t);
+  // The month after the seeded books: every balance they built is now an opening one.
+  const res = computeTrialBalance(t.ctx, { periodStart: '2026-04-01', periodEnd: '2026-04-30' });
+  assert.ok(res.groups.some((g) => g.openingMinor !== 0), 'the window has openings to show');
+  for (const group of res.groups) {
+    const rows = res.rows.filter((r) => group.accounts.includes(r.account.number));
+    assert.equal(group.openingMinor, rows.reduce((n, r) => n + r.openingMinor, 0), group.key);
+    assert.equal(group.openingMinor + group.debitMinor - group.creditMinor, group.closingMinor, group.key);
+  }
+  assert.equal(res.groups.reduce((n, g) => n + g.openingMinor, 0), res.totals.openingMinor);
+});
+
 // --- The reconciliation flags, observed RED ------------------------------------------------------
 //
 // Every A08 assertion used to be `assert.equal(res.reconciles, true)`, and all four flags survived
@@ -719,10 +734,13 @@ function closableBooks(t) {
   });
 }
 
+/** A day on which 2026 is over, so a test may seal it (D328). */
+const YEAR_OVER = '2027-02-15T00:00:00.000Z';
+
 const FY_2026 = { periodStart: '2026-01-01', periodEnd: '2026-12-31' };
 
 test('AFTER a hard close, the closed year still has an Erfolgsrechnung (F2)', () => {
-  const t = setup();
+  const t = setup({ at: YEAR_OVER });
   closableBooks(t);
 
   const before = computeIncomeStatement(t.ctx, FY_2026);
@@ -750,8 +768,8 @@ test('AFTER a hard close, the closed year still has an Erfolgsrechnung (F2)', ()
   assert.deepEqual(after.sections, before.sections);
 });
 
-test('the Bilanz DOES see the close: the result moves to 2970 and lit. g falls to zero', () => {
-  const t = setup();
+test('the Bilanz of a closed year shows its result as lit. g, and the next year carries it on 2970 (D331)', () => {
+  const t = setup({ at: YEAR_OVER });
   closableBooks(t);
 
   const before = computeBalanceSheet(t.ctx, { asOf: '2026-12-31' });
@@ -759,34 +777,47 @@ test('the Bilanz DOES see the close: the result moves to 2970 and lit. g falls t
   assert.equal(equityBefore.lines.find((l) => l.key === 'jahresergebnis').balanceMinor, 300000);
   assert.equal(equityBefore.lines.find((l) => l.account?.number === '2970'), undefined);
 
-  assert.equal(hardCloseYear(t.withRealPeriods(), { year: 2026, idempotencyKey: 'close-2026' }).ok, true);
+  const closed = hardCloseYear(t.withRealPeriods(), { year: 2026, idempotencyKey: 'close-2026' });
+  assert.equal(closed.ok, true);
 
-  // The mirror image of the case above, and the reason the two statements MUST disagree about the
-  // closing entry: here it is real movement. 2970 Gewinnvortrag now carries the result as an
-  // ordinary account line, so lit. g must fall to zero or the Bilanz would count it twice.
+  // The day itself reads as it was signed: the WHOLE closing entry stays out, its leg on 2970 included.
   const after = computeBalanceSheet(t.ctx, { asOf: '2026-12-31' });
-  const equityAfter = sectionFor(after, 'eigenkapital');
-  assert.equal(equityAfter.lines.find((l) => l.account?.number === '2970').balanceMinor, 300000);
-  assert.equal(equityAfter.lines.find((l) => l.key === 'jahresergebnis').balanceMinor, 0);
-  assert.equal(equityAfter.lines.find((l) => l.key === 'ergebnisvortrag').balanceMinor, 0);
+  assert.deepEqual(after.sections, before.sections);
+  assert.equal(after.closingEntryLeftOut.date, '2026-12-31', 'and the answer names what it leaves out');
+
+  // From the next day on the close is real movement: 2970 carries the result as an ordinary account line, and no
+  // computed line holds it a second time.
+  const next = computeBalanceSheet(t.ctx, { asOf: '2027-01-01' });
+  const equityNext = sectionFor(next, 'eigenkapital');
+  assert.equal(equityNext.lines.find((l) => l.account?.number === '2970').balanceMinor, 300000);
+  assert.equal(equityNext.lines.find((l) => l.key === 'jahresergebnis').balanceMinor, 0);
+  assert.equal(equityNext.lines.find((l) => l.key === 'ergebnisvortrag').balanceMinor, 0);
+  assert.equal(next.reconciles, true);
   // Unmoved: the Bilanz foots at the same figure before and after, which is the point of a close.
   assert.equal(after.aktivenMinor, before.aktivenMinor);
   assert.equal(after.passivenMinor, before.passivenMinor);
   assert.equal(after.reconciles, true);
 });
 
-test('the working papers DO show the closing entry, because a bookkeeper checks it', () => {
-  const t = setup();
+test('the working papers show the closing entry when the company asks for it, and name it when they leave it out', () => {
+  const t = setup({ at: YEAR_OVER });
   closableBooks(t);
   assert.equal(hardCloseYear(t.withRealPeriods(), { year: 2026, idempotencyKey: 'close-2026' }).ok, true);
 
-  // The Saldenbilanz is not a filed statement: 3400 must show its 5'000.00 credit AND the 5'000.00
-  // debit the close posted against it, closing at zero.
+  // D331, the default: the figures the close was made from, as the Erfolgsrechnung has them.
+  const left = computeTrialBalance(t.ctx, FY_2026);
+  assert.equal(rowFor(left, '3400').closingMinor, -500000);
+  assert.equal(left.closingEntryLeftOut.date, '2026-12-31');
+  assert.equal(left.reconciles, true);
+
+  assert.equal(settingsSet(t.ctx, { key: 'reports.trial_closing_entry', value: 'after', reason: 'Test', idempotencyKey: 's' }).ok, true);
+  // `after`: 3400 shows its 5'000.00 credit AND the 5'000.00 debit the close posted against it, closing at zero.
   const trial = computeTrialBalance(t.ctx, FY_2026);
   const revenue = rowFor(trial, '3400');
   assert.equal(revenue.creditMinor, 500000);
   assert.equal(revenue.debitMinor, 500000, 'the Saldenbilanz must show the closing movement');
   assert.equal(revenue.closingMinor, 0);
+  assert.equal('closingEntryLeftOut' in trial, false);
   assert.equal(trial.reconciles, true);
 
   // And the Kontoblatt names it, through the `source` column that exists for exactly this.

@@ -25,7 +25,7 @@ import { neverSettles, watchReads } from '../../test-transport';
 import Migration from './index';
 import de from './messages.de-CH.json';
 
-type CannedHandler = (input: Record<string, unknown>) => RestResponse;
+type CannedHandler = (input: Record<string, unknown>) => RestResponse | Promise<RestResponse>;
 type Canned = Record<string, RestResponse | CannedHandler>;
 
 const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200, body: { ok: true, ...data } });
@@ -69,6 +69,11 @@ function tree(canned: Canned, withProvider: boolean) {
       </I18nProvider>
     </TillClientProvider>
   );
+}
+
+/** A stopped takeover stands in the list below the fresh start; open it. */
+async function openStopped(): Promise<void> {
+  fireEvent.click(await screen.findByRole('row', { name: new RegExp(`^${de.migration.stopped.open}`) }));
 }
 
 describe('Migration surface', () => {
@@ -260,6 +265,7 @@ describe('Migration surface', () => {
         false,
       ),
     );
+    await openStopped();
     expect(await screen.findByText(de.migration.dataClass.contacts)).toBeTruthy();
     expect(screen.queryByText(de.migration.journey.export)).toBeNull();
   });
@@ -423,6 +429,88 @@ describe('Migration surface', () => {
     expect((abandonInput as unknown as { confirmed: boolean } | null)?.confirmed).toBe(true);
   });
 
+  it('starts fresh after a takeover was stopped, and keeps the stopped one within reach (D272)', async () => {
+    const stopped = { ...PLAN, state: 'abandoned', planPhase: null, cutoverDate: '2026-12-31', cutoverPending: true };
+    let plans = [{ ...stopped, state: 'planned' }] as Array<Record<string, unknown>>;
+    render(
+      tree(
+        {
+          migration_list_plans: () => ok({ plans }),
+          migration_get_plan: () => ok({ plan: plans[0], steps: [STEP()], nextAction: null }),
+          migration_list_source_adapters: ok({ adapters: [] }),
+          migration_abandon_plan: () => {
+            plans = [stopped];
+            return ok({ testmandantDiscarded: false, belegeRetained: [] });
+          },
+        },
+        false,
+      ),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: de.migration.plan.abandon }));
+    fireEvent.click(await screen.findByRole('button', { name: de.migration.plan.abandon }));
+
+    // The file intake is back, and nothing says that no takeover was ever planned.
+    expect(await screen.findByText(de.migration.intake.drop.hint)).toBeTruthy();
+    expect(screen.queryByText(de.migration.empty.title)).toBeNull();
+
+    // The stopped one opens from the list, says that it is stopped, and leads back to a new start.
+    await openStopped();
+    const line = de.migration.plan.stopped.replace('{identity}', de.migration.plan.identity.replace('{source}', 'bexio').replace('{date}', '31.12.2026'));
+    expect(await screen.findByText(line)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: de.migration.plan.startNew }));
+    expect(await screen.findByText(de.migration.intake.drop.hint)).toBeTruthy();
+  });
+
+  it('after stopping a takeover picked in the selector, the running one shows, even when the old one answers late', async () => {
+    let plans = [PLAN, PLAN2] as Array<Record<string, unknown>>;
+    const late = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    render(
+      tree(
+        {
+          migration_list_plans: () => ok({ plans }),
+          migration_get_plan: async (input) => {
+            const p = plans.find((x) => x.planId === input.planId) ?? plans[0];
+            if (input.planId === PLAN2.planId) await late(80);
+            return ok({ plan: p, steps: [STEP()], nextAction: null });
+          },
+          migration_list_source_adapters: ok({ adapters: [] }),
+          migration_abandon_plan: () => {
+            plans = [PLAN, { ...PLAN2, state: 'abandoned', planPhase: null }];
+            return ok({ testmandantDiscarded: false, belegeRetained: [] });
+          },
+        },
+        false,
+      ),
+    );
+    const select = await screen.findByLabelText(de.migration.plan.selectorLabel);
+    fireEvent.click(select);
+    fireEvent.click(screen.getAllByRole('option').find((o) => o.getAttribute('data-value') === PLAN2.planId)!);
+    const id2 = de.migration.plan.identity.replace('{source}', PLAN2.sourceSystem).replace('{date}', '30.06.2025');
+    await waitFor(() => expect(screen.getAllByText(id2).length).toBeGreaterThan(0));
+    fireEvent.click(await screen.findByRole('button', { name: de.migration.plan.abandon }));
+    fireEvent.click(await screen.findByRole('button', { name: de.migration.plan.abandon }));
+    const id1 = de.migration.plan.identity.replace('{source}', PLAN.sourceSystem).replace('{date}', '01.01.2026');
+    await waitFor(() => expect(screen.getAllByText(id1).length).toBeGreaterThan(0));
+    await late(200);
+    expect(screen.queryAllByText(de.migration.plan.stopped.replace('{identity}', id2))).toHaveLength(0);
+    expect(screen.getAllByText(id1).length).toBeGreaterThan(0);
+  });
+
+  it('opens the running takeover first, not a stopped one that is listed before it', async () => {
+    const stopped = { ...PLAN2, state: 'abandoned', planPhase: null };
+    render(
+      tree(
+        {
+          migration_list_plans: ok({ plans: [stopped, PLAN] }),
+          migration_get_plan: (input) => ok({ plan: input.planId === PLAN.planId ? PLAN : stopped, steps: [STEP()], nextAction: null }),
+        },
+        false,
+      ),
+    );
+    expect(await screen.findByRole('button', { name: de.migration.plan.abandon })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: de.migration.plan.startNew })).toBeNull();
+  });
+
   it('f7: a refused abandon NAMES the blocker instead of reloading in silence (role="alert")', async () => {
     render(
       tree(
@@ -460,7 +548,13 @@ describe('Migration surface', () => {
     expect(await screen.findByText(de.migration.approval.error)).toBeTruthy();
   });
 
-  it('f7: a refused rollback NAMES the failure on the diverged row, so the sole recovery is not a silent dead button', async () => {
+  it.each([
+    ['not_reversible', {}, 'reverseError'],
+    ['period_locked', { reason: null }, 'reverseLocked'],
+    ['period_locked', { reason: 'vat_filed' }, 'reverseSealed'],
+    ['period_locked', { reason: 'year_close' }, 'reverseSealed'],
+    ['opening_reversed_in_another_year', {}, 'reverseOtherYear'],
+  ] as const)('f7: a refused rollback NAMES the failure on the diverged row, so the sole recovery is not a silent dead button (%s %o)', async (error, more, sentence) => {
     render(
       tree(
         {
@@ -470,13 +564,13 @@ describe('Migration surface', () => {
             steps: [STEP({ state: 'diverged' })],
             nextAction: null,
           }),
-          migration_rollback_step: { status: 200, body: { ok: false, error: 'not_reversible' } },
+          migration_rollback_step: { status: 200, body: { ok: false, error, ...more } },
         },
         false,
       ),
     );
     fireEvent.click(await screen.findByRole('button', { name: de.migration.diverged.reverse }));
-    expect(await screen.findByText(de.migration.diverged.reverseError)).toBeTruthy();
+    expect(await screen.findByText(de.migration.diverged[sentence])).toBeTruthy();
   });
 
   it('does not offer abandon on an already-abandoned plan (K-18)', async () => {
@@ -489,6 +583,7 @@ describe('Migration surface', () => {
         false,
       ),
     );
+    await openStopped();
     await screen.findByText(de.migration.dataClass.contacts);
     expect(screen.queryByRole('button', { name: de.migration.plan.abandon })).toBeNull();
   });

@@ -52,6 +52,9 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url));
  * the code, checkable by a reader; "not needed" is not one.
  */
 const NOT_GOVERNED = {
+  // Pick u4 (23.12.2026): the batch posts nothing by itself. Every item runs `reverse_entry` or `reopen_bank_line` as its
+  // own governed call under the caller's seat, so an asking dial files one Vorschlag per item (undo-bookings.test.mjs).
+  undo_bookings: 'dispatches: each item is its own governed reverse_entry or reopen_bank_line call',
   // D241 an-disp-to-date: with assets.depreciate_to_disposal on, the preview runs the real run and plan inside a
   // transaction it always rolls back (discardingChanges), so nothing it posts survives (test/assets/an1-money-rows.test.mjs
   // counts every table before and after).
@@ -72,6 +75,20 @@ const NOT_GOVERNED = {
   // A42: the Umsatz review runs the real import_settlement inside `discardingChanges`, a transaction it always
   // rolls back, so nothing it posts survives (test/settlement/umsatz-review.test.mjs snapshots every table).
   settlement_review: 'read: runs import_settlement inside a transaction it always rolls back (discardingChanges)',
+  // D346: the issue preview runs the real issue of a draft inside `discardingChanges`, a transaction it always rolls back, so
+  // nothing it posts survives (test/sales/issue-preview.test.mjs compares every table before and after, refused halfway too).
+  issue_preview: 'read: runs the issue of a draft inside a transaction it always rolls back (discardingChanges)',
+  // A credit for an invoice taken over from another program is always a draft. The verb tries its posting to say what it
+  // would give back, inside `discardingChanges`; issue_credit_note posts, and that one is governed under `issue`
+  // (test/sales/credit-taken-over.test.mjs: the trial leaves nothing).
+  create_credit_note: 'drafts: tries the posting inside a transaction it always rolls back (discardingChanges)',
+  // US-A14.30: a write-off or Skonto on an invoice taken over is tried to measure the VAT it gives back, inside `discardingChanges`
+  // (test/payments/write-off-taken-over.test.mjs: neither the question nor the trial leaves an entry). The list of Vorschläge plans without the trial.
+  preview_payment: 'read: tries the correction inside a transaction it always rolls back (discardingChanges)',
+  list_drafted_actions: 'read: paymentProposalWarnings plans with withoutTrial, which leaves the rolled-back trial out',
+  // A43 §2c: the question of two sources previews an answer by the real act, rolled back (`attempt`, readingAnswer.ts);
+  // test/settlement/what-is-booked.test.mjs counts every table before and after.
+  settlement_pair_questions: 'read: tries the answer inside a transaction it always rolls back (attempt, discardingChanges)',
   // D186: the estimate previews only `accounts` and `rule` targets (the pure composer path, `expandEntry`), never a
   // settlement, so it never reaches the rolled-back booking; the row census in test/dashboards/kpis.test.mjs holds it.
   dashboard_revenue_estimate: 'read: composeBankLine for accounts and rule targets only (the pure preview), never a settlement',
@@ -85,6 +102,13 @@ const NOT_GOVERNED = {
   quotes_expire_sweep: "transitionDocument on type='quote' rows only (no-op poster)",
   quotes_revise: "transitionDocument on a type='quote' row only (no-op poster)",
   // `portal_quote_accept` left this list too: governed under `issue`, the seam resolving its token (D161).
+  // Lohn L1c (train-2112 critic r1 MEDIUM-1): human-only, refused to every governed seat in the engine before it reads
+  // the claim (`person_only`, src/core/payroll/netClaims.ts), so no agent path reaches postEntry (test/payroll/claim-settle-person-only.test.mjs).
+  payroll_claim_settle: 'human-only: the engine refuses every governed seat person_only before any read, so no agent call can mint an entry',
+  // Lohn L7: the same for a wage run computed in TILL (test/payroll/lohn-l7-journal.test.mjs, the agent seat).
+  payroll_run_post: 'human-only: the engine refuses every governed seat person_only before any read, so no agent call can mint an entry',
+  payroll_run_reverse: 'human-only: the engine refuses every governed seat person_only before any read, so no agent call can mint an entry',
+  payroll_run_pay: 'human-only: the engine refuses every governed seat person_only before any read, so no agent call can mint an entry',
 };
 
 /**

@@ -26,6 +26,7 @@
 
 import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
+import { markPlanCommitted } from '../data/portability.js';
 import { err, ok } from '../result.js';
 import { getFileContent, deleteFile } from '../files/files.js';
 import { parseSource, isParseFailure, type ParsedRow } from './adapters/parse.js';
@@ -64,6 +65,8 @@ function optStr(value: unknown, field: string): Result | undefined {
 interface ArchiveSourceRow {
   readonly row: ParsedRow;
   readonly fileId: string;
+  /** D286 point 4 (his-amounts): the row came from a workbook, whose number cells hold francs. */
+  readonly fromWorkbook: boolean;
 }
 
 function gatherHistoryRows(ctx: WorkspaceContext, plan: PlanRow): { rows: ArchiveSourceRow[]; errors: string[] } {
@@ -83,7 +86,8 @@ function gatherHistoryRows(ctx: WorkspaceContext, plan: PlanRow): { rows: Archiv
       errors.push(`source_unparseable:${file.file_id}`);
       continue;
     }
-    for (const row of parsed.rows) rows.push({ row, fileId: file.file_id as string });
+    const fromWorkbook = (file.adapter as string | null) === 'xlsx';
+    for (const row of parsed.rows) rows.push({ row, fileId: file.file_id as string, fromWorkbook });
   }
   return { rows, errors };
 }
@@ -108,14 +112,36 @@ function normalizeHeader(header: string): string {
 }
 
 function fieldOf(row: ParsedRow, field: keyof typeof ALIASES): string | undefined {
+  return fieldEntry(row, field)?.value;
+}
+
+/** The value and the normalised header it was found under. */
+function fieldEntry(row: ParsedRow, field: keyof typeof ALIASES): { value: string; header: string } | undefined {
   const wanted = ALIASES[field] as readonly string[];
   for (const key of Object.keys(row)) {
-    if (wanted.includes(normalizeHeader(key))) {
+    const header = normalizeHeader(key);
+    if (wanted.includes(header)) {
       const value = String(row[key] ?? '').trim();
-      if (value !== '') return value;
+      if (value !== '') return { value, header };
     }
   }
   return undefined;
+}
+
+/**
+ * D286 point 4 (his-amounts): an amount cell of a WORKBOOK. Excel stores a number, not text, and the grid writes a
+ * whole amount without decimals (1234.00 reads «1234»), so a whole number from a workbook is FRANCS, never Rappen.
+ * Only a column named as Rappen (`DebitMinor`, `CreditMinor`) keeps the integer as Rappen. A text file keeps
+ * `parseAmountMinor`'s rule unchanged (a whole number is Rappen, as TILL's own export writes it).
+ */
+function amountMinorOf(entry: { value: string; header: string } | undefined, fromWorkbook: boolean): number | null {
+  if (entry === undefined) return 0;
+  const minorColumn = entry.header.endsWith('minor');
+  if (fromWorkbook && !minorColumn && /^-?\d+$/.test(entry.value.replace(/['’\s]/g, ''))) {
+    const whole = parseAmountMinor(entry.value);
+    return whole === null ? null : whole * 100;
+  }
+  return parseAmountMinor(entry.value);
 }
 
 /**
@@ -201,7 +227,7 @@ function parseArchive(ctx: WorkspaceContext, plan: PlanRow): ParsedArchive {
   const rowErrors: string[] = [];
   const unmapped = new Set<string>();
 
-  rows.forEach(({ row, fileId }, index) => {
+  rows.forEach(({ row, fileId, fromWorkbook }, index) => {
     const date = parseDate(fieldOf(row, 'date'));
     if (date === null) {
       rowErrors.push(`row:${index}:invalid_date`);
@@ -212,8 +238,8 @@ function parseArchive(ctx: WorkspaceContext, plan: PlanRow): ParsedArchive {
       rowErrors.push(`row:${index}:missing_account`);
       return;
     }
-    const debitMinor = parseAmountMinor(fieldOf(row, 'debit'));
-    const creditMinor = parseAmountMinor(fieldOf(row, 'credit'));
+    const debitMinor = amountMinorOf(fieldEntry(row, 'debit'), fromWorkbook);
+    const creditMinor = amountMinorOf(fieldEntry(row, 'credit'), fromWorkbook);
     if (debitMinor === null || creditMinor === null) {
       rowErrors.push(`row:${index}:invalid_amount`);
       return;
@@ -477,6 +503,7 @@ export function archiveImport(
           step.id,
           ctx.workspaceId,
         );
+      markPlanCommitted(ctx.store.db, ctx.workspaceId, plan.id, now);
     });
 
     const lineCount = parsed.entries.reduce((sum, e) => sum + e.lines.length, 0);
@@ -919,7 +946,9 @@ export function archiveComparative(ctx: WorkspaceContext, input: ArchiveComparat
       `SELECT l.target_account_id AS account_id, a.number AS number, a.type AS type,
               SUM(CASE WHEN e.entry_date <= ? THEN l.debit_minor - l.credit_minor ELSE 0 END) AS cumulative_net,
               SUM(CASE WHEN e.entry_date >= ? AND e.entry_date <= ? THEN l.debit_minor ELSE 0 END) AS window_debit,
-              SUM(CASE WHEN e.entry_date >= ? AND e.entry_date <= ? THEN l.credit_minor ELSE 0 END) AS window_credit
+              SUM(CASE WHEN e.entry_date >= ? AND e.entry_date <= ? THEN l.credit_minor ELSE 0 END) AS window_credit,
+              SUM(CASE WHEN e.entry_date <= ? THEN 1 ELSE 0 END) AS lines_to_date,
+              SUM(CASE WHEN e.entry_date >= ? AND e.entry_date <= ? THEN 1 ELSE 0 END) AS lines_in_window
          FROM gl_archive_line l
          JOIN gl_archive_entry e ON e.id = l.entry_id AND e.workspace_id = l.workspace_id
          LEFT JOIN account a ON a.id = l.target_account_id AND a.workspace_id = l.workspace_id
@@ -932,6 +961,9 @@ export function archiveComparative(ctx: WorkspaceContext, input: ArchiveComparat
       input.to,
       input.from ?? '9999-12-31',
       input.to,
+      input.to,
+      input.from ?? '9999-12-31',
+      input.to,
       ctx.workspaceId,
     ) as Array<{
     account_id: string | null;
@@ -940,13 +972,19 @@ export function archiveComparative(ctx: WorkspaceContext, input: ArchiveComparat
     cumulative_net: number;
     window_debit: number;
     window_credit: number;
+    lines_to_date: number;
+    lines_in_window: number;
   }>;
 
   const byAccount: ArchiveComparativeAccount[] = [];
   let unassignedNetMinor = 0;
+  // Counted, not only netted: an entry with both sides unmapped nets to zero and is missing all the same.
+  const unassignedLines = { toDate: 0, inWindow: 0 };
   for (const r of rows) {
     if (r.account_id === null || r.number === null || r.type === null) {
       unassignedNetMinor += r.cumulative_net;
+      unassignedLines.toDate += r.lines_to_date;
+      unassignedLines.inWindow += r.lines_in_window;
       continue;
     }
     byAccount.push({
@@ -966,6 +1004,7 @@ export function archiveComparative(ctx: WorkspaceContext, input: ArchiveComparat
     coveredTo: lastEver,
     byAccount,
     unassignedNetMinor,
+    unassignedLines,
   });
 }
 

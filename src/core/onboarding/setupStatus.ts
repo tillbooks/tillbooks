@@ -20,6 +20,7 @@ import type { WorkspaceContext } from '../context.js';
 import { getSetting, settingInForce } from '../settings/settings.js';
 import { settingDef } from '../settings/registry.js';
 import { isGovernedSeat } from '../access/capability.js';
+import { agentCopyRefused } from '../settlement/payerCopy.js';
 import { BOOK_AREAS, bookAreaKey, type BookArea, type Betriebsart } from '../settings/bookAreas.js';
 import {
   SETUP_AREAS,
@@ -42,6 +43,7 @@ import {
   type SetupStepDef,
   type SetupText,
 } from './setupCatalog.js';
+import { addressVersion } from '../setup/addressVersion.js';
 import { SETUP_AGENT_MAY_ANSWER_KEY, SETUP_SKIPPED_STEPS_KEY } from './setupSettings.js';
 import { parseSkippedSteps, PERSON_ONLY_SKIP_STEPS } from './setupRules.js';
 import { PROBE_FREE_STEPS, SETUP_DEFAULT_VALUES, probeAll, type SetupEvidence } from './setupProbes.js';
@@ -60,6 +62,7 @@ export const SETUP_EVIDENCE_CAPABILITY: Readonly<Record<string, string>> = {
   T2: 'read_members',
   T4: 'manage_agent_dial', // the agent dial (get_agent_dial)
   S1: 'manage_data_export', // the backup history (list_backups)
+  S2: 'manage_data_export', // and what a check of one found
 };
 const ASKED_CAPABILITY = 'tasks.read';
 export type SetupShow = 'needed' | 'all';
@@ -93,6 +96,8 @@ export interface SetupStepStatus {
   fromMigration: boolean;
   /** What an inline step's fields hold today, so the form opens filled. */
   values: Record<string, string>;
+  /** The address step only: send it back as `seen` with the address (`set_creditor_profile`). */
+  addressVersion?: string;
 }
 
 export interface SetupOutcomeStatus {
@@ -264,7 +269,7 @@ function addressFields(json: string | null): Record<string, string> {
   try {
     const a = JSON.parse(json) as Record<string, unknown>;
     const out: Record<string, string> = {};
-    for (const f of ['street', 'buildingNo', 'zip', 'town']) if (typeof a[f] === 'string') out[f] = a[f] as string;
+    for (const f of ['street', 'buildingNo', 'zip', 'town', 'country']) if (typeof a[f] === 'string') out[f] = a[f] as string;
     return out;
   } catch {
     return {};
@@ -280,9 +285,15 @@ function valuesOf(ctx: WorkspaceContext, step: SetupStepDef, facts: WorkspaceFac
     case 'V4':
       return facts.creditor_iban ? { iban: facts.creditor_iban } : {};
     case 'Z1': {
-      // The Bankkonto links to 1020 Bankkonto of the chart when it has one (the KMU chart does).
-      const acc = ctx.store.db.prepare("SELECT id FROM account WHERE workspace_id = ? AND number = '1020'").get(ctx.workspaceId) as { id: string } | undefined;
-      return acc === undefined ? {} : { ledgerAccountId: acc.id };
+      // The account the new Bankkonto is proposed to link to: 1020 of the chart, else the next of 1020 to 1029 no live
+      // Bankkonto uses. A proposal only: the form shows it filled, a person (or an agent) may name another one.
+      const free = ctx.store.db.prepare(
+        `SELECT a.id FROM account a
+          WHERE a.workspace_id = ? AND a.type = 'asset' AND a.archived = 0 AND a.number BETWEEN '1020' AND '1029' AND length(a.number) = 4
+            AND NOT EXISTS (SELECT 1 FROM bank_account b WHERE b.workspace_id = a.workspace_id AND b.ledger_account_id = a.id AND b.archived = 0)
+          ORDER BY a.number LIMIT 1`,
+      ).get(ctx.workspaceId) as { id: string } | undefined;
+      return free === undefined ? {} : { ledgerAccountId: free.id };
     }
     default:
       return {};
@@ -389,10 +400,11 @@ export function setupStatus(ctx: WorkspaceContext, input: SetupStatusInput = {})
       kind: step.kind,
       fields: (step.fields ?? []).map((f) => ({ field: f.field, label: f.label, ask: f.ask })),
       missing,
-      how: { verb: step.verb, route: step.route, agent: step.agent },
+      how: { verb: step.verb, route: step.route, agent: step.verb === 'create_backup' && agentCopyRefused(ctx) ? 'person_only' : step.agent },
       note: step.note === undefined ? null : SETUP_NOTES[step.note],
       fromMigration: step.fromMigration === true && isMover(answers),
       values,
+      ...(step.id === 'F2' ? { addressVersion: addressVersion(ctx, facts.creditor_address) } : {}),
     });
   }
 

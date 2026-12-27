@@ -1,81 +1,19 @@
 /**
- * The period control both A25 screens share: a granularity toggle (Monat / Jahr) and the matching
- * picker, a month input or a year input. It emits the period string the engine parses (`YYYY-MM` or
- * `YYYY`, the two shapes `parseReviewPeriod` accepts; no quarter, per D115).
- *
- * The toggle is the shared Segmented (K-11, D137: it replaced the hand-rolled `.rv-seg` family), a
- * real radio group a keyboard and a screen reader move through; the picker is a `.field` (K-15).
- *
- * D190 adds the Export page's two controls beside it: `RangeField` (Von, Bis and the quick picks, for the
- * journal and the statements) and `VatPeriodField` (the fixed MWST periods, for the MWST export). Review
- * keeps `PeriodField` unchanged: a review still runs over a lockable month or year.
+ * The Export page's two period controls (D190): `RangeField` (Von, Bis and the quick picks, for the journal and the
+ * statements) and `VatPeriodField` (the fixed MWST periods, for the MWST export). The page Prüfung has its own month
+ * picker (`MonthPicker.tsx`): a review runs over a lockable month or year.
  */
 import { useT } from '../../i18n';
+import { DateField } from '../../components/DateField';
+import { MonthField } from '../../components/MonthField';
 import { Segmented } from '../../components/Segmented';
 import { isIsoDate, isoToday, rangeOfShape, shapeOfRange } from './model';
-import type { DateRange, Granularity, RangeShape, VatGranularity, VatPeriodParts } from './model';
-
-export interface PeriodFieldProps {
-  granularity: Granularity;
-  month: string;
-  year: string;
-  onGranularity: (g: Granularity) => void;
-  onMonth: (v: string) => void;
-  onYear: (v: string) => void;
-}
-
-export function PeriodField({
-  granularity,
-  month,
-  year,
-  onGranularity,
-  onMonth,
-  onYear,
-}: PeriodFieldProps) {
-  const t = useT();
-  return (
-    <div className="rv-period">
-      <Segmented<Granularity>
-        label={t('review.period.granularity')}
-        options={[
-          { value: 'month', label: t('review.period.month') },
-          { value: 'year', label: t('review.period.year') },
-        ]}
-        value={granularity}
-        onChange={onGranularity}
-      />
-
-      {granularity === 'month' ? (
-        <label className="rv-period-input">
-          <span className="visually-hidden">{t('review.period.monthLabel')}</span>
-          <input
-            type="month"
-            className="field rv-period-value"
-            value={month}
-            max="2999-12"
-            onChange={(e) => onMonth(e.target.value)}
-          />
-        </label>
-      ) : (
-        <label className="rv-period-input">
-          <span className="visually-hidden">{t('review.period.yearLabel')}</span>
-          <input
-            type="number"
-            className="field rv-period-value rv-period-year"
-            value={year}
-            min={2000}
-            max={2999}
-            step={1}
-            onChange={(e) => onYear(e.target.value)}
-          />
-        </label>
-      )}
-    </div>
-  );
-}
+import type { DateRange, RangeShape, VatGranularity, VatPeriodParts } from './model';
 
 export interface RangeFieldProps {
   range: DateRange;
+  /** `MM-DD`: «Jahr» is the business year. */
+  fiscalYearStart: string;
   onRange: (range: DateRange) => void;
 }
 
@@ -85,34 +23,22 @@ export interface RangeFieldProps {
  * is none of the three shows no pick as chosen. The engine is the judge of a bad range (it refuses by
  * name, and the page says so), so a half-typed date never blocks typing here.
  */
-export function RangeField({ range, onRange }: RangeFieldProps) {
+export function RangeField({ range, fiscalYearStart, onRange }: RangeFieldProps) {
   const t = useT();
-  const shape = shapeOfRange(range);
+  const shape = shapeOfRange(range, fiscalYearStart);
   const fill = (next: RangeShape) => {
     if (next === 'custom') return;
-    onRange(rangeOfShape(next, isIsoDate(range.from) ? range.from : isoToday()));
+    onRange(rangeOfShape(next, isIsoDate(range.from) ? range.from : isoToday(), fiscalYearStart));
   };
   return (
     <div className="rv-period ex-range">
       <label className="ex-range-bound">
         <span className="ex-range-word">{t('export.range.from')}</span>
-        <input
-          type="date"
-          className="field rv-period-value ex-range-date"
-          value={range.from}
-          max="2999-12-31"
-          onChange={(e) => onRange({ from: e.target.value, to: range.to })}
-        />
+        <DateField draft value={range.from || null} max="2999-12-31" onChange={(iso) => onRange({ from: iso ?? '', to: range.to })} />
       </label>
       <label className="ex-range-bound">
         <span className="ex-range-word">{t('export.range.to')}</span>
-        <input
-          type="date"
-          className="field rv-period-value ex-range-date"
-          value={range.to}
-          max="2999-12-31"
-          onChange={(e) => onRange({ from: range.from, to: e.target.value })}
-        />
+        <DateField draft value={range.to || null} max="2999-12-31" onChange={(iso) => onRange({ from: range.from, to: iso ?? '' })} />
       </label>
       <Segmented<RangeShape>
         label={t('export.range.label')}
@@ -170,16 +96,7 @@ export function VatPeriodField({ granularity, parts, onGranularity, onParts }: V
         onChange={onGranularity}
       />
       {granularity === 'month' ? (
-        <label className="rv-period-input">
-          <span className="visually-hidden">{t('export.vatPeriod.monthLabel')}</span>
-          <input
-            type="month"
-            className="field rv-period-value"
-            value={parts.month}
-            max="2999-12"
-            onChange={(e) => onParts({ ...parts, month: e.target.value })}
-          />
-        </label>
+        <MonthField ariaLabel={t('export.vatPeriod.monthLabel')} value={parts.month} onChange={(month) => onParts({ ...parts, month })} />
       ) : (
         yearInput
       )}

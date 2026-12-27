@@ -669,7 +669,7 @@ test('a verbatim Vorschlag that stated no supply date, moved into 2024, states i
   const { reopenState, composerRequest, BLANK_SATZ } = await import(
     pathToFileURL(fileURLToPath(new URL('../../app/src/surfaces/Journal/composerModel.ts', import.meta.url))).href
   );
-  const { computeVatReturn } = await import('../../dist/core/vat/index.js');
+  const { computeVatReturn } = await import('../../dist/core/vat/abrechnung.js');
   const w = world();
   const lines = [
     { account: w.byNumber('1100'), debit: 176 },

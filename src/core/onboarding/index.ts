@@ -16,6 +16,7 @@ export type {
   DiscardDemoWorkspaceInput,
   DiscardDemoWorkspaceOk,
 } from './demo.js';
+export { archiveEmptyBankAccount, heldByBankAccount, registerBankAccount } from './emptyBankAccount.js';
 export { ONBOARDING_SCHEMA_SQL } from './schema.js';
 export { setupStatus, SETUP_SHOW_VALUES } from './setupStatus.js';
 export type {

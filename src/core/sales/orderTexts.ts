@@ -84,6 +84,18 @@ interface Words {
   unitPriceNet: string;
   lineNet: string;
   totalNet: string;
+  /** US-D03.44: the lot, its last day and the serial number a slip line names. */
+  lot: string;
+  bestBefore: string;
+  /**
+   * US-J01.17: the word before the last day of a lot whose day is its use-by day. de, fr and it are the wording of the food
+   * labelling ordinance (LIV, SR 817.022.16, Anhang 8 Ziff. 2.1, consolidation of 1 July 2025); the ordinance has no
+   * English text, `use by` is the common English term.
+   */
+  useBy: string;
+  serial: string;
+  /** US-D03.50: the mark of a slip that is not issued yet. */
+  draft: string;
 }
 
 const WORDS: Readonly<Record<OrderLocale, Words>> = {
@@ -110,6 +122,11 @@ const WORDS: Readonly<Record<OrderLocale, Words>> = {
     unitPriceNet: 'Preis netto',
     lineNet: 'Betrag netto',
     totalNet: 'Total netto',
+    lot: 'Charge',
+    bestBefore: 'haltbar bis',
+    useBy: 'zu verbrauchen bis',
+    serial: 'Seriennummer',
+    draft: 'Entwurf',
   },
   'fr-CH': {
     order: 'Commande',
@@ -134,6 +151,11 @@ const WORDS: Readonly<Record<OrderLocale, Words>> = {
     unitPriceNet: 'Prix net',
     lineNet: 'Montant net',
     totalNet: 'Total net',
+    lot: 'Lot',
+    bestBefore: 'à utiliser de préférence avant le',
+    useBy: "à consommer jusqu'au",
+    serial: 'Numéro de série',
+    draft: 'Projet',
   },
   'it-CH': {
     order: 'Ordine',
@@ -158,6 +180,11 @@ const WORDS: Readonly<Record<OrderLocale, Words>> = {
     unitPriceNet: 'Prezzo netto',
     lineNet: 'Importo netto',
     totalNet: 'Totale netto',
+    lot: 'Lotto',
+    bestBefore: 'da utilizzare preferibilmente entro il',
+    useBy: 'da consumare entro',
+    serial: 'Numero di serie',
+    draft: 'Bozza',
   },
   en: {
     order: 'Order',
@@ -182,6 +209,11 @@ const WORDS: Readonly<Record<OrderLocale, Words>> = {
     unitPriceNet: 'Net price',
     lineNet: 'Net amount',
     totalNet: 'Net total',
+    lot: 'Lot',
+    bestBefore: 'best before',
+    useBy: 'use by',
+    serial: 'Serial number',
+    draft: 'Draft',
   },
 };
 

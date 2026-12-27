@@ -61,9 +61,9 @@ export function BankGroupHead({ group, lines, picked, onPick, folded, onFold, di
         )}
       </span>
       {/* The whole head folds its group (the fold is a text button, so no icon-only control): mark, name, count, sum, and
-          the chevron last, as the mockup draws it. Its words («Zuklappen» / «Aufklappen») on hover. */}
+          the chevron last, as the mockup draws it. A chevron needs no words on hover (24.12.2026). */}
       <h3 className="bank-group__title" id={headId}>
-        <Tooltip content={foldWords}>
+        <Tooltip content={foldWords} quiet>
           <button type="button" className="bank-group__fold" aria-expanded={!folded} data-group-fold={group} onClick={onFold}>
             <span className={group === 'needs' ? 'bank-group__lead bank-group__lead--needs' : 'bank-group__lead'}>
               {group === 'needs' ? <OpenRingGlyph size={16} aria-hidden="true" /> : <ApproveGlyph size={16} aria-hidden="true" />}

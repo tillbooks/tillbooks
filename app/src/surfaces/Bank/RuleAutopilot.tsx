@@ -3,15 +3,19 @@
  * "Gestoppt" while `rules.autobook` is off) and, in the editor, the switch "Künftig automatisch". The switch
  * is enabled only when the engine says the rule may be granted now (or when it is on, to switch it off);
  * otherwise the reason is on hover. Granting is a person's act (the engine refuses a governed seat), and
- * the ceiling it fixes is shown beside it. Reads `autobook_candidates`; writes `grant_rule_autobook` and
- * `revoke_rule_autobook`.
+ * the ceiling it fixes is shown beside it. Reads `autobook_candidates`; writes `grant_rule_autobook`,
+ * `revoke_rule_autobook` and, while the rule books, `set_rule_autobook_ceiling` (the pen beside its limit).
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { formatMoney, useT } from '../../i18n';
+import { IconButton } from '../../components/IconButton';
+import { useCan, CAP } from '../../lib/capabilities';
+import { parseAmountMinor } from '../../lib/decimalInput';
+import { minorToInput } from '../Payments/amount';
 import type { AutobookCandidate, AutobookCandidatesOk } from '../../../../src/core/banking/autobook';
 import { AskFirstQuestion } from './AskFirstQuestion';
 
@@ -101,15 +105,84 @@ export function RuleAutopilotSwitch({ workspaceId, candidate, offerAfter, onChan
         <input type="checkbox" role="switch" checked={on} disabled={!enabled || busy} aria-describedby={`autobook-hint-${candidate.standardId}`} onChange={() => void flip()} />
         {t('autobook.switch.label')}
       </label>
-      <p id={`autobook-hint-${candidate.standardId}`} className="bank-rules__autoswitch-hint">
-        {hint ?? (ceiling !== null ? t('autobook.switch.ceiling', { ceiling: formatMoney(ceiling.amountMinor, ceiling.currency), currency: ceiling.currency }) : '')}
-      </p>
+      <div className="bank-rules__limit">
+        <p id={`autobook-hint-${candidate.standardId}`} className="bank-rules__autoswitch-hint">
+          {hint ?? (ceiling !== null ? t('autobook.switch.ceiling', { ceiling: formatMoney(ceiling.amountMinor, ceiling.currency), currency: ceiling.currency }) : '')}
+        </p>
+        {on && ceiling !== null && <RuleLimit workspaceId={workspaceId} standardId={candidate.standardId} ceiling={ceiling} onChanged={onChanged} />}
+      </div>
       {error !== null && (
         <p className="bank-rules__autoswitch-error" role="alert">
           {error}
         </p>
       )}
     </div>
+  );
+}
+
+/** The pen beside the limit of a rule that books on its own: a person types another amount, and the rule goes on with it. */
+function RuleLimit({ workspaceId, standardId, ceiling, onChanged }: { workspaceId: string; standardId: string; ceiling: { amountMinor: number; currency: string }; onChanged: () => void }) {
+  const t = useT();
+  const client = useClient();
+  const mayPost = useCan(CAP.post);
+  const [typed, setTyped] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // One key for one amount, also when the answer got lost and the same amount is sent again.
+  const sent = useRef({ minor: 0, key: '' });
+  const name = t('autobook.limit.name');
+  if (typed === null) return <IconButton icon="edit" small name={t('autobook.limit.change')} context="" disabled={!mayPost} onClick={() => setTyped(minorToInput(ceiling.amountMinor))} />;
+  const close = () => {
+    setTyped(null);
+    setError(null);
+  };
+  const save = async () => {
+    const minor = parseAmountMinor(typed);
+    if (minor === null || minor <= 0) return setError(t('autobook.limit.invalid'));
+    if (minor === ceiling.amountMinor) return close();
+    if (sent.current.minor !== minor) sent.current = { minor, key: crypto.randomUUID() };
+    setBusy(true);
+    const { body } = await client.call('set_rule_autobook_ceiling', { workspaceId, standardId, ceilingMinor: minor, idempotencyKey: sent.current.key });
+    setBusy(false);
+    if (isErr(body)) {
+      const earned = (body as { earnedMinor?: unknown }).earnedMinor;
+      return setError(body.error === 'autobook_ceiling_above_earned' && typeof earned === 'number' ? t('autobook.limit.aboveEarned', { earned: formatMoney(earned, ceiling.currency) }) : t('autobook.switch.failed'));
+    }
+    sent.current = { minor: 0, key: '' };
+    close();
+    onChanged();
+  };
+  return (
+    <>
+      <input
+        className="field t-num bank-rules__limit-field"
+        inputMode="decimal"
+        aria-label={`${name} (${ceiling.currency})`}
+        aria-invalid={error !== null || undefined}
+        value={typed}
+        disabled={busy}
+        autoFocus
+        onChange={(e) => {
+          setTyped(e.target.value);
+          setError(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            void save();
+          } else if (e.key === 'Escape') {
+            e.stopPropagation();
+            close();
+          }
+        }}
+      />
+      <IconButton icon="done" small context={name} disabled={busy} onClick={() => void save()} />
+      {error !== null && (
+        <p className="bank-rules__autoswitch-error" role="alert">
+          {error}
+        </p>
+      )}
+    </>
   );
 }
 

@@ -162,6 +162,7 @@ test('[INVARIANT summary-equals-erfolgsrechnung] every fence of the query is hel
   // Nettoerlöse; the summary must read them the same way (no `LIKE '3%'` prefilter).
   const padded = must(createAccount(t.ctx, { number: '03200', name: 'Erlöse mit Nullstelle (erfunden)', type: 'income', idempotencyKey: 'acc-03200' }));
   const spaced = must(createAccount(t.ctx, { number: ' 3210', name: 'Erlöse mit Leerstelle (erfunden)', type: 'income', idempotencyKey: 'acc-3210' }));
+  t.ctx.store.db.prepare("UPDATE account SET number = ' 3210' WHERE workspace_id = ? AND number = '3210'").run(t.ctx.workspaceId); // as stored before A01 cut the ends
   manual('2026-07-17', 'padded-sale', [{ account: t.acc('1020'), debit: 1000 }, { account: padded.accountId ?? padded.account?.id, credit: 1000 }]);
   manual('2026-07-18', 'spaced-sale', [{ account: t.acc('1020'), debit: 2000 }, { account: spaced.accountId ?? spaced.account?.id, credit: 2000 }]);
   // Critic r2 M7: input VAT from any other entry (a purchase on 1170) is no fee input VAT of a settlement source.
@@ -194,13 +195,16 @@ test('[INVARIANT summary-equals-erfolgsrechnung] the comparison window reads the
 });
 
 test('the comparison window has the same length: whole months step by months, other ranges by days', () => {
-  assert.deepEqual(compareWindowOf('2026-07-01', '2026-09-30', 'previous_period'), { from: '2026-04-01', to: '2026-06-30' });
-  assert.deepEqual(compareWindowOf('2026-01-01', '2026-03-31', 'previous_period'), { from: '2025-10-01', to: '2025-12-31' });
-  assert.deepEqual(compareWindowOf('2026-03-01', '2026-03-31', 'previous_period'), { from: '2026-02-01', to: '2026-02-28' });
-  assert.deepEqual(compareWindowOf('2026-07-10', '2026-07-19', 'previous_period'), { from: '2026-06-30', to: '2026-07-09' });
-  assert.deepEqual(compareWindowOf('2024-02-01', '2024-02-29', 'previous_year'), { from: '2023-02-01', to: '2023-02-28' });
-  assert.deepEqual(compareWindowOf('2025-02-01', '2025-02-28', 'previous_year'), { from: '2024-02-01', to: '2024-02-29' });
-  assert.equal(compareWindowOf('2026-07-01', '2026-07-31', 'none'), null);
+  assert.deepEqual(compareWindowOf('2026-07-01', '2026-09-30', 'previous_period', '01-01'), { from: '2026-04-01', to: '2026-06-30' });
+  assert.deepEqual(compareWindowOf('2026-01-01', '2026-03-31', 'previous_period', '01-01'), { from: '2025-10-01', to: '2025-12-31' });
+  assert.deepEqual(compareWindowOf('2026-03-01', '2026-03-31', 'previous_period', '01-01'), { from: '2026-02-01', to: '2026-02-28' });
+  assert.deepEqual(compareWindowOf('2026-07-10', '2026-07-19', 'previous_period', '01-01'), { from: '2026-06-30', to: '2026-07-09' });
+  assert.deepEqual(compareWindowOf('2024-02-01', '2024-02-29', 'previous_year', '01-01'), { from: '2023-02-01', to: '2023-02-28' });
+  assert.deepEqual(compareWindowOf('2025-02-01', '2025-02-28', 'previous_year', '01-01'), { from: '2024-02-01', to: '2024-02-29' });
+  // A window that is not whole months keeps its dates: one day is compared with one day.
+  assert.deepEqual(compareWindowOf('2025-02-28', '2025-02-28', 'previous_year', '01-01'), { from: '2024-02-28', to: '2024-02-28' });
+  assert.deepEqual(compareWindowOf('2025-02-10', '2025-02-28', 'previous_year', '01-01'), { from: '2024-02-10', to: '2024-02-28' });
+  assert.equal(compareWindowOf('2026-07-01', '2026-07-31', 'none', '01-01'), null);
 });
 
 // --- invariant 2 -------------------------------------------------------------------------------------------
@@ -444,7 +448,7 @@ test('settlement_periods: a booked month, a month with an event waiting for a pe
   const q = must(settlementPeriods(t.ctx, { around: '2026-08-15' }));
   assert.equal(q.unit, 'quarter');
   assert.equal(q.periods.length, 13);
-  assert.deepEqual(q.periods[8], { from: '2026-07-01', to: '2026-09-30', state: 'to_book', booked: 7, waiting: 1, observed: 9 });
+  assert.deepEqual(q.periods[8], { from: '2026-07-01', to: '2026-09-30', state: 'to_book', booked: 7, waiting: 1, observed: 9, waitingForPayout: 0 });
   refused(settlementPeriods(t.ctx, { unit: 'week' }), 'invalid_input');
 });
 

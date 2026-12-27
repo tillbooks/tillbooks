@@ -33,15 +33,17 @@ import { Status } from '../../components/Status';
 import { Segmented } from '../../components/Segmented';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
 import { useBookAgain } from '../../components/BookAgain';
+import { useApprovalQuestion, type ApprovalSeen } from './approvalQuestion';
 import { announceAttentionChanged } from '../Attention/attentionSummary';
 import { BatchConfirm, batchTotalsOf, parseBatchAnswer } from '../Attention/Batch';
 import { useDialLevels } from './useDialLevels';
 import { useAccountNames } from './useAccountNames';
 import { VorschlagRow, VorschlagSelectionBar } from './VorschlagRow';
 import { VorschlagDetail } from './VorschlagDetail';
+import { noFileWords } from './noFileWords';
 import { RejectControl } from './RejectControl';
 import { DecisionToast, type ToastState } from './DecisionToast';
-import { VORSCHLAG_STALE } from './model';
+import { VORSCHLAG_STALE, staleKeys } from './model';
 import { decidedByOf, parseVorschlaege, rowFacts, searchText, verbWords, type Certainty, type VorschlagItem, type VorschlagStatusKey } from './vorschlagView';
 import './Vorschlaege.css';
 
@@ -100,6 +102,7 @@ export function Vorschlaege() {
   const [rowStatus, setRowStatus] = useState<ReadonlyMap<string, string>>(new Map());
   const toastSeq = useRef(0);
   const { ask: askBookAgain, dialog: bookAgainDialog } = useBookAgain();
+  const { ask: askFirst, dialog: approvalQuestion } = useApprovalQuestion();
   const dial = useDialLevels(true, toast?.id ?? 0);
   const accountNames = useAccountNames(items.length > 0);
   const rowRefs = useRef(new Map<string, HTMLButtonElement | null>());
@@ -273,7 +276,7 @@ export function Vorschlaege() {
   );
 
   const decide = useCallback(
-    async (item: VorschlagItem, verb: 'approve_drafted_action' | 'reject_drafted_action', opts: { allowFuture?: boolean; reason?: string } = {}) => {
+    async function decide(item: VorschlagItem, verb: 'approve_drafted_action' | 'reject_drafted_action', opts: { allowFuture?: boolean; reason?: string; seen?: ApprovalSeen } = {}): Promise<void> {
       if (workspaceId === null || busy) return;
       const ws = workspaceId;
       setBusy(true);
@@ -283,6 +286,7 @@ export function Vorschlaege() {
           actionId: item.actionId,
           ...(opts.allowFuture === true ? { allowFuture: true } : {}),
           ...(opts.reason !== undefined ? { reason: opts.reason } : {}),
+          ...opts.seen,
           ...confirmation,
         });
       const res = await send();
@@ -301,9 +305,11 @@ export function Vorschlaege() {
       };
       if (!isErr(res.body)) {
         landed();
+        const noFile = noFileWords(t, res.body);
+        if (noFile !== null) say({ tone: 'warn', message: noFile });
         return;
       }
-      if (res.body.error === VORSCHLAG_STALE) {
+      if (res.body.error === VORSCHLAG_STALE && res.body.reason !== 'no_pin') {
         say({ tone: 'warn', message: t('agent.vq.toast.stale', { subject }) });
         void load();
         return;
@@ -313,6 +319,8 @@ export function Vorschlaege() {
         void load();
         return;
       }
+      // More than the customer has with you, or the last backup: the same approval again with what the person saw.
+      if (verb === 'approve_drafted_action' && askFirst(res.body, (seen) => void decide(item, verb, { ...opts, seen }))) return;
       const asked =
         verb === 'approve_drafted_action' &&
         askBookAgain(res.body, async (confirmation) => {
@@ -328,12 +336,13 @@ export function Vorschlaege() {
           }
           landed();
           return null;
-        });
+        }, item.actionTool === 'files_link' ? 'attach' : 'book');
       if (asked) return;
       // A refusal claims no outcome: it says the engine's reason, and the row stays.
       say({ tone: 'warn', message: refusalText(t, res.body) });
+      if (res.body.error === VORSCHLAG_STALE || res.body.error === 'duplicate_payments_changed' || res.body.error === 'duplicate_reason_required') void load();
     },
-    [askBookAgain, busy, client, load, moveOn, say, subjectOf, t, undoFor, workspaceId],
+    [askBookAgain, askFirst, busy, client, load, moveOn, say, subjectOf, t, undoFor, workspaceId],
   );
 
   /**
@@ -359,7 +368,7 @@ export function Vorschlaege() {
       }
       const { done, failed } = parseBatchAnswer(res.body, ids);
       const byId = new Map(rows.map((row) => [row.actionId, row]));
-      const refused = failed.map((f) => ({ id: f.id, subject: subjectOf(byId.get(f.id) as VorschlagItem), reason: f.refusal.error === VORSCHLAG_STALE ? t('agent.vq.staleRow') : refusalText(t, f.refusal) }));
+      const refused = failed.map((f) => ({ id: f.id, subject: subjectOf(byId.get(f.id) as VorschlagItem), reason: f.refusal.error === VORSCHLAG_STALE && f.refusal.reason !== 'no_pin' ? t('agent.vq.staleRow') : refusalText(t, f.refusal) }));
       setRowStatus(new Map(refused.map((r) => [r.id, r.reason])));
       setTicked(new Set(refused.map((r) => r.id)));
       const word = verb === 'approve_drafted_actions' ? 'approved' : 'rejected';
@@ -505,6 +514,7 @@ export function Vorschlaege() {
                   facts={facts}
                   lead={box}
                   stale={item.changedSinceProposal === true}
+                  staleLabel={t(staleKeys(item).row)}
                   {...(rowStatus.has(item.actionId) ? { status: <Status kind="warn" label={rowStatus.get(item.actionId) as string} /> } : {})}
                   selected={item.actionId === selectedId}
                   onSelect={() => setSelectedId(item.actionId)}
@@ -526,6 +536,7 @@ export function Vorschlaege() {
   return (
     <div className={['vq', narrow ? 'vq--narrow' : '', selected !== null ? 'vq--detail' : ''].filter(Boolean).join(' ')}>
       {bookAgainDialog}
+      {approvalQuestion}
       {toolbar}
       <div className="vq-body">
         {showList && list}

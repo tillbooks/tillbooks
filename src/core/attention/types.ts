@@ -23,7 +23,8 @@ import type { WorkspaceContext } from '../context.js';
  *
  * URGENCY IS DECLARED BY THE QUEUE, NEVER DERIVED FROM `since` (design §5b): `since` is when the item
  * entered the queue, and an old queue entry is not an overdue obligation. Only the owning module knows
- * which date matters, so only it may say `overdue`.
+ * which date matters, so only it may say `overdue`. One entity in two queues: the row that stays takes the
+ * urgency and the due day its more urgent twin declared, as a pair; the hub still says nothing of its own.
  */
 export const ATTENTION_URGENCY = ['overdue', 'due', 'open'] as const;
 export type AttentionUrgency = (typeof ATTENTION_URGENCY)[number];
@@ -151,7 +152,7 @@ export interface AttentionItem {
   /** Integer Rappen, rendered right-aligned tabular. Absent when the item carries no amount. */
   readonly amountMinor?: number;
   readonly currency?: string;
-  /** ISO. Drives the "neu" tag and the tie-break order. Nothing else. */
+  /** ISO. Drives the "neu" tag. Nothing else: the order inside a queue is the queue's own. */
   readonly since: string;
   /** ISO. The date the urgency refers to, when there is one. */
   readonly dueAt?: string;
@@ -191,6 +192,8 @@ export interface AttentionItem {
    */
   readonly figures?: VorschlagFigures | null;
   readonly changedSinceProposal?: boolean;
+  /** D309 (R1-3): why it can no longer be approved, when nothing is known to have changed: TILL checks more now. */
+  readonly staleReason?: 'no_pin';
   /**
    * D178 point 11: how many counted units this row stands for. Absent means 1; an aggregate row (one
    * Bankkonto's waiting lines) carries N, so the sum of the rows' counts IS the queue's true count and
@@ -292,6 +295,12 @@ export interface QueueProvider {
    * bank lines inside Bank).
    */
   readonly lead?: boolean;
+  /** Stands before every area inside its kind (G04 item 18: the agent's rights after a restore). */
+  readonly first?: boolean;
+  /**
+   * Who sees the queue, where one capability cannot say it: asked in place of `readCapability`. A queue it refuses counts nowhere.
+   */
+  readonly mayRead?: (ctx: WorkspaceContext) => boolean;
   /** A REGISTERED A24 capability. A provider whose capability does not resolve fails registration. */
   readonly readCapability: string;
   /** The cross-queue tie-break rank; LOWER wins the same-entity collapse. */

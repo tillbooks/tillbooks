@@ -96,7 +96,9 @@ describe('D241 an-acq-auto-draft: drafts from bill lines', () => {
       asked,
     );
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: de.assets.billDrafts.open }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'settings_get' && a.input.key === 'assets.draft_from_bill')).toBe(true));
+    await user.click(await screen.findByRole('button', { name: de.assets.page.more }));
+    await user.click(await screen.findByRole('menuitem', { name: de.assets.billDrafts.open }));
     const sheet = await screen.findByRole('dialog');
     expect(await within(sheet).findByText('1520 Informatik- und Kommunikationsanlagen')).toBeInTheDocument();
     expect(within(sheet).getAllByText('Bürohaus Muster AG')).toHaveLength(2);

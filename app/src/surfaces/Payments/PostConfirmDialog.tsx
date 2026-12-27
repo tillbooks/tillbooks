@@ -13,10 +13,12 @@
  * The checkbox is deliberately NOT pre-ticked. A person who wants to stop being asked says so; a
  * default that silently stops asking is the same failure as a destructive action with no confirm.
  */
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 
 import { useT } from '../../i18n';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
+import { RefundOver, type RefundOverCredit } from '../../components/RefundOver';
+import { useFocusTrap } from '../../components/useFocusTrap';
 
 export interface PostConfirmDialogProps {
   /** The already-formatted amount, e.g. `CHF 1'081.00`. Formatting belongs to the caller. */
@@ -28,24 +30,40 @@ export interface PostConfirmDialogProps {
    */
   verb?: string;
   busy?: boolean;
-  /** `suppress` is the checkbox. It governs the dialog and never the request. */
-  onConfirm: (suppress: boolean) => void;
+  /**
+   * US-A14.25: this pays a customer more than they have with you. The dialog then shows the box, offers no «Nicht mehr
+   * anzeigen», and asks for a reason when the book wants one. `take` pays only what is there.
+   */
+  overs?: readonly RefundOverCredit[];
+  reasonNeeded?: boolean;
+  take?: { label: string; onTake: () => void };
+  /** `suppress` is the checkbox: it governs the dialog and never the request. `reason` is what was typed, trimmed. */
+  onConfirm: (suppress: boolean, reason?: string) => void;
   onCancel: () => void;
 }
 
-export function PostConfirmDialog({ amount, verb, busy = false, onConfirm, onCancel }: PostConfirmDialogProps) {
+export function PostConfirmDialog({ amount, verb, busy = false, overs = [], reasonNeeded = false, take, onConfirm, onCancel }: PostConfirmDialogProps) {
   const t = useT();
   const titleId = useId();
   const checkboxId = useId();
   const [suppress, setSuppress] = useState(false);
+  const [reason, setReason] = useState('');
+  const warns = overs.length > 0;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  // Opens on the safe way out. The first control is the checkbox, and a stray Space there would switch
+  // this question off for every later payment.
+  useFocusTrap(panelRef, { onEscape: onCancel, initialFocus: cancelRef });
 
   return (
     <div className="pay-confirm-overlay" role="presentation" onClick={onCancel}>
       <div
-        className="pay-confirm panel motion-reveal--center"
+        className={`pay-confirm panel motion-reveal--center${warns ? ' pay-confirm--over' : ''}`}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        tabIndex={-1}
+        ref={panelRef}
         onClick={(event) => event.stopPropagation()}
       >
         <p id={titleId} className="pay-confirm-message" data-motion-item="1">
@@ -55,7 +73,17 @@ export function PostConfirmDialog({ amount, verb, busy = false, onConfirm, onCan
         {/* C4: the same consequence sentence a human and the agent both read for this write. */}
         {verb !== undefined && <ConsequenceLine verb={verb} />}
 
-        <label className="pay-confirm-suppress" htmlFor={checkboxId}>
+        {overs.map((over) => (
+          <RefundOver key={over.currency} over={over} />
+        ))}
+        {warns && reasonNeeded && (
+          <label className="refund-over__reason">
+            <span>{t('payment.refundOver.reason')}</span>
+            <textarea className="field" rows={2} maxLength={500} value={reason} required onChange={(event) => setReason(event.target.value)} />
+          </label>
+        )}
+
+        {!warns && <label className="pay-confirm-suppress" htmlFor={checkboxId}>
           <input
             id={checkboxId}
             type="checkbox"
@@ -63,14 +91,24 @@ export function PostConfirmDialog({ amount, verb, busy = false, onConfirm, onCan
             onChange={(event) => setSuppress(event.target.checked)}
           />
           <span>{t('payment.confirm.postSuppress')}</span>
-        </label>
+        </label>}
 
         <div className="pay-confirm-foot" data-motion-item="3">
-          <button type="button" className="btn btn--secondary" onClick={onCancel}>
+          <button type="button" className="btn btn--secondary" ref={cancelRef} onClick={onCancel}>
             {t('payment.cancel')}
           </button>
-          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => onConfirm(suppress)}>
-            {t('payment.post')}
+          {warns && take !== undefined && (
+            <button type="button" className="btn btn--secondary" disabled={busy} onClick={take.onTake}>
+              {take.label}
+            </button>
+          )}
+          <button
+            type="button"
+            className={warns ? 'btn btn--danger' : 'btn btn--primary'}
+            disabled={busy || (warns && reasonNeeded && reason.trim() === '')}
+            onClick={() => (warns ? onConfirm(false, reason.trim() === '' ? undefined : reason.trim()) : onConfirm(suppress))}
+          >
+            {t(warns ? 'payment.refundOver.anyway' : 'payment.post')}
           </button>
         </div>
       </div>

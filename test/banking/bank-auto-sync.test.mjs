@@ -23,6 +23,7 @@ import { getAction } from '../../dist/api/registry.js';
 import { createScheduler } from '../../dist/api/scheduler.js';
 import { NOT_AUTOMATABLE } from '../../dist/core/automation/denylist.js';
 import { seatFirstOwner, isProvisioned } from '../../dist/core/access/index.js';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 const HOST = { url: 'https://ebics.example/ebicsweb', hostId: 'SYNTHAUT', partnerId: 'PARTNER88', userId: 'USER0088' };
 // 05.10.2026 is a Monday in summer time: 07:00 in Zurich is 05:00 UTC.
@@ -236,7 +237,7 @@ function provision(w, actor = 'user_1') {
 
 /** Set a member's role straight on the row (the suite needs a demotion the last-owner rail would refuse). */
 function demote(w, actor, role = 'viewer') {
-  w.store.db
+  fixtureDb(w.store)
     .prepare('UPDATE workspace_member SET role = ? WHERE workspace_id = ? AND user_id = (SELECT id FROM user WHERE actor_id = ?)')
     .run(role, w.workspaceId, actor);
 }

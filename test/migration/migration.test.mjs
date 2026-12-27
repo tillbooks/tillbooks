@@ -99,7 +99,7 @@ test('G09: a money-path commit posts ONE opening entry regardless of row count, 
 
   // Bind the backup (G04 seam) and the human approval to the check hash, then commit for real.
   grantBackup(deps, planId);
-  must(call(deps, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'pn-appr' }), 'approval');
+  must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'pn-appr' }), 'approval');
   const committed = must(call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'pn-commit' }), 'commit');
 
   // TWO source rows, but exactly ONE journal entry: the migrated document posts nothing of its own,
@@ -119,7 +119,7 @@ test('G09: rollback posts a REVERSING entry (never a delete) and voids the appro
   const { planId, stepId } = seedOpeningStep(deps, wid, 'rb');
   const staged = call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'rb-commit' });
   grantBackup(deps, planId);
-  must(call(deps, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'rb-appr' }), 'approval');
+  must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'rb-appr' }), 'approval');
   const committed = must(call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'rb-commit' }), 'commit');
   const openingId = committed.openingEntryId;
   const afterCommit = countEntries(deps, wid);
@@ -146,12 +146,13 @@ test('G09: a rollback whose opening reversal is refused leaves the step committe
   const { planId, stepId } = seedOpeningStep(deps, wid, 'rl');
   const staged = call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'rl-commit' });
   grantBackup(deps, planId);
-  must(call(deps, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'rl-appr' }), 'approval');
+  must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'rl-appr' }), 'approval');
   const committed = must(call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'rl-commit' }), 'commit');
   const openingId = committed.openingEntryId;
-  // A reversal is dated today (OR 957a), so locking today's month is what makes it refuse.
-  const today = deps.clock.now().slice(0, 7);
-  must(call(deps, 'lock_period', { workspaceId: wid, period: today, kind: 'hard', idempotencyKey: 'rl-lock' }), 'lock');
+  // The reversal takes the opening's own day, and today where that month is locked: it refuses only with both locked.
+  const months = ['2026-01', deps.clock.now().slice(0, 7)];
+  assert.notEqual(months[0], months[1]);
+  for (const period of months) must(call(deps, 'lock_period', { workspaceId: wid, period, kind: 'hard', idempotencyKey: `rl-lock-${period}` }), 'lock');
   const afterCommit = countEntries(deps, wid);
 
   // Measured before the fix: ok with couldNotUndo [openingId], the step back at `mapped` and the approval
@@ -167,7 +168,7 @@ test('G09: a rollback whose opening reversal is refused leaves the step committe
   assert.equal(countApprovals(deps, wid, stepId), 1, 'the approval stands with the commit it approved');
 
   // The refusal is not memoised: once the period reopens, the SAME key rolls back for real.
-  must(call(deps, 'unlock_period', { workspaceId: wid, period: today, idempotencyKey: 'rl-unlock' }), 'unlock');
+  for (const period of months) must(call(deps, 'unlock_period', { workspaceId: wid, period, idempotencyKey: `rl-unlock-${period}` }), 'unlock');
   const retried = must(call(deps, 'migration_rollback_step', { workspaceId: wid, planId, stepId, confirmed: true, idempotencyKey: 'rl-roll' }), 'rollback after unlock');
   assert.equal(retried.reversed.length, 1);
   const mirror = deps.store.db.prepare('SELECT id FROM journal_entry WHERE workspace_id = ? AND reverses_entry_id = ?').get(wid, openingId);
@@ -183,7 +184,7 @@ function committedOpening(seed) {
   const { planId, stepId } = seedOpeningStep(deps, wid, seed);
   const staged = call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: `${seed}-commit` });
   grantBackup(deps, planId);
-  must(call(deps, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: `${seed}-appr` }), 'approval');
+  must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: `${seed}-appr` }), 'approval');
   const committed = must(call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: `${seed}-commit` }), 'commit');
   const studio = (name, input) => getAction(name).run({ ...deps, actor: 'studio' }, { workspaceId: wid, ...input });
   const stepStatus = () => deps.store.db.prepare('SELECT status FROM migration_step WHERE id = ?').get(stepId).status;
@@ -243,7 +244,7 @@ test('G09: the commit gate refuses on each condition in isolation', () => {
     const { deps, wid } = ws('gate-backup');
     const { planId, stepId } = seedOpeningStep(deps, wid, 'gb');
     const staged = call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'gb-commit' });
-    must(call(deps, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'gb-appr' }), 'appr');
+    must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'gb-appr' }), 'appr');
     const res = call(deps, 'migration_commit_step', { workspaceId: wid, planId, stepId, idempotencyKey: 'gb-commit' });
     assert.equal(res.ok, false);
     assert.equal(res.error, 'needs_backup');
@@ -255,7 +256,7 @@ test('G09: the commit gate refuses on each condition in isolation', () => {
     const first = seedOpeningStep(deps, wid, 'gc1');
     const staged = call(deps, 'migration_commit_step', { workspaceId: wid, planId: first.planId, stepId: first.stepId, idempotencyKey: 'gc1-commit' });
     grantBackup(deps, first.planId);
-    must(call(deps, 'migration_record_approval', { workspaceId: wid, planId: first.planId, stepId: first.stepId, checkHash: staged.checkHash, idempotencyKey: 'gc1-appr' }), 'appr');
+    must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId: first.planId, stepId: first.stepId, checkHash: staged.checkHash, idempotencyKey: 'gc1-appr' }), 'appr');
     must(call(deps, 'migration_commit_step', { workspaceId: wid, planId: first.planId, stepId: first.stepId, idempotencyKey: 'gc1-commit' }), 'commit1');
     // The opening entry now exists; a second plan's opening step classifies every row as a conflict.
     const second = seedOpeningStep(deps, wid, 'gc2');

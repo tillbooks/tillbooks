@@ -167,4 +167,51 @@ describe('MappingEditor', () => {
       expect(entries[0]?.target).toBe('1020');
     });
   });
+
+  it('a suggestion takes the filter away, so no target it wrote is stored unseen', async () => {
+    const calls: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const entry = (source: string, sourceName: string, target: string | null) => ({ source, sourceName, target });
+    const map = ok({ mapId: 'm', entries: [entry('1000', 'Kasse', null), entry('900', 'Muster', null)], complete: false, blocking: [], ignorable: [], collapsed: [], conflicts: [] });
+    render(tree({ migration_get_map: map, migration_suggest_map: ok({ entries: [entry('1000', 'Kasse', '1020')], source: 'adapter_preset' }) }, calls));
+    await screen.findByText('Muster');
+    fireEvent.click(screen.getByRole('button', { name: `Filter ${de.migration.mapping.col.source}` }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Muster/ }));
+    const label = de.migration.mapping.targetFor.replace('{source}', '1000');
+    expect(screen.queryByLabelText(label)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: de.migration.mapping.suggest }));
+    expect(await screen.findByLabelText(label)).toHaveValue('1020');
+  });
+
+  it('sorts and filters by the targets as read, keeps a typed row in place, and saves every row', async () => {
+    const calls: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const map = ok({
+      mapId: 'm',
+      entries: [
+        { source: '1000', sourceName: 'Kasse', balanceMinor: 100, target: '1000' },
+        { source: '900', sourceName: 'Muster', target: null },
+        { source: '2000', sourceName: 'Kreditoren', target: '2000' },
+      ],
+      complete: false,
+      blocking: [],
+      ignorable: [],
+      collapsed: [],
+      conflicts: [],
+    });
+    render(tree({ migration_get_map: map, migration_set_map: ok({}) }, calls));
+    const inputs = () => screen.getAllByRole('textbox').map((i) => i.getAttribute('aria-label')).filter((l) => l?.startsWith('Ziel'));
+    await screen.findByText('Muster');
+    const label = (source: string) => de.migration.mapping.targetFor.replace('{source}', source);
+    fireEvent.click(screen.getByRole('button', { name: de.migration.mapping.col.source }));
+    expect(inputs()).toEqual([label('900'), label('1000'), label('2000')]);
+    fireEvent.click(screen.getByRole('button', { name: `Filter ${de.migration.mapping.col.source}` }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Muster/ }));
+    expect(inputs()).toEqual([label('900')]);
+    fireEvent.change(screen.getByRole('textbox', { name: label('900') }), { target: { value: '6500' } });
+    expect(inputs()).toEqual([label('900')]);
+    fireEvent.click(screen.getByRole('button', { name: de.migration.mapping.save }));
+    await waitFor(() => expect(calls.some((c) => c.action === 'migration_set_map')).toBe(true));
+    const saved = calls.find((c) => c.action === 'migration_set_map')?.input.entries as { source: string; target: string | null }[];
+    expect(saved.map((e) => e.source).sort()).toEqual(['1000', '2000', '900']);
+    expect(saved.find((e) => e.source === '900')?.target).toBe('6500');
+  });
 });

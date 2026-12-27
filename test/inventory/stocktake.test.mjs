@@ -417,7 +417,7 @@ test('J04 (g): if the second variance line overdraws, the first line rolls back 
       sessionId,
       lines: [
         { itemId: itemA, locationId, countedQty: 8 },
-        { itemId: itemZ, locationId, countedQty: 1 },
+        { itemId: itemZ, locationId, countedQty: 1, countedOn: '2026-04-01' },
       ],
       idempotencyKey: 'cnt1',
     }),

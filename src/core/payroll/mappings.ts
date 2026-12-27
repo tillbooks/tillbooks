@@ -15,10 +15,13 @@ import type { Result } from '../result.js';
 /**
  * The canonical columns a mapping may name (§H-ENUM, single-sourced here for Q05): A34's parser columns, the three
  * the A34 owner adds for D242 (`date`, `project`, `wage_month`), and `currency` (A34 refuses a currency column, so a
- * mapping may name the provider's to have it refused rather than slip through under another header).
+ * mapping may name the provider's to have it refused rather than slip through under another header). The amount columns
+ * carry the UNIT: `debit`/`credit` hold francs, `debit_rappen`/`credit_rappen` whole Rappen. A mapping uses one pair.
  */
 export const PAYROLL_MAPPING_COLUMNS = [
   'account_number',
+  'debit',
+  'credit',
   'debit_rappen',
   'credit_rappen',
   'cost_center',
@@ -30,8 +33,14 @@ export const PAYROLL_MAPPING_COLUMNS = [
 ] as const;
 export type PayrollMappingColumn = (typeof PAYROLL_MAPPING_COLUMNS)[number];
 
-/** The columns a wage file cannot do without (A34 `missing_columns`). */
-export const PAYROLL_MAPPING_REQUIRED = ['account_number', 'debit_rappen', 'credit_rappen'] as const;
+/** The amount columns by the unit they hold. */
+export const FRANC_COLUMNS = ['debit', 'credit'] as const;
+export const RAPPEN_COLUMNS = ['debit_rappen', 'credit_rappen'] as const;
+
+/** A map naming both units: neither can be told to hold for the file. */
+export function mixesAmountUnits(columns: readonly string[]): boolean {
+  return FRANC_COLUMNS.some((c) => columns.includes(c)) && RAPPEN_COLUMNS.some((c) => columns.includes(c));
+}
 
 const MAX_HEADER = 200;
 const MAX_NAME = 120;
@@ -68,6 +77,9 @@ export function validateColumnMap(value: unknown): Result | undefined {
       return err('invalid_input', { field: 'columnMap', reason: 'two columns name the same header', header, columns: [other, key] });
     }
     seen.set(header.trim(), key);
+  }
+  if (mixesAmountUnits(entries.map(([key]) => key))) {
+    return err('invalid_input', { field: 'columnMap', reason: 'map debit and credit (francs) or debit_rappen and credit_rappen, never both units' });
   }
   return undefined;
 }
@@ -242,7 +254,16 @@ export function resolveColumnMap(ctx: WorkspaceContext, mappingId: string): Resu
   return ok({ mappingId: row.id, name: row.name, columnMap: parseStored(row.column_map) });
 }
 
-/** A saved mapping's columns under an explicit `columnMap` (the explicit header wins for each key it names). */
-export function mergeColumnMap(saved: Record<string, string>, explicit: Record<string, string> | undefined): Record<string, string> {
-  return explicit === undefined ? { ...saved } : { ...saved, ...explicit };
+/**
+ * A saved mapping's columns under an explicit `columnMap` (the explicit header wins for each key it names). An explicit
+ * amount column brings its unit: the saved columns of the other unit go. An amount key without a header (`null`, an
+ * unused key a caller fills in) says nothing: it takes neither the saved column nor its unit away.
+ */
+export function mergeColumnMap(saved: Record<string, string>, explicit: Record<string, string> | null | undefined): Record<string, string> {
+  if (explicit === undefined || explicit === null) return { ...saved };
+  const amounts: readonly string[] = [...FRANC_COLUMNS, ...RAPPEN_COLUMNS];
+  const said = Object.fromEntries(Object.entries(explicit).filter(([key, header]) => !amounts.includes(key) || typeof header === 'string'));
+  const other: readonly string[] = FRANC_COLUMNS.some((c) => c in said) ? RAPPEN_COLUMNS : RAPPEN_COLUMNS.some((c) => c in said) ? FRANC_COLUMNS : [];
+  const kept = Object.fromEntries(Object.entries(saved).filter(([key]) => !other.includes(key)));
+  return { ...kept, ...said };
 }

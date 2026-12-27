@@ -865,6 +865,8 @@ test('F7: the index is created on a database written BEFORE the item_sku column 
     const clock = fixedClock('2026-07-16T00:00:00.000Z');
     const old = new SqliteStore({ location: file, clock });
     old.db.exec('DROP INDEX IF EXISTS item_sku_unique_per_workspace');
+    // This connection's own history trigger names the column (US-D00.25); an old file carries no such trigger.
+    old.db.exec('DROP TRIGGER temp.item_history_on_update');
     old.db.exec('ALTER TABLE item DROP COLUMN item_sku');
     assert.equal(
       old.db.prepare("SELECT COUNT(*) AS n FROM pragma_index_list('item') WHERE name = ?").get('item_sku_unique_per_workspace').n,

@@ -1,0 +1,148 @@
+/* A42 section 19: the chooser of payouts on an opened bank line. The table is the open row's inner table (COMPONENTS.md,
+   block 6): a hairline block on the soft ground, rows of one height, numbers right under a right head. */
+.payout-chooser {
+  display: grid;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 6px;
+  gap: 12px;
+  min-width: 0;
+  justify-items: start;
+}
+
+.payout-chooser__why {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--t-warn);
+  font-size: var(--t-font-md);
+}
+
+.payout-chooser__why svg {
+  width: 18px;
+  height: 18px;
+  margin: -1px;
+  stroke-width: 2.1;
+}
+
+.payout-chooser__table {
+  display: grid;
+  grid-template-columns: 20px repeat(6, max-content) minmax(0, 1fr);
+  column-gap: 20px;
+  justify-self: stretch;
+  min-width: 0;
+  overflow-x: auto;
+  box-shadow: var(--t-shadow-card);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  padding: 0 12px;
+  font-size: var(--t-font-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.payout-chooser__table--pairs {
+  grid-template-columns: max-content max-content minmax(0, 1fr);
+}
+
+.payout-chooser__table > * {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+  min-height: 40px;
+  text-align: left;
+  color: var(--t-text);
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+}
+
+.payout-chooser__table > .payout-chooser__head {
+  min-height: 32px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.payout-chooser__table > .payout-chooser__row + .payout-chooser__row {
+  border-top: 1px solid var(--t-border);
+}
+
+.payout-chooser__table > button.payout-chooser__row {
+  cursor: pointer;
+}
+
+.payout-chooser__table > button.payout-chooser__row:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--t-text) 4.5%, transparent);
+}
+
+.payout-chooser__table > button.payout-chooser__row:disabled {
+  cursor: default;
+}
+
+.payout-chooser__sort {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.payout-chooser__n {
+  text-align: right;
+  justify-self: end;
+  white-space: nowrap;
+}
+
+.payout-chooser__w {
+  white-space: nowrap;
+}
+
+.payout-chooser__rest {
+  grid-column: 2 / -1;
+}
+
+.payout-chooser__radio {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--t-radius-full);
+  border: 1.5px solid var(--t-border-strong);
+  display: grid;
+  place-items: center;
+}
+
+.payout-chooser__row[aria-checked='true'] .payout-chooser__radio {
+  border-color: var(--t-accent);
+}
+
+.payout-chooser__row[aria-checked='true'] .payout-chooser__radio::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: var(--t-radius-full);
+  background: var(--t-accent);
+}
+
+.payout-chooser--field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: center;
+  font-size: var(--t-font-sm);
+}
+
+.payout-chooser__key {
+  color: var(--t-text-dim);
+}
+
+/* The picked page's hover tint in dark is a step stronger than in light. */
+[data-theme='dark'] .payout-chooser__table > button.payout-chooser__row:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--t-text) 5%, transparent);
+}

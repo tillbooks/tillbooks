@@ -1,0 +1,30 @@
+{
+  "surfaces/PurchaseVersions/PurchaseVersions.tsx#PurchaseVersions:datatable:1": {
+    "what": "Bestellversionen",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "po_list"
+  },
+  "surfaces/PurchaseVersions/PurchaseVersions.tsx#PurchaseVersions:rows:1": {
+    "what": "versions of one order",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history, newest first"
+  },
+  "surfaces/PurchaseVersions/PurchaseVersions.tsx#PurchaseVersions:rows:2": {
+    "what": "changes of one version",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "before and after"
+  },
+  "surfaces/PurchaseVersions/PurchaseVersions.tsx#PurchaseVersions:rows:3": {
+    "what": "the lines being changed",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "fields, the order's lines"
+  }
+}

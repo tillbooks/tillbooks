@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { useState } from 'react';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
@@ -248,6 +248,16 @@ describe('Tabs, the panel is no focus stop of its own (D197)', () => {
     expect(screen.getByRole('tabpanel', { name: 'Leer' })).toHaveAttribute('tabindex', '0');
   });
 
+  it('a tab says how many records it holds, in its name too; none says nothing', () => {
+    render(
+      <Tabs tabs={[{ id: 'a', label: 'Personen', count: 12 }, { id: 'b', label: 'Rollen', count: 0 }]} activeId="a" onChange={() => undefined} label="Zugriff">
+        <p>Liste</p>
+      </Tabs>,
+    );
+    expect(screen.getByRole('tab', { name: 'Personen 12' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Rollen' })).toBeInTheDocument();
+  });
+
   it('draws no focus frame on a panel: no ring, no border colour', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/components/Tabs.css'), 'utf8');
     const rule = /\.tabs-panel:focus,\s*\.tabs-panel:focus-visible\s*\{([^}]*)\}/.exec(css);
@@ -255,4 +265,61 @@ describe('Tabs, the panel is no focus stop of its own (D197)', () => {
     expect(rule![1]).toMatch(/box-shadow:\s*none/);
     expect(rule![1]).not.toMatch(/--t-focus-ring|--t-focus-border/);
   });
+});
+
+describe('Tabs, no word is cut (D324)', () => {
+  /** Every tab is 100 px wide, the strip as wide as the test says. */
+  function sized(strip: number, run: () => Promise<void>) {
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'tablist' ? strip : 0;
+    });
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, this.getAttribute('role') === 'tab' ? 100 : 0, 0);
+    });
+    return run().finally(() => {
+      width.mockRestore();
+      rect.mockRestore();
+    });
+  }
+  const words = ['Artikel', 'Lager', 'Verkauf', 'Kosten', 'Stammdaten'];
+  function Strip({ initial = 'Artikel' }: { initial?: string }) {
+    const [active, setActive] = useState(initial);
+    return (
+      <Tabs
+        look="line"
+        label="Artikel"
+        tabs={words.map((w) => ({ id: w, label: w }))}
+        activeId={active}
+        onChange={setActive}
+        end={(noRoom) => noRoom.map((id) => <button key={id} type="button" onClick={() => setActive(id)}>{`Öffnen ${id}`}</button>)}
+      >
+        <p>{active}</p>
+      </Tabs>
+    );
+  }
+  const out = () => screen.getAllByRole('tab', { hidden: true }).filter((x) => x.className.includes('is-out')).map((x) => x.textContent);
+
+  it('a tab without room for its whole word leaves the strip, and the menu at its end gets it', () =>
+    sized(350, async () => {
+      render(<Strip />);
+      expect(out()).toEqual(['Kosten', 'Stammdaten']);
+      // Opened from there it stands in the strip, whole, and another one makes room.
+      await userEvent.click(screen.getByRole('button', { name: 'Öffnen Stammdaten' }));
+      expect(out()).toEqual(['Verkauf', 'Kosten']);
+      expect(screen.getByRole('tabpanel')).toHaveTextContent('Stammdaten');
+    }));
+
+  it('the arrow keys go through what stands in the strip', () =>
+    sized(350, async () => {
+      render(<Strip initial="Verkauf" />);
+      screen.getByRole('tab', { name: 'Verkauf' }).focus();
+      await userEvent.keyboard('{ArrowRight}');
+      expect(screen.getByRole('tab', { name: 'Artikel' })).toHaveAttribute('aria-selected', 'true');
+    }));
+
+  it('with room for all, all of them stand there', () =>
+    sized(500, async () => {
+      render(<Strip />);
+      expect(out()).toEqual([]);
+    }));
 });

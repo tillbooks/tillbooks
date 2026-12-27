@@ -10,6 +10,7 @@ import {
   NAV_TREE,
   bookHiddenRows,
   OFF_RAIL,
+  OPENED_FROM,
   SURFACE_CATALOG,
   TOP_CONTAINER,
   canonicalMenuLayout,
@@ -84,7 +85,7 @@ describe('the canonical layout is the default and the reset target', () => {
     expect(leafIds(layout)).toEqual(canonicalLeaves);
     const tree = personalNavTree(layout, { visibleOnly: true });
     expect(tree[0]).toMatchObject({ navId: TOP_CONTAINER, labelKey: null });
-    expect(tree[0]!.items.map((n) => n.navId)).toEqual(['overview', 'attention', 'einrichten']);
+    expect(tree[0]!.items.map((n) => n.navId)).toEqual(['overview', 'insights', 'attention', 'einrichten']);
     expect(tree.slice(1).map((g) => g.navId)).toEqual(NAV_TREE.filter((g) => g.labelKey !== null).map((g) => g.navId));
   });
 
@@ -142,6 +143,34 @@ describe('normalizeMenuLayout validates against the catalog (unknown ids dropped
     expect(layout.containers['lager-group']).not.toContain('anlagen-group');
     expect(layout.containers.accounting).not.toContain('journal');
     expect(containerOf(layout, 'lager-group')).toBe('master-data');
+  });
+
+  it('assets-3: a menu stored before Anlagen was one page keeps what the person chose', () => {
+    const old = { containers: { 'master-data': ['contacts', 'anlagen-group'], 'anlagen-group': ['assets', 'depreciation-runs'] } };
+    // The folded group was the row: hidden stays hidden.
+    expect(normalizeMenuLayout({ ...old, hidden: ['anlagen-group'] }).hidden).toEqual(['assets']);
+    // Only the register was hidden: the runs were still in the menu, and now they open from this row.
+    expect(normalizeMenuLayout({ ...old, hidden: ['assets', 'journal'] }).hidden).toEqual(['journal']);
+    // Never moved: it goes where it belongs now. Moved by the person: it stays there.
+    expect(containerOf(normalizeMenuLayout(old), 'assets')).toBe('accounting');
+    expect(containerOf(normalizeMenuLayout({ containers: { projects: ['anlagen-group'], 'anlagen-group': ['assets'] } }), 'assets')).toBe('projects');
+    expect(containerOf(normalizeMenuLayout({ containers: { 'master-data': ['contacts', 'assets'] } }), 'assets')).toBe('master-data');
+    // Every page of it hidden one by one: nothing of Anlagen was in the menu, so nothing is.
+    expect(normalizeMenuLayout({ ...old, hidden: ['assets', 'depreciation-runs'] }).hidden).toEqual(['assets']);
+    // A menu of today: hidden is hidden.
+    expect(normalizeMenuLayout({ ...canonicalMenuLayout(), hidden: ['assets'] }).hidden).toEqual(['assets']);
+  });
+
+  it('assets.menu_place: the book keeps Anlagen under Stammdaten, and a menu a person arranged stays', () => {
+    const md = canonicalMenuLayout('master_data');
+    expect(containerOf(md, 'assets')).toBe('master-data');
+    expect(md.containers.accounting).not.toContain('assets');
+    expect(normalizeMenuLayout({}, 'master_data')).toEqual(md);
+    expect(isCanonicalMenuLayout(md, 'master_data')).toBe(true);
+    expect(isCanonicalMenuLayout(md)).toBe(false);
+    // Stored by the person (every row is in a stored menu): theirs, whatever the book says.
+    expect(containerOf(normalizeMenuLayout({ v: 1, ...canonicalMenuLayout() }, 'master_data'), 'assets')).toBe('accounting');
+    expect(containerOf(normalizeMenuLayout({ v: 1, ...md }), 'assets')).toBe('master-data');
   });
 
   it('round-trips: a stored layout normalises to itself', () => {
@@ -219,10 +248,10 @@ describe('D210: the seven-area menu and the compact scope', () => {
   // D257: a book on the defaults (it never set its areas) hides the rows of its switched-off areas.
   const DEFAULT_BOOK = bookHiddenRows(new Set(DEFAULT_BOOK_AREAS));
 
-  it('keeps the top block to exactly Übersicht, Pendenzen and Einrichten, and the five compact groups in order', () => {
+  it('keeps the top block to exactly Übersicht, Insights (D303), Pendenzen and Einrichten, and the five compact groups in order', () => {
     const tree = personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'compact', bookHidden: DEFAULT_BOOK });
     expect(tree[0]).toMatchObject({ navId: TOP_CONTAINER, labelKey: null });
-    expect(tree[0]!.items.map((n) => n.navId)).toEqual(['overview', 'attention', 'einrichten']);
+    expect(tree[0]!.items.map((n) => n.navId)).toEqual(['overview', 'insights', 'attention', 'einrichten']);
     expect(ids(tree).slice(1)).toEqual(['bank', 'sales', 'purchasing', 'accounting', 'master-data']);
     expect(ids(personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'all' })).slice(1)).toEqual([
       'bank', 'sales', 'purchasing', 'accounting', 'master-data', 'projects',
@@ -232,20 +261,21 @@ describe('D210: the seven-area menu and the compact scope', () => {
   it('D257 migration: a book on the defaults under the compact scope shows exactly the D210 compact menu', () => {
     // The D210 compact set as it shipped until D257: an existing book must keep this menu, row for row.
     const D210_COMPACT_HIDDEN = [
-      'group:projects', 'lager-group', 'anlagen-group', 'deals', 'sales-orders', 'requisitions', 'purchasing', 'po-versions',
-      'goods-receipts', 'landed-costs', 'supplier-returns', 'three-way-match', 'fx', 'report-builder', 'procurement-analytics',
+      'group:projects', 'lager-group', 'assets', 'deals', 'sales-orders', 'requisitions', 'purchasing', 'po-versions',
+      'goods-receipts', 'landed-costs', 'supplier-returns', 'three-way-match', 'fx', 'procurement-analytics',
       'asset-reports', 'forecast', 'review',
+      'containers', // Gebinde (26.12.2026): a page of Lager, so a book without Lager keeps its menu
     ];
     const before = personalNavTree({ ...canonicalMenuLayout(), hidden: D210_COMPACT_HIDDEN }, { visibleOnly: true, scope: 'all' });
     const now = personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'compact', bookHidden: DEFAULT_BOOK });
     expect(now).toEqual(before);
-    expect(flat(now)).toHaveLength(27); // 26 plus the Einrichten row (02.12.2026)
+    expect(flat(now)).toHaveLength(28); // 26 plus the Einrichten row (02.12.2026) and Insights (D303, 20.12.2026), minus Checklisten (22.12.2026, a part of Abschluss), plus Preise (D324, 23.12.2026)
   });
 
   it('compact hides exactly the specialist pages of COMPACT_HIDDEN, and all shows every row the book shows', () => {
     const every = flat(personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'all' }));
     const compact = flat(personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'compact' }));
-    expect([...COMPACT_HIDDEN].sort()).toEqual(['asset-reports', 'forecast', 'procurement-analytics', 'report-builder', 'review']);
+    expect([...COMPACT_HIDDEN].sort()).toEqual(['asset-reports', 'forecast', 'procurement-analytics', 'review']);
     for (const key of COMPACT_HIDDEN) expect(every).toContain(key);
     expect(every.filter((k) => !compact.includes(k)).sort()).toEqual([...COMPACT_HIDDEN].sort());
     expect(compact).toEqual(expect.arrayContaining(['bills', 'capture-inbox', 'creditor-payments', 'journal', 'mwst']));
@@ -280,7 +310,7 @@ describe('D210: the seven-area menu and the compact scope', () => {
     }
     expect(layout.groups).not.toContain('settings');
     expect(layout.hidden).toEqual([]);
-    expect(layout.containers[TOP_CONTAINER]).toEqual(['overview', 'attention', 'einrichten']);
+    expect(layout.containers[TOP_CONTAINER]).toEqual(['overview', 'insights', 'attention', 'einrichten']);
     expect([...layout.groups].sort()).toEqual([...canonicalMenuLayout().groups].sort());
   });
 });
@@ -309,6 +339,14 @@ describe('THE ROW KEY: a group and the page that shares its navId never stand in
 describe('resolveRailActive: ONE row per nav.active_rule', () => {
   const rail: readonly NavGroup[] = resolveNavTree(personalNavTree(canonicalMenuLayout(), { visibleOnly: true }));
   const pins = [{ navId: 'journal', path: '/journal' }];
+
+  it('assets-3: a page that opens from Anlagen lights the row Anlagen, unless it is pinned itself', () => {
+    for (const pathname of Object.keys(OPENED_FROM)) {
+      expect(resolveRailActive({ pathname, favourites: [], rail, rule: 'favourite' }).treeNavId, pathname).toBe('assets');
+    }
+    const own = [{ navId: 'depreciation-runs', path: '/depreciation-runs' }];
+    expect(resolveRailActive({ pathname: '/depreciation-runs', favourites: own, rail, rule: 'favourite' })).toMatchObject({ favouriteNavId: 'depreciation-runs', treeNavId: null });
+  });
 
   it('favourite (default): the favourite, no tree row, nothing opened', () => {
     const a = resolveRailActive({ pathname: '/journal', favourites: pins, rail, rule: 'favourite' });

@@ -20,8 +20,8 @@
  * on the suggested step are the person's preferences (`setup.*`, the page gear, D172).
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useSearchParams } from 'react-router-dom';
 
+import { usePageParams } from '../../lib/addressState';
 import { useI18n } from '../../i18n';
 import { useWorkspaceId } from '../../app/workspace';
 import { useClient } from '../../lib/client-context';
@@ -31,7 +31,7 @@ import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { PageViewMenu } from '../../components/PageViewMenu';
 import { Segmented } from '../../components/Segmented';
-import { ErrorBanner, NoWorkspaceState, Skeleton } from '../../components/states';
+import { ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton } from '../../components/states';
 import { AgentMarkGlyph as RobotGlyph, ChevronRightGlyph } from '../../components/icons';
 import { BusinessCard } from './BusinessCard';
 import { OutcomeGlyph, OutcomeStrip } from './OutcomeStrip';
@@ -73,7 +73,7 @@ function EinrichtenSurface({ workspaceId }: { workspaceId: string }) {
   const [suggest] = usePref<string>('setup.suggest_next');
   const read = useSetupStatus(workspaceId, show === 'all' ? 'all' : 'needed');
   const { status } = read;
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePageParams();
   const client = useClient();
   const [skipError, setSkipError] = useState<Err | null>(null);
   const [pane, setPane] = useState<'steps' | 'business'>('steps');
@@ -170,7 +170,11 @@ function EinrichtenSurface({ workspaceId }: { workspaceId: string }) {
           </>
         }
       />
-      {read.error !== null ? <ErrorBanner error={read.error} context="read" onRetry={read.reload} /> : null}
+      {read.error === null ? null : read.error.error === 'permission_denied' ? (
+        <PermissionDenied />
+      ) : (
+        <ErrorBanner error={read.error} context="read" onRetry={read.reload} />
+      )}
       {skipError !== null ? <ErrorBanner error={skipError} /> : null}
       {status === null ? (
         read.error === null ? <Skeleton rows={6} /> : null

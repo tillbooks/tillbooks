@@ -8,17 +8,21 @@
  * not about the engine.
  */
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within, renderHook } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
-import { I18nProvider } from '../../i18n';
-import { WorkspaceProvider } from '../../app/workspace';
+import { I18nProvider, useI18n } from '../../i18n';
+import { cashTip } from './Kpi';
+import { WorkspaceProvider, useWorkspace } from '../../app/workspace';
+import { ALLOW_ALL, CapabilitiesContext, type Capabilities } from '../../lib/capabilities';
 import { neverSettles, watchReads } from '../../test-transport';
 import { Uebersicht, presetRange, drillHref } from './index';
+import { periodOfAddress } from './Uebersicht';
+import { bpNumber } from './Kpi';
 import { PrefsProvider, PrefsStore, type PrefValue } from '../../lib/prefs';
 import type { SortableListProps } from '../../components/SortableList';
 
@@ -228,7 +232,7 @@ afterEach(() => {
   basePrefs = undefined;
 });
 
-function renderSurface(canned: Canned | Transport, prefsIn?: Record<string, PrefValue>) {
+function renderSurface(canned: Canned | Transport, prefsIn?: Record<string, PrefValue>, may: Capabilities = ALLOW_ALL) {
   const prefs = basePrefs === undefined ? prefsIn : { ...basePrefs, ...(prefsIn ?? {}) };
   const transport = typeof canned === 'function' ? canned : fakeTransport(canned);
   const client = new TillClient(transport);
@@ -250,7 +254,7 @@ function renderSurface(canned: Canned | Transport, prefsIn?: Record<string, Pref
     <TillClientProvider client={client}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
-          {store === undefined ? surface : <PrefsProvider store={store}>{surface}</PrefsProvider>}
+          <CapabilitiesContext.Provider value={may}>{store === undefined ? surface : <PrefsProvider store={store}>{surface}</PrefsProvider>}</CapabilitiesContext.Provider>
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
@@ -296,6 +300,128 @@ describe('Uebersicht: the tile wall states', () => {
     expect(within(document.querySelector('.uebersicht-grid') as HTMLElement).queryByText('Umsatz')).not.toBeInTheDocument();
   });
 
+  it('u2: the Vorschläge card is left out for a person without the right, `lock` shows it with a lock, a failure stays', async () => {
+    const refusedRead = { status: 403, body: { ok: false, error: 'permission_denied', capability: 'read_books' } } as RestResponse;
+    const canned = { ...happyCanned(), list_drafted_actions: refusedRead };
+    const first = renderSurface(canned);
+    await screen.findByText("CHF 12'500.00");
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Vorschläge' })).not.toBeInTheDocument());
+    expect(screen.queryByText('Dir fehlt das Recht, die Vorschläge zu lesen.')).not.toBeInTheDocument();
+    expect(screen.getByText('Weitere Kacheln erfordern zusätzliche Rechte.')).toBeInTheDocument();
+    first.unmount();
+
+    const asked = (input: Record<string, unknown>) => ok({ setting: { key: input.key, value: input.key === 'overview.denied_card' ? 'lock' : null } });
+    const second = renderSurface({ ...canned, settings_get: asked });
+    expect(await screen.findByText('Dir fehlt das Recht, die Vorschläge zu lesen.')).toBeInTheDocument();
+    second.unmount();
+
+    renderSurface({ ...happyCanned(), list_drafted_actions: { status: 500, body: { ok: false, error: 'internal' } } as RestResponse });
+    await screen.findByText("CHF 12'500.00");
+    expect(await screen.findByRole('heading', { name: 'Vorschläge' })).toBeInTheDocument();
+  });
+
+  it('u2: `whoami` says it before the first drawing, so the card is never drawn and taken away', async () => {
+    const never = new Promise<RestResponse>(() => undefined);
+    const inner = fakeTransport(happyCanned());
+    const transport: Transport = async (action, input) => (action === 'list_drafted_actions' ? never : inner(action, input));
+    const whoami = { whoami: null, can: (c: string) => c !== 'read_books', refresh: () => undefined };
+    renderSurface(transport, undefined, whoami);
+    await screen.findByText("CHF 12'500.00");
+    expect(screen.queryByRole('heading', { name: 'Vorschläge' })).not.toBeInTheDocument();
+  });
+
+  it('u5: a slow answer for the period before never lands under the one chosen now', async () => {
+    const release: (() => void)[] = [];
+    const inner = fakeTransport(happyCanned());
+    let reads = 0;
+    const transport: Transport = async (action, input) => {
+      if (action !== 'dashboard_overview') return inner(action, input);
+      reads += 1;
+      if (reads !== 2) return inner(action, input);
+      await new Promise<void>((r) => release.push(r));
+      return ok({ workspaceId: 'ws_test', tiles: [{ ...TILES[0], valueRappen: 777700 }], omitted: [] });
+    };
+    renderSurface(transport);
+    await screen.findByText("CHF 12'500.00");
+    await userEvent.click(screen.getByRole('radio', { name: 'Quartal' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Jahr' }));
+    await waitFor(() => expect(reads).toBe(3));
+    release.forEach((r) => r());
+    await settle();
+    expect(screen.queryByText("CHF 7'777.00")).not.toBeInTheDocument();
+    expect(screen.getByText("CHF 12'500.00")).toBeInTheDocument();
+  });
+
+  it('u5: a view saved while the period changes reads the period of now, not the one it was saved under', async () => {
+    let release: () => void = () => undefined;
+    const inner = fakeTransport(happyCanned());
+    const froms: string[] = [];
+    const transport: Transport = async (action, input) => {
+      if (action === 'dashboard_overview') froms.push(String((input as { from?: string }).from));
+      if (action === 'create_saved_view') {
+        await new Promise<void>((r) => { release = r; });
+        return ok({ savedView: { viewId: 'view_new', name: 'Meine', layout: 'dashboard', columns: [] } });
+      }
+      return inner(action, input);
+    };
+    renderSurface(transport);
+    await screen.findByText("CHF 12'500.00");
+    await userEvent.click(screen.getByRole('button', { name: 'Mehr zur Übersicht' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Als Ansicht speichern' }));
+    await userEvent.type(screen.getByLabelText('Name'), 'Meine');
+    await userEvent.click(screen.getByRole('button', { name: 'Ansicht speichern', description: 'Unter dem eingegebenen Namen' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Jahr' }));
+    await settle();
+    const asked = froms.length;
+    release();
+    await waitFor(() => expect(froms.length).toBeGreaterThan(asked));
+    expect(froms.at(-1)).toMatch(/-01-01$/);
+    expect(froms.at(-1)).toBe(froms[asked - 1]);
+  });
+
+  it("u5: another company's figures are gone the moment the company changes", async () => {
+    const inner = fakeTransport(happyCanned());
+    const transport: Transport = async (action, input) => ((input as { workspaceId?: string }).workspaceId === 'ws_b' ? new Promise<RestResponse>(() => undefined) : inner(action, input));
+    const Go = () => {
+      const { setWorkspaceId } = useWorkspace();
+      return <button type="button" onClick={() => setWorkspaceId('ws_b')}>B</button>;
+    };
+    render(
+      <TillClientProvider client={new TillClient(transport)}>
+        <I18nProvider>
+          <WorkspaceProvider initialId="ws_test">
+            <MemoryRouter initialEntries={['/overview']}>
+              <Uebersicht />
+              <Go />
+            </MemoryRouter>
+          </WorkspaceProvider>
+        </I18nProvider>
+      </TillClientProvider>,
+    );
+    await screen.findByText("CHF 12'500.00");
+    await userEvent.click(screen.getByRole('button', { name: 'B' }));
+    expect(screen.queryByText("CHF 12'500.00")).not.toBeInTheDocument();
+  });
+
+  it('u5: under Lively a key figure stands at once, and counts up only for the person who asked for it', async () => {
+    document.documentElement.setAttribute('data-motion', 'lively');
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    vi.stubGlobal('matchMedia', (media: string) => ({ matches: false, media, addEventListener: () => undefined, removeEventListener: () => undefined }));
+    try {
+      const face = () => screen.getByText("CHF 30'000.00").nextElementSibling?.textContent;
+      const first = renderSurface(happyCanned());
+      await screen.findByText("CHF 12'500.00");
+      expect(face()).toBe("30'000.00");
+      first.unmount();
+      renderSurface(happyCanned(), { 'overview.figure_motion': 'count_up' });
+      await screen.findByText("CHF 12'500.00");
+      expect(face()).toBe('0.00');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a custom range with the end before the start is an inline error, and no read is sent for it', async () => {
     const seen: string[] = [];
     const inner = fakeTransport(happyCanned());
@@ -322,8 +448,8 @@ describe('Uebersicht: the tile wall states', () => {
     expect(seen.some((s) => s === 'dashboard_overview:2099-12-31')).toBe(false);
   });
 
-  it('clicking a tile drills to its source route', async () => {
-    renderSurface(happyCanned());
+  it('clicking a tile drills to its source route (`overview.figure_open = page`, the way before the band)', async () => {
+    renderSurface(happyCanned(), { 'overview.figure_open': 'page' });
     await screen.findByText("CHF 12'500.00");
     await userEvent.click(screen.getByRole('button', { name: /^Debitoren offen/ }));
     expect(screen.getByTestId('location')).toHaveTextContent('/open-items');
@@ -393,9 +519,12 @@ describe('Uebersicht: the tile wall states', () => {
     await waitFor(() => expect(tiles()).toEqual(['cash', 'revenue']));
     expect(lastStore?.value('overview.widgets')).toEqual([{ id: 'open_tasks', on: true, w: 'full' }]);
     expect(document.querySelector('[data-slot="open_tasks"]')).toHaveClass('uebersicht-widget--full');
-    expect(screen.getByText('Ansicht «Büro-Ansicht» angewendet.')).toBeInTheDocument();
-    // Rückgängig puts the layout and the period back.
-    await userEvent.click(screen.getByRole('button', { name: 'Rückgängig' }));
+    // Owner, 24.12.2026: no line announces it, a screen reader hears it.
+    expect(document.querySelector('.action-feedback')).toBeNull();
+    expect(screen.getByText('Ansicht «Büro-Ansicht» angewendet.')).toHaveClass('visually-hidden');
+    // Rückgängig, in the page's Mehr, puts the layout and the period back.
+    await userEvent.click(screen.getByRole('button', { name: 'Mehr zur Übersicht' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rückgängig' }));
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Monat' })).toBeChecked());
     expect(tiles()).toEqual(['revenue', 'cash', 'ar_aging', 'utilisation']);
   });
@@ -499,7 +628,7 @@ describe('Uebersicht: the daily doors (F-05, D201 point 5)', () => {
     await screen.findByText("CHF 12'500.00");
     const doors = screen.getByRole('group', { name: 'Häufige Aktionen' });
     expect(within(doors).getByRole('link', { name: 'Neue Buchung' })).toHaveAttribute('href', '/journal?new=1');
-    expect(within(doors).getByRole('link', { name: 'Sichern' })).toHaveAttribute('href', '/operations#data-title');
+    expect(within(doors).getByRole('link', { name: 'Sichern' })).toHaveAttribute('href', '/operations/backups');
     // An established workspace offers no demo door: a demo is for looking before the books exist.
     expect(within(doors).queryByRole('button', { name: /Demo ausprobieren/ })).toBeNull();
   });
@@ -599,11 +728,29 @@ describe('D142: the Bankeingang band on the wall, and drills that keep their par
     expect(drillHref({ studioRoute: '/reports', mcpTool: 'income_statement', params: { workspaceId: 'ws_test', nested: { a: 1 }, n: 2 } })).toBe('/reports?n=2');
   });
 
+  it('a figure opens where it stands: its statement, its VAT period, the forecast, the customer', () => {
+    const at = (studioRoute: string, mcpTool: string, params: Record<string, unknown>, detail?: Record<string, unknown>) => drillHref({ studioRoute, mcpTool, params: { workspaceId: 'ws_test', ...params } }, detail);
+    const q4 = { periodStart: '2026-10-01', periodEnd: '2026-12-31' };
+    expect(at('/reports', 'income_statement', q4)).toBe('/reports?report=income&from=2026-10-01&to=2026-12-31');
+    expect(at('/mwst', 'vat_return', q4, { period: '2026-Q4' })).toBe('/mwst?period=2026-Q4');
+    expect(at('/creditor-payments', 'liquidity_forecast', { horizonDays: 30, scope: 'money_at_hand' })).toBe('/creditor-payments?view=plan&days=30&account=all');
+    expect(at('/contacts', 'get_contact', { contactId: 'k 2' })).toBe('/contacts?contact=k%202');
+  });
+
+  it('the period stands in the address, and an address that names none, or two days that are none, shows the month', () => {
+    const read = (q: string) => periodOfAddress(new URLSearchParams(q));
+    expect(read('range=quarter')).toEqual({ preset: 'quarter', days: null });
+    expect(read('range=custom&from=2026-01-05&to=2026-02-04')).toEqual({ preset: 'custom', days: { from: '2026-01-05', to: '2026-02-04' } });
+    expect(read('range=custom&from=2026-02-30&to=2026-03-04')).toEqual({ preset: 'custom', days: null });
+    expect(read('range=immer')).toEqual({ preset: 'month', days: null });
+  });
+
   it('a tile click lands on its route WITH the drill params (they used to be dropped)', async () => {
     const canned = happyCanned();
     canned.dashboard_overview = ok({
       workspaceId: 'ws_test',
-      tiles: [{ tile: 'ar_aging', ok: true, valueRappen: 12_500_00, currency: 'CHF', asOf: '2026-07-31', glyph: '◧', drill: { studioRoute: '/open-items', mcpTool: 'aging_report', params: { workspaceId: 'ws_test', asOf: '2026-07-31' } }, detail: {} }],
+      // A key figure without a band of its own: its click is still the way to its page.
+      tiles: [{ tile: 'ap_aging', ok: true, valueRappen: 12_500_00, currency: 'CHF', asOf: '2026-07-31', glyph: '◧', drill: { studioRoute: '/open-items', mcpTool: 'aging_report', params: { workspaceId: 'ws_test', asOf: '2026-07-31' } }, detail: {} }],
       omitted: [],
     });
     const client = new TillClient(fakeTransport(canned));
@@ -624,7 +771,7 @@ describe('D142: the Bankeingang band on the wall, and drills that keep their par
         </I18nProvider>
       </TillClientProvider>,
     );
-    await userEvent.click(await screen.findByRole('button', { name: /^Debitoren offen/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /^Kreditoren offen/ }));
     expect(screen.getByTestId('where')).toHaveTextContent('/open-items?asOf=2026-07-31');
   });
 
@@ -945,18 +1092,36 @@ describe('D180: the edit mode, in place (D201: behind overview.customize = edit_
     expect(tiles()).toContain('cash');
   });
 
-  it('Grösse ändern spans a card over the whole row and back', async () => {
+  it('the corner sizes a card: a wider one closes up with its neighbours, a taller one draws a taller chart', async () => {
     renderSurface(happyCanned(), {});
     await startEditing();
-    const resize = screen.getByRole('button', { name: 'Grösse ändern', description: 'Geld rein und raus: volle Breite' });
-    expect(resize).toHaveAttribute('aria-pressed', 'false');
-    await userEvent.click(resize);
-    expect(document.querySelector('[data-slot="money_in_out"]')).toHaveClass('uebersicht-widget--full');
-    expect(screen.getByRole('button', { name: 'Grösse ändern', description: 'Geld rein und raus: halbe Breite' })).toHaveAttribute('aria-pressed', 'true');
-    expect((lastStore?.value('overview.widgets') as { id: string; w?: string }[]).find((s) => s.id === 'money_in_out')).toEqual({ id: 'money_in_out', on: true, w: 'full' });
-    expect(live()).toBe('Geld rein und raus jetzt volle Breite.');
-    await userEvent.click(screen.getByRole('button', { name: 'Grösse ändern', description: 'Geld rein und raus: halbe Breite' }));
-    expect(document.querySelector('[data-slot="money_in_out"]')).not.toHaveClass('uebersicht-widget--full');
+    const stored = () => (lastStore?.value('overview.widgets') as { id: string }[]).find((s) => s.id === 'money_in_out');
+    const slot = () => document.querySelector('[data-slot="money_in_out"]') as HTMLElement;
+    const plot = () => Number(slot().querySelector('.chart-svg')?.getAttribute('viewBox')?.split(' ')[3]);
+    // At rest the page's own CSS lays the cards out.
+    expect(slot().style.gridColumn).toBe('');
+    const low = plot();
+    const corner = screen.getByRole('button', { name: 'Grösse ändern', description: 'Geld rein und raus' });
+    act(() => corner.focus());
+    await userEvent.keyboard('{ArrowRight}');
+    expect(stored()).toEqual({ id: 'money_in_out', on: true, c: 6 });
+    expect(slot().style.gridColumn).toMatch(/span \d+$/);
+    expect(live()).toBe('Grösse von Geld rein und raus: M, Höhe 1');
+    await userEvent.keyboard('{ArrowDown}');
+    expect(stored()).toEqual({ id: 'money_in_out', on: true, c: 6, r: 2 });
+    expect(plot()).toBeGreaterThan(low);
+    await userEvent.keyboard('{ArrowUp}');
+    expect(stored()).toEqual({ id: 'money_in_out', on: true, c: 6 });
+    expect(plot()).toBe(low);
+  });
+
+  it('a box with nothing more to show takes a width only', async () => {
+    renderSurface(happyCanned(), {});
+    await startEditing();
+    const corner = screen.getAllByRole('button', { name: 'Grösse ändern' }).find((b) => b.closest('[data-slot="expense_donut"]') !== null) as HTMLElement;
+    act(() => corner.focus());
+    await userEvent.keyboard('{ArrowDown}');
+    expect(((lastStore?.value('overview.widgets') ?? []) as { id: string; r?: number }[]).some((s) => s.r !== undefined)).toBe(false);
   });
 
   it('the bank item sits in the tile zone while editing, and its size menu moves it to the slim bar', async () => {
@@ -986,11 +1151,12 @@ describe('D180: the edit mode, in place (D201: behind overview.customize = edit_
     expect(tiles()[0]).toBe('utilisation');
     await userEvent.click(screen.getByRole('button', { name: 'Mehr zur Übersicht' }));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Standard wiederherstellen' }));
-    expect(screen.getByText('Standard wiederhergestellt.')).toBeInTheDocument();
+    expect(screen.getByText('Standard wiederhergestellt.')).toHaveClass('visually-hidden');
     expect(tiles()).toEqual(['revenue', 'cash', 'ar_aging', 'utilisation']);
     expect(cards()).toEqual(['revenue_months', 'balance_history', 'expense_donut', 'money_in_out', 'open_creditors', 'open_tasks']);
     expect(lastStore?.value('overview.bank_action')).toBe('tile');
-    await userEvent.click(screen.getByRole('button', { name: 'Rückgängig' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Mehr zur Übersicht' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rückgängig' }));
     expect(tiles()[0]).toBe('utilisation');
     expect(cards()[0]).toBe('open_tasks');
     expect(lastStore?.value('overview.bank_action')).toBe('card');
@@ -1128,7 +1294,7 @@ describe('D180: the edit mode, in place (D201: behind overview.customize = edit_
     expect(picker).toHaveTextContent('Angepasst');
     await userEvent.click(picker);
     await userEvent.click(screen.getByRole('option', { name: 'Standardansicht' }));
-    expect(screen.getByText('Standard wiederhergestellt.')).toBeInTheDocument();
+    expect(screen.getByText('Standard wiederhergestellt.')).toHaveClass('visually-hidden');
     expect(tiles()).toEqual(['revenue', 'cash', 'ar_aging', 'utilisation']);
     expect(picker).toHaveTextContent('Standardansicht');
   });
@@ -1192,7 +1358,7 @@ describe('D180: the edit mode, in place (D201: behind overview.customize = edit_
 });
 
 describe('D186: the money on the bank, the estimate, comparisons and the key-figure library', () => {
-  const BANK_BALANCE = (open: boolean) => ({
+  const BANK_BALANCE = (open: boolean, gap = 0) => ({
     tile: 'bank_balance',
     ok: true,
     valueRappen: 4_831_240,
@@ -1212,7 +1378,7 @@ describe('D186: the money on the bank, the estimate, comparisons and the key-fig
         bookedMinor: open ? 4_596_015 : 4_831_240,
         openCount: open ? 4 : 0,
         openMinor: open ? 235_225 : 0,
-        differenceMinor: 0,
+        differenceMinor: gap,
         reason: null,
       },
     ],
@@ -1281,6 +1447,123 @@ describe('D186: the money on the bank, the estimate, comparisons and the key-fig
     expect(tile.querySelector('.uebersicht-account__diff')).toBeNull();
   });
 
+  it('walk 10 (Geld 10): each cash card names on hover the money it starts from, and none of it on the page', async () => {
+    const atHand = {
+      basis: 'books', asOf: '2026-11-09', currency: 'CHF', accountsRule: 'all_accounts', totalMinor: 895_000, leftOut: [],
+      accounts: [
+        { names: ['Geschäftskonto'], currency: 'CHF', foreign: false, bookMinor: 800_000 },
+        { names: ['Eurokonto'], currency: 'EUR', foreign: true, bookMinor: 95_000 },
+      ],
+    };
+    const card = (tile: string, detail: Record<string, unknown>, value: Record<string, unknown> = { valueRappen: 700_000 }) => ({
+      tile, ok: true, currency: 'CHF', asOf: '2026-11-09', glyph: '◉', drill: DRILL('/bank'), ...value, detail: { moneyAtHand: atHand, ...detail },
+    });
+    const base = canned();
+    renderSurface(
+      {
+        ...base,
+        dashboard_overview: ok({
+          workspaceId: 'ws_test', from: '2026-11-01', to: '2026-11-30', omitted: [],
+          tiles: [
+            card('free_cash', { bankMinor: 895_000, payablesMinor: 140_000, payablesOpenBillsMinor: 50_000, payablesWithoutBillMinor: 90_000, vatDueMinor: 55_000 }),
+            card('runway', { months: 12, monthlyExpenseMinor: 10_000 }, { valueQuantity: { value: 895, decimals: 1, unit: 'months' } }),
+            card('low_point', { lowestDate: '2026-11-20', foreignNotCounted: 1 }),
+          ],
+        }),
+      },
+      {},
+    );
+    const start = "Gebuchtes Geld heute: CHF 8'950.00 auf Geschäftskonto, Eurokonto (EUR zum Buchwert).";
+    const tipOf = async (id: string): Promise<string> => {
+      const button = await waitFor(() => {
+        const b = document.querySelector<HTMLElement>(`[data-slot="${id}"] button.uebersicht-tile`);
+        expect(b).not.toBeNull();
+        return b as HTMLElement;
+      });
+      expect(button).not.toHaveTextContent('Gebuchtes Geld heute');
+      // The bubble's words are the button's description, there for a screen reader before any hover.
+      return document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent?.replace(/\u00a0/g, ' ') ?? '';
+    };
+    const free = await tipOf('free_cash');
+    expect(free).toContain(start);
+    expect(free).toContain("Minus CHF 1'400.00 Kreditoren (Konto 2000) und CHF 550.00 offene MWST.");
+    expect(free).toContain('Von den Kreditoren haben CHF 900.00 keine offene Rechnung');
+    const runway = await tipOf('runway');
+    expect(runway).toContain(start);
+    expect(runway).toContain('Schnitt der letzten 12 Monate');
+    const low = await tipOf('low_point');
+    expect(low).toContain(start);
+    expect(low).toContain('1 geplanter Betrag in Fremdwährung hat keinen Buchwert und zählt nicht.');
+  });
+
+  it.each([
+    [{ months: 6, monthsAsked: 6 }, 'Schnitt der letzten 6 Monate'],
+    [{ months: 2, monthsAsked: 6 }, 'Schnitt der 2 ganzen Monate, die in den Büchern stehen'],
+    [{ months: 1, monthsAsked: 6 }, 'Geteilt durch den Aufwand des einen gezählten Monats'],
+    [{ months: 0, monthsAsked: 6 }, 'Die Bücher haben noch keinen ganzen Monat'],
+  ])('fig-runway-young: Reichweite names the months it really counts: %j', (months, words) => {
+    const { t } = renderHook(() => useI18n(), { wrapper: I18nProvider }).result.current;
+    const tile = { tile: 'runway', ok: true, detail: { ...months, moneyAtHand: { totalMinor: 100, currency: 'CHF', accounts: [], leftOut: [] } } } as never;
+    expect(cashTip(t, tile)).toContain(words);
+  });
+
+  it('a gap between the bank and the books is said under the account, for the narrow card without the columns', async () => {
+    const view = renderSurface(canned(true), {});
+    await screen.findByRole('region', { name: 'Auf der Bank' });
+    expect(document.querySelector('.uebersicht-acct__gap')).toBeNull();
+    view.unmount();
+    renderSurface({ ...canned(true), dashboard_overview: ok({ workspaceId: 'ws_test', tiles: [BANK_BALANCE(true, -1_615_608)], omitted: [] }) }, {});
+    await screen.findByRole('region', { name: 'Auf der Bank' });
+    expect(document.querySelector('.uebersicht-acct__gap')).toHaveTextContent(/^Stand 06\.11\. · Ungeklärt CHF −16'156\.08$/);
+  });
+
+  it.each(['table', 'tiles'])('two accounts whose books are one sum stand as one row with both names, never as an empty account: %s', async (face) => {
+    const account = { currency: 'CHF', bankMinor: null, statementDate: null, openCount: 0, openMinor: 0, differenceMinor: null, reason: 'no_statement' };
+    const accounts = [
+      { ...account, bankAccountId: 'a1', name: 'Geschäftskonto', ibanLast4: '2957', bookedMinor: 1_400_000, openCount: 1, openMinor: 200_000, reason: 'partly_no_balance', countedIn: null },
+      { ...account, bankAccountId: 'a2', name: 'Sparkonto', ibanLast4: '8009', bookedMinor: 0, countedIn: 'a1' },
+    ];
+    renderSurface({ ...canned(true), dashboard_overview: ok({ workspaceId: 'ws_test', tiles: [{ ...BANK_BALANCE(true), accounts }], omitted: [] }) }, { 'overview.bank_tile': face });
+    const tile = await screen.findByRole('region', { name: 'Auf der Bank' });
+    const rows = tile.querySelectorAll(face === 'table' ? 'tbody tr' : '.uebersicht-account');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent(/Geschäftskonto ·· 2957, Sparkonto ·· 8009.*14.000\.00/);
+    expect(tile.querySelector('tfoot')).toBeNull();
+    expect(tile.querySelector('.uebersicht-names--several')).not.toBeNull();
+    // The line that waits is still said, the reason too, and nothing is called reconciled.
+    expect(tile).toHaveTextContent("2'000.00");
+    expect(tile).toHaveTextContent(face === 'table' ? 'ein Saldo fehlt' : 'Nicht für jedes Konto ein Schlusssaldo');
+    expect(tile).not.toHaveTextContent('Abgestimmt');
+  });
+
+  it('statements that could not be held against the books are never called reconciled, in both faces', async () => {
+    const account = { currency: 'CHF', openCount: 0, openMinor: 0, differenceMinor: null, reason: null, countedIn: null };
+    const accounts = [
+      { ...account, bankAccountId: 'a1', name: 'Geschäftskonto', ibanLast4: '2957', bankMinor: 830_000, statementDate: '2026-07-18', bookedMinor: 800_000 },
+      { ...account, bankAccountId: 'a2', name: 'Sparkonto', ibanLast4: '8009', bankMinor: 0, statementDate: '2026-06-30', bookedMinor: 0 },
+    ];
+    const replies = { ...canned(true), dashboard_overview: ok({ workspaceId: 'ws_test', tiles: [{ ...BANK_BALANCE(true), accounts }], omitted: [] }) };
+    const view = renderSurface(replies, { 'overview.bank_tile': 'tiles' });
+    const tiles = await screen.findByRole('region', { name: 'Auf der Bank' });
+    expect(tiles).not.toHaveTextContent('Abgestimmt');
+    expect(within(tiles).getAllByText('Auszüge von verschiedenen Tagen, nicht mit den Büchern verglichen')).toHaveLength(2);
+    view.unmount();
+    renderSurface(replies, { 'overview.bank_tile': 'table' });
+    const table = await screen.findByRole('region', { name: 'Auf der Bank' });
+    const cells = [...table.querySelectorAll('tfoot td')].map((c) => c.textContent);
+    expect(cells[0]).toContain('8’300.00'.replace('’', "'"));
+    expect(cells[3]).toBe('–');
+    expect(table.querySelectorAll('tbody tr')[0].querySelectorAll('td')[1]).toHaveTextContent('–');
+  });
+
+  it('with every account left out by the setting the hover does not say that there is none', () => {
+    const { t } = renderHook(() => useI18n(), { wrapper: I18nProvider }).result.current;
+    const moneyAtHand = { totalMinor: 0, currency: 'CHF', accounts: [], leftOut: [{ names: ['Eurokonto'], currency: 'EUR', foreign: true }] };
+    const words = cashTip(t, { tile: 'free_cash', ok: true, detail: { moneyAtHand } } as never);
+    expect(words).toContain('Ohne Eurokonto');
+    expect(words).not.toContain('Noch kein Bankkonto');
+  });
+
   it('the turnover carries ONE estimate line and the comparison the header picks; Kein Vergleich drops it', async () => {
     renderSurface(canned(), {});
     // D216, judge round 4 (U3): a detail line says no "CHF", as the big figure above it.
@@ -1294,6 +1577,22 @@ describe('D186: the money on the bank, the estimate, comparisons and the key-fig
     await userEvent.click(screen.getByRole('combobox', { name: 'Vergleich' }));
     await userEvent.click(screen.getByRole('option', { name: 'Kein Vergleich' }));
     expect(screen.queryByLabelText(/gegenüber/)).toBeNull();
+  });
+
+  it('against a year near zero no percentage: the amount of that year waits on hover, as it does beside a percentage', async () => {
+    const near = { ...REVENUE, valueRappen: -18_735_560, estimate: undefined, comparisons: { previous_period: null, previous_year: { from: '2025-11-01', to: '2025-11-09', value: -328_400, changeBp: null } } };
+    const view = renderSurface({ ...happyCanned(), dashboard_overview: ok({ workspaceId: 'ws_test', tiles: [near, ...TILES.filter((x) => x.tile !== 'revenue')], omitted: [] }) }, {});
+    const tip = await screen.findByText(/Vorjahr: CHF -3'284\.00/);
+    expect(tip.closest('[role="tooltip"]')).not.toBeNull();
+    expect(screen.queryByLabelText(/% gegenüber Vorjahr/)).toBeNull();
+    view.unmount();
+    renderSurface(canned(), {});
+    expect(await screen.findByLabelText('-12.5 % gegenüber Vorjahr')).toBeInTheDocument();
+    expect(screen.getByText(/Vorjahr: CHF 2'640\.00/)).toBeInTheDocument();
+  });
+
+  it('a percentage groups its digits', () => {
+    expect([bpNumber(-560_360), bpNumber(8250), bpNumber(12_345_678)]).toEqual(["-5'603.6", '82.5', "123'456.8"]);
   });
 
   it('with the estimate off, no line shows and the read asks for none', async () => {
@@ -1314,9 +1613,10 @@ describe('D186: the money on the bank, the estimate, comparisons and the key-fig
     // `overview.figure_trend = hidden` value (the D186 default) keeps that path.
     renderSurface(canned(), { 'overview.figure_trend': 'hidden' });
     await screen.findByRole('region', { name: 'Auf der Bank' });
-    // Grösse ändern: the turnover goes double width.
-    await userEvent.click(screen.getByRole('button', { name: 'Grösse ändern', description: 'Umsatz: doppelt breit' }));
-    expect((lastStore?.value('overview.tiles') as { id: string; w?: string }[]).find((s) => s.id === 'revenue')).toMatchObject({ w: 'double' });
+    // The corner: the turnover goes over half the width.
+    act(() => screen.getByRole('button', { name: 'Grösse ändern', description: 'Umsatz' }).focus());
+    await userEvent.keyboard('{ArrowRight}');
+    expect((lastStore?.value('overview.tiles') as { id: string; c?: number }[]).find((s) => s.id === 'revenue')).toMatchObject({ c: 6 });
     // Its Mehr: Kein Vergleich for the turnover alone, then its line on.
     await userEvent.click(screen.getByRole('button', { name: 'Mehr zu Umsatz' }));
     await userEvent.click(screen.getByRole('menuitemradio', { name: /Kein Vergleich/ }));

@@ -1,0 +1,12 @@
+[
+  "surfaces/Automations/Automations.tsx#Automations:datatable:1",
+  "surfaces/Automations/Automations.tsx#Automations:datatable:2",
+  "surfaces/Environments/Environments.tsx#Environments:datatable:2",
+  "surfaces/GoodsReceipt/GoodsReceipt.tsx#GoodsReceipt:datatable:1",
+  "surfaces/GoodsReceipt/GoodsReceipt.tsx#GoodsReceipt:datatable:2",
+  "surfaces/LandedCosts/LandedCosts.tsx#LandedCosts:datatable:1",
+  "surfaces/LandedCosts/LandedCosts.tsx#LandedCosts:datatable:3",
+  "surfaces/Purchasing/OrderPanel.tsx#OrderPanel:table:1",
+  "surfaces/Requisitions/Requisitions.tsx#Requisitions:table:1",
+  "surfaces/Requisitions/Rfq.tsx#Rfq:table:1"
+]

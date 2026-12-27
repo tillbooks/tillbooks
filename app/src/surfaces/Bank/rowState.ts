@@ -14,7 +14,7 @@
 import { formatMoney } from '../../i18n';
 import type { BankInboxLine, DraftLeg, DraftTarget, RecipeLeg } from './model';
 import { absAmount, askMinor, bookCapability, isComputedAsIs, isCredit, isPayoutTarget, minorToField, parseMoneyInput } from './model';
-import type { Lookups } from './lookups';
+import { besideNote, isUndecided, type Lookups } from './lookups';
 import { vatShort } from './rules';
 
 type T = (key: string, params?: Record<string, string | number>) => string;
@@ -117,7 +117,8 @@ export function bookStateOf(
     if (!s.allValid) return { enabled: false, reason: t('bankInbox.book.why.amount') };
     if (s.rest !== 0) return { enabled: false, reason: t('bankInbox.book.why.positions', { amount: money(absAmount(line)) }) };
   }
-  if (target === null) return { enabled: false, reason: t('bankInbox.book.why.target') };
+  // Beside a booking nobody can place, the lock says what stands in the way (A39 §4.3).
+  if (target === null) return { enabled: false, reason: isUndecided(line) ? besideNote(t, line) : t('bankInbox.book.why.target') };
   if (!opts.allowed) {
     return { enabled: false, reason: t(bookCapability(target) === 'pay' ? 'bankInbox.row.needsPay' : 'bankInbox.row.needsPost') };
   }

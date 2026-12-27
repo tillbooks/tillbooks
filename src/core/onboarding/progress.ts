@@ -32,6 +32,7 @@ interface ProgressRow {
   path: string;
   step: string;
   completed_at: string | null;
+  updated_at: string;
 }
 
 /**
@@ -54,7 +55,7 @@ export type OnboardingFirstSteps = {
 };
 
 export type OnboardingProgressOk = {
-  progress: { path: string; step: string; completedAt: string | null } | null;
+  progress: { path: string; step: string; completedAt: string | null; updatedAt: string } | null;
   /** The G12 `workspace.kind` (`demo | sandbox | live`), so the shell banner needs no second verb. */
   workspaceKind: string;
   /** What the books already hold for the first-hour steps (P0.4d), so the card ticks from state. */
@@ -82,11 +83,11 @@ export function getOnboardingProgress(ctx: WorkspaceContext): Result<OnboardingP
     .get(ctx.workspaceId) as { kind: string } | undefined;
   if (ws === undefined) return err('not_found', { workspaceId: ctx.workspaceId });
   const row = ctx.store.db
-    .prepare('SELECT path, step, completed_at FROM onboarding_progress WHERE workspace_id = ?')
+    .prepare('SELECT path, step, completed_at, updated_at FROM onboarding_progress WHERE workspace_id = ?')
     .get(ctx.workspaceId) as ProgressRow | undefined;
   return ok<OnboardingProgressOk>({
     progress:
-      row === undefined ? null : { path: row.path, step: row.step, completedAt: row.completed_at },
+      row === undefined ? null : { path: row.path, step: row.step, completedAt: row.completed_at, updatedAt: row.updated_at },
     workspaceKind: ws.kind,
     firstSteps: firstStepsOf(ctx),
   });
@@ -135,7 +136,7 @@ export function advanceOnboardingStep(
     )
     .run(ctx.workspaceId, input.path, input.step, completedAt, now);
   const row = ctx.store.db
-    .prepare('SELECT path, step, completed_at FROM onboarding_progress WHERE workspace_id = ?')
+    .prepare('SELECT path, step, completed_at, updated_at FROM onboarding_progress WHERE workspace_id = ?')
     .get(ctx.workspaceId) as ProgressRow;
   return ok<AdvanceOnboardingStepOk>({ path: row.path, step: row.step, completedAt: row.completed_at });
 }

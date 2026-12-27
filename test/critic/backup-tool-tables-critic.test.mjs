@@ -30,6 +30,7 @@ import { hardDeleteWorkspace } from '../../dist/core/migration/testmandant.js';
 import { envCreate, envCopy } from '../../dist/core/landscape/index.js';
 import { createWorkspace } from '../../dist/core/setup/workspace.js';
 import { manualPost } from '../api/support.mjs';
+import '../support/own-install.mjs';
 import { withMaskedCopiesOn } from '../landscape/masked-copies-support.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -109,7 +110,7 @@ test('critic P2: a tool table that LOOKS workspace-scoped never enters a snapsho
 
     const tgt = fresh(dir, 'tgt', 't');
     tgt.store.db.exec('CREATE TABLE _tool_state (id TEXT PRIMARY KEY, workspace_id TEXT, note TEXT)');
-    const r = getAction('restore_backup').run(tgt.deps, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
+    const r = getAction('restore_backup').run({ ...tgt.deps, embedder: /** @type {true} */ (true) }, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(tgt.store.db.prepare('SELECT COUNT(*) AS n FROM _tool_state').get().n, 0, 'the target tool table got no row');
     src.store.close();
@@ -135,7 +136,7 @@ test('critic P3: a CRAFTED snapshot cannot smuggle rows, a trigger or a view thr
     const tgt = fresh(dir, 'tgt', 't');
     const v = getAction('verify_backup').run(tgt.deps, { source: bkp.artifactRef });
     assert.equal(v.ok, true, JSON.stringify(v)); // the manifest fingerprint is TILL-shape: unchanged by the extras
-    const r = getAction('restore_backup').run(tgt.deps, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
+    const r = getAction('restore_backup').run({ ...tgt.deps, embedder: /** @type {true} */ (true) }, { source: bkp.artifactRef, newWorkspaceName: 'Kopie AG', confirmed: true });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.deepEqual(underscoreObjects(tgt.store.db), [], 'nothing underscore-named reached the target');
     const sums = tgt.store.db

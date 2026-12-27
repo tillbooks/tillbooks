@@ -22,7 +22,7 @@
 
 import { createHash } from 'node:crypto';
 import type { WorkspaceContext } from '../context.js';
-import { computeVatReturn, exportVatReturnEch0217, vatBridgeOf, type VatBridge } from '../vat/index.js';
+import { boundReturnOf, exportVatReturnEch0217, vatReturnFor, type VatBridge } from '../vat/index.js';
 import { computeFxRevaluation } from '../fx/index.js';
 import { previewDepreciation } from '../assets/index.js';
 import { accrualList, provisionList, taxProvisionPreview, vatAnnualReconciliation, vatSettlementPreview } from '../accruals/index.js';
@@ -44,14 +44,14 @@ export interface LiveReturn {
 }
 
 export function liveReturnOf(ctx: WorkspaceContext, period: ChecklistPeriod): LiveReturn {
-  const res = computeVatReturn(ctx, { periodStart: period.periodStart, periodEnd: period.periodEnd });
+  const days = { periodStart: period.periodStart, periodEnd: period.periodEnd };
+  const res = vatReturnFor(ctx, 'checklist_anchor', days);
   if (!res.ok) return { ok: false, error: res.error, hash: null, bridge: null, payload: null };
   const payload = res as unknown as Record<string, unknown>;
-  const bridge =
-    typeof payload.bridge === 'object' && payload.bridge !== null
-      ? (payload.bridge as VatBridge)
-      : vatBridgeOf(payload as never);
-  return { ok: true, hash: returnHashOf(payload), bridge, payload };
+  // No bridge: the books of a filed period cannot be read today. It is handed on with the code, so the check fails with it.
+  const bridge = payload.bridge as VatBridge | null;
+  const unavailable = (payload.reconciliation as { unavailable?: string }).unavailable;
+  return { ok: true, ...(bridge === null && unavailable !== undefined ? { error: unavailable } : {}), hash: returnHashOf(boundReturnOf(ctx, days, payload)), bridge, payload };
 }
 
 /** The anchor of one read. `ok:false` carries the refusal (no A05 configuration, an empty book is fine). */
@@ -230,7 +230,9 @@ export const VERB_EVIDENCE: Readonly<Record<string, VerbEvidenceFn>> = {
   vat_annual_reconciliation: (ctx, period) => {
     const res = vatAnnualReconciliation(ctx, { year: period.periodEnd.slice(0, 4) });
     if (!res.ok) return refused(res);
-    return canonical('vat_annual_reconciliation', res as Record<string, unknown>);
+    // Where a period's figures come from is a word beside them: it moves no signed point.
+    const { periods, ...rest } = res as unknown as { periods?: { keptOrigin?: string }[] } & Record<string, unknown>;
+    return canonical('vat_annual_reconciliation', periods === undefined ? rest : { ...rest, periods: periods.map(({ keptOrigin: _origin, ...p }) => p) });
   },
   // A25, the handover and the archive (spec §10.5 items 16 and 20). These bind READ evidence: a
   // derivation runs on every `checklist_get`, so nothing here may write.
@@ -260,8 +262,11 @@ export const VERB_EVIDENCE: Readonly<Record<string, VerbEvidenceFn>> = {
   // The exports bind the BYTES (sha256 of the CSV, the locale-neutral shape: "same period, same
   // bytes"), never the base64 itself, so the payload stays small and the hash still moves on any
   // posted line of the period.
+  // `asStored`: the evidence is about the BOOKS, so it hashes the same bytes whoever asks. Without it an agent (whose
+  // own export withholds a payer's text) would read a person's sign-off as stale. Only the hash leaves this function;
+  // it could confirm a guess of ALL withheld texts of the period at once, never read one out.
   export_journal: (ctx, period) => {
-    const res = exportJournal(ctx, { period: verbInputValueOf('period', period), format: 'csv' });
+    const res = exportJournal(ctx, { period: verbInputValueOf('period', period), format: 'csv' }, { asStored: true });
     if (!res.ok) return refused(res);
     const { artifact, ...rest } = res as Record<string, unknown>;
     return canonical('export_journal', { ...rest, artifact: artifactDigest(artifact) });

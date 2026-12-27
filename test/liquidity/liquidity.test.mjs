@@ -190,7 +190,7 @@ test('week granularity and a recurring schedule: occurrences dated by due days p
     interval: 'monthly',
     anchorDate: '2026-08-01',
     dueDays: 30,
-    lines: [{ description: 'Wartung', unitPriceMinor: 100000, taxCode: 'UST81' }],
+    lines: [{ description: 'Wartung', quantityMilli: 1500, unitPriceMinor: 100000, taxCode: 'UST81' }],
     idempotencyKey: 'rec',
   });
   assert.equal(s.ok, true, JSON.stringify(s));
@@ -198,7 +198,8 @@ test('week granularity and a recurring schedule: occurrences dated by due days p
   assert.equal(f.ok, true);
   const rec = f.flows.filter((x) => x.kind === 'recurring');
   // 1.8. + 30 = 31.8. + 20 = 20.9. (Sunday) -> Monday 21.9.; the 1.9. occurrence lands after the horizon.
-  assert.deepEqual(rec.map((x) => [x.date, x.amountMinor]), [['2026-09-21', 108100]]);
+  // 1.5 x 1'000.00 = 1'500.00, plus 8.1 % = 1'621.50.
+  assert.deepEqual(rec.map((x) => [x.date, x.amountMinor]), [['2026-09-21', 162150]]);
   assert.ok(Array.isArray(f.weeks) && f.weeks.length >= 13);
   assert.equal(f.days, undefined);
   assert.equal(f.weeks[0].weekStart, '2026-07-13');
@@ -597,10 +598,10 @@ test('the plan asks the run\'s own per-bill rule, never a copy: a18Refusal calls
 
   const pain = strip(readFileSync(join(ROOT, 'src/core/banking/pain001.ts'), 'utf8'));
   const prepare = bodyOf(pain, 'function prepareBatchItems(');
-  assert.match(prepare, /\bpayeeOfBill\(ctx, billId, bill\)/, 'the run builds its items with the shared rule');
+  assert.match(prepare, /\bpayeeOfBill\(ctx, billId, bill\b/, 'the run builds its items with the shared rule');
   assert.match(prepare, /\bopenBillOf\(ctx, billId\)/);
   // The per-bill rules live in payeeOfBill alone, not again in prepareBatchItems.
-  assert.doesNotMatch(prepare, /creditor_name_missing|needs_creditor_iban|payBlock\(|matchHoldRefusal|billReferenceRefusal|paymentText\(|creditorAddressOf\(|liveBatchFor\(/, 'no per-bill rule left beside payeeOfBill');
+  assert.doesNotMatch(prepare, /creditor_name_missing|needs_creditor_iban|payBlock\(|matchHoldRefusal|billReferenceRefusal|paymentText\(|creditorAddressOf\(|liveRunOfBill\(/, 'no per-bill rule left beside payeeOfBill');
   const exported = bodyOf(pain, 'export function billRunRefusal(');
   assert.match(exported, /\bopenBillOf\(ctx, billId\)/);
   assert.match(exported, /\bpayeeOfBill\(ctx, billId, open\.bill\)/);
@@ -612,7 +613,7 @@ test('every reason the run refuses one bill for is a reason a line is not drafte
   for (const code of BILL_RUN_REFUSALS) assert.ok(NOT_DRAFTED_REASONS.includes(code), code);
 });
 
-test('drafting: one A18 draft run per date, the Skonto line refused by name, nothing posted', () => {
+test('drafting: one A18 draft run per date, a bill without an IBAN named, nothing posted', () => {
   const w = world();
   const p = w.call('liquidity_plan_propose', { floorMinor: 1_000_000, idempotencyKey: 'plan' });
   const entriesBefore = count(w.deps, 'journal_entry', w.workspaceId);
@@ -622,7 +623,7 @@ test('drafting: one A18 draft run per date, the Skonto line refused by name, not
   assert.equal(d.batches.length, 1);
   assert.equal(d.batches[0].executionDate, lastExecutionFor('2026-08-05', 1));
   assert.equal(d.batches[0].totalMinor, 500_000);
-  assert.deepEqual(d.notDrafted, [{ vendorBillId: w.skontoBillId, payDate: '2026-07-23', reason: 'skonto_needs_reduced_amount' }]);
+  assert.deepEqual(d.notDrafted, [{ vendorBillId: w.skontoBillId, payDate: '2026-07-23', reason: 'needs_creditor_iban' }]);
   const batch = w.call('get_payment_batch', { batchId: d.batches[0].batchId });
   assert.equal(batch.batch.status, 'draft');
   assert.equal(batch.batch.items[0].vendorBillId, w.plainBillId);

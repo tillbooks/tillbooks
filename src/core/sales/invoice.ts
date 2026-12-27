@@ -19,20 +19,28 @@
  * `createInvoice`/`getInvoice` MCP tool (D14): create/read/list ride A10's generic document verbs.
  */
 
+import { accountByNumber, DEFAULT_REVENUE_ACCOUNT_KEY, defaultRevenueAccount, revenueAccountFor } from './revenueAccount.js';
+import { DRAFT_ACCOUNT_CHANGE_KEY, planDraftAccounts, type DraftAccountChoice } from './draftAccount.js';
+import { itemCostAt } from './lineStamp.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
-import type { Result } from '../result.js';
-import { postEntry, statesConversionBasis } from '../ledger/postEntry.js';
+import type { Err, Result } from '../result.js';
+import { statesConversionBasis } from '../ledger/postEntry.js';
 import { resolveFxRate, baseCurrencyOf } from '../fx/rates.js';
 import { allocateBase, RATE_ONE } from '../fx/rateMath.js';
 import { reverseOwnedEntry, DOCUMENT_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
 import { buildVatLines, computeLineTax } from '../vat/applyVat.js';
+import { costCentreOf } from './documentCostCentre.js';
+import { EARLIEST_RATE_ERA_FROM } from '../vat/rateEras.js';
 import { getSetting } from '../settings/settings.js';
 import { needsTaxCode } from '../vat/needsTaxCode.js';
+import { showsOutputVat, vatOutsideDuty } from '../vat/outsideDuty.js';
+import { outsideVatDuty } from '../vat/saldoGenerations.js';
 // D232 S3a: the issue-time half of the sales-line guards (US-A10.7 direction, US-A10.14 period).
 import { judgeLinePeriod, wrongVatDirection } from './lineGuards.js';
 import { transitionDocument, getDocument, assertTransition, lineSupplyDate, ISSUE_DAY } from './document.js';
-import { bookToday } from './documentNumbering.js';
+import { UNATTENDED } from './customerStanding.js';
+import { bookToday, formatDocumentNumber } from './documentNumbering.js';
 import { stampSetBases } from './itemComponents.js';
 import type { DocumentRow, DocumentPoster, DocumentStatus } from './document.js';
 import { isValidIban, isQrIban } from '../setup/iban.js';
@@ -56,14 +64,20 @@ import {
   SwissQrPayloadTooLongError,
   PT_PER_MM,
 } from './swiss-qr-graphic.js';
+import type { SwissQrCodeGraphic } from './swiss-qr-graphic.js';
 // G05: the template seam. Layout-only (footer lines in the resolved locale); it never sees the QR
 // payload, and the byte-identity of the payload under any template is asserted by test.
-import { resolveRenderTemplate } from '../customization/documentTemplates.js';
-import { recordDispatch } from '../customization/dispatch.js';
+import { loggedMail, mailTextOf, recordDispatch } from '../customization/dispatch.js';
+import type { MailText } from '../customization/dispatch.js';
+import { personsOwnAct } from '../access/contentAuthor.js';
 // Verkauf S1a (D232): the write-once artifacts of an issued invoice and the chokepoint that serves them.
 import { issuedArtifacts, writeIssuedArtifacts, hasDocumentSnapshot } from './issuedArtifacts.js';
 import type { IssuedSnapshot } from './issuedArtifacts.js';
 import { appendAuditLog } from '../ledger/auditLog.js';
+import { postEvent } from '../ledger/postingRules/door.js';
+import { depositAccounts, missingContainers, stampDeposits } from './containerDeposits.js';
+import type { IssueCollector } from './issueChecks.js';
+import type { VatTraceRow } from './vatRows.js';
 
 /**
  * The date from which the Swiss QR-bill's QR-IBAN and QR reference (QRR) are CHF-only.
@@ -89,11 +103,7 @@ const QR_REFERENCE_CURRENCY = 'CHF';
 
 /** The KMU chart accounts A11 books against (spec §2/US-A11.1). */
 const DEBTOR_ACCOUNT = '1100';
-/** D232 S3a, US-A11.15: the account a line without an item books (3200 by default, was a constant). */
-const DEFAULT_REVENUE_ACCOUNT_KEY = 'invoices.default_revenue_account';
-function defaultRevenueAccount(ctx: WorkspaceContext): string {
-  return getSetting<string>(ctx, DEFAULT_REVENUE_ACCOUNT_KEY);
-}
+export { accountByNumber, defaultRevenueAccount, revenueAccountFor };
 
 /**
  * S3a critic (MAJOR 1): `accountByNumber` ignores `archived` and `postEntry` does not refuse an archived
@@ -191,6 +201,8 @@ interface DocumentLineRow {
   supply_date: string | null;
   /** US-A10.14: the end of the service period (absent on a store read before the column). */
   supply_period_end?: string | null;
+  /** US-A11.33: the line's own cost centre; else the document's (`costCentreOf`). */
+  cost_center_id?: string | null;
 }
 
 interface WorkspaceQrRow {
@@ -209,41 +221,10 @@ interface ContactRow {
   address_country: string | null;
   email: string | null;
 }
-
-export function accountByNumber(ctx: WorkspaceContext, number: string): string | undefined {
-  const row = ctx.store.db
-    .prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?')
-    .get(ctx.workspaceId, number) as { id: string } | undefined;
-  return row?.id;
-}
-
 function readLines(ctx: WorkspaceContext, documentId: string): DocumentLineRow[] {
   return ctx.store.db
-    .prepare('SELECT * FROM document_line WHERE document_id = ? ORDER BY position')
-    .all(documentId) as DocumentLineRow[];
-}
-
-/** The revenue account for a position: the item's own account, else the default merchandise account.
- *  Resolved LIVE, so it answers for an invoice being issued now. The account an issued line BOOKED is
- *  stamped on `document_line.revenue_account_id` at issue; the credit note's mirror reads that stamp
- *  (A13 `bookedRevenueAccount`), never this function, because the item's account may have changed
- *  since and the pair must net on the account the sale was booked to. */
-export function revenueAccountFor(ctx: WorkspaceContext, line: { item_id: string | null; account_override_id?: string | null }): string | undefined {
-  if (line.item_id !== null) {
-    const row = ctx.store.db
-      .prepare('SELECT revenue_account_id FROM item WHERE workspace_id = ? AND id = ?')
-      .get(ctx.workspaceId, line.item_id) as { revenue_account_id: string | null } | undefined;
-    if (row?.revenue_account_id != null) return row.revenue_account_id;
-  }
-  // D239 (pj-acct-revenue): an hours line B02 generated names its service account (`billing.time_revenue_account`);
-  // only an active account of THIS workspace counts (§H-TENANT), else the invoice default as before.
-  if (typeof line.account_override_id === 'string' && line.account_override_id.length > 0) {
-    const own = ctx.store.db
-      .prepare('SELECT id FROM account WHERE workspace_id = ? AND id = ? AND archived = 0')
-      .get(ctx.workspaceId, line.account_override_id) as { id: string } | undefined;
-    if (own !== undefined) return own.id;
-  }
-  return accountByNumber(ctx, defaultRevenueAccount(ctx));
+    .prepare('SELECT * FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position, id')
+    .all(ctx.workspaceId, documentId) as DocumentLineRow[];
 }
 
 /**
@@ -255,7 +236,7 @@ export function revenueAccountFor(ctx: WorkspaceContext, line: { item_id: string
  */
 export function outputLineVat(
   ctx: WorkspaceContext,
-  input: { counterAccount: string; revenueAccount: string; netMinor: number; taxCode: string | null; supplyDate: string | null },
+  input: { counterAccount: string; revenueAccount: string; netMinor: number; taxCode: string | null; supplyDate: string | null; costCenterId?: string | null },
 ): { vatLines: ReturnType<typeof buildVatLines>; grossMinor: number; taxMinor: number } {
   const vatLines = buildVatLines(ctx, {
     counterAccount: input.counterAccount,
@@ -265,6 +246,8 @@ export function outputLineVat(
     taxCode: input.taxCode,
     direction: 'output',
     supplyDate: input.supplyDate,
+    // US-A11.33: on the revenue leg only; the builder never puts one on the counter or on 2200 (A02).
+    ...(input.costCenterId != null ? { costCenterId: input.costCenterId } : {}),
   });
   const debtorLeg = vatLines.find((l) => l.account === input.counterAccount && typeof l.debit === 'number');
   const grossMinor = debtorLeg?.debit ?? input.netMinor;
@@ -304,11 +287,32 @@ export function salesLineTotals(
   return { netMinor: net, taxMinor: tax, grossMinor: net + tax, byCode: [...codes.values()] };
 }
 
-/** `quantity_milli * unit_price_minor / 1000`, rounded half away from zero (matches A10's lineTotal). */
-function lineGross(line: DocumentLineRow): number {
-  const scaled = line.quantity_milli * line.unit_price_minor;
-  return scaled < 0 ? -Math.round(-scaled / 1000) : Math.round(scaled / 1000);
+/**
+ * What the issue of these lines would stamp, line by line, from the computation it posts with (`outputLineVat`), for the
+ * paper of a draft, a quote and an order. A book that lacks the account a line would book to computes the same VAT
+ * without one. A line whose VAT does not resolve states none, and its issue refuses.
+ */
+export function plannedVatTraces(ctx: WorkspaceContext, lines: readonly { itemId: string | null; netMinor: number; taxCode: string | null; supplyDate: string | null }[]): VatTraceRow[] {
+  const debtor = accountByNumber(ctx, DEBTOR_ACCOUNT);
+  return lines.map((l) => {
+    const tax = (): number => {
+      const revenue = revenueAccountFor(ctx, { item_id: l.itemId });
+      if (debtor !== undefined && revenue !== undefined) {
+        try {
+          return outputLineVat(ctx, { counterAccount: debtor, revenueAccount: revenue, netMinor: l.netMinor, taxCode: l.taxCode, supplyDate: l.supplyDate }).taxMinor;
+        } catch {
+          // The issue names what is wrong; the paper of a draft goes on without it.
+        }
+      }
+      const plain = computeLineTax(ctx, { amountMinor: l.netMinor, amountIsGross: false, taxCode: l.taxCode, supplyDate: l.supplyDate });
+      return plain.ok && plain.kind === 'output' ? (plain.taxMinor as number) : 0;
+    };
+    return { taxCode: l.taxCode, supplyDate: l.supplyDate, baseMinor: l.netMinor, taxMinor: tax() };
+  });
 }
+
+/** What a stored line comes to: its net, after its discount (D04.3a). */
+const amountOf = (line: DocumentLineRow): number => line.line_total_minor;
 
 /**
  * The A10 `onIssue` poster delegate (Pattern P3): build the balanced VAT-traced entry for an issued
@@ -322,7 +326,8 @@ function lineGross(line: DocumentLineRow): number {
  * §H-VAT-TRACE per revenue leg, and A02's own §H-LEDGER check owns the final Sigma-debit==Sigma-credit
  * assertion (A11 does not re-check it).
  */
-export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Result {
+export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow, options: { draftAccount?: DraftAccountChoice; collect?: IssueCollector } = {}): Result {
+  const { collect } = options;
   const lines = readLines(ctx, doc.id);
   if (lines.length === 0) return err('needs_lines', { documentId: doc.id });
 
@@ -378,11 +383,45 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
     supplyDate?: string;
   }[] = [];
 
+  // J02 US-J02.10: the line of a container carries a deposit, a debt and never turnover, whatever account its item names.
+  const deposits = depositAccounts(ctx, doc.currency, lines);
+  if ('refusal' in deposits) return deposits.refusal;
+  const leftBehind = missingContainers(ctx, doc.id, lines);
+  if (leftBehind.refusal !== null) {
+    // `issue_preview` names it and shows the booking all the same; every real issue stops here.
+    if (collect === undefined) return leftBehind.refusal;
+    collect.refusals.push(leftBehind.refusal as Err);
+  }
+  stampDeposits(ctx, doc.id, lines, deposits.accounts);
+
   // B-1: the QR-bill and the PDF read `document.total_minor`, and the books post GROSS to 1100, so
   // the two must be the SAME figure. The per-line net and gross are accumulated here (the gross is
   // the debtor leg buildVatLines just built) and persisted below, inside the issue transaction.
   let subtotalMinor = 0;
   let taxMinor = 0;
+
+  // V7 (US-A11.38): a draft line whose revenue account is another one since it was written. A deposit books its own.
+  const draftAccounts = planDraftAccounts(ctx, lines.filter((l) => !deposits.accounts.has(l.position)), entryDate, options.draftAccount);
+  if (draftAccounts.ask.length > 0) {
+    return err('draft_account_changed', {
+      documentId: doc.id,
+      lines: draftAccounts.ask,
+      settingKey: DRAFT_ACCOUNT_CHANGE_KEY,
+      hint: "the revenue account of these lines changed since the draft was written: issue with draftAccount 'keep' (the account the draft was written with) or 'follow' (the account of today)",
+    });
+  }
+  if (options.draftAccount !== undefined && draftAccounts.moved.length > 0) {
+    appendAuditLog(
+      { store: ctx.store, ids: ctx.ids, workspaceId: ctx.workspaceId },
+      {
+        entityKind: 'document',
+        entityId: doc.id,
+        action: `draft account: ${options.draftAccount} (${draftAccounts.moved.map((m) => `position ${m.position}: written with ${m.draftAccount}, now ${m.itemAccount}`).join('; ')})`,
+        actor: ctx.actor,
+        at: ctx.clock.now(),
+      },
+    );
+  }
 
   for (const line of lines) {
     // US-A10.7: a draft written before the direction rule, or a code redefined since its write, never posts.
@@ -398,7 +437,7 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
       [],
     );
     if (periodRefusal !== null) return periodRefusal;
-    const revenue = revenueAccountFor(ctx, line);
+    const revenue = deposits.accounts.get(line.position) ?? draftAccounts.keep.get(line.id) ?? revenueAccountFor(ctx, line);
     if (revenue === undefined) {
       return err('missing_account', { account: defaultRevenueAccount(ctx), setting: DEFAULT_REVENUE_ACCOUNT_KEY });
     }
@@ -413,8 +452,18 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
     ctx.store.db
       .prepare('UPDATE document_line SET revenue_account_id = ? WHERE workspace_id = ? AND id = ?')
       .run(revenue, ctx.workspaceId, line.id);
+    // D00 US-D00.56 (R1): the line keeps the cost of its issue day (`itemCostAt`), read by `item_sales_summary`'s
+    // margin; written once, inside the issue transaction, never on the customer's document.
+    const lineCost = itemCostAt(ctx, line.item_id);
+    if (lineCost.costSource !== null) {
+      ctx.store.db
+        .prepare('UPDATE document_line SET cost_price_minor = ?, cost_source = ? WHERE workspace_id = ? AND id = ? AND cost_source IS NULL')
+        .run(lineCost.costPriceMinor, lineCost.costSource, ctx.workspaceId, line.id);
+    }
+    // A10 US-A10.28: a stated 0.00 is a price (a free item). The line prints and books nothing, so it has no VAT entry.
+    if (amountOf(line) === 0) continue;
     try {
-      const netMinor = lineGross(line);
+      const netMinor = amountOf(line);
       // A11 prices with `supply_date ?? null`, which falls back to the code's STORED rate; A02's
       // `reconcileAndStampVat` re-prices the same leg with `supplyDate ?? input.date`, which resolves
       // the rate from the ENTRY DATE's era (F2). For every seeded code the two agree, because the
@@ -428,6 +477,10 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
       // settles it is the Leistungsdatum. So the refusal stands and is simply made legible here,
       // before anything is posted. A02 keeps the last word: this is a better message in front of its
       // gate, not a second opinion about the rate.
+      const vatDay = lineSupplyDate(line, doc) ?? entryDate;
+      if (outsideVatDuty(ctx, vatDay) && showsOutputVat(ctx, line.tax_code, vatDay)) {
+        return { ...vatOutsideDuty(line.tax_code, vatDay), documentId: doc.id, position: line.position };
+      }
       const ambiguous = supplyDateAmbiguity(ctx, { ...line, supply_date: lineSupplyDate(line, doc) }, netMinor, entryDate);
       if (ambiguous !== null) return ambiguous;
       const { vatLines, grossMinor } = outputLineVat(ctx, {
@@ -436,6 +489,7 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
         netMinor,
         taxCode: line.tax_code,
         supplyDate: lineSupplyDate(line, doc), // D164: line ?? document ?? issue date, the ONE rule
+        costCenterId: costCentreOf(line, doc),
       });
       journalLines.push(...vatLines);
       subtotalMinor += netMinor;
@@ -443,9 +497,13 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
     } catch (e) {
       // buildVatLines throws a structured cause (unknown code, missing VAT account) rather than
       // returning a Result; surface it as a P9 rejection so the transition aborts cleanly.
-      return err('vat_build_failed', { line: line.position, reason: e instanceof Error ? e.message : String(e) });
+      const reason = e instanceof Error ? e.message : String(e);
+      return err('vat_build_failed', { line: line.position, reason, ...eraDetail(reason, lineSupplyDate(line, doc)) });
     }
   }
+
+  // Nothing but free lines: there is no entry to post, and an invoice without one is refused as it always was.
+  if (journalLines.length === 0) return err('invalid_line', { documentId: doc.id, reason: 'every line of this invoice is 0.00, so there is nothing to book' });
 
   // Persist the VAT total and the GROSS total on the document (B-1). This runs inside the issue
   // transaction A10 opened, so a failed post rolls it back with everything else. The schema comment
@@ -465,7 +523,7 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
   // the link between invoice and entry.
   const postingKey = `invoice-post-${doc.id}-${ctx.ids.next('ipk')}`;
 
-  const posted = postEntry(ctx, {
+  const posted = postEvent(ctx, 'invoice issued', {
     date: entryDate,
     source: 'invoice',
     ...(doc.number !== null ? { ref: doc.number } : {}),
@@ -557,10 +615,11 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
       reason: 'the entry under this invoice posting key is not this invoice: refusing to issue against it',
     });
   }
+  const issueWarnings = [taxCodeJudgement.warning, leftBehind.warning].filter((w) => w !== null);
   return ok({
     postedEntryId: posted.entryId,
     // D270 critic F1: an uncoded line issued under `allow` is missing from the MWST return; the caller is told.
-    ...(taxCodeJudgement.warning !== null ? { warnings: [taxCodeJudgement.warning] } : {}),
+    ...(issueWarnings.length > 0 ? { warnings: issueWarnings } : {}),
     // §9 DoD, said out loud to the caller: what was billed, at what rate, and what the books hold.
     ...(doc.currency === workspaceBase
       ? {}
@@ -573,6 +632,11 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
           baseCurrency: workspaceBase,
         }),
   });
+}
+
+/** Error S6: a date before the first VAT rate TILL knows names itself and that first day, so it can be corrected. */
+function eraDetail(reason: string, supplyDate: string | null): Record<string, unknown> {
+  return reason === 'rate_era_unknown' ? { field: 'supplyDate', supplyDate, earliestKnownDay: EARLIEST_RATE_ERA_FROM } : {};
 }
 
 /**
@@ -697,8 +761,8 @@ function expectedBaseAmounts(
  *     carrying the same integer would have passed, booking CHF 1081.00 for a receivable really
  *     worth CHF 1017.44, with no rate stored and nothing recording that the debt is in euros.
  *
- * So all four dimensions are compared per row: account, transaction debit/credit, base debit/credit,
- * `currency` and `fx_rate`. The base figures are the ones `postEntry` will itself compute
+ * So all five dimensions are compared per row: account, transaction debit/credit, base debit/credit,
+ * `currency` and `fx_rate`, and (US-A11.33) the cost centre. The base figures are the ones `postEntry` will itself compute
  * (`expectedBaseAmounts`, the same `allocateBase` call), which also makes this an end-to-end check on
  * the allocation rather than a restatement of it: a future refactor that changes how the converted
  * total is spread over the lines reddens here.
@@ -719,7 +783,7 @@ export function verifyPostedEntryIsOurs(
     currency: string;
     fxRate: string | null;
     rateScaled: bigint;
-    lines: { account: string; debit?: number; credit?: number }[];
+    lines: { account: string; debit?: number; credit?: number; costCenter?: string }[];
     /**
      * A13 (§4b.3): the per-line STATED base amounts, aligned with `lines`, for an entry posted
      * through the stated-base seam. When present the expected base figures ARE these statements
@@ -752,6 +816,8 @@ export function verifyPostedEntryIsOurs(
             : { baseDebit: 0, baseCredit: stated[i] ?? 0 },
         )
       : expectedBaseAmounts(expected.lines, expected.rateScaled);
+  // Named only where there is one, so an entry without a cost centre reads as before.
+  const centre = (id: string | null | undefined): string => (id == null ? '' : `|${id}`);
   const tally = new Map<string, number>();
   const bump = (key: string, by: number): void => {
     tally.set(key, (tally.get(key) ?? 0) + by);
@@ -759,14 +825,14 @@ export function verifyPostedEntryIsOurs(
   expected.lines.forEach((line, i) => {
     const b = base[i] as { baseDebit: number; baseCredit: number };
     bump(
-      `${line.account}|${line.debit ?? 0}|${line.credit ?? 0}|${b.baseDebit}|${b.baseCredit}|${expected.currency}|${expected.fxRate ?? ''}`,
+      `${line.account}|${line.debit ?? 0}|${line.credit ?? 0}|${b.baseDebit}|${b.baseCredit}|${expected.currency}|${expected.fxRate ?? ''}${centre(line.costCenter)}`,
       1,
     );
   });
   const postedRows = ctx.store.db
     .prepare(
       `SELECT account_id, debit_minor AS d, credit_minor AS c,
-              base_debit_minor AS bd, base_credit_minor AS bc, currency, fx_rate
+              base_debit_minor AS bd, base_credit_minor AS bc, currency, fx_rate, cost_center_id AS cc
          FROM journal_line WHERE entry_id = ?`,
     )
     .all(entryId) as {
@@ -777,9 +843,10 @@ export function verifyPostedEntryIsOurs(
     bc: number;
     currency: string;
     fx_rate: string | null;
+    cc: string | null;
   }[];
   for (const row of postedRows) {
-    bump(`${row.account_id}|${row.d}|${row.c}|${row.bd}|${row.bc}|${row.currency}|${row.fx_rate ?? ''}`, -1);
+    bump(`${row.account_id}|${row.d}|${row.c}|${row.bd}|${row.bc}|${row.currency}|${row.fx_rate ?? ''}${centre(row.cc)}`, -1);
   }
   for (const [key, count] of tally) {
     if (count !== 0) return `lines:${key}:${count > 0 ? 'missing' : 'unexpected'}`;
@@ -793,7 +860,7 @@ export function verifyPostedEntryIsOurs(
  */
 export const invoicePoster: DocumentPoster = {
   posts: true,
-  onIssue: (ctx, doc) => buildInvoicePosting(ctx, doc),
+  onIssue: (ctx, doc, options) => buildInvoicePosting(ctx, doc, options),
   // Verkauf S1a (D232): the write-once artifacts, in the issue transaction (A10 US-A10.6).
   onIssued: (ctx, doc) => writeIssuedArtifacts(ctx, doc),
   onCancel: (ctx, doc) => {
@@ -888,8 +955,10 @@ function swicoVatDetails(
 ): string | null {
   const byRate = new Map<number, number>();
   for (const line of lines) {
+    // A free line books nothing, so its rate states nothing either.
+    if (amountOf(line) === 0) continue;
     const computed = computeLineTax(ctx, {
-      amountMinor: lineGross(line),
+      amountMinor: amountOf(line),
       amountIsGross: false,
       taxCode: line.tax_code,
       // D164: the same date the posting priced this line at.
@@ -954,49 +1023,28 @@ function swicoPaymentConditions(issueDate: string | null, dueDate: string | null
   return `0:${days}`;
 }
 
+/** The unstructured message and the billing information share this many characters (IG v2.4, table 8, AddInf). */
+const ADD_INF_MAX = 140;
+
+/** What the QR input reads from an invoice's head. */
+interface QrHead {
+  id: string;
+  number: string | null;
+  currency: string;
+  taxMinor: number;
+  totalMinor: number;
+  contactId: string | null;
+  issueDate: string | null;
+  dueDate: string | null;
+  supplyDate?: string | null;
+}
+
 /**
- * Resolve a workspace + issued invoice into a Swiss QR-bill payload (qrbill.ts encodes it). Returns:
- *  - `needs_qr_iban` when NO IBAN of any kind is configured (M9); a plain PDF can still be produced.
- *  - `needs_creditor_address` / `needs_customer` / `needs_customer_address` when a structured address
- *    is incomplete (M10: a flagged, fixable error, never an unstructured fallback).
- *  - `unsupported_currency` when the invoice is not CHF/EUR (M13).
- *  - `invalid_qr_bill` (with the structural issues) if validation fails.
- * Reference: QRR (mod-10) when the stored IBAN is a QR-IBAN, else SCOR (ISO 11649). D31: the eBill
- * AltPmt (from the customer email) and Swico S1 StrdBkgInf are emitted when their data exists.
+ * The QR input of an invoice's LIVE rows, checked, or the refusal. Not a payload: only `buildQrBillFromLiveRows` turns it
+ * into one. `numberSeed` seeds the reference: the invoice's number, or a stand-in for a draft (`draftPaymentPartInput`).
  */
-export function buildQrBillFromLiveRows(ctx: WorkspaceContext, invoiceId: string, account: { iban: string | null }): Result {
-  // Verkauf S1a (D232, A11 US-A11.14), GUARD 1: this is the one function that turns an invoice's LIVE rows into
-  // a QR input, so it refuses once the invoice's artifacts are frozen. Its only callers are the issue writer
-  // (inside the issue transaction, before its INSERT) and the `legacy_live` path of an invoice issued before
-  // S1a. A read of the database at run time: no spread, cast or wrapper reaches past it.
-  if (hasDocumentSnapshot(ctx, invoiceId)) {
-    return err('invalid_state', { documentId: invoiceId, reason: 'issued_artifacts_frozen' });
-  }
-  const view = getDocument(ctx, { documentId: invoiceId });
-  if (!view.ok) return view;
-  const document = view.document as {
-    id: string;
-    type: string;
-    number: string | null;
-    status: string;
-    currency: string;
-    subtotalMinor: number;
-    taxMinor: number;
-    totalMinor: number;
-    contactId: string | null;
-    issueDate: string | null;
-    dueDate: string | null;
-    supplyDate?: string | null;
-  };
-  if (document.type !== 'invoice') return err('not_an_invoice', { documentId: invoiceId });
-
-  // M-1: a DRAFT has no QR-bill. A draft-time reference would be fabricated from the internal doc id
-  // and CHANGE on issue (the real number seeds it), and the rendered QR would be fully payable with
-  // an unstable reference. The editor shows QR-READINESS instead; the QR exists from `issued` on.
-  if (document.status === 'draft' || document.number === null) {
-    return err('not_available', { documentId: invoiceId, status: document.status, reason: 'draft_has_no_qr_bill' });
-  }
-
+function qrInputFromLiveRows(ctx: WorkspaceContext, document: QrHead, numberSeed: string, account: { iban: string | null }): Result {
+  const invoiceId = document.id;
   const ws = readWorkspaceQr(ctx);
   if (ws === undefined) return err('workspace_not_found', { workspaceId: ctx.workspaceId });
 
@@ -1055,13 +1103,12 @@ export function buildQrBillFromLiveRows(ctx: WorkspaceContext, invoiceId: string
   const referenceType: QrReferenceType = isQrIban(iban) ? 'QRR' : 'SCOR';
   // The reference is seeded from the REAL number only (the draft gate above guarantees it exists),
   // so it is stable for the life of the issued invoice: re-rendering can never change it (M-1).
-  const numberSeed = document.number;
   const reference =
     referenceType === 'QRR' ? buildQrrReference(numberSeed) : buildScorReference(numberSeed);
 
   const lines = readLines(ctx, document.id);
   const voucherDate = billDate;
-  const billingInfo =
+  const billing =
     document.number !== null
       ? buildSwicoS1({
           invoiceNumber: document.number,
@@ -1073,6 +1120,13 @@ export function buildQrBillFromLiveRows(ctx: WorkspaceContext, invoiceId: string
         })
       : null;
 
+  // The billing information is optional, the payment part is not: both share 140 characters (IG table 8, AddInf), and a
+  // text that does not fit beside the message is left out of the code instead of taking the payment part with it. Said in
+  // the sheet's warnings (`billing_info_left_out`).
+  const unstructuredMessage = document.number !== null ? `Rechnung ${document.number}` : null;
+  const billingLeftOut = billing !== null && (unstructuredMessage ?? '').length + billing.length > ADD_INF_MAX;
+  const billingInfo = billingLeftOut ? null : billing;
+
   const qrInput: BuildQrBillInput = {
     iban,
     creditor: creditorToQrAddress(ws.creditor_name, ws.creditor_address),
@@ -1083,7 +1137,7 @@ export function buildQrBillFromLiveRows(ctx: WorkspaceContext, invoiceId: string
     debtor: contactToQrAddress(contact),
     referenceType,
     reference,
-    unstructuredMessage: document.number !== null ? `Rechnung ${document.number}` : null,
+    unstructuredMessage,
     billingInfo,
     ebillIdentifier: contact.email,
   };
@@ -1100,6 +1154,84 @@ export function buildQrBillFromLiveRows(ctx: WorkspaceContext, invoiceId: string
     return err('invalid_qr_bill', { documentId: invoiceId, issues });
   }
 
+  return ok({ qrInput, billingLeftOut });
+}
+
+/**
+ * What the payment part of a DRAFT would carry (`document_sheet`), judged by every check its issue applies: the same input
+ * with the figures its issue would book (`as`) and a stand-in number of the series, encoded and measured. Neither the
+ * payload nor the reference leaves this function: those exist from the issue on (M-1). Answers the issue's own refusal
+ * when the invoice would have no payment part. The caller prints it struck through (`sheet/paymentPart.ts`).
+ */
+export function draftPaymentPartInput(
+  ctx: WorkspaceContext,
+  invoiceId: string,
+  iban: string | null,
+  as: { totalMinor: number; taxMinor: number; issueDate: string; dueDate: string | null },
+): Result {
+  const view = getDocument(ctx, { documentId: invoiceId });
+  if (!view.ok) return view;
+  const document = view.document as QrHead & { type: string; status: string };
+  if (document.type !== 'invoice') return err('not_an_invoice', { documentId: invoiceId });
+  const number = formatDocumentNumber('invoice', as.issueDate.slice(0, 4), 0);
+  const input = qrInputFromLiveRows(ctx, { ...document, ...as, number }, number, { iban });
+  if (!input.ok) return input;
+  const { qrInput: q, billingLeftOut } = input as unknown as { qrInput: BuildQrBillInput; billingLeftOut: boolean };
+  try {
+    buildSwissQrCodeGraphic(buildQrBillPayload(ctx, q).swissQrPayload);
+  } catch (e) {
+    if (!(e instanceof SwissQrPayloadTooLongError)) throw e;
+    return err('swiss_qr_payload_too_long', { documentId: invoiceId });
+  }
+  return ok({ iban: q.iban, creditor: q.creditor, debtor: q.debtor, currency: q.currency, billingLeftOut });
+}
+
+/**
+ * Resolve a workspace + issued invoice into a Swiss QR-bill payload (qrbill.ts encodes it). Returns:
+ *  - `needs_qr_iban` when NO IBAN of any kind is configured (M9); a plain PDF can still be produced.
+ *  - `needs_creditor_address` / `needs_customer` / `needs_customer_address` when a structured address
+ *    is incomplete (M10: a flagged, fixable error, never an unstructured fallback).
+ *  - `unsupported_currency` when the invoice is not CHF/EUR (M13).
+ *  - `invalid_qr_bill` (with the structural issues) if validation fails.
+ * Reference: QRR (mod-10) when the stored IBAN is a QR-IBAN, else SCOR (ISO 11649). D31: the eBill
+ * AltPmt (from the customer email) and Swico S1 StrdBkgInf are emitted when their data exists.
+ */
+export function buildQrBillFromLiveRows(ctx: WorkspaceContext, invoiceId: string, account: { iban: string | null }): Result {
+  // Verkauf S1a (D232, A11 US-A11.14), GUARD 1: this is the one function that turns an invoice's LIVE rows into
+  // a QR input, so it refuses once the invoice's artifacts are frozen. Its only callers are the issue writer
+  // (inside the issue transaction, before its INSERT) and the `legacy_live` path of an invoice issued before
+  // S1a. A read of the database at run time: no spread, cast or wrapper reaches past it.
+  if (hasDocumentSnapshot(ctx, invoiceId)) {
+    return err('invalid_state', { documentId: invoiceId, reason: 'issued_artifacts_frozen' });
+  }
+  const view = getDocument(ctx, { documentId: invoiceId });
+  if (!view.ok) return view;
+  const document = view.document as {
+    id: string;
+    type: string;
+    number: string | null;
+    status: string;
+    currency: string;
+    subtotalMinor: number;
+    taxMinor: number;
+    totalMinor: number;
+    contactId: string | null;
+    issueDate: string | null;
+    dueDate: string | null;
+    supplyDate?: string | null;
+  };
+  if (document.type !== 'invoice') return err('not_an_invoice', { documentId: invoiceId });
+
+  // M-1: a DRAFT has no QR-bill. A draft-time reference would be fabricated from the internal doc id
+  // and CHANGE on issue (the real number seeds it), and the rendered QR would be fully payable with
+  // an unstable reference. The editor shows QR-READINESS instead; the QR exists from `issued` on.
+  if (document.status === 'draft' || document.number === null) {
+    return err('not_available', { documentId: invoiceId, status: document.status, reason: 'draft_has_no_qr_bill' });
+  }
+
+  const input = qrInputFromLiveRows(ctx, document, document.number, account);
+  if (!input.ok) return input;
+  const qrInput = (input as unknown as { qrInput: BuildQrBillInput }).qrInput;
   let bill;
   try {
     bill = buildQrBillPayload(ctx, qrInput);
@@ -1108,7 +1240,7 @@ export function buildQrBillFromLiveRows(ctx: WorkspaceContext, invoiceId: string
     if (e instanceof FrozenPaymentPartError) return err('invalid_state', { documentId: invoiceId, reason: FROZEN_PAYMENT_PART_REASON, frozenDocumentId: e.documentId, field: e.field });
     throw e;
   }
-  return ok({ qr: bill, qrInput });
+  return ok({ qr: bill, qrInput, billingLeftOut: (input as unknown as { billingLeftOut: boolean }).billingLeftOut });
 }
 
 /**
@@ -1131,6 +1263,7 @@ export function buildQrBill(ctx: WorkspaceContext, invoiceId: string): Result {
   if (a.qr !== null) return ok({ qr: a.qr });
   if (a.qrError !== undefined) return a.qrError;
   const gap = a.qrUnavailable ?? { code: 'unknown', detail: 'unknown' };
+  if (gap.code === 'document_cancelled') return err('document_cancelled', { documentId: invoiceId, detail: gap.detail });
   return err(gap.code, { reason: 'issued_without_payment_part', ...(gap.fields ?? {}), documentId: invoiceId, detail: gap.detail, frozen: true });
 }
 
@@ -1170,7 +1303,7 @@ export const QR_CODE_DRAWN_LINE: Readonly<Record<'de-CH' | 'en', string>> = {
 };
 
 /** What the PDF renderer resolved about the payment part: the drawn graphic, or the reason there is none. */
-interface QrGraphicOutcome {
+export interface QrGraphicOutcome {
   payload: string | null;
   ops: string | null;
   /** The machine code + human detail behind a missing payment part. Null when one was drawn. */
@@ -1183,6 +1316,8 @@ interface QrGraphicOutcome {
     meetsMinimumModuleSize: boolean;
     sizePt: number;
   } | null;
+  /** The symbol itself, for the renderer that draws the whole payment part; never leaves the engine. */
+  symbol: SwissQrCodeGraphic | null;
 }
 
 /**
@@ -1193,7 +1328,7 @@ interface QrGraphicOutcome {
  * A long creditor address plus a full 140-character AddInf plus an eBill AltPmt can clear every field cap and
  * still overflow the symbol, which gets its own named cause rather than arriving as `unknown`.
  */
-function qrGraphicFromPayload(payload: string): QrGraphicOutcome {
+export function qrGraphicFromPayload(payload: string): QrGraphicOutcome {
   try {
     // The symbol is built ONCE and then handed to the renderer, rather than built here for its
     // measurements and rebuilt inside the renderer from the payload. Encoding is by far the most
@@ -1206,6 +1341,7 @@ function qrGraphicFromPayload(payload: string): QrGraphicOutcome {
       payload,
       ops,
       unavailable: null,
+      symbol,
       graphic: {
         version: symbol.version,
         moduleCount: symbol.moduleCount,
@@ -1228,6 +1364,7 @@ function qrGraphicFromPayload(payload: string): QrGraphicOutcome {
         ops: null,
         unavailable: { code: 'swiss_qr_payload_too_long', detail: error.message },
         graphic: null,
+        symbol: null,
       };
     }
     throw error;
@@ -1269,12 +1406,13 @@ export interface InvoicePdf {
 /**
  * The invoice PDF, SERVED (Verkauf S1a, D232): an issued invoice's bytes come from the chokepoint
  * `issuedArtifacts` (the stored bytes, or the pure re-draw from its snapshot), never a rebuild from live rows.
- * `templateId` is the template preview: a re-draw from the snapshot with that layout, `rerendered: true`.
+ * `templateId` is the template preview: a re-draw from the snapshot with that layout, `rerendered: true`. A cancelled
+ * invoice is drawn marked and without its payment part; `asIssued` reads the paper as it went out (US-A11.23).
  */
 export function renderInvoicePdf(
   ctx: WorkspaceContext,
   invoiceId: string,
-  opts?: { templateId?: string },
+  opts?: { templateId?: string; asIssued?: boolean },
 ): Result {
   const view = getDocument(ctx, { documentId: invoiceId });
   if (!view.ok) return view;
@@ -1283,7 +1421,7 @@ export function renderInvoicePdf(
   if (document.status === 'draft' || document.number === null) {
     return err('not_available', { documentId: invoiceId, status: document.status, reason: 'draft_has_no_invoice_pdf' });
   }
-  const served = issuedArtifacts(ctx, invoiceId, { withPdf: true, ...(opts?.templateId !== undefined ? { templateId: opts.templateId } : {}) });
+  const served = issuedArtifacts(ctx, invoiceId, { withPdf: true, ...opts });
   if (!served.ok) return served;
   return ok({ pdf: (served as unknown as { pdf: InvoicePdf }).pdf });
 }
@@ -1298,12 +1436,14 @@ export function drawInvoicePdf(
   snapshot: Pick<IssuedSnapshot, 'head' | 'qrUnavailable'>,
   qrPayload: string | null,
   template: { templateId: string | null; locale: string; footerLines: readonly string[] },
+  /** The word a cancelled invoice carries below its number; null on every other one. */
+  mark: string | null = null,
 ): InvoicePdf {
   const qr: QrGraphicOutcome =
     qrPayload === null
-      ? { payload: null, ops: null, unavailable: snapshot.qrUnavailable ?? { code: 'unknown', detail: 'unknown' }, graphic: null }
+      ? { payload: null, ops: null, unavailable: snapshot.qrUnavailable ?? { code: 'unknown', detail: 'unknown' }, graphic: null, symbol: null }
       : qrGraphicFromPayload(qrPayload);
-  return drawPdf({ number: snapshot.head.number, currency: snapshot.head.currency, totalMinor: snapshot.head.totalMinor }, qr, template);
+  return drawPdf({ number: snapshot.head.number, currency: snapshot.head.currency, totalMinor: snapshot.head.totalMinor }, qr, template, mark);
 }
 
 /** The one page layout every invoice PDF is drawn with (`drawInvoicePdf`). Pure. */
@@ -1311,12 +1451,14 @@ function drawPdf(
   head: { number: string | null; currency: string; totalMinor: number },
   qr: QrGraphicOutcome,
   tpl: { templateId: string | null; locale: string; footerLines: readonly string[] },
+  mark: string | null,
 ): InvoicePdf {
   const amount = (head.totalMinor / 100).toFixed(2);
   // The printed reason is the reason the ENGINE gave (never a guess): the cause named at issue, or the live
   // build's refusal for a `legacy_live` invoice.
   const bodyLines = [
     `Rechnung ${head.number ?? ''}`,
+    ...(mark === null ? [] : [mark]),
     `Betrag: ${head.currency} ${amount}`,
     qr.unavailable === null
       ? QR_CODE_DRAWN_LINE[tpl.locale === 'en' ? 'en' : 'de-CH']
@@ -1391,7 +1533,7 @@ export function buildMinimalPdf(content: string, qrPayload: string | null): stri
  */
 export function issueInvoice(
   ctx: WorkspaceContext,
-  input: { invoiceId: string; idempotencyKey?: string; overrideReason?: string; [ISSUE_DAY]?: string },
+  input: { invoiceId: string; idempotencyKey?: string; overrideReason?: string; overrideCustomer?: boolean; expectVersion?: number; draftAccount?: DraftAccountChoice; [ISSUE_DAY]?: string; [UNATTENDED]?: true },
 ): Result {
   // The A12 tick hands the day it priced on under the in-process `ISSUE_DAY` key (sales-book-day); every other
   // caller (Studio, agent, REST) cannot set it, and the issue reads the clock once as before.
@@ -1404,8 +1546,11 @@ export function issueInvoice(
       ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
       // D235 W0 (inv-edit-guard): why a line made from a sales order differs from its order line (audited).
       ...(input.overrideReason !== undefined ? { overrideReason: input.overrideReason } : {}),
+      ...(input.overrideCustomer !== undefined ? { overrideCustomer: input.overrideCustomer } : {}),
+      ...(input.expectVersion !== undefined ? { expectVersion: input.expectVersion } : {}),
+      ...(input.draftAccount !== undefined ? { draftAccount: input.draftAccount } : {}),
     },
-    typeof handed === 'string' ? { issueDay: handed } : {},
+    { ...(typeof handed === 'string' ? { issueDay: handed } : {}), ...(input[UNATTENDED] === true ? { unattended: true } : {}) },
   );
   if (!transition.ok) return transition;
   // D235 W0: `sales_order.invoiced` fires when this issue brought its order to `invoiced` (an issued invoice).
@@ -1437,7 +1582,41 @@ class SendAbort {
  */
 const SEND_ATTEMPT_VERB = 'send_invoice_attempt';
 
-type SendAttempt = { phase: 'dispatching' | 'transmitted'; to: string };
+/** `mail`: the words handed to the transport, for the log a reconcile writes (US-A11.24); absent on an older attempt. */
+type SendAttempt = { phase: 'dispatching' | 'transmitted'; to: string; mail?: MailText };
+
+/**
+ * US-A12.29, ENGINE-ONLY: a Serie that sends by itself judges the very mail that is about to leave, in the transaction that claims it.
+ * Answers why it may not leave, or null. A symbol, so no outside input carries it.
+ */
+export const SEND_ONLY_IF: unique symbol = Symbol('till.sales.sendOnlyIf');
+export type SendJudge = (mail: { to: string; subject: string; body: string }) => string | null;
+
+/** How long an open attempt counts as a mail that is leaving right now. After that a person may send again; a Serie or an agent never does. */
+const SEND_RUNS_MS = 10 * 60 * 1000;
+
+/** The refusal of an open attempt to mail this invoice: a running one holds everybody, a doubtful one whoever is not a person at the screen. */
+function openAttempt(ctx: WorkspaceContext, invoiceId: string, person: boolean): 'send_running' | 'send_outcome_unknown' | null {
+  const rows = ctx.store.db
+    .prepare(`SELECT created_at AS at FROM idempotency WHERE workspace_id = ? AND verb LIKE ? AND (CASE WHEN json_valid(key) THEN json_extract(key, '$[0]') END) = ?`)
+    .all(ctx.workspaceId, `%${SEND_ATTEMPT_VERB}`, invoiceId) as { at: string }[];
+  // The distance and not the age: an attempt from a day the clock was wrong lies in the future and holds nobody up.
+  if (rows.some((r) => Math.abs(Date.parse(ctx.clock.now()) - Date.parse(r.at)) < SEND_RUNS_MS)) return 'send_running';
+  return rows.length > 0 && !person ? 'send_outcome_unknown' : null;
+}
+
+/** An attempt of another call whose mail left and whose records did not land. */
+function leftUnrecorded(ctx: WorkspaceContext, invoiceId: string): SendAttempt | undefined {
+  const row = ctx.store.db
+    .prepare(`SELECT result_json AS attempt FROM idempotency WHERE workspace_id = ? AND verb LIKE ? AND (CASE WHEN json_valid(key) THEN json_extract(key, '$[0]') END) = ? AND json_extract(result_json, '$.phase') = 'transmitted' ORDER BY rowid DESC LIMIT 1`)
+    .get(ctx.workspaceId, `%${SEND_ATTEMPT_VERB}`, invoiceId) as { attempt: string } | undefined;
+  return row === undefined ? undefined : (JSON.parse(row.attempt) as SendAttempt);
+}
+
+/** The invoice is recorded as sent, so no attempt of it is open any more, whichever call left it. */
+function clearSendAttempts(ctx: WorkspaceContext, invoiceId: string): void {
+  ctx.store.db.prepare(`DELETE FROM idempotency WHERE workspace_id = ? AND verb LIKE ? AND (CASE WHEN json_valid(key) THEN json_extract(key, '$[0]') END) = ?`).run(ctx.workspaceId, `%${SEND_ATTEMPT_VERB}`, invoiceId);
+}
 
 /** Read the durable attempt record for a key, if one survived a prior crash. */
 function readSendAttempt(ctx: WorkspaceContext, scopedKey: string): SendAttempt | undefined {
@@ -1502,7 +1681,7 @@ function clearSendAttempt(ctx: WorkspaceContext, scopedKey: string): void {
  */
 export function sendInvoice(
   ctx: WorkspaceContext,
-  input: { invoiceId: string; email?: string; idempotencyKey?: string; confirmed?: boolean; withoutPaymentPartReason?: string },
+  input: { invoiceId: string; email?: string; idempotencyKey?: string; confirmed?: boolean; withoutPaymentPartReason?: string; [SEND_ONLY_IF]?: SendJudge },
 ): Result {
   // Verkauf S1a (D232, A11 US-A11.6): sending an invoice without a payment part anyway is a per-call override
   // with a required, audited reason (D172). An empty reason is refused before anything else.
@@ -1514,6 +1693,9 @@ export function sendInvoice(
     typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0
       ? JSON.stringify([input.invoiceId, input.idempotencyKey])
       : undefined;
+
+  // A call without a key leaves its attempt too, so a second mail of the same invoice sees that one is leaving.
+  const attemptKey = scopedKey ?? JSON.stringify([input.invoiceId]);
 
   // Replay a COMPLETED send before any guard: retrying a committed send returns the original result
   // (and transmits nothing) instead of tripping the status guard on `sent`.
@@ -1539,20 +1721,18 @@ export function sendInvoice(
   const document = view.document as { type: string; status: string; contactId: string | null };
   if (document.type !== 'invoice') return err('not_an_invoice', { documentId: input.invoiceId, transmitted: false });
 
-  const invoiceNumber = readInvoiceNumber(ctx, input.invoiceId);
-  // G05 §10: the locale and subject the log row records, resolved once for every path below.
-  const sendLocale = sendLocaleOf(ctx, input.invoiceId, document.contactId);
-  const sentSubject = invoiceEmailSubject(invoiceNumber);
-
   /**
    * The post-transmission records, committed as one unit. Never reached without a real send.
    * `recipient` is the address the mail actually LEFT for: on the reconcile of a prior transmitted
    * attempt that is the attempt's own `to`, never the contact's email as it reads now (D165 round 2,
    * independent critic finding 2: a rewrite between the send and the reconcile was recorded as the
-   * recipient of a mail it never received).
+   * recipient of a mail it never received). `mail` is the words it left with, for the same reason.
    */
   let withoutPaymentPartAudit: string | null = null;
-  const recordSent = (recipient: string): Result => {
+  // Another call mailed this very invoice and broke off before it was recorded: whoever sends next records that mail and makes no
+  // second one. A Serie does not decide that, it waits for a person.
+  const foreign = priorAttempt === undefined && document.status === 'issued' && input[SEND_ONLY_IF] === undefined ? leftUnrecorded(ctx, input.invoiceId) : undefined;
+  const recordSent = (recipient: string, mail: MailText): Result => {
     const run = (): Result => {
       if (withoutPaymentPartAudit !== null) {
         appendAuditLog(
@@ -1567,31 +1747,33 @@ export function sendInvoice(
       if (!transition.ok) throw new SendAbort(transition);
       // G05 §10: the log row lands IN THE SAME WRITE as the send's own status transition (spec
       // §10.4), so a send that recorded its outcome also recorded its log row, or neither landed.
-      // The email that left carried `sentSubject` and the PDF, nothing else: the row records
-      // exactly that (`dispatch_text_defaulted:true`; saved texts do not drive sends this pass,
-      // spec §0 item 8a).
+      // The row records exactly the words that left (US-A11.24).
       recordDispatch(ctx, {
         documentKind: 'invoice',
         documentId: input.invoiceId,
         contactId: document.contactId,
         recipientEmail: recipient,
         channel: 'smtp',
-        locale: sendLocale,
-        subjectResolved: sentSubject,
-        bodyResolved: '',
-        defaulted: true,
+        ...loggedMail(mail),
         outcome: 'sent',
+        // A mail that is only recorded now is nobody's word about this invoice: who sent it is not known any more.
+        byRun: input[SEND_ONLY_IF] !== undefined || priorAttempt !== undefined || foreign !== undefined,
       });
-      return ok({ ...transition, sentToEmail: recipient, transmitted: true });
+      // `recordedEarlier`: this call mailed nothing, it records the mail an earlier one sent, to the address that one had.
+      return ok({ ...transition, sentToEmail: recipient, transmitted: true, ...(priorAttempt === undefined && foreign === undefined ? {} : { recordedEarlier: true }) });
     };
     try {
       if (scopedKey !== undefined) {
         const result = ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'send_invoice', run);
         // The completed result is now the durable record; the attempt row has served its purpose.
-        clearSendAttempt(ctx, scopedKey);
+        ctx.store.tx(() => clearSendAttempts(ctx, input.invoiceId));
         return result;
       }
-      return ctx.store.tx(run);
+      return ctx.store.tx(() => {
+        const result = run();
+        clearSendAttempts(ctx, input.invoiceId);
+        return result;
+      });
     } catch (e) {
       if (e instanceof SendAbort) return { ...e.result, transmitted: true };
       throw e;
@@ -1605,13 +1787,21 @@ export function sendInvoice(
   // `transmitted: false` and leave the invoice `issued`, as if nothing had gone out and a send under
   // another key were still the first. The transition inside still refuses an invoice that cannot be
   // `sent` (cancelled meanwhile), and then says `transmitted: true`.
-  if (priorAttempt?.phase === 'transmitted') return recordSent(priorAttempt.to);
+  // An attempt from before US-A11.24 left with the bare number as its subject and no text: recorded as that.
+  const left = priorAttempt?.phase === 'transmitted' ? priorAttempt : foreign;
+  if (left !== undefined) {
+    return recordSent(left.to, left.mail ?? { subject: invoiceEmailSubject(readInvoiceNumber(ctx, input.invoiceId)), body: '', locale: 'de-CH', defaulted: true });
+  }
 
   // Status legality BEFORE any side effect: a draft (or cancelled) invoice transmits ZERO emails.
   // This is the same guard the transition inside will re-check; running it first keeps the
   // `illegal_transition` from arriving only after the email left the building.
   const legal = assertTransition(document.status as DocumentStatus, 'sent', 'invoice');
   if (!legal.ok) return { ...legal, transmitted: false };
+
+  // US-A11.24: the words `dispatch_preview` shows, resolved once; the transport, the attempt and every log row take these.
+  const mail = mailTextOf(ctx, { documentKind: 'invoice', documentId: input.invoiceId });
+  if (mail === null) return err('document_cancelled', { documentId: input.invoiceId, transmitted: false });
 
   // P8 (M15): sending is outbound and draft-by-default. Unless the workspace's `posting.autoIssue`
   // dial is on OR a human passed `confirmed`, the outbound step waits for a human.
@@ -1640,10 +1830,7 @@ export function sendInvoice(
       contactId: document.contactId,
       recipientEmail: null,
       channel: 'smtp',
-      locale: sendLocaleOf(ctx, input.invoiceId, document.contactId),
-      subjectResolved: invoiceEmailSubject(readInvoiceNumber(ctx, input.invoiceId)),
-      bodyResolved: '',
-      defaulted: true,
+      ...loggedMail(mail),
       outcome: 'degraded',
       degradeReason: 'needs_customer_email',
     });
@@ -1691,10 +1878,7 @@ export function sendInvoice(
       contactId: document.contactId,
       recipientEmail: to,
       channel: 'smtp',
-      locale: sendLocale,
-      subjectResolved: sentSubject,
-      bodyResolved: '',
-      defaulted: true,
+      ...loggedMail(mail),
       outcome: 'degraded',
       degradeReason: configured === null ? 'needs_email_config' : 'needs_email_transport',
     });
@@ -1713,10 +1897,23 @@ export function sendInvoice(
   // intent and its retraction below are the send's own bookkeeping, not the send: they never mark an
   // approval's act as having run (D165, `withoutCommitMark`), so an approval whose relay answered that
   // nothing left stays rejectable. A transport that THROWS leaves the outcome unknown, and that marks.
-  if (scopedKey !== undefined) {
-    const key = scopedKey;
-    ctx.store.withoutCommitMark(() => writeSendAttempt(ctx, key, { phase: 'dispatching', to }));
-  }
+  // US-A12.29: ONE claim for every way an invoice is mailed. The status, the open attempts and a Serie's own question are read in the
+  // transaction that writes it, so two senders at once mail one invoice once.
+  const refused = ctx.store.withoutCommitMark(() =>
+    ctx.store.tx((): Result | null => {
+      const now = ctx.store.db.prepare('SELECT status FROM document WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, input.invoiceId) as { status: string } | undefined;
+      const still = assertTransition((now?.status ?? 'cancelled') as DocumentStatus, 'sent', 'invoice');
+      if (!still.ok) return { ...still, transmitted: false };
+      const judge = input[SEND_ONLY_IF];
+      const open = openAttempt(ctx, input.invoiceId, judge === undefined && personsOwnAct(ctx));
+      if (open !== null) return err(open, { documentId: input.invoiceId, transmitted: false });
+      const reason = judge?.({ to, subject: mail.subject, body: mail.body }) ?? null;
+      if (reason !== null) return err('send_waits_for_person', { documentId: input.invoiceId, transmitted: false, reason });
+      writeSendAttempt(ctx, attemptKey, { phase: 'dispatching', to });
+      return null;
+    }),
+  );
+  if (refused !== null) return refused;
 
   // The transport runs OUTSIDE any transaction: an outbound side effect cannot live inside something
   // that can roll back after it. A throw here leaves the attempt at `dispatching` (outcome unknown).
@@ -1724,7 +1921,8 @@ export function sendInvoice(
   try {
     sent = relay.send({
       to,
-      subject: invoiceEmailSubject(invoiceNumber),
+      subject: mail.subject,
+      body: mail.body,
       pdfBase64: (pdf.pdf as { base64: string }).base64,
     });
   } catch (e) {
@@ -1735,10 +1933,7 @@ export function sendInvoice(
   if (!sent.ok) {
     // The port contract: `{ok:false}` means nothing left the building, so the intent is retractable
     // and a later retry with the same key may transmit once the fault clears.
-    if (scopedKey !== undefined) {
-      const key = scopedKey;
-      ctx.store.withoutCommitMark(() => clearSendAttempt(ctx, key));
-    }
+    ctx.store.withoutCommitMark(() => clearSendAttempt(ctx, attemptKey));
     // G05 §10: the failed attempt is a log row too, with the transport's own reason.
     recordDispatch(ctx, {
       documentKind: 'invoice',
@@ -1746,10 +1941,7 @@ export function sendInvoice(
       contactId: document.contactId,
       recipientEmail: to,
       channel: 'smtp',
-      locale: sendLocale,
-      subjectResolved: sentSubject,
-      bodyResolved: '',
-      defaulted: true,
+      ...loggedMail(mail),
       outcome: 'failed',
       degradeReason: sent.reason,
     });
@@ -1762,8 +1954,8 @@ export function sendInvoice(
 
   // It went out. Record that fact durably BEFORE attempting the bookkeeping, so a fault in the
   // bookkeeping can never be mistaken for "nothing was sent".
-  if (scopedKey !== undefined) writeSendAttempt(ctx, scopedKey, { phase: 'transmitted', to });
-  return recordSent(to);
+  writeSendAttempt(ctx, attemptKey, { phase: 'transmitted', to, mail });
+  return recordSent(to, mail);
 }
 
 /**
@@ -1786,21 +1978,6 @@ export function configuredRelayMode(ctx: WorkspaceContext): string | null {
   return row?.mode == null || row.mode.length === 0 ? null : row.mode;
 }
 
-/**
- * G05 §10: the locale a dispatch LOG ROW records for this invoice, resolved through the same
- * template chain the attached PDF renders in (frozen snapshot, else built-in de-CH), so the row's
- * language and its attachment's never disagree. Read-only, log-only: the outbound subject itself
- * stays `invoiceEmailSubject` unchanged this pass (spec §0 item 8a).
- */
-function sendLocaleOf(ctx: WorkspaceContext, invoiceId: string, contactId: string | null): string {
-  return resolveRenderTemplate(ctx, {
-    documentKind: 'invoice',
-    table: 'document',
-    rowId: invoiceId,
-    contactId,
-  }).locale;
-}
-
 /** The issued invoice's number (the send path only runs post-issue, so it exists). */
 function readInvoiceNumber(ctx: WorkspaceContext, invoiceId: string): string {
   const row = ctx.store.db
@@ -1810,10 +1987,8 @@ function readInvoiceNumber(ctx: WorkspaceContext, invoiceId: string): string {
 }
 
 /**
- * The outbound email subject (m-4): carries the statutory invoice number, de-CH first (the app's
- * default correspondence language), with an en fallback for a future per-contact language field.
- * There is no workspace/contact language column yet, so de-CH is the deliberate default, not an
- * accident; when E04 (local correspondence) lands a language, this is the one seam to widen.
+ * The subject every invoice mail had before US-A11.24 (`mailTextOf` resolves it now). It is still what a send records
+ * whose mail left under the old words and whose records did not land.
  */
 export function invoiceEmailSubject(invoiceNumber: string, locale: 'de-CH' | 'en' = 'de-CH'): string {
   const templates: Record<'de-CH' | 'en', (n: string) => string> = {

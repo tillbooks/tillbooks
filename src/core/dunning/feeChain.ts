@@ -58,6 +58,25 @@ export function feeReversalAsOf(ctx: WorkspaceContext, run: { readonly fee_entry
   return links % 2 === 1 ? last : null;
 }
 
+/**
+ * The payments standing against a run's fees, oldest id first: while one stands, the fee entry cannot be reversed
+ * (`dunning_fee_reverse`, and the send that takes a letter back). A reversed payment settles nothing. §H-TENANT on every
+ * table of the join.
+ */
+export function feePaymentsOf(ctx: WorkspaceContext, runId: string): string[] {
+  return (ctx.store.db
+    .prepare(
+      `SELECT DISTINCT p.id AS id
+         FROM payment_allocation a
+         JOIN payment p ON p.id = a.payment_id AND p.workspace_id = a.workspace_id
+         JOIN dunning_item i ON i.id = a.target_id AND i.workspace_id = a.workspace_id
+        WHERE a.workspace_id = ? AND a.target_kind = 'dunning_fee' AND i.run_id = ?
+          AND p.reversal_entry_id IS NULL
+        ORDER BY p.id`,
+    )
+    .all(ctx.workspaceId, runId) as { id: string }[]).map((r) => r.id);
+}
+
 /** D174: whether this run's fee was reversed by `dunning_fee_reverse` (not a legacy raw Storno). */
 // Its `workspace_id` predicate is defence in depth: run ids are unique across books, so it is unobservable.
 export function reversedByVerb(ctx: WorkspaceContext, runId: string): boolean {

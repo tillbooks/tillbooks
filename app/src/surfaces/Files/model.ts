@@ -19,6 +19,7 @@
 export interface StoredFile {
   id: string;
   folderId: string | null;
+  /** Empty when the engine withholds the name from this seat (`nameHidden`); shown as `belegPreview.unnamed`. */
   title: string;
   filename: string;
   mime: string;
@@ -66,8 +67,8 @@ function parseFile(raw: unknown): StoredFile | null {
   const r = obj(raw);
   if (r === null) return null;
   const id = str(r.id);
-  const title = str(r.title);
-  const filename = str(r.filename);
+  const title = r.nameHidden === true ? '' : str(r.title);
+  const filename = r.nameHidden === true ? '' : str(r.filename);
   const mime = str(r.mime);
   const bytes = num(r.bytes);
   const sha256 = str(r.sha256);

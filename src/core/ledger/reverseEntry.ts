@@ -8,16 +8,25 @@
  * construction. An entry is reversed once; a retry with the same key replays the original reversal.
  */
 
+import { judgePostedCancel } from '../automation/cancelPostedFire.js';
+import { bankActToBookAgain } from '../banking/bankAccountUse.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
-import type { Result } from '../result.js';
+import type { Err, Result } from '../result.js';
+import { projectsOfEntry } from './projectLine.js';
 import { postEntry, VAT_SETTLEMENT_SOURCE, FX_SOURCE } from './postEntry.js';
 import type { LineInput } from './postEntry.js';
 import { requireString, optionalDate, optionalText } from './inputGuards.js';
 import { ACCRUAL_SOURCE, PROVISION_SOURCE } from '../accruals/lines.js';
+import { liveRunHoldingBill, LIVE_RUN_HINT } from '../payments/batchSettlement.js';
 import { tieoutHoldRefusal, releaseTieoutHoldFor } from '../migration/tieoutEntries.js';
+import { resendHoldRefusal } from '../payroll/resendChain.js';
 import { isGovernedSeat } from '../access/capability.js';
 import { bookToday } from '../time/day.js';
+import { getSetting } from '../settings/settings.js';
+import { cancelRefused } from '../access/secondPerson.js';
+import { MAX_MIRROR_HOPS, undoRightMissing } from './undoRights.js';
+import { fiscalYearOf, fiscalYearStartOf } from './periods.js';
 
 export interface ReverseEntryInput {
   entryId: string;
@@ -160,6 +169,12 @@ export const VENDOR_BILL_REVERSAL_OWNER = 'void_vendor_bill';
 /** D237 / A47: the owner token of a supplier Anzahlung's own posting (its set-offs and refunds stay raw). */
 export const SUPPLIER_PREPAYMENT_REVERSAL_OWNER = 'void_supplier_prepayment';
 
+/** US-A47.5: the verb that takes a set-off of an Anzahlung back with every entry it booked. */
+export const SUPPLIER_PREPAYMENT_APPLICATION_REVERSAL_OWNER = 'release_supplier_prepayment_application';
+
+/** US-A47.7: the same for its refunds and write-offs. */
+export const SUPPLIER_PREPAYMENT_USE_REVERSAL_OWNER = 'release_supplier_prepayment_use';
+
 /** D237 / A49: the owner token of a supplier credit note's posting. */
 export const VENDOR_CREDIT_REVERSAL_OWNER = 'void_vendor_credit';
 
@@ -197,6 +212,26 @@ export const PRIVATE_SHARE_REVERSAL_OWNER = 'asset_private_share_reverse';
 
 /** The owner token of an A34 wage journal posting's entry (D171). */
 export const WAGE_JOURNAL_REVERSAL_OWNER = 'wage_journal_reverse';
+
+/**
+ * A47: the verb of a use of an Anzahlung that only it may take back, or null. One that booked more than one entry: a single
+ * mirror would leave the rest of it standing. And a set-off something else can rest on: it pays an Anzahlungsrechnung, or an
+ * input VAT was kept on the same bill (M6, O4). The other uses are taken back here too.
+ */
+function verbOfPrepaymentUse(ctx: WorkspaceContext, entryId: string): string | null {
+  const own = ctx.store.db
+    .prepare(
+      `SELECT @setOff AS verb FROM supplier_prepayment_application WHERE workspace_id = @ws AND (difference_entry_id IS NOT NULL OR rounding_entry_id IS NOT NULL) AND @entry IN (entry_id, difference_entry_id, rounding_entry_id)
+       UNION ALL SELECT @setOff FROM supplier_prepayment_application u WHERE u.workspace_id = @ws AND u.entry_id = @entry AND (
+         EXISTS (SELECT 1 FROM vendor_bill_prepayment mark WHERE mark.workspace_id = @ws AND mark.vendor_bill_id = u.vendor_bill_id)
+         OR EXISTS (SELECT 1 FROM supplier_prepayment_application k WHERE k.workspace_id = @ws AND k.vendor_bill_id = u.vendor_bill_id AND k.vat_choice = 'keep'))
+       UNION ALL SELECT @use FROM supplier_prepayment_refund WHERE workspace_id = @ws AND (difference_entry_id IS NOT NULL OR rounding_entry_id IS NOT NULL) AND @entry IN (entry_id, difference_entry_id, rounding_entry_id)
+       UNION ALL SELECT @use FROM supplier_prepayment_write_off WHERE workspace_id = @ws AND rounding_entry_id IS NOT NULL AND @entry IN (entry_id, rounding_entry_id)
+       LIMIT 1`,
+    )
+    .get({ ws: ctx.workspaceId, entry: entryId, setOff: SUPPLIER_PREPAYMENT_APPLICATION_REVERSAL_OWNER, use: SUPPLIER_PREPAYMENT_USE_REVERSAL_OWNER }) as { verb: string } | undefined;
+  return own?.verb ?? null;
+}
 
 export const OWNED_REVERSAL_SOURCES: Readonly<Record<string, string | OwnerResolver>> = {
   [VAT_SETTLEMENT_SOURCE]: 'vat_settlement_reverse',
@@ -257,12 +292,21 @@ export const OWNED_REVERSAL_SOURCES: Readonly<Record<string, string | OwnerResol
       .prepare('SELECT 1 AS p FROM vendor_credit WHERE workspace_id = ? AND entry_id = ? LIMIT 1')
       .get(ctx.workspaceId, entryId);
     if (credit !== undefined) return VENDOR_CREDIT_REVERSAL_OWNER;
+    // D341: the exchange difference of a set-off belongs to the set-off: its release or the credit's void takes it back.
+    const applied = ctx.store.db
+      .prepare('SELECT 1 AS p FROM vendor_credit_application WHERE workspace_id = ? AND entry_id = ? LIMIT 1')
+      .get(ctx.workspaceId, entryId);
+    if (applied !== undefined) return VENDOR_CREDIT_REVERSAL_OWNER;
+    // A47: so does the last Rappen of a credit note that emptied a foreign Anzahlung.
+    const rounding = ctx.store.db.prepare('SELECT 1 AS p FROM supplier_prepayment_credit_rounding WHERE workspace_id = ? AND entry_id = ? LIMIT 1').get(ctx.workspaceId, entryId);
+    if (rounding !== undefined) return VENDOR_CREDIT_REVERSAL_OWNER;
     // D237 / A47: an Anzahlung's own posting is reversed by its void; a set-off or a refund reverses raw and the
     // record follows the ledger (it stops counting).
     const prepayment = ctx.store.db
       .prepare('SELECT 1 AS p FROM supplier_prepayment WHERE workspace_id = ? AND entry_id = ? LIMIT 1')
       .get(ctx.workspaceId, entryId);
-    return prepayment !== undefined ? SUPPLIER_PREPAYMENT_REVERSAL_OWNER : null;
+    if (prepayment !== undefined) return SUPPLIER_PREPAYMENT_REVERSAL_OWNER;
+    return verbOfPrepaymentUse(ctx, entryId);
   },
   invoice: documentOwner,
   credit_note: documentOwner,
@@ -272,7 +316,7 @@ export const OWNED_REVERSAL_SOURCES: Readonly<Record<string, string | OwnerResol
       .get(ctx.workspaceId, entryId);
     if (run !== undefined) return DEPRECIATION_RUN_REVERSAL_OWNER;
     // D241 an-ch-extra: an extra depreciation or impairment entry belongs to the register's undo verb.
-    return assetEventOwner(['extra_depreciation', 'impairment'])(ctx, entryId);
+    return assetEventOwner(['extra_depreciation', 'impairment', 'cost_reduction_depreciation'])(ctx, entryId);
   },
   inventory_valuation: (ctx, entryId) => {
     const run = ctx.store.db
@@ -318,7 +362,7 @@ export const OWNED_REVERSAL_SOURCES: Readonly<Record<string, string | OwnerResol
   // D170: by ROW. An `asset_acquisition` entry (acquisition, capitalisation or opening) or an
   // `asset_disposal` entry no event row names stays reversible raw (C16a's reasoning for `payment`).
   // D241 an-stamm-split: the split's self-cancelling entry belongs to the register's undo as well.
-  asset_acquisition: assetEventOwner(['acquisition', 'additional_capitalisation', 'opening', 'split_out', 'expensed']),
+  asset_acquisition: assetEventOwner(['acquisition', 'additional_capitalisation', 'opening', 'split_out', 'expensed', 'cost_reduction']),
   asset_disposal: assetEventOwner(['disposal']),
   // D241 an-ch-private-use: by ROW, like the run's entries.
   asset_private_share: (ctx, entryId) => {
@@ -350,7 +394,10 @@ export const OWNED_REVERSAL_SOURCES: Readonly<Record<string, string | OwnerResol
     const count = ctx.store.db
       .prepare('SELECT 1 AS p FROM cash_count WHERE workspace_id = ? AND difference_entry_id = ? LIMIT 1')
       .get(ctx.workspaceId, entryId);
-    return count !== undefined ? 'reverse_cash_count' : null;
+    if (count !== undefined) return 'reverse_cash_count';
+    // J02 US-J02.10: a kept deposit goes back with `container_keep` takeBack, or the containers would stay counted as kept.
+    const keep = ctx.store.db.prepare('SELECT 1 AS p FROM container_keep WHERE workspace_id = ? AND entry_id = ? LIMIT 1').get(ctx.workspaceId, entryId);
+    return keep !== undefined ? 'container_keep' : null;
   },
   payment: (ctx, entryId) => {
     const payment = ctx.store.db
@@ -362,20 +409,70 @@ export const OWNED_REVERSAL_SOURCES: Readonly<Record<string, string | OwnerResol
 
 const ORIGINAL_SQL = 'SELECT id, status, source, date, description, reverses_entry_id FROM journal_entry WHERE workspace_id = ? AND id = ?';
 
-/** The chain of mirrors is short by construction (A, B; C, D; release, undo); the bound is a guard, not a limit. */
-const MAX_MIRROR_HOPS = 8;
+/**
+ * The rows that follow the ledger instead of a verb of their own (A47, A49): a set-off or a refund counts until its entry
+ * is reversed. They read the reversal, not what became of it: a reversal of that reversal would move the ledger back
+ * while the row stays undone, and 2000 or 1190 would no longer equal its list. So the act is done again by its verb.
+ */
+const UNDONE_FOR_GOOD: readonly { readonly table: string; readonly verb: string }[] = [
+  { table: 'supplier_prepayment_application', verb: 'apply_supplier_prepayment' },
+  { table: 'supplier_prepayment_refund', verb: 'refund_supplier_prepayment' },
+  { table: 'supplier_prepayment_write_off', verb: 'write_off_supplier_prepayment' },
+  { table: 'vendor_credit_refund', verb: 'refund_vendor_credit' },
+  // US-E02.14: money a person paid back; taken back once, it is recorded anew, never revived under a changed debt.
+  { table: 'expense_debt_settlement', verb: 'expense_debt_settle' },
+];
+
+function verbToDoAgain(ctx: WorkspaceContext, entryId: string): string | null {
+  const row = UNDONE_FOR_GOOD.find(({ table }) => ctx.store.db.prepare(`SELECT 1 AS p FROM ${table} WHERE workspace_id = ? AND entry_id = ? LIMIT 1`).get(ctx.workspaceId, entryId) !== undefined);
+  // B1: a first balance, a net-pay run or an advance follows the link of its Bankkonto, which its storno set free.
+  return row?.verb ?? bankActToBookAgain(ctx, entryId);
+}
+
+/**
+ * US-A49.6, the fourth door: a prepayment set off against a bill in a live payment run. The run was made from what is
+ * open on the bill now; with the set-off taken away the paid run could no longer be booked.
+ */
+function inRunRefusal(ctx: WorkspaceContext, entryId: string, vendorBillId: string): Err | null {
+  const batchId = liveRunHoldingBill(ctx, vendorBillId);
+  return batchId === null ? null : (err('in_payment_run', { entryId, vendorBillId, batchId, hint: LIVE_RUN_HINT }) as Err);
+}
+
+/** The bill a prepayment's set-off entry settles, or null when the entry is none. */
+function billOfSetOff(ctx: WorkspaceContext, entryId: string): string | null {
+  const row = ctx.store.db.prepare('SELECT vendor_bill_id AS bill FROM supplier_prepayment_application WHERE workspace_id = ? AND entry_id = ?').get(ctx.workspaceId, entryId) as { bill: string } | undefined;
+  return row?.bill ?? null;
+}
+
+/** D328: whose act a closing entry is. No verb takes one back. */
+const YEAR_CLOSE_OWNER = 'close_year';
+
+/** The entry a chain of mirrors began with, and how many mirrors lie between. */
+function rootOf(ctx: WorkspaceContext, original: OriginalRow): { row: OriginalRow; hops: number } {
+  let row = original;
+  let hops = 0;
+  for (; row.source === 'reversal' && row.reverses_entry_id !== null && hops < MAX_MIRROR_HOPS; hops += 1) {
+    const parent = ctx.store.db.prepare(ORIGINAL_SQL).get(ctx.workspaceId, row.reverses_entry_id) as OriginalRow | undefined;
+    if (parent === undefined) break;
+    row = parent;
+  }
+  return { row, hops };
+}
 
 /**
  * Who owns the reversal of `original`, or null when anyone may reverse it. A mirror is resolved
  * through what it mirrors: a `reversal` of an owned entry is owned by the same verb.
  */
 function ownerOf(ctx: WorkspaceContext, original: OriginalRow): { verb: string; ownedEntryId: string; source: string } | null {
-  let row = original;
-  for (let hops = 0; row.source === 'reversal' && row.reverses_entry_id !== null && hops < MAX_MIRROR_HOPS; hops += 1) {
-    const parent = ctx.store.db.prepare(ORIGINAL_SQL).get(ctx.workspaceId, row.reverses_entry_id) as OriginalRow | undefined;
-    if (parent === undefined) break;
-    row = parent;
-  }
+  const { row, hops } = rootOf(ctx, original);
+  // D328: an entry a year close wrote. The year behind it is sealed, so its mirror could only land in a later year and
+  // would put the closed result there a second time. Nothing reverses it (D129 Q1); `close_year` is named as the act it
+  // belongs to and `reverse` answers `closing_entry_final`. A mirror of one, booked before this rule, may be taken back:
+  // that is the repair, and it puts the close back in force.
+  if (row.source === 'close') return hops % 2 === 0 ? { verb: YEAR_CLOSE_OWNER, ownedEntryId: row.id, source: row.source } : null;
+  // Only the taking back of a reversal: a third one, on a book that holds such a pair from before this rule, repairs it.
+  const again = hops % 2 === 1 ? verbToDoAgain(ctx, row.id) : null;
+  if (again !== null) return { verb: again, ownedEntryId: row.id, source: row.source };
   const rule = OWNED_REVERSAL_SOURCES[row.source];
   if (rule === undefined) return null;
   const verb = typeof rule === 'string' ? rule : rule(ctx, row.id);
@@ -400,6 +497,8 @@ interface OriginalLineRow {
   tax_base_minor: number | null;
   tax_amount_minor: number | null;
   supply_date: string | null;
+  ic_partner_company: string | null;
+  id: string;
 }
 
 /**
@@ -416,6 +515,50 @@ export type ReverseEntryOk = {
 };
 
 /** The reversal every caller reaches, the `reverse_entry` tool included: an owned source is refused. */
+/** Who takes a posted entry back, when `reverse_entry` itself refuses it. */
+export type ReversalOwner = { readonly verb: string; readonly bankTxnId?: string; readonly dataClasses?: readonly string[]; readonly recordId?: string };
+
+/**
+ * The record that owns an entry, where a reader can open it on its own: the payment, the supplier invoice (also for a
+ * correction of it), the document, the dunning run. With the right that reads that record; the id only, never a name.
+ */
+const OWNER_RECORD: Readonly<Record<string, { readonly right: string; readonly sql: string }>> = {
+  reverse_payment: { right: 'read_sales', sql: 'SELECT id FROM payment WHERE workspace_id = @ws AND journal_entry_id = @entry' },
+  void_vendor_bill: {
+    right: 'read_books',
+    sql: `SELECT id FROM vendor_bill WHERE workspace_id = @ws AND entry_id = @entry
+          UNION SELECT vendor_bill_id FROM vendor_bill_correction WHERE workspace_id = @ws AND entry_id = @entry`,
+  },
+  transition_document: { right: 'read_sales', sql: 'SELECT id FROM document WHERE workspace_id = @ws AND posted_entry_id = @entry' },
+  dunning_fee_reverse: { right: 'read_sales', sql: 'SELECT id FROM dunning_run WHERE workspace_id = @ws AND fee_entry_id = @entry' },
+};
+
+/** `{recordId}` when exactly one record owns the entry and the caller may read it, else nothing. */
+function ownerRecordOf(ctx: WorkspaceContext, verb: string, ownedEntryId: string): { recordId?: string } {
+  const rule = OWNER_RECORD[verb];
+  if (rule === undefined || !ctx.capabilities.assert(rule.right).ok) return {};
+  const rows = ctx.store.db.prepare(rule.sql).all({ ws: ctx.workspaceId, entry: ownedEntryId }) as { id: string }[];
+  return rows.length === 1 ? { recordId: (rows[0] as { id: string }).id } : {};
+}
+
+/**
+ * The owner `reverse_entry` would name for this entry, or null when it may be reversed here: the same three checks in
+ * the same order as `reverse` below, read only. `get_entry` reports it, so a page says where before anyone tries.
+ */
+export function reversalOwnerOf(ctx: WorkspaceContext, entryId: string): ReversalOwner | null {
+  const original = ctx.store.db.prepare(ORIGINAL_SQL).get(ctx.workspaceId, entryId) as OriginalRow | undefined;
+  if (original === undefined || original.status !== 'posted') return null;
+  const holder = claimHolderOf(ctx, entryId);
+  // The line itself only to who may read the bank; the verb says enough to everyone else.
+  if (holder !== null) return { verb: 'reopen_bank_line', ...(ctx.capabilities.assert('read_sales').ok ? { bankTxnId: holder } : {}) };
+  const held = tieoutHoldRefusal(ctx, entryId, original.source) as { verb?: unknown; dataClasses?: unknown } | undefined;
+  if (held !== undefined && typeof held.verb === 'string') {
+    return { verb: held.verb, ...(Array.isArray(held.dataClasses) ? { dataClasses: held.dataClasses as string[] } : {}) };
+  }
+  const owned = ownerOf(ctx, original);
+  return owned === null ? null : { verb: owned.verb, ...ownerRecordOf(ctx, owned.verb, owned.ownedEntryId) };
+}
+
 export function reverseEntry(ctx: WorkspaceContext, input: ReverseEntryInput): Result<ReverseEntryOk> {
   return reverse(ctx, input, null);
 }
@@ -428,6 +571,14 @@ export function reverseEntry(ctx: WorkspaceContext, input: ReverseEntryInput): R
  */
 export function reverseOwnedEntry(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string): Result<ReverseEntryOk> {
   return reverse(ctx, input, owner);
+}
+
+/**
+ * The mirror an owning verb books TOGETHER with its entry (an accrual and its Rückbuchung, a revaluation and its Storno of the
+ * next day). Nobody takes anything back, so the right to cancel is not asked for.
+ */
+export function bookMirrorWithEntry(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string): Result<ReverseEntryOk> {
+  return reverse(ctx, input, owner, null, true);
 }
 
 /**
@@ -446,9 +597,40 @@ export function reverseEntryInternal(ctx: WorkspaceContext, input: ReverseEntryI
   return reverse(ctx, input, null, scope);
 }
 
-function reverse(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string | null, scope: InternalReverseScope | null = null): Result<ReverseEntryOk> {
+/** Whether a reversal may carry a typed day before the entry it takes back. */
+export const REVERSE_BEFORE_ENTRY_KEY = 'ledger.reverse_before_entry';
+
+/**
+ * fix-reverse-early (23.12.2026): until its own day the books do not hold an entry, so a typed day before it would take
+ * back what is not there yet, and a closed look at the days between would show the money the wrong way round. Asked of the
+ * public verb only: an owning verb dates its mirror by its own record's rules.
+ */
+function earlyReversalRefusal(ctx: WorkspaceContext, original: Pick<OriginalRow, 'id' | 'date'>, date: string | undefined): Err | null {
+  if (date === undefined || date >= original.date) return null;
+  // A47: a use of an Anzahlung is never taken back before its own day, or it would be undone on days it was not yet made.
+  const settled = verbToDoAgain(ctx, original.id);
+  if (settled?.endsWith('_supplier_prepayment')) return err('invalid_input', { field: 'date', reason: 'before the use', earliestDate: original.date });
+  if (getSetting<string>(ctx, REVERSE_BEFORE_ENTRY_KEY) === 'allow') return null;
+  return err('reversal_before_entry', { field: 'date', entryId: original.id, entryDate: original.date, setting: REVERSE_BEFORE_ENTRY_KEY });
+}
+
+/**
+ * The early day, asked when an agent files a reversal, so a Vorschlag nobody could approve is never queued. An entry the
+ * verb answers differently (gone, a draft, reversed already, owned elsewhere) is left to the verb.
+ */
+export function prevalidateReverseEntry(ctx: WorkspaceContext, input: ReverseEntryInput): Result | undefined {
+  if (typeof input.entryId !== 'string' || optionalDate(input.date, 'date') !== null) return undefined;
+  const original = ctx.store.db.prepare(ORIGINAL_SQL).get(ctx.workspaceId, input.entryId) as OriginalRow | undefined;
+  if (original === undefined || original.status !== 'posted' || reversalOwnerOf(ctx, original.id) !== null) return undefined;
+  const reversed = ctx.store.db.prepare('SELECT 1 AS p FROM journal_entry WHERE workspace_id = ? AND reverses_entry_id = ?').get(ctx.workspaceId, original.id);
+  return reversed === undefined ? (earlyReversalRefusal(ctx, original, input.date) ?? resendHoldRefusal(ctx, original.id)) : undefined;
+}
+
+function reverse(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string | null, scope: InternalReverseScope | null = null, withItsEntry = false): Result<ReverseEntryOk> {
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable;
+  const mayNotCancel = scope !== null || withItsEntry ? null : cancelRefused(ctx, owner === null);
+  if (mayNotCancel !== null) return mayNotCancel;
 
   const guard =
     requireString(input.entryId, 'entryId') ??
@@ -506,8 +688,23 @@ function reverse(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string 
     overrideReason = trimmed;
   }
   const owned = ownerOf(ctx, original);
+  if (owned !== null && owned.verb === YEAR_CLOSE_OWNER) {
+    const closed = ctx.store.db.prepare(ORIGINAL_SQL).get(ctx.workspaceId, owned.ownedEntryId) as OriginalRow;
+    return err('closing_entry_final', {
+      entryId: input.entryId,
+      year: fiscalYearOf(closed.date, fiscalYearStartOf(ctx)),
+      reason: 'a closing entry is never reversed: the year it closed is sealed, and its mirror would count that result again in a later year',
+      hint: 'Correct a sealed year with a booking of its own in the new year (post_entry), dated in the open year.',
+    });
+  }
   if (owned !== null && owner !== owned.verb) {
-    return err('owned_by', { verb: owned.verb, entryId: input.entryId, source: original.source, ownedEntryId: owned.ownedEntryId, ownedSource: owned.source });
+    return err('owned_by', { verb: owned.verb, entryId: input.entryId, source: original.source, ownedEntryId: owned.ownedEntryId, ownedSource: owned.source, ...ownerRecordOf(ctx, owned.verb, owned.ownedEntryId) });
+  }
+
+  // An owning verb asked for its own rights; an internal reversal belongs to the act that runs it.
+  if (owner === null && scope === null) {
+    const missing = undoRightMissing(ctx, rootOf(ctx, original).row.id);
+    if (missing !== null) return missing;
   }
 
   // The reversal's idempotency identity is (this target, this key). Folding the target into the key
@@ -528,11 +725,23 @@ function reverse(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string 
     return err('already_reversed', { reversalId: existing.id });
   }
 
+  // After the replay: a retry answers what it answered, whatever the setting says now.
+  const early = owner === null && scope === null ? earlyReversalRefusal(ctx, original, input.date) : null;
+  if (early !== null) return early;
+  // A rule that reverses a booking follows `automation.cancel_posted`; an owning verb has asked already.
+  if (owner === null && scope === null) {
+    const judged = judgePostedCancel(ctx, 'reverse_entry', { ...input }, { entryId: input.entryId });
+    // Inside a firing under `propose` the answer is the Vorschlag, not a reversal: only the verb's own door meets it.
+    if (judged !== null) return judged as Result<ReverseEntryOk>;
+  }
+
   const originalLines = ctx.store.db
     .prepare(
-      'SELECT account_id, cost_center_id, debit_minor, credit_minor, base_debit_minor, base_credit_minor, currency, fx_rate, tax_code, tax_base_minor, tax_amount_minor, supply_date FROM journal_line WHERE entry_id = ?',
+      'SELECT id, account_id, cost_center_id, debit_minor, credit_minor, base_debit_minor, base_credit_minor, currency, fx_rate, tax_code, tax_base_minor, tax_amount_minor, supply_date, ic_partner_company FROM journal_line WHERE entry_id = ?',
     )
     .all(input.entryId) as OriginalLineRow[];
+  // D285 KR1 (US-A01.K28): the project each line carries, through THE reader (the column, else the link).
+  const lineProjects = projectsOfEntry(ctx, input.entryId);
 
   const mirror: LineInput[] = originalLines.map((line) => {
     const m: LineInput =
@@ -551,6 +760,12 @@ function reverse(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string 
       m.baseAmountMinor = line.debit_minor > 0 ? line.base_debit_minor : line.base_credit_minor;
     }
     if (line.cost_center_id !== null) m.costCenter = line.cost_center_id;
+    // A46 K2 (US-A46.85): the reversing line carries the partner of the line it mirrors.
+    if (line.ic_partner_company !== null) m.partner = line.ic_partner_company;
+    // D285 KR1 (US-A01.K28): the reversing line carries the project of the line it mirrors (the mirror check in
+    // `postEntry` compares it), so the reversal nets the project to zero, whatever `ledger.project_on_line` says now.
+    const project = lineProjects.get(line.id);
+    if (project !== undefined) m.project = project;
     if (line.tax_code !== null) {
       m.taxCode = line.tax_code;
       if (line.tax_base_minor !== null) m.taxBase = -line.tax_base_minor;
@@ -566,8 +781,10 @@ function reverse(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string 
   });
 
   // A reversal is dated today (OR 957a: correct in the open period), not the original date, unless the
-  // caller chooses a date. Description carries the original's, locale-neutral (P11); the GUI renders
-  // the localized "Storno" treatment from the reversal glyph and cross-link.
+  // caller chooses a date, and never before the entry it takes back: one dated ahead is reversed on its own
+  // day, for every caller that names none (a cancelled invoice or credit note, a private share taken back, a rolled back migration step).
+  // Description carries the original's, locale-neutral (P11); the GUI renders the localized "Storno"
+  // treatment from the reversal glyph and cross-link.
   const description = input.description ?? original.description ?? undefined;
 
   // §H-FX: the mirror carries the ORIGINAL's currency and rate, passed EXPLICITLY rather than looked
@@ -579,9 +796,12 @@ function reverse(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string 
   const currency = first?.currency ?? undefined;
   const fxRate = first?.fx_rate ?? undefined;
 
+  const today = bookToday(ctx);
+  const setOffBill = billOfSetOff(ctx, input.entryId);
   const post = (): ReturnType<typeof postEntry> =>
+    (setOffBill === null ? null : inRunRefusal(ctx, input.entryId, setOffBill)) ??
     postEntry(ctx, {
-      date: input.date ?? bookToday(ctx),
+      date: input.date ?? (original.date > today ? original.date : today),
       source: 'reversal',
       reversesEntryId: input.entryId,
       idempotencyKey: scopedKey,
@@ -592,7 +812,8 @@ function reverse(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string 
     });
 
   if (overrideReason === null) {
-    const posted = post();
+    // A set-off asks for a live run under the write lock, so a run another process just made is seen too.
+    const posted = setOffBill === null ? post() : ctx.store.tx(post);
     if (!posted.ok) return posted;
     return ok({ reversalId: posted.entryId });
   }

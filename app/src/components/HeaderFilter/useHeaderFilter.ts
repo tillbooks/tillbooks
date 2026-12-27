@@ -30,11 +30,15 @@ export interface HeaderBucket {
 export interface HeaderColumn<R> {
   key: string;
   label: string;
+  /** What the name leaves out (the span an archive covers), on hover and focus of the name. */
+  tip?: string;
   kind: HeaderKind;
   /** What the filter and the sort read of a row. */
   value: (row: R) => HeaderValue;
   /** The row's entry in the value list; by default derived from `value`. */
   bucket?: (row: R) => HeaderBucket;
+  /** A word with a place in a row of words (a stage, an urgency): the sort and the value list follow it, null is last. */
+  order?: (row: R) => number | null;
   /** Where the head cell sits in the host's grid (`bz-c bz-c--date`); a `DataTable` passes none. */
   className?: string;
   /** A figure column: its menu opens towards the left edge of the cell. */
@@ -43,6 +47,13 @@ export interface HeaderColumn<R> {
   sortable?: boolean;
   /** False: no funnel (an input cell, an action column). Default true. */
   filterable?: boolean;
+  /**
+   * The filter in words when it is a choice from the list and not something typed (`kind:invoice` reads "Rechnung"):
+   * the head shows the words and the menu's field stays free. Null: show the text as it was typed.
+   */
+  chosenText?: (src: string) => string | null;
+  /** An amount column's own quick list, term and words; default the shared one (in and out, the bands, foreign). */
+  quick?: readonly (readonly [string, string])[];
   /** The words for the blank value in the value list, as the rows say it ("Konto wählen"); default "Leer". */
   blankLabel?: string;
 }
@@ -107,7 +118,7 @@ export interface HeaderFilterView<R> {
   apply: (rows: readonly R[]) => R[];
 }
 
-export interface HeaderFilterOptions {
+export interface HeaderFilterOptions<R = unknown> {
   /** The list's own name, the key of its memory (`bank.open`, `attention`); with the workspace where it differs. */
   id: string;
   today?: Date;
@@ -118,10 +129,30 @@ export interface HeaderFilterOptions {
   mode?: 'client' | 'server';
   /** Server mode: the value list of a column from the list verb (null: from the rows loaded). */
   valuesOf?: (key: string, state: HeaderFilterState) => HeaderValueEntry[] | null;
+  /** Server mode: how many rows a filter text would leave, where the list verb says so (null: not known). */
+  countOf?: (key: string, src: string, state: HeaderFilterState) => number | null;
   /** The list sorts only (F21, F33: an action acts on the whole set). */
   sortOnly?: boolean;
+  /** Rows a filter never hides, at their place in the order: the one somebody has open, one that has something to say. A stable function. */
+  keep?: (row: R) => boolean;
   /** The list's own order when it is one column's (Bank: the date, newest first); the head shows it quietly. */
   defaultSort?: HeaderSort;
+  /**
+   * `false`: a list that is another one each time it opens (the bookings behind a value) starts without a filter and
+   * leaves none behind, whatever `tables.filter_memory` says.
+   */
+  remember?: boolean;
+  /** Which filters «clear all» takes: those of the heads on screen, where the list can hide a column with its filter. All without it. */
+  clears?: (key: string) => boolean;
+  /** The list shows a saved view (US-G00.17), which holds the filters and the sort in place of this list's own memory. */
+  over?: HeadStore;
+}
+
+/** Where the filters and the sort are when they are not the list's own. */
+export interface HeadStore {
+  id: string;
+  state: HeaderFilterState;
+  set: (next: HeaderFilterState | ((now: HeaderFilterState) => HeaderFilterState)) => void;
 }
 
 const EMPTY: HeaderFilterState = { filters: {}, sort: null };
@@ -129,6 +160,7 @@ const STORE_PREFIX = 'till.head.';
 const MONTHS_DE = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 
 function storageOf(memory: string): Storage | null {
+  if (memory === 'none') return null;
   try {
     return memory === 'session' ? window.sessionStorage : window.localStorage;
   } catch {
@@ -217,49 +249,62 @@ function sortKeyOf(kind: HeaderKind, v: HeaderValue, signed: boolean): SortKey {
   return firstText(v);
 }
 
+/** One collator for every comparison: `localeCompare` with options builds one per call, a second for 5'000 rows. */
+const KEY_ORDER = new Intl.Collator('de-CH', { numeric: true, sensitivity: 'base' });
+const BUCKET_ORDER = new Intl.Collator('de-CH', { numeric: true });
+
 export function compareKeys(x: SortKey, y: SortKey, dir: HeaderSortDir): number {
   // Blanks last, both ways.
   if (x === null || y === null) return (x === null ? 1 : 0) - (y === null ? 1 : 0);
-  const r = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'de-CH', { numeric: true, sensitivity: 'base' });
+  const r = typeof x === 'number' && typeof y === 'number' ? x - y : KEY_ORDER.compare(String(x), String(y));
   return dir === 'desc' ? -r : r;
 }
 
-export function useHeaderFilter<R>(rows: readonly R[], columns: readonly HeaderColumn<R>[], options: HeaderFilterOptions): { rows: R[]; view: HeaderFilterView<R> } {
+export function useHeaderFilter<R>(rows: readonly R[], columns: readonly HeaderColumn<R>[], options: HeaderFilterOptions<R>): { rows: R[]; view: HeaderFilterView<R> } {
   const [headPref] = usePref<string>('tables.header_filter');
   const [amountSign] = usePref<string>('tables.amount_sign');
   // D262 round 3: the sort reads its own choice (the sign by default), the filter keeps `tables.amount_sign`.
   const [amountSort] = usePref<string>('tables.amount_sort');
   const sortSigned = amountSort !== 'size';
   const [cycle] = usePref<string>('tables.sort_cycle');
-  const [memory] = usePref<string>('tables.filter_memory');
+  const [memoryPref] = usePref<string>('tables.filter_memory');
+  const memory = options.remember === false ? 'none' : memoryPref;
   const enabled = headPref !== 'off';
   const signed = amountSign === 'signed';
   const first: HeaderSortDir = cycle === 'desc_asc_off' ? 'desc' : 'asc';
   const today = options.today;
   const mode = options.mode ?? 'client';
   const sortOnly = options.sortOnly === true;
+  const keep = options.keep;
 
-  const [state, setState] = useState<HeaderFilterState>(() => readState(memory, options.id));
-  const [cleared, setCleared] = useState<HeaderFilterState | null>(null);
+  const { over } = options;
+  const [own, setOwn] = useState<HeaderFilterState>(() => readState(memory, options.id));
+  const state = over?.state ?? own;
+  const setState = over?.set ?? setOwn;
+  const [cleared, setCleared] = useState<HeaderFilterState['filters'] | null>(null);
   const loadedFor = useRef(`${memory}|${options.id}`);
   useEffect(() => {
     const at = `${memory}|${options.id}`;
     if (loadedFor.current === at) return;
     loadedFor.current = at;
-    setState(readState(memory, options.id));
+    setOwn(readState(memory, options.id));
   }, [memory, options.id]);
   useEffect(() => {
-    if (loadedFor.current === `${memory}|${options.id}`) writeState(memory, options.id, state);
-  }, [state, memory, options.id]);
+    if (loadedFor.current === `${memory}|${options.id}`) writeState(memory, options.id, own);
+  }, [own, memory, options.id]);
   useEffect(() => {
     if (cleared === null) return undefined;
     const timer = window.setTimeout(() => setCleared(null), 8000);
     return () => window.clearTimeout(timer);
   }, [cleared]);
 
+  // «Rückgängig» of a cleared filter belongs to the view it was cleared in.
+  const overId = over?.id;
+  useEffect(() => setCleared(null), [overId]);
+
   const queries = useMemo(() => {
     const out = new Map<string, HeaderQuery>();
-    for (const c of columns) out.set(c.key, compileHeaderQuery(c.kind, state.filters[c.key] ?? '', { signed, ...(today !== undefined ? { today } : {}) }));
+    for (const c of columns) if (c.filterable !== false) out.set(c.key, compileHeaderQuery(c.kind, state.filters[c.key] ?? '', { signed, ...(today !== undefined ? { today } : {}) }));
     return out;
   }, [columns, state.filters, signed, today]);
 
@@ -276,8 +321,9 @@ export function useHeaderFilter<R>(rows: readonly R[], columns: readonly HeaderC
     (list: R[]): R[] => {
       const s = state.sort;
       const col = s === null ? undefined : columns.find((c) => c.key === s.key);
-      if (s === null || col === undefined) return list;
-      const keyed = list.map((row, i) => ({ row, i, k: sortKeyOf(col.kind, col.value(row), sortSigned) }));
+      // A sort kept from before the column stopped sorting does nothing: no head could take it away.
+      if (s === null || col === undefined || col.sortable === false) return list;
+      const keyed = list.map((row, i) => ({ row, i, k: col.order !== undefined ? col.order(row) : sortKeyOf(col.kind, col.value(row), sortSigned) }));
       keyed.sort((a, b) => compareKeys(a.k, b.k, s.dir) || a.i - b.i);
       return keyed.map((x) => x.row);
     },
@@ -285,8 +331,8 @@ export function useHeaderFilter<R>(rows: readonly R[], columns: readonly HeaderC
   );
 
   const apply = useCallback(
-    (list: readonly R[]): R[] => (enabled && mode === 'client' ? sortRows(sortOnly ? [...list] : list.filter((r) => passes(r, null))) : [...list]),
-    [enabled, mode, sortOnly, sortRows, passes],
+    (list: readonly R[]): R[] => (enabled && mode === 'client' ? sortRows(sortOnly ? [...list] : list.filter((r) => keep?.(r) === true || passes(r, null))) : [...list]),
+    [enabled, mode, sortOnly, sortRows, passes, keep],
   );
   const shownRows = useMemo(() => apply(rows), [apply, rows]);
 
@@ -297,8 +343,8 @@ export function useHeaderFilter<R>(rows: readonly R[], columns: readonly HeaderC
       else filters[key] = src;
       return { ...s, filters };
     });
-  }, []);
-  const setSort = useCallback((key: string, dir: HeaderSortDir | null) => setState((s) => ({ ...s, sort: dir === null ? null : { key, dir } })), []);
+  }, [setState]);
+  const setSort = useCallback((key: string, dir: HeaderSortDir | null) => setState((s) => ({ ...s, sort: dir === null ? null : { key, dir } })), [setState]);
   const nextSort = useCallback(
     (key: string): HeaderSortDir | null => {
       const s = state.sort;
@@ -324,14 +370,17 @@ export function useHeaderFilter<R>(rows: readonly R[], columns: readonly HeaderC
     cycleSort: (key) => setSort(key, nextSort(key)),
     nextSort,
     clearAll: () => {
-      setCleared(state);
-      setState((s) => ({ ...s, filters: {} }));
+      const goes = (key: string) => options.clears?.(key) ?? true;
+      const pick = (filters: Record<string, string>, which: boolean) => Object.fromEntries(Object.entries(filters).filter(([key]) => goes(key) === which));
+      setCleared(pick(state.filters, true));
+      setState((s) => ({ ...s, filters: pick(s.filters, false) }));
     },
     undoClear:
       cleared === null
         ? null
         : () => {
-            setState(cleared);
+            // What was cleared, over what is there by now: the sort was never taken, and another filter came since.
+            setState((s) => ({ ...s, filters: { ...s.filters, ...cleared } }));
             setCleared(null);
           },
     activeCount: columns.filter((c) => (state.filters[c.key] ?? '').trim() !== '').length,
@@ -341,7 +390,9 @@ export function useHeaderFilter<R>(rows: readonly R[], columns: readonly HeaderC
       if (fromServer !== null) return fromServer;
       const col = columns.find((c) => c.key === key);
       if (col === undefined) return [];
-      const bucketOf = col.bucket ?? ((row: R) => defaultBucket(col.kind, col.value(row)));
+      const place = col.order;
+      const plainBucket = col.bucket ?? ((row: R) => defaultBucket(col.kind, col.value(row)));
+      const bucketOf = place === undefined ? plainBucket : (row: R) => ({ ...plainBucket(row), order: place(row) ?? Number.MAX_SAFE_INTEGER });
       const map = new Map<string, HeaderValueEntry>();
       const src = state.filters[key] ?? '';
       for (const row of rows) {
@@ -358,11 +409,11 @@ export function useHeaderFilter<R>(rows: readonly R[], columns: readonly HeaderC
         .sort((a, b) => {
           const x = a.bucket.order;
           const y = b.bucket.order;
-          return typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'de-CH', { numeric: true });
+          return typeof x === 'number' && typeof y === 'number' ? x - y : BUCKET_ORDER.compare(String(x), String(y));
         });
     },
     countWith: (key, src) => {
-      if (mode === 'server') return null;
+      if (mode === 'server') return options.countOf?.(key, src, state) ?? null;
       const col = columns.find((c) => c.key === key);
       if (col === undefined) return 0;
       const q = compileHeaderQuery(col.kind, src, { signed, ...(today !== undefined ? { today } : {}) });

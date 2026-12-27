@@ -1,0 +1,23 @@
+{
+  "surfaces/OpeningBalance/OpeningBalance.tsx#EnterPosition:datatable:1": {
+    "what": "the opening being typed",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "fields, the chart's order"
+  },
+  "surfaces/OpeningBalance/OpeningBalance.tsx#ImportPosition:datatable:1": {
+    "what": "the opening read from a file",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "Soll and Haben must match, whole or not at all"
+  },
+  "surfaces/OpeningBalance/OpeningBalance.tsx#PositionTable:datatable:1": {
+    "what": "the booked opening",
+    "role": "statement",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a statement in the chart's order"
+  }
+}

@@ -17,6 +17,7 @@ import { readProject } from './projects.js';
 import type { ProjectRow } from './projects.js';
 import { mapPhase, budgetMinutesOf } from './shared.js';
 import { budgetMinutesFromHours } from './record.js';
+import { customerLeavesRecord } from '../sales/customerRecordWas.js';
 import { workDayOf } from '../time/day.js';
 import type { PhaseRow } from './shared.js';
 
@@ -36,6 +37,7 @@ function isIsoDay(value: unknown): value is string {
 
 /** The Σ-phase-budgets warning (spec §2, US-B00.2 boundary): advisory, never a block. */
 function budgetWarnings(ctx: WorkspaceContext, project: ProjectRow): string[] {
+  // US-B00.14: a phase budget holds what was agreed first, so it is compared with the first budget.
   if (project.budget_minor <= 0) return [];
   const sum = ctx.store.db
     .prepare('SELECT COALESCE(SUM(budget_minor), 0) AS total FROM project_phase WHERE workspace_id = ? AND project_id = ?')
@@ -215,6 +217,7 @@ export function deletePhase(ctx: WorkspaceContext, input: { phaseId: string; ide
         message: 'Auf dieser Phase liegt schon Zeit oder ein Honorar: sie bleibt.',
       });
     }
+    customerLeavesRecord(ctx, 'project_phase', current.id);
     ctx.store.db.prepare('DELETE FROM project_phase WHERE workspace_id = ? AND id = ?').run(ctx.workspaceId, current.id);
     return ok({ phaseId: current.id, deleted: true });
   };

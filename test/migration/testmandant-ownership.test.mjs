@@ -86,7 +86,7 @@ function world(seed = 'own') {
     'scope',
   ).steps[0].stepId;
   const sandboxId = must(call('migration_create_testmandant', { planId, idempotencyKey: `${seed}-t` }), 'testmandant').workspaceId;
-  must(call('update_company_profile', { workspaceId: sandboxId, legalForm: 'gmbh', uid: 'CHE-111.222.333' }), 'profile');
+  must(call('update_company_profile', { workspaceId: sandboxId, legalForm: 'gmbh', uid: 'CHE-111.222.338' }), 'profile');
   const legalName = must(call('get_company_profile', { workspaceId: sandboxId }), 'get_profile').profile.name;
   must(call('migration_trial_load_step', { planId, stepId, idempotencyKey: `${seed}-trial` }), 'trial_load');
   const db = fx.deps.store.db;
@@ -155,7 +155,7 @@ test('restore into an empty book (disaster recovery): the plan goes back to plan
   const w = world('dr');
   const artifact = backupOf(w);
   const dir = mkdtempSync(join(tmpdir(), 'tm-dr-'));
-  const empty = { store: new SqliteStore({ clock: fixedClock('2026-10-11T00:00:00.000Z') }), clock: fixedClock('2026-10-11T00:00:00.000Z'), ids: systemIdGen, actor: 'studio', backupDir: dir };
+  const empty = { store: new SqliteStore({ clock: fixedClock('2026-10-11T00:00:00.000Z') }), clock: fixedClock('2026-10-11T00:00:00.000Z'), ids: systemIdGen, actor: 'studio', backupDir: dir, embedder: /** @type {true} */ (true) }; // clause 5 re-cut 10.2
   try {
     const restored = must(getAction('restore_backup').run(empty, { source: artifact, newWorkspaceName: 'Wiederhergestellt AG', confirmed: true, idempotencyKey: 'dr-rst' }), 'restore into an empty book');
     const plan = planOf(empty.store.db, restored.workspaceId);

@@ -60,6 +60,7 @@ test('on: the notice needs confirmation, then sends exactly the filed Liefersche
   assert.equal(r.sentTo, 'lager@moser.example');
   assert.equal(relay.sent.length, 1);
   assert.match(relay.sent[0].subject, /Lieferschein .*Sendungsnummer: 99\.00\.123/);
+  assert.ok(relay.sent[0].body.includes(`Im Anhang finden Sie: ${relay.sent[0].subject}.`));
   const filed = getFileContent(w.ctx, { fileId: r.artifactDocumentId }).contentBase64;
   assert.equal(relay.sent[0].pdfBase64, filed, 'the filed bytes, byte for byte');
   assert.ok(Buffer.from(filed, 'base64').toString('latin1').includes('https://service.post.ch/t/99'));

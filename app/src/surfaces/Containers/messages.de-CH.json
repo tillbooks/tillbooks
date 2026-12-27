@@ -1,0 +1,218 @@
+{
+  "nav": {
+    "containers": "Gebinde"
+  },
+  "help": {
+    "Containers": {
+      "title": "Gebinde",
+      "body": "Hier siehst du, welche Gebinde mit Pfand bei deinen Kunden stehen, zum Beispiel Kisten, Fässer oder Paletten.\n\nBringt ein Kunde Gebinde zurück, wählst du ihn, zählst die Stücke und buchst die Rücknahme. TILL schreibt das Pfand zu dem Betrag gut, den die Rechnung verlangt hat. Kommt etwas nicht mehr zurück, behältst du das Pfand.\n\nGebucht wird erst, wenn du die Rücknahme bestätigst. Im Zahnrad stellst du die Ansicht ein und ob eine Gutschrift zuerst als Entwurf wartet.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  },
+  "containers": {
+    "title": "Gebinde",
+    "search": "Suchen",
+    "waiting": "Gebinde werden geladen",
+    "noWorkspace": "Öffne einen Workspace, um Gebinde zu sehen.",
+    "cur": "CHF",
+    "total": "Total",
+    "open": "{name} öffnen",
+    "since": "seit {date}",
+    "deposit": "Pfand {amount}",
+    "closeCustomer": "Kunde schliessen",
+    "noRight": "Dafür brauchst du das Recht «{right}»",
+    "right": {
+      "cancel": "Buchungen stornieren",
+      "issue": "Belege ausstellen",
+      "post": "Buchen",
+      "masterData": "Stammdaten verwalten",
+      "settings": "Einstellungen verwalten",
+      "decide": "Vorschläge des Agenten freigeben"
+    },
+    "proposal1": "1 Vorschlag",
+    "proposalN": "{n} Vorschläge",
+    "rate": {
+      "normal": "Normalsatz",
+      "reduced": "Reduzierter Satz",
+      "accommodation": "Beherbergung"
+    },
+    "tab": {
+      "customers": "Bei Kunden",
+      "containers": "Gebinde",
+      "sides": "Kunde",
+      "slip": "Schein",
+      "history": "Verlauf"
+    },
+    "col": {
+      "customer": "Kunde",
+      "container": "Gebinde",
+      "containerInvoice": "Gebinde, Rechnung",
+      "since": "Seit",
+      "deposit": "Pfand {cur}",
+      "each": "Je Stück {cur}",
+      "with": "Bei Kunde",
+      "back": "Zurück",
+      "lost": "Verloren",
+      "stays": "Bleibt",
+      "date": "Datum",
+      "paper": "Beleg",
+      "inside": "Darin",
+      "inDraft": "Im Entwurf"
+    },
+    "gear": {
+      "view": "Ansicht",
+      "slip": "Schein",
+      "asOf": "Stand am",
+      "today": "Heute",
+      "note": "Gutschrift",
+      "draft": "Als Entwurf",
+      "issue": "Sofort ausstellen",
+      "on": "Gebinde mit Pfand",
+      "off": "Aus",
+      "onWord": "Ein"
+    },
+    "slip": {
+      "field": {
+        "back": "{name}, zurück",
+        "lost": "{name}, verloren"
+      },
+      "less": "{name}, eins weniger",
+      "more": "{name}, eins mehr",
+      "each": "je Stück {cur} {price}",
+      "inDraft": "{n} im Entwurf",
+      "stayOf": "{n} von {of} bleiben",
+      "over": "Nur {n} sind frei: {n} übernehmen",
+      "over1": "Nur {n} ist frei: {n} übernehmen",
+      "overBeside": "Neben den {back} sind noch {n} frei: {n} übernehmen",
+      "early": "Die Rechnung {number} ist vom {date}, dieses Datum nehmen",
+      "notThen": "So viele waren erst ab {date} frei, dieses Datum nehmen",
+      "writtenOff": "Das Pfand der Rechnung {number} wurde nie ganz bezahlt: zurück gehen höchstens CHF {amount}",
+      "proposed": "Vom Agenten vorgeschlagen",
+      "accept": "Annehmen",
+      "decline": "Ablehnen",
+      "fixFirst": "Zuerst beheben, was rot steht",
+      "back": {
+        "draft": "Gutschrift entwerfen",
+        "issue": "Gutschrift ausstellen",
+        "draftN": "{n} Gutschriften entwerfen",
+        "issueN": "{n} Gutschriften ausstellen",
+        "wait": "Zuerst zählen, was zurück ist"
+      },
+      "lost": {
+        "act": "Pfand behalten",
+        "wait": "Zuerst zählen, was verloren ist",
+        "waitTax": "Zuerst die MWST wählen"
+      },
+      "day": "Verloren am",
+      "tax": "MWST",
+      "taxLabel": "MWST auf dem behaltenen Pfand",
+      "taxMixed": "Je Gebinde",
+      "taxChoose": "Wählen",
+      "taxMissing": "fehlt",
+      "book": "Wird gebucht",
+      "note": "Gutschrift",
+      "notesN": "{n} Gutschriften",
+      "to": "zu {number}",
+      "at": "{pieces} zu {price}",
+      "total": "Total {cur}",
+      "taxIn": "davon MWST {cur}",
+      "kept": "Behaltenes Pfand",
+      "amount": "Betrag {cur}",
+      "nothing": "Noch nichts gezählt",
+      "tooMany": "Mehr gezählt, als frei ist",
+      "allBack": "Alles ist zurück",
+      "reason": "Leergut zurück"
+    },
+    "body": {
+      "at": {
+        "first": "zuerst {n} zu {price}",
+        "then": "dann {n} zu {price}",
+        "only": "{n} zu {price}"
+      },
+      "what": "Was tun",
+      "with": "{n} bei Kunde",
+      "taxIn": "davon MWST",
+      "all": {
+        "back": "Alle zurück",
+        "lost": "Alle verloren"
+      }
+    },
+    "board": {
+      "cell": "{name}, {pieces}"
+    },
+    "past": {
+      "chip": "Stand {date}",
+      "line": "Stand vom {date}: gebucht wird von heute aus",
+      "today": "Heute zeigen"
+    },
+    "history": {
+      "out": "{pieces} mitgegeben",
+      "back": "{pieces} zurück",
+      "kept": "{pieces} behalten",
+      "draft": "Entwurf",
+      "deposit": "Pfand",
+      "still": "Noch bei Kunde",
+      "discard": "Verwerfen",
+      "cancel": "Stornieren",
+      "takeBack": "Zurücknehmen",
+      "open": "Öffnen"
+    },
+    "said": {
+      "drafted1": "Gutschrift über {amount} als Entwurf",
+      "draftedN": "{n} Gutschriften über {amount} als Entwurf",
+      "issued1": "Gutschrift über {amount} ausgestellt",
+      "issuedN": "{n} Gutschriften über {amount} ausgestellt",
+      "kept": "Pfand {amount} behalten",
+      "discarded": "Entwurf verworfen",
+      "cancelled": "{number} storniert",
+      "takenBack": "Behaltenes Pfand zurückgenommen"
+    },
+    "none": {
+      "title": "Nichts gefunden",
+      "close": "Suche schliessen",
+      "customer": "Kein Kunde hat Gebinde",
+      "define": "Gebinde festlegen"
+    },
+    "off": {
+      "title": "Gebinde mit Pfand ist aus",
+      "action": "Einschalten"
+    },
+    "setup": {
+      "add": "Gebinde hinzufügen",
+      "none": "Noch kein Gebinde",
+      "empty": "Nichts hinterlegt",
+      "or": "oder",
+      "qty": "{name}, Anzahl darin",
+      "piece": "Stk.",
+      "remove": "{name} entfernen",
+      "removeShort": "Entfernen",
+      "addItem": "Artikel hinzufügen",
+      "keptTax": "MWST, wenn Pfand behalten wird",
+      "more": "Mehr zu {name}",
+      "end": "Kein Gebinde mehr",
+      "stillOut": "{n} sind noch bei Kunden: zeigen",
+      "stillOut1": "{n} ist noch bei einem Kunden: zeigen",
+      "price": "Preis {amount}",
+      "vat": "MWST {rate}",
+      "taxed": "Ein Pfand hat keine MWST: Artikel auf «ohne MWST» setzen",
+      "said": {
+        "added": "{name} ist jetzt ein Gebinde",
+        "ended": "{name} ist kein Gebinde mehr",
+        "removed": "{name} entfernt"
+      }
+    },
+    "silent": {
+      "line": "Keine Antwort von TILL. Es wird nichts doppelt gebucht.",
+      "again": "Nochmals"
+    },
+    "errors": {
+      "containers_not_out": "So viele sind nicht mehr frei. Die Zahlen oben sind neu gelesen.",
+      "containers_not_out_then": "An diesem Tag waren weniger bei Kunde.",
+      "invoice_not_creditable": "Auf dieser Rechnung ist ein Verlust gebucht, darum nimmt sie keine Gutschrift an. Nimm zuerst die Zahlung mit dem Verlust zurück.",
+      "needs_account": "Das Ertragskonto für behaltenes Pfand fehlt. Wähle es in den Einstellungen.",
+      "account_type_mismatch": "Das Konto für behaltenes Pfand ist kein Ertragskonto. Ändere es in den Einstellungen.",
+      "setting_off": "Gebinde mit Pfand ist aus."
+    }
+  }
+}

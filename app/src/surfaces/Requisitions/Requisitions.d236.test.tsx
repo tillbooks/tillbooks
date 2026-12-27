@@ -99,6 +99,9 @@ describe('D236 requisitions: edit and fields', () => {
     await user.click(await screen.findByRole('button', { name: /^bearbeiten/i }));
     expect(await screen.findByText(de.requisitions.edit)).toBeInTheDocument();
     expect(screen.getByLabelText(`${de.requisitions.field.uom} 1`)).toHaveValue('m');
+    await user.click(screen.getByText(de.requisitions.action.addLine));
+    await user.type(screen.getByLabelText(`${de.requisitions.field.description} 2`), 'Klebeband');
+    await user.type(screen.getByLabelText(`${de.requisitions.field.qty} 2`), '1');
     await user.click(screen.getByText(de.requisitions.action.save));
     await waitFor(() => expect(asked.some((a) => a.action === 'requisition_upsert')).toBe(true));
     const call = asked.find((a) => a.action === 'requisition_upsert');
@@ -106,8 +109,59 @@ describe('D236 requisitions: edit and fields', () => {
     expect(call?.input.projectId).toBe('prj_1');
     expect(call?.input.currency).toBe('CHF');
     const lines = call?.input.lines as Array<Record<string, unknown>>;
+    expect(lines.map((l) => l.id)).toEqual(['rl_1', null]); // a stored line keeps its box size, an added one is new
     expect(lines[0].uom).toBe('m');
     expect(lines[0].qtyMilli).toBe(3000);
+  });
+});
+
+describe('S44: a price nobody knows is not 0.00', () => {
+  /** Opens the draft, optionally types a cost over the shown one, saves, and answers the line that was sent. */
+  const saved = async (shown: number | null, typed?: string): Promise<Record<string, unknown>> => {
+    const asked: Asked = [];
+    const detail = REQ({ totalEstimatedRappen: shown, lines: [LINE({ estimatedUnitCostRappen: shown, estimatedTotalRappen: shown })] });
+    const { unmount } = mount({ ...base(detail), requisition_upsert: ok({ requisition: detail }) }, asked);
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('REQ-2026-0007'));
+    await user.click(await screen.findByRole('button', { name: /^bearbeiten/i }));
+    const field = await screen.findByLabelText(`${de.requisitions.field.unitCost} 1`);
+    if (typed !== undefined) {
+      await user.clear(field);
+      if (typed !== '') await user.type(field, typed);
+    }
+    await user.click(screen.getByText(de.requisitions.action.save));
+    await waitFor(() => expect(asked.some((a) => a.action === 'requisition_upsert')).toBe(true));
+    unmount();
+    return (asked.find((a) => a.action === 'requisition_upsert')?.input.lines as Record<string, unknown>[])[0];
+  };
+
+  it('an empty cost sends nothing, a typed 0 and a shown 0.00 send 0', async () => {
+    expect((await saved(null)).estimatedUnitCostRappen).toBeUndefined();
+    expect((await saved(800, '')).estimatedUnitCostRappen).toBeUndefined();
+    expect((await saved(null, '0')).estimatedUnitCostRappen).toBe(0);
+    expect((await saved(0)).estimatedUnitCostRappen).toBe(0);
+  });
+
+  it('the list and the line say "Preis fehlt"', async () => {
+    const detail = REQ({ totalEstimatedRappen: null, lines: [LINE({ estimatedUnitCostRappen: null, estimatedTotalRappen: null })] });
+    mount({ ...base(detail), requisition_list: ok({ requisitions: [detail] }) }, []);
+    expect(await screen.findByText('Preis fehlt')).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByText('REQ-2026-0007'));
+    await waitFor(() => expect(screen.getAllByText('Preis fehlt')).toHaveLength(2));
+    expect(screen.queryByText(/0\.00/)).toBeNull();
+  });
+
+  it('Nachbestellen says it on the line, and stays empty where no supplier is known', async () => {
+    const line = { itemName: 'Kette 11-fach', sku: null, unit: 'piece', locationId: null, onHandQty: 0, incomingQty: 0, reorderPointQty: 10, suggestedQty: 10, lineValueRappen: null };
+    const list = {
+      suppliers: [{ supplierContactId: 'c_1', supplierName: 'Holz Beispiel AG', estimatedTotalRappen: null, unpricedLines: 1, totals: [], lines: [{ ...line, itemId: 'it_1', currency: 'CHF' }] }],
+      unassigned: [{ ...line, itemId: 'it_2', itemName: 'Bremsseil', currency: null }],
+      count: 2,
+    };
+    mount({ ...base(REQ()), reorder_list: ok(list) }, [], '/requisitions?tab=reorder');
+    expect(await screen.findByText('Bremsseil')).toBeInTheDocument();
+    // On the line and as its supplier's total; the line without a supplier stays empty.
+    expect(screen.getAllByText('Preis fehlt')).toHaveLength(2);
   });
 });
 
@@ -164,7 +218,8 @@ describe('D236 requisitions: the inbox and Nachbestellen tabs', () => {
           supplierContactId: 'c_1',
           supplierName: 'Holz Beispiel AG',
           estimatedTotalRappen: 15000,
-          lines: [{ itemId: 'it_1', itemName: 'Kette 11-fach', sku: null, unit: null, locationId: null, onHandQty: 4, incomingQty: 0, reorderPointQty: 10, suggestedQty: 6, unitPriceRappen: 2500, currency: 'CHF' }],
+          totals: [{ currency: 'CHF', totalRappen: 15000 }],
+          lines: [{ itemId: 'it_1', itemName: 'Kette 11-fach', sku: null, unit: null, locationId: null, onHandQty: 4, incomingQty: 0, reorderPointQty: 10, suggestedQty: 6, unitPriceRappen: 2500, lineValueRappen: 15000, currency: 'CHF' }],
         },
       ],
       unassigned: [],
@@ -180,6 +235,59 @@ describe('D236 requisitions: the inbox and Nachbestellen tabs', () => {
     expect(call?.input.idempotencyKey).toBeTypeOf('string');
   });
 
+  it('US-D00.45: a warehouse with its own values has its own line with its name and level; the item line stays as it was', async () => {
+    const line = { itemId: 'it_1', itemName: 'Kette 11-fach', sku: null, unit: 'piece', locationId: null, incomingQty: 0, lineValueRappen: 6000, currency: 'CHF' };
+    const list = {
+      suppliers: [
+        {
+          supplierContactId: 'c_1',
+          supplierName: 'Holz Beispiel AG',
+          totals: [{ currency: 'CHF', totalRappen: 12000 }],
+          lines: [
+            { ...line, warehouseId: 'wh_n', warehouseName: 'Lager Nord', onHandQty: 2, reorderPointQty: 6, safetyStockQty: 3, levelQty: 9, suggestedQty: 7 },
+            { ...line, warehouseId: null, warehouseName: null, onHandQty: 4, reorderPointQty: 11, safetyStockQty: null, levelQty: 11, suggestedQty: 7 },
+          ],
+        },
+      ],
+      unassigned: [],
+      count: 2,
+    };
+    mount({ ...base(REQ()), reorder_list: ok(list) }, [], '/requisitions?tab=reorder');
+    expect(await screen.findByText('Kette 11-fach · Lager Nord')).toBeInTheDocument();
+    expect(screen.getByText('Kette 11-fach')).toBeInTheDocument();
+    expect(screen.getByText('9')).toHaveAttribute('title', 'Meldebestand 6, Sicherheitsbestand 3');
+    expect(screen.getByText('11')).not.toHaveAttribute('title');
+  });
+
+  it('A02: a carton says the need and the cartons, the value is the engine\'s, and CHF and EUR are two totals', async () => {
+    const line = { itemName: 'Kette 11-fach', sku: null, unit: 'piece', locationId: null, onHandQty: 0, incomingQty: 0, reorderPointQty: 10, suggestedQty: 10, orderQty: 12, unitPriceRappen: 500 };
+    const list = {
+      suppliers: [
+        {
+          supplierContactId: 'c_1',
+          supplierName: 'Holz Beispiel AG',
+          estimatedTotalRappen: null,
+          totals: [
+            { currency: 'CHF', totalRappen: 6000 },
+            { currency: 'EUR', totalRappen: 1500 },
+          ],
+          lines: [
+            { ...line, itemId: 'it_1', orderPurchaseQty: 1, purchaseUnit: 'Karton', purchaseFactor: 12, lineValueRappen: 6000, currency: 'CHF' },
+            { ...line, itemId: 'it_2', itemName: 'Bremsseil', orderQty: 10, orderPurchaseQty: null, purchaseUnit: null, purchaseFactor: null, unitPriceRappen: 150, lineValueRappen: 1500, currency: 'EUR' },
+          ],
+        },
+      ],
+      unassigned: [],
+      count: 2,
+    };
+    mount({ ...base(REQ()), reorder_list: ok(list) }, [], '/requisitions?tab=reorder');
+    expect(await screen.findByText('10 Stück → 1 Karton (12)')).toBeInTheDocument();
+    expect(screen.getByText('10 Stück')).toBeInTheDocument();
+    expect(screen.getAllByText(/60\.00/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/75\.00/)).toBeNull();
+    expect(screen.getByText(/CHF.*60\.00.*·.*EUR.*15\.00/)).toBeInTheDocument();
+  });
+
   it('ek-need-max + ek-need-mto: the line\'s edit control saves maximum, multiple and "pro Auftrag"', async () => {
     const asked: Asked = [];
     const list = {
@@ -188,7 +296,8 @@ describe('D236 requisitions: the inbox and Nachbestellen tabs', () => {
           supplierContactId: 'c_1',
           supplierName: 'Holz Beispiel AG',
           estimatedTotalRappen: 15000,
-          lines: [{ itemId: 'it_1', itemName: 'Kette 11-fach', sku: null, unit: null, locationId: null, onHandQty: 4, incomingQty: 0, reorderPointQty: 10, suggestedQty: 6, unitPriceRappen: 2500, currency: 'CHF' }],
+          totals: [{ currency: 'CHF', totalRappen: 15000 }],
+          lines: [{ itemId: 'it_1', itemName: 'Kette 11-fach', sku: null, unit: null, locationId: null, onHandQty: 4, incomingQty: 0, reorderPointQty: 10, suggestedQty: 6, unitPriceRappen: 2500, lineValueRappen: 15000, currency: 'CHF' }],
         },
       ],
       unassigned: [],
@@ -328,5 +437,54 @@ describe('D236 requisitions: the VAT code of a line (slice REQVAT, ek-use-vat-re
     await waitFor(() => expect(calls).toBe(2));
     const retry = asked.filter((a) => a.action === 'requisition_convert_to_po')[1];
     expect(retry?.input.taxCodes).toEqual({ rl_1: 'none' });
+  });
+});
+
+describe('a request says its need and its order, and what a conversion above the approval did', () => {
+  const PALETTE = { needQty: 10, orderQty: 144, purchaseQty: 1, purchaseUnit: 'Palette', purchaseFactor: 144, valueRappen: 72000 };
+
+  it.each([
+    ['10 pieces from a Palette of 144', { uom: null, order: PALETTE }, '10 → 1 Palette (144)'],
+    ['a unit of its own at a supplier by the piece', { uom: 'Karton', qtyMilli: 2000, order: { needQty: 24, orderQty: 24, purchaseQty: null, purchaseUnit: null, purchaseFactor: null } }, '2 Karton → 24'],
+    ['the unit of the supplier', { uom: 'Karton', qtyMilli: 2000, order: { needQty: 24, orderQty: 24, purchaseQty: 2, purchaseUnit: 'Karton', purchaseFactor: 12 } }, '2 Karton (12)'],
+    ['need and order alike', { uom: null, order: { needQty: 10, orderQty: 10, purchaseQty: null, purchaseUnit: null, purchaseFactor: null } }, '10'],
+    ['an old line', { uom: 'm', qtyMilli: 3000 }, '3 m'],
+  ])('%s', async (_name, over, shown) => {
+    mount(base(REQ({ lines: [LINE({ qtyMilli: 10000, openQtyMilli: 10000, estimatedTotalRappen: 72000, ...over })] })), []);
+    await userEvent.setup().click(await screen.findByText('REQ-2026-0007'));
+    expect(await screen.findByRole('cell', { name: shown })).toBeInTheDocument();
+  });
+
+  it('counts in the main unit of the item where the line names none', async () => {
+    const line = LINE({ itemId: 'it_1', uom: null, qtyMilli: 10000, openQtyMilli: 10000, order: PALETTE });
+    mount({ ...base(REQ({ lines: [line] })), list_items: ok({ items: [{ id: 'it_1', name: 'Kabelkanal', unit: 'piece' }] }) }, []);
+    await userEvent.setup().click(await screen.findByText('REQ-2026-0007'));
+    expect(await screen.findByRole('cell', { name: '10 Stück → 1 Palette (144)' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: /10 Stück$/ })).toBeInTheDocument();
+  });
+
+  it('a conversion that went back for approval shows the open approval and both amounts', async () => {
+    const back = REQ({
+      status: 'pending_approval',
+      approvalEvents: [{ id: 'ev_1', decision: 'above_approval', comment: 'CHF 60.00 → CHF 720.00', createdAt: '2026-12-01T09:00:00Z', actorId: 'user_1' }],
+    });
+    mount({ ...base(REQ({ status: 'approved' })), requisition_convert_to_po: ok({ requisition: back, purchaseOrderId: null, purchaseOrders: [], returnedForApproval: { approvedRappen: 6000, orderRappen: 72000, currency: 'CHF' } }) }, []);
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('REQ-2026-0007'));
+    await user.click(await screen.findByText(de.requisitions.action.convert));
+    await user.click(screen.getByText(de.requisitions.action.confirmConvert));
+    expect(await screen.findByText(de.requisitions.event.above_approval)).toBeInTheDocument();
+    expect(screen.getByText(/CHF 60\.00 → CHF 720\.00/)).toBeInTheDocument();
+    expect(screen.queryByText(de.requisitions.action.confirmConvert)).not.toBeInTheDocument();
+  });
+
+  it('an unknown unit is refused in words that name it', async () => {
+    const refusal: RestResponse = { status: 422, body: { ok: false, error: 'unit_unknown_to_supplier', lineNo: 1, unit: 'Gebinde' } };
+    mount({ ...base(REQ({ status: 'approved' })), requisition_convert_to_po: refusal }, []);
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('REQ-2026-0007'));
+    await user.click(await screen.findByText(de.requisitions.action.convert));
+    await user.click(screen.getByText(de.requisitions.action.confirmConvert));
+    expect(await screen.findByText(/Position 1: .*Gebinde/)).toBeInTheDocument();
   });
 });

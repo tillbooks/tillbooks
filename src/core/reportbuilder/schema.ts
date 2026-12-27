@@ -1,5 +1,5 @@
 /**
- * F01's two tables, kept in F01's own module and concatenated onto `SCHEMA_SQL` at the store, the
+ * F01's tables, kept in F01's own module and concatenated onto `SCHEMA_SQL` at the store, the
  * pattern A14/A19/A24/G00/C00/E00/B00/B01/B04 established: a capability's DDL sits beside the code
  * that writes it, so concurrent capability branches never all edit one long string in
  * `store/schema.ts`.
@@ -25,6 +25,8 @@ export const REPORTBUILDER_SCHEMA_SQL = `
 -- CHECK). format is csv|pdf (enums.ts). schedule is a canonicalised cron subset or NULL. recipients
 -- is a JSON array of e-mail strings, stored draft-gated (P8); delivery_active stays 0 in the OSS core
 -- (no transport, OP4), so a saved schedule always runs LOCALLY and never mails on its own.
+-- statement (F01 §0b): for a statement source, the JSON settings it is opened with (period rule, comparison,
+-- account), never a figure. NULL for a list source, which is every row from before 22.12.2026.
 CREATE TABLE IF NOT EXISTS saved_reports (
   id              TEXT PRIMARY KEY,
   workspace_id    TEXT NOT NULL REFERENCES workspace(id),
@@ -38,12 +40,25 @@ CREATE TABLE IF NOT EXISTS saved_reports (
   delivery_active INTEGER NOT NULL DEFAULT 0,
   last_run_at     TEXT,
   created_at      TEXT NOT NULL,
-  updated_at      TEXT NOT NULL
+  updated_at      TEXT NOT NULL,
+  statement       TEXT
 );
 
 -- The saved-report list scans by workspace and source.
 CREATE INDEX IF NOT EXISTS saved_reports_by_workspace
 ON saved_reports (workspace_id, source);
+
+-- D315: the state of a report after every change, so that a person can go back. Rows are only added; reports_delete removes
+-- them with the report. state is JSON: the definition, format, schedule and recipients, never a figure.
+CREATE TABLE IF NOT EXISTS saved_report_versions (
+  workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  report_id    TEXT NOT NULL REFERENCES saved_reports(id),
+  version      INTEGER NOT NULL,
+  state        TEXT NOT NULL,
+  actor        TEXT,
+  created_at   TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, report_id, version)
+);
 
 -- F01: the append-only run log. status is ok|failed (enums.ts). row_count is the projected row count
 -- (0 is a valid, auditable empty result, never an error). artifact_ref is the local artifact handle
@@ -61,7 +76,9 @@ CREATE TABLE IF NOT EXISTS report_runs (
   definition_hash TEXT NOT NULL,
   document_id     TEXT,
   actor           TEXT,
-  created_at      TEXT NOT NULL
+  created_at      TEXT NOT NULL,
+  -- 1 when the file carries the text of a settlement booking, drawn for someone who sees payers (A42 §4.6).
+  names_payers    INTEGER NOT NULL DEFAULT 0
 );
 
 -- The run-history read model filters by (workspace, report) newest first.

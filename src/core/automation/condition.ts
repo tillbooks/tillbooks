@@ -19,6 +19,7 @@
  * keep out of this engine.
  */
 
+import { containsText } from '../search/contains.js';
 import type { WorkspaceContext } from '../context.js';
 import { err } from '../result.js';
 import type { Result } from '../result.js';
@@ -168,7 +169,7 @@ function clauseHolds(actual: unknown, op: string, expected: unknown): boolean {
       return Array.isArray(expected) && expected.includes(actual);
     case 'contains':
       return (
-        (typeof actual === 'string' && typeof expected === 'string' && actual.includes(expected)) ||
+        (typeof actual === 'string' && typeof expected === 'string' && containsText(actual, expected)) ||
         (Array.isArray(actual) && actual.includes(expected))
       );
     default:
@@ -209,8 +210,24 @@ export function conditionHolds(
   return needsAll;
 }
 
+/** What says only which kind of record an occurrence is about (a document, and of these an invoice), never anything of it. */
+const KIND_FIELDS: ReadonlySet<string> = new Set(['change.family', 'change.kind']);
+
+/**
+ * Does the condition leave this occurrence out by its kind alone? Asked before anybody's rights: a rule on invoices is
+ * not stopped by a supplier bill it never meant, and "not an invoice" tells its author nothing of the bill (US-G01.8).
+ */
+export function conditionExcludesKind(condition: unknown, payload: Record<string, unknown>): boolean {
+  if (!isPlainObject(condition)) return false;
+  const clauses = (condition.all ?? condition.any) as ConditionClause[] | undefined;
+  if (!Array.isArray(clauses) || clauses.length === 0) return false;
+  const fails = (clause: ConditionClause): boolean => KIND_FIELDS.has(clause.field) && !clauseHolds(readPath(payload, clause.field), clause.op, clause.value);
+  return condition.all !== undefined ? clauses.some(fails) : clauses.every(fails);
+}
+
 const WHOLE_VALUE = /^\{\{\s*([A-Za-z0-9_.]+)\s*\}\}$/;
-const INTERPOLATION = /\{\{\s*([A-Za-z0-9_.]+)\s*\}\}/g;
+/** Every place of the payload a template names. */
+export const INTERPOLATION = /\{\{\s*([A-Za-z0-9_.]+)\s*\}\}/g;
 
 /**
  * Resolve an action input template against the event payload.
@@ -228,6 +245,24 @@ export function resolveTemplate(
     out[key] = resolveValue(value, payload);
   }
   return out;
+}
+
+/**
+ * The places a template names that the payload does not carry (or carries as null), each once, in template order.
+ * Such a place is sent as nothing: inside a text it leaves a gap, alone it drops the key. The run says so.
+ */
+export function emptyPlaces(template: unknown, payload: Record<string, unknown>, found: string[] = []): string[] {
+  if (typeof template === 'string') {
+    for (const [, path = ''] of template.matchAll(INTERPOLATION)) {
+      const value = readPath(payload, path);
+      if ((value === undefined || value === null) && !found.includes(path)) found.push(path);
+    }
+  } else if (Array.isArray(template)) {
+    for (const each of template) emptyPlaces(each, payload, found);
+  } else if (isPlainObject(template)) {
+    for (const each of Object.values(template)) emptyPlaces(each, payload, found);
+  }
+  return found;
 }
 
 function resolveValue(value: unknown, payload: Record<string, unknown>): unknown {

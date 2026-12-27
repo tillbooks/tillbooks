@@ -20,33 +20,50 @@
  * A24 gate, and nothing else.
  */
 
+import { noteWithdrawnSql } from '../review/notes.js';
 import type { WorkspaceContext } from '../context.js';
+import { entryTextFor } from '../settlement/entryText.js';
 import { listUnmatchedIncoming } from '../banking/index.js';
 import { listDunningRuns } from '../dunning/index.js';
 import { dialCapabilityForCall, CONSEQUENCE_FOR_ACTION } from '../agent/index.js';
 import { AGENT_ACTOR, isTokenActor, SERVED_MEMBER_ACTOR_PREFIX } from '../access/actors.js';
 import { checklistItemsDueProvider } from '../checklists/attentionProvider.js';
+import { heldBackAcceptedProvider, heldBackDueProvider } from '../debtors/heldBackAttention.js';
 import { tasksDueProvider } from '../tasks/attentionProvider.js';
 import { bankActivationProvider, bankKeysReviewProvider } from '../banking/ebics/attentionProvider.js';
+import { bankAccountWatchProvider } from '../banking/accountBalances.js';
 import { bankFetchFailedProvider, bankLinesWaitingProvider, bankStatementGapProvider } from '../banking/attentionProviders.js';
 import { settlementZeroPayoutProvider } from '../settlement/attentionProvider.js';
 import { autopilotProvider } from '../banking/autopilotAttention.js';
 import type { ActorKind, AttentionDecisionOption, AttentionItem, AttentionKind, QueueProvider } from './types.js';
 import { vorschlagProvider } from './vorschlaege.js';
 import { salesLineDirectionProvider } from '../sales/salesLineAttention.js';
+import { projectCeilingProvider } from '../billing/attentionProvider.js';
 import { retainerAttentionProvider } from '../retainers/attentionProvider.js';
 import { recurringAttentionProvider } from '../recurring/attentionProvider.js';
 import { assetWarrantyDueProvider } from '../assets/warranty.js';
+import { automationClockProvider } from '../automation/timedRules.js';
+import { ruleStoppedProvider } from '../automation/stopped.js';
+import { backupTroubleProvider } from '../data/backupSchedule.js';
+import { copyRuleRefusedProvider } from '../settlement/copyRuleAttention.js';
+import { settlementClearingLeftProvider } from '../settlement/clearingLeftAttention.js';
 import { assetRunPreparedProvider } from '../assets/autoRun.js';
 // D243 R02 (ka-count-frequency): the count reminder, defined beside the count engine.
 import { cashCountDueProvider } from '../cash/count/attention.js';
-import { cashBookStaleProvider } from '../cash/book/attention.js';
+import { cashBookStaleProvider, cashDepositWaitingProvider } from '../cash/book/attention.js';
 // D236 Einkauf (REQ): the requisition approvals and the reorder Pendenzen.
 import { requisitionApprovalsProvider, reorderDueProvider } from '../procurement/attentionProvider.js';
+// D343: the higher credit limits that wait for a second person.
+import { creditLimitRequestsProvider } from '../sales/creditLimitAttention.js';
 // D236 Einkauf (slice LC, ek-ch-evv): a landed-cost voucher with Einfuhrsteuer and no Veranlagungsverfügung.
 import { landedCostEvvProvider } from '../procurement/landedCostAttention.js';
 // D236 Einkauf (slice C2): overdue deliveries, the expected Einfuhrsteuer and the Bezugsteuer threshold.
 import { poOverdueProvider, importVatExpectedProvider, bezugThresholdProvider } from '../procurement/swissFormsAttention.js';
+// I1 (23.12.2026): the receipts under review in the Belegeingang.
+import { capturesWaitingProvider } from '../purchase/captureAttention.js';
+import { restoredAgentPowersProvider } from '../data/restoredPowerAttention.js';
+import { billSeriesProvider } from '../purchase/billSeriesAttention.js';
+import { supplierPrepaymentsOpenProvider } from '../purchase/prepaymentAttention.js';
 import { setupVatHintProvider } from '../onboarding/vatHintProvider.js';
 
 // D178: the Vorschläge queues, their filing and the batch reach live in `vorschlaege.ts`.
@@ -68,7 +85,7 @@ export function withKind(provider: QueueProvider, kind: AttentionKind): QueuePro
  * `deepLinkRoute` is not in this set fails registration, which is how the design's row 2.3 dead end
  * (a hub row that opens a Placeholder) is designed out rather than handled.
  */
-export const ROUTED_SURFACES: ReadonlySet<string> = new Set(['/bank', '/dunning', '/agent', '/journal', '/checklisten', '/bank-accounts', '/tasks', '/umsatz', '/documents', '/recurring', '/assets', '/depreciation-runs', '/kasse', '/requisitions', '/landed-costs', '/purchasing', '/goods-receipts', '/bills', '/einrichten', '/fx']);
+export const ROUTED_SURFACES: ReadonlySet<string> = new Set(['/bank', '/dunning', '/agent', '/journal', '/abschluss', '/bank-accounts', '/tasks', '/umsatz', '/documents', '/recurring', '/assets', '/depreciation-runs', '/kasse', '/requisitions', '/landed-costs', '/purchasing', '/goods-receipts', '/bills', '/einrichten', '/wechselkurse', '/automations', '/capture-inbox', '/operations/backups', '/contacts', '/projects', '/attention']);
 
 /**
  * The OP3 entity kinds the providers reference, hoisted to consts rather than written inline.
@@ -89,6 +106,12 @@ function okOrThrow(res: { ok: boolean } & Record<string, unknown>, queueId: stri
     throw new Error(`attention provider '${queueId}' read failed: ${String((res as { error?: unknown }).error)}`);
   }
   return res;
+}
+
+/** The rows of a shared read that answers newest first, the longest waiting first; rows of one day stay as the read gave them. */
+function oldestFirst(rows: readonly Record<string, unknown>[], day: string): Record<string, unknown>[] {
+  const at = (r: Record<string, unknown>): string => String(r[day] ?? '');
+  return [...rows].sort((a, b) => (at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0));
 }
 
 /**
@@ -180,7 +203,7 @@ const qrMatchProvider: QueueProvider = {
       (ctx.store.db.prepare(HAND_TYPED_OPEN_CREDITS).all(ctx.workspaceId) as { id: string }[]).map((r) => r.id),
     );
     const items = (Array.isArray(res.items) ? (res.items as Record<string, unknown>[]) : []).filter((c) => handTyped.has(String(c.creditId)));
-    return items.slice(0, opts.limit).map((c) => {
+    return oldestFirst(items, 'valueDate').slice(0, opts.limit).map((c) => {
       const payer = typeof c.payerName === 'string' && c.payerName.length > 0 ? c.payerName : '';
       const bank = typeof c.bankAccountName === 'string' ? c.bankAccountName : '';
       const creditId = String(c.creditId);
@@ -192,9 +215,9 @@ const qrMatchProvider: QueueProvider = {
       // The decision generation: a row re-opened by an unmatch carries a new `decidedAt`, so the
       // same hub decision on it is a NEW question under a new key rather than a replay of the old.
       const generation = typeof c.decidedAt === 'string' && c.decidedAt !== '' ? c.decidedAt : 'new';
-      // No per-item link: `/reconciliation` is a redirect to the bank inbox, which lists bank lines and
-      // never a hand-typed credit (spec §4.6).
-      const deepLink = { route: '/bank', params: {} };
+      // The bank inbox lists bank lines and never a hand-typed credit (spec §4.6), so the row does not send the
+      // person there: it opens the invoice the payment seems to settle, and with none it opens nothing.
+      const deepLink = { route: suggestedInvoiceId === null ? '' : `/documents/${suggestedInvoiceId}`, params: {} };
 
       const options: AttentionDecisionOption[] = [];
       // A currency question and an already-settled invoice are hand-picked cases: the score names an
@@ -298,7 +321,7 @@ const dunningRunProvider: QueueProvider = {
   },
   list(ctx: WorkspaceContext, opts: { limit: number }): AttentionItem[] {
     const res = okOrThrow(listDunningRuns(ctx, { status: 'proposed' }) as never, 'dunning_run');
-    const runs = Array.isArray(res.runs) ? (res.runs as Record<string, unknown>[]) : [];
+    const runs = oldestFirst(Array.isArray(res.runs) ? (res.runs as Record<string, unknown>[]) : [], 'runDate');
     return runs.slice(0, opts.limit).map((r) => {
       const runId = String(r.runId);
       const deepLink = { route: '/dunning', params: { runId } };
@@ -376,14 +399,32 @@ const reviewFlagProvider: QueueProvider = {
     const rows = ctx.store.db
       .prepare(
         `SELECT e.id AS entry_id, e.date, e.ref, e.description,
-                r.id AS review_id, r.reviewer, r.comment, r.created_at
+                r.id AS review_id, m.reviewer, r.created_at,
+                -- Only the preparation's OWN words are known to name nobody; a note standing in for them is a person's.
+                CASE WHEN m.comment <> '' AND NOT (${noteWithdrawnSql('m')}) THEN m.source ELSE 'manual' END AS source,
+                -- Who marked it and why comes from the mark itself: its own words, or else those its author stored right
+                -- before it, or else after it. A later note, or one taken back, never stands in for them.
+                COALESCE(
+                  CASE WHEN m.comment <> '' AND NOT (${noteWithdrawnSql('m')}) THEN m.comment END,
+                  (SELECT CASE WHEN n.kind = 'comment' AND n.reviewer IS m.reviewer AND NOT (${noteWithdrawnSql('n')}) THEN n.comment END
+                     FROM entry_review n
+                    WHERE n.workspace_id = m.workspace_id AND n.entry_id = m.entry_id AND n.rowid < m.rowid
+                    ORDER BY n.rowid DESC LIMIT 1),
+                  (SELECT n.comment FROM entry_review n
+                    WHERE n.workspace_id = m.workspace_id AND n.entry_id = m.entry_id AND n.rowid > m.rowid
+                      AND n.kind = 'comment' AND n.comment <> '' AND n.reviewer IS m.reviewer AND NOT (${noteWithdrawnSql('n')})
+                    ORDER BY n.rowid LIMIT 1)) AS comment
            FROM journal_entry e
            JOIN entry_review r ON r.workspace_id = e.workspace_id AND r.entry_id = e.id
+           JOIN entry_review m ON m.workspace_id = e.workspace_id AND m.entry_id = e.id
           WHERE e.workspace_id = ? AND e.status = 'posted' AND r.status = 'flagged'
             AND r.rowid = (SELECT r2.rowid FROM entry_review r2
                             WHERE r2.workspace_id = e.workspace_id AND r2.entry_id = e.id
                             ORDER BY r2.created_at DESC, r2.rowid DESC LIMIT 1)
-          ORDER BY r.created_at DESC, e.id ASC
+            AND m.rowid = (SELECT r3.rowid FROM entry_review r3
+                            WHERE r3.workspace_id = e.workspace_id AND r3.entry_id = e.id AND r3.kind = 'flag'
+                            ORDER BY r3.created_at DESC, r3.rowid DESC LIMIT 1)
+          ORDER BY r.created_at ASC, e.id ASC
           LIMIT ?`,
       )
       .all(ctx.workspaceId, opts.limit) as {
@@ -394,8 +435,10 @@ const reviewFlagProvider: QueueProvider = {
       review_id: string;
       reviewer: string | null;
       comment: string | null;
+      source: string;
       created_at: string;
     }[];
+    const textFor = entryTextFor(ctx);
     return rows.map((r) => {
       const deepLink = { route: '/journal', params: { entryId: r.entry_id } };
       // The reviewer in words: the raw actor id rides `proposedBy` for the whoami self-check only,
@@ -410,9 +453,10 @@ const reviewFlagProvider: QueueProvider = {
         subtitleKey: 'attention.item.reviewFlag.subtitle',
         subtitleParams: {
           date: r.date,
-          description: r.description ?? r.ref ?? '',
+          description: textFor(r.entry_id, r.description) ?? r.ref ?? '',
           reviewer: who.name ?? '',
-          reason: r.comment ?? '',
+          // A note on a withheld entry can name the payer as its text does; TILL's own preparation names nobody.
+          reason: (r.source === 'prepare' ? r.comment : textFor(r.entry_id, r.comment)) ?? '',
         },
         since: r.created_at,
         urgency: 'open',
@@ -452,6 +496,8 @@ export const ATTENTION_PROVIDERS: readonly QueueProvider[] = [
   // D178: the bank Vorschläge first, under Bank; every other Vorschlag under System.
   agentActionBankProvider,
   agentActionProvider,
+  // G04 item 18: the agent's rights a restore switched off, first in «Erledigen». Defined beside that engine, one line. `do`.
+  restoredAgentPowersProvider,
   qrMatchProvider,
   reviewFlagProvider,
   dunningRunProvider,
@@ -476,6 +522,9 @@ export const ATTENTION_PROVIDERS: readonly QueueProvider[] = [
   bankFetchFailedProvider,
   bankStatementGapProvider,
   bankLinesWaitingProvider,
+  // A19 US-A19.7, US-A19.8: a last statement older than bank.statement_max_age_days (0, the default, is off) and an account
+  // under the lowest balance a person set on it (none by default). Defined beside the engine (`accountBalances.ts`). `do`.
+  bankAccountWatchProvider,
   // D212 phase B (D216 W3): a processor payout of 0.00 whose members (a sale and its VAT) never reach a bank line.
   // Defined beside the settlement engine (`src/core/settlement/attentionProvider.ts`), one line. `do`.
   settlementZeroPayoutProvider,
@@ -487,6 +536,8 @@ export const ATTENTION_PROVIDERS: readonly QueueProvider[] = [
   // D234 W1 (B04 US-B04.14, US-B04.23): a Mandat period that failed to draft, and a running period at the alert
   // threshold. Defined beside the B04 engine (`src/core/retainers/attentionProvider.ts`), one line. `do`.
   retainerAttentionProvider,
+  // US-B02.35: a project near or over its Kostendach (`src/core/billing/attentionProvider.ts`), one line. `do`.
+  projectCeilingProvider,
   // D234 W2 (A12 US-A12.22, US-A12.26): a Serie whose index clause waits to be confirmed, and one flagged unpaid.
   // Defined beside the A12 engine (`src/core/recurring/attentionProvider.ts`), one line. `do`.
   recurringAttentionProvider,
@@ -500,6 +551,8 @@ export const ATTENTION_PROVIDERS: readonly QueueProvider[] = [
   cashCountDueProvider,
   // D243 R01 (ka-book-stale): a Kasse in use with no movement for cash.stale_days days (0, the default, is off).
   cashBookStaleProvider,
+  // kasse-4: money on the transit account that is not at the bank after cash.deposit_wait_days days.
+  cashDepositWaitingProvider,
   // D236 Einkauf (REQ, ek-req-inbox, ek-need-notify): the approvals the actor may decide, and items below their
   // reorder point under purchasing.reorder_notify. Defined beside the I00 engine, one line each. `do`.
   requisitionApprovalsProvider,
@@ -516,4 +569,33 @@ export const ATTENTION_PROVIDERS: readonly QueueProvider[] = [
   // Einrichten (02.12.2026): a book not registered for MWST whose running-year turnover reached
   // setup.vat_hint_turnover (CHF 80'000 by default, 0 off). Defined beside the setup engine, one line. `note`.
   setupVatHintProvider,
+  // S20 (D319): a backup or export rule of the agent that the book now refuses (settlement.agent_whole_book_copy).
+  // Defined beside that rule (`src/core/settlement/copyRuleAttention.ts`), one line. `do`.
+  copyRuleRefusedProvider,
+  // A42 section 18 (26.12.2026): money left on a clearing account a source gave up, where the book offers the entry that
+  // moves it. Defined beside that offer (`src/core/settlement/clearingLeftAttention.ts`), one line. `do`.
+  settlementClearingLeftProvider,
+  // G04 item 18: the backup by itself that failed, or none for longer than `backup.warn_days`. `do`.
+  backupTroubleProvider,
+  // D344 (A16 US-A16.23): an amount a customer held back, on its follow-up day. Defined beside the open items
+  // (`src/core/debtors/heldBackAttention.ts`), one line. `do`. The second: an amount the company accepted, until a credit
+  // note or a write-off has taken it off.
+  heldBackDueProvider,
+  heldBackAcceptedProvider,
+  // I1 (23.12.2026): a receipt under review in the Belegeingang, under `attention.receipts` (on by default).
+  // Defined beside the capture engine (`src/core/purchase/captureAttention.ts`), one line. `do`.
+  capturesWaitingProvider,
+  // D237 (kr-rec-series): a recurring supplier bill the last run could not make, and periods that wait for a decision.
+  // Defined beside the series engine (`src/core/purchase/billSeriesAttention.ts`), one line. `do`.
+  billSeriesProvider,
+  // A47 (US-A47.4): Anzahlungen to suppliers open longer than `bills.prepayment_review_days` (180; 0 off). Defined beside
+  // the Anzahlung engine (`src/core/purchase/prepaymentAttention.ts`), one line. `note`.
+  supplierPrepaymentsOpenProvider,
+  // M01 US-M01.7: timed rules the book refused to start. Defined beside the G01 engine, one line. `do`.
+  automationClockProvider,
+  // G01 US-G01.7: a rule that is on and whose last run failed, under `automation.failure_notice` (on by default). `do`.
+  ruleStoppedProvider,
+  // D343 (C00 US-C00.38): higher credit limits waiting for the second person (contacts.limit_approval, off by default).
+  // Defined beside the C00 engine (`src/core/sales/creditLimitAttention.ts`), one line. `do`.
+  creditLimitRequestsProvider,
 ];

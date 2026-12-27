@@ -1,0 +1,360 @@
+/* A LIST OF DOCUMENTS IN THE ROOM IT HAS. Each list says how much its columns ask for and how little they can do with (`room`,
+   `least`): first its cells stand closer, then every row stands on two lines: who and how much, then which one, when and in
+   what state. Nothing leaves the row and nothing is cut. The table is the same table: its cells only stand elsewhere. A page
+   opts in with `NarrowList` around its table, whose columns are called `customer`, `total`, `status`, `number` and `type`;
+   the width is the list's own, not the window's. */
+.narrow-list {
+  container-type: inline-size;
+  /* Else a browser holds on to the empty room of rows not drawn yet and pulls the page along when they are drawn. */
+  overflow-anchor: none;
+}
+
+.narrow-list--close {
+  --t-cell-pad-x: 8px;
+}
+
+.narrow-list--close .data-table[data-list] > :is(thead, tbody, tfoot) > tr > :first-child {
+  padding-inline-start: var(--t-space-2);
+}
+
+/* The icon stays beside the search; a set filter's chip stands on the line below. */
+@media (max-width: 719px) {
+  .filter-bar-slot:has(> .hf-phone-only) {
+    display: contents;
+  }
+}
+
+/* The phone's icon for the heads: its sign near the edge the list has. */
+.filter-bar-slot > .hf-phone-only {
+  flex: none;
+  margin-right: -12px;
+}
+
+.filter-bar-slot > .hf-phone-only:has(.hf-funnel--on) {
+  margin-right: 0;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) {
+  display: block;
+  min-width: 0 !important;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > :is(thead, tbody) {
+  display: block;
+}
+
+/* The heads stay as one strip above the rows, so sort and funnel are where they were. */
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > thead > tr {
+  display: flex;
+  flex-wrap: wrap;
+  padding-inline: 4px;
+  border-bottom: 1px solid var(--t-border);
+  border-radius: var(--t-radius-card) var(--t-radius-card) 0 0;
+  background: var(--t-bg-soft);
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > thead > tr > th {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: auto !important;
+  max-width: none;
+  padding-inline: 8px;
+  border: 0;
+  background: none;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) .hf-cell {
+  width: auto;
+  margin: 0;
+  padding: 0;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) .data-table-resize,
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > :is(thead, tbody) > tr > :is(.data-table-end, th.data-table-actions:not(:has(button))) {
+  display: none !important;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > thead > tr > :is(.data-table-head-tools, .data-table-actions) {
+  margin-left: auto;
+  padding-inline: 0;
+}
+
+/* The strip of the set filters stands over the list, not on it. */
+.narrow-list--phone > .hf-strip .hf-strip__in {
+  padding-bottom: var(--t-space-1);
+  border-bottom: 0;
+}
+
+/* On a phone the heads cost no line: the icon beside the search opens them. */
+.narrow-list--phone.narrow-list--lines .data-table[data-list]:not([data-measure]) > thead {
+  display: none;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr:last-child {
+  border-bottom: 0;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > :is(td, th) {
+  display: block;
+  width: auto !important;
+  max-width: none;
+  height: auto;
+  padding: 0;
+  border: 0;
+  order: 3;
+  font-size: var(--t-font-sm);
+  line-height: 20px;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-col='customer'] {
+  order: 1;
+  flex: 1 1 0;
+  min-width: 50%;
+  font-size: var(--t-font-md);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-col='total'] {
+  order: 2;
+  margin-left: auto;
+  font-size: var(--t-font-md);
+}
+
+/* The second line begins here, whatever room the first one left. */
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row::after {
+  content: '';
+  order: 2;
+  flex: 0 0 100%;
+  height: 0;
+  margin-top: -2px;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-col='status'] {
+  order: 5;
+  margin-left: auto;
+}
+
+/* A second word of the state («überfällig») stands beside the first. */
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr > [data-col='status'] > * {
+  display: inline-flex;
+  vertical-align: top;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr > [data-col='status'] > * + * {
+  margin-left: 4px;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr > [data-col='number'] :is(a, span) {
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: normal;
+}
+
+/* A draft has no number and says its kind in that place. */
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row:has(.documents-number--none) > [data-col='type'] {
+  position: absolute;
+  width: 1px !important;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* One space after the currency, not two. */
+.narrow-list--phone.narrow-list--lines .money__cur {
+  margin-right: 0;
+}
+
+/* The row is one ground, not a patch behind each value. */
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > :is(td, th) {
+  background: none;
+  box-shadow: none;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row--clickable:focus-visible {
+  outline: none;
+  background: var(--t-bg-soft);
+  box-shadow: inset 0 0 0 1px var(--row-edge);
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row--clickable:hover {
+  background: var(--t-bg-soft);
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row[data-selected] {
+  background: var(--t-accent-soft);
+}
+
+/* On a phone the row opens its document, and the acts are there. */
+.narrow-list--phone.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > td.data-table-actions {
+  display: none;
+}
+
+/* The row's acts follow its words, so amount and state keep one edge, and nothing is held free for them. */
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > td.data-table-actions {
+  order: 4;
+  flex: none;
+  align-self: center;
+  position: relative;
+  width: 20px !important;
+  height: 20px;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > td.data-table-actions:not(:has(button)) {
+  display: none;
+}
+
+.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > td.data-table-actions > * {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+@container (max-width: 480px) {
+  .narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row {
+    column-gap: 6px;
+  }
+
+  /* On a phone, whose heads are away too, the prefix of a number names the kind; a screen reader still reads it. */
+  .narrow-list--phone.narrow-list--lines .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-col='type'] {
+    position: absolute;
+    width: 1px !important;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* A LIST OF ANY COLUMNS (`MeasuredList`): each cell says its place itself (`data-place`). The name and the amount, below them
+   what the person shows, and at the end what they count by. */
+.data-table-named {
+  color: var(--t-text-dim);
+}
+
+.data-table[data-measure] .data-table-named {
+  display: none;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row {
+  position: relative;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row:has(> .data-table-check) {
+  padding-inline-start: 44px;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > td.data-table-check {
+  position: absolute;
+  top: 6px;
+  left: 4px;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-col] {
+  min-width: 0;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-col]:empty {
+  display: none;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-place='name'] {
+  order: 1;
+  flex: 1 1 0;
+  min-width: 50%;
+  font-size: var(--t-font-md);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-place='amount'] {
+  order: 2;
+  margin-left: auto;
+  font-size: var(--t-font-md);
+}
+
+/* The gap of the row stands between the values, whatever a cell keeps free for itself. */
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-col]:not([data-place]) > :last-child {
+  margin-right: 0;
+}
+
+/* Which one it is reads first on the second line, the rest is quiet. */
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-col]:not([data-place]) {
+  color: var(--t-text-dim);
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-col='sku'] > * {
+  color: var(--t-text);
+  font-weight: 500;
+}
+
+/* Six heads and the «+» stand on one line at 1000 px beside the open menu. */
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > thead > tr > th {
+  padding-inline: 6px;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > thead > tr > :is(.data-table-head-tools, .data-table-check) {
+  padding-inline: 0;
+}
+
+/* The count and its unit read as one: «12 Stück». */
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > [data-place='end'] {
+  order: 5;
+  margin-left: auto;
+}
+
+/* The heads begin where the names begin, on every line of them, and the tools keep the corner. */
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > thead > tr {
+  position: relative;
+  padding-inline-end: 34px;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > thead > tr:has(> th .hf-tools button) {
+  padding-inline-end: 64px;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > thead > tr:has(> .data-table-check) {
+  padding-inline-start: 38px;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > thead > tr > .data-table-check {
+  position: absolute;
+  top: 0;
+  left: 4px;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > thead > tr > :is(.data-table-head-tools, .data-table-actions) {
+  position: absolute;
+  top: 0;
+  right: 4px;
+}
+
+/* The row's menu takes no room of its own: it stands in the gap after the words, so the count keeps its line. */
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > td.data-table-actions {
+  width: 0 !important;
+  margin-inline-start: -12px;
+}
+
+.narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > td.data-table-actions > * {
+  left: 18px;
+}
+
+@container (max-width: 480px) {
+  .narrow-list--placed .data-table[data-list]:not([data-measure]) > tbody > tr.data-table-row > td.data-table-actions {
+    margin-inline-start: -6px;
+  }
+}

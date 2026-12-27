@@ -1,0 +1,179 @@
+/* A list on the phone: two lines a row (`PhoneRows.tsx`). The card, the hairline and the grounds are the table's. */
+
+.phone-rows {
+  min-width: 0;
+}
+
+/* It stays under the page's head while the rows scroll, as a table's head does (S12). */
+.phone-rows__head {
+  position: sticky;
+  top: var(--surface-header-height, 0px);
+  z-index: var(--t-z-raised);
+  padding: 0 var(--t-space-2) var(--t-space-0-5);
+  background: var(--t-bg);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+  text-align: end;
+}
+
+/* The rows pass under both, so the line stands under the lower one. */
+.surface-header[data-stuck]:has(~ * .phone-rows__head)::after {
+  background: transparent;
+}
+
+.surface-header[data-stuck] ~ * .phone-rows__head {
+  box-shadow:
+    0 1px 0 var(--t-border),
+    -2px 0 var(--t-bg),
+    2px 0 var(--t-bg);
+}
+
+.phone-rows__list {
+  margin: 0;
+  padding: 0;
+  overflow: clip;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+  list-style: none;
+}
+
+/* A row far from the screen is not laid out: a long list opens at once. */
+.phone-rows__row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 60px;
+  padding: var(--t-space-1) var(--t-space-2);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 60px;
+}
+
+.phone-rows__row + .phone-rows__row {
+  border-top: 1px solid var(--t-border);
+}
+
+.phone-rows__row[data-selected] {
+  background: var(--t-accent-soft);
+}
+
+/* The whole row opens the record; what is itself a control in a cell stays one. */
+.phone-rows__open {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  /* Reached by the keyboard it stops under the figure's name too. */
+  scroll-margin-top: var(--t-space-3);
+}
+
+.phone-rows__open:active {
+  background: var(--t-bg-soft);
+}
+
+.phone-rows__open:focus-visible {
+  outline: 2px solid var(--t-focus-border);
+  outline-offset: -2px;
+}
+
+.phone-rows__body {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.phone-rows__body :is(button, a, input, [tabindex]) {
+  pointer-events: auto;
+}
+
+/* The tick takes the row: its label reaches over it. */
+.phone-rows__tick {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding-inline-start: var(--t-space-2);
+}
+
+.phone-rows__tick input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+
+.phone-rows__tick + .phone-rows__body {
+  padding-inline-start: calc(20px + var(--t-space-2));
+}
+
+.phone-rows__first,
+.phone-rows__second {
+  display: flex;
+  align-items: baseline;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.phone-rows__name {
+  display: -webkit-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.phone-rows__figure {
+  flex: none;
+}
+
+.phone-rows__second {
+  margin-top: 2px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+/* A state in a cell stands on the line of the words around it, not taller. */
+.phone-rows__second :is(.status-word, .item-warn, .tooltip-wrap) {
+  display: inline;
+  line-height: inherit;
+}
+
+.phone-rows__second svg {
+  margin-inline-end: var(--t-space-0-5);
+  vertical-align: -3px;
+}
+
+/* The first ones say it whole, the last one gives way. */
+.phone-rows__cell {
+  flex: none;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+/* What is too long for the line is cut in its longest words: a figure, a date and a state never are. */
+.phone-rows__cell[data-longest] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.phone-rows__cell :is(.t-num, .t-money, .item-sku) {
+  margin: 0;
+  font-size: inherit;
+}
+
+.phone-rows__sum {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  padding: var(--t-space-1) var(--t-space-2);
+  font-size: var(--t-font-sm);
+  font-weight: 600;
+}

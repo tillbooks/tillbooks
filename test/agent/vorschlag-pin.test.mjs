@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { handleRest } from '../../dist/api/rest.js';
 import { ACTIONS, getAction } from '../../dist/api/registry.js';
 import { makeContext } from '../../dist/core/context.js';
+import { seatOrigin } from '../../dist/core/origin.js';
 import {
   PIN_RECORDS,
   PIN_FOR_VERB,
@@ -44,6 +45,7 @@ import {
   pinFor,
   entityRefOf,
 } from '../../dist/core/agent/index.js';
+import { ONE_TRANSACTION_APPROVALS } from '../../dist/core/agent/draftedActions.js';
 import { DIAL_CAPABILITY_FOR_ACTION, dialCapabilitiesForCall } from '../../dist/core/agent/dialMap.js';
 import { DOCUMENT_STATUSES } from '../../dist/core/sales/document.js';
 import { dueDateFor } from '../../dist/core/setup/index.js';
@@ -55,6 +57,11 @@ import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
 import { syntheticIban, chain, container, mockBank } from '../banking/ebics-support.mjs';
 import { grantRealBackup } from '../migration/backup-support.mjs';
+
+// Started alone, outside `npm test`, a scenario's `set_diagnostics` would switch the error log in the settings of the person running it.
+const supportDir = mkdtempSync(join(tmpdir(), 'till-pin-support-'));
+process.env.TILL_SUPPORT_DIR = supportDir;
+test.after(() => rmSync(supportDir, { recursive: true, force: true }));
 
 /** @typedef {{ ok: boolean, error?: string, [key: string]: unknown }} Body */
 /** @typedef {ReturnType<typeof fixture>} Fx */
@@ -92,8 +99,10 @@ function businessDigest(/** @type {any} */ db) {
   return h.digest('hex');
 }
 
+// G24 K6b: an agent files through its own seat (the seam's `contextFor` carries it); a bare context is
+// the host, and the host files no Vorschlag for an origin-gated verb (post_entry, book_bank_line, ...).
 const agentCtx = (/** @type {Fx} */ fx) =>
-  makeContext(fx.deps.store, { workspaceId: fx.workspaceId, actor: 'agent', clock: fx.deps.clock, ids: fx.deps.ids });
+  makeContext(fx.deps.store, { workspaceId: fx.workspaceId, actor: 'agent', clock: fx.deps.clock, ids: fx.deps.ids, origin: seatOrigin('agent', 'mcp') });
 
 /** The person approves, through the registry verb (A24 gate, boundary, the replay as `studio`). */
 const approve = (/** @type {Fx} */ fx, /** @type {string} */ actionId) =>
@@ -111,6 +120,31 @@ const rowOf = (/** @type {Fx} */ fx, /** @type {string} */ actionId) =>
  * @type {Record<string, (fx: Fx, base: Record<string, any>) => Record<string, unknown>>}
  */
 const PIN_SHAPE = {
+  // A change of a code pins it; the conformance scenario adds a new one, which has nothing to pin.
+  vat_code_upsert: (fx, base) => (fx.call('vat_code_upsert', { ...base, idempotencyKey: 'pin-vcu-before' }), { ...base, label: 'Anderer Name' }),
+  // A24: a role by copy pins the role it is copied from (the conformance scenario takes a template), a definition that writes over
+  // a role that exists pins that role, and somebody gets a role a person can reshape (`viewer` is fixed).
+  copy_role: (fx, base) => {
+    const { template: _template, ...rest } = base;
+    return { ...rest, fromRoleId: ownRole(fx) };
+  },
+  define_role: (fx, base) => {
+    const { name: _name, ...rest } = base;
+    return { ...rest, roleId: ownRole(fx) };
+  },
+  set_role: (fx, base) => ({ ...base, role: ownRole(fx) }),
+  // D03 US-D03.43: a change of an agreement pins it; the conformance scenario makes a new one, which has nothing to pin.
+  sales_agreement_save: (fx, base) => {
+    const first = /** @type {any} */ (fx.call('sales_agreement_save', { ...base, idempotencyKey: 'pin-sas-before' }));
+    assert.equal(first.ok, true, JSON.stringify(first));
+    return { agreementId: first.agreement.id, lines: first.lines.map((l) => ({ agreementLineId: l.id, unitPriceMinor: 1 })), idempotencyKey: base.idempotencyKey };
+  },
+  // E04: a connect that names an account pins it; the conformance scenario connects a new one and names none.
+  mail_connect: (fx, base) => {
+    const first = /** @type {any} */ (fx.call('mail_connect', { ...base, idempotencyKey: 'pin-mail' }));
+    assert.equal(first.ok, true, JSON.stringify(first));
+    return { ...base, accountId: first.accountId };
+  },
   // D00 S6: a new item pins the item it is a variant of, and a price list upsert the list it re-scopes; the
   // conformance scenarios create from nothing, so these shapes name an existing parent and an existing list.
   create_item: (fx, base) => {
@@ -122,6 +156,12 @@ const PIN_SHAPE = {
     const list = /** @type {any} */ (fx.call('price_lists_upsert', { name: 'Händler', segment: 'key_account', idempotencyKey: 'pin-plu-before' }));
     assert.equal(list.ok, true, JSON.stringify(list));
     return { ...base, priceListId: list.priceList.id };
+  },
+  // C00 US-C00.40: a save pins the template it changes; the conformance scenario makes a new one.
+  contact_template_save: (fx, base) => {
+    const made = /** @type {any} */ (fx.call('contact_template_save', { name: 'Laden', values: { paymentTermsDays: 0 }, idempotencyKey: 'pin-cts-before' }));
+    assert.equal(made.ok, true, JSON.stringify(made));
+    return { ...base, templateId: made.template.id };
   },
   // D213 P4a: the template and the source pin the saved rows they REPLACE, so a person's save comes first (the
   // record the family test then changes behind the proposal).
@@ -135,6 +175,26 @@ const PIN_SHAPE = {
     assert.equal(saved.ok, true, JSON.stringify(saved));
     return base;
   },
+  // D309: a wage file read by a saved mapping; the scenario posts typed lines, which name none.
+  wage_journal_post: (fx, base) => {
+    const { lines: _lines, ...rest } = base;
+    const file = /** @type {any} */ (
+      fx.call('wage_file_upload', { contentBase64: Buffer.from('Konto,Soll,Haben,Anderes\n5000,100000,0,0\n2260,0,100000,0\n').toString('base64'), filename: 'lohn.csv', idempotencyKey: 'pin-wage-file' })
+    );
+    const mapping = /** @type {any} */ (
+      fx.call('payroll_mapping_save', { name: 'Lohnprogramm Beispiel', columnMap: { account_number: 'Konto', debit_rappen: 'Soll', credit_rappen: 'Haben' }, idempotencyKey: 'pin-wage-map' })
+    );
+    return { ...rest, fileRef: file.fileRef, mappingId: mapping.mappingId };
+  },
+  // D309: the cash acts that split VAT at a live code; the scenarios book without any code.
+  sell_voucher: (fx, base) => ({ ...withCodes(fx, base), kind: 'service' }),
+  post_cash_takings: (fx, base) => withCodes(fx, base),
+  run_due_recurring: (fx, base) => withCodes(fx, base),
+  record_cash_count: (fx, base) => withCodes(fx, base, 'surplus_as_turnover'),
+  close_cash_day: (fx, base) => withCodes(fx, base, 'surplus_as_turnover'),
+  // D309: a Kasse gives a cost centre only while the book says so.
+  book_cash_entry: (fx, base) => kasseGives(fx, base),
+  import_cash_book: (fx, base) => kasseGives(fx, withCodes(fx, base)),
   create_recurring_schedule: (fx, base) => {
     const doc = /** @type {any} */ (
       fx.call('create_document', {
@@ -191,6 +251,35 @@ const PIN_SHAPE = {
   },
 };
 
+/** An invented role of the company, as a person defined it. */
+function ownRole(/** @type {Fx} */ fx) {
+  const role = /** @type {any} */ (fx.call('define_role', { name: 'Aushilfe', capabilities: ['read_books'], idempotencyKey: 'pin-own-role' }));
+  assert.equal(role.ok, true, JSON.stringify(role));
+  return /** @type {string} */ (role.roleId);
+}
+
+/** @returns {Record<string, unknown>} */
+function withCodes(/** @type {Fx} */ fx, /** @type {Record<string, unknown>} */ base, /** @type {string | undefined} */ surplus = undefined) {
+  fx.call('vat_seed_defaults', {});
+  if (surplus !== undefined) {
+    const set = /** @type {any} */ (fx.call('settings_set', { key: 'cash.difference_vat', value: surplus, idempotencyKey: 'pin-surplus' }));
+    assert.equal(set.ok, true, JSON.stringify(set));
+  }
+  return base;
+}
+
+/** @returns {Record<string, unknown>} */
+function kasseGives(/** @type {Fx} */ fx, /** @type {Record<string, unknown>} */ base) {
+  const set = /** @type {any} */ (fx.call('settings_set', { key: 'cash.register_cc_default', value: 'on', idempotencyKey: 'pin-kasse-cc' }));
+  assert.equal(set.ok, true, JSON.stringify(set));
+  // The first entry lays the default Kasse down.
+  const first = /** @type {any} */ (fx.call('book_cash_entry', { ...SCENARIO.book_cash_entry(fx), idempotencyKey: 'pin-kasse-first' }));
+  assert.equal(first.ok, true, JSON.stringify(first));
+  const cc = /** @type {any} */ (fx.call('create_cost_center', { code: 'F1', name: 'Filiale 1', idempotencyKey: 'pin-kasse-ccid' }));
+  fx.deps.store.db.prepare('UPDATE cash_register SET cost_center_id = ? WHERE workspace_id = ?').run(cc.costCenterId, fx.workspaceId);
+  return base;
+}
+
 /** Propose `verb` from its conformance scenario as the agent seat would (the seam's own enqueue). */
 function propose(/** @type {string} */ verb) {
   const fx = fixture();
@@ -238,13 +327,18 @@ function mutatePrimary(/** @type {Fx} */ fx, /** @type {string} */ verb, /** @ty
 function mutateRecord(/** @type {Fx} */ fx, /** @type {string} */ record, /** @type {string} */ id) {
   const db = fx.deps.store.db;
   const spec = RECORDS[record];
+  // A24: the access tables refuse every write from outside the one governed path, so a role changes only as a person changes it.
+  if (spec.table === 'role_def') {
+    const changed = /** @type {Body} */ (handleRest('define_role', { workspaceId: fx.workspaceId, roleId: id, capabilities: ['read_books', 'issue'], idempotencyKey: `pin-role-${id}` }, { ...fx.deps, actor: 'studio' }).body);
+    return changed.ok === true ? 'role_def.capabilities_json' : undefined;
+  }
   /** @param {string} table @param {readonly string[]} columns @param {string} where @param {string} key */
   const tryColumns = (table, columns, where, key) => {
     // The workspace row itself has no workspace_id column: it IS the tenant.
     const row =
       table === 'workspace'
         ? db.prepare(`SELECT rowid AS rid, ${columns.join(', ')} FROM workspace WHERE id = ?`).get(fx.workspaceId)
-        : db.prepare(`SELECT rowid AS rid, ${columns.join(', ')} FROM ${table} WHERE workspace_id = ? AND ${where} = ? ORDER BY rowid LIMIT 1`).get(fx.workspaceId, key);
+        : db.prepare(`SELECT rowid AS rid, ${columns.join(', ')} FROM ${table} WHERE workspace_id = ? AND ${where} = ?${table === 'workspace_setting' && spec.settings ? ` AND key IN (${spec.settings.map((/** @type {string} */ k) => `'${k}'`).join(', ')})` : ''} ORDER BY rowid LIMIT 1`).get(fx.workspaceId, key);
     if (row === undefined) return undefined;
     const ordered = [...columns.filter((c) => typeof row[c] === 'number'), ...columns.filter((c) => typeof row[c] === 'string' && !c.endsWith('_id'))];
     for (const column of ordered) {
@@ -283,6 +377,86 @@ function mutateRecord(/** @type {Fx} */ fx, /** @type {string} */ record, /** @t
 
 /** @type {Record<string, (db: import('better-sqlite3').Database, workspaceId: string) => number>} */
 const APPEND_ONLY_CHANGE = {
+  // A decision on a bank line is never rewritten, only ended.
+  bank_line_live: (db, ws) => db.prepare("UPDATE bank_line_decision SET superseded_at = '2026-12-31T00:00:00Z' WHERE rowid = (SELECT rowid FROM bank_line_decision WHERE workspace_id = ? AND superseded_at IS NULL)").run(ws).changes,
+  // A46 K3: nothing stands for the partner's invoice before the draft; a person who takes it meanwhile is the change.
+  ic_received_item: (db, workspaceId) =>
+    db.prepare("INSERT INTO ic_inbox_link (workspace_id, outbox_id, capture_id, linked_by, at) SELECT to_workspace, id, 'cap_pin', 'studio', '2026-04-01T10:00:00Z' FROM ic_outbox WHERE to_workspace = ? LIMIT 1").run(workspaceId).changes,
+  // D344: a record's change is one more state of it.
+  held_back: (db, workspaceId) =>
+    db
+      .prepare(
+        `INSERT INTO invoice_held_back (id, workspace_id, held_back_id, seq, document_id, amount_minor, reason_code, state, outcome, recorded_on, recorded_by, recorded_at)
+         SELECT 'hbs_pin', workspace_id, held_back_id, seq + 1, document_id, amount_minor + 100, reason_code, state, outcome, recorded_on, recorded_by, recorded_at
+           FROM invoice_held_back WHERE workspace_id = ? ORDER BY seq DESC LIMIT 1`,
+      )
+      .run(workspaceId).changes,
+  // D00 row kopf-uom-site: the record is named by its two units; there is none before the draft, so another person's factor is the change.
+  unit_conversion_written: (db, workspaceId) =>
+    db
+      .prepare("INSERT INTO unit_conversion (id, workspace_id, from_unit, to_unit, num, den, created_by, created_at) VALUES ('ucv_pin', ?, 'crate', 'bottle', 20, 1, 'studio', '2026-04-01T10:00:00Z')")
+      .run(workspaceId).changes,
+  // D330: the record is a day of the whole book; what a person decides about an account moves what is booked.
+  fx_revaluation_day: (db, workspaceId) => db.prepare("UPDATE account SET fx_revaluation = 'never' WHERE workspace_id = ? AND number = '1000'").run(workspaceId).changes,
+  // A decision on a bank line is frozen but for the stamp that takes it off: the booking then has no payee any more.
+  entry_bank_payee: (db, workspaceId) =>
+    db.prepare("UPDATE bank_line_decision SET superseded_at = '2026-12-31T00:00:00Z' WHERE workspace_id = ? AND target_kind = 'existing_entry' AND superseded_at IS NULL").run(workspaceId).changes,
+  // US-A18.24: the record is what the suppliers of the bills have open; a credit note somebody posts is the change.
+  run_open_credits: (db, workspaceId) =>
+    db
+      .prepare(
+        `INSERT INTO vendor_credit (id, workspace_id, contact_id, credit_date, currency, net_minor, tax_amount_minor, gross_minor, expense_account_id, status, created_by, created_at, posted_at)
+         SELECT 'vcr_pin', workspace_id, contact_id, bill_date, currency, 100, 0, 100, (SELECT id FROM account WHERE workspace_id = vendor_bill.workspace_id LIMIT 1), 'posted', 'studio', '2026-01-01', '2026-01-01'
+           FROM vendor_bill WHERE workspace_id = ? LIMIT 1`,
+      )
+      .run(workspaceId).changes,
+  // J06 §11.9: a write-down is an append-only act, so the change is another act of somebody else on the same item.
+  inventory_writedown: (db, workspaceId) =>
+    db
+      .prepare(
+        `INSERT INTO inventory_writedown (id, workspace_id, seq, item_id, kind, as_of, unit_value_rappen, created_at, created_by)
+         SELECT 'invwd_pin', workspace_id, 999, item_id, 'set', '2026-03-31', 0, '2026-04-01T10:00:00Z', 'studio' FROM stock_movement WHERE workspace_id = ? LIMIT 1`,
+      )
+      .run(workspaceId).changes,
+  // US-C00.H1 (D344): no row is a state too, so the change is the relation somebody set since; one that stands
+  // already (a crash after the act) has its word on who pays turned round.
+  head_office_relation: (db, workspaceId) =>
+    db
+      .prepare(
+        `INSERT INTO contact_head_office (workspace_id, contact_id, head_office_id, head_office_pays, set_by, set_at)
+         SELECT b.workspace_id, b.id, h.id, 0, 'studio', '2026-01-01T00:00:00Z' FROM contact b JOIN contact h ON h.workspace_id = b.workspace_id AND h.name = 'Hauptsitz AG'
+          WHERE b.workspace_id = ? AND b.name = 'Filiale AG'
+         ON CONFLICT (workspace_id, contact_id) DO UPDATE SET head_office_pays = 1 - head_office_pays`,
+      )
+      .run(workspaceId).changes,
+  // D309: a book that charges no VAT has no code yet; the first one laid down is the change.
+  tax_codes_all: (db, workspaceId) =>
+    db.prepare("INSERT OR IGNORE INTO tax_code (id, workspace_id, code, kind, rate_bp, esa_form_line, label, active) VALUES ('tax_pin_new', ?, 'NEU', 'output', 810, '303', 'Neu', 1)").run(workspaceId).changes,
+  // D309: the Gründe are seeded in code until the first one is set, so the change is that first list, moved.
+  cash_reasons_all: (db, workspaceId) =>
+    db.prepare("INSERT INTO cash_reason (id, workspace_id, code, name, direction, kind, counter_account_number, vat_code, archived, created_at, created_by, updated_at, updated_by) VALUES ('cashrsn_pin', ?, 'neu', 'Neu', 'in', 'normal', '3400', NULL, 0, '2026-01-01', 'studio', '2026-01-01', 'studio')").run(workspaceId).changes,
+  // D309: the Kasse's cost centre is an id, so the change names another live one (as archive_cost_center's replacement does).
+  cash_registers_cost_centre: (db, workspaceId) => {
+    db.prepare("INSERT OR IGNORE INTO cost_center (id, workspace_id, code, name) VALUES ('cc_pin_other', ?, 'F2', 'Filiale 2')").run(workspaceId);
+    return Math.min(1, db.prepare("UPDATE cash_register SET cost_center_id = 'cc_pin_other' WHERE workspace_id = ?").run(workspaceId).changes);
+  },
+  settlement_statements_all: (db, workspaceId) =>
+    db
+      .prepare(
+        "INSERT INTO settlement_source_statement (id, workspace_id, source_system, source_processor, topic, reading, answer, instead_json, base, actor, at) VALUES (?, ?, 'Musterplattform', 'Beispielzahl', 'reading', 'producer', 'beside', '[]', 0, 'studio', '2026-03-31T10:00:00Z')",
+      )
+      .run(`stlstm_pin_${db.prepare('SELECT COUNT(*) AS n FROM settlement_source_statement').get().n}`, workspaceId).changes,
+  settlement_reading_rows_all: (db, workspaceId) =>
+    db
+      .prepare(
+        "INSERT INTO settlement_reading_row (id, workspace_id, source_system, source_processor, reading, minted_id, state, kind, day, amount_minor, net_minor, actor, at) VALUES (?, ?, 'Musterplattform', 'Beispielzahl', 'producer', 'pin-row', 'waiting', 'sale', '2026-03-02', 100, 100, 'studio', '2026-03-31T10:00:00Z')",
+      )
+      .run(`stlrdg_pin_${db.prepare('SELECT COUNT(*) AS n FROM settlement_reading_row').get().n}`, workspaceId).changes,
+  settlement_feed_events_all: (db, workspaceId) => {
+    const n = db.prepare('SELECT COUNT(*) AS n FROM settlement_feed_event').get().n;
+    const cols = db.prepare('PRAGMA table_info(settlement_feed_event)').all().map((c) => c.name).filter((c) => c !== 'id' && c !== 'event_id').join(', ');
+    return Math.min(1, db.prepare(`INSERT INTO settlement_feed_event (id, event_id, ${cols}) SELECT 'stlobs_pin_${n}', 'pin-event-${n}', ${cols} FROM settlement_feed_event WHERE workspace_id = ? LIMIT 1`).run(workspaceId).changes);
+  },
   settlement_event_inclusions_all: (db, workspaceId) =>
     db
       .prepare(
@@ -311,7 +485,7 @@ test('N1 REPRO: the agent proposes issuing a CHF 1,000 draft, rewrites it to CHF
   const rewrite = /** @type {Body} */ (
     handleRest(
       'update_document',
-      { idempotencyKey: 'pin-r12-4', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantity: 1, unitPriceMinor: 9999900 }] } },
+      { idempotencyKey: 'pin-r12-4', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 9999900 }] } },
       agent,
     ).body
   );
@@ -412,8 +586,10 @@ test('POPULATION: no stale entries, every reason is from the closed set, every p
     }
     if (fields.length === 0) problems.push(`PIN_FOR_VERB.${verb}: no field`);
     const props = Object.keys(action.inputSchema?.properties ?? {});
-    for (const { field, workspace, record } of fields) {
+    for (const { field, workspace, record, unless, alongside } of fields) {
       const head = field?.split('.')[0]?.replace(/\[\]$/, '');
+      // D309-R1-2: a field the verb does not know is only warned about, so a condition on one would let a call drop the pin.
+      for (const named of [unless, alongside]) if (named !== undefined && !props.includes(named)) problems.push(`PIN_FOR_VERB.${verb}: the condition names ${named}, not an input field of the verb`);
       if (workspace !== true && (head === undefined || !props.includes(head))) problems.push(`PIN_FOR_VERB.${verb}.${field}: not an input field of the verb`);
       if (RECORDS[record] === undefined) problems.push(`PIN_FOR_VERB.${verb}.${field}: unknown record ${record}`);
     }
@@ -642,7 +818,7 @@ test('PROPOSE AGAIN: the same key after a change voids the old Vorschlag and que
   const first = /** @type {Body} */ (handleRest('issue_invoice', input, agent).body);
   handleRest(
     'update_document',
-    { idempotencyKey: 'pin-r12-5', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantity: 1, unitPriceMinor: 250000 }] } },
+    { idempotencyKey: 'pin-r12-5', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 250000 }] } },
     agent,
   );
   const second = /** @type {Body} */ (handleRest('issue_invoice', input, agent).body);
@@ -874,6 +1050,9 @@ function freeMutations() {
     if (action.kind !== 'write' || dialCapabilitiesForVerb(action.name).length > 0) continue;
     // A pre-workspace verb mints or restores a NEW workspace; it changes no row of this one.
     if (action.inputSchema?.properties?.workspaceId === undefined) continue;
+    // `try_backup` loads the backup into a file of its own and throws it away; the book gets one audit line
+    // (`test/data/backup-try.test.mjs` counts every table of the book before and after).
+    if (action.name === 'try_backup') continue;
     const scenario = SCENARIO[action.name];
     if (scenario === undefined) continue;
     let fx;
@@ -947,7 +1126,7 @@ test('LIVE READS (structural): every table a governed act reads that a free verb
     readSqlOf.set(verb, readSql);
     const covered = PINS[verb] !== undefined ? pinnedTablesFor(verb) : new Set();
     for (const table of reads) {
-      if (!free.has(table)) continue;
+      if (!free.has(table) || LIVE_READ_WAIVERS[verb]?.['*'] !== undefined) continue;
       const policy = LIVE_READ_TABLES[table];
       if (policy === undefined) {
         problems.push(`${verb} reads ${table}, which ${free.get(table).join(', ')} change(s) freely: classify it in LIVE_READ_TABLES`);
@@ -970,6 +1149,7 @@ test('LIVE READS (structural): every table a governed act reads that a free verb
   assert.ok(free.get('workspace')?.includes('set_creditor_profile'), 'the census sees set_creditor_profile (without the IBAN) change the workspace');
   assert.ok(readsScopedColumns(LIVE_READ_TABLES.workspace, readSqlOf.get('issue_invoice')?.get('workspace')), 'issue_invoice reads the printed identity');
   assert.deepEqual(problems, []);
+  assert.deepEqual(Object.keys(LIVE_READ_WAIVERS).filter((verb) => LIVE_READ_WAIVERS[verb]['*'] !== undefined), ['delete_account'], 'only the search over every table waives them all');
 });
 
 /** Every column of `table` that one of `sqls` names (all of them on a `SELECT *` or `x.*`). */
@@ -1158,8 +1338,9 @@ test('p11 TAX RATE (R2-B2): the rate of the line\'s code changes after the propo
   const agent = { ...fx.deps, actor: 'agent' };
   getAction('update_company_profile').run({ ...fx.deps, actor: 'studio' }, { workspaceId: ws, mwstNo: 'CHE-116.281.710 MWST' });
   fx.deps.store.db.prepare('UPDATE workspace SET vat_registered = 1 WHERE id = ?').run(ws);
+  getAction('settings_set').run({ ...fx.deps, actor: 'studio' }, { workspaceId: ws, key: 'vat.code_check', value: 'accept', idempotencyKey: 'pin-r12-any' });
   const tc = fx.deps.store.db.prepare("SELECT kind, rate_bp, esa_form_line FROM tax_code WHERE workspace_id = ? AND code = 'UST81'").get(ws);
-  const made = handleRest('vat_code_upsert', { idempotencyKey: 'pin-r12-vat-1', workspaceId: ws, code: 'UXX', kind: tc.kind, rateBp: 810, formLine: tc.esa_form_line, label: 'Normal' }, agent).body;
+  const made = handleRest('vat_code_upsert', { ifExists: 'replace', idempotencyKey: 'pin-r12-vat-1', workspaceId: ws, code: 'UXX', kind: tc.kind, rateBp: 810, formLine: tc.esa_form_line, label: 'Normal' }, agent).body;
   assert.equal(made.ok, true, JSON.stringify(made));
   const repointed = handleRest(
     'update_document',
@@ -1168,7 +1349,7 @@ test('p11 TAX RATE (R2-B2): the rate of the line\'s code changes after the propo
   ).body;
   assert.equal(repointed.ok, true, JSON.stringify(repointed));
   const { decided, actionId } = proposeChangeApprove(fx, 'issue_invoice', input, () =>
-    handleRest('vat_code_upsert', { idempotencyKey: 'pin-r12-vat-2', workspaceId: ws, code: 'UXX', kind: tc.kind, rateBp: 0, formLine: tc.esa_form_line, label: 'Normal' }, agent).body,
+    handleRest('vat_code_upsert', { ifExists: 'replace', idempotencyKey: 'pin-r12-vat-2', workspaceId: ws, code: 'UXX', kind: tc.kind, rateBp: 0, formLine: tc.esa_form_line, label: 'Normal' }, agent).body,
   );
   assert.equal(decided.error, 'vorschlag_stale', JSON.stringify(decided).slice(0, 300));
   assert.equal(fx.deps.store.db.prepare('SELECT status FROM document WHERE id = ?').get(input.invoiceId).status, 'draft');
@@ -1192,7 +1373,9 @@ test('ITEM COST (N-d): a stock move that omits its cost goes stale when the item
 
 test('ITEM COST (N-d): a move that states its own cost is not pinned to the item', () => {
   const fx = fixture();
-  const withCost = { ...SCENARIO.stock_move(fx), workspaceId: fx.workspaceId };
+  // The scenario takes goods for a project, which pins that project (US-J02.9); this one names none.
+  const { projectId: _p, phaseId: _ph, projectReason: _r, ...plain } = SCENARIO.stock_move(fx);
+  const withCost = { ...plain, workspaceId: fx.workspaceId, reason: 'receipt', unitCostMinor: 500 };
   const drafted = enqueueDraftedAction(agentCtx(fx), { actionTool: 'stock_move', payload: withCost });
   assert.equal(rowOf(fx, drafted.actionId).pin_digest, null);
   fx.deps.store.close();
@@ -1351,6 +1534,51 @@ test('D163 TERMS: the agent proposes issue_invoice, changes the customer\'s own 
   );
   assert.equal(decided.error, 'vorschlag_stale', JSON.stringify(decided).slice(0, 300));
   assert.equal(issuedDoc(fx, input.invoiceId).status, 'draft');
+  fx.deps.store.close();
+});
+
+for (const [what, change] of /** @type {const} */ ([
+  ['the rule of the company', (/** @type {Fx} */ fx, /** @type {string} */ _contactId) => ['update_company_profile', { workspaceId: fx.workspaceId, defaultPaymentTermsRule: 'month_end_days' }]],
+  ['the rule of the customer', (/** @type {Fx} */ fx, /** @type {string} */ contactId) => ['update_contact', { workspaceId: fx.workspaceId, contactId, patch: { paymentTermsDays: 30, paymentTermsRule: 'days_month_end' } }]],
+])) {
+  test(`A00 §12 TERMS: the agent proposes issue_invoice, changes ${what}, and the approval issues NOTHING`, () => {
+    const fx = fixture();
+    const input = SCENARIO.issue_invoice(fx);
+    const contactId = fx.deps.store.db.prepare('SELECT contact_id FROM document WHERE id = ?').get(input.invoiceId).contact_id;
+    // The customer's days stand before the proposal, so the rule is the only thing that moves.
+    if (what === 'the rule of the customer') fx.deps.store.db.prepare('UPDATE contact SET payment_terms_days = 30 WHERE id = ?').run(contactId);
+    const [verb, body] = /** @type {[string, Record<string, unknown>]} */ (change(fx, contactId));
+    const { decided } = proposeChangeApprove(fx, 'issue_invoice', input, (agent) => handleRest(verb, body, agent).body);
+    assert.equal(decided.error, 'vorschlag_stale', JSON.stringify(decided).slice(0, 300));
+    assert.equal(issuedDoc(fx, input.invoiceId).status, 'draft');
+    fx.deps.store.close();
+  });
+}
+
+test('A00 §12 INTENT: a due date counted from the month end does not move the pin of the invoice that got it', () => {
+  const fx = fixture();
+  fx.deps.store.db.prepare("UPDATE workspace SET default_payment_terms_rule = 'month_end_days' WHERE id = ?").run(fx.workspaceId);
+  const input = SCENARIO.issue_invoice(fx);
+  const payload = { ...input, workspaceId: fx.workspaceId };
+  const before = pinFor(agentCtx(fx), 'issue_invoice', payload)?.digest;
+  assert.equal(getAction('issue_invoice').run(fx.deps, payload).ok, true);
+  assert.match(String(issuedDoc(fx, input.invoiceId).due_date), /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(pinFor(agentCtx(fx), 'issue_invoice', payload)?.digest, before);
+  fx.deps.store.close();
+});
+
+test('A00 §12 INTENT: terms the invoice froze from its order count as its own, so the issue does not move its pin either', () => {
+  const fx = fixture();
+  const input = SCENARIO.issue_invoice(fx);
+  fx.deps.store.db.prepare("UPDATE document SET payment_terms_days = 5, payment_terms_rule = 'month_end_days' WHERE id = ?").run(input.invoiceId);
+  const payload = { ...input, workspaceId: fx.workspaceId };
+  const digest = () => pinFor(agentCtx(fx), 'issue_invoice', payload)?.digest;
+  const before = digest();
+  assert.equal(getAction('issue_invoice').run(fx.deps, payload).ok, true);
+  assert.match(String(issuedDoc(fx, input.invoiceId).due_date), /-05$/);
+  assert.equal(digest(), before);
+  fx.deps.store.db.prepare('UPDATE document SET payment_terms_days = 6 WHERE id = ?').run(input.invoiceId);
+  assert.notEqual(digest(), before, 'other terms are another document');
   fx.deps.store.close();
 });
 
@@ -1574,6 +1802,10 @@ const CRASH_CASES = [
   },
 ];
 
+/** D309 (R1-1): approved in one transaction, a death before its COMMIT undoes the whole act; the others commit in steps. */
+const WHOLE_CASES = CRASH_CASES.filter((c) => ONE_TRANSACTION_APPROVALS.has(c.verb));
+const STEPPED_CASES = CRASH_CASES.filter((c) => !ONE_TRANSACTION_APPROVALS.has(c.verb));
+
 /** Propose a case as the agent seat over the REST seam (so the drafting call exists for the backlink). */
 function proposeCase(/** @type {(typeof CRASH_CASES)[number]} */ c) {
   const fx = fixture();
@@ -1585,7 +1817,7 @@ function proposeCase(/** @type {(typeof CRASH_CASES)[number]} */ c) {
 
 /** The send verbs whose death after the dispatching intent stays pending with send_outcome_unknown (A10 M18, D235 m1). */
 // D236 slice D: po_mail answers a death between its intent and the transport as sales_order_send does (pending, never twice).
-const PENDING_UNKNOWN_VERBS = new Set(['send_invoice', 'sales_order_send', 'delivery_note_notify', 'po_mail']);
+const PENDING_UNKNOWN_VERBS = new Set(['send_invoice', 'sales_order_send', 'delivery_note_notify', 'po_mail', 'pos_receipt_email']);
 
 /**
  * One census run: propose, die at `moment`, then (per `after`) leave everything as it is, change a
@@ -1604,11 +1836,11 @@ function crashRun(/** @type {(typeof CRASH_CASES)[number]} */ c, /** @type {'fli
     const afterCrash = businessDigest(fx.deps.store.db);
     // An act the death cut short leaves other row counts than a clean approve does.
     const incomplete = clean !== undefined && JSON.stringify(businessCounts(fx.deps.store.db)) !== JSON.stringify(clean);
-    const crashRow = /** @type {any} */ (fx.deps.store.db.prepare('SELECT status, committed_at FROM agent_action WHERE id = ?').get(actionId));
+    const crashRow = /** @type {any} */ (fx.deps.store.db.prepare('SELECT status, committed_at, pin_digest FROM agent_action WHERE id = ?').get(actionId));
     let changed;
     if (after === 'changed') {
       changed = mutatePrimary(fx, verb, input);
-      if (changed === undefined) return { name, verb, outcome: 'unchangeable' };
+      if (changed === undefined) return { name, verb, outcome: 'unchangeable', pinned: crashRow.pin_digest !== null };
     }
     if (after === 'unmarked') fx.deps.store.db.prepare('UPDATE agent_action SET committed_at = NULL, committed_pin = NULL WHERE id = ?').run(actionId);
     const beforeReapprove = businessDigest(fx.deps.store.db);
@@ -1635,6 +1867,7 @@ function crashRun(/** @type {(typeof CRASH_CASES)[number]} */ c, /** @type {'fli
       storedResult: row.result_json,
       call,
       changed,
+      pinned: crashRow.pin_digest !== null,
     };
   } finally {
     fx.deps.store.close();
@@ -1681,7 +1914,7 @@ function settledProblems(/** @type {any} */ r) {
 }
 
 test('D165 CRASH CENSUS: a death after the act settles `executed` with result and backlink; nothing is written twice', () => {
-  const rows = CRASH_CASES.map((c) => crashRun(c, 'flip', 'none'));
+  const rows = STEPPED_CASES.map((c) => crashRun(c, 'flip', 'none'));
   const crashed = rows.filter((r) => r.outcome === 'settled' || r.outcome === 'stale' || r.outcome === 'other');
   const notSettled = crashed.filter((r) => r.outcome !== 'settled').map((r) => `${r.name}: ${r.detail}`);
   console.log(`CRASH CENSUS (flip): ${rows.length} cases over ${new Set(rows.map((r) => r.verb)).size} pinned verbs, ${crashed.length} died after their act, ${crashed.length - notSettled.length} settled`);
@@ -1704,8 +1937,39 @@ test('D165 CRASH CENSUS: a death after the act settles `executed` with result an
   assert.deepEqual([...notSettled, ...problems], []);
 });
 
+test('D309 CRASH CENSUS (one transaction, R1-1): a death before the COMMIT leaves nothing, the next approval books what a clean one does, and a change in between voids it', () => {
+  const problems = [];
+  const reached = new Set();
+  const voided = new Set();
+  for (const c of WHOLE_CASES) {
+    const clean = cleanRun(c);
+    if (clean === undefined) continue;
+    const died = crashRun(c, 'flip', 'none');
+    if (died.outcome === 'not_drafted' || died.outcome === 'act_refused') continue;
+    reached.add(c.verb);
+    if (died.actCommitted || !died.pendingAndMarkedAfterCrash) problems.push(`${c.name}: the death left rows or a decided card`);
+    if (died.outcome !== 'settled') problems.push(`${c.name}: ${died.detail}`);
+    else {
+      problems.push(...settledProblems(died));
+      if (JSON.stringify(died.counts) !== JSON.stringify(clean.counts)) problems.push(`${c.name}: rows ${JSON.stringify(died.counts)} differ from a clean approve's ${JSON.stringify(clean.counts)}`);
+    }
+    // A scenario that names none of the verb's pinned records (a cash entry without VAT) has nothing to void it.
+    const changed = crashRun(c, 'flip', 'changed');
+    if (changed.outcome !== 'unchangeable' && changed.pinned && (changed.outcome !== 'stale' || !changed.reapproveWroteNothing)) problems.push(`${c.name}: ran after ${changed.changed} changed (${changed.detail})`);
+    if (changed.outcome === 'stale') voided.add(c.verb);
+    // A death right after the COMMIT: the card is decided already, and a second approval writes nothing.
+    // (An act that found nothing to change commits no row of its own, so it has no such moment.)
+    if (clean.marks === 0) continue;
+    const after = crashRun(c, 'mid', 'none');
+    if (after.outcome !== 'settled' || !after.reapproveWroteNothing) problems.push(`${c.name}: after the COMMIT ${after.outcome} ${after.detail}`);
+  }
+  assert.deepEqual([...ONE_TRANSACTION_APPROVALS].filter((v) => !reached.has(v)), [], 'every verb approved in one transaction reaches the window');
+  assert.ok(voided.size >= 12, `voided by a change: ${[...voided].join(', ')}`);
+  assert.deepEqual(problems, []);
+});
+
 test('D165 CRASH CENSUS (mid-act, critic finding 1): a death after the FIRST committed step settles to exactly what a clean approve leaves', () => {
-  const rows = CRASH_CASES.map((c) => {
+  const rows = STEPPED_CASES.map((c) => {
     const clean = cleanCounts(c);
     return { ...crashRun(c, 'mid', 'none', clean), clean };
   });
@@ -1737,7 +2001,7 @@ test('D165 CRASH CENSUS (changed, critic finding 1): after a death at either mom
   const problems = [];
   let reached = 0;
   for (const moment of /** @type {const} */ (['flip', 'mid'])) {
-    for (const c of CRASH_CASES) {
+    for (const c of STEPPED_CASES) {
       const r = crashRun(c, moment, 'changed', moment === 'mid' ? cleanCounts(c) : undefined);
       if (r.outcome !== 'settled' && r.outcome !== 'stale' && r.outcome !== 'other') continue;
       reached += 1;
@@ -1767,13 +2031,15 @@ test('D165 CRASH SWEEP (r2 finding 2): a death after EVERY marked transaction of
   const problems = [];
   const split = [];
   let reached = 0;
-  for (const c of CRASH_CASES) {
+  for (const c of STEPPED_CASES) {
     const clean = cleanRun(c);
     if (clean === undefined || clean.marks < 2) continue;
     split.push(`${c.name} (${clean.marks})`);
     for (let k = 1; k <= clean.marks; k += 1) {
       for (const after of /** @type {const} */ (['none', 'changed'])) {
         const r = crashRun(c, k, after, clean.counts);
+        // A shape that names no record (a role defined from nothing) pins nothing, so nothing can change under it.
+        if (r.outcome === 'unchangeable' && r.pinned === false) continue;
         if (r.outcome !== 'settled' && r.outcome !== 'stale' && r.outcome !== 'other') {
           problems.push(`${c.name} death ${k}/${clean.marks} ${after}: never reached the window (${r.outcome} ${r.detail ?? ''})`);
           continue;
@@ -1808,7 +2074,7 @@ test('D165 CRASH SWEEP (r2 finding 2): a death after EVERY marked transaction of
 });
 
 test('D165 CRASH CENSUS (unmarked, critic finding 3): a row that crashed under a pre-D165 build settles at least as often as on develop, through the verb\'s own completed memo', () => {
-  const rows = CRASH_CASES.map((c) => crashRun(c, 'flip', 'unmarked'));
+  const rows = STEPPED_CASES.map((c) => crashRun(c, 'flip', 'unmarked'));
   const crashed = rows.filter((r) => r.outcome === 'settled' || r.outcome === 'stale' || r.outcome === 'other');
   const settled = crashed.filter((r) => r.outcome === 'settled');
   console.log(`CRASH CENSUS (unmarked): ${crashed.length} died after their act, ${settled.length} settled without a mark; not settled: ${crashed.filter((r) => r.outcome !== 'settled').map((r) => r.name).join(', ')}`);
@@ -2765,7 +3031,8 @@ test('D165 PROBE STK-MIG (critic r2 R2-1): a refusal the act memoises is not the
   const staged = mustOk(fx.call('migration_commit_step', { planId, stepId, idempotencyKey: 'stk-stage' }), 'stage');
   assert.equal(staged.staged, true);
   grantRealBackup(fx.deps, planId);
-  mustOk(fx.call('migration_record_approval', { planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'stk-appr' }), 'approval');
+  // D284: a person approves the migration step; the agent only drafts the commit below.
+  mustOk(/** @type {Body} */ (handleRest('migration_record_approval', { workspaceId: fx.workspaceId, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'stk-appr' }, { ...fx.deps, actor: 'studio' }).body), 'approval');
   const drafted = /** @type {Body} */ (handleRest('migration_commit_step', { workspaceId: fx.workspaceId, planId, stepId, idempotencyKey: 'stk-agent' }, { ...fx.deps, actor: 'agent' }).body);
   assert.equal(drafted.drafted, true, JSON.stringify(drafted).slice(0, 300));
   const actionId = /** @type {string} */ (drafted.actionId);
@@ -2850,4 +3117,38 @@ test('D165 (critic r2 R2-1 sweep): a portal quote accept denied at its grant fen
   assert.equal(markOf(fx, actionId).committed_at, null, 'a denial is not the act');
   assert.equal(mustOk(reject(fx, actionId), 'reject').status, 'rejected');
   fx.deps.store.close();
+});
+
+test('US-E02.14: the card of a debt names the amount of the call, waiting and approved, and goes stale when what is open moves', () => {
+  /** @param {Fx} fx @param {string} actionId */
+  const face = (fx, actionId) => JSON.parse(/** @type {string} */ (rowOf(fx, actionId).pin_json))?.amountMinor ?? null;
+  /** @param {Fx} fx @param {string} actionId @param {string} status */
+  const listed = (fx, actionId, status) => /** @type {any[]} */ (/** @type {Body} */ (fx.call('list_drafted_actions', { status })).actions).find((a) => a.actionId === actionId)?.figures?.amountMinor;
+  const start = (/** @type {Record<string, unknown>} */ over) => {
+    const fx = fixture();
+    const input = { ...SCENARIO.expense_debt_settle(fx), workspaceId: fx.workspaceId, ...over };
+    return { fx, input, drafted: /** @type {Body} */ (enqueueDraftedAction(agentCtx(fx), { actionTool: 'expense_debt_settle', payload: input })) };
+  };
+  for (const amountMinor of [400, 1500]) {
+    const { fx, input, drafted } = start({ amountMinor });
+    const actionId = /** @type {string} */ (drafted.actionId);
+    assert.deepEqual([face(fx, actionId), listed(fx, actionId, 'pending')], [amountMinor, amountMinor]);
+    mustOk(approve(fx, actionId), 'approve');
+    assert.equal(listed(fx, actionId, 'executed'), amountMinor, 'the approved card still names what it booked');
+    // The agent that lost the answer asks again: it gets the first answer, not a refusal, and nothing books twice.
+    const entries = () => /** @type {any} */ (fx.deps.store.db.prepare('SELECT COUNT(*) AS n FROM journal_entry WHERE workspace_id = ?').get(fx.workspaceId)).n;
+    const before = entries();
+    const again = /** @type {Body} */ (enqueueDraftedAction(agentCtx(fx), { actionTool: 'expense_debt_settle', payload: input }));
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal(entries(), before);
+    fx.deps.store.close();
+  }
+  const moved = start({ amountMinor: 400 });
+  moved.fx.deps.actor = 'studio';
+  mustOk(moved.fx.call('expense_debt_settle', { ...moved.input, amountMinor: 1000, idempotencyKey: 'eds-part' }), 'part');
+  assert.equal(approve(moved.fx, /** @type {string} */ (moved.drafted.actionId)).error, 'vorschlag_stale');
+  moved.fx.deps.store.close();
+  const chosen = start({ way: 'next_claim', bankAccountId: undefined, amountMinor: undefined });
+  assert.equal(face(chosen.fx, /** @type {string} */ (chosen.drafted.actionId)), null, 'choosing the way books nothing');
+  chosen.fx.deps.store.close();
 });

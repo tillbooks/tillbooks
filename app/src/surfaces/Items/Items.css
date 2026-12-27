@@ -1,9 +1,9 @@
 /* Items surface styles (A09, D00). Tokens only, no hex, no new colours. 8-pt grid throughout.
    Depth is a background step, never a border around a card, matching the shell (global.css).
 
-   D118 B2 (2026-08-23): the list table, the create/edit drawer, the page header, the search/controls
-   row and the Katalog/Preislisten tab strip are all shared primitives now (DataTable, DetailDrawer,
-   SurfaceHeader, FilterBar, Tabs). Round 2 (D137): the row opener, its overflow and the archived
+   D118 B2 (2026-08-23): the list table, the create/edit drawer, the page header, the search
+   and the names of the views are all shared primitives now (DataTable, DetailDrawer, SurfaceHeader,
+   HeadSearch, useViewNames). Round 2 (D137): the row opener, its overflow and the archived
    Status word are DataTable's and Status's, the fields are the shared `.field`, and every size is a
    step on the type scale. What remains is only what is genuinely Items-specific: the catalog cells,
    the category list, the price-list rows and the editor form rhythm. */
@@ -12,7 +12,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
-  max-width: 960px;
 }
 
 /* Catalog cells. The list itself is the shared DataTable; these style the content inside its cells. */
@@ -23,11 +22,9 @@
   min-width: 0;
 }
 
+/* How many lines a name takes is the shared table's rule (`tables.name_lines`); this is only the flex child giving way. */
 .item-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* A variant is indented under its parent (the hierarchy DataTable renders as a flat, ordered list). */
@@ -43,6 +40,11 @@
 
 /* Tabular figures so prices align on the decimal down the column: kept for the editor's money inputs.
    The list price cell gets its tabular figures from the shared DataTable numeric column (`.t-num`). */
+/* The number the item gets when the field stays empty: said, not an example, so darker than one. */
+input.field.item-coming::placeholder {
+  color: var(--t-text-dim);
+}
+
 .item-num {
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1;
@@ -129,6 +131,24 @@
   accent-color: var(--t-accent);
 }
 
+/* The groups in the gear: two columns under the choices, the panel no wider than those. */
+.page-view__foot:has(> .item-form-hide) {
+  flex-wrap: wrap;
+  width: 0;
+  min-width: 100%;
+}
+
+.item-form-hide {
+  display: grid;
+  flex: 0 0 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--t-space-2);
+}
+
+.item-form-hide .item-checkbox {
+  min-height: 32px;
+}
+
 /* D00: the category list beside the catalog. Tokens only, no hex. */
 .items-layout {
   display: flex;
@@ -136,12 +156,26 @@
   align-items: flex-start;
 }
 
+/* What stands beside the list: the names of its views, the categories. */
+.items-side {
+  display: flex;
+  flex: 0 0 196px;
+  flex-direction: column;
+  gap: var(--t-space-3);
+  min-width: 0;
+}
+
 .items-sidebar {
-  flex: 0 0 200px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: var(--t-space-1);
+}
+
+/* The same list, docked at the right from the three dots; a sheet on the phone. */
+.items-cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .items-main {
@@ -152,6 +186,29 @@
   min-width: 0;
 }
 
+/* The filters no head carries, while one is on. */
+.items-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+}
+
+/* Nothing passes: said under the heads, with the ways back. */
+.items-none {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--t-space-1);
+  padding: var(--t-space-3) var(--t-space-2);
+  color: var(--t-text-dim);
+}
+
+.items-none > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* A category is a list row (K-11): a 32px quiet button, the hover a neutral step, and the current one
    the tinted pill with `aria-current` (K-22), the same pill as the rail. The transparent 1px border is
    where the focus cue lands (K-10). */
@@ -160,7 +217,7 @@
   display: flex;
   align-items: center;
   min-height: 32px;
-  padding: 0 var(--t-space-1);
+  padding: 0 10px;
   background: none;
   border: 1px solid transparent;
   border-radius: var(--t-radius-sm);
@@ -178,6 +235,22 @@
   color: var(--t-text);
 }
 
+/* One line each; a longer name is cut and says itself in full on hover. */
+.items-cat__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* As the groups of the views above it are headed. */
+.items-cat-head {
+  padding: 0 10px 2px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+}
+
 .items-cat--child {
   padding-left: var(--t-space-3);
 }
@@ -193,20 +266,46 @@
   gap: var(--t-space-0-5);
 }
 
-.items-cat-entry .items-cat {
+.items-cat-entry > :is(.items-cat, .tooltip-wrap) {
   flex: 1 1 auto;
   min-width: 0;
 }
 
+.items-cat-entry .tooltip-wrap > .items-cat {
+  width: 100%;
+}
+
 .items-cat--active,
 .items-cat--active:hover {
-  color: var(--t-accent);
+  color: var(--t-text);
   background: var(--t-accent-soft);
 }
 
+/* Its plus stands where the names begin, as «Neue Ansicht» does. */
 .items-cat-add {
   align-self: flex-start;
+  gap: var(--t-space-0-5);
   margin-top: var(--t-space-1);
+  padding-inline: 10px;
+  white-space: nowrap;
+}
+
+/* The categories as one line, on a narrow page only. */
+.items-cat-fold {
+  appearance: none;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-1);
+  min-height: var(--t-control-h);
+  padding: 0 var(--t-space-1);
+  background: none;
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 /* Preislisten tab (PriceLists.tsx). Tokens only, no hex. */
@@ -218,62 +317,9 @@
 
 /* D187: the three price-list blocks are form stacks on the shared rhythm, grouped by whitespace. */
 .pricelists-create,
-.pricelists-prices,
+.pricelists-prices > :not(.data-table-wrap, .data-table-scroll),
 .pricelists-resolve {
   max-width: 40rem;
-}
-
-/* The price lists and a list's prices: rows on the table rhythm, no bullets. */
-.item-list {
-  list-style: none;
-  margin: 0;
-  padding: var(--t-space-0-5);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.item-row {
-  display: flex;
-  align-items: center;
-  gap: var(--t-space-2);
-  min-height: var(--t-row-h);
-  padding: 0 var(--t-space-1);
-}
-
-/* A price list's name opens its prices: the row's opener in the text ink at 500, the current list the
-   tinted pill with `aria-current` (K-12, K-22). */
-.item-row-open {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  padding: 0 var(--t-space-1);
-  background: none;
-  border: 1px solid transparent;
-  border-radius: var(--t-radius-sm);
-  color: var(--t-text);
-  font: inherit;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color var(--t-motion-hover) var(--t-ease-out),
-    color var(--t-motion-hover) var(--t-ease-out);
-}
-
-.item-row-open:hover {
-  background: var(--t-bg-soft);
-}
-
-.item-row-open[aria-current='true'] {
-  background: var(--t-accent-soft);
-  color: var(--t-accent);
-}
-
-.item-row > .item-unit {
-  flex: 1 1 auto;
-  min-width: 0;
 }
 
 .pricelists-result {
@@ -362,7 +408,39 @@
   display: inline-flex;
 }
 
-/* The selection bar: the count, then the acts as icons with their words on hover. */
+/* Ticked rows: their acts in the place of the head. */
+.item-pick {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+}
+
+.item-pick__count {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--t-font-lg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* One row there too: the icons as close as in the page's head, the words a step smaller. */
+@media (max-width: 767px) {
+  .item-pick {
+    gap: 0;
+    margin-inline-end: calc(-1 * var(--t-space-1));
+  }
+
+  .item-pick__count {
+    overflow: hidden;
+    font-size: var(--t-font-body);
+    text-overflow: ellipsis;
+  }
+}
+
+/* What a bulk act did, with its way back. */
 .item-bulk {
   display: flex;
   align-items: center;
@@ -370,16 +448,6 @@
   padding: var(--t-space-1) var(--t-space-2);
   border-radius: var(--t-radius-md);
   background: var(--t-bg-soft);
-}
-
-.item-colchips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--t-space-0-5);
-}
-
-.item-colchip[aria-pressed='true'] {
-  background: var(--t-accent-soft);
 }
 
 /* The item page: the save bar, the crumb, the head, two columns that become one on a phone. */
@@ -552,9 +620,55 @@
   min-width: 0;
 }
 
-.item-timeline__day {
+.item-timeline__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-1);
+}
+
+.item-timeline__row > span:first-child {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.item-timeline__when {
+  display: block;
   color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
   font-variant-numeric: tabular-nums;
+}
+
+/* A long text is the button that opens it. */
+.item-timeline__long {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.item-timeline__more {
+  /* Its words stand under the lines above. */
+  margin-block-start: var(--t-space-1);
+  margin-inline-start: -10px;
+}
+
+.item-timeline__reason {
+  display: flex;
+  flex: 1 1 100%;
+  min-width: 0;
+  gap: var(--t-space-1);
+}
+
+.item-timeline__reason .field {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .item-custom,
@@ -577,10 +691,69 @@
   margin: 0;
 }
 
-/* Phone (390): one column, the side cards after the form. */
+/* Where the page is narrow (a phone, a window beside a chat) the list comes first: the categories are one line, the chosen
+   one, that opens. With the rail beside it the table had 440px at 1000 and the price scrolled out of it. */
+@media (max-width: 1099px) {
+  .items-layout {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .items-side {
+    flex: 0 0 auto;
+  }
+
+  .items-cat-fold,
+  .items-sidebar {
+    max-width: 360px;
+  }
+
+  .items-cat-fold {
+    display: flex;
+  }
+
+  .items-cat-fold__name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .items-cat-fold[aria-expanded='true'] > svg {
+    transform: rotate(180deg);
+  }
+
+  .items-sidebar {
+    display: none;
+  }
+
+  /* The line that folds them open says it. */
+  .items-cat-head {
+    display: none;
+  }
+
+  .items-sidebar--open {
+    display: flex;
+  }
+}
+
+/* Phone (390): one column, the side cards after the form. The catalog's category list stacks above the
+   list too: beside it, the 200px column left the empty state 142px, and its button pushed <main> 8px
+   sideways (owner-eye scroll probe, 20.12.2026). */
 @media (max-width: 48rem) {
   .item-columns {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .items-cat-fold {
+    min-height: 44px;
+  }
+
+  .items-cat-fold,
+  .items-sidebar {
+    max-width: none;
+  }
+
+  .items-sidebar .items-cat {
+    min-height: 44px;
   }
 
   .item-savebar {

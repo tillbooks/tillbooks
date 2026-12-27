@@ -18,7 +18,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { getFileContent } from '../files/index.js';
-import { upsertEmployee } from '../hr/index.js';
+import { upsertEmployee, validPct } from '../hr/index.js';
 import { getSetting } from '../settings/settings.js';
 
 /** The fields the import reads, keyed by their canonical (bexio API) name. */
@@ -115,8 +115,8 @@ export function validateBexioImport(input: { fileRef?: unknown; startsOn?: unkno
   if (input.startsOn !== undefined && (typeof input.startsOn !== 'string' || isoDate(input.startsOn) === null)) {
     return err('invalid_input', { field: 'startsOn', reason: 'YYYY-MM-DD or DD.MM.YYYY' });
   }
-  if (input.employmentPct !== undefined && (!Number.isSafeInteger(input.employmentPct) || (input.employmentPct as number) < 1 || (input.employmentPct as number) > 100)) {
-    return err('invalid_input', { field: 'employmentPct', reason: 'an integer from 1 to 100' });
+  if (input.employmentPct !== undefined && !validPct(input.employmentPct)) {
+    return err('invalid_input', { field: 'employmentPct', reason: '1 to 100, at most two decimals' });
   }
   if (input.confirm !== undefined && typeof input.confirm !== 'boolean') return err('invalid_input', { field: 'confirm' });
   if (input.columnMap !== undefined) {
@@ -168,9 +168,9 @@ function parseFile(
     const endsOn = endsCell === '' ? null : isoDate(endsCell);
     if (endsCell !== '' && endsOn === null) return { ok: false, error: err('invalid_input', { row: r, field: 'ends_on', value: endsCell }) };
     if (endsOn !== null && endsOn < startsOn) return { ok: false, error: err('invalid_input', { row: r, field: 'ends_on', reason: 'before starts_on' }) };
-    const pctCell = at('employment_pct').replace(/%$/, '').trim();
+    const pctCell = at('employment_pct').replace(/%$/, '').replace(',', '.').trim();
     const pct = pctCell === '' ? defaults.employmentPct : Number(pctCell);
-    if (!Number.isSafeInteger(pct) || pct < 1 || pct > 100) return { ok: false, error: err('invalid_input', { row: r, field: 'employment_pct', value: pctCell }) };
+    if (!validPct(pct)) return { ok: false, error: err('invalid_input', { row: r, field: 'employment_pct', value: pctCell }) };
     const ahv = at('ahv_number');
     const personal = at('personal_number');
     rows.push({

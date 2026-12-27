@@ -84,7 +84,7 @@ function commitGated(deps, wid, s, key) {
   const first = call(deps, 'migration_commit_step', { workspaceId: wid, planId: s.planId, stepId: s.stepId, idempotencyKey: key });
   if (first.ok !== true || first.staged !== true) return first;
   grantRealBackup(deps, s.planId);
-  must(call(deps, 'migration_record_approval', { workspaceId: wid, planId: s.planId, stepId: s.stepId, checkHash: first.checkHash, idempotencyKey: `${key}-appr` }), 'approval');
+  must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId: wid, planId: s.planId, stepId: s.stepId, checkHash: first.checkHash, idempotencyKey: `${key}-appr` }), 'approval');
   return call(deps, 'migration_commit_step', { workspaceId: wid, planId: s.planId, stepId: s.stepId, idempotencyKey: key });
 }
 
@@ -310,7 +310,11 @@ test('serials: one Rappen off leaves no serial behind (T2); a second plan skips 
   const p2 = preview(good.deps, good.wid, s2);
   assert.deepEqual([p2.willCreate, p2.willSkip, p2.errors], [0, 3, []], JSON.stringify(p2));
 
+  // D01 §12: undoing a takeover empties the shelf, and that is no reason to reorder.
+  good.deps.store.db.prepare('UPDATE item SET reorder_point_qty = 1 WHERE workspace_id = ?').run(good.wid);
+  must(call({ ...good.deps, actor: 'studio' }, 'create_automation_rule', { workspaceId: good.wid, name: 'Nachbestellen', trigger: { event: 'stock.low_stock_reached' }, action: { tool: 'tasks_create', inputTemplate: { title: 'nachbestellen', assigneeUserId: 'studio' } }, idempotencyKey: 'sn3-rule' }), 'rule');
   must(call(good.deps, 'migration_rollback_step', { workspaceId: good.wid, planId: s.planId, stepId: s.stepId, confirmed: true, idempotencyKey: 'sn3-rb' }), 'rollback');
+  assert.equal(count(good.deps, good.wid, 'automation_run'), 0, 'the low-stock rule does not run');
   assert.deepEqual(bySerial(good.deps, good.wid, 'LAP-1'), { 'SN-A001': 0, 'SN-A002': 0, 'SN-A003': 0 }, 'T7: every unit is out again');
   assert.equal(count(good.deps, good.wid, 'journal_entry'), once.journal, 'T7: a rollback posts nothing');
   trial(good.deps, good.wid, s, 'sn3-trial2');
@@ -592,4 +596,19 @@ test('§H-TENANT (T6): the same SKU, lot and serial numbers in another workspace
     .prepare('SELECT COUNT(*) AS n FROM stock_movement m WHERE m.workspace_id = ? AND (m.lot_id = ? OR m.serial_id = ?)')
     .get(here.wid, otherLot.lot.id, otherSn.serial.id).n;
   assert.equal(foreign, 0, 'T6: a movement here names a master of the other workspace');
+});
+
+test('an opening an older book holds on a day that does not exist is taken back on that day, per lot', () => {
+  const { deps, wid } = lotWorld('od');
+  opening(deps, wid, LOT_TOTAL);
+  const s = seedStep(deps, wid, 'od', LOT_CSV);
+  trial(deps, wid, s, 'od-trial');
+  must(commitGated(deps, wid, s, 'od-commit'), 'commit');
+  const db = deps.store.db;
+  for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'stock_movement'").all()) db.exec(`DROP TRIGGER ${name}`);
+  db.prepare("UPDATE stock_movement SET moved_at = '2026-02-30'").run();
+  must(call(deps, 'migration_rollback_step', { workspaceId: wid, planId: s.planId, stepId: s.stepId, confirmed: true, idempotencyKey: 'od-rb' }), 'rollback');
+  assert.deepEqual(db.prepare('SELECT DISTINCT moved_at AS day FROM stock_movement').all().map((r) => r.day), ['2026-02-30']);
+  const left = db.prepare('SELECT COUNT(*) AS n, SUM(qty) AS q FROM stock_movement GROUP BY lot_id').all();
+  assert.equal(left.length > 1 && left.every((r) => r.n % 2 === 0 && r.q === 0), true, JSON.stringify(left));
 });

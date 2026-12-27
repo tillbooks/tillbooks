@@ -15,25 +15,25 @@
  * the last settlement's net; `vat_declared_equals_books` and `umsatzabstimmung` read A38's
  * `vat_annual_reconciliation` of the calendar year; `tax_provision_plausible` compares the posted
  * `steuern` provision with the helper's gross figure net of the OTHER instalments (the preview's own
- * instalment figure includes the posted provision's 8900 line). `bank_balance_matches` (Q7) reads the
- * A20 statement covering the period end for every base-currency bank account and, with none on file,
- * the figure a human typed on the sibling `bank_balance_typed` sign-off row of the same run.
+ * instalment figure includes the posted provision's 8900 line). `bank_balance_matches` compares every bank
+ * account, line by line (§12, `./bankCheck.ts`).
  */
 
 import type { WorkspaceContext } from '../context.js';
 import { computeBalanceSheet, computeTrialBalance } from '../reports/index.js';
 import { listOpenItems } from '../debtors/index.js';
-import { payablesBalanceAsOf, supplierOnAccountMinor, workspaceBaseOpenMinor } from '../purchase/index.js';
+import { payableTieAsOf } from '../purchase/index.js';
 import { fiscalYearOf } from '../ledger/index.js';
 import { canonicalHashOf } from './hash.js';
 import { periodLockOf } from './checks.js';
 import { taxProvisionPreview, vatAnnualReconciliation } from '../accruals/index.js';
-import { baseCurrencyOf } from '../fx/index.js';
 import { addDays, addMonths } from './deadlines.js';
-import { fiscalYearBounds, fiscalYearStartOf, monthsBetween, type ChecklistPeriod } from './periods.js';
+import { fiscalYearBounds, fiscalYearStartOf, bookMonthsBetween, monthsBetween, type ChecklistPeriod } from './periods.js';
+import { accountNetAsOf } from './balances.js';
+import { bankPoint, bankPointByOldRule } from './bankCheck.js';
 import type { ChecklistValidationKey } from './types.js';
-import { getSetting } from '../settings/settings.js';
 import { lineMonthAmounts, type LineMonthsRow } from '../assets/depreciationSpan.js';
+import { chargeTermsOf, type ChargeTerms } from '../assets/chargeTerms.js';
 
 export type ValidationOutcome = 'pass' | 'fail' | 'unavailable';
 
@@ -75,11 +75,24 @@ function unavailable(key: ChecklistValidationKey, reason: string, figures: Recor
 
 function locksOnAllMonths(ctx: WorkspaceContext, period: ChecklistPeriod): ValidationResult {
   const key = 'locks_on_all_months';
-  const months = monthsBetween(period.periodStart, period.periodEnd).slice(0, -1);
+  const months = bookMonthsBetween(ctx, period).slice(0, -1);
   const locked = months.filter((m) => periodLockOf(ctx, m) !== undefined);
   const missing = months.filter((m) => !locked.includes(m));
   const figures = { months, locked, missing };
   return finish(key, missing.length === 0 ? 'pass' : 'fail', figures, `${locked.length} of ${months.length} months locked; missing: ${missing.join(', ') || 'none'}`);
+}
+
+/**
+ * The two terms only a book with foreign currency has (A22 §4a.5): the unrealised revaluation standing on the account and
+ * the francs a credit applied at another rate left there. Named when not zero, and left out otherwise: the figures are
+ * hashed, and an acknowledgement given before must keep its hash in a book that has neither.
+ */
+function foreignTerms(from: object): Record<string, number> {
+  const { revaluationMinor, settlementDifferenceMinor } = from as { revaluationMinor?: number; settlementDifferenceMinor?: number };
+  return {
+    ...(revaluationMinor ? { revaluationMinor } : {}),
+    ...(settlementDifferenceMinor ? { settlementDifferenceMinor } : {}),
+  };
 }
 
 function openItemsDebtors(ctx: WorkspaceContext, period: ChecklistPeriod): ValidationResult {
@@ -88,19 +101,17 @@ function openItemsDebtors(ctx: WorkspaceContext, period: ChecklistPeriod): Valid
   if (!res.ok) return unavailable(key, res.error ?? 'list_open_items refused');
   const openMinor = Number(res.workspaceBaseTotalOpenMinor ?? 0);
   const ledgerMinor = Number(res.receivablesBalanceMinor ?? 0);
-  const differenceMinor = openMinor - ledgerMinor;
-  const figures = { asOf: period.periodEnd, openItemsMinor: openMinor, ledger1100Minor: ledgerMinor, differenceMinor };
+  const differenceMinor = Number(res.reconciliationDifferenceMinor ?? 0);
+  const figures = { asOf: period.periodEnd, openItemsMinor: openMinor, ledger1100Minor: ledgerMinor, differenceMinor, ...foreignTerms(res) };
   return finish(key, differenceMinor === 0 ? 'pass' : 'fail', figures, `open items ${openMinor} vs 1100 ${ledgerMinor}: difference ${differenceMinor}`);
 }
 
 function openItemsCreditors(ctx: WorkspaceContext, period: ChecklistPeriod): ValidationResult {
   const key = 'open_items_creditors';
   const asOf = period.periodEnd;
-  const openMinor = workspaceBaseOpenMinor(ctx, asOf);
-  const onAccountMinor = supplierOnAccountMinor(ctx, asOf);
-  const ledgerMinor = payablesBalanceAsOf(ctx, asOf);
-  const differenceMinor = openMinor - onAccountMinor - ledgerMinor;
-  const figures = { asOf, openBillsMinor: openMinor, onAccountMinor, ledger2000Minor: ledgerMinor, differenceMinor };
+  const tie = payableTieAsOf(ctx, asOf);
+  const { openMinor, onAccountMinor, payablesBalanceMinor: ledgerMinor, differenceMinor } = tie;
+  const figures = { asOf, openBillsMinor: openMinor, onAccountMinor, ledger2000Minor: ledgerMinor, differenceMinor, ...foreignTerms(tie) };
   return finish(key, differenceMinor === 0 ? 'pass' : 'fail', figures, `open bills ${openMinor} less on-account ${onAccountMinor} vs 2000 ${ledgerMinor}: difference ${differenceMinor}`);
 }
 
@@ -108,8 +119,10 @@ interface ChargedLineRow extends LineMonthsRow {
   asset_id: string;
   number: string;
   depreciation_method: string;
-  acquisition_cost_rappen: number;
-  residual_value_rappen: number;
+  /** The cost when the line was booked: a later addition, split or refund does not judge it. */
+  cost_rappen: number;
+  /** The line's row in the asset register, which its terms are kept under. */
+  transaction_id: string;
   useful_life_months: number | null;
   declining_rate_bp: number | null;
   accumulated_before_rappen: number;
@@ -118,8 +131,8 @@ interface ChargedLineRow extends LineMonthsRow {
 /**
  * Per asset charged in the period: the charge may not exceed the asset's own resolved rate on the
  * right base, pro rata to the months charged. Declining balance: `declining_rate_bp` on the Buchwert
- * the engine takes (`assets.declining_base`: the value at the start of the calendar year by default,
- * else the value before each month); straight line: `12 / useful_life_months` on the Anschaffungswert
+ * the engine took (`asset_charge_terms.opening_base`: the value at the start of the business year, else
+ * the value before each month); straight line: `12 / useful_life_months` on the Anschaffungswert
  * (the Merkblatt A 1995 halving rule, applied to a rate that is already the straight-line one). A
  * charge above that is what the H04 override path or a hand-posted line produces, and it warns. The
  * tolerance is one percent plus one Rappen for rounding.
@@ -134,59 +147,67 @@ function depreciationWithinLimit(ctx: WorkspaceContext, period: ChecklistPeriod)
   const months = monthsBetween(period.periodStart, period.periodEnd);
   const first = months[0] ?? period.periodStart.slice(0, 7);
   const last = months[months.length - 1] ?? period.periodEnd.slice(0, 7);
-  const yearOpening = getSetting<string>(ctx, 'assets.declining_base') !== 'book_value';
   // Every posted line up to the window's end: the earlier ones give the accumulated value each month
   // (and each year) opened on. §H-TENANT on every join.
   const rows = ctx.store.db
     .prepare(
-      `SELECT l.asset_id, a.number, a.depreciation_method, a.acquisition_cost_rappen, a.residual_value_rappen,
+      `SELECT l.asset_id, a.number, a.depreciation_method,
               a.useful_life_months, a.declining_rate_bp, l.amount_rappen, l.accumulated_before_rappen,
-              l.from_period, l.months, l.month_amounts, r.period, r.period_end
+              l.from_period, l.months, l.month_amounts, r.period, r.period_end, t.id AS transaction_id,
+              (SELECT SUM(c.delta_cost_rappen) FROM asset_transaction c
+                WHERE c.workspace_id = t.workspace_id AND c.asset_id = t.asset_id AND c.rowid < t.rowid) AS cost_rappen
          FROM asset_depreciation_line l
          JOIN asset_depreciation_run r ON r.id = l.run_id AND r.workspace_id = l.workspace_id
          JOIN asset a ON a.id = l.asset_id AND a.workspace_id = l.workspace_id
+         JOIN asset_transaction t ON t.workspace_id = l.workspace_id AND t.asset_id = l.asset_id AND t.type = 'depreciation' AND t.journal_entry_id = r.journal_entry_id
         WHERE l.workspace_id = ? AND r.status = 'posted' AND COALESCE(l.from_period, r.period_end, r.period) <= ?
         ORDER BY a.number ASC, l.accumulated_before_rappen ASC, l.id ASC`,
     )
     .all(ctx.workspaceId, last) as ChargedLineRow[];
-  const byAsset = new Map<string, { row: ChargedLineRow; charges: { month: string; amount: number; accumBefore: number }[] }>();
+  const byAsset = new Map<string, { row: ChargedLineRow; charges: { month: string; amount: number; line: ChargedLineRow; value: number; terms: ChargeTerms | undefined }[] }>();
+  const termsOf = new Map<string, Map<string, ChargeTerms>>();
   for (const r of rows) {
     let entry = byAsset.get(r.asset_id);
     if (entry === undefined) {
       entry = { row: r, charges: [] };
       byAsset.set(r.asset_id, entry);
+      termsOf.set(r.asset_id, chargeTermsOf(ctx, r.asset_id));
     }
+    const terms = termsOf.get(r.asset_id)?.get(r.transaction_id);
     let accum = r.accumulated_before_rappen;
     for (const [month, amount] of lineMonthAmounts(r)) {
-      entry.charges.push({ month, amount, accumBefore: accum });
+      entry.charges.push({ month, amount, line: r, value: r.cost_rappen - accum, terms });
       accum += amount;
     }
   }
+  const missing: string[] = [];
   const assets: Array<{ assetNumber: string; method: string; chargedMinor: number; limitMinor: number | null; exceeds: boolean }> = [];
   for (const { row: r, charges } of byAsset.values()) {
-    charges.sort((x, y) => (x.month < y.month ? -1 : x.month > y.month ? 1 : x.accumBefore - y.accumBefore));
     const inWindow = charges.filter((c) => c.month >= first && c.month <= last);
     if (inWindow.length === 0) continue;
     const charged = inWindow.reduce((t, c) => t + c.amount, 0);
-    let limit: number | null = null;
-    if (r.depreciation_method === 'declining_balance' && r.declining_rate_bp !== null) {
-      // The base of each month: the book value the year opened on (its first charged month), or the
-      // book value before that month.
-      let baseMonths = 0;
-      for (const c of inWindow) {
-        const opener = yearOpening ? charges.find((x) => x.month.slice(0, 4) === c.month.slice(0, 4)) ?? c : c;
-        baseMonths += r.acquisition_cost_rappen - opener.accumBefore;
-      }
-      limit = Math.round((baseMonths * r.declining_rate_bp) / (10_000 * 12));
-    } else if (r.depreciation_method === 'straight_line' && r.useful_life_months !== null && r.useful_life_months > 0) {
-      limit = Math.round(((r.acquisition_cost_rappen - r.residual_value_rappen) * inWindow.length) / r.useful_life_months);
-    }
+    if (inWindow.some((c) => c.terms === undefined)) missing.push(r.number);
+    // Each month by the terms and the cost it was charged at: neither a later refund nor a later change judges it.
+    const limits = inWindow.map((c): number | null => {
+      const { terms } = c;
+      if (terms === undefined) return null;
+      if (terms.method === 'declining_balance' && terms.rateBp !== null) return ((terms.openingBase?.[c.month] ?? c.value) * terms.rateBp) / (10_000 * 12);
+      if (terms.method !== 'straight_line' || terms.life === null || terms.life <= 0) return null;
+      const even = (c.line.cost_rappen - terms.residual) / terms.life;
+      if (terms.lifeFrom === null) return even;
+      // A life corrected in use, or a refund that was spread: what is left goes over the months left.
+      const from = c.line.from_period ?? c.line.period;
+      const left = Math.max(1, terms.life - (monthsBetween(`${terms.lifeFrom}-01`, `${from}-01`).length - 1));
+      return Math.max(even, (c.line.cost_rappen - terms.residual - c.line.accumulated_before_rappen) / left);
+    });
+    const limit = limits.some((n) => n === null) ? null : Math.round(limits.reduce((t: number, n) => t + (n as number), 0));
     const exceeds = limit !== null && charged > Math.round(limit * 1.01) + 1;
     assets.push({ assetNumber: r.number, method: r.depreciation_method, chargedMinor: charged, limitMinor: limit, exceeds });
   }
   const exceeding = assets.filter((a) => a.exceeds).map((a) => a.assetNumber);
-  const figures = { months, assets, exceeding };
-  return finish(key, exceeding.length === 0 ? 'pass' : 'fail', figures, `${assets.length} assets charged, ${exceeding.length} above the asset's own rate: ${exceeding.join(', ') || 'none'}`);
+  const figures = { months, assets, exceeding, ...(missing.length > 0 ? { termsMissing: missing } : {}) };
+  // A charge without its terms cannot be judged, which is no pass.
+  return finish(key, exceeding.length > 0 ? 'fail' : missing.length > 0 ? 'unavailable' : 'pass', figures, `${assets.length} assets charged, ${exceeding.length} above the asset's own rate: ${exceeding.join(', ') || 'none'}`);
 }
 
 function balanceEquation(ctx: WorkspaceContext, period: ChecklistPeriod): ValidationResult {
@@ -254,9 +275,11 @@ function priorYearComparison(ctx: WorkspaceContext, period: ChecklistPeriod): Va
  * which is the Einzelfirma's Privat) plus the gesetzliche Reserven (2900 to 2959: the gesetzliche
  * Kapitalreserve and the gesetzliche Gewinnreserve; 2960 onwards are freiwillige Reserven and the
  * Gewinnvortrag, which do not count). No capital on the books means nothing to measure against:
- * `unavailable` with `no_capital`, never a pass.
+ * `unavailable` with `no_capital`, never a pass. A Genossenschaft is held to the rule only "mit Anteilscheinen"
+ * (Art. 903 Abs. 2 OR): without Genossenschaftskapital on 28xx it does not apply, whatever stands on the reserves.
  */
-function capitalLoss(ctx: WorkspaceContext, period: ChecklistPeriod): ValidationResult {
+export const NO_SHARE_CERTIFICATES = 'no_share_certificates';
+function capitalLoss(ctx: WorkspaceContext, period: ChecklistPeriod, legalForm: string | null): ValidationResult {
   const key = 'capital_loss';
   const fys = fiscalYearStartOf(ctx);
   const fy = fiscalYearBounds(fiscalYearOf(period.periodEnd, fys), fys);
@@ -279,142 +302,32 @@ function capitalLoss(ctx: WorkspaceContext, period: ChecklistPeriod): Validation
   const baseMinor = kapitalMinor + reservenMinor;
   const thresholdMinor = Math.round(baseMinor * CAPITAL_LOSS_RATIO);
   const figures = { asOf: period.periodEnd, equityAccountsMinor, resultMinor, equityMinor, kapitalMinor, reservenMinor, baseMinor, thresholdMinor };
+  if (legalForm === 'genossenschaft' && kapitalMinor <= 0) return unavailable(key, NO_SHARE_CERTIFICATES, figures);
   if (baseMinor <= 0) return unavailable(key, 'no_capital', figures);
   return finish(key, equityMinor >= thresholdMinor ? 'pass' : 'fail', figures, `equity ${equityMinor} vs half of Kapital plus gesetzliche Reserven ${thresholdMinor}`);
 }
 
 // --- The A38 and A20 validations (N4) -----------------------------------------------------------
 
-/** Net debit minus credit of one account NUMBER over posted entries dated up to and including `asOf`. */
-function accountNetAsOf(ctx: WorkspaceContext, number: string, asOf: string): number | null {
-  const acc = ctx.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ctx.workspaceId, number) as { id: string } | undefined;
-  if (acc === undefined) return null;
-  const row = ctx.store.db
-    .prepare(
-      `SELECT COALESCE(SUM(l.base_debit_minor) - SUM(l.base_credit_minor), 0) AS net
-         FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
-        WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ? AND e.date <= ?`,
-    )
-    .get(ctx.workspaceId, acc.id, asOf) as { net: number };
-  return row.net;
-}
-
-function ledgerNetOfAccountId(ctx: WorkspaceContext, accountId: string, asOf: string): number {
-  const row = ctx.store.db
-    .prepare(
-      `SELECT COALESCE(SUM(l.base_debit_minor) - SUM(l.base_credit_minor), 0) AS net
-         FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
-        WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ? AND e.date <= ?`,
-    )
-    .get(ctx.workspaceId, accountId, asOf) as { net: number };
-  return row.net;
-}
-
-/** The item id of the sign-off row that carries a typed bank balance (spec §10.5 item 6a). */
-export const BANK_BALANCE_TYPED_ITEM_ID = 'bank_balance_typed';
-
 /**
- * The balance a human typed on the `bank_balance_typed` row of a run over this period: its live
- * sign-off's `evidence_ref`, a decimal amount in the base currency ("12345.60") or an integer of
- * minor units when it carries no point. Null when no run, no sign-off or an unparsable ref.
- */
-function typedBankBalanceOf(ctx: WorkspaceContext, period: ChecklistPeriod): { minor: number; actor: string; at: string } | null {
-  const row = ctx.store.db
-    .prepare(
-      `SELECT s.evidence_ref, s.actor, s.created_at FROM checklist_signoff s
-         JOIN checklist_run_item i ON i.id = s.run_item_id
-         JOIN checklist_run r ON r.id = s.run_id
-        WHERE s.workspace_id = ? AND s.voided_at IS NULL AND i.item_id = ? AND i.status = 'done'
-          AND r.period_start = ? AND r.period_end = ? AND r.status <> 'abandoned'
-        ORDER BY s.created_at DESC LIMIT 1`,
-    )
-    .get(ctx.workspaceId, BANK_BALANCE_TYPED_ITEM_ID, period.periodStart, period.periodEnd) as { evidence_ref: string; actor: string; at?: string; created_at: string } | undefined;
-  if (row === undefined) return null;
-  const text = row.evidence_ref.replace(/['’\s]/g, '').replace(',', '.');
-  const m = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(text);
-  if (m === null) return null;
-  const sign = m[1] === '-' ? -1 : 1;
-  const whole = Number(m[2]);
-  const frac = m[3] === undefined ? null : Number(m[3].padEnd(2, '0'));
-  const minor = frac === null ? whole : whole * 100 + frac;
-  return { minor: sign * minor, actor: row.actor, at: row.created_at };
-}
-
-interface StatementRow {
-  id: string;
-  statement_id: string;
-  electronic_seq_nb: string | null;
-  bank_account_id: string;
-  from_date: string | null;
-  to_date: string | null;
-  closing_balance_minor: number | null;
-  balance_currency: string | null;
-}
-
-/**
- * Q7: the A20 statement covering the period end, per base-currency bank account (last page, a closing
- * balance on it, `from_date <= periodEnd <= to_date`), against the ledger balance of the account's
- * A19 ledger account at the period end. With no covering statement on any account, the typed figure
- * on the sibling sign-off row against 1020. The row states which source it read.
+ * Every bank account at the period end, line by line (§12). A sealed year answers what it answered when it was sealed (§12.4):
+ * a rule or a statement that comes later never opens it. One sealed before answers were stored is read by the old rule.
  */
 function bankBalanceMatches(ctx: WorkspaceContext, period: ChecklistPeriod): ValidationResult {
   const key = 'bank_balance_matches';
-  const base = baseCurrencyOf(ctx);
-  const accounts = ctx.store.db
-    .prepare('SELECT id, name, iban, currency, ledger_account_id FROM bank_account WHERE workspace_id = ? AND currency = ? ORDER BY name ASC')
-    .all(ctx.workspaceId, base) as { id: string; name: string; iban: string; currency: string; ledger_account_id: string }[];
-  const compared: Array<{ bankAccount: string; ledgerAccount: string; statementId: string; statementTo: string | null; statementMinor: number; ledgerMinor: number; differenceMinor: number }> = [];
-  for (const account of accounts) {
-    const stmt = ctx.store.db
-      .prepare(
-        `SELECT id, statement_id, electronic_seq_nb, bank_account_id, from_date, to_date, closing_balance_minor, balance_currency FROM bank_statement
-          WHERE workspace_id = ? AND bank_account_id = ? AND last_page_ind = 1 AND closing_balance_minor IS NOT NULL
-            AND (balance_currency IS NULL OR balance_currency = ?)
-            AND from_date IS NOT NULL AND to_date IS NOT NULL AND from_date <= ? AND to_date >= ?
-          ORDER BY to_date ASC, imported_at DESC LIMIT 1`,
-      )
-      .get(ctx.workspaceId, account.id, base, period.periodEnd, period.periodEnd) as StatementRow | undefined;
-    if (stmt === undefined || stmt.closing_balance_minor === null) continue;
-    // A20 §12 (critic F2): a statement over several days (a CSV gap fill, a multi-day camt or MT940) closes
-    // after the period end; the bank's balance AT the end is its closing minus its lines booked after it
-    // (the balance line's own `bankBalanceAt` rule).
-    const later = ctx.store.db
-      .prepare(
-        `SELECT COALESCE(SUM(CASE WHEN t.credit_debit = 'CRDT' THEN t.amount_minor ELSE -t.amount_minor END), 0) AS s
-           FROM bank_txn t
-          WHERE t.workspace_id = ? AND t.bank_account_id = ? AND COALESCE(t.booking_date, t.value_date, substr(t.created_at, 1, 10)) > ?
-            AND t.statement_id IN (SELECT p.id FROM bank_statement p
-                                    WHERE p.workspace_id = ? AND p.bank_account_id = ? AND p.statement_id = ?
-                                      AND COALESCE(p.electronic_seq_nb, '') = COALESCE(?, ''))`,
-      )
-      .get(ctx.workspaceId, account.id, period.periodEnd, ctx.workspaceId, account.id, stmt.statement_id, stmt.electronic_seq_nb) as { s: number };
-    const statementMinor = stmt.closing_balance_minor - later.s;
-    const ledgerAccount = ctx.store.db.prepare('SELECT number FROM account WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, account.ledger_account_id) as { number: string } | undefined;
-    const ledgerMinor = ledgerNetOfAccountId(ctx, account.ledger_account_id, period.periodEnd);
-    compared.push({
-      bankAccount: account.name,
-      ledgerAccount: ledgerAccount?.number ?? account.ledger_account_id,
-      statementId: stmt.id,
-      statementTo: stmt.to_date,
-      statementMinor,
-      ledgerMinor,
-      differenceMinor: statementMinor - ledgerMinor,
-    });
-  }
-  if (compared.length > 0) {
-    const mismatched = compared.filter((c) => c.differenceMinor !== 0).map((c) => c.bankAccount);
-    const figures = { asOf: period.periodEnd, source: 'statement', accounts: compared, mismatched };
-    return finish(key, mismatched.length === 0 ? 'pass' : 'fail', figures, `${compared.length} statement(s) covering ${period.periodEnd}; mismatched: ${mismatched.join(', ') || 'none'}`);
-  }
-  const typed = typedBankBalanceOf(ctx, period);
-  const ledgerMinor = accountNetAsOf(ctx, '1020', period.periodEnd);
-  if (typed === null) {
-    return unavailable(key, 'no_statement_no_typed_balance', { asOf: period.periodEnd, source: 'none', ledger1020Minor: ledgerMinor, typedItemId: BANK_BALANCE_TYPED_ITEM_ID });
-  }
-  if (ledgerMinor === null) return unavailable(key, 'no_account_1020', { asOf: period.periodEnd, source: 'typed', typedMinor: typed.minor });
-  const differenceMinor = typed.minor - ledgerMinor;
-  const figures = { asOf: period.periodEnd, source: 'typed', typedMinor: typed.minor, typedBy: typed.actor, typedAt: typed.at, ledger1020Minor: ledgerMinor, differenceMinor };
-  return finish(key, differenceMinor === 0 ? 'pass' : 'fail', figures, `typed ${typed.minor} vs 1020 ${ledgerMinor}: difference ${differenceMinor}`);
+  const seal = ctx.store.db
+    .prepare("SELECT sealed_answer FROM period_lock WHERE workspace_id = ? AND period = ? AND kind = 'hard' AND reason = 'year_close'")
+    .get(ctx.workspaceId, period.label) as { sealed_answer: string | null } | undefined;
+  if (seal !== undefined && seal.sealed_answer !== null) return JSON.parse(seal.sealed_answer) as ValidationResult;
+  const { result, figures, summary, reason } = seal === undefined ? bankPoint(ctx, period) : bankPointByOldRule(ctx, period);
+  return finish(key, result, figures, summary, reason);
+}
+
+/** Keep the answer with the seal of the year, in the seal's transaction. `answer` was read before the year was sealed. */
+export function storeSealedBankAnswer(ctx: WorkspaceContext, year: string, answer: ValidationResult): void {
+  ctx.store.db
+    .prepare("UPDATE period_lock SET sealed_answer = ? WHERE workspace_id = ? AND period = ? AND kind = 'hard' AND reason = 'year_close'")
+    .run(JSON.stringify(answer), ctx.workspaceId, year);
 }
 
 /** 1300 = 2300 = 0 on the first day after the period end (an A38 pair passes by construction). */
@@ -503,8 +416,12 @@ function umsatzabstimmung(ctx: WorkspaceContext, period: ChecklistPeriod): Valid
   const key = 'umsatzabstimmung';
   const rec = reconciliationOf(ctx, period);
   if (!rec.ok) return unavailable(key, rec.reason, rec.figures);
-  const umsatz = rec.res.umsatz as { revenuePerStatementsMinor: number; adjustments: unknown[]; adjustedRevenueMinor: number; declaredZiffer200Minor: number; differenceMinor: number };
-  const figures = { year: taxYearOf(period), ...umsatz };
+  const umsatz = rec.res.umsatz as { revenuePerStatementsMinor: number; adjustments: { kind: string; amountMinor: number }[]; adjustedRevenueMinor: number; declaredZiffer200Minor: number; differenceMinor: number };
+  // Reductions the returns show on Ziffer 235 stand as a figure of their own: without it nobody sees why the adjusted
+  // revenue is above the one in the statements. Absent while they are deducted in 200.
+  const reductions = umsatz.adjustments.find((a) => a.kind === 'vat_reductions');
+  const { revenuePerStatementsMinor, ...rest } = umsatz;
+  const figures = { year: taxYearOf(period), revenuePerStatementsMinor, ...(reductions !== undefined ? { declaredZiffer235Minor: reductions.amountMinor } : {}), ...rest };
   return finish(key, umsatz.differenceMinor === 0 ? 'pass' : 'fail', figures, `adjusted revenue ${umsatz.adjustedRevenueMinor} vs Σ Ziffer 200 ${umsatz.declaredZiffer200Minor}: difference ${umsatz.differenceMinor}`);
 }
 
@@ -535,8 +452,8 @@ function taxProvisionPlausible(ctx: WorkspaceContext, period: ChecklistPeriod): 
   return finish(key, Math.abs(differenceMinor) <= toleranceMinor ? 'pass' : 'fail', figures, `posted ${postedMinor} vs expected ${expectedMinor} (±${toleranceMinor}): difference ${differenceMinor}`);
 }
 
-/** Evaluate one validation. Never throws: an exception is an `unavailable` result carrying its message. */
-export function evaluateValidation(ctx: WorkspaceContext, key: ChecklistValidationKey, period: ChecklistPeriod): ValidationResult {
+/** Evaluate one validation. `legalForm` is the form the run stands on, which may differ from the profile's. Never throws: an exception is an `unavailable` result carrying its message. */
+export function evaluateValidation(ctx: WorkspaceContext, key: ChecklistValidationKey, period: ChecklistPeriod, legalForm: string | null = null): ValidationResult {
   try {
     switch (key) {
       case 'locks_on_all_months':
@@ -552,7 +469,7 @@ export function evaluateValidation(ctx: WorkspaceContext, key: ChecklistValidati
       case 'prior_year_comparison':
         return priorYearComparison(ctx, period);
       case 'capital_loss':
-        return capitalLoss(ctx, period);
+        return capitalLoss(ctx, period, legalForm);
       case 'bank_balance_matches':
         return bankBalanceMatches(ctx, period);
       case 'accruals_reversed':

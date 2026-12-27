@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { listBankInbox, bookBankLine, reopenBankLine } from '../../dist/core/banking/index.js';
 import { dashboardOverview, dashboardTile, TILE_REGISTRY, DASHBOARD_TILES } from '../../dist/core/dashboards/index.js';
 import { enqueueDraftedAction } from '../../dist/core/agent/index.js';
+import { seatOrigin } from '../../dist/core/origin.js';
 import { uploadFile, linkFile } from '../../dist/core/files/index.js';
 import { buildQrrReference } from '../../dist/core/payments/reference.js';
 import { getAction } from '../../dist/api/registry.js';
@@ -86,7 +87,8 @@ test('the band counts exactly the lines the inbox marks: needs, sure, and the pe
 
 test('a pending agent Vorschlag on a sure line makes it one that needs you, in the inbox and in the band alike', () => {
   const { t, lines } = scene();
-  must(enqueueDraftedAction(t.ctx, { actionTool: 'book_bank_line', payload: { bankTxnId: lines.Q1, target: { kind: 'accounts', legs: [] } }, dialCapability: 'post', idempotencyKey: 'v1' }), 'draft');
+  // G24 K6b: the Vorschlag is filed through the drafting seat; a bare context is the host, which files none for book_bank_line.
+  must(enqueueDraftedAction({ ...t.ctx, origin: seatOrigin(t.ctx.actor, 'mcp') }, { actionTool: 'book_bank_line', payload: { bankTxnId: lines.Q1, target: { kind: 'accounts', legs: [] } }, dialCapability: 'post', idempotencyKey: 'v1' }), 'draft');
   const q1 = allLines(t, 'open').find((l) => l.bankTxnId === lines.Q1);
   assert.equal(q1.attention, 'needs');
   const tile = band(t);

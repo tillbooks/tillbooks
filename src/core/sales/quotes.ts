@@ -27,8 +27,12 @@
  *    cross-tenant token can never resolve.
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { expectationRefusal } from '../automation/cancelPostedFire.js';
+import { currentDocumentStatus } from './documentStatusWrite.js';
+import { hashQuoteToken, quoteIdForToken } from './quoteToken.js';
+import { randomBytes } from 'node:crypto';
 
+import { ownFieldsTold } from '../customization/ownValues.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -44,10 +48,19 @@ import {
   copyLine,
   readDocumentLines,
   positionList,
-  acceptedSelectionOf,
   passWarnings,
+  copyPartsByLine,
+  isExpiredOnRead,
 } from './document.js';
-import type { DocumentLineInput, DocumentLineCopySource } from './document.js';
+import { acceptedSelectionOf } from './acceptedLines.js';
+import { openLineIds, settleOpenPrices } from './openPrice.js';
+import { PRICED_IN } from './lineWriter.js';
+import { DISCOUNT } from './lineDiscount.js';
+import { PRICE_ACT, SETTLED_ORIGIN, repriceLines, unitPriceAnswer, unitPriceWarnings, type FactorMoved, type PriceConverted, type PriceKept, type Repriced, type TypedPriceKept } from './linePrice.js';
+import { touchDraft, withRevision } from './documentRevisions.js';
+import { currencyDecision, decideLines, storedDocumentLines } from './lineDecision.js';
+import type { DocumentLineInput, DocumentLineCopySource, DocumentPoster } from './document.js';
+import { issuedLocaleOf, writeSentQuoteArtifacts } from './issuedArtifacts.js';
 import { computeLineTax } from '../vat/applyVat.js';
 // D00 S1: the one line filler replaced C02's own `resolveLines` (legacy mode is that code, moved unchanged).
 import { fillLines, anyLineFills } from './lineFill.js';
@@ -87,11 +100,6 @@ export type QuoteLineInput = LineFillInput & { optional?: boolean };
  */
 function today(ctx: WorkspaceContext): string {
   return bookToday(ctx);
-}
-
-/** The hash stored for an accept token: the token itself is returned once and never persisted. */
-function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
 }
 
 /** The C02-owned columns on a quote's `document` row, read alongside A10's own projection. */
@@ -264,18 +272,13 @@ function validatePicks(ctx: WorkspaceContext, quoteId: string, picked: unknown):
   return ok({ pickedOptions: positions });
 }
 
-/** True if a `sent` quote's binding window has closed (derived on read, never mutating, spec §4). */
-function isExpiredOnRead(status: string, validUntil: string | null, day: string): boolean {
-  return status === 'sent' && typeof validUntil === 'string' && validUntil < day;
-}
-
 /**
  * Attach the quote-owned columns to A10's document view. The derived `expired` flag mirrors the
  * A15/A16 "überfällig is computed at read" rule so a list never shows a past-validity offer as still
  * open, without writing to the row (the sweep does the durable transition).
  */
 function quoteViewOf(ctx: WorkspaceContext, id: string, day: string = today(ctx)): Result {
-  const base = getDocument(ctx, { documentId: id });
+  const base = getDocument(ctx, { documentId: id }, day);
   if (!base.ok) return base;
   const cols = readQuoteColumns(ctx, id);
   if (cols === undefined) return err('not_found', { quoteId: id });
@@ -309,15 +312,27 @@ function quoteViewOf(ctx: WorkspaceContext, id: string, day: string = today(ctx)
  * another currency than the quote's is refused (`currency_mismatch`). `fillFromItem: true` is US-D00.7's fill.
  */
 function resolveLines(ctx: WorkspaceContext, lines: QuoteLineInput[], scope: Omit<LineFillScope, 'verb'>): Result {
-  const res = fillLines(ctx, lines, { verb: 'quote', ...scope });
+  const res = fillLines(ctx, lines, { verb: 'quote', ...scope, explain: true });
   if (!res.ok) return res;
   const filled = (res as unknown as { lines: FilledLine[] }).lines as DocumentLineInput[];
   // US-C02.11 (S5a): the filler answers one line per input line, in order, and knows no options; the
   // flag is the input's own, passed through as given (A10's `validateLines` checks it is a boolean).
   return ok({
     lines: filled.map((line, index) => {
-      const optional = lines[index]?.optional;
-      return optional === undefined ? line : { ...line, optional };
+      const given = lines[index] as (QuoteLineInput & { id?: unknown }) | undefined;
+      const optional = given?.optional;
+      const out: DocumentLineInput & { id?: unknown } = optional === undefined ? { ...line } : { ...line, optional };
+      // The line's id rides on to A10's rewrite; its decision rides on the filled line (`DECIDED`, lineDecision.ts).
+      if (typeof given?.id === 'string' || given?.id === null) out.id = given.id;
+      // US-A10.28: a line without a price yet rides on too.
+      if (given?.priceOpen === true) out.priceOpen = true;
+      // D04.3a: and what was said about its discount, which A10 judges against the stored line.
+      if (given?.discount !== undefined) out.discount = given.discount;
+      // US-A10.29: a price asked again keeps the unit it was resolved in, and a statement about the price stays one.
+      const from = (given ?? {}) as Record<symbol, unknown>;
+      const to = out as unknown as Record<symbol, unknown>;
+      for (const mark of [PRICED_IN, PRICE_ACT, SETTLED_ORIGIN, DISCOUNT]) if (from[mark] != null && to[mark] == null) to[mark] = from[mark];
+      return out;
     }),
   });
 }
@@ -416,6 +431,8 @@ export interface CreateQuoteInput {
   intro?: string | null;
   outro?: string | null;
   lines?: QuoteLineInput[];
+  /** D343: why a blocked, paused, late or over-limit customer gets this quote (audited); D172: an archived one too. */
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
@@ -428,11 +445,21 @@ export function createQuote(ctx: WorkspaceContext, input: CreateQuoteInput): Res
   }
   const contactErr = contactRefusal(ctx, input.contactId);
   if (contactErr) return contactErr;
+  // The deal must be one of THIS workspace (§H-TENANT). The column's own reference only asks that a deal of that id
+  // exists somewhere in the file, and an unknown id used to answer `unexpected_error` (FOREIGN KEY) (26.12.2026).
+  if (typeof input.dealId === 'string' && ctx.store.db.prepare('SELECT 1 AS p FROM deal WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, input.dealId) === undefined) {
+    return err('not_found', { field: 'dealId', dealId: input.dealId });
+  }
   if (anyLineFills(input.lines) && typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     const replay = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'quotes_create');
     if (replay !== undefined) return replay;
   }
-  const resolvedLines = resolveLines(ctx, input.lines ?? [], {
+  // D00 G1 v4.4: every line through THE decider before the filler prices it (`lineDecision.ts`).
+  const settled = settleOpenPrices(input.lines);
+  if (!settled.ok) return settled.result;
+  const decided = Array.isArray(settled.lines) ? decideLines(ctx, [], settled.lines as unknown as Record<PropertyKey, unknown>[], { idKey: 'id', context: 'create', scope: { documentDate: day } }) : { ok: true as const, lines: [] };
+  if (!decided.ok) return decided.result;
+  const resolvedLines = resolveLines(ctx, decided.lines as unknown as QuoteLineInput[], {
     legacyContactId: input.contactId ?? null,
     contactId: input.contactId ?? null,
     // K2 integration critic 23.11.2026 (probes P1/P1b): the lines are priced in the currency the quote
@@ -446,12 +473,18 @@ export function createQuote(ctx: WorkspaceContext, input: CreateQuoteInput): Res
   const lines = (resolvedLines as unknown as { lines: DocumentLineInput[] }).lines;
 
   const run = (): Result => {
-    const created = createDocument(ctx, {
-      type: 'quote',
-      contactId: input.contactId ?? null,
-      lines,
-      ...(input.currency !== undefined ? { currency: input.currency } : {}),
-    });
+    const created = createDocument(
+      ctx,
+      {
+        type: 'quote',
+        contactId: input.contactId ?? null,
+        lines,
+        ...(input.currency !== undefined ? { currency: input.currency } : {}),
+        ...(input.overrideReason !== undefined ? { overrideReason: input.overrideReason } : {}),
+      },
+      // G0 code critic finding 2: only the lines C02 filled in this call keep their filled stamps.
+      { freshFill: (input.lines ?? []).map((l) => l?.fillFromItem === true) },
+    );
     if (!created.ok) return created;
     const id = documentIdOf(created);
     writeQuoteColumns(ctx, id, {
@@ -460,7 +493,8 @@ export function createQuote(ctx: WorkspaceContext, input: CreateQuoteInput): Res
       intro: input.intro ?? null,
       outro: input.outro ?? null,
     });
-    return quoteViewOf(ctx, id, day);
+    const view = quoteViewOf(ctx, id, day);
+    return view.ok ? ({ ...view, ...passWarnings(created) } as Result) : view;
   };
 
   return runTx(ctx, 'quotes_create', input.idempotencyKey, run);
@@ -476,6 +510,8 @@ export interface UpdateQuoteInput {
     validUntil?: string | null;
     lines?: QuoteLineInput[];
   };
+  /** D343: why a blocked, paused, late or over-limit customer gets this quote (audited). */
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
@@ -483,6 +519,8 @@ export function updateQuote(ctx: WorkspaceContext, input: UpdateQuoteInput): Res
   const cols = readQuoteColumns(ctx, input.quoteId);
   if (cols === undefined) return err('not_found', { quoteId: input.quoteId });
   const patch = input.patch ?? {};
+  // The lines are set as a whole: anything that is no list read as «no lines» and emptied the quote.
+  if (patch.lines !== undefined && !Array.isArray(patch.lines)) return err('invalid_input', { field: 'patch.lines' });
   // ONE read of the act's day (critic r1 F3): the validity check, the re-price day and the answer's view.
   const day = today(ctx);
   if (typeof patch.validUntil === 'string' && patch.validUntil.length > 0 && patch.validUntil < day) {
@@ -492,32 +530,68 @@ export function updateQuote(ctx: WorkspaceContext, input: UpdateQuoteInput): Res
   const contactErr = contactRefusal(ctx, patch.contactId);
   if (contactErr) return contactErr;
 
-  // Re-resolve prices/tax on a line change so an edited draft re-snapshots exactly as create does. The
-  // legacy pricing contact is D00 S1's decision (R8-B1, kept on the merge): the fill act reads the quote's own.
-  let resolvedLines: DocumentLineInput[] | undefined;
-  if (patch.lines !== undefined) {
-    if (anyLineFills(patch.lines) && typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-      const replay = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'quotes_update');
-      if (replay !== undefined) return replay;
-    }
+  // Re-resolve prices/tax on a line change so an edited draft re-snapshots exactly as create does.
+  // G1 re-cut v3.1: the replay first, for every line patch: a line removed or added since would make the validator
+  // refuse the replayed ids `line_id_unknown` instead of answering the first result.
+  if (patch.lines !== undefined && typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
+    const replay = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'quotes_update');
+    if (replay !== undefined) return replay;
+  }
+  /**
+   * D00 G1 v4.5 (r8 critic m1, design v4.1 m2): the stored lines are read and decided INSIDE the write transaction
+   * (`run`), so a second process on the book file can never change them between the decision and the write. A refusal
+   * aborts the transaction (`runTx`), so it is never memoised, as before.
+   */
+  let moved: { repriced: Repriced[]; priceKept: PriceKept[]; fresh: boolean[]; converted: PriceConverted[]; typedKept: TypedPriceKept[]; factorMoved: FactorMoved[] } = { repriced: [], priceKept: [], fresh: [], converted: [], typedKept: [], factorMoved: [] };
+  const resolvedLinesOf = (): Result<{ lines: DocumentLineInput[] | undefined }> => {
+    if (patch.lines === undefined) return ok({ lines: undefined });
     const stored = ctx.store.db
       .prepare("SELECT contact_id, currency, supply_date FROM document WHERE workspace_id = ? AND id = ? AND type = 'quote'")
       .get(ctx.workspaceId, input.quoteId) as { contact_id: string | null; currency: string; supply_date: string | null };
-    // Legacy mode keeps today's quirk on purpose (R8-B1): a patch that does not change the contact prices at
-    // no contact (`null`), so a call that exists today keeps its figures. The fill act reads the quote's own.
-    const res = resolveLines(ctx, patch.lines, {
-      legacyContactId: patch.contactId !== undefined ? (patch.contactId ?? null) : null,
-      contactId: patch.contactId !== undefined ? (patch.contactId ?? null) : stored.contact_id,
+    // The customer the quote has after this edit prices its lines (R8-B1 as amended 23.12.2026): the one the patch
+    // names, `null` included, else the stored one. A patch that named none used to price for nobody.
+    const contactId = patch.contactId !== undefined ? (patch.contactId ?? null) : stored.contact_id;
+    // D00 G1 v4.4: a sent line is decided against the stored line whose id it sends, BEFORE the quote's filler prices
+    // it, so a kept stamp is never priced for the name's live factor (`lineDecision.ts`).
+    const settled = settleOpenPrices(patch.lines, openLineIds(ctx, input.quoteId));
+    if (!settled.ok) return settled.result as Result<never>;
+    // US-A10.29: a calculated price is asked again before the quote's filler sees the line, for the quote's own customer.
+    const was = { contactId: stored.contact_id, currency: stored.currency, supplyDate: stored.supply_date ?? null };
+    const priced = repriceLines(ctx, {
+      documentId: input.quoteId,
+      type: 'quote',
+      day: () => day,
+      lines: settled.lines,
+      was,
+      now: { ...was, ...(patch.contactId !== undefined ? { contactId: patch.contactId ?? null } : {}), ...(patch.currency !== undefined ? { currency: patch.currency } : {}) },
+    });
+    if (!priced.ok) return priced.result as Result<never>;
+    moved = { repriced: priced.repriced, priceKept: priced.priceKept, fresh: priced.fresh, converted: priced.converted, typedKept: priced.typedKept, factorMoved: priced.factorMoved };
+    const merged = decideLines(ctx, storedDocumentLines(ctx, input.quoteId), priced.lines as unknown as Record<PropertyKey, unknown>[], {
+      idKey: 'id',
+      context: 'update',
+      scope: { supplyDate: stored.supply_date ?? null, documentDate: day },
+      // v4.8: THE currency rule (`currencyDecision`, compared as today).
+      currencyChanges: currencyDecision(ctx, stored.currency, patch.currency).changes,
+    });
+    if (!merged.ok) return merged.result as Result<never>;
+    const res = resolveLines(ctx, merged.lines as QuoteLineInput[], {
+      legacyContactId: contactId,
+      contactId,
       currency: patch.currency ?? stored.currency,
       supplyDate: stored.supply_date ?? null,
       documentDate: day,
     });
-    if (!res.ok) return res;
-    resolvedLines = (res as unknown as { lines: DocumentLineInput[] }).lines;
-  }
+    if (!res.ok) return res as Result<never>;
+    return ok({ lines: (res as unknown as { lines: DocumentLineInput[] }).lines });
+  };
   const freshFill = Array.isArray(patch.lines) ? patch.lines.map((l) => l?.fillFromItem === true) : undefined;
 
-  const run = (): Result => {
+  const run = (): Result => withRevision(ctx, input.quoteId, 'update', write);
+  const write = (): Result => {
+    const resolved = resolvedLinesOf();
+    if (!resolved.ok) return resolved;
+    const resolvedLines = (resolved as unknown as { lines: DocumentLineInput[] | undefined }).lines;
     // A10 owns the draft-only guard and the lines/currency/contact patch; a non-draft quote is
     // refused there (`document_immutable`), which is the tax/total freeze at work.
     const updated = updateDocument(ctx, {
@@ -527,21 +601,45 @@ export function updateQuote(ctx: WorkspaceContext, input: UpdateQuoteInput): Res
         ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
         ...(resolvedLines !== undefined ? { lines: resolvedLines } : {}),
       },
-    }, freshFill !== undefined ? { freshFill } : undefined);
+      ...(input.overrideReason !== undefined ? { overrideReason: input.overrideReason } : {}),
+    }, { day: () => day, ...(freshFill !== undefined ? { freshFill: freshFill.map((f, i) => f || moved.fresh[i] === true) } : {}) });
     if (!updated.ok) return updated;
+    const alone = updated as unknown as { repriced?: Repriced[]; priceKept?: PriceKept[] };
+    const repriced = resolvedLines !== undefined ? moved.repriced : (alone.repriced ?? []);
+    const priceKept = resolvedLines !== undefined ? moved.priceKept : (alone.priceKept ?? []);
     writeQuoteColumns(ctx, input.quoteId, {
       validUntil: patch.validUntil,
       intro: patch.intro,
       outro: patch.outro,
     });
-    return quoteViewOf(ctx, input.quoteId, day);
+    touchDraft(ctx, input.quoteId);
+    const view = quoteViewOf(ctx, input.quoteId, day);
+    if (!view.ok) return view;
+    const units = [...unitPriceWarnings(moved), ...((updated as { warnings?: { code?: string }[] }).warnings ?? []).filter((w) => w.code?.startsWith('discount_') === true)];
+    return { ...view, ...(repriced.length > 0 ? { repriced } : {}), ...(priceKept.length > 0 ? { priceKept } : {}), ...unitPriceAnswer(moved.converted), ...passWarnings(ok({ warnings: units }), customerWarnings(updated)) } as Result;
   };
 
   return runTx(ctx, 'quotes_update', input.idempotencyKey, run);
 }
 
+/** D343: what the draft's writer said about a new customer; its other warnings are this verb's own already. */
+const customerWarnings = (updated: Result): unknown[] =>
+  (passWarnings(updated).warnings ?? []).filter((w) => String((w as { code?: unknown }).code).startsWith('customer_'));
+/** A quote posts nothing; its paper is frozen as it is sent, by whichever verb (US-C02.7). */
+export const quotePoster: DocumentPoster = {
+  posts: false,
+  onIssue: () => ok({}),
+  onCancel: () => ok({}),
+  onSent: (ctx, doc) => writeSentQuoteArtifacts(ctx, doc),
+};
+
 export interface SendQuoteInput {
   quoteId: string;
+  /** US-A10.31: the draftVersion the sender saw; a newer draft is refused `draft_changed`. */
+  expectVersion?: number;
+  /** D343: send it although the customer is blocked or over the limit, with the reason. */
+  overrideCustomer?: boolean;
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
@@ -549,7 +647,12 @@ export function sendQuote(ctx: WorkspaceContext, input: SendQuoteInput): Result 
   const run = (): Result => {
     const cols = readQuoteColumns(ctx, input.quoteId);
     if (cols === undefined) return err('not_found', { quoteId: input.quoteId });
-    const before = getDocument(ctx, { documentId: input.quoteId });
+    // ONE read of the send instant (the book's day, sales-book-day; critic r1 sweep): what stood before, the
+    // registration check, the issue date, both status rows and the answer's view are this instant and its book day. The
+    // transitions read no clock.
+    const sendAt = ctx.clock.now();
+    const sendDay = bookToday(ctx, sendAt);
+    const before = getDocument(ctx, { documentId: input.quoteId }, sendDay);
     if (!before.ok) return before;
     const status = String((before as unknown as { document: { status: string; contactId: string | null } }).document.status);
     const contactId = (before as unknown as { document: { contactId: string | null } }).document.contactId;
@@ -561,30 +664,26 @@ export function sendQuote(ctx: WorkspaceContext, input: SendQuoteInput): Result 
     // A quote with no lines cannot be sent (US-C02.2). A10 would reject the issue with `needs_lines`;
     // name it in C02's own vocabulary before the two-hop starts.
     const lineCount = ctx.store.db
-      .prepare('SELECT COUNT(*) AS n FROM document_line WHERE document_id = ?')
-      .get(input.quoteId) as { n: number };
+      .prepare('SELECT COUNT(*) AS n FROM document_line WHERE workspace_id = ? AND document_id = ?')
+      .get(ctx.workspaceId, input.quoteId) as { n: number };
     if (lineCount.n === 0) return err('no_lines', { quoteId: input.quoteId });
     // D235 W0 (C01 US-C01.6, the shared chokepoint): in a VAT-registered book a quote line without a VAT code
     // never leaves, so a deal's seeded quote (or any free-text line) cannot reach the customer at 0 %.
     const coded = ctx.store.db
       .prepare('SELECT tax_code AS taxCode FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position')
       .all(ctx.workspaceId, input.quoteId) as { taxCode: string | null }[];
-    // ONE read of the send instant (the book's day, sales-book-day; critic r1 sweep): the registration check, the issue
-    // date, both status rows and the answer's view are this instant and its book day. The transitions read no clock.
-    const sendAt = ctx.clock.now();
-    const sendDay = bookToday(ctx, sendAt);
     const missingCode = needsTaxCode(ctx, coded, { quoteId: input.quoteId }, sendDay);
     if (missingCode) return missingCode;
 
     // (a) issue: assigns the gap-free O-number; the no-op poster posts nothing.
-    const issued = transitionDocument(ctx, { documentId: input.quoteId, to: 'issued' }, { at: sendAt });
+    const issued = transitionDocument(ctx, { documentId: input.quoteId, to: 'issued', ...(input.expectVersion !== undefined ? { expectVersion: input.expectVersion } : {}), ...(input.overrideCustomer !== undefined ? { overrideCustomer: input.overrideCustomer } : {}), ...(input.overrideReason !== undefined ? { overrideReason: input.overrideReason } : {}) }, { at: sendAt });
     if (!issued.ok) return issued;
 
     // (c) mint the single-use accept token; only the hash is stored on the row (OP4, revDSG).
     const token = randomBytes(32).toString('hex');
     ctx.store.db
       .prepare("UPDATE document SET accept_token_hash = ? WHERE workspace_id = ? AND id = ? AND type = 'quote'")
-      .run(hashToken(token), ctx.workspaceId, input.quoteId);
+      .run(hashQuoteToken(token), ctx.workspaceId, input.quoteId);
 
     // (d) sent.
     const sent = transitionDocument(ctx, { documentId: input.quoteId, to: 'sent' }, { at: sendAt });
@@ -603,7 +702,8 @@ export function sendQuote(ctx: WorkspaceContext, input: SendQuoteInput): Result 
       documentId: input.quoteId,
       contactId,
       channel: 'artifact_only',
-      locale: 'de-CH',
+      // The language of the paper, not of the book (sales error S10).
+      locale: issuedLocaleOf(ctx, input.quoteId) ?? 'de-CH',
       subjectResolved: '',
       bodyResolved: '',
       defaulted: true,
@@ -622,6 +722,7 @@ export function sendQuote(ctx: WorkspaceContext, input: SendQuoteInput): Result 
       dispatch: 'needs_dispatch_module',
       acceptToken: token,
       acceptUrl: `/quotes/accept?token=${token}`,
+      ...passWarnings(issued),
     });
   };
 
@@ -649,21 +750,20 @@ export interface AcceptQuoteInput {
 function quoteMemoKey(input: { token?: string; idempotencyKey?: string }): string | undefined {
   const key = input.idempotencyKey;
   if (typeof key !== 'string' || key.length === 0) return undefined;
-  return typeof input.token === 'string' && input.token.length > 0 ? JSON.stringify(['token', hashToken(input.token), key]) : key;
+  return typeof input.token === 'string' && input.token.length > 0 ? JSON.stringify(['token', hashQuoteToken(input.token), key]) : key;
 }
 
-export function acceptQuote(ctx: WorkspaceContext, input: AcceptQuoteInput): Result {
+/** `at` is the instant of a call that has judged something on it already (the portal's link); never a caller's input. */
+export function acceptQuote(ctx: WorkspaceContext, input: AcceptQuoteInput, at?: string): Result {
   const run = (): Result => {
     // Resolve the quote either by its single-use token (the cloud accept host) or by id (the human
     // "Als angenommen markieren" path). The token lookup is §H-TENANT scoped, so a token minted in
     // another workspace can never resolve here.
     let quoteId = input.quoteId;
     if (typeof input.token === 'string' && input.token.length > 0) {
-      const row = ctx.store.db
-        .prepare("SELECT id FROM document WHERE workspace_id = ? AND type = 'quote' AND accept_token_hash = ?")
-        .get(ctx.workspaceId, hashToken(input.token)) as { id: string } | undefined;
-      if (row === undefined) return err('invalid_token', {});
-      quoteId = row.id;
+      const named = quoteIdForToken(ctx, input.token);
+      if (named === undefined) return err('invalid_token', {});
+      quoteId = named;
     }
     if (typeof quoteId !== 'string' || quoteId.length === 0) {
       return err('invalid_input', { field: 'quoteId', reason: 'quotes_accept needs a quoteId or a token' });
@@ -671,15 +771,15 @@ export function acceptQuote(ctx: WorkspaceContext, input: AcceptQuoteInput): Res
 
     const cols = readQuoteColumns(ctx, quoteId);
     if (cols === undefined) return err('not_found', { quoteId });
-    const before = getDocument(ctx, { documentId: quoteId });
-    if (!before.ok) return before;
-    const doc = (before as unknown as { document: { status: string; contactId: string | null } }).document;
-
     // ONE accept instant (critic r1 F4 on sales-book-day): the binding-window check judges its book day, and the
     // `accepted` status row is stamped with the same instant, so the accepted VAT basis (`quoteFigures`, the book
     // day of that row) is the day the window was judged on.
-    const acceptAt = ctx.clock.now();
+    const acceptAt = at ?? ctx.clock.now();
     const acceptDay = bookToday(ctx, acceptAt);
+    const before = getDocument(ctx, { documentId: quoteId }, acceptDay);
+    if (!before.ok) return before;
+    const doc = (before as unknown as { document: { status: string; contactId: string | null } }).document;
+
     // OR Art. 3: acceptance after the binding window has closed is refused.
     if (typeof cols.valid_until === 'string' && cols.valid_until.length > 0 && cols.valid_until < acceptDay) {
       return err('quote_expired', { quoteId, validUntil: cols.valid_until });
@@ -725,9 +825,12 @@ export function acceptQuote(ctx: WorkspaceContext, input: AcceptQuoteInput): Res
  */
 export function transitionDocumentVerb(
   ctx: WorkspaceContext,
-  input: { documentId: string; to: string; idempotencyKey?: string; overrideReason?: string },
+  input: { documentId: string; to: string; idempotencyKey?: string; overrideReason?: string; expectStatus?: string; expectSettledMinor?: number; expectVersion?: number },
 ): Result {
   if (input.to === 'accepted' && typeof input.documentId === 'string' && readQuoteColumns(ctx, input.documentId) !== undefined) {
+    // K0 re-critic R2-L1: a stated expectation is judged on this route too, never silently dropped.
+    const unexpected = expectationRefusal(input, 'documentId', input.documentId, { status: currentDocumentStatus(ctx, input.documentId) });
+    if (unexpected !== null) return unexpected;
     const key =
       typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0
         ? JSON.stringify([input.documentId, input.idempotencyKey])
@@ -754,11 +857,9 @@ export function declineQuote(ctx: WorkspaceContext, input: DeclineQuoteInput): R
   const run = (): Result => {
     let quoteId = input.quoteId;
     if (typeof input.token === 'string' && input.token.length > 0) {
-      const row = ctx.store.db
-        .prepare("SELECT id FROM document WHERE workspace_id = ? AND type = 'quote' AND accept_token_hash = ?")
-        .get(ctx.workspaceId, hashToken(input.token)) as { id: string } | undefined;
-      if (row === undefined) return err('invalid_token', {});
-      quoteId = row.id;
+      const named = quoteIdForToken(ctx, input.token);
+      if (named === undefined) return err('invalid_token', {});
+      quoteId = named;
     }
     if (typeof quoteId !== 'string' || quoteId.length === 0) {
       return err('invalid_input', { field: 'quoteId', reason: 'quotes_decline needs a quoteId or a token' });
@@ -806,6 +907,8 @@ export function sweepExpiredQuotes(ctx: WorkspaceContext, input: SweepExpiredInp
 
 export interface ReviseQuoteInput {
   quoteId: string;
+  /** D343: why a blocked, paused or no longer active customer gets a new version (audited). */
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
@@ -824,7 +927,7 @@ export function reviseQuote(ctx: WorkspaceContext, input: ReviseQuoteInput): Res
     const before = getDocument(ctx, { documentId: input.quoteId });
     if (!before.ok) return before;
     const sourceView = before as unknown as {
-      document: { status: string; contactId: string | null; currency: string; supplyDate?: string | null };
+      document: { status: string; contactId: string | null; currency: string; supplyDate?: string | null; title?: string | null; reference?: string | null; costCenterId?: string };
     };
     const source = sourceView.document;
     const sourceLines: DocumentLineCopySource[] = readDocumentLines(ctx, input.quoteId);
@@ -852,7 +955,7 @@ export function reviseQuote(ctx: WorkspaceContext, input: ReviseQuoteInput): Res
 
     // Clone the FROZEN lines (byte-for-byte, no re-resolution) into a fresh draft, through A10's one
     // line copy (S5.7): a revision keeps the `optional` flags, never the picks (it is a new offer).
-    const cloned: DocumentLineInput[] = sourceLines.map((l) => copyLine(l, 'revise'));
+    const cloned: DocumentLineInput[] = sourceLines.map((l) => copyLine(ctx, l, 'revise'));
     // D164: a revision keeps the document-level Leistungsdatum as well as each line's own date.
     const created = createDocument(ctx, {
       type: 'quote',
@@ -860,10 +963,15 @@ export function reviseQuote(ctx: WorkspaceContext, input: ReviseQuoteInput): Res
       lines: cloned,
       currency: source.currency,
       supplyDate: source.supplyDate ?? null,
+      // US-A10.10: a new version keeps the title and the customer's reference.
+      title: source.title ?? null,
+      reference: source.reference ?? null,
+      ...(source.costCenterId !== undefined ? { costCenterId: source.costCenterId } : {}),
       // K2 integration critic 23.11.2026: a revision continues a quote already sent; an archived customer
       // is recorded as an audited override, never a refusal (warn, don't block).
-      overrideReason: `Fortsetzung: neue Version von Offerte ${quoteNumberOf(ctx, input.quoteId)}`,
-    });
+      ...(input.overrideReason !== undefined ? { overrideReason: input.overrideReason } : {}),
+      // D343: the customer was asked about with the version before, so late and over the limit are told here.
+    }, { copied: cloned.map(() => true), ownFieldsFrom: input.quoteId, continuation: `Fortsetzung: neue Version von Offerte ${quoteNumberOf(ctx, input.quoteId)}`, tellOnly: true }); // D00 G1 (R1): the engine's copies keep their stamps
     if (!created.ok) return created;
     const newId = documentIdOf(created);
     ctx.store.db
@@ -871,6 +979,7 @@ export function reviseQuote(ctx: WorkspaceContext, input: ReviseQuoteInput): Res
         "UPDATE document SET version = ?, supersedes_id = ?, valid_until = ?, deal_id = ?, intro = ?, outro = ? WHERE workspace_id = ? AND id = ?",
       )
       .run(cols.version + 1, input.quoteId, cols.valid_until, cols.deal_id, cols.intro, cols.outro, ctx.workspaceId, newId);
+    copyPartsByLine(ctx, input.quoteId, newId, 'revise');
 
     // Retire the old version: A10 allows `sent|declined|expired -> superseded`; an accepted or
     // converted quote is the binding record and is refused there (`illegal_transition`).
@@ -882,7 +991,7 @@ export function reviseQuote(ctx: WorkspaceContext, input: ReviseQuoteInput): Res
 
     const view = quoteViewOf(ctx, newId);
     if (!view.ok) return view;
-    return ok({ ...(view as unknown as Record<string, unknown>), supersededId: input.quoteId, ...passWarnings(created) });
+    return ok({ ...(view as unknown as Record<string, unknown>), supersededId: input.quoteId, ...ownFieldsTold(ctx, 'document', newId), ...passWarnings(created) });
   };
 
   return runTx(ctx, 'quotes_revise', input.idempotencyKey, run);
@@ -893,6 +1002,8 @@ export interface ConvertQuoteInput {
   to: string;
   /** US-C02.11: convert only these positions (required lines or picked options). */
   positions?: number[];
+  /** D343: why a blocked, paused, late or over-limit customer gets the new document (audited). */
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
@@ -907,6 +1018,7 @@ export function convertQuote(ctx: WorkspaceContext, input: ConvertQuoteInput): R
     documentId: input.quoteId,
     toType: input.to,
     ...(input.positions !== undefined ? { positions: input.positions } : {}),
+    ...(input.overrideReason !== undefined ? { overrideReason: input.overrideReason } : {}),
     ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
   });
 }

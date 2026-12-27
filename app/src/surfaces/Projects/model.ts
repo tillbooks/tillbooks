@@ -124,8 +124,11 @@ export function parseAmountToMinor(text: string): number | null {
   return whole * 100 + rappen;
 }
 
-/** Order projects for the nested list: roots by code, each followed by its children by code. */
-export function nestProjects(projects: readonly Project[]): { project: Project; isChild: boolean }[] {
+/**
+ * Order projects for the nested list: each root followed by its children. By code, unless `order` is null: then the
+ * rows keep the order they come in (a sorted list orders the roots and, under each, its children).
+ */
+export function nestProjects(projects: readonly Project[], order: ((a: Project, b: Project) => number) | null = (a, b) => a.code.localeCompare(b.code)): { project: Project; isChild: boolean }[] {
   const byParent = new Map<string, Project[]>();
   const roots: Project[] = [];
   const ids = new Set(projects.map((p) => p.id));
@@ -140,12 +143,12 @@ export function nestProjects(projects: readonly Project[]): { project: Project; 
       roots.push(p);
     }
   }
-  const byCode = (a: Project, b: Project) => a.code.localeCompare(b.code);
+  const ordered = (list: Project[]) => (order === null ? list : list.sort(order));
   const out: { project: Project; isChild: boolean }[] = [];
   const push = (p: Project, isChild: boolean) => {
     out.push({ project: p, isChild });
-    for (const child of (byParent.get(p.id) ?? []).sort(byCode)) push(child, true);
+    for (const child of ordered(byParent.get(p.id) ?? [])) push(child, true);
   };
-  for (const root of roots.sort(byCode)) push(root, false);
+  for (const root of ordered(roots)) push(root, false);
   return out;
 }

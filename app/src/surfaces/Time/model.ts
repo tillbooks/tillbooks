@@ -157,3 +157,13 @@ export function formatMinutes(minutes: number): string {
   const m = minutes % 60;
   return `${h}:${String(m).padStart(2, '0')}`;
 }
+
+/** Minutes in hours, as a column of hours sorts and filters them. */
+export const hoursOf = (minutes: number | null | undefined): number | null => (minutes === null || minutes === undefined ? null : Math.round((minutes / 60) * 100) / 100);
+/** The value list of such a column says h:mm, as its cells do. */
+export const hoursBucket = (minutes: number | null | undefined): { key: string; label: string; text: string; order: number } => {
+  const hours = hoursOf(minutes);
+  if (hours === null || minutes === null || minutes === undefined) return { key: '', label: '', text: '', order: Number.MAX_SAFE_INTEGER };
+  const text = formatMinutes(minutes);
+  return { key: String(hours), label: text, text, order: hours };
+};

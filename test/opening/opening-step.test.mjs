@@ -82,7 +82,7 @@ const AS_OF = '2026-01-01';
 // --- 0. a carried year (critic SHOULD-2, 02.12.2026) ------------------------------------------------
 
 test('INVARIANT carried year refused: after a real close_year, preview and post of the next year both refuse carried_forward, writing nothing', () => {
-  const fx = fixture();
+  const fx = fixture(freshDeps('2027-02-15T00:00:00.000Z'));
   const first = fx.call('set_opening_balances', { lines: balanced(fx), asOf: AS_OF, idempotencyKey: 'cy-1' });
   assert.equal(first.ok, true, JSON.stringify(first));
   const closed = fx.call('close_year', { year: '2026', idempotencyKey: 'cy-close' });
@@ -333,7 +333,8 @@ test('origin: an opening entry the G09 migration committed reads origin=migratio
   const staged = call('migration_commit_step', { planId, stepId, idempotencyKey: 'mg-commit' });
   assert.equal(staged.staged, true, JSON.stringify(staged));
   grantRealBackup(fx.deps, planId);
-  assert.equal(call('migration_record_approval', { planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'mg-appr' }).ok, true);
+  // D284: a migration step is approved by a person, never by the agent seat.
+  assert.equal(getAction('migration_record_approval').run({ ...fx.deps, actor: 'studio' }, { workspaceId: fx.workspaceId, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'mg-appr' }).ok, true);
   const committed = call('migration_commit_step', { planId, stepId, idempotencyKey: 'mg-commit' });
   assert.equal(committed.ok, true, JSON.stringify(committed));
 

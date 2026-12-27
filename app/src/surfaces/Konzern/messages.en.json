@@ -1,0 +1,170 @@
+{
+  "nav": {
+    "konzern": "Group",
+    "konzernSettings": "Group settings"
+  },
+  "konzern": {
+    "title": "Group",
+    "settingsTitle": "Group settings",
+    "settings": "Group settings",
+    "settingsHint": "Depth, chart source, rates, agent",
+    "noWorkspace": "Choose a company to see its group.",
+    "noGroup": "This company belongs to no group",
+    "toSettings": "Open settings",
+    "off": "The group is switched off",
+    "offGroup": {
+      "one": "{name}, 1 company",
+      "other": "{name}, {n} companies"
+    },
+    "switchOn": "Switch on group view",
+    "add": "Add",
+    "openRow": "Open {label}",
+    "bar": {
+      "label": "Company",
+      "group": "Group"
+    },
+    "tab": {
+      "label": "Section",
+      "chart": "Group accounts {count}",
+      "mapping": "Mapping {count}",
+      "rates": "Rates {count}",
+      "vat": "VAT {count}",
+      "check": "Check {count}"
+    },
+    "col": {
+      "number": "Account",
+      "name": "Name",
+      "type": "Type",
+      "icRole": "Group role",
+      "groupAccount": "Group account",
+      "validFrom": "From",
+      "pair": "Currencies",
+      "asOf": "Date",
+      "period": "Applies to",
+      "rate": "Rate",
+      "company": "Company",
+      "finding": "Finding",
+      "amount": "Amount",
+      "partner": "Partner",
+      "senderCode": "Partner's code",
+      "senderRate": "Rate",
+      "receiverCode": "Your input tax code"
+    },
+    "type": {
+      "asset": "Assets",
+      "liability": "Liabilities",
+      "equity": "Equity",
+      "income": "Income",
+      "expense": "Expense"
+    },
+    "icRole": {
+      "none": "None",
+      "receivable": "Group receivable",
+      "payable": "Group payable",
+      "income": "Group income",
+      "expense": "Group expense"
+    },
+    "period": {
+      "day": "Day",
+      "month": "Month"
+    },
+    "chart": {
+      "caption": "Group chart of accounts",
+      "empty": "No group chart yet",
+      "create": "Create the group chart",
+      "hidden": "You see the group chart only with access to every company of the group",
+      "toMapping": "Go to your company's mapping"
+    },
+    "mapping": {
+      "caption": "Account mapping",
+      "same": "Same number",
+      "excluded": "Excluded",
+      "empty": "This company has no accounts you may read",
+      "toChart": "Go to the chart of accounts"
+    },
+    "rate": {
+      "caption": "Group rates",
+      "base": "Foreign currency",
+      "quote": "Group currency",
+      "empty": "No group rate yet",
+      "first": "Enter the first rate"
+    },
+    "check": {
+      "hiddenOne": "Not checked: 1 company you may not read.",
+      "noAccounts": "The accounts of this company could not be read.",
+      "retry": "Read again",
+      "denied": "The check needs the right to manage the group.",
+      "hidden": "Not checked: {count} companies you may not read.",
+      "dateUntil": "Up to {until}",
+      "dateRange": "From {since} to {until}",
+      "cleanHint": "Every balance counts on a group account.",
+      "assign": "Assign",
+      "padlock": "You lack the chart right in this company",
+      "caption": "Findings before a run",
+      "clean": "No findings",
+      "toChart": "Go to the group accounts",
+      "fromStart": "From the start",
+      "fromOptional": "Valid from, optional",
+      "view": "Customise view"
+    },
+    "finding": {
+      "unmapped_balance": "Balance without a group account",
+      "excluded_balance": "Balance excluded",
+      "ic_role_mismatch": "Group role does not fit"
+    },
+    "vat": {
+      "caption": "Partner VAT mapping",
+      "byRate": "By equal rate",
+      "empty": "No VAT mapping yet",
+      "first": "Enter the first mapping"
+    },
+    "key": {
+      "depth": "Depth",
+      "chartsource": "Group chart from",
+      "fxsharedrates": "Group rates for the companies",
+      "agentmanagers": "Agent may manage the group",
+      "fxratetypes": "Rate kinds"
+    },
+    "value": {
+      "depth": {
+        "off": "Off",
+        "view": "Group view",
+        "intercompany": "Intercompany",
+        "consolidation": "Consolidation"
+      },
+      "chartsource": {
+        "parent": "Parent company's chart",
+        "member": "A company's chart",
+        "own": "Empty"
+      },
+      "fxsharedrates": {
+        "off": "Off",
+        "on": "On"
+      },
+      "agentmanagers": {
+        "refuse": "No",
+        "allow": "Yes, when a person grants it"
+      },
+      "fxratetypes": {
+        "closing": "Closing",
+        "average": "Average",
+        "historical": "Historical",
+        "budget": "Budget"
+      }
+    }
+  },
+  "help": {
+    "Konzern": {
+      "title": "Group",
+      "body": "The group chart of accounts, the mapping of each company's accounts, the group rates and the check before a run. Pick the company or the group at the top. You see the group chart only when you may read every company of the group. Every change is a new version; nothing is overwritten.",
+      "concepts": [],
+      "docsPath": "introduction"
+    },
+    "KonzernSettings": {
+      "title": "Group settings",
+      "body": "The group's settings. The depth decides what the group uses: group view opens the chart, the mapping, the rates and the check; intercompany adds the partner companies and the group accounts. Lowering only hides, it deletes nothing. Only a person with the right to manage the group changes them.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

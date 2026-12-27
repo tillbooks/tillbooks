@@ -10,12 +10,13 @@ import assert from 'node:assert/strict';
 import { AUTOMATION_EVENT_IDS, automationEventDef } from '../../dist/core/automation/events.js';
 import { isNotAutomatable } from '../../dist/core/automation/denylist.js';
 
-test('stock.low_stock_reached is a registered automation event that rides stock_move', () => {
+test('stock.low_stock_reached is a registered automation event of the one stock writer (D01 §12)', () => {
   assert.ok(AUTOMATION_EVENT_IDS.includes('stock.low_stock_reached'));
   const def = automationEventDef('stock.low_stock_reached');
-  assert.equal(def.emittedBy, 'stock_move');
+  assert.equal(def.emittedBy, '', 'the writer notes the crossing, not one verb');
+  assert.deepEqual(def.selfTriggers, ['stock_move', 'inventory_move']);
   assert.equal(def.entityKind, 'item');
-  // The null-collapse path: a movement that does not cross resolves this to null and emits nothing.
+  // The path a saved rule reads the item by, the same for every verb that wrote the movement.
   assert.equal(def.entityIdPath, 'result.lowStockReachedItemId');
 });
 

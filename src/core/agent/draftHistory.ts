@@ -28,8 +28,15 @@ export type DraftHistoryEntry =
   | { event: 'closed'; kind: SystemClosureKind; at: string; by: string; reason: string; linkId?: string; replacedBy?: string }
   | { event: 'revived'; at: string; by: string; undoneLinkId: string }
   | { event: 'not_revived'; at: string; by: string; undoneLinkId: string; reason: string }
+  // Pick u4 (23.12.2026): the approval was taken back (`undo_bookings`), and the same proposal waits again as `refiledAs`
+  // (null when it can no longer be booked as it was). The row stays `executed`: the act and its undo are both on record.
+  | { event: 'undone'; at: string; by: string; refiledAs: string | null }
+  | { event: 'refiled'; at: string; by: string; undoneActionId: string }
   // D196: the agent decided this Vorschlag itself, under the owner's grant (`decisionGrant.ts`).
   | { event: 'decided_under_grant'; decision: 'approved' | 'rejected'; at: string; by: string; scope: 'reject' | 'decide'; grantedBy: string; grantedAt: string }
+  // A proposal nobody asked for as a person (the agent's, a rule's) met the second person for cancelling: `by` said yes first
+  // and counts as the one who asks from then on (`access/secondPerson.ts`).
+  | { event: 'first_yes'; at: string; by: string }
   // D209: the agent approved this Vorschlag on the owner's word (`decisionGrant.ts`): the words, verbatim, when
   // they were said, and the setting `agent.approve_on_owner_word` it rode (who switched it on, and when).
   | { event: 'decided_on_owner_word'; decision: 'approved'; at: string; by: string; quote: string; saidAt: string; grantedBy: string; grantedAt: string };

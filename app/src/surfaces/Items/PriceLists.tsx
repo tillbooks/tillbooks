@@ -27,13 +27,16 @@
  * `addPrice` was the worst of the three, because `12,50` is how a Swiss operator types twelve francs
  * fifty and the button simply went dead on it.
  */
-import { useCallback, useEffect, useMemo, useId, useState } from 'react';
+import { useCallback, useEffect, useMemo, useId, useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
-import { useT, useTStrict, formatMoney, formatDate } from '../../i18n';
+import { useT, useTStrict, formatMoney } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { EmptyState, ErrorBanner, PermissionDenied, Skeleton } from '../../components/states';
-import { OverflowMenu } from '../../components/OverflowMenu';
+import { DataTable } from '../../components/DataTable';
+import { useJustAdded, useTableList, type TableColumn } from '../../components/TableList';
+import { Status } from '../../components/Status';
 import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
 import { IconButton } from '../../components/IconButton';
@@ -59,16 +62,23 @@ export interface PriceListsProps {
    * the resolver stay: they are reads.
    */
   canManage: boolean;
+  /** D00 G1 (row preis-approve): the actor holds approve_price beside manage_master_data; else accept and reject are locked. */
+  canApprove?: boolean;
 }
 
 /** A pending destructive act on this tab: a whole list, or one item's price inside a list. */
 type Pending = { kind: 'list'; list: PriceList } | { kind: 'price'; row: PriceRow; name: string } | null;
 
+const listKey = (l: PriceList): string => l.id;
+const priceKey = (p: PriceRow): string => p.id;
+const NO_LISTS: PriceList[] = [];
+const NO_PRICES: PriceRow[] = [];
+
 function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
 }
 
-export function PriceLists({ workspaceId, items, baseCurrency, canManage }: PriceListsProps) {
+export function PriceLists({ workspaceId, items, baseCurrency, canManage, canApprove = false }: PriceListsProps) {
   const t = useT();
   const tStrict = useTStrict();
   const client = useClient();
@@ -87,7 +97,8 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
   /** Whether the contact register could be read at all. False degrades the picker to a typed id (P9). */
   const [contactsReadable, setContactsReadable] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
-  const [prices, setPrices] = useState<PriceRow[]>([]);
+  // null while the chosen list is read: nobody knows yet that it holds no price.
+  const [prices, setPrices] = useState<PriceRow[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [denied, setDenied] = useState(false);
   const [error, setError] = useState<Err | null>(null);
@@ -102,6 +113,9 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
   const [priceItemId, setPriceItemId] = useState('');
   const [priceAmount, setPriceAmount] = useState('');
   const [validFrom, setValidFrom] = useState('');
+  // D00 G1 (US-D00.48): an optional end day and quantity break; empty sends nothing (a row of today).
+  const [validTo, setValidTo] = useState('');
+  const [minQty, setMinQty] = useState('');
 
   // Resolve preview.
   const [resolveItemId, setResolveItemId] = useState('');
@@ -135,9 +149,12 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
     setLoading(false);
   }, [client, workspaceId]);
 
+  /** The list whose prices are asked for: an answer for the one just left is not shown under another name. */
+  const asked = useRef<string | null>(null);
   const loadPrices = useCallback(
     async (listId: string) => {
       const resp = await client.call('price_lists_get', { workspaceId, priceListId: listId });
+      if (asked.current !== listId) return;
       if (isErr(resp.body)) setError(resp.body);
       else setPrices(asArray<PriceRow>(resp.body.prices));
     },
@@ -149,8 +166,9 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
   }, [loadLists]);
 
   useEffect(() => {
+    asked.current = selected;
+    setPrices(null);
     if (selected !== null) void loadPrices(selected);
-    else setPrices([]);
   }, [selected, loadPrices]);
 
   /** The contacts that already hold a price list: one scope holds at most one (F4, `scope_taken`). */
@@ -161,6 +179,74 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
       ),
     [lists],
   );
+
+  const itemName = useMemo(() => new Map(items.map((i) => [i.id, i.name] as const)), [items]);
+  const contactName = useMemo(() => new Map(contacts.map((c) => [c.id, c.name] as const)), [contacts]);
+
+  const listColumns = useMemo<TableColumn<PriceList>[]>(() => {
+    const ofContact = (l: PriceList) => l.contactId !== undefined && l.contactId !== null;
+    return [
+      { key: 'name', name: true, header: t('item.name'), value: (l) => l.name },
+      { key: 'scope', kind: 'category', header: t('pricelists.scopeLabel'), value: (l) => t(ofContact(l) ? 'pricelists.scope.contact' : 'pricelists.scope.segment') },
+      { key: 'for', header: t('pricelists.for'), value: (l) => l.segment ?? (ofContact(l) ? (contactName.get(l.contactId as string) ?? l.contactId) : null) },
+    ];
+  }, [t, contactName]);
+  const listsTable = useTableList<PriceList>({
+    id: 'price-lists',
+    headId: `price-lists.${workspaceId}`,
+    name: t('pricelists.tab.title'),
+    columns: listColumns,
+    rows: lists ?? NO_LISTS,
+    rowKey: listKey,
+    loads: 'all',
+  });
+  const listAdded = useJustAdded(listsTable);
+
+  const anyState = (prices ?? NO_PRICES).some((p) => rowStatus(p) !== null);
+  const priceColumns = useMemo<TableColumn<PriceRow>[]>(
+    () => [
+      { key: 'item', name: true, header: t('pricelists.item'), value: (p) => itemName.get(p.itemId) ?? p.itemId },
+      { key: 'price', always: true, kind: 'amount', header: t('item.field.sales_price'), value: (p) => ({ minor: p.priceMinor, currency: p.currency }) },
+      { key: 'from', kind: 'date', header: t('pricelists.field.valid_from'), value: (p) => p.validFrom },
+      { key: 'to', kind: 'date', header: t('pricelists.field.valid_to'), value: (p) => p.validTo ?? null },
+      {
+        key: 'minQty',
+        kind: 'number',
+        header: t('pricelists.field.min_qty'),
+        value: (p) => (p.minQtyMilli === undefined ? null : p.minQtyMilli / 1000),
+        render: (p) => (p.minQtyMilli === undefined ? null : `${p.minQtyMilli / 1000}${p.unit !== undefined ? ` ${p.unit}` : ''}`),
+      },
+      {
+        key: 'status',
+        kind: 'status',
+        // A price that waits or was refused must never read like one that holds, so its mark cannot be switched off.
+        always: anyState,
+        header: t('pricelists.state'),
+        value: (p) => {
+          const state = rowStatus(p);
+          return state === null ? null : t(`pricelists.status.${state}`);
+        },
+        render: (p) => {
+          const state = rowStatus(p);
+          return state === null ? null : <Status kind={state === 'rejected' ? 'danger' : 'pending'} label={t(`pricelists.status.${state}`)} />;
+        },
+      },
+    ],
+    [t, itemName, anyState],
+  );
+  const pricesTable = useTableList<PriceRow>({
+    id: 'price-list-prices',
+    // Another list holds other items: a filter ends with the list it was set on.
+    headId: `price-list-prices.${workspaceId}.${selected ?? ''}`,
+    name: t('pricelists.prices'),
+    columns: priceColumns,
+    rows: prices ?? NO_PRICES,
+    rowKey: priceKey,
+    loads: 'all',
+    remember: false,
+    configurable: selected !== null,
+  });
+  const priceAdded = useJustAdded(pricesTable);
 
   async function createList() {
     setError(null);
@@ -177,6 +263,7 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
     }
     setName('');
     setScopeValue('');
+    listAdded((resp.body.priceList as { id?: string } | undefined)?.id);
     void loadLists();
   }
 
@@ -191,6 +278,8 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
       itemId: priceItemId,
       priceMinor,
       validFrom: validFrom.trim(),
+      ...(validTo.trim() !== '' ? { validTo: validTo.trim() } : {}),
+      ...(minQtyMilli(minQty) !== null ? { minQtyMilli: minQtyMilli(minQty) } : {}),
       idempotencyKey: idemKey('plp'),
     });
     if (isErr(resp.body)) {
@@ -198,6 +287,7 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
       return;
     }
     setPriceAmount('');
+    priceAdded((resp.body.priceListItem as { id?: string } | undefined)?.id);
     void loadPrices(selected);
   }
 
@@ -218,6 +308,31 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
       priceListId: selected,
       itemId: row.itemId,
       idempotencyKey: idemKey('plup'),
+    });
+    if (isErr(resp.body)) {
+      setError(resp.body);
+      return;
+    }
+    void loadPrices(selected);
+  }
+
+  /** The act takes every dated price of the item, so the question counts them all and names those a filter hides. */
+  function unsetMessage(row: PriceRow, name: string): string {
+    const count = (prices ?? NO_PRICES).filter((p) => p.itemId === row.itemId).length;
+    if (count < 2) return t('pricelists.confirmUnset', { name });
+    const hidden = count - pricesTable.rows.filter((p) => p.itemId === row.itemId).length;
+    return `${t('pricelists.confirmUnsetMany', { count, name })}${hidden > 0 ? ` ${t('pricelists.confirmUnsetHidden', { hidden })}` : ''}`;
+  }
+
+  /** D00 G1: the second person accepts or rejects a waiting row (or a waiting removal). */
+  async function decide(row: PriceRow, decision: 'accept' | 'reject') {
+    if (selected === null) return;
+    setError(null);
+    const resp = await client.call('price_change_decide', {
+      workspaceId,
+      priceRowId: row.id,
+      decision,
+      idempotencyKey: idemKey('pcd'),
     });
     if (isErr(resp.body)) {
       setError(resp.body);
@@ -260,8 +375,6 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
     setResolveResult({ priceMinor: body.priceMinor, currency: body.currency, source: body.source });
   }
 
-  const itemName = new Map(items.map((i) => [i.id, i.name] as const));
-  const contactName = new Map(contacts.map((c) => [c.id, c.name] as const));
 
   /**
    * Why each primary is unavailable, or null when it is ready. One string per precondition (D15/C3),
@@ -282,7 +395,11 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
         ? t('pricelists.needAmount')
         : !isIsoDay(validFrom)
           ? t('pricelists.needValidFrom')
-          : null;
+          : validTo.trim() !== '' && (!isIsoDay(validTo) || validTo.trim() < validFrom.trim())
+            ? t('pricelists.needValidTo')
+            : minQty.trim() !== '' && minQtyMilli(minQty) === null
+              ? t('pricelists.needMinQty')
+              : null;
   const previewBlocked = resolveItemId === '' ? t('pricelists.needResolveItem') : null;
 
   if (loading) {
@@ -383,53 +500,27 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
         // anlegen" would be the same control twice on one screen.
         <EmptyState title={t('pricelists.empty')} hint={t('pricelists.emptyHint')} />
       ) : (
-        <ul className="item-list">
-          {lists.map((list) => (
-            <li key={list.id} className="item-row">
-              {/* The list whose prices show below is the CURRENT row (K-22): announced, and the pill. */}
-              <button
-                type="button"
-                className="item-row-open"
-                aria-current={selected === list.id ? 'true' : undefined}
-                onClick={() => setSelected(selected === list.id ? null : list.id)}
-              >
-                {list.name}
-              </button>
-              <span className="item-tag">
-                {list.contactId !== undefined && list.contactId !== null
-                  ? t('pricelists.scope.contact')
-                  : t('pricelists.scope.segment')}
-              </span>
-              <span className="item-unit">
-                {list.segment ??
-                  (list.contactId !== undefined && list.contactId !== null
-                    ? contactName.get(list.contactId) ?? list.contactId
-                    : '')}
-              </span>
-              {canManage && (
-                <span className="item-actions">
-                  <OverflowMenu
-                    quiet
-                    label={t('pricelists.listActions', { name: list.name })}
-                    items={[
-                      {
-                        key: 'delete',
-                        label: t('pricelists.action.delete'),
-                        onSelect: () => setPending({ kind: 'list', list }),
-                        danger: true,
-                      },
-                    ]}
-                  />
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
+        <DataTable
+          list={listsTable}
+          caption={t('pricelists.tab.title')}
+          onRowClick={(list) => setSelected(selected === list.id ? null : list.id)}
+          rowLabel={(list) => list.name}
+          // The list whose prices show below is the current row (K-22).
+          isRowCurrent={(list) => list.id === selected}
+          {...(canManage
+            ? {
+                rowActionsLabel: (list: PriceList) => t('pricelists.listActions', { name: list.name }),
+                rowActions: (list: PriceList) => [
+                  { key: 'delete', label: t('pricelists.action.delete'), onSelect: () => setPending({ kind: 'list', list }), danger: true },
+                ],
+              }
+            : {})}
+        />
       )}
 
       {selected !== null && (
         <div className="pricelists-prices form-stack">
-          <h2 className="form-section-title">{t('pricelists.prices')}</h2>
+          <h2 className="form-section-title">{t('pricelists.pricesOf', { name: (lists ?? []).find((l) => l.id === selected)?.name ?? '' })}</h2>
           {canManage && (
           <>
           <div className="item-row2">
@@ -460,13 +551,16 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
               rather than coercing it, so the browser's own picker is both the correct input and the
               one that renders in the operator's locale for free.
             */}
-            <input
-              type="date"
-              className="field"
-              value={validFrom}
-              onChange={(e) => setValidFrom(e.target.value)}
-            />
+            <DateField draft value={validFrom || null} onChange={(iso) => setValidFrom(iso ?? '')} />
           </Field>
+          <div className="item-row2">
+            <Field label={t('pricelists.field.valid_to')}>
+              <DateField draft value={validTo || null} onChange={(iso) => setValidTo(iso ?? '')} />
+            </Field>
+            <Field label={t('pricelists.field.min_qty')}>
+              <input className="field item-num" inputMode="decimal" value={minQty} onChange={(e) => setMinQty(e.target.value)} />
+            </Field>
+          </div>
           <div className="pricelists-action form-actions">
             <button
               type="button"
@@ -488,37 +582,33 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
           </>
           )}
 
-          {prices.length === 0 ? (
+          {prices === null && error !== null ? null : prices !== null && prices.length === 0 ? (
             <p className="field-hint">{t('pricelists.emptyPrices')}</p>
           ) : (
-            <ul className="item-list">
-              {prices.map((p) => {
-                const label = itemName.get(p.itemId) ?? p.itemId;
-                return (
-                  <li key={p.id} className="item-row">
-                    <span className="item-name">{label}</span>
-                    <span className="item-price item-num t-money">{formatMoney(p.priceMinor, p.currency)}</span>
-                    <span className="item-unit">{formatDate(p.validFrom)}</span>
-                    {canManage && (
-                      <span className="item-actions">
-                        <OverflowMenu
-                          quiet
-                          label={t('pricelists.rowActions', { name: label })}
-                          items={[
-                            {
-                              key: 'unset',
-                              label: t('pricelists.action.unsetPrice'),
-                              onSelect: () => setPending({ kind: 'price', row: p, name: label }),
-                              danger: true,
-                            },
-                          ]}
-                        />
-                      </span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+            <DataTable
+              list={pricesTable}
+              loading={prices === null}
+              caption={t('pricelists.prices')}
+              {...(canManage
+                ? {
+                    rowActionsLabel: (p: PriceRow) => t('pricelists.rowActions', { name: itemName.get(p.itemId) ?? p.itemId }),
+                    rowActions: (p: PriceRow) => [
+                      ...(rowStatus(p) === 'pending' || rowStatus(p) === 'closeRequested'
+                        ? [
+                            { key: 'accept', label: t('pricelists.action.accept'), onSelect: () => void decide(p, 'accept'), disabled: !canApprove },
+                            { key: 'reject', label: t('pricelists.action.reject'), onSelect: () => void decide(p, 'reject'), disabled: !canApprove },
+                          ]
+                        : []),
+                      {
+                        key: 'unset',
+                        label: t('pricelists.action.unsetPrice'),
+                        onSelect: () => setPending({ kind: 'price', row: p, name: itemName.get(p.itemId) ?? p.itemId }),
+                        danger: true,
+                      },
+                    ],
+                  }
+                : {})}
+            />
           )}
         </div>
       )}
@@ -601,7 +691,7 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
 
       {pending !== null && pending.kind === 'price' && (
         <ConfirmDialog
-          message={t('pricelists.confirmUnset', { name: pending.name })}
+          message={unsetMessage(pending.row, pending.name)}
           confirmLabel={t('pricelists.confirmUnsetConfirm')}
           cancelLabel={t('item.cancel')}
           onConfirm={() => void removePrice(pending.row)}
@@ -620,6 +710,22 @@ export function PriceLists({ workspaceId, items, baseCurrency, canManage }: Pric
  * edit instead. Falls back to the generic mapped message when the id names a list this tab has not
  * loaded, which is the case right after another session created it.
  */
+/** D00 G1: a quantity typed in whole or decimal units, in thousandths; null when it is not a positive number. */
+function minQtyMilli(text: string): number | null {
+  const v = Number(text.trim().replace(',', '.'));
+  if (text.trim() === '' || !Number.isFinite(v) || v <= 0) return null;
+  const milli = Math.round(v * 1000);
+  return Math.abs(milli - v * 1000) < 1e-6 ? milli : null;
+}
+
+/** D00 G1: which waiting state a row shows, or null for a row of today. */
+function rowStatus(p: PriceRow): 'pending' | 'rejected' | 'closeRequested' | null {
+  if (p.status === 'pending') return 'pending';
+  if (p.status === 'rejected') return 'rejected';
+  if (p.closeRequested === true) return 'closeRequested';
+  return null;
+}
+
 function scopeTakenMessage(
   err: Err,
   lists: PriceList[],

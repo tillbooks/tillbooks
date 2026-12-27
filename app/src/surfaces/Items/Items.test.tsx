@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter } from 'react-router-dom';
 import { PrefsProvider } from '../../lib/prefs';
-import { seededPrefs, SHEET_VIEW } from './testPrefs';
+import { more, searchBox, seededPrefs, SHEET_VIEW } from './testPrefs';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -102,14 +102,14 @@ const ARCHIVED_ITEM = {
 
 const SAMPLE_VAT = [{ code: 'V81', label: '8.1% Normalsatz' }];
 
-function renderItems(canned: Canned, workspaceId: string | null = 'ws_test') {
+function renderItems(canned: Canned, workspaceId: string | null = 'ws_test', prefs: Record<string, string | string[]> = {}) {
   const client = new TillClient(fakeTransport(canned));
   return render(
     <TillClientProvider client={client}>
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
           <MemoryRouter>
-            <PrefsProvider store={seededPrefs(SHEET_VIEW)}>
+            <PrefsProvider store={seededPrefs({ ...SHEET_VIEW, ...prefs })}>
             <Items />
           </PrefsProvider>
             </MemoryRouter>
@@ -189,8 +189,8 @@ describe('Items, five states', () => {
   it('renders an empty state when a search matches nothing', async () => {
     renderItems(happyCanned());
     await screen.findByText('Beratung');
-    await userEvent.type(screen.getByPlaceholderText('Artikel suchen'), 'zzznomatch');
-    expect(await screen.findByText('Kein Artikel passt zur Suche.')).toBeInTheDocument();
+    await userEvent.type(await searchBox(), 'zzznomatch');
+    expect(await screen.findByText('«zzznomatch» ist nicht in dieser Ansicht.')).toBeInTheDocument();
   });
 
   it('renders an error banner when list_items rejects', async () => {
@@ -208,8 +208,10 @@ describe('Items, five states', () => {
     expect(await screen.findByText('Beratung')).toBeInTheDocument();
     expect(screen.getByText('Workshop')).toBeInTheDocument();
     // Price renders through the shared money helper, not a raw minor-unit integer.
-    expect(screen.getByText('CHF 150.00')).toBeInTheDocument();
-    expect(screen.getByText("CHF 1'200.00")).toBeInTheDocument();
+    // The one currency stands once, in the head.
+    expect(screen.getByText('150.00')).toBeInTheDocument();
+    expect(screen.getByText("1'200.00")).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /Preis CHF/ })).toBeInTheDocument();
     // The archived row is excluded until the operator opts in.
     expect(screen.queryByText('Altprodukt')).not.toBeInTheDocument();
   });
@@ -217,8 +219,7 @@ describe('Items, five states', () => {
   it('surfaces archived rows, muted, when "show archived" is toggled', async () => {
     renderItems(happyCanned());
     await screen.findByText('Beratung');
-    await userEvent.click(screen.getByRole('button', { name: 'Filter hinzufügen' }));
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Archivierte anzeigen' }));
+    await more(/Archivierte anzeigen/, 'menuitemcheckbox');
     // The catalog is the shared DataTable now (D118 B2), so a row is a <tr>. The archived row reads
     // muted: its name steps down to the faint ink (`item-name--muted`), and it carries the tag.
     const nameEl = await screen.findByText('Altprodukt');
@@ -239,7 +240,7 @@ describe('Items, five states', () => {
 
 describe('Items, the tax column (K-19)', () => {
   it('shows the short rate in the cell and the full code name in a real tooltip', async () => {
-    renderItems(happyCanned());
+    renderItems(happyCanned(), 'ws_test', { 'items.list_columns': ['tax_code'] });
     const row = await screen.findByRole('row', { name: 'Beratung' });
     const cell = within(row).getByText('8.1%');
     // The long name no longer sits in the cell (it wrapped to three lines and set the row height).

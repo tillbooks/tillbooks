@@ -9,6 +9,14 @@
  * Common-table-expression names are dropped, since they are not tables.
  */
 
+import { DOOR_READS } from '../../dist/core/sales/erasedRecords.js';
+import { NAME_LOOK } from '../../dist/core/sales/erasedName.js';
+
+/** The door of every write asks these before the verb starts, and again when an approval runs. They are not the verb's reads. */
+const DOOR = new Set(DOOR_READS);
+/** Nor is the last look of an erasure: it runs after every write and only counts what still names the person. */
+const isNoReadOfTheVerb = (sql) => DOOR.has(sql) || sql.startsWith(NAME_LOOK);
+
 /** @type {{ reads: Set<string>, writes: Set<string>, mutates: Set<string>, readSql: Map<string, Set<string>>, mutateSql: Map<string, Set<string>> } | null} */
 let active = null;
 let installed = false;
@@ -37,7 +45,7 @@ function install(db) {
   for (const name of ['run', 'get', 'all', 'iterate']) {
     const original = proto[name];
     proto[name] = function traced(...params) {
-      if (active !== null) {
+      if (active !== null && !isNoReadOfTheVerb(String(this.source))) {
         const { reads, writes, mutates } = tablesOf(String(this.source));
         // The statement text per table, so a column-scoped classification can ask WHICH columns.
         const sql = String(this.source);

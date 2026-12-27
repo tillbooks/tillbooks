@@ -4,7 +4,7 @@
  * default first. The transport is canned per action; every name and amount here is invented.
  */
 import { beforeEach, describe, expect, it } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 import { TillClientProvider } from '../../lib/client-context';
@@ -266,7 +266,7 @@ describe('D219: by question reads exactly what the grid reads', () => {
       };
       renderWith(counting, { 'overview.layout': layout });
       await ready();
-      await new Promise((r) => setTimeout(r, 1500));
+      await act(() => new Promise<void>((r) => setTimeout(r, 1500)));
       for (const n of Object.values(calls)) expect(n).toBeLessThan(6);
     });
   }

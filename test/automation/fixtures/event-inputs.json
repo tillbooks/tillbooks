@@ -1,0 +1,1904 @@
+{
+ "accrual_post": [
+  "accrualId",
+  "agentReason",
+  "idempotencyKey",
+  "seen",
+  "workspaceId"
+ ],
+ "accrual_reverse": [
+  "accrualId",
+  "agentReason",
+  "idempotencyKey",
+  "reason",
+  "workspaceId"
+ ],
+ "apply_qr_match": [
+  "agentReason",
+  "confirmed",
+  "creditId",
+  "idempotencyKey",
+  "invoiceId",
+  "mode",
+  "workspaceId"
+ ],
+ "apply_supplier_prepayment": [
+  "accountId",
+  "agentReason",
+  "amountMinor",
+  "billShows",
+  "date",
+  "idempotencyKey",
+  "inputVat",
+  "supplierPrepaymentId",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "apply_vendor_credit": [
+  "agentReason",
+  "applications",
+  "date",
+  "idempotencyKey",
+  "vendorCreditId",
+  "workspaceId"
+ ],
+ "approve_drafted_action": [
+  "actionId",
+  "allowFuture",
+  "bookAgain",
+  "expectedRefundOver",
+  "lastWayBackSeen",
+  "overrideReason",
+  "ownerWord",
+  "text",
+  "workspaceId"
+ ],
+ "approve_entries": [
+  "agentReason",
+  "entries",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "approve_entry": [
+  "agentReason",
+  "entryId",
+  "idempotencyKey",
+  "note",
+  "workspaceId"
+ ],
+ "approve_vendor_bill": [
+  "agentReason",
+  "expectedFingerprint",
+  "idempotencyKey",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "archive_cash_register": [
+  "agentReason",
+  "idempotencyKey",
+  "registerId",
+  "workspaceId"
+ ],
+ "archive_document_template": [
+  "idempotencyKey",
+  "templateId",
+  "workspaceId"
+ ],
+ "archive_workspace": [
+  "archived",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "asset_acquire": [
+  "acquisitionCostRappen",
+  "agentReason",
+  "assetId",
+  "capitaliseBelowThreshold",
+  "capitaliseBelowThresholdReason",
+  "costCenterId",
+  "creditAccountId",
+  "date",
+  "description",
+  "idempotencyKey",
+  "inputTaxRappen",
+  "residualValueRappen",
+  "source",
+  "sourceDocumentId",
+  "taxCode",
+  "vatAccountId",
+  "workspaceId"
+ ],
+ "asset_depreciation_run_post": [
+  "agentReason",
+  "description",
+  "idempotencyKey",
+  "postingDate",
+  "runId",
+  "workspaceId"
+ ],
+ "asset_dispose": [
+  "agentReason",
+  "assetId",
+  "counterpartyName",
+  "crossYearSale",
+  "crossYearSaleReason",
+  "disposalDate",
+  "expectPreviewSha256",
+  "gainLossAccountId",
+  "idempotencyKey",
+  "marketValueRappen",
+  "notes",
+  "proceedsAccountId",
+  "proceedsBooking",
+  "proceedsBookingReason",
+  "proceedsInvoiceId",
+  "proceedsPaymentId",
+  "proceedsRappen",
+  "reason",
+  "relatedParty",
+  "tradeIn",
+  "workspaceId"
+ ],
+ "bank_channel_connect": [
+  "agentReason",
+  "bankRef",
+  "channelKind",
+  "confirm",
+  "confirmBankKeys",
+  "connectionId",
+  "expectedBankKeyHashes",
+  "host",
+  "idempotencyKey",
+  "keyLength",
+  "routeBankAccountIds",
+  "scopes",
+  "workspaceId"
+ ],
+ "bank_sync": [
+  "agentReason",
+  "bankAccountId",
+  "connectionId",
+  "dateRange",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "billing_generate_invoice": [
+  "actor",
+  "ceilingMode",
+  "ceilingReason",
+  "contactId",
+  "fromDate",
+  "groupBy",
+  "idempotencyKey",
+  "overrideReason",
+  "projectId",
+  "rebill",
+  "selection",
+  "throughDate",
+  "timeEntryIds",
+  "workspaceId"
+ ],
+ "billing_release_time": [
+  "actor",
+  "idempotencyKey",
+  "invoiceId",
+  "lineIds",
+  "workspaceId"
+ ],
+ "book_cash_entry": [
+  "agentReason",
+  "amountMinor",
+  "belegFileIds",
+  "costCenterId",
+  "counterAccountId",
+  "date",
+  "direction",
+  "idempotencyKey",
+  "parts",
+  "party",
+  "purpose",
+  "reasonId",
+  "registerId",
+  "text",
+  "vatCode",
+  "workspaceId"
+ ],
+ "capture_commit": [
+  "bookAgain",
+  "captureId",
+  "confirmDuplicate",
+  "corrections",
+  "expectedCaptureFingerprint",
+  "idempotencyKey",
+  "overrideReason",
+  "target",
+  "workspaceId"
+ ],
+ "capture_discard": [
+  "captureId",
+  "idempotencyKey",
+  "reason",
+  "workspaceId"
+ ],
+ "capture_document": [
+  "contentBase64",
+  "filename",
+  "idempotencyKey",
+  "mime",
+  "sourcePath",
+  "workspaceId"
+ ],
+ "capture_extract": [
+  "captureId",
+  "decoder",
+  "fields",
+  "idempotencyKey",
+  "qrPayload",
+  "source",
+  "workspaceId"
+ ],
+ "change_vendor_bill_due_date": [
+  "agentReason",
+  "dueDate",
+  "idempotencyKey",
+  "reason",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "close_cash_day": [
+  "agentReason",
+  "countedMinor",
+  "day",
+  "denominations",
+  "idempotencyKey",
+  "overrideReason",
+  "reason",
+  "registerId",
+  "surplusAsSale",
+  "workspaceId"
+ ],
+ "close_month": [
+  "agentReason",
+  "idempotencyKey",
+  "period",
+  "workspaceId"
+ ],
+ "comment_entry": [
+  "entryId",
+  "idempotencyKey",
+  "text",
+  "workspaceId"
+ ],
+ "confirm_creditor_iban": [
+  "agentReason",
+  "confirm",
+  "iban",
+  "idempotencyKey",
+  "vendorId",
+  "workspaceId"
+ ],
+ "confirm_match": [
+  "agentReason",
+  "allocations",
+  "bankTxnId",
+  "entryId",
+  "idempotencyKey",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "correct_vendor_bill": [
+  "agentReason",
+  "expectStatus",
+  "idempotencyKey",
+  "reason",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "correct_vendor_bill_vat": [
+  "agentReason",
+  "date",
+  "idempotencyKey",
+  "reason",
+  "taxCode",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "create_backup": [
+  "idempotencyKey",
+  "planId",
+  "workspaceId"
+ ],
+ "create_cash_register": [
+  "accountNumber",
+  "agentReason",
+  "costCenterId",
+  "currency",
+  "floatMinor",
+  "idempotencyKey",
+  "kind",
+  "ledgerAccountId",
+  "name",
+  "workspaceId"
+ ],
+ "create_contact": [
+  "address",
+  "companyContactId",
+  "customFields",
+  "defaultCurrency",
+  "description",
+  "email",
+  "idempotencyKey",
+  "kind",
+  "lang",
+  "ledgerGroundingEnabled",
+  "name",
+  "partyRole",
+  "paymentTermsDays",
+  "paymentTermsRule",
+  "requiresReference",
+  "roles",
+  "segments",
+  "templateId",
+  "vatNumber",
+  "workspaceId"
+ ],
+ "create_document": [
+  "contactId",
+  "costCenterId",
+  "currency",
+  "customFields",
+  "dueDate",
+  "idempotencyKey",
+  "intro",
+  "lines",
+  "notes",
+  "outro",
+  "overrideReason",
+  "reference",
+  "supplyDate",
+  "title",
+  "type",
+  "workspaceId"
+ ],
+ "create_document_template": [
+  "documentKind",
+  "fixedLocale",
+  "footerI18n",
+  "idempotencyKey",
+  "languageMode",
+  "lineItemColumns",
+  "logoDocumentId",
+  "name",
+  "workspaceId"
+ ],
+ "create_entry_for_txn": [
+  "agentReason",
+  "bankTxnId",
+  "contraAccountId",
+  "description",
+  "idempotencyKey",
+  "taxCode",
+  "workspaceId"
+ ],
+ "create_payment_batch": [
+  "agentReason",
+  "bankAccountId",
+  "confirmConversion",
+  "executionDate",
+  "expectPreviewSha256",
+  "idempotencyKey",
+  "itemIds",
+  "items",
+  "openCredits",
+  "setOffOnly",
+  "workspaceId"
+ ],
+ "create_supplier_prepayment": [
+  "agentReason",
+  "amountMinor",
+  "bankAccountId",
+  "currency",
+  "date",
+  "fxRate",
+  "idempotencyKey",
+  "purchaseOrderId",
+  "text",
+  "vendorId",
+  "workspaceId"
+ ],
+ "create_supplier_prepayment_invoice": [
+  "amountIsGross",
+  "amountMinor",
+  "billDate",
+  "confirmDuplicate",
+  "currency",
+  "dueDate",
+  "fxRate",
+  "idempotencyKey",
+  "inputVat",
+  "inputVatReason",
+  "lines",
+  "note",
+  "paymentMessage",
+  "paymentReference",
+  "paymentReferenceKind",
+  "purchaseOrderId",
+  "receiptRef",
+  "receivedDate",
+  "supplyDate",
+  "taxAmountMinor",
+  "taxCode",
+  "title",
+  "vendorId",
+  "vendorReference",
+  "workspaceId"
+ ],
+ "create_vendor_bill": [
+  "amountIsGross",
+  "amountMinor",
+  "attach",
+  "billDate",
+  "bookAgain",
+  "confirmDuplicate",
+  "costCenterId",
+  "currency",
+  "customFields",
+  "dueDate",
+  "expenseAccountId",
+  "fxRate",
+  "idempotencyKey",
+  "lines",
+  "note",
+  "overrideReason",
+  "ownerActor",
+  "paymentMessage",
+  "paymentReference",
+  "paymentReferenceKind",
+  "printedTotals",
+  "projectId",
+  "receiptRef",
+  "receivedDate",
+  "retentionMinor",
+  "retentionRateBp",
+  "supplyDate",
+  "taxAmountMinor",
+  "taxCode",
+  "title",
+  "vendorId",
+  "vendorReference",
+  "withoutBill",
+  "workspaceId"
+ ],
+ "deals_archive": [
+  "dealId",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "deals_mark": [
+  "dealId",
+  "idempotencyKey",
+  "lostReason",
+  "status",
+  "workspaceId"
+ ],
+ "deals_move": [
+  "dealId",
+  "idempotencyKey",
+  "pipelineId",
+  "stageId",
+  "workspaceId"
+ ],
+ "delivery_note_issue": [
+  "actor",
+  "agentReason",
+  "allowOldShipDay",
+  "allowReservedLot",
+  "allowShortDated",
+  "carrier",
+  "chargeDay",
+  "deliveryNoteId",
+  "idempotencyKey",
+  "invoice",
+  "overrideBlock",
+  "overrideReason",
+  "packages",
+  "shippedOn",
+  "trackingNumber",
+  "trackingUrl",
+  "weightGrams",
+  "workspaceId"
+ ],
+ "discard_testmandant": [
+  "agentReason",
+  "confirmed",
+  "idempotencyKey",
+  "planId",
+  "workspaceId"
+ ],
+ "dispatch_text_upsert": [
+  "agentReason",
+  "body",
+  "documentKind",
+  "locale",
+  "subject",
+  "workspaceId"
+ ],
+ "ebill_prepare": [
+  "idempotencyKey",
+  "invoiceId",
+  "workspaceId"
+ ],
+ "ebill_transmit": [
+  "agentReason",
+  "confirmed",
+  "deliveryId",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "env_copy": [
+  "agentReason",
+  "ahvNumbers",
+  "confirmed",
+  "force",
+  "idempotencyKey",
+  "maskScope",
+  "maskingReason",
+  "pseudonymKey",
+  "retainSecrets",
+  "sanitize",
+  "scaleFactor",
+  "scope",
+  "source",
+  "storedFiles",
+  "target",
+  "workspaceId"
+ ],
+ "env_create": [
+  "ahvNumbers",
+  "codeChannel",
+  "confirmed",
+  "dbPath",
+  "guardTier",
+  "idempotencyKey",
+  "maskScope",
+  "maskingReason",
+  "name",
+  "policy",
+  "pseudonymKey",
+  "runtimeTarget",
+  "sanitize",
+  "scaleFactor",
+  "scope",
+  "seed",
+  "source",
+  "storedFiles",
+  "tierRank",
+  "workspaceId"
+ ],
+ "env_delete": [
+  "agentReason",
+  "confirmed",
+  "force",
+  "idempotencyKey",
+  "name",
+  "workspaceId"
+ ],
+ "env_rename": [
+  "confirmed",
+  "idempotencyKey",
+  "name",
+  "newName",
+  "workspaceId"
+ ],
+ "env_reset": [
+  "agentReason",
+  "confirmed",
+  "force",
+  "idempotencyKey",
+  "name",
+  "seed",
+  "workspaceId"
+ ],
+ "env_switch": [
+  "confirmed",
+  "idempotencyKey",
+  "name",
+  "workspaceId"
+ ],
+ "expense_claim_approve": [
+  "agentReason",
+  "claimId",
+  "confirm",
+  "confirmNotClaimant",
+  "confirmSelfApproval",
+  "debtWay",
+  "idempotencyKey",
+  "reason",
+  "workspaceId"
+ ],
+ "expense_claim_cancel": [
+  "claimId",
+  "idempotencyKey",
+  "reason",
+  "workspaceId"
+ ],
+ "expense_claim_reimburse": [
+  "agentReason",
+  "bankAccountId",
+  "claimId",
+  "confirm",
+  "confirmPayeeChange",
+  "idempotencyKey",
+  "paymentDate",
+  "payoutMode",
+  "reason",
+  "workspaceId"
+ ],
+ "expense_claim_reject": [
+  "claimId",
+  "idempotencyKey",
+  "reason",
+  "workspaceId"
+ ],
+ "expense_claim_return": [
+  "claimId",
+  "idempotencyKey",
+  "reason",
+  "workspaceId"
+ ],
+ "expense_claim_reverse": [
+  "agentReason",
+  "claimId",
+  "idempotencyKey",
+  "reason",
+  "workspaceId"
+ ],
+ "expense_claim_submit": [
+  "claimId",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "flag_entry": [
+  "entryId",
+  "idempotencyKey",
+  "reason",
+  "workspaceId"
+ ],
+ "fx_revaluation_reverse": [
+  "agentReason",
+  "idempotencyKey",
+  "runId",
+  "workspaceId"
+ ],
+ "generate_pain001": [
+  "agentReason",
+  "batchId",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "gl_archive_import": [
+  "agentReason",
+  "expectPreviewSha256",
+  "idempotencyKey",
+  "planId",
+  "stepId",
+  "workspaceId"
+ ],
+ "gl_archive_purge": [
+  "agentReason",
+  "confirmed",
+  "idempotencyKey",
+  "periodFrom",
+  "periodTo",
+  "reason",
+  "workspaceId"
+ ],
+ "go_productive": [
+  "agentReason",
+  "confirmedName",
+  "idempotencyKey",
+  "planId",
+  "workspaceId"
+ ],
+ "goods_receipt_accept_lines": [
+  "agentReason",
+  "grId",
+  "idempotencyKey",
+  "lineIds",
+  "overrideBlock",
+  "overrideReason",
+  "reason",
+  "workspaceId"
+ ],
+ "goods_receipt_post": [
+  "agentReason",
+  "expectPreviewSha256",
+  "grId",
+  "idempotencyKey",
+  "overrideBlock",
+  "overrideReason",
+  "reason",
+  "rest",
+  "workspaceId"
+ ],
+ "goods_receipt_reverse": [
+  "agentReason",
+  "grId",
+  "idempotencyKey",
+  "reason",
+  "workspaceId"
+ ],
+ "hr_absence_cancel": [
+  "absenceId",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "hr_absence_record": [
+  "employeeId",
+  "fromDate",
+  "halfDay",
+  "hours",
+  "idempotencyKey",
+  "kind",
+  "notes",
+  "toDate",
+  "workspaceId"
+ ],
+ "implementation_parallel_check": [
+  "idempotencyKey",
+  "period",
+  "projectId",
+  "workspaceId"
+ ],
+ "implementation_signoff_record": [
+  "evidenceRef",
+  "idempotencyKey",
+  "kind",
+  "projectId",
+  "workspaceId"
+ ],
+ "implementation_task_set": [
+  "fields",
+  "idempotencyKey",
+  "projectId",
+  "taskId",
+  "workspaceId"
+ ],
+ "import_camt": [
+  "agentReason",
+  "allowDuplicateEntries",
+  "bankAccountId",
+  "idempotencyKey",
+  "workspaceId",
+  "xml"
+ ],
+ "import_pain002": [
+  "agentReason",
+  "contentBase64",
+  "idempotencyKey",
+  "workspaceId",
+  "xml"
+ ],
+ "issue_credit_note": [
+  "agentReason",
+  "creditNoteId",
+  "expectVersion",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "issue_dunning_run": [
+  "agentReason",
+  "confirmed",
+  "idempotencyKey",
+  "netCredits",
+  "overrideReason",
+  "runId",
+  "workspaceId"
+ ],
+ "issue_invoice": [
+  "agentReason",
+  "draftAccount",
+  "expectVersion",
+  "idempotencyKey",
+  "invoiceId",
+  "overrideCustomer",
+  "overrideReason",
+  "workspaceId"
+ ],
+ "landed_cost_allocate_confirm": [
+  "agentReason",
+  "effectiveDate",
+  "expectPreviewSha256",
+  "idempotencyKey",
+  "manualShares",
+  "method",
+  "voucherId",
+  "workspaceId"
+ ],
+ "landed_cost_reverse": [
+  "agentReason",
+  "idempotencyKey",
+  "reason",
+  "voucherId",
+  "workspaceId"
+ ],
+ "mark_batch_paid": [
+  "agentReason",
+  "bankTxnId",
+  "batchId",
+  "confirmation",
+  "idempotencyKey",
+  "valueDate",
+  "workspaceId"
+ ],
+ "mark_payment_advice_sent": [
+  "batchId",
+  "idempotencyKey",
+  "sent",
+  "workspaceId"
+ ],
+ "match_three_way_create": [
+  "agentReason",
+  "allowPartial",
+  "billId",
+  "chargesNetRappen",
+  "evaluation",
+  "idempotencyKey",
+  "poId",
+  "poIds",
+  "workspaceId"
+ ],
+ "match_three_way_override": [
+  "agentReason",
+  "billId",
+  "chargesNetRappen",
+  "evaluation",
+  "idempotencyKey",
+  "poId",
+  "poIds",
+  "reason",
+  "workspaceId"
+ ],
+ "match_three_way_reverse": [
+  "agentReason",
+  "idempotencyKey",
+  "matchId",
+  "reason",
+  "workspaceId"
+ ],
+ "migration_apply_map_template": [
+  "idempotencyKey",
+  "planId",
+  "templateId",
+  "workspaceId"
+ ],
+ "migration_check_step": [
+  "against",
+  "idempotencyKey",
+  "planId",
+  "stepId",
+  "workspaceId"
+ ],
+ "migration_commit_step": [
+  "agentReason",
+  "expectPreviewSha256",
+  "idempotencyKey",
+  "planId",
+  "stepId",
+  "workspaceId"
+ ],
+ "migration_create_plan": [
+  "cutoverDate",
+  "idempotencyKey",
+  "localePack",
+  "sourceSystem",
+  "workspaceId"
+ ],
+ "migration_create_testmandant": [
+  "idempotencyKey",
+  "planId",
+  "workspaceId"
+ ],
+ "migration_set_manifest_item": [
+  "dateFrom",
+  "dateTo",
+  "fileIds",
+  "idempotencyKey",
+  "itemId",
+  "note",
+  "planId",
+  "rowCount",
+  "status",
+  "workspaceId"
+ ],
+ "migration_set_map": [
+  "entries",
+  "idempotencyKey",
+  "kind",
+  "planId",
+  "ruleDefault",
+  "workspaceId"
+ ],
+ "migration_trial_load_step": [
+  "idempotencyKey",
+  "planId",
+  "stepId",
+  "workspaceId"
+ ],
+ "migration_waive_control": [
+  "agentReason",
+  "controlId",
+  "idempotencyKey",
+  "reason",
+  "workspaceId"
+ ],
+ "override_qr_match": [
+  "action",
+  "agentReason",
+  "confirmed",
+  "creditId",
+  "idempotencyKey",
+  "invoiceId",
+  "workspaceId"
+ ],
+ "payment_batch_transmit": [
+  "agentReason",
+  "batchId",
+  "confirm",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "payroll_handoff_export": [
+  "format",
+  "idempotencyKey",
+  "month",
+  "workspaceId"
+ ],
+ "payroll_net_pay": [
+  "agentReason",
+  "bankAccountId",
+  "confirm",
+  "controlTotalMinor",
+  "executionDate",
+  "fileRef",
+  "idempotencyKey",
+  "lines",
+  "overrideReason",
+  "releaseRequestId",
+  "resend",
+  "runMonth",
+  "showSteps",
+  "supplementary",
+  "withdraw",
+  "workspaceId"
+ ],
+ "po_cancel": [
+  "actor",
+  "idempotencyKey",
+  "poId",
+  "reason",
+  "workspaceId"
+ ],
+ "po_close_short": [
+  "actor",
+  "idempotencyKey",
+  "poId",
+  "workspaceId"
+ ],
+ "po_draft_from_candidates": [
+  "idempotencyKey",
+  "itemIds",
+  "quantities",
+  "supplierContactId",
+  "workspaceId"
+ ],
+ "po_draft_from_sales_order": [
+  "actor",
+  "dropship",
+  "idempotencyKey",
+  "salesOrderId",
+  "soLineIds",
+  "supplierContactId",
+  "workspaceId"
+ ],
+ "po_mail": [
+  "actor",
+  "agentReason",
+  "confirmed",
+  "email",
+  "idempotencyKey",
+  "poId",
+  "workspaceId"
+ ],
+ "po_overdue_scan": [
+  "actor",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "po_send": [
+  "actor",
+  "agentReason",
+  "belowMinimum",
+  "idempotencyKey",
+  "overrideReason",
+  "poId",
+  "workspaceId"
+ ],
+ "po_upsert": [
+  "actor",
+  "blanketId",
+  "confirmBy",
+  "confirmedDeliveryOn",
+  "confirmedOn",
+  "currency",
+  "deliverToContactId",
+  "deliverToKind",
+  "deliverToText",
+  "expectedOn",
+  "footerText",
+  "headerText",
+  "idempotencyKey",
+  "incoterm",
+  "incotermPlace",
+  "kind",
+  "language",
+  "lines",
+  "locationId",
+  "note",
+  "orderDate",
+  "ownerId",
+  "paymentTermsDays",
+  "paymentTermsRule",
+  "poId",
+  "projectId",
+  "shipVia",
+  "supplierContactId",
+  "supplierReference",
+  "validFrom",
+  "validTo",
+  "workspaceId"
+ ],
+ "portal_grant_create": [
+  "actor",
+  "contactId",
+  "expiresAt",
+  "idempotencyKey",
+  "scopes",
+  "workspaceId"
+ ],
+ "portal_grant_revoke": [
+  "actor",
+  "grantId",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "pos_refund_post": [
+  "agentReason",
+  "date",
+  "idempotencyKey",
+  "lines",
+  "reason",
+  "registerId",
+  "saleId",
+  "tenders",
+  "workspaceId"
+ ],
+ "pos_sale_post": [
+  "agentReason",
+  "buyerAddress",
+  "buyerName",
+  "consumption",
+  "contactId",
+  "date",
+  "discountMinor",
+  "discountPercent",
+  "gwg",
+  "idempotencyKey",
+  "lines",
+  "onAccount",
+  "overrideReason",
+  "registerId",
+  "tenders",
+  "workspaceId"
+ ],
+ "pos_sale_void": [
+  "agentReason",
+  "idempotencyKey",
+  "reason",
+  "saleId",
+  "workspaceId"
+ ],
+ "post_cash_takings": [
+  "agentReason",
+  "day",
+  "dayTo",
+  "fileIds",
+  "fxRate",
+  "idempotencyKey",
+  "lines",
+  "registerId",
+  "sameDaySeen",
+  "spanReason",
+  "tenders",
+  "text",
+  "workspaceId",
+  "zReportFileId"
+ ],
+ "post_entry": [
+  "activityMove",
+  "agentReason",
+  "attach",
+  "bookAgain",
+  "correctionSide",
+  "currency",
+  "date",
+  "description",
+  "draftVersion",
+  "entryId",
+  "fxRate",
+  "idempotencyKey",
+  "lines",
+  "overrideReason",
+  "ref",
+  "source",
+  "template",
+  "workspaceId"
+ ],
+ "post_fx_revaluation": [
+  "agentReason",
+  "idempotencyKey",
+  "periodEnd",
+  "seen",
+  "workspaceId"
+ ],
+ "post_vendor_bill": [
+  "agentReason",
+  "expectedFingerprint",
+  "idempotencyKey",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "post_vendor_credit": [
+  "agentReason",
+  "idempotencyKey",
+  "vendorCreditId",
+  "workspaceId"
+ ],
+ "prepare_period": [
+  "idempotencyKey",
+  "period",
+  "workspaceId"
+ ],
+ "procurement_run_due": [
+  "workspaceId"
+ ],
+ "project_create": [
+  "billingMethod",
+  "budgetHours",
+  "budgetMinor",
+  "ceilingMinor",
+  "code",
+  "contactId",
+  "contactPersonId",
+  "costCenterId",
+  "currency",
+  "customFields",
+  "customerReference",
+  "description",
+  "endsOn",
+  "fixedFeeMinor",
+  "fxRate",
+  "idempotencyKey",
+  "isTemplate",
+  "kind",
+  "managerUserId",
+  "name",
+  "parentId",
+  "startsOn",
+  "workspaceId"
+ ],
+ "project_phase_done": [
+  "doneAt",
+  "idempotencyKey",
+  "phaseId",
+  "workspaceId"
+ ],
+ "project_reopen": [
+  "agentReason",
+  "idempotencyKey",
+  "projectId",
+  "reason",
+  "workspaceId"
+ ],
+ "project_set_status": [
+  "idempotencyKey",
+  "projectId",
+  "status",
+  "workspaceId"
+ ],
+ "propose_dunning_run": [
+  "agentReason",
+  "asOf",
+  "idempotencyKey",
+  "netCredits",
+  "overrideReason",
+  "workspaceId"
+ ],
+ "provision_post": [
+  "agentReason",
+  "idempotencyKey",
+  "provisionId",
+  "seen",
+  "workspaceId"
+ ],
+ "provision_release": [
+  "agentReason",
+  "amountMinor",
+  "date",
+  "idempotencyKey",
+  "provisionId",
+  "targetAccount",
+  "workspaceId"
+ ],
+ "quotes_accept": [
+  "acceptedBy",
+  "actor",
+  "agentReason",
+  "idempotencyKey",
+  "pickedOptions",
+  "quoteId",
+  "token",
+  "workspaceId"
+ ],
+ "quotes_convert": [
+  "idempotencyKey",
+  "overrideReason",
+  "positions",
+  "quoteId",
+  "to",
+  "workspaceId"
+ ],
+ "quotes_decline": [
+  "declineReason",
+  "idempotencyKey",
+  "quoteId",
+  "token",
+  "workspaceId"
+ ],
+ "quotes_revise": [
+  "idempotencyKey",
+  "overrideReason",
+  "quoteId",
+  "workspaceId"
+ ],
+ "quotes_send": [
+  "agentReason",
+  "expectVersion",
+  "idempotencyKey",
+  "overrideCustomer",
+  "overrideReason",
+  "quoteId",
+  "workspaceId"
+ ],
+ "receipt_record": [
+  "actor",
+  "agentReason",
+  "idempotencyKey",
+  "lines",
+  "locationId",
+  "note",
+  "overrideBlock",
+  "overrideReason",
+  "poId",
+  "workspaceId"
+ ],
+ "reclassify_vendor_bill": [
+  "agentReason",
+  "costCenterId",
+  "date",
+  "expenseAccountId",
+  "idempotencyKey",
+  "reason",
+  "vatBox",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "record_cash_count": [
+  "agentReason",
+  "correctsCountId",
+  "countedMinor",
+  "day",
+  "denominations",
+  "idempotencyKey",
+  "overrideReason",
+  "reason",
+  "registerId",
+  "surplusAsSale",
+  "workspaceId"
+ ],
+ "record_exchange_rate": [
+  "agentReason",
+  "asOf",
+  "asOfTo",
+  "baseCurrency",
+  "idempotencyKey",
+  "method",
+  "provenance",
+  "quoteCurrency",
+  "rate",
+  "source",
+  "workspaceId"
+ ],
+ "record_expense": [
+  "agentReason",
+  "amountIsGross",
+  "amountMinor",
+  "attach",
+  "billDate",
+  "bookAgain",
+  "confirmDuplicate",
+  "costCenterId",
+  "currency",
+  "customFields",
+  "dueDate",
+  "expenseAccountId",
+  "fxRate",
+  "idempotencyKey",
+  "lines",
+  "note",
+  "overrideReason",
+  "ownerActor",
+  "paymentMessage",
+  "paymentReference",
+  "paymentReferenceKind",
+  "printedTotals",
+  "projectId",
+  "receiptRef",
+  "receivedDate",
+  "retentionMinor",
+  "retentionRateBp",
+  "supplyDate",
+  "taxAmountMinor",
+  "taxCode",
+  "title",
+  "vendorId",
+  "vendorReference",
+  "withoutBill",
+  "workspaceId"
+ ],
+ "record_incoming_credit": [
+  "agentReason",
+  "amountMinor",
+  "bankAccountId",
+  "bankTxnId",
+  "currency",
+  "idempotencyKey",
+  "payerName",
+  "reference",
+  "valueDate",
+  "workspaceId"
+ ],
+ "record_payment": [
+  "agentReason",
+  "allocations",
+  "amountMinor",
+  "bankAccountId",
+  "counterpartyId",
+  "counterpartyKind",
+  "currency",
+  "date",
+  "direction",
+  "duplicateReason",
+  "duplicateReasonFor",
+  "expectPreviewSha256",
+  "expectedRefundOver",
+  "fxRate",
+  "idempotencyKey",
+  "intent",
+  "onAccountKind",
+  "onAccountMinor",
+  "overrideHold",
+  "overrideHoldReason",
+  "reference",
+  "refundReason",
+  "seenOpen",
+  "source",
+  "workspaceId"
+ ],
+ "refund_vendor_credit": [
+  "agentReason",
+  "amountMinor",
+  "arrivedBaseMinor",
+  "bankAccountId",
+  "date",
+  "idempotencyKey",
+  "vendorCreditId",
+  "workspaceId"
+ ],
+ "reject_drafted_action": [
+  "actionId",
+  "reason",
+  "workspaceId"
+ ],
+ "reject_vendor_bill": [
+  "idempotencyKey",
+  "reason",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "release_bill_retention": [
+  "agentReason",
+  "date",
+  "dueDate",
+  "idempotencyKey",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "release_payment_allocation": [
+  "agentReason",
+  "allocationId",
+  "idempotencyKey",
+  "intent",
+  "reason",
+  "workspaceId"
+ ],
+ "release_payment_batch": [
+  "agentReason",
+  "batchId",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "release_supplier_prepayment_application": [
+  "agentReason",
+  "applicationId",
+  "date",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "release_supplier_prepayment_use": [
+  "agentReason",
+  "date",
+  "idempotencyKey",
+  "reason",
+  "useId",
+  "workspaceId"
+ ],
+ "release_vendor_credit_application": [
+  "agentReason",
+  "applicationId",
+  "date",
+  "idempotencyKey",
+  "reason",
+  "workspaceId"
+ ],
+ "remove_payment_batch_item": [
+  "agentReason",
+  "batchId",
+  "confirmation",
+  "expectStatus",
+  "idempotencyKey",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "reopen_month": [
+  "agentReason",
+  "idempotencyKey",
+  "period",
+  "workspaceId"
+ ],
+ "requisition_approve": [
+  "agentReason",
+  "comment",
+  "idempotencyKey",
+  "requisitionId",
+  "taskId",
+  "workspaceId"
+ ],
+ "requisition_reject": [
+  "idempotencyKey",
+  "reason",
+  "requisitionId",
+  "taskId",
+  "workspaceId"
+ ],
+ "requisition_return": [
+  "idempotencyKey",
+  "reason",
+  "requisitionId",
+  "taskId",
+  "workspaceId"
+ ],
+ "requisition_submit": [
+  "idempotencyKey",
+  "requisitionId",
+  "workspaceId"
+ ],
+ "retainer_generate_invoice": [
+  "actor",
+  "idempotencyKey",
+  "overrideReason",
+  "periodKey",
+  "retainerId",
+  "workspaceId"
+ ],
+ "reverse_entry": [
+  "agentReason",
+  "date",
+  "description",
+  "entryId",
+  "idempotencyKey",
+  "overrideReason",
+  "workspaceId"
+ ],
+ "reverse_payment": [
+  "agentReason",
+  "date",
+  "idempotencyKey",
+  "intent",
+  "paymentId",
+  "workspaceId"
+ ],
+ "review_bank_txn": [
+  "bankTxnId",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "run_due_bill_series": [
+  "agentReason",
+  "idempotencyKey",
+  "workspaceId"
+ ],
+ "sales_order_cancel": [
+  "idempotencyKey",
+  "reason",
+  "salesOrderId",
+  "workspaceId"
+ ],
+ "sales_order_confirm": [
+  "agentReason",
+  "allowMoreThanFree",
+  "idempotencyKey",
+  "overrideCustomer",
+  "overrideReason",
+  "salesOrderId",
+  "workspaceId"
+ ],
+ "sales_order_invoice": [
+  "actor",
+  "chargeDay",
+  "idempotencyKey",
+  "lines",
+  "overrideReason",
+  "salesOrderId",
+  "workspaceId"
+ ],
+ "sales_order_send": [
+  "agentReason",
+  "confirmed",
+  "email",
+  "idempotencyKey",
+  "salesOrderId",
+  "workspaceId"
+ ],
+ "sell_voucher": [
+  "agentReason",
+  "amountMinor",
+  "day",
+  "idempotencyKey",
+  "kind",
+  "number",
+  "registerId",
+  "revenueAccountId",
+  "taxCode",
+  "tender",
+  "text",
+  "workspaceId"
+ ],
+ "send_dunning_run": [
+  "agentReason",
+  "confirmed",
+  "expectPreviewSha256",
+  "idempotencyKey",
+  "runId",
+  "workspaceId"
+ ],
+ "send_invoice": [
+  "agentReason",
+  "confirmed",
+  "email",
+  "expectPreviewSha256",
+  "idempotencyKey",
+  "invoiceId",
+  "withoutPaymentPartReason",
+  "workspaceId"
+ ],
+ "set_default_document_template": [
+  "agentReason",
+  "documentKind",
+  "idempotencyKey",
+  "templateId",
+  "workspaceId"
+ ],
+ "set_vendor_bill_hold": [
+  "agentReason",
+  "hold",
+  "idempotencyKey",
+  "reason",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "sign_requests_complete": [
+  "agentReason",
+  "bookAgain",
+  "idempotencyKey",
+  "mime",
+  "originalSha256",
+  "overrideReason",
+  "signRequestId",
+  "signedContentBase64",
+  "workspaceId"
+ ],
+ "sign_requests_record_event": [
+  "declinedReason",
+  "evidence",
+  "idempotencyKey",
+  "signRequestId",
+  "status",
+  "workspaceId"
+ ],
+ "sign_requests_send": [
+  "agentReason",
+  "confirmed",
+  "idempotencyKey",
+  "signRequestId",
+  "workspaceId"
+ ],
+ "supplier_return_link_credit": [
+  "amountMinor",
+  "correctsCreditId",
+  "creditRef",
+  "entryId",
+  "idempotencyKey",
+  "note",
+  "returnId",
+  "workspaceId"
+ ],
+ "supplier_return_send": [
+  "agentReason",
+  "idempotencyKey",
+  "overrideReason",
+  "returnId",
+  "withoutAgreement",
+  "workspaceId"
+ ],
+ "tasks_complete": [
+  "idempotencyKey",
+  "logActivity",
+  "taskId",
+  "workspaceId"
+ ],
+ "time_approve": [
+  "agentReason",
+  "entryIds",
+  "idempotencyKey",
+  "period",
+  "userId",
+  "workspaceId"
+ ],
+ "time_lock": [
+  "agentReason",
+  "idempotencyKey",
+  "period",
+  "projectId",
+  "workspaceId"
+ ],
+ "time_log": [
+  "billable",
+  "billableMinutes",
+  "contactPersonId",
+  "duration",
+  "endedAt",
+  "externalRef",
+  "idempotencyKey",
+  "itemId",
+  "minutes",
+  "notes",
+  "overrideReason",
+  "phaseId",
+  "projectId",
+  "startedAt",
+  "travelCostMinor",
+  "travelKm",
+  "travelMinutes",
+  "userId",
+  "workspaceId"
+ ],
+ "time_start": [
+  "billable",
+  "contactPersonId",
+  "externalRef",
+  "idempotencyKey",
+  "itemId",
+  "notes",
+  "overrideReason",
+  "phaseId",
+  "projectId",
+  "travelCostMinor",
+  "travelKm",
+  "travelMinutes",
+  "userId",
+  "workspaceId"
+ ],
+ "time_submit": [
+  "allUsers",
+  "idempotencyKey",
+  "period",
+  "projectId",
+  "userId",
+  "workspaceId"
+ ],
+ "transfer_cash": [
+  "agentReason",
+  "amountMinor",
+  "date",
+  "fromRegisterId",
+  "fxRate",
+  "idempotencyKey",
+  "text",
+  "toRegisterId",
+  "workspaceId"
+ ],
+ "unflag_entry": [
+  "agentReason",
+  "entryId",
+  "idempotencyKey",
+  "note",
+  "workspaceId"
+ ],
+ "update_bank_account": [
+  "agentReason",
+  "bankAccountId",
+  "currency",
+  "iban",
+  "idempotencyKey",
+  "ledgerAccountId",
+  "lowestBalanceMinor",
+  "name",
+  "overrideReason",
+  "overrideSeen",
+  "workspaceId"
+ ],
+ "update_document_template": [
+  "agentReason",
+  "idempotencyKey",
+  "patch",
+  "templateId",
+  "workspaceId"
+ ],
+ "update_vendor_bill_draft": [
+  "amountIsGross",
+  "amountMinor",
+  "attach",
+  "billDate",
+  "bookAgain",
+  "confirmDuplicate",
+  "costCenterId",
+  "currency",
+  "dueDate",
+  "expectedFingerprint",
+  "expenseAccountId",
+  "fxRate",
+  "idempotencyKey",
+  "lines",
+  "note",
+  "overrideReason",
+  "ownerActor",
+  "paymentMessage",
+  "paymentReference",
+  "paymentReferenceKind",
+  "printedTotals",
+  "projectId",
+  "receiptRef",
+  "receivedDate",
+  "retentionMinor",
+  "retentionRateBp",
+  "supplyDate",
+  "taxAmountMinor",
+  "taxCode",
+  "title",
+  "vendorBillId",
+  "vendorId",
+  "vendorReference",
+  "workspaceId"
+ ],
+ "update_vendor_bill_reference": [
+  "agentReason",
+  "idempotencyKey",
+  "paymentMessage",
+  "paymentReference",
+  "paymentReferenceKind",
+  "reason",
+  "vendorBillId",
+  "vendorReference",
+  "workspaceId"
+ ],
+ "vat_mark_filed": [
+  "agentReason",
+  "idempotencyKey",
+  "period",
+  "reductionsLine",
+  "workspaceId"
+ ],
+ "vat_settlement_post": [
+  "agentReason",
+  "expectPreviewSha256",
+  "idempotencyKey",
+  "period",
+  "workspaceId"
+ ],
+ "vendor_portal_remittance_create": [
+  "actor",
+  "agentReason",
+  "idempotencyKey",
+  "paymentId",
+  "workspaceId"
+ ],
+ "void_vendor_bill": [
+  "agentReason",
+  "date",
+  "expectStatus",
+  "idempotencyKey",
+  "reason",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "void_vendor_credit": [
+  "agentReason",
+  "date",
+  "expectSettledMinor",
+  "expectStatus",
+  "idempotencyKey",
+  "reason",
+  "vendorCreditId",
+  "workspaceId"
+ ],
+ "wage_journal_post": [
+  "agentReason",
+  "columnMap",
+  "confirm",
+  "description",
+  "entryDate",
+  "fileRef",
+  "idempotencyKey",
+  "lines",
+  "mappingId",
+  "ref",
+  "runKind",
+  "runKindReason",
+  "supplementary",
+  "supplementaryReason",
+  "wageMonth",
+  "workspaceId"
+ ],
+ "write_off_migrated_vendor_bill": [
+  "agentReason",
+  "date",
+  "idempotencyKey",
+  "offsetAccountId",
+  "reason",
+  "vendorBillId",
+  "workspaceId"
+ ],
+ "write_off_supplier_prepayment": [
+  "agentReason",
+  "amountMinor",
+  "costCenterId",
+  "date",
+  "idempotencyKey",
+  "inputVat",
+  "lossAccountId",
+  "reason",
+  "supplierPrepaymentId",
+  "workspaceId"
+ ]
+}

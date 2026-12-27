@@ -72,9 +72,10 @@ test('garbage beside the bundles is skipped, and an incompatible generation is n
   writeFileSync(join(w.deps.backupDir, 'notadir.tillbackup'), 'x');
   const old = join(w.deps.backupDir, 'old.tillbackup');
   mkdirSync(old);
+  writeFileSync(join(old, 'data.sqlite'), 'x');
   writeFileSync(
     join(old, 'manifest.json'),
-    JSON.stringify({ format: 'sqlite_snapshot', kind: 'backup', schemaVersion: SCHEMA_GENERATION - 1, tillVersion: '0.0.1', workspaceId: 'ws_old', createdAt: '2020-01-01T00:00:00.000Z', entryCount: 5, files: {}, tables: {} }),
+    JSON.stringify({ format: 'sqlite_snapshot', kind: 'backup', schemaVersion: SCHEMA_GENERATION - 1, tillVersion: '0.0.1', workspaceId: 'ws_old', createdAt: '2020-01-01T00:00:00.000Z', entryCount: 5, files: { 'data.sqlite': { sha256: '0'.repeat(64), bytes: 1 } }, tables: {} }),
   );
   const listed = action('list_restorable_backups').run(w.deps, {});
   assert.equal(listed.ok, true, JSON.stringify(listed));

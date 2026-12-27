@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import {
   baseUrl,
   classifyNavigation,
+  isAgentLink,
   deriveTicket,
   expectedProof,
   isAlive,
@@ -73,6 +74,7 @@ let serverChild = null;
 let serverViaShell = false;
 let spawnedAt = 0;
 let watchdog = null;
+let lastAgentLink = 0;
 let lastRekey = 0;
 let lastAutoRestart = 0;
 let launchGeneration = 0;
@@ -425,6 +427,21 @@ function installHandlers() {
     if (Date.now() - lastRekey <= 10_000) return; // a refused key must not reload in a loop
     lastRekey = Date.now();
     proveAndLoad();
+  });
+  // `tillAgent`: a question for the person's agent app. Only the links of `isAgentLink`, only where the system names an app
+  // for them, at most one a second; answers whether it was opened, else the Studio copies the question.
+  ipcMain.handle('tillAgent', async (event, address) => {
+    if (!senderIsStudio(event) || !isAgentLink(address) || Date.now() - lastAgentLink < 1000) return false;
+    // Windows takes no longer address (Electron, `shell.openExternal`): the Studio copies the question then.
+    if (process.platform === 'win32' && address.length > 2081) return false;
+    if (app.getApplicationNameForProtocol(address) === '') return false;
+    lastAgentLink = Date.now();
+    try {
+      await shell.openExternal(address);
+      return true;
+    } catch {
+      return false;
+    }
   });
   // `tillPick`: the first-run door's "Datei wählen …", one file, the chosen path or null. Nothing else.
   ipcMain.handle('tillPick', async (event) => {

@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { recordPayment, previewPayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
-import { computeVatReturn } from '../../dist/core/vat/index.js';
+import { computeVatReturn } from '../../dist/core/vat/abrechnung.js';
 import { createDocument, transitionDocument } from '../../dist/core/sales/index.js';
 import { setup, issueInvoice, legsOf, accountBalance } from './support.mjs';
 

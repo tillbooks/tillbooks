@@ -6,7 +6,7 @@
  * Synthetic data only.
  */
 import { describe, it, expect } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -17,6 +17,7 @@ import { WorkspaceProvider } from '../../../app/workspace';
 import { CapabilitiesProvider } from '../../../lib/CapabilitiesProvider';
 import Purchasing from '../index';
 import { ItemSuppliers } from './ItemSuppliers';
+import { SupplierBonus } from './SupplierBonus';
 import { SupplierPurchasing } from './SupplierPurchasing';
 import po from '../messages.de-CH.json';
 import sup from './messages.de-CH.json';
@@ -93,12 +94,24 @@ describe('D236 supplier prices tab', () => {
     expect((await screen.findAllByText('BT-1')).length).toBeGreaterThan(0);
     // The currency and SKU fields are in the form.
     expect(screen.getByLabelText(sup.sup.field.currency)).toBeInTheDocument();
-    expect(screen.getByLabelText(sup.sup.field.sku)).toBeInTheDocument();
+    expect(screen.getByLabelText(sup.sup.field.sku, { selector: 'input' })).toBeInTheDocument();
     // The minimum quantity field stays away while price breaks are off.
     expect(screen.queryByLabelText(sup.sup.field.minQty)).toBeNull();
     await user.click(screen.getByRole('button', { name: sup.sup.prices.up }));
     const rank = calls.find((c) => c.action === 'supplier_price_rank_set');
     expect(rank?.input.supplierContactIds).toEqual(['contact_2', 'contact_1']);
+  });
+});
+
+describe('the suppliers of an item sort at their heads', () => {
+  it('orders by price on a press of the head', async () => {
+    const user = userEvent.setup();
+    wrap(<ItemSuppliers workspaceId="ws_1" itemId="item_1" />, { ...base, supplier_price_list: ok({ prices: [], current: [PRICE({ id: 'sp_2', supplierSku: 'TEUER', priceRappen: 9000 }), PRICE({ id: 'sp_3', supplierContactId: 'contact_2', supplierSku: 'BILLIG', priceRappen: 1100 })] }) });
+    await screen.findByText('TEUER');
+    const skus = () => screen.getAllByRole('row').slice(1).map((r) => (r.textContent?.includes('TEUER') ? 'TEUER' : 'BILLIG'));
+    expect(skus()).toEqual(['TEUER', 'BILLIG']);
+    await user.click(within(screen.getByRole('columnheader', { name: (n) => n.includes(po.po.field.price) })).getAllByRole('button')[0]!);
+    expect(skus()).toEqual(['BILLIG', 'TEUER']);
   });
 });
 
@@ -154,5 +167,54 @@ describe('D236 item and contact sections', () => {
       await new Promise((r) => setTimeout(r, 30));
     });
     expect(container.querySelector('.sup-contact')).toBeNull();
+  });
+});
+
+describe('D354: how far towards the yearly bonus', () => {
+  const progress = {
+    agreementId: 'sbag_1', supplierContactId: 'contact_1', year: 2026, stepBasis: 'whole', steps: [{ fromRappen: 0, rateBp: 200 }, { fromRappen: 1_000_000, rateBp: 350 }],
+    billedRappen: 700_011, orderedRappen: 100_000, reached: { fromRappen: 0, rateBp: 200 }, next: { fromRappen: 1_000_000, rateBp: 350, missingRappen: 299_989, missingWithOrdersRappen: 199_989 }, bonusNetRappen: 14_000, returnId: null,
+  };
+  const on = (value: unknown): Record<string, (input: Record<string, unknown>) => RestResponse> => ({ settings_get: () => ok({ setting: { value } }), supplier_bonus_progress: () => ok({ progress: [progress] }) });
+
+  it('says what the engine says, and a further step is saved in Rappen and basis points', async () => {
+    const user = userEvent.setup();
+    const calls: { action: string; input: Record<string, unknown> }[] = [];
+    wrap(<SupplierBonus workspaceId="ws_1" contactId="contact_1" />, { ...base, ...on(true), supplier_bonus_agreement_set: ok({ agreement: {} }) }, calls);
+    expect(await screen.findByText(/2'999\.89/)).toBeInTheDocument();
+    expect(screen.getByText(/1'999\.89/)).toBeInTheDocument();
+    expect(screen.getByText(/140\.00/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: new RegExp(sup.sup.bonus.edit) }));
+    await user.click(screen.getByRole('button', { name: new RegExp(sup.sup.bonus.addStep) }));
+    const third = within(screen.getByRole('group', { name: sup.sup.bonus.step.replace('{n}', '3') }));
+    await user.type(third.getByLabelText(sup.sup.bonus.from), "20'000");
+    await user.type(third.getByLabelText(sup.sup.bonus.rate), '5.25');
+    await user.click(screen.getByRole('button', { name: sup.sup.bonus.save }));
+    await waitFor(() => expect(calls.find((c) => c.action === 'supplier_bonus_agreement_set')?.input).toMatchObject({ year: 2026, rateBp: 200, thresholdRappen: 0, stepBasis: 'whole', steps: [{ fromRappen: 1_000_000, rateBp: 350 }, { fromRappen: 2_000_000, rateBp: 525 }] }));
+  });
+
+  it('taking the last step away sends no basis; what a merge left open and a request made are said', async () => {
+    const user = userEvent.setup();
+    const calls: { action: string; input: Record<string, unknown> }[] = [];
+    // Agreed with a contact merged into this one: it is this supplier's all the same.
+    const above = { ...progress, supplierContactId: 'contact_old', stepBasis: 'above', returnId: 'srtn_1' };
+    wrap(<SupplierBonus workspaceId="ws_1" contactId="contact_1" />, { ...base, ...on(true), supplier_bonus_progress: () => ok({ progress: [above], unsettled: [{ supplierContactId: 'contact_1' }] }), supplier_bonus_agreement_set: ok({ agreement: {} }) }, calls);
+    expect(await screen.findByText(new RegExp(sup.sup.bonus.requested))).toBeInTheDocument();
+    expect(screen.getByText(sup.sup.bonus.unsettled)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: new RegExp(sup.sup.bonus.edit) }));
+    await user.click(screen.getByRole('button', { name: new RegExp(sup.sup.bonus.removeStep) }));
+    await user.click(screen.getByRole('button', { name: sup.sup.bonus.save }));
+    await waitFor(() => expect(calls.some((c) => c.action === 'supplier_bonus_agreement_set')).toBe(true));
+    const sent = calls.find((c) => c.action === 'supplier_bonus_agreement_set')?.input;
+    expect(sent).toMatchObject({ rateBp: 200, steps: [] });
+    expect(sent).not.toHaveProperty('stepBasis');
+  });
+
+  it('off, the default, it asks nothing and shows nothing', async () => {
+    const calls: { action: string; input: Record<string, unknown> }[] = [];
+    const { container } = wrap(<SupplierBonus workspaceId="ws_1" contactId="contact_1" />, { ...base, ...on(false) }, calls);
+    await waitFor(() => expect(calls.some((c) => c.action === 'settings_get')).toBe(true));
+    expect(container.querySelector('.sup-bonus')).toBeNull();
+    expect(calls.some((c) => c.action === 'supplier_bonus_progress')).toBe(false);
   });
 });

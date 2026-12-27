@@ -17,6 +17,8 @@
 import { cloneElement, isValidElement, useId, type ReactElement, type ReactNode } from 'react';
 
 import { IconButton } from './IconButton';
+import { PageExplain } from './PageExplain';
+import type { PageExplainKey } from './pageExplains';
 import { Select } from './Select';
 
 export interface FieldProps {
@@ -30,6 +32,10 @@ export interface FieldProps {
   error?: ReactNode;
   /** An explanation behind an (i) beside the label: the tooltip's text. */
   info?: ReactNode;
+  /** A fixed explanation of the closed list (`pageExplains.ts`): a question of the agent panel, or an (i) beside the label. */
+  explain?: PageExplainKey;
+  /** One small sign beside the label (where a value comes from): never a second line. */
+  mark?: ReactElement;
   /** An explicit control id, when the caller needs to reference it elsewhere. */
   id?: string;
   /**
@@ -42,7 +48,7 @@ export interface FieldProps {
   className?: string;
 }
 
-export function Field({ label, children, hint, error, info, id: givenId, className, size = 'name' }: FieldProps) {
+export function Field({ label, children, hint, error, info, explain, mark, id: givenId, className, size = 'name' }: FieldProps) {
   const autoId = useId();
   const childProps = isValidElement(children) ? children.props : {};
   const id = givenId ?? (typeof childProps.id === 'string' ? childProps.id : `field-${autoId}`);
@@ -72,12 +78,14 @@ export function Field({ label, children, hint, error, info, id: givenId, classNa
 
   return (
     <div className={['form-row', `form-row--${size}`, className].filter(Boolean).join(' ')}>
-      {info === undefined ? (
+      {info === undefined && explain === undefined && mark === undefined ? (
         <label htmlFor={id}>{label}</label>
       ) : (
         <span className="field-label-row">
           <label htmlFor={id}>{label}</label>
-          <IconButton icon="info" small context={info} />
+          {mark}
+          {info === undefined ? null : <IconButton icon="info" small context={info} />}
+          {explain === undefined ? null : <PageExplain of={explain} />}
         </span>
       )}
       {control}

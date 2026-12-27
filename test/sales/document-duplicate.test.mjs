@@ -44,6 +44,7 @@ const DOCUMENT_COLUMNS = {
   notes: ['copy', 'copy'],
   created_at: ['fresh', 'fresh'],
   origin: ['never', 'never'],
+  order_effect: ['never', 'never'],
   sent_to_email: ['never', 'never'],
   credited_document_id: ['never', 'never'],
   supply_date: ['never', 'keep'],
@@ -62,6 +63,16 @@ const DOCUMENT_COLUMNS = {
   // D235 W1 (US-D03.18): the Zahlungsfrist an invoice from a sales order carries; a duplicate is no longer the
   // order's invoice, so it takes the contact's terms again.
   payment_terms_days: ['never', 'never'],
+  // A00 §12: the rule that counts those days, one pair with them.
+  payment_terms_rule: ['never', 'never'],
+  // A10 US-A10.10 (D315): the document's title and the customer's reference are its texts.
+  title: ['copy', 'copy'],
+  customer_reference: ['copy', 'copy'],
+  // A11 US-A11.33: the cost centre of a sale goes along with every copy, on the document and on the line.
+  cost_center_id: ['copy', 'copy'],
+  draft_version: ['never', 'never'],
+  // G21 US-G21.9: the rate an open item was taken over at from another system; a copy is a new document of today.
+  migrated_fx_rate: ['never', 'never'],
 };
 const LINE_COLUMNS = {
   id: ['fresh', 'fresh'],
@@ -90,6 +101,37 @@ const LINE_COLUMNS = {
   // (A11 S1b, refused at the verb today) re-decides this when it lands: its credit note reverses on the issued
   // line's revenue_account_id stamp, so a correction that should book the same account must carry it then.
   account_override_id: ['never', 'never'],
+  // D00 US-D00.54 / .56: a copy is never a fill (no filled values) and never an issue (no cost stamp).
+  filled_price_minor: ['never', 'never'],
+  filled_tax_code: ['never', 'never'],
+  filled_account_id: ['never', 'never'],
+  cost_price_minor: ['never', 'never'],
+  cost_source: ['never', 'never'],
+  // D00 G1 (R1, critic F2): the unit stamp and the price row travel with the line (src/core/sales/lineCopy.ts).
+  unit: ['copy', 'copy'],
+  unit_num: ['copy', 'copy'],
+  unit_den: ['copy', 'copy'],
+  price_row_id: ['copy', 'copy'],
+  // A10 US-A10.28, US-A10.29: a line still waits for its price on the copy, and a price keeps saying where it came from.
+  price_open: ['copy', 'copy'],
+  price_origin: ['copy', 'copy'],
+  // D04.2: the copy keeps what its price was made of.
+  price_trace_id: ['copy', 'copy'],
+  // V7: the copy means the account its source meant (`invoices.draft_account_copy` = source).
+  written_account_id: ['copy', 'copy'],
+  // N37: only a credit note's line has it.
+  skonto_minor: ['never', 'never'],
+  // D04.3a: the discount of a line goes along with its price.
+  discount_kind: ['copy', 'copy'],
+  discount_value: ['copy', 'copy'],
+  discount_qty: ['copy', 'copy'],
+  // A10 US-A10.32: what a line was agreed at goes along; why an invoice departed from it is that invoice's own.
+  agreed_price_minor: ['copy', 'copy'],
+  agreed_unit: ['copy', 'copy'],
+  agreed_unit_num: ['copy', 'copy'],
+  agreed_unit_den: ['copy', 'copy'],
+  agreed_deviation_reason: ['never', 'never'],
+  cost_center_id: ['copy', 'copy'],
 };
 
 function setup() {
@@ -131,11 +173,14 @@ function richQuote(store, run, contactId) {
     intro: 'Gerne offerieren wir',
     outro: 'Freundliche Grüsse',
     lines: [
-      { description: 'Konzept', quantityMilli: 1500, unitPriceMinor: 100000, taxCode: 'UST81', supplyDate: '2026-07-01', supplyPeriodEnd: '2026-07-31' },
+      { description: 'Konzept', quantityMilli: 1500, unitPriceMinor: 100000, taxCode: 'UST81', supplyDate: '2026-07-01', supplyPeriodEnd: '2026-07-31', discount: { percentBp: 250 } },
       { description: 'Option', unitPriceMinor: 5000, taxCode: 'UST81', optional: true },
     ],
   });
   store.db.prepare("UPDATE document SET notes = 'intern', supply_date = '2026-07-02' WHERE id = ?").run(q.document.id);
+  const { costCenterId } = run('create_cost_center', { code: 'WERK', name: 'Werkstatt' });
+  store.db.prepare('UPDATE document SET cost_center_id = ? WHERE id = ?').run(costCenterId, q.document.id);
+  store.db.prepare('UPDATE document_line SET cost_center_id = ? WHERE document_id = ? AND position = 1').run(costCenterId, q.document.id);
   assert.ok(run('quotes_send', { quoteId: q.document.id, idempotencyKey: 's' }).ok);
   assert.ok(run('quotes_accept', { quoteId: q.document.id, actor: 'user_1', pickedOptions: [2], idempotencyKey: 'a' }).ok);
   return q.document.id;
@@ -150,13 +195,14 @@ function assertDuplicate(store, sourceId, copyId, purposeIndex) {
       if (column === 'valid_until') continue; // copied only while ahead, asserted on its own below
       assert.deepEqual(dup[column], src[column], `document.${column} is copied`);
     }
-    if (r === 'never' && src[column] !== null && !['origin', 'version', 'tax_minor'].includes(column)) {
+    if (r === 'never' && src[column] !== null && !['origin', 'version', 'draft_version', 'tax_minor'].includes(column)) {
       assert.notDeepEqual(dup[column], src[column], `document.${column} must not travel`);
     }
   }
   assert.equal(dup.status, 'draft');
   assert.equal(dup.number, null);
   assert.equal(dup.version, 1);
+  assert.equal(dup.draft_version, 1);
   assert.equal(dup.origin, 'native');
   const srcLines = store.db.prepare('SELECT * FROM document_line WHERE document_id = ? ORDER BY position').all(sourceId);
   const dupLines = store.db.prepare('SELECT * FROM document_line WHERE document_id = ? ORDER BY position').all(copyId);
@@ -182,7 +228,7 @@ test('a repeat of a quote copies exactly the allowlist and nothing else', () => 
   assert.deepEqual(dup.lines.map((l) => l.supplyDate), [null, null], 'a repeat job is a new supply');
   assert.deepEqual(dup.lines.map((l) => l.supplyPeriodEnd), [null, null], 'a repeat drops the service period with its start');
   assert.deepEqual(dup.lines.map((l) => l.optional), [false, true]);
-  assert.equal(dup.document.totalMinor, 150000, 'the option still counts in no total');
+  assert.equal(dup.document.totalMinor, 146250, 'the option still counts in no total');
 });
 
 test('the correction purpose keeps the Leistungsdatum and the copied prices (refused at the verb until S1b)', () => {

@@ -1,5 +1,5 @@
 /**
- * A55's fourteen supplier-return verbs (nine writes + five reads; D236 slice E added the render), defined here and
+ * A55's seventeen supplier-return verbs (twelve writes + five reads; D236 slice E added the render), defined here and
  * spread into `ACTIONS` as ONE line (the `receiptActions` precedent), so several agents appending to the append-only
  * registry at once collide over a line rather than a block. The registry helpers arrive as a parameter, so the module graph stays acyclic. Every write
  * carries `idempotencyKey` (§H-IDEMPOTENT). REST twins: `handleRest` resolves the same `ActionDef`.
@@ -23,8 +23,11 @@ import {
   supplierBonusAgreementSet,
   supplierBonusAgreementList,
 } from '../core/procurement/supplierReturn.js';
+import { supplierReturnAgree, supplierReturnAsk, supplierReturnDecline } from '../core/procurement/supplierReturnAgree.js';
+import { supplierBonusProgress } from '../core/procurement/supplierBonus.js';
 import { supplierReturnRender } from '../core/procurement/supplierReturnPdf.js';
 import type { ActionKind } from './actionKind.js';
+import { WHOLE_QUANTITY } from './nested-schemas.js';
 
 export interface SupplierReturnActionHelpers {
   ctxAction(
@@ -47,7 +50,7 @@ export function supplierReturnActions(h: SupplierReturnActionHelpers): readonly 
   const { ctxAction, ctxSchema, STR, INT } = h;
   const LINES = {
     type: 'array',
-    items: { type: 'object', properties: { grLineId: STR, qty: INT, reasonCode: STR }, required: ['grLineId', 'qty'] },
+    items: { type: 'object', properties: { grLineId: STR, ...WHOLE_QUANTITY, reasonCode: STR }, required: ['grLineId'] },
   } as const;
   const STR_OR_LIST = { anyOf: [{ type: 'string' }, { type: 'array', items: STR }] } as const;
 
@@ -72,9 +75,40 @@ export function supplierReturnActions(h: SupplierReturnActionHelpers): readonly 
     ctxAction(
       'supplier_return_send',
       'write:correctable:books',
-      'Sende die Rücksendung (draft -> sent) in ONE transaction: re-check every quantity against the live standing returns (return_exceeds_received), move each stock line OUT through J02 (movementType return, minus the quantity, at the receipt line own unit cost, dated the return date, insufficient_stock if the goods are gone), and under supplier_returns.reopen_on_return = reopen (default) give the quantity back to the order (received_qty down, a negative trail row; the order may walk back from received to sent) so the replacement is an ordinary goods receipt; close leaves the order as received. Freezes the expected credit; under supplier_returns.request_credit = none the return closes at once. Posts NO journal entry and transmits nothing (transmitted:false). Answers sentReturnId. A replay under the same key writes nothing; a second send is invalid_transition.',
-      ctxSchema({ returnId: STR, idempotencyKey: STR }, ['returnId', 'idempotencyKey']),
+      'Sende die Rücksendung (draft -> sent) in ONE transaction: re-check every quantity against the live standing returns (return_exceeds_received), move each stock line OUT through J02 (movementType return, minus the quantity in main units (1 carton of 12 is 12 pieces), at the exact value of the receipt line, dated the return date, insufficient_stock if the goods are gone), and under supplier_returns.reopen_on_return = reopen (default) give the quantity back to the order (received_qty down, a negative trail row; the order may walk back from received to sent) so the replacement is an ordinary goods receipt; close leaves the order as received. Freezes the expected credit; under supplier_returns.request_credit = none the return closes at once. Posts NO journal entry and transmits nothing (transmitted:false). Answers sentReturnId. A replay under the same key writes nothing; a second send is invalid_transition. Under supplier_returns.agreement = required a return the supplier has not agreed to is agreement_required, and one they declined is return_declined under every value but off; withoutAgreement true sends it once anyway (a person, never an automation; audited, overrideReason kept, compulsory under required_reason).',
+      ctxSchema({ returnId: STR, withoutAgreement: { type: 'boolean' }, overrideReason: STR, idempotencyKey: STR }, ['returnId', 'idempotencyKey']),
       (ctx, input) => supplierReturnSend(ctx, as(input)),
+    ),
+    // D353 (US-A55.8, buy-back): the supplier's yes before the goods leave.
+    ctxAction(
+      'supplier_return_ask',
+      'write:reversible:internal',
+      'Halte fest, dass du den Lieferanten um die Rücknahme gebeten hast (ask first, RMA): marks a DRAFT goods return as asked, with an optional note. TILL sends nothing itself: supplier_return_render gives the paper to send. Asked again after an agreement or a no, that answer and its agreed price fall away. Setting supplier_returns.agreement: off (default) is setting_off. Read back as supplierReturn.agreement { state, supplierRef, note, at, by }. Idempotent under idempotencyKey.',
+      ctxSchema({ returnId: STR, note: STR, idempotencyKey: STR }, ['returnId', 'idempotencyKey']),
+      (ctx, input) => supplierReturnAsk(ctx, as(input)),
+    ),
+    ctxAction(
+      'supplier_return_agree',
+      'write:reversible:internal',
+      'Halte die Zusage des Lieferanten fest (the supplier agreed to take the goods back): supplierRef is their number (printed on the return paper), lines [{ grLineId, qty?, unitPriceMicro? }] what differs from what was asked: qty at most the asked quantity (agreed_qty_above_asked), 0 for a line they do not take (nothing_agreed when none is left), unitPriceMicro the NET credit per unit of the line in Rappen x 10000. It is written into the draft: quantities, askedQty beside them, and the expected credit at the agreed price; the goods still leave stock at the cost they came in at. A line not named stays as asked. Changing the lines afterwards (supplier_return_update) voids the agreement. invalid_transition unless a draft goods return that is not agreed yet. Books nothing. Idempotent under idempotencyKey.',
+      ctxSchema(
+        {
+          returnId: STR,
+          supplierRef: STR,
+          note: STR,
+          lines: { type: 'array', items: { type: 'object', properties: { grLineId: STR, qty: INT, unitPriceMicro: INT }, required: ['grLineId'] } },
+          idempotencyKey: STR,
+        },
+        ['returnId', 'idempotencyKey'],
+      ),
+      (ctx, input) => supplierReturnAgree(ctx, as(input)),
+    ),
+    ctxAction(
+      'supplier_return_decline',
+      'write:reversible:internal',
+      'Halte fest, dass der Lieferant die Rücknahme ablehnt (the supplier declined), with an optional reason. The draft stays: supplier_return_send then answers return_declined unless a person sends it anyway; supplier_return_agree or supplier_return_ask records a later answer. Books nothing. Idempotent under idempotencyKey.',
+      ctxSchema({ returnId: STR, reason: STR, idempotencyKey: STR }, ['returnId', 'idempotencyKey']),
+      (ctx, input) => supplierReturnDecline(ctx, as(input)),
     ),
     ctxAction(
       'supplier_return_cancel',
@@ -114,8 +148,8 @@ export function supplierReturnActions(h: SupplierReturnActionHelpers): readonly 
     ctxAction(
       'supplier_bonus_agreement_set',
       'write:reversible:internal',
-      'Erfasse den Jahresbonus eines Lieferanten (ek-ret-bonus): supplierContactId, year, rateBp (basis points of the CHF net purchase volume, 1 to 10000), thresholdRappen (the volume below which no bonus is due, default 0) and a note. One agreement per supplier and year; a second set changes the terms, refused agreement_in_use once a bonus return of it was sent. The request itself is supplier_return_create with kind bonus. Idempotent under idempotencyKey.',
-      ctxSchema({ supplierContactId: STR, year: INT, rateBp: INT, thresholdRappen: INT, note: STR, idempotencyKey: STR }, ['supplierContactId', 'year', 'rateBp', 'idempotencyKey']),
+      'Erfasse den Jahresbonus eines Lieferanten (ek-ret-bonus): supplierContactId, year, rateBp (basis points of the CHF net purchase volume, 1 to 10000), thresholdRappen (the volume below which no bonus is due, default 0) steps[{fromRappen, rateBp}] above that threshold in rising order (left out: kept, [] takes them away), stepBasis (whole, the default: the rate of the step reached counts for the whole volume; above: each rate only for its own part, needs steps) and a note (left out: kept). One agreement per supplier and year; a second set changes the terms, refused agreement_in_use once a bonus return of it was sent. The request itself is supplier_return_create with kind bonus. Idempotent under idempotencyKey.',
+      ctxSchema({ supplierContactId: STR, year: INT, rateBp: INT, thresholdRappen: INT, steps: { type: 'array', items: { type: 'object', properties: { fromRappen: INT, rateBp: INT }, required: ['fromRappen', 'rateBp'] } }, stepBasis: STR, note: STR, idempotencyKey: STR }, ['supplierContactId', 'year', 'rateBp', 'idempotencyKey']),
       (ctx, input) => supplierBonusAgreementSet(ctx, as(input)),
     ),
     ctxAction(
@@ -153,6 +187,13 @@ export function supplierReturnActions(h: SupplierReturnActionHelpers): readonly 
       'The supplier bonus agreements, newest year first, filtered by supplierContactId and year.',
       ctxSchema({ supplierContactId: STR, year: INT }),
       (ctx, input) => supplierBonusAgreementList(ctx, as(input)),
+    ),
+    ctxAction(
+      'supplier_bonus_progress',
+      'read',
+      'How far you are towards a supplier\'s yearly bonus (D354): per agreement of the year (default the current one) billedRappen (posted bills, CHF net), orderedRappen (ordered, not billed yet, expected this year), the step reached, the next one with missingRappen and missingWithOrdersRappen, and bonusNetRappen, the net the request would claim today. unsettled names suppliers whose merged contacts each had an agreement, until one is set for the supplier. Filter by supplierContactId. Reads only.',
+      ctxSchema({ supplierContactId: STR, year: INT }),
+      (ctx, input) => supplierBonusProgress(ctx, as(input)),
     ),
   ];
 }

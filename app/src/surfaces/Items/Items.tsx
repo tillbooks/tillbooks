@@ -1,9 +1,10 @@
 /**
  * Items, the products/items master surface (D00 §6, extending A09's Stammdaten items half).
  *
- * Two tabs: the catalog (a category sidebar, a searchable list with variants indented under their
- * parent, an ItemEditor drawer for create/edit/variant, and per-row archive/restore/delete) and the
- * Preislisten tab (D00 US-D00.4). Renders the five canonical states off the shared F1 primitives.
+ * THE PAGE IS THE LIST (the owner's pick of 23.12.2026, `docs/planning/design/item-list-tabs.md`): the views of the list are tabs
+ * over it (`tables.view_names`), the search stands in the head, ticked rows bring their acts in its place, and what is not the
+ * list (filters no head carries, categories, price lists, import) is behind the three dots. `items.categories_place = side` puts
+ * the categories beside the list. On a phone a row is two lines.
  * Prices render through the P11 formatMoney helper; a row carries integer Rappen, never a float (P2).
  *
  * ## BUILT ON THE SHARED UI PRIMITIVES (D118 B2, 2026-08-23)
@@ -14,13 +15,9 @@
  *   - the catalog list is the shared `DataTable` (frame overflow, sticky header, density and the
  *     five states in one place), instead of a bespoke `<ul>` of flex rows;
  *   - the create/edit overlay is the shared `DetailDrawer` (see `ItemEditor.tsx`);
- *   - the page header is the shared `SurfaceHeader`, the search/filter row the shared `FilterBar`,
- *     and the Katalog/Preislisten switch the shared WAI-ARIA `Tabs` (the strip used to be
- *     `aria-pressed` toggle buttons, which the Tabs primitive replaces with a real tablist).
+ *   - the page header is the shared `SurfaceHeader`, the search the shared `HeadSearch`.
  *
- * The Tabs panels keep the surface's lazy behaviour: a tab's panel content is rendered only while it
- * is the active tab, so switching to Preislisten unmounts the catalog (its search really goes away,
- * not merely hidden) and PriceLists reads nothing until it is opened.
+ * The price lists are a part of the page with an address (`?part=pricelists`): PriceLists reads nothing until it is opened.
  *
  * Archive is a soft flag; delete is the hard-delete fenced by the engine's reference census.
  *
@@ -64,38 +61,48 @@
  * tree: a child under a root, a rename, and a delete behind a confirm whose refusal (`category_in_use`)
  * explains itself.
  */
-import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT, formatMoney } from '../../i18n';
+import { useT } from '../../i18n';
 import {
   EmptyState,
   ErrorBanner,
   NoWorkspaceState,
   PermissionDenied,
-  useSkeletonHold,
 } from '../../components/states';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DetailDrawer } from '../../components/DetailDrawer';
+import { DockedPanel, usePanel, Workspace } from '../../components/workspace/DockedPanel';
+import { HeaderFilterButton, SignLegend } from '../../components/HeaderFilter/HeaderFilter';
+import { ListRows, TableGear, MeasuredList, usePhoneRows, useTableList, useTablePick, useViewNames, type TableColumn, type TableList } from '../../components/TableList';
+import type { HeaderSort } from '../../components/HeaderFilter/useHeaderFilter';
+import { SignedAmount } from '../../components/SignedAmount';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { FilterBar } from '../../components/FilterBar';
-import { Tabs } from '../../components/Tabs';
-import { OverflowMenu } from '../../components/OverflowMenu';
+import { FacetChip } from '../../components/FilterBar';
+import { HeadSearch } from '../../components/HeadSearch';
+import { Modal } from '../../components/Modal';
+import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
 import { Status } from '../../components/Status';
 import { Tooltip } from '../../components/Tooltip';
-import { SurfaceHelp } from '../../components/SurfaceHelp';
+import { SurfaceHelp, useHeadHelp } from '../../components/SurfaceHelp';
 import { IconButton } from '../../components/IconButton';
-import { ChevronRightGlyph } from '../../components/icons';
+import { ChevronDownGlyph, ChevronRightGlyph, ListGlyph, TagGlyph } from '../../components/icons';
+import { menuGlyph } from '../../components/icons/menuGlyph';
 import { useCan, CAP } from '../../lib/capabilities';
+import { useCut } from '../../lib/useCut';
+import { PHONE, useMedia } from '../../lib/useMedia';
 import { ConfirmDialog } from '../Accounts/ConfirmDialog';
 import type { Err } from '../../lib/client';
-import { ItemEditor } from './ItemEditor';
-import { ItemsGear, ITEM_LIST_COLUMNS, visibleColumns } from './ItemsGear';
+import { ItemEditor, type ItemForm } from './ItemEditor';
+import { useHiddenGroups } from './FormHide';
+import { spareItemColumns } from './spareColumns';
+import { ItemsGear, ITEM_LIST_COLUMNS, ITEM_LIST_COLUMNS_BEFORE } from './ItemsGear';
 import { bpPct } from './ItemPage';
 import { usePref } from '../../lib/prefs';
-import { milliToQtyInput } from './model';
+import { itemHref } from '../../lib/addresses';
 import { PriceLists } from './PriceLists';
 import { BulkSetDialog } from './BulkSetDialog';
 import { ImportDialog } from './ImportDialog';
@@ -104,6 +111,7 @@ import {
   categoryTree,
   idemKey,
   matchesSearch,
+  tellListed,
   type Account,
   type Category,
   type Item,
@@ -149,7 +157,14 @@ type RowError = { err: Err; item?: Item } | null;
 type Tab = 'items' | 'pricelists';
 
 /** One catalog row: an item and whether it renders indented as a variant under its parent. */
-type Row = { item: Item; isVariant: boolean };
+type Row = { item: Item; parent: Item; isVariant: boolean };
+
+const rowId = ({ item }: Row): string => item.id;
+/** The order the engine lists in, for the quiet arrow in the head. */
+const LIST_SORTS: Record<string, HeaderSort> = { name: { key: 'name', dir: 'asc' }, sku: { key: 'sku', dir: 'asc' }, price: { key: 'price', dir: 'asc' }, price_desc: { key: 'price', dir: 'desc' } };
+const COLUMN_CHOICE = { pref: 'items.list_columns', of: ITEM_LIST_COLUMNS, before: ITEM_LIST_COLUMNS_BEFORE };
+const ITEM_VIEWS = { kind: 'item' };
+const ITEM_FIELDS = { entityKind: 'item', idOf: rowId };
 
 function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
@@ -179,26 +194,38 @@ export function Items() {
    * engine's `ctxAction` gate is the one that decides.
    */
   const canManage = useCan(CAP.manageMasterData);
+  // D00 G1 (row preis-approve): accepting a waiting price needs approve_price as well (the engine's ALL-OF).
+  const canApprovePrice = useCan(CAP.approvePrice);
+  // The engine gives cost and margin to who may read the books (ITEM_COSTS_CAPABILITY).
+  const costsHidden = !useCan(CAP.readBooks);
   const navigate = useNavigate();
   const [recordOpen] = usePref<string>('items.record_open');
-  const [listColumns] = usePref<string[]>('items.list_columns');
   const [listSort] = usePref<string>('items.list_sort');
   const [variantsView] = usePref<string>('items.variants_view');
   const [listView] = usePref<string>('items.list_view');
   const [statsPeriod] = usePref<string>('items.stats_period');
-  const columnsOn = visibleColumns(listColumns);
 
-  const [tab, setTab] = useState<Tab>('items');
+  const [categoriesPlace] = usePref<string>('items.categories_place');
+  const categoriesBeside = categoriesPlace === 'side';
+  const [params, setParams] = useSearchParams();
+  const tab: Tab = params.get('part') === 'pricelists' ? 'pricelists' : 'items';
+  const setTab = (to: Tab) => setParams(to === 'pricelists' ? { part: 'pricelists' } : {});
+  const phone = useMedia(PHONE);
+  const headHelp = useHeadHelp('Items');
+  const phoneRows = usePhoneRows();
 
   const [items, setItems] = useState<Item[]>([]);
+  /** The items the engine names for a filter of «Mehr» (status, what is missing); null: none is set. */
+  const [named, setNamed] = useState<ReadonlySet<string> | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [vatCodes, setVatCodes] = useState<VatCode[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [baseCurrency, setBaseCurrency] = useState('CHF');
+  /** What the company's form shows of an item; null: not read. */
+  const [form, setForm] = useState<ItemForm | null>(null);
+  const { mine } = useHiddenGroups();
+  const [baseCurrency, setBaseCurrency] = useState(''); // empty until the engine has said it, never a guess
 
   const [loading, setLoading] = useState(true);
-  // K-34: the table's own skeleton, never before 200ms and never for less than 300ms once shown.
-  const showSkeleton = useSkeletonHold(loading);
   const [error, setError] = useState<Err | null>(null);
   const [denied, setDenied] = useState(false);
 
@@ -208,7 +235,6 @@ export function Items() {
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
   const [missingFilter, setMissingFilter] = useState<string | null>(null);
   const [unfolded, setUnfolded] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkDelete, setBulkDelete] = useState(false);
   // D00 S5a: the bulk set dialog, the last recorded act (its way back), and a partial revert waiting for a yes.
   const [bulkSet, setBulkSet] = useState(false);
@@ -219,11 +245,27 @@ export function Items() {
   const [onHand, setOnHand] = useState<Map<string, number>>(new Map());
   // A24: without read_sales the figure columns stay away and one icon says why on hover.
   const [figuresDenied, setFiguresDenied] = useState(false);
+  // US-D00.27: the summary says when this person may not see what a sale earned; then there is no such column at all.
+  const [marginHidden, setMarginHidden] = useState(false);
+  /** Which of the page's extra reads are in: a view that filters by another is not counted. */
+  const [read, setRead] = useState({ figures: false, stock: false });
+  /** The stock was asked for and did not come; the turn asks once more. */
+  const [stockRefused, setStockRefused] = useState(false);
+  const [stockTurn, setStockTurn] = useState(0);
 
   const [drawer, setDrawer] = useState<DrawerState>(null);
   const [rowError, setRowError] = useState<RowError>(null);
   const [pending, setPending] = useState<Pending>(null);
   const [categoryPrompt, setCategoryPrompt] = useState<CategoryPrompt>(null);
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
+  /** The phone shows its ticks. */
+  const [picking, setPicking] = useState(false);
+  const [signs, setSigns] = useState(false);
+  const categoriesId = useId();
+  // The categories opened from the three dots: docked beside the list, which a click filters; a sheet on the phone (S8).
+  const panel = usePanel();
+  const docked = panel.id === 'categories' && !categoriesBeside && !phone;
+  const fold = useRef<HTMLButtonElement | null>(null);
 
   const load = useCallback(async () => {
     if (workspaceId === null) {
@@ -234,19 +276,17 @@ export function Items() {
     setError(null);
     setDenied(false);
 
-    const [itemsResp, accountsResp, vatResp, profileResp, categoriesResp] = await Promise.all([
-      client.call('list_items', {
-        workspaceId,
-        includeArchived: showArchived,
-        sort: listSort,
-        ...(statusFilter !== null ? { status: statusFilter } : {}),
-        ...(missingFilter !== null ? { missing: missingFilter } : {}),
-        ...(listView !== '' ? { savedViewId: listView } : {}),
-      }),
+    const asks = { workspaceId, includeArchived: showArchived, sort: listSort, ...(listView !== '' ? { savedViewId: listView } : {}) };
+    const facet = { ...(statusFilter !== null ? { status: statusFilter } : {}), ...(missingFilter !== null ? { missing: missingFilter } : {}) };
+    const [itemsResp, namedResp, accountsResp, vatResp, profileResp, categoriesResp, formResp] = await Promise.all([
+      client.call('list_items', asks),
+      // Which of them a filter of «Mehr» names, the engine says; the page keeps them all, so it can say «12 von 200».
+      Object.keys(facet).length === 0 ? null : client.call('list_items', { ...asks, ...facet }),
       client.call('list_accounts', { workspaceId }),
       client.call('vat_codes', { workspaceId }),
       client.call('get_company_profile', { workspaceId }),
       client.call('item_categories_list', { workspaceId }),
+      client.call('forms_get', { workspaceId, entityKind: 'item' }),
     ]);
 
     if (isErr(itemsResp.body)) {
@@ -256,12 +296,20 @@ export function Items() {
       return;
     }
 
+    if (namedResp !== null && isErr(namedResp.body)) {
+      setError(namedResp.body);
+      setLoading(false);
+      return;
+    }
+
     setItems(asArray<Item>(itemsResp.body.items));
+    setNamed(namedResp === null ? null : new Set(asArray<Item>((namedResp.body as { items?: unknown }).items).map((item) => item.id)));
     setAccounts(isErr(accountsResp.body) ? [] : asArray<Account>(accountsResp.body.accounts));
     setVatCodes(isErr(vatResp.body) ? [] : asArray<VatCode>(vatResp.body.taxCodes));
     // Categories are additive: a workspace with none, or an engine that has not shipped the read yet,
     // simply shows "Alle Artikel" and no sidebar entries.
     setCategories(isErr(categoriesResp.body) ? [] : asArray<Category>(categoriesResp.body.categories));
+    setForm(isErr(formResp.body) ? null : ((formResp.body as unknown as { form?: ItemForm }).form ?? null));
     if (!isErr(profileResp.body)) {
       const profile = profileResp.body.profile as { baseCurrency?: string | null } | undefined;
       const base = profile?.baseCurrency ?? null;
@@ -274,47 +322,10 @@ export function Items() {
     void load();
   }, [load]);
 
-  // US-D00.9: the figure columns read `item_sales_summary` once for the whole list, only while one is shown.
-  const wantsFigures = columnsOn.some((c) => c === 'quantity' || c === 'turnover' || c === 'margin');
-  useEffect(() => {
-    if (!wantsFigures || workspaceId === null) return;
-    let live = true;
-    void client.call('item_sales_summary', { workspaceId, period: statsPeriod }).then(({ body }) => {
-      if (!live) return;
-      setFiguresDenied(isErr(body) && body.error === 'permission_denied');
-      if (isErr(body)) return;
-      const map = new Map<string, { quantityMilli: number; netMinor: number | null; currency: string | null; marginBp: number | null }>();
-      for (const f of asArray<{ itemId: string; quantityMilli: number; byCurrency: { currency: string; netMinor: number; marginBp: number | null }[] }>(body.items)) {
-        const c = f.byCurrency.find((x) => x.currency === baseCurrency) ?? f.byCurrency[0];
-        map.set(f.itemId, { quantityMilli: f.quantityMilli, netMinor: c?.netMinor ?? null, currency: c?.currency ?? null, marginBp: c?.marginBp ?? null });
-      }
-      setFigures(map);
-    });
-    return () => {
-      live = false;
-    };
-  }, [client, workspaceId, wantsFigures, statsPeriod, baseCurrency, items]);
-
-  // The Bestand column reads D01's on-hand once for the list, only while it is shown.
-  const wantsStock = columnsOn.includes('stock');
-  useEffect(() => {
-    if (!wantsStock || workspaceId === null) return;
-    let live = true;
-    void client.call('stock_on_hand', { workspaceId }).then(({ body }) => {
-      if (!live || isErr(body)) return;
-      const map = new Map<string, number>();
-      for (const r of asArray<{ itemId: string; onHand: number }>(body.rows)) map.set(r.itemId, (map.get(r.itemId) ?? 0) + r.onHand);
-      setOnHand(map);
-    });
-    return () => {
-      live = false;
-    };
-  }, [client, workspaceId, wantsStock, items]);
-
   /** D228 point 8: how a row opens (`items.record_open`). `row` falls back to the page (U-later). */
   const openItem = (item: Item) => {
     if (recordOpen === 'sheet') setDrawer({ mode: 'edit', item });
-    else navigate(`/items/${item.id}`);
+    else navigate(itemHref(item.id));
   };
   const openCreate = () => {
     if (recordOpen === 'sheet') setDrawer({ mode: 'create' });
@@ -331,42 +342,284 @@ export function Items() {
     return map;
   }, [categories]);
 
-  // Variants indented under their parent: parents (and un-varianted items) first, each followed by its
-  // variants. Category and search filters apply to the parent set; a variant follows its shown parent.
+  // Variants indented under their parent: parents (and un-varianted items) first, each followed by its variants. A sort or a
+  // filter of the heads looks at every item: then each variant is a line of its own.
+  const [arranged, setArranged] = useState(false);
+  const listed = useMemo(() => (named === null ? items : items.filter((item) => named.has(item.id))), [items, named]);
   const rows = useMemo<Row[]>(() => {
-    const inCategory = (item: Item): boolean =>
-      categoryFilter === null || item.categoryId === categoryFilter;
     // The engine's order (`items.list_sort`, sent as `list_items.sort`); variants follow their parent.
     // `name` (the default) is also kept by name here, the A09 order, so an answer in another order still reads A to Z.
     const byName = (a: Item, b: Item) => (listSort === 'name' ? a.name.localeCompare(b.name) : 0);
-    const visibleParents = items
-      .filter((item) => item.variantOfId === undefined || item.variantOfId === null)
-      .filter((item) => matchesSearch(item, search, unitLabel) && inCategory(item))
-      .sort(byName);
     const out: Row[] = [];
-    for (const parent of visibleParents) {
-      out.push({ item: parent, isVariant: false });
+    const ids = new Set(listed.map((item) => item.id));
+    // A variant whose parent is not in the list (archived, or not what the page's filter asks) is a line of its own: it can be
+    // sold, so it is never counted without being shown.
+    const alone = (item: Item) => item.variantOfId === undefined || item.variantOfId === null || !ids.has(item.variantOfId);
+    for (const parent of listed.filter(alone).sort(byName)) {
+      out.push({ item: parent, parent, isVariant: false });
       // US-D00.17: folded behind a count unless the person opens them (`items.variants_view`) or this one.
-      if (variantsView === 'folded' && !unfolded.has(parent.id)) continue;
-      for (const variant of items.filter((i) => i.variantOfId === parent.id).sort(byName)) {
-        out.push({ item: variant, isVariant: true });
-      }
+      if (variantsView === 'folded' && !unfolded.has(parent.id) && !arranged) continue;
+      for (const variant of listed.filter((i) => i.variantOfId === parent.id).sort(byName)) out.push({ item: variant, parent, isVariant: true });
     }
     return out;
-    // `t` is in the deps because `unitLabel` closes over it and the search now matches the LABEL: a
-    // locale switch has to re-filter, or the rows keep answering to the previous language's words.
-  }, [items, search, categoryFilter, t, variantsView, unfolded, listSort]);
+  }, [listed, variantsView, unfolded, listSort, arranged]);
+  // The search and the category apply to the parents; a variant follows its parent. `t`: the search reads the unit's word.
+  const keep = useCallback(
+    ({ parent }: Row): boolean => matchesSearch(parent, search, unitLabel) && (categoryFilter === null || parent.categoryId === categoryFilter),
+    [search, categoryFilter, t],
+  );
   const variantCount = useMemo(() => {
     const map = new Map<string, number>();
-    for (const i of items) if (i.variantOfId !== undefined && i.variantOfId !== null) map.set(i.variantOfId, (map.get(i.variantOfId) ?? 0) + 1);
+    for (const i of listed) if (i.variantOfId !== undefined && i.variantOfId !== null) map.set(i.variantOfId, (map.get(i.variantOfId) ?? 0) + 1);
     return map;
-  }, [items]);
+  }, [listed]);
 
   const vatByCode = useMemo(() => {
     const map = new Map<string, VatCode>();
     for (const code of vatCodes) map.set(code.code, code);
     return map;
   }, [vatCodes]);
+
+  // A book that keeps no stock asks for none: the column is empty at once and folds.
+  const keepsStock = items.some((item) => item.trackStock === true);
+  // US-D00.22: the person's columns (`items.list_columns`), the name first. The fields a company made for its items join them.
+  const shown = useRef<readonly string[]>([]);
+  // «The size decides»: a column may leave the row only where the item it opens shows the same.
+  const [pageLayout] = usePref<string>('items.page_layout');
+  const spare = useMemo(() => spareItemColumns({ form, mine, mayWrite: canManage, recordOpen, pageLayout }), [form, mine, canManage, recordOpen, pageLayout]);
+  const columns = useMemo<TableColumn<Row>[]>(() => {
+    const figure = (item: Item) => figures.get(item.id);
+    const has = (text: string | null | undefined): string | null => (text === undefined || text === null || text === '' ? null : text);
+    const all: TableColumn<Row>[] = [
+      {
+        key: 'name',
+        name: true,
+        header: t('item.col.name'),
+        // The number stands before the name while it has no column of its own, so the filter finds it too.
+        value: ({ item }) => [item.name, item.sku ?? ''],
+        render: ({ item, isVariant }) => {
+          const archived = item.archived === true;
+        const sku = item.sku;
+        const count = isVariant || arranged ? 0 : (variantCount.get(item.id) ?? 0);
+        const open = variantsView === 'open' || unfolded.has(item.id);
+        return (
+          <span className="item-name-cell">
+            <span
+              className={`item-name${isVariant && !arranged ? ' item-name--variant' : ''}${archived ? ' item-name--muted' : ''}`}
+            >
+              {!shown.current.includes('sku') && sku !== undefined && sku !== null && sku !== '' && <span className="item-sku">{sku}</span>}
+              {item.name}
+            </span>
+            {count > 0 && variantsView === 'folded' && (
+              <Tooltip content={t('item.variantsCount', { n: count })}>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm item-fold"
+                  aria-expanded={open}
+                  aria-label={t('item.variantsCount', { n: count })}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setUnfolded((cur) => {
+                      const next = new Set(cur);
+                      if (next.has(item.id)) next.delete(item.id);
+                      else next.add(item.id);
+                      return next;
+                    });
+                  }}
+                >
+                  <ChevronRightGlyph size={16} className={open ? 'item-fold__glyph item-fold__glyph--open' : 'item-fold__glyph'} />
+                  {count}
+                </button>
+              </Tooltip>
+            )}
+            {item.status === 'draft' && <Status kind="pending" label={t('item.status.draft')} />}
+            {archived && <Status kind="inactive" label={t('item.archived')} />}
+          </span>
+        );
+      },
+    },
+      {
+        key: 'sku',
+        header: t('item.field.sku'),
+        value: ({ item }) => has(item.sku),
+        render: ({ item }) => (has(item.sku) !== null ? <span className="item-sku">{item.sku}</span> : null),
+      },
+      {
+        key: 'category',
+        plain: spare.has('category'),
+        ...(categoryFilter === null ? {} : { meanwhile: 'away' as const }),
+        kind: 'category',
+        header: t('item.col.category'),
+        value: ({ item }) => has(item.categoryId === undefined || item.categoryId === null ? null : categoryName.get(item.categoryId)),
+      },
+      { key: 'unit', plain: spare.has('unit'), line: 'end', kind: 'category', header: t('item.col.unit'), value: ({ item }) => (has(item.unit) === null ? null : unitLabel(item.unit as string)) },
+      { key: 'stock', line: 'end', kind: 'number', unread: keepsStock && !read.stock, ...(stockRefused ? { readAgain: () => setStockTurn((n) => n + 1) } : {}), header: t('item.col.stock'), value: ({ item }) => (item.trackStock === true ? (onHand.get(item.id) ?? null) : null) },
+      ...(figuresDenied
+        ? []
+        : ([
+            ...(costsHidden || marginHidden ? [] : ([{
+              key: 'margin',
+              plain: spare.has('margin'),
+              kind: 'number',
+              unread: !read.figures,
+              header: t('item.figures.margin'),
+              value: ({ item }) => {
+                const bp = figure(item)?.marginBp ?? null;
+                return bp === null ? null : bp / 100;
+              },
+              render: ({ item }) => {
+                const bp = figure(item)?.marginBp ?? null;
+                return bp === null ? null : bpPct(bp);
+              },
+            }] satisfies TableColumn<Row>[])),
+            {
+              key: 'quantity',
+              plain: spare.has('quantity'),
+              kind: 'number',
+              unread: !read.figures,
+              header: t('item.figures.quantity'),
+              value: ({ item }) => {
+                const milli = figure(item)?.quantityMilli;
+                return milli === undefined ? null : milli / 1000;
+              },
+            },
+            {
+              key: 'turnover',
+              plain: spare.has('turnover'),
+              kind: 'amount',
+              unread: !read.figures,
+              header: t('item.figures.turnover'),
+              value: ({ item }) => {
+                const f = figure(item);
+                return f === undefined || f.netMinor === null || f.currency === null ? null : { minor: f.netMinor, currency: f.currency };
+              },
+            },
+          ] satisfies TableColumn<Row>[])),
+      {
+        key: 'price',
+        line: 'amount',
+        kind: 'amount',
+        header: t('item.col.price'), value: ({ item }) => ({ minor: item.defaultUnitPriceMinor, currency: item.currency ?? baseCurrency }),
+        render: ({ item }) => <span className={item.archived === true ? 'item-name--muted' : undefined}><SignedAmount minor={item.defaultUnitPriceMinor} currency={item.currency ?? baseCurrency} plus={false} spaced /></span>,
+      },
+      {
+        key: 'tax_code',
+        line: 'named',
+        ...(missingFilter === 'tax_code' || missingFilter === 'tax_code_invalid' ? { meanwhile: 'shown' as const } : {}),
+        keyBefore: 'taxCode',
+        kind: 'category',
+        // US-D00.22: an item without a VAT code would invoice without VAT; the row says so by a mark, so the column is never taken for empty.
+        header: t('item.col.taxCode'),
+        blankLabel: t('item.missingTaxShort'),
+        value: ({ item }) => ((item.defaultTaxCode ?? '') === '' ? null : shortTaxCode(vatByCode.get(item.defaultTaxCode as string), item.defaultTaxCode as string)),
+        // K-19: the short rate ("8.1%") in the cell and the code's full name in a real tooltip.
+        render: ({ item }) => {
+          const taxCode = item.defaultTaxCode ?? '';
+          if (taxCode === '')
+            return (
+              <Tooltip content={t('item.missingTaxCode')}>
+                <span className="item-warn">
+                  <Status kind="warn" label={t('item.missingTaxShort')} />
+                </span>
+              </Tooltip>
+            );
+          const vat = vatByCode.get(taxCode);
+          return (
+            <Tooltip content={vat?.label ?? taxCode}>
+              <span className="item-tax">{shortTaxCode(vat, taxCode)}</span>
+            </Tooltip>
+          );
+        },
+      },
+    ];
+    return all;
+  }, [t, figures, onHand, figuresDenied, costsHidden, marginHidden, read, keepsStock, stockRefused, categoryName, vatByCode, baseCurrency, variantCount, variantsView, unfolded, arranged, categoryFilter, missingFilter, spare]);
+  // What a view can show: every item, a variant folded behind its parent too.
+  const whole = useMemo<Row[]>(() => items.map((item) => ({ item, parent: item, isVariant: false })), [items]);
+  const list = useTableList<Row>({
+    id: 'items',
+    // The gear of the price lists speaks of the price lists only.
+    configurable: tab !== 'pricelists',
+    columns,
+    rows,
+    rowKey: rowId,
+    loads: 'all',
+    keep,
+    defaultSort: LIST_SORTS[listSort],
+    choice: COLUMN_CHOICE,
+    rest: 'page',
+    views: ITEM_VIEWS,
+    namesOnPage: true,
+    whole,
+    customFields: ITEM_FIELDS,
+  });
+  shown.current = list.layout.shown;
+  const names = useViewNames(list);
+  const { state: heads, activeCount } = list.view;
+  useEffect(() => setArranged(heads.sort !== null || activeCount > 0), [heads.sort, activeCount]);
+  // One count for all: a variant folded behind its parent is an item too, so sorting or filtering never changes the number.
+  const drawn = new Set(rows.map(({ item }) => item.id));
+  const folded = listed.filter((item) => !drawn.has(item.id));
+  const foldedKept = folded.filter((item) => {
+    const parent = items.find((i) => i.id === item.variantOfId);
+    return parent !== undefined && keep({ item, parent, isVariant: true });
+  });
+  const count = { count: list.count.count + foldedKept.length, countOf: items.length };
+  // «Previous» and «next» on the item page walk what stands here.
+  useEffect(() => {
+    if (workspaceId === null || list.waiting) return;
+    tellListed(workspaceId, list.rows.flatMap(({ item }) => [item.id, ...foldedKept.filter((v) => v.variantOfId === item.id).map((v) => v.id)]));
+  });
+  const pick = useTablePick(list, { label: ({ item }) => t('item.bulk.select', { name: item.name }), allLabel: t('item.bulk.selectAll') });
+
+  // What one company does not show says nothing about the next one.
+  useEffect(() => {
+    setFiguresDenied(false);
+    setMarginHidden(false);
+  }, [workspaceId]);
+
+  // US-D00.9: the figure columns read `item_sales_summary` once for the whole list, only while one is shown.
+  const wantsFigures = list.layout.shown.some((c) => c === 'quantity' || c === 'turnover' || c === 'margin');
+  useEffect(() => {
+    if (!wantsFigures || workspaceId === null || items.length === 0) return;
+    let live = true;
+    void client.call('item_sales_summary', { workspaceId, period: statsPeriod }).then(({ body }) => {
+      if (!live) return;
+      setFiguresDenied(isErr(body) && body.error === 'permission_denied');
+      if (isErr(body)) return;
+      setMarginHidden(body.costsVisible === false);
+      setRead((was) => ({ ...was, figures: true }));
+      const map = new Map<string, { quantityMilli: number; netMinor: number | null; currency: string | null; marginBp: number | null }>();
+      for (const f of asArray<{ itemId: string; quantityMilli: number; byCurrency: { currency: string; netMinor: number; marginBp: number | null }[] }>(body.items)) {
+        const c = f.byCurrency.find((x) => x.currency === baseCurrency) ?? f.byCurrency[0];
+        map.set(f.itemId, { quantityMilli: f.quantityMilli, netMinor: c?.netMinor ?? null, currency: c?.currency ?? null, marginBp: c?.marginBp ?? null });
+      }
+      setFigures(map);
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, wantsFigures, statsPeriod, baseCurrency, items]);
+
+  // The Bestand column reads D01's on-hand once for the list, only while it is shown, or folded because nothing came yet.
+  // Without an answer the list stands without that column and says so.
+  const wantsStock = keepsStock && list.layout.entries.some((e) => e.key === 'stock' && (e.on || e.folded === true));
+  useEffect(() => {
+    if (!wantsStock || workspaceId === null) return;
+    let live = true;
+    void client.call('stock_on_hand', { workspaceId }).then(({ body }) => {
+      if (!live) return;
+      setStockRefused(isErr(body));
+      if (isErr(body)) return;
+      const map = new Map<string, number>();
+      for (const r of asArray<{ itemId: string; onHand: number }>(body.rows)) map.set(r.itemId, (map.get(r.itemId) ?? 0) + r.onHand);
+      setOnHand(map);
+      setRead((was) => ({ ...was, stock: true }));
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, wantsStock, items, stockTurn]);
 
   /**
    * The label a row PRINTS for a unit, which is what a search has to match.
@@ -422,10 +675,10 @@ export function Items() {
   }
 
   async function archiveSelected() {
-    const ids = [...selected];
+    const ids = [...pick.keys];
     const actId = await bulkAct({ itemIds: ids, archive: true });
     if (actId !== null) setLastAct({ id: actId, n: ids.length });
-    setSelected(new Set());
+    pick.clear();
     void load();
   }
 
@@ -461,11 +714,11 @@ export function Items() {
   async function deleteSelected() {
     setBulkDelete(false);
     setRowError(null);
-    for (const id of selected) {
+    for (const id of pick.keys) {
       const resp = await client.call('delete_item', { workspaceId, itemId: id, idempotencyKey: `del-${id}` });
       if (isErr(resp.body)) setRowError({ err: resp.body, item: items.find((i) => i.id === id) });
     }
-    setSelected(new Set());
+    pick.clear();
     void load();
   }
 
@@ -523,23 +776,88 @@ export function Items() {
     void load();
   }
 
+  const stopPicking = () => {
+    pick.clear();
+    setPicking(false);
+    // The bar goes with the ticks: the focus is then on the list, not on the page.
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('.items thead input[type="checkbox"], .items .phone-rows__open')?.focus());
+  };
+  // Filters no head of the list carries (US-D00.22): each is a switch behind the three dots, and a chip over the list while it is on.
+  const oneOf = (key: string, value: string | null, set: (next: string | null) => void, options: readonly [string, string][]) =>
+    options.map(([option, label]) => ({ key: `${key}:${option}`, label, on: value === option, set: (on: boolean) => set(on ? option : null) }));
+  const facets = [
+    ...oneOf('status', statusFilter, setStatusFilter, [
+      ['active', t('item.status.active')],
+      ['draft', t('item.status.draft')],
+    ]),
+    ...oneOf('missing', missingFilter, setMissingFilter, [
+      ['tax_code', t('item.filter.missingTax')],
+      ['tax_code_invalid', t('item.filter.invalidTax')],
+      ['revenue_account', t('item.filter.missingAccount')],
+    ]),
+    { key: 'archived', label: t('item.showArchived'), on: showArchived, set: setShowArchived },
+  ];
+  const chosenCategory = categoryFilter === null ? undefined : categoryName.get(categoryFilter);
+  const chips = [
+    ...(chosenCategory !== undefined && !(categoriesBeside && !phone) && !docked ? [{ key: 'category', label: chosenCategory, clear: () => setCategoryFilter(null) }] : []),
+    ...facets.filter((f) => f.on).map((f) => ({ key: f.key, label: f.label, clear: () => f.set(false) })),
+  ];
+  const clearPage = () => {
+    setSearch('');
+    setStatusFilter(null);
+    setMissingFilter(null);
+    setCategoryFilter(null);
+  };
+  const more: OverflowMenuItem[] = [
+    ...(phone && canManage
+      ? [
+          { key: 'new', glyph: menuGlyph('add'), label: t('item.new'), onSelect: openCreate },
+          ...(phoneRows ? [{ key: 'pick', glyph: menuGlyph('done'), label: t('item.pick'), onSelect: () => setPicking(true) }] : []),
+        ]
+      : []),
+    ...facets.map((f) => ({ key: f.key, label: f.label, checked: f.on, toggle: true, group: t('item.filter.title'), onSelect: () => f.set(!f.on) })),
+    ...(categoriesBeside ? [] : [{ key: 'categories', glyph: <TagGlyph size={16} />, label: t('item.categories'), rule: true, onSelect: () => panel.open('categories') }]),
+    { key: 'pricelists', glyph: <ListGlyph size={16} />, label: t('pricelists.tab.title'), rule: categoriesBeside, onSelect: () => setTab('pricelists') },
+    ...(canManage ? [{ key: 'import', glyph: menuGlyph('import'), label: t('item.import.open'), onSelect: () => setImporting(true) }] : []),
+    ...(list.view.enabled ? [{ key: 'signs', glyph: menuGlyph('info'), label: t('item.signs'), onSelect: () => setSigns(true) }] : []),
+    ...headHelp.more,
+  ];
+
   // The header is the one block every state shares, so it is rendered once here and reused by the
   // early returns below rather than copy-pasted into each of them (SurfaceHeader, D118 B2).
-  const header = (actions?: ReactNode, count?: number) => (
+  const header = (list_?: { count?: TableList<Row>['count'] }) => (
     <SurfaceHeader
       title={t('item.title')}
-      help={<SurfaceHelp surface="Items" />}
+      help={list_ === undefined ? <SurfaceHelp surface="Items" /> : headHelp.help}
+      {...(list_ === undefined ? {} : { titleMenu: names.titleMenu, ...(names.bar === undefined ? {} : { toolbar: names.bar }) })}
+      {...(list_ !== undefined && canManage && (pick.rows.length > 0 || picking) ? { instead: selectionBar } : {})}
       actions={
         <>
-          <ItemsGear />
-          {canManage && <IconButton icon="import" small name={t('item.import.open')} context={t('item.import.openContext')} onClick={() => setImporting(true)} />}
-          {figuresDenied && wantsFigures && <IconButton icon="info" small name={t('item.figures.deniedName')} context={t('item.figures.denied')} />}
-          {!canManage && <Tooltip content={t('item.readOnlyHint')}><span><Status kind="inactive" label={t('item.readOnly')} /></span></Tooltip>}
-          {actions}
+          {list_ !== undefined && <HeadSearch value={search} onChange={setSearch} label={t('item.search')} small />}
+          {list_ !== undefined && phoneRows && <HeaderFilterButton view={list.view} />}
+          {figuresDenied && <IconButton icon="info" small name={t('item.figures.deniedName')} context={t('item.figures.denied')} />}
+          {list_ !== undefined && canManage && !phone && (
+            <button type="button" className="btn btn--primary" onClick={openCreate}>
+              {t('item.new')}
+            </button>
+          )}
+          {list_ !== undefined && <OverflowMenu label={t('item.more')} items={more} dense />}
+          <ItemsGear costsHidden={costsHidden || marginHidden} />
         </>
       }
-      count={count}
+      {...list_?.count}
     />
+  );
+  const selectionBar = (
+    <div className="item-pick" role="toolbar" aria-label={t('item.bulk.label')}>
+      <IconButton icon="close" small name={t('item.bulk.clear')} context="" onClick={stopPicking} />
+      <b className="item-pick__count" aria-live="polite">{t('item.bulk.count', { n: pick.rows.length })}</b>
+      <IconButton icon="hide" small name={t('item.archive')} context={t('item.bulk.archiveContext', { n: pick.rows.length })} disabled={pick.rows.length === 0} onClick={() => void archiveSelected()} />
+      <button type="button" className="btn btn--secondary" disabled={pick.rows.length === 0} onClick={() => setBulkSet(true)}>
+        {t('item.bulk.change')}
+      </button>
+      <OverflowMenu label={t('item.bulk.more')} disabled={pick.rows.length === 0} dense items={[{ key: 'delete', glyph: menuGlyph('remove'), label: t('item.delete'), onSelect: () => setBulkDelete(true), danger: true }]} />
+    </div>
   );
 
   if (workspaceId === null) {
@@ -547,15 +865,6 @@ export function Items() {
       <div className="items">
         {header()}
         <NoWorkspaceState body={t('item.noWorkspaceHint')} />
-      </div>
-    );
-  }
-
-  if (showSkeleton) {
-    return (
-      <div className="items">
-        {header()}
-        <DataTable columns={[]} rows={[]} rowKey={() => ''} loading skeletonRows={6} />
       </div>
     );
   }
@@ -593,167 +902,39 @@ export function Items() {
         : {})}
     />
   ) : (
-    <EmptyState
-      title={showArchived ? t('item.emptyArchived') : t('item.emptySearch')}
-      hint={t('item.emptySearchHint')}
-      filtered={{
-        onClear: () => {
-          setSearch('');
-          setStatusFilter(null);
-          setMissingFilter(null);
-        },
-        clearLabel: t('item.clearSearch'),
-      }}
-    />
+    <EmptyState title={t('item.emptyFilter')} filtered={{ onClear: clearPage, clearLabel: t('item.clearFilter') }} />
   );
-
-  const figureOf = (item: Item) => figures.get(item.id);
-  const ALL_COLUMNS: Record<string, DataTableColumn<Row>> = {
-    sku: {
-      key: 'sku',
-      header: t('item.field.sku'),
-      render: ({ item }) => (item.sku !== undefined && item.sku !== null && item.sku !== '' ? <span className="item-sku">{item.sku}</span> : null),
-    },
-    stock: {
-      key: 'stock',
-      header: t('item.col.stock'),
-      numeric: true,
-      render: ({ item }) => (item.trackStock === true && onHand.has(item.id) ? String(onHand.get(item.id) as number) : null),
-    },
-    quantity: {
-      key: 'quantity',
-      header: t('item.figures.quantity'),
-      numeric: true,
-      render: ({ item }) => {
-        const f = figureOf(item);
-        return f === undefined ? null : milliToQtyInput(f.quantityMilli);
-      },
-    },
-    turnover: {
-      key: 'turnover',
-      header: t('item.figures.turnover'),
-      numeric: true,
-      render: ({ item }) => {
-        const f = figureOf(item);
-        return f === undefined || f.netMinor === null || f.currency === null ? null : formatMoney(f.netMinor, f.currency);
-      },
-    },
-    margin: {
-      key: 'margin',
-      header: t('item.figures.margin'),
-      numeric: true,
-      render: ({ item }) => {
-        const f = figureOf(item);
-        return f === undefined || f.marginBp === null ? null : bpPct(f.marginBp);
-      },
-    },
-  };
-  const columns: DataTableColumn<Row>[] = [
-    {
-      key: 'name',
-      header: t('item.col.name'),
-      render: ({ item, isVariant }) => {
-        const archived = item.archived === true;
-        const sku = item.sku;
-        const count = isVariant ? 0 : (variantCount.get(item.id) ?? 0);
-        const open = variantsView === 'open' || unfolded.has(item.id);
-        return (
-          <span className="item-name-cell">
-            <span
-              className={`item-name${isVariant ? ' item-name--variant' : ''}${archived ? ' item-name--muted' : ''}`}
-            >
-              {!columnsOn.includes('sku') && sku !== undefined && sku !== null && sku !== '' && <span className="item-sku">{sku}</span>}
-              {item.name}
-            </span>
-            {count > 0 && variantsView === 'folded' && (
-              <Tooltip content={t('item.variantsCount', { n: count })}>
-                <button
-                  type="button"
-                  className="btn btn--ghost btn--sm item-fold"
-                  aria-expanded={open}
-                  aria-label={t('item.variantsCount', { n: count })}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setUnfolded((cur) => {
-                      const next = new Set(cur);
-                      if (next.has(item.id)) next.delete(item.id);
-                      else next.add(item.id);
-                      return next;
-                    });
-                  }}
-                >
-                  <ChevronRightGlyph size={16} className={open ? 'item-fold__glyph item-fold__glyph--open' : 'item-fold__glyph'} />
-                  {count}
-                </button>
-              </Tooltip>
-            )}
-            {item.status === 'draft' && <Status kind="pending" label={t('item.status.draft')} />}
-            {archived && <Status kind="inactive" label={t('item.archived')} />}
-          </span>
-        );
-      },
-    },
-    {
-      key: 'price',
-      header: t('item.col.price'),
-      numeric: true,
-      render: ({ item }) => (
-        <span className={item.archived === true ? 'item-name--muted' : undefined}>
-          {formatMoney(item.defaultUnitPriceMinor, item.currency ?? baseCurrency)}
-        </span>
-      ),
-    },
-    {
-      key: 'taxCode',
-      header: t('item.col.taxCode'),
-      // K-19: the short rate ("8.1%") in the cell and the code's full name in a real tooltip. The
-      // full name used to wrap to three lines and drive the whole row to 80px.
-      render: ({ item }) => {
-        const taxCode = item.defaultTaxCode ?? undefined;
-        // US-D00.22: an item without a VAT code would invoice without VAT; the row says so by a mark.
-        if (taxCode === undefined || taxCode === '')
-          return (
-            <Tooltip content={t('item.missingTaxCode')}>
-              <span className="item-warn">
-                <Status kind="warn" label={t('item.missingTaxShort')} />
-              </span>
-            </Tooltip>
-          );
-        const vat = vatByCode.get(taxCode);
-        return (
-          <Tooltip content={vat?.label ?? taxCode}>
-            <span className="item-tax">{shortTaxCode(vat, taxCode)}</span>
-          </Tooltip>
-        );
-      },
-    },
-    {
-      key: 'category',
-      header: t('item.col.category'),
-      render: ({ item }) => {
-        const category =
-          item.categoryId !== undefined && item.categoryId !== null
-            ? categoryName.get(item.categoryId)
-            : undefined;
-        return category !== undefined ? <span className="item-unit">{category}</span> : null;
-      },
-    },
-    {
-      key: 'unit',
-      header: t('item.col.unit'),
-      render: ({ item }) =>
-        item.unit !== undefined && item.unit !== null && item.unit !== '' ? (
-          <span className="item-unit">{unitLabel(item.unit)}</span>
-        ) : null,
-    },
-  ];
-  // US-D00.22: the person's columns (`items.list_columns`), always in the fixed order, the name first.
-  const byKey = new Map<string, DataTableColumn<Row>>(columns.map((c) => [c.key === 'taxCode' ? 'tax_code' : c.key, c]));
-  for (const [k, c] of Object.entries(ALL_COLUMNS)) byKey.set(k, c);
-  const shownColumns: DataTableColumn<Row>[] = [
-    byKey.get('name') as DataTableColumn<Row>,
-    ...ITEM_LIST_COLUMNS.filter((k) => columnsOn.includes(k) && !(figuresDenied && (k === 'quantity' || k === 'turnover' || k === 'margin'))).flatMap((k) => (byKey.has(k) ? [byKey.get(k) as DataTableColumn<Row>] : [])),
-  ];
+  // A search that finds nothing here says so under the heads, and what it finds beyond this view.
+  const beyond = search.trim() === '' || (list.view.activeCount === 0 && list.views?.open == null) ? 0 : whole.filter(({ item }) => matchesSearch(item, search, unitLabel)).length;
+  const noMatch =
+    search.trim() !== '' ? (
+      <div className="items-none">
+        <span>{t('item.notHere', { q: search.trim() })}</span>
+        <button type="button" className="btn btn--secondary btn--sm" onClick={() => setSearch('')}>
+          {t('item.clearSearch')}
+        </button>
+        {beyond > 0 && (
+          <button
+            type="button"
+            className="btn btn--secondary btn--sm"
+            onClick={() => {
+              setCategoryFilter(null);
+              if (list.views?.open != null) list.views.show(null);
+              else list.view.clearAll();
+            }}
+          >
+            {t('item.inAll', { n: beyond })}
+          </button>
+        )}
+      </div>
+    ) : list.view.activeCount === 0 && (chips.length > 0 || categoryFilter !== null) ? (
+      <div className="items-none">
+        <span>{t('item.emptyFilter')}</span>
+        <button type="button" className="btn btn--secondary btn--sm" onClick={clearPage}>
+          {t('item.clearFilter')}
+        </button>
+      </div>
+    ) : undefined;
 
   // K-21: the row opens the editor; every other verb sits behind ONE overflow, destructive last and
   // marked `danger`, like every other caller in the Studio (D15/C2). Without the right, the row opens
@@ -770,91 +951,100 @@ export function Items() {
           { key: 'delete', label: t('item.delete'), onSelect: () => setPending({ kind: 'item', item }), danger: true },
         ];
 
+  const pickCategory = (id: string | null) => {
+    setCategoryFilter(id);
+    if (phone) panel.close();
+    if (!categoriesOpen) return;
+    setCategoriesOpen(false);
+    fold.current?.focus();
+  };
+  const categoryNav = (
+    <>
+      <button
+        type="button"
+        className={`items-cat${categoryFilter === null ? ' items-cat--active' : ''}`}
+        aria-current={categoryFilter === null ? 'true' : undefined}
+        onClick={() => pickCategory(null)}
+      >
+        {t('item.allItems')}
+      </button>
+      {tree.map(({ root, children }) => (
+        <div key={root.id}>
+          <CategoryEntry
+            category={root}
+            isChild={false}
+            canManage={canManage}
+            active={categoryFilter === root.id}
+            onSelect={() => pickCategory(root.id)}
+            onAddChild={() => void createCategory(root)}
+            onRename={() => void renameCategory(root)}
+            onDelete={() => setPending({ kind: 'category', category: root })}
+          />
+          {children.map((child) => (
+            <CategoryEntry
+              key={child.id}
+              category={child}
+              isChild
+              canManage={canManage}
+              active={categoryFilter === child.id}
+              onSelect={() => pickCategory(child.id)}
+              onRename={() => void renameCategory(child)}
+              onDelete={() => setPending({ kind: 'category', category: child })}
+            />
+          ))}
+        </div>
+      ))}
+      {canManage && (
+        <button type="button" className="btn btn--ghost btn--sm items-cat-add" onClick={() => void createCategory()}>
+          {menuGlyph('add')}
+          {t('item.newCategory')}
+        </button>
+      )}
+    </>
+  );
   const catalogPanel = (
     <div className="items-layout">
-      <nav className="items-sidebar" aria-label={t('item.categories')}>
-        <button
-          type="button"
-          className={`items-cat${categoryFilter === null ? ' items-cat--active' : ''}`}
-          aria-current={categoryFilter === null ? 'true' : undefined}
-          onClick={() => setCategoryFilter(null)}
-        >
-          {t('item.allItems')}
-        </button>
-        {tree.map(({ root, children }) => (
-          <div key={root.id}>
-            <CategoryEntry
-              category={root}
-              isChild={false}
-              canManage={canManage}
-              active={categoryFilter === root.id}
-              onSelect={() => setCategoryFilter(root.id)}
-              onAddChild={() => void createCategory(root)}
-              onRename={() => void renameCategory(root)}
-              onDelete={() => setPending({ kind: 'category', category: root })}
-            />
-            {children.map((child) => (
-              <CategoryEntry
-                key={child.id}
-                category={child}
-                isChild
-                canManage={canManage}
-                active={categoryFilter === child.id}
-                onSelect={() => setCategoryFilter(child.id)}
-                onRename={() => void renameCategory(child)}
-                onDelete={() => setPending({ kind: 'category', category: child })}
-              />
+      {(names.side !== null || categoriesBeside) && (
+        <div className="items-side">
+          {names.side}
+          {categoriesBeside && (
+            <>
+              {/* On a narrow page the categories are one line, the chosen one: the list comes first and has the width (Items.css). */}
+              <button
+                type="button"
+                ref={fold}
+                className="items-cat-fold"
+                aria-label={`${t('item.categories')}: ${categoryFilter === null ? t('item.allItems') : (categoryName.get(categoryFilter) ?? '')}`}
+                aria-expanded={categoriesOpen}
+                aria-controls={categoriesId}
+                onClick={() => setCategoriesOpen((now) => !now)}
+              >
+                <span className="items-cat-fold__name">{categoryFilter === null ? t('item.allItems') : categoryName.get(categoryFilter)}</span>
+                <ChevronDownGlyph size={16} />
+              </button>
+              <nav id={categoriesId} className={`items-sidebar${categoriesOpen ? ' items-sidebar--open' : ''}`} aria-label={t('item.categories')}>
+                <span className="items-cat-head" aria-hidden="true">
+                  {t('item.categories')}
+                </span>
+                {categoryNav}
+              </nav>
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="items-main" {...names.panel}>
+        {chips.length > 0 && (
+          <div className="items-chips" role="group" aria-label={t('item.filter.set')}>
+            {chips.map((chip) => (
+              <FacetChip key={chip.key} label={chip.label} onRemove={chip.clear} />
             ))}
           </div>
-        ))}
-        {canManage && (
-          <button type="button" className="btn btn--ghost btn--sm items-cat-add" onClick={() => void createCategory()}>
-            {t('item.newCategory')}
-          </button>
         )}
-      </nav>
-
-      <div className="items-main">
-        <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          searchLabel={t('item.search')}
-          searchPlaceholder={t('item.search')}
-          facets={[
-            {
-              key: 'status',
-              label: t('item.filter.status'),
-              options: [
-                { value: 'active', label: t('item.status.active') },
-                { value: 'draft', label: t('item.status.draft') },
-              ],
-              value: statusFilter,
-              onChange: setStatusFilter,
-            },
-            {
-              key: 'missing',
-              label: t('item.filter.missing'),
-              options: [
-                { value: 'tax_code', label: t('item.filter.missingTax') },
-                { value: 'revenue_account', label: t('item.filter.missingAccount') },
-                { value: 'tax_code_invalid', label: t('item.filter.invalidTax') },
-              ],
-              value: missingFilter,
-              onChange: setMissingFilter,
-            },
-            {
-              key: 'archived',
-              label: t('item.showArchived'),
-              options: [{ value: '1', label: t('item.showArchived') }],
-              value: showArchived ? '1' : null,
-              onChange: (value) => setShowArchived(value !== null),
-            },
-          ]}
-        />
 
         {rowError !== null && <RowErrorBanner rowError={rowError} onArchive={archive} />}
 
-        {canManage && selected.size === 0 && lastAct !== null && (
+        {canManage && pick.rows.length === 0 && lastAct !== null && (
           <div className="item-bulk" role="status">
             <b>{t('item.bulk.done', { n: lastAct.n })}</b>
             <IconButton icon="restore" small context={t('item.bulk.undoContext')} onClick={() => void undoLast()} />
@@ -862,183 +1052,168 @@ export function Items() {
           </div>
         )}
 
-        {canManage && selected.size > 0 && (
-          <div className="item-bulk" role="toolbar" aria-label={t('item.bulk.label')}>
-            <b>{t('item.bulk.count', { n: selected.size })}</b>
-            <IconButton icon="edit" small context={t('item.bulk.setContext', { n: selected.size })} onClick={() => setBulkSet(true)} />
-            <IconButton icon="hide" small name={t('item.archive')} context={t('item.bulk.archiveContext', { n: selected.size })} onClick={() => void archiveSelected()} />
-            <IconButton icon="remove" small name={t('item.delete')} context={t('item.bulk.deleteContext', { n: selected.size })} onClick={() => setBulkDelete(true)} />
-            <IconButton icon="close" small name={t('item.bulk.clear')} context={t('item.bulk.clear')} onClick={() => setSelected(new Set())} />
-          </div>
-        )}
-
-        <DataTable
-          columns={shownColumns}
-          rows={rows}
-          rowKey={({ item }) => item.id}
-          caption={t('item.tableCaption')}
-          emptyState={emptyState}
-          selection={
-            canManage
-              ? {
-                  isSelected: ({ item }) => selected.has(item.id),
-                  onToggle: ({ item }) =>
-                    setSelected((cur) => {
-                      const next = new Set(cur);
-                      if (next.has(item.id)) next.delete(item.id);
-                      else next.add(item.id);
-                      return next;
-                    }),
-                  label: ({ item }) => t('item.bulk.select', { name: item.name }),
-                  allLabel: t('item.bulk.selectAll'),
-                  onToggleAll: (all) => setSelected(all ? new Set(rows.map((r) => r.item.id)) : new Set()),
-                }
-              : undefined
-          }
-          onRowClick={({ item }) => (canManage ? openItem(item) : navigate(`/items/${item.id}`))}
-          rowLabel={({ item }) => item.name}
-          rowActions={canManage ? ({ item }) => itemActions(item) : undefined}
-          rowActionsLabel={({ item }) => t('item.rowActions', { name: item.name })}
-        />
+        <MeasuredList>
+          <ListRows
+            list={list}
+            loading={loading && items.length === 0}
+            caption={t('item.tableCaption')}
+            emptyState={emptyState}
+            noMatch={noMatch}
+            addColumn
+            signs={false}
+            picking={picking}
+            {...(canManage ? { pick } : {})}
+            onRowClick={({ item }) => (canManage ? openItem(item) : navigate(itemHref(item.id)))}
+            rowLabel={({ item }) => item.name}
+            rowActions={canManage ? ({ item }) => itemActions(item) : undefined}
+            rowActionsLabel={({ item }) => t('item.rowActions', { name: item.name })}
+          />
+        </MeasuredList>
       </div>
     </div>
   );
 
+  const priceLists = <PriceLists workspaceId={workspaceId} items={items} baseCurrency={baseCurrency} canManage={canManage} canApprove={canManage && canApprovePrice} />;
+
+  const categoryList = (
+    <nav className="items-cat-list" aria-label={t('item.categories')}>
+      {categoryNav}
+    </nav>
+  );
+
   return (
-    <div className="items">
-      {header(
-        tab === 'items' && canManage ? (
-          <button type="button" className="btn btn--primary" onClick={openCreate}>
-            {t('item.new')}
-          </button>
-        ) : undefined,
-        tab === 'items' ? rows.length : undefined,
-      )}
+    <Workspace
+      panel={
+        docked && tab !== 'pricelists' ? (
+          <DockedPanel narrow title={t('item.categories')} onClose={panel.close}>
+            {categoryList}
+          </DockedPanel>
+        ) : null
+      }
+    >
+      <div className="items">
+        {tab === 'pricelists' ? (
+          <SurfaceHeader title={t('pricelists.tab.title')} back={{ path: '/items', label: t('item.title') }} actions={<TableGear />} />
+        ) : (
+          // Not read yet is not «0» (S14): the head counts once the list is here.
+          header(loading && items.length === 0 ? {} : { count })
+        )}
+        {headHelp.panel}
 
-      <Tabs
-        label={t('item.tabsLabel')}
-        activeId={tab}
-        onChange={(id) => setTab(id as Tab)}
-        tabs={[
-          {
-            id: 'items',
-            label: t('item.tab.catalog'),
-            // Rendered only while active, so switching away unmounts the catalog (its search really
-            // goes away, not merely hidden) rather than leaving it behind the Tabs panel.
-            panel: tab === 'items' ? catalogPanel : null,
-          },
-          {
-            id: 'pricelists',
-            label: t('pricelists.tab.title'),
-            // Lazy for the same reason and because PriceLists reads on mount: it asks for nothing
-            // until the operator opens the tab.
-            panel:
-              tab === 'pricelists' ? (
-                <PriceLists workspaceId={workspaceId} items={items} baseCurrency={baseCurrency} canManage={canManage} />
-              ) : null,
-          },
-        ]}
-      />
+        {tab === 'pricelists' ? priceLists : catalogPanel}
 
-      {drawer !== null && (
-        <ItemEditor
-          mode={drawer.mode === 'edit' ? 'edit' : 'create'}
-          workspaceId={workspaceId}
-          accounts={accounts}
-          vatCodes={vatCodes}
-          categories={categories}
-          item={drawer.mode === 'edit' ? drawer.item : undefined}
-          variantOf={drawer.mode === 'variant' ? drawer.parent : undefined}
-          baseCurrency={baseCurrency}
-          onClose={() => setDrawer(null)}
-          onSaved={() => void load()}
-        />
-      )}
+        {phone && panel.id === 'categories' && !categoriesBeside && (
+          <DetailDrawer open title={t('item.categories')} closeLabel={t('item.close')} onClose={panel.close} trapActive={categoryPrompt === null && pending === null}>
+            {categoryList}
+          </DetailDrawer>
+        )}
 
-      {bulkSet && workspaceId !== null && (
-        <BulkSetDialog
-          workspaceId={workspaceId}
-          itemIds={[...selected]}
-          vatCodes={vatCodes}
-          accounts={accounts}
-          categories={categories}
-          onClose={() => setBulkSet(false)}
-          onDone={(actId) => {
-            setLastAct({ id: actId, n: selected.size });
-            setBulkSet(false);
-            setSelected(new Set());
-            void load();
-          }}
-        />
-      )}
+        {signs && (
+          <Modal open title={t('item.signs')} closeLabel={t('item.close')} onClose={() => setSigns(false)}>
+            <SignLegend signed={list.view.signed} />
+          </Modal>
+        )}
 
-      {importing && workspaceId !== null && (
-        <ImportDialog
-          workspaceId={workspaceId}
-          onClose={() => setImporting(false)}
-          onDone={(actId, n) => {
-            if (actId !== null) setLastAct({ id: actId, n });
-            setImporting(false);
-            void load();
-          }}
-        />
-      )}
+        {drawer !== null && (
+          <ItemEditor
+            mode={drawer.mode === 'edit' ? 'edit' : 'create'}
+            workspaceId={workspaceId}
+            accounts={accounts}
+            vatCodes={vatCodes}
+            categories={categories}
+            item={drawer.mode === 'edit' ? drawer.item : undefined}
+            variantOf={drawer.mode === 'variant' ? drawer.parent : undefined}
+            baseCurrency={baseCurrency}
+            onClose={() => setDrawer(null)}
+            onSaved={() => void load()}
+          />
+        )}
 
-      {partialRevert !== null && (
-        <ConfirmDialog
-          message={t('item.bulk.confirmPartial', { n: partialRevert.refused })}
-          confirmLabel={t('item.bulk.confirmPartialLabel')}
-          cancelLabel={t('item.cancel')}
-          onConfirm={() => void undoLast(true)}
-          onCancel={() => setPartialRevert(null)}
-        />
-      )}
+        {bulkSet && workspaceId !== null && (
+          <BulkSetDialog
+            workspaceId={workspaceId}
+            itemIds={[...pick.keys]}
+            vatCodes={vatCodes}
+            accounts={accounts}
+            categories={categories}
+            onClose={() => setBulkSet(false)}
+            onDone={(actId) => {
+              setLastAct({ id: actId, n: pick.rows.length });
+              setBulkSet(false);
+              pick.clear();
+              void load();
+            }}
+          />
+        )}
 
-      {bulkDelete && (
-        <ConfirmDialog
-          message={t('item.bulk.confirmDelete', { n: selected.size })}
-          confirmLabel={t('item.confirmDeleteConfirm')}
-          cancelLabel={t('item.cancel')}
-          onConfirm={() => void deleteSelected()}
-          onCancel={() => setBulkDelete(false)}
-        />
-      )}
+        {importing && workspaceId !== null && (
+          <ImportDialog
+            workspaceId={workspaceId}
+            onClose={() => setImporting(false)}
+            onDone={(actId, n) => {
+              if (actId !== null) setLastAct({ id: actId, n });
+              setImporting(false);
+              void load();
+            }}
+          />
+        )}
 
-      {pending !== null && pending.kind === 'item' && (
-        <ConfirmDialog
-          message={t('item.confirmDelete', { name: pending.item.name })}
-          confirmLabel={t('item.confirmDeleteConfirm')}
-          cancelLabel={t('item.cancel')}
-          onConfirm={() => void remove(pending.item)}
-          onCancel={() => setPending(null)}
-        />
-      )}
+        {partialRevert !== null && (
+          <ConfirmDialog
+            message={t('item.bulk.confirmPartial', { n: partialRevert.refused })}
+            confirmLabel={t('item.bulk.confirmPartialLabel')}
+            cancelLabel={t('item.cancel')}
+            onConfirm={() => void undoLast(true)}
+            onCancel={() => setPartialRevert(null)}
+          />
+        )}
 
-      {pending !== null && pending.kind === 'category' && (
-        <ConfirmDialog
-          message={t('item.confirmDeleteCategory', { name: pending.category.name })}
-          confirmLabel={t('item.confirmDeleteCategoryConfirm')}
-          cancelLabel={t('item.cancel')}
-          onConfirm={() => void removeCategory(pending.category)}
-          onCancel={() => setPending(null)}
-        />
-      )}
+        {bulkDelete && (
+          <ConfirmDialog
+            message={t('item.bulk.confirmDelete', { n: pick.rows.length })}
+            confirmLabel={t('item.confirmDeleteConfirm')}
+            cancelLabel={t('item.cancel')}
+            onConfirm={() => void deleteSelected()}
+            onCancel={() => setBulkDelete(false)}
+          />
+        )}
 
-      {categoryPrompt !== null && (
-        <CategoryDialog
-          title={
-            categoryPrompt.mode === 'create'
-              ? categoryPrompt.parent === undefined
-                ? t('item.categoryNamePrompt')
-                : t('item.categoryChildPrompt', { name: categoryPrompt.parent.name })
-              : t('item.categoryRenamePrompt', { name: categoryPrompt.category.name })
-          }
-          initialValue={categoryPrompt.mode === 'rename' ? categoryPrompt.category.name : ''}
-          onConfirm={confirmCategoryPrompt}
-          onCancel={() => setCategoryPrompt(null)}
-        />
-      )}
-    </div>
+        {pending !== null && pending.kind === 'item' && (
+          <ConfirmDialog
+            message={t('item.confirmDelete', { name: pending.item.name })}
+            confirmLabel={t('item.confirmDeleteConfirm')}
+            cancelLabel={t('item.cancel')}
+            onConfirm={() => void remove(pending.item)}
+            onCancel={() => setPending(null)}
+          />
+        )}
+
+        {pending !== null && pending.kind === 'category' && (
+          <ConfirmDialog
+            message={t('item.confirmDeleteCategory', { name: pending.category.name })}
+            confirmLabel={t('item.confirmDeleteCategoryConfirm')}
+            cancelLabel={t('item.cancel')}
+            onConfirm={() => void removeCategory(pending.category)}
+            onCancel={() => setPending(null)}
+          />
+        )}
+
+        {categoryPrompt !== null && (
+          <CategoryDialog
+            title={
+              categoryPrompt.mode === 'create'
+                ? categoryPrompt.parent === undefined
+                  ? t('item.categoryNamePrompt')
+                  : t('item.categoryChildPrompt', { name: categoryPrompt.parent.name })
+                : t('item.categoryRenamePrompt', { name: categoryPrompt.category.name })
+            }
+            initialValue={categoryPrompt.mode === 'rename' ? categoryPrompt.category.name : ''}
+            onConfirm={confirmCategoryPrompt}
+            onCancel={() => setCategoryPrompt(null)}
+          />
+        )}
+      </div>
+    </Workspace>
   );
 }
 
@@ -1180,26 +1355,34 @@ interface CategoryEntryProps {
  */
 function CategoryEntry({ category, isChild, canManage, active, onSelect, onAddChild, onRename, onDelete }: CategoryEntryProps) {
   const t = useT();
+  const name = useCut();
   const actions = [
     ...(onAddChild !== undefined
-      ? [{ key: 'child', label: t('item.categoryNewChild'), onSelect: onAddChild }]
+      ? [{ key: 'child', glyph: menuGlyph('add'), label: t('item.categoryNewChild'), onSelect: onAddChild }]
       : []),
-    { key: 'rename', label: t('item.categoryRename'), onSelect: onRename },
+    { key: 'rename', glyph: menuGlyph('edit'), label: t('item.categoryRename'), onSelect: onRename },
     // Destructive last, and coloured only once the menu is open (D15/C2).
-    { key: 'delete', label: t('item.categoryDelete'), onSelect: onDelete, danger: true },
+    { key: 'delete', glyph: menuGlyph('remove'), label: t('item.categoryDelete'), onSelect: onDelete, danger: true },
   ];
+  const filter = (
+    <button
+      type="button"
+      className={`items-cat${isChild ? ' items-cat--child' : ''}${active ? ' items-cat--active' : ''}`}
+      aria-current={active ? 'true' : undefined}
+      onClick={onSelect}
+    >
+      <span className="items-cat__name" ref={name.ref}>
+        {category.name}
+      </span>
+    </button>
+  );
   return (
     <div className="items-cat-entry">
-      <button
-        type="button"
-        className={`items-cat${isChild ? ' items-cat--child' : ''}${active ? ' items-cat--active' : ''}`}
-        aria-current={active ? 'true' : undefined}
-        onClick={onSelect}
-      >
-        {category.name}
-      </button>
+      <Tooltip content={name.cut ? category.name : null}>
+        {filter}
+      </Tooltip>
       {canManage && (
-        <OverflowMenu quiet label={t('item.categoryActions', { name: category.name })} items={actions} />
+        <OverflowMenu quiet label={t('item.categoryActions', { name: category.name })} items={actions} dense />
       )}
     </div>
   );

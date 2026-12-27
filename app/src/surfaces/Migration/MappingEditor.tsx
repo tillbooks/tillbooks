@@ -16,12 +16,13 @@
  *   - Nothing is minted: it wires `migration_get_map`, `migration_suggest_map` and
  *     `migration_set_map`, all already in the registry.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { formatMoney, useT } from '../../i18n';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, type TableColumn } from '../../components/TableList';
 import { Tabs } from '../../components/Tabs';
 import { ErrorBanner } from '../../components/states';
 
@@ -50,6 +51,11 @@ interface Assessment {
   conflicts: Array<{ source: string; target: string; templateTarget: string }>;
 }
 
+const NO_ENTRIES: readonly MapEntry[] = [];
+const sourceKey = (e: MapEntry): string => e.source;
+/** Each source with the target it was read or proposed with. */
+const targetsOf = (entries: readonly MapEntry[]): Record<string, string | null> => Object.fromEntries(entries.map((e) => [e.source, e.target ?? null]));
+
 type State =
   | { status: 'loading' }
   | { status: 'error' }
@@ -63,6 +69,9 @@ export function MappingEditor(props: { workspaceId: string; planId: string; curr
   const [kind, setKind] = useState<Kind>('column');
   const [state, setState] = useState<State>({ status: 'loading' });
   const [draft, setDraft] = useState<MapEntry[]>([]);
+  // What «Ziel» sorts and filters by: the targets as read or proposed, not as being typed, so no row moves or goes
+  // out of the filter under the hand that fills it.
+  const [listed, setListed] = useState<Record<string, string | null>>({});
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [suggestSource, setSuggestSource] = useState<string | null>(null);
@@ -87,6 +96,7 @@ export function MappingEditor(props: { workspaceId: string; planId: string; curr
       const map = res as unknown as Assessment;
       setState({ status: 'loaded', map });
       setDraft((map.entries ?? []).map((e) => ({ ...e })));
+      setListed(targetsOf(map.entries ?? []));
     },
     [client, workspaceId, planId],
   );
@@ -122,6 +132,9 @@ export function MappingEditor(props: { workspaceId: string; planId: string; curr
       const added = entries.filter((e) => !seen.has(e.source));
       return [...overlaid, ...added];
     });
+    // A suggestion fills every row: none it wrote may be out of sight when the map is stored.
+    list.view.clearAll();
+    setListed((prev) => ({ ...prev, ...targetsOf(entries.filter((e) => e.target !== null && e.target !== undefined)) }));
     setDirty(true);
   }
 
@@ -142,45 +155,60 @@ export function MappingEditor(props: { workspaceId: string; planId: string; curr
     }
   }
 
-  function setTarget(source: string, target: string): void {
+  const setTarget = useCallback((source: string, target: string): void => {
     setDraft((prev) => prev.map((e) => (e.source === source ? { ...e, target: target === '' ? null : target } : e)));
     setDirty(true);
-  }
+  }, []);
 
-  // The source-to-target grid is genuinely tabular, so it moves onto the shared DataTable: the frame,
-  // sticky header, density and the loading/empty states come from the primitive, and the per-surface
-  // `.mapping-table` / `.mapping-skeleton` CSS is deleted. The source cell keeps its compound
-  // (number, name, verbatim balance from the read model) and the target cell keeps its labelled input.
-  const columns: DataTableColumn<MapEntry>[] = [
-    {
-      key: 'source',
-      header: t('migration.mapping.col.source'),
-      render: (e) => (
-        <>
-          <span className="mapping-source">{e.source}</span>
-          {typeof e.sourceName === 'string' && e.sourceName !== '' && (
-            <span className="mapping-source-name">{e.sourceName}</span>
-          )}
-          {typeof e.balanceMinor === 'number' && (
-            <span className="mapping-balance">{formatMoney(e.balanceMinor, currency)}</span>
-          )}
-        </>
-      ),
-    },
-    {
-      key: 'target',
-      header: t(`migration.mapping.col.target.${kind}`),
-      render: (e) => (
-        <input
-          type="text"
-          className="field mapping-target-input"
-          value={e.target ?? ''}
-          aria-label={t('migration.mapping.targetFor', { source: e.source })}
-          onChange={(ev) => setTarget(e.source, ev.target.value)}
-        />
-      ),
-    },
-  ];
+  // The source-to-target grid is the shared list (D311). The source cell keeps its compound (number, name,
+  // verbatim balance from the read model) and the target cell keeps its labelled input. «Speichern» sends the
+  // whole draft, the rows a filter hides included: a filter never takes a row out of the map.
+  const columns = useMemo<TableColumn<MapEntry>[]>(
+    () => [
+      {
+        key: 'source',
+        header: t('migration.mapping.col.source'),
+        name: true,
+        value: (e) => `${e.source} ${e.sourceName ?? ''}`.trim(),
+        render: (e) => (
+          <>
+            <span className="mapping-source">{e.source}</span>
+            {typeof e.sourceName === 'string' && e.sourceName !== '' && (
+              <span className="mapping-source-name">{e.sourceName}</span>
+            )}
+            {typeof e.balanceMinor === 'number' && (
+              <span className="mapping-balance">{formatMoney(e.balanceMinor, currency)}</span>
+            )}
+          </>
+        ),
+      },
+      {
+        key: 'target',
+        header: t(`migration.mapping.col.target.${kind}`),
+        value: (e) => listed[e.source] ?? null,
+        render: (e) => (
+          <input
+            type="text"
+            className="field mapping-target-input"
+            value={e.target ?? ''}
+            aria-label={t('migration.mapping.targetFor', { source: e.source })}
+            onChange={(ev) => setTarget(e.source, ev.target.value)}
+          />
+        ),
+      },
+    ],
+    [t, kind, currency, listed, setTarget],
+  );
+  const list = useTableList<MapEntry>({
+    id: 'migration-mapping',
+    // A filter names the sources of one plan's one mapping.
+    headId: `migration-mapping.${planId}.${kind}`,
+    name: t('migration.mapping.title'),
+    columns,
+    rows: state.status === 'loaded' ? draft : NO_ENTRIES,
+    rowKey: sourceKey,
+    loads: 'all',
+  });
 
   return (
     <section className="mapping" aria-label={t('migration.mapping.title')}>
@@ -199,9 +227,7 @@ export function MappingEditor(props: { workspaceId: string; planId: string; curr
         <ErrorBanner message={t('migration.mapping.error')} context="read" onRetry={() => void load(kind)} />
       ) : (
         <DataTable
-          columns={columns}
-          rows={state.status === 'loaded' ? draft : []}
-          rowKey={(e) => e.source}
+          list={list}
           loading={state.status === 'loading'}
           skeletonRows={2}
           caption={t('migration.mapping.title')}

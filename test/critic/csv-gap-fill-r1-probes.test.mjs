@@ -159,8 +159,8 @@ test('F2 (MEDIUM, statutory checklist Q7): bank_balance_matches reads a fill tha
   const gap = res.fill.parts.find((p) => p.kind === 'gap');
   assert.deepEqual([gap.status, gap.from, gap.to, gap.closingMinor], ['imported', '2026-02-21', '2026-03-09', 94000], 'precondition: one tied fill over the month end');
   const v = evaluateValidation(t.ctx, 'bank_balance_matches', { label: '2026-02', periodStart: '2026-02-01', periodEnd: '2026-02-28' });
-  const row = v.figures?.accounts?.[0];
-  assert.equal(row?.statementMinor, 97000, `Q7 compares the bank's ${row?.statementMinor} (the fill's close on ${row?.statementTo}) with the books on 28.02 (${row?.ledgerMinor}): status ${v.status}`);
+  const row = v.figures.lines[0];
+  assert.deepEqual([row?.from, row?.bankMinor], ['statement', 97000], "the bank's balance on 28.02, not the fill's close on 09.03");
 });
 
 test('F3 (MEDIUM, dropped movement): a range stretch with no adjacent statement drops a real movement whose reference and money recur a month earlier, silently', () => {

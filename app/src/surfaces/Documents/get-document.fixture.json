@@ -9,6 +9,7 @@
     "contactId": "ct_1",
     "currency": "CHF",
     "sourceDocumentId": null,
+    "draftVersion": null,
     "targetDocumentId": null,
     "postedEntryId": null,
     "subtotalMinor": 150000,
@@ -17,11 +18,17 @@
     "issueDate": "2026-07-16",
     "supplyDate": null,
     "dueDate": null,
+    "expired": false,
     "sentToEmail": null,
     "notes": null,
     "createdAt": "2026-07-16T00:00:00.000Z",
     "creditedDocumentId": null,
-    "origin": "native"
+    "origin": "native",
+    "title": null,
+    "reference": null,
+    "intro": null,
+    "outro": null,
+    "validUntil": null
   },
   "lines": [
     {
@@ -38,7 +45,10 @@
       "creditedLinePosition": null,
       "filledFromItemAt": null,
       "optional": false,
-      "sourceLinePosition": null
+      "sourceLinePosition": null,
+      "priceOpen": false,
+      "priceOrigin": "typed",
+      "source": null
     }
   ],
   "history": [
@@ -54,5 +64,14 @@
       "actor": "user_1",
       "at": "2026-07-16T00:00:00.000Z"
     }
-  ]
+  ],
+  "rows": [
+    {
+      "line": "docline_1"
+    }
+  ],
+  "parts": [],
+  "replaces": null,
+  "replacedBy": null,
+  "targets": []
 }

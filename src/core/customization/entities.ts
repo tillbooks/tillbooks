@@ -61,6 +61,10 @@ export interface EntityKindDef {
    * index-never-copy and the US-E04.5 erasure property; a bounded enum value cannot hold a body.
    */
   readonly fieldTypes?: readonly string[];
+  /** Which rows of `table` are of this kind, when it shares the table with others: a condition on the row, no input in it. */
+  readonly rows?: string;
+  /** The rows of `table` are computed, not kept (a calendar, what is still open): how many there are says nothing, so nobody is told a number of records. */
+  readonly computed?: true;
 }
 
 /**
@@ -127,6 +131,18 @@ export const ENTITY_KINDS: readonly EntityKindDef[] = [
   // row one line up gives. Verified against `core/banking/pain001Schema.ts`: the table really is
   // `payment_batch` and its primary key really is `id`.
   { kind: 'payment_batch', table: 'payment_batch', idColumn: 'id', editCapability: 'pay' },
+  // D342 point 7 (bills-saved): what a payment run should take, as a saved rule. The rows are vendor bills as the run sees
+  // them (the `quote` precedent: a second kind over one table); a saved view is all that hangs here, so `fieldTypes` stays
+  // bounded as for `global_search`: a field on the bill itself belongs to `vendor_bill`.
+  {
+    kind: 'payable_item',
+    table: 'vendor_bill',
+    idColumn: 'id',
+    editCapability: 'pay',
+    fieldTypes: ['select', 'multiselect', 'bool', 'date'],
+    // What is still open is worked out, not stored: counting the table would call every paid bill one to pay.
+    computed: true,
+  },
   // A23, the client roster (spec §6b: per-mandate metadata a Treuhänder hangs on a client book, e.g.
   // a mandate type, an engagement-letter date, a risk rating; never `legal_form`, `vat_method`,
   // `base_currency` or `archived`, which stay single-sourced on the row itself). `manage_settings`
@@ -267,8 +283,8 @@ export const ENTITY_KINDS: readonly EntityKindDef[] = [
   // or the OR Art. 3 binding window (spec §6b, fixed §H-ENUMs). Verified against
   // `src/core/store/schema.ts`: the tables are `document` / `document_line`, each primary key is `id`,
   // and both are workspace_id-scoped, so no tenantColumn override.
-  { kind: 'quote', table: 'document', idColumn: 'id', editCapability: 'issue' },
-  { kind: 'quote_line', table: 'document_line', idColumn: 'id', editCapability: 'issue' },
+  { kind: 'quote', table: 'document', idColumn: 'id', editCapability: 'issue', rows: "type = 'quote'" },
+  { kind: 'quote_line', table: 'document_line', idColumn: 'id', editCapability: 'issue', rows: "document_id IN (SELECT id FROM document WHERE type = 'quote')" },
   // D03 sales orders & delivery notes (spec §4/§6b/§7): a sales order and a delivery note are both
   // OP3 kinds, so a "Interne Projekt-Referenz"/"Priorität" on an order and a "Frachtführer"/
   // "Tracking-Nummer" on a delivery note attach as custom fields, plus OP10 saved views over the
@@ -644,6 +660,12 @@ export const ENTITY_KINDS: readonly EntityKindDef[] = [
   { kind: 'implementation_project', table: 'implementation_project', idColumn: 'id', editCapability: 'manage_implementation' },
   { kind: 'implementation_task', table: 'implementation_task', idColumn: 'id', editCapability: 'manage_implementation' },
   { kind: 'implementation_signoff', table: 'implementation_signoff', idColumn: 'id', editCapability: 'manage_implementation' },
+  // A07 US-A07.16 (vat-proof): a VAT period is an OP3 kind, so the ESTV's receipt hangs on the return it answers.
+  // `vat_file` because the filing's own writes gate on it (`vat_mark_filed`, `vat_due_extend`). The table is a VIEW
+  // (`src/core/vat/periodRecordSchema.ts`): a period is a fact of the calendar and has no row of its own.
+  { kind: 'vat_period', table: 'vat_filing_period_record', idColumn: 'id', editCapability: 'vat_file', computed: true },
+  // G22 §13: the paper at a step of a checklist (the balance letter of the bank), on the step's row in its list.
+  { kind: 'checklist_run_item', table: 'checklist_run_item', idColumn: 'id', editCapability: 'manage_checklists' },
 ];
 
 const BY_KIND: ReadonlyMap<string, EntityKindDef> = new Map(ENTITY_KINDS.map((e) => [e.kind, e]));

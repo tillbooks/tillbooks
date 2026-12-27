@@ -35,6 +35,9 @@ import { postEntry, hardCloseYear } from '../../dist/core/ledger/index.js';
 import { setup, entry, balanceOf, idOf } from './a03-support.mjs';
 import { rows as sqlRows, strCol } from '../support/narrow.mjs';
 
+/** A day on which the years these tests seal are over (D328). */
+const YEAR_OVER = '2027-02-15T00:00:00.000Z';
+
 const AT = '2026-07-16T00:00:00.000Z';
 
 /** The sweep as SHIPPED, lifted verbatim out of the compiled module that actually runs. */
@@ -195,7 +198,7 @@ test('INDEXED BY is a HARD constraint: without journal_line_entry the sweep refu
 // --- and the close itself is unmoved ---------------------------------------------------------------
 
 test('the close still zeroes the P&L and carries the exact result, on a ledger with prior-year history', () => {
-  const { ctx, store, workspaceId, byNumber } = setup();
+  const { ctx, store, workspaceId, byNumber } = setup({ at: YEAR_OVER });
 
   // 2025, which must NOT be swept into the 2026 close: income 7000, expense 1000.
   postEntry(ctx, entry(byNumber, { debitNo: '1020', creditNo: '3000', amount: 7000, date: '2025-05-01', idempotencyKey: 'p25-1' }));
@@ -204,19 +207,24 @@ test('the close still zeroes the P&L and carries the exact result, on a ledger w
   postEntry(ctx, entry(byNumber, { debitNo: '1020', creditNo: '3000', amount: 10000, date: '2026-05-01', idempotencyKey: 'p26-1' }));
   postEntry(ctx, entry(byNumber, { debitNo: '6500', creditNo: '1020', amount: 4000, date: '2026-06-01', idempotencyKey: 'p26-2' }));
 
+  // The earlier year first (D328), and it takes its own result only.
+  assert.equal(hardCloseYear(ctx, { year: 2025, idempotencyKey: 'close-2025' }).result, 6000);
+  // 2027, already running, which must stay where it is too.
+  postEntry(ctx, entry(byNumber, { debitNo: '1020', creditNo: '3000', amount: 500, date: '2027-01-05', idempotencyKey: 'p27-1' }));
+
   const closed = hardCloseYear(ctx, { year: 2026, idempotencyKey: 'close-2026' });
   assert.equal(closed.ok, true, JSON.stringify(closed));
   assert.equal(closed.result, 6000, "the 2026 result only, in Rappen: the prior year's 6000 is not swept in");
 
-  // 3000 and 6500 still carry their 2025 movement and nothing else: 7000 credited, 1000 debited.
-  assert.equal(balanceOf(store, workspaceId, idOf(byNumber, '3000')), -7000);
-  assert.equal(balanceOf(store, workspaceId, idOf(byNumber, '6500')), 1000);
+  // 3000 and 6500 carry the movement of 2027 and nothing else.
+  assert.equal(balanceOf(store, workspaceId, idOf(byNumber, '3000')), -500);
+  assert.equal(balanceOf(store, workspaceId, idOf(byNumber, '6500')), 0);
   assert.equal(balanceOf(store, workspaceId, idOf(byNumber, '2979')), 0, '2979 opened and carried out');
-  assert.equal(balanceOf(store, workspaceId, idOf(byNumber, '2970')), -6000, 'a profit is a credit balance on 2970');
+  assert.equal(balanceOf(store, workspaceId, idOf(byNumber, '2970')), -12000, 'a profit is a credit balance on 2970');
 
   // Idempotent on its key: the sweep runs again and never double-carries.
   const again = hardCloseYear(ctx, { year: 2026, idempotencyKey: 'close-2026' });
   assert.equal(again.closingEntryId, closed.closingEntryId);
-  assert.equal(balanceOf(store, workspaceId, idOf(byNumber, '2970')), -6000);
+  assert.equal(balanceOf(store, workspaceId, idOf(byNumber, '2970')), -12000);
   store.close();
 });

@@ -32,11 +32,14 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import type { DispatchOrigin } from '../origin.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
-import { isGovernedSeat } from '../access/capability.js';
+import { capabilityFor, isGovernedSeat } from '../access/capability.js';
+import { contentAuthor } from '../access/contentAuthor.js';
 import { enqueueDraftedAction } from '../agent/draftedActions.js';
 import { composeTemplate, parseTemplate } from '../banking/bankTemplates.js';
+import { MANUAL_DOOR } from './postEntry.js';
 import { readLiveRule, readRuleRow } from '../banking/bankStandards.js';
 import { zurichParts } from '../banking/ebics/autoSync.js';
 import { isIsoDate, occurrenceAt } from '../recurring/dates.js';
@@ -343,7 +346,7 @@ export function schedulePostHumanOnly(ctx: WorkspaceContext, input: { mode?: unk
 }
 
 /** The shape checks of a schedule input, without reading the book. */
-function scheduleShapeRefusal(input: SetVorlageScheduleInput): Err | undefined {
+export function scheduleShapeRefusal(input: SetVorlageScheduleInput): Err | undefined {
   const guard = requireString(input.vorlageId, 'vorlageId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
   if (typeof input.every !== 'string' || !(SCHEDULE_EVERY as readonly string[]).includes(input.every)) return err('invalid_input', { field: 'every', allowed: [...SCHEDULE_EVERY] });
@@ -381,7 +384,7 @@ export function setVorlageSchedule(ctx: WorkspaceContext, input: SetVorlageSched
   if (vorlage === undefined) return err('rule_not_found', { standardId: vorlageId, reason: 'no live Vorlage of this workspace has this id (an older version, another workspace\'s, or removed)' });
   if (vorlage.scope !== 'manual') return err('wrong_scope', { standardId: vorlageId, scope: vorlage.scope, reason: 'a schedule runs a Vorlage; a bank rule books bank lines' });
   const asks = (parseTemplate({ standardId: vorlageId, asks: input.asks ?? {} }) as { template: { asks: Record<string, number> } }).template.asks;
-  const composed = composeTemplate(ctx, { date: input.start as string, template: { standardId: vorlageId, asks } });
+  const composed = composeTemplate(ctx, { date: input.start as string, template: { standardId: vorlageId, asks } }, MANUAL_DOOR);
   if (!composed.ok) return composed;
   if (!composed.verdict.ok) return composed.verdict as Err;
   const seriesId = seriesOf(ctx, vorlageId) ?? vorlageId;
@@ -393,8 +396,8 @@ export function setVorlageSchedule(ctx: WorkspaceContext, input: SetVorlageSched
     const at = ctx.clock.now();
     ctx.store.db
       .prepare(
-        `INSERT INTO vorlage_schedule (id, workspace_id, series_id, every, anchor_day, start_date, end_date, mode, asks_json, post_version_id, set_by, set_at, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+        `INSERT INTO vorlage_schedule (id, workspace_id, series_id, every, anchor_day, start_date, end_date, mode, asks_json, post_version_id, set_by, content_by, set_at, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
       )
       .run(
         id,
@@ -408,6 +411,7 @@ export function setVorlageSchedule(ctx: WorkspaceContext, input: SetVorlageSched
         JSON.stringify(asks),
         mode === 'post' ? vorlageId : null,
         ctx.actor,
+        contentAuthor(ctx),
         at,
       );
     ctx.audit.record({ entityKind: 'vorlage_schedule', entityId: id, action: 'create', actor: ctx.actor, at });
@@ -683,7 +687,7 @@ function runSchedule(ctx: WorkspaceContext, ports: DauerbuchungenPorts, s: Sched
       record({ outcome: 'skipped', reason: 'period_locked' });
       continue;
     }
-    const composed = composeTemplate(ctx, { date: dueDate, template: { standardId: live, asks } });
+    const composed = composeTemplate(ctx, { date: dueDate, template: { standardId: live, asks } }, MANUAL_DOOR);
     const verdict: Result = !composed.ok ? composed : composed.verdict;
     if (!verdict.ok) {
       const reason = String(verdict.error);
@@ -740,6 +744,8 @@ function runSchedule(ctx: WorkspaceContext, ports: DauerbuchungenPorts, s: Sched
 export function runDauerbuchungenStep(ctx: WorkspaceContext, ports: DauerbuchungenPorts, onError?: (scheduleId: string, e: unknown) => void): DauerbuchungenReport {
   const report: DauerbuchungenReport = { runs: [], reproposed: [], ended: [] };
   const today = swissToday(ctx);
+  // The gate judges this step's inputs on the step's own day, never on a second reading of the clock (`boundDay`).
+  if (ctx.origin.kind === 'scheduled') stepDay.set(ctx.origin, today);
   const schedules = ctx.store.db
     .prepare("SELECT * FROM vorlage_schedule WHERE workspace_id = ? AND status = 'active' ORDER BY set_at, rowid")
     .all(ctx.workspaceId) as ScheduleRow[];
@@ -751,4 +757,176 @@ export function runDauerbuchungenStep(ctx: WorkspaceContext, ports: Dauerbuchung
     }
   }
   return report;
+}
+
+// --- G24 K6b: what the `scheduled` `dauerbuchungen` origin may carry (US-G24.46, rulings R43, R44, R46) ----------
+
+/** Why a Dauerbuchungen-bound input is not admitted (the `reason` of `origin_not_admitted`). */
+export type DauerbuchungBindingMiss = 'input_not_bound' | 'not_a_due_post';
+
+/**
+ * THE STEP'S ONE READING OF TODAY, by the origin minted for that step run (K6b critic round 3, "not checked"). The step
+ * reads today once and works through every schedule on that day; the gate judges the same occurrence moments later. A
+ * second reading there could fall after midnight: on 31.03. the step posts the rent due on 01.03., the gate would read
+ * 01.04., take April for the current period, refuse March, and the refused run would never be tried again. Written only
+ * by `runDauerbuchungenStep` and forgotten with the origin, so no caller can name a day.
+ */
+const stepDay = new WeakMap<DispatchOrigin, string>();
+
+/** The day a Dauerbuchungen input is judged on: the day its step read, else today. */
+function boundDay(ctx: WorkspaceContext): string {
+  return stepDay.get(ctx.origin) ?? swissToday(ctx);
+}
+
+/** Two asks maps are the same amounts (key order never matters). */
+function sameAsks(a: unknown, b: unknown): boolean {
+  if (typeof a !== 'object' || a === null || Array.isArray(a) || typeof b !== 'object' || b === null || Array.isArray(b)) return false;
+  const ka = Object.keys(a).sort();
+  const kb = Object.keys(b).sort();
+  if (ka.join('\u0000') !== kb.join('\u0000')) return false;
+  return ka.every((k) => (a as Record<string, unknown>)[k] === (b as Record<string, unknown>)[k]);
+}
+
+function parsedAsks(json: string): unknown {
+  try {
+    return JSON.parse(json) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+interface BoundInput {
+  seriesId: string;
+  period: string;
+  date: string;
+  versionId: string;
+  asks: unknown;
+  description: unknown;
+  source: unknown;
+}
+
+/**
+ * The keys the step itself sends (`proposeRun`, and the posting branch of `runSchedule`): nothing else is a
+ * Dauerbuchungen input (critic K6B-H1). `postEntry` reads many more (`currency`, `fxRate`, `entryId`, `ref`,
+ * `bookAgain`, `overrideReason`, `attach`, `lines`, ...), and each could change what posts or where, so the binding is an
+ * EXACT key set at filing, at release and at direct post, as `AUTOBOOK_INPUT_KEYS` is for autobook. A security
+ * binding, not a setting (D306).
+ */
+export const DAUERBUCHUNG_INPUT_KEYS: readonly string[] = Object.freeze(['workspaceId', 'date', 'source', 'description', 'template', 'idempotencyKey']);
+/** The keys of the step's `template`: the version and its asks, nothing else. */
+export const DAUERBUCHUNG_TEMPLATE_KEYS: readonly string[] = Object.freeze(['standardId', 'asks']);
+
+/** `o` carries exactly `keys` (every one present, none other; an `undefined` value counts as present). */
+function exactKeys(o: Record<string, unknown>, keys: readonly string[]): boolean {
+  const own = Object.keys(o);
+  return own.length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(o, k));
+}
+
+/**
+ * The shape every Dauerbuchungen input has today: exactly the step's keys, this workspace, a `schedule:` run key, a
+ * template of exactly a version and its asks, a date, and `source: 'manual'`. No `lines`, no currency, no rate, no
+ * entry to take over, no reference, no re-book, no override, no attachment.
+ */
+function boundShape(ctx: WorkspaceContext, input: Record<string, unknown>): BoundInput | null {
+  if (!exactKeys(input, DAUERBUCHUNG_INPUT_KEYS)) return null;
+  if (input['workspaceId'] !== ctx.workspaceId || input['source'] !== 'manual' || typeof input['description'] !== 'string') return null;
+  const key = input['idempotencyKey'];
+  const date = input['date'];
+  const template = input['template'];
+  if (typeof key !== 'string' || !key.startsWith(SCHEDULE_KEY_PREFIX) || typeof date !== 'string' || !isIsoDate(date)) return null;
+  if (typeof template !== 'object' || template === null || Array.isArray(template)) return null;
+  if (!exactKeys(template as Record<string, unknown>, DAUERBUCHUNG_TEMPLATE_KEYS)) return null;
+  const asks = (template as Record<string, unknown>)['asks'];
+  if (typeof asks !== 'object' || asks === null || Array.isArray(asks)) return null;
+  const rest = key.slice(SCHEDULE_KEY_PREFIX.length);
+  const cut = rest.lastIndexOf(':');
+  if (cut <= 0) return null;
+  const seriesId = rest.slice(0, cut);
+  const period = rest.slice(cut + 1);
+  const versionId = (template as Record<string, unknown>)['standardId'];
+  if (typeof versionId !== 'string') return null;
+  // The version must be a version of the key's series (never another Vorlage under this series' key).
+  if (seriesOf(ctx, versionId) !== seriesId) return null;
+  return { seriesId, period, date, versionId, asks, description: input['description'], source: input['source'] };
+}
+
+function schedulesOfSeries(ctx: WorkspaceContext, seriesId: string): ScheduleRow[] {
+  return ctx.store.db.prepare('SELECT * FROM vorlage_schedule WHERE workspace_id = ? AND series_id = ? ORDER BY set_at, rowid').all(ctx.workspaceId, seriesId) as ScheduleRow[];
+}
+
+/**
+ * FILING (round 12 LOW-1, ruling R46): exactly what `proposeRun` (from `runSchedule`) and `reproposeStale` file today.
+ * (a) an owed due date of the series' active schedule, at that schedule's asks; or (b) the re-proposal of that
+ * period's own `proposed` run, at its Vorschlag's carried asks, which also equal some schedule row's asks.
+ */
+export function dauerbuchungFilingAdmits(ctx: WorkspaceContext, input: Record<string, unknown>): DauerbuchungBindingMiss | null {
+  const b = boundShape(ctx, input);
+  if (b === null || b.source !== 'manual') return 'input_not_bound';
+  const live = liveHeadOf(ctx, b.seriesId);
+  if (live === null || b.versionId !== live) return 'input_not_bound';
+  const label = readRuleRow(ctx, live)?.label ?? null;
+  if (b.description !== entryText(label, b.period)) return 'input_not_bound';
+  const rows = schedulesOfSeries(ctx, b.seriesId);
+  const active = rows.find((r) => r.status === 'active');
+  const runOfPeriod = ctx.store.db
+    .prepare('SELECT * FROM vorlage_schedule_run WHERE workspace_id = ? AND series_id = ? AND period = ?')
+    .get(ctx.workspaceId, b.seriesId, b.period) as RunRow | undefined;
+  // (a) an owed due date of the active schedule.
+  if (active !== undefined && runOfPeriod === undefined) {
+    const owed = dueDates(shapeOf(active), boundDay(ctx)).includes(b.date) && periodOf(b.date, active.every) === b.period;
+    const latest = latestRunEnd(ctx, b.seriesId);
+    if (owed && (latest === null || periodBounds(b.period).start > latest) && sameAsks(b.asks, parsedAsks(active.asks_json))) return null;
+  }
+  // (b) the re-proposal of that period's own run.
+  if (runOfPeriod !== undefined && runOfPeriod.outcome === 'proposed' && runOfPeriod.due_date === b.date && runOfPeriod.action_id !== null) {
+    const prior = ctx.store.db
+      .prepare('SELECT status, committed_at, payload_json FROM agent_action WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, runOfPeriod.action_id) as { status: string; committed_at: string | null; payload_json: string } | undefined;
+    if (prior !== undefined && prior.committed_at === null && (prior.status === 'pending' || prior.status === 'stale')) {
+      let carried: unknown;
+      try {
+        carried = (JSON.parse(prior.payload_json) as { template?: { asks?: unknown } }).template?.asks ?? {};
+      } catch {
+        carried = undefined;
+      }
+      if (sameAsks(b.asks, carried) && rows.some((r) => sameAsks(b.asks, parsedAsks(r.asks_json)))) return null;
+    }
+  }
+  return 'input_not_bound';
+}
+
+/**
+ * RELEASE (ruling R44): a Vorschlag is approved as filed. The run key of a schedule series of this workspace whose
+ * period is the period of `date`, a version of that series' Vorlage (not re-required live), and asks equal to the
+ * `asks_json` of a schedule row of that series, active or ended: read from the schedule rows, never from a Vorschlag.
+ */
+export function dauerbuchungReleaseAdmits(ctx: WorkspaceContext, input: Record<string, unknown>): DauerbuchungBindingMiss | null {
+  const b = boundShape(ctx, input);
+  if (b === null) return 'input_not_bound';
+  const rows = schedulesOfSeries(ctx, b.seriesId);
+  if (rows.length === 0) return 'input_not_bound';
+  if (!rows.some((r) => periodOf(b.date, r.every) === b.period)) return 'input_not_bound';
+  return rows.some((r) => sameAsks(b.asks, parsedAsks(r.asks_json))) ? null : 'input_not_bound';
+}
+
+/**
+ * DIRECT POST (ruling R44; round 12 LOW-2): only what the posting branch of `runSchedule` posts today. The run key's
+ * series has an `active` schedule at mode `post`; `standardId` is its `post_version_id` and the live version; `date`
+ * is the due date of the current period (the last due date up to today, never a catch-up); `description` and
+ * `source` are the step's; `actor` is the schedule's setter, who holds `post` and is no governed seat; `asks` equal
+ * the active schedule's `asks_json`; no `lines`.
+ */
+export function dauerbuchungDirectPostAdmits(ctx: WorkspaceContext, input: Record<string, unknown>, actor: string): DauerbuchungBindingMiss | null {
+  const b = boundShape(ctx, input);
+  if (b === null) return 'input_not_bound';
+  const active = schedulesOfSeries(ctx, b.seriesId).find((r) => r.status === 'active');
+  if (active === undefined || active.mode !== 'post') return 'not_a_due_post';
+  const live = liveHeadOf(ctx, b.seriesId);
+  if (live === null || active.post_version_id !== live || b.versionId !== live) return 'not_a_due_post';
+  const all = dueDates(shapeOf(active), boundDay(ctx));
+  const current = all[all.length - 1];
+  if (current === undefined || b.date !== current || periodOf(current, active.every) !== b.period) return 'not_a_due_post';
+  if (b.source !== 'manual' || b.description !== entryText(readRuleRow(ctx, live)?.label ?? null, b.period)) return 'not_a_due_post';
+  if (actor !== active.set_by || isGovernedSeat(ctx.store, actor) || !capabilityFor(ctx.store, ctx.workspaceId, actor, 'post')) return 'not_a_due_post';
+  return sameAsks(b.asks, parsedAsks(active.asks_json)) ? null : 'not_a_due_post';
 }

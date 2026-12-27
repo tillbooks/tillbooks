@@ -32,6 +32,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { ok, err, type Result } from '../result.js';
 import type { Clock } from '../clock.js';
 import type { IdGen } from '../ids.js';
+import type { CopyJudge } from '../data/portability.js';
 import { refuseUpgrade } from '../store/generation.js';
 import { SqliteStore } from '../store/sqlite-store.js';
 import {
@@ -52,7 +53,11 @@ import { DEFAULT_SEED, type SeederRegistry } from './seed.js';
 // `LandscapeDeps` and value import of `readOrBootstrap`; safe because every use is inside a function
 // body (lazy), never at module-init time.
 import { envCreateCopy, envResetCopy, swapInto, LandscapeSwapError } from './copy.js';
+import { WAL_SIDECARS, buildingOf, isLedgerSideFile } from '../store/ledgerFiles.js';
 import { ledgerFilePresent } from './ledgerGuard.js';
+import { certainlyOutside, compareLedgerFiles, environmentsOnLedger } from './ledgerIdentity.js';
+import { WHOLE_COPY_RIGHTS } from '../access/wholeCopyList.js';
+import { isShadowFileName, shadowDeleteAllExcept, shadowFilesOf } from '../payroll/inhouse/shadowStore.js';
 import {
   RANK_DEVELOP,
   RANK_MAIN,
@@ -69,6 +74,11 @@ export interface LandscapeDeps {
   readonly environmentsRoot: string;
   /** The PROTECTED `main` data root (the real ledger path). Protection keys on this, not on the name. */
   readonly mainDbPath: string;
+  /**
+   * The ledger file this session HAS open (`openLedgerPath`), protected like `main`'s. It is not always `mainDbPath`:
+   * that one is the book a new session would open, and another book may have been adopted since this one started.
+   */
+  readonly openDbPath?: string | undefined;
   /** The stamping actor for the host-level audit record. */
   readonly actor: string;
   /** ISO-8601 UTC now, from the injected clock. */
@@ -99,7 +109,34 @@ export interface LandscapeDeps {
    * layer always sets it; a direct engine caller that leaves it out acts as the person who holds the file.
    */
   readonly ownerActs?: boolean | undefined;
+  /**
+   * Clause 5 (Verwaltung rebuild, critic V2): the judge of every book a copy carries, built by the api layer from the
+   * acting context. Required by type: a copy path cannot be wired without it. The copier asks it in the plan gate
+   * (`copyLevelRefusal`) and for each book it loads (`portability.ts` `loadIntoNewWorkspaceGated`), so `env_copy`,
+   * `env_create policy=copy` and `env_reset` of a copy environment answer alike. Only an untyped direct engine call
+   * (a test) can leave it out, and then acts as the person who holds the file, as `governedSeat` and `ownerActs` do.
+   */
+  readonly copyJudge: CopyJudge;
+  /**
+   * SR-C (A24 US-A24.85), clause 3 of the copy-level gate: which rights of a carried book's list the copier does NOT
+   * hold in that book, built by the api layer from the acting context (`capabilityFor` in the book's ROOT ledger, the
+   * one clause 5 resolves). Asked only for a book whose list is not empty (`payroll.gl_detail = summary`), so a copy
+   * of a `per_person` book never needs it. A copy of a listed book without a judge is refused (`copy_unjudged`): an
+   * untyped direct engine call cannot copy a listed book.
+   */
+  readonly listJudge?: WholeCopyListJudge | undefined;
 }
+
+/** What clause 3 asks per carried book: the book, where it lives, and its list. */
+export interface WholeCopyListAsk {
+  readonly sourceWorkspaceId: string;
+  readonly sourceDbPath: string;
+  readonly sourceEnv: string;
+  readonly list: readonly string[];
+}
+
+/** Clause 3's judge: the rights of the list the copier lacks in that book (empty: all held), or a refusal. */
+export type WholeCopyListJudge = (ask: WholeCopyListAsk) => readonly string[] | Result;
 
 // --- inputs (loose; the api layer maps the wire object straight through) ------------------------
 
@@ -270,9 +307,58 @@ function orderedNames(environments: Readonly<Record<string, Environment>>): stri
   return [...standard, ...named];
 }
 
-/** Canonical absolute path, for a data-root collision / main-aliasing comparison (finding #3). */
-function canonical(p: string): string {
-  return resolve(p);
+/** The ledgers no environment verb may touch: `main`'s, and the one this session has open. */
+function ledgersInUse(deps: LandscapeDeps): string[] {
+  return deps.openDbPath === undefined ? [deps.mainDbPath] : [deps.mainDbPath, deps.openDbPath];
+}
+
+/**
+ * DATA ROOT protection of an act that REPLACES or REMOVES an environment's ledger (finding #3): `env_reset`,
+ * `env_delete` and a copy into it. Refused when the file is `main`'s or the one this session has open, whatever path
+ * either was named by, and when ANOTHER registered environment uses the same file: the act would take that one's books
+ * along. Installs made before the collision check knew letter case can hold such a pair. "Cannot be told" refuses too.
+ */
+export function ledgerActRefusal(
+  deps: LandscapeDeps,
+  environments: Readonly<Record<string, Environment>>,
+  env: Environment,
+  protectedReason: string,
+): Result | undefined {
+  if (env.guard_tier === 'protected') return err('environment_protected', { name: env.name, reason: protectedReason });
+  for (const ledger of ledgersInUse(deps)) {
+    const match = compareLedgerFiles(env.db_path, ledger);
+    if (match === 'same') return err('environment_protected', { name: env.name, reason: protectedReason });
+    if (match === 'unknown') return err('environment_protected', { name: env.name, reason: 'ledger_unreadable', dbPath: env.db_path });
+  }
+  return sharedLedgerRefusal(environments, env.db_path, env.name);
+}
+
+/** Refuse when a registered environment other than `except` has its ledger at this file, or it cannot be told. */
+function sharedLedgerRefusal(environments: Readonly<Record<string, Environment>>, dbPath: string, except: string): Result | undefined {
+  const on = environmentsOnLedger(environments, dbPath);
+  const other = (list: readonly Environment[]): Environment | undefined => list.find((e) => e.name !== except);
+  const shared = other(on.same);
+  if (shared !== undefined) return err('data_root_collision', { name: except, dbPath, collidesWith: shared.name, reason: 'another environment uses this ledger file' });
+  const unsure = other(on.unknown);
+  if (unsure !== undefined) return err('data_root_collision', { name: except, dbPath, collidesWith: unsure.name, reason: 'ledger_unreadable' });
+  return undefined;
+}
+
+/**
+ * DATA ROOT protection of a NEW environment (finding #3), shared by `env_create` and `env_create policy=copy`: its
+ * ledger may not be, or on this disk become, `main`'s file, the one this session has open, or another environment's.
+ */
+export function newDataRootRefusal(deps: LandscapeDeps, environments: Readonly<Record<string, Environment>>, name: string, dbPath: string): Result | undefined {
+  for (const ledger of ledgersInUse(deps)) {
+    const match = compareLedgerFiles(dbPath, ledger);
+    if (match === 'same') return err('data_root_is_main', { dbPath, reason: 'a non-main environment may not point its data root at main`s volume' });
+    if (match === 'unknown') return err('data_root_is_main', { dbPath, reason: 'ledger_unreadable' });
+  }
+  // A person's new ledger is not refused because an unrelated record cannot be looked at: nothing is there yet that could be
+  // lost (`data_root_exists`), and an act on either record is refused while the two cannot be told apart. The agent waits.
+  if (deps.governedSeat === true) return sharedLedgerRefusal(environments, dbPath, name);
+  const unrelated = (e: Environment): boolean => compareLedgerFiles(e.db_path, dbPath) === 'unknown' && certainlyOutside(dbPath, e.db_path);
+  return sharedLedgerRefusal(Object.fromEntries(Object.entries(environments).filter(([, e]) => !unrelated(e))), dbPath, name);
 }
 
 /**
@@ -311,7 +397,6 @@ function realDir(p: string): string {
 export function confineDataRoot(
   dbPath: string,
   environmentsRoot: string,
-  environments: Readonly<Record<string, Environment>>,
 ): { resolvedDb: string } | { rejected: Result } {
   if (dbPath.endsWith('/') || dbPath.endsWith(sep) || basename(dbPath).length === 0) {
     return { rejected: err('invalid_input', { field: 'dbPath', reason: 'a data root is a file path, not a directory' }) };
@@ -322,18 +407,8 @@ export function confineDataRoot(
   if (!underRoot) {
     return { rejected: err('data_root_outside_environments_root', { dbPath, environmentsRoot }) };
   }
-  // Case-insensitive (served-security re-critic residual R2): on a case-insensitive filesystem a
-  // `till.db-WAL` a caller hands in would alias the operator's own `-wal` sidecar, so the uppercase
-  // spelling is refused as a sidecar exactly like the lowercase one.
-  if (/(?:-wal|-shm|\.building)$/i.test(resolvedDb)) {
-    return { rejected: err('data_root_is_sidecar', { dbPath }) };
-  }
-  for (const other of Object.values(environments)) {
-    const base = realDir(other.db_path);
-    if (resolvedDb === `${base}-wal` || resolvedDb === `${base}-shm` || resolvedDb === `${base}.building`) {
-      return { rejected: err('data_root_is_sidecar', { dbPath, of: other.name }) };
-    }
-  }
+  // Every name TILL uses beside a ledger, whoever's ledger it is: a reset, a copy or a delete there would take it along.
+  if (isLedgerSideFile(resolvedDb) || isShadowFileName(resolvedDb)) return { rejected: err('data_root_is_sidecar', { dbPath }) };
   if (existsSync(resolvedDb)) {
     return { rejected: err('data_root_exists', { dbPath }) };
   }
@@ -342,7 +417,7 @@ export function confineDataRoot(
 
 /** Remove a db file and its WAL/SHM sidecars, best effort. */
 function removeDbFiles(dbPath: string): void {
-  for (const suffix of ['', '-wal', '-shm']) {
+  for (const suffix of ['', ...WAL_SIDECARS]) {
     try {
       rmSync(dbPath + suffix, { force: true });
     } catch {
@@ -421,7 +496,9 @@ export function envList(deps: LandscapeDeps): Result {
   } catch (e) {
     return integrityError(e);
   }
-  const environments = orderedNames(file.environments).map((n) => envView(file.environments[n]!, file.active));
+  // `current` is the environment set active, `open` the one whose book this session has open: they differ until a restart.
+  const open = deps.openDbPath === undefined ? [] : environmentsOnLedger(file.environments, deps.openDbPath).same;
+  const environments = orderedNames(file.environments).map((n) => ({ ...envView(file.environments[n]!, file.active), open: open.some((e) => e.name === n) }));
   return ok({ environments, active: file.active, count: environments.length });
 }
 
@@ -536,24 +613,13 @@ export function envCreate(deps: LandscapeDeps, input: CreateInput): Result {
       ? input.dbPath.trim()
       : join(deps.environmentsRoot, name, 'till.db');
 
-  // DATA ROOT protection (finding #3): a new env may not alias `main`'s volume, and may not collide
-  // with any existing env's data root. Both keyed on the RESOLVED path, not the name.
-  if (canonical(dbPath) === canonical(deps.mainDbPath)) {
-    return err('data_root_is_main', {
-      dbPath,
-      reason: 'a non-main environment may not point its data root at main`s volume',
-    });
-  }
-  for (const other of Object.values(file.environments)) {
-    if (canonical(other.db_path) === canonical(dbPath)) {
-      return err('data_root_collision', { dbPath, collidesWith: other.name });
-    }
-  }
+  const taken = newDataRootRefusal(deps, file.environments, name, dbPath);
+  if (taken !== undefined) return taken;
 
   // PATH CONFINEMENT (M01 security review F1, D59 critic): confine the data root to the environments
   // root and build from the RESOLVED path, so a trailing slash or a symlinked ancestor cannot slip
   // the check or EISDIR mid-build. The copy path is confined too, in `envCreateCopy` (copy.ts).
-  const confined = confineDataRoot(dbPath, deps.environmentsRoot, file.environments);
+  const confined = confineDataRoot(dbPath, deps.environmentsRoot);
   if ('rejected' in confined) return confined.rejected;
   const resolvedDb = confined.resolvedDb;
 
@@ -574,7 +640,7 @@ export function envCreate(deps: LandscapeDeps, input: CreateInput): Result {
   // BUILD-THEN-SWAP even on create: build into a temp file, gate, then move into place, so a failed
   // seed leaves no half-written data root and never records an env that does not have a valid ledger.
   // Build/rename use the RESOLVED path (never the raw `dbPath`), so a trailing slash cannot EISDIR.
-  const building = resolvedDb + '.building';
+  const building = buildingOf(resolvedDb);
   try {
     buildDb(deps, policy as 'synthetic' | 'live', seedName ?? '', building);
   } catch (e) {
@@ -633,9 +699,8 @@ export function envReset(deps: LandscapeDeps, input: ResetInput): Result {
   if (env === undefined) return err('environment_not_found', { name });
 
   // main protection by DATA ROOT (finding #3) AND by guard tier: either makes reset refuse.
-  if (env.guard_tier === 'protected' || canonical(env.db_path) === canonical(deps.mainDbPath)) {
-    return err('environment_protected', { name, reason: 'main is protected against reset (the landscape law)' });
-  }
+  const inUse = ledgerActRefusal(deps, file.environments, env, 'main is protected against reset (the landscape law)');
+  if (inUse !== undefined) return inUse;
   // Active-env guard (finding #11): reset the active env only after switching away. A forced call goes
   // on to the swap, whose quiesce refuses the ledger the serving face holds (target_in_use, R1-L3).
   if (name === file.active && input.force !== true) {
@@ -662,7 +727,7 @@ export function envReset(deps: LandscapeDeps, input: ResetInput): Result {
 
   // BUILD-THEN-SWAP: build into a temp file and gate it. On ANY failure the prior env db is untouched
   // and still selectable (matrix E3a); only a passing build is swapped into place.
-  const building = env.db_path + '.building';
+  const building = buildingOf(env.db_path);
   try {
     buildDb(deps, env.data_policy as 'synthetic' | 'live', seedName ?? '', building);
   } catch (e) {
@@ -675,7 +740,9 @@ export function envReset(deps: LandscapeDeps, input: ResetInput): Result {
     throw e;
   }
   // env_reset IS the rebuild: a ledger file that is not a database is replaced (R1-M1).
-  const swapped = swapOrRefuse(building, env.db_path, name, true);
+  const told = shadowFilesOf(env.db_path).filter((f) => mayKnowShadow(deps, env, f.workspaceId)).map((f) => f.workspaceId);
+  const left: string[] = [];
+  const swapped = swapOrRefuse(building, env.db_path, name, true, left);
   if (swapped !== undefined) return swapped;
 
   const now = deps.now();
@@ -687,19 +754,36 @@ export function envReset(deps: LandscapeDeps, input: ResetInput): Result {
       { at: now, actor: deps.actor, action: 'env_reset', target: name, outcome: 'reset' },
       file.audit_head,
     );
-    return ok({ name, reset: true, seed: seedName, environment: envView(written.environments[name]!, written.active) });
+    return ok({ name, reset: true, seed: seedName, environment: envView(written.environments[name]!, written.active), ...notRemoved(left.filter((ws) => told.includes(ws))) });
   } catch (e) {
     return integrityError(e);
   }
 }
 
 /**
- * Swap a gated build into place (`swapInto`, the one atomic, durable swap shared with the copy path),
- * or refuse: on a refused swap the build is dropped and the prior ledger stays exactly as it was.
+ * Whether this caller may be told about a workspace's payroll test file: both payroll rights in that book, judged as a
+ * raw copy is (clause 3's judge). Without them the answer says nothing of it (Q00 "Backups and copies").
  */
-function swapOrRefuse(building: string, target: string, environment: string, rebuild: boolean): Result | undefined {
+export function mayKnowShadow(deps: LandscapeDeps, env: Pick<Environment, 'db_path' | 'name'>, workspaceId: string): boolean {
+  const judged = deps.listJudge?.({ sourceWorkspaceId: workspaceId, sourceDbPath: env.db_path, sourceEnv: env.name, list: WHOLE_COPY_RIGHTS });
+  return Array.isArray(judged) && judged.length === 0;
+}
+
+/** Payroll test files that outlived their book because they could not be removed, named in the answer (never silent). */
+function notRemoved(workspaceIds: readonly string[]): { warnings?: { code: 'shadow_not_removed'; workspaceIds: readonly string[] }[] } {
+  return workspaceIds.length === 0 ? {} : { warnings: [{ code: 'shadow_not_removed', workspaceIds }] };
+}
+
+/**
+ * Swap a gated build into place (`swapInto`, the one atomic, durable swap shared with the copy path),
+ * or refuse: on a refused swap the build is dropped and the prior ledger stays exactly as it was. `left` collects the
+ * workspaces whose payroll test file could not be removed.
+ */
+function swapOrRefuse(building: string, target: string, environment: string, rebuild: boolean, left: string[] = []): Result | undefined {
   try {
     swapInto(building, target, { replaceUnreadable: rebuild });
+    // Lohn L2 (r7 critic M3): a reset rebuilt the book, so no shadow file of a workspace it no longer holds stays.
+    left.push(...shadowDeleteAllExcept(target, workspaceIdsIn(target)).left);
     return undefined;
   } catch (e) {
     removeDbFiles(building);
@@ -707,6 +791,16 @@ function swapOrRefuse(building: string, target: string, environment: string, reb
     // can say which environment is open elsewhere instead of rendering an empty «».
     if (e instanceof LandscapeSwapError) return err('swap_refused', { reason: e.reason, name: environment, target: environment });
     throw e;
+  }
+}
+
+/** The workspace ids of a ledger file, read-only. */
+function workspaceIdsIn(dbPath: string): string[] {
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    return (db.prepare('SELECT id FROM "workspace"').all() as { id: string }[]).map((r) => r.id);
+  } finally {
+    db.close();
   }
 }
 
@@ -724,9 +818,8 @@ export function envDelete(deps: LandscapeDeps, input: DeleteInput): Result {
   if (env === undefined) return err('environment_not_found', { name });
 
   // main is always refused, by guard tier AND by data root (E7, finding #3).
-  if (env.guard_tier === 'protected' || canonical(env.db_path) === canonical(deps.mainDbPath)) {
-    return err('environment_protected', { name, reason: 'main is protected against deletion' });
-  }
+  const inUse = ledgerActRefusal(deps, file.environments, env, 'main is protected against deletion');
+  if (inUse !== undefined) return inUse;
   // A standard tier is structural: refuse without force, and point at reset (E9a).
   if (isStandardEnvironment(name) && input.force !== true) {
     return err('standard_tier', { name, hint: 'the three tiers are structural; use reset, or pass force' });
@@ -740,7 +833,11 @@ export function envDelete(deps: LandscapeDeps, input: DeleteInput): Result {
     return ok({ staged: true, plan: { name, willRemoveDataRoot: env.db_path } });
   }
 
+  // Asked while the environment's books still stand.
+  const told = shadowFilesOf(env.db_path).filter((f) => mayKnowShadow(deps, env, f.workspaceId)).map((f) => f.workspaceId);
   removeDbFiles(env.db_path);
+  // Lohn L2 (r7 critic M3): the environment's shadow payroll files go with its book.
+  const swept = shadowDeleteAllExcept(env.db_path, []);
   const remaining: Record<string, Environment> = { ...file.environments };
   delete remaining[name];
   try {
@@ -750,7 +847,58 @@ export function envDelete(deps: LandscapeDeps, input: DeleteInput): Result {
       { at: deps.now(), actor: deps.actor, action: 'env_delete', target: name, outcome: 'deleted' },
       file.audit_head,
     );
-    return ok({ name, deleted: true, count: Object.keys(written.environments).length });
+    return ok({ name, deleted: true, count: Object.keys(written.environments).length, ...notRemoved(swept.left.filter((ws) => told.includes(ws))) });
+  } catch (e) {
+    return integrityError(e);
+  }
+}
+
+interface RenameInput {
+  name?: unknown;
+  newName?: unknown;
+  confirmed?: unknown;
+}
+
+/**
+ * `env_rename` (be-env-rename): another name for a named environment. Only the record changes: its books, backups and
+ * support folder stay where they are, so nothing a running TILL has open moves. Every other record that names it follows
+ * (the switch pointer, and the source of the copies taken from it), so a reset still finds where its data came from.
+ */
+export function envRename(deps: LandscapeDeps, input: RenameInput): Result {
+  const name = typeof input.name === 'string' ? input.name : '';
+  if (name.length === 0) return err('invalid_input', { field: 'name' });
+  const newName = typeof input.newName === 'string' ? input.newName.trim() : '';
+  // The rule of `env_create`: a name can become part of a path.
+  if (newName.length === 0 || /[\\/]/.test(newName) || newName === '.' || newName === '..' || newName === '__proto__') return err('invalid_input', { field: 'newName' });
+  let file: LandscapeControlFile;
+  try {
+    file = readOrBootstrap(deps);
+  } catch (e) {
+    return integrityError(e);
+  }
+  const env = Object.hasOwn(file.environments, name) ? file.environments[name] : undefined;
+  if (env === undefined) return err('environment_not_found', { name });
+  // The three tiers are found by their names (`isStandardEnvironment`), so those never move, and nobody else takes one.
+  if (isStandardEnvironment(name)) return err('standard_tier', { name, hint: 'main, test and develop keep their names; only a named environment can be renamed' });
+  if (isStandardEnvironment(newName) || Object.hasOwn(file.environments, newName)) return err('environment_exists', { name: newName });
+
+  const copies = Object.values(file.environments).filter((e) => e.source_env === name).map((e) => e.name).sort();
+  const active = file.active === name;
+  if (input.confirmed !== true) return ok({ staged: true, plan: { from: name, to: newName, active, copiesThatFollow: copies, dataRootStays: env.db_path } });
+
+  const environments: Record<string, Environment> = {};
+  for (const e of Object.values(file.environments)) {
+    const own = e.name === name ? newName : e.name;
+    environments[own] = { ...e, name: own, source_env: e.source_env === name ? newName : e.source_env };
+  }
+  try {
+    writeLandscape(
+      deps.supportDir,
+      { version: 1, environments, active: active ? newName : file.active },
+      { at: deps.now(), actor: deps.actor, action: 'env_rename', target: newName, outcome: 'renamed', detail: { previousName: name } },
+      file.audit_head,
+    );
+    return ok({ name: newName, previousName: name, active, copiesThatFollow: copies.map((c) => (c === name ? newName : c)) });
   } catch (e) {
     return integrityError(e);
   }

@@ -166,7 +166,9 @@ test('customize=auto grants no other tier: enabling a rule that fires ANY automa
   const tiers = new Set();
   for (const [tool, tier] of Object.entries(DIAL_CAPABILITY_FOR_ACTION)) {
     if (isNotAutomatable(tool)) continue;
-    const ruleId = storeRule(deps, workspaceId, { tool });
+    // A rule that lacks what its verb asks for is not switched on at all, so each one names it, from a place the event has.
+    const asked = (getAction(tool).inputSchema.required ?? []).filter((name) => name !== 'workspaceId');
+    const ruleId = storeRule(deps, workspaceId, { tool, template: Object.fromEntries(asked.map((name) => [name, '{{result.contact.id}}'])) });
     const res = mcp(deps, 'enable_automation_rule', { workspaceId, ruleId });
     if (tier === 'customize') {
       // The fired verb's own tier IS the granted one: full auto for it, exactly as intended.
@@ -214,14 +216,22 @@ test('a template-only patch that turns a live transition_document rule\'s edge t
   assert.equal(res.dialCapability, 'issue');
   assert.equal(JSON.parse(ruleRow(deps, ruleId).action_input).to, 'sent');
 
-  // The other half of the engine's merge: a patch naming only the TOOL keeps the stored template, so
-  // repointing a rule whose stored template already says `to: 'issued'` at transition_document issues.
+  // The other half of the engine's merge (changed 26.12.2026, benchmark D2): a patch naming only ANOTHER tool starts
+  // with no inputs. The stored template was written for the action before, so a stored `to: 'issued'` does not travel
+  // to transition_document: the patch is refused for the inputs it lacks, nothing is drafted and the rule stays.
   const tplRule = storeRule(deps, workspaceId, { tool: 'tasks_create', template: { documentId: 'doc_fix', to: 'issued' }, enabled: 1 });
   const toolOnly = mcp(deps, 'update_automation_rule', {
     workspaceId, ruleId: tplRule, patch: { action: { tool: 'transition_document' } }, idempotencyKey: 'td-tool-only',
   });
-  assert.equal(toolOnly.drafted, true, JSON.stringify(toolOnly));
-  assert.equal(toolOnly.dialCapability, 'issue');
+  assert.equal(toolOnly.error, 'action_input_missing', JSON.stringify(toolOnly));
+  assert.notEqual(toolOnly.drafted, true);
+  assert.equal(ruleRow(deps, tplRule).action_tool, 'tasks_create');
+  // Naming the tool WITH its inputs is judged by those inputs: the issuing edge drafts under issue.
+  const withInputs = mcp(deps, 'update_automation_rule', {
+    workspaceId, ruleId: tplRule, patch: { action: { tool: 'transition_document', inputTemplate: { documentId: 'doc_fix', to: 'issued' } } }, idempotencyKey: 'td-tool-inputs',
+  });
+  assert.equal(withInputs.drafted, true, JSON.stringify(withInputs));
+  assert.equal(withInputs.dialCapability, 'issue');
   assert.equal(ruleRow(deps, tplRule).action_tool, 'tasks_create');
 
   // The stored non-posting edge itself is not a money verb: enabling a `sent` rule at customize=auto runs.
@@ -234,7 +244,8 @@ test('a template-only patch that turns a live transition_document rule\'s edge t
 test('a TEMPLATED edge cannot be resolved before the event, so it drafts at every tier it could reach', () => {
   const deps = freshDeps();
   const { workspaceId } = mintWorkspace(deps);
-  const templated = { documentId: '{{result.document.id}}', to: '{{payload.to}}' };
+  // Both from places `contact.created` has: a value no event fills is refused before any tier is asked.
+  const templated = { documentId: '{{result.contact.id}}', to: '{{result.contact.partyRole}}' };
 
   setDial(deps, workspaceId, { customize: 'auto' });
   const a = storeRule(deps, workspaceId, { tool: 'transition_document', template: templated });
@@ -249,6 +260,10 @@ test('a TEMPLATED edge cannot be resolved before the event, so it drafts at ever
   assert.equal(two.dialCapability, 'post');
 
   setDial(deps, workspaceId, { post: 'auto' });
+  const taken = mcp(deps, 'enable_automation_rule', { workspaceId, ruleId: a });
+  assert.deepEqual([taken.drafted, taken.dialCapability], [true, 'cancel'], JSON.stringify(taken));
+
+  setDial(deps, workspaceId, { cancel: 'auto' });
   const three = mcp(deps, 'enable_automation_rule', { workspaceId, ruleId: a });
   assert.notEqual(three.drafted, true, `every tier granted: the enable runs. ${JSON.stringify(three)}`);
   assert.equal(ruleRow(deps, a).enabled, 1);
@@ -323,7 +338,7 @@ test('customize is a floor: post=auto, customize=ask drafts the enable, the tool
   assert.equal(enabled.dialCapability, 'customize');
 
   const humanRule = human(deps, 'create_automation_rule', {
-    workspaceId, name: 'Nachfassen', trigger: { event: 'contact.created' }, action: { tool: 'tasks_create', inputTemplate: { title: 'Begrüssen' } }, idempotencyKey: 'f-h',
+    workspaceId, name: 'Nachfassen', trigger: { event: 'contact.created' }, action: { tool: 'tasks_create', inputTemplate: { title: 'Begrüssen', assigneeUserId: 'user_x' } }, idempotencyKey: 'f-h',
   });
   const repoint = mcp(deps, 'update_automation_rule', { workspaceId, ruleId: humanRule.rule.ruleId, patch: { action: postingAction(accId) }, idempotencyKey: 'f-up' });
   assert.equal(repoint.drafted, true, JSON.stringify(repoint));
@@ -459,8 +474,9 @@ test('L2: for an agent seat, the stored-rule read and the enable/patch write run
   } finally {
     db.prepare = original;
   }
+  // One act may write the row in several statements (the switch, who wrote it): one after the other they count as one.
   assert.deepEqual(
-    seen,
+    seen.filter((s, i) => i === 0 || s[0] !== seen[i - 1][0] || s[1] !== seen[i - 1][1]),
     [['tier-read', true], ['rule-write', true], ['tier-read', true], ['rule-write', true]],
     'the tier was read, or the rule written, outside a transaction the gate holds across both',
   );

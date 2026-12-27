@@ -16,7 +16,29 @@
     "currency": "EUR",
     "baseTotal": 152616,
     "fxRate": "0.9412",
-    "baseCurrency": "CHF"
+    "baseCurrency": "CHF",
+    "debitAccount": {
+      "accountId": "acc_buero",
+      "number": "6500",
+      "name": "Büromaterial",
+      "more": 0
+    },
+    "creditAccount": {
+      "accountId": "acc_kasse",
+      "number": "1000",
+      "name": "Kasse",
+      "more": 0
+    },
+    "kind": "manual",
+    "sourceLink": null,
+    "partner": null,
+    "receipt": {
+      "state": "missing",
+      "count": 0
+    },
+    "noteCount": 0,
+    "reversedBy": null,
+    "reverses": null
   },
   "postedBase": {
     "id": "entry_2",
@@ -32,7 +54,29 @@
     "createdAt": "2026-07-16T00:00:00.000Z",
     "number": "2",
     "total": 150000,
-    "currency": "CHF"
+    "currency": "CHF",
+    "debitAccount": {
+      "accountId": "acc_buero",
+      "number": "6500",
+      "name": "Büromaterial",
+      "more": 0
+    },
+    "creditAccount": {
+      "accountId": "acc_kasse",
+      "number": "1000",
+      "name": "Kasse",
+      "more": 0
+    },
+    "kind": "manual",
+    "sourceLink": null,
+    "partner": null,
+    "receipt": {
+      "state": "missing",
+      "count": 0
+    },
+    "noteCount": 0,
+    "reversedBy": null,
+    "reverses": null
   },
   "postedPegged": {
     "id": "entry_3",
@@ -51,7 +95,29 @@
     "currency": "USD",
     "baseTotal": 7000,
     "fxRate": "1",
-    "baseCurrency": "CHF"
+    "baseCurrency": "CHF",
+    "debitAccount": {
+      "accountId": "acc_buero",
+      "number": "6500",
+      "name": "Büromaterial",
+      "more": 0
+    },
+    "creditAccount": {
+      "accountId": "acc_kasse",
+      "number": "1000",
+      "name": "Kasse",
+      "more": 0
+    },
+    "kind": "manual",
+    "sourceLink": null,
+    "partner": null,
+    "receipt": {
+      "state": "missing",
+      "count": 0
+    },
+    "noteCount": 0,
+    "reversedBy": null,
+    "reverses": null
   },
   "draft": {
     "id": "entry_4",
@@ -67,7 +133,24 @@
     "createdAt": "2026-07-16T00:00:00.000Z",
     "number": null,
     "total": 4200,
-    "currency": "CHF"
+    "currency": "CHF",
+    "debitAccount": {
+      "accountId": "acc_buero",
+      "number": "6500",
+      "name": "Büromaterial",
+      "more": 0
+    },
+    "creditAccount": null,
+    "kind": "manual",
+    "sourceLink": null,
+    "partner": null,
+    "receipt": {
+      "state": "missing",
+      "count": 0
+    },
+    "noteCount": 0,
+    "reversedBy": null,
+    "reverses": null
   },
   "emptyDraft": {
     "id": "entry_5",
@@ -83,7 +166,19 @@
     "createdAt": "2026-07-16T00:00:00.000Z",
     "number": null,
     "total": 0,
-    "currency": null
+    "currency": null,
+    "debitAccount": null,
+    "creditAccount": null,
+    "kind": "manual",
+    "sourceLink": null,
+    "partner": null,
+    "receipt": {
+      "state": "none",
+      "count": 0
+    },
+    "noteCount": 0,
+    "reversedBy": null,
+    "reverses": null
   },
   "postedRounding": {
     "id": "entry_6",
@@ -102,7 +197,29 @@
     "currency": "GBP",
     "baseTotal": 101,
     "fxRate": "1.005",
-    "baseCurrency": "CHF"
+    "baseCurrency": "CHF",
+    "debitAccount": {
+      "accountId": "acc_buero",
+      "number": "6500",
+      "name": "Büromaterial",
+      "more": 0
+    },
+    "creditAccount": {
+      "accountId": "acc_kasse",
+      "number": "1000",
+      "name": "Kasse",
+      "more": 0
+    },
+    "kind": "manual",
+    "sourceLink": null,
+    "partner": null,
+    "receipt": {
+      "state": "missing",
+      "count": 0
+    },
+    "noteCount": 0,
+    "reversedBy": null,
+    "reverses": null
   },
   "foreignUnposted": {
     "id": "entry_7",
@@ -121,6 +238,23 @@
     "currency": "CHF",
     "baseTotal": null,
     "fxRate": null,
-    "baseCurrency": "EUR"
+    "baseCurrency": "EUR",
+    "debitAccount": {
+      "accountId": "acc_buero",
+      "number": "6500",
+      "name": "Büromaterial",
+      "more": 0
+    },
+    "creditAccount": null,
+    "kind": "manual",
+    "sourceLink": null,
+    "partner": null,
+    "receipt": {
+      "state": "missing",
+      "count": 0
+    },
+    "noteCount": 0,
+    "reversedBy": null,
+    "reverses": null
   }
 }

@@ -6,7 +6,9 @@
  *  - Referenz korrigieren: `update_vendor_bill_reference`. The supplier's invoice number and the
  *    payment reference a run sends; neither is an accounting figure, so nothing is booked.
  *  - Umbuchen: `reclassify_vendor_bill`. Another expense account or cost centre, one reclassification
- *    entry today; 2000 and the Vorsteuer stay untouched.
+ *    entry today; 2000 and the amount of the Vorsteuer stay untouched. When the new account belongs to the other
+ *    Vorsteuer Ziffer (400 against 405), a field shows which one, filled in by what the engine would do, and the
+ *    same button books it (picked 26.12.2026, `docs/ux/bill-reclass-vat-field-sheet.md`).
  *  - MWST korrigieren: `correct_vendor_bill_vat`. Another input code (or none) on the SAME gross; the
  *    engine answers the Vorsteuer delta, and that delta is said in one line afterwards.
  *
@@ -17,12 +19,13 @@
  * Every refusal reads in words through the drawer's own `billErrorMessage`, `changes_payable` and
  * `needs_input_tax_code` included.
  */
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { ErrorBanner } from '../../components/states';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
@@ -47,6 +50,29 @@ export interface BillCorrectionsProps {
   onCreateCredit?: (billId: string) => void;
 }
 
+const VAT_LINES = ['400', '405'] as const;
+type VatLine = (typeof VAT_LINES)[number];
+const isVatLine = (v: unknown): v is VatLine => v === '400' || v === '405';
+
+/** The engine's word on the Vorsteuer Ziffer of a move, before it (`vendor_bill_reclass_vat`) and after it (`vatCode`). */
+interface VatMove {
+  stands: VatLine;
+  fits: VatLine;
+  amountMinor: number;
+  /** Before: the Ziffer goes along without a word. After: it went. */
+  follows: boolean;
+  /** The Ziffer cannot go along, whatever is chosen. */
+  fixed: boolean;
+}
+
+function parseVatMove(body: unknown): VatMove | null {
+  const raw = (body as { vatCode?: unknown } | null)?.vatCode;
+  if (raw === null || typeof raw !== 'object') return null;
+  const v = raw as Record<string, unknown>;
+  if (!isVatLine(v.standsFormLine) || !isVatLine(v.proposedFormLine) || typeof v.vorsteuerMinor !== 'number') return null;
+  return { stands: v.standsFormLine, fits: v.proposedFormLine, amountMinor: v.vorsteuerMinor, follows: v.follows === true || v.followed === true, fixed: v.refusal !== undefined };
+}
+
 const REFERENCE_KINDS = ['none', 'qrr', 'scor'] as const;
 
 export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost, errorText, onChanged, onCreateCredit }: BillCorrectionsProps) {
@@ -59,7 +85,7 @@ export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost
   const [actKey, setActKey] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Err | null>(null);
-  const [done, setDone] = useState<{ mode: Mode; deltaMinor?: number } | null>(null);
+  const [done, setDone] = useState<{ mode: Mode; deltaMinor?: number; vat?: VatMove | null } | null>(null);
   const [reason, setReason] = useState('');
 
   const [reference, setReference] = useState(bill.vendorReference ?? '');
@@ -69,6 +95,9 @@ export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost
   const [accountId, setAccountId] = useState(bill.expenseAccountId);
   const [costCenterId, setCostCenterId] = useState(bill.costCenterId ?? '');
   const [taxCode, setTaxCode] = useState('');
+  // `undefined`: the engine is still being asked about the chosen account.
+  const [vatMove, setVatMove] = useState<VatMove | null | undefined>(null);
+  const [vatLine, setVatLine] = useState<VatLine | null>(null);
   // D237 (kr-line-retention): when the released Garantierückbehalt is due.
   const [retentionDue, setRetentionDue] = useState('');
 
@@ -91,6 +120,30 @@ export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost
     [bill],
   );
 
+  const asksVat = mode === 'reclass' && accountId !== bill.expenseAccountId;
+  useEffect(() => {
+    setVatLine(null);
+    if (!asksVat || workspaceId === null) {
+      setVatMove(null);
+      return;
+    }
+    let current = true;
+    setVatMove(undefined);
+    // Without an answer the form stays as it was: the booking goes by the company's setting and says what it did.
+    void client.call('vendor_bill_reclass_vat', { workspaceId, vendorBillId: bill.id, expenseAccountId: accountId }).then(
+      (response) => {
+        if (!current) return;
+        const move = isErr(response.body) ? null : parseVatMove(response.body);
+        setVatMove(move);
+        setVatLine(move === null || move.fixed ? null : move.follows ? move.fits : move.stands);
+      },
+      () => current && setVatMove(null),
+    );
+    return () => {
+      current = false;
+    };
+  }, [asksVat, accountId, bill.id, client, workspaceId]);
+
   const send = useCallback(
     async (action: 'update_vendor_bill_reference' | 'reclassify_vendor_bill' | 'correct_vendor_bill_vat' | 'release_bill_retention', input: Record<string, unknown>) => {
       if (workspaceId === null || mode === null) return;
@@ -110,7 +163,7 @@ export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost
         return;
       }
       const delta = (response.body as { vorsteuerDeltaMinor?: unknown }).vorsteuerDeltaMinor;
-      setDone({ mode, ...(typeof delta === 'number' ? { deltaMinor: delta } : {}) });
+      setDone({ mode, ...(typeof delta === 'number' ? { deltaMinor: delta } : {}), ...(mode === 'reclass' ? { vat: parseVatMove(response.body) } : {}) });
       setMode(null);
       setActKey(crypto.randomUUID());
       onChanged(bill.id);
@@ -121,7 +174,7 @@ export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost
   const items: OverflowMenuItem[] = [
     { key: 'reference', label: t('bills.fix.reference'), onSelect: () => open('reference'), disabled: !canPost },
     { key: 'reclass', label: t('bills.fix.reclass'), onSelect: () => open('reclass'), disabled: !canPost },
-    { key: 'vat', label: t('bills.fix.vat'), onSelect: () => open('vat'), disabled: !canPost },
+    ...(bill.withoutBill === true ? [] : [{ key: 'vat', label: t('bills.fix.vat'), onSelect: () => open('vat'), disabled: !canPost }]),
     // kr-line-retention: a withheld retention not yet released becomes its own open item.
     ...(bill.retentionMinor > 0 && bill.retentionReleaseBillId === null
       ? [{ key: 'retention', label: t('bills.fix.retention', { amount: formatMoney(bill.retentionMinor, bill.currency) }), onSelect: () => open('retention'), disabled: !canPost }]
@@ -150,7 +203,9 @@ export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost
         <p className="bill-fix-done" role="status">
           {done.mode === 'vat' && done.deltaMinor !== undefined
             ? t('bills.fix.vatDone', { delta: formatMoney(done.deltaMinor, bill.currency) })
-            : t(`bills.fix.done.${done.mode}`)}
+            : done.vat != null
+              ? t(done.vat.follows ? 'bills.fix.vatLineMoved' : 'bills.fix.vatLineStays', { amount: formatMoney(done.vat.amountMinor, bill.currency), line: done.vat.follows ? done.vat.fits : done.vat.stands })
+              : t(`bills.fix.done.${done.mode}`)}
         </p>
       )}
       {mode !== null && (
@@ -170,6 +225,7 @@ export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost
               void send('reclassify_vendor_bill', {
                 ...(accountId !== bill.expenseAccountId ? { expenseAccountId: accountId } : {}),
                 ...(costCenterId !== (bill.costCenterId ?? '') ? { costCenterId: costCenterId === '' ? null : costCenterId } : {}),
+                ...(vatLine !== null && vatMove != null ? { vatBox: vatLine === vatMove.fits ? 'follow' : 'name' } : {}),
               });
             } else if (mode === 'retention') {
               if (retentionDue !== '') void send('release_bill_retention', { dueDate: retentionDue });
@@ -218,6 +274,16 @@ export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost
                   ariaLabel={t('bills.expenseAccount')}
                 />
               </Field>
+              {vatLine !== null && (
+                <Field label={t('bills.fix.vatLine')}>
+                  <Select
+                    value={vatLine}
+                    onChange={(v) => isVatLine(v) && setVatLine(v)}
+                    options={VAT_LINES.map((line) => ({ value: line, label: t(`bills.fix.vatLines.${line}`) }))}
+                    ariaLabel={t('bills.fix.vatLine')}
+                  />
+                </Field>
+              )}
               {costCenters.length > 0 && (
                 <Field label={t('bills.costCenter')}>
                   <Select
@@ -235,7 +301,7 @@ export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost
           )}
           {mode === 'retention' && (
             <Field label={t('bills.fix.retentionDue')} id="bill-fix-retention-due">
-              <input type="date" className="field" value={retentionDue} onChange={(event) => setRetentionDue(event.target.value)} />
+              <DateField draft value={retentionDue || null} onChange={(iso) => setRetentionDue(iso ?? '')} />
             </Field>
           )}
           {mode === 'vat' && (
@@ -262,6 +328,7 @@ export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost
                 !canPost ||
                 (mode === 'vat' && taxCode === '') ||
                 (mode === 'retention' && retentionDue === '') ||
+                (mode === 'reclass' && vatMove === undefined) ||
                 (mode === 'reclass' && accountId === bill.expenseAccountId && costCenterId === (bill.costCenterId ?? '')) ||
                 (mode === 'reference' && refKind !== 'none' && payRef.trim() === '')
               }

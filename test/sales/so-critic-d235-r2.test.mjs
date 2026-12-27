@@ -16,6 +16,7 @@ const G81 = { description: 'Werkzeug', quantityMilli: 1000, unitPriceMinor: 9000
 const G26 = { description: 'Fachbuch', quantityMilli: 1000, unitPriceMinor: 10000, taxCode: 'UST26' };
 const FREIGHT = { description: 'Versand', quantityMilli: 1000, unitPriceMinor: 10000, ancillary: true };
 const asInput = (l) => ({
+  id: l.id,
   description: l.description,
   quantityMilli: l.quantity_milli,
   unitPriceMinor: l.unit_price_minor,
@@ -129,6 +130,31 @@ test('R4: one Rappen moved between the parts is a deviation; the plan\'s own rou
   }
 });
 
+// What the planned part of a charge comes to is rounded as an invoice line is, half away from zero: below zero, on a half, one
+// Rappen further than the build before said. That is not always the exact rest: in the second row -1 is left and -2 is told.
+for (const [ordered, price, first, rewritten, plan, own] of [[3000, 5, 1500, 13, -5, 8], [2000, 995, 500, 3981, -2, 1493]]) {
+  test(`D04.3a: a charge rest below zero is told rounded away from zero: ${plan}, in the refusal and as stored`, () => {
+    const w = book();
+    w.must('settings_set', { key: 'sales_orders.invoicing_policy', value: 'ordered', idempotencyKey: w.key('set') });
+    const id = confirmedOrder(w, [{ ...G81, quantityMilli: 2000 }, { description: 'Verpackung', quantityMilli: ordered, unitPriceMinor: price, ancillary: true }]);
+    const [goods, fee] = orderOf(w, id).lines;
+    const part = (quantityMilli) => w.must('sales_order_invoice', { salesOrderId: id, lines: [{ soLineId: goods.id, quantityMilli: 1000 }, { soLineId: fee.id, quantityMilli }], idempotencyKey: w.key('i') }).invoiceId;
+    const a = part(first);
+    const b = part(ordered - first);
+    assert.ok(rewrite(w, a, (l, x) => (l.description === 'Verpackung' ? { ...x, unitPriceMinor: rewritten } : x)).ok);
+    // Row 1: A holds 1.5 x 0.13 = 19.5 -> 20 of the 15 ordered, B's own part is 7.5 -> 8.
+    // Row 2: A holds 0.5 x 39.81 = 1990.5 -> 1991 of the 1990 ordered, B's own part is 1492.5 -> 1493.
+    const no = w.run('issue_invoice', { invoiceId: b, idempotencyKey: w.key('iss') });
+    assert.equal(no.error, 'order_line_differs', JSON.stringify(no));
+    const amounts = (list) => list.filter((d) => d.field === 'amountMinor').map((d) => [d.order, d.invoice]);
+    assert.deepEqual(amounts(no.deviations), [[plan, own]]);
+    w.must('issue_invoice', { invoiceId: b, overrideReason: 'Verpackung nach Absprache', idempotencyKey: w.key('iss') });
+    const stored = w.store.db.prepare('SELECT override_deviations AS d FROM so_line_invoice WHERE workspace_id = ? AND invoice_id = ? AND override_deviations IS NOT NULL').all(w.workspaceId, b);
+    assert.ok(stored.length > 0);
+    for (const r of stored) assert.deepEqual(amounts(JSON.parse(r.d)), [[plan, own]]);
+  });
+}
+
 test('R5: a negative charge is refused when the order is created, so no plan ever splits one', () => {
   const w = book();
   const r = w.run('sales_order_create', {
@@ -155,9 +181,12 @@ test('R6: a charge line rewritten as goods while naming the charge order line ne
 test('pre-mortem: a goods line naming the charge order line moves the charge link onto goods; refused', () => {
   const w = book();
   const id = confirmedOrder(w, [G81, FREIGHT]);
-  const soCharge = orderOf(w, id).lines.find((l) => l.description === 'Versand');
+  const soOf = (d) => orderOf(w, id).lines.find((l) => l.description === d).id;
   const d = w.must('sales_order_invoice', { salesOrderId: id, idempotencyKey: w.key('i') });
-  const u = rewrite(w, d.invoiceId, (l, x) => (l.description === 'Werkzeug' ? { ...x, soLineId: soCharge.id } : x));
+  // 22.12.2026: while the charge line stays it keeps its link (refused at the save); both lines naming the other's trade them.
+  const alone = rewrite(w, d.invoiceId, (l, x) => (l.description === 'Werkzeug' ? { ...x, soLineId: soOf('Versand') } : x));
+  assert.deepEqual([alone.error, alone.field], ['invalid_input', 'lines[0].soLineId']);
+  const u = rewrite(w, d.invoiceId, (l, x) => ({ ...x, soLineId: soOf(l.description === 'Werkzeug' ? 'Versand' : 'Werkzeug') }));
   assert.ok(u.ok, JSON.stringify(u));
   refusedThenOverridden(w, d.invoiceId, 'goods naming the charge');
 });

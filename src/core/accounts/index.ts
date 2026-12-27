@@ -21,6 +21,16 @@ export {
   deleteCostCenter,
   listCostCenters,
 } from './costCenters.js';
+export {
+  accountAxisRuleSet,
+  axisMissingList,
+  ACCOUNT_AXIS_RULES,
+  ACCOUNT_AXIS_RULE_SQL,
+  effectiveAxisRule,
+  ACCOUNT_RULES_KEY,
+  MISSING_AXIS_KEY,
+} from './axisRules.js';
+export type { AccountAxisRule, AccountAxisRuleSetInput, AccountAxisRuleSetOk, AxisMissingListInput, AxisMissingListOk, AxisMissingLine } from './axisRules.js';
 export { ACCOUNT_TYPES, KMU_CORE_SEED } from './kmuSeed.js';
 export { topUpChartOfAccounts } from './topUp.js';
 export type { TopUpChartOptions } from './topUp.js';

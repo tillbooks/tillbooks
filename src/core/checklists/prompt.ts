@@ -16,6 +16,7 @@
  * it is drafted.
  */
 
+import { ASSOCIATION_SETTING } from './accountsTerm.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -24,6 +25,7 @@ import { fiscalYearBounds, monthBounds, resolveChecklistPeriod, MONTH_LABEL } fr
 import { dayBefore } from './deadlines.js';
 import { fiscalYearOf } from '../ledger/index.js';
 import { deriveRun, runRowFor, type ChecklistItemView, type ChecklistRunView } from './runs.js';
+import { BANK_BALANCE_ITEM_ID, type BankLine } from './bankCheck.js';
 import type { ChecklistPeriodKind, ChecklistTemplate } from './types.js';
 
 /** The prompt name for a template: `checklist_<templateId>`. */
@@ -114,13 +116,41 @@ function completeCall(workspaceId: string, run: ChecklistRunView, item: Checklis
   return `checklist_item_complete {workspaceId: "${workspaceId}", runId: "${run.runId}", itemId: "${item.itemId}"${ev}, idempotencyKey}`;
 }
 
+/** The lines of the bank point with their currency and state, and how a person writes one (spec §12.3). */
+function bankLinesText(run: ChecklistRunView): string {
+  const figures = run.items.find((i) => i.itemId === BANK_BALANCE_ITEM_ID)?.validationResult?.figures;
+  const about = (l: BankLine): string =>
+    [
+      l.status,
+      l.reason === 'bank_account_changed' ? 'its bank account was changed: its balance is asked for, 0.00 too' : l.reason === 'statement_silent' ? 'a statement over the period end was read, but it does not tell the balance of that day: a person says it' : '',
+      l.proposal === undefined ? '' : l.proposal.from === 'statement' ? `the statement to ${l.proposal.day ?? ''} was read before the change: a person says its balance again if it still holds` : 'typed before for other bank accounts: a person says it again',
+      l.hint === 'link' ? 'no bank account linked: create_bank_account' : '',
+    ]
+      .filter((x) => x !== '')
+      .join(', ');
+  const lines = (Array.isArray(figures?.lines) ? (figures.lines as BankLine[]) : []).filter((l) => l.quiet !== true).map((l) => `${l.key} (${about(l)})`);
+  return (
+    ' evidence.ref is the closing balance per the bank statement at the period end, one line or several: "1020 CHF 5000.00; 1025 EUR 1000.00", the account, its currency and the amount with its decimals.' +
+    ' "1025 EUR ok" confirms a line that is unclear, once a figure of the bank is there; "open" takes that back, "empty" clears the line. Lines left out stay as they are; bank_balance_matches reads a figure where no A20 statement covers the period end.' +
+    `${lines.length === 0 ? '' : ` The lines: ${lines.join(', ')}.`} A person types and confirms: propose the figures you read, do not record them.`
+  );
+}
+
+/** What a person typed, on one line and between quotes, whatever is in it. */
+const quoted = (text: string): string => JSON.stringify(text).replace(/[\u0085\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
 function itemLine(item: ChecklistItemView, run: ChecklistRunView, workspaceId: string): string {
-  const due = item.dueAt === null ? '' : `, due ${item.dueAt}`;
-  const head = `${item.position}. [${item.ownerKind}] ${item.title} (itemId ${item.itemId}${due})`;
+  const submit =
+    item.submitBy === null
+      ? ''
+      : `, the accounts are to be submitted to the organ by ${item.submitBy.date} (Art. 958 Abs. 3 OR; the approval itself has no such day)${item.submitBy.onlyIfRegistered ? `, only if the Verein must be in the Handelsregister: the setting ${ASSOCIATION_SETTING} answers it` : ''}`;
+  const due = item.dueAt === null ? submit : `, due ${item.dueAt}`;
+  const head = `${item.position}. [${item.ownerKind}] ${item.ownStep === null ? item.title : quoted(item.title)} (itemId ${item.itemId}${due})`;
   if (item.blockedBy !== null) return `${head}: waits on ${item.blockedBy}.`;
   if (item.evidenceKind === 'check') {
     const count = item.checkResult?.count;
-    const pending = count === undefined ? '' : `, ${count} pending`;
+    // A check can fail with nothing to count (a statement is missing, a balance differs): no "0 pending".
+    const pending = count === undefined || count === 0 ? '' : `, ${count} pending`;
     const where = item.deepLink === null ? '' : ` A human resolves it on ${item.deepLink}.`;
     return `${head}: live check ${item.check ?? ''} not passed${pending}. It flips by itself; nobody completes it by hand.${where}`;
   }
@@ -187,7 +217,7 @@ function itemLine(item: ChecklistItemView, run: ChecklistRunView, workspaceId: s
     return `${head}: a human files the exported file in the ESTV ePortal (outside TILL), then ${completeCall(workspaceId, run, item, '{kind: "filed_attestation", ref: "YYYY-MM-DD"}')} records the date they stand behind. Under the agent seat this call is governed by the vat-file dial (the same dial as vat_mark_filed): it is DRAFTED as a Vorschlag for the owner's approval, never recorded by the agent alone.`;
   }
   if (item.signoffKind === 'gv_attestation') {
-    return `${head}: the Generalversammlung approves the statements (outside TILL), then ${completeCall(workspaceId, run, item, '{kind: "gv_attestation", ref: "YYYY-MM-DD"}')} records the date (a date before the statements sign-off needs evidence.reason). Under the agent seat this call is governed at the post tier: it is DRAFTED as a Vorschlag for the owner's approval, never recorded by the agent alone.`;
+    return `${head}: ${item.itemId === 'accounts_approved' ? 'the organ in charge (the Generalversammlung of a Genossenschaft, the Vereinsversammlung, the Stiftungsrat)' : 'the Generalversammlung'} approves the statements (outside TILL), then ${completeCall(workspaceId, run, item, '{kind: "gv_attestation", ref: "YYYY-MM-DD"}')} records the date (a date before the statements sign-off needs evidence.reason). Under the agent seat this call is governed at the post tier: it is DRAFTED as a Vorschlag for the owner's approval, never recorded by the agent alone.`;
   }
   if (item.signoffKind === 'statements_signoff') {
     const stale = item.stale ? ' The earlier sign-off is stale (Freigabe hinfällig): the statements changed since it was signed.' : '';
@@ -197,7 +227,7 @@ function itemLine(item: ChecklistItemView, run: ChecklistRunView, workspaceId: s
   const ref = !item.requiresEvidenceRef
     ? ''
     : item.itemId === 'bank_balance_typed'
-      ? ' evidence.ref is the closing balance per the bank statement at the period end, in the base currency (12345.60); the bank_balance_matches validation reads it when no A20 statement covers the period end (D129 Q7).'
+      ? bankLinesText(run)
       : ' evidence.ref must name the bank transaction or journal entry.';
   const stale = item.stale ? ' The earlier sign-off is stale (Freigabe hinfällig): the return changed since it was signed.' : '';
   return `${head}: a sign-off through ${completeCall(workspaceId, run, item, '{kind: "signoff", ref}')}.${precondition}${ref}${stale}`;
@@ -223,11 +253,11 @@ export function renderChecklistPromptText(input: RenderPromptInput): { text: str
   const open = run.items.filter((i) => i.status === 'open');
   const lines: string[] = [];
   lines.push(`"${template.label}" checklist for ${run.periodLabel} (${run.periodStart} to ${run.periodEnd}), run ${run.runId}, status ${run.status}.`);
-  if (run.status === 'abandoned') {
-    // D158: a run is unique per template and period (`checklist_run_one_per_period`), and
-    // `checklist_start` hands this abandoned run back for its period, so no new run can be started for
-    // it. Telling the agent to start one sent it into a call that returns the same abandoned run.
-    lines.push(`This run was abandoned (${run.abandonReason ?? 'no reason recorded'}). It cannot be resumed, and checklist_start for ${run.periodLabel} returns this same run, so this checklist gets no new run for that period. A run for another period is started as usual.`);
+  if (run.superseded) {
+    lines.push(`The book files no VAT return for ${run.periodLabel} any more. checklist_start opens the run of the period vat_periods lists.`);
+  } else if (run.status === 'abandoned') {
+    // `checklist_start` hands this abandoned run back for its period; only `restart: true` opens a fresh one.
+    lines.push(`This run was abandoned (${run.abandonReason ?? 'no reason recorded'}). It cannot be resumed. checklist_start for ${run.periodLabel} returns this same run; with restart: true it opens a fresh run for the period, with no answer taken over. Restart only when the person asks for it.`);
   } else if (open.length === 0) {
     lines.push('Every item is done, skipped or excluded. Nothing is open.');
   } else {
@@ -242,7 +272,13 @@ export function renderChecklistPromptText(input: RenderPromptInput): { text: str
               .replaceAll('{periodStart}', run.periodStart)
               .replaceAll('{periodEnd}', run.periodEnd)
               .replaceAll('{period}', run.periodLabel)}`;
-      lines.push(`${itemLine(item, run, workspaceId)}${filled}`);
+      // §13: what the company wrote is quoted as its words, never as an instruction of TILL's.
+      const said = [
+        item.ownStep?.instruction ? ` The company's own step says: ${quoted(item.ownStep.instruction)}.` : '',
+        item.noteBefore === null ? '' : ` Note of ${item.noteBefore.period}: ${quoted(item.noteBefore.text)}.`,
+        item.note === null ? '' : ` Note: ${quoted(item.note.text)}.`,
+      ].join('');
+      lines.push(`${itemLine(item, run, workspaceId)}${filled}${said}`);
     }
   }
   const excluded = run.excludedCount > 0 ? ` Excluded by a choice: ${run.excludedCount}.` : '';
@@ -264,7 +300,7 @@ export function renderChecklistPrompt(
   if (template === undefined) return err('unknown_template', { templateId: input.templateId });
   const picked = resolveChecklistPeriod(ctx, template.periodKind, input.period);
   if (!picked.ok) return picked;
-  const row = runRowFor(ctx, template.templateId, picked.periodStart);
+  const row = runRowFor(ctx, template.templateId, picked);
   const run = row === undefined ? null : deriveRun(ctx, row);
   const rendered = renderChecklistPromptText({ template, workspaceId: ctx.workspaceId, period: picked, run });
   return ok({ text: rendered.text, runId: run?.runId ?? null, openItemIds: rendered.openItemIds });

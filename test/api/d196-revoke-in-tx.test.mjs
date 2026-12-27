@@ -18,6 +18,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
+import { registerAccessGate } from '../../dist/core/access/accessGate.js';
 
 import { handleRest } from '../../dist/api/rest.js';
 import { getAction } from '../../dist/api/registry.js';
@@ -69,6 +70,7 @@ for (const verb of ['book_bank_line', 'ignore_bank_line']) {
 
     // The other process: its own connection to the same file.
     const other = new Database(w.location);
+    registerAccessGate(other); // the other process is a TILL store, which registers it on every connection
     let revoked = 0;
     const invoke = (tool, payload, actor) => {
       // Its committed revoke lands after the approval's checks and before the act opens its transaction.

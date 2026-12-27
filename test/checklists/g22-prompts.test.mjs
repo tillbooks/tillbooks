@@ -82,7 +82,7 @@ test('prompts/get with no run names checklist_start and the period, and invents 
   }
 });
 
-test('D158: an abandoned run\'s prompt says the period gets no new run, and the engine agrees', async () => {
+test('D158: an abandoned run\'s prompt says how the period starts over, and the engine agrees', async () => {
   const w = world('abandoned');
   const started = must(w.call('checklist_start', { templateId: 'vat_period', period: '2026-Q2', idempotencyKey: 'ab-start' }), 'start');
   must(w.call('checklist_abandon', { runId: started.runId, reason: 'Falsch gestartet.', idempotencyKey: 'ab-1' }), 'abandon');
@@ -91,16 +91,18 @@ test('D158: an abandoned run\'s prompt says the period gets no new run, and the 
     const res = await client.getPrompt({ name: 'checklist_vat_period', arguments: { workspaceId: w.wid, period: '2026-Q2' } });
     const text = res.messages[0].content.text;
     assert.match(text, /This run was abandoned \(Falsch gestartet\.\)/);
-    assert.match(text, /gets no new run for that period/);
-    assert.doesNotMatch(text, /Start a new run/, 'never sends the agent into a restart the engine cannot make');
+    assert.match(text, /with restart: true it opens a fresh run/);
+    assert.match(text, /Restart only when the person asks for it/);
   } finally {
     await close();
   }
-  // What the prompt claims, measured: a restart for the period hands the abandoned run back.
+  // What the prompt claims, measured: a plain start hands the abandoned run back, `restart` opens a fresh one.
   const again = must(w.call('checklist_start', { templateId: 'vat_period', period: '2026-Q2', idempotencyKey: 'ab-again' }), 'restart');
   assert.equal(again.created, false);
   assert.equal(again.runId, started.runId);
   assert.equal(again.status, 'abandoned');
+  const fresh = must(w.call('checklist_start', { templateId: 'vat_period', period: '2026-Q2', restart: true, idempotencyKey: 'ab-fresh' }), 'fresh');
+  assert.deepEqual([fresh.created, fresh.status], [true, 'open']);
 });
 
 test('parity: the prompt lists exactly the open items checklist_get returns, in the same order, as the walk progresses', async () => {
@@ -176,7 +178,8 @@ test('parity on the close templates: month_close and year_close prompts list exa
     const settled = must(w.call('checklist_get', { runId: year.runId }), 'get year').items.find((i) => i.itemId === 'vat_settled');
     assert.equal(settled.status, 'done');
     assert.deepEqual(settled.probeResult.detail.periods.map((p) => [p.label, p.nothingToSettle]), [['2025-Q1', true], ['2025-Q2', true], ['2025-Q3', true], ['2025-Q4', true]]);
-    assert.match(year.text, /Banksaldo per Jahresende laut Bankauszug \(itemId bank_balance_typed[^)]*\): a sign-off through checklist_item_complete .*evidence.ref is the closing balance per the bank statement/);
+    // A book without money at the bank asks nobody for a balance (G22 §12.3); the row's own words: bank-every-account.test.mjs.
+    assert.doesNotMatch(year.text, /itemId bank_balance_typed/);
   } finally {
     await close();
   }
@@ -201,4 +204,24 @@ test('renderPromptOverActions is the exact path the handler uses (exported like 
   assert.match(rendered.text, new RegExp(`run ${started.runId}`));
   const view = must(w.call('checklist_get', { runId: started.runId }), 'get');
   assert.deepEqual(itemIdsIn(rendered.text), view.items.filter((i) => i.status === 'open').map((i) => i.itemId));
+});
+
+test('the year close tells the agent what the day of Art. 958 Abs. 3 OR is for, and for a Verein on what it depends', async () => {
+  for (const [form, setting, words] of [
+    ['genossenschaft', null, /\(itemId accounts_approved, the accounts are to be submitted to the organ by 2026-06-30 \(Art\. 958 Abs\. 3 OR; the approval itself has no such day\)\)/],
+    ['verein', null, /by 2026-06-30 \(Art\. 958 Abs\. 3 OR; the approval itself has no such day\), only if the Verein must be in the Handelsregister: the setting closing\.association_must_register answers it\)/],
+    ['stiftung', ['closing.foundation_without_auditor', 'yes'], /\(itemId accounts_approved\)/],
+  ]) {
+    const w = world(`submit-${form}`);
+    w.deps.store.db.prepare('UPDATE workspace SET legal_form = ? WHERE id = ?').run(form, w.wid);
+    if (setting !== null) must(w.call('settings_set', { key: setting[0], value: setting[1], idempotencyKey: `set-${form}` }), 'set');
+    must(w.call('checklist_start', { templateId: 'year_close', period: '2025', idempotencyKey: `start-${form}` }), 'start');
+    const { client, close } = await connected(w.deps);
+    try {
+      const res = await client.getPrompt({ name: 'checklist_year_close', arguments: { workspaceId: w.wid, period: '2025' } });
+      assert.match(res.messages[0].content.text, words, form);
+    } finally {
+      await close();
+    }
+  }
 });

@@ -174,6 +174,32 @@ test('under Saldo the expense books GROSS, nothing lands on 1170, and the result
   assert.equal(res.vendorBill.baseTaxMinor, 0);
 });
 
+test('P-vsreason: the reason names the method only where the method kept the tax, a line without tax says so', () => {
+  const lines = (t, codes) => ({
+    amountMinor: undefined,
+    taxCode: undefined,
+    expenseAccountId: undefined,
+    lines: codes.map((taxCode) => ({ accountId: billInput(t, 'x').expenseAccountId, amountMinor: 10810, taxCode })),
+  });
+  const said = (method, overrides) => {
+    const t = setup();
+    if (method === 'saldo') {
+      const vat = configureVat(t.ctx, { method: 'saldo', timing: 'ist', registered: true, saldoRates: [{ rateBp: 620 }], idempotencyKey: 'vat-saldo' });
+      assert.equal(vat.ok, true, JSON.stringify(vat));
+    }
+    const res = recordExpense(t.ctx, billInput(t, addVendor(t.ctx), { idempotencyKey: 'said-1', ...(typeof overrides === 'function' ? overrides(t) : overrides) }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const vorsteuer = legsOf(t.store, t.workspaceId, res.entryId).filter((l) => l.number === '1170' || l.number === '1171').reduce((n, l) => n + l.debit - l.credit, 0);
+    return [res.vorsteuerDeductible, res.vorsteuerReason, vorsteuer];
+  };
+  assert.deepEqual(said('effektiv', { taxCode: 'none' }), [false, 'no_input_tax', 0]);
+  assert.deepEqual(said('effektiv', (t) => lines(t, ['none', 'none'])), [false, 'no_input_tax', 0]);
+  // One taxed line beside one without: its tax was booked to 1170, so the answer may not deny it.
+  assert.deepEqual(said('effektiv', (t) => lines(t, ['VST-M', 'none'])), [true, undefined, 810]);
+  assert.deepEqual(said('saldo', { taxCode: 'none' }), [false, 'no_input_tax', 0]);
+  assert.deepEqual(said('saldo', (t) => lines(t, ['VST-M', 'none'])), [false, 'saldo_method', 0]);
+});
+
 // --- refusals the surface routes around -----------------------------------------------------------
 
 test('a customer-only contact is refused with needs_vendor and the party_role reason', () => {

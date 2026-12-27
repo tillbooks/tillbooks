@@ -64,6 +64,107 @@ export const ABACUS_CONTACTS_XML = `<?xml version="1.0" encoding="UTF-8"?>
 `;
 
 /**
+ * D286 point 4 (his-collective, rd-xml): a SYNTHETIC AbaConnect FIBU booking export, invented from scratch after the
+ * published element names (AbaConnect FIBU booking interface: `Entry`, `CollectiveInformation`, `SingleInformation`,
+ * `AmountData`, a `mode` attribute on each area). Two tasks; the first holds a collective entry with two positions,
+ * a plain entry with a CDATA text, a character reference and a self-closing field, and an entry marked for
+ * deletion; the second task holds one more entry. Every figure, account and text is invented.
+ */
+export const ABACUS_BOOKINGS_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<AbaConnectContainer>
+  <TaskCount>2</TaskCount>
+  <Task>
+    <Parameter>
+      <Application>FIBU</Application>
+      <Id>XML Buchungen</Id>
+      <MapId>AbaDefault</MapId>
+      <Version>2020.00</Version>
+    </Parameter>
+    <Transaction>
+      <Entry mode="SAVE">
+        <CollectiveInformation mode="SAVE">
+          <EntryLevel>A</EntryLevel>
+          <EntryDate>2026-03-31</EntryDate>
+          <Account>1020</Account>
+          <DebitCredit>C</DebitCredit>
+          <Amount>1500.00</Amount>
+          <Text1>Sammelbuchung Übungsmiete März</Text1>
+          <SingleCount>2</SingleCount>
+        </CollectiveInformation>
+        <SingleInformation mode="SAVE">
+          <Account>6000</Account>
+          <DebitCredit>D</DebitCredit>
+          <AmountData mode="SAVE">
+            <Amount>1200.00</Amount>
+          </AmountData>
+          <Text1>Miete Lager Beispielstrasse</Text1>
+        </SingleInformation>
+        <SingleInformation mode="SAVE">
+          <Account>6030</Account>
+          <DebitCredit>D</DebitCredit>
+          <AmountData mode="SAVE">
+            <Amount>300.00</Amount>
+          </AmountData>
+          <Text1>Nebenkosten</Text1>
+        </SingleInformation>
+      </Entry>
+      <Entry mode="SAVE">
+        <CollectiveInformation mode="SAVE">
+          <EntryDate>2026-04-02</EntryDate>
+          <Account>1100</Account>
+          <DebitCredit>D</DebitCredit>
+          <Amount>540.00</Amount>
+          <Text1><![CDATA[Muster & Co. <Rechnung 17>]]></Text1>
+          <Text2>Zahlung &#252;ber &#x00E4;lteres Konto</Text2>
+          <CostCentre/>
+        </CollectiveInformation>
+        <SingleInformation mode="SAVE">
+          <Account>3400</Account>
+          <DebitCredit>C</DebitCredit>
+          <AmountData mode="SAVE">
+            <Amount>540.00</Amount>
+          </AmountData>
+        </SingleInformation>
+      </Entry>
+      <Entry mode="DELETE">
+        <CollectiveInformation mode="SAVE">
+          <EntryDate>2026-04-03</EntryDate>
+          <Account>1020</Account>
+          <Amount>99.00</Amount>
+        </CollectiveInformation>
+      </Entry>
+    </Transaction>
+  </Task>
+  <Task>
+    <Parameter>
+      <Application>FIBU</Application>
+      <Id>XML Buchungen</Id>
+      <MapId>AbaDefault</MapId>
+      <Version>2020.00</Version>
+    </Parameter>
+    <Transaction>
+      <Entry mode="SAVE">
+        <CollectiveInformation mode="SAVE">
+          <EntryDate>2026-05-04</EntryDate>
+          <Account>1020</Account>
+          <DebitCredit>D</DebitCredit>
+          <Amount>80.00</Amount>
+          <Text1>Zweiter Teil</Text1>
+        </CollectiveInformation>
+        <SingleInformation mode="SAVE">
+          <Account>3400</Account>
+          <DebitCredit>C</DebitCredit>
+          <AmountData mode="SAVE">
+            <Amount>80.00</Amount>
+          </AmountData>
+        </SingleInformation>
+      </Entry>
+    </Transaction>
+  </Task>
+</AbaConnectContainer>
+`;
+
+/**
  * The XML PARTS of a synthetic `.xlsx` workbook, so a test (or a caller) can pack them into a valid
  * Open Packaging Convention zip with the shared zip writer. Two worksheets, so the worksheet catalog is
  * non-trivial; the first carries a header row (Name, Ort, Konto) and two data rows, one via a shared

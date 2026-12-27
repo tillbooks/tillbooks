@@ -11,6 +11,8 @@ import { beforeEach, expect, onTestFinished } from 'vitest';
 import { toHaveNoViolations } from 'jest-axe';
 import { installConsoleGuard } from './test-console';
 import { memoryStorage } from './lib/test-support';
+import { kept } from './lib/keptEntry';
+import { personIs } from './lib/person';
 import { installTestBookZone } from './test-transport';
 
 expect.extend(toHaveNoViolations);
@@ -29,12 +31,18 @@ beforeEach(() => {
   // The book's zone, stamped for every test (engine-book-day zone seam): see `installTestBookZone` in
   // `./test-transport`, the one place a test gets a zone. A seam test opts out with `withoutTestStamp()`.
   installTestBookZone();
+  // Somebody is signed in: a surface mounted without the page frame still keeps what is typed under a name.
+  personIs('user_test');
+  kept.anew();
 
   Object.defineProperty(window, 'localStorage', {
     value: memoryStorage(),
     configurable: true,
     writable: true,
   });
+
+  // The browser's own, so it holds what the last test left.
+  window.sessionStorage.clear();
 
   // The cleanup net: Testing Library's teardown runs even when an `afterEach` throws.
   //

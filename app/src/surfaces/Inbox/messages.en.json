@@ -41,7 +41,11 @@
       "invoice_issued": "Invoice issued",
       "invoice_sent": "Invoice sent",
       "deal_stage_changed": "Deal moved to a new stage",
-      "payment_recorded": "Payment recorded"
+      "payment_recorded": "Payment recorded",
+      "own_iban_changed": "IBAN of “{account}” changed",
+      "own_iban_added": "New bank account “{account}”",
+      "own_iban_returned": "Bank account “{account}” is active again",
+      "own_iban_company": "Your company's IBAN changed"
     },
     "prefs": {
       "title": "Notifications",

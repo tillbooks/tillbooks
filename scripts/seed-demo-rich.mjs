@@ -980,8 +980,8 @@ function phase12() {
   // TODAYs); `crMade` feeds the printed total and counts only what was actually recorded.
   let credit = 0;
   let crMade = 0;
-  const qrDate1 = d('2026-08-20');
-  const qrDate2 = d('2026-08-21');
+  const qrDate1 = d('2026-08-22');
+  const qrDate2 = d('2026-08-23');
   for (let i = 0; i < Math.min(2, openInvs.length); i += 1) {
     credit += 1;
     if (skipFuture('qr-credit', qrDate1)) continue;

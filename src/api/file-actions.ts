@@ -32,6 +32,7 @@ import {
   updateFile,
   newFileVersion,
   linkFile,
+  prevalidateLinkFile,
   listLinkedFiles,
   searchFiles,
   getFileContent,
@@ -50,6 +51,7 @@ import {
 } from '../core/files/index.js';
 import { err } from '../core/result.js';
 import type { ActionKind } from './actionKind.js';
+import { FILE_PATCH } from './nested-schemas.js';
 
 export interface FileActionHelpers {
   ctxAction(
@@ -62,6 +64,7 @@ export interface FileActionHelpers {
   ctxSchema(props?: Record<string, unknown>, required?: string[]): JsonSchema;
   STR: { readonly type: 'string' };
   BOOL: { readonly type: 'boolean' };
+  withPrevalidate(def: ActionDef, check: (ctx: WorkspaceContext, input: ActionInput) => Result | undefined): ActionDef;
 }
 
 /** Widen an `ActionInput` to the engine's own input shape (the same cast `registry.ts` uses). */
@@ -96,9 +99,8 @@ function uploadFromInput(ctx: WorkspaceContext, input: ActionInput, deps: ApiDep
 
 /** The E00 verbs, in append order. */
 export function fileActions(h: FileActionHelpers): readonly ActionDef[] {
-  const { ctxAction, ctxSchema, STR, BOOL } = h;
+  const { ctxAction, ctxSchema, withPrevalidate, STR, BOOL } = h;
   const STR_LIST = { type: 'array', items: STR } as const;
-  const PATCH = { type: 'object' } as const;
   const INT = { type: 'integer' } as const;
   const MIB = `${Math.round(MAX_FILE_BYTES / (1024 * 1024))} MiB`;
   const MIGRATION_MB = `${Math.round(MAX_MIGRATION_FILE_BYTES / (1024 * 1024))} MB`;
@@ -151,7 +153,7 @@ export function fileActions(h: FileActionHelpers): readonly ActionDef[] {
       'files_update',
       'write:reversible:internal',
       'Patch a stored file\'s filing metadata: title, tags, folder, or the pendingDelete flag an agent-staged deletion set. Never its bytes: content is corrected by a new version, never by an edit, so sha256, size and version have no path through this verb.',
-      ctxSchema({ fileId: STR, patch: PATCH, idempotencyKey: STR }, ['fileId', 'patch']),
+      ctxSchema({ fileId: STR, patch: FILE_PATCH, idempotencyKey: STR }, ['fileId', 'patch']),
       (ctx, input) => updateFile(ctx, as(input)),
     ),
     ctxAction(
@@ -164,7 +166,7 @@ export function fileActions(h: FileActionHelpers): readonly ActionDef[] {
       ]),
       (ctx, input) => newFileVersion(ctx, as(input)),
     ),
-    ctxAction(
+    withPrevalidate(ctxAction(
       'files_link',
       'write:final:statutory',
       'Attach a stored file to any record TILL knows (the OP3 linkEntity): entityKind is validated against the shared entity registry and entityId must exist in this workspace. Linking to POSTED accounting evidence (a document whose issue posted an entry, a payment, a posted journal entry) derives the OR 958f ten-year lock from the END of the fiscal year that RECORD belongs to, so a future-dated entry is kept longer and a backdated one is kept from its own year. A link to a record that has not posted derives nothing until it posts (D63): a draft, and equally an issued quote or order, which carry a number but no booking. The floor attaches at the posting moment and is then permanent, and a never-posted draft that is deleted leaves no lock behind. The derived date is remembered separately, so it survives a later manual extension and a re-link. Re-linking replaces the link. Requires whatever writing the target itself requires. Receipt uniqueness (R1, files.duplicate_beleg): linking to a booking record (journal entry, document, payment, bank line, vendor bill, expense claim) a receipt whose bytes already evidence another live booking, or wait for another Vorschlag, refuses receipt_already_booked naming the holders; a person books it a second time with bookAgain: true (D204: overrideReason optional), recorded on the audit chain. An agent never passes bookAgain (human_only): its call becomes a Vorschlag showing the holders.',
@@ -182,11 +184,11 @@ export function fileActions(h: FileActionHelpers): readonly ActionDef[] {
           entityId: input.entityId as string,
           ...(typeof input.idempotencyKey === 'string' ? { idempotencyKey: input.idempotencyKey } : {}),
         }),
-    ),
+    ), (ctx, input) => prevalidateLinkFile(ctx, input)),
     ctxAction(
       'files_list_linked',
       'read',
-      'Every file attached to one record (the OP3 listLinked), newest first. Current versions only; includeVersions nests each file\'s history underneath it rather than listing a superseded copy as a peer.',
+      'Every file attached to one record (the OP3 listLinked), newest first; for a vendor bill or an expense claim also the paper it only names as its receipt (receiptRef, receiptDocumentId) while that was never filed on a record. Current versions only; includeVersions nests each file\'s history underneath it rather than listing a superseded copy as a peer.',
       ctxSchema({ entityKind: STR, entityId: STR, includeVersions: BOOL }, ['entityKind', 'entityId']),
       (ctx, input) => listLinkedFiles(ctx, as(input)),
     ),
@@ -207,7 +209,7 @@ export function fileActions(h: FileActionHelpers): readonly ActionDef[] {
     ctxAction(
       'files_get_content',
       'read',
-      'Read a stored file back as base64, having re-hashed the bytes and compared them against the stored sha256 first. A mismatch returns integrity_mismatch with both hashes and NO bytes, because serving content the checksum disowns is worse than refusing; a missing blob returns content_not_found. This is the OR 958f Abs. 3 readability half. Needs the file-content right on top of the master-data read: a read-only role may list the filing and not download it.',
+      'Read a stored file back as base64, having re-hashed the bytes and compared them against the stored sha256 first. A mismatch returns integrity_mismatch with both hashes and NO bytes, because serving content the checksum disowns is worse than refusing; a missing blob returns content_not_found. This is the OR 958f Abs. 3 readability half. Needs the file-content right on top of the master-data read: a read-only role may list the filing and not download it. Under settlement.agent_sees_belege = withheld the Beleg of a settlement booking refuses setting_locked for an agent that may not see payers, and every file view gives it nameHidden with title and filename null.',
       ctxSchema({ fileId: STR }, ['fileId']),
       (ctx, input) => getFileContent(ctx, as(input)),
     ),

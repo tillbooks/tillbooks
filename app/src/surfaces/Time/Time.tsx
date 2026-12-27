@@ -25,9 +25,11 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { usePageParams } from '../../lib/addressState';
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
+import { useLandingTab } from '../../lib/page-access';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, useI18n, formatMoney } from '../../i18n';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, useSkeletonHold, refusalText } from '../../components/states';
@@ -36,7 +38,9 @@ import { formatCalendar } from '../../lib/format';
 import { LockGlyph } from '../../components/states/glyphs';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable } from '../../components/DataTable';
+import { useTableList, useTablePick, type TableColumn } from '../../components/TableList';
+import { HeaderStrip } from '../../components/HeaderFilter/HeaderFilter';
 import { Select } from '../../components/Select';
 import { Segmented } from '../../components/Segmented';
 import { IconButton } from '../../components/IconButton';
@@ -50,6 +54,8 @@ import {
   parseRateCards,
   type RateCard,
   type TimeEntry,
+  hoursBucket,
+  hoursOf,
 } from './model';
 import { EntryForm, type Ref } from './EntryForm';
 import { EntryDetail } from './EntryDetail';
@@ -57,10 +63,11 @@ import { ImportPanel } from './ImportPanel';
 import { WeekGrid, addDays, mondayOf } from './WeekGrid';
 import { useTimeSettings } from './timeSettings';
 import { useWriteOnce } from './writeOnce';
+import { useKeptForm } from '../../lib/useKeptForm';
 import { Unbilled } from './Unbilled';
 import { Retainers } from './Retainers';
 import { HoursBoard } from './HoursBoard';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { Tabs } from '../../components/Tabs';
 import { PageViewMenu } from '../../components/PageViewMenu';
 import { usePref } from '../../lib/prefs';
@@ -113,6 +120,8 @@ function parseViews(body: unknown): SavedView[] {
  * for approval, approved and billed are done, a locked period is out of play. An icon-set glyph
  * beside the word, never a text glyph.
  */
+const TIME_TABS = ['time', 'bill', 'ret'] as const;
+
 const TIME_STATUS_KIND: Record<TimeEntry['status'], StatusKind> = {
   open: 'neutral',
   submitted: 'pending',
@@ -232,11 +241,14 @@ export function Time() {
   const [failed, setFailed] = useState(false);
   const [denied, setDenied] = useState(false);
   const [writeError, setWriteError] = useState<Err | null>(null);
+  // The entry just saved stands at the same time as another one of the same person (`time.overlap` = `warn`).
+  const [overlaps, setOverlaps] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [reason, setReason] = useState('');
   const [realEnd, setRealEnd] = useState('');
   const [timerProjectId, setTimerProjectId] = useState('');
   const [logging, setLogging] = useState(false);
+  const newEntry = useKeptForm(workspaceId, 'time.entry.new', { onAct: () => setWriteError(null) });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -251,11 +263,13 @@ export function Time() {
   const [billSummary, setBillSummary] = useState<string | null>(null);
 
   // UI pass 25.11.2026 (pick A): Zeit, Nicht verrechnet and Mandate are tabs of one page, no longer one long scroll.
-  const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') === 'bill' ? 'bill' : params.get('tab') === 'ret' ? 'ret' : 'time';
+  const [params, setParams] = usePageParams();
+  // Without a tab in the address the page opens on the first one the person may read (ui87, A5a).
+  const landing = useLandingTab('time', TIME_TABS, null);
+  const tab = TIME_TABS.find((id) => id === params.get('tab')) ?? landing;
   const setTab = (id: string) => {
     const next = new URLSearchParams(params);
-    if (id === 'time') next.delete('tab');
+    if (id === landing) next.delete('tab');
     else next.set('tab', id);
     setParams(next, { replace: true });
   };
@@ -357,8 +371,10 @@ export function Time() {
     async (slot: string, action: string, input: Record<string, unknown>): Promise<Record<string, unknown> | null> => {
       if (workspaceId === null) return null;
       setWriteError(null);
+      setOverlaps(false);
       return once(slot, async (idempotencyKey) => {
-        const response = await client.call(action, { workspaceId, ...input, idempotencyKey });
+        // The new entry's form is kept, and with it the key of its save; the week grid's cells are acts of their own.
+        const response = await client.call(action, { workspaceId, ...input, idempotencyKey: slot === 'log' ? newEntry.key() : idempotencyKey });
         if (isErr(response.body)) {
           const refusal = response.body;
           if ((refusal as { needs?: unknown }).needs !== undefined) {
@@ -371,11 +387,12 @@ export function Time() {
           return { landed: false, value: null };
         }
         setPending(null);
+        setOverlaps(((response.body as { warnings?: { code: string }[] }).warnings ?? []).some((w) => w.code === 'entries_overlap'));
         await load();
         return { landed: true, value: response.body as unknown as Record<string, unknown> };
       });
     },
-    [client, workspaceId, load, once],
+    [client, workspaceId, load, once, newEntry],
   );
 
   const projectLabel = useMemo(() => {
@@ -419,6 +436,112 @@ export function Time() {
   const submittedInPeriod = inThisPeriod.filter((e) => e.status === 'submitted');
   const submittedPeople = [...new Set(submittedInPeriod.map((e) => e.userId))];
 
+  // D311: the shared list. pj-rate-visible: a seat the setting hides prices from reads hours only, so the price column goes.
+  const timesheetColumns = useMemo<TableColumn<TimeEntry>[]>(() => {
+    return [
+      { key: 'date', header: t('time.col.date'), name: true, kind: 'date', value: (entry) => entry.workDay, render: (entry) => formatCalendar(entry.workDay) },
+      {
+        key: 'user',
+        header: t('time.col.user'),
+        value: (entry) => personLabel(entry.userId),
+        render: (entry) => {
+          const actor = seatLabel(entry.userId);
+          return (
+            <span className="time-cell time-cell--person">
+              <ActorLabel actor={actor} tooltip={t('time.actorTooltip', { id: actor.id })} />
+            </span>
+          );
+        },
+      },
+      {
+        key: 'project',
+        header: t('time.col.project'),
+        value: (entry) => projectLabel(entry.projectId),
+        render: (entry) => (
+          <span className="time-cell time-cell--project" title={projectLabel(entry.projectId)}>
+            {projectLabel(entry.projectId)}
+          </span>
+        ),
+      },
+      ...(activities.length > 0 && entries.some((e) => e.itemId != null)
+        ? [
+            {
+              key: 'activity',
+              header: t('time.field.activity'),
+              value: (entry: TimeEntry) => activities.find((a) => a.id === entry.itemId)?.label ?? '',
+              render: (entry: TimeEntry) => <span className="time-cell">{activities.find((a) => a.id === entry.itemId)?.label ?? ''}</span>,
+            } satisfies TableColumn<TimeEntry>,
+          ]
+        : []),
+      {
+        key: 'notes',
+        header: t('time.col.notes'),
+        // Class j: Notiz is the sheet's one text column; every figure, date and status keeps its content width. Its
+        // minimum is 8ch, so at 1512 the Wert, Status and the row's menu stay inside the frame (measured).
+        fill: '8ch',
+        value: (entry) => entry.notes ?? '',
+        render: (entry) => (
+          <span className="time-cell time-cell--notes" title={entry.notes ?? undefined}>
+            {entry.notes ?? ''}
+          </span>
+        ),
+      },
+      {
+        key: 'duration',
+        header: t('time.col.duration'),
+        kind: 'number',
+        // In hours; the cell says them as h:mm, and a running timer says so.
+        value: (entry) => hoursOf(entry.minutes),
+        bucket: (entry) => hoursBucket(entry.minutes),
+        render: (entry) => (entry.minutes === null ? t('time.timer.badge') : formatMinutes(entry.minutes)),
+      },
+      {
+        // The minutes the entry bills (its split and rounding), beside what was worked (round 2 #19).
+        key: 'billed',
+        header: t('time.col.billed'),
+        kind: 'number',
+        value: (entry) => hoursOf(entry.billedMinutes),
+        bucket: (entry) => hoursBucket(entry.billedMinutes),
+        render: (entry) => (entry.billedMinutes === null ? '' : formatMinutes(entry.billedMinutes)),
+      },
+      ...(ratesHidden
+        ? []
+        : [
+            {
+              key: 'value',
+              header: t('time.col.value'),
+              kind: 'amount',
+              value: (entry: TimeEntry) => (entry.valueMinor === null ? null : { minor: entry.valueMinor, currency: entry.rateCurrency }),
+            } satisfies TableColumn<TimeEntry>,
+          ]),
+      {
+        key: 'status',
+        header: t('time.col.status'),
+        kind: 'status',
+        value: (entry) => t(`time.status.${entry.status}`),
+        render: (entry) => <Status kind={TIME_STATUS_KIND[entry.status]} label={t(`time.status.${entry.status}`)} />,
+      },
+    ];
+  }, [t, seatLabel, personLabel, projectLabel, activities, entries, ratesHidden]);
+  const q = search.trim().toLowerCase();
+  const keep = useCallback(
+    (e: TimeEntry) => q === '' || [e.notes ?? '', projectLabel(e.projectId), e.externalRef ?? ''].some((x) => x.toLowerCase().includes(q)),
+    [q, projectLabel],
+  );
+  // The gear offers the sheet's columns only while the sheet is on screen: not on another tab, the week, the board or the phone.
+  const sheetList = tab === 'time' && view === 'list' && !flow && !phone;
+  const list = useTableList<TimeEntry>({ id: 'time.entries', columns: timesheetColumns, rows: entries, rowKey: (e) => e.id, loads: 'all', keep, configurable: sheetList });
+  // The board has no column heads: it shows what the page's own search and filters leave.
+  const shown = useMemo(() => entries.filter(keep), [entries, keep]);
+  const ticked = useMemo(() => [...selected], [selected]);
+  const onTicked = useCallback((keys: readonly string[]) => setSelected(new Set(keys)), []);
+  const pick = useTablePick(list, {
+    ticked,
+    onTicked,
+    label: (row) => t('time.bulk.select', { date: formatCalendar(row.workDay), project: projectLabel(row.projectId) }),
+    allLabel: t('time.bulk.selectAll'),
+  });
+
   const approveSubmitted = useCallback(async () => {
     if (approvePerson !== '') {
       await write(`approve:${period}:${approvePerson}`, 'time_approve', { userId: approvePerson, period });
@@ -433,7 +556,7 @@ export function Time() {
     'timer_already_running', 'timer_not_running', 'entry_locked', 'invalid_minutes', 'no_rate_defined', 'nothing_to_submit',
     'nothing_to_lock', 'rate_card_overlap', 'invalid_rate_card', 'rate_card_already_ended', 'invalid_transition', 'project_not_found',
     'period_locked', 'project_not_open', 'timer_too_long', 'not_your_entry', 'self_approval', 'day_limit_exceeded', 'entries_overlap',
-    'activity_required', 'note_required', 'item_not_service', 'item_not_found', 'contact_not_found', 'reopen_disabled', 'nothing_to_approve',
+    'activity_required', 'note_required', 'item_not_service', 'item_not_found', 'contact_not_found', 'reopen_disabled', 'nothing_to_approve', 'ceiling_used_up',
   ];
   const errorMessage = (error: Err): string =>
     refusalText(t, error, {
@@ -442,81 +565,6 @@ export function Time() {
       keys: { permission_denied: 'time.error.permissionDenied.write' },
       params: { minutes: String((error as { elapsedMinutes?: unknown }).elapsedMinutes ?? '') },
     });
-
-  // pj-rate-visible: a seat the setting hides prices from reads hours only, so the price columns go.
-  const timesheetColumns: DataTableColumn<TimeEntry>[] = [
-    { key: 'date', header: t('time.col.date'), render: (entry) => formatCalendar(entry.workDay) },
-    {
-      key: 'user',
-      header: t('time.col.user'),
-      render: (entry) => {
-        const actor = seatLabel(entry.userId);
-        return (
-          <span className="time-cell time-cell--person">
-            <ActorLabel actor={actor} tooltip={t('time.actorTooltip', { id: actor.id })} />
-          </span>
-        );
-      },
-    },
-    {
-      key: 'project',
-      header: t('time.col.project'),
-      render: (entry) => (
-        <span className="time-cell time-cell--project" title={projectLabel(entry.projectId)}>
-          {projectLabel(entry.projectId)}
-        </span>
-      ),
-    },
-    ...(activities.length > 0 && entries.some((e) => e.itemId != null)
-      ? [
-          {
-            key: 'activity',
-            header: t('time.field.activity'),
-            render: (entry: TimeEntry) => <span className="time-cell">{activities.find((a) => a.id === entry.itemId)?.label ?? ''}</span>,
-          },
-        ]
-      : []),
-    {
-      key: 'notes',
-      header: t('time.col.notes'),
-      // Class j: Notiz is the sheet's one text column; every figure, date and status keeps its content width. Its
-      // minimum is 8ch, so at 1512 the Wert, Status and the row's menu stay inside the frame (measured).
-      fill: '8ch',
-      render: (entry) => (
-        <span className="time-cell time-cell--notes" title={entry.notes ?? undefined}>
-          {entry.notes ?? ''}
-        </span>
-      ),
-    },
-    {
-      key: 'duration',
-      header: t('time.col.duration'),
-      numeric: true,
-      render: (entry) => (entry.minutes === null ? t('time.timer.badge') : formatMinutes(entry.minutes)),
-    },
-    {
-      // The minutes the entry bills (its split and rounding), beside what was worked (round 2 #19).
-      key: 'billed',
-      header: t('time.col.billed'),
-      numeric: true,
-      render: (entry) => (entry.billedMinutes === null ? '' : formatMinutes(entry.billedMinutes)),
-    },
-    ...(ratesHidden
-      ? []
-      : [
-          {
-            key: 'value',
-            header: t('time.col.value'),
-            numeric: true,
-            render: (entry: TimeEntry) => (entry.valueMinor === null ? '' : formatMoney(entry.valueMinor, entry.rateCurrency)),
-          },
-        ]),
-    {
-      key: 'status',
-      header: t('time.col.status'),
-      render: (entry) => <Status kind={TIME_STATUS_KIND[entry.status]} label={t(`time.status.${entry.status}`)} />,
-    },
-  ];
 
   // K-21: the row's verbs, behind one overflow; Löschen last and marked destructive.
   const entryActions = (entry: TimeEntry) => {
@@ -546,17 +594,22 @@ export function Time() {
         : []),
     ];
   };
-  const q = search.trim().toLowerCase();
-  const shown = q === ''
-    ? entries
-    : entries.filter((e) =>
-        [e.notes ?? '', projectLabel(e.projectId), e.externalRef ?? ''].some((x) => x.toLowerCase().includes(q)),
-      );
   const editing = editingId === null ? undefined : entries.find((entry) => entry.id === editingId);
   const detail = detailId === null ? undefined : entries.find((entry) => entry.id === detailId);
 
   if (workspaceId === null) return <NoWorkspaceState />;
-  if (denied) return <PermissionDenied body={t('time.error.permissionDenied.read')} />;
+  // The other two tabs stand under the billing right: with neither, the page is the padlock.
+  if (denied && !can(CAP.billingRead)) return <PermissionDenied body={t('time.error.permissionDenied.read')} />;
+  const sheet = tab === 'time' && !denied;
+
+  // The head's figures are of the entries on the page: a search or a filter that hides some says «n von N», and their sums follow
+  // the engine's own rule (`time_list`: a running timer counts nowhere, the value only where it is billable).
+  const rowsOnPage = view === 'week' && !flow ? entries : flow ? shown : list.rows;
+  const part = sheet && !loading && rowsOnPage.length < entries.length;
+  const done = rowsOnPage.filter((e) => e.minutes !== null);
+  const onPage = part
+    ? { minutes: done.reduce((n, e) => n + (e.minutes ?? 0), 0), billableMinor: done.reduce((n, e) => n + (e.billable ? (e.valueMinor ?? 0) : 0), 0) }
+    : { minutes: totalMinutes, billableMinor };
 
   const exportCsv = () => {
     void client.call('time_export', { workspaceId, ...(filters.projectId === '' ? {} : { projectId: filters.projectId }) }).then(({ body }) => {
@@ -564,7 +617,8 @@ export function Time() {
     });
   };
   const bulkOn = settings.bulkActions && canWrite;
-  const selectedRows = entries.filter((e) => selected.has(e.id));
+  // An act takes the ticked rows the search and the heads leave, never a hidden one.
+  const selectedRows = entries.filter((e) => pick.keys.includes(e.id));
   const bulk = async (kind: 'approve' | 'billable' | 'notBillable' | 'move') => {
     if (kind === 'approve') {
       const ids = selectedRows.filter((e) => e.status === 'submitted').map((e) => e.id);
@@ -613,19 +667,20 @@ export function Time() {
         title={t('time.route.title')}
         titleId="time-title"
         help={<SurfaceHelp surface="Time" />}
+        {...(part ? { count: rowsOnPage.length, countOf: entries.length } : {})}
         titleAside={
           tab === 'bill' ? (
             billSummary !== null ? <span className="time-head-sum t-num">{billSummary}</span> : undefined
-          ) : tab === 'time' && !loading && entries.length > 0 ? (
+          ) : sheet && !loading && entries.length > 0 ? (
             <span className="time-head-sum t-num">
-              {t('time.totals.head', { minutes: formatMinutes(totalMinutes) })}
-              {!ratesHidden && <> · {t('time.totals.billable')} <span className="t-money">{formatMoney(billableMinor, 'CHF')}</span></>}
+              {t('time.totals.head', { minutes: formatMinutes(onPage.minutes) })}
+              {!ratesHidden && <> · {t('time.totals.billable')} <span className="t-money">{formatMoney(onPage.billableMinor, 'CHF')}</span></>}
             </span>
           ) : undefined
         }
         actions={
           <div className="time-view-picker">
-            {tab === 'time' && phone && (
+            {sheet && phone && (
               // Class d (R3): the phone header keeps the period and ONE menu; the desktop header below is unchanged.
               <>
                 {(canWrite || canApprove) && (
@@ -639,7 +694,7 @@ export function Time() {
                 <OverflowMenu label={t('time.action.menu', { period: periodLabel(period) })} items={phoneMenu} />
               </>
             )}
-            {tab === 'time' && !phone && (
+            {sheet && !phone && (
               <>
             {(canWrite || canApprove) && (
               // One period control for the page: the period and its acts in the header, never a bar under the sheet (N4).
@@ -715,10 +770,13 @@ export function Time() {
         <Unbilled embedded onSummary={setBillSummary} />
       ) : tab === 'ret' ? (
         <Retainers embedded visibleColumns={Array.isArray(mandateColumns) ? mandateColumns.filter((c) => (RETAINER_LIST_COLUMNS as readonly string[]).includes(c)) : [...RETAINER_LIST_COLUMNS]} />
+      ) : denied ? (
+        <PermissionDenied body={t('time.error.permissionDenied.read')} />
       ) : (
       <>
 
       {writeError !== null && <ErrorBanner message={errorMessage(writeError)} />}
+      {overlaps && <Status kind="warn" label={t('time.savedOverlap')} />}
       {failed && <ErrorBanner context="read" message={t('time.error.transport')} onRetry={() => void load()} />}
 
       {pending !== null && (
@@ -827,6 +885,7 @@ export function Time() {
             <EntryForm
               workspaceId={workspaceId}
               mode="log"
+              kept={newEntry}
               projects={projectRefs}
               activities={activities}
               contacts={contacts}
@@ -936,7 +995,7 @@ export function Time() {
         // The sheet's own shape while the read is in flight (K-34), named for a screen reader.
         <div role="status" aria-live="polite">
           <span className="visually-hidden">{t('time.loading')}</span>
-          <DataTable columns={timesheetColumns} rows={[]} rowKey={(entry) => entry.id} loading skeletonRows={4} />
+          <DataTable list={list} loading skeletonRows={4} />
         </div>
       ) : failed ? null : projects.length === 0 ? (
         <EmptyState
@@ -963,9 +1022,9 @@ export function Time() {
         />
       ) : (
         <>
-          {bulkOn && selected.size > 0 && (
-            <div className="time-bulk" role="toolbar" aria-label={t('time.bulk.count', { count: String(selected.size) })}>
-              <span>{t('time.bulk.count', { count: String(selected.size) })}</span>
+          {bulkOn && !flow && !phone && selectedRows.length > 0 && (
+            <div className="time-bulk" role="toolbar" aria-label={t('time.bulk.count', { count: String(selectedRows.length) })}>
+              <span>{t('time.bulk.count', { count: String(selectedRows.length) })}</span>
               {canApprove && (
                 <button type="button" className="btn btn--secondary btn--sm" disabled={saving} onClick={() => void bulk('approve')}>
                   {t('time.bulk.approve')}
@@ -1003,8 +1062,10 @@ export function Time() {
               }}
             />
           ) : phone ? (
+            <>
+            <HeaderStrip view={list.view} />
             <ul className="pz-rows" aria-label={t('time.tableCaption')}>
-              {shown.map((entry) => (
+              {list.rows.map((entry) => (
                 <li key={entry.id} className="pz-row">
                   <button type="button" className="pz-row__button" onClick={() => setDetailId(entry.id)}>
                     <span className="pz-row__title">{projectLabel(entry.projectId)}</span>
@@ -1016,33 +1077,18 @@ export function Time() {
                 </li>
               ))}
             </ul>
+            </>
           ) : (
           <DataTable
-            columns={timesheetColumns}
-            rows={shown}
-            rowKey={(entry) => entry.id}
+            list={list}
+            {...(q !== '' && list.view.activeCount === 0 ? { noMatch: <EmptyState /> } : {})}
             caption={t('time.tableCaption')}
             rowActions={canWrite ? entryActions : undefined}
             rowActionsLabel={(entry) => t('time.rowActions', { date: formatCalendar(entry.workDay), project: projectLabel(entry.projectId) })}
             isRowCurrent={(entry) => entry.id === editingId || entry.id === detailId}
             onRowClick={(entry) => setDetailId(entry.id)}
             rowLabel={(entry) => `${t('time.action.detail')}: ${formatCalendar(entry.workDay)}, ${projectLabel(entry.projectId)}`}
-            {...(bulkOn
-              ? {
-                  selection: {
-                    isSelected: (row: TimeEntry) => selected.has(row.id),
-                    onToggle: (row: TimeEntry) => {
-                      const next = new Set(selected);
-                      if (next.has(row.id)) next.delete(row.id);
-                      else next.add(row.id);
-                      setSelected(next);
-                    },
-                    label: (row: TimeEntry) => t('time.bulk.select', { date: formatCalendar(row.workDay), project: projectLabel(row.projectId) }),
-                    allLabel: t('time.bulk.selectAll'),
-                    onToggleAll: (next: boolean) => setSelected(next ? new Set(entries.map((e) => e.id)) : new Set()),
-                  },
-                }
-              : {})}
+            {...(bulkOn ? { pick } : {})}
           />
           )}
 

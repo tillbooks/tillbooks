@@ -21,6 +21,8 @@ import { CapabilitiesContext, CAP, type Capabilities } from '../../lib/capabilit
 import { neverSettles, watchReads } from '../../test-transport';
 import Dunning from './index';
 
+import de from './messages.de-CH.json';
+import en from './messages.en.json';
 import accountsFixture from '../Accounts/list-accounts.fixture.json';
 
 type Canned = Record<string, RestResponse | ((input: Record<string, unknown>) => RestResponse)>;
@@ -314,12 +316,13 @@ describe('Dunning: the proposed run', () => {
     const current = await screen.findByTestId('dunning-current');
     expect(within(current).getByText('Säumig AG')).toBeInTheDocument();
     expect(within(current).getByText('R-2026-0001')).toBeInTheDocument();
-    expect(within(current).getByText("CHF 1'081.00")).toBeInTheDocument();
-    expect(within(current).getByText('CHF 20.00')).toBeInTheDocument();
-    expect(within(current).getByText('CHF 6.76')).toBeInTheDocument();
+    // The head of a column names the currency its rows share.
+    expect(within(current).getByText("1'081.00")).toBeInTheDocument();
+    expect(within(current).getByText('20.00')).toBeInTheDocument();
+    expect(within(current).getByText('6.76')).toBeInTheDocument();
     expect(within(current).getByText('45')).toBeInTheDocument();
     expect(within(current).getByText('01.06.2026')).toBeInTheDocument();
-    expect(within(current).getByLabelText('1. Mahnung')).toBeInTheDocument();
+    expect(within(current).getByText('Stufe 1')).toBeInTheDocument();
     expect(within(current).getByText('Vorgeschlagen')).toBeInTheDocument();
   });
 
@@ -393,7 +396,7 @@ describe('Dunning: the proposed run', () => {
         get_dunning_run: readRun as unknown as Canned[string],
         issue_dunning_run: issue as unknown as Canned[string],
       },
-      { held: ['read_sales', 'dun', 'post'] },
+      { held: ['read_sales', 'dun', 'post', 'cancel_bookings'] },
     );
     await userEvent.click(await screen.findByRole('button', { name: 'Ausstellen' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Gebühr nachbuchen' }));
@@ -441,7 +444,7 @@ describe('Dunning: the proposed run', () => {
         get_dunning_run: readRun as unknown as Canned[string],
         issue_dunning_run: issue as unknown as Canned[string],
       },
-      { held: ['read_sales', 'dun', 'post'] },
+      { held: ['read_sales', 'dun', 'post', 'cancel_bookings'] },
     );
     await userEvent.click(await screen.findByRole('button', { name: 'Ausstellen' }));
     expect(
@@ -473,12 +476,141 @@ describe('Dunning: the proposed run', () => {
     expect(screen.queryByText('Die Aktion ist fehlgeschlagen. Versuche es noch einmal.')).toBeNull();
   });
 
+  it('US-A15.20: the review names what a late customer has with us, once, and who was left out', async () => {
+    const mark = { debtorId: 'c_1', currency: 'CHF', askedMinor: 110100, creditMinor: 64000, prepaidMinor: 0, covers: false, documentIds: ['doc_1'] };
+    renderDunning({
+      ...happy(),
+      get_dunning_run: ok(
+        runDetail('proposed', {
+          debtors: [{ ...GROUP, credits: [mark] }, { ...GROUP, credits: [mark] }],
+          leftOut: [{ ...mark, debtorId: 'c_2', debtorName: 'Andere AG', askedMinor: 20000, creditMinor: 25000 }],
+        }),
+      ),
+    });
+    const list = await screen.findByRole('list', { name: 'Guthaben säumiger Kunden' });
+    const lines = within(list).getAllByRole('listitem').map((li) => li.textContent?.replace(/\s/g, ' '));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/Säumig AG: CHF 640\.00 Guthaben, gefordert CHF 1.101\.00/);
+    expect(lines[1]).toContain('Andere AG: nicht gemahnt, CHF 250.00 Guthaben decken CHF 200.00');
+  });
+
+  it('US-A15.20: when the credit covers everyone, the note says that, not «nothing overdue»', async () => {
+    renderDunning({ ...happy(), propose_dunning_run: ok({ runId: null, proposed: false, items: [], reason: 'credit_covers', leftOut: [] }) });
+    await userEvent.click(await screen.findByRole('button', { name: 'Mahnlauf vorschlagen' }));
+    expect(await screen.findByText('Kein Mahnlauf: Alle, die er mahnen würde, haben genug Guthaben bei dir.')).toBeInTheDocument();
+  });
+
+  const WAITS = { runId: 'run_0', runDate: '2026-06-10', level: 1, waitsFor: 'more_time', feeShared: false };
+
+  it('US-A16.23: who is left out and why, and the letters that still wait, stand beside the run', async () => {
+    renderDunning({
+      ...happy(),
+      get_dunning_run: ok(
+        runDetail('proposed', {
+          notReminded: [
+            { documentId: 'd_9', number: 'R-9', debtorName: 'Andere AG', why: 'accepted_not_booked' },
+            { documentId: 'doc_1', number: 'R-2026-0001', debtorName: 'Säumig AG', why: 'earlier_letter_waits', ...WAITS },
+          ],
+          waitingLetters: [
+            { documentId: 'doc_1', number: 'R-2026-0001', debtorName: 'Säumig AG', ...WAITS },
+            { documentId: 'doc_2', number: 'R-2', debtorName: 'Dritte AG', ...WAITS, feeShared: true },
+            { documentId: 'doc_3', number: 'R-3', debtorName: 'Vierte AG', ...WAITS, waitsFor: 'held_back' },
+          ],
+        }),
+      ),
+    });
+    const lines = within(await screen.findByRole('list', { name: 'Weggelassene Rechnungen und wartende Briefe' })).getAllByRole('listitem');
+    expect(lines.map((li) => li.textContent)).toEqual([
+      expect.stringContaining('R-9 Andere AG: nicht gemahnt, Abzug akzeptiert, noch nicht gebucht'),
+      expect.stringContaining('R-2026-0001 Säumig AG: Stufe 1 ging nie hinaus, versende zuerst den Mahnlauf vom 10.06.2026, das nimmt den Brief zurück'),
+      expect.stringContaining('R-2 Dritte AG: Stufe 1 ging nie hinaus, storniere zuerst die Mahngebühr des Mahnlaufs vom 10.06.2026 und versende ihn noch einmal'),
+      expect.stringContaining('R-3 Vierte AG: Stufe 1 ging nie hinaus, nur noch der Einbehalt ist offen'),
+    ]);
+  });
+
+  it('US-A16.22, US-A16.23: a proposal and an issue name what they left out', async () => {
+    const shown = renderDunning({
+      ...happy(),
+      propose_dunning_run: ok({ runId: null, items: [], reason: 'all_left_out', notReminded: [{ documentId: 'd_9', number: 'R-9', why: 'held_back' }] }),
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Mahnlauf vorschlagen' }));
+    expect(await screen.findByText('Kein Mahnlauf. Weggelassen: R-9 (Einbehalt offen)')).toBeInTheDocument();
+    void shown;
+    cleanup();
+    for (const [field, words] of [
+      ['droppedMoreTime', 'mehr Zeit gegeben'],
+      ['droppedLetterWaits', 'der frühere Brief wartet noch'],
+      ['droppedLetterTakenBack', 'früherer Brief zurückgenommen'],
+    ]) {
+      renderDunning({ ...happy(), issue_dunning_run: reject({ error: 'nothing_to_issue', [field as string]: ['doc_1'] }) });
+      await userEvent.click(await screen.findByRole('button', { name: 'Ausstellen' }));
+      expect(await screen.findByText(`Nicht ausgestellt. Weggelassen: R-2026-0001 (${words})`)).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  it('US-A16.22: a held letter says what happens to it, a letter taken back is no letter to post any more', async () => {
+    const held = { ...GROUP, changedSinceIssue: true, changeReason: 'more_time', changedDocumentIds: ['doc_1'] };
+    renderDunning({
+      ...happy('issued'),
+      get_dunning_run: ok(runDetail('issued', { debtors: [held, { ...held, debtorId: 'c_2', debtorName: 'Andere AG', takenBackOn: '2026-07-20' }] })),
+    });
+    expect(await screen.findByText('Mehr Zeit gegeben: Dieser Brief geht nicht mehr hinaus, der nächste Versand nimmt ihn zurück.')).toBeInTheDocument();
+    expect(screen.getByText('zurückgenommen am 20.07.2026, mehr Zeit gegeben')).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Weggelassene Rechnungen und wartende Briefe' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Als per Post versandt markieren.*Andere AG/ })).toBeNull();
+    cleanup();
+    // With a shared fee the next send alone does not take it back, and the letter does not say so.
+    renderDunning({
+      ...happy('issued'),
+      get_dunning_run: ok(
+        runDetail('issued', {
+          debtors: [held],
+          waitingLetters: [{ documentId: 'doc_1', number: 'R-2026-0001', debtorId: GROUP.debtorId, debtorName: 'Säumig AG', ...WAITS, feeShared: true }],
+        }),
+      ),
+    });
+    expect(await screen.findByText('Mehr Zeit gegeben: Dieser Brief geht nicht mehr hinaus. Storniere die Mahngebühr dieses Laufs und versende ihn noch einmal.')).toBeInTheDocument();
+    cleanup();
+    // A paid fee cannot be reversed, so neither of the two is said.
+    renderDunning({
+      ...happy('issued'),
+      get_dunning_run: ok(
+        runDetail('issued', {
+          debtors: [held],
+          waitingLetters: [{ documentId: 'doc_1', number: 'R-2026-0001', debtorId: GROUP.debtorId, debtorName: 'Säumig AG', ...WAITS, feeShared: true, feePaid: true }],
+        }),
+      ),
+    });
+    expect(await screen.findByText(/weil eine Mahngebühr dieses Laufs bezahlt ist\. Ging er schon per Post, halte das fest\.$/)).toBeInTheDocument();
+  });
+
+  it('US-A15.20: an issue that reminds nobody says which of the two it is', async () => {
+    for (const [reason, words] of [
+      ['credit_covers', 'Nicht ausgestellt: Alle, die dieser Lauf mahnen würde, haben genug Guthaben bei dir.'],
+      [undefined, 'Nicht ausgestellt: Keine Rechnung dieses Laufs ist heute zu mahnen.'],
+    ] as const) {
+      const refused: RestResponse = { status: 422, body: { ok: false, error: 'nothing_to_issue', ...(reason === undefined ? {} : { reason }) } };
+      const { unmount } = renderDunning({ ...happy(), issue_dunning_run: refused });
+      await userEvent.click(await screen.findByRole('button', { name: 'Ausstellen' }));
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      unmount();
+    }
+    // English says the same: only the customers of this run, never «every late customer».
+    expect([en.dunning.allCovered, en.dunning.issueAllCovered, en.dunning.nothingToIssue]).toEqual([
+      'No reminder run: everyone it would remind has enough credit with you.',
+      'Not issued: everyone this run would remind has enough credit with you.',
+      'Not issued: no invoice of this run is due for a reminder today.',
+    ]);
+    expect(de.dunning.noOverdue).toBe('Es gibt nichts zu mahnen.');
+  });
+
   it('nothing overdue after a propose is the empty note, never an error', async () => {
     const propose = vi.fn((_input: Record<string, unknown>) => ok({ runId: null, proposed: false, items: [], reason: 'nothing_overdue' }));
     renderDunning({ ...happy(), propose_dunning_run: propose as unknown as Canned[string] });
     await userEvent.click(await screen.findByRole('button', { name: 'Mahnlauf vorschlagen' }));
     expect(
-      await screen.findByText('Keine überfälligen Rechnungen: es gibt nichts zu mahnen.'),
+      await screen.findByText('Es gibt nichts zu mahnen.'),
     ).toBeInTheDocument();
   });
 });
@@ -496,7 +628,7 @@ describe('Dunning: the fee column is the letter, not the policy (critic N6)', ()
       ),
     });
     const current = await screen.findByTestId('dunning-current');
-    expect(within(current).getByText('CHF 20.00')).toBeInTheDocument();
+    expect(within(current).getByText('20.00')).toBeInTheDocument();
   });
 
   it('a fee a period lock deferred is reported as NOT DEMANDED, never as the policy amount', async () => {
@@ -515,7 +647,7 @@ describe('Dunning: the fee column is the letter, not the policy (critic N6)', ()
       ),
     });
     const current = await screen.findByTestId('dunning-current');
-    expect(within(current).queryByText('CHF 20.00')).not.toBeInTheDocument();
+    expect(within(current).queryByText('20.00')).not.toBeInTheDocument();
     expect(within(current).getByText('nicht gefordert')).toBeInTheDocument();
   });
 
@@ -532,14 +664,14 @@ describe('Dunning: the fee column is the letter, not the policy (critic N6)', ()
       ),
     });
     const current = await screen.findByTestId('dunning-current');
-    expect(within(current).queryByText('CHF 20.00')).not.toBeInTheDocument();
+    expect(within(current).queryByText('20.00')).not.toBeInTheDocument();
     expect(within(current).getByText('nicht gefordert')).toBeInTheDocument();
   });
 
   it('a PROPOSED run still shows the planned fee, because that is the only fee there is yet', async () => {
     renderDunning();
     const current = await screen.findByTestId('dunning-current');
-    expect(within(current).getByText('CHF 20.00')).toBeInTheDocument();
+    expect(within(current).getByText('20.00')).toBeInTheDocument();
   });
 });
 
@@ -648,6 +780,20 @@ describe('Dunning: the issued run and the send', () => {
         'Kein E-Mail-Versand eingerichtet: lade die Briefe herunter und versende sie manuell.',
       ),
     ).toBeInTheDocument();
+  });
+
+  it('US-A16.22: a send says why a held letter is still there, and that the others need a mail account', async () => {
+    for (const [answer, words] of [
+      [{ heldForMoreTime: [{ debtorId: 'c_1', reason: 'fee_shared' }] }, /Storniere die Mahngebühr dieses Laufs und versende noch einmal/],
+      [{ heldForMoreTime: [{ debtorId: 'c_1', reason: 'agreed_while_sending' }] }, /bekam während des Versands mehr Zeit\. Der nächste Versand nimmt ihn zurück/],
+      [{ heldForMoreTime: [{ debtorId: 'c_1', reason: 'period_locked' }] }, /Seine Gebühr liess sich nicht stornieren/],
+      [{ outcomes: [{ debtorId: 'c_1', outcome: 'needs_email_config' }] }, /Kein E-Mail-Versand eingerichtet/],
+    ] as const) {
+      renderDunning({ ...happy('issued'), send_dunning_run: ok({ runId: 'run_1', transmitted: 0, ...answer }) });
+      await userEvent.click(await screen.findByRole('button', { name: 'Versenden' }));
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      cleanup();
+    }
   });
 
   it('a sent run shows the sent marker per debtor', async () => {
@@ -906,7 +1052,7 @@ describe('Dunning: a list never opens itself (D152 rule 5)', () => {
 
   it('a click opens the run with the same Ausstellen, same input; a second click closes it; Enter reopens it', async () => {
     const issue = vi.fn((_input: Record<string, unknown>) => ok(runDetail('issued', { issuedAt: '2026-07-16T00:00:00.000Z' })));
-    renderDunning({ ...happy(), issue_dunning_run: issue as unknown as Canned[string] }, { path: '/dunning', held: ['read_sales', 'dun', 'post'] });
+    renderDunning({ ...happy(), issue_dunning_run: issue as unknown as Canned[string] }, { path: '/dunning', held: ['read_sales', 'dun', 'post', 'cancel_bookings'] });
     // The surface re-reads on every selection, so the row is looked up afresh after each act.
     const row = () => screen.findByRole('row', { name: 'Mahnlauf vom 16.07.2026 öffnen' });
     await userEvent.click(await row());
@@ -1030,7 +1176,7 @@ describe('Dunning: reversing a run\'s Mahngebühr (D169)', () => {
     list_dunning_runs: ok({ runs: [runSummary(status, { feeEntryId: 'je_fee' })], truncated: false }),
     get_dunning_run: ok(runDetail(status, { feeEntryId: 'je_fee', feeReversalEntryId: null, items: [ISSUED_ITEM], ...extra })),
   });
-  const ALL = [CAP.dun, CAP.send, CAP.post, 'read_sales'];
+  const ALL = [CAP.dun, CAP.send, CAP.post, 'cancel_bookings', 'read_sales'];
 
   it('D204 offers Mahngebühren stornieren under Mehr and calls dunning_fee_reverse after the confirm, with no reason field', async () => {
     const reverse = vi.fn((_input: Record<string, unknown>) => ok({ runId: 'run_1', reversalEntryId: 'je_rev', lettersSent: 0 }));

@@ -173,7 +173,7 @@ test('a rate an agent typed is never trusted under confirmed, even after the per
 test('a QR bill a person brought in (Swico tag 32) is trusted: its rate picks the code', () => {
   const t = world();
   const name = 'Lieferant Beispiel GmbH';
-  rule(t, '4200', 'VST-M', '2026-06-02', name);
+  rule(t, '4200', 'VST-M', '2037-06-02', name);
   const [line] = lines(t, [{ amount: 10260, name }]);
   const spc = [
     'SPC', '0200', '1', 'CH4431999123000889012',
@@ -214,30 +214,30 @@ test('rate variants and eras: 8.1 keeps VST-M (recorded, nothing overridden); a 
 test('a VAT figure that fits no Swiss rate, or a mixed list, picks nothing; the comparison still runs', () => {
   const t = world();
   rule(t, '4200', 'VST-M');
-  const [foreignRate, mixed] = lines(t, [{ amount: 11900 }, { amount: 15000, date: '2026-07-21' }]);
+  const [foreignRate, mixed] = lines(t, [{ amount: 11900 }, { amount: 14000, date: '2037-07-21' }]);
   confirmFigures(t, receipt(t, { amount: 11900, vat: 1900 }));
   let l = lineOf(t, foreignRate);
   assert.deepEqual(l.proposal, capped(ladderOf(t, foreignRate)), 'the ladder, capped at check (bulk safety)');
   assert.equal(l.vatCheck, 'differs', 'CHF 19.00 printed, TILL computes 8.1 %');
   set(t, 'belege.autobook_figure_trust', 'agent');
-  receiptWith(t, { amount: 15000, date: '2026-07-19' }, [['vat_breakdown', '8.1:100.00;2.6:36.30']]);
+  receiptWith(t, { amount: 14000, date: '2037-07-19' }, [['vat_breakdown', '8.1:100.00;2.6:31.09']]);
   l = lineOf(t, mixed);
   assert.deepEqual(l.proposal, capped(ladderOf(t, mixed)), 'two rates: no code from the receipt');
   assert.equal(l.receiptVat.rateBp, null);
-  assert.equal(l.receiptVat.amountMinor, 810 + 94, 'the VAT summed from the nets');
+  assert.equal(l.receiptVat.amountMinor, 810 + 81, 'the VAT summed from the nets');
 });
 
 test('a receipt that states no VAT removes the code; a silent receipt changes nothing', () => {
   const t = world();
   rule(t, '4200', 'VST-M');
-  const [zero, silent] = lines(t, [{ amount: 5000 }, { amount: 5100, date: '2026-07-21' }]);
+  const [zero, silent] = lines(t, [{ amount: 5000 }, { amount: 5100, date: '2037-07-21' }]);
   confirmFigures(t, receipt(t, { amount: 5000, vat: 0 }));
   let l = lineOf(t, zero);
   assert.equal('taxCode' in legOf(l.proposal), false, 'no code');
   assert.equal(l.proposal.vatCode, null);
   assert.deepEqual(l.proposal.vatFromReceipt, { rateBp: 0, amountMinor: 0, overrode: 'VST-M' });
   assert.equal(l.vatCheck, 'match', 'no VAT on the receipt, none booked');
-  confirmFigures(t, receipt(t, { amount: 5100, date: '2026-07-19' }));
+  confirmFigures(t, receipt(t, { amount: 5100, date: '2037-07-19' }));
   l = lineOf(t, silent);
   assert.deepEqual(l.proposal, ladderOf(t, silent));
   assert.equal(l.vatCheck, 'none');
@@ -265,7 +265,7 @@ test('a credit line is untouched; compare_only reproduces the ladder exactly and
   const t = world();
   rule(t, '4200', 'VST-M');
   const [debit] = lines(t, [{ amount: 10260 }]);
-  const [credit] = lines(t, [{ amount: 10260, cd: 'CRDT', date: '2026-07-22' }]);
+  const [credit] = lines(t, [{ amount: 10260, cd: 'CRDT', date: '2037-07-22' }]);
   confirmFigures(t, receipt(t, { amount: 10260, vat: 260 }));
   const c = lineOf(t, credit);
   assert.deepEqual(c.proposal, ladderOf(t, credit));
@@ -515,9 +515,9 @@ test('PH: one CHF 50 zero-VAT receipt on a CHF 200 line does not cover it: no pi
 test('PD: a CHF and a EUR receipt on one CHF line: no pick, unread, check (mixed currency no longer silences the cap)', () => {
   const t = world();
   rule(t, '4200', 'VST-M');
-  const [line] = lines(t, [{ amount: 15000 }]);
+  const [line] = lines(t, [{ amount: 14000 }]);
   const a = receipt(t, { amount: 10260, vat: 260, vendor: 'Alpha AG' });
-  const b = receipt(t, { amount: 5000, vat: 0, vendor: 'Beta GmbH', currency: 'EUR', date: '2026-07-17' });
+  const b = receipt(t, { amount: 4000, vat: 0, vendor: 'Beta GmbH', currency: 'EUR', date: '2026-07-17' });
   confirmFigures(t, a);
   confirmFigures(t, b);
   must(assignBeleg(t, line, [a.fileId, b.fileId]), 'assign');

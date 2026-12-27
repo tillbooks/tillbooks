@@ -1,0 +1,9 @@
+{
+  "surfaces/DocumentTemplates/DocumentTemplates.tsx#DocumentTemplates:datatable:1": {
+    "what": "Belegvorlagen",
+    "role": "main",
+    "todo": "done",
+    "loads": "all",
+    "why": "list_document_templates"
+  }
+}

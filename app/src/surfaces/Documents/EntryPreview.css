@@ -1,0 +1,12 @@
+/* The booking of a draft before it is issued (D346): a quiet table on the issue window. */
+.entry-preview { display: grid; gap: var(--t-space-1); }
+.entry-preview > .tooltip-wrap { justify-self: start; }
+.entry-preview-lines { width: 100%; border-collapse: collapse; color: var(--t-text); font-size: var(--t-font-md); line-height: var(--t-lh-md); }
+.entry-preview-lines caption { padding-bottom: var(--t-space-0-5); color: var(--t-text-dim); text-align: left; }
+.entry-preview-lines :is(th, td) { padding: 6px var(--t-space-1) 6px 0; border-bottom: 1px solid var(--t-border); text-align: left; vertical-align: top; }
+.entry-preview-lines :is(th, td):last-child { padding-inline-end: 0; }
+.entry-preview-lines th { font-size: var(--t-font-sm); color: var(--t-text-dim); font-weight: 500; }
+.entry-preview-lines tfoot :is(th, td) { border-bottom: 0; font-size: inherit; color: var(--t-text); font-weight: 600; }
+.entry-preview-centre { display: block; color: var(--t-text-dim); }
+.entry-preview-lines .entry-preview-amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.entry-preview-said { color: var(--t-text); }

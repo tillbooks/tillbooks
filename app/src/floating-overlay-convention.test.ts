@@ -34,6 +34,7 @@ const APP_SRC = dirname(fileURLToPath(import.meta.url));
 const IN_FLOW: Record<string, string> = {
   'surfaces/BankAccounts/EbicsChannelPanel.tsx': 'the bank picker listbox is an in-flow list inside the channel form (no position), it pushes the form down',
   'surfaces/Kasse/Verkauf/Verkauf.tsx': 'the item matches listbox is an in-flow result list under the search field on the till, not a popup',
+  'surfaces/Documents/page/LastLine.tsx': 'the hits of the invoice\'s last line are an in-flow list under its field, inside the table card (no position), they push the totals down',
 };
 
 function walk(dir: string, out: string[] = []): string[] {

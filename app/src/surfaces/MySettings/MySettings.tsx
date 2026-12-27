@@ -32,8 +32,8 @@ import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SettingColumns, SettingGroup, SettingRow } from '../../components/SettingRow';
 import { IconButton } from '../../components/IconButton';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
-import { Segmented } from '../../components/Segmented';
-import { Select } from '../../components/Select';
+import { SettingChoice } from '../../components/SettingChoice';
+import { PageExplain } from '../../components/PageExplain';
 import { SettingSwitch, parseDraft } from '../Settings/SettingControl';
 import { useChoiceStyle, withChoiceIcons } from '../Settings/choiceIcons';
 import { useRailOptional } from '../../app/nav-prefs';
@@ -300,17 +300,16 @@ function PrefControl({
       choiceStyle,
     );
     const current = typeof pref.value === 'string' ? pref.value : String(pref.value);
-    return options.length <= 5 ? (
-      <Segmented options={options} value={current} onChange={onChange} labelledBy={labelId} disabled={disabled} />
-    ) : (
-      <Select
-        value={current}
+    return (
+      <SettingChoice
         options={options}
+        value={current}
         onChange={onChange}
-        ariaLabel={textOf(pref.label, locale)}
+        labelledBy={labelId}
+        label={textOf(pref.label, locale)}
         describedBy={describedBy}
         disabled={disabled}
-        fitLongest
+        selectClassName="settings-select"
       />
     );
   }
@@ -331,7 +330,7 @@ function PrefControl({
             {t('mySettings.json.edit')}
           </button>
         ) : (
-          <IconButton icon="info" small context={t('mySettings.json.hint')} />
+          <PageExplain of="ownSetting" />
         )}
       </>
     );

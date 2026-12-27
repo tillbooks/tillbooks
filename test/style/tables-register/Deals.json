@@ -1,0 +1,23 @@
+{
+  "surfaces/Deals/ContactDeals.tsx#ContactDeals:rows:1": {
+    "what": "deals of one contact",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a few links in the panel of one contact"
+  },
+  "surfaces/Deals/Deals.tsx#Deals:rows:1": {
+    "what": "the steps of the pipeline",
+    "role": "editor",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the order is what the person sets here"
+  },
+  "surfaces/Deals/Deals.tsx#Deals:rows:2": {
+    "what": "activities of one deal",
+    "role": "detail",
+    "todo": "keep",
+    "loads": "all",
+    "why": "a history, newest first"
+  }
+}

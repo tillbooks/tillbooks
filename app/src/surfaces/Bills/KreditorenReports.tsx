@@ -7,15 +7,19 @@
  *  - Offene Posten (`vendor_statement`, a supplier and a Stichtag): for a Saldobestätigung.
  *  - Vorsteuer (`vendor_vorsteuer`, from and to): per supplier and code, as A07 files it.
  *
- * Every figure, the totals included, is the engine's, printed with tabular figures in a right-aligned
- * money column. Nothing is summed here.
+ * Every figure is the engine's, printed with tabular figures in a right-aligned money column. Fälligkeit and
+ * Ausgaben sort and filter (the shared list, D311): their total is the sum of the rows shown, which unfiltered
+ * is the engine's own total. The Offene Posten and the Vorsteuer keep their order and the engine's totals.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useT, formatDate, formatMoney } from '../../i18n';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DateField } from '../../components/DateField';
+import { DataTable, type DataTableColumn, type DataTableFooterCell } from '../../components/DataTable';
+import { SignedAmount } from '../../components/SignedAmount';
+import { useTableList, type TableColumn } from '../../components/TableList';
 import { Segmented } from '../../components/Segmented';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
@@ -40,6 +44,34 @@ export type Report = (typeof REPORTS)[number];
 
 function yearStart(): string {
   return `${todayIso().slice(0, 4)}-01-01`;
+}
+
+/** An empty list that stays the same object between renders. */
+const NONE: never[] = [];
+
+/**
+ * A money column in the book currency. A zero stands as an empty cell, so the figures stand out; the empty
+ * element keeps a column of zeros (a bucket nobody is in) where it is.
+ */
+function moneyColumn<Row>(key: string, header: string, currency: string, minorOf: (row: Row) => number): TableColumn<Row> {
+  return {
+    key,
+    header,
+    kind: 'amount',
+    total: true,
+    value: (r) => ({ minor: minorOf(r), currency }),
+    render: (r) => (minorOf(r) === 0 ? <span /> : <SignedAmount minor={minorOf(r)} currency={currency} plus={false} spaced />),
+  };
+}
+
+/** The list's totals, with a total of zero left empty like the cells above it. */
+function blankZeros<Row>(footer: DataTableFooterCell[] | undefined, rows: readonly Row[], columns: readonly TableColumn<Row>[]): DataTableFooterCell[] | undefined {
+  return footer?.map((cell) => {
+    const value = columns.find((c) => c.key === cell.key && c.total === true)?.value;
+    if (value === undefined) return cell;
+    const sum = rows.reduce((n, r) => n + (value(r) as { minor: number }).minor, 0);
+    return sum === 0 ? { ...cell, content: '' } : cell;
+  });
 }
 
 /** One read, keyed by its question: the newest question's answer lands, an older one is dropped. */
@@ -91,16 +123,16 @@ export function KreditorenReports({ workspaceId }: { workspaceId: string }) {
         {(report === 'spend' || report === 'vorsteuer') && (
           <>
             <Field label={t('bills.reports.from')} id="kr-rep-from" size="date">
-              <input className="field" type="date" value={from} onChange={(event) => setFrom(event.target.value)} />
+              <DateField value={from || null} onChange={(iso) => setFrom(iso ?? '')} />
             </Field>
             <Field label={t('bills.reports.to')} id="kr-rep-to" size="date">
-              <input className="field" type="date" value={to} onChange={(event) => setTo(event.target.value)} />
+              <DateField value={to || null} onChange={(iso) => setTo(iso ?? '')} />
             </Field>
           </>
         )}
-        {report === 'statement' && (
+        {(report === 'aging' || report === 'statement') && (
           <>
-            <Field label={t('bills.vendor')}>
+            {report === 'statement' && <Field label={t('bills.vendor')}>
               <Select
                 value={vendorId}
                 onChange={setVendorId}
@@ -109,14 +141,14 @@ export function KreditorenReports({ workspaceId }: { workspaceId: string }) {
                 options={lookups.vendors.map((v) => ({ value: v.id, label: v.name }))}
                 ariaLabel={t('bills.vendor')}
               />
-            </Field>
+            </Field>}
             <Field label={t('bills.reports.asOf')} id="kr-rep-asof" size="date">
-              <input className="field" type="date" value={asOf} max={todayIso()} onChange={(event) => setAsOf(event.target.value)} />
+              <DateField value={asOf || null} max={todayIso()} onChange={(iso) => setAsOf(iso ?? '')} />
             </Field>
           </>
         )}
       </div>
-      {report === 'aging' && <Aging workspaceId={workspaceId} />}
+      {report === 'aging' && <Aging workspaceId={workspaceId} asOf={asOf} />}
       {report === 'spend' && <Spend workspaceId={workspaceId} from={from} to={to} onWiden={widen} />}
       {report === 'statement' && <Statement workspaceId={workspaceId} vendorId={vendorId} asOf={asOf} />}
       {report === 'vorsteuer' && <Vorsteuer workspaceId={workspaceId} from={from} to={to} onWiden={widen} />}
@@ -129,64 +161,82 @@ function ReportError({ error }: { error: Err }) {
   return <ErrorBanner error={error} message={kreditorenErrorMessage(t, error)} />;
 }
 
-function Aging({ workspaceId }: { workspaceId: string }) {
+function Aging({ workspaceId, asOf }: { workspaceId: string; asOf: string }) {
   const t = useT();
-  const { data, error, loading } = useRead('vendor_aging', { workspaceId }, parseAging);
-  if (error !== null) return <ReportError error={error} />;
+  const { data, error, loading } = useRead('vendor_aging', { workspaceId, ...(asOf === '' || asOf === todayIso() ? {} : { asOf }) }, parseAging);
   const ccy = data?.baseCurrency ?? 'CHF';
-  const columns: DataTableColumn<AgingRow>[] = [
-    { key: 'vendor', header: t('bills.vendor'), render: (r) => r.vendorName ?? t('bills.unknownVendor') },
-    { key: 'notDue', header: t('bills.aging.notDue'), numeric: true, render: (r) => formatMoney(r.notDueMinor, ccy) },
-    ...(data?.bucketKeys ?? []).map((key) => {
-      const label = bucketLabel(key);
-      return {
-        key: `b:${key}`,
-        header: t(label.key, label.params),
-        numeric: true,
-        render: (r: AgingRow) => formatMoney(typeof r.buckets[key] === 'number' ? r.buckets[key] : 0, ccy),
-      };
-    }),
-    { key: 'total', header: t('bills.reports.total'), numeric: true, render: (r) => formatMoney(r.totalMinor, ccy) },
-  ];
+  const bucketKeys = data?.bucketKeys;
+  // A bill stands in one column, so most cells hold nothing, a total too.
+  const columns = useMemo<TableColumn<AgingRow>[]>(
+    () => [
+      { key: 'vendor', header: t('bills.vendor'), name: true, value: (r) => r.vendorName ?? t('bills.unknownVendor') },
+      moneyColumn<AgingRow>('notDue', t('bills.aging.notDue'), ccy, (r) => r.notDueMinor),
+      ...(bucketKeys ?? []).map((key) => {
+        const label = bucketLabel(key);
+        return moneyColumn<AgingRow>(`b:${key}`, t(label.key, label.params), ccy, (r) => r.buckets[key] ?? 0);
+      }),
+      moneyColumn<AgingRow>('total', t('bills.reports.total'), ccy, (r) => r.totalMinor),
+    ],
+    [t, ccy, bucketKeys],
+  );
+  // The engine's order: the largest total first.
+  const list = useTableList<AgingRow>({ id: 'kreditoren-aging', columns, rows: data?.vendors ?? NONE, rowKey: (r) => r.vendorId, loads: 'all', defaultSort: { key: 'total', dir: 'desc' } });
+  if (error !== null) return <ReportError error={error} />;
+  // The credits, the money on account and a rate move account 2000 and no bill: named only when there are some.
+  const steps = data?.toLedger ?? null;
+  const between = steps === null ? [] : ([
+    ['openCredit', -steps.openCreditMinor],
+    ['notOnDay', -steps.notOnDayMinor],
+    ['onAccount', -steps.onAccountMinor],
+    ['settlementDifference', steps.settlementDifferenceMinor],
+    ['revaluation', steps.revaluationMinor],
+  ] as const).filter(([, minor]) => minor !== 0);
+  const way = between.length === 0 ? null : steps;
   return (
+    <>
     <DataTable
-      columns={columns}
-      rows={data?.vendors ?? []}
-      rowKey={(r) => r.vendorId}
+      list={list}
       caption={t('bills.reports.aging')}
       loading={loading}
       skeletonRows={3}
-      footer={data === null ? undefined : [
-        { key: 'vendor', content: t('bills.reports.total') },
-        { key: 'total', content: formatMoney(data.totalMinor, ccy) },
-      ]}
+      footer={blankZeros(list.footer, list.rows, columns)}
       emptyState={<EmptyState title={t('bills.reports.nothingOpen')} action={{ label: t('bills.new'), to: '/bills?new=1' }} />}
     />
+    {way !== null && (
+      <dl className="bills-way" aria-label={t('bills.reports.toLedger')}>
+        {([['bills', data?.totalMinor ?? 0], ...between, ['ledger', way.payablesBalanceMinor]] as const).map(([key, minor]) => (
+          <div key={key} className={key === 'ledger' ? 'bills-way-sum' : undefined}>
+            <dt>{t(`bills.reports.way.${key}`)}</dt>
+            <dd className="t-money">{formatMoney(minor, ccy)}</dd>
+          </div>
+        ))}
+      </dl>
+    )}
+    </>
   );
 }
 
 function Spend({ workspaceId, from, to, onWiden }: { workspaceId: string; from: string; to: string; onWiden: () => void }) {
   const t = useT();
   const { data, error, loading } = useRead('vendor_spend', from === '' || to === '' ? null : { workspaceId, from, to }, parseSpend);
-  if (error !== null) return <ReportError error={error} />;
   const ccy = data?.baseCurrency ?? 'CHF';
-  const columns: DataTableColumn<SpendRow>[] = [
-    { key: 'vendor', header: t('bills.vendor'), render: (r) => r.vendorName ?? t('bills.unknownVendor') },
-    { key: 'net', header: t('bills.net'), numeric: true, render: (r) => formatMoney(r.netMinor, ccy) },
-    { key: 'gross', header: t('bills.gross'), numeric: true, render: (r) => formatMoney(r.grossMinor, ccy) },
-  ];
+  const columns = useMemo<TableColumn<SpendRow>[]>(
+    () => [
+      { key: 'vendor', header: t('bills.vendor'), name: true, value: (r) => r.vendorName ?? t('bills.unknownVendor') },
+      { key: 'net', header: t('bills.net'), kind: 'amount', total: true, value: (r) => ({ minor: r.netMinor, currency: ccy }) },
+      { key: 'gross', header: t('bills.gross'), kind: 'amount', value: (r) => ({ minor: r.grossMinor, currency: ccy }) },
+    ],
+    [t, ccy],
+  );
+  // The engine's order: the largest net first.
+  const list = useTableList<SpendRow>({ id: 'kreditoren-spend', columns, rows: data?.vendors ?? NONE, rowKey: (r) => r.vendorId, loads: 'all', defaultSort: { key: 'net', dir: 'desc' } });
+  if (error !== null) return <ReportError error={error} />;
   return (
     <DataTable
-      columns={columns}
-      rows={data?.vendors ?? []}
-      rowKey={(r) => r.vendorId}
+      list={list}
       caption={t('bills.reports.spend')}
       loading={loading}
       skeletonRows={3}
-      footer={data === null ? undefined : [
-        { key: 'vendor', content: t('bills.reports.total') },
-        { key: 'net', content: formatMoney(data.netMinor, ccy) },
-      ]}
       emptyState={<EmptyState title={t('bills.reports.nothingInPeriod')} filtered={{ onClear: onWiden }} />}
     />
   );
@@ -208,7 +258,7 @@ function Statement({ workspaceId, vendorId, asOf }: { workspaceId: string; vendo
   const columns: DataTableColumn<StatementItem>[] = [
     { key: 'date', header: t('bills.column.billDate'), render: (r) => <span className="bills-nowrap">{formatDate(r.date)}</span> },
     { key: 'kind', header: t('bills.reports.kind'), render: (r) => t(`bills.reports.kinds.${r.kind}`) },
-    { key: 'reference', header: t('bills.column.reference'), render: (r) => r.reference ?? '' },
+    { key: 'reference', name: true, header: t('bills.column.reference'), render: (r) => r.reference ?? '' },
     { key: 'due', header: t('bills.dueDate'), render: (r) => (r.dueDate === null ? '' : <span className="bills-nowrap">{formatDate(r.dueDate)}</span>) },
     { key: 'gross', header: t('bills.column.gross'), numeric: true, render: (r) => formatMoney(r.grossMinor, r.currency) },
     { key: 'open', header: t('bills.column.open'), numeric: true, render: (r) => formatMoney(r.openMinor, r.currency) },
@@ -225,12 +275,18 @@ function Statement({ workspaceId, vendorId, asOf }: { workspaceId: string; vendo
         skeletonRows={3}
         emptyState={<EmptyState title={t('bills.reports.nothingOpen')} action={{ label: t('bills.new'), to: '/bills?new=1' }} />}
       />
-      {balances.length > 0 && (
+      {balances.length + (data?.prepayments.length ?? 0) > 0 && (
         <dl className="bills-aging" aria-label={t('bills.reports.balance')}>
           {balances.map(([currency, minor]) => (
             <div key={currency} className="bills-aging-band">
               <dt>{t('bills.reports.balanceIn', { currency, date: formatDate(data?.asOf ?? asOf) })}</dt>
               <dd className="t-money">{formatMoney(minor, currency)}</dd>
+            </div>
+          ))}
+          {(data?.prepayments ?? []).map((p) => (
+            <div key={p.id} className="bills-aging-band">
+              <dt>{t('bills.reports.prepaid', { date: formatDate(p.date) })}</dt>
+              <dd className="t-money">{formatMoney(p.openMinor, p.currency)}</dd>
             </div>
           ))}
         </dl>

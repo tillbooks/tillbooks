@@ -1,0 +1,23 @@
+{
+  "surfaces/Dunning/Dunning.tsx#CurrentRun:datatable:1": {
+    "what": "the invoices of one dunning run",
+    "role": "preview",
+    "todo": "done",
+    "loads": "all",
+    "why": "the run is issued whole: one funnel (Stufe), and the act says how many hidden rows it takes"
+  },
+  "surfaces/Dunning/Dunning.tsx#CurrentRun:rows:1": {
+    "what": "the invoices of one dunning run on a phone",
+    "role": "preview",
+    "todo": "keep",
+    "loads": "all",
+    "why": "the phone form of the same table"
+  },
+  "surfaces/Dunning/Dunning.tsx#Dunning:datatable:1": {
+    "what": "Mahnläufe",
+    "role": "main",
+    "todo": "move",
+    "loads": "cut:500, `truncated`",
+    "why": "list_dunning_runs"
+  }
+}

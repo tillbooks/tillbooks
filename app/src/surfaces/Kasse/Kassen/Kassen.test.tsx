@@ -2,7 +2,7 @@
  * D243 R06, the Kassen tab: the list, a row's detail with archive, a new Kasse through the drawer, the transfer, the
  * Arbeitsanweisung, the padlock without cash.read. Synthetic data only ("Markt Bärenplatz").
  */
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, it, expect } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -14,6 +14,7 @@ import { CapabilitiesContext, ALLOW_ALL, type Capabilities } from '../../../lib/
 import { recordedOk } from '../../../lib/test-support';
 import { WorkspaceProvider } from '../../../app/workspace';
 import { Kassen, parseMinor, type KasseDto } from './Kassen';
+import { cells, filterBy, sortBy } from '../tableTestKit';
 
 const kasse = (id: string, name: string, extra: Partial<KasseDto> = {}): KasseDto => ({
   id,
@@ -67,6 +68,26 @@ const base: Record<string, Route> = {
 };
 
 describe('Kassen (R06)', () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it('the shared list: the float sorts by value, the name filters, one currency stands in the head', async () => {
+    renderTab({ ...base, list_cash_registers: okBody({ registers: [kasse('k1', 'Laden', { floatMinor: 100000 }), kasse('k2', 'Markt', { floatMinor: 9000 }), kasse('k3', 'Tresor', { floatMinor: 20000 })] }) });
+    await screen.findByRole('rowheader', { name: 'Tresor' });
+    expect(cells('float')).toEqual(["1'000.00", '90.00', '200.00']);
+    await sortBy(/^Wechselgeld CHF/);
+    const sorted = cells('float');
+    expect(['90.00,200.00,1\'000.00', "1'000.00,200.00,90.00"]).toContain(sorted.join(','));
+    await filterBy('Kasse', 'Tres');
+    expect(cells('name')).toEqual(['Tresor']);
+  });
+
+  it('Kassen in two currencies: each figure says its own, and the Währung column stands', async () => {
+    renderTab({ ...base, list_cash_registers: okBody({ registers: [kasse('k1', 'Laden', { floatMinor: 10000 }), kasse('k2', 'Grenze', { currency: 'EUR', floatMinor: 5000 })] }) });
+    await screen.findByRole('rowheader', { name: 'Grenze' });
+    expect(cells('float')).toEqual(['CHF 100.00', 'EUR 50.00']);
+    expect(cells('currency')).toEqual(['CHF', 'EUR']);
+  });
+
   it('lists the Kassen with kind, account and float; the default is marked', async () => {
     renderTab(base);
     expect(await screen.findByRole('rowheader', { name: 'Laden · Standard' })).toBeInTheDocument();
@@ -93,7 +114,7 @@ describe('Kassen (R06)', () => {
     await userEvent.type(screen.getByLabelText('Name'), 'Tresor');
     await userEvent.click(screen.getByRole('combobox', { name: 'Art' }));
     await userEvent.click(screen.getByRole('option', { name: 'Tresor' }));
-    await userEvent.type(screen.getByLabelText('Wechselgeld'), '150.50');
+    await userEvent.type(screen.getByLabelText('Wechselgeld', { selector: ':not(th)' }), '150.50');
     await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
     await waitFor(() => expect(calls.some((c) => c.action === 'create_cash_register')).toBe(true));
     const sent = calls.find((c) => c.action === 'create_cash_register');

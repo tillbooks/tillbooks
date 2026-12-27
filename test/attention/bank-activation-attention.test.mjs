@@ -27,6 +27,7 @@ import { ATTENTION_PROVIDERS } from '../../dist/core/attention/index.js';
 import { EBICS_CONNECTION_STATE } from '../../dist/core/banking/ebics/enums.js';
 import { getAction } from '../../dist/api/registry.js';
 import { seatFirstOwner } from '../../dist/core/access/index.js';
+import { fixtureDb } from '../support/access-fixture.mjs';
 
 function must(res, label) {
   assert.equal(res.ok, true, `${label}: ${JSON.stringify(res)}`);
@@ -222,7 +223,7 @@ test('pay gates it: a read-only member is not told about an act they could not t
   const w = world('keys_generated');
   must({ ok: seatFirstOwner(makeContext(w.store, { workspaceId: w.workspaceId, actor: 'bookkeeper', clock: w.clock, ids: w.ids })) !== undefined }, 'seat');
   assert.equal(queue(w.summary('bookkeeper'), 'bank_activation')?.count, 1, 'an owner who may pay sees it');
-  w.store.db
+  fixtureDb(w.store)
     .prepare('UPDATE workspace_member SET role = ? WHERE workspace_id = ? AND user_id = (SELECT id FROM user WHERE actor_id = ?)')
     .run('viewer', w.workspaceId, 'bookkeeper');
   assert.equal(queue(w.summary('bookkeeper'), 'bank_activation'), undefined, 'a viewer does not');

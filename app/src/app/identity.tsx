@@ -338,6 +338,21 @@ export function NotAMemberPage({ subject }: { subject: string }) {
 }
 
 /**
+ * D278 V1: a member who is paused, or whose last day has passed, meets this page instead of a screen of refusals. The
+ * engine holds every right back meanwhile; the page says so and who can change it. No control: the act is a manager's.
+ */
+export function PausedAccessPage({ expired }: { expired: boolean }) {
+  const t = useT();
+  return (
+    <div className="state-panel panel" role="note">
+      <LockGlyph className="state-glyph" size={24} />
+      <h1 className="state-title">{t(expired ? 'identity.paused.expiredTitle' : 'identity.paused.title')}</h1>
+      <p className="state-body">{t('identity.paused.body')}</p>
+    </div>
+  );
+}
+
+/**
  * US-M01.1 error: served mode but the request carried no attested subject. In practice the reverse
  * proxy answers this with its own 401 before the request reaches TILL, but the Studio handles the
  * 401-shape with a page rather than a crash, so a misconfigured proxy degrades to an explanation.
@@ -418,7 +433,13 @@ function ServedShellDecision({ children }: { children: ReactNode }) {
           <NotAMemberPage subject={subject} />
         </IdentityPageFrame>
       );
-    }
+    }  }
+  if (whoami !== null && whoami.isMember && (whoami.suspended === true || whoami.expired === true)) {
+    return (
+      <IdentityPageFrame>
+        <PausedAccessPage expired={whoami.expired === true} />
+      </IdentityPageFrame>
+    );
   }
   return <>{children}</>;
 }
@@ -442,6 +463,9 @@ export function IdentityGate({ children }: { children: ReactNode }) {
     const subject = whoami.subject;
     if (subject === null || subject === undefined || subject === '') return <SignInRequiredPage />;
     if (!whoami.isMember) return <NotAMemberPage subject={subject} />;
+  }
+  if (whoami !== null && whoami.isMember && (whoami.suspended === true || whoami.expired === true)) {
+    return <PausedAccessPage expired={whoami.expired === true} />;
   }
   return <>{children}</>;
 }

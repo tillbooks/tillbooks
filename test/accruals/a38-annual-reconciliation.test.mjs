@@ -8,6 +8,9 @@ import assert from 'node:assert/strict';
 import { getAction } from '../../dist/api/registry.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
+/** The periods these suites file are over by then (D328). */
+const YEAR_OVER = '2027-02-15T09:00:00.000Z';
+
 const call = (deps, workspaceId, name, input) => getAction(name).run(deps, { workspaceId, ...input });
 
 let n = 0;
@@ -55,7 +58,7 @@ function fileAll(deps, ws) {
 }
 
 test('a clean year matches on both sides: class-3 revenue = sum Ziffer 200, booked Vorsteuer = sum Ziffer 400', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws, accId } = effektivWorld(deps);
   sale(deps, ws, accId, '2026-02-10', 4_000_000);
   sale(deps, ws, accId, '2026-08-12', 3_000_000);
@@ -88,7 +91,7 @@ test('a clean year matches on both sides: class-3 revenue = sum Ziffer 200, book
 });
 
 test('a revenue posting the return never saw is a WARN on the Umsatzabstimmung with the exact difference; an untagged 1170 posting warns the Vorsteuer side', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws, accId } = effektivWorld(deps);
   sale(deps, ws, accId, '2026-02-10', 1_000_000);
   // Untagged revenue: in the statements, never on Ziffer 200.
@@ -124,7 +127,7 @@ test('a revenue posting the return never saw is a WARN on the Umsatzabstimmung w
 });
 
 test('an unfiled period makes both sides UNAVAILABLE and names the period; the figures are still reported', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws, accId } = effektivWorld(deps);
   sale(deps, ws, accId, '2026-02-10', 1_000_000);
   for (const q of ['2026-Q1', '2026-Q2', '2026-Q3']) {
@@ -139,7 +142,7 @@ test('an unfiled period makes both sides UNAVAILABLE and names the period; the f
 });
 
 test('the settlement is excluded on both sides: the reconciliation reads the same after four settlements, and 3809 is named as excluded under Saldo', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws, accId } = effektivWorld(deps);
   sale(deps, ws, accId, '2026-02-10', 4_000_000);
   purchase(deps, ws, accId, '2026-05-20', 2_000_000);
@@ -155,7 +158,7 @@ test('the settlement is excluded on both sides: the reconciliation reads the sam
 });
 
 test('the accrual adjustment: a source=accrual credit on a class-3 account is subtracted and named; its reversal in the same year nets it out', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { ws, accId } = effektivWorld(deps);
   sale(deps, ws, accId, '2026-02-10', 1_000_000);
   // The engine refuses `accrual` from the registry (N2's verb is the only writer), so the ledger row is
@@ -185,7 +188,7 @@ test('the accrual adjustment: a source=accrual credit on a class-3 account is su
 });
 
 test('no MWST method answers applicable:false; a malformed year is invalid_input; Saldo reports the Vorsteuer half not applicable', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const { workspaceId: bare } = mintWorkspace(deps, 'Bare AG', 'ws-bare');
   const none = call(deps, bare, 'vat_annual_reconciliation', { year: '2026' });
   assert.equal(none.ok, true);
@@ -205,7 +208,7 @@ test('no MWST method answers applicable:false; a malformed year is invalid_input
 });
 
 test('§H-TENANT: the reconciliation of one workspace reads none of another\'s revenue', () => {
-  const deps = freshDeps();
+  const deps = freshDeps(YEAR_OVER);
   const a = effektivWorld(deps);
   sale(deps, a.ws, a.accId, '2026-02-10', 1_000_000);
   const { workspaceId: b } = mintWorkspace(deps, 'B GmbH', 'ws-b');

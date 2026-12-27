@@ -15,6 +15,7 @@ import { ALLOW_ALL, CapabilitiesContext, type Capabilities } from '../../lib/cap
 import { neverSettles, watchReads } from '../../test-transport';
 import VatSettings from './index';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
+import taxCodesFixture from './tax-codes.fixture.json';
 import vatReturnDe from '../VatReturn/messages.de-CH.json';
 import vatReturnEn from '../VatReturn/messages.en.json';
 
@@ -66,7 +67,7 @@ const effektivConfig = {
   method: 'effektiv',
   timing: 'soll',
   registered: true,
-  vatNumber: 'CHE-123.456.789 MWST',
+  vatNumber: 'CHE-123.456.788 MWST',
   saldoRates: [],
 };
 
@@ -354,6 +355,128 @@ describe('VatSettings, five states', () => {
       timing: 'soll',
       registered: false,
     });
+  });
+
+  // US-A05.8: a method stands and nobody said that the company is registered.
+  const OPEN = { registered: false, registrationOpen: true };
+  const QUESTION = 'Ist dein Unternehmen MWST-pflichtig?';
+
+  it('asks an open registration above the configuration, and «MWST-pflichtig» keeps the method and the timing', async () => {
+    const configureSpy = vi.fn<CannedHandler>(() => ok());
+    renderVat({ ...effektivCanned(), vat_config: ok({ ...effektivIstConfig, ...OPEN }), vat_configure: configureSpy });
+    const question = within(await screen.findByRole('group', { name: QUESTION }));
+    expect(screen.getByRole('radio', { name: 'Effektiv' })).toBeChecked();
+    expect(screen.queryByText('Dieser Arbeitsbereich rechnet keine MWST ab.')).toBeNull();
+    await userEvent.click(question.getByRole('button', { name: 'MWST-pflichtig' }));
+    await waitFor(() => expect(configureSpy).toHaveBeenCalledOnce());
+    expect(configureSpy.mock.calls[0][0]).toMatchObject({ method: 'effektiv', timing: 'ist', registered: true });
+  });
+
+  // US-A05.9: the engine asks from which day a change counts, or why the old entry was wrong.
+  const NEEDS_DAY = { changeStarts: ['2025-01-01', '2026-01-01', '2099-01-01'] };
+  const DAY_TITLE = 'Ab wann gilt das?';
+  const leave = async (answers: CannedHandler) => {
+    const configureSpy = vi.fn<CannedHandler>(answers);
+    renderVat({ ...effektivCanned(), vat_config: ok({ ...effektivConfig, ...OPEN }), vat_configure: configureSpy });
+    const question = within(await screen.findByRole('group', { name: QUESTION }));
+    await userEvent.click(question.getByRole('button', { name: 'Nicht MWST-pflichtig' }));
+    return { configureSpy, dialog: within(await screen.findByRole('dialog', { name: DAY_TITLE })) };
+  };
+  const asksOnce = (code: string, correctionStarts: string[] = code === 'vat_method_change_undated' ? [] : ['start']): CannedHandler => (input) =>
+    input.methodChange === undefined && input.methodCorrection === undefined ? { status: 422, body: { ok: false, error: code, ...NEEDS_DAY, correctionStarts } } : ok();
+
+  it('asks from which day «Nicht MWST-pflichtig» counts and sends the next possible day with a fresh key', async () => {
+    const { configureSpy, dialog } = await leave(asksOnce('vat_method_change_needs_day'));
+    await userEvent.click(dialog.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(configureSpy).toHaveBeenCalledTimes(2));
+    const [first, second] = configureSpy.mock.calls.map(([input]) => input as Record<string, unknown>);
+    expect(second).toMatchObject({ method: 'none', registered: false, methodChange: { validFrom: '2099-01-01' } });
+    expect(second!.idempotencyKey).not.toBe(first!.idempotencyKey);
+  });
+
+  it('takes «die bisherige Angabe war falsch» only with a reason', async () => {
+    const { configureSpy, dialog } = await leave(asksOnce('vat_method_change_needs_day'));
+    await userEvent.click(dialog.getByRole('radio', { name: /Die bisherige Angabe war falsch/ }));
+    expect(dialog.getByRole('button', { name: 'Speichern' })).toBeDisabled();
+    await userEvent.type(dialog.getByLabelText('Grund'), 'War nie eingetragen');
+    await userEvent.click(dialog.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(configureSpy).toHaveBeenCalledTimes(2));
+    expect(configureSpy.mock.calls[1]![0]).toMatchObject({ methodCorrection: { reason: 'War nie eingetragen', validFrom: 'start' } });
+    expect(configureSpy.mock.calls[1]![0]).not.toHaveProperty('methodChange');
+  });
+
+  it('asks from where the right entry counts when a dated method stands, the latest first', async () => {
+    const { configureSpy, dialog } = await leave(asksOnce('vat_method_change_needs_day', ['start', '2027-01-01']));
+    await userEvent.click(dialog.getByRole('radio', { name: 'Die bisherige Angabe war falsch' }));
+    const since = dialog.getByRole('combobox', { name: 'Gültig ab' });
+    expect(since).toHaveTextContent('01.01.2027');
+    await userEvent.click(since);
+    await userEvent.click(await screen.findByRole('option', { name: 'Von Anfang an' }));
+    await userEvent.type(dialog.getByLabelText('Grund'), 'Falscher Tag');
+    await userEvent.click(dialog.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(configureSpy).toHaveBeenCalledTimes(2));
+    expect(configureSpy.mock.calls[1]![0]).toMatchObject({ methodCorrection: { reason: 'Falscher Tag', validFrom: 'start' } });
+  });
+
+  it('the way back from «not registered» is asked for its day too, over a filed period (critic M1)', async () => {
+    const configureSpy = vi.fn<CannedHandler>(asksOnce('vat_method_change_undated'));
+    renderVat({ ...effektivCanned(), vat_config: ok({ method: 'none', timing: 'soll', registered: false, saldoRates: [] }), vat_configure: configureSpy, vat_seed_defaults: ok() });
+    await userEvent.click(await screen.findByRole('button', { name: 'MWST aktivieren' }));
+    const dialog = within(await screen.findByRole('dialog', { name: DAY_TITLE }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(configureSpy).toHaveBeenCalledTimes(2));
+    expect(configureSpy.mock.calls[1]![0]).toMatchObject({ method: 'effektiv', registered: true, methodChange: { validFrom: '2099-01-01' } });
+  });
+
+  it('offers only a day once a period is filed, and the other answer stands locked with its reason', async () => {
+    const { dialog } = await leave((input) => (input.methodChange === undefined ? { status: 422, body: { ok: false, error: 'vat_method_change_undated', ...NEEDS_DAY, correctionStarts: [], filedMonths: ['2026-08', '2026-09'] } } : ok()));
+    expect(dialog.getByRole('radio', { name: 'Die bisherige Angabe war falsch' })).toBeDisabled();
+    expect(dialog.getByRole('img', { name: 'Bis 30.09.2026 ist eingereicht' })).toBeInTheDocument();
+    expect(dialog.getByRole('radio', { name: 'Ab einem Tag' })).toBeChecked();
+    expect(dialog.getByLabelText('Gültig ab')).toBeInTheDocument();
+  });
+
+  it('a new method in the form is asked for its day, and the day stands beside the method', async () => {
+    const ask = asksOnce('vat_method_change_needs_day');
+    const configureSpy = vi.fn<CannedHandler>((input) => (input.methodChange === undefined ? ask(input) : ok({ ...effektivConfig, methodValidFrom: '2099-01-01' })));
+    renderVat({ ...saldoCanned(), vat_configure: configureSpy });
+    await userEvent.click(await screen.findByRole('radio', { name: 'Effektiv' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    const dialog = within(await screen.findByRole('dialog', { name: DAY_TITLE }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(configureSpy).toHaveBeenCalledTimes(2));
+    expect(configureSpy.mock.calls[1]![0]).toMatchObject({ method: 'effektiv', methodChange: { validFrom: '2099-01-01' } });
+    expect(await screen.findByText('ab 01.01.2099')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('«Nicht MWST-pflichtig» on the open question saves the method none, and a refusal stays readable', async () => {
+    const configureSpy = vi.fn<CannedHandler>(() => reject('vat_method_change_undated'));
+    renderVat({ ...effektivCanned(), vat_config: ok({ ...effektivConfig, ...OPEN }), vat_configure: configureSpy });
+    const question = within(await screen.findByRole('group', { name: QUESTION }));
+    await userEvent.click(question.getByRole('button', { name: 'Nicht MWST-pflichtig' }));
+    expect(configureSpy.mock.calls[0][0]).toMatchObject({ method: 'none', timing: 'soll', registered: false });
+    expect(await question.findByRole('alert')).toBeInTheDocument();
+  });
+
+  it('a Saldo method without a rate cannot be confirmed on the question: the form takes the rate', async () => {
+    renderVat({ ...effektivCanned(), vat_config: ok({ ...effektivConfig, method: 'saldo', saldoRates: [], ...OPEN }) });
+    const question = within(await screen.findByRole('group', { name: QUESTION }));
+    expect(question.queryByRole('button', { name: 'MWST-pflichtig' })).toBeNull();
+    expect(question.getByRole('button', { name: 'Nicht MWST-pflichtig' })).toBeInTheDocument();
+  });
+
+  it('saving the form answers the open question too', async () => {
+    renderVat({ ...effektivCanned(), vat_config: ok({ ...effektivConfig, ...OPEN }), vat_configure: ok() });
+    await screen.findByRole('group', { name: QUESTION });
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: QUESTION })).toBeNull());
+  });
+
+  it('a registered company is asked nothing', async () => {
+    renderVat(effektivCanned());
+    await screen.findByRole('radio', { name: 'Effektiv' });
+    expect(screen.queryByRole('group', { name: QUESTION })).toBeNull();
   });
 
   it('renders an error banner when vat_config rejects', async () => {
@@ -737,7 +860,7 @@ describe('VatSettings, the vat_configure payload is unchanged by D152', () => {
       method: 'effektiv',
       timing: 'soll',
       registered: true,
-      vatNumber: 'CHE-123.456.789 MWST',
+      vatNumber: 'CHE-123.456.788 MWST',
       idempotencyKey: expect.any(String),
     });
   });
@@ -752,7 +875,7 @@ describe('VatSettings, the vat_configure payload is unchanged by D152', () => {
       method: 'effektiv',
       timing: 'ist',
       registered: true,
-      vatNumber: 'CHE-123.456.789 MWST',
+      vatNumber: 'CHE-123.456.788 MWST',
       idempotencyKey: expect.any(String),
     });
   });
@@ -771,7 +894,7 @@ describe('VatSettings, the vat_configure payload is unchanged by D152', () => {
       method: 'effektiv',
       timing: 'soll',
       registered: true,
-      vatNumber: 'CHE-123.456.789 MWST',
+      vatNumber: 'CHE-123.456.788 MWST',
       idempotencyKey: expect.any(String),
     });
   });
@@ -817,7 +940,7 @@ describe('VatSettings, the vat_configure payload is unchanged by D152', () => {
       method: 'saldo',
       timing: 'soll',
       registered: true,
-      vatNumber: 'CHE-123.456.789 MWST',
+      vatNumber: 'CHE-123.456.788 MWST',
       idempotencyKey: expect.any(String),
       saldoRates: [{ rateBp: 620 }],
       saldoActivities: [],
@@ -1013,7 +1136,7 @@ describe('VatSettings, the election at rest (D152 cognitive load)', () => {
       method: 'effektiv',
       timing: 'ist',
       registered: true,
-      vatNumber: 'CHE-123.456.789 MWST',
+      vatNumber: 'CHE-123.456.788 MWST',
       idempotencyKey: expect.any(String),
     });
   });
@@ -1144,6 +1267,14 @@ describe('VatSettings, vat number', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
     expect(await screen.findByText('Format muss CHE-###.###.### MWST sein.')).toBeInTheDocument();
   });
+
+  it('says that a digit is wrong when the form is right', async () => {
+    renderVat({ ...effektivCanned(), vat_configure: { status: 422, body: { ok: false, error: 'invalid_vat_number', reason: 'check_digit' } } });
+    await screen.findByRole('radio', { name: 'Effektiv' });
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    expect(await screen.findByText(/Letzte Ziffer passt nicht/)).toBeInTheDocument();
+    expect(screen.queryByText(/Format muss/)).toBeNull();
+  });
 });
 
 describe('VatSettings, tax-code register', () => {
@@ -1190,6 +1321,86 @@ describe('VatSettings, tax-code register', () => {
     expect(archiveSpy.mock.calls[0][0]).toMatchObject({ workspaceId: 'ws_test', code: 'UST81' });
   });
 
+  it('erf-V8: archiving names the accounts that still propose the code', async () => {
+    renderVat({ ...effektivCanned(), vat_code_deactivate: () => ok({ code: 'UST81', stillProposedBy: [{ accountId: 'a1', number: '3200', name: 'Warenertrag' }, { accountId: 'a2', number: '3400', name: 'Dienstleistungsertrag' }] }) });
+    await screen.findByRole('heading', { name: 'Steuercodes' });
+    await chooseRowAction('UST81', 'Archivieren');
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Archivieren' }));
+    expect(await screen.findByText('Code UST81 wird noch vorgeschlagen bei 3200 Warenertrag, 3400 Dienstleistungsertrag. Gib diesen Konten einen anderen Code.')).toBeInTheDocument();
+  });
+
+  it('V2: a new code with a name that is taken shows what stands and overwrites only on a yes', async () => {
+    const save = vi.fn<CannedHandler>(() => ok());
+    renderVat({ ...effektivCanned(), vat_code_upsert: save });
+    await screen.findByRole('heading', { name: 'Steuercodes' });
+    await userEvent.click(screen.getByRole('button', { name: /Steuercode hinzufügen|Code hinzufügen/ }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Code' }), ' UST81');
+    await userEvent.type(screen.getByPlaceholderText('8.1'), '2.6');
+    await userEvent.type(screen.getByPlaceholderText('303'), '313');
+    const form = screen.getByRole('textbox', { name: 'Code' }).closest('form') as HTMLElement;
+    await userEvent.click(within(form).getByRole('button', { name: 'Speichern' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'UST81 gibt es schon' });
+    expect(within(dialog).getByText('Heute: Umsatzsteuer, 8.1%, Ziffer 303. Neu: Umsatzsteuer, 2.6%, Ziffer 313.')).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Abbrechen' }));
+    expect(save).not.toHaveBeenCalled();
+    await userEvent.click(within(form).getByRole('button', { name: 'Speichern' }));
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Überschreiben' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0]![0]).toMatchObject({ code: 'UST81', rateBp: 260, formLine: '313', ifExists: 'replace' });
+  });
+
+  it('V2: an archived code says so, keeps its name when none is typed, and codes that cannot be read save nothing', async () => {
+    const save = vi.fn<CannedHandler>(() => ok());
+    const list = vi.fn<CannedHandler>(() => ok({ taxCodes: [{ code: 'ALT', kind: 'output', rateBp: 770, formLine: '302', label: 'Alter Satz', active: false, validFrom: '2018-01-01' }] }));
+    renderVat({ ...effektivCanned(), vat_codes: list, vat_code_upsert: save });
+    await screen.findByRole('heading', { name: 'Steuercodes' });
+    await userEvent.click(screen.getByRole('button', { name: 'Code hinzufügen' }));
+    const form = within(screen.getByRole('textbox', { name: 'Code' }).closest('form') as HTMLElement);
+    await userEvent.type(form.getByRole('textbox', { name: 'Code' }), 'ALT');
+    await userEvent.type(form.getByPlaceholderText('8.1'), '8.1');
+    await userEvent.type(form.getByPlaceholderText('303'), '303');
+    list.mockImplementationOnce(() => reject('workspace_not_found', 404));
+    await userEvent.click(form.getByRole('button', { name: 'Speichern' }));
+    expect(await form.findByRole('alert')).toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+    await userEvent.click(form.getByRole('button', { name: 'Speichern' }));
+    const dialog = within(await screen.findByRole('alertdialog'));
+    expect(dialog.getByText('Heute: Umsatzsteuer, 7.7%, Ziffer 302, archiviert. Neu: Umsatzsteuer, 8.1%, Ziffer 303.')).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole('button', { name: 'Überschreiben' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0]![0]).toMatchObject({ code: 'ALT', rateBp: 810, label: 'Alter Satz', validFrom: '2018-01-01' });
+  });
+
+  it('V5: a box the form does not have is said beside «Speichern», and the form keeps what was typed', async () => {
+    renderVat({ ...effektivCanned(), vat_code_upsert: () => reject('tax_code_not_on_form', 422) });
+    await screen.findByRole('heading', { name: 'Steuercodes' });
+    await userEvent.click(screen.getByRole('button', { name: 'Code hinzufügen' }));
+    const form = screen.getByRole('textbox', { name: 'Code' }).closest('form') as HTMLElement;
+    await userEvent.type(within(form).getByRole('textbox', { name: 'Code' }), 'NEU');
+    await userEvent.type(within(form).getByPlaceholderText('303'), '999');
+    await userEvent.click(within(form).getByRole('button', { name: 'Speichern' }));
+    expect(await within(form).findByText(/kennt das amtliche MWST-Formular für diese Art nicht/)).toBeInTheDocument();
+    expect(within(form).getByPlaceholderText('303')).toHaveValue('999');
+  });
+
+  it('US-A05.6: a code without tax takes its own words per language, and shows what the paper says today', async () => {
+    const save = vi.fn<CannedHandler>(() => ok());
+    const words = { de: 'Steuerbefreit (Art. 23 MWSTG)', fr: 'Exonéré', it: 'Esente', en: 'Zero-rated' };
+    const codes = SEEDED_CODES.map((c) => (c.code === 'EXPORT0' ? { ...c, paperWords: words, paperText: { fr: 'Exportation' } } : c));
+    renderVat({ ...effektivCanned(), vat_codes: ok({ taxCodes: codes }), vat_code_upsert: save });
+    await screen.findByRole('heading', { name: 'Steuercodes' });
+    await chooseRowAction('EXPORT0', 'Text auf dem Beleg');
+    const dialog = await screen.findByRole('dialog', { name: 'Text auf dem Beleg für EXPORT0' });
+    const german = within(dialog).getByLabelText('Deutsch');
+    expect(german).toHaveAttribute('placeholder', words.de);
+    expect(within(dialog).getByLabelText('Französisch')).toHaveValue('Exportation');
+    await userEvent.type(german, 'Ausfuhr');
+    await userEvent.tab();
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0]).toMatchObject({ code: 'EXPORT0', kind: 'zero', rateBp: 0, formLine: '220', label: 'Export', paperText: { de: 'Ausfuhr' } });
+    expect(save.mock.calls[0][0].paperText, 'the French one is not touched').toEqual({ de: 'Ausfuhr' });
+  });
+
   it('cancelling the archive confirm writes nothing', async () => {
     const archiveSpy = vi.fn<CannedHandler>(() => ok());
     renderVat({ ...effektivCanned(), vat_code_deactivate: archiveSpy });
@@ -1212,14 +1423,108 @@ describe('VatSettings, tax-code register', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
+  async function openRateChange(spy: ReturnType<typeof vi.fn<CannedHandler>>) {
+    renderVat({ ...effektivCanned(), vat_rate_change: spy });
+    await screen.findByRole('heading', { name: 'Steuercodes' });
+    await userEvent.click(screen.getByRole('button', { name: 'Mehr' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Satzänderung prüfen' }));
+    return screen.findByRole('dialog', { name: 'Satzänderung prüfen' });
+  }
+  const today = { normalBp: 810, reducedBp: 260, accommodationBp: 380 };
+
+  it('US-A05.7: a day and a rate are compared on leaving the field, and the list goes with the fields it answers', async () => {
+    const row = { status: 'sent', contactId: 'c1', contactName: 'Kundin Muster', taxCode: 'UST81', oldRateBp: 810, newRateBp: 850, currency: 'CHF', netMinor: 100000 };
+    const spy = vi.fn<CannedHandler>((input) =>
+      input.effectiveFrom === undefined
+        ? ok({ change: null, currentRates: today, rows: [], total: 0 })
+        : ok({
+            change: { effectiveFrom: '2030-01-01', newRates: { normalBp: 850, reducedBp: 260, accommodationBp: 380 } },
+            currentRates: today,
+            rows: [
+              { ...row, kind: 'quote', id: 'q1', label: 'OF-1', reason: 'no_date', from: null, to: null, taxDifferenceMinor: 400 },
+              { ...row, kind: 'order', id: 'o1', label: 'AU-1', reason: 'no_date', from: null, to: null, taxDifferenceMinor: 400 },
+              { ...row, kind: 'sales_order', id: 'so1', label: 'SO-1', reason: 'no_date', from: null, to: null, taxDifferenceMinor: 400 },
+              { ...row, kind: 'series', id: 's1', label: 'Abo', reason: 'spans', from: '2029-07-01', to: '2030-06-30', taxDifferenceMinor: null },
+            ],
+            total: 4,
+          }),
+    );
+    const dialog = await openRateChange(spy);
+    const normal = within(dialog).getByLabelText('Normal, %');
+    await waitFor(() => expect(normal).toHaveAttribute('placeholder', '8.1'));
+    // A day alone compares nothing: the engine is asked once, for the next change on its table.
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /Gültig ab/ }), '01.01.2030');
+    await userEvent.click(normal);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(within(dialog).queryByRole('table')).toBeNull();
+    await userEvent.type(normal, '8.5');
+    expect(spy, 'nothing is asked while typing').toHaveBeenCalledTimes(1);
+    await userEvent.tab();
+    expect(await within(dialog).findByRole('link', { name: /Offerte OF-1/ })).toHaveAttribute('href', '/documents/q1');
+    expect(within(dialog).getByRole('link', { name: /Auftrag AU-1/ })).toHaveAttribute('href', '/documents/o1');
+    expect(within(dialog).getByRole('link', { name: /Auftrag SO-1/ })).toHaveAttribute('href', '/sales-orders');
+    expect(spy.mock.calls[1][0]).toMatchObject({ effectiveFrom: '2030-01-01', normalBp: 850 });
+    expect(spy.mock.calls[1][0]).not.toHaveProperty('reducedBp');
+    expect(within(dialog).getAllByText('ohne Datum')).toHaveLength(3);
+    expect(within(dialog).getByText('aufzuteilen')).toBeInTheDocument();
+    // The rate taken away takes the list away.
+    await userEvent.clear(normal);
+    await userEvent.tab();
+    await waitFor(() => expect(within(dialog).queryByRole('link')).toBeNull());
+  });
+
+  it('US-A05.7: a day that is not ahead is said at its field', async () => {
+    const spy = vi.fn<CannedHandler>((input) =>
+      input.effectiveFrom === undefined ? ok({ change: null, currentRates: today, rows: [], total: 0 }) : { status: 400, body: { ok: false, error: 'invalid_input', field: 'effectiveFrom', reason: 'not_in_the_future' } },
+    );
+    const dialog = await openRateChange(spy);
+    await userEvent.type(within(dialog).getByLabelText('Normal, %'), '8.5');
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /Gültig ab/ }), '01.01.2020');
+    await userEvent.tab();
+    expect(await within(dialog).findByText('Wähle einen Tag nach heute.')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('table')).toBeNull();
+  });
+
+  it('US-A05.6: a sentence is stored on leaving its field, one language at a time, and «Rückgängig» takes it back', async () => {
+    const codes = effektivCanned();
+    const spy = vi.fn<CannedHandler>(() => ok());
+    renderVat({
+      ...codes,
+      vat_codes: () => ok({ taxCodes: [{ code: 'AUSLAND0', kind: 'zero', rateBp: 0, formLine: '221', label: 'Ausland', active: true, paperWords: { de: 'Leistung im Ausland (Art. 7 und 8 MWSTG)', fr: 'f', it: 'i', en: 'e' } }] }),
+      vat_code_upsert: spy,
+    });
+    await screen.findByRole('heading', { name: 'Steuercodes' });
+    await chooseRowAction('AUSLAND0', 'Text auf dem Beleg');
+    const dialog = await screen.findByRole('dialog', { name: 'Text auf dem Beleg für AUSLAND0' });
+    const german = within(dialog).getByLabelText('Deutsch');
+    expect(german).toHaveAttribute('placeholder', 'Leistung im Ausland (Art. 7 und 8 MWSTG)');
+    expect(within(dialog).queryByRole('button', { name: 'Speichern' })).toBeNull();
+    await userEvent.click(german);
+    await userEvent.tab();
+    expect(spy, 'nothing written, nothing stored').not.toHaveBeenCalled();
+    await userEvent.type(german, 'Eigener Satz{Enter}');
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    expect(spy.mock.calls[0][0]).toMatchObject({ code: 'AUSLAND0', kind: 'zero', paperText: { de: 'Eigener Satz' } });
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Rückgängig' }));
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+    expect(spy.mock.calls[1][0].paperText).toEqual({ de: '' });
+    await waitFor(() => expect(german).toHaveValue(''));
+    // Escape leaves the field too.
+    await userEvent.type(within(dialog).getByLabelText('Englisch'), 'Own words');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(3));
+    expect(spy.mock.calls[2][0].paperText).toEqual({ en: 'Own words' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
   it('upserts a new code via vat_code_upsert', async () => {
     const upsertSpy = vi.fn<CannedHandler>(() => ok());
     renderVat({ ...effektivCanned(), vat_code_upsert: upsertSpy });
     await screen.findByRole('heading', { name: 'Steuercodes' });
     await userEvent.click(screen.getByRole('button', { name: 'Code hinzufügen' }));
-    await userEvent.type(screen.getByLabelText('Code'), 'UST81-NEW');
-    await userEvent.type(screen.getByLabelText('Satz (Basispunkte)'), '810');
-    await userEvent.type(screen.getByLabelText('Ziffer'), '303');
+    await userEvent.type(screen.getByLabelText('Code', { selector: ':not(th)' }), 'UST81-NEW');
+    await userEvent.type(screen.getByLabelText('Satz in %'), '8.1');
+    await userEvent.type(screen.getByLabelText('Ziffer', { selector: ':not(th)' }), '303');
     // The add form's own Save (the second Speichern on the page) submits the upsert.
     const forms = screen.getAllByRole('button', { name: 'Speichern' });
     await userEvent.click(forms[forms.length - 1]);
@@ -1235,88 +1540,100 @@ describe('VatSettings, tax-code register', () => {
 });
 
 /**
- * K-58 (kaizen round 3): the Add-tax-code Rate field stores BASIS POINTS (810 = 8.1%), not percent.
- * Labelled only 'Satz' with '810' as the sole cue, a user meaning 8% typed the integer 8, which the
- * server accepts and stores as 8 basis points (0.1%): a silently wrong VAT code. The fix makes the
- * unit explicit ('Satz (Basispunkte)' + a persistent '810 = 8.1%' hint) and mirrors the server check
- * (integer 0..10000) client-side with a unit-aware inline error that blocks submit. The rateBp wire
- * contract is unchanged: 810 still sends 810.
+ * The rate of a new code is typed the way a person says it, in percent, and stored as it always was, in basis
+ * points (8.1 -> 810). K-58 had made the basis points explicit («Satz (Basispunkte)», 810 = 8.1%), which still
+ * asked a bookkeeper to know a developer's unit. The wire contract is unchanged.
  */
-describe('K-58: the tax-code Rate field is unit-explicit and range-checked client-side', () => {
+describe('the tax-code rate is typed in percent and stored in basis points', () => {
   /** The add form's own Save is the LAST Speichern button on the page. */
   function addFormSave(): HTMLElement {
     const saves = screen.getAllByRole('button', { name: 'Speichern' });
     return saves[saves.length - 1];
   }
 
-  it('shows the basis-point unit hint whenever the add form is open', async () => {
-    renderVat(effektivCanned());
-    await screen.findByRole('heading', { name: 'Steuercodes' });
-    await userEvent.click(screen.getByRole('button', { name: 'Code hinzufügen' }));
-    // The label itself is unit-explicit, and the persistent hint names the conversion.
-    expect(screen.getByLabelText('Satz (Basispunkte)')).toBeInTheDocument();
-    expect(screen.getByText('810 = 8.1%')).toBeInTheDocument();
-  });
-
-  it('blocks a non-integer (8.1) with a unit-aware inline error and sends no upsert', async () => {
+  async function openForm() {
     const upsertSpy = vi.fn<CannedHandler>(() => ok());
     renderVat({ ...effektivCanned(), vat_code_upsert: upsertSpy });
     await screen.findByRole('heading', { name: 'Steuercodes' });
     await userEvent.click(screen.getByRole('button', { name: 'Code hinzufügen' }));
-    await userEvent.type(screen.getByLabelText('Code'), 'UST81-NEW');
-    await userEvent.type(screen.getByLabelText('Satz (Basispunkte)'), '8.1');
+    await userEvent.type(screen.getByLabelText('Code', { selector: ':not(th)' }), 'NEU');
+    return { upsertSpy, rate: screen.getByLabelText('Satz in %') };
+  }
 
-    const err = screen.getByText('Bitte Basispunkte als ganze Zahl 0..10000 eingeben (810 = 8.1%).');
-    expect(err).toBeInTheDocument();
-    // The error is programmatically associated, not title-only.
-    const rate = screen.getByLabelText('Satz (Basispunkte)');
+  it('asks for percent and names no basis points anywhere', async () => {
+    const { rate } = await openForm();
+    expect(rate).toHaveAttribute('placeholder', '8.1');
+    expect(document.body.textContent).not.toMatch(/Basispunkt|810/);
+  });
+
+  it.each([
+    ['2.6', 260],
+    ['3.8', 380],
+    ['8.1', 810],
+    ['8,1', 810],
+    ['', 0],
+  ])('typed %j is sent as %i', async (typed, bp) => {
+    const { upsertSpy, rate } = await openForm();
+    if (typed !== '') await userEvent.type(rate, typed);
+    await userEvent.click(addFormSave());
+    await waitFor(() => expect(upsertSpy).toHaveBeenCalledOnce());
+    expect(upsertSpy.mock.calls[0][0]).toMatchObject({ code: 'NEU', rateBp: bp });
+  });
+
+  const RANGE = 'Bitte einen Satz von 0 bis 100 eingeben, zum Beispiel 8.1.';
+  const DECIMALS = 'Höchstens zwei Nachkommastellen, zum Beispiel 8.25.';
+
+  it.each([
+    ['810', RANGE],
+    ['acht', RANGE],
+    ['-8.1', RANGE],
+    ['8.1.1', RANGE],
+    ['8.111', DECIMALS],
+  ])('%j is refused on leaving the field, by the limit it breaks, and nothing is sent', async (typed, message) => {
+    const { upsertSpy, rate } = await openForm();
+    await userEvent.type(rate, typed);
+    await userEvent.tab();
+    const error = screen.getByText(message);
     expect(rate).toHaveAttribute('aria-invalid', 'true');
-    expect(rate.getAttribute('aria-describedby')).toContain(err.id);
-
+    expect(rate.getAttribute('aria-describedby')).toContain(error.id);
     expect(addFormSave()).toBeDisabled();
     await userEvent.click(addFormSave());
     expect(upsertSpy).not.toHaveBeenCalled();
   });
 
-  it('blocks an out-of-range integer (10001) the same way', async () => {
-    const upsertSpy = vi.fn<CannedHandler>(() => ok());
-    renderVat({ ...effektivCanned(), vat_code_upsert: upsertSpy });
-    await screen.findByRole('heading', { name: 'Steuercodes' });
-    await userEvent.click(screen.getByRole('button', { name: 'Code hinzufügen' }));
-    await userEvent.type(screen.getByLabelText('Satz (Basispunkte)'), '10001');
-    expect(
-      screen.getByText('Bitte Basispunkte als ganze Zahl 0..10000 eingeben (810 = 8.1%).'),
-    ).toBeInTheDocument();
-    expect(addFormSave()).toBeDisabled();
-    await userEvent.click(addFormSave());
-    expect(upsertSpy).not.toHaveBeenCalled();
-  });
-
-  it('accepts a valid integer (8) with no error, hint still present', async () => {
-    renderVat(effektivCanned());
-    await screen.findByRole('heading', { name: 'Steuercodes' });
-    await userEvent.click(screen.getByRole('button', { name: 'Code hinzufügen' }));
-    await userEvent.type(screen.getByLabelText('Satz (Basispunkte)'), '8');
-    // 8 is a valid integer basis-point value, so no error, but the unit hint stays on screen so the
-    // user can see 8 means 8 basis points (0.1%), not 8%.
-    expect(
-      screen.queryByText('Bitte Basispunkte als ganze Zahl 0..10000 eingeben (810 = 8.1%).'),
-    ).not.toBeInTheDocument();
-    expect(screen.getByText('810 = 8.1%')).toBeInTheDocument();
-    expect(addFormSave()).not.toBeDisabled();
-  });
-
-  it('sends rateBp unchanged (810 stays 810) when valid: the wire contract is preserved', async () => {
-    const upsertSpy = vi.fn<CannedHandler>(() => ok());
-    renderVat({ ...effektivCanned(), vat_code_upsert: upsertSpy });
-    await screen.findByRole('heading', { name: 'Steuercodes' });
-    await userEvent.click(screen.getByRole('button', { name: 'Code hinzufügen' }));
-    await userEvent.type(screen.getByLabelText('Code'), 'UST81-NEW');
-    await userEvent.type(screen.getByLabelText('Satz (Basispunkte)'), '810');
-    await userEvent.type(screen.getByLabelText('Ziffer'), '303');
+  it('a rate half typed («8.») is not called wrong, and going back to correct one takes the error away', async () => {
+    const { upsertSpy, rate } = await openForm();
+    await userEvent.type(rate, '8.');
+    expect(screen.queryByText(RANGE)).toBeNull();
+    expect(rate).not.toHaveAttribute('aria-invalid');
+    await userEvent.tab();
+    expect(screen.getByText(RANGE)).toBeInTheDocument();
+    await userEvent.type(rate, '1');
+    expect(screen.queryByText(RANGE)).toBeNull();
     await userEvent.click(addFormSave());
     await waitFor(() => expect(upsertSpy).toHaveBeenCalledOnce());
     expect(upsertSpy.mock.calls[0][0]).toMatchObject({ rateBp: 810 });
+  });
+
+  it('saving with the Enter key names the error too, and sends nothing', async () => {
+    const { upsertSpy, rate } = await openForm();
+    await userEvent.type(rate, '8.{Enter}');
+    expect(screen.getByText(RANGE)).toBeInTheDocument();
+    expect(upsertSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('the tax-code register names each code', () => {
+  it('shows the full name of codes that share a kind, and the rate in percent', async () => {
+    renderVat({ ...effektivCanned(), vat_codes: ok({ taxCodes: taxCodesFixture.taxCodes }) });
+    const table = await screen.findByRole('table');
+    expect(within(table).getByRole('columnheader', { name: 'Bezeichnung' })).toBeInTheDocument();
+    const row = within(table).getByRole('row', { name: /VST-M26/ });
+    expect(within(row).getByText('Vorsteuer Material, Waren, Dienstleistungen 2.6% (reduziert)')).toBeInTheDocument();
+    expect(within(row).getByText('2.6%')).toBeInTheDocument();
+    const names = taxCodesFixture.taxCodes.map((c) => c.label);
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of names) expect(within(table).getByText(name)).toBeInTheDocument();
   });
 });
 
@@ -1374,5 +1691,31 @@ describe('MWST-Einstellungen, the full width of a settings page (D214 rules)', (
 
   it('a plain field keeps a field width instead of stretching across the page', () => {
     expect(body(".vat-surface .form-row:not([class*='form-row--'])")).toMatch(/max-width:\s*22rem/);
+  });
+});
+
+describe('VatSettings, a half-typed tax code (D315)', () => {
+  it('survives a change of page and is gone once saved', async () => {
+    const canned = { ...effektivCanned(), vat_code_upsert: ok({ code: 'X1' }) };
+    const open = async () => {
+      const page = renderVat(canned);
+      await userEvent.click(await screen.findByRole('button', { name: 'Code hinzufügen' }));
+      return page;
+    };
+    const form = () => within(document.querySelector<HTMLElement>('.vat-add-code')!);
+    const code = () => form().getByLabelText('Code');
+    let page = await open();
+    await userEvent.type(code(), 'X1');
+    page.unmount();
+    page = await open();
+    expect(code()).toHaveValue('X1');
+    await userEvent.click(form().getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(document.querySelector('.vat-add-code')).toBeNull());
+    await screen.findByRole('heading', { name: 'Steuercodes' });
+    await userEvent.click(screen.getByRole('button', { name: 'Code hinzufügen' }));
+    expect(code()).toHaveValue('');
+    page.unmount();
+    await open();
+    expect(code()).toHaveValue('');
   });
 });

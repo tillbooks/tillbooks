@@ -18,6 +18,7 @@ import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useCapabilities, CAP } from '../../lib/capabilities';
 import { useT } from '../../i18n';
+import { DateField } from '../../components/DateField';
 import { RunbookItemRow } from '../../components/RunbookItemRow';
 import { Select } from '../../components/Select';
 import { ErrorBanner, Skeleton } from '../../components/states';
@@ -457,14 +458,14 @@ function CreateProjectForm({ workspaceId, disabled, onCreated }: { workspaceId: 
   return (
     <div className="impl-create">
       <label>{t('implProject.createField.sourceSystem')}<input className="field" value={sourceSystem} onChange={(e) => setSourceSystem(e.target.value)} /></label>
-      <label>{t('implProject.createField.cutoverDate')}<input className="field" type="date" value={cutoverDate} onChange={(e) => setCutoverDate(e.target.value)} /></label>
+      <label>{t('implProject.createField.cutoverDate')}<DateField draft value={cutoverDate || null} onChange={(iso) => setCutoverDate(iso ?? '')} /></label>
       <label>{t('implProject.createField.mwstMethod')}
         <Select
           value={mwstMethod}
           onChange={(val) => setMwstMethod(val)}
           options={[
-            { value: 'effektiv', label: 'effektiv' },
-            { value: 'saldo', label: 'saldo' },
+            { value: 'effektiv', label: t('implProject.vatMethod.effektiv') },
+            { value: 'saldo', label: t('implProject.vatMethod.saldo') },
           ]}
           ariaLabel={t('implProject.createField.mwstMethod')}
         />

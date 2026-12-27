@@ -83,7 +83,9 @@
       "expense_account_id": "Aufwandskonto",
       "tax_code": "Steuercode",
       "vendor_address": "Adresse Lieferant",
-      "payment_message": "Mitteilung"
+      "payment_message": "Mitteilung",
+      "net_amount": "Nettobetrag",
+      "rounding_amount": "Rundung"
     },
     "error": {
       "unsupported_mime": "Dieser Dateityp kann nicht erfasst werden.",
@@ -100,6 +102,7 @@
       "document_already_linked": "Dieser Beleg hängt schon an einem anderen Eintrag und wird dort nicht weggenommen.",
       "needs_employee_link": "Dein Login ist mit keiner Person verknüpft, darum gibt es keine eigene Spesenabrechnung. Bitte die Personalverwaltung, dich unter Personal zu verknüpfen.",
       "needs_split": "Diese Rechnung hat mehr als einen MWST-Satz: Erfasse eine Rechnung je Satz, wie unten vorgeschlagen.",
+      "figures_disagree": "Die Beträge auf dem Beleg passen nicht zusammen (Abweichung {delta}). Prüf Netto, MWST und Total auf dem Beleg und korrigiere den falsch gelesenen Wert, bevor du übernimmst.",
       "needs_bill_date": "Auf dem Beleg steht kein Rechnungsdatum: Gib es an."
     },
     "discarded": {
@@ -121,6 +124,7 @@
       "billDate": "Rechnungsdatum",
       "billDateWhy": "Auf dem Beleg steht kein Rechnungsdatum. Es bestimmt Kurs, MWST-Periode und Fälligkeit, darum fragt TILL nach, statt das heutige Datum zu buchen."
     },
+    "figuresChanged": "Die Beleg-Daten haben sich geändert, seit du sie geöffnet hast. Prüfe sie neu, bevor du buchst.",
     "postRefused": "Die Rechnung ist als Entwurf angelegt, aber noch nicht gebucht. Buche sie unter Kreditoren.",
     "committed": {
       "posted": "Übernommen und gebucht.",
@@ -215,5 +219,22 @@
       "not_local": "Wird nur gelesen, wenn TILL auf diesem Computer läuft."
     },
     "errors": "{count} Dateien konnten nicht gelesen werden: {files}"
+  },
+  "attention": {
+    "queue": {
+      "capturesWaiting": "Belege: zu prüfen"
+    },
+    "queueLabel": {
+      "captures_waiting": "Belegeingang"
+    },
+    "item": {
+      "captureWaiting": {
+        "title": "Beleg von {vendor}",
+        "titleFile": "Beleg {file}"
+      }
+    },
+    "act": {
+      "openCapture": "Beleg öffnen"
+    }
   }
 }

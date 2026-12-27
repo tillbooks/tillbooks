@@ -3,6 +3,12 @@
     "attention": "Pendenzen"
   },
   "attention": {
+    "rest": {
+      "to": "{amount} auf {account}, {date}",
+      "account": "Konto",
+      "now": "Jetzt, {currency}",
+      "after": "Danach, {currency}"
+    },
     "title": "Pendenzen",
     "loading": "Deine Pendenzen werden geladen",
     "retry": "Erneut versuchen",
@@ -37,6 +43,10 @@
       "open": "offen"
     },
     "queue": {
+      "automationClock": "Automatisierungen",
+      "automationStopped": "Automatisierungen",
+      "copyRuleRefused": "Backup-Regeln",
+      "backupTrouble": "Sicherungen",
       "assetWarrantyDue": "Anlagen: Garantie endet",
       "assetRunPrepared": "Anlagen: Abschreibungslauf vorbereitet",
       "qrMatch": "Abgleich",
@@ -44,9 +54,16 @@
       "reviewFlag": "Markierungen",
       "agentActionBank": "Bank-Vorschläge des Agenten",
       "autopilot": "Automatik",
-      "salesLineDirection": "Verkauf: Einkaufs-Code"
+      "salesLineDirection": "Verkauf: Einkaufs-Code",
+      "restoredAgentPowers": "Rechte des Agenten nach dem Zurückspielen",
+      "heldBackDue": "Einbehaltene Beträge",
+      "heldBackAccepted": "Akzeptierte Abzüge"
     },
     "queueLabel": {
+      "backup_trouble": "Sicherung",
+      "automation_clock": "Automatisierungen",
+      "automation_stopped": "Automatisierungen",
+      "copy_rule_refused": "Backup-Regeln",
       "asset_warranty_due": "Garantien",
       "asset_run_prepared": "Abschreibungslauf",
       "qr_match": "Abgleich",
@@ -58,10 +75,14 @@
       "bank_keys_review": "Bankschlüssel",
       "bank_activation": "Bank-Freischaltung",
       "bank_fetch_failed": "Bankabruf",
+      "bank_account_watch": "Bankkonto",
       "bank_statement_gap": "Auszugslücken",
       "bank_lines_waiting": "Bankbuchungen",
       "autopilot": "Automatik",
-      "sales_line_wrong_vat_direction": "Einkaufs-Code im Verkauf"
+      "sales_line_wrong_vat_direction": "Einkaufs-Code im Verkauf",
+      "restored_agent_powers": "Rechte des Agenten",
+      "held_back_due": "Einbehalte",
+      "held_back_accepted": "Akzeptierte Abzüge"
     },
     "collapsedWith": "auch in {queue}",
     "overflow": {
@@ -73,6 +94,24 @@
       "open": "Öffnen"
     },
     "item": {
+      "automationStopped": {
+        "title": "Regel «{rule}» läuft nicht: {count}-mal fehlgeschlagen"
+      },
+      "automationClock": {
+        "title": "Regeln nach Zeitplan stehen still ({count})"
+      },
+      "backupTrouble": {
+        "neverTried": "Noch nie geprüft, ob sich eine Sicherung zurückholen lässt",
+        "tryAgain": "Zurückholen einer Sicherung zuletzt am {date} geprüft",
+        "failed": "Sicherung vom {date} misslungen",
+        "late": "Letzte Sicherung vor {count} Tagen",
+        "none": "Noch keine Sicherung",
+        "stopped": "Sicherung nach Zeitplan läuft nicht",
+        "missing": "Sicherung vom {date} fehlt"
+      },
+      "copyRuleRefused": {
+        "title": "Backup und Export: Regel «{rule}» abgelehnt"
+      },
       "assetWarrantyDue": {
         "title": "Garantie von {asset} endet am {date}"
       },
@@ -149,6 +188,22 @@
       "salesLineDirection": {
         "title": "{label}",
         "subtitle": "Position {position}: {taxCode} ist ein MWST-Code für Einkäufe"
+      },
+      "restoredAgentPowers": {
+        "title": {
+          "one": "1 Recht des Agenten ist aus",
+          "other": "{count} Rechte des Agenten sind aus"
+        },
+        "since": "seit dem Zurückspielen"
+      },
+      "heldBackDue": {
+        "title": "Einbehalt auf {invoice} nachfassen",
+        "subtitle": "{customer}",
+        "subtitleFor": "{customer} · {person}"
+      },
+      "heldBackAccepted": {
+        "title": "Gutschrift zu {invoice} erstellen",
+        "subtitle": "{customer} · Abzug akzeptiert, noch nicht gebucht"
       }
     },
     "events": {
@@ -194,11 +249,12 @@
       },
       "error": {
         "generic": "Das hat nicht geklappt. Die Zeile bleibt stehen: versuche es noch einmal oder öffne die Seite, zu der sie gehört.",
-        "period_locked": "Die Periode ist gesperrt: dort kann nichts mehr gebucht werden.",
+        "period_locked": "Die Periode ist gesperrt, es wurde nichts gebucht.",
         "permission_denied": "Dafür fehlt dir die Berechtigung.",
         "cannot_self_approve": "Der eigene Vorschlag braucht eine zweite Person zur Freigabe.",
         "already_applied": "Diese Zahlung wurde inzwischen zugeordnet.",
         "already_paid": "Diese Rechnung ist bereits beglichen.",
+        "document_cancelled": "Diese Rechnung ist storniert.",
         "currency_mismatch": "Die Währungen stimmen nicht überein: erfasse die Zahlung mit Umrechnung unter Zahlungen.",
         "already_executed": "Dieser Vorschlag wurde inzwischen ausgeführt.",
         "not_found": "Diese Zeile gibt es nicht mehr. Die Liste wird neu geladen.",

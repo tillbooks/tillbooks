@@ -46,6 +46,9 @@
     "unexplainedMinor": 0
   },
   "settlement": {
+    "readings": [],
+    "invoiceSales": [],
+    "sourcePairs": [],
     "missing": [],
     "missingCount": 0,
     "missingVatMinor": {
@@ -112,6 +115,18 @@
     },
     "uncoveredSources": [],
     "hasFindings": false
+  },
+  "inputTaxCheck": {
+    "applicable": true,
+    "kind": "match",
+    "accounts": [
+      "1170",
+      "1171"
+    ],
+    "returnMinor": 0,
+    "bookedMinor": 0,
+    "driftMinor": 0,
+    "roundingMinor": 0
   },
   "ok": true
 }

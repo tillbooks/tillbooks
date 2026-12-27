@@ -22,6 +22,7 @@ import { PREF_DEFS } from '../../../src/core/customization/prefDefs/index.js';
 import { BETRIEBSART_DEFS, BOOK_AREAS, betriebsartSettings, bookAreaKey } from '../../../src/core/settings/bookAreas.js';
 import { resetSettingsCatalogForTests } from '../lib/settings-index';
 import { ThemeProvider, type Theme } from './theme';
+import { CapabilitiesProvider } from '../lib/CapabilitiesProvider';
 import { WorkspaceProvider } from './workspace';
 import { RailStateProvider } from './nav-prefs';
 
@@ -41,7 +42,11 @@ export interface FakePrefsEngine {
    * D260: answer `whoami` with these capabilities (the area switches' padlock without `manage_settings`). Until called,
    * `whoami` keeps the quiet answer, which the Studio reads as "allowed".
    */
-  setCapabilities: (capabilities: readonly string[]) => void;
+  setCapabilities: (capabilities: readonly string[], book?: { areas?: readonly string[]; lockedPages?: 'show' }) => void;
+  /** Whether `setCapabilities` was called: `renderWithRail` then mounts the one `CapabilitiesProvider` around the rail, as the Shell does. */
+  hasCapabilities: () => boolean;
+  /** start-1: refuse `settings_list`, as the engine does for a person who may not read the settings. */
+  refuseSettings: () => void;
   /** D260: answer `attention_summary` with these per-route counts (what waits on each page). */
   putRoutes: (routes: readonly { route: string; count: number }[]) => void;
   /** D260: answer `config_standards` / `config_diff` / `config_apply` for the Betriebsart packages (D257). */
@@ -69,6 +74,8 @@ export function fakePrefsEngine(): FakePrefsEngine {
   let refuseOnce: string | null = null;
   let refuseAlways: string | null = null;
   let capabilities: readonly string[] | null = null;
+  let book: { areas?: readonly string[]; lockedPages?: 'show' } = {};
+  let settingsRefused = false;
   let routes: readonly { route: string; count: number }[] | null = null;
   let betriebsarten = false;
   let vendorBills: readonly { id: string; status: string; openMinor: number }[] | null = null;
@@ -107,6 +114,9 @@ export function fakePrefsEngine(): FakePrefsEngine {
       const areas = PREF_DEFS.map((d) => d.area).filter((a, i, all) => all.findIndex((b) => b.id === a.id) === i);
       return ok({ prefs: PREF_DEFS.map((d) => view(workspaceId, d.key)), areas });
     }
+    if (action === 'settings_list' && settingsRefused) {
+      return { status: 403, body: { ok: false, error: 'permission_denied', capability: 'read_books' } };
+    }
     if (action === 'settings_list' && settings.has(workspaceId)) {
       const rows = [...settings.get(workspaceId)!].map(([key, value]) => ({ key, value }));
       return ok({ settings: rows, unanswered: [], areas: [] });
@@ -117,7 +127,7 @@ export function fakePrefsEngine(): FakePrefsEngine {
       return ok({ key: input.key, value: input.value });
     }
     if (action === 'whoami' && capabilities !== null) {
-      return ok({ actor: 'person_a', provisioned: true, isMember: true, memberId: 'm_1', userId: 'u_1', role: 'custom', capabilities: [...capabilities] });
+      return ok({ actor: 'person_a', provisioned: true, isMember: true, memberId: 'm_1', userId: 'u_1', role: 'custom', capabilities: [...capabilities], ...book });
     }
     if (action === 'attention_summary' && routes !== null) {
       const total = routes.reduce((s, r) => s + r.count, 0);
@@ -164,8 +174,13 @@ export function fakePrefsEngine(): FakePrefsEngine {
       stored.set(slot(workspaceId, key), value);
     },
     putSetting,
-    setCapabilities: (list) => {
+    setCapabilities: (list, menu = {}) => {
       capabilities = list;
+      book = menu;
+    },
+    hasCapabilities: () => capabilities !== null,
+    refuseSettings: () => {
+      settingsRefused = true;
     },
     putRoutes: (list) => {
       routes = list;
@@ -205,6 +220,7 @@ export function renderWithRail(
     theme = 'light' as Theme,
   }: { path?: string; workspaceId?: string | null; engine?: FakePrefsEngine; theme?: Theme } = {},
 ): ReturnType<typeof render> & { engine: FakePrefsEngine } {
+  const inOneProvider = (rail: ReactElement): ReactElement => (engine.hasCapabilities() ? <CapabilitiesProvider>{rail}</CapabilitiesProvider> : rail);
   const tree: ReactElement = (
     <ThemeProvider initialTheme={theme}>
       <I18nProvider>
@@ -215,12 +231,12 @@ export function renderWithRail(
                 <Routes>
                   <Route
                     path="*"
-                    element={
+                    element={inOneProvider(
                       <RailStateProvider>
                         {children}
                         <LocationProbe />
-                      </RailStateProvider>
-                    }
+                      </RailStateProvider>,
+                    )}
                   />
                 </Routes>
               </MemoryRouter>

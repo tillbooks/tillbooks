@@ -151,7 +151,7 @@ test('end to end: the classified bexio Saldenliste COMMITS one balanced opening 
   const staged = must(call(deps, 'migration_commit_step', { workspaceId, planId, stepId, idempotencyKey: 'bhp-commit-1' }), 'commit (staged)');
   assert.equal(staged.staged, true);
   grantRealBackup(deps, planId);
-  must(call(deps, 'migration_record_approval', { workspaceId, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'bhp-appr' }), 'approval');
+  must(call({ ...deps, actor: 'studio' }, 'migration_record_approval', { workspaceId, planId, stepId, checkHash: staged.checkHash, idempotencyKey: 'bhp-appr' }), 'approval');
   const committed = must(call(deps, 'migration_commit_step', { workspaceId, planId, stepId, idempotencyKey: 'bhp-commit-1' }), 'commit');
 
   const entryId = committed.openingEntryId;

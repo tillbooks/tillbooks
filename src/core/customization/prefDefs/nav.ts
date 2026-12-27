@@ -123,8 +123,9 @@ export const NAV_PREFS: readonly PrefDef[] = [
   {
     key: 'nav.rail',
     schema: { type: 'json', root: 'object', maxBytes: 256 },
-    // D222: 256px (was 240), so the longest page name reads in full beside its group's indent.
-    default: { width: 256, collapsed: false },
+    // The longest page name reads in full beside its group's indent (D222); 278px since the ui-audit of 22.12.2026
+    // (was 256, which cut the names one level deeper). The Studio's `RAIL_DEFAULT_WIDTH` is the same figure.
+    default: { width: 278, collapsed: false },
     scope: 'workspace',
     area: NAV,
     label: { en: 'Menu width', 'de-CH': 'Menübreite' },
@@ -482,6 +483,39 @@ export const NAV_PREFS: readonly PrefDef[] = [
     valueLabels: {
       bar: { en: 'Bar at the bottom', 'de-CH': 'Leiste unten' },
       drawer: { en: 'Drawer', 'de-CH': 'Schublade' },
+    },
+  },
+  {
+    // The owner's pick of 24.12.2026 (D360), on every page with a list (app/src/lib/pageRoom.ts).
+    key: 'nav.narrow_page',
+    schema: { type: 'enum', values: ['fold', 'stay'] },
+    default: 'fold',
+    scope: 'person',
+    area: NAV,
+    label: { en: 'Menu with little room', 'de-CH': 'Menü mit wenig Platz' },
+    description: {
+      en: 'Folds away: the menu shrinks to its icons while a list would be cut beside it, and comes back when there is room for both. Open it again, and it stays open on that page.',
+      'de-CH': 'Klappt ein: das Menü wird zu seinen Symbolen, solange eine Liste daneben abgeschnitten wäre, und kommt zurück, sobald beide Platz haben. Öffnest du es wieder, bleibt es auf dieser Seite offen.',
+    },
+    valueLabels: {
+      fold: { en: 'Folds away', 'de-CH': 'Klappt ein' },
+      stay: { en: 'Stays open', 'de-CH': 'Bleibt offen' },
+    },
+  },
+  {
+    key: 'nav.back_place',
+    schema: { type: 'enum', values: ['same', 'top'] },
+    default: 'same',
+    scope: 'person',
+    area: NAV,
+    label: { en: 'Going back', 'de-CH': 'Beim Zurückgehen' },
+    description: {
+      en: 'Whether a page stands where you left it when you come back to it, or starts at its top.',
+      'de-CH': 'Ob eine Seite beim Zurückkommen dort steht, wo du sie verlassen hast, oder von oben beginnt.',
+    },
+    valueLabels: {
+      same: { en: 'Where I left it', 'de-CH': 'Wo ich war' },
+      top: { en: 'At the top', 'de-CH': 'Oben' },
     },
   },
   // D260 point 5 (owner, 03.12.2026, "go with all your suggestions"): editing the menu. Each pick is the default,

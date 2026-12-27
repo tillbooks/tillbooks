@@ -24,7 +24,8 @@ import { ChevronDownGlyph, ChevronRightGlyph, VOCABULARY } from '../../component
 import { IconButton } from '../../components/IconButton';
 import { useSettingsNav } from './SettingsNav';
 import { useSettingsModel, type NavEntry } from './useSettingsModel';
-import { CONTROL, markWords } from './SettingsParts';
+import { markWords } from '../../components/markWords';
+import { CONTROL } from './SettingsParts';
 import './Settings.css';
 
 const SearchGlyph = VOCABULARY.search.glyph;
@@ -50,7 +51,7 @@ export function SettingsRail({ folded, fold }: { folded: boolean; fold: ReactNod
 
 /**
  * Fix round: on "Menü und Bereiche" the side column holds the real menu, and this row heads it: "‹ Einstellungen" back
- * to the settings list (its name on hover).
+ * to the settings list.
  */
 export function SettingsMenuHead() {
   const { t } = useI18n();
@@ -58,7 +59,7 @@ export function SettingsMenuHead() {
   return (
     <TooltipPortalContext.Provider value={true}>
       <div className="settings-nav-head settings-menu-head">
-        <Tooltip content={name} placement="bottom" align="start">
+        <Tooltip content={name} quiet placement="bottom" align="start">
           <Link className="settings-nav-back" to="/settings" aria-label={name}>
             <ChevronRightGlyph size={16} className="settings-nav-back-glyph" />
             <span className="settings-nav-back-name">{t('settingsHub.title')}</span>
@@ -181,7 +182,7 @@ export function SettingsList({
     );
   }
   const backLink = (
-    <Tooltip content={backName} placement="bottom" align="start">
+    <Tooltip content={backName} quiet placement="bottom" align="start">
       <Link
         className="settings-nav-back settings-nav-back--icon"
         to={nav.from?.path ?? '/overview'}
@@ -216,7 +217,7 @@ export function SettingsList({
             </>
           ) : (
             <>
-              <Tooltip content={backName} placement="bottom" align="start">
+              <Tooltip content={backName} quiet placement="bottom" align="start">
                 <button type="button" className="settings-nav-back" aria-label={backName} onClick={nav.back}>
                   <ChevronRightGlyph size={16} className="settings-nav-back-glyph" />
                   <span className="settings-nav-back-name">{nav.from?.label ?? ''}</span>
